@@ -29,6 +29,10 @@
 - 持续集成 `.github/workflows/ci.yml`，五个 job：unit（Node 24 与 22、Python 3.12）；check；smoke-render（SwiftShader 软件 WebGL 与 FFmpeg 8 下再跑一遍全部测试，A、C 模版小尺寸出片并核对尺寸、帧数、BT.709 标注、−14 LUFS 与真峰值，B 模版资产桥导出并核对两次逐字节相同，渲《北冥》与 lab 静帧，与 linux-swiftshader 金标准比对或首次采集）；env-smoke（Linux、macOS、Windows 三平台按锁文件装环境并自检）；windows-paths（PowerShell、无 Git Bash 下的测试、检查、目录联接与中文路径、GBK 管道）。actions 都固定到提交哈希。本机复现方法见 `tests/ci/README.md`。
 - 发布流程 `.github/workflows/release.yml`：推 `v*` 标签后核对标签、版本号与本文件，跑整套 CI，再用本文件的对应段落建草稿 Release，附 CI 接触印与 1920×1040 静帧，人工核对后发布。`tests/ci/changelog.mjs` 校验本文件并取出各版本的说明。
 - 编辑器与静态检查配置：`.editorconfig`；`eslint.config.js` 与 `ruff.toml`（只开真错误类规则，先只报告）；`.github/dependabot.yml`，每周检查 npm、pip、GitHub Actions 的更新（新版本发布满 14 天才提；three 与 playwright-core 不自动升级）。
+- 渲染管线升级（`engine/render/`，默认参数与既有金标准逐像素一致）：`--capture yuv420` 在浏览器 WebGL2 内直接合成画布并按有限范围 BT.709 矩阵转成 `yuv420p` 裸流喂给 FFmpeg，省去 PNG 编解码与 CPU 色彩空间换算；`--samples <N> --shutter <0–1>` 在线性光下累积子帧实现物理快门运动模糊；`engine/render/daemon.mjs` 与 `still.mjs --daemon` 提供常驻热 GPU 浏览器守护与依赖变动自动热重载。
+- 自动书法毛笔骨架提取 `engine/overlay/skeleton.js`：从任意字体渲染出的二值掩码直接提取拓扑单线骨架、交叉直通合并、传统汉字笔顺与收笔飞白权重（`traceMaskSkeleton`、`buildAutoBrushGlyph`），并支持把外部标准笔顺中线沿距离变换脊线吸附到当前字体（`alignMediansToMask`），免除逐字手标骨架。
+- 各向异性 Kuwahara 笔触与湿叠水彩皴擦：`engine/look/kuwahara.js` 新增可选 `anisotropy`（局部结构张量方向场驱动切向椭圆 8 扇区桑原滤波，默认 `0` 保持原单 pass 不变）；`engine/paint/watercolor.js` 提供递归湿边扩散、毛细水渍暗边（`fillWatercolor`）与披麻皴 / 斧劈皴矢量场均匀流线生成（`ridgeField`、`flowHatch`、`drawFlowHatch`）；新增宽松开源原生渲染演进对照文档 `docs/raea/open-native-survey.md`。
+- 算力池远端 GPU 并行渲染 `tools/dstack-render.mjs` 与基础镜像定义 `tools/dstack/Dockerfile`：支持经 dstack 控制面把影片调度到远端独显节点做多路 `ANGLE Vulkan` 无头浏览器并行渲染与响度封装，支持预装镜像 0 秒冷启或宿主 `runtime-layer.tar` 亚秒级增量解包；`engine/render/lib/gpu.mjs` 在 Linux 容器环境自动追加无头浏览器沙箱兼容参数。
 
 ### Changed
 
