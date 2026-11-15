@@ -27,7 +27,7 @@
 | R10 | 上游开源快照与随库字体：LemoLab、肖雄 XIAOXIONG、Poly Haven、three.js、OFL 字体 | LemoLab；肖雄 XIAOXIONG；Poly Haven；three.js authors；各字体的版权人（见 REUSE.toml） | 同权利方（公开许可） | lemo-opuscar：代码与文档 MIT，例片与静帧 CC BY 4.0；sy-style-100：MIT；Poly Haven：CC0；three.js：MIT；字体：SIL OFL 1.1 | 公开许可，无期限 | 许可全文在 LICENSES/ 与 cases/licenses/；逐路径对照在 REUSE.toml | 公开许可，按许可义务使用 | — |
 | R11 | 公有领域与开放数据的图像、影像与数据（NASA、美国国会图书馆、USGS、NOAA、Wikimedia 公有领域图、Natural Earth 等） | 各素材来源（见各案例 CREDITS） | 公有领域或 CC0 / PDDL 等开放许可 | 按各自许可；公有领域无署名义务，案例 CREDITS 里的署名是致谢。另：大量风格案例用到 CC0 采样（VSCO 2 CE、VCSL、FreePats 的 CC0 部分），CC0 无署名义务，不逐案登记 | 公开许可，无期限 | 各案例 CREDITS 记录的来源链接 | 公开许可，按许可义务使用 | 17 |
 | R12 | 《北冥》样片与本项目自有影像（底板、样片、展示图、作品站画面） | 待补（根 LICENSE 与 REUSE.toml 暂写「北冥引擎 Beiming Engine」，这是项目名，不是法律主体） | 不适用（自有作品）；如属委托作品，委托方与权利约定待补 | 保留所有权利（LICENSES/LicenseRef-AllRightsReserved.txt） | 待补 | 待补（若《北冥》属于乐奇项目的委托作品，合同中的权利约定存放位置） | 本项目作品，权利主体待补 | — |
-| R13 | 上游原生运行时 RAEA（B 路线 · 北冥原生 · BNE 调用，不随仓库分发） | Shane Murphy（上游仓库 shinyobjectz/raea 的版权人） | 同权利方（按 FSL-1.1-ALv2 公开许可） | FSL-1.1-ALv2：允许内部使用、为本身持有许可的客户提供专业服务；排除竞争性使用（对外提供替代 RAEA 或功能实质相似的商业产品或服务）；每个版本发布满两年转为 Apache-2.0 | 实际运行的 v0.1.0-canary.2（2026-10-31 发布）于 2028-10-31 转为 Apache-2.0；升级版本时按新版本的发布日另算 | 公开许可，以上游固定提交的 LICENSE 为准；若要对外商业化，所需的书面商业许可或法律意见：待补 | 公开许可，按许可义务使用 | — |
+| R13 | 上游原生运行时 RAEA（B 路线 · 北冥原生 · BNE 调用，不随仓库分发） | Shane Murphy（上游仓库 shinyobjectz/raea 的版权人） | 同权利方（按 FSL-1.1-ALv2 公开许可） | FSL-1.1-ALv2：允许内部使用、为本身持有许可的客户提供专业服务；排除竞争性使用（对外提供替代 RAEA 或功能实质相似的商业产品或服务）；每个版本发布满两年转为 Apache-2.0 | 实际运行的 v0.1.4（2026-11-15 发布）于 2028-11-15 转为 Apache-2.0；升级版本时按新版本的发布日另算 | 公开许可，以上游固定提交的 LICENSE 为准；若要对外商业化，所需的书面商业许可或法律意见：待补 | 公开许可，按许可义务使用 | — |
 
 ## R01 上海美术电影制片厂（上美影）相关 IP：IP 图、剧照与据此制作的发布会动画
 
@@ -165,7 +165,7 @@
 - **Release 预览（1）**：`ppt-jianlong-preview.mp4`
 - **成片（包内路径，2）**：`original-films-04.zip:ppt-jianlong/见龙_印刷水墨版_v2新旁白_3分14秒_手机版.mp4`、`original-films-04.zip:ppt-jianlong/见龙_印刷水墨版_v2新旁白_3分14秒.mp4`
 - **仓库内的海报（1）**：`cases/previews/ppt-jianlong.jpg`
-- **仓库内的归档源文件**：137 个（如 `cases/source/ppt-jianlong/jianlong/ARCH.md`；完整清单用 `node tools/compliance/rights-inventory.mjs --json`）
+- **仓库内的归档源文件**：137 个（如 `cases/source/ppt-jianlong/旁白/lines.json`；完整清单用 `node tools/compliance/rights-inventory.mjs --json`）
 
 ## R05 IP 联名图里的第三方品牌：星巴克、古茗、中信出版
 
@@ -413,7 +413,7 @@
 - **权利方**：Shane Murphy（上游仓库 shinyobjectz/raea 的版权人）（依据：上游 LICENSE（固定提交 fb3f70844e03cc40185e3a06c394060d26c5cd38）；THIRD-PARTY.md 第 1 节）
 - **授权方**：同权利方（按 FSL-1.1-ALv2 公开许可）
 - **授权范围**：FSL-1.1-ALv2：允许内部使用、为本身持有许可的客户提供专业服务；排除竞争性使用（对外提供替代 RAEA 或功能实质相似的商业产品或服务）；每个版本发布满两年转为 Apache-2.0
-- **期限**：实际运行的 v0.1.0-canary.2（2026-10-31 发布）于 2028-10-31 转为 Apache-2.0；升级版本时按新版本的发布日另算
+- **期限**：实际运行的 v0.1.4（2026-11-15 发布）于 2028-11-15 转为 Apache-2.0；升级版本时按新版本的发布日另算
 - **书面证据存放位置**：公开许可，以上游固定提交的 LICENSE 为准；若要对外商业化，所需的书面商业许可或法律意见：待补
 - **状态**：公开许可，按许可义务使用；按 D03 只作内部制作层：用于自制影片与向客户交付成片，不作为对外的产品、SDK 或渲染服务；运行时与 SDK 不随本仓库分发
 - **证据位置**：
@@ -437,7 +437,7 @@
 
 - 上游原生运行时 RAEA 的许可是 FSL-1.1-ALv2（R13）。允许：内部制作、给客户做片并交付成片、为本身持有许可的客户提供专业服务。
 - 不允许：把 BNE、engine/native 或任何基于 RAEA 的东西做成对外的商业产品、SDK、托管渲染服务；分发运行时；把上游源码搬进本仓库；用上游名当我方产品名。
-- 固定版本：源码对照 fb3f70844e03cc40185e3a06c394060d26c5cd38；运行 v0.1.0-canary.2（2026-10-31 发布），2028-10-31 转为 Apache-2.0。
+- 固定版本：源码对照 fb3f70844e03cc40185e3a06c394060d26c5cd38；运行 v0.1.4（提交 d870159c4686bd1fcda094934602463549b26683，2026-11-15 发布），2028-11-15 转为 Apache-2.0。
 - 商业化之前先取得上游书面许可或法律意见，结论登记进本册。全文：[fsl-boundary.md](fsl-boundary.md)。
 
 ## 怎么更新
