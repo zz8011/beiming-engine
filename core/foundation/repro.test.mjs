@@ -251,6 +251,20 @@ test('宽松 umask 下覆写复现包保留原权限', { skip: process.platform 
   assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).runId, 'private');
 });
 
+test('显式声明 0o755 的 repro.sh 覆写后仍是 0755（0644 -> 0755），没声明权限的普通文件继续继承旧权限', { skip: process.platform === 'win32' }, async (t) => {
+  const run = await tmp(t);
+  const { dir } = await writeReproBundle(run, payload());
+  const script = path.join(dir, 'repro.sh');
+  const plain = path.join(dir, 'ir.json');
+  await fs.chmod(script, 0o644);
+  await fs.chmod(plain, 0o600);
+  const previous = process.umask(0o022);
+  try { await writeReproBundle(run, payload({ runId: 'explicit-mode' })); }
+  finally { process.umask(previous); }
+  assert.equal((await fs.stat(script)).mode & 0o777, 0o755, '显式声明的可执行位不能被旧文件的 0644 覆盖');
+  assert.equal((await fs.stat(plain)).mode & 0o777, 0o600, '没声明权限的普通文件继续继承旧权限');
+});
+
 test('已发布的文件替换中途失败时恢复旧版本，后续写者仍能成功', async (t) => {
   const dir = await tmp(t);
   const { dir: bundle } = await writeReproBundle(dir, payload());

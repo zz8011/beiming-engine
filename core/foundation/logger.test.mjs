@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Writable } from 'node:stream';
-import { LOG_FIELDS, SLOW_FRAME_MS, createLogger, redactForExternal, redactSecrets, tailBytes } from './logger.mjs';
+import { LOG_FIELDS, SLOW_FRAME_MS, createLogger, redactForExternal, redactSecrets, redactedStderrTail, tailBytes } from './logger.mjs';
 
 function capture(opts = {}) {
   const lines = [];
@@ -190,6 +190,27 @@ test('JSON 日志截断字符串、数组与数字凭据隐藏整个值', () => 
   assert.deepEqual(JSON.parse(redactSecrets(JSON.stringify(input))), {
     keep: [{ token: '[已脱敏]', access_key: '[已脱敏]', other: 42 }],
   });
+});
+
+test('纯文本口令键与 Cookie 头整段脱敏，正常文件名与无值键名不误伤', () => {
+  const cases = [
+    ['passwd=hunter2', 'passwd=[已脱敏]'],
+    ['private_key: pk-value', 'private_key: [已脱敏]'],
+    ['access_key=ak-value', 'access_key=[已脱敏]'],
+    ['openai_key=ok-value', 'openai_key=[已脱敏]'],
+    ['anthropic_key=ank-value', 'anthropic_key=[已脱敏]'],
+    ['gemini_key=gk-value', 'gemini_key=[已脱敏]'],
+    ['credential=cred-value', 'credential=[已脱敏]'],
+    ['my-api-key=xyz-value', 'my-api-key=[已脱敏]'],
+  ];
+  for (const [text, expected] of cases) {
+    for (const redact of [redactSecrets, redactForExternal]) assert.equal(redact(text), expected);
+    assert.equal(redactedStderrTail(text), expected);
+  }
+  assert.equal(redactSecrets('Cookie: session=abc; other=def'), 'Cookie: [已脱敏]');
+  assert.equal(redactForExternal('Cookie: session=abc; other=def'), 'Cookie: [已脱敏]');
+  assert.equal(redactedStderrTail('Cookie: session=abc; other=def'), 'Cookie: [已脱敏]');
+  assert.equal(redactSecrets('key-light-preset.mjs key_frame_001.png'), 'key-light-preset.mjs key_frame_001.png');
 });
 
 test('logger.mjs 不超过 120 行', () => {

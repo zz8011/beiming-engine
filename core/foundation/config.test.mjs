@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
-import { redactForExternal, redactSecrets } from './logger.mjs';
+import { redactForExternal, redactSecrets, redactedStderrTail } from './logger.mjs';
 import { writeReproBundle } from './repro.mjs';
 
 test('全部登记凭据在日志、对外响应和复现包中逐键脱敏', async (t) => {
@@ -25,6 +25,19 @@ test('全部登记凭据在日志、对外响应和复现包中逐键脱敏', as
   for (const view of [redactSecrets(raw), redactForExternal(raw), loadConfig(env).snapshot(), JSON.parse(disk).env]) {
     assert.deepEqual(ENV_KEYS.filter((key) => view[key] === '[已脱敏]'), keys);
     assert.equal(view.COMFY_URL, 'http://[已脱敏]@127.0.0.1:8188');
+  }
+});
+
+test('纯文本 KEY=VALUE / KEY: VALUE 的全部登记凭据在三个脱敏入口都不透传', () => {
+  const keys = ENV_SCHEMA.filter((row) => row.secret).map((row) => row.key);
+  assert.equal(keys.length, 7, '登记表里的凭据键数量变了，这组回归要跟着扩');
+  for (const key of keys) {
+    for (const text of [`${key}=synthetic-raw-value`, `${key}: synthetic-raw-value`, `prefix ${key} = synthetic-raw-value suffix`]) {
+      for (const redact of [redactSecrets, redactForExternal]) {
+        assert.doesNotMatch(redact(text), /synthetic-raw-value/, `${key} 在 ${redact.name} 明文透传`);
+      }
+      assert.doesNotMatch(redactedStderrTail(text), /synthetic-raw-value/, `${key} 在 redactedStderrTail 明文透传`);
+    }
   }
 });
 

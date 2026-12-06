@@ -98,7 +98,8 @@ function jsonFile(name, value) {
   return `${json}\n`;
 }
 
-async function updateExisting(dir, stage, signal) {
+async function updateExisting(dir, stage, declaredModes, signal) {
+  signal?.throwIfAborted();
   const backup = atomicTempPath(dir);
   await fs.mkdir(backup, { mode: 0o700 });
   const undo = [];
@@ -111,7 +112,8 @@ async function updateExisting(dir, stage, signal) {
       const staged = path.join(stage, name);
       if (hadFile) {
         await fs.cp(target, saved, { verbatimSymlinks: true });
-        if (process.platform !== 'win32') {
+        // 只在调用方没显式声明权限时继承旧文件权限；显式声明的（如 repro.sh 的 0o755）按声明保持。
+        if (process.platform !== 'win32' && declaredModes[name] === undefined) {
           const stat = await fs.lstat(saved);
           if (stat.isFile()) await fs.chmod(staged, stat.mode & 0o777);
         }
@@ -139,16 +141,15 @@ async function updateExisting(dir, stage, signal) {
 
 async function publish(dir, files, signal) {
   signal?.throwIfAborted();
-  const stage = atomicTempPath(dir);
   const existing = await fs.lstat(dir).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+  // 目标存在却不是目录：先失败，不建暂存目录也不写暂存文件。
+  if (existing && !existing.isDirectory()) throw new TypeError(`复现包目标必须是目录：${dir}`);
+  const stage = atomicTempPath(dir);
   await fs.mkdir(stage, existing ? { mode: 0o700 } : undefined);
   try {
     for (const [name, data, mode] of files) await atomicWriteFile(path.join(stage, name), data, { mode, signal });
     if (!existing) await renameWithRetry(stage, dir, signal);
-    else {
-      if (!existing.isDirectory()) throw new TypeError(`复现包目标必须是目录：${dir}`);
-      await updateExisting(dir, stage, signal);
-    }
+    else await updateExisting(dir, stage, Object.fromEntries(files.map(([name, , mode]) => [name, mode])), signal);
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
   }
