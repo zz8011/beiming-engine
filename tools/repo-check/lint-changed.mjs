@@ -8,6 +8,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -17,13 +18,13 @@ const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const USAGE = 'node tools/repo-check/lint-changed.mjs [文件...] [选项]';
 const HELP = `用法：${USAGE}
 
-对改动文件执行 ESLint（JS/TS）与 Ruff（Python）静态检查并强阻断。
+对改动文件执行 ESLint（JS (.js/.mjs/.cjs)）与 Ruff（Python）静态检查并强阻断。
 不带文件参数时取 git 改动集合（--base / --staged / 工作区 + 未跟踪文件）。
 
 选项：
   --root <目录>   仓库根目录（缺省为本仓库根）
   --base <ref>    与该 ref 比较的改动（base...HEAD）；给定后 git diff 失败即报错退出 2
-  --staged        只检查暂存区改动
+  --staged        只检查暂存区改动（从索引快照读取，不受工作区未暂存改动干扰）
   --only <名字>   只跑 eslint 或 ruff
   --json          以 JSON 输出结果
   -h, --help      打印本帮助并退出（退出码 0）
@@ -33,6 +34,55 @@ const HELP = `用法：${USAGE}
 const JS_EXT = new Set(['.js', '.mjs', '.cjs']);
 const PY_EXT = new Set(['.py']);
 const IGNORED_PREFIXES = ['cases/', 'out/', '_site/', '_previews/', '.venv/', 'node_modules/'];
+const GIT_ENV_KEYS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+];
+
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of GIT_ENV_KEYS) delete env[key];
+  return env;
+}
+
+function runGit(root, args, { encoding = 'utf8', input } = {}) {
+  const opts = { maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: cleanGitEnv() };
+  if (encoding !== null) opts.encoding = encoding;
+  if (input !== undefined) opts.input = input;
+  const r = spawnSync('git', ['-C', root, ...args], opts);
+  if (r.error || r.status !== 0) {
+    const stderr = Buffer.isBuffer(r.stderr) ? r.stderr.toString('utf8') : (r.stderr || '');
+    return { ok: false, stderr: (stderr || r.error?.message || '').trim() };
+  }
+  return { ok: true, out: r.stdout };
+}
+
+function materializeStagedFiles(root, relFiles) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lint-staged-'));
+  try {
+    for (const rel of relFiles) {
+      const dest = path.resolve(dir, rel);
+      const safeRel = path.relative(dir, dest);
+      if (!safeRel || safeRel === '..' || safeRel.startsWith(`..${path.sep}`) || path.isAbsolute(safeRel)) {
+        throw Object.assign(new Error(`非法相对路径：${rel}`), { exitCode: 2 });
+      }
+      const r = runGit(root, ['show', `:${rel}`], { encoding: null });
+      if (!r.ok) {
+        throw Object.assign(new Error(`无法从暂存区读取 ${rel}（git show :${rel}）：${r.stderr}`), { exitCode: 2 });
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, r.out);
+    }
+    return { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  } catch (err) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
 
 function isIgnored(rel) {
   const p = rel.replaceAll('\\', '/');
@@ -46,42 +96,38 @@ function isIgnored(rel) {
 function collectChangedFiles(root, { base, staged, explicitFiles }) {
   if (explicitFiles.length > 0) {
     const rels = [...new Set(explicitFiles.map((f) => path.relative(root, path.resolve(root, f)).replaceAll('\\', '/')))];
-    // 显式给定的文件必须真实存在：静默过滤会让「路径写错」看起来像「没有改动」，一律 Fail-Closed。
-    const missing = rels.filter((rel) => rel.startsWith('..') || !fs.existsSync(path.join(root, rel)));
+    // 显式给定的文件必须真实存在（--staged 时校验暂存区索引，非 --staged 校验工作区）：绝不静默过滤。
+    const missing = rels.filter((rel) => rel.startsWith('..') || (!staged && !fs.existsSync(path.join(root, rel))));
     if (missing.length > 0) {
       throw Object.assign(new Error(`显式给定的文件不存在或不在仓库内：${missing.join('、')}`), { exitCode: 2 });
     }
     return rels.filter((rel) => !isIgnored(rel));
   }
   const files = new Set();
-  const runGit = (args) => {
-    const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-    if (r.error || r.status !== 0) {
-      return { ok: false, stderr: (r.stderr || r.error?.message || '').trim() };
-    }
-    return { ok: true, out: r.stdout };
-  };
   if (staged) {
-    const r = runGit(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']);
+    const r = runGit(root, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']);
     if (!r.ok) throw Object.assign(new Error(`git diff --cached 失败：${r.stderr}`), { exitCode: 3 });
     for (const f of r.out.split('\0').filter(Boolean)) files.add(f);
-  } else {
-    const diffArgs = base
-      ? ['diff', '--name-only', '--diff-filter=ACMR', '-z', `${base}...HEAD`]
-      : ['diff', '--name-only', '--diff-filter=ACMR', '-z', 'HEAD'];
-    const r1 = runGit(diffArgs);
-    // 显式 --base 是用户点名的比较基准：git diff 失败说明 ref 不存在或仓库不可用，绝不能靠 r2/r3 成功就静默跳过。
-    if (!r1.ok && base) {
-      throw Object.assign(new Error(`git diff ${base}...HEAD 失败（--base 无效或 git 不可用）：${r1.stderr}`), { exitCode: 2 });
-    }
-    if (r1.ok) for (const f of r1.out.split('\0').filter(Boolean)) files.add(f);
-    const r2 = runGit(['diff', '--name-only', '--diff-filter=ACMR', '-z']);
-    if (r2.ok) for (const f of r2.out.split('\0').filter(Boolean)) files.add(f);
-    const r3 = runGit(['ls-files', '--others', '--exclude-standard', '-z']);
-    if (r3.ok) for (const f of r3.out.split('\0').filter(Boolean)) files.add(f);
-    if (!r1.ok && !r2.ok && !r3.ok) {
-      throw Object.assign(new Error(`无法列出改动文件（非 git 仓库或 git 不可用）：${r1.stderr}`), { exitCode: 3 });
-    }
+    return [...files]
+      .map((f) => f.replaceAll('\\', '/'))
+      .filter((rel) => !isIgnored(rel))
+      .sort();
+  }
+  const diffArgs = base
+    ? ['diff', '--name-only', '--diff-filter=ACMR', '-z', `${base}...HEAD`]
+    : ['diff', '--name-only', '--diff-filter=ACMR', '-z', 'HEAD'];
+  const r1 = runGit(root, diffArgs);
+  // 显式 --base 是用户点名的比较基准：git diff 失败说明 ref 不存在或仓库不可用，绝不能靠 r2/r3 成功就静默跳过。
+  if (!r1.ok && base) {
+    throw Object.assign(new Error(`git diff ${base}...HEAD 失败（--base 无效或 git 不可用）：${r1.stderr}`), { exitCode: 2 });
+  }
+  if (r1.ok) for (const f of r1.out.split('\0').filter(Boolean)) files.add(f);
+  const r2 = runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', '-z']);
+  if (r2.ok) for (const f of r2.out.split('\0').filter(Boolean)) files.add(f);
+  const r3 = runGit(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (r3.ok) for (const f of r3.out.split('\0').filter(Boolean)) files.add(f);
+  if (!r1.ok && !r2.ok && !r3.ok) {
+    throw Object.assign(new Error(`无法列出改动文件（非 git 仓库或 git 不可用）：${r1.stderr}`), { exitCode: 3 });
   }
   return [...files]
     .map((f) => f.replaceAll('\\', '/'))
@@ -133,12 +179,12 @@ function parseCheckerJson(run, label) {
     return { parsed: null, error: `${label} 异常退出（exit ${run.status ?? 'null'}）：${detail}` };
   }
   const stdout = typeof run.stdout === 'string' ? run.stdout.trim() : '';
-  if (run.status !== 0 && !stdout) {
+  if (!stdout) {
     return { parsed: null, error: `${label} 以 exit ${run.status} 结束但没有任何输出（配置或环境异常）：${detail}` };
   }
   let parsed;
   try {
-    parsed = JSON.parse(stdout || '[]');
+    parsed = JSON.parse(stdout);
   } catch {
     parsed = null;
   }
@@ -164,9 +210,10 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
   const pyFiles = only === 'eslint' ? [] : changed.filter((f) => PY_EXT.has(path.extname(f)));
   const report = { ok: true, exitCode: 0, jsFiles, pyFiles, eslint: null, ruff: null };
 
-  // 只要待检集合含 JS 文件（或显式 --only eslint），缺 node_modules / eslint 必返退出码 3，绝不静默返回 0。
+  // 先检查依赖（缺 node_modules / eslint 或 ruff 必返退出码 3），再在 --staged 下物化暂存区索引快照。
+  let eslintBin = null;
   if (jsFiles.length > 0 || only === 'eslint') {
-    const eslintBin = resolveEslintBin(absRoot);
+    eslintBin = resolveEslintBin(absRoot);
     if (!eslintBin) {
       return {
         ...report,
@@ -175,10 +222,41 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         error: `缺少 node_modules 或 eslint（根目录 ${absRoot}），无法执行改动文件 JS 检查；请先执行 npm ci`,
       };
     }
+  }
+  let ruff = null;
+  if (pyFiles.length > 0 || only === 'ruff') {
+    ruff = resolveRuff(absRoot);
+    if (!ruff) {
+      return {
+        ...report,
+        ok: false,
+        exitCode: 3,
+        error: '缺少 ruff，无法执行改动文件 Python 检查；请先安装 tests/ci/requirements-lint.txt',
+      };
+    }
+  }
+
+  let snap = null;
+  if (staged && (jsFiles.length > 0 || pyFiles.length > 0)) {
+    try {
+      snap = materializeStagedFiles(absRoot, [...jsFiles, ...pyFiles]);
+    } catch (err) {
+      return { ...report, ok: false, exitCode: err.exitCode ?? 3, error: err.message };
+    }
+  }
+  const runCwd = snap ? snap.dir : absRoot;
+
+  try {
     if (jsFiles.length > 0) {
       const cfg = path.join(absRoot, 'eslint.config.js');
-      const args = [eslintBin, ...(fs.existsSync(cfg) ? ['--config', cfg] : []), '--no-warn-ignored', '--format', 'json', ...jsFiles];
-      const run = spawnSync(process.execPath, args, { cwd: absRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+      const args = [
+        eslintBin,
+        ...(fs.existsSync(cfg) ? ['--no-config-lookup', '--config', cfg] : []),
+        '--no-warn-ignored',
+        '--format', 'json',
+        ...jsFiles,
+      ];
+      const run = spawnSync(process.execPath, args, { cwd: runCwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
       const { parsed, error } = parseCheckerJson(run, 'eslint');
       if (!parsed) {
         return { ...report, ok: false, exitCode: 1, error };
@@ -190,7 +268,7 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         for (const msg of item.messages ?? []) {
           if (msg.severity === 2) {
             errors.push({
-              file: path.relative(absRoot, item.filePath).replaceAll('\\', '/'),
+              file: path.relative(runCwd, item.filePath).replaceAll('\\', '/'),
               line: msg.line ?? 0,
               rule: msg.ruleId ?? 'parse-error',
               message: msg.message,
@@ -204,28 +282,24 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         report.exitCode = 1;
       }
     }
-  }
 
-  if (pyFiles.length > 0 || only === 'ruff') {
-    const ruff = resolveRuff(absRoot);
-    if (!ruff) {
-      return {
-        ...report,
-        ok: false,
-        exitCode: 3,
-        error: '缺少 ruff，无法执行改动文件 Python 检查；请先安装 tests/ci/requirements-lint.txt',
-      };
-    }
     if (pyFiles.length > 0) {
       const cfg = path.join(absRoot, 'ruff.toml');
-      const args = [...ruff.prefix, 'check', ...(fs.existsSync(cfg) ? ['--config', cfg] : []), '--output-format', 'json', ...pyFiles];
-      const run = spawnSync(ruff.cmd, args, { cwd: absRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+      const args = [
+        ...ruff.prefix,
+        'check',
+        '--no-cache',
+        ...(fs.existsSync(cfg) ? ['--config', cfg] : []),
+        '--output-format', 'json',
+        ...pyFiles,
+      ];
+      const run = spawnSync(ruff.cmd, args, { cwd: runCwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
       const { parsed, error } = parseCheckerJson(run, 'ruff');
       if (!parsed) {
         return { ...report, ok: false, exitCode: 1, error };
       }
       const errors = parsed.map((item) => ({
-        file: path.relative(absRoot, item.filename).replaceAll('\\', '/'),
+        file: path.relative(runCwd, item.filename).replaceAll('\\', '/'),
         line: item.location?.row ?? 0,
         rule: item.code ?? 'ruff',
         message: item.message,
@@ -236,6 +310,8 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         report.exitCode = 1;
       }
     }
+  } finally {
+    snap?.cleanup();
   }
 
   return report;

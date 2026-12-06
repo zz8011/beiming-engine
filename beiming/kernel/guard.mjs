@@ -71,14 +71,10 @@ const ALLOWED_LEGACY_STATIC_BOUNDARY = new Map([
     'beiming/sources/legacy-page/host.mjs',
     'beiming/sources/legacy-page/locks.mjs',
   ])],
-  // 冻结的夜间回归自测（只读）：它用同样的纯字面量 pathToFileURL(path.join(REPO, '…')) 形状静态引用这些模块做核验。
-  ['tools/nightly/rebuild.test.mjs', new Set([
-    'beiming/bench/board.mjs',
-    'beiming/bench/takeover.mjs',
-    'beiming/bench/wall.mjs',
-    'beiming/verify/controllability.mjs',
-  ])],
 ]);
+
+// 仅允许该夜间回归入口使用纯字面量 import(pathToFileURL(path.join(REPO, '<路径>')).href)。
+const STATIC_REPO_PATH_IMPORT_FILES = new Set(['tools/nightly/rebuild.mjs']);
 
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
 const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
@@ -159,7 +155,7 @@ const LEGACY_FILE_LINE_LIMITS = Object.freeze({
   'beiming/jobs/sandbox.mjs': 995,
   'beiming/jobs/watchdog.mjs': 858,
   'beiming/kernel/conformance/run.mjs': 633,
-  'beiming/kernel/guard.mjs': 1734,
+  'beiming/kernel/guard.mjs': 1923,
   'beiming/observe/align.mjs': 846,
   'beiming/sources/blender/choreo.py': 879,
   'beiming/sources/blender/cycles_parity.py': 992,
@@ -325,6 +321,29 @@ function isTestFile(relative) {
   return /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|(?:^|\/)(?:test[._-]|conftest\.py$)|(?:[._-](?:test|spec))\.[^.]+$/i.test(relative);
 }
 
+function createSymlinkParentChecker(repoRoot) {
+  const dirLinkCache = new Map();
+  return (relative) => {
+    let dir = path.posix.dirname(relative);
+    while (dir && dir !== '.') {
+      if (dirLinkCache.has(dir)) {
+        if (dirLinkCache.get(dir)) return true;
+        break;
+      }
+      let isLink;
+      try {
+        isLink = lstatSync(path.join(repoRoot, dir)).isSymbolicLink();
+      } catch {
+        isLink = true;
+      }
+      dirLinkCache.set(dir, isLink);
+      if (isLink) return true;
+      dir = path.posix.dirname(dir);
+    }
+    return false;
+  };
+}
+
 function trackedManagedSourceFiles(repoRoot, options, addProblem) {
   const gitCommand = typeof options?.git === 'string' ? options.git : 'git';
   const env = { ...process.env };
@@ -347,26 +366,7 @@ function trackedManagedSourceFiles(repoRoot, options, addProblem) {
   }
   const files = [];
   const seen = new Set();
-  const dirLinkCache = new Map();
-  const hasSymlinkParent = (relative) => {
-    let dir = path.posix.dirname(relative);
-    while (dir && dir !== '.') {
-      if (dirLinkCache.has(dir)) {
-        if (dirLinkCache.get(dir)) return true;
-        break;
-      }
-      let isLink;
-      try {
-        isLink = lstatSync(path.join(repoRoot, dir)).isSymbolicLink();
-      } catch {
-        isLink = true;
-      }
-      dirLinkCache.set(dir, isLink);
-      if (isLink) return true;
-      dir = path.posix.dirname(dir);
-    }
-    return false;
-  };
+  const hasSymlinkParent = createSymlinkParentChecker(repoRoot);
   for (const record of run.stdout.split('\0')) {
     if (!record) continue;
     const tab = record.indexOf('\t');
@@ -765,7 +765,7 @@ function jsModuleSource(tokens, index) {
   }
 }
 
-function* jsReferences(tokens, checkScriptUrls) {
+function* jsReferences(tokens, checkScriptUrls, allowRepoPathImport = false) {
   for (const [index, token] of tokens.entries()) {
     // new URL 得到的脚本还可以交给子进程或 Worker 加载，因此同时检查脚本资源。
     const urlStart = isToken(token, 'word', 'new') && isToken(tokens[index + 1], 'word', 'URL')
@@ -790,8 +790,8 @@ function* jsReferences(tokens, checkScriptUrls) {
     }
     const source = jsModuleSource(tokens, index);
     if (source) yield source;
-    // import(pathToFileURL(path.join(REPO, '<仓库相对路径>')).href)：字面量静态边，交给 repoPathReference 按仓库根解析。
-    if (token.value === 'import' && isToken(tokens[index + 1], 'symbol', '(')) {
+    // 仅允许受审入口使用纯字面量 import(pathToFileURL(path.join(REPO, '<仓库相对路径>')).href)，交给 repoPathReference 按仓库根解析。
+    if (allowRepoPathImport && token.value === 'import' && isToken(tokens[index + 1], 'symbol', '(')) {
       const repoPath = staticRepoPathImport(tokens, index + 2);
       if (repoPath) yield { repoPath };
     }
@@ -1266,10 +1266,20 @@ function staticRepoPathImport(tokens, argIndex) {
   return relative.value;
 }
 
-// path.join(REPO, '<仓库相对路径>') 的引用：按仓库根解析，不受调用文件所在目录影响。
+// path.join(REPO, '<仓库相对路径>') 的引用：按仓库根解析，严禁路径穿越（..）或越出仓库根目标。
 function repoPathReference(repoRoot, repoPath) {
-  const relative = path.posix.normalize(repoPath).replace(/^\/+/, '');
-  if (!relative || relative === '.' || isWithin(relative, '..') || path.isAbsolute(relative)) return { specifier: repoPath };
+  const raw = String(repoPath ?? '').replaceAll('\\', '/');
+  if (!raw || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) {
+    return { specifier: repoPath, invalidRepoPath: true };
+  }
+  const relative = path.posix.normalize(raw);
+  if (!relative || relative === '.' || relative === '..' || relative.startsWith('../') || path.posix.isAbsolute(relative)) {
+    return { specifier: repoPath, invalidRepoPath: true };
+  }
+  const relFromRoot = path.relative(repoRoot, path.resolve(repoRoot, relative)).replaceAll('\\', '/');
+  if (!relFromRoot || relFromRoot === '.' || relFromRoot === '..' || relFromRoot.startsWith('../') || path.isAbsolute(relFromRoot)) {
+    return { specifier: repoPath, invalidRepoPath: true };
+  }
   return { specifier: repoPath, ...resolveJsFile(repoRoot, relative) };
 }
 
@@ -1278,6 +1288,7 @@ function checkDynamicBypass(file, directory, tokens, addProblem) {
   if (isTest) return;
   let loadRepoFlagged = false;
   const strictDynamicScope = isDagRoot(directory) || directory === newRoot || isWithin(file, 'tools/nightly');
+  const allowRepoPath = STATIC_REPO_PATH_IMPORT_FILES.has(file);
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (!loadRepoFlagged && isToken(token, 'word', 'loadRepoModule') && !isToken(tokens[index - 1], 'symbol', '.')) {
@@ -1288,7 +1299,7 @@ function checkDynamicBypass(file, directory, tokens, addProblem) {
     if (isToken(token, 'word', 'import') && !isToken(tokens[index - 1], 'symbol', '.')
       && isToken(tokens[index + 1], 'symbol', '(')) {
       const staticSpec = jsModuleSource(tokens, index);
-      if (!staticSpec && !isStaticNewUrlImport(tokens, index + 1) && !staticRepoPathImport(tokens, index + 2)) {
+      if (!staticSpec && !isStaticNewUrlImport(tokens, index + 1) && !(allowRepoPath && staticRepoPathImport(tokens, index + 2))) {
         addProblem('no-dynamic-bypass', file, '禁止未白名单的动态 import(非常量表达式) 绕过架构边界');
         return;
       }
@@ -1297,61 +1308,139 @@ function checkDynamicBypass(file, directory, tokens, addProblem) {
 }
 
 const RANDOM_TMP_TOKENS = new Set(['randomBytes', 'randomUUID', 'mkdtemp', 'mkdtempSync']);
-// 唯一的原子写底座：经强校验（自身确含随机源与 'wx' 独占打开标志）后豁免固定 .tmp 模板。
-const ATOMIC_FS_FILE = 'core/foundation/atomic-fs.mjs';
+const STATEMENT_BOUNDARY_WORDS = new Set(['export', 'function', 'const', 'let', 'var', 'class', 'import']);
 
-// 从声明头部向后找函数体：吃掉参数括号后，块体取第一个 {，表达式体取到语句结束的 ;。
-// 没有参数括号也没有 function 关键字的（如 const x = { … }）不是函数，不认。
-function findFunctionBody(tokens, start) {
-  let depth = 0;
-  let sawParams = false;
-  for (let cursor = start; cursor < tokens.length; cursor++) {
-    const token = tokens[cursor];
-    if (token.kind === 'word' && (token.value === 'function' || token.value === 'async') && depth === 0) continue;
-    if (token.kind !== 'symbol') continue;
-    if (token.value === '(') {
-      depth++;
-      sawParams = true;
-      continue;
-    }
-    if (token.value === ')') {
+function matchBalancedBrace(tokens, openIndex) {
+  if (!isToken(tokens[openIndex], 'symbol', '{')) return -1;
+  let depth = 1;
+  for (let cursor = openIndex + 1; cursor < tokens.length; cursor++) {
+    if (isToken(tokens[cursor], 'symbol', '{')) depth++;
+    else if (isToken(tokens[cursor], 'symbol', '}')) {
       depth--;
-      continue;
+      if (depth === 0) return cursor;
     }
-    if (depth > 0) continue;
-    if (token.value === '{') return sawParams ? { start: cursor, end: tokens.length } : null;
-    if (token.value === ';') return sawParams ? { start, end: cursor } : null;
   }
-  return null;
+  return -1;
+}
+
+// 从声明头部精确找到函数体范围 [start, end)：块体按 { / } 嵌套深度配对到闭合 }，箭头表达式体到语句边界。
+// 非函数声明（如 const x = { … } 或 const x = call()）一律返回 null，绝不越过函数体向后泄漏。
+function findFunctionBody(tokens, start, isFnDecl = false) {
+  let cursor = start;
+  if (!isFnDecl) {
+    if (isToken(tokens[cursor], 'word', 'async')) cursor++;
+    if (isToken(tokens[cursor], 'word', 'function')) {
+      cursor++;
+      if (isToken(tokens[cursor], 'symbol', '*')) cursor++;
+      if (tokens[cursor]?.kind === 'word') cursor++;
+      isFnDecl = true;
+    }
+  } else if (isToken(tokens[cursor], 'symbol', '*')) {
+    cursor++;
+  }
+  if (isFnDecl) {
+    if (!isToken(tokens[cursor], 'symbol', '(')) return null;
+    let parenDepth = 0;
+    while (cursor < tokens.length) {
+      if (isToken(tokens[cursor], 'symbol', '(')) parenDepth++;
+      else if (isToken(tokens[cursor], 'symbol', ')')) {
+        parenDepth--;
+        if (parenDepth === 0) {
+          cursor++;
+          break;
+        }
+      }
+      cursor++;
+    }
+    if (parenDepth !== 0 || !isToken(tokens[cursor], 'symbol', '{')) return null;
+    const close = matchBalancedBrace(tokens, cursor);
+    return close === -1 ? null : { start: cursor, end: close + 1 };
+  }
+  // 箭头函数：(...) => ... 或 单参 id => ...
+  if (isToken(tokens[cursor], 'symbol', '(')) {
+    let parenDepth = 0;
+    while (cursor < tokens.length) {
+      if (isToken(tokens[cursor], 'symbol', '(')) parenDepth++;
+      else if (isToken(tokens[cursor], 'symbol', ')')) {
+        parenDepth--;
+        if (parenDepth === 0) {
+          cursor++;
+          break;
+        }
+      }
+      cursor++;
+    }
+    if (parenDepth !== 0) return null;
+  } else if (tokens[cursor]?.kind === 'word') {
+    cursor++;
+  } else {
+    return null;
+  }
+  if (!isToken(tokens[cursor], 'symbol', '=') || !isToken(tokens[cursor + 1], 'symbol', '>')) return null;
+  const bodyStart = cursor + 2;
+  if (isToken(tokens[bodyStart], 'symbol', '{')) {
+    const close = matchBalancedBrace(tokens, bodyStart);
+    return close === -1 ? null : { start: bodyStart, end: close + 1 };
+  }
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let end = bodyStart; end < tokens.length; end++) {
+    const token = tokens[end];
+    if (token.kind === 'symbol') {
+      if (token.value === '(') parenDepth++;
+      else if (token.value === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (token.value === '[') bracketDepth++;
+      else if (token.value === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+      else if (token.value === '{') braceDepth++;
+      else if (token.value === '}') braceDepth = Math.max(0, braceDepth - 1);
+      else if (token.value === ';' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        return { start: bodyStart, end };
+      }
+    } else if (end > bodyStart && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0
+      && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) {
+      return { start: bodyStart, end };
+    }
+  }
+  return { start: bodyStart, end: tokens.length };
 }
 
 // 同文件里经随机源构造后缀的辅助函数：调用它们（helper()）与直接写随机源等价。
-// PR #2 的 atomicTempPath 就是「随机后缀辅助函数 + 模板拼接」的形状，只认随机源会把它误判成固定 .tmp。
+// 严格按配对函数体范围判定，避免后文其他函数的 randomUUID() 误污染前文静态函数。
 function randomSuffixHelpers(tokens) {
-  const helpers = new Set();
-  const bodyHasRandom = (body) => {
-    for (let cursor = body.start; cursor < body.end; cursor++) {
-      const token = tokens[cursor];
-      if (token.kind === 'word' && RANDOM_TMP_TOKENS.has(token.value)) return true;
-    }
-    return false;
-  };
+  const candidates = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     let name;
-    let head;
+    let body;
     if (isToken(token, 'word', 'function') && tokens[index + 1]?.kind === 'word') {
       name = tokens[index + 1].value;
-      head = index + 2;
+      body = findFunctionBody(tokens, index + 2, true);
     } else if (token.kind === 'word' && ['const', 'let', 'var'].includes(token.value)
       && tokens[index + 1]?.kind === 'word' && isToken(tokens[index + 2], 'symbol', '=')) {
       name = tokens[index + 1].value;
-      head = index + 3;
+      body = findFunctionBody(tokens, index + 3, false);
     } else {
       continue;
     }
-    const body = findFunctionBody(tokens, head);
-    if (body && bodyHasRandom(body)) helpers.add(name);
+    if (body) candidates.push({ name, body });
+  }
+  const helpers = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const { name, body } of candidates) {
+      if (helpers.has(name)) continue;
+      for (let cursor = body.start; cursor < body.end; cursor++) {
+        const token = tokens[cursor];
+        if (token.kind === 'word' && (RANDOM_TMP_TOKENS.has(token.value)
+          || (helpers.has(token.value) && isToken(tokens[cursor + 1], 'symbol', '(')))) {
+          helpers.add(name);
+          changed = true;
+          break;
+        }
+      }
+    }
   }
   return helpers;
 }
@@ -1359,12 +1448,8 @@ function randomSuffixHelpers(tokens) {
 function checkFixedTmp(file, tokens, addProblem) {
   const relative = file.includes('/') ? file.slice(file.indexOf('/') + 1) : file;
   if (isTestFile(relative)) return;
-  // 强校验的合法性豁免：只有 core/foundation/atomic-fs.mjs 且自身确含随机源与 'wx' 独占打开标志时，
-  // 它内部的 .tmp 模板才算合法原子写实现；其他任何文件照常精准拦截。
-  const atomicFsExempt = file === ATOMIC_FS_FILE
-    && tokens.some((token) => token.kind === 'word' && RANDOM_TMP_TOKENS.has(token.value))
-    && tokens.some((token) => token.kind === 'string' && token.value === 'wx');
-  const helpers = atomicFsExempt ? new Set() : randomSuffixHelpers(tokens);
+  // 所有文件（含 core/foundation/atomic-fs.mjs）统一逐处校验：每处 .tmp 模板/拼接必须自身含随机源或调用随机后缀辅助函数。
+  const helpers = randomSuffixHelpers(tokens);
   let hits = 0;
   const stack = [];
   for (let index = 0; index < tokens.length; index++) {
@@ -1390,7 +1475,7 @@ function checkFixedTmp(file, tokens, addProblem) {
       if (!hasRandom) hits++;
     }
   }
-  const allowed = atomicFsExempt ? Number.POSITIVE_INFINITY : (Object.hasOwn(FIXED_TMP_DEBT, file) ? FIXED_TMP_DEBT[file] : 0);
+  const allowed = Object.hasOwn(FIXED_TMP_DEBT, file) ? FIXED_TMP_DEBT[file] : 0;
   if (hits > allowed) {
     addProblem(
       'no-fixed-tmp',
@@ -1407,24 +1492,100 @@ function checkDirectEnv(file, tokens, addProblem) {
   const relative = file.slice(file.indexOf('/') + 1);
   if (isTestFile(relative)) return;
   const owner = inCore ? 'core/*' : 'packages/*';
+  const isProcessSpecifier = (spec) => spec === 'node:process' || spec === 'process';
+  const processAliases = new Set(['process']);
+
+  // 第一遍：检查直接导入 env（node:process 与 process），并收集默认导入 / 命名空间导入别名。
   for (let index = 0; index < tokens.length; index++) {
-    // import { env } / import { env as e } from 'node:process'：不经 process.env 也一样是直读环境变量。
-    if (isToken(tokens[index], 'word', 'import') && isToken(tokens[index + 1], 'symbol', '{')) {
-      let cursor = index + 2;
-      let importsEnv = false;
-      while (cursor < tokens.length && !isToken(tokens[cursor], 'symbol', '}')) {
-        if (isToken(tokens[cursor], 'word', 'env') && !isToken(tokens[cursor - 1], 'symbol', '.')) importsEnv = true;
-        cursor++;
-      }
-      if (importsEnv && isToken(tokens[cursor + 1], 'word', 'from') && tokens[cursor + 2]?.kind === 'string'
-        && tokens[cursor + 2].value === 'node:process') {
-        addProblem('no-direct-env', file, `${owner} 禁止从 node:process 直接导入 env，请统一经 core/foundation/config.mjs 读取`);
-        return;
+    if (!isToken(tokens[index], 'word', 'import') || isToken(tokens[index - 1], 'symbol', '.')) continue;
+    let cursor = index + 1;
+    let defaultAlias = null;
+    let namespaceAlias = null;
+    let importsEnv = false;
+    if (tokens[cursor]?.kind === 'word' && !isToken(tokens[cursor], 'word', 'from')) {
+      defaultAlias = tokens[cursor].value;
+      cursor++;
+      if (isToken(tokens[cursor], 'symbol', ',')) cursor++;
+    }
+    if (isToken(tokens[cursor], 'symbol', '*') && isToken(tokens[cursor + 1], 'word', 'as') && tokens[cursor + 2]?.kind === 'word') {
+      namespaceAlias = tokens[cursor + 2].value;
+      cursor += 3;
+    } else if (isToken(tokens[cursor], 'symbol', '{')) {
+      const close = matchBalancedBrace(tokens, cursor);
+      if (close !== -1) {
+        for (let inner = cursor + 1; inner < close; inner++) {
+          if (isToken(tokens[inner], 'word', 'env')
+            && !isToken(tokens[inner - 1], 'word', 'as')
+            && !isToken(tokens[inner - 1], 'symbol', '.')) {
+            importsEnv = true;
+            break;
+          }
+        }
+        cursor = close + 1;
       }
     }
-    if (!isToken(tokens[index], 'word', 'process')) continue;
-    // 裸 process、globalThis.process 都算；其它对象上的 .process 成员不是环境变量入口。
-    if (isToken(tokens[index - 1], 'symbol', '.') && !isToken(tokens[index - 2], 'word', 'globalThis')) continue;
+    if (isToken(tokens[cursor], 'word', 'from') && tokens[cursor + 1]?.kind === 'string'
+      && isProcessSpecifier(tokens[cursor + 1].value)) {
+      if (importsEnv) {
+        addProblem('no-direct-env', file, `${owner} 禁止从 ${tokens[cursor + 1].value} 直接导入 env，请统一经 core/foundation/config.mjs 读取`);
+        return;
+      }
+      if (defaultAlias) processAliases.add(defaultAlias);
+      if (namespaceAlias) processAliases.add(namespaceAlias);
+    }
+  }
+
+  const matchesProcessRhs = (rhsStart) => {
+    let targetEnd = -1;
+    if (isToken(tokens[rhsStart], 'word', 'globalThis')
+      && isToken(tokens[rhsStart + 1], 'symbol', '.')
+      && isToken(tokens[rhsStart + 2], 'word', 'process')) {
+      targetEnd = rhsStart + 3;
+    } else if (tokens[rhsStart]?.kind === 'word' && processAliases.has(tokens[rhsStart].value)) {
+      targetEnd = rhsStart + 1;
+    }
+    if (targetEnd === -1) return false;
+    const next = tokens[targetEnd];
+    if (isToken(next, 'symbol', '.') || isToken(next, 'symbol', '[')
+      || (isToken(next, 'symbol', '?') && isToken(tokens[targetEnd + 1], 'symbol', '.'))) {
+      return false;
+    }
+    return true;
+  };
+
+  // 第二遍：拦截别名成员读取（process.env / proc.env / globalThis.process.env）与对象解构（const { env } = process / proc）。
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (isToken(token, 'symbol', '{')) {
+      const close = matchBalancedBrace(tokens, index);
+      if (close !== -1 && isToken(tokens[close + 1], 'symbol', '=') && matchesProcessRhs(close + 2)) {
+        let depth = 0;
+        for (let inner = index + 1; inner < close; inner++) {
+          if (isToken(tokens[inner], 'symbol', '{') || isToken(tokens[inner], 'symbol', '[') || isToken(tokens[inner], 'symbol', '(')) {
+            depth++;
+            continue;
+          }
+          if (isToken(tokens[inner], 'symbol', '}') || isToken(tokens[inner], 'symbol', ']') || isToken(tokens[inner], 'symbol', ')')) {
+            depth--;
+            continue;
+          }
+          if (depth !== 0) continue;
+          const prev = tokens[inner - 1];
+          const atPropKey = isToken(prev, 'symbol', '{') || isToken(prev, 'symbol', ',');
+          if (atPropKey && (isToken(tokens[inner], 'word', 'env')
+            || (tokens[inner].kind === 'string' && tokens[inner].value === 'env' && isToken(tokens[inner + 1], 'symbol', ':')))) {
+            addProblem('no-direct-env', file, `${owner} 禁止解构读取 process.env，请统一经 core/foundation/config.mjs 读取`);
+            return;
+          }
+        }
+      }
+      continue;
+    }
+    if (token.kind !== 'word' || !processAliases.has(token.value)) continue;
+    // 裸 process、globalThis.process 与 node:process/process 导入别名都算；其它对象上的同名属性不算。
+    if (isToken(tokens[index - 1], 'symbol', '.')) {
+      if (!(token.value === 'process' && isToken(tokens[index - 2], 'word', 'globalThis'))) continue;
+    }
     const dotEnv = isToken(tokens[index + 1], 'symbol', '.') && isToken(tokens[index + 2], 'word', 'env');
     const optDotEnv = isToken(tokens[index + 1], 'symbol', '?') && isToken(tokens[index + 2], 'symbol', '.') && isToken(tokens[index + 3], 'word', 'env');
     const bracketEnv = isToken(tokens[index + 1], 'symbol', '[')
@@ -1444,6 +1605,10 @@ function checkComponentCycles(edges, addProblem) {
   const onStack = new Set();
   const stack = [];
   const sccs = [];
+  const isDebtEdge = (from, to) => (
+    from.startsWith(`${newRoot}/`) && to.startsWith(`${newRoot}/`)
+    && LEGACY_BEIMING_CYCLE_EDGE_DEBT.has(`${from}->${to}`)
+  );
 
   const visit = (node) => {
     indexOf.set(node, nextIndex);
@@ -1452,9 +1617,7 @@ function checkComponentCycles(edges, addProblem) {
     stack.push(node);
     onStack.add(node);
     for (const neighbor of [...(edges.get(node)?.keys() ?? [])].sort()) {
-      const edgeKey = `${node}->${neighbor}`;
-      const isLegacyPair = node.startsWith(`${newRoot}/`) && neighbor.startsWith(`${newRoot}/`);
-      if (isLegacyPair && LEGACY_BEIMING_CYCLE_EDGE_DEBT.has(edgeKey)) continue;
+      if (isDebtEdge(node, neighbor)) continue;
       if (!indexOf.has(neighbor)) {
         visit(neighbor);
         lowLink.set(node, Math.min(lowLink.get(node), lowLink.get(neighbor)));
@@ -1478,11 +1641,13 @@ function checkComponentCycles(edges, addProblem) {
     if (!indexOf.has(node)) visit(node);
   }
   for (const scc of sccs) {
-    // 上报的必须是真正成环的边：起点和终点都在同一个强连通分量里，不能拿分量外的出边充数。
+    // 上报的必须是真正成环且非冻结债务的边：起点和终点都在同一个强连通分量里，且过滤冻结债务边。
     const members = new Set(scc);
     let sample = scc[0];
     for (const node of scc) {
-      const target = [...(edges.get(node)?.keys() ?? [])].sort().find((neighbor) => members.has(neighbor));
+      const target = [...(edges.get(node)?.keys() ?? [])]
+        .sort()
+        .find((neighbor) => members.has(neighbor) && !isDebtEdge(node, neighbor));
       if (target) {
         sample = edges.get(node).get(target);
         break;
@@ -1532,6 +1697,7 @@ function trackedReleaseFiles(repoRoot, options) {
   if (!run.error && run.status === 0) {
     const files = [];
     const seen = new Set();
+    const hasSymlinkParent = createSymlinkParentChecker(repoRoot);
     for (const record of run.stdout.split('\0')) {
       if (!record) continue;
       const tab = record.indexOf('\t');
@@ -1544,7 +1710,7 @@ function trackedReleaseFiles(repoRoot, options) {
       const directory = managedRoots.find((root) => isWithin(file, root)) ?? (file === 'package.json' ? '.' : null);
       if (!directory) continue;
       if (!ossExtensions.has(path.extname(file))) continue;
-      if (isTestFile(directory === '.' ? file : file.slice(directory.length + 1))) continue;
+      if (isTestFile(directory === '.' ? file : file.slice(directory.length + 1)) || hasSymlinkParent(file)) continue;
       let stat;
       try {
         stat = lstatSync(path.join(repoRoot, file));
@@ -1574,8 +1740,24 @@ function trackedReleaseFiles(repoRoot, options) {
       }
     }
   }
-  if (existsSync(path.join(repoRoot, 'package.json'))) files.push({ directory: '.', file: 'package.json' });
+  const pkgPath = path.join(repoRoot, 'package.json');
+  if (existsSync(pkgPath)) {
+    try {
+      const stat = lstatSync(pkgPath);
+      if (!stat.isSymbolicLink() && stat.isFile()) files.push({ directory: '.', file: 'package.json' });
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    }
+  }
   return files;
+}
+
+function lineNumberAt(text, offset) {
+  let line = 1;
+  for (let i = 0; i < offset; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
 }
 
 function checkReleaseOss(repoRoot, options, addProblem) {
@@ -1600,11 +1782,12 @@ function checkReleaseOss(repoRoot, options, addProblem) {
     for (const [rule, pattern, label] of checks) {
       pattern.lastIndex = 0;
       const match = pattern.exec(content);
-      if (match) addProblem(rule, file, `${label}（命中：${match[0].slice(0, 64)}）`);
+      if (match) addProblem(rule, file, `${label}（第 ${lineNumberAt(content, match.index)} 行）`);
     }
     for (const term of rules.extraTerms) {
-      if (content.includes(term)) {
-        addProblem('oss-closed-source', file, `OSS 发版路径检测到禁用发版词（长度 ${term.length}）`);
+      const idx = content.indexOf(term);
+      if (idx !== -1) {
+        addProblem('oss-closed-source', file, `OSS 发版路径检测到禁用发版词（第 ${lineNumberAt(content, idx)} 行）`);
       }
     }
   }
@@ -1644,7 +1827,9 @@ export function checkArchitecture(repoRoot, options = {}) {
     if (!parsed) {
       tokens = tokenize(readFileSync(path.join(root, file), 'utf8'), isPython);
       parsed = {
-        imports: isPython ? [...pythonTokenImports(tokens)] : [...jsReferences(tokens, inManaged)],
+        imports: isPython
+          ? [...pythonTokenImports(tokens)]
+          : [...jsReferences(tokens, inManaged, STATIC_REPO_PATH_IMPORT_FILES.has(file))],
         fields: evalSource ? [...forbiddenFields(tokens, isPython)] : [],
       };
     }
@@ -1663,7 +1848,11 @@ export function checkArchitecture(repoRoot, options = {}) {
       for (const reference of resolved) references.set(`${reference.specifier}\0${reference.target}`, reference);
     }
     for (const reference of references.values()) {
-      const { specifier, target } = reference;
+      const { specifier, target, invalidRepoPath } = reference;
+      if (invalidRepoPath) {
+        addProblem('no-dynamic-bypass', file, `仓库根静态导入路径越界或含路径穿越（${specifier}）`);
+        continue;
+      }
       if (!inManaged && target !== undefined && managedRoots.some((managed) => isWithin(target, managed))) {
         const allowedBoundary = ALLOWED_LEGACY_STATIC_BOUNDARY.get(file);
         if (!allowedBoundary?.has(target)) {

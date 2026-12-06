@@ -868,3 +868,163 @@ test('P2 回归：Windows 盘符（双反斜杠 / 小写）、packages/* 直读�
     assert.ok(result.problems.some((p) => p.rule === 'eval-debt-growth' && p.file === budgetFile), JSON.stringify(result.problems));
   });
 });
+
+test('R3 负向变异一（P1-4）：staticRepoPathImport 仅限 tools/nightly/rebuild.mjs，core/* 与路径穿越一律 exit 1 拦截', () => {
+  // 1) core/foundation/ 注入路径穿越 import(pathToFileURL(path.join(REPO, '../work.mjs')).href) 必返回 exit 1
+  withFixture(({ root, put }) => {
+    put('core/foundation/bypass-up.mjs', [
+      "import path from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      "const REPO = process.cwd();",
+      "export const load = () => import(pathToFileURL(path.join(REPO, '../work.mjs')).href);",
+    ].join('\n'));
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-dynamic-bypass' && p.file === 'core/foundation/bypass-up.mjs'), JSON.stringify(parsed.problems));
+  });
+
+  // 2) core/foundation/ 注入同层任意 REPO 目标同样必返回 exit 1 拦截（绝不允许借 staticRepoPathImport 绕过）
+  withFixture(({ root, put }) => {
+    put('core/foundation/helper.mjs', 'export const ok = 1;\n');
+    put('core/foundation/bypass-same.mjs', [
+      "import path from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      "const REPO = '.';",
+      "export const load = () => import(pathToFileURL(path.join(REPO, 'core/foundation/helper.mjs')).href);",
+    ].join('\n'));
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-dynamic-bypass' && p.file === 'core/foundation/bypass-same.mjs'), JSON.stringify(parsed.problems));
+  });
+
+  // 3) 即使在 tools/nightly/rebuild.mjs 里，路径穿越（..）或越出仓库根目标也必须显式报错 exit 1
+  withFixture(({ root, put }) => {
+    put('tools/nightly/rebuild.mjs', [
+      "import path from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      "const REPO = '.';",
+      "export const load = () => import(pathToFileURL(path.join(REPO, '../work.mjs')).href);",
+    ].join('\n'));
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-dynamic-bypass' && p.file === 'tools/nightly/rebuild.mjs'), JSON.stringify(parsed.problems));
+  });
+
+  // 4) 正向对照：tools/nightly/rebuild.mjs 引用受审静态目标放行
+  withFixture(({ root, put }) => {
+    put('beiming/kernel/eval/input.mjs', 'export const ok = 1;\n');
+    put('tools/nightly/rebuild.mjs', [
+      "import path from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      "const REPO = '.';",
+      "export const load = () => import(pathToFileURL(path.join(REPO, 'beiming/kernel/eval/input.mjs')).href);",
+    ].join('\n'));
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+  });
+});
+
+test('R3 负向变异二（P1-3 / M1A）：findFunctionBody 精确配对闭合 }，后文 randomUUID() 不得洗白前文静态 helper 与 atomic-fs 固定 .tmp', () => {
+  // M1A 复现：前文静态函数 fixedTag() + `${f}.${fixedTag()}.tmp` + 后文 randomUUID() 必须返回 exit 1
+  withFixture(({ root, put }) => {
+    put('core/foundation/m1a.mjs', [
+      "import { randomUUID } from 'node:crypto';",
+      "function fixedTag() { return 'static'; }",
+      'export const badTmp = (f) => `${f}.${fixedTag()}.tmp`;',
+      'export const later = () => randomUUID();',
+    ].join('\n'));
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-fixed-tmp' && p.file === 'core/foundation/m1a.mjs'), JSON.stringify(parsed.problems));
+  });
+
+  // 同文件无分号箭头函数同样不得吞并后文 randomUUID()
+  withFixture(({ root, put }) => {
+    put('core/foundation/m1a-arrow.mjs', [
+      "import { randomUUID } from 'node:crypto';",
+      "const fixedTag = () => 'static'",
+      'export const badTmp = (f) => `${f}.${fixedTag()}.tmp`',
+      'export const later = () => randomUUID();',
+    ].join('\n'));
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'no-fixed-tmp' && p.file === 'core/foundation/m1a-arrow.mjs'), JSON.stringify(result.problems));
+  });
+
+  // atomic-fs.mjs 中合法随机后缀模板通过，但同文件另一处固定 ${file}.tmp 仍必须精准拦截
+  withFixture(({ root, put }) => {
+    put('core/foundation/atomic-fs.mjs', [
+      "import { randomBytes } from 'node:crypto';",
+      "import { openSync } from 'node:fs';",
+      "const suffix = () => randomBytes(8).toString('hex');",
+      'export const atomicTempPath = (file) => `${file}.${suffix()}.tmp`;',
+      'export const leakedFixed = (file) => `${file}.tmp`;',
+      "export const openExclusive = (p) => openSync(p, 'wx');",
+    ].join('\n'));
+    const problems = checkArchitecture(root).problems.filter((p) => p.rule === 'no-fixed-tmp');
+    assert.deepEqual(problems.map((p) => p.file), ['core/foundation/atomic-fs.mjs']);
+  });
+});
+
+test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符号链接父目录、环样本过滤债务边、OSS 日志不回显原串', () => {
+  // P2-4：三种 env 绕过形态全部拦截，且不误伤 const { argv } = process
+  withFixture(({ root, put }) => {
+    put('core/kernel/env-bare-process.mjs', "import { env } from 'process';\nexport const x = env.BM_MODE;\n");
+    put('core/kernel/env-ns.mjs', "import * as proc from 'node:process';\nexport const x = proc.env.BM_MODE;\n");
+    put('packages/audio/env-destructure.mjs', 'const { env } = process;\nexport const x = env.BM_MODE;\n');
+    put('core/kernel/argv-only.mjs', 'const { argv } = process;\nexport const x = argv;\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    for (const file of ['core/kernel/env-bare-process.mjs', 'core/kernel/env-ns.mjs', 'packages/audio/env-destructure.mjs']) {
+      assert.ok(result.problems.some((p) => p.rule === 'no-direct-env' && p.file === file), `${file} 应报 no-direct-env：${JSON.stringify(result.problems)}`);
+    }
+    assert.ok(!result.problems.some((p) => p.file === 'core/kernel/argv-only.mjs'), JSON.stringify(result.problems));
+  });
+
+  // P2-2 + P3-3：trackedReleaseFiles 跳过符号链接父目录；OSS 日志只报行号不回显敏感原串
+  withFixture(({ root, put }) => {
+    const fakePath = ['/', 'Users', '/', 'secret-alice', '/', 'repo'].join('');
+    const fakeIp = ['192', '168', '99', '77'].join('.');
+    put('core/kernel/leak.mjs', `// line 1\nexport const dir = "${fakePath}";\nexport const ip = "${fakeIp}";\n`);
+    const extDir = mkdtempSync(path.join(os.tmpdir(), 'beiming-oss-ext-'));
+    try {
+      writeFileSync(path.join(extDir, 'ext.mjs'), `export const leak = "${fakePath}";\n`);
+      symlinkSync(extDir, path.join(root, 'core/kernel/linked-dir'), process.platform === 'win32' ? 'junction' : 'dir');
+      const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+      assert.equal(run.status, 1, run.stdout + run.stderr);
+      const parsed = JSON.parse(run.stdout);
+      const hostProblem = parsed.problems.find((p) => p.rule === 'oss-host-path' && p.file === 'core/kernel/leak.mjs');
+      const ipProblem = parsed.problems.find((p) => p.rule === 'oss-private-ip' && p.file === 'core/kernel/leak.mjs');
+      assert.ok(hostProblem, JSON.stringify(parsed.problems));
+      assert.ok(ipProblem, JSON.stringify(parsed.problems));
+      assert.match(hostProblem.message, /第 2 行/);
+      assert.match(ipProblem.message, /第 3 行/);
+      assert.ok(!hostProblem.message.includes('secret-alice'), `不应回显敏感路径片段：${hostProblem.message}`);
+      assert.ok(!ipProblem.message.includes(fakeIp), `不应回显敏感内网 IP：${ipProblem.message}`);
+      assert.ok(!parsed.problems.some((p) => p.file.includes('linked-dir')), JSON.stringify(parsed.problems));
+    } finally {
+      rmSync(extDir, { recursive: true, force: true });
+    }
+  });
+
+  // P2-6：环样本边必须跳过冻结债务边（beiming/cards->beiming/bench 是冻结债务，不应被当成新环样本）
+  withFixture(({ root, put, setOwnership, setSizeBudget }) => {
+    const entries = [...registered, 'cards', 'bench'];
+    setOwnership(entries);
+    setSizeBudget(defaultBudgetFor(entries));
+    // 既有冻结债务边：cards -> bench
+    put('beiming/cards/debt.mjs', "import '../bench/b.mjs';\nexport const d = 1;\n");
+    // 新增的真正成环边：cards -> api -> bench -> cards
+    put('beiming/cards/new-edge.mjs', "import '../api/public.mjs';\nexport const n = 1;\n");
+    put('beiming/api/public.mjs', "import '../bench/b.mjs';\nexport const p = 1;\n");
+    put('beiming/bench/b.mjs', "import '../cards/new-edge.mjs';\nexport const b = 1;\n");
+    const result = checkArchitecture(root);
+    const cycles = result.problems.filter((p) => p.rule === 'dag-cycle');
+    assert.equal(cycles.length, 1, JSON.stringify(result.problems));
+    assert.notEqual(cycles[0].file, 'beiming/cards/debt.mjs', '环样本边不得取冻结债务边文件');
+  });
+});
