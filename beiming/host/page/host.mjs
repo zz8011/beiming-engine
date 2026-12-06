@@ -1,9 +1,9 @@
 // 页面宿主（node 一侧）：three 帧源对上层的接口就在这里。起本机静态服务和无头、静音的浏览器；
 // open 开一个新页面装载镜头，render 让页面出一帧、把读回的各层写成层文件、交回元数据和层引用。页面一侧在 runtime.js。
 import { createHash } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { realpathSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RenderError } from './errors.mjs';
@@ -15,12 +15,18 @@ import { coverage2x, HALF_FLOATS } from '../../sources/three/source.js';
 import { writeExr } from '../../verify/exr/exr.mjs';
 import { planProbe, planProbes, withProbeCaps } from '../../sources/scene-probe-plan.mjs';
 import { createBinaryFrameChannel } from '../../../core/backends/page/binary-channel.mjs';
+import { startFrameHttpServer } from '../../../core/backends/page/http-server.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 // 页面只拿得到这两处：本系统的代码，和 0.187.0 的 three；另外只读放行仓库锁定的字体子集（fonts/ 下的 woff2，以及 routes/c-style/fonts/ 下的 woff2 与 fonts.json，许可和脚本拿不到）
 const SERVED = ['beiming/', 'node_modules/three-webgpu/build/'];
 // 前置兼容 core/kernel/ 挂载点：只放行 .js/.mjs，符号链接与扩展名照旧过 realpathSync.native 校验
 const KERNEL = 'core/kernel/';
+const FRAME_POST = 'core/backends/page/post-frame.mjs';
+const FRAME_LAYERS = {
+  color: ['f32', ['R', 'G', 'B', 'A']], depth: ['f32', ['Z']],
+  normal: ['f32', ['X', 'Y', 'Z']], objectId: ['u32', ['id']],
+};
 const FONTS = 'fonts/', TITLE_FONTS = 'routes/c-style/fonts/';
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.woff2': 'font/woff2' };
 // 带错误码的错在页面里换成普通对象再过来：错误码过不了页面和 node 之间的序列化
@@ -63,13 +69,17 @@ export function resolveServed(urlPath, repo = REPO) {
   const abs = resolve(repo, path);
   const at = relative(repo, abs).split(sep).join('/'), ext = extname(abs);
   const dir = (MIME[ext] && SERVED.find((d) => at.startsWith(d)))
+    || (at === FRAME_POST && 'core/backends/page/')
     || ((ext === '.js' || ext === '.mjs') && at.startsWith(KERNEL) && KERNEL)
     || (ext === '.woff2' && at.startsWith(FONTS) && FONTS)
     || ((ext === '.woff2' || at === `${TITLE_FONTS}fonts.json`) && at.startsWith(TITLE_FONTS) && TITLE_FONTS);
   if (!dir) return null;
   try {
     const real = realpathSync.native(abs);
-    if (!real.startsWith(realpathSync.native(resolve(repo, dir)) + sep) || extname(real) !== ext) return null;
+    const root = realpathSync.native(resolve(repo, dir));
+    if (at.startsWith('core/') && root !== resolve(realpathSync.native(repo), dir)) return null;
+    if (at === FRAME_POST && real !== join(root, 'post-frame.mjs')) return null;
+    if (!real.startsWith(root + sep) || extname(real) !== ext) return null;
     if (dir === TITLE_FONTS && ext === '.json' && !real.endsWith(`${sep}fonts.json`)) return null;
     return real;
   } catch { return null; }
@@ -78,27 +88,21 @@ export function resolveServed(urlPath, repo = REPO) {
 /** 起本机静态服务（只绑 127.0.0.1）。repo 是仓库根，只有测试会换 */
 export async function startServer(repo = REPO) {
   const frameChannel = createBinaryFrameChannel();
-  const server = createServer({ highWaterMark: 1024 * 1024 }, async (req, res) => {
-    if (await frameChannel.handle(req, res)) return;
-    if (req.url === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE);
-    const file = resolveServed(req.url, repo);
+  const server = await startFrameHttpServer(frameChannel.handle, async (url) => {
+    if (url === '/') return { headers: { 'content-type': 'text/html' }, body: PAGE };
+    const file = resolveServed(url, repo);
     const body = file && await readFile(file).catch(() => null);
-    if (!body) return res.writeHead(404).end();
-    res.writeHead(200, { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' }).end(body);
+    return body && { headers: { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' }, body };
   });
-  server.on('connection', (socket) => socket.setNoDelay(true));
-  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   let closing = null;
+  channel('beiming.frame-http.listening').publish({ origin: server.origin, transport: server.transport });
   return {
-    origin: `http://127.0.0.1:${server.address().port}`,
+    origin: server.origin,
     frameChannel,
-    close: () => (closing ??= new Promise((ok) => {
+    close: () => (closing ??= (async () => {
       frameChannel.clear();
-      if (!server.listening) return ok();
-      server.close(ok);
-      server.closeIdleConnections?.();
-      server.closeAllConnections?.();
-    })),
+      await server.close();
+    })()),
   };
 }
 
@@ -181,11 +185,6 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
     }
     let manifest, names, probes;
     try {
-      await page.exposeBinding('__beimingFrameBridge', (_source, frameBase, name, encoded) => {
-        const prefix = `${server.origin}/__beiming/frame/`;
-        if (typeof frameBase !== 'string' || !frameBase.startsWith(prefix)) throw new Error('非法二进制帧桥地址');
-        server.frameChannel.deliver(frameBase.slice(prefix.length), name, new Uint8Array(Buffer.from(encoded, 'base64')));
-      });
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await raceAbort(page.goto(`${server.origin}/`), effOpenSignal);
@@ -217,52 +216,67 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
         effRenderSignal?.throwIfAborted();
         // 进页面之前先在这边判一遍：Date、Map 这类实例过序列化会变成 {}，显式 null 也不能被吞成没写。
         // 进页面的是判过的那份纯数据快照，不是调用方的原对象：原型上的值、不可枚举的键过序列化会丢，两边要读到同一份
-        const { renderOpts } = planRender(CAPS, input.shot, input.output.size, env.tier, opts, want, locked);
+        const { renderOpts, layers: expectedLayers, size } = planRender(CAPS, input.shot, input.output.size, env.tier, opts, want, locked);
         const transferId = server.frameChannel.newId();
+        const received = new Map();
         try {
-          await raceAbort(page.evaluate((frameBase) => { globalThis.__beimingTransport = { frameBase }; }, `${server.origin}/__beiming/frame/${transferId}`), effRenderSignal);
           const res = await raceAbort(
-            page.evaluate(([frame, o, w, p]) => window.__session.render(frame, o, w, p), [f, renderOpts, want, probes]),
+            page.evaluate((args) => window.__session.render(...args), [f, renderOpts, want, { probes, transferId }]),
             effRenderSignal,
           );
           effRenderSignal?.throwIfAborted();
           if (!res.ok) throw new SourceError(res.code, res.message);
           const dir = `r${pad(renders++, 3)}-f${pad(f, 4)}`, layers = {}, channels = {};
           const save = async (file, bytes) => { await writeFile(join(env.workspace, file), bytes); return { file, hash: `sha256:${sha256(bytes)}` }; };
-          const use = async (name, consume) => {
+          const receive = (name, length) => {
             const bytes = server.frameChannel.take(transferId, name);
-            try { return await consume(bytes); } finally { server.frameChannel.release(bytes); }
+            received.set(name, bytes);
+            if (bytes.length !== length) throw new Error(`帧层 ${name} 字节数应为 ${length}，实收 ${bytes.length}`);
           };
+          if (Object.keys(res.layers).length !== expectedLayers.length) throw new Error('帧层数量与请求不符');
+          const pixels = size[0] * size[1];
+          for (const name of expectedLayers) {
+            const layer = res.layers[name], [type, components] = FRAME_LAYERS[name];
+            if (layer?.transfer !== name || layer.type !== type || JSON.stringify(layer.components) !== JSON.stringify(components)
+              || JSON.stringify(layer.size) !== JSON.stringify(size)) throw new Error(`帧层 ${name} 描述与请求不符`);
+            receive(name, pixels * components.length * 4);
+          }
+          const extras = [];
+          if (input.shot.colorRef === 'scene' && expectedLayers.includes('color')) {
+            extras.push(['rgba16f', pixels * 8]);
+            if (expectedLayers.includes('objectId')) extras.push(['objectId2x', pixels * 16]);
+          }
+          if (Object.keys(res.extra ?? {}).length !== extras.length) throw new Error('附加帧层数量与请求不符');
+          for (const [name, length] of extras) {
+            if (res.extra[name]?.transfer !== name) throw new Error(`附加帧层 ${name} 描述与请求不符`);
+            receive(name, length);
+          }
+          if (received.size) await mkdir(join(env.workspace, dir), { recursive: true });
           for (const [name, l] of Object.entries(res.layers)) {
-            await use(l.transfer, async (bytes) => {
-              await mkdir(join(env.workspace, dir), { recursive: true });
-              const { file, hash } = await save(`${dir}/${name}.${l.type}`, bytes);
-              layers[name] = { file, shape: [l.size[1], l.size[0], l.components.length], components: l.components, hash };
-              // EXR 里辅助层的通道照输出通道契约的名字（depth.Z、objectId.id、normal.X…），数就是层文件里的；颜色另取半浮点读回的
-              if (res.extra && name !== 'color') {
-                const data = typed(l.type === 'u32' ? Uint32Array : Float32Array, bytes);
-                l.components.forEach((c, at) => { channels[`${name}.${c}`] = plane(data, l.components.length, at); });
-              }
-            });
+            const bytes = received.get(name);
+            const { file, hash } = await save(`${dir}/${name}.${l.type}`, bytes);
+            layers[name] = { file, shape: [l.size[1], l.size[0], l.components.length], components: l.components, hash };
+            if (res.extra && name !== 'color') {
+              const data = typed(l.type === 'u32' ? Uint32Array : Float32Array, bytes);
+              l.components.forEach((c, at) => { channels[`${name}.${c}`] = plane(data, l.components.length, at); });
+            }
           }
           if (!res.extra) return { meta: res.meta, layers };
 
           // 场景参考通路：页面送出来的半浮点成片解成数，连同这一帧的辅助层落成一个线性的 EXR（32 位浮点通道，不压缩）
           const [w, h] = res.layers.color.size;
-          await use(res.extra.rgba16f.transfer, async (bytes) => {
-            const half = typed(Uint16Array, bytes);
-            ['R', 'G', 'B', 'A'].forEach((c, at) => { channels[`color.${c}`] = plane(half, 4, at, HALF_FLOATS); });
-          });
+          const half = typed(Uint16Array, received.get('rgba16f'));
+          ['R', 'G', 'B', 'A'].forEach((c, at) => { channels[`color.${c}`] = plane(half, 4, at, HALF_FLOATS); });
           let objectId2x;
           if (res.extra.objectId2x) {
-            await use(res.extra.objectId2x.transfer, async (bytes) => {
-              objectId2x = { ...await save(`${dir}/objectId2x.u32`, bytes), shape: [2 * h, 2 * w, 1], components: ['id'] };
-              channels['objectId2x.coverage'] = coverage2x(channels['objectId.id'], typed(Uint32Array, bytes), [w, h]);
-            });
+            const bytes = received.get('objectId2x');
+            objectId2x = { ...await save(`${dir}/objectId2x.u32`, bytes), shape: [2 * h, 2 * w, 1], components: ['id'] };
+            channels['objectId2x.coverage'] = coverage2x(channels['objectId.id'], typed(Uint32Array, bytes), [w, h]);
           }
           const exr = { ...await save(`${dir}/frame.exr`, writeExr({ width: w, height: h, channels })), channels: Object.keys(channels).sort() };
           return { meta: res.meta, layers, exr, ...(objectId2x && { objectId2x }) };
         } finally {
+          for (const bytes of received.values()) server.frameChannel.release(bytes);
           server.frameChannel.drop(transferId);
         }
       },

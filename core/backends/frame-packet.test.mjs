@@ -27,6 +27,8 @@ test('FramePacket 对错误形状报 contract.bad-frame-packet，不把坏帧当
   bad(raw({ width: 0 }));
   bad(raw({ colorSpace: 'bt709' }));
   bad(raw({ format: 'rgba16f' }));
+  bad(raw({ pixels: { constructor: Uint8Array, length: 8 } }));
+  bad(raw({ aux: new Map([['depth', { constructor: Float32Array, length: 2 }]]) }));
   bad(raw({ pixels: new Uint8Array(7) }));
   bad(raw({ aux: new Map([['normal', new Float32Array(2)]]) }));
   bad(raw({ aux: new Map([['depth', new Uint32Array(2)]]) }));

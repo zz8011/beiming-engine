@@ -1,8 +1,7 @@
 // 统一内存帧流：后端只交内存里的像素和按需辅助层，不做 Base64，也不强制落盘。
 const FORMATS = new Set(['rgba16f', 'rgba8', 'gbrpf32le']);
 const COLOR_SPACES = new Set(['linear-rec709', 'srgb']);
-const PIXEL_TYPES = new Set([Uint8Array, Uint16Array, Float32Array]);
-const AUX_TYPES = new Set([Float32Array, Uint32Array]);
+const PIXEL_TYPES = { rgba8: Uint8Array, rgba16f: Uint16Array, gbrpf32le: Float32Array };
 
 function fail(message) {
   throw Object.assign(new Error(message), { code: 'contract.bad-frame-packet' });
@@ -20,23 +19,21 @@ export function assertFramePacket(packet) {
   positiveInteger(packet.height, 'height');
   if (!COLOR_SPACES.has(packet.colorSpace)) fail(`colorSpace 必须是 ${[...COLOR_SPACES].join(' 或 ')}，给的是 ${String(packet.colorSpace)}`);
   if (!FORMATS.has(packet.format)) fail(`format 必须是 ${[...FORMATS].join('、')}，给的是 ${String(packet.format)}`);
-  if (!PIXEL_TYPES.has(packet.pixels?.constructor)) fail('pixels 必须是 Uint8Array、Uint16Array 或 Float32Array');
+  const PixelType = PIXEL_TYPES[packet.format];
+  if (!ArrayBuffer.isView(packet.pixels) || !(packet.pixels instanceof PixelType)) fail(`${packet.format} 的 pixels 必须是 ${PixelType.name}`);
 
   const channels = packet.format === 'gbrpf32le' ? 3 : 4;
   const expected = packet.width * packet.height * channels;
   if (packet.pixels.length !== expected) fail(`pixels 长度必须是 ${expected}，给的是 ${packet.pixels.length}`);
-  if (packet.format === 'rgba8' && packet.pixels.constructor !== Uint8Array) fail('rgba8 的 pixels 必须是 Uint8Array');
-  if (packet.format === 'rgba16f' && packet.pixels.constructor !== Uint16Array) fail('rgba16f 的 pixels 必须是 Uint16Array');
-  if (packet.format === 'gbrpf32le' && packet.pixels.constructor !== Float32Array) fail('gbrpf32le 的 pixels 必须是 Float32Array');
 
   if (packet.aux !== undefined) {
     if (!(packet.aux instanceof Map)) fail('aux 必须是 Map');
     for (const [name, data] of packet.aux) {
       if (typeof name !== 'string' || !name) fail('aux 的层名必须是非空字符串');
-      if (!AUX_TYPES.has(data?.constructor)) fail(`aux ${name} 必须是 Float32Array 或 Uint32Array`);
+      if (!ArrayBuffer.isView(data) || !(data instanceof Float32Array || data instanceof Uint32Array)) fail(`aux ${name} 必须是 Float32Array 或 Uint32Array`);
       const components = name === 'normal' ? 3 : name === 'motion' ? 2 : 1;
-      if (['depth', 'normal', 'motion'].includes(name) && data?.constructor !== Float32Array) fail(`aux ${name} 必须是 Float32Array`);
-      if (name === 'objectId' && data?.constructor !== Uint32Array) fail('aux objectId 必须是 Uint32Array');
+      if (['depth', 'normal', 'motion'].includes(name) && !(data instanceof Float32Array)) fail(`aux ${name} 必须是 Float32Array`);
+      if (name === 'objectId' && !(data instanceof Uint32Array)) fail('aux objectId 必须是 Uint32Array');
       if (data.length !== packet.width * packet.height * components) fail(`aux ${name} 长度必须是 ${packet.width * packet.height * components}，给的是 ${data.length}`);
     }
   }

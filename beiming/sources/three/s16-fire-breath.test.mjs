@@ -106,7 +106,7 @@ async function withPage(t, run) {
       });
       await page.goto(server.origin);
       await page.waitForFunction(() => typeof window.__open === 'function');
-      await run(page, server.origin);
+      await run(page, server.origin, server.frameChannel);
       assert.deepEqual(errors, [], '不接受着色器编译失败后继续画出的像素');
     } finally {
       await server.close();
@@ -116,13 +116,12 @@ async function withPage(t, run) {
   }
 }
 
-const view = (b64, T) => {
-  const bytes = Buffer.from(b64, 'base64');
+const view = (bytes, T) => {
   return new T(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 };
 
 test('页面场景参考：HDR/深度纹理、2 倍实体编号及同帧乱序复渲', async (t) =>
-  withPage(t, async (page, origin) => {
+  withPage(t, async (page, origin, channel) => {
     const input = shotInput(film, shot.id);
     input.output.size = size;
     const cards = await loadCards(shot.cards.map((c) => library[c.use.split('@')[0]].dir));
@@ -133,7 +132,15 @@ test('页面场景参考：HDR/深度纹理、2 倍实体编号及同帧乱序�
       filmBase: origin + base,
     });
     assert.equal(opened.ok, true, JSON.stringify(opened));
-    const draw = (f) => page.evaluate((f) => window.__session.render(f, {}, ['color', 'depth', 'objectId']), f);
+    const draw = async (frame) => {
+      const id = channel.newId();
+      try {
+        const result = await page.evaluate(([f, transferId]) => window.__session.render(f, {}, ['color', 'depth', 'objectId'], { transferId }), [frame, id]);
+        for (const layer of Object.values(result.layers)) layer.bytes = channel.take(id, layer.transfer);
+        for (const name of Object.keys(result.extra)) result.extra[name] = channel.take(id, name);
+        return result;
+      } finally { channel.drop(id); }
+    };
     const a = await draw(48),
       other = await draw(30),
       b = await draw(48);
@@ -143,9 +150,10 @@ test('页面场景参考：HDR/深度纹理、2 倍实体编号及同帧乱序�
     assert.equal(a.meta.readings['target.depthFloat'], 1);
     assert.notEqual(a.meta.hash.color, other.meta.hash.color);
     assert.equal(a.meta.hash.color, b.meta.hash.color);
-    assert.ok(a.extra.rgba16f === b.extra.rgba16f && a.extra.objectId2x === b.extra.objectId2x);
-    const color = view(a.layers.color.base64, Float32Array),
-      z = view(a.layers.depth.base64, Float32Array);
+    assert.deepEqual(a.extra.rgba16f, b.extra.rgba16f);
+    assert.deepEqual(a.extra.objectId2x, b.extra.objectId2x);
+    const color = view(a.layers.color.bytes, Float32Array),
+      z = view(a.layers.depth.bytes, Float32Array);
     assert.ok(color.every(Number.isFinite) && color.some((x, i) => i % 4 !== 3 && x > 1));
     assert.ok(z.every(Number.isFinite) && z.some((v) => v > 0 && v < a.meta.camera.far));
     const id = view(a.extra.objectId2x, Uint32Array),
@@ -191,7 +199,7 @@ async function capture(page, frame, disableCards = []) {
       },
       { base, frame, size, disableCards },
     )
-    .then((pair) => Object.fromEntries(Object.entries(pair).map(([k, v]) => [k, view(v, Float32Array)])));
+    .then((pair) => Object.fromEntries(Object.entries(pair).map(([k, v]) => [k, view(Buffer.from(v, 'base64'), Float32Array)])));
 }
 
 // 与大画幅读数同类的几何量：亮核质心、主轴投影跨度、暖光横向 RMS、相邻帧并集上的亮度绝对差。

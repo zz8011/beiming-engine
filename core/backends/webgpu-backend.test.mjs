@@ -96,3 +96,41 @@ test('inspectFrame 与 queryScene 尊重中止信号且不调用已中止的宿�
   await assert.rejects(() => session.queryScene(0, { kind: 'bbox3d' }), /stop requested/);
   assert.equal(calls, 0);
 });
+
+for (const stage of ['host', 'session', 'renderFrame', 'inspectFrame', 'queryScene']) {
+  test(`异步 ${stage} 期间取消，丢弃结果并释放已获得的资源`, async () => {
+    const controller = new AbortController(), reason = new Error('cancelled in flight');
+    const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+    const closed = [];
+    async function pause(at, value) {
+      if (at === stage) {
+        entered.resolve();
+        await finish.promise;
+      }
+      return value;
+    }
+    const backend = createWebGpuRenderBackend({
+      openHost: ({ signal }) => {
+        assert.equal(signal, controller.signal);
+        return pause('host', {
+          close: () => closed.push('host'),
+          open: (_input, env) => {
+            assert.equal(env.signal, signal);
+            return pause('session', {
+              close: () => closed.push('session'),
+              render: (_frame, _opts, want) => pause(want.includes('color') ? 'renderFrame' : 'inspectFrame', {}),
+              query: () => pause('queryScene', {}),
+            });
+          },
+        });
+      },
+    });
+    const opening = backend.open({ input: {}, env: { signal: controller.signal } });
+    const operation = ['host', 'session'].includes(stage) ? opening : (await opening)[stage](0);
+    await entered.promise;
+    controller.abort(reason);
+    finish.resolve();
+    await assert.rejects(operation, (error) => error === reason);
+    assert.deepEqual(closed, stage === 'host' ? ['host'] : ['session', 'host']);
+  });
+}

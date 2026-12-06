@@ -110,6 +110,11 @@ function engineCodeFiles(source) {
 }
 
 const NODE_ONLY_ESM_EXACT = new Set([
+  'core/backends/page/binary-channel.mjs',
+  'core/backends/page/http-server.mjs',
+  'core/backends/frame-packet.mjs',
+  'core/backends/webgpu/aov.mjs',
+  'core/backends/webgpu/backend.mjs',
   'beiming/host/page/host.mjs',
   'beiming/sources/blender/caps.mjs',
   'beiming/sources/blender/host.mjs',
@@ -141,7 +146,7 @@ function runtimeFileDigest(abs) {
 // 启动期只读快照：本 Node 进程静态导入并缓存在 ESM 模块表中的运行时文件摘要（仅在 effective=true 且 root===REPO 时用于标识本进程实际产出的像素版本）
 const LOADED_IN_PROCESS_DIGESTS = (() => {
   const map = new Map();
-  for (const dir of ['beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender']) {
+  for (const dir of ['core/backends', 'beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender']) {
     for (const item of collectRuntimeFiles(join(REPO, dir), REPO)) {
       if (isTrackedInProcessRel(item.rel)) {
         map.set(item.rel, Object.freeze(runtimeFileDigest(item.abs)));

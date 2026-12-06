@@ -95,13 +95,17 @@ async function setupOffscreenSpies(t) {
         const material = Array.isArray(o.material) ? o.material[0] : o.material;
         if (material?.userData?.passNode) this.__stubAuxPass = material.userData.passNode.value;
       });
+      if (this.__stubAuxPass !== null) {
+        assert.equal(scene.background, null);
+        assert.equal(scene.fog, null);
+      }
     };
     RendererProto.readRenderTargetPixelsAsync = async function stubReadback(_rt, _x, _y, w, h) {
       const px = new Float32Array(w * h * 4);
       if (this.__stubAuxPass !== null) {
         const center = Math.floor(h / 2) * w + Math.floor(w / 2);
         if (this.__stubAuxPass === 0) px.set([4, 1, 0, 1], center * 4);
-        else px.set([0, 0, 1, 1], center * 4);
+        else px.set([-Math.SQRT1_2, 0, Math.SQRT1_2, 1], center * 4);
         return px;
       }
       for (let i = 0; i < w * h; i++) {
@@ -285,7 +289,8 @@ test('AOV 忽略 scene.background 与 scene.fog：背景无命中，盒心保留
       scene.fog = new THREE.Fog(0xffffff, 1, 10);
       const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
       camera.position.set(0, 0, 4);
-      const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x808080 }));
+      const box = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x808080 }));
+      box.rotation.y = -Math.PI / 4;
       scene.add(box);
       return { scene, camera, entities: { box }, state() {}, dispose() { box.geometry.dispose(); box.material.dispose(); } };
     }
@@ -301,6 +306,29 @@ test('AOV 忽略 scene.background 与 scene.fog：背景无命中，盒心保留
   assert.equal(res.layers.objectId.data[0], 0);
   assert.equal(res.layers.objectId.data[center], 1);
   assert.ok(res.layers.depth.data[center] > 0 && res.layers.depth.data[center] < 1e10);
+  const normal = res.layers.normal.data.slice(center * 3, center * 3 + 3);
+  assert.ok(normal[0] < -0.6 && Math.abs(Math.hypot(...normal) - 1) < 1e-5, String(normal));
+});
+
+test('颜色帧允许 Line，辅助层按当前子帧的可见性检查 Points', async (t) => {
+  await setupOffscreenSpies(t);
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-primitive-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'primitive.mjs'), `
+    export function build({ THREE }) {
+      const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+      const line = new THREE.Line(), points = new THREE.Points();
+      points.name = 'animated points';
+      points.visible = false;
+      scene.add(line, points);
+      return { scene, camera, entities: {}, state(f) { line.visible = !f; points.visible = !!f; }, dispose() {} };
+    }
+  `);
+  const host = await openOffscreenHost();
+  t.after(() => host.close());
+  const session = await host.open(makeInput('primitive.mjs'), { filmDir: dir });
+  await session.render(0, {}, ['color']);
+  await assert.rejects(session.render(1, {}, ['color', 'depth']), (error) => error instanceof SourceError && error.code === 'contract.unsupported-object' && error.message.includes('animated points'));
 });
 
 test('render 补齐 meta/0.1 全部必填字段与契约口径，涵盖颜色帧、仅元数据帧与场景参考镜头', async (t) => {

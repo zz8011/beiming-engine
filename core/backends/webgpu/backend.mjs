@@ -15,25 +15,57 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
     deviceClass: 'gpu',
     capabilities: { aov: [...AOV], sceneQuery: [...QUERIES] },
 
-    async open(shotPlan, signal) {
+    async open(shotPlan, signal = shotPlan?.env?.signal) {
       if (!shotPlan?.input || !shotPlan?.env) throw new TypeError('shotPlan 必须带 input 与 env');
       signal?.throwIfAborted();
-      const host = await openHost({ signal });
-      let session;
-      try {
-        session = await host.open(shotPlan.input, { ...shotPlan.env, signal });
-      } catch (error) {
-        try { await host.close(); } catch (closeError) { throw new AggregateError([error, closeError], 'WebGPU 宿主打开与清理都失败', { cause: closeError }); }
+      let host;
+      try { host = await openHost({ signal }); } catch (error) {
+        signal?.throwIfAborted();
         throw error;
       }
+      let session;
       let closed = false;
-      return {
-        async renderFrame(frame, opts = {}) {
+      let closing;
+      function close() {
+        if (closed) return closing;
+        closed = true;
+        closing = (async () => {
+          let failure;
+          try { await session?.close(); } catch (error) { failure = error; }
+          try { await host.close(); } catch (error) { failure = failure ? new AggregateError([failure, error], 'WebGPU 会话与宿主关闭都失败') : error; }
+          if (failure) throw failure;
+        })().finally(() => { closing = undefined; });
+        return closing;
+      }
+      try {
+        signal?.throwIfAborted();
+        session = await host.open(shotPlan.input, { ...shotPlan.env, signal });
+        signal?.throwIfAborted();
+      } catch (error) {
+        try { await close(); } catch (closeError) { throw new AggregateError([error, closeError], 'WebGPU 宿主打开与清理都失败', { cause: closeError }); }
+        signal?.throwIfAborted();
+        throw error;
+      }
+      async function run(operation) {
+        let result;
+        try {
           signal?.throwIfAborted();
           if (closed) throw new Error('WebGPU 会话已经关闭');
+          result = await operation();
+        } catch (error) {
+          if (!signal?.aborted) throw error;
+        }
+        if (signal?.aborted) {
+          await close();
+          throw signal.reason;
+        }
+        return result;
+      }
+      return {
+        async renderFrame(frame, opts = {}) {
           const aov = opts.aov ?? [];
           if (!Array.isArray(aov) || aov.some((name) => !AOV.includes(name))) throw new TypeError(`aov 只能是 ${AOV.join('、')} 的子集`);
-          const result = await session.render(frame, {}, ['color', 'meta', ...aov]);
+          const result = await run(() => session.render(frame, {}, ['color', 'meta', ...aov]));
           const aux = new Map();
           for (const name of aov) {
             const layer = result.layers?.[name];
@@ -52,28 +84,12 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
           });
         },
         async inspectFrame(frame) {
-          signal?.throwIfAborted();
-          if (closed) throw new Error('WebGPU 会话已经关闭');
-          return (await session.render(frame, {}, ['meta'])).meta;
+          return (await run(() => session.render(frame, {}, ['meta']))).meta;
         },
         async queryScene(frame, query) {
-          signal?.throwIfAborted();
-          if (closed) throw new Error('WebGPU 会话已经关闭');
-          return session.query(frame, query);
+          return run(() => session.query(frame, query));
         },
-        async close() {
-          if (closed) return;
-          closed = true;
-          let failure;
-          try {
-            await session.close();
-          } catch (error) {
-            failure = error;
-          } finally {
-            try { await host.close(); } catch (error) { failure = failure ? new AggregateError([failure, error], 'WebGPU 会话与宿主关闭都失败') : error; }
-          }
-          if (failure) throw failure;
-        },
+        close,
       };
     },
   };

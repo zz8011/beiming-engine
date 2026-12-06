@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { createBinaryFrameChannel } from './page/binary-channel.mjs';
 
@@ -124,6 +125,7 @@ test('直接交付走同一白名单，取完归还的接收缓冲按长度复�
   await fetch(server.channel.url(server.origin, first, 'color'), { method: 'POST', body: new Uint8Array([1, 2, 3, 4]) });
   const original = server.channel.take(first, 'color');
   assert.equal(server.channel.release(original), true);
+  assert.equal(server.channel.release(original), false);
   const second = server.channel.newId();
   await fetch(server.channel.url(server.origin, second, 'color'), { method: 'POST', body: new Uint8Array([5, 6, 7, 8]) });
   const reused = server.channel.take(second, 'color');
@@ -131,4 +133,41 @@ test('直接交付走同一白名单，取完归还的接收缓冲按长度复�
   assert.deepEqual([...reused], [5, 6, 7, 8]);
   assert.equal(server.channel.release(reused), true);
   assert.equal(server.channel.release(new Uint8Array(4)), false);
+});
+
+test('收流期间层名已被占用，吊销后忽略迟到的结束事件', async () => {
+  const channel = createBinaryFrameChannel();
+  const id = channel.newId();
+  const requestForFrame = () => Object.assign(new PassThrough(), {
+    url: `/__beiming/frame/${id}/color`, method: 'POST', headers: { 'content-length': '2' },
+  });
+  const response = () => ({ writeHead(code) { this.status = code; return this; }, end() {} });
+  const first = requestForFrame(), result = response();
+  const reading = channel.handle(first, result);
+  first.write(Buffer.of(7));
+  const duplicate = response();
+  await channel.handle(requestForFrame(), duplicate);
+  assert.equal(duplicate.status, 409);
+  assert.throws(() => channel.deliver(id, 'color', Uint8Array.of(2)), /409/);
+  channel.drop(id);
+  first.end(Buffer.of(8));
+  await reading;
+  assert.equal(result.status, 404);
+  assert.equal(channel.pending(), 0);
+});
+
+test('直接传输独占缓冲并校验层名', () => {
+  const channel = createBinaryFrameChannel(), id = channel.newId();
+  const source = Buffer.of(1, 2);
+  assert.throws(() => channel.deliver(id, 'bad name', source), /非法帧名/);
+  channel.deliver(id, 'color', source);
+  source.fill(0);
+  const first = channel.take(id, 'color');
+  assert.deepEqual([...first], [1, 2]);
+  assert.equal(channel.release(first), true);
+  assert.equal(channel.release(first), false);
+  channel.deliver(id, 'depth', Buffer.of(3, 4));
+  channel.deliver(id, 'normal', Buffer.of(5, 6));
+  assert.deepEqual([...channel.take(id, 'depth')], [3, 4]);
+  assert.deepEqual([...channel.take(id, 'normal')], [5, 6]);
 });

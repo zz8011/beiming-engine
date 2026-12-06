@@ -30,11 +30,11 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
   // id → { frames: 到了还没取走的帧, taken: 这次传输里已经取走的层名 }
   const transfers = new Map();
   const pool = new Map();
-  const owned = new WeakSet();
+  const borrowed = new WeakSet();
   let pooled = 0;
 
-  function release(bytes) {
-    if (!Buffer.isBuffer(bytes) || !owned.has(bytes) || bytes.length === 0) return false;
+  function recycle(bytes) {
+    if (bytes.length === 0) return false;
     const list = pool.get(bytes.length) ?? [];
     if (list.length >= POOL_PER_SIZE || pooled >= POOL_MAX) return false;
     list.push(bytes);
@@ -45,26 +45,25 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
 
   function acquire(length) {
     const list = pool.get(length);
-    const bytes = list?.pop();
-    if (bytes) { pooled--; return bytes; }
-    const fresh = Buffer.allocUnsafe(length);
-    owned.add(fresh);
-    return fresh;
+    if (!list) return Buffer.allocUnsafeSlow(length);
+    const bytes = list.pop();
+    pooled--;
+    if (!list.length) pool.delete(length);
+    return bytes;
   }
 
   for (const size of poolSizes) {
     if (!Number.isInteger(size) || size <= 0 || size > maxBytes) throw new TypeError('poolSizes 必须是不超过 maxBytes 的正整数');
-    const bytes = acquire(size);
-    bytes.fill(0);
-    release(bytes);
+    recycle(Buffer.allocUnsafeSlow(size).fill(0));
   }
 
   /** 帧进这次传输；id 没签发、已吊销、层名重复或已取走的都拒，返回状态码 */
   function admit(id, name) {
     const transfer = transfers.get(id);
     if (!transfer) return 404;
-    if (transfer.frames.has(name)) return 409;
+    if (transfer.frames.has(name) || transfer.inFlight.has(name)) return 409;
     if (transfer.taken.has(name)) return 403;
+    transfer.inFlight.add(name);
     return 0;
   }
 
@@ -94,13 +93,16 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
     const status = admit(id, name);
     if (status) { reject(res, status, status === 404 ? 'unknown or revoked frame transfer' : status === 409 ? 'frame already received' : 'frame already taken'); return true; }
 
+    const transfer = transfers.get(id);
     const bytes = acquire(length);
     let offset = 0;
+    let receiving = true;
     try {
       await new Promise((resolve, rejectUpload) => {
         req.on('data', (chunk) => {
+          if (!receiving) return;
           if (offset + chunk.length > length) { rejectUpload(new Error('frame exceeded content-length')); return; }
-          chunk.copy(bytes, offset);
+          bytes.set(chunk, offset);
           offset += chunk.length;
         });
         req.on('end', resolve);
@@ -109,11 +111,19 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
       });
       if (offset !== length) throw new Error(`frame is short: expected ${length}, received ${offset}`);
     } catch (error) {
-      release(bytes);
+      recycle(bytes);
       reject(res, 400, error.message);
       return true;
+    } finally {
+      receiving = false;
+      transfer.inFlight.delete(name);
     }
-    transfers.get(id).frames.set(name, bytes);
+    if (transfers.get(id) !== transfer) {
+      recycle(bytes);
+      reject(res, 404, 'revoked frame transfer');
+      return true;
+    }
+    transfer.frames.set(name, bytes);
     res.writeHead(204, { 'content-length': '0' }).end();
     // 204 已经发出：这之后回调里的错不再变成 500，照 announce 的规矩往外交
     announce(id, name, bytes);
@@ -122,22 +132,26 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
 
   return {
     handle,
-    /** 不经 HTTP 直接交一帧（页面宿主在页面策略拦住 fetch 时走的桥），校验与 HTTP 路径相同；不合法直接抛 */
+    /** 不经 HTTP 直接交一帧，校验与 HTTP 路径相同，接收方独占数据副本 */
     deliver(id, name, data) {
+      if (typeof name !== 'string' || !NAME.test(name) || ILLEGAL.test(name)) throw new TypeError(`非法帧名 ${name}`);
+      if (!(data instanceof Uint8Array) || data.byteLength > maxBytes) throw new Error(`二进制帧 ${id}/${name} 不是 Uint8Array 或超过 ${maxBytes} 字节`);
       const status = admit(id, name);
       if (status) throw new Error(`二进制帧 ${id}/${name} 被通道拒收（HTTP ${status}）`);
-      if (!(data instanceof Uint8Array) || data.byteLength > maxBytes) throw new Error(`二进制帧 ${id}/${name} 不是 Uint8Array 或超过 ${maxBytes} 字节`);
-      const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      transfers.get(id).frames.set(name, bytes);
+      const transfer = transfers.get(id);
+      const bytes = acquire(data.byteLength);
+      bytes.set(data);
+      transfer.frames.set(name, bytes);
+      transfer.inFlight.delete(name);
       announce(id, name, bytes);
     },
     newId() {
       const id = randomUUID();
-      transfers.set(id, { frames: new Map(), taken: new Set() });
+      transfers.set(id, { frames: new Map(), taken: new Set(), inFlight: new Set() });
       return id;
     },
     url: (origin, id, name) => {
-      if (!NAME.test(name)) throw new TypeError(`非法帧名 ${name}`);
+      if (typeof name !== 'string' || !NAME.test(name) || ILLEGAL.test(name)) throw new TypeError(`非法帧名 ${name}`);
       return `${origin}${ROUTE}${id}/${name}`;
     },
     take(id, name) {
@@ -145,6 +159,7 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
       if (!bytes) throw new Error(`二进制帧 ${id}/${name} 没有到达`);
       transfer.frames.delete(name);
       transfer.taken.add(name);
+      borrowed.add(bytes);
       return bytes;
     },
     /** 吊销一次传输：之后再到这个 id 的帧一律拒收；没取走的帧还进池里 */
@@ -152,10 +167,10 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
       const transfer = transfers.get(id);
       if (!transfer) return false;
       transfers.delete(id);
-      for (const bytes of transfer.frames.values()) release(bytes);
+      for (const bytes of transfer.frames.values()) recycle(bytes);
       return true;
     },
-    release,
+    release(bytes) { return borrowed.delete(bytes) && recycle(bytes); },
     pending: () => [...transfers.values()].reduce((n, t) => n + t.frames.size, 0),
     clear() {
       transfers.clear();
@@ -165,12 +180,4 @@ export function createBinaryFrameChannel({ maxBytes = DEFAULT_MAX_BYTES, onFrame
   };
 }
 
-/** 浏览器一侧的发送函数：TypedArray 作为 application/octet-stream 原样发出。 */
-export async function postBinaryFrame(url, data) {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: data,
-  });
-  if (!response.ok) throw new Error(`二进制帧发送失败（HTTP ${response.status}）：${await response.text()}`);
-}
+export { postBinaryFrame } from './post-frame.mjs';

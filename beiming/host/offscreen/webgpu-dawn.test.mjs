@@ -13,10 +13,13 @@ export function build({ THREE, size }) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, size[0] / size[1], 0.1, 100);
   camera.position.set(0, 0, 4);
-  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x3060a0 }));
-  box.rotation.set(0.3, 0.5, 0.1);
+  scene.background = new THREE.Color(0x456789);
+  scene.fog = new THREE.Fog(0x456789, 1, 9);
+  const box = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), 1);
+  box.setColorAt(0, new THREE.Color(0x0000ff));
+  box.setMatrixAt(0, new THREE.Matrix4());
   scene.add(box);
-  return { scene, camera, entities: { box }, state() {}, meta() { return { anchors: { 'box#center': [0, 0, 0] } }; }, dispose() { box.geometry.dispose(); box.material.dispose(); } };
+  return { scene, camera, entities: { box }, state(f) { box.rotation.y = f ? Math.PI : -Math.PI / 4; }, meta() { return { anchors: { 'box#center': [0, 0, 0] } }; }, dispose() { box.geometry.dispose(); box.material.dispose(); } };
 }`;
 
 const DUAL_HOST_SHOT = `
@@ -64,7 +67,18 @@ test('Node + Dawn 的 WebGPU RenderBackend 实跑 FramePacket、AOV 与 sceneQue
   assert.equal(packet.aux.get('depth').length, 64 * 64);
   assert.equal(packet.aux.get('normal').length, 64 * 64 * 3);
   assert.equal(packet.aux.get('objectId').length, 64 * 64);
-  assert.ok(packet.aux.get('objectId').some((id) => id === 1));
+  const center = 32 * 64 + 32;
+  const normalAt = (frame) => frame.aux.get('normal').slice(3 * center, 3 * center + 3);
+  const normal = normalAt(packet);
+  assert.ok(normal[0] < -0.6 && normal[2] > 0.6 && Math.abs(Math.hypot(...normal) - 1) < 1e-5, String(normal));
+  assert.equal(packet.aux.get('objectId')[center], 1);
+  assert.ok(Math.abs(packet.aux.get('depth')[center] - 4) < 0.1);
+  assert.equal(packet.aux.get('depth')[0], 1e10);
+  assert.equal(packet.aux.get('objectId')[0], 0);
+  assert.deepEqual([...packet.aux.get('normal').slice(0, 3)], [0, 0, 0]);
+  const back = normalAt(await session.renderFrame(1, { aov: ['normal'] }));
+  assert.ok(back[2] > 0.9 && Math.abs(Math.hypot(...back) - 1) < 1e-5, String(back));
+  console.log(`[webgpu] front=${normal} back=${back} depth=${packet.aux.get('depth')[center]} id=${packet.aux.get('objectId')[center]}`);
   assert.deepEqual(await session.queryScene(0, { kind: 'anchor', of: ['box'] }), {
     kind: 'anchor',
     items: [{ a: 'box#center', value: 0, unit: 'm', at: [0, 0, 0] }],
@@ -77,18 +91,22 @@ test('Chromium WebGL2 与 Node + Dawn 双宿主像素对拍', async (t) => {
     t.skip('设置 BEIMING_DUAL_HOST=1 执行双宿主对拍');
     return;
   }
-  const probed = await probeOffscreenGpu();
   let pageSource;
-  try { pageSource = await startSource(); } catch (error) { pageSource = null; console.log(`[dual-host] Chromium unavailable: ${String(error.message).split('\n')[0]}`); }
+  try { pageSource = await startSource(); } catch (error) {
+    if (error.code !== 'env.webgl-unavailable') throw error;
+    t.skip(error.message);
+    return;
+  }
+  t.after(() => pageSource.stop());
+  const probed = await probeOffscreenGpu();
   console.log(`[dual-host] Dawn available=${probed.available} Chromium available=${Boolean(pageSource)}`);
-  if (!probed.available || !pageSource) {
+  if (!probed.available) {
     t.skip(`双宿主对拍未运行：Dawn=${probed.available} Chromium=${Boolean(pageSource)}`);
     return;
   }
   const dir = await mkdtemp(join(tmpdir(), 'beiming-dual-host-'));
   const workspace = await mkdtemp(join(tmpdir(), 'beiming-dual-page-'));
   t.after(async () => {
-    await pageSource.stop();
     await rm(dir, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
   });
@@ -111,5 +129,17 @@ test('Chromium WebGL2 与 Node + Dawn 双宿主像素对拍', async (t) => {
     await page.close();
     await gpu.close();
     await offscreen.close();
+  }
+  await writeFile(join(dir, 'normals.mjs'), SHOT);
+  const normalPage = await pageSource.open(input('page', `data:text/javascript,${encodeURIComponent(SHOT)}`), { lock: null, tier: 'final', workspace, filmDir: fileURLToPath(new URL('../page/', import.meta.url)) });
+  t.after(() => normalPage.close());
+  const normalGpu = await createOffscreenRenderBackend().open({ input: input('offscreen', 'normals.mjs'), env: { filmDir: dir } });
+  t.after(() => normalGpu.close());
+  for (const frame of [0, 1]) {
+    const result = await normalPage.render(frame, {}, ['color', 'normal']);
+    const bytes = await readFile(join(workspace, result.layers.normal.file));
+    const normals = (await normalGpu.renderFrame(frame, { aov: ['normal'] })).aux.get('normal');
+    const offset = (32 * 64 + 32) * 3;
+    for (let axis = 0; axis < 3; axis++) assert.ok(Math.abs(bytes.readFloatLE((offset + axis) * 4) - normals[offset + axis]) < 1e-5);
   }
 });

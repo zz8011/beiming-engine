@@ -1,10 +1,10 @@
 // 1080p 二进制帧通道微基准：发送方跑在独立 worker 线程（模拟浏览器是独立进程/核），接收方在主线程，
 // 两端经真实 127.0.0.1 TCP loopback 上的持久 HTTP/1.1 连接逐帧收发 1920×1080 RGBA8，不用 SharedArrayBuffer 或内存捷径代替传输。
-// 接收缓冲取自预先写过的池、核完就还池再复用（生产路径也是逐帧消费）；每帧的盐不同，到达时逐块核对记号，最近几帧另做 SHA-256。
+// 收到 204 后逐块核对该帧的记号，再把缓冲还池；保留的四帧另做 SHA-256。
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { createBinaryFrameChannel } from './page/binary-channel.mjs';
+import { startFrameHttpServer } from './page/http-server.mjs';
 import { createFramePacket } from './frame-packet.mjs';
 
 const WIDTH = 1920;
@@ -19,7 +19,7 @@ const CHUNK = 64 * 1024;
 // 除块边界外再按固定步长抽这些位置核对填充值
 const PROBES = 4096;
 const PROBE_STEP = 51749;
-// 留下来做完整 SHA-256 的帧数：池里同一长度的缓冲最多两块，留四帧保证被核的帧都是池里复用过的
+// 分布在测量窗口里的四帧保留原始缓冲，计时结束后做整帧 SHA-256。
 const RETAIN = 4;
 
 const saltOf = (frame) => (frame * 97 + 11) & 0xff;
@@ -59,22 +59,9 @@ function intact(data, frame) {
 const corrupt = [];
 const retained = [];
 let arrived = 0;
-const channel = createBinaryFrameChannel({
-  poolSizes: [BYTES, BYTES],
-  onFrame: ({ data }) => {
-    const frame = arrived++;
-    if (!intact(data, frame)) corrupt.push(frame);
-    retained.push({ frame, data });
-    if (retained.length > RETAIN) channel.release(retained.shift().data);
-  },
-});
-const server = createServer({ highWaterMark: 1024 * 1024 }, async (req, res) => {
-  if (await channel.handle(req, res)) return;
-  res.writeHead(404).end();
-});
-server.on('connection', (socket) => socket.setNoDelay(true));
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const origin = `http://127.0.0.1:${server.address().port}`;
+const channel = createBinaryFrameChannel({ poolSizes: [BYTES] });
+const server = await startFrameHttpServer(channel.handle);
+const { origin } = server;
 
 // 发送线程逐帧 POST 并自测每一帧从发出到 204 回来的毫秒数；帧 id 由主线程的通道签发
 const ids = Array.from({ length: WARMUP + SAMPLES }, () => channel.newId());
@@ -82,7 +69,19 @@ const worker = new Worker(new URL('./bench-sender.mjs', import.meta.url), {
   workerData: { origin, ids, bytes: BYTES, warmup: WARMUP, seed: SEED, chunk: CHUNK, probes: PROBES, probeStep: PROBE_STEP },
 });
 const { samples } = await new Promise((resolve, reject) => {
-  worker.once('message', resolve);
+  worker.on('message', (message) => {
+    if (message.samples) return resolve(message);
+    try {
+      const frame = arrived++, id = ids[frame];
+      if (message.frame !== frame) throw new Error(`帧序不符：${message.frame} / ${frame}`);
+      const data = channel.take(id, 'color');
+      channel.drop(id);
+      if (!intact(data, frame)) corrupt.push(frame);
+      if (frame >= WARMUP && (frame - WARMUP + 1) % (SAMPLES / RETAIN) === 0) retained.push({ frame, data });
+      else channel.release(data);
+      worker.postMessage(frame);
+    } catch (error) { reject(error); }
+  });
   worker.once('error', reject);
   worker.once('exit', (code) => { if (code !== 0) reject(new Error(`bench 发送线程异常退出（code ${code}）`)); });
 });
@@ -100,6 +99,7 @@ const sorted = [...samples].sort((a, b) => a - b);
 const medianMs = sorted[Math.floor(sorted.length / 2)];
 const packet = createFramePacket({ frame: 0, width: WIDTH, height: HEIGHT, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(retained.at(-1).data) });
 const result = {
+  transport: server.transport,
   width: WIDTH,
   height: HEIGHT,
   bytes: BYTES,
@@ -115,5 +115,5 @@ const result = {
   framePacketBytes: packet.pixels.byteLength,
 };
 console.log(JSON.stringify(result, null, 2));
-await new Promise((resolve) => server.close(resolve));
+await server.close();
 if (!result.sha256Matches || medianMs > LIMIT_MS) process.exitCode = 1;

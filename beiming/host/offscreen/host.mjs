@@ -154,12 +154,15 @@ export async function openOffscreenHost(opts = {}) {
     modes: ['native-code'],
     metaNull: ['stats.noise', 'stats.tris', 'lights'],
   };
+  opts.signal?.throwIfAborted();
   const probed = await probeOffscreenGpu();
+  opts.signal?.throwIfAborted();
   if (!probed.available) {
     throw new SourceError('env.webgpu-unavailable', `Node + Dawn 离屏实验宿主不可用：${probed.reason}`);
   }
   const { THREE, TSL, adapter } = probed;
   const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features] });
+  if (opts.signal?.aborted) { device.destroy(); throw opts.signal.reason; }
   const sessions = new Set();
   let hostClosed = false;
 

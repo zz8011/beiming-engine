@@ -1023,6 +1023,13 @@ test('R1【甲】#2：deliver 拒绝为新版引擎或字体产出的像素盖�
   // 旧缓存立即失效（重渲 12 帧），旧交付锁被 deliver 立即拒收（env.lock-required），纯 Node 的 host.mjs 热改保持启动快照
   const beforeSourceEff = isoRuntime.engineCodeDigest('three', { effective: true });
   const beforeSourceImg = isoRuntime.threeImage({ effective: true });
+  for (const rel of ['page/binary-channel.mjs', 'page/http-server.mjs', 'frame-packet.mjs', 'webgpu/aov.mjs', 'webgpu/backend.mjs']) {
+    const path = join(isoRepo, 'core/backends', rel);
+    const beforeDisk = isoRuntime.engineCodeDigest('three');
+    writeFileSync(path, `${readFileSync(path, 'utf8')}\n`);
+    assert.equal(isoRuntime.engineCodeDigest('three', { effective: true }), beforeSourceEff, rel);
+    assert.notEqual(isoRuntime.engineCodeDigest('three'), beforeDisk, rel);
+  }
   const hostPath = join(isoRepo, 'beiming/host/page/host.mjs');
   writeFileSync(hostPath, `${readFileSync(hostPath, 'utf8')}\n// node-only-hot-edit\n`);
   assert.equal(isoRuntime.engineCodeDigest('three', { effective: true }), beforeSourceEff, '纯 Node 静态加载的 host.mjs 热改时 effective=true 保持启动快照');

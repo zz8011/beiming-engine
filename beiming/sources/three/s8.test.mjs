@@ -396,7 +396,7 @@ test('S8-4 host:any 镜头真实双宿主对拍（Chromium page WebGL2 vs Node+D
 
         const offRes = await offscreenSession.render(frame, {}, ['color', 'meta']);
         assert.equal(offRes.meta.source.host, 'offscreen');
-        assert.equal(offRes.meta.source.experimental, true);
+        assert.equal(offRes.meta.ext['three.experimental'], true);
 
         const parity = compareHostFrames(pageRgba, offRes.rgba, {
           width: W,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { channel } from 'node:diagnostics_channel';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -303,35 +303,27 @@ test('three/page 无全局 Proxy 登记器时，camera.drift@1、camera.fit@1、
 
 test('stop 在 browser.close 抛错时仍关闭本地静态服务并保留原始错误', async (t) => {
   const origLaunch = chromium.launch;
-  const origListen = http.Server.prototype.listen;
-  let capturedServer = null;
+  const listening = channel('beiming.frame-http.listening');
+  let origin;
   let closeCalls = 0;
-
-  http.Server.prototype.listen = function spiedListen(...args) {
-    capturedServer = this;
-    const origClose = this.close.bind(this);
-    this.close = (...closeArgs) => {
-      closeCalls++;
-      return origClose(...closeArgs);
-    };
-    return origListen.apply(this, args);
-  };
+  const capture = (event) => { origin = event.origin; };
+  listening.subscribe(capture);
   chromium.launch = async () => ({
     async close() {
+      closeCalls++;
       throw new Error('browser close boom');
     },
   });
   t.after(() => {
     chromium.launch = origLaunch;
-    http.Server.prototype.listen = origListen;
-    if (capturedServer?.listening) capturedServer.close();
+    listening.unsubscribe(capture);
   });
 
   const source = await startSource();
-  assert.ok(capturedServer && capturedServer.listening, 'startSource 应已启动本地静态服务');
+  assert.equal((await fetch(origin)).status, 200);
   await assert.rejects(() => source.stop(), /browser close boom/);
-  assert.equal(closeCalls, 1, 'browser.close 抛错后仍应调用 server.close');
-  assert.equal(capturedServer.listening, false, '本地静态服务应已关闭');
+  assert.equal(closeCalls, 1);
+  await assert.rejects(fetch(origin), /fetch failed/);
 });
 
 test('BEIMING_ANGLE 在当前平台非法时 defaultAngle、chromeArgs 与 startSource 均直接报 usage.angle', async (t) => {

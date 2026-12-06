@@ -23,28 +23,21 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
 const coded = (code, message) => Object.assign(new Error(message), { code });
 
-function base64(view) {
-  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-/** 优先走原样字节 POST；机制卡锁死 connect-src 时才改用宿主注入、不受页面 CSP 限制的绑定桥。 */
-async function postBinaryFrame(transport, name, data) {
-  const url = `${transport.frameBase}/${name}`;
-  let response;
-  try {
-    response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: data });
-  } catch (error) {
-    const locked = [...document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]')]
-      .some((meta) => /(?:^|;)\s*connect-src\s+[^;]*'none'/.test(meta.content));
-    if (!locked || typeof globalThis.__beimingFrameBridge !== 'function') throw error;
-    await globalThis.__beimingFrameBridge(transport.frameBase, name, base64(data));
-    return;
-  }
-  if (!response.ok) throw new Error(`二进制帧发送失败（HTTP ${response.status}）：${await response.text()}`);
+const frameWorker = new Worker(new URL('./frame-worker.js', import.meta.url), { type: 'module' });
+await new Promise((resolve, reject) => {
+  frameWorker.onmessage = () => resolve();
+  frameWorker.onerror = (event) => reject(new Error(event.message || '帧传输线程未能启动'));
+});
+function sendFrame(id, name, pixels) {
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      port1.close();
+      if (data === null) resolve();
+      else reject(new Error(data));
+    };
+    frameWorker.postMessage({ id, name, pixels }, [port2, pixels.buffer]);
+  });
 }
 
 /**
@@ -371,23 +364,19 @@ export async function openSession({ input, env, filmBase, cards = {} }) {
     manifest: () => session.manifest(),
 
     /** 渲一帧。带错误码的错作为结果交回（错误码过得了页面和 node 之间那道序列化），别的错照常抛 */
-    async render(f, opts, want, probes = [], transport = globalThis.__beimingTransport) {
-      if (transport !== undefined && (typeof transport?.frameBase !== 'string' || !transport.frameBase)) throw new Error('页面渲染缺本机二进制帧通道');
+    async render(f, opts, want, { probes = [], transferId } = {}) {
       try {
         const res = await session.render(f, opts, want);
         const readings = probes.map((plan) => querySceneProbe(sceneLoaded, f, plan, res.meta.size));
         const layers = {}, sends = [];
         for (const [name, l] of Object.entries(res.layers)) {
           layers[name] = { type: l.type, components: l.components, size: l.size };
-          if (transport) {
-            sends.push(postBinaryFrame(transport, name, l.data));
-            layers[name].transfer = name;
-          } else layers[name].base64 = base64(l.data);
+          sends.push(sendFrame(transferId, name, l.data));
+          layers[name].transfer = name;
         }
         // 场景参考通路另交的半浮点成片与 2 倍编号层同样走当前传输，宽高 node 一侧照颜色层算
         const extra = res.extra && Object.fromEntries(Object.entries(res.extra).map(([name, data]) => {
-          if (!transport) return [name, base64(data)];
-          sends.push(postBinaryFrame(transport, name, data));
+          sends.push(sendFrame(transferId, name, data));
           return [name, { transfer: name }];
         }));
         await Promise.all(sends);

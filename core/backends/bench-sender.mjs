@@ -27,10 +27,8 @@ function salt(out, frame) {
   for (let k = 1; k <= probes; k++) out[probeAt(k)] = (s * 13 + k) & 0xff;
 }
 
-// 两块载荷交替用，下一帧在这一帧在途时加盐，帧与帧之间连接不空下来
-const buffers = [new Uint8Array(bytes), new Uint8Array(bytes)];
-buffers.forEach(base);
-const payloads = buffers.map((b) => Buffer.from(b.buffer, b.byteOffset, b.byteLength));
+const payload = Buffer.allocUnsafe(bytes);
+base(payload);
 const agent = new Agent({ keepAlive: true, maxSockets: 1 });
 const channel = createBinaryFrameChannel();
 
@@ -55,12 +53,13 @@ function send(id, payload) {
 }
 
 const samples = [];
-salt(buffers[0], 0);
 for (let i = 0; i < ids.length; i++) {
-  const inflight = send(ids[i], payloads[i % 2]);
-  if (i + 1 < ids.length) salt(buffers[(i + 1) % 2], i + 1);
-  const ms = await inflight;
+  salt(payload, i);
+  const ms = await send(ids[i], payload);
   if (i >= warmup) samples.push(ms);
+  const checked = new Promise((resolve) => parentPort.once('message', resolve));
+  parentPort.postMessage({ frame: i });
+  await checked;
 }
 agent.destroy();
 parentPort.postMessage({ samples });
