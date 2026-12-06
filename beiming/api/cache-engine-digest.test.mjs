@@ -45,7 +45,7 @@ function writeText(base, rel, text) {
   return abs;
 }
 
-/** 构造隔离的最小引擎根目录副本（含 kernel/eval、fonts、three、host/page、blender 与两张技术卡），避免修改仓库文件。 */
+/** 构造隔离的最小引擎根目录副本（含 kernel/eval、core/kernel、fonts、three、host/page、blender 与两张技术卡），避免修改仓库文件。 */
 function makeEngineRoot(name) {
   const dir = join(tmpRoot, name);
   mkdirSync(dir, { recursive: true });
@@ -53,6 +53,9 @@ function makeEngineRoot(name) {
   writeText(dir, 'beiming/kernel/eval/events.mjs', 'export const EVENTS_VER = 1;\n');
   writeText(dir, 'beiming/kernel/eval/interp.mjs', 'export const INTERP_VER = 1;\n');
   writeText(dir, 'beiming/kernel/eval/time.mjs', 'export const TIME_VER = 1;\n');
+  writeText(dir, 'core/kernel/time.mjs', 'export const CORE_TIME_VER = 1;\n');
+  writeText(dir, 'core/kernel/interp.mjs', 'export const CORE_INTERP_VER = 1;\n');
+  writeText(dir, 'core/kernel/rng.mjs', 'export const CORE_RNG_VER = 1;\n');
   writeText(dir, 'routes/c-style/fonts/fonts.json', '{"version":1,"fonts":["demo"]}\n');
   writeText(dir, 'routes/c-style/fonts/mashanzheng-00.woff2', 'WOFF2-BYTES-V1');
   writeText(dir, 'routes/c-style/fonts/demo.otf', 'OTF-BYTES-V1');
@@ -284,6 +287,19 @@ test('engineCodeDigest 实时无缓存、按帧源隔离、跳过非运行时文
   const dCustomWithFile = runtime.engineCodeDigest('custom', { root });
   assert.notEqual(dCustomWithFile, dCustomEmpty, '其他帧源目录代码进摘要');
   assert.equal(runtime.engineCodeDigest('three', { root }), afterRename, '其他帧源变动不影响 three');
+});
+
+test('engineCodeDigest 完整纳入 core/kernel，修改 time.mjs 或 interp.mjs 注释立即使摘要变化', () => {
+  const root = makeEngineRoot('unit-core-kernel-digest');
+  for (const source of ['three', 'blender', 'core']) {
+    let previous = runtime.engineCodeDigest(source, { root });
+    for (const rel of ['core/kernel/time.mjs', 'core/kernel/interp.mjs']) {
+      writeText(root, rel, `${readFileSync(join(root, rel), 'utf8')}// digest regression\n`);
+      const next = runtime.engineCodeDigest(source, { root });
+      assert.notEqual(next, previous, `${source}: ${rel} 必须进入引擎代码摘要`);
+      previous = next;
+    }
+  }
 });
 
 test('liveCardsDigest 按次实时哈希指定卡的非测试文件、不扫描无关卡、合成卡名确定性标 missing', () => {
@@ -623,6 +639,7 @@ test('场景 5：同一进程内不重启服务，改字体、引擎代码或卡
   const isoRepo = join(tmpRoot, 'iso-repo');
   mkdirSync(join(isoRepo, 'routes/c-style'), { recursive: true });
   cpSync(join(REPO, 'beiming'), join(isoRepo, 'beiming'), { recursive: true });
+  cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
@@ -736,6 +753,7 @@ function makeIsolatedServerRepo(name) {
   const isoRepo = join(tmpRoot, name);
   mkdirSync(join(isoRepo, 'routes/c-style'), { recursive: true });
   cpSync(join(REPO, 'beiming'), join(isoRepo, 'beiming'), { recursive: true });
+  cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
