@@ -9,6 +9,12 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { redactSecrets } from './logger.mjs';
 
+/**
+ * FFmpeg 可执行文件路径（可由 FFMPEG 环境变量覆盖，否则在 PATH 中找 ffmpeg）。
+ * 供 packages/audio 等只需一个可执行文件路径的调用方直接取用；键已在 ENV_SCHEMA 登记。
+ */
+export const ffmpegPath = (process.env.FFMPEG || '').trim() || 'ffmpeg';
+
 /** 环境变量不合法。`errors` 是全部问题的列表（一次报全，不逐个挤牙膏），每项带 code / key / received / expected / didYouMean / fix。 */
 export class ConfigError extends Error {
   constructor(errors) {

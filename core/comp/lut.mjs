@@ -85,7 +85,16 @@ export function bakeSrgbLut({ size = LUT_SIZE } = {}) {
  */
 export function bakeShaperLut(shaper, { size = LUT_SIZE } = {}) {
   const { minEv, maxEv, mid } = resolveShaper(shaper);
-  return bakeLut1D((x) => shaperValue(x, { minEv, maxEv, mid }), { size, lo: mid * 2 ** minEv, hi: mid * 2 ** maxEv });
+  const lo = mid * 2 ** minEv, hi = mid * 2 ** maxEv;
+  if (!(lo > 0) || !Number.isFinite(hi) || !(hi > lo)) throw badArgument('对数整形定义域越界');
+  const lut = bakeLut1D(value => value, { size });
+  const scale = size / (maxEv - minEv);
+  return { ...lut, lo, hi, scale, bias: -Math.log2(lo) * scale, logDomain: true };
+}
+
+function logPlane(src, dest) {
+  for (let index = 0; index < src.length; index++) dest[index] = Math.log2(src[index]);
+  return dest;
 }
 
 /**
@@ -98,6 +107,7 @@ export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
   const n = src.length;
   if (out.length !== n) throw badArgument(`输出长度 ${out.length} 与输入长度 ${n} 不一致`);
   const last = size;
+  if (lut.logDomain) src = logPlane(src, out);
   if (!interpolate) {
     const fScale = Math.fround(scale);
     const fBias = Math.fround(bias);
@@ -132,6 +142,7 @@ export function applyLut1DU8Scalar(src, lutU8, out) {
   }
   const fScale = Math.fround(scale);
   const fBias = Math.fround(bias);
+  if (lutU8.logDomain) src = logPlane(src, new Float32Array(n));
   for (let i = 0; i < n; i++) {
     out[i] = table[nearestIndex(src[i], fScale, fBias, size)];
   }
@@ -152,6 +163,7 @@ export function applyLut1DU8(src, lutU8, out, { pool = null, simd = true } = {})
   if (!simd) {
     return applyLut1DU8Scalar(src, lutU8, out);
   }
+  if (lutU8.logDomain) return applyLut1DU8(logPlane(src, new Float32Array(n)), { ...lutU8, logDomain: false }, out, { pool });
   if (pool?.active) {
     const lutOff = pool.loadLut1dU8(table);
     if (lutOff >= 0) {
@@ -201,6 +213,7 @@ export function applyLut1D(src, lut, out, { interpolate = false, pool = null, si
   if (interpolate || !simd) {
     return applyLut1DScalar(src, lut, out, { interpolate });
   }
+  if (lut.logDomain) return applyLut1D(logPlane(src, out), { ...lut, logDomain: false }, out, { pool });
   if (n === 0) return out;
 
   // 多线程共享内存零拷贝路径（传入持久线程池）
@@ -244,6 +257,7 @@ export function applyLut1D(src, lut, out, { interpolate = false, pool = null, si
 export function lookupLut1D(x, lut, { interpolate = true } = {}) {
   assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
+  if (lut.logDomain) x = Math.fround(Math.log2(Math.fround(x)));
   if (!interpolate) return table[nearestIndex(x, Math.fround(scale), Math.fround(bias), size)];
   let v = Math.fround(x) * scale + bias;
   v = v > 0 ? v : 0;
@@ -283,7 +297,8 @@ export function toCube1D(lut, { title = 'beiming 1D LUT' } = {}) {
     lines.push(`DOMAIN_MIN ${d(lo)} ${d(lo)} ${d(lo)}`, `DOMAIN_MAX ${d(hi)} ${d(hi)} ${d(hi)}`);
   }
   for (let i = 0; i < table.length; i++) {
-    const v = Number(table[i].toPrecision(9));
+    const value = lut.logDomain ? lookupLut1D(lo + (hi - lo) * i / lut.size, lut) : table[i];
+    const v = Number(value.toPrecision(9));
     lines.push(`${v} ${v} ${v}`);
   }
   return `${lines.join('\n')}\n`;

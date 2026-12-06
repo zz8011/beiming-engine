@@ -7,12 +7,14 @@
 //   事件时刻 → 采样点：round((frame + sub) × 48000 × den / num)。
 //   sync=onset 把音色的起音点对到事件采样点；sync=pcenter 把音色的听感重心对上去。
 //   各音色听感重心离起音点多远是本模块暂定的数（待探针：听感重心相对起音的提前量），写在 VOICES 里。
-//   ebur128 复量四倍过采样限幅后的 48 kHz 母带。短瞬态受限时逐步调整输入增益和峰值余量。
+//   内存母带使用四倍过采样计量真峰值，AAC 预检逐档复量并修正增益和限幅天花板。
 //   最终集成响度落在目标 ±1 LU，真峰值 ≤ truePeak。全零静音保留原始样本。
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { anchorStart, filmSampleCount, frameToSample } from '../../packages/audio/timeline.mjs';
+import { MAX_GAIN_DB, master as masterPcm } from '../../packages/audio/master.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { audioMuxArgs, PRESETS } from './encode.mjs';
 import { FOLEY_VOICES, noise, SAMPLE_RATE } from './foley.mjs';
@@ -145,16 +147,16 @@ export function bed(kind, length, seed = 0x5e6f) {
   return out;
 }
 
-/** 全片时长（采样点）：frames × 48000 × den / num，四舍五入 */
+/** 全片时长（采样点）：frames × 48000 × den / num，四舍五入（BigInt 有理数换算，见 packages/audio/timeline.mjs） */
 export function filmSamples(frames, fps) {
   const { num, den } = parseFps(fps);
-  return Math.round((frames * SAMPLE_RATE * den) / num);
+  return filmSampleCount(frames, { num, den }, SAMPLE_RATE);
 }
 
-/** 事件时刻 → 采样点 */
+/** 事件时刻 → 采样点（BigInt 有理数换算，非整帧率跨镜头不累积浮点误差） */
 export function eventSample(frame, sub, fps) {
   const { num, den } = parseFps(fps);
-  return Math.round(((frame + (sub ?? 0)) * SAMPLE_RATE * den) / num);
+  return frameToSample(frame, sub, { num, den }, SAMPLE_RATE);
 }
 
 function addInto(mix, src, at, gain = 1) {
@@ -277,7 +279,7 @@ export function mixEvents(input, { bed: bedKind = 'silence', tracks = [], mode =
   const lockedTakes = lock ? new Map() : null;
   const length = filmSamples(events.frames, events.fps);
   const mix = bed(mode === 'track' ? 'silence' : bedKind, length);
-  const placements = [], fixedTakes = new Map(), calls = new Map();
+  const placements = [], fixedTakes = new Map(), calls = new Map(), diagnostics = [];
   for (const e of mode === 'track' ? [] : events.events) {
     if (!e.audio) continue;
     const sync = alignment ?? e.sync;
@@ -285,7 +287,9 @@ export function mixEvents(input, { bed: bedKind = 'silence', tracks = [], mode =
     const lockEnt = lock && (Object.hasOwn(lock.entries, e.id) ? lock.entries[e.id] : (Object.hasOwn(lock.entries, e.audio) ? lock.entries[e.audio] : null));
     if (lockEnt && lockEnt.tier !== 'tier3_procedural' && lockEnt.meta?.origin_tier !== 'tier3_procedural') {
       const samples = readLockedCue(lockEnt, lock.cacheDir, lockedTakes);
-      const start = sample - cueAnchor(samples, sync);
+      const anchored = anchorStart(sample, cueAnchor(samples, sync), { eventId: e.id, frame: e.frame, sync });
+      const start = anchored.start;
+      diagnostics.push(...anchored.diagnostics);
       const r = addInto(mix, samples, start);
       placements.push({ id: e.id, audio: e.audio, sync, frame: e.frame, sample, start, clippedHead: r.clippedHead, clippedTail: r.clippedTail, source: 'audio_lock', tier: lockEnt.tier, sha256: lockEnt.sha256 });
       continue;
@@ -306,7 +310,9 @@ export function mixEvents(input, { bed: bedKind = 'silence', tracks = [], mode =
       else fixedTakes.set(e.audio, take);
     }
     const { samples, peak } = take;
-    const start = sample - (sync === 'peak' ? peak : voice[sync]);
+    const anchored = anchorStart(sample, sync === 'peak' ? peak : voice[sync], { eventId: e.id, frame: e.frame, sync });
+    const start = anchored.start;
+    diagnostics.push(...anchored.diagnostics);
     const r = addInto(mix, samples, start);
     placements.push({ id: e.id, audio: e.audio, sync, frame: e.frame, sample, start, clippedHead: r.clippedHead, clippedTail: r.clippedTail });
   }
@@ -322,7 +328,7 @@ export function mixEvents(input, { bed: bedKind = 'silence', tracks = [], mode =
     const r = addInto(mix, wav, start, gain);
     placements.push({ id: `track.${placements.length}`, audio: 'track', sync: 'onset', frame: t.at, sample: start, start, clippedHead: r.clippedHead, clippedTail: r.clippedTail });
   }
-  return { left: mix.left, right: mix.right, length, placements };
+  return { left: mix.left, right: mix.right, length, placements, diagnostics };
 }
 
 /** 两声道浮点样本 → 32 位浮点 WAV 字节 */
@@ -461,100 +467,69 @@ export function measureAac(file, { timeoutMs } = {}) {
   return { integrated: value('input_i'), truePeak: value('input_tp') };
 }
 
-function scaled({ left, right }, gain) {
-  const l = new Float32Array(left.length), r = new Float32Array(right.length);
-  for (let i = 0; i < left.length; i++) {
-    l[i] = left[i] * gain;
-    r[i] = right[i] * gain;
-  }
-  return { left: l, right: r };
-}
-
 /**
  * 母带：响度归一 + 真峰值限制。mix 是 mixEvents 的结果，workDir 放中间文件。
  * target：{ loudness: LUFS（默认 −14）, truePeak: dBTP（默认 −1） }
- * 返回 { path, passes: [{ gainDb, integrated, truePeak }], integrated, truePeak, silent, ceilingDb }
+ * 核心算法在 packages/audio/master.mjs（内存 BS.1770-4 + 4× 真峰值 + 闭式增益 + 零相位前瞻软限幅），
+ * 这里只负责写文件与 AAC 交付预检。
+ * 返回 { path, passes: [{ step, gainDb, integrated, truePeak }], integrated, truePeak, silent, ceilingDb, diagnostics }
  */
+/**
+ * 预检不达标时下一轮母带怎么重跑（纯函数，便于单测）。
+ * cur：上一轮内存母带的结果；levels：AAC 实测的 [{ integrated, truePeak }]。
+ * - AAC 编码会抬真峰值：实测超限时按超出量收紧限幅天花板。此时不传 gainDb，交回 masterPcm 内部闭式收敛重新求增益
+ *   （钉死上一轮增益会让限幅吃掉响度后无处补偿）。
+ * - 以 WAV 与两档 AAC 可量响度的极差中点对齐目标。
+ */
+export function nextMasterRetry(cur, levels, { loudness, truePeak }) {
+  if (!Number.isFinite(loudness) || !Number.isFinite(truePeak)) throw bad('audio.loudness、audio.truePeak 必须是有限数');
+  const peak = Math.max(...levels.map((m) => m.truePeak));
+  const readings = [cur.integrated, ...levels.map(m => m.integrated)].filter(Number.isFinite);
+  const midpoint = (Math.min(...readings) + Math.max(...readings)) / 2;
+  const retry = { loudness, truePeak };
+  if (peak > truePeak) {
+    retry.ceilingDb = Math.min(cur.ceilingDb, Math.max(truePeak - 17, cur.ceilingDb - Math.max(0.5, peak - truePeak + 0.25)));
+    if (Number.isFinite(cur.integrated) && readings.some(level => Math.abs(level - cur.integrated) > 1)) {
+      retry.loudness = cur.integrated + loudness - midpoint;
+    }
+    return retry;
+  }
+  if (readings.length) {
+    retry.ceilingDb = cur.ceilingDb;
+    retry.gainDb = Math.min(MAX_GAIN_DB, cur.gainDb + Math.max(-3, Math.min(3, loudness - midpoint)));
+    const projectedPeak = peak + retry.gainDb - cur.gainDb;
+    if (projectedPeak > truePeak) retry.ceilingDb -= projectedPeak - truePeak + 0.25;
+  }
+  return retry;
+}
+
 export function masterAudio(mix, workDir, { loudness = -14, truePeak = -1, timeoutMs } = {}) {
   if (!Number.isFinite(loudness) || !Number.isFinite(truePeak)) throw bad('audio.loudness、audio.truePeak 必须是有限数');
   const rawPath = join(workDir, 'mix.wav');
   writeFileSync(rawPath, writeWav(mix));
-  const first = measureLoudness(rawPath, { timeoutMs, ownWav: true });
-  const passes = [{ step: 'measure', gainDb: 0, ...first }];
   const out = join(workDir, 'master.wav');
-  let ceilingDb = truePeak - LIMITER_MARGIN_DB;
-  if (first.truePeak === -Infinity) {
-    writeFileSync(out, writeWav(mix));
-    return { path: out, passes, ...first, silent: true, ceilingDb };
-  }
-  let limit = db(ceilingDb);
-  if (limit < 0.0625 || limit > 1) throw bad(`限制器天花板 ${ceilingDb.toFixed(2)} dBTP 超出 alimiter 的范围`);
-  let gainDb = loudness - first.integrated;
-  let last = first, candidatePath = out;
-  const result = () => ({ path: out, passes: passes.slice(), ...last, silent: false, ceilingDb });
-  function limitOnce(step, prefilter = '', timing = 'attack=5:release=50') {
-    const pre = join(workDir, 'gain.wav');
-    writeFileSync(pre, writeWav(scaled(mix, db(gainDb))));
-    runTool(tools().ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'wav', '-i', pre,
-      '-af', `${prefilter}aresample=${SAMPLE_RATE * OVERSAMPLE},alimiter=limit=${limit.toFixed(6)}:${timing}:level=false:latency=true,aresample=${SAMPLE_RATE}`,
-      '-c:a', 'pcm_f32le', '-ar', String(SAMPLE_RATE), '-ac', String(CHANNELS), '-bitexact', '-map_metadata', '-1', candidatePath], { timeoutMs, what: '限制器' });
-    last = measureLoudness(candidatePath, { timeoutMs, ownWav: true });
-    passes.push({ step, gainDb, ...last });
-  }
-  for (let pass = 1; pass <= 10; pass++) {
-    limitOnce(`limit-${pass}`);
-    const error = loudness - last.integrated;
-    // ebur128 精确到 0.1 LU，给 AAC 复量在 ±1 LU 验收窗内留出 0.2 LU。
-    if (last.integrated >= loudness - 0.8 && last.integrated <= loudness + 0.8 && last.truePeak <= truePeak) break;
-    // 瞬态已经受限时，再推输入增益作用很小。按实测峰值逐步使用预留余量。
-    if (pass < 10 && pass >= 3 && error > 0.5 && last.truePeak >= ceilingDb - 0.3) {
-      ceilingDb = Math.min(truePeak - 0.3, ceilingDb + 0.3);
-      limit = db(ceilingDb);
-    }
-    gainDb += error;
-  }
-  if (Math.abs(last.integrated - loudness) > 1 || last.truePeak > truePeak) {
-    throw new CompError('contract.delivery-mismatch',
-      `母带不达标：集成响度 ${last.integrated} LUFS（目标 ${loudness} ± 1），真峰值 ${last.truePeak} dBTP（上限 ${truePeak}）`);
-  }
-  const firstCeiling = ceilingDb;
-  let timing, fallback;
+  const stereo = { left: mix.left, right: mix.right };
+  let cur = masterPcm(stereo, { loudness, truePeak });
+  const result = (preflightRetries = 0) => ({
+    path: out, passes: cur.passes.slice(), integrated: cur.integrated, truePeak: cur.truePeak,
+    silent: cur.silent, ceilingDb: cur.ceilingDb, diagnostics: cur.diagnostics.slice(), preflightRetries,
+  });
+  writeFileSync(out, writeWav(cur));
+  if (cur.silent) return result();
   for (let attempt = 0; ; attempt++) {
     const levels = [PRESETS['h264-crf14-bt709'], PRESETS.web].map((preset) => {
       const file = join(workDir, `aac-${preset.audioBitrate}.mp4`);
-      runTool(tools().ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'wav', '-i', candidatePath,
+      runTool(tools().ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'wav', '-i', out,
         ...audioMuxArgs(preset), file], { timeoutMs, what: 'AAC 预检' });
       return measureAac(file, { timeoutMs });
     });
     const peak = Math.max(...levels.map((m) => m.truePeak));
-    const deviation = Math.max(...levels.map((m) => Math.abs(m.integrated - loudness)));
-    const wavOk = Math.abs(last.integrated - loudness) <= 1 && last.truePeak <= truePeak;
-    if (wavOk && peak <= truePeak - (attempt ? 0.05 : 0) && deviation <= (attempt ? 0.95 : 0.9)) {
-      if (fallback) renameSync(candidatePath, out);
-      return result();
-    }
-    if (fallback) { rmSync(candidatePath); return fallback; }
-    if (wavOk && peak <= truePeak && deviation <= 1) {
-      // 两档都已达标：额外余量只在副本上试，不因优化失败丢弃可交付的母带和记录。
-      fallback = result();
-      if (attempt === 6) return fallback;
-      candidatePath = join(workDir, 'aac-retry.wav');
-    }
+    const readings = [cur.integrated, ...levels.map(m => m.integrated)].filter(Number.isFinite);
+    if (cur.truePeak <= truePeak && peak <= truePeak && readings.every(level => Math.abs(level - loudness) <= 1)) return result(attempt);
     if (attempt === 6) throw new CompError('contract.delivery-mismatch',
       `母带预检不达标：320k / 192k AAC 实测 ${levels.map((m) => `${m.integrated} LUFS，${m.truePeak} dBTP`).join(' / ')}（目标 ${loudness} LUFS，上限 ${truePeak} dBTP）`);
-    if (!attempt || peak > truePeak - 0.05) {
-      ceilingDb = Math.min(ceilingDb, Math.max(-18, ceilingDb - Math.max(0.35, peak - truePeak + 0.25)));
-      limit = db(ceilingDb);
-    } else if (last.integrated < loudness - 0.4) {
-      // 真峰值已合格却仍太轻：慢包络会压住整个末帧短音，只缩短起控与释放。
-      timing = 'attack=0.5:release=2';
-    }
-    const prefilter = firstCeiling - ceilingDb >= 2.5 ? 'lowpass=f=13500:poles=2,' : '';
-    // 每次从原混音重限幅，只调整限幅前增益，避免压低整段母带的响度。
-    for (let pass = 1; pass <= 6; pass++) {
-      gainDb += loudness - last.integrated;
-      limitOnce(`aac-limit-${attempt + 1}.${pass}`, prefilter, timing);
-      if (Math.abs(last.integrated - loudness) <= 0.4 && last.truePeak <= truePeak) break;
-    }
+    // 从原混音重做一次内存母带，避免在已限幅的母带上二次压缩。
+    cur = masterPcm(stereo, nextMasterRetry(cur, levels, { loudness, truePeak }));
+    writeFileSync(out, writeWav(cur));
   }
 }

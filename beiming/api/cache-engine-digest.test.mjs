@@ -202,6 +202,37 @@ test('共享 EXR 实现变动使各帧源引擎摘要失效', () => {
   digest().forEach((value, index) => assert.notEqual(value, before[index]));
 });
 
+test('digest manifest covers every runtime directory, file, and exclusion by source', () => {
+  const root = makeEngineRoot('manifest');
+  const sharedDirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
+  const probe = ['beiming/sources/scene-probe-plan.mjs', 'beiming/sources/scene-probe-measure.mjs'];
+  const cases = [
+    ['three', ['beiming/sources/three', 'beiming/host/page'], probe],
+    ['blender', ['beiming/sources/blender'], [...probe, 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
+    ['custom', ['beiming/sources/custom'], []],
+    ['../invalid', [], []],
+  ];
+  const excluded = ['packages/audio/bench.mjs', 'packages/audio/meter.TEST.js', 'packages/audio/notes.MD',
+    ...['out', '__pycache__', '.git', 'node_modules'].map(dir => `packages/audio/${dir}/nested.js`)];
+  assert.deepEqual(runtime.engineCodeExclusions, {
+    dirs: ['out', '__pycache__', '.git', 'node_modules'], paths: ['packages/audio/bench.mjs'], names: [/\.test\./i, /\.md$/i],
+  });
+  for (const [source, dirs, files] of cases) {
+    const digest = () => runtime.engineCodeDigest(source, { root });
+    assert.deepEqual(runtime.engineCodeDirs(source).sort(), [...sharedDirs, ...dirs].sort());
+    assert.deepEqual(runtime.engineCodeFiles(source).sort(), ['beiming/comp/audio.mjs', ...files].sort());
+    const included = [...runtime.engineCodeDirs(source).map(dir => `${dir}/sentinel.mjs`), ...runtime.engineCodeFiles(source)];
+    for (const [paths, changes] of [[included, true], [excluded, false]]) {
+      for (const path of paths) {
+        writeText(root, path, 'first');
+        const before = digest();
+        writeText(root, path, 'second');
+        assert.equal(digest() !== before, changes, `${source} ${path}`);
+      }
+    }
+  }
+});
+
 test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => {
   const root = makeEngineRoot('scene-probe-digest');
   const digest = (source) => runtime.engineCodeDigest(source, { root });
@@ -651,6 +682,8 @@ test('场景 5：同一进程内不重启服务，改字体、引擎代码或卡
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
+  // beiming/comp/audio.mjs 静态导入 packages/audio，隔离副本必须带上，否则模块解析失败。
+  cpSync(join(REPO, 'packages'), join(isoRepo, 'packages'), { recursive: true });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
     if (existsSync(join(REPO, dirName))) {
@@ -764,6 +797,8 @@ function makeIsolatedServerRepo(name) {
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
+  // beiming/comp/audio.mjs 静态导入 packages/audio，隔离副本必须带上，否则模块解析失败。
+  cpSync(join(REPO, 'packages'), join(isoRepo, 'packages'), { recursive: true });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
     if (existsSync(join(REPO, dirName))) {
@@ -848,19 +883,21 @@ export async function startSource({ cards = [] } = {}) {
   return isoRepo;
 }
 
-test('core/comp 热改保留启动快照，新进程采用更新后的磁盘摘要', async () => {
-  const repo = makeIsolatedServerRepo('core-comp-snapshot');
+for (const [file, frameSource] of [
+  ['core/comp/exr.mjs', 'three'], ['core/kernel/time.mjs', 'blender'], ['beiming/comp/audio.mjs', 'three'],
+]) test(`${file} 热改保留启动快照，新进程采用更新后的磁盘摘要`, async () => {
+  const repo = makeIsolatedServerRepo(file.replaceAll('/', '-'));
   const runtimeUrl = pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href;
   const { engineCodeDigest } = await import(runtimeUrl);
-  const effective = () => engineCodeDigest('three', { effective: true });
+  const effective = () => engineCodeDigest(frameSource, { effective: true });
   const initial = effective();
-  assert.equal(initial, engineCodeDigest('three'));
-  writeFileSync(join(repo, 'core/comp/exr.mjs'), '\n// revised EXR module\n', { flag: 'a' });
-  const disk = engineCodeDigest('three', { effective: false });
+  assert.equal(initial, engineCodeDigest(frameSource));
+  writeFileSync(join(repo, file), '\n// revised module\n', { flag: 'a' });
+  const disk = engineCodeDigest(frameSource, { effective: false });
   assert.notEqual(disk, initial);
   assert.equal(effective(), initial);
   const source = `import { engineCodeDigest } from ${JSON.stringify(runtimeUrl)};
-    console.log(engineCodeDigest('three', { effective: true }));`;
+    console.log(engineCodeDigest(${JSON.stringify(frameSource)}, { effective: true }));`;
   const fresh = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', timeout: 15000 });
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(fresh.stdout.trim(), disk);

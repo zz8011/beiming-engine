@@ -1377,9 +1377,10 @@ function findFunctionBody(tokens, start, isFnDecl = false) {
       if (end > bodyStart && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) return { start: bodyStart, end };
       const prev = tokens[end - 1];
       // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符。
-      const postfix = (prev.value === '+' || prev.value === '-') && !prev.newLine && isToken(tokens[end - 2], 'symbol', prev.value);
-      if (end > bodyStart && token.newLine && (postfix || !(prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value))
-        && !(symbol && '.?:&|+-*/%=<>^(['.includes(symbol)))) return { start: bodyStart, end };
+      const postfix = (isToken(prev, 'symbol', '+') || isToken(prev, 'symbol', '-')) && !prev.newLine && isToken(tokens[end - 2], 'symbol', prev.value);
+      const prevIsCont = prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value);
+      const nextIsCont = symbol && '.?:&|+-*/%=<>^(['.includes(symbol);
+      if (end > bodyStart && token.newLine && (postfix || !prevIsCont) && !nextIsCont) return { start: bodyStart, end };
     }
     if (token.kind === 'template-head' || (symbol && '([{'.includes(symbol))) depth++;
     if (token.kind === 'template-tail' || (symbol && ')]}'.includes(symbol))) depth--;

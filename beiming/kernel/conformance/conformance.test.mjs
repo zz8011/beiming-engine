@@ -12,7 +12,7 @@ import { boundsOf, boxOfIds, centroid, diffLayers, dist, expectedLayers, iou, li
 import { observed, readObservation, RNG_RUNS } from './fixtures/observe.js';
 import { effectiveShutter, linearErrBlocked, metaCheck, shotCheck, sourceCheck, timeCheck } from './records.mjs';
 import { checkInvariant } from './invariants.mjs';
-import { importSpecifiers, scanFiles, scanText, shotFiles, sourceFiles, withImports } from './scan.mjs';
+import { importSpecifiers, renderSourceFiles, scanFiles, scanText, shotFiles, sourceFiles, withImports } from './scan.mjs';
 
 const REPO = new URL('../../../', import.meta.url);
 const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, REPO), 'utf8'));
@@ -49,6 +49,18 @@ test('最小片子描述和例子锁过校验：三个镜头首尾相接，后�
   const table = eventsTable(film);
   assert.deepEqual(violations({ format: 'events-check/0.1', events: table, film }), []);
   assert.deepEqual(table.events.filter((e) => e.kind === 'named').map((e) => e.shot), film.shots.map((x) => x.id));
+});
+
+test('K8 scans wall clock and unseeded random in the shared kernel', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-k8-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['core/kernel', 'beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three']) mkdirSync(join(root, dir), { recursive: true });
+  const path = 'core/kernel/test-fixture.mjs';
+  const calls = [['Date', 'now'], ['Math', 'random']].map(parts => parts.join('.'));
+  writeFileSync(join(root, path), calls.map(call => `${call}()`).join('\n'));
+  const report = scanFiles(root, renderSourceFiles(root));
+  assert.deepEqual(report.wallClock, [{ path, call: calls[0] }]);
+  assert.deepEqual(report.unseededRandom, [{ path, call: calls[1] }]);
 });
 
 test('静态扫描认得出墙钟和不带种子的随机，白名单只放行点名的那一处', () => {
