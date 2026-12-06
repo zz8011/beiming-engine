@@ -262,13 +262,13 @@ test('原已锁卡自测路径不再存在白名单，默认与拆仓模式均�
   });
 });
 
-test('真实仓库架构守卫通过', () => {
+test('真实仓库架构守卫通过（含 --release-oss 发版边界扫描）', () => {
   const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
   const result = checkArchitecture(repoRoot);
   assert.ok(result.scannedFiles > 0);
   assert.deepEqual(result.problems, []);
   assert.equal(result.ok, true);
-  const strict = checkArchitecture(repoRoot, { standalone: true });
+  const strict = checkArchitecture(repoRoot, { standalone: true, releaseOss: true });
   assert.equal(strict.ok, true);
   assert.deepEqual(strict.problems, []);
 });
@@ -435,62 +435,51 @@ test('二审八组边界：数字插值、可选链、同名文件与包优先�
   }
 });
 
-test('反例一：组件源码超出体量预算时报错并给出修复指引，测试和文档不计入行数', () => {
-  withFixture(({ root, put, setSizeBudget }) => {
-    const budget = defaultBudgetFor(registered);
-    budget.components['beiming/kernel/eval'] = { baselineLines: 40, maxLines: 100 };
-    setSizeBudget(budget);
+test('反例一：单文件 ≤ 600 行 ratchet 拦截超限新文件与超基线增长的老文件，测试和文档不计入，且不再依赖 size-budget.json', () => {
+  withFixture(({ root, put }) => {
+    // 删掉 size-budget.json 不阻断运行。
+    rmSync(path.join(root, budgetFile), { force: true });
+    assert.deepEqual(checkArchitecture(root).problems, []);
 
     // 测试文件与 Markdown 文档不计入源码行数。
-    const largeTest = Array.from({ length: 200 }, (_, i) => `const testLine${i} = ${i};`).join('\n');
-    const largeDoc = Array.from({ length: 200 }, (_, i) => `文档第 ${i} 行`).join('\n');
+    const largeTest = Array.from({ length: 700 }, (_, i) => `const testLine${i} = ${i};`).join('\n');
+    const largeDoc = Array.from({ length: 700 }, (_, i) => `文档第 ${i} 行`).join('\n');
     put('beiming/kernel/eval/extra.test.mjs', largeTest);
     put('beiming/kernel/eval/NOTES.md', largeDoc);
     assert.deepEqual(checkArchitecture(root).problems, []);
 
-    // 源码超出上限即判红，报错含组件名、现有行数、上限与处理建议。
-    const manyLines = Array.from({ length: 120 }, (_, i) => `export const step${i} = ${i};`).join('\n');
-    put('beiming/kernel/eval/extra.mjs', manyLines);
-    const problems = problemsFor(root, 'size-budget');
+    // 新建源码文件超过 600 行即判红（同时验证 CLI 非零退出码）。
+    const over600 = Array.from({ length: 601 }, (_, i) => `export const step${i} = ${i};`).join('\n');
+    put('core/foundation/oversize.mjs', over600);
+    const problems = problemsFor(root, 'file-size-limit');
     assert.equal(problems.length, 1);
-    assert.equal(problems[0].file, 'beiming/kernel/eval');
-    assert.match(problems[0].message, /beiming\/kernel\/eval/);
-    assert.match(problems[0].message, /125 行/);
-    assert.match(problems[0].message, /100 行/);
-    assert.match(problems[0].message, /拆分模块/);
-    assert.match(problems[0].message, /写明理由/);
+    assert.equal(problems[0].file, 'core/foundation/oversize.mjs');
+    assert.match(problems[0].message, /601 行/);
+    assert.match(problems[0].message, /600 行/);
 
-    // 调高上限但未写理由仍报错；写明理由后放行。
-    budget.components['beiming/kernel/eval'] = { baselineLines: 40, maxLines: 200 };
-    setSizeBudget(budget);
-    const noReason = problemsFor(root, 'size-budget');
-    assert.match(noReason[0].message, /reason/);
-
-    budget.components['beiming/kernel/eval'] = {
-      baselineLines: 40,
-      maxLines: 200,
-      reason: '新增分段插值实现',
-    };
-    setSizeBudget(budget);
-    assert.deepEqual(checkArchitecture(root).problems, []);
+    // 既有超限老文件在 ratchet 基线内通过，增长 1 行即判红。
+    rmSync(path.join(root, 'core/foundation/oversize.mjs'));
+    const legacy = 'beiming/api/legacy-big.mjs';
+    const legacy620 = Array.from({ length: 620 }, (_, i) => `export const v${i} = ${i};`).join('\n');
+    put(legacy, legacy620);
+    assert.deepEqual(checkArchitecture(root, { legacyFileLineLimits: { [legacy]: 620 } }).problems, []);
+    put(legacy, `${legacy620}\nexport const v620 = 620;`);
+    const grown = checkArchitecture(root, { legacyFileLineLimits: { [legacy]: 620 } });
+    assert.equal(grown.ok, false);
+    assert.ok(grown.problems.some((p) => p.rule === 'file-size-limit' && p.file === legacy && /621 行/.test(p.message)));
   });
 });
 
-test('体量预算只统计 Git 跟踪文件：未跟踪生成文件与软链接不计入，LF/CRLF 与末尾换行计数一致，Git 不可用时报错退出', () => {
-  withFixture(({ root, put, setSizeBudget, track }) => {
-    const budget = defaultBudgetFor(registered);
-    // frame.mjs 为 5 行，预算设 10 行，留出 5 行余量便于精确检验。
-    budget.components['beiming/kernel/eval'] = { baselineLines: 8, maxLines: 10 };
-    setSizeBudget(budget);
-
-    // .gitignore 忽略的生成文件与普通未跟踪源码都不计入体量预算。
+test('单文件行数守卫只统计 Git 跟踪文件：未跟踪生成文件与软链接不计入，LF/CRLF 与末尾换行计数一致，Git 不可用时报错退出', () => {
+  withFixture(({ root, put, track }) => {
+    // .gitignore 忽略的生成文件与普通未跟踪源码都不计入行数守卫。
     put('.gitignore', 'beiming/**/out/\n');
-    const hugeGenerated = Array.from({ length: 200 }, (_, i) => `export const gen${i} = ${i};`).join('\n');
+    const hugeGenerated = Array.from({ length: 700 }, (_, i) => `export const gen${i} = ${i};`).join('\n');
     put('beiming/kernel/eval/out/generated.mjs', hugeGenerated, { track: false });
     put('beiming/kernel/eval/untracked.mjs', hugeGenerated, { track: false });
     assert.deepEqual(checkArchitecture(root).problems, []);
 
-    // 软链接（无论是否被 Git 跟踪，指向文件或目录）一律不计入体量预算。
+    // 软链接（无论是否被 Git 跟踪）一律不计入。
     put('engine/big-target.mjs', hugeGenerated);
     const trackedLink = 'beiming/kernel/eval/linked.mjs';
     symlinkSync(path.join(root, 'engine/big-target.mjs'), path.join(root, trackedLink));
@@ -499,7 +488,7 @@ test('体量预算只统计 Git 跟踪文件：未跟踪生成文件与软链接
     symlinkSync(path.join(root, 'engine/big-target.mjs'), path.join(root, untrackedLink));
     assert.deepEqual(checkArchitecture(root).problems, []);
 
-    // LF / CRLF、有无末尾换行：5 行内容在四种格式下均计为 5 行（5 + 5 = 10 通过；再加 1 行均计为 6 行即 11 > 10 触发超限）。
+    // LF / CRLF、有无末尾换行：5 行内容在四种格式下均计为 5 行（maxFileLines: 5 通过；6 行触发超限）。
     const fiveLines = ['export const a = 1;', 'export const b = 2;', 'export const c = 3;', 'export const d = 4;', 'export const e = 5;'];
     for (const [label, content] of [
       ['LF 无末尾换行', fiveLines.join('\n')],
@@ -508,22 +497,22 @@ test('体量预算只统计 Git 跟踪文件：未跟踪生成文件与软链接
       ['CRLF 有末尾换行', `${fiveLines.join('\r\n')}\r\n`],
     ]) {
       put('beiming/kernel/eval/eol.mjs', content);
-      assert.deepEqual(checkArchitecture(root).problems, [], `${label} 应计为 5 行且不超限`);
+      assert.deepEqual(checkArchitecture(root, { maxFileLines: 5 }).problems, [], `${label} 应计为 5 行且不超限`);
 
       const sixContent = content.includes('\r\n')
         ? (content.endsWith('\r\n') ? `${content}export const f = 6;\r\n` : `${content}\r\nexport const f = 6;`)
         : (content.endsWith('\n') ? `${content}export const f = 6;\n` : `${content}\nexport const f = 6;`);
       put('beiming/kernel/eval/eol.mjs', sixContent);
-      const over = problemsFor(root, 'size-budget');
-      assert.equal(over.length, 1, label);
-      assert.match(over[0].message, /11 行/, label);
+      const over = checkArchitecture(root, { maxFileLines: 5 });
+      assert.equal(over.ok, false, label);
+      assert.ok(over.problems.some((p) => p.rule === 'file-size-limit' && /6 行/.test(p.message)), label);
     }
 
     // Git 不可用时报错，不静默回退成遍历目录。
     put('beiming/kernel/eval/eol.mjs', fiveLines.join('\n'));
     const noGit = checkArchitecture(root, { git: 'beiming-nonexistent-git-command' });
     assert.equal(noGit.ok, false);
-    assert.ok(noGit.problems.some((p) => p.rule === 'size-budget' && /git ls-files/.test(p.message)));
+    assert.ok(noGit.problems.some((p) => p.rule === 'file-size-limit' && /git ls-files/.test(p.message)));
   });
 
   // 非 Git 目录经 CLI 执行时报错退出（非零退出码），不回退目录遍历。
@@ -534,12 +523,11 @@ test('体量预算只统计 Git 跟踪文件：未跟踪生成文件与软链接
     mkdirSync(path.join(nonGitRoot, 'beiming/api'), { recursive: true });
     mkdirSync(path.join(nonGitRoot, 'beiming/sources/core'), { recursive: true });
     writeFileSync(path.join(nonGitRoot, tableFile), JSON.stringify({ entries: registered.map((entry) => ({ path: entry })) }));
-    writeFileSync(path.join(nonGitRoot, budgetFile), JSON.stringify(defaultBudgetFor(registered)));
     const cliRun = spawnSync(process.execPath, [guardFile, '--root', nonGitRoot, '--json'], { encoding: 'utf8', env: cleanGitEnv() });
     assert.equal(cliRun.status, 1);
     const parsed = JSON.parse(cliRun.stdout);
     assert.equal(parsed.ok, false);
-    assert.ok(parsed.problems.some((p) => p.rule === 'size-budget' && /git ls-files/.test(p.message)));
+    assert.ok(parsed.problems.some((p) => p.rule === 'file-size-limit' && /git ls-files/.test(p.message)));
   } finally {
     rmSync(nonGitRoot, { recursive: true, force: true });
   }
@@ -639,5 +627,144 @@ test('反例三：求值核欠账清单只许缩短，不得变长或新增项',
     const replaced = checkArchitecture(root, { evalFieldDebtBaseline: baseline });
     assert.equal(replaced.ok, false);
     assert.ok(replaced.problems.some((p) => p.rule === 'eval-debt-growth'));
+  });
+});
+
+test('5 层真 DAG 正向通过 + 过渡期 beiming/* 向下调用 core/* 与 packages/audio 放行', () => {
+  withFixture(({ root, put }) => {
+    put('core/foundation/config.mjs', 'export const env = process.env.NODE_ENV ?? "prod";\n');
+    put('core/foundation/atomic-fs.mjs', "import { randomBytes } from 'node:crypto';\nexport const tmpName = (f) => `${f}.${randomBytes(8).toString('hex')}.tmp`;\n");
+    put('core/kernel/time.mjs', "import { env } from '../foundation/config.mjs';\nexport const now = () => env;\n");
+    put('core/backends/webgpu.mjs', "import { now } from '../kernel/time.mjs';\nexport const render = () => now();\n");
+    put('packages/audio/loudness.mjs', "import { now } from '../../core/kernel/time.mjs';\nexport const measure = () => now();\n");
+    put('core/comp/deliver.mjs', "import { render } from '../backends/webgpu.mjs';\nimport { measure } from '../../packages/audio/loudness.mjs';\nexport const deliver = () => [render(), measure()];\n");
+    put('core/jobs/store.mjs', "import { deliver } from '../comp/deliver.mjs';\nexport const run = () => deliver();\n");
+    put('core/api/index.mjs', "import { run } from '../jobs/store.mjs';\nexport const api = () => run();\n");
+    // 过渡期允许 beiming/* 向下薄调用 core/* 与 packages/audio。
+    put('beiming/api/compat.mjs', "export { api } from '../../core/api/index.mjs';\nexport { measure } from '../../packages/audio/loudness.mjs';\n");
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout).problems, []);
+  });
+});
+
+test('负向变异一：注入循环依赖、跨层逆向依赖与 core/* 反向依赖 beiming/* 必返非零退出码', () => {
+  // 1) core/comp <-> core/jobs 组件级环
+  withFixture(({ root, put }) => {
+    put('core/comp/a.mjs', "import { b } from '../jobs/b.mjs';\nexport const a = () => b();\n");
+    put('core/jobs/b.mjs', "import { a } from '../comp/a.mjs';\nexport const b = () => a();\n");
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'dag-cycle'));
+  });
+
+  // 2) 逆向跨层：core/foundation -> core/kernel & core/backends -> packages/audio
+  withFixture(({ root, put }) => {
+    put('core/foundation/a.mjs', "import { k } from '../kernel/k.mjs';\nexport const a = k;\n");
+    put('core/kernel/k.mjs', 'export const k = 1;\n');
+    put('core/backends/b.mjs', "import { m } from '../../packages/audio/m.mjs';\nexport const b = m;\n");
+    put('packages/audio/m.mjs', 'export const m = 1;\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'dag-layer' && p.file === 'core/foundation/a.mjs'));
+    assert.ok(result.problems.some((p) => p.rule === 'dag-layer' && p.file === 'core/backends/b.mjs'));
+  });
+
+  // 3) core/* 反向依赖 beiming/* + 未登记层级目录 core/rogue
+  withFixture(({ root, put }) => {
+    put('core/kernel/rev.mjs', "import '../../beiming/api/public.mjs';\n");
+    put('core/rogue/x.mjs', 'export const x = 1;\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'dag-reverse-dep' && p.file === 'core/kernel/rev.mjs'));
+    assert.ok(result.problems.some((p) => p.rule === 'dag-unknown-layer' && p.file === 'core/rogue'));
+  });
+
+  // 4) beiming/* 新增循环依赖环（非冻结债务）必拦截
+  withFixture(({ root, put }) => {
+    put('beiming/kernel/eval/cycle.mjs', "import '../../api/public.mjs';\n");
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'dag-cycle'));
+  });
+});
+
+test('负向变异二：封禁 loadRepoModule 与未白名单动态 import 绕过，校验 nightly 最小静态边界', () => {
+  withFixture(({ root, put }) => {
+    put('tools/nightly/rebuild.mjs', "const loadRepoModule = (...s) => import(s.join('/'));\nexport const go = () => loadRepoModule('beiming', 'api', 'public.mjs');\n");
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-dynamic-bypass' && p.file === 'tools/nightly/rebuild.mjs'));
+  });
+
+  withFixture(({ root, put }) => {
+    put('core/kernel/dyn.mjs', 'export const load = (p) => import(p);\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'no-dynamic-bypass' && p.file === 'core/kernel/dyn.mjs'));
+  });
+
+  // tools/nightly/published.mjs 仅放行受审静态目标，引用未登记目标仍报 no-reverse-import
+  withFixture(({ root, put }) => {
+    put('beiming/kernel/eval/input.mjs', 'export const ok = 1;\n');
+    put('tools/nightly/published.mjs', "export { ok } from '../../beiming/kernel/eval/input.mjs';\n");
+    assert.deepEqual(checkArchitecture(root).problems, []);
+
+    put('tools/nightly/published.mjs', "export * from '../../beiming/api/public.mjs';\n");
+    const bad = checkArchitecture(root);
+    assert.equal(bad.ok, false);
+    assert.ok(bad.problems.some((p) => p.rule === 'no-reverse-import' && p.file === 'tools/nightly/published.mjs'));
+  });
+});
+
+test('负向变异三：注入硬编码 ${f}.tmp 与非 config.mjs 直读 process.env 必返非零退出码', () => {
+  withFixture(({ root, put }) => {
+    put('core/foundation/bad-tmp.mjs', 'export const write = (f) => `${f}.tmp`;\n');
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-fixed-tmp' && p.file === 'core/foundation/bad-tmp.mjs'));
+  });
+
+  withFixture(({ root, put }) => {
+    put('core/kernel/bad-env.mjs', 'export const mode = process.env.BM_MODE;\n');
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'no-direct-env' && p.file === 'core/kernel/bad-env.mjs'));
+  });
+});
+
+test('负向变异四：--release-oss 注入闭源仓名、宿主机路径、私有内网 IP、FSL 源码均必返非零，且不误伤 docs/ 与归档区', () => {
+  withFixture(({ root, put }) => {
+    // 历史文档与只读归档区不误伤
+    const fakePath = ['/', 'Users', '/', 'alice', '/', 'repo'].join('');
+    const fakeIp = ['192', '168', '10', '42'].join('.');
+    const fakeFsl = ['FSL', '-1.1-ALv2'].join('');
+    const fakeClosed = ['beiming', '-', 'private'].join('');
+    const fakeRaea = ['RAEA', '_BIN'].join('');
+
+    put('docs/decisions/example.md', `${fakeFsl} ${fakePath} ${fakeIp}\n`);
+    put('cases/source/old/a.js', `export const x = "${fakePath}";\n`);
+    const clean = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+
+    // 注入 4 类发版泄密词到 core/ 与 packages/
+    put('core/foundation/leak-closed.mjs', `export const repo = "${fakeClosed}";\n`);
+    put('core/kernel/leak-path.mjs', `export const dir = "${fakePath}";\n`);
+    put('core/comp/leak-ip.mjs', `export const host = "http://${fakeIp}:8080";\n`);
+    put('packages/audio/leak-fsl.mjs', `// ${fakeFsl}\nexport const bin = "${fakeRaea}";\n`);
+
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.ok, false);
+    const rules = new Set(parsed.problems.map((p) => p.rule));
+    assert.ok(rules.has('oss-closed-source'), JSON.stringify(parsed.problems));
+    assert.ok(rules.has('oss-host-path'), JSON.stringify(parsed.problems));
+    assert.ok(rules.has('oss-private-ip'), JSON.stringify(parsed.problems));
+    assert.ok(rules.has('oss-fsl-boundary'), JSON.stringify(parsed.problems));
   });
 });

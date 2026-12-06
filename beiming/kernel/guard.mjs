@@ -1,18 +1,22 @@
-// 北冥新架构守卫：校验目录归属、模块引用边界、求值核纯度与组件体量预算。
-// 体量预算仅统计 Git 跟踪的源码文件（git ls-files），软链接一律不计；Git 不可用时报错退出，不回退为目录遍历。
+// 北冥新架构守卫：校验 5 层真 DAG 环检与逆向依赖、目录归属、动态绕过封禁、--release-oss 发版边界、求值核纯度、固定 .tmp / process.env 与单文件 600 行 ratchet。
+// 单文件行数 ratchet 仅统计 Git 跟踪的源码文件（git ls-files），软链接一律不计；Git 不可用时报错退出，不回退为目录遍历。
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const newRoot = 'beiming';
+const dagRoots = ['core', 'packages'];
+const managedRoots = [newRoot, ...dagRoots];
 const legacyRoots = ['engine', 'tools', 'routes', 'films', 'site', 'cases'];
 const archives = new Set(['cases/vendor', 'cases/source']);
 const extensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py']);
+const jsLikeExtensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
 const evalRoot = 'beiming/kernel/eval';
-const evalForbiddenPaths = ['beiming/sources', 'beiming/host', 'engine/render'];
+const coreKernelRoot = 'core/kernel';
+const evalForbiddenPaths = ['beiming/sources', 'beiming/host', 'engine/render', 'core/backends'];
 const evalForbiddenPackages = /^(?:three(?:-stdlib)?|@react-three\/[^/]+|(?:@playwright\/[^/]+|playwright(?:-core)?)|puppeteer(?:-core)?|bpy|@babylonjs\/[^/]+|babylonjs|pixi\.js|@pixi\/[^/]+|@webgpu\/[^/]+|gl|moderngl|opengl)(?:\/|$)/i;
 const forbiddenFieldWords = new Set([
   'material', 'materials',
@@ -33,6 +37,162 @@ const forbiddenFieldWords = new Set([
 const budgetFile = 'beiming/kernel/size-budget.json';
 const budgetSourceExtensions = new Set([...extensions, '.rs', '.wgsl', '.c', '.cpp', '.h', '.hpp']);
 const lockedEvalFieldDebt = [];
+const MAX_FILE_LINES = 600;
+
+// 5 层严格有向无环图（DAG）：core/foundation -> core/kernel -> core/backends / packages/audio -> core/comp / core/jobs -> core/api
+const CORE_LAYER_DIRS = new Set(['foundation', 'kernel', 'backends', 'comp', 'jobs', 'api']);
+const DAG_LAYER_RANK = new Map([
+  ['core/foundation', 0],
+  ['core/kernel', 1],
+  ['core/backends', 2],
+  ['packages/audio', 2],
+  ['core/comp', 3],
+  ['core/jobs', 3],
+  ['core/api', 4],
+]);
+
+// 旧目录到 beiming/* 的最小受审静态边界（仅限夜间回归核验入口，禁止动态 loadRepoModule 绕过）。
+const ALLOWED_LEGACY_STATIC_BOUNDARY = new Map([
+  ['tools/nightly/rebuild.mjs', new Set([
+    'beiming/kernel/contracts/validate.mjs',
+    'beiming/kernel/contracts/film/check.mjs',
+    'beiming/bench/board.mjs',
+    'beiming/jobs/ledger.mjs',
+    'beiming/bench/publish.mjs',
+    'beiming/verify/controllability.mjs',
+    'beiming/kernel/eval/input.mjs',
+    'beiming/host/page/host.mjs',
+  ])],
+  ['tools/nightly/published.mjs', new Set([
+    'beiming/kernel/eval/input.mjs',
+    'beiming/kernel/film-upgrade.mjs',
+    'beiming/sources/legacy-page/baseline-png.mjs',
+    'beiming/sources/legacy-page/caps.mjs',
+    'beiming/sources/legacy-page/host.mjs',
+    'beiming/sources/legacy-page/locks.mjs',
+  ])],
+]);
+
+// 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
+const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
+  'beiming/cards/sweep.mjs',
+  'beiming/host/offscreen/host.mjs',
+  'beiming/host/page/runtime.js',
+  'beiming/kernel/contracts/validate.mjs',
+  'beiming/sources/blender/host.mjs',
+  'beiming/sources/legacy-page/browser/lib/patch-check.mjs',
+]);
+
+// 冻结的既有 beiming/* 环边债务（待 Phase 2 清理；core/* 与 packages/* 零豁免，任何新增环一律阻断）。
+const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
+  'beiming/sources/three->beiming/api',
+  'beiming/cards->beiming/bench',
+  'beiming/cards->beiming/sources/blender',
+  'beiming/cards->beiming/sources/three',
+  'beiming/host->beiming/cards',
+  'beiming/host->beiming/sources',
+  'beiming/host->beiming/sources/three',
+  'beiming/sources/blender->beiming/comp',
+  'beiming/sources/blender->beiming/sources',
+  'beiming/sources/core->beiming/comp',
+  'beiming/kernel/conformance->beiming/host',
+  'beiming/kernel/conformance->beiming/sources/blender',
+]);
+
+// 硬编码 .tmp 拼接的极小显式 ratchet 债务表（待 P1-S7 切到 core/foundation/atomic-fs.mjs 后清零）。
+const FIXED_TMP_DEBT = Object.freeze({
+  'beiming/api/store.mjs': 1,
+  'beiming/api/work.mjs': 4,
+  'beiming/api/runtime.mjs': 1,
+  'beiming/api/cli-shell.mjs': 1,
+  'beiming/sources/core/chassis/build.mjs': 1,
+  'beiming/sources/core/fncheck/cycles/build.mjs': 1,
+});
+
+// 单文件 ≤ 600 行 ratchet：既有超限老文件只减不增，新文件与 core/* / packages/* 严控 ≤ 600 行。
+const LEGACY_FILE_LINE_LIMITS = Object.freeze({
+  'beiming/api/agents.mjs': 1178,
+  'beiming/api/delegate-roles.mjs': 1421,
+  'beiming/api/pipeline.mjs': 1645,
+  'beiming/api/server.mjs': 830,
+  'beiming/api/shutdown.mjs': 755,
+  'beiming/api/work.mjs': 1791,
+  'beiming/bench/blind-suite.mjs': 1596,
+  'beiming/bench/board.mjs': 2500,
+  'beiming/bench/calibration/index.mjs': 1474,
+  'beiming/bench/exam.mjs': 1961,
+  'beiming/bench/negatives/level-1/run-b5-l1.mjs': 924,
+  'beiming/bench/negatives/level-2-a/run-b5-l2a.mjs': 889,
+  'beiming/bench/runner.mjs': 616,
+  'beiming/bench/solutions/level-4/run-b18.mjs': 839,
+  'beiming/bench/solutions/level-4/run-b19.mjs': 603,
+  'beiming/bench/solutions/renderers.mjs': 2404,
+  'beiming/bench/suite.mjs': 1468,
+  'beiming/bench/takeover.mjs': 741,
+  'beiming/bench/wall.mjs': 2062,
+  'beiming/cards/_raster/atmosphere/height-fog/raster.mjs': 645,
+  'beiming/cards/asset/glb-bridge/index.mjs': 1833,
+  'beiming/cards/motion/roll-bank/index.mjs': 651,
+  'beiming/cards/motion/sweep-body/index.mjs': 743,
+  'beiming/cards/particle/fx-breath/index.mjs': 972,
+  'beiming/cards/shading/craft-style-cad-cutaway-lines/comp.mjs': 636,
+  'beiming/cards/shading/craft-style-colored-pencil-cutaway/comp.mjs': 829,
+  'beiming/cards/shading/craft-style-goldleaf-miniature/comp.mjs': 728,
+  'beiming/cards/shading/craft-style-system-coded-mech/comp.mjs': 602,
+  'beiming/cards/two-d/craft-style-cutout-etching-collage/comp.mjs': 670,
+  'beiming/cards/two-d/craft-style-mono-screentone-manga/comp.mjs': 750,
+  'beiming/cards/two-d/craft-style-paper-puppet-chronicle/comp.mjs': 777,
+  'beiming/cards/two-d/overlay-anchored/index.mjs': 771,
+  'beiming/comp/script-audio.mjs': 678,
+  'beiming/jobs/interfaces.mjs': 706,
+  'beiming/jobs/ledger.mjs': 844,
+  'beiming/jobs/queue.mjs': 1204,
+  'beiming/jobs/remote.mjs': 1433,
+  'beiming/jobs/sandbox-redteam.mjs': 604,
+  'beiming/jobs/sandbox.mjs': 995,
+  'beiming/jobs/watchdog.mjs': 858,
+  'beiming/kernel/conformance/run.mjs': 633,
+  'beiming/kernel/guard.mjs': 1542,
+  'beiming/observe/align.mjs': 846,
+  'beiming/sources/blender/choreo.py': 879,
+  'beiming/sources/blender/cycles_parity.py': 992,
+  'beiming/sources/blender/export_pack.py': 1835,
+  'beiming/sources/blender/host.mjs': 674,
+  'beiming/sources/blender/node_graph.py': 985,
+  'beiming/sources/blender/worker.py': 808,
+  'beiming/sources/core/chassis/level2.mjs': 684,
+  'beiming/sources/core/chassis/level3.mjs': 686,
+  'beiming/sources/core/fncheck/cycles/ref.cpp': 1362,
+  'beiming/sources/core/fncheck/cycles/ref_svm.h': 683,
+  'beiming/sources/core/fncheck/registry.mjs': 2124,
+  'beiming/sources/core/path/shaders/closure.wgsl': 1550,
+  'beiming/sources/core/path/shaders/integrator.wgsl': 1368,
+  'beiming/sources/core/path/shaders/intersect.wgsl': 681,
+  'beiming/sources/core/path/shaders/light.wgsl': 2042,
+  'beiming/sources/core/path/shaders/pathtrace.wgsl': 603,
+  'beiming/sources/core/path/shaders/shader.wgsl': 1419,
+  'beiming/sources/core/path/shaders/volume.wgsl': 1101,
+  'beiming/sources/core/path/src/gpu.rs': 5141,
+  'beiming/sources/core/path/src/lib.rs': 1394,
+  'beiming/sources/core/path/src/main.rs': 1351,
+  'beiming/sources/core/path/src/merged.rs': 631,
+  'beiming/sources/core/path/src/nodegraph.rs': 2938,
+  'beiming/sources/core/path/src/pack.rs': 6988,
+  'beiming/sources/core/path/src/post.rs': 637,
+  'beiming/sources/core/path/src/scene.rs': 2663,
+  'beiming/sources/core/path/src/script.rs': 984,
+  'beiming/sources/core/path/src/world.rs': 1481,
+  'beiming/sources/core/shaders/microfacet.wgsl': 1586,
+  'beiming/sources/core/shaders/sss.wgsl': 646,
+  'beiming/sources/core/shaders/svm.wgsl': 888,
+  'beiming/sources/core/shaders/util.wgsl': 738,
+  'beiming/sources/registry.mjs': 886,
+  'beiming/sources/three/fire-breath/scene-creature.js': 668,
+  'beiming/verify/anti-cheat.mjs': 1401,
+  'beiming/verify/l1.mjs': 705,
+  'beiming/verify/predicates.mjs': 1207,
+});
+
 // CommonJS 和 Node 对无扩展名路径、目录入口的补全顺序。
 const jsExtensions = ['.js', '.mjs', '.cjs', '.json', '.node'];
 const jsIndexes = jsExtensions.map((extension) => `index${extension}`);
@@ -158,13 +318,13 @@ function isTestFile(relative) {
   return /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|(?:^|\/)(?:test[._-]|conftest\.py$)|(?:[._-](?:test|spec))\.[^.]+$/i.test(relative);
 }
 
-function trackedBudgetSourceFiles(repoRoot, options, addProblem) {
+function trackedManagedSourceFiles(repoRoot, options, addProblem) {
   const gitCommand = typeof options?.git === 'string' ? options.git : 'git';
   const env = { ...process.env };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
     delete env[key];
   }
-  const run = spawnSync(gitCommand, ['-C', repoRoot, 'ls-files', '-z', '-s', '--', newRoot], {
+  const run = spawnSync(gitCommand, ['-C', repoRoot, 'ls-files', '-z', '-s', '--', ...managedRoots], {
     encoding: 'utf8',
     timeout: 30_000,
     maxBuffer: 64 * 1024 * 1024,
@@ -175,7 +335,7 @@ function trackedBudgetSourceFiles(repoRoot, options, addProblem) {
     const detail = run.error
       ? (run.error.code ?? run.error.message)
       : ((run.stderr || '').trim().split(/\r?\n/, 1)[0] || `exit ${run.status}`);
-    addProblem('size-budget', budgetFile, `无法通过 git ls-files 列出跟踪文件（${detail}），体量预算不会回退为目录遍历`);
+    addProblem('file-size-limit', 'beiming/kernel/guard.mjs', `无法通过 git ls-files 列出跟踪文件（${detail}），单文件行数守卫不会回退为目录遍历`);
     return null;
   }
   const files = [];
@@ -188,7 +348,7 @@ function trackedBudgetSourceFiles(repoRoot, options, addProblem) {
         if (dirLinkCache.get(dir)) return true;
         break;
       }
-      let isLink = false;
+      let isLink;
       try {
         isLink = lstatSync(path.join(repoRoot, dir)).isSymbolicLink();
       } catch {
@@ -211,7 +371,8 @@ function trackedBudgetSourceFiles(repoRoot, options, addProblem) {
     // 仅统计普通文件（100644 / 100755）；软链接（120000）与子模块（160000）一律不计。
     if (mode !== '100644' && mode !== '100755') continue;
     if (!budgetSourceExtensions.has(path.extname(file))) continue;
-    const relative = file.startsWith(`${newRoot}/`) ? file.slice(newRoot.length + 1) : file;
+    const slash = file.indexOf('/');
+    const relative = slash === -1 ? file : file.slice(slash + 1);
     if (isTestFile(relative) || hasSymlinkParent(file)) continue;
     let stat;
     try {
@@ -274,79 +435,71 @@ function checkOwnership(repoRoot, addProblem) {
   return registered;
 }
 
-function checkSizeBudgetAndDebt(repoRoot, registeredEntries, options, addProblem) {
-  let table;
-  try {
-    table = JSON.parse(readFileSync(path.join(repoRoot, budgetFile), 'utf8'));
-  } catch (error) {
-    addProblem('size-budget', budgetFile, `无法读取组件体量预算表（${error.code ?? error.name}）`);
-    return new Set();
+function checkDagDirectories(repoRoot, addProblem) {
+  for (const layer of directoryNames(path.join(repoRoot, 'core'))) {
+    if (!CORE_LAYER_DIRS.has(layer)) {
+      addProblem('dag-unknown-layer', `core/${layer}`, `core/ 下存在未登记的层级目录 core/${layer}（仅允许 ${[...CORE_LAYER_DIRS].join(' / ')}）`);
+    }
   }
-  if (!table || typeof table !== 'object' || !table.components || typeof table.components !== 'object' || Array.isArray(table.components)) {
-    addProblem('size-budget', budgetFile, '组件体量预算表缺少有效的 components 对象');
-    return new Set();
+}
+
+function isDagRoot(directory) {
+  return directory === 'core' || directory === 'packages';
+}
+
+function componentOfFile(file) {
+  const parts = file.split('/');
+  if (parts[0] === 'core' && parts.length >= 2) return `core/${parts[1]}`;
+  if (parts[0] === 'packages' && parts.length >= 2) return `packages/${parts[1]}`;
+  if (parts[0] === newRoot && parts.length >= 2) {
+    if ((parts[1] === 'kernel' || parts[1] === 'sources') && parts.length > 3) {
+      return `${newRoot}/${parts[1]}/${parts[2]}`;
+    }
+    return `${newRoot}/${parts[1]}`;
   }
+  return null;
+}
 
-  if (registeredEntries) {
-    const trackedFiles = trackedBudgetSourceFiles(repoRoot, options, addProblem);
-    if (trackedFiles) {
-      const components = [...registeredEntries]
-        .map((entry) => `${newRoot}/${entry}`)
-        .sort((a, b) => b.split('/').length - a.split('/').length || a.localeCompare(b));
-      const lineCounts = new Map(components.map((component) => [component, 0]));
-      const componentOf = (file) => components.find((component) => isWithin(file, component));
+function dagRankOf(component) {
+  if (!component) return undefined;
+  if (DAG_LAYER_RANK.has(component)) return DAG_LAYER_RANK.get(component);
+  if (component.startsWith('packages/')) return 2;
+  return undefined;
+}
 
-      for (const file of trackedFiles) {
-        const component = componentOf(file);
-        if (!component) {
-          addProblem('size-budget', file, `源码文件 ${file} 不属于任何已登记的组件，请移入对应组件目录`);
-          continue;
-        }
-        const lines = countSourceLines(readFileSync(path.join(repoRoot, file), 'utf8'));
-        lineCounts.set(component, lineCounts.get(component) + lines);
-      }
-
-      for (const component of [...components].sort()) {
-        if (!Object.hasOwn(table.components, component)) {
-          addProblem('size-budget', component, `组件 ${component} 未在 ${budgetFile} 中登记行数上限`);
-          continue;
-        }
-        const entry = table.components[component];
-        if (!entry || typeof entry !== 'object' || !Number.isInteger(entry.maxLines) || entry.maxLines < 0) {
-          addProblem('size-budget', component, `组件 ${component} 在 ${budgetFile} 中的 maxLines 必须是非负整数`);
-          continue;
-        }
-        if (!Number.isInteger(entry.baselineLines) || entry.baselineLines < 0) {
-          addProblem('size-budget', component, `组件 ${component} 在 ${budgetFile} 中的 baselineLines 必须是非负整数（必填，调高上限的理由检查靠它）`);
-          continue;
-        }
-        const formulaLimit = Math.ceil((entry.baselineLines * 1.25) / 100) * 100;
-        if (entry.maxLines > formulaLimit && (typeof entry.reason !== 'string' || entry.reason.trim().length === 0)) {
-          addProblem('size-budget', component, `组件 ${component} 调高了行数上限（${entry.maxLines} > ${formulaLimit}），请在 ${budgetFile} 中写明 reason 理由`);
-        }
-        const actualLines = lineCounts.get(component) ?? 0;
-        if (actualLines > entry.maxLines) {
-          addProblem(
-            'size-budget',
-            component,
-            `组件 ${component} 现有源码 ${actualLines} 行，超出上限 ${entry.maxLines} 行；请拆分模块，或在 ${budgetFile} 中调高上限并写明理由`,
-          );
-        }
-      }
-
-      const registeredSet = new Set(components);
-      for (const component of Object.keys(table.components)) {
-        if (!registeredSet.has(component)) {
-          addProblem('size-budget', component, `预算表中的组件 ${component} 未在目录归属表中登记`);
-        }
+function checkFileSizeRatchetAndEvalDebt(repoRoot, options, addProblem) {
+  const maxDefault = Number.isInteger(options?.maxFileLines) && options.maxFileLines > 0
+    ? options.maxFileLines
+    : MAX_FILE_LINES;
+  const legacyLimits = options?.legacyFileLineLimits ?? LEGACY_FILE_LINE_LIMITS;
+  const trackedFiles = trackedManagedSourceFiles(repoRoot, options, addProblem);
+  if (trackedFiles) {
+    for (const file of trackedFiles) {
+      const lines = countSourceLines(readFileSync(path.join(repoRoot, file), 'utf8'));
+      const limit = Object.hasOwn(legacyLimits, file) ? legacyLimits[file] : maxDefault;
+      if (lines > limit) {
+        const isLegacy = Object.hasOwn(legacyLimits, file) && limit > maxDefault;
+        addProblem(
+          'file-size-limit',
+          file,
+          isLegacy
+            ? `既有超限文件 ${file} 现有 ${lines} 行，超过 ratchet 上限 ${limit} 行（只减不增，请拆分模块）`
+            : `源码文件 ${file} 现有 ${lines} 行，超过单文件上限 ${limit} 行（请拆分为 ≤ ${maxDefault} 行的模块）`,
+        );
       }
     }
   }
 
-  if (!Array.isArray(table.evalFieldDebt)) {
-    addProblem('eval-debt-growth', budgetFile, '组件体量预算表缺少有效的 evalFieldDebt 数组');
+  // size-budget.json 已淘汰为非必需兼容项：仅在文件存在且含 evalFieldDebt 时校验求值核欠账不增长。
+  const budgetPath = path.join(repoRoot, budgetFile);
+  if (!existsSync(budgetPath)) return new Set();
+  let table;
+  try {
+    table = JSON.parse(readFileSync(budgetPath, 'utf8'));
+  } catch {
     return new Set();
   }
+  if (!Array.isArray(table?.evalFieldDebt)) return new Set();
   const baselineEntries = options?.evalFieldDebtBaseline ?? lockedEvalFieldDebt;
   const baselineDebt = new Set(baselineEntries.map((item) => `${item.file}\0${item.field}`));
   const activeDebt = new Set();
@@ -1063,29 +1216,253 @@ function scanPython(repoRoot, files, options) {
   return empty;
 }
 
+function isStaticNewUrlImport(tokens, parenIndex) {
+  const start = parenIndex + 1;
+  if (!(isToken(tokens[start], 'word', 'new') && isToken(tokens[start + 1], 'word', 'URL')
+    && isToken(tokens[start + 2], 'symbol', '('))) return false;
+  const relative = constantString(tokens, start + 3);
+  if (!relative) return false;
+  const base = [',', 'import', '.', 'meta', '.', 'url', ')'];
+  if (!base.every((value, offset) => tokens[relative.end + offset]?.value === value)) return false;
+  let after = relative.end + base.length;
+  if (isToken(tokens[after], 'symbol', '.') && isToken(tokens[after + 1], 'word', 'href')) after += 2;
+  return isToken(tokens[after], 'symbol', ')') || isToken(tokens[after], 'symbol', ',');
+}
+
+function checkDynamicBypass(file, directory, tokens, addProblem) {
+  const isTest = isTestFile(file.includes('/') ? file.slice(file.indexOf('/') + 1) : file);
+  if (isTest) return;
+  let loadRepoFlagged = false;
+  const strictDynamicScope = isDagRoot(directory) || directory === newRoot || isWithin(file, 'tools/nightly');
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (!loadRepoFlagged && isToken(token, 'word', 'loadRepoModule') && !isToken(tokens[index - 1], 'symbol', '.')) {
+      loadRepoFlagged = true;
+      addProblem('no-dynamic-bypass', file, '禁止使用 loadRepoModule 动态跨壁加载模块，请改用受 guard 识别的显式静态入口');
+    }
+    if (!strictDynamicScope || DYNAMIC_IMPORT_LEGACY_ALLOWLIST.has(file)) continue;
+    if (isToken(token, 'word', 'import') && !isToken(tokens[index - 1], 'symbol', '.')
+      && isToken(tokens[index + 1], 'symbol', '(')) {
+      const staticSpec = jsModuleSource(tokens, index);
+      if (!staticSpec && !isStaticNewUrlImport(tokens, index + 1)) {
+        addProblem('no-dynamic-bypass', file, '禁止未白名单的动态 import(非常量表达式) 绕过架构边界');
+        return;
+      }
+    }
+  }
+}
+
+const RANDOM_TMP_TOKENS = new Set(['randomBytes', 'randomUUID', 'mkdtemp', 'mkdtempSync']);
+
+function checkFixedTmp(file, tokens, addProblem) {
+  const relative = file.includes('/') ? file.slice(file.indexOf('/') + 1) : file;
+  if (isTestFile(relative)) return;
+  let hits = 0;
+  const stack = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.kind === 'template-head') {
+      stack.push({ hasRandom: false });
+    } else if (stack.length && token.kind === 'word' && RANDOM_TMP_TOKENS.has(token.value)) {
+      stack[stack.length - 1].hasRandom = true;
+    } else if (token.kind === 'template-tail' && stack.length) {
+      const frame = stack.pop();
+      if (!frame.hasRandom && token.value.endsWith('.tmp')) hits++;
+    } else if (token.kind === 'string' && token.value.endsWith('.tmp') && isToken(tokens[index - 1], 'symbol', '+')) {
+      const windowStart = Math.max(0, index - 16);
+      let hasRandom = false;
+      for (let cursor = windowStart; cursor < index; cursor++) {
+        if (tokens[cursor].kind === 'word' && RANDOM_TMP_TOKENS.has(tokens[cursor].value)) {
+          hasRandom = true;
+          break;
+        }
+      }
+      if (!hasRandom) hits++;
+    }
+  }
+  const allowed = Object.hasOwn(FIXED_TMP_DEBT, file) ? FIXED_TMP_DEBT[file] : 0;
+  if (hits > allowed) {
+    addProblem(
+      'no-fixed-tmp',
+      file,
+      `检测到 ${hits} 处硬编码 .tmp 临时文件拼接（允许债务上限 ${allowed}），请改用 core/foundation/atomic-fs.mjs 的唯一随机后缀原子写`,
+    );
+  }
+}
+
+function checkDirectEnv(file, tokens, addProblem) {
+  if (!isWithin(file, 'core') || file === 'core/foundation/config.mjs') return;
+  const relative = file.slice('core/'.length);
+  if (isTestFile(relative)) return;
+  for (let index = 0; index < tokens.length; index++) {
+    if (!isToken(tokens[index], 'word', 'process') || isToken(tokens[index - 1], 'symbol', '.')) continue;
+    const dotEnv = isToken(tokens[index + 1], 'symbol', '.') && isToken(tokens[index + 2], 'word', 'env');
+    const optDotEnv = isToken(tokens[index + 1], 'symbol', '?') && isToken(tokens[index + 2], 'symbol', '.') && isToken(tokens[index + 3], 'word', 'env');
+    const bracketEnv = isToken(tokens[index + 1], 'symbol', '[')
+      && tokens[index + 2]?.kind === 'string' && tokens[index + 2].value === 'env'
+      && isToken(tokens[index + 3], 'symbol', ']');
+    if (dotEnv || optDotEnv || bracketEnv) {
+      addProblem('no-direct-env', file, 'core/* 禁止直读 process.env，请统一经 core/foundation/config.mjs 读取');
+      return;
+    }
+  }
+}
+
+function checkComponentCycles(edges, addProblem) {
+  let nextIndex = 0;
+  const indexOf = new Map();
+  const lowLink = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const sccs = [];
+
+  const visit = (node) => {
+    indexOf.set(node, nextIndex);
+    lowLink.set(node, nextIndex);
+    nextIndex++;
+    stack.push(node);
+    onStack.add(node);
+    for (const neighbor of [...(edges.get(node)?.keys() ?? [])].sort()) {
+      const edgeKey = `${node}->${neighbor}`;
+      const isLegacyPair = node.startsWith(`${newRoot}/`) && neighbor.startsWith(`${newRoot}/`);
+      if (isLegacyPair && LEGACY_BEIMING_CYCLE_EDGE_DEBT.has(edgeKey)) continue;
+      if (!indexOf.has(neighbor)) {
+        visit(neighbor);
+        lowLink.set(node, Math.min(lowLink.get(node), lowLink.get(neighbor)));
+      } else if (onStack.has(neighbor)) {
+        lowLink.set(node, Math.min(lowLink.get(node), indexOf.get(neighbor)));
+      }
+    }
+    if (lowLink.get(node) === indexOf.get(node)) {
+      const component = [];
+      for (;;) {
+        const member = stack.pop();
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) break;
+      }
+      if (component.length > 1) sccs.push(component.sort());
+    }
+  };
+
+  for (const node of [...edges.keys()].sort()) {
+    if (!indexOf.has(node)) visit(node);
+  }
+  for (const scc of sccs) {
+    const sample = edges.get(scc[0])?.values().next().value ?? scc[0];
+    addProblem('dag-cycle', sample, `检测到组件级循环依赖环：${scc.join(' <-> ')}`);
+  }
+}
+
+function buildOssRules(extraTerms = []) {
+  const unixHome = new RegExp(`(?:${'/'}(?:Users|home)${'/'})[A-Za-z0-9._-]+/`, 'g');
+  const winDrive = new RegExp(`[A-Za-z]:\\\\(?:Users|beiming|Projects|work|home|Dev)\\\\`, 'g');
+  const tildeHome = new RegExp(`~/(?:Desktop|Documents|Downloads|\\.${'ssh'}|\\.${'aws'}|\\.${'claude'})\\b`, 'g');
+  const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
+  const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
+  const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
+  const raeaBoundary = new RegExp(`\\b${'RAEA'}_BIN\\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}`, 'g');
+  const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
+  const closedRepo = new RegExp(`github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`, 'gi');
+  return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };
+}
+
+function checkReleaseOss(repoRoot, options, addProblem) {
+  const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.yaml', '.yml']);
+  const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
+  const releaseFiles = [];
+  for (const directory of managedRoots) {
+    const stack = [directory];
+    while (stack.length) {
+      const current = stack.pop();
+      for (const entry of directoryEntries(path.join(repoRoot, current))) {
+        const file = `${current}/${entry.name}`;
+        if (entry.isDirectory()) {
+          if (!archives.has(file)) stack.push(file);
+        } else if (entry.isFile() && ossExtensions.has(path.extname(file))) {
+          const relative = file.slice(directory.length + 1);
+          if (!isTestFile(relative)) releaseFiles.push({ directory, file });
+        }
+      }
+    }
+  }
+  if (existsSync(path.join(repoRoot, 'package.json'))) {
+    releaseFiles.push({ directory: '.', file: 'package.json' });
+  }
+  releaseFiles.sort((a, b) => a.file.localeCompare(b.file));
+
+  for (const { directory, file } of releaseFiles) {
+    const content = readFileSync(path.join(repoRoot, file), 'utf8');
+    const checks = [
+      ['oss-closed-source', rules.closedRepo, 'OSS 发版路径检测到闭源仓名或私有专有许可标识'],
+      ['oss-host-path', rules.unixHome, 'OSS 发版路径检测到宿主机绝对路径'],
+      ['oss-host-path', rules.winDrive, 'OSS 发版路径检测到 Windows 宿主机绝对路径'],
+      ['oss-host-path', rules.tildeHome, 'OSS 发版路径检测到个人家目录敏感路径'],
+      ['oss-private-ip', rules.privateIp, 'OSS 发版路径检测到私有内网 IP 地址'],
+      ['oss-private-ip', rules.internalHost, 'OSS 发版路径检测到内网主机名'],
+      ['oss-fsl-boundary', rules.fslText, 'OSS 发版路径检测到 FSL 许可或源码混入'],
+    ];
+    if (isDagRoot(directory)) {
+      checks.push(['oss-fsl-boundary', rules.raeaBoundary, 'core/* / packages/* 发版路径禁止混入上游 FSL 原生运行时或 B 路线边界引用']);
+    }
+    for (const [rule, pattern, label] of checks) {
+      pattern.lastIndex = 0;
+      const match = pattern.exec(content);
+      if (match) addProblem(rule, file, `${label}（命中：${match[0].slice(0, 64)}）`);
+    }
+    for (const term of rules.extraTerms) {
+      if (content.includes(term)) {
+        addProblem('oss-closed-source', file, `OSS 发版路径检测到禁用发版词（长度 ${term.length}）`);
+      }
+    }
+  }
+}
+
 export function checkArchitecture(repoRoot, options = {}) {
   const root = path.resolve(repoRoot);
   const problems = [];
   const addProblem = (rule, file, message) => problems.push({ rule, file, message });
-  const registeredEntries = checkOwnership(root, addProblem);
-  const activeEvalDebt = checkSizeBudgetAndDebt(root, registeredEntries, options, addProblem);
-  const rootNames = new Set([...directoryNames(root), ...legacyRoots, newRoot]);
+  checkOwnership(root, addProblem);
+  checkDagDirectories(root, addProblem);
+  const activeEvalDebt = checkFileSizeRatchetAndEvalDebt(root, options, addProblem);
+  const rootNames = new Set([...directoryNames(root), ...legacyRoots, ...managedRoots]);
   const files = [];
-  for (const directory of [...legacyRoots, newRoot]) {
+  for (const directory of [...legacyRoots, ...managedRoots]) {
     for (const file of [...sourceFiles(root, directory)].sort()) files.push({ directory, file });
   }
   const python = scanPython(root, files.filter(({ file }) => file.endsWith('.py')).map(({ file }) => file), options ?? {});
+  const componentEdges = new Map();
+  const recordEdge = (fromComp, toComp, file) => {
+    if (!fromComp || !toComp || fromComp === toComp) return;
+    if (!componentEdges.has(fromComp)) componentEdges.set(fromComp, new Map());
+    if (!componentEdges.get(fromComp).has(toComp)) componentEdges.get(fromComp).set(toComp, file);
+  };
+
   for (const { directory, file } of files) {
     const isPython = file.endsWith('.py');
+    const isJsLike = jsLikeExtensions.has(path.extname(file));
+    const inManaged = directory === newRoot || isDagRoot(directory);
+    const inDag = isDagRoot(directory);
     const evalSource = isEvalSource(file);
+    const coreKernelSource = isWithin(file, coreKernelRoot) && !isTestFile(file.slice(coreKernelRoot.length + 1));
+    const fileRelative = file.includes('/') ? file.slice(file.indexOf('/') + 1) : file;
+    const isFileTest = isTestFile(fileRelative);
     let parsed = isPython ? python.files.get(file) : undefined;
+    let tokens = null;
     if (!parsed) {
-      const tokens = tokenize(readFileSync(path.join(root, file), 'utf8'), isPython);
+      tokens = tokenize(readFileSync(path.join(root, file), 'utf8'), isPython);
       parsed = {
-        imports: isPython ? [...pythonTokenImports(tokens)] : [...jsReferences(tokens, directory === newRoot)],
+        imports: isPython ? [...pythonTokenImports(tokens)] : [...jsReferences(tokens, inManaged)],
         fields: evalSource ? [...forbiddenFields(tokens, isPython)] : [],
       };
     }
+    if (isJsLike && tokens) {
+      checkDynamicBypass(file, directory, tokens, addProblem);
+      if (inManaged) checkFixedTmp(file, tokens, addProblem);
+      if (inDag) checkDirectEnv(file, tokens, addProblem);
+    }
+    const fromComp = inManaged ? componentOfFile(file) : null;
+    const fromRank = inDag ? dagRankOf(fromComp) : undefined;
     const references = new Map();
     for (const record of parsed.imports) {
       const resolved = isPython
@@ -1095,14 +1472,34 @@ export function checkArchitecture(repoRoot, options = {}) {
     }
     for (const reference of references.values()) {
       const { specifier, target } = reference;
-      if (directory !== newRoot && target !== undefined && isWithin(target, newRoot)) {
-        addProblem('no-reverse-import', file, `旧目录引用了 ${target}（${specifier}）`);
+      if (!inManaged && target !== undefined && managedRoots.some((managed) => isWithin(target, managed))) {
+        const allowedBoundary = ALLOWED_LEGACY_STATIC_BOUNDARY.get(file);
+        if (!allowedBoundary?.has(target)) {
+          addProblem('no-reverse-import', file, `旧目录引用了 ${target}（${specifier}）`);
+        }
       }
-      if (directory === newRoot && target !== undefined && !isWithin(target, newRoot)) {
-        addProblem('no-legacy-import', file, `新目录引用了目录外的仓库模块（${target || '.'}）`);
+      if (inManaged && target !== undefined) {
+        const targetInNew = isWithin(target, newRoot);
+        const targetInDag = dagRoots.some((dag) => isWithin(target, dag));
+        if (!targetInNew && !targetInDag) {
+          addProblem('no-legacy-import', file, `新目录引用了目录外的仓库模块（${target || '.'}）`);
+        } else if (inDag && targetInNew) {
+          addProblem('dag-reverse-dep', file, `新 DAG 层 ${fromComp} 禁止反向依赖过渡目录 ${target}（${specifier}）`);
+        } else if (!isFileTest) {
+          const toComp = componentOfFile(target);
+          recordEdge(fromComp, toComp, file);
+          if (inDag && targetInDag && fromComp && toComp && fromComp !== toComp) {
+            const toRank = dagRankOf(toComp);
+            if (fromRank !== undefined && toRank !== undefined) {
+              if (toRank > fromRank || (fromRank === 2 && toRank === 2)) {
+                addProblem('dag-layer', file, `违反 5 层 DAG 依赖方向：${fromComp}(L${fromRank}) 禁止依赖 ${toComp}(L${toRank})（${specifier}）`);
+              }
+            }
+          }
+        }
       }
-      if (evalSource && (isForbiddenPackage(specifier, isPython)
-        || (target !== undefined && evalForbiddenPaths.some((forbidden) => isWithin(target, forbidden))))) {
+      if ((evalSource || coreKernelSource) && (isForbiddenPackage(specifier, isPython)
+        || (evalSource && target !== undefined && evalForbiddenPaths.some((forbidden) => isWithin(target, forbidden))))) {
         addProblem('eval-pure', file, `求值核引用了渲染器、宿主或图形库（${specifier}）`);
       }
     }
@@ -1114,12 +1511,24 @@ export function checkArchitecture(repoRoot, options = {}) {
       }
     }
   }
+  checkComponentCycles(componentEdges, addProblem);
+  if (options?.releaseOss) checkReleaseOss(root, options, addProblem);
   return { ok: problems.length === 0, problems, scannedFiles: files.length };
 }
 
 function main() {
-  const { values } = parseArgs({ options: { root: { type: 'string' }, json: { type: 'boolean' }, standalone: { type: 'boolean' } } });
-  const result = checkArchitecture(values.root ?? fileURLToPath(new URL('../../', import.meta.url)), { standalone: values.standalone });
+  const { values } = parseArgs({
+    options: {
+      root: { type: 'string' },
+      json: { type: 'boolean' },
+      standalone: { type: 'boolean' },
+      'release-oss': { type: 'boolean' },
+    },
+  });
+  const result = checkArchitecture(values.root ?? fileURLToPath(new URL('../../', import.meta.url)), {
+    standalone: values.standalone,
+    releaseOss: values['release-oss'],
+  });
   const lines = values.json
     ? [JSON.stringify(result, null, 2)]
     : [
