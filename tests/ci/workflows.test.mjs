@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { REPO } from './helpers.mjs';
 import { discover } from '../../tools/run-tests.mjs';
-import { planCi, splitBeiming, splitAudioPy, splitEngine, UNIT_LEGS, WINDOWS_LEGS } from './shards.mjs';
+import { planCi, splitBeiming, splitAudioPy, splitEngine, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS } from './shards.mjs';
 import { PHASES as SMOKE_PHASES } from './smoke-render.mjs';
 
 const read = rel => fs.readFileSync(path.join(REPO, rel), 'utf8');
@@ -922,25 +922,37 @@ test('ci.yml：三个动态矩阵（unit-matrix、render、windows-paths-matrix�
 // tests-beiming（--only beiming,audio --kind node）与 tests-api-prod（--only …,audio --kind node）按 --kind node 只跑 Node 套件；
 // 除由 render (tests-audio)（Linux）与 windows-paths (tests-audio-py-a / b)（Windows）显式承接 audio:python 的 audio 域外，
 // 其余任何认领域都不得存在 :python 测试套件。Fail-Closed：未来有人在这些域新增 .py 测试时本守卫必红，防止被 --kind node 静默漏跑。
-test('--kind node 合并分片的非静默守卫：tests-beiming 与 tests-api-prod 认领的域（audio 除外）不得存在 :python 测试套件，否则新增的 .py 测试会被 --kind node 静默漏跑', () => {
+test('--kind node 合并分片与 extra_only 的非静默守卫：任何被 --kind node 或 extra_only 认领的域（audio 除外）不得存在 :python 测试套件，否则新增的 .py 测试会被 --kind node 静默漏跑', () => {
   const pyByDomain = new Map();
   for (const s of listSuites([])) {
     if (s.kind !== 'python') continue;
     pyByDomain.set(s.domain, [...(pyByDomain.get(s.domain) ?? []), ...s.files]);
   }
   assert.ok((pyByDomain.get('audio') ?? []).length > 0, 'audio:python 套件必须确实由别的分片承接，audio 豁免才成立');
-  for (const [matrix, part, args] of [
-    ['unit-matrix', 'tests-beiming', ['--only', 'beiming,audio', '--kind', 'node']],
-    ['windows-paths-matrix', 'tests-api-prod', ['--only', 'beiming-api,production,qa,governance,invariants,native,lab,assets,packages,pathtrace,routes,audio', '--kind', 'node']],
-  ]) {
-    const legs = matrix === 'unit-matrix' ? FULL.unit : FULL.windows;
-    const shard = legArgs(legs.filter(l => l.tests_args)).find(([p]) => p === part);
-    assert.ok(shard, `${matrix} 应有 ${part} 这一路`);
-    assert.deepEqual(shard[1], args, `${matrix} 的 ${part} 参数与本守卫核对的口径不一致：先更新本守卫`);
-    const claimed = args[1].split(',').filter(d => d !== 'audio');
-    assert.ok(claimed.length > 0, `${part} 除 audio 外应还认领别的域`);
-    for (const d of claimed) {
-      assert.deepEqual(pyByDomain.get(d) ?? [], [], `Fail-Closed：${matrix} 的 ${part}（--kind node）认领的域 ${d} 出现了 Python 测试套件，会被 --kind node 静默漏跑：请改用不带 --kind node 的分片，或把该域挪出这一路`);
+  const allNodeLegs = [
+    ...UNIT_LEGS.map(l => ['unit-matrix', l]),
+    ...WINDOWS_LEGS.map(l => ['windows-paths-matrix', l]),
+    ...RENDER_LEGS.map(l => ['render', l]),
+  ];
+  for (const [matrix, leg] of allNodeLegs) {
+    const args = leg.tests_args ? leg.tests_args.split(/\s+/) : [];
+    const kindIdx = args.indexOf('--kind');
+    const isNode = kindIdx !== -1 && args[kindIdx + 1] === 'node';
+    const claimed = [];
+    if (isNode) {
+      const onlyIdx = args.indexOf('--only');
+      if (onlyIdx !== -1) claimed.push(...args[onlyIdx + 1].split(',').filter(d => d !== 'audio'));
+    }
+    if (leg.extra_only) {
+      const extraDomains = leg.extra_only.split(',');
+      for (const d of extraDomains) {
+        assert.deepEqual(pyByDomain.get(d) ?? [], [], `Fail-Closed：${matrix} 的 ${leg.part}（extra_only=${leg.extra_only}）捎带域 ${d} 存在 Python 测试套件，请先处理`);
+      }
+      claimed.push(...extraDomains);
+    }
+    if (!claimed.length) continue;
+    for (const d of [...new Set(claimed)]) {
+      assert.deepEqual(pyByDomain.get(d) ?? [], [], `Fail-Closed：${matrix} 的 ${leg.part}（--kind node / extra_only）认领的域 ${d} 出现了 Python 测试套件，会被 --kind node 静默漏跑：请改用不带 --kind node 的分片，或把该域挪出这一路`);
     }
   }
 });
@@ -1080,8 +1092,12 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测
       if (s.id === 'engine:node') return { ...s, files: splitEngine(s.files)[leg.shard] };
       return assert.fail(`${leg.part} 分片目前只支持 beiming:node / engine:node，发现 ${s.id}（如 beiming:python）时请先扩展 tests/ci/shard-tests.mjs 与分片表`);
     });
-    // --extra-only 捎带的域全量跑（不分片）：tests-beiming-a 捎带 qa:node
-    if (leg.extraOnly) suites.push(...listSuites(['--only', leg.extraOnly]));
+    // --extra-only 捎带的域全量跑（不分片）：tests-beiming-a 捎带 qa:node；同步断言 extra_only 域无非 Node 套件
+    if (leg.extraOnly) {
+      const extraSuites = listSuites(['--only', leg.extraOnly]);
+      assert.ok(extraSuites.every(s => s.kind === 'node'), `extra_only 域 ${leg.extraOnly} 必须只含 Node 套件，发现 ${extraSuites.find(s => s.kind !== 'node')?.id}`);
+      suites.push(...extraSuites.filter(s => s.kind === 'node'));
+    }
     for (const s of suites) {
       const key = `${s.domain}${leg.shard && s.domain === leg.shardDomain ? `#${leg.shard}` : ''}`;
       if (domainToLeg.has(key)) assert.equal(domainToLeg.get(key), leg, `域 ${key} 被拆到多个 Node 24 分片`);
@@ -1137,7 +1153,7 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测
   const winShardStep = steps.find(x => /node tests\/ci\/shard-tests\.mjs/.test(x));
   assert.ok(winShardStep, 'windows-paths-matrix 须包含 shard-tests.mjs 执行步骤');
   assert.match(winShardStep, /if: matrix\.shard\n/);
-  assert.match(winShardStep, /--domain audio --kind python --part "\$env:SHARD" --parallel --report out\/ci\/windows-unit-\$\{\{ matrix\.part \}\}\.json/);
+  assert.match(winShardStep, /--domain "\$env:SHARD_DOMAIN" --kind python --part "\$env:SHARD" --parallel --report out\/ci\/windows-unit-\$\{\{ matrix\.part \}\}\.json/, 'shard 步骤须用矩阵的 shard_domain 而不是硬编码 audio');
   assert.match(steps.find(x => /actions\/setup-python@/.test(x)), /if: matrix\.needs_python != false\n/, 'setup-python 须用 matrix.needs_python != false 门控');
   assert.match(steps.find(x => /requirements\.lock/.test(x)), /if: matrix\.needs_python != false\n/, '安装 Python 依赖须用 matrix.needs_python != false 门控');
   assert.match(steps.find(x => /FFMPEG_WIN_URL/.test(x)), /if: matrix\.part == 'tests-audio-py-a' \|\| matrix\.part == 'tests-audio-py-b'\n/, 'FFmpeg 仅给 tests-audio-py-a/b 安装');
@@ -1974,7 +1990,7 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.equal(parsed.jobs.rust.env?.RUSTFLAGS, '-D warnings', 'RUSTFLAGS 必须是 -D warnings：编译告警当错误');
   assert.equal(parsed.jobs.rust.defaults?.run?.['working-directory'], 'beiming/sources/core/path', 'rust 的命令要在内核目录里跑');
   assert.equal(parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/checkout@')).with?.['fetch-depth'], 1, 'rust 零 git 历史依赖，fetch-depth 应为 1');
-  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), ['cargo check --all-targets', 'cargo test --lib'], 'rust 的两个门与基线逐字一致：cargo check --all-targets 与 cargo test --lib（不换成 clippy 等更严的新门，也不许再少任何一步）');
+  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), ['channel=$(awk -F\'"\' \'/^channel[[:space:]]*=/ {print $2; exit}\' rust-toolchain.toml)\necho "channel=$channel" >> "$GITHUB_OUTPUT"\n', 'rustc --version', 'cargo check --all-targets', 'cargo test --lib'], 'rust 的两个门与基线逐字一致：cargo check --all-targets 与 cargo test --lib（不换成 clippy 等更严的新门，也不许再少任何一步）；解析 channel 与 rustc --version 在 cache restore 之后、Swatinem/rust-cache 之前预暖固定工具链');
   assert.doesNotMatch(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run).join('\n'), /clippy/, 'rust 的任何一步都不得擅自换成 clippy：那是基线没有的更严新门，等于替内核凭空加阻断');
   // Swatinem/rust-cache 固定到提交哈希（行尾版本注释由供应链守卫统一核对），workspaces 指向内核目录
   const rustCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('Swatinem/rust-cache@'));

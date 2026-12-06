@@ -236,6 +236,18 @@ test('shard-tests.mjs --extra-only：捎带域整域跑并入同一份报告，�
   assert.match(repEnv.error?.message || '', /捎带域 qa/);
 });
 
+test('shard-tests.mjs --extra-only：捎带域出现非 node 套件（如 .py）时 Fail-Closed 直接退出 4，不静默跳过', async t => {
+  const { root, cleanup } = makeRepo({
+    'beiming/cards/a.test.mjs': PASS('a 片'),
+    'tests/qa/q1.test.mjs': PASS('qa 1'),
+    'tests/qa/test_dummy.py': 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n',
+  });
+  t.after(cleanup);
+  const r = await runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', root, '--domain', 'beiming', '--part', 'a', '--extra-only', 'qa']);
+  assert.equal(r.code, 4, `--extra-only 域含 .py 套件时应退出 4，实际 ${r.code}：${r.stderr}`);
+  assert.match(r.stderr, /qa:python|unsupported-suite/);
+});
+
 // 当外层测试（如 pre-push-policy.test.mjs）在 process.env 注入仅对其私有临时仓库有效的相对路径 BEIMING_PYTHON 时，
 // 在当前 REPO 工作目录下无法解析该相对路径；此时仅清除失效的相对变量并回落到 REPO 正常 Python 解析结果（有效变量或绝对路径原样透传）。
 function fixturePyEnv() {

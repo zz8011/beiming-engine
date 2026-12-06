@@ -3,7 +3,7 @@
 // 1) docs_or_site_only / run_render：仅在严格命中纯文档/作品站白名单时输出 docs_or_site_only=true、run_render=false，
 //    跳过重型 unit-node24 / render / env-smoke-matrix；空变更或任意代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
-//    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 4 路 Windows Server 2025 矩阵（必需汇总门
+//    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 9 路 Windows Server 2025 矩阵（必需汇总门
 //    windows-paths 仍正常执行并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_windows=true）。
 // 3) run_rust：当且仅当全部变更路径都不触及 Rust 内核、工具链、工作流与过滤/汇总门脚本时输出 run_rust=false，跳过 rust (core-render) 的冷编译
 //    （必需汇总门 rust-gate 仍正常执行并打印跳过原因退出 0）；命中以下任一敏感路径即 fail-closed（run_rust=true）：
@@ -232,10 +232,12 @@ export function isWindowsSkippablePath(raw, { gitNull = false } = {}) {
 }
 
 // 触及 Rust 内核编译的路径（命中任一条即强制 run_rust=true，Fail-Closed）：内核目录整目录、任何 .rs / Cargo.toml / Cargo.lock / Cargo-*.lock /
-// rust-toolchain、.cargo/ 配置、全部工作流（rust job 的定义可能在任何工作流里被改动），以及过滤与汇总门脚本自身（改了它们就等于改了判定口径）
+// rust-toolchain、任意层级的 .cargo/ 配置（含 Cargo 向上查找目录）、核心着色器资产与节点能力清单、全部工作流（rust job 的定义可能在任何工作流里被改动），
+// 以及过滤与汇总门脚本自身（改了它们就等于改了判定口径）
 const RUST_SENSITIVE_BASENAME_RE = /(?:^|\/)(?:[^/]*\.rs|cargo\.toml|cargo(?:-[^/]*)?\.lock|rust-toolchain(?:\.toml)?)$/i;
-const RUST_SENSITIVE_PREFIXES = ['beiming/sources/core/path/', '.cargo/', '.github/workflows/'];
-const RUST_SENSITIVE_EXACT = ['tests/ci/ci-filter.mjs', 'tests/ci/gate-legs.mjs'];
+const RUST_SENSITIVE_CARGO_RE = /(?:^|\/)\.cargo\//i;
+const RUST_SENSITIVE_PREFIXES = ['beiming/sources/core/path/', 'beiming/sources/core/shaders/', '.github/workflows/'];
+const RUST_SENSITIVE_EXACT = ['tests/ci/ci-filter.mjs', 'tests/ci/gate-legs.mjs', 'beiming/sources/core/node-caps.json'];
 // 其余任何合法仓内路径（JS/TS/MJS/Python/测试/样式/文档等非 Rust 路径）都返回 true：直接 PR 只改这些路径时输出 run_rust=false，
 // 跳过 rust (core-render) 的冷编译，由 rust-gate 汇总门按路径过滤放行；空/非法路径一律 false（Fail-Closed）。
 export function isRustSkippablePath(raw, { gitNull = false } = {}) {
@@ -243,6 +245,7 @@ export function isRustSkippablePath(raw, { gitNull = false } = {}) {
   if (!p) return false;
   const lower = p.toLowerCase();
   if (RUST_SENSITIVE_PREFIXES.some(pre => lower.startsWith(pre))) return false;
+  if (RUST_SENSITIVE_CARGO_RE.test(p)) return false;
   if (RUST_SENSITIVE_EXACT.includes(lower)) return false;
   if (RUST_SENSITIVE_BASENAME_RE.test(p)) return false;
   return true;

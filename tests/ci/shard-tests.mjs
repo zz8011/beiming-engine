@@ -207,6 +207,36 @@ async function runNodeSuite(suite, { root, skipGrep, timeoutMs, env, isInterrupt
   return results;
 }
 
+function evaluateShardResults(r, kind, deps, py, label) {
+  let status;
+  let skipReason = null;
+  if (r.timedOut) {
+    status = 'timeout';
+    skipReason = `超过 ${(r.durationMs / 1000).toFixed(0)} 秒没有结束，已结束整棵进程树（可能有没关闭的服务器、子进程或定时器）`;
+  } else if (r.spawnError) {
+    status = 'fail';
+    skipReason = `启动失败：${r.spawnError.message}`;
+  } else if (r.code !== 0) {
+    status = 'fail';
+    if (!r.counts.tests && r.failures.length === 0) skipReason = '有测试文件，但一个测试也没加载到';
+  } else if (!r.counts.tests) {
+    status = 'fail';
+    skipReason = '有测试文件，但一个测试也没加载到';
+  } else {
+    status = 'pass';
+  }
+  const missing = (status === 'fail' || r.noTests) && !r.spawnError && r.failures.length
+    ? [...new Set(r.failures.map(f => missingDependency(f, kind, deps)).filter(Boolean))]
+    : [];
+  if (status === 'fail' && missing.length && r.failures.every(f => missingDependency(f, kind, deps))) {
+    status = 'env';
+    skipReason = kind === 'node'
+      ? `缺 npm 依赖 ${missing.join('、')}：在仓库根目录运行 npm ci（按 package-lock.json 安装）`
+      : `Python 解释器 ${py?.label}（${py?.version}）缺 ${missing.join('、')}：运行 npm run setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
+  }
+  return { status, skipReason, missing };
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let opts;
   const started = Date.now();
@@ -223,12 +253,22 @@ export async function main(argv = process.argv.slice(2)) {
   if ((!isBeimingNode && !isEngineNode && !isAudioPy) || !['a', 'b'].includes(opts.part)) {
     return bail(EXIT.USAGE, 'shard.bad-args', `只支持 --domain beiming|engine [--kind node] 或 --domain audio --kind python，且 --part a|b；现在是 --domain ${opts.domain ?? '（空）'} --kind ${opts.kind ?? '（空）'} --part ${opts.part ?? '（空）'}`);
   }
-  const extras = opts['extra-only'];
-  if (extras.length && (kind !== 'node' || extras.includes(opts.domain))) {
-    return bail(EXIT.USAGE, 'shard.bad-args', `--extra-only 只支持 node 类型且不能与 --domain 相同；现在是 --kind ${kind} --extra-only ${extras.join(',')}`);
-  }
   const suiteId = `${opts.domain}:${kind}`;
   const allSuites = discover(root);
+  const extras = opts['extra-only'];
+  if (extras.length) {
+    if (kind !== 'node') return bail(EXIT.USAGE, 'shard.bad-args', `--extra-only 只支持 node 类型；现在是 --kind ${kind} --extra-only ${extras.join(',')}`);
+    if (extras.includes(opts.domain)) return bail(EXIT.USAGE, 'shard.bad-args', `--extra-only 不能与 --domain 相同；现在是 --domain ${opts.domain} --extra-only ${extras.join(',')}`);
+    // 对称 Fail-Closed：--extra-only 的域必须只含 node 套件，否则直接拒绝，不静默跳过
+    for (const d of extras) {
+      const domainExtraSuites = allSuites.filter(s => s.domain === d);
+      if (!domainExtraSuites.length) return bail(EXIT.CONTRACT, 'shard.extra-no-tests', `--extra-only 的域 ${d} 不存在测试套件`);
+      const nonNode = domainExtraSuites.find(s => s.id !== `${d}:node`);
+      if (nonNode) return bail(EXIT.CONTRACT, 'shard.unsupported-suite', `发现未受 --extra-only 支持的 ${d} 套件 ${nonNode.id}（${nonNode.files.length} 个文件）：--extra-only 只支持 node 类型；请先扩展分片执行器再合入`);
+      const nodeExtra = domainExtraSuites.find(s => s.id === `${d}:node`);
+      if (!nodeExtra?.files.length) return bail(EXIT.CONTRACT, 'shard.extra-no-tests', `--extra-only 的域 ${d} 没有 node 测试文件`);
+    }
+  }
   const domainSuites = allSuites.filter(s => s.domain === opts.domain);
   if (isBeimingNode || isEngineNode) {
     const unsupported = domainSuites.find(s => s.id !== suiteId);
@@ -305,62 +345,42 @@ export async function main(argv = process.argv.slice(2)) {
     }
   }
   if (isInterrupted()) return interruptCode;
-  // --extra-only 捎带的域：全量跑（不分片），结果并入同一份报告；能力缺失按 Fail-Closed 直接红灯，不静默跳过
+  const deps = declaredDeps(root);
+  // --extra-only 捎带的域：全量跑（不分片），每个域独立时限、独立判零、独立缺依赖；能力缺失按 Fail-Closed 直接红灯，不静默跳过
   const extraViews = [];
   const extraResults = [];
+  const extraEvaluations = [];
   for (const d of extras) {
     if (isInterrupted()) break;
     const extraSuite = allSuites.find(s => s.id === `${d}:node`);
-    if (!extraSuite?.files.length) return bail(EXIT.CONTRACT, 'shard.extra-no-tests', `--extra-only 的域 ${d} 没有 node 测试文件`);
     if (extraSuite.configError) return bail(EXIT.FAIL, 'shard.extra-config', `捎带域 ${d}：${extraSuite.configError}`);
     for (const cap of extraSuite.config.requires || []) {
       const r = probeCapability(cap, ctx);
       if (!r.ok) return bail(r.unknown ? EXIT.USAGE : EXIT.ENV, r.unknown ? 'usage.bad-value' : 'env.missing', `捎带域 ${d} 要求的能力「${cap}」不具备：${r.detail}`);
     }
-    const rs = await runNodeSuite(extraSuite, { root, skipGrep: opts['skip-grep'], timeoutMs, env, isInterrupted });
+    const extraTimeoutMs = 1000 * (opts.timeout || extraSuite.config.timeoutSec || 600);
+    const rs = await runNodeSuite(extraSuite, { root, skipGrep: opts['skip-grep'], timeoutMs: extraTimeoutMs, env, isInterrupted });
     if (isInterrupted()) break;
     extraResults.push(...rs);
     const er = mergeResults(rs);
-    extraViews.push({ id: `${d}:node`, domain: d, kind: 'node', files: extraSuite.files, requires: [...(extraSuite.config.requires || [])], status: er.code === 0 && er.counts.tests ? 'pass' : 'fail', skipReason: null, exitCode: er.code, durationMs: er.durationMs, counts: er.counts, failures: er.failures, missingDeps: [] });
+    const ev = evaluateShardResults(er, 'node', deps, null, `${d}:node`);
+    extraEvaluations.push(ev);
+    extraViews.push({ id: `${d}:node`, domain: d, kind: 'node', files: extraSuite.files, requires: [...(extraSuite.config.requires || [])], status: ev.status, skipReason: ev.status === 'pass' ? null : ev.skipReason, exitCode: er.code, durationMs: er.durationMs, counts: er.counts, failures: er.failures, missingDeps: ev.missing });
   }
   if (isInterrupted()) return interruptCode;
   const rMain = mergeResults(results);
+  const mainEval = evaluateShardResults(rMain, kind, deps, py, suiteId);
   const r = mergeResults([...results, ...extraResults]);
   if (r.leaked) {
     const msg = `${suiteId}[${opts.part}] 结束后进程组里还有残留进程（已强制结束）：检查测试里启动的浏览器、服务器、子进程有没有关闭`;
     warnings.push(msg);
     process.stderr.write(`⚠ ${msg}\n`);
   }
-  const deps = declaredDeps(root);
-  let status;
-  let skipReason = null;
-  if (r.timedOut) {
-    status = 'timeout';
-    skipReason = `超过 ${timeoutMs / 1000} 秒没有结束，已结束整棵进程树（可能有没关闭的服务器、子进程或定时器）`;
-  } else if (r.spawnError) {
-    status = 'fail';
-    skipReason = `启动失败：${r.spawnError.message}`;
-  } else if (r.noTests) {
-    status = 'fail';
-    skipReason = '有测试文件，但一个测试也没加载到';
-  } else if (r.code !== 0) {
-    status = 'fail';
-    if (!r.counts.tests && r.failures.length === 0) skipReason = '有测试文件，但一个测试也没加载到';
-  } else if (!r.counts.tests) {
-    status = 'fail';
-    skipReason = '有测试文件，但一个测试也没加载到';
-  } else {
-    status = 'pass';
-  }
-  const missing = status === 'fail' && !r.spawnError && !r.noTests
-    ? [...new Set(r.failures.map(f => missingDependency(f, kind, deps)).filter(Boolean))]
-    : [];
-  if (status === 'fail' && missing.length && r.failures.every(f => missingDependency(f, kind, deps))) {
-    status = 'env';
-    skipReason = kind === 'node'
-      ? `缺 npm 依赖 ${missing.join('、')}：在仓库根目录运行 npm ci（按 package-lock.json 安装）`
-      : `Python 解释器 ${py?.label}（${py?.version}）缺 ${missing.join('、')}：运行 npm run setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
-  }
+  const worstOrder = { timeout: 4, env: 3, fail: 2, pass: 1 };
+  const worst = [mainEval, ...extraEvaluations].reduce((a, b) => (worstOrder[a.status] > worstOrder[b.status] ? a : b));
+  const status = worst.status;
+  const skipReason = worst.skipReason;
+  const missing = [mainEval, ...extraEvaluations].flatMap(s => s.missing);
   const exitCode = { pass: EXIT.OK, fail: EXIT.FAIL, env: EXIT.ENV, timeout: EXIT.TIMEOUT }[status];
   for (const f of r.failures) process.stderr.write(`✖ ${f.name}\n`);
   const kindLabel = kind === 'python' ? 'Python' : 'Node';
@@ -373,7 +393,7 @@ export async function main(argv = process.argv.slice(2)) {
     status === 'env' ? `${opts.domain} ${opts.part} 片缺依赖 ${missing.join('、')}` : `${opts.domain} ${opts.part} 片：${skipReason || `${r.counts.fail} 项失败`}`,
     status === 'env' ? skipReason : `看上面 stderr 里 ✖ 开头的测试；单独重跑：${rerun}`,
   );
-  const view = { id: `${suiteId}[${opts.part}]`, domain: opts.domain, kind, files: mine, requires: suiteRequires, status: rMain.code === 0 && rMain.counts.tests ? 'pass' : status, skipReason: rMain.code === 0 && rMain.counts.tests ? null : skipReason, exitCode: rMain.code, durationMs: rMain.durationMs, counts: rMain.counts, failures: rMain.failures, missingDeps: missing };
+  const view = { id: `${suiteId}[${opts.part}]`, domain: opts.domain, kind, files: mine, requires: suiteRequires, status: mainEval.status, skipReason: mainEval.status === 'pass' ? null : mainEval.skipReason, exitCode: rMain.code, durationMs: rMain.durationMs, counts: rMain.counts, failures: rMain.failures, missingDeps: mainEval.missing };
   if (isInterrupted()) return interruptCode;
   return finish(exitCode, { summary: { suites: 1 + extraViews.length, ran: 1 + extraViews.length, skippedSuites: 0, ...r.counts, durationMs: Date.now() - started }, suites: [view, ...extraViews] }, error);
 }

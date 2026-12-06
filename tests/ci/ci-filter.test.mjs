@@ -471,6 +471,9 @@ test('rust 门控（run_rust）：仅零触及内核/工具链/工作流/过滤�
     'beiming/sources/core/path/Cargo-oidn23.lock',
     'beiming/sources/core/path/rust-toolchain.toml',
     'beiming/sources/core/path/README.md',      // 内核目录整目录 fail-closed，哪怕是 md
+    'beiming/sources/core/shaders/foo.wgsl',    // 核心着色器资产变更须触发 Rust CI
+    'beiming/sources/core/node-caps.json',      // 节点能力清单变更须触发 Rust CI
+    'beiming/sources/core/.cargo/config.toml',  // 任意层级的 .cargo/ 配置
     'tools/other/x.rs',                          // 任何 .rs
     'foo.rs',
     'elsewhere/Cargo.toml',                      // 任何 Cargo.toml
@@ -503,6 +506,35 @@ test('rust 门控（run_rust）：仅零触及内核/工具链/工作流/过滤�
   const full = spawnSync(process.execPath, [CLI, '--full'], { cwd: REPO, encoding: 'utf8' });
   assert.equal(full.status, 0, full.stderr);
   assert.match(full.stdout, /^run_rust=true$/m);
+});
+
+test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/config.toml 均触发 run_rust', () => {
+  const coreDir = path.join(REPO, 'beiming/sources/core/path');
+  const rsFiles = [];
+  for (const sub of ['src', 'tests']) {
+    const dir = path.join(coreDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    rsFiles.push(...fs.readdirSync(dir, { recursive: true })
+      .filter(f => typeof f === 'string' && f.endsWith('.rs'))
+      .map(f => path.join(dir, f)));
+  }
+  const buildRs = path.join(coreDir, 'build.rs');
+  if (fs.existsSync(buildRs)) rsFiles.push(buildRs);
+  const includeRe = /\b(include_str!|include_bytes!|include!)\s*\(\s*"([^"]+)"\s*\)/g;
+  const seen = new Set();
+  for (const file of rsFiles) {
+    const text = fs.readFileSync(file, 'utf8');
+    let m;
+    while ((m = includeRe.exec(text)) !== null) {
+      const rel = m[2];
+      const resolved = path.posix.normalize(path.relative(REPO, path.resolve(path.dirname(file), rel)).replace(/\\/g, '/'));
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
+      assert.equal(isRustSkippablePath(resolved, { gitNull: true }), false, `include 目标 ${resolved}（来自 ${file}）必须触发 Rust CI`);
+      assert.equal(classifyCiPaths([resolved], { gitNull: true }).run_rust, true, `include 目标 ${resolved}（来自 ${file}）必须让 classifyCiPaths 输出 run_rust=true`);
+    }
+  }
+  assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 
 // 前五行是 GITHUB_OUTPUT 键值，第六行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）

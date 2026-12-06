@@ -37,7 +37,7 @@
 #                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 4：与 linux-swiftshader 金标准比对（独立 4 路截帧）；
 #                  smoke  tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2：A / C 模版小尺寸出片并核对规格，B 模版资产桥导出并核对可复现，《北冥》与 lab 静帧；
 #                  其余九路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
-#                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域按稳定路径奇偶二分，由 tests/ci/shard-tests.mjs 执行）、
+#                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域重文件隔离二分，由 tests/ci/shard-tests.mjs 执行）、
 #                  tests-render-env（render + env）、tests-beiming-b（beiming 域 b 片）、
 #                  tests-rest（--skip 前面各片与 unit-node24 纯单测域并集，新增的域自动落进此片）、tests-audio（浏览器 + FFmpeg + 完整 38 个 Python 音频套件）、beiming-api、beiming-bench（仅 FFmpeg）。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
@@ -218,13 +218,21 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
           persist-credentials: false
+      - name: 解析 rust-toolchain.toml channel
+        id: rust_tc
+        shell: bash
+        run: |
+          channel=$(awk -F'"' '/^channel[[:space:]]*=/ {print $2; exit}' rust-toolchain.toml)
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - name: 缓存 rustup 工具链（按 rust-toolchain.toml 键控，命中免下载 1.100.0）
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.rustup/toolchains
+            ~/.rustup/toolchains/${{ steps.rust_tc.outputs.channel }}-*
             ~/.rustup/update-hashes
           key: rustup-${{ runner.os }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}
+      - name: 预暖 rustc --version（触发按 rust-toolchain.toml 就位/激活固定工具链）
+        run: rustc --version
       - name: 缓存 Cargo 注册表与编译产物（Swatinem/rust-cache）
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -1068,23 +1076,41 @@ jobs:
             }
           }
           if (-not $exe -or -not (Test-Path -LiteralPath $probe -PathType Leaf)) {
-            $cacheDir = Join-Path $HOME 'AppData\Local\beiming-ffmpeg'
-            if (($env:RUNNER_ENVIRONMENT -ne 'self-hosted') -and (Test-Path -LiteralPath $cacheDir -PathType Container)) {
-              $exe = Get-ChildItem -LiteralPath $cacheDir -Recurse -Filter ffmpeg.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1
-              $probe = if ($exe) { Join-Path $exe.DirectoryName 'ffprobe.exe' } else { $null }
-              if ($exe -and (Test-Path -LiteralPath $probe -PathType Leaf)) { Write-Output "Reusing cached FFmpeg from $($exe.DirectoryName)" }
-            }
-            if (-not $exe -or -not (Test-Path -LiteralPath $probe -PathType Leaf)) {
-              if (Test-Path -LiteralPath $cacheDir) { Remove-Item -LiteralPath $cacheDir -Recurse -Force }
-              New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-              $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+            if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted') {
+              $tmpDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
+              New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+              $zip = Join-Path $tmpDir 'ffmpeg.zip'
               curl.exe -fsSL --retry 3 -o $zip $env:FFMPEG_WIN_URL
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FFMPEG_WIN_SHA256) { throw 'FFmpeg 压缩包校验失败' }
-              Expand-Archive -LiteralPath $zip -DestinationPath $cacheDir -Force
+              Expand-Archive -LiteralPath $zip -DestinationPath $tmpDir -Force
               Remove-Item -LiteralPath $zip -Force
-              $exe = Get-ChildItem -LiteralPath $cacheDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
+              $exe = Get-ChildItem -LiteralPath $tmpDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
               $probe = if ($exe) { Join-Path $exe.DirectoryName 'ffprobe.exe' } else { $null }
+            } else {
+              $cacheDir = Join-Path $HOME 'AppData\Local\beiming-ffmpeg'
+              if (Test-Path -LiteralPath $cacheDir -PathType Container) {
+                $exe = Get-ChildItem -LiteralPath $cacheDir -Recurse -Filter ffmpeg.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                $probe = if ($exe) { Join-Path $exe.DirectoryName 'ffprobe.exe' } else { $null }
+                if ($exe -and (Test-Path -LiteralPath $probe -PathType Leaf)) { Write-Output "Reusing cached FFmpeg from $($exe.DirectoryName)" }
+              }
+              if (-not $exe -or -not (Test-Path -LiteralPath $probe -PathType Leaf)) {
+                $tmpDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
+                New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+                $zip = Join-Path $tmpDir 'ffmpeg.zip'
+                curl.exe -fsSL --retry 3 -o $zip $env:FFMPEG_WIN_URL
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FFMPEG_WIN_SHA256) { throw 'FFmpeg 压缩包校验失败' }
+                Expand-Archive -LiteralPath $zip -DestinationPath $tmpDir -Force
+                Remove-Item -LiteralPath $zip -Force
+                $tmpExe = Get-ChildItem -LiteralPath $tmpDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
+                $tmpProbe = if ($tmpExe) { Join-Path $tmpExe.DirectoryName 'ffprobe.exe' } else { $null }
+                if (-not $tmpExe -or -not (Test-Path -LiteralPath $tmpProbe -PathType Leaf)) { throw 'FFmpeg 解压后缺少 ffmpeg.exe 或 ffprobe.exe' }
+                if (Test-Path -LiteralPath $cacheDir) { Remove-Item -LiteralPath $cacheDir -Recurse -Force }
+                Move-Item -LiteralPath $tmpDir -Destination $cacheDir -Force
+                $exe = Get-ChildItem -LiteralPath $cacheDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
+                $probe = if ($exe) { Join-Path $exe.DirectoryName 'ffprobe.exe' } else { $null }
+              }
             }
           }
           if (-not $exe -or -not (Test-Path -LiteralPath $probe -PathType Leaf)) { throw '缺少 ffmpeg 或 ffprobe' }
@@ -1103,7 +1129,8 @@ jobs:
         env:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
-        run: node tests/ci/shard-tests.mjs --domain audio --kind python --part "$env:SHARD" --parallel --report out/ci/windows-unit-${{ matrix.part }}.json
+          SHARD_DOMAIN: ${{ matrix.shard_domain }}
+        run: node tests/ci/shard-tests.mjs --domain "$env:SHARD_DOMAIN" --kind python --part "$env:SHARD" --parallel --report out/ci/windows-unit-${{ matrix.part }}.json
       # 检查与路径编码挪到单独的 core 一路：直接 PR 按改动只跑命中的测试片时，这两项仍然必跑
       - name: 检查（= npm run check，不依赖 sh）
         if: always() && matrix.part == 'core'
