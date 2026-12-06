@@ -10,10 +10,26 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../lib/cli.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const USAGE = 'node tools/repo-check/lint-changed.mjs [文件...] [选项]';
+const HELP = `用法：${USAGE}
+
+对改动文件执行 ESLint（JS/TS）与 Ruff（Python）静态检查并强阻断。
+不带文件参数时取 git 改动集合（--base / --staged / 工作区 + 未跟踪文件）。
+
+选项：
+  --root <目录>   仓库根目录（缺省为本仓库根）
+  --base <ref>    与该 ref 比较的改动（base...HEAD）；给定后 git diff 失败即报错退出 2
+  --staged        只检查暂存区改动
+  --only <名字>   只跑 eslint 或 ruff
+  --json          以 JSON 输出结果
+  -h, --help      打印本帮助并退出（退出码 0）
+
+退出码：0 通过；1 存在阻断级错误或检查器异常退出；2 命令行用法错误；3 缺少运行依赖。
+`;
 const JS_EXT = new Set(['.js', '.mjs', '.cjs']);
 const PY_EXT = new Set(['.py']);
 const IGNORED_PREFIXES = ['cases/', 'out/', '_site/', '_previews/', '.venv/', 'node_modules/'];
@@ -29,8 +45,13 @@ function isIgnored(rel) {
 
 function collectChangedFiles(root, { base, staged, explicitFiles }) {
   if (explicitFiles.length > 0) {
-    return [...new Set(explicitFiles.map((f) => path.relative(root, path.resolve(root, f)).replaceAll('\\', '/')))]
-      .filter((rel) => !rel.startsWith('..') && fs.existsSync(path.join(root, rel)) && !isIgnored(rel));
+    const rels = [...new Set(explicitFiles.map((f) => path.relative(root, path.resolve(root, f)).replaceAll('\\', '/')))];
+    // 显式给定的文件必须真实存在：静默过滤会让「路径写错」看起来像「没有改动」，一律 Fail-Closed。
+    const missing = rels.filter((rel) => rel.startsWith('..') || !fs.existsSync(path.join(root, rel)));
+    if (missing.length > 0) {
+      throw Object.assign(new Error(`显式给定的文件不存在或不在仓库内：${missing.join('、')}`), { exitCode: 2 });
+    }
+    return rels.filter((rel) => !isIgnored(rel));
   }
   const files = new Set();
   const runGit = (args) => {
@@ -49,6 +70,10 @@ function collectChangedFiles(root, { base, staged, explicitFiles }) {
       ? ['diff', '--name-only', '--diff-filter=ACMR', '-z', `${base}...HEAD`]
       : ['diff', '--name-only', '--diff-filter=ACMR', '-z', 'HEAD'];
     const r1 = runGit(diffArgs);
+    // 显式 --base 是用户点名的比较基准：git diff 失败说明 ref 不存在或仓库不可用，绝不能靠 r2/r3 成功就静默跳过。
+    if (!r1.ok && base) {
+      throw Object.assign(new Error(`git diff ${base}...HEAD 失败（--base 无效或 git 不可用）：${r1.stderr}`), { exitCode: 2 });
+    }
     if (r1.ok) for (const f of r1.out.split('\0').filter(Boolean)) files.add(f);
     const r2 = runGit(['diff', '--name-only', '--diff-filter=ACMR', '-z']);
     if (r2.ok) for (const f of r2.out.split('\0').filter(Boolean)) files.add(f);
@@ -94,6 +119,35 @@ function resolveRuff(root) {
   return null;
 }
 
+/**
+ * 检查器输出的 Fail-Closed 解析：只有「正常退出（0 或 1，即通过或有违规）且 stdout 是 JSON 数组」才算可读结果。
+ * 配置损坏、抛错、崩溃、被信号杀死等异常退出（exit 2 / null / spawn 失败 / 空 stdout）一律判失败，
+ * 绝不因为解析不出 JSON 就当作「没有违规」放行。
+ */
+function parseCheckerJson(run, label) {
+  const detail = (run.stderr || run.stdout || run.error?.message || '').trim();
+  if (run.error) {
+    return { parsed: null, error: `${label} 无法启动：${detail || run.error.message}` };
+  }
+  if (run.status !== 0 && run.status !== 1) {
+    return { parsed: null, error: `${label} 异常退出（exit ${run.status ?? 'null'}）：${detail}` };
+  }
+  const stdout = typeof run.stdout === 'string' ? run.stdout.trim() : '';
+  if (run.status !== 0 && !stdout) {
+    return { parsed: null, error: `${label} 以 exit ${run.status} 结束但没有任何输出（配置或环境异常）：${detail}` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout || '[]');
+  } catch {
+    parsed = null;
+  }
+  if (!Array.isArray(parsed)) {
+    return { parsed: null, error: `${label} 输出不是 JSON 数组（exit ${run.status ?? 'null'}）：${detail}` };
+  }
+  return { parsed, error: null };
+}
+
 export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = false, files = [], only = null } = {}) {
   const absRoot = path.resolve(root);
   if (only && only !== 'eslint' && only !== 'ruff') {
@@ -125,10 +179,9 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
       const cfg = path.join(absRoot, 'eslint.config.js');
       const args = [eslintBin, ...(fs.existsSync(cfg) ? ['--config', cfg] : []), '--no-warn-ignored', '--format', 'json', ...jsFiles];
       const run = spawnSync(process.execPath, args, { cwd: absRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-      let parsed;
-      try { parsed = JSON.parse(run.stdout || '[]'); } catch { parsed = null; }
-      if (!Array.isArray(parsed)) {
-        return { ...report, ok: false, exitCode: 1, error: `eslint 执行失败（exit ${run.status}）：${(run.stderr || run.stdout || '').trim()}` };
+      const { parsed, error } = parseCheckerJson(run, 'eslint');
+      if (!parsed) {
+        return { ...report, ok: false, exitCode: 1, error };
       }
       const errors = [];
       let warningCount = 0;
@@ -167,10 +220,9 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
       const cfg = path.join(absRoot, 'ruff.toml');
       const args = [...ruff.prefix, 'check', ...(fs.existsSync(cfg) ? ['--config', cfg] : []), '--output-format', 'json', ...pyFiles];
       const run = spawnSync(ruff.cmd, args, { cwd: absRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-      let parsed;
-      try { parsed = JSON.parse(run.stdout || '[]'); } catch { parsed = null; }
-      if (!Array.isArray(parsed)) {
-        return { ...report, ok: false, exitCode: 1, error: `ruff 执行失败（exit ${run.status}）：${(run.stderr || run.stdout || '').trim()}` };
+      const { parsed, error } = parseCheckerJson(run, 'ruff');
+      if (!parsed) {
+        return { ...report, ok: false, exitCode: 1, error };
       }
       const errors = parsed.map((item) => ({
         file: path.relative(absRoot, item.filename).replaceAll('\\', '/'),
@@ -190,16 +242,33 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
 }
 
 function main() {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      root: { type: 'string' },
-      base: { type: 'string' },
-      staged: { type: 'boolean' },
-      only: { type: 'string' },
-      json: { type: 'boolean' },
-    },
-  });
+  const argv = process.argv.slice(2);
+  // --help 先于严格解析：打印到 stdout 并以 0 退出，不执行任何检查。
+  if (wantsLiteralHelp(argv, { stopAtDelimiter: true })) {
+    process.stdout.write(HELP);
+    process.exitCode = 0;
+    return;
+  }
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseNodeArgs(argv, {
+      allowPositionals: true,
+      options: {
+        root: { type: 'string' },
+        base: { type: 'string' },
+        staged: { type: 'boolean' },
+        only: { type: 'string' },
+        json: { type: 'boolean' },
+      },
+    }));
+  } catch (error) {
+    const described = describeNodeParseArgsError(error);
+    if (!described) throw error;
+    process.stderr.write(`错误[${described.code}]：${described.message}\n用法：${USAGE}（完整说明：--help）\n`);
+    process.exitCode = 2;
+    return;
+  }
   const result = runLintChanged({
     root: values.root ?? DEFAULT_ROOT,
     base: values.base ?? null,
@@ -221,4 +290,4 @@ function main() {
   process.exitCode = result.exitCode;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (isMain(import.meta.url)) main();

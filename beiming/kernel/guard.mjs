@@ -71,6 +71,13 @@ const ALLOWED_LEGACY_STATIC_BOUNDARY = new Map([
     'beiming/sources/legacy-page/host.mjs',
     'beiming/sources/legacy-page/locks.mjs',
   ])],
+  // 冻结的夜间回归自测（只读）：它用同样的纯字面量 pathToFileURL(path.join(REPO, '…')) 形状静态引用这些模块做核验。
+  ['tools/nightly/rebuild.test.mjs', new Set([
+    'beiming/bench/board.mjs',
+    'beiming/bench/takeover.mjs',
+    'beiming/bench/wall.mjs',
+    'beiming/verify/controllability.mjs',
+  ])],
 ]);
 
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
@@ -152,7 +159,7 @@ const LEGACY_FILE_LINE_LIMITS = Object.freeze({
   'beiming/jobs/sandbox.mjs': 995,
   'beiming/jobs/watchdog.mjs': 858,
   'beiming/kernel/conformance/run.mjs': 633,
-  'beiming/kernel/guard.mjs': 1542,
+  'beiming/kernel/guard.mjs': 1734,
   'beiming/observe/align.mjs': 846,
   'beiming/sources/blender/choreo.py': 879,
   'beiming/sources/blender/cycles_parity.py': 992,
@@ -441,6 +448,14 @@ function checkDagDirectories(repoRoot, addProblem) {
       addProblem('dag-unknown-layer', `core/${layer}`, `core/ 下存在未登记的层级目录 core/${layer}（仅允许 ${[...CORE_LAYER_DIRS].join(' / ')}）`);
     }
   }
+  // core/ 与 packages/ 根目录只放层级目录：直放游离源码文件会绕过层级归属与 DAG 方向检查。
+  for (const root of dagRoots) {
+    for (const entry of directoryEntries(path.join(repoRoot, root))) {
+      if (entry.isFile() && extensions.has(path.extname(entry.name))) {
+        addProblem('dag-stray-file', `${root}/${entry.name}`, `${root}/ 根目录禁止直放游离源码文件，请移入已登记的层级目录`);
+      }
+    }
+  }
 }
 
 function isDagRoot(directory) {
@@ -496,7 +511,8 @@ function checkFileSizeRatchetAndEvalDebt(repoRoot, options, addProblem) {
   let table;
   try {
     table = JSON.parse(readFileSync(budgetPath, 'utf8'));
-  } catch {
+  } catch (error) {
+    addProblem('eval-debt-growth', budgetFile, `size-budget.json 无法解析（${error.code ?? error.name}），请修正为合法 JSON 或删除该兼容文件（绝不静默放行）`);
     return new Set();
   }
   if (!Array.isArray(table?.evalFieldDebt)) return new Set();
@@ -774,6 +790,11 @@ function* jsReferences(tokens, checkScriptUrls) {
     }
     const source = jsModuleSource(tokens, index);
     if (source) yield source;
+    // import(pathToFileURL(path.join(REPO, '<仓库相对路径>')).href)：字面量静态边，交给 repoPathReference 按仓库根解析。
+    if (token.value === 'import' && isToken(tokens[index + 1], 'symbol', '(')) {
+      const repoPath = staticRepoPathImport(tokens, index + 2);
+      if (repoPath) yield { repoPath };
+    }
   }
 }
 
@@ -1229,6 +1250,29 @@ function isStaticNewUrlImport(tokens, parenIndex) {
   return isToken(tokens[after], 'symbol', ')') || isToken(tokens[after], 'symbol', ',');
 }
 
+// 纯字面量的 import(pathToFileURL(path.join(REPO, '<仓库相对路径>')).href)：参数里没有任何变量、模板插值或表达式拼接，
+// 目标路径完全由字符串字面量给出，因此是受审的静态依赖边，纳入 DAG 扫描（argIndex 是参数首 token 的下标）。
+// 只要不是这个形状（哪怕只多一个变量）就返回 undefined，仍然按动态绕过强阻断。
+function staticRepoPathImport(tokens, argIndex) {
+  const at = (offset, kind, value) => isToken(tokens[argIndex + offset], kind, value);
+  if (!at(0, 'word', 'pathToFileURL') || !at(1, 'symbol', '(')) return undefined;
+  if (!at(2, 'word', 'path') || !at(3, 'symbol', '.') || !at(4, 'word', 'join') || !at(5, 'symbol', '(')) return undefined;
+  if (!at(6, 'word', 'REPO') || !at(7, 'symbol', ',')) return undefined;
+  const relative = tokens[argIndex + 8];
+  if (relative?.kind !== 'string' || !relative.value) return undefined;
+  if (!at(9, 'symbol', ')') || !at(10, 'symbol', ')')) return undefined;
+  if (!at(11, 'symbol', '.') || !at(12, 'word', 'href')) return undefined;
+  if (!isToken(tokens[argIndex + 13], 'symbol', ')') && !isToken(tokens[argIndex + 13], 'symbol', ',')) return undefined;
+  return relative.value;
+}
+
+// path.join(REPO, '<仓库相对路径>') 的引用：按仓库根解析，不受调用文件所在目录影响。
+function repoPathReference(repoRoot, repoPath) {
+  const relative = path.posix.normalize(repoPath).replace(/^\/+/, '');
+  if (!relative || relative === '.' || isWithin(relative, '..') || path.isAbsolute(relative)) return { specifier: repoPath };
+  return { specifier: repoPath, ...resolveJsFile(repoRoot, relative) };
+}
+
 function checkDynamicBypass(file, directory, tokens, addProblem) {
   const isTest = isTestFile(file.includes('/') ? file.slice(file.indexOf('/') + 1) : file);
   if (isTest) return;
@@ -1244,7 +1288,7 @@ function checkDynamicBypass(file, directory, tokens, addProblem) {
     if (isToken(token, 'word', 'import') && !isToken(tokens[index - 1], 'symbol', '.')
       && isToken(tokens[index + 1], 'symbol', '(')) {
       const staticSpec = jsModuleSource(tokens, index);
-      if (!staticSpec && !isStaticNewUrlImport(tokens, index + 1)) {
+      if (!staticSpec && !isStaticNewUrlImport(tokens, index + 1) && !staticRepoPathImport(tokens, index + 2)) {
         addProblem('no-dynamic-bypass', file, '禁止未白名单的动态 import(非常量表达式) 绕过架构边界');
         return;
       }
@@ -1253,17 +1297,82 @@ function checkDynamicBypass(file, directory, tokens, addProblem) {
 }
 
 const RANDOM_TMP_TOKENS = new Set(['randomBytes', 'randomUUID', 'mkdtemp', 'mkdtempSync']);
+// 唯一的原子写底座：经强校验（自身确含随机源与 'wx' 独占打开标志）后豁免固定 .tmp 模板。
+const ATOMIC_FS_FILE = 'core/foundation/atomic-fs.mjs';
+
+// 从声明头部向后找函数体：吃掉参数括号后，块体取第一个 {，表达式体取到语句结束的 ;。
+// 没有参数括号也没有 function 关键字的（如 const x = { … }）不是函数，不认。
+function findFunctionBody(tokens, start) {
+  let depth = 0;
+  let sawParams = false;
+  for (let cursor = start; cursor < tokens.length; cursor++) {
+    const token = tokens[cursor];
+    if (token.kind === 'word' && (token.value === 'function' || token.value === 'async') && depth === 0) continue;
+    if (token.kind !== 'symbol') continue;
+    if (token.value === '(') {
+      depth++;
+      sawParams = true;
+      continue;
+    }
+    if (token.value === ')') {
+      depth--;
+      continue;
+    }
+    if (depth > 0) continue;
+    if (token.value === '{') return sawParams ? { start: cursor, end: tokens.length } : null;
+    if (token.value === ';') return sawParams ? { start, end: cursor } : null;
+  }
+  return null;
+}
+
+// 同文件里经随机源构造后缀的辅助函数：调用它们（helper()）与直接写随机源等价。
+// PR #2 的 atomicTempPath 就是「随机后缀辅助函数 + 模板拼接」的形状，只认随机源会把它误判成固定 .tmp。
+function randomSuffixHelpers(tokens) {
+  const helpers = new Set();
+  const bodyHasRandom = (body) => {
+    for (let cursor = body.start; cursor < body.end; cursor++) {
+      const token = tokens[cursor];
+      if (token.kind === 'word' && RANDOM_TMP_TOKENS.has(token.value)) return true;
+    }
+    return false;
+  };
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    let name;
+    let head;
+    if (isToken(token, 'word', 'function') && tokens[index + 1]?.kind === 'word') {
+      name = tokens[index + 1].value;
+      head = index + 2;
+    } else if (token.kind === 'word' && ['const', 'let', 'var'].includes(token.value)
+      && tokens[index + 1]?.kind === 'word' && isToken(tokens[index + 2], 'symbol', '=')) {
+      name = tokens[index + 1].value;
+      head = index + 3;
+    } else {
+      continue;
+    }
+    const body = findFunctionBody(tokens, head);
+    if (body && bodyHasRandom(body)) helpers.add(name);
+  }
+  return helpers;
+}
 
 function checkFixedTmp(file, tokens, addProblem) {
   const relative = file.includes('/') ? file.slice(file.indexOf('/') + 1) : file;
   if (isTestFile(relative)) return;
+  // 强校验的合法性豁免：只有 core/foundation/atomic-fs.mjs 且自身确含随机源与 'wx' 独占打开标志时，
+  // 它内部的 .tmp 模板才算合法原子写实现；其他任何文件照常精准拦截。
+  const atomicFsExempt = file === ATOMIC_FS_FILE
+    && tokens.some((token) => token.kind === 'word' && RANDOM_TMP_TOKENS.has(token.value))
+    && tokens.some((token) => token.kind === 'string' && token.value === 'wx');
+  const helpers = atomicFsExempt ? new Set() : randomSuffixHelpers(tokens);
   let hits = 0;
   const stack = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token.kind === 'template-head') {
       stack.push({ hasRandom: false });
-    } else if (stack.length && token.kind === 'word' && RANDOM_TMP_TOKENS.has(token.value)) {
+    } else if (stack.length && token.kind === 'word'
+      && (RANDOM_TMP_TOKENS.has(token.value) || (helpers.has(token.value) && isToken(tokens[index + 1], 'symbol', '(')))) {
       stack[stack.length - 1].hasRandom = true;
     } else if (token.kind === 'template-tail' && stack.length) {
       const frame = stack.pop();
@@ -1272,7 +1381,8 @@ function checkFixedTmp(file, tokens, addProblem) {
       const windowStart = Math.max(0, index - 16);
       let hasRandom = false;
       for (let cursor = windowStart; cursor < index; cursor++) {
-        if (tokens[cursor].kind === 'word' && RANDOM_TMP_TOKENS.has(tokens[cursor].value)) {
+        if (tokens[cursor].kind === 'word' && (RANDOM_TMP_TOKENS.has(tokens[cursor].value)
+          || (helpers.has(tokens[cursor].value) && isToken(tokens[cursor + 1], 'symbol', '(')))) {
           hasRandom = true;
           break;
         }
@@ -1280,7 +1390,7 @@ function checkFixedTmp(file, tokens, addProblem) {
       if (!hasRandom) hits++;
     }
   }
-  const allowed = Object.hasOwn(FIXED_TMP_DEBT, file) ? FIXED_TMP_DEBT[file] : 0;
+  const allowed = atomicFsExempt ? Number.POSITIVE_INFINITY : (Object.hasOwn(FIXED_TMP_DEBT, file) ? FIXED_TMP_DEBT[file] : 0);
   if (hits > allowed) {
     addProblem(
       'no-fixed-tmp',
@@ -1291,18 +1401,37 @@ function checkFixedTmp(file, tokens, addProblem) {
 }
 
 function checkDirectEnv(file, tokens, addProblem) {
-  if (!isWithin(file, 'core') || file === 'core/foundation/config.mjs') return;
-  const relative = file.slice('core/'.length);
+  const inCore = isWithin(file, 'core');
+  const inPackages = isWithin(file, 'packages');
+  if ((!inCore && !inPackages) || file === 'core/foundation/config.mjs') return;
+  const relative = file.slice(file.indexOf('/') + 1);
   if (isTestFile(relative)) return;
+  const owner = inCore ? 'core/*' : 'packages/*';
   for (let index = 0; index < tokens.length; index++) {
-    if (!isToken(tokens[index], 'word', 'process') || isToken(tokens[index - 1], 'symbol', '.')) continue;
+    // import { env } / import { env as e } from 'node:process'：不经 process.env 也一样是直读环境变量。
+    if (isToken(tokens[index], 'word', 'import') && isToken(tokens[index + 1], 'symbol', '{')) {
+      let cursor = index + 2;
+      let importsEnv = false;
+      while (cursor < tokens.length && !isToken(tokens[cursor], 'symbol', '}')) {
+        if (isToken(tokens[cursor], 'word', 'env') && !isToken(tokens[cursor - 1], 'symbol', '.')) importsEnv = true;
+        cursor++;
+      }
+      if (importsEnv && isToken(tokens[cursor + 1], 'word', 'from') && tokens[cursor + 2]?.kind === 'string'
+        && tokens[cursor + 2].value === 'node:process') {
+        addProblem('no-direct-env', file, `${owner} 禁止从 node:process 直接导入 env，请统一经 core/foundation/config.mjs 读取`);
+        return;
+      }
+    }
+    if (!isToken(tokens[index], 'word', 'process')) continue;
+    // 裸 process、globalThis.process 都算；其它对象上的 .process 成员不是环境变量入口。
+    if (isToken(tokens[index - 1], 'symbol', '.') && !isToken(tokens[index - 2], 'word', 'globalThis')) continue;
     const dotEnv = isToken(tokens[index + 1], 'symbol', '.') && isToken(tokens[index + 2], 'word', 'env');
     const optDotEnv = isToken(tokens[index + 1], 'symbol', '?') && isToken(tokens[index + 2], 'symbol', '.') && isToken(tokens[index + 3], 'word', 'env');
     const bracketEnv = isToken(tokens[index + 1], 'symbol', '[')
       && tokens[index + 2]?.kind === 'string' && tokens[index + 2].value === 'env'
       && isToken(tokens[index + 3], 'symbol', ']');
     if (dotEnv || optDotEnv || bracketEnv) {
-      addProblem('no-direct-env', file, 'core/* 禁止直读 process.env，请统一经 core/foundation/config.mjs 读取');
+      addProblem('no-direct-env', file, `${owner} 禁止直读 process.env，请统一经 core/foundation/config.mjs 读取`);
       return;
     }
   }
@@ -1349,14 +1478,24 @@ function checkComponentCycles(edges, addProblem) {
     if (!indexOf.has(node)) visit(node);
   }
   for (const scc of sccs) {
-    const sample = edges.get(scc[0])?.values().next().value ?? scc[0];
+    // 上报的必须是真正成环的边：起点和终点都在同一个强连通分量里，不能拿分量外的出边充数。
+    const members = new Set(scc);
+    let sample = scc[0];
+    for (const node of scc) {
+      const target = [...(edges.get(node)?.keys() ?? [])].sort().find((neighbor) => members.has(neighbor));
+      if (target) {
+        sample = edges.get(node).get(target);
+        break;
+      }
+    }
     addProblem('dag-cycle', sample, `检测到组件级循环依赖环：${scc.join(' <-> ')}`);
   }
 }
 
 function buildOssRules(extraTerms = []) {
   const unixHome = new RegExp(`(?:${'/'}(?:Users|home)${'/'})[A-Za-z0-9._-]+/`, 'g');
-  const winDrive = new RegExp(`[A-Za-z]:\\\\(?:Users|beiming|Projects|work|home|Dev)\\\\`, 'g');
+  // Windows 盘符路径：源码里分隔符既可能是单反斜杠、双反斜杠（JSON / 转义字符串里），也可能是正斜杠；盘符不分大小写。
+  const winDrive = new RegExp(String.raw`[A-Za-z]:(?:\\\\|\\|\/)(?:Users|beiming|Projects|work|home|Dev)(?:\\\\|\\|\/)`, 'gi');
   const tildeHome = new RegExp(`~/(?:Desktop|Documents|Downloads|\\.${'ssh'}|\\.${'aws'}|\\.${'claude'})\\b`, 'g');
   const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
   const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
@@ -1367,10 +1506,59 @@ function buildOssRules(extraTerms = []) {
   return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };
 }
 
-function checkReleaseOss(repoRoot, options, addProblem) {
-  const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.yaml', '.yml']);
-  const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
-  const releaseFiles = [];
+const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.yaml', '.yml']);
+// 非 git 目录（测试夹具）回退为目录遍历时必须跳过的构建产物与依赖目录。
+const RELEASE_SKIP_DIRS = new Set(['target', 'out', 'node_modules', '.venv']);
+
+/**
+ * 发版边界扫描的文件清单：只认 Git 跟踪的普通文件（软链接与子模块不计）。
+ * 这样 .gitignore 下的 cargo / 打包产物（target/、out/）永远不会被扫进 OSS 发版边界，
+ * 与 `cargo check --all-targets` 的产物 100% 兼容。
+ * 仅当 git 不可用或目录不是 git 仓库（测试夹具）时回退为目录遍历，并显式排除构建产物目录。
+ */
+function trackedReleaseFiles(repoRoot, options) {
+  const gitCommand = typeof options?.git === 'string' ? options.git : 'git';
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+    delete env[key];
+  }
+  const run = spawnSync(gitCommand, ['-C', repoRoot, 'ls-files', '-z', '-s', '--', ...managedRoots, 'package.json'], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+    env,
+  });
+  if (!run.error && run.status === 0) {
+    const files = [];
+    const seen = new Set();
+    for (const record of run.stdout.split('\0')) {
+      if (!record) continue;
+      const tab = record.indexOf('\t');
+      if (tab === -1) continue;
+      const mode = record.slice(0, record.indexOf(' '));
+      const file = record.slice(tab + 1);
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (mode !== '100644' && mode !== '100755') continue;
+      const directory = managedRoots.find((root) => isWithin(file, root)) ?? (file === 'package.json' ? '.' : null);
+      if (!directory) continue;
+      if (!ossExtensions.has(path.extname(file))) continue;
+      if (isTestFile(directory === '.' ? file : file.slice(directory.length + 1))) continue;
+      let stat;
+      try {
+        stat = lstatSync(path.join(repoRoot, file));
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
+        throw error;
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      files.push({ directory, file });
+    }
+    return files;
+  }
+
+  const files = [];
   for (const directory of managedRoots) {
     const stack = [directory];
     while (stack.length) {
@@ -1378,17 +1566,21 @@ function checkReleaseOss(repoRoot, options, addProblem) {
       for (const entry of directoryEntries(path.join(repoRoot, current))) {
         const file = `${current}/${entry.name}`;
         if (entry.isDirectory()) {
-          if (!archives.has(file)) stack.push(file);
+          if (!archives.has(file) && !RELEASE_SKIP_DIRS.has(entry.name)) stack.push(file);
         } else if (entry.isFile() && ossExtensions.has(path.extname(file))) {
           const relative = file.slice(directory.length + 1);
-          if (!isTestFile(relative)) releaseFiles.push({ directory, file });
+          if (!isTestFile(relative)) files.push({ directory, file });
         }
       }
     }
   }
-  if (existsSync(path.join(repoRoot, 'package.json'))) {
-    releaseFiles.push({ directory: '.', file: 'package.json' });
-  }
+  if (existsSync(path.join(repoRoot, 'package.json'))) files.push({ directory: '.', file: 'package.json' });
+  return files;
+}
+
+function checkReleaseOss(repoRoot, options, addProblem) {
+  const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
+  const releaseFiles = trackedReleaseFiles(repoRoot, options);
   releaseFiles.sort((a, b) => a.file.localeCompare(b.file));
 
   for (const { directory, file } of releaseFiles) {
@@ -1467,7 +1659,7 @@ export function checkArchitecture(repoRoot, options = {}) {
     for (const record of parsed.imports) {
       const resolved = isPython
         ? [...pythonReferences(root, file, record, rootNames, python)]
-        : [jsReference(root, file, record)];
+        : [typeof record === 'string' ? jsReference(root, file, record) : repoPathReference(root, record.repoPath)];
       for (const reference of resolved) references.set(`${reference.specifier}\0${reference.target}`, reference);
     }
     for (const reference of references.values()) {

@@ -768,3 +768,103 @@ test('负向变异四：--release-oss 注入闭源仓名、宿主机路径、私
     assert.ok(rules.has('oss-fsl-boundary'), JSON.stringify(parsed.problems));
   });
 });
+
+test('P1-5 回归：atomic-fs 的随机后缀辅助函数与强校验豁免不再误杀，其他文件的固定 ${file}.tmp 照常拦截', () => {
+  // 正例：PR #2 的 atomicTempPath = 「随机后缀辅助函数 + 模板拼接」，且文件自身带随机源与 'wx' 独占打开标志。
+  withFixture(({ root, put }) => {
+    put('core/foundation/atomic-fs.mjs', [
+      "import { randomBytes } from 'node:crypto';",
+      "import { openSync } from 'node:fs';",
+      "const suffix = () => randomBytes(8).toString('hex');",
+      'export const atomicTempPath = (file) => `${file}.${suffix()}.tmp`;',
+      "export const openExclusive = (p) => openSync(p, 'wx');",
+    ].join('\n'));
+    // 同样的辅助函数形状放在别的文件里也必须放行（靠同文件辅助函数追踪，不靠文件名白名单）。
+    put('core/foundation/other-tmp.mjs', [
+      "import { randomBytes } from 'node:crypto';",
+      'const randomSuffix = () => randomBytes(6).toString("hex");',
+      'export const tempOf = (f) => `${f}.${randomSuffix()}.tmp`;',
+    ].join('\n'));
+    assert.deepEqual(checkArchitecture(root).problems.filter((p) => p.rule === 'no-fixed-tmp'), []);
+  });
+
+  // 反例一：其它文件里的固定 ${f}.tmp 照常精准拦截。
+  withFixture(({ root, put }) => {
+    put('core/foundation/bad-tmp.mjs', 'export const write = (f) => `${f}.tmp`;\n');
+    const problems = checkArchitecture(root).problems.filter((p) => p.rule === 'no-fixed-tmp');
+    assert.deepEqual(problems.map((p) => p.file), ['core/foundation/bad-tmp.mjs']);
+  });
+
+  // 反例二：强校验不过（既无随机源也无 'wx'）时 atomic-fs.mjs 自己也不豁免。
+  withFixture(({ root, put }) => {
+    put('core/foundation/atomic-fs.mjs', 'export const atomicTempPath = (file) => `${file}.tmp`;\n');
+    const problems = checkArchitecture(root).problems.filter((p) => p.rule === 'no-fixed-tmp');
+    assert.deepEqual(problems.map((p) => p.file), ['core/foundation/atomic-fs.mjs']);
+  });
+});
+
+test('P1-6 回归：--release-oss 只扫 Git 跟踪文件，.gitignore 下的 target/ 产物不再触发 oss-host-path', () => {
+  withFixture(({ root, put }) => {
+    const fakePath = ['/', 'Users', '/', 'alice', '/', 'repo'].join('');
+    put('.gitignore', 'target/\nout/\n');
+    // cargo check --all-targets 的产物：未跟踪且被 .gitignore 忽略。
+    put('core/foundation/target/debug/leak.mjs', `export const dir = "${fakePath}";\n`, { track: false });
+    put('packages/audio/out/leak.mjs', `export const dir = "${fakePath}";\n`, { track: false });
+    const clean = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.deepEqual(JSON.parse(clean.stdout).problems, []);
+
+    // 已跟踪文件里的同类路径照常拦截。
+    put('core/kernel/leak-path.mjs', `export const dir = "${fakePath}";\n`);
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'oss-host-path' && p.file === 'core/kernel/leak-path.mjs'), JSON.stringify(parsed.problems));
+  });
+});
+
+test('P2 回归：Windows 盘符（双反斜杠 / 小写）、packages/* 直读环境变量、node:process env 导入、globalThis.process 与 core 根游离文件', () => {
+  // P2-1：双反斜杠与小写盘符都要拦。
+  withFixture(({ root, put }) => {
+    const doubleBackslash = ['C:', '\\\\', 'Users', '\\\\', 'alice'].join('');
+    const lowerCase = ['c:', '\\', 'users', '\\', 'bob'].join('');
+    put('core/foundation/win-a.mjs', `export const a = "${doubleBackslash}";\n`);
+    put('core/foundation/win-b.mjs', `export const b = "${lowerCase}";\n`);
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    const parsed = JSON.parse(run.stdout);
+    assert.ok(parsed.problems.some((p) => p.rule === 'oss-host-path' && p.file === 'core/foundation/win-a.mjs'), JSON.stringify(parsed.problems));
+    assert.ok(parsed.problems.some((p) => p.rule === 'oss-host-path' && p.file === 'core/foundation/win-b.mjs'), JSON.stringify(parsed.problems));
+  });
+
+  // P2-3：packages/* 同样禁直读 process.env；node:process 的 env 导入与 globalThis.process.env 也拦。
+  withFixture(({ root, put }) => {
+    put('packages/audio/env-a.mjs', 'export const mode = process.env.BM_MODE;\n');
+    put('packages/audio/env-b.mjs', "import { env } from 'node:process';\nexport const mode = env.BM_MODE;\n");
+    put('core/kernel/env-c.mjs', 'export const mode = globalThis.process.env.BM_MODE;\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    for (const file of ['packages/audio/env-a.mjs', 'packages/audio/env-b.mjs', 'core/kernel/env-c.mjs']) {
+      assert.ok(result.problems.some((p) => p.rule === 'no-direct-env' && p.file === file), `${file} 应报 no-direct-env：${JSON.stringify(result.problems)}`);
+    }
+  });
+
+  // P2-4：core/ 与 packages/ 根目录直放游离源码文件必报错。
+  withFixture(({ root, put }) => {
+    put('core/stray.mjs', 'export const stray = 1;\n');
+    put('packages/stray.mjs', 'export const stray = 1;\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'dag-stray-file' && p.file === 'core/stray.mjs'), JSON.stringify(result.problems));
+    assert.ok(result.problems.some((p) => p.rule === 'dag-stray-file' && p.file === 'packages/stray.mjs'), JSON.stringify(result.problems));
+  });
+
+  // P2-4：size-budget.json 损坏必须显式报错，不静默放行。
+  withFixture(({ root, put, setSizeBudget }) => {
+    setSizeBudget({ format: 'beiming-size-budget/0.1', components: {} });
+    put(budgetFile, '{ 这不是合法 JSON');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'eval-debt-growth' && p.file === budgetFile), JSON.stringify(result.problems));
+  });
+});

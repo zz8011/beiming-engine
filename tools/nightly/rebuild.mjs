@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commandEnvelope, isMain, scanArgv } from '../lib/cli.mjs';
 import { CONTENT_RULES } from '../compliance/lib/patterns.mjs';
 import { readFilmDocument } from '../lib/film-json.mjs';
@@ -91,7 +91,10 @@ const round = (v, digits = 4) => Math.round(v * 10 ** digits) / 10 ** digits;
 
 let contractsPromise = null;
 function getContractValidator() {
-  contractsPromise ??= import('../../beiming/kernel/contracts/validate.mjs').then((m) => m.loadContracts());
+  if (!contractsPromise) {
+    contractsPromise = import(pathToFileURL(path.join(REPO, 'beiming/kernel/contracts/validate.mjs')).href)
+      .then((m) => m.loadContracts());
+  }
   return contractsPromise;
 }
 
@@ -262,7 +265,7 @@ export function prepareLockedProbeFilm({
 
 async function validateSourceFilmAndLock(rawFilm, rawLock, { allowPartialLock, renderingOf }) {
   const { validate } = await getContractValidator();
-  const { checks: filmChecks } = await import('../../beiming/kernel/contracts/film/check.mjs');
+  const { checks: filmChecks } = await import(pathToFileURL(path.join(REPO, 'beiming/kernel/contracts/film/check.mjs')).href);
 
   if (!isPlainObj(rawFilm) || rawFilm.format !== 'film/3.0') {
     throw Object.assign(new Error('原始片子描述不是合法的 film/3.0 对象'), {
@@ -1329,9 +1332,9 @@ const NIGHTLY_OUT_PROTECTED_NAMES = [
 const BOARD_OUT_PROTECTED_NAMES = ['board.json', 'index.html', 'history.json', 'history.json.lock'];
 
 async function publishNightlyToBoardDir(boardOutDir, { date, boardControllability, takeoverVerify = null, takeoverRecordMeta = null, outDir = null }) {
-  const boardMod = await import('../../beiming/bench/board.mjs');
-  const { withFileLock } = await import('../../beiming/jobs/ledger.mjs');
-  const { listRegularTargets, publishFilesAtomic } = await import('../../beiming/bench/publish.mjs');
+  const boardMod = await import(pathToFileURL(path.join(REPO, 'beiming/bench/board.mjs')).href);
+  const { withFileLock } = await import(pathToFileURL(path.join(REPO, 'beiming/jobs/ledger.mjs')).href);
+  const { listRegularTargets, publishFilesAtomic } = await import(pathToFileURL(path.join(REPO, 'beiming/bench/publish.mjs')).href);
   assertNoTakeoverRecordCollision(outDir, NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
   assertNoTakeoverRecordCollision(boardOutDir, BOARD_OUT_PROTECTED_NAMES, takeoverRecordMeta);
   let dirSt = null;
@@ -1578,7 +1581,7 @@ export async function runNightlyRebuild(options = {}) {
     inspectRawJsonLeaks,
     listRegularTargets,
     publishFilesAtomic,
-  } = await import('../../beiming/bench/publish.mjs');
+  } = await import(pathToFileURL(path.join(REPO, 'beiming/bench/publish.mjs')).href);
   const outPrefix0 = useProbeOutPrefix ? 'probe-' : '';
   const outReportNames = [
     reportFileName(outPrefix0),
@@ -1876,7 +1879,7 @@ export async function runNightlyRebuild(options = {}) {
     assertSafeOutTargets([...outReportNames, 'controllability.jsonl']);
     assertSafeBoardOutTargets(options.boardOutDir, { includeHistory: false });
     const boardMod = options.boardOutDir || governanceRequested
-      ? await import('../../beiming/bench/board.mjs')
+      ? await import(pathToFileURL(path.join(REPO, 'beiming/bench/board.mjs')).href)
       : null;
     const boardHistoryInfo = options.boardOutDir
       ? readBoardHistoryForGovernance(options.boardOutDir, date, boardMod)
@@ -1946,8 +1949,8 @@ export async function runNightlyRebuild(options = {}) {
     compareFramePair,
     buildControllabilityRow,
     appendControllabilityRow,
-  } = await import('../../beiming/verify/controllability.mjs');
-  const { renderingOf, shotInput } = await import('../../beiming/kernel/eval/input.mjs');
+  } = await import(pathToFileURL(path.join(REPO, 'beiming/verify/controllability.mjs')).href);
+  const { renderingOf, shotInput } = await import(pathToFileURL(path.join(REPO, 'beiming/kernel/eval/input.mjs')).href);
 
   let prepared;
   try {
@@ -2015,7 +2018,7 @@ export async function runNightlyRebuild(options = {}) {
     let hasBrowser = options.browserOk;
     if (!options.renderLocked) {
       if (hasBrowser === undefined && !options.startSource && !process.env.BEIMING_CHROME) {
-        const browserMod = await import('../../tests/ci/browser.mjs');
+        const browserMod = await import(pathToFileURL(path.join(REPO, 'tests/ci/browser.mjs')).href);
         hasBrowser = Boolean(browserMod.browserOk);
       }
       if (hasBrowser === false) {
@@ -2069,8 +2072,11 @@ export async function runNightlyRebuild(options = {}) {
 
     // 串行阶段 3：加锁探针终渲（两次独立渲染逐帧逐位哈希校验，贯通 AbortSignal/deadlineMs）
     const probeStartedAt = Date.now();
-    const startSourceFn = options.startSource
-      ?? (await import('../../beiming/host/page/host.mjs')).startSource;
+    let startSourceFn = options.startSource;
+    if (!startSourceFn) {
+      const hostMod = await import(pathToFileURL(path.join(REPO, 'beiming/host/page/host.mjs')).href);
+      startSourceFn = hostMod.startSource;
+    }
 
     const capturedRuns = new Map();
     let browserLaunchError = null;
@@ -2897,8 +2903,8 @@ export async function main(argv = process.argv.slice(2)) {
   let takeoverRecordMeta = null;
   if (opts.takeoverRecordFile !== null) {
     try {
-      const boardMod = await import('../../beiming/bench/board.mjs');
-      const { inspectRawJsonLeaks } = await import('../../beiming/bench/publish.mjs');
+      const boardMod = await import(pathToFileURL(path.join(REPO, 'beiming/bench/board.mjs')).href);
+      const { inspectRawJsonLeaks } = await import(pathToFileURL(path.join(REPO, 'beiming/bench/publish.mjs')).href);
       const loaded = boardMod.readTakeoverRecordFile(opts.takeoverRecordFile);
       const { overflow, leaks } = inspectRawJsonLeaks(loaded.raw);
       if (overflow) throw Object.assign(new Error('接管记录含有超长词元，无法完成泄露扫描'), { code: 'usage.invalid-takeover-record', exitCode: 2 });
