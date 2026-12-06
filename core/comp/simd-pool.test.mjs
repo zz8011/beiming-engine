@@ -254,3 +254,11 @@ test('PERF-02 解交错（3 路 / 4 路 / 通用 5 路）：WASM SIMD128 与 SAB
     pool.close();
   }
 });
+
+test('CompPool 有限超时与异常关闭 Fail-Closed：关闭后派发显式报错，且不永挂', () => {
+  const pool = createCompPool({ threads: 2, arenaBytes: 1024 * 1024, dispatchTimeoutMs: 200 });
+  pool.waitReady(5000);
+  pool.close();
+  assert.throws(() => pool.dispatch(1, 16), (e) => e.code === 'usage.bad-argument');
+  assert.throws(() => createCompPool({ threads: 2, dispatchTimeoutMs: 0 }), (e) => e.code === 'usage.bad-argument');
+});

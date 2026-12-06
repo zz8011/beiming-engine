@@ -81,18 +81,22 @@ function atomicMin(arr, index, value) {
 }
 
 export class CompPool {
-  constructor({ threads = DEFAULT_POOL_THREADS, arenaBytes = DEFAULT_ARENA_BYTES } = {}) {
+  constructor({ threads = DEFAULT_POOL_THREADS, arenaBytes = DEFAULT_ARENA_BYTES, dispatchTimeoutMs = 30_000 } = {}) {
     if (!Number.isSafeInteger(threads) || threads < 1 || threads > 64) {
       throw badArgument(`线程池线程数必须是 [1, 64] 内的整数，给的是 ${threads}`);
     }
     if (!Number.isSafeInteger(arenaBytes) || arenaBytes < 256 * 1024) {
       throw badArgument(`共享内存区大小必须 >= 256 KiB，给的是 ${arenaBytes}`);
     }
+    if (!Number.isFinite(dispatchTimeoutMs) || dispatchTimeoutMs <= 0) {
+      throw badArgument(`dispatchTimeoutMs 必须是正数，给的是 ${dispatchTimeoutMs}`);
+    }
 
     const pages = Math.ceil(arenaBytes / PAGE_BYTES);
     this.threads = threads;
     this.workerCount = threads - 1;
     this.arenaBytes = pages * PAGE_BYTES;
+    this.dispatchTimeoutMs = dispatchTimeoutMs;
     this.memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
     this.buffer = this.memory.buffer;
     this.u8 = new Uint8Array(this.buffer);
@@ -130,10 +134,17 @@ export class CompPool {
           invScaleOff: INV_SCALE_OFF,
         },
       });
-      worker.on('error', (err) => {
-        this._workerError = err;
+      const failWorker = (err) => {
+        if (this.closed) return;
+        this._workerError = this._workerError ?? err;
         Atomics.store(this.ctrl, CTRL.READY_COUNT, -1);
         Atomics.notify(this.ctrl, CTRL.READY_COUNT);
+        Atomics.store(this.ctrl, CTRL.DONE_COUNT, -1);
+        Atomics.notify(this.ctrl, CTRL.DONE_COUNT);
+      };
+      worker.on('error', (err) => failWorker(err));
+      worker.on('exit', (code) => {
+        if (!this.closed) failWorker(badArgument(`CompPool 工作线程 #${id} 意外退出（exit=${code}）`));
       });
       // 允许事件循环在调用方未显式 close 时也能正常退出，避免测试进程挂起
       worker.unref();
@@ -305,16 +316,27 @@ export class CompPool {
       if (err >= 0) atomicMin(ctrl, CTRL.ERR_PIXEL, err);
     }
 
-    // 主线程先短自旋（微秒级收口，零系统调用），未完成再进入 Atomics.wait 礼让核心
+    // 主线程先短自旋（微秒级收口，零系统调用），未完成再进入有限超时 Atomics.wait（Fail-Closed 防永挂）
     let spins = 0;
+    let deadline = 0;
     while (true) {
       const done = Atomics.load(ctrl, CTRL.DONE_COUNT);
+      if (done < 0) {
+        this.close();
+        throw this._workerError ?? badArgument('CompPool 工作线程异常退出');
+      }
       if (done >= activeWorkers) break;
       if (spins < 2000) {
         spins++;
         continue;
       }
-      Atomics.wait(ctrl, CTRL.DONE_COUNT, done, 10);
+      if (deadline === 0) deadline = Date.now() + this.dispatchTimeoutMs;
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        this.close();
+        throw badArgument(`CompPool 等待 ${activeWorkers} 个工作线程完成超时（已完成 ${done} 个）`);
+      }
+      Atomics.wait(ctrl, CTRL.DONE_COUNT, done, Math.min(10, left));
     }
 
     const finalErr = Atomics.load(ctrl, CTRL.ERR_PIXEL);
