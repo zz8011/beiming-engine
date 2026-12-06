@@ -38,6 +38,8 @@ test('RenderBackend 把宿主结果收成零 Base64 的 FramePacket，并透传 
   await session.close();
   assert.deepEqual(calls.slice(-2), ['close', 'host-close']);
   await assert.rejects(() => session.renderFrame(2), /已经关闭/);
+  await assert.rejects(() => session.inspectFrame(2), /已经关闭/);
+  await assert.rejects(() => session.queryScene(2, { kind: 'bbox3d' }), /已经关闭/);
 });
 
 test('RenderBackend 拒绝未知 AOV 与缺 input/env 的 shotPlan', async () => {
@@ -47,4 +49,50 @@ test('RenderBackend 拒绝未知 AOV 与缺 input/env 的 shotPlan', async () =>
   await assert.rejects(() => backend.open({ input: {} }), /input 与 env/);
   const session = await backend.open({ input: {}, env: {} });
   await assert.rejects(() => session.renderFrame(0, { aov: ['motion'] }), /aov 只能是/);
+});
+
+test('host.open 抛错时恰好关闭宿主一次并保留原始错误', async () => {
+  let closeCalls = 0;
+  const backend = createWebGpuRenderBackend({
+    openHost: async () => ({
+      open: async () => { throw new Error('open boom'); },
+      close: async () => { closeCalls++; },
+    }),
+  });
+  await assert.rejects(() => backend.open({ input: {}, env: {} }), /open boom/);
+  assert.equal(closeCalls, 1);
+});
+
+test('session.close 抛错时仍在 finally 路径恰好关闭宿主一次', async () => {
+  let closeCalls = 0;
+  const backend = createWebGpuRenderBackend({
+    openHost: async () => ({
+      open: async () => ({ close: async () => { throw new Error('session close boom'); } }),
+      close: async () => { closeCalls++; },
+    }),
+  });
+  const session = await backend.open({ input: {}, env: {} });
+  await assert.rejects(() => session.close(), /session close boom/);
+  await session.close();
+  assert.equal(closeCalls, 1);
+});
+
+test('inspectFrame 与 queryScene 尊重中止信号且不调用已中止的宿主', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const backend = createWebGpuRenderBackend({
+    openHost: async () => ({
+      open: async () => ({
+        render: async () => { calls++; return { meta: {} }; },
+        query: async () => { calls++; return {}; },
+        close: async () => {},
+      }),
+      close: async () => {},
+    }),
+  });
+  const session = await backend.open({ input: {}, env: {} }, controller.signal);
+  controller.abort(new Error('stop requested'));
+  await assert.rejects(() => session.inspectFrame(0), /stop requested/);
+  await assert.rejects(() => session.queryScene(0, { kind: 'bbox3d' }), /stop requested/);
+  assert.equal(calls, 0);
 });

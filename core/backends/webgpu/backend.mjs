@@ -19,7 +19,13 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
       if (!shotPlan?.input || !shotPlan?.env) throw new TypeError('shotPlan 必须带 input 与 env');
       signal?.throwIfAborted();
       const host = await openHost({ signal });
-      const session = await host.open(shotPlan.input, { ...shotPlan.env, signal });
+      let session;
+      try {
+        session = await host.open(shotPlan.input, { ...shotPlan.env, signal });
+      } catch (error) {
+        try { await host.close(); } catch (closeError) { throw new AggregateError([error, closeError], 'WebGPU 宿主打开与清理都失败', { cause: error }); }
+        throw error;
+      }
       let closed = false;
       return {
         async renderFrame(frame, opts = {}) {
@@ -45,13 +51,28 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
             telemetry: { entities: result.meta.entities, texts: result.meta.texts, luma: result.meta.stats?.luma ?? null },
           });
         },
-        inspectFrame: (frame) => session.render(frame, {}, ['meta']).then((result) => result.meta),
-        queryScene: (frame, query) => session.query(frame, query),
+        async inspectFrame(frame) {
+          signal?.throwIfAborted();
+          if (closed) throw new Error('WebGPU 会话已经关闭');
+          return (await session.render(frame, {}, ['meta'])).meta;
+        },
+        async queryScene(frame, query) {
+          signal?.throwIfAborted();
+          if (closed) throw new Error('WebGPU 会话已经关闭');
+          return session.query(frame, query);
+        },
         async close() {
           if (closed) return;
           closed = true;
-          await session.close();
-          await host.close();
+          let failure;
+          try {
+            await session.close();
+          } catch (error) {
+            failure = error;
+          } finally {
+            try { await host.close(); } catch (error) { failure = failure ? new AggregateError([failure, error], 'WebGPU 会话与宿主关闭都失败') : error; }
+          }
+          if (failure) throw failure;
         },
       };
     },

@@ -34,7 +34,9 @@ export function assertFramePacket(packet) {
     for (const [name, data] of packet.aux) {
       if (typeof name !== 'string' || !name) fail('aux 的层名必须是非空字符串');
       if (!AUX_TYPES.has(data?.constructor)) fail(`aux ${name} 必须是 Float32Array 或 Uint32Array`);
-      const components = name === 'normal' ? 3 : 1;
+      const components = name === 'normal' ? 3 : name === 'motion' ? 2 : 1;
+      if (['depth', 'normal', 'motion'].includes(name) && data?.constructor !== Float32Array) fail(`aux ${name} 必须是 Float32Array`);
+      if (name === 'objectId' && data?.constructor !== Uint32Array) fail('aux objectId 必须是 Uint32Array');
       if (data.length !== packet.width * packet.height * components) fail(`aux ${name} 长度必须是 ${packet.width * packet.height * components}，给的是 ${data.length}`);
     }
   }
@@ -66,12 +68,15 @@ export function float32ToFloat16(value) {
     if (halfExponent < -10) return sign;
     const full = mantissa | 0x800000;
     const shift = 14 - halfExponent;
-    const rounded = (full + (1 << (shift - 1))) >>> shift;
+    let rounded = full >>> shift;
+    const remainder = full & ((1 << shift) - 1), halfway = 1 << (shift - 1);
+    if (remainder > halfway || (remainder === halfway && (rounded & 1))) rounded++;
     return sign | rounded;
   }
-  const rounded = mantissa + 0x00001000;
-  if (rounded & 0x00800000) return sign | ((halfExponent + 1) << 10);
-  return sign | (halfExponent << 10) | (rounded >>> 13);
+  let rounded = mantissa >>> 13;
+  const remainder = mantissa & 0x1fff;
+  if (remainder > 0x1000 || (remainder === 0x1000 && (rounded & 1))) rounded++;
+  return sign | ((halfExponent << 10) + rounded);
 }
 
 /** 线性 RGBA Float32 像素转成 rgba16f 位型，不落盘、不经过字符串。 */

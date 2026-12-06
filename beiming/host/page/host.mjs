@@ -78,7 +78,7 @@ export function resolveServed(urlPath, repo = REPO) {
 /** 起本机静态服务（只绑 127.0.0.1）。repo 是仓库根，只有测试会换 */
 export async function startServer(repo = REPO) {
   const frameChannel = createBinaryFrameChannel();
-  const server = createServer(async (req, res) => {
+  const server = createServer({ highWaterMark: 1024 * 1024 }, async (req, res) => {
     if (await frameChannel.handle(req, res)) return;
     if (req.url === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE);
     const file = resolveServed(req.url, repo);
@@ -181,6 +181,11 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
     }
     let manifest, names, probes;
     try {
+      await page.exposeBinding('__beimingFrameBridge', (_source, frameBase, name, encoded) => {
+        const prefix = `${server.origin}/__beiming/frame/`;
+        if (typeof frameBase !== 'string' || !frameBase.startsWith(prefix)) throw new Error('非法二进制帧桥地址');
+        server.frameChannel.deliver(frameBase.slice(prefix.length), name, new Uint8Array(Buffer.from(encoded, 'base64')));
+      });
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await raceAbort(page.goto(`${server.origin}/`), effOpenSignal);
@@ -214,38 +219,52 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
         // 进页面的是判过的那份纯数据快照，不是调用方的原对象：原型上的值、不可枚举的键过序列化会丢，两边要读到同一份
         const { renderOpts } = planRender(CAPS, input.shot, input.output.size, env.tier, opts, want, locked);
         const transferId = server.frameChannel.newId();
-        const res = await raceAbort(
-          page.evaluate(([frame, o, w, p, frameBase]) => window.__session.render(frame, o, w, p, { frameBase }), [f, renderOpts, want, probes, `${server.origin}/__beiming/frame/${transferId}`]),
-          effRenderSignal,
-        );
-        effRenderSignal?.throwIfAborted();
-        if (!res.ok) throw new SourceError(res.code, res.message);
-        const dir = `r${pad(renders++, 3)}-f${pad(f, 4)}`, layers = {}, channels = {};
-        const save = async (file, bytes) => { await writeFile(join(env.workspace, file), bytes); return { file, hash: `sha256:${sha256(bytes)}` }; };
-        for (const [name, l] of Object.entries(res.layers)) {
-          const bytes = server.frameChannel.take(transferId, l.transfer);
-          await mkdir(join(env.workspace, dir), { recursive: true });
-          const { file, hash } = await save(`${dir}/${name}.${l.type}`, bytes);
-          layers[name] = { file, shape: [l.size[1], l.size[0], l.components.length], components: l.components, hash };
-          // EXR 里辅助层的通道照输出通道契约的名字（depth.Z、objectId.id、normal.X…），数就是层文件里的；颜色另取半浮点读回的
-          if (res.extra && name !== 'color') {
-            const data = typed(l.type === 'u32' ? Uint32Array : Float32Array, bytes);
-            l.components.forEach((c, at) => { channels[`${name}.${c}`] = plane(data, l.components.length, at); });
+        try {
+          await raceAbort(page.evaluate((frameBase) => { globalThis.__beimingTransport = { frameBase }; }, `${server.origin}/__beiming/frame/${transferId}`), effRenderSignal);
+          const res = await raceAbort(
+            page.evaluate(([frame, o, w, p]) => window.__session.render(frame, o, w, p), [f, renderOpts, want, probes]),
+            effRenderSignal,
+          );
+          effRenderSignal?.throwIfAborted();
+          if (!res.ok) throw new SourceError(res.code, res.message);
+          const dir = `r${pad(renders++, 3)}-f${pad(f, 4)}`, layers = {}, channels = {};
+          const save = async (file, bytes) => { await writeFile(join(env.workspace, file), bytes); return { file, hash: `sha256:${sha256(bytes)}` }; };
+          const use = async (name, consume) => {
+            const bytes = server.frameChannel.take(transferId, name);
+            try { return await consume(bytes); } finally { server.frameChannel.release(bytes); }
+          };
+          for (const [name, l] of Object.entries(res.layers)) {
+            await use(l.transfer, async (bytes) => {
+              await mkdir(join(env.workspace, dir), { recursive: true });
+              const { file, hash } = await save(`${dir}/${name}.${l.type}`, bytes);
+              layers[name] = { file, shape: [l.size[1], l.size[0], l.components.length], components: l.components, hash };
+              // EXR 里辅助层的通道照输出通道契约的名字（depth.Z、objectId.id、normal.X…），数就是层文件里的；颜色另取半浮点读回的
+              if (res.extra && name !== 'color') {
+                const data = typed(l.type === 'u32' ? Uint32Array : Float32Array, bytes);
+                l.components.forEach((c, at) => { channels[`${name}.${c}`] = plane(data, l.components.length, at); });
+              }
+            });
           }
-        }
-        if (!res.extra) return { meta: res.meta, layers };
+          if (!res.extra) return { meta: res.meta, layers };
 
-        // 场景参考通路：页面送出来的半浮点成片解成数，连同这一帧的辅助层落成一个线性的 EXR（32 位浮点通道，不压缩）
-        const [w, h] = res.layers.color.size, half = typed(Uint16Array, server.frameChannel.take(transferId, res.extra.rgba16f.transfer));
-        ['R', 'G', 'B', 'A'].forEach((c, at) => { channels[`color.${c}`] = plane(half, 4, at, HALF_FLOATS); });
-        let objectId2x;
-        if (res.extra.objectId2x) {
-          const bytes = server.frameChannel.take(transferId, res.extra.objectId2x.transfer);
-          objectId2x = { ...await save(`${dir}/objectId2x.u32`, bytes), shape: [2 * h, 2 * w, 1], components: ['id'] };
-          channels['objectId2x.coverage'] = coverage2x(channels['objectId.id'], typed(Uint32Array, bytes), [w, h]);
+          // 场景参考通路：页面送出来的半浮点成片解成数，连同这一帧的辅助层落成一个线性的 EXR（32 位浮点通道，不压缩）
+          const [w, h] = res.layers.color.size;
+          await use(res.extra.rgba16f.transfer, async (bytes) => {
+            const half = typed(Uint16Array, bytes);
+            ['R', 'G', 'B', 'A'].forEach((c, at) => { channels[`color.${c}`] = plane(half, 4, at, HALF_FLOATS); });
+          });
+          let objectId2x;
+          if (res.extra.objectId2x) {
+            await use(res.extra.objectId2x.transfer, async (bytes) => {
+              objectId2x = { ...await save(`${dir}/objectId2x.u32`, bytes), shape: [2 * h, 2 * w, 1], components: ['id'] };
+              channels['objectId2x.coverage'] = coverage2x(channels['objectId.id'], typed(Uint32Array, bytes), [w, h]);
+            });
+          }
+          const exr = { ...await save(`${dir}/frame.exr`, writeExr({ width: w, height: h, channels })), channels: Object.keys(channels).sort() };
+          return { meta: res.meta, layers, exr, ...(objectId2x && { objectId2x }) };
+        } finally {
+          server.frameChannel.drop(transferId);
         }
-        const exr = { ...await save(`${dir}/frame.exr`, writeExr({ width: w, height: h, channels })), channels: Object.keys(channels).sort() };
-        return { meta: res.meta, layers, exr, ...(objectId2x && { objectId2x }) };
       },
 
       /**

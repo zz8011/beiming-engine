@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as TSL from 'three-webgpu/tsl';
+import { createAuxPass, NO_HIT_DEPTH } from '../../../core/backends/webgpu/aov.mjs';
 import { renderingOf, SHOT_INPUT_EXAM } from '../../kernel/eval/input.mjs';
 import { stream, streamName } from '../../kernel/eval/rng.mjs';
 import { globalFrame } from '../../kernel/eval/time.mjs';
@@ -19,7 +19,6 @@ const bad = (message) => new SourceError('usage.bad-argument', message);
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const hasExam = (v) => v === true || (typeof v === 'string' && v.trim().length > 0) || (isPlainObj(v) && Object.keys(v).length > 0);
 const META_KEYS = ['texts', 'anchors', 'readings'];
-const NO_HIT_DEPTH = 1e10;
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function pointsOf(loaded, name, THREE) {
@@ -43,57 +42,6 @@ function pointsOf(loaded, name, THREE) {
   });
   if (!points.length) throw new Error(`实体 ${name} 没有几何，量不出包围盒`);
   return points;
-}
-
-function createAuxPass(THREE, loaded, manifest) {
-  const idOf = new Map();
-  for (const e of [...manifest.entities].sort((a, b) => a.name.length - b.name.length)) {
-    loaded.entities[e.name].traverse((o) => { if (o.isMesh) idOf.set(o, e.id); });
-  }
-  const materials = new Map();
-  const materialFor = (id, instanced, source, respectVisible) => {
-    const visible = respectVisible ? source.visible !== false : true;
-    const key = `${id}/${instanced ? 1 : 0}/${source.side}/${visible ? 1 : 0}`;
-    if (!materials.has(key)) {
-      const idNode = TSL.uniform(id), passNode = TSL.uniform(0);
-      const normal = TSL.normalView.normalize().mul(TSL.select(TSL.frontFacing, 1, -1));
-      const material = new THREE.NodeMaterial();
-      material.colorNode = TSL.select(passNode.lessThan(0.5), TSL.vec4(TSL.positionView.z.negate(), idNode, 0, 1), TSL.vec4(normal, 1));
-      material.side = source.side;
-      material.visible = visible;
-      material.userData.passNode = passNode;
-      materials.set(key, material);
-    }
-    return materials.get(key);
-  };
-  const strangers = [];
-  loaded.scene.traverseVisible((o) => { if (o.isPoints || o.isLine || o.isSprite) strangers.push(o.name || o.type); });
-  if (strangers.length) throw new SourceError('contract.unsupported-object', `场景里有辅助层画不了的对象（${strangers.join('、')}）`);
-
-  return async function draw(renderer, target, size, pass) {
-    const swaps = [];
-    loaded.scene.traverseVisible((o) => {
-      if (!o.isMesh) return;
-      const original = o.material;
-      const replace = (m) => (m ? materialFor(idOf.get(o) ?? 0, Boolean(o.isInstancedMesh), m, Array.isArray(original)) : m);
-      swaps.push([o, original]);
-      o.material = Array.isArray(original) ? original.map(replace) : replace(original);
-    });
-    const clearColor = renderer.getClearColor(new THREE.Color()), clearAlpha = renderer.getClearAlpha();
-    for (const material of materials.values()) material.userData.passNode.value = pass;
-    renderer.setClearColor(0x000000, 0);
-    try {
-      target.setSize(size[0], size[1]);
-      renderer.setRenderTarget(target);
-      renderer.render(loaded.scene, loaded.camera);
-      return await renderer.readRenderTargetPixelsAsync(target, 0, 0, size[0], size[1]);
-    } finally {
-      for (const [o, original] of swaps) o.material = original;
-      renderer.setClearColor(clearColor, clearAlpha);
-      for (const material of materials.values()) material.dispose();
-      materials.clear();
-    }
-  };
 }
 
 function openGlProjection(camera, aspect, THREE) {
@@ -138,15 +86,16 @@ export async function probeOffscreenGpu() {
     if (!gpuCache) {
       const dawn = await import('webgpu');
       const THREE = await import('three-webgpu/webgpu');
+      const TSL = await import('three-webgpu/tsl');
       Object.assign(globalThis, dawn.globals);
       const gpu = dawn.create([]);
       if (globalThis.navigator) Object.defineProperty(globalThis.navigator, 'gpu', { value: gpu, configurable: true });
       else Object.defineProperty(globalThis, 'navigator', { value: { gpu }, configurable: true });
-      gpuCache = { THREE };
+      gpuCache = { THREE, TSL };
     }
     const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return { available: false, reason: 'Dawn 未找到可用的 WebGPU 适配器' };
-    return { available: true, THREE: gpuCache.THREE, adapter };
+    return { available: true, THREE: gpuCache.THREE, TSL: gpuCache.TSL, adapter };
   } catch (e) {
     return { available: false, reason: String(e?.message ?? e).split('\n')[0] };
   }
@@ -254,7 +203,7 @@ export async function openOffscreenHost(opts = {}) {
   if (!probed.available) {
     throw new SourceError('env.webgpu-unavailable', `Node + Dawn 离屏实验宿主不可用：${probed.reason}`);
   }
-  const { THREE, adapter } = probed;
+  const { THREE, TSL, adapter } = probed;
   const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features] });
   const sessions = new Set();
   let hostClosed = false;
@@ -323,6 +272,7 @@ export async function openOffscreenHost(opts = {}) {
     let loaded;
     let manifest;
     let rt;
+    let aux;
     try {
       renderer.setSize(baseW, baseH, false);
 
@@ -367,6 +317,7 @@ export async function openOffscreenHost(opts = {}) {
         minFilter: THREE.NearestFilter,
         magFilter: THREE.NearestFilter,
       });
+      aux = createAuxPass(THREE, TSL, loaded, manifest);
     } catch (e) {
       try { await loaded?.dispose?.(); } catch {}
       try { rt?.dispose?.(); } catch {}
@@ -475,7 +426,6 @@ export async function openOffscreenHost(opts = {}) {
         const auxNames = ['depth', 'objectId', 'normal'].filter((name) => plan.layers.includes(name));
         if (auxNames.length) {
           applySub(plan.auxSub);
-          const drawAux = createAuxPass(THREE, loaded, manifest);
           const pick = (px, channels) => {
             const out = new Float32Array(px.length / 4 * channels.length);
             for (let i = 0; i < out.length; i++) out[i] = px[Math.floor(i / channels.length) * 4 + channels[i % channels.length]];
@@ -483,7 +433,7 @@ export async function openOffscreenHost(opts = {}) {
           };
           if (auxNames.includes('depth') || auxNames.includes('objectId')) {
             const tRead = monotonicMs();
-            const px = await drawAux(renderer, rt, [w, h], 0);
+            const px = await aux.draw(renderer, rt, [w, h], 0);
             readbackMs += Math.max(0, monotonicMs() - tRead);
             if (auxNames.includes('depth')) {
               const depth = pick(px, [0]);
@@ -492,13 +442,13 @@ export async function openOffscreenHost(opts = {}) {
             }
             if (auxNames.includes('objectId')) {
               const ids = new Uint32Array(px.length / 4);
-              for (let i = 0; i < ids.length; i++) ids[i] = px[i * 4 + 1];
+              for (let i = 0; i < ids.length; i++) ids[i] = Math.round(px[i * 4 + 1]);
               layers.objectId = { type: 'u32', components: ['id'], data: ids };
             }
           }
           if (auxNames.includes('normal')) {
             const tRead = monotonicMs();
-            const px = await drawAux(renderer, rt, [w, h], 1);
+            const px = await aux.draw(renderer, rt, [w, h], 1);
             readbackMs += Math.max(0, monotonicMs() - tRead);
             const normal = pick(px, [0, 1, 2]);
             for (let i = 0; i < normal.length; i += 3) if (px[(i / 3) * 4 + 3] === 0) normal.fill(0, i, i + 3);
@@ -592,6 +542,11 @@ export async function openOffscreenHost(opts = {}) {
         let firstErr;
         try {
           await loaded.dispose?.();
+        } catch (e) {
+          firstErr ??= e;
+        }
+        try {
+          aux.dispose();
         } catch (e) {
           firstErr ??= e;
         }

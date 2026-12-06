@@ -24,14 +24,21 @@ export function build({ THREE, size }) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, size[0] / size[1], 0.1, 100);
   camera.position.set(0, 0, 4);
-  const plane = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), new THREE.MeshBasicMaterial({ color: 0x3060a0 }));
-  scene.add(plane);
-  return { scene, camera, entities: { plane }, state() {}, meta() { return {}; }, dispose() { plane.geometry.dispose(); plane.material.dispose(); } };
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x3060a0 }));
+  box.rotation.set(0.3, 0.5, 0.1);
+  scene.add(box);
+  return { scene, camera, entities: { box }, state() {}, meta() { return {}; }, dispose() { box.geometry.dispose(); box.material.dispose(); } };
 }`;
 
-const input = (host, entry) => ({
+function flipY(pixels, width, height) {
+  const out = new Float32Array(pixels.length);
+  for (let y = 0; y < height; y++) out.set(pixels.subarray((height - 1 - y) * width * 4, (height - y) * width * 4), y * width * 4);
+  return out;
+}
+
+const input = (host, entry, size = 64) => ({
   film: 'webgpu-backend-probe',
-  output: { size: [64, 64], fps: '24/1' },
+  output: { size: [size, size], fps: '24/1' },
   shot: { id: 's01', in: 0, out: 2, source: 'three', host, mode: 'native-code', entry, colorRef: 'display', seed: 7 },
 });
 
@@ -87,17 +94,19 @@ test('Chromium WebGL2 与 Node + Dawn 双宿主像素对拍', async (t) => {
   });
   await writeFile(join(dir, 'box.shot.mjs'), DUAL_HOST_SHOT);
   const entry = `data:text/javascript,${encodeURIComponent(DUAL_HOST_SHOT)}`;
-  const page = await pageSource.open(input('page', entry), { lock: null, tier: 'final', workspace, filmDir: fileURLToPath(new URL('../../beiming/host/page/', import.meta.url)) });
+  const page = await pageSource.open(input('page', entry, 256), { lock: null, tier: 'final', workspace, filmDir: fileURLToPath(new URL('../../beiming/host/page/', import.meta.url)) });
   const offscreen = await openOffscreenHost();
-  const gpu = await offscreen.open(input('offscreen', 'box.shot.mjs'), { filmDir: dir });
+  const gpu = await offscreen.open(input('offscreen', 'box.shot.mjs', 256), { filmDir: dir });
   try {
     const pageFrame = await page.render(0, {}, ['color']);
     const raw = await readFile(join(workspace, pageFrame.layers.color.file));
     const pagePixels = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
     const gpuFrame = await gpu.render(0, {}, ['color', 'meta']);
-    const result = compareHostFrames(pagePixels, gpuFrame.colorF32, { width: 64, height: 64 });
+    const result = compareHostFrames(pagePixels, gpuFrame.colorF32, { width: 256, height: 256 });
     console.log(`[dual-host] PSNR=${result.psnrDb} dB diff>5=${result.diffOver5Ratio} maxChannelDiff=${result.maxChannelDiff}`);
     assert.equal(result.ok, true, `双宿主像素对拍失败：${JSON.stringify(result)}`);
+    const flipped = compareHostFrames(pagePixels, flipY(gpuFrame.colorF32, 256, 256), { width: 256, height: 256 });
+    assert.ok(flipped.psnrDb < 40, `Y 翻转负向对照必须失败，实际 PSNR=${flipped.psnrDb} dB`);
   } finally {
     await page.close();
     await gpu.close();

@@ -97,19 +97,24 @@ test('静态服务照真实路径再判一遍：放行目录里的符号链接�
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'fonts'));
   await mkdir(join(root, 'routes/c-style/fonts'), { recursive: true });
+  await mkdir(join(root, 'core/kernel'), { recursive: true });
   await mkdir(join(root, 'outside'));
+  await writeFile(join(root, 'core/kernel/time.mjs'), 'export const time = 1;');
+  await writeFile(join(root, 'core/kernel/bad.json'), '{"bad":true}');
   await writeFile(join(root, 'fonts/ok.woff2'), 'ok');
   await writeFile(join(root, 'routes/c-style/fonts/mashanzheng-00.woff2'), 'shard0');
   await writeFile(join(root, 'routes/c-style/fonts/fonts.json'), '{"ok":true}');
   await writeFile(join(root, 'routes/c-style/fonts/OFL.txt'), 'ofl');
   await writeFile(join(root, 'outside/secret.woff2'), 'secret');
   await writeFile(join(root, 'outside/secret.json'), '{"secret":true}');
+  await writeFile(join(root, 'outside/secret.mjs'), 'export const secret = true;');
   await writeFile(join(root, 'fonts/notes.md'), 'notes');
   try {
     await symlink(join(root, 'outside/secret.woff2'), join(root, 'fonts/leak.woff2'));
     await symlink(join(root, 'outside'), join(root, 'fonts/dir'));
     await symlink(join(root, 'fonts/ok.woff2'), join(root, 'fonts/alias.woff2'));
     await symlink(join(root, 'fonts/notes.md'), join(root, 'fonts/notes.woff2'));
+    await symlink(join(root, 'outside/secret.mjs'), join(root, 'core/kernel/leak.mjs'));
     await symlink(join(root, 'outside/secret.woff2'), join(root, 'routes/c-style/fonts/leak.woff2'));
     await symlink(join(root, 'routes/c-style/fonts/OFL.txt'), join(root, 'routes/c-style/fonts/ofl.woff2'));
   } catch (e) {
@@ -120,6 +125,11 @@ test('静态服务照真实路径再判一遍：放行目录里的符号链接�
   const ok = await realpath(join(root, 'fonts/ok.woff2'));
   const shardOk = await realpath(join(root, 'routes/c-style/fonts/mashanzheng-00.woff2'));
   const jsonOk = await realpath(join(root, 'routes/c-style/fonts/fonts.json'));
+  const kernelOk = await realpath(join(root, 'core/kernel/time.mjs'));
+  assert.match(resolveServed('/core/kernel/time.mjs', root), /time\.mjs$/);
+  assert.equal(resolveServed('/core/kernel/time.mjs', root), kernelOk);
+  assert.equal(resolveServed('/core/kernel/bad.json', root), null);
+  assert.equal(resolveServed('/core/kernel/leak.mjs', root), null);
   assert.deepEqual([resolveServed('/fonts/ok.woff2', root), resolveServed('/fonts/alias.woff2', root)], [ok, ok]);
   assert.deepEqual([resolveServed('/routes/c-style/fonts/mashanzheng-00.woff2', root), resolveServed('/routes/c-style/fonts/fonts.json', root)], [shardOk, jsonOk]);
   const bad = [
@@ -132,6 +142,9 @@ test('静态服务照真实路径再判一遍：放行目录里的符号链接�
   t.after(() => server.close());
   const get = async (url) => { const res = await fetch(server.origin + url); return [res.status, await res.text()]; };
   assert.deepEqual(await get('/fonts/alias.woff2'), [200, 'ok']);
+  assert.deepEqual(await get('/core/kernel/time.mjs'), [200, 'export const time = 1;']);
+  assert.deepEqual(await get('/core/kernel/bad.json'), [404, '']);
+  assert.deepEqual(await get('/core/kernel/leak.mjs'), [404, '']);
   for (const url of bad) assert.deepEqual(await get(url), [404, ''], url);
 });
 

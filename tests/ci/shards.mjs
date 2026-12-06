@@ -118,7 +118,7 @@ export function isGoldenPixelPath(p) {
 // 不在表里的代码路径一律全量：根配置、工作流、共享脚本、tests/ 下的非测试文件、未知目录，以及 engine/ 整个目录——有跨引用或不确定就 Fail-Closed。
 // engine/ 不进表有两个原因：页面在浏览器里加载这些模块，引用图看不到；engine/audio/ 还被出片链以 python -m engine.audio.voice / engine.audio.qa 调用，
 // tests/native、tests/offscreen、tests/style、beiming/jobs 的测试都会跑到它（ci-plan.test.mjs 按引用图算出来 12 个域）。
-const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'offscreen', 'style', 'tools'];
+const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },

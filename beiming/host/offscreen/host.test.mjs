@@ -88,9 +88,22 @@ async function setupOffscreenSpies(t) {
     RendererProto.init = async function stubInit() { return this; };
     RendererProto.setSize = function stubSetSize() {};
     RendererProto.setRenderTarget = function stubSetRenderTarget() {};
-    RendererProto.render = function stubRender() { renderCalls++; };
+    RendererProto.render = function stubRender(scene) {
+      renderCalls++;
+      this.__stubAuxPass = null;
+      scene.traverse((o) => {
+        const material = Array.isArray(o.material) ? o.material[0] : o.material;
+        if (material?.userData?.passNode) this.__stubAuxPass = material.userData.passNode.value;
+      });
+    };
     RendererProto.readRenderTargetPixelsAsync = async function stubReadback(_rt, _x, _y, w, h) {
       const px = new Float32Array(w * h * 4);
+      if (this.__stubAuxPass !== null) {
+        const center = Math.floor(h / 2) * w + Math.floor(w / 2);
+        if (this.__stubAuxPass === 0) px.set([4, 1, 0, 1], center * 4);
+        else px.set([0, 0, 1, 1], center * 4);
+        return px;
+      }
       for (let i = 0; i < w * h; i++) {
         px[i * 4] = 0.25;
         px[i * 4 + 1] = 0.5;
@@ -259,6 +272,35 @@ test('caps 声明离屏宿主实际支持的输出、查询、模式与 metaNull
     (e) => e instanceof SourceError && e.code === 'contract.unsupported-output',
     '未实现的 motion 辅助层必须报 contract.unsupported-output',
   );
+});
+
+test('AOV 忽略 scene.background 与 scene.fog：背景无命中，盒心保留实体编号', async (t) => {
+  await setupOffscreenSpies(t);
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-offscreen-aov-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'background.shot.mjs'), `
+    export function build({ THREE }) {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xffffff);
+      scene.fog = new THREE.Fog(0xffffff, 1, 10);
+      const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+      camera.position.set(0, 0, 4);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x808080 }));
+      scene.add(box);
+      return { scene, camera, entities: { box }, state() {}, dispose() { box.geometry.dispose(); box.material.dispose(); } };
+    }
+  `);
+  const host = await openOffscreenHost();
+  t.after(() => host.close().catch(() => {}));
+  const session = await host.open(makeInput('background.shot.mjs'), { filmDir: dir });
+  t.after(() => session.close().catch(() => {}));
+  const res = await session.render(0, {}, ['color', 'depth', 'normal', 'objectId']);
+  const center = 16 * 32 + 16;
+  assert.equal(res.layers.depth.data[0], 1e10);
+  assert.deepEqual([...res.layers.normal.data.slice(0, 3)], [0, 0, 0]);
+  assert.equal(res.layers.objectId.data[0], 0);
+  assert.equal(res.layers.objectId.data[center], 1);
+  assert.ok(res.layers.depth.data[center] > 0 && res.layers.depth.data[center] < 1e10);
 });
 
 test('render 补齐 meta/0.1 全部必填字段与契约口径，涵盖颜色帧、仅元数据帧与场景参考镜头', async (t) => {
