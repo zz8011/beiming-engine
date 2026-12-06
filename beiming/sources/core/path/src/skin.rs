@@ -85,7 +85,7 @@ impl Model {
         }
         let mut prims = vec![];
         for &ni in &order {
-            let node = doc.nodes().nth(ni).unwrap();
+            let node = doc.nodes().nth(ni).ok_or_else(|| anyhow!("node {ni} is not in the document"))?;
             let Some(mesh) = node.mesh() else { continue };
             for prim in mesh.primitives() {
                 if prim.mode() != gltf::mesh::Mode::Triangles {
@@ -123,7 +123,7 @@ impl Model {
     }
 
     fn clip(&self, name: &str) -> Result<Arc<Clip>> {
-        if let Some(c) = self.clips.lock().unwrap().get(name) {
+        if let Some(c) = crate::lock::lock(&self.clips, "动画片段缓存")?.get(name) {
             return Ok(c.clone());
         }
         let (doc, bufs, _) = &self.gltf;
@@ -150,7 +150,7 @@ impl Model {
             channels.push(Channel { node: ch.target().node().index(), path, interpolation: ch.sampler().interpolation(), times, values });
         }
         let c = Arc::new(Clip { channels, duration });
-        self.clips.lock().unwrap().insert(name.to_string(), c.clone());
+        crate::lock::lock(&self.clips, "动画片段缓存")?.insert(name.to_string(), c.clone());
         Ok(c)
     }
 

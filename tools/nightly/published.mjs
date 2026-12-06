@@ -8,28 +8,23 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { compareImages } from '../baseline/lib/metrics.mjs';
 import { readFilmDocument } from '../lib/film-json.mjs';
+import { PUBLISHED_WORKS, loadLegacyLock } from '../../beiming/sources/legacy-page/locks.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
 
-const loadRepoModule = (...segments) => {
-  const target = path.join(REPO, ...segments);
-  return import(pathToFileURL(target).href);
-};
-
 let legacyModulesPromise = null;
 function loadLegacyModules() {
   legacyModulesPromise ??= Promise.all([
-    loadRepoModule('beiming', 'kernel', 'eval', 'input.mjs'),
-    loadRepoModule('beiming', 'kernel', 'film-upgrade.mjs'),
-    loadRepoModule('beiming', 'sources', 'legacy-page', 'baseline-png.mjs'),
-    loadRepoModule('beiming', 'sources', 'legacy-page', 'caps.mjs'),
-    loadRepoModule('beiming', 'sources', 'legacy-page', 'host.mjs'),
-    loadRepoModule('beiming', 'sources', 'legacy-page', 'locks.mjs'),
-  ]).then(([inputMod, upgradeMod, pngMod, capsMod, hostMod, locksMod]) => ({
+    import('../../beiming/kernel/eval/input.mjs'),
+    import('../../beiming/kernel/film-upgrade.mjs'),
+    import('../../beiming/sources/legacy-page/baseline-png.mjs'),
+    import('../../beiming/sources/legacy-page/caps.mjs'),
+    import('../../beiming/sources/legacy-page/host.mjs'),
+  ]).then(([inputMod, upgradeMod, pngMod, capsMod, hostMod]) => ({
     eventsTable: inputMod.eventsTable,
     shotInput: inputMod.shotInput,
     upgradeFilmV2ToV3: upgradeMod.upgradeFilmV2ToV3,
@@ -37,8 +32,8 @@ function loadLegacyModules() {
     THREE_VERSION: capsMod.THREE_VERSION,
     LEGACY_PAGE_VERSION: capsMod.VERSION,
     openLegacyPage: hostMod.open,
-    loadLegacyLock: locksMod.loadLegacyLock,
-    PUBLISHED_WORKS: locksMod.PUBLISHED_WORKS,
+    loadLegacyLock,
+    PUBLISHED_WORKS,
   }));
   return legacyModulesPromise;
 }
@@ -51,8 +46,7 @@ export const DEFAULT_BASELINES_FILE = path.join(
   'baselines',
   'published-baselines.json',
 );
-const locksBootstrap = await loadRepoModule('beiming', 'sources', 'legacy-page', 'locks.mjs');
-export const REGISTERED_PUBLISHED_WORKS = locksBootstrap.PUBLISHED_WORKS;
+export const REGISTERED_PUBLISHED_WORKS = PUBLISHED_WORKS;
 export const DEFAULT_NIGHTLY_MAX_WALL_SEC = 7200;
 export const DEFAULT_SPLIT_HALF_MODE = 'alternate-half-nightly';
 const ALLOWED_POLICY_MODES = new Set(['alternate-half-nightly', 'full-nightly']);
