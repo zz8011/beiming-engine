@@ -90,14 +90,16 @@ function reader(socket, channel) {
       const remaining = frame ? Math.min(scratch.length, frame.size - frame.offset) : 0;
       const target = remaining && frame.opcode < 8 ? message.destination?.(remaining) : undefined;
       const buffer = target ?? scratch;
-      try { length = readSync(fd, buffer, 0, buffer.length, null); }
+      const requested = frame ? buffer.length : 14 - buffered;
+      try { length = readSync(fd, buffer, 0, requested, null); }
       catch (error) {
         if (!['EAGAIN', 'EWOULDBLOCK', 'EINTR'].includes(error.code)) socket.destroy(error);
         break;
       }
       if (!length) break;
-      consume(buffer.subarray(0, length));
+      consume(length === buffer.length ? buffer : buffer.subarray(0, length));
       read += length;
+      if (length < requested) break;
     }
   };
 }
