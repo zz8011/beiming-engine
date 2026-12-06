@@ -600,11 +600,13 @@ impl World {
         for id in ids {
             let (sway, parent, position) = {
                 let o = &self.objects[&id];
-                (o.sway.unwrap(), o.parent, o.position)
+                (o.sway, o.parent, o.position)
             };
+            // 上面按 `sway.is_some()` 挑出来的 id；万一没有，这一项不动。
+            let Some(sway) = sway else { continue };
             let phase = sway.phase.unwrap_or_else(|| sway_phase(parent.map_or(Mat4::IDENTITY, |p| self.world_matrix(p)).transform_point3(position)));
             let r = sway.rotation(t, phase);
-            let o = self.objects.get_mut(&id).unwrap();
+            let Some(o) = self.objects.get_mut(&id) else { continue };
             if o.sway_rot != r {
                 o.sway_rot = r;
                 self.note_move(id);
@@ -651,9 +653,10 @@ impl World {
             // Fixed geometry moved: from now on it is movable. This move rebuilds once, to set its triangles apart.
             self.changes.structural = true;
             if !sun && !is_camera && !self.changes.created.contains(&id) {
-                let o = self.objects.get_mut(&id).unwrap();
-                o.movable = true;
-                self.changes.promoted.push(o.name.clone());
+                if let Some(o) = self.objects.get_mut(&id) {
+                    o.movable = true;
+                    self.changes.promoted.push(o.name.clone());
+                }
             }
         }
     }
