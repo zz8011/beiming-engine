@@ -4,68 +4,25 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createAuxPass, NO_HIT_DEPTH } from '../../../core/backends/webgpu/aov.mjs';
 import { renderingOf, SHOT_INPUT_EXAM } from '../../kernel/eval/input.mjs';
 import { stream, streamName } from '../../kernel/eval/rng.mjs';
 import { globalFrame } from '../../kernel/eval/time.mjs';
 import { caps, VERSION } from '../../sources/three/caps.mjs';
 import { resolveThreeHost, THREE_HOSTS } from '../../sources/three/hosts.mjs';
-import { planFrame, planOpen, planRender, SourceError } from '../../sources/three/plan.mjs';
+import { planFrame, planOpen, planQuery, planRender, SourceError } from '../../sources/three/plan.mjs';
 import { monotonicMs } from '../page/clock.js';
-import { clipStats, lumaStats, measureEntity, placeAnchors } from '../page/measure.js';
+import { answerQuery, clipStats, lumaStats, measureEntity, pickAnchors, placeAnchors } from '../page/measure.js';
+import { createWebGpuRenderBackend } from '../../../core/backends/webgpu/backend.mjs';
+import { createFrameClock, openGlProjection, pointsOf } from './scene-helpers.mjs';
 
 const bad = (message) => new SourceError('usage.bad-argument', message);
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const hasExam = (v) => v === true || (typeof v === 'string' && v.trim().length > 0) || (isPlainObj(v) && Object.keys(v).length > 0);
 const META_KEYS = ['texts', 'anchors', 'readings'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-function pointsOf(loaded, name, THREE) {
-  const points = [];
-  const v = new THREE.Vector3();
-  const world = new THREE.Matrix4();
-  loaded.entities[name].traverse((o) => {
-    const pos = o.geometry?.attributes.position;
-    if (!pos) return;
-    for (let k = 0; k < (o.isInstancedMesh ? o.count : 1); k++) {
-      if (o.isInstancedMesh) {
-        o.getMatrixAt(k, world);
-        world.premultiply(o.matrixWorld);
-      } else {
-        world.copy(o.matrixWorld);
-      }
-      for (let i = 0; i < pos.count; i++) {
-        points.push(v.fromBufferAttribute(pos, i).applyMatrix4(world).toArray());
-      }
-    }
-  });
-  if (!points.length) throw new Error(`实体 ${name} 没有几何，量不出包围盒`);
-  return points;
-}
-
-function openGlProjection(camera, aspect, THREE) {
-  const glCam = camera.clone(false);
-  glCam.coordinateSystem = THREE.WebGLCoordinateSystem;
-  glCam.aspect = aspect;
-  glCam.updateProjectionMatrix();
-  return [...glCam.projectionMatrix.elements];
-}
-
-function createFrameClock() {
-  const queue = new Map();
-  let seq = 0;
-  const self = {
-    requestAnimationFrame: (cb) => { queue.set(++seq, cb); return seq; },
-    cancelAnimationFrame: (id) => { queue.delete(id); },
-  };
-  return {
-    self,
-    tick(ms) {
-      const cbs = [...queue.values()];
-      queue.clear();
-      for (const cb of cbs) cb(ms);
-    },
-  };
-}
+// 清理是尽力而为：次生错误不能盖掉正在抛出的原始错误，所以收集成 settled 而不抛出（同步抛错也归入拒绝）。
+const bestEffort = (thunks) => Promise.allSettled(thunks.map((fn) => Promise.resolve().then(fn)));
 
 let gpuCache = null;
 let initChain = Promise.resolve();
@@ -84,15 +41,16 @@ export async function probeOffscreenGpu() {
     if (!gpuCache) {
       const dawn = await import('webgpu');
       const THREE = await import('three-webgpu/webgpu');
+      const TSL = await import('three-webgpu/tsl');
       Object.assign(globalThis, dawn.globals);
       const gpu = dawn.create([]);
       if (globalThis.navigator) Object.defineProperty(globalThis.navigator, 'gpu', { value: gpu, configurable: true });
       else Object.defineProperty(globalThis, 'navigator', { value: { gpu }, configurable: true });
-      gpuCache = { THREE };
+      gpuCache = { THREE, TSL };
     }
     const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return { available: false, reason: 'Dawn 未找到可用的 WebGPU 适配器' };
-    return { available: true, THREE: gpuCache.THREE, adapter };
+    return { available: true, THREE: gpuCache.THREE, TSL: gpuCache.TSL, adapter };
   } catch (e) {
     return { available: false, reason: String(e?.message ?? e).split('\n')[0] };
   }
@@ -192,22 +150,19 @@ export async function openOffscreenHost(opts = {}) {
   const baseCaps = caps({}, { experimentalHosts: true });
   const CAPS = {
     ...baseCaps,
-    outputs: {
-      ...baseCaps.outputs,
-      depth: false,
-      objectId: false,
-      normal: false,
-    },
-    sceneQuery: [],
+    sceneQuery: ['bbox3d', 'anchor', 'belowGround'],
     modes: ['native-code'],
     metaNull: ['stats.noise', 'stats.tris', 'lights'],
   };
+  opts.signal?.throwIfAborted();
   const probed = await probeOffscreenGpu();
+  opts.signal?.throwIfAborted();
   if (!probed.available) {
     throw new SourceError('env.webgpu-unavailable', `Node + Dawn 离屏实验宿主不可用：${probed.reason}`);
   }
-  const { THREE, adapter } = probed;
+  const { THREE, TSL, adapter } = probed;
   const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features] });
+  if (opts.signal?.aborted) { device.destroy(); throw opts.signal.reason; }
   const sessions = new Set();
   let hostClosed = false;
 
@@ -263,7 +218,7 @@ export async function openOffscreenHost(opts = {}) {
         renderer = new THREE.WebGPURenderer({ canvas, antialias: false, device });
         await renderer.init();
       } catch (e) {
-        try { await renderer?.dispose?.(); } catch {}
+        await bestEffort([() => renderer?.dispose?.()]);
         throw e;
       } finally {
         if (prevSelfDesc !== undefined) Object.defineProperty(globalThis, 'self', prevSelfDesc);
@@ -275,6 +230,7 @@ export async function openOffscreenHost(opts = {}) {
     let loaded;
     let manifest;
     let rt;
+    let aux;
     try {
       renderer.setSize(baseW, baseH, false);
 
@@ -319,18 +275,23 @@ export async function openOffscreenHost(opts = {}) {
         minFilter: THREE.NearestFilter,
         magFilter: THREE.NearestFilter,
       });
+      aux = createAuxPass(THREE, TSL, loaded, manifest, SourceError);
     } catch (e) {
-      try { await loaded?.dispose?.(); } catch {}
-      try { rt?.dispose?.(); } catch {}
-      try { await renderer.dispose(); } catch {}
+      await bestEffort([() => loaded?.dispose?.(), () => rt?.dispose?.(), () => renderer.dispose()]);
       throw e;
     }
 
     let sessionClosed = false;
+    let tail = Promise.resolve();
+    const serial = (operation) => (...args) => {
+      const result = tail.then(() => operation(...args));
+      tail = result.catch(() => {});
+      return result;
+    };
     const session = {
       manifest: () => structuredClone(manifest),
 
-      async render(f, renderOpts = {}, want = ['color', 'meta']) {
+      render: serial(async (f, renderOpts = {}, want = ['color', 'meta']) => {
         if (sessionClosed || hostClosed) throw new Error('离屏实验会话已关闭');
         planFrame(frames, f);
         const plan = planRender(CAPS, input.shot, [baseW, baseH], tier, renderOpts, want, locked);
@@ -423,6 +384,39 @@ export async function openOffscreenHost(opts = {}) {
           colorF32 = Float32Array.from(sum, (v) => v / plan.subs.length);
           rgba = linearRgbaToUint8(colorF32);
         }
+        const layers = {};
+        const auxNames = ['depth', 'objectId', 'normal'].filter((name) => plan.layers.includes(name));
+        if (auxNames.length) {
+          applySub(plan.auxSub);
+          const pick = (px, channels) => {
+            const out = new Float32Array(px.length / 4 * channels.length);
+            for (let i = 0; i < out.length; i++) out[i] = px[Math.floor(i / channels.length) * 4 + channels[i % channels.length]];
+            return out;
+          };
+          if (auxNames.includes('depth') || auxNames.includes('objectId')) {
+            const tRead = monotonicMs();
+            const px = await aux.draw(renderer, rt, [w, h], 0);
+            readbackMs += Math.max(0, monotonicMs() - tRead);
+            if (auxNames.includes('depth')) {
+              const depth = pick(px, [0]);
+              for (let i = 0; i < depth.length; i++) if (px[i * 4 + 3] === 0) depth[i] = NO_HIT_DEPTH;
+              layers.depth = { type: 'f32', components: ['Z'], data: depth };
+            }
+            if (auxNames.includes('objectId')) {
+              const ids = new Uint32Array(px.length / 4);
+              for (let i = 0; i < ids.length; i++) ids[i] = Math.round(px[i * 4 + 1]);
+              layers.objectId = { type: 'u32', components: ['id'], data: ids };
+            }
+          }
+          if (auxNames.includes('normal')) {
+            const tRead = monotonicMs();
+            const px = await aux.draw(renderer, rt, [w, h], 1);
+            readbackMs += Math.max(0, monotonicMs() - tRead);
+            const normal = pick(px, [0, 1, 2]);
+            for (let i = 0; i < normal.length; i += 3) if (px[(i / 3) * 4 + 3] === 0) normal.fill(0, i, i + 3);
+            layers.normal = { type: 'f32', components: ['X', 'Y', 'Z'], data: normal };
+          }
+        }
         if (!sub0) {
           applySub(0);
           sub0 = captureSub0();
@@ -449,6 +443,7 @@ export async function openOffscreenHost(opts = {}) {
           height: h,
           rgba,
           colorF32,
+          layers,
           meta: {
             format: 'meta/0.1',
             film: input.film,
@@ -474,7 +469,6 @@ export async function openOffscreenHost(opts = {}) {
               version: VERSION,
               tier,
               backend: THREE_HOSTS.offscreen.backend,
-              experimental: true,
               samples: plan.pixelSamples,
             },
             timing: { stateMs, renderMs, readbackMs },
@@ -487,15 +481,33 @@ export async function openOffscreenHost(opts = {}) {
             ext: { 'three.experimental': true },
           },
         };
-      },
+      }),
 
-      async close() {
+      query: serial(async (f, q) => {
+        if (sessionClosed || hostClosed) throw new Error('离屏实验会话已关闭');
+        planFrame(frames, f);
+        const plan = planQuery(CAPS, q, manifest.entities.map((e) => e.name));
+        loaded.state?.(f, 0);
+        loaded.scene.updateMatrixWorld(true);
+        loaded.camera.updateMatrixWorld(true);
+        if (plan.kind === 'anchor') {
+          const meta = typeof loaded.meta === 'function' ? (loaded.meta(f) ?? {}) : {};
+          return answerQuery('anchor', pickAnchors(Object.entries(meta.anchors ?? {}), plan.of));
+        }
+        return answerQuery(plan.kind, plan.of.map((name) => [name, pointsOf(loaded, name, THREE)]), plan.tol);
+      }),
+
+      close: serial(async () => {
         if (sessionClosed) return;
         sessionClosed = true;
-        sessions.delete(session);
         let firstErr;
         try {
           await loaded.dispose?.();
+        } catch (e) {
+          firstErr ??= e;
+        }
+        try {
+          aux.dispose();
         } catch (e) {
           firstErr ??= e;
         }
@@ -509,8 +521,9 @@ export async function openOffscreenHost(opts = {}) {
         } catch (e) {
           firstErr ??= e;
         }
+        sessions.delete(session);
         if (firstErr !== undefined) throw firstErr;
-      },
+      }),
     };
 
     sessions.add(session);
@@ -548,3 +561,8 @@ export async function openOffscreenHost(opts = {}) {
 }
 
 export const startOffscreenSource = openOffscreenHost;
+
+/** 标准 RenderBackend 外形：Node + Dawn 离屏宿主经 core/backends/webgpu 交回 FramePacket。 */
+export function createOffscreenRenderBackend() {
+  return createWebGpuRenderBackend({ openHost: openOffscreenHost });
+}

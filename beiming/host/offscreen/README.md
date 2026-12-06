@@ -4,7 +4,11 @@
 
 | 文件 | 管什么 |
 |---|---|
-| `host.mjs` | `openOffscreenHost(opts)`（别名 `startOffscreenSource`）：装载并离屏渲染 `host: 'any'`（或实验模式下 `offscreen`）的 `native-code` 镜头；能力声明 `caps()` 仅声明实际支持的输出（`color` 与 `meta`，其余辅助层为 `false`）、空 `sceneQuery`、`modes: ['native-code']` 与 `metaNull: ['stats.noise', 'stats.tris', 'lights']`，请求未实现辅助层报 `contract.unsupported-output`；`render` 产出补齐 `meta/0.1` 必填字段（并在 `ext['three.experimental']` 标注实验宿主，暂保留 `source.experimental` 兼容现有对拍测试，仅请求 `meta` 时不出像素且 `stats`/`hash.color` 为 `null`）；`probeOffscreenGpu()`：探测 Dawn WebGPU 适配器；`compareHostFrames(pageRgba, offscreenRgba, opts)`：双宿主像素对拍（默认门槛 PSNR ≥ 50 dB 且单通道差 > 5/255 的像素占比 ≤ 0.1%）；`linearRgbaToUint8(data)`：线性浮点 RGBA 转 8 位 RGBA |
+| `host.mjs` | `openOffscreenHost(opts)`（别名 `startOffscreenSource`）装载 `native-code` 镜头。`probeOffscreenGpu()` 探测 Dawn 适配器，`compareHostFrames()` 核对双宿主像素，`linearRgbaToUint8()` 量化线性 RGBA。 |
+
+`render` 支持 `color`、`meta` 及按需的 `depth`、`normal` 和 `objectId`。辅助层在当前子帧取样，背景深度为 `1e10`，背景法线与编号均为零。可见的点、线和精灵可渲染颜色，请求辅助层时会报 `contract.unsupported-object`。
+
+`caps().sceneQuery` 包含 `bbox3d`、`anchor`、`belowGround`。实验宿主标记读作 `result.meta.ext['three.experimental'] === true`。仅请求 `meta` 时，`stats` 与 `hash.color` 为 `null`。
 
 ## 隔离与对拍规则
 
