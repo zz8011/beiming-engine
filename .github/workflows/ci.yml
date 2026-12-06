@@ -192,10 +192,15 @@ jobs:
 
   # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译与库测试都必须过，没有任何 continue-on-error。
   # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
+  # 纯文档 / 作品站 PR 不碰内核，跟着 filter 的分类跳过；编译告警一律当错误（RUSTFLAGS=-D warnings）。
   rust:
     name: rust (core-render)
+    needs: filter
+    if: needs.filter.outputs.docs_or_site_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      RUSTFLAGS: "-D warnings"
     defaults:
       run:
         working-directory: beiming/sources/core/path
@@ -203,6 +208,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 1
           persist-credentials: false
       - name: cargo check --all-targets
         run: cargo check --all-targets

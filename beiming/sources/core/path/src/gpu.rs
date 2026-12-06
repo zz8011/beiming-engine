@@ -271,17 +271,16 @@ pub fn storage_fits(what: &str, bytes: u64, limit: u64) -> Result<()> {
 /// 一条，不封顶会一直涨。
 const COMPILE_CACHE_MAX: usize = 64;
 
-/// 北冥：从编译缓存里取，没有就现做一条放进去；满了先整个清掉（取出去的句柄各自计数，正在用的不受影响，只是下次再编）。
-/// 北冥：编译结果的小缓存：满了就整体清空（键不在里面时），没有才构造。
-/// 构造可能失败（编不出着色器模块、锁中毒）：报错了就原样传出去，缓存里不留半成品。
+/// 北冥：编译结果的小缓存：先取，没有才构造；构造可能失败（编不出着色器模块、锁中毒）就原样把错误传出去，缓存里不留半成品，
+/// 也不为一次没成功的构造清掉已有的条目。放满了才整体清空（取出去的句柄各自计数，正在用的不受影响，只是下次再编）。
 fn cached_try<K: Eq + std::hash::Hash, V: Clone, E>(cache: &mut std::collections::HashMap<K, V>, key: K, make: impl FnOnce() -> Result<V, E>) -> Result<V, E> {
-    if cache.len() >= COMPILE_CACHE_MAX && !cache.contains_key(&key) {
-        cache.clear();
-    }
     if let Some(v) = cache.get(&key) {
         return Ok(v.clone());
     }
     let v = make()?;
+    if cache.len() >= COMPILE_CACHE_MAX {
+        cache.clear();
+    }
     cache.insert(key, v.clone());
     Ok(v)
 }

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+// SPDX-License-Identifier: MIT
 // 北冥：全仓的锁统一从这里取（REL-06：生产路径不许 `.unwrap()`）。持锁线程 panic 过之后锁是中毒的：
 // 这里当错误上报，让调用方按错误传播处理，而不是让整个渲染进程跟着 panic。
 
