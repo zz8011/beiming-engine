@@ -88,12 +88,19 @@ test('INV-01: 提供 shotFrames + 1 边界样本时末帧直接插值（覆盖�
 test('INV-01: 显式 endSample 优先于末帧外推，兼容层不得静默丢弃 endSample', () => {
   const scalar = [0, 4];
   assert.equal(interpScalar(scalar, 1, 0.25, 2, { endSample: 12 }), 6);
+  assert.equal(interpScalar([...scalar, 100], 1, 0.25, 2, { boundary: 'extrapolate' }), 5);
+  assert.equal(interpScalar([4, 100], 0, 0.25, 1, { boundary: 'extrapolate' }), 4);
   assert.equal(interpScalar(scalar, 1, 0.25, 2, { endSample: 12, boundary: 'hold' }), 4);
 
   const vec = [[0, 0, 0], [4, 8, 12]];
   const end = [12, 20, 28];
   assert.deepEqual(interpVec3(vec, 1, 0.25, 2, { endSample: end }), [6, 11, 16]);
   assert.deepEqual(legacyInterpVec3(vec, 1, 0.25, 2, { endSample: end }), [6, 11, 16]);
+  assert.deepEqual(legacyInterpVec3(vec, 1, 0.25, 2, { endSample: null }), vec[1]);
+  let reads = 0;
+  const inherited = Object.create({ get endSample() { reads++; return end; } });
+  assert.deepEqual(legacyInterpVec3(vec, 1, 0.25, 2, inherited), [6, 11, 16]);
+  assert.equal(reads, 1);
   assert.deepEqual(legacyInterpVec3(vec, 1, 0.25, 2, { endSample: end, boundary: 'hold' }), vec[1]);
 
   const q0 = [0, 0, 0, 1];
@@ -268,6 +275,13 @@ test('INV-01: BigInt 有理数 FPS 解析与 30 分钟 24000/1001 & 30000/1001 �
 });
 
 test('INV-01: frameToSeconds 子帧与 frameToSampleIndex 非默认采样率、非法舍入及安全整数边界', () => {
+  const huge = 10n ** 400n;
+  assert.equal(frameToSeconds(huge / 2n, huge), 0.5);
+  assert.equal(frameToSeconds(1, 10n ** 310n), 1e-310);
+  assert.equal(frameToSeconds(0, { num: huge + 1n, den: huge }, 0.25), 0.25);
+  assert.equal(frameToSeconds(1, 1n << 1075n), 0);
+  assert.equal(frameToSeconds(3, 1n << 1075n), 2 * Number.MIN_VALUE);
+  assert.equal(frameToSeconds(1, { num: huge, den: huge + 1n }, Number.MIN_VALUE), 1);
   assert.ok(Math.abs(frameToSeconds(10, '24/1', 0.25) - 10.25 / 24) < 1e-15);
   assert.ok(Math.abs(frameToSeconds(10, '24/1', -0.25) - 9.75 / 24) < 1e-15);
   assert.ok(Math.abs(frameToSeconds(10, '24000/1001', 0.5) - (10.5 * 1001) / 24000) < 1e-15);
@@ -293,6 +307,7 @@ test('INV-01: createNamedRng 乱序调用确定性逐位一致、流间严格隔
 
   const rngA = createNamedRng(42, 'shot01/particles/sparks');
   const rngB = createNamedRng(42, 'shot01/particles/sparks');
+  assert.notEqual(rngB.u32At(9), rngB.u32At(2 ** 32 + 9));
   const distractor = createNamedRng(42, 'shot01/particles/smoke');
 
   // 顺序游标与 u32At / nextAt 逐位一致

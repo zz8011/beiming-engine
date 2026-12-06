@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alphaOver, alphaOverToSrgb8, premultiply, unpremultiply } from './alpha-over.mjs';
+import { alphaOver, alphaOverToSrgb8, encodeSrgb8, premultiply, unpremultiply } from './alpha-over.mjs';
 import { deinterleaveChannel, deinterleaveSoA } from './aux-channels.mjs';
 import { applyLut1D, applyLut1DU8, bakeLut1D, lookupLut1D, toCube1D } from './lut.mjs';
 import { addFrameNoise, frameNoise } from './noise.mjs';
@@ -74,6 +74,28 @@ test('FFmpeg 1D 表的点数上限只约束 .cube 导出', () => {
   const oversized = bakeLut1D(value => value, { size: 65536 });
   assert.throws(() => toCube1D(oversized), { ...invalid, message: /65536/ });
   assert.equal(applyLut1D(Float32Array.of(1), oversized, new Float32Array(1))[0], 1);
+});
+
+test('independent equal-length shared buffers support planar, packed, offset and pool outputs', (t) => {
+  const shared = () => new SharedArrayBuffer(48);
+  const src = new Float32Array(shared(), 0, 4);
+  src.set([0.25, 0.5, 0.75, 1]);
+  const names = ['R', 'G', 'B', 'A'];
+  const planes = Object.fromEntries(names.map(name => [name, new Float32Array(shared(), 0, 1)]));
+  assert.deepEqual(deinterleaveSoA(src, 4, names, { out: planes }), deinterleaveSoA(src.slice(), 4, names));
+  const bytes = new Uint8Array(shared(), 0, 4);
+  const byteLut = { ...lut, table: Uint8Array.of(0, 85, 170, 255) };
+  for (const operation of [
+    (input, out) => encodeSrgb8(input, out),
+    (input, out) => alphaOverToSrgb8(input, input, out),
+    (input, out) => applyLut1DU8(input, byteLut, out),
+  ]) assert.deepEqual(operation(src, bytes), operation(src.slice(), new Uint8Array(4)));
+  assert.deepEqual(applyLut1D(src, lut, new Float32Array(shared(), 4, 4)), applyLut1D(src, lut, new Float32Array(4)));
+  const pools = [1, 2].map(() => createCompPool({ threads: 2, arenaBytes: 262144 }));
+  t.after(() => Promise.all(pools.map(pool => pool.close())));
+  const input = pools[0].allocFloat32(4);
+  input.set(src);
+  assert.deepEqual(encodeSrgb8(input, pools[1].allocUint8(4), { pool: pools[0] }), encodeSrgb8(src, new Uint8Array(4)));
 });
 
 test('共享像素经 structuredClone 后仍在写入前检查重叠区间', () => {

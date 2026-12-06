@@ -970,6 +970,21 @@ test('R3 负向变异二（P1-3 / M1A）：findFunctionBody 精确配对闭合 }
   });
 });
 
+test('no-fixed-tmp recognizes leading continuation after postfix and string operands', () => {
+  withFixture(({ root, put }) => {
+    for (const [name, expr] of [['postfix', 'seq++'], ['string', "seq + '+'"]]) {
+      put(`core/foundation/${name}.mjs`, [
+        "import { randomUUID } from 'node:crypto';",
+        `const suffix = (seq) => ${expr}`,
+        '+ randomUUID();',
+        'export const temp = (file) => `${file}.${suffix(1)}.tmp`;',
+      ].join('\n'));
+    }
+    put('core/foundation/fixed.mjs', 'export const temp = (file) => `${file}.tmp`;');
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(problem => problem.file), ['core/foundation/fixed.mjs']);
+  });
+});
+
 test('R4 负向变异（P2-1）：后缀 ++ 结束的无分号箭头函数不得吞并后文 randomUUID()，固定 .tmp 仍被 no-fixed-tmp 拦截', () => {
   withFixture(({ root, put }) => {
     put('core/foundation/postfix-increment.mjs', [

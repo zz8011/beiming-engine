@@ -61,13 +61,12 @@ function resolveSpan(samples, f, sub, shotFrames, options) {
   if (sub === 0) return { kind: 'exact' };
   if (f < shotFrames - 1) return { kind: 'interp', next: samples[f + 1], t: sub };
   // 末帧 f === shotFrames - 1 且 sub > 0
-  // 多镜头拼接数组必须先按本镜头切片，或显式传 options.endSample / boundary；默认绝不把下个镜头样本当成本镜头边界。
   if (boundary === 'hold') return { kind: 'exact' };
-  if (endSample !== undefined && endSample !== null) {
+  if (endSample != null) {
     return { kind: 'interp', next: endSample, t: sub };
   }
-  // 恰好提供 shotFrames + 1 个样本且末边界样本非空时，直接插值（避免多镜头拼接数组跨硬切串味）
-  if (samples.length === shotFrames + 1 && samples[shotFrames] !== undefined && samples[shotFrames] !== null) {
+  // 默认允许独立轨道附带一个末边界样本；拼接轨道显式指定 extrapolate，只用镜头内速度或显式 endSample。
+  if (options?.boundary !== 'extrapolate' && samples.length === shotFrames + 1 && samples[shotFrames] != null) {
     return { kind: 'interp', next: samples[shotFrames], t: sub };
   }
   if (shotFrames >= 2) {

@@ -63,8 +63,13 @@ export function hasFfmpeg() {
   return ffmpegCache;
 }
 
-const SKIP_DIRS = new Set(['out', '__pycache__', '.git', 'node_modules']);
-const isSkippedRuntimeFile = (name) => /\.test\./i.test(name) || /\.md$/i.test(name);
+export const engineCodeExclusions = Object.freeze({
+  dirs: Object.freeze(['out', '__pycache__', '.git', 'node_modules']),
+  paths: Object.freeze(['packages/audio/bench.mjs']),
+  names: Object.freeze([/\.test\./i, /\.md$/i]),
+});
+const SKIP_DIRS = new Set(engineCodeExclusions.dirs);
+const isSkippedRuntimeFile = (name) => engineCodeExclusions.names.some(pattern => pattern.test(name));
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function collectRuntimeFiles(dir, root, out = []) {
@@ -76,7 +81,7 @@ function collectRuntimeFiles(dir, root, out = []) {
       if (!SKIP_DIRS.has(e.name)) collectRuntimeFiles(abs, root, out);
     } else if (e.isFile() || (e.isSymbolicLink() && statSync(abs, { throwIfNoEntry: false })?.isFile())) {
       const rel = relative(root, abs).split(sep).join('/');
-      if (!isSkippedRuntimeFile(e.name) && rel !== 'packages/audio/bench.mjs') {
+      if (!isSkippedRuntimeFile(e.name) && !engineCodeExclusions.paths.includes(rel)) {
         out.push({ rel, abs });
       }
     }
@@ -84,7 +89,7 @@ function collectRuntimeFiles(dir, root, out = []) {
   return out;
 }
 
-function engineCodeDirs(source) {
+export function engineCodeDirs(source) {
   // packages/audio 是所有帧源共用的内存母带 / 响度计代码，Node 进程静态导入，必须进引擎代码摘要。
   // core 覆盖 core/kernel 与 core/comp（PR #7 的合成实现）。
   const dirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
@@ -106,7 +111,7 @@ const BLENDER_PROBE_DEPS = new Set([
   'beiming/sources/three/hosts.mjs',
 ]);
 
-function engineCodeFiles(source) {
+export function engineCodeFiles(source) {
   const files = ['beiming/comp/audio.mjs'];
   if (source === 'three') files.push(SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE);
   if (source === 'blender') files.push(SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS);

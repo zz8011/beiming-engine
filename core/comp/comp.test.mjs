@@ -29,6 +29,20 @@ test('sRGB 查找表：4096 点烘焙，线性 0.5 → 188，解析式误差 < 1
 test('对数整形表与标量公式一致，两端外推被夹住', () => {
   const shaper = { minEv: -10, maxEv: 6.5, mid: 0.18 };
   const lut = bakeShaperLut(shaper);
+  const stops = [-10, -9, -7, 6.5];
+  const samples = Float32Array.from(stops, ev => shaper.mid * 2 ** ev);
+  for (const interpolate of [false, true]) {
+    const bulk = applyLut1D(samples, lut, new Float32Array(samples.length), { interpolate });
+    for (const [index, ev] of stops.entries()) {
+      const expected = (ev + 10) / 16.5;
+      for (const actual of [lookupLut1D(samples[index], lut, { interpolate }), bulk[index]]) {
+        assert.ok(Math.abs(actual - expected) <= 1e-3, `${ev} EV: ${actual} vs ${expected}`);
+      }
+    }
+  }
+  const rows = toCube1D(lut).trim().split('\n').slice(4);
+  const center = lut.lo + (lut.hi - lut.lo) / 2;
+  assert.ok(Math.abs(Number(rows[lut.size / 2].split(' ')[0]) - shaperValue(center, shaper)) < 1e-6);
   assert.ok(Math.abs(lookupLut1D(0.18, lut) - shaperValue(0.18, shaper)) < 1e-4);
   assert.equal(lookupLut1D(0, lut), 0);
   assert.equal(lookupLut1D(1e6, lut), 1);
