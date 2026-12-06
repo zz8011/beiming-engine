@@ -7,17 +7,18 @@
 //   帧文件是 PNG 且 transfer 是 srgb 时，像素已经是显示编码，display 分支直通；scene 镜头不收显示编码的帧
 // 收尾层：暗角在显示编码的 RGB 上做（镜头角 = vignette × π/3 rad），颗粒在最终 yuv420p 的亮度平面上做（ffmpeg noise，固定种子、逐帧变化，
 //   幅度 = round(grain × 100)，单位是 8 位码值的噪声强度；只加在亮度上，色度不动；种子用 all_seed，本机 FFmpeg 8 的 c0_seed 不生效）。grain、vignette 都是 0 时一个收尾滤镜都不挂，滤镜图等于分流加格式换算。
-import { existsSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { applyLut1D, bakeShaperLut, bakeSrgbLut, lookupLut1D, lut1dFilter, shaperValue, srgbEncode, toCube1D, LUT_SIZE } from '../../core/comp/lut.mjs';
+import { join } from 'node:path';
+import { framePath, hasValidPattern } from '../../core/comp/frame-sequence.mjs';
+import { applyLut1D, bakeShaperLut, bakeSrgbLut, lookupLut1D, lut1dFilter, shaperValue, srgbEncode, toCube1D, writeCube1DFile, LUT_SIZE } from '../../core/comp/lut.mjs';
 import { normalizeNoiseSeed } from '../../core/comp/noise.mjs';
 import { CompError, bad, escapeFilterValue, runTool, spillFilter, tools } from './tool.mjs';
 import { chainFilter } from './lut/view-chain.mjs';
 
 export { CompError, bad, escapeFilterValue, runTool, spillFilter, tools };
-// 过渡期薄转发：色彩查表与噪点种子已落到 core/comp（PERF-01 / INV-04），旧入口照旧导出同名函数。
-export { applyLut1D, bakeShaperLut, bakeSrgbLut, lookupLut1D, lut1dFilter, normalizeNoiseSeed, shaperValue, srgbEncode, toCube1D, LUT_SIZE };
+// 过渡期薄转发：色彩查表、噪点种子与帧序列路径已落到 core/comp（PERF-01 / INV-04），旧入口照旧导出同名函数。
+export { applyLut1D, bakeShaperLut, bakeSrgbLut, framePath, lookupLut1D, lut1dFilter, normalizeNoiseSeed, shaperValue, srgbEncode, toCube1D, LUT_SIZE };
 
 /** 帧率字符串 "num/den" → { num, den }；不合 T 契约写法的报错 */
 export function parseFps(fps) {
@@ -53,19 +54,26 @@ function probeFfmpegCaps() {
   return ffmpegCaps;
 }
 
-const DEFAULT_SRGB_LUT_FILE = join(tmpdir(), `beiming-comp-srgb-${LUT_SIZE}.cube`);
-let srgbLutReady = false;
+const SRGB_LUT_NAME = `srgb-${LUT_SIZE}.cube`;
+let privateLutDir = null;
 
-/** 返回默认 4096 点线性→sRGB 一维 .cube 文件路径（首次按需原子写出，整片复用） */
-export function srgbLut1dPath() {
-  if (!srgbLutReady || !existsSync(DEFAULT_SRGB_LUT_FILE)) {
-    const content = toCube1D(bakeSrgbLut(), { title: 'beiming linear to sRGB 4096' });
-    const tmp = `${DEFAULT_SRGB_LUT_FILE}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, content, 'utf8');
-    renameSync(tmp, DEFAULT_SRGB_LUT_FILE);
-    srgbLutReady = true;
+/**
+ * 线性→sRGB 的 4096 点一维 .cube，只写进当次交付的私有 work 目录（交付结束随目录一起清掉）。
+ * 没给 workDir 的调用方（如渲染 worker）落在进程私有的 mkdtemp 目录里，绝不共用固定路径。
+ * 实际落盘走 core/comp/lut.mjs 的 writeCube1DFile：随机后缀 + open('wx') + rename 原子发布。
+ */
+export function srgbLut1dPath(workDir) {
+  if (workDir !== undefined && (typeof workDir !== 'string' || workDir.length === 0 || workDir.includes('\0'))) {
+    throw bad(`sRGB 查表要写进一个私有工作目录，给的是 ${JSON.stringify(workDir)}`);
   }
-  return DEFAULT_SRGB_LUT_FILE;
+  let dir = workDir;
+  if (!dir) {
+    privateLutDir ??= mkdtempSync(join(tmpdir(), 'beiming-comp-lut-'));
+    dir = privateLutDir;
+  }
+  const target = join(dir, SRGB_LUT_NAME);
+  if (existsSync(target)) return target;
+  return writeCube1DFile(dir, bakeSrgbLut(), { title: 'beiming linear to sRGB 4096', name: SRGB_LUT_NAME });
 }
 
 // sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1]（仅在 FFmpeg 缺失 lut1d 时回退使用）
@@ -101,16 +109,6 @@ export function shaperFilter(shaper) {
 /** 显示编码 RGB（[0, 1]）→ 有限范围 BT.709 yuv420p 的唯一一次换算 */
 export const TO_YUV709 = 'scale=out_range=limited:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p';
 
-/**
- * FFmpeg noise 滤镜的种子口径（INV-04 默认防撞零）：
- * 旧写法 seed % 2147483647 会把 0 与 2147483647 的倍数撞成 0，而 all_seed=0 在 FFmpeg 里等于「不固定种子」，逐帧不可复现。
- * 默认对撞零档位走 core/comp/noise.mjs 的 normalizeNoiseSeed（0 → 1，2147483647 → 2），其余非零种子原样保留。
- */
-function ffmpegNoiseSeed(seed) {
-  const legacy = seed % 2147483647;
-  return legacy === 0 ? normalizeNoiseSeed(seed) : legacy;
-}
-
 /** 收尾层参数 → 两段滤镜；强度都是 0 时两段都是 null */
 export function finishFilters(finish = {}, seed = 0) {
   const grain = finish?.grain ?? 0;
@@ -122,24 +120,10 @@ export function finishFilters(finish = {}, seed = 0) {
   const strength = Math.round(grain * 100);
   return {
     rgb: vignette > 0 ? `vignette=angle=${num(vignette * Math.PI / 3)}:mode=forward:eval=init:dither=0` : null,
-    yuv: strength > 0 ? `noise=all_seed=${ffmpegNoiseSeed(seed)}:c0s=${strength}:c0f=t` : null,
+    // INV-04：种子一律过 normalizeNoiseSeed，0 / 2147483647 / 4294967295 三个极值映到互异的 1 / 2 / 4，
+    // 不再有 all_seed=0（FFmpeg 里等于不固定种子）的撞零档位。
+    yuv: strength > 0 ? `noise=all_seed=${normalizeNoiseSeed(seed)}:c0s=${strength}:c0f=t` : null,
   };
-}
-
-/** 帧序列里第 i 个文件的路径：只替换文件名里的 %d / %Nd / %0Nd（统一零填充，与 FFmpeg image2 一致） */
-export function framePath(pattern, index) {
-  const sep = Math.max(pattern.lastIndexOf('/'), pattern.lastIndexOf('\\'));
-  const dir = sep >= 0 ? pattern.slice(0, sep + 1) : '';
-  const name = sep >= 0 ? pattern.slice(sep + 1) : pattern;
-  return dir + name.replace(/%0?(\d*)d/, (_, width) => String(index).padStart(width ? Number(width) : 0, '0'));
-}
-
-function hasValidPattern(pattern, { allowUnpadded = false } = {}) {
-  if (typeof pattern !== 'string' || pattern.includes('\0') || dirname(pattern).includes('%')) return false;
-  const re = allowUnpadded ? /^[^%]*%(?:d|0([1-9]\d*)d)[^%]*$/ : /^[^%]*%0([1-9]\d*)d[^%]*$/;
-  const m = re.exec(basename(pattern));
-  if (!m) return false;
-  return m[1] === undefined || Number(m[1]) <= 255;
 }
 
 function sequenceKind(seq) {
@@ -248,11 +232,12 @@ export function branchFilter(shot, { size, fps, view, index = 0 }) {
  * 拼接图：返回 { inputs, filter, label }。
  *   inputs  每个底图镜头一组参数（输入编号 = 镜头下标），可选的 PNG 叠加序列随后按镜头顺序追加
  *   filter  -filter_complex 的串；末尾输出 [label]，像素格式 yuv420p、有限范围 BT.709 矩阵（色彩标注由编码那步挂 setparams）
- * spec：{ shots, size: [宽, 高]（像素）, fps: "num/den", view: { lutPath, shaper } 或 { chain: { dir, chain } }, finish: { grain, vignette }, transitions, seed, checkFiles }
+ * spec：{ shots, size: [宽, 高]（像素）, fps: "num/den", view: { lutPath, shaper } 或 { chain: { dir, chain } }, finish: { grain, vignette }, transitions, seed, checkFiles, workDir }
+ *   workDir 是当次交付的私有工作目录，sRGB 一维表只写在这里；不给时退到进程私有临时目录。
  * 硬切之外的转场报错；镜头必须首尾相接、从 0 帧起。
  */
 export function stitchGraph(spec) {
-  const { shots, size, view, finish, transitions = [], seed = 0, checkFiles = true, finishOff = false } = spec;
+  const { shots, size, view, finish, transitions = [], seed = 0, checkFiles = true, finishOff = false, workDir } = spec;
   if (!Array.isArray(shots) || shots.length === 0) throw bad('至少要一个镜头');
   if (!Array.isArray(size) || size.length !== 2 || !size.every((v) => Number.isInteger(v) && v > 0 && v % 2 === 0)) {
     throw bad(`成片尺寸要两个正偶数（像素，yuv420p 要求），给的是 ${JSON.stringify(size)}`);
@@ -273,9 +258,15 @@ export function stitchGraph(spec) {
     '-f', 'image2', '-framerate', `${fps.num}/${fps.den}`, '-start_number', String(start), '-i', pattern,
   ];
   const inputs = list.map(sequenceInput);
+  // 只有真需要查表的 display 线性镜头才落一张 sRGB 表，且写进当次交付的私有 work 目录
+  let srgbLutPath = view?.displayLutPath ?? null;
+  if (!srgbLutPath && list.some((s) => s.colorRef === 'display' && s.transfer === 'linear') && probeFfmpegCaps().lut1d) {
+    srgbLutPath = srgbLut1dPath(workDir);
+  }
+  const branchView = { ...view, displayLutPath: srgbLutPath ?? undefined };
   const filters = list.map((s) => finishOff ? { rgb: null, yuv: null } : finishFilters(finish, spec.shotSeeds?.[s.id] ?? seed));
   const parts = list.map((s, i) => {
-    let display = `[${i}:v]${branchFilter(s, { size, fps, view, index: i })}`;
+    let display = `[${i}:v]${branchFilter(s, { size, fps, view: branchView, index: i })}`;
     if (s.overlay) {
       const layer = inputs.length;
       inputs.push(sequenceInput(s.overlay));
@@ -289,7 +280,7 @@ export function stitchGraph(spec) {
   });
   const joined = list.length > 1 ? `${list.map((_, i) => `[b${i}]`).join('')}concat=n=${list.length}:v=1:a=0` : '[b0]null';
   parts.push(`${joined}[vout]`);
-  return { inputs, filter: parts.join(';'), label: 'vout', frames: at, fps, size, shots: list, finish: filters[0], shotFilters: filters };
+  return { inputs, filter: parts.join(';'), label: 'vout', frames: at, fps, size, shots: list, finish: filters[0], shotFilters: filters, srgbLutPath };
 }
 
 export function rawCommand(graph) {

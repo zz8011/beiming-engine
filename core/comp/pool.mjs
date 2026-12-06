@@ -7,7 +7,7 @@ import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { badArgument } from './errors.mjs';
 import { bakeSrgbLut } from './lut.mjs';
-import { getInvA8ScaleTable, getSimdModule, instantiateSimd } from './simd-wasm.mjs';
+import { getInvA8ScaleTable, getSimdModule, lutFingerprint } from './simd-wasm.mjs';
 
 export const DEFAULT_POOL_THREADS = Math.min(Math.max(1, availableParallelism()), 16);
 export const DEFAULT_ARENA_BYTES = 256 * 1024 * 1024; // 256 MiB 虚拟地址空间（按需缺页提交物理内存）
@@ -42,6 +42,7 @@ const CTRL = {
   ERR_PIXEL: 32,
   READY_COUNT: 48,
   NEXT_CHUNK: 56,
+  FAILED: 64,
 };
 
 export const POOL_OP = Object.freeze({
@@ -111,20 +112,24 @@ export class CompPool {
     this.u8.set(srgb8, LUT_SRGB8_OFF);
     this.f32.set(getInvA8ScaleTable(), INV_SCALE_OFF >> 2);
 
-    this.lastLutRef = null;
     this.arenaPtr = ARENA_START;
     this.closed = false;
+    this._workerError = null;
+    this._lutCache = null;
 
-    this.ctrlBuffer = new SharedArrayBuffer(256);
+    // FAILED 独占一条缓存行（槽 64 = 字节 256），与 READY_COUNT / DONE_COUNT 完全分离：
+    // 失败信号绝不写进计数槽，避免与 Atomics.add(..., 1) 竞态互相清零。
+    this.ctrlBuffer = new SharedArrayBuffer(320);
     this.ctrl = new Int32Array(this.ctrlBuffer);
     this.ctrlF32 = new Float32Array(this.ctrlBuffer);
     this.workers = [];
     this._ready = this.workerCount === 0;
 
-    const workerExecArgv = process.execArgv.filter((arg) => !arg.startsWith('--input-type'));
     for (let id = 1; id <= this.workerCount; id++) {
       const worker = new Worker(WORKER_URL, {
-        execArgv: workerExecArgv,
+        // 绝不透传宿主 execArgv：--test / --max-old-space-size / --stack-trace-limit 等
+        // 在 Worker 里是非法 flag，会直接抛 ERR_WORKER_INVALID_EXEC_ARGV。
+        execArgv: [],
         workerData: {
           memory: this.memory,
           module: this.module,
@@ -135,13 +140,15 @@ export class CompPool {
         },
       });
       const failWorker = (err) => {
-        if (this.closed) return;
-        this._workerError = this._workerError ?? err;
-        Atomics.store(this.ctrl, CTRL.READY_COUNT, -1);
+        this._workerError ??= err;
+        Atomics.store(this.ctrl, CTRL.FAILED, 1);
         Atomics.notify(this.ctrl, CTRL.READY_COUNT);
-        Atomics.store(this.ctrl, CTRL.DONE_COUNT, -1);
         Atomics.notify(this.ctrl, CTRL.DONE_COUNT);
+        this._halt();
       };
+      worker.on('message', (msg) => {
+        if (msg?.type === 'pool-worker-error') failWorker(badArgument(`CompPool 工作线程 #${id} 执行失败：${msg.message}`));
+      });
       worker.on('error', (err) => failWorker(err));
       worker.on('exit', (code) => {
         if (!this.closed) failWorker(badArgument(`CompPool 工作线程 #${id} 意外退出（exit=${code}）`));
@@ -152,15 +159,31 @@ export class CompPool {
     }
   }
 
+  /** 立刻停机并回收工作线程（幂等；失败路径与显式 close 共用） */
+  _halt() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const w of this.workers) void w.terminate();
+    this.workers.length = 0;
+  }
+
+  /** 失败优先：只要工作线程报过错就立即关闭并抛出，绝不覆写失败状态、绝不挂满超时 */
+  _failFast() {
+    if (this._workerError || Atomics.load(this.ctrl, CTRL.FAILED) !== 0) {
+      const err = this._workerError ?? badArgument('CompPool 工作线程异常退出');
+      this._halt();
+      throw err;
+    }
+  }
+
   /** 同步等待全部持久工作线程进入 Atomics.wait 就绪态（仅首次调用生效） */
   waitReady(timeoutMs = 10_000) {
+    this._failFast();
     if (this._ready || this.closed) return;
     const deadline = Date.now() + timeoutMs;
     while (true) {
+      this._failFast();
       const ready = Atomics.load(this.ctrl, CTRL.READY_COUNT);
-      if (ready < 0) {
-        throw this._workerError ?? badArgument('CompPool 工作线程初始化失败');
-      }
       if (ready >= this.workerCount) {
         this._ready = true;
         return;
@@ -216,22 +239,24 @@ export class CompPool {
     this.arenaPtr = ARENA_START;
   }
 
-  /** 将 1D Float32 LUT 写入共享静态表区（同表引用缓存跳过重复拷贝） */
+  /** 将 1D Float32 LUT 写入共享静态表区（同表引用 + 内容指纹缓存，原地改表元素也不会返回过期值） */
   loadLut1dF32(table) {
-    if (table.byteLength > ARENA_START - LUT1D_OFF) return -1;
-    if (this.lastLutRef !== table) {
-      this.f32.set(table, LUT1D_OFF >> 2);
-      this.lastLutRef = table;
-    }
-    return LUT1D_OFF;
+    return this._loadLut1d(table, 'f32');
   }
 
   /** 将 1D Uint8 LUT 写入共享静态表区 */
   loadLut1dU8(table) {
+    return this._loadLut1d(table, 'u8');
+  }
+
+  _loadLut1d(table, kind) {
     if (table.byteLength > ARENA_START - LUT1D_OFF) return -1;
-    if (this.lastLutRef !== table) {
-      this.u8.set(table, LUT1D_OFF);
-      this.lastLutRef = table;
+    const stamp = lutFingerprint(table);
+    const cached = this._lutCache;
+    if (!cached || cached.ref !== table || cached.stamp !== stamp || cached.kind !== kind) {
+      if (kind === 'u8') this.u8.set(table, LUT1D_OFF);
+      else this.f32.set(table, LUT1D_OFF >> 2);
+      this._lutCache = { ref: table, stamp, kind };
     }
     return LUT1D_OFF;
   }
@@ -276,6 +301,7 @@ export class CompPool {
 
   /** 同步派发一批动态窃取任务：主线程与工作线程按原子块号负载均衡，返回首个错误像素下标或 -1 */
   dispatch(op, count, { p0 = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0, f0 = 0, f1 = 0, f2 = 0 } = {}) {
+    this._failFast();
     if (this.closed) throw badArgument('CompPool 已关闭，无法继续派发任务');
     if (count <= 0) return -1;
 
@@ -310,6 +336,7 @@ export class CompPool {
 
     // 主线程同步参与动态窃取
     while (true) {
+      this._failFast();
       const chunkIdx = Atomics.add(ctrl, CTRL.NEXT_CHUNK, 1);
       if (chunkIdx >= totalChunks) break;
       const err = this._runMainChunk(op, count, totalChunks, chunkIdx, p0, p1, p2, p3, p4, f0, f1, f2);
@@ -320,11 +347,8 @@ export class CompPool {
     let spins = 0;
     let deadline = 0;
     while (true) {
+      this._failFast();
       const done = Atomics.load(ctrl, CTRL.DONE_COUNT);
-      if (done < 0) {
-        this.close();
-        throw this._workerError ?? badArgument('CompPool 工作线程异常退出');
-      }
       if (done >= activeWorkers) break;
       if (spins < 2000) {
         spins++;
@@ -360,16 +384,12 @@ export class CompPool {
   /** 显式关闭所有持久工作线程 */
   close() {
     if (this.closed) return;
-    this.closed = true;
     if (this.workers.length > 0) {
       Atomics.store(this.ctrl, CTRL.OP, POOL_OP.SHUTDOWN);
       Atomics.add(this.ctrl, CTRL.EPOCH, 1);
       Atomics.notify(this.ctrl, CTRL.EPOCH);
-      for (const w of this.workers) {
-        void w.terminate();
-      }
-      this.workers.length = 0;
     }
+    this._halt();
   }
 
   [Symbol.dispose]() {

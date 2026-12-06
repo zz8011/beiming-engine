@@ -1,7 +1,7 @@
 // core/comp/pool.mjs 的持久工作线程：常驻 Atomics.wait，零每帧创建开销。
 // 直接绑定共享 WebAssembly.Memory（SharedArrayBuffer），通过动态原子窃取分块（work-stealing）
 // 并行跑 WASM SIMD128 内核，天然免疫单核降频或宿主机背景负载造成的长尾木桶效应。
-import { workerData } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import { instantiateSimd } from './simd-wasm.mjs';
 
 // 与 pool.mjs 严格一致的控制块槽位布局（热原子槽按 64 字节缓存行隔离，避免伪共享）
@@ -24,6 +24,7 @@ const CTRL = {
   ERR_PIXEL: 32,
   READY_COUNT: 48,
   NEXT_CHUNK: 56,
+  FAILED: 64,
 };
 
 const OP = {
@@ -41,10 +42,25 @@ const OP = {
 const { memory, module: wasmModule, ctrlBuffer, workerId, lutSrgb8Off, invScaleOff } = workerData;
 const ctrl = new Int32Array(ctrlBuffer);
 const ctrlF32 = new Float32Array(ctrlBuffer);
+
+/** 失败上报：只写独立的 FAILED 槽（绝不碰 READY_COUNT / DONE_COUNT），唤醒主线程后立即报错误 */
+function reportFailure(err) {
+  Atomics.store(ctrl, CTRL.FAILED, 1);
+  Atomics.notify(ctrl, CTRL.READY_COUNT);
+  Atomics.notify(ctrl, CTRL.DONE_COUNT);
+  parentPort?.postMessage({ type: 'pool-worker-error', workerId, message: err?.message ?? String(err) });
+}
+
 // 直接复用主线程编译好的 WebAssembly.Module，全线程池共享 V8 TurboFan 机器码缓存
-const wasm = wasmModule
-  ? new WebAssembly.Instance(wasmModule, { env: { mem: memory } }).exports
-  : instantiateSimd(memory, { shared: true });
+let wasm = null;
+try {
+  wasm = wasmModule
+    ? new WebAssembly.Instance(wasmModule, { env: { mem: memory } }).exports
+    : instantiateSimd(memory, { shared: true });
+  if (!wasm) throw new Error('当前运行时不支持 WebAssembly SIMD128 共享内存内核');
+} catch (err) {
+  reportFailure(err);
+}
 
 function atomicMin(arr, index, value) {
   let cur = Atomics.load(arr, index);
@@ -116,11 +132,11 @@ function executeChunk(op, totalCount, totalChunks, chunkIdx) {
 // 必须在通知 READY_COUNT 前固定初始世代为 0，防止主线程首轮派发抢先递增 EPOCH 导致漏唤醒
 let lastEpoch = 0;
 
-// 通知主线程：本工作线程已就绪
+// 通知主线程：本工作线程已就绪（初始化失败时只等主线程收 FAILED 后关机）
 Atomics.add(ctrl, CTRL.READY_COUNT, 1);
 Atomics.notify(ctrl, CTRL.READY_COUNT);
 
-while (true) {
+while (wasm) {
   Atomics.wait(ctrl, CTRL.EPOCH, lastEpoch);
   const epoch = Atomics.load(ctrl, CTRL.EPOCH);
   if (epoch === lastEpoch) continue;
@@ -128,17 +144,25 @@ while (true) {
 
   const op = Atomics.load(ctrl, CTRL.OP);
   if (op === OP.SHUTDOWN) break;
+  if (Atomics.load(ctrl, CTRL.FAILED) !== 0) break;
 
   const activeWorkers = Atomics.load(ctrl, CTRL.ACTIVE_WORKERS);
   if (workerId <= activeWorkers) {
     const totalCount = Atomics.load(ctrl, CTRL.COUNT);
     const totalChunks = Atomics.load(ctrl, CTRL.TOTAL_CHUNKS);
-    while (true) {
-      const chunkIdx = Atomics.add(ctrl, CTRL.NEXT_CHUNK, 1);
-      if (chunkIdx >= totalChunks) break;
-      const errIdx = executeChunk(op, totalCount, totalChunks, chunkIdx);
-      if (errIdx >= 0) atomicMin(ctrl, CTRL.ERR_PIXEL, errIdx);
+    let failed = false;
+    try {
+      while (true) {
+        const chunkIdx = Atomics.add(ctrl, CTRL.NEXT_CHUNK, 1);
+        if (chunkIdx >= totalChunks) break;
+        const errIdx = executeChunk(op, totalCount, totalChunks, chunkIdx);
+        if (errIdx >= 0) atomicMin(ctrl, CTRL.ERR_PIXEL, errIdx);
+      }
+    } catch (err) {
+      failed = true;
+      reportFailure(err);
     }
+    if (failed) break;
 
     const finished = Atomics.add(ctrl, CTRL.DONE_COUNT, 1) + 1;
     if (finished === activeWorkers) {

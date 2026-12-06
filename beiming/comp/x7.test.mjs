@@ -11,7 +11,6 @@ import { findBlender, startSource as startBlender } from '../sources/blender/hos
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';
 import { writeExr } from '../verify/exr/exr.mjs';
-import { srgbLut1dPath } from './stitch.mjs';
 import * as comp from './index.mjs';
 
 const { CompError, PIECES, SHAPER, bakeAgxLut, escapeFilterValue, framePath, probeMedia, renderRaw, runTool, srgbEncode, stitchGraph, tools, verifyDeliveryBundle } = comp;
@@ -170,7 +169,7 @@ function checkDisplacement(t, a, b) {
   t.diagnostic(`Camera A → B displacement px: ${shifts.join(', ')}`);
 }
 
-test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha 与硬切像素', (t) => {
+test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha 与硬切像素', async (t) => {
   const root = workDir(t);
   const view = offlineView(root);
   const size = [64, 64], [w, h] = size;
@@ -187,14 +186,15 @@ test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha
   assert.deepEqual(baseline.inputs, [input(0, shots[0].pattern), input(3, shots[1].pattern)]);
   const baselineFilter = baseline.filter
     .replaceAll(escapeFilterValue(lutPath), 'beiming/comp/stitch.mjs')
-    .replaceAll(escapeFilterValue(srgbLut1dPath()), '<lut:srgb-4096.cube>');
-  if (HAS_FFMPEG) {
+    .replaceAll(escapeFilterValue(baseline.srgbLutPath), '<lut:srgb-4096.cube>');
+  // 基线断言靠真实 FFmpeg 能力探测（zscale / lut1d），缺 ffmpeg 时显式标 NEED_FFMPEG 跳过，不静默吐掉
+  await t.test('基线滤镜图逐字锁定（zscale 直出 / 4096 点 lut1d / all_seed=1）', NEED_FFMPEG, () => {
     assert.doesNotMatch(baselineFilter, /\bxstack=/);
     assert.match(baselineFilter, /zscale=w=64:h=64:filter=bilinear/);
     assert.match(baselineFilter, /lut1d=file=<lut:srgb-4096\.cube>:interp=linear/);
     assert.match(baselineFilter, /noise=all_seed=1:c0s=2:c0f=t/);
     assert.equal(sha(baselineFilter), '443fc8b71030efb8ee7024d57998a406751893e0edef52962849ed4ddc63ccec');
-  }
+  });
   const pattern = join(root, 'mark.%04d.png');
   const graphWith = (overlay, rest = {}) => stitchGraph({ ...spec, ...rest, shots: [{ ...shots[0], overlay }, shots[1]] });
   for (const overlay of [null, [], 'layer', {}, { pattern: 'layer.png' }, { pattern: 'layer.%d.png' },

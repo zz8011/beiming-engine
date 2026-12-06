@@ -53,36 +53,38 @@ function assertSameLength(a, b, whatA, whatB) {
   if (a.length !== b.length) throw badArgument(`${whatA}（${a.length}）与 ${whatB}（${b.length}）长度不一致`);
 }
 
-/** 直通 RGBA → 预乘 RGBA（就地把 RGB 乘上 A） */
+/** 直通 RGBA → 预乘 RGBA（就地把 RGB 乘上 A）；四路任一非有限都抛，包括 a === 0 的像素 */
 export function premultiply(rgba, out = rgba) {
   assertRgba(rgba, '直通像素');
   if (out.length !== rgba.length) throw badArgument('输出长度与输入不一致');
   for (let i = 0; i < rgba.length; i += CHANNELS) {
-    const a = rgba[i + 3];
-    if (!Number.isFinite(a)) throw pixelNonFinite(i / CHANNELS, 'A', a);
-    out[i] = rgba[i] * a;
-    out[i + 1] = rgba[i + 1] * a;
-    out[i + 2] = rgba[i + 2] * a;
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+    if ((r - r) !== 0 || (g - g) !== 0 || (b - b) !== 0 || (a - a) !== 0) throwNonFinite(r, g, b, a, i / CHANNELS);
+    out[i] = r * a;
+    out[i + 1] = g * a;
+    out[i + 2] = b * a;
     out[i + 3] = a;
   }
   return out;
 }
 
-/** 预乘 RGBA → 直通 RGBA；alpha 为 0 的像素颜色归 0（没有可解的预乘量） */
+/** 预乘 RGBA → 直通 RGBA；alpha 为 0 的像素颜色归 0（没有可解的预乘量），但四路仍须全部有限 */
 export function unpremultiply(rgba, out = rgba) {
   assertRgba(rgba, '预乘像素');
   if (out.length !== rgba.length) throw badArgument('输出长度与输入不一致');
   for (let i = 0; i < rgba.length; i += CHANNELS) {
-    const a = rgba[i + 3];
-    if (!Number.isFinite(a)) throw pixelNonFinite(i / CHANNELS, 'A', a);
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+    if ((r - r) !== 0 || (g - g) !== 0 || (b - b) !== 0 || (a - a) !== 0) throwNonFinite(r, g, b, a, i / CHANNELS);
     if (a === 0) {
       out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
       continue;
     }
     const inv = 1 / a;
-    out[i] = rgba[i] * inv;
-    out[i + 1] = rgba[i + 1] * inv;
-    out[i + 2] = rgba[i + 2] * inv;
+    // 次正规 alpha 的倒数会溢成 Infinity，不能静默把颜色乘成 ±Inf / NaN
+    if (!Number.isFinite(inv)) throw pixelNonFinite(i / CHANNELS, 'A', a);
+    out[i] = r * inv;
+    out[i + 1] = g * inv;
+    out[i + 2] = b * inv;
     out[i + 3] = a;
   }
   return out;

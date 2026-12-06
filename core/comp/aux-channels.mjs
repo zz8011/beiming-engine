@@ -19,13 +19,22 @@ function validateInterleaved(interleaved, channels) {
   }
 }
 
+/** 输出平面必须是同类型的 TypedArray，且长度与字节数都对得上像素数（P1-8） */
+function assertOutPlane(dest, Ctor, pixels, what) {
+  if (!(dest instanceof Ctor)) throw badArgument(`${what} 必须是 ${Ctor.name}`);
+  if (dest.length !== pixels || dest.byteLength !== pixels * Ctor.BYTES_PER_ELEMENT) {
+    throw badArgument(`${what} 长度 ${dest.length}（${dest.byteLength} 字节）与像素数 ${pixels} 不一致`);
+  }
+}
+
 /** 纯 JS 标量单通道解交错（与 WASM 逐位一致） */
 export function deinterleaveChannelScalar(interleaved, channels, at, out) {
   validateInterleaved(interleaved, channels);
   if (!Number.isSafeInteger(at) || at < 0 || at >= channels) throw badArgument(`通道下标 ${at} 超出 [0, ${channels})`);
   const pixels = interleaved.length / channels;
-  const dest = out ?? new (interleaved instanceof Uint32Array ? Uint32Array : Float32Array)(pixels);
-  if (dest.length !== pixels) throw badArgument(`输出长度 ${dest.length} 与像素数 ${pixels} 不一致`);
+  const Ctor = interleaved instanceof Uint32Array ? Uint32Array : Float32Array;
+  const dest = out ?? new Ctor(pixels);
+  assertOutPlane(dest, Ctor, pixels, '输出平面');
   for (let i = 0, j = at; i < pixels; i++, j += channels) dest[i] = interleaved[j];
   return dest;
 }
@@ -41,7 +50,7 @@ export function deinterleaveChannel(interleaved, channels, at, out, { pool = nul
   const pixels = interleaved.length / channels;
   const isU32 = interleaved instanceof Uint32Array;
   const dest = out ?? new (isU32 ? Uint32Array : Float32Array)(pixels);
-  if (dest.length !== pixels) throw badArgument(`输出长度 ${dest.length} 与像素数 ${pixels} 不一致`);
+  assertOutPlane(dest, isU32 ? Uint32Array : Float32Array, pixels, '输出平面');
   if (!simd || pixels === 0) return deinterleaveChannelScalar(interleaved, channels, at, dest);
 
   if (pool && !pool.closed) {
@@ -116,7 +125,7 @@ export function deinterleaveSoA(interleaved, channels, names = [], { pool = null
   const planes = new Array(names.length);
   for (let c = 0; c < names.length; c++) {
     const dest = out?.[names[c]] ?? new Ctor(pixels);
-    if (dest.length !== pixels) throw badArgument(`输出通道 ${names[c]} 长度 ${dest.length} 与像素数 ${pixels} 不一致`);
+    assertOutPlane(dest, Ctor, pixels, `输出通道 ${names[c]}`);
     result[names[c]] = dest;
     planes[c] = dest;
   }

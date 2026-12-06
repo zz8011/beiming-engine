@@ -3,12 +3,23 @@
 // 表长默认 4096 点（4097 个采样，含右端点），下标一律先夹到 [0, size]。
 // 热路径走零依赖 WebAssembly SIMD128（v128）内核；传入共享线程池 { pool } 时零拷贝多线程切片执行，
 // 同时保留与 SIMD128 逐位一致（0 ULP）的纯 JS 标量回退实现。
+import { randomBytes } from 'node:crypto';
+import { closeSync, openSync, renameSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
 import { assertPositiveInt, badArgument } from './errors.mjs';
 import { getSingleThreadSimd } from './simd-wasm.mjs';
 
 export const LUT_SIZE = 4096;
 const POOL_OP_LUT1D_F32 = 1;
 const POOL_OP_LUT1D_U8 = 2;
+
+/** 查表前置强验：size 必须是正数且严格小于表长，否则 SIMD 会越界读 / 写 */
+function assertLutBounds(lut) {
+  const { table, size } = lut;
+  if (!Number.isSafeInteger(size) || size <= 0 || !(table?.length > 0) || size >= table.length) {
+    throw badArgument(`查找表点数不合法：size=${size}，table.length=${table?.length}（要 0 < size < table.length）`);
+  }
+}
 
 /** sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1] */
 export function srgbEncode(x) {
@@ -65,6 +76,7 @@ export function bakeShaperLut(shaper, { size = LUT_SIZE } = {}) {
  * 纯 JS 标量参考实现（与 WASM SIMD128 lut1d_f32 在 float32 算术口径下逐位 / 0 ULP 一致）。
  */
 export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
+  assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
   const n = src.length;
   if (out.length !== n) throw badArgument(`输出长度 ${out.length} 与输入长度 ${n} 不一致`);
@@ -85,7 +97,9 @@ export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
   }
   for (let i = 0; i < n; i++) {
     let v = src[i] * scale + bias;
-    v = v < 0 ? 0 : v > last ? last : v;
+    // NaN 归 0、上界夹住：与批量路径及 lookupLut1D 完全同口径
+    v = v > 0 ? v : 0;
+    v = v < last ? v : last;
     const at = v | 0;
     const frac = v - at;
     const next = at < last ? at + 1 : last;
@@ -98,6 +112,7 @@ export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
  * 纯 JS 标量 8 位查表参考实现（与 WASM SIMD128 lut1d_u8 逐字节一致）。
  */
 export function applyLut1DU8Scalar(src, lutU8, out) {
+  assertLutBounds(lutU8);
   const { table, size, scale, bias } = lutU8;
   const n = src.length;
   if (!(out instanceof Uint8Array) || out.length !== n) {
@@ -119,6 +134,7 @@ export function applyLut1DU8Scalar(src, lutU8, out) {
  * 整条平面的 8 位查表：Float32Array → Uint8Array（WASM SIMD128 lut1d_u8 + 可选持久线程池）。
  */
 export function applyLut1DU8(src, lutU8, out, { pool = null, simd = true } = {}) {
+  assertLutBounds(lutU8);
   const { table, size, scale, bias } = lutU8;
   const n = src.length;
   if (!(out instanceof Uint8Array) || out.length !== n) {
@@ -145,11 +161,7 @@ export function applyLut1DU8(src, lutU8, out, { pool = null, simd = true } = {})
     }
   }
   const ctx = getSingleThreadSimd();
-  if (ctx && table.byteLength <= ctx.workOff - ctx.lut1dOff) {
-    if (ctx.lastLutRef !== table) {
-      ctx.u8.set(table, ctx.lut1dOff);
-      ctx.lastLutRef = table;
-    }
+  if (ctx && ctx.ensureLut1dU8(table)) {
     // 单块 L2 热瓦片：最多 65536 floats（256 KiB 输入 + 64 KiB 输出）
     const chunkElems = Math.min(65536, Math.floor(ctx.workBytes / 5) & ~15);
     const srcPtr = ctx.workOff;
@@ -172,6 +184,7 @@ export function applyLut1DU8(src, lutU8, out, { pool = null, simd = true } = {})
  * interpolate=true 走相邻两点线性插值；out 与 src 长度必须相同，两者可以是同一块内存（就地）。
  */
 export function applyLut1D(src, lut, out, { interpolate = false, pool = null, simd = true } = {}) {
+  assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
   const n = src.length;
   if (out.length !== n) throw badArgument(`输出长度 ${out.length} 与输入长度 ${n} 不一致`);
@@ -217,12 +230,14 @@ export function applyLut1D(src, lut, out, { interpolate = false, pool = null, si
   return applyLut1DScalar(src, lut, out, { interpolate: false });
 }
 
-/** 单点查表（标量口径，测试与报告用） */
+/** 单点查表（标量口径，测试与报告用）：NaN 归 0，非插值分支与批量路径同为 ties-to-even 舍入 */
 export function lookupLut1D(x, lut, { interpolate = true } = {}) {
+  assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
   let v = x * scale + bias;
-  v = v < 0 ? 0 : v > size ? size : v;
-  if (!interpolate) return table[Math.round(v)];
+  v = v > 0 ? v : 0;
+  v = v < size ? v : size;
+  if (!interpolate) return table[Math.fround(v + 12582912) - 12582912];
   const at = v | 0;
   const frac = v - at;
   const next = at < size ? at + 1 : size;
@@ -242,16 +257,45 @@ export function lutMaxError(lut, fn, { samples = 4096 } = {}) {
 
 /**
  * .cube 1D 文本（FFmpeg lut1d 直接吃）。每行三个相同的值，按 R/G/B 三路分别查同一张表。
+ * 声明点数与实际输出行数严格一致（都是 table.length，含右端点）；定义域不是 [0, 1] 时
+ * 显式写出 DOMAIN_MIN / DOMAIN_MAX，否则 FFmpeg 会把 shaper 表当成 [0, 1] 误采样。
  * 数值用 toPrecision(9) 写，保留 float32 精度且不出现科学计数法之外的怪写法。
  */
 export function toCube1D(lut, { title = 'beiming 1D LUT' } = {}) {
-  const { table, size } = lut;
-  const lines = [`TITLE "${String(title).replace(/["\r\n]/g, ' ')}"`, `LUT_1D_SIZE ${size}`];
-  for (let i = 0; i <= size; i++) {
+  const { table, lo = 0, hi = 1 } = lut;
+  if (!(table?.length >= 2)) throw badArgument(`.cube 1D 表至少要 2 个采样点，给的是 ${table?.length}`);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(hi > lo)) throw badArgument(`查找表定义域不合法：[${lo}, ${hi}]`);
+  const lines = [`TITLE "${String(title).replace(/["\r\n]/g, ' ')}"`, `LUT_1D_SIZE ${table.length}`];
+  if (lo !== 0 || hi !== 1) {
+    const d = (v) => Number(v.toPrecision(9));
+    lines.push(`DOMAIN_MIN ${d(lo)} ${d(lo)} ${d(lo)}`, `DOMAIN_MAX ${d(hi)} ${d(hi)} ${d(hi)}`);
+  }
+  for (let i = 0; i < table.length; i++) {
     const v = Number(table[i].toPrecision(9));
     lines.push(`${v} ${v} ${v}`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * 在当次交付的私有工作目录里原子写出一张 .cube：
+ * randomBytes 唯一随机后缀 + open('wx') 独占创建 + rename 原子替换，绝不碰进程间共享的固定路径。
+ * 目录由调用方（交付 work 目录）拥有并在交付结束时一并清理。
+ */
+export function writeCube1DFile(dir, lut, { title = 'beiming 1D LUT', name = 'lut.cube' } = {}) {
+  if (typeof dir !== 'string' || dir.length === 0 || dir.includes('\0')) throw badArgument('写 .cube 需要一个私有工作目录');
+  if (typeof name !== 'string' || name.length === 0 || name.includes('\0') || /[\\/]/.test(name)) throw badArgument(`.cube 文件名不合法：${name}`);
+  const content = toCube1D(lut, { title });
+  const target = join(dir, name);
+  const tmp = `${target}.${randomBytes(12).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx');
+  try {
+    writeSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, target);
+  return target;
 }
 
 /** lut1d 滤镜串（路径按 FFmpeg 滤镜图转义） */

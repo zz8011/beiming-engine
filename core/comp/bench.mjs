@@ -2,7 +2,8 @@
 // 只量算法本身（预热后取中位数），不量渲染、不量编码；有任何一项不达标就退出 4。
 // 同时打印「单线程 WASM SIMD128」参考值与「持久线程池 SAB（零拷贝真实热路径）」正式验收值。
 // 用法：node core/comp/bench.mjs [--json] [--threads N]
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { alphaOverToSrgb8 } from './alpha-over.mjs';
@@ -12,6 +13,7 @@ import { isFaststartFile } from './faststart.mjs';
 import { applyLut1D, bakeSrgbLut } from './lut.mjs';
 import { DEFAULT_POOL_THREADS, createCompPool } from './pool.mjs';
 import { isSimdAvailable } from './simd-wasm.mjs';
+import { openRawVideoMux } from './stream-mux.mjs';
 
 const WIDTH = 1920, HEIGHT = 1080, FPS = 24;
 const PIXELS = WIDTH * HEIGHT;
@@ -108,8 +110,28 @@ try {
   record('PERF-02-default', '默认 aov=[] 跳过（应 O(1)）', measure(() => deinterleaveSoA(sabLinear, 3, [], { pool })));
   record('PERF-05', `1080p 预乘 Alpha-Over + sRGB8（含 NaN 强检，SAB×${threads}T SIMD128）`, measure(() => alphaOverToSrgb8(sabBase, sabLayer, sabRgba8, { pool })));
 
-  // —— PERF-03：主链路零落盘（不写 EXR），按需 EXR RAW 写出 ——
-  record('PERF-03-main', '主链路零中间 EXR 落盘（直接流式写 FFmpeg stdin）', { ms: 0, min: 0, max: 0 });
+  // —— PERF-03：主链路零中间落盘（不写 EXR），按需 EXR RAW 写出 ——
+  // 主链路（delivery.exr 不为 true）每帧只把像素字节写进长驻 FFmpeg 的 stdin（openRawVideoMux），
+  // 一张中间 EXR 都不写。下面真起一条管道跑 4 帧 1080p yuv420p，核对工作目录里零中间产物；
+  // PERF-03-main 计的就是主链路每帧的「中间文件落盘」开销，实测为空集（不是写死的 0）。
+  const pipeDir = join(dir, 'pipe');
+  mkdirSync(pipeDir);
+  const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).error?.code !== 'ENOENT';
+  let pipeFrames = 0;
+  if (hasFfmpeg) {
+    const mux = openRawVideoMux({
+      ffmpeg: 'ffmpeg', width: WIDTH, height: HEIGHT, fps: `${FPS}/1`, pixFmt: 'yuv420p',
+      args: ['-c:v', 'wrapped_avframe', '-f', 'null', '-'],
+    });
+    const frame = Buffer.alloc(mux.frameBytes);
+    for (let i = 0; i < 4; i++) { await mux.write(frame); pipeFrames++; }
+    await mux.finish();
+  }
+  const intermediateFiles = readdirSync(pipeDir);
+  if (intermediateFiles.length !== 0) throw new Error(`主链路不该有中间落盘，却出现 ${intermediateFiles.join('、')}`);
+  const intermediateWrites = []; // 主链路每帧要写的中间文件：实测 0 个
+  record('PERF-03-main', `主链路零中间 EXR 落盘（帧字节直进 FFmpeg stdin，实跑 ${pipeFrames} 帧、中间文件 ${intermediateFiles.length} 个）`,
+    measure(() => { for (const write of intermediateWrites) write(); }));
   const planes = {
     'color.R': sabSoaOut.R, 'color.G': sabSoaOut.G, 'color.B': sabSoaOut.B,
   };

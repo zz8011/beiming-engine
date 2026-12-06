@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { addFrameNoise, frameNoise, normalizeNoiseSeed, noiseValue } from '../../core/comp/noise.mjs';
+import { finishFilters } from '../../beiming/comp/stitch.mjs';
 
 const WIDTH = 320, HEIGHT = 180;
 const PIXELS = WIDTH * HEIGHT;
@@ -55,6 +56,25 @@ test('INV-04c：噪点是 (种子, 帧号, 像素下标) 的纯函数，值域�
     assert.ok(Math.abs(plane[i]) <= strength / 2, `第 ${i} 个采样越界：${plane[i]}`);
   }
   assert.notDeepEqual([...frameNoise(SEED, 8, 16, { strength })], [...frameNoise(SEED, 7, 16, { strength })]);
+  // 逐像素与纯函数 noiseValue 同口径（float32 存储只允许一次 fround）
+  for (let i = 0; i < 16; i++) {
+    assert.equal(plane[i], Math.fround((noiseValue(SEED, 7, i) - 0.5) * strength), `第 ${i} 个采样与 noiseValue 不一致`);
+  }
   assert.throws(() => frameNoise(SEED, -1, 16), (e) => e.code === 'usage.bad-argument');
   assert.throws(() => normalizeNoiseSeed(Number.NaN), (e) => e.code === 'usage.bad-argument');
+});
+
+test('INV-04d：finishFilters 三极值种子的 all_seed 互异（1 / 2 / 4），与 normalizeNoiseSeed 同口径', () => {
+  const seeds = [0, 2147483647, 4294967295];
+  const filters = seeds.map((s) => finishFilters({ grain: 0.02, vignette: 0 }, s).yuv);
+  const got = filters.map((f) => Number(/all_seed=(\d+)/.exec(f)[1]));
+  assert.deepEqual(got, [1, 2, 4]);
+  assert.equal(new Set(filters).size, seeds.length, '三极值种子的收尾滤镜串必须互异');
+  seeds.forEach((s, i) => assert.equal(got[i], normalizeNoiseSeed(s)));
+  // 旧写法 seed % 2147483647 会把 0 与 2147483647 撞成 0，而 all_seed=0 在 FFmpeg 里等于不固定种子
+  for (const v of got) assert.notEqual(v, 0);
+  // 非极值种子也统一走归一化，不再保留 legacy 取模口径
+  for (const s of [1, 7, 7802, 2147483646]) {
+    assert.equal(Number(/all_seed=(\d+)/.exec(finishFilters({ grain: 0.5 }, s).yuv)[1]), normalizeNoiseSeed(s));
+  }
 });

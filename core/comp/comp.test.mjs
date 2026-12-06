@@ -1,7 +1,7 @@
 // core/comp 的单测：查找表、辅助通道解交错、线性预乘叠加、噪点种子、MP4 box 跳跃、EXR 往返与流式封装。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { deinterleaveAov, deinterleaveChannel, deinterleaveSoA } from './aux-cha
 import { CompInvariantError, PIXEL_NON_FINITE } from './errors.mjs';
 import { isFaststart, isFaststartFile, topLevelBoxes, topLevelBoxesFile } from './faststart.mjs';
 import { readExr, writeExr } from './exr.mjs';
-import { LUT_SIZE, applyLut1D, bakeLut1D, bakeShaperLut, bakeSrgbLut, escapeFilterValue, lookupLut1D, lut1dFilter, lutMaxError, shaperValue, srgbEncode, toCube1D } from './lut.mjs';
+import { LUT_SIZE, applyLut1D, applyLut1DU8, bakeLut1D, bakeShaperLut, bakeSrgbLut, escapeFilterValue, lookupLut1D, lut1dFilter, lutMaxError, shaperValue, srgbEncode, toCube1D, writeCube1DFile } from './lut.mjs';
 import { NOISE_SEED_MODULUS, frameNoise, normalizeNoiseSeed, noiseValue } from './noise.mjs';
 import { openRawVideoMux, rawVideoInputArgs } from './stream-mux.mjs';
 
@@ -48,15 +48,85 @@ test('整条平面查表：与逐点标量口径一致，插值版更准，输�
   assert.throws(() => bakeLut1D(() => 0, { size: 0 }), (e) => e.code === 'usage.bad-argument');
 });
 
-test('.cube 1D 文本：头两行是 TITLE 与 LUT_1D_SIZE，行数 = 点数 + 1', () => {
-  const text = toCube1D(bakeSrgbLut({ size: 8 }));
+test('.cube 1D 文本：声明点数 = 实际行数（含右端点），默认域不写 DOMAIN', () => {
+  const lut = bakeSrgbLut({ size: 8 });
+  const text = toCube1D(lut);
   const lines = text.trim().split('\n');
   assert.match(lines[0], /^TITLE "/);
-  assert.equal(lines[1], 'LUT_1D_SIZE 8');
-  assert.equal(lines.length, 8 + 1 + 2);
+  assert.equal(lines[1], `LUT_1D_SIZE ${lut.table.length}`);
+  assert.equal(lines[1], 'LUT_1D_SIZE 9');
+  assert.equal(lines.length, lut.table.length + 2);
   assert.equal(lines[2].split(' ').length, 3);
+  assert.doesNotMatch(text, /DOMAIN_M/);
   assert.equal(lut1dFilter('a b:c.cube'), `lut1d=file=${escapeFilterValue('a b:c.cube')}:interp=linear`);
   assert.equal(escapeFilterValue('a b:c.cube'), 'a\\\\\\ b\\\\:c.cube');
+});
+
+test('.cube 1D 非 [0,1] 定义域：显式写 DOMAIN_MIN / DOMAIN_MAX，行数仍等于声明点数', () => {
+  const lut = bakeLut1D((x) => x, { size: 4, lo: -2, hi: 6 });
+  const lines = toCube1D(lut).trim().split('\n');
+  assert.equal(lines[1], 'LUT_1D_SIZE 5');
+  assert.equal(lines[2], 'DOMAIN_MIN -2 -2 -2');
+  assert.equal(lines[3], 'DOMAIN_MAX 6 6 6');
+  assert.equal(lines.length, 5 + 4);
+  assert.equal(lines.at(-1), '6 6 6');
+});
+
+test('.cube 原子写盘：只写私有工作目录，随机后缀 + rename 后零残留 .tmp', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-comp-cube-'));
+  try {
+    const lut = bakeSrgbLut({ size: 8 });
+    const a = writeCube1DFile(dir, lut, { name: 'srgb.cube' });
+    const b = writeCube1DFile(dir, lut, { name: 'other.cube' });
+    assert.equal(a, join(dir, 'srgb.cube'));
+    assert.notEqual(a, b);
+    assert.equal(readFileSync(a, 'utf8'), toCube1D(lut));
+    assert.deepEqual(readdirSync(dir).sort(), ['other.cube', 'srgb.cube']);
+    assert.throws(() => writeCube1DFile(dir, lut, { name: '../escape.cube' }), (e) => e.code === 'usage.bad-argument');
+    assert.throws(() => writeCube1DFile('', lut), (e) => e.code === 'usage.bad-argument');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FFmpeg lut1d 浮点白点往返：[1,1,1] 输出精确等于 1.0，不被截断', { skip: !hasFfmpeg && '环境缺少 ffmpeg' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-comp-white-'));
+  try {
+    const cube = writeCube1DFile(dir, bakeLut1D((x) => x, { size: 8 }), { name: 'identity.cube' });
+    const pixels = 4;
+    const input = Buffer.alloc(pixels * 3 * 4);
+    for (let i = 0; i < pixels * 3; i++) input.writeFloatLE(1, i * 4);
+    const run = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error',
+      '-f', 'rawvideo', '-pixel_format', 'gbrpf32le', '-video_size', '2x2', '-framerate', '24/1', '-i', '-',
+      '-filter_complex', `lut1d=file=${cube}:interp=linear`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gbrpf32le', '-'],
+    { input, maxBuffer: 1 << 20 });
+    assert.equal(run.status, 0, run.stderr?.toString());
+    const out = new Float32Array(run.stdout.buffer, run.stdout.byteOffset, run.stdout.length / 4);
+    assert.equal(out.length, pixels * 3);
+    for (const v of out) assert.equal(v, 1, '白点必须原样输出 1.0');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1-8 强验：错误类型的 out 与越界的 lut.size 一律显式报错', () => {
+  const interleaved = Float32Array.from({ length: 12 }, (_, i) => i);
+  const badArg = (e) => e.code === 'usage.bad-argument';
+  assert.throws(() => deinterleaveChannel(interleaved, 3, 0, new Uint32Array(4)), badArg);
+  assert.throws(() => deinterleaveChannel(interleaved, 3, 0, new Float64Array(4)), badArg);
+  assert.throws(() => deinterleaveChannel(interleaved, 3, 0, [0, 0, 0, 0]), badArg);
+  assert.throws(() => deinterleaveSoA(interleaved, 3, ['R', 'G', 'B'], { out: { R: new Uint32Array(4), G: new Float32Array(4), B: new Float32Array(4) } }), badArg);
+  const shared = new Float32Array(8);
+  assert.throws(() => deinterleaveChannel(interleaved, 3, 0, shared.subarray(0, 3)), badArg);
+
+  const lut = bakeSrgbLut({ size: 8 });
+  const src = Float32Array.from([0, 0.5, 1]);
+  for (const size of [0, -1, lut.table.length, lut.table.length + 3, 1.5, Number.NaN]) {
+    const broken = { ...lut, size };
+    assert.throws(() => applyLut1D(src, broken, new Float32Array(3)), badArg, `size=${size}`);
+    assert.throws(() => applyLut1DU8(src, broken, new Uint8Array(3)), badArg, `size=${size}`);
+    assert.throws(() => lookupLut1D(0.5, broken), badArg, `size=${size}`);
+  }
 });
 
 test('滤镜值转义与旧口径逐字一致', () => {
@@ -153,6 +223,19 @@ test('噪点无状态：同 (种子, 帧) 逐字节相同，换帧换种子都�
   assert.ok(noiseValue(7, 2, 5) >= 0 && noiseValue(7, 2, 5) < 1);
 });
 
+test('P2-4 frameNoise 逐像素等于 (noiseValue(seed, frame, i) - 0.5) * strength', () => {
+  for (const seed of [0, 2147483647, 4294967295, 7802]) {
+    for (const frame of [0, 1, 37]) {
+      for (const strength of [0, 0.1, 1]) {
+        const plane = frameNoise(seed, frame, 16, { strength });
+        for (let i = 0; i < 16; i++) {
+          assert.equal(plane[i], Math.fround((noiseValue(seed, frame, i) - 0.5) * strength), `seed=${seed} frame=${frame} i=${i}`);
+        }
+      }
+    }
+  }
+});
+
 test('MP4 box 跳跃：文件版与内存版语义一致，截断盒不判 faststart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'beiming-comp-box-'));
   const box = (type, len = 8) => { const b = Buffer.alloc(len); b.writeUInt32BE(len, 0); b.write(type, 4, 'latin1'); return b; };
@@ -193,6 +276,40 @@ test('EXR：RAW 与 ZIPS 双向往返逐位相同', () => {
   }
   assert.throws(() => writeExr({ width: 0, height: 1, channels }), /无效尺寸/);
   assert.throws(() => readExr(writeExr({ width, height, channels }), { requiredChannels: ['depth.Z'] }), /缺少通道 depth\.Z/);
+});
+
+test('P2-7 帧字节数按真实像素格式算，奇数尺寸的 yuv420p 与错字节数写入都显式报错', { skip: !hasFfmpeg && '环境缺少 ffmpeg' }, async () => {
+  const badArg = (e) => e.code === 'usage.bad-argument';
+  assert.throws(() => rawVideoInputArgs({ width: 3, height: 2, fps: '24/1' }), badArg);
+  assert.throws(() => rawVideoInputArgs({ width: 4, height: 5, fps: '24/1' }), badArg);
+  assert.throws(() => rawVideoInputArgs({ width: 4, height: 2, fps: '24/1', pixFmt: 'nv12' }), badArg);
+  assert.deepEqual(rawVideoInputArgs({ width: 3, height: 5, fps: '24/1', pixFmt: 'rgba' }).slice(-6),
+    ['-video_size', '3x5', '-framerate', '24/1', '-i', 'pipe:0']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-comp-fmt-'));
+  try {
+    for (const [pixFmt, bpp] of [['rgba', 4], ['rgb24', 3], ['gbrpf32le', 12], ['yuv420p', 1.5]]) {
+      const out = join(dir, `${pixFmt}.raw`);
+      const mux = openRawVideoMux({ ffmpeg: 'ffmpeg', width: 4, height: 2, fps: '24/1', pixFmt, args: ['-frames:v', '1', '-f', 'rawvideo', '-y', out] });
+      assert.equal(mux.frameBytes, 4 * 2 * bpp);
+      await assert.rejects(() => mux.write(Buffer.alloc(mux.frameBytes - 1)), badArg);
+      await assert.rejects(() => mux.write(Buffer.alloc(mux.frameBytes + 4)), badArg);
+      await mux.write(Buffer.alloc(mux.frameBytes));
+      assert.equal(await mux.finish(), 0);
+      assert.equal(readFileSync(out).length, mux.frameBytes);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1-6 子进程提前退出：stdin 的 EPIPE 收进 failure 显式拒绝，整进程不崩', { skip: process.platform === 'win32' && '需要 /bin/false' }, async () => {
+  const mux = openRawVideoMux({ ffmpeg: '/bin/false', width: 64, height: 64, fps: '24/1' });
+  // /bin/false 立刻退出；等子进程收完再写，stdin 已销毁，必定走 EPIPE / ERR_STREAM_DESTROYED 路径
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await assert.rejects(() => mux.write(Buffer.alloc(mux.frameBytes)));
+  await assert.rejects(() => mux.finish());
+  await mux.abort();
 });
 
 test('rawvideo 流式封装：参数成形，长驻 FFmpeg 吃满一帧后正常收尾', { skip: !hasFfmpeg && '环境缺少 ffmpeg' }, async () => {

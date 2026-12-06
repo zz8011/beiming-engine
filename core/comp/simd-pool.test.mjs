@@ -24,7 +24,7 @@ import {
   bakeShaperLut,
   bakeSrgbLut,
 } from './lut.mjs';
-import { createCompPool } from './pool.mjs';
+import { createCompPool, POOL_OP } from './pool.mjs';
 import { buildSimdWasmBytes, isSimdAvailable } from './simd-wasm.mjs';
 
 const isNonFiniteErr = (e) => e instanceof CompInvariantError && e.code === PIXEL_NON_FINITE;
@@ -261,4 +261,87 @@ test('CompPool 有限超时与异常关闭 Fail-Closed：关闭后派发显式�
   pool.close();
   assert.throws(() => pool.dispatch(1, 16), (e) => e.code === 'usage.bad-argument');
   assert.throws(() => createCompPool({ threads: 2, dispatchTimeoutMs: 0 }), (e) => e.code === 'usage.bad-argument');
+});
+
+test('P2-1 LUT 内容指纹：原地改 lut.table 元素后，单线程 SIMD 与 SAB 多线程都不返回过期值', () => {
+  const pool = createCompPool({ threads: 4, arenaBytes: 8 * 1024 * 1024 });
+  try {
+    const lut = bakeSrgbLut();
+    const n = 20011;
+    const src = makeSamples(n);
+    pool.resetArena();
+    const sSrc = pool.allocFloat32(n); sSrc.set(src);
+    const sOut = pool.allocFloat32(n);
+
+    const ref0 = applyLut1DScalar(src, lut, new Float32Array(n));
+    assert.deepEqual(bitsOf(applyLut1D(src, lut, new Float32Array(n))), bitsOf(ref0));
+    applyLut1D(sSrc, lut, sOut, { pool });
+    assert.deepEqual(bitsOf(sOut), bitsOf(ref0));
+
+    // 引用不变、只改元素：只比引用的缓存会在这里返回旧值
+    lut.table[100] = Math.fround(lut.table[100] + 0.25);
+    lut.table[4000] = 0;
+    const ref1 = applyLut1DScalar(src, lut, new Float32Array(n));
+    assert.notDeepEqual(bitsOf(ref1), bitsOf(ref0), '改表后参考值必须变化');
+    assert.deepEqual(bitsOf(applyLut1D(src, lut, new Float32Array(n))), bitsOf(ref1), '单线程 SIMD 不得返回过期值');
+    applyLut1D(sSrc, lut, sOut, { pool });
+    assert.deepEqual(bitsOf(sOut), bitsOf(ref1), 'SAB 多线程不得返回过期值');
+
+    // 8 位表同理
+    const u8lut = { ...lut, table: Uint8Array.from(lut.table, (v) => Math.round(255 * v)) };
+    const sU8 = pool.allocUint8(n);
+    const refU80 = applyLut1DU8Scalar(src, u8lut, new Uint8Array(n));
+    assert.deepEqual(applyLut1DU8(src, u8lut, new Uint8Array(n)), refU80);
+    applyLut1DU8(sSrc, u8lut, sU8, { pool });
+    assert.deepEqual(sU8, refU80);
+    u8lut.table[2000] = (u8lut.table[2000] + 37) & 255;
+    const refU81 = applyLut1DU8Scalar(src, u8lut, new Uint8Array(n));
+    assert.notDeepEqual(refU81, refU80);
+    assert.deepEqual(applyLut1DU8(src, u8lut, new Uint8Array(n)), refU81);
+    applyLut1DU8(sSrc, u8lut, sU8, { pool });
+    assert.deepEqual(sU8, refU81);
+  } finally {
+    pool.close();
+  }
+});
+
+test('P2-8 空闲线程意外退出：后续 dispatch 在 100ms 内显式报错，不挂满超时', async () => {
+  const pool = createCompPool({ threads: 2, arenaBytes: 1024 * 1024, dispatchTimeoutMs: 30000 });
+  try {
+    pool.waitReady(5000);
+    await pool.workers[0].terminate();
+    const started = Date.now();
+    assert.throws(() => pool.dispatch(POOL_OP.LUT1D_F32, 65536), (e) => e.code === 'usage.bad-argument');
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 100, `空闲退出后的 dispatch 应立即报错，实测 ${elapsed}ms`);
+    assert.equal(pool.closed, true);
+  } finally {
+    pool.close();
+  }
+});
+
+test('P2-8 在飞线程异常退出：dispatch 靠独立 FAILED 槽快速失败，不挂满 30s 超时', () => {
+  const pool = createCompPool({ threads: 4, arenaBytes: 1024 * 1024, dispatchTimeoutMs: 30000 });
+  try {
+    pool.waitReady(5000);
+    // 主线程第一块故意阻塞 50ms，让工作线程把剩下的块（含越界那一块）全偷走；
+    // p0=65536、channels=4、count=65536 时最后一块的源指针恰好等于 1 MiB 内存尾，WASM 必 trap。
+    const block = new Int32Array(new SharedArrayBuffer(4));
+    let first = true;
+    pool._runMainChunk = () => {
+      if (first) { first = false; Atomics.wait(block, 0, 0, 50); }
+      return -1;
+    };
+    const started = Date.now();
+    assert.throws(
+      () => pool.dispatch(POOL_OP.DEINTERLEAVE_F32, 65536, { p0: 65536, p1: 65536, p2: 4, p3: 0 }),
+      (e) => e.code === 'usage.bad-argument',
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 2000, `在飞失败必须快速报错，实测 ${elapsed}ms`);
+    assert.equal(pool.closed, true);
+    assert.notEqual(Atomics.load(pool.ctrl, 64), 0, 'FAILED 槽必须被置位');
+  } finally {
+    pool.close();
+  }
 });

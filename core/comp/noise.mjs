@@ -42,10 +42,10 @@ export function frameNoise(seed, frame, pixels, { strength = 1 } = {}) {
   if (!Number.isFinite(strength) || strength < 0) throw badArgument(`噪点强度必须是非负有限数，给的是 ${strength}`);
   const s = normalizeNoiseSeed(seed);
   const out = new Float32Array(pixels);
-  let h = mix32(s ^ 0x9e3779b9);
-  h = mix32(h + Math.imul(frame + 1, 0x85ebca6b));
+  // 帧哈希只算一次，每个像素的终结器与 noiseValue(seed, frame, i) 逐位同路（P2-4）
+  const base = mix32(mix32(s ^ 0x9e3779b9) + Math.imul(frame + 1, 0x85ebca6b));
   for (let i = 0; i < pixels; i++) {
-    h = mix32(h + Math.imul(i + 1, 0xc2b2ae35));
+    const h = mix32(base + Math.imul(i + 1, 0xc2b2ae35));
     out[i] = (h / 4294967296 - 0.5) * strength;
   }
   return out;

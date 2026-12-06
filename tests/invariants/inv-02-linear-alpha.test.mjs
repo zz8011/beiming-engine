@@ -35,6 +35,40 @@ test('INV-02a：注入 NaN / +Infinity / −Infinity 一律抛 VERIFY_PIXEL_NON_
   }
 });
 
+test('INV-02d：预乘 / 解预乘必须强验 R/G/B/A 四路，a === 0 也不能静默归零', () => {
+  const badValues = [Number.NaN, Infinity, -Infinity];
+  const names = ['R', 'G', 'B', 'A'];
+  for (const alpha of [0, 1, 0.5]) {
+    for (let ch = 0; ch < 4; ch++) {
+      for (const bad of badValues) {
+        const px = [0.25, 0.25, 0.25, alpha];
+        px[ch] = bad;
+        for (const [what, fn] of [['预乘', premultiply], ['解预乘', unpremultiply]]) {
+          try {
+            fn(Float32Array.from(px));
+            assert.fail(`${what} alpha=${alpha} ${names[ch]}=${bad} 应当报错`);
+          } catch (e) {
+            assert.ok(isPixelNonFinite(e), `${what} alpha=${alpha} ${names[ch]}=${bad}：${e}`);
+            assert.deepEqual([e.detail.index, e.detail.channel], [0, names[ch]]);
+          }
+        }
+      }
+    }
+  }
+  // 多像素时报最小下标，而不是永远 0
+  const many = new Float32Array(16);
+  many.fill(0.5);
+  many[2 * 4 + 1] = Number.NaN;
+  try {
+    unpremultiply(many);
+    assert.fail('应当报错');
+  } catch (e) {
+    assert.deepEqual([e.detail.index, e.detail.channel], [2, 'G']);
+  }
+  // 合法像素不受影响：a === 0 且四路均有限时颜色仍归 0
+  assert.deepEqual([...unpremultiply(Float32Array.from([0.3, 0.2, 0.1, 0]))], [0, 0, 0, 0]);
+});
+
 test('INV-02b：极小 alpha = 1e-4 预乘 / 解预乘不出白边、不溢出', () => {
   const premul = Float32Array.from([1e-4, 1e-4, 1e-4, 1e-4]);
   const straight = unpremultiply(Float32Array.from(premul));
