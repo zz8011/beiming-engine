@@ -4,12 +4,12 @@
 //   响度：两级精确双二阶 IIR K-weighting（预滤波 high-shelf + RLB high-pass），
 //         400 ms 窗口、75% 重叠（步进 100 ms），绝对门限 −70 LUFS、相对门限 −10 LU。
 //   真峰值：把每个声道按 4 倍过采样的多相 FIR 重建后在重建信号上取最大绝对值（dBTP）。
-//         滤波器是 BS.1770-4 Annex 2 的 48 总抽头（每相位 12 抽头 × 4 相位）结构；相位 0 恒等于原样本。
+//         滤波器采用 Annex 2 的 4×12 结构。这里自行设计 β=1.5 Kaiser 窗化 sinc 并消去二阶矩以保持低频平坦，相位 0 为原样本，
+//         1/3 相互逆，半相位自身对称；附录示例的系数使用另一种采样时刻。
 //   立体声权重：左右声道各 1.0（BS.1770-4 表 1 的 L / R）。
 //
 // 性能：
-//   真峰值把三个非零相位（1/4、2/4、3/4）的系数摊平成标量常量，热循环里是 3×11 次乘加的完全手工展开，
-//   没有任何分支与内层循环；越界样本由两侧各 6 个零的填充缓冲吸收，所以首尾边界与中间走同一条无分支主循环。
+//   真峰值直接在原声道上做对称卷积；起点镜像延拓，末端零延拓。
 //   再叠加块级上界剪枝：块最大值 × 系数绝对值和 ≤ 当前峰值时整块跳过。
 //   K-weighting 把两个声道交错进同一个循环，两条 IIR 依赖链并行跑，打破单声道的延迟瓶颈。
 //
@@ -27,6 +27,7 @@ export const OVERSAMPLE = 4;
 /** BS.1770-4 Annex 2：每相位 12 抽头，4 个相位合计 48 抽头。 */
 export const TAPS_PER_PHASE = 12;
 const KAISER_BETA = 8.6;
+const PEAK_BETA = 1.5;
 
 function assertSampleRate(sampleRate) {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
@@ -99,26 +100,44 @@ function besselI0(x) {
  * 插值用多相 FIR：每个相位 tapsPerPhase 个抽头，窗函数是 Kaiser。
  * 相位 p 的输出落在采样点 i + p / oversample 处；相位 0 恒等于原样本。
  */
-export function designPolyphase(oversample = OVERSAMPLE, tapsPerPhase = TAPS_PER_PHASE, beta = KAISER_BETA) {
-  if (!Number.isInteger(oversample) || oversample < 1) throw new Error(`过采样倍数必须是正整数，给的是 ${oversample}`);
-  if (!Number.isInteger(tapsPerPhase) || tapsPerPhase < 4 || tapsPerPhase % 2 !== 0) {
-    throw new Error(`每个相位的抽头数必须是不小于 4 的偶数，给的是 ${tapsPerPhase}`);
-  }
+export function designPolyphase(oversample = OVERSAMPLE, tapsPerPhase = TAPS_PER_PHASE, beta = oversample === 4 && tapsPerPhase === 12 ? PEAK_BETA : KAISER_BETA) {
+  validatePeakOptions(oversample, tapsPerPhase);
+  if (!Number.isFinite(beta) || beta < 0) throw new RangeError(`beta 必须是有限非负数，给的是 ${beta}`);
+  return kaiserPhases(oversample, tapsPerPhase, beta);
+}
+
+export function validatePeakOptions(oversample, tapsPerPhase) {
+  if (!Number.isSafeInteger(oversample) || oversample < 1) throw new RangeError(`过采样倍数必须是正整数，给的是 ${oversample}`);
+  if (!Number.isSafeInteger(tapsPerPhase) || tapsPerPhase < 1) throw new RangeError(`每个相位的抽头数必须是正整数，给的是 ${tapsPerPhase}`);
+}
+
+function kaiserPhases(oversample, tapsPerPhase, beta) {
   const half = tapsPerPhase / 2;
+  const centered = oversample === 4 && tapsPerPhase === 12;
+  const center = centered ? 5 : Math.floor(half);
   const i0beta = besselI0(beta);
   const phases = [];
   for (let p = 0; p < oversample; p++) {
     const h = new Float64Array(tapsPerPhase);
     let sum = 0;
-    for (let m = -half; m < half; m++) {
-      const t = m - p / oversample;
+    for (let index = 0; index < tapsPerPhase; index++) {
+      const t = index - center - p / oversample;
       const sinc = t === 0 ? 1 : Math.sin(Math.PI * t) / (Math.PI * t);
       const r = (2 * t) / tapsPerPhase;
       const win = Math.abs(r) >= 1 ? 0 : besselI0(beta * Math.sqrt(1 - r * r)) / i0beta;
-      h[m + half] = sinc * win;
-      sum += h[m + half];
+      h[index] = sinc * win;
+      sum += h[index];
     }
+    if (!sum || p === 0) { h.fill(0); h[center] = 1; sum = 1; }
     for (let j = 0; j < tapsPerPhase; j++) h[j] /= sum;
+    if (centered && p) {
+      const moment = h.reduce((total, coefficient, index) => total + coefficient * (index - center - p / oversample) ** 2, 0);
+      const correction = moment / 60;
+      h[0] -= correction;
+      h[11] -= correction;
+      h[5] += correction;
+      h[6] += correction;
+    }
     phases.push(h);
   }
   return phases;
@@ -136,37 +155,17 @@ function polyphase(oversample, tapsPerPhase) {
       for (let j = 0; j < h.length; j++) s += Math.abs(h[j]);
       if (s > bound) bound = s;
     }
-    v = { phases, half: tapsPerPhase / 2, bound };
+    v = { phases, half: oversample === 4 && tapsPerPhase === 12 ? 5 : Math.floor(tapsPerPhase / 2), bound };
     PHASE_CACHE.set(key, v);
   }
   return v;
 }
 
 // ── 快速核：BS.1770-4 Annex 2 的 4× / 12 抽头，完全手工展开 ──────────────────────
-const FAST_HALF = TAPS_PER_PHASE / 2;
-/** 剪枝块大小：8 个样本一块，局部上界够紧，稠密宽带信号也能剪掉绝大部分块。 */
-const FAST_BLOCK_SHIFT = 3;
-const FAST_BLOCK_SIZE = 1 << FAST_BLOCK_SHIFT;
-let FAST_KERNEL = null;
-
-/** 三个非零相位的系数；首抽头被 Kaiser 窗截成精确 0，热循环里少一次乘加。 */
-function fastKernel() {
-  if (FAST_KERNEL === null) {
-    const { phases, bound } = polyphase(OVERSAMPLE, TAPS_PER_PHASE);
-    const ok = phases.length === OVERSAMPLE
-      && phases[1][0] === 0 && phases[2][0] === 0 && phases[3][0] === 0;
-    FAST_KERNEL = ok ? { p1: phases[1], p2: phases[2], p3: phases[3], bound } : false;
-  }
-  return FAST_KERNEL;
-}
-
-/** 复用的填充缓冲：两侧各 FAST_HALF 个零，中间是当前声道。 */
-let scratch = new Float64Array(0);
-function paddedBuffer(n) {
-  const need = n + 2 * FAST_HALF;
-  if (scratch.length < need) scratch = new Float64Array(need);
-  return scratch;
-}
+const fast = polyphase(4, 12);
+const quarter = fast.phases[1], middle = fast.phases[2];
+const even = Array.from({ length: 6 }, (_, index) => (quarter[index] + quarter[11 - index]) / 2);
+const odd = Array.from({ length: 6 }, (_, index) => (quarter[index] - quarter[11 - index]) / 2);
 
 /** 块最大值；顺带做有限性校验（Math.abs 不会把 NaN / ±Infinity 变成有限数）。 */
 function blockMaximaInto(x, label, shift, blockSize) {
@@ -184,63 +183,91 @@ function blockMaximaInto(x, label, shift, blockSize) {
   return bm;
 }
 
-function truePeakFast(left, right, label) {
-  const K = fastKernel();
-  const n = left.length;
-  const a1 = K.p1, a2 = K.p2, a3 = K.p3;
-  const c11 = a1[1], c12 = a1[2], c13 = a1[3], c14 = a1[4], c15 = a1[5], c16 = a1[6];
-  const c17 = a1[7], c18 = a1[8], c19 = a1[9], c110 = a1[10], c111 = a1[11];
-  const c21 = a2[1], c22 = a2[2], c23 = a2[3], c24 = a2[4], c25 = a2[5], c26 = a2[6];
-  const c27 = a2[7], c28 = a2[8], c29 = a2[9], c210 = a2[10], c211 = a2[11];
-  const c31 = a3[1], c32 = a3[2], c33 = a3[3], c34 = a3[4], c35 = a3[5], c36 = a3[6];
-  const c37 = a3[7], c38 = a3[8], c39 = a3[9], c310 = a3[10], c311 = a3[11];
-  const bound = K.bound;
+const quarterTail = quarter.reduce((total, value, index) => total + (index === 5 || index === 6 ? 0 : Math.abs(value)), 0);
+const halfTail = middle.reduce((total, value, index) => total + (index === 5 || index === 6 ? 0 : Math.abs(value)), 0);
 
-  const channels = right === left ? [left] : [left, right];
-  const nb = Math.max(1, Math.ceil(n / FAST_BLOCK_SIZE));
-  const maxima = channels.map((x, ch) => blockMaximaInto(x, `${label}[${ch}]`, FAST_BLOCK_SHIFT, FAST_BLOCK_SIZE));
-  let peak = 0;
-  for (const bm of maxima) for (let b = 0; b < nb; b++) if (bm[b] > peak) peak = bm[b];
+function interiorPeak(channel, start, end, peak, raw) {
+  const qTail = quarterTail * raw, hTail = halfTail * raw;
+  for (let index = start; index < end; index++) {
+    const s5 = channel[index] + channel[index + 1], d5 = channel[index] - channel[index + 1];
+    const centerEven = even[5] * s5, centerOdd = odd[5] * d5, centerHalf = middle[5] * s5;
+    if (Math.abs(centerEven) + Math.abs(centerOdd) + qTail <= peak && Math.abs(centerHalf) + hTail <= peak) continue;
+    const s0 = channel[index - 5] + channel[index + 6], d0 = channel[index - 5] - channel[index + 6];
+    const s1 = channel[index - 4] + channel[index + 5], d1 = channel[index - 4] - channel[index + 5];
+    const s2 = channel[index - 3] + channel[index + 4], d2 = channel[index - 3] - channel[index + 4];
+    const s3 = channel[index - 2] + channel[index + 3], d3 = channel[index - 2] - channel[index + 3];
+    const s4 = channel[index - 1] + channel[index + 2], d4 = channel[index - 1] - channel[index + 2];
+    const average = even[0]*s0 + even[1]*s1 + even[2]*s2 + even[3]*s3 + even[4]*s4 + centerEven;
+    const difference = odd[0]*d0 + odd[1]*d1 + odd[2]*d2 + odd[3]*d3 + odd[4]*d4 + centerOdd;
+    const half = middle[0]*s0 + middle[1]*s1 + middle[2]*s2 + middle[3]*s3 + middle[4]*s4 + centerHalf;
+    peak = Math.max(peak, Math.abs(half), Math.abs(average) + Math.abs(difference));
+  }
+  return peak;
+}
 
-  const last = n >= 2 ? n - 2 : 0;
-  for (let ch = 0; ch < channels.length; ch++) {
-    const x = channels[ch];
-    const bm = maxima[ch];
-    const buf = paddedBuffer(n);
-    for (let i = 0; i < FAST_HALF; i++) buf[i] = 0;
-    for (let i = 0; i < n; i++) buf[FAST_HALF + i] = x[i];
-    for (let i = FAST_HALF + n, end = 2 * FAST_HALF + n; i < end; i++) buf[i] = 0;
-    for (let b = 0; b < nb; b++) {
-      // 块内任一位置的抽头窗口最多跨到相邻 1 个块（12 抽头 < 8×2）；整块都不可能刷新峰值就整块跳过。
-      let local = bm[b];
-      if (b > 0 && bm[b - 1] > local) local = bm[b - 1];
-      if (b + 1 < nb && bm[b + 1] > local) local = bm[b + 1];
-      if (local * bound <= peak) continue;
-      const from = b * FAST_BLOCK_SIZE;
-      let to = from + FAST_BLOCK_SIZE - 1;
-      if (to > last) to = last;
-      for (let i = from; i <= to; i++) {
-        const o = i;
-        const y1 = c11 * buf[o + 1] + c12 * buf[o + 2] + c13 * buf[o + 3] + c14 * buf[o + 4] + c15 * buf[o + 5]
-          + c16 * buf[o + 6] + c17 * buf[o + 7] + c18 * buf[o + 8] + c19 * buf[o + 9] + c110 * buf[o + 10] + c111 * buf[o + 11];
-        const y2 = c21 * buf[o + 1] + c22 * buf[o + 2] + c23 * buf[o + 3] + c24 * buf[o + 4] + c25 * buf[o + 5]
-          + c26 * buf[o + 6] + c27 * buf[o + 7] + c28 * buf[o + 8] + c29 * buf[o + 9] + c210 * buf[o + 10] + c211 * buf[o + 11];
-        const y3 = c31 * buf[o + 1] + c32 * buf[o + 2] + c33 * buf[o + 3] + c34 * buf[o + 4] + c35 * buf[o + 5]
-          + c36 * buf[o + 6] + c37 * buf[o + 7] + c38 * buf[o + 8] + c39 * buf[o + 9] + c310 * buf[o + 10] + c311 * buf[o + 11];
-        const m1 = y1 < 0 ? -y1 : y1;
-        const m2 = y2 < 0 ? -y2 : y2;
-        const m3 = y3 < 0 ? -y3 : y3;
-        if (m1 > peak) peak = m1;
-        if (m2 > peak) peak = m2;
-        if (m3 > peak) peak = m3;
-      }
+function edgePeak(channel, start, end, peak) {
+  for (let index = start; index < end; index++) {
+    for (let phase = 1; phase < 4; phase++) {
+      let value = 0;
+      for (let tap = 0; tap < 12; tap++) value += fast.phases[phase][tap] * (channel[Math.abs(index - 5 + tap)] ?? 0);
+      peak = Math.max(peak, Math.abs(value));
     }
   }
   return peak;
 }
 
+const PEAK_BLOCK_SIZE = 256;
+function blockPeak(channel, start, end, peak, label) {
+  let raw = 0;
+  for (let index = start; index < end; index++) raw = Math.max(raw, Math.abs(channel[index]));
+  if (!Number.isFinite(raw)) assertFinite(channel, label);
+  peak = Math.max(peak, raw);
+  for (let index = Math.max(0, start - 5); index < start; index++) raw = Math.max(raw, Math.abs(channel[index]));
+  for (let index = end, limit = Math.min(end + 6, channel.length); index < limit; index++) raw = Math.max(raw, Math.abs(channel[index]));
+  if (raw * fast.bound <= peak) return peak;
+  const stop = Math.min(end, channel.length - 1);
+  if (start < 5) peak = edgePeak(channel, start, Math.min(5, stop), peak);
+  peak = interiorPeak(channel, Math.max(start, 5), Math.min(stop, channel.length - 6), peak, raw);
+  return edgePeak(channel, Math.max(start, 5, channel.length - 6), stop, peak);
+}
+
+function truePeakFast(left, right, label) {
+  let peak = 0;
+  for (const channel of left === right ? [left] : [left, right]) {
+    for (let start = 0; start < channel.length; start += PEAK_BLOCK_SIZE) {
+      peak = blockPeak(channel, start, Math.min(channel.length, start + PEAK_BLOCK_SIZE), peak, label);
+    }
+  }
+  return peak;
+}
+
+export function limitedPeakMeter(left, right) {
+  const cached = new Float64Array(Math.ceil(left.length / PEAK_BLOCK_SIZE)).fill(-1);
+  return (out, scale) => {
+    let peak = 0, range = 0;
+    for (let block = 0; block < cached.length; block++) {
+      const start = block * PEAK_BLOCK_SIZE, end = Math.min(left.length, start + PEAK_BLOCK_SIZE);
+      while (range < out.ranges.length && out.ranges[range][1] < start - 5) range++;
+      if (range < out.ranges.length && out.ranges[range][0] < end + 6) {
+        peak = blockPeak(out.left, start, end, peak, '左声道');
+        peak = blockPeak(out.right, start, end, peak, '右声道');
+      } else {
+        if (cached[block] < 0) {
+          const threshold = peak / scale;
+          const first = blockPeak(left, start, end, threshold, '左声道');
+          const local = left === right ? first : blockPeak(right, start, end, first, '右声道');
+          if (local <= threshold) continue;
+          cached[block] = local;
+        }
+        peak = Math.max(peak, scale * cached[block]);
+      }
+    }
+    return linToDb(peak);
+  };
+}
 /** 通用核：任意过采样倍数 / 抽头数，窗口外按 0 处理。 */
 function truePeakGeneric(x, oversample, tapsPerPhase, label) {
+  validatePeakOptions(oversample, tapsPerPhase);
   const n = x.length;
   if (n === 0) return 0;
   const { phases, half, bound } = polyphase(oversample, tapsPerPhase);
@@ -251,7 +278,7 @@ function truePeakGeneric(x, oversample, tapsPerPhase, label) {
   let peak = 0;
   for (let b = 0; b < nb; b++) if (bm[b] > peak) peak = bm[b];
   if (oversample === 1) return peak;
-  const reach = Math.ceil(half / blockSize);
+  const reach = Math.ceil((tapsPerPhase - half) / blockSize);
   for (let b = 0; b < nb; b++) {
     let local = bm[b];
     for (let k = 1; k <= reach; k++) {
@@ -265,7 +292,7 @@ function truePeakGeneric(x, oversample, tapsPerPhase, label) {
       for (let p = 1; p < oversample; p++) {
         const h = phases[p];
         let acc = 0;
-        for (let m = -half; m < half; m++) {
+        for (let m = -half; m < tapsPerPhase - half; m++) {
           const j = i + m;
           if (j < 0 || j >= n) continue;
           acc += x[j] * h[m + half];
@@ -280,8 +307,9 @@ function truePeakGeneric(x, oversample, tapsPerPhase, label) {
 
 /** 两声道真峰值（线性幅度） */
 export function truePeakLinear(left, right, { oversample = OVERSAMPLE, tapsPerPhase = TAPS_PER_PHASE } = {}) {
+  validatePeakOptions(oversample, tapsPerPhase);
   if (!left || !right) throw new Error('真峰值需要左右两个声道');
-  if (oversample === OVERSAMPLE && tapsPerPhase === TAPS_PER_PHASE && fastKernel()
+  if (oversample === OVERSAMPLE && tapsPerPhase === TAPS_PER_PHASE
       && left.length === right.length) {
     return truePeakFast(left, right, '声道');
   }
@@ -309,7 +337,7 @@ function weightedSubBlocks(left, right, sampleRate) {
   const sub = new Float64Array(nSub);
   const [f1, f2] = kWeightingFilters(sampleRate);
   const b10 = f1.b0, b11 = f1.b1, b12 = f1.b2, a11 = f1.a1, a12 = f1.a2;
-  const b20 = f2.b0, b21 = f2.b1, b22 = f2.b2, a21 = f2.a1, a22 = f2.a2;
+  const a21 = f2.a1, a22 = f2.a2;
   const total = nSub * hop;
   if (left === right) {
     let l1 = 0, l2 = 0, l3 = 0, l4 = 0, bad = 0;
@@ -321,40 +349,21 @@ function weightedSubBlocks(left, right, sampleRate) {
         const y1 = b10 * v + l1;
         l1 = b11 * v - a11 * y1 + l2;
         l2 = b12 * v - a12 * y1;
-        const y2 = b20 * y1 + l3;
-        l3 = b21 * y1 - a21 * y2 + l4;
-        l4 = b22 * y1 - a22 * y2;
+        const y2 = y1 + l3;
+        l3 = -2 * y1 - a21 * y2 + l4;
+        l4 = y1 - a22 * y2;
         e += y2 * y2;
       }
       sub[base / hop] = 2 * e;
     }
     throwIfDirty(bad, left, '左声道');
   } else {
-    let l1 = 0, l2 = 0, l3 = 0, l4 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, badL = 0, badR = 0;
+    const state = new Float64Array(8);
     for (let base = 0; base < total; base += hop) {
-      let e = 0;
-      for (let i = base, end = base + hop; i < end; i++) {
-        const vl = left[i], vr = right[i];
-        badL += vl - vl;
-        badR += vr - vr;
-        const yl1 = b10 * vl + l1;
-        l1 = b11 * vl - a11 * yl1 + l2;
-        l2 = b12 * vl - a12 * yl1;
-        const yl2 = b20 * yl1 + l3;
-        l3 = b21 * yl1 - a21 * yl2 + l4;
-        l4 = b22 * yl1 - a22 * yl2;
-        const yr1 = b10 * vr + r1;
-        r1 = b11 * vr - a11 * yr1 + r2;
-        r2 = b12 * vr - a12 * yr1;
-        const yr2 = b20 * yr1 + r3;
-        r3 = b21 * yr1 - a21 * yr2 + r4;
-        r4 = b22 * yr1 - a22 * yr2;
-        e += yl2 * yl2 + yr2 * yr2;
-      }
-      sub[base / hop] = e;
+      const energy = stereoEnergy(left, right, base, base + hop, state, f1, f2);
+      if (!Number.isFinite(energy)) { assertFinite(left, '左声道'); assertFinite(right, '右声道'); }
+      sub[base / hop] = energy;
     }
-    throwIfDirty(badL, left, '左声道');
-    throwIfDirty(badR, right, '右声道');
   }
   // 循环只覆盖 nSub 个完整子块；不足一个子块的尾巴、以及两个声道长度不等多出来的部分，单独扫一遍。
   if (left.length > total) assertFinite(left.subarray(total), '左声道');
@@ -362,32 +371,62 @@ function weightedSubBlocks(left, right, sampleRate) {
   return { sub, hop };
 }
 
-/**
- * 积分响度（LUFS）。不足一个 400 ms 窗口、或全部被门限挡掉的输入返回 −Infinity。
- */
-export function integratedLoudness(left, right, sampleRate = 48000) {
+function stereoEnergy(left, right, start, end, state, shelf, rlb) {
+  const { b0, b1, b2, a1, a2 } = shelf;
+  const feedback1 = rlb.a1, feedback2 = rlb.a2;
+  let l1 = state[0], l2 = state[1], l3 = state[2], l4 = state[3];
+  let r1 = state[4], r2 = state[5], r3 = state[6], r4 = state[7];
+  let energy = 0;
+  for (let index = start; index < end; index++) {
+    const vl = left[index], vr = right[index];
+    const yl1 = b0 * vl + l1, yr1 = b0 * vr + r1;
+    l1 = b1 * vl - a1 * yl1 + l2;
+    r1 = b1 * vr - a1 * yr1 + r2;
+    l2 = b2 * vl - a2 * yl1;
+    r2 = b2 * vr - a2 * yr1;
+    const yl2 = yl1 + l3, yr2 = yr1 + r3;
+    l3 = -2 * yl1 - feedback1 * yl2 + l4;
+    r3 = -2 * yr1 - feedback1 * yr2 + r4;
+    l4 = yl1 - feedback2 * yl2;
+    r4 = yr1 - feedback2 * yr2;
+    energy += yl2 * yl2 + yr2 * yr2;
+  }
+  state[0] = l1; state[1] = l2; state[2] = l3; state[3] = l4;
+  state[4] = r1; state[5] = r2; state[6] = r3; state[7] = r4;
+  return energy;
+}
+
+/** 每个 400 ms 分析窗口的平均 K 加权能量。 */
+export function computeBlockEnergies(left, right, sampleRate = 48000) {
   const { sub, hop } = weightedSubBlocks(left, right, sampleRate);
   const nBlocks = sub.length - 3;
-  if (nBlocks <= 0) return -Infinity;
+  if (nBlocks <= 0) return new Float64Array(0);
   const norm = 4 * hop;
   const energy = new Float64Array(nBlocks);
   for (let j = 0; j < nBlocks; j++) {
     energy[j] = (sub[j] + sub[j + 1] + sub[j + 2] + sub[j + 3]) / norm;
   }
+  return energy;
+}
+
+export function gatedLoudnessFromEnergies(energy, energyScale = 1) {
+  const absolute = 10 ** ((ABS_GATE_LUFS - LOUDNESS_OFFSET) / 10) / energyScale;
   let sumAbs = 0, countAbs = 0;
-  for (let j = 0; j < nBlocks; j++) {
-    const l = LOUDNESS_OFFSET + 10 * Math.log10(energy[j]);
-    if (l > ABS_GATE_LUFS) { sumAbs += energy[j]; countAbs++; }
+  for (const block of energy) {
+    if (block > absolute) { sumAbs += block; countAbs++; }
   }
   if (countAbs === 0) return -Infinity;
-  const relGate = LOUDNESS_OFFSET + 10 * Math.log10(sumAbs / countAbs) + REL_GATE_LU;
+  const threshold = Math.max(absolute, sumAbs / countAbs * 10 ** (REL_GATE_LU / 10));
   let sumRel = 0, countRel = 0;
-  for (let j = 0; j < nBlocks; j++) {
-    const l = LOUDNESS_OFFSET + 10 * Math.log10(energy[j]);
-    if (l > ABS_GATE_LUFS && l > relGate) { sumRel += energy[j]; countRel++; }
+  for (const block of energy) {
+    if (block > threshold) { sumRel += block; countRel++; }
   }
   if (countRel === 0) return -Infinity;
-  return LOUDNESS_OFFSET + 10 * Math.log10(sumRel / countRel);
+  return LOUDNESS_OFFSET + 10 * Math.log10(sumRel / countRel * energyScale);
+}
+
+export function integratedLoudness(left, right, sampleRate = 48000) {
+  return gatedLoudnessFromEnergies(computeBlockEnergies(left, right, sampleRate));
 }
 
 /** 一次量完：{ integrated: LUFS, truePeak: dBTP } */

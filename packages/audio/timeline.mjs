@@ -56,6 +56,7 @@ function toSampleRate(sampleRate) {
 function subToScaled(sub) {
   if (sub === undefined || sub === null) return 0n;
   if (typeof sub !== 'number' || !Number.isFinite(sub)) throw new Error(`sub 必须是有限数，给的是 ${sub}`);
+  if (sub < 0 || sub >= 1) throw new RangeError(`sub 超出可表示范围 [0, 1)，给的是 ${sub}`);
   const scaled = Math.round(sub * SUB_SCALE);
   if (!Number.isSafeInteger(scaled)) throw new Error(`sub 超出可表示范围，给的是 ${sub}`);
   return BigInt(scaled);
@@ -66,10 +67,12 @@ function subToScaled(sub) {
  * frame 可以是整数帧号，sub 是 [0, 1) 的小数帧。
  */
 export function frameToSample(frame, sub, fps, sampleRate = SAMPLE_RATE) {
-  if (!Number.isInteger(frame)) throw new Error(`frame 必须是整数，给的是 ${frame}`);
+  if (!Number.isSafeInteger(frame)) throw new RangeError(`frame 必须是整数且在安全范围内，给的是 ${frame}`);
   const { num, den } = toRational(fps);
   const scaled = BigInt(frame) * SUB_ONE + subToScaled(sub);
-  return Number(roundDiv(scaled * toSampleRate(sampleRate) * BigInt(den), SUB_ONE * BigInt(num)));
+  const sample = roundDiv(scaled * toSampleRate(sampleRate) * BigInt(den), SUB_ONE * BigInt(num));
+  if (sample > BigInt(Number.MAX_SAFE_INTEGER) || sample < BigInt(Number.MIN_SAFE_INTEGER)) throw new RangeError('采样点超出安全整数范围');
+  return Number(sample);
 }
 
 /** 全片时长（采样点）：frames × 采样率 × den / num，四舍五入 */

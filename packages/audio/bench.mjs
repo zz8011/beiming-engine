@@ -2,7 +2,7 @@
 // 再把母带写成临时 WAV 交给本机 ffmpeg ebur128 交叉核对响度与真峰值。
 // 另外单独量一组 10 s 均匀稠密宽带白噪声的 master()：这种信号块级剪枝基本失效，是最坏情况。
 //
-// 验收红线：计时 ≤ 25 ms，响度误差 ≤ 0.2 LU，真峰值 ≤ 目标。任一不达标退出码非 0。
+// 验收红线：标准信号 ≤ 15 ms，稠密宽带 ≤ 25 ms，响度误差 ≤ 0.1 LU，真峰值 ≤ 目标。
 // 用法：node packages/audio/bench.mjs [--json]
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
@@ -16,14 +16,14 @@ import { master } from './master.mjs';
 
 const SAMPLE_RATE = 48000;
 const SECONDS = 10;
-const BUDGET_MS = 25;
-const LU_TOLERANCE = 0.2;
+const BUDGET_MS = 15;
+const LU_TOLERANCE = 0.1;
 const TARGET_LUFS = -14;
 const TARGET_TRUE_PEAK = -1;
 const WARMUP = 2;
 const ROUNDS = 7;
 /** 稠密宽带白噪声的最坏情况预算：比基线 282 ms 低一个数量级以上。 */
-const DENSE_BUDGET_MS = 28.2;
+const DENSE_BUDGET_MS = 25;
 
 const FFMPEG = ffmpegPath;
 
@@ -139,8 +139,8 @@ const report = {
 const failures = [];
 if (best > BUDGET_MS) failures.push(`母带耗时 ${best.toFixed(3)} ms 超过预算 ${BUDGET_MS} ms`);
 if (result.truePeak > TARGET_TRUE_PEAK) failures.push(`真峰值 ${result.truePeak.toFixed(3)} dBTP 超过 ${TARGET_TRUE_PEAK} dBTP`);
-if (!Number.isFinite(result.integrated) || Math.abs(result.integrated - TARGET_LUFS) > 0.2) {
-  failures.push(`母带响度 ${result.integrated} LUFS 偏离目标 ${TARGET_LUFS} LUFS 超过 0.2 LU`);
+if (!Number.isFinite(result.integrated) || Math.abs(result.integrated - TARGET_LUFS) > LU_TOLERANCE) {
+  failures.push(`母带响度 ${result.integrated} LUFS 偏离目标 ${TARGET_LUFS} LUFS 超过 ${LU_TOLERANCE} LU`);
 }
 if (!cross) {
   failures.push('本机 ffmpeg ebur128 没有交出汇总，无法交叉核对');
@@ -156,8 +156,8 @@ if (dense.best > DENSE_BUDGET_MS) {
 if (dense.result.truePeak > TARGET_TRUE_PEAK) {
   failures.push(`稠密宽带白噪声真峰值 ${dense.result.truePeak.toFixed(3)} dBTP 超过 ${TARGET_TRUE_PEAK} dBTP`);
 }
-if (!Number.isFinite(dense.result.integrated) || Math.abs(dense.result.integrated - TARGET_LUFS) > 0.2) {
-  failures.push(`稠密宽带白噪声母带响度 ${dense.result.integrated} LUFS 偏离目标 ${TARGET_LUFS} LUFS 超过 0.2 LU`);
+if (!Number.isFinite(dense.result.integrated) || Math.abs(dense.result.integrated - TARGET_LUFS) > LU_TOLERANCE) {
+  failures.push(`稠密宽带白噪声母带响度 ${dense.result.integrated} LUFS 偏离目标 ${TARGET_LUFS} LUFS 超过 ${LU_TOLERANCE} LU`);
 }
 if (!denseCross) {
   failures.push('本机 ffmpeg ebur128 没有交出稠密宽带白噪声的汇总，无法交叉核对');

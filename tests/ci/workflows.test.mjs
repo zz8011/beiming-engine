@@ -1055,8 +1055,10 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 九片测
   // 3) 真实源码扫描 + suite.json requires 核对每个域的 browser / ffmpeg 依赖，验证域划分严格符合真实能力需求
   const infoByDomain = new Map();
   for (const s of allSuites) {
-    if (!infoByDomain.has(s.domain)) infoByDomain.set(s.domain, { files: [], config: { requires: s.requires || [] } });
-    infoByDomain.get(s.domain).files.push(...s.files);
+    if (!infoByDomain.has(s.domain)) infoByDomain.set(s.domain, { files: [], config: { requires: [] } });
+    const info = infoByDomain.get(s.domain);
+    info.config.requires = [...new Set([...info.config.requires, ...(s.requires ?? [])])];
+    info.files.push(...s.files);
   }
   for (const [domain, info] of [...infoByDomain.entries()].sort()) {
     const deps = domainMediaDeps(info.files, info.config);

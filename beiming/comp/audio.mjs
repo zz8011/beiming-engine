@@ -490,9 +490,10 @@ export function nextMasterRetry(cur, levels, { loudness, truePeak }) {
     return retry;
   }
   if (finite.length && Number.isFinite(cur.integrated)) {
-    let worst = finite[0];
-    for (const m of finite) if (Math.abs(m.integrated - loudness) > Math.abs(worst.integrated - loudness)) worst = m;
-    retry.gainDb = Math.min(MAX_GAIN_DB, cur.gainDb + (loudness - worst.integrated));
+    const readings = finite.map(m => m.integrated);
+    const midpoint = (Math.min(...readings) + Math.max(...readings)) / 2;
+    retry.ceilingDb = cur.ceilingDb;
+    retry.gainDb = Math.min(MAX_GAIN_DB, cur.gainDb + Math.max(-3, Math.min(3, loudness - midpoint)));
   }
   return retry;
 }

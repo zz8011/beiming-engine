@@ -4,15 +4,10 @@
 //   1. 30 分钟 10 镜头的 24000/1001 与 30000/1001，全局采样点与精确有理数的总误差 < 1 sample。
 //   2. pcenter 锚点回推越过第 0 帧必产显式结构化诊断，不静默截断。
 //   3. 0.2 s 短瞬态 / 直流偏移 / 纯静音不爆增益，真峰值严格 ≤ targetTruePeak。
-//   4. 与本机 FFmpeg ebur128 实测响度误差 ≤ 0.2 LU。
+//   4. 实际 WAV / AAC 的交叉核对位于 beiming/comp/audio-meter.test.mjs。
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { nextMasterRetry, mixEvents, writeWav } from '../../beiming/comp/audio.mjs';
-import { tools } from '../../beiming/comp/tool.mjs';
+import { nextMasterRetry, mixEvents } from '../../beiming/comp/audio.mjs';
 import { measureLoudness } from '../../packages/audio/bs1770.mjs';
 import { MAX_GAIN_DB, master } from '../../packages/audio/master.mjs';
 import { anchorStart, filmSampleCount, frameToSample, parseRational } from '../../packages/audio/timeline.mjs';
@@ -20,19 +15,6 @@ import { anchorStart, filmSampleCount, frameToSample, parseRational } from '../.
 const SAMPLE_RATE = 48000;
 const TARGET_LUFS = -14;
 const TARGET_TRUE_PEAK = -1;
-
-function ffmpegEbur128(file) {
-  const res = spawnSync(tools().ffmpeg, ['-hide_banner', '-nostdin', '-nostats', '-f', 'wav', '-i', file, '-map', '0:a:0',
-    '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' });
-  if (res.error) throw new Error(`本机没有可用的 ffmpeg（${tools().ffmpeg}），INV-03 的 ebur128 交叉核对跑不了：${res.error.message}`);
-  if (res.status !== 0) throw new Error(`ffmpeg ebur128 退出码 ${res.status}：${res.stderr}`);
-  const summary = res.stderr.slice(res.stderr.lastIndexOf('Summary:'));
-  const i = /\bI:\s*(-?[\d.]+|-inf|nan)\s*LUFS/.exec(summary);
-  const p = /True peak:\s*\n\s*Peak:\s*(-?[\d.]+|-inf)\s*dBFS/.exec(summary);
-  if (!i || !p) throw new Error(`ebur128 没有交出汇总：${summary}`);
-  const val = (s) => (s === '-inf' || s === 'nan' ? -Infinity : Number(s));
-  return { integrated: val(i[1]), truePeak: val(p[1]) };
-}
 
 describe('INV-03 非整帧率音画漂移', () => {
   for (const fps of ['24000/1001', '30000/1001']) {
@@ -159,12 +141,12 @@ describe('INV-03 AAC 预检重试契约', () => {
   });
 
   test('只有响度偏差：按 AAC 实测值平移增益，不按已达标的 WAV 读数原地空转', () => {
-    const cur = { ceilingDb: -2.6, gainDb: 6, integrated: -14.01 };
+    const cur = { ceilingDb: -4.1, gainDb: 6, integrated: -14.01 };
     const levels = [{ integrated: -15.6, truePeak: -4 }, { integrated: -15.4, truePeak: -4.2 }];
     const retry = nextMasterRetry(cur, levels, target);
-    assert.deepEqual(retry, { loudness: -14, truePeak: -1, gainDb: 6 + 1.6 });
+    assert.deepEqual(retry, { loudness: -14, truePeak: -1, ceilingDb: -4.1, gainDb: 7.5 });
     const byWav = cur.gainDb + (target.loudness - cur.integrated);
-    assert.ok(retry.gainDb - byWav > 1.5, `按 WAV 平移只会挪 ${byWav - cur.gainDb} dB，六轮也补不回来`);
+    assert.ok(Math.abs(retry.gainDb - byWav - 1.49) < 1e-9);
   });
 
   test('AAC 实测不可量（非有限数）时不动增益', () => {
@@ -196,36 +178,5 @@ describe('INV-03 AAC 预检重试契约', () => {
     assert.ok(attempts >= 1 && attempts <= 3, `应在前三轮内收敛，实际重试 ${attempts} 轮`);
     assert.ok(new Set(ceilings).size === ceilings.length, '每轮天花板都必须真的变化');
     assert.ok(fakeAac(cur).truePeak <= target.truePeak);
-  });
-});
-
-describe('INV-03 与 FFmpeg ebur128 交叉核对', () => {
-  test('10 s 立体声母带：响度误差 ≤ 0.2 LU，真峰值 ≤ 目标', (t) => {
-    const n = SAMPLE_RATE * 10;
-    const left = new Float32Array(n), right = new Float32Array(n);
-    let seed = 0x51ed270b;
-    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
-    for (let i = 0; i < n; i++) {
-      const time = i / SAMPLE_RATE;
-      const burst = 0.5 + 0.5 * Math.sin(2 * Math.PI * 0.7 * time);
-      left[i] = 0.22 * Math.sin(2 * Math.PI * 440 * time) + 0.12 * burst * rnd();
-      right[i] = 0.2 * Math.sin(2 * Math.PI * 997 * time + 0.4) + 0.1 * burst * rnd();
-      if (i % 48000 < 96) { left[i] += 0.55; right[i] += 0.5; }
-    }
-    const input = measureLoudness(left, right);
-    const result = master({ left, right }, { loudness: TARGET_LUFS, truePeak: TARGET_TRUE_PEAK });
-    const dir = mkdtempSync(join(tmpdir(), 'beiming-inv03-'));
-    try {
-      const file = join(dir, 'master.wav');
-      writeFileSync(file, writeWav({ left: result.left, right: result.right }));
-      const ff = ffmpegEbur128(file);
-      const err = Math.abs(ff.integrated - result.integrated);
-      t.diagnostic(`输入 ${input.integrated.toFixed(3)} LUFS / ${input.truePeak.toFixed(3)} dBTP；母带 ${result.integrated.toFixed(3)} LUFS / ${result.truePeak.toFixed(3)} dBTP；ffmpeg ${ff.integrated} LUFS / ${ff.truePeak} dBTP`);
-      assert.ok(err <= 0.2, `与 ffmpeg ebur128 响度误差 ${err.toFixed(3)} LU 超过 0.2 LU`);
-      assert.ok(ff.truePeak <= TARGET_TRUE_PEAK, `ffmpeg 实测真峰值 ${ff.truePeak} dBTP 超过 ${TARGET_TRUE_PEAK}`);
-      assert.ok(Math.abs(result.integrated - TARGET_LUFS) <= 0.2, `母带响度 ${result.integrated} LUFS 偏离目标 ${TARGET_LUFS}`);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

@@ -12,10 +12,10 @@
 //   4. 限幅在 48 kHz 采样域压的是采样峰值，采样点之间仍可能过冲：限幅生效时真峰值允许高出天花板至多 0.5 dB，
 //      再超就把超出量折成整体回缩。回缩量提前并入响度目标（身体先收敛到 目标+回缩量，最后一遍整体缩放），
 //      避免「回缩掉响度 → 增益补偿 → 真峰值又超」的来回振荡。最终真峰值严格 ≤ targetTruePeak − 0.25（给 AAC 再量化留头）。
-//      回缩后重新实测响度与真峰值：逐点限幅增益不是常数，回缩后的读数不能靠平移推出来。
+//      回缩后按实际缩放重新应用响度双门限；真峰值随整体增益线性缩放。
 //   全零静音原样返回（silent: true）。
 //   校验 Fail-Closed：采样率必须是有限正数，lookahead 必须是非负整数，任何 NaN / ±Infinity 样本立即抛错。
-import { OVERSAMPLE, TAPS_PER_PHASE, integratedLoudness, truePeakDb } from './bs1770.mjs';
+import { OVERSAMPLE, TAPS_PER_PHASE, computeBlockEnergies, gatedLoudnessFromEnergies, limitedPeakMeter, truePeakDb, validatePeakOptions } from './bs1770.mjs';
 
 export const LIMITER_MARGIN_DB = 1.6;
 /** 前瞻长度（采样点）。48 kHz 下 1 ms。 */
@@ -42,15 +42,10 @@ function assertStereo(left, right) {
 /** 采样峰值；顺带做有限性校验，脏样本绝不让它伪装成「静音」。 */
 function samplePeak(left, right) {
   let peak = 0;
-  let bad = 0;
   for (let i = 0; i < left.length; i++) {
-    const a = Math.abs(left[i]);
-    const b = Math.abs(right[i]);
-    bad += a - a + (b - b);
-    if (a > peak) peak = a;
-    if (b > peak) peak = b;
+    peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
   }
-  if (bad - bad !== 0) {
+  if (!Number.isFinite(peak)) {
     for (let i = 0; i < left.length; i++) {
       if (left[i] - left[i] !== 0) throw new Error(`左声道在样本 ${i} 处不是有限数（${left[i]}）`);
       if (right[i] - right[i] !== 0) throw new Error(`右声道在样本 ${i} 处不是有限数（${right[i]}）`);
@@ -157,12 +152,12 @@ function limiterGain(left, right, preGain, ceiling, lookahead) {
   return { gain, ranges };
 }
 
-function render(left, right, gainDb, ceiling, lookahead) {
+function render(left, right, gainDb, ceiling, lookahead, samplePeakIn) {
   const n = left.length;
   const outL = new Float32Array(n);
   const outR = new Float32Array(n);
   const pre = dbToLin(gainDb);
-  const limited = limiterGain(left, right, pre, ceiling, lookahead);
+  const limited = samplePeakIn * pre > ceiling && limiterGain(left, right, pre, ceiling, lookahead);
   if (!limited) {
     for (let i = 0; i < n; i++) { outL[i] = left[i] * pre; outR[i] = right[i] * pre; }
     return { left: outL, right: outR, limited: false };
@@ -175,7 +170,7 @@ function render(left, right, gainDb, ceiling, lookahead) {
       outR[i] *= gain[i];
     }
   }
-  return { left: outL, right: outR, limited: true };
+  return { left: outL, right: outR, limited: true, ranges };
 }
 
 function scaleInPlace(out, factor) {
@@ -194,8 +189,11 @@ export function master(stereo, options = {}) {
     lookahead = LOOKAHEAD, ceilingDb: fixedCeilingDb, gainDb: fixedGainDb,
   } = options;
   if (!Number.isFinite(loudness) || !Number.isFinite(truePeak)) {
-    throw new Error(`audio.loudness、audio.truePeak 必须是有限数，给的是 ${loudness} 与 ${truePeak}`);
+    throw new RangeError(`audio.loudness、audio.truePeak 必须是有限数，给的是 ${loudness} 与 ${truePeak}`);
   }
+  validatePeakOptions(oversample, tapsPerPhase);
+  if (fixedCeilingDb !== undefined && !Number.isFinite(fixedCeilingDb)) throw new RangeError('ceilingDb 必须是有限数');
+  if (fixedGainDb !== undefined && !Number.isFinite(fixedGainDb)) throw new RangeError('gainDb 必须是有限数');
   if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
     throw new Error(`采样率必须是有限正数，给的是 ${sampleRate}`);
   }
@@ -224,7 +222,8 @@ export function master(stereo, options = {}) {
     };
   }
 
-  const inputLoudness = integratedLoudness(left, right, sampleRate);
+  const inputBlocks = computeBlockEnergies(left, right, sampleRate);
+  const inputLoudness = gatedLoudnessFromEnergies(inputBlocks);
   const passes = [{ step: 'measure', gainDb: 0, integrated: inputLoudness, truePeak: null }];
   let gainDb;
   if (fixedGainDb !== undefined) {
@@ -251,49 +250,68 @@ export function master(stereo, options = {}) {
   let peak = -Infinity;
   let pendingTrim = 0;
   let inputPeakDb = null;
+  let outputBlocks;
+  let appliedGainDb;
+  let lastGain;
+  let lastLevel;
+  let limitedPeak;
   for (let round = 1; round <= MAX_ROUNDS; round++) {
-    out = null;
+    appliedGainDb = gainDb;
     const pre = dbToLin(gainDb);
-    // 纯线性增益就够用时，响度与真峰值都精确平移 gainDb，不必整段二次重测。
+    out = null;
     if (inputPeak * pre <= ceiling) {
       if (inputPeakDb === null) inputPeakDb = truePeakDb(left, right, tpOptions);
-      if (inputPeakDb + gainDb <= ceilingDb) {
-        out = render(left, right, gainDb, ceiling, lookahead);
-        measured = Number.isFinite(inputLoudness) ? inputLoudness + gainDb : inputLoudness;
-        peak = inputPeakDb + gainDb;
+      outputBlocks = inputBlocks;
+      measured = gatedLoudnessFromEnergies(inputBlocks, 10 ** (gainDb / 10));
+      peak = inputPeakDb + gainDb;
+    } else {
+      out = render(left, right, gainDb, ceiling, lookahead, inputPeak);
+      outputBlocks = computeBlockEnergies(out.left, out.right, sampleRate);
+      measured = gatedLoudnessFromEnergies(outputBlocks);
+      if (oversample === OVERSAMPLE && tapsPerPhase === TAPS_PER_PHASE) {
+        limitedPeak ??= limitedPeakMeter(left, right);
+        peak = limitedPeak(out, pre);
+      } else {
+        peak = truePeakDb(out.left, out.right, tpOptions);
       }
     }
-    if (out === null) {
-      out = render(left, right, gainDb, ceiling, lookahead);
-      measured = integratedLoudness(out.left, out.right, sampleRate);
-      peak = truePeakDb(out.left, out.right, tpOptions);
-    }
     passes.push({ step: `limit-${round}`, gainDb, integrated: measured, truePeak: peak });
-    const tpTarget = Math.min(truePeak - TRIM_GUARD_DB, out.limited ? ceilingDb + TP_CEILING_GUARD_DB : Infinity);
+    const tpTarget = Math.min(truePeak - TRIM_GUARD_DB, out?.limited ? ceilingDb + TP_CEILING_GUARD_DB : Infinity);
     pendingTrim = peak > tpTarget ? peak - tpTarget : 0;
-    if (fixedGainDb !== undefined || !Number.isFinite(measured)) break;
+    if (round === MAX_ROUNDS || fixedGainDb !== undefined || !Number.isFinite(measured)) break;
     // 回缩量提前并入响度目标：身体收敛到 目标+回缩量，循环结束后的整体回缩正好把响度带回目标。
-    const error = loudness + pendingTrim - measured;
+    const level = pendingTrim > 0
+      ? gatedLoudnessFromEnergies(outputBlocks, 10 ** (((out?.limited ? 0 : gainDb) - pendingTrim) / 10))
+      : measured;
+    if (!Number.isFinite(level)) break;
+    const error = loudness - level;
     if (Math.abs(error) <= CONVERGE_LU) break;
     if (gainDb >= MAX_GAIN_DB && error > 0) break;
-    // 瞬态已经顶死天花板而响度还差很多：每轮抬 0.3 dB 天花板，逐步使用预留余量。
-    if (fixedCeilingDb === undefined && round >= 3 && error > 0.5 && out.limited
+    if (out?.limited && pendingTrim > 0.05) {
+      ceiling *= dbToLin(-pendingTrim);
+      lastGain = undefined;
+    } else if (fixedCeilingDb === undefined && round >= 3 && error > 0.5 && out?.limited
         && peak >= ceilingDb - CEILING_HEADROOM_DB && ceilingDb < ceilingCap - 1e-9) {
-      ceilingDb = Math.min(ceilingCap, ceilingDb + CEILING_HEADROOM_DB);
-      ceiling = dbToLin(ceilingDb);
+      const headroom = Math.min(ceilingCap - ceilingDb, CEILING_HEADROOM_DB);
+      ceilingDb += headroom;
+      ceiling *= dbToLin(headroom);
     }
-    const next = gainDb + error;
+    const slope = lastGain === undefined ? 1 : (level - lastLevel) / (gainDb - lastGain);
+    const next = gainDb + error / (slope > 0.1 && slope < 1 ? slope : 1);
+    lastLevel = level;
+    lastGain = gainDb;
     if (next > MAX_GAIN_DB) clampDiagnostic(next);
     gainDb = Math.min(MAX_GAIN_DB, next);
   }
 
   let integrated = measured;
   let truePeakOut = peak;
+  gainDb = appliedGainDb - pendingTrim;
+  if (!out) out = render(left, right, appliedGainDb, ceiling, lookahead, inputPeak);
   if (pendingTrim > 0) {
     scaleInPlace(out, dbToLin(-pendingTrim));
-    integrated = integratedLoudness(out.left, out.right, sampleRate);
-    truePeakOut = truePeakDb(out.left, out.right, tpOptions);
-    gainDb -= pendingTrim;
+    integrated = gatedLoudnessFromEnergies(outputBlocks, 10 ** ((out.limited ? -pendingTrim : gainDb) / 10));
+    truePeakOut = peak - pendingTrim;
     passes.push({ step: 'true-peak-trim', gainDb, integrated, truePeak: truePeakOut });
   }
   return { left: out.left, right: out.right, passes, integrated, truePeak: truePeakOut, silent: false, ceilingDb, gainDb, diagnostics };

@@ -20,6 +20,89 @@ function tone(amp, seconds = 10, freq = 1000) {
 /** 双声道 1 kHz 正弦在幅度 a 下的积分响度：K-weighting 在 1 kHz 约 +0.698 dB，恰好抵掉 −0.691 的偏移，LUFS ≈ 20·log10(a) */
 const ampForLufs = (lufs) => 10 ** (lufs / 20);
 
+test('master reapplies both gates after linear gain and reports delivered samples', () => {
+  for (const [segments, options, expected] of [
+    [[[0.5, -45], [1.5, -67], [8, -71]], {}, -14],
+    [[[2, -75]], { gainDb: 30 }, -44.993],
+    [[[2, -65]], { gainDb: -10 }, -Infinity],
+    [[[2, -65]], { loudness: -72 }, -Infinity],
+    [[[5, -65], [5, -71]], { loudness: -24 }, -27.030],
+  ]) {
+    const channel = new Float32Array(segments.reduce((sum, [seconds]) => sum + seconds, 0) * SR);
+    let offset = 0;
+    for (const [seconds, level] of segments) {
+      channel.set(tone(ampForLufs(level), seconds), offset);
+      offset += seconds * SR;
+    }
+    const result = master({ left: channel, right: channel }, options);
+    assert.equal(result.silent, false);
+    const level = measureLoudness(result.left, result.right).integrated;
+    if (expected === -Infinity) {
+      assert.equal(result.integrated, expected);
+      assert.equal(level, expected);
+    } else {
+      assert.ok(Math.abs(level - result.integrated) < 1e-5);
+      assert.ok(Math.abs(level - expected) < 0.05);
+    }
+  }
+});
+
+test('invalid DSP options fail on empty, silent and audible input', () => {
+  for (const channel of [new Float32Array(), new Float32Array(1), Float32Array.of(0.1)]) {
+    for (const key of ['loudness', 'truePeak', 'gainDb', 'ceilingDb', 'oversample', 'tapsPerPhase']) {
+      for (const value of [NaN, Infinity, -Infinity]) {
+        assert.throws(() => master({ left: channel, right: channel }, { [key]: value }), RangeError);
+      }
+    }
+    for (const key of ['oversample', 'tapsPerPhase']) {
+      for (const value of [0, -1, 0.5]) {
+        assert.throws(() => truePeakLinear(channel, channel, { [key]: value }), RangeError);
+        assert.throws(() => master({ left: channel, right: channel }, { [key]: value }), RangeError);
+      }
+    }
+  }
+  for (const beta of [NaN, -1, Infinity]) assert.throws(() => designPolyphase(4, 12, beta), RangeError);
+});
+
+test('when the tenth limiter pass misses its target, gainDb matches the delivered quiet segment', () => {
+  const channel = Float32Array.from({ length: SR }, (_, index) =>
+    (index % 24000 < 512 ? 0.9 : 0.002) * Math.sin(index * 1.23));
+  const result = master({ left: channel, right: channel }, { loudness: -16, ceilingDb: -5 });
+  assert.ok(result.passes.some(pass => pass.step === 'limit-10'));
+  assert.ok(Math.abs(result.integrated + 16) > 0.05);
+  assert.ok(Math.abs(20 * Math.log10(result.left[10000] / channel[10000]) - result.gainDb) < 1e-5);
+  const direct = measureLoudness(result.left, result.right);
+  assert.ok(Math.abs(direct.truePeak - result.truePeak) < 1e-5);
+});
+
+test('folded and pruned peak agrees with full scalar convolution across block boundaries', () => {
+  const phases = designPolyphase();
+  let seed = 8675309;
+  for (const length of [1, 3, 5, 6, 11, 257, 1025, 4800]) {
+    const channel = Float32Array.from({ length }, (_, index) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return (seed / 2147483648 - 1) * (index % 256 === 0 ? 1 : 0.09);
+    });
+    if (length > 256) channel.set([-0.99, 0.99, 0.99, -0.99], 253);
+    let reference = Math.max(...channel.map(Math.abs));
+    for (let index = 0; index < length - 1; index++) {
+      for (const phase of phases.slice(1)) {
+        const value = phase.reduce((sum, weight, tap) => sum + weight * (channel[Math.abs(index - 5 + tap)] ?? 0), 0);
+        reference = Math.max(reference, Math.abs(value));
+      }
+    }
+    assert.ok(Math.abs(truePeakLinear(channel, channel) - reference) < 1e-10);
+  }
+});
+
+test('frameToSample rejects out-of-range subframes and unsafe result conversions', () => {
+  for (const sub of [-0.01, 1, 1.01]) assert.throws(() => frameToSample(1, sub, '24/1'), RangeError);
+  for (const frame of [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) {
+    assert.throws(() => frameToSample(frame, 0, '24/1'), RangeError);
+    assert.equal(frameToSample(frame, 0, '48000/1'), frame);
+  }
+});
+
 describe('bs1770：K-weighting 系数', () => {
   test('48 kHz 下与 ITU-R BS.1770-4 表 1 的系数一致到 1e-5', () => {
     const [shelf, rlb] = kWeightingFilters(SR);
