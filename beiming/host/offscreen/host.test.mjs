@@ -177,6 +177,38 @@ test('open 在 import 或 build 抛错时会释放 renderer，并在锁退出后
   assert.equal(spies.counts().rendererDisposeCalls, 3);
 });
 
+test('open 初始化期间宿主关闭时拒绝登记会话并释放全部新会话资源', async (t) => {
+  const spies = await setupOffscreenSpies(t);
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-offscreen-open-close-race-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let notifyBuildStarted, releaseBuild;
+  const buildStarted = new Promise((resolve) => { notifyBuildStarted = resolve; });
+  const buildGate = new Promise((resolve) => { releaseBuild = resolve; });
+  globalThis.__offscreenOpenCloseRace = { buildGate, notifyBuildStarted, disposeCalls: 0 };
+  t.after(() => { delete globalThis.__offscreenOpenCloseRace; });
+  await writeFile(join(dir, 'gated.shot.mjs'), `
+    export async function build({ THREE }) {
+      const race = globalThis.__offscreenOpenCloseRace;
+      race.notifyBuildStarted();
+      await race.buildGate;
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+      return { scene, camera, entities: {}, state() {}, dispose() { race.disposeCalls++; } };
+    }
+  `);
+  const host = await openOffscreenHost();
+  const opening = host.open(makeInput('gated.shot.mjs'), { filmDir: dir });
+  await buildStarted;
+  await host.close();
+  releaseBuild();
+  await assert.rejects(opening, /离屏实验宿主已关闭/);
+  assert.equal(globalThis.__offscreenOpenCloseRace.disposeCalls, 1);
+  const counts = spies.counts();
+  assert.equal(counts.rtDisposeCalls, 1);
+  assert.equal(counts.rendererDisposeCalls, 1);
+  assert.equal(counts.deviceDestroyCalls, 1);
+});
+
 test('session.close 与 host.close 在 loaded.dispose 抛错时仍释放 rt、renderer、其余会话并销毁 device', async (t) => {
   const spies = await setupOffscreenSpies(t);
   const dir = await mkdtemp(join(tmpdir(), 'beiming-offscreen-close-'));

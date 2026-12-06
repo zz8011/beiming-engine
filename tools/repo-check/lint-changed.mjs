@@ -245,6 +245,7 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
     }
   }
   const runCwd = snap ? snap.dir : absRoot;
+  const reportFile = (file) => path.relative(fs.realpathSync(runCwd), path.resolve(runCwd, file)).replaceAll('\\', '/');
 
   try {
     if (jsFiles.length > 0) {
@@ -268,7 +269,7 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         for (const msg of item.messages ?? []) {
           if (msg.severity === 2) {
             errors.push({
-              file: path.relative(runCwd, item.filePath).replaceAll('\\', '/'),
+              file: reportFile(item.filePath),
               line: msg.line ?? 0,
               rule: msg.ruleId ?? 'parse-error',
               message: msg.message,
@@ -299,7 +300,7 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         return { ...report, ok: false, exitCode: 1, error };
       }
       const errors = parsed.map((item) => ({
-        file: path.relative(runCwd, item.filename).replaceAll('\\', '/'),
+        file: reportFile(item.filename),
         line: item.location?.row ?? 0,
         rule: item.code ?? 'ruff',
         message: item.message,

@@ -384,6 +384,20 @@ jobs:
         run: npm ci
       - name: 安装 ruff（按哈希固定，只用于 lint 报告）
         run: python -m pip install --require-hashes -r tests/ci/requirements-lint.txt
+      - name: 改动文件静态检查（Fail-Closed）
+        env:
+          PR_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          PUSH_BEFORE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          LINT_BASE="$PR_BASE_SHA"
+          if [ -z "$LINT_BASE" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            LINT_BASE="$PUSH_BEFORE_SHA"
+          fi
+          if [ -n "$LINT_BASE" ]; then
+            node tools/repo-check/lint-changed.mjs --base "$LINT_BASE"
+          else
+            node tools/repo-check/lint-changed.mjs
+          fi
       - name: 生成离线演示的字体子集并核对哈希
         env:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}

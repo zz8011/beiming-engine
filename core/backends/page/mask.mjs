@@ -53,6 +53,11 @@ export function copyMasked(target, offset, source, key) {
   const masker = maskers.get(target.buffer);
   const shared = target.buffer === source.buffer;
   const length = source.length;
+  const targetStart = target.byteOffset + offset;
+  const sourceStart = source.byteOffset;
+  if (shared && targetStart !== sourceStart && targetStart < sourceStart + length && sourceStart < targetStart + length) {
+    throw new RangeError('掩码源与目标在同一底层缓冲上重叠');
+  }
   if ((!shared || !masker) && nativeMask && length >= 64) {
     encodedKey.writeUInt32LE(key >>> 0);
     nativeMask(source, encodedKey, target, offset, length);
