@@ -14,10 +14,13 @@ import { planFrame, planOpen, planQuery, planRender, SourceError } from '../../s
 import { coverage2x, HALF_FLOATS } from '../../sources/three/source.js';
 import { writeExr } from '../../verify/exr/exr.mjs';
 import { planProbe, planProbes, withProbeCaps } from '../../sources/scene-probe-plan.mjs';
+import { createBinaryFrameChannel } from '../../../core/backends/page/binary-channel.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 // 页面只拿得到这两处：本系统的代码，和 0.187.0 的 three；另外只读放行仓库锁定的字体子集（fonts/ 下的 woff2，以及 routes/c-style/fonts/ 下的 woff2 与 fonts.json，许可和脚本拿不到）
 const SERVED = ['beiming/', 'node_modules/three-webgpu/build/'];
+// 前置兼容 core/kernel/ 挂载点：只放行 .js/.mjs，符号链接与扩展名照旧过 realpathSync.native 校验
+const KERNEL = 'core/kernel/';
 const FONTS = 'fonts/', TITLE_FONTS = 'routes/c-style/fonts/';
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.woff2': 'font/woff2' };
 // 带错误码的错在页面里换成普通对象再过来：错误码过不了页面和 node 之间的序列化
@@ -60,6 +63,7 @@ export function resolveServed(urlPath, repo = REPO) {
   const abs = resolve(repo, path);
   const at = relative(repo, abs).split(sep).join('/'), ext = extname(abs);
   const dir = (MIME[ext] && SERVED.find((d) => at.startsWith(d)))
+    || ((ext === '.js' || ext === '.mjs') && at.startsWith(KERNEL) && KERNEL)
     || (ext === '.woff2' && at.startsWith(FONTS) && FONTS)
     || ((ext === '.woff2' || at === `${TITLE_FONTS}fonts.json`) && at.startsWith(TITLE_FONTS) && TITLE_FONTS);
   if (!dir) return null;
@@ -73,18 +77,23 @@ export function resolveServed(urlPath, repo = REPO) {
 
 /** 起本机静态服务（只绑 127.0.0.1）。repo 是仓库根，只有测试会换 */
 export async function startServer(repo = REPO) {
+  const frameChannel = createBinaryFrameChannel();
   const server = createServer(async (req, res) => {
+    if (await frameChannel.handle(req, res)) return;
     if (req.url === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE);
     const file = resolveServed(req.url, repo);
     const body = file && await readFile(file).catch(() => null);
     if (!body) return res.writeHead(404).end();
     res.writeHead(200, { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' }).end(body);
   });
+  server.on('connection', (socket) => socket.setNoDelay(true));
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   let closing = null;
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
+    frameChannel,
     close: () => (closing ??= new Promise((ok) => {
+      frameChannel.clear();
       if (!server.listening) return ok();
       server.close(ok);
       server.closeIdleConnections?.();
@@ -204,8 +213,9 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
         // 进页面之前先在这边判一遍：Date、Map 这类实例过序列化会变成 {}，显式 null 也不能被吞成没写。
         // 进页面的是判过的那份纯数据快照，不是调用方的原对象：原型上的值、不可枚举的键过序列化会丢，两边要读到同一份
         const { renderOpts } = planRender(CAPS, input.shot, input.output.size, env.tier, opts, want, locked);
+        const transferId = server.frameChannel.newId();
         const res = await raceAbort(
-          page.evaluate(([frame, o, w, p]) => window.__session.render(frame, o, w, p), [f, renderOpts, want, probes]),
+          page.evaluate(([frame, o, w, p, frameBase]) => window.__session.render(frame, o, w, p, { frameBase }), [f, renderOpts, want, probes, `${server.origin}/__beiming/frame/${transferId}`]),
           effRenderSignal,
         );
         effRenderSignal?.throwIfAborted();
@@ -213,7 +223,7 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
         const dir = `r${pad(renders++, 3)}-f${pad(f, 4)}`, layers = {}, channels = {};
         const save = async (file, bytes) => { await writeFile(join(env.workspace, file), bytes); return { file, hash: `sha256:${sha256(bytes)}` }; };
         for (const [name, l] of Object.entries(res.layers)) {
-          const bytes = Buffer.from(l.base64, 'base64');
+          const bytes = server.frameChannel.take(transferId, l.transfer);
           await mkdir(join(env.workspace, dir), { recursive: true });
           const { file, hash } = await save(`${dir}/${name}.${l.type}`, bytes);
           layers[name] = { file, shape: [l.size[1], l.size[0], l.components.length], components: l.components, hash };
@@ -226,11 +236,11 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
         if (!res.extra) return { meta: res.meta, layers };
 
         // 场景参考通路：页面送出来的半浮点成片解成数，连同这一帧的辅助层落成一个线性的 EXR（32 位浮点通道，不压缩）
-        const [w, h] = res.layers.color.size, half = typed(Uint16Array, Buffer.from(res.extra.rgba16f, 'base64'));
+        const [w, h] = res.layers.color.size, half = typed(Uint16Array, server.frameChannel.take(transferId, res.extra.rgba16f.transfer));
         ['R', 'G', 'B', 'A'].forEach((c, at) => { channels[`color.${c}`] = plane(half, 4, at, HALF_FLOATS); });
         let objectId2x;
         if (res.extra.objectId2x) {
-          const bytes = Buffer.from(res.extra.objectId2x, 'base64');
+          const bytes = server.frameChannel.take(transferId, res.extra.objectId2x.transfer);
           objectId2x = { ...await save(`${dir}/objectId2x.u32`, bytes), shape: [2 * h, 2 * w, 1], components: ['id'] };
           channels['objectId2x.coverage'] = coverage2x(channels['objectId.id'], typed(Uint32Array, bytes), [w, h]);
         }

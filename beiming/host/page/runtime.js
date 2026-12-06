@@ -23,12 +23,10 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
 const coded = (code, message) => Object.assign(new Error(message), { code });
 
-function base64(view) {
-  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+/** 帧数据原样发进本机二进制通道；TypedArray 不转字符串、不做 Base64。 */
+async function postBinaryFrame(url, data) {
+  const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: data });
+  if (!response.ok) throw new Error(`二进制帧发送失败（HTTP ${response.status}）：${await response.text()}`);
 }
 
 /**
@@ -355,14 +353,23 @@ export async function openSession({ input, env, filmBase, cards = {} }) {
     manifest: () => session.manifest(),
 
     /** 渲一帧。带错误码的错作为结果交回（错误码过得了页面和 node 之间那道序列化），别的错照常抛 */
-    async render(f, opts, want, probes = []) {
+    async render(f, opts, want, probes = [], transport) {
+      if (typeof transport?.frameBase !== 'string' || !transport.frameBase) throw new Error('页面渲染缺本机二进制帧通道');
       try {
         const res = await session.render(f, opts, want);
         const readings = probes.map((plan) => querySceneProbe(sceneLoaded, f, plan, res.meta.size));
-        const layers = {};
-        for (const [name, l] of Object.entries(res.layers)) layers[name] = { type: l.type, components: l.components, size: l.size, base64: base64(l.data) };
-        // 场景参考通路另交的（半浮点的成片、2 倍编号层）也编成 base64，宽高 node 一侧照颜色层的算
-        const extra = res.extra && Object.fromEntries(Object.entries(res.extra).map(([name, data]) => [name, base64(data)]));
+        const layers = {}, sends = [];
+        const send = (name, data) => sends.push(postBinaryFrame(`${transport.frameBase}/${name}`, data));
+        for (const [name, l] of Object.entries(res.layers)) {
+          send(name, l.data);
+          layers[name] = { type: l.type, components: l.components, size: l.size, transfer: name };
+        }
+        // 场景参考通路另交的半浮点成片与 2 倍编号层同样走二进制通道，宽高 node 一侧照颜色层算
+        const extra = res.extra && Object.fromEntries(Object.entries(res.extra).map(([name, data]) => {
+          send(name, data);
+          return [name, { transfer: name }];
+        }));
+        await Promise.all(sends);
         return { ok: true, meta: withProbeMeta(res.meta, readings), layers, ...(extra && { extra }) };
       } catch (e) {
         if (!e.code) throw e;

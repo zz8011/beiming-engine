@@ -4,19 +4,22 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import * as TSL from 'three-webgpu/tsl';
 import { renderingOf, SHOT_INPUT_EXAM } from '../../kernel/eval/input.mjs';
 import { stream, streamName } from '../../kernel/eval/rng.mjs';
 import { globalFrame } from '../../kernel/eval/time.mjs';
 import { caps, VERSION } from '../../sources/three/caps.mjs';
 import { resolveThreeHost, THREE_HOSTS } from '../../sources/three/hosts.mjs';
-import { planFrame, planOpen, planRender, SourceError } from '../../sources/three/plan.mjs';
+import { planFrame, planOpen, planQuery, planRender, SourceError } from '../../sources/three/plan.mjs';
 import { monotonicMs } from '../page/clock.js';
-import { clipStats, lumaStats, measureEntity, placeAnchors } from '../page/measure.js';
+import { answerQuery, clipStats, lumaStats, measureEntity, pickAnchors, placeAnchors } from '../page/measure.js';
+import { createWebGpuRenderBackend } from '../../../core/backends/webgpu/backend.mjs';
 
 const bad = (message) => new SourceError('usage.bad-argument', message);
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const hasExam = (v) => v === true || (typeof v === 'string' && v.trim().length > 0) || (isPlainObj(v) && Object.keys(v).length > 0);
 const META_KEYS = ['texts', 'anchors', 'readings'];
+const NO_HIT_DEPTH = 1e10;
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function pointsOf(loaded, name, THREE) {
@@ -40,6 +43,57 @@ function pointsOf(loaded, name, THREE) {
   });
   if (!points.length) throw new Error(`实体 ${name} 没有几何，量不出包围盒`);
   return points;
+}
+
+function createAuxPass(THREE, loaded, manifest) {
+  const idOf = new Map();
+  for (const e of [...manifest.entities].sort((a, b) => a.name.length - b.name.length)) {
+    loaded.entities[e.name].traverse((o) => { if (o.isMesh) idOf.set(o, e.id); });
+  }
+  const materials = new Map();
+  const materialFor = (id, instanced, source, respectVisible) => {
+    const visible = respectVisible ? source.visible !== false : true;
+    const key = `${id}/${instanced ? 1 : 0}/${source.side}/${visible ? 1 : 0}`;
+    if (!materials.has(key)) {
+      const idNode = TSL.uniform(id), passNode = TSL.uniform(0);
+      const normal = TSL.normalView.normalize().mul(TSL.select(TSL.frontFacing, 1, -1));
+      const material = new THREE.NodeMaterial();
+      material.colorNode = TSL.select(passNode.lessThan(0.5), TSL.vec4(TSL.positionView.z.negate(), idNode, 0, 1), TSL.vec4(normal, 1));
+      material.side = source.side;
+      material.visible = visible;
+      material.userData.passNode = passNode;
+      materials.set(key, material);
+    }
+    return materials.get(key);
+  };
+  const strangers = [];
+  loaded.scene.traverseVisible((o) => { if (o.isPoints || o.isLine || o.isSprite) strangers.push(o.name || o.type); });
+  if (strangers.length) throw new SourceError('contract.unsupported-object', `场景里有辅助层画不了的对象（${strangers.join('、')}）`);
+
+  return async function draw(renderer, target, size, pass) {
+    const swaps = [];
+    loaded.scene.traverseVisible((o) => {
+      if (!o.isMesh) return;
+      const original = o.material;
+      const replace = (m) => (m ? materialFor(idOf.get(o) ?? 0, Boolean(o.isInstancedMesh), m, Array.isArray(original)) : m);
+      swaps.push([o, original]);
+      o.material = Array.isArray(original) ? original.map(replace) : replace(original);
+    });
+    const clearColor = renderer.getClearColor(new THREE.Color()), clearAlpha = renderer.getClearAlpha();
+    for (const material of materials.values()) material.userData.passNode.value = pass;
+    renderer.setClearColor(0x000000, 0);
+    try {
+      target.setSize(size[0], size[1]);
+      renderer.setRenderTarget(target);
+      renderer.render(loaded.scene, loaded.camera);
+      return await renderer.readRenderTargetPixelsAsync(target, 0, 0, size[0], size[1]);
+    } finally {
+      for (const [o, original] of swaps) o.material = original;
+      renderer.setClearColor(clearColor, clearAlpha);
+      for (const material of materials.values()) material.dispose();
+      materials.clear();
+    }
+  };
 }
 
 function openGlProjection(camera, aspect, THREE) {
@@ -192,13 +246,7 @@ export async function openOffscreenHost(opts = {}) {
   const baseCaps = caps({}, { experimentalHosts: true });
   const CAPS = {
     ...baseCaps,
-    outputs: {
-      ...baseCaps.outputs,
-      depth: false,
-      objectId: false,
-      normal: false,
-    },
-    sceneQuery: [],
+    sceneQuery: ['bbox3d', 'anchor', 'belowGround'],
     modes: ['native-code'],
     metaNull: ['stats.noise', 'stats.tris', 'lights'],
   };
@@ -423,6 +471,40 @@ export async function openOffscreenHost(opts = {}) {
           colorF32 = Float32Array.from(sum, (v) => v / plan.subs.length);
           rgba = linearRgbaToUint8(colorF32);
         }
+        const layers = {};
+        const auxNames = ['depth', 'objectId', 'normal'].filter((name) => plan.layers.includes(name));
+        if (auxNames.length) {
+          applySub(plan.auxSub);
+          const drawAux = createAuxPass(THREE, loaded, manifest);
+          const pick = (px, channels) => {
+            const out = new Float32Array(px.length / 4 * channels.length);
+            for (let i = 0; i < out.length; i++) out[i] = px[Math.floor(i / channels.length) * 4 + channels[i % channels.length]];
+            return out;
+          };
+          if (auxNames.includes('depth') || auxNames.includes('objectId')) {
+            const tRead = monotonicMs();
+            const px = await drawAux(renderer, rt, [w, h], 0);
+            readbackMs += Math.max(0, monotonicMs() - tRead);
+            if (auxNames.includes('depth')) {
+              const depth = pick(px, [0]);
+              for (let i = 0; i < depth.length; i++) if (px[i * 4 + 3] === 0) depth[i] = NO_HIT_DEPTH;
+              layers.depth = { type: 'f32', components: ['Z'], data: depth };
+            }
+            if (auxNames.includes('objectId')) {
+              const ids = new Uint32Array(px.length / 4);
+              for (let i = 0; i < ids.length; i++) ids[i] = px[i * 4 + 1];
+              layers.objectId = { type: 'u32', components: ['id'], data: ids };
+            }
+          }
+          if (auxNames.includes('normal')) {
+            const tRead = monotonicMs();
+            const px = await drawAux(renderer, rt, [w, h], 1);
+            readbackMs += Math.max(0, monotonicMs() - tRead);
+            const normal = pick(px, [0, 1, 2]);
+            for (let i = 0; i < normal.length; i += 3) if (px[(i / 3) * 4 + 3] === 0) normal.fill(0, i, i + 3);
+            layers.normal = { type: 'f32', components: ['X', 'Y', 'Z'], data: normal };
+          }
+        }
         if (!sub0) {
           applySub(0);
           sub0 = captureSub0();
@@ -449,6 +531,7 @@ export async function openOffscreenHost(opts = {}) {
           height: h,
           rgba,
           colorF32,
+          layers,
           meta: {
             format: 'meta/0.1',
             film: input.film,
@@ -474,7 +557,6 @@ export async function openOffscreenHost(opts = {}) {
               version: VERSION,
               tier,
               backend: THREE_HOSTS.offscreen.backend,
-              experimental: true,
               samples: plan.pixelSamples,
             },
             timing: { stateMs, renderMs, readbackMs },
@@ -487,6 +569,20 @@ export async function openOffscreenHost(opts = {}) {
             ext: { 'three.experimental': true },
           },
         };
+      },
+
+      async query(f, q) {
+        if (sessionClosed || hostClosed) throw new Error('离屏实验会话已关闭');
+        planFrame(frames, f);
+        const plan = planQuery(CAPS, q, manifest.entities.map((e) => e.name));
+        loaded.state?.(f, 0);
+        loaded.scene.updateMatrixWorld(true);
+        loaded.camera.updateMatrixWorld(true);
+        if (plan.kind === 'anchor') {
+          const meta = typeof loaded.meta === 'function' ? (loaded.meta(f) ?? {}) : {};
+          return answerQuery('anchor', pickAnchors(Object.entries(meta.anchors ?? {}), plan.of));
+        }
+        return answerQuery(plan.kind, plan.of.map((name) => [name, pointsOf(loaded, name, THREE)]), plan.tol);
       },
 
       async close() {
@@ -548,3 +644,8 @@ export async function openOffscreenHost(opts = {}) {
 }
 
 export const startOffscreenSource = openOffscreenHost;
+
+/** 标准 RenderBackend 外形：Node + Dawn 离屏宿主经 core/backends/webgpu 交回 FramePacket。 */
+export function createOffscreenRenderBackend() {
+  return createWebGpuRenderBackend({ openHost: openOffscreenHost });
+}
