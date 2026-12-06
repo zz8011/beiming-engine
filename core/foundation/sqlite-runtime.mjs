@@ -5,7 +5,7 @@
 //   · importSqlite()：加载 node:sqlite，并屏蔽它那条已知的实验特性警告。
 // Node 22 / 24 上 node:sqlite 在第一次加载时会向 stderr 打一条 ExperimentalWarning，污染 CLI 与 stdio MCP 的输出。
 // 这里只在加载的那一刻拦下这一条已知的警告（SQLite is an experimental feature），其他警告照常发出，加载完就恢复。
-// 程序要完全不用 Atomics.wait 之类的阻塞等待：等锁交给 SQLite 自己的 busy_timeout，事务层的重试用异步退避。
+// 等锁交给 SQLite 自己的 busy_timeout，异步事务的重试用退避。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -35,7 +35,7 @@ function filterSqliteWarning(original) {
   };
 }
 
-export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS } = {}) {
+export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS, readOnly = false } = {}) {
   if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) throw new RangeError('invalid busyTimeoutMs');
   const original = process.emitWarning;
   let sqlite;
@@ -45,20 +45,22 @@ export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS } = {}
   } finally { process.emitWarning = original; }
   if (!sqlite) throw new SqliteRuntimeError('ENV_NODE_VERSION', '需要 Node 22.5 或更高版本');
   const deadline = performance.now() + busyTimeoutMs;
-  for (;;) {
-    const db = new sqlite.DatabaseSync(file);
+  for (let attempt = 0; ; attempt++) {
+    const db = new sqlite.DatabaseSync(file, { readOnly });
     try {
       db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
-      if (file !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') {
-        if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode !== 'wal') {
+      if (Object.values(db.prepare('PRAGMA busy_timeout').get())[0] !== busyTimeoutMs) throw new SqliteRuntimeError('SQLITE_BUSY_TIMEOUT', 'busy_timeout 没有生效');
+      if (attempt > 0 && !readOnly) db.exec('BEGIN EXCLUSIVE; COMMIT');
+      if (!readOnly && file !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode.toLowerCase() !== 'wal') {
+        if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode.toLowerCase() !== 'wal') {
           throw new SqliteRuntimeError('SQLITE_WAL_UNAVAILABLE', '无法启用 WAL');
         }
       }
-      db.exec('PRAGMA synchronous = NORMAL');
+      if (!readOnly) db.exec('PRAGMA synchronous = NORMAL');
       return { db, close: () => db.close() };
     } catch (err) {
       db.close();
-      if (!isSqliteBusy(err) || performance.now() >= deadline) throw err;
+      if (attempt >= TX_RETRIES || !isSqliteBusy(err) || performance.now() >= deadline) throw err;
     }
   }
 }

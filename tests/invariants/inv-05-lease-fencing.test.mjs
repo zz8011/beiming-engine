@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -91,6 +91,13 @@ if (!isMainThread) {
   assert.deepEqual(rows.filter(row => row.step === 'revision').map(row => row.rev).sort((a, b) => a - b), indices.map(index => index + 2));
   assert.equal(new Set(rows.filter(row => row.step === 'job.delegate').map(row => row.job)).size, count);
 
+  const workspace = api.workspace(film);
+  const originals = { 'film.json': '{"rev":2}\n', 'film.lock': 'original lock\n', rev: '2\n', 'shots/intro.js': 'original shot\n' };
+  for (const [name, text] of Object.entries(originals)) writeFileSync(workspace.resolve(name), text);
+  assert.throws(() => api.commit(film, {}, 3, { expectedRev: 1, files: { 'shots/intro.js': 'changed' } }),
+    { status: 409, code: 'busy.rev-conflict', data: { latestRev: 2 } });
+  for (const [name, text] of Object.entries(originals)) assert.equal(readFileSync(workspace.resolve(name), 'utf8'), text);
+
   let now = 100;
   const root = join(dir, 'leases');
   const queue = createLocalPullQueue(root, { clock: () => now });
@@ -109,15 +116,18 @@ if (!isMainThread) {
   const queueFile = join(root, 'queue.json');
   const leased = readFileSync(queueFile);
   await late();
-  await assert.rejects(client.complete(current.leaseId, { leaseEpoch: old.epoch }, { epoch: current.epoch }), stale);
+  await assert.rejects(client.complete(current.leaseId, {}, { epoch: current.epoch, leaseEpoch: old.epoch }), stale);
   await assert.rejects(client.fail(current.leaseId, 'late', { epoch: current.epoch, fencingToken: old.epoch }), stale);
   await assert.rejects(client.heartbeat(current.leaseId, { leaseEpoch: current.epoch + 1 }), stale);
   assert.deepEqual(readFileSync(queueFile), leased);
-  await finish(current.leaseId, current.epoch);
+  const outcome = { epoch: old.epoch, leaseEpoch: old.epoch };
+  assert.deepEqual((await client.complete(current.leaseId, outcome, { epoch: current.epoch })).outcome, outcome);
   const committed = readFileSync(queueFile);
   await late();
   assert.deepEqual(readFileSync(queueFile), committed);
   assert.equal(readFileSync(ledger, 'utf8'), bytes);
   assert.deepEqual(readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.tmp')), []);
-  assert.doesNotMatch(readFileSync(new URL('../../beiming/api/auth.mjs', import.meta.url), 'utf8'), /Atomics\.wait/);
+  for (const file of ['beiming/api/auth.mjs', 'core/foundation/atomic-fs.mjs', 'core/foundation/sqlite-runtime.mjs']) {
+    assert.doesNotMatch(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'), /Atomics\.wait/, file);
+  }
 });

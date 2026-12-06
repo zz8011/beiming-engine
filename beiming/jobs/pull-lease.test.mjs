@@ -79,6 +79,26 @@ test('pull-lease/0.1 端到端全链路：enqueue → claim → heartbeat → co
   await srv.close();
 });
 
+test('拉取客户端和 HTTP 处理器仅转发业务字段和三个围栏字段', async t => {
+  const received = [];
+  const capture = (...args) => { received.push(args.at(-1)); return {}; };
+  const queue = { ...createLocalPullQueue(null), heartbeat: capture, complete: capture, fail: capture };
+  const srv = await createPullLeaseServer({ queue });
+  t.after(() => srv.close());
+  const client = createPullLeaseClient({ baseUrl: srv.url });
+  const fence = { epoch: 2, leaseEpoch: 2, fencingToken: 2 };
+  await client.complete('lease', {}, { ...fence, extra: () => {} });
+  assert.deepEqual(received.pop(), fence);
+  for (const action of ['heartbeat', 'complete', 'fail']) {
+    const res = await fetch(`${srv.url}/pull-lease/v0.1/leases/lease/${action}`, {
+      method: 'POST', body: JSON.stringify({ ...fence, progress: 1, extendMs: 30, partialArtifacts: [], retryable: true, extra: 'discard' }),
+    });
+    assert.equal(res.status, 200);
+    const expected = { heartbeat: { progress: 1, extendMs: 30, partialArtifacts: [] }, complete: {}, fail: { retryable: true } };
+    assert.deepEqual(received.pop(), { ...expected[action], ...fence });
+  }
+});
+
 test('pull-lease/0.1 故障恢复集成：节点 A 失联租约过期，迟到提交被 409 拒收，节点 B 继承 partialArtifacts 续渲完成', async (t) => {
   let now = 200_000;
   const queue = createLocalPullQueue(null, { clock: () => now, defaultLeaseMs: 5_000, maxAttempts: 3 });

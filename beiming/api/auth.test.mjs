@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
 import { authFile, authorize, identify, issueAccountToken, issueWorkspaceToken, listTokens, revokeToken, verifyToken } from './auth.mjs';
 
 const authModuleHref = new URL('./auth.mjs', import.meta.url).href;
@@ -183,4 +184,54 @@ test('写入只读目录失败时不残留临时文件', (t) => {
   chmodSync(dir, 0o500);
   assert.throws(() => issueAccountToken(dir, { name: 'readonly-test' }));
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test('auth.json renameSync 失败时签发和吊销均回滚 SQLite', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-rollback-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const token = issueAccountToken(dir);
+  const mirror = readFileSync(authFile(dir), 'utf8');
+  const committed = () => {
+    const { db, close } = openSqliteWalSync(join(dir, 'auth.sqlite'), { readOnly: true });
+    try { return db.prepare('SELECT snapshot, mirrorHash FROM auth WHERE id=1').get(); }
+    finally { close(); }
+  };
+  const before = committed();
+  assert.equal(before.snapshot, mirror);
+  assert.equal(before.mirrorHash, digest(mirror));
+  const original = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === authFile(dir)) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    return original(from, to);
+  });
+  for (const mutate of [() => issueAccountToken(dir, { name: 'ghost' }), () => revokeToken(dir, token)]) {
+    assert.throws(mutate, { stage: 'rename', code: 'EIO' });
+    assert.deepEqual(committed(), before);
+    assert.equal(readFileSync(authFile(dir), 'utf8'), mirror);
+    assert.deepEqual(listTokens(dir), [{ kind: 'account', name: 'account' }]);
+    assert.ok(verifyToken(dir, token));
+  }
+});
+
+test('令牌读取保留不存在目录和只读 JSON，写路径按需重建镜像', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-read-'));
+  t.after(() => { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); });
+  const missing = join(dir, 'missing');
+  const token = `bma_${'a'.repeat(48)}`;
+  assert.equal(verifyToken(missing, token), null);
+  assert.equal(identify(missing, `Bearer ${token}`), null);
+  assert.deepEqual(listTokens(missing), []);
+  assert.equal(existsSync(missing), false);
+  const account = { kind: 'account', name: 'legacy' };
+  writeFileSync(authFile(dir), JSON.stringify({ format: 'api-auth/0.1', accounts: [{ name: account.name, sha256: digest(token) }], workspaces: {} }));
+  if (process.platform !== 'win32') chmodSync(dir, 0o500);
+  assert.deepEqual(verifyToken(dir, token), account);
+  assert.deepEqual(readdirSync(dir), ['auth.json']);
+  if (process.platform !== 'win32') chmodSync(dir, 0o700);
+  issueAccountToken(dir);
+  rmSync(authFile(dir));
+  assert.deepEqual(verifyToken(dir, token), account);
+  assert.equal(existsSync(authFile(dir)), false);
+  assert.equal(revokeToken(dir, token), true);
+  assert.ok(existsSync(authFile(dir)));
 });

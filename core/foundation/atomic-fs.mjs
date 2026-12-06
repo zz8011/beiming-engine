@@ -53,15 +53,17 @@ export function isAtomicTempName(name) {
 export function atomicWriteFileSync(targetPath, data, opts = {}) {
   const target = resolveTarget(targetPath);
   const dir = path.dirname(target);
-  if (opts.mkdir) syncFs.mkdirSync(dir, { recursive: true });
   const temp = atomicTempPath(target);
-  let fd, created = false, stage = 'open';
+  let fd, created = false, stage = 'mkdir';
   try {
+    if (opts.mkdir) syncFs.mkdirSync(dir, { recursive: true });
+    stage = 'open';
     const preserve = opts.mode === undefined && !IS_WINDOWS
       ? syncFs.statSync(target, { throwIfNoEntry: false }) : undefined;
-    fd = syncFs.openSync(temp, 'wx', preserve ? preserve.mode & 0o777 : opts.mode ?? 0o666);
+    const mode = preserve ? preserve.mode & 0o777 : opts.mode;
+    fd = syncFs.openSync(temp, 'wx', mode ?? 0o666);
     created = true;
-    if (preserve) syncFs.fchmodSync(fd, preserve.mode & 0o777);
+    if (!IS_WINDOWS && mode !== undefined) syncFs.fchmodSync(fd, mode);
     stage = 'write';
     syncFs.writeFileSync(fd, data, opts.encoding);
     stage = 'fsync';
@@ -71,8 +73,8 @@ export function atomicWriteFileSync(targetPath, data, opts = {}) {
     stage = 'rename';
     for (let attempt = 0; ; attempt++) {
       try { syncFs.renameSync(temp, target); break; } catch (err) {
-        if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_DELAYS_MS[attempt]);
+        if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err.code) || attempt >= SETIMMEDIATE_RETRIES) throw err;
+        if (attempt === 0 && syncFs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) throw err;
       }
     }
     created = false;

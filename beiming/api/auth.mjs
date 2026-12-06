@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
@@ -23,36 +23,49 @@ function withTokens(dir, edit) {
   try { closeSync(openSync(dbFile, 'wx', 0o600)); }
   catch (err) {
     if (err.code !== 'EEXIST') throw err;
-    if ((statSync(dbFile).mode & 0o777) !== 0o600) chmodSync(dbFile, 0o600);
+    if (process.platform !== 'win32' && (statSync(dbFile).mode & 0o777) !== 0o600) chmodSync(dbFile, 0o600);
   }
   const { db, close } = openSqliteWalSync(dbFile);
+  let mirror, replaced = false, inTransaction = false;
   try {
     db.exec('BEGIN IMMEDIATE');
+    inTransaction = true;
     db.exec('CREATE TABLE IF NOT EXISTS auth (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, mirrorHash TEXT)');
-    const row = db.prepare('SELECT snapshot, mirrorHash FROM auth WHERE id=1').get();
     const stat = statSync(file, { throwIfNoEntry: false });
-    if (stat && (stat.mode & 0o777) !== 0o600) chmodSync(file, 0o600);
-    const mirror = stat ? readFileSync(file, 'utf8') : null;
-    const hash = mirror === null ? null : digest(mirror);
-    const imported = mirror !== null && hash !== row?.mirrorHash;
-    const data = imported ? parse(mirror) : row ? parse(row.snapshot) : empty();
-    const result = edit?.(data);
+    if (process.platform !== 'win32' && stat && (stat.mode & 0o777) !== 0o600) chmodSync(file, 0o600);
+    mirror = stat ? readFileSync(file, 'utf8') : null;
+    const previous = mirror ?? db.prepare('SELECT snapshot FROM auth WHERE id=1').get()?.snapshot;
+    const data = previous === undefined ? empty() : parse(previous);
+    const result = edit(data);
     const snapshot = `${JSON.stringify(data, null, 2)}\n`;
-    if (!row || snapshot !== row.snapshot || imported) {
-      db.prepare('INSERT OR REPLACE INTO auth VALUES (1, ?, ?)').run(snapshot, hash);
+    db.prepare('INSERT OR REPLACE INTO auth VALUES (1, ?, ?)').run(snapshot, digest(snapshot));
+    if (mirror !== snapshot) {
+      atomicWriteFileSync(file, snapshot, { mode: 0o600 });
+      replaced = true;
     }
     db.exec('COMMIT');
-    if (mirror !== snapshot || imported) {
-      db.exec('BEGIN IMMEDIATE');
-      const latest = db.prepare('SELECT snapshot, mirrorHash FROM auth WHERE id=1').get();
-      const current = statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8') : null;
-      if (current === latest.snapshot || (current === null ? null : digest(current)) === latest.mirrorHash) {
-        if (current !== latest.snapshot) atomicWriteFileSync(file, latest.snapshot, { mode: 0o600 });
-        db.prepare('UPDATE auth SET mirrorHash=? WHERE id=1').run(digest(latest.snapshot));
+    return result;
+  } catch (err) {
+    try {
+      if (replaced || err.stage === 'fsyncDir') {
+        if (mirror === null) unlinkSync(file);
+        else atomicWriteFileSync(file, mirror, { mode: 0o600 });
       }
-      db.exec('COMMIT');
-    }
-    return edit ? result : data;
+    } finally { if (inTransaction) db.exec('ROLLBACK'); }
+    throw err;
+  } finally { close(); }
+}
+
+function readTokens(dir) {
+  try { return parse(readFileSync(authFile(dir), 'utf8')); }
+  catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const dbFile = join(dir, 'auth.sqlite');
+  if (!statSync(dbFile, { throwIfNoEntry: false })) return empty();
+  const { db, close } = openSqliteWalSync(dbFile, { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth'").get()) return empty();
+    const row = db.prepare('SELECT snapshot FROM auth WHERE id=1').get();
+    return row ? parse(row.snapshot) : empty();
   } finally { close(); }
 }
 
@@ -75,7 +88,7 @@ const same = (a, b) => /^[a-f0-9]{64}$/.test(a) && timingSafeEqual(Buffer.from(a
 
 export function verifyToken(dataDir, token) {
   if (typeof token !== 'string' || !TOKEN_RE.test(token)) return null;
-  const data = withTokens(dataDir);
+  const data = readTokens(dataDir);
   const hash = digest(token);
   if (token.startsWith('bma_')) {
     const hit = data.accounts.find(a => same(a.sha256, hash));
@@ -103,7 +116,7 @@ export function revokeToken(dataDir, token) {
 }
 
 export function listTokens(dataDir) {
-  const data = withTokens(dataDir);
+  const data = readTokens(dataDir);
   return [...data.accounts.map(({ name }) => ({ kind: 'account', name })),
     ...Object.keys(data.workspaces).map(filmId => ({ kind: 'workspace', filmId }))];
 }

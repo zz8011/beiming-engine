@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import process from 'node:process';
@@ -9,6 +9,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { URL } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
 import Ajv2020 from 'ajv/dist/2020.js';
+import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import { createCardRegistry } from '../cards/index.mjs';
 import { explainParam } from '../kernel/explain.mjs';
 import { applyFilmWrite, parseRequestText } from '../kernel/patch-apply.mjs';
@@ -703,8 +704,9 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
         const usageIncomplete = e?.ledgerCost?.usageComplete === false;
         const costGap = typeof e?.ledgerCost?.costGap === 'string' ? e.ledgerCost.costGap : null;
         const registered = isRegistered(e?.code);
-        const unexpected = !registered && !(e instanceof TypeError) && !(e instanceof ApiError);
-        if (unexpected) await reportError(e, route, id);
+        const unexpected = !registered && !(e instanceof ApiError);
+        const code = unexpected ? 'INTERNAL_BUG' : registered ? e.code : 'usage.bad-argument';
+        const runId = code === 'INTERNAL_BUG' ? await reportError(e, route, id) : undefined;
         if (res.headersSent || res.destroyed) {
           if (id && (frames > 0 || gpuSeconds > 0 || tokens > 0 || usageIncomplete)) {
             const wallMs = Math.round(monotonicMs() - start);
@@ -720,12 +722,12 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
           }
           return;
         }
-        const code = unexpected ? 'INTERNAL_BUG' : registered ? e.code : 'usage.bad-argument';
-        status = unexpected ? 500 : e?.status ?? httpStatusOf(code);
-        const exposeDetails = status !== 500 || e instanceof ApiError;
+        status = runId ? 500 : e?.status ?? httpStatusOf(code);
+        const exposeDetails = !runId && (status !== 500 || e instanceof ApiError);
         result = {
           ok: false, code, message: status === 500 ? '服务端处理失败' : e?.message,
           ...(exposeDetails ? { hint: e?.hint, data: e?.data, diagnostics: e?.diagnostics } : {}),
+          ...(runId ? { data: { runId } } : {}),
           ...(frames > 0 ? { frames } : {}),
           ...(gpuSeconds > 0 ? { gpuSeconds, cost: { gpuSeconds } } : {}),
           ...(tokens > 0 ? { tokens } : {}),
@@ -740,7 +742,7 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
         const bytes = JSON.stringify(full);
         const name = `response-${sha256(bytes)}.json`;
         const file = store.workspace(id).resolve(`deliver/${name}`);
-        writeFileSync(file, bytes);
+        atomicWriteFileSync(file, bytes);
         return { kind: 'response', url: artifactUrl(ROUTES, id, name) };
       } : undefined;
       // 留足 cost.tokens 的位数，再用最终序列化字节数回填。
@@ -751,7 +753,7 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
         const full = env.outputs.find(o => o.kind === 'response');
         const summary = {
           cost: env.cost, outputs: full ? [full] : [],
-          data: env.data.job ? { job: env.data.job, status: env.data.status } : { truncated: true },
+          data: env.data.job ? { job: env.data.job, status: env.data.status } : { truncated: true, ...(env.data.runId && { runId: env.data.runId }) },
         };
         env = env.ok ? ok(summary) : fail(env.error.code, env.error.code, summary);
         if (estimateTokens(env) > limit) env.outputs = [];

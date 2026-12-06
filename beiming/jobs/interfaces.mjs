@@ -592,11 +592,11 @@ export function createLocalPullQueue(queueDir = null, { clock = () => Date.now()
   const snapshot = (job) => ({ jobId: job.jobId, state: job.state, attempt: job.attempt, maxAttempts: job.maxAttempts, envelope: envelopeOf(job), partialArtifacts: structuredClone(job.partialArtifacts), lease: job.lease ? { workerId: job.lease.workerId, attempt: job.lease.attempt, expiresAt: job.lease.expiresAt, progress: structuredClone(job.lease.progress) } : null, outcome: structuredClone(job.outcome), lastError: structuredClone(job.lastError), enqueuedAt: job.enqueuedAt, updatedAt: job.updatedAt });
   const expired = (leaseId) => new JobInterfaceError('busy.lease-expired', '租约已过期或已被收回，拒绝迟到的心跳或提交。', { leaseId });
   // 活跃且未过期的租约才认；认不出就抛，调用方不得再动状态。
-  function activeLease(table, leaseId, ...fences) {
+  function activeLease(table, leaseId, fence) {
     need(nonEmpty(leaseId), 'leaseId 必须是非空字符串。');
     const job = [...table.values()].find((candidate) => candidate.lease?.leaseId === leaseId);
     const active = job && now() <= job.lease.expiresAt;
-    if (!fences.every(fence => leaseFenceMatches(fence, active ? job.attempt : null))) throw new JobInterfaceError('CONFLICT_LEASE_STALE', '租约轮次已失效', { status: 409, legacyCode: 'busy.lease-fenced' });
+    if (!leaseFenceMatches(fence, active ? job.attempt : null)) throw new JobInterfaceError('CONFLICT_LEASE_STALE', '租约轮次已失效', { status: 409, legacyCode: 'busy.lease-fenced' });
     if (!active) throw expired(leaseId);
     return job;
   }
@@ -671,7 +671,7 @@ export function createLocalPullQueue(queueDir = null, { clock = () => Date.now()
     async complete(leaseId, outcome = {}, fence) {
       need(nonEmpty(leaseId), 'leaseId 必须是非空字符串。');
       return mutate((table) => {
-        const job = activeLease(table, leaseId, fence, outcome);
+        const job = activeLease(table, leaseId, fence);
         const next = new Map(table).set(job.jobId, { ...job, state: 'succeeded', lease: null, outcome: canonical(outcome, 'outcome'), updatedAt: now() });
         return { table: next, value: snapshot(next.get(job.jobId)) };
       });
