@@ -193,6 +193,15 @@ const allReds = (res) => res.records.map((r) => Number(readFileSync(r.color).rea
 
 /* ---------------- 1. engineCodeDigest 与 liveCardsDigest 单元测试 ---------------- */
 
+test('共享 EXR 实现变动使各帧源引擎摘要失效', () => {
+  const root = makeEngineRoot('core-comp-digest');
+  const digest = () => ['three', 'blender', 'core'].map(source => runtime.engineCodeDigest(source, { root }));
+  writeText(root, 'core/comp/exr.mjs', 'export const version = 1;\n');
+  const before = digest();
+  writeText(root, 'core/comp/exr.mjs', 'export const version = 2;\n');
+  digest().forEach((value, index) => assert.notEqual(value, before[index]));
+});
+
 test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => {
   const root = makeEngineRoot('scene-probe-digest');
   const digest = (source) => runtime.engineCodeDigest(source, { root });
@@ -842,6 +851,24 @@ export async function startSource({ cards = [] } = {}) {
   writeFileSync(hostPath, stubbedHost);
   return isoRepo;
 }
+
+test('core/comp 热改保留启动快照，新进程采用更新后的磁盘摘要', async () => {
+  const repo = makeIsolatedServerRepo('core-comp-snapshot');
+  const runtimeUrl = pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href;
+  const { engineCodeDigest } = await import(runtimeUrl);
+  const effective = () => engineCodeDigest('three', { effective: true });
+  const initial = effective();
+  assert.equal(initial, engineCodeDigest('three'));
+  writeFileSync(join(repo, 'core/comp/exr.mjs'), '\n// revised EXR module\n', { flag: 'a' });
+  const disk = engineCodeDigest('three', { effective: false });
+  assert.notEqual(disk, initial);
+  assert.equal(effective(), initial);
+  const source = `import { engineCodeDigest } from ${JSON.stringify(runtimeUrl)};
+    console.log(engineCodeDigest('three', { effective: true }));`;
+  const fresh = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.stdout.trim(), disk);
+});
 
 test('R1【甲】#1：热进程静态导入的 Node ESM 走启动期有效摘要不污染新键，重启后 0 命中重渲全片新像素，浏览器脚本与字体仍实时生效', { skip: noFfmpeg }, () => {
   const isoRepo = makeIsolatedServerRepo('r1-1-effective-esm');

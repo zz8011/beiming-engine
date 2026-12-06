@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isRegistered } from '../api/envelope.mjs';
+import { writeExr } from '../../core/comp/exr.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';
 import { deliverSpec } from '../observe/index.mjs';
 import {
@@ -422,7 +423,7 @@ describe('亲和分组、WAN 预算与安全边界负向单测（无 FFmpeg 依�
       assert.equal(await new Promise((r) => child.once('close', r)), 0);
     } finally {
       rl.close();
-      try { child.kill('SIGKILL'); } catch {}
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
 
     // 3) --serve EPIPE 防护：上游销毁 stdout 后安静退出且 stderr 无未捕获异常
@@ -635,6 +636,34 @@ describe('亲和分组、WAN 预算与安全边界负向单测（无 FFmpeg 依�
 });
 
 describe('FFmpeg 端到端出片、deliverSpec 对拍、PNG 推断与多镜头默认事件表', () => {
+  test('display 预览使用独立的 sRGB 表，并保留同名可选场景 LUT', NEED_FFMPEG, () => {
+    const grayPath = join(root, 'gray.exr');
+    const gray = new Float32Array(64 * 32).fill(0.5);
+    writeFileSync(grayPath, writeExr({ width: 64, height: 32, channels: { R: gray, G: gray, B: gray } }));
+    const previewFilm = structuredClone(film);
+    previewFilm.shots[0].colorRef = 'display';
+    const outDir = join(root, 'preview-gray');
+    const job = makeJob(outDir, {
+      deliveryTier: 'preview', encoder: { family: 'ffmpeg-cpu', preset: 'preview' }, output: { casRoot },
+      inputs: { film: previewFilm, view: { lut: { ...casRefs.lut, name: 'srgb-4096.cube' } },
+        frames: { s01: { kind: 'exr', transfer: 'linear', artifacts: Array(4).fill(fileRef(grayPath, 'image/x-exr')) } } },
+    });
+    executeCompJob(job, { localityGroup: 'studio-a' });
+    const frame = spawnSync(tools().ffmpeg, ['-v', 'error', '-i', join(outDir, 'preview.mp4'),
+      '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { timeout: 15000 });
+    assert.equal(frame.status, 0, String(frame.stderr));
+    assert.deepEqual(frame.stdout, Buffer.alloc(gray.length * 3, 188));
+
+    previewFilm.output.frames += 4;
+    previewFilm.shots.push({ ...film.shots[0], id: 's02', in: 4, out: 8 });
+    job.inputs.lock = { ...lock, seeds: { ...lock.seeds, s02: 11 }, shots: { ...lock.shots, s02: lock.shots.s01 } };
+    job.inputs.events = eventsTable(previewFilm);
+    job.inputs.frames.s02 = job.inputs.frames.s01;
+    job.inputs.view.shaper = SHAPER;
+    job.output.outDir = join(root, 'preview-gray-and-scene');
+    executeCompJob(job, { localityGroup: 'studio-a' });
+  });
+
   test('CLI / CAS 零拷贝 / runCompWorkerJobSync 与直接 deliver() 逐位对拍，返回真实 effectiveEncoder', NEED_FFMPEG, async () => {
     const directDir = join(root, 'direct-deliver');
     const direct = deliver({
@@ -832,7 +861,7 @@ describe('FFmpeg 端到端出片、deliverSpec 对拍、PNG 推断与多镜头�
       assert.equal(await new Promise((r) => child.once('close', r)), 0);
     } finally {
       rl.close();
-      try { child.kill('SIGKILL'); } catch {}
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
   });
 });
