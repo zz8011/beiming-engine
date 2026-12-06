@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const IS_WINDOWS = process.platform === 'win32';
 const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_DELAYS_MS = [5, 10, 15, 20, 20, 20, 20]; // 共 8 次尝试，退避总计 110ms
+const RENAME_DELAYS_MS = [5, 10, 15, 25, 40, 60, 80, 100, 120, 150, 180, 200, 200, 200, 200]; // 共 16 次尝试，基础退避约 1.6s，含抖动上限约 2.4s
 
 /** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误，`cleanupErrors` 是清理临时文件时又出的错。 */
 export class AtomicWriteError extends Error {
@@ -62,11 +62,19 @@ async function cleanup(handle, temp) {
   return errors;
 }
 
-async function rename(temp, target) {
+async function rename(temp, target, signal) {
   for (let attempt = 0; ; attempt++) {
     try { return await fs.rename(temp, target); } catch (err) {
       if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
-      await new Promise((resolve) => setTimeout(resolve, RENAME_DELAYS_MS[attempt]));
+      if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+        const targetStat = await fs.lstat(target).catch(() => null);
+        if (targetStat?.isDirectory()) throw err;
+      }
+      const delay = RENAME_DELAYS_MS[attempt];
+      const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(delay / 2)));
+      signal?.throwIfAborted();
+      await new Promise((resolve) => setTimeout(resolve, delay + jitter));
+      signal?.throwIfAborted();
     }
   }
 }
@@ -121,7 +129,7 @@ export async function atomicWriteFile(targetPath, data, opts = {}) {
     await handle.close();
     handle = null;
     stage = 'rename';
-    await rename(temp, target);
+    await rename(temp, target, signal);
   } catch (err) {
     // open('wx') 返回 EEXIST 时临时路径属于别的写者，绝不能删除；只有本次成功创建的才清。
     const cleanupErrors = created ? await cleanup(handle, temp) : [];
