@@ -1932,7 +1932,7 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
   }
 });
 
-test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及内核/工具链/工作流的 PR，编译告警当错误，cargo clippy --all-targets（覆盖 cargo check）与 cargo test --lib 都必须过且没有 continue-on-error；rust-cache 与工具链缓存按提交哈希/锁文件键控，rust-gate 汇总托底', () => {
+test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及内核/工具链/工作流的 PR，编译告警当错误，cargo check --all-targets 与 cargo test --lib 都必须过且没有 continue-on-error；rust-cache 与工具链缓存按提交哈希/锁文件键控，rust-gate 汇总托底', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
   const parsed = parseYaml(text, { strict: true, uniqueKeys: true });
   const rust = jobs.rust;
@@ -1945,7 +1945,8 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.equal(parsed.jobs.rust.env?.RUSTFLAGS, '-D warnings', 'RUSTFLAGS 必须是 -D warnings：编译告警当错误');
   assert.equal(parsed.jobs.rust.defaults?.run?.['working-directory'], 'beiming/sources/core/path', 'rust 的命令要在内核目录里跑');
   assert.equal(parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/checkout@')).with?.['fetch-depth'], 1, 'rust 零 git 历史依赖，fetch-depth 应为 1');
-  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), ['rustup component add clippy', 'cargo clippy --all-targets -- -D warnings', 'cargo test --lib'], 'rust 只跑 clippy 组件安装、cargo clippy --all-targets（含 cargo check 的全部编译检查）与 cargo test --lib，不重复冷编译');
+  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), ['cargo check --all-targets', 'cargo test --lib'], 'rust 的两个门与基线逐字一致：cargo check --all-targets 与 cargo test --lib（不换成 clippy 等更严的新门，也不许再少任何一步）');
+  assert.doesNotMatch(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run).join('\n'), /clippy/, 'rust 的任何一步都不得擅自换成 clippy：那是基线没有的更严新门，等于替内核凭空加阻断');
   // Swatinem/rust-cache 固定到提交哈希（行尾版本注释由供应链守卫统一核对），workspaces 指向内核目录
   const rustCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('Swatinem/rust-cache@'));
   assert.ok(rustCache, 'rust 须用 Swatinem/rust-cache 复用编译产物');

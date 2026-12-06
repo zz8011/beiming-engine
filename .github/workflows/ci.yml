@@ -27,7 +27,7 @@
 #   unit-node24    Node 24、Python 3.12，轻量作业（不装浏览器、FFmpeg 与字体）：只跑不依赖浏览器与 FFmpeg 的纯单测域
 #                  （agent-layer、assets、ci、cli、governance、lab、pathtrace、routes），避免在重型渲染容器里重复安装浏览器与 FFmpeg；
 #                  与 render (tests-*) 各片合起来不重不漏覆盖 Node 24 全部测试域（由 tests/ci/workflows.test.mjs 程序化扫描守卫）。
-#   rust           Rust 光追内核的强阻断：beiming/sources/core/path 下 cargo clippy --all-targets（含 cargo check 的全部编译检查与 lint）与 cargo test --lib，
+#   rust           Rust 光追内核的强阻断：beiming/sources/core/path 下 cargo check --all-targets 与 cargo test --lib，
 #                  都必须过（无 continue-on-error）；由 filter.outputs.run_rust 门控，Swatinem/rust-cache + rustup 工具链缓存复用编译产物。
 #   rust-gate      汇总 rust：run_rust=false 跳过时清晰打印原因并退出 0；检查名 rust-gate 供分支保护选作必需检查。
 #   check          node tools/check-all.mjs --skip tests（= npm run check，测试在 unit-matrix、unit-node24 与 render 里跑）：仓库规范、工程计划、风格索引、案例库、
@@ -199,8 +199,8 @@ jobs:
   # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译检查与库测试都必须过，没有任何 continue-on-error。
   # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
   # 由 filter.outputs.run_rust 门控：零触及内核/工具链/工作流的 PR 跳过冷编译，汇总门 rust-gate 放行；编译告警一律当错误（RUSTFLAGS=-D warnings）。
-  # cargo clippy --all-targets 包含 cargo check --all-targets 的全部编译检查（clippy 驱动跑 rustc 全部检查再加 lint），
-  # 用它替代独立的 cargo check，省掉一次冷编译且不丢覆盖；cargo test --lib 照旧。编译产物与工具链经缓存复用。
+  # 门与基线逐字一致：cargo check --all-targets 与 cargo test --lib 两个都必须过（不换成 clippy，也不合并两步——换 clippy 等于凭空加更严的新门）。
+  # 冷编译的省时来自三处：非 Rust PR 整腿跳过、rustup 工具链缓存（免下载 1.100.0）、Swatinem/rust-cache 复用 Cargo 注册表与 target 产物。
   rust:
     name: rust (core-render)
     needs: filter
@@ -229,10 +229,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: beiming/sources/core/path
-      - name: 安装 clippy 组件（版本随 rust-toolchain.toml 固定的工具链）
-        run: rustup component add clippy
-      - name: cargo clippy --all-targets（含 cargo check 的全部编译检查，告警当错误）
-        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo check --all-targets
+        run: cargo check --all-targets
       - name: cargo test --lib
         run: cargo test --lib
 
