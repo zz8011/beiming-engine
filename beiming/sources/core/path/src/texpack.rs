@@ -4,6 +4,7 @@
 //! Any number of textures of any size share one binding; a per-texture table gives each one's rect, layer and size.
 
 use crate::scene::Texture;
+use anyhow::{anyhow, Result};
 use rayon::prelude::*;
 
 /// Gutter (texels) around each texture. Rects are aligned to `ALIGN` so the 2x2 box mip chain never mixes two
@@ -50,16 +51,16 @@ fn round_up(v: u32) -> u32 {
     v.div_ceil(ALIGN) * ALIGN
 }
 
-pub fn pack(textures: &[Texture]) -> Packed {
+pub fn pack(textures: &[Texture]) -> Result<Packed> {
     if textures.is_empty() {
         let img = image::RgbaImage::from_pixel(ALIGN, ALIGN, image::Rgba([255, 255, 255, 255]));
-        return Packed { side: ALIGN, layers: vec![mip_chain(img)], info: vec![[0.0; 4], [0.0; 4]], streams: vec![] };
+        return Ok(Packed { side: ALIGN, layers: vec![mip_chain(img)?], info: vec![[0.0; 4], [0.0; 4]], streams: vec![] });
     }
     // Power-of-two textures >= 512 give up 2 x GUTTER texels so the padded rect stays a power of two and four
     // 2048s (or sixteen 1024s) fill a page exactly; anything else keeps its size and is padded.
     let src: Vec<std::borrow::Cow<image::RgbaImage>> = textures
         .par_iter()
-        .map(|t| {
+        .map(|t| -> Result<std::borrow::Cow<image::RgbaImage>> {
             let (w, h) = (t.width.min(MAX_DIM), t.height.min(MAX_DIM));
             let k = (w as f32 / t.width as f32).min(h as f32 / t.height as f32);
             let (mut w, mut h) = (((t.width as f32 * k) as u32).max(1), ((t.height as f32 * k) as u32).max(1));
@@ -70,12 +71,12 @@ pub fn pack(textures: &[Texture]) -> Packed {
                 h -= 2 * GUTTER;
             }
             if (w, h) == (t.width, t.height) {
-                std::borrow::Cow::Borrowed(&*t.rgba)
+                Ok(std::borrow::Cow::Borrowed(&*t.rgba))
             } else {
-                std::borrow::Cow::Owned(resize_triangle(&t.rgba, w, h))
+                Ok(std::borrow::Cow::Owned(resize_triangle(&t.rgba, w, h)?))
             }
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let padded: Vec<(u32, u32)> = src.iter().map(|i| (round_up(i.width() + 2 * GUTTER), round_up(i.height() + 2 * GUTTER))).collect();
     let mut order: Vec<usize> = (0..src.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse((padded[i].1, padded[i].0)));
@@ -141,9 +142,9 @@ pub fn pack(textures: &[Texture]) -> Packed {
                     }
                 }
             });
-            image::RgbaImage::from_raw(side, side, bytemuck::cast_slice(&page).to_vec()).unwrap()
+            rgba_of(side, side, bytemuck::cast_slice(&page).to_vec())
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let streams = textures
         .iter()
         .enumerate()
@@ -152,14 +153,20 @@ pub fn pack(textures: &[Texture]) -> Packed {
             Some((stream_name(&t.key)?.to_string(), Place { layer, x, y, padded: padded[i], size: src[i].dimensions(), wrap: t.wrap }))
         })
         .collect();
-    Packed { side, layers: pages.into_par_iter().map(mip_chain).collect(), info, streams }
+    Ok(Packed { side, layers: pages.into_par_iter().map(mip_chain).collect::<Result<Vec<_>>>()?, info, streams })
+}
+
+/// 北冥：按宽高把字节装成 RGBA 图；长度对不上（不是 `w * h * 4`）当错误上报，不 panic。
+fn rgba_of(w: u32, h: u32, bytes: Vec<u8>) -> Result<image::RgbaImage> {
+    image::RgbaImage::from_raw(w, h, bytes).ok_or_else(|| anyhow!("{w} x {h} 的 RGBA 缓冲不是 {} 字节", u64::from(w) * u64::from(h) * 4))
 }
 
 /// 2x2 box-filtered chain (sRGB-encoded texels are averaged as stored, like most engines' default mip gen).
-fn mip_chain(level0: image::RgbaImage) -> Vec<image::RgbaImage> {
+fn mip_chain(level0: image::RgbaImage) -> Result<Vec<image::RgbaImage>> {
     let mut chain = vec![level0];
     for _ in 1..MIPS {
-        let prev = chain.last().unwrap();
+        // 链里始终有一项（`level0`）：取不到就到此为止，不 panic。
+        let Some(prev) = chain.last() else { break };
         let (w, h) = ((prev.width() / 2).max(1), (prev.height() / 2).max(1));
         let (src, sw) = (prev.as_raw(), prev.width() as usize);
         let mut out = vec![0u8; (w * h * 4) as usize];
@@ -172,19 +179,19 @@ fn mip_chain(level0: image::RgbaImage) -> Vec<image::RgbaImage> {
                 }
             }
         });
-        chain.push(image::RgbaImage::from_raw(w, h, out).unwrap());
+        chain.push(rgba_of(w, h, out)?);
     }
-    chain
+    Ok(chain)
 }
 
 /// `image::imageops::resize(img, w, h, FilterType::Triangle)` for RGBA8, bit for bit: the same weights, the same f32
 /// sums in the same order, the same rounding. Rows run in parallel and each output row is finished from a one-row f32
 /// buffer (the image crate's horizontal pass walks a whole-image f32 intermediate column by column: 0.9 s for a 3 x 3
 /// district's textures).
-pub fn resize_triangle(img: &image::RgbaImage, nw: u32, nh: u32) -> image::RgbaImage {
+pub fn resize_triangle(img: &image::RgbaImage, nw: u32, nh: u32) -> Result<image::RgbaImage> {
     let (w, h) = img.dimensions();
     if (nw, nh) == (w, h) || w == 0 || h == 0 {
-        return if w == 0 || h == 0 { image::RgbaImage::new(nw, nh) } else { img.clone() };
+        return Ok(if w == 0 || h == 0 { image::RgbaImage::new(nw, nh) } else { img.clone() });
     }
     // Per output pixel along one axis: the first source pixel and the normalized weights (sample.rs
     // vertical_sample / horizontal_sample).
@@ -244,7 +251,7 @@ pub fn resize_triangle(img: &image::RgbaImage, nw: u32, nh: u32) -> image::RgbaI
             }
         },
     );
-    image::RgbaImage::from_raw(nw, nh, out).unwrap()
+    rgba_of(nw, nh, out)
 }
 
 /// Identity of a texture set (pages are rebuilt only when it changes).
@@ -278,7 +285,7 @@ mod tests {
         for (w, h, nw, nh) in [(256, 256, 224, 224), (2048, 64, 2016, 40), (300, 170, 97, 170), (100, 150, 160, 75), (5, 3, 2, 7), (4096, 8, 2048, 8)] {
             let img = image::RgbaImage::from_fn(w, h, |_, _| image::Rgba([rnd(), rnd(), rnd(), rnd()]));
             let want = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-            assert!(resize_triangle(&img, nw, nh) == want, "{w}x{h} -> {nw}x{nh}");
+            assert!(resize_triangle(&img, nw, nh).unwrap() == want, "{w}x{h} -> {nw}x{nh}");
         }
     }
 
@@ -286,7 +293,7 @@ mod tests {
     fn rects_gutters_and_mips() {
         // 1024 (pow2 >= 512: shrinks by 2 x GUTTER), a 100x60 clamped texture, a 300x200 wrapped one.
         let ts = [tex(1024, 1024, true, |x, _| [(x % 256) as u8, 0, 0, 255]), tex(100, 60, false, |x, y| [x as u8, y as u8, 7, 255]), tex(300, 200, true, |x, y| [(x % 251) as u8, (y % 241) as u8, 9, 255])];
-        let p = pack(&ts);
+        let p = pack(&ts).unwrap();
         assert_eq!(p.layers[0].len() as u32, MIPS);
         assert_eq!(p.info.len(), 6);
         let s = p.side as f32;
