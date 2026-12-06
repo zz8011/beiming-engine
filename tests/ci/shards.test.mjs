@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, GOLDEN_PIXEL_PATHS, isGoldenPixelPath, splitBeiming, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, GOLDEN_PIXEL_PATHS, isGoldenPixelPath, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
+const ENGINE = discover(REPO).find(s => s.id === 'engine:node')?.files ?? [];
 const parts = (plan, m) => plan[m].map(l => l.part);
 
 test('beiming 域按一级子目录分 a / b 两片：并集 = 全集（0 遗漏）、交集为空（0 重复）、两片都非空、结果确定，新目录自动落 b', () => {
@@ -38,6 +39,16 @@ test('audio:python 域按稳定文件名排序二分：a ∪ b == 全部 audio p
   assert.deepEqual(splitAudioPy([...AUDIO_PY].reverse()), { a, b }, '稳定排序二分与输入顺序无关');
 });
 
+test('engine:node 域按稳定路径排序二分：a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片均衡且与输入顺序无关', () => {
+  assert.ok(ENGINE.length >= 20, `engine:node 应有二十多个测试文件，现在是 ${ENGINE.length}`);
+  const { a, b } = splitEngine(ENGINE);
+  assert.deepEqual([...a, ...b].sort(), [...ENGINE].sort(), 'a ∪ b 必须严格等于全部 engine:node 测试文件（0 遗漏）');
+  assert.deepEqual(a.filter(f => b.includes(f)), [], 'a ∩ b 必须为空（0 重复）');
+  assert.equal(a.length + b.length, ENGINE.length);
+  assert.ok(a.length > 0 && b.length > 0 && Math.abs(a.length - b.length) <= 1, `两片数量差不得超过 1：a=${a.length}, b=${b.length}`);
+  assert.deepEqual(splitEngine([...ENGINE].reverse()), { a, b }, '稳定排序二分与输入顺序无关');
+});
+
 test('两片耗时均衡：每个一级子目录都登记了 main 实跑的耗时（新目录 → 红，先登记再挪片），两片的串行耗时和相差不超过 15%', () => {
   const dirs = [...new Set(BEIMING.map(f => f.split('/')[1]))].sort();
   assert.deepEqual(Object.keys(BEIMING_WEIGHT).sort(), dirs, 'BEIMING_WEIGHT 要恰好覆盖 beiming 的一级子目录：新目录先在 main 实跑后登记耗时，删掉的目录要清掉');
@@ -50,30 +61,38 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   const full = planCi({ full: true });
   for (const [m, legs] of [['unit', UNIT_LEGS], ['render', RENDER_LEGS], ['windows', WINDOWS_LEGS]]) assert.deepEqual(parts(full, m), legs.map(l => l.part), `${m} 全量就是分片表`);
   assert.deepEqual(parts(full, 'render'), [
-    'golden', 'smoke', 'tests-engine', 'tests-render-env', 'tests-beiming-b',
-    'tests-rest', 'tests-audio', 'tests-beiming-api', 'tests-beiming-bench', 'tests-beiming-a',
+    'golden', 'smoke', 'tests-beiming-a', 'tests-engine-a', 'tests-engine-b',
+    'tests-render-env', 'tests-beiming-b', 'tests-rest', 'tests-audio', 'tests-beiming-api', 'tests-beiming-bench',
   ], 'RENDER_LEGS 须按实测耗时 LPT 降序置顶');
   assert.deepEqual(parts(full, 'windows'), [
     'core', 'tests-beiming', 'tests-rest', 'tests-core-media', 'tests-audio-py-a',
-    'tests-bench', 'tests-audio-py-b', 'tests-offscreen', 'tests-api-prod', 'tests-audio-node',
+    'tests-bench', 'tests-audio-py-b', 'tests-offscreen', 'tests-api-prod',
   ], 'WINDOWS_LEGS 须按 LPT 耗时降序置顶并完成 audio:python 二分与纯 Node 域拆分');
   assert.equal(full.windows.find(l => l.part === 'tests-audio-py-a').shard, 'a');
   assert.equal(full.windows.find(l => l.part === 'tests-audio-py-b').shard, 'b');
-  assert.equal(full.windows.find(l => l.part === 'tests-audio-node').tests_args, '--only audio --kind node');
-  assert.equal(full.windows.find(l => l.part === 'tests-api-prod').needs_python, false);
+  assert.equal(full.windows.find(l => l.part === 'tests-api-prod').tests_args, '--only beiming-api,production,qa,governance,invariants,native,lab,assets,pathtrace,routes,audio --kind node', '原 tests-audio-node 并入 tests-api-prod');
+  assert.equal(full.windows.find(l => l.part === 'tests-api-prod').needs_python, true, 'audio:node 测试要调 Python，tests-api-prod 仍装 Python');
   assert.equal(full.windows.find(l => l.part === 'tests-offscreen').needs_python, false);
   assert.equal(full.windows.find(l => l.part === 'tests-rest').needs_python, true);
-  assert.equal(full.unit.find(l => l.part === 'tests-audio').tests_args, '--only audio --kind node', 'unit tests-audio 仅跑 Node 音频测试');
+  assert.equal(full.unit.find(l => l.part === 'tests-beiming').tests_args, '--only beiming,audio --kind node', 'unit tests-beiming 合并跑 beiming 与 audio 的 Node 测试');
+  assert.equal(full.unit.find(l => l.part === 'tests-ci').tests_args, '--only ci', 'ci 域单独一片，减轻 tests-rest 尾部');
+  assert.equal(full.render.find(l => l.part === 'tests-beiming-a').extra_only, 'qa', 'qa 域由 render tests-beiming-a 整域捎带');
+  assert.equal(full.render.find(l => l.part === 'tests-beiming-a').shard_domain, 'beiming');
+  assert.equal(full.render.find(l => l.part === 'tests-engine-a').shard_domain, 'engine');
+  assert.equal(full.render.find(l => l.part === 'tests-engine-b').shard, 'b');
   assert.equal(full.full, true);
   const shape = p => [parts(p, 'unit'), parts(p, 'render'), parts(p, 'windows')];
-  assert.deepEqual([planCi({ domains: ['beiming'], halves: ['b'], testOnly: true }), planCi({ domains: ['audio'] }), planCi({ domains: ['offscreen'], testOnly: true }), planCi({ domains: ['engine', 'film'], testOnly: true }), planCi({ domains: ['beiming-api'], testOnly: true }), planCi({ domains: ['native', 'governance'], testOnly: true }), planCi({ domains: ['c-style', 'style', 'cli'], testOnly: true })].map(shape), [
+  assert.deepEqual([planCi({ domains: ['beiming'], halves: ['b'], testOnly: true }), planCi({ domains: ['audio'] }), planCi({ domains: ['offscreen'], testOnly: true }), planCi({ domains: ['engine', 'film'], testOnly: true }), planCi({ domains: ['beiming-api'], testOnly: true }), planCi({ domains: ['native', 'governance'], testOnly: true }), planCi({ domains: ['c-style', 'style', 'cli'], testOnly: true }), planCi({ domains: ['qa'], testOnly: true }), planCi({ domains: ['beiming', 'qa'], halves: ['b'], testOnly: true })].map(shape), [
     [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming']],
-    [['tests-audio'], ['golden', 'smoke', 'tests-audio'], ['core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-audio-node']],
+    [['tests-beiming'], ['golden', 'smoke', 'tests-audio'], ['core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-api-prod']],
     [['tests-rest'], ['tests-rest'], ['core', 'tests-offscreen']],
-    [['tests-media', 'tests-rest'], ['tests-engine', 'tests-rest'], ['core', 'tests-core-media']],
+    [['tests-media', 'tests-rest'], ['tests-engine-a', 'tests-engine-b', 'tests-rest'], ['core', 'tests-core-media']],
     [['tests-rest'], ['tests-beiming-api'], ['core', 'tests-api-prod']],
     [['tests-rest'], ['tests-rest'], ['core', 'tests-api-prod']],
     [['tests-rest'], ['tests-rest'], ['core', 'tests-core-media']],
+    [['tests-rest'], ['tests-beiming-a'], ['core', 'tests-api-prod']],
+    // halves 只收窄经 beiming 域命中的片：qa 仍由 tests-beiming-a 捎带，不能因 halves=['b'] 而丢
+    [['tests-beiming', 'tests-rest'], ['tests-beiming-a', 'tests-beiming-b'], ['core', 'tests-beiming', 'tests-api-prod']],
   ]);
   // 不属于任何分片的域：unit 与 windows 由兜底片接住，render 没有可跑的路就退回全量
   assert.deepEqual(shape(planCi({ domains: ['tools'] })), [['tests-rest'], ['golden', 'smoke', 'tests-rest'], ['core', 'tests-rest']], '改了代码默认（needGolden=true）照跑金标准与冒烟');
@@ -123,6 +142,70 @@ test('shard-tests.mjs：在夹具仓库上真跑——只跑本片的文件，�
   const pyErr = await runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', withPy.root, '--domain', 'beiming', '--part', 'a']);
   assert.equal(pyErr.code, 4, `发现 beiming:python 时应退出码 4，实际 ${pyErr.code}：${pyErr.stderr}`);
   assert.match(pyErr.stderr, /beiming:python/);
+});
+
+test('shard-tests.mjs（engine:node）：按稳定路径二分只跑本片，另一片失败不影响本片，--kind python 不被支持', async t => {
+  const { root, cleanup } = makeRepo({
+    'tests/engine/e1.test.mjs': PASS('a 片 1'),
+    'tests/engine/e2.test.mjs': PASS('b 片 2'),
+    'tests/engine/e3.test.mjs': FAIL('a 片 3 故意失败'),
+    'tests/engine/e4.test.mjs': PASS('b 片 4'),
+  });
+  t.after(cleanup);
+  const report = name => path.join(root, 'out', `${name}.json`);
+  const run = (part, name, extra = []) => runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', root, '--domain', 'engine', '--part', part, '--report', report(name), ...extra]);
+  const a = await run('a', 'engine-a');
+  assert.equal(a.code, 1, 'a 片有失败，退出码应为 1');
+  const repA = JSON.parse(fs.readFileSync(report('engine-a'), 'utf8'));
+  assert.equal(repA.suites[0].id, 'engine:node[a]');
+  assert.deepEqual(repA.suites[0].files, ['tests/engine/e1.test.mjs', 'tests/engine/e3.test.mjs']);
+  const b = await run('b', 'engine-b');
+  assert.equal(b.code, 0, b.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(report('engine-b'), 'utf8')).suites[0].files, ['tests/engine/e2.test.mjs', 'tests/engine/e4.test.mjs']);
+  assert.equal((await run('a', 'engine-py', ['--kind', 'python'])).code, 2, 'engine 域不支持 --kind python 分片');
+});
+
+test('shard-tests.mjs --extra-only：捎带域整域跑并入同一份报告，失败照样红灯，参数与能力缺失 Fail-Closed', async t => {
+  const { root, cleanup } = makeRepo({
+    'beiming/cards/a.test.mjs': PASS('a 片'),
+    'beiming/jobs/b.test.mjs': FAIL('b 片故意失败'),
+    'tests/qa/q1.test.mjs': PASS('qa 1'),
+    'tests/qa/q2.test.mjs': PASS('qa 2'),
+  });
+  t.after(cleanup);
+  const report = name => path.join(root, 'out', `${name}.json`);
+  const run = (name, args, env = {}) => runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', root, '--report', report(name), ...args], { env });
+  const a = await run('extra-a', ['--domain', 'beiming', '--part', 'a', '--extra-only', 'qa']);
+  assert.equal(a.code, 0, a.stderr);
+  const repA = JSON.parse(fs.readFileSync(report('extra-a'), 'utf8'));
+  assert.equal(repA.summary.suites, 2, '捎带域算作同一份报告里的第二个套件');
+  assert.deepEqual(repA.suites[0].files, ['beiming/cards/a.test.mjs'], '主片仍只跑本片文件');
+  assert.equal(repA.suites[1].id, 'qa:node');
+  assert.deepEqual(repA.suites[1].files, ['tests/qa/q1.test.mjs', 'tests/qa/q2.test.mjs'], '捎带域整域跑，不按 shard 再分');
+  assert.match(a.stderr, /qa 全量（捎带）/);
+  // 捎带域失败：整片红灯（不能只看主片）
+  fs.writeFileSync(path.join(root, 'tests/qa/q2.test.mjs'), FAIL('qa 2 故意失败'));
+  const bad = await run('extra-fail', ['--domain', 'beiming', '--part', 'a', '--extra-only', 'qa']);
+  assert.equal(bad.code, 1, `捎带域失败时整片应退出 1，实际 ${bad.code}：${bad.stderr}`);
+  const repBad = JSON.parse(fs.readFileSync(report('extra-fail'), 'utf8'));
+  assert.equal(repBad.suites[0].status, 'pass');
+  assert.equal(repBad.suites[1].status, 'fail');
+  // 参数错误：与 --domain 相同、非 node 类型、没有 node 测试文件的域
+  const usage = await Promise.all([
+    ['--domain', 'beiming', '--part', 'a', '--extra-only', 'beiming'],
+    ['--domain', 'audio', '--kind', 'python', '--part', 'a', '--extra-only', 'qa'],
+    ['--domain', 'beiming', '--part', 'a', '--extra-only', 'no-such-domain'],
+  ].map(args => run('extra-bad', args)));
+  assert.deepEqual(usage.map(r => r.code), [2, 2, 4], usage.map(r => r.stderr).join('\n'));
+  // 捎带域声明的能力缺失：Fail-Closed 退出 3，不静默跳过
+  fs.writeFileSync(path.join(root, 'tests/qa/q2.test.mjs'), PASS('qa 2'));
+  fs.writeFileSync(path.join(root, 'tests/qa/suite.json'), JSON.stringify({ requires: ['gpu'] }));
+  const env = await run('extra-env', ['--domain', 'beiming', '--part', 'a', '--extra-only', 'qa'], { BEIMING_TEST_GPU: '' });
+  assert.equal(env.code, 3, `捎带域缺能力应退出 3，实际 ${env.code}：${env.stderr}`);
+  const repEnv = JSON.parse(fs.readFileSync(report('extra-env'), 'utf8'));
+  assert.equal(repEnv.exitCode, 3);
+  assert.equal(repEnv.error?.code, 'env.missing');
+  assert.match(repEnv.error?.message || '', /捎带域 qa/);
 });
 
 // 当外层测试（如 pre-push-policy.test.mjs）在 process.env 注入仅对其私有临时仓库有效的相对路径 BEIMING_PYTHON 时，

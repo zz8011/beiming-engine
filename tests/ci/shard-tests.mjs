@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// 域内文件级分片的执行器：支持 beiming:node（BEIMING_SPLIT）与 audio:python（splitAudioPy）两类 a / b 二分（分片表见 tests/ci/shards.mjs）。
+// 域内文件级分片的执行器：支持 beiming:node（BEIMING_SPLIT）、engine:node（splitEngine）与 audio:python（splitAudioPy）三类 a / b 二分（分片表见 tests/ci/shards.mjs）。
+// --extra-only <域,…> 在同一片里额外全量跑别的 node 域（如 render tests-beiming-a 捎带 qa:node），结果并入同一份报告，不另起矩阵路。
 // 参数（--timeout / --require / --skip-grep / --parallel / --py-workers / --report）、串行名单、每个阶段一份完整的整组时限、TAP / unittest 解析
 // 与报告信封都沿用 run-tests 的导出，不另起一套语义。
-//   node tests/ci/shard-tests.mjs --domain beiming --part a --timeout 900 --require browser,ffmpeg,python --report out/ci/render-tests-beiming-a.json
+//   node tests/ci/shard-tests.mjs --domain beiming --part a --extra-only qa --timeout 900 --require browser,ffmpeg,python --report out/ci/render-tests-beiming-a.json
+//   node tests/ci/shard-tests.mjs --domain engine --part a --timeout 900 --require browser,ffmpeg,python --report out/ci/render-tests-engine-a.json
 //   node tests/ci/shard-tests.mjs --domain audio --kind python --part a --parallel --report out/ci/windows-unit-tests-audio-py-a.json
 // 退出码同 run-tests：0 通过；1 有失败；2 用法错误；3 环境缺失；4 这一片没有测试文件；124 超时；130 / 143 被中断（已清理子进程）
 import fs from 'node:fs';
@@ -11,15 +13,17 @@ import {
   EXIT, ROOT, CliError, parseArgs, envelope, writeReport, run, parseTap, discover, probeCapability, resolvePython,
   pythonEnv, pyWorkersFor, isSerialTest, escapeRegExp, declaredDeps, missingDependency, onSignals, table, isMain,
 } from '../../tools/run-tests.mjs';
-import { splitBeiming, splitAudioPy } from './shards.mjs';
+import { splitBeiming, splitAudioPy, splitEngine } from './shards.mjs';
 
 const SPEC = {
   domain: { type: 'string' }, kind: { type: 'string' }, part: { type: 'string' }, require: { type: 'list' },
+  'extra-only': { type: 'list' },
   'skip-grep': { type: 'multi' }, parallel: { type: 'bool' }, 'py-workers': { type: 'int' },
   timeout: { type: 'int' }, report: { type: 'string' }, root: { type: 'string' }, help: { type: 'bool', short: 'h' },
 };
-const HELP = `用法：node tests/ci/shard-tests.mjs --domain <beiming|audio> [--kind <node|python>] --part <a|b> [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
-只跑域内二分（beiming:node 按 BEIMING_SPLIT，audio:python 按 splitAudioPy）里的一片：串行名单里的文件留到最后单独跑，其余文件并发跑。`;
+const HELP = `用法：node tests/ci/shard-tests.mjs --domain <beiming|engine|audio> [--kind <node|python>] --part <a|b> [--extra-only <域,…>] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
+只跑域内二分（beiming:node 按 BEIMING_SPLIT，engine:node 按 splitEngine，audio:python 按 splitAudioPy）里的一片：串行名单里的文件留到最后单独跑，其余文件并发跑。
+--extra-only 额外全量跑列出的 node 域（不分片），结果并入同一份报告；只支持 node 类型，且不能与 --domain 相同。`;
 
 const BLAS_ENV_KEYS = ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'];
 const PY_DRIVER = String.raw`
@@ -172,6 +176,37 @@ async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alo
   return { ...merged, code, timedOut: allTimedOut, noTests, durationMs: Date.now() - t0 };
 }
 
+// Node 组的一个阶段（并发或串行）：参数、TAP 解析与 run-tests 的 node 执行语义一致
+async function runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted }) {
+  const config = suite.config;
+  const args = [
+    '--test', '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout',
+    ...skipGrep.map(k => `--test-skip-pattern=${escapeRegExp(k)}`),
+    alone || config.concurrency ? `--test-concurrency=${alone ? 1 : config.concurrency}` : null,
+    !alone && config.testTimeoutSec ? `--test-timeout=${config.testTimeoutSec * 1000}` : null,
+    ...files.map(f => f.split('/').join(path.sep)),
+  ].filter(Boolean);
+  const r = await run(process.execPath, args, { cwd: root, env, timeoutMs, stdout: 'capture', stderr: 'inherit' });
+  if (isInterrupted()) return null;
+  const { counts, failures } = parseTap(r.stdout);
+  return { code: r.code, timedOut: r.timedOut, leaked: r.leaked, durationMs: r.durationMs, spawnError: r.error, failures,
+    counts: { tests: counts.tests ?? 0, pass: counts.pass ?? 0, fail: (counts.fail ?? 0) + (counts.cancelled ?? 0), skipped: counts.skipped ?? 0, todo: counts.todo ?? 0 } };
+}
+
+// 一个 node 域的全量执行（--extra-only 捎带的域）：串行名单留到最后单独跑，其余并发；每阶段一份完整时限
+async function runNodeSuite(suite, { root, skipGrep, timeoutMs, env, isInterrupted }) {
+  const serial = suite.files.filter(f => isSerialTest(fs.readFileSync(path.join(root, f), 'utf8'), 'node'));
+  const results = [];
+  for (const [files, alone] of [[suite.files.filter(f => !serial.includes(f)), false], [serial, true]].filter(([files]) => files.length)) {
+    if (isInterrupted()) break;
+    process.stderr.write(`\n▶ ${suite.domain} 全量（捎带）${alone ? ' 串行阶段' : ''}（Node，${files.length} 个文件${alone ? '，不与其他测试同时跑' : ''}）\n`);
+    const res = await runNodePhase(files, suite, { root, skipGrep, timeoutMs, alone, env, isInterrupted });
+    if (isInterrupted()) break;
+    results.push(res);
+  }
+  return results;
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let opts;
   const started = Date.now();
@@ -181,20 +216,26 @@ export async function main(argv = process.argv.slice(2)) {
   if (opts.help) { process.stdout.write(`${HELP}\n`); return EXIT.OK; }
   const bail = (exitCode, code, message) => { const e = new CliError(exitCode, code, message, ''); process.stderr.write(`${e.message}\n`); return finish(e.exitCode, {}, e); };
   const root = opts.root ? fs.realpathSync(path.resolve(opts.root)) : ROOT;
-  const kind = opts.domain === 'beiming' ? (opts.kind || 'node') : opts.kind;
+  const kind = (opts.domain === 'beiming' || opts.domain === 'engine') ? (opts.kind || 'node') : opts.kind;
   const isBeimingNode = opts.domain === 'beiming' && kind === 'node';
+  const isEngineNode = opts.domain === 'engine' && kind === 'node';
   const isAudioPy = opts.domain === 'audio' && kind === 'python';
-  if ((!isBeimingNode && !isAudioPy) || !['a', 'b'].includes(opts.part)) {
-    return bail(EXIT.USAGE, 'shard.bad-args', `只支持 --domain beiming [--kind node] 或 --domain audio --kind python，且 --part a|b；现在是 --domain ${opts.domain ?? '（空）'} --kind ${opts.kind ?? '（空）'} --part ${opts.part ?? '（空）'}`);
+  if ((!isBeimingNode && !isEngineNode && !isAudioPy) || !['a', 'b'].includes(opts.part)) {
+    return bail(EXIT.USAGE, 'shard.bad-args', `只支持 --domain beiming|engine [--kind node] 或 --domain audio --kind python，且 --part a|b；现在是 --domain ${opts.domain ?? '（空）'} --kind ${opts.kind ?? '（空）'} --part ${opts.part ?? '（空）'}`);
+  }
+  const extras = opts['extra-only'];
+  if (extras.length && (kind !== 'node' || extras.includes(opts.domain))) {
+    return bail(EXIT.USAGE, 'shard.bad-args', `--extra-only 只支持 node 类型且不能与 --domain 相同；现在是 --kind ${kind} --extra-only ${extras.join(',')}`);
   }
   const suiteId = `${opts.domain}:${kind}`;
-  const domainSuites = discover(root).filter(s => s.domain === opts.domain);
-  if (isBeimingNode) {
-    const unsupported = domainSuites.find(s => s.id !== 'beiming:node');
-    if (unsupported) return bail(EXIT.CONTRACT, 'shard.unsupported-suite', `发现未受分片支持的 beiming 套件 ${unsupported.id}（${unsupported.files.length} 个文件）：shard-tests.mjs 目前只分片 beiming:node，请先扩展分片执行器再合入`);
+  const allSuites = discover(root);
+  const domainSuites = allSuites.filter(s => s.domain === opts.domain);
+  if (isBeimingNode || isEngineNode) {
+    const unsupported = domainSuites.find(s => s.id !== suiteId);
+    if (unsupported) return bail(EXIT.CONTRACT, 'shard.unsupported-suite', `发现未受分片支持的 ${opts.domain} 套件 ${unsupported.id}（${unsupported.files.length} 个文件）：shard-tests.mjs 目前只分片 ${suiteId}，请先扩展分片执行器再合入`);
   }
   const suite = domainSuites.find(s => s.id === suiteId);
-  const mine = suite && (isBeimingNode ? splitBeiming(suite.files) : splitAudioPy(suite.files))[opts.part];
+  const mine = suite && (isBeimingNode ? splitBeiming(suite.files) : isEngineNode ? splitEngine(suite.files) : splitAudioPy(suite.files))[opts.part];
   if (!mine?.length) return bail(EXIT.CONTRACT, 'shard.no-tests', `${suiteId} 套件的 ${opts.part} 片没有测试文件`);
   let pyMemo;
   const getPy = () => (pyMemo === undefined ? (pyMemo = resolveShardPython(root)) : pyMemo);
@@ -245,7 +286,6 @@ export async function main(argv = process.argv.slice(2)) {
     finish(code, { suites: [{ id: `${suiteId}[${opts.part}]`, domain: opts.domain, kind, files: mine, requires: suiteRequires, status: 'not-run' }] }, new CliError(code, 'signal.interrupted', '收到信号，已结束全部测试进程', ''));
   });
   const timeoutMs = 1000 * (opts.timeout || suite.config.timeoutSec || 600);
-  const config = suite.config;
   const serial = mine.filter(f => isSerialTest(fs.readFileSync(path.join(root, f), 'utf8'), kind));
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
@@ -259,22 +299,33 @@ export async function main(argv = process.argv.slice(2)) {
       if (isInterrupted()) break;
       results.push(res);
     } else {
-      const args = [
-        '--test', '--test-reporter=spec', '--test-reporter-destination=stderr', '--test-reporter=tap', '--test-reporter-destination=stdout',
-        ...opts['skip-grep'].map(k => `--test-skip-pattern=${escapeRegExp(k)}`),
-        alone || config.concurrency ? `--test-concurrency=${alone ? 1 : config.concurrency}` : null,
-        !alone && config.testTimeoutSec ? `--test-timeout=${config.testTimeoutSec * 1000}` : null,
-        ...files.map(f => f.split('/').join(path.sep)),
-      ].filter(Boolean);
-      const r = await run(process.execPath, args, { cwd: root, env, timeoutMs, stdout: 'capture', stderr: 'inherit' });
+      const res = await runNodePhase(files, suite, { root, skipGrep: opts['skip-grep'], timeoutMs, alone, env, isInterrupted });
       if (isInterrupted()) break;
-      const { counts, failures } = parseTap(r.stdout);
-      results.push({ code: r.code, timedOut: r.timedOut, leaked: r.leaked, durationMs: r.durationMs, spawnError: r.error, failures,
-        counts: { tests: counts.tests ?? 0, pass: counts.pass ?? 0, fail: (counts.fail ?? 0) + (counts.cancelled ?? 0), skipped: counts.skipped ?? 0, todo: counts.todo ?? 0 } });
+      results.push(res);
     }
   }
   if (isInterrupted()) return interruptCode;
-  const r = mergeResults(results);
+  // --extra-only 捎带的域：全量跑（不分片），结果并入同一份报告；能力缺失按 Fail-Closed 直接红灯，不静默跳过
+  const extraViews = [];
+  const extraResults = [];
+  for (const d of extras) {
+    if (isInterrupted()) break;
+    const extraSuite = allSuites.find(s => s.id === `${d}:node`);
+    if (!extraSuite?.files.length) return bail(EXIT.CONTRACT, 'shard.extra-no-tests', `--extra-only 的域 ${d} 没有 node 测试文件`);
+    if (extraSuite.configError) return bail(EXIT.FAIL, 'shard.extra-config', `捎带域 ${d}：${extraSuite.configError}`);
+    for (const cap of extraSuite.config.requires || []) {
+      const r = probeCapability(cap, ctx);
+      if (!r.ok) return bail(r.unknown ? EXIT.USAGE : EXIT.ENV, r.unknown ? 'usage.bad-value' : 'env.missing', `捎带域 ${d} 要求的能力「${cap}」不具备：${r.detail}`);
+    }
+    const rs = await runNodeSuite(extraSuite, { root, skipGrep: opts['skip-grep'], timeoutMs, env, isInterrupted });
+    if (isInterrupted()) break;
+    extraResults.push(...rs);
+    const er = mergeResults(rs);
+    extraViews.push({ id: `${d}:node`, domain: d, kind: 'node', files: extraSuite.files, requires: [...(extraSuite.config.requires || [])], status: er.code === 0 && er.counts.tests ? 'pass' : 'fail', skipReason: null, exitCode: er.code, durationMs: er.durationMs, counts: er.counts, failures: er.failures, missingDeps: [] });
+  }
+  if (isInterrupted()) return interruptCode;
+  const rMain = mergeResults(results);
+  const r = mergeResults([...results, ...extraResults]);
   if (r.leaked) {
     const msg = `${suiteId}[${opts.part}] 结束后进程组里还有残留进程（已强制结束）：检查测试里启动的浏览器、服务器、子进程有没有关闭`;
     warnings.push(msg);
@@ -313,17 +364,18 @@ export async function main(argv = process.argv.slice(2)) {
   const exitCode = { pass: EXIT.OK, fail: EXIT.FAIL, env: EXIT.ENV, timeout: EXIT.TIMEOUT }[status];
   for (const f of r.failures) process.stderr.write(`✖ ${f.name}\n`);
   const kindLabel = kind === 'python' ? 'Python' : 'Node';
-  process.stdout.write(`${table(['域', '类型', '文件', '测试', '通过', '失败', '跳过', '耗时'], [[opts.domain, `${kindLabel}（${opts.part} 片）`, String(mine.length), r.counts.tests, r.counts.pass, r.counts.fail, r.counts.skipped, `${(r.durationMs / 1000).toFixed(1)}s`]])}\n`);
-  const rerun = isAudioPy ? `node tests/ci/shard-tests.mjs --domain audio --kind python --part ${opts.part}` : `node tests/ci/shard-tests.mjs --domain beiming --part ${opts.part}`;
+  const totalFiles = mine.length + extraViews.reduce((a, v) => a + v.files.length, 0);
+  process.stdout.write(`${table(['域', '类型', '文件', '测试', '通过', '失败', '跳过', '耗时'], [[extras.length ? `${opts.domain}+${extras.join('+')}` : opts.domain, `${kindLabel}（${opts.part} 片${extras.length ? '，含捎带域' : ''}）`, String(totalFiles), r.counts.tests, r.counts.pass, r.counts.fail, r.counts.skipped, `${(r.durationMs / 1000).toFixed(1)}s`]])}\n`);
+  const rerun = isAudioPy ? `node tests/ci/shard-tests.mjs --domain audio --kind python --part ${opts.part}` : `node tests/ci/shard-tests.mjs --domain ${opts.domain} --part ${opts.part}${extras.length ? ` --extra-only ${extras.join(',')}` : ''}`;
   const error = exitCode === EXIT.OK ? null : new CliError(
     exitCode,
     status === 'env' ? 'DEPS_MISSING' : status === 'timeout' ? 'TIMEOUT' : 'TESTS_FAILED',
     status === 'env' ? `${opts.domain} ${opts.part} 片缺依赖 ${missing.join('、')}` : `${opts.domain} ${opts.part} 片：${skipReason || `${r.counts.fail} 项失败`}`,
     status === 'env' ? skipReason : `看上面 stderr 里 ✖ 开头的测试；单独重跑：${rerun}`,
   );
-  const view = { id: `${suiteId}[${opts.part}]`, domain: opts.domain, kind, files: mine, requires: suiteRequires, status, skipReason, exitCode: r.code, durationMs: r.durationMs, counts: r.counts, failures: r.failures, missingDeps: missing };
+  const view = { id: `${suiteId}[${opts.part}]`, domain: opts.domain, kind, files: mine, requires: suiteRequires, status: rMain.code === 0 && rMain.counts.tests ? 'pass' : status, skipReason: rMain.code === 0 && rMain.counts.tests ? null : skipReason, exitCode: rMain.code, durationMs: rMain.durationMs, counts: rMain.counts, failures: rMain.failures, missingDeps: missing };
   if (isInterrupted()) return interruptCode;
-  return finish(exitCode, { summary: { suites: 1, ran: 1, skippedSuites: 0, ...r.counts, durationMs: Date.now() - started }, suites: [view] }, error);
+  return finish(exitCode, { summary: { suites: 1 + extraViews.length, ran: 1 + extraViews.length, skippedSuites: 0, ...r.counts, durationMs: Date.now() - started }, suites: [view, ...extraViews] }, error);
 }
 
 if (isMain(import.meta.url)) process.exitCode = await main();

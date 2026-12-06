@@ -420,10 +420,56 @@ test('env-smoke 门控（run_env_smoke）：仅纯文档/作品站或未触及�
   assert.match(full.stdout, /^run_env_smoke=true$/m);
 });
 
-// 前四行是 GITHUB_OUTPUT 键值，第五行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
-const fourLines = r => r.stdout.replace(/^plan=.*\n/m, '');
+test('rust 门控（run_rust）：仅零触及内核/工具链/工作流的纯文档/许可/作品站 PR 为 false，其余一律 Fail-Closed true', () => {
+  for (const paths of [
+    ['README.md', 'docs/CLI.md', 'site/index.html'],
+    ['CHANGELOG.md'],
+    ['changelog.d/foo.fixed.md'],
+    ['LICENSES/MIT.txt'],
+    ['cases/NOTICES.md'],
+    ['routes/directing/DIRECTING.md'],
+    ['REUSE.toml'],
+    ['site/assets/logo.svg'],
+  ]) {
+    const r = classifyCiPaths(paths, { gitNull: true });
+    assert.equal(r.run_rust, false, `应跳过 rust (core-render)：${paths.join(', ')}`);
+  }
+  const mustRunRust = [
+    'beiming/sources/core/path/src/lib.rs',
+    'beiming/sources/core/path/tests/render.rs',
+    'beiming/sources/core/path/Cargo.toml',
+    'beiming/sources/core/path/Cargo.lock',
+    'beiming/sources/core/path/rust-toolchain.toml',
+    'beiming/sources/core/path/README.md',      // 内核目录整目录 fail-closed，哪怕是 md
+    'tools/other/x.rs',                          // 任何 .rs
+    'elsewhere/Cargo.toml',                      // 任何 Cargo.*
+    'elsewhere/rust-toolchain.toml',             // 任何 rust-toolchain
+    '.cargo/config.toml',                        // .cargo/ 配置
+    '.github/workflows/ci.yml',                  // 工作流（rust job 定义可能被改）
+    '.github/workflows/release.yml',
+    'beiming/api/x.mjs',                         // 可分流代码也不跳 rust（fail-closed）
+    'tests/ci/x.test.mjs',
+    'engine/render/video.mjs',
+    'package.json',
+  ];
+  for (const p of mustRunRust) {
+    assert.equal(classifyCiPaths([p], { gitNull: true }).run_rust, true, `单独变更须 run_rust=true：${p}`);
+    assert.equal(classifyCiPaths(['docs/CLI.md', p], { gitNull: true }).run_rust, true, `混入纯文档仍须 run_rust=true：${p}`);
+  }
+  for (const r of [
+    classifyCiPaths([], { gitNull: true }),
+    classifyCiPaths(['docs/CLI.md'], { gitNull: true, treeError: true }),
+    classifyCiPaths(['docs/cli.md'], { gitNull: true, treePaths: ['docs/CLI.md', 'docs/cli.md'] }),
+  ]) assert.equal(r.run_rust, true);
+  const full = spawnSync(process.execPath, [CLI, '--full'], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(full.status, 0, full.stderr);
+  assert.match(full.stdout, /^run_rust=true$/m);
+});
 
-test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出四行 GITHUB_OUTPUT 键值与一行 plan=', t => {
+// 前五行是 GITHUB_OUTPUT 键值，第六行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
+const kvLines = r => r.stdout.replace(/^plan=.*\n/m, '');
+
+test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行 GITHUB_OUTPUT 键值与一行 plan=', t => {
   const { root, cleanup } = makeRepo({
     'README.md': '初版\n',
     'docs/中文说明.md': '初版\n',
@@ -444,12 +490,12 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出四行
   const diffBuf = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head}`]);
   const r1 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf, encoding: 'utf8' });
   assert.equal(r1.status, 0, r1.stderr);
-  assert.equal(fourLines(r1), 'docs_or_site_only=true\nrun_render=false\nrun_windows=false\nrun_env_smoke=false\n');
+  assert.equal(kvLines(r1), 'docs_or_site_only=true\nrun_render=false\nrun_windows=false\nrun_env_smoke=false\nrun_rust=false\n');
 
   // --tree-ref 指向不存在引用时 fail-closed（不得跳过）
   const rBadRef = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'refs/heads/does-not-exist'], { cwd: root, input: diffBuf, encoding: 'utf8' });
   assert.equal(rBadRef.status, 0, rBadRef.stderr);
-  assert.equal(fourLines(rBadRef), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\n');
+  assert.equal(kvLines(rBadRef), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\n');
 
   // 真实 git 树中同时存在 docs/CLI.md 与 docs/cli.md/readme.md（经索引构树，兼容大小写不敏感宿主文件系统）→ --tree-ref 必须拦截
   const blobCli = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: '# CLI\n', encoding: 'utf8' }).trim();
@@ -471,7 +517,7 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出四行
   const diffCol = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${baseColCommit}...${headColCommit}`]);
   const rCol = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', headColCommit], { cwd: root, input: diffCol, encoding: 'utf8' });
   assert.equal(rCol.status, 0, rCol.stderr);
-  assert.equal(fourLines(rCol), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\n');
+  assert.equal(kvLines(rCol), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\n');
   assert.match(rCol.stderr, /大小写/);
 
   // 混入许可/导演文档/案例说明 → 触发渲染与全量检查，但仍安全跳过 Windows CI
@@ -486,7 +532,7 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出四行
   const diffBuf2 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head2}`]);
   const r2 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf2, encoding: 'utf8' });
   assert.equal(r2.status, 0, r2.stderr);
-  assert.equal(fourLines(r2), 'docs_or_site_only=false\nrun_render=true\nrun_windows=false\nrun_env_smoke=true\n');
+  assert.equal(kvLines(r2), 'docs_or_site_only=false\nrun_render=true\nrun_windows=false\nrun_env_smoke=true\nrun_rust=false\n');
 
   // 再混入一个代码文件 → 必须切回 run_render=true 且 run_windows=true
   fs.mkdirSync(path.join(root, 'tools'), { recursive: true });
@@ -497,5 +543,5 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出四行
   const diffBuf3 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head3}`]);
   const r3 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf3, encoding: 'utf8' });
   assert.equal(r3.status, 0, r3.stderr);
-  assert.equal(fourLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\n');
+  assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\n');
 });

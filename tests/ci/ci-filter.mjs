@@ -5,7 +5,10 @@
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
 //    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 4 路 Windows Server 2025 矩阵（必需汇总门
 //    windows-paths 仍正常执行并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_windows=true）。
-// 3) plan：unit-matrix、render、windows-paths-matrix 三个矩阵各跑哪几路（分片表与分流规则见 tests/ci/shards.mjs），输出成一行 plan=<JSON>：
+// 3) run_rust：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源白名单，且不触及 Rust 内核目录、任何 .rs / Cargo.* /
+//    rust-toolchain / .cargo/ / 工作流时输出 run_rust=false，跳过 rust (core-render) 的冷编译（必需汇总门 rust-gate 仍正常执行
+//    并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_rust=true）。
+// 4) plan：unit-matrix、render、windows-paths-matrix 三个矩阵各跑哪几路（分片表与分流规则见 tests/ci/shards.mjs），输出成一行 plan=<JSON>：
 //    只改测试文件、或只改可分流区域里的代码文件时只跑受影响的分片，其余任何路径、空变更、读不到目标树一律全量（fail-closed）；
 //    --full 不读标准输入，直接给全量计划（push main、workflow_call、手动触发，或仓库变量 CI_FULL_ONLY=true）。
 //   git diff -z --name-only --no-renames <base>...<head> | node tests/ci/ci-filter.mjs --null --tree-ref HEAD >> "$GITHUB_OUTPUT"
@@ -226,6 +229,19 @@ export function isWindowsSkippablePath(raw, { gitNull = false } = {}) {
   return false;
 }
 
+// 触及 Rust 内核编译的路径（命中任一条即强制 run_rust=true，Fail-Closed）：内核目录整目录、任何 .rs / Cargo.* / rust-toolchain、
+// .cargo/ 配置与全部工作流（rust job 的定义可能在任何工作流里被改动）
+const RUST_SENSITIVE_BASENAME_RE = /(?:^|\/)(?:[^/]*\.rs|cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?)$/i;
+const RUST_SENSITIVE_PREFIXES = ['beiming/sources/core/path/', '.cargo/', '.github/workflows/'];
+export function isRustSkippablePath(raw, { gitNull = false } = {}) {
+  const p = normalizeRepoPath(raw, { gitNull });
+  if (!p) return false;
+  const lower = p.toLowerCase();
+  if (RUST_SENSITIVE_PREFIXES.some(pre => lower.startsWith(pre))) return false;
+  if (RUST_SENSITIVE_BASENAME_RE.test(p)) return false;
+  return isWindowsSkippablePath(p, { gitNull });
+}
+
 // 触及三平台环境装机与自检链路的路径（命中任一条即强制 run_env_smoke=true，Fail-Closed）
 const ENV_SMOKE_REQUIREMENTS_RE = /^requirements[^/]*\.(?:in|lock|txt)$/i;
 export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
@@ -268,7 +284,7 @@ export function routeChanges(blocking, { gitNull = false } = {}) {
 
 const FULL_PLAN = planCi({ full: true });
 
-// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控，默认 Fail-Closed true）、route（分流结果，不可分流时为 null）与 plan（三个矩阵各跑哪几路）
+// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）与 run_rust（rust job 门控，均默认 Fail-Closed true）、route（分流结果，不可分流时为 null）与 plan（三个矩阵各跑哪几路）
 export function classifyCiPaths(paths, opts = {}) {
   const cleaned = [];
   for (const raw of paths) {
@@ -287,7 +303,9 @@ export function classifyCiPaths(paths, opts = {}) {
   const envSensitive = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => isEnvSmokeSensitivePath(p, opts));
   const runEnvSmoke = envSensitive || (!r.docs_or_site_only && !route);
-  return { ...r, run_env_smoke: runEnvSmoke, route, plan };
+  const runRust = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
+    || cleaned.some(p => !isRustSkippablePath(p, opts));
+  return { ...r, run_env_smoke: runEnvSmoke, run_rust: runRust, route, plan };
 }
 
 function classify(paths, { gitNull = false, treePaths = null, treeError = false } = {}) {
@@ -401,6 +419,9 @@ if (isEntry()) {
     if (!r.run_env_smoke) {
       process.stderr.write(`未触及环境/依赖/工作流/根配置（共 ${r.total} 个路径）：跳过 env-smoke-matrix，汇总门 env-smoke 按路径过滤放行\n`);
     }
+    if (!r.run_rust) {
+      process.stderr.write(`未触及 Rust 内核/工具链/工作流（共 ${r.total} 个路径）：跳过 rust (core-render)，汇总门 rust-gate 按路径过滤放行\n`);
+    }
   }
-  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nplan=${JSON.stringify(r.plan)}\n`);
+  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_rust=${r.run_rust}\nplan=${JSON.stringify(r.plan)}\n`);
 }
