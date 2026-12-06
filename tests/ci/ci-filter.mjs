@@ -5,9 +5,11 @@
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
 //    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 4 路 Windows Server 2025 矩阵（必需汇总门
 //    windows-paths 仍正常执行并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_windows=true）。
-// 3) run_rust：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源白名单，且不触及 Rust 内核目录、任何 .rs / Cargo.* /
-//    rust-toolchain / .cargo/ / 工作流时输出 run_rust=false，跳过 rust (core-render) 的冷编译（必需汇总门 rust-gate 仍正常执行
-//    并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_rust=true）。
+// 3) run_rust：当且仅当全部变更路径都不触及 Rust 内核、工具链、工作流与过滤/汇总门脚本时输出 run_rust=false，跳过 rust (core-render) 的冷编译
+//    （必需汇总门 rust-gate 仍正常执行并打印跳过原因退出 0）；命中以下任一敏感路径即 fail-closed（run_rust=true）：
+//    目录前缀 beiming/sources/core/path/、.cargo/、.github/workflows/；精确路径 tests/ci/ci-filter.mjs 与 tests/ci/gate-legs.mjs（判定口径本身）；
+//    任意位置的文件名 *.rs / Cargo.toml / Cargo.lock / Cargo-*.lock / rust-toolchain / rust-toolchain.toml（均不区分大小写）。
+//    其余任何合法仓内路径（JS/TS/MJS/Python/测试/样式/文档等全部非 Rust 路径）一律可跳过；空变更、读不到目标树、大小写冲突、--full 一律 fail-closed（run_rust=true）。
 // 4) plan：unit-matrix、render、windows-paths-matrix 三个矩阵各跑哪几路（分片表与分流规则见 tests/ci/shards.mjs），输出成一行 plan=<JSON>：
 //    只改测试文件、或只改可分流区域里的代码文件时只跑受影响的分片，其余任何路径、空变更、读不到目标树一律全量（fail-closed）；
 //    --full 不读标准输入，直接给全量计划（push main、workflow_call、手动触发，或仓库变量 CI_FULL_ONLY=true）。
@@ -229,17 +231,21 @@ export function isWindowsSkippablePath(raw, { gitNull = false } = {}) {
   return false;
 }
 
-// 触及 Rust 内核编译的路径（命中任一条即强制 run_rust=true，Fail-Closed）：内核目录整目录、任何 .rs / Cargo.* / rust-toolchain、
-// .cargo/ 配置与全部工作流（rust job 的定义可能在任何工作流里被改动）
-const RUST_SENSITIVE_BASENAME_RE = /(?:^|\/)(?:[^/]*\.rs|cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?)$/i;
+// 触及 Rust 内核编译的路径（命中任一条即强制 run_rust=true，Fail-Closed）：内核目录整目录、任何 .rs / Cargo.toml / Cargo.lock / Cargo-*.lock /
+// rust-toolchain、.cargo/ 配置、全部工作流（rust job 的定义可能在任何工作流里被改动），以及过滤与汇总门脚本自身（改了它们就等于改了判定口径）
+const RUST_SENSITIVE_BASENAME_RE = /(?:^|\/)(?:[^/]*\.rs|cargo\.toml|cargo(?:-[^/]*)?\.lock|rust-toolchain(?:\.toml)?)$/i;
 const RUST_SENSITIVE_PREFIXES = ['beiming/sources/core/path/', '.cargo/', '.github/workflows/'];
+const RUST_SENSITIVE_EXACT = ['tests/ci/ci-filter.mjs', 'tests/ci/gate-legs.mjs'];
+// 其余任何合法仓内路径（JS/TS/MJS/Python/测试/样式/文档等非 Rust 路径）都返回 true：直接 PR 只改这些路径时输出 run_rust=false，
+// 跳过 rust (core-render) 的冷编译，由 rust-gate 汇总门按路径过滤放行；空/非法路径一律 false（Fail-Closed）。
 export function isRustSkippablePath(raw, { gitNull = false } = {}) {
   const p = normalizeRepoPath(raw, { gitNull });
   if (!p) return false;
   const lower = p.toLowerCase();
   if (RUST_SENSITIVE_PREFIXES.some(pre => lower.startsWith(pre))) return false;
+  if (RUST_SENSITIVE_EXACT.includes(lower)) return false;
   if (RUST_SENSITIVE_BASENAME_RE.test(p)) return false;
-  return isWindowsSkippablePath(p, { gitNull });
+  return true;
 }
 
 // 触及三平台环境装机与自检链路的路径（命中任一条即强制 run_env_smoke=true，Fail-Closed）
@@ -420,7 +426,7 @@ if (isEntry()) {
       process.stderr.write(`未触及环境/依赖/工作流/根配置（共 ${r.total} 个路径）：跳过 env-smoke-matrix，汇总门 env-smoke 按路径过滤放行\n`);
     }
     if (!r.run_rust) {
-      process.stderr.write(`未触及 Rust 内核/工具链/工作流（共 ${r.total} 个路径）：跳过 rust (core-render)，汇总门 rust-gate 按路径过滤放行\n`);
+      process.stderr.write(`未触及 Rust 内核/工具链/工作流/过滤门脚本（共 ${r.total} 个路径）：跳过 rust (core-render)，汇总门 rust-gate 按路径过滤放行\n`);
     }
   }
   process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_rust=${r.run_rust}\nplan=${JSON.stringify(r.plan)}\n`);

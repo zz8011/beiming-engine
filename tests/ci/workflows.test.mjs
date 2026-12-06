@@ -918,6 +918,33 @@ test('ci.yml：三个动态矩阵（unit-matrix、render、windows-paths-matrix�
   }
 });
 
+// --kind node 合并分片的非静默守卫（non-silent --kind node static guard），单独成一个用例：不被上面「不重不漏」的任何一条断言遮住。
+// tests-beiming（--only beiming,audio --kind node）与 tests-api-prod（--only …,audio --kind node）按 --kind node 只跑 Node 套件；
+// 除由 render (tests-audio)（Linux）与 windows-paths (tests-audio-py-a / b)（Windows）显式承接 audio:python 的 audio 域外，
+// 其余任何认领域都不得存在 :python 测试套件。Fail-Closed：未来有人在这些域新增 .py 测试时本守卫必红，防止被 --kind node 静默漏跑。
+test('--kind node 合并分片的非静默守卫：tests-beiming 与 tests-api-prod 认领的域（audio 除外）不得存在 :python 测试套件，否则新增的 .py 测试会被 --kind node 静默漏跑', () => {
+  const pyByDomain = new Map();
+  for (const s of listSuites([])) {
+    if (s.kind !== 'python') continue;
+    pyByDomain.set(s.domain, [...(pyByDomain.get(s.domain) ?? []), ...s.files]);
+  }
+  assert.ok((pyByDomain.get('audio') ?? []).length > 0, 'audio:python 套件必须确实由别的分片承接，audio 豁免才成立');
+  for (const [matrix, part, args] of [
+    ['unit-matrix', 'tests-beiming', ['--only', 'beiming,audio', '--kind', 'node']],
+    ['windows-paths-matrix', 'tests-api-prod', ['--only', 'beiming-api,production,qa,governance,invariants,native,lab,assets,packages,pathtrace,routes,audio', '--kind', 'node']],
+  ]) {
+    const legs = matrix === 'unit-matrix' ? FULL.unit : FULL.windows;
+    const shard = legArgs(legs.filter(l => l.tests_args)).find(([p]) => p === part);
+    assert.ok(shard, `${matrix} 应有 ${part} 这一路`);
+    assert.deepEqual(shard[1], args, `${matrix} 的 ${part} 参数与本守卫核对的口径不一致：先更新本守卫`);
+    const claimed = args[1].split(',').filter(d => d !== 'audio');
+    assert.ok(claimed.length > 0, `${part} 除 audio 外应还认领别的域`);
+    for (const d of claimed) {
+      assert.deepEqual(pyByDomain.get(d) ?? [], [], `Fail-Closed：${matrix} 的 ${part}（--kind node）认领的域 ${d} 出现了 Python 测试套件，会被 --kind node 静默漏跑：请改用不带 --kind node 的分片，或把该域挪出这一路`);
+    }
+  }
+});
+
 test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测试（audio:python 按文件分两片，纯 Node 分片显式 needs_python: false）、Node 22 四片、Node 24（unit-node24 + render 九片，beiming / engine 按文件分两片，tests-beiming-a 捎带 qa）各自并起来等于全集，纯单测域不进重型渲染镜像、需浏览器/FFmpeg 域留在对应渲染分片；三个矩阵与汇总门都取 filter 的分片计划', () => {
   const jobs = jobsOf(read('.github/workflows/ci.yml'));
   const allSuites = listSuites([]);

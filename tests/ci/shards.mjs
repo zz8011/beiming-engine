@@ -84,12 +84,23 @@ export function splitAudioPy(files) {
   return out;
 }
 
-// engine:node 域分片（render 矩阵）：按稳定 POSIX 路径排序后奇偶交替二分，保证 0 遗漏 / 0 重复且与输入顺序无关；
-// 当前 26 个文件均分两路，每路约 13 个文件。
+// engine:node 域分片（render 矩阵）：显式重文件隔离（heavy-file isolation sharding）+ 其余文件稳定分配。
+// Run 47697494748 实测：盲目奇偶二分把三个最重的浏览器测试全堆进 b 片（r187-look-regression ~300s、gpu ~45s、r187-toon-regression ~15s），
+// 导致 tests-engine-a 只有 8s、tests-engine-b 304s（38 倍失衡）。现在把最重的 r187-look-regression 独占 a 片（不与其他重型浏览器测试争抢
+// CPU / SwiftShader），其余全部文件（含 gpu 与 toon 两个次重文件）按稳定路径序归 b 片：a ∪ b 恒为全集（0 遗漏）、a ∩ b = ∅（0 重复）、
+// 与输入顺序无关，且未来新增的 engine 文件自动落入 b 片永不遗漏。
+export const ENGINE_HEAVY_ISOLATED = ['engine/look/r187-look-regression.test.mjs'];
 export function splitEngine(files) {
   const sorted = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const heavy = new Set(ENGINE_HEAVY_ISOLATED);
   const out = { a: [], b: [] };
-  sorted.forEach((f, i) => out[i % 2 === 0 ? 'a' : 'b'].push(f));
+  for (const f of sorted) out[heavy.has(f) ? 'a' : 'b'].push(f);
+  if (!out.a.length && out.b.length > 1) {
+    // 隔离名单里的重文件不在清单里（被改名或删除）时退回稳定奇偶二分，保证两片都非空且仍然 0 遗漏 / 0 重复
+    out.a = [];
+    out.b = [];
+    sorted.forEach((f, i) => out[i % 2 === 0 ? 'a' : 'b'].push(f));
+  }
   return out;
 }
 
@@ -109,7 +120,7 @@ export function splitBeiming(files) {
 // 源码目录里的自检（*selftest.test.mjs：beiming/kernel、beiming/api 的测试会读它们），以及 tests/ci/run-tests.test.mjs 按路径点名的几个测试文件。
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/bench/exam.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'lab/regress.test.mjs'];
+export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/bench/exam.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
 
 // 金标准像素路径（单源读取 tools/baseline/lib/git.mjs 的 PIXEL_PATHS + tools/baseline/sets.json 全部页面与冻结页面路径）
 const SETS_FILE = fileURLToPath(new URL('../../tools/baseline/sets.json', import.meta.url));

@@ -2,6 +2,7 @@
 // 1) beiming 二分：并集 = 当前仓库 beiming 域的全部测试文件（0 遗漏）、交集为空（0 重复）、两片都非空、结果确定，新目录自动落 b；
 // 2) 耗时均衡：每个一级子目录都登记了 main 实跑的耗时（新目录 → 红），两片的串行耗时和相差不超过 15%；
 // 3) planCi：全量 = 三张分片表；分流是全量的子集，未认领的域由兜底片接住，只改测试不跑冒烟，空矩阵退回全量；
+// 3b) engine:node 重文件隔离：最重的 r187-look-regression 独占 a 片、其余全部文件归 b 片（并集 = 全集、交集为空、两片非空、与输入顺序无关、新文件自动落 b），缺席时退回稳定奇偶二分；
 // 4) shard-tests.mjs 在夹具仓库上真跑：只跑本片的文件，另一片的失败不影响本片，参数错误退出码 2。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, GOLDEN_PIXEL_PATHS, isGoldenPixelPath, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, isGoldenPixelPath, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -39,14 +40,28 @@ test('audio:python 域按稳定文件名排序二分：a ∪ b == 全部 audio p
   assert.deepEqual(splitAudioPy([...AUDIO_PY].reverse()), { a, b }, '稳定排序二分与输入顺序无关');
 });
 
-test('engine:node 域按稳定路径排序二分：a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片均衡且与输入顺序无关', () => {
+test('engine:node 域重文件隔离分片：最重的 r187-look-regression 独占 a 片、其余文件全归 b 片，a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片非空、与输入顺序无关', () => {
   assert.ok(ENGINE.length >= 20, `engine:node 应有二十多个测试文件，现在是 ${ENGINE.length}`);
   const { a, b } = splitEngine(ENGINE);
   assert.deepEqual([...a, ...b].sort(), [...ENGINE].sort(), 'a ∪ b 必须严格等于全部 engine:node 测试文件（0 遗漏）');
   assert.deepEqual(a.filter(f => b.includes(f)), [], 'a ∩ b 必须为空（0 重复）');
   assert.equal(a.length + b.length, ENGINE.length);
-  assert.ok(a.length > 0 && b.length > 0 && Math.abs(a.length - b.length) <= 1, `两片数量差不得超过 1：a=${a.length}, b=${b.length}`);
-  assert.deepEqual(splitEngine([...ENGINE].reverse()), { a, b }, '稳定排序二分与输入顺序无关');
+  assert.ok(a.length > 0 && b.length > 0, `两片都要非空：a=${a.length}, b=${b.length}`);
+  // 重文件隔离：独占 a 片，不与其他重型浏览器测试争抢 CPU / SwiftShader
+  assert.deepEqual(a, [...ENGINE_HEAVY_ISOLATED].sort(), `a 片应只含隔离名单里的重文件：${a.join(', ')}`);
+  assert.deepEqual(b, ENGINE.filter(f => !ENGINE_HEAVY_ISOLATED.includes(f)).sort(), 'b 片应含其余全部文件（含 gpu 与 r187-toon-regression 两个次重文件）');
+  for (const heavy of ENGINE_HEAVY_ISOLATED) {
+    assert.ok(ENGINE.includes(heavy), `隔离名单里的重文件 ${heavy} 不在 engine:node 里了：改名或删除后请同步更新 ENGINE_HEAVY_ISOLATED`);
+  }
+  // 未来新增的 engine 文件自动落 b 片，不会漏
+  assert.deepEqual(splitEngine([...ENGINE, 'engine/brand-new/x.test.mjs']), { a, b: [...b, 'engine/brand-new/x.test.mjs'].sort() }, '新文件自动落 b 片');
+  assert.deepEqual(splitEngine([...ENGINE].reverse()), { a, b }, '稳定排序与输入顺序无关');
+  // 隔离名单里的重文件缺席时退回稳定奇偶二分，两片仍都非空且 0 遗漏 / 0 重复
+  const rest = ENGINE.filter(f => !ENGINE_HEAVY_ISOLATED.includes(f));
+  const fallback = splitEngine(rest);
+  assert.deepEqual([...fallback.a, ...fallback.b].sort(), [...rest].sort());
+  assert.deepEqual(fallback.a.filter(f => fallback.b.includes(f)), []);
+  assert.ok(fallback.a.length > 0 && fallback.b.length > 0 && Math.abs(fallback.a.length - fallback.b.length) <= 1, `退回奇偶二分时两片数量差不得超过 1：a=${fallback.a.length}, b=${fallback.b.length}`);
 });
 
 test('两片耗时均衡：每个一级子目录都登记了 main 实跑的耗时（新目录 → 红，先登记再挪片），两片的串行耗时和相差不超过 15%', () => {
@@ -144,7 +159,7 @@ test('shard-tests.mjs：在夹具仓库上真跑——只跑本片的文件，�
   assert.match(pyErr.stderr, /beiming:python/);
 });
 
-test('shard-tests.mjs（engine:node）：按稳定路径二分只跑本片，另一片失败不影响本片，--kind python 不被支持', async t => {
+test('shard-tests.mjs（engine:node）：隔离名单里的重文件缺席时退回稳定奇偶二分，只跑本片，另一片失败不影响本片，--kind python 不被支持', async t => {
   const { root, cleanup } = makeRepo({
     'tests/engine/e1.test.mjs': PASS('a 片 1'),
     'tests/engine/e2.test.mjs': PASS('b 片 2'),
@@ -163,6 +178,19 @@ test('shard-tests.mjs（engine:node）：按稳定路径二分只跑本片，另
   assert.equal(b.code, 0, b.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(report('engine-b'), 'utf8')).suites[0].files, ['tests/engine/e2.test.mjs', 'tests/engine/e4.test.mjs']);
   assert.equal((await run('a', 'engine-py', ['--kind', 'python'])).code, 2, 'engine 域不支持 --kind python 分片');
+
+  // 夹具里放入隔离名单里的重文件：执行器只把它分给 a 片，其余全部归 b 片
+  const heavy = makeRepo({
+    'engine/look/r187-look-regression.test.mjs': PASS('a 片重文件'),
+    'tests/engine/e1.test.mjs': PASS('b 片 1'),
+    'tests/engine/e2.test.mjs': PASS('b 片 2'),
+  });
+  t.after(heavy.cleanup);
+  const runHeavy = part => runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', heavy.root, '--domain', 'engine', '--part', part, '--report', path.join(heavy.root, 'out', `${part}.json`)]);
+  assert.equal((await runHeavy('a')).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(heavy.root, 'out', 'a.json'), 'utf8')).suites[0].files, ['engine/look/r187-look-regression.test.mjs']);
+  assert.equal((await runHeavy('b')).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(heavy.root, 'out', 'b.json'), 'utf8')).suites[0].files, ['tests/engine/e1.test.mjs', 'tests/engine/e2.test.mjs']);
 });
 
 test('shard-tests.mjs --extra-only：捎带域整域跑并入同一份报告，失败照样红灯，参数与能力缺失 Fail-Closed', async t => {
