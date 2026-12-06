@@ -970,6 +970,20 @@ test('R3 负向变异二（P1-3 / M1A）：findFunctionBody 精确配对闭合 }
   });
 });
 
+test('R4 负向变异（P2-1）：后缀 ++ 结束的无分号箭头函数不得吞并后文 randomUUID()，固定 .tmp 仍被 no-fixed-tmp 拦截', () => {
+  withFixture(({ root, put }) => {
+    put('core/foundation/postfix-increment.mjs', [
+      "import { randomUUID } from 'node:crypto';",
+      'const fixedTag = (seq) => seq++',
+      'console.log(randomUUID());',
+      'export const badTmp = (f) => `${f}.${fixedTag(1)}.tmp`',
+    ].join('\n'));
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((p) => p.rule === 'no-fixed-tmp' && p.file === 'core/foundation/postfix-increment.mjs'), JSON.stringify(result.problems));
+  });
+});
+
 test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符号链接父目录、环样本过滤债务边、OSS 日志不回显原串', () => {
   // P2-4：三种 env 绕过形态全部拦截，且不误伤 const { argv } = process
   withFixture(({ root, put }) => {

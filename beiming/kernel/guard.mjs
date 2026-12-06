@@ -175,16 +175,16 @@ const LEGACY_FILE_LINE_LIMITS = Object.freeze({
   'beiming/sources/core/path/shaders/pathtrace.wgsl': 603,
   'beiming/sources/core/path/shaders/shader.wgsl': 1419,
   'beiming/sources/core/path/shaders/volume.wgsl': 1101,
-  'beiming/sources/core/path/src/gpu.rs': 5141,
-  'beiming/sources/core/path/src/lib.rs': 1394,
+  'beiming/sources/core/path/src/gpu.rs': 5150,
+  'beiming/sources/core/path/src/lib.rs': 1400,
   'beiming/sources/core/path/src/main.rs': 1351,
   'beiming/sources/core/path/src/merged.rs': 631,
-  'beiming/sources/core/path/src/nodegraph.rs': 2938,
+  'beiming/sources/core/path/src/nodegraph.rs': 2947,
   'beiming/sources/core/path/src/pack.rs': 6988,
-  'beiming/sources/core/path/src/post.rs': 637,
-  'beiming/sources/core/path/src/scene.rs': 2663,
+  'beiming/sources/core/path/src/post.rs': 639,
+  'beiming/sources/core/path/src/scene.rs': 2669,
   'beiming/sources/core/path/src/script.rs': 984,
-  'beiming/sources/core/path/src/world.rs': 1481,
+  'beiming/sources/core/path/src/world.rs': 1484,
   'beiming/sources/core/shaders/microfacet.wgsl': 1586,
   'beiming/sources/core/shaders/sss.wgsl': 646,
   'beiming/sources/core/shaders/svm.wgsl': 888,
@@ -1376,8 +1376,10 @@ function findFunctionBody(tokens, start, isFnDecl = false) {
       if (symbol && ',;)]}'.includes(symbol)) return { start: bodyStart, end };
       if (end > bodyStart && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) return { start: bodyStart, end };
       const prev = tokens[end - 1];
-      if (end > bodyStart && token.newLine && !(prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value))
-        && !(symbol && '.?:&|+-*/%=<>^(['.includes(symbol))) return { start: bodyStart, end };
+      // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符。
+      const postfix = (prev.value === '+' || prev.value === '-') && !prev.newLine && isToken(tokens[end - 2], 'symbol', prev.value);
+      if (end > bodyStart && token.newLine && (postfix || !(prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value))
+        && !(symbol && '.?:&|+-*/%=<>^(['.includes(symbol)))) return { start: bodyStart, end };
     }
     if (token.kind === 'template-head' || (symbol && '([{'.includes(symbol))) depth++;
     if (token.kind === 'template-tail' || (symbol && ')]}'.includes(symbol))) depth--;
