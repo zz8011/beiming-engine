@@ -91,8 +91,10 @@ pub fn bloom(scene: &Image, p: &PostPreset) -> Option<Image> {
         Image { w: scene.w, h: scene.h, px: scene.px.clone() }
     };
     let mut chain = vec![thresholded.downsample()];
-    for _ in 1..6 {
-        let next = chain.last().unwrap().downsample();
+    // 链里始终有一项（上一行刚压进去）：取最后一项再降采样；真取不到就到此为止，不 panic。
+    while chain.len() < 6 {
+        let Some(prev) = chain.last() else { break };
+        let next = prev.downsample();
         chain.push(next);
     }
     let tint_scale = p.bloom.intensity / 6.0;
