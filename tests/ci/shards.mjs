@@ -47,7 +47,7 @@ export const RENDER_LEGS = [
   leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
-  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'pathtrace', 'routes'], ...HEAVY }),
+  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
   leg('tests-audio', { only: ['audio'], ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
   leg('tests-beiming-bench', { only: ['beiming-bench'], setup_browser: false, require_caps: 'ffmpeg,python' }),
@@ -66,13 +66,13 @@ const winLeg = (part, opts = {}) => leg(part, { needs_python: true, ...opts });
 export const WINDOWS_LEGS = [
   winLeg('core', { always: true }),
   winLeg('tests-beiming', { only: ['beiming'] }),
-  winLeg('tests-rest', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'pathtrace', 'routes'] }),
+  winLeg('tests-rest', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'] }),
   winLeg('tests-core-media', { only: ['engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site'] }),
   winLeg('tests-audio-py-a', { only: ['audio'], extra_args: '--kind python', shard: 'a', shard_domain: 'audio' }),
   winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer'] }),
   winLeg('tests-audio-py-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio' }),
   winLeg('tests-offscreen', { only: ['offscreen'], needs_python: false }),
-  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
+  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
 ];
 
 // audio:python 域分片（Windows 矩阵）：按稳定 POSIX 路径排序后奇偶交替二分，避免前缀相近的重型文件扎堆同一片；

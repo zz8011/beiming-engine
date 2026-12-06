@@ -651,6 +651,8 @@ test('场景 5：同一进程内不重启服务，改字体、引擎代码或卡
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
+  // beiming/comp/audio.mjs 静态导入 packages/audio，隔离副本必须带上，否则模块解析失败。
+  cpSync(join(REPO, 'packages'), join(isoRepo, 'packages'), { recursive: true });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
     if (existsSync(join(REPO, dirName))) {
@@ -764,6 +766,8 @@ function makeIsolatedServerRepo(name) {
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
+  // beiming/comp/audio.mjs 静态导入 packages/audio，隔离副本必须带上，否则模块解析失败。
+  cpSync(join(REPO, 'packages'), join(isoRepo, 'packages'), { recursive: true });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
     if (existsSync(join(REPO, dirName))) {

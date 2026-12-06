@@ -70,7 +70,7 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   ], 'WINDOWS_LEGS 须按 LPT 耗时降序置顶并完成 audio:python 二分与纯 Node 域拆分');
   assert.equal(full.windows.find(l => l.part === 'tests-audio-py-a').shard, 'a');
   assert.equal(full.windows.find(l => l.part === 'tests-audio-py-b').shard, 'b');
-  assert.equal(full.windows.find(l => l.part === 'tests-api-prod').tests_args, '--only beiming-api,production,qa,governance,invariants,native,lab,assets,pathtrace,routes,audio --kind node', '原 tests-audio-node 并入 tests-api-prod');
+  assert.equal(full.windows.find(l => l.part === 'tests-api-prod').tests_args, '--only beiming-api,production,qa,governance,invariants,native,lab,assets,packages,pathtrace,routes,audio --kind node', '原 tests-audio-node 并入 tests-api-prod（并带上 base 新增的 packages 域）');
   assert.equal(full.windows.find(l => l.part === 'tests-api-prod').needs_python, true, 'audio:node 测试要调 Python，tests-api-prod 仍装 Python');
   assert.equal(full.windows.find(l => l.part === 'tests-offscreen').needs_python, false);
   assert.equal(full.windows.find(l => l.part === 'tests-rest').needs_python, true);
