@@ -4,6 +4,11 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { SubprocessError, runSubprocess } from './proc.mjs';
 
 export const BEIMING_TEST_SERIAL = 'proc timeout/grace wall-clock assertions';
@@ -43,6 +48,25 @@ test('启动失败（命令不存在）reject PROC_SPAWN，带上原因', async 
     assert.equal(err.cause.code, 'ENOENT');
     return true;
   });
+});
+
+test('非法 input 在 spawn 前拒绝；监听器装配抛错也会回收进程树', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-stdin-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, 'started');
+  const args = ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], "ran"), 30)', marker];
+  const spawn = t.mock.method(childProcess, 'spawn');
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(runSubprocess(NODE, args, { input: {}, timeoutMs: 10 }), { name: 'TypeError', message: /input/ });
+  assert.equal(spawn.mock.callCount(), 0);
+  const reason = new Error('listener setup failed');
+  const controller = new AbortController();
+  t.mock.method(controller.signal, 'addEventListener', () => { throw reason; });
+  await assert.rejects(runSubprocess(NODE, args, { signal: controller.signal }), (err) => err === reason);
+  if (POSIX) assert.throws(() => process.kill(spawn.mock.calls[0].result.pid, 0), { code: 'ESRCH' });
+  await sleep(150);
+  await assert.rejects(fs.access(marker), { code: 'ENOENT' });
 });
 
 test('超时：到点结束整棵进程树，孙进程也不留，错误里带 argv 与已收到的输出', { skip: !POSIX }, async () => {

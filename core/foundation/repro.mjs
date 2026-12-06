@@ -18,6 +18,7 @@ import { redactSecrets, redactedStderrTail } from './logger.mjs';
 export const REPRO_DIR_NAME = 'repro';
 export const REPRO_FILES = Object.freeze(['ir.json', 'lock.json', 'env.json', 'trace.ndjson', 'stderr.tail', 'repro.sh']);
 const writes = new Map();
+const pendingParents = new Map();
 
 /** 复现包的输入不合法。`problems` 列出每一条（字段名、收到的值、应当是什么）。 */
 export class ReproPayloadError extends Error {
@@ -57,6 +58,19 @@ function checkPayload(payload) {
   return problems;
 }
 
+function redactJsonValue(name, value) {
+  let json;
+  try {
+    json = JSON.stringify(value, (_, entry) => {
+      if (['undefined', 'function', 'symbol'].includes(typeof entry) || (typeof entry === 'number' && !Number.isFinite(entry))) throw new TypeError('非 JSON 值');
+      return entry;
+    });
+  } catch {
+    throw new ReproPayloadError([{ path: `/${name}`, message: '必须能序列化成 JSON 值' }]);
+  }
+  return redactSecrets(JSON.parse(json));
+}
+
 function toNdjson(trace) {
   if (trace === undefined) return '';
   if (typeof trace === 'string') {
@@ -64,7 +78,7 @@ function toNdjson(trace) {
     if (lines.at(-1) === '') lines.pop();
     return lines.map((line) => `${JSON.stringify(redactSecrets(JSON.parse(line)))}\n`).join('');
   }
-  return trace.map((record) => `${JSON.stringify(redactSecrets(record))}\n`).join('');
+  return Array.from(trace, (record, index) => `${JSON.stringify(redactJsonValue(`trace/${index}`, record))}\n`).join('');
 }
 
 /** repro.sh 正文：`set -eu`，进入记录的工作目录，原样重跑 argv；路径计算只用 path.posix。 */
@@ -86,7 +100,7 @@ function jsonFile(name, value) {
 
 async function updateExisting(dir, stage, signal) {
   const backup = atomicTempPath(dir);
-  await fs.mkdir(backup);
+  await fs.mkdir(backup, { mode: 0o700 });
   const undo = [];
   try {
     const existing = new Set(await fs.readdir(dir));
@@ -94,8 +108,15 @@ async function updateExisting(dir, stage, signal) {
       const target = path.join(dir, name);
       const saved = path.join(backup, name);
       const hadFile = existing.delete(name);
-      if (hadFile) await fs.cp(target, saved, { verbatimSymlinks: true });
-      await renameWithRetry(path.join(stage, name), target, signal);
+      const staged = path.join(stage, name);
+      if (hadFile) {
+        await fs.cp(target, saved, { verbatimSymlinks: true });
+        if (process.platform !== 'win32') {
+          const stat = await fs.lstat(saved);
+          if (stat.isFile()) await fs.chmod(staged, stat.mode & 0o777);
+        }
+      }
+      await renameWithRetry(staged, target, signal);
       undo.push(hadFile ? () => renameWithRetry(saved, target) : () => fs.unlink(target));
     }
     for (const name of existing) {
@@ -118,12 +139,11 @@ async function updateExisting(dir, stage, signal) {
 
 async function publish(dir, files, signal) {
   signal?.throwIfAborted();
-  await fs.mkdir(path.dirname(dir), { recursive: true });
   const stage = atomicTempPath(dir);
-  await fs.mkdir(stage);
+  const existing = await fs.lstat(dir).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+  await fs.mkdir(stage, existing ? { mode: 0o700 } : undefined);
   try {
     for (const [name, data, mode] of files) await atomicWriteFile(path.join(stage, name), data, { mode, signal });
-    const existing = await fs.lstat(dir).catch((err) => { if (err.code !== 'ENOENT') throw err; });
     if (!existing) await renameWithRetry(stage, dir, signal);
     else {
       if (!existing.isDirectory()) throw new TypeError(`复现包目标必须是目录：${dir}`);
@@ -132,6 +152,14 @@ async function publish(dir, files, signal) {
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
   }
+}
+
+function resolveParent(parent) {
+  if (!pendingParents.has(parent)) {
+    const pending = fs.mkdir(parent, { recursive: true }).then(() => fs.realpath(parent));
+    pendingParents.set(parent, pending.finally(() => pendingParents.delete(parent)));
+  }
+  return pendingParents.get(parent);
 }
 
 /**
@@ -151,19 +179,21 @@ export async function writeReproBundle(runDir, payload, opts = {}) {
     ['ir.json', jsonFile('ir', payload.ir)],
     ['lock.json', jsonFile('lock', payload.lock)],
     // env.json 记录调用方传入的环境快照，保留其键和值类型并脱敏。
-    ['env.json', `${JSON.stringify({ ...stamp, env: redactSecrets(payload.env ?? {}) }, null, 2)}\n`],
+    ['env.json', jsonFile('env', { ...stamp, env: redactJsonValue('env', payload.env) })],
     ['trace.ndjson', trace],
     ['stderr.tail', redactedStderrTail(payload.stderr)],
     ['repro.sh', script, 0o755],
   ];
-  const previous = writes.get(dir) ?? Promise.resolve();
-  const run = previous.then(() => publish(dir, files, signal));
+  const canonical = path.join(await resolveParent(path.dirname(dir)), path.basename(dir));
+  const key = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+  const previous = writes.get(key) ?? Promise.resolve();
+  const run = previous.then(() => publish(canonical, files, signal));
   const settled = run.then(() => undefined, () => undefined);
-  writes.set(dir, settled);
+  writes.set(key, settled);
   try {
     await run;
   } finally {
-    if (writes.get(dir) === settled) writes.delete(dir);
+    if (writes.get(key) === settled) writes.delete(key);
   }
   return { dir, files: REPRO_FILES };
 }

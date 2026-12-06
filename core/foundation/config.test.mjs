@@ -5,9 +5,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
+import { redactForExternal, redactSecrets } from './logger.mjs';
+import { writeReproBundle } from './repro.mjs';
+
+test('全部登记凭据在日志、对外响应和复现包中逐键脱敏', async (t) => {
+  const parent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'bm-config-'));
+  t.after(() => fs.promises.rm(parent, { recursive: true, force: true }));
+  const keys = ENV_SCHEMA.filter((row) => row.secret).map((row) => row.key);
+  const env = Object.fromEntries(keys.map((key) => [key, 'synthetic-raw-value']));
+  env.COMFY_URL = 'http://:fixture-pass@127.0.0.1:8188';
+  const { dir } = await writeReproBundle(parent, { env, ir: {}, lock: {}, argv: ['node'] });
+  const disk = await fs.promises.readFile(path.join(dir, 'env.json'), 'utf8');
+  assert.doesNotMatch(disk, /synthetic-raw-value|fixture-pass/);
+  for (const view of [redactSecrets(env), redactForExternal(env), loadConfig(env).snapshot(), JSON.parse(disk).env]) {
+    for (const key of keys) assert.equal(view[key], '[已脱敏]', key);
+    assert.equal(view.COMFY_URL, 'http://[已脱敏]@127.0.0.1:8188');
+  }
+});
+
+test('有上限的整数接受边界并拒绝 999', () => {
+  for (const [key, max] of [['BEIMING_CORE_BATCH', 64], ['BEIMING_REVIEW_CONCURRENCY', 16]]) {
+    assert.equal(loadConfig({ [key]: String(max) }).get(key), max);
+    for (const value of [0, max + 1, 999]) assert.throws(() => loadConfig({ [key]: String(value) }), ConfigError);
+  }
+});
 
 test('一次解析出全部键：类型正确、未设置的取默认值、结果深度冻结', () => {
   const config = loadConfig({
@@ -103,6 +128,7 @@ test('公开的环境键与 spec.json 双向一致，内部运行时与测试夹
     BEIMING_C13_SOURCE BEIMING_CORE_PACK_ONLY_BIN BEIMING_L15_TRUTH_DIR BEIMING_L16_TRUTH_DIR BEIMING_L17_TRUTH_DIR
     BEIMING_03B_EVENTS BEIMING_03B_SOUND_SCRIPT`.trim().split(/\s+/));
   const ours = /^(BEIMING_|BM_)/;
+  assert.ok(!ENV_KEYS.includes(['RAEA', 'BIN'].join('_')));
   assert.deepEqual(ENV_KEYS.filter((key) => ours.test(key) && !internal.has(key)).sort(),
     spec.envVars.map(({ name }) => name).filter((key) => ours.test(key)).sort());
   for (const angle of ['default', 'gl', 'gles', 'd3d9', ' METAL ']) {

@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const IS_WINDOWS = process.platform === 'win32';
 const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const SETIMMEDIATE_RETRIES = 8;
-const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(40).fill(40)]; // 第二阶段 50 档，基础退避约 1.75s，含抖动约 1.75–2.25s
+const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(41).fill(40)]; // 第二阶段 50 档
 
 /** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误，`cleanupErrors` 是清理临时文件时又出的错。 */
 export class AtomicWriteError extends Error {
@@ -93,26 +93,30 @@ async function windowsRenameWithRetry(temp, target, signal) {
 }
 
 export async function renameWithRetry(temp, target, signal) {
-  if (!IS_WINDOWS) return fs.rename(temp, target);
-  const key = target.toLowerCase();
   signal?.throwIfAborted();
+  if (!IS_WINDOWS) return fs.rename(temp, target);
+  const key = path.resolve(target).toLowerCase();
   const prev = winRenameQueues.get(key);
-  const run = async () => {
-    signal?.throwIfAborted();
-    return windowsRenameWithRetry(temp, target, signal);
-  };
-  const promise = (async () => {
-    if (prev) {
-      try { await prev; } catch { /* 前任失败不影响当前写者 */ }
-      signal?.throwIfAborted();
-    }
-    try { return await run(); }
-    finally {
-      if (winRenameQueues.get(key) === promise) winRenameQueues.delete(key);
-    }
+  const slot = Promise.withResolvers();
+  const tail = (async () => {
+    try { await prev; await slot.promise; }
+    finally { if (winRenameQueues.get(key) === tail) winRenameQueues.delete(key); }
   })();
-  winRenameQueues.set(key, promise);
-  return promise;
+  winRenameQueues.set(key, tail);
+  try {
+    if (prev && signal) {
+      const cancelled = Promise.withResolvers();
+      const onAbort = () => cancelled.reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try { await Promise.race([prev, cancelled.promise]); }
+      finally { signal.removeEventListener('abort', onAbort); }
+    } else if (prev) {
+      await prev;
+    }
+    return await windowsRenameWithRetry(temp, target, signal);
+  } finally {
+    slot.resolve();
+  }
 }
 
 /**

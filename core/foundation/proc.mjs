@@ -85,6 +85,8 @@ export async function runSubprocess(cmd, args = [], opts = {}) {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new RangeError(`runSubprocess: timeoutMs 必须在 0..${MAX_TIMER_MS} 范围内，收到 ${timeoutMs}`);
   if (!Number.isFinite(graceMs) || graceMs < 0 || graceMs * 3 + 1000 > MAX_TIMER_MS) throw new RangeError(`runSubprocess: graceMs 超出定时器范围，收到 ${graceMs}`);
   if (!Number.isSafeInteger(maxBuffer) || maxBuffer < 0) throw new RangeError(`runSubprocess: maxBuffer 必须是非负安全整数，收到 ${maxBuffer}`);
+  if (input !== undefined && typeof input !== 'string' && !ArrayBuffer.isView(input)) throw new TypeError('runSubprocess: input 必须是字符串或 ArrayBuffer 视图');
+  const stdinData = ArrayBuffer.isView(input) ? Buffer.from(input.buffer, input.byteOffset, input.byteLength) : input;
   const argv = [cmd, ...args];
   if (signal?.aborted) {
     const detail = { argv, cwd: cwd ?? null, pid: null, durationMs: 0, exitCode: null, signal: null, stdout: '', stderr: '' };
@@ -103,21 +105,12 @@ export async function runSubprocess(cmd, args = [], opts = {}) {
       clearTimeout(state.hardTimer);
       timer = null;
       state.hardTimer = null;
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener?.('abort', onAbort);
     };
     const spawnError = (err) => {
       cleanup();
       reject(new SubprocessError('PROC_SPAWN', `无法启动 ${cmd}：${err.message}`, { argv, cwd: cwd ?? null, stderr: err.message }, { cause: err }));
     };
-    try {
-      const output = capture ? 'pipe' : 'inherit';
-      const stdin = input !== undefined ? 'pipe' : capture ? 'ignore' : 'inherit';
-      child = spawn(cmd, args, { cwd, env, detached: !IS_WINDOWS, windowsHide: true, stdio: [stdin, output, output] });
-    } catch (err) {
-      state.settled = true;
-      spawnError(err);
-      return;
-    }
     const result = () => ({
       argv, cwd: cwd ?? null, pid: child.pid ?? null, durationMs: performance.now() - started,
       exitCode: child.exitCode, signal: child.signalCode,
@@ -154,40 +147,51 @@ export async function runSubprocess(cmd, args = [], opts = {}) {
     };
     function onAbort() { abort('PROC_ABORTED', '已被调用方中止', signal.reason); }
 
-    child.once('error', (err) => {
-      if (child.pid !== undefined) { if (!failure) failure = { code: 'PROC_SPAWN', message: `子进程出错：${err.message}`, cause: err }; return; }
-      if (!failure) failure = { code: 'PROC_SPAWN', message: `无法启动 ${cmd}：${err.message}`, cause: err };
-      state.closed = true; // 进程根本没起来（如 ENOENT），统一走 cleanup 与 SubprocessError
-      settle();
-    });
-    if (capture) {
-      const output = (chunks) => (chunk) => {
-        if (failure || state.settled) return; // 超限后只排空，不再增长捕获缓冲
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        const remaining = maxBuffer - state.bytes;
-        const take = Math.min(remaining, buf.length);
-        if (take > 0) chunks.push(take === buf.length ? buf : buf.subarray(0, take));
-        state.bytes += take;
-        if (buf.length > remaining) {
-          abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`);
-          child.stdout.resume();
-          child.stderr.resume();
-          child.stdout.destroy();
-          child.stderr.destroy();
-        }
-      };
-      child.stdout.on('data', output(out));
-      child.stderr.on('data', output(errChunks));
-    }
-    if (input !== undefined) {
-      child.stdin.on('error', (err) => { state.stdinError = err.code ?? err.message; });
-      child.stdin.end(input);
-    }
-    child.once('close', () => { state.closed = true; settle(); });
-    if (timeoutMs > 0) timer = setTimeout(() => abort('PROC_TIMEOUT', `超过 ${timeoutMs}ms 未结束`), timeoutMs);
-    if (signal) {
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const output = capture ? 'pipe' : 'inherit';
+      const stdin = input !== undefined ? 'pipe' : capture ? 'ignore' : 'inherit';
+      child = spawn(cmd, args, { cwd, env, detached: !IS_WINDOWS, windowsHide: true, stdio: [stdin, output, output] });
+      child.once('error', (err) => {
+        if (child.pid !== undefined) { if (!failure) failure = { code: 'PROC_SPAWN', message: `子进程出错：${err.message}`, cause: err }; return; }
+        if (!failure) failure = { code: 'PROC_SPAWN', message: `无法启动 ${cmd}：${err.message}`, cause: err };
+        state.closed = true;
+        settle();
+      });
+      if (capture) {
+        const collect = (chunks) => (chunk) => {
+          if (failure || state.settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          const remaining = maxBuffer - state.bytes;
+          const take = Math.min(remaining, buf.length);
+          if (take > 0) chunks.push(take === buf.length ? buf : buf.subarray(0, take));
+          state.bytes += take;
+          if (buf.length > remaining) {
+            abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`);
+            child.stdout.resume();
+            child.stderr.resume();
+            child.stdout.destroy();
+            child.stderr.destroy();
+          }
+        };
+        child.stdout.on('data', collect(out));
+        child.stderr.on('data', collect(errChunks));
+      }
+      if (input !== undefined) {
+        child.stdin.on('error', (err) => { state.stdinError = err.code ?? err.message; });
+        child.stdin.end(stdinData);
+      }
+      child.once('close', () => { state.closed = true; settle(); });
+      if (timeoutMs > 0) timer = setTimeout(() => abort('PROC_TIMEOUT', `超过 ${timeoutMs}ms 未结束`), timeoutMs);
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }
+    } catch (err) {
+      state.settled = true;
+      if (!child) return spawnError(err);
+      const killed = child.pid ? killProcessTree(child.pid, { graceful: false, graceMs }) : Promise.resolve();
+      killed.finally(cleanup).then(() => reject(err), (cause) =>
+        reject(new AggregateError([err, cause], '子进程初始化及进程树清理失败', { cause: err })));
     }
   });
 }

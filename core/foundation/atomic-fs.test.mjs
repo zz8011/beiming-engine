@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import timers from 'node:timers/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteJson, isAtomicTempName } from './atomic-fs.mjs';
 
 async function tmp(t) {
@@ -218,15 +220,18 @@ test('Windows NTFS 共享锁只对有界错误码重试 rename，其他平台不
   }
 });
 
-test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤醒', async (t) => {
+async function windowsAtomicFs() {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-  let renameWithRetry;
   try {
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-    ({ renameWithRetry } = await import(new URL('./atomic-fs.mjs?windows-backoff', import.meta.url)));
+    return await import(new URL('./atomic-fs.mjs?windows-backoff', import.meta.url));
   } finally {
     Object.defineProperty(process, 'platform', platform);
   }
+}
+
+test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤醒', async (t) => {
+  const { renameWithRetry } = await windowsAtomicFs();
   let code;
   const attempt = t.mock.method(fs, 'rename', async () => { throw Object.assign(new Error(code), { code }); });
   const inspect = t.mock.method(fs, 'lstat', async () => ({ isDirectory: () => true }));
@@ -235,16 +240,96 @@ test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤�
     await assert.rejects(renameWithRetry('temp', 'target'), { code });
     assert.equal(attempt.mock.callCount(), 1);
   }
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   const controller = new AbortController();
   const reason = new Error('stop during retry');
-  const inspected = Promise.withResolvers();
-  inspect.mock.mockImplementation(async () => { inspected.resolve(); return { isDirectory: () => false }; });
+  const sleeping = Promise.withResolvers();
+  const sleep = timers.setTimeout;
+  const timer = t.mock.method(timers, 'setTimeout', (delay, value, options) => {
+    const pending = sleep(60_000, value, { ...options, ref: false });
+    sleeping.resolve(delay);
+    return pending;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { timer.mock.restore(); syncBuiltinESMExports(); });
+  attempt.mock.resetCalls();
+  inspect.mock.mockImplementation(async () => ({ isDirectory: () => false }));
   const result = assert.rejects(renameWithRetry('temp', 'target', controller.signal), (err) => err === reason);
-  await inspected.promise;
-  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(await sleeping.promise >= 2);
+  assert.equal(attempt.mock.callCount(), 9);
   controller.abort(reason);
   await Promise.race([result, new Promise((_, reject) => setImmediate(() => reject(new Error('退避仍在等待定时器'))))]);
+  attempt.mock.resetCalls();
+  timer.mock.resetCalls();
+  timer.mock.mockImplementation(async () => {});
+  await assert.rejects(renameWithRetry('temp', 'target'), { code });
+  assert.equal(timer.mock.callCount(), 50);
+  assert.equal(attempt.mock.callCount(), 1 + 8 + 50);
+});
+
+test('Windows 排队取消立刻清理临时文件，第三写者等待第一写者，队尾释放', { timeout: 5000 }, async (t) => {
+  const { atomicWriteFile: windowsWrite, renameWithRetry } = await windowsAtomicFs();
+  const dir = await tmp(t);
+  const target = path.join(dir, 'state.json');
+  const release = Promise.withResolvers();
+  const entered = [];
+  t.mock.method(fs, 'rename', async (from) => {
+    entered.push(from);
+    if (from === 'first') await release.promise;
+  });
+  const queued = Promise.withResolvers();
+  const controller = new AbortController();
+  const listen = controller.signal.addEventListener.bind(controller.signal);
+  t.mock.method(controller.signal, 'addEventListener', (...args) => { listen(...args); queued.resolve(); });
+  const key = path.resolve(target).toLowerCase();
+  const deletes = t.mock.method(Map.prototype, 'delete');
+  const first = renameWithRetry('first', path.relative(process.cwd(), target));
+  const second = windowsWrite(target, 'second', { signal: controller.signal });
+  try {
+    await queued.promise;
+    assert.equal((await leftovers(dir)).length, 1);
+    const reason = new Error('cancel queued writer');
+    controller.abort(reason);
+    await assert.rejects(second, (err) => err === reason);
+    assert.deepEqual(await leftovers(dir), []);
+    assert.ok(!deletes.mock.calls.some((call) => call.arguments[0] === key));
+    const third = renameWithRetry('third', target);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(entered, ['first']);
+    release.resolve();
+    await Promise.all([first, third]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(entered, ['first', 'third']);
+    const removals = deletes.mock.calls.filter((call) => call.arguments[0] === key);
+    assert.equal(removals.length, 1);
+    assert.equal(removals[0].this.has(key), false);
+  } finally {
+    release.resolve();
+  }
+});
+
+test('Windows 最后一个排队写者中止且无后来写者，前任完成后清除目标键', async (t) => {
+  const { renameWithRetry } = await windowsAtomicFs();
+  const release = Promise.withResolvers();
+  const rename = t.mock.method(fs, 'rename', () => release.promise);
+  const target = path.join(await tmp(t), 'tail');
+  const deletes = t.mock.method(Map.prototype, 'delete');
+  const writer = renameWithRetry('first', target);
+  const controller = new AbortController();
+  const cancelled = renameWithRetry('last', target, controller.signal);
+  controller.abort();
+  try {
+    await Promise.race([
+      assert.rejects(cancelled, (err) => err === controller.signal.reason),
+      new Promise((_, reject) => setImmediate(() => reject(new Error('取消仍在等待前任')))),
+    ]);
+  } finally {
+    release.resolve();
+    await writer;
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(rename.mock.callCount(), 1);
+  const key = path.resolve(target).toLowerCase();
+  assert.ok(deletes.mock.calls.some((call) => call.arguments[0] === key && !call.this.has(key)));
 });
 
 test('undefined JSON、空目标路径与 mkdir 失败都在对应边界明确报错', async (t) => {

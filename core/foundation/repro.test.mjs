@@ -73,8 +73,11 @@ test('相对工作目录按仓库根解析；绝对路径与坏输入在碰磁�
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ argv: ['node', 'a\0b'] })), ReproPayloadError);
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ trace: '{not json' })), SyntaxError);
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ lock: undefined })), ReproPayloadError);
-  for (const name of ['ir', 'lock']) {
+  for (const name of ['ir', 'lock', 'env']) {
     await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ [name]: () => 0 })), ReproPayloadError);
+  }
+  for (const trace of [[undefined], [Symbol('record')], [{ broken: undefined }], Array(1)]) {
+    await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ trace })), ReproPayloadError);
   }
   for (const cwd of ['bad\tpath', 'bad\x01path', 'bad\x7fpath']) assert.throws(() => renderReproScript(payload({ cwd })), ReproPayloadError);
   assert.match(renderReproScript(payload({ argv: ['node', '--', ''] })), /exec 'node' '--' ''\n$/);
@@ -158,13 +161,13 @@ test('12 个写者按规范化目录排队，已发布的六个文件持续可�
   const firstWriter = Promise.withResolvers();
   const releaseWriter = Promise.withResolvers();
   let started = 0;
-  const mkdir = fs.mkdir;
-  t.mock.method(fs, 'mkdir', async (target, options) => {
-    if (target === dir && ++started === 1) {
+  const lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', async (target, ...options) => {
+    if (target === bundle && ++started === 1) {
       firstWriter.resolve();
       await releaseWriter.promise;
     }
-    return mkdir(target, options);
+    return lstat(target, ...options);
   });
   const writing = Promise.all(Array.from({ length: 12 }, (_, index) =>
     writeReproBundle(index % 2 ? `${dir}/./` : dir, payload({ runId: String(index) })))).finally(() => { done = true; });
@@ -180,6 +183,72 @@ test('12 个写者按规范化目录排队，已发布的六个文件持续可�
   assert.equal(JSON.parse(await fs.readFile(path.join(bundle, 'env.json'), 'utf8')).runId, '11');
   assert.deepEqual(await fs.readdir(dir), ['repro']);
   assert.deepEqual((await fs.readdir(bundle)).sort(), [...REPRO_FILES].sort());
+});
+
+test('从真实父目录和符号链接同时首次发布共用一个队列', async (t) => {
+  const parent = await tmp(t);
+  const dir = path.join(parent, 'real');
+  const alias = path.join(parent, 'alias');
+  await fs.mkdir(dir);
+  await fs.symlink(dir, alias, 'junction');
+  const first = Promise.withResolvers();
+  const resolved = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let parents = 0;
+  let entered = 0;
+  const realpath = fs.realpath;
+  t.mock.method(fs, 'realpath', async (...args) => {
+    const canonical = await realpath(...args);
+    if (++parents === 2) resolved.resolve();
+    return canonical;
+  });
+  const lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', async (target, ...args) => {
+    if (path.basename(target) === 'repro' && ++entered === 1) {
+      first.resolve();
+      await release.promise;
+    }
+    return lstat(target, ...args);
+  });
+  const writers = Promise.all([dir, alias].map((run) => writeReproBundle(run, payload())));
+  await Promise.all([first.promise, resolved.promise]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const concurrent = entered;
+  release.resolve();
+  await writers;
+  assert.equal(concurrent, 1);
+  assert.deepEqual(await fs.readdir(dir), ['repro']);
+});
+
+test('第二次备份时中止，按原 reason 拒绝并逐字节回滚', { skip: process.platform === 'win32' }, async (t) => {
+  const run = await tmp(t);
+  const { dir } = await writeReproBundle(run, payload());
+  const contents = () => Promise.all(REPRO_FILES.map((name) => fs.readFile(path.join(dir, name))));
+  const before = await contents();
+  const cp = fs.cp;
+  const controller = new AbortController();
+  const reason = new Error('cancel second backup');
+  let backups = 0;
+  t.mock.method(fs, 'cp', async (...args) => {
+    await cp(...args);
+    if (++backups === 2) controller.abort(reason);
+  });
+  await assert.rejects(writeReproBundle(run, payload({ ir: 'replacement' }), { signal: controller.signal }), (err) => err === reason);
+  assert.equal(backups, 2);
+  assert.deepEqual(await contents(), before);
+  assert.deepEqual(await fs.readdir(run), ['repro']);
+});
+
+test('宽松 umask 下覆写复现包保留原权限', { skip: process.platform === 'win32' }, async (t) => {
+  const run = await tmp(t);
+  const { dir } = await writeReproBundle(run, payload());
+  const file = path.join(dir, 'env.json');
+  await fs.chmod(file, 0o600);
+  const previous = process.umask(0o002);
+  try { await writeReproBundle(run, payload({ runId: 'private' })); }
+  finally { process.umask(previous); }
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).runId, 'private');
 });
 
 test('已发布的文件替换中途失败时恢复旧版本，后续写者仍能成功', async (t) => {

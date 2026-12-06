@@ -51,7 +51,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('WGPU_BACKEND', 'render'), str('THREERT_SEED', 'render'), str('THREERT_HWRT', 'render'), bool('BEIMING_DEBUG', 'render'),
   row('BEIMING_GPU_BUSY_UTIL', 'number', 'render', { min: 0, max: 100 }), row('BEIMING_GPU_MIN_FREE_MB', 'number', 'render', { min: 0 }),
   str('BEIMING_PIPELINE_SERIAL', 'render'), str('BEIMING_OFFSCREEN_DAEMON', 'render'), str('BEIMING_OFFSCREEN_SOCKET', 'render'),
-  str('BEIMING_SHADER_CACHE', 'render'), str('BEIMING_SHADER_CACHE_DIR', 'render'), int('BEIMING_CORE_BATCH', 'render'),
+  str('BEIMING_SHADER_CACHE', 'render'), str('BEIMING_SHADER_CACHE_DIR', 'render'), int('BEIMING_CORE_BATCH', 'render', { max: 64 }),
   str('BEIMING_CORE_FILM_DUMP', 'render'), str('BEIMING_WORLD_ENV_SIZE', 'render'),
   str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
   str('BEIMING_DIALOGUE_DIR', 'audio'), str('BEIMING_KINEMATICS', 'audio'), str('BEIMING_ACESTEP_URL', 'audio'),
@@ -64,7 +64,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),
   str('BEIMING_API_URL', 'agent'), str('BEIMING_DIRECTOR_MODEL', 'agent'), str('BEIMING_WORKER_MODEL', 'agent'),
   str('BEIMING_REVIEW_ENDPOINT', 'agent'), secret('BEIMING_REVIEW_API_KEY', 'agent'), str('BEIMING_REVIEW_MODEL', 'agent'),
-  int('BEIMING_REVIEW_CONCURRENCY', 'agent'), test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
+  int('BEIMING_REVIEW_CONCURRENCY', 'agent', { max: 16 }), test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
   test('BEIMING_TEST_ROOT'), test('BEIMING_TEST_GREP'), test('BEIMING_TEST_SKIP'),
   // 对外服务与作业
   secret('BEIMING_API_TOKEN', 'job'), secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
@@ -117,7 +117,7 @@ export function nearestEnvKey(key) {
   return best && best.dist <= Math.max(2, Math.floor(key.length / 4)) ? best.key : null;
 }
 
-const describe = (r) => (r.type === 'bool' ? '1 / true / 0 / false' : r.type === 'number' ? `数字，${r.min}..${r.max ?? '∞'}` : r.type === 'int' ? `整数${r.min !== undefined ? `，≥ ${r.min}` : ''}` : r.enum ? `只能是 ${r.enum.filter(Boolean).join(' | ')}` : '字符串');
+const describe = (r) => (r.type === 'bool' ? '1 / true / 0 / false' : r.type === 'number' ? `数字，${r.min}..${r.max ?? '∞'}` : r.type === 'int' ? `整数，${r.min ?? '-∞'}..${r.max ?? '∞'}` : r.enum ? `只能是 ${r.enum.filter(Boolean).join(' | ')}` : '字符串');
 
 function parseValue(r, raw) {
   if (raw === undefined) return r.default;
@@ -128,7 +128,7 @@ function parseValue(r, raw) {
     if (/^(0|false)$/i.test(raw)) return false;
   } else if (r.type === 'int') {
     const value = Number(raw);
-    if (/^[+-]?\d+$/.test(raw.trim()) && Number.isSafeInteger(value) && (r.min === undefined || value >= r.min)) return value;
+    if (/^[+-]?\d+$/.test(raw.trim()) && Number.isSafeInteger(value) && value >= (r.min ?? -Infinity) && value <= (r.max ?? Infinity)) return value;
   } else if (r.type === 'list') {
     return raw.split(process.platform === 'win32' ? ';' : ':').filter((item) => item.trim().length > 0);
   } else if (r.type === 'number') {

@@ -171,6 +171,27 @@ test('子进程日志在 4 KiB 边界之前脱敏，并保留完整 UTF-8 标记
   assert.equal(records()[1].stderr, suffix);
 });
 
+test('Digest 多参数、空用户名 URL 以及 Basic/Bearer 后的正文', () => {
+  const { logger, records } = capture();
+  logger.write('info', 'Authorization: Digest username="alice", realm="app", response="deadbeef"\nnext', {
+    url: 'http://:fixture-pass@127.0.0.1:8188',
+  });
+  assert.equal(records()[0].message, 'Authorization: [已脱敏]\nnext');
+  assert.equal(records()[0].url, 'http://[已脱敏]@127.0.0.1:8188');
+  for (const scheme of ['Basic', 'Bearer']) {
+    assert.equal(redactSecrets(`Authorization: ${scheme} abc 正文 continued`), 'Authorization: [已脱敏] 正文 continued');
+  }
+});
+
+test('JSON 日志截断字符串、数组与数字凭据隐藏整个值', () => {
+  assert.equal(redactSecrets('{"token":"cut-off'), '{"token":"[已脱敏]"');
+  assert.equal(redactSecrets('prefix " with {"token":["cut-off'), 'prefix " with {"token":"[已脱敏]"');
+  const input = { keep: [{ token: ['a', ['b'], { nested: ']' }], access_key: 789, other: 42 }] };
+  assert.deepEqual(JSON.parse(redactSecrets(JSON.stringify(input))), {
+    keep: [{ token: '[已脱敏]', access_key: '[已脱敏]', other: 42 }],
+  });
+});
+
 test('logger.mjs 不超过 120 行', () => {
   const lines = fs.readFileSync(new URL('./logger.mjs', import.meta.url), 'utf8').split('\n');
   assert.ok(lines.length <= 121 && lines.filter((l, i, a) => i < a.length - 1 || l !== '').length <= 120, `实际 ${lines.length} 行`);

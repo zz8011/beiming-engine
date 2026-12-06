@@ -3,24 +3,24 @@
 // 服务端保留 stack、相对路径、哈希、argv、退出状态与末 4KB stderr，但所有字符串和凭据键都脱敏；
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { redactJsonText } from './redact-json.mjs';
 export const LOG_FIELDS = ['ts', 'level', 'runId', 'filmId', 'stage', 'shotId', 'frame', 'seed', 'durationMs', 'code'];
 export const SLOW_FRAME_MS = 200;
 export const STDERR_TAIL_BYTES = 4096;
 const LEVELS = ['debug', 'info', 'warn', 'error'];
-const SECRET_KEY = /(token|secret|passw(or)?d|api[-_]?key|authorization|cookie|credential|private[-_]?key)/i;
+const SECRET_KEY = /(token|secret|passw(?:or)?d|(?:api|minimax|openai|anthropic|gemini|access|private)[-_]?key|[_-]key$|authorization|cookie|credential)/i;
 const SECRET_TEXT = [
-  [/("(?:[^"\\]|\\.)*")(\s*:\s*)"(?:[^"\\]|\\.)*"/g, (pair, key, colon) => SECRET_KEY.test(key) ? `${key}${colon}"[已脱敏]"` : pair],
-  [/\bAuthorization:[ \t]*(?:Bearer|Basic|Token|Digest|ApiKey)[ \t]+\S+/gi, 'Authorization: [已脱敏]'],
+  [/\bAuthorization:[ \t]*(?:Digest[ \t]+[^\r\n]*|(?:Bearer|Basic|Token|ApiKey)[ \t]+\S+)/gi, 'Authorization: [已脱敏]'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [已脱敏]'],
   [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
   [/\b(?:tok|token)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
   [/\bbm[aw]_[0-9a-f]{16,}\b/gi, '[令牌]'],
   [/((?:token|secret|password|api[-_]?key|authorization)\s*[=:]\s*)(["']?)[^\s"',;&]+/gi, '$1$2[已脱敏]'],
-  [/(https?|wss?):\/\/[^\s/@:]+:[^\s/@]+@/gi, '$1://[已脱敏]@'],
+  [/(https?|wss?):\/\/[^\s/@:]*:[^\s/@]+@/gi, '$1://[已脱敏]@'],
 ];
 
 function redactText(text) {
-  let out = text;
+  let out = redactJsonText(text, SECRET_KEY);
   for (const [re, rep] of SECRET_TEXT) out = out.replace(re, rep);
   return out;
 }
