@@ -32,7 +32,13 @@ pub mod sky;
 pub mod texpack;
 pub mod pipeline_cache;
 pub mod world;
+// 北冥：取锁统一走这里（中毒的锁当错误上报，不 panic）
+mod lock;
+// 北冥：REL-06 的守卫——生产代码里不许有 `.unwrap()`（只有测试用）
+#[cfg(test)]
+mod unwrap_guard;
 
+use anyhow::Result;
 use glam::Vec3;
 use std::path::PathBuf;
 use web_time::Instant;
@@ -447,27 +453,27 @@ fn env_nee_of(var: Option<&str>, android: bool) -> bool {
 }
 
 /// `prepare` for an offline render: under software traversal every instance flattened.
-pub fn prepare(g: &gpu::Gpu, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>) -> Prepared {
+pub fn prepare(g: &gpu::Gpu, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>) -> Result<Prepared> {
     prepare_as(g.hwrt, sc, timings)
 }
 
 /// `prepare` for a traversal: hardware ray queries, or software traversal.
-pub fn prepare_as(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>) -> Prepared {
+pub fn prepare_as(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>) -> Result<Prepared> {
     prepare_with_seed(hwrt, sc, timings, None)
 }
 
 /// 常驻进程按作业取种子。内核只收 u32，超出时和把同一个数写进 THREERT_SEED 一样取缺省。
-pub fn prepare_with_seed(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>, seed: Option<u64>) -> Prepared {
+pub fn prepare_with_seed(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>, seed: Option<u64>) -> Result<Prepared> {
     prepare_inner(hwrt, sc, timings, seed, false)
 }
 
 /// 北冥：只出一次图时的 `prepare_with_seed`：实例用的网格池拼进内核的数组后就放掉（几百万个三角形的场景省约 1 GB），这份场景
 /// 不能再准备。`core-render` 出图走这一个；同一份场景还要再准备的用 `prepare_with_seed`。
-pub fn prepare_once(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>, seed: Option<u64>) -> Prepared {
+pub fn prepare_once(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>, seed: Option<u64>) -> Result<Prepared> {
     prepare_inner(hwrt, sc, timings, seed, true)
 }
 
-fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>, seed: Option<u64>, once: bool) -> Prepared {
+fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f64)>, seed: Option<u64>, once: bool) -> Result<Prepared> {
     let t = Instant::now();
     // Software traversal: the instances become ordinary world-space triangles.
     if !hwrt && !sc.instances.is_empty() {
@@ -642,7 +648,7 @@ fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f
 
     // Sky / environment.
     let t = Instant::now();
-    let baked = bake_sky(&sc.sky, sc.environment.cloud_cover, sc.camera.position.y.max(0.0));
+    let baked = bake_sky(&sc.sky, sc.environment.cloud_cover, sc.camera.position.y.max(0.0))?;
     // (The atmosphere's sun: its light's colour is what the bake leaves it.)
     if let (Some(i), Some(c)) = (sc.retained.sun.and_then(|s| sc.retained.light_nodes.iter().position(|n| *n == s)), baked.sun) {
         sc.lights[i].color = [c.x, c.y, c.z, 0.0];
@@ -770,7 +776,7 @@ fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f
         first += u32::try_from(count).expect("more than 2^32 triangles");
     }
     let energy = energy_lut();
-    Prepared { tri_verts, groups, nodes, emitters, gpu_emitter_tris, env, env_cdf, params, energy, emitter_tris, light_tree, env_nee_floor, mat_runs, fixed_mats, tri_order }
+    Ok(Prepared { tri_verts, groups, nodes, emitters, gpu_emitter_tris, env, env_cdf, params, energy, emitter_tris, light_tree, env_nee_floor, mat_runs, fixed_mats, tri_order })
 }
 
 /// Instances as world-space triangles (software traversal), appended to the flattened ones with their objects.
@@ -850,14 +856,14 @@ pub struct SkyBaked {
 
 /// Bakes a scene's sky (`cloud_cover`: an atmosphere's; `altitude`: the camera's, m). The last atmosphere and the last
 /// gradient are kept: edits that leave the sky's inputs as they were reuse the bake.
-pub fn bake_sky(sky: &scene::SkyData, cloud_cover: f32, altitude: f32) -> SkyBaked {
+pub fn bake_sky(sky: &scene::SkyData, cloud_cover: f32, altitude: f32) -> Result<SkyBaked> {
     match sky {
         scene::SkyData::Atmosphere { sun_dir, sun_lux, rayleigh, mie, g: mie_g, ground, dynamic, glow, .. } => {
             static LAST: std::sync::Mutex<Option<(Vec<u32>, std::sync::Arc<sky::SkyBake>)>> = std::sync::Mutex::new(None);
             let alt = altitude;
             let (bw, bh) = if *dynamic { sky::DYNAMIC_SKY } else { (1024, 512) };
             let key: Vec<u32> = [*rayleigh, *mie, *mie_g, ground.x, ground.y, ground.z, sun_dir.x, sun_dir.y, sun_dir.z, sun_lux.x, sun_lux.y, sun_lux.z, alt, glow.uniform.x, glow.uniform.y, glow.uniform.z, glow.horizon.x, glow.horizon.y, glow.horizon.z, glow.height, bw as f32, cloud_cover].iter().map(|f| f.to_bits()).collect();
-            let mut last = LAST.lock().unwrap();
+            let mut last = crate::lock::lock(&LAST, "天空烘焙缓存")?;
             let bake = match last.as_ref() {
                 Some((k, b)) if *k == key => b.clone(),
                 _ => {
@@ -871,11 +877,11 @@ pub fn bake_sky(sky: &scene::SkyData, cloud_cover: f32, altitude: f32) -> SkyBak
                     b
                 }
             };
-            SkyBaked { env: gpu::EnvMap { width: bake.width, height: bake.height, texels: bake.texels.clone() }, color: Vec3::ZERO, has_env: true, sun: Some(bake.sun_illuminance) }
+            Ok(SkyBaked { env: gpu::EnvMap { width: bake.width, height: bake.height, texels: bake.texels.clone() }, color: Vec3::ZERO, has_env: true, sun: Some(bake.sun_illuminance) })
         }
         scene::SkyData::Gradient(gr) => {
             static LAST: std::sync::Mutex<Option<(sky::Gradient, std::sync::Arc<sky::SkyBake>)>> = std::sync::Mutex::new(None);
-            let mut last = LAST.lock().unwrap();
+            let mut last = crate::lock::lock(&LAST, "天空烘焙缓存")?;
             let bake = match last.as_ref() {
                 Some((k, b)) if k == gr => b.clone(),
                 _ => {
@@ -884,10 +890,10 @@ pub fn bake_sky(sky: &scene::SkyData, cloud_cover: f32, altitude: f32) -> SkyBak
                     b
                 }
             };
-            SkyBaked { env: gpu::EnvMap { width: bake.width, height: bake.height, texels: bake.texels.clone() }, color: Vec3::ZERO, has_env: true, sun: None }
+            Ok(SkyBaked { env: gpu::EnvMap { width: bake.width, height: bake.height, texels: bake.texels.clone() }, color: Vec3::ZERO, has_env: true, sun: None })
         }
-        scene::SkyData::Color(c) => SkyBaked { env: gpu::EnvMap { width: 1, height: 1, texels: vec![[c.x, c.y, c.z, 1.0]] }, color: *c, has_env: false, sun: None },
-        scene::SkyData::None => SkyBaked { env: gpu::EnvMap { width: 1, height: 1, texels: vec![[0.0; 4]] }, color: Vec3::ZERO, has_env: false, sun: None },
+        scene::SkyData::Color(c) => Ok(SkyBaked { env: gpu::EnvMap { width: 1, height: 1, texels: vec![[c.x, c.y, c.z, 1.0]] }, color: *c, has_env: false, sun: None }),
+        scene::SkyData::None => Ok(SkyBaked { env: gpu::EnvMap { width: 1, height: 1, texels: vec![[0.0; 4]] }, color: Vec3::ZERO, has_env: false, sun: None }),
     }
 }
 

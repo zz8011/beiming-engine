@@ -656,11 +656,11 @@ fn merge_bounce_overrides(
         Some(v @ serde_json::Value::Object(_)) => v,
         Some(_) => return Err(usage("--override", "--override 须为 JSON 对象才能与弹射上限参数合并".into())),
     };
-    let native = root
-        .as_object_mut()
-        .unwrap()
-        .entry("native")
-        .or_insert_with(|| serde_json::json!({}));
+    // 上面只放进来 JSON 对象与 `null`（换成了空对象），这里再取一次可变引用，取不到就是 `--override` 的用法错。
+    let Some(root_obj) = root.as_object_mut() else {
+        return Err(usage("--override", "--override 须为 JSON 对象才能与弹射上限参数合并".into()));
+    };
+    let native = root_obj.entry("native").or_insert_with(|| serde_json::json!({}));
     let Some(native_obj) = native.as_object_mut() else {
         return Err(usage("--override", "--override.native 须为 JSON 对象".into()));
     };
@@ -797,7 +797,7 @@ fn pack_infos(args: &PackOptions, frames: &[u32], presets: &Path, record: Option
                 let mut sc = b.scene;
                 pack::check_traversal(&sc, g.hwrt)?;
                 pack::check_world_env_limits(p.world_env.as_deref(), g.device.limits().max_texture_dimension_2d)?;
-                let mut prep = prepare_once(g.hwrt, &mut sc, &mut timings, None);
+                let mut prep = prepare_once(g.hwrt, &mut sc, &mut timings, None)?;
                 let mut params = prep.params;
                 pack::apply_world_env(p.world_env.as_deref(), &mut prep, &mut params);
                 let film = g.film_buffer(size.0, size.1, &gpu::KernelFilm::new(0))?;
@@ -1071,7 +1071,7 @@ struct Shutter<'a> {
 fn ready(g: &gpu::Gpu, sc: &mut scene::Scene, job: &Job, timings: &mut Vec<(String, f64)>) -> Result<(beiming_core_path::Prepared, gpu::Params)> {
     pack::check_traversal(sc, g.hwrt)?;
     pack::check_world_env_limits(job.world_env.as_deref(), g.device.limits().max_texture_dimension_2d)?;
-    let mut prep = prepare_once(g.hwrt, sc, timings, job.kernel_seed);
+    let mut prep = prepare_once(g.hwrt, sc, timings, job.kernel_seed)?;
     let mut params = prep.params;
     pack::apply_world_env(job.world_env.as_deref(), &mut prep, &mut params);
     if job.signals.is_some() {

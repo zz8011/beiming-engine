@@ -305,7 +305,8 @@ impl LightTree {
                     chi[k] = chi[k].max(it.c[k]);
                 }
             }
-            let axis = (0..3).max_by(|&x, &y| (chi[x] - clo[x]).total_cmp(&(chi[y] - clo[y]))).unwrap();
+            // 三个轴里最宽的那个：并列时取靠后的那个（同 `max_by`），用 fold 写，不经 `unwrap`。
+            let axis = (0..3).fold(0, |best, k| if (chi[k] - clo[k]).total_cmp(&(chi[best] - clo[best])).is_ge() { k } else { best });
             let mid = s.len() / 2;
             s.select_nth_unstable_by(mid, |p, q| p.c[axis].total_cmp(&q.c[axis]));
             let left = self.nodes.len();

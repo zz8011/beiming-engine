@@ -12,6 +12,8 @@ export const PLANNED_SCRIPTS = Object.freeze(['setup', 'env:doctor', 'env:gpu', 
   'cases:ingest', 'cases:pack', 'c:styles', 'c:styles:check', 'c:setup', 'b:preflight', 'b:render', 'beiming:build']);
 const NEW_RE = /(?:node\s+(?:\.\/)?tools\/new-film\.mjs|npm\s+run\s+new\s+--)\s+(\S+)\s+(\S+)/g;
 const RUN_RE = /npm\s+run\s+(?:-s\s+|--silent\s+)?([a-z0-9](?:[a-z0-9_-]|:(?=[a-z0-9]))*)(:\*)?/g;
+const isChangelogDoc = rel => rel === 'CHANGELOG.md' || rel.startsWith('changelog.d/');
+
 const isPlaceholder = t => /[<>|{}$…*]|\.\.\./.test(t) || t.startsWith('-');
 
 function codeSpans(ctx, text) {
@@ -29,7 +31,7 @@ export default {
     const known = s => scripts.has(s) || PLANNED_SCRIPTS.includes(s) || (s.endsWith(':*') && [...scripts].some(x => x.startsWith(s.slice(0, -1))));
     const out = [];
     for (const f of ctx.mdFiles()) {
-      if (isArchive(f) || isDecisionDoc(f) || !ctx.inScope(f)) continue;
+      if (isArchive(f) || isDecisionDoc(f) || isChangelogDoc(f) || !ctx.inScope(f)) continue;
       for (const { code, line } of codeSpans(ctx, ctx.read(f))) {
         for (const m of code.matchAll(NEW_RE)) {
           const [, route, name] = m;

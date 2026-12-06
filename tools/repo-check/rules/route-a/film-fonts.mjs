@@ -13,23 +13,33 @@ export default {
   title: 'A 路线作品的文字都有声明过的字族，作品的字体子集覆盖全部文字',
   run(ctx) {
     const out = [];
-    let lock = null;
+    let lock;
     try { lock = ctx.readJson(LOCK); } catch { lock = null; }
     const ids = new Set((lock?.fonts || []).map(f => f.id));
     for (const { dir, file, film, template } of aFilms(ctx).list) {
       if (!touched(ctx, dir) || film.schemaVersion !== 2 || !Array.isArray(film.texts) || !film.texts.length) continue;
       const n0 = out.length, fam = new Map((film.fonts || []).map(f => [f.family, f]));
       for (const f of fam.values()) if (lock && !ids.has(f.source)) out.push({ level: 'error', file, message: `字族 ${f.family} 的 source ${f.source} 不在 ${LOCK} 里`, hint: `可用：${[...ids].join('、')}` });
-      for (const t of film.texts) if (!fam.has(t.font)) out.push({ level: 'error', file, message: `文字 ${t.id} 用了没声明的字族 ${t.font}`, hint: '在 film.json 的 fonts 里声明它（family → 锁定字体 source）' });
+      for (const t of film.texts) {
+        if (!fam.has(t.font)) out.push({ level: 'error', file, message: `文字 ${t.id} 用了没声明的字族 ${t.font}`, hint: '在 film.json 的 fonts 里声明它（family → 锁定字体 source）' });
+        if (!template && hasPlaceholder(t.text)) out.push({ level: 'error', file, message: `文字 ${t.id} 还是占位符 ${t.text}` });
+      }
+      let deferredSubset = false;
       if (!template) {
         const mf = `${dir}/fonts/fonts.json`, fix = `node tools/fonts/subset.mjs ${dir}`;
-        if (!ctx.exists(mf)) out.push({ level: 'error', file, message: '还没生成本片的字体子集（页面会报「找不到字体清单」）', hint: fix });
+        if (!ctx.exists(mf)) {
+          if (ctx.git(['check-ignore', '-q', mf]).ok) {
+            deferredSubset = true;
+          } else {
+            out.push({ level: 'error', file, message: '还没生成本片的字体子集（页面会报「找不到字体清单」）', hint: fix });
+          }
+        }
         else {
           let M = null;
           try { M = parseFontsManifest(ctx.readJson(mf)); } catch (e) { out.push({ level: 'error', file: mf, message: e.message, hint: fix }); }
           if (M) {
             for (const t of film.texts) {
-              if (hasPlaceholder(t.text)) { out.push({ level: 'error', file, message: `文字 ${t.id} 还是占位符 ${t.text}` }); continue; }
+              if (hasPlaceholder(t.text)) continue;
               const e = M.fonts.find(x => x.family === t.font), miss = e ? missingChars(e, t.text) : [...t.text];
               if (miss.length) out.push({ level: 'error', file, message: `文字 ${t.id} 缺字 ${miss.join('')}：子集过期`, hint: fix });
             }
@@ -41,7 +51,7 @@ export default {
           }
         }
       }
-      if (out.length === n0) out.push({ level: 'info', file, message: `${film.texts.length} 条文字的字族都已声明${template ? '' : '，子集覆盖全部文字'}` });
+      if (out.length === n0) out.push({ level: 'info', file, message: `${film.texts.length} 条文字的字族都已声明${template ? '' : deferredSubset ? '（字体子集由 .gitignore 排除，按需生成）' : '，子集覆盖全部文字'}` });
     }
     return out;
   },

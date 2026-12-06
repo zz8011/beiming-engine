@@ -91,15 +91,18 @@ impl ProcBlob {
         if &bytes[0..8] != MAGIC {
             bail!("not a procedural geometry file (bad magic)");
         }
-        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
-        let version = u32_at(8);
+        let u32_at = |o: usize| -> Result<u32> {
+            let field = bytes.get(o..o + 4).ok_or_else(|| anyhow!("header field at {o} is not 4 bytes"))?;
+            Ok(u32::from_le_bytes([field[0], field[1], field[2], field[3]]))
+        };
+        let version = u32_at(8)?;
         if version != VERSION {
             bail!("format version {version}; this renderer reads version {VERSION}");
         }
-        if u32_at(12) != BOM {
-            bail!("byte-order mark {:#010x}: the file must be little-endian", u32_at(12));
+        if u32_at(12)? != BOM {
+            bail!("byte-order mark {:#010x}: the file must be little-endian", u32_at(12)?);
         }
-        let (n, m) = (u32_at(16) as usize, u32_at(20) as usize);
+        let (n, m) = (u32_at(16)? as usize, u32_at(20)? as usize);
         if n > PROC_MAX_BOXES {
             bail!("{n} boxes: more than {PROC_MAX_BOXES}");
         }
@@ -118,8 +121,9 @@ impl ProcBlob {
         if hash[..] != bytes[32..64] {
             bail!("content hash does not match the payload");
         }
-        let boxes: Vec<f32> = payload[..24 * n].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-        let data: Vec<u32> = payload[24 * n..].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        // 长度上面已按头字段核过；`chunks_exact(4)` 的每块正好 4 字节，逐字节拼出来不经 `try_into`。
+        let boxes: Vec<f32> = payload[..24 * n].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let data: Vec<u32> = payload[24 * n..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         check_boxes(&boxes)?;
         Ok(ProcBlob { boxes, data, hash, bvh: Default::default() })
     }
@@ -163,12 +167,12 @@ pub fn load(uri: &str, assets: &Path) -> Result<Arc<ProcBlob>> {
     static CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, Arc<ProcBlob>>>> = std::sync::Mutex::new(None);
     let path = crate::files::asset_path(assets, uri);
     let key = crate::scene::file_key(&path);
-    if let Some(b) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)) {
+    if let Some(b) = crate::lock::lock(&CACHE, "程序化几何文件缓存")?.as_ref().and_then(|c| c.get(&key)) {
         return Ok(b.clone());
     }
     let bytes = crate::files::read(&path).map_err(|e| anyhow!("procedural geometry {uri}: {e}"))?;
     let b = Arc::new(ProcBlob::parse(&bytes).map_err(|e| anyhow!("procedural geometry {uri}: {e}"))?);
-    let mut c = CACHE.lock().unwrap();
+    let mut c = crate::lock::lock(&CACHE, "程序化几何文件缓存")?;
     let c = c.get_or_insert_with(std::collections::HashMap::new);
     if c.len() > 256 {
         c.clear();

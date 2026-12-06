@@ -329,7 +329,10 @@ impl<'a> Compiler<'a> {
                 b.to_string()
             } else {
                 let r = o["int"].as_array().expect("能力表的选项是 enum、bool、int 或 elements");
-                let k = v.as_u64().filter(|k| r[0].as_u64().unwrap() <= *k && *k <= r[1].as_u64().unwrap());
+                let (Some(lo), Some(hi)) = (r.first().and_then(Value::as_u64), r.get(1).and_then(Value::as_u64)) else {
+                    return Err(fail(BAD_VALUE, &oat, "能力表的 int 范围不是两个整数".to_string()));
+                };
+                let k = v.as_u64().filter(|k| lo <= *k && *k <= hi);
                 k.ok_or_else(|| fail(BAD_VALUE, &oat, format!("必须是 {} 到 {} 的整数", r[0], r[1])))?.to_string()
             };
             filled.insert(name.clone(), text);
@@ -511,14 +514,20 @@ impl<'a> Compiler<'a> {
                     }
                     emit = emit.replace("{bump_offset}", &pass.offset.to_string()).replace("{bump_filter_width}", &pass.filter_width);
                     let mut todo = vec![];
-                    for (name, t) in spec["inputs"].as_object().unwrap() {
+                    let Some(ins) = spec["inputs"].as_object() else {
+                        return Err(fail(UNSUPPORTED, &at, "能力表的 inputs 不是对象".to_string()));
+                    };
+                    for (name, t) in ins {
                         if !emit.contains(&format!("{{{name}}}")) {
                             continue;
                         }
                         todo.push((format!("{{{name}}}"), name.clone(), pass.clone(), ty(t)));
                         // 凹凸节点的高度：再求偏 dx、dy 的两遍，偏的量是滤波宽度（check 保证它是常数）
-                        if bump.is_some_and(|b| b["height"] == name.as_str()) {
-                            let Input::Float(fw) = self.graph.nodes[i].inputs[bump.unwrap()["filterWidth"].as_str().unwrap()] else { unreachable!("check 只收常数的滤波宽度") };
+                        if let Some(b) = bump.filter(|b| b["height"] == name.as_str()) {
+                            let Some(fw_name) = b["filterWidth"].as_str() else {
+                                return Err(fail(UNSUPPORTED, &at, "能力表的 bump.filterWidth 不是字符串".to_string()));
+                            };
+                            let Input::Float(fw) = self.graph.nodes[i].inputs[fw_name] else { unreachable!("check 只收常数的滤波宽度") };
                             for (offset, suffix) in [(1, "dx"), (2, "dy")] {
                                 todo.push((format!("{{{name}_{suffix}}}"), name.clone(), Pass { offset, filter_width: lit(fw) }, ty(t)));
                             }
@@ -561,7 +570,7 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             // 输入都填好了：写这一行
-            let f = stack.pop().unwrap();
+            let Some(f) = stack.pop() else { break };
             let var = format!("v{}", self.lines.len());
             let line = format!("let {var} = {};", f.emit);
             self.lines_bytes = self.lines_bytes.saturating_add(line.len() + 1);
