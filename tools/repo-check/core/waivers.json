@@ -1,9 +1,5 @@
 {
   "schemaVersion": 1,
   "about": "限期豁免：属主还没轮到改的存量问题。命中的错误降为提示并标出属主，--strict 时不降；问题修好后条目不再命中，check:repo 会提示删掉。只减不增：新增条目要写属主与原因，并在提交说明里写明。说明见 tools/repo-check/core/README.md。",
-  "waivers": [
-    { "rule": "core.claude-bridge", "file": "CLAUDE.md", "owner": "P03", "reason": "根目录 CLAUDE.md（内容 @AGENTS.md）由 agent 执行层包新建" },
-
-    { "rule": "core.doc-commands", "file": "routes/b-native/README.md", "match": "我的片子", "owner": "P14", "reason": "B 手册「最快上手」的示例名不合法，照抄会被 new-film 拒绝；改成 my-film 这类 ASCII 名" }
-  ]
+  "waivers": []
 }

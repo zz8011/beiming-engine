@@ -94,6 +94,11 @@ const FIELDS = {
 };
 /** qa 段里按档位阈值覆盖的四段：键名必须是档位里已有的（engine/production/profiles.json），否则 QA 不会读。 */
 const QA_OVERRIDES = Object.freeze(['texts', 'visual', 'sync', 'plates']);
+/** A 路线与单文件打包消费者实际读取的可选扩展字段（route-a.film-fonts / tools/fonts/subset.mjs / tools/standalone/build.mjs）。 */
+const ROUTE_EXTENSION_FIELDS = Object.freeze({
+  top: Object.freeze(['texts', 'fonts', 'standalone']),
+  shot: Object.freeze(['split']),
+});
 /** 各层字段白名单（与 engine/production/film.schema.json 一致，由 tests/production/schema.test.mjs 守住）。 */
 export const FILM_FIELDS = Object.freeze(Object.fromEntries(Object.entries(FIELDS).map(([k, v]) => [k, Object.freeze([...v])])));
 /**
@@ -407,7 +412,16 @@ export function validateFilm(input, opts = {}) {
       else warn('unknown-field', where, `未知字段 ${where}（校验器不认识，消费者也不会读）`, '拼写错了就改正；确需新字段先在 engine/production/README.md 登记');
     }
   };
-  known(f, [...FIELDS.top, 'holds'], '$', { compat: FIELDS.compat });
+  known(f, [...FIELDS.top, 'holds', ...ROUTE_EXTENSION_FIELDS.top], '$', { compat: FIELDS.compat });
+  if (f.fonts !== undefined && (!Array.isArray(f.fonts) || f.fonts.some(item => !isObj(item) || !isStr(item.family) || !isStr(item.source)))) {
+    err('fonts-invalid', 'fonts', 'fonts 必须是 [{ family, source, ... }] 数组');
+  }
+  if (f.texts !== undefined && (!Array.isArray(f.texts) || f.texts.some(item => !isObj(item) || !isStr(item.id) || typeof item.text !== 'string' || !isStr(item.font)))) {
+    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组');
+  }
+  if (f.standalone !== undefined && !isObj(f.standalone)) {
+    err('standalone-invalid', 'standalone', 'standalone 必须是对象');
+  }
   if (f.holds !== undefined) {
     err('holds-moved', 'holds', '顶层 holds 已并入 qa.intentional：机器 QA 只读 qa.intentional，写在 holds 里的停顿与黑场不会被放行',
       '改成 "qa": { "intentional": [{ "kind": "freeze" | "black" | "flash", "from": 起帧, "to": 止帧, "reason": "为什么" }] }；node engine/production/film.js upgrade <作品> --write 会自动搬');
@@ -535,7 +549,8 @@ export function validateFilm(input, opts = {}) {
     if (isStr(s.id)) shotById.set(s.id, s);
     for (const legacy of ['inFrame', 'outFrame']) if (s[legacy] !== undefined) err('shot-legacy-field', `${p}.${legacy}`, `v2 的镜头区间写 in / out（不是 ${legacy}）`);
     if (s.visibleEvents !== undefined) err('shot-events-inline', `${p}.visibleEvents`, '事件统一写在顶层 events[]（一个事件只写一处）', '每条写 { id, frame, shot, visual }');
-    known(Object.fromEntries(Object.entries(s).filter(([k]) => !['inFrame', 'outFrame', 'visibleEvents'].includes(k))), FIELDS.shot, p);
+    known(Object.fromEntries(Object.entries(s).filter(([k]) => !['inFrame', 'outFrame', 'visibleEvents'].includes(k))), [...FIELDS.shot, ...ROUTE_EXTENSION_FIELDS.shot], p);
+    if (s.split !== undefined && typeof s.split !== 'boolean') err('shot-field-invalid', `${p}.split`, 'split 必须是布尔值');
     if (s.module !== undefined) checkPath(s.module, `${p}.module`);
     if (s.backend !== undefined && route && Array.isArray(route.backends) && !route.backends.includes(s.backend)) err('backend-invalid', `${p}.backend`, `镜头后端只能是 ${route.backends.join(' / ')}`);
     if (s.evaluation !== undefined && !EVALUATIONS.includes(s.evaluation)) err('shot-evaluation-invalid', `${p}.evaluation`, `evaluation 只能是 ${EVALUATIONS.join(' / ')}（docs/routes/contracts.md §5）`);
