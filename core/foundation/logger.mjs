@@ -1,10 +1,8 @@
 // 北冥引擎 · NDJSON 结构化日志器（零依赖）。
 // 每行一个 JSON 对象，固定键：{ ts, level, runId, filmId, stage, shotId, frame, seed, durationMs, code }，缺的填 null。
 // 打点只留两类：状态边界（boundary）与慢帧（frame，durationMs > slowMs 才写）；error 永远写。
-// 内外分离脱敏：
-//   · 服务端日志（sink）完整保留 stack、相对路径、哈希、子进程 argv、exitCode / signal、末 4KB stderr，不截断；
-//     只有「键名像凭据」的字段值（token / secret / password / apiKey / authorization …）在落盘前替换成 [已脱敏]。
-//   · 对外响应用 redactForExternal()：另外去掉 stack，并对字符串里的 Bearer、令牌、URL 内嵌口令做模式脱敏。
+// 服务端保留 stack、相对路径、哈希、argv、退出状态与末 4KB stderr，但所有字符串和凭据键都脱敏；
+// 对外响应用 redactForExternal()，另外递归去掉任意层级的 stack。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 export const LOG_FIELDS = ['ts', 'level', 'runId', 'filmId', 'stage', 'shotId', 'frame', 'seed', 'durationMs', 'code'];
@@ -14,7 +12,8 @@ const LEVELS = ['debug', 'info', 'warn', 'error'];
 const SECRET_KEY = /(token|secret|passw(or)?d|api[-_]?key|authorization|cookie|credential|private[-_]?key)/i;
 const SECRET_TEXT = [
   [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [已脱敏]'],
-  [/\b(?:sk|pk|rk|key|tok|token)[-_][A-Za-z0-9._-]{8,}/gi, '[令牌]'],
+  [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
+  [/\b(?:tok|token)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
   [/\bbm[aw]_[0-9a-f]{16,}\b/gi, '[令牌]'],
   [/((?:token|secret|password|api[-_]?key|authorization)\s*[=:]\s*)(["']?)[^\s"',;&]+/gi, '$1$2[已脱敏]'],
   [/(https?|wss?):\/\/[^\s/@:]+:[^\s/@]+@/gi, '$1://[已脱敏]@'],
@@ -26,24 +25,32 @@ function redactText(text) {
   return out;
 }
 
-/** 按值脱敏（不改动入参）：凭据键名的值换成 [已脱敏]，字符串按模式脱敏，其余原样保留。 */
-export function redactSecrets(value, depth = 0) {
-  if (typeof value === 'string') return redactText(value);
-  if (value === null || typeof value !== 'object') return value;
-  if (depth > 12) throw new RangeError('redactSecrets: 嵌套超过 12 层，拒绝继续');
-  if (Array.isArray(value)) return Object.freeze(value.map((item) => redactSecrets(item, depth + 1)));
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    out[key] = SECRET_KEY.test(key) ? '[已脱敏]' : redactSecrets(item, depth + 1);
+/** 按值脱敏（不改动入参）；循环引用与超深嵌套转成标记，BigInt 转成十进制字符串。 */
+export function redactSecrets(value) {
+  const active = new WeakSet();
+  function walk(item, depth) {
+    if (typeof item === 'string') return redactText(item);
+    if (typeof item === 'bigint') return String(item);
+    if (item === null || typeof item !== 'object') return item;
+    if (depth > 12) return '[已截断]';
+    if (active.has(item)) return '[循环引用]';
+    active.add(item);
+    const out = Array.isArray(item) ? item.map((entry) => walk(entry, depth + 1)) : Object.fromEntries(
+      Object.entries(item).map(([key, entry]) => [key, SECRET_KEY.test(key) ? '[已脱敏]' : walk(entry, depth + 1)]));
+    active.delete(item);
+    return Object.freeze(out);
   }
-  return Object.freeze(out);
+  return walk(value, 0);
 }
 
-/** 对外响应用：脱敏凭据，并去掉只有服务端该看的 stack（保留 code、message、路径与哈希）。 */
+/** 对外响应用：脱敏凭据，并递归去掉 stack（含数组、cause 与任意嵌套层）。 */
 export function redactForExternal(value) {
-  const full = redactSecrets(value);
-  if (full === null || typeof full !== 'object' || Array.isArray(full)) return full;
-  return Object.freeze(Object.fromEntries(Object.entries(full).filter(([key]) => key !== 'stack')));
+  const strip = (item) => {
+    if (item === null || typeof item !== 'object') return item;
+    if (Array.isArray(item)) return Object.freeze(item.map(strip));
+    return Object.freeze(Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'stack').map(([key, entry]) => [key, strip(entry)])));
+  };
+  return strip(redactSecrets(value));
 }
 
 /** 取文本末尾最多 `max` 字节（不切坏多字节字符）。 */
@@ -58,11 +65,7 @@ export function tailBytes(text, max = STDERR_TAIL_BYTES) {
 const isLevel = (level) => LEVELS.includes(level);
 const clean = (fields) => Object.fromEntries(Object.entries(fields ?? {}).filter(([, v]) => v !== undefined));
 
-/**
- * 建日志器。`opts`：{ sink = process.stderr, runId, filmId, stage, minLevel = 'info', slowMs = 200 }。
- * 方法：log(level, message, fields) · boundary(name, fields) · frame(fields)（只写慢帧）· error(err, fields) ·
- *       subprocess({ argv, exitCode, signal, stderr, durationMs, code }) · child(fields) · close()
- */
+/** createLogger 的实现；child() 共用 sink 并合并固定字段。 */
 function makeLogger(opts, base) {
   if (opts.minLevel !== undefined && !isLevel(opts.minLevel)) throw new TypeError(`createLogger: minLevel 只能是 ${LEVELS.join(' / ')}，收到 ${opts.minLevel}`);
   if (opts.sink !== undefined && typeof opts.sink.write !== 'function') throw new TypeError('createLogger: sink 必须有 write()');
@@ -73,13 +76,12 @@ function makeLogger(opts, base) {
   function write(level, message, fields) {
     if (LEVELS.indexOf(level) < min) return false;
     const safe = clean(redactSecrets({ ...base, ...clean(fields) }));
-    const record = { message: String(message) };
+    const record = { message: redactText(String(message)) };
     for (const key of LOG_FIELDS) record[key] = key === 'ts' ? new Date().toISOString() : key === 'level' ? level : safe[key] ?? null;
-    Object.assign(record, safe, { message: String(message) });
+    Object.assign(record, safe, { ts: record.ts, level, message: record.message }); // fields 不得覆写元数据与消息
     sink.write(`${JSON.stringify(record)}\n`);
     return true;
   }
-
 
   return Object.freeze({
     write,
@@ -95,7 +97,7 @@ function makeLogger(opts, base) {
       return write('error', e.message ?? String(err), { code: code ?? e.code ?? 'INTERNAL_BUG', ...rest,
         stack: e.stack ?? null, cause: e.cause ? { message: e.cause.message, stack: e.cause.stack ?? null, code: e.cause.code ?? null } : null });
     },
-    /** 子进程结局：完整 argv、exitCode / signal、末 4KB stderr 原样进服务端日志；非零退出记 warn。 */
+    /** 子进程结局：完整 argv、exitCode / signal、末 4KB stderr 脱敏后进服务端日志；非零退出记 warn。 */
     subprocess: (fields = {}) => {
       const f = clean(fields);
       const failed = f.exitCode !== 0 || Boolean(f.signal);

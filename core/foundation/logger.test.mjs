@@ -68,7 +68,7 @@ test('对外响应：脱敏凭据与口令模式，去掉 stack，保留 code、
   assert.deepEqual(external.nested, { password: '[已脱敏]', note: 'token=[已脱敏] Bearer [已脱敏]' });
 });
 
-test('redactSecrets 不改入参，处理 URL 内嵌口令与自定义令牌前缀，嵌套过深时报错', () => {
+test('redactSecrets 不改入参，处理 URL 内嵌口令与自定义令牌前缀，超深嵌套安全截断', () => {
   const input = { Authorization: 'Bearer xyz', url: 'https://user:hunter2@example.invalid/x', private_key: 'k', note: 'bmw_' + '0123456789abcdef0123', keep: 42 };
   const before = JSON.stringify(input);
   const out = redactSecrets(input);
@@ -78,7 +78,7 @@ test('redactSecrets 不改入参，处理 URL 内嵌口令与自定义令牌前�
   let deep = {};
   const root = deep;
   for (let i = 0; i < 14; i++) { deep.next = {}; deep = deep.next; }
-  assert.throws(() => redactSecrets(root), RangeError);
+  assert.equal(redactSecrets(root).next.next.next.next.next.next.next.next.next.next.next.next.next, '[已截断]');
 });
 
 test('child 合并上下文；minLevel 过滤低级别日志；非法参数直接报错', () => {
@@ -110,6 +110,39 @@ test('默认写到 process.stderr；自定义可结束的流在 close() 时结�
     sink.on('finish', () => resolve());
     logger.close();
   });
+});
+
+test('错误 message、stderr 与嵌套字符串同样脱敏，正常文件名不误伤', () => {
+  const { lines, records, logger } = capture();
+  const err = new Error('https://user:password@example.invalid/x Bearer abcdefgh sk_live_abcdefgh');
+  logger.error(err, { note: 'token=abcdefgh', stderr: 'https://u:p@example.invalid' });
+  logger.write('info', 'key-light-preset.mjs key_frame_001.png', { path: 'key-light-preset.mjs', other: 'key_frame_001.png' });
+  const text = lines.join('');
+  assert.ok(!text.includes('password') && !text.includes('Bearer abcdefgh') && !text.includes('sk_live_abcdefgh'));
+  assert.ok(!text.includes('token=abcdefgh') && !text.includes('u:p@'));
+  assert.equal(records()[1].message, 'key-light-preset.mjs key_frame_001.png');
+  assert.equal(records()[1].path, 'key-light-preset.mjs');
+  assert.equal(records()[1].other, 'key_frame_001.png');
+});
+
+test('redactForExternal 递归去掉 cause.stack 与数组里的 stack', () => {
+  const external = redactForExternal({ stack: 'top', cause: { stack: 'cause', message: 'kept', deeper: [{ stack: 'array', code: 'E' }] } });
+  assert.deepEqual(external, { cause: { message: 'kept', deeper: [{ code: 'E' }] } });
+  assert.ok(Object.isFrozen(external.cause.deeper[0]));
+});
+
+test('循环引用、超深字段与 BigInt 可安全写入，ts/level/message 不被 fields 覆写', () => {
+  const { records, logger } = capture();
+  const circular = { bigint: 9007199254740993n };
+  circular.self = circular;
+  logger.boundary('safe', { circular, ts: 'forged', level: 'debug', message: 'forged' });
+  const [record] = records();
+  assert.equal(record.circular.bigint, '9007199254740993');
+  assert.equal(record.circular.self, '[循环引用]');
+  assert.equal(record.message, 'safe');
+  assert.equal(record.level, 'info');
+  assert.notEqual(record.ts, 'forged');
+  assert.ok(!Number.isNaN(Date.parse(record.ts)));
 });
 
 test('tailBytes 取末尾若干字节且不切坏多字节字符', () => {

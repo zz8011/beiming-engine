@@ -29,7 +29,8 @@ test('一次解析出全部键：类型正确、未设置的取默认值、结�
   assert.ok(Object.isFrozen(config) && Object.isFrozen(config.raw) && Object.isFrozen(config.snapshot()));
   const frozenList = loadConfig({ BEIMING_DENY_READ_DIRS: 'a' }).get('BEIMING_DENY_READ_DIRS');
   assert.ok(Object.isFrozen(frozenList));
-  assert.throws(() => config.get('PATH'), TypeError, '没登记的键不能通过 get() 读取');
+  assert.throws(() => config.get('PATH'), ConfigError, '没登记的键不能通过 get() 读取');
+  assert.throws(() => config.describe('PATH'), ConfigError);
 });
 
 test('以 BEIMING_ / BM_ 开头却没登记的键让启动失败，并给出最相近的已登记键', () => {
@@ -59,6 +60,23 @@ test('坏值一次报全：非整数、越界整数、不在枚举里的值；�
   });
 });
 
+test('整数必须是安全整数，登记键的非字符串环境值统一抛 ConfigError', () => {
+  assert.throws(() => loadConfig({ BEIMING_FRAME_TIMEOUT: '9007199254740992' }), (err) => {
+    assert.ok(err instanceof ConfigError);
+    assert.equal(err.errors[0].code, 'ENV_BAD_VALUE');
+    return true;
+  });
+  assert.equal(loadConfig({ BEIMING_FRAME_TIMEOUT: '9007199254740991' }).get('BEIMING_FRAME_TIMEOUT'), 9007199254740991);
+  for (const value of [1, true, {}, ['1']]) {
+    assert.throws(() => loadConfig({ BEIMING_FRAME_TIMEOUT: value }), ConfigError);
+  }
+  assert.throws(() => loadConfig({ BEIMING_API_TOKEN: 42 }), (err) => {
+    assert.ok(err instanceof ConfigError);
+    assert.ok(!JSON.stringify(err.errors).includes('42'), '非字符串凭据也不回显');
+    return true;
+  });
+});
+
 test('环境变量表自身合法：键名唯一、类型合法、默认值与类型一致', () => {
   assert.equal(new Set(ENV_KEYS).size, ENV_KEYS.length);
   for (const r of ENV_SCHEMA) {
@@ -68,6 +86,8 @@ test('环境变量表自身合法：键名唯一、类型合法、默认值与�
     if (r.type === 'bool') assert.equal(typeof r.default, 'boolean', r.key);
     if (r.type === 'list') assert.ok(Array.isArray(r.default) && r.default.length === 0, r.key);
     if (r.type === 'string' && !r.enum) assert.equal(r.default, null, r.key);
+    if (r.enum) assert.ok(Object.isFrozen(r.enum), `${r.key} 的 enum 必须深冻结`);
+    if (Array.isArray(r.default)) assert.ok(Object.isFrozen(r.default), `${r.key} 的 default 必须深冻结`);
   }
 });
 
@@ -79,6 +99,7 @@ test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量�
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (full === path.join(root, 'engine', 'native')) continue; // 外部 B 路线运行时边界，不属于开源 core 配置
         if (!['node_modules', 'out', '.git', 'fixtures'].includes(entry.name)) walk(full);
       } else if (/\.(js|mjs|cjs|ts)$/.test(entry.name)) {
         const text = fs.readFileSync(full, 'utf8');

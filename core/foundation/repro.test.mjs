@@ -45,23 +45,25 @@ test('复现包六个文件齐全：env 脱敏、trace 是 NDJSON、stderr 取�
   assert.ok(tail.endsWith('TAIL-END') && tail.length <= 4096);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(bundle, 'ir.json'), 'utf8')), payload().ir);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(bundle, 'lock.json'), 'utf8')), payload().lock);
-  assert.equal((await fs.stat(path.join(bundle, 'repro.sh'))).mode & 0o777, 0o755);
-  assert.equal((await fs.stat(path.join(bundle, 'ir.json'))).mode & 0o222, 0o200, '普通文件不是可执行位 0755');
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(path.join(bundle, 'repro.sh'))).mode & 0o100, 0o100);
+    assert.equal((await fs.stat(path.join(bundle, 'ir.json'))).mode & 0o111, 0, '普通文件不能有执行位（含 umask 0002）');
+  }
 });
 
 test('repro.sh 能直接执行：回到记录的工作目录，参数原样传给命令', { skip: process.platform === 'win32' }, async (t) => {
   const dir = await tmp(t);
-  await writeReproBundle(path.join(dir, 'runs', 'run_01', 'x'), payload());
-  const result = await runSubprocess(path.join(dir, 'runs', 'run_01', 'x', 'repro', 'repro.sh'), [], { timeoutMs: 20_000 });
+  await writeReproBundle(path.join(dir, 'runs', 'run_01'), payload());
+  const result = await runSubprocess(path.join(dir, 'runs', 'run_01', 'repro', 'repro.sh'), [], { timeoutMs: 20_000 });
   assert.equal(result.exitCode, 0, `stderr: ${result.stderr}\nstdout: ${result.stdout}`);
-  assert.deepEqual(JSON.parse(result.stdout), { cwd: path.join(dir, 'runs'), args: ['a b', "it's"] });
+  assert.deepEqual(JSON.parse(result.stdout), { cwd: dir, args: ['a b', "it's"] });
 });
 
 test('相对工作目录按仓库根解析；绝对路径与坏输入在碰磁盘之前就拒绝', async (t) => {
   const dir = await tmp(t);
   const script = renderReproScript({ ...payload(), cwd: 'films/demo' });
   assert.ok(script.startsWith('#!/bin/sh\n') && script.includes('set -eu'));
-  assert.ok(script.includes(`/../../films/demo"`), script);
+  assert.ok(script.includes(`cd -- "$(dirname -- "$0")/"'../../../films/demo'`), script);
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ cwd: path.resolve(dir) })), (err) => {
     assert.ok(err instanceof ReproPayloadError);
     assert.equal(err.code, 'REPRO_PAYLOAD_INVALID');
@@ -76,10 +78,61 @@ test('相对工作目录按仓库根解析；绝对路径与坏输入在碰磁�
   assert.throws(() => shellQuote('x\0y'), TypeError);
 });
 
-test('写到一半失败：删掉本次已写出的文件，不留半套复现包', async (t) => {
+test('对抗 cwd/rootUp：shell 元字符只是字面路径，反斜杠注入与 .. 逃逸直接拒绝', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = await tmp(t);
+  const hostileCwd = 'films/$(touch pwned)';
+  await fs.mkdir(path.join(dir, hostileCwd), { recursive: true });
+  const runDir = path.join(dir, 'runs', 'run_01');
+  const { dir: bundle } = await writeReproBundle(runDir, payload({ cwd: hostileCwd }));
+  const script = await fs.readFile(path.join(bundle, 'repro.sh'), 'utf8');
+  assert.ok(script.includes(`/"'../../../${hostileCwd}'`), script);
+  const result = await runSubprocess(path.join(bundle, 'repro.sh'), [], { cwd: dir, timeoutMs: 20_000 });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).cwd, path.join(dir, hostileCwd));
+  await assert.rejects(fs.access(path.join(dir, 'pwned')), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.join(bundle, 'pwned')), { code: 'ENOENT' });
+  const badRoot = '../..\\"; touch pwned; #';
+  await assert.rejects(writeReproBundle(path.join(dir, 'other', 'run'), payload({ rootUp: badRoot })), ReproPayloadError);
+  for (const cwd of ['../outside', 'a/../../outside', ['C:', 'outside'].join('/'), '/tmp/outside', 'bad\\path', 'bad\npath']) {
+    assert.throws(() => renderReproScript(payload({ cwd })), ReproPayloadError, cwd);
+  }
+  await assert.rejects(fs.access(path.join(dir, 'other')), { code: 'ENOENT' });
+});
+
+test('字符串 trace 逐行重序列化脱敏，stderr.tail 落盘前也脱敏', async (t) => {
+  const dir = await tmp(t);
+  const trace = `${JSON.stringify({ message: 'Bearer abcdefgh', token: 'tok_trace_secret' })}\n${JSON.stringify({ nested: { note: 'sk_live_abcdefgh' } })}`;
+  const { dir: bundle } = await writeReproBundle(path.join(dir, 'run'), payload({ trace, stderr: 'x'.repeat(4090) + ' Bearer stderrsecret' }));
+  const text = await fs.readFile(path.join(bundle, 'trace.ndjson'), 'utf8');
+  const records = text.trim().split('\n').map(JSON.parse);
+  assert.equal(records[0].message, 'Bearer [已脱敏]');
+  assert.equal(records[0].token, '[已脱敏]');
+  assert.equal(records[1].nested.note, '[令牌]');
+  const stderr = await fs.readFile(path.join(bundle, 'stderr.tail'), 'utf8');
+  assert.ok(!stderr.includes('stderrsecret'));
+  assert.ok(stderr.endsWith('Bearer [已脱敏]'));
+});
+
+test('暂存写入中途失败：旧复现包逐字节保留，不留下半套或暂存目录', async (t) => {
   const dir = await tmp(t);
   const runDir = path.join(dir, 'runs', 'run_01');
-  await fs.mkdir(path.join(runDir, 'repro', 'trace.ndjson'), { recursive: true }); // 让第 4 个文件的 rename 必然失败
-  await assert.rejects(writeReproBundle(runDir, payload()), (err) => err.stage === 'rename');
-  assert.deepEqual(await fs.readdir(path.join(runDir, 'repro')), ['trace.ndjson']);
+  await writeReproBundle(runDir, payload());
+  const bundle = path.join(runDir, 'repro');
+  const before = Object.fromEntries(await Promise.all(REPRO_FILES.map(async (name) => [name, await fs.readFile(path.join(bundle, name), 'utf8')])));
+  const reason = new Error('stop while staging');
+  let checks = 0;
+  const signal = { throwIfAborted() { if (++checks > 2) throw reason; } };
+  await assert.rejects(writeReproBundle(runDir, payload({ runId: 'replacement' }), { signal }), (err) => err.cause === reason);
+  for (const name of REPRO_FILES) assert.equal(await fs.readFile(path.join(bundle, name), 'utf8'), before[name]);
+  assert.deepEqual((await fs.readdir(runDir)).sort(), ['repro']);
+});
+
+test('成功覆写已有 repro：整套替换，旧包里的额外文件也不会混入新包', async (t) => {
+  const dir = await tmp(t);
+  const runDir = path.join(dir, 'runs', 'run_01');
+  const { dir: bundle } = await writeReproBundle(runDir, payload());
+  await fs.writeFile(path.join(bundle, 'old-only.txt'), 'stale');
+  await writeReproBundle(runDir, payload({ runId: 'new' }));
+  assert.deepEqual((await fs.readdir(bundle)).sort(), [...REPRO_FILES].sort());
+  assert.equal(JSON.parse(await fs.readFile(path.join(bundle, 'env.json'), 'utf8')).runId, 'new');
 });

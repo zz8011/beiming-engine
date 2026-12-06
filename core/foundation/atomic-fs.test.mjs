@@ -31,6 +31,7 @@ test('写到一半时读到的永远是完整文件：读者不会看到半截�
   const dir = await tmp(t);
   const target = path.join(dir, 'state.json');
   let reads = 0;
+  let done = false;
   const reader = (async () => {
     for (;;) {
       try {
@@ -44,12 +45,15 @@ test('写到一半时读到的永远是完整文件：读者不会看到半截�
       if (done) break;
     }
   })();
-  let done = false;
-  for (let round = 0; round < 12; round++) {
-    await Promise.all(Array.from({ length: 20 }, (_, i) => atomicWriteFile(target, JSON.stringify({ writer: i, pad: `${i}`.repeat(20000) }))));
+  try {
+    for (let round = 0; round < 12; round++) {
+      await Promise.all(Array.from({ length: 20 }, (_, i) => atomicWriteFile(target, JSON.stringify({ writer: i, pad: `${i}`.repeat(20000) }))));
+    }
+  } finally {
+    done = true;
+    await reader.catch(() => {});
   }
-  done = true;
-  await reader;
+  await reader; // 写者失败时保留原异常；否则读者的断言失败也必须让测试失败
   assert.ok(reads > 0, '读者应当至少读到一次');
   assert.deepEqual(await leftovers(dir), []);
 });
@@ -141,4 +145,76 @@ test('open 失败（目录只读）：报 AtomicWriteError 且不留残片', { s
     await fs.chmod(locked, 0o700);
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('未显式传 mode 时精确保留已有文件权限，显式 mode 仍用于新文件', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = await tmp(t);
+  const target = path.join(dir, 'private.json');
+  await fs.writeFile(target, 'old', { mode: 0o600 });
+  await fs.chmod(target, 0o600);
+  await atomicWriteFile(target, 'new');
+  assert.equal((await fs.stat(target)).mode & 0o777, 0o600);
+  await fs.chmod(target, 0o666);
+  await atomicWriteFile(target, 'newer');
+  assert.equal((await fs.stat(target)).mode & 0o777, 0o666, 'chmod 不受 umask 影响');
+});
+
+test('open(wx) 遇 EEXIST 不删除别的写者已经创建的临时文件', async (t) => {
+  const dir = await tmp(t);
+  const target = path.join(dir, 'state.json');
+  const originalOpen = fs.open;
+  let occupied;
+  fs.open = async (file, flags, ...rest) => {
+    if (flags !== 'wx') return originalOpen(file, flags, ...rest);
+    occupied = file;
+    await (await originalOpen(file, 'wx')).close();
+    await fs.writeFile(file, 'other writer');
+    const err = new Error('already exists');
+    err.code = 'EEXIST';
+    throw err;
+  };
+  t.after(() => { fs.open = originalOpen; });
+  await assert.rejects(atomicWriteFile(target, 'ours', { fsyncDir: false }), (err) => err.code === 'EEXIST');
+  assert.equal(await fs.readFile(occupied, 'utf8'), 'other writer');
+});
+
+test('Windows NTFS 共享锁只对有界错误码重试 rename，其他平台不吞错', async (t) => {
+  const dir = await tmp(t);
+  const target = path.join(dir, 'state.json');
+  const originalRename = fs.rename;
+  let calls = 0;
+  fs.rename = async (...args) => {
+    calls += 1;
+    if (calls <= 2) {
+      const err = new Error('sharing violation');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return originalRename(...args);
+  };
+  t.after(() => { fs.rename = originalRename; });
+  if (process.platform === 'win32') {
+    await atomicWriteFile(target, 'complete', { fsyncDir: false });
+    assert.equal(calls, 3);
+    assert.equal(await fs.readFile(target, 'utf8'), 'complete');
+  } else {
+    await assert.rejects(atomicWriteFile(target, 'complete', { fsyncDir: false }), (err) => err.stage === 'rename' && err.code === 'EPERM');
+    assert.equal(calls, 1);
+  }
+});
+
+test('undefined JSON、空目标路径与 mkdir 失败都在对应边界明确报错', async (t) => {
+  const dir = await tmp(t);
+  const target = path.join(dir, 'undefined.json');
+  await assert.rejects(atomicWriteJson(target, undefined), TypeError);
+  await assert.rejects(fs.access(target), { code: 'ENOENT' });
+  await assert.rejects(atomicWriteFile('', 'x'), TypeError);
+  await assert.rejects(atomicWriteFile(null, 'x'), TypeError);
+  const file = path.join(dir, 'not-a-directory');
+  await fs.writeFile(file, 'x');
+  await assert.rejects(atomicWriteFile(path.join(file, 'child'), 'x', { mkdir: true }), (err) => {
+    assert.ok(err instanceof AtomicWriteError);
+    assert.equal(err.stage, 'mkdir');
+    return true;
+  });
 });

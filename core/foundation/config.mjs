@@ -19,7 +19,7 @@ export class ConfigError extends Error {
 }
 
 const OURS = /^(BEIMING_|BM_)/;
-const row = (key, type, group, extra = {}) => Object.freeze({ key, type, group, default: null, ...extra });
+const row = (key, type, group, extra = {}) => deepFreeze({ key, type, group, default: null, ...extra });
 const str = (key, group, extra) => row(key, 'string', group, extra);
 const int = (key, group, extra = {}) => row(key, 'int', group, { min: 1, ...extra });
 const bool = (key, group, extra = {}) => row(key, 'bool', group, { default: false, ...extra });
@@ -35,7 +35,7 @@ export const ENV_SCHEMA = Object.freeze([
   // 外部可执行文件与运行时
   str('FFMPEG', 'bin'), str('FFPROBE', 'bin'), str('BEIMING_BLENDER', 'bin'), str('BLENDER_BIN', 'bin'),
   str('BEIMING_CHROME', 'bin'), str('BEIMING_PYTHON', 'bin'), str('BEIMING_PY', 'bin'), str('PYTHON', 'bin'),
-  str('BEIMING_CORE_RENDER', 'bin'), str('BEIMING_PT_BIN', 'bin'), str('RAEA_BIN', 'bin'), str('BEIMING_OIDN_LIB', 'bin'), str('CXX', 'bin'),
+  str('BEIMING_CORE_RENDER', 'bin'), str('BEIMING_PT_BIN', 'bin'), str('BEIMING_OIDN_LIB', 'bin'), str('CXX', 'bin'),
   str('BEIMING_EVAL_CLAUDE', 'bin'),
   // 目录与工作区
   str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
@@ -76,7 +76,7 @@ export const ENV_SCHEMA = Object.freeze([
   test('STUB_GPU'), test('STUB_SCENARIO'), test('STUB_SLEEP_MS', 'int'), test('STUB_TRACE'), test('UNREGISTERED_PREPUSH_DEMO'),
   test('V11_CALLS'), test('PROBE_COUNT'), test('DSTACK_CAPTURE_DIR'), test('LP_FILM'), test('LP_INDEX'), test('LP_WS'), test('KS_CACHE'),
   test('MECH_A_STL_DIR'), test('VORK_CACHE_DIR'), test('BEIMING_03B_EVENTS'), test('BEIMING_03B_SOUND_SCRIPT'),
-].map(Object.freeze));
+]);
 
 export const ENV_KEYS = Object.freeze(ENV_SCHEMA.map((r) => r.key));
 
@@ -103,12 +103,14 @@ const describe = (r) => (r.type === 'bool' ? '1 / true / 0 / false' : r.type ===
 
 function parseValue(r, raw) {
   if (raw === undefined) return r.default;
+  if (typeof raw !== 'string') return { invalid: true, received: '[非字符串]' };
   if (r.type === 'bool') {
     if (raw === '') return false;
     if (/^(1|true)$/i.test(raw)) return true;
     if (/^(0|false)$/i.test(raw)) return false;
   } else if (r.type === 'int') {
-    if (/^[+-]?\d+$/.test(raw.trim()) && (r.min === undefined || Number(raw) >= r.min)) return Number(raw);
+    const value = Number(raw);
+    if (/^[+-]?\d+$/.test(raw.trim()) && Number.isSafeInteger(value) && (r.min === undefined || value >= r.min)) return value;
   } else if (r.type === 'list') {
     return raw.split(process.platform === 'win32' ? ';' : ':').map((s) => s.trim()).filter(Boolean);
   } else if (!r.enum || r.enum.includes(raw)) {
@@ -123,6 +125,10 @@ function deepFreeze(value) {
     Object.freeze(value);
   }
   return value;
+}
+
+function unregisteredKey(key) {
+  return new ConfigError([{ code: 'ENV_UNKNOWN_KEY', key: String(key), expected: '键必须先登记到 config.mjs 的 ENV_SCHEMA', didYouMean: null }]);
 }
 
 /**
@@ -144,7 +150,7 @@ export function loadConfig(env = process.env) {
   }
   for (const r of ENV_SCHEMA) {
     const source = env[r.key];
-    raw[r.key] = source ? source : null;
+    raw[r.key] = typeof source === 'string' && source ? source : null;
     const parsed = parseValue(r, source);
     if (parsed && parsed.invalid) {
       errors.push({ code: 'ENV_BAD_VALUE', key: r.key, received: parsed.received, expected: describe(r), didYouMean: null,
@@ -153,19 +159,18 @@ export function loadConfig(env = process.env) {
       values[r.key] = parsed;
     }
   }
-  errors.sort((a, b) => a.key.localeCompare(b.key) || a.code.localeCompare(b.code)); // 报错顺序与环境变量的传入顺序无关
+  errors.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
   if (errors.length) throw new ConfigError(errors);
   deepFreeze(values);
-  for (const item of Object.values(values)) if (Array.isArray(item)) Object.freeze(item);
   return Object.freeze({
     raw: Object.freeze(raw),
     get: (key) => {
-      if (!ENV_KEYS.includes(key)) throw new TypeError(`loadConfig: ${key} 没有登记到 ENV_SCHEMA`);
+      if (!ENV_KEYS.includes(key)) throw unregisteredKey(key);
       return values[key];
     },
     describe: (key) => {
       const r = ENV_SCHEMA.find((item) => item.key === key);
-      if (!r) throw new TypeError(`loadConfig: ${key} 没有登记到 ENV_SCHEMA`);
+      if (!r) throw unregisteredKey(key);
       return r;
     },
     snapshot: () => Object.freeze(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, ENV_SCHEMA.find((r) => r.key === key).secret && value ? '[已脱敏]' : value]))),

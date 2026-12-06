@@ -1,7 +1,7 @@
 // 北冥引擎 · 原子写文件（仅 Node 标准库）。
 // 唯一随机后缀的临时文件：`open('wx')` 独占创建 → 写入 → `fsync` → `close` → `rename` 覆盖目标。
 // 临时名 = `<目标名>.<pid>-<hrtime>-<randomBytes>.tmp`，同目录、同文件系统，两个写者永远不会共用同一个临时文件；
-// 任何一步失败都删掉本次的临时文件再抛出，目标文件保持原样（要么是旧内容，要么是新内容，不会是半截）。
+// 任何一步失败都删掉本次的临时文件再抛出，目标文件保持原样（要么是旧内容，要么是完整的新内容）。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { randomBytes } from 'node:crypto';
@@ -9,8 +9,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const IS_WINDOWS = process.platform === 'win32';
+const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_DELAYS_MS = [5, 10, 15, 20, 20, 20, 20]; // 共 8 次尝试，退避总计 110ms
 
-/** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误（保留原 `code`，如 EACCES、ENOSPC），`cleanupError` 是清理临时文件时又出的错。 */
+/** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误，`cleanupErrors` 是清理临时文件时又出的错。 */
 export class AtomicWriteError extends Error {
   constructor(stage, { target, temp, cause, cleanupErrors = [] }) {
     const detail = cleanupErrors.length ? `；清理临时文件也失败：${cleanupErrors.map((e) => e.message).join('；')}` : '';
@@ -24,6 +26,11 @@ export class AtomicWriteError extends Error {
   }
 }
 
+function resolveTarget(targetPath) {
+  if (typeof targetPath !== 'string' || targetPath.trim() === '') throw new TypeError('atomicWriteFile: targetPath 必须是非空字符串');
+  return path.resolve(targetPath);
+}
+
 /** 临时文件名的随机段：pid + 单调高分辨率时间 + 密码学随机字节。 */
 export function atomicTempSuffix() {
   return `${process.pid}-${process.hrtime.bigint().toString(36)}-${randomBytes(6).toString('hex')}`;
@@ -31,7 +38,7 @@ export function atomicTempSuffix() {
 
 /** 目标文件 `targetPath` 对应的临时文件完整路径（只算名字，不创建）。 */
 export function atomicTempPath(targetPath) {
-  const target = path.resolve(String(targetPath));
+  const target = resolveTarget(targetPath);
   return path.join(path.dirname(target), `${path.basename(target)}.${atomicTempSuffix()}.tmp`);
 }
 
@@ -55,6 +62,15 @@ async function cleanup(handle, temp) {
   return errors;
 }
 
+async function rename(temp, target) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await fs.rename(temp, target); } catch (err) {
+      if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, RENAME_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 /**
  * 原子地把 `data` 写到 `targetPath`。
  * @param {string} targetPath 目标文件
@@ -68,16 +84,35 @@ async function cleanup(handle, temp) {
  * @returns {Promise<string>} 目标文件的绝对路径
  */
 export async function atomicWriteFile(targetPath, data, opts = {}) {
-  const { mode = 0o666, encoding, mkdir = false, fsyncDir = !IS_WINDOWS, signal } = opts;
+  const { encoding, mkdir = false, fsyncDir = !IS_WINDOWS, signal } = opts;
   signal?.throwIfAborted();
-  const target = path.resolve(String(targetPath));
+  const target = resolveTarget(targetPath);
   const dir = path.dirname(target);
-  if (mkdir) await fs.mkdir(dir, { recursive: true });
   const temp = atomicTempPath(target);
   let handle = null;
-  let stage = 'open';
+  let created = false;
+  let stage = 'mkdir';
   try {
+    if (mkdir) await fs.mkdir(dir, { recursive: true });
+    let mode = opts.mode;
+    let preserveMode = null;
+    if (mode === undefined) {
+      mode = 0o666;
+      if (!IS_WINDOWS) {
+        stage = 'stat';
+        try {
+          preserveMode = (await fs.stat(target)).mode & 0o777;
+          mode = preserveMode;
+        } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      }
+    }
+    stage = 'open';
     handle = await fs.open(temp, 'wx', mode);
+    created = true;
+    if (preserveMode !== null) {
+      stage = 'chmod';
+      await handle.chmod(preserveMode); // open(mode) 会受 umask 影响，已有文件必须精确保留权限
+    }
     stage = 'write';
     await handle.writeFile(data, encoding ? { encoding } : undefined);
     signal?.throwIfAborted(); // 中止的写入绝不提升为目标文件
@@ -86,9 +121,10 @@ export async function atomicWriteFile(targetPath, data, opts = {}) {
     await handle.close();
     handle = null;
     stage = 'rename';
-    await fs.rename(temp, target);
+    await rename(temp, target);
   } catch (err) {
-    const cleanupErrors = await cleanup(handle, temp);
+    // open('wx') 返回 EEXIST 时临时路径属于别的写者，绝不能删除；只有本次成功创建的才清。
+    const cleanupErrors = created ? await cleanup(handle, temp) : [];
     throw new AtomicWriteError(stage, { target, temp, cause: err, cleanupErrors });
   }
   if (fsyncDir) {
@@ -100,9 +136,10 @@ export async function atomicWriteFile(targetPath, data, opts = {}) {
   return target;
 }
 
-/** `JSON.stringify(value, null, space)` 加换行后原子写入；`value` 无法序列化时在碰磁盘之前就抛错。 */
+/** `JSON.stringify(value, null, space)` 加换行后原子写入；无法序列化或结果为 undefined 时在碰磁盘前抛错。 */
 export async function atomicWriteJson(targetPath, value, opts = {}) {
   const { space = 2, ...rest } = opts;
-  const text = `${JSON.stringify(value, null, space)}\n`;
-  return atomicWriteFile(targetPath, text, rest);
+  const json = JSON.stringify(value, null, space);
+  if (json === undefined) throw new TypeError('atomicWriteJson: value 必须能序列化成 JSON 值');
+  return atomicWriteFile(targetPath, `${json}\n`, rest);
 }

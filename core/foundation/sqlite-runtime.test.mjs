@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { BUSY_TIMEOUT_MS, SqliteRuntimeError, importSqlite, openSqliteWal, withSqliteTx } from './sqlite-runtime.mjs';
+import { BUSY_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, withSqliteTx } from './sqlite-runtime.mjs';
 
 const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
@@ -74,6 +74,36 @@ test('同一个连接的事务里再嵌套 withSqliteTx 立刻报 SQLITE_TX_NEST
   await assert.rejects(withSqliteTx({}, () => 1), TypeError);
 });
 
+test('跨两个连接嵌套后回到原连接仍立即拒绝，不会排队死锁', async (t) => {
+  const dir = await tmp(t);
+  const a = await openSqliteWal(path.join(dir, 'a.sqlite'));
+  const b = await openSqliteWal(path.join(dir, 'b.sqlite'));
+  await assert.rejects(withSqliteTx(a.db, () => withSqliteTx(b.db, () => withSqliteTx(a.db, () => 1))), (err) => {
+    assert.equal(err.code, 'SQLITE_TX_NESTED');
+    return true;
+  });
+  assert.equal(await withSqliteTx(a.db, () => 'recovered'), 'recovered');
+  await a.close();
+  await b.close();
+  for (const retries of [-1, 1.5, NaN, Infinity, '2']) {
+    await assert.rejects(withSqliteTx({ exec() {} }, () => 1, { retries }), RangeError);
+  }
+});
+
+test('回滚失败不掩盖事务原错误，扩展错误码也按低 8 位识别 BUSY/LOCKED', async () => {
+  const original = new Error('original transaction failure');
+  const rollback = new Error('rollback failed');
+  const db = { exec(sql) { if (sql === 'ROLLBACK') throw rollback; } };
+  await assert.rejects(withSqliteTx(db, () => { throw original; }), (err) => {
+    assert.equal(err, original);
+    assert.equal(err.rollbackError, rollback);
+    return true;
+  });
+  assert.equal(isSqliteBusy({ errcode: 0x100 | 5 }), true);
+  assert.equal(isSqliteBusy({ errCode: 0x200 | 6 }), true);
+  assert.equal(isSqliteBusy({ errcode: 0x100 | 1 }), false);
+});
+
 // 子进程脚本：用给定的 Node 可执行文件重新打开同一个数据库文件，各做 10 次自增，然后退出。
 const CHILD = `
 const { openSqliteWal, withSqliteTx } = await import(process.argv[2]);
@@ -132,9 +162,60 @@ await handle.close();
   }
 });
 
+test('readOnly 关闭不做 WAL checkpoint；checkpoint 失败也始终在 finally 关闭数据库', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'jobs.sqlite');
+  const setup = await openSqliteWal(file);
+  await setup.close();
+  const readonly = await openSqliteWal(file, { readOnly: true });
+  const readonlyExec = readonly.db.exec.bind(readonly.db);
+  readonly.db.exec = (sql) => {
+    assert.ok(!String(sql).includes('wal_checkpoint'), 'readOnly 不应 checkpoint');
+    return readonlyExec(sql);
+  };
+  await readonly.close();
+  const writable = await openSqliteWal(file);
+  const checkpointError = new Error('checkpoint failed');
+  let closed = false;
+  writable.db.exec = (sql) => { if (String(sql).includes('wal_checkpoint')) throw checkpointError; };
+  const originalClose = writable.db.close.bind(writable.db);
+  writable.db.close = () => { closed = true; return originalClose(); };
+  await assert.rejects(writable.close(), (err) => err === checkpointError);
+  assert.equal(closed, true);
+});
+
 test('importSqlite 返回 DatabaseSync；内存数据库同样可以配合事务助手使用', async () => {
   assert.equal(typeof (await importSqlite()).DatabaseSync, 'function');
   const handle = await openSqliteWal(':memory:');
   assert.equal(await withSqliteTx(handle.db, (db) => { db.exec('CREATE TABLE t (v TEXT)'); return db.prepare('SELECT 1 AS one').get().one; }), 1);
   await handle.close();
+});
+
+test('并发 importSqlite 共享加载且严格恢复 emitWarning，只吞 ExperimentalWarning', async (t) => {
+  const dir = await tmp(t);
+  const script = path.join(dir, 'warning-race.mjs');
+  await fs.writeFile(script, `
+const seen = [];
+const spy = function (warning, ...rest) { seen.push([typeof warning === 'string' ? warning : warning?.message, ...rest, warning?.name]); };
+process.emitWarning = spy;
+const { importSqlite } = await import(process.argv[2]);
+const before = process.emitWarning;
+const loading = Promise.all([importSqlite(), importSqlite()]);
+process.emitWarning('SQLite is an experimental feature', 'DeprecationWarning');
+const deprecation = new Error('SQLite is an experimental feature');
+deprecation.name = 'DeprecationWarning';
+process.emitWarning(deprecation);
+process.emitWarning('deprecation sentinel', { type: 'DeprecationWarning' });
+process.emitWarning('SQLite is an experimental feature', 'ExperimentalWarning');
+const [a, b] = await loading;
+process.stdout.write(JSON.stringify({ same: a === b, restored: process.emitWarning === before, seen }));
+`);
+  const { stdout, stderr } = await execFileAsync(process.execPath, [script, ENTRY], { encoding: 'utf8' });
+  assert.equal(stderr, '');
+  const result = JSON.parse(stdout);
+  assert.equal(result.same, true);
+  assert.equal(result.restored, true, '并发加载后 process.emitWarning 必须恢复调用前的原引用');
+  assert.equal(result.seen.filter(([text, type]) => text === 'SQLite is an experimental feature' && type === 'DeprecationWarning').length, 2);
+  assert.ok(result.seen.some(([text, options]) => text === 'deprecation sentinel' && options?.type === 'DeprecationWarning'));
+  assert.ok(!result.seen.some(([, type]) => type === 'ExperimentalWarning'));
 });

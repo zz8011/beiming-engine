@@ -6,6 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SubprocessError, runSubprocess } from './proc.mjs';
 
+export const BEIMING_TEST_SERIAL = 'proc timeout/grace wall-clock assertions';
+
 const POSIX = process.platform !== 'win32';
 const NODE = process.execPath;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -89,13 +91,20 @@ test('开工前已中止的 signal：直接 reject，不启动子进程', async 
   const ac = new AbortController();
   const reason = new Error('too late');
   ac.abort(reason);
-  await assert.rejects(runSubprocess(NODE, ['-e', 'setTimeout(() => {}, 5000)'], { signal: ac.signal }), (err) => err === reason);
+  await assert.rejects(runSubprocess(NODE, ['-e', 'setTimeout(() => {}, 5000)'], { signal: ac.signal }), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_ABORTED');
+    assert.equal(err.cause, reason);
+    assert.equal(err.detail.pid, null);
+    return true;
+  });
 });
 
 test('输出超过 maxBuffer：结束进程树并 reject PROC_MAX_BUFFER', async () => {
   await assert.rejects(runSubprocess(NODE, ['-e', 'process.stdout.write("x".repeat(1 << 20))'], { maxBuffer: 64 * 1024, timeoutMs: 20_000 }), (err) => {
     assert.ok(err instanceof SubprocessError);
     assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.ok(Buffer.byteLength(err.detail.stdout) + Buffer.byteLength(err.detail.stderr) <= 64 * 1024, '捕获缓冲严格不超过 maxBuffer');
     return true;
   });
 });
@@ -103,4 +112,63 @@ test('输出超过 maxBuffer：结束进程树并 reject PROC_MAX_BUFFER', async
 test('子进程在超时之前自己退出：正常 resolve，不会被超时误伤', async () => {
   const result = await runSubprocess(NODE, ['-e', 'setTimeout(() => process.exit(0), 100)'], { timeoutMs: 10_000 });
   assert.deepEqual([result.ok, result.exitCode], [true, 0]);
+});
+
+test('正常退出、ENOENT 与中止都移除 AbortSignal 监听，不留下重复监听或 Timeout', async () => {
+  const ac = new AbortController();
+  const signal = ac.signal;
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  let adds = 0;
+  let removes = 0;
+  signal.addEventListener = (...args) => { adds += 1; return add(...args); };
+  signal.removeEventListener = (...args) => { removes += 1; return remove(...args); };
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const pendingTimers = new Set();
+  let trackTimer = false;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const tracked = trackTimer;
+    let handle;
+    handle = originalSetTimeout((...callbackArgs) => { if (tracked) pendingTimers.delete(handle); fn(...callbackArgs); }, ms, ...args);
+    if (tracked) pendingTimers.add(handle);
+    return handle;
+  };
+  globalThis.clearTimeout = (handle) => { pendingTimers.delete(handle); return originalClearTimeout(handle); };
+  try {
+    trackTimer = true;
+    const normal = runSubprocess(NODE, ['-e', ''], { signal, timeoutMs: 20_000 });
+    trackTimer = false;
+    await normal;
+    assert.deepEqual([adds, removes], [1, 1]);
+    assert.equal(pendingTimers.size, 0);
+    trackTimer = true;
+    const missing = runSubprocess('definitely-not-a-command-bm-xyz', [], { signal, timeoutMs: 20_000 });
+    trackTimer = false;
+    await assert.rejects(missing, (err) => err.code === 'PROC_SPAWN');
+    assert.deepEqual([adds, removes], [2, 2]);
+    assert.equal(pendingTimers.size, 0);
+    trackTimer = true;
+    const pending = runSubprocess(NODE, ['-e', 'setTimeout(() => {}, 30_000)'], { signal, timeoutMs: 20_000, graceMs: 100 });
+    trackTimer = false;
+    await sleep(100);
+    trackTimer = true;
+    ac.abort('stop');
+    trackTimer = false;
+    await assert.rejects(pending, (err) => err.code === 'PROC_ABORTED');
+    assert.deepEqual([adds, removes], [3, 3]);
+    assert.equal(pendingTimers.size, 0, 'timeout 与 hardTimer 必须全部清除');
+  } finally {
+    trackTimer = false;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
+test('timeoutMs、graceMs 与 maxBuffer 在启动前校验，拒绝负数与非有限数', async () => {
+  for (const timeoutMs of [-1, Infinity, NaN, '1']) {
+    await assert.rejects(runSubprocess(NODE, ['-e', 'process.exit(99)'], { timeoutMs }), RangeError);
+  }
+  await assert.rejects(runSubprocess(NODE, [], { graceMs: -1 }), RangeError);
+  await assert.rejects(runSubprocess(NODE, [], { maxBuffer: -1 }), RangeError);
 });

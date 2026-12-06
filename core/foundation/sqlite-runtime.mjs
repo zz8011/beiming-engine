@@ -25,32 +25,40 @@ export class SqliteRuntimeError extends Error {
   }
 }
 
-/** 加载 node:sqlite；只屏蔽那一条已知的实验特性警告。Node 22.5 之前没有这个模块时抛 ENV_NODE_VERSION。 */
-export async function importSqlite() {
+let sqliteModulePromise = null;
+
+/** 加载 node:sqlite；并发调用共享一次加载，只屏蔽已知的实验特性警告，失败后允许重试。 */
+export function importSqlite() {
+  if (sqliteModulePromise) return sqliteModulePromise;
   const original = process.emitWarning;
-  process.emitWarning = function filtered(warning, ...rest) {
+  const filtered = function filtered(warning, ...rest) {
     const text = typeof warning === 'string' ? warning : warning?.message;
-    const type = typeof warning === 'object' && warning ? warning.type : rest[0]?.type;
-    if (type === undefined || type === 'ExperimentalWarning') {
-      if (SQLITE_WARNING.test(text ?? '')) return undefined;
-    }
+    const warnType = typeof rest[0] === 'string' ? rest[0] : rest[0]?.type;
+    if (warnType === 'ExperimentalWarning' && SQLITE_WARNING.test(text ?? '')) return undefined;
     return original.call(process, warning, ...rest);
   };
-  try {
-    return await import('node:sqlite');
-  } catch (err) {
-    if (err?.code === 'ERR_UNKNOWN_BUILTIN_MODULE') {
-      throw new SqliteRuntimeError('ENV_NODE_VERSION', `当前 Node ${process.version} 没有 node:sqlite，需要 Node 22.5 或更高版本`, { cause: err });
+  process.emitWarning = filtered;
+  const pending = (async () => {
+    try {
+      return await import('node:sqlite');
+    } catch (err) {
+      if (err?.code === 'ERR_UNKNOWN_BUILTIN_MODULE') {
+        throw new SqliteRuntimeError('ENV_NODE_VERSION', `当前 Node ${process.version} 没有 node:sqlite，需要 Node 22.5 或更高版本`, { cause: err });
+      }
+      throw err;
+    } finally {
+      process.emitWarning = original;
     }
-    throw err;
-  } finally {
-    process.emitWarning = original;
-  }
+  })();
+  sqliteModulePromise = pending;
+  pending.catch(() => { if (sqliteModulePromise === pending) sqliteModulePromise = null; });
+  return pending;
 }
 
 /** 这个错误是不是「数据库被锁」(SQLITE_BUSY / SQLITE_LOCKED)？ */
 export function isSqliteBusy(err) {
-  if (BUSY_CODES.has(err?.errcode) || BUSY_CODES.has(err?.errCode)) return true;
+  const code = err?.errcode ?? err?.errCode;
+  if (Number.isInteger(code) && BUSY_CODES.has(code & 0xff)) return true;
   return typeof err?.message === 'string' && /database is (locked|busy)/i.test(err.message);
 }
 
@@ -88,10 +96,13 @@ export async function openSqliteWal(file, opts = {}) {
     path: target,
     /** 关闭数据库；文件数据库先把 WAL 合并回主文件，避免留下 -wal / -shm 文件。 */
     close: async () => {
-      if (target !== ':memory:') {
-        try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (err) { if (!isSqliteBusy(err)) throw err; }
+      try {
+        if (!readOnly && target !== ':memory:') {
+          try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (err) { if (!isSqliteBusy(err)) throw err; }
+        }
+      } finally {
+        db.close();
       }
-      db.close();
     },
   });
 }
@@ -110,7 +121,12 @@ async function setWalMode(db, target, timeoutMs) {
 }
 
 const txLocks = new WeakMap(); // 每个连接一条事务队列：同一个连接上的事务排队执行，不会交错
-const txContext = new AsyncLocalStorage(); // 标记「当前正处在哪个连接的事务里」，用来识别嵌套
+const txContexts = new WeakMap(); // 每个连接独立的 AsyncLocalStorage，跨库嵌套后仍能识别回到原库的嵌套
+function txContextFor(db) {
+  let context = txContexts.get(db);
+  if (!context) { context = new AsyncLocalStorage(); txContexts.set(db, context); }
+  return context;
+}
 
 function backoffMs(attempt) {
   return Math.min(10 * 2 ** attempt, 100);
@@ -129,10 +145,12 @@ function backoffMs(attempt) {
  */
 export async function withSqliteTx(db, fn, opts = {}) {
   if (!db || typeof db.exec !== 'function') throw new TypeError('withSqliteTx: 第一个参数必须是 node:sqlite 的 DatabaseSync');
-  if (txContext.getStore() === db) throw new SqliteRuntimeError('SQLITE_TX_NESTED', '不能在同一个数据库连接的事务里再嵌套 withSqliteTx');
+  const context = txContextFor(db);
+  if (context.getStore()) throw new SqliteRuntimeError('SQLITE_TX_NESTED', '不能在同一个数据库连接的事务里再嵌套 withSqliteTx');
   const { retries = TX_RETRIES } = opts;
+  if (!Number.isInteger(retries) || retries < 0) throw new RangeError(`withSqliteTx: retries 必须是非负整数，收到 ${retries}`);
   const previous = txLocks.get(db) ?? Promise.resolve();
-  const run = previous.then(() => txContext.run(db, () => runWithRetry(db, fn, retries)));
+  const run = previous.then(() => context.run(true, () => runWithRetry(db, fn, retries)));
   // 队列记的是「已结束」信号：上一个事务的失败已经交给它自己的调用方，不该把后面排队的事务一起带倒
   const settled = run.then(() => undefined, () => undefined).finally(() => { if (txLocks.get(db) === settled) txLocks.delete(db); });
   txLocks.set(db, settled);
@@ -156,7 +174,9 @@ async function runWithRetry(db, fn, retries) {
       try {
         db.exec('ROLLBACK');
       } catch (rollbackErr) {
-        throw new AggregateError([err, rollbackErr], '事务失败且回滚也失败，连接的事务状态不可信', { cause: rollbackErr });
+        // 原错误必须原样抛出；可扩展的 Error 上附 rollbackError，避免回滚异常掩盖真正原因。
+        if (err && (typeof err === 'object' || typeof err === 'function') && Object.isExtensible(err)) err.rollbackError = rollbackErr;
+        throw err;
       }
       if (attempt >= retries || !isSqliteBusy(err)) throw err;
       await new Promise((resolve) => setTimeout(resolve, backoffMs(attempt)));

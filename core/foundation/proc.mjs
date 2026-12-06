@@ -81,35 +81,50 @@ export async function killProcessTree(pid, { graceful = true, graceMs = DEFAULT_
  */
 export async function runSubprocess(cmd, args = [], opts = {}) {
   const { cwd, env, timeoutMs = DEFAULT_TIMEOUT_MS, signal, input, maxBuffer = DEFAULT_MAX_BUFFER, graceMs = DEFAULT_GRACE_MS, capture = true } = opts;
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new RangeError(`runSubprocess: timeoutMs 必须是非负有限数，收到 ${timeoutMs}`);
+  if (!Number.isFinite(graceMs) || graceMs < 0) throw new RangeError(`runSubprocess: graceMs 必须是非负有限数，收到 ${graceMs}`);
+  if (!Number.isSafeInteger(maxBuffer) || maxBuffer < 0) throw new RangeError(`runSubprocess: maxBuffer 必须是非负安全整数，收到 ${maxBuffer}`);
   const argv = [cmd, ...args];
-  signal?.throwIfAborted();
+  if (signal?.aborted) {
+    const detail = { argv, cwd: cwd ?? null, pid: null, durationMs: 0, exitCode: null, signal: null, stdout: '', stderr: '' };
+    throw new SubprocessError('PROC_ABORTED', `已被调用方中止：${argv.join(' ')}`, detail, { cause: signal.reason });
+  }
   const started = performance.now(); // 单调时钟：系统时间被改动不影响超时与耗时
   return new Promise((resolve, reject) => {
     const out = [];
     const errChunks = [];
+    const state = { closed: false, settled: false, killing: null, killError: null, hardTimer: null, stdinError: undefined, bytes: 0 };
     let child;
+    let timer = null;
+    let failure = null; // 先记下失败原因，等子进程确实退出、进程树清干净之后再 reject
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(state.hardTimer);
+      timer = null;
+      state.hardTimer = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const spawnError = (err) => {
+      cleanup();
+      reject(new SubprocessError('PROC_SPAWN', `无法启动 ${cmd}：${err.message}`, { argv, cwd: cwd ?? null, stderr: err.message }, { cause: err }));
+    };
     try {
       child = spawn(cmd, args, { cwd, env, detached: !IS_WINDOWS, windowsHide: true, stdio: capture ? [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] : 'inherit' });
     } catch (err) {
-      reject(new SubprocessError('PROC_SPAWN', `无法启动 ${cmd}：${err.message}`, { argv, cwd: cwd ?? null, stderr: err.message }, { cause: err }));
+      state.settled = true;
+      spawnError(err);
       return;
     }
-    const state = { closed: false, settled: false, killing: null, killError: null, hardTimer: null, stdinError: undefined };
     const result = () => ({
       argv, cwd: cwd ?? null, pid: child.pid ?? null, durationMs: performance.now() - started,
       exitCode: child.exitCode, signal: child.signalCode,
       stdout: capture ? Buffer.concat(out).toString('utf8') : '', stderr: capture ? Buffer.concat(errChunks).toString('utf8') : '',
       ...(state.stdinError === undefined ? {} : { stdinError: state.stdinError }),
     });
-    let failure = null; // 先记下失败原因，等子进程确实退出、进程树清干净之后再 reject
-    let timer = null;
-
     const settle = () => {
       if (state.settled || !state.closed || state.killing) return;
       state.settled = true;
-      clearTimeout(timer);
-      clearTimeout(state.hardTimer);
-      signal?.removeEventListener('abort', onAbort);
+      cleanup();
       const r = result();
       if (failure) reject(new SubprocessError(failure.code, `${failure.message}：${argv.join(' ')}`, { ...r, stderr: tailBytes(r.stderr) }, { cause: failure.cause, killError: state.killError }));
       else resolve({ ...r, ok: r.exitCode === 0 });
@@ -117,10 +132,16 @@ export async function runSubprocess(cmd, args = [], opts = {}) {
     const abort = (code, message, cause) => {
       if (failure || state.settled) return;
       failure = { code, message, cause };
+      if (child.pid === undefined) { // spawn 尚未拿到 pid（如 ENOENT）：没有进程树可杀，直接按当前失败收尾
+        state.closed = true;
+        settle();
+        return;
+      }
       // SIGKILL 也没能让子进程退出时不能无限等下去
       state.hardTimer = setTimeout(() => {
+        if (state.settled) return;
         state.settled = true;
-        clearTimeout(timer);
+        cleanup();
         const r = result();
         reject(new SubprocessError('PROC_UNKILLABLE', `结束进程树之后子进程仍不退出：${argv.join(' ')}`, { ...r, pid: child.pid }, { cause: state.killError }));
       }, graceMs * 3 + 1_000);
@@ -128,18 +149,32 @@ export async function runSubprocess(cmd, args = [], opts = {}) {
         .catch((err) => { state.killError = err; })
         .finally(() => { state.killing = null; settle(); });
     };
-    const onAbort = () => abort('PROC_ABORTED', '已被调用方中止', signal.reason);
+    function onAbort() { abort('PROC_ABORTED', '已被调用方中止', signal.reason); }
 
     child.once('error', (err) => {
       if (child.pid !== undefined) { if (!failure) failure = { code: 'PROC_SPAWN', message: `子进程出错：${err.message}`, cause: err }; return; }
-      state.settled = true; // 进程根本没起来（如 ENOENT），不会再有 close
-      clearTimeout(timer);
-      reject(new SubprocessError('PROC_SPAWN', `无法启动 ${cmd}：${err.message}`, { argv, cwd: cwd ?? null, stderr: err.message }, { cause: err }));
+      if (!failure) failure = { code: 'PROC_SPAWN', message: `无法启动 ${cmd}：${err.message}`, cause: err };
+      state.closed = true; // 进程根本没起来（如 ENOENT），统一走 cleanup 与 SubprocessError
+      settle();
     });
     if (capture) {
-      const budget = () => out.reduce((n, c) => n + c.length, 0) + errChunks.reduce((n, c) => n + c.length, 0);
-      child.stdout.on('data', (chunk) => { out.push(chunk); if (budget() > maxBuffer) abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`); });
-      child.stderr.on('data', (chunk) => { errChunks.push(chunk); if (budget() > maxBuffer) abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`); });
+      const output = (chunks) => (chunk) => {
+        if (failure || state.settled) return; // 超限后只排空，不再增长捕获缓冲
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const remaining = maxBuffer - state.bytes;
+        const take = Math.min(remaining, buf.length);
+        if (take > 0) chunks.push(take === buf.length ? buf : buf.subarray(0, take));
+        state.bytes += take;
+        if (buf.length > remaining) {
+          abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`);
+          child.stdout.resume();
+          child.stderr.resume();
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }
+      };
+      child.stdout.on('data', output(out));
+      child.stderr.on('data', output(errChunks));
       if (input !== undefined) {
         // 子进程没读 stdin 就退出时写入会报 EPIPE：这是正常结局，如实记在结果的 stdinError 里，不算失败
         child.stdin.on('error', (err) => { state.stdinError = err.code ?? err.message; });
