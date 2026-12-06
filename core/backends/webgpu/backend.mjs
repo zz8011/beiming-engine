@@ -23,7 +23,7 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
       try {
         session = await host.open(shotPlan.input, { ...shotPlan.env, signal });
       } catch (error) {
-        try { await host.close(); } catch (closeError) { throw new AggregateError([error, closeError], 'WebGPU 宿主打开与清理都失败', { cause: error }); }
+        try { await host.close(); } catch (closeError) { throw new AggregateError([error, closeError], 'WebGPU 宿主打开与清理都失败', { cause: closeError }); }
         throw error;
       }
       let closed = false;

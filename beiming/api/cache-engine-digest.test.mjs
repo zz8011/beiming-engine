@@ -624,6 +624,7 @@ test('场景 5：同一进程内不重启服务，改字体、引擎代码或卡
   mkdirSync(join(isoRepo, 'routes/c-style'), { recursive: true });
   cpSync(join(REPO, 'beiming'), join(isoRepo, 'beiming'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
+  cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
@@ -736,6 +737,7 @@ function makeIsolatedServerRepo(name) {
   mkdirSync(join(isoRepo, 'routes/c-style'), { recursive: true });
   cpSync(join(REPO, 'beiming'), join(isoRepo, 'beiming'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
+  cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
