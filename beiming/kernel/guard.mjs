@@ -298,6 +298,7 @@ print(json.dumps({'builtin': sorted(builtin), 'stdlib': sorted(stdlib), 'files':
 
 function directoryEntries(directory) {
   try {
+    if (lstatSync(directory).isSymbolicLink()) return [];
     return readdirSync(directory, { withFileTypes: true });
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
@@ -324,23 +325,23 @@ function isTestFile(relative) {
 function createSymlinkParentChecker(repoRoot) {
   const dirLinkCache = new Map();
   return (relative) => {
-    let dir = path.posix.dirname(relative);
-    while (dir && dir !== '.') {
+    const visited = [];
+    let unsafe = false;
+    for (let dir = path.posix.dirname(relative); dir !== '.'; dir = path.posix.dirname(dir)) {
       if (dirLinkCache.has(dir)) {
-        if (dirLinkCache.get(dir)) return true;
+        unsafe = dirLinkCache.get(dir);
         break;
       }
-      let isLink;
+      visited.push(dir);
       try {
-        isLink = lstatSync(path.join(repoRoot, dir)).isSymbolicLink();
+        unsafe = lstatSync(path.join(repoRoot, dir)).isSymbolicLink();
       } catch {
-        isLink = true;
+        unsafe = true;
       }
-      dirLinkCache.set(dir, isLink);
-      if (isLink) return true;
-      dir = path.posix.dirname(dir);
+      if (unsafe) break;
     }
-    return false;
+    for (const dir of visited) dirLinkCache.set(dir, unsafe);
+    return unsafe;
   };
 }
 
@@ -591,6 +592,12 @@ function tokenize(source, python) {
   const regexLiteral = /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
   const templatePart = /((?:\\[^]|[^`\\$]|\$(?!\{))*)(`|\$\{)/y;
   const tokens = [];
+  let newLine = false;
+  const emit = (token) => {
+    token.newLine = newLine;
+    tokens.push(token);
+    newLine = false;
+  };
   // 每层未闭合模板插值内部尚未闭合的花括号数。
   const templates = [];
   // 每个未闭合的圆括号类型：'for'、'control' 或 false。
@@ -609,22 +616,25 @@ function tokenize(source, python) {
     const { skip, string, number, word, symbol } = groups;
     const start = offset;
     offset = tokenPattern.lastIndex;
-    if (skip) continue;
+    if (skip) {
+      newLine ||= /[\r\n\u2028\u2029]/.test(skip);
+      continue;
+    }
     if (string) {
       const quotes = python && (string.startsWith("'''") || string.startsWith('"""')) ? 3 : 1;
-      tokens.push({ kind: 'string', value: decodeLiteral(string.slice(quotes, -quotes)) });
+      emit({ kind: 'string', value: decodeLiteral(string.slice(quotes, -quotes)) });
     } else if (number) {
-      tokens.push({ kind: 'number', value: number });
+      emit({ kind: 'number', value: number });
     } else if (word) {
-      tokens.push({ kind: 'word', value: decodeLiteral(word) });
+      emit({ kind: 'word', value: decodeLiteral(word) });
     } else if (!python && symbol === '`') {
       const part = readTemplatePart();
       if (!part) {
-        tokens.push({ kind: 'invalid', value: '' });
+        emit({ kind: 'invalid', value: '' });
       } else if (part[2] === '`') {
-        tokens.push({ kind: 'string', value: decodeLiteral(part[1]) });
+        emit({ kind: 'string', value: decodeLiteral(part[1]) });
       } else {
-        tokens.push({ kind: 'template-head', value: decodeLiteral(part[1]) });
+        emit({ kind: 'template-head', value: decodeLiteral(part[1]) });
         templates.push(0);
       }
     } else {
@@ -633,7 +643,7 @@ function tokenize(source, python) {
         regexLiteral.lastIndex = start;
         if (regexLiteral.exec(source)) {
           offset = regexLiteral.lastIndex;
-          tokens.push({ kind: 'regex', value: '' });
+          emit({ kind: 'regex', value: '' });
           continue;
         }
       }
@@ -642,10 +652,10 @@ function tokenize(source, python) {
         if (templates.at(-1) === 0) {
           const part = readTemplatePart();
           if (part?.[2] === '${') {
-            tokens.push({ kind: 'template-middle', value: decodeLiteral(part[1]) });
+            emit({ kind: 'template-middle', value: decodeLiteral(part[1]) });
           } else {
             templates.pop();
-            tokens.push(part ? { kind: 'template-tail', value: decodeLiteral(part[1]) } : { kind: 'invalid', value: '' });
+            emit(part ? { kind: 'template-tail', value: decodeLiteral(part[1]) } : { kind: 'invalid', value: '' });
           }
           continue;
         }
@@ -655,7 +665,7 @@ function tokenize(source, python) {
       if (!python && symbol === ';' && parens.at(-1) === 'for') parens[parens.length - 1] = 'control';
       if (!python && symbol === '(') parens.push(opensControl(tokens));
       if (!python && symbol === ')') token.control = Boolean(parens.pop());
-      tokens.push(token);
+      emit(token);
     }
   }
   return tokens;
@@ -1338,69 +1348,39 @@ function findFunctionBody(tokens, start, isFnDecl = false) {
   } else if (isToken(tokens[cursor], 'symbol', '*')) {
     cursor++;
   }
-  if (isFnDecl) {
-    if (!isToken(tokens[cursor], 'symbol', '(')) return null;
-    let parenDepth = 0;
-    while (cursor < tokens.length) {
-      if (isToken(tokens[cursor], 'symbol', '(')) parenDepth++;
-      else if (isToken(tokens[cursor], 'symbol', ')')) {
-        parenDepth--;
-        if (parenDepth === 0) {
-          cursor++;
-          break;
-        }
-      }
-      cursor++;
-    }
-    if (parenDepth !== 0 || !isToken(tokens[cursor], 'symbol', '{')) return null;
-    const close = matchBalancedBrace(tokens, cursor);
-    return close === -1 ? null : { start: cursor, end: close + 1 };
-  }
-  // 箭头函数：(...) => ... 或 单参 id => ...
   if (isToken(tokens[cursor], 'symbol', '(')) {
     let parenDepth = 0;
-    while (cursor < tokens.length) {
+    do {
       if (isToken(tokens[cursor], 'symbol', '(')) parenDepth++;
-      else if (isToken(tokens[cursor], 'symbol', ')')) {
-        parenDepth--;
-        if (parenDepth === 0) {
-          cursor++;
-          break;
-        }
-      }
+      else if (isToken(tokens[cursor], 'symbol', ')')) parenDepth--;
       cursor++;
-    }
+    } while (parenDepth && cursor < tokens.length);
     if (parenDepth !== 0) return null;
-  } else if (tokens[cursor]?.kind === 'word') {
+  } else if (!isFnDecl && tokens[cursor]?.kind === 'word') {
     cursor++;
   } else {
     return null;
   }
-  if (!isToken(tokens[cursor], 'symbol', '=') || !isToken(tokens[cursor + 1], 'symbol', '>')) return null;
-  const bodyStart = cursor + 2;
+  if (!isFnDecl && (!isToken(tokens[cursor], 'symbol', '=') || !isToken(tokens[cursor + 1], 'symbol', '>'))) return null;
+  const bodyStart = isFnDecl ? cursor : cursor + 2;
   if (isToken(tokens[bodyStart], 'symbol', '{')) {
     const close = matchBalancedBrace(tokens, bodyStart);
     return close === -1 ? null : { start: bodyStart, end: close + 1 };
   }
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
+  if (isFnDecl) return null;
+  let depth = 0;
   for (let end = bodyStart; end < tokens.length; end++) {
     const token = tokens[end];
-    if (token.kind === 'symbol') {
-      if (token.value === '(') parenDepth++;
-      else if (token.value === ')') parenDepth = Math.max(0, parenDepth - 1);
-      else if (token.value === '[') bracketDepth++;
-      else if (token.value === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-      else if (token.value === '{') braceDepth++;
-      else if (token.value === '}') braceDepth = Math.max(0, braceDepth - 1);
-      else if (token.value === ';' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-        return { start: bodyStart, end };
-      }
-    } else if (end > bodyStart && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0
-      && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) {
-      return { start: bodyStart, end };
+    const symbol = token.kind === 'symbol' ? token.value : null;
+    if (depth === 0) {
+      if (symbol && ',;)]}'.includes(symbol)) return { start: bodyStart, end };
+      if (end > bodyStart && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) return { start: bodyStart, end };
+      const prev = tokens[end - 1];
+      if (end > bodyStart && token.newLine && !(prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value))
+        && !(symbol && '.?:&|+-*/%=<>^(['.includes(symbol))) return { start: bodyStart, end };
     }
+    if (token.kind === 'template-head' || (symbol && '([{'.includes(symbol))) depth++;
+    if (token.kind === 'template-tail' || (symbol && ')]}'.includes(symbol))) depth--;
   }
   return { start: bodyStart, end: tokens.length };
 }

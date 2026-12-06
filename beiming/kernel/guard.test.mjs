@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -1026,5 +1026,68 @@ test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符
     const cycles = result.problems.filter((p) => p.rule === 'dag-cycle');
     assert.equal(cycles.length, 1, JSON.stringify(result.problems));
     assert.notEqual(cycles[0].file, 'beiming/cards/debt.mjs', '环样本边不得取冻结债务边文件');
+  });
+});
+
+test('已提交的两个同目录文件在祖先变为仓外软链后均不参与扫描', () => {
+  withFixture(({ root, put }) => {
+    const files = ['core/linked/sub/a.mjs', 'core/linked/sub/b.mjs'];
+    const fixturePath = ['/', 'Users', '/', 'fixture', '/', 'example'].join('');
+    for (const file of files) put(file, `// ${fixturePath}\n${'// padding\n'.repeat(600)}`);
+    runGit(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@users.noreply.github.com', 'commit', '-qm', 'Track both files']);
+    const scan = () => checkArchitecture(root, { releaseOss: true }).problems;
+    const before = scan();
+    for (const rule of ['file-size-limit', 'oss-host-path']) {
+      assert.deepEqual(before.filter((problem) => problem.rule === rule).map((problem) => problem.file).sort(), files);
+    }
+    const outside = mkdtempSync(path.join(os.tmpdir(), 'beiming-guard-outside-'));
+    const linked = path.join(root, 'core/linked');
+    const target = path.join(outside, 'linked');
+    try {
+      renameSync(linked, target);
+      symlinkSync(target, linked, process.platform === 'win32' ? 'junction' : 'dir');
+      assert.deepEqual(scan(), []);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+test('源码遍历与 OSS 回退遍历均跳过顶层软链目录', () => {
+  withFixture(({ root }) => {
+    const target = mkdtempSync(path.join(os.tmpdir(), 'beiming-guard-packages-'));
+    try {
+      mkdirSync(path.join(target, 'audio'));
+      const fixturePath = ['/', 'Users', '/', 'fixture', '/', 'example'].join('');
+      writeFileSync(path.join(target, 'audio/outside.mjs'), `export const dir = process.env.TEST || '${fixturePath}';\n`);
+      symlinkSync(target, path.join(root, 'packages'), process.platform === 'win32' ? 'junction' : 'dir');
+      assert.deepEqual(checkArchitecture(root, { releaseOss: true }).problems, []);
+      const fallback = checkArchitecture(root, { releaseOss: true, git: path.join(root, 'absent-git') });
+      assert.deepEqual(fallback.problems.map(({ rule, file }) => [rule, file]), [['file-size-limit', 'beiming/kernel/guard.mjs']]);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+});
+
+test('无花括号箭头函数在顶层逗号及 ASI 处结束，多行随机后缀仍可用', () => {
+  withFixture(({ root, put }) => {
+    const useSuffix = 'export const bad = (f) => `${f}.${fixedTag()}.tmp`;';
+    put('core/foundation/comma.mjs', `const fixedTag = () => 'static', later = () => randomUUID();\n${useSuffix}`);
+    put('core/foundation/asi.mjs', `const fixedTag = () => 'static'\nconsole.log(randomUUID())\n${useSuffix}`);
+    put('core/foundation/multiline.mjs', [
+      "const fixedTag = () => 'tag' +",
+      "  (['a', 'b'].join(',')",
+      '    + randomUUID())',
+      '  .toString();',
+      useSuffix,
+    ].join('\n'));
+    put('core/foundation/atomic-fs.mjs', [
+      'export function atomicTempSuffix() {',
+      "  return `${process.pid}-${process.hrtime.bigint().toString(36)}-${randomBytes(6).toString('hex')}`;",
+      '}',
+      'export const atomicTempPath = (target) => path.join(path.dirname(target), `${path.basename(target)}.${atomicTempSuffix()}.tmp`);',
+    ].join('\n'));
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file).sort(), ['core/foundation/asi.mjs', 'core/foundation/comma.mjs']);
   });
 });
