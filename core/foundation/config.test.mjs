@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,17 @@ import { fileURLToPath } from 'node:url';
 import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
 import { redactForExternal, redactSecrets, redactedStderrTail } from './logger.mjs';
 import { writeReproBundle } from './repro.mjs';
+
+test('ffmpegPath 使用 FFMPEG 指定的路径，未设或全空格时回退 ffmpeg', () => {
+  const configUrl = new URL('./config.mjs', import.meta.url).href;
+  const script = `import { ffmpegPath } from ${JSON.stringify(configUrl)}; process.stdout.write(ffmpegPath);`;
+  for (const [setting, expected] of [[undefined, 'ffmpeg'], ['/custom/bin/ffmpeg', '/custom/bin/ffmpeg'], ['   ', 'ffmpeg']]) {
+    const env = { ...process.env };
+    delete env.FFMPEG;
+    if (setting !== undefined) env.FFMPEG = setting;
+    assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' }), expected);
+  }
+});
 
 test('全部登记凭据在日志、对外响应和复现包中逐键脱敏', async (t) => {
   const parent = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'bm-config-'));

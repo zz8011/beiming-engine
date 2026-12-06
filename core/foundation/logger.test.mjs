@@ -6,7 +6,45 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Writable } from 'node:stream';
-import { LOG_FIELDS, SLOW_FRAME_MS, createLogger, redactForExternal, redactSecrets, redactedStderrTail, tailBytes } from './logger.mjs';
+import { LOG_FIELDS, SLOW_FRAME_MS, STDERR_TAIL_BYTES, createLogger, redactForExternal, redactSecrets, redactedStderrTail, tailBytes } from './logger.mjs';
+import { SECRET_TEXT } from './redact-json.mjs';
+
+export const BEIMING_TEST_SERIAL = '验证 100KB 非匹配长串脱敏的线性耗时上界（防 ReDoS），需独占串行避免并发抖动';
+
+test('长串脱敏：100KB 以内的非匹配文本在 100 ms 内返回', () => {
+  const keyPattern = new RegExp(SECRET_TEXT[5][0]);
+  keyPattern.lastIndex = 1;
+  assert.equal(keyPattern.test('custom_key=value'), false, '通用后缀规则不能从键名中间重新匹配');
+  for (const text of ['-'.repeat(50000), 'a_'.repeat(50000)]) {
+    for (const [redact, expected] of [[redactSecrets, text], [redactedStderrTail, text.slice(-STDERR_TAIL_BYTES)]]) {
+      const start = performance.now();
+      const result = redact(text);
+      const elapsed = performance.now() - start;
+      assert.equal(result, expected);
+      assert.ok(elapsed < 100, `${redact.name} 处理 ${text.length} 字节耗时 ${elapsed} ms`);
+    }
+  }
+});
+
+test('无分隔符凭据键在三个入口均脱敏', () => {
+  const prefixes = [
+    'apikey=', 'https://api.example.com/v1?apikey=', 'X-ApiKey: ', 'minimaxkey=',
+    'openaikey=', 'anthropickey=', 'geminikey=', 'accesskey=', 'privatekey=',
+  ];
+  for (const prefix of prefixes) {
+    for (const redact of [redactSecrets, redactForExternal, redactedStderrTail]) {
+      assert.equal(redact(`${prefix}rawval123`), `${prefix}[已脱敏]`, `${redact.name} ${prefix}`);
+    }
+  }
+});
+
+test('三个入口均保留非凭据 key 和 monkey', () => {
+  for (const text of ['key=frame01', 'monkey=zoo']) {
+    for (const redact of [redactSecrets, redactForExternal, redactedStderrTail]) {
+      assert.equal(redact(text), text);
+    }
+  }
+});
 
 function capture(opts = {}) {
   const lines = [];

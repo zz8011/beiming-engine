@@ -8,7 +8,7 @@ export const SECRET_KEY = /(token|secret|passw(?:or)?d|(?:api|minimax|openai|ant
 
 /**
  * 纯文本脱敏规则：`[正则, 替换]`，按顺序依次替换。
- * 第 5 条覆盖全部已登记凭据键与任意 `xxx_key` / `xxx-key`；最后一条把 `Cookie:` 头整段吃到行尾。
+ * 第 6 条（下标 5）覆盖全部已登记凭据键与任意 `xxx_key` / `xxx-key`；最后一条把 `Cookie:` 头整段吃到行尾。
  */
 export const SECRET_TEXT = [
   [/\bAuthorization:[ \t]*(?:Digest[ \t]+[^\r\n]*|(?:Bearer|Basic|Token|ApiKey)[ \t]+\S+)/gi, 'Authorization: [已脱敏]'],
@@ -16,7 +16,7 @@ export const SECRET_TEXT = [
   [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
   [/\b(?:tok|token)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
   [/\bbm[aw]_[0-9a-f]{16,}\b/gi, '[令牌]'],
-  [/((?:token|secret|passw(?:or)?d|credential|authorization|cookie|[A-Za-z0-9_-]+[-_]key)\s*[=:]\s*)(["']?)[^\s"',;&]+/gi, '$1$2[已脱敏]'],
+  [/((?:token|secret|passw(?:or)?d|credential|authorization|cookie|(?:api|minimax|openai|anthropic|gemini|access|private)[-_]?key|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+[-_]key)\s*[=:]\s*)(['"]?)[^\s"',;&]+/gi, '$1$2[已脱敏]'],
   [/(https?|wss?):\/\/[^\s/@:]*:[^\s/@]+@/gi, '$1://[已脱敏]@'],
   [/\bCookie[ \t]*:[ \t]*[^\r\n]*/gi, 'Cookie: [已脱敏]'],
 ];
