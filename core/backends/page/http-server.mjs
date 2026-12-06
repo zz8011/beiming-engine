@@ -52,6 +52,9 @@ export async function startFrameHttpServer(channel, staticResponse, { useNative 
       close(socket) { socket.getUserData().frames.cancel(); },
     });
     app.any('/*', async (out, req) => {
+      // uWebSockets.js 的 C++ 侧在 Sec-WebSocket-Version != 13 或 Sec-WebSocket-Key 长度 != 24 时
+      // 不会进入上面的 upgrade 回调，而是直接落到这里；必须与 node:http 口径一致地返回 403。
+      if (req.getUrl() === '/__ws') { out.cork(() => out.writeStatus('403 Forbidden').end()); return; }
       let aborted = false;
       out.onAborted(() => { aborted = true; });
       const method = req.getCaseSensitiveMethod();

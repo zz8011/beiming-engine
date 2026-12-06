@@ -59,24 +59,31 @@ for (const useNative of [true, false]) {
 }
 
 for (const useNative of [true, false]) {
-  test(`HTTP close 幂等且拒绝非法 WebSocket 版本与 Key（native=${useNative}）`, async () => {
+  test(`HTTP close 幂等且拒绝非法 WebSocket 版本与 Key（native=${useNative}）`, { timeout: 10000 }, async () => {
     const server = await startFrameHttpServer(createBinaryFrameChannel(), undefined, { useNative });
-    const url = server.wsUrl.replace(/^ws:/, 'http:');
-    for (const headers of [
-      { 'Sec-WebSocket-Version': '12', 'Sec-WebSocket-Key': 'MDEyMzQ1Njc4OWFiY2RlZg==' },
-      { 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'not-a-valid-key' },
-    ]) {
-      const req = request(url, { method: 'GET', headers: { Connection: 'Upgrade', Upgrade: 'websocket', ...headers } });
-      req.end();
-      const [response] = await once(req, 'response');
-      assert.equal(response.statusCode, 403);
-      response.resume();
+    try {
+      const url = server.wsUrl.replace(/^ws:/, 'http:');
+      for (const headers of [
+        { 'Sec-WebSocket-Version': '12', 'Sec-WebSocket-Key': 'MDEyMzQ1Njc4OWFiY2RlZg==' },
+        { 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'not-a-valid-key' },
+        // 24 字节但不是合法 Base64：能通过 uWebSockets.js 的 C++ 预检，必须由 upgrade 回调里的正则拦下。
+        { 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': '!!!!!!!!!!!!!!!!!!!!!!!!' },
+      ]) {
+        const req = request(url, { method: 'GET', headers: { Connection: 'Upgrade', Upgrade: 'websocket', ...headers } });
+        req.end();
+        const [response] = await once(req, 'response');
+        assert.equal(response.statusCode, 403);
+        response.resume();
+      }
+      const first = server.close();
+      assert.strictEqual(server.close(), first);
+      await first;
+      assert.strictEqual(server.close(), first);
+      await first;
+    } finally {
+      // 断言失败时也必须释放监听句柄，否则 node --test 会一直等到挂死。
+      await server.close();
     }
-    const first = server.close();
-    assert.strictEqual(server.close(), first);
-    await first;
-    assert.strictEqual(server.close(), first);
-    await first;
   });
 }
 
