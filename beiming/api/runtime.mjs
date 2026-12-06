@@ -1,4 +1,3 @@
-/* global process */
 // 服务端的运行环境：卡库、外部工具（Blender、FFmpeg、无头浏览器）在不在、agx-mhc 查找表、签锁要的资源目录。
 // 这里只认识环境，不认识请求。找不到的工具交回 null，由调用方报 env.missing-tool / env.ffmpeg-missing。
 import { Buffer } from 'node:buffer';
