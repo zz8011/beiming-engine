@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_PREFIX, readFrame, validName } from './frame-wire.mjs';
-import { copyMasked, maskedBuffer } from './mask.mjs';
+import { copyMasked, receiveBuffer } from './mask.mjs';
 
 export const MAX_MESSAGE = 128 * 1024 * 1024;
 
@@ -19,7 +19,7 @@ export function createBinaryFrameChannel({ maxBytes = MAX_MESSAGE, onFrame, onFr
     pooled++;
   }
   function allocate(length, masked) {
-    return masked && length >= 65536 ? maskedBuffer(length) : Buffer.allocUnsafeSlow(length);
+    return masked && length >= 65536 ? receiveBuffer(length) : Buffer.allocUnsafeSlow(length);
   }
   function acquire(length, masked) {
     const list = pool.get(length);
@@ -78,14 +78,62 @@ export function createBinaryFrameChannel({ maxBytes = MAX_MESSAGE, onFrame, onFr
     return delivery.finish();
   }
 
-  function stream() {
+  function connection() {
+    let active;
+    function cancel() {
+      active?.delivery.cancel();
+      active = undefined;
+    }
+    function stream() {
+      if (!active) return headerStream((state) => { active = state; });
+      const { delivery, seq, offset: start } = active;
+      let size = 0;
+      return {
+        destination(count) {
+          const offset = start + size;
+          return offset + count <= delivery.raw.length ? delivery.raw.subarray(offset, offset + count) : undefined;
+        },
+        write(part, mask) {
+          if (start + size + part.length <= delivery.raw.length) {
+            if (mask === undefined) delivery.raw.set(part, start + size);
+            else copyMasked(delivery.raw, start + size, part, mask);
+          }
+          size += part.length;
+        },
+        finish() {
+          const end = start + size;
+          if (!size || end > delivery.raw.length || (size <= MAX_PREFIX && size % 64 === 0
+              && readFrame(delivery.raw.subarray(start, end))?.chunked)) {
+            cancel();
+            return acknowledgement(seq, 400);
+          }
+          active.offset = end;
+          if (end < delivery.raw.length) return null;
+          active = undefined;
+          return acknowledgement(seq, delivery.finish());
+        },
+        cancel,
+      };
+    }
+    return {
+      stream, cancel,
+      receive(bytes) {
+        const message = stream();
+        message.write(bytes);
+        return message.finish();
+      },
+    };
+  }
+
+  function headerStream(begin) {
     const prefix = Buffer.allocUnsafe(MAX_PREFIX);
-    let used = 0, delivery, offset = 0, seq = 0;
+    let used = 0, delivery, offset = 0, seq = 0, chunked = false;
     return {
       write(part, mask) {
         if (!delivery) {
           const count = Math.min(prefix.length - used, part.length);
-          copyMasked(prefix, used, part.subarray(0, count), mask);
+          if (mask === undefined) prefix.set(part.subarray(0, count), used);
+          else copyMasked(prefix, used, part.subarray(0, count), mask);
           used += count;
           const info = readFrame(prefix.subarray(0, used));
           if (!info) {
@@ -93,22 +141,30 @@ export function createBinaryFrameChannel({ maxBytes = MAX_MESSAGE, onFrame, onFr
             return;
           }
           seq = info.seq;
-          delivery = reserve(info.id, info.name, info.length, true);
+          chunked = info.chunked;
+          delivery = reserve(info.id, info.name, info.length, mask !== undefined);
           if (!delivery.raw) return;
           if (info.payload.length <= delivery.raw.length) delivery.raw.set(info.payload);
           offset = info.payload.length;
           part = part.subarray(count);
           const shift = (count & 3) * 8;
-          mask = (mask >>> shift) | (mask << (32 - shift));
+          if (mask !== undefined) mask = (mask >>> shift) | (mask << (32 - shift));
         }
         if (!delivery.raw) return;
-        if (offset + part.length <= delivery.raw.length) copyMasked(delivery.raw, offset, part, mask);
+        if (offset + part.length <= delivery.raw.length) {
+          if (mask === undefined) delivery.raw.set(part, offset);
+          else copyMasked(delivery.raw, offset, part, mask);
+        }
         offset += part.length;
       },
       finish() {
         let status = delivery?.status ?? 400;
         if (delivery?.raw) {
-          if (offset === delivery.raw.length) status = delivery.finish();
+          if (chunked && !offset && delivery.raw.length && begin) {
+            begin({ delivery, seq, offset });
+            return null;
+          }
+          if (offset === delivery.raw.length && (!chunked || !offset)) status = delivery.finish();
           else delivery.cancel();
         }
         return acknowledgement(seq, status);
@@ -118,10 +174,11 @@ export function createBinaryFrameChannel({ maxBytes = MAX_MESSAGE, onFrame, onFr
   }
 
   return {
-    stream,
+    connection,
+    stream: () => headerStream(),
     receive(bytes) {
       const frame = readFrame(bytes);
-      return acknowledgement(frame?.seq ?? 0, frame && frame.length === frame.payload.length ? store(frame.id, frame.name, frame.payload) : 400);
+      return acknowledgement(frame?.seq ?? 0, frame && !frame.chunked && frame.length === frame.payload.length ? store(frame.id, frame.name, frame.payload) : 400);
     },
     deliver(id, name, data) {
       if (!validName(name)) throw new TypeError(`非法帧名 ${name}`);

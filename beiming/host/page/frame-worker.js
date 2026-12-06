@@ -1,6 +1,6 @@
-import { frameHeader } from '../../../core/backends/page/frame-wire.mjs';
+import { frameHeader, pixelChunks } from '../../../core/backends/page/frame-wire.mjs';
 
-let connection, sequence = 0, packet = new Uint8Array(0);
+let connection, sequence = 0;
 function connect(url) {
   if (connection) return connection;
   const endpoint = new URL(url);
@@ -36,14 +36,14 @@ self.onmessage = async ({ data: { wsUrl, id, name, pixels }, ports: [reply] }) =
     const { ready, socket, pending } = connect(wsUrl);
     await ready;
     const seq = sequence++ >>> 0;
-    const header = frameHeader(seq, id, name, pixels.byteLength);
+    const header = frameHeader(seq, id, name, pixels.byteLength, true);
     const size = header.length + pixels.byteLength;
     if (size > 128 * 1024 * 1024) throw new Error('二进制帧超过连接上限');
-    if (packet.length < size) packet = new Uint8Array(size);
-    packet.set(header);
-    packet.set(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), header.length);
     if (socket.readyState !== WebSocket.OPEN) throw new Error('二进制帧连接已断开');
-    socket.send(packet.subarray(0, size));
+    try {
+      socket.send(header);
+      for (const chunk of pixelChunks(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength))) socket.send(chunk);
+    } catch (error) { socket.close(); throw error; }
     await new Promise((resolve, reject) => pending.set(seq, { resolve, reject }));
     reply.postMessage(null);
   } catch (error) {

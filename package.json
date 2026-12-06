@@ -125,6 +125,7 @@
   },
   "optionalDependencies": {
     "@napi-rs/canvas": "1.1.1",
+    "bufferutil": "4.2.0",
     "three-webgpu": "npm:three@0.187.0",
     "uWebSockets.js": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d",
     "webgpu": "0.6.2"

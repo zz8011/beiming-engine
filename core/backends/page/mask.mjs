@@ -1,3 +1,10 @@
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+let nativeMask;
+try { nativeMask = require('bufferutil').mask; }
+catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
+const encodedKey = Buffer.alloc(4);
 const localGet = (index) => [0x20, index];
 const localSet = (index) => [0x21, index];
 const section = (id, bytes) => [id, bytes.length, ...bytes];
@@ -27,20 +34,47 @@ const maskModule = new WebAssembly.Module(Uint8Array.from([
   ...section(10, [1, loop.length, ...loop]),
 ]));
 const maskers = new WeakMap();
+const SCRATCH_BYTES = 256 * 1024;
 
-export function maskedBuffer(size) {
-  const memory = new WebAssembly.Memory({ initial: Math.max(1, Math.ceil(size / 65536)) });
-  maskers.set(memory.buffer, new WebAssembly.Instance(maskModule, { m: { m: memory } }).exports.xor);
+function arena(size, scratchBytes) {
+  const memory = new WebAssembly.Memory({ initial: Math.max(1, Math.ceil((size + scratchBytes) / 65536)) });
+  maskers.set(memory.buffer, {
+    xor: new WebAssembly.Instance(maskModule, { m: { m: memory } }).exports.xor,
+    scratch: new Uint8Array(memory.buffer, size, scratchBytes),
+  });
   return Buffer.from(memory.buffer, 0, size);
 }
 
+export const maskedBuffer = (size) => arena(size, 0);
+export const receiveBuffer = (size) => nativeMask ? Buffer.allocUnsafeSlow(size) : arena(size, SCRATCH_BYTES);
+
 export function copyMasked(target, offset, source, key) {
-  const xor = maskers.get(target.buffer);
+  if (!Number.isSafeInteger(offset) || offset < 0 || source.length > target.length - offset) throw new RangeError('掩码写入越界');
+  const masker = maskers.get(target.buffer);
   const shared = target.buffer === source.buffer;
-  if (!shared) target.set(source, offset);
-  const start = shared ? source.byteOffset : target.byteOffset + offset;
   const length = source.length;
-  const aligned = xor ? length & ~63 : 0;
-  if (aligned) xor(start, start + aligned, key, target.byteOffset + offset);
+  if ((!shared || !masker) && nativeMask && length >= 64) {
+    encodedKey.writeUInt32LE(key >>> 0);
+    nativeMask(source, encodedKey, target, offset, length);
+    return;
+  }
+  const aligned = masker ? length & ~63 : 0;
+  if (aligned && shared) masker.xor(source.byteOffset, source.byteOffset + aligned, key, target.byteOffset + offset);
+  else if (aligned) {
+    const { scratch, xor } = masker;
+    for (let index = 0; index < aligned;) {
+      const count = Math.min(aligned - index, scratch.length || SCRATCH_BYTES);
+      const part = source.subarray(index, index + count);
+      const destination = target.byteOffset + offset + index;
+      if (scratch.length) {
+        scratch.set(part);
+        xor(scratch.byteOffset, scratch.byteOffset + count, key, destination);
+      } else {
+        target.set(part, offset + index);
+        xor(destination, destination + count, key, destination);
+      }
+      index += count;
+    }
+  }
   for (let index = aligned; index < length; index++) target[offset + index] = source[index] ^ (key >>> ((index & 3) * 8));
 }

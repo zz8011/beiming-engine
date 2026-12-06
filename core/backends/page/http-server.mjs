@@ -40,12 +40,14 @@ export async function startFrameHttpServer(channel, staticResponse, { useNative 
           out.writeStatus('403 Forbidden').end();
           return;
         }
-        out.upgrade({}, req.getHeader('sec-websocket-key'), '', '', context);
+        out.upgrade({ frames: channel.connection() }, req.getHeader('sec-websocket-key'), '', '', context);
       },
       message(socket, message, binary) {
         if (!binary) { socket.end(1003); return; }
-        socket.send(channel.receive(new Uint8Array(message)), true);
+        const ack = socket.getUserData().frames.receive(new Uint8Array(message));
+        if (ack) socket.send(ack, true);
       },
+      close(socket) { socket.getUserData().frames.cancel(); },
     });
     app.any('/*', async (out, req) => {
       let aborted = false;

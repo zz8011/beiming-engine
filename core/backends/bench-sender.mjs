@@ -25,24 +25,17 @@ function salt(out, frame) {
   for (let k = 1; k <= probes; k++) out[probeAt(k)] = (s * 13 + k) & 0xff;
 }
 
-const prefix = frameHeader(0, ids[0], 'color', bytes).length;
-const socket = await benchmarkSocket(wsUrl, prefix + bytes);
-const packet = socket.packet;
-const payload = packet.subarray(prefix);
+const socket = await benchmarkSocket(wsUrl, bytes, workerData.stride);
+const payload = socket.packet;
 base(payload);
 
 const samples = [];
 for (let i = 0; i < ids.length; i++) {
   salt(payload, i);
-  packet.set(frameHeader(i, ids[i], 'color', bytes));
   const started = performance.now();
-  const response = await socket.send();
-  const ms = performance.now() - started;
+  const response = await socket.send(frameHeader(i, ids[i], 'color', bytes, true));
   if (response.byteLength !== 8 || response.getUint32(0) !== i || response.getUint32(4) !== 204) throw new Error('非法帧 ACK');
-  if (i >= warmup) samples.push(ms);
-  const checked = new Promise((resolve) => parentPort.once('message', resolve));
-  parentPort.postMessage({ frame: i });
-  await checked;
+  if (i >= warmup) samples.push(performance.now() - started);
 }
-socket.close();
+await socket.close();
 parentPort.postMessage({ samples });

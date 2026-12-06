@@ -1,10 +1,11 @@
 // 1080p 二进制帧通道微基准：发送方跑在独立 worker 线程（模拟浏览器是独立进程/核），接收方在主线程，
-// 两端经真实 127.0.0.1 WebSocket 逐帧收发 1920×1080 RGBA8，收到二进制 ACK 后逐块核对记号；保留的四帧另做 SHA-256。
+// 两端经真实 127.0.0.1 WebSocket 逐帧收发 1920×1080 RGBA8，回 ACK 前逐块验盐，测量窗口内四帧再核对 SHA-256。
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { createBinaryFrameChannel } from './page/binary-channel.mjs';
 import { startFrameHttpServer } from './page/http-server.mjs';
 import { createFramePacket } from './frame-packet.mjs';
+import { CHUNK_BYTES } from './page/frame-wire.mjs';
 
 const WIDTH = 1920;
 const HEIGHT = 1080;
@@ -18,7 +19,7 @@ const CHUNK = 64 * 1024;
 // 除块边界外再按固定步长抽这些位置核对填充值
 const PROBES = 4096;
 const PROBE_STEP = 51749;
-// 分布在测量窗口里的四帧保留原始缓冲，计时结束后做整帧 SHA-256。
+// 分布在测量窗口里的四帧做整帧 SHA-256。
 const RETAIN = 4;
 
 const saltOf = (frame) => (frame * 97 + 11) & 0xff;
@@ -41,7 +42,7 @@ function salt(out, frame) {
 }
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-/** 到达时核对每块首尾与抽样像素；留下的帧稍后再独立生成整帧并做 SHA-256 */
+/** 到达时核对每块首尾与抽样像素 */
 function intact(data, frame) {
   if (data.length !== BYTES) return false;
   const s = saltOf(frame);
@@ -59,27 +60,31 @@ const corrupt = [];
 const retained = [];
 let arrived = 0;
 const useNative = !process.argv.includes('--node-http');
-const channel = createBinaryFrameChannel({ poolSizes: [BYTES], maskedPool: !useNative });
+const expected = new Uint8Array(BYTES);
+base(expected);
+function onFrame({ id }) {
+  const frame = arrived++;
+  if (id !== ids[frame]) throw new Error(`帧序不符：${id}/${frame}`);
+  const data = channel.take(id, 'color');
+  channel.drop(id);
+  if (!intact(data, frame)) corrupt.push(frame);
+  if (frame >= WARMUP && (frame - WARMUP + 1) % (SAMPLES / RETAIN) === 0) {
+    salt(expected, frame);
+    if (digest(data) !== digest(expected)) corrupt.push(frame);
+    retained.push({ frame, data });
+  } else channel.release(data);
+}
+const channel = createBinaryFrameChannel({ poolSizes: [BYTES], maskedPool: !useNative, onFrame });
 const server = await startFrameHttpServer(channel, undefined, { useNative });
 
 const ids = Array.from({ length: WARMUP + SAMPLES }, () => channel.newId());
+const stride = Number(process.argv.find(arg => arg.startsWith('--chunk-kib='))?.slice(12) ?? CHUNK_BYTES / 1024) * 1024;
+if (![256, 512, 1024].includes(stride / 1024)) throw new Error('非法分块大小');
 const worker = new Worker(new URL('./bench-sender.mjs', import.meta.url), {
-  workerData: { wsUrl: server.wsUrl, ids, bytes: BYTES, warmup: WARMUP, seed: SEED, chunk: CHUNK, probes: PROBES, probeStep: PROBE_STEP },
+  workerData: { wsUrl: server.wsUrl, ids, bytes: BYTES, warmup: WARMUP, seed: SEED, chunk: CHUNK, probes: PROBES, probeStep: PROBE_STEP, stride },
 });
 const { samples } = await new Promise((resolve, reject) => {
-  worker.on('message', (message) => {
-    if (message.samples) return resolve(message);
-    try {
-      const frame = arrived++, id = ids[frame];
-      if (message.frame !== frame) throw new Error(`帧序不符：${message.frame} / ${frame}`);
-      const data = channel.take(id, 'color');
-      channel.drop(id);
-      if (!intact(data, frame)) corrupt.push(frame);
-      if (frame >= WARMUP && (frame - WARMUP + 1) % (SAMPLES / RETAIN) === 0) retained.push({ frame, data });
-      else channel.release(data);
-      worker.postMessage(frame);
-    } catch (error) { reject(error); }
-  });
+  worker.once('message', resolve);
   worker.once('error', reject);
   worker.once('exit', (code) => { if (code !== 0) reject(new Error(`bench 发送线程异常退出（code ${code}）`)); });
 });
@@ -87,17 +92,12 @@ await worker.terminate();
 
 // 每一帧都必须真的到过通道：到达次序就是帧号，少一帧直接让基准失败
 if (arrived !== ids.length) throw new Error(`只收到 ${arrived}/${ids.length} 帧`);
-const expected = new Uint8Array(BYTES);
-base(expected);
-for (const { frame, data } of retained) {
-  salt(expected, frame);
-  if (digest(data) !== digest(expected)) corrupt.push(frame);
-}
 const sorted = [...samples].sort((a, b) => a - b);
 const medianMs = sorted[Math.floor(sorted.length / 2)];
 const packet = createFramePacket({ frame: 0, width: WIDTH, height: HEIGHT, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(retained.at(-1).data) });
 const result = {
   transport: server.transport,
+  chunkBytes: stride,
   width: WIDTH,
   height: HEIGHT,
   bytes: BYTES,
