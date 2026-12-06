@@ -25,6 +25,7 @@
 #   unit-node24    Node 24、Python 3.12，轻量作业（不装浏览器、FFmpeg 与字体）：只跑不依赖浏览器与 FFmpeg 的纯单测域
 #                  （agent-layer、assets、ci、cli、governance、lab、pathtrace、routes），避免在重型渲染容器里重复安装浏览器与 FFmpeg；
 #                  与 render (tests-*) 各片合起来不重不漏覆盖 Node 24 全部测试域（由 tests/ci/workflows.test.mjs 程序化扫描守卫）。
+#   rust           Rust 光追内核的强阻断：beiming/sources/core/path 下 cargo check --all-targets 与 cargo test --lib，都必须过（无 continue-on-error）。
 #   check          node tools/check-all.mjs --skip tests（= npm run check，测试在 unit-matrix、unit-node24 与 render 里跑）：仓库规范、工程计划、风格索引、案例库、
 #                  导演规范、语法、更新日志；eslint 与 ruff 只报告告警数、不阻塞。
 #   render         无显卡（SwiftShader 软件 WebGL）+ FFmpeg 8（自托管优先复用预装 /opt/ci-cache/beiming-ffmpeg）+ 按需锁定版本的 headless shell，十路按 LPT 耗时降序置顶并行（matrix.part，只装本路需要的环境），
@@ -188,6 +189,31 @@ jobs:
             exit 0
           fi
           git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD >> "$GITHUB_OUTPUT"
+
+  # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译与库测试都必须过，没有任何 continue-on-error。
+  # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
+  # 纯文档 / 作品站 PR 不碰内核，跟着 filter 的分类跳过；编译告警一律当错误（RUSTFLAGS=-D warnings）。
+  rust:
+    name: rust (core-render)
+    needs: filter
+    if: needs.filter.outputs.docs_or_site_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: "-D warnings"
+    defaults:
+      run:
+        working-directory: beiming/sources/core/path
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: cargo check --all-targets
+        run: cargo check --all-targets
+      - name: cargo test --lib
+        run: cargo test --lib
 
   unit-matrix:
     name: unit-shard (${{ matrix.part }})
