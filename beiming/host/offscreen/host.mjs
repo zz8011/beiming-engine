@@ -21,6 +21,8 @@ const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(
 const hasExam = (v) => v === true || (typeof v === 'string' && v.trim().length > 0) || (isPlainObj(v) && Object.keys(v).length > 0);
 const META_KEYS = ['texts', 'anchors', 'readings'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+// 清理是尽力而为：次生错误不能盖掉正在抛出的原始错误，所以收集成 settled 而不抛出（同步抛错也归入拒绝）。
+const bestEffort = (thunks) => Promise.allSettled(thunks.map((fn) => Promise.resolve().then(fn)));
 
 let gpuCache = null;
 let initChain = Promise.resolve();
@@ -213,7 +215,7 @@ export async function openOffscreenHost(opts = {}) {
         renderer = new THREE.WebGPURenderer({ canvas, antialias: false, device });
         await renderer.init();
       } catch (e) {
-        try { await renderer?.dispose?.(); } catch {}
+        await bestEffort([() => renderer?.dispose?.()]);
         throw e;
       } finally {
         if (prevSelfDesc !== undefined) Object.defineProperty(globalThis, 'self', prevSelfDesc);
@@ -272,9 +274,7 @@ export async function openOffscreenHost(opts = {}) {
       });
       aux = createAuxPass(THREE, TSL, loaded, manifest, SourceError);
     } catch (e) {
-      try { await loaded?.dispose?.(); } catch {}
-      try { rt?.dispose?.(); } catch {}
-      try { await renderer.dispose(); } catch {}
+      await bestEffort([() => loaded?.dispose?.(), () => rt?.dispose?.(), () => renderer.dispose()]);
       throw e;
     }
 
