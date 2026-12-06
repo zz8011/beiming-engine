@@ -13,7 +13,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { basename, dirname, join, resolve } from 'node:path';
 import { types } from 'node:util';
 import { checkContract, masterAudio, measureAac, measureLoudness, mixEvents, readEvents, writeWav } from './audio.mjs';
-import { encode, isFaststart, probeMedia } from './encode.mjs';
+import { isFaststartFile } from '../../core/comp/faststart.mjs';
+import { encode, probeMedia } from './encode.mjs';
 import { assertNoTraps, assertPlainObject, runAudioScript } from './script-audio.mjs';
 import { CompError, bad, escapeFilterValue, parseFps, runTool, stitchGraph, tools } from './stitch.mjs';
 
@@ -429,7 +430,11 @@ function deliverBundle(opts) {
             { codec: 'aac', sampleRate: 48000, channels: 2 }, p.audio && { codec: p.audio.codec, sampleRate: p.audio.sampleRate, channels: p.audio.channels });
         }
       }
-      if (delivery.web) check(checks, 'web.mp4.faststart', isFaststart(readFileSync(join(dir, PIECES.web))), true, isFaststart(readFileSync(join(dir, PIECES.web))));
+      // faststart 判定走 core/comp 的 box 头跳跃读取：O(1) 内存，不再把整份 web.mp4 读两遍（PERF-07）。
+      if (delivery.web) {
+        const faststart = isFaststartFile(join(dir, PIECES.web));
+        check(checks, 'web.mp4.faststart', faststart, true, faststart);
+      }
       let loud = null;
       if (mastered && !mastered.silent && checks.every((c) => c.ok)) {
         loud = measureLoudness(join(dir, PIECES.master), { timeoutMs });

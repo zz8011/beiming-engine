@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openRawVideoMux } from '../../core/comp/stream-mux.mjs';
 import { deliver } from './deliver.mjs';
-import { bad, framePath, parseFps, runTool, srgbEncode, tools } from './stitch.mjs';
+import { bad, framePath, parseFps, srgbEncode, tools } from './stitch.mjs';
 import { createFrameOverlay } from './x7-overlay.shot.js';
 
 const ENTRY = fileURLToPath(new URL('./x7-overlay.shot.js', import.meta.url));
@@ -42,17 +43,26 @@ export async function renderAnchoredOverlayFrames({ meta, params, outDir, pageSo
         },
       }, { lock: null, tier: 'final', filmDir: dirname(ENTRY), workspace });
     }
-    for (let f = 0; f < frames; f++) {
-      if (session) {
-        const { layers } = await session.render(f, {}, ['color']);
-        pageRgba8(readFileSync(join(workspace, layers.color.file)), rgba);
-      } else {
-        rgba.fill(0);
-        callouts.object.draw(f, rgba);
+    // PERF-05：整段序列只起一条长驻 FFmpeg，帧字节直接流进 stdin，不再每帧 spawnSync 压一张 PNG。
+    const mux = openRawVideoMux({
+      ffmpeg, width: size[0], height: size[1], fps: parseFps(fps) && fps, pixFmt: 'rgba', timeoutMs,
+      args: ['-threads:v', '1', '-c:v', 'png', '-start_number', '0', join(work, PATTERN)],
+    });
+    try {
+      for (let f = 0; f < frames; f++) {
+        if (session) {
+          const { layers } = await session.render(f, {}, ['color']);
+          pageRgba8(readFileSync(join(workspace, layers.color.file)), rgba);
+        } else {
+          rgba.fill(0);
+          callouts.object.draw(f, rgba);
+        }
+        await mux.write(rgba);
       }
-      runTool(ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'rgba',
-        '-video_size', size.join('x'), '-i', '-', '-frames:v', '1', '-threads:v', '1', '-c:v', 'png',
-        '-update', '1', framePath(join(work, PATTERN), f)], { input: rgba, timeoutMs, what: `写叠加层第 ${f} 帧` });
+      await mux.finish();
+    } catch (e) {
+      await mux.abort(e);
+      throw e;
     }
     await session?.close();
     session = undefined;
