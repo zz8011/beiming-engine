@@ -7,12 +7,18 @@
 //   帧文件是 PNG 且 transfer 是 srgb 时，像素已经是显示编码，display 分支直通；scene 镜头不收显示编码的帧
 // 收尾层：暗角在显示编码的 RGB 上做（镜头角 = vignette × π/3 rad），颗粒在最终 yuv420p 的亮度平面上做（ffmpeg noise，固定种子、逐帧变化，
 //   幅度 = round(grain × 100)，单位是 8 位码值的噪声强度；只加在亮度上，色度不动；种子用 all_seed，本机 FFmpeg 8 的 c0_seed 不生效）。grain、vignette 都是 0 时一个收尾滤镜都不挂，滤镜图等于分流加格式换算。
-import { existsSync, statSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { framePath, hasValidPattern } from '../../core/comp/frame-sequence.mjs';
+import { applyLut1D, bakeShaperLut, bakeSrgbLut, lookupLut1D, lut1dFilter, shaperValue, srgbEncode, toCube1D, writeCube1DFile, LUT_SIZE } from '../../core/comp/lut.mjs';
+import { normalizeNoiseSeed } from '../../core/comp/noise.mjs';
 import { CompError, bad, escapeFilterValue, runTool, spillFilter, tools } from './tool.mjs';
 import { chainFilter } from './lut/view-chain.mjs';
 
 export { CompError, bad, escapeFilterValue, runTool, spillFilter, tools };
+// 过渡期薄转发：色彩查表、噪点种子与帧序列路径已落到 core/comp（PERF-01 / INV-04），旧入口照旧导出同名函数。
+export { applyLut1D, bakeShaperLut, bakeSrgbLut, framePath, lookupLut1D, lut1dFilter, normalizeNoiseSeed, shaperValue, srgbEncode, toCube1D, LUT_SIZE };
 
 /** 帧率字符串 "num/den" → { num, den }；不合 T 契约写法的报错 */
 export function parseFps(fps) {
@@ -26,11 +32,62 @@ const num = (x) => {
   return Number(x.toPrecision(12)).toString();
 };
 
-// sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1]
+let ffmpegCaps = null;
+/** 单次探测本机 FFmpeg 是否具备 zscale 与 lut1d：只探一次并缓存结果 */
+function probeFfmpegCaps() {
+  if (ffmpegCaps !== null) return ffmpegCaps;
+  try {
+    const { stdout } = runTool(tools().ffmpeg, ['-hide_banner', '-nostdin', '-filters'], { timeoutMs: 60000, what: '探测 zscale/lut1d' });
+    const text = stdout.toString('utf8');
+    ffmpegCaps = {
+      zscale: /\bzscale\s+V->V/.test(text),
+      lut1d: /\blut1d\s+V->V/.test(text),
+    };
+  } catch (err) {
+    // 仅在 FFmpeg 不可用或探测失败时回退旧链，不吞未知编程错误。
+    if (err instanceof CompError || err?.code === 'ENOENT') {
+      ffmpegCaps = { zscale: false, lut1d: false };
+    } else {
+      throw err;
+    }
+  }
+  return ffmpegCaps;
+}
+
+const SRGB_LUT_NAME = `srgb-${LUT_SIZE}.cube`;
+let privateLutDir = null;
+
+export function releasePrivateLutDir() {
+  if (privateLutDir) rmSync(privateLutDir, { recursive: true, force: true });
+  privateLutDir = null;
+  process.off('exit', releasePrivateLutDir);
+}
+
+/** 在工作目录写入 sRGB 表。省略目录时由 releasePrivateLutDir 或进程退出回收。 */
+export function srgbLut1dPath(workDir) {
+  if (workDir !== undefined && (typeof workDir !== 'string' || workDir.length === 0 || workDir.includes('\0'))) {
+    throw bad(`sRGB 查表要写进一个私有工作目录，给的是 ${JSON.stringify(workDir)}`);
+  }
+  let dir = workDir;
+  if (!dir) {
+    if (!privateLutDir) {
+      privateLutDir = mkdtempSync(join(tmpdir(), 'beiming-comp-lut-'));
+      process.once('exit', releasePrivateLutDir);
+    }
+    dir = privateLutDir;
+  }
+  const target = join(dir, SRGB_LUT_NAME);
+  if (workDir === undefined && existsSync(target)) return target;
+  return writeCube1DFile(dir, bakeSrgbLut(), { title: 'beiming linear to sRGB 4096', name: SRGB_LUT_NAME });
+}
+
+// sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1]（仅在 FFmpeg 缺失 lut1d 时回退使用）
 const SRGB = (c) => `if(lte(clip(${c}(X,Y),0,1),0.0031308),12.92*clip(${c}(X,Y),0,1),1.055*pow(clip(${c}(X,Y),0,1),1/2.4)-0.055)`;
 
-/** display 分支：线性显示参考值 → sRGB 编码 */
-export function displayEncodeFilter() {
+/** display 分支：线性显示参考值 → sRGB 编码（默认走 PERF-01 的 4096 点 lut1d 查表，缺失 lut1d 时回退 geq） */
+export function displayEncodeFilter(lutPath) {
+  if (lutPath) return lut1dFilter(lutPath);
+  if (probeFfmpegCaps().lut1d) return lut1dFilter(srgbLut1dPath());
   return `geq=r='${SRGB('r')}':g='${SRGB('g')}':b='${SRGB('b')}'`;
 }
 
@@ -54,19 +111,6 @@ export function shaperFilter(shaper) {
   return `geq=r='${ch('r')}':g='${ch('g')}':b='${ch('b')}'`;
 }
 
-/** 对数整形的同一公式（JS 侧，给测试和报告算预期值） */
-export function shaperValue(x, shaper) {
-  const { minEv, maxEv, mid } = resolveShaper(shaper);
-  const eps = mid * 2 ** (minEv - 1);
-  return Math.min(1, Math.max(0, (Math.log2(Math.max(x, eps) / mid) - minEv) / (maxEv - minEv)));
-}
-
-/** 线性 → sRGB 编码（单通道标量，JS 侧；三通道数组版见 lut/bake-agx.mjs） */
-export function srgbEncode(x) {
-  const c = Math.min(1, Math.max(0, x));
-  return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
-}
-
 /** 显示编码 RGB（[0, 1]）→ 有限范围 BT.709 yuv420p 的唯一一次换算 */
 export const TO_YUV709 = 'scale=out_range=limited:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p';
 
@@ -81,24 +125,10 @@ export function finishFilters(finish = {}, seed = 0) {
   const strength = Math.round(grain * 100);
   return {
     rgb: vignette > 0 ? `vignette=angle=${num(vignette * Math.PI / 3)}:mode=forward:eval=init:dither=0` : null,
-    yuv: strength > 0 ? `noise=all_seed=${seed % 2147483647}:c0s=${strength}:c0f=t` : null,
+    // INV-04：种子一律过 normalizeNoiseSeed，0 / 2147483647 / 4294967295 三个极值映到互异的 1 / 2 / 4，
+    // 不再有 all_seed=0（FFmpeg 里等于不固定种子）的撞零档位。
+    yuv: strength > 0 ? `noise=all_seed=${normalizeNoiseSeed(seed)}:c0s=${strength}:c0f=t` : null,
   };
-}
-
-/** 帧序列里第 i 个文件的路径：只替换文件名里的 %d / %Nd / %0Nd（统一零填充，与 FFmpeg image2 一致） */
-export function framePath(pattern, index) {
-  const sep = Math.max(pattern.lastIndexOf('/'), pattern.lastIndexOf('\\'));
-  const dir = sep >= 0 ? pattern.slice(0, sep + 1) : '';
-  const name = sep >= 0 ? pattern.slice(sep + 1) : pattern;
-  return dir + name.replace(/%0?(\d*)d/, (_, width) => String(index).padStart(width ? Number(width) : 0, '0'));
-}
-
-function hasValidPattern(pattern, { allowUnpadded = false } = {}) {
-  if (typeof pattern !== 'string' || pattern.includes('\0') || dirname(pattern).includes('%')) return false;
-  const re = allowUnpadded ? /^[^%]*%(?:d|0([1-9]\d*)d)[^%]*$/ : /^[^%]*%0([1-9]\d*)d[^%]*$/;
-  const m = re.exec(basename(pattern));
-  if (!m) return false;
-  return m[1] === undefined || Number(m[1]) <= 255;
 }
 
 function sequenceKind(seq) {
@@ -164,6 +194,22 @@ export function normalizeShot(shot, { checkFiles = true } = {}) {
   return normalized;
 }
 
+/**
+ * 场景参考镜头的浮点缩放段（PERF-01 默认启用 zscale 目标尺寸直出）：
+ * 本机 FFmpeg 有 zscale（zimg）时直接按目标尺寸直出，彻底删掉旧链的「xstack 翻倍画布 + 逐像素 geq 双线性采样」；
+ * zscale 在浮点平面上不夹取，负值与超白原样保留。仅在缺少 zscale 的环境平滑回退旧链。
+ */
+function floatResizeFilter({ head, w, h, fps, index }) {
+  if (probeFfmpegCaps().zscale) return `${head.join(',')},zscale=w=${w}:h=${h}:filter=bilinear`;
+  // 仅限缺失 zscale 环境的兜底回退链
+  const x = `clip((X+0.5)*(W-${w})/${w}-0.5,0,W-${w}-1)`;
+  const y = `clip((Y+0.5)*(H-${h})/${h}-0.5,0,H-${h}-1)`;
+  const sample = (c) => `if(lt(X,${w})*lt(Y,${h}),${c}(${x},${y}),0)`;
+  return `${head.join(',')}[src${index}];nullsrc=s=${w}x${h}:r=${fps.num}/${fps.den},format=gbrpf32le[canvas${index}];`
+    + `[src${index}][canvas${index}]xstack=layout=0_0|w0_h0:shortest=1,format=gbrpf32le,`
+    + `geq=r='${sample('r')}':g='${sample('g')}':b='${sample('b')}',crop=${w}:${h}:0:0`;
+}
+
 /** 一个镜头的分流滤镜（不含输入标签）：转 32 位浮点 RGB、截帧、缩放到成片尺寸，再按 colorRef 走显示变换 */
 export function branchFilter(shot, { size, fps, view, index = 0 }) {
   const [w, h] = size;
@@ -178,30 +224,25 @@ export function branchFilter(shot, { size, fps, view, index = 0 }) {
       throw bad(`场景参考镜头 ${shot.id} 要显式给 .cube 查找表 view.lutPath`, '查找表由显示变换的查找表目录提供，本模块不内置；把文件路径传进来');
     }
     if (!view.chain && !existsSync(view.lutPath)) throw bad(`查找表不存在：${view.lutPath}`);
-    // xstack 在浮点平面右下方接上目标大小的空帧，因此 W-w、H-h 是原尺寸。
-    // geq 在原图上按像素中心双线性采样，保留负值与超白。裁出目标区域后再整形。
-    const x = `clip((X+0.5)*(W-${w})/${w}-0.5,0,W-${w}-1)`;
-    const y = `clip((Y+0.5)*(H-${h})/${h}-0.5,0,H-${h}-1)`;
-    const sample = (c) => `if(lt(X,${w})*lt(Y,${h}),${c}(${x},${y}),0)`;
-    const floatResize = `${head.join(',')}[src${index}];nullsrc=s=${w}x${h}:r=${fps.num}/${fps.den},format=gbrpf32le[canvas${index}];`
-      + `[src${index}][canvas${index}]xstack=layout=0_0|w0_h0:shortest=1,format=gbrpf32le,`
-      + `geq=r='${sample('r')}':g='${sample('g')}':b='${sample('b')}',crop=${w}:${h}:0:0`;
+    const floatResize = floatResizeFilter({ head, w, h, fps, index });
     // view.chain（{ dir, chain }，锁里带 viewChain 时）：照算子链出片，不过对数整形和单张表
     if (view.chain) return [floatResize, chainFilter(view.chain)].join(',');
-    return [floatResize, shaperFilter(view.shaper), `lut3d=file=${escapeFilterValue(view.lutPath)}:interp=tetrahedral`].join(',');
+    const shaper = view.shaperLutPath ? lut1dFilter(view.shaperLutPath) : shaperFilter(view.shaper);
+    return [floatResize, shaper, `lut3d=file=${escapeFilterValue(view.lutPath)}:interp=tetrahedral`].join(',');
   }
-  return shot.transfer === 'linear' ? [...head, resize, displayEncodeFilter()].join(',') : [...head, resize].join(',');
+  return shot.transfer === 'linear' ? [...head, resize, displayEncodeFilter(view?.displayLutPath)].join(',') : [...head, resize].join(',');
 }
 
 /**
  * 拼接图：返回 { inputs, filter, label }。
  *   inputs  每个底图镜头一组参数（输入编号 = 镜头下标），可选的 PNG 叠加序列随后按镜头顺序追加
  *   filter  -filter_complex 的串；末尾输出 [label]，像素格式 yuv420p、有限范围 BT.709 矩阵（色彩标注由编码那步挂 setparams）
- * spec：{ shots, size: [宽, 高]（像素）, fps: "num/den", view: { lutPath, shaper } 或 { chain: { dir, chain } }, finish: { grain, vignette }, transitions, seed, checkFiles }
+ * spec：{ shots, size: [宽, 高]（像素）, fps: "num/den", view: { lutPath, shaper } 或 { chain: { dir, chain } }, finish: { grain, vignette }, transitions, seed, checkFiles, workDir }
+ *   workDir 是当次交付的私有工作目录，sRGB 一维表只写在这里；不给时退到进程私有临时目录。
  * 硬切之外的转场报错；镜头必须首尾相接、从 0 帧起。
  */
 export function stitchGraph(spec) {
-  const { shots, size, view, finish, transitions = [], seed = 0, checkFiles = true, finishOff = false } = spec;
+  const { shots, size, view, finish, transitions = [], seed = 0, checkFiles = true, finishOff = false, workDir } = spec;
   if (!Array.isArray(shots) || shots.length === 0) throw bad('至少要一个镜头');
   if (!Array.isArray(size) || size.length !== 2 || !size.every((v) => Number.isInteger(v) && v > 0 && v % 2 === 0)) {
     throw bad(`成片尺寸要两个正偶数（像素，yuv420p 要求），给的是 ${JSON.stringify(size)}`);
@@ -222,9 +263,15 @@ export function stitchGraph(spec) {
     '-f', 'image2', '-framerate', `${fps.num}/${fps.den}`, '-start_number', String(start), '-i', pattern,
   ];
   const inputs = list.map(sequenceInput);
+  // 只有真需要查表的 display 线性镜头才落一张 sRGB 表，且写进当次交付的私有 work 目录
+  let srgbLutPath = view?.displayLutPath ?? null;
+  if (!srgbLutPath && list.some((s) => s.colorRef === 'display' && s.transfer === 'linear') && probeFfmpegCaps().lut1d) {
+    srgbLutPath = srgbLut1dPath(workDir);
+  }
+  const branchView = { ...view, displayLutPath: srgbLutPath ?? undefined };
   const filters = list.map((s) => finishOff ? { rgb: null, yuv: null } : finishFilters(finish, spec.shotSeeds?.[s.id] ?? seed));
   const parts = list.map((s, i) => {
-    let display = `[${i}:v]${branchFilter(s, { size, fps, view, index: i })}`;
+    let display = `[${i}:v]${branchFilter(s, { size, fps, view: branchView, index: i })}`;
     if (s.overlay) {
       const layer = inputs.length;
       inputs.push(sequenceInput(s.overlay));
@@ -238,7 +285,7 @@ export function stitchGraph(spec) {
   });
   const joined = list.length > 1 ? `${list.map((_, i) => `[b${i}]`).join('')}concat=n=${list.length}:v=1:a=0` : '[b0]null';
   parts.push(`${joined}[vout]`);
-  return { inputs, filter: parts.join(';'), label: 'vout', frames: at, fps, size, shots: list, finish: filters[0], shotFilters: filters };
+  return { inputs, filter: parts.join(';'), label: 'vout', frames: at, fps, size, shots: list, finish: filters[0], shotFilters: filters, srgbLutPath };
 }
 
 export function rawCommand(graph) {

@@ -161,7 +161,8 @@ describe('纯函数口径', () => {
     assert.deepEqual(finishFilters({ grain: 0, vignette: 0 }, 7), { rgb: null, yuv: null });
     assert.deepEqual(finishFilters(undefined, 7), { rgb: null, yuv: null });
     const f = finishFilters({ grain: 0.04, vignette: 0.2 }, 7802);
-    assert.equal(f.yuv, 'noise=all_seed=7802:c0s=4:c0f=t');
+    // INV-04：种子一律过 normalizeNoiseSeed（1 + seed % 2147483646），7802 → 7803
+    assert.equal(f.yuv, 'noise=all_seed=7803:c0s=4:c0f=t');
     assert.match(f.rgb, /^vignette=angle=0\.20943951\d*:mode=forward:eval=init:dither=0$/);
     assert.throws(() => finishFilters({ grain: 1.5 }), code('usage.bad-argument'));
   });
@@ -433,7 +434,7 @@ describe('真实 ffmpeg：母带与交付六件套', NEED_FFMPEG, () => {
     const again = deliver({ film, events, seed: 5, lock: lockFor(fx.warm), frames: framesFor(), view: { lutPath: fx.warm, shaper: SHAPER }, outDir: join(root, 'deliver-b') });
     assert.deepEqual(again.files, first.files);
     const run = JSON.parse(readFileSync(join(again.dir, 'run.json')));
-    assert.deepEqual(run.finish.filters.map((f) => f.yuv), [7802, 7803].map((n) => `noise=all_seed=${n}:c0s=4:c0f=t`));
+    assert.deepEqual(run.finish.filters.map((f) => f.yuv), [7802, 7803].map((n) => `noise=all_seed=${n + 1}:c0s=4:c0f=t`));
   });
 
   test('M07 默认复验逐件检出删除、单字节修改和缩减交付清单', () => {
@@ -739,7 +740,7 @@ describe('独立复核回归', () => {
     base.lock.cards['comp.finish'] = LOCK_FULL.cards['comp.finish'];
     const bundle = deliver({ ...base, seed: 5, outDir: join(root, 'derived') });
     const run = JSON.parse(readFileSync(join(bundle.dir, PIECES.run)));
-    assert.match(run.steps.find((s) => s.step === 'encode').args.join(' '), /all_seed=2013376959:c0s=12/);
+    assert.match(run.steps.find((s) => s.step === 'encode').args.join(' '), /all_seed=2013376960:c0s=12/);
     base.lock.seeds.s01++;
     assert.throws(() => deliver(base), /LK12/);
   });

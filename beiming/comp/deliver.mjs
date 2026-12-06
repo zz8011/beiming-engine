@@ -13,7 +13,9 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { basename, dirname, join, resolve } from 'node:path';
 import { types } from 'node:util';
 import { checkContract, masterAudio, measureAac, measureLoudness, mixEvents, readEvents, writeWav } from './audio.mjs';
-import { encode, isFaststart, probeMedia } from './encode.mjs';
+import { placeholders, sanitizeScriptArgs } from '../../core/comp/arg-placeholders.mjs';
+import { isFaststartFile } from '../../core/comp/faststart.mjs';
+import { encode, probeMedia } from './encode.mjs';
 import { assertNoTraps, assertPlainObject, runAudioScript } from './script-audio.mjs';
 import { CompError, bad, escapeFilterValue, parseFps, runTool, stitchGraph, tools } from './stitch.mjs';
 
@@ -89,52 +91,6 @@ export function publishDirectory(src, destination, ops = {}) {
     if (DIR_OCCUPIED_CODES.has(err?.code)) throw bad(`交付输出目录已被占用或不是空目录：${err.code}`);
     throw err;
   }
-}
-
-/** 参数里的绝对路径换成占位符，run.json 不带本机路径、同样的输入逐位相同 */
-function placeholders(args, map) {
-  return args.map((a) => {
-    let s = String(a);
-    for (const [from, to] of map) {
-      if (!from) continue;
-      s = s.split(from).join(to);
-      const posixFrom = from.replace(/\\/g, '/');
-      if (posixFrom !== from) s = s.split(posixFrom).join(to);
-      const winFrom = from.replace(/\//g, '\\');
-      if (winFrom !== from) s = s.split(winFrom).join(to);
-    }
-    if (/(?:^|=)(?:<work>|<out>|<script>|<events>)/.test(s)) {
-      s = s.replace(/\\/g, '/');
-    }
-    return s;
-  });
-}
-
-function isAbsolutePathToken(token) {
-  return /^([/\\]|[a-zA-Z]:[/\\])/.test(token);
-}
-
-function sanitizeScriptArgs(rawArgs, subst) {
-  const head = placeholders(rawArgs.slice(0, 5), subst);
-  let argPathIndex = 0;
-  const tail = rawArgs.slice(5).map((raw) => {
-    const s = String(raw);
-    const replaced = placeholders([s], subst)[0];
-    if (replaced !== s) return replaced;
-    if (isAbsolutePathToken(s)) {
-      return `<arg-path:${argPathIndex++}>`;
-    }
-    const eqMatch = /^(--?[^=\s]+=)(.+)$/.exec(s);
-    if (eqMatch) {
-      const valReplaced = placeholders([eqMatch[2]], subst)[0];
-      if (valReplaced !== eqMatch[2]) return `${eqMatch[1]}${valReplaced}`;
-      if (isAbsolutePathToken(eqMatch[2])) {
-        return `${eqMatch[1]}<arg-path:${argPathIndex++}>`;
-      }
-    }
-    return s;
-  });
-  return [...head, ...tail];
 }
 
 function check(list, id, ok, expected, actual) {
@@ -222,6 +178,8 @@ function validateAudioScriptConfig(audioScript) {
 function deliverBundle(opts) {
   assertPlainObject(opts, 'deliver 选项');
   const { film, frames, view = {}, tier = 'final', tracks = [], bed: bedKind = 'silence', audioScript, timeoutMs } = opts;
+  assertPlainObject(view, 'view');
+  if (Object.hasOwn(view, 'shaperLutPath') || Object.hasOwn(view, 'displayLutPath')) throw mismatch('交付不接受锁外的 shaperLutPath 或 displayLutPath');
   if (audioScript !== undefined) validateAudioScriptConfig(audioScript);
   if (tracks !== undefined) assertNoTraps(tracks, 'tracks');
   if (tier === 'final' && opts.hwEncoder !== undefined) throw bad(`终渲不收显卡编码器 ${opts.hwEncoder}`);
@@ -263,10 +221,6 @@ function deliverBundle(opts) {
     if (!seq) throw bad(`缺镜头 ${s.id} 的帧序列`);
     return { ...seq, id: s.id, in: s.in, out: s.out, colorRef: s.colorRef };
   });
-  const graph = stitchGraph({
-    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain: chain ?? undefined }, finish: film.style?.finish, transitions: film.transitions ?? [], shotSeeds: lock.seeds,
-  });
-
   const audioCfg = film.audio;
   const mode = audioCfg ? (audioCfg.mode ?? 'script') : 'none';
   if (mode === 'none' && audioScript !== undefined) throw bad('无声片（audio.mode 是 none）不收 audioScript');
@@ -287,6 +241,10 @@ function deliverBundle(opts) {
   const cleanup = () => rmSync(work, { recursive: true, force: true });
   try {
     mkdirSync(dir);
+    // 拼图放在私有 work 目录建好之后：sRGB 一维表只写进 work，交付结束随 cleanup 一起清掉
+    const graph = stitchGraph({
+      shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain: chain ?? undefined }, finish: film.style?.finish, transitions: film.transitions ?? [], shotSeeds: lock.seeds, workDir: work,
+    });
     const steps = [];
     // 1. 声音
     let mastered = null;
@@ -394,7 +352,9 @@ function deliverBundle(opts) {
     return result;
 
     function publish(args) {
+      const srgbLut = graph.srgbLutPath;
       const subst = [[dir, '<out>'], [work, '<work>'],
+        ...(srgbLut ? [[escapeFilterValue(srgbLut), '<lut:srgb-4096.cube>'], [srgbLut, '<lut:srgb-4096.cube>']] : []),
         ...(view.lutPath ? [[escapeFilterValue(view.lutPath), `<lut:${lut?.file}>`], [view.lutPath, `<lut:${lut?.file}>`]] : []),
         ...(chain ? [
           ...chain.chain.flatMap(({ file }) => {
@@ -429,7 +389,11 @@ function deliverBundle(opts) {
             { codec: 'aac', sampleRate: 48000, channels: 2 }, p.audio && { codec: p.audio.codec, sampleRate: p.audio.sampleRate, channels: p.audio.channels });
         }
       }
-      if (delivery.web) check(checks, 'web.mp4.faststart', isFaststart(readFileSync(join(dir, PIECES.web))), true, isFaststart(readFileSync(join(dir, PIECES.web))));
+      // faststart 判定走 core/comp 的 box 头跳跃读取：O(1) 内存，不再把整份 web.mp4 读两遍（PERF-07）。
+      if (delivery.web) {
+        const faststart = isFaststartFile(join(dir, PIECES.web));
+        check(checks, 'web.mp4.faststart', faststart, true, faststart);
+      }
       let loud = null;
       if (mastered && !mastered.silent && checks.every((c) => c.ok)) {
         loud = measureLoudness(join(dir, PIECES.master), { timeoutMs });
