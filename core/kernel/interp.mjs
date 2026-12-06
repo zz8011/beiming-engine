@@ -61,6 +61,7 @@ function resolveSpan(samples, f, sub, shotFrames, options) {
   if (sub === 0) return { kind: 'exact' };
   if (f < shotFrames - 1) return { kind: 'interp', next: samples[f + 1], t: sub };
   // 末帧 f === shotFrames - 1 且 sub > 0
+  // 多镜头拼接数组必须先按本镜头切片，或显式传 options.endSample / boundary；默认绝不把下个镜头样本当成本镜头边界。
   if (boundary === 'hold') return { kind: 'exact' };
   if (endSample !== undefined && endSample !== null) {
     return { kind: 'interp', next: endSample, t: sub };
@@ -144,13 +145,13 @@ function extrapolateQuat(qPrev, qCurr, t) {
     b = b.map((v) => -v);
     dot = -dot;
   }
-  if (dot > 0.9995) {
+  if (dot > 1 - 1e-10) {
     return unit(b.map((v, i) => v + t * (v - a[i])));
   }
   const clampedDot = Math.min(1, dot);
   const theta = Math.acos(clampedDot);
   const sinTheta = Math.sin(theta);
-  if (sinTheta < 1e-12) {
+  if (sinTheta < 1e-6) {
     return unit(b.map((v, i) => v + t * (v - a[i])));
   }
   const w0 = -Math.sin(t * theta) / sinTheta;

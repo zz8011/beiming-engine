@@ -32,8 +32,10 @@ function vec3Dist(a, b) {
 }
 
 function quatAngleDiff(q0, q1) {
-  const dot = Math.abs(q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]);
-  return 2 * Math.acos(Math.min(1, dot));
+  const difference = Math.hypot(...q0.map((v, i) => v - q1[i]));
+  const sum = Math.hypot(...q0.map((v, i) => v + q1[i]));
+  // 弦长 atan2 避免 acos 在 dot≈1 时把小角度量化成约 3e-8 的误差
+  return 4 * Math.atan2(Math.min(difference, sum), Math.max(difference, sum));
 }
 
 test('INV-01: 匀速运动闭式解 vs 轨道插值（仅有 shotFrames 样本）在末帧 sub=0.25 差 < 1e-5', () => {
@@ -83,6 +85,26 @@ test('INV-01: 提供 shotFrames + 1 边界样本时末帧直接插值（覆盖�
   assert.ok(vec3Dist(extrap, [4.5, 0, 0]) < 1e-12);
 });
 
+test('INV-01: 显式 endSample 优先于末帧外推，兼容层不得静默丢弃 endSample', () => {
+  const scalar = [0, 4];
+  assert.equal(interpScalar(scalar, 1, 0.25, 2, { endSample: 12 }), 6);
+  assert.equal(interpScalar(scalar, 1, 0.25, 2, { endSample: 12, boundary: 'hold' }), 4);
+
+  const vec = [[0, 0, 0], [4, 8, 12]];
+  const end = [12, 20, 28];
+  assert.deepEqual(interpVec3(vec, 1, 0.25, 2, { endSample: end }), [6, 11, 16]);
+  assert.deepEqual(legacyInterpVec3(vec, 1, 0.25, 2, { endSample: end }), [6, 11, 16]);
+  assert.deepEqual(legacyInterpVec3(vec, 1, 0.25, 2, { endSample: end, boundary: 'hold' }), vec[1]);
+
+  const q0 = [0, 0, 0, 1];
+  const q1 = [0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8)];
+  const q2 = [0, 0, 1, 0];
+  const expected = slerpQuat(q1, q2, 0.25);
+  assert.ok(quatAngleDiff(interpQuat([q0, q1], 1, 0.25, 2, { endSample: q2 }), expected) < 1e-12);
+  assert.ok(quatAngleDiff(legacyInterpQuat([q0, q1], 1, 0.25, 2, { endSample: q2 }), expected) < 1e-12);
+  assert.deepEqual(legacyInterpQuat([q0, q1], 1, 0.25, 2, { endSample: q2, boundary: 'hold' }), q1);
+});
+
 test('INV-01: 匀速旋转四元数闭式解 vs 轨道插值（末帧外推 & 边界样本）在 sub=0.25 差 < 1e-5', () => {
   const shotFrames = 16;
   const omega = Math.PI / 12; // 每帧 15°
@@ -112,6 +134,19 @@ test('INV-01: 匀速旋转四元数闭式解 vs 轨道插值（末帧外推 & �
   const tinyActual = interpQuat(tinySamples, 1, 0.25, 2);
   assert.ok(Math.abs(Math.hypot(...tinyActual) - 1) < 1e-12);
   assert.ok(quatAngleDiff(tinyActual, closedTiny(1.25)) < 1e-5);
+});
+
+test('INV-01: 四元数末帧外推在 dot=0.999501 时不走线性近似，角度误差 < 1e-10 rad', () => {
+  const dot = 0.999501;
+  const theta = Math.acos(dot);
+  const qPrev = [0, 0, 0, 1];
+  const qCurr = [0, 0, Math.sin(theta / 2), Math.cos(theta / 2)];
+  for (const sub of [0.25, 0.99]) {
+    const actual = interpQuat([qPrev, qCurr], 1, sub, 2);
+    const expected = [0, 0, Math.sin((1 + sub) * theta / 2), Math.cos((1 + sub) * theta / 2)];
+    assert.ok(Math.abs(Math.hypot(...actual) - 1) < 1e-12);
+    assert.ok(quatAngleDiff(actual, expected) < 1e-10, `sub=${sub}: ${quatAngleDiff(actual, expected)}`);
+  }
 });
 
 test('INV-01: normalizeFrameSub 对微小负子帧与极端边界恒满足整数 frame\' 与 0 <= sub\' < 1', () => {
@@ -175,8 +210,11 @@ test('INV-01: normalizeFrameSub 对微小负子帧与极端边界恒满足整数
     shutterFrameSamples(12, 180, 4, 'center'),
   );
 
-  // 非法入参必抛 RangeError
-  for (const [f, s] of [[1.5, 0], [NaN, 0], [0, NaN], [0, Infinity], [0, -Infinity], [Number.MAX_SAFE_INTEGER, 2]]) {
+  // 非法入参必抛 RangeError，包括整帧偏移与帧号发生大数抵消的情形
+  for (const [f, s] of [
+    [1.5, 0], [NaN, 0], [0, NaN], [0, Infinity], [0, -Infinity], [Number.MAX_SAFE_INTEGER, 2],
+    [Number.MAX_SAFE_INTEGER, -(2 ** 53)], [0, 2 ** 53], [0, -(2 ** 53)],
+  ]) {
     assert.throws(() => normalizeFrameSub(f, s), RangeError);
   }
 });
@@ -227,6 +265,26 @@ test('INV-01: BigInt 有理数 FPS 解析与 30 分钟 24000/1001 & 30000/1001 �
   assert.equal(frameToSampleIndex(53946, '30000/1001', sampleRate), 86399914);
   assert.equal(frameToSampleIndex(53946, '30000/1001', sampleRate, 'floor'), 86399913);
   assert.equal(frameToSampleIndex(53946, '30000/1001', sampleRate, 'ceil'), 86399914);
+});
+
+test('INV-01: frameToSeconds 子帧与 frameToSampleIndex 非默认采样率、非法舍入及安全整数边界', () => {
+  assert.ok(Math.abs(frameToSeconds(10, '24/1', 0.25) - 10.25 / 24) < 1e-15);
+  assert.ok(Math.abs(frameToSeconds(10, '24/1', -0.25) - 9.75 / 24) < 1e-15);
+  assert.ok(Math.abs(frameToSeconds(10, '24000/1001', 0.5) - (10.5 * 1001) / 24000) < 1e-15);
+  assert.throws(() => frameToSeconds(0, '24/1', -0.25), RangeError);
+  assert.throws(() => frameToSeconds(10n, '24/1', 0.25), TypeError);
+  assert.throws(() => frameToSeconds(10, '24/1', NaN), { name: 'RangeError', message: /子帧相位必须是有限数/ });
+
+  assert.equal(frameToSampleIndex(24000, '24000/1001', 44100), 44144100);
+  assert.equal(frameToSampleIndex(1, '30000/1001', 96000, 'round'), 3203);
+  assert.equal(frameToSampleIndex(1, '30000/1001', 96000, 'floor'), 3203);
+  assert.equal(frameToSampleIndex(1, '30000/1001', 96000, 'ceil'), 3204);
+  assert.throws(() => frameToSampleIndex(1, '24/1', 44100, 'nearest'), RangeError);
+
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+  assert.equal(frameToSampleIndex(maxSafe, '1/1', 1), Number.MAX_SAFE_INTEGER);
+  assert.throws(() => frameToSampleIndex(maxSafe, '1/1', 2), RangeError);
+  assert.throws(() => frameToSampleIndex(maxSafe, '1/1', 48000), RangeError);
 });
 
 test('INV-01: createNamedRng 乱序调用确定性逐位一致、流间严格隔离且防 0 撞锁', () => {

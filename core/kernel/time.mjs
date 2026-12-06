@@ -63,6 +63,9 @@ export function normalizeFrameSub(frame, sub) {
     throw new RangeError(`子帧相位必须是有限数，给的是 ${sub}`);
   }
   let delta = Math.floor(sub);
+  if (!Number.isSafeInteger(delta)) {
+    throw new RangeError(`子帧相位对应的整帧偏移超出安全整数范围: ${delta}`);
+  }
   let frac = sub - delta;
   // 防御微小负数（如 -Number.EPSILON / 4）在 +1 后舍入成精确 1.0 的越界
   if (frac >= 1) {
@@ -114,6 +117,7 @@ export function shutterSubs(angleDeg, samples, position = 'start') {
 
 /**
  * 将第 f 帧的快门子帧相位统一经 normalizeFrameSub 归约为 { frame, sub } 列表，恒满足 0 <= sub < 1。
+ * 用于镜头局部帧时，调用方须先经 shotShutterAt 截断首帧的 center / end 窗口；本函数只归一化相位，不负责镜头起点截断。
  */
 export function shutterFrameSamples(f, angleDeg, samples, position = 'start') {
   assertIntMin(f, 0, '帧号');
@@ -177,6 +181,9 @@ export function frameToRationalSeconds(frame, fps) {
  * 可选传入子帧相位 sub（经 normalizeFrameSub 归一化）。
  */
 export function frameToSeconds(frame, fps, sub = 0) {
+  if (typeof sub !== 'number' || !Number.isFinite(sub)) {
+    throw new RangeError(`子帧相位必须是有限数，给的是 ${sub}`);
+  }
   const { num, den } = parseRationalFps(fps);
   let frameBig;
   let normSub = 0;
