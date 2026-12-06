@@ -1,0 +1,125 @@
+// AI 生成内容标识：无。
+// core/foundation/logger.mjs 的单元测试：NDJSON 固定字段、慢帧阈值、内外分离脱敏。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { Writable } from 'node:stream';
+import { LOG_FIELDS, SLOW_FRAME_MS, createLogger, redactForExternal, redactSecrets, tailBytes } from './logger.mjs';
+
+function capture(opts = {}) {
+  const lines = [];
+  const logger = createLogger({ sink: { write: (line) => lines.push(line) }, ...opts });
+  const records = () => lines.map((line) => JSON.parse(line));
+  return { lines, records, logger };
+}
+
+test('每行都是 NDJSON，固定十个字段齐全，缺的填 null', () => {
+  const { lines, records, logger } = capture({ runId: 'run_01', filmId: 'demo' });
+  logger.boundary('shot.start', { stage: 'render', shotId: 's1', frame: 0, seed: 7, durationMs: 12.5, code: 'shot.start' });
+  assert.equal(lines.length, 1);
+  const [record] = records();
+  for (const key of LOG_FIELDS) assert.ok(key in record, `缺字段 ${key}`);
+  assert.deepEqual([record.runId, record.filmId, record.stage, record.shotId, record.frame, record.seed, record.durationMs, record.level], ['run_01', 'demo', 'render', 's1', 0, 7, 12.5, 'info']);
+  assert.ok(!Number.isNaN(Date.parse(record.ts)));
+  logger.boundary('run.end');
+  assert.deepEqual(records()[1].shotId, null);
+  for (const line of lines) assert.ok(line.endsWith('\n') && !line.slice(0, -1).includes('\n'), '一行一条记录');
+});
+
+test('只有慢帧才打点：200ms 不写，大于 200ms 写 warn 并标 SLOW_FRAME', () => {
+  const { lines, records, logger } = capture();
+  assert.equal(SLOW_FRAME_MS, 200);
+  assert.equal(logger.frame({ shotId: 's1', frame: 1, durationMs: 200 }), false);
+  assert.equal(logger.frame({ shotId: 's1', frame: 2, durationMs: 150 }), false);
+  assert.equal(lines.length, 0);
+  assert.equal(logger.frame({ shotId: 's1', frame: 3, durationMs: 201 }), true);
+  assert.deepEqual(records().map((r) => [r.level, r.code, r.frame, r.durationMs]), [['warn', 'SLOW_FRAME', 3, 201]]);
+});
+
+test('服务端日志完整保留堆栈、相对路径、哈希、argv、exitCode/signal 与末 4KB stderr，只脱敏凭据键', () => {
+  const { records, logger } = capture({ runId: 'run_02', stage: 'comp' });
+  const err = new Error('stitch failed at comp/deliver.mjs');
+  logger.error(err, { code: 'VERIFY_FAILED', path: 'out/demo/master.mp4', sha256: 'a'.repeat(64), token: 'tok_should_not_log' });
+  logger.subprocess({ argv: ['ffmpeg', '-i', 'in.mov', '-c:v', 'libx264'], exitCode: null, signal: 'SIGSEGV', stderr: `${'line\n'.repeat(2000)}last line` });
+  const [failure, proc] = records();
+  assert.equal(failure.code, 'VERIFY_FAILED');
+  assert.ok(failure.stack.includes('at '), '堆栈原样保留');
+  assert.ok(failure.message.includes('comp/deliver.mjs'), '相对路径原样保留');
+  assert.equal(failure.sha256, 'a'.repeat(64), '哈希原样保留');
+  assert.equal(failure.token, '[已脱敏]');
+  assert.deepEqual(proc.argv, ['ffmpeg', '-i', 'in.mov', '-c:v', 'libx264']);
+  assert.equal(proc.exitCode, null);
+  assert.equal(proc.signal, 'SIGSEGV');
+  assert.ok(proc.stderr.endsWith('last line') && proc.stderr.length < 4100, 'stderr 截到末尾 4KB，保留最后几行');
+  assert.equal(proc.level, 'warn');
+});
+
+test('对外响应：脱敏凭据与口令模式，去掉 stack，保留 code、message、路径与哈希', () => {
+  const { records, logger } = capture();
+  logger.error(new Error('render failed for films/demo/out/a.mp4'), { code: 'INTERNAL_BUG', digest: 'sha256:' + 'b'.repeat(64), apiKey: 'k', nested: { password: 'p', note: 'token=abcd1234 Bearer qqq' } });
+  const external = redactForExternal(records()[0]);
+  assert.equal('stack' in external, false);
+  assert.equal(external.code, 'INTERNAL_BUG');
+  assert.ok(external.message.includes('films/demo/out/a.mp4'));
+  assert.equal(external.digest, 'sha256:' + 'b'.repeat(64));
+  assert.equal(external.apiKey, '[已脱敏]');
+  assert.deepEqual(external.nested, { password: '[已脱敏]', note: 'token=[已脱敏] Bearer [已脱敏]' });
+});
+
+test('redactSecrets 不改入参，处理 URL 内嵌口令与自定义令牌前缀，嵌套过深时报错', () => {
+  const input = { Authorization: 'Bearer xyz', url: 'https://user:hunter2@example.invalid/x', private_key: 'k', note: 'bmw_' + '0123456789abcdef0123', keep: 42 };
+  const before = JSON.stringify(input);
+  const out = redactSecrets(input);
+  assert.equal(JSON.stringify(input), before);
+  assert.deepEqual(out, { Authorization: '[已脱敏]', url: 'https://[已脱敏]@example.invalid/x', private_key: '[已脱敏]', note: '[令牌]', keep: 42 });
+  assert.ok(Object.isFrozen(out));
+  let deep = {};
+  const root = deep;
+  for (let i = 0; i < 14; i++) { deep.next = {}; deep = deep.next; }
+  assert.throws(() => redactSecrets(root), RangeError);
+});
+
+test('child 合并上下文；minLevel 过滤低级别日志；非法参数直接报错', () => {
+  const quiet = capture({ runId: 'run_03', filmId: 'demo', minLevel: 'warn' });
+  quiet.logger.child({ shotId: 's2' }).boundary('shot.end');
+  quiet.logger.child({ shotId: 's2' }).frame({ durationMs: 999 });
+  quiet.logger.child({ shotId: 's3' }).error(new Error('x'));
+  assert.deepEqual(quiet.records().map((r) => [r.runId, r.filmId, r.shotId, r.level]), [['run_03', 'demo', 's2', 'warn'], ['run_03', 'demo', 's3', 'error']]);
+  const loud = capture({ runId: 'run_03', filmId: 'demo' });
+  loud.logger.child({ shotId: 's2' }).child({ stage: 'comp' }).boundary('shot.end');
+  const [record] = loud.records();
+  assert.deepEqual([record.runId, record.filmId, record.shotId, record.stage, record.code], ['run_03', 'demo', 's2', 'comp', 'shot.end']);
+  assert.throws(() => createLogger({ minLevel: 'verbose' }), TypeError);
+  assert.throws(() => createLogger({ sink: 5 }), TypeError);
+});
+
+test('默认写到 process.stderr；自定义可结束的流在 close() 时结束', (t) => {
+  const chunks = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => { chunks.push(String(chunk)); return true; };
+  t.after(() => { process.stderr.write = originalWrite; });
+  createLogger({ runId: 'run_04' }).boundary('boot');
+  process.stderr.write = originalWrite;
+  assert.equal(JSON.parse(chunks[0]).runId, 'run_04');
+  const sink = new Writable({ write(chunk, enc, cb) { cb(); } });
+  const logger = createLogger({ sink });
+  logger.boundary('boot');
+  return new Promise((resolve) => {
+    sink.on('finish', () => resolve());
+    logger.close();
+  });
+});
+
+test('tailBytes 取末尾若干字节且不切坏多字节字符', () => {
+  assert.equal(tailBytes('short'), 'short');
+  assert.equal(tailBytes(null), '');
+  assert.equal(tailBytes('abcdef', 3), 'def');
+  assert.equal(tailBytes('汉字汉字汉字', 7), '汉字');
+});
+
+test('logger.mjs 不超过 120 行', () => {
+  const lines = fs.readFileSync(new URL('./logger.mjs', import.meta.url), 'utf8').split('\n');
+  assert.ok(lines.length <= 121 && lines.filter((l, i, a) => i < a.length - 1 || l !== '').length <= 120, `实际 ${lines.length} 行`);
+});

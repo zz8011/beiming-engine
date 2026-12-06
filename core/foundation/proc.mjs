@@ -1,0 +1,156 @@
+// 北冥引擎 · 子进程树管理器（仅 Node 标准库）。
+// `runSubprocess(cmd, args, opts)` 统一启动外部命令：捕获输出、单调时钟超时（performance.now()）、AbortSignal、
+// 整棵进程树的级联清理。超时、中止或输出超限时先对整个进程组发 SIGTERM，宽限期后发 SIGKILL，不留僵尸与孤儿。
+//   · POSIX：`detached: true` 让子进程成为新进程组的组长，之后用 `kill(-pid)` 对整组发信号；
+//   · Windows：`taskkill /pid <pid> /T /F` 结束进程树。
+// 结局约定：子进程自己退出（无论退出码是多少）都 resolve，结果里 `ok` 说明退出码是否为 0；
+// 超时、中止、启动失败、输出超过 maxBuffer 才 reject，错误码分别是 PROC_TIMEOUT / PROC_ABORTED / PROC_SPAWN / PROC_MAX_BUFFER。
+// 注意：POSIX 上进程组是独立会话，本进程被 SIGKILL 时子进程组不会跟着退出，调用方要在退出流程里自己收尾。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { spawn } from 'node:child_process';
+import { tailBytes } from './logger.mjs';
+
+const IS_WINDOWS = process.platform === 'win32';
+export const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_GRACE_MS = 5_000;
+export const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
+
+/** 子进程没有正常跑完。`code` 是 PROC_TIMEOUT / PROC_ABORTED / PROC_SPAWN / PROC_MAX_BUFFER / PROC_UNKILLABLE；
+ *  `detail` 带完整 argv、cwd、exitCode、signal、durationMs 与末 4KB stderr；`killError` 是结束进程树时出的错（有才带）。 */
+export class SubprocessError extends Error {
+  constructor(code, message, detail, { cause, killError } = {}) {
+    super(killError ? `${message}；结束进程树也失败：${killError.message}` : message, cause ? { cause } : undefined);
+    this.name = 'SubprocessError';
+    this.code = code;
+    this.detail = detail;
+    this.killError = killError ?? null;
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function groupAlive(pgid) {
+  try { process.kill(-pgid, 0); return true; } catch (err) { return err.code !== 'ESRCH'; }
+}
+
+/**
+ * 结束整棵进程树。`graceful` 为真时先发 `signal`，等进程组里的进程全部退出（最多 graceMs），还在就发 SIGKILL。
+ * 进程组已经不存在（ESRCH）算成功；其他发送失败原样抛出。
+ */
+export async function killProcessTree(pid, { graceful = true, graceMs = DEFAULT_GRACE_MS, signal = 'SIGTERM' } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) throw new RangeError(`killProcessTree: pid 必须是正整数，收到 ${pid}`);
+  if (IS_WINDOWS) {
+    // Windows 没有信号与进程组：taskkill /T 沿父子关系结束整棵树，/F 强制结束。退出码 128 表示进程已经不存在。
+    await new Promise((resolve, reject) => {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      killer.once('error', (cause) => reject(new Error(`无法运行 taskkill：${cause.message}`, { cause })));
+      killer.once('exit', (code) => (code === 0 || code === 128 ? resolve() : reject(new Error(`taskkill 退出码 ${code}`))));
+    });
+    return;
+  }
+  const send = (sig) => {
+    try { process.kill(-pid, sig); return true; } catch (err) { if (err.code === 'ESRCH') return false; throw err; }
+  };
+  if (!send(graceful ? signal : 'SIGKILL')) return;
+  if (graceful) {
+    const deadline = performance.now() + graceMs;
+    while (groupAlive(pid) && performance.now() < deadline) await sleep(25);
+    if (!groupAlive(pid)) return;
+    send('SIGKILL');
+  }
+  const deadline = performance.now() + graceMs;
+  while (groupAlive(pid) && performance.now() < deadline) await sleep(25);
+  if (groupAlive(pid)) throw new Error(`SIGKILL 之后进程组 ${pid} 仍然存活`);
+}
+
+/**
+ * 运行外部命令并等待它结束。
+ * @param {string} cmd 可执行文件
+ * @param {string[]} [args] 参数（不经 shell，不做任何拼接与转义）
+ * @param {object} [opts]
+ * @param {string} [opts.cwd]
+ * @param {Record<string,string>} [opts.env] 默认继承当前进程的环境
+ * @param {number} [opts.timeoutMs=120000] 超时毫秒数；传 0 表示不设超时
+ * @param {AbortSignal} [opts.signal]
+ * @param {string|Buffer} [opts.input] 写进子进程 stdin 的内容（默认不给子进程接 stdin）
+ * @param {number} [opts.maxBuffer=16777216] stdout 与 stderr 合计的上限，超过就结束进程树并 reject
+ * @param {number} [opts.graceMs=5000] 发 SIGTERM 之后等子进程自己退出的时间，过后 SIGKILL
+ * @param {boolean} [opts.capture=true] false 时子进程输出直接透传到当前进程的 stdio，结果里的 stdout / stderr 为空串
+ * @returns {Promise<{ ok: boolean, exitCode: number|null, signal: string|null, stdout: string, stderr: string, durationMs: number, pid: number, argv: string[], stdinError?: string }>}
+ */
+export async function runSubprocess(cmd, args = [], opts = {}) {
+  const { cwd, env, timeoutMs = DEFAULT_TIMEOUT_MS, signal, input, maxBuffer = DEFAULT_MAX_BUFFER, graceMs = DEFAULT_GRACE_MS, capture = true } = opts;
+  const argv = [cmd, ...args];
+  signal?.throwIfAborted();
+  const started = performance.now(); // 单调时钟：系统时间被改动不影响超时与耗时
+  return new Promise((resolve, reject) => {
+    const out = [];
+    const errChunks = [];
+    let child;
+    try {
+      child = spawn(cmd, args, { cwd, env, detached: !IS_WINDOWS, windowsHide: true, stdio: capture ? [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] : 'inherit' });
+    } catch (err) {
+      reject(new SubprocessError('PROC_SPAWN', `无法启动 ${cmd}：${err.message}`, { argv, cwd: cwd ?? null, stderr: err.message }, { cause: err }));
+      return;
+    }
+    const state = { closed: false, settled: false, killing: null, killError: null, hardTimer: null, stdinError: undefined };
+    const result = () => ({
+      argv, cwd: cwd ?? null, pid: child.pid ?? null, durationMs: performance.now() - started,
+      exitCode: child.exitCode, signal: child.signalCode,
+      stdout: capture ? Buffer.concat(out).toString('utf8') : '', stderr: capture ? Buffer.concat(errChunks).toString('utf8') : '',
+      ...(state.stdinError === undefined ? {} : { stdinError: state.stdinError }),
+    });
+    let failure = null; // 先记下失败原因，等子进程确实退出、进程树清干净之后再 reject
+    let timer = null;
+
+    const settle = () => {
+      if (state.settled || !state.closed || state.killing) return;
+      state.settled = true;
+      clearTimeout(timer);
+      clearTimeout(state.hardTimer);
+      signal?.removeEventListener('abort', onAbort);
+      const r = result();
+      if (failure) reject(new SubprocessError(failure.code, `${failure.message}：${argv.join(' ')}`, { ...r, stderr: tailBytes(r.stderr) }, { cause: failure.cause, killError: state.killError }));
+      else resolve({ ...r, ok: r.exitCode === 0 });
+    };
+    const abort = (code, message, cause) => {
+      if (failure || state.settled) return;
+      failure = { code, message, cause };
+      // SIGKILL 也没能让子进程退出时不能无限等下去
+      state.hardTimer = setTimeout(() => {
+        state.settled = true;
+        clearTimeout(timer);
+        const r = result();
+        reject(new SubprocessError('PROC_UNKILLABLE', `结束进程树之后子进程仍不退出：${argv.join(' ')}`, { ...r, pid: child.pid }, { cause: state.killError }));
+      }, graceMs * 3 + 1_000);
+      state.killing = killProcessTree(child.pid, { graceMs })
+        .catch((err) => { state.killError = err; })
+        .finally(() => { state.killing = null; settle(); });
+    };
+    const onAbort = () => abort('PROC_ABORTED', '已被调用方中止', signal.reason);
+
+    child.once('error', (err) => {
+      if (child.pid !== undefined) { if (!failure) failure = { code: 'PROC_SPAWN', message: `子进程出错：${err.message}`, cause: err }; return; }
+      state.settled = true; // 进程根本没起来（如 ENOENT），不会再有 close
+      clearTimeout(timer);
+      reject(new SubprocessError('PROC_SPAWN', `无法启动 ${cmd}：${err.message}`, { argv, cwd: cwd ?? null, stderr: err.message }, { cause: err }));
+    });
+    if (capture) {
+      const budget = () => out.reduce((n, c) => n + c.length, 0) + errChunks.reduce((n, c) => n + c.length, 0);
+      child.stdout.on('data', (chunk) => { out.push(chunk); if (budget() > maxBuffer) abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`); });
+      child.stderr.on('data', (chunk) => { errChunks.push(chunk); if (budget() > maxBuffer) abort('PROC_MAX_BUFFER', `输出超过 ${maxBuffer} 字节`); });
+      if (input !== undefined) {
+        // 子进程没读 stdin 就退出时写入会报 EPIPE：这是正常结局，如实记在结果的 stdinError 里，不算失败
+        child.stdin.on('error', (err) => { state.stdinError = err.code ?? err.message; });
+        child.stdin.end(input);
+      }
+    }
+    child.once('close', () => { state.closed = true; settle(); });
+    if (timeoutMs > 0) timer = setTimeout(() => abort('PROC_TIMEOUT', `超过 ${timeoutMs}ms 未结束`), timeoutMs);
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}

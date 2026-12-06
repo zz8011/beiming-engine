@@ -1,0 +1,108 @@
+// 北冥引擎 · 原子写文件（仅 Node 标准库）。
+// 唯一随机后缀的临时文件：`open('wx')` 独占创建 → 写入 → `fsync` → `close` → `rename` 覆盖目标。
+// 临时名 = `<目标名>.<pid>-<hrtime>-<randomBytes>.tmp`，同目录、同文件系统，两个写者永远不会共用同一个临时文件；
+// 任何一步失败都删掉本次的临时文件再抛出，目标文件保持原样（要么是旧内容，要么是新内容，不会是半截）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const IS_WINDOWS = process.platform === 'win32';
+
+/** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误（保留原 `code`，如 EACCES、ENOSPC），`cleanupError` 是清理临时文件时又出的错。 */
+export class AtomicWriteError extends Error {
+  constructor(stage, { target, temp, cause, cleanupErrors = [] }) {
+    const detail = cleanupErrors.length ? `；清理临时文件也失败：${cleanupErrors.map((e) => e.message).join('；')}` : '';
+    super(`原子写入失败（${stage}）：${target}${detail}`, { cause });
+    this.name = 'AtomicWriteError';
+    this.code = cause?.code ?? 'ATOMIC_WRITE_FAILED';
+    this.stage = stage;
+    this.target = target;
+    this.temp = temp;
+    this.cleanupErrors = cleanupErrors;
+  }
+}
+
+/** 临时文件名的随机段：pid + 单调高分辨率时间 + 密码学随机字节。 */
+export function atomicTempSuffix() {
+  return `${process.pid}-${process.hrtime.bigint().toString(36)}-${randomBytes(6).toString('hex')}`;
+}
+
+/** 目标文件 `targetPath` 对应的临时文件完整路径（只算名字，不创建）。 */
+export function atomicTempPath(targetPath) {
+  const target = path.resolve(String(targetPath));
+  return path.join(path.dirname(target), `${path.basename(target)}.${atomicTempSuffix()}.tmp`);
+}
+
+/** 文件名是否像原子写留下的临时文件（崩溃后清扫用）。 */
+export function isAtomicTempName(name) {
+  return /^\..*\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name) || /.*\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name);
+}
+
+async function syncDirectory(dir) {
+  if (IS_WINDOWS) return; // Windows 不能对目录句柄 fsync，rename 本身已原子
+  const handle = await fs.open(dir, 'r');
+  try { await handle.sync(); } finally { await handle.close(); }
+}
+
+async function cleanup(handle, temp) {
+  const errors = [];
+  if (handle) {
+    try { await handle.close(); } catch (err) { errors.push(err); }
+  }
+  try { await fs.unlink(temp); } catch (err) { if (err.code !== 'ENOENT') errors.push(err); }
+  return errors;
+}
+
+/**
+ * 原子地把 `data` 写到 `targetPath`。
+ * @param {string} targetPath 目标文件
+ * @param {string|Buffer|Uint8Array|DataView} data 内容
+ * @param {object} [opts]
+ * @param {number} [opts.mode=0o666] 新建文件的权限位（已存在的目标文件保留原权限）
+ * @param {string} [opts.encoding] `data` 是字符串时的编码
+ * @param {boolean} [opts.mkdir=false] 目标目录不存在时一并创建
+ * @param {boolean} [opts.fsyncDir=true] rename 之后 fsync 所在目录（Windows 上恒不执行）
+ * @param {AbortSignal} [opts.signal] 中止信号：写入途中中止则丢弃临时文件，目标不变
+ * @returns {Promise<string>} 目标文件的绝对路径
+ */
+export async function atomicWriteFile(targetPath, data, opts = {}) {
+  const { mode = 0o666, encoding, mkdir = false, fsyncDir = !IS_WINDOWS, signal } = opts;
+  signal?.throwIfAborted();
+  const target = path.resolve(String(targetPath));
+  const dir = path.dirname(target);
+  if (mkdir) await fs.mkdir(dir, { recursive: true });
+  const temp = atomicTempPath(target);
+  let handle = null;
+  let stage = 'open';
+  try {
+    handle = await fs.open(temp, 'wx', mode);
+    stage = 'write';
+    await handle.writeFile(data, encoding ? { encoding } : undefined);
+    signal?.throwIfAborted(); // 中止的写入绝不提升为目标文件
+    stage = 'fsync';
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    stage = 'rename';
+    await fs.rename(temp, target);
+  } catch (err) {
+    const cleanupErrors = await cleanup(handle, temp);
+    throw new AtomicWriteError(stage, { target, temp, cause: err, cleanupErrors });
+  }
+  if (fsyncDir) {
+    try { await syncDirectory(dir); } catch (cause) {
+      // 目标文件已经换好，只是目录项还没落盘：如实报出，不回滚已完成的 rename
+      throw new AtomicWriteError('fsyncDir', { target, temp, cause });
+    }
+  }
+  return target;
+}
+
+/** `JSON.stringify(value, null, space)` 加换行后原子写入；`value` 无法序列化时在碰磁盘之前就抛错。 */
+export async function atomicWriteJson(targetPath, value, opts = {}) {
+  const { space = 2, ...rest } = opts;
+  const text = `${JSON.stringify(value, null, space)}\n`;
+  return atomicWriteFile(targetPath, text, rest);
+}

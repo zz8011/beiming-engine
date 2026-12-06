@@ -1,0 +1,106 @@
+// AI 生成内容标识：无。
+// core/foundation/proc.mjs 的单元测试：退出码与输出、单调时钟超时、AbortSignal、进程树清理后零僵尸。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SubprocessError, runSubprocess } from './proc.mjs';
+
+const POSIX = process.platform !== 'win32';
+const NODE = process.execPath;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 直接子进程先起一个后台孙进程、打印它的 pid，然后自己长时间睡眠：结束后两个都必须消失
+const TREE_SCRIPT = 'sleep 30 & echo $!; sleep 30';
+
+async function untilGone(pid, timeoutMs = 4000) {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') return true;
+      throw err;
+    }
+    if (performance.now() > deadline) return false;
+    await sleep(25);
+  }
+}
+
+test('正常结束：退出码、stdout、stderr 与耗时都如实返回；stdin 输入能送到子进程', async () => {
+  const ok = await runSubprocess(NODE, ['-e', 'process.stdin.once("data", (d) => { process.stdout.write("got:" + d); process.stderr.write("note"); })'], { input: 'hello', timeoutMs: 20_000 });
+  assert.deepEqual([ok.ok, ok.exitCode, ok.signal, ok.stdout, ok.stderr], [true, 0, null, 'got:hello', 'note']);
+  assert.ok(ok.durationMs >= 0 && ok.pid > 0 && ok.argv[0] === NODE);
+  const failed = await runSubprocess(NODE, ['-e', 'process.stderr.write("why"); process.exit(3)'], { timeoutMs: 20_000 });
+  assert.deepEqual([failed.ok, failed.exitCode, failed.stderr], [false, 3, 'why']);
+});
+
+test('启动失败（命令不存在）reject PROC_SPAWN，带上原因', async () => {
+  await assert.rejects(runSubprocess('definitely-not-a-command-bm-xyz', []), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_SPAWN');
+    assert.equal(err.cause.code, 'ENOENT');
+    return true;
+  });
+});
+
+test('超时：到点结束整棵进程树，孙进程也不留，错误里带 argv 与已收到的输出', { skip: !POSIX }, async () => {
+  const started = performance.now();
+  let grandchild = 0;
+  await assert.rejects(runSubprocess('sh', ['-c', TREE_SCRIPT], { timeoutMs: 400, graceMs: 1500 }), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_TIMEOUT');
+    assert.ok(err.message.includes('400ms') && err.message.includes('sleep 30'), err.message);
+    assert.ok(err.detail.durationMs >= 400, `实际 ${err.detail.durationMs}ms`);
+    assert.match(err.detail.stdout.trim(), /^\d+$/);
+    grandchild = Number(err.detail.stdout.trim());
+    return true;
+  });
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 5000, `应当在宽限期内结束，实际 ${elapsed.toFixed(0)}ms`);
+  assert.ok(grandchild > 0);
+  assert.equal(await untilGone(grandchild), true, `孙进程 ${grandchild} 仍然存活`);
+});
+
+test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束', { skip: !POSIX }, async () => {
+  const started = performance.now();
+  await assert.rejects(runSubprocess('sh', ['-c', 'trap "" TERM; sleep 30 & echo $!; sleep 30'], { timeoutMs: 300, graceMs: 500 }), (err) => err.code === 'PROC_TIMEOUT');
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 4000, `应当被 SIGKILL 及时结束，实际 ${elapsed.toFixed(0)}ms`);
+});
+
+test('AbortSignal 中止：reject PROC_ABORTED，原因是中止 reason，进程树清干净', { skip: !POSIX }, async () => {
+  const ac = new AbortController();
+  const reason = new Error('user cancelled');
+  const pending = runSubprocess('sh', ['-c', TREE_SCRIPT], { signal: ac.signal, graceMs: 1500 });
+  await sleep(500);
+  ac.abort(reason);
+  let grandchild = 0;
+  await assert.rejects(pending, (err) => {
+    assert.equal(err.code, 'PROC_ABORTED');
+    assert.equal(err.cause, reason);
+    grandchild = Number(err.detail.stdout.trim());
+    return true;
+  });
+  assert.ok(grandchild > 0);
+  assert.equal(await untilGone(grandchild), true, `孙进程 ${grandchild} 仍然存活`);
+});
+
+test('开工前已中止的 signal：直接 reject，不启动子进程', async () => {
+  const ac = new AbortController();
+  const reason = new Error('too late');
+  ac.abort(reason);
+  await assert.rejects(runSubprocess(NODE, ['-e', 'setTimeout(() => {}, 5000)'], { signal: ac.signal }), (err) => err === reason);
+});
+
+test('输出超过 maxBuffer：结束进程树并 reject PROC_MAX_BUFFER', async () => {
+  await assert.rejects(runSubprocess(NODE, ['-e', 'process.stdout.write("x".repeat(1 << 20))'], { maxBuffer: 64 * 1024, timeoutMs: 20_000 }), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    return true;
+  });
+});
+
+test('子进程在超时之前自己退出：正常 resolve，不会被超时误伤', async () => {
+  const result = await runSubprocess(NODE, ['-e', 'setTimeout(() => process.exit(0), 100)'], { timeoutMs: 10_000 });
+  assert.deepEqual([result.ok, result.exitCode], [true, 0]);
+});
