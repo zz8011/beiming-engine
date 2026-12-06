@@ -18,11 +18,12 @@ test('全部登记凭据在日志、对外响应和复现包中逐键脱敏', as
   const keys = ENV_SCHEMA.filter((row) => row.secret).map((row) => row.key);
   const env = Object.fromEntries(keys.map((key) => [key, 'synthetic-raw-value']));
   env.COMFY_URL = 'http://:fixture-pass@127.0.0.1:8188';
-  const { dir } = await writeReproBundle(parent, { env, ir: {}, lock: {}, argv: ['node'] });
+  const raw = Object.fromEntries(ENV_KEYS.map((key) => [key, env[key] ?? 'public-value']));
+  const { dir } = await writeReproBundle(parent, { env: raw, ir: {}, lock: {}, argv: ['node'] });
   const disk = await fs.promises.readFile(path.join(dir, 'env.json'), 'utf8');
   assert.doesNotMatch(disk, /synthetic-raw-value|fixture-pass/);
-  for (const view of [redactSecrets(env), redactForExternal(env), loadConfig(env).snapshot(), JSON.parse(disk).env]) {
-    for (const key of keys) assert.equal(view[key], '[已脱敏]', key);
+  for (const view of [redactSecrets(raw), redactForExternal(raw), loadConfig(env).snapshot(), JSON.parse(disk).env]) {
+    assert.deepEqual(ENV_KEYS.filter((key) => view[key] === '[已脱敏]'), keys);
     assert.equal(view.COMFY_URL, 'http://[已脱敏]@127.0.0.1:8188');
   }
 });
