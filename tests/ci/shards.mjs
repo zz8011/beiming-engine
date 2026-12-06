@@ -55,13 +55,13 @@ const winLeg = (part, opts = {}) => leg(part, { needs_python: true, ...opts });
 export const WINDOWS_LEGS = [
   winLeg('core', { always: true }),
   winLeg('tests-beiming', { only: ['beiming'] }),
-  winLeg('tests-rest', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'] }),
+  winLeg('tests-rest', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'] }),
   winLeg('tests-core-media', { only: ['engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site'] }),
   winLeg('tests-audio-py-a', { only: ['audio'], extra_args: '--kind python', shard: 'a' }),
   winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer'] }),
   winLeg('tests-audio-py-b', { only: ['audio'], extra_args: '--kind python', shard: 'b' }),
   winLeg('tests-offscreen', { only: ['offscreen'], needs_python: false }),
-  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'], needs_python: false }),
+  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'], needs_python: false }),
   winLeg('tests-audio-node', { only: ['audio'], extra_args: '--kind node' }),
 ];
 

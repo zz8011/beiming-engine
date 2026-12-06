@@ -85,7 +85,7 @@ function collectRuntimeFiles(dir, root, out = []) {
 
 function engineCodeDirs(source) {
   // packages/audio 是所有帧源共用的内存母带 / 响度计代码，Node 进程静态导入，必须进引擎代码摘要。
-  const dirs = ['beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
+  const dirs = ['beiming/kernel/eval', 'core/kernel', 'routes/c-style/fonts', 'packages/audio'];
   if (source === 'three') {
     dirs.push('beiming/sources/three', 'beiming/host/page');
   } else if (source === 'blender') {
@@ -125,16 +125,17 @@ const DUAL_LOADED_THREE_EXACT = new Set([
 const isKernelEvalMjs = (rel) => rel.startsWith('beiming/kernel/eval/') && rel.endsWith('.mjs');
 // packages/audio 只被 Node 进程静态导入，浏览器与子进程都不会按请求从磁盘现读
 const isPackagesAudioMjs = (rel) => rel.startsWith('packages/audio/') && rel.endsWith('.mjs');
-const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || isPackagesAudioMjs(rel)
+const isCoreKernelMjs = (rel) => rel.startsWith('core/kernel/') && rel.endsWith('.mjs');
+const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || isPackagesAudioMjs(rel) || isCoreKernelMjs(rel)
   || NODE_ONLY_ESM_EXACT.has(rel) || DUAL_LOADED_THREE_EXACT.has(rel) || BLENDER_PROBE_DEPS.has(rel);
 // 仅在 Node 进程静态加载、不被浏览器/子进程按请求从磁盘现读的 ESM 文件
 const isNodeOnlyEsmRel = (source, rel) => (
-  NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || (source !== 'three' && isKernelEvalMjs(rel))
+  NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || (source !== 'three' && (isKernelEvalMjs(rel) || isCoreKernelMjs(rel)))
   || (source === 'blender' && BLENDER_PROBE_DEPS.has(rel))
 );
 // 同时被 Node 启动静态导入且被页面宿主按请求从磁盘读给浏览器的双端加载文件（three 帧源）
 const isDualLoadedRel = (source, rel) => (
-  source === 'three' && (DUAL_LOADED_THREE_EXACT.has(rel) || isKernelEvalMjs(rel))
+  source === 'three' && (DUAL_LOADED_THREE_EXACT.has(rel) || isKernelEvalMjs(rel) || isCoreKernelMjs(rel))
 );
 
 function runtimeFileDigest(abs) {
@@ -145,7 +146,7 @@ function runtimeFileDigest(abs) {
 // 启动期只读快照：本 Node 进程静态导入并缓存在 ESM 模块表中的运行时文件摘要（仅在 effective=true 且 root===REPO 时用于标识本进程实际产出的像素版本）
 const LOADED_IN_PROCESS_DIGESTS = (() => {
   const map = new Map();
-  for (const dir of ['beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
+  for (const dir of ['beiming/kernel/eval', 'core/kernel', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
     for (const item of collectRuntimeFiles(join(REPO, dir), REPO)) {
       if (isTrackedInProcessRel(item.rel)) {
         map.set(item.rel, Object.freeze(runtimeFileDigest(item.abs)));
@@ -166,8 +167,8 @@ const LOADED_IN_PROCESS_DIGESTS = (() => {
  * - effective = false（默认，供签锁镜像与外部 root 单测使用）：全部文件实时读盘；
  * - effective = true 且 root === REPO（供本进程缓存键与交付核对使用）：
  *   1. 仅按作业现读磁盘的脚本/字体/扩展源实时读盘；
- *   2. 仅 Node 静态加载的 ESM 文件（host.mjs、blender/{caps,host}.mjs 及非 three 的 kernel/eval/*.mjs）取启动期快照 LOADED_IN_PROCESS_DIGESTS；
- *   3. 双端加载文件（three 的 sources/three/{caps,plan,source}.* 与 kernel/eval/*.mjs，浏览器按请求读盘而 Node 用启动期模块缓存）：
+ *   2. 仅 Node 静态加载的 ESM 文件（host.mjs、blender/{caps,host}.mjs 及非 three 的 kernel/eval 与 core/kernel/*.mjs）取启动期快照 LOADED_IN_PROCESS_DIGESTS；
+ *   3. 双端加载文件（three 的 sources/three/{caps,plan,source}.*、kernel/eval/*.mjs 与 core/kernel/*.mjs，浏览器按请求读盘而 Node 用启动期模块缓存）：
  *      未改动时与磁盘摘要严格一致；热改磁盘后同时计入磁盘现读与 `#in-process` 启动快照，既使旧缓存与旧交付锁立即失效，又隔离重启后的干净新版缓存键。
  */
 export function engineCodeDigest(source, { root = REPO, effective = false } = {}) {
