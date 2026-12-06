@@ -38,7 +38,6 @@ for (let i = 0; i < ids.length; i++) {
   const started = performance.now();
   const response = await socket.send();
   const ms = performance.now() - started;
-  socket.restore();
   if (response.byteLength !== 8 || response.getUint32(0) !== i || response.getUint32(4) !== 204) throw new Error('非法帧 ACK');
   if (i >= warmup) samples.push(ms);
   const checked = new Promise((resolve) => parentPort.once('message', resolve));

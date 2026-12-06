@@ -1,6 +1,6 @@
 import { randomBytes, randomFillSync, createHash } from 'node:crypto';
 import { request } from 'node:http';
-import { maskBytes, maskedBuffer } from './page/mask.mjs';
+import { copyMasked, maskedBuffer } from './page/mask.mjs';
 
 export async function benchmarkSocket(url, messageLength) {
   const key = randomBytes(16).toString('base64');
@@ -18,7 +18,8 @@ export async function benchmarkSocket(url, messageLength) {
     req.end();
   });
   socket.setNoDelay(true);
-  const wire = maskedBuffer(messageLength + 16), header = wire.subarray(2, 16), packet = wire.subarray(16);
+  const storage = maskedBuffer(messageLength * 2 + 16);
+  const wire = storage.subarray(0, 16 + messageLength), header = wire.subarray(2, 16), packet = storage.subarray(wire.length);
   header.set([0x82, 0xff]);
   header.writeBigUInt64BE(BigInt(messageLength), 2);
   let pending, partial = Buffer.alloc(0);
@@ -34,7 +35,6 @@ export async function benchmarkSocket(url, messageLength) {
   socket.on('close', () => pending?.reject(new Error('WebSocket 已断开')));
   return {
     packet,
-    restore: () => maskBytes(packet, 0, messageLength, header.readUInt32LE(10)),
     send() {
       if (socket.destroyed) throw new Error('WebSocket 已断开');
       pending = Promise.withResolvers();
@@ -42,7 +42,7 @@ export async function benchmarkSocket(url, messageLength) {
       const stride = 256 * 1024;
       for (let start = 0; start < messageLength; start += stride) {
         const end = Math.min(start + stride, messageLength);
-        maskBytes(packet, start, end - start, key);
+        copyMasked(wire, start + 16, packet.subarray(start, end), key);
         socket.write(wire.subarray(start === 0 ? 2 : start + 16, end + 16));
       }
       return pending.promise;
