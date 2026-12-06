@@ -101,6 +101,10 @@ test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量�
       if (entry.isDirectory()) {
         if (full === path.join(root, 'engine', 'native')) continue; // 外部 B 路线运行时边界，不属于开源 core 配置
         if (!['node_modules', 'out', '.git', 'fixtures'].includes(entry.name)) walk(full);
+      } else if (full === path.join(root, 'beiming', 'kernel', 'guard.test.mjs')) {
+        // guard 自身的反例夹具：BM_MODE 只出现在 put() 写进临时沙箱的正文字符串里，
+        // 用来验证 no-direct-env 会报错，不是真实的环境变量读取，不得登记进 ENV_SCHEMA。
+        continue;
       } else if (/\.(js|mjs|cjs|ts)$/.test(entry.name)) {
         const text = fs.readFileSync(full, 'utf8');
         for (const match of text.matchAll(/process\.env\.((?:BEIMING|BM)_[A-Za-z0-9_]+)/g)) {
