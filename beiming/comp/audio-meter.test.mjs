@@ -49,7 +49,7 @@ function stereoSignal(name) {
 }
 
 describe('INV-03 delivered WAV and AAC', { skip: !hasFfmpeg() && 'FFmpeg unavailable' }, () => {
-  for (const name of [60, 1000, 10000, 'transients', 'white', '0.3x', 'AM']) {
+  for (const name of [60, 1000, 10000, 15000, 20000, 'transients', 'white', '0.3x', 'AM']) {
     test(`WAV ${name}`, t => {
       const input = stereoSignal(name);
       const result = master(input);
@@ -61,6 +61,71 @@ describe('INV-03 delivered WAV and AAC', { skip: !hasFfmpeg() && 'FFmpeg unavail
       assert.ok(Math.abs(meter.integrated + 14) <= 0.1);
       assert.ok(meter.truePeak <= -1);
       assert.ok(Math.abs(meter.truePeak - result.truePeak) <= 0.25);
+    });
+  }
+
+  for (const name of ['32-point pulse', 'square', 'Dirac']) {
+    test(`WAV ${name} respects the ebur128 peak ceiling`, t => {
+      const channel = new Float32Array(sampleRate);
+      const signs = '++--+++++++-+++++-++--+--+++++-+';
+      for (let index = 0; index < channel.length; index++) {
+        if (name === 'square') channel[index] = Math.sin(2 * Math.PI * 1000 * index / sampleRate) >= 0 ? 1 : -1;
+        else if (name === 'Dirac') channel[index] = Number(index === 24000);
+        else {
+          const tap = index % 850 - 100;
+          if (tap >= 0 && tap < signs.length) channel[index] = signs[tap] === '+' ? 1 : -1;
+        }
+      }
+      const file = join(workspace(t), 'master.wav');
+      const result = master({ left: channel, right: channel });
+      writeFileSync(file, writeWav(result));
+      const meter = measureLoudness(file, { ownWav: true });
+      t.diagnostic(`PCM ${result.truePeak.toFixed(3)} dBTP, FFmpeg ${meter.truePeak} dBTP`);
+      assert.ok(meter.truePeak <= -1);
+    });
+  }
+
+  for (const name of ['sigB', 'LCG burst', '23 kHz', '18800 samples']) {
+    test(`masterAudio preflight ${name}`, t => {
+      const dir = workspace(t);
+      const length = name === '23 kHz' ? 2 * sampleRate : name === '18800 samples' ? 18800 : 10 * sampleRate;
+      const left = new Float32Array(length), right = new Float32Array(length);
+      let seed = 0x51ed270b;
+      const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+      for (let index = 0; index < length; index++) {
+        const phase = 2 * Math.PI * 1000 * index / sampleRate;
+        if (name === 'LCG burst') {
+          const amp = index % 24000 < 600 ? 0.9 : 0.002;
+          left[index] = amp * random();
+          right[index] = amp * random();
+        } else if (name === 'sigB') {
+          const burst = index % sampleRate < 96 ? 0.9 * Math.sin(12 * phase + Math.PI / 4) : 0;
+          left[index] = right[index] = 10 ** (-30 / 20) * (Math.sin(phase) + 0.45 * Math.sin(20 * phase)) + burst;
+        } else if (name === '23 kHz') {
+          left[index] = right[index] = 0.2 * (Math.sin(phase) + 0.45 * Math.sin(23 * phase));
+        } else left[index] = right[index] = 0.06 * Math.cos(phase);
+      }
+      if (name === 'sigB' || name === 'LCG burst') {
+        const input = { left, right };
+        const first = master(input);
+        const replay = master(input, { gainDb: first.gainDb, ceilingDb: first.ceilingDb });
+        assert.ok(Math.abs(first.integrated - replay.integrated) < 1e-5);
+        assert.ok(Math.abs(first.truePeak - replay.truePeak) < 1e-5);
+      }
+      const result = masterAudio({ left, right }, dir);
+      t.diagnostic(`${result.preflightRetries} retries, WAV ${result.integrated.toFixed(3)} LUFS`);
+      if (name === 'sigB' || name === 'LCG burst') assert.ok(result.preflightRetries <= 2);
+      const wav = measureLoudness(result.path, { ownWav: true });
+      t.diagnostic(`FFmpeg WAV ${wav.integrated} LUFS / ${wav.truePeak} dBTP`);
+      if (name === '18800 samples') assert.equal(result.integrated, -Infinity);
+      else assert.ok(Math.abs(wav.integrated + 14) <= 1);
+      assert.ok(wav.truePeak <= -1);
+      for (const rate of ['320k', '192k']) {
+        const meter = measureAac(join(dir, `aac-${rate}.mp4`));
+        t.diagnostic(`${rate} ${meter.integrated} LUFS / ${meter.truePeak} dBTP`);
+        assert.ok(Math.abs(meter.integrated + 14) <= 1);
+        assert.ok(meter.truePeak <= -1);
+      }
     });
   }
 

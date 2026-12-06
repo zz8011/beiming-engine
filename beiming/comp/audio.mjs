@@ -7,7 +7,7 @@
 //   事件时刻 → 采样点：round((frame + sub) × 48000 × den / num)。
 //   sync=onset 把音色的起音点对到事件采样点；sync=pcenter 把音色的听感重心对上去。
 //   各音色听感重心离起音点多远是本模块暂定的数（待探针：听感重心相对起音的提前量），写在 VOICES 里。
-//   ebur128 复量四倍过采样限幅后的 48 kHz 母带。短瞬态受限时逐步调整输入增益和峰值余量。
+//   内存母带使用四倍过采样计量真峰值，AAC 预检逐档复量并修正增益和限幅天花板。
 //   最终集成响度落在目标 ±1 LU，真峰值 ≤ truePeak。全零静音保留原始样本。
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -479,21 +479,26 @@ export function measureAac(file, { timeoutMs } = {}) {
  * cur：上一轮内存母带的结果；levels：AAC 实测的 [{ integrated, truePeak }]。
  * - AAC 编码会抬真峰值：实测超限时按超出量收紧限幅天花板。此时不传 gainDb，交回 masterPcm 内部闭式收敛重新求增益
  *   （钉死上一轮增益会让限幅吃掉响度后无处补偿）。
- * - 响度偏差按 **AAC 实测** 值平移；按 WAV 的 cur.integrated 平移会原地空转，因为 WAV 本身早已达标。
+ * - 以 WAV 与两档 AAC 可量响度的极差中点对齐目标。
  */
 export function nextMasterRetry(cur, levels, { loudness, truePeak }) {
-  const finite = levels.filter((m) => Number.isFinite(m.integrated));
+  if (!Number.isFinite(loudness) || !Number.isFinite(truePeak)) throw bad('audio.loudness、audio.truePeak 必须是有限数');
   const peak = Math.max(...levels.map((m) => m.truePeak));
+  const readings = [cur.integrated, ...levels.map(m => m.integrated)].filter(Number.isFinite);
+  const midpoint = (Math.min(...readings) + Math.max(...readings)) / 2;
   const retry = { loudness, truePeak };
   if (peak > truePeak) {
-    retry.ceilingDb = Math.max(-18, cur.ceilingDb - (peak - truePeak) - 0.25);
+    retry.ceilingDb = Math.min(cur.ceilingDb, Math.max(-18, cur.ceilingDb - (peak - truePeak) - 0.25));
+    if (Number.isFinite(cur.integrated) && readings.some(level => Math.abs(level - cur.integrated) > 1)) {
+      retry.loudness = cur.integrated + loudness - midpoint;
+    }
     return retry;
   }
-  if (finite.length && Number.isFinite(cur.integrated)) {
-    const readings = finite.map(m => m.integrated);
-    const midpoint = (Math.min(...readings) + Math.max(...readings)) / 2;
+  if (readings.length) {
     retry.ceilingDb = cur.ceilingDb;
     retry.gainDb = Math.min(MAX_GAIN_DB, cur.gainDb + Math.max(-3, Math.min(3, loudness - midpoint)));
+    const projectedPeak = peak + retry.gainDb - cur.gainDb;
+    if (projectedPeak > truePeak) retry.ceilingDb -= projectedPeak - truePeak + 0.25;
   }
   return retry;
 }
@@ -505,13 +510,12 @@ export function masterAudio(mix, workDir, { loudness = -14, truePeak = -1, timeo
   const out = join(workDir, 'master.wav');
   const stereo = { left: mix.left, right: mix.right };
   let cur = masterPcm(stereo, { loudness, truePeak });
-  const result = () => ({
+  const result = (preflightRetries = 0) => ({
     path: out, passes: cur.passes.slice(), integrated: cur.integrated, truePeak: cur.truePeak,
-    silent: cur.silent, ceilingDb: cur.ceilingDb, diagnostics: cur.diagnostics.slice(),
+    silent: cur.silent, ceilingDb: cur.ceilingDb, diagnostics: cur.diagnostics.slice(), preflightRetries,
   });
   writeFileSync(out, writeWav(cur));
   if (cur.silent) return result();
-  const measurable = Number.isFinite(cur.integrated);
   for (let attempt = 0; ; attempt++) {
     const levels = [PRESETS['h264-crf14-bt709'], PRESETS.web].map((preset) => {
       const file = join(workDir, `aac-${preset.audioBitrate}.mp4`);
@@ -520,9 +524,8 @@ export function masterAudio(mix, workDir, { loudness = -14, truePeak = -1, timeo
       return measureAac(file, { timeoutMs });
     });
     const peak = Math.max(...levels.map((m) => m.truePeak));
-    const deviation = measurable ? Math.max(...levels.map((m) => Math.abs(m.integrated - loudness))) : 0;
-    const wavOk = (!measurable || Math.abs(cur.integrated - loudness) <= 1) && cur.truePeak <= truePeak;
-    if (wavOk && peak <= truePeak && deviation <= 1) return result();
+    const readings = [cur.integrated, ...levels.map(m => m.integrated)].filter(Number.isFinite);
+    if (cur.truePeak <= truePeak && peak <= truePeak && readings.every(level => Math.abs(level - loudness) <= 1)) return result(attempt);
     if (attempt === 6) throw new CompError('contract.delivery-mismatch',
       `母带预检不达标：320k / 192k AAC 实测 ${levels.map((m) => `${m.integrated} LUFS，${m.truePeak} dBTP`).join(' / ')}（目标 ${loudness} LUFS，上限 ${truePeak} dBTP）`);
     // 从原混音重做一次内存母带，避免在已限幅的母带上二次压缩。

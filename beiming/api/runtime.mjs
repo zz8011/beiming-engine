@@ -75,8 +75,9 @@ function collectRuntimeFiles(dir, root, out = []) {
     if (e.isDirectory()) {
       if (!SKIP_DIRS.has(e.name)) collectRuntimeFiles(abs, root, out);
     } else if (e.isFile() || (e.isSymbolicLink() && statSync(abs, { throwIfNoEntry: false })?.isFile())) {
-      if (!isSkippedRuntimeFile(e.name)) {
-        out.push({ rel: relative(root, abs).split(sep).join('/'), abs });
+      const rel = relative(root, abs).split(sep).join('/');
+      if (!isSkippedRuntimeFile(e.name) && rel !== 'packages/audio/bench.mjs') {
+        out.push({ rel, abs });
       }
     }
   }
@@ -105,12 +106,14 @@ const BLENDER_PROBE_DEPS = new Set([
 ]);
 
 function engineCodeFiles(source) {
-  if (source === 'three') return [SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE];
-  if (source === 'blender') return [SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS];
-  return [];
+  const files = ['beiming/comp/audio.mjs'];
+  if (source === 'three') files.push(SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE);
+  if (source === 'blender') files.push(SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS);
+  return files;
 }
 
 const NODE_ONLY_ESM_EXACT = new Set([
+  'beiming/comp/audio.mjs',
   'beiming/host/page/host.mjs',
   'beiming/sources/blender/caps.mjs',
   'beiming/sources/blender/host.mjs',
@@ -153,7 +156,7 @@ const LOADED_IN_PROCESS_DIGESTS = (() => {
       }
     }
   }
-  for (const rel of [SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE]) {
+  for (const rel of engineCodeFiles('three')) {
     const abs = join(REPO, rel);
     if (statSync(abs, { throwIfNoEntry: false })?.isFile()) {
       map.set(rel, Object.freeze(runtimeFileDigest(abs)));

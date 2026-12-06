@@ -77,9 +77,8 @@ export function frameToSample(frame, sub, fps, sampleRate = SAMPLE_RATE) {
 
 /** 全片时长（采样点）：frames × 采样率 × den / num，四舍五入 */
 export function filmSampleCount(frames, fps, sampleRate = SAMPLE_RATE) {
-  if (!Number.isInteger(frames) || frames < 0) throw new Error(`frames 必须是非负整数，给的是 ${frames}`);
-  const { num, den } = toRational(fps);
-  return Number(roundDiv(BigInt(frames) * toSampleRate(sampleRate) * BigInt(den), BigInt(num)));
+  if (!Number.isSafeInteger(frames) || frames < 0) throw new RangeError(`frames 必须是非负整数且在安全范围内，给的是 ${frames}`);
+  return frameToSample(frames, 0, fps, sampleRate);
 }
 
 /** 与 frameToSample 等价的「全局帧」写法：显式要求整数帧，sub 恒为 0 */
@@ -92,10 +91,12 @@ export function globalSample(globalFrame, fps, sampleRate = SAMPLE_RATE) {
  * 起点 < 0 说明锚点越过了第 0 帧，返回的结构化诊断由调用方落到 placements / diagnostics 里，不静默截断。
  */
 export function anchorStart(sample, anchor, context = {}) {
-  if (!Number.isInteger(sample) || !Number.isInteger(anchor)) {
-    throw new Error(`sample 与 anchor 必须是整数，给的是 ${sample} 与 ${anchor}`);
+  if (!Number.isSafeInteger(sample) || !Number.isSafeInteger(anchor)) {
+    throw new RangeError(`sample 与 anchor 必须是整数且在安全范围内，给的是 ${sample} 与 ${anchor}`);
   }
-  const start = sample - anchor;
+  const offset = BigInt(sample) - BigInt(anchor);
+  if (offset > BigInt(Number.MAX_SAFE_INTEGER) || offset < BigInt(Number.MIN_SAFE_INTEGER)) throw new RangeError('锚点起点超出安全整数范围');
+  const start = Number(offset);
   const diagnostics = [];
   if (start < 0) {
     diagnostics.push({

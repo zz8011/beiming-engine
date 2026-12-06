@@ -76,7 +76,23 @@ test('when the tenth limiter pass misses its target, gainDb matches the delivere
 });
 
 test('folded and pruned peak agrees with full scalar convolution across block boundaries', () => {
-  const phases = designPolyphase();
+  function bessel(value) {
+    let sum = 1, term = 1;
+    for (let order = 1; order <= 32; order++) {
+      term *= (value / (2 * order)) ** 2;
+      sum += term;
+    }
+    return sum;
+  }
+  const filters = designPolyphase().map(phase => ({ phase, center: 5 }));
+  for (const fraction of [0.25, 0.5, 0.75]) {
+    const weights = Array.from({ length: 32 }, (_, tap) => {
+      const offset = tap - 15 - fraction;
+      return Math.sin(Math.PI * offset) / (Math.PI * offset) * bessel(9 * Math.sqrt(1 - (offset / 16) ** 2));
+    });
+    const sum = weights.reduce((total, weight) => total + weight);
+    filters.push({ phase: weights.map(weight => weight / sum), center: 15 });
+  }
   let seed = 8675309;
   for (const length of [1, 3, 5, 6, 11, 257, 1025, 4800]) {
     const channel = Float32Array.from({ length }, (_, index) => {
@@ -86,8 +102,8 @@ test('folded and pruned peak agrees with full scalar convolution across block bo
     if (length > 256) channel.set([-0.99, 0.99, 0.99, -0.99], 253);
     let reference = Math.max(...channel.map(Math.abs));
     for (let index = 0; index < length - 1; index++) {
-      for (const phase of phases.slice(1)) {
-        const value = phase.reduce((sum, weight, tap) => sum + weight * (channel[Math.abs(index - 5 + tap)] ?? 0), 0);
+      for (const { phase, center } of filters) {
+        const value = phase.reduce((sum, weight, tap) => sum + weight * (channel[Math.abs(index - center + tap)] ?? 0), 0);
         reference = Math.max(reference, Math.abs(value));
       }
     }
@@ -101,6 +117,26 @@ test('frameToSample rejects out-of-range subframes and unsafe result conversions
     assert.throws(() => frameToSample(frame, 0, '24/1'), RangeError);
     assert.equal(frameToSample(frame, 0, '48000/1'), frame);
   }
+});
+
+test('timeline guards input and result bounds; meters reject unequal channels and unusable rates', () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.throws(() => filmSampleCount(max, '24/1'), RangeError);
+  assert.throws(() => filmSampleCount(max + 1, '48000/1'), RangeError);
+  assert.throws(() => anchorStart(max, -10), RangeError);
+  assert.throws(() => anchorStart(-max, 10), RangeError);
+  assert.throws(() => anchorStart(max + 1, max), RangeError);
+  assert.equal(anchorStart(max, max).start, 0);
+  const left = new Float32Array(1), right = new Float32Array(2);
+  for (const meter of [truePeakLinear, integratedLoudness]) assert.throws(() => meter(left, right), RangeError);
+  assert.throws(() => kWeightingFilters(Number.MIN_VALUE), RangeError);
+});
+
+test('linear peak trim stops once delivered gain and loudness plateau', () => {
+  const channel = tone(0.2, 1);
+  const result = master({ left: channel, right: channel }, { loudness: -6, truePeak: -20, ceilingDb: 20 });
+  assert.equal(result.passes.filter(pass => pass.step.startsWith('limit-')).length, 2);
+  assert.equal(result.passes[0].truePeak, truePeakDb(channel, channel));
 });
 
 describe('bs1770：K-weighting 系数', () => {
@@ -342,6 +378,15 @@ describe('master：闭式增益与前瞻软限幅', () => {
     assert.ok(Math.abs(result.truePeak - -1.25) < 0.02, `回缩后真峰值应落在 −1.25 dBTP 附近，实测 ${result.truePeak}`);
     assert.ok(Math.abs(result.gainDb - (gainDb - (limit.truePeak - -1.25))) < 0.02, `gainDb 实测 ${result.gainDb}`);
     assert.equal(trim.integrated, result.integrated);
+    const replay = master({ left, right: Float32Array.from(left) }, { gainDb: result.gainDb, ceilingDb: result.ceilingDb });
+    assert.ok(Math.abs(replay.truePeak - result.truePeak) < 1e-5);
+    assert.ok(Math.abs(replay.integrated - result.integrated) < 1e-5);
+    const limited = master({ left, right: left }, { gainDb: 4, ceilingDb: -2.6 });
+    assert.ok(limited.passes.some(pass => pass.step === 'true-peak-trim'));
+    const rerun = master({ left, right: left }, { gainDb: limited.gainDb, ceilingDb: limited.ceilingDb });
+    assert.ok(rerun.passes.every(pass => pass.step !== 'true-peak-trim'));
+    assert.ok(Math.abs(rerun.truePeak - limited.truePeak) < 1e-5);
+    assert.ok(Math.abs(rerun.integrated - limited.integrated) < 1e-5);
     let peak = 0;
     for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(result.left[i]));
     assert.ok(peak <= 10 ** (-1.25 / 20) + 1e-6, `回缩后采样峰值 ${peak} 超过 −1.25 dBFS`);

@@ -9,13 +9,12 @@
 //      每点再钳到 need[k]，严格保证 gain[k] ≤ need[k]。
 //   3. 量限幅后的响度与 4 倍过采样真峰值，误差超过 0.05 LU 就用实测误差闭式修正增益重跑一遍（最多 10 轮，全在内存里）。
 //      瞬态已经顶死天花板而响度还差很多时，每轮把天花板抬 0.3 dB 逐步使用预留余量（最多到目标真峰值 − 0.3 dB）。
-//   4. 限幅在 48 kHz 采样域压的是采样峰值，采样点之间仍可能过冲：限幅生效时真峰值允许高出天花板至多 0.5 dB，
-//      再超就把超出量折成整体回缩。回缩量提前并入响度目标（身体先收敛到 目标+回缩量，最后一遍整体缩放），
+//   4. 限幅在采样域工作，采样点之间的过冲按交付真峰值目标单独回缩。回缩量提前并入响度目标，
 //      避免「回缩掉响度 → 增益补偿 → 真峰值又超」的来回振荡。最终真峰值严格 ≤ targetTruePeak − 0.25（给 AAC 再量化留头）。
 //      回缩后按实际缩放重新应用响度双门限；真峰值随整体增益线性缩放。
 //   全零静音原样返回（silent: true）。
 //   校验 Fail-Closed：采样率必须是有限正数，lookahead 必须是非负整数，任何 NaN / ±Infinity 样本立即抛错。
-import { OVERSAMPLE, TAPS_PER_PHASE, computeBlockEnergies, gatedLoudnessFromEnergies, limitedPeakMeter, truePeakDb, validatePeakOptions } from './bs1770.mjs';
+import { OVERSAMPLE, TAPS_PER_PHASE, computeBlockEnergies, gatedLoudnessFromEnergies, limitedPeakMeter, stereoPeaks, truePeakDb, validatePeakOptions } from './bs1770.mjs';
 
 export const LIMITER_MARGIN_DB = 1.6;
 /** 前瞻长度（采样点）。48 kHz 下 1 ms。 */
@@ -26,8 +25,7 @@ const CONVERGE_LU = 0.05;
 const MAX_ROUNDS = 10;
 /** 真峰值回缩余量：留给 AAC 等有损再编码的过冲头。 */
 const TRIM_GUARD_DB = 0.25;
-/** 限幅生效时，真峰值最多允许高出限幅天花板的分贝数（采样点间过冲）。 */
-const TP_CEILING_GUARD_DB = 0.5;
+const FLOAT32_GAIN_ULP_DB = 20 * Math.log10(1 + 2 ** -23);
 /** 天花板逐步抬升的上限相对目标真峰值的距离。 */
 const CEILING_HEADROOM_DB = 0.3;
 
@@ -194,8 +192,8 @@ export function master(stereo, options = {}) {
   validatePeakOptions(oversample, tapsPerPhase);
   if (fixedCeilingDb !== undefined && !Number.isFinite(fixedCeilingDb)) throw new RangeError('ceilingDb 必须是有限数');
   if (fixedGainDb !== undefined && !Number.isFinite(fixedGainDb)) throw new RangeError('gainDb 必须是有限数');
-  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
-    throw new Error(`采样率必须是有限正数，给的是 ${sampleRate}`);
+  if (!Number.isFinite(sampleRate) || sampleRate < 1000) {
+    throw new RangeError(`采样率必须是有限正数且至少为 1000 Hz，给的是 ${sampleRate}`);
   }
   if (!Number.isInteger(lookahead) || lookahead < 0) {
     throw new Error(`lookahead 必须是非负整数，给的是 ${lookahead}`);
@@ -203,7 +201,9 @@ export function master(stereo, options = {}) {
   const { left, right } = stereo ?? {};
   assertStereo(left, right);
   const n = left.length;
-  const inputPeak = samplePeak(left, right);
+  const defaultMeter = oversample === OVERSAMPLE && tapsPerPhase === TAPS_PER_PHASE;
+  const inputPeaks = defaultMeter ? stereoPeaks(left, right) : null;
+  const inputPeak = inputPeaks?.samplePeak ?? samplePeak(left, right);
   let ceilingDb = fixedCeilingDb ?? truePeak - LIMITER_MARGIN_DB;
   let ceiling = dbToLin(ceilingDb);
   const diagnostics = [];
@@ -224,7 +224,9 @@ export function master(stereo, options = {}) {
 
   const inputBlocks = computeBlockEnergies(left, right, sampleRate);
   const inputLoudness = gatedLoudnessFromEnergies(inputBlocks);
-  const passes = [{ step: 'measure', gainDb: 0, integrated: inputLoudness, truePeak: null }];
+  const tpOptions = { oversample, tapsPerPhase };
+  const inputTruePeak = inputPeaks ? 20 * Math.log10(inputPeaks.truePeak) : truePeakDb(left, right, tpOptions);
+  const passes = [{ step: 'measure', gainDb: 0, integrated: inputLoudness, truePeak: inputTruePeak }];
   let gainDb;
   if (fixedGainDb !== undefined) {
     gainDb = fixedGainDb;
@@ -243,32 +245,29 @@ export function master(stereo, options = {}) {
     gainDb = MAX_GAIN_DB;
   }
 
-  const tpOptions = { oversample, tapsPerPhase };
+  const tpTarget = truePeak - TRIM_GUARD_DB;
   const ceilingCap = truePeak - CEILING_HEADROOM_DB;
   let out = null;
   let measured = -Infinity;
   let peak = -Infinity;
   let pendingTrim = 0;
-  let inputPeakDb = null;
   let outputBlocks;
-  let appliedGainDb;
+  let lastTrimmedGain;
   let lastGain;
   let lastLevel;
   let limitedPeak;
   for (let round = 1; round <= MAX_ROUNDS; round++) {
-    appliedGainDb = gainDb;
     const pre = dbToLin(gainDb);
     out = null;
     if (inputPeak * pre <= ceiling) {
-      if (inputPeakDb === null) inputPeakDb = truePeakDb(left, right, tpOptions);
       outputBlocks = inputBlocks;
       measured = gatedLoudnessFromEnergies(inputBlocks, 10 ** (gainDb / 10));
-      peak = inputPeakDb + gainDb;
+      peak = inputTruePeak + gainDb;
     } else {
       out = render(left, right, gainDb, ceiling, lookahead, inputPeak);
       outputBlocks = computeBlockEnergies(out.left, out.right, sampleRate);
       measured = gatedLoudnessFromEnergies(outputBlocks);
-      if (oversample === OVERSAMPLE && tapsPerPhase === TAPS_PER_PHASE) {
+      if (defaultMeter) {
         limitedPeak ??= limitedPeakMeter(left, right);
         peak = limitedPeak(out, pre);
       } else {
@@ -276,19 +275,23 @@ export function master(stereo, options = {}) {
       }
     }
     passes.push({ step: `limit-${round}`, gainDb, integrated: measured, truePeak: peak });
-    const tpTarget = Math.min(truePeak - TRIM_GUARD_DB, out?.limited ? ceilingDb + TP_CEILING_GUARD_DB : Infinity);
-    pendingTrim = peak > tpTarget ? peak - tpTarget : 0;
+    pendingTrim = peak - tpTarget > FLOAT32_GAIN_ULP_DB ? peak - tpTarget : 0;
     if (round === MAX_ROUNDS || fixedGainDb !== undefined || !Number.isFinite(measured)) break;
     // 回缩量提前并入响度目标：身体收敛到 目标+回缩量，循环结束后的整体回缩正好把响度带回目标。
     const level = pendingTrim > 0
       ? gatedLoudnessFromEnergies(outputBlocks, 10 ** (((out?.limited ? 0 : gainDb) - pendingTrim) / 10))
       : measured;
     if (!Number.isFinite(level)) break;
+    const trimmedGain = gainDb - pendingTrim;
+    if (!out && pendingTrim > 0 && Math.abs(trimmedGain - lastTrimmedGain) <= 1e-4
+        && Math.abs(level - lastLevel) <= 1e-4) break;
+    lastTrimmedGain = !out && pendingTrim > 0 ? trimmedGain : undefined;
     const error = loudness - level;
     if (Math.abs(error) <= CONVERGE_LU) break;
     if (gainDb >= MAX_GAIN_DB && error > 0) break;
     if (out?.limited && pendingTrim > 0.05) {
-      ceiling *= dbToLin(-pendingTrim);
+      ceilingDb -= pendingTrim;
+      ceiling = dbToLin(ceilingDb);
       lastGain = undefined;
     } else if (fixedCeilingDb === undefined && round >= 3 && error > 0.5 && out?.limited
         && peak >= ceilingDb - CEILING_HEADROOM_DB && ceilingDb < ceilingCap - 1e-9) {
@@ -306,9 +309,10 @@ export function master(stereo, options = {}) {
 
   let integrated = measured;
   let truePeakOut = peak;
-  gainDb = appliedGainDb - pendingTrim;
-  if (!out) out = render(left, right, appliedGainDb, ceiling, lookahead, inputPeak);
+  if (!out) out = render(left, right, gainDb, ceiling, lookahead, inputPeak);
   if (pendingTrim > 0) {
+    gainDb -= pendingTrim;
+    ceilingDb -= pendingTrim;
     scaleInPlace(out, dbToLin(-pendingTrim));
     integrated = gatedLoudnessFromEnergies(outputBlocks, 10 ** ((out.limited ? -pendingTrim : gainDb) / 10));
     truePeakOut = peak - pendingTrim;

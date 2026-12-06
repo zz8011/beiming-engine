@@ -140,19 +140,25 @@ describe('INV-03 AAC 预检重试契约', () => {
     assert.deepEqual(retry, { loudness: -14, truePeak: -1, ceilingDb: -2.6 - 0.7 - 0.25 });
   });
 
-  test('只有响度偏差：按 AAC 实测值平移增益，不按已达标的 WAV 读数原地空转', () => {
+  test('只有响度偏差：按两档 AAC 与 WAV 的极差中点平移增益', () => {
     const cur = { ceilingDb: -4.1, gainDb: 6, integrated: -14.01 };
     const levels = [{ integrated: -15.6, truePeak: -4 }, { integrated: -15.4, truePeak: -4.2 }];
     const retry = nextMasterRetry(cur, levels, target);
-    assert.deepEqual(retry, { loudness: -14, truePeak: -1, ceilingDb: -4.1, gainDb: 7.5 });
-    const byWav = cur.gainDb + (target.loudness - cur.integrated);
-    assert.ok(Math.abs(retry.gainDb - byWav - 1.49) < 1e-9);
+    assert.deepEqual(retry, { loudness: -14, truePeak: -1, ceilingDb: -4.1, gainDb: 6.805 });
   });
 
   test('AAC 实测不可量（非有限数）时不动增益', () => {
     const retry = nextMasterRetry({ ceilingDb: -2.6, gainDb: 3, integrated: -14 },
       [{ integrated: Number.NaN, truePeak: -Infinity }], target);
-    assert.deepEqual(retry, target);
+    assert.deepEqual(retry, { ...target, gainDb: 3, ceilingDb: -2.6 });
+  });
+
+  test('不可量 WAV 仍按 AAC 校正；低天花板单调且目标必须有限', () => {
+    const cur = { ceilingDb: -21.6, gainDb: 0, integrated: -Infinity };
+    const levels = [{ integrated: -24.55, truePeak: -19.5 }];
+    assert.equal(nextMasterRetry(cur, levels, target).gainDb, 3);
+    assert.equal(nextMasterRetry(cur, levels, { ...target, truePeak: -20 }).ceilingDb, -21.6);
+    for (const key of ['loudness', 'truePeak']) assert.throws(() => nextMasterRetry(cur, levels, { ...target, [key]: Infinity }));
   });
 
   test('AAC 抬高真峰值时收紧天花板的重试至多三轮收敛，不再空转六轮', (t) => {
