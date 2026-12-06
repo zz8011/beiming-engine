@@ -28,6 +28,28 @@ function makeTempDir(t, prefix = 'beiming-remote-job-') {
   return dir;
 }
 
+test('远端信封接受单行 JSON 与 UTF-8 字节帧，拒绝噪声伪结果和坏帧', async () => {
+  const payload = JSON.stringify({ ok: true, exitCode: 0, message: '完成' });
+  const frame = `BEIMING_ENVELOPE_LEN:${Buffer.byteLength(payload)}\n${payload}`;
+  const dispatch = stdout => dispatchRemoteJob({ machine: 'local', commit: SHA_A, command: ['node', '-v'] },
+    { runner: () => ({ exitCode: 0, stdout }) });
+  for (const stdout of [payload, `progress\n${frame}\n`]) await dispatch(stdout);
+  for (const stdout of [`progress\n${payload}`, `${payload}\n${payload}`, `${frame}x`,
+    `BEIMING_ENVELOPE_LEN:${payload.length}\n${payload}`]) {
+    await assert.rejects(dispatch(stdout), { code: 'remote.bad-envelope' });
+  }
+  const spec = { machine: 'local', commit: SHA_A, command: ['node', '-v'], fencingToken: 2 };
+  const stale = { code: 'CONFLICT_LEASE_STALE', status: 409, legacyCode: 'busy.lease-fenced' };
+  await assert.rejects(dispatchRemoteJob(spec, { currentEpoch: 3, runner: assert.fail }), stale);
+  await assert.rejects(dispatchRemoteJob(spec, { currentEpoch: 2, runner: () => ({ epoch: 1, stdout: payload }) }), stale);
+  let epoch = 2;
+  await assert.rejects(dispatchRemoteJob(spec, { currentEpoch: () => epoch, runner: plan => {
+    assert.equal(plan.fencingToken, epoch);
+    epoch++;
+    return { stdout: payload };
+  } }), stale);
+});
+
 function makeWorkspace(t) {
   const root = makeTempDir(t, 'beiming-remote-ws-');
   const workspace = openWorkspace(root);
@@ -740,7 +762,7 @@ test('R1 命令行超时：整棵进程树都清掉，孙进程拿着管道也�
   for (const leaderOnInt of ['exit', 'ignore']) {
     const { cli, pidFile } = writeTreeCli(dir, { leaderOnInt });
     t.after(() => {
-      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch {}
+      try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch (err) { if (!['ENOENT', 'ESRCH'].includes(err.code)) throw err; }
     });
     const started = performance.now();
     await assert.rejects(

@@ -5,11 +5,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import syncFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteJson, isAtomicTempName } from './atomic-fs.mjs';
+import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteFileSync, atomicWriteJson, isAtomicTempName } from './atomic-fs.mjs';
 
 async function tmp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-atomic-'));
@@ -17,6 +18,24 @@ async function tmp(t) {
   return dir;
 }
 const leftovers = async (dir) => (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
+
+test('同步原子写保留权限并清理失败的暂存文件', async t => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'private');
+  atomicWriteFileSync(file, 'first', { mode: 0o600 });
+  atomicWriteFileSync(file, 'second');
+  if (process.platform !== 'win32') assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  assert.throws(() => atomicWriteFileSync(file, {}), AtomicWriteError);
+  assert.throws(() => atomicWriteFileSync(path.join(file, 'sub', 'file'), '', { mkdir: true }), { name: 'AtomicWriteError', stage: 'mkdir' });
+  if (process.platform !== 'win32') {
+    const mask = process.umask(0o777);
+    try { atomicWriteFileSync(file, 'second', { mode: 0o640 }); }
+    finally { process.umask(mask); }
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o640);
+  }
+  assert.equal(await fs.readFile(file, 'utf8'), 'second');
+  assert.deepEqual(await leftovers(dir), []);
+});
 
 test('20 个并发写者写同一个目标：结果恰好是其中一个写者的完整内容，目录里零 .tmp 残片', async (t) => {
   const dir = await tmp(t);
@@ -229,6 +248,18 @@ async function windowsAtomicFs() {
     Object.defineProperty(process, 'platform', platform);
   }
 }
+
+test('Windows 同步 rename 对目录仅试一次，对共享冲突至多重试八次', async t => {
+  const dir = await tmp(t);
+  const { atomicWriteFileSync: write } = await windowsAtomicFs();
+  const rename = t.mock.method(syncFs, 'renameSync', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+  assert.throws(() => write(dir, 'data'), { name: 'AtomicWriteError', stage: 'rename' });
+  assert.equal(rename.mock.callCount(), 1);
+  rename.mock.resetCalls();
+  assert.throws(() => write(path.join(dir, 'file'), 'data'), { name: 'AtomicWriteError', code: 'EBUSY' });
+  assert.equal(rename.mock.callCount(), 9);
+  assert.deepEqual(await leftovers(dir), []);
+});
 
 test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤醒', async (t) => {
   const { renameWithRetry } = await windowsAtomicFs();

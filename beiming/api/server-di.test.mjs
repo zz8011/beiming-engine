@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -930,11 +930,11 @@ test('委托作业连 failed 终态都写不了盘（persisted terminal state gu
   const { film, job } = env.data;
   const file = join(api.deps.dataDir, 'films', film, 'jobs', job, 'job.json');
   assert.equal(jobRecord(api, film, job).status, 'running');
-  // 编排还在跑（模型请求已到、没放行）：作业记录是先写 job.json.tmp 再改名落盘的，在临时文件的位置放一个目录，之后的终态一写就撞 EISDIR。
-  // 终态落盘先于账本追加：连 failed 都写不了盘时 job.json 仍是 running，也不提前写终态账本行
   await model.entered;
-  mkdirSync(`${file}.tmp`);
-  t.after(() => rmSync(`${file}.tmp`, { recursive: true, force: true }));
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error('EISDIR'), { code: 'EISDIR' });
+    return renameSync(from, to);
+  });
   model.release();
   for (let i = 0; i < 3000 && !logs.some((l) => l.startsWith('[delegate] 作业')); i++) await sleep(20);
   await sleep(100);
@@ -944,7 +944,7 @@ test('委托作业连 failed 终态都写不了盘（persisted terminal state gu
   assert.equal(settles.length, 0);
   const logged = logs.filter((l) => l.startsWith('[delegate] 作业'));
   assert.equal(logged.length, 1);
-  assert.match(logged[0], /EISDIR.*作业记录仍是 running，不发收尾通知$/);
+  assert.match(logged[0], /原子写入失败（rename）.*作业记录仍是 running，不发收尾通知$/);
 });
 
 test('委托作业的 brief 与预算统一取准入合并后的：meta.json 存收紧后的 budget.tokens，后面的 token 预留（/review 的 budgetCheck）按收紧后的上限拦', { skip: mediaSkip(), timeout: 300000 }, async (t) => {

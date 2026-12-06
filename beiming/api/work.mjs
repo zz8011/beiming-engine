@@ -7,8 +7,9 @@
 // 计时只用单调时钟量耗时（记成本用），不进任何产物的内容。
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { cpSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { cpSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
+import { join } from 'node:path';
 import process from 'node:process';
 import { clearInterval, clearTimeout, setInterval, setTimeout } from 'node:timers';
 import { promisify } from 'node:util';
@@ -250,11 +251,7 @@ export async function putDeliveryArtifacts(artifacts, dir, names) {
  * artifacts 是可选的 ArtifactStore（给了时交付六件套再存一份进产物库，逐件的 uri 记在结论的 data.artifactStore 里）。
  * 交回 { submit, preadmit, submitDelegate, view, wait, cancel, cancelAll, usageSummary, observeQuery, observeSheet, observeMetrics, review }。
  */
-const writeJsonAtomic = (file, target) => {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, jsonText(target));
-  renameSync(`${file}.tmp`, file);
-};
+const writeJsonAtomic = (file, target) => atomicWriteFileSync(file, jsonText(target), { mkdir: true });
 
 export function createWork({
   store, library, reviewer, scheduler, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS, onUsageCheckpoint,
@@ -288,7 +285,7 @@ export function createWork({
   };
   const emitCheckpoint = () => {
     if (typeof onUsageCheckpoint === 'function') {
-      try { onUsageCheckpoint(usageSummary()); } catch {}
+      try { onUsageCheckpoint(usageSummary()); } catch { globalThis.console.warn('用量检查点写入失败'); }
     }
   };
   const recordLedgerWriteGap = (id, { step = 'review', reviewId = null, frames = 0, gpuSeconds = 0 } = {}) => {
@@ -330,9 +327,7 @@ export function createWork({
     : stopLimit);
   const writeOutcomeAtomic = (dir, outcome) => {
     const target = join(dir, 'outcome.json');
-    const tmp = `${target}.${process.pid}-${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, jsonText(outcome));
-    renameSync(tmp, target);
+    writeJsonAtomic(target, outcome);
   };
   // 产物引用每次从合同里 artifacts 那一行的路径模板推出：改合同路径，签发的引用跟着变。
   const url = (id, rel) => artifactUrl(ROUTES, id, rel);
@@ -573,7 +568,7 @@ export function createWork({
       const hint = sanitizeErrorText(e?.hint)
         || (code === 'env.ffmpeg-missing' ? '请在服务端安装 FFmpeg 与 ffprobe 并配置可执行路径后重试' : '')
         || (code === 'env.missing-tool' ? '请在服务端安装对应的外部渲染工具（Blender 或无头浏览器）后重试' : '')
-        || (code === 'contract.delivery-mismatch' && /母带不达标|响度|真峰值/.test(detail)
+        || (code === 'contract.delivery-mismatch' && /母带不达标|响度|真峰值|LUFS|dBTP/.test(detail)
           ? '声轨响度/真峰值未达标：调整片长、音频事件，或设 audio/mode 为 none 后重试'
           : undefined);
       // 核心作业用完墙钟预算被杀：不是片子写错了，提示拆小或加预算重新提交，不叫人改片子
@@ -1045,21 +1040,19 @@ export function createWork({
     const outFile = join(dir, 'outcome.json');
     if (!existsSync(outFile)) {
       mkdirSync(dir, { recursive: true });
-      writeFileSync(outFile, jsonText({
+      writeJsonAtomic(outFile, {
         ok: true,
         data: { stoppedReason: 'interrupted', bestRev: job.payload?.rev ?? store.rev(id) },
         outputs: [],
         next: [{ verb: `GET /v1/films/${id}/ledger`, why: '看这部片花了多少' }],
         cost: { tokens: 0, gpuSeconds: 0, wallMs: 0 },
         frames: 0,
-      }));
+      });
     }
     if (!store.readLedger(id).some((r) => r.step === 'job.delegate' && r.job === jobId)) {
       store.ledger(id, { step: 'job.delegate', job: jobId, rev: job.payload?.rev ?? store.rev(id), status: 'stopped', ok: true, wallMs: 0, gpuSeconds: 0, tokens: 0, modelTokens: 0, frames: 0 });
     }
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(`${file}.tmp`, jsonText(job));
-    renameSync(`${file}.tmp`, file);
+    writeJsonAtomic(file, job);
     return job;
   }
 
@@ -1144,7 +1137,7 @@ export function createWork({
           const errMsg = sanitizeErrorText(e?.message) || '委托结论落盘失败';
           finish('failed', undefined, errMsg);
           failedPersisted = true;
-          try { rmSync(join(jobDir(id, jobId), 'outcome.json'), { force: true }); } catch {}
+          try { rmSync(join(jobDir(id, jobId), 'outcome.json'), { force: true }); } catch { globalThis.console.warn('作业结论清理失败'); }
         } catch (persist) {
           // 盘还是写不了：内存与磁盘上的记录保持原样
           persistError = persist;
@@ -1247,7 +1240,7 @@ export function createWork({
     const deadline = monotonicMs() + limit;
     shutdownDeadline = shutdownDeadline === null ? deadline : Math.min(shutdownDeadline, deadline);
     for (const r of activeReviews) {
-      try { r.controller.abort('canceled'); } catch {}
+      try { r.controller.abort('canceled'); } catch { globalThis.console.warn('审片取消失败'); }
     }
     const tasks = [
       ...[...running.keys()].map((jobId) => cancel(store.filmOfJob(jobId), jobId).catch(() => undefined)),
@@ -1272,7 +1265,7 @@ export function createWork({
       }
     }
     for (const q of queues.values()) {
-      try { q.close(); } catch {}
+      try { q.close(); } catch { globalThis.console.warn('队列关闭失败'); }
     }
     const stillActive = running.size > 0 || activeReviews.size > 0;
     const complete = !timedOut && !stillActive;
@@ -1753,9 +1746,7 @@ export function createWork({
         budgetCheck: lease.check,
       });
       const record = { format: 'api-review/0.1', film: id, rev, material, images: images.map((i) => i.name), ...l5 };
-      const reviewTmp = join(outDir, `review.${randomUUID().slice(0, 8)}.tmp`);
-      writeFileSync(reviewTmp, jsonText(record));
-      renameSync(reviewTmp, join(outDir, 'review.json'));
+      writeJsonAtomic(join(outDir, 'review.json'), record);
       reviewOutput = output(id, 'review', `${relDir}/review.json`);
     } catch (err) {
       const settledTokens = lease.settled;

@@ -29,6 +29,8 @@ const UNSAFE_TOKEN = /[\s\p{Cc}]/u;
 const safeToken = (value) => nonEmpty(value) && !UNSAFE_TOKEN.test(value);
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
 const digest = (text) => createHash('sha256').update(String(text), 'utf8').digest();
+const fenceOf = options => Object.fromEntries(['epoch', 'leaseEpoch', 'fencingToken']
+  .filter(key => options != null && Object.hasOwn(options, key)).map(key => [key, options[key]]));
 
 /** 客户端收到服务端非 2xx 响应或协议不合时抛出的错误：保留登记码、HTTP 状态与提示 */
 export class PullLeaseError extends Error {
@@ -37,6 +39,7 @@ export class PullLeaseError extends Error {
     super(message, { cause });
     this.name = 'PullLeaseError';
     this.code = code;
+    if (code === 'CONFLICT_LEASE_STALE') this.legacyCode = 'busy.lease-fenced';
     this.status = status;
     this.exitCode = exitCode;
     if (hint !== undefined) this.hint = hint;
@@ -86,7 +89,7 @@ const errorBody = (code, message, hint) => ({
   format: PULL_LEASE_FORMAT,
   ok: false,
   exitCode: exitCodeOf(code),
-  error: hint ? { code, message, hint } : { code, message },
+  error: { code, message, ...(hint && { hint }), ...(code === 'CONFLICT_LEASE_STALE' && { legacyCode: 'busy.lease-fenced' }) },
 });
 
 // 流式读 JSON 请求体：先看 content-length，再按块累加；超过 maxBodyBytes 立即停读并抛 413。
@@ -153,8 +156,9 @@ function matchRoute(pathname, queue, maxBodyBytes) {
         allow: 'POST',
         run: async (req) => {
           const leaseId = decodeSegment(parts[1], 'leaseId');
-          const { progress, partialArtifacts, extendMs } = await readJsonObject(req, maxBodyBytes);
-          return queue.heartbeat(leaseId, { progress, partialArtifacts, extendMs });
+          const body = await readJsonObject(req, maxBodyBytes);
+          const { progress, partialArtifacts, extendMs } = body;
+          return queue.heartbeat(leaseId, { progress, partialArtifacts, extendMs, ...fenceOf(body) });
         },
       };
     }
@@ -163,8 +167,8 @@ function matchRoute(pathname, queue, maxBodyBytes) {
         allow: 'POST',
         run: async (req) => {
           const leaseId = decodeSegment(parts[1], 'leaseId');
-          const { outcome } = await readJsonObject(req, maxBodyBytes);
-          return queue.complete(leaseId, outcome);
+          const body = await readJsonObject(req, maxBodyBytes);
+          return queue.complete(leaseId, body.outcome, fenceOf(body));
         },
       };
     }
@@ -173,8 +177,8 @@ function matchRoute(pathname, queue, maxBodyBytes) {
         allow: 'POST',
         run: async (req) => {
           const leaseId = decodeSegment(parts[1], 'leaseId');
-          const { error, retryable } = await readJsonObject(req, maxBodyBytes);
-          return queue.fail(leaseId, error, { retryable });
+          const body = await readJsonObject(req, maxBodyBytes);
+          return queue.fail(leaseId, body.error, { retryable: body.retryable, ...fenceOf(body) });
         },
       };
     }
@@ -337,17 +341,17 @@ export function createPullLeaseClient({ baseUrl, authToken = null, workerId = nu
       if (leaseMs !== undefined) payload.leaseMs = leaseMs;
       return request('POST', '/claim', payload);
     },
-    async heartbeat(leaseId, { progress, partialArtifacts = [], extendMs } = {}) {
-      const payload = { partialArtifacts };
+    async heartbeat(leaseId, { progress, partialArtifacts = [], extendMs, ...fence } = {}) {
+      const payload = { ...fenceOf(fence), partialArtifacts };
       if (progress !== undefined) payload.progress = progress;
       if (extendMs !== undefined) payload.extendMs = extendMs;
       return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/heartbeat`, payload);
     },
-    async complete(leaseId, outcome = {}) {
-      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/complete`, { outcome });
+    async complete(leaseId, outcome = {}, fence) {
+      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/complete`, { ...fenceOf(fence), outcome });
     },
-    async fail(leaseId, error, { retryable = false } = {}) {
-      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/fail`, { error: describeError(error), retryable: Boolean(retryable) });
+    async fail(leaseId, error, { retryable = false, ...fence } = {}) {
+      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/fail`, { ...fenceOf(fence), error: describeError(error), retryable: Boolean(retryable) });
     },
     /**
      * 查作业快照。与 QueueDriver.getJob 找不到时交回 null 不同：这里的 404 还原成 PullLeaseError（usage.bad-argument）抛出。

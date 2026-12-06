@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { authFile, authorize, identify, issueAccountToken, issueWorkspaceToken } from './auth.mjs';
+import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
+import { authFile, authorize, identify, issueAccountToken, issueWorkspaceToken, listTokens, revokeToken, verifyToken } from './auth.mjs';
 
 const authModuleHref = new URL('./auth.mjs', import.meta.url).href;
 const digest = (token) => createHash('sha256').update(token, 'utf8').digest('hex');
 
 const CONCURRENT_WORKER = `
-import { issueAccountToken, issueWorkspaceToken } from ${JSON.stringify(authModuleHref)};
+import { issueAccountToken, issueWorkspaceToken, revokeToken } from ${JSON.stringify(authModuleHref)};
 const [dir, mode, tag, countRaw] = process.argv.slice(1);
 const count = Number(countRaw);
 process.stdout.write('ready\\n');
@@ -21,6 +22,7 @@ await new Promise((resolve) => {
 });
 const issued = [];
 for (let i = 0; i < count; i++) {
+  if (!revokeToken(dir, issueAccountToken(dir, { name: 'ephemeral' }))) throw Error('revoke failed');
   if (mode === 'account') {
     const name = tag + '-' + i;
     const token = issueAccountToken(dir, { name });
@@ -82,9 +84,10 @@ test('令牌签发、识别与权限判定基础行为完整且不留临时文�
   assert.equal(authorize({ kind: 'workspace', filmId: 'f_001' }, { auth: 'workspace' }, 'f_001'), null);
   assert.ok(typeof authorize({ kind: 'workspace', filmId: 'f_001' }, { auth: 'workspace' }, 'f_002') === 'string');
 
-  assert.deepEqual(readdirSync(dir), ['auth.json']);
+  assert.deepEqual(readdirSync(dir).sort(), ['auth.json', 'auth.sqlite']);
   if (process.platform !== 'win32') {
     assert.equal(statSync(authFile(dir)).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, 'auth.sqlite')).mode & 0o777, 0o600);
   }
 });
 
@@ -101,9 +104,9 @@ test('两个并发子进程反复写入同一令牌文件不会撞名报错，�
         assert.equal(r.stderr, '', `${mode} round ${round} ${r.tag} stderr 非空:\n${r.stderr}`);
       }
 
-      // 目录下只应有 auth.json，不得残留任何临时文件
       const files = readdirSync(roundDir);
-      assert.deepEqual(files, ['auth.json'], `${mode} round ${round} 发现残留文件: ${JSON.stringify(files)}`);
+      assert.deepEqual(files.sort(), ['auth.json', 'auth.sqlite']);
+      if (process.platform !== 'win32') for (const name of files) assert.equal(statSync(join(roundDir, name)).mode & 0o777, 0o600);
 
       // 解析最终文件内容，确认是完整合法的令牌表且所有条目均来自两个并发写者签发的令牌
       const raw = readFileSync(authFile(roundDir), 'utf8');
@@ -156,14 +159,79 @@ test('两个并发子进程反复写入同一令牌文件不会撞名报错，�
   }
 });
 
+test('既有 JSON 导入、管理员替换镜像与吊销即时生效', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-migrate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const token = `bma_${'a'.repeat(48)}`;
+  const data = { format: 'api-auth/0.1', accounts: [{ name: 'old', sha256: digest(token) }], workspaces: {} };
+  writeFileSync(authFile(dir), JSON.stringify(data));
+  assert.deepEqual(verifyToken(dir, token), { kind: 'account', name: 'old' });
+  data.accounts[0].name = 'renamed';
+  writeFileSync(authFile(dir), JSON.stringify(data));
+  assert.deepEqual(listTokens(dir), [{ kind: 'account', name: 'renamed' }]);
+  assert.equal(revokeToken(dir, token), true);
+  assert.equal(verifyToken(dir, token), null);
+  assert.equal(revokeToken(dir, token), false);
+});
+
 test('写入只读目录失败时不残留临时文件', (t) => {
   if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('仅在非 root POSIX 环境下验证只读目录权限错误');
   const dir = mkdtempSync(join(tmpdir(), 'beiming-auth-ro-'));
   t.after(() => {
-    try { chmodSync(dir, 0o700); } catch {}
+    chmodSync(dir, 0o700);
     rmSync(dir, { recursive: true, force: true });
   });
   chmodSync(dir, 0o500);
   assert.throws(() => issueAccountToken(dir, { name: 'readonly-test' }));
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test('auth.json renameSync 失败时签发和吊销均回滚 SQLite', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-rollback-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const token = issueAccountToken(dir);
+  const mirror = readFileSync(authFile(dir), 'utf8');
+  const committed = () => {
+    const { db, close } = openSqliteWalSync(join(dir, 'auth.sqlite'), { readOnly: true });
+    try { return db.prepare('SELECT snapshot, mirrorHash FROM auth WHERE id=1').get(); }
+    finally { close(); }
+  };
+  const before = committed();
+  assert.equal(before.snapshot, mirror);
+  assert.equal(before.mirrorHash, digest(mirror));
+  const original = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === authFile(dir)) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    return original(from, to);
+  });
+  for (const mutate of [() => issueAccountToken(dir, { name: 'ghost' }), () => revokeToken(dir, token)]) {
+    assert.throws(mutate, { stage: 'rename', code: 'EIO' });
+    assert.deepEqual(committed(), before);
+    assert.equal(readFileSync(authFile(dir), 'utf8'), mirror);
+    assert.deepEqual(listTokens(dir), [{ kind: 'account', name: 'account' }]);
+    assert.ok(verifyToken(dir, token));
+  }
+});
+
+test('令牌读取保留不存在目录和只读 JSON，写路径按需重建镜像', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-read-'));
+  t.after(() => { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); });
+  const missing = join(dir, 'missing');
+  const token = `bma_${'a'.repeat(48)}`;
+  assert.equal(verifyToken(missing, token), null);
+  assert.equal(identify(missing, `Bearer ${token}`), null);
+  assert.deepEqual(listTokens(missing), []);
+  assert.equal(existsSync(missing), false);
+  const account = { kind: 'account', name: 'legacy' };
+  writeFileSync(authFile(dir), JSON.stringify({ format: 'api-auth/0.1', accounts: [{ name: account.name, sha256: digest(token) }], workspaces: {} }));
+  if (process.platform !== 'win32') chmodSync(dir, 0o500);
+  assert.deepEqual(verifyToken(dir, token), account);
+  assert.deepEqual(readdirSync(dir), ['auth.json']);
+  if (process.platform !== 'win32') chmodSync(dir, 0o700);
+  issueAccountToken(dir);
+  rmSync(authFile(dir));
+  assert.deepEqual(verifyToken(dir, token), account);
+  assert.equal(existsSync(authFile(dir)), false);
+  assert.equal(revokeToken(dir, token), true);
+  assert.ok(existsSync(authFile(dir)));
 });

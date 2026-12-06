@@ -6,8 +6,10 @@
 //   <dataDir>/meta/<片子>.ledger.jsonl 账本：每次调用、每个作业一行
 //   <dataDir>/view/agx-mhc.cube        agx-mhc 查找表（runtime.mjs）
 // 写盘都是同步的：同一个进程里一次读改写不会被别的请求插进来。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
+import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
 import { openWorkspace } from '../jobs/index.mjs';
 import { generateLock, serializeLock } from '../kernel/lock-gen.mjs';
 import { createHash } from 'node:crypto';
@@ -16,20 +18,30 @@ import { ApiError } from './envelope.mjs';
 import { lockContext } from './runtime.mjs';
 
 const jsonText = (v) => `${JSON.stringify(v, null, 2)}\n`;
+const heldLocks = new Set();
 
 function writeAtomic(file, text) {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, file);
+  atomicWriteFileSync(file, text, { mkdir: true });
 }
 
 export function createStore(dataDir) {
   mkdirSync(join(dataDir, 'films'), { recursive: true });
   mkdirSync(join(dataDir, 'meta'), { recursive: true });
   const stateFile = join(dataDir, 'state.json');
+  const lockFile = join(realpathSync(dataDir), 'state.sqlite');
+  function exclusive(fn) {
+    if (heldLocks.has(lockFile)) return fn();
+    const { db, close } = openSqliteWalSync(lockFile);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      heldLocks.add(lockFile);
+      const value = fn();
+      db.exec('COMMIT');
+      return value;
+    } finally { heldLocks.delete(lockFile); close(); }
+  }
   const readState = () => (existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { format: 'api-state/0.1', films: 0, jobs: 0, jobFilm: {} });
-  const updateState = (fn) => { const s = readState(); const out = fn(s); writeAtomic(stateFile, jsonText(s)); return out; };
+  const updateState = (fn) => exclusive(() => { const s = readState(); const out = fn(s); writeAtomic(stateFile, jsonText(s)); return out; });
 
   const filmDir = (id) => join(dataDir, 'films', id);
   const metaFile = (id) => join(dataDir, 'meta', `${id}.json`);
@@ -49,14 +61,14 @@ export function createStore(dataDir) {
     nextJobId: (filmId) => updateState((s) => { const id = `j-${++s.jobs}`; s.jobFilm[id] = filmId; return id; }),
     filmOfJob: (jobId) => readState().jobFilm[jobId],
     readMeta: (id) => JSON.parse(readFileSync(metaFile(id), 'utf8')),
-    writeMeta: (id, meta) => writeAtomic(metaFile(id), jsonText(meta)),
-    updateMeta(id, fn) { const m = store.readMeta(id); fn(m); store.writeMeta(id, m); return m; },
+    writeMeta: (id, meta) => exclusive(() => writeAtomic(metaFile(id), jsonText(meta))),
+    updateMeta: (id, fn) => exclusive(() => { const m = store.readMeta(id); fn(m); store.writeMeta(id, m); return m; }),
     readFilm: (id) => JSON.parse(readFileSync(join(filmDir(id), 'film.json'), 'utf8')),
     rev: (id) => store.workspace(id).readRevision() ?? 0,
-    ledger(id, entry) {
+    ledger: (id, entry) => exclusive(() => {
       const n = existsSync(ledgerFile(id)) ? readFileSync(ledgerFile(id), 'utf8').split('\n').filter(Boolean).length : 0;
-      appendFileSync(ledgerFile(id), `${JSON.stringify({ seq: n + 1, ...entry })}\n`);
-    },
+      appendFileSync(ledgerFile(id), `${JSON.stringify({ ...entry, seq: n + 1 })}\n`);
+    }),
     readLedger: (id) => (existsSync(ledgerFile(id)) ? readFileSync(ledgerFile(id), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
     /** 每部片的写入排成一队（建片、改片、交文件、传资产） */
     serial(id, fn) {
@@ -68,7 +80,9 @@ export function createStore(dataDir) {
   };
 
   /** 所有输入与正式锁一起提交；签锁或快照失败就恢复先前字节。 */
-  store.commit = function commit(id, film, rev, { files = {}, library, lut, chain }) {
+  store.commit = (id, film, rev, { files = {}, library, lut, chain, expectedRev }) => exclusive(() => {
+    const latestRev = store.rev(id);
+    if (expectedRev !== undefined && latestRev !== expectedRev) throw new ApiError('busy.rev-conflict', '修订号已过期', { data: { latestRev } });
     const root = filmDir(id);
     const touched = ['film.json', 'film.lock', ...Object.keys(files)];
     const backup = Object.fromEntries(touched.map((p) => [p, existsSync(join(root, p)) ? readFileSync(join(root, p)) : null]));
@@ -93,13 +107,17 @@ export function createStore(dataDir) {
       store.workspace(id).commitRevision(rev);
       return { lock: lockText, diagnostics };
     } catch (e) {
+      const failures = [];
       for (const [p, bytes] of Object.entries(backup)) {
-        if (bytes === null) rmSync(join(root, p), { force: true });
-        else writeFileSync(join(root, p), bytes);
+        try {
+          if (bytes === null) rmSync(join(root, p), { force: true });
+          else writeAtomic(join(root, p), bytes);
+        } catch (err) { failures.push(err); }
       }
+      if (failures.length) throw new AggregateError(failures, '修订回滚未能恢复全部文件', { cause: e });
       throw e;
     }
-  };
+  });
 
   return store;
 }

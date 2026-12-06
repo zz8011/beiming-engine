@@ -2,11 +2,11 @@
 // 后续模块一律 `import { ... } from './core/foundation/index.mjs'`，不要绕过这里去拼各文件的相对路径。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-export { AtomicWriteError, atomicWriteJson, atomicWriteFile, atomicTempPath, atomicTempSuffix, isAtomicTempName } from './atomic-fs.mjs';
+export { AtomicWriteError, atomicWriteJson, atomicWriteFile, atomicWriteFileSync, atomicTempPath, atomicTempSuffix, isAtomicTempName } from './atomic-fs.mjs';
 export { LOG_FIELDS, SLOW_FRAME_MS, STDERR_TAIL_BYTES, createLogger, redactForExternal, redactSecrets, tailBytes } from './logger.mjs';
 export { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
 export { REPRO_DIR_NAME, REPRO_FILES, ReproPayloadError, renderReproScript, shellQuote, writeReproBundle } from './repro.mjs';
 export { DEFAULT_GRACE_MS, DEFAULT_MAX_BUFFER, DEFAULT_TIMEOUT_MS, SubprocessError, killProcessTree, runSubprocess } from './proc.mjs';
 export {
-  BUSY_TIMEOUT_MS, TX_RETRIES, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, withSqliteTx,
+  BUSY_TIMEOUT_MS, TX_RETRIES, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, openSqliteWalSync, withSqliteTx,
 } from './sqlite-runtime.mjs';

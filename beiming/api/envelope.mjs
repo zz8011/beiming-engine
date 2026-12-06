@@ -1,10 +1,15 @@
 // 信封 envelope/0.1 的拼装：错误码只认 errors.json 里登记过的，退出码按前缀表取（EN3），ok 跟着退出码走（EN1、EN2）。
 // 诊断补齐 layer、severity；没登记的码换成登记过的近义码，原码记进 evidence（EN4）。
 // token 估算口径：UTF-8 字节数 ÷ 3.5 向上取整（和 observe/query.mjs 的 estimateTokens 同一口径）。
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { createLogger, redactSecrets } from '../../core/foundation/logger.mjs';
+import { writeReproBundle } from '../../core/foundation/repro.mjs';
 
 const REGISTRY = JSON.parse(readFileSync(new URL('../kernel/contracts/errors/errors.json', import.meta.url), 'utf8'));
-export const ERROR_CODES = Object.freeze(REGISTRY.codes.map((c) => c.code));
+const aliases = new Map([['INTERNAL_BUG', 'failure.source-worker'], ['CONFLICT_LEASE_STALE', 'busy.lease-fenced']]);
+export const ERROR_CODES = Object.freeze([...REGISTRY.codes.map((c) => c.code), ...aliases.keys(), 'busy.lease-fenced']);
 const KNOWN = new Set(ERROR_CODES);
 const PATH_RE = /^[^/#\s]+(\/[^/#\s]+)*$/;
 const CODE_RE = /^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*)+$/;
@@ -20,6 +25,7 @@ export const isRegistered = (code) => typeof code === 'string' && KNOWN.has(code
 
 /** 错误码的退出码：按 errors.json 的前缀表 */
 export function exitCodeOf(code) {
+  code = aliases.get(code) ?? code;
   const hit = REGISTRY.prefixes.find((p) => code.startsWith(p.prefix));
   if (!hit) throw new Error(`错误码 ${code} 的前缀没有登记`);
   return hit.exitCode;
@@ -28,6 +34,7 @@ export function exitCodeOf(code) {
 /** 错误码的 HTTP 状态码：按前缀；notFound 时 404 */
 export function httpStatusOf(code, { notFound = false } = {}) {
   if (notFound) return 404;
+  code = aliases.get(code) ?? code;
   const hit = Object.keys(HTTP_BY_PREFIX).find((p) => code.startsWith(p));
   return hit ? HTTP_BY_PREFIX[hit] : 500;
 }
@@ -101,6 +108,7 @@ export function ok({ data = {}, outputs, diagnostics = [], cost: c, next } = {})
 export function fail(code, message, { hint, data = {}, outputs, diagnostics = [], cost: c, next } = {}) {
   const reg = registeredCode(code);
   const error = { code: reg, message: message || reg, ...(hint ? { hint } : {}) };
+  if (reg === 'CONFLICT_LEASE_STALE') data = { ...data, legacyCode: aliases.get(reg) };
   return { format: 'envelope/0.1', ok: false, exitCode: exitCodeOf(reg), error, outputs: outputsOf(outputs), data, diagnostics: diagnostics.map((d) => diagnostic(d)), cost: cost(c), next: nextOf(next) };
 }
 
@@ -170,3 +178,36 @@ export function fitEnvelope(env, limit, spill) {
 }
 
 export { CODE_RE };
+
+export function createErrorReporter(dataDir, { logger, logStream, onLog }) {
+  const fallback = createLogger({ sink: { write(line) {
+    try { writeSync(2, line); }
+    catch (err) { if (err.code !== 'EPIPE') throw err; }
+  } } });
+  const sink = onLog ? { write(line) { logStream?.write(line); onLog(JSON.parse(line)); } } : logStream;
+  const output = logger ?? (sink ? createLogger({ sink }) : fallback);
+  function record(err, fields) {
+    const message = typeof err?.message === 'string' ? err.message : '';
+    const frames = typeof err?.stack === 'string' ? err.stack.split('\n').slice(message.split('\n').length).filter(line => /^\s+at /.test(line)) : [];
+    const cause = err?.cause instanceof Error ? err.cause.message : err?.cause;
+    const maskTokens = text => text.replace(/bm[aw]_[a-f0-9]{48}/gi, '[已脱敏]');
+    const safe = redactSecrets({ ...fields, message: maskTokens(message), cause: typeof cause === 'string' ? maskTokens(cause) : cause ?? null,
+      stack: maskTokens(frames.join('\n')) || 'stack unavailable' });
+    try { output.write('error', safe.message, safe); }
+    catch { fallback.write('error', '日志写入失败', safe); }
+    return safe;
+  }
+  return async (err, route, filmId, code = 'INTERNAL_BUG') => {
+    const runId = randomUUID();
+    const fields = { runId, filmId: typeof filmId === 'string' && /^[a-z][a-z0-9_-]*$/.test(filmId) ? filmId : null, stage: route?.id ?? 'request', code };
+    const trace = record(err, fields);
+    if (code !== 'INTERNAL_BUG') return;
+    const request = { method: route?.method ?? 'GET', path: route?.path ?? '/', filmId: fields.filmId };
+    const replay = `const e=process.env; const r=await fetch(new URL(e.REPRO_PATH||process.argv[1],e.BEIMING_API_URL),{method:process.argv[2],headers:{authorization:'Bearer '+e.BEIMING_API_TOKEN,'content-type':'application/json'},body:e.REPRO_BODY}); console.log(r.status);`;
+    try {
+      await writeReproBundle(join(dataDir, 'errors', runId), { runId, ir: request, lock: { node: process.version },
+        env: {}, rootUp: '.', trace: [trace], argv: ['node', '--input-type=module', '-e', replay, request.path.replace('/films/{id}', `/films/${fields.filmId ?? '{id}'}`), request.method] });
+    } catch (cause) { record(cause, { ...fields, code: 'REPRO_WRITE_FAILED' }); }
+    return runId;
+  };
+}
