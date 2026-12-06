@@ -192,6 +192,7 @@ function makeIsolatedServerRepo(name) {
   cpSync(join(REPO, 'core'), join(isoRepo, 'core'), { recursive: true });
   cpSync(join(REPO, 'routes/c-style/fonts'), join(isoRepo, 'routes/c-style/fonts'), { recursive: true });
   cpSync(join(REPO, 'package.json'), join(isoRepo, 'package.json'));
+  cpSync(join(REPO, 'packages'), join(isoRepo, 'packages'), { recursive: true });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   for (const dirName of ['engine', 'tools', 'node_modules']) {
     if (existsSync(join(REPO, dirName))) {

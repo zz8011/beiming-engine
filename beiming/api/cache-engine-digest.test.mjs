@@ -13,6 +13,15 @@ import './test.cache-engine-digest.invalidation.mjs';
 
 /* ---------------- 1. engineCodeDigest 与 liveCardsDigest 单元测试 ---------------- */
 
+test('共享 EXR 实现变动使各帧源引擎摘要失效', () => {
+  const root = makeEngineRoot('core-comp-digest');
+  const digest = () => ['three', 'blender', 'core'].map(source => runtime.engineCodeDigest(source, { root }));
+  writeText(root, 'core/comp/exr.mjs', 'export const version = 1;\n');
+  const before = digest();
+  writeText(root, 'core/comp/exr.mjs', 'export const version = 2;\n');
+  digest().forEach((value, index) => assert.notEqual(value, before[index]));
+});
+
 test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => {
   const root = makeEngineRoot('scene-probe-digest');
   const digest = (source) => runtime.engineCodeDigest(source, { root });

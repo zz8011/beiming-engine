@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -12,6 +12,7 @@ import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';
 import { writeExr } from '../verify/exr/exr.mjs';
 import * as comp from './index.mjs';
+import { releasePrivateLutDir, srgbLut1dPath } from './stitch.mjs';
 
 const { CompError, PIECES, SHAPER, bakeAgxLut, escapeFilterValue, framePath, probeMedia, renderRaw, runTool, srgbEncode, stitchGraph, tools, verifyDeliveryBundle } = comp;
 const { composeMixedFilm, renderAnchoredOverlayFrames, measureOverlayAnchorCenter } = comp;
@@ -32,6 +33,26 @@ const FULL_LOCK = json('../kernel/contracts/lock/examples/check-full.json').lock
 const META = json('../kernel/contracts/meta/examples/minimal.json');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const bad = (e) => e instanceof CompError && e.code === 'usage.bad-argument';
+
+test('混合帧质心的参数错误保留 CompError，对外锁外 LUT 路径被拒绝', () => {
+  assert.throws(() => measureOverlayAnchorCenter(new Uint8Array(3), { size: [2, 2] }), bad);
+  for (const name of ['shaperLutPath', 'displayLutPath']) {
+    assert.throws(() => comp.deliver({ view: { [name]: 'external.cube' } }),
+      error => error instanceof CompError && error.code === 'contract.delivery-mismatch');
+  }
+});
+
+test('默认私有查表目录随显式释放或进程退出清理', () => {
+  const path = srgbLut1dPath();
+  assert.ok(existsSync(path));
+  releasePrivateLutDir();
+  assert.equal(existsSync(dirname(path)), false);
+  const source = `import { srgbLut1dPath } from ${JSON.stringify(new URL('./stitch.mjs', import.meta.url).href)}; console.log(srgbLut1dPath());`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.ok(child.stdout.trim().endsWith('.cube'));
+  assert.equal(existsSync(dirname(child.stdout.trim())), false);
+});
 const distance = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
 const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance,
   `${label}: ${actual}, expected ${expected} ± ${tolerance}`);
@@ -169,7 +190,7 @@ function checkDisplacement(t, a, b) {
   t.diagnostic(`Camera A → B displacement px: ${shifts.join(', ')}`);
 }
 
-test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha 与硬切像素', (t) => {
+test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha 与硬切像素', async (t) => {
   const root = workDir(t);
   const view = offlineView(root);
   const size = [64, 64], [w, h] = size;
@@ -178,13 +199,22 @@ test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha
     { id: 'b', in: 2, out: 4, colorRef: 'display', pattern: 'b.%04d.exr', start: 3 },
   ];
   const spec = { shots, size, fps: FPS, view, finish: { grain: 0.02, vignette: 0.1 }, checkFiles: false };
-  // 此摘要取自改造前的图，固定 LUT 路径后可比较每一个字节。
+  // 新默认管线基线（PERF-01 / INV-04）：scene 分支改 zscale 目标尺寸直出（删 xstack+geq），
+  // display 分支改 4096 点 lut1d 查表，默认种子 0 防撞零归一化为 all_seed=1。
   const lutPath = join(HERE, 'stitch.mjs');
-  const legacy = stitchGraph({ ...spec, view: { ...view, lutPath } });
+  const baseline = stitchGraph({ ...spec, view: { ...view, lutPath } });
   const input = (start, pattern) => ['-f', 'image2', '-framerate', FPS, '-start_number', String(start), '-i', pattern];
-  assert.deepEqual(legacy.inputs, [input(0, shots[0].pattern), input(3, shots[1].pattern)]);
-  const baselineFilter = legacy.filter.replace(escapeFilterValue(lutPath), 'beiming/comp/stitch.mjs');
-  assert.equal(sha(baselineFilter), '4091c04bb8b9569812c0c44f8a5c949455af9a4976215ef1ea58d70245be7af3');
+  assert.deepEqual(baseline.inputs, [input(0, shots[0].pattern), input(3, shots[1].pattern)]);
+  let baselineFilter = baseline.filter.replaceAll(escapeFilterValue(lutPath), 'beiming/comp/stitch.mjs');
+  if (baseline.srgbLutPath) baselineFilter = baselineFilter.replaceAll(escapeFilterValue(baseline.srgbLutPath), '<lut:srgb-4096.cube>');
+  // 基线断言靠真实 FFmpeg 能力探测（zscale / lut1d），缺 ffmpeg 时显式标 NEED_FFMPEG 跳过，不静默吐掉
+  await t.test('基线滤镜图逐字锁定（zscale 直出 / 4096 点 lut1d / all_seed=1）', NEED_FFMPEG, () => {
+    assert.doesNotMatch(baselineFilter, /\bxstack=/);
+    assert.match(baselineFilter, /zscale=w=64:h=64:filter=bilinear/);
+    assert.match(baselineFilter, /lut1d=file=<lut:srgb-4096\.cube>:interp=linear/);
+    assert.match(baselineFilter, /noise=all_seed=1:c0s=2:c0f=t/);
+    assert.equal(sha(baselineFilter), '443fc8b71030efb8ee7024d57998a406751893e0edef52962849ed4ddc63ccec');
+  });
   const pattern = join(root, 'mark.%04d.png');
   const graphWith = (overlay, rest = {}) => stitchGraph({ ...spec, ...rest, shots: [{ ...shots[0], overlay }, shots[1]] });
   for (const overlay of [null, [], 'layer', {}, { pattern: 'layer.png' }, { pattern: 'layer.%d.png' },
