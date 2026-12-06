@@ -9,10 +9,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { BUSY_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, withSqliteTx } from './sqlite-runtime.mjs';
+import { BUSY_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, openSqliteWalSync, withSqliteTx } from './sqlite-runtime.mjs';
 
 const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
+test('同步 WAL 连接应用 busy_timeout，关闭可重开', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sync-wal-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { db, close } = openSqliteWalSync(path.join(dir, 'state'), { busyTimeoutMs: 321 });
+  try {
+    assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 321);
+  } finally { close(); }
+});
 test('异步加载期间宿主更换 emitWarning，加载完成后仍保留它', async () => {
   const script = `const { importSqlite } = await import(process.argv[1]);
     const pending = importSqlite();

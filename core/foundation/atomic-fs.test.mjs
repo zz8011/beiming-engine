@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteJson, isAtomicTempName } from './atomic-fs.mjs';
+import { AtomicWriteError, atomicTempPath, atomicWriteFile, atomicWriteFileSync, atomicWriteJson, isAtomicTempName } from './atomic-fs.mjs';
 
 async function tmp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-atomic-'));
@@ -17,6 +17,17 @@ async function tmp(t) {
   return dir;
 }
 const leftovers = async (dir) => (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
+
+test('同步原子写保留权限并清理失败的暂存文件', async t => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'private');
+  atomicWriteFileSync(file, 'first', { mode: 0o600 });
+  atomicWriteFileSync(file, 'second');
+  if (process.platform !== 'win32') assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  assert.throws(() => atomicWriteFileSync(file, {}), AtomicWriteError);
+  assert.equal(await fs.readFile(file, 'utf8'), 'second');
+  assert.deepEqual(await leftovers(dir), []);
+});
 
 test('20 个并发写者写同一个目标：结果恰好是其中一个写者的完整内容，目录里零 .tmp 残片', async (t) => {
   const dir = await tmp(t);

@@ -1,17 +1,34 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { computeFrameCacheKey } from '../jobs/cache.mjs';
 import { openShotCache } from '../jobs/index.mjs';
 import * as pipeline from './pipeline.mjs';
 import * as runtime from './runtime.mjs';
-import { REPO, sha256, noFfmpeg, tmpRoot, lutPath, writeText, makeEngineRoot, singleThreeFilm, dualShotFilm, lockOf, fakePool, firstRed, allReds } from './test.cache-engine-digest.fixtures.mjs';
+import { REPO, sha256, noFfmpeg, tmpRoot, lutPath, writeText, makeEngineRoot, makeIsolatedServerRepo, singleThreeFilm, dualShotFilm, lockOf, fakePool, firstRed, allReds } from './test.cache-engine-digest.fixtures.mjs';
 
 import './test.cache-engine-digest.live.mjs';
 import './test.cache-engine-digest.invalidation.mjs';
 
 /* ---------------- 1. engineCodeDigest 与 liveCardsDigest 单元测试 ---------------- */
+
+test('进程启动后 foundation 固定快照，frame-wire 仅 three 还读取页面版本', async () => {
+  const root = makeIsolatedServerRepo('foundation-frame-wire');
+  const { engineCodeDigest } = await import(pathToFileURL(join(root, 'beiming/api/runtime.mjs')));
+  for (const rel of ['core/foundation/atomic-fs.mjs', 'core/backends/page/frame-wire.mjs']) {
+    const sources = ['three', 'blender', 'core', 'custom'];
+    const prior = sources.map(source => engineCodeDigest(source, { effective: true }));
+    const disk = engineCodeDigest('core');
+    writeText(root, rel, `${readFileSync(join(root, rel), 'utf8')}\n`);
+    assert.notEqual(engineCodeDigest('core'), disk);
+    for (const [index, source] of sources.entries()) {
+      assert.equal(engineCodeDigest(source, { effective: true }) !== prior[index],
+        rel.endsWith('frame-wire.mjs') && source === 'three', `${source} ${rel}`);
+    }
+  }
+});
 
 test('共享 EXR 实现变动使各帧源引擎摘要失效', () => {
   const root = makeEngineRoot('core-comp-digest');

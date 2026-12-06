@@ -6,6 +6,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
+import syncFs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -47,6 +48,48 @@ export function atomicTempPath(targetPath) {
 /** 文件名是否像原子写留下的临时文件（崩溃后清扫用）。 */
 export function isAtomicTempName(name) {
   return /^.+\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name);
+}
+
+export function atomicWriteFileSync(targetPath, data, opts = {}) {
+  const target = resolveTarget(targetPath);
+  const dir = path.dirname(target);
+  if (opts.mkdir) syncFs.mkdirSync(dir, { recursive: true });
+  const temp = atomicTempPath(target);
+  let fd, created = false, stage = 'open';
+  try {
+    const preserve = opts.mode === undefined && !IS_WINDOWS
+      ? syncFs.statSync(target, { throwIfNoEntry: false }) : undefined;
+    fd = syncFs.openSync(temp, 'wx', preserve ? preserve.mode & 0o777 : opts.mode ?? 0o666);
+    created = true;
+    if (preserve) syncFs.fchmodSync(fd, preserve.mode & 0o777);
+    stage = 'write';
+    syncFs.writeFileSync(fd, data, opts.encoding);
+    stage = 'fsync';
+    syncFs.fsyncSync(fd);
+    syncFs.closeSync(fd);
+    fd = undefined;
+    stage = 'rename';
+    for (let attempt = 0; ; attempt++) {
+      try { syncFs.renameSync(temp, target); break; } catch (err) {
+        if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_DELAYS_MS[attempt]);
+      }
+    }
+    created = false;
+    if (!IS_WINDOWS && opts.fsyncDir !== false) {
+      stage = 'fsyncDir';
+      fd = syncFs.openSync(dir, 'r');
+      syncFs.fsyncSync(fd);
+      syncFs.closeSync(fd);
+      fd = undefined;
+    }
+  } catch (cause) {
+    const cleanupErrors = [];
+    if (fd !== undefined) try { syncFs.closeSync(fd); } catch (err) { cleanupErrors.push(err); }
+    if (created) try { syncFs.unlinkSync(temp); } catch (err) { if (err.code !== 'ENOENT') cleanupErrors.push(err); }
+    throw new AtomicWriteError(stage, { target, temp, cause, cleanupErrors });
+  }
+  return target;
 }
 
 async function syncDirectory(dir) {

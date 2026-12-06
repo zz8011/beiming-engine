@@ -82,7 +82,7 @@ export const ENV_SCHEMA = Object.freeze([
   secret('ANTHROPIC_API_KEY', 'agent'), str('CLAUDE_CONFIG_DIR', 'agent'), str('BEIMING_SKIP_CLAUDE_DOCTOR', 'agent'),
   // 评测与实验
   str('BEIMING_EVAL_ROOT', 'eval'), str('BEIMING_EVAL_HOME', 'eval'), str('BEIMING_REQUIRE', 'eval'),
-  bool('BEIMING_CHASSIS_E2E', 'eval'), list('BEIMING_CORE_TEST_PACKS', 'eval'), bool('X5_FULL_MATRIX', 'eval'),
+  bool('BEIMING_CHASSIS_E2E', 'eval'), bool('BEIMING_DUAL_HOST', 'eval'), list('BEIMING_CORE_TEST_PACKS', 'eval'), bool('X5_FULL_MATRIX', 'eval'),
   // 第三方工具
   bool('CARGO_NET_OFFLINE', 'vendor'), str('COMFY_URL', 'vendor'),
   // 只在测试与夹具里用

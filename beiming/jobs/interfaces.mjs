@@ -13,19 +13,22 @@ import { URL } from 'node:url';
 import { canonicalJson } from './cache.mjs';
 import { isPlainObject, withFileLock } from './ledger.mjs';
 import { atomicWrite, retrySharing } from './workspace.mjs';
+import { leaseFenceMatches } from './remote.mjs';
 
 const { structuredClone } = globalThis;
 
 const REGISTRY = JSON.parse(fs.readFileSync(new URL('../kernel/contracts/errors/errors.json', import.meta.url), 'utf8'));
 const REGISTERED = new Set(REGISTRY.codes.map((entry) => entry.code));
+REGISTERED.add('CONFLICT_LEASE_STALE');
+REGISTERED.add('busy.lease-fenced');
 const HTTP_BY_PREFIX = { 'usage.': 400, 'auth.': 403, 'contract.': 422, 'busy.': 409, 'env.': 503, 'timeout.': 504, 'failure.': 500 };
 
 export const isRegisteredCode = (code) => typeof code === 'string' && REGISTERED.has(code);
-const prefixOf = (code) => (typeof code === 'string' ? REGISTRY.prefixes.find((entry) => code.startsWith(entry.prefix)) : undefined);
+const prefixOf = (code) => (typeof code === 'string' ? REGISTRY.prefixes.find((entry) => (code === 'CONFLICT_LEASE_STALE' ? 'busy.lease-fenced' : code).startsWith(entry.prefix)) : undefined);
 /** 错误码对到的退出码：照 errors.json 的前缀表；不是字符串或前缀没登记的码按运行失败计（1），不抛裸 TypeError */
 export const exitCodeOf = (code) => prefixOf(code)?.exitCode ?? 1;
 /** 错误码对到的 HTTP 状态：照信封层（beiming/api/envelope.mjs）的前缀表；认不出的码按 500 */
-export const httpStatusOf = (code) => (typeof code === 'string' ? HTTP_BY_PREFIX[Object.keys(HTTP_BY_PREFIX).find((prefix) => code.startsWith(prefix))] : undefined) ?? 500;
+export const httpStatusOf = (code) => HTTP_BY_PREFIX[prefixOf(code)?.prefix] ?? 500;
 
 /** 控制面接口的错误：code 是登记过的码，其余字段（latestRev、status 这类）原样挂在错误上 */
 export class JobInterfaceError extends Error {
@@ -544,17 +547,8 @@ function mergeArtifacts(existing, incoming) {
 }
 
 /**
- * QueueDriver 的本地默认实现：工作节点主动拉取，拿到的是有时限的租约。
- *   enqueue(envelope) → { jobId, deduplicated, state, attempt }   必填 idempotencyKey、pool、lane、capsRequired、localityGroup、maxWallMs；可选 payload、maxAttempts
- *   claim({ workerId, pools, lanes, caps, localityGroup, leaseMs }) → Lease | null   先收回过期租约，再按入队顺序取第一个匹配的作业
- *   heartbeat(leaseId, { progress, partialArtifacts, extendMs }) → Lease             合并中间产物、顺延到期时刻
- *   complete(leaseId, outcome) → 作业快照        fail(leaseId, error, { retryable }) → 作业快照
- *   reapExpiredLeases() → { reaped: [{ jobId, leaseId, attempt, nextState }] }        getJob(jobId) → 快照 | null；listJobs({ state }) → 快照数组
- * Lease 是 { leaseId, jobId, attempt, workerId, expiresAt, envelope, partialArtifacts }。租约号对不上、已被收回或 clock() 已过 expiresAt 的心跳与提交一律报
- * busy.lease-expired，状态不动。重试回队（还有轮次）的作业排到队尾并保留 partialArtifacts 供断点续渲。
- * queueDir 给了就持久化到 <queueDir>/queue.json：每次状态迁移在跨进程文件锁里做，先读盘上最新的一份、迁移、落盘，再换内存表，
- * 写不进去时内存原样不动；同一目录开着的多个实例（或多个进程）互相看得见，不会各写各的把对方盖掉。读操作每次读盘上最新的一份。
- * 不给 queueDir 就是纯内存。等锁超过 lockTimeoutMs（毫秒，默认 10 秒）报 busy.rev-conflict。
+ * QueueDriver 的租约持有者以 leaseId、单调增长的 epoch 提交心跳与结果。
+ * queueDir 下的 queue.json 在跨进程锁内读取、校验、原子替换。旧客户端只带 leaseId 时沿用 busy.lease-expired。
  */
 export function createLocalPullQueue(queueDir = null, { clock = () => Date.now(), defaultLeaseMs = 30_000, maxAttempts = 3, lockTimeoutMs: timeoutMs = 10_000 } = {}) {
   need(positive(defaultLeaseMs) && positive(maxAttempts), 'defaultLeaseMs 与 maxAttempts 必须是正安全整数。');
@@ -593,15 +587,17 @@ export function createLocalPullQueue(queueDir = null, { clock = () => Date.now()
   }
   const read = () => (file ? loadTable() : jobs);
   const envelopeOf = (job) => ({ pool: job.spec.pool, lane: job.spec.lane, capsRequired: [...job.spec.capsRequired], localityGroup: job.spec.localityGroup, maxWallMs: job.spec.maxWallMs, payload: structuredClone(job.spec.payload), maxAttempts: job.maxAttempts });
-  const leaseView = (job) => ({ leaseId: job.lease.leaseId, jobId: job.jobId, attempt: job.lease.attempt, workerId: job.lease.workerId, expiresAt: job.lease.expiresAt, envelope: envelopeOf(job), partialArtifacts: structuredClone(job.partialArtifacts) });
+  const leaseView = (job) => ({ leaseId: job.lease.leaseId, jobId: job.jobId, epoch: job.attempt, fencingToken: job.attempt, attempt: job.lease.attempt, workerId: job.lease.workerId, expiresAt: job.lease.expiresAt, envelope: envelopeOf(job), partialArtifacts: structuredClone(job.partialArtifacts) });
   // 对外的作业快照不带租约号：拿着租约号的人才能交心跳和结果。
   const snapshot = (job) => ({ jobId: job.jobId, state: job.state, attempt: job.attempt, maxAttempts: job.maxAttempts, envelope: envelopeOf(job), partialArtifacts: structuredClone(job.partialArtifacts), lease: job.lease ? { workerId: job.lease.workerId, attempt: job.lease.attempt, expiresAt: job.lease.expiresAt, progress: structuredClone(job.lease.progress) } : null, outcome: structuredClone(job.outcome), lastError: structuredClone(job.lastError), enqueuedAt: job.enqueuedAt, updatedAt: job.updatedAt });
   const expired = (leaseId) => new JobInterfaceError('busy.lease-expired', '租约已过期或已被收回，拒绝迟到的心跳或提交。', { leaseId });
   // 活跃且未过期的租约才认；认不出就抛，调用方不得再动状态。
-  function activeLease(table, leaseId) {
+  function activeLease(table, leaseId, ...fences) {
     need(nonEmpty(leaseId), 'leaseId 必须是非空字符串。');
     const job = [...table.values()].find((candidate) => candidate.lease?.leaseId === leaseId);
-    if (!job || now() > job.lease.expiresAt) throw expired(leaseId);
+    const active = job && now() <= job.lease.expiresAt;
+    if (!fences.every(fence => leaseFenceMatches(fence, active ? job.attempt : null))) throw new JobInterfaceError('CONFLICT_LEASE_STALE', '租约轮次已失效', { status: 409, legacyCode: 'busy.lease-fenced' });
+    if (!active) throw expired(leaseId);
     return job;
   }
   // 回到队尾：删掉再插，后面的作业先被领。
@@ -660,11 +656,11 @@ export function createLocalPullQueue(queueDir = null, { clock = () => Date.now()
         return { table: next, value: leaseView(next.get(match.jobId)) };
       });
     },
-    async heartbeat(leaseId, { progress, partialArtifacts = [], extendMs } = {}) {
+    async heartbeat(leaseId, { progress, partialArtifacts = [], extendMs, ...fence } = {}) {
       if (extendMs !== undefined) need(positive(extendMs), 'extendMs 必须是正安全整数。');
       need(nonEmpty(leaseId), 'leaseId 必须是非空字符串。');
       return mutate((table) => {
-        const job = activeLease(table, leaseId);
+        const job = activeLease(table, leaseId, fence);
         const at = now();
         const nextProgress = progress === undefined ? job.lease.progress : canonical(progress, 'progress');
         const lease = { ...job.lease, expiresAt: at + (extendMs ?? job.lease.leaseMs), progress: nextProgress };
@@ -672,18 +668,18 @@ export function createLocalPullQueue(queueDir = null, { clock = () => Date.now()
         return { table: next, value: leaseView(next.get(job.jobId)) };
       });
     },
-    async complete(leaseId, outcome = {}) {
+    async complete(leaseId, outcome = {}, fence) {
       need(nonEmpty(leaseId), 'leaseId 必须是非空字符串。');
       return mutate((table) => {
-        const job = activeLease(table, leaseId);
+        const job = activeLease(table, leaseId, fence, outcome);
         const next = new Map(table).set(job.jobId, { ...job, state: 'succeeded', lease: null, outcome: canonical(outcome, 'outcome'), updatedAt: now() });
         return { table: next, value: snapshot(next.get(job.jobId)) };
       });
     },
-    async fail(leaseId, error, { retryable = false } = {}) {
+    async fail(leaseId, error, { retryable = false, ...fence } = {}) {
       need(nonEmpty(leaseId), 'leaseId 必须是非空字符串。');
       return mutate((table) => {
-        const job = activeLease(table, leaseId);
+        const job = activeLease(table, leaseId, fence);
         const again = retryable === true && job.attempt < job.maxAttempts;
         const at = now();
         const next = { ...job, state: again ? 'queued' : 'failed', lease: null, lastError: { ...describeError(error), retryable: again, attempt: job.attempt, at }, updatedAt: at };

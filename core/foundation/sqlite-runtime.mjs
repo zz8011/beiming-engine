@@ -26,17 +26,48 @@ export class SqliteRuntimeError extends Error {
 }
 
 let sqliteModulePromise = null;
-
-/** 加载 node:sqlite；并发调用共享一次加载，只屏蔽已知的实验特性警告，失败后允许重试。 */
-export function importSqlite() {
-  if (sqliteModulePromise) return sqliteModulePromise;
-  const original = process.emitWarning;
-  const filtered = function filtered(warning, ...rest) {
+function filterSqliteWarning(original) {
+  return function filtered(warning, ...rest) {
     const text = typeof warning === 'string' ? warning : warning?.message;
     const warnType = typeof rest[0] === 'string' ? rest[0] : rest[0]?.type;
     if (warnType === 'ExperimentalWarning' && SQLITE_WARNING.test(text ?? '')) return undefined;
     return original.call(process, warning, ...rest);
   };
+}
+
+export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS } = {}) {
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) throw new RangeError('invalid busyTimeoutMs');
+  const original = process.emitWarning;
+  let sqlite;
+  try {
+    process.emitWarning = filterSqliteWarning(original);
+    sqlite = process.getBuiltinModule('node:sqlite');
+  } finally { process.emitWarning = original; }
+  if (!sqlite) throw new SqliteRuntimeError('ENV_NODE_VERSION', '需要 Node 22.5 或更高版本');
+  const deadline = performance.now() + busyTimeoutMs;
+  for (;;) {
+    const db = new sqlite.DatabaseSync(file);
+    try {
+      db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+      if (file !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') {
+        if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode !== 'wal') {
+          throw new SqliteRuntimeError('SQLITE_WAL_UNAVAILABLE', '无法启用 WAL');
+        }
+      }
+      db.exec('PRAGMA synchronous = NORMAL');
+      return { db, close: () => db.close() };
+    } catch (err) {
+      db.close();
+      if (!isSqliteBusy(err) || performance.now() >= deadline) throw err;
+    }
+  }
+}
+
+/** 加载 node:sqlite；并发调用共享一次加载，只屏蔽已知的实验特性警告，失败后允许重试。 */
+export function importSqlite() {
+  if (sqliteModulePromise) return sqliteModulePromise;
+  const original = process.emitWarning;
+  const filtered = filterSqliteWarning(original);
   process.emitWarning = filtered;
   const pending = (async () => {
     try {

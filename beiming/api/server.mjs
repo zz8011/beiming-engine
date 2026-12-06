@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pipeline } from 'node:stream/promises';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -20,7 +20,7 @@ import { searchAssets, uploadRef } from './assets.mjs';
 import { identify, authorize, issueWorkspaceToken } from './auth.mjs';
 import { artifactUrl } from './client.mjs';
 import { matchRoute, ROUTES } from './contract.mjs';
-import { ApiError, estimateTokens, fail, fitEnvelope, httpStatusOf, isRegistered, ok } from './envelope.mjs';
+import { ApiError, createErrorReporter, estimateTokens, fail, fitEnvelope, httpStatusOf, isRegistered, ok } from './envelope.mjs';
 import { candidate, fixesIntoOps, hasStoredPath, scaffold, unknownKeyFixes, wholeFilmPatch } from './films.mjs';
 import { guideData } from './guide.mjs';
 import { DEFAULT_STOP_TIMEOUT_MS } from '../host/page/host.mjs';
@@ -276,7 +276,7 @@ function jobResult(work, id, job) {
  * 可选依赖全部省略时与从前完全一样：store（兼容 createStore(dataDir) 的对象）、artifacts（ArtifactStore）、queue（QueueDriver，如 createLocalPullQueue）、
  * registry / sourceRegistry（ExecutorRegistry，帧源池按它取执行器）、infer（推理客户端）、hooks（PolicyHook：beforeEnqueue / resolvePoolTarget / afterSettle）。
  */
-export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1', port = 0, localTrusted = false, reviewer, scheduler, delegate = {}, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS, onUsageCheckpoint, ...deps } = {}) {
+export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1', port = 0, localTrusted = false, reviewer, scheduler, delegate = {}, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS, onUsageCheckpoint, logger, logStream, onLog, ...deps } = {}) {
   const injected = checkDeps(deps);
   const { hooks } = injected;
   const env = process.env;
@@ -289,6 +289,7 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
   // 注入了 store 时，令牌、LUT 这些跟着 store 的目录走
   if (typeof injected.store?.dataDir === 'string') dataDir = resolve(injected.store.dataDir);
   const store = injected.store ?? createStore(dataDir);
+  const reportError = createErrorReporter(dataDir, { logger, logStream, onLog });
   const injectedDeps = { ...injected, store };
   const library = loadCardLibrary();
   const cards = Object.fromEntries(Object.entries(library).map(([id, item]) => [id, item.card]));
@@ -336,7 +337,7 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
   };
 
   async function commit(id, film, rev, files = {}) {
-    return store.commit(id, film, rev, { files, library: loadCardLibrary(), lut: await ensureLut(dataDir), chain: hasSceneShots(film.shots) ? await ensureViewChain(dataDir) : null });
+    return store.commit(id, film, rev, { expectedRev: rev - 1, files, library: loadCardLibrary(), lut: await ensureLut(dataDir), chain: hasSceneShots(film.shots) ? await ensureViewChain(dataDir) : null });
   }
 
   async function createFilm(body, who, bearer) {
@@ -672,15 +673,8 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
           const file = store.workspace(id).resolve(`deliver/${match.params.name}`);
           const stat = statSync(file, { throwIfNoEntry: false });
           if (!stat?.isFile()) throw missing('产物文件不存在');
-          const contentType = /\.(json|lock)$/i.test(file)
-            ? 'application/json; charset=utf-8'
-            : /\.png$/i.test(file)
-              ? 'image/png'
-              : /\.jpe?g$/i.test(file)
-                ? 'image/jpeg'
-                : /\.webp$/i.test(file)
-                  ? 'image/webp'
-                  : 'application/octet-stream';
+          const contentType = ({ '.json': 'application/json; charset=utf-8', '.lock': 'application/json; charset=utf-8',
+            '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' })[extname(file).toLowerCase()] ?? 'application/octet-stream';
           res.writeHead(200, { 'content-type': contentType, 'content-length': stat.size, 'cache-control': 'private, no-store' });
           await pipeline(createReadStream(file), res);
           return;
@@ -708,6 +702,9 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
         const tokens = Number.isFinite(e?.ledgerCost?.tokens) ? e.ledgerCost.tokens : 0;
         const usageIncomplete = e?.ledgerCost?.usageComplete === false;
         const costGap = typeof e?.ledgerCost?.costGap === 'string' ? e.ledgerCost.costGap : null;
+        const registered = isRegistered(e?.code);
+        const unexpected = !registered && !(e instanceof TypeError) && !(e instanceof ApiError);
+        if (unexpected) await reportError(e, route, id);
         if (res.headersSent || res.destroyed) {
           if (id && (frames > 0 || gpuSeconds > 0 || tokens > 0 || usageIncomplete)) {
             const wallMs = Math.round(monotonicMs() - start);
@@ -716,15 +713,15 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
                 step: route.id, ok: false, wallMs, gpuSeconds, tokens: 0, modelTokens: tokens, frames,
                 ...(usageIncomplete ? { usageComplete: false, ...(costGap ? { costGap } : {}) } : {}),
               });
-            } catch {
+            } catch (error) {
+              await reportError(error, route, id, 'LEDGER_WRITE_FAILED');
               if (route.id === 'review') work.recordLedgerWriteGap(id, { step: route.id, reviewId, frames, gpuSeconds });
             }
           }
           return;
         }
-        const registered = isRegistered(e?.code);
-        const code = registered ? e.code : 'usage.bad-argument';
-        status = e?.status ?? (registered || e instanceof TypeError ? httpStatusOf(code) : 500);
+        const code = unexpected ? 'INTERNAL_BUG' : registered ? e.code : 'usage.bad-argument';
+        status = unexpected ? 500 : e?.status ?? httpStatusOf(code);
         const exposeDetails = status !== 500 || e instanceof ApiError;
         result = {
           ok: false, code, message: status === 500 ? '服务端处理失败' : e?.message,
@@ -767,7 +764,8 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
             step: route.id, ok: env.ok, wallMs, gpuSeconds: result.gpuSeconds ?? 0, tokens: env.cost.tokens, modelTokens: result.tokens ?? 0, frames: result.frames ?? 0,
             ...(result.usageComplete === false ? { usageComplete: false, ...(result.costGap ? { costGap: result.costGap } : {}) } : {}),
           });
-        } catch {
+        } catch (error) {
+          await reportError(error, route, id, 'LEDGER_WRITE_FAILED');
           if (route.id === 'review' && ((result.frames ?? 0) > 0 || (result.gpuSeconds ?? 0) > 0 || result.usageComplete === false)) {
             work.recordLedgerWriteGap(id, { step: route.id, reviewId, frames: result.frames ?? 0, gpuSeconds: result.gpuSeconds ?? 0 });
           }

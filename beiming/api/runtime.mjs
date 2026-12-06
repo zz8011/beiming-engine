@@ -3,7 +3,8 @@
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tools as compTools, bakeAgxLut, ensureViewChain as ensureChainDir, SHAPER } from '../comp/index.mjs';
@@ -144,11 +145,13 @@ const isKernelEvalMjs = (rel) => rel.startsWith('beiming/kernel/eval/') && rel.e
 const isPackagesAudioMjs = (rel) => rel.startsWith('packages/audio/') && rel.endsWith('.mjs');
 const isCoreKernelMjs = (rel) => rel.startsWith('core/kernel/') && rel.endsWith('.mjs');
 const isCoreCompMjs = (rel) => rel.startsWith('core/comp/') && rel.endsWith('.mjs');
-const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || isPackagesAudioMjs(rel) || isCoreKernelMjs(rel) || isCoreCompMjs(rel)
+const isFoundationMjs = (rel) => rel.startsWith('core/foundation/') && rel.endsWith('.mjs');
+const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || isPackagesAudioMjs(rel) || isCoreKernelMjs(rel) || isCoreCompMjs(rel) || isFoundationMjs(rel)
   || NODE_ONLY_ESM_EXACT.has(rel) || DUAL_LOADED_THREE_EXACT.has(rel) || BLENDER_PROBE_DEPS.has(rel);
 // 仅在 Node 进程静态加载、不被浏览器/子进程按请求从磁盘现读的 ESM 文件
 const isNodeOnlyEsmRel = (source, rel) => (
-  NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || isCoreCompMjs(rel) || (source !== 'three' && (isKernelEvalMjs(rel) || isCoreKernelMjs(rel)))
+  NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || isCoreCompMjs(rel) || isFoundationMjs(rel)
+  || (source !== 'three' && (rel === 'core/backends/page/frame-wire.mjs' || isKernelEvalMjs(rel) || isCoreKernelMjs(rel)))
   || (source === 'blender' && BLENDER_PROBE_DEPS.has(rel))
 );
 // 同时被 Node 启动静态导入且被页面宿主按请求从磁盘读给浏览器的双端加载文件（three 帧源）
@@ -164,7 +167,7 @@ function runtimeFileDigest(abs) {
 // 启动期只读快照：本 Node 进程静态导入并缓存在 ESM 模块表中的运行时文件摘要（仅在 effective=true 且 root===REPO 时用于标识本进程实际产出的像素版本）
 const LOADED_IN_PROCESS_DIGESTS = (() => {
   const map = new Map();
-  for (const dir of ['beiming/kernel/eval', 'core/kernel', 'core/comp', 'core/backends', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
+  for (const dir of ['beiming/kernel/eval', 'core/kernel', 'core/comp', 'core/backends', 'core/foundation', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
     for (const item of collectRuntimeFiles(join(REPO, dir), REPO)) {
       if (isTrackedInProcessRel(item.rel)) {
         map.set(item.rel, Object.freeze(runtimeFileDigest(item.abs)));
@@ -383,10 +386,7 @@ export function ensureLut(dataDir) {
   if (!lutPromises.has(fbPath)) {
     lutPromises.set(fbPath, (async () => {
       if (!existsSync(fbPath)) {
-        mkdirSync(dirname(fbPath), { recursive: true });
-        const tmp = `${fbPath}.tmp`;
-        writeFileSync(tmp, analyticAgxCube());
-        renameSync(tmp, fbPath);
+        await atomicWriteFile(fbPath, analyticAgxCube(), { mkdir: true });
       }
       return { path: fbPath, sha256: `sha256:${sha256(readFileSync(fbPath))}`, fallback: true };
     })().catch((e) => { lutPromises.delete(fbPath); throw e; }));
