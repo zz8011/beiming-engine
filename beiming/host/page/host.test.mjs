@@ -92,6 +92,27 @@ test('静态服务只放行本系统的代码、three 和锁定的字体（含 r
   }
 });
 
+test('静态服务放行 core/kernel 数学核，非法路径与非 JS 模块仍为 404', async (t) => {
+  for (const name of ['time.mjs', 'interp.mjs']) {
+    assert.match(resolveServed(`/core/kernel/${name}`), new RegExp(`core[\\\\/]kernel[\\\\/]${name.replace('.', '\\.')}$`));
+  }
+  const server = await startServer();
+  t.after(() => server.close());
+  for (const name of ['time.mjs', 'interp.mjs']) {
+    const res = await fetch(`${server.origin}/core/kernel/${name}`);
+    assert.equal(res.status, 200, name);
+    assert.match(res.headers.get('content-type'), /^text\/javascript/);
+    assert.match(await res.text(), /export /, name);
+  }
+  for (const bad of [
+    '/core/kernel/time.js.map', '/core/kernel/README.md', '/core/kernel/time.txt',
+    '/core/kernel/%2e%2e/api/runtime.mjs', '/core/kernel/%2e%2e/%2e%2e/package.json',
+  ]) {
+    assert.equal(resolveServed(bad), null, bad);
+    assert.equal((await fetch(server.origin + bad)).status, 404, bad);
+  }
+});
+
 test('静态服务照真实路径再判一遍：放行目录里的符号链接指到目录外面的、文件不存在的都是 404', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'beiming-host-'));
   t.after(() => rm(root, { recursive: true, force: true }));
