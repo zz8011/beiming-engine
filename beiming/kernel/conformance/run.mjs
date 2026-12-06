@@ -19,7 +19,7 @@ import { hold } from '../eval/time.mjs';
 import { boxOfIds, centroid, diffLayers, dist, expectedLayers, iou, linearError, predictAccumulation, readLayer } from './compare.mjs';
 import { readObservation } from './fixtures/observe.js';
 import { effectiveShutter, linearErrBlocked, metaCheck, shotCheck, sourceCheck, timeCheck } from './records.mjs';
-import { scanFiles, shotFiles, sourceFiles } from './scan.mjs';
+import { renderSourceFiles, scanFiles, shotFiles } from './scan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '../../..');
@@ -421,7 +421,7 @@ for (const one of shots) {
 // ---------- 静态扫描 ----------
 // 渲染路径：帧源、宿主、求值核的全部文件，加各镜头从入口追到的文件（并起来扫，归 T2、T11）；镜头核对记录的扫描每个镜头各扫各的，在出帧时已经扫了
 const scans = {
-  path: scanFiles(REPO, [...new Set([...sourceFiles(REPO, ['beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page']), ...shots.flatMap((one) => one.files)])], CLOCK),
+  path: scanFiles(REPO, [...new Set([...renderSourceFiles(REPO), ...shots.flatMap((one) => one.files)])], CLOCK),
 };
 
 // ---------- 核对记录：先写出来，再交给校验器 ----------

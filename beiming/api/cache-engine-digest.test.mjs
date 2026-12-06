@@ -22,6 +22,39 @@ test('共享 EXR 实现变动使各帧源引擎摘要失效', () => {
   digest().forEach((value, index) => assert.notEqual(value, before[index]));
 });
 
+test('digest manifest covers every runtime directory, file, and exclusion by source', () => {
+  const root = makeEngineRoot('manifest');
+  const sharedDirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
+  const probe = ['beiming/sources/scene-probe-plan.mjs', 'beiming/sources/scene-probe-measure.mjs'];
+  const cases = [
+    ['three', ['beiming/sources/three', 'beiming/host/page'], probe],
+    ['blender', ['beiming/sources/blender'], [...probe, 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
+    ['custom', ['beiming/sources/custom'], []],
+    ['../invalid', [], []],
+  ];
+  const excluded = ['packages/audio/bench.mjs', 'core/backends/bench.mjs', 'core/backends/bench-sender.mjs',
+    'packages/audio/meter.TEST.js', 'packages/audio/notes.MD',
+    ...['out', '__pycache__', '.git', 'node_modules'].map(dir => `packages/audio/${dir}/nested.js`)];
+  assert.deepEqual(runtime.engineCodeExclusions, {
+    dirs: ['out', '__pycache__', '.git', 'node_modules'], paths: ['packages/audio/bench.mjs', 'core/backends/bench.mjs'],
+    names: [/\.test\./i, /\.md$/i, /^bench.*\.mjs$/i],
+  });
+  for (const [source, dirs, files] of cases) {
+    const digest = () => runtime.engineCodeDigest(source, { root });
+    assert.deepEqual(runtime.engineCodeDirs(source).sort(), [...sharedDirs, ...dirs].sort());
+    assert.deepEqual(runtime.engineCodeFiles(source).sort(), ['beiming/comp/audio.mjs', ...files].sort());
+    const included = [...runtime.engineCodeDirs(source).map(dir => `${dir}/sentinel.mjs`), ...runtime.engineCodeFiles(source)];
+    for (const [paths, changes] of [[included, true], [excluded, false]]) {
+      for (const path of paths) {
+        writeText(root, path, 'first');
+        const before = digest();
+        writeText(root, path, 'second');
+        assert.equal(digest() !== before, changes, `${source} ${path}`);
+      }
+    }
+  }
+});
+
 test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => {
   const root = makeEngineRoot('scene-probe-digest');
   const digest = (source) => runtime.engineCodeDigest(source, { root });

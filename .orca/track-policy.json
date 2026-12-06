@@ -8,7 +8,7 @@
     "2-round-breaker",
     "high-ticket-creative"
   ],
-  "redline_regex": "beiming/(kernel|api|jobs|sources/core)|auth|secret|cred|token|schema|migration|lock|policy|errors\\.json|shader|wgsl|gpu|cuda|metal|\\.github/workflows|tests/ci/(shards|ci-plan|ci-filter)",
+  "redline_regex": "^core/kernel/|beiming/(kernel|api|jobs|sources/core)|auth|secret|cred|token|schema|migration|lock|policy|errors\\.json|shader|wgsl|gpu|cuda|metal|\\.github/workflows|tests/ci/(shards|ci-plan|ci-filter)",
   "semantic_triggers": [
     { "id": "unref", "pattern": "\\.unref\\(\\)", "note": "句柄引用计数变化会改资源释放时机" },
     { "id": "timer-process-lifecycle", "pattern": "setTimeout|setInterval|setImmediate|process\\.(on|once|exit)|SIG[A-Z]+|AbortController", "note": "定时器与进程生命周期" },

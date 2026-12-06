@@ -19,7 +19,7 @@ import { getList } from '../host/page/cards-probe.shot.js';
 import { loadCards, startSource } from '../host/page/host.mjs';
 import { readObservation } from '../kernel/conformance/fixtures/observe.js';
 import { metaCheck, shotCheck, sourceCheck, timeCheck } from '../kernel/conformance/records.mjs';
-import { scanFiles, shotFiles, sourceFiles } from '../kernel/conformance/scan.mjs';
+import { renderSourceFiles, scanFiles, shotFiles } from '../kernel/conformance/scan.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable, renderingOf, shotInput } from '../kernel/eval/input.mjs';
 import { stream, streamName } from '../kernel/eval/rng.mjs';
@@ -386,7 +386,7 @@ function ledger({ film, lock, filmDir, root }) {
     }
     const holds = [];
     for (let f = 0; f < 8; f++) for (let n = 1; n <= 3; n++) holds.push({ f, n, result: hold(f, n) });
-    const path = scanFiles(REPO, [...new Set([...sourceFiles(REPO, ['beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', 'beiming/cards']), ...shots.flatMap((o) => o.files)])], [{ path: 'beiming/host/page/clock.js', call: ['performance', 'now'].join('.') }]);
+    const path = scanFiles(REPO, [...new Set([...renderSourceFiles(REPO, ['beiming/cards']), ...shots.flatMap((o) => o.files)])], [{ path: 'beiming/host/page/clock.js', call: ['performance', 'now'].join('.') }]);
     const obs = { film, caps: source.caps(), lock, holds, scans: { path }, shots };
     const out = { 'time-check': timeCheck(obs), 'events-check': { format: 'events-check/0.1', events, film } };
     for (const o of shots) Object.assign(out, { [`${o.shot.id}.shot-check`]: shotCheck(obs, o), [`${o.shot.id}.source-check`]: sourceCheck(obs, o), [`${o.shot.id}.meta-check`]: metaCheck(obs, o) });

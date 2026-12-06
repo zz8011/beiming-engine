@@ -93,6 +93,15 @@ test('静态服务只放行本系统的代码、three 和锁定的字体（含 r
 });
 
 test('静态服务放行 core/kernel 数学核，非法路径与非 JS 模块仍为 404', async (t) => {
+  const repo = await mkdtemp(join(tmpdir(), 'beiming-kernel-assets-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await mkdir(join(repo, 'core/kernel'), { recursive: true });
+  for (const ext of ['js', 'mjs', 'json', 'woff2']) await writeFile(join(repo, `core/kernel/asset.${ext}`), 'asset');
+  const fixture = await startServer(repo);
+  t.after(() => fixture.close());
+  for (const [ext, status] of [['js', 200], ['mjs', 200], ['json', 404], ['woff2', 404]]) {
+    assert.equal((await fetch(`${fixture.origin}/core/kernel/asset.${ext}`)).status, status, ext);
+  }
   for (const name of ['time.mjs', 'interp.mjs']) {
     assert.match(resolveServed(`/core/kernel/${name}`), new RegExp(`core[\\\\/]kernel[\\\\/]${name.replace('.', '\\.')}$`));
   }

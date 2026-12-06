@@ -367,19 +367,21 @@ test('R1【甲】#2：deliver 拒绝为新版引擎或字体产出的像素盖�
   assert.equal(bundleLock3.sources.three.image, isoRuntime.threeImage({ effective: true }));
   assert.notEqual(bundleLock3.sources.three.image, bundleLock.sources.three.image);
 });
-test('core/comp 热改保留启动快照，新进程采用更新后的磁盘摘要', async () => {
-  const repo = makeIsolatedServerRepo('core-comp-snapshot');
+for (const [file, frameSource] of [
+  ['core/comp/exr.mjs', 'three'], ['core/kernel/time.mjs', 'blender'], ['beiming/comp/audio.mjs', 'three'],
+]) test(`${file} 热改保留启动快照，新进程采用更新后的磁盘摘要`, async () => {
+  const repo = makeIsolatedServerRepo(file.replaceAll('/', '-'));
   const runtimeUrl = pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href;
   const { engineCodeDigest } = await import(runtimeUrl);
-  const effective = () => engineCodeDigest('three', { effective: true });
+  const effective = () => engineCodeDigest(frameSource, { effective: true });
   const initial = effective();
-  assert.equal(initial, engineCodeDigest('three'));
-  writeFileSync(join(repo, 'core/comp/exr.mjs'), '\n// revised EXR module\n', { flag: 'a' });
-  const disk = engineCodeDigest('three', { effective: false });
+  assert.equal(initial, engineCodeDigest(frameSource));
+  writeFileSync(join(repo, file), '\n// revised module\n', { flag: 'a' });
+  const disk = engineCodeDigest(frameSource, { effective: false });
   assert.notEqual(disk, initial);
   assert.equal(effective(), initial);
   const source = `import { engineCodeDigest } from ${JSON.stringify(runtimeUrl)};
-    console.log(engineCodeDigest('three', { effective: true }));`;
+    console.log(engineCodeDigest(${JSON.stringify(frameSource)}, { effective: true }));`;
   const fresh = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', timeout: 15000 });
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(fresh.stdout.trim(), disk);

@@ -64,6 +64,7 @@ test('非法策略逐条报错：缺文件、坏 JSON、错类型、坏正则、
     [d => { d.track1.max_loc = 251; }, 'track1.max_loc'],
     [d => { d.track1.max_imports = 4; }, 'track1.max_imports'],
     [d => { d.redline_regex = 'beiming/(kernel|api)'; }, 'redline_regex 被弱化'],
+    [d => { d.redline_regex = `^(?!core/kernel/)(?:${d.redline_regex})`; }, 'core/kernel/time.mjs'],
     [d => { d.track3_whitelist = []; }, 'track3_whitelist'],
     [d => { d.redline_regex = 'beiming/(kernel'; }, 'redline_regex 不是合法正则'],
     [d => { d.semantic_triggers[0].pattern = '('; }, 'semantic_triggers[0].pattern 不是合法正则'],
