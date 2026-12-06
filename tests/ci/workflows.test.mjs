@@ -184,9 +184,9 @@ test('工作流里状态检查函数（cancelled / always / success / failure）
   assert.deepEqual(bad, [], `GitHub Actions 状态检查函数禁止出现在非 if: 表达式中：\n${bad.join('\n')}`);
 });
 
-test('ci.yml：十一个 job 都在（含路径过滤 filter、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
+test('ci.yml：十二个 job 都在（含路径过滤 filter、Rust 内核 rust、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['filter', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths']);
+  assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths']);
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
   assert.match(jobs.filter, /fetch-depth: 0\b/);
   assert.match(jobs.filter, /CI_FULL_ONLY: \$\{\{ vars\.CI_FULL_ONLY \}\}/);
@@ -1884,7 +1884,7 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
   for (const jobName of ['filter', 'check']) {
     assert.strictEqual(checkoutOf(jobName).with?.['fetch-depth'], 0, `${jobName} 依赖完整历史，fetch-depth 必须严格为 0`);
   }
-  for (const jobName of ['unit-node24', 'env-smoke-matrix']) {
+  for (const jobName of ['rust', 'unit-node24', 'env-smoke-matrix']) {
     assert.strictEqual(checkoutOf(jobName).with?.['fetch-depth'], 1, `${jobName} 零 git 历史依赖，fetch-depth 应为 1`);
   }
   const matrixSpecs = [
@@ -1903,6 +1903,24 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
       assert.strictEqual(evalMatrixPartExpr(depthExpr, leg.part), 1, `${jobName} (${leg.part}) 零历史依赖，fetch-depth 应求值为 1`);
     }
   }
+});
+
+test('ci.yml：rust job 是内核的强阻断——按 filter 的分类跳过纯文档 / 作品站 PR，编译告警当错误，cargo check --all-targets 与 cargo test --lib 都必须过且没有 continue-on-error', () => {
+  const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
+  const parsed = parseYaml(text, { strict: true, uniqueKeys: true });
+  const rust = jobs.rust;
+  assert.ok(rust, 'ci.yml 缺少 rust job');
+  assert.match(rust, /^ {4}name: rust \(core-render\)$/m);
+  assert.match(rust, /needs: filter\b/, 'rust 要依赖 filter');
+  assert.match(rust, /if: needs\.filter\.outputs\.docs_or_site_only != 'true'/, 'rust 要按 filter.outputs.docs_or_site_only 门控，纯文档 / 作品站 PR 不白跑');
+  assert.match(rust, /timeout-minutes:\s*\d+/, 'rust 没有 timeout-minutes');
+  assert.doesNotMatch(rust.replace(/^\s*#.*$/gm, ''), /continue-on-error/, 'rust 不许用 continue-on-error 吞红');
+  assert.equal(parsed.jobs.rust.env?.RUSTFLAGS, '-D warnings', 'RUSTFLAGS 必须是 -D warnings：编译告警当错误');
+  assert.equal(parsed.jobs.rust.defaults?.run?.['working-directory'], 'beiming/sources/core/path', 'rust 的命令要在内核目录里跑');
+  assert.equal(parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/checkout@')).with?.['fetch-depth'], 1, 'rust 零 git 历史依赖，fetch-depth 应为 1');
+  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), ['cargo check --all-targets', 'cargo test --lib'], 'rust 只跑 cargo check --all-targets 与 cargo test --lib');
+  // 负向自检：门控写反了要拦住
+  assert.doesNotMatch(rust, /docs_or_site_only == 'true'/);
 });
 
 test('ci.yml：render 与 env-smoke-matrix 的 Linux/Windows 复用按 sha256 键控的 FFmpeg+ffprobe 缓存，命中跳过下载、缺 ffprobe 清目录重下', () => {
