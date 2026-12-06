@@ -474,6 +474,29 @@ export function measureAac(file, { timeoutMs } = {}) {
  * 这里只负责写文件与 AAC 交付预检。
  * 返回 { path, passes: [{ step, gainDb, integrated, truePeak }], integrated, truePeak, silent, ceilingDb, diagnostics }
  */
+/**
+ * 预检不达标时下一轮母带怎么重跑（纯函数，便于单测）。
+ * cur：上一轮内存母带的结果；levels：AAC 实测的 [{ integrated, truePeak }]。
+ * - AAC 编码会抬真峰值：实测超限时按超出量收紧限幅天花板。此时不传 gainDb，交回 masterPcm 内部闭式收敛重新求增益
+ *   （钉死上一轮增益会让限幅吃掉响度后无处补偿）。
+ * - 响度偏差按 **AAC 实测** 值平移；按 WAV 的 cur.integrated 平移会原地空转，因为 WAV 本身早已达标。
+ */
+export function nextMasterRetry(cur, levels, { loudness, truePeak }) {
+  const finite = levels.filter((m) => Number.isFinite(m.integrated));
+  const peak = Math.max(...levels.map((m) => m.truePeak));
+  const retry = { loudness, truePeak };
+  if (peak > truePeak) {
+    retry.ceilingDb = Math.max(-18, cur.ceilingDb - (peak - truePeak) - 0.25);
+    return retry;
+  }
+  if (finite.length && Number.isFinite(cur.integrated)) {
+    let worst = finite[0];
+    for (const m of finite) if (Math.abs(m.integrated - loudness) > Math.abs(worst.integrated - loudness)) worst = m;
+    retry.gainDb = Math.min(MAX_GAIN_DB, cur.gainDb + (loudness - worst.integrated));
+  }
+  return retry;
+}
+
 export function masterAudio(mix, workDir, { loudness = -14, truePeak = -1, timeoutMs } = {}) {
   if (!Number.isFinite(loudness) || !Number.isFinite(truePeak)) throw bad('audio.loudness、audio.truePeak 必须是有限数');
   const rawPath = join(workDir, 'mix.wav');
@@ -501,13 +524,8 @@ export function masterAudio(mix, workDir, { loudness = -14, truePeak = -1, timeo
     if (wavOk && peak <= truePeak && deviation <= 1) return result();
     if (attempt === 6) throw new CompError('contract.delivery-mismatch',
       `母带预检不达标：320k / 192k AAC 实测 ${levels.map((m) => `${m.integrated} LUFS，${m.truePeak} dBTP`).join(' / ')}（目标 ${loudness} LUFS，上限 ${truePeak} dBTP）`);
-    // AAC 编码会抬真峰值：只在实测超限时按超出量收紧限幅天花板；响度偏差按实测差平移增益。
     // 从原混音重做一次内存母带，避免在已限幅的母带上二次压缩。
-    const ceilingDb = peak > truePeak
-      ? Math.max(-18, cur.ceilingDb - (peak - truePeak) - 0.25)
-      : cur.ceilingDb;
-    const gainDb = measurable ? Math.min(MAX_GAIN_DB, cur.gainDb + (loudness - cur.integrated)) : cur.gainDb;
-    cur = masterPcm(stereo, { loudness, truePeak, ceilingDb, gainDb });
+    cur = masterPcm(stereo, nextMasterRetry(cur, levels, { loudness, truePeak }));
     writeFileSync(out, writeWav(cur));
   }
 }

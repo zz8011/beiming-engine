@@ -84,7 +84,8 @@ function collectRuntimeFiles(dir, root, out = []) {
 }
 
 function engineCodeDirs(source) {
-  const dirs = ['beiming/kernel/eval', 'routes/c-style/fonts'];
+  // packages/audio 是所有帧源共用的内存母带 / 响度计代码，Node 进程静态导入，必须进引擎代码摘要。
+  const dirs = ['beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
   if (source === 'three') {
     dirs.push('beiming/sources/three', 'beiming/host/page');
   } else if (source === 'blender') {
@@ -122,10 +123,13 @@ const DUAL_LOADED_THREE_EXACT = new Set([
   'beiming/sources/three/source.js',
 ]);
 const isKernelEvalMjs = (rel) => rel.startsWith('beiming/kernel/eval/') && rel.endsWith('.mjs');
-const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || NODE_ONLY_ESM_EXACT.has(rel) || DUAL_LOADED_THREE_EXACT.has(rel) || BLENDER_PROBE_DEPS.has(rel);
+// packages/audio 只被 Node 进程静态导入，浏览器与子进程都不会按请求从磁盘现读
+const isPackagesAudioMjs = (rel) => rel.startsWith('packages/audio/') && rel.endsWith('.mjs');
+const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || isPackagesAudioMjs(rel)
+  || NODE_ONLY_ESM_EXACT.has(rel) || DUAL_LOADED_THREE_EXACT.has(rel) || BLENDER_PROBE_DEPS.has(rel);
 // 仅在 Node 进程静态加载、不被浏览器/子进程按请求从磁盘现读的 ESM 文件
 const isNodeOnlyEsmRel = (source, rel) => (
-  NODE_ONLY_ESM_EXACT.has(rel) || (source !== 'three' && isKernelEvalMjs(rel))
+  NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || (source !== 'three' && isKernelEvalMjs(rel))
   || (source === 'blender' && BLENDER_PROBE_DEPS.has(rel))
 );
 // 同时被 Node 启动静态导入且被页面宿主按请求从磁盘读给浏览器的双端加载文件（three 帧源）
@@ -141,7 +145,7 @@ function runtimeFileDigest(abs) {
 // 启动期只读快照：本 Node 进程静态导入并缓存在 ESM 模块表中的运行时文件摘要（仅在 effective=true 且 root===REPO 时用于标识本进程实际产出的像素版本）
 const LOADED_IN_PROCESS_DIGESTS = (() => {
   const map = new Map();
-  for (const dir of ['beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender']) {
+  for (const dir of ['beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
     for (const item of collectRuntimeFiles(join(REPO, dir), REPO)) {
       if (isTrackedInProcessRel(item.rel)) {
         map.set(item.rel, Object.freeze(runtimeFileDigest(item.abs)));

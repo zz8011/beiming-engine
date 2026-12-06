@@ -11,7 +11,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { mixEvents, writeWav } from '../../beiming/comp/audio.mjs';
+import { nextMasterRetry, mixEvents, writeWav } from '../../beiming/comp/audio.mjs';
+import { tools } from '../../beiming/comp/tool.mjs';
 import { measureLoudness } from '../../packages/audio/bs1770.mjs';
 import { MAX_GAIN_DB, master } from '../../packages/audio/master.mjs';
 import { anchorStart, filmSampleCount, frameToSample, parseRational } from '../../packages/audio/timeline.mjs';
@@ -21,9 +22,9 @@ const TARGET_LUFS = -14;
 const TARGET_TRUE_PEAK = -1;
 
 function ffmpegEbur128(file) {
-  const res = spawnSync('ffmpeg', ['-hide_banner', '-nostdin', '-nostats', '-f', 'wav', '-i', file, '-map', '0:a:0',
+  const res = spawnSync(tools().ffmpeg, ['-hide_banner', '-nostdin', '-nostats', '-f', 'wav', '-i', file, '-map', '0:a:0',
     '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' });
-  if (res.error) throw new Error(`本机没有可用的 ffmpeg，INV-03 的 ebur128 交叉核对跑不了：${res.error.message}`);
+  if (res.error) throw new Error(`本机没有可用的 ffmpeg（${tools().ffmpeg}），INV-03 的 ebur128 交叉核对跑不了：${res.error.message}`);
   if (res.status !== 0) throw new Error(`ffmpeg ebur128 退出码 ${res.status}：${res.stderr}`);
   const summary = res.stderr.slice(res.stderr.lastIndexOf('Summary:'));
   const i = /\bI:\s*(-?[\d.]+|-inf|nan)\s*LUFS/.exec(summary);
@@ -143,6 +144,58 @@ describe('INV-03 极端输入母带', () => {
   test('纯静音：原样返回全零，不爆增益', (t) => {
     const n = SAMPLE_RATE;
     checkExtreme(t, '纯静音', new Float32Array(n), new Float32Array(n), { silent: true });
+  });
+});
+
+describe('INV-03 AAC 预检重试契约', () => {
+  const target = { loudness: -14, truePeak: -1 };
+
+  test('AAC 实测真峰值超限：收紧天花板，且不钉死上一轮增益', () => {
+    const retry = nextMasterRetry(
+      { ceilingDb: -2.6, gainDb: 3, integrated: -14.02 },
+      [{ integrated: -14.05, truePeak: -0.3 }, { integrated: -14.1, truePeak: -0.5 }], target,
+    );
+    assert.deepEqual(retry, { loudness: -14, truePeak: -1, ceilingDb: -2.6 - 0.7 - 0.25 });
+  });
+
+  test('只有响度偏差：按 AAC 实测值平移增益，不按已达标的 WAV 读数原地空转', () => {
+    const cur = { ceilingDb: -2.6, gainDb: 6, integrated: -14.01 };
+    const levels = [{ integrated: -15.6, truePeak: -4 }, { integrated: -15.4, truePeak: -4.2 }];
+    const retry = nextMasterRetry(cur, levels, target);
+    assert.deepEqual(retry, { loudness: -14, truePeak: -1, gainDb: 6 + 1.6 });
+    const byWav = cur.gainDb + (target.loudness - cur.integrated);
+    assert.ok(retry.gainDb - byWav > 1.5, `按 WAV 平移只会挪 ${byWav - cur.gainDb} dB，六轮也补不回来`);
+  });
+
+  test('AAC 实测不可量（非有限数）时不动增益', () => {
+    const retry = nextMasterRetry({ ceilingDb: -2.6, gainDb: 3, integrated: -14 },
+      [{ integrated: Number.NaN, truePeak: -Infinity }], target);
+    assert.deepEqual(retry, target);
+  });
+
+  test('AAC 抬高真峰值时收紧天花板的重试至多三轮收敛，不再空转六轮', (t) => {
+    const n = SAMPLE_RATE;
+    const left = new Float32Array(n), right = new Float32Array(n);
+    let seed = 0x51ed270b;
+    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+    // 每 0.5 s 一段 12.5 ms 的满刻度噪声突发，其余很轻：响度增益把突发顶到限幅天花板。
+    for (let i = 0; i < n; i++) { const on = i % 24000 < 600; left[i] = (on ? 0.9 : 0.002) * rnd(); right[i] = (on ? 0.9 : 0.002) * rnd(); }
+    const stereo = { left, right };
+    // 有损编码的替身：真峰值抬高 0.7 dB，响度掉 0.1 LU。
+    const fakeAac = (pcm) => ({ integrated: pcm.integrated - 0.1, truePeak: pcm.truePeak + 0.7 });
+    let cur = master(stereo, target);
+    const ceilings = [cur.ceilingDb];
+    let attempts = 0;
+    for (; attempts < 6; attempts++) {
+      const level = fakeAac(cur);
+      if (level.truePeak <= target.truePeak && Math.abs(level.integrated - target.loudness) <= 1) break;
+      cur = master(stereo, { ...target, ...nextMasterRetry(cur, [level], target) });
+      ceilings.push(cur.ceilingDb);
+    }
+    t.diagnostic(`天花板 ${ceilings.map((c) => c.toFixed(2)).join(' → ')} dB，重试 ${attempts} 轮，AAC 替身实测 ${fakeAac(cur).integrated.toFixed(2)} LUFS / ${fakeAac(cur).truePeak.toFixed(2)} dBTP`);
+    assert.ok(attempts >= 1 && attempts <= 3, `应在前三轮内收敛，实际重试 ${attempts} 轮`);
+    assert.ok(new Set(ceilings).size === ceilings.length, '每轮天花板都必须真的变化');
+    assert.ok(fakeAac(cur).truePeak <= target.truePeak);
   });
 });
 

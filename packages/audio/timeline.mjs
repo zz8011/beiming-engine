@@ -16,11 +16,16 @@ const SUB_SCALE = Number(SUB_ONE);
 
 export const SAMPLE_RATE = 48000;
 
-/** "分子/分母" → { num, den }；只收正整数比 */
+/** "分子/分母" → { num, den }；只收正整数比，且必须在安全整数范围内 */
 export function parseRational(value, what = 'fps') {
   const m = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(String(value));
   if (!m) throw new Error(`${what} 要写成 "分子/分母"，给的是 ${JSON.stringify(value)}`);
-  return { num: Number(m[1]), den: Number(m[2]) };
+  const num = Number(m[1]);
+  const den = Number(m[2]);
+  if (!Number.isSafeInteger(num) || !Number.isSafeInteger(den)) {
+    throw new Error(`${what} 的分子分母超出安全整数范围，给的是 ${JSON.stringify(value)}`);
+  }
+  return { num, den };
 }
 
 /** 向下取整的整数除法（BigInt 的 / 是向零截断） */
@@ -35,22 +40,25 @@ function roundDiv(n, d) {
 }
 
 function toRational(fps) {
-  if (fps && typeof fps === 'object' && Number.isInteger(fps.num) && Number.isInteger(fps.den)) {
+  if (fps && typeof fps === 'object' && Number.isSafeInteger(fps.num) && Number.isSafeInteger(fps.den)) {
     if (fps.num <= 0 || fps.den <= 0) throw new Error(`fps 的分子分母必须是正整数，给的是 ${fps.num}/${fps.den}`);
     return fps;
   }
+  if (fps && typeof fps === 'object') throw new Error(`fps 的分子分母必须是安全整数，给的是 ${fps.num}/${fps.den}`);
   return parseRational(fps);
 }
 
 function toSampleRate(sampleRate) {
-  if (!Number.isInteger(sampleRate) || sampleRate <= 0) throw new Error(`采样率必须是正整数，给的是 ${sampleRate}`);
+  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0) throw new Error(`采样率必须是正整数，给的是 ${sampleRate}`);
   return BigInt(sampleRate);
 }
 
 function subToScaled(sub) {
   if (sub === undefined || sub === null) return 0n;
   if (typeof sub !== 'number' || !Number.isFinite(sub)) throw new Error(`sub 必须是有限数，给的是 ${sub}`);
-  return BigInt(Math.round(sub * SUB_SCALE));
+  const scaled = Math.round(sub * SUB_SCALE);
+  if (!Number.isSafeInteger(scaled)) throw new Error(`sub 超出可表示范围，给的是 ${sub}`);
+  return BigInt(scaled);
 }
 
 /**

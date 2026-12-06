@@ -1,11 +1,24 @@
-// packages/audio 单元测试：K-weighting 系数、门限积分、多相 FIR 真峰值、BigInt 时间线与限幅保证。
+// packages/audio 单元测试：K-weighting 系数、门限积分、多相 FIR 真峰值、BigInt 时间线、限幅保证与 Fail-Closed 校验。
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { designPolyphase, integratedLoudness, kWeightingFilters, measureLoudness, truePeakDb, truePeakLinear } from './bs1770.mjs';
-import { LOOKAHEAD, MAX_GAIN_DB, master } from './master.mjs';
+import {
+  designPolyphase, integratedLoudness, kWeightingFilters, measureLoudness, truePeakDb, truePeakLinear,
+} from './bs1770.mjs';
+import { LIMITER_MARGIN_DB, LOOKAHEAD, MAX_GAIN_DB, master } from './master.mjs';
 import { anchorStart, filmSampleCount, frameToSample, globalSample, parseRational } from './timeline.mjs';
 
 const SR = 48000;
+
+/** 双声道 1 kHz 正弦，幅度 a，seconds 秒 */
+function tone(amp, seconds = 10, freq = 1000) {
+  const n = Math.round(seconds * SR);
+  const x = new Float32Array(n);
+  for (let i = 0; i < n; i++) x[i] = amp * Math.sin((2 * Math.PI * freq * i) / SR);
+  return x;
+}
+
+/** 双声道 1 kHz 正弦在幅度 a 下的积分响度：K-weighting 在 1 kHz 约 +0.698 dB，恰好抵掉 −0.691 的偏移，LUFS ≈ 20·log10(a) */
+const ampForLufs = (lufs) => 10 ** (lufs / 20);
 
 describe('bs1770：K-weighting 系数', () => {
   test('48 kHz 下与 ITU-R BS.1770-4 表 1 的系数一致到 1e-5', () => {
@@ -21,13 +34,6 @@ describe('bs1770：K-weighting 系数', () => {
 });
 
 describe('bs1770：积分响度', () => {
-  const tone = (amp, seconds = 10, freq = 1000) => {
-    const n = Math.round(seconds * SR);
-    const x = new Float32Array(n);
-    for (let i = 0; i < n; i++) x[i] = amp * Math.sin((2 * Math.PI * freq * i) / SR);
-    return x;
-  };
-
   test('−20 dBFS 1 kHz 双声道正弦读数 −20.0 LUFS（与 ffmpeg ebur128 同口径）', () => {
     const x = tone(0.1);
     const lufs = integratedLoudness(x, x, SR);
@@ -52,6 +58,31 @@ describe('bs1770：积分响度', () => {
     const a = integratedLoudness(withZero, withZero, SR);
     const b = integratedLoudness(withQuiet, withQuiet, SR);
     assert.ok(Math.abs(a - b) < 0.01, `−100 dBFS 的尾巴把响度从 ${a} 拉到 ${b}`);
+  });
+
+  test('绝对门限 −70 LUFS 单独生效：−71 LUFS 的尾巴高于相对门限、只被绝对门限拦掉', () => {
+    // 主体 −68 LUFS、尾部 1 s −71 LUFS。相对门限是 −68 − 10 = −78 LUFS，−71 高于它，
+    // 所以这些块只靠绝对门限（−70 LUFS）被排除；绝对门限一旦失效，读数会明显被拉低。
+    const n = SR * 10;
+    const loud = tone(ampForLufs(-68), 10);
+    const mixed = Float32Array.from(loud);
+    for (let i = SR * 9; i < n; i++) mixed[i] = ampForLufs(-71) * Math.sin((2 * Math.PI * 1000 * i) / SR);
+    const full = integratedLoudness(mixed, mixed, SR);
+    const loudOnly = integratedLoudness(loud, loud, SR);
+    assert.ok(Math.abs(loudOnly - -68) < 0.05, `主体读数 ${loudOnly} 不在 −68 LUFS`);
+    assert.ok(Math.abs(full - loudOnly) < 0.02, `绝对门限没拦住 −71 LUFS 的尾巴：${full} vs ${loudOnly}`);
+  });
+
+  test('相对门限 −10 LU 单独生效：−40 LUFS 的尾巴高于绝对门限、只被相对门限拦掉', () => {
+    // 主体 −20 LUFS、尾部 1 s −40 LUFS。−40 高于绝对门限 −70，只靠相对门限（−20.45 − 10）被排除。
+    const n = SR * 10;
+    const loud = tone(ampForLufs(-20), 10);
+    const mixed = Float32Array.from(loud);
+    for (let i = SR * 9; i < n; i++) mixed[i] = ampForLufs(-40) * Math.sin((2 * Math.PI * 1000 * i) / SR);
+    const full = integratedLoudness(mixed, mixed, SR);
+    const loudOnly = integratedLoudness(loud, loud, SR);
+    assert.ok(Math.abs(loudOnly - -20) < 0.05, `主体读数 ${loudOnly} 不在 −20 LUFS`);
+    assert.ok(Math.abs(full - loudOnly) < 0.1, `相对门限没拦住 −40 LUFS 的尾巴：${full} vs ${loudOnly}`);
   });
 });
 
@@ -108,6 +139,28 @@ describe('timeline：BigInt 采样点换算', () => {
     assert.throws(() => filmSampleCount(-1, '24/1'), /非负整数/);
   });
 
+  test('分子分母超出安全整数范围时报错，不悄悄丢精度', () => {
+    assert.throws(() => parseRational('9007199254740993/1'), /安全整数/);
+    assert.throws(() => parseRational('1/9007199254740993'), /安全整数/);
+    assert.throws(() => frameToSample(0, 0, { num: 2 ** 53, den: 1 }), /安全整数/);
+    assert.throws(() => frameToSample(0, 0, '24/1', 2 ** 53), /采样率必须是正整数/);
+  });
+
+  test('sub 超出可表示范围时报包装错误，不让 BigInt 抛裸 RangeError', () => {
+    assert.throws(() => frameToSample(0, 1e300, '24/1'), /sub 超出可表示范围/);
+    assert.throws(() => frameToSample(0, -1e300, '24/1'), /sub 超出可表示范围/);
+    assert.throws(() => frameToSample(0, Number.POSITIVE_INFINITY, '24/1'), /sub 必须是有限数/);
+  });
+
+  test('BigInt 换算与浮点 Math.round 在大帧数上确实分歧（见证帧）', () => {
+    // 2^40 帧、24/1、sub 落在 2^-20 网格的 263/1048576 上：BigInt 精确值是 …001，
+    // 浮点 (frame + sub) × 48000 / 24 已经丢掉 sub，只能给 …000。
+    const frame = 2 ** 40;
+    const sub = 263 / 1048576;
+    assert.equal(frameToSample(frame, sub, '24/1', SR), 2199023255552001);
+    assert.equal(Math.round((frame + sub) * SR / 24), 2199023255552000);
+  });
+
   test('锚点回推：起点为负时给结构化诊断，起点为正时没有诊断', () => {
     assert.deepEqual(anchorStart(1000, 400, { eventId: 'a' }), { start: 600, diagnostics: [] });
     const neg = anchorStart(100, 400, { eventId: 'a', frame: 0, sync: 'pcenter' });
@@ -156,4 +209,122 @@ describe('master：闭式增益与前瞻软限幅', () => {
     assert.ok(Math.abs(m.integrated - -20) < 0.05, `实测 ${m.integrated}`);
     assert.ok(m.truePeak <= 20 * Math.log10(0.1) + 0.01);
   });
+
+  test('稳态信号加中部单脉冲：首尾样本没有伪衰减，脉冲处被压到天花板', () => {
+    const n = SR * 2;
+    const left = new Float32Array(n);
+    for (let i = 0; i < n; i++) left[i] = 0.05 * Math.cos((2 * Math.PI * 1000 * i) / SR);
+    left[n >> 1] = 0.9;
+    const right = Float32Array.from(left);
+    const result = master({ left, right }, { loudness: -14, truePeak: -1, lookahead: LOOKAHEAD });
+    const ceiling = 10 ** ((-1 - LIMITER_MARGIN_DB) / 20);
+    const ratio = (i) => result.left[i] / left[i];
+    const clean = ratio(n >> 2);
+    assert.ok(clean > 1, `平稳段应被放大，实测增益 ${clean}`);
+    assert.ok(Math.abs(ratio(0) - clean) < 1e-6, `首样本增益 ${ratio(0)} 与平稳段 ${clean} 不一致（伪衰减）`);
+    assert.ok(Math.abs(ratio(n - 1) - clean) < 1e-6, `末样本增益 ${ratio(n - 1)} 与平稳段 ${clean} 不一致（伪衰减）`);
+    assert.ok(Math.abs(result.left[n >> 1] / left[n >> 1]) < Math.abs(clean) * 0.5, '脉冲处应被明显压低');
+    let peak = 0;
+    for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(result.left[i]), Math.abs(result.right[i]));
+    assert.ok(peak <= ceiling + 1e-6, `限幅后采样峰值 ${peak} 超过天花板 ${ceiling}`);
+    assert.ok(peak > ceiling * 0.9, `脉冲被压过头了：${peak} 远低于天花板 ${ceiling}`);
+  });
+
+  test('超短输入 n=1 / n=20：越限时压到天花板而不是被窗口长度压毁', () => {
+    const ceiling = 10 ** ((-1 - LIMITER_MARGIN_DB) / 20);
+    for (const n of [1, 20]) {
+      const left = new Float32Array(n).fill(0.9);
+      const result = master({ left, right: Float32Array.from(left) }, { loudness: -14, truePeak: -1, lookahead: LOOKAHEAD });
+      assert.equal(result.silent, false, `n=${n} 不该被当成静音`);
+      let peak = 0;
+      for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(result.left[i]), Math.abs(result.right[i]));
+      assert.ok(peak <= ceiling + 1e-6, `n=${n} 限幅后采样峰值 ${peak} 超过天花板 ${ceiling}`);
+      assert.ok(peak > ceiling * 0.9, `n=${n} 被窗口长度压毁：峰值 ${peak} 远低于天花板 ${ceiling}`);
+    }
+  });
+
+  test('真峰值超限时整体回缩（pendingTrim > 0）确实生效', () => {
+    // 稠密白噪声采样点间的过冲很大：没触发限幅，真峰值却越过 −1 − 0.25 的回缩线，必须整体缩回去。
+    const n = SR;
+    const left = new Float32Array(n);
+    let seed = 7;
+    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+    for (let i = 0; i < n; i++) left[i] = 0.5 * rnd();
+    const gainDb = 1.3;
+    const result = master({ left, right: Float32Array.from(left) }, { loudness: -14, truePeak: -1, gainDb });
+    const limit = result.passes.find((p) => p.step === 'limit-1');
+    const trim = result.passes.find((p) => p.step === 'true-peak-trim');
+    assert.ok(limit.truePeak > -1.25, `用例前提：限幅后真峰值 ${limit.truePeak} 应高于回缩线 −1.25`);
+    assert.ok(trim, `必须有 true-peak-trim 这一趟，实际 ${result.passes.map((p) => p.step).join('/')}`);
+    assert.ok(Math.abs(result.truePeak - -1.25) < 0.02, `回缩后真峰值应落在 −1.25 dBTP 附近，实测 ${result.truePeak}`);
+    assert.ok(Math.abs(result.gainDb - (gainDb - (limit.truePeak - -1.25))) < 0.02, `gainDb 实测 ${result.gainDb}`);
+    assert.equal(trim.integrated, result.integrated);
+    let peak = 0;
+    for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(result.left[i]));
+    assert.ok(peak <= 10 ** (-1.25 / 20) + 1e-6, `回缩后采样峰值 ${peak} 超过 −1.25 dBFS`);
+  });
+
+  test('lookahead 必须是非负整数', () => {
+    const stereo = { left: tone(0.1, 1), right: tone(0.1, 1) };
+    assert.throws(() => master(stereo, { lookahead: -1 }), /lookahead 必须是非负整数/);
+    assert.throws(() => master(stereo, { lookahead: 1.5 }), /lookahead 必须是非负整数/);
+    assert.throws(() => master(stereo, { lookahead: Number.NaN }), /lookahead 必须是非负整数/);
+    const ok = master(stereo, { lookahead: 0 });
+    assert.ok(Number.isFinite(ok.integrated));
+  });
+});
+
+describe('Fail-Closed：NaN / ±Infinity 与非法采样率', () => {
+  const dirty = (n, mutate) => {
+    const x = tone(0.1, n / SR);
+    mutate(x);
+    return x;
+  };
+  const cases = [
+    ['全 NaN', (x) => x.fill(Number.NaN)],
+    ['单点 NaN', (x) => { x[1234] = Number.NaN; }],
+    ['单点 +Infinity', (x) => { x[1234] = Number.POSITIVE_INFINITY; }],
+    ['单点 −Infinity', (x) => { x[1234] = Number.NEGATIVE_INFINITY; }],
+    ['尾部 NaN（不足一个 100 ms 子块）', (x) => { x[x.length - 1] = Number.NaN; }],
+  ];
+
+  for (const [label, mutate] of cases) {
+    test(`${label}：所有公开入口一律抛错`, () => {
+      const x = dirty(SR * 2, mutate);
+      const y = dirty(SR * 2, mutate);
+      assert.throws(() => integratedLoudness(x, y, SR), /不是有限数/, 'integratedLoudness');
+      assert.throws(() => truePeakLinear(x, y), /不是有限数/, 'truePeakLinear');
+      assert.throws(() => truePeakDb(x, y), /不是有限数/, 'truePeakDb');
+      assert.throws(() => measureLoudness(x, y, { sampleRate: SR }), /不是有限数/, 'measureLoudness');
+      assert.throws(() => master({ left: x, right: y }, { loudness: -14, truePeak: -1 }), /不是有限数/, 'master');
+    });
+  }
+
+  test('右声道单独变脏也要抛错', () => {
+    const x = tone(0.1, 2);
+    const y = Float32Array.from(x);
+    y[500] = Number.NaN;
+    assert.throws(() => integratedLoudness(x, y, SR), /不是有限数/);
+    assert.throws(() => truePeakLinear(x, y), /不是有限数/);
+    assert.throws(() => master({ left: x, right: y }, {}), /不是有限数/);
+  });
+
+  test('脏样本不会被伪装成静音', () => {
+    const x = new Float32Array(SR).fill(Number.NaN);
+    const result = (() => {
+      try { return master({ left: x, right: Float32Array.from(x) }, {}); }
+      catch (err) { return err; }
+    })();
+    assert.ok(result instanceof Error, '全 NaN 输入必须抛错而不是返回 silent: true');
+  });
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -1]) {
+    test(`采样率 ${bad}：所有公开入口一律抛错`, () => {
+      const x = tone(0.1, 2);
+      assert.throws(() => kWeightingFilters(bad), /采样率必须是有限正数/, 'kWeightingFilters');
+      assert.throws(() => integratedLoudness(x, x, bad), /采样率必须是有限正数/, 'integratedLoudness');
+      assert.throws(() => measureLoudness(x, x, { sampleRate: bad }), /采样率必须是有限正数/, 'measureLoudness');
+      assert.throws(() => master({ left: x, right: Float32Array.from(x) }, { sampleRate: bad }), /采样率必须是有限正数/, 'master');
+    });
+  }
 });
