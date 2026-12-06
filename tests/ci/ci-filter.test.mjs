@@ -534,6 +534,7 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
       assert.equal(classifyCiPaths([resolved], { gitNull: true }).run_rust, true, `include 目标 ${resolved}（来自 ${file}）必须让 classifyCiPaths 输出 run_rust=true`);
     }
   }
+  assert.ok(seen.size > 0, '必须从 Rust 源码扫描到实际 include 目标');
   assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 

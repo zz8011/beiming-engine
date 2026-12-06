@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
-import { REPO } from './helpers.mjs';
+import { REPO, makeRepo, runNode } from './helpers.mjs';
 import { discover } from '../../tools/run-tests.mjs';
 import { planCi, splitBeiming, splitAudioPy, splitEngine, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS } from './shards.mjs';
 import { PHASES as SMOKE_PHASES } from './smoke-render.mjs';
@@ -948,6 +948,7 @@ test('--kind node 合并分片与 extra_only 的非静默守卫：任何被 --ki
     ...WINDOWS_LEGS.map(l => ['windows-paths-matrix', l]),
     ...RENDER_LEGS.map(l => ['render', l]),
   ];
+  assert.ok(allNodeLegs.length > 0, '至少检查一个矩阵分片');
   for (const [matrix, leg] of allNodeLegs) {
     const args = leg.tests_args ? leg.tests_args.split(/\s+/) : [];
     const kindIdx = args.indexOf('--kind');
@@ -1109,6 +1110,7 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测
     // --extra-only 捎带的域全量跑（不分片）：tests-beiming-a 捎带 qa:node；同步断言 extra_only 域无非 Node 套件
     if (leg.extraOnly) {
       const extraSuites = listSuites(['--only', leg.extraOnly]);
+      assert.ok(extraSuites.length > 0, `捎带域 ${leg.extraOnly} 必须有测试套件`);
       assert.ok(extraSuites.every(s => s.kind === 'node'), `extra_only 域 ${leg.extraOnly} 必须只含 Node 套件，发现 ${extraSuites.find(s => s.kind !== 'node')?.id}`);
       suites.push(...extraSuites.filter(s => s.kind === 'node'));
     }
@@ -2004,7 +2006,9 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.equal(parsed.jobs.rust.env?.RUSTFLAGS, '-D warnings', 'RUSTFLAGS 必须是 -D warnings：编译告警当错误');
   assert.equal(parsed.jobs.rust.defaults?.run?.['working-directory'], 'beiming/sources/core/path', 'rust 的命令要在内核目录里跑');
   assert.equal(parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/checkout@')).with?.['fetch-depth'], 1, 'rust 零 git 历史依赖，fetch-depth 应为 1');
-  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), ['channel=$(awk -F\'"\' \'/^channel[[:space:]]*=/ {print $2; exit}\' rust-toolchain.toml)\necho "channel=$channel" >> "$GITHUB_OUTPUT"\n', 'rustc --version', 'cargo check --all-targets', 'cargo test --lib'], 'rust 的两个门与基线逐字一致：cargo check --all-targets 与 cargo test --lib（不换成 clippy 等更严的新门，也不许再少任何一步）；解析 channel 与 rustc --version 在 cache restore 之后、Swatinem/rust-cache 之前预暖固定工具链');
+  const parseChannel = parsed.jobs.rust.steps.find(s => s.id === 'rust_tc');
+  assert.ok(parseChannel?.run, 'rust_tc 必须解析工具链 channel');
+  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), [parseChannel.run, 'rustc --version', 'cargo check --all-targets', 'cargo test --lib']);
   assert.doesNotMatch(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run).join('\n'), /clippy/, 'rust 的任何一步都不得擅自换成 clippy：那是基线没有的更严新门，等于替内核凭空加阻断');
   // Swatinem/rust-cache 固定到提交哈希（行尾版本注释由供应链守卫统一核对），workspaces 指向内核目录
   const rustCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('Swatinem/rust-cache@'));
@@ -2014,8 +2018,8 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   // rustup 工具链缓存按 rust-toolchain.toml 键控：换工具链版本自动失效
   const toolchainCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/cache@'));
   assert.ok(toolchainCache, 'rust 须缓存 rustup 工具链');
-  assert.equal(toolchainCache.with?.key, "rustup-${{ runner.os }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}");
-  assert.match(String(toolchainCache.with?.path), /~\/\.rustup\/toolchains/, '工具链缓存须覆盖 ~/.rustup/toolchains');
+  assert.equal(toolchainCache.with?.key, "rustup-v2-${{ runner.os }}-${{ steps.rust_tc.outputs.channel }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}");
+  assert.deepEqual(toolchainCache.with.path.trim().split('\n'), ['~/.rustup/toolchains/${{ steps.rust_tc.outputs.channel }}-*', '~/.rustup/update-hashes']);
   // 负向自检：门控写反了要拦住
   assert.doesNotMatch(rust, /run_rust == 'false'/);
   // rust-gate 汇总托底：run_rust=false 且 rust 跳过才放行，其余一律核对 rust 结果
@@ -2027,6 +2031,48 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.match(gate, /test "\$RUST_RESULT" = success/);
   assert.match(gate, /if \[ "\$RUN_RUST" = false \] && \[ "\$RUST_RESULT" = skipped \]/);
   assert.match(gate, /node tests\/ci\/gate-legs\.mjs/);
+});
+
+test('rust_tc 从 toolchain 表读取缩进与引号，空 channel 拒绝输出缓存键', t => {
+  if (process.platform === 'win32') return;
+  const step = parseYaml(read('.github/workflows/ci.yml')).jobs.rust.steps.find(s => s.id === 'rust_tc');
+  const { root, cleanup } = makeRepo({});
+  t.after(cleanup);
+  for (const [value, expected] of [["'1.100.0'", '1.100.0'], ['"stable"', 'stable'], ['"  "', ''], [null, '']]) {
+    fs.writeFileSync(path.join(root, 'rust-toolchain.toml'), `[other]\nchannel = "ignored"\n[toolchain]\n${value ? `  channel = ${value}` : ''}\n`);
+    const output = path.join(root, 'output');
+    fs.writeFileSync(output, '');
+    const r = spawnSync('bash', ['-e', '-c', step.run], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+    assert.equal(r.status, expected ? 0 : 1, r.stderr);
+    assert.equal(fs.readFileSync(output, 'utf8'), expected ? `channel=${expected}\n` : '');
+    if (!expected) assert.match(r.stdout, /::error::/);
+  }
+});
+
+test('分片执行前检查捎带域，主片缺能力时报告所有套件', async t => {
+  const { root, cleanup } = makeRepo({
+    'beiming/cards/a.test.mjs': 'throw Error("不应启动主片");',
+    'tests/qa/q.test.mjs': 'throw Error("不应启动捎带域");',
+  });
+  t.after(cleanup);
+  const report = path.join(root, 'report.json');
+  const run = () => runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--domain', 'beiming', '--part', 'a', '--extra-only', 'qa', '--root', root, '--report', report], { env: { BEIMING_TEST_GPU: '' } });
+  const readReport = () => JSON.parse(fs.readFileSync(report, 'utf8'));
+  for (const [config, code] of [[{ timeoutSec: -1 }, 1], [{ requires: ['gpu'] }, 3]]) {
+    fs.writeFileSync(path.join(root, 'tests/qa/suite.json'), JSON.stringify(config));
+    const result = await run();
+    assert.equal(result.code, code, result.stderr);
+    assert.doesNotMatch(result.stderr, /▶/);
+    assert.equal(readReport().summary.suites, 2);
+  }
+  fs.writeFileSync(path.join(root, 'tests/qa/suite.json'), '{}');
+  fs.mkdirSync(path.join(root, 'tests/beiming'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'tests/beiming/suite.json'), '{"requires":["gpu"]}');
+  const result = await run();
+  assert.equal(result.code, 0, result.stderr);
+  const { suites, summary } = readReport();
+  assert.deepEqual(suites.map(s => [s.id, s.status]), [['beiming:node[a]', 'skip'], ['qa:node', 'skip']]);
+  assert.deepEqual([summary.suites, summary.ran, summary.skippedSuites], [2, 0, 2]);
 });
 
 test('ci.yml：render、env-smoke-matrix 与 windows-paths-matrix 的 Linux/Windows 复用按 sha256 键控的 FFmpeg+ffprobe 缓存，命中跳过下载、缺 ffprobe 清目录重下', () => {
@@ -2079,6 +2125,10 @@ test('ci.yml：render、env-smoke-matrix 与 windows-paths-matrix 的 Linux/Wind
   assert.match(wpInstall.run, /AppData\\Local\\beiming-ffmpeg/, 'windows-paths-matrix 安装目录须落在缓存路径上');
   assert.match(wpInstall.run, /Reusing cached FFmpeg/, '缓存命中（ffmpeg+ffprobe 齐全）须零下载复用');
   assert.match(wpInstall.run, /Get-FileHash\s+\$zip\s+-Algorithm\s+SHA256/, '缓存未命中时须校验 sha256');
+  const hosted = wpInstall.run.slice(wpInstall.run.indexOf('$cacheDir = Join-Path $HOME'));
+  assert.doesNotMatch(hosted, /\$env:RUNNER_TEMP/i, '托管分支不能跨卷移动临时目录');
+  assert.match(hosted, /\$cacheParent = Split-Path -Parent \$cacheDir\s+New-Item [^\n]*-Path \$cacheParent[^\n]*\s+\$tmpDir = Join-Path \$cacheParent [^\n]*\[guid\]::NewGuid\(\)/);
+  assert.match(hosted, /try \{[^]*?curl\.exe[^]*?Get-FileHash[^]*?Expand-Archive[^]*?Remove-Item -LiteralPath \$zip[^]*?Test-Path -LiteralPath \$tmpProbe[^]*?Move-Item -LiteralPath \$tmpDir -Destination \$cacheDir[^]*?\} finally \{\s*if \(Test-Path -LiteralPath \$tmpDir\) \{ Remove-Item -LiteralPath \$tmpDir -Recurse -Force -ErrorAction SilentlyContinue/);
   assert.match(wpInstall.run, /Remove-Item -LiteralPath \$cacheDir -Recurse -Force/, '半损缓存重下前须清目录');
   assert.match(wpInstall.run, /ffprobe\.exe/, '须同时核对 ffmpeg.exe 与 ffprobe.exe');
 

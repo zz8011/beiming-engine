@@ -7,7 +7,8 @@
 //    windows-paths 仍正常执行并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_windows=true）。
 // 3) run_rust：当且仅当全部变更路径都不触及 Rust 内核、工具链、工作流与过滤/汇总门脚本时输出 run_rust=false，跳过 rust (core-render) 的冷编译
 //    （必需汇总门 rust-gate 仍正常执行并打印跳过原因退出 0）；命中以下任一敏感路径即 fail-closed（run_rust=true）：
-//    目录前缀 beiming/sources/core/path/、.cargo/、.github/workflows/；精确路径 tests/ci/ci-filter.mjs 与 tests/ci/gate-legs.mjs（判定口径本身）；
+//    目录前缀 beiming/sources/core/path/、beiming/sources/core/shaders/、.github/workflows/ 及任意层级的 .cargo/；
+//    精确路径 beiming/sources/core/node-caps.json、tests/ci/ci-filter.mjs 与 tests/ci/gate-legs.mjs（判定口径本身）；
 //    任意位置的文件名 *.rs / Cargo.toml / Cargo.lock / Cargo-*.lock / rust-toolchain / rust-toolchain.toml（均不区分大小写）。
 //    其余任何合法仓内路径（JS/TS/MJS/Python/测试/样式/文档等全部非 Rust 路径）一律可跳过；空变更、读不到目标树、大小写冲突、--full 一律 fail-closed（run_rust=true）。
 // 4) plan：unit-matrix、render、windows-paths-matrix 三个矩阵各跑哪几路（分片表与分流规则见 tests/ci/shards.mjs），输出成一行 plan=<JSON>：

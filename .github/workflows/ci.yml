@@ -222,7 +222,8 @@ jobs:
         id: rust_tc
         shell: bash
         run: |
-          channel=$(awk -F'"' '/^channel[[:space:]]*=/ {print $2; exit}' rust-toolchain.toml)
+          channel=$(python3 -I -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb")).get("toolchain", {}).get("channel", "").strip())')
+          test -n "$channel" || { echo "::error::rust-toolchain.toml 缺少非空的 toolchain.channel"; exit 1; }
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - name: 缓存 rustup 工具链（按 rust-toolchain.toml 键控，命中免下载 1.100.0）
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -230,7 +231,7 @@ jobs:
           path: |
             ~/.rustup/toolchains/${{ steps.rust_tc.outputs.channel }}-*
             ~/.rustup/update-hashes
-          key: rustup-${{ runner.os }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}
+          key: rustup-v2-${{ runner.os }}-${{ steps.rust_tc.outputs.channel }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}
       - name: 预暖 rustc --version（触发按 rust-toolchain.toml 就位/激活固定工具链）
         run: rustc --version
       - name: 缓存 Cargo 注册表与编译产物（Swatinem/rust-cache）
@@ -1109,21 +1110,27 @@ jobs:
                 if ($exe -and (Test-Path -LiteralPath $probe -PathType Leaf)) { Write-Output "Reusing cached FFmpeg from $($exe.DirectoryName)" }
               }
               if (-not $exe -or -not (Test-Path -LiteralPath $probe -PathType Leaf)) {
-                $tmpDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
-                New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
-                $zip = Join-Path $tmpDir 'ffmpeg.zip'
-                curl.exe -fsSL --retry 3 -o $zip $env:FFMPEG_WIN_URL
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FFMPEG_WIN_SHA256) { throw 'FFmpeg 压缩包校验失败' }
-                Expand-Archive -LiteralPath $zip -DestinationPath $tmpDir -Force
-                Remove-Item -LiteralPath $zip -Force
-                $tmpExe = Get-ChildItem -LiteralPath $tmpDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
-                $tmpProbe = if ($tmpExe) { Join-Path $tmpExe.DirectoryName 'ffprobe.exe' } else { $null }
-                if (-not $tmpExe -or -not (Test-Path -LiteralPath $tmpProbe -PathType Leaf)) { throw 'FFmpeg 解压后缺少 ffmpeg.exe 或 ffprobe.exe' }
-                if (Test-Path -LiteralPath $cacheDir) { Remove-Item -LiteralPath $cacheDir -Recurse -Force }
-                Move-Item -LiteralPath $tmpDir -Destination $cacheDir -Force
-                $exe = Get-ChildItem -LiteralPath $cacheDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
-                $probe = if ($exe) { Join-Path $exe.DirectoryName 'ffprobe.exe' } else { $null }
+                $cacheParent = Split-Path -Parent $cacheDir
+                New-Item -ItemType Directory -Path $cacheParent -Force | Out-Null
+                $tmpDir = Join-Path $cacheParent ("beiming-ffmpeg-tmp-" + [guid]::NewGuid())
+                try {
+                  New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+                  $zip = Join-Path $tmpDir 'ffmpeg.zip'
+                  curl.exe -fsSL --retry 3 -o $zip $env:FFMPEG_WIN_URL
+                  if ($LASTEXITCODE -ne 0) { throw "FFmpeg 下载失败（curl 退出码 $LASTEXITCODE）" }
+                  if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FFMPEG_WIN_SHA256) { throw 'FFmpeg 压缩包校验失败' }
+                  Expand-Archive -LiteralPath $zip -DestinationPath $tmpDir -Force
+                  Remove-Item -LiteralPath $zip -Force
+                  $tmpExe = Get-ChildItem -LiteralPath $tmpDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
+                  $tmpProbe = if ($tmpExe) { Join-Path $tmpExe.DirectoryName 'ffprobe.exe' } else { $null }
+                  if (-not $tmpExe -or -not (Test-Path -LiteralPath $tmpProbe -PathType Leaf)) { throw 'FFmpeg 解压后缺少 ffmpeg.exe 或 ffprobe.exe' }
+                  if (Test-Path -LiteralPath $cacheDir) { Remove-Item -LiteralPath $cacheDir -Recurse -Force }
+                  Move-Item -LiteralPath $tmpDir -Destination $cacheDir -Force
+                  $exe = Get-ChildItem -LiteralPath $cacheDir -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
+                  $probe = if ($exe) { Join-Path $exe.DirectoryName 'ffprobe.exe' } else { $null }
+                } finally {
+                  if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+                }
               }
             }
           }
