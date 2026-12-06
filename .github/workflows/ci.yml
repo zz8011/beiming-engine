@@ -347,7 +347,7 @@ jobs:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require python
-          --only agent-layer,assets,ci,cli,governance,lab,pathtrace,routes
+          --only agent-layer,assets,ci,cli,governance,lab,packages,pathtrace,routes
           --report out/ci/unit-node24.json
       - name: 上传测试报告
         if: always()

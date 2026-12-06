@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
+import { ffmpegPath } from '../../core/foundation/config.mjs';
 import { measureLoudness } from './bs1770.mjs';
 import { master } from './master.mjs';
 
@@ -24,7 +25,7 @@ const ROUNDS = 7;
 /** 稠密宽带白噪声的最坏情况预算：比基线 282 ms 低一个数量级以上。 */
 const DENSE_BUDGET_MS = 28.2;
 
-const FFMPEG = (process.env.FFMPEG || '').trim() || 'ffmpeg';
+const FFMPEG = ffmpegPath;
 
 function signal() {
   const n = SAMPLE_RATE * SECONDS;
