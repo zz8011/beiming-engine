@@ -28,7 +28,7 @@ await new Promise((resolve, reject) => {
   frameWorker.onmessage = () => resolve();
   frameWorker.onerror = (event) => reject(new Error(event.message || '帧传输线程未能启动'));
 });
-function sendFrame(id, name, pixels) {
+function sendFrame(wsUrl, id, name, pixels) {
   return new Promise((resolve, reject) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = ({ data }) => {
@@ -36,7 +36,7 @@ function sendFrame(id, name, pixels) {
       if (data === null) resolve();
       else reject(new Error(data));
     };
-    frameWorker.postMessage({ id, name, pixels }, [port2, pixels.buffer]);
+    frameWorker.postMessage({ wsUrl, id, name, pixels }, [port2, pixels.buffer]);
   });
 }
 
@@ -364,19 +364,19 @@ export async function openSession({ input, env, filmBase, cards = {} }) {
     manifest: () => session.manifest(),
 
     /** 渲一帧。带错误码的错作为结果交回（错误码过得了页面和 node 之间那道序列化），别的错照常抛 */
-    async render(f, opts, want, { probes = [], transferId } = {}) {
+    async render(f, opts, want, { probes = [], transferId, wsUrl } = {}) {
       try {
         const res = await session.render(f, opts, want);
         const readings = probes.map((plan) => querySceneProbe(sceneLoaded, f, plan, res.meta.size));
         const layers = {}, sends = [];
         for (const [name, l] of Object.entries(res.layers)) {
           layers[name] = { type: l.type, components: l.components, size: l.size };
-          sends.push(sendFrame(transferId, name, l.data));
+          sends.push(sendFrame(wsUrl, transferId, name, l.data));
           layers[name].transfer = name;
         }
         // 场景参考通路另交的半浮点成片与 2 倍编号层同样走当前传输，宽高 node 一侧照颜色层算
         const extra = res.extra && Object.fromEntries(Object.entries(res.extra).map(([name, data]) => {
-          sends.push(sendFrame(transferId, name, data));
+          sends.push(sendFrame(wsUrl, transferId, name, data));
           return [name, { transfer: name }];
         }));
         await Promise.all(sends);

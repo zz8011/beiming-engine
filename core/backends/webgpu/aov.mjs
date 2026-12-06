@@ -40,25 +40,23 @@ export function createAuxPass(THREE, TSL, loaded, manifest, ErrorClass = AuxPass
         const original = o.material;
         swaps.push([o, original]);
       });
-      for (const [o, original] of swaps) {
-        const replace = (m) => (m ? materialFor(idOf.get(o) ?? 0, Boolean(o.isInstancedMesh), m, Array.isArray(original)) : m);
-        o.material = Array.isArray(original) ? original.map(replace) : replace(original);
-      }
       const clearColor = renderer.getClearColor(new THREE.Color()), clearAlpha = renderer.getClearAlpha();
-      const background = loaded.scene.background, fog = loaded.scene.fog;
-      for (const material of materials.values()) material.userData.passNode.value = pass;
-      renderer.setClearColor(0x000000, 0);
-      loaded.scene.background = null;
-      loaded.scene.fog = null;
+      const { background, backgroundNode, overrideMaterial, fog } = loaded.scene;
       try {
+        for (const [o, original] of swaps) {
+          const replace = (m) => (m ? materialFor(idOf.get(o) ?? 0, Boolean(o.isInstancedMesh), m, Array.isArray(original)) : m);
+          o.material = Array.isArray(original) ? original.map(replace) : replace(original);
+        }
+        for (const material of materials.values()) material.userData.passNode.value = pass;
+        renderer.setClearColor(0x000000, 0);
+        Object.assign(loaded.scene, { background: null, backgroundNode: null, overrideMaterial: null, fog: null });
         target.setSize(size[0], size[1]);
         renderer.setRenderTarget(target);
         renderer.render(loaded.scene, loaded.camera);
         return await renderer.readRenderTargetPixelsAsync(target, 0, 0, size[0], size[1]);
       } finally {
         for (const [o, original] of swaps) o.material = original;
-        loaded.scene.background = background;
-        loaded.scene.fog = fog;
+        Object.assign(loaded.scene, { background, backgroundNode, overrideMaterial, fog });
         renderer.setClearColor(clearColor, clearAlpha);
       }
     },

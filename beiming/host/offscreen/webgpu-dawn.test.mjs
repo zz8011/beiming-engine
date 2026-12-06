@@ -39,6 +39,41 @@ function flipY(pixels, width, height) {
   return out;
 }
 
+for (const override of [false, true]) {
+  test(`Dawn 并发白盒 AOV 与材质恢复（override=${override}）`, async (t) => {
+    const probed = await probeOffscreenGpu();
+    if (!probed.available) return t.skip(probed.reason);
+    const dir = await mkdtemp(join(tmpdir(), 'beiming-white-box-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, 'box.mjs'), `
+      export function build({ THREE }) {
+        const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+        camera.position.z = 4;
+        const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+        scene.add(box);
+        ${override ? `scene.overrideMaterial = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+        scene.backgroundNode = THREE.TSL.color(0x00ff00);` : ''}
+        return { scene, camera, entities: { box }, state() {}, meta() { return {}; },
+          dispose() { box.geometry.dispose(); box.material.dispose(); scene.overrideMaterial?.dispose(); } };
+      }`);
+    const session = await createOffscreenRenderBackend().open({ input: input('offscreen', 'box.mjs'), env: { filmDir: dir } });
+    t.after(() => session.close());
+    const opts = { aov: ['depth', 'normal', 'objectId'] }, center = 32 * 64 + 32;
+    const frames = await Promise.all([session.renderFrame(0, opts), session.renderFrame(1, opts)]);
+    for (const frame of frames) {
+      assert.equal(frame.aux.get('objectId')[center], 1);
+      assert.ok(Math.abs(frame.aux.get('depth')[center] - 3) < 0.001);
+      assert.deepEqual([...frame.aux.get('normal').subarray(center * 3, center * 3 + 3)], [0, 0, 1]);
+      assert.equal(frame.aux.get('objectId')[0], 0);
+      assert.equal(frame.aux.get('depth')[0], 1e10);
+    }
+    const { pixels } = await session.renderFrame(0);
+    const rgb = (index) => [...pixels.subarray(index * 4, index * 4 + 3)];
+    assert.deepEqual(rgb(center), override ? [0x3c00, 0, 0] : [0x3c00, 0x3c00, 0x3c00]);
+    if (override) assert.deepEqual(rgb(0), [0, 0x3c00, 0]);
+  });
+}
+
 const input = (host, entry, size = 64) => ({
   film: 'webgpu-backend-probe',
   output: { size: [size, size], fps: '24/1' },

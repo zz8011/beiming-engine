@@ -106,7 +106,7 @@ async function withPage(t, run) {
       });
       await page.goto(server.origin);
       await page.waitForFunction(() => typeof window.__open === 'function');
-      await run(page, server.origin, server.frameChannel);
+      await run(page, server.origin, server.frameChannel, server.wsUrl);
       assert.deepEqual(errors, [], '不接受着色器编译失败后继续画出的像素');
     } finally {
       await server.close();
@@ -121,7 +121,7 @@ const view = (bytes, T) => {
 };
 
 test('页面场景参考：HDR/深度纹理、2 倍实体编号及同帧乱序复渲', async (t) =>
-  withPage(t, async (page, origin, channel) => {
+  withPage(t, async (page, origin, channel, wsUrl) => {
     const input = shotInput(film, shot.id);
     input.output.size = size;
     const cards = await loadCards(shot.cards.map((c) => library[c.use.split('@')[0]].dir));
@@ -135,7 +135,7 @@ test('页面场景参考：HDR/深度纹理、2 倍实体编号及同帧乱序�
     const draw = async (frame) => {
       const id = channel.newId();
       try {
-        const result = await page.evaluate(([f, transferId]) => window.__session.render(f, {}, ['color', 'depth', 'objectId'], { transferId }), [frame, id]);
+        const result = await page.evaluate(([f, transferId, wsUrl]) => window.__session.render(f, {}, ['color', 'depth', 'objectId'], { transferId, wsUrl }), [frame, id, wsUrl]);
         for (const layer of Object.values(result.layers)) layer.bytes = channel.take(id, layer.transfer);
         for (const name of Object.keys(result.extra)) result.extra[name] = channel.take(id, name);
         return result;

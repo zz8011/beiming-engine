@@ -27,7 +27,7 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
       let closed = false;
       let closing;
       function close() {
-        if (closed) return closing;
+        if (closed) return closing ?? Promise.resolve();
         closed = true;
         closing = (async () => {
           let failure;
@@ -47,19 +47,28 @@ export function createWebGpuRenderBackend({ openHost, id = 'webgpu' } = {}) {
         throw error;
       }
       async function run(operation) {
-        let result;
+        let onAbort;
         try {
           signal?.throwIfAborted();
           if (closed) throw new Error('WebGPU 会话已经关闭');
-          result = await operation();
+          if (!signal) return await operation();
+          const aborted = new Promise((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
+          const result = await Promise.race([aborted, Promise.resolve().then(() => {
+            signal.throwIfAborted();
+            return operation();
+          })]);
+          signal.throwIfAborted();
+          return result;
         } catch (error) {
           if (!signal?.aborted) throw error;
-        }
-        if (signal?.aborted) {
-          await close();
+          void close().catch(() => {});
           throw signal.reason;
+        } finally {
+          if (onAbort) signal.removeEventListener('abort', onAbort);
         }
-        return result;
       }
       return {
         async renderFrame(frame, opts = {}) {

@@ -64,7 +64,7 @@ export function hasFfmpeg() {
 }
 
 const SKIP_DIRS = new Set(['out', '__pycache__', '.git', 'node_modules']);
-const isSkippedRuntimeFile = (name) => /\.test\./i.test(name) || /\.md$/i.test(name);
+const isSkippedRuntimeFile = (name) => /\.test\./i.test(name) || /\.md$/i.test(name) || /^bench.*\.mjs$/i.test(name);
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function collectRuntimeFiles(dir, root, out = []) {
@@ -113,6 +113,8 @@ function engineCodeFiles(source) {
 const NODE_ONLY_ESM_EXACT = new Set([
   'core/backends/page/binary-channel.mjs',
   'core/backends/page/http-server.mjs',
+  'core/backends/page/ws-upgrade.mjs',
+  'core/backends/page/mask.mjs',
   'core/backends/frame-packet.mjs',
   'core/backends/webgpu/aov.mjs',
   'core/backends/webgpu/backend.mjs',
@@ -122,6 +124,7 @@ const NODE_ONLY_ESM_EXACT = new Set([
   SCENE_PROBE_PLAN,
 ]);
 const DUAL_LOADED_THREE_EXACT = new Set([
+  'core/backends/page/frame-wire.mjs',
   'beiming/sources/three/caps.mjs',
   'beiming/sources/three/hosts.mjs',
   'beiming/sources/three/plan.mjs',

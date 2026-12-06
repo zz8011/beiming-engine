@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createWebGpuRenderBackend } from './webgpu/backend.mjs';
+import { createAuxPass } from './webgpu/aov.mjs';
+import * as THREE from 'three-webgpu/webgpu';
+
+test('辅助层材质替换中途抛错后已替换的网格恢复原材质', async () => {
+  const scene = new THREE.Scene();
+  const first = new THREE.Mesh(), second = new THREE.Mesh();
+  const material = first.material;
+  const failure = new Error('unavailable material');
+  Object.defineProperty(second.material, 'side', { get() { throw failure; } });
+  scene.add(first, second);
+  const pass = createAuxPass(THREE, THREE.TSL, { scene, entities: {} }, { entities: [] });
+  const renderer = { getClearColor: () => new THREE.Color(), getClearAlpha: () => 1, setClearColor() {} };
+  try {
+    await assert.rejects(pass.draw(renderer, {}, [1, 1], 0), (error) => error === failure);
+    assert.equal(first.material, material);
+  } finally { pass.dispose(); }
+});
 
 test('RenderBackend 把宿主结果收成零 Base64 的 FramePacket，并透传 AOV 与 sceneQuery', async () => {
   const calls = [];
@@ -73,8 +90,28 @@ test('session.close 抛错时仍在 finally 路径恰好关闭宿主一次', asy
   });
   const session = await backend.open({ input: {}, env: {} });
   await assert.rejects(() => session.close(), /session close boom/);
-  await session.close();
+  await session.close().catch(() => {});
   assert.equal(closeCalls, 1);
+});
+
+test('挂起的读回在 abort 后立即退出并触发清理，迟到的失败已被接收', async () => {
+  const controller = new AbortController(), read = Promise.withResolvers(), close = Promise.withResolvers();
+  let closing = false;
+  const backend = createWebGpuRenderBackend({ openHost: async () => ({
+    open: async () => ({ render: () => read.promise, close: () => { closing = true; return close.promise; } }),
+    close: async () => {},
+  }) });
+  const session = await backend.open({ input: {}, env: { signal: controller.signal } });
+  const rendered = session.renderFrame(0);
+  await Promise.resolve();
+  const began = performance.now();
+  controller.abort(new Error('stop readback'));
+  await assert.rejects(rendered, /stop readback/);
+  assert.ok(performance.now() - began < 50);
+  assert.equal(closing, true);
+  read.reject(new Error('late GPU error'));
+  close.resolve();
+  await session.close();
 });
 
 test('inspectFrame 与 queryScene 尊重中止信号且不调用已中止的宿主', async () => {

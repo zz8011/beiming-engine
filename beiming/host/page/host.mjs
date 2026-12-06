@@ -22,7 +22,7 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const SERVED = ['beiming/', 'node_modules/three-webgpu/build/'];
 // core/kernel/ 共享数学核挂载点：只放行 .js/.mjs，符号链接与扩展名照旧过 realpathSync.native 校验
 const KERNEL = 'core/kernel/';
-const FRAME_POST = 'core/backends/page/post-frame.mjs';
+const FRAME_WIRE = 'core/backends/page/frame-wire.mjs';
 const FRAME_LAYERS = {
   color: ['f32', ['R', 'G', 'B', 'A']], depth: ['f32', ['Z']],
   normal: ['f32', ['X', 'Y', 'Z']], objectId: ['u32', ['id']],
@@ -69,7 +69,7 @@ export function resolveServed(urlPath, repo = REPO) {
   const abs = resolve(repo, path);
   const at = relative(repo, abs).split(sep).join('/'), ext = extname(abs);
   const dir = (MIME[ext] && SERVED.find((d) => at.startsWith(d)))
-    || (at === FRAME_POST && 'core/backends/page/')
+    || (at === FRAME_WIRE && 'core/backends/page/')
     || ((ext === '.js' || ext === '.mjs') && at.startsWith(KERNEL) && KERNEL)
     || (ext === '.woff2' && at.startsWith(FONTS) && FONTS)
     || ((ext === '.woff2' || at === `${TITLE_FONTS}fonts.json`) && at.startsWith(TITLE_FONTS) && TITLE_FONTS);
@@ -78,7 +78,7 @@ export function resolveServed(urlPath, repo = REPO) {
     const real = realpathSync.native(abs);
     const root = realpathSync.native(resolve(repo, dir));
     if (at.startsWith('core/') && root !== resolve(realpathSync.native(repo), dir)) return null;
-    if (at === FRAME_POST && real !== join(root, 'post-frame.mjs')) return null;
+    if (at === FRAME_WIRE && real !== join(root, 'frame-wire.mjs')) return null;
     if (!real.startsWith(root + sep) || extname(real) !== ext) return null;
     if (dir === TITLE_FONTS && ext === '.json' && !real.endsWith(`${sep}fonts.json`)) return null;
     return real;
@@ -88,7 +88,7 @@ export function resolveServed(urlPath, repo = REPO) {
 /** 起本机静态服务（只绑 127.0.0.1）。repo 是仓库根，只有测试会换 */
 export async function startServer(repo = REPO) {
   const frameChannel = createBinaryFrameChannel();
-  const server = await startFrameHttpServer(frameChannel.handle, async (url) => {
+  const server = await startFrameHttpServer(frameChannel, async (url) => {
     if (url === '/') return { headers: { 'content-type': 'text/html' }, body: PAGE };
     const file = resolveServed(url, repo);
     const body = file && await readFile(file).catch(() => null);
@@ -98,6 +98,7 @@ export async function startServer(repo = REPO) {
   channel('beiming.frame-http.listening').publish({ origin: server.origin, transport: server.transport });
   return {
     origin: server.origin,
+    wsUrl: server.wsUrl,
     frameChannel,
     close: () => (closing ??= (async () => {
       frameChannel.clear();
@@ -221,7 +222,7 @@ export async function startSource({ cards = [], handleSignals = false, signal, s
         const received = new Map();
         try {
           const res = await raceAbort(
-            page.evaluate((args) => window.__session.render(...args), [f, renderOpts, want, { probes, transferId }]),
+            page.evaluate((args) => window.__session.render(...args), [f, renderOpts, want, { probes, transferId, wsUrl: server.wsUrl }]),
             effRenderSignal,
           );
           effRenderSignal?.throwIfAborted();

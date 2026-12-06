@@ -1,6 +1,5 @@
 // 1080p 二进制帧通道微基准：发送方跑在独立 worker 线程（模拟浏览器是独立进程/核），接收方在主线程，
-// 两端经真实 127.0.0.1 TCP loopback 上的持久 HTTP/1.1 连接逐帧收发 1920×1080 RGBA8，不用 SharedArrayBuffer 或内存捷径代替传输。
-// 收到 204 后逐块核对该帧的记号，再把缓冲还池；保留的四帧另做 SHA-256。
+// 两端经真实 127.0.0.1 WebSocket 逐帧收发 1920×1080 RGBA8，收到二进制 ACK 后逐块核对记号；保留的四帧另做 SHA-256。
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { createBinaryFrameChannel } from './page/binary-channel.mjs';
@@ -59,14 +58,13 @@ function intact(data, frame) {
 const corrupt = [];
 const retained = [];
 let arrived = 0;
-const channel = createBinaryFrameChannel({ poolSizes: [BYTES] });
-const server = await startFrameHttpServer(channel.handle);
-const { origin } = server;
+const useNative = !process.argv.includes('--node-http');
+const channel = createBinaryFrameChannel({ poolSizes: [BYTES], maskedPool: !useNative });
+const server = await startFrameHttpServer(channel, undefined, { useNative });
 
-// 发送线程逐帧 POST 并自测每一帧从发出到 204 回来的毫秒数；帧 id 由主线程的通道签发
 const ids = Array.from({ length: WARMUP + SAMPLES }, () => channel.newId());
 const worker = new Worker(new URL('./bench-sender.mjs', import.meta.url), {
-  workerData: { origin, ids, bytes: BYTES, warmup: WARMUP, seed: SEED, chunk: CHUNK, probes: PROBES, probeStep: PROBE_STEP },
+  workerData: { wsUrl: server.wsUrl, ids, bytes: BYTES, warmup: WARMUP, seed: SEED, chunk: CHUNK, probes: PROBES, probeStep: PROBE_STEP },
 });
 const { samples } = await new Promise((resolve, reject) => {
   worker.on('message', (message) => {

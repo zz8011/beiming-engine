@@ -1,10 +1,8 @@
-// bench.mjs 的发送线程：经 127.0.0.1 TCP loopback 上的持久 HTTP/1.1 连接（keep-alive，每帧不再握手）逐帧 POST 8,294,400 字节，
-// 模拟浏览器进程（Chromium 独立进程/核）与 Node 接收进程并行流水线的发送侧。载荷按帧号加盐、在本线程现生成，不经共享内存。
-import { Agent, request } from 'node:http';
 import { parentPort, workerData } from 'node:worker_threads';
-import { createBinaryFrameChannel } from './page/binary-channel.mjs';
+import { frameHeader } from './page/frame-wire.mjs';
+import { benchmarkSocket } from './bench-websocket.mjs';
 
-const { origin, ids, bytes, warmup, seed, chunk, probes, probeStep } = workerData;
+const { wsUrl, ids, bytes, warmup, seed, chunk, probes, probeStep } = workerData;
 
 // 载荷分两层：底图与位置相关、只铺一次；每帧按帧号算出的盐改写整帧首尾、每个 64KB 块的首尾各 16 字节和抽样的位置。
 // 主线程用同一规则独立再算期望值；池里残留的旧缓冲只要有一块没被新数据盖住，那一块的盐就对不上
@@ -27,39 +25,25 @@ function salt(out, frame) {
   for (let k = 1; k <= probes; k++) out[probeAt(k)] = (s * 13 + k) & 0xff;
 }
 
-const payload = Buffer.allocUnsafe(bytes);
+const prefix = frameHeader(0, ids[0], 'color', bytes).length;
+const socket = await benchmarkSocket(wsUrl, prefix + bytes);
+const packet = socket.packet;
+const payload = packet.subarray(prefix);
 base(payload);
-const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-const channel = createBinaryFrameChannel();
-
-function send(id, payload) {
-  return new Promise((resolve, reject) => {
-    const started = process.hrtime.bigint();
-    const req = request(channel.url(origin, id, 'color'), {
-      method: 'POST',
-      agent,
-      headers: { 'content-type': 'application/octet-stream', 'content-length': bytes },
-    }, (res) => {
-      res.resume();
-      res.on('end', () => {
-        if (res.statusCode !== 204) reject(new Error(`frame upload failed with HTTP ${res.statusCode}`));
-        else resolve(Number(process.hrtime.bigint() - started) / 1e6);
-      });
-    });
-    req.on('socket', (socket) => socket.setNoDelay(true));
-    req.on('error', reject);
-    req.end(payload);
-  });
-}
 
 const samples = [];
 for (let i = 0; i < ids.length; i++) {
   salt(payload, i);
-  const ms = await send(ids[i], payload);
+  packet.set(frameHeader(i, ids[i], 'color', bytes));
+  const started = performance.now();
+  const response = await socket.send();
+  const ms = performance.now() - started;
+  socket.restore();
+  if (response.byteLength !== 8 || response.getUint32(0) !== i || response.getUint32(4) !== 204) throw new Error('非法帧 ACK');
   if (i >= warmup) samples.push(ms);
   const checked = new Promise((resolve) => parentPort.once('message', resolve));
   parentPort.postMessage({ frame: i });
   await checked;
 }
-agent.destroy();
+socket.close();
 parentPort.postMessage({ samples });

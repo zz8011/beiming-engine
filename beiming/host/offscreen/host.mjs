@@ -282,10 +282,16 @@ export async function openOffscreenHost(opts = {}) {
     }
 
     let sessionClosed = false;
+    let tail = Promise.resolve();
+    const serial = (operation) => (...args) => {
+      const result = tail.then(() => operation(...args));
+      tail = result.catch(() => {});
+      return result;
+    };
     const session = {
       manifest: () => structuredClone(manifest),
 
-      async render(f, renderOpts = {}, want = ['color', 'meta']) {
+      render: serial(async (f, renderOpts = {}, want = ['color', 'meta']) => {
         if (sessionClosed || hostClosed) throw new Error('离屏实验会话已关闭');
         planFrame(frames, f);
         const plan = planRender(CAPS, input.shot, [baseW, baseH], tier, renderOpts, want, locked);
@@ -475,9 +481,9 @@ export async function openOffscreenHost(opts = {}) {
             ext: { 'three.experimental': true },
           },
         };
-      },
+      }),
 
-      async query(f, q) {
+      query: serial(async (f, q) => {
         if (sessionClosed || hostClosed) throw new Error('离屏实验会话已关闭');
         planFrame(frames, f);
         const plan = planQuery(CAPS, q, manifest.entities.map((e) => e.name));
@@ -489,12 +495,11 @@ export async function openOffscreenHost(opts = {}) {
           return answerQuery('anchor', pickAnchors(Object.entries(meta.anchors ?? {}), plan.of));
         }
         return answerQuery(plan.kind, plan.of.map((name) => [name, pointsOf(loaded, name, THREE)]), plan.tol);
-      },
+      }),
 
-      async close() {
+      close: serial(async () => {
         if (sessionClosed) return;
         sessionClosed = true;
-        sessions.delete(session);
         let firstErr;
         try {
           await loaded.dispose?.();
@@ -516,8 +521,9 @@ export async function openOffscreenHost(opts = {}) {
         } catch (e) {
           firstErr ??= e;
         }
+        sessions.delete(session);
         if (firstErr !== undefined) throw firstErr;
-      },
+      }),
     };
 
     sessions.add(session);

@@ -30,8 +30,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const isCode = (code) => (err) => err instanceof SourceError && err.code === code;
 
 function resolvePlaywrightBrowsersDir(env = process.env, cwd = process.cwd()) {
-  const root = resolve(HERE, '../../..');
-  const envPath = env.PLAYWRIGHT_BROWSERS_PATH;
+  const root = resolve(HERE, '../../..'), envPath = env.PLAYWRIGHT_BROWSERS_PATH;
   let base;
   if (envPath === '0') {
     base = join(root, 'node_modules/playwright-core/.local-browsers');
