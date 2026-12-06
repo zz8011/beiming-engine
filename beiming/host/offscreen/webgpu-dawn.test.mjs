@@ -53,23 +53,30 @@ for (const override of [false, true]) {
         scene.add(box);
         ${override ? `scene.overrideMaterial = new THREE.MeshBasicMaterial({ color: 0xff0000 });
         scene.backgroundNode = THREE.TSL.color(0x00ff00);` : ''}
-        return { scene, camera, entities: { box }, state() {}, meta() { return {}; },
+        return { scene, camera, entities: { box }, state(f) {
+          box.position.set(f === 0 ? -0.5 : f === 1 ? 0.5 : 0, 0, f === 1 ? -1 : 0);
+          box.material.color.set(f === 0 ? 0xff0000 : f === 1 ? 0x0000ff : 0xffffff);
+        }, meta() { return {}; },
           dispose() { box.geometry.dispose(); box.material.dispose(); scene.overrideMaterial?.dispose(); } };
       }`);
     const session = await createOffscreenRenderBackend().open({ input: input('offscreen', 'box.mjs'), env: { filmDir: dir } });
     t.after(() => session.close());
     const opts = { aov: ['depth', 'normal', 'objectId'] }, center = 32 * 64 + 32;
     const frames = await Promise.all([session.renderFrame(0, opts), session.renderFrame(1, opts)]);
-    for (const frame of frames) {
+    for (const [index, frame] of frames.entries()) {
       assert.equal(frame.aux.get('objectId')[center], 1);
-      assert.ok(Math.abs(frame.aux.get('depth')[center] - 3) < 0.001);
+      assert.ok(Math.abs(frame.aux.get('depth')[center] - (index === 0 ? 3 : 4)) < 0.001,
+        `frame ${index} 必须保留自己的 state(f) 位移与深度`);
       assert.deepEqual([...frame.aux.get('normal').subarray(center * 3, center * 3 + 3)], [0, 0, 1]);
       assert.equal(frame.aux.get('objectId')[0], 0);
       assert.equal(frame.aux.get('depth')[0], 1e10);
+      const rgb = [...frame.pixels.subarray(center * 4, center * 4 + 3)];
+      assert.deepEqual(rgb, override || index === 0 ? [0x3c00, 0, 0] : [0, 0, 0x3c00],
+        `frame ${index} 的材质颜色不得被另一帧覆盖`);
     }
     const { pixels } = await session.renderFrame(0);
     const rgb = (index) => [...pixels.subarray(index * 4, index * 4 + 3)];
-    assert.deepEqual(rgb(center), override ? [0x3c00, 0, 0] : [0x3c00, 0x3c00, 0x3c00]);
+    assert.deepEqual(rgb(center), [0x3c00, 0, 0]);
     if (override) assert.deepEqual(rgb(0), [0, 0x3c00, 0]);
   });
 }

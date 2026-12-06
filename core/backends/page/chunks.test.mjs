@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import test from 'node:test';
 import { createBinaryFrameChannel } from './binary-channel.mjs';
 import { MAX_PREFIX, frameHeader, pixelChunks } from './frame-wire.mjs';
@@ -57,6 +58,28 @@ for (const useNative of [true, false]) {
   });
 }
 
+for (const useNative of [true, false]) {
+  test(`HTTP close 幂等且拒绝非法 WebSocket 版本与 Key（native=${useNative}）`, async () => {
+    const server = await startFrameHttpServer(createBinaryFrameChannel(), undefined, { useNative });
+    const url = server.wsUrl.replace(/^ws:/, 'http:');
+    for (const headers of [
+      { 'Sec-WebSocket-Version': '12', 'Sec-WebSocket-Key': 'MDEyMzQ1Njc4OWFiY2RlZg==' },
+      { 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'not-a-valid-key' },
+    ]) {
+      const req = request(url, { method: 'GET', headers: { Connection: 'Upgrade', Upgrade: 'websocket', ...headers } });
+      req.end();
+      const [response] = await once(req, 'response');
+      assert.equal(response.statusCode, 403);
+      response.resume();
+    }
+    const first = server.close();
+    assert.strictEqual(server.close(), first);
+    await first;
+    assert.strictEqual(server.close(), first);
+    await first;
+  });
+}
+
 test('原始像素等于完整 BEGIN 头时仍能逐字节传输', () => {
   const channel = createBinaryFrameChannel();
   const id = channel.newId();
@@ -97,4 +120,21 @@ test('掩码保持非对齐偏移、SIMD 尾字节与不同底层缓冲一致', 
     copyMasked(target, 7, source, 0xf0af3215);
     assert.deepEqual(target.subarray(7, 7 + size), expected);
   }
+});
+
+test('掩码拒绝同底层缓冲的非原地重叠切片，保留原地与 SharedArrayBuffer 非重叠路径', () => {
+  for (const length of [16, 256]) {
+    const bytes = new Uint8Array(length + 1);
+    const source = bytes.subarray(0, length);
+    assert.throws(() => copyMasked(bytes.subarray(1), 0, source, 0xf0af3215), RangeError);
+    assert.throws(() => copyMasked(bytes.subarray(0, length), 1, bytes.subarray(1), 0xf0af3215), RangeError);
+    const inplace = source.map((byte, index) => byte ^ [0x15, 0x32, 0xaf, 0xf0][index % 4]);
+    copyMasked(source, 0, source, 0xf0af3215);
+    assert.deepEqual(source, inplace);
+  }
+  const shared = new SharedArrayBuffer(32);
+  const source = new Uint8Array(shared, 0, 16);
+  const target = new Uint8Array(shared, 16, 16);
+  assert.doesNotThrow(() => copyMasked(target, 0, source, 0));
+  assert.throws(() => copyMasked(new Uint8Array(shared, 8, 16), 0, source, 0), RangeError);
 });

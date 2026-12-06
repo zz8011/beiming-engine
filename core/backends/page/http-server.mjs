@@ -36,11 +36,13 @@ export async function startFrameHttpServer(channel, staticResponse, { useNative 
     app.ws('/*', {
       compression: 0, maxPayloadLength: MAX_MESSAGE, maxBackpressure: MAX_MESSAGE, idleTimeout: 0,
       upgrade(out, req, context) {
-        if (!allowed(`${req.getUrl()}?${req.getQuery()}`, req.getHeader('origin') || undefined)) {
+        const key = req.getHeader('sec-websocket-key');
+        if (!allowed(`${req.getUrl()}?${req.getQuery()}`, req.getHeader('origin') || undefined) ||
+            req.getHeader('sec-websocket-version') !== '13' || !/^[A-Za-z0-9+/]{22}==$/.test(key)) {
           out.writeStatus('403 Forbidden').end();
           return;
         }
-        out.upgrade({ frames: channel.connection() }, req.getHeader('sec-websocket-key'), '', '', context);
+        out.upgrade({ frames: channel.connection() }, key, '', '', context);
       },
       message(socket, message, binary) {
         if (!binary) { socket.end(1003); return; }
@@ -71,5 +73,8 @@ export async function startFrameHttpServer(channel, staticResponse, { useNative 
     transport = 'uWebSockets.js';
     close = () => app.close();
   }
+  const closeTransport = close;
+  let closing;
+  close = () => closing ??= Promise.resolve().then(closeTransport);
   return { origin, transport, wsUrl: origin.replace('http:', 'ws:') + path, close };
 }

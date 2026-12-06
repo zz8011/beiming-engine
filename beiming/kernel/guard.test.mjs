@@ -985,6 +985,22 @@ test('no-fixed-tmp recognizes leading continuation after postfix and string oper
   });
 });
 
+test('EXP-PR9-P2-1：跨行前缀 ++ / -- 是下一条语句，不得把 randomUUID 吞进普通箭头函数体', () => {
+  for (const operator of ['++', '--']) {
+    withFixture(({ root, put }) => {
+      put('core/foundation/prefix-update.mjs', [
+        "import { randomUUID } from 'node:crypto';",
+        'let counter = 0;',
+        'const fixedTag = (seq) => seq',
+        `${operator}counter + randomUUID();`,
+        'export const badTmp = (f) => `${f}.${fixedTag(1)}.tmp`;',
+      ].join('\n'));
+      const problems = problemsFor(root, 'no-fixed-tmp');
+      assert.ok(problems.some((problem) => problem.file === 'core/foundation/prefix-update.mjs'), JSON.stringify(problems));
+    });
+  }
+});
+
 test('R4 负向变异（P2-1）：后缀 ++ 结束的无分号箭头函数不得吞并后文 randomUUID()，固定 .tmp 仍被 no-fixed-tmp 拦截', () => {
   withFixture(({ root, put }) => {
     put('core/foundation/postfix-increment.mjs', [

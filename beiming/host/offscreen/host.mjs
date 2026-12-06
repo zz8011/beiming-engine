@@ -526,6 +526,10 @@ export async function openOffscreenHost(opts = {}) {
       }),
     };
 
+    if (hostClosed) {
+      await bestEffort([() => session.close()]);
+      throw new Error('离屏实验宿主已关闭');
+    }
     sessions.add(session);
     return session;
   }

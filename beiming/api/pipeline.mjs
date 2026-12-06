@@ -20,6 +20,7 @@ import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { createLogger } from '../../core/foundation/logger.mjs';
 import { chromium } from 'playwright-core';
 import { chromeArgs, chromeExecutable, killProcessTreePid, registerManagedPid, unregisterManagedPid } from '../host/page/gpu.mjs';
 import { aggregateL5Votes, filterL5SuggestedPredicates, reviewFailure, validateReview } from './agents.mjs';
@@ -41,8 +42,7 @@ import {
 } from '../verify/index.mjs';
 import { diagnostic } from './envelope.mjs';
 import { BEIMING, engineCodeDigest, liveCardsDigest, monotonicMs, threeCardDirs, VIEW_SHAPER } from './runtime.mjs';
-
-const pad = (n, w = 4) => String(n).padStart(w, '0');
+const logger = createLogger({ stage: 'pipeline' }), pad = (n, w = 4) => String(n).padStart(w, '0');
 const r3 = (v) => (Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null);
 const jsonBytes = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 // cards-data 镜头不读入口文件；页面宿主只放行 beiming/ 里的目录，给它本组件的目录
@@ -382,7 +382,7 @@ function runFfmpegAsync(bin, args, { what = bin, timeoutMs = 600000, signal } = 
     let timer;
     const killChild = () => {
       if (child.pid) killProcessTreePid(child.pid);
-      try { child.kill('SIGKILL'); } catch {}
+      try { child.kill('SIGKILL'); } catch (error) { if (error?.code !== 'ESRCH') logger.error(error, { code: 'pipeline.ffmpeg-kill' }); }
     };
     const arm = () => {
       const left = deadline - monotonicMs();

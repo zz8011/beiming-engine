@@ -8,15 +8,16 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { createLogger } from '../../core/foundation/logger.mjs';
 import { listManagedEntries, listManagedPids, onManagedPidChange } from '../host/page/gpu.mjs';
-
+const logger = createLogger({ stage: 'shutdown' }), report = (error, code) => logger.error(error, { code }),
+  reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) report(error, code); };
 export const STOP_DEADLINE_MS = 30_000;
 // 主线程接手收尾后汇总、写回执等同步工作的上限：Windows CI 上实测同步写回执最长约 0.4 秒，留足余量；超过仍由看门狗强杀并清理进程树
 export const FINALIZE_BUDGET_MS = 2_000;
 // 看门狗在停机截止后多等这么久仍不见主线程进收尾，才按同步死锁强杀
 export const WATCHDOG_LAG_MS = 200;
 export const USAGE_RECEIPT_ENV = 'BEIMING_USAGE_RECEIPT';
-
 const EXIT_SIGINT = 130, EXIT_SIGTERM = 143, EXISTING_USAGE_MAX_BYTES = 2 << 20, WATCHDOG_MAX_PIDS = 64;
 const DISALLOWED_USAGE_EXTS = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.rs', '.wgsl', '.wesl', '.glsl',
@@ -26,7 +27,6 @@ const DISALLOWED_USAGE_EXTS = new Set([
   '.ttf', '.otf', '.woff', '.woff2', '.stl', '.glb', '.gltf', '.blend',
   '.zip', '.tar', '.gz', '.7z', '.lock', '.toml', '.yaml', '.yml',
 ]);
-
 function resolveCanonicalPath(p, depth = 0) {
   const abs = path.resolve(p);
   if (depth > 32) return abs;
@@ -92,7 +92,7 @@ export function checkUsageTargetSafety(file) {
       if (!st.isFile()) return { ok: false, reason: '目标路径已存在且不是常规文件' };
       if (st.size > EXISTING_USAGE_MAX_BYTES) return { ok: false, reason: '目标文件过大，拒绝覆盖' };
       let parsed = null;
-      try { parsed = JSON.parse(fs.readFileSync(resolvedTarget, 'utf8')); } catch {}
+      try { parsed = JSON.parse(fs.readFileSync(resolvedTarget, 'utf8')); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       if (!isVerifiedUsageRecord(parsed)) return { ok: false, reason: '目标路径已存在且不是已核验的计量记录' };
     }
     return { ok: true, target: resolvedTarget, dir: canonParent, reason: null };
@@ -149,9 +149,9 @@ export function writeUsageReceipt(body, { file = process.env[USAGE_RECEIPT_ENV] 
     fd = null;
     fs.renameSync(tmp, target);
     return true;
-  } catch {
-    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
-    if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch {} }
+  } catch (error) { report(error, 'shutdown.usage-receipt-write');
+    if (fd !== null) { try { fs.closeSync(fd); } catch (closeError) { reportUnexpected(closeError, 'shutdown.usage-receipt-close', ['EBADF']); } }
+    if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch (rmError) { reportUnexpected(rmError, 'shutdown.usage-receipt-cleanup', ['ENOENT']); } }
     return false;
   }
 }
@@ -201,15 +201,15 @@ export function killManagedProcessTrees({
   if (platform === 'win32') {
     if (includeChildrenOfParent) for (const ch of listWindowsDirectChildren(parentPid, execFileSyncImpl)) roots.add(ch);
     let count = 0;
-    for (const pid of roots) { try { spawnSyncImpl('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); count += 1; } catch {} }
+    for (const pid of roots) { try { spawnSyncImpl('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); count += 1; } catch (error) { reportUnexpected(error, 'shutdown.taskkill', ['ESRCH']); } }
     return count;
   }
   let out;
   try { out = execFileSyncImpl('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: psTimeoutMs }); }
-  catch { for (const pid of roots) { try { killImpl(pid, 'SIGKILL'); } catch {} } return roots.size; }
+  catch (error) { report(error, 'shutdown.process-scan'); for (const pid of roots) { try { killImpl(pid, 'SIGKILL'); } catch (killError) { reportUnexpected(killError, 'shutdown.process-kill', ['ESRCH']); } } return roots.size; }
   const { descendants, ownedGroups } = parsePosixDescendants(out, parentPid, [...roots], { includeChildrenOfParent });
-  for (const g of ownedGroups) { try { killImpl(-g, 'SIGKILL'); } catch {} }
-  for (const pid of descendants.keys()) { try { killImpl(pid, 'SIGKILL'); } catch {} }
+  for (const g of ownedGroups) { try { killImpl(-g, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.process-group-kill', ['ESRCH']); } }
+  for (const pid of descendants.keys()) { try { killImpl(pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.process-kill', ['ESRCH']); } }
   return descendants.size;
 }
 
@@ -219,8 +219,8 @@ function killEntriesFastPosix(entries, protectedPids = new Set([1, process.pid])
   for (const entry of entries) {
     const pid = entry?.pid;
     if (!Number.isSafeInteger(pid) || pid <= 1 || protectedPids.has(pid)) continue;
-    if (entry.detached) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
-    try { process.kill(pid, 'SIGKILL'); } catch {}
+    if (entry.detached) { try { process.kill(-pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.process-group-kill', ['ESRCH']); } }
+    try { process.kill(pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.process-kill', ['ESRCH']); }
   }
 }
 
@@ -285,15 +285,15 @@ export function watchdogControl(sab, worker) {
     },
   };
 }
-
 function createPrewarmedWatchdog(parentPid = process.pid, { supervisorPid = null, workerDetached = false, supervisorGraceMs = 1500 } = {}) {
   try {
     const sab = new SharedArrayBuffer(16 + WATCHDOG_MAX_PIDS * 8);
     const ctrl = new Int32Array(sab, 0, 2), pidSlots = new Int32Array(sab, 16, WATCHDOG_MAX_PIDS * 2);
     const script = `import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads'; import { createLogger } from ${JSON.stringify(new URL('../../core/foundation/logger.mjs', import.meta.url).href)};
 const { sab, parentPid, supervisorPid, workerDetached, supervisorGraceMs, maxPids } = workerData;
 const ctrl = new Int32Array(sab, 0, 2), dl = new BigInt64Array(sab, 8, 1), slots = new Int32Array(sab, 16, maxPids * 2);
+const logger = createLogger({ stage: 'shutdown-watchdog' }), reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) logger.error(error, { code }); };
 const watchdogLoop = ${watchdogLoop.toString()};
 const readManaged = () => {
   const n = Math.min(maxPids, Math.max(0, Atomics.load(ctrl, 1))), out = [];
@@ -304,13 +304,13 @@ const supAlive = () => { if (!(supervisorPid > 1)) return true; try { process.ki
 const killTrees = () => {
   const managed = readManaged();
   if (process.platform === 'win32') {
-    for (const m of managed) { try { spawn('taskkill', ['/PID', String(m.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref(); } catch {} }
-    try { spawnSync('taskkill', ['/PID', String(parentPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 250 }); } catch {}
-    try { process.kill(parentPid, 'SIGKILL'); } catch {}
+    for (const m of managed) { try { spawn('taskkill', ['/PID', String(m.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref(); } catch (error) { reportUnexpected(error, 'watchdog.taskkill', ['ESRCH']); } }
+    try { spawnSync('taskkill', ['/PID', String(parentPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 250 }); } catch (error) { reportUnexpected(error, 'watchdog.taskkill', ['ESRCH']); }
+    try { process.kill(parentPid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.parent-kill', ['ESRCH']); }
     return;
   }
-  for (const m of managed) { if (m.detached) { try { process.kill(-m.pid, 'SIGKILL'); } catch {} } try { process.kill(m.pid, 'SIGKILL'); } catch {} }
-  if (workerDetached) { try { process.kill(-parentPid, 'SIGKILL'); } catch {} try { process.kill(parentPid, 'SIGKILL'); } catch {} return; }
+  for (const m of managed) { if (m.detached) { try { process.kill(-m.pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.process-group-kill', ['ESRCH']); } } try { process.kill(m.pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.process-kill', ['ESRCH']); } }
+  if (workerDetached) { try { process.kill(-parentPid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.parent-group-kill', ['ESRCH']); } try { process.kill(parentPid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.parent-kill', ['ESRCH']); } return; }
   try {
     const rows = [], byPid = new Map(), kids = new Map();
     for (const l of execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 200 }).split('\\n')) {
@@ -326,10 +326,10 @@ const killTrees = () => {
     const oGrps = new Set();
     for (const d of desc.values()) if (d.pgid === d.pid && d.pgid > 1 && !pGrps.has(d.pgid)) oGrps.add(d.pgid);
     for (const r of rows) if (oGrps.has(r.pgid) && !pPids.has(r.pid) && !desc.has(r.pid)) desc.set(r.pid, r);
-    for (const g of oGrps) { try { process.kill(-g, 'SIGKILL'); } catch {} }
-    for (const pid of desc.keys()) { try { process.kill(pid, 'SIGKILL'); } catch {} }
-  } catch {}
-  try { process.kill(parentPid, 'SIGKILL'); } catch {}
+    for (const g of oGrps) { try { process.kill(-g, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.process-group-kill', ['ESRCH']); } }
+    for (const pid of desc.keys()) { try { process.kill(pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.process-kill', ['ESRCH']); } }
+  } catch (error) { logger.error(error, { code: 'watchdog.process-scan' }); }
+  try { process.kill(parentPid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.parent-kill', ['ESRCH']); }
 };
 parentPort.postMessage('ready');
 watchdogLoop({
@@ -387,7 +387,7 @@ export function writeFallbackReceipt(file, body) {
   try { text = fs.readFileSync(safety.target, 'utf8'); } catch (e) { if (e?.code !== 'ENOENT') return false; }
   if (text !== undefined) {
     let parsed = null;
-    try { parsed = JSON.parse(text); } catch {}
+    try { parsed = JSON.parse(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
     if (parsed?.metered === true && parsed?.final === true) return false;
   }
   return writeUsageReceipt(body, { file });
@@ -453,8 +453,8 @@ function startAsyncChildPreScan(targetPid, { timeoutMs = 2000, getExtraRoots = (
         onFound?.(entries);
       });
     proc.unref?.();
-  } catch {}
-  return { cancel() { if (proc) { try { proc.kill('SIGKILL'); } catch {} proc = null; } } };
+  } catch (error) { report(error, 'shutdown.async-prescan-start'); }
+  return { cancel() { if (proc) { try { proc.kill('SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.prescan-kill', ['ESRCH']); } proc = null; } } };
 }
 
 function killWindowsRootsConcurrent(roots, onDone, capMs = 120) {
@@ -466,7 +466,7 @@ function killWindowsRootsConcurrent(roots, onDone, capMs = 120) {
       const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
       k.unref?.();
       killers.push(new Promise((r) => { k.once('exit', r); k.once('error', r); }));
-    } catch {}
+    } catch (error) { reportUnexpected(error, 'shutdown.concurrent-taskkill-start', ['ESRCH']); }
   }
   if (!killers.length) { onDone(); return; }
   let settled = false;
@@ -533,7 +533,7 @@ export function superviseServerProcess({
       w.on('error', () => {});
       w.stdin.on('error', () => {});
       return w;
-    } catch { return null; }
+    } catch (error) { report(error, 'shutdown.fallback-writer-start'); return null; }
   };
   // 硬截止只做一次：先发出强杀，确认工作进程退出后再交给子进程写兜底回执；监督进程最多等收尾上限，到点按原码退出
   const forceTerminate = (code, gap) => {
@@ -544,7 +544,7 @@ export function superviseServerProcess({
     // 放弃等待时结束写回执的子进程：它即使卡在内核里，这次调用一返回就会结束，不会迟到地把这一轮的兜底提交到之后复用同一路径的运行上
     const finish = () => {
       clearTimeout(budget);
-      if (writer && !hasExited(writer)) { try { writer.kill('SIGKILL'); } catch {} }
+      if (writer && !hasExited(writer)) { try { writer.kill('SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.fallback-writer-kill', ['ESRCH']); } }
       finishWithExit(code, 25);
     };
     const budget = setTimeout(finish, FINALIZE_BUDGET_MS);
@@ -559,14 +559,14 @@ export function superviseServerProcess({
     if (process.platform === 'win32') {
       const roots = new Set([...(child.pid ? [child.pid] : []), ...combined.keys()]);
       // 并发 taskkill /T /F 跑完再兜底 child.kill，避免工作进程先退出导致 /T 无法沿父子链清理后代；回调推后一拍，写回执的子进程已在下面拉起
-      killWindowsRootsConcurrent(roots, () => setImmediate(() => { try { child.kill('SIGKILL'); } catch {} afterKill(); }), 250);
+      killWindowsRootsConcurrent(roots, () => setImmediate(() => { try { child.kill('SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.worker-kill', ['ESRCH']); } afterKill(); }), 250);
     } else {
       killEntriesFastPosix(combined.values(), new Set([1, process.pid, child.pid].filter(Boolean)));
       if (child.pid) {
-        if (workerDetached) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
-        try { process.kill(child.pid, 'SIGKILL'); } catch {}
+        if (workerDetached) { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.worker-group-kill', ['ESRCH']); } }
+        try { process.kill(child.pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.worker-kill', ['ESRCH']); }
       }
-      try { child.kill('SIGKILL'); } catch {}
+      try { child.kill('SIGKILL'); } catch (error) { reportUnexpected(error, 'shutdown.worker-kill', ['ESRCH']); }
     }
     if (receiptFile) writer = startFallbackWriter();
     if (process.platform !== 'win32') afterKill();
@@ -588,7 +588,7 @@ export function superviseServerProcess({
     try {
       if (child.connected) child.send({ type: 'stop', code, signal: sig, force: false });
       else if (process.platform !== 'win32' && child.pid) process.kill(child.pid, sig === 'SIGINT' ? 'SIGINT' : 'SIGTERM');
-    } catch { try { if (process.platform !== 'win32' && child.pid) process.kill(child.pid, 'SIGTERM'); } catch {} }
+    } catch (error) { reportUnexpected(error, 'shutdown.stop-signal', ['ESRCH']); try { if (process.platform !== 'win32' && child.pid) process.kill(child.pid, 'SIGTERM'); } catch (killError) { reportUnexpected(killError, 'shutdown.stop-signal-fallback', ['ESRCH']); } }
   };
 
   const sigHandlers = [['SIGINT', () => onStop('SIGINT', EXIT_SIGINT)], ['SIGTERM', () => onStop('SIGTERM', EXIT_SIGTERM)], ['SIGHUP', () => onStop('SIGHUP', EXIT_SIGTERM)]];
@@ -642,7 +642,7 @@ export function installServerShutdown({
     }
     killEntriesFastPosix(combined.values(), new Set([1, process.pid]));
     if (allowPosixFallback && combined.size === 0 && !preScanDone) {
-      try { killManagedProcessTrees({ parentPid: process.pid, psTimeoutMs: 120 }); } catch {}
+      try { killManagedProcessTrees({ parentPid: process.pid, psTimeoutMs: 120 }); } catch (error) { report(error, 'shutdown.sync-process-cleanup'); }
     }
     onDone();
   };
@@ -652,7 +652,7 @@ export function installServerShutdown({
     finalized = true;
     clearTimeout(mainTimer);
     watchdog.finalizing(FINALIZE_BUDGET_MS);
-    try { if (receiptFile) writeUsageReceipt(receiptBodyFromSummary(command, readSummary({ complete: false, costGap: gap }), gap, { final: true, overrideInflightGap: true }), { file: receiptFile }); } catch {}
+    try { if (receiptFile) writeUsageReceipt(receiptBodyFromSummary(command, readSummary({ complete: false, costGap: gap }), gap, { final: true, overrideInflightGap: true }), { file: receiptFile }); } catch (error) { report(error, 'shutdown.final-receipt-write'); }
     // 写完回执交还看门狗：它还没接管强杀就停掉，免得与 realExit(code) 竞态以退出码 1 抢杀；已接管就等它杀完，不半途打断它清理进程树
     watchdog.release(FINALIZE_BUDGET_MS);
     killOwnChildrenFast(() => realExit(code), { allowPosixFallback: gap === 'interrupted-force-exit' });
@@ -673,7 +673,7 @@ export function installServerShutdown({
           : receiptBodyFromSummary(command, summary, costGap || 'cleanup-failed');
         writeUsageReceipt(body, { file: receiptFile });
       }
-    } catch {}
+    } catch (error) { report(error, 'shutdown.close-receipt-write'); }
     watchdog.release(FINALIZE_BUDGET_MS);
     const expired = activeDeadlineNs !== null && process.hrtime.bigint() >= activeDeadlineNs;
     if (!trulyComplete || expired) {

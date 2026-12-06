@@ -1379,7 +1379,10 @@ function findFunctionBody(tokens, start, isFnDecl = false) {
       // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符。
       const postfix = (isToken(prev, 'symbol', '+') || isToken(prev, 'symbol', '-')) && !prev.newLine && isToken(tokens[end - 2], 'symbol', prev.value);
       const prevIsCont = prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value);
-      const nextIsCont = symbol && '.?:&|+-*/%=<>^(['.includes(symbol);
+      const nextToken = tokens[end + 1];
+      const prefixUpdate = token.newLine && ((isToken(token, 'symbol', '+') && isToken(nextToken, 'symbol', '+')) ||
+        (isToken(token, 'symbol', '-') && isToken(nextToken, 'symbol', '-')));
+      const nextIsCont = symbol && '.?:&|+-*/%=<>^(['.includes(symbol) && !prefixUpdate;
       if (end > bodyStart && token.newLine && (postfix || !prevIsCont) && !nextIsCont) return { start: bodyStart, end };
     }
     if (token.kind === 'template-head' || (symbol && '([{'.includes(symbol))) depth++;
