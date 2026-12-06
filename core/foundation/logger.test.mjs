@@ -152,6 +152,25 @@ test('tailBytes 取末尾若干字节且不切坏多字节字符', () => {
   assert.equal(tailBytes('汉字汉字汉字', 7), '汉字');
 });
 
+test('文字中的 Basic 请求头与 JSON 凭据完整脱敏', () => {
+  const data = { password: 'hunter2', token: 'synthetic', api_key: 'k123', userCredential: 'escaped"value', other: 'keep' };
+  for (const redact of [redactSecrets, redactForExternal]) {
+    assert.equal(redact('Authorization: Basic dXNlcjpzZWNyZXQ='), 'Authorization: [已脱敏]');
+    assert.deepEqual(JSON.parse(redact(JSON.stringify(data, null, 2))), {
+      password: '[已脱敏]', token: '[已脱敏]', api_key: '[已脱敏]', userCredential: '[已脱敏]', other: 'keep',
+    });
+  }
+});
+
+test('子进程日志在 4 KiB 边界之前脱敏，并保留完整 UTF-8 标记', () => {
+  const { logger, records } = capture();
+  logger.subprocess({ exitCode: 1, stderr: 'Bearer ' + 'SYNTH_SECRET_987654321' + 'x'.repeat(4096 - 22) });
+  assert.equal(records()[0].stderr, 'Bearer [已脱敏]');
+  const suffix = ' ' + 'x'.repeat(4091);
+  logger.subprocess({ exitCode: 1, stderr: 'Bearer sample' + suffix });
+  assert.equal(records()[1].stderr, suffix);
+});
+
 test('logger.mjs 不超过 120 行', () => {
   const lines = fs.readFileSync(new URL('./logger.mjs', import.meta.url), 'utf8').split('\n');
   assert.ok(lines.length <= 121 && lines.filter((l, i, a) => i < a.length - 1 || l !== '').length <= 120, `实际 ${lines.length} 行`);

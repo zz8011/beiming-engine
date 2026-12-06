@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const IS_WINDOWS = process.platform === 'win32';
 const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -44,7 +45,7 @@ export function atomicTempPath(targetPath) {
 
 /** 文件名是否像原子写留下的临时文件（崩溃后清扫用）。 */
 export function isAtomicTempName(name) {
-  return /^\..*\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name) || /.*\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name);
+  return /^.+\.\d+-[0-9a-z]+-[0-9a-f]{12}\.tmp$/.test(name);
 }
 
 async function syncDirectory(dir) {
@@ -62,19 +63,17 @@ async function cleanup(handle, temp) {
   return errors;
 }
 
-async function rename(temp, target, signal) {
+export async function renameWithRetry(temp, target, signal) {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try { return await fs.rename(temp, target); } catch (err) {
       if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
-      if (err?.code === 'EPERM' || err?.code === 'EACCES') {
-        const targetStat = await fs.lstat(target).catch(() => null);
-        if (targetStat?.isDirectory()) throw err;
-      }
+      const targetStat = await fs.lstat(target).catch(() => null);
+      if (targetStat?.isDirectory()) throw err;
       const delay = RENAME_DELAYS_MS[attempt];
       const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(delay / 2)));
-      signal?.throwIfAborted();
-      await new Promise((resolve) => setTimeout(resolve, delay + jitter));
-      signal?.throwIfAborted();
+      try { await sleep(delay + jitter, undefined, { signal }); }
+      catch (cause) { signal?.throwIfAborted(); throw cause; }
     }
   }
 }
@@ -129,10 +128,12 @@ export async function atomicWriteFile(targetPath, data, opts = {}) {
     await handle.close();
     handle = null;
     stage = 'rename';
-    await rename(temp, target, signal);
+    signal?.throwIfAborted();
+    await renameWithRetry(temp, target, signal);
   } catch (err) {
     // open('wx') 返回 EEXIST 时临时路径属于别的写者，绝不能删除；只有本次成功创建的才清。
     const cleanupErrors = created ? await cleanup(handle, temp) : [];
+    if (!cleanupErrors.length && stage === 'rename' && signal?.aborted && err === signal.reason) throw err;
     throw new AtomicWriteError(stage, { target, temp, cause: err, cleanupErrors });
   }
   if (fsyncDir) {

@@ -7,6 +7,7 @@
 //   · 表里登记的第三方工具变量（FFMPEG、PYTHON、RENDER_SLOTS …）只登记、可选校验，默认值仍由使用方按平台决定。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { redactSecrets } from './logger.mjs';
 
 /** 环境变量不合法。`errors` 是全部问题的列表（一次报全，不逐个挤牙膏），每项带 code / key / received / expected / didYouMean / fix。 */
 export class ConfigError extends Error {
@@ -28,7 +29,7 @@ const secret = (key, group) => str(key, group, { secret: true });
 const test = (key, type = 'string') => row(key, type, 'test', { scope: 'test' });
 
 /**
- * 环境变量表。列：键名、类型（string | int | bool | list）、分组、默认值；可选 min / enum / secret / scope。
+ * 环境变量表。列：键名、类型（string | number | int | bool | list）、分组、默认值；可选 min / max / enum / secret / scope。
  * list 按平台路径分隔符拆分；bool 接受 1 / true / 0 / false（不分大小写），空字符串算 false。
  */
 export const ENV_SCHEMA = Object.freeze([
@@ -43,11 +44,28 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
   list('BEIMING_DENY_READ_DIRS', 'path'),
   // 渲染
-  str('BEIMING_ANGLE', 'render', { enum: ['swiftshader', 'metal', 'vulkan', 'd3d11', 'd3d12', 'opengl', 'auto', ''] }),
+  str('BEIMING_ANGLE', 'render', { enum: ['swiftshader', 'metal', 'vulkan', 'd3d11', 'd3d9', 'gl', 'gles', 'default', 'd3d12', 'opengl', 'auto', ''] }),
   str('BEIMING_GPU', 'render', { enum: ['required', 'any', 'software-ok'] }),
   int('BEIMING_FRAME_TIMEOUT', 'render'), int('BEIMING_READY_TIMEOUT', 'render'), int('RENDER_SLOTS', 'render'),
   str('BEIMING_SAMPLES', 'render'), str('BEIMING_SFX_POLICY', 'render'), bool('BEIMING_SLOT_HELD', 'render'),
   str('WGPU_BACKEND', 'render'), str('THREERT_SEED', 'render'), str('THREERT_HWRT', 'render'), bool('BEIMING_DEBUG', 'render'),
+  row('BEIMING_GPU_BUSY_UTIL', 'number', 'render', { min: 0, max: 100 }), row('BEIMING_GPU_MIN_FREE_MB', 'number', 'render', { min: 0 }),
+  str('BEIMING_PIPELINE_SERIAL', 'render'), str('BEIMING_OFFSCREEN_DAEMON', 'render'), str('BEIMING_OFFSCREEN_SOCKET', 'render'),
+  str('BEIMING_SHADER_CACHE', 'render'), str('BEIMING_SHADER_CACHE_DIR', 'render'), int('BEIMING_CORE_BATCH', 'render'),
+  str('BEIMING_CORE_FILM_DUMP', 'render'), str('BEIMING_WORLD_ENV_SIZE', 'render'),
+  str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
+  str('BEIMING_DIALOGUE_DIR', 'audio'), str('BEIMING_KINEMATICS', 'audio'), str('BEIMING_ACESTEP_URL', 'audio'),
+  str('BEIMING_SUNO_MCP_URL', 'audio'), str('BEIMING_NVCC', 'audio'), str('BEIMING_ERB_CACHE', 'audio'),
+  str('BEIMING_AUDIO_L2_PYTHON', 'audio'), str('BEIMING_AUDIO_L2_MODEL_DIR', 'audio'), str('BEIMING_AUDIO_L2_PKG', 'audio'),
+  str('BEIMING_AUDIO_L2_CACHE', 'audio'), str('BEIMING_AUDIO_L2_WORKER', 'audio'), str('BEIMING_FPS', 'audio'),
+  int('BEIMING_FRAMES', 'audio'), secret('BEIMING_MINIMAX_KEY', 'audio'), str('BEIMING_SFX_CONFIG', 'audio'),
+  list('BEIMING_SFX_ROOT', 'audio'), str('BEIMING_SFX_CACHE', 'audio'), str('BEIMING_SFX_OFFLINE', 'audio'),
+  str('BEIMING_SH', 'bin'), str('BEIMING_VENDOR_ROOT', 'path'), str('BEIMING_MACHINES', 'path'),
+  str('BEIMING_PRECOMMIT_ALLOW', 'job'), int('BEIMING_PRECOMMIT_GIT_TIMEOUT_MS', 'job'),
+  str('BEIMING_API_URL', 'agent'), str('BEIMING_DIRECTOR_MODEL', 'agent'), str('BEIMING_WORKER_MODEL', 'agent'),
+  str('BEIMING_REVIEW_ENDPOINT', 'agent'), secret('BEIMING_REVIEW_API_KEY', 'agent'), str('BEIMING_REVIEW_MODEL', 'agent'),
+  int('BEIMING_REVIEW_CONCURRENCY', 'agent'), test('BEIMING_TEST_NETWORK'), test('BEIMING_TEST_FILES'),
+  test('BEIMING_TEST_ROOT'), test('BEIMING_TEST_GREP'), test('BEIMING_TEST_SKIP'),
   // 对外服务与作业
   secret('BEIMING_API_TOKEN', 'job'), secret('B8_HOST_SECRET', 'job'), secret('BM_A13_HOST_TOKEN', 'job'),
   str('BEIMING_DSTACK_HOST', 'job'), str('BEIMING_DSTACK_FILM', 'job'), str('BEIMING_DSTACK_GPU', 'job'), str('BEIMING_JOB_INSTANCE', 'job'),
@@ -99,7 +117,7 @@ export function nearestEnvKey(key) {
   return best && best.dist <= Math.max(2, Math.floor(key.length / 4)) ? best.key : null;
 }
 
-const describe = (r) => (r.type === 'bool' ? '1 / true / 0 / false' : r.type === 'int' ? `整数${r.min !== undefined ? `，≥ ${r.min}` : ''}` : r.enum ? `只能是 ${r.enum.filter(Boolean).join(' | ')}` : '字符串');
+const describe = (r) => (r.type === 'bool' ? '1 / true / 0 / false' : r.type === 'number' ? `数字，${r.min}..${r.max ?? '∞'}` : r.type === 'int' ? `整数${r.min !== undefined ? `，≥ ${r.min}` : ''}` : r.enum ? `只能是 ${r.enum.filter(Boolean).join(' | ')}` : '字符串');
 
 function parseValue(r, raw) {
   if (raw === undefined) return r.default;
@@ -112,9 +130,14 @@ function parseValue(r, raw) {
     const value = Number(raw);
     if (/^[+-]?\d+$/.test(raw.trim()) && Number.isSafeInteger(value) && (r.min === undefined || value >= r.min)) return value;
   } else if (r.type === 'list') {
-    return raw.split(process.platform === 'win32' ? ';' : ':').map((s) => s.trim()).filter(Boolean);
-  } else if (!r.enum || r.enum.includes(raw)) {
-    return raw;
+    return raw.split(process.platform === 'win32' ? ';' : ':').filter((item) => item.trim().length > 0);
+  } else if (r.type === 'number') {
+    if (!raw.trim()) return r.default;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= r.min && value <= (r.max ?? Infinity)) return value;
+  } else {
+    const value = r.key === 'BEIMING_ANGLE' ? raw.trim().toLowerCase() : raw;
+    if (!r.enum || r.enum.includes(value)) return value;
   }
   return { invalid: true, received: r.secret ? '[已脱敏]' : raw };
 }
@@ -173,6 +196,7 @@ export function loadConfig(env = process.env) {
       if (!r) throw unregisteredKey(key);
       return r;
     },
-    snapshot: () => Object.freeze(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, ENV_SCHEMA.find((r) => r.key === key).secret && value ? '[已脱敏]' : value]))),
+    snapshot: () => Object.freeze(Object.fromEntries(ENV_SCHEMA.map(({ key, secret }) =>
+      [key, secret && values[key] !== null ? '[已脱敏]' : redactSecrets(values[key])]))),
   });
 }

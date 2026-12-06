@@ -109,6 +109,39 @@ test('输出超过 maxBuffer：结束进程树并 reject PROC_MAX_BUFFER', async
   });
 });
 
+test('maxBuffer 在数据块内部精确截到 100 字节', async () => {
+  await assert.rejects(runSubprocess(NODE, ['-e', 'process.stdout.write("x".repeat(2000))'], { maxBuffer: 100 }), (err) => {
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.equal(err.detail.stdout, 'x'.repeat(100));
+    return true;
+  });
+});
+
+test('异常 stderr 在截尾前脱敏', async () => {
+  const stderr = 'Bearer ' + 'SYNTH_SECRET_987654321' + 'x'.repeat(4096 - 22);
+  const script = 'process.stderr.write(process.argv[1] + "!")';
+  await assert.rejects(runSubprocess(NODE, ['-e', script, stderr], { maxBuffer: stderr.length }), (err) => {
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.equal(err.detail.stderr, 'Bearer [已脱敏]');
+    return true;
+  });
+});
+
+test('capture=false 时仍能传入 stdin', async () => {
+  const script = 'const data = require("node:fs").readFileSync(0, "utf8"); process.exit(data === "sample" ? 0 : 1)';
+  const result = await runSubprocess(NODE, ['-e', script], { capture: false, input: 'sample' });
+  assert.deepEqual([result.exitCode, result.stdout, result.stderr], [0, '', '']);
+});
+
+test('graceMs 为零时 SIGKILL 后仍等内核回收', { skip: !POSIX }, async () => {
+  const script = 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 60000)';
+  await assert.rejects(runSubprocess(NODE, ['-e', script], { maxBuffer: 4, graceMs: 0 }), (err) => {
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.equal(err.killError, null);
+    return true;
+  });
+});
+
 test('子进程在超时之前自己退出：正常 resolve，不会被超时误伤', async () => {
   const result = await runSubprocess(NODE, ['-e', 'setTimeout(() => process.exit(0), 100)'], { timeoutMs: 10_000 });
   assert.deepEqual([result.ok, result.exitCode], [true, 0]);
@@ -166,9 +199,10 @@ test('正常退出、ENOENT 与中止都移除 AbortSignal 监听，不留下重
 });
 
 test('timeoutMs、graceMs 与 maxBuffer 在启动前校验，拒绝负数与非有限数', async () => {
-  for (const timeoutMs of [-1, Infinity, NaN, '1']) {
+  for (const timeoutMs of [-1, Infinity, NaN, '1', 2_147_483_648]) {
     await assert.rejects(runSubprocess(NODE, ['-e', 'process.exit(99)'], { timeoutMs }), RangeError);
   }
   await assert.rejects(runSubprocess(NODE, [], { graceMs: -1 }), RangeError);
+  await assert.rejects(runSubprocess(NODE, [], { graceMs: Math.floor((2_147_483_647 - 1000) / 3) + 1 }), RangeError);
   await assert.rejects(runSubprocess(NODE, [], { maxBuffer: -1 }), RangeError);
 });

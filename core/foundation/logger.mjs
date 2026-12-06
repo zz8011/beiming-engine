@@ -1,8 +1,6 @@
 // 北冥引擎 · NDJSON 结构化日志器（零依赖）。
 // 每行一个 JSON 对象，固定键：{ ts, level, runId, filmId, stage, shotId, frame, seed, durationMs, code }，缺的填 null。
-// 打点只留两类：状态边界（boundary）与慢帧（frame，durationMs > slowMs 才写）；error 永远写。
 // 服务端保留 stack、相对路径、哈希、argv、退出状态与末 4KB stderr，但所有字符串和凭据键都脱敏；
-// 对外响应用 redactForExternal()，另外递归去掉任意层级的 stack。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 export const LOG_FIELDS = ['ts', 'level', 'runId', 'filmId', 'stage', 'shotId', 'frame', 'seed', 'durationMs', 'code'];
@@ -11,6 +9,8 @@ export const STDERR_TAIL_BYTES = 4096;
 const LEVELS = ['debug', 'info', 'warn', 'error'];
 const SECRET_KEY = /(token|secret|passw(or)?d|api[-_]?key|authorization|cookie|credential|private[-_]?key)/i;
 const SECRET_TEXT = [
+  [/("(?:[^"\\]|\\.)*")(\s*:\s*)"(?:[^"\\]|\\.)*"/g, (pair, key, colon) => SECRET_KEY.test(key) ? `${key}${colon}"[已脱敏]"` : pair],
+  [/\bAuthorization:[ \t]*(?:Bearer|Basic|Token|Digest|ApiKey)[ \t]+\S+/gi, 'Authorization: [已脱敏]'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [已脱敏]'],
   [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
   [/\b(?:tok|token)_[A-Za-z0-9_-]{8,}\b/gi, '[令牌]'],
@@ -57,11 +57,18 @@ export function redactForExternal(value) {
 export function tailBytes(text, max = STDERR_TAIL_BYTES) {
   const buf = Buffer.from(String(text ?? ''), 'utf8');
   if (buf.length <= max) return buf.toString('utf8');
-  let out = buf.subarray(buf.length - max).toString('utf8');
-  while (out.charCodeAt(0) === 0xfffd) out = out.slice(1);
-  return out;
+  let start = buf.length - max;
+  while ((buf[start] & 0xc0) === 0x80) start++;
+  return buf.toString('utf8', start);
 }
-
+export function redactedStderrTail(value) {
+  const text = redactSecrets(String(value ?? ''));
+  const tail = tailBytes(text);
+  const start = text.length - tail.length;
+  const marker = text.lastIndexOf('[', start - 1);
+  const match = marker >= 0 && marker < start && /^\[(已脱敏|令牌)\]/.exec(text.slice(marker, marker + 5));
+  return match && marker + match[0].length > start ? text.slice(marker + match[0].length) : tail;
+}
 const isLevel = (level) => LEVELS.includes(level);
 const clean = (fields) => Object.fromEntries(Object.entries(fields ?? {}).filter(([, v]) => v !== undefined));
 
@@ -101,7 +108,7 @@ function makeLogger(opts, base) {
     subprocess: (fields = {}) => {
       const f = clean(fields);
       const failed = f.exitCode !== 0 || Boolean(f.signal);
-      return write(failed ? 'warn' : 'debug', `subprocess exit ${f.exitCode ?? f.signal}`, { ...f, code: f.code ?? (failed ? 'PROC_EXIT_NONZERO' : 'PROC_EXIT_OK'), stderr: tailBytes(f.stderr) });
+      return write(failed ? 'warn' : 'debug', `subprocess exit ${f.exitCode ?? f.signal}`, { ...f, code: f.code ?? (failed ? 'PROC_EXIT_NONZERO' : 'PROC_EXIT_OK'), stderr: redactedStderrTail(f.stderr) });
     },
     close: () => (sink !== process.stderr && sink !== process.stdout && typeof sink.end === 'function' ? sink.end() : undefined),
   });

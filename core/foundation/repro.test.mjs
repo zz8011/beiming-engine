@@ -73,6 +73,12 @@ test('相对工作目录按仓库根解析；绝对路径与坏输入在碰磁�
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ argv: ['node', 'a\0b'] })), ReproPayloadError);
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ trace: '{not json' })), SyntaxError);
   await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ lock: undefined })), ReproPayloadError);
+  for (const name of ['ir', 'lock']) {
+    await assert.rejects(writeReproBundle(path.join(dir, 'runs', 'r'), payload({ [name]: () => 0 })), ReproPayloadError);
+  }
+  for (const cwd of ['bad\tpath', 'bad\x01path', 'bad\x7fpath']) assert.throws(() => renderReproScript(payload({ cwd })), ReproPayloadError);
+  assert.match(renderReproScript(payload({ argv: ['node', '--', ''] })), /exec 'node' '--' ''\n$/);
+  assert.throws(() => renderReproScript(payload({ argv: [''] })), ReproPayloadError);
   await assert.rejects(fs.access(path.join(dir, 'runs')), { code: 'ENOENT' });
   assert.equal(shellQuote(`a'b c`), `'a'\\''b c'`);
   assert.throws(() => shellQuote('x\0y'), TypeError);
@@ -121,7 +127,7 @@ test('暂存写入中途失败：旧复现包逐字节保留，不留下半套�
   const before = Object.fromEntries(await Promise.all(REPRO_FILES.map(async (name) => [name, await fs.readFile(path.join(bundle, name), 'utf8')])));
   const reason = new Error('stop while staging');
   let checks = 0;
-  const signal = { throwIfAborted() { if (++checks > 2) throw reason; } };
+  const signal = { throwIfAborted() { if (++checks > 3) throw reason; } };
   await assert.rejects(writeReproBundle(runDir, payload({ runId: 'replacement' }), { signal }), (err) => err.cause === reason);
   for (const name of REPRO_FILES) assert.equal(await fs.readFile(path.join(bundle, name), 'utf8'), before[name]);
   assert.deepEqual((await fs.readdir(runDir)).sort(), ['repro']);
@@ -135,4 +141,61 @@ test('成功覆写已有 repro：整套替换，旧包里的额外文件也不�
   await writeReproBundle(runDir, payload({ runId: 'new' }));
   assert.deepEqual((await fs.readdir(bundle)).sort(), [...REPRO_FILES].sort());
   assert.equal(JSON.parse(await fs.readFile(path.join(bundle, 'env.json'), 'utf8')).runId, 'new');
+});
+
+test('12 个写者按规范化目录排队，已发布的六个文件持续可读', async (t) => {
+  const dir = await tmp(t);
+  const { dir: bundle } = await writeReproBundle(dir, payload());
+  let done = false;
+  const read = async () => {
+    const [ir, lock, env, trace, stderr, script] = await Promise.all(REPRO_FILES.map((name) => fs.readFile(path.join(bundle, name), 'utf8')));
+    assert.ok(JSON.parse(ir).irVersion && JSON.parse(lock).packs && JSON.parse(env).runId);
+    assert.ok(trace.trim().split('\n').every((line) => JSON.parse(line).level));
+    assert.ok(stderr.endsWith('TAIL-END') && script.endsWith('\n'));
+  };
+  await read();
+  const reading = (async () => { while (!done) await read(); })();
+  const firstWriter = Promise.withResolvers();
+  const releaseWriter = Promise.withResolvers();
+  let started = 0;
+  const mkdir = fs.mkdir;
+  t.mock.method(fs, 'mkdir', async (target, options) => {
+    if (target === dir && ++started === 1) {
+      firstWriter.resolve();
+      await releaseWriter.promise;
+    }
+    return mkdir(target, options);
+  });
+  const writing = Promise.all(Array.from({ length: 12 }, (_, index) =>
+    writeReproBundle(index % 2 ? `${dir}/./` : dir, payload({ runId: String(index) })))).finally(() => { done = true; });
+  await firstWriter.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  const enteredWhileFirstWasPaused = started;
+  releaseWriter.resolve();
+  const [reader, writers] = await Promise.allSettled([reading, writing]);
+  if (reader.status === 'rejected') throw reader.reason;
+  if (writers.status === 'rejected') throw writers.reason;
+  assert.equal(enteredWhileFirstWasPaused, 1);
+  assert.equal(writers.value.length, 12);
+  assert.equal(JSON.parse(await fs.readFile(path.join(bundle, 'env.json'), 'utf8')).runId, '11');
+  assert.deepEqual(await fs.readdir(dir), ['repro']);
+  assert.deepEqual((await fs.readdir(bundle)).sort(), [...REPRO_FILES].sort());
+});
+
+test('已发布的文件替换中途失败时恢复旧版本，后续写者仍能成功', async (t) => {
+  const dir = await tmp(t);
+  const { dir: bundle } = await writeReproBundle(dir, payload());
+  const rename = fs.rename;
+  const reason = new Error('replacement failed');
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === path.join(bundle, 'lock.json')) throw reason;
+    return rename(from, to);
+  });
+  await assert.rejects(writeReproBundle(dir, payload({ ir: { changed: true } })), (err) => err === reason);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(bundle, 'ir.json'), 'utf8')), payload().ir);
+  assert.deepEqual(await fs.readdir(dir), ['repro']);
+  t.mock.restoreAll();
+  const stderr = 'Bearer ' + 'SYNTH_SECRET_987654321' + 'x'.repeat(4096 - 22);
+  await writeReproBundle(dir, payload({ stderr }));
+  assert.equal(await fs.readFile(path.join(bundle, 'stderr.tail'), 'utf8'), 'Bearer [已脱敏]');
 });

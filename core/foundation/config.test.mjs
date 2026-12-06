@@ -12,14 +12,14 @@ import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './
 test('一次解析出全部键：类型正确、未设置的取默认值、结果深度冻结', () => {
   const config = loadConfig({
     FFMPEG: '/usr/bin/ffmpeg', BEIMING_FRAME_TIMEOUT: '1500', BEIMING_DEBUG: 'TRUE', BEIMING_GPU: 'software-ok', RENDER_SLOTS: '4',
-    BEIMING_API_TOKEN: 'tok_live_secret', BEIMING_DENY_READ_DIRS: path.delimiter === ';' ? 'a;b' : ' a :b: ', PATH: '/usr/bin', HOME: '/home/someone',
+    BEIMING_API_TOKEN: 'tok_live_secret', BEIMING_DENY_READ_DIRS: [' a ', 'b', ' '].join(path.delimiter), PATH: '/usr/bin', HOME: '/home/someone',
   });
   assert.equal(config.get('FFMPEG'), '/usr/bin/ffmpeg');
   assert.equal(config.get('BEIMING_FRAME_TIMEOUT'), 1500);
   assert.equal(config.get('BEIMING_DEBUG'), true);
   assert.equal(config.get('BEIMING_GPU'), 'software-ok');
   assert.equal(config.get('RENDER_SLOTS'), 4);
-  assert.deepEqual(config.get('BEIMING_DENY_READ_DIRS'), ['a', 'b']);
+  assert.deepEqual(config.get('BEIMING_DENY_READ_DIRS'), [' a ', 'b']);
   assert.equal(config.get('BEIMING_CHROME'), null, '未设置的字串键为 null');
   assert.equal(config.get('BEIMING_CHASSIS_E2E'), false, '未设置的布尔键为 false');
   assert.equal(config.describe('BEIMING_API_TOKEN').secret, true);
@@ -81,7 +81,7 @@ test('环境变量表自身合法：键名唯一、类型合法、默认值与�
   assert.equal(new Set(ENV_KEYS).size, ENV_KEYS.length);
   for (const r of ENV_SCHEMA) {
     assert.ok(/^[A-Z][A-Z0-9_]*$/.test(r.key), r.key);
-    assert.ok(['string', 'int', 'bool', 'list'].includes(r.type), r.key);
+    assert.ok(['string', 'number', 'int', 'bool', 'list'].includes(r.type), r.key);
     assert.ok(Object.isFrozen(r));
     if (r.type === 'bool') assert.equal(typeof r.default, 'boolean', r.key);
     if (r.type === 'list') assert.ok(Array.isArray(r.default) && r.default.length === 0, r.key);
@@ -89,6 +89,35 @@ test('环境变量表自身合法：键名唯一、类型合法、默认值与�
     if (r.enum) assert.ok(Object.isFrozen(r.enum), `${r.key} 的 enum 必须深冻结`);
     if (Array.isArray(r.default)) assert.ok(Object.isFrozen(r.default), `${r.key} 的 default 必须深冻结`);
   }
+});
+
+test('公开的环境键与 spec.json 双向一致，内部运行时与测试夹具单独登记', () => {
+  const spec = JSON.parse(fs.readFileSync(new URL('../../tools/env/spec.json', import.meta.url), 'utf8'));
+  const internal = new Set(`
+    BEIMING_WORKSPACE BM_A13_HOST_TOKEN BEIMING_DSTACK_HOST BEIMING_DSTACK_FILM BEIMING_DSTACK_GPU
+    BEIMING_SANDBOX_OCI_RUNTIME BEIMING_SANDBOX_OCI_IMAGE BEIMING_RASTER_GATE_STRICT BEIMING_SKIP_CLAUDE_DOCTOR BEIMING_REQUIRE
+    BM_LOG_DIR BM_PIDFILE BM_SEEN_ENV BM_TEST_FAIL_APPEND BM_TEST_FAIL_RENAME BM_TEST_FAIL_RENAME_TARGET
+    BM_TEST_LOCK_JSON BM_TEST_LOCK_TARGET BM_TEST_PARTIAL_ENOSPC BM_TEST_NODE_EXTRA BEIMING_IPC_TEST_BLOCKED
+    BEIMING_IPC_TEST_PASSTHROUGH BEIMING_FNCHECK_E2E BEIMING_UNREGISTERED_JS_VAR BEIMING_UNREGISTERED_SNAPSHOT_X
+    BEIMING_STUB_MODE BEIMING_X8_REQUIRE_RENDER BEIMING_OWN_DIR BEIMING_FS_SPY_LOG BEIMING_B20_TRACE
+    BEIMING_C13_SOURCE BEIMING_CORE_PACK_ONLY_BIN BEIMING_L15_TRUTH_DIR BEIMING_L16_TRUTH_DIR BEIMING_L17_TRUTH_DIR
+    BEIMING_03B_EVENTS BEIMING_03B_SOUND_SCRIPT`.trim().split(/\s+/));
+  const ours = /^(BEIMING_|BM_)/;
+  assert.deepEqual(ENV_KEYS.filter((key) => ours.test(key) && !internal.has(key)).sort(),
+    spec.envVars.map(({ name }) => name).filter((key) => ours.test(key)).sort());
+  for (const angle of ['default', 'gl', 'gles', 'd3d9', ' METAL ']) {
+    assert.equal(loadConfig({ BEIMING_ANGLE: angle }).get('BEIMING_ANGLE'), angle.trim().toLowerCase());
+  }
+  assert.equal(loadConfig({ BEIMING_GPU_BUSY_UTIL: '10' }).get('BEIMING_GPU_BUSY_UTIL'), 10);
+});
+
+test('路径首尾空格原样保留，快照脱敏非凭据字段中的口令', () => {
+  const url = 'http://user:example@127.0.0.1:8188';
+  const config = loadConfig({ BEIMING_DENY_READ_DIRS: '/tmp/secret ', COMFY_URL: url, BM_TEST_NODE_EXTRA: 'Bearer sample' });
+  assert.deepEqual(config.get('BEIMING_DENY_READ_DIRS'), ['/tmp/secret ']);
+  assert.equal(config.get('COMFY_URL'), url);
+  assert.equal(config.snapshot().COMFY_URL, 'http://[已脱敏]@127.0.0.1:8188');
+  assert.deepEqual(config.snapshot().BM_TEST_NODE_EXTRA, ['Bearer [已脱敏]']);
 });
 
 test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量必须先登记到 ENV_SCHEMA）', () => {

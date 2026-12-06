@@ -13,6 +13,28 @@ import { BUSY_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy, openSq
 
 const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
+test('异步加载期间宿主更换 emitWarning，加载完成后仍保留它', async () => {
+  const script = `const { importSqlite } = await import(process.argv[1]);
+    const pending = importSqlite();
+    const host = () => {};
+    process.emitWarning = host;
+    await pending;
+    if (process.emitWarning !== host) process.exitCode = 1;`;
+  await execFileAsync(process.execPath, ['--input-type=module', '-e', script, ENTRY]);
+});
+
+test('事务内注册的定时器在提交后可以发起新事务', async (t) => {
+  const handle = await openSqliteWal(':memory:');
+  t.after(() => handle.close());
+  let later;
+  await withSqliteTx(handle.db, () => {
+    later = new Promise((resolve, reject) => {
+      setTimeout(() => withSqliteTx(handle.db, () => 'committed').then(resolve, reject), 0);
+    });
+  });
+  assert.equal(await later, 'committed');
+});
+
 async function tmp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-sqlite-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

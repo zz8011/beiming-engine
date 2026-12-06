@@ -6,17 +6,18 @@
 //   trace.ndjson   出事前的日志轨迹，一行一个 JSON
 //   stderr.tail    子进程 stderr 的末 4KB
 //   repro.sh       可执行（0755）的复现脚本：回到仓库根下记录的工作目录，原样重跑记录的 argv
-// 先写同文件系统的暂存目录，完整后再替换 repro/；失败会清掉暂存目录，旧复现包保持完整。
+// 首次发布整个暂存目录；更新时保留 repro/，逐文件原子替换，同进程写者按目录排队。
 // 复现包里不写宿主机绝对路径：工作目录按相对仓库根记录，argv 由调用方保证不含凭据（凭据请放进 env.json，会被脱敏）。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicTempPath, atomicWriteFile } from './atomic-fs.mjs';
-import { redactSecrets, tailBytes } from './logger.mjs';
+import { atomicTempPath, atomicWriteFile, renameWithRetry } from './atomic-fs.mjs';
+import { redactSecrets, redactedStderrTail } from './logger.mjs';
 
 export const REPRO_DIR_NAME = 'repro';
 export const REPRO_FILES = Object.freeze(['ir.json', 'lock.json', 'env.json', 'trace.ndjson', 'stderr.tail', 'repro.sh']);
+const writes = new Map();
 
 /** 复现包的输入不合法。`problems` 列出每一条（字段名、收到的值、应当是什么）。 */
 export class ReproPayloadError extends Error {
@@ -36,7 +37,8 @@ export function shellQuote(value) {
 }
 
 function validRelative(value, rootUp = false) {
-  if (typeof value !== 'string' || /[\0\r\n\\]/.test(value) || /^[A-Za-z]:/.test(value) || path.posix.isAbsolute(value)) return false;
+  if (typeof value !== 'string' || value.includes('\\') || /^[A-Za-z]:/.test(value) || path.posix.isAbsolute(value)) return false;
+  if (Array.from(value).some((char) => char < ' ' || char === '\x7f')) return false;
   if (value === '') return !rootUp;
   const segments = value.split('/');
   if (rootUp) return segments.every((part) => part === '' || part === '.' || part === '..');
@@ -47,7 +49,7 @@ function validRelative(value, rootUp = false) {
 function checkPayload(payload) {
   const problems = [];
   const need = (name, ok, message) => { if (!ok) problems.push({ path: `/${name}`, message }); };
-  need('argv', Array.isArray(payload.argv) && payload.argv.length > 0 && payload.argv.every((a) => typeof a === 'string' && a.length > 0 && !a.includes('\0')), '必填：非空字符串数组，第一项是可执行文件');
+  need('argv', Array.isArray(payload.argv) && payload.argv[0]?.length > 0 && Array.from(payload.argv).every((arg) => typeof arg === 'string' && !arg.includes('\0')), '必填：字符串数组，第一项是非空可执行文件');
   need('cwd', payload.cwd === undefined || payload.cwd === null || validRelative(payload.cwd), '可选：相对仓库根的目录；禁止绝对路径、盘符、反斜杠、控制字符与 .. 逃逸');
   need('rootUp', payload.rootUp === undefined || payload.rootUp === null || validRelative(payload.rootUp, true), '可选：从 runDir 到仓库根的纯 ../ 相对路径；禁止绝对路径、盘符、反斜杠与控制字符');
   for (const name of ['ir', 'lock', 'env']) need(name, payload[name] !== undefined && payload[name] !== null, `必填：${name} 不能缺`);
@@ -69,11 +71,67 @@ function toNdjson(trace) {
 export function renderReproScript(payload) {
   const problems = checkPayload(payload);
   if (problems.length) throw new ReproPayloadError(problems);
-  // rootUp 相对 runDir（默认 runs/<runId>/ 上两层到仓库根）；脚本从 repro/ 出发，所以先加一层 ..。
+  // repro.sh 保留调用方 argv（含空参数）与 cwd 的语义；rootUp 相对 runDir，脚本从 repro/ 出发。
   const root = path.posix.normalize(path.posix.join('..', payload.rootUp ?? '../..'));
   const relToCwd = payload.cwd ? path.posix.join(root, payload.cwd) : root;
   return ['#!/bin/sh', '# 北冥引擎 · 一键复现包（P0 异常时自动生成）。在仓库任意位置直接运行本文件即可原样重跑当次命令。', 'set -eu',
     `cd -- "$(dirname -- "$0")/"${shellQuote(relToCwd)}`, `exec ${payload.argv.map(shellQuote).join(' ')}`, ''].join('\n');
+}
+
+function jsonFile(name, value) {
+  const json = JSON.stringify(value, null, 2);
+  if (json === undefined) throw new ReproPayloadError([{ path: `/${name}`, message: '必须能序列化成 JSON 值' }]);
+  return `${json}\n`;
+}
+
+async function updateExisting(dir, stage, signal) {
+  const backup = atomicTempPath(dir);
+  await fs.mkdir(backup);
+  const undo = [];
+  try {
+    const existing = new Set(await fs.readdir(dir));
+    for (const name of REPRO_FILES) {
+      const target = path.join(dir, name);
+      const saved = path.join(backup, name);
+      const hadFile = existing.delete(name);
+      if (hadFile) await fs.cp(target, saved, { verbatimSymlinks: true });
+      await renameWithRetry(path.join(stage, name), target, signal);
+      undo.push(hadFile ? () => renameWithRetry(saved, target) : () => fs.unlink(target));
+    }
+    for (const name of existing) {
+      const target = path.join(dir, name);
+      const saved = path.join(backup, name);
+      await renameWithRetry(target, saved, signal);
+      undo.push(() => renameWithRetry(saved, target));
+    }
+  } catch (err) {
+    const failures = [];
+    for (const restore of undo.reverse()) {
+      try { await restore(); } catch (cause) { failures.push(cause); }
+    }
+    if (failures.length) throw new AggregateError([err, ...failures], `恢复失败，备份保留在 ${backup}`, { cause: err });
+    await fs.rm(backup, { recursive: true });
+    throw err;
+  }
+  await fs.rm(backup, { recursive: true });
+}
+
+async function publish(dir, files, signal) {
+  signal?.throwIfAborted();
+  await fs.mkdir(path.dirname(dir), { recursive: true });
+  const stage = atomicTempPath(dir);
+  await fs.mkdir(stage);
+  try {
+    for (const [name, data, mode] of files) await atomicWriteFile(path.join(stage, name), data, { mode, signal });
+    const existing = await fs.lstat(dir).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+    if (!existing) await renameWithRetry(stage, dir, signal);
+    else {
+      if (!existing.isDirectory()) throw new TypeError(`复现包目标必须是目录：${dir}`);
+      await updateExisting(dir, stage, signal);
+    }
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -90,34 +148,22 @@ export async function writeReproBundle(runDir, payload, opts = {}) {
   const dir = path.join(path.resolve(String(runDir)), REPRO_DIR_NAME);
   const stamp = { runId: payload.runId ?? null, createdAt: new Date().toISOString() };
   const files = [
-    ['ir.json', `${JSON.stringify(payload.ir, null, 2)}\n`],
-    ['lock.json', `${JSON.stringify(payload.lock, null, 2)}\n`],
+    ['ir.json', jsonFile('ir', payload.ir)],
+    ['lock.json', jsonFile('lock', payload.lock)],
+    // env.json 记录调用方传入的环境快照，保留其键和值类型并脱敏。
     ['env.json', `${JSON.stringify({ ...stamp, env: redactSecrets(payload.env ?? {}) }, null, 2)}\n`],
     ['trace.ndjson', trace],
-    ['stderr.tail', redactSecrets(tailBytes(payload.stderr ?? ''))],
+    ['stderr.tail', redactedStderrTail(payload.stderr)],
     ['repro.sh', script, 0o755],
   ];
-  await fs.mkdir(path.dirname(dir), { recursive: true });
-  const stage = atomicTempPath(dir);
-  const backup = atomicTempPath(dir);
-  await fs.mkdir(stage);
-  let oldMoved = false;
-  let installed = false;
+  const previous = writes.get(dir) ?? Promise.resolve();
+  const run = previous.then(() => publish(dir, files, signal));
+  const settled = run.then(() => undefined, () => undefined);
+  writes.set(dir, settled);
   try {
-    for (const [name, data, mode] of files) await atomicWriteFile(path.join(stage, name), data, { mode, signal });
-    try { await fs.rename(dir, backup); oldMoved = true; } catch (err) { if (err.code !== 'ENOENT') throw err; }
-    await fs.rename(stage, dir);
-    installed = true;
-    if (oldMoved) await fs.rm(backup, { recursive: true, force: true });
-  } catch (err) {
-    const cleanupErrors = [];
-    if (!installed) {
-      try { await fs.rm(stage, { recursive: true, force: true }); } catch (cleanupErr) { cleanupErrors.push(cleanupErr); }
-      if (oldMoved) {
-        try { await fs.rename(backup, dir); } catch (restoreErr) { cleanupErrors.push(restoreErr); }
-      }
-    }
-    throw cleanupErrors.length ? new AggregateError([err, ...cleanupErrors], '复现包写入失败，且暂存清理或旧包恢复也失败') : err;
+    await run;
+  } finally {
+    if (writes.get(dir) === settled) writes.delete(dir);
   }
   return { dir, files: REPRO_FILES };
 }

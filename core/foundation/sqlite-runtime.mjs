@@ -47,7 +47,7 @@ export function importSqlite() {
       }
       throw err;
     } finally {
-      process.emitWarning = original;
+      if (process.emitWarning === filtered) process.emitWarning = original;
     }
   })();
   sqliteModulePromise = pending;
@@ -146,11 +146,15 @@ function backoffMs(attempt) {
 export async function withSqliteTx(db, fn, opts = {}) {
   if (!db || typeof db.exec !== 'function') throw new TypeError('withSqliteTx: 第一个参数必须是 node:sqlite 的 DatabaseSync');
   const context = txContextFor(db);
-  if (context.getStore()) throw new SqliteRuntimeError('SQLITE_TX_NESTED', '不能在同一个数据库连接的事务里再嵌套 withSqliteTx');
+  if (context.getStore()?.active) throw new SqliteRuntimeError('SQLITE_TX_NESTED', '不能在同一个数据库连接的事务里再嵌套 withSqliteTx');
   const { retries = TX_RETRIES } = opts;
   if (!Number.isInteger(retries) || retries < 0) throw new RangeError(`withSqliteTx: retries 必须是非负整数，收到 ${retries}`);
   const previous = txLocks.get(db) ?? Promise.resolve();
-  const run = previous.then(() => context.run(true, () => runWithRetry(db, fn, retries)));
+  const state = { active: true };
+  const run = previous.then(() => context.run(state, async () => {
+    try { return await runWithRetry(db, fn, retries); }
+    finally { state.active = false; }
+  }));
   // 队列记的是「已结束」信号：上一个事务的失败已经交给它自己的调用方，不该把后面排队的事务一起带倒
   const settled = run.then(() => undefined, () => undefined).finally(() => { if (txLocks.get(db) === settled) txLocks.delete(db); });
   txLocks.set(db, settled);
@@ -183,4 +187,3 @@ async function runWithRetry(db, fn, retries) {
     }
   }
 }
-

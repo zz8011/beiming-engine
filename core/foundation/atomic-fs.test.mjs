@@ -30,31 +30,25 @@ test('20 个并发写者写同一个目标：结果恰好是其中一个写者�
 test('写到一半时读到的永远是完整文件：读者不会看到半截内容', async (t) => {
   const dir = await tmp(t);
   const target = path.join(dir, 'state.json');
-  let reads = 0;
+  await atomicWriteJson(target, { writer: 0, pad: '0'.repeat(20000) });
+  async function read() {
+    const parsed = JSON.parse(await fs.readFile(target, 'utf8'));
+    assert.ok(Number.isInteger(parsed.writer) && parsed.pad.length >= 20000 && parsed.pad === String(parsed.writer).repeat(parsed.pad.length / String(parsed.writer).length));
+  }
+  await read();
   let done = false;
   const reader = (async () => {
-    for (;;) {
-      try {
-        const parsed = JSON.parse(await fs.readFile(target, 'utf8'));
-        assert.ok(Number.isInteger(parsed.writer) && parsed.pad.length >= 20000 && parsed.pad === String(parsed.writer).repeat(parsed.pad.length / String(parsed.writer).length));
-        reads += 1;
-      } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
-      }
+    while (!done) {
+      await read();
       await new Promise((resolve) => setImmediate(resolve));
-      if (done) break;
     }
   })();
-  try {
+  const writers = (async () => {
     for (let round = 0; round < 12; round++) {
       await Promise.all(Array.from({ length: 20 }, (_, i) => atomicWriteFile(target, JSON.stringify({ writer: i, pad: `${i}`.repeat(20000) }))));
     }
-  } finally {
-    done = true;
-    await reader.catch(() => {});
-  }
-  await reader; // 写者失败时保留原异常；否则读者的断言失败也必须让测试失败
-  assert.ok(reads > 0, '读者应当至少读到一次');
+  })().finally(() => { done = true; });
+  for (const result of await Promise.allSettled([reader, writers])) if (result.status === 'rejected') throw result.reason;
   assert.deepEqual(await leftovers(dir), []);
 });
 
@@ -84,6 +78,27 @@ test('临时文件名每次不同、同目录、可识别；目标已存在时 r
   await atomicWriteFile(target, 'new');
   assert.equal(await fs.readFile(target, 'utf8'), 'new');
   assert.equal(isAtomicTempName('state.json.tmp'), false, '固定名 .tmp 不是原子写的临时文件');
+  for (const name of ['evil\nfoo.1-a-000000000000.tmp', '.1-a-000000000000.tmp', 'foo.1-a-000000000000.tmp\n']) assert.equal(isAtomicTempName(name), false);
+});
+
+test('fsync 与 close 完成后中止，rename 前直接抛 reason 并清理暂存', async (t) => {
+  const dir = await tmp(t);
+  const target = path.join(dir, 'state.json');
+  await fs.writeFile(target, 'old');
+  const controller = new AbortController();
+  const reason = new Error('abort after close');
+  const open = fs.open;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    const close = handle.close.bind(handle);
+    handle.close = async () => { await close(); controller.abort(reason); };
+    return handle;
+  });
+  const promotion = t.mock.method(fs, 'rename');
+  await assert.rejects(atomicWriteFile(target, 'new', { signal: controller.signal }), (err) => err === reason);
+  assert.equal(promotion.mock.callCount(), 0);
+  assert.equal(await fs.readFile(target, 'utf8'), 'old');
+  assert.deepEqual(await leftovers(dir), []);
 });
 
 test('写入途中被中止：临时文件被清掉，目标保持旧内容，抛出中止原因', async (t) => {
@@ -201,6 +216,35 @@ test('Windows NTFS 共享锁只对有界错误码重试 rename，其他平台不
     await assert.rejects(atomicWriteFile(target, 'complete', { fsyncDir: false }), (err) => err.stage === 'rename' && err.code === 'EPERM');
     assert.equal(calls, 1);
   }
+});
+
+test('Windows 重试遇到目录立刻失败，文件的退避可被 abort 唤醒', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  let renameWithRetry;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    ({ renameWithRetry } = await import(new URL('./atomic-fs.mjs?windows-backoff', import.meta.url)));
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+  let code;
+  const attempt = t.mock.method(fs, 'rename', async () => { throw Object.assign(new Error(code), { code }); });
+  const inspect = t.mock.method(fs, 'lstat', async () => ({ isDirectory: () => true }));
+  for (code of ['EPERM', 'EACCES', 'EBUSY']) {
+    attempt.mock.resetCalls();
+    await assert.rejects(renameWithRetry('temp', 'target'), { code });
+    assert.equal(attempt.mock.callCount(), 1);
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const reason = new Error('stop during retry');
+  const inspected = Promise.withResolvers();
+  inspect.mock.mockImplementation(async () => { inspected.resolve(); return { isDirectory: () => false }; });
+  const result = assert.rejects(renameWithRetry('temp', 'target', controller.signal), (err) => err === reason);
+  await inspected.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort(reason);
+  await Promise.race([result, new Promise((_, reject) => setImmediate(() => reject(new Error('退避仍在等待定时器'))))]);
 });
 
 test('undefined JSON、空目标路径与 mkdir 失败都在对应边界明确报错', async (t) => {
