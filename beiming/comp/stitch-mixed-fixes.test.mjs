@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -244,41 +244,33 @@ test('normalizeShot 与 stitchGraph 接受合法的 %d 底图序列并能用真�
   );
 });
 
-test('renderAnchoredOverlayFrames 钳制越界浮点 alpha 并归零 NaN，正常范围逐字节不变', { skip: !HAS_FFMPEG && '环境缺少 ffmpeg' }, async (t) => {
-  const dir = makeTempDir(t, 'beiming-mixed-alpha-');
-  const size = [64, 64];
-  const meta = [{
-    format: 'meta/0.1',
-    film: 'test-film',
-    shot: 's01',
-    frame: 0,
-    shotFrame: 0,
-    size,
-    fps: '24/1',
-    seed: 1,
-    camera: { world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], proj: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], fovYDeg: 40 },
-    entities: [{ id: 1, name: 'board', class: 'part', role: 'hero', bbox2d: [0, 0, 64, 64], visible: 1, pxArea: 1, anchors: { chip: { world: [0, 0, 0], screen: [32, 32] } } }],
-    stats: { luma: { p1: 0, p50: 0.5, p99: 1 }, noise: null, tris: 2 },
-  }];
-  const params = {
-    callouts: [{ id: 'board', entity: 'board', anchor: 'chip', text: 'A', dx: 0, dy: 0 }],
-    dotRadiusPx: 2, strokePx: 1, safeMarginPx: 4, fontPx: 10, ink: '#FFFFFF',
-  };
+const OVERLAY_SIZE = [64, 64];
+const OVERLAY_META = [{
+  format: 'meta/0.1',
+  film: 'test-film',
+  shot: 's01',
+  frame: 0,
+  shotFrame: 0,
+  size: OVERLAY_SIZE,
+  fps: '24/1',
+  seed: 1,
+  camera: { world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], proj: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], fovYDeg: 40 },
+  entities: [{ id: 1, name: 'board', class: 'part', role: 'hero', bbox2d: [0, 0, 64, 64], visible: 1, pxArea: 1, anchors: { chip: { world: [0, 0, 0], screen: [32, 32] } } }],
+  stats: { luma: { p1: 0, p50: 0.5, p99: 1 }, noise: null, tris: 2 },
+}];
+const OVERLAY_PARAMS = {
+  callouts: [{ id: 'board', entity: 'board', anchor: 'chip', text: 'A', dx: 0, dy: 0 }],
+  dotRadiusPx: 2, strokePx: 1, safeMarginPx: 4, fontPx: 10, ink: '#FFFFFF',
+};
 
-  const pixels = [
-    [0.5, 0.25, 0.1, 1.003],        // 微超 1：应钳制到 1，不回绕成 0
-    [0.5, 0.5, 0.5, -0.003],        // 微低于 0：应钳制到 0，不回绕成 255
-    [0.5, 0.5, 0.5, Number.NaN],    // NaN：应归零
-    [0.18, 0.18, 0.18, Infinity],   // +Infinity：应钳制到 1
-    [0.5, 0.5, 0.5, -Infinity],     // -Infinity：应钳制到 0
-    [0.0, 0.0, 0.0, 0.0],           // 正常透明
-    [0.09, 0.25, 0.5, 0.5],         // 正常半透明预乘
-    [0.18, 0.5, 1.0, 1.0],          // 正常不透明
-  ];
-  const floatBuf = Buffer.alloc(size[0] * size[1] * 4 * 4);
-  pixels.forEach((px, idx) => px.forEach((v, c) => floatBuf.writeFloatLE(v, (idx * 4 + c) * 4)));
+function overlayFloatBuf(pixels) {
+  const buf = Buffer.alloc(OVERLAY_SIZE[0] * OVERLAY_SIZE[1] * 4 * 4);
+  pixels.forEach((px, idx) => px.forEach((v, c) => buf.writeFloatLE(v, (idx * 4 + c) * 4)));
+  return buf;
+}
 
-  const pageSource = {
+function overlayPageSource(floatBuf) {
+  return {
     async open(_req, { workspace }) {
       mkdirSync(workspace, { recursive: true });
       return {
@@ -291,11 +283,24 @@ test('renderAnchoredOverlayFrames 钳制越界浮点 alpha 并归零 NaN，正�
       };
     },
   };
+}
+
+test('renderAnchoredOverlayFrames 钳制越界的有限浮点 alpha，正常范围逐字节不变', { skip: !HAS_FFMPEG && '环境缺少 ffmpeg' }, async (t) => {
+  const dir = makeTempDir(t, 'beiming-mixed-alpha-');
+  const size = OVERLAY_SIZE;
+
+  const pixels = [
+    [0.5, 0.25, 0.1, 1.003],        // 微超 1：应钳制到 1，不回绕成 0
+    [0.5, 0.5, 0.5, -0.003],        // 微低于 0：应钳制到 0，不回绕成 255
+    [0.0, 0.0, 0.0, 0.0],           // 正常透明
+    [0.09, 0.25, 0.5, 0.5],         // 正常半透明预乘
+    [0.18, 0.5, 1.0, 1.0],          // 正常不透明
+  ];
 
   const overlay = await renderAnchoredOverlayFrames({
-    meta,
-    params,
-    pageSource,
+    meta: OVERLAY_META,
+    params: OVERLAY_PARAMS,
+    pageSource: overlayPageSource(overlayFloatBuf(pixels)),
     outDir: join(dir, 'overlay'),
   });
   const decoded = runTool(tools().ffmpeg, [
@@ -309,12 +314,34 @@ test('renderAnchoredOverlayFrames 钳制越界浮点 alpha 并归零 NaN，正�
     Math.round(255 * srgbEncode(0.5)), Math.round(255 * srgbEncode(0.25)), Math.round(255 * srgbEncode(0.1)), 255,
     0, 0, 0, 0,
     0, 0, 0, 0,
-    Math.round(255 * srgbEncode(0.18)), Math.round(255 * srgbEncode(0.18)), Math.round(255 * srgbEncode(0.18)), 255,
-    0, 0, 0, 0,
-    0, 0, 0, 0,
     Math.round(255 * srgbEncode(0.09 / 0.5)), Math.round(255 * srgbEncode(0.25 / 0.5)), Math.round(255 * srgbEncode(0.5 / 0.5)), Math.round(0.5 * 255),
     Math.round(255 * srgbEncode(0.18)), Math.round(255 * srgbEncode(0.5)), 255, 255,
   ]).copy(expected, 0);
-  assert.deepEqual(decoded.subarray(0, 32), expected.subarray(0, 32));
+  assert.deepEqual(decoded.subarray(0, 20), expected.subarray(0, 20));
   assert.deepEqual(decoded, expected);
+});
+
+test('renderAnchoredOverlayFrames 遇 NaN / ±Infinity 按 INV-02 抛 VERIFY_PIXEL_NON_FINITE，绝不静默归零', { skip: !HAS_FFMPEG && '环境缺少 ffmpeg' }, async (t) => {
+  const dir = makeTempDir(t, 'beiming-mixed-non-finite-');
+  const channels = ['R', 'G', 'B', 'A'];
+  let seq = 0;
+  for (let c = 0; c < 4; c++) {
+    for (const value of [Number.NaN, Infinity, -Infinity]) {
+      const px = [0.25, 0.25, 0.25, 0.5];
+      px[c] = value;
+      const outDir = join(dir, `overlay-${seq}`);
+      seq += 1;
+      await assert.rejects(
+        renderAnchoredOverlayFrames({
+          meta: OVERLAY_META,
+          params: OVERLAY_PARAMS,
+          pageSource: overlayPageSource(overlayFloatBuf([px])),
+          outDir,
+        }),
+        (err) => err?.code === 'VERIFY_PIXEL_NON_FINITE',
+        `${channels[c]}=${value} 应当抛 VERIFY_PIXEL_NON_FINITE`,
+      );
+      assert.ok(!existsSync(outDir), `${channels[c]}=${value} 不应留下任何叠加层输出`);
+    }
+  }
 });
