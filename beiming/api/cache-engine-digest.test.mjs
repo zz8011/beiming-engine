@@ -848,6 +848,24 @@ export async function startSource({ cards = [] } = {}) {
   return isoRepo;
 }
 
+test('core/comp 热改保留启动快照，新进程采用更新后的磁盘摘要', async () => {
+  const repo = makeIsolatedServerRepo('core-comp-snapshot');
+  const runtimeUrl = pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href;
+  const { engineCodeDigest } = await import(runtimeUrl);
+  const effective = () => engineCodeDigest('three', { effective: true });
+  const initial = effective();
+  assert.equal(initial, engineCodeDigest('three'));
+  writeFileSync(join(repo, 'core/comp/exr.mjs'), '\n// revised EXR module\n', { flag: 'a' });
+  const disk = engineCodeDigest('three', { effective: false });
+  assert.notEqual(disk, initial);
+  assert.equal(effective(), initial);
+  const source = `import { engineCodeDigest } from ${JSON.stringify(runtimeUrl)};
+    console.log(engineCodeDigest('three', { effective: true }));`;
+  const fresh = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.stdout.trim(), disk);
+});
+
 test('R1【甲】#1：热进程静态导入的 Node ESM 走启动期有效摘要不污染新键，重启后 0 命中重渲全片新像素，浏览器脚本与字体仍实时生效', { skip: noFfmpeg }, () => {
   const isoRepo = makeIsolatedServerRepo('r1-1-effective-esm');
   const cacheDir = join(tmpRoot, 'r1-1-shot-cache');

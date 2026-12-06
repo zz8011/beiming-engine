@@ -77,7 +77,7 @@ export function srgbLut1dPath(workDir) {
     dir = privateLutDir;
   }
   const target = join(dir, SRGB_LUT_NAME);
-  if (existsSync(target)) return target;
+  if (workDir === undefined && existsSync(target)) return target;
   return writeCube1DFile(dir, bakeSrgbLut(), { title: 'beiming linear to sRGB 4096', name: SRGB_LUT_NAME });
 }
 

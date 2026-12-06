@@ -4,14 +4,14 @@
 // 每个 worker 有自己的在飞表：一个线程出错只结掉它自己的 promise，别的线程照常干活；
 // 线程异常退出与 close() 都会把在飞的 promise 全部结掉，绝不永挂。
 import { fileURLToPath } from 'node:url';
-import { Worker, isMainThread, parentPort } from 'node:worker_threads';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { badArgument } from './errors.mjs';
 import { writeExr } from './exr.mjs';
 import { publishBytes } from './atomic-file.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 
-if (!isMainThread && parentPort) {
+if (!isMainThread && parentPort && workerData?.beimingExrWorker === true) {
   parentPort.on('message', ({ id, path, spec }) => {
     try {
       const started = process.hrtime.bigint();
@@ -46,7 +46,7 @@ export function createExrWriter(options = {}) {
       slot.pending.clear();
       for (const entry of entries) entry.reject(err);
     };
-    const worker = new Worker(SELF, { execArgv: [] });
+    const worker = new Worker(SELF, { execArgv: [], workerData: { beimingExrWorker: true } });
     slot.worker = worker;
     slots.push(slot);
     worker.on('message', (msg) => {

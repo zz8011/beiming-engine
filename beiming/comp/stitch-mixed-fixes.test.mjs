@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -23,6 +23,7 @@ import {
   tools,
 } from './index.mjs';
 import { applyShaperAndLut, ffmpegFilter, parseCube } from './lut/bake-agx.mjs';
+import { srgbLut1dPath } from './stitch.mjs';
 
 const isBadArg = (e) => e instanceof CompError && e.code === 'usage.bad-argument';
 
@@ -50,6 +51,15 @@ function identityCubeText(size = 2) {
   }
   return `${lines.join('\n')}\n`;
 }
+
+test('显式工作目录里的 sRGB 表每次按当前生成器刷新', (t) => {
+  const dir = makeTempDir(t, 'beiming-srgb-refresh-');
+  const path = srgbLut1dPath(dir);
+  const expected = readFileSync(path, 'utf8');
+  writeFileSync(path, identityCubeText());
+  assert.equal(srgbLut1dPath(dir), path);
+  assert.equal(readFileSync(path, 'utf8'), expected);
+});
 
 test('统一入口导出的 SHAPER 可直接传给 shaperFilter 与 shaperValue，且与显式 ev 字段口径一致', (t) => {
   const evShaper = { minEv: SHAPER.minStops, maxEv: SHAPER.maxStops, mid: SHAPER.midGray };

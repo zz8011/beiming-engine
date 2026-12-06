@@ -68,6 +68,26 @@ test('半整数查表在标量与 SIMD 中一致，大表的右端点不越界',
   assert.throws(() => toCube1D({ ...lut, size: 1 }), invalid);
 });
 
+test('FFmpeg 1D 表的点数上限只约束 .cube 导出', () => {
+  const limit = bakeLut1D(value => value, { size: 65535 });
+  assert.match(toCube1D(limit), /LUT_1D_SIZE 65536\n/);
+  const oversized = bakeLut1D(value => value, { size: 65536 });
+  assert.throws(() => toCube1D(oversized), { ...invalid, message: /65536/ });
+  assert.equal(applyLut1D(Float32Array.of(1), oversized, new Float32Array(1))[0], 1);
+});
+
+test('共享像素经 structuredClone 后仍在写入前检查重叠区间', () => {
+  const buffer = new SharedArrayBuffer(48);
+  const source = new Float32Array(buffer, 0, 4).fill(0.25);
+  const clone = structuredClone(buffer);
+  assert.notEqual(clone, buffer);
+  const before = new Uint8Array(buffer).slice();
+  assert.throws(() => applyLut1D(source, lut, new Float32Array(clone, 4, 4)), invalid);
+  assert.deepEqual(new Uint8Array(buffer), before);
+  const separate = new Float32Array(clone, 16, 4);
+  assert.deepEqual(applyLut1D(source, lut, separate), applyLut1D(source, lut, new Float32Array(4)));
+});
+
 test('跨视图重叠在标量、SIMD、共享内存三路均显式报错', (t) => {
   const pool = createCompPool({ threads: 2, arenaBytes: 262144 });
   t.after(() => pool.close());

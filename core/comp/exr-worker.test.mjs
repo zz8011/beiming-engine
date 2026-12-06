@@ -1,10 +1,12 @@
 // P1-9：EXR 写线程的在飞 promise 必须全部结算 —— 正常 write()+close()、线程异常退出、单线程故障隔离。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { readExr } from './exr.mjs';
 import { createExrWriter, writeExrFile } from './exr-worker.mjs';
 import { createCompPool } from './pool.mjs';
@@ -28,6 +30,16 @@ function workDir(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('普通 Worker 导入同步 EXR 写出函数后能自行退出', { timeout: 5000 }, async (t) => {
+  const source = `import { parentPort } from 'node:worker_threads';
+    import { writeExrFile } from ${JSON.stringify(new URL('./exr-worker.mjs', import.meta.url).href)};
+    if (typeof writeExrFile === 'function') parentPort.postMessage('ready');`;
+  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`));
+  t.after(() => worker.terminate());
+  const result = await Promise.all([once(worker, 'message'), once(worker, 'exit')]);
+  assert.deepEqual(result, [['ready'], [0]]);
+});
 
 test('提交时快照共享通道，并发 close 一起等待最后一次发布', async (t) => {
   const path = join(workDir(t), 'frame.exr');

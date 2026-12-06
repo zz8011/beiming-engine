@@ -170,8 +170,10 @@ function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDi
     if (locked !== lutSha) throw new CompError('contract.delivery-mismatch', `查找表 ${film.style.view.scene} 的哈希 ${lutSha} 和锁文件里的 ${locked} 不同`);
   }
   const shots = film.shots.map((s) => ({ ...frames[s.id], id: s.id, in: s.in, out: s.out, colorRef: s.colorRef }));
+  const workDir = safeChildPath(ensureStageDir(), 'stitch-lut', 'sRGB LUT 生成目录');
+  mkdirSync(workDir);
   const graph = stitchGraph({
-    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain }, workDir: ensureStageDir(),
+    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain }, workDir,
     finish: film.style?.finish, transitions: film.transitions ?? [], shotSeeds: lockObj.seeds,
   });
   const stageOut = safeChildPath(ensureStageDir(), 'preview-out', 'preview 暂存目录');

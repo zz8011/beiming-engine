@@ -275,6 +275,7 @@ export function toCube1D(lut, { title = 'beiming 1D LUT' } = {}) {
   assertLutBounds(lut);
   const { table, lo = 0, hi = 1 } = lut;
   if (!(table?.length >= 2)) throw badArgument(`.cube 1D 表至少要 2 个采样点，给的是 ${table?.length}`);
+  if (table.length > 65536) throw badArgument(`FFmpeg lut1d 的 .cube 表最多支持 65536 个采样点，给的是 ${table.length}`);
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(hi > lo)) throw badArgument(`查找表定义域不合法：[${lo}, ${hi}]`);
   const lines = [`TITLE "${String(title).replace(/["\r\n]/g, ' ')}"`, `LUT_1D_SIZE ${table.length}`];
   if (lo !== 0 || hi !== 1) {
