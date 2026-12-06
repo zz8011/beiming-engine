@@ -386,7 +386,7 @@ describe('真实 ffmpeg：母带与交付六件套', NEED_FFMPEG, () => {
     assert.equal(best.lag, 0);
   });
 
-  test('限制器真的压峰：安静的音底加尖峰，归一要抬 6 dB 以上（尖峰 0.9 抬过天花板 0.74），真峰值仍压在天花板（−2.6 dBTP）附近、不过 −1 dBTP', () => {
+  test('限制器真的压峰：增益超过 6 dB，采样峰值服从样本域天花板，FFmpeg 真峰值服从独立的交付目标', () => {
     const n = 4 * 48000;
     const left = new Float32Array(n);
     for (let i = 0; i < n; i++) left[i] = 0.05 * Math.sin((2 * Math.PI * 1000 * i) / 48000) + (i % 24000 < 48 ? 0.9 : 0);
@@ -394,9 +394,14 @@ describe('真实 ffmpeg：母带与交付六件套', NEED_FFMPEG, () => {
     const m = masterAudio({ left, right: Float32Array.from(left), length: n }, work, { loudness: -14, truePeak: -1 });
     assert.ok(m.passes[1].gainDb > 6, `增益 ${m.passes[1].gainDb} dB`);
     assert.equal(m.ceilingDb, -2.6);
+    const wav = readWav(readFileSync(m.path));
+    const samplePeak = wav.left.reduce((peak, value) => Math.max(peak, Math.abs(value)), 0);
+    assert.ok(Math.abs(20 * Math.log10(samplePeak) - m.ceilingDb) < 0.01);
     const meas = measureLoudness(m.path);
     assert.ok(meas.integrated >= -15 && meas.integrated <= -13, `I=${meas.integrated}`);
-    assert.ok(meas.truePeak <= -2.0, `TP=${meas.truePeak}`);
+    assert.ok(meas.truePeak <= -1 && Math.abs(meas.truePeak - m.truePeak) <= 0.1, `TP=${meas.truePeak}`);
+    const stricter = masterAudio({ left, right: left }, work, { truePeak: -2 });
+    assert.ok(measureLoudness(stricter.path).truePeak <= -2.0);
   });
 
   let first;
