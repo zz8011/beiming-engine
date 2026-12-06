@@ -1,8 +1,14 @@
-import { SourceError } from '../../../beiming/sources/three/plan.mjs';
-
 export const NO_HIT_DEPTH = 1e10;
 
-export function createAuxPass(THREE, TSL, loaded, manifest) {
+// 错误构造器由调用方注入：core/backends 不得反向依赖 beiming/*，宿主传入 SourceError 以保留 instanceof 契约。
+class AuxPassError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function createAuxPass(THREE, TSL, loaded, manifest, ErrorClass = AuxPassError) {
   const idOf = new Map();
   for (const e of [...manifest.entities].sort((a, b) => a.name.length - b.name.length)) {
     loaded.entities[e.name].traverse((o) => { if (o.isMesh) idOf.set(o, e.id); });
@@ -27,7 +33,7 @@ export function createAuxPass(THREE, TSL, loaded, manifest) {
   };
   const strangers = [];
   loaded.scene.traverseVisible((o) => { if (o.isPoints || o.isLine || o.isSprite) strangers.push(o.name || o.type); });
-  if (strangers.length) throw new SourceError('contract.unsupported-object', `场景里有辅助层画不了的对象（${strangers.join('、')}）`);
+  if (strangers.length) throw new ErrorClass('contract.unsupported-object', `场景里有辅助层画不了的对象（${strangers.join('、')}）`);
 
   return {
     async draw(renderer, target, size, pass) {

@@ -14,60 +14,13 @@ import { planFrame, planOpen, planQuery, planRender, SourceError } from '../../s
 import { monotonicMs } from '../page/clock.js';
 import { answerQuery, clipStats, lumaStats, measureEntity, pickAnchors, placeAnchors } from '../page/measure.js';
 import { createWebGpuRenderBackend } from '../../../core/backends/webgpu/backend.mjs';
+import { createFrameClock, openGlProjection, pointsOf } from './scene-helpers.mjs';
 
 const bad = (message) => new SourceError('usage.bad-argument', message);
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const hasExam = (v) => v === true || (typeof v === 'string' && v.trim().length > 0) || (isPlainObj(v) && Object.keys(v).length > 0);
 const META_KEYS = ['texts', 'anchors', 'readings'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-function pointsOf(loaded, name, THREE) {
-  const points = [];
-  const v = new THREE.Vector3();
-  const world = new THREE.Matrix4();
-  loaded.entities[name].traverse((o) => {
-    const pos = o.geometry?.attributes.position;
-    if (!pos) return;
-    for (let k = 0; k < (o.isInstancedMesh ? o.count : 1); k++) {
-      if (o.isInstancedMesh) {
-        o.getMatrixAt(k, world);
-        world.premultiply(o.matrixWorld);
-      } else {
-        world.copy(o.matrixWorld);
-      }
-      for (let i = 0; i < pos.count; i++) {
-        points.push(v.fromBufferAttribute(pos, i).applyMatrix4(world).toArray());
-      }
-    }
-  });
-  if (!points.length) throw new Error(`实体 ${name} 没有几何，量不出包围盒`);
-  return points;
-}
-
-function openGlProjection(camera, aspect, THREE) {
-  const glCam = camera.clone(false);
-  glCam.coordinateSystem = THREE.WebGLCoordinateSystem;
-  glCam.aspect = aspect;
-  glCam.updateProjectionMatrix();
-  return [...glCam.projectionMatrix.elements];
-}
-
-function createFrameClock() {
-  const queue = new Map();
-  let seq = 0;
-  const self = {
-    requestAnimationFrame: (cb) => { queue.set(++seq, cb); return seq; },
-    cancelAnimationFrame: (id) => { queue.delete(id); },
-  };
-  return {
-    self,
-    tick(ms) {
-      const cbs = [...queue.values()];
-      queue.clear();
-      for (const cb of cbs) cb(ms);
-    },
-  };
-}
 
 let gpuCache = null;
 let initChain = Promise.resolve();
@@ -317,7 +270,7 @@ export async function openOffscreenHost(opts = {}) {
         minFilter: THREE.NearestFilter,
         magFilter: THREE.NearestFilter,
       });
-      aux = createAuxPass(THREE, TSL, loaded, manifest);
+      aux = createAuxPass(THREE, TSL, loaded, manifest, SourceError);
     } catch (e) {
       try { await loaded?.dispose?.(); } catch {}
       try { rt?.dispose?.(); } catch {}

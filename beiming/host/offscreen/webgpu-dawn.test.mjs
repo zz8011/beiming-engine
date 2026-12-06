@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { createOffscreenRenderBackend, openOffscreenHost, probeOffscreenGpu } from '../../beiming/host/offscreen/host.mjs';
-import { startSource } from '../../beiming/host/page/host.mjs';
-import { compareHostFrames } from '../../beiming/host/offscreen/host.mjs';
+import { createOffscreenRenderBackend, openOffscreenHost, probeOffscreenGpu } from './host.mjs';
+import { startSource } from '../page/host.mjs';
+import { compareHostFrames } from './host.mjs';
 
 const SHOT = `
 export function build({ THREE, size }) {
@@ -94,7 +94,7 @@ test('Chromium WebGL2 与 Node + Dawn 双宿主像素对拍', async (t) => {
   });
   await writeFile(join(dir, 'box.shot.mjs'), DUAL_HOST_SHOT);
   const entry = `data:text/javascript,${encodeURIComponent(DUAL_HOST_SHOT)}`;
-  const page = await pageSource.open(input('page', entry, 256), { lock: null, tier: 'final', workspace, filmDir: fileURLToPath(new URL('../../beiming/host/page/', import.meta.url)) });
+  const page = await pageSource.open(input('page', entry, 256), { lock: null, tier: 'final', workspace, filmDir: fileURLToPath(new URL('../page/', import.meta.url)) });
   const offscreen = await openOffscreenHost();
   const gpu = await offscreen.open(input('offscreen', 'box.shot.mjs', 256), { filmDir: dir });
   try {
