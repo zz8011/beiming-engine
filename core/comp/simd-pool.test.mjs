@@ -27,6 +27,8 @@ import {
 import { createCompPool, POOL_OP } from './pool.mjs';
 import { buildSimdWasmBytes, isSimdAvailable } from './simd-wasm.mjs';
 
+export const BEIMING_TEST_SERIAL = '断言线程池常驻复用与异常退出快速失败的墙钟耗时上界，避免高并发测试抢核误报';
+
 const isNonFiniteErr = (e) => e instanceof CompInvariantError && e.code === PIXEL_NON_FINITE;
 
 function bitsOf(f32) {
