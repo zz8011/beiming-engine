@@ -11,7 +11,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const IS_WINDOWS = process.platform === 'win32';
 const WINDOWS_RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_DELAYS_MS = [5, 10, 15, 25, 40, 60, 80, 100, 120, 150, 180, 200, 200, 200, 200]; // 共 16 次尝试，基础退避约 1.6s，含抖动上限约 2.4s
+const SETIMMEDIATE_RETRIES = 8;
+const RENAME_DELAYS_MS = [2, 4, 6, 10, 15, 20, 25, 30, 35, ...Array(40).fill(40)]; // 第二阶段 50 档，基础退避约 1.75s，含抖动约 1.75–2.25s
 
 /** 原子写失败。`stage` 是出错的步骤，`cause` 是底层错误，`cleanupErrors` 是清理临时文件时又出的错。 */
 export class AtomicWriteError extends Error {
@@ -71,13 +72,19 @@ async function windowsRenameWithRetry(temp, target, signal) {
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
     try { return await fs.rename(temp, target); } catch (err) {
-      if (!WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
+      if (!WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= SETIMMEDIATE_RETRIES + RENAME_DELAYS_MS.length) throw err;
       // 目录目标在第一次失败时即 fail-fast，避免每次退避都额外开句柄。
       if (attempt === 0) {
         const targetStat = await fs.lstat(target).catch(() => null);
         if (targetStat?.isDirectory()) throw err;
       }
-      const delay = RENAME_DELAYS_MS[attempt];
+      // 首批让出跳过 Windows 定时器量化，与同进程 setImmediate 读者在句柄关闭后的空隙交错。
+      if (attempt < SETIMMEDIATE_RETRIES) {
+        await new Promise((resolve) => setImmediate(resolve));
+        signal?.throwIfAborted();
+        continue;
+      }
+      const delay = RENAME_DELAYS_MS[attempt - SETIMMEDIATE_RETRIES];
       const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(delay / 2)));
       try { await sleep(delay + jitter, undefined, { signal }); }
       catch (cause) { signal?.throwIfAborted(); throw cause; }
