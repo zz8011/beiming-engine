@@ -304,12 +304,14 @@ test('P2-7 帧字节数按真实像素格式算，奇数尺寸的 yuv420p 与错
 });
 
 test('P1-6 子进程提前退出：stdin 的 EPIPE 收进 failure 显式拒绝，整进程不崩', { skip: process.platform === 'win32' && '需要 /bin/false' }, async () => {
-  const mux = openRawVideoMux({ ffmpeg: '/bin/false', width: 64, height: 64, fps: '24/1' });
-  // /bin/false 立刻退出；等子进程收完再写，stdin 已销毁，必定走 EPIPE / ERR_STREAM_DESTROYED 路径
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  await assert.rejects(() => mux.write(Buffer.alloc(mux.frameBytes)));
+  const mux = openRawVideoMux({ ffmpeg: '/bin/false', width: 1920, height: 1080, fps: '24/1' });
+  const frame = Buffer.alloc(mux.frameBytes);
+  await assert.rejects(async () => {
+    for (let count = 0; count < 8; count++) await mux.write(frame);
+  });
   await assert.rejects(() => mux.finish());
   await mux.abort();
+  await assert.rejects(() => mux.write(frame), { code: 'usage.bad-argument' });
 });
 
 test('rawvideo 流式封装：参数成形，长驻 FFmpeg 吃满一帧后正常收尾', { skip: !hasFfmpeg && '环境缺少 ffmpeg' }, async () => {
@@ -321,6 +323,7 @@ test('rawvideo 流式封装：参数成形，长驻 FFmpeg 吃满一帧后正常
   try {
     for (let f = 0; f < 2; f++) await mux.write(Buffer.alloc(4 * 2 * 1.5, f));
     assert.equal(await mux.finish(), 0);
+    await assert.rejects(() => mux.write(Buffer.alloc(mux.frameBytes)), { code: 'usage.bad-argument' });
     assert.equal(readFileSync(out).length, 2 * 4 * 2 * 1.5);
   } finally {
     rmSync(dir, { recursive: true, force: true });

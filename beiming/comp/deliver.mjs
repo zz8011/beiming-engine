@@ -178,6 +178,8 @@ function validateAudioScriptConfig(audioScript) {
 function deliverBundle(opts) {
   assertPlainObject(opts, 'deliver 选项');
   const { film, frames, view = {}, tier = 'final', tracks = [], bed: bedKind = 'silence', audioScript, timeoutMs } = opts;
+  assertPlainObject(view, 'view');
+  if (Object.hasOwn(view, 'shaperLutPath') || Object.hasOwn(view, 'displayLutPath')) throw mismatch('交付不接受锁外的 shaperLutPath 或 displayLutPath');
   if (audioScript !== undefined) validateAudioScriptConfig(audioScript);
   if (tracks !== undefined) assertNoTraps(tracks, 'tracks');
   if (tier === 'final' && opts.hwEncoder !== undefined) throw bad(`终渲不收显卡编码器 ${opts.hwEncoder}`);

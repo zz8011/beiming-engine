@@ -1,9 +1,8 @@
 // 1080p 24fps 纯管线微基准：逐项量 PERF-01/02/03/05/07 与单帧纯管线总耗时。
-// 只量算法本身（预热后取中位数），不量渲染、不量编码；有任何一项不达标就退出 4。
+// 算法与真实管道投喂分别预热并取中位数；任一项不达标退出 4。
 // 同时打印「单线程 WASM SIMD128」参考值与「持久线程池 SAB（零拷贝真实热路径）」正式验收值。
 // 用法：node core/comp/bench.mjs [--json] [--threads N]
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { alphaOverToSrgb8 } from './alpha-over.mjs';
@@ -25,7 +24,7 @@ const TARGETS = Object.freeze({
   'PERF-01': 3.5,          // 1080p 线性→sRGB 查表
   'PERF-02': 12,           // 1080p×3 解交错
   'PERF-02-default': 0.01, // 默认 aov=[] 必须 O(1)：只允许一次空返回的调用开销
-  'PERF-03-main': 0.01,    // 主链路零中间 EXR 落盘
+  'PERF-03-main': 5,       // 1080p RGBA 管道投喂，含背压
   'PERF-03-exr-raw': 20,   // 按需 EXR RAW 写出
   'PERF-05': 1.5,          // 1080p 预乘 Alpha-Over + sRGB8 编码（含全像素 NaN/Inf 强检）
   'PERF-07': 0.2,          // MP4 box 头跳跃判 faststart
@@ -111,27 +110,31 @@ try {
   record('PERF-05', `1080p 预乘 Alpha-Over + sRGB8（含 NaN 强检，SAB×${threads}T SIMD128）`, measure(() => alphaOverToSrgb8(sabBase, sabLayer, sabRgba8, { pool })));
 
   // —— PERF-03：主链路零中间落盘（不写 EXR），按需 EXR RAW 写出 ——
-  // 主链路（delivery.exr 不为 true）每帧只把像素字节写进长驻 FFmpeg 的 stdin（openRawVideoMux），
-  // 一张中间 EXR 都不写。下面真起一条管道跑 4 帧 1080p yuv420p，核对工作目录里零中间产物；
-  // PERF-03-main 计的就是主链路每帧的「中间文件落盘」开销，实测为空集（不是写死的 0）。
+  // PERF-03-main 量 openRawVideoMux 每帧投喂时间，含背压。beiming/api/pipeline.mjs 全量切换属后续集成。
   const pipeDir = join(dir, 'pipe');
   mkdirSync(pipeDir);
-  const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).error?.code !== 'ENOENT';
-  let pipeFrames = 0;
-  if (hasFfmpeg) {
-    const mux = openRawVideoMux({
-      ffmpeg: 'ffmpeg', width: WIDTH, height: HEIGHT, fps: `${FPS}/1`, pixFmt: 'yuv420p',
-      args: ['-c:v', 'wrapped_avframe', '-f', 'null', '-'],
-    });
-    const frame = Buffer.alloc(mux.frameBytes);
-    for (let i = 0; i < 4; i++) { await mux.write(frame); pipeFrames++; }
+  const output = join(pipeDir, 'frames.mp4');
+  const mux = openRawVideoMux({
+    ffmpeg: 'ffmpeg', width: WIDTH, height: HEIGHT, fps: `${FPS}/1`, pixFmt: 'rgba',
+    args: ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', output],
+  });
+  const feedTimes = [];
+  try {
+    for (let i = 0; i < WARMUP + ROUNDS; i++) {
+      const start = performance.now();
+      await mux.write(sabRgba8);
+      if (i >= WARMUP) feedTimes.push(performance.now() - start);
+    }
     await mux.finish();
+  } catch (error) {
+    await mux.abort(error);
+    throw error;
   }
-  const intermediateFiles = readdirSync(pipeDir);
-  if (intermediateFiles.length !== 0) throw new Error(`主链路不该有中间落盘，却出现 ${intermediateFiles.join('、')}`);
-  const intermediateWrites = []; // 主链路每帧要写的中间文件：实测 0 个
-  record('PERF-03-main', `主链路零中间 EXR 落盘（帧字节直进 FFmpeg stdin，实跑 ${pipeFrames} 帧、中间文件 ${intermediateFiles.length} 个）`,
-    measure(() => { for (const write of intermediateWrites) write(); }));
+  const files = readdirSync(pipeDir);
+  if (files.length !== 1 || files[0] !== 'frames.mp4' || !statSync(output).size) throw new Error(`管道输出异常：${files}`);
+  const feedMs = median(feedTimes);
+  record('PERF-03-main', `1080p RGBA → FFmpeg stdin，${(1000 / feedMs).toFixed(1)} 帧/秒，0 个中间文件，唯一输出 frames.mp4`,
+    { ms: feedMs, min: Math.min(...feedTimes) });
   const planes = {
     'color.R': sabSoaOut.R, 'color.G': sabSoaOut.G, 'color.B': sabSoaOut.B,
   };

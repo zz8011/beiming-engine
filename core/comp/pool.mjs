@@ -7,7 +7,7 @@ import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { badArgument } from './errors.mjs';
 import { bakeSrgbLut } from './lut.mjs';
-import { getInvA8ScaleTable, getSimdModule, lutFingerprint } from './simd-wasm.mjs';
+import { getInvA8ScaleTable, getSimdModule, syncLutBytes } from './simd-wasm.mjs';
 
 export const DEFAULT_POOL_THREADS = Math.min(Math.max(1, availableParallelism()), 16);
 export const DEFAULT_ARENA_BYTES = 256 * 1024 * 1024; // 256 MiB 虚拟地址空间（按需缺页提交物理内存）
@@ -43,6 +43,7 @@ const CTRL = {
   READY_COUNT: 48,
   NEXT_CHUNK: 56,
   FAILED: 64,
+  RUNNING: 65,
 };
 
 export const POOL_OP = Object.freeze({
@@ -61,7 +62,7 @@ const ERR_NONE = 0x7fffffff;
 const MIN_PARALLEL_ITEMS = 4096;
 
 function alignUp(n, align = ALIGN_BYTES) {
-  return (n + align - 1) & ~(align - 1);
+  return Math.ceil(n / align) * align;
 }
 
 function chunkBounds(totalCount, totalChunks, chunkIdx) {
@@ -125,7 +126,7 @@ export class CompPool {
     this.workers = [];
     this._ready = this.workerCount === 0;
 
-    for (let id = 1; id <= this.workerCount; id++) {
+    const startWorker = (id) => {
       const worker = new Worker(WORKER_URL, {
         // 绝不透传宿主 execArgv：--test / --max-old-space-size / --stack-trace-limit 等
         // 在 Worker 里是非法 flag，会直接抛 ERR_WORKER_INVALID_EXEC_ARGV。
@@ -139,6 +140,7 @@ export class CompPool {
           invScaleOff: INV_SCALE_OFF,
         },
       });
+      this.workers.push(worker);
       const failWorker = (err) => {
         this._workerError ??= err;
         Atomics.store(this.ctrl, CTRL.FAILED, 1);
@@ -155,7 +157,12 @@ export class CompPool {
       });
       // 允许事件循环在调用方未显式 close 时也能正常退出，避免测试进程挂起
       worker.unref();
-      this.workers.push(worker);
+    };
+    try {
+      for (let id = 1; id <= this.workerCount; id++) startWorker(id);
+    } catch (error) {
+      this._halt();
+      throw error;
     }
   }
 
@@ -163,6 +170,15 @@ export class CompPool {
   _halt() {
     if (this.closed) return;
     this.closed = true;
+    if (Atomics.load(this.ctrl, CTRL.FAILED)) {
+      const deadline = performance.now() + Math.min(100, this.dispatchTimeoutMs);
+      let running;
+      while ((running = Atomics.load(this.ctrl, CTRL.RUNNING)) > 0) {
+        const left = deadline - performance.now();
+        if (left <= 0) break;
+        Atomics.wait(this.ctrl, CTRL.RUNNING, running, left);
+      }
+    }
     for (const w of this.workers) void w.terminate();
     this.workers.length = 0;
   }
@@ -197,6 +213,11 @@ export class CompPool {
     }
   }
 
+  get active() {
+    this._failFast();
+    return !this.closed;
+  }
+
   /** 判断视图是否直接位于本池共享 WASM 内存中（零拷贝路径） */
   ownsBuffer(view) {
     return view != null && view.buffer === this.buffer;
@@ -204,38 +225,35 @@ export class CompPool {
 
   /** 在共享内存区分配 64 字节对齐的 Float32Array（零拷贝帧缓冲） */
   allocFloat32(length) {
-    const bytes = length * 4;
-    const ptr = alignUp(this.arenaPtr);
-    if (ptr + bytes > this.arenaBytes) {
-      throw badArgument(`共享内存区不足：需要 ${ptr + bytes} 字节，容量 ${this.arenaBytes} 字节`);
-    }
-    this.arenaPtr = ptr + bytes;
-    return new Float32Array(this.buffer, ptr, length);
+    return this._alloc(Float32Array, length);
   }
 
   /** 在共享内存区分配 64 字节对齐的 Uint8Array（零拷贝帧缓冲） */
   allocUint8(length) {
-    const ptr = alignUp(this.arenaPtr);
-    if (ptr + length > this.arenaBytes) {
-      throw badArgument(`共享内存区不足：需要 ${ptr + length} 字节，容量 ${this.arenaBytes} 字节`);
-    }
-    this.arenaPtr = ptr + length;
-    return new Uint8Array(this.buffer, ptr, length);
+    return this._alloc(Uint8Array, length);
   }
 
   /** 在共享内存区分配 64 字节对齐的 Uint32Array */
   allocUint32(length) {
-    const bytes = length * 4;
+    return this._alloc(Uint32Array, length);
+  }
+
+  _alloc(Type, length) {
+    if (this.closed) throw badArgument('CompPool 已关闭');
+    if (!Number.isSafeInteger(length) || length < 0) throw new RangeError('分配长度必须是非负安全整数');
     const ptr = alignUp(this.arenaPtr);
-    if (ptr + bytes > this.arenaBytes) {
-      throw badArgument(`共享内存区不足：需要 ${ptr + bytes} 字节，容量 ${this.arenaBytes} 字节`);
+    const next = ptr + length * Type.BYTES_PER_ELEMENT;
+    if (next > this.arenaBytes) {
+      throw badArgument(`共享内存区不足：需要 ${next} 字节，容量 ${this.arenaBytes} 字节`);
     }
-    this.arenaPtr = ptr + bytes;
-    return new Uint32Array(this.buffer, ptr, length);
+    const view = new Type(this.buffer, ptr, length);
+    this.arenaPtr = next;
+    return view;
   }
 
   /** 归零共享内存区分配游标（复用整片帧缓冲） */
   resetArena() {
+    if (this.closed) throw badArgument('CompPool 已关闭');
     this.arenaPtr = ARENA_START;
   }
 
@@ -250,15 +268,9 @@ export class CompPool {
   }
 
   _loadLut1d(table, kind) {
-    if (table.byteLength > ARENA_START - LUT1D_OFF) return -1;
-    const stamp = lutFingerprint(table);
-    const cached = this._lutCache;
-    if (!cached || cached.ref !== table || cached.stamp !== stamp || cached.kind !== kind) {
-      if (kind === 'u8') this.u8.set(table, LUT1D_OFF);
-      else this.f32.set(table, LUT1D_OFF >> 2);
-      this._lutCache = { ref: table, stamp, kind };
-    }
-    return LUT1D_OFF;
+    this._lutCache = syncLutBytes(table, kind === 'u8' ? Uint8Array : Float32Array, this.buffer,
+      LUT1D_OFF, ARENA_START - LUT1D_OFF, this._lutCache);
+    return this._lutCache === null ? -1 : LUT1D_OFF;
   }
 
   /** 执行主线程分到的单个块 [start, end)，返回全局错误像素下标或 -1 */
@@ -328,19 +340,32 @@ export class CompPool {
     this.ctrlF32[CTRL.F0] = f0;
     this.ctrlF32[CTRL.F1] = f1;
     this.ctrlF32[CTRL.F2] = f2;
-    Atomics.store(ctrl, CTRL.NEXT_CHUNK, 0);
+    Atomics.store(ctrl, CTRL.NEXT_CHUNK, 1);
     Atomics.store(ctrl, CTRL.DONE_COUNT, 0);
     Atomics.store(ctrl, CTRL.ERR_PIXEL, ERR_NONE);
     Atomics.add(ctrl, CTRL.EPOCH, 1);
-    Atomics.notify(ctrl, CTRL.EPOCH);
+    try {
+      Atomics.notify(ctrl, CTRL.EPOCH);
+      return this._finishDispatch(op, count, totalChunks, activeWorkers, p0, p1, p2, p3, p4, f0, f1, f2);
+    } catch (error) {
+      this._workerError ??= error;
+      Atomics.store(ctrl, CTRL.FAILED, 1);
+      Atomics.notify(ctrl, CTRL.EPOCH);
+      Atomics.notify(ctrl, CTRL.DONE_COUNT);
+      this._halt();
+      throw error;
+    }
+  }
 
+  _finishDispatch(op, count, totalChunks, activeWorkers, p0, p1, p2, p3, p4, f0, f1, f2) {
+    const ctrl = this.ctrl;
     // 主线程同步参与动态窃取
-    while (true) {
+    let chunkIdx = 0;
+    while (chunkIdx < totalChunks) {
       this._failFast();
-      const chunkIdx = Atomics.add(ctrl, CTRL.NEXT_CHUNK, 1);
-      if (chunkIdx >= totalChunks) break;
       const err = this._runMainChunk(op, count, totalChunks, chunkIdx, p0, p1, p2, p3, p4, f0, f1, f2);
       if (err >= 0) atomicMin(ctrl, CTRL.ERR_PIXEL, err);
+      chunkIdx = Atomics.add(ctrl, CTRL.NEXT_CHUNK, 1);
     }
 
     // 主线程先短自旋（微秒级收口，零系统调用），未完成再进入有限超时 Atomics.wait（Fail-Closed 防永挂）
@@ -357,7 +382,6 @@ export class CompPool {
       if (deadline === 0) deadline = Date.now() + this.dispatchTimeoutMs;
       const left = deadline - Date.now();
       if (left <= 0) {
-        this.close();
         throw badArgument(`CompPool 等待 ${activeWorkers} 个工作线程完成超时（已完成 ${done} 个）`);
       }
       Atomics.wait(ctrl, CTRL.DONE_COUNT, done, Math.min(10, left));
@@ -372,12 +396,13 @@ export class CompPool {
    * 若剩余空间不足返回 false，由调用方平滑退回单线程瓦片 SIMD。
    */
   withTempViews(neededBytes, fn) {
+    if (this.closed) throw badArgument('CompPool 已关闭');
     const saved = this.arenaPtr;
     if (alignUp(saved) + neededBytes > this.arenaBytes) return { ok: false, result: undefined };
     try {
       return { ok: true, result: fn() };
     } finally {
-      this.arenaPtr = saved;
+      if (!this.closed) this.arenaPtr = saved;
     }
   }
 

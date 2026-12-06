@@ -37,13 +37,14 @@ export function openRawVideoMux(opts) {
   const { ffmpeg, width, height, fps, pixFmt = 'yuv420p', args = [], timeoutMs = 600000 } = opts ?? {};
   if (typeof ffmpeg !== 'string' || ffmpeg.length === 0) throw badArgument('openRawVideoMux 需要 ffmpeg 可执行路径');
   if (!Array.isArray(args)) throw badArgument('args 必须是字符串数组');
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw badArgument('timeoutMs 必须是有限正整数');
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) throw badArgument('timeoutMs 必须是 1..2147483647 的整数');
   const input = rawVideoInputArgs({ width, height, fps, pixFmt });
   const frameBytes = width * height * PIXEL_FORMATS[pixFmt].bytesPerPixel;
   const child = spawn(ffmpeg, [...input, ...args], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
   let stderr = '';
   let failure = null;
   let timer = null;
+  let accepting = true;
   const closed = new Promise((resolve) => {
     child.on('close', (code, signal) => resolve({ code, signal }));
     child.on('error', (e) => { failure ??= e; resolve({ code: null, signal: null }); });
@@ -59,6 +60,7 @@ export function openRawVideoMux(opts) {
   child.stderr.on('data', (d) => { stderr = `${stderr}${d}`.slice(-8192); });
 
   const write = (bytes) => new Promise((resolve, reject) => {
+    if (!accepting) return reject(badArgument('流式封装已结束写入'));
     if (failure) return reject(failure);
     if (bytes?.byteLength !== frameBytes) {
       return reject(badArgument(`一帧 ${pixFmt} ${width}x${height} 要 ${frameBytes} 字节，给的是 ${bytes?.byteLength}`));
@@ -71,6 +73,7 @@ export function openRawVideoMux(opts) {
     frameBytes,
     write,
     async finish() {
+      accepting = false;
       child.stdin.end();
       const { code, signal } = await closed;
       if (timer) clearTimeout(timer);
@@ -79,6 +82,7 @@ export function openRawVideoMux(opts) {
       return code;
     },
     async abort(reason) {
+      accepting = false;
       failure ??= reason ?? new Error('流式封装已中止');
       if (timer) clearTimeout(timer);
       child.kill('SIGKILL');

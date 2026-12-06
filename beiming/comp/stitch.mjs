@@ -7,7 +7,7 @@
 //   帧文件是 PNG 且 transfer 是 srgb 时，像素已经是显示编码，display 分支直通；scene 镜头不收显示编码的帧
 // 收尾层：暗角在显示编码的 RGB 上做（镜头角 = vignette × π/3 rad），颗粒在最终 yuv420p 的亮度平面上做（ffmpeg noise，固定种子、逐帧变化，
 //   幅度 = round(grain × 100)，单位是 8 位码值的噪声强度；只加在亮度上，色度不动；种子用 all_seed，本机 FFmpeg 8 的 c0_seed 不生效）。grain、vignette 都是 0 时一个收尾滤镜都不挂，滤镜图等于分流加格式换算。
-import { existsSync, mkdtempSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { framePath, hasValidPattern } from '../../core/comp/frame-sequence.mjs';
@@ -57,18 +57,23 @@ function probeFfmpegCaps() {
 const SRGB_LUT_NAME = `srgb-${LUT_SIZE}.cube`;
 let privateLutDir = null;
 
-/**
- * 线性→sRGB 的 4096 点一维 .cube，只写进当次交付的私有 work 目录（交付结束随目录一起清掉）。
- * 没给 workDir 的调用方（如渲染 worker）落在进程私有的 mkdtemp 目录里，绝不共用固定路径。
- * 实际落盘走 core/comp/lut.mjs 的 writeCube1DFile：随机后缀 + open('wx') + rename 原子发布。
- */
+export function releasePrivateLutDir() {
+  if (privateLutDir) rmSync(privateLutDir, { recursive: true, force: true });
+  privateLutDir = null;
+  process.off('exit', releasePrivateLutDir);
+}
+
+/** 在工作目录写入 sRGB 表。省略目录时由 releasePrivateLutDir 或进程退出回收。 */
 export function srgbLut1dPath(workDir) {
   if (workDir !== undefined && (typeof workDir !== 'string' || workDir.length === 0 || workDir.includes('\0'))) {
     throw bad(`sRGB 查表要写进一个私有工作目录，给的是 ${JSON.stringify(workDir)}`);
   }
   let dir = workDir;
   if (!dir) {
-    privateLutDir ??= mkdtempSync(join(tmpdir(), 'beiming-comp-lut-'));
+    if (!privateLutDir) {
+      privateLutDir = mkdtempSync(join(tmpdir(), 'beiming-comp-lut-'));
+      process.once('exit', releasePrivateLutDir);
+    }
     dir = privateLutDir;
   }
   const target = join(dir, SRGB_LUT_NAME);

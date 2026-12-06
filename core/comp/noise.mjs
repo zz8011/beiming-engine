@@ -2,7 +2,7 @@
 // 旧链路用 seed % 2147483647，种子 0 会撞成 0（FFmpeg 的 all_seed=0 等于「不固定」）。
 // 这里统一 normalizeNoiseSeed(seed) = 1 + ((seed >>> 0) % 2147483646)，值域 [1, 2147483646]，
 // 再把 (种子, 帧号, 像素下标) 纯函数地哈希成噪声：与渲染顺序、分片方式完全无关。
-import { assertPositiveInt, badArgument } from './errors.mjs';
+import { assertPositiveInt, badArgument, pixelNonFinite } from './errors.mjs';
 
 export const NOISE_SEED_MODULUS = 2147483646;
 
@@ -39,7 +39,7 @@ export function noiseValue(seed, frame, index) {
 export function frameNoise(seed, frame, pixels, { strength = 1 } = {}) {
   assertPositiveInt(pixels, '噪点平面采样数');
   if (!Number.isSafeInteger(frame) || frame < 0) throw badArgument(`帧号必须是非负整数，给的是 ${frame}`);
-  if (!Number.isFinite(strength) || strength < 0) throw badArgument(`噪点强度必须是非负有限数，给的是 ${strength}`);
+  if (!Number.isFinite(Math.fround(strength / 2)) || strength < 0 || !Number.isFinite(strength)) throw badArgument(`噪点强度超出有限范围：${strength}`);
   const s = normalizeNoiseSeed(seed);
   const out = new Float32Array(pixels);
   // 帧哈希只算一次，每个像素的终结器与 noiseValue(seed, frame, i) 逐位同路（P2-4）
@@ -54,6 +54,10 @@ export function frameNoise(seed, frame, pixels, { strength = 1 } = {}) {
 /** 把一帧噪点加到平面上（就地带回；nonFinite 由调用方保证） */
 export function addFrameNoise(plane, seed, frame, { strength = 1 } = {}) {
   const noise = frameNoise(seed, frame, plane.length, { strength });
-  for (let i = 0; i < plane.length; i++) plane[i] += noise[i];
+  for (let i = 0; i < plane.length; i++) {
+    const value = plane[i] + noise[i];
+    if (!Number.isFinite(Math.fround(value))) throw pixelNonFinite(i, 'noise', value);
+    plane[i] = value;
+  }
   return plane;
 }

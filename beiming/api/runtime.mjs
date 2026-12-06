@@ -84,7 +84,7 @@ function collectRuntimeFiles(dir, root, out = []) {
 }
 
 function engineCodeDirs(source) {
-  const dirs = ['beiming/kernel/eval', 'routes/c-style/fonts'];
+  const dirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts'];
   if (source === 'three') {
     dirs.push('beiming/sources/three', 'beiming/host/page');
   } else if (source === 'blender') {

@@ -41,9 +41,15 @@ function safeChildPath(baseDir, seg, label, { mustNotExist = true } = {}) {
 }
 
 function linkZeroCopy(src, dst) {
-  try { linkSync(src, dst); return; } catch {}
-  try { symlinkSync(src, dst, process.platform === 'win32' ? 'file' : undefined); return; } catch {}
-  copyFileSync(src, dst);
+  try { linkSync(src, dst); }
+  catch {
+    try { symlinkSync(src, dst, process.platform === 'win32' ? 'file' : undefined); }
+    catch { copyFileSync(src, dst); }
+  }
+}
+
+function bestEffort(action) {
+  try { return action(); } catch { return undefined; }
 }
 
 /** 零拷贝解析单个 ArtifactRef：始终校验 uri 格式与 UNC 禁令、单段安全 name、存在性、字节数与可选 sha256。 */
@@ -165,7 +171,7 @@ function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDi
   }
   const shots = film.shots.map((s) => ({ ...frames[s.id], id: s.id, in: s.in, out: s.out, colorRef: s.colorRef }));
   const graph = stitchGraph({
-    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain },
+    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain }, workDir: ensureStageDir(),
     finish: film.style?.finish, transitions: film.transitions ?? [], shotSeeds: lockObj.seeds,
   });
   const stageOut = safeChildPath(ensureStageDir(), 'preview-out', 'preview 暂存目录');
@@ -269,11 +275,11 @@ function isGroupAlive(pid) {
 function killWorkerTree(pid, force = false) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') {
-    try { spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); } catch {}
+    bestEffort(() => spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: 3000 }));
     return;
   }
   const sig = force ? 'SIGKILL' : 'SIGTERM';
-  try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
+  try { process.kill(-pid, sig); } catch { bestEffort(() => process.kill(pid, sig)); }
 }
 
 async function reapWorkerTree(pid, graceMs = 250) {
@@ -308,11 +314,9 @@ function reapWorkerTreeSync(pid, graceMs = 200) {
 
 function mapProcessFailure(status, stderrText, outPath) {
   if (existsSync(outPath)) {
-    try {
-      const payload = JSON.parse(readFileSync(outPath, 'utf8'));
-      if (payload?.ok === true) return { ok: true, result: payload.result };
-      if (payload?.error) return { ok: false, error: deserializeError(payload.error) };
-    } catch {}
+    const payload = bestEffort(() => JSON.parse(readFileSync(outPath, 'utf8')));
+    if (payload?.ok === true) return { ok: true, result: payload.result };
+    if (payload?.error) return { ok: false, error: deserializeError(payload.error) };
   }
   const code = status === 2 ? 'usage.bad-argument' : status === 3 ? 'env.ffmpeg-missing'
     : status === 4 ? 'contract.bad-value' : status === 124 ? 'timeout.ffmpeg' : 'failure.comp-worker';
@@ -344,7 +348,7 @@ export function runCompWorkerJob(job, { localityGroup, signal, timeoutMs, onSpaw
       settled = true;
       if (timeoutHandle) clearTimeout(timeoutHandle);
       if (signal) signal.removeEventListener('abort', onAbort);
-      if (pid) try { onExit?.(pid); } catch {}
+      if (pid) bestEffort(() => onExit?.(pid));
       rmSync(work, { recursive: true, force: true });
       if (err) rejectPromise(err); else resolvePromise(value);
     };
@@ -365,7 +369,7 @@ export function runCompWorkerJob(job, { localityGroup, signal, timeoutMs, onSpaw
         return mapped.ok ? finish(null, mapped.result) : finish(mapped.error);
       });
     });
-    if (pid) try { onSpawn?.(pid); } catch {}
+    if (pid) bestEffort(() => onSpawn?.(pid));
     if (signal?.aborted && !aborted) onAbort();
   });
 }
@@ -421,7 +425,7 @@ async function runServe(localityGroup, maxLineBytes = MAX_SERVE_LINE_BYTES) {
   });
   const reply = (obj) => {
     if (stdoutBroken || process.stdout.destroyed) return;
-    try { process.stdout.write(`${JSON.stringify(obj)}\n`); } catch {}
+    bestEffort(() => process.stdout.write(`${JSON.stringify(obj)}\n`));
   };
   const handleLine = (buf) => {
     const line = buf.toString('utf8').trim();
@@ -487,7 +491,10 @@ async function runCli() {
     else process.stdout.write(text);
   } catch (err) {
     const payload = { ok: false, error: serializeError(err) };
-    if (opts.out) { try { mkdirSync(dirname(resolve(opts.out)), { recursive: true }); writeFileSync(opts.out, `${JSON.stringify(payload, null, 2)}\n`); } catch {} }
+    if (opts.out) bestEffort(() => {
+      mkdirSync(dirname(resolve(opts.out)), { recursive: true });
+      writeFileSync(opts.out, `${JSON.stringify(payload, null, 2)}\n`);
+    });
     process.stderr.write(`${payload.error.code}: ${payload.error.message}\n`);
     process.exit(errorExitCode(payload.error.code));
   }

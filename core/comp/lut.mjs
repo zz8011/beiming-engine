@@ -3,9 +3,9 @@
 // 表长默认 4096 点（4097 个采样，含右端点），下标一律先夹到 [0, size]。
 // 热路径走零依赖 WebAssembly SIMD128（v128）内核；传入共享线程池 { pool } 时零拷贝多线程切片执行，
 // 同时保留与 SIMD128 逐位一致（0 ULP）的纯 JS 标量回退实现。
-import { randomBytes } from 'node:crypto';
-import { closeSync, openSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { publishBytes } from './atomic-file.mjs';
+import { assertCompatibleViews } from './views.mjs';
 import { assertPositiveInt, badArgument } from './errors.mjs';
 import { getSingleThreadSimd } from './simd-wasm.mjs';
 
@@ -14,11 +14,27 @@ const POOL_OP_LUT1D_F32 = 1;
 const POOL_OP_LUT1D_U8 = 2;
 
 /** 查表前置强验：size 必须是正数且严格小于表长，否则 SIMD 会越界读 / 写 */
-function assertLutBounds(lut) {
+function assertLutBounds(lut, Type = Float32Array) {
   const { table, size } = lut;
-  if (!Number.isSafeInteger(size) || size <= 0 || !(table?.length > 0) || size >= table.length) {
-    throw badArgument(`查找表点数不合法：size=${size}，table.length=${table?.length}（要 0 < size < table.length）`);
+  if (!(table instanceof Type)) throw badArgument(`查找表必须是 ${Type.name}`);
+  if (!Number.isSafeInteger(size) || size <= 0 || size !== table.length - 1) {
+    throw badArgument(`查找表点数不合法：size=${size}，table.length=${table.length}`);
   }
+}
+
+function nearestIndex(value, scale, bias, size) {
+  const scaled = Math.fround(Math.fround(Math.fround(value) * scale) + bias);
+  if (!(scaled > 0)) return 0;
+  if (scaled >= size) return size;
+  const lower = Math.floor(scaled);
+  const fraction = scaled - lower;
+  return fraction > 0.5 || (fraction === 0.5 && lower % 2 === 1) ? lower + 1 : lower;
+}
+
+function assertPlanes(src, out, table, Type) {
+  if (!(src instanceof Float32Array) || !(out instanceof Type)) throw badArgument(`查表需要 Float32Array 输入和 ${Type.name} 输出`);
+  assertCompatibleViews(src, out);
+  assertCompatibleViews(table, out, false);
 }
 
 /** sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1] */
@@ -78,20 +94,15 @@ export function bakeShaperLut(shaper, { size = LUT_SIZE } = {}) {
 export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
   assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
+  assertPlanes(src, out, table, Float32Array);
   const n = src.length;
   if (out.length !== n) throw badArgument(`输出长度 ${out.length} 与输入长度 ${n} 不一致`);
   const last = size;
   if (!interpolate) {
     const fScale = Math.fround(scale);
     const fBias = Math.fround(bias);
-    const fLast = Math.fround(last);
     for (let i = 0; i < n; i++) {
-      let v = Math.fround(Math.fround(Math.fround(src[i]) * fScale) + fBias);
-      // v > 0 ? v : 0 同时把 NaN 归 0，与 WASM f32x4.pmax(0, v) 逐位一致；
-      // Math.fround(v + 12582912) - 12582912 与 WASM IEEE-754 魔术数舍入逐位一致（0 ULP）
-      v = v > 0 ? v : 0;
-      v = v < fLast ? v : fLast;
-      out[i] = table[Math.fround(v + 12582912) - 12582912];
+      out[i] = table[nearestIndex(src[i], fScale, fBias, size)];
     }
     return out;
   }
@@ -100,7 +111,7 @@ export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
     // NaN 归 0、上界夹住：与批量路径及 lookupLut1D 完全同口径
     v = v > 0 ? v : 0;
     v = v < last ? v : last;
-    const at = v | 0;
+    const at = Math.floor(v);
     const frac = v - at;
     const next = at < last ? at + 1 : last;
     out[i] = table[at] + (table[next] - table[at]) * frac;
@@ -112,20 +123,17 @@ export function applyLut1DScalar(src, lut, out, { interpolate = false } = {}) {
  * 纯 JS 标量 8 位查表参考实现（与 WASM SIMD128 lut1d_u8 逐字节一致）。
  */
 export function applyLut1DU8Scalar(src, lutU8, out) {
-  assertLutBounds(lutU8);
+  assertLutBounds(lutU8, Uint8Array);
   const { table, size, scale, bias } = lutU8;
+  assertPlanes(src, out, table, Uint8Array);
   const n = src.length;
   if (!(out instanceof Uint8Array) || out.length !== n) {
     throw badArgument(`输出必须是长度 ${n} 的 Uint8Array`);
   }
   const fScale = Math.fround(scale);
   const fBias = Math.fround(bias);
-  const fLast = Math.fround(size);
   for (let i = 0; i < n; i++) {
-    let v = Math.fround(Math.fround(Math.fround(src[i]) * fScale) + fBias);
-    v = v > 0 ? v : 0;
-    v = v < fLast ? v : fLast;
-    out[i] = table[Math.fround(v + 12582912) - 12582912];
+    out[i] = table[nearestIndex(src[i], fScale, fBias, size)];
   }
   return out;
 }
@@ -134,16 +142,17 @@ export function applyLut1DU8Scalar(src, lutU8, out) {
  * 整条平面的 8 位查表：Float32Array → Uint8Array（WASM SIMD128 lut1d_u8 + 可选持久线程池）。
  */
 export function applyLut1DU8(src, lutU8, out, { pool = null, simd = true } = {}) {
-  assertLutBounds(lutU8);
+  assertLutBounds(lutU8, Uint8Array);
   const { table, size, scale, bias } = lutU8;
+  assertPlanes(src, out, table, Uint8Array);
   const n = src.length;
   if (!(out instanceof Uint8Array) || out.length !== n) {
     throw badArgument(`输出必须是长度 ${n} 的 Uint8Array`);
   }
-  if (!simd || !(src instanceof Float32Array) || !(table instanceof Uint8Array)) {
+  if (!simd) {
     return applyLut1DU8Scalar(src, lutU8, out);
   }
-  if (pool && !pool.closed) {
+  if (pool?.active) {
     const lutOff = pool.loadLut1dU8(table);
     if (lutOff >= 0) {
       if (pool.ownsBuffer(src) && pool.ownsBuffer(out)) {
@@ -186,15 +195,16 @@ export function applyLut1DU8(src, lutU8, out, { pool = null, simd = true } = {})
 export function applyLut1D(src, lut, out, { interpolate = false, pool = null, simd = true } = {}) {
   assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
+  assertPlanes(src, out, table, Float32Array);
   const n = src.length;
   if (out.length !== n) throw badArgument(`输出长度 ${out.length} 与输入长度 ${n} 不一致`);
-  if (interpolate || !simd || !(src instanceof Float32Array) || !(out instanceof Float32Array)) {
+  if (interpolate || !simd) {
     return applyLut1DScalar(src, lut, out, { interpolate });
   }
   if (n === 0) return out;
 
   // 多线程共享内存零拷贝路径（传入持久线程池）
-  if (pool && !pool.closed) {
+  if (pool?.active) {
     const lutOff = pool.loadLut1dF32(table);
     if (lutOff >= 0) {
       if (pool.ownsBuffer(src) && pool.ownsBuffer(out)) {
@@ -234,14 +244,14 @@ export function applyLut1D(src, lut, out, { interpolate = false, pool = null, si
 export function lookupLut1D(x, lut, { interpolate = true } = {}) {
   assertLutBounds(lut);
   const { table, size, scale, bias } = lut;
-  let v = x * scale + bias;
+  if (!interpolate) return table[nearestIndex(x, Math.fround(scale), Math.fround(bias), size)];
+  let v = Math.fround(x) * scale + bias;
   v = v > 0 ? v : 0;
   v = v < size ? v : size;
-  if (!interpolate) return table[Math.fround(v + 12582912) - 12582912];
-  const at = v | 0;
+  const at = Math.floor(v);
   const frac = v - at;
   const next = at < size ? at + 1 : size;
-  return table[at] + (table[next] - table[at]) * frac;
+  return Math.fround(table[at] + (table[next] - table[at]) * frac);
 }
 
 /** 4096 点 sRGB 表的最大绝对误差（对着解析式量，给报告与单测用） */
@@ -262,6 +272,7 @@ export function lutMaxError(lut, fn, { samples = 4096 } = {}) {
  * 数值用 toPrecision(9) 写，保留 float32 精度且不出现科学计数法之外的怪写法。
  */
 export function toCube1D(lut, { title = 'beiming 1D LUT' } = {}) {
+  assertLutBounds(lut);
   const { table, lo = 0, hi = 1 } = lut;
   if (!(table?.length >= 2)) throw badArgument(`.cube 1D 表至少要 2 个采样点，给的是 ${table?.length}`);
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(hi > lo)) throw badArgument(`查找表定义域不合法：[${lo}, ${hi}]`);
@@ -287,14 +298,7 @@ export function writeCube1DFile(dir, lut, { title = 'beiming 1D LUT', name = 'lu
   if (typeof name !== 'string' || name.length === 0 || name.includes('\0') || /[\\/]/.test(name)) throw badArgument(`.cube 文件名不合法：${name}`);
   const content = toCube1D(lut, { title });
   const target = join(dir, name);
-  const tmp = `${target}.${randomBytes(12).toString('hex')}.tmp`;
-  const fd = openSync(tmp, 'wx');
-  try {
-    writeSync(fd, content);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, target);
+  publishBytes(target, Buffer.from(content));
   return target;
 }
 

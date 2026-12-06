@@ -25,6 +25,7 @@ const CTRL = {
   READY_COUNT: 48,
   NEXT_CHUNK: 56,
   FAILED: 64,
+  RUNNING: 65,
 };
 
 const OP = {
@@ -50,6 +51,12 @@ function reportFailure(err) {
   Atomics.notify(ctrl, CTRL.DONE_COUNT);
   parentPort?.postMessage({ type: 'pool-worker-error', workerId, message: err?.message ?? String(err) });
 }
+
+process.once('uncaughtExceptionMonitor', reportFailure);
+process.once('unhandledRejection', (error) => { reportFailure(error); process.exit(1); });
+process.once('exit', () => {
+  if (Atomics.load(ctrl, CTRL.OP) !== OP.SHUTDOWN) reportFailure(new Error('CompPool 工作线程退出'));
+});
 
 // 直接复用主线程编译好的 WebAssembly.Module，全线程池共享 V8 TurboFan 机器码缓存
 let wasm = null;
@@ -151,8 +158,9 @@ while (wasm) {
     const totalCount = Atomics.load(ctrl, CTRL.COUNT);
     const totalChunks = Atomics.load(ctrl, CTRL.TOTAL_CHUNKS);
     let failed = false;
+    Atomics.add(ctrl, CTRL.RUNNING, 1);
     try {
-      while (true) {
+      while (Atomics.load(ctrl, CTRL.FAILED) === 0) {
         const chunkIdx = Atomics.add(ctrl, CTRL.NEXT_CHUNK, 1);
         if (chunkIdx >= totalChunks) break;
         const errIdx = executeChunk(op, totalCount, totalChunks, chunkIdx);
@@ -161,8 +169,12 @@ while (wasm) {
     } catch (err) {
       failed = true;
       reportFailure(err);
+    } finally {
+      if (Atomics.sub(ctrl, CTRL.RUNNING, 1) === 1 && Atomics.load(ctrl, CTRL.FAILED)) {
+        Atomics.notify(ctrl, CTRL.RUNNING);
+      }
     }
-    if (failed) break;
+    if (failed || Atomics.load(ctrl, CTRL.FAILED) || Atomics.load(ctrl, CTRL.EPOCH) !== epoch) break;
 
     const finished = Atomics.add(ctrl, CTRL.DONE_COUNT, 1) + 1;
     if (finished === activeWorkers) {

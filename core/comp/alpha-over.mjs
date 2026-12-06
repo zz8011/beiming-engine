@@ -6,6 +6,7 @@
 import { badArgument, pixelNonFinite } from './errors.mjs';
 import { bakeSrgbLut, srgbEncode } from './lut.mjs';
 import { getInvA8ScaleTable, getSingleThreadSimd } from './simd-wasm.mjs';
+import { assertCompatibleViews } from './views.mjs';
 
 const CHANNELS = 4;
 const CHANNEL_NAMES = ['R', 'G', 'B', 'A'];
@@ -26,7 +27,11 @@ function throwNonFinitePair(base, layer, pixel) {
   if (!Number.isFinite(br) || !Number.isFinite(bg) || !Number.isFinite(bb) || !Number.isFinite(ba)) {
     throwNonFinite(br, bg, bb, ba, pixel);
   }
-  throwNonFinite(layer[i], layer[i + 1], layer[i + 2], layer[i + 3], pixel);
+  const inputs = layer.subarray(i, i + CHANNELS);
+  if (!inputs.every(Number.isFinite)) throwNonFinite(...inputs, pixel);
+  const keep = Math.fround(1 - inputs[3]);
+  const result = inputs.map((value, channel) => value + Math.fround(base[i + channel] * keep));
+  throwNonFinite(...result, pixel);
 }
 
 function throwNonFiniteSingle(linear, pixel) {
@@ -53,9 +58,19 @@ function assertSameLength(a, b, whatA, whatB) {
   if (a.length !== b.length) throw badArgument(`${whatA}（${a.length}）与 ${whatB}（${b.length}）长度不一致`);
 }
 
+function assertOutput(out, ...sources) {
+  if (!(out instanceof Float32Array)) throw badArgument('浮点输出必须是 Float32Array');
+  for (const source of sources) assertCompatibleViews(source, out);
+}
+
+function checkResult(r, g, b, a, index) {
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) throwNonFinite(r, g, b, a, index);
+}
+
 /** 直通 RGBA → 预乘 RGBA（就地把 RGB 乘上 A）；四路任一非有限都抛，包括 a === 0 的像素 */
 export function premultiply(rgba, out = rgba) {
   assertRgba(rgba, '直通像素');
+  assertOutput(out, rgba);
   if (out.length !== rgba.length) throw badArgument('输出长度与输入不一致');
   for (let i = 0; i < rgba.length; i += CHANNELS) {
     const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
@@ -64,6 +79,7 @@ export function premultiply(rgba, out = rgba) {
     out[i + 1] = g * a;
     out[i + 2] = b * a;
     out[i + 3] = a;
+    checkResult(out[i], out[i + 1], out[i + 2], a, i / CHANNELS);
   }
   return out;
 }
@@ -71,6 +87,7 @@ export function premultiply(rgba, out = rgba) {
 /** 预乘 RGBA → 直通 RGBA；alpha 为 0 的像素颜色归 0（没有可解的预乘量），但四路仍须全部有限 */
 export function unpremultiply(rgba, out = rgba) {
   assertRgba(rgba, '预乘像素');
+  assertOutput(out, rgba);
   if (out.length !== rgba.length) throw badArgument('输出长度与输入不一致');
   for (let i = 0; i < rgba.length; i += CHANNELS) {
     const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
@@ -79,19 +96,18 @@ export function unpremultiply(rgba, out = rgba) {
       out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
       continue;
     }
-    const inv = 1 / a;
-    // 次正规 alpha 的倒数会溢成 Infinity，不能静默把颜色乘成 ±Inf / NaN
-    if (!Number.isFinite(inv)) throw pixelNonFinite(i / CHANNELS, 'A', a);
-    out[i] = r * inv;
-    out[i + 1] = g * inv;
-    out[i + 2] = b * inv;
+    out[i] = r / a;
+    out[i + 1] = g / a;
+    out[i + 2] = b / a;
     out[i + 3] = a;
+    checkResult(out[i], out[i + 1], out[i + 2], a, i / CHANNELS);
   }
   return out;
 }
 
 /** 标量 JS 参考实现（与 WASM SIMD128 alpha_over_f32 在 float32 算术下 0 ULP 完全一致） */
 export function alphaOverScalar(base, layer, out = base) {
+  assertOutput(out, base, layer);
   assertRgba(base, '底图');
   assertRgba(layer, '叠加层');
   assertSameLength(base, layer, '底图', '叠加层');
@@ -106,6 +122,7 @@ export function alphaOverScalar(base, layer, out = base) {
     out[i + 1] = Math.fround(lg + Math.fround(bg * keep));
     out[i + 2] = Math.fround(lb + Math.fround(bb * keep));
     out[i + 3] = Math.fround(la + Math.fround(ba * keep));
+    checkResult(out[i], out[i + 1], out[i + 2], out[i + 3], i / CHANNELS);
   }
   return out;
 }
@@ -116,15 +133,16 @@ export function alphaOverScalar(base, layer, out = base) {
  * 任何一路出现 NaN / ±Infinity 都抛 VERIFY_PIXEL_NON_FINITE。
  */
 export function alphaOver(base, layer, out = base, { pool = null, simd = true } = {}) {
+  assertOutput(out, base, layer);
   assertRgba(base, '底图');
   assertRgba(layer, '叠加层');
   assertSameLength(base, layer, '底图', '叠加层');
   if (out.length !== base.length) throw badArgument('输出长度与底图不一致');
-  if (!simd || !(out instanceof Float32Array)) return alphaOverScalar(base, layer, out);
+  if (!simd) return alphaOverScalar(base, layer, out);
   const pixels = base.length >> 2;
   if (pixels === 0) return out;
 
-  if (pool && !pool.closed) {
+  if (pool?.active) {
     if (pool.ownsBuffer(base) && pool.ownsBuffer(layer) && pool.ownsBuffer(out)) {
       const err = pool.dispatch(POOL_OP_ALPHA_OVER_F32, pixels, { p0: base.byteOffset, p1: layer.byteOffset, p2: out.byteOffset });
       if (err >= 0) throwNonFinitePair(base, layer, err);
@@ -173,6 +191,7 @@ export function encodeSrgb8Scalar(linear, out) {
   if (!(out instanceof Uint8Array) || out.length !== linear.length) {
     throw badArgument(`输出必须是长度 ${linear.length} 的 Uint8Array`);
   }
+  assertCompatibleViews(linear, out);
   const table = srgb8Lut();
   const invScale = getInvA8ScaleTable();
   const fLast = Math.fround(table.length - 1);
@@ -203,11 +222,12 @@ export function encodeSrgb8(linear, out, { pool = null, simd = true } = {}) {
   if (!(out instanceof Uint8Array) || out.length !== linear.length) {
     throw badArgument(`输出必须是长度 ${linear.length} 的 Uint8Array`);
   }
+  assertCompatibleViews(linear, out);
   if (!simd) return encodeSrgb8Scalar(linear, out);
   const pixels = linear.length >> 2;
   if (pixels === 0) return out;
 
-  if (pool && !pool.closed) {
+  if (pool?.active) {
     if (pool.ownsBuffer(linear) && pool.ownsBuffer(out)) {
       const err = pool.dispatch(POOL_OP_ENCODE_SRGB8, pixels, { p0: linear.byteOffset, p1: out.byteOffset });
       if (err >= 0) throwNonFiniteSingle(linear, err);
@@ -254,6 +274,8 @@ export function alphaOverToSrgb8Scalar(base, layer, out) {
   if (!(out instanceof Uint8Array) || out.length !== base.length) {
     throw badArgument(`输出必须是长度 ${base.length} 的 Uint8Array`);
   }
+  assertCompatibleViews(base, out);
+  assertCompatibleViews(layer, out);
   const table = srgb8Lut();
   const invScale = getInvA8ScaleTable();
   const fLast = Math.fround(table.length - 1);
@@ -267,6 +289,7 @@ export function alphaOverToSrgb8Scalar(base, layer, out) {
     const g = Math.fround(lg + Math.fround(bg * keep));
     const b = Math.fround(lb + Math.fround(bb * keep));
     const a = Math.fround(la + Math.fround(ba * keep));
+    checkResult(r, g, b, a, i / CHANNELS);
     let ac = a > 0 ? a : 0;
     ac = ac < 1 ? ac : 1;
     const a8 = Math.fround(Math.fround(ac * 255) + 12582912) - 12582912;
@@ -294,12 +317,14 @@ export function alphaOverToSrgb8(base, layer, out, { pool = null, simd = true } 
   if (!(out instanceof Uint8Array) || out.length !== base.length) {
     throw badArgument(`输出必须是长度 ${base.length} 的 Uint8Array`);
   }
+  assertCompatibleViews(base, out);
+  assertCompatibleViews(layer, out);
   if (!simd) return alphaOverToSrgb8Scalar(base, layer, out);
   const pixels = base.length >> 2;
   if (pixels === 0) return out;
 
   // 多线程共享内存零拷贝路径（传入持久线程池）
-  if (pool && !pool.closed) {
+  if (pool?.active) {
     if (pool.ownsBuffer(base) && pool.ownsBuffer(layer) && pool.ownsBuffer(out)) {
       const err = pool.dispatch(POOL_OP_ALPHA_OVER_SRGB8, pixels, { p0: base.byteOffset, p1: layer.byteOffset, p2: out.byteOffset });
       if (err >= 0) throwNonFinitePair(base, layer, err);

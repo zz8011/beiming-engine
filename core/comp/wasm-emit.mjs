@@ -1,6 +1,8 @@
 // 零依赖最小合法 .wasm 二进制编码器：ULEB128 / SLEB128、常量与 SIMD128 指令发射、段与函数体封装。
 // 由 core/comp/simd-wasm.mjs 统一组装；各内核构造器（wasm-lut / wasm-alpha / wasm-deinterleave）共用这一层。
 
+if (new Uint8Array(new Uint32Array([1]).buffer)[0] !== 1) throw new Error('WASM 像素内核要求小端宿主');
+
 export const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
 export const TYPE = { i32: 0x7f, f32: 0x7d, v128: 0x7b };

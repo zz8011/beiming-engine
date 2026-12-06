@@ -35,12 +35,6 @@ export function buildAlphaOverF32Body() {
     push(
       OP.local_get, 0, OP.local_get, 6, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 8,
       OP.local_get, 1, OP.local_get, 6, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 9,
-      ...emitNonFiniteMask(8),
-      ...emitNonFiniteMask(9),
-      ...simdOp(SIMD.v128_or),
-      ...(first ? [] : [OP.local_get, 10, ...simdOp(SIMD.v128_or)]),
-      OP.local_set, 10,
-
       OP.local_get, 9,
       OP.local_get, 8,
       OP.local_get, 7,
@@ -49,17 +43,16 @@ export function buildAlphaOverF32Body() {
       ...simdOp(SIMD.f32x4_mul),
       ...simdOp(SIMD.f32x4_add),
       OP.local_set, resLoc,
+      ...emitNonFiniteMask(resLoc),
+      ...(first ? [] : [OP.local_get, 10, ...simdOp(SIMD.v128_or)]),
+      OP.local_set, 10,
     );
   };
 
   // 冷路径：命中非有限后按顺序精确定位 4 像素中首个违规下标
-  const emitColdScanReturn = (byteOff, delta) => {
+  const emitColdScanReturn = (delta) => {
     push(
-      OP.local_get, 0, OP.local_get, 6, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 8,
-      OP.local_get, 1, OP.local_get, 6, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 9,
-      ...emitNonFiniteMask(8),
-      ...emitNonFiniteMask(9),
-      ...simdOp(SIMD.v128_or),
+      ...emitNonFiniteMask(11 + delta),
       ...simdOp(SIMD.v128_any_true),
       OP.if_, 0x40,
       OP.local_get, 4, ...(delta ? [...i32Lit(delta), OP.i32_add] : []),
@@ -89,9 +82,9 @@ export function buildAlphaOverF32Body() {
     OP.local_get, 10, ...simdOp(SIMD.v128_any_true),
     OP.if_, 0x40,
   );
-  emitColdScanReturn(0, 0);
-  emitColdScanReturn(16, 1);
-  emitColdScanReturn(32, 2);
+  emitColdScanReturn(0);
+  emitColdScanReturn(1);
+  emitColdScanReturn(2);
   push(OP.local_get, 4, ...i32Lit(3), OP.i32_add, OP.ret, OP.end);
 
   for (let k = 0; k < 4; k++) {
@@ -158,12 +151,6 @@ export function buildAlphaOverSrgb8Body() {
     push(
       OP.local_get, 0, OP.local_get, 8, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 17,
       OP.local_get, 1, OP.local_get, 8, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 18,
-      ...emitNonFiniteMask(17),
-      ...emitNonFiniteMask(18),
-      ...simdOp(SIMD.v128_or),
-      ...(first ? [] : [OP.local_get, 19, ...simdOp(SIMD.v128_or)]),
-      OP.local_set, 19,
-
       OP.local_get, 18,
       OP.local_get, 17,
       OP.local_get, 13,
@@ -172,16 +159,15 @@ export function buildAlphaOverSrgb8Body() {
       ...simdOp(SIMD.f32x4_mul),
       ...simdOp(SIMD.f32x4_add),
       OP.local_set, resLoc,
+      ...emitNonFiniteMask(resLoc),
+      ...(first ? [] : [OP.local_get, 19, ...simdOp(SIMD.v128_or)]),
+      OP.local_set, 19,
     );
   };
 
-  const emitColdScanReturn = (byteOff, delta) => {
+  const emitColdScanReturn = (delta) => {
     push(
-      OP.local_get, 0, OP.local_get, 8, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 17,
-      OP.local_get, 1, OP.local_get, 8, OP.i32_add, ...v128Load(byteOff, 2), OP.local_set, 18,
-      ...emitNonFiniteMask(17),
-      ...emitNonFiniteMask(18),
-      ...simdOp(SIMD.v128_or),
+      ...emitNonFiniteMask(20 + delta),
       ...simdOp(SIMD.v128_any_true),
       OP.if_, 0x40,
       OP.local_get, 6, ...(delta ? [...i32Lit(delta), OP.i32_add] : []),
@@ -248,9 +234,9 @@ export function buildAlphaOverSrgb8Body() {
     OP.local_get, 19, ...simdOp(SIMD.v128_any_true),
     OP.if_, 0x40,
   );
-  emitColdScanReturn(0, 0);
-  emitColdScanReturn(16, 1);
-  emitColdScanReturn(32, 2);
+  emitColdScanReturn(0);
+  emitColdScanReturn(1);
+  emitColdScanReturn(2);
   push(OP.local_get, 6, ...i32Lit(3), OP.i32_add, OP.ret, OP.end);
 
   // 打包 4 个像素的 alpha → 单次 SIMD 魔术数舍入算完 4 个 a8（复用 local 19）

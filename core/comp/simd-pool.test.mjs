@@ -1,6 +1,8 @@
 // WASM SIMD128（v128）与 SharedArrayBuffer 持久线程池的逐字节 / 0 ULP 等价性与变异单测。
 import assert from 'node:assert/strict';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
+import threads from 'node:worker_threads';
 import {
   alphaOver,
   alphaOverScalar,
@@ -30,6 +32,52 @@ import { buildSimdWasmBytes, isSimdAvailable } from './simd-wasm.mjs';
 export const BEIMING_TEST_SERIAL = '断言线程池常驻复用与异常退出快速失败的墙钟耗时上界，避免高并发测试抢核误报';
 
 const isNonFiniteErr = (e) => e instanceof CompInvariantError && e.code === PIXEL_NON_FINITE;
+
+test('主线程派发异常永久关闭池，临时区域不能重用', () => {
+  const pool = createCompPool({ threads: 2, arenaBytes: 262144 });
+  try {
+    pool.waitReady();
+    pool._runMainChunk = () => { throw new Error('injected main failure'); };
+    const original = pool.arenaPtr;
+    const run = () => pool.withTempViews(8192, () => {
+      const plane = pool.allocFloat32(4096);
+      return pool.dispatch(POOL_OP.LUT1D_F32, plane.length, { p0: plane.byteOffset, p2: plane.byteOffset });
+    });
+    assert.throws(run, /injected main failure/);
+    assert.equal(pool.closed, true);
+    assert.ok(pool.arenaPtr > original);
+    assert.notEqual(Atomics.load(pool.ctrl, 64), 0);
+    assert.throws(() => pool.allocFloat32(1));
+    assert.throws(() => pool.resetArena());
+    assert.throws(() => applyLut1D(Float32Array.of(0.5), bakeSrgbLut(), new Float32Array(1), { pool }));
+    assert.throws(run);
+  } finally { pool.close(); }
+});
+
+test('工作线程顶层异常通过 FAILED 唤醒同步派发', (t) => {
+  const RealWorker = threads.Worker;
+  class FaultWorker extends RealWorker {
+    constructor(url, options) {
+      const source = `const wait = Atomics.wait;
+        Atomics.wait = (...args) => { wait(...args); throw Error('injected worker failure'); };
+        await import(${JSON.stringify(url.href)});`;
+      super(new URL(`data:text/javascript,${encodeURIComponent(source)}`), options);
+    }
+  }
+  t.mock.method(threads, 'Worker', FaultWorker);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const pool = createCompPool({ threads: 2, arenaBytes: 262144 });
+  try {
+    pool.waitReady();
+    const plane = pool.allocFloat32(4096);
+    const start = performance.now();
+    assert.throws(() => pool.dispatch(POOL_OP.LUT1D_F32, plane.length, { p0: plane.byteOffset, p2: plane.byteOffset }));
+    assert.ok(performance.now() - start < 2000);
+    assert.equal(pool.closed, true);
+    assert.notEqual(Atomics.load(pool.ctrl, 64), 0);
+  } finally { pool.close(); }
+});
 
 function bitsOf(f32) {
   return new Uint32Array(f32.buffer, f32.byteOffset, f32.length);

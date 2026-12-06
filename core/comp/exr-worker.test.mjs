@@ -1,11 +1,13 @@
 // P1-9：EXR 写线程的在飞 promise 必须全部结算 —— 正常 write()+close()、线程异常退出、单线程故障隔离。
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readExr } from './exr.mjs';
 import { createExrWriter, writeExrFile } from './exr-worker.mjs';
+import { createCompPool } from './pool.mjs';
 
 function spec(width, height) {
   const n = width * height;
@@ -26,6 +28,38 @@ function workDir(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('提交时快照共享通道，并发 close 一起等待最后一次发布', async (t) => {
+  const path = join(workDir(t), 'frame.exr');
+  const pool = createCompPool({ threads: 1, arenaBytes: 262144 });
+  t.after(() => pool.close());
+  const writer = createExrWriter();
+  const plane = pool.allocFloat32(1024).fill(0.25);
+  const write = writer.write(path, { width: 32, height: 32, channels: { R: plane } });
+  plane.fill(0.75);
+  const first = writer.close(), second = writer.close();
+  assert.equal(first, second);
+  await second;
+  assert.ok(readExr(readFileSync(path)).channels.R.every(value => value === 0.25));
+  await write;
+});
+
+test('同步 DataCloneError 后 close 能完成', { timeout: 2000 }, async (t) => {
+  const writer = createExrWriter();
+  await assert.rejects(writer.write(join(workDir(t), 'frame.exr'), { ...spec(1, 1), fn() {} }), { name: 'DataCloneError' });
+  await writer.close();
+});
+
+test('宿主 --input-type=module 下由真实线程写盘', (t) => {
+  const path = join(workDir(t), 'module-mode.exr');
+  const source = `import { createExrWriter } from ${JSON.stringify(new URL('./exr-worker.mjs', import.meta.url).href)};
+    const writer = createExrWriter(1);
+    try { await writer.write(process.argv[1], { width: 1, height: 1, channels: { R: Float32Array.of(0.5) } }); }
+    finally { await writer.close(); }`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source, path], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(readExr(readFileSync(path)).channels.R, Float32Array.of(0.5));
+});
 
 test('write() + close()：多线程全部写完并结算，原子发布后目录里零 .tmp 残留', async (t) => {
   const dir = workDir(t);

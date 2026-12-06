@@ -4,6 +4,7 @@
 // 传入共享线程池 { pool } 时零拷贝多线程切片执行，同时保留标量 JS 参考实现。
 import { assertPositiveInt, badArgument } from './errors.mjs';
 import { getSingleThreadSimd } from './simd-wasm.mjs';
+import { assertCompatibleViews } from './views.mjs';
 
 const POOL_OP_DEINTERLEAVE_F32 = 6;
 const POOL_OP_DEINTERLEAVE3_F32 = 7;
@@ -35,6 +36,7 @@ export function deinterleaveChannelScalar(interleaved, channels, at, out) {
   const Ctor = interleaved instanceof Uint32Array ? Uint32Array : Float32Array;
   const dest = out ?? new Ctor(pixels);
   assertOutPlane(dest, Ctor, pixels, '输出平面');
+  assertCompatibleViews(interleaved, dest);
   for (let i = 0, j = at; i < pixels; i++, j += channels) dest[i] = interleaved[j];
   return dest;
 }
@@ -51,9 +53,10 @@ export function deinterleaveChannel(interleaved, channels, at, out, { pool = nul
   const isU32 = interleaved instanceof Uint32Array;
   const dest = out ?? new (isU32 ? Uint32Array : Float32Array)(pixels);
   assertOutPlane(dest, isU32 ? Uint32Array : Float32Array, pixels, '输出平面');
+  assertCompatibleViews(interleaved, dest);
   if (!simd || pixels === 0) return deinterleaveChannelScalar(interleaved, channels, at, dest);
 
-  if (pool && !pool.closed) {
+  if (pool?.active) {
     if (pool.ownsBuffer(interleaved) && pool.ownsBuffer(dest)) {
       pool.dispatch(POOL_OP_DEINTERLEAVE_F32, pixels, { p0: interleaved.byteOffset, p1: dest.byteOffset, p2: channels, p3: at });
       return dest;
@@ -97,14 +100,7 @@ export function deinterleaveChannel(interleaved, channels, at, out, { pool = nul
 
 /** 纯 JS 标量多通道解交错 */
 export function deinterleaveSoAScalar(interleaved, channels, names = [], out = null) {
-  if (!Array.isArray(names)) throw badArgument('通道名必须是数组');
-  if (names.length === 0) return {};
-  if (names.length > channels) throw badArgument(`通道名个数 ${names.length} 超过交错路数 ${channels}`);
-  const result = {};
-  for (let c = 0; c < names.length; c++) {
-    result[names[c]] = deinterleaveChannelScalar(interleaved, channels, c, out?.[names[c]]);
-  }
-  return result;
+  return deinterleaveSoA(interleaved, channels, names, { out, simd: false });
 }
 
 /**
@@ -126,6 +122,8 @@ export function deinterleaveSoA(interleaved, channels, names = [], { pool = null
   for (let c = 0; c < names.length; c++) {
     const dest = out?.[names[c]] ?? new Ctor(pixels);
     assertOutPlane(dest, Ctor, pixels, `输出通道 ${names[c]}`);
+    assertCompatibleViews(interleaved, dest);
+    for (let prior = 0; prior < c; prior++) assertCompatibleViews(planes[prior], dest, false);
     result[names[c]] = dest;
     planes[c] = dest;
   }
@@ -138,7 +136,7 @@ export function deinterleaveSoA(interleaved, channels, names = [], { pool = null
   // 单遍 3 通道或 4 通道 SIMD128 快速路径（把内存读带宽省下 3×–4×）
   if ((channels === 3 && names.length === 3) || (channels === 4 && names.length === 4)) {
     const is3 = channels === 3;
-    if (pool && !pool.closed) {
+    if (pool?.active) {
       const allOwned = pool.ownsBuffer(interleaved) && planes.every((p) => pool.ownsBuffer(p));
       if (allOwned) {
         if (is3) {

@@ -7,6 +7,7 @@
 //   - deinterleave_f32 / deinterleave3_f32 / deinterleave4_f32（PERF-02）：
 //       WASM 零边界检查与 v128 shuffle 单遍 3/4 路解交错
 // 支持共享内存（SharedArrayBuffer / WebAssembly.Memory shared:true）与非共享内存两种编译口径。
+import { createHash } from 'node:crypto';
 import { WASM_HEADER, TYPE, section, str, uleb, vec } from './wasm-emit.mjs';
 import { buildLut1dF32Body, buildLut1dU8Body } from './wasm-lut.mjs';
 import { buildAlphaOverF32Body, buildAlphaOverSrgb8Body, buildEncodeSrgb8Body } from './wasm-alpha.mjs';
@@ -118,18 +119,20 @@ export function getInvA8ScaleTable() {
 
 /**
  * 表内容指纹：只比引用会漏掉「原地改 lut.table 元素」，导致 SIMD / SAB 返回过期旧值。
- * FNV-1a over 表字节，4 字节对齐时走 Uint32 视图（4097 点表约 4k 次 imul，相对整帧查表可忽略）。
+ * 摘要比较后再与静态区逐字节核对。
  */
 export function lutFingerprint(table) {
-  let h = 0x811c9dc5;
-  if (table.byteOffset % 4 === 0 && table.byteLength % 4 === 0) {
-    const u32 = new Uint32Array(table.buffer, table.byteOffset, table.byteLength >> 2);
-    for (let i = 0; i < u32.length; i++) h = Math.imul(h ^ u32[i], 0x01000193);
-  } else {
-    const u8 = new Uint8Array(table.buffer, table.byteOffset, table.byteLength);
-    for (let i = 0; i < u8.length; i++) h = Math.imul(h ^ u8[i], 0x01000193);
-  }
-  return h >>> 0;
+  return createHash('sha256').update(table).digest().readBigUInt64LE();
+}
+
+export function syncLutBytes(table, type, memory, offset, capacity, cached) {
+  if (!(table instanceof type)) throw new TypeError(`LUT 必须是 ${type.name}`);
+  if (table.byteLength > capacity) return null;
+  const bytes = Buffer.from(table.buffer, table.byteOffset, table.byteLength);
+  const dest = Buffer.from(memory, offset, table.byteLength);
+  const stamp = lutFingerprint(bytes);
+  if (cached !== stamp || !dest.equals(bytes)) dest.set(bytes);
+  return stamp;
 }
 
 // —— 单线程可复用 L2 热瓦片上下文（处理普通 ArrayBuffer 时无需整帧拷入 WASM 内存）——
@@ -189,15 +192,9 @@ export function getSingleThreadSimd() {
       return this._ensureLut1d(table, 'u8');
     },
     _ensureLut1d(table, kind) {
-      if (table.byteLength > TILE_WORK_OFF - TILE_LUT1D_OFF) return false;
-      const stamp = lutFingerprint(table);
-      const cached = this.lut1dCache;
-      if (!cached || cached.ref !== table || cached.stamp !== stamp || cached.kind !== kind) {
-        if (kind === 'u8') this.u8.set(table, TILE_LUT1D_OFF);
-        else this.f32.set(table, TILE_LUT1D_OFF >> 2);
-        this.lut1dCache = { ref: table, stamp, kind };
-      }
-      return true;
+      this.lut1dCache = syncLutBytes(table, kind === 'u8' ? Uint8Array : Float32Array, memory.buffer,
+        TILE_LUT1D_OFF, TILE_WORK_OFF - TILE_LUT1D_OFF, this.lut1dCache);
+      return this.lut1dCache !== null;
     },
   };
   return singleCtx;

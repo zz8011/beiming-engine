@@ -1,13 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { measureOverlayAnchorCenter, pageRgba8 } from '../../core/comp/overlay-pixels.mjs';
+import { CompInvariantError } from '../../core/comp/errors.mjs';
+import { measureOverlayAnchorCenter as measureCenter, pageRgba8 } from '../../core/comp/overlay-pixels.mjs';
 import { openRawVideoMux } from '../../core/comp/stream-mux.mjs';
 import { deliver } from './deliver.mjs';
-import { bad, parseFps, tools } from './stitch.mjs';
+import { CompError, bad, parseFps, tools } from './stitch.mjs';
 import { createFrameOverlay } from './x7-overlay.shot.js';
 
-export { measureOverlayAnchorCenter };
+export const measureOverlayAnchorCenter = (pixels, options) => measureCenter(pixels, options, bad);
 
 const ENTRY = fileURLToPath(new URL('./x7-overlay.shot.js', import.meta.url));
 const PATTERN = 'overlay.%06d.png';
@@ -44,7 +45,7 @@ export async function renderAnchoredOverlayFrames({ meta, params, outDir, pageSo
       for (let f = 0; f < frames; f++) {
         if (session) {
           const { layers } = await session.render(f, {}, ['color']);
-          pageRgba8(readFileSync(join(workspace, layers.color.file)), rgba);
+          pageRgba8(readFileSync(join(workspace, layers.color.file)), rgba, bad);
         } else {
           rgba.fill(0);
           callouts.object.draw(f, rgba);
@@ -54,6 +55,7 @@ export async function renderAnchoredOverlayFrames({ meta, params, outDir, pageSo
       await mux.finish();
     } catch (e) {
       await mux.abort(e);
+      if (e instanceof CompInvariantError) throw Object.assign(new CompError(e.code, e.message), { cause: e, detail: e.detail });
       throw e;
     }
     await session?.close();
