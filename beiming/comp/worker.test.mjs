@@ -423,7 +423,7 @@ describe('亲和分组、WAN 预算与安全边界负向单测（无 FFmpeg 依�
       assert.equal(await new Promise((r) => child.once('close', r)), 0);
     } finally {
       rl.close();
-      try { child.kill('SIGKILL'); } catch {}
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
 
     // 3) --serve EPIPE 防护：上游销毁 stdout 后安静退出且 stderr 无未捕获异常
@@ -861,7 +861,7 @@ describe('FFmpeg 端到端出片、deliverSpec 对拍、PNG 推断与多镜头�
       assert.equal(await new Promise((r) => child.once('close', r)), 0);
     } finally {
       rl.close();
-      try { child.kill('SIGKILL'); } catch {}
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
   });
 });
