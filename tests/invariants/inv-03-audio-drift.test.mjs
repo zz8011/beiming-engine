@@ -157,11 +157,16 @@ describe('INV-03 AAC 预检重试契约', () => {
     const cur = { ceilingDb: -21.6, gainDb: 0, integrated: -Infinity };
     const levels = [{ integrated: -24.55, truePeak: -19.5 }];
     assert.equal(nextMasterRetry(cur, levels, target).gainDb, 3);
-    assert.equal(nextMasterRetry(cur, levels, { ...target, truePeak: -20 }).ceilingDb, -21.6);
+    const lowTarget = { loudness: -24.55, truePeak: -20 };
+    const next = nextMasterRetry(cur, levels, lowTarget);
+    assert.ok(next.ceilingDb < -21.6);
+    const measuredPeak = levels[0].truePeak + next.ceilingDb - cur.ceilingDb;
+    assert.ok(measuredPeak <= lowTarget.truePeak);
+    assert.equal(nextMasterRetry({ ...cur, ...next }, [{ ...levels[0], truePeak: measuredPeak }], lowTarget).ceilingDb, next.ceilingDb);
     for (const key of ['loudness', 'truePeak']) assert.throws(() => nextMasterRetry(cur, levels, { ...target, [key]: Infinity }));
   });
 
-  test('AAC 抬高真峰值时收紧天花板的重试至多三轮收敛，不再空转六轮', (t) => {
+  for (const delivery of [target, { loudness: -33, truePeak: -20 }]) test(`AAC 抬高真峰值时收紧天花板，${delivery.truePeak} dBTP 目标至多三轮收敛`, (t) => {
     const n = SAMPLE_RATE;
     const left = new Float32Array(n), right = new Float32Array(n);
     let seed = 0x51ed270b;
@@ -171,18 +176,19 @@ describe('INV-03 AAC 预检重试契约', () => {
     const stereo = { left, right };
     // 有损编码的替身：真峰值抬高 0.7 dB，响度掉 0.1 LU。
     const fakeAac = (pcm) => ({ integrated: pcm.integrated - 0.1, truePeak: pcm.truePeak + 0.7 });
-    let cur = master(stereo, target);
+    let cur = master(stereo, delivery);
     const ceilings = [cur.ceilingDb];
     let attempts = 0;
     for (; attempts < 6; attempts++) {
       const level = fakeAac(cur);
-      if (level.truePeak <= target.truePeak && Math.abs(level.integrated - target.loudness) <= 1) break;
-      cur = master(stereo, { ...target, ...nextMasterRetry(cur, [level], target) });
+      if (level.truePeak <= delivery.truePeak && Math.abs(level.integrated - delivery.loudness) <= 1) break;
+      cur = master(stereo, { ...delivery, ...nextMasterRetry(cur, [level], delivery) });
       ceilings.push(cur.ceilingDb);
     }
     t.diagnostic(`天花板 ${ceilings.map((c) => c.toFixed(2)).join(' → ')} dB，重试 ${attempts} 轮，AAC 替身实测 ${fakeAac(cur).integrated.toFixed(2)} LUFS / ${fakeAac(cur).truePeak.toFixed(2)} dBTP`);
     assert.ok(attempts >= 1 && attempts <= 3, `应在前三轮内收敛，实际重试 ${attempts} 轮`);
     assert.ok(new Set(ceilings).size === ceilings.length, '每轮天花板都必须真的变化');
-    assert.ok(fakeAac(cur).truePeak <= target.truePeak);
+    assert.ok(fakeAac(cur).truePeak <= delivery.truePeak);
+    assert.ok(Math.abs(fakeAac(cur).integrated - delivery.loudness) <= 1);
   });
 });

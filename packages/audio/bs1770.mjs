@@ -31,9 +31,9 @@ const ANNEX_PHASE_0 = [0.001708984375, 0.010986328125, -0.0196533203125, 0.03320
 const ANNEX_PHASE_1 = [-0.0291748046875, 0.029296875, -0.0517578125, 0.089111328125, -0.16650390625, 0.465087890625,
   0.77978515625, -0.2003173828125, 0.1015625, -0.0582275390625, 0.0330810546875, -0.0189208984375];
 
-function assertSampleRate(sampleRate) {
-  if (!Number.isFinite(sampleRate) || sampleRate < 1000) {
-    throw new RangeError(`采样率必须是有限正数且至少为 1000 Hz，给的是 ${sampleRate}`);
+export function assertSampleRate(sampleRate) {
+  if (!Number.isFinite(sampleRate) || sampleRate < 4000) {
+    throw new RangeError(`采样率必须是有限正数且至少为 4000 Hz，给的是 ${sampleRate}`);
   }
 }
 

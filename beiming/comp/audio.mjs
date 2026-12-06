@@ -488,7 +488,7 @@ export function nextMasterRetry(cur, levels, { loudness, truePeak }) {
   const midpoint = (Math.min(...readings) + Math.max(...readings)) / 2;
   const retry = { loudness, truePeak };
   if (peak > truePeak) {
-    retry.ceilingDb = Math.min(cur.ceilingDb, Math.max(-18, cur.ceilingDb - (peak - truePeak) - 0.25));
+    retry.ceilingDb = Math.min(cur.ceilingDb, Math.max(truePeak - 17, cur.ceilingDb - Math.max(0.5, peak - truePeak + 0.25)));
     if (Number.isFinite(cur.integrated) && readings.some(level => Math.abs(level - cur.integrated) > 1)) {
       retry.loudness = cur.integrated + loudness - midpoint;
     }

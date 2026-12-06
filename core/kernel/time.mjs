@@ -176,6 +176,22 @@ export function frameToRationalSeconds(frame, fps) {
   return Object.freeze({ num: secNum / g, den: num / g });
 }
 
+function rationalToDouble(numerator, denominator) {
+  if (numerator === 0n) return 0;
+  let exponent = numerator.toString(2).length - denominator.toString(2).length;
+  if (exponent > 1024) return Infinity;
+  if (exponent < -1075) return 0;
+  const belowPower = exponent >= 0 ? numerator < (denominator << BigInt(exponent)) : (numerator << BigInt(-exponent)) < denominator;
+  if (belowPower) exponent--;
+  const unit = Math.max(-1074, exponent - 52);
+  if (unit < 0) numerator <<= BigInt(-unit);
+  else denominator <<= BigInt(unit);
+  let significand = numerator / denominator;
+  const twiceRemainder = (numerator % denominator) * 2n;
+  if (twiceRemainder > denominator || (twiceRemainder === denominator && (significand & 1n))) significand++;
+  return Number(significand) * 2 ** unit;
+}
+
 /**
  * 用 BigInt 先算精确商余再转换为秒，避免长片累乘浮点漂移。
  * 可选传入子帧相位 sub（经 normalizeFrameSub 归一化）。
@@ -201,6 +217,17 @@ export function frameToSeconds(frame, fps, sub = 0) {
     frameBig = assertNonNegFrameBigInt(frame, '帧号');
   }
   const totalNum = frameBig * den;
+  if (num > MAX_SAFE_BIGINT || den > MAX_SAFE_BIGINT || frameBig > MAX_SAFE_BIGINT) {
+    if (normSub === 0) return rationalToDouble(totalNum, num);
+    const bits = new DataView(new ArrayBuffer(8));
+    bits.setFloat64(0, normSub);
+    const packed = bits.getBigUint64(0);
+    const exponent = Number(packed >> 52n);
+    const implicitBit = 1n << 52n;
+    const mantissa = (packed % implicitBit) + (exponent ? implicitBit : 0n);
+    const shift = BigInt(1075 - Math.max(1, exponent));
+    return rationalToDouble((totalNum << shift) + mantissa * den, num << shift);
+  }
   const whole = totalNum / num;
   const rem = totalNum % num;
   const baseSec = Number(whole) + Number(rem) / Number(num);

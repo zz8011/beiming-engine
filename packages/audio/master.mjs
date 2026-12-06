@@ -14,7 +14,7 @@
 //      回缩后按实际缩放重新应用响度双门限；真峰值随整体增益线性缩放。
 //   全零静音原样返回（silent: true）。
 //   校验 Fail-Closed：采样率必须是有限正数，lookahead 必须是非负整数，任何 NaN / ±Infinity 样本立即抛错。
-import { OVERSAMPLE, TAPS_PER_PHASE, computeBlockEnergies, gatedLoudnessFromEnergies, limitedPeakMeter, stereoPeaks, truePeakDb, validatePeakOptions } from './bs1770.mjs';
+import { OVERSAMPLE, TAPS_PER_PHASE, assertSampleRate, computeBlockEnergies, gatedLoudnessFromEnergies, limitedPeakMeter, stereoPeaks, truePeakDb, validatePeakOptions } from './bs1770.mjs';
 
 export const LIMITER_MARGIN_DB = 1.6;
 /** 前瞻长度（采样点）。48 kHz 下 1 ms。 */
@@ -192,9 +192,7 @@ export function master(stereo, options = {}) {
   validatePeakOptions(oversample, tapsPerPhase);
   if (fixedCeilingDb !== undefined && !Number.isFinite(fixedCeilingDb)) throw new RangeError('ceilingDb 必须是有限数');
   if (fixedGainDb !== undefined && !Number.isFinite(fixedGainDb)) throw new RangeError('gainDb 必须是有限数');
-  if (!Number.isFinite(sampleRate) || sampleRate < 1000) {
-    throw new RangeError(`采样率必须是有限正数且至少为 1000 Hz，给的是 ${sampleRate}`);
-  }
+  assertSampleRate(sampleRate);
   if (!Number.isInteger(lookahead) || lookahead < 0) {
     throw new Error(`lookahead 必须是非负整数，给的是 ${lookahead}`);
   }

@@ -44,7 +44,7 @@ const KINDS = ['command-exit', 'test-count', 'diff-stat', 'log-excerpt'];
 /** Track 1 的上限（docs/dev-pre-push-and-gpu-smoke.md）：策略里的值只能等于或低于它，调高即视为放宽轨道。 */
 const TRACK1_MAX = { max_files: 5, max_loc: 250, max_imports: 3 };
 /** 红线正则必须命中的代表路径：正则被改窄、漏掉核心目录时拒绝。 */
-const REDLINE_MUST_HIT = ['beiming/kernel/guard.mjs', 'beiming/api/x.mjs', 'beiming/jobs/x.mjs', 'beiming/sources/core/x.mjs', '.github/workflows/ci.yml', 'tests/ci/shards.mjs', 'tests/ci/ci-plan.test.mjs', 'tests/ci/ci-filter.mjs'];
+const REDLINE_MUST_HIT = ['core/kernel/time.mjs', 'beiming/kernel/guard.mjs', 'beiming/api/x.mjs', 'beiming/jobs/x.mjs', 'beiming/sources/core/x.mjs', '.github/workflows/ci.yml', 'tests/ci/shards.mjs', 'tests/ci/ci-plan.test.mjs', 'tests/ci/ci-filter.mjs'];
 
 // 校验统一派单器的轨道策略：任何缺失、类型不对、正则不合法或被弱化、预算超限都算错误（Fail-Closed，不做「大概是」的兜底）。
 export function validateTrackPolicy(root = REPO) {

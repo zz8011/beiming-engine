@@ -9,6 +9,17 @@ import { anchorStart, filmSampleCount, frameToSample, globalSample, parseRationa
 
 const SR = 48000;
 
+test('K-weighting and mastering require at least 4000 Hz', () => {
+  const samples = Float32Array.from({ length: 4000 }, (_, index) => 0.1 * Math.sin(index * Math.PI / 4));
+  for (const sampleRate of [1000, 2000, 3363, 3999]) {
+    assert.throws(() => kWeightingFilters(sampleRate), RangeError);
+    assert.throws(() => measureLoudness(samples, samples, { sampleRate }), RangeError);
+    assert.throws(() => master({ left: [], right: [] }, { sampleRate }), RangeError);
+  }
+  assert.ok(Number.isFinite(integratedLoudness(samples, samples, 4000)));
+  assert.ok(Number.isFinite(master({ left: samples, right: samples }, { sampleRate: 4000 }).integrated));
+});
+
 /** 双声道 1 kHz 正弦，幅度 a，seconds 秒 */
 function tone(amp, seconds = 10, freq = 1000) {
   const n = Math.round(seconds * SR);

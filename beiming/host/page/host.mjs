@@ -17,7 +17,7 @@ import { planProbe, planProbes, withProbeCaps } from '../../sources/scene-probe-
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 // 页面只拿得到这三处：本系统的代码、共享数学核，和 0.187.0 的 three；另外只读放行仓库锁定的字体子集（fonts/ 下的 woff2，以及 routes/c-style/fonts/ 下的 woff2 与 fonts.json，许可和脚本拿不到）
-const SERVED = ['beiming/', 'core/kernel/', 'node_modules/three-webgpu/build/'];
+const SERVED = ['beiming/', 'node_modules/three-webgpu/build/'];
 const FONTS = 'fonts/', TITLE_FONTS = 'routes/c-style/fonts/';
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.woff2': 'font/woff2' };
 // 带错误码的错在页面里换成普通对象再过来：错误码过不了页面和 node 之间的序列化
@@ -60,6 +60,7 @@ export function resolveServed(urlPath, repo = REPO) {
   const abs = resolve(repo, path);
   const at = relative(repo, abs).split(sep).join('/'), ext = extname(abs);
   const dir = (MIME[ext] && SERVED.find((d) => at.startsWith(d)))
+    || ((ext === '.js' || ext === '.mjs') && at.startsWith('core/kernel/') && 'core/kernel/')
     || (ext === '.woff2' && at.startsWith(FONTS) && FONTS)
     || ((ext === '.woff2' || at === `${TITLE_FONTS}fonts.json`) && at.startsWith(TITLE_FONTS) && TITLE_FONTS);
   if (!dir) return null;
