@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { channel } from 'node:diagnostics_channel';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -57,7 +58,7 @@ function isTcpPortOpen(wsUrl) {
 
 function spawnUntil(script, token, t) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   let stdout = '', stderr = '';
   child.stderr.on('data', (c) => { stderr += c; });
   const ready = new Promise((resolve, reject) => {
@@ -210,17 +211,15 @@ test('真实子进程在 startSource 启动浏览器握手点收到 SIGINT 时�
 test('真实 Playwright 浏览器 browser.close 卡死时 startSource.stop 按单调时钟上限强杀真实进程树、关闭 WS 端口与带长连接的静态服务', { skip: browserSkip(), timeout: 60000 }, async (t) => {
   const origLS = chromium.launchServer;
   const origConnect = chromium.connect;
-  const origListen = http.Server.prototype.listen;
-  const listeningServers = [];
+  const listening = channel('beiming.frame-http.listening');
+  let origin;
   let realBrowserPid = null;
   let realWsEndpoint = null;
   let realServerRef = null;
   let realBrowserClose = null;
 
-  http.Server.prototype.listen = function spiedListen(...args) {
-    listeningServers.push(this);
-    return origListen.apply(this, args);
-  };
+  const capture = (event) => { origin = event.origin; };
+  listening.subscribe(capture);
   chromium.launchServer = async (...args) => {
     const s = await origLS.apply(chromium, args);
     realServerRef = s;
@@ -238,12 +237,9 @@ test('真实 Playwright 浏览器 browser.close 卡死时 startSource.stop 按�
   t.after(async () => {
     chromium.launchServer = origLS;
     chromium.connect = origConnect;
-    http.Server.prototype.listen = origListen;
-    try { await realBrowserClose?.(); } catch {}
-    try { await realServerRef?.kill?.(); } catch {}
-    for (const s of listeningServers) {
-      if (s?.listening) { s.close(); s.closeAllConnections?.(); }
-    }
+    listening.unsubscribe(capture);
+    await realBrowserClose?.().catch(() => {});
+    await realServerRef?.kill?.().catch(() => {});
   });
 
   const source = await startSource({ stopTimeoutMs: 220 });
@@ -251,9 +247,7 @@ test('真实 Playwright 浏览器 browser.close 卡死时 startSource.stop 按�
   assert.match(realWsEndpoint, /^ws:\/\/127\.0\.0\.1:\d+\//);
   const wsPort = Number(new URL(realWsEndpoint).port);
   // 单独识别本地静态 HTTP 服务，避免被随后监听的 Playwright WS 服务覆盖造成假阳性
-  const staticHttpServer = listeningServers.find((s) => s.listening && s.address()?.port && s.address().port !== wsPort);
-  assert.ok(staticHttpServer, `应捕获独立的本地静态 HTTP 服务（非 WS 端口 ${wsPort}）`);
-  const staticPort = staticHttpServer.address().port;
+  const staticPort = Number(new URL(origin).port);
   assert.notEqual(staticPort, wsPort, '本地静态服务端口必须区别于 Playwright WS 端口');
   assert.equal(isPidAlive(realBrowserPid), true, '关闭前真实浏览器进程应存活');
   const treePids = [realBrowserPid, ...listDescendantPids(realBrowserPid)];
@@ -276,7 +270,6 @@ test('真实 Playwright 浏览器 browser.close 卡死时 startSource.stop 按�
   assert.ok(elapsed < 4000, `超时强杀应在合理上界内返回：${elapsed.toFixed(1)}ms`);
   assert.equal(await waitPidsExit(treePids, 3000), true, `超时强杀后真实浏览器进程树必须彻底退出 (${treePids.join(',')})`);
   assert.equal(await isTcpPortOpen(realWsEndpoint), false, `超时强杀后 launchServer WS 端口必须关闭 (${realWsEndpoint})`);
-  assert.equal(staticHttpServer.listening, false, '浏览器关闭超时时仍必须强制关闭本地静态服务');
   assert.equal(await isTcpPortOpen(`http://127.0.0.1:${staticPort}/`), false, `本地静态服务端口必须已关闭 (${staticPort})`);
 });
 
@@ -327,14 +320,12 @@ test('launchServer 握手未完成前收到原始字符串 canceled 中止时按
   let fakePid = null;
   const waitUntil = performance.now() + 8000;
   while (performance.now() < waitUntil) {
-    try {
-      const txt = (await readFile(pidFile, 'utf8')).trim();
-      if (/^\d+$/.test(txt)) { fakePid = Number(txt); break; }
-    } catch {}
+    const txt = (await readFile(pidFile, 'utf8').catch(() => '')).trim();
+    if (/^\d+$/.test(txt)) { fakePid = Number(txt); break; }
     await new Promise((r) => setTimeout(r, 20));
   }
   assert.ok(Number.isSafeInteger(fakePid) && fakePid > 1, '伪浏览器进程应在握手完成前已被 launchServer 拉起');
-  t.after(() => { try { process.kill(fakePid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { process.kill(fakePid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } });
   assert.equal(isPidAlive(fakePid), true, '中止前伪浏览器进程应存活');
 
   const t0 = performance.now();

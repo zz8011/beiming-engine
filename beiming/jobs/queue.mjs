@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { createLogger } from '../../core/foundation/logger.mjs';
 import { atomicWrite, checkJobId, checkKeep, instancePattern, locateOwned, openWorkspace, processRecordAlive, processStartMark, readText, removeInside, retrySharing, safePath } from './workspace.mjs';
 import { appendSettlement, isPlainObject, measureDiskBytes, mergeUsage, prepareSettlement, PROCESS_AUDIT_FORMAT, quoteFromDraft, readJobLedger, readProcessAudit, resolveHostAuditPath, summarizeJobLedger, tryAppendProcessAudit, withFileLock } from './ledger.mjs';
 import { defaultScheduler } from './scheduler.mjs';
-
 const terminal = new Set(['succeeded', 'failed', 'canceled', 'stopped']);
 const transitions = {
   queued: new Set(['running', 'canceled']),
@@ -98,10 +98,10 @@ function releaseClaim(file, token) {
   throw new Error('撤回领取标记时作业目录反复被轮换。');
 }
 
+const logger = createLogger({ stage: 'queue' }), report = (error, code) => logger.error(error, { code });
 function message(error) {
   return error instanceof Error ? error.message || error.name : String(error);
 }
-
 // dir 是工作区根目录，队列描述存放在 jobs/<id>/job.json。
 // 一个执行进程管理设备租约，交接时由新进程读盘或显式重放。
 export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, clock = () => performance.now(), settleGraceMs = SETTLE_GRACE_MS, processAuditDir = null } = {}) {
@@ -213,7 +213,7 @@ export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, cl
     for (const entry of active.values()) {
       try {
         if (entry.gen.currentDir() === jobDir) return entry;
-      } catch {}
+      } catch (error) { report(error, 'queue.active-generation-read'); }
     }
     return undefined;
   }
@@ -318,7 +318,7 @@ export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, cl
       try {
         gen.rollback();
       } catch (rollbackError) {
-        throw new AggregateError([error, rollbackError], `${message(error)}；撤回领取标记也失败：${message(rollbackError)}`);
+        throw new AggregateError([error, rollbackError], `${message(error)}；撤回领取标记也失败：${message(rollbackError)}`, { cause: rollbackError });
       }
       throw error;
     }
@@ -426,7 +426,7 @@ export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, cl
     for (const { job } of scanAll()) take(job.instance);
     try {
       for (const row of readJobLedger(ledgerFile())) take(row.instance);
-    } catch {} // 账本坏了不挡建作业；序号只会更大不会更小
+    } catch (error) { report(error, 'queue.ledger-instance-scan'); } // 账本坏了不挡建作业；序号只会更大不会更小，但故障必须留诊断。
     return max;
   }
 
@@ -734,7 +734,7 @@ export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, cl
         if (cost === undefined) continue;
         try {
           settleLate({ id: job.id, file }, event.attempt, event.pendingSettlement.key, { cost });
-        } catch {} // 写不进：保留待补账，下次读账再试
+        } catch (error) { report(error, 'queue.late-settlement-write'); } // 写不进：保留待补账，下次读账再试；不静默丢弃落盘故障。
       }
     }
   }
@@ -884,7 +884,7 @@ export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, cl
             if (Number.isFinite(ended) && ended >= started && Number.isFinite(ended - started)) {
               durationMs = ended - started;
             }
-          } catch {}
+          } catch (clockError) { report(clockError, 'queue.step-clock-read'); }
           throw error;
         }
         const ended = clock();
@@ -1154,7 +1154,7 @@ export function loadQueue(dir, { handlers = {}, scheduler = defaultScheduler, cl
     try {
       instance = readJob(draftJobId).instance;
       known = true;
-    } catch {} // 作业记录不在了：按作业号取
+    } catch (error) { if (error?.code !== 'ENOENT') report(error, 'queue.draft-job-read'); } // 记录不在了按作业号取；其他故障留诊断。
     let row;
     for (const candidate of reconcileLedger()) {
       if (candidate.jobId !== draftJobId || (known && candidate.instance !== instance)) continue;

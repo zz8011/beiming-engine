@@ -970,6 +970,37 @@ test('R3 负向变异二（P1-3 / M1A）：findFunctionBody 精确配对闭合 }
   });
 });
 
+test('no-fixed-tmp recognizes leading continuation after postfix and string operands', () => {
+  withFixture(({ root, put }) => {
+    for (const [name, expr] of [['postfix', 'seq++'], ['string', "seq + '+'"]]) {
+      put(`core/foundation/${name}.mjs`, [
+        "import { randomUUID } from 'node:crypto';",
+        `const suffix = (seq) => ${expr}`,
+        '+ randomUUID();',
+        'export const temp = (file) => `${file}.${suffix(1)}.tmp`;',
+      ].join('\n'));
+    }
+    put('core/foundation/fixed.mjs', 'export const temp = (file) => `${file}.tmp`;');
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(problem => problem.file), ['core/foundation/fixed.mjs']);
+  });
+});
+
+test('EXP-PR9-P2-1：跨行前缀 ++ / -- 是下一条语句，不得把 randomUUID 吞进普通箭头函数体', () => {
+  for (const operator of ['++', '--']) {
+    withFixture(({ root, put }) => {
+      put('core/foundation/prefix-update.mjs', [
+        "import { randomUUID } from 'node:crypto';",
+        'let counter = 0;',
+        'const fixedTag = (seq) => seq',
+        `${operator}counter + randomUUID();`,
+        'export const badTmp = (f) => `${f}.${fixedTag(1)}.tmp`;',
+      ].join('\n'));
+      const problems = problemsFor(root, 'no-fixed-tmp');
+      assert.ok(problems.some((problem) => problem.file === 'core/foundation/prefix-update.mjs'), JSON.stringify(problems));
+    });
+  }
+});
+
 test('R4 负向变异（P2-1）：后缀 ++ 结束的无分号箭头函数不得吞并后文 randomUUID()，固定 .tmp 仍被 no-fixed-tmp 拦截', () => {
   withFixture(({ root, put }) => {
     put('core/foundation/postfix-increment.mjs', [

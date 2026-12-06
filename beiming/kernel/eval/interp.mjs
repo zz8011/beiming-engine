@@ -18,7 +18,8 @@ function legacyOptions(options) {
   if (options === undefined) return { boundary: 'hold' };
   if (options === null || typeof options !== 'object') return options;
   if (options.boundary !== undefined) return options;
-  return { ...options, boundary: options.endSample !== undefined ? 'extrapolate' : 'hold' };
+  const endSample = options.endSample;
+  return { endSample, boundary: endSample != null ? 'extrapolate' : 'hold' };
 }
 
 export function interpVec3(samples, f, sub, shotFrames, options) {

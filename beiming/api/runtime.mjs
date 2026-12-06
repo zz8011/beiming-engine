@@ -63,8 +63,13 @@ export function hasFfmpeg() {
   return ffmpegCache;
 }
 
-const SKIP_DIRS = new Set(['out', '__pycache__', '.git', 'node_modules']);
-const isSkippedRuntimeFile = (name) => /\.test\./i.test(name) || /\.md$/i.test(name);
+export const engineCodeExclusions = Object.freeze({
+  dirs: Object.freeze(['out', '__pycache__', '.git', 'node_modules']),
+  paths: Object.freeze(['packages/audio/bench.mjs', 'core/backends/bench.mjs']),
+  names: Object.freeze([/\.test\./i, /\.md$/i, /^bench.*\.mjs$/i]),
+});
+const SKIP_DIRS = new Set(engineCodeExclusions.dirs);
+const isSkippedRuntimeFile = (name) => engineCodeExclusions.names.some(pattern => pattern.test(name));
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function collectRuntimeFiles(dir, root, out = []) {
@@ -76,7 +81,7 @@ function collectRuntimeFiles(dir, root, out = []) {
       if (!SKIP_DIRS.has(e.name)) collectRuntimeFiles(abs, root, out);
     } else if (e.isFile() || (e.isSymbolicLink() && statSync(abs, { throwIfNoEntry: false })?.isFile())) {
       const rel = relative(root, abs).split(sep).join('/');
-      if (!isSkippedRuntimeFile(e.name) && rel !== 'packages/audio/bench.mjs') {
+      if (!isSkippedRuntimeFile(e.name) && !engineCodeExclusions.paths.includes(rel)) {
         out.push({ rel, abs });
       }
     }
@@ -84,7 +89,7 @@ function collectRuntimeFiles(dir, root, out = []) {
   return out;
 }
 
-function engineCodeDirs(source) {
+export function engineCodeDirs(source) {
   // packages/audio 是所有帧源共用的内存母带 / 响度计代码，Node 进程静态导入，必须进引擎代码摘要。
   // core 覆盖 core/kernel 与 core/comp（PR #7 的合成实现）。
   const dirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
@@ -106,7 +111,7 @@ const BLENDER_PROBE_DEPS = new Set([
   'beiming/sources/three/hosts.mjs',
 ]);
 
-function engineCodeFiles(source) {
+export function engineCodeFiles(source) {
   const files = ['beiming/comp/audio.mjs'];
   if (source === 'three') files.push(SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE);
   if (source === 'blender') files.push(SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS);
@@ -114,6 +119,13 @@ function engineCodeFiles(source) {
 }
 
 const NODE_ONLY_ESM_EXACT = new Set([
+  'core/backends/page/binary-channel.mjs',
+  'core/backends/page/http-server.mjs',
+  'core/backends/page/ws-upgrade.mjs',
+  'core/backends/page/mask.mjs',
+  'core/backends/frame-packet.mjs',
+  'core/backends/webgpu/aov.mjs',
+  'core/backends/webgpu/backend.mjs',
   'beiming/comp/audio.mjs',
   'beiming/host/page/host.mjs',
   'beiming/sources/blender/caps.mjs',
@@ -121,6 +133,7 @@ const NODE_ONLY_ESM_EXACT = new Set([
   SCENE_PROBE_PLAN,
 ]);
 const DUAL_LOADED_THREE_EXACT = new Set([
+  'core/backends/page/frame-wire.mjs',
   'beiming/sources/three/caps.mjs',
   'beiming/sources/three/hosts.mjs',
   'beiming/sources/three/plan.mjs',
@@ -151,7 +164,7 @@ function runtimeFileDigest(abs) {
 // 启动期只读快照：本 Node 进程静态导入并缓存在 ESM 模块表中的运行时文件摘要（仅在 effective=true 且 root===REPO 时用于标识本进程实际产出的像素版本）
 const LOADED_IN_PROCESS_DIGESTS = (() => {
   const map = new Map();
-  for (const dir of ['beiming/kernel/eval', 'core/kernel', 'core/comp', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
+  for (const dir of ['beiming/kernel/eval', 'core/kernel', 'core/comp', 'core/backends', 'beiming/host/page', 'beiming/sources/three', 'beiming/sources/blender', 'packages/audio']) {
     for (const item of collectRuntimeFiles(join(REPO, dir), REPO)) {
       if (isTrackedInProcessRel(item.rel)) {
         map.set(item.rel, Object.freeze(runtimeFileDigest(item.abs)));

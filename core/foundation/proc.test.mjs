@@ -1,0 +1,232 @@
+// AI 生成内容标识：无。
+// core/foundation/proc.mjs 的单元测试：退出码与输出、单调时钟超时、AbortSignal、进程树清理后零僵尸。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { SubprocessError, runSubprocess } from './proc.mjs';
+
+export const BEIMING_TEST_SERIAL = 'proc timeout/grace wall-clock assertions';
+
+const POSIX = process.platform !== 'win32';
+const NODE = process.execPath;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 直接子进程先起一个后台孙进程、打印它的 pid，然后自己长时间睡眠：结束后两个都必须消失
+const TREE_SCRIPT = 'sleep 30 & echo $!; sleep 30';
+
+async function untilGone(pid, timeoutMs = 4000) {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') return true;
+      throw err;
+    }
+    if (performance.now() > deadline) return false;
+    await sleep(25);
+  }
+}
+
+test('正常结束：退出码、stdout、stderr 与耗时都如实返回；stdin 输入能送到子进程', async () => {
+  const ok = await runSubprocess(NODE, ['-e', 'process.stdin.once("data", (d) => { process.stdout.write("got:" + d); process.stderr.write("note"); })'], { input: 'hello', timeoutMs: 20_000 });
+  assert.deepEqual([ok.ok, ok.exitCode, ok.signal, ok.stdout, ok.stderr], [true, 0, null, 'got:hello', 'note']);
+  assert.ok(ok.durationMs >= 0 && ok.pid > 0 && ok.argv[0] === NODE);
+  const failed = await runSubprocess(NODE, ['-e', 'process.stderr.write("why"); process.exit(3)'], { timeoutMs: 20_000 });
+  assert.deepEqual([failed.ok, failed.exitCode, failed.stderr], [false, 3, 'why']);
+});
+
+test('启动失败（命令不存在）reject PROC_SPAWN，带上原因', async () => {
+  await assert.rejects(runSubprocess('definitely-not-a-command-bm-xyz', []), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_SPAWN');
+    assert.equal(err.cause.code, 'ENOENT');
+    return true;
+  });
+});
+
+test('非法 input 在 spawn 前拒绝；监听器装配抛错也会回收进程树', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-stdin-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, 'started');
+  const args = ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], "ran"), 30)', marker];
+  const spawn = t.mock.method(childProcess, 'spawn');
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(runSubprocess(NODE, args, { input: {}, timeoutMs: 10 }), { name: 'TypeError', message: /input/ });
+  assert.equal(spawn.mock.callCount(), 0);
+  const reason = new Error('listener setup failed');
+  const controller = new AbortController();
+  t.mock.method(controller.signal, 'addEventListener', () => { throw reason; });
+  await assert.rejects(runSubprocess(NODE, args, { signal: controller.signal }), (err) => err === reason);
+  if (POSIX) assert.throws(() => process.kill(spawn.mock.calls[0].result.pid, 0), { code: 'ESRCH' });
+  await sleep(150);
+  await assert.rejects(fs.access(marker), { code: 'ENOENT' });
+});
+
+test('超时：到点结束整棵进程树，孙进程也不留，错误里带 argv 与已收到的输出', { skip: !POSIX }, async () => {
+  const started = performance.now();
+  let grandchild = 0;
+  await assert.rejects(runSubprocess('sh', ['-c', TREE_SCRIPT], { timeoutMs: 400, graceMs: 1500 }), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_TIMEOUT');
+    assert.ok(err.message.includes('400ms') && err.message.includes('sleep 30'), err.message);
+    assert.ok(err.detail.durationMs >= 400, `实际 ${err.detail.durationMs}ms`);
+    assert.match(err.detail.stdout.trim(), /^\d+$/);
+    grandchild = Number(err.detail.stdout.trim());
+    return true;
+  });
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 5000, `应当在宽限期内结束，实际 ${elapsed.toFixed(0)}ms`);
+  assert.ok(grandchild > 0);
+  assert.equal(await untilGone(grandchild), true, `孙进程 ${grandchild} 仍然存活`);
+});
+
+test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束', { skip: !POSIX }, async () => {
+  const started = performance.now();
+  await assert.rejects(runSubprocess('sh', ['-c', 'trap "" TERM; sleep 30 & echo $!; sleep 30'], { timeoutMs: 300, graceMs: 500 }), (err) => err.code === 'PROC_TIMEOUT');
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 4000, `应当被 SIGKILL 及时结束，实际 ${elapsed.toFixed(0)}ms`);
+});
+
+test('AbortSignal 中止：reject PROC_ABORTED，原因是中止 reason，进程树清干净', { skip: !POSIX }, async () => {
+  const ac = new AbortController();
+  const reason = new Error('user cancelled');
+  const pending = runSubprocess('sh', ['-c', TREE_SCRIPT], { signal: ac.signal, graceMs: 1500 });
+  await sleep(500);
+  ac.abort(reason);
+  let grandchild = 0;
+  await assert.rejects(pending, (err) => {
+    assert.equal(err.code, 'PROC_ABORTED');
+    assert.equal(err.cause, reason);
+    grandchild = Number(err.detail.stdout.trim());
+    return true;
+  });
+  assert.ok(grandchild > 0);
+  assert.equal(await untilGone(grandchild), true, `孙进程 ${grandchild} 仍然存活`);
+});
+
+test('开工前已中止的 signal：直接 reject，不启动子进程', async () => {
+  const ac = new AbortController();
+  const reason = new Error('too late');
+  ac.abort(reason);
+  await assert.rejects(runSubprocess(NODE, ['-e', 'setTimeout(() => {}, 5000)'], { signal: ac.signal }), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_ABORTED');
+    assert.equal(err.cause, reason);
+    assert.equal(err.detail.pid, null);
+    return true;
+  });
+});
+
+test('输出超过 maxBuffer：结束进程树并 reject PROC_MAX_BUFFER', async () => {
+  await assert.rejects(runSubprocess(NODE, ['-e', 'process.stdout.write("x".repeat(1 << 20))'], { maxBuffer: 64 * 1024, timeoutMs: 20_000 }), (err) => {
+    assert.ok(err instanceof SubprocessError);
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.ok(Buffer.byteLength(err.detail.stdout) + Buffer.byteLength(err.detail.stderr) <= 64 * 1024, '捕获缓冲严格不超过 maxBuffer');
+    return true;
+  });
+});
+
+test('maxBuffer 在数据块内部精确截到 100 字节', async () => {
+  await assert.rejects(runSubprocess(NODE, ['-e', 'process.stdout.write("x".repeat(2000))'], { maxBuffer: 100 }), (err) => {
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.equal(err.detail.stdout, 'x'.repeat(100));
+    return true;
+  });
+});
+
+test('异常 stderr 在截尾前脱敏', async () => {
+  const stderr = 'Bearer ' + 'SYNTH_SECRET_987654321' + 'x'.repeat(4096 - 22);
+  const script = 'process.stderr.write(process.argv[1] + "!")';
+  await assert.rejects(runSubprocess(NODE, ['-e', script, stderr], { maxBuffer: stderr.length }), (err) => {
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.equal(err.detail.stderr, 'Bearer [已脱敏]');
+    return true;
+  });
+});
+
+test('capture=false 时仍能传入 stdin', async () => {
+  const script = 'const data = require("node:fs").readFileSync(0, "utf8"); process.exit(data === "sample" ? 0 : 1)';
+  const result = await runSubprocess(NODE, ['-e', script], { capture: false, input: 'sample' });
+  assert.deepEqual([result.exitCode, result.stdout, result.stderr], [0, '', '']);
+});
+
+test('graceMs 为零时 SIGKILL 后仍等内核回收', { skip: !POSIX }, async () => {
+  const script = 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 60000)';
+  await assert.rejects(runSubprocess(NODE, ['-e', script], { maxBuffer: 4, graceMs: 0 }), (err) => {
+    assert.equal(err.code, 'PROC_MAX_BUFFER');
+    assert.equal(err.killError, null);
+    return true;
+  });
+});
+
+test('子进程在超时之前自己退出：正常 resolve，不会被超时误伤', async () => {
+  const result = await runSubprocess(NODE, ['-e', 'setTimeout(() => process.exit(0), 100)'], { timeoutMs: 10_000 });
+  assert.deepEqual([result.ok, result.exitCode], [true, 0]);
+});
+
+test('正常退出、ENOENT 与中止都移除 AbortSignal 监听，不留下重复监听或 Timeout', async () => {
+  const ac = new AbortController();
+  const signal = ac.signal;
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  let adds = 0;
+  let removes = 0;
+  signal.addEventListener = (...args) => { adds += 1; return add(...args); };
+  signal.removeEventListener = (...args) => { removes += 1; return remove(...args); };
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const pendingTimers = new Set();
+  let trackTimer = false;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const tracked = trackTimer;
+    let handle;
+    handle = originalSetTimeout((...callbackArgs) => { if (tracked) pendingTimers.delete(handle); fn(...callbackArgs); }, ms, ...args);
+    if (tracked) pendingTimers.add(handle);
+    return handle;
+  };
+  globalThis.clearTimeout = (handle) => { pendingTimers.delete(handle); return originalClearTimeout(handle); };
+  try {
+    trackTimer = true;
+    const normal = runSubprocess(NODE, ['-e', ''], { signal, timeoutMs: 20_000 });
+    trackTimer = false;
+    await normal;
+    assert.deepEqual([adds, removes], [1, 1]);
+    assert.equal(pendingTimers.size, 0);
+    trackTimer = true;
+    const missing = runSubprocess('definitely-not-a-command-bm-xyz', [], { signal, timeoutMs: 20_000 });
+    trackTimer = false;
+    await assert.rejects(missing, (err) => err.code === 'PROC_SPAWN');
+    assert.deepEqual([adds, removes], [2, 2]);
+    assert.equal(pendingTimers.size, 0);
+    trackTimer = true;
+    const pending = runSubprocess(NODE, ['-e', 'setTimeout(() => {}, 30_000)'], { signal, timeoutMs: 20_000, graceMs: 100 });
+    trackTimer = false;
+    await sleep(100);
+    trackTimer = true;
+    ac.abort('stop');
+    trackTimer = false;
+    await assert.rejects(pending, (err) => err.code === 'PROC_ABORTED');
+    assert.deepEqual([adds, removes], [3, 3]);
+    assert.equal(pendingTimers.size, 0, 'timeout 与 hardTimer 必须全部清除');
+  } finally {
+    trackTimer = false;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
+test('timeoutMs、graceMs 与 maxBuffer 在启动前校验，拒绝负数与非有限数', async () => {
+  for (const timeoutMs of [-1, Infinity, NaN, '1', 2_147_483_648]) {
+    await assert.rejects(runSubprocess(NODE, ['-e', 'process.exit(99)'], { timeoutMs }), RangeError);
+  }
+  await assert.rejects(runSubprocess(NODE, [], { graceMs: -1 }), RangeError);
+  await assert.rejects(runSubprocess(NODE, [], { graceMs: Math.floor((2_147_483_647 - 1000) / 3) + 1 }), RangeError);
+  await assert.rejects(runSubprocess(NODE, [], { maxBuffer: -1 }), RangeError);
+});

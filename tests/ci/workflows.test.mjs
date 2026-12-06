@@ -184,6 +184,20 @@ test('工作流里状态检查函数（cancelled / always / success / failure）
   assert.deepEqual(bad, [], `GitHub Actions 状态检查函数禁止出现在非 if: 表达式中：\n${bad.join('\n')}`);
 });
 
+test('ci.yml：check 对 PR / push 变更文件执行 lint-changed 强阻断，禁止删除或 continue-on-error 吞红', () => {
+  const text = read('.github/workflows/ci.yml');
+  const jobs = jobsOf(text);
+  assert.match(jobs.check, /改动文件静态检查（Fail-Closed）/);
+  assert.match(jobs.check, /PR_BASE_SHA: \$\{\{ github\.event_name == 'pull_request' && github\.event\.pull_request\.base\.sha \|\| '' \}\}/);
+  assert.match(jobs.check, /PUSH_BEFORE_SHA: \$\{\{ github\.event_name == 'push' && github\.event\.before \|\| '' \}\}/);
+  assert.match(jobs.check, /node tools\/repo-check\/lint-changed\.mjs --base "\$LINT_BASE"/);
+  const parsed = parseYaml(text, { strict: true, uniqueKeys: true });
+  const step = parsed.jobs.check.steps.find((candidate) => candidate.run?.includes('tools/repo-check/lint-changed.mjs'));
+  assert.ok(step, 'check 必须保留 lint-changed.mjs 步骤');
+  assert.equal(step.if, undefined, 'lint-changed 不得被条件跳过');
+  assert.equal(step['continue-on-error'], undefined, 'lint-changed 不得吞红');
+});
+
 test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
   assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths']);

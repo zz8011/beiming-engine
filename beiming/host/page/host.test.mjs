@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { channel } from 'node:diagnostics_channel';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -93,6 +93,15 @@ test('静态服务只放行本系统的代码、three 和锁定的字体（含 r
 });
 
 test('静态服务放行 core/kernel 数学核，非法路径与非 JS 模块仍为 404', async (t) => {
+  const repo = await mkdtemp(join(tmpdir(), 'beiming-kernel-assets-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await mkdir(join(repo, 'core/kernel'), { recursive: true });
+  for (const ext of ['js', 'mjs', 'json', 'woff2']) await writeFile(join(repo, `core/kernel/asset.${ext}`), 'asset');
+  const fixture = await startServer(repo);
+  t.after(() => fixture.close());
+  for (const [ext, status] of [['js', 200], ['mjs', 200], ['json', 404], ['woff2', 404]]) {
+    assert.equal((await fetch(`${fixture.origin}/core/kernel/asset.${ext}`)).status, status, ext);
+  }
   for (const name of ['time.mjs', 'interp.mjs']) {
     assert.match(resolveServed(`/core/kernel/${name}`), new RegExp(`core[\\\\/]kernel[\\\\/]${name.replace('.', '\\.')}$`));
   }
@@ -118,19 +127,24 @@ test('静态服务照真实路径再判一遍：放行目录里的符号链接�
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'fonts'));
   await mkdir(join(root, 'routes/c-style/fonts'), { recursive: true });
+  await mkdir(join(root, 'core/kernel'), { recursive: true });
   await mkdir(join(root, 'outside'));
+  await writeFile(join(root, 'core/kernel/time.mjs'), 'export const time = 1;');
+  await writeFile(join(root, 'core/kernel/bad.json'), '{"bad":true}');
   await writeFile(join(root, 'fonts/ok.woff2'), 'ok');
   await writeFile(join(root, 'routes/c-style/fonts/mashanzheng-00.woff2'), 'shard0');
   await writeFile(join(root, 'routes/c-style/fonts/fonts.json'), '{"ok":true}');
   await writeFile(join(root, 'routes/c-style/fonts/OFL.txt'), 'ofl');
   await writeFile(join(root, 'outside/secret.woff2'), 'secret');
   await writeFile(join(root, 'outside/secret.json'), '{"secret":true}');
+  await writeFile(join(root, 'outside/secret.mjs'), 'export const secret = true;');
   await writeFile(join(root, 'fonts/notes.md'), 'notes');
   try {
     await symlink(join(root, 'outside/secret.woff2'), join(root, 'fonts/leak.woff2'));
     await symlink(join(root, 'outside'), join(root, 'fonts/dir'));
     await symlink(join(root, 'fonts/ok.woff2'), join(root, 'fonts/alias.woff2'));
     await symlink(join(root, 'fonts/notes.md'), join(root, 'fonts/notes.woff2'));
+    await symlink(join(root, 'outside/secret.mjs'), join(root, 'core/kernel/leak.mjs'));
     await symlink(join(root, 'outside/secret.woff2'), join(root, 'routes/c-style/fonts/leak.woff2'));
     await symlink(join(root, 'routes/c-style/fonts/OFL.txt'), join(root, 'routes/c-style/fonts/ofl.woff2'));
   } catch (e) {
@@ -141,6 +155,11 @@ test('静态服务照真实路径再判一遍：放行目录里的符号链接�
   const ok = await realpath(join(root, 'fonts/ok.woff2'));
   const shardOk = await realpath(join(root, 'routes/c-style/fonts/mashanzheng-00.woff2'));
   const jsonOk = await realpath(join(root, 'routes/c-style/fonts/fonts.json'));
+  const kernelOk = await realpath(join(root, 'core/kernel/time.mjs'));
+  assert.match(resolveServed('/core/kernel/time.mjs', root), /time\.mjs$/);
+  assert.equal(resolveServed('/core/kernel/time.mjs', root), kernelOk);
+  assert.equal(resolveServed('/core/kernel/bad.json', root), null);
+  assert.equal(resolveServed('/core/kernel/leak.mjs', root), null);
   assert.deepEqual([resolveServed('/fonts/ok.woff2', root), resolveServed('/fonts/alias.woff2', root)], [ok, ok]);
   assert.deepEqual([resolveServed('/routes/c-style/fonts/mashanzheng-00.woff2', root), resolveServed('/routes/c-style/fonts/fonts.json', root)], [shardOk, jsonOk]);
   const bad = [
@@ -153,6 +172,9 @@ test('静态服务照真实路径再判一遍：放行目录里的符号链接�
   t.after(() => server.close());
   const get = async (url) => { const res = await fetch(server.origin + url); return [res.status, await res.text()]; };
   assert.deepEqual(await get('/fonts/alias.woff2'), [200, 'ok']);
+  assert.deepEqual(await get('/core/kernel/time.mjs'), [200, 'export const time = 1;']);
+  assert.deepEqual(await get('/core/kernel/bad.json'), [404, '']);
+  assert.deepEqual(await get('/core/kernel/leak.mjs'), [404, '']);
   for (const url of bad) assert.deepEqual(await get(url), [404, ''], url);
 });
 
@@ -311,35 +333,27 @@ test('three/page 无全局 Proxy 登记器时，camera.drift@1、camera.fit@1、
 
 test('stop 在 browser.close 抛错时仍关闭本地静态服务并保留原始错误', async (t) => {
   const origLaunch = chromium.launch;
-  const origListen = http.Server.prototype.listen;
-  let capturedServer = null;
+  const listening = channel('beiming.frame-http.listening');
+  let origin;
   let closeCalls = 0;
-
-  http.Server.prototype.listen = function spiedListen(...args) {
-    capturedServer = this;
-    const origClose = this.close.bind(this);
-    this.close = (...closeArgs) => {
-      closeCalls++;
-      return origClose(...closeArgs);
-    };
-    return origListen.apply(this, args);
-  };
+  const capture = (event) => { origin = event.origin; };
+  listening.subscribe(capture);
   chromium.launch = async () => ({
     async close() {
+      closeCalls++;
       throw new Error('browser close boom');
     },
   });
   t.after(() => {
     chromium.launch = origLaunch;
-    http.Server.prototype.listen = origListen;
-    if (capturedServer?.listening) capturedServer.close();
+    listening.unsubscribe(capture);
   });
 
   const source = await startSource();
-  assert.ok(capturedServer && capturedServer.listening, 'startSource 应已启动本地静态服务');
+  assert.equal((await fetch(origin)).status, 200);
   await assert.rejects(() => source.stop(), /browser close boom/);
-  assert.equal(closeCalls, 1, 'browser.close 抛错后仍应调用 server.close');
-  assert.equal(capturedServer.listening, false, '本地静态服务应已关闭');
+  assert.equal(closeCalls, 1);
+  await assert.rejects(fetch(origin), /fetch failed/);
 });
 
 test('BEIMING_ANGLE 在当前平台非法时 defaultAngle、chromeArgs 与 startSource 均直接报 usage.angle', async (t) => {
