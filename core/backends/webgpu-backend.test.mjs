@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createWebGpuRenderBackend } from './webgpu/backend.mjs';
 import { createAuxPass } from './webgpu/aov.mjs';
 import * as THREE from 'three-webgpu/webgpu';
+export const BEIMING_TEST_SERIAL = '验证挂起读回响应 AbortSignal 的墙钟上界，需独占串行避免并发抖动';
 
 test('辅助层材质替换中途抛错后已替换的网格恢复原材质', async () => {
   const scene = new THREE.Scene();
