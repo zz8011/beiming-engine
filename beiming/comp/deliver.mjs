@@ -16,7 +16,7 @@ import { checkContract, masterAudio, measureAac, measureLoudness, mixEvents, rea
 import { isFaststartFile } from '../../core/comp/faststart.mjs';
 import { encode, probeMedia } from './encode.mjs';
 import { assertNoTraps, assertPlainObject, runAudioScript } from './script-audio.mjs';
-import { CompError, bad, escapeFilterValue, parseFps, runTool, stitchGraph, tools } from './stitch.mjs';
+import { CompError, bad, escapeFilterValue, parseFps, runTool, srgbLut1dPath, stitchGraph, tools } from './stitch.mjs';
 
 export const PIECES = Object.freeze({
   master: 'master.mp4', web: 'web.mp4', contact: 'contact.png', report: 'report.json', run: 'run.json', lock: 'film.lock',
@@ -395,7 +395,10 @@ function deliverBundle(opts) {
     return result;
 
     function publish(args) {
+      const srgbLut = srgbLut1dPath();
       const subst = [[dir, '<out>'], [work, '<work>'],
+        [escapeFilterValue(srgbLut), '<lut:srgb-4096.cube>'],
+        [srgbLut, '<lut:srgb-4096.cube>'],
         ...(view.lutPath ? [[escapeFilterValue(view.lutPath), `<lut:${lut?.file}>`], [view.lutPath, `<lut:${lut?.file}>`]] : []),
         ...(chain ? [
           ...chain.chain.flatMap(({ file }) => {

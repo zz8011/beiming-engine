@@ -106,15 +106,20 @@ export function writeExr({ width, height, channels, compression = 0 }) {
     const file = Buffer.allocUnsafe(total);
     header.copy(file, 0);
     const offsets = header.length;
+    const planeRowBytes = width * 4;
     let at = offsets + height * 8;
     for (let y = 0; y < height; y++) {
-      file.writeBigUInt64LE(BigInt(at), offsets + y * 8);
+      const offPos = offsets + y * 8;
+      file.writeUInt32LE(at >>> 0, offPos);
+      file.writeUInt32LE(Math.floor(at / 4294967296), offPos + 4);
       file.writeInt32LE(y, at);
       file.writeInt32LE(rowBytes, at + 4);
       let pos = at + 8;
-      for (const plane of planes) {
-        plane.copy(file, pos, y * width * 4, (y + 1) * width * 4);
-        pos += width * 4;
+      const rowStart = y * planeRowBytes;
+      const rowEnd = rowStart + planeRowBytes;
+      for (let p = 0; p < planes.length; p++) {
+        planes[p].copy(file, pos, rowStart, rowEnd);
+        pos += planeRowBytes;
       }
       at += chunkBytes;
     }

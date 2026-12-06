@@ -11,6 +11,7 @@ import { findBlender, startSource as startBlender } from '../sources/blender/hos
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';
 import { writeExr } from '../verify/exr/exr.mjs';
+import { srgbLut1dPath } from './stitch.mjs';
 import * as comp from './index.mjs';
 
 const { CompError, PIECES, SHAPER, bakeAgxLut, escapeFilterValue, framePath, probeMedia, renderRaw, runTool, srgbEncode, stitchGraph, tools, verifyDeliveryBundle } = comp;
@@ -178,13 +179,22 @@ test('X7 stitch：overlay 校验、旧图逐字一致、AgX/sRGB 后直通 alpha
     { id: 'b', in: 2, out: 4, colorRef: 'display', pattern: 'b.%04d.exr', start: 3 },
   ];
   const spec = { shots, size, fps: FPS, view, finish: { grain: 0.02, vignette: 0.1 }, checkFiles: false };
-  // 此摘要取自改造前的图，固定 LUT 路径后可比较每一个字节。
+  // 新默认管线基线（PERF-01 / INV-04）：scene 分支改 zscale 目标尺寸直出（删 xstack+geq），
+  // display 分支改 4096 点 lut1d 查表，默认种子 0 防撞零归一化为 all_seed=1。
   const lutPath = join(HERE, 'stitch.mjs');
-  const legacy = stitchGraph({ ...spec, view: { ...view, lutPath } });
+  const baseline = stitchGraph({ ...spec, view: { ...view, lutPath } });
   const input = (start, pattern) => ['-f', 'image2', '-framerate', FPS, '-start_number', String(start), '-i', pattern];
-  assert.deepEqual(legacy.inputs, [input(0, shots[0].pattern), input(3, shots[1].pattern)]);
-  const baselineFilter = legacy.filter.replace(escapeFilterValue(lutPath), 'beiming/comp/stitch.mjs');
-  assert.equal(sha(baselineFilter), '4091c04bb8b9569812c0c44f8a5c949455af9a4976215ef1ea58d70245be7af3');
+  assert.deepEqual(baseline.inputs, [input(0, shots[0].pattern), input(3, shots[1].pattern)]);
+  const baselineFilter = baseline.filter
+    .replaceAll(escapeFilterValue(lutPath), 'beiming/comp/stitch.mjs')
+    .replaceAll(escapeFilterValue(srgbLut1dPath()), '<lut:srgb-4096.cube>');
+  if (HAS_FFMPEG) {
+    assert.doesNotMatch(baselineFilter, /\bxstack=/);
+    assert.match(baselineFilter, /zscale=w=64:h=64:filter=bilinear/);
+    assert.match(baselineFilter, /lut1d=file=<lut:srgb-4096\.cube>:interp=linear/);
+    assert.match(baselineFilter, /noise=all_seed=1:c0s=2:c0f=t/);
+    assert.equal(sha(baselineFilter), '443fc8b71030efb8ee7024d57998a406751893e0edef52962849ed4ddc63ccec');
+  }
   const pattern = join(root, 'mark.%04d.png');
   const graphWith = (overlay, rest = {}) => stitchGraph({ ...spec, ...rest, shots: [{ ...shots[0], overlay }, shots[1]] });
   for (const overlay of [null, [], 'layer', {}, { pattern: 'layer.png' }, { pattern: 'layer.%d.png' },

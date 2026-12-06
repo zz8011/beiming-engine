@@ -7,8 +7,9 @@
 //   帧文件是 PNG 且 transfer 是 srgb 时，像素已经是显示编码，display 分支直通；scene 镜头不收显示编码的帧
 // 收尾层：暗角在显示编码的 RGB 上做（镜头角 = vignette × π/3 rad），颗粒在最终 yuv420p 的亮度平面上做（ffmpeg noise，固定种子、逐帧变化，
 //   幅度 = round(grain × 100)，单位是 8 位码值的噪声强度；只加在亮度上，色度不动；种子用 all_seed，本机 FFmpeg 8 的 c0_seed 不生效）。grain、vignette 都是 0 时一个收尾滤镜都不挂，滤镜图等于分流加格式换算。
-import { existsSync, statSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { existsSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { applyLut1D, bakeShaperLut, bakeSrgbLut, lookupLut1D, lut1dFilter, shaperValue, srgbEncode, toCube1D, LUT_SIZE } from '../../core/comp/lut.mjs';
 import { normalizeNoiseSeed } from '../../core/comp/noise.mjs';
 import { CompError, bad, escapeFilterValue, runTool, spillFilter, tools } from './tool.mjs';
@@ -30,11 +31,50 @@ const num = (x) => {
   return Number(x.toPrecision(12)).toString();
 };
 
-// sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1]
+let ffmpegCaps = null;
+/** 单次探测本机 FFmpeg 是否具备 zscale 与 lut1d：只探一次并缓存结果 */
+function probeFfmpegCaps() {
+  if (ffmpegCaps !== null) return ffmpegCaps;
+  try {
+    const { stdout } = runTool(tools().ffmpeg, ['-hide_banner', '-nostdin', '-filters'], { timeoutMs: 60000, what: '探测 zscale/lut1d' });
+    const text = stdout.toString('utf8');
+    ffmpegCaps = {
+      zscale: /\bzscale\s+V->V/.test(text),
+      lut1d: /\blut1d\s+V->V/.test(text),
+    };
+  } catch (err) {
+    // 仅在 FFmpeg 不可用或探测失败时回退旧链，不吞未知编程错误。
+    if (err instanceof CompError || err?.code === 'ENOENT') {
+      ffmpegCaps = { zscale: false, lut1d: false };
+    } else {
+      throw err;
+    }
+  }
+  return ffmpegCaps;
+}
+
+const DEFAULT_SRGB_LUT_FILE = join(tmpdir(), `beiming-comp-srgb-${LUT_SIZE}.cube`);
+let srgbLutReady = false;
+
+/** 返回默认 4096 点线性→sRGB 一维 .cube 文件路径（首次按需原子写出，整片复用） */
+export function srgbLut1dPath() {
+  if (!srgbLutReady || !existsSync(DEFAULT_SRGB_LUT_FILE)) {
+    const content = toCube1D(bakeSrgbLut(), { title: 'beiming linear to sRGB 4096' });
+    const tmp = `${DEFAULT_SRGB_LUT_FILE}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, content, 'utf8');
+    renameSync(tmp, DEFAULT_SRGB_LUT_FILE);
+    srgbLutReady = true;
+  }
+  return DEFAULT_SRGB_LUT_FILE;
+}
+
+// sRGB 分段编码（IEC 61966-2-1），输入先夹到 [0, 1]（仅在 FFmpeg 缺失 lut1d 时回退使用）
 const SRGB = (c) => `if(lte(clip(${c}(X,Y),0,1),0.0031308),12.92*clip(${c}(X,Y),0,1),1.055*pow(clip(${c}(X,Y),0,1),1/2.4)-0.055)`;
 
-/** display 分支：线性显示参考值 → sRGB 编码 */
-export function displayEncodeFilter() {
+/** display 分支：线性显示参考值 → sRGB 编码（默认走 PERF-01 的 4096 点 lut1d 查表，缺失 lut1d 时回退 geq） */
+export function displayEncodeFilter(lutPath) {
+  if (lutPath) return lut1dFilter(lutPath);
+  if (probeFfmpegCaps().lut1d) return lut1dFilter(srgbLut1dPath());
   return `geq=r='${SRGB('r')}':g='${SRGB('g')}':b='${SRGB('b')}'`;
 }
 
@@ -62,19 +102,17 @@ export function shaperFilter(shaper) {
 export const TO_YUV709 = 'scale=out_range=limited:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p';
 
 /**
- * FFmpeg noise 滤镜的种子口径（过渡期兼容）：
- * 旧写法 seed % 2147483647 会把种子 0 撞成 0，而 all_seed=0 在 FFmpeg 里等于「不固定种子」，逐帧不可复现。
- * 这里只修撞零那一档（0 → normalizeNoiseSeed(0) = 1），其余种子保持旧值不变，
- * 新管线的逐帧噪点一律走 core/comp/noise.mjs 的 normalizeNoiseSeed。
+ * FFmpeg noise 滤镜的种子口径（INV-04 默认防撞零）：
+ * 旧写法 seed % 2147483647 会把 0 与 2147483647 的倍数撞成 0，而 all_seed=0 在 FFmpeg 里等于「不固定种子」，逐帧不可复现。
+ * 默认对撞零档位走 core/comp/noise.mjs 的 normalizeNoiseSeed（0 → 1，2147483647 → 2），其余非零种子原样保留。
  */
-function ffmpegNoiseSeed(seed, normalize) {
+function ffmpegNoiseSeed(seed) {
   const legacy = seed % 2147483647;
-  // 撞零那一档：0 在 FFmpeg 里等于「不固定种子」，逐帧不可复现。归一化后是 1。
-  return normalize && legacy === 0 ? normalizeNoiseSeed(seed) : legacy;
+  return legacy === 0 ? normalizeNoiseSeed(seed) : legacy;
 }
 
 /** 收尾层参数 → 两段滤镜；强度都是 0 时两段都是 null */
-export function finishFilters(finish = {}, seed = 0, { normalizeSeed = false } = {}) {
+export function finishFilters(finish = {}, seed = 0) {
   const grain = finish?.grain ?? 0;
   const vignette = finish?.vignette ?? 0;
   for (const [k, v] of [['grain', grain], ['vignette', vignette]]) {
@@ -84,7 +122,7 @@ export function finishFilters(finish = {}, seed = 0, { normalizeSeed = false } =
   const strength = Math.round(grain * 100);
   return {
     rgb: vignette > 0 ? `vignette=angle=${num(vignette * Math.PI / 3)}:mode=forward:eval=init:dither=0` : null,
-    yuv: strength > 0 ? `noise=all_seed=${ffmpegNoiseSeed(seed, normalizeSeed)}:c0s=${strength}:c0f=t` : null,
+    yuv: strength > 0 ? `noise=all_seed=${ffmpegNoiseSeed(seed)}:c0s=${strength}:c0f=t` : null,
   };
 }
 
@@ -167,29 +205,14 @@ export function normalizeShot(shot, { checkFiles = true } = {}) {
   return normalized;
 }
 
-let zscaleProbe = null;
-/** 本机 FFmpeg 有没有 zscale（zimg）：只探一次，探不到就退回旧链 */
-function hasZscale() {
-  if (zscaleProbe !== null) return zscaleProbe;
-  try {
-    const { stdout } = runTool(tools().ffmpeg, ['-hide_banner', '-nostdin', '-filters'], { timeoutMs: 60000, what: '探测 zscale' });
-    zscaleProbe = /\bzscale\s+V->V/.test(stdout.toString('utf8'));
-  } catch (e) {
-    // 探测失败（没有 FFmpeg、起不来）不算错：退回旧链，行为与改动前一致。
-    zscaleProbe = false;
-  }
-  return zscaleProbe;
-}
-
 /**
- * 场景参考镜头的浮点缩放段。
- * fastResize 为 true 且本机有 zscale 时按目标尺寸直出（PERF-01：删掉 xstack 翻倍画布 + 逐像素 geq 采样）；
- * 默认仍是旧链——既有测试把整张滤镜图的 SHA-256 钉死了（beiming/comp/x7.test.mjs），
- * 默认换图会砸掉那条基线，所以新链以显式开关接入，等基线随路线一起迁移。
+ * 场景参考镜头的浮点缩放段（PERF-01 默认启用 zscale 目标尺寸直出）：
+ * 本机 FFmpeg 有 zscale（zimg）时直接按目标尺寸直出，彻底删掉旧链的「xstack 翻倍画布 + 逐像素 geq 双线性采样」；
+ * zscale 在浮点平面上不夹取，负值与超白原样保留。仅在缺少 zscale 的环境平滑回退旧链。
  */
-function floatResizeFilter({ head, w, h, fps, index, fast }) {
-  if (fast && hasZscale()) return `${head.join(',')},zscale=w=${w}:h=${h}:filter=bilinear`;
-  // 旧链：xstack 在浮点平面右下方接上目标大小的空帧，再由 geq 按像素中心双线性采样、裁出目标区域。
+function floatResizeFilter({ head, w, h, fps, index }) {
+  if (probeFfmpegCaps().zscale) return `${head.join(',')},zscale=w=${w}:h=${h}:filter=bilinear`;
+  // 仅限缺失 zscale 环境的兜底回退链
   const x = `clip((X+0.5)*(W-${w})/${w}-0.5,0,W-${w}-1)`;
   const y = `clip((Y+0.5)*(H-${h})/${h}-0.5,0,H-${h}-1)`;
   const sample = (c) => `if(lt(X,${w})*lt(Y,${h}),${c}(${x},${y}),0)`;
@@ -199,7 +222,7 @@ function floatResizeFilter({ head, w, h, fps, index, fast }) {
 }
 
 /** 一个镜头的分流滤镜（不含输入标签）：转 32 位浮点 RGB、截帧、缩放到成片尺寸，再按 colorRef 走显示变换 */
-export function branchFilter(shot, { size, fps, view, index = 0, fastResize = false }) {
+export function branchFilter(shot, { size, fps, view, index = 0 }) {
   const [w, h] = size;
   const head = [
     'format=gbrpf32le',
@@ -212,15 +235,13 @@ export function branchFilter(shot, { size, fps, view, index = 0, fastResize = fa
       throw bad(`场景参考镜头 ${shot.id} 要显式给 .cube 查找表 view.lutPath`, '查找表由显示变换的查找表目录提供，本模块不内置；把文件路径传进来');
     }
     if (!view.chain && !existsSync(view.lutPath)) throw bad(`查找表不存在：${view.lutPath}`);
-    // 浮点缩放（PERF-01）：本机 FFmpeg 有 zscale 时直接按目标尺寸直出，
-    // 删掉旧链的「xstack 翻倍画布 + 逐像素 geq 双线性采样」——那一段每帧要解释 200 万次表达式。
-    // zscale 在浮点平面上不夹取，负值与超白原样保留（swscale 的 scale 会把 2 夹成 1）。
-    const floatResize = floatResizeFilter({ head, w, h, fps, index, fast: fastResize });
+    const floatResize = floatResizeFilter({ head, w, h, fps, index });
     // view.chain（{ dir, chain }，锁里带 viewChain 时）：照算子链出片，不过对数整形和单张表
     if (view.chain) return [floatResize, chainFilter(view.chain)].join(',');
-    return [floatResize, shaperFilter(view.shaper), `lut3d=file=${escapeFilterValue(view.lutPath)}:interp=tetrahedral`].join(',');
+    const shaper = view.shaperLutPath ? lut1dFilter(view.shaperLutPath) : shaperFilter(view.shaper);
+    return [floatResize, shaper, `lut3d=file=${escapeFilterValue(view.lutPath)}:interp=tetrahedral`].join(',');
   }
-  return shot.transfer === 'linear' ? [...head, resize, displayEncodeFilter()].join(',') : [...head, resize].join(',');
+  return shot.transfer === 'linear' ? [...head, resize, displayEncodeFilter(view?.displayLutPath)].join(',') : [...head, resize].join(',');
 }
 
 /**
@@ -231,7 +252,7 @@ export function branchFilter(shot, { size, fps, view, index = 0, fastResize = fa
  * 硬切之外的转场报错；镜头必须首尾相接、从 0 帧起。
  */
 export function stitchGraph(spec) {
-  const { shots, size, view, finish, transitions = [], seed = 0, checkFiles = true, finishOff = false, fastPath = false } = spec;
+  const { shots, size, view, finish, transitions = [], seed = 0, checkFiles = true, finishOff = false } = spec;
   if (!Array.isArray(shots) || shots.length === 0) throw bad('至少要一个镜头');
   if (!Array.isArray(size) || size.length !== 2 || !size.every((v) => Number.isInteger(v) && v > 0 && v % 2 === 0)) {
     throw bad(`成片尺寸要两个正偶数（像素，yuv420p 要求），给的是 ${JSON.stringify(size)}`);
@@ -252,9 +273,9 @@ export function stitchGraph(spec) {
     '-f', 'image2', '-framerate', `${fps.num}/${fps.den}`, '-start_number', String(start), '-i', pattern,
   ];
   const inputs = list.map(sequenceInput);
-  const filters = list.map((s) => finishOff ? { rgb: null, yuv: null } : finishFilters(finish, spec.shotSeeds?.[s.id] ?? seed, { normalizeSeed: fastPath }));
+  const filters = list.map((s) => finishOff ? { rgb: null, yuv: null } : finishFilters(finish, spec.shotSeeds?.[s.id] ?? seed));
   const parts = list.map((s, i) => {
-    let display = `[${i}:v]${branchFilter(s, { size, fps, view, index: i, fastResize: fastPath })}`;
+    let display = `[${i}:v]${branchFilter(s, { size, fps, view, index: i })}`;
     if (s.overlay) {
       const layer = inputs.length;
       inputs.push(sequenceInput(s.overlay));
