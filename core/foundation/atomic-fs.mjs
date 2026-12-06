@@ -63,19 +63,49 @@ async function cleanup(handle, temp) {
   return errors;
 }
 
-export async function renameWithRetry(temp, target, signal) {
+// Windows NTFS 上同进程对同一目标的并发 rename 会自踩踏；按目标键做轻量进程内排队，
+// 只串行 rename 交接这一步，之前的 open / write / fsync / close 仍完全并发。
+const winRenameQueues = new Map();
+
+async function windowsRenameWithRetry(temp, target, signal) {
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
     try { return await fs.rename(temp, target); } catch (err) {
-      if (!IS_WINDOWS || !WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
-      const targetStat = await fs.lstat(target).catch(() => null);
-      if (targetStat?.isDirectory()) throw err;
+      if (!WINDOWS_RENAME_RETRY.has(err?.code) || attempt >= RENAME_DELAYS_MS.length) throw err;
+      // 目录目标在第一次失败时即 fail-fast，避免每次退避都额外开句柄。
+      if (attempt === 0) {
+        const targetStat = await fs.lstat(target).catch(() => null);
+        if (targetStat?.isDirectory()) throw err;
+      }
       const delay = RENAME_DELAYS_MS[attempt];
       const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(delay / 2)));
       try { await sleep(delay + jitter, undefined, { signal }); }
       catch (cause) { signal?.throwIfAborted(); throw cause; }
     }
   }
+}
+
+export async function renameWithRetry(temp, target, signal) {
+  if (!IS_WINDOWS) return fs.rename(temp, target);
+  const key = target.toLowerCase();
+  signal?.throwIfAborted();
+  const prev = winRenameQueues.get(key);
+  const run = async () => {
+    signal?.throwIfAborted();
+    return windowsRenameWithRetry(temp, target, signal);
+  };
+  const promise = (async () => {
+    if (prev) {
+      try { await prev; } catch { /* 前任失败不影响当前写者 */ }
+      signal?.throwIfAborted();
+    }
+    try { return await run(); }
+    finally {
+      if (winRenameQueues.get(key) === promise) winRenameQueues.delete(key);
+    }
+  })();
+  winRenameQueues.set(key, promise);
+  return promise;
 }
 
 /**
