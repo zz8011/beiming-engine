@@ -192,9 +192,6 @@ function blockMaximaInto(x, label, shift, blockSize) {
   return bm;
 }
 
-const tailBound = phase => phase.reduce((total, value, index) => total + (index === 5 || index === 6 ? 0 : Math.abs(value)), 0);
-const outerTail = tailBound(fast.phases[0]), innerTail = tailBound(fast.phases[1]);
-
 // 交付参考计量还使用 Kaiser 窗 32 抽头（FFmpeg swresample 的默认 filter_size=32、kaiser_beta=9）。
 // 用剩余抽头的 L1 上界提前排除不可能改写真峰值的点，只对候选点完整重建。
 const deliveryPhases = [0.25, 0.5, 0.75].map(fraction => {
@@ -233,31 +230,29 @@ function deliveryPeak(channel, index, peak) {
   return peak;
 }
 
+function candidatePeak(channel, index, peak, errorBound, s4, s5) {
+  const s0 = channel[index - 5] + channel[index + 6], d0 = channel[index - 5] - channel[index + 6];
+  const s1 = channel[index - 4] + channel[index + 5], d1 = channel[index - 4] - channel[index + 5];
+  const s2 = channel[index - 3] + channel[index + 4], d2 = channel[index - 3] - channel[index + 4];
+  const s3 = channel[index - 2] + channel[index + 3], d3 = channel[index - 2] - channel[index + 3];
+  const d4 = channel[index - 1] - channel[index + 2], d5 = channel[index] - channel[index + 1];
+  const average = even[0]*s0 + even[1]*s1 + even[2]*s2 + even[3]*s3 + even[4]*s4 + even[5]*s5;
+  const difference = odd[0]*d0 + odd[1]*d1 + odd[2]*d2 + odd[3]*d3 + odd[4]*d4 + odd[5]*d5;
+  const innerAverage = innerEven[0]*s0 + innerEven[1]*s1 + innerEven[2]*s2 + innerEven[3]*s3 + innerEven[4]*s4 + innerEven[5]*s5;
+  const innerDelta = innerOdd[0]*d0 + innerOdd[1]*d1 + innerOdd[2]*d2 + innerOdd[3]*d3 + innerOdd[4]*d4 + innerOdd[5]*d5;
+  peak = Math.max(peak, Math.abs(innerAverage) + Math.abs(innerDelta), Math.abs(average) + Math.abs(difference));
+  const preview = Math.max(Math.abs(innerAverage), (Math.abs(average + innerAverage) + Math.abs(difference + innerDelta)) / 2);
+  return preview + errorBound > peak ? deliveryPeak(channel, index, peak) : peak;
+}
+
 function interiorPeak(channel, start, end, peak, raw) {
-  const errorBound = deliveryError * raw;
-  const outerBound = outerTail * raw + errorBound, innerBound = innerTail * raw + errorBound;
   let threshold = Infinity;
   for (const { residual, scale } of previewBounds) threshold = Math.min(threshold, (peak - raw * residual) / scale);
+  const errorBound = deliveryError * raw;
   for (let index = start; index < end; index++) {
     const s5 = channel[index] + channel[index + 1], s4 = channel[index - 1] + channel[index + 2];
-    if (Math.abs(halfCenter * s5 + halfNeighbor * s4) <= threshold) continue;
-    const d5 = channel[index] - channel[index + 1];
-    const centerEven = even[5] * s5, centerOdd = odd[5] * d5;
-    const innerSum = innerEven[5] * s5, innerDifference = innerOdd[5] * d5;
-    if (Math.abs(centerEven) + Math.abs(centerOdd) + outerBound <= peak
-        && Math.abs(innerSum) + Math.abs(innerDifference) + innerBound <= peak) continue;
-    const s0 = channel[index - 5] + channel[index + 6], d0 = channel[index - 5] - channel[index + 6];
-    const s1 = channel[index - 4] + channel[index + 5], d1 = channel[index - 4] - channel[index + 5];
-    const s2 = channel[index - 3] + channel[index + 4], d2 = channel[index - 3] - channel[index + 4];
-    const s3 = channel[index - 2] + channel[index + 3], d3 = channel[index - 2] - channel[index + 3];
-    const d4 = channel[index - 1] - channel[index + 2];
-    const average = even[0]*s0 + even[1]*s1 + even[2]*s2 + even[3]*s3 + even[4]*s4 + centerEven;
-    const difference = odd[0]*d0 + odd[1]*d1 + odd[2]*d2 + odd[3]*d3 + odd[4]*d4 + centerOdd;
-    const innerAverage = innerEven[0]*s0 + innerEven[1]*s1 + innerEven[2]*s2 + innerEven[3]*s3 + innerEven[4]*s4 + innerSum;
-    const innerDelta = innerOdd[0]*d0 + innerOdd[1]*d1 + innerOdd[2]*d2 + innerOdd[3]*d3 + innerOdd[4]*d4 + innerDifference;
-    peak = Math.max(peak, Math.abs(innerAverage) + Math.abs(innerDelta), Math.abs(average) + Math.abs(difference));
-    if (Math.max(Math.abs(innerAverage), (Math.abs(average + innerAverage) + Math.abs(difference + innerDelta)) / 2) + errorBound > peak) {
-      peak = deliveryPeak(channel, index, peak);
+    if (Math.abs(halfCenter * s5 + halfNeighbor * s4) > threshold) {
+      peak = candidatePeak(channel, index, peak, errorBound, s4, s5);
     }
   }
   return peak;
@@ -275,7 +270,7 @@ function edgePeak(channel, start, end, peak) {
   return peak;
 }
 
-const PEAK_BLOCK_SIZE = 256;
+const PEAK_BLOCK_SIZE = 1024;
 function blockPeak(channel, start, end, peak, label, input) {
   let raw = 0;
   for (let index = start; index < end; index++) raw = Math.max(raw, Math.abs(channel[index]));

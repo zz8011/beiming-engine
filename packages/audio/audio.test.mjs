@@ -100,6 +100,7 @@ test('folded and pruned peak agrees with full scalar convolution across block bo
       return (seed / 2147483648 - 1) * (index % 256 === 0 ? 1 : 0.09);
     });
     if (length > 256) channel.set([-0.99, 0.99, 0.99, -0.99], 253);
+    if (length > 1024) channel.set([-1, 1, 1, -1], 1021);
     let reference = Math.max(...channel.map(Math.abs));
     for (let index = 0; index < length - 1; index++) {
       for (const { phase, center } of filters) {
