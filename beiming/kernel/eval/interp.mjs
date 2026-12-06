@@ -1,67 +1,30 @@
-function checkShotSample(f, sub, shotFrames) {
-  if (!Number.isSafeInteger(shotFrames) || shotFrames < 1) throw new RangeError('镜头帧数必须是正整数');
-  if (!Number.isSafeInteger(f) || f < 0 || f >= shotFrames) throw new RangeError('局部帧号越出镜头');
-  if (!Number.isFinite(sub) || sub < 0 || sub >= 1) throw new RangeError('子帧相位必须在 [0, 1) 内');
+// 兼容薄转发入口：具体实现统一收拢在 core/kernel/interp.mjs（BM-SPEC-2026-CORE-02 §1.2 & §4.2 INV-01）。
+// 为完整兼容既有 beiming/kernel/eval 调用方与单测契约，interpVec3 / interpQuat 在未显式传入 options 时默认走 hold 模式；
+// 一旦显式给出 options.endSample 而未写 boundary，则按 core 的 extrapolate 边界口径使用末边界样本，绝不静默丢弃 endSample。
+// core/kernel/interp.mjs 的 interpScalar 与 interpVec3 / interpQuat 默认均为 extrapolate；本兼容层只转发 interpScalar，故其默认口径不变。
+// 新代码应直接使用 core/kernel/interp.mjs，或显式传入 { boundary: 'extrapolate' } / { boundary: 'hold' }。
+import {
+  clampShotSample,
+  evalClosedForm,
+  interpQuat as coreInterpQuat,
+  interpScalar,
+  interpVec3 as coreInterpVec3,
+  slerpQuat,
+} from '../../../core/kernel/interp.mjs';
+
+export { clampShotSample, evalClosedForm, interpScalar, slerpQuat };
+
+function legacyOptions(options) {
+  if (options === undefined) return { boundary: 'hold' };
+  if (options === null || typeof options !== 'object') return options;
+  if (options.boundary !== undefined) return options;
+  return { ...options, boundary: options.endSample !== undefined ? 'extrapolate' : 'hold' };
 }
 
-/** 校验局部帧号和相位，按时间键契约取 f + sub。 */
-export function clampShotSample(f, sub, shotFrames) {
-  checkShotSample(f, sub, shotFrames);
-  return f + sub;
+export function interpVec3(samples, f, sub, shotFrames, options) {
+  return coreInterpVec3(samples, f, sub, shotFrames, legacyOptions(options));
 }
 
-export function evalClosedForm(fn, f, sub, shotFrames) {
-  return fn(clampShotSample(f, sub, shotFrames));
-}
-
-function tuple(value, size) {
-  if (!(Array.isArray(value) || ArrayBuffer.isView(value)) || value.length !== size) {
-    throw new TypeError(`样本必须有 ${size} 个分量`);
-  }
-  const result = Array.from(value);
-  if (!result.every(Number.isFinite)) throw new RangeError('样本必须为有限数');
-  return result;
-}
-
-function phase(samples, f, sub, shotFrames) {
-  checkShotSample(f, sub, shotFrames);
-  if (samples.length < shotFrames) throw new RangeError('本镜头的样本不齐');
-  return f === shotFrames - 1 ? 0 : sub;
-}
-
-export function interpVec3(samples, f, sub, shotFrames) {
-  const t = phase(samples, f, sub, shotFrames);
-  const a = tuple(samples[f], 3);
-  if (t === 0) return a;
-  const b = tuple(samples[f + 1], 3);
-  return a.map((v, i) => v * (1 - t) + b[i] * t);
-}
-
-function unit(value) {
-  const q = tuple(value, 4);
-  const length = Math.hypot(...q);
-  if (!length || !Number.isFinite(length)) throw new RangeError('四元数无法归一化');
-  return q.map(v => v / length);
-}
-
-export function slerpQuat(q0, q1, t) {
-  if (!Number.isFinite(t) || t < 0 || t > 1) throw new RangeError('插值相位必须在 [0, 1] 内');
-  const a = unit(q0);
-  let b = unit(q1);
-  let dot = a.reduce((sum, v, i) => sum + v * b[i], 0);
-  if (dot < 0) {
-    b = b.map(v => -v);
-    dot = -dot;
-  }
-  if (dot > 0.9995) return unit(a.map((v, i) => v + t * (b[i] - v)));
-  const theta = Math.acos(dot);
-  const w0 = Math.sin((1 - t) * theta) / Math.sin(theta);
-  const w1 = Math.sin(t * theta) / Math.sin(theta);
-  return unit(a.map((v, i) => w0 * v + w1 * b[i]));
-}
-
-export function interpQuat(samples, f, sub, shotFrames) {
-  const t = phase(samples, f, sub, shotFrames);
-  if (t === 0) return unit(samples[f]);
-  return slerpQuat(samples[f], samples[f + 1], t);
+export function interpQuat(samples, f, sub, shotFrames, options) {
+  return coreInterpQuat(samples, f, sub, shotFrames, legacyOptions(options));
 }
