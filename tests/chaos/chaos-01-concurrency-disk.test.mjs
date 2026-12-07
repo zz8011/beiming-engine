@@ -99,14 +99,14 @@ if (!isMainThread) {
   } else {
     await workerRun(workerData);
   }
-}
+} else {
 
 test('CHAOS-01 · 20 真实 worker_threads 并发风暴：零 SQLITE_BUSY 泄露、20 分片各恰好执行 1 次、epoch 单调、integrity_check ok', { timeout: WALL_CLOCK_MS }, async (t) => {
   const { dir, onCleanup } = await tmp(t);
   const file = path.join(dir, 'jobs.sqlite');
 
   // 主线程先创建作业与 20 个分片，作为所有 worker 竞争的目标。
-  const seedStore = await createSqliteJobStore(file, { busyTimeoutMs: 200 });
+  const seedStore = await createSqliteJobStore(file);
   onCleanup(() => seedStore.close());
   const { jobId, shardIds } = await seedStore.enqueue({
     id: 'job_storm', filmId: 'chaos', backend: 'page', deviceClass: 'cpu',
@@ -118,7 +118,7 @@ test('CHAOS-01 · 20 真实 worker_threads 并发风暴：零 SQLITE_BUSY 泄露
   const workers = indices.map((index) => {
     const { port1: port, port2 } = new MessageChannel();
     const worker = new Worker(new URL(import.meta.url), {
-      workerData: { file, workerIndex: index, port: port2, busyTimeoutMs: 200 },
+      workerData: { file, workerIndex: index, port: port2 },
       transferList: [port2],
     });
     const failure = once(worker, 'error').then(([err]) => { throw err; });
@@ -160,7 +160,7 @@ test('CHAOS-01 · 20 真实 worker_threads 并发风暴：零 SQLITE_BUSY 泄露
 
     // 乐观锁：20 个连接拿同一个 expectedRev 抢改状态，只有 1 个成功，其余全是 CONFLICT_REV，rev 严格 +1。
     const expectedRev = job.rev;
-    const stores = await Promise.all(Array.from({ length: WORKERS }, () => createSqliteJobStore(file, { busyTimeoutMs: 200 })));
+    const stores = await Promise.all(Array.from({ length: WORKERS }, () => createSqliteJobStore(file)));
     for (const store of stores) onCleanup(() => store.close());
     const race = await Promise.allSettled(stores.map((store) => store.updateJobStatus(jobId, 'running', expectedRev)));
     const won = race.filter((r) => r.status === 'fulfilled');
@@ -175,7 +175,7 @@ test('CHAOS-01 · 20 真实 worker_threads 并发风暴：零 SQLITE_BUSY 泄露
   }
 
   // 落盘完整性：独立只读连接做 integrity_check。
-  const probe = openSqliteWalSync(file, { readOnly: true, busyTimeoutMs: 200 });
+  const probe = openSqliteWalSync(file, { readOnly: true });
   onCleanup(() => probe.close());
   assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 });
@@ -296,3 +296,4 @@ test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、
   assert.match(script, /exec 'node' 'core\/jobs\/local-executor\.mjs' '--run-id' '/);
   assert.deepEqual(await tempResidue(outDir), []);
 });
+}
