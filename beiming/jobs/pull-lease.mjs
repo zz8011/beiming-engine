@@ -21,6 +21,10 @@ const SEGMENT = /^[A-Za-z0-9_-]{1,128}$/;
 const BEARER = /^Bearer\s+(\S+)$/i;
 const DEFAULT_MAX_BODY = 1 << 20;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_RETRIES = 0;
+const DEFAULT_RETRY_DELAY_MS = 25;
+const DEFAULT_RETRY_MAX_DELAY_MS = 250;
+const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
 
 const bad = (message, details) => new JobInterfaceError('usage.bad-argument', message, details);
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '' && !value.includes('\0');
@@ -274,7 +278,7 @@ export async function createPullLeaseServer({ queue, authToken = null, maxBodyBy
  * pull-lease/0.1 HTTP 客户端：用 Node 内置 fetch 与 AbortSignal.timeout，零外部依赖。
  * 服务端返回的非 2xx 业务错误还原为带 .code 与 .status 的 PullLeaseError；网络或超时错误原样抛出。
  */
-export function createPullLeaseClient({ baseUrl, authToken = null, workerId = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function createPullLeaseClient({ baseUrl, authToken = null, workerId = null, timeoutMs = DEFAULT_TIMEOUT_MS, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS, retryMaxDelayMs = DEFAULT_RETRY_MAX_DELAY_MS } = {}) {
   let origin;
   try {
     const parsed = new URL(baseUrl);
@@ -287,8 +291,27 @@ export function createPullLeaseClient({ baseUrl, authToken = null, workerId = nu
   if (authToken !== null && authToken !== undefined && !safeToken(authToken)) throw bad('authToken 必须是不含空白与控制字符的非空字符串或 null。');
   if (workerId !== null && workerId !== undefined && !nonEmpty(workerId)) throw bad('workerId 必须是非空字符串或 null。');
   if (!positive(timeoutMs)) throw bad('timeoutMs 必须是正安全整数。');
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) throw bad('maxRetries 必须是非负安全整数。');
+  if (!Number.isSafeInteger(retryDelayMs) || retryDelayMs < 0) throw bad('retryDelayMs 必须是非负安全整数。');
+  if (!Number.isSafeInteger(retryMaxDelayMs) || retryMaxDelayMs < 0) throw bad('retryMaxDelayMs 必须是非负安全整数。');
 
-  async function request(method, pathname, body) {
+  function parseRetryAfter(value) {
+    if (typeof value !== 'string' || value.trim() === '') return null;
+    const seconds = Number(value);
+    if (Number.isInteger(seconds) && seconds >= 0) return Math.min(seconds * 1000, retryMaxDelayMs);
+    const date = Date.parse(value);
+    if (Number.isFinite(date)) return Math.min(Math.max(0, date - Date.now()), retryMaxDelayMs);
+    return null;
+  }
+
+  function attachRetryAfter(err, response) {
+    if (err instanceof PullLeaseError) {
+      err.retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
+    }
+    return err;
+  }
+
+  async function doRequest(method, pathname, body) {
     const headers = { accept: 'application/json' };
     if (authToken) headers.authorization = `Bearer ${authToken}`;
     const init = { method, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) };
@@ -309,30 +332,73 @@ export function createPullLeaseClient({ baseUrl, authToken = null, workerId = nu
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new PullLeaseError('usage.bad-argument', `服务端返回了非 JSON 响应（HTTP ${response.status}）。`, { status: response.status });
+      throw attachRetryAfter(new PullLeaseError('usage.bad-argument', `服务端返回了非 JSON 响应（HTTP ${response.status}）。`, { status: response.status }), response);
     }
     if (!isPlainObject(parsed) || parsed.format !== PULL_LEASE_FORMAT || typeof parsed.ok !== 'boolean') {
-      throw new PullLeaseError('usage.bad-argument', `服务端响应不合 ${PULL_LEASE_FORMAT} 协议。`, { status: response.status });
+      throw attachRetryAfter(new PullLeaseError('usage.bad-argument', `服务端响应不合 ${PULL_LEASE_FORMAT} 协议。`, { status: response.status }), response);
     }
     if (!response.ok || !parsed.ok) {
       const err = isPlainObject(parsed.error) ? parsed.error : {};
       const code = isRegisteredCode(err.code) ? err.code : 'usage.bad-argument';
       const message = typeof err.message === 'string' ? err.message : `请求失败（HTTP ${response.status}）。`;
-      throw new PullLeaseError(code, message, {
+      throw attachRetryAfter(new PullLeaseError(code, message, {
         status: response.status,
         hint: typeof err.hint === 'string' ? err.hint : undefined,
         // 只透传 1 到 255 的退出码：0 不是失败，更大的数在 shell 里会被截断，都不采信，按错误码自己的前缀表来
         exitCode: Number.isInteger(parsed.exitCode) && parsed.exitCode >= 1 && parsed.exitCode <= 255 ? parsed.exitCode : exitCodeOf(code),
-      });
+      }), response);
     }
     return parsed.data;
+  }
+
+  function isTransient(err) {
+    if (err instanceof PullLeaseError) {
+      if (TRANSIENT_STATUS.has(err.status)) return true;
+      // 响应体 JSON 截断 / 协议不合也视为可重试的传输层故障
+      if (typeof err.message === 'string' && /非 JSON 响应|响应不合/.test(err.message)) return true;
+      return false;
+    }
+    if (err?.name === 'TypeError') return true;
+    const code = err?.cause?.code ?? err?.code;
+    if (['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT'].includes(code)) return true;
+    return /fetch failed|terminated|socket hang up|other side closed/i.test(String(err?.message));
+  }
+
+  function retryDelayFor(err, attempt) {
+    if (err instanceof PullLeaseError && err.status === 429 && err.retryAfterMs != null) return err.retryAfterMs;
+    return Math.min(retryDelayMs * (2 ** attempt), retryMaxDelayMs);
+  }
+
+  async function request(method, pathname, body, { idempotent = false } = {}) {
+    // 默认 maxRetries = 0：100% 保持既有行为，不重试、不包装成预算耗尽错误。
+    if (maxRetries === 0) return await doRequest(method, pathname, body);
+    let lastError;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await doRequest(method, pathname, body);
+      } catch (err) {
+        lastError = err;
+        if (!idempotent || attempt === maxRetries) break;
+        if (!isTransient(err)) break;
+        const delay = retryDelayFor(err, attempt);
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    const attempts = maxRetries + 1;
+    const exhausted = new PullLeaseError('timeout.budget', `请求在 ${attempts} 次尝试后仍失败，重试预算耗尽。`, { cause: lastError });
+    exhausted.attempts = attempts;
+    throw exhausted;
+  }
+
+  function isIdempotentEnvelope(envelope) {
+    return isPlainObject(envelope) && typeof envelope.idempotencyKey === 'string' && envelope.idempotencyKey !== '';
   }
 
   return Object.freeze({
     baseUrl: origin,
     async enqueue(envelope) {
       if (!isPlainObject(envelope)) throw bad('作业信封必须是普通对象。');
-      return request('POST', '/enqueue', envelope);
+      return request('POST', '/enqueue', envelope, { idempotent: isIdempotentEnvelope(envelope) });
     },
     async claim({ workerId: overrideWorkerId, pools, lanes, caps = [], localityGroup, leaseMs } = {}) {
       const id = overrideWorkerId ?? workerId;
@@ -345,19 +411,19 @@ export function createPullLeaseClient({ baseUrl, authToken = null, workerId = nu
       const payload = { ...fenceOf(fence), partialArtifacts };
       if (progress !== undefined) payload.progress = progress;
       if (extendMs !== undefined) payload.extendMs = extendMs;
-      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/heartbeat`, payload);
+      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/heartbeat`, payload, { idempotent: true });
     },
     async complete(leaseId, outcome = {}, fence) {
-      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/complete`, { ...fenceOf(fence), outcome });
+      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/complete`, { ...fenceOf(fence), outcome }, { idempotent: true });
     },
     async fail(leaseId, error, { retryable = false, ...fence } = {}) {
-      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/fail`, { ...fenceOf(fence), error: describeError(error), retryable: Boolean(retryable) });
+      return request('POST', `/leases/${checkSegment(leaseId, 'leaseId')}/fail`, { ...fenceOf(fence), error: describeError(error), retryable: Boolean(retryable) }, { idempotent: true });
     },
     /**
      * 查作业快照。与 QueueDriver.getJob 找不到时交回 null 不同：这里的 404 还原成 PullLeaseError（usage.bad-argument）抛出。
      */
     async getJob(jobId) {
-      return request('GET', `/jobs/${checkSegment(jobId, 'jobId')}`);
+      return request('GET', `/jobs/${checkSegment(jobId, 'jobId')}`, undefined, { idempotent: true });
     },
   });
 }

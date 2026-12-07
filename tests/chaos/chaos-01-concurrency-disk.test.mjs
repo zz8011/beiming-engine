@@ -1,7 +1,7 @@
 // AI 生成内容标识：无。
 // CHAOS-01 · 20-Concurrency SQLite WAL Storm + Atomic Temp-Cleanup & Permission Fault。
-// 覆盖：20 个独立连接同时竞争入队 / 领取 / 续租 / 乐观锁改状态 / 交回；20 路原子写风暴；
-// 只读父目录与「目标已是目录」两类磁盘故障；故障之后 LocalExecutor 仍能在可写 runDir 落盘 repro/。
+// 覆盖：20 个真实跨 isolate worker_threads 同时竞争入队 / 领取 / 续租 / 乐观锁改状态 / 交回；
+// 20 路原子写风暴；只读父目录与「目标已是目录」两类磁盘故障；故障之后 LocalExecutor 仍能在可写 runDir 落盘 repro/。
 // 不依赖浏览器、FFmpeg 或外网：三平台（Linux / macOS / Windows 2025）都能跑。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
@@ -10,14 +10,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
+import { MessageChannel, Worker, isMainThread, workerData } from 'node:worker_threads';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AtomicWriteError, atomicWriteJson, isAtomicTempName } from '../../core/foundation/atomic-fs.mjs';
-import { isSqliteBusy, openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
+import { isSqliteBusy, openSqliteWalSync, withSqliteTx } from '../../core/foundation/sqlite-runtime.mjs';
 import { createSqliteJobStore } from '../../core/jobs/sqlite-store.mjs';
 import { createLocalExecutor } from '../../core/jobs/local-executor.mjs';
 
-export const BEIMING_TEST_SERIAL = '20 连接并发风暴对事件循环卡死与墙钟耗时做上界断言';
+export const BEIMING_TEST_SERIAL = '20 路真实跨 isolate worker_threads 并发与短持锁窗口均零 SQLITE_BUSY 泄露，墙钟上界见测试内断言';
 
 const WORKERS = 20;
+const WALL_CLOCK_MS = 30_000;
 
 // 清理统一收进同一个 t.after：先按注册的逆序关句柄 / 恢复权限，最后才删目录。
 // Windows 上未释放的 SQLite 句柄或仍是 0o555 的目录会让 fs.rm 报 EBUSY / EPERM。
@@ -33,60 +37,142 @@ async function tmp(t) {
 
 const tempResidue = async (dir) => (await fs.readdir(dir)).filter(isAtomicTempName);
 
-test('CHAOS-01 · 20 并发连接风暴：零 SQLITE_BUSY 泄露、20 分片各恰好执行 1 次、epoch 单调、integrity_check ok', async (t) => {
+async function workerRun(workerDataSpec) {
+  const { file, workerIndex, port, busyTimeoutMs } = workerDataSpec;
+  const store = await createSqliteJobStore(file, { busyTimeoutMs });
+  try {
+    const workerId = `storm#${workerIndex}`;
+    const caps = { deviceClass: 'cpu', backends: ['page'], jobId: 'job_storm' };
+    const claims = new Map();
+    const leaked = [];
+
+    port.postMessage('ready');
+    await once(port, 'message');
+
+    for (;;) {
+      let claim;
+      try { claim = await store.claim(workerId, caps, 5_000); } catch (err) { leaked.push(err); break; }
+      if (!claim) break;
+      claims.set(claim.shardId, [...(claims.get(claim.shardId) ?? []), claim.epoch]);
+      try {
+        await store.heartbeat(claim.shardId, claim.epoch, 5_000, { done: 1, total: 4 });
+        await store.finish(claim.shardId, claim.epoch, { status: 'succeeded', frames: [0, 1, 2, 3] });
+      } catch (err) { leaked.push(err); break; }
+    }
+
+    port.postMessage({
+      claims: [...claims.entries()],
+      leaked: leaked.map((err) => ({ code: err?.code ?? err?.name, message: err?.message, sqliteBusy: isSqliteBusy(err) })),
+    });
+  } finally {
+    await store.close();
+    port.close();
+  }
+}
+
+async function lockWorkerRun(workerDataSpec) {
+  const { file, port, busyTimeoutMs } = workerDataSpec;
+  const handle = openSqliteWalSync(file, { busyTimeoutMs, readOnly: false });
+  try {
+    port.postMessage('ready');
+    await once(port, 'message');
+    const started = Date.now();
+    let leaked = null;
+    try {
+      await withSqliteTx(handle.db, (db) => {
+        db.exec('CREATE TABLE IF NOT EXISTS bm_lock_probe (id INTEGER PRIMARY KEY)');
+        db.prepare('INSERT INTO bm_lock_probe(id) VALUES(?)').run(started);
+      });
+    } catch (err) {
+      leaked = { code: err?.code ?? err?.name, message: err?.message, sqliteBusy: isSqliteBusy(err) };
+    }
+    port.postMessage({ elapsed: Date.now() - started, leaked });
+  } finally {
+    handle.close();
+    port.close();
+  }
+}
+
+if (!isMainThread) {
+  if (workerData.mode === 'lock') {
+    await lockWorkerRun(workerData);
+  } else {
+    await workerRun(workerData);
+  }
+}
+
+test('CHAOS-01 · 20 真实 worker_threads 并发风暴：零 SQLITE_BUSY 泄露、20 分片各恰好执行 1 次、epoch 单调、integrity_check ok', { timeout: WALL_CLOCK_MS }, async (t) => {
   const { dir, onCleanup } = await tmp(t);
   const file = path.join(dir, 'jobs.sqlite');
-  const stores = await Promise.all(Array.from({ length: WORKERS }, () => createSqliteJobStore(file, { busyTimeoutMs: 200 })));
-  for (const store of stores) onCleanup(() => store.close());
 
-  const { jobId, shardIds } = await stores[0].enqueue({
+  // 主线程先创建作业与 20 个分片，作为所有 worker 竞争的目标。
+  const seedStore = await createSqliteJobStore(file, { busyTimeoutMs: 200 });
+  onCleanup(() => seedStore.close());
+  const { jobId, shardIds } = await seedStore.enqueue({
     id: 'job_storm', filmId: 'chaos', backend: 'page', deviceClass: 'cpu',
     shards: Array.from({ length: WORKERS }, (_, i) => ({ shotId: `s${String(i).padStart(2, '0')}`, startFrame: 0, endFrame: 4, backend: 'page', deviceClass: 'cpu' })),
   });
   assert.equal(shardIds.length, WORKERS);
 
-  const caps = { deviceClass: 'cpu', backends: ['page'], jobId };
-  const claims = new Map();
-  const leaked = [];
-  const record = (err) => { leaked.push(err); };
+  const indices = Array.from({ length: WORKERS }, (_, i) => i);
+  const workers = indices.map((index) => {
+    const { port1: port, port2 } = new MessageChannel();
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { file, workerIndex: index, port: port2, busyTimeoutMs: 200 },
+      transferList: [port2],
+    });
+    const failure = once(worker, 'error').then(([err]) => { throw err; });
+    return { port, worker, receive: () => Promise.race([once(port, 'message'), failure]) };
+  });
 
-  await Promise.all(stores.map(async (store, index) => {
-    const workerId = `storm#${index}`;
-    for (;;) {
-      let claim;
-      try { claim = await store.claim(workerId, caps, 5_000); } catch (err) { record(err); return; }
-      if (!claim) return;
-      claims.set(claim.shardId, [...(claims.get(claim.shardId) ?? []), claim.epoch]);
-      try {
-        await store.heartbeat(claim.shardId, claim.epoch, 5_000, { done: 1, total: 4 });
-        await store.finish(claim.shardId, claim.epoch, { status: 'succeeded', frames: [0, 1, 2, 3] });
-      } catch (err) { record(err); return; }
+  try {
+    const ready = await Promise.all(workers.map((actor) => actor.receive()));
+    assert.ok(ready.every(([message]) => message === 'ready'));
+
+    const started = Date.now();
+    const done = workers.map((actor) => actor.receive().then(([result]) => result));
+    for (const { port } of workers) port.postMessage('go');
+    const results = await Promise.all(done);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < WALL_CLOCK_MS, `20 worker 并发风暴应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
+
+    const claims = new Map();
+    const leaked = [];
+    for (const result of results) {
+      for (const [shardId, epochs] of result.claims) {
+        claims.set(shardId, [...(claims.get(shardId) ?? []), ...epochs]);
+      }
+      leaked.push(...result.leaked);
     }
-  }));
 
-  assert.deepEqual(leaked.map((err) => `${err?.code ?? err?.name}: ${err?.message}`), [], '风暴里不允许有任何错误泄露');
-  assert.equal(leaked.filter(isSqliteBusy).length, 0, '零 SQLITE_BUSY 泄露');
+    assert.deepEqual(leaked.map((err) => `${err?.code ?? err?.name}: ${err?.message}`), [], '风暴里不允许有任何错误泄露');
+    assert.equal(leaked.filter((err) => err.sqliteBusy).length, 0, '零 SQLITE_BUSY 泄露');
 
-  // 20 个分片各恰好执行 1 次：每个分片只被领取一次，epoch 从 0 单调 +1 到 1。
-  assert.deepEqual([...claims.keys()].sort(), [...shardIds].sort());
-  for (const shardId of shardIds) assert.deepEqual(claims.get(shardId), [1], `分片 ${shardId} 必须恰好执行 1 次`);
+    // 20 个分片各恰好执行 1 次：每个分片只被领取一次，epoch 从 0 单调 +1 到 1。
+    assert.deepEqual([...claims.keys()].sort(), [...shardIds].sort());
+    for (const shardId of shardIds) assert.deepEqual(claims.get(shardId), [1], `分片 ${shardId} 必须恰好执行 1 次`);
 
-  const shards = await stores[0].listShards(jobId);
-  assert.deepEqual(shards.map((s) => s.state), Array(WORKERS).fill('succeeded'));
-  assert.deepEqual(shards.map((s) => s.epoch), Array(WORKERS).fill(1));
-  const job = await stores[0].getJob(jobId);
-  assert.equal(job.status, 'succeeded');
+    const shards = await seedStore.listShards(jobId);
+    assert.deepEqual(shards.map((s) => s.state), Array(WORKERS).fill('succeeded'));
+    assert.deepEqual(shards.map((s) => s.epoch), Array(WORKERS).fill(1));
+    const job = await seedStore.getJob(jobId);
+    assert.equal(job.status, 'succeeded');
 
-  // 乐观锁：20 个连接拿同一个 expectedRev 抢改状态，只有 1 个成功，其余全是 CONFLICT_REV，rev 严格 +1。
-  const expectedRev = job.rev;
-  const race = await Promise.allSettled(stores.map((store) => store.updateJobStatus(jobId, 'running', expectedRev)));
-  const won = race.filter((r) => r.status === 'fulfilled');
-  const lost = race.filter((r) => r.status === 'rejected');
-  assert.equal(won.length, 1, '同一 rev 只允许一个写者胜出');
-  assert.equal(lost.length, WORKERS - 1);
-  for (const r of lost) assert.equal(r.reason.code, 'CONFLICT_REV');
-  assert.equal(won[0].value.rev, expectedRev + 1, 'rev 严格单调 +1');
-  assert.equal((await stores[0].getJob(jobId)).rev, expectedRev + 1);
+    // 乐观锁：20 个连接拿同一个 expectedRev 抢改状态，只有 1 个成功，其余全是 CONFLICT_REV，rev 严格 +1。
+    const expectedRev = job.rev;
+    const stores = await Promise.all(Array.from({ length: WORKERS }, () => createSqliteJobStore(file, { busyTimeoutMs: 200 })));
+    for (const store of stores) onCleanup(() => store.close());
+    const race = await Promise.allSettled(stores.map((store) => store.updateJobStatus(jobId, 'running', expectedRev)));
+    const won = race.filter((r) => r.status === 'fulfilled');
+    const lost = race.filter((r) => r.status === 'rejected');
+    assert.equal(won.length, 1, '同一 rev 只允许一个写者胜出');
+    assert.equal(lost.length, WORKERS - 1);
+    for (const r of lost) assert.equal(r.reason.code, 'CONFLICT_REV');
+    assert.equal(won[0].value.rev, expectedRev + 1, 'rev 严格单调 +1');
+    assert.equal((await seedStore.getJob(jobId)).rev, expectedRev + 1);
+  } finally {
+    await Promise.all(workers.map(({ worker, port }) => { port.close(); return worker.terminate(); }));
+  }
 
   // 落盘完整性：独立只读连接做 integrity_check。
   const probe = openSqliteWalSync(file, { readOnly: true, busyTimeoutMs: 200 });
@@ -94,12 +180,56 @@ test('CHAOS-01 · 20 并发连接风暴：零 SQLITE_BUSY 泄露、20 分片各�
   assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 });
 
-test('CHAOS-01 · 20 并发原子写风暴：目标内容永不撕裂、0 残余临时文件', async (t) => {
+test('CHAOS-01 · 短持锁窗口：worker 在 BEGIN IMMEDIATE 阻塞期间真实消化 SQLITE_BUSY 而非空转', { timeout: WALL_CLOCK_MS }, async (t) => {
+  const { dir, onCleanup } = await tmp(t);
+  const file = path.join(dir, 'lock_probe.sqlite');
+
+  const { port1: port, port2 } = new MessageChannel();
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { file, port: port2, busyTimeoutMs: 5_000, mode: 'lock' },
+    transferList: [port2],
+  });
+  const failure = once(worker, 'error').then(([err]) => { throw err; });
+  const receive = () => Promise.race([once(port, 'message'), failure]);
+
+  try {
+    const [ready] = await receive();
+    assert.equal(ready, 'ready');
+
+    const holder = openSqliteWalSync(file, { busyTimeoutMs: 200, readOnly: false });
+    onCleanup(() => holder.close());
+    holder.db.exec('BEGIN IMMEDIATE');
+
+    const started = Date.now();
+    const lockMs = 40;
+    port.postMessage('go');
+    await delay(lockMs);
+    holder.db.exec('ROLLBACK');
+
+    const [result] = await receive();
+    const elapsed = Date.now() - started;
+    assert.equal(result.leaked, null, `worker 不应泄露 SQLITE_BUSY 错误：${JSON.stringify(result.leaked)}`);
+    assert.ok(result.elapsed >= lockMs, `worker 应至少等待锁窗口 ${lockMs}ms，实际 ${result.elapsed}ms`);
+    assert.ok(elapsed < WALL_CLOCK_MS, `短持锁窗口测试应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
+  } finally {
+    port.close();
+    await worker.terminate();
+  }
+
+  const probe = openSqliteWalSync(file, { readOnly: true, busyTimeoutMs: 200 });
+  onCleanup(() => probe.close());
+  assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+});
+
+test('CHAOS-01 · 20 并发原子写风暴：目标内容永不撕裂、0 残余临时文件', { timeout: WALL_CLOCK_MS }, async (t) => {
   const { dir } = await tmp(t);
   const target = path.join(dir, 'storm.json');
   const payloads = Array.from({ length: WORKERS }, (_, i) => ({ writer: i, blob: 'x'.repeat(20_000), nested: { i, list: [i, i + 1, i + 2] } }));
 
+  const started = Date.now();
   await Promise.all(payloads.map((payload) => atomicWriteJson(target, payload)));
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < WALL_CLOCK_MS, `20 并发原子写应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
 
   const text = await fs.readFile(target, 'utf8');
   const parsed = JSON.parse(text); // 撕裂的 JSON 在这里就会抛
@@ -112,7 +242,7 @@ test('CHAOS-01 · 20 并发原子写风暴：目标内容永不撕裂、0 残余
   assert.deepEqual(await tempResidue(dir), [], '原子写结束后不允许残留临时文件');
 });
 
-test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、0 残余临时文件，恢复后 LocalExecutor 仍能在可写 runDir 落盘 repro/', async (t) => {
+test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、0 残余临时文件，故障真实传播后 LocalExecutor 仍能在可写 runDir 落盘 repro/', { timeout: WALL_CLOCK_MS }, async (t) => {
   const { dir, onCleanup } = await tmp(t);
 
   // 故障一：非 root 的 POSIX 进程在只读父目录中创建文件必须失败。
@@ -151,7 +281,11 @@ test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、
   const backends = new Map([['page', { deviceClass: 'cpu', async open() { throw new Error('注入的渲染故障'); } }]]);
   const executor = createLocalExecutor({ backends, concurrency: 2 });
   const plan = { id: 'plan_chaos', lockHash: null, shots: [{ id: 's01', in: 0, out: 4, backend: 'page' }] };
+
+  const started = Date.now();
   await assert.rejects(() => executor.execute(plan, { outDir }), /注入的渲染故障/);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < WALL_CLOCK_MS, `LocalExecutor 故障降级应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
 
   const runs = await fs.readdir(path.join(outDir, 'runs'));
   assert.equal(runs.length, 1, '一次失败的执行恰好留下一个 run');

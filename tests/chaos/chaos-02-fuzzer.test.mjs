@@ -55,24 +55,30 @@ test('CHAOS-02 · 极端帧数：1 与 1000000 确定性展开不爆内存，0 /
   }
 });
 
-test('CHAOS-02 · 奇数与非法分辨率：奇数尺寸不越界崩溃，非正尺寸必拒收', () => {
+test('CHAOS-02 · 奇数与非法分辨率：奇数尺寸默认走 SIMD128 热路径并与标量逐元素一致，非正尺寸必拒收', () => {
   const odd = [[1, 1], [3, 5], [1921, 1081]];
   for (const [width, height] of odd) {
     // 编译器按契约只收正偶数像素：奇数尺寸在这里就要被规范拒绝。
     assert.throws(() => compileFilmIR(spec({ output: { size: [width, height], fps: '24/1', frames: 24 } })),
       (err) => assertCanonical(err, `/output/size/${width % 2 ? 0 : 1}`), `${width}x${height} 必须被编译器拒收`);
-    // 合成层：奇数尺寸是合法像素数，必须完整跑完、不越界、不产生非有限值。
+    // 合成层：奇数尺寸是合法像素数，默认走 SIMD128 热路径，与标量参考实现逐元素一致。
     const pixels = width * height;
     const base = new Float32Array(pixels * 4).fill(0.5);
     const layer = new Float32Array(pixels * 4).fill(0.25);
-    const out = alphaOver(base, layer, new Float32Array(pixels * 4), { simd: false });
-    assert.equal(out.length, pixels * 4);
-    assert.ok(out.every(Number.isFinite), `${width}x${height} 的输出必须全部有限`);
+    const simdOut = alphaOver(base, layer, new Float32Array(pixels * 4));
+    const scalarOut = alphaOver(base, layer, new Float32Array(pixels * 4), { simd: false });
+    assert.equal(simdOut.length, pixels * 4);
+    assert.equal(scalarOut.length, pixels * 4);
+    assert.ok(simdOut.every(Number.isFinite), `${width}x${height} 的 SIMD 输出必须全部有限`);
+    assert.ok(scalarOut.every(Number.isFinite), `${width}x${height} 的标量输出必须全部有限`);
+    for (let i = 0; i < simdOut.length; i += 1) {
+      assert.ok(Math.abs(simdOut[i] - scalarOut[i]) <= 1e-6, `${width}x${height} 第 ${i} 通道 SIMD ${simdOut[i]} 与标量 ${scalarOut[i]} 偏差超过 1e-6`);
+    }
     // 流式封装参数：奇数尺寸对 rgb24 合法，对 yuv420p 必须拒收。
     assert.equal(rawVideoInputArgs({ width, height, fps: '24/1', pixFmt: 'rgb24' }).length > 0, true);
     assert.throws(() => rawVideoInputArgs({ width, height, fps: '24/1', pixFmt: 'yuv420p' }), /整数倍/);
   }
-  for (const [width, height] of [[0, 1080], [-1920, 1080]]) {
+  for (const [width, height] of [[0, 1080], [-1920, 1080], [1920, 0], [1920, -2]]) {
     assert.throws(() => compileFilmIR(spec({ output: { size: [width, height], fps: '24/1', frames: 24 } })),
       (err) => assertCanonical(err, `/output/size/${width <= 0 ? 0 : 1}`), `${width}x${height} 必须被编译器拒收`);
     assert.throws(() => rawVideoInputArgs({ width, height, fps: '24/1', pixFmt: 'rgba' }), /正整数/, `${width}x${height} 必须被拒收`);
@@ -81,7 +87,7 @@ test('CHAOS-02 · 奇数与非法分辨率：奇数尺寸不越界崩溃，非�
 
 test('CHAOS-02 · 中文 / 空格 / 特殊字符路径：原子写、SQLite WAL、作业存储与复现包全部跑通，repro.sh 正确 shell-quote', async (t) => {
   const { dir, onCleanup } = await tmp(t);
-  const runDir = path.join(dir, '中文 路径', '分镜 01 (测试)', 'run_数据');
+  const runDir = path.join(dir, '中文 路径', "分镜 01 (测试) '$;", 'run_数据');
   await fs.mkdir(runDir, { recursive: true });
 
   const jsonTarget = path.join(runDir, '计划 (v1).json');
@@ -102,7 +108,7 @@ test('CHAOS-02 · 中文 / 空格 / 特殊字符路径：原子写、SQLite WAL�
   await store.finish(claim.shardId, claim.epoch, { status: 'succeeded', frames: [0, 1, 2, 3] });
   assert.equal((await store.getJob(jobId)).status, 'succeeded');
 
-  const cwd = '中文 路径/分镜 01 (测试)/run_数据';
+  const cwd = "中文 路径/分镜 01 (测试) '$;/run_数据";
   const bundle = await writeReproBundle(runDir, {
     runId: 'run_数据', ir: { id: 'chaos' }, lock: { lockHash: null }, env: { BEIMING_TEST: '1' },
     argv: ['node', 'core/jobs/local-executor.mjs', '--run-id', 'run_数据'], cwd,
@@ -112,6 +118,8 @@ test('CHAOS-02 · 中文 / 空格 / 特殊字符路径：原子写、SQLite WAL�
   // 脚本从 repro/ 出发回到仓库根（rootUp 默认 '../..'，加上 repro/ 自身一层 = '../../..'），再进入记录的工作目录。
   assert.ok(script.includes(shellQuote(path.posix.join('../../..', cwd))), '工作目录必须完整出现在单引号字面量里，不能被截断');
   assert.ok(script.includes("exec 'node' 'core/jobs/local-executor.mjs' '--run-id' 'run_数据'"), 'argv 必须逐项 shell-quote');
+  // 含 shell 元字符的路径必须被单引号完整包住，不能泄漏到 shell 解析层。
+  assert.ok(script.includes("'$;"), '单引号、美元符、分号必须完整出现在 shell-quote 内');
   assert.ok(!script.includes('\u0000'));
   assert.deepEqual((await fs.readdir(runDir)).filter(isAtomicTempName), []);
 });
@@ -175,18 +183,18 @@ test('CHAOS-02 · 截断 / 损坏 / 非 48 kHz WAV 与极端母带输入：安�
   });
 });
 
-test('CHAOS-02 · 事件引用环：自环 / 双节点环 / 三节点环 / 32+ 层深链必抛规范环错误，零栈溢出', () => {
+test('CHAOS-02 · 事件引用环：自环 / 双节点环 / 三节点环 / 32+ 层深链必抛精确 INVALID_EVENT_CYCLE 规范错误，零栈溢出', () => {
   const shots = [{ id: 'intro', in: 0, out: 24 }];
   const cyc = (events) => {
     assert.throws(() => resolveEvents(events, shots, '24/1'), (err) => {
       assert.ok(err instanceof CoreError, `期望 CoreError，实际 ${err?.name}`);
-      assert.ok(['INVALID_EVENT_CYCLE', 'INVALID_VALUE'].includes(err.code), `意外的错误码 ${err.code}`);
+      assert.equal(err.code, 'INVALID_EVENT_CYCLE', `意外的错误码 ${err.code}`);
       assert.match(err.path, /^\/events\/\d+\/at$/);
       return true;
     });
     assert.throws(() => compileFilmIR(spec({ events })), (err) => {
       assert.ok(err instanceof CoreError);
-      assert.ok(['INVALID_EVENT_CYCLE', 'INVALID_VALUE'].includes(err.code));
+      assert.equal(err.code, 'INVALID_EVENT_CYCLE', `意外的错误码 ${err.code}`);
       return true;
     });
   };
