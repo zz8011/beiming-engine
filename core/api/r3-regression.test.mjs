@@ -825,3 +825,124 @@ test('R4 P2-1 diff 检测 sampleRate 差异 + P3-1 .mov/.m4v faststart + P3-3 be
     assert.ok(res.inspection.specs.boxes.includes('ftyp'));
   }
 });
+
+// ── Line B0：core/api 可插拔 executor / createExecutor 注入 ──
+function extPacket(frame, w, h) {
+  const pixels = new Uint8Array(w * h * 4);
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = (40 + frame * 15) & 0xff;
+    pixels[i + 1] = 120;
+    pixels[i + 2] = 200;
+    pixels[i + 3] = 255;
+  }
+  return { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels };
+}
+
+function extSha(frame, w, h) {
+  return createHash('sha256').update(extPacket(frame, w, h).pixels).digest('hex');
+}
+
+test('B0-1 注入异构 gpu+cpu 外部 executor：乱序到帧仍按 0,1,2,3 有序投递且 sha256 正确', async () => {
+  const gpuBe = makeSolidBackend('gpu_ext', 'gpu');
+  const cpuBe = makeSolidBackend('cpu_ext', 'cpu');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [gpuBe, cpuBe] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 4 },
+    shots: [
+      { id: 's0', in: 0, out: 2, backend: 'gpu_ext', module: 'm0.mjs', colorRef: 'srgb' },
+      { id: 's1', in: 2, out: 4, backend: 'cpu_ext', module: 'm1.mjs', colorRef: 'srgb' },
+    ],
+  });
+  const seenExecOpts = [];
+  const executor = {
+    async execute(plan, execOpts) {
+      seenExecOpts.push(execOpts);
+      // 方式 A：经注入的 backends 渲染，乱序先出帧 2 再出帧 0（cpu 与 gpu 混合完成）
+      for (const frame of [2, 0]) {
+        const shot = plan.shots.find((s) => frame >= s.in && frame < s.out);
+        const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: plan.output });
+        await session.renderFrame(frame);
+        await session.close();
+      }
+      // 方式 B：远端 worker 自己从 CAS 拉回字节，未过 renderFrame 的帧 3、1 直接带回
+      const [w, h] = plan.output.size;
+      return { mode: 'remote-cluster', frames: [extPacket(3, w, h), extPacket(1, w, h)] };
+    },
+  };
+  const delivered = [];
+  const rendered = await render(spec, {
+    backendRegistry: reg,
+    keepFrames: true,
+    executor,
+    onPacket: (pkt) => delivered.push({ frame: pkt.frame, sha256: createHash('sha256').update(pkt.pixels).digest('hex') }),
+  });
+  assert.deepEqual(delivered.map((d) => d.frame), [0, 1, 2, 3]);
+  assert.deepEqual(rendered.frames.map((f) => f.frame), [0, 1, 2, 3]);
+  for (const f of rendered.frames) {
+    assert.equal(f.sha256, extSha(f.frame, 16, 16), `帧 ${f.frame} 的 sha256 不符`);
+    assert.equal(createHash('sha256').update(f.pixels).digest('hex'), f.sha256);
+  }
+  assert.deepEqual(delivered.map((d) => d.sha256), rendered.frames.map((f) => f.sha256));
+  assert.equal(seenExecOpts.length, 1);
+  assert.equal(typeof seenExecOpts[0].backends?.get, 'function');
+  assert.equal(typeof seenExecOpts[0].outDir, 'string');
+  assert.equal(typeof seenExecOpts[0].jobId, 'string');
+});
+
+test('B0-2 createExecutor 工厂收到 { backends, jobStore, concurrency, envSnapshot, logger } 并跑通 render()/preview()', async () => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({ output: { size: [16, 16], fps: '24/1', frames: 8 } });
+  const ctxs = [];
+  const createExecutor = (ctx) => {
+    ctxs.push(ctx);
+    return {
+      async execute(plan) {
+        const [w, h] = plan.output.size;
+        const frames = plan.shots.flatMap((s) => Array.from({ length: s.out - s.in }, (_, i) => extPacket(s.in + i, w, h)));
+        return { mode: 'factory', frames };
+      },
+    };
+  };
+  const rendered = await render(spec, { backendRegistry: reg, keepFrames: true, createExecutor });
+  assert.deepEqual(rendered.frames.map((f) => f.frame), [0, 1, 2, 3, 4, 5, 6, 7]);
+  for (const f of rendered.frames) assert.equal(f.sha256, extSha(f.frame, 16, 16));
+  assert.equal(ctxs.length, 1);
+  const ctx = ctxs[0];
+  assert.equal(typeof ctx.backends?.get, 'function');
+  assert.ok(ctx.jobStore, 'createExecutor 必须收到 jobStore');
+  assert.equal(ctx.concurrency, 1);
+  assert.deepEqual(ctx.envSnapshot, {});
+  assert.equal(typeof ctx.logger?.error, 'function');
+
+  const prev = await preview(spec, { frames: 2, scale: 0.5, backendRegistry: reg, createExecutor });
+  assert.deepEqual(prev.frames.map((f) => f.frame), [0, 7]);
+  for (const f of prev.frames) {
+    assert.equal(f.sha256, extSha(f.frame, 8, 8));
+    assert.equal(createHash('sha256').update(f.pixels).digest('hex'), f.sha256);
+  }
+  assert.equal(ctxs.length, 2);
+  assert.equal(ctxs[1].concurrency, 1);
+});
+
+test('B0-3 Fail-Closed：executor 与 createExecutor 同时传入 / 无 execute / 工厂返回无效对象 均抛 INVALID_ARGUMENT', async () => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec();
+  const validExecutor = { async execute() { return { frames: [] }; } };
+  const cases = [
+    { name: '同时传入 executor 与 createExecutor', opts: { executor: validExecutor, createExecutor: () => validExecutor }, path: '/options/executor' },
+    { name: 'executor 缺 execute 方法', opts: { executor: { run() {} } }, path: '/options/executor' },
+    { name: 'executor 不是对象', opts: { executor: 'nope' }, path: '/options/executor' },
+    { name: 'createExecutor 返回无效对象', opts: { createExecutor: () => ({}) }, path: '/options/executor' },
+    { name: 'createExecutor 不是函数', opts: { createExecutor: 'nope' }, path: '/options/createExecutor' },
+  ];
+  for (const c of cases) {
+    await assert.rejects(
+      () => render(spec, { backendRegistry: reg, ...c.opts }),
+      (err) => {
+        assert.equal(err.code, 'INVALID_ARGUMENT', `${c.name}: ${err.message}`);
+        assert.equal(err.path, c.path, `${c.name}: ${err.message}`);
+        return true;
+      },
+    );
+  }
+});
