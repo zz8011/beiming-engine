@@ -47,7 +47,7 @@ export const RENDER_LEGS = [
   leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
-  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
+  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
   leg('tests-audio', { only: ['audio'], ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
 ];
@@ -147,14 +147,14 @@ export function isGoldenPixelPath(p) {
 // 不在表里的代码路径一律全量：根配置、工作流、共享脚本、tests/ 下的非测试文件、未知目录，以及 engine/ 整个目录——有跨引用或不确定就 Fail-Closed。
 // engine/ 不进表有两个原因：页面在浏览器里加载这些模块，引用图看不到；engine/audio/ 还被出片链以 python -m engine.audio.voice / engine.audio.qa 调用，
 // tests/native、tests/offscreen、tests/style、beiming/jobs 的测试都会跑到它（ci-plan.test.mjs 按引用图算出来 12 个域）。
-const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'style', 'tools'];
+const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
   'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
-  'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/foundation/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
+  'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
   'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style'], golden: false },
   'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false },
