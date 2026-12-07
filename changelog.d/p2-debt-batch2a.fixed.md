@@ -1,0 +1,1 @@
+- 加固 `tools/standalone/build.mjs` 离线打包器：模块与脚本改用 Acorn AST 解析，资源根收敛到封闭白名单，产物内联 CSP，并补上真实 Chromium 回环零外联金丝雀。
