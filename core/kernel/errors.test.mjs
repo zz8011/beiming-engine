@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CANONICAL_ERROR_TABLE, CoreError, createCoreError, formatErrorEnvelope, levenshtein, mapCanonicalErrorCode, mapLegacyErrorCode, suggestField } from './errors.mjs';
+import { CANONICAL_ERROR_TABLE, CoreError, copyJson, createCoreError, formatErrorEnvelope, levenshtein, mapCanonicalErrorCode, mapLegacyErrorCode, suggestField } from './errors.mjs';
 
 const mappings = [
   ['INVALID_FPS', 'contract.bad-value', 400, 2, 'INVALID_ARGUMENT'],
@@ -26,7 +26,7 @@ for (const [code, legacyCode, httpStatus, exitCode, representative = code] of ma
 
 test('映射表不可修改，未知码和继承键均归为内部异常', () => {
   assert.ok(Object.isFrozen(CANONICAL_ERROR_TABLE.AUTH_MISSING));
-  for (const value of ['constructor', 'toString', 'not-registered', null]) {
+  for (const value of ['constructor', 'toString', 'not-registered', 'ENV_*', 'INVALID_*', 'VERIFY_*', 'TIMEOUT_*', null]) {
     assert.equal(mapLegacyErrorCode(value).httpStatus, 500);
     assert.equal(mapCanonicalErrorCode(value).legacyCode, 'internal.bug');
   }
@@ -63,4 +63,30 @@ test('诊断递归脱敏，安全读取自有数据，支持循环和 BigInt', (
   assert.equal({}.leak, undefined);
   const sensitive = createCoreError({ path: '/nested/token', received: 'opaque', fix: [{ op: 'replace', path: '/nested/token', value: 'opaque' }] });
   assert.doesNotMatch(JSON.stringify(sensitive), /opaque/);
+});
+
+test('凭据路径按指针分段判断，实参与补丁目标分别脱敏', () => {
+  for (const target of ['/authHeader', '/signing_key/raw', '/my_key/0', '/escaped~1name~0_key/child']) {
+    const fix = [{ op: 'replace', path: target, value: { raw: 'opaque' } }];
+    assert.equal(createCoreError({ path: target, received: 'opaque' }).received, '[已脱敏]');
+    const error = createCoreError({ path: '/public', received: 'visible', fix });
+    assert.equal(error.received, 'visible');
+    assert.deepEqual(error.fix, [{ op: 'replace', path: target, value: '[已脱敏]' }]);
+    assert.deepEqual(fix[0].value, { raw: 'opaque' });
+  }
+});
+
+test('诊断文本中的鉴权头、Bearer 字面量及模板在所有出口脱敏', () => {
+  for (const value of ['authHeader: opaque value', JSON.stringify({ authHeader: 'an opaque value' }),
+    'Bearer opaque', '{{opaque_AUTHHEADER}}', '{{opaque_signing_key}}']) {
+    const error = createCoreError({ path: `/detail/${value}`, message: value, received: value });
+    assert.doesNotMatch(JSON.stringify(error), /opaque/);
+    assert.doesNotMatch(createCoreError({ received: value }).received, /opaque/);
+  }
+});
+
+test('JSON 可复制 32 层容器，超深时给出首个越界位置', () => {
+  const wrapped = depth => Array.from({ length: depth }).reduce(value => [value], 1);
+  assert.deepEqual(copyJson(wrapped(32)), wrapped(32));
+  assert.throws(() => copyJson(wrapped(10000)), { name: 'CoreError', code: 'INVALID_VALUE', path: '/0'.repeat(32) });
 });

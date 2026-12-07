@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { openSqliteWalSync } from '../foundation/sqlite-runtime.mjs';
 import { CoreError } from './errors.mjs';
 import { adaptClusterExecutor, adaptJobStore, createBuiltinMitPackProvider, createPackProviderRegistry, createRenderBackendRegistry,
   validateClaimedShard, validateClusterExecutor, validateFramePacket, validateJobStore, validatePackProvider, validateRenderBackend } from './spi.mjs';
@@ -21,6 +22,15 @@ test('后端注册、检索、注销与实例隔离', async () => {
   assert.ok(a.unregister(backend.id));
   assert.equal(a.get(backend.id), undefined);
   assert.throws(() => validateRenderBackend({ ...backend, capabilities: { aov: [null] } }), CoreError);
+});
+
+test('内置占位符可被首次真实实现替换，真实实现重名仍报错', () => {
+  const page = { ...backend, id: 'page' };
+  const registry = createRenderBackendRegistry({ backends: [page] });
+  assert.equal(registry.get('page'), page);
+  assert.equal(registry.list().length, 4);
+  assert.throws(() => registry.register({ ...page }), CoreError);
+  assert.throws(() => createRenderBackendRegistry({ backends: [page, { ...page }] }), CoreError);
 });
 
 test('五个 MIT 积木可按全部查询条件组合筛选', async () => {
@@ -65,6 +75,24 @@ test('FramePacket 零拷贝接受三种内存格式与 AOV', () => {
   }
 });
 
+test('每种 AOV 都要求正确的元素类型与分量数，自定义层按整像素打包', () => {
+  const check = (key, plane) => validateFramePacket({ ...packet(), aux: new Map([[key, plane]]) });
+  for (const [key, Type, length] of [['depth', Float32Array, 4], ['normal', Float32Array, 12], ['motion', Float32Array, 8], ['objectId', Uint32Array, 4]]) {
+    const otherType = Type === Float32Array ? Uint32Array : Float32Array;
+    const error = { name: 'CoreError', path: `/aux/${key}` };
+    const plane = new Type(length);
+    assert.equal(check(key, plane).aux.get(key), plane);
+    assert.throws(() => check(key, new otherType(length)), error);
+    assert.throws(() => check(key, new Type(0)), error);
+    assert.throws(() => check(key, new Type(length + 4)), error);
+  }
+  for (const Type of [Float32Array, Uint32Array]) {
+    for (const length of [4, 8, 12]) check('custom', new Type(length));
+    for (const length of [0, 3, 5]) assert.throws(() => check('custom', new Type(length)), CoreError);
+  }
+  assert.throws(() => check('custom', new Uint8Array(4)), CoreError);
+});
+
 test('作业与执行器适配保留接收者、空队列、错误及所有分片字段', async () => {
   assert.equal(validateJobStore(store), store);
   const adapted = adaptJobStore(store);
@@ -85,14 +113,35 @@ test('作业与执行器适配保留接收者、空队列、错误及所有分�
   assert.throws(() => validateClusterExecutor({ ...exec, mode: 'invalid' }), CoreError);
 });
 
-test('注册表接受类方法，并拒绝从非类原型继承的契约', () => {
+test('SQLite 作业存储可校验和适配，调用保留数据库接收者', async t => {
+  const { db, close } = openSqliteWalSync(':memory:');
+  t.after(close);
+  const sqliteStore = { ...store, db, enqueue() { return this.db.prepare('SELECT 1 AS n').get().n; } };
+  for (const handle of [sqliteStore, Object.create(sqliteStore)]) {
+    assert.equal(validateJobStore(handle), handle);
+    const adapted = adaptJobStore(handle);
+    assert.equal(adapted.enqueue(), 1);
+    assert.equal(await adapted.claim(), shard);
+  }
+});
+
+test('后端支持类方法、只读属性、内部缓存与原型委托', () => {
   class Backend {
-    id = 'class-backend';
-    deviceClass = 'cpu';
+    cache = new Map([[0, true]]);
+    get id() { return 'class-backend'; }
+    get deviceClass() { return 'cpu'; }
+    get capabilities() { return { aov: ['depth'] }; }
     async open() {}
   }
-  assert.ok(validateRenderBackend(new Backend()) instanceof Backend);
-  assert.throws(() => validateRenderBackend(Object.create(backend)), CoreError);
+  const instance = new Backend();
+  for (const plugin of [instance, Object.create(instance), Object.create(backend)]) {
+    assert.equal(validateRenderBackend(plugin), plugin);
+    assert.equal(createRenderBackendRegistry({ backends: [plugin] }).get(plugin.id), plugin);
+  }
+  for (const key of ['open', 'id', 'deviceClass', 'capabilities']) {
+    const proto = Object.defineProperty({ ...backend }, key, { get() { throw new Error('不可读取'); } });
+    assert.throws(() => validateRenderBackend(Object.create(proto)), { name: 'CoreError', code: 'INVALID_SPI', path: `/${key}` });
+  }
   assert.throws(() => validateFramePacket(Object.create(packet())), CoreError);
 });
 
@@ -101,8 +150,12 @@ for (const key of ['__proto__', 'constructor', 'prototype']) {
     const nested = { extra: [{ [key]: {} }] };
     for (const [validate, value] of [[validateRenderBackend, backend], [validatePackProvider, createBuiltinMitPackProvider()],
       [validateJobStore, store], [validateClaimedShard, shard], [validateClusterExecutor, adaptClusterExecutor('local', async () => {})], [validateFramePacket, packet()]]) {
+      assert.throws(() => validate({ ...value, [key]: {} }), CoreError);
+    }
+    for (const [validate, value] of [[validateClaimedShard, shard], [validateFramePacket, packet()]]) {
       assert.throws(() => validate({ ...value, ...nested }), CoreError);
     }
+    await assert.rejects(createBuiltinMitPackProvider().search(nested), CoreError);
     assert.throws(() => validateFramePacket({ ...packet(), aux: new Map([[key, new Float32Array(4)]]) }), CoreError);
     await assert.rejects(createBuiltinMitPackProvider().resolve('mit/solid-bg@1', { backend: 'page', overrides: nested }), CoreError);
   });

@@ -54,6 +54,45 @@ test('动态后端只从传入注册表解析', () => {
   assert.throws(() => compileFilmIR(ir), CoreError);
 });
 
+test('未知后端的修复取自当前注册表', () => {
+  const ir = minimal();
+  ir.shots[0].backend = 'custm-ray';
+  const backends = createRenderBackendRegistry({ builtins: false, backends: [{ id: 'custom-ray', deviceClass: 'gpu', open() {} }] });
+  assert.throws(() => compileFilmIR(ir, { backends }), error => {
+    assert.equal(error.didYouMean, 'custom-ray');
+    assert.deepEqual(error.fix, [{ op: 'replace', path: '/shots/0/backend', value: 'custom-ray' }]);
+    ir.shots[0].backend = error.fix[0].value;
+    assert.equal(compileFilmIR(ir, { backends }).shots[0].backend, 'custom-ray');
+    return true;
+  });
+});
+
+test('编译选项和独立事件入口返回带路径的 CoreError', () => {
+  const ir = minimal();
+  const bad = path => ({ name: 'CoreError', path });
+  for (const opts of [null, 7, 'x', []]) assert.throws(() => compileFilmIR(ir, opts), bad('/opts'));
+  for (const backends of [null, 1, [], {}, { has: true }, new Set(['page'])]) {
+    assert.throws(() => compileFilmIR(ir, { backends }), bad('/opts/backends'));
+  }
+  for (const shots of [null, {}, []]) assert.throws(() => resolveEvents([], shots, 24), bad('/shots'));
+  for (const shot of [null, 3, 'shot']) assert.throws(() => resolveEvents([], [shot], 24), bad('/shots/0'));
+  assert.throws(() => resolveEvents([], [{ in: 0, out: -1 }], 24), bad('/shots/0/out'));
+  assert.throws(() => resolveEvents([], [{ in: 2, out: 4 }], 24), bad('/shots/0/in'));
+  for (const fps of [null, '0/1', '24/0', 1.5, {}, { num: 2n, den: -1n }]) {
+    assert.throws(() => resolveEvents([], ir.shots, fps), { ...bad('/fps'), code: 'INVALID_FPS' });
+  }
+  for (const fps of [NaN, Infinity, -Infinity]) {
+    ir.output.fps = fps;
+    assert.throws(() => compileFilmIR(ir), { ...bad('/output/fps'), code: 'INVALID_FPS', received: String(fps) });
+  }
+});
+
+test('积木引用要求版本前有首尾无空白的名称', () => {
+  for (const ref of ['   @1', ' mit/title@1', 'mit/title @1', '@1']) {
+    invalid(ir => { ir.shots[0].packs = [{ as: 'title', ref }]; }, '/shots/0/packs/0/ref');
+  }
+});
+
 test('三级命名空间原样保留、深复制并冻结，用户输入仍可修改', () => {
   const ir = minimal();
   const ext = { 'vendor.tool': { nested: [1, '二', { ok: true }] }, acme: {} };
@@ -154,7 +193,7 @@ test('前向事件引用、切点偏移、子帧和全片音轨在同一 48 kHz 
   ir.audio = { mode: 'track', tracks: [{ path: 'sound.wav', atFrame: 23, gainDb: 3, bus: 'music' }] };
   const plan = compileFilmIR(ir);
   assert.deepEqual(plan.events.map(e => [e.frame, e.sub]), [[25, 0.25], [23, 0.25], [47, 0]]);
-  for (const { frame, sub, sampleIndex } of plan.events) assert.ok(Math.abs((frame + sub) * 48000 * 1001 / 30000 - Number(sampleIndex)) < 1);
+  for (const { frame, sub, sampleIndex } of plan.events) assert.ok(Math.abs((frame + sub) * 48000 * 1001 / 30000 - Number(sampleIndex)) <= 0.5);
   assert.equal(plan.audioPlan.tracks[0].sampleIndex, 36837n);
   assert.deepEqual(resolveEvents(ir.events, ir.shots, ir.output.fps), plan.events);
 });
@@ -174,6 +213,21 @@ test('事件拒绝悬空引用、越界、非法相位和重复标识', () => {
   for (const at of ['event(missing)', 'cut(3)', 'cut(0)-1', 48, '0.5', 1.5]) invalid(ir => { ir.events = [{ id: 'a', at }]; }, '/events/0/at');
   invalid(ir => { ir.events = [{ id: 'a', at: 0, sub: 1 }]; }, '/events/0/sub');
   invalid(ir => { ir.events = [{ id: 'a', at: 0 }, { id: 'a', at: 1 }]; }, '/events/1/id');
+});
+
+test('样本下半格舍去，半格和上半格进位', () => {
+  const shots = [{ in: 0, out: 2 }];
+  const events = [0.25, 0.5, 0.75].map(sub => ({ id: String(sub), at: 1, sub }));
+  assert.deepEqual(resolveEvents(events, shots, 48000).map(e => e.sampleIndex), [1n, 2n, 2n]);
+});
+
+test('内容锁忽略未定义对象键，并将等价帧率约分', () => {
+  const ir = minimal(), plan = compileFilmIR(ir);
+  ir.output.fps = '48/2';
+  assert.equal(compileFilmIR(ir).lockHash, plan.lockHash);
+  assert.equal(computeIrLockHash({ ...plan, output: { ...ir.output, colorSpace: 'bt709', missing: undefined } }), plan.lockHash);
+  ir.output.fps = '48/1';
+  assert.notEqual(compileFilmIR(ir).lockHash, plan.lockHash);
 });
 
 test('超长时间轴和极慢帧率保持 BigInt 单次舍入', () => {

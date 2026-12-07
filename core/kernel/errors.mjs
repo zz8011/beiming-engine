@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { SECRET_KEY, redactText } from '../foundation/redact-json.mjs';
+import { SECRET_KEY, redactJsonText, redactText } from '../foundation/redact-json.mjs';
 
 const row = (code, httpStatus, exitCode, legacyCode) => Object.freeze({ code, httpStatus, exitCode, legacyCode });
 export const CANONICAL_ERROR_TABLE = Object.freeze(Object.fromEntries([
@@ -20,7 +20,7 @@ export const CANONICAL_ERROR_TABLE = Object.freeze(Object.fromEntries([
 ].map(entry => [entry.code, entry])));
 
 export function mapCanonicalErrorCode(code) {
-  if (typeof code === 'string' && Object.hasOwn(CANONICAL_ERROR_TABLE, code)) return CANONICAL_ERROR_TABLE[code];
+  if (typeof code === 'string' && !code.includes('*') && Object.hasOwn(CANONICAL_ERROR_TABLE, code)) return CANONICAL_ERROR_TABLE[code];
   const match = typeof code === 'string' && /^(INVALID|ENV|VERIFY|TIMEOUT)_([A-Z0-9]+(?:_[A-Z0-9]+)*)$/.exec(code);
   if (!match) return CANONICAL_ERROR_TABLE.INTERNAL_BUG;
   const family = CANONICAL_ERROR_TABLE[`${match[1]}_*`];
@@ -71,9 +71,21 @@ export const unsafeKey = key => key === '__proto__' || key === 'constructor' || 
 export const pointer = (path, key) => `${path}/${String(key).replaceAll('~', '~0').replaceAll('/', '~1')}`;
 export const plainRecord = value => value !== null && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
 const masked = '[已脱敏]';
+const authHeader = /authheader/i;
+const sensitiveKey = key => SECRET_KEY.test(key) || authHeader.test(key);
+function isSensitivePath(pointerPath) {
+  return pointerPath.split('/').some(segment => sensitiveKey(segment.replaceAll('~1', '/').replaceAll('~0', '~')));
+}
+
+function printableText(value) {
+  const templates = value.replace(/\{\{([^{}]*)\}\}/g, (match, key) => sensitiveKey(key.trim()) ? masked : match);
+  const json = redactJsonText(templates, authHeader);
+  return redactText(json).replace(/(\bauthHeader[ \t]*[=:][ \t]*)[^\r\n]*/gi, `$1${masked}`);
+}
+
 function printable(value, path = '', ancestors = new Set()) {
-  if (SECRET_KEY.test(path) || /authHeader/i.test(path)) return masked;
-  if (typeof value === 'string') return redactText(value).replace(/\{\{[^{}]*(?:passw(?:or)?d|token|secret|authorization)[^{}]*\}\}/gi, masked);
+  if (isSensitivePath(path)) return masked;
+  if (typeof value === 'string') return printableText(value);
   if (typeof value === 'bigint') return String(value);
   if (value === null || typeof value !== 'object') return ['number', 'boolean'].includes(typeof value) ? value : null;
   if (ancestors.has(value) || ancestors.size >= 32 || ArrayBuffer.isView(value)) return '[省略]';
@@ -97,12 +109,16 @@ export class CoreError extends Error {
     super(printable(own('message') ?? `${path || '/'} 需要${typeof expected === 'string' ? expected : JSON.stringify(expected)}`));
     this.name = 'CoreError';
     Object.assign(this, mapping, {
-      path, received: printable(own('received'), path), expected,
+      path: printableText(path), received: printable(own('received'), path), expected,
       didYouMean: printable(own('didYouMean')), fix: Array.isArray(own('fix')) ? printable(own('fix')) : [],
       minimalExample: printable(own('minimalExample') ?? {}),
     });
-    for (const patch of this.fix) {
-      if (plainRecord(patch) && Object.hasOwn(patch, 'value') && typeof patch.path === 'string' && SECRET_KEY.test(patch.path)) patch.value = masked;
+    for (let i = 0; i < this.fix.length; i++) {
+      const patch = this.fix[i];
+      if (!plainRecord(patch) || !Object.hasOwn(patch, 'value')) continue;
+      const rawPatch = Object.getOwnPropertyDescriptor(own('fix'), i).value;
+      const target = Object.getOwnPropertyDescriptor(rawPatch, 'path')?.value;
+      if (typeof target === 'string' && isSensitivePath(target)) patch.value = masked;
     }
   }
 
@@ -120,8 +136,9 @@ export function formatErrorEnvelope(runId, errors) {
 /** 在契约边界复制 JSON 值。访问器、稀疏数组、危险键及循环均不能进入计划或哈希。 */
 export function copyJson(value, path = '', ancestors = new Set()) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value;
+  if (ancestors.size >= 32) throw new CoreError({ code: 'INVALID_VALUE', path, expected: 'JSON 对象与数组最多嵌套 32 层', received: ancestors.size + 1 });
   const array = Array.isArray(value);
-  const invalid = at => { throw new CoreError({ code: 'INVALID_JSON', path: at, expected: '无循环、仅含安全自有数据字段的 JSON 值', received: typeof value }); };
+  const invalid = at => { throw new CoreError({ code: 'INVALID_JSON', path: at, expected: '无循环、仅含安全自有数据字段的 JSON 值', received: typeof value === 'number' ? String(value) : typeof value }); };
   if ((array ? Object.getPrototypeOf(value) !== Array.prototype : !plainRecord(value)) || ancestors.has(value)) invalid(path);
   ancestors.add(value);
   const result = array ? [] : {};

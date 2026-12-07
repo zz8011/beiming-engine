@@ -15,7 +15,7 @@ function requireValue(ok, path, received, expected, code = 'INVALID_SPI') {
   if (!ok) throw new CoreError({ code, path, received, expected });
 }
 
-// 插件可由类实现。检查自有数据和能力声明，保留方法的原始接收者。
+// 数据载荷须检查嵌套字段和 Map 条目。
 function checkKeys(value, path, seen = new Set()) {
   if (!value || typeof value !== 'object' || seen.has(value)) return;
   seen.add(value);
@@ -43,39 +43,62 @@ function checkKeys(value, path, seen = new Set()) {
   }
 }
 
-function contract(value, methods) {
-  requireValue(value && typeof value === 'object' && !Array.isArray(value), '', value, 'SPI 实例');
+function checkPayload(value) {
+  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), '', value, '数据对象');
   checkKeys(value, '');
-  for (const method of methods) requireValue(typeof value[method] === 'function', pointer('', method), typeof value[method], '函数');
+}
+
+function serviceField(handle, key) {
+  try { return handle[key]; }
+  catch { throw new CoreError({ code: 'INVALID_SPI', path: pointer('', key), expected: '可读取的 SPI 契约字段' }); }
+}
+
+function serviceMethod(handle, key) {
+  const method = serviceField(handle, key);
+  requireValue(typeof method === 'function', pointer('', key), typeof method, '函数');
+  return method;
+}
+
+function contract(value, methods) {
+  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), '', typeof value, 'SPI 实例');
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    requireValue(!Object.hasOwn(value, key), pointer('', key), key, '安全键名');
+  }
+  for (const method of methods) serviceMethod(value, method);
   return value;
 }
 
 export function validatePackProvider(provider) {
   contract(provider, ['search', 'resolve', 'lockDigest']);
-  requireValue(id(provider.id), '/id', provider.id, '非空、安全的供应方标识');
+  const providerId = serviceField(provider, 'id');
+  requireValue(id(providerId), '/id', providerId, '非空、安全的供应方标识');
   return provider;
 }
 
 export function validateRenderBackend(backend) {
   contract(backend, ['open']);
-  requireValue(id(backend.id), '/id', backend.id, '非空、安全的后端标识');
-  requireValue(deviceClasses.includes(backend.deviceClass), '/deviceClass', backend.deviceClass, 'cpu 或 gpu');
-  if (backend.capabilities !== undefined) {
-    requireValue(plainRecord(backend.capabilities), '/capabilities', backend.capabilities, '后端能力对象');
+  const backendId = serviceField(backend, 'id'), deviceClass = serviceField(backend, 'deviceClass');
+  requireValue(id(backendId), '/id', backendId, '非空、安全的后端标识');
+  requireValue(deviceClasses.includes(deviceClass), '/deviceClass', deviceClass, 'cpu 或 gpu');
+  const capabilities = serviceField(backend, 'capabilities');
+  if (capabilities !== undefined) {
+    requireValue(plainRecord(capabilities), '/capabilities', capabilities, '后端能力对象');
+    checkKeys(capabilities, '/capabilities');
     for (const key of ['aov', 'sceneQuery']) {
-      const list = backend.capabilities[key];
+      const list = capabilities[key];
       requireValue(list === undefined || stringList(list), `/capabilities/${key}`, list, '字符串数组');
     }
   }
   return backend;
 }
 
-function registry(validate, initial) {
-  const entries = new Map();
+function registry(validate, initial, placeholders = []) {
+  const entries = new Map(placeholders.map(plugin => [plugin.id, plugin]));
   function register(plugin) {
     validate(plugin);
-    requireValue(!entries.has(plugin.id), '/id', plugin.id, '尚未注册的标识');
-    entries.set(plugin.id, plugin);
+    const key = serviceField(plugin, 'id');
+    requireValue(id(key) && (!entries.has(key) || placeholders.includes(entries.get(key))), '/id', key, '可注册的唯一标识');
+    entries.set(key, plugin);
     return plugin;
   }
   for (const plugin of initial) register(plugin);
@@ -87,11 +110,11 @@ const descriptors = builtinIds.map(backend => Object.freeze({
   async open() { throw new CoreError({ code: 'ENV_BACKEND_MISSING', path: '/backend', received: backend, expected: '由运行时注册该后端的实现' }); },
 }));
 export function createRenderBackendRegistry({ builtins = true, backends = [] } = {}) {
-  return registry(validateRenderBackend, [...(builtins ? descriptors : []), ...backends]);
+  return registry(validateRenderBackend, backends, builtins ? descriptors : []);
 }
 
 export function validateFramePacket(packet) {
-  contract(packet, []);
+  checkPayload(packet);
   requireValue(nonnegative(packet.frame), '/frame', packet.frame, '非负整数帧');
   for (const key of ['width', 'height']) requireValue(positive(packet[key]), `/${key}`, packet[key], '正整数像素');
   requireValue(['linear-rec709', 'srgb'].includes(packet.colorSpace), '/colorSpace', packet.colorSpace, 'linear-rec709 或 srgb');
@@ -102,7 +125,19 @@ export function validateFramePacket(packet) {
     '/pixels', packet.pixels?.length, '与帧尺寸、格式匹配的像素缓冲区');
   if (packet.aux !== undefined) {
     requireValue(packet.aux instanceof Map, '/aux', packet.aux, 'AOV Map');
-    for (const [key, plane] of packet.aux) requireValue(plane instanceof Float32Array || plane instanceof Uint32Array, pointer('/aux', key), plane, '浮点或无符号 32 位缓冲区');
+    const pixels = packet.width * packet.height;
+    const components = { depth: 1, normal: 3, motion: 2, objectId: 1 };
+    for (const [key, plane] of packet.aux) {
+      const path = pointer('/aux', key);
+      requireValue(ArrayBuffer.isView(plane) && (plane instanceof Float32Array || plane instanceof Uint32Array), path, typeof plane, 'Float32Array 或 Uint32Array');
+      if (Object.hasOwn(components, key)) {
+        const Type = key === 'objectId' ? Uint32Array : Float32Array;
+        requireValue(plane instanceof Type, path, plane, Type.name);
+        requireValue(plane.length === pixels * components[key], path, plane.length, pixels * components[key]);
+      } else {
+        requireValue(plane.length > 0 && plane.length % pixels === 0, path, plane.length, '像素数的正整数倍');
+      }
+    }
   }
   if (packet.telemetry !== undefined) {
     requireValue(plainRecord(packet.telemetry), '/telemetry', packet.telemetry, '帧遥测对象');
@@ -172,7 +207,7 @@ export function validateJobStore(store) {
 }
 
 export function validateClaimedShard(shard) {
-  contract(shard, []);
+  checkPayload(shard);
   for (const key of ['shardId', 'jobId', 'shotId', 'backend']) requireValue(id(shard[key]), `/${key}`, shard[key], '非空标识');
   requireValue(deviceClasses.includes(shard.deviceClass), '/deviceClass', shard.deviceClass, 'cpu 或 gpu');
   requireValue(nonnegative(shard.startFrame), '/startFrame', shard.startFrame, '非负整数帧');
@@ -186,9 +221,9 @@ export function validateClaimedShard(shard) {
 export function adaptJobStore(store) {
   validateJobStore(store);
   return Object.freeze({
-    enqueue: store.enqueue.bind(store), heartbeat: store.heartbeat.bind(store), finish: store.finish.bind(store),
+    enqueue: serviceMethod(store, 'enqueue').bind(store), heartbeat: serviceMethod(store, 'heartbeat').bind(store), finish: serviceMethod(store, 'finish').bind(store),
     async claim(...args) {
-      const shard = await store.claim(...args);
+      const shard = await serviceMethod(store, 'claim').apply(store, args);
       return shard === null ? null : validateClaimedShard(shard);
     },
   });
@@ -196,7 +231,8 @@ export function adaptJobStore(store) {
 
 export function validateClusterExecutor(executor) {
   contract(executor, ['execute']);
-  requireValue(['local', 'cluster'].includes(executor.mode), '/mode', executor.mode, 'local 或 cluster');
+  const mode = serviceField(executor, 'mode');
+  requireValue(['local', 'cluster'].includes(mode), '/mode', mode, 'local 或 cluster');
   return executor;
 }
 

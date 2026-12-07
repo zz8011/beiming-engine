@@ -54,6 +54,11 @@ function extensions(record, path) {
   }
 }
 
+function checkedFps(value, path) {
+  try { return parseRationalFps(value); }
+  catch { fail(path, value, '正整数有理数 num/den', 'INVALID_FPS', '24/1'); }
+}
+
 function outputPlan(output) {
   fields(output, '/output', 'size fps frames colorSpace');
   if (!Array.isArray(output.size) || output.size.length !== 2) fail('/output/size', output.size, '宽、高二元数组', 'INVALID_SIZE', [1920, 1080]);
@@ -71,18 +76,40 @@ function outputPlan(output) {
 
 function validatePack(pack, path) {
   fields(pack, path, 'ref as digest params extensions');
-  field(pack, path, 'ref', v => text(v) && /^.+@[1-9]\d*$/.test(v), '带正整数版本的积木引用');
+  field(pack, path, 'ref', v => text(v) && /^\S(?:.*\S)?@[1-9]\d*$/.test(v), '带正整数版本的积木引用');
   field(pack, path, 'as', text, '非空积木别名');
   field(pack, path, 'digest', v => text(v) && /^sha256:[0-9a-f]{64}$/.test(v), 'SHA-256 摘要', true);
   field(pack, path, 'params', plainRecord, '参数对象', true);
   extensions(pack, path);
 }
 
+function registryAccess(read) {
+  try { return read(); }
+  catch { fail('/opts/backends', null, '可读取的渲染后端注册表'); }
+}
+
+function compileBackends(opts) {
+  if (!plainRecord(opts)) fail('/opts', opts, '编译选项对象');
+  const supplied = registryAccess(() => opts.backends);
+  if (supplied === undefined) return defaultBackends;
+  if (!registryAccess(() => supplied !== null && typeof supplied === 'object' && !Array.isArray(supplied)
+    && typeof supplied.has === 'function' && typeof supplied.list === 'function')) {
+    fail('/opts/backends', typeof supplied, '提供 has 和 list 方法的渲染后端注册表');
+  }
+  return supplied;
+}
+
 function validateShot(shot, path, backends) {
   fields(shot, path, 'id in out backend module packs colorRef shutter params overlay seed extensions');
   field(shot, path, 'id', v => text(v) && /^[a-z][a-z0-9_-]*$/.test(v), '小写字母开头的镜头标识');
   field(shot, path, 'module', text, '镜头模块入口');
-  field(shot, path, 'backend', v => text(v) && backends.has(v), '已注册的渲染后端');
+  field(shot, path, 'backend', text, '已注册的渲染后端');
+  if (!registryAccess(() => backends.has(shot.backend))) {
+    const at = pointer(path, 'backend');
+    const suggestion = registryAccess(() => suggestField(shot.backend, backends.list().map(entry => entry.id)));
+    throw new CoreError({ code: 'INVALID_VALUE', path: at, received: shot.backend, expected: '已注册的渲染后端',
+      didYouMean: suggestion, fix: suggestion ? [{ op: 'replace', path: at, value: suggestion }] : [], minimalExample: MINIMAL_FILM_IR_EXAMPLE });
+  }
   field(shot, path, 'colorRef', choice('linear', 'srgb'), 'linear 或 srgb');
   field(shot, path, 'seed', seed32, 'uint32 种子', true);
   field(shot, path, 'params', plainRecord, '参数对象', true);
@@ -111,14 +138,17 @@ function validateShots(shots, frames, backends) {
   let next = 0;
   shots.forEach((shot, i) => {
     const path = `/shots/${i}`;
-    validateShot(shot, path, backends);
-    if (ids.has(shot.id)) fail(`${path}/id`, shot.id, '唯一镜头标识');
-    ids.add(shot.id);
+    if (backends) validateShot(shot, path, backends);
+    else if (!plainRecord(shot)) fail(path, shot, '镜头区间对象');
+    if (shot.id !== undefined) {
+      if (ids.has(shot.id)) fail(`${path}/id`, shot.id, '唯一镜头标识');
+      ids.add(shot.id);
+    }
     if (shot.in !== next) fail(`${path}/in`, shot.in, `连续起点 ${next}`, 'INVALID_SHOT_RANGE', next);
     if (!positive(shot.out) || shot.out <= shot.in || shot.out > frames) fail(`${path}/out`, shot.out, '片长内且大于起点的整数开区间终点');
     next = shot.out;
   });
-  if (next !== frames) fail(`/shots/${shots.length - 1}/out`, next, '覆盖全片', 'INVALID_SHOT_RANGE', frames);
+  if (frames !== undefined && next !== frames) fail(`/shots/${shots.length - 1}/out`, next, '覆盖全片', 'INVALID_SHOT_RANGE', frames);
 }
 
 // 整帧沿用时间内核；对超长时间轴与子帧，在全局有理数上仅做一次最近整数舍入。
@@ -196,7 +226,9 @@ function expandEvents(events, shots, fps) {
 }
 
 export function resolveEvents(events, shots, fps) {
-  return expandEvents(copyJson(events, '/events'), shots, parseRationalFps(fps));
+  const timeline = copyJson(shots, '/shots');
+  validateShots(timeline);
+  return expandEvents(copyJson(events, '/events'), timeline, checkedFps(fps, '/fps'));
 }
 
 function audioPlan(audio, frames, fps) {
@@ -231,24 +263,30 @@ function canonical(value) {
   if (typeof value === 'bigint') return `${value}n`;
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
   }
   return JSON.stringify(value);
 }
 
 export function computeIrLockHash(compiledPlan) {
   const content = { ...compiledPlan };
+  if (content.output?.fps !== undefined) {
+    const { num, den } = checkedFps(content.output.fps, '/output/fps');
+    content.output = { ...content.output, fps: `${num}/${den}` };
+  }
   delete content.compileMs;
   delete content.lockHash;
   return `sha256:${createHash('sha256').update(canonical(content)).digest('hex')}`;
 }
 
 export function compileFilmIR(spec, opts = {}) {
+  const backends = compileBackends(opts);
   let ir;
   try {
     ir = copyJson(spec);
   } catch (error) {
     if (!(error instanceof CoreError)) throw error;
+    if (error.path === '/output/fps') fail(error.path, error.received, '正整数有理数 num/den', 'INVALID_FPS', '24/1');
     if (/^\/output\/size\/[01]$/.test(error.path)) fail(error.path, error.received, '正偶数像素', 'INVALID_SIZE', 2);
     throw new CoreError({ ...error.toJSON(), minimalExample: MINIMAL_FILM_IR_EXAMPLE });
   }
@@ -257,8 +295,8 @@ export function compileFilmIR(spec, opts = {}) {
   field(ir, '', 'id', text, '非空作品标识', true);
   field(ir, '', 'seed', seed32, 'uint32 种子');
   extensions(ir, '');
-  const output = outputPlan(ir.output), fps = parseRationalFps(output.fps);
-  validateShots(ir.shots, output.frames, opts.backends ?? defaultBackends);
+  const output = outputPlan(ir.output), fps = checkedFps(output.fps, '/output/fps');
+  validateShots(ir.shots, output.frames, backends);
   const plan = {
     irVersion: ir.irVersion, id: ir.id ?? null, seed: ir.seed, output, shots: ir.shots,
     events: expandEvents(ir.events === undefined ? [] : ir.events, ir.shots, fps),
