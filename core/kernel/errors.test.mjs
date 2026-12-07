@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CANONICAL_ERROR_TABLE, CoreError, copyJson, createCoreError, formatErrorEnvelope, levenshtein, mapCanonicalErrorCode, mapLegacyErrorCode, suggestField } from './errors.mjs';
 
+// 墙钟上界断言：独占处理器，避免并发负载把线性耗时的回归误判成超时。
+export const BEIMING_TEST_SERIAL = 'ReDoS linear-time assertion';
+
 const mappings = [
   ['INVALID_FPS', 'contract.bad-value', 400, 2, 'INVALID_ARGUMENT'],
   ['UNKNOWN_FIELD', 'usage.bad-argument', 400, 2],
@@ -116,4 +119,18 @@ test('EXP-PR24-P2-4：带前缀与蛇形 authHeader 变体及模板在所有诊�
   assert.equal(createCoreError({ received: 'my_authHeader: OPAQUE' }).received, 'my_authHeader: [已脱敏]');
   assert.equal(createCoreError({ received: 'auth_header: OPAQUE' }).received, 'auth_header: [已脱敏]');
   assert.equal(createCoreError({ received: '{{AUTH_HEADER_VAL}}' }).received, '[已脱敏]');
+});
+
+test('EXP-PR28-R2-P1-1：300 KB 重复鉴权头文本线性耗时，不发生二次回溯', () => {
+  for (const [name, value] of [
+    ['authheader 重复', 'authheader'.repeat(30000)],
+    ['auth_header_ 重复', 'auth_header_'.repeat(30000)],
+    ['authheader 加 300 KB 空格', 'authheader' + ' '.repeat(300000)],
+  ]) {
+    const start = Date.now();
+    const received = createCoreError({ received: value }).received;
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 500, `${name}（${value.length} 字符）耗时 ${elapsed}ms，疑似二次回溯`);
+    assert.equal(received.length, value.length, `${name} 脱敏后长度不变`);
+  }
 });

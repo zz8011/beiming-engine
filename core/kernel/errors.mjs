@@ -80,7 +80,7 @@ function isSensitivePath(pointerPath) {
 function printableText(value) {
   const templates = value.replace(/\{\{([^{}]*)\}\}/g, (match, key) => sensitiveKey(key.trim()) ? masked : match);
   const json = redactJsonText(templates, authHeader);
-  return redactText(json).replace(/(auth[-_]?header[A-Za-z0-9_-]*[ \t]*[=:][ \t]*)[^\r\n]*/gi, `$1${masked}`);
+  return redactText(json).replace(/(auth[-_]?header[A-Za-z0-9_-]{0,64}[ \t]{0,16}[=:][ \t]*)[^\r\n]*/gi, `$1${masked}`);
 }
 
 function printable(value, path = '', ancestors = new Set()) {
