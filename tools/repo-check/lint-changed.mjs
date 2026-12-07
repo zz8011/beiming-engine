@@ -13,6 +13,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../lib/cli.mjs';
+import { realpathWithFallback, relativeReportPath } from './report-path.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const USAGE = 'node tools/repo-check/lint-changed.mjs [文件...] [选项]';
@@ -192,19 +193,6 @@ function parseCheckerJson(run, label) {
     return { parsed: null, error: `${label} 输出不是 JSON 数组（exit ${run.status ?? 'null'}）：${detail}` };
   }
   return { parsed, error: null };
-}
-
-// 两侧对称规范化：cwd 与检查器回报的路径都可能经软链，统一 realpath 后再算相对路径；
-// 目标不存在时退回「父目录 realpath + 文件名」，仍解析不了才原样返回。
-function realpathWithFallback(target) {
-  try { return fs.realpathSync(target); } catch {
-    try { return path.join(fs.realpathSync(path.dirname(target)), path.basename(target)); } catch { return target; }
-  }
-}
-
-/** 把检查器回报的文件路径归一成相对 realCwd 的 POSIX 风格路径（realCwd 由调用方在循环外缓存一次）。 */
-export function relativeReportPath(realCwd, runCwd, file) {
-  return path.relative(realCwd, realpathWithFallback(path.resolve(runCwd, file))).replaceAll('\\', '/');
 }
 
 export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = false, files = [], only = null } = {}) {
