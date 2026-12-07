@@ -566,16 +566,30 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
   assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 
-test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
-  // 1) 纯 core/api/（含 changelog 片段与文档）：跳过 render，保留 unit 与 windows
-  const rApi = classifyCiPaths(['core/api/index.mjs', 'core/api/verbs.test.mjs', 'changelog.d/feat-core-api.added.md'], { gitNull: true });
-  assert.equal(rApi.docs_or_site_only, false);
-  assert.equal(rApi.pure_backend_only, true);
-  assert.equal(rApi.run_render, false);
-  assert.equal(rApi.run_windows, true);
-  assert.equal(rApi.run_env_smoke, false);
-  assert.equal(rApi.run_rust, false);
-  assert.ok(rApi.plan.unit.length >= 1 && rApi.plan.windows.length >= 1);
+test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
+  // 1) core/api/ 承载 FFmpeg 媒体链路（mux-codec / r3-regression 等），已从纯 Node 非渲染后端白名单移出：必须跑含 FFmpeg 的 render (tests-rest)，不得跳过
+  for (const p of ['core/api/mux-codec.mjs', 'core/api/r3-regression.test.mjs']) {
+    const r = classifyCiPaths([p], { gitNull: true });
+    assert.equal(r.docs_or_site_only, false, p);
+    assert.equal(r.pure_backend_only, false, `${p} 不是纯 Node 非渲染后端路径`);
+    assert.equal(r.run_render, true, `${p} 必须保留 render`);
+    assert.equal(r.run_windows, true, p);
+    assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${p} 必须跑含 FFmpeg 的 render (tests-rest)`);
+  }
+  // 只改 core/api/ 源码：精准分流到受影响的分片，不跑 golden
+  const rApiCode = classifyCiPaths(['core/api/mux-codec.mjs'], { gitNull: true });
+  assert.equal(rApiCode.route.testOnly, false);
+  assert.ok(!rApiCode.plan.render.some(l => l.part === 'golden'), 'core/api/ 源码不触及 pixelPaths，不应跑 render (golden)');
+  // 只改 core/api/r3-regression.test.mjs：本文件按路径点名引用它（ci-plan 按字面量判定跨域读），已登记进 TESTS_READ_BY_OTHERS：改它一律全量
+  const rApiTest = classifyCiPaths(['core/api/r3-regression.test.mjs'], { gitNull: true });
+  assert.equal(rApiTest.route, null);
+  assert.equal(rApiTest.plan.full, true);
+
+  // core/api/verbs.test.mjs 被本文件按路径点名引用（ci-plan 按字面量判定跨域读），已登记进 TESTS_READ_BY_OTHERS：改它一律全量
+  const rApiShared = classifyCiPaths(['core/api/verbs.test.mjs'], { gitNull: true });
+  assert.equal(rApiShared.route, null);
+  assert.equal(rApiShared.pure_backend_only, false);
+  assert.equal(rApiShared.run_render, true);
 
   // 2) 纯 core/jobs/：跳过 render，精准命中对应 unit / windows 分片
   const rJobs = classifyCiPaths(['core/jobs/x.mjs', 'AGENTS.md', 'changelog.d/fix-jobs.fixed.md'], { gitNull: true });
@@ -585,8 +599,8 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos�
   assert.equal(rJobs.run_windows, true);
   assert.equal(rJobs.run_env_smoke, false);
   assert.equal(rJobs.run_rust, false);
-  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-rest']);
-  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-rest', 'tests-api-prod']);
+  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-beiming', 'tests-ci', 'tests-rest']);
+  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-beiming', 'tests-rest', 'tests-api-prod']);
 
   // 3) 纯 tests/chaos/ 与 tests/invariants/：跳过 render，精准命中对应 unit / windows 分片
   const rChaos = classifyCiPaths(['tests/chaos/chaos-01.test.mjs'], { gitNull: true });
@@ -746,11 +760,11 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   assert.equal(r3.status, 0, r3.stderr);
   assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\n');
 
-  // 纯后端 core/api + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
+  // 纯后端 core/jobs + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
   git('checkout', '-q', '-b', 'pure-backend-pr', base);
-  fs.mkdirSync(path.join(root, 'core/api'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'core/jobs'), { recursive: true });
   fs.mkdirSync(path.join(root, 'changelog.d'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'core/api/index.mjs'), 'export const api = 1;\n');
+  fs.writeFileSync(path.join(root, 'core/jobs/index.mjs'), 'export const jobs = 1;\n');
   fs.writeFileSync(path.join(root, 'AGENTS.md'), '# agents\n');
   fs.writeFileSync(path.join(root, 'changelog.d/api.added.md'), '- api\n');
   git('add', '.');
