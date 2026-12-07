@@ -60,22 +60,12 @@ function unescapeDouble(s) {
  * 找出平铺标量里未加引号的 `: `（冒号后跟空白符）位置；没有则返回 -1。
  * YAML 1.2 不允许平铺标量出现 `: `：解析器会把它当成下一个键，`run: echo status: ready` 实际是
  * `run` 的值被截成 `echo status`、再冒出个 `status` 键。带引号的标量与冒号后紧跟非空白（`https://x`）都放行。
- * 引号只在标量起始位置或紧跟空白 / 标点时才生效（与 stripComment 同一规则），所以 don't 里的撇号不会误开引号。
+ * 整段带引号的标量已在 resolveScalar 里处理，进入这里的只可能是平铺标量；
+ * 所以不再跟踪中途的引号（`echo "status: ready"` 里的引号不是标量引号），直接找 `: ` 即拦截。
  */
 function findPlainColonSpace(text) {
-  let quote = null;
-  for (let k = 0; k < text.length; k++) {
-    const c = text[k];
-    if (quote) {
-      if (c === '\\' && quote === '"') k++;
-      else if (c === quote) {
-        if (quote === "'" && text[k + 1] === "'") k++;
-        else quote = null;
-      }
-      continue;
-    }
-    if ((c === '"' || c === "'") && (k === 0 || /[\s,:[\]{}]/.test(text[k - 1]))) { quote = c; continue; }
-    if (c === ':' && k + 1 < text.length && /\s/.test(text[k + 1])) return k;
+  for (let k = 0; k + 1 < text.length; k++) {
+    if (text[k] === ':' && /\s/.test(text[k + 1])) return k;
   }
   return -1;
 }

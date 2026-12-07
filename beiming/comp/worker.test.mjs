@@ -805,7 +805,9 @@ describe('EXP-PR18-P2-1(a)：POSIX 进程树清理（子进程 + 孙进程无孤
     assert.deepEqual(leaked, [], `取消后不得泄漏临时目录：${leaked.join(', ')}`);
   });
 
-  test('顶层 await 取消：worker 卡在外部工具时，AbortSignal 与同步超时都要连同孙进程一起清空', NEED_FFMPEG, async () => {
+  test('顶层 await 取消：worker 卡在外部工具时，AbortSignal 与同步超时都要连同孙进程一起清空', {
+    skip: (process.platform === 'win32' && 'Windows 走 taskkill /T 且不支持直接拉起 shebang 脚本') || (!HAS_FFMPEG && '环境缺少 ffmpeg / ffprobe'),
+  }, async () => {
     // 用挂起的假 ffmpeg / ffprobe 让 worker 停在一层外部调用上，并让假 ffmpeg 自己再起一个孙进程。
     const dir = mkdtempSync(join(tmpdir(), 'beiming-hang-'));
     const body = join(dir, 'hang-body.mjs');

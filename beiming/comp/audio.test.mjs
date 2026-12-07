@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CompError, loadAudioLock, parseWavHeader, readLockedCue, readWav, writeWav } from './index.mjs';
+import { CompError, loadAudioLock, mixEvents, parseWavHeader, readLockedCue, readWav, writeWav } from './index.mjs';
 
 const isBad = (err) => err instanceof CompError && err.code === 'usage.bad-argument';
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -280,4 +280,27 @@ test('EXP-PR18-P2-1(d)：writeWav 写出的 32 位浮点 WAV 能被 readWav 原�
     assert.ok(Math.abs(back.left[i] - left[i]) < 1e-6, `left[${i}]`);
     assert.ok(Math.abs(back.right[i] - right[i]) < 1e-6, `right[${i}]`);
   }
+});
+
+// ───────────────────────── (e) mixEvents 外部音轨 gainDb 边界 ─────────────────────────
+
+test('EXP-PR18-P2-1(e)：外部音轨 gainDb 的非数字 / NaN / ±Infinity / 换算溢出一律拒收，有限增益正常接受', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-gain-'));
+  try {
+    const wav = join(dir, 'track.wav');
+    writeFileSync(wav, writeWav({ left: new Float32Array(4800).fill(0.25), right: new Float32Array(4800).fill(-0.25) }));
+    const events = { format: 'events/0.1', film: 'f', fps: '30/1', frames: 30, events: [] };
+    const track = gainDb => mixEvents(events, { tracks: [{ path: wav, at: 0, gainDb }] });
+    // 非数字、NaN 与 ±Infinity：必须是 usage.bad-argument，而不是静默按 0 dB 混进去。
+    for (const gainDb of ['-6', null, true, {}, [], Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.throws(() => track(gainDb), (err) => isBad(err) && /gainDb/.test(err.message), `gainDb=${String(gainDb)} 应拒收`);
+    }
+    // 有限数但换算成增益后溢出（10 ** (10000 / 20) === Infinity）同样 fail-closed。
+    assert.throws(() => track(10000), (err) => isBad(err) && /溢出/.test(err.message));
+    // 合法的有限负 / 正增益与缺省 0 dB 照常混音。
+    const half = track(-6), unity = track(0), implicit = mixEvents(events, { tracks: [{ path: wav, at: 0 }] });
+    assert.ok(Math.abs(half.left[100] - 0.25 * 10 ** (-6 / 20)) < 1e-6, `−6 dB 实测 ${half.left[100]}`);
+    assert.ok(Math.abs(unity.left[100] - 0.25) < 1e-6, `0 dB 实测 ${unity.left[100]}`);
+    assert.deepEqual(Array.from(implicit.left.slice(0, 16)), Array.from(unity.left.slice(0, 16)), '缺省 gainDb 等价于 0 dB');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

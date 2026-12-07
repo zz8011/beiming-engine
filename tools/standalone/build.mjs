@@ -250,21 +250,54 @@ function moduleImports(code, file, dataBase = true) {
   return { imports: found, isModule, staticModule };
 }
 
-/** data: 模块同样要做外链 / 裸包离线审计，否则 `import "data:text/javascript,import 'https://…'"` 直接绕过。 */
-const DATA_MODULE = /^data:(?:text|application)\/(?:java|ecma)script(;base64)?,([\s\S]*)$/i;
-function decodeDataModule(spec, file) {
-  const match = DATA_MODULE.exec(spec);
-  if (!match) throw new CliError('contract.offline', `离线包只接受 data: 的 JavaScript 模块：${spec.slice(0, 80)}（${file}）`);
-  return match[1] ? Buffer.from(match[2], 'base64').toString('utf8') : decodeURIComponent(match[2]);
+const DATA_URI = /^data:([^,]*),([\s\S]*)$/i;
+const JS_MIME = /^(?:text|application)\/(?:java|ecma)script$/i;
+const JSON_MIME = /^application\/json$/i;
+/**
+ * 解出 data: URI 的 MIME 与正文：先剥离尾部 #fragment，再解析 MIME 与可选参数（;charset=utf-8、;base64）。
+ * 非法百分号编码原本会以未捕获的 URIError 退 1，这里统一收成 contract.offline（退出 4）。
+ */
+function decodeDataBody(spec, file) {
+  const match = DATA_URI.exec(spec.split('#')[0]);
+  if (!match) throw new CliError('contract.offline', `离线包只接受 data: URI：${spec.slice(0, 80)}（${file}）`);
+  const params = match[1].split(';').map(param => param.trim().toLowerCase());
+  const mime = params.shift() ?? '';
+  const base64 = params.includes('base64');
+  for (const param of params) {
+    if (param !== 'base64' && param !== 'charset=utf-8') {
+      throw new CliError('contract.offline', `data: URI 的参数不支持：${param}（${file}）`);
+    }
+  }
+  let text;
+  try { text = base64 ? Buffer.from(match[2], 'base64').toString('utf8') : decodeURIComponent(match[2]); }
+  catch (err) {
+    if (!(err instanceof URIError)) throw err;
+    throw new CliError('contract.offline', `data: URI 的正文不是合法的百分号编码：${spec.slice(0, 80)}（${file}）`);
+  }
+  return { mime, text };
 }
-async function auditDataModule(spec, file, stack = []) {
-  const key = `data:${createHash('sha256').update(spec).digest('hex')}`;
+/**
+ * data: 模块同样要做外链 / 裸包离线审计，否则 `import "data:text/javascript,import 'https://…'"` 直接绕过。
+ * `json: true` 时按 JSON 模块核对（只校验 MIME 与 JSON.parse 合法性，不按 JS 模块扫导入）。
+ * data: 模块内部只允许再递归导入 data:，任何其它说明符（含 ./ 与 ../ 相对路径）一律拒收。
+ */
+async function auditDataModule(spec, file, opts = {}) {
+  const { json = false, stack = [] } = opts;
+  const key = `data:${createHash('sha256').update(spec.split('#')[0]).digest('hex')}`;
   if (stack.includes(key)) throw new CliError('contract.offline', `data: 模块循环导入（${file}）`);
-  const code = decodeDataModule(spec, file);
-  for (const inner of moduleImports(code, file).imports) {
-    const value = inner.value;
-    if (value.startsWith('data:')) { await auditDataModule(value, file, [...stack, key]); continue; }
-    if (!isRelative(value)) throw importError(value, file);
+  const { mime, text } = decodeDataBody(spec, file);
+  if (json) {
+    if (!JSON_MIME.test(mime)) throw new CliError('contract.offline', `离线包只接受 data: 的 JSON 模块：${spec.slice(0, 80)}（${file}）`);
+    try { JSON.parse(text); }
+    catch { throw new CliError('contract.offline', `data: JSON 模块的正文不是合法 JSON：${spec.slice(0, 80)}（${file}）`); }
+    return;
+  }
+  if (!JS_MIME.test(mime)) throw new CliError('contract.offline', `离线包只接受 data: 的 JavaScript 模块：${spec.slice(0, 80)}（${file}）`);
+  for (const inner of moduleImports(text, file).imports) {
+    if (!inner.value.startsWith('data:')) {
+      throw new CliError('contract.offline', `data: 模块内禁止导入非 data: 说明符 ${JSON.stringify(inner.value)}（${file}）`);
+    }
+    await auditDataModule(inner.value, file, { json: inner.json === true, stack: [...stack, key] });
   }
 }
 
@@ -289,7 +322,7 @@ async function moduleUri(file, context, stack) {
 async function rewriteImports(code, imports, file, context, stack) {
   for (let n = imports.length - 1; n >= 0; n--) {
     const match = imports[n], spec = match.value;
-    if (spec.startsWith('data:')) { await auditDataModule(spec, file, stack); continue; }
+    if (spec.startsWith('data:')) { await auditDataModule(spec, file, { json: match.json === true }); continue; }
     if (!isRelative(spec)) throw importError(spec, file);
     const dependency = path.resolve(path.dirname(file), spec);
     // `with { type: 'json' }`：按 JSON 模块内联成 data:application/json，属性原样留在源码里，
@@ -361,7 +394,7 @@ async function checkInlineScripts(html, file) {
     const attrs = scriptAttributes(text);
     if (attrs.has('src') || !body.trim() || !isJsType(attrs.get('type')?.trim().toLowerCase())) continue;
     for (const spec of moduleImports(body, file, false).imports) {
-      if (spec.value.startsWith('data:')) { await auditDataModule(spec.value, file); continue; }
+      if (spec.value.startsWith('data:')) { await auditDataModule(spec.value, file, { json: spec.json === true }); continue; }
       throw new CliError('contract.offline', `内联脚本仍依赖未打包的模块：${spec.value}`);
     }
   }
@@ -392,17 +425,20 @@ async function inlineWithoutVite(root, outDir, embedded) {
     const type = attrs.get('type')?.trim().toLowerCase();
     if (type === 'importmap') return '';
     if (!isJsType(type)) return tag;
-    let code;
+    let code, uri;
     if (attrs.has('src')) {
       const src = attrs.get('src');
       if (type !== 'module') {
-        if (src.startsWith('data:')) return tag;
+        // 经典 <script src="data:..."> 同样要审计，否则外链导入可以从这里整条绕过。
+        if (src.startsWith('data:')) { await auditDataModule(src, indexFile); return tag; }
         throw new CliError('contract.offline', `离线包仍依赖外部脚本文件：${src}`);
       }
       if (src.startsWith('data:')) { await auditDataModule(src, indexFile); return tag; }
       // 无协议前缀的相对文件名（`src="main.js"`）按 filmRoot 解析；带协议或以 / 开头的仍是外链 / 绝对路径。
       if (isExternal(src) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src) || src.startsWith('/')) throw importError(src, indexFile);
-      code = await inlineModule(path.resolve(root, src), context);
+      // 文件型入口同样走 moduleUri：与被 import 的同一路径共用 canonicalEntryPath 生成的 #m= 片段，
+      // 否则 src 入口无 key、与依赖的 data: URI 不同，同一个模块会被浏览器初始化两次。
+      uri = await moduleUri(path.resolve(root, src), context);
     } else {
       if (!body.trim()) return tag;
       const { isModule, staticModule, imports } = moduleImports(body, indexFile);
@@ -415,10 +451,11 @@ async function inlineWithoutVite(root, outDir, embedded) {
         return `${assets}<script${text}>${code}</script>`;
       }
       if (type && type !== 'module') return `<script${text}>${code}</script>`;
+      uri = dataModule(code);
     }
     const assets = needsAssets ? `<script>window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};</script>` : '';
     needsAssets = false;
-    return `${assets}<script type="module" src="${dataModule(code)}"></script>`;
+    return `${assets}<script type="module" src="${uri}"></script>`;
   });
   for (const style of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
     if (/@import\b(?!\s*(?:url\(\s*)?["']?data:)/i.test(style[1]) || /url\((?!\s*["']?data:)/i.test(style[1])) {

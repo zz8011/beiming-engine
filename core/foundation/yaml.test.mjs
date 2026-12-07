@@ -195,3 +195,20 @@ test('EXP-PR17-R3-P2-2：合法写法零误杀——URL、时间、带引号字�
   assert.deepEqual(parse('a: "b: c"\nd: \'e: f\'\n'), { a: 'b: c', d: 'e: f' });
 });
 
+test('PR20-R2-P2-2：平铺标量内嵌引号后的 ": " 不再放行（strict 与 failsafe 都拦）', () => {
+  // 整段带引号的标量由 resolveScalar 处理；进入 findPlainColonSpace 的只可能是平铺标量，
+  // 中途的引号不是标量引号，`echo "status: ready"` 里的 ": " 同样要拦下。
+  assert.throws(() => parse('run: echo "status: ready"', { strict: true }), YamlError);
+  assert.throws(() => parse('run: echo "status: ready"'), /平铺标量里不能出现未加引号的/);
+  assert.throws(() => parse('run: echo "status: ready"', { schema: 'failsafe' }), /平铺标量里不能出现未加引号的/);
+  assert.throws(() => parse("run: echo 'status: ready'"), YamlError);
+  assert.throws(() => parse('run: echo "a" && echo "status: ready"'), YamlError);
+  // parseDocument 记录进 doc.errors，不抛。
+  const doc = parseDocument('run: echo "status: ready"\n');
+  assert.equal(doc.errors.length, 1);
+  assert.match(doc.errors[0].message, /平铺标量里不能出现未加引号的/);
+  // 整段加引号的写法照旧零误杀。
+  assert.equal(parse("run: 'echo \"status: ready\"'\n").run, 'echo "status: ready"');
+  assert.equal(parse('run: echo "status:ready"\n').run, 'echo "status:ready"', '冒号后不跟空白仍放行');
+  assert.equal(parse("note: don't panic\n").note, "don't panic", '撇号不误开引号');
+});

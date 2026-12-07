@@ -444,10 +444,10 @@ test('EXP-PR17-R3-P2-1(b)：data: 模块递归解码并执行同样的外链 / �
   const dir = makeFixture(t);
   fs.writeFileSync(path.join(dir, 'main.js'), `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(nested)}`)};\n`);
   assertBuildError(dir, 4, 'contract.offline');
-  // 裸包同样按 env.vite-missing 拦下。
+  // 裸包同样拒收：data: 模块内部只允许再导入 data:，一律 contract.offline（退出 4）。
   const bare = makeFixture(t);
   fs.writeFileSync(path.join(bare, 'main.js'), `import "data:text/javascript,${encodeURIComponent("import 'three';")}";\n`);
-  assertBuildError(bare, 3, 'env.vite-missing');
+  assertBuildError(bare, 4, 'contract.offline');
   // 干净的 data: 模块照常放行。
   const clean = makeFixture(t);
   fs.writeFileSync(path.join(clean, 'main.js'), `import "data:text/javascript,${encodeURIComponent('export const ok = 7;')}";\nexport const ok = 1;\n`);
@@ -541,3 +541,104 @@ test('EXP-PR17-R3-P2-1(e)：同内容不同路径的本地 ESM 各自成实例�
   assert.match(packedHtml(plain), /<style>body \{ color: red \}<\/style>/);
 });
 
+
+// ───────────────────────── PR20-R2-P1：data: 审计收口与文件型入口 #m= 片段 ─────────────────────────
+
+/** 取终包里全部 `<script type="module" src="data:…">` 的 URI（保持出现顺序）。 */
+function moduleSrcUris(html) {
+  return [...html.matchAll(/<script type="module" src="(data:[^"]+)"><\/script>/g)].map(match => match[1]);
+}
+/** data: URI 的正文（去掉 #fragment）。 */
+const dataBody = uri => Buffer.from(uri.split('#')[0].split(',')[1], 'base64').toString('utf8');
+
+test('PR20-R2-P1-1(a)：同一路径既被 <script src> 加载又被 import 导入时共用同一个 #m= URI，模块只初始化一次', async t => {
+  const dir = makeFixture(t, {
+    html: '<meta charset="utf-8"><script type="module" src="./dep.js"></script><script type="module" src="./main.js"></script>\n',
+  });
+  fs.writeFileSync(path.join(dir, 'dep.js'), [
+    'globalThis.__beimingInits = (globalThis.__beimingInits ?? 0) + 1;',
+    'export const state = { n: 0 };',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    'import { state } from "./dep.js";',
+    'state.n += 1;',
+    'export const ok = state;',
+  ].join('\n'));
+  const [depUri, mainUri] = moduleSrcUris(packedHtml(dir));
+  assert.match(depUri, /#m=[0-9a-f]{12}$/, `文件型入口必须带 #m= 片段：${depUri.slice(-20)}`);
+  const mainCode = dataBody(mainUri);
+  assert.ok(mainCode.includes(JSON.stringify(depUri)), 'import 改写出的 URI 必须与 <script src> 的 URI 完全相同');
+
+  delete globalThis.__beimingInits;
+  const dep = await import(depUri);
+  const main = await import(mainUri);
+  assert.equal(globalThis.__beimingInits, 1, '同一个模块不得被初始化两次');
+  assert.equal(main.ok, dep.state, '两处加载必须共享同一状态实例');
+  assert.equal(dep.state.n, 1);
+});
+
+test('PR20-R2-P1-1(b)：同内容不同路径的两个 <script src> 入口各自带不同 #m= 片段，独立执行', async t => {
+  const dir = makeFixture(t, {
+    html: '<meta charset="utf-8"><script type="module" src="./a.js"></script><script type="module" src="./b.js"></script>\n',
+  });
+  const body = 'export const state = { n: 0 };\n';
+  fs.writeFileSync(path.join(dir, 'a.js'), body);
+  fs.writeFileSync(path.join(dir, 'b.js'), body);
+  const [aUri, bUri] = moduleSrcUris(packedHtml(dir));
+  assert.notEqual(aUri, bUri, '同内容不同路径的入口不得合并成同一个 data: URI');
+  assert.match(aUri, /#m=[0-9a-f]{12}$/);
+  assert.match(bUri, /#m=[0-9a-f]{12}$/);
+  assert.notEqual(aUri.split('#')[1], bUri.split('#')[1], '#m= 片段必须不同');
+  const a = await import(aUri), b = await import(bUri);
+  assert.notEqual(a.state, b.state, '两个入口必须各自独立执行');
+});
+
+test('PR20-R2-P1-2：JSON 模块、;charset= 参数与 #fragment 均被正确审计，非法百分号编码收成 contract.offline', t => {
+  // P1a：经典脚本里动态 import JSON 模块。
+  const classicJson = makeFixture(t, { html: '<meta charset="utf-8"><script>import("./data.json", { with: { type: "json" } });</script>\n' });
+  fs.writeFileSync(path.join(classicJson, 'data.json'), JSON.stringify({ v: 42 }));
+  assert.equal(runBuild(classicJson).status, 0, runBuild(classicJson).stdout);
+
+  // P1b：经典脚本动态 import 的本地模块里再静态 import JSON 模块。
+  const nested = makeFixture(t, { html: '<meta charset="utf-8"><script>import("./dep.js");</script>\n' });
+  fs.writeFileSync(path.join(nested, 'data.json'), JSON.stringify({ v: 7 }));
+  fs.writeFileSync(path.join(nested, 'dep.js'), 'import data from "./data.json" with { type: "json" };\nexport const ok = data.v;\n');
+  assert.equal(runBuild(nested).status, 0, runBuild(nested).stdout);
+
+  // P1c：data: 的 JSON 模块（带 import attributes）直接放行。
+  const dataJson = makeFixture(t);
+  fs.writeFileSync(path.join(dataJson, 'main.js'), 'import data from "data:application/json;base64,eyJ2Ijo0Mn0=" with { type: "json" };\nexport const ok = data.v;\n');
+  assert.equal(runBuild(dataJson).status, 0, runBuild(dataJson).stdout);
+
+  // P1d：;charset=utf-8 合法放行；%ZZ 这种非法百分号编码收成 contract.offline（退出 4），不漏成未捕获 URIError（退 1）。
+  const charset = makeFixture(t);
+  fs.writeFileSync(path.join(charset, 'main.js'), `import "data:text/javascript;charset=utf-8,${encodeURIComponent('export const ok = 1;')}";\nexport const ok = 2;\n`);
+  assert.equal(runBuild(charset).status, 0, runBuild(charset).stdout);
+
+  const broken = makeFixture(t);
+  fs.writeFileSync(path.join(broken, 'main.js'), 'import "data:text/javascript,%ZZ";\n');
+  assertBuildError(broken, 4, 'contract.offline');
+
+  // 非法 JSON 正文同样拒收。
+  const badJson = makeFixture(t);
+  fs.writeFileSync(path.join(badJson, 'main.js'), 'import data from "data:application/json;base64,bm90LWpzb24=" with { type: "json" };\nexport const ok = data;\n');
+  assertBuildError(badJson, 4, 'contract.offline');
+});
+
+test('PR20-R2-P1-3：经典 <script src="data:…"> 与 data: 内相对导入都不得绕过离线审计', t => {
+  // P1f：经典 <script src="data:…"> 里藏外链导入。
+  const classic = makeFixture(t, {
+    html: `<meta charset="utf-8"><script src="data:text/javascript,import('https://example.invalid/ext.js')"></script>\n`,
+  });
+  const error = assertBuildError(classic, 4, 'contract.offline');
+  assert.match(error.message, /example\.invalid/);
+
+  // P1e：data: 模块内部导入相对路径——浏览器没有基准路径可解析，一律拒收。
+  const relative = makeFixture(t);
+  fs.writeFileSync(path.join(relative, 'main.js'), `import "data:text/javascript,${encodeURIComponent("import './unbundled.js';")}";\n`);
+  assertBuildError(relative, 4, 'contract.offline');
+
+  const parent = makeFixture(t);
+  fs.writeFileSync(path.join(parent, 'main.js'), `import "data:text/javascript,${encodeURIComponent("import '../unbundled.js';")}";\n`);
+  assertBuildError(parent, 4, 'contract.offline');
+});
