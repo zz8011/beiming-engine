@@ -156,6 +156,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `WORKERS_4K` | 渲染（engine/render） | `build.sh --4k` 时并行的浏览器数 | 8 |
 | `BEIMING_USAGE_RECEIPT` | 渲染（engine/render） | 远端派发代理或编排器传给渲染命令的独立固定大小用量回执文件路径（原子写入最终显卡秒、`costGap` 与已核验批次小计，不受 stdout 截断或工作树清理影响；由工具设置，不要手动设） | 不设 |
 | `BEIMING_OUTPUTS_MANIFEST` | 渲染（engine/render） | 远端派发代理传给仓库命令行的独立完整产物清单文件路径（原子写入信封 `outputs` 列表，防止海量静帧撑爆 stdout 尾部缓冲导致产物无法核验；由工具设置，不要手动设） | 不设 |
+| `BEIMING_VITE_DIR` | 离线打包（tools/standalone） | 显式指定另目录安装的 `vite` 与 `vite-plugin-singlefile` 解析根；不设时使用仓库正常模块解析，缺包则走纯 Node 内联器 | 不设 |
 | `BEIMING_PIPELINE_SERIAL` | 出片编排（tools/film） | 设为 `1` / `true` / `yes` 时关闭出片管线内 `(mix -> cuecheck)` 与 `video`/`pathtrace` 的并发支路，强制按步骤顺序串行执行（排障与回归比对用） | 不设（默认允许相邻分支并发） |
 | `BEIMING_OFFSCREEN_DAEMON` | 离屏出片（engine/offscreen） | 控制 `offscreen render/stills/probe/profile` 是否连本机常驻守护进程（`1`/`auto` 连不上退回冷启动，`on`/`required` 必须连上，或写 socket 路径）；CLI `--daemon` 优先 | 不设（默认 `off`，一次性进程） |
 | `BEIMING_OFFSCREEN_SOCKET` | 离屏出片（engine/offscreen） | 覆写离屏守护进程默认的本机 Unix Domain Socket / Windows Named Pipe 路径；类 Unix 上父目录须为本人所有、非符号链接、权限 0700，否则守护进程拒绝监听 | `$XDG_RUNTIME_DIR/beiming-offscreen.sock`（无则 `<临时目录>/beiming-offscreen-<uid>/daemon.sock`；Windows 为带仓库与用户名哈希的命名管道，只有系统默认访问控制） |

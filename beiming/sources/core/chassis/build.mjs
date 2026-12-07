@@ -67,7 +67,7 @@ export function cargoNet(args) {
 /** 上游的缓存在、提交号对、已跟踪的文件没被改过就直接用；不在时 allowFetch 为真才去取。对不上，拒绝往下走 */
 export function ensureUpstream({ allowFetch = true } = {}) {
   if (!fs.existsSync(UPSTREAM)) {
-    if (!allowFetch) throw missing(`没有上游的缓存（${UPSTREAM}，打场景包要用）：先运行一次 level2.mjs，或设 BEIMING_CHASSIS_E2E=1`);
+    if (!allowFetch) throw missing(`没有上游的缓存（${UPSTREAM}，打场景包要用）：先跑一次 allowFetch 的构建（如 regress.mjs），或设 BEIMING_CHASSIS_E2E=1`);
     fs.mkdirSync(UPSTREAM, { recursive: true });
     try {
       git('init', '-q');

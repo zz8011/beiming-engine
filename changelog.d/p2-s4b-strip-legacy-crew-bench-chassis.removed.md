@@ -1,0 +1,6 @@
+- 删除 `beiming/sources/legacy-page/` 及其兼容帧源，清理 `eslint.config.js`、文档与测试中对其的导入和运行命令。
+- 删除 `beiming/crew/`（派工总则、角色与任务书模板）及其在目录归属表、文档中的登记。
+- 删除 `beiming/comp/foley.mjs` 与 `beiming/comp/script-audio.mjs`，保留 `audio.mjs` 作为合成收尾的薄入口。
+- 删除 `beiming/sources/core/chassis/` 的 `level2`–`level6` 档 fixture，将仍被引用的符号迁入 `harness.mjs`，保留 `build.mjs`。
+- 删除 `beiming/bench/` 的出题、看板、考试与发布链路（`board.mjs`、`publish.mjs`、`exam.mjs`、`suite.mjs`、 questions/negatives/calibration 等），仅保留 `index.mjs` + `scenarios/` 10 个回归场景入口、最小 runner 与上游许可保留的 `seeds/ccore-concepts/` 概念种子表。
+- 删除 `tests/ci/b20-media-trace.py` 与 `.github/workflows/conformance-5090.yml` 中的 `exam` 作业，夜间流水线改为 `conformance-5090` → `nightly-rebuild` 两段。

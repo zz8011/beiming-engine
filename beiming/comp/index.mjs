@@ -3,8 +3,6 @@ export * from './stitch.mjs';
 export * from './encode.mjs';
 export { openFileSink, openEncoderSink, openSink, startEncoderSink } from './sink.mjs';
 export * from './audio.mjs';
-export * from './script-audio.mjs';
-export { FOLEY_VOICES } from './foley.mjs';
 export * from './deliver.mjs';
 export { composeMixedFilm, measureOverlayAnchorCenter, renderAnchoredOverlayFrames } from './mixed.mjs';
 export { composeLayerLookFilm } from './layer-look.mjs';

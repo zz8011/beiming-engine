@@ -1,4 +1,4 @@
-// 不依赖 Chromium 的单元测试。真实浏览器门由 t8-cards.test.mjs 调 evidence.mjs，单次运行覆盖两个作者模式。
+// 不依赖 Chromium 的单元测试。
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';

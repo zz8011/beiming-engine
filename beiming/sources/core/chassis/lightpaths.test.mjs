@@ -14,8 +14,7 @@ import { writeExr } from '../../../verify/exr/exr.mjs';
 import { hdrFlip } from '../../../verify/hdrflip.mjs';
 import { LIGHT_PATHS } from '../caps.mjs';
 import { OUT, PRESETS, buildRenderer, sourceKey } from './build.mjs';
-import { SEEDS } from './level3.mjs';
-import { renderPasses } from './level4.mjs';
+import { SEEDS, renderPasses } from './harness.mjs';
 import { COLORS, NEGATIVES, composition, lightPathGates, lightPathPoints, readLightPathRef, runLightPaths } from './lightpaths.mjs';
 import { IDENTITY, movingPack, translate, writePack } from './scenepack.mjs';
 

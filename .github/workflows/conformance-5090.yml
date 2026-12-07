@@ -3,12 +3,12 @@
 #                     （beiming/sources、host、kernel/conformance、kernel/contracts/{source,meta}、calib）；
 #                     改了、且仓库变量 BEIMING_5090_RUNNER 为 true，才把 conformance-5090 排进显卡队；没改帧源的 PR 不占显卡。
 #                     只认同仓分支的 PR：fork 来的 PR 不在自托管机器上跑（不受信的代码）。
-#   schedule / workflow_dispatch / workflow_call   夜间流水：exam（考试）→ conformance-5090（限 10 分钟）→ nightly-rebuild（夜间重建）。
+#   schedule / workflow_dispatch / workflow_call   夜间流水：conformance-5090（限 10 分钟）→ nightly-rebuild（夜间重建）。
 #                     workflow_call 默认 mode=nightly：即使调用方是 PR 也走夜间链；mode=pr 才走 PR 的 filter 分支。
 #   「PR 分支」= 直接由 pull_request 触发（没有 inputs，from_call 为假），或 workflow_call 显式传 mode=pr；
 #                     从 PR 调用 workflow_call 时 github.event_name 也是 pull_request，靠 from_call 哨兵区分，mode 传空串也走夜间链。
 # 显卡队：concurrency group gpu-5090、不取消进行中的任务。只有 conformance-5090 进这个组（同组最多一个运行、一个排队，多放会互相挤掉）。
-# exam（beiming/bench/exam.mjs）与 nightly-rebuild（tools/nightly/rebuild.mjs）无条件真实执行，缺入口或非零退出直接失败。本机复现见 tests/ci/README.md。
+# nightly-rebuild（tools/nightly/rebuild.mjs）无条件真实执行，缺入口或非零退出直接失败。本机复现见 tests/ci/README.md。
 # actions 的哈希与 ci.yml 保持一致（tests/ci/workflows.test.mjs 核对）。
 name: conformance-5090
 
@@ -20,7 +20,7 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: nightly（考试 → 一致性 → 夜间重建）或 pr（先判定是否改到帧源）
+        description: nightly（一致性 → 夜间重建）或 pr（先判定是否改到帧源）
         type: string
         default: nightly
       from_call:
@@ -55,50 +55,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/conformance-filter.mjs --null >> "$GITHUB_OUTPUT"
 
-  exam:
-    if: >-
-      !((github.event_name == 'pull_request' && !inputs.from_call) || (inputs.from_call && inputs.mode == 'pr'))
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          cache: npm
-      - name: 锁定本次夜间流水线采集窗口（按原始运行 created_at 确定最近已结束 UTC 日历日，防止跨午夜排队与整轮重跑漂移）
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_API_URL: ${{ github.api_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-        run: |
-          node tools/nightly/ci-workflow.mjs resolve-window --out out/exam/nightly-date.txt
-      - name: 考试
-        run: npm ci && node beiming/bench/exam.mjs --out out/exam
-      - name: 上传小卷考试报告与锁定的夜间采集日期供夜间重建流水线消费
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-exam-report
-          path: |
-            out/exam/report.json
-            out/exam/nightly-date.txt
-          if-no-files-found: error
-          retention-days: 30
-
   conformance-5090:
-    needs: [filter, exam]
+    needs: [filter]
     if: >-
       !cancelled() && vars.BEIMING_5090_RUNNER == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (
       (((github.event_name == 'pull_request' && !inputs.from_call) || (inputs.from_call && inputs.mode == 'pr')) && needs.filter.result == 'success' && needs.filter.outputs.frame_sources_changed == 'true') ||
-      (!((github.event_name == 'pull_request' && !inputs.from_call) || (inputs.from_call && inputs.mode == 'pr')) && needs.exam.result == 'success'))
+      !((github.event_name == 'pull_request' && !inputs.from_call) || (inputs.from_call && inputs.mode == 'pr')))
     runs-on: [self-hosted, linux, x64, rtx5090]
     timeout-minutes: 10
     concurrency:
@@ -199,13 +162,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: 下载上游小卷考试报告与锁定采集日期
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nightly-exam-report
-          path: out/exam
       - id: prep
-        name: 读取锁定采集日期并按采集日挑选同引用下最新 v2 预算缓存键
+        name: 锁定本次夜间采集日期并按采集日挑选同引用下最新 v2 预算缓存键
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_API_URL: ${{ github.api_url }}
@@ -214,7 +172,8 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          NIGHTLY_DATE="$(node tools/nightly/ci-workflow.mjs read-date --file out/exam/nightly-date.txt)"
+          # 按原始运行 created_at 确定最近已结束 UTC 日历日，防止跨午夜排队与整轮重跑漂移
+          NIGHTLY_DATE="$(node tools/nightly/ci-workflow.mjs resolve-window --out out/nightly-date.txt >/dev/null && node tools/nightly/ci-workflow.mjs read-date --file out/nightly-date.txt)"
           echo "nightly_date=$NIGHTLY_DATE" >> "$GITHUB_OUTPUT"
           RESTORE_KEY=""
           case "${GITHUB_REF:-}" in
@@ -242,7 +201,7 @@ jobs:
           node tools/fonts/subset.mjs films/wonderx-m0
           node tools/fonts/subset.mjs films/wonderx
       - id: nightly
-        name: 夜间重建（完整 5 阶段串行流水线：接入上游 exam 结果、全量集成测试、探针终渲、三部已发布作品 5090 容差校验、治理遥测采集与实验室状态汇总）
+        name: 夜间重建（完整 3 阶段串行流水线：全量集成测试、探针终渲、治理遥测采集与实验室状态汇总）
         env:
           BEIMING_ANGLE: vulkan
           CONFORMANCE_RESULT: ${{ needs['conformance-5090'].result }}
@@ -264,7 +223,6 @@ jobs:
           fi
           # Node 依赖已在 prep-integration-env 一步 npm ci 装好，这里不再重复安装
           node tools/nightly/ci-workflow.mjs preflight-git
-          node tools/nightly/ci-workflow.mjs prepare-exam-stage --exam-report out/exam/report.json --out out/nightly-stage-results.json
           PREV_ARGS=()
           if [ -n "${RESTORE_KEY:-}" ] && [ "${MATCHED_CACHE_KEY:-}" = "$RESTORE_KEY" ] && [ -f .nightly-state/prev-report.json ]; then
             if node tools/nightly/ci-workflow.mjs check-prev-cache --file .nightly-state/prev-report.json --current-date "$NIGHTLY_DATE"; then
@@ -272,7 +230,7 @@ jobs:
             fi
           fi
           rc=0
-          node tools/nightly/rebuild.mjs --run-pipeline --published --backend linux-vulkan-5090 --date "$NIGHTLY_DATE" --stage-results out/nightly-stage-results.json --governance --out out/nightly-rebuild "${PREV_ARGS[@]}" || rc=$?
+          node tools/nightly/rebuild.mjs --run-pipeline --backend linux-vulkan-5090 --date "$NIGHTLY_DATE" --stage-results out/nightly-stage-results.json --governance --out out/nightly-rebuild "${PREV_ARGS[@]}" || rc=$?
           if node tools/nightly/ci-workflow.mjs update-budget-cache --report out/nightly-rebuild/report.json --state .nightly-state/prev-report.json; then
             echo "budget_state_valid=true" >> "$GITHUB_OUTPUT"
           else

@@ -17,10 +17,24 @@ import { anchorStart, filmSampleCount, frameToSample } from '../../packages/audi
 import { MAX_GAIN_DB, master as masterPcm } from '../../packages/audio/master.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { audioMuxArgs, PRESETS } from './encode.mjs';
-import { FOLEY_VOICES, noise, SAMPLE_RATE } from './foley.mjs';
 import { CompError, bad, parseFps, runTool, tools } from './stitch.mjs';
 
 const contracts = await loadContracts();
+
+/** 合成器共用的采样率。 */
+export const SAMPLE_RATE = 48000;
+
+/** 带种子的 32 位随机流（mulberry32），出 [-1, 1) 的数 */
+export function noise(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+  };
+}
 
 export function checkContract(value, format) {
   if (value?.format !== format) throw bad(`输入须为 ${format}`);
@@ -40,7 +54,6 @@ export function readEvents(input, film) {
   return events;
 }
 
-export { noise, SAMPLE_RATE };
 export const CHANNELS = 2;
 export const LIMITER_MARGIN_DB = 1.6;
 /** 限制器在 4 倍采样率上做：alimiter 只看样本峰值，升采样后的样本峰值逼近真峰值 */
@@ -127,7 +140,6 @@ export const VOICES = Object.freeze({
     }),
     onset: 0, pcenter: 2 * SAMPLE_RATE,
   },
-  ...FOLEY_VOICES,
 });
 
 /** 垫底：silence 是全零；room 是 −60 dBFS 左右的低通噪声，整片铺满 */

@@ -4,7 +4,7 @@
 //   node beiming/sources/core/chassis/regress.mjs --check    再跑一遍，与基线比
 // 退出码：0 全同；4 有不同；3 缺工具链（git、cargo、npm、网络、显卡），或这块显卡还没有基线。
 // 基线按「显卡名加后端」分文件，放在 regress-baseline/ 下，进仓库；换了显卡或后端要在那台机器上另记一份。比四样：
-//   level2   第 2 级的 24 个读数（22 个金属白炉、2 个矩形面光，level2.mjs 的 furnace 与 analytic），全精度，逐位相等。
+//   level2   第 2 级的 24 个读数（22 个金属白炉、2 个矩形面光，harness.mjs 的 furnace 与 analytic），全精度，逐位相等。
 //   upstream 上游自带的渲染测试（tools/test-render.ts）的全部场景，用我们的程序跑，软件求交（THREERT_HWRT=0）与硬件求交
 //            各一遍：每个场景的状态与原始浮点输出的 sha256。离线内核不支持的（实时）、被切掉的功能、缺素材的场景没有输出，
 //            只比状态。记基线时每种求交连跑两遍，两遍输出不同的场景登记为不稳定，以后只比状态；已登记的重记时保留。
@@ -20,7 +20,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli } from '../../../kernel/cli.mjs';
 import { COMMIT, KERNEL, OUT, PRESETS, UPSTREAM, buildRenderer, cargoNet, cargoPath, ensureNodeModules, ensureUpstream, freshTarget, missing, sourceKey, upstreamNodeArgs } from './build.mjs';
-import { analytic, furnace, lineServer } from './level2.mjs';
+import { analytic, furnace, lineServer } from './harness.mjs';
 
 const WORK = path.join(OUT, 'regress');
 export const BASELINES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'regress-baseline');

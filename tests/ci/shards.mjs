@@ -38,7 +38,7 @@ export const UNIT_LEGS = [
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
 // render（Node 24，软件渲染）：按实测耗时降序排列（LPT scheduling 置顶最慢分片，消灭尾部排队）；
 // 原 smoke 拆为独立并行的 golden（--only golden --golden-jobs 4）与 smoke（--only a,c,b,b-render,d-render,beiming --parallel 2），
-// 其余 9 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域，纯单测域在 unit-node24。
+// 其余 8 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域，纯单测域在 unit-node24。
 export const RENDER_LEGS = [
   leg('golden', { always: true, setup_browser: true }),   // tests/ci/smoke-render.mjs --only golden --golden-jobs 4（只改测试文件时不跑）
   leg('smoke', { always: true, setup_browser: true }),    // tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming（只改测试文件时不跑）
@@ -50,7 +50,6 @@ export const RENDER_LEGS = [
   leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
   leg('tests-audio', { only: ['audio'], ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
-  leg('tests-beiming-bench', { only: ['beiming-bench'], setup_browser: false, require_caps: 'ffmpeg,python' }),
 ];
 
 // windows-paths-matrix（Windows Server 2025）：core 只跑检查与路径编码（PR 阶段必跑），其余 8 路测试按 LPT 耗时降序置顶并合起来 = npm test。
@@ -107,7 +106,7 @@ export function splitEngine(files) {
 // beiming 域分片：按一级子目录分两片。BEIMING_WEIGHT 是 main 一次实跑里各目录的串行耗时之和（秒，Node 组并发约 3 路）：
 // a 片 694 秒（最长单文件 m1a-cards 324 秒是它的墙钟下限）、b 片 724 秒（含串行名单的 6 个文件 77 秒），两片墙钟都在 5 到 6 分钟。
 // 没列到的新目录落 b，不会漏；shards.test.mjs 用这份耗时核平衡，出现没登记的目录会红：挪目录、记下耗时后再改这里。
-export const BEIMING_WEIGHT = { cards: 613.2, comp: 279.1, sources: 274.1, jobs: 97.1, calib: 81.0, kernel: 26.7, verify: 21.0, observe: 18.8, host: 6.2, infer: 1.1, crew: 0.1 };
+export const BEIMING_WEIGHT = { cards: 613.2, comp: 279.1, sources: 274.1, jobs: 97.1, calib: 81.0, kernel: 26.7, verify: 21.0, observe: 18.8, host: 6.2, infer: 1.1 };
 export const BEIMING_SPLIT = { a: ['cards', 'calib'] };
 export const beimingHalf = file => (BEIMING_SPLIT.a.includes(file.split('/')[1]) ? 'a' : 'b');
 export function splitBeiming(files) {
@@ -120,7 +119,7 @@ export function splitBeiming(files) {
 // 源码目录里的自检（*selftest.test.mjs：beiming/kernel、beiming/api 的测试会读它们），以及 tests/ci/run-tests.test.mjs 按路径点名的几个测试文件。
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/bench/exam.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
+export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
 
 // 金标准像素路径（单源读取 tools/baseline/lib/git.mjs 的 PIXEL_PATHS + tools/baseline/sets.json 全部页面与冻结页面路径）
 const SETS_FILE = fileURLToPath(new URL('../../tools/baseline/sets.json', import.meta.url));
@@ -153,13 +152,13 @@ const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cl
 export const ROUTABLE = {
   'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
   'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/foundation/': { domains: ['beiming', 'beiming-api', 'ci', 'core', 'env', 'invariants', 'offscreen', 'style'], golden: false },
+  'core/foundation/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
   'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
   'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
   'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style'], golden: false },
   'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false },
-  'beiming/calib/': { domains: ['beiming', 'ci'], golden: false },
+  'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false },
   'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false },
   'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], golden: false },
   'beiming/cards/': { domains: BEIMING_CORE_DOMAINS, golden: false },

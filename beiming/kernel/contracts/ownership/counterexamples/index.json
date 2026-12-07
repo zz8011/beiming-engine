@@ -5,7 +5,7 @@
     "why": "cards 有两个条目，属主一个是 cards、一个是 integrator",
     "seed": "minimal.json",
     "edits": [
-      [["entries",19],{"path":"cards","owner":"integrator","holds":"候选卡"}],
+      [["entries",17],{"path":"cards","owner":"integrator","holds":"候选卡"}],
       [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
     ]
   },
@@ -15,8 +15,7 @@
     "why": "必有的条目里少了 calib",
     "seed": "minimal.json",
     "edits": [
-      [["entries",17],{"path":"crew","owner":"integrator","holds":"多代理施工：总则、角色、任务书模板、配置表"}],
-      [["entries",18]],
+      [["entries",16]],
       [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
     ]
   },

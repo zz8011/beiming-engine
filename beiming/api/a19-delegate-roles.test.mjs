@@ -1681,9 +1681,35 @@ test('A19-12 [R2-B3 & R2-B4] 重复候选 ID 拒收、无 film 时 totalFrames �
     [],
   );
 
-  // 3) B3: 真实考题 28-1 与正式 layerL1 完全对齐（考题自带 bbox_w 不得误杀合法建议谓词）
+  // 3) B3: 真实考题形态与正式 layerL1 完全对齐（考题自带 bbox_w 不得误杀合法建议谓词）
   const p = 'visible(subject) >= 0.92';
-  const question = JSON.parse(readFileSync('beiming/bench/questions/level-1/28-1.json', 'utf8'));
+  const question = {
+    format: 'question/0.1',
+    id: '28-1',
+    level: 1,
+    title: '环绕取景',
+    brief: '给一个机械头做 12 秒、24 帧每秒、1920×824 的一整圈环绕。头宽不超过画面的 60%，高不超过 70%，左右留白不少于 20%，上下不少于 15%，首尾无缝。',
+    deliverable: { size: [1920, 824], fps: '24/1', frames: 288, audio: 'none' },
+    assets: { subject: 'calib/mech-head-proxy@1' },
+    basePredicates: [
+      'delivery(width=1920, height=824, fps=24, frames=288)',
+      'bbox_w(subject) <= 0.60 @ all',
+      'bbox_h(subject) <= 0.70 @ all',
+      'margin_lr(subject) >= 0.20 @ all',
+      'margin_tb(subject) >= 0.15 @ all',
+      'orbit_total(camera, subject) in [359, 361] deg',
+      'no_cut @ all',
+    ],
+    scoring: [
+      {
+        metric: 'meta.bbox-limits',
+        source: 'frame-meta',
+        args: { maxW: 0.6, maxH: 0.7, minMarginLr: 0.2, minMarginTb: 0.15 },
+        pass: '四条限制 100% 的帧满足',
+        weight: 0.5,
+      },
+    ],
+  };
   const { film } = scaffold({ id: 'f', template: 'title', question });
   const proposed = { ...film, predicates: { ...film.predicates, extra: [...film.predicates.extra, p] } };
   assert.equal(layerL1(proposed, null, 1, question).ok, true);

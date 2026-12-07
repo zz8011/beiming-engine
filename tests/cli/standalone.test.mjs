@@ -6,15 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkEmbedded, isFilmEntry, verifyAssetIntegrity } from '../../tools/standalone/build.mjs';
+import { checkEmbedded, isFilmEntry, loadVite, verifyAssetIntegrity } from '../../tools/standalone/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BUILD = path.join(ROOT, 'tools/standalone/build.mjs');
 const LOCK = JSON.parse(fs.readFileSync(path.join(ROOT, 'fonts/fonts.lock.json'), 'utf8'));
 const LOCK_FONT = LOCK.fonts.find(f => f.id === 'ma-shan-zheng');
 
-function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./main.js"></script></body></html>\n' } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-standalone-test-')));
+function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./main.js"></script></body></html>\n', parentDir = os.tmpdir() } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(parentDir, 'beiming-standalone-test-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   fs.mkdirSync(path.join(dir, 'fonts'), { recursive: true });
@@ -47,8 +47,14 @@ function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html =
   return dir;
 }
 
-function runBuild(filmDir) {
-  return spawnSync(process.execPath, [BUILD, filmDir, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+function runBuild(filmDir, viteDir = path.join(filmDir, 'no-vite-installed')) {
+  return spawnSync(process.execPath, [BUILD, filmDir, '--json'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 60_000,
+    // 即使开发机额外装了 Vite，也稳定覆盖零依赖内联路径。
+    env: { ...process.env, BEIMING_VITE_DIR: viteDir },
+  });
 }
 
 test('Vite 的 POSIX 模块 ID 匹配 Windows 入口（含盘符/目录大小写差异），不匹配同名的别处入口或虚拟模块', () => {
@@ -113,6 +119,262 @@ test('打包成功时 --json 信封的 outputs 列出单文件 HTML 与体积报
   const actualSizeSha = createHash('sha256').update(fs.readFileSync(path.join(dir, 'out/standalone-size.json'))).digest('hex');
   assert.equal(sizeOut.sha256, actualSizeSha);
   assert.equal(fs.existsSync(path.join(dir, 'out/standalone.tmp')), false);
+});
+
+test('纯 Node 内联器只改真实导入，CSS 资源离线化且入口 data 模块保持合法 JS', t => {
+  const dir = makeFixture(t, {
+    html: '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title><link rel="stylesheet" href="./main.css"></head><body><script type="module" src="./main.js"></script></body></html>\n',
+  });
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'export const dep = 1;\n');
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    '// copied from \'three\'',
+    'const text = "read from \'./dep.js\'";',
+    'import { dep } from "./dep.js";',
+    'const y = 1 </script/i.test("a");',
+    'console.log(text, dep, y);',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'paper.webp'), Buffer.from('RIFFsynthetic-webp'));
+  fs.writeFileSync(path.join(dir, 'main.css'), 'body { background: url(./paper.webp); }\n');
+  const r = runBuild(dir);
+  assert.equal(r.status, 0, `${r.stderr}\n${r.stdout}`);
+  const html = fs.readFileSync(path.join(dir, 'out/standalone/index.html'), 'utf8');
+  assert.match(html, /data:image\/webp;base64,/);
+  assert.ok(html.includes('window.__WX_ASSETS='));
+  const src = /<script type="module" src="data:text\/javascript;base64,([^"]+)"><\/script>/.exec(html);
+  assert.ok(src, '入口模块必须使用 base64 data URI，不能转义 </script 文本');
+  const code = Buffer.from(src[1], 'base64').toString('utf8');
+  assert.ok(code.includes('"read from \'./dep.js\'"'));
+  assert.ok(code.includes("// copied from 'three'"));
+  assert.ok(code.includes('const y = 1 </script/i.test("a")'));
+  const checked = path.join(dir, 'packed-module.mjs');
+  fs.writeFileSync(checked, code);
+  const syntax = spawnSync(process.execPath, ['--check', checked], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+});
+
+test('纯 Node 内联器拒绝路径穿越与符号链接逃逸，终包不含金丝雀', t => {
+  const traversal = makeFixture(t);
+  const outside = path.join(path.dirname(traversal), 'outside.js');
+  fs.writeFileSync(outside, 'export const canary = "CANARY_SECRET";\n');
+  fs.writeFileSync(path.join(traversal, 'main.js'), 'import "../outside.js";\n');
+  const rTraversal = runBuild(traversal);
+  assert.notEqual(rTraversal.status, 0);
+  assert.equal(JSON.parse(rTraversal.stdout).error.code, 'contract.offline');
+
+  const linked = makeFixture(t, {
+    html: '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title><link rel="stylesheet" href="./leak.css"></head><body><script type="module" src="./main.js"></script></body></html>\n',
+  });
+  const leak = path.join(path.dirname(linked), 'leak-outside.css');
+  fs.writeFileSync(leak, 'body::after { content: "CANARY_SECRET"; }\n');
+  fs.symlinkSync(leak, path.join(linked, 'leak.css'), 'file');
+  const rLinked = runBuild(linked);
+  assert.notEqual(rLinked.status, 0);
+  assert.equal(JSON.parse(rLinked.stdout).error.code, 'contract.offline');
+  for (const dir of [traversal, linked]) {
+    const output = path.join(dir, 'out/standalone/index.html');
+    if (fs.existsSync(output)) assert.ok(!fs.readFileSync(output, 'utf8').includes('CANARY_SECRET'));
+  }
+});
+
+test('裸包、无空格导入、动态模板导入与 CSS 外链均 fail-closed', t => {
+  for (const source of ['import"three";\n', 'await import(`three`);\n', 'await import("./" + name);\n']) {
+    const dir = makeFixture(t);
+    fs.writeFileSync(path.join(dir, 'main.js'), source);
+    const r = runBuild(dir);
+    assert.notEqual(r.status, 0, source);
+    assert.equal(JSON.parse(r.stdout).error.code, 'env.vite-missing', source);
+  }
+  for (const css of ['body { background: url("https://example.invalid/ext.webp"); }', '@import "https://example.invalid/ext.css";']) {
+    const dir = makeFixture(t, {
+      html: '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title><link rel="stylesheet" href="./main.css"></head><body><script type="module" src="./main.js"></script></body></html>\n',
+    });
+    fs.writeFileSync(path.join(dir, 'main.css'), css);
+    const r = runBuild(dir);
+    assert.notEqual(r.status, 0, css);
+    assert.equal(JSON.parse(r.stdout).error.code, 'contract.offline', css);
+  }
+});
+
+test('循环 ESM 依赖报清晰错误，不无限递归', t => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'main.js'), 'import "./dep.js";\n');
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'import "./main.js";\n');
+  const r = runBuild(dir);
+  assert.notEqual(r.status, 0);
+  assert.equal(JSON.parse(r.stdout).error.code, 'env.vite-missing');
+  assert.match(r.stdout, /循环 ESM/);
+});
+
+function assertBuildError(dir, status, code, viteDir) {
+  const result = runBuild(dir, viteDir);
+  assert.equal(result.status, status, result.stdout + result.stderr);
+  const error = JSON.parse(result.stdout).error;
+  assert.equal(error.code, code);
+  return error;
+}
+
+function packedHtml(dir, viteDir) {
+  const result = runBuild(dir, viteDir);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return fs.readFileSync(path.join(dir, 'out/standalone/index.html'), 'utf8');
+}
+
+async function runPackedEntry(dir, viteDir) {
+  const html = packedHtml(dir, viteDir);
+  const [, uri] = /<script type="module" src="(data:text\/javascript;base64,[^"]+)">/.exec(html);
+  const code = Buffer.from(uri.split(',')[1], 'base64').toString();
+  assert.match(code, /data:text\/javascript;base64,/);
+  const syntax = spawnSync(process.execPath, ['--check', '--input-type=module'], { input: code, encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+  return import(uri);
+}
+
+test('内联模块与无 type 的模块正文均解析本地依赖并拒收外链', async t => {
+  for (const attrs of [' type="module"', '']) {
+    const film = source => makeFixture(t, { html: `<meta charset="utf-8"><script${attrs}>${source}</script>` });
+    const dir = film('import { ok } from "./dep.js"; export { ok };');
+    fs.writeFileSync(path.join(dir, 'dep.js'), 'export const ok = 42;');
+    assert.equal((await runPackedEntry(dir)).ok, 42);
+    assertBuildError(film('import "https://example.invalid/ext.js";'), 4, 'contract.offline');
+    assertBuildError(film('export * from "//example.invalid/ext.js";'), 4, 'contract.offline');
+    assertBuildError(film('import "three";'), 3, 'env.vite-missing');
+    assertBuildError(film('import(getPath());'), 3, 'env.vite-missing');
+  }
+  const externalEntry = makeFixture(t, {
+    html: '<meta charset="utf-8"><script type=module src="./main.js">ignored fallback text</script>',
+  });
+  assert.doesNotMatch(packedHtml(externalEntry), /ignored fallback text/);
+});
+
+test('打包后再检查最终 HTML 中仍然存在的外链与相对模块导入', t => {
+  const dir = makeFixture(t);
+  for (const [name, source] of [
+    ['vite', `
+      import fs from 'node:fs/promises';
+      import path from 'node:path';
+      export async function build({root, build, plugins}) {
+        const code = plugins[0].transform(await fs.readFile(path.join(root, 'main.js'), 'utf8'), path.join(root, 'main.js'));
+        await fs.mkdir(build.outDir, {recursive: true});
+        await fs.writeFile(path.join(build.outDir, 'index.html'), '<meta charset="utf-8"><script type="module">' + code + '</script>');
+      }
+    `],
+    ['vite-plugin-singlefile', 'export function viteSingleFile() { return {}; }'],
+  ]) {
+    const pkg = path.join(dir, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, type: 'module', exports: './index.js' }));
+    fs.writeFileSync(path.join(pkg, 'index.js'), source);
+  }
+  for (const spec of ['./dep.js', 'https://example.invalid/ext.js']) {
+    fs.writeFileSync(path.join(dir, 'main.js'), `import ${JSON.stringify(spec)};`);
+    const result = runBuild(dir, dir);
+    assert.equal(result.status, 4, result.stdout + result.stderr);
+    assert.equal(JSON.parse(result.stdout).error.code, 'contract.offline');
+    assert.equal(fs.existsSync(path.join(dir, 'out/standalone/index.html')), false);
+  }
+});
+
+test('模板插值里的动态依赖递归改写，裸包与外链按 CLI 契约退出', async t => {
+  const dir = makeFixture(t);
+  const main = path.join(dir, 'main.js');
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'export const ok = 42;');
+  for (const [spec, status, code] of [
+    ['https://example.invalid/ext.js', 4, 'contract.offline'], ['three', 3, 'env.vite-missing'],
+  ]) {
+    fs.writeFileSync(main, 'const s = `${(await import(' + JSON.stringify(spec) + ')).ok}`;');
+    assertBuildError(dir, status, code);
+  }
+  fs.writeFileSync(main, 'import("https://example.invalid/ext.js")\n{}');
+  assertBuildError(dir, 4, 'contract.offline');
+  fs.writeFileSync(main, 'import(getPath())\n{}');
+  assertBuildError(dir, 3, 'env.vite-missing');
+  fs.writeFileSync(main, [
+    'const s = `${(await import("./dep.js")).ok}`;',
+    'export const ok = `${({ value: `nested ${s} ${(await import("./dep.js")).ok}` }).value}`;',
+    'export const literal = `\\${import("three")}`;',
+  ].join('\n'));
+  const entry = await runPackedEntry(dir);
+  assert.equal(entry.ok, 'nested 42 42');
+  assert.equal(entry.literal, '${import("three")}');
+});
+
+test('无 Vite 时入口与共享子模块的 import.meta 路径基准均需明确拒收', t => {
+  const outParent = path.join(ROOT, 'out');
+  fs.mkdirSync(outParent, { recursive: true });
+  const dir = makeFixture(t, { parentDir: outParent });
+  const style = path.relative(dir, path.join(ROOT, 'engine/style/index.js')).split(path.sep).join('/');
+  assert.ok(style.startsWith('../'), `共享模块相对路径应以 ../ 开头，实际为 ${style}`);
+  const noViteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-vite-'));
+  t.after(() => fs.rmSync(noViteDir, { recursive: true, force: true }));
+  for (const expression of [`import ${JSON.stringify(style)}`, 'import.meta.url', 'import.meta["url"]', 'import.meta.resolve("./dep.js")']) {
+    fs.writeFileSync(path.join(dir, 'main.js'), expression);
+    const error = assertBuildError(dir, 3, 'env.vite-missing', noViteDir);
+    assert.match(error.message, /import\.meta/);
+  }
+});
+
+test('ESM 命名列表、成员方法、同名标识符与真实共享模块保持合法可执行', async t => {
+  const outParent = path.join(ROOT, 'out');
+  fs.mkdirSync(outParent, { recursive: true });
+  const dir = makeFixture(t, { parentDir: outParent });
+  const light = path.relative(dir, path.join(ROOT, 'engine/paint/light.js')).split(path.sep).join('/');
+  assert.ok(light.startsWith('../'), `共享模块相对路径应以 ../ 开头，实际为 ${light}`);
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'export const from = 42;');
+  fs.writeFileSync(path.join(dir, 'named.js'), 'import { from } from "./dep.js"; export default from;');
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    `import ${JSON.stringify(light)};`,
+    'import { from as answer } from "./dep.js";',
+    'import expected, * as named from "./named.js";',
+    'export { from } from "./dep.js";',
+    'export * as dependency from "./dep.js";',
+    'const o = { import(value) { return value } }; o.import(1); o?.import(1);',
+    'class Local { import(value)\n{ return value } }',
+    'export const x = 1\nconst from = 2;',
+    'export const ok = answer + from + new Local().import(expected - named.default);',
+  ].join('\n'));
+  const noViteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-vite-'));
+  t.after(() => fs.rmSync(noViteDir, { recursive: true, force: true }));
+  const entry = await runPackedEntry(dir, noViteDir);
+  assert.equal(entry.from, 42);
+  assert.equal(entry.dependency.from, 42);
+  assert.equal(entry.ok, 44);
+});
+
+test('CSS @import url() 递归内联并仅接受 data URI', t => {
+  const style = '<link rel="stylesheet" href="./main.css">';
+  const entry = '<script type="module" src="./main.js"></script>';
+  const dir = makeFixture(t, { html: `<meta charset="utf-8">${style}${entry}` });
+  fs.writeFileSync(path.join(dir, 'sub.css'), 'body {color: red}');
+  fs.writeFileSync(path.join(dir, 'main.css'), '@import url("./sub.css");');
+  assert.ok(packedHtml(dir).includes(`@import url("data:text/css;base64,${Buffer.from('body {color: red}').toString('base64')}")`));
+  for (const quote of ['"', "'", '']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), `<meta charset="utf-8"><style>@import url( ${quote}data:text/css,a${quote} );</style>${entry}`);
+    packedHtml(dir);
+  }
+  for (const css of ['@import url("./sub.css");', '@import "https://example.invalid/s.css";', 'body {background: url(./p.png)}']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), `<meta charset="utf-8"><style>${css}</style>${entry}`);
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+});
+
+test('BEIMING_VITE_DIR 从显式目录解析 Vite 与 singlefile 插件', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-vite-dir-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [name, source] of [
+    ['vite', 'export const build = async () => "mock-build";\n'],
+    ['vite-plugin-singlefile', 'export const viteSingleFile = () => ({ name: "mock-singlefile" });\n'],
+  ]) {
+    const pkg = path.join(dir, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, type: 'module', main: 'index.js', exports: './index.js' }));
+    fs.writeFileSync(path.join(pkg, 'index.js'), source);
+  }
+  const previous = process.env.BEIMING_VITE_DIR;
+  process.env.BEIMING_VITE_DIR = dir;
+  t.after(() => { if (previous === undefined) delete process.env.BEIMING_VITE_DIR; else process.env.BEIMING_VITE_DIR = previous; });
+  const vite = await loadVite();
+  assert.equal(await vite.build(), 'mock-build');
+  assert.equal(vite.viteSingleFile().name, 'mock-singlefile');
 });
 
 test('入口目录经符号链接/目录联接或大小写不同的路径别名传入时，仍能命中 main.js 并完成内联打包', t => {

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
 import { REPO, makeRepo, runNode } from './helpers.mjs';
 import { discover } from '../../tools/run-tests.mjs';
 import { planCi, splitBeiming, splitAudioPy, splitEngine, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS } from './shards.mjs';
@@ -254,7 +254,7 @@ test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 
       'unit-node24',
       'render (golden)', 'render (smoke)', 'render (tests-beiming-a)', 'render (tests-engine-a)', 'render (tests-engine-b)',
       'render (tests-render-env)', 'render (tests-beiming-b)',
-      'render (tests-rest)', 'render (tests-audio)', 'render (tests-beiming-api)', 'render (tests-beiming-bench)',
+      'render (tests-rest)', 'render (tests-audio)', 'render (tests-beiming-api)',
     ], 'UNIT_NODE24_RESULT'],
     ['env-smoke', 'ENV_RESULT', 'RUN_ENV_SMOKE', 'env-smoke', [
       'env-smoke (ubuntu-24.04)', 'env-smoke (macos-26)', 'env-smoke (windows-2025)',
@@ -570,10 +570,10 @@ fi
 test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互不拖累（LPT 耗时降序置顶）；smoke-render 汇总各路，release.yml 要的产物名只由 smoke 一路上传', () => {
   const jobs = jobsOf(read('.github/workflows/ci.yml'));
   const renderLegs = FULL.render;
-  assert.equal(renderLegs.length, 11, 'render 全量 = golden + smoke + 9 路测试分片');
+  assert.equal(renderLegs.length, 10, 'render 全量 = golden + smoke + 8 路测试分片');
   assert.deepEqual(renderLegs.map(l => l.part), [
     'golden', 'smoke', 'tests-beiming-a', 'tests-engine-a', 'tests-engine-b', 'tests-render-env', 'tests-beiming-b',
-    'tests-rest', 'tests-audio', 'tests-beiming-api', 'tests-beiming-bench',
+    'tests-rest', 'tests-audio', 'tests-beiming-api',
   ], 'render 分片必须按实测耗时降序（LPT 置顶）排列');
   // unit-node24 与 render 各 --only 分片（含 --extra-only 捎带域）的并集必须恰好等于 render (tests-rest) 的 --skip 集合，确保不漏域（新增的域自动落进 --skip 那一片）
   const unit24Only = /--only ([\w,-]+)/.exec(jobs['unit-node24'])[1].split(',');
@@ -972,7 +972,7 @@ test('--kind node 合并分片与 extra_only 的非静默守卫：任何被 --ki
   }
 });
 
-test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测试（audio:python 按文件分两片，纯 Node 分片显式 needs_python: false）、Node 22 四片、Node 24（unit-node24 + render 九片，beiming / engine 按文件分两片，tests-beiming-a 捎带 qa）各自并起来等于全集，纯单测域不进重型渲染镜像、需浏览器/FFmpeg 域留在对应渲染分片；三个矩阵与汇总门都取 filter 的分片计划', () => {
+test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测试（audio:python 按文件分两片，纯 Node 分片显式 needs_python: false）、Node 22 四片、Node 24（unit-node24 + render 八片，beiming / engine 按文件分两片，tests-beiming-a 捎带 qa）各自并起来等于全集，纯单测域不进重型渲染镜像、需浏览器/FFmpeg 域留在对应渲染分片；三个矩阵与汇总门都取 filter 的分片计划', () => {
   const jobs = jobsOf(read('.github/workflows/ci.yml'));
   const allSuites = listSuites([]);
   const all = allSuites.flatMap(s => s.files.map(f => `${s.domain}:${f}`)).sort();
@@ -1088,10 +1088,10 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测
     assert.deepEqual(FULL.unit_gate.split('\n'), unitShards.map(([part]) => `unit-shard (${part})`), 'unit 汇总门全量计划的各路要与 unit-matrix 各片逐项一致');
   }
 
-  // 2) Node 24（unit-node24 + render 九片）不重不漏
+  // 2) Node 24（unit-node24 + render 八片）不重不漏
   const unit24Only = /--only ([\w,-]+)/.exec(jobs['unit-node24'])[1];
   const renderLegs = renderLegsOf();
-  assert.equal(renderLegs.length, 9, 'render 应有 9 路测试分片');
+  assert.equal(renderLegs.length, 8, 'render 应有 8 路测试分片');
   const node24Legs = [
     { part: 'unit-node24', args: ['--only', unit24Only], setupBrowser: false, hasFfmpeg: false, requireCaps: ['python'] },
     ...renderLegs.map(l => ({ ...l, hasFfmpeg: true })),
@@ -1124,7 +1124,7 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 八路测
       }
     }
   }
-  assert.deepEqual([...seenN24.keys()].sort(), all, 'Node 24（unit-node24 + render 九片）并起来要恰好等于不分片时的全集');
+  assert.deepEqual([...seenN24.keys()].sort(), all, 'Node 24（unit-node24 + render 八片）并起来要恰好等于不分片时的全集');
   // 0 漏检双平台硬守卫：audio 域全部 Python 3.12 套件必须由 render (tests-audio)（Linux）与 windows-paths (tests-audio-py-a / b)（Windows）双平台 100% 覆盖
   for (const f of audioPyFiles) {
     assert.equal(seenN24.get(f), 'tests-audio', `render (tests-audio)（Linux）必须 100% 覆盖 audio Python 套件：${f}`);
@@ -1246,9 +1246,9 @@ test('release.yml：标签触发、复用 ci.yml、只有建草稿的 job 有写
   assert.match(jobs.notes, /changelog\.mjs notes "\$TAG" --package package\.json/);
 });
 
-test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090 才排显卡队；夜间 exam → 一致性（限 10 分钟）→ 夜间重建', () => {
+test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090 才排显卡队；夜间一致性（限 10 分钟）→ 夜间重建', () => {
   const text = read('.github/workflows/conformance-5090.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['filter', 'exam', 'conformance-5090', 'nightly-rebuild']);
+  assert.deepEqual(Object.keys(jobs), ['filter', 'conformance-5090', 'nightly-rebuild']);
   for (const t of ['pull_request:', 'schedule:', 'workflow_dispatch:', 'workflow_call:']) assert.ok(text.includes(`\n  ${t}`), `缺触发 ${t}`);
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   assert.doesNotMatch(text, /contents: write|write-all/);
@@ -1276,14 +1276,14 @@ test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090
   const gpu = jobs['conformance-5090'];
   assert.match(gpu, /runs-on: \[self-hosted, linux, x64, rtx5090\]/);
   assert.match(gpu, /timeout-minutes: 10\b/);
-  assert.match(gpu, /needs: \[filter, exam\]/);
+  assert.match(gpu, /needs: \[filter\]/);
   assert.match(gpu, /concurrency:\n\s+group: gpu-5090\n\s+cancel-in-progress: false/);
   const cond = /if: >-\n([\s\S]*?)\n {4}\S/.exec(gpu)?.[1] ?? '';
   assert.match(cond, /vars\.BEIMING_5090_RUNNER == 'true'/);
-  assert.match(cond, /!cancelled\(\)/, 'filter 或 exam 被跳过时不能连带跳过');
+  assert.match(cond, /!cancelled\(\)/, 'filter 被跳过时不能连带跳过');
   const flat = cond.replace(/\s+/g, ' ');
   assert.ok(flat.includes(`(${PR} && needs.filter.result == 'success' && needs.filter.outputs.frame_sources_changed == 'true')`), cond);
-  assert.ok(flat.includes(`(!${PR} && needs.exam.result == 'success')`), cond);
+  assert.ok(flat.includes(`!${PR})`), cond);
   // 自托管运行器只跑同仓分支的 PR：fork 的代码不受信
   const sameRepo = "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
   assert.ok(flat.includes(sameRepo), 'conformance-5090 缺同仓来源守卫');
@@ -1375,7 +1375,6 @@ test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090
   assert.match(boot, /await startSource\(\)[^\n]*await s\.stop\(\)[^\n]*process\.exit\(3\)/, '一致性前要真起停一次 three 帧源');
   assert.ok(gpu.indexOf(boot) < gpu.indexOf("node --test 'beiming/kernel/conformance/"), '起停帧源要在跑套件之前');
 
-  assert.ok(jobs.exam.includes(`!${PR}`), 'exam 只在夜间链跑');
   const nightly = jobs['nightly-rebuild'];
   assert.match(nightly, /needs: conformance-5090\b/);
   // 不写状态函数会被套上隐式 success()：夜间链里祖先 filter 是 skipped，会连带跳过。只认 if 里的条件，注释里写了不算
@@ -1409,39 +1408,24 @@ test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090
   assert.ok(nightly.replace(/\s+/g, ' ').includes(sameRepo), 'nightly-rebuild 缺同仓来源守卫');
   assert.match(nightly, /uses: actions\/setup-node@/);
   assert.match(nightly, /npm ci/);
-  // exam 与 nightly-rebuild 真实入口均存在且无条件执行，禁止 hashFiles(...) == '' 的 ::notice:: 假绿跳过回退
-  for (const entry of ['beiming/bench/exam.mjs', 'tools/nightly/rebuild.mjs', 'tools/nightly/ci-workflow.mjs']) {
+  // nightly-rebuild 真实入口存在且无条件执行，禁止 hashFiles(...) == '' 的 ::notice:: 假绿跳过回退
+  for (const entry of ['tools/nightly/rebuild.mjs', 'tools/nightly/ci-workflow.mjs']) {
     assert.ok(fs.existsSync(path.join(REPO, entry)), `定时任务入口 ${entry} 必须真实存在`);
   }
   const parsedWorkflow = parseYaml(text, { strict: true, uniqueKeys: true });
-  assert.deepEqual(parsedWorkflow.jobs.exam.permissions, { contents: 'read', actions: 'read' }, 'exam 需只读 actions: read 以按 run.created_at 锁定原始运行日期');
   assert.deepEqual(parsedWorkflow.jobs['nightly-rebuild'].permissions, { contents: 'read', actions: 'read' }, 'nightly-rebuild 需只读 actions: read 以查询远端共享缓存采集日');
   assert.deepEqual(parsedWorkflow.jobs['nightly-rebuild'].concurrency, { group: 'nightly-rebuild-${{ github.ref }}', 'cancel-in-progress': false }, 'nightly-rebuild 需按完整 github.ref 设独立串行并发组，避免同名分支与标签互相挤队且不占用 gpu-5090');
-  const examSteps = parsedWorkflow.jobs.exam.steps;
-  const examResolveStep = examSteps.find(s => typeof s.run === 'string' && s.run.includes('node tools/nightly/ci-workflow.mjs resolve-window --out out/exam/nightly-date.txt'));
-  assert.ok(examResolveStep, 'exam 需用 ci-workflow.mjs resolve-window 按不可变 run.created_at 锁定采集日期');
-  const examUploadStep = examSteps.find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/upload-artifact@'));
-  assert.ok(examUploadStep, 'exam 缺 upload-artifact 步骤');
-  assert.equal(examUploadStep.with?.name, 'nightly-exam-report', 'exam 上传产物名必须固定为 nightly-exam-report');
-  const examUploadPaths = String(examUploadStep.with?.path ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  assert.ok(examUploadPaths.includes('out/exam/report.json'), 'exam 上传产物需包含 out/exam/report.json');
-  assert.ok(examUploadPaths.includes('out/exam/nightly-date.txt'), 'exam 上传产物需包含 out/exam/nightly-date.txt');
-  assert.ok(Number(examUploadStep.with?.['retention-days']) >= 30, 'exam 产物保留期须覆盖 GitHub 30 天重跑窗口');
-  assert.match(jobs.exam, /run:\s*npm ci && node beiming\/bench\/exam\.mjs\b/);
   assert.match(nightly, /timeout-minutes:\s*130\b/, 'nightly-rebuild 作业超时需为 130 分钟（120 分钟预算 + 10 分钟红灯落盘余量）');
   assert.doesNotMatch(nightly, /\bsave-always:\s*true\b/, 'actions/cache post-if 受 success() 限制，不得依赖 save-always: true 保存红灯预算缓存');
   const nightlySteps = parsedWorkflow.jobs['nightly-rebuild'].steps;
   const nightlyCheckout = nightlySteps.find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
   assert.ok(nightlyCheckout, 'nightly-rebuild 缺 actions/checkout 步骤');
   assert.strictEqual(nightlyCheckout.with?.['fetch-depth'], 0, 'nightly-rebuild 检出的 with.fetch-depth 必须为数字 0 以便 --governance 采集当日全部非合并提交');
-  const nightlyDownloadStep = nightlySteps.find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/download-artifact@'));
-  assert.ok(nightlyDownloadStep, 'nightly-rebuild 需下载上游 exam 考试报告');
-  assert.equal(nightlyDownloadStep.with?.name, 'nightly-exam-report', '下游下载产物名必须为 nightly-exam-report');
-  assert.equal(nightlyDownloadStep.with?.path, 'out/exam', '下游下载目录必须为 out/exam');
+  assert.equal(nightlySteps.find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/download-artifact@')), undefined, '上游考试作业已拆，nightly-rebuild 不得再下载 nightly-exam-report');
   const prepStep = nightlySteps.find(s => s.id === 'prep');
   assert.ok(prepStep && typeof prepStep.run === 'string', 'nightly-rebuild 缺 id: prep 日期与远端缓存键选择步骤');
   assert.equal(prepStep.env?.GITHUB_REF, '${{ github.ref }}', 'prep 步骤需传入完整 GITHUB_REF 隔离同名分支与标签');
-  assert.match(prepStep.run, /NIGHTLY_DATE="\$\(node tools\/nightly\/ci-workflow\.mjs read-date --file out\/exam\/nightly-date\.txt\)"/);
+  assert.match(prepStep.run, /NIGHTLY_DATE="\$\(node tools\/nightly\/ci-workflow\.mjs resolve-window --out out\/nightly-date\.txt >\/dev\/null && node tools\/nightly\/ci-workflow\.mjs read-date --file out\/nightly-date\.txt\)"/, 'prep 步骤需用 resolve-window 按不可变 run.created_at 锁定采集日期');
   assert.match(prepStep.run, /case "\$\{GITHUB_REF:-\}" in[\s\S]*refs\/heads\/\*\|refs\/tags\/\*\)[\s\S]*RESTORE_KEY="\$\(node tools\/nightly\/ci-workflow\.mjs select-prev-cache-key --current-date "\$NIGHTLY_DATE" \|\| true\)"/);
   const cacheRestoreStep = nightlySteps.find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/cache/restore@'));
   const cacheSaveStep = nightlySteps.find(s => typeof s.uses === 'string' && s.uses.startsWith('actions/cache/save@'));
@@ -1472,7 +1456,6 @@ test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090
   assert.doesNotMatch(activeNightlyLines, /npm ci/, 'nightly 步骤不得重复 npm ci（prep-integration-env 已装好）');
   assert.equal((nightlySteps.filter(s => typeof s.run === 'string' && /^\s*npm ci\s*$/m.test(s.run)).length), 1, 'nightly-rebuild 整个作业只允许一次 npm ci');
   assert.match(activeNightlyLines, /^\s*node tools\/nightly\/ci-workflow\.mjs preflight-git\s*$/m, '重活前需经 ci-workflow.mjs preflight-git 静默核验完整历史与 --since-as-filter');
-  assert.match(activeNightlyLines, /^\s*node tools\/nightly\/ci-workflow\.mjs prepare-exam-stage --exam-report out\/exam\/report\.json --out out\/nightly-stage-results\.json\s*$/m);
   assert.match(
     activeNightlyLines,
     /^\s*if \[ -n "\$\{RESTORE_KEY:-\}" \] && \[ "\$\{MATCHED_CACHE_KEY:-\}" = "\$RESTORE_KEY" \] && \[ -f \.nightly-state\/prev-report\.json \]; then\s*$/m,
@@ -1481,7 +1464,7 @@ test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090
   assert.match(activeNightlyLines, /node tools\/nightly\/ci-workflow\.mjs check-prev-cache --file \.nightly-state\/prev-report\.json --current-date "\$NIGHTLY_DATE"/, '恢复历史缓存前需经共享校验并核对采集日期');
   assert.match(
     activeNightlyLines,
-    /^\s*node tools\/nightly\/rebuild\.mjs --run-pipeline --published --backend linux-vulkan-5090 --date "\$NIGHTLY_DATE" --stage-results out\/nightly-stage-results\.json --governance --out out\/nightly-rebuild "\$\{PREV_ARGS\[@\]\}" \|\| rc=\$\?\s*$/m,
+    /^\s*node tools\/nightly\/rebuild\.mjs --run-pipeline --backend linux-vulkan-5090 --date "\$NIGHTLY_DATE" --stage-results out\/nightly-stage-results\.json --governance --out out\/nightly-rebuild "\$\{PREV_ARGS\[@\]\}" \|\| rc=\$\?\s*$/m,
     'nightly-rebuild 实际执行命令需显式传 --date "$NIGHTLY_DATE" 与 --governance 并保留退出码 rc',
   );
   assert.match(activeNightlyLines, /--prev-report \.nightly-state\/prev-report\.json/);
@@ -1755,12 +1738,9 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
   }
 });
 
-test('conformance-5090.yml：自托管作业（conformance-5090 与 nightly-rebuild）不得启用 setup-node 云端缓存（含 package-manager-cache: false），托管 exam 保持 cache: npm', () => {
+test('conformance-5090.yml：自托管作业（conformance-5090 与 nightly-rebuild）不得启用 setup-node 云端缓存（含 package-manager-cache: false）', () => {
   const parsed = parseYaml(read('.github/workflows/conformance-5090.yml'), { strict: true, uniqueKeys: true });
   const nodeStepOf = job => job.steps.find(s => String(s.uses).startsWith('actions/setup-node@'));
-  assert.equal(parsed.jobs.exam['runs-on'], 'ubuntu-24.04');
-  assert.equal(nodeStepOf(parsed.jobs.exam)?.with?.cache, 'npm', '托管 exam 保持 cache: npm');
-  assert.equal(nodeStepOf(parsed.jobs.exam)?.with?.['package-manager-cache'], undefined, '托管 exam 保持默认 package-manager-cache');
   for (const jobName of ['conformance-5090', 'nightly-rebuild']) {
     assert.ok(Array.isArray(parsed.jobs[jobName]['runs-on']) && parsed.jobs[jobName]['runs-on'].includes('self-hosted'));
     const sn = nodeStepOf(parsed.jobs[jobName]);
@@ -2039,7 +2019,7 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
   }
   const matrixSpecs = [
     ['unit-matrix', FULL.unit, new Set(['tests-rest']), 3],
-    ['render', FULL.render, new Set(['golden', 'tests-rest']), 9],
+    ['render', FULL.render, new Set(['golden', 'tests-rest']), 8],
     ['windows-paths-matrix', FULL.windows, new Set(['core', 'tests-rest']), 7],
   ];
   for (const [jobName, legs, fullParts, shallowCount] of matrixSpecs) {

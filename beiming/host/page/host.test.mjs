@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { CliError, RenderError, describeError, exitCodeFor } from './errors.mjs';
-import { chromeArgs, defaultAngle } from './gpu.mjs';
+import { chromeArgs, chromiumExecutablePath, defaultAngle } from './gpu.mjs';
 import { loadCards, resolveServed, startServer, startSource } from './host.mjs';
 import { clipStats, lumaStats, measureEntity, toScreen } from './measure.js';
 
@@ -354,6 +354,17 @@ test('stop 在 browser.close 抛错时仍关闭本地静态服务并保留原始
   await assert.rejects(() => source.stop(), /browser close boom/);
   assert.equal(closeCalls, 1);
   await assert.rejects(fetch(origin), /fetch failed/);
+});
+
+test('chromiumExecutablePath 只把缺包错误分类为 env.playwright-missing', () => {
+  for (const code of ['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND']) {
+    const missing = Object.assign(new Error('Cannot find module playwright-core'), { code });
+    assert.throws(() => chromiumExecutablePath(() => { throw missing; }), e => {
+      return e instanceof RenderError && e.code === 'env.playwright-missing' && e.hint.includes('npm ci（或 npm run setup）');
+    });
+  }
+  const broken = new Error('playwright installation is corrupt');
+  assert.throws(() => chromiumExecutablePath(() => { throw broken; }), e => e === broken);
 });
 
 test('BEIMING_ANGLE 在当前平台非法时 defaultAngle、chromeArgs 与 startSource 均直接报 usage.angle', async (t) => {

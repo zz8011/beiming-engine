@@ -15,7 +15,7 @@ import process from 'node:process';
 import { CliError, defineCommand, isMain, runCli } from '../../../kernel/cli.mjs';
 import { bevelBand, entityMask, normalMismatch } from '../../../verify/gauges.mjs';
 import { OUT, buildRenderer } from './build.mjs';
-import { NEGATIVES, renderPasses } from './level4.mjs';
+import { NEGATIVES, renderPasses } from './harness.mjs';
 
 /** 判不一致的夹角（度）：两条路的命中点只差单精度舍入时法线差不到 1e-4 度 */
 export const DEG = 0.05;

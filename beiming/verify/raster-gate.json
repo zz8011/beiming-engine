@@ -1,7 +1,7 @@
 {
   "format": "beiming.verify.raster-gate/1",
   "spec": "beiming/sources/core/RASTER-GATES.md",
-  "anchorM4Gates": "beiming/bench/questions/level-4/gates-m4.json",
+  "anchorM4Gates": "beiming/verify/gates-m4.json",
   "signoffPolicy": "beiming/verify/signoffs.json",
   "gates": {
     "gate1": {
@@ -51,7 +51,7 @@
         "keyframes": {
           "work": "beiming-10s",
           "frames": [0, 40, 73, 120, 200, 239],
-          "baseline": "beiming/sources/legacy-page/baselines/published-baselines.json",
+          "baseline": "docs/style-baselines/beiming-original@v1/keyframes.json",
           "policy": "docs/style-baselines/POLICY.md",
           "reregisterRequired": true
         }
@@ -126,7 +126,7 @@
       "targets": {
         "pipeline": "beiming/sources/three/fire-breath/pipeline.js",
         "lock": "beiming/sources/three/fire-breath/film.lock",
-        "anchor": "beiming/bench/questions/level-4/gates-m4.json",
+        "anchor": "beiming/verify/gates-m4.json",
         "minFrames": 1,
         "stages": [
           "post.ao",

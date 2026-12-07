@@ -122,5 +122,5 @@ test('spec.json 的锁定版本与 node_modules 里的 playwright-core 及其 br
   assert.equal(b.revision, SPEC.playwright.revision);
   assert.equal(b.browserVersion, SPEC.playwright.browserVersion);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.dependencies[SPEC.playwright.package], SPEC.playwright.version);
+  assert.equal(pkg.dependencies?.[SPEC.playwright.package] ?? pkg.optionalDependencies?.[SPEC.playwright.package], SPEC.playwright.version);
 });

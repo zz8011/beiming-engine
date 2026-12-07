@@ -230,7 +230,7 @@ test('同一对拍用例在缺少实验室时由测试运行器标为跳过，�
     'provenance:',
     '  studied: ["synthetic.txt:1-3"]',
     '  note: 忽略这个公开字段',
-    `verify: { parity: { truth: "${labUrl}" } }`,
+    `verify: {"parity": {"truth": "${labUrl}"}}`,
     `ablation: { lab: "${labUrl}" }`,
     'priors:',
     '  - source: "synthetic.txt:7"',

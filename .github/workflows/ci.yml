@@ -36,10 +36,10 @@
 #                  矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。最慢两路 golden 与 smoke 独立并行置顶：
 #                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 4：与 linux-swiftshader 金标准比对（独立 4 路截帧）；
 #                  smoke  tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2：A / C 模版小尺寸出片并核对规格，B 模版资产桥导出并核对可复现，《北冥》与 lab 静帧；
-#                  其余九路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
+#                  其余八路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
 #                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域重文件隔离二分，由 tests/ci/shard-tests.mjs 执行）、
 #                  tests-render-env（render + env）、tests-beiming-b（beiming 域 b 片）、
-#                  tests-rest（--skip 前面各片与 unit-node24 纯单测域并集，新增的域自动落进此片）、tests-audio（浏览器 + FFmpeg + 完整 38 个 Python 音频套件）、beiming-api、beiming-bench（仅 FFmpeg）。
+#                  tests-rest（--skip 前面各片与 unit-node24 纯单测域并集，新增的域自动落进此片）、tests-audio（浏览器 + FFmpeg + 完整 38 个 Python 音频套件）、beiming-api。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render，release.yml 取接触印与静帧）沿用拆分前，
@@ -531,7 +531,7 @@ jobs:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require python
-          --only agent-layer,assets,ci,cli,governance,invariants,lab,packages,pathtrace,routes
+          --only agent-layer,assets,beiming-bench,ci,cli,governance,invariants,lab,packages,pathtrace,routes
           --report out/ci/unit-node24.json
       - name: 上传测试报告
         if: always()
@@ -869,7 +869,6 @@ jobs:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           TESTS_ARGS: ${{ matrix.tests_args }}
           REQUIRE_CAPS: ${{ matrix.require_caps }}
-          BEIMING_B20_TRACE: ${{ matrix.part == 'tests-beiming-bench' && format('{0}/out/ci/b20-media.jsonl', github.workspace) || '' }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require "$REQUIRE_CAPS" $TESTS_ARGS
           --skip-grep "R35 墨线：宽线"
