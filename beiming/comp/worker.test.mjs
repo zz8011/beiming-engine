@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -17,7 +17,7 @@ import { eventsTable } from '../kernel/eval/index.mjs';
 import { deliverSpec } from '../observe/index.mjs';
 import {
   CompError, DEFAULT_MAX_WAN_BYTES, MASTER_ENCODER_FAMILIES, WORKER_PATH, assertSafeSegment, checkLocalityGuard, deliver, executeCompJob,
-  resolveArtifactRef, resolveEncoderProfile, resolveExecutionEncoder, runCompWorkerJob, runCompWorkerJobSync, tools, verifyDeliveryBundle,
+  reapWorkerTree, reapWorkerTreeSync, resolveArtifactRef, resolveEncoderProfile, resolveExecutionEncoder, runCompWorkerJob, runCompWorkerJobSync, tools, verifyDeliveryBundle,
 } from './index.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -695,3 +695,166 @@ describe('FFmpeg 端到端出片、deliverSpec 对拍、PNG 推断与多镜头�
     }
   });
 });
+
+// ── EXP-PR18-P2-1(a)：POSIX 进程树清理回归（PR #18 删 script-audio 时连带删掉了这组唯一覆盖） ──
+describe('EXP-PR18-P2-1(a)：POSIX 进程树清理（子进程 + 孙进程无孤儿残留）', () => {
+  const POSIX_ONLY = { skip: process.platform === 'win32' && 'Windows 走 taskkill /T，进程组语义不同' };
+
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true; }
+    catch (e) { return e?.code === 'EPERM'; }
+  };
+  const groupAlive = (pid) => {
+    try { process.kill(-pid, 0); return true; }
+    catch (e) { return e?.code === 'EPERM'; }
+  };
+  const waitFor = async (predicate, what, timeoutMs = 10000) => {
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`等待超时：${what}`);
+  };
+
+  /** 起一棵脱离进程组的树：父 -> 子（孙进程），两个 PID 写进 pidFile。 */
+  function spawnTree(dir, { ignoreTerm = false } = {}) {
+    const pidFile = join(dir, `tree-${Math.random().toString(36).slice(2)}.pids`);
+    const script = join(dir, `tree-${Math.random().toString(36).slice(2)}.mjs`);
+    writeFileSync(script, [
+      "import { spawn } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      ignoreTerm ? "process.on('SIGTERM', () => {});" : '',
+      'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+      'writeFileSync(process.env.PID_FILE, `${process.pid} ${child.pid}`);',
+      'setInterval(() => {}, 1000);',
+    ].join('\n'));
+    const proc = spawn(process.execPath, [script], {
+      detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PID_FILE: pidFile },
+    });
+    proc.unref();
+    return { pid: proc.pid, pidFile };
+  }
+  const readPids = (pidFile) => readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+
+  test('reapWorkerTree 杀掉子进程与孙进程，进程组清空不留孤儿', POSIX_ONLY, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'beiming-reap-'));
+    try {
+      const { pid, pidFile } = spawnTree(dir);
+      await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim().split(/\s+/).length === 2, '树就绪');
+      const [parent, grand] = readPids(pidFile);
+      assert.equal(parent, pid);
+      assert.ok(alive(grand), '孙进程应已启动');
+      await reapWorkerTree(pid, 250);
+      assert.equal(alive(parent), false, '子进程必须被杀掉');
+      assert.equal(alive(grand), false, '孙进程必须被杀掉');
+      assert.equal(groupAlive(pid), false, '整个进程组不得残留');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('reapWorkerTreeSync 同样清空整棵进程树', POSIX_ONLY, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'beiming-reap-sync-'));
+    try {
+      const { pid, pidFile } = spawnTree(dir);
+      await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim().split(/\s+/).length === 2, '树就绪');
+      const [parent, grand] = readPids(pidFile);
+      // 同步清理本身不能 await；清完再让事件循环转一下，好让本进程回收已退出的子进程（否则 kill(pid, 0) 仍会命中僵尸）。
+      reapWorkerTreeSync(pid, 200);
+      await waitFor(() => !alive(parent), '子进程退出并被回收');
+      assert.equal(alive(grand), false, '孙进程必须被杀掉');
+      assert.equal(groupAlive(pid), false, '整个进程组不得残留');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('忽略 SIGTERM 的进程树在宽限期后被 SIGKILL 兜底', POSIX_ONLY, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'beiming-reap-hard-'));
+    try {
+      const { pid, pidFile } = spawnTree(dir, { ignoreTerm: true });
+      await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim().split(/\s+/).length === 2, '树就绪');
+      const [parent, grand] = readPids(pidFile);
+      await reapWorkerTree(pid, 100);
+      assert.equal(alive(parent), false, 'SIGTERM 无效时必须升级 SIGKILL');
+      assert.equal(alive(grand), false, '孙进程同样要被 SIGKILL');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('非法 pid（0 / 1 / 负数 / 非整数）一律空操作，绝不误杀自己或 init', POSIX_ONLY, async () => {
+    for (const pid of [0, 1, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
+      await reapWorkerTree(pid, 10);
+      reapWorkerTreeSync(pid, 10);
+    }
+    assert.equal(alive(process.pid), true, '当前进程不得被误杀');
+  });
+
+  test('AbortSignal 取消：runCompWorkerJob 拒绝并清掉 worker 进程组，不泄漏临时目录', POSIX_ONLY, async () => {
+    // 已取消的 signal 直接拒绝，不启动子进程。
+    const pre = AbortSignal.abort(new CompError('failure.comp-worker', '合成作业已取消'));
+    await assert.rejects(runCompWorkerJob(makeJob(join(root, 'abort-pre')), { localityGroup: 'studio-a', signal: pre }), isCode('failure.comp-worker'));
+
+    const before = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('beiming-comp-worker-')));
+    const controller = new AbortController();
+    let spawnedPid = null;
+    const promise = runCompWorkerJob(makeJob(join(root, 'abort-mid')), {
+      localityGroup: 'studio-a', signal: controller.signal,
+      onSpawn: (pid) => { spawnedPid = pid; controller.abort(new CompError('failure.comp-worker', '合成作业已取消')); },
+    });
+    await assert.rejects(promise, isCode('failure.comp-worker'));
+    assert.ok(Number.isSafeInteger(spawnedPid), 'onSpawn 应拿到 worker pid');
+    await waitFor(() => groupAlive(spawnedPid) === false, 'worker 进程组清空');
+    const leaked = readdirSync(tmpdir()).filter((n) => n.startsWith('beiming-comp-worker-') && !before.has(n));
+    assert.deepEqual(leaked, [], `取消后不得泄漏临时目录：${leaked.join(', ')}`);
+  });
+
+  test('顶层 await 取消：worker 卡在外部工具时，AbortSignal 与同步超时都要连同孙进程一起清空', {
+    skip: (process.platform === 'win32' && 'Windows 走 taskkill /T 且不支持直接拉起 shebang 脚本') || (!HAS_FFMPEG && '环境缺少 ffmpeg / ffprobe'),
+  }, async () => {
+    // 用挂起的假 ffmpeg / ffprobe 让 worker 停在一层外部调用上，并让假 ffmpeg 自己再起一个孙进程。
+    const dir = mkdtempSync(join(tmpdir(), 'beiming-hang-'));
+    const body = join(dir, 'hang-body.mjs');
+    const stub = join(dir, 'hang.sh');
+    const pidFile = join(dir, 'stub.pids');
+    writeFileSync(body, [
+      "import { spawn } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+      'writeFileSync(process.env.STUB_PID_FILE, `${process.pid} ${child.pid}`);',
+      'setInterval(() => {}, 1000);',
+    ].join('\n'));
+    // runTool 直传可执行文件、不经 shell，所以要一个带 shebang 的可执行包装。
+    writeFileSync(stub, `#!/bin/sh\nexec "${process.execPath}" "${body}" "$@"\n`);
+    chmodSync(stub, 0o755);
+    const previous = { ffmpeg: process.env.FFMPEG, ffprobe: process.env.FFPROBE };
+    process.env.FFMPEG = stub;
+    process.env.FFPROBE = stub;
+    process.env.STUB_PID_FILE = pidFile;
+    try {
+      // 1) 异步：AbortSignal 取消，worker + 假 ffmpeg + 孙进程全部清空。
+      const controller = new AbortController();
+      const pending = runCompWorkerJob(makeJob(join(root, 'hang-async')), {
+        localityGroup: 'studio-a', signal: controller.signal,
+      });
+      await waitFor(() => existsSync(pidFile), '假 ffmpeg 启动并写出 pid');
+      const [stubPid, stubGrand] = readPids(pidFile);
+      controller.abort(new CompError('failure.comp-worker', '合成作业已取消'));
+      await assert.rejects(pending, isCode('failure.comp-worker'));
+      await waitFor(() => !alive(stubPid) && !alive(stubGrand), '假 ffmpeg 与孙进程清空');
+
+      // 2) 同步：超时后 reapWorkerTreeSync 清空整棵树，并抛 timeout.ffmpeg。
+      rmSync(pidFile, { force: true });
+      assert.throws(
+        () => runCompWorkerJobSync(makeJob(join(root, 'hang-sync')), { localityGroup: 'studio-a', timeoutMs: 1500 }),
+        isCode('timeout.ffmpeg'),
+      );
+      assert.equal(existsSync(pidFile), true, '同步路径同样应走到假 ffmpeg');
+      const [syncStub, syncGrand] = readPids(pidFile);
+      assert.equal(alive(syncStub), false, '同步超时后假 ffmpeg 必须被清掉');
+      assert.equal(alive(syncGrand), false, '同步超时后孙进程必须被清掉');
+    } finally {
+      if (previous.ffmpeg === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = previous.ffmpeg;
+      if (previous.ffprobe === undefined) delete process.env.FFPROBE; else process.env.FFPROBE = previous.ffprobe;
+      delete process.env.STUB_PID_FILE;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

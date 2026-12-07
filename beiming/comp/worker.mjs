@@ -283,7 +283,7 @@ function killWorkerTree(pid, force = false) {
   try { process.kill(-pid, sig); } catch { bestEffort(() => process.kill(pid, sig)); }
 }
 
-async function reapWorkerTree(pid, graceMs = 250) {
+export async function reapWorkerTree(pid, graceMs = 250) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') { killWorkerTree(pid, true); return; }
   killWorkerTree(pid, false);
@@ -298,7 +298,7 @@ async function reapWorkerTree(pid, graceMs = 250) {
   while (monoMs() < hardUntil && isGroupAlive(pid)) await sleepAsync(20);
 }
 
-function reapWorkerTreeSync(pid, graceMs = 200) {
+export function reapWorkerTreeSync(pid, graceMs = 200) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') { killWorkerTree(pid, true); return; }
   killWorkerTree(pid, false);
