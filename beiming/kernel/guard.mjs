@@ -1344,8 +1344,11 @@ function findFunctionBody(tokens, start, isFnDecl = false) {
       if (symbol && ',;)]}'.includes(symbol)) return { start: bodyStart, end };
       if (end > bodyStart && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) return { start: bodyStart, end };
       const prev = tokens[end - 1];
-      // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符（必须词法相邻，`a++ + b` 的尾随二元 + 仍算续行）。
-      const postfix = (isToken(prev, 'symbol', '+') || isToken(prev, 'symbol', '-')) && !prev.newLine && isAdjacent(tokens[end - 2], prev);
+      // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符。
+      // 必须 tokens[end-2] 与 prev 同为 + 或同为 - 且词法相邻，才算 ++ / --；否则 `seq+\nrandomUUID()` 这类
+      // 无空格二元续行会被误判为后缀自增而提前截断箭头体（触发 no-fixed-tmp 误报）。
+      const postfix = (isToken(prev, 'symbol', '+') || isToken(prev, 'symbol', '-'))
+        && isToken(tokens[end - 2], 'symbol', prev.value) && isAdjacent(tokens[end - 2], prev);
       const prevIsCont = prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value);
       const nextToken = tokens[end + 1];
       // 只有词法相邻的 ++ / -- 才是新行前缀更新；`+ ++x`、`+ +x`、`+\n+x` 都是二元续行接一元运算，箭头体必须续到语句边界。

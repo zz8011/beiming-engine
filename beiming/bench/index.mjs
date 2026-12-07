@@ -5,6 +5,9 @@
 // 场景本体在 beiming/calib/（scene.json + 镜头入口），这里不做渲染、不读外部素材，只跑格式/单位/裁剪面与 expected 重算比对。
 import process from 'node:process';
 import { checkFormat, checkScene, checkUnits } from '../calib/check.mjs';
+// 复用共享 isMain（与 tools/lib/cli.mjs 同一份实现）：按 realpath 比较，经符号链接或含 # / % 的路径直接运行也认得出。
+// 不能直接 import tools/lib/cli.mjs——beiming/* 引用 tools/ 会被 guard 判 no-legacy-import。
+import { isMain } from '../kernel/cli.mjs';
 import { REGRESSION_SCENARIO_COUNT, loadRegressionScenarios } from './scenarios/index.mjs';
 
 export { REGRESSION_SCENARIO_COUNT, REGRESSION_SCENARIOS, loadRegressionScenarios } from './scenarios/index.mjs';
@@ -17,8 +20,7 @@ export function runRegressionScenarios() {
   }));
 }
 
-const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
-if (isMain) {
+if (isMain(import.meta.url)) {
   const results = runRegressionScenarios();
   const bad = results.filter((r) => r.problems.length);
   if (process.argv.includes('--json')) {

@@ -1181,3 +1181,33 @@ test('EXP-PR10-P2-1：运算符边界回归矩阵——词法相邻的 ++/-- 才
     });
   }
 });
+
+test('EXP-PR13-P2-1：无空格二元续行回归矩阵——`seq+` 换行不是后缀自增，箭头体必须续到语句边界（4 次复发修复）', () => {
+  const header = ["import { randomUUID } from 'node:crypto';", 'let counter = 0;', 'const f = () => 1;'];
+  const use = 'export const badTmp = (f2) => `${f2}.${tag(1)}.tmp`;';
+  // 六组无空格二元续行：前一个 + / - 前面不是同号且相邻的符号，绝不能当成 postfix ++ / --。
+  const continuations = [
+    ['word-plus', ['const tag = (seq) => seq+', 'randomUUID();']],
+    ['word-minus', ['const tag = (seq) => seq-', 'randomUUID();']],
+    ['number-plus', ['const tag = (seq) => 1+', 'randomUUID();']],
+    ['call-plus', ['const tag = (seq) => f()+', 'randomUUID();']],
+    ['mixed-sign', ['const tag = (seq) => seq+-', 'randomUUID();']],
+    ['plus-prefix-update', ['const tag = (seq) => seq+', '++counter + randomUUID();']],
+  ];
+  withFixture(({ root, put }) => {
+    for (const [name, lines] of continuations) put(`core/foundation/${name}.mjs`, [...header, ...lines, use].join('\n'));
+    put('core/foundation/fixed.mjs', 'export const temp = (file) => `${file}.tmp`;');
+    // 全部六组都必须把 randomUUID 收进箭头体（tag 视作随机后缀 helper），只剩哨兵被拦。
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file), ['core/foundation/fixed.mjs']);
+  });
+  // 零退化：真正的后缀 ++ / -- 仍然截断箭头体，固定 .tmp 依旧精准拦截。
+  for (const [name, lines] of [
+    ['real-postfix-plus', ['const tag = (seq) => seq++', 'randomUUID();']],
+    ['real-postfix-minus', ['const tag = (seq) => seq--', 'randomUUID();']],
+  ]) {
+    withFixture(({ root, put }) => {
+      put(`core/foundation/${name}.mjs`, [...header, ...lines, use].join('\n'));
+      assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file), [`core/foundation/${name}.mjs`]);
+    });
+  }
+});

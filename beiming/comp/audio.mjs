@@ -261,7 +261,7 @@ function cueAnchor(samples, sync) {
 }
 
 /** 校验并读取单条锁定实录（Fail-Closed）；beiming/comp/audio.mjs 消费端契约仅收 48 kHz 1/2 声道 RIFF WAV（不做在线重采样）。 */
-function readLockedCue(entry, cacheDir, cache) {
+export function readLockedCue(entry, cacheDir, cache) {
   const key = `${entry.sha256}:${entry.rel_path}`;
   if (cache.has(key)) return cache.get(key);
   if (!cacheDir) throw bad('audioLock 命中实录条目但未提供 audioLockCacheDir');

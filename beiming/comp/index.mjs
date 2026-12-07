@@ -9,4 +9,4 @@ export { composeLayerLookFilm } from './layer-look.mjs';
 export { bakeAgxLut, SHAPER } from './lut/bake-agx.mjs';
 export { ensureViewChain } from './lut/view-chain.mjs';
 export * from './profiles.mjs';
-export { MAX_SERVE_LINE_BYTES, WORKER_PATH, executeCompJob, resolveArtifactRef, runCompWorkerJob, runCompWorkerJobSync } from './worker.mjs';
+export { MAX_SERVE_LINE_BYTES, WORKER_PATH, executeCompJob, reapWorkerTree, reapWorkerTreeSync, resolveArtifactRef, runCompWorkerJob, runCompWorkerJobSync } from './worker.mjs';
