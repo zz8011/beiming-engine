@@ -89,8 +89,13 @@ test('CHAOS-03 · 50% 帧 SIGKILL：子进程与孙进程全部回收（无僵�
   assert.ok(alive(childPid) && alive(grandPid), '强杀之前两代进程都还活着');
 
   await killProcessTree(childPid, { graceful: false });
-  const { signal } = await exited;
-  assert.equal(signal, 'SIGKILL', '写者必须是被 SIGKILL 强杀的');
+  const { code, signal } = await exited;
+  if (process.platform === 'win32') {
+    // taskkill /T /F 强杀进程树时，Node 可报告非零退出码。
+    assert.ok(signal === 'SIGKILL' || (code !== 0 && code !== null), `写者必须被强杀，实际 code=${code}, signal=${signal}`);
+  } else {
+    assert.equal(signal, 'SIGKILL', '写者必须是被 SIGKILL 强杀的');
+  }
 
   assert.ok(await waitDead(childPid), `子进程 ${childPid} 仍在（僵尸或孤儿）`);
   assert.ok(await waitDead(grandPid), `孙进程 ${grandPid} 仍在（僵尸或孤儿）`);

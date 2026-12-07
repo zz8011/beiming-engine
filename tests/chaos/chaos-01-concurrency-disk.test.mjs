@@ -115,13 +115,13 @@ test('CHAOS-01 · 20 并发原子写风暴：目标内容永不撕裂、0 残余
 test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、0 残余临时文件，恢复后 LocalExecutor 仍能在可写 runDir 落盘 repro/', async (t) => {
   const { dir, onCleanup } = await tmp(t);
 
-  // 故障一：父目录只读（POSIX）。root 下 chmod 不拦写，所以只在非 root 时断言。
-  const locked = path.join(dir, 'readonly');
-  await fs.mkdir(locked);
-  await fs.chmod(locked, 0o555);
-  onCleanup(async () => { await fs.chmod(locked, 0o755); });
-  const lockedTarget = path.join(locked, 'out.json');
-  if (process.getuid?.() !== 0) {
+  // 故障一：非 root 的 POSIX 进程在只读父目录中创建文件必须失败。
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const locked = path.join(dir, 'readonly');
+    await fs.mkdir(locked);
+    await fs.chmod(locked, 0o555);
+    onCleanup(async () => { await fs.chmod(locked, 0o755); });
+    const lockedTarget = path.join(locked, 'out.json');
     await assert.rejects(() => atomicWriteJson(lockedTarget, { a: 1 }), (err) => {
       assert.ok(err instanceof AtomicWriteError, '必须是规范 AtomicWriteError');
       assert.equal(err.stage, 'open');
@@ -133,14 +133,17 @@ test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、
     assert.deepEqual(await fs.readdir(locked), [], '失败路径不允许留下任何文件');
   }
 
-  // 故障二（跨平台通用）：目标路径已经是一个目录，rename 必然失败。
+  // 故障二：所有平台都必须拒绝用文件替换非空目录。
   const asDir = path.join(dir, 'target-is-a-directory');
   await fs.mkdir(asDir);
+  const sentinel = path.join(asDir, 'keep.txt');
+  await fs.writeFile(sentinel, 'keep');
   await assert.rejects(() => atomicWriteJson(asDir, { a: 1 }), (err) => {
     assert.ok(err instanceof AtomicWriteError, '必须是规范 AtomicWriteError');
     assert.ok(['EISDIR', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(err.code), `意外的 errno：${err.code}`);
     return true;
   });
+  assert.equal(await fs.readFile(sentinel, 'utf8'), 'keep', '目录冲突后必须保留哨兵文件');
   assert.deepEqual(await tempResidue(dir), [], '失败路径不允许残留临时文件');
 
   // 故障之后：LocalExecutor 捕获渲染故障，在可写的 runDir 里照常落盘 runs/<runId>/repro/。
