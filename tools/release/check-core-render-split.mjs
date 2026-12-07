@@ -464,6 +464,7 @@ export function blankRustLiterals(src) {
 }
 
 const UFCS_RE = /(?:^|[^A-Za-z0-9_])(?:Option|Result)\s*(?:::\s*<[^;{}()]*>\s*)?::\s*$/;
+const turbofishAt = (s, i) => { let k = i - 1; while (k > 0 && /\s/.test(s[k])) k--; return s[k] === ':' && s[k - 1] === ':'; };
 
 /** 返回非测试代码里 unwrap 调用的 { line, snippet }：`.unwrap(`（点、名字、括号间可有空白与换行）与 Option:: / Result:: 的 UFCS 调用。 */
 export function findUnwraps(srcText) {
@@ -481,15 +482,33 @@ export function findUnwraps(srcText) {
       while (k < s.length && bd > 0) { if (s[k] === '[') bd++; else if (s[k] === ']') bd--; k++; }
       const attr = s.slice(i, k).replace(/\s+/g, '');
       if (attr === '#![cfg(test)]') testScopes.push(depth);
-      else if (attr === '#[cfg(test)]' || attr === '#[test]') { pending = { paren, depth }; angle = 0; }
+      else if (attr === '#[cfg(test)]' || attr === '#[test]') { pending = { paren, depth, value: false }; angle = 0; }
       i = k - 1;
       continue;
     }
     if (ch === '(' || ch === '[') { paren++; continue; }
     if (ch === ')' || ch === ']') { paren--; continue; }
     if (pending && paren === pending.paren) {
-      if (ch === '<') { angle++; continue; }
-      if (ch === '>' && angle > 0 && s[i - 1] !== '-' && s[i - 1] !== '=') { angle--; continue; }
+      // 类型 / 泛型参数里 < > 计作尖括号；值表达式（= 之后、if 守卫、=> 分支体）里只认 turbofish ::<，其余是比较 / 移位运算符。
+      // <<、<<=、<=、>=、>>=、->、=>、== 一律按运算符跳过，不让它们把 ; / , 的条目终止吞掉。
+      if (ch === '<') {
+        if (s[i + 1] === '<' || s[i + 1] === '=') { i++; continue; }
+        if (!pending.value || turbofishAt(s, i)) angle++;
+        continue;
+      }
+      if (ch === '>') {
+        if (s[i - 1] === '-') continue;
+        if (s[i + 1] === '=' && angle === 0) { i++; continue; }
+        if (angle > 0) angle--;
+        continue;
+      }
+      if (ch === '=') {
+        if (s[i + 1] === '=') { i++; continue; }
+        if (angle === 0 && !/[!<>=+\-*/%&|^]/.test(s[i - 1] ?? '')) pending.value = true;
+        if (s[i + 1] === '>') i++;
+        continue;
+      }
+      if (angle === 0 && ch === 'i' && s[i + 1] === 'f' && !isIdent(s[i - 1]) && !isIdent(s[i + 2])) { pending.value = true; i++; continue; }
       if ((ch === ';' || ch === ',') && angle === 0) { pending = null; continue; }
     }
     if (ch === '{') {

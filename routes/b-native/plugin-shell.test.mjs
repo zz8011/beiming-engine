@@ -85,6 +85,13 @@ process.stdin.on('end', () => {
     const big = 'x'.repeat(65536);
     const pump = () => { while (process.stdout.write(big)) { /* 填满管道 */ } process.stdout.once('drain', pump); };
     pump();
+  } else if (mode === 'grandchild') {
+    // 孙进程：同一进程组、不继承 stdio、忽略 SIGTERM；父进程不装 SIGTERM 处理器，收到即退
+    const pidFile = process.argv[3];
+    require('child_process').spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);", pidFile], { stdio: 'ignore' });
+    const wait = () => (require('fs').existsSync(pidFile) ? process.stderr.write('ready\\n') : setTimeout(wait, 10));
+    wait();
+    setInterval(() => {}, 1000);
   }
 });
 `;
@@ -288,6 +295,33 @@ test('stdout 超过字节上限：Fail-Closed 报 RENDER_OUTPUT_LIMIT 并回收�
   assert.equal(spawnImpl.children[0].closed, true);
   assert.equal(alive(spawnImpl.children[0].child.pid), false);
 });
+
+for (const how of ['abort', 'close', 'timeout']) {
+  test(`进程组升级回收（${how}）：直接子进程 SIGTERM 即退，忽略 SIGTERM 且不持 stdio 的孙进程仍被 SIGKILL 回收`, { skip: !POSIX && '依赖 POSIX 进程组', timeout: 30000 }, async (t) => {
+    const { dir, file } = fixture(t);
+    const pidFile = path.join(dir, `grandchild-${how}.pid`);
+    const readPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
+    let grandchildPid = 0; // ready 时就记下：t.after 按注册顺序执行，临时目录会先于这里被删
+    t.after(() => { if (grandchildPid > 0) { try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* 已回收 */ } } });
+    const controller = new AbortController();
+    let session;
+    let closing;
+    const spawnImpl = realSpawn(() => {
+      grandchildPid = readPid();
+      if (how === 'abort') controller.abort(new Error('用户取消'));
+      else if (how === 'close') closing = session.close();
+    });
+    session = await createNativePluginShellBackend({
+      binaryPath: process.execPath, args: [file, 'grandchild', pidFile], spawnImpl, killGraceMs: 150, timeoutMs: how === 'timeout' ? 1500 : 20000,
+    }).open();
+    await assert.rejects(session.renderFrame(0, { signal: controller.signal }), (e) => (how === 'timeout' ? e.code === 'TIMEOUT_RENDER' : e.name === 'AbortError'));
+    await closing;
+    const grandchild = grandchildPid;
+    assert.ok(grandchild > 0 && grandchild === readPid(), '孙进程已启动并写下 pid');
+    assert.equal(spawnImpl.children[0].child.signalCode, 'SIGTERM', '直接子进程在 SIGTERM 下先退出');
+    assert.equal(alive(grandchild), false, '忽略 SIGTERM 的孙进程不得在收尾后存活');
+  });
+}
 
 test('模拟抗 SIGTERM 子进程：无 pid 时退回 child.kill，SIGTERM 后 SIGKILL', async () => {
   const spawnImpl = mockSpawn((child) => { child.resistTerm = true; });

@@ -31,7 +31,6 @@
     "check:repo": "node tools/repo-check.mjs",
     "check:fence": "node tools/check-fence.mjs",
     "check:pre-push": "node tools/pre-push-check.mjs",
-    "check:core-render-split": "node tools/release/check-core-render-split.mjs --json",
     "c:styles": "node tools/c-styles.mjs",
     "c:styles:check": "node tools/c-styles.mjs --check",
     "c:events": "node engine/render/events.mjs",

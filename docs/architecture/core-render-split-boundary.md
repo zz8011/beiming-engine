@@ -29,5 +29,5 @@
 
 ## 门禁接线
 
-- 本地：`npm run check:core-render-split`（等价 `node tools/release/check-core-render-split.mjs --json`），退出 0 为通过，1 为契约不满足，2 为用法错误。
+- 本地：`node tools/release/check-core-render-split.mjs --json`（不加 `--json` 时输出逐项 OK / FAIL 文本），退出 0 为通过，1 为契约不满足，2 为用法错误。
 - 推送前：`npm run check:pre-push` 默认快档的「core-render 拆仓边界」一项以子进程运行 `tools/release/check-core-render-split.mjs --root <仓库根>`，与其他检查并行、受同一硬预算约束，未通过即整包退出 4。

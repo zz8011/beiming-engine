@@ -297,6 +297,21 @@ test('unwrap：测试条目的参数逗号、泛型逗号、-> 与 match 分支�
   assert.deepEqual(lines('#[cfg(feature = "x")]\nfn gated() { x.unwrap(); }'), [2], '非测试 cfg 不放行');
 });
 
+test('unwrap：测试条目值表达式里的移位 / 比较运算符不当泛型尖括号，; / , 照常终止条目', () => {
+  assert.deepEqual(lines('#[cfg(test)] const MASK: u32 = 1 << 2;\nfn prod() { Some(1).unwrap(); }'), [2]);
+  assert.deepEqual(lines('fn f(x: i32, o: Option<u8>) -> u8 {\n  match x {\n    #[cfg(test)] v if v < 0 => o.unwrap(),\n    _ => o.unwrap(),\n  }\n}'), [4]);
+  assert.deepEqual(lines('#[cfg(test)] const A: u32 = 8 >> 1;\n#[cfg(test)] const B: bool = 1 <= 2;\n#[cfg(test)] const C: bool = 3 >= 2;\n#[cfg(test)] static D: bool = 1 < 2;\nfn prod() { x.unwrap(); }'), [5]);
+  assert.deepEqual(lines('#[cfg(test)] const E: bool = 2 > 1 && 1 < 3;\n#[cfg(test)] const F: u32 = { let mut m = 1; m <<= 2; m };\nfn prod() { y.unwrap(); }'), [3]);
+  assert.deepEqual(lines('#[cfg(test)] const V: Vec<Option<u8>> = Vec::<Option<u8>>::new();\nfn prod() { z.unwrap(); }'), [2], 'turbofish 与嵌套泛型');
+  assert.deepEqual(lines('#[cfg(test)] static G: Lazy<u8> = Lazy::new(|| w.unwrap());\nfn prod() { v.unwrap(); }'), [2], '测试 static 初始化里的 unwrap 放行');
+});
+
+test('unwrap：泛型 / 生命周期尖括号仍按条目范围判定（Vec<Option<T>>、<\'a, \'b>、impl Iterator<Item = u8>）', () => {
+  assert.deepEqual(lines('struct S {\n  #[cfg(test)] f: Vec<Option<(u8, u8)>>,\n  g: u8,\n}\nfn prod() { x.unwrap(); }'), [5]);
+  assert.deepEqual(lines("#[test]\nfn t<'a, 'b, T: Into<Vec<u8>>>(a: &'a T, b: &'b T) -> impl Iterator<Item = u8> { a.unwrap(); b.unwrap() }\nfn prod() { y.unwrap(); }"), [3]);
+  assert.deepEqual(lines('#[cfg(test)]\nimpl<A, B> Tr for Pair<A, B> where A: PartialOrd<B> { fn f() { q.unwrap(); } }\nfn prod() { r.unwrap(); }'), [3]);
+});
+
 test('lineIndex：行首偏移表二分查找与逐字符计数一致', () => {
   const text = 'a\nbb\n\nccc\nd';
   const at = lineIndex(text);

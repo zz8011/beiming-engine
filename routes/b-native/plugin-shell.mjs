@@ -259,8 +259,8 @@ export function createNativePluginShellBackend(options = {}) {
     live.add(handle);
     return new Promise((resolve, reject) => {
       const out = [], err = [];
-      let outBytes = 0, errBytes = 0, failure = null, settled = false, exited = false, terminating = false;
-      let child, timer = null;
+      let outBytes = 0, errBytes = 0, failure = null, settled = false, exited = false, terminating = false, waitingGroup = false;
+      let child, timer = null, groupPid = null;
       const timers = new Set();
       const listeners = [];
       const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
@@ -274,6 +274,35 @@ export function createNativePluginShellBackend(options = {}) {
         resolveReaped();
         if (error) reject(error); else resolve(value);
       }
+      // POSIX 进程组里是否还有成员：直接子进程的 'close' 只说明它自己退了、管道排干了，不证明组里的后代都没了（ESRCH 才算空）。
+      function groupAlive() {
+        if (!groupPid) return false;
+        try { process.kill(-groupPid, 0); return true; } catch { return false; }
+      }
+      // 收尾入口：组已空就结算；还有幸存后代就保持（或发起）SIGTERM → 宽限 → SIGKILL 升级，轮询到 ESRCH 再结算。
+      function finish(error, value) {
+        if (settled) return;
+        if (!groupAlive()) { settle(error, value); return; }
+        if (!terminating) {
+          terminating = true; // 正常退出却留下后代：同样回收，不漏进程
+          if (timer) { clearTimeout(timer); timer = null; }
+          signalTree(child, 'SIGTERM');
+          later(() => signalTree(child, 'SIGKILL'), limits.killGraceMs);
+        }
+        if (waitingGroup) return;
+        waitingGroup = true;
+        const deadline = Date.now() + 3 * limits.killGraceMs;
+        const poll = () => {
+          if (!groupAlive()) { settle(error, value); return; }
+          if (Date.now() >= deadline) {
+            signalTree(child, 'SIGKILL');
+            settle(Object.assign(error ?? createCrashError('外部渲染器的后代进程未能回收'), { unreaped: true }));
+            return;
+          }
+          later(poll, Math.min(25, limits.killGraceMs));
+        };
+        poll();
+      }
       function terminate(reason) {
         failure ??= reason;
         out.length = 0;
@@ -286,7 +315,7 @@ export function createNativePluginShellBackend(options = {}) {
           later(() => {
             // 逃出进程组的孙进程还攥着管道时 'close' 不会来：销毁管道，进程已退出就收尾
             for (const stream of [child.stdout, child.stderr, child.stdin]) stream?.destroy?.();
-            if (exited) settle(failure);
+            if (exited) finish(failure);
             else later(() => settle(Object.assign(failure, { unreaped: true })), limits.killGraceMs);
           }, limits.killGraceMs);
         }, limits.killGraceMs);
@@ -299,6 +328,7 @@ export function createNativePluginShellBackend(options = {}) {
         return;
       }
       if (!child || typeof child.on !== 'function') { settle(createInvalidArgumentError('/spawnImpl', '返回 EventEmitter 式子进程的函数', child)); return; }
+      if (GROUP_KILL && Number.isInteger(child.pid) && child.pid > 0) groupPid = child.pid;
       child.on('error', (e) => {
         if (!Number.isInteger(child.pid) && !exited) settle(e?.code === 'ENOENT' ? createEnvMissingToolError(binaryPath, e) : e); // 没起来：不会有 'close'
         else terminate(e);
@@ -306,15 +336,15 @@ export function createNativePluginShellBackend(options = {}) {
       child.on('exit', () => { exited = true; });
       child.on('close', (code, signal) => {
         exited = true;
-        if (failure) { settle(failure); return; }
+        if (failure) { finish(failure); return; }
         if (code !== 0) {
           const stderr = Buffer.concat(err).toString('utf8').trim();
-          settle(createCrashError(`外部渲染器退出码 ${code ?? `null（信号 ${signal}）`}${stderr ? `：${stderr}` : ''}`, { exitStatus: code, signal: signal ?? null }));
+          finish(createCrashError(`外部渲染器退出码 ${code ?? `null（信号 ${signal}）`}${stderr ? `：${stderr}` : ''}`, { exitStatus: code, signal: signal ?? null }));
           return;
         }
         let raw;
-        try { raw = JSON.parse(Buffer.concat(out).toString('utf8')); } catch (e) { settle(createPacketError(`无法解析 JSON：${e.message}`)); return; }
-        try { settle(null, decodeFramePacket(raw, { expectedFrame })); } catch (e) { settle(e); }
+        try { raw = JSON.parse(Buffer.concat(out).toString('utf8')); } catch (e) { finish(createPacketError(`无法解析 JSON：${e.message}`)); return; }
+        try { finish(null, decodeFramePacket(raw, { expectedFrame })); } catch (e) { finish(e); }
       });
       child.stdout?.on('data', (d) => {
         outBytes += d.length;
