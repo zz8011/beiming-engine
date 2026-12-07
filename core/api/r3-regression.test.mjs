@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { spawnSync } from 'node:child_process';
-import { compile, preview, render, inspect } from './verbs.mjs';
+import { compile, preview, render, inspect, diff } from './verbs.mjs';
+import { wrapCoreError } from './errors-helper.mjs';
 import { createOutputSink } from './stream-sink.mjs';
 import { containerCodecArgs, packetToMuxBytes } from './mux-codec.mjs';
 import { cloneTypedPixels } from './run-pipeline.mjs';
@@ -20,6 +21,7 @@ import { runCli } from './cli.mjs';
 import { createMcpServer } from './mcp.mjs';
 import { createCoreHttpServer } from './http-compat.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
+import { createSqliteJobStore } from '../jobs/index.mjs';
 import { isFaststartFile, topLevelBoxesFile } from '../comp/faststart.mjs';
 
 const hasFfmpeg = (() => {
@@ -151,7 +153,7 @@ test('P1-1 容器落盘真实合流母带 AAC 音轨（opts.audio 与 declared W
   const aacArgs = containerCodecArgs('.mp4', 'probe.mp4', { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null }, 'a.wav', 48000);
   assert.ok(aacArgs.includes('-c:a') && aacArgs.includes('aac') && aacArgs.includes('+faststart'));
 
-  if (!hasFfmpeg || !hasFfprobe) return;
+  if (!hasFfmpeg || !hasFfprobe) { t.skip('缺少 ffmpeg 或 ffprobe，跳过容器音轨合流实测'); return; }
   const dir = await tmp(t, 'bm-r3-p1-1-');
   const backendRegistry = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
   const n = 16000;
@@ -372,9 +374,10 @@ test('P1-5 24fps 48帧 FilmIR 在 atFrame=24(1.0s) 声明 16000Hz WAV 自动重�
   const dir = await tmp(t, 'bm-r3-p1-5-');
   const backendRegistry = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
 
-  // 16000 Hz, 0.25s = 4000 采样，起始脉冲在 sample 0
+  // 16000 Hz, 0.25s = 4000 采样，起始脉冲在 sample 0，末脉冲在 sample 3999
   const wav16k = new Float32Array(4000);
   for (let i = 0; i < 400; i++) wav16k[i] = Math.sin((2 * Math.PI * 1000 * i) / 16000) * 0.5;
+  wav16k[3999] = 0.5;
   const wav16kPath = path.join(dir, 'click-16k.wav');
   await fs.writeFile(wav16kPath, makeWavBuffer(wav16k, { sampleRate: 16000 }));
 
@@ -390,6 +393,11 @@ test('P1-5 24fps 48帧 FilmIR 在 atFrame=24(1.0s) 声明 16000Hz WAV 自动重�
   assert.equal(durationSec, 2.0, `期望 2.0s，实际 ${durationSec}s`);
   const firstNonZeroIndex = res.audio.left.findIndex((v) => Math.abs(v) > 1e-4);
   assert.ok(Math.abs(firstNonZeroIndex - 48000) <= 48, `期望落在 48000 ± 48，实际 ${firstNonZeroIndex}`);
+  let lastNonZeroIndex = -1;
+  for (let i = res.audio.left.length - 1; i >= 0; i--) {
+    if (Math.abs(res.audio.left[i]) > 1e-4) { lastNonZeroIndex = i; break; }
+  }
+  assert.ok(lastNonZeroIndex >= 59970 && lastNonZeroIndex <= 60000, `期望末脉冲落在 59970..60000，实际 ${lastNonZeroIndex}`);
 
   // 混合不同采样率（16kHz + 44.1kHz）多轨同样统一重采样到 48000 Hz
   const wav44k = new Float32Array(4410);
@@ -452,7 +460,7 @@ test('P1-7 多镜头混合像素格式（rgba8 + rgba16f / gbrpf32le）容器封
   }
   assert.equal(packetToMuxBytes(p16, 'rgba')[0], 255);
 
-  if (!hasFfmpeg) return;
+  if (!hasFfmpeg) { t.skip('缺少 ffmpeg，跳过多镜头混合像素容器封装实测'); return; }
   const dir = await tmp(t, 'bm-r3-p1-7-');
   const reg = createRenderBackendRegistry({
     builtins: false,
@@ -696,4 +704,124 @@ test('P3-1 CLI inspect JSON 同时兼容 body.plan 与 body.spec + P3-2 transpor
   assert.deepEqual(mcpBody.checks, ['beats']);
   assert.ok(mcpBody.beats);
   assert.equal(mcpBody.specs, undefined);
+});
+
+test('R4 P1-1 gbrpf32le 线性转 sRGB OETF 归一化（含直测与双镜头 MP4 实测亮度差 <= 4/255）', async (t) => {
+  const toF32 = (buf) => new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+  const halfF32 = toF32(packetToMuxBytes({ width: 2, height: 2, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: new Uint16Array(16).fill(0x3800) }, 'gbrpf32le'));
+  assert.ok(Math.abs(halfF32[0] - 0.735357) < 0.002, `期望约 0.735，实际 ${halfF32[0]}`);
+  const clampF32 = toF32(packetToMuxBytes({ width: 2, height: 2, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array([0.5, -0.5, 2.5, NaN, 0.5, 0, 1, Infinity, 0.5, 0, 1, -Infinity]) }, 'gbrpf32le'));
+  assert.ok(Math.abs(clampF32[0] - 0.735357) < 0.002);
+  assert.deepEqual([clampF32[1], clampF32[2], clampF32[3], clampF32[7], clampF32[11]], [0, 1, 0, 0, 0]);
+  if (!hasFfmpeg) { t.skip('缺少 ffmpeg，跳过混合色彩空间 MP4 解码实测'); return; }
+  const dir = await tmp(t, 'bm-r4-p1-1-');
+  const mkSolid = (id, deviceClass, format, fillFn) => validateRenderBackend({
+    id, deviceClass,
+    async open(shot) {
+      return {
+        async renderFrame(frame) { const [w, h] = shot.output.size; return { frame, width: w, height: h, colorSpace: shot.colorRef === 'linear' ? 'linear-rec709' : 'srgb', format, pixels: fillFn(w * h) }; },
+        async close() {},
+      };
+    },
+  });
+  const reg = createRenderBackendRegistry({
+    builtins: false,
+    backends: [
+      mkSolid('srgb188', 'cpu', 'rgba8', (n) => Uint8Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 255 : 188))),
+      mkSolid('lin05', 'gpu', 'rgba16f', (n) => Uint16Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 0x3c00 : 0x3800))),
+    ],
+  });
+  const mp4 = path.join(dir, 'mixed-oetf.mp4');
+  await render(baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 6 },
+    shots: [
+      { id: 's0', in: 0, out: 3, backend: 'srgb188', module: 'a.mjs', colorRef: 'srgb' },
+      { id: 's1', in: 3, out: 6, backend: 'lin05', module: 'b.mjs', colorRef: 'linear' },
+    ],
+  }), { backendRegistry: reg, out: mp4 });
+  const dec = spawnSync('ffmpeg', ['-v', 'error', '-i', mp4, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { windowsHide: true });
+  assert.equal(dec.status, 0, dec.stderr?.toString('utf8'));
+  const frameBytes = 16 * 16 * 3;
+  assert.equal(dec.stdout.length, 6 * frameBytes);
+  const avgRgb = (idx) => {
+    const sums = [0, 0, 0], base = idx * frameBytes;
+    for (let i = 0; i < frameBytes; i += 3) { sums[0] += dec.stdout[base + i]; sums[1] += dec.stdout[base + i + 1]; sums[2] += dec.stdout[base + i + 2]; }
+    return sums.map((s) => s / (16 * 16));
+  };
+  for (let f = 0; f < 3; f++) {
+    const a = avgRgb(f), b = avgRgb(f + 3);
+    for (let c = 0; c < 3; c++) assert.ok(Math.abs(a[c] - b[c]) <= 4, `帧${f}与帧${f + 3}通道${c}亮度差过大: ${a[c]} vs ${b[c]}`);
+  }
+});
+
+test('R4 P1-2 声明 WAV 按 totalSamples 裁切、-shortest 锁流长且片外尾音不污染响度', async (t) => {
+  assert.ok(containerCodecArgs('.mp4', 'p.mp4', { available: true, h264: 'libx264', vp: null, aac: 'aac', webmAudio: null }, 'a.wav', 48000).includes('-shortest'));
+  assert.ok(containerCodecArgs('.webm', 'p.webm', { available: true, h264: null, vp: 'libvpx', aac: null, webmAudio: 'libopus' }, 'a.wav', 48000).includes('-shortest'));
+  const dir = await tmp(t, 'bm-r4-p1-2-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const shortPcm = Float32Array.from({ length: 48000 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.063);
+  const overPcm = new Float32Array(96000);
+  overPcm.set(shortPcm, 0);
+  for (let i = 48000; i < 96000; i++) overPcm[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.8;
+  const shortWav = path.join(dir, 'short.wav'), overWav = path.join(dir, 'overlong.wav'), overMp4 = path.join(dir, 'overlong.mp4');
+  await fs.writeFile(shortWav, makeWavBuffer(shortPcm, { sampleRate: 48000 }));
+  await fs.writeFile(overWav, makeWavBuffer(overPcm, { sampleRate: 48000 }));
+  const mkSpec = (wavPath) => baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 24 },
+    shots: [{ id: 's0', in: 0, out: 24, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+    audio: { mode: 'track', tracks: [{ path: wavPath, atFrame: 0 }] },
+  });
+  const shortRes = await render(mkSpec(shortWav), { backendRegistry: reg });
+  const overRes = await render(mkSpec(overWav), { backendRegistry: reg, ...(hasFfmpeg && hasFfprobe ? { out: overMp4 } : {}) });
+  assert.equal(overRes.audio.left.length, 48000);
+  assert.ok(Math.abs(overRes.audio.gainDb - shortRes.audio.gainDb) < 0.01, `gainDb 偏差: ${overRes.audio.gainDb} vs ${shortRes.audio.gainDb}`);
+  const rms = (arr) => Math.sqrt(arr.reduce((s, v) => s + v * v, 0) / arr.length);
+  assert.ok(Math.abs(rms(overRes.audio.left) - rms(shortRes.audio.left)) < 1e-4);
+  if (!hasFfmpeg || !hasFfprobe) { t.skip('缺少 ffmpeg 或 ffprobe，跳过容器时长实测'); return; }
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,duration', '-of', 'json', overMp4], { encoding: 'utf8', windowsHide: true });
+  assert.equal(probe.status, 0, probe.stderr);
+  const info = JSON.parse(probe.stdout);
+  for (const dur of [Number(info.format.duration), ...info.streams.map((s) => Number(s.duration))]) {
+    assert.ok(dur >= 0.9 && dur <= 1.15, `期望时长约 1.0s (<=1.15s)，实际 ${dur}s`);
+  }
+});
+
+test('R4 P1-3 重复 runId 保留 409 CONFLICT_REV 不写 repro/，wrapCoreError 保留规范码与 404 NOT_FOUND', async (t) => {
+  const store = await createSqliteJobStore(':memory:');
+  t.after(() => store.close());
+  const runDir = await tmp(t, 'bm-r4-p1-3-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  assert.equal((await render(baseSpec(), { backendRegistry: reg, jobStore: store, runId: 'dup_r4', runDir })).ok, true);
+  await assert.rejects(
+    () => render(baseSpec(), { backendRegistry: reg, jobStore: store, runId: 'dup_r4', runDir }),
+    (err) => err.code === 'CONFLICT_REV' && err.httpStatus === 409 && err.exitCode === 5 && err.reproDir === null,
+  );
+  await assert.rejects(() => fs.stat(path.join(runDir, 'runs')), { code: 'ENOENT' });
+  for (const [code, httpStatus, exitCode] of [
+    ['CONFLICT_LEASE_STALE', 409, 5], ['NOT_FOUND', 404, 2], ['UNKNOWN_FIELD', 400, 2],
+    ['AUTH_MISSING', 401, 4], ['AUTH_INVALID_TOKEN', 401, 4], ['AUTH_SCOPE_DENIED', 403, 4],
+  ]) {
+    const w = wrapCoreError(Object.assign(new Error(`err ${code}`), { code }), '/test');
+    assert.deepEqual([w.code, w.httpStatus, w.exitCode], [code, httpStatus, exitCode]);
+  }
+});
+
+test('R4 P2-1 diff 检测 sampleRate 差异 + P3-1 .mov/.m4v faststart + P3-3 beatsFor unmatched 返回 null', async (t) => {
+  const sine = Float32Array.from({ length: 4800 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.5);
+  const mismatch = diff({ frames: [], audio: { left: sine, right: sine, sampleRate: 48000 } }, { frames: [], audio: { left: sine, right: sine, sampleRate: 24000 } });
+  assert.equal(mismatch.sampleRateMismatch, true);
+  assert.ok(mismatch.maxAudioDelta > 0.2, `期望非零音频差，实际 ${mismatch.maxAudioDelta}`);
+  assert.ok(mismatch.paramDiff.some((p) => p.path === '/audio/sampleRate' && p.before === 48000 && p.after === 24000));
+  const same = diff({ frames: [], audio: { left: sine, right: sine, sampleRate: 48000 } }, { frames: [], audio: { left: sine, right: sine, sampleRate: 48000 } });
+  assert.deepEqual([same.sampleRateMismatch, same.maxAudioDelta, same.paramDiff.length], [false, 0, 0]);
+  const br = await inspect({ frames: [], beats: { measured: true, errorsMs: [], unmatchedEvents: [{ id: 'ev1' }] } });
+  assert.deepEqual([br.beats.maxErrorMs, br.beats.aligned], [null, false]);
+  if (!hasFfmpeg) { t.skip('缺少 ffmpeg，跳过 .mov/.m4v faststart 回填实测'); return; }
+  const dir = await tmp(t, 'bm-r4-p3-1-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  for (const ext of ['.mov', '.m4v']) {
+    const res = await render(baseSpec(), { backendRegistry: reg, out: path.join(dir, `out${ext}`) });
+    assert.equal(res.inspection.specs.faststart, true);
+    assert.ok(res.inspection.specs.boxes.includes('ftyp'));
+  }
 });

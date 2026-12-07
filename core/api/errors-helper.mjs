@@ -1,7 +1,7 @@
 // 北冥引擎 · core/api 统一错误构造、runId 校验与 JSON 安全辅助。
 // SPDX-License-Identifier: MIT
 import { randomBytes } from 'node:crypto';
-import { CoreError, formatErrorEnvelope, plainRecord } from '../kernel/errors.mjs';
+import { CANONICAL_ERROR_TABLE, CoreError, formatErrorEnvelope, plainRecord } from '../kernel/errors.mjs';
 
 export const RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -74,8 +74,15 @@ export function assertPlainObject(value, at = '') {
 export function wrapCoreError(error, at = '/api', expected = '操作成功完成', signal = null) {
   if (isAbortError(error, signal)) return abortedError(error?.message || '操作已取消', at);
   if (error instanceof CoreError) return attachEnvelope(error);
-  const code = typeof error?.code === 'string' && /^(?:INVALID|ENV|VERIFY|TIMEOUT)_/.test(error.code)
-    ? error.code
+  const rawCode = typeof error?.code === 'string' ? error.code : '';
+  if (rawCode === 'NOT_FOUND') {
+    const nf = notFound(error?.message || expected, at, error?.message ?? String(error));
+    nf.cause = error;
+    return nf;
+  }
+  const isCanonical = rawCode && !rawCode.includes('*') && Object.hasOwn(CANONICAL_ERROR_TABLE, rawCode);
+  const code = (isCanonical || /^(?:INVALID|ENV|VERIFY|TIMEOUT)_/.test(rawCode))
+    ? rawCode
     : 'INTERNAL_BUG';
   const core = new CoreError({
     code,

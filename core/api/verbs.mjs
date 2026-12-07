@@ -144,7 +144,7 @@ export async function render(planOrSpec, opts = {}) {
       ...(writtenPath ? { out: writtenPath } : {}),
     };
     output.inspection = await inspect(output, { spec: plan });
-    if (writtenPath && writtenPath.toLowerCase().endsWith('.mp4')) {
+    if (writtenPath && /\.(?:mp4|mov|m4v)$/i.test(writtenPath)) {
       output.inspection.specs.faststart = isFaststartFile(writtenPath);
       output.inspection.specs.boxes = topLevelBoxesFile(writtenPath);
     }
@@ -306,14 +306,20 @@ export function diff(runA, runB) {
       if (last && frameNum === last.end + 1) last.end = frameNum;
       else changedRanges.push({ start: frameNum, end: frameNum });
     }
+    const paramDiff = paramChanges(runA.plan ?? {}, runB.plan ?? {});
+    const rateA = runA.audio ? (runA.audio.sampleRate ?? 48000) : null;
+    const rateB = runB.audio ? (runB.audio.sampleRate ?? 48000) : null;
+    const sampleRateMismatch = Boolean(runA.audio && runB.audio && rateA !== rateB);
+    if (sampleRateMismatch) paramDiff.push({ path: '/audio/sampleRate', before: rateA, after: rateB });
     return {
       ok: true,
-      paramDiff: paramChanges(runA.plan ?? {}, runB.plan ?? {}),
+      paramDiff,
       changedRanges,
       missingFrames,
       extraFrames,
       frames,
       maxAudioDelta: audioDelta(runA.audio, runB.audio),
+      sampleRateMismatch,
       diffMs: elapsed(start),
     };
   } catch (error) {

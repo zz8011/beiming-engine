@@ -233,8 +233,8 @@ export function beatsFor(target, plan, audio = null) {
   if (Array.isArray(target?.beats?.errorsMs) && target.beats.measured === true) {
     const errors = target.beats.errorsMs.map((v) => (v === null ? null : Number(v)));
     const hasNull = errors.some((v) => v === null || !Number.isFinite(v));
-    const maxErrorMs = hasNull ? null : (errors.length ? Math.max(...errors.map(Math.abs)) : 0);
     const unmatchedEvents = Array.isArray(target.beats.unmatchedEvents) ? target.beats.unmatchedEvents : [];
+    const maxErrorMs = (hasNull || unmatchedEvents.length > 0) ? null : (errors.length ? Math.max(...errors.map(Math.abs)) : 0);
     const aligned = !hasNull && unmatchedEvents.length === 0 && (maxErrorMs ?? Infinity) <= SYNC_TOLERANCE_MS;
     return { maxErrorMs, errorsMs: errors, unmatchedEvents, aligned };
   }
@@ -356,13 +356,33 @@ export function compareFrameMetrics(a, b) {
   return { psnr: 10 * Math.log10((maxPeak * maxPeak) / mse), ssim, identical: false };
 }
 
+function sampleAt(buf, rate, t) {
+  const pos = t * rate;
+  const idx = Math.floor(pos);
+  if (idx < 0 || idx >= buf.length) return 0;
+  const s0 = buf[idx];
+  const s1 = idx + 1 < buf.length ? buf[idx + 1] : 0;
+  return s0 + (s1 - s0) * (pos - idx);
+}
+
 export function audioDelta(a, b) {
   if (!a || !b) return a || b ? Infinity : 0;
+  const rateA = a.sampleRate ?? 48000, rateB = b.sampleRate ?? 48000;
+  if (!Number.isFinite(rateA) || rateA <= 0 || !Number.isFinite(rateB) || rateB <= 0) return Infinity;
   let max = 0;
   for (const ch of ['left', 'right']) {
     const la = a[ch] ?? [], lb = b[ch] ?? [];
-    for (let i = 0; i < Math.max(la.length, lb.length); i++) {
-      max = Math.max(max, Math.abs((la[i] ?? 0) - (lb[i] ?? 0)));
+    if (rateA === rateB) {
+      for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+        max = Math.max(max, Math.abs((la[i] ?? 0) - (lb[i] ?? 0)));
+      }
+      continue;
+    }
+    const refRate = Math.max(rateA, rateB);
+    const steps = Math.ceil(Math.max(la.length / rateA, lb.length / rateB) * refRate);
+    for (let i = 0; i < steps; i++) {
+      const t = i / refRate;
+      max = Math.max(max, Math.abs(sampleAt(la, rateA, t) - sampleAt(lb, rateB, t)));
     }
   }
   return max;

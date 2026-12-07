@@ -65,7 +65,7 @@ export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null
     if (audioInputPath) {
       if (!encoders.webmAudio) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 libopus/libvorbis 编码器，无法封装含音轨 WebM', '/out', ext);
       const opusRate = encoders.webmAudio === 'libopus' && !OPUS_NATIVE_RATES.has(Math.round(audioRate)) ? ['-ar', '48000'] : [];
-      audioCodec = ['-c:a', encoders.webmAudio, '-b:a', '192k', ...opusRate];
+      audioCodec = ['-c:a', encoders.webmAudio, '-b:a', '192k', ...opusRate, '-shortest'];
     }
     return [...audioInArgs, '-c:v', encoders.vp, '-pix_fmt', 'yuv420p', '-b:v', '1M', ...audioCodec, '-f', 'webm', '-y', tempOut];
   }
@@ -73,7 +73,7 @@ export function containerCodecArgs(ext, tempOut, encoders, audioInputPath = null
   let audioCodec = [];
   if (audioInputPath) {
     if (!encoders.aac) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 AAC 编码器，无法封装含音轨容器', '/out', ext);
-    audioCodec = ['-c:a', encoders.aac, '-b:a', '192k'];
+    audioCodec = ['-c:a', encoders.aac, '-b:a', '192k', '-shortest'];
   }
   const format = ext === '.mkv' ? 'matroska' : ext === '.mov' ? 'mov' : 'mp4';
   const faststart = (format === 'mp4' || format === 'mov') ? ['-movflags', '+faststart'] : [];
@@ -85,10 +85,13 @@ function clampUnit(v) {
   return Number.isFinite(v) ? (v <= 0 ? 0 : v >= 1 ? 1 : v) : 0;
 }
 
-function toSrgbByte(v, linear) {
+function toSrgbFloat(v, linear) {
   const c = clampUnit(v);
-  const s = linear ? (c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055) : c;
-  return Math.round(clampUnit(s) * 255);
+  return linear ? clampUnit(c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055) : c;
+}
+
+function toSrgbByte(v, linear) {
+  return Math.round(toSrgbFloat(v, linear) * 255);
 }
 
 export function packetToMuxBytes(packet, targetPixFmt) {
@@ -121,28 +124,26 @@ export function packetToMuxBytes(packet, targetPixFmt) {
       return out;
     }
   } else if (targetPixFmt === 'gbrpf32le') {
-    if (packet.format === 'gbrpf32le') {
-      return Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength);
-    }
     const planar = new Float32Array(count * 3);
+    if (packet.format === 'gbrpf32le') {
+      for (let i = 0; i < count * 3; i++) planar[i] = toSrgbFloat(packet.pixels[i], linear);
+      return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
+    }
     if (packet.format === 'rgba16f') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        const g = float16ToFloat32(packet.pixels[o + 1]);
-        const b = float16ToFloat32(packet.pixels[o + 2]);
-        const r = float16ToFloat32(packet.pixels[o]);
-        planar[i] = Number.isFinite(g) ? g : 0;
-        planar[count + i] = Number.isFinite(b) ? b : 0;
-        planar[count * 2 + i] = Number.isFinite(r) ? r : 0;
+        planar[i] = toSrgbFloat(float16ToFloat32(packet.pixels[o + 1]), linear);
+        planar[count + i] = toSrgbFloat(float16ToFloat32(packet.pixels[o + 2]), linear);
+        planar[count * 2 + i] = toSrgbFloat(float16ToFloat32(packet.pixels[o]), linear);
       }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }
     if (packet.format === 'rgba8') {
       for (let i = 0; i < count; i++) {
         const o = i * 4;
-        planar[i] = packet.pixels[o + 1] / 255;
-        planar[count + i] = packet.pixels[o + 2] / 255;
-        planar[count * 2 + i] = packet.pixels[o] / 255;
+        planar[i] = toSrgbFloat(packet.pixels[o + 1] / 255, linear);
+        planar[count + i] = toSrgbFloat(packet.pixels[o + 2] / 255, linear);
+        planar[count * 2 + i] = toSrgbFloat(packet.pixels[o] / 255, linear);
       }
       return Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength);
     }

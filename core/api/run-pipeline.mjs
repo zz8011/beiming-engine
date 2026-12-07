@@ -87,7 +87,12 @@ export async function loadDeclaredTracks(plan, opts) {
   if (!Array.isArray(tracks) || tracks.length === 0) return null;
   const targetSampleRate = plan.audioPlan?.sampleRate ?? 48000;
   const loaded = [];
-  let maxSamples = Number(plan.audioPlan.totalSamples ?? 0);
+  const hasLimit = plan.audioPlan?.totalSamples !== undefined && plan.audioPlan?.totalSamples !== null;
+  const limit = hasLimit ? Number(plan.audioPlan.totalSamples) : null;
+  if (hasLimit && (!Number.isSafeInteger(limit) || limit < 0)) {
+    throw invalid('audioPlan.totalSamples 必须是非负安全整数', '/audioPlan/totalSamples', plan.audioPlan.totalSamples);
+  }
+  let maxSamples = hasLimit ? limit : 0;
   for (let i = 0; i < tracks.length; i++) {
     const track = tracks[i];
     const at = `/audio/tracks/${i}/path`;
@@ -111,12 +116,14 @@ export async function loadDeclaredTracks(plan, opts) {
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw invalid('音轨采样偏移必须是非负安全整数', `/audio/tracks/${i}/sampleIndex`, track.sampleIndex);
     }
-    maxSamples = Math.max(maxSamples, offset + resampledLeft.length);
+    if (!hasLimit) maxSamples = Math.max(maxSamples, offset + resampledLeft.length);
     loaded.push({ left: resampledLeft, right: resampledRight, offset, gain: 10 ** ((track.gainDb ?? 0) / 20) });
   }
   const left = new Float32Array(maxSamples), right = new Float32Array(maxSamples);
   for (const { left: srcL, right: srcR, offset, gain } of loaded) {
-    for (let i = 0; i < srcL.length; i++) {
+    if (offset >= maxSamples) continue;
+    const end = Math.min(srcL.length, maxSamples - offset);
+    for (let i = 0; i < end; i++) {
       left[offset + i] += srcL[i] * gain;
       right[offset + i] += srcR[i] * gain;
     }
