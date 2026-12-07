@@ -59,7 +59,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_PIPELINE_SERIAL', 'render'), str('BEIMING_OFFSCREEN_DAEMON', 'render'), str('BEIMING_OFFSCREEN_SOCKET', 'render'),
   str('BEIMING_SHADER_CACHE', 'render'), str('BEIMING_SHADER_CACHE_DIR', 'render'), int('BEIMING_CORE_BATCH', 'render', { max: 64 }),
   str('BEIMING_CORE_FILM_DUMP', 'render'), str('BEIMING_WORLD_ENV_SIZE', 'render'),
-  str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
+  str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_MIX_READY_FILE', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
   str('BEIMING_DIALOGUE_DIR', 'audio'), str('BEIMING_KINEMATICS', 'audio'), str('BEIMING_ACESTEP_URL', 'audio'),
   str('BEIMING_SUNO_MCP_URL', 'audio'), str('BEIMING_NVCC', 'audio'), str('BEIMING_ERB_CACHE', 'audio'),
   str('BEIMING_AUDIO_L2_PYTHON', 'audio'), str('BEIMING_AUDIO_L2_MODEL_DIR', 'audio'), str('BEIMING_AUDIO_L2_PKG', 'audio'),
