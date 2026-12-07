@@ -735,11 +735,17 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   assert.deepEqual(hostedOnly.map(s => s.name), [
     '缓存字体',
     '缓存 Playwright 浏览器',
-    '记下 runner 镜像版本（apt 缓存键）',
     '准备 apt 下载缓存目录',
     '缓存 apt 包（Chromium 的系统依赖）',
     '安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖',
   ], '字体/Playwright 云端缓存与 apt 系统依赖步骤都要带 runner.environment != \'self-hosted\'');
+  // 镜像版本步骤上提到 venv_cache 之前并放宽到全部托管 runner：venv 与 apt 两处缓存键共用同一份 steps.image.outputs.version
+  const imageSteps = steps.filter(s => s.id === 'image');
+  assert.equal(imageSteps.length, 1, 'render 只能有一步 id: image，重复定义会让后一步的输出覆盖前一步');
+  assert.equal(imageSteps[0].if, "runner.environment != 'self-hosted'", '镜像版本步骤须面向全部托管 runner（venv_cache 也要用），不再限定 matrix.setup_browser');
+  assert.match(imageSteps[0].run, /echo "version=\$ImageVersion" >> "\$GITHUB_OUTPUT"/, '镜像版本必须经 $GITHUB_OUTPUT 写成步骤输出');
+  assert.ok(steps.indexOf(imageSteps[0]) < steps.findIndex(s => s.id === 'venv_cache'), '镜像版本步骤必须排在 venv_cache 之前');
+  assert.match(steps.find(s => s.name === '缓存 apt 包（Chromium 的系统依赖）').with?.key, /\$\{\{ steps\.image\.outputs\.version \}\}/, 'apt 缓存键继续复用同一份镜像版本输出');
   assert.ok(hostedOnly.some(s => s.run?.includes('--with-deps')), '--with-deps 安装步骤必须排除自托管');
   const isolatedOnly = steps.filter(s => s.if === ISOLATED_ONLY_IF);
   assert.equal(isolatedOnly.length, 1, 'render 恰有一步只面向自托管隔离容器');
@@ -1605,7 +1611,7 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
   {
     const sp = parsed.jobs.check.steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
     assert.equal(sp?.with?.cache, 'pip', 'check 作业用系统解释器装 ruff，必须保持 cache: pip');
-    assert.match(String(sp?.with?.['cache-dependency-path'] ?? ''), /tests\/ci\/requirements-lint\.txt/, 'check 的 pip 缓存依赖路径需覆盖 ruff 锁定文件');
+    assert.equal(sp?.with?.['cache-dependency-path'], 'tests/ci/requirements-lint.txt', 'check 的 pip 缓存只按 ruff 锁定文件分键：业务依赖全在独立缓存的 .venv-ci，不得再把 requirements* 拉进 pip 云端缓存');
   }
   assert.doesNotMatch(JSON.stringify(parsed.jobs['unit-matrix'].steps), /playwright|ms-playwright|CI_PREBAKED_PLAYWRIGHT_DIR/, 'unit-matrix 必须保持无浏览器');
 
@@ -1706,7 +1712,7 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
 test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中先验真且失败清空重装；WonderX 字体子集按全部输入分键并 Fail-Closed 复核', () => {
   const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
   const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
-  const venvKey = "venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}";
+  const venvKey = "venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}";
   const fontKey = "font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}";
   const venvScripts = [];
   for (const jobName of ['unit-matrix', 'unit-node24', 'check', 'render']) {
@@ -1716,11 +1722,19 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     const prepare = steps.find(s => s.id === 'venv');
     assert.ok(setup && cache && prepare, `${jobName} 缺 setup-python、venv_cache 或 venv 步骤`);
     assert.ok(steps.indexOf(setup) < steps.indexOf(cache) && steps.indexOf(cache) < steps.indexOf(prepare), `${jobName} 必须按 setup-python → cache → 验真/安装排序`);
+    // 镜像版本只能经步骤输出传进缓存键：${{ env.ImageVersion }} 不含 Runner OS 进程环境变量，线上实测恒求为空串
+    const imageSteps = steps.filter(s => s.id === 'image');
+    assert.equal(imageSteps.length, 1, `${jobName} 必须恰有一步 id: image（重复定义会让后一步的输出覆盖前一步）`);
+    const image = imageSteps[0];
+    assert.equal(image.if, "runner.environment != 'self-hosted'", `${jobName} 的镜像版本步骤须与 venv_cache 同条件，面向全部托管 runner`);
+    assert.match(String(image.run), /echo "version=\$ImageVersion" >> "\$GITHUB_OUTPUT"/, `${jobName} 的镜像版本必须经 $GITHUB_OUTPUT 写成步骤输出`);
+    assert.ok(steps.indexOf(image) < steps.indexOf(cache), `${jobName} 的镜像版本步骤必须排在 venv_cache 之前`);
     assert.equal(cache.uses, cacheAction, `${jobName} 的 actions/cache 必须锁定指定 40 位 commit SHA`);
     assert.equal(cache.if, "runner.environment != 'self-hosted'", `${jobName} 云端缓存不得写自托管环境`);
     assert.equal(cache.with?.path, '${{ runner.temp }}/.venv-ci', `${jobName} 虚拟环境必须位于仓外 runner.temp`);
     assert.equal(cache.with?.key, venvKey, `${jobName} 缓存键必须含 schema、OS、架构、runner 镜像版本、Python 版本与依赖锁定哈希`);
-    assert.match(cache.with?.key, /\$\{\{ env\.ImageVersion \}\}/, `${jobName} 缓存键须带 runner 镜像版本，镜像升级后不得复用旧虚拟环境`);
+    assert.match(cache.with?.key, /\$\{\{ steps\.image\.outputs\.version \}\}/, `${jobName} 缓存键须带 runner 镜像版本（经步骤输出），镜像升级后不得复用旧虚拟环境`);
+    assert.doesNotMatch(cache.with?.key, /env\.ImageVersion/, `${jobName} 缓存键不得再用恒为空的 env.ImageVersion 表达式`);
     assert.match(cache.with?.key, /hashFiles\('requirements\.lock', 'requirements\.txt', 'requirements\.in'\)/, `${jobName} 缺 requirements.lock 时仍须按 requirements.txt / requirements.in 分键`);
     assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
     assert.match(prepare.run, /\[ "\$VENV_CACHE_HIT" = "true" \]/);
@@ -1738,6 +1752,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     }
   }
   assert.equal(new Set(venvScripts).size, 1, '四个 Linux 作业的 Python 缓存验真与安装口径不得漂移');
+  assert.doesNotMatch(read('.github/workflows/ci.yml'), /\$\{\{ env\.ImageVersion \}\}/, 'ci.yml 里不得再出现恒求为空串的 env.ImageVersion 表达式（Runner OS 进程环境变量不在 GHA 表达式的 env 里）');
 
   const fontConditions = {
     'unit-matrix': "runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest')",

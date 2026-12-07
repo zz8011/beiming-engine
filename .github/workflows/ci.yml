@@ -325,13 +325,19 @@ jobs:
         with:
           python-version: '3.12'
           # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录（只有用系统解释器装 ruff 的 check 作业需要 cache: pip）
+      # GHA 表达式里的 env 只含 workflow/job 级变量，不含 Runner OS 的进程环境变量：缓存键里直接写 env.ImageVersion 恒求为空串。
+      # 镜像版本改由本步骤经 $GITHUB_OUTPUT 传给 steps.image.outputs.version，镜像升级后才不会复用旧虚拟环境
+      - name: 记录托管机镜像版本
+        id: image
+        if: runner.environment != 'self-hosted'
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
       - id: venv
@@ -478,13 +484,19 @@ jobs:
         with:
           python-version: '3.12'
           # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录（只有用系统解释器装 ruff 的 check 作业需要 cache: pip）
+      # GHA 表达式里的 env 只含 workflow/job 级变量，不含 Runner OS 的进程环境变量：缓存键里直接写 env.ImageVersion 恒求为空串。
+      # 镜像版本改由本步骤经 $GITHUB_OUTPUT 传给 steps.image.outputs.version，镜像升级后才不会复用旧虚拟环境
+      - name: 记录托管机镜像版本
+        id: image
+        if: runner.environment != 'self-hosted'
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
       - id: venv
@@ -559,16 +571,22 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: |
-            requirements*
-            tests/ci/requirements-lint.txt
+          # 只用系统解释器装 ruff（业务依赖全在按锁文件独立缓存的 .venv-ci）：pip 云端缓存只按 ruff 锁定文件分键，
+          # 不再把 requirements* 拉进来恢复约 138MB 用不上的 pip 下载缓存
+          cache-dependency-path: tests/ci/requirements-lint.txt
+      # GHA 表达式里的 env 只含 workflow/job 级变量，不含 Runner OS 的进程环境变量：缓存键里直接写 env.ImageVersion 恒求为空串。
+      # 镜像版本改由本步骤经 $GITHUB_OUTPUT 传给 steps.image.outputs.version，镜像升级后才不会复用旧虚拟环境
+      - name: 记录托管机镜像版本
+        id: image
+        if: runner.environment != 'self-hosted'
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json；登记了 eslint 等开发依赖时一并装上）
         run: npm ci
       - name: 安装 ruff（按哈希固定，只用于 lint 报告）
@@ -683,13 +701,19 @@ jobs:
         with:
           python-version: '3.12'
           # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录（只有用系统解释器装 ruff 的 check 作业需要 cache: pip）
+      # GHA 表达式里的 env 只含 workflow/job 级变量，不含 Runner OS 的进程环境变量：缓存键里直接写 env.ImageVersion 恒求为空串。
+      # 这一步同时给 venv_cache 与后面的 apt 缓存供键，所以上提到 venv_cache 之前，并把 if 放宽到全部托管 runner
+      - name: 记下 runner 镜像版本（apt 缓存键）
+        if: runner.environment != 'self-hosted'
+        id: image
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
       - id: venv
@@ -812,11 +836,8 @@ jobs:
           key: playwright-${{ runner.os }}-${{ runner.environment }}-${{ hashFiles('package-lock.json') }}
       # --with-deps 要 apt 装字体与 Mesa（约 32 MB）：Ubuntu 镜像实测忽快忽慢（p50 26 秒，p95 136 到 284 秒，最长 528 秒），
       # 把 apt 的下载缓存指到可缓存目录，命中时 apt 直接用本地 .deb；包的版本与 Playwright 要求的完全一致，只是不走镜像。
-      # 以下四步只面向 GitHub 托管 runner：自托管隔离容器无 sudo、/etc/apt 只读，系统共享库由镜像预装，改走下面单独的安装步骤
-      - name: 记下 runner 镜像版本（apt 缓存键）
-        if: matrix.setup_browser && runner.environment != 'self-hosted'
-        id: image
-        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      # 以下三步只面向 GitHub 托管 runner：自托管隔离容器无 sudo、/etc/apt 只读，系统共享库由镜像预装，改走下面单独的安装步骤
+      # （镜像版本由上面上提的 id: image 步骤提供，venv_cache 与这里的 apt 缓存共用同一份 steps.image.outputs.version）
       - name: 准备 apt 下载缓存目录
         if: matrix.setup_browser && runner.environment != 'self-hosted'
         run: |
