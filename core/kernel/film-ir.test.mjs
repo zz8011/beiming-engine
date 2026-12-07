@@ -5,6 +5,8 @@ import { CoreError } from './errors.mjs';
 import { compileFilmIR, computeIrLockHash, MINIMAL_FILM_IR_EXAMPLE, resolveEvents } from './film-ir.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 
+export const BEIMING_TEST_SERIAL = '断言 10 镜头 compileFilmIR 墙钟耗时 < 5 ms（SLO 上界）';
+
 const minimal = () => structuredClone(MINIMAL_FILM_IR_EXAMPLE);
 function fixture(count = 2) {
   const ir = minimal();
