@@ -247,7 +247,7 @@ test('内联模块与无 type 的模块正文均解析本地依赖并拒收外�
 });
 
 test('打包后再检查最终 HTML 中仍然存在的外链与相对模块导入', t => {
-  const dir = makeFixture(t);
+  const dir = makeFixture(t, { html: '' });
   for (const [name, source] of [
     ['vite', `
       import fs from 'node:fs/promises';
@@ -255,7 +255,8 @@ test('打包后再检查最终 HTML 中仍然存在的外链与相对模块导�
       export async function build({root, build, plugins}) {
         const code = plugins[0].transform(await fs.readFile(path.join(root, 'main.js'), 'utf8'), path.join(root, 'main.js'));
         await fs.mkdir(build.outDir, {recursive: true});
-        await fs.writeFile(path.join(build.outDir, 'index.html'), '<meta charset="utf-8"><script type="module">' + code + '</script>');
+        const markup = await fs.readFile(path.join(root, 'index.html'), 'utf8');
+        await fs.writeFile(path.join(build.outDir, 'index.html'), '<meta charset="utf-8"><script type="module">' + code + '</script>' + markup);
       }
     `],
     ['vite-plugin-singlefile', 'export function viteSingleFile() { return {}; }'],
@@ -271,6 +272,12 @@ test('打包后再检查最终 HTML 中仍然存在的外链与相对模块导�
     assert.equal(result.status, 4, result.stdout + result.stderr);
     assert.equal(JSON.parse(result.stdout).error.code, 'contract.offline');
     assert.equal(fs.existsSync(path.join(dir, 'out/standalone/index.html')), false);
+  }
+  fs.writeFileSync(path.join(dir, 'main.js'), 'export const ok = true;');
+  assert.match(packedHtml(dir, dir), /export const ok = true/);
+  for (const element of ['<img src=https://example.invalid/pixel.png>', '<style>@import "https://example.invalid/site.css";</style>']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), element);
+    assertBuildError(dir, 4, 'contract.offline', dir);
   }
 });
 
@@ -745,4 +752,143 @@ test(`${suite} | media 引号形式与单次实体转义`, t => {
     fs.writeFileSync(path.join(dir, 'main.css'), 'body{}');
     assert.ok(packedHtml(dir).includes(`<style media="${expected}">body{}</style>`));
   }
+});
+
+function pageWith(content) {
+  return `<meta charset="utf-8">${content}<script type="module" src="./main.js"></script>`;
+}
+
+test(`${suite} | HTML5 标签区间、首次属性和原始文本结束边界`, async t => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'export default 42');
+  fs.writeFileSync(path.join(dir, 'main.css'), 'p { color: green }');
+  for (const end of ['</script>', '</SCRIPT x>', '</script/x>', '</script/>', '</script foo>']) {
+    const html = `<meta charset="utf-8"><!-- <link href="ignored.css"> --><!doctype html>` +
+      `<style>p::before{content:'<script>'}</style x><script type="text/plain"><link href=ignored.css>${end}` +
+      `<link data-x=a' rel=stylesheet href=./main.css><script data-x=a" type=module src=./dep.js src=./missing.js>${end}`;
+    fs.writeFileSync(path.join(dir, 'index.html'), html);
+    const packed = packedHtml(dir);
+    assert.match(packed, /<style>p \{ color: green \}<\/style>/);
+    const uris = moduleSrcUris(packed);
+    assert.equal(uris.length, 1);
+    assert.equal((await import(uris[0])).default, 42);
+  }
+  // 只消费第一对同名属性，普通无引号值内的引号保留在数据正文中。
+  const unquoted = `<script src=data:text/javascript,export/**/default/**/7//'></script>`;
+  fs.writeFileSync(path.join(dir, 'index.html'), pageWith(unquoted));
+  assert.ok(packedHtml(dir).includes(unquoted));
+  for (const incomplete of ['<!--', '<p', '<p title="abc', '<p title=\'abc', '<style>p{}', '<script>1']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), pageWith('') + incomplete);
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+});
+
+test(`${suite} | 正则与除号之后的本地导入保持可执行`, async t => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'n.js'), 'export default 7;');
+  const program = [
+    `if (1) /"/.test('');`, `while (0) /'/.test("");`, `for (;false;) /"/;`,
+    `{ const x = 1; } /"/.test('');`, `function f() {} /"/.test('');`,
+    `label: { } /"/.test('');`, `class C {} /"/.test('');`,
+    `({if(x) { return x; }}).if(4) / 2;`, `const value = true ? {} : {} / 2;`,
+    `const fn = function() {} / 2;`,
+    `export const result = (await import('./n.js')).default;`,
+  ].join('\n');
+  fs.writeFileSync(path.join(dir, 'index.html'), `<meta charset="utf-8"><script type=module>${program}</script>`);
+  const [uri] = moduleSrcUris(packedHtml(dir));
+  assert.match(dataBody(uri), /data:text\/javascript;base64,/);
+  assert.equal((await import(uri)).result, 7);
+  fs.writeFileSync(path.join(dir, 'index.html'), `<meta charset="utf-8"><script type="module" src="${uri}"></script>`);
+  assert.deepEqual(moduleSrcUris(packedHtml(dir)), [uri]);
+});
+
+test(`${suite} | data: 正文按 URL、HTML、JS 顺序解码后核对模块 MIME`, t => {
+  // JSON MIME 哨兵无需执行。只有递归审计读到它，才会产生指定诊断。
+  const sentinel = 'data:application/json,null';
+  const statement = `import('${sentinel}')`;
+  const encoded = Buffer.from(statement).toString('base64');
+  const dir = makeFixture(t);
+  const entries = [
+    `data:text/javascript;base64;charset=utf-8,${statement}`,
+    `data:text/javascript;base64,%61${encoded.slice(1)}`,
+    `data:text/javascript,1&#59;${statement}`,
+    `data:text/javascript,void &quot;/*&quot;;${statement}//*/`,
+    `data:text/javascript,im\nport('${sentinel}')`,
+  ];
+  const index = path.join(dir, 'index.html');
+  for (const src of entries) {
+    for (const type of ['', ' type="module"']) {
+      fs.writeFileSync(index, pageWith(`<script${type} src="${src}"></script>`));
+      assert.match(assertBuildError(dir, 4, 'contract.offline').message, /JavaScript 模块：data:application\/json/);
+    }
+  }
+  const nested = JSON.stringify(`data:text/javascript,const s="/*";${statement}//*/`);
+  fs.writeFileSync(index, pageWith(`<script type="module">import ${nested};</script>`));
+  assert.match(assertBuildError(dir, 4, 'contract.offline').message, /JavaScript 模块：data:application\/json/);
+});
+
+test(`${suite} | 每种控制头与语句块均进入 data: 子模块审计`, t => {
+  const dir = makeFixture(t);
+  for (const prefix of [`if (1) /"/;`, `while (0) /'/.test("");`, `for (;;) /"/;`, `{ const x = 1; } /"/;`]) {
+    const code = `${prefix} import('data:application/json,null');`;
+    const uri = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+    for (const tag of [`<script type="module">${code}</script>`, `<script src="${uri}"></script>`]) {
+      fs.writeFileSync(path.join(dir, 'index.html'), pageWith(tag));
+      assert.match(assertBuildError(dir, 4, 'contract.offline').message, /JavaScript 模块：data:application\/json/);
+    }
+  }
+});
+
+test(`${suite} | 非导入字面量保留原文，引号 JSON 属性在运行时生效`, async t => {
+  const classic = String.raw`const s = '\1';`;
+  const html = pageWith(`<script>${classic}</script>`);
+  const dir = makeFixture(t, { html });
+  fs.writeFileSync(path.join(dir, 'a.json'), '{"answer":42}');
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    'export const raw = String.raw`\\unicode \\1 \\2`;',
+    `import a from './a.json' with { 'type': 'json' };`,
+    `const b = await import('./a.json', { 'with': { 'type': 'json' } });`,
+    'export const shared = a === b.default; export const answer = a.answer;',
+  ].join('\n'));
+  const packed = packedHtml(dir);
+  assert.ok(packed.includes(classic));
+  const [uri] = moduleSrcUris(packed);
+  const jsonUris = dataBody(uri).match(/data:application\/json;base64,[\w+/=]+#m=[a-f0-9]{12}/g);
+  assert.equal(jsonUris.length, 2);
+  assert.equal(jsonUris[0], jsonUris[1]);
+  const mod = await import(uri);
+  assert.equal(mod.raw, String.raw`\unicode \1 \2`);
+  assert.equal(mod.shared, true);
+  assert.equal(mod.answer, 42);
+});
+
+test(`${suite} | 资源标签、候选图、跳转和 CSS 的离线契约`, t => {
+  const dir = makeFixture(t);
+  const index = path.join(dir, 'index.html');
+  for (const item of [
+    '<img src=https://example.invalid/pixel.png>', '<audio src="https://example.invalid/a.ogg"></audio>',
+    '<iframe src=https://example.invalid/frame.html></iframe>', '<object data=https://example.invalid/a.svg></object>',
+    '<embed src=https://example.invalid/a.svg>', '<input src=https://example.invalid/b.png>',
+    '<track src=https://example.invalid/a.vtt>', '<area href=https://example.invalid/a>', '<base href=https://example.invalid/>',
+    '<source srcset="https://example.invalid/a.png 2x">', '<img srcset="data:image/png;base64,AA== 1x, https://example.invalid/b.png 2x">',
+    '<meta http-equiv=refresh content="0;url=https://example.invalid/">', '<meta http-equiv=Refresh content="0; https://example.invalid/">',
+    '<p style="background:url(https://example.invalid/a.png)">', '<style>p{background:image-set("https://example.invalid/a.png" 1x)}</style>',
+    '<style>@import "https://example.invalid/a.css";</style>', '<video></video>',
+  ]) {
+    fs.writeFileSync(index, pageWith(item));
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+  const css = String.raw`@\69mport "data:text/css,p%7B%7D"; p { filter: \000075 rl(#local); background: image-set("data:image/png;base64,AA==" 1x type("image/png")); }`;
+  const srcset = 'data:image/png;base64,AA== 1x, data:image/png;base64,Ag== 2x';
+  fs.writeFileSync(index, pageWith(`<style>${css}</style><img srcset="${srcset}"><meta http-equiv=refresh content="0;url=data:text/plain,ok">`));
+  assert.ok(packedHtml(dir).includes(srcset));
+
+  fs.writeFileSync(index, pageWith('<link rel="stylesheet" href="./main.css">'));
+  fs.writeFileSync(path.join(dir, 'dot.png'), Buffer.from([1, 2, 3]));
+  fs.writeFileSync(path.join(dir, 'sub.css'), 'p{}');
+  fs.writeFileSync(path.join(dir, 'main.css'), String.raw`@\69mport/**/"./sub.css";p{background:\75rl(./dot.png);mask:image-set("./dot.png" 1x);filter:url(#local);content:'url(ignored)'}`);
+  const packed = packedHtml(dir);
+  assert.ok(packed.includes('data:text/css;base64,cHt9'));
+  assert.equal(packed.split('data:image/png;base64,AQID').length - 1, 2);
+  assert.ok(packed.includes("filter:url(#local);content:'url(ignored)'"));
 });

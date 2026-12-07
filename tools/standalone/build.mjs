@@ -70,13 +70,12 @@ function importError(spec, file) {
 
 const stringEscapes = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
 function readLiteral(code, start) {
-  const quote = code[start], template = quote === '`';
+  const quote = code[0], template = quote === '`';
   const invalid = () => new CliError('contract.offline', `无法解析 JavaScript 字面量（字符 ${start}）`);
-  let value = '', chunk = start + 1;
+  let value = '', chunk = 1;
   for (let pos = chunk; pos < code.length; pos++) {
     const char = code[pos];
-    if (char === quote) return { value: value + code.slice(chunk, pos), end: pos + 1 };
-    if (template && code.startsWith('${', pos)) return null;
+    if (char === quote) return value + code.slice(chunk, pos);
     if (char === '\n' || char === '\r') {
       if (!template) throw invalid();
       if (char === '\r') {
@@ -112,7 +111,13 @@ function readLiteral(code, start) {
 /** 只扫描 JS 代码与模板插值，保留源码偏移供导入改写。 */
 function jsTokens(code) {
   const tokens = [];
-  const interpolations = [];
+  const stack = [{ kind: 'program', isBlock: true }];
+  const afterStatement = prev => !prev || [';', 'else', 'do', 'try', 'finally'].includes(prev.value) ||
+    prev.afterControl || prev.statementEnd || prev.label || (prev.value === '{' && stack.at(-1).isBlock);
+  const member = () => ['.', '?.', '#'].includes(tokens.at(-1)?.value);
+  // 函数、类和箭头函数的主体里可写语句；表达式主体结束后可接除号。
+  const identifier = /[$_\p{ID_Start}][$\u{200c}\u{200d}\p{ID_Continue}]*/uy;
+  const number = /(?:0[xX][\da-fA-F_]+n?|0[bB][01_]+n?|0[oO][0-7_]+n?|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?n?)/y;
   let templateText = false;
   let k = 0, regexAllowed = true;
   const push = (type, value, start, end) => tokens.push({ type, value, start, end });
@@ -126,7 +131,7 @@ function jsTokens(code) {
         regexAllowed = false;
       } else if (code.startsWith('${', k)) {
         push('punct', '${', k, k += 2);
-        interpolations.push(0);
+        stack.push({ kind: '${' });
         templateText = false;
         regexAllowed = true;
       } else k++;
@@ -136,33 +141,58 @@ function jsTokens(code) {
     if (c === '/' && code[k + 1] === '/') { k += 2; while (k < code.length && !/[\r\n\u2028\u2029]/.test(code[k])) k++; continue; }
     if (c === '/' && code[k + 1] === '*') { k += 2; while (k < code.length && !(code[k] === '*' && code[k + 1] === '/')) k++; k = Math.min(code.length, k + 2); continue; }
     if (c === '"' || c === "'" || c === '`') {
-      const literal = readLiteral(code, k);
-      if (literal) {
-        push(c === '`' ? 'constant-template' : 'string', literal.value, k, k = literal.end);
+      const start = k++;
+      while (k < code.length && code[k] !== c) {
+        if (c === '`' && code.startsWith('${', k)) break;
+        if (code[k] === '\\') {
+          k += code.startsWith('\\\r\n', k) ? 3 : 2;
+          continue;
+        }
+        if (c !== '`' && /[\r\n]/.test(code[k])) break;
+        k++;
+      }
+      if (code[k] === c) {
+        const raw = code.slice(start, ++k);
+        tokens.push({ type: c === '`' ? 'constant-template' : 'string', raw, start, end: k });
         regexAllowed = false;
-      } else {
-        push('template', '`', k, ++k);
+      } else if (c === '`' && code.startsWith('${', k)) {
+        push('template', '`', start, start + 1);
         templateText = true;
+      } else {
+        throw new CliError('contract.offline', `无法解析 JavaScript 字面量（字符 ${start}）`);
       }
       continue;
     }
-    if (/[A-Za-z0-9_$]/.test(c)) {
-      const start = k++;
-      while (k < code.length && /[A-Za-z0-9_$]/.test(code[k])) k++;
-      const value = code.slice(start, k);
-      push(/[A-Za-z_$]/.test(c) ? 'word' : 'number', value, start, k);
-      regexAllowed = /^(?:return|throw|case|delete|void|typeof|new|in|of|yield|await)$/.test(value);
+    identifier.lastIndex = number.lastIndex = k;
+    if (number.test(code)) {
+      push('number', code.slice(k, number.lastIndex), k, k = number.lastIndex);
+      regexAllowed = false;
+      continue;
+    }
+    if (identifier.test(code)) {
+      const start = k;
+      const value = code.slice(k, k = identifier.lastIndex);
+      const prev = tokens.at(-1), property = member();
+      push('word', value, start, k);
+      if (!property && (value === 'function' || value === 'class')) {
+        const before = prev?.value === 'async' ? tokens.at(-3) : prev;
+        const declaration = afterStatement(before) || ['export', 'default'].includes(before?.value);
+        tokens.at(-1).declaration = declaration;
+        if (value === 'class') stack.at(-1).classDeclaration = declaration;
+      }
+      regexAllowed = !property && /^(?:else|do|return|throw|case|delete|void|typeof|new|in|instanceof|of|yield|await)$/.test(value);
       continue;
     }
     if (c === '/' && regexAllowed) {
       const start = k++;
-      let cls = false;
-      while (k < code.length) {
+      let cls = false, closed = false;
+      while (k < code.length && !/[\r\n\p{Zl}\p{Zp}]/u.test(code[k])) {
         if (code[k] === '\\') { k += 2; continue; }
         if (code[k] === '[') cls = true;
         if (code[k] === ']') cls = false;
-        if (code[k++] === '/' && !cls) break;
+        if (code[k++] === '/' && !cls) { closed = true; break; }
       }
+      if (!closed) throw new CliError('contract.offline', `无法解析 JavaScript 正则（字符 ${start}）`);
       while (k < code.length && /[a-z]/i.test(code[k])) k++;
       push('regex', code.slice(start, k), start, k);
       regexAllowed = false;
@@ -175,17 +205,55 @@ function jsTokens(code) {
       regexAllowed = false;
       continue;
     }
-    if (interpolations.length) {
-      if (c === '{') interpolations[interpolations.length - 1]++;
-      if (c === '}' && --interpolations[interpolations.length - 1] < 0) {
-        interpolations.pop();
-        templateText = true;
-      }
+    const prev = tokens.at(-1), parent = stack.at(-1);
+    const op = ['=>', '??', '?.'].includes(code.slice(k, k + 2)) ? code.slice(k, k + 2) : c;
+    const token = { type: 'punct', value: op, start: k, end: k + op.length };
+    regexAllowed = true;
+    if (op === '(') {
+      const before = tokens.at(-2);
+      const afterControl = /^(?:if|while|for|with|switch|catch)$/.test(prev?.value) && !['.', '?.', '#'].includes(before?.value);
+      let index = tokens.length - 1;
+      if (prev?.type === 'word' && prev.value !== 'function') index--;
+      if (tokens[index]?.value === '*') index--;
+      stack.push({ kind: '(', afterControl, declaration: tokens[index]?.value === 'function' ? tokens[index].declaration : undefined });
+    } else if (op === ')') {
+      if (parent?.kind === '(') stack.pop();
+      token.afterControl = parent?.afterControl;
+      token.declaration = parent?.declaration;
+      regexAllowed = !!token.afterControl;
+    } else if (op === '{') {
+      const classBody = parent.classDeclaration !== undefined;
+      const isBlock = classBody || prev?.value === ')' || prev?.value === '=>' || afterStatement(prev) || prev?.value === 'catch';
+      const statementEnd = classBody ? parent.classDeclaration : isBlock && prev?.value !== '=>' && prev?.declaration !== false;
+      stack.push({ kind: '{', isBlock, statementEnd });
+      parent.classDeclaration = undefined;
+    } else if (op === '}') {
+      if (parent?.kind === '${') templateText = true;
+      if (templateText || parent?.kind === '{') stack.pop();
+      token.statementEnd = parent?.statementEnd;
+      regexAllowed = !!token.statementEnd;
+    } else if (op === '[') {
+      stack.push({ kind: '[' });
+    } else if (op === ']') {
+      if (parent?.kind === '[') stack.pop();
+      regexAllowed = false;
+    } else if (op === '?') {
+      parent.ternaries = (parent.ternaries ?? 0) + 1;
+    } else if (op === ':') {
+      token.label = !parent.ternaries && parent.isBlock;
+      if (parent.ternaries) parent.ternaries--;
+      if (prev?.value === 'class') parent.classDeclaration = undefined;
     }
-    push('punct', c, k, ++k);
-    regexAllowed = !/^[)\]}]$/.test(c);
+    tokens.push(token);
+    k = token.end;
   }
   return tokens;
+}
+
+const decodeJsToken = token => readLiteral(token.raw, token.start);
+function propKey(token) {
+  if (token?.type === 'word') return token.value;
+  if (token?.type === 'string') return decodeJsToken(token);
 }
 
 function moduleImports(code, file, dataBase = true) {
@@ -206,7 +274,7 @@ function moduleImports(code, file, dataBase = true) {
   // 以及动态 import 的第二参数 `{ with: { type: 'json' } }`。
   const typeIsJson = (from, end) => {
     for (let m = from; m < end - 1; m++) {
-      if (word(m, 'type') && punct(m + 1, ':') && tokens[m + 2]?.type === 'string' && tokens[m + 2].value === 'json') return true;
+      if (punct(m + 1, ':') && propKey(tokens[m]) === 'type' && tokens[m + 2]?.type === 'string' && decodeJsToken(tokens[m + 2]) === 'json') return true;
     }
     return false;
   };
@@ -215,27 +283,27 @@ function moduleImports(code, file, dataBase = true) {
     if (punct(cursor, ',')) cursor++;
     if (punct(cursor, '{')) {
       const inner = cursor + 1;
-      if (!(word(inner, 'with') || word(inner, 'assert')) || !punct(inner + 1, ':') || !punct(inner + 2, '{')) return false;
+      if (!punct(inner + 1, ':') || !punct(inner + 2, '{') || !['with', 'assert'].includes(propKey(tokens[inner]))) return false;
       return typeIsJson(inner + 3, afterGroup(inner + 2, '{', '}'));
     }
-    if (!(word(cursor, 'with') || word(cursor, 'assert')) || !punct(cursor + 1, '{')) return false;
+    if (!punct(cursor + 1, '{') || !['with', 'assert'].includes(propKey(tokens[cursor]))) return false;
     return typeIsJson(cursor + 2, afterGroup(cursor + 1, '{', '}'));
   };
   const pushSpec = (spec, after) => {
-    if (jsonAttrAfter(after)) spec.json = true;
-    found.push(spec);
+    found.push({ ...spec, value: decodeJsToken(spec), json: jsonAttrAfter(after) });
   };
   for (let n = 0; n < tokens.length; n++) {
     const token = tokens[n];
     if (token.type !== 'word' || (token.value !== 'import' && token.value !== 'export')) continue;
-    if (punct(n - 1, '.') || punct(n - 1, '#')) continue;
+    if (punct(n - 1, '.') || punct(n - 1, '?.') || punct(n - 1, '#')) continue;
     const importing = token.value === 'import';
     if (importing && punct(n + 1, '.') && word(n + 2, 'meta')) {
       isModule = true;
       staticModule = true;
-      if (dataBase && ((punct(n + 3, '.') && (word(n + 4, 'url') || word(n + 4, 'resolve'))) ||
-          (punct(n + 3, '[') && ['string', 'constant-template'].includes(tokens[n + 4]?.type) && ['url', 'resolve'].includes(tokens[n + 4].value) && punct(n + 5, ']')))) {
-        throw viteError(`模块使用了 import.meta.${tokens[n + 4].value}，纯 Node data-URI 离线打包无法提供相对路径基准，需要 vite 打包（${file}）`);
+      const key = punct(n + 3, '[') && punct(n + 5, ']') && ['string', 'constant-template'].includes(tokens[n + 4]?.type)
+        ? decodeJsToken(tokens[n + 4]) : punct(n + 3, '.') ? tokens[n + 4]?.value : undefined;
+      if (dataBase && ['url', 'resolve'].includes(key)) {
+        throw viteError(`模块使用了 import.meta.${key}，纯 Node data-URI 离线打包无法提供相对路径基准，需要 vite 打包（${file}）`);
       }
       continue;
     }
@@ -387,48 +455,34 @@ async function inlineStyle(file, context, stack = []) {
   const key = canonicalEntryPath(file);
   if (stack.includes(key)) throw new CliError('contract.offline', `CSS @import 循环：${file}`);
   if (context.styles.has(key)) return context.styles.get(key);
-  let css = await fs.readFile(file, 'utf8');
-  const imports = [...css.matchAll(/(@import\s+(?:url\(\s*)?)(['"]?)([^'")\s]+)\2\s*\)?\s*;?/gi)];
-  for (let n = imports.length - 1; n >= 0; n--) {
-    const match = imports[n], spec = match[3];
-    if (spec.startsWith('data:')) continue;
-    if (!isRelative(spec)) throw new CliError('contract.offline', `CSS @import 必须是允许目录内的相对文件：${spec}`);
-    const dependency = path.resolve(path.dirname(file), spec);
-    const inlined = dataStyle(await inlineStyle(dependency, context, [...stack, key]));
-    const start = match.index + match[1].length;
-    css = css.slice(0, start) + JSON.stringify(inlined) + css.slice(start + match[2].length + spec.length + match[2].length);
+  const source = await fs.readFile(file, 'utf8');
+  const chunks = [];
+  let last = 0;
+  for (const { value, kind, start, end } of cssReferences(source, file)) {
+    if (isData(value) || (kind === 'url' && value.startsWith('#'))) continue;
+    if (!isRelative(value)) throw new CliError('contract.offline', `CSS ${kind} 禁止外链、绝对路径或越界资源：${value}`);
+    const asset = localFile(path.resolve(path.dirname(file), value), context);
+    let uri;
+    if (kind === '@import') {
+      uri = dataStyle(await inlineStyle(asset, context, [...stack, key]));
+    } else {
+      const mime = MIME[path.extname(asset).toLowerCase()];
+      if (!mime) throw new CliError('contract.offline', `CSS 资源类型不支持：${value}`);
+      uri = `data:${mime};base64,${await fs.readFile(asset, 'base64')}`;
+    }
+    chunks.push(source.slice(last, start), JSON.stringify(uri));
+    last = end;
   }
-  const urls = [...css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)];
-  for (let n = urls.length - 1; n >= 0; n--) {
-    const match = urls[n], spec = match[2].trim();
-    if (spec.startsWith('data:')) continue;
-    if (!isRelative(spec)) throw new CliError('contract.offline', `CSS url() 禁止外链、绝对路径或越界资源：${spec}`);
-    const asset = localFile(path.resolve(path.dirname(file), spec), context);
-    const mime = MIME[path.extname(asset).toLowerCase()];
-    if (!mime) throw new CliError('contract.offline', `CSS url() 资源类型不支持：${spec}`);
-    const uri = `data:${mime};base64,${await fs.readFile(asset, 'base64')}`;
-    css = css.slice(0, match.index) + `url("${uri}")` + css.slice(match.index + match[0].length);
-  }
+  const css = chunks.join('') + source.slice(last);
   context.styles.set(key, css);
   return css;
 }
 
-async function replaceAsync(text, regexp, replacer) {
-  let out = '', last = 0;
-  for (const match of text.matchAll(regexp)) {
-    out += text.slice(last, match.index) + await replacer(match);
-    last = match.index + match[0].length;
-  }
-  return out + text.slice(last);
-}
-
-const SCRIPT = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi;
-const LINK = /<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
 const htmlEntities = new Map(Object.entries({
   amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>', quot: '"', QUOT: '"', apos: "'",
   semi: ';', colon: ':', comma: ',', num: '#', sol: '/', bsol: '\\', lpar: '(', rpar: ')', Tab: '\t', NewLine: '\n',
 }));
-const auditedAttributes = new Set(['src', 'type', 'rel', 'href', 'media']);
+const auditedAttributes = new Set(['src', 'href', 'data', 'poster', 'srcset', 'type', 'rel', 'media', 'style', 'http-equiv', 'content']);
 
 function decodeAttribute(raw, name) {
   const invalid = () => new CliError('contract.offline', `属性 ${name} 含不支持的 HTML 字符引用`);
@@ -448,20 +502,220 @@ function decodeAttribute(raw, name) {
   return value;
 }
 
-function tagAttributes(text) {
-  const attrs = new Map();
-  for (const match of text.matchAll(/([^\t\n\f\r =/>]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/g)) {
-    const name = match[1].toLowerCase();
-    if (!attrs.has(name) && auditedAttributes.has(name)) attrs.set(name, decodeAttribute(match[2] ?? match[3] ?? match[4] ?? '', name));
+const htmlSpace = c => c !== undefined && /[\t\n\f\r ]/.test(c);
+const rawElements = new Set(['script', 'style', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes']);
+
+function scanHtmlTags(html) {
+  const tags = [];
+  const invalid = () => new CliError('contract.offline', `HTML 标签、注释或原始文本未闭合（字符 ${i}）`);
+  let i = 0;
+  function attributes(attrs) {
+    while (i < html.length) {
+      if (html[i] === '>') return ++i;
+      if (htmlSpace(html[i]) || html[i] === '/') { i++; continue; }
+      const start = i++;
+      while (i < html.length && !htmlSpace(html[i]) && !'=/>'.includes(html[i])) i++;
+      const name = html.slice(start, i).toLowerCase();
+      while (htmlSpace(html[i])) i++;
+      let value = '';
+      if (html[i] === '=') {
+        i++;
+        while (htmlSpace(html[i])) i++;
+        const quote = html[i];
+        if (quote === '"' || quote === "'") {
+          const end = html.indexOf(quote, ++i);
+          if (end < 0) throw invalid();
+          value = html.slice(i, end);
+          i = end + 1;
+        } else {
+          const from = i;
+          while (i < html.length && !htmlSpace(html[i]) && html[i] !== '>') i++;
+          value = html.slice(from, i);
+        }
+      }
+      if (attrs && !attrs.has(name)) attrs.set(name, auditedAttributes.has(name) ? decodeAttribute(value, name) : value);
+    }
+    throw invalid();
   }
-  return attrs;
+  while ((i = html.indexOf('<', i)) !== -1) {
+    const start = i++;
+    if (html.startsWith('!--', i)) {
+      i += 3;
+      if (html[i] === '>') { i++; continue; }
+      if (html.startsWith('->', i)) { i += 2; continue; }
+      const close = /--!?>/g;
+      close.lastIndex = i;
+      if (!close.exec(html)) throw invalid();
+      i = close.lastIndex;
+      continue;
+    }
+    if (html[i] === '!' || html[i] === '?') {
+      i = html.indexOf('>', i);
+      if (i < 0) throw invalid();
+      i++;
+      continue;
+    }
+    const closing = html[i] === '/';
+    if (closing) i++;
+    if (i === html.length || !/[A-Za-z]/.test(html[i])) continue;
+    const from = i++;
+    while (i < html.length && !htmlSpace(html[i]) && !'/>'.includes(html[i])) i++;
+    const name = html.slice(from, i).toLowerCase(), attrStart = i;
+    const attrs = new Map();
+    const tagEnd = attributes(closing ? null : attrs);
+    if (closing) continue;
+    let bodyEnd = tagEnd;
+    if (rawElements.has(name)) {
+      const close = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, 'ig');
+      close.lastIndex = i;
+      const match = close.exec(html);
+      if (match) {
+        bodyEnd = match.index;
+        i = close.lastIndex;
+        attributes(null);
+      } else {
+        if (name === 'script' || name === 'style') throw invalid();
+        bodyEnd = i = html.length;
+      }
+    }
+    tags.push({ name, start, end: i, tagEnd, bodyStart: tagEnd, bodyEnd, rawAttrs: html.slice(attrStart, tagEnd - 1), attrs });
+  }
+  return tags;
 }
 
 const isJsType = type => !type || type === 'module' || JS_MIME.test(type.split(';', 1)[0].trim());
 
-async function checkInlineScripts(html, file) {
-  for (const [, text, body] of html.matchAll(SCRIPT)) {
-    const attrs = tagAttributes(text);
+function auditStyleUri(uri, file) {
+  const { mime, text } = decodeDataBody(uri, file);
+  if (mime.toLowerCase() === 'text/css') auditCssOffline(text, file);
+}
+
+function* cssReferences(css, file) {
+  const invalid = () => new CliError('contract.offline', `CSS 含未离线化的资源或无法解析的地址（${file}）`);
+  // 在标识符和字符串各自的边界内解码。转义产生的引号、括号属于值本身。
+  const escape = /\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\f\r ])?|\r\n|([\s\S]))/iy;
+  let i = 0;
+  function escaped() {
+    escape.lastIndex = i;
+    const match = escape.exec(css);
+    if (!match) throw invalid();
+    i = escape.lastIndex;
+    if (!match[1]) return /[\r\n\f]/.test(match[0].slice(1)) ? '' : match[2];
+    const point = parseInt(match[1], 16);
+    return !point || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? '�' : String.fromCodePoint(point);
+  }
+  function string() {
+    const quote = css[i++];
+    let value = '';
+    while (i < css.length && css[i] !== quote) {
+      if (/[\r\n\f]/.test(css[i])) throw invalid();
+      value += css[i] === '\\' ? escaped() : css[i++];
+    }
+    if (css[i++] !== quote) throw invalid();
+    return value;
+  }
+  const whitespace = () => { while (htmlSpace(css[i])) i++; };
+  function url() {
+    whitespace();
+    const start = i;
+    let value = '';
+    if (css[i] === '"' || css[i] === "'") value = string();
+    else while (i < css.length && css[i] !== ')' && !htmlSpace(css[i])) value += css[i] === '\\' ? escaped() : css[i++];
+    const end = i;
+    whitespace();
+    if (css[i++] !== ')') throw invalid();
+    return { start, end, value };
+  }
+  const functions = [];
+  let importing = false;
+  while (i < css.length) {
+    if (htmlSpace(css[i])) { whitespace(); continue; }
+    if (css.startsWith('/*', i)) {
+      i = css.indexOf('*/', i + 2);
+      if (i < 0) throw invalid();
+      i += 2;
+      continue;
+    }
+    const quoted = css[i] === '"' || css[i] === "'";
+    const imageSet = functions.at(-1) === 'image-set';
+    let target;
+    if (quoted) {
+      const start = i, value = string();
+      if (importing || imageSet) target = { value, start, end: i };
+    } else {
+      const at = css[i] === '@';
+      if (at) i++;
+      let name = '';
+      while (i < css.length && /[\w\u0080-￿\\-]/.test(css[i])) name += css[i] === '\\' ? escaped() : css[i++];
+      name = name.toLowerCase();
+      if (at && name === 'import' && !importing) { importing = true; continue; }
+      if (css[i] === '(' && !at) {
+        i++;
+        if (name === 'url') target = url();
+        else functions.push(name === '-webkit-image-set' ? 'image-set' : name);
+      } else if (!name && !at) {
+        if (css[i++] === ')') functions.pop();
+      }
+    }
+    if (importing && !target) throw invalid();
+    if (target) {
+      yield { ...target, kind: importing ? '@import' : imageSet ? 'image-set' : 'url' };
+      importing = false;
+    }
+  }
+  if (importing) throw invalid();
+}
+
+function auditCssOffline(css, file) {
+  for (const { kind, value } of cssReferences(css, file)) {
+    if (kind === 'url' && value.startsWith('#')) continue;
+    if (!isData(value)) throw new CliError('contract.offline', `CSS ${kind} 含未离线化的资源（${file}）`);
+    if (kind === '@import') auditStyleUri(value, file);
+  }
+}
+
+function auditSrcset(value) {
+  let i = 0;
+  while (i < value.length) {
+    if (htmlSpace(value[i]) || value[i] === ',') { i++; continue; }
+    const start = i;
+    while (i < value.length && !htmlSpace(value[i])) i++;
+    const url = value.slice(start, i);
+    if (!isData(url)) throw new CliError('contract.offline', 'srcset 含未离线化的候选资源');
+    if (url.endsWith(',')) continue;
+    let parens = false;
+    while (i < value.length) {
+      const c = value[i++];
+      if (c === ',' && !parens) break;
+      if (c === '(') parens = true;
+      if (c === ')') parens = false;
+    }
+  }
+}
+
+const resourceTags = new Set(['img', 'audio', 'source', 'iframe', 'embed', 'object', 'track', 'input', 'area', 'base']);
+async function auditHtmlOffline(html, file) {
+  if (/data:video\/mp4/i.test(html)) throw new CliError('contract.offline', '离线包包含 MP4 视频');
+  for (const { name, attrs, bodyStart, bodyEnd } of scanHtmlTags(html)) {
+    if (name === 'video') throw new CliError('contract.offline', '离线包包含视频标签');
+    if (attrs.has('style')) auditCssOffline(attrs.get('style'), file);
+    if (attrs.has('srcset')) auditSrcset(attrs.get('srcset'));
+    if (resourceTags.has(name) || name === 'link') {
+      for (const key of name === 'link' ? ['href'] : ['src', 'href', 'data', 'poster']) {
+        if (!attrs.has(key)) continue;
+        const url = attrs.get(key);
+        if (!isData(url) || /^data:video\/mp4/i.test(url)) throw new CliError('contract.offline', `<${name}> 的 ${key} 含禁止的资源`);
+        if (name === 'link' && /(?:^|\s)stylesheet(?:\s|$)/i.test(attrs.get('rel'))) auditStyleUri(url, file);
+      }
+    }
+    if (name === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
+      const content = attrs.get('content') ?? '';
+      const target = content.match(/^\s*[\d.]*\s*(?:[;,]\s*)?(?:url\s*=\s*)?['"]?([\s\S]*)/i)?.[1];
+      if (target && !isData(target)) throw new CliError('contract.offline', 'meta refresh 含未离线化的跳转地址');
+    }
+    if (name === 'style') auditCssOffline(html.slice(bodyStart, bodyEnd), file);
+    if (name !== 'script') continue;
+    const body = html.slice(bodyStart, bodyEnd);
     const js = isJsType(attrs.get('type')?.trim().toLowerCase());
     if (attrs.has('src')) {
       const src = attrs.get('src');
@@ -483,10 +737,9 @@ async function inlineWithoutVite(root, outDir, embedded) {
   }).filter(Boolean);
   const context = { modules: new Map(), styles: new Map(), allowedRoots };
   const indexFile = path.join(root, 'index.html');
-  let html = await fs.readFile(localFile(indexFile, context), 'utf8');
-  html = await replaceAsync(html, LINK, async match => {
-    const attrs = tagAttributes(match[1]);
-    if (attrs.get('rel')?.trim().toLowerCase() !== 'stylesheet' || !attrs.has('href')) return match[0];
+  const html = await fs.readFile(localFile(indexFile, context), 'utf8');
+  async function inlineLink(attrs, tag) {
+    if (attrs.get('rel')?.trim().toLowerCase() !== 'stylesheet' || !attrs.has('href') || isData(attrs.get('href'))) return tag;
     const href = attrs.get('href');
     if (!isRelative(href)) throw new CliError('contract.offline', `样式表必须是允许目录内的相对文件：${href}`);
     const css = await inlineStyle(path.resolve(root, href), context);
@@ -494,15 +747,14 @@ async function inlineWithoutVite(root, outDir, embedded) {
     const media = attrs.get('media');
     const mediaAttr = media === undefined ? '' : ` media="${media.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}"`;
     return `<style${mediaAttr}>${css.replace(/<\/style/gi, '<\\/style')}</style>`;
-  });
+  }
   let needsAssets = true;
   const takeAssets = () => {
     if (!needsAssets) return '';
     needsAssets = false;
     return `<script>window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};</script>`;
   };
-  html = await replaceAsync(html, SCRIPT, async ([tag, text, body]) => {
-    const attrs = tagAttributes(text);
+  async function inlineScript(attrs, text, body, tag) {
     const type = attrs.get('type')?.trim().toLowerCase();
     if (type === 'importmap') return '';
     if (!isJsType(type)) return tag;
@@ -529,14 +781,19 @@ async function inlineWithoutVite(root, outDir, embedded) {
       uri = dataModule(code);
     }
     return `${takeAssets()}<script type="module" src="${uri}"></script>`;
-  });
-  for (const style of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
-    if (/@import\b(?!\s*(?:url\(\s*)?["']?data:)/i.test(style[1]) || /url\((?!\s*["']?data:)/i.test(style[1])) {
-      throw new CliError('contract.offline', '<style> 内仍残留未离线化的 @import 或 url()');
-    }
   }
+  const chunks = [];
+  let last = 0;
+  for (const { name, attrs, start, end, rawAttrs, bodyStart, bodyEnd } of scanHtmlTags(html)) {
+    if (name !== 'script' && name !== 'link') continue;
+    const tag = html.slice(start, end);
+    chunks.push(html.slice(last, start), name === 'link' ? await inlineLink(attrs, tag)
+      : await inlineScript(attrs, rawAttrs, html.slice(bodyStart, bodyEnd), tag));
+    last = end;
+  }
+  chunks.push(html.slice(last));
   await fs.mkdir(outDir, { recursive: true });
-  await fs.writeFile(path.join(outDir, 'index.html'), html);
+  await fs.writeFile(path.join(outDir, 'index.html'), chunks.join(''));
 }
 function repoRel(p) {
   const abs = path.resolve(p);
@@ -651,21 +908,23 @@ async function pack(root) {
     if (vite) {
       const { build, viteSingleFile } = vite;
       await build({root,logLevel:'silent',configFile:false,base:'./',publicDir:false,plugins:[{
-        name:'offline-assets',transformIndexHtml:{order:'pre',handler:html=>html.replace(/<script type="importmap">[\s\S]*?<\/script>/,'')},
+        name:'offline-assets',transformIndexHtml:{order:'pre',handler(html) {
+          for (const tag of scanHtmlTags(html).reverse()) {
+            if (tag.name === 'script' && tag.attrs.get('type')?.trim().toLowerCase() === 'importmap') {
+              html = html.slice(0, tag.start) + html.slice(tag.end);
+            }
+          }
+          return html;
+        }},
         transform(code,id){if(isFilmEntry(id,path.join(root,'main.js'))) return `window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<','\\u003c')};\n${code}`;},
       },viteSingleFile()],build:{target:'es2022',outDir,emptyOutDir:false,modulePreload:false,assetsInlineLimit:Infinity,license:false}});
     } else {
       await inlineWithoutVite(root, outDir, embedded);
     }
     const html=await fs.readFile(path.join(outDir,'index.html'),'utf8');
-    await checkInlineScripts(html, path.join(root, 'index.html'));
+    await auditHtmlOffline(html, path.join(root, 'index.html'));
     checkEmbedded(html, embedded);
     if (!/<meta charset="utf-8">/i.test(html.slice(0, 1024))) throw new CliError('contract.encoding', '离线 HTML 的前 1024 字节缺 UTF-8 声明');
-    for (const [, text] of html.matchAll(LINK)) {
-      const href = tagAttributes(text).get('href');
-      if (href !== undefined && !isData(href)) throw new CliError('contract.offline', '单文件仍含外部链接资源');
-    }
-    if(/<(?:img|video|iframe)\b[^>]*\s(?:src|href)=["'](?!data:)/i.test(html)||/<video\b|data:video\/mp4/i.test(html)) throw new CliError('contract.offline','单文件依赖检查失败');
     const bytes=Buffer.byteLength(html); if(bytes>5500000) throw new CliError('contract.size',`超过 5.5 MB 硬顶，文件 ${bytes} B`);
     const sha256=createHash('sha256').update(html,'utf8').digest('hex');
     const byKind={};
