@@ -95,7 +95,17 @@ export async function buildReport(options = {}) {
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
-  const { code } = await spawnRunner(argv, { inheritStdio: true });
+  // 相对 --out-dir 必须基于调用方 cwd 解析为绝对路径：子进程以仓库根为 cwd 运行，
+  // 若直接透传相对路径会被错误地写到仓库根下。
+  const forwarded = [...argv];
+  const outDirIdx = forwarded.indexOf('--out-dir');
+  if (outDirIdx >= 0) {
+    const value = forwarded[outDirIdx + 1];
+    if (value !== undefined && value !== '' && !value.startsWith('-') && !path.isAbsolute(value)) {
+      forwarded[outDirIdx + 1] = path.resolve(process.cwd(), value);
+    }
+  }
+  const { code } = await spawnRunner(forwarded, { inheritStdio: true });
   return code;
 }
 

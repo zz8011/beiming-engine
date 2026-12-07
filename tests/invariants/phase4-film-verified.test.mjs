@@ -5,6 +5,8 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
@@ -66,6 +68,22 @@ test('故意破坏 1 帧像素：像素一致性自检失败且黑帧计数 > 0�
   assert.equal(report.video.blackFrames, 1, '被破坏的第 5 帧应被识别为黑帧');
 });
 
+test('不透明纯黑 [0,0,0,255] 帧：双端渲染仍判定为黑帧，blackFrames > 0 且退出码非 0', async () => {
+  const report = await buildReportDirect({ sabotage: { opaqueBlackFrame: 5 } });
+  assert.notEqual(report.exitCode, 0, '不透明纯黑帧必须触发非 0 退出码');
+  assert.ok(report.video.blackFrames > 0, `不透明纯黑帧应被黑帧门禁识别，实得 blackFrames=${report.video.blackFrames}`);
+  // 串行与乱序分片渲染同一不透明纯黑帧，像素哈希仍应一致，证明双端均被检测。
+  assert.equal(report.pixels.consistent, true, '双端渲染相同纯黑帧时像素哈希应保持一致');
+});
+
+test('采样点数口径不一致时 Fail-Closed 抛错', async () => {
+  await assert.rejects(
+    () => buildReportDirect({ sabotage: { audioTotalSamples: 1 } }),
+    /总采样点数口径不一致/,
+    'FilmIR 采样点数与时间轴不一致时必须抛错',
+  );
+});
+
 test('故意破坏拍点（+5 samples 与 -1 sample 边界）：事件偏移 >= 1 sample 时自检失败，退出码非 0', async () => {
   const late = await buildReportDirect({ sabotage: { beatEventId: 'b1', beatOffsetSamples: 5 } });
   assert.notEqual(late.exitCode, 0, '拍点滞后 +5 samples 后必须返回非 0 退出码');
@@ -90,9 +108,16 @@ test('故意破坏响度（实缩放 PCM 到 -24 LUFS 与低于门限 -100 LUFS�
   assert.equal(belowGate.audio.outputLufs, -Infinity, '低于 -70 LUFS 门限时 BS.1770-4 应返回 -Infinity');
 });
 
-test('故意破坏真峰值（实推 PCM 越过 -1.0 dBTP）：4× 多相 FIR 真峰值自检失败，退出码非 0', async () => {
-  const clipped = await buildReportDirect({ sabotage: { truePeakBoostDb: 3 } });
+test('单因子真峰值越界（仅 +1 dB 增益）：响度仍在容差内，仅 4× 多相 FIR 真峰值自检失败，退出码非 0', async () => {
+  const clipped = await buildReportDirect({ sabotage: { truePeakBoostDb: 1 } });
   assert.notEqual(clipped.exitCode, 0, '真峰值越界后必须返回非 0 退出码');
+  // 单因子隔离：响度必须仍在合法区间，仅真峰值一项越界，确保删掉 outputDbTP 门禁后该用例必红。
+  assert.ok(
+    Number.isFinite(clipped.audio.outputLufs) &&
+    clipped.audio.outputLufs >= TARGET.loudness - TARGET.loudnessTolerance &&
+    clipped.audio.outputLufs <= TARGET.loudness + TARGET.loudnessTolerance,
+    `单因子破坏下输出响度 ${clipped.audio.outputLufs} LUFS 应仍在 ${TARGET.loudness}±${TARGET.loudnessTolerance} 合法区间内`,
+  );
   assert.ok(
     clipped.audio.outputDbTP > TARGET.truePeak,
     `破坏后真峰值 ${clipped.audio.outputDbTP} dBTP 应大于 ${TARGET.truePeak} dBTP`,
@@ -115,4 +140,34 @@ test('CLI 入口 tools/verify/phase4-film-verified.mjs 与包装 API 均端到�
   const viaWrapper = await buildReport({ sabotage: { loudness: -100 } });
   assert.notEqual(viaWrapper.exitCode, 0, '经 tools/verify 包装调用负向用例必须返回非 0');
   assert.equal(viaWrapper.audio.outputLufs, -Infinity, '包装 RPC 须保真还原 -Infinity');
+});
+
+test('CLI --out-dir 缺值/空串/下一参数为标志位时 Fail-Closed 返回非 0', async () => {
+  for (const args of [['--out-dir'], ['--out-dir', ''], ['--out-dir', '--verbose']]) {
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [cliPath, ...args], { cwd: repoRoot }),
+      (err) => err.code !== 0 && /--out-dir/.test(String(err.stderr)),
+      `参数 ${JSON.stringify(args)} 应触发 Fail-Closed（非 0 退出且提示 --out-dir）`,
+    );
+  }
+});
+
+test('CLI 相对 --out-dir 基于调用方 cwd 解析，不写歪到仓库根', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'p4-cli-outdir-'));
+  try {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [cliPath, '--out-dir', './out'],
+      { cwd: tmp },
+    );
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.exitCode, 0, '相对 --out-dir 正常模式应通过');
+    const reportPath = path.join(tmp, 'out', 'p4-film-verified-report.json');
+    await assert.doesNotReject(
+      () => fs.access(reportPath),
+      `报告应写在调用方 cwd 下的 ${reportPath}（旧实现会误写到仓库根）`,
+    );
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });

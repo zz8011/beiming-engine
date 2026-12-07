@@ -45,8 +45,8 @@ function hashPixels(packet) {
 
 function isBlackFrame(packet) {
   const { pixels } = packet;
-  for (let i = 0; i < pixels.length; i += 1) {
-    if (pixels[i] !== 0) return false;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) return false;
   }
   return true;
 }
@@ -63,7 +63,7 @@ function clonePacket(packet) {
 }
 
 export function createP4VerifyBackend(opts = {}) {
-  const { onFrame, sabotageFrame = -1, shotMicrotaskYields = null } = opts;
+  const { onFrame, sabotageFrame = -1, opaqueBlackFrame = -1, shotMicrotaskYields = null } = opts;
   return {
     id: 'p4-verify',
     deviceClass: 'cpu',
@@ -92,6 +92,15 @@ export function createP4VerifyBackend(opts = {}) {
           }
           if (frame === sabotageFrame) {
             pixels.fill(0);
+          }
+          // 不透明纯黑：RGB 全 0 但 alpha 保持 255，用于验证黑帧检测只看 RGB 三通道。
+          if (frame === opaqueBlackFrame) {
+            for (let i = 0; i < pixels.length; i += 4) {
+              pixels[i + 0] = 0;
+              pixels[i + 1] = 0;
+              pixels[i + 2] = 0;
+              pixels[i + 3] = 255;
+            }
           }
           const packet = { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels };
           if (onFrame) onFrame(shotId, clonePacket(packet));
@@ -172,7 +181,11 @@ export async function buildReport(options = {}) {
       builtins: false,
       backends: [createP4VerifyBackend()],
     });
-    const compiled = compileFilmIR(spec, { backends: compileRegistry });
+    let compiled = compileFilmIR(spec, { backends: compileRegistry });
+    // 负向自检：模拟 FilmIR 采样点口径与时间轴不一致，验证 Fail-Closed。
+    if (sabotage?.audioTotalSamples !== undefined) {
+      compiled = { ...compiled, audioPlan: { ...compiled.audioPlan, totalSamples: sabotage.audioTotalSamples } };
+    }
 
     const quietLogger = verbose
       ? undefined
@@ -186,6 +199,7 @@ export async function buildReport(options = {}) {
       const renderOrder = [];
       const backend = createP4VerifyBackend({
         sabotageFrame: runOpts.sabotageFrame ?? -1,
+        opaqueBlackFrame: runOpts.opaqueBlackFrame ?? -1,
         shotMicrotaskYields: runOpts.shotMicrotaskYields ?? null,
         onFrame: (_, packet) => {
           renderOrder.push(packet.frame);
@@ -216,8 +230,10 @@ export async function buildReport(options = {}) {
 
     const serialRun = await renderRun('serial', 1, {
       sabotageFrame: sabotage?.pixelFrame ?? -1,
+      opaqueBlackFrame: sabotage?.opaqueBlackFrame ?? -1,
     });
     const parallelRun = await renderRun('parallel', Math.max(2, compiled.shots.length), {
+      opaqueBlackFrame: sabotage?.opaqueBlackFrame ?? -1,
       shotMicrotaskYields: parallelYields,
     });
 
@@ -254,8 +270,8 @@ export async function buildReport(options = {}) {
     const uniqueFrameHashes = new Set(frameSha256.map((f) => f.sha256).filter(Boolean)).size;
 
     const totalSamples = filmSampleCount(compiled.output.frames, compiled.output.fps, SAMPLE_RATE);
-    if (compiled.audio?.totalSamples !== undefined && Number(compiled.audio.totalSamples) !== totalSamples) {
-      throw new Error(`总采样点数口径不一致：FilmIR=${compiled.audio.totalSamples} vs timeline=${totalSamples}`);
+    if (compiled.audioPlan?.totalSamples !== undefined && Number(compiled.audioPlan.totalSamples) !== totalSamples) {
+      throw new Error(`总采样点数口径不一致：FilmIR=${compiled.audioPlan.totalSamples} vs timeline=${totalSamples}`);
     }
 
     const left = new Float32Array(totalSamples);
@@ -432,7 +448,15 @@ export async function runCli(argv = process.argv.slice(2)) {
     return 0;
   }
   const outDirIdx = argv.indexOf('--out-dir');
-  const outDir = outDirIdx >= 0 ? argv[outDirIdx + 1] : undefined;
+  let outDir;
+  if (outDirIdx >= 0) {
+    const value = argv[outDirIdx + 1];
+    if (value === undefined || value === '' || value.startsWith('-')) {
+      console.error('Error: --out-dir 需要一个非空且不以 "-" 开头的路径参数');
+      return 1;
+    }
+    outDir = value;
+  }
   const keepArtifacts = argv.includes('--keep-artifacts');
   const verbose = argv.includes('--verbose');
   const report = await buildReport({ outDir, keepArtifacts, verbose });
