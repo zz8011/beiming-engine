@@ -12,8 +12,7 @@
     "size": 2500140,
     "sha256": "fa9fa5cd3fdb04d72bca8e92e929078da6844cac9267a969d804d96dddc9bcaa",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#colored-pencil-cutaway",
-    "cardPath": "beiming/cards/shading/craft-style-colored-pencil-cutaway"
+    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#colored-pencil-cutaway"
   },
   {
     "id": "bm-dotgrid-sketchnote",
@@ -28,8 +27,7 @@
     "size": 856218,
     "sha256": "391d51af88ec5d74b5120324b39e935a75b34608c2a78e0d1b4641b5b81aeeff",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#dotgrid-sketchnote",
-    "cardPath": "beiming/cards/two-d/craft-style-dotgrid-sketchnote"
+    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#dotgrid-sketchnote"
   },
   {
     "id": "bm-curve-stick-figure",
@@ -44,8 +42,7 @@
     "size": 676683,
     "sha256": "8e2c6396a6a0f98ff4329a91c322fdbc0f4f57ce661af5a6b84280e44d5e6a61",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#curve-stick-figure",
-    "cardPath": "beiming/cards/motion/craft-style-curve-stick-figure"
+    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#curve-stick-figure"
   },
   {
     "id": "bm-stylus-offset-sketch",
@@ -60,8 +57,7 @@
     "size": 438754,
     "sha256": "6225d635801ef8187a66f4e0a4a3763e74002435caf30c5e87fb43e84d608515",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#stylus-offset-sketch",
-    "cardPath": "beiming/cards/two-d/craft-style-stylus-offset-sketch"
+    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#stylus-offset-sketch"
   },
   {
     "id": "bm-tri-ink-marker",
@@ -76,8 +72,7 @@
     "size": 873779,
     "sha256": "4b44e11e1e6d627c2a26d9ed5a05862fb1ac82c56294c3050c103dd59ee1e056",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#tri-ink-marker",
-    "cardPath": "beiming/cards/post/craft-style-tri-ink-marker"
+    "docPath": "routes/directing/craft/styles/sketch-and-illustration.md#tri-ink-marker"
   },
   {
     "id": "bm-goldleaf-miniature",
@@ -92,8 +87,7 @@
     "size": 1539472,
     "sha256": "e168a8b6d87bb2cc707292fc9b80383ea21ea6d8329881d51c84bf1e63284b75",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#goldleaf-miniature",
-    "cardPath": "beiming/cards/shading/craft-style-goldleaf-miniature"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#goldleaf-miniature"
   },
   {
     "id": "bm-halftone-pop-wall",
@@ -108,8 +102,7 @@
     "size": 1434062,
     "sha256": "c90209f92f8ee1c0714a530a3bda5540c8cb834030608c4107341540b4fc10db",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#halftone-pop-wall",
-    "cardPath": "beiming/cards/post/craft-style-halftone-pop-wall"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#halftone-pop-wall"
   },
   {
     "id": "bm-cutout-etching-collage",
@@ -124,8 +117,7 @@
     "size": 2238510,
     "sha256": "0dd046b1e26e35ad93837126af2ea380833c5aeba54a1ebcf9623126fadf2350",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#cutout-etching-collage",
-    "cardPath": "beiming/cards/two-d/craft-style-cutout-etching-collage"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#cutout-etching-collage"
   },
   {
     "id": "bm-bauhaus-area-grid",
@@ -140,8 +132,7 @@
     "size": 889771,
     "sha256": "958edc5783182d7607c3a2cef937f1a8e254530296eac16b43d421cb929f212f",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#bauhaus-area-grid",
-    "cardPath": "beiming/cards/two-d/craft-style-bauhaus-area-grid"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#bauhaus-area-grid"
   },
   {
     "id": "bm-log-scale-voyage",
@@ -156,8 +147,7 @@
     "size": 1364265,
     "sha256": "22541d07e6da83dbd95b7c58c0d9addc75b0d65100ef3b5002cca46d57eab152",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#log-scale-voyage",
-    "cardPath": "beiming/cards/camera/craft-style-log-scale-voyage"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#log-scale-voyage"
   },
   {
     "id": "bm-mincho-flash-cut",
@@ -172,8 +162,7 @@
     "size": 814687,
     "sha256": "be3b520a844381ba51b017a7768beacf373098adf59b22fea9e4cc256e2014f7",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#mincho-flash-cut",
-    "cardPath": "beiming/cards/post/craft-style-mincho-flash-cut"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#mincho-flash-cut"
   },
   {
     "id": "bm-sunset-silhouette-beat",
@@ -188,8 +177,7 @@
     "size": 2278799,
     "sha256": "4435d9316bbf9bbcabf54a9a31f2a2b8228723eb3792f59d35b20a5ae5ece8c8",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#sunset-silhouette-beat",
-    "cardPath": "beiming/cards/post/craft-style-sunset-silhouette-beat"
+    "docPath": "routes/directing/craft/styles/print-craft-and-flat.md#sunset-silhouette-beat"
   },
   {
     "id": "bm-cad-cutaway-lines",
@@ -204,8 +192,7 @@
     "size": 1685644,
     "sha256": "77284e76cadbc86563a453cc3326e85dbdbe06e865a6e7c1180129adcd470a4c",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/technical-diagrams.md#cad-cutaway-lines",
-    "cardPath": "beiming/cards/shading/craft-style-cad-cutaway-lines"
+    "docPath": "routes/directing/craft/styles/technical-diagrams.md#cad-cutaway-lines"
   },
   {
     "id": "bm-system-coded-mech",
@@ -220,8 +207,7 @@
     "size": 1888326,
     "sha256": "32c144f8e4ab26574fd66ef147874594f41e7fa326e9bbdd183432235b5932e4",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/technical-diagrams.md#system-coded-mech",
-    "cardPath": "beiming/cards/shading/craft-style-system-coded-mech"
+    "docPath": "routes/directing/craft/styles/technical-diagrams.md#system-coded-mech"
   },
   {
     "id": "bm-ortho-assembly-guide",
@@ -236,8 +222,7 @@
     "size": 645478,
     "sha256": "e1a0ca23ed80fef0eae862c5c5eaf36f0da64556deba88d8942ede1ba68b00b8",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/technical-diagrams.md#ortho-assembly-guide",
-    "cardPath": "beiming/cards/two-d/craft-style-ortho-assembly-guide"
+    "docPath": "routes/directing/craft/styles/technical-diagrams.md#ortho-assembly-guide"
   },
   {
     "id": "bm-flatbed-pen-plotter",
@@ -252,8 +237,7 @@
     "size": 1209746,
     "sha256": "8aa617aa8434194928bb6d1edfc3119dfb9aebe213fd5e09bc9e0749870827a4",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/technical-diagrams.md#flatbed-pen-plotter",
-    "cardPath": "beiming/cards/motion/craft-style-flatbed-pen-plotter"
+    "docPath": "routes/directing/craft/styles/technical-diagrams.md#flatbed-pen-plotter"
   },
   {
     "id": "bm-cutaway-factory-flow",
@@ -268,8 +252,7 @@
     "size": 973265,
     "sha256": "337686f399c1f222e225288b5c5e6e8dd91b93cbc4ac1a936266e16d52fd143e",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/technical-diagrams.md#cutaway-factory-flow",
-    "cardPath": "beiming/cards/two-d/craft-style-cutaway-factory-flow"
+    "docPath": "routes/directing/craft/styles/technical-diagrams.md#cutaway-factory-flow"
   },
   {
     "id": "bm-paper-puppet-chronicle",
@@ -284,8 +267,7 @@
     "size": 842287,
     "sha256": "1abea5a7b98c4c8925e53c1ba5f995eaccdcd998a98b8cf3219f62fb742ef4bf",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#paper-puppet-chronicle",
-    "cardPath": "beiming/cards/two-d/craft-style-paper-puppet-chronicle"
+    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#paper-puppet-chronicle"
   },
   {
     "id": "bm-mono-screentone-manga",
@@ -300,8 +282,7 @@
     "size": 5676800,
     "sha256": "ee26d9c2bfc7ff5ab0c45b282001c20516b7cb3f8c8dfedd00166c8f4c2778bd",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#mono-screentone-manga",
-    "cardPath": "beiming/cards/two-d/craft-style-mono-screentone-manga"
+    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#mono-screentone-manga"
   },
   {
     "id": "bm-direct-film-etch",
@@ -316,8 +297,7 @@
     "size": 3562274,
     "sha256": "374ab485408c1050fea03f651097d9688a5a1e197d1e8bb4de8b676a5829fc91",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#direct-film-etch",
-    "cardPath": "beiming/cards/post/craft-style-direct-film-etch"
+    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#direct-film-etch"
   },
   {
     "id": "bm-darkroom-double-exp",
@@ -332,8 +312,7 @@
     "size": 1235080,
     "sha256": "a7b92ab349e9d1c5f97b780603f52d746b0bac3c683b004e0d5df047df112e1b",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#darkroom-double-exp",
-    "cardPath": "beiming/cards/post/craft-style-darkroom-double-exp"
+    "docPath": "routes/directing/craft/styles/cartoon-and-film.md#darkroom-double-exp"
   },
   {
     "id": "bm-formula-grid-sheet",
@@ -348,8 +327,7 @@
     "size": 3921381,
     "sha256": "449c26c040e73d67211137f9e38ad1bc1010e7bc4473097cdb41de8230e9f236",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#formula-grid-sheet",
-    "cardPath": "beiming/cards/two-d/craft-style-formula-grid-sheet"
+    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#formula-grid-sheet"
   },
   {
     "id": "bm-bilevel-dither-3d",
@@ -364,8 +342,7 @@
     "size": 8960212,
     "sha256": "0a1479e15ec430fc624fe98caf53b6adcb850802cd7d1b5933e552996a0de52d",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#bilevel-dither-3d",
-    "cardPath": "beiming/cards/post/craft-style-bilevel-dither-3d"
+    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#bilevel-dither-3d"
   },
   {
     "id": "bm-conserved-bokeh-swarm",
@@ -380,8 +357,7 @@
     "size": 3699281,
     "sha256": "bf77480d4cc12b9da6e295693193c38f50199e1ddcdb1210aff25cbd839bd093",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#conserved-bokeh-swarm",
-    "cardPath": "beiming/cards/particle/craft-style-conserved-bokeh-swarm"
+    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#conserved-bokeh-swarm"
   },
   {
     "id": "bm-vector-flow-chart",
@@ -396,8 +372,7 @@
     "size": 3414301,
     "sha256": "a6a880e7df54972bead97d0a6d1a690ad9192fd18a6a26a4f3ec6451cf4f7102",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#vector-flow-chart",
-    "cardPath": "beiming/cards/post/craft-style-vector-flow-chart"
+    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#vector-flow-chart"
   },
   {
     "id": "bm-phosphor-scope-math",
@@ -412,8 +387,7 @@
     "size": 2955404,
     "sha256": "07d66712d733523b6c2279bd5961cde4efa197a3a6f7c62de44af8df11d55044",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#phosphor-scope-math",
-    "cardPath": "beiming/cards/post/craft-style-phosphor-scope-math"
+    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#phosphor-scope-math"
   },
   {
     "id": "bm-wet-street-neon",
@@ -428,8 +402,7 @@
     "size": 1805220,
     "sha256": "d8be70b7c5308eca25302b7caf0cdce6fb3ee121a343309b41e2e03a7a18d200",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#wet-street-neon",
-    "cardPath": "beiming/cards/shading/craft-style-wet-street-neon"
+    "docPath": "routes/directing/craft/styles/screen-and-luminous.md#wet-street-neon"
   },
   {
     "id": "bm-wax-crayon-diorama",
@@ -444,8 +417,7 @@
     "size": 4069740,
     "sha256": "6980c2b8cc38ca475d5ea2f2858de4421a31e86f5f7f29d2366ae92f867a774a",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#wax-crayon-diorama",
-    "cardPath": "beiming/cards/post/craft-style-wax-crayon-diorama"
+    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#wax-crayon-diorama"
   },
   {
     "id": "bm-dual-energy-xray",
@@ -460,8 +432,7 @@
     "size": 673449,
     "sha256": "4cdeccdae7e678a4781f04da78ce24f0c14a662a3029785b311a57bcc550b9cf",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#dual-energy-xray",
-    "cardPath": "beiming/cards/shading/craft-style-dual-energy-xray"
+    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#dual-energy-xray"
   },
   {
     "id": "bm-radar-sweep-doc",
@@ -476,8 +447,7 @@
     "size": 1475218,
     "sha256": "6153ad099c456415f5747f35a1c62c1490c0d11d82c46b8e3e564dbee2e7d6c3",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#radar-sweep-doc",
-    "cardPath": "beiming/cards/shading/craft-style-radar-sweep-doc"
+    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#radar-sweep-doc"
   },
   {
     "id": "bm-radiometric-thermal",
@@ -492,8 +462,7 @@
     "size": 3732106,
     "sha256": "e22c6f2cc8bcc1ba2036580c8128509da788b12ba77f7997f92d6f8350840530",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#radiometric-thermal",
-    "cardPath": "beiming/cards/shading/craft-style-radiometric-thermal"
+    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#radiometric-thermal"
   },
   {
     "id": "bm-relief-data-atlas",
@@ -508,8 +477,7 @@
     "size": 1521279,
     "sha256": "62de0f6ade955f2dfc838a269aec65f81da4218f6effcda907c879f8365fffdc",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#relief-data-atlas",
-    "cardPath": "beiming/cards/shading/craft-style-relief-data-atlas"
+    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#relief-data-atlas"
   },
   {
     "id": "bm-flocked-agent-board",
@@ -524,7 +492,6 @@
     "size": 835073,
     "sha256": "4f04a0a467fb551c5d3f60f1852f39bb3faa379aa5c04392e71ca1c9626dc6f2",
     "previewStart": 4.0,
-    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#flocked-agent-board",
-    "cardPath": "beiming/cards/motion/craft-style-flocked-agent-board"
+    "docPath": "routes/directing/craft/styles/spatial-and-instruments.md#flocked-agent-board"
   }
 ]

@@ -11,10 +11,16 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { isMain } from '../lib/cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../..');
 const CATALOG_PATH = path.join(REPO_ROOT, 'routes', 'directing', 'craft', 'styles', 'catalog.json');
+// 风格卡已从仓内 beiming/cards/*/craft-style-* 剥离（PR #16），渲染器改由外部目录提供：
+// --cards-dir <path> 优先，其次环境变量 BEIMING_STYLE_CARDS_DIR，最后才回落仓内默认目录。
+const DEFAULT_CARDS_ROOT = path.join(REPO_ROOT, 'beiming', 'cards');
+const CARDS_DIR_ENV = 'BEIMING_STYLE_CARDS_DIR';
+const CARD_DIR_PREFIX = 'craft-style-';
 const AUDIO_SCRIPT = path.join(HERE, 'synth-style-audio.py');
 const CONTACT_SHEET_TIMES = [0.8, 2.2, 4.0, 5.8, 7.6, 9.2];
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -222,7 +228,7 @@ function resolveChromiumExecutable() {
   try {
     const pwPath = chromium.executablePath();
     if (pwPath && fs.existsSync(pwPath)) return pwPath;
-  } catch {}
+  } catch { /* 取不到 playwright 自带 Chromium 时继续回落到缓存目录 */ }
   const cacheRoot = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
   if (fs.existsSync(cacheRoot)) {
     const dirs = fs.readdirSync(cacheRoot).filter((d) => d.startsWith('chromium-')).sort().reverse();
@@ -249,27 +255,137 @@ function loadCatalog() {
   return bySlug;
 }
 
-function discoverStyleCards() {
-  const cardsRoot = path.join(REPO_ROOT, 'beiming', 'cards');
+function resolveCardsRoot({ cardsDir, env = process.env } = {}) {
+  const raw = (cardsDir ?? '').toString().trim() || (env?.[CARDS_DIR_ENV] ?? '').toString().trim();
+  return raw ? path.resolve(raw) : DEFAULT_CARDS_ROOT;
+}
+
+/**
+ * 发现风格卡。支持两种布局：
+ *   1) <cardsRoot>/<kind>/craft-style-<slug>/card.json （仓内默认目录的历史布局）
+ *   2) <cardsRoot>/<slug>/card.json                    （外置目录的单层布局，slug 可带或不带 craft-style- 前缀）
+ *
+ * Fail-Closed：只有 cardsRoot 不存在（ENOENT）才返回空 Map，由调用方给出可操作的错误提示。
+ * 目录是普通文件（ENOTDIR）、无权限（EACCES）等其它错误，以及任何损坏的 card.json，
+ * 一律带路径与原错误显式抛出——否则 --batch all 会静默漏卡、--style 会误报「未找到」。
+ * 所有 readdirSync 条目按字典序排序，保证扫描与解析顺序 100% 确定性。
+ */
+function discoverStyleCards(cardsRoot = resolveCardsRoot()) {
   const map = new Map();
-  for (const kindEntry of fs.readdirSync(cardsRoot, { withFileTypes: true })) {
-    if (!kindEntry.isDirectory() || kindEntry.name.startsWith('_')) continue;
+  let rootEntries;
+  try {
+    rootEntries = fs.readdirSync(cardsRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code === 'ENOENT') return map;
+    throw new Error(
+      `读取风格卡目录失败：${cardsRoot}（${err?.code ?? 'UNKNOWN'}：${err?.message ?? err}）`,
+      { cause: err },
+    );
+  }
+  const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  rootEntries.sort(byName);
+
+  const add = (kind, dirName, dirPath) => {
+    const cardJsonPath = path.join(dirPath, 'card.json');
+    let raw;
+    try {
+      raw = fs.readFileSync(cardJsonPath, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      throw new Error(
+        `读取风格卡 card.json 失败：${cardJsonPath}（${err?.code ?? 'UNKNOWN'}：${err?.message ?? err}）`,
+        { cause: err },
+      );
+    }
+    let card;
+    try {
+      card = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(
+        `解析风格卡 card.json 失败：${cardJsonPath}（${err?.message ?? err}）`,
+        { cause: err },
+      );
+    }
+    const slug = dirName.startsWith(CARD_DIR_PREFIX) ? dirName.slice(CARD_DIR_PREFIX.length) : dirName;
+    if (!slug) return;
+    // kind 为空串表示单层布局；dirRel 必须是干净相对 cardsRoot 的目录名，绝不能带外置目录名。
+    map.set(slug, { slug, kind, dirRel: kind ? `${kind}/${dirName}` : dirName, dir: dirPath, card });
+  };
+
+  for (const kindEntry of rootEntries) {
+    if (!kindEntry.isDirectory() || kindEntry.name.startsWith('_') || kindEntry.name.startsWith('.')) continue;
     const kindDir = path.join(cardsRoot, kindEntry.name);
-    for (const cardEntry of fs.readdirSync(kindDir, { withFileTypes: true })) {
-      if (!cardEntry.isDirectory() || !cardEntry.name.startsWith('craft-style-')) continue;
-      const slug = cardEntry.name.slice('craft-style-'.length);
-      const cardJsonPath = path.join(kindDir, cardEntry.name, 'card.json');
-      if (!fs.existsSync(cardJsonPath)) continue;
-      const card = JSON.parse(fs.readFileSync(cardJsonPath, 'utf8'));
-      map.set(slug, {
-        slug,
-        kind: kindEntry.name,
-        dirRel: `${kindEntry.name}/${cardEntry.name}`,
-        card,
-      });
+    if (fs.existsSync(path.join(kindDir, 'card.json'))) {
+      // 单层布局：kind 置空，不得把外置目录名（path.basename(cardsRoot)）当成 kind。
+      add('', kindEntry.name, kindDir);
+      continue;
+    }
+    let cardEntries;
+    try {
+      cardEntries = fs.readdirSync(kindDir, { withFileTypes: true });
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      throw new Error(
+        `读取风格卡目录失败：${kindDir}（${err?.code ?? 'UNKNOWN'}：${err?.message ?? err}）`,
+        { cause: err },
+      );
+    }
+    cardEntries.sort(byName);
+    for (const cardEntry of cardEntries) {
+      if (!cardEntry.isDirectory() || !cardEntry.name.startsWith(CARD_DIR_PREFIX)) continue;
+      add(kindEntry.name, cardEntry.name, path.join(kindDir, cardEntry.name));
     }
   }
   return map;
+}
+
+/**
+ * 解析 --style / --batch 并做可执行性校验；找不到任何风格卡时给出可操作的错误提示。
+ * 返回 { cardsRoot, cards, slugs }，main() 与单测共用。
+ */
+function resolveStyleSelection({ style, batch, cardsDir, env = process.env } = {}) {
+  const catalog = loadCatalog();
+  const cardsRoot = resolveCardsRoot({ cardsDir, env });
+  const external = cardsRoot !== DEFAULT_CARDS_ROOT;
+  if (external && !fs.existsSync(cardsRoot)) {
+    throw new Error(
+      `风格卡目录不存在：${cardsRoot}\n`
+      + `请用 --cards-dir <外部风格卡目录> 或环境变量 ${CARDS_DIR_ENV} 指向真实存在的目录。`,
+    );
+  }
+  const cards = discoverStyleCards(cardsRoot);
+
+  let slugs;
+  if (batch) {
+    if (batch.trim().toLowerCase() === 'all') {
+      slugs = [...catalog.keys()].filter((s) => cards.get(s)?.card?.livesIn?.includes('comp'));
+    } else {
+      slugs = batch.split(',').map((s) => s.trim().replace(/^bm\//, '')).filter(Boolean);
+    }
+  } else {
+    slugs = [(style ?? '').trim().replace(/^bm\//, '')].filter(Boolean);
+  }
+
+  if (cards.size === 0) {
+    throw new Error(
+      `在 ${cardsRoot} 下没有发现任何风格卡（${external ? '外置目录' : '仓内默认目录 beiming/cards'}，`
+      + '既没有 <kind>/craft-style-<slug>/card.json，也没有 <slug>/card.json）。\n'
+      + '仓内风格卡已在 PR #16 剥离，请用 --cards-dir <外部风格卡目录> '
+      + `或环境变量 ${CARDS_DIR_ENV} 指定存放风格卡的目录。`,
+    );
+  }
+  if (!slugs.length) throw new Error('No executable style cards matched the selection');
+
+  for (const s of slugs) {
+    if (!cards.has(s)) {
+      throw new Error(
+        `Style card directory not found for slug: ${s}\n`
+        + `已在 ${cardsRoot} 发现 ${cards.size} 张风格卡：${[...cards.keys()].sort().join(', ')}\n`
+        + '如需换目录请传 --cards-dir <外部风格卡目录>。',
+      );
+    }
+  }
+  return { cardsRoot, cards, slugs };
 }
 
 function runProcess(cmd, args, { cwd = REPO_ROOT } = {}) {
@@ -408,7 +524,71 @@ function attachWsFramePipe(sock, session) {
   });
 }
 
-function startStaticAndWsServer(sessions) {
+function realpathOrNull(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isInside(root, target) {
+  return target === root || target.startsWith(root + path.sep);
+}
+
+/**
+ * 只读解析一个磁盘文件并做边界校验：
+ *   1) 词法校验（path.resolve 之后仍在 baseAbs 内）——拦路径穿越；
+ *   2) fs.realpathSync 校验（真实路径仍在 baseReal 内）——拦符号链接逃逸；
+ *   3) 必须存在且是普通文件。
+ * 返回 { status: 'ok', real } / { status: 'missing' } / { status: 'forbidden' }，由调用方决定回 403 还是 404。
+ */
+function resolveSafeFile(abs, baseAbs, baseReal) {
+  if (!isInside(baseAbs, abs)) return { status: 'forbidden' };
+  const real = realpathOrNull(abs);
+  if (!real) return { status: 'missing' };
+  if (baseReal && !isInside(baseReal, real)) return { status: 'forbidden' };
+  let st;
+  try {
+    st = fs.statSync(real);
+  } catch {
+    return { status: 'missing' };
+  }
+  if (!st.isFile()) return { status: 'missing' };
+  return { status: 'ok', real };
+}
+
+function sendStaticFile(res, real) {
+  const ext = path.extname(real).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+  });
+  const stream = fs.createReadStream(real);
+  stream.on('error', () => { res.destroy(); });
+  stream.pipe(res);
+}
+
+/**
+ * 静态 + WebSocket 服务器。
+ * cardsRoot 指向外置风格卡目录时额外挂一条只读 `/cards/<相对路径>` 路由，并让 `/beiming/cards/...`
+ * 先在 cardsRoot 下找、再回落到仓内 REPO_ROOT/beiming/cards/...。
+ * 两条路由都过 realpath 边界校验：路径穿越或符号链接逃逸出 cardsRoot / REPO_ROOT/beiming 一律 403/404。
+ */
+function startStaticAndWsServer(sessions, { cardsRoot = DEFAULT_CARDS_ROOT } = {}) {
+  const cardsAbs = path.resolve(cardsRoot);
+  const realCards = realpathOrNull(cardsAbs);
+  const beimingAbs = path.join(REPO_ROOT, 'beiming');
+  const realBeiming = realpathOrNull(beimingAbs);
+  const fontsAbs = path.join(REPO_ROOT, 'fonts');
+  const realFonts = realpathOrNull(fontsAbs);
+
+  const reply = (res, status) => {
+    res.writeHead(status);
+    res.end(status === 403 ? 'forbidden' : 'not found');
+  };
+
   const server = http.createServer((req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     if (req.method === 'GET' && urlPath === '/favicon.ico') {
@@ -421,33 +601,51 @@ function startStaticAndWsServer(sessions) {
       res.end(HARNESS_HTML);
       return;
     }
-    if (req.method === 'GET' && (urlPath.startsWith('/beiming/') || urlPath.startsWith('/fonts/'))) {
-      const rel = urlPath.slice(1);
-      const abs = path.resolve(REPO_ROOT, rel);
-      const allowedBase = urlPath.startsWith('/beiming/')
-        ? path.join(REPO_ROOT, 'beiming')
-        : path.join(REPO_ROOT, 'fonts');
-      if (!abs.startsWith(allowedBase + path.sep) && abs !== allowedBase) {
-        res.writeHead(403);
-        res.end('forbidden');
-        return;
-      }
-      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-        res.writeHead(404);
-        res.end('not found');
-        return;
-      }
-      const ext = path.extname(abs).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*',
-      });
-      fs.createReadStream(abs).pipe(res);
+    if (req.method !== 'GET') {
+      reply(res, 404);
       return;
     }
-    res.writeHead(404);
-    res.end('not found');
+
+    let decoded;
+    try {
+      decoded = decodeURIComponent(urlPath);
+    } catch {
+      reply(res, 403);
+      return;
+    }
+
+    // 专用路由：外置风格卡目录（含 <kind>/craft-style-<slug>/、单层 <slug>/ 与 _style-lib/ 相对导入）
+    if (decoded.startsWith('/cards/')) {
+      const rel = decoded.slice('/cards/'.length);
+      const hit = resolveSafeFile(path.resolve(cardsAbs, rel), cardsAbs, realCards);
+      if (hit.status === 'ok') sendStaticFile(res, hit.real);
+      else reply(res, hit.status === 'forbidden' ? 403 : 404);
+      return;
+    }
+
+    if (decoded.startsWith('/beiming/cards/')) {
+      const rel = decoded.slice('/beiming/cards/'.length);
+      // 优先外置 cardsRoot，其次回落仓内 beiming/cards
+      const ext = resolveSafeFile(path.resolve(cardsAbs, rel), cardsAbs, realCards);
+      if (ext.status === 'ok') { sendStaticFile(res, ext.real); return; }
+      if (ext.status === 'forbidden') { reply(res, 403); return; }
+      const inner = resolveSafeFile(path.resolve(beimingAbs, 'cards', rel), beimingAbs, realBeiming);
+      if (inner.status === 'ok') { sendStaticFile(res, inner.real); return; }
+      reply(res, inner.status === 'forbidden' ? 403 : 404);
+      return;
+    }
+
+    if (decoded.startsWith('/beiming/') || decoded.startsWith('/fonts/')) {
+      const isBeiming = decoded.startsWith('/beiming/');
+      const baseAbs = isBeiming ? beimingAbs : fontsAbs;
+      const baseReal = isBeiming ? realBeiming : realFonts;
+      const hit = resolveSafeFile(path.resolve(REPO_ROOT, decoded.slice(1)), baseAbs, baseReal);
+      if (hit.status === 'ok') sendStaticFile(res, hit.real);
+      else reply(res, hit.status === 'forbidden' ? 403 : 404);
+      return;
+    }
+
+    reply(res, 404);
   });
 
   server.on('connection', (sock) => sock.setNoDelay(true));
@@ -523,6 +721,52 @@ async function extractPosterAndSheet({ mp4Path, posterPath, sheetPath, fps, tota
   ]);
 }
 
+/**
+ * 把 card.json 的 impl.entry 解析成浏览器模块加载用的静态服务 URL。
+ * 兼容历史写法：`cards/<kind>/craft-style-<slug>/evaluate.mjs`、`beiming/cards/...`、
+ * 以及直接相对卡目录的 `evaluate.mjs`。解析顺序：
+ *   1) 卡目录 + entry（已剥离历史 cards/ 前缀）；
+ *   2) cardsRoot + entry（已剥离历史 cards/ 前缀）——两层布局的历史绝对写法靠这条命中；
+ *   3) 卡目录 + basename(entry)——单层布局配两层写法时的兜底。
+ * 命中后按真实路径反推 URL：落在 cardsRoot 下走 `/cards/...`，否则走 `/beiming/...`，
+ * 两层布局、单层布局与 `<cardsRoot>/_style-lib/*` 的相对导入都能拿到 HTTP 200。
+ */
+function resolveImplUrl(cardInfo, impl, cardsRoot) {
+  const raw = String(impl?.entry ?? '').trim().replace(/\\/g, '/');
+  if (!raw) throw new Error(`Card ${cardInfo?.card?.id ?? cardInfo?.slug} 的 impl 缺少 entry`);
+  const stripped = raw.replace(/^\.\//, '').replace(/^(?:beiming\/)?cards\//, '');
+  const dir = path.resolve(cardInfo.dir);
+  const candidates = [
+    path.resolve(dir, stripped),
+    path.resolve(cardsRoot, stripped),
+    path.resolve(dir, path.basename(stripped)),
+  ];
+  const abs = candidates.find((p) => {
+    try {
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (!abs) {
+    throw new Error(
+      `Style card ${cardInfo?.slug} 的 impl 入口在磁盘上找不到：${raw}\n`
+      + `已尝试：\n${candidates.map((c) => `  - ${c}`).join('\n')}`,
+    );
+  }
+  const real = fs.realpathSync(abs);
+  const realCards = realpathOrNull(path.resolve(cardsRoot));
+  if (realCards && isInside(realCards, real)) {
+    return `/cards/${path.relative(realCards, real).split(path.sep).join('/')}`;
+  }
+  const beimingAbs = path.join(REPO_ROOT, 'beiming');
+  const realBeiming = realpathOrNull(beimingAbs);
+  if (realBeiming && isInside(realBeiming, real)) {
+    return `/beiming/${path.relative(realBeiming, real).split(path.sep).join('/')}`;
+  }
+  throw new Error(`Style card ${cardInfo?.slug} 的 impl 入口越出可服务范围：${real}`);
+}
+
 async function renderOneStyle({
   slug,
   catalogEntry,
@@ -532,6 +776,7 @@ async function renderOneStyle({
   sessions,
   outDir,
   opts,
+  cardsRoot = DEFAULT_CARDS_ROOT,
 }) {
   const tStart = performance.now();
   const fps = opts.fps ?? catalogEntry?.fps ?? 30;
@@ -626,8 +871,8 @@ async function renderOneStyle({
       const res = await page.evaluate((cfg) => globalThis.__renderStyleSession(cfg), {
         sessionId,
         slug,
-        evalUrl: `/beiming/${dataImpl.entry}`,
-        compUrl: `/beiming/${compImpl.entry}`,
+        evalUrl: resolveImplUrl(cardInfo, dataImpl, cardsRoot),
+        compUrl: resolveImplUrl(cardInfo, compImpl, cardsRoot),
         defaults,
         width,
         height,
@@ -726,29 +971,18 @@ async function main() {
   if (values.help || (!values.style && !values.batch)) {
     process.stdout.write(
       'Usage: node tools/styles-33/render-style-film.mjs (--style <slug> | --batch <s1,s2,...|all>) --out-dir <dir> [options]\n'
-      + 'Options: --concurrency N --fps N --duration 10.0 --width 1280 --height 720 --poster-sec 9.1 --crf 19 --preset fast --json\n',
+      + 'Options: --cards-dir <外部风格卡目录> --concurrency N --fps N --duration 10.0 --width 1280 --height 720 --poster-sec 9.1 --crf 19 --preset fast --json\n'
+      + `环境变量 ${CARDS_DIR_ENV} 等价于 --cards-dir（命令行优先）。\n`,
     );
     return;
   }
 
+  const { cards, slugs, cardsRoot } = resolveStyleSelection({
+    style: values.style,
+    batch: values.batch,
+    cardsDir: values['cards-dir'],
+  });
   const catalog = loadCatalog();
-  const cards = discoverStyleCards();
-
-  let slugs;
-  if (values.batch) {
-    if (values.batch.trim().toLowerCase() === 'all') {
-      slugs = [...catalog.keys()].filter((s) => cards.get(s)?.card?.livesIn?.includes('comp'));
-    } else {
-      slugs = values.batch.split(',').map((s) => s.trim().replace(/^bm\//, '')).filter(Boolean);
-    }
-  } else {
-    slugs = [values.style.trim().replace(/^bm\//, '')];
-  }
-  if (!slugs.length) throw new Error('No executable style cards matched the selection');
-
-  for (const s of slugs) {
-    if (!cards.has(s)) throw new Error(`Style card directory not found for slug: ${s}`);
-  }
 
   const opts = {
     fps: values.fps ? Number(values.fps) : null,
@@ -766,7 +1000,7 @@ async function main() {
   const concurrency = Math.max(1, Number.parseInt(values.concurrency, 10) || 1);
 
   const sessions = new Map();
-  const { server, port } = await startStaticAndWsServer(sessions);
+  const { server, port } = await startStaticAndWsServer(sessions, { cardsRoot });
   const executablePath = resolveChromiumExecutable();
   const browser = await chromium.launch({
     headless: true,
@@ -785,6 +1019,7 @@ async function main() {
         sessions,
         outDir,
         opts,
+        cardsRoot,
       });
       if (!values.json) {
         const pm = r.profileMs;
@@ -809,7 +1044,22 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`${err.stack || err.message || err}\n`);
-  process.exitCode = 1;
-});
+export {
+  CARDS_DIR_ENV,
+  DEFAULT_CARDS_ROOT,
+  discoverStyleCards,
+  parseCliFlags,
+  resolveCardsRoot,
+  resolveImplUrl,
+  resolveStyleSelection,
+  startStaticAndWsServer,
+};
+
+// 只有作为入口脚本执行时才跑 main；被单测 import 时不启动浏览器与 ffmpeg。
+// 复用 tools/lib/cli.mjs 的 isMain：按真实路径比较，经符号链接 / /tmp 别名调用也认得出。
+if (isMain(import.meta.url)) {
+  main().catch((err) => {
+    process.stderr.write(`${err.stack || err.message || err}\n`);
+    process.exitCode = 1;
+  });
+}
