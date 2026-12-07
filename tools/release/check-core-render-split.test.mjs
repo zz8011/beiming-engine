@@ -312,6 +312,28 @@ test('unwrap：泛型 / 生命周期尖括号仍按条目范围判定（Vec<Opti
   assert.deepEqual(lines('#[cfg(test)]\nimpl<A, B> Tr for Pair<A, B> where A: PartialOrd<B> { fn f() { q.unwrap(); } }\nfn prod() { r.unwrap(); }'), [3]);
 });
 
+test('R3 负测：双 #[cfg(test)]/#![cfg(test)]、return a < b;、UFCS 单元元组与 <Option<i32>>、const if-else 与 angle>0', () => {
+  assert.deepEqual(lines('#[cfg(test)] mod tests { #![cfg(test)] fn t() { x.unwrap(); } }\nfn prod() { y.unwrap(); }'), [2], '双入栈单弹出不得放行后续生产 unwrap');
+  assert.deepEqual(lines('fn f(a: i32, b: i32) -> bool {\n  #[cfg(test)] return a < b;\n  x.unwrap();\n  false\n}'), [3], '分号须无条件复位 pending');
+  assert.deepEqual(lines('fn f() { Result::<(), String>::unwrap(r); Option::<(u8, u8)>::unwrap(o); <Option<i32>>::unwrap(x); <std::result::Result<(), String>>::unwrap(r); <Vec<Option<i32>>>::unwrap(v); }'), [1, 1, 1, 1], 'UFCS 支持 ()/元组 与 <Option<T>>::unwrap，不误伤其他外层类型');
+  assert.deepEqual(lines('#[cfg(test)] const X: i32 = if true { 1 } else { Some(2).unwrap() };\nfn f(o: Option<i32>) { #[cfg(test)] if let Some(v) = o { v.unwrap(); } o.unwrap(); }\nfn prod() { Some(3).unwrap(); }'), [2, 3], 'const if-else 放行块内测试 unwrap 且 if let 不泄漏后续生产 unwrap');
+  assert.deepEqual(lines('#[cfg(test)] fn g() -> Foo<{ 1 }> { a.unwrap(); }\n#[cfg(test)] const M: () = Result::<Vec<Option<u8>>, String>::Ok(vec![]);\nfn prod() { b.unwrap(); }'), [3], 'angle>0 边界：泛型内 const 块与嵌套 turbofish');
+});
+
+test('R3 健壮性：parseToml 嵌套深度 128 边界、空 src/ Fail-Closed、patch 非表、下划线 crate 变体', (t) => {
+  assert.ok(parseToml(`a = ${'['.repeat(128)}1${']'.repeat(128)}\n`));
+  assert.throws(() => parseToml(`a = ${'['.repeat(129)}1${']'.repeat(129)}\n`), TomlError);
+  assert.throws(() => parseToml(`a = ${'{ k = '.repeat(129)}1${' }'.repeat(129)}\n`), TomlError);
+  assert.throws(() => parseToml(`${Array.from({ length: 129 }, (_, k) => `k${k}`).join('.')} = 1\n`), TomlError);
+  const emptySrc = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-split-empty-'));
+  t.after(() => fs.rmSync(emptySrc, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(emptySrc, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(emptySrc, 'Cargo.toml'), makeCargo());
+  assertFail(checkCoreRenderSplit(path.join(emptySrc, 'Cargo.toml'), path.join(emptySrc, 'src')), '不含任何 .rs');
+  assertFail(run(t, { cargo: `patch = "bad"\n${makeCargo()}` }), 'patch 须为表');
+  assertFail(run(t, { cargo: makeCargo().replace('[dependencies]\n', '[dependencies]\nweb_time = "1"\n') }), 'dependencies.web_time');
+});
+
 test('lineIndex：行首偏移表二分查找与逐字符计数一致', () => {
   const text = 'a\nbb\n\nccc\nd';
   const at = lineIndex(text);

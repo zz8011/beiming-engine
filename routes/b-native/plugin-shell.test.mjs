@@ -82,14 +82,15 @@ process.stdin.on('end', () => {
     process.stderr.write('ready\\n');
     setInterval(() => {}, 1000);
   } else if (mode === 'flood') {
+    process.stdout.on('error', () => {});
     const big = 'x'.repeat(65536);
     const pump = () => { while (process.stdout.write(big)) { /* 填满管道 */ } process.stdout.once('drain', pump); };
     pump();
   } else if (mode === 'grandchild') {
     // 孙进程：同一进程组、不继承 stdio、忽略 SIGTERM；父进程不装 SIGTERM 处理器，收到即退
     const pidFile = process.argv[3];
-    require('child_process').spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);", pidFile], { stdio: 'ignore' });
-    const wait = () => (require('fs').existsSync(pidFile) ? process.stderr.write('ready\\n') : setTimeout(wait, 10));
+    require('child_process').spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);", pidFile], { stdio: 'ignore', windowsHide: true });
+    const wait = () => (require('fs').existsSync(pidFile) && require('fs').statSync(pidFile).size > 0 ? process.stderr.write('ready\\n') : setTimeout(wait, 10));
     wait();
     setInterval(() => {}, 1000);
   }
@@ -98,7 +99,7 @@ process.stdin.on('end', () => {
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-plugin-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const file = path.join(dir, 'fake-raea.cjs');
   fs.writeFileSync(file, FIXTURE);
   return { dir, file };
@@ -110,8 +111,9 @@ function realSpawn(onReady = () => {}) {
   const fn = (cmd, args, opts) => {
     const child = spawn(cmd, args, opts);
     const rec = { child, stderr: '', closed: false };
+    let ready = false;
     children.push(rec);
-    child.stderr.on('data', (d) => { rec.stderr += d; if (String(d).includes('ready')) onReady(rec); });
+    child.stderr.on('data', (d) => { rec.stderr += d; if (!ready && rec.stderr.includes('ready')) { ready = true; onReady(rec); } });
     child.on('close', () => { rec.closed = true; });
     return child;
   };
@@ -120,6 +122,11 @@ function realSpawn(onReady = () => {}) {
 }
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+const dead = async (pid, ms = 3000) => {
+  if (POSIX) return !alive(pid);
+  for (const end = Date.now() + ms; alive(pid) && Date.now() < end;) await new Promise((r) => setTimeout(r, 20));
+  return !alive(pid);
+};
 
 // ───────────────────────── SPI 契约与端到端 ─────────────────────────
 
@@ -138,7 +145,7 @@ test('插件壳 RenderBackend 外形：id / deviceClass / capabilities，open �
   await assert.rejects(session.renderFrame(0), /会话已关闭/);
 });
 
-test('真实子进程：stdin 请求、分片 stdout 在 close 后完整解析，同一会话逐帧渲染后关闭', { skip: !POSIX && '依赖 POSIX 进程组', timeout: 30000 }, async (t) => {
+test('真实子进程：stdin 请求、分片 stdout 在 close 后完整解析，同一会话逐帧渲染后关闭', { timeout: 30000 }, async (t) => {
   const { file } = fixture(t);
   const spawnImpl = realSpawn();
   const backend = createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'render'], spawnImpl, timeoutMs: 20000 });
@@ -264,7 +271,7 @@ test('抗 SIGTERM 的真实子进程：取消先发 SIGTERM，宽限后 SIGKILL 
   assert.equal(alive(rec.child.pid), false, '进程已被回收');
 });
 
-test('session.close() 终止在途子进程，等实际回收后才 resolve；渲染以 AbortError 收尾', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+test('session.close() 终止在途子进程，等实际回收后才 resolve；渲染以 AbortError 收尾', { timeout: 30000 }, async (t) => {
   const { file } = fixture(t);
   let session;
   let closing;
@@ -274,30 +281,30 @@ test('session.close() 终止在途子进程，等实际回收后才 resolve；�
   await closing;
   const [rec] = spawnImpl.children;
   assert.equal(rec.closed, true);
-  assert.equal(rec.child.signalCode, 'SIGTERM');
-  assert.equal(alive(rec.child.pid), false);
+  if (POSIX) assert.equal(rec.child.signalCode, 'SIGTERM'); else assert.notEqual(rec.child.exitCode, 0);
+  assert.equal(await dead(rec.child.pid), true);
   assert.equal(session.close(), closing, '重复 close 返回同一个收尾承诺');
 });
 
-test('超时：TIMEOUT_RENDER（504 / 124 / busy.lease-expired），子进程被回收', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+test('超时：TIMEOUT_RENDER（504 / 124 / busy.lease-expired），子进程被回收', { timeout: 30000 }, async (t) => {
   const { file } = fixture(t);
   const spawnImpl = realSpawn();
   const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, timeoutMs: 300, killGraceMs: 200 }).open();
   await assert.rejects(session.renderFrame(0), (e) => e.name === 'TimeoutError' && e.code === 'TIMEOUT_RENDER' && e.httpStatus === 504 && e.exitCode === 124 && e.legacyCode === 'busy.lease-expired');
-  assert.equal(alive(spawnImpl.children[0].child.pid), false);
+  assert.equal(await dead(spawnImpl.children[0].child.pid), true);
 });
 
-test('stdout 超过字节上限：Fail-Closed 报 RENDER_OUTPUT_LIMIT 并回收子进程', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+test('stdout 超过字节上限：Fail-Closed 报 RENDER_OUTPUT_LIMIT 并回收子进程', { timeout: 30000 }, async (t) => {
   const { file } = fixture(t);
   const spawnImpl = realSpawn();
   const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'flood'], spawnImpl, maxStdoutBytes: 4096, killGraceMs: 200 }).open();
   await assert.rejects(session.renderFrame(0), (e) => e.code === 'RENDER_OUTPUT_LIMIT' && /stdout 超过上限 4096/.test(e.message));
   assert.equal(spawnImpl.children[0].closed, true);
-  assert.equal(alive(spawnImpl.children[0].child.pid), false);
+  assert.equal(await dead(spawnImpl.children[0].child.pid), true);
 });
 
 for (const how of ['abort', 'close', 'timeout']) {
-  test(`进程组升级回收（${how}）：直接子进程 SIGTERM 即退，忽略 SIGTERM 且不持 stdio 的孙进程仍被 SIGKILL 回收`, { skip: !POSIX && '依赖 POSIX 进程组', timeout: 30000 }, async (t) => {
+  test(`进程树回收（${how}）：直接子进程终止，忽略 SIGTERM 且不持 stdio 的孙进程亦被完全回收`, { timeout: 30000 }, async (t) => {
     const { dir, file } = fixture(t);
     const pidFile = path.join(dir, `grandchild-${how}.pid`);
     const readPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
@@ -312,14 +319,15 @@ for (const how of ['abort', 'close', 'timeout']) {
       else if (how === 'close') closing = session.close();
     });
     session = await createNativePluginShellBackend({
-      binaryPath: process.execPath, args: [file, 'grandchild', pidFile], spawnImpl, killGraceMs: 150, timeoutMs: how === 'timeout' ? 1500 : 20000,
+      binaryPath: process.execPath, args: [file, 'grandchild', pidFile], spawnImpl, killGraceMs: 150, timeoutMs: how === 'timeout' ? (POSIX ? 1500 : 4000) : 20000,
     }).open();
     await assert.rejects(session.renderFrame(0, { signal: controller.signal }), (e) => (how === 'timeout' ? e.code === 'TIMEOUT_RENDER' : e.name === 'AbortError'));
     await closing;
-    const grandchild = grandchildPid;
+    const grandchild = grandchildPid || (grandchildPid = readPid());
     assert.ok(grandchild > 0 && grandchild === readPid(), '孙进程已启动并写下 pid');
-    assert.equal(spawnImpl.children[0].child.signalCode, 'SIGTERM', '直接子进程在 SIGTERM 下先退出');
-    assert.equal(alive(grandchild), false, '忽略 SIGTERM 的孙进程不得在收尾后存活');
+    if (POSIX) assert.equal(spawnImpl.children[0].child.signalCode, 'SIGTERM', '直接子进程在 SIGTERM 下先退出');
+    else assert.notEqual(spawnImpl.children[0].child.exitCode, 0, 'Windows taskkill 应终止直接子进程');
+    assert.equal(await dead(grandchild), true, '忽略 SIGTERM 的孙进程不得在收尾后存活');
   });
 }
 
@@ -346,6 +354,10 @@ test('会话级取消：open 前已取消直接拒绝；open(shotPlan) 取 env.s
   await assert.rejects(pending, (e) => e.name === 'AbortError');
   assert.deepEqual(spawnImpl.calls[0].child.signals, ['SIGTERM']);
   await assert.rejects(session.renderFrame(1), (e) => e.name === 'AbortError', '会话信号已取消后不再起子进程');
+  // spawn 同步触发取消时仍能立刻终止而不漏挂监听
+  const syncCtl = new AbortController();
+  const syncSession = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl: () => { syncCtl.abort(new Error('同步取消')); return new MockChild(); } }).open();
+  await assert.rejects(syncSession.renderFrame(0, { signal: syncCtl.signal }), (e) => e.name === 'AbortError' && /同步取消/.test(e.message));
 });
 
 test('非零退出返回带 stderr 的可理解错误；二进制不存在报 ENV_MISSING_TOOL', async () => {

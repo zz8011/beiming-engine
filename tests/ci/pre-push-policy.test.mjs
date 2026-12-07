@@ -240,7 +240,8 @@ test('检查分派：双档门禁（changelog / py_compile / env.vars / --with-a
   assert.equal(typeof pyJob.prepare, 'function');
   // 纯文档变更不触发 env.vars，也不要求 eslint / python
   const nothing = planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: false, pythonBin: null });
-  assert.equal(nothing.length, 7, '架构守卫、CI 分流单测、变更日志之外，合规扫描、ESLint、Python 语法与 env.vars 各一行');
+  assert.equal(nothing.length, 8, '架构守卫、CI 分流单测、变更日志与 core-render 拆仓边界之外，合规扫描、ESLint、Python 语法与 env.vars 各一行');
+  assert.ok(nothing.some(j => j.label === 'core-render 拆仓边界' && typeof j.prepare === 'function'));
   assert.equal(nothing.filter(j => j.skipped).length, 4, '无待检文件时合规扫描、ESLint、Python 语法与 env.vars 均跳过');
   assert.ok(nothing.every(j => !j.fail && !j.args?.[0]?.includes('eslint')), '没有待检 .mjs/.py 时不要求 eslint/python');
   assert.match(planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: true, error: '读不到暂存区：x' }).find(j => j.label === '待检文件').fail, /读不到暂存区/);
@@ -892,6 +893,51 @@ test('--with-affected 端到端：命中纯 Node 轻量测试域时真跑 run-te
   } finally { cleanup(); }
 });
 
+test('core-render 拆仓边界快照隔离：纳入 planChecks，Git 仓库只检 index / HEAD 快照（工作区脏改不误污染、未提交修复不误放行）并清理临时目录', { timeout: 120000 }, async () => {
+  const beforeTmp = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-lint-')));
+  const cargo = '[package]\nname = "beiming-core-path"\nversion = "0.1.0"\n[features]\ndefault = []\n';
+  const cargoPath = 'beiming/sources/core/path/Cargo.toml', libPath = 'beiming/sources/core/path/src/lib.rs';
+  const { root, cleanup } = makeRepo({ '.orca/track-policy.json': JSON.stringify(policy), [cargoPath]: cargo, [libPath]: 'pub fn ok() {}\n' }, { git: true });
+  const run = async () => {
+    const out = [], t0 = Date.now();
+    const res = await runChecks({ out: t => out.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root });
+    return { res, split: res.data.results.find(x => x.label === 'core-render 拆仓边界'), log: out.join('\n') };
+  };
+  try {
+    const git = tempGit(root), badRs = 'pub fn bad() { Some(1).unwrap(); }\n', okRs = 'pub fn ok() {}\n';
+    git('commit', '-q', '-m', 'c1');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    assert.equal(typeof planChecks({ staged: [], pushed: [], base: { ref: 'refs/remotes/origin/main', sha: git('rev-parse', 'HEAD') }, mjs: [], eslintOk: true, root }).find(j => j.label === 'core-render 拆仓边界')?.prepare, 'function');
+    // 1) 工作区脏改 + 未跟踪脏文件：Git 快照仍干净，不得误判失败
+    fs.writeFileSync(path.join(root, libPath), badRs);
+    fs.writeFileSync(path.join(root, 'beiming/sources/core/path/src/untracked.rs'), 'fn dirty() { x.unwrap(); }\n');
+    const r1 = await run();
+    assert.equal(r1.res.exitCode, undefined, `工作区未暂存脏改不得污染 Git 快照校验：\n${r1.log}`);
+    assert.equal(r1.split.ok, true);
+    fs.rmSync(path.join(root, 'beiming/sources/core/path/src/untracked.rs'));
+    // 2) 暂存坏代码后工作区改干净（未重暂存）：必须校验 index 快照并拦截退出 4
+    git('add', '--', libPath);
+    fs.writeFileSync(path.join(root, libPath), okRs);
+    const r2 = await run();
+    assert.equal(r2.res.exitCode, 4, `暂存区含 .unwrap() 但工作区改好仍应拦截：\n${r2.log}`);
+    assert.equal(r2.split.ok, false);
+    // 3) HEAD 提交坏代码，仅暂存修复不提交：必须校验 HEAD 快照并拦截退出 4
+    fs.writeFileSync(path.join(root, libPath), badRs); git('add', '--', libPath); git('commit', '-q', '-m', 'c2-bad');
+    fs.writeFileSync(path.join(root, libPath), okRs); git('add', '--', libPath);
+    const r3 = await run();
+    assert.equal(r3.res.exitCode, 4, `HEAD 含 .unwrap() 仅暂存修复未提交仍应拦截：\n${r3.log}`);
+    assert.equal(r3.split.ok, false);
+  } finally { cleanup(); }
+  const nonGit = makeRepo({ [cargoPath]: cargo, [libPath]: 'pub fn ok() {}\n' });
+  try {
+    const j = planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: true, root: nonGit.root }).find(x => x.label === 'core-render 拆仓边界');
+    assert.equal(j.prepare, undefined);
+    assert.deepEqual(j.args.slice(-2), ['--root', nonGit.root]);
+  } finally { nonGit.cleanup(); }
+  const afterTmp = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-lint-') && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, [], `core-render 快照临时目录须清理干净，残留：${afterTmp.join(', ')}`);
+});
+
 test('主命令端到端：默认快档与 --with-affected 双档信封、预算自动提升与 --help 均合规', { timeout: 240000 }, async () => {
   // 跑的是真仓库（架构守卫、轨道策略、合规扫描都要读它）；预算放宽到不因 CI 机器慢而误杀，默认预算与快轨线是常量，另行断言
   assert.equal(DEFAULT_BUDGET_MS, 15000);
@@ -914,7 +960,7 @@ test('主命令端到端：默认快档与 --with-affected 双档信封、预算
   assert.equal(d.passed, d.total);
   assert.equal(d.results.length, d.total);
   const labels = d.results.map(x => x.label);
-  for (const name of ['架构守卫', 'CI 分流单测', '变更日志检查', '轨道策略']) assert.ok(labels.includes(name), `缺「${name}」：${labels.join('、')}`);
+  for (const name of ['架构守卫', 'CI 分流单测', '变更日志检查', 'core-render 拆仓边界', '轨道策略']) assert.ok(labels.includes(name), `缺「${name}」：${labels.join('、')}`);
   assert.ok(labels.some(l => l.startsWith('合规扫描')), labels.join('、'));
   assert.ok(labels.some(l => l.startsWith('ESLint')), labels.join('、'));
   assert.ok(labels.some(l => l.startsWith('Python 语法检查')), labels.join('、'));

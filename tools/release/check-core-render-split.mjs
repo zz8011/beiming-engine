@@ -8,10 +8,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const FORBIDDEN_PROD_DEPS = new Set(['rquickjs', 'base64', 'web-time']);
 const CRATE_REL = ['beiming', 'sources', 'core', 'path'];
+const MAX_TOML_DEPTH = 128;
+const normCrate = (s) => s.toLowerCase().replaceAll('_', '-');
 
 // ───────────────────────── 行号：预建行首偏移表 + 二分查找 O(log n) ─────────────────────────
 
@@ -181,6 +183,7 @@ export function parseToml(input) {
       const save = i;
       skipWs();
       if (src[i] !== '.') { i = save; return parts; }
+      if (parts.length >= MAX_TOML_DEPTH) fail(`嵌套深度超过上限 ${MAX_TOML_DEPTH}`);
       i++;
       skipWs();
       parts.push(keyPart());
@@ -211,18 +214,19 @@ export function parseToml(input) {
     for (const v of Object.values(t)) if (isTable(v)) freeze(v);
   }
 
-  function value() {
+  function value(depth = 0) {
     const c = src[i];
     if (c === '"') return basicString();
     if (c === "'") return literalString();
     if (c === '[') {
+      if (depth >= MAX_TOML_DEPTH) fail(`嵌套深度超过上限 ${MAX_TOML_DEPTH}`);
       i++;
       const arr = [];
       for (;;) {
         skipBlank();
         if (src[i] === ']') { i++; return arr; }
         if (i >= n) fail('数组未闭合');
-        arr.push(value());
+        arr.push(value(depth + 1));
         skipBlank();
         if (src[i] === ',') { i++; continue; }
         if (src[i] === ']') { i++; return arr; }
@@ -230,6 +234,7 @@ export function parseToml(input) {
       }
     }
     if (c === '{') {
+      if (depth >= MAX_TOML_DEPTH) fail(`嵌套深度超过上限 ${MAX_TOML_DEPTH}`);
       i++;
       const t = newTable('dotted');
       for (;;) {
@@ -237,11 +242,12 @@ export function parseToml(input) {
         if (src[i] === '}') { i++; break; }
         if (i >= n) fail('内联表未闭合');
         const ks = key();
+        if (depth + ks.length > MAX_TOML_DEPTH) fail(`嵌套深度超过上限 ${MAX_TOML_DEPTH}`);
         skipWs();
         if (src[i] !== '=') fail('内联表键值缺少 =');
         i++;
         skipWs();
-        assign(t, ks, value());
+        assign(t, ks, value(depth + ks.length));
         skipBlank();
         if (src[i] === ',') { i++; continue; }
         if (src[i] === '}') { i++; break; }
@@ -371,7 +377,7 @@ function checkProductionDeps(doc) {
       const spec = depSpec(where, name, table[name], problems);
       if (!spec) continue;
       const pkg = typeof spec.package === 'string' ? spec.package : name;
-      if (!FORBIDDEN_PROD_DEPS.has(name) && !FORBIDDEN_PROD_DEPS.has(pkg)) continue;
+      if (!FORBIDDEN_PROD_DEPS.has(normCrate(name)) && !FORBIDDEN_PROD_DEPS.has(normCrate(pkg))) continue;
       if (spec.optional === true) continue;
       bad.push(pkg === name ? `${where}.${name}` : `${where}.${name}（package = "${pkg}"）`);
     }
@@ -394,18 +400,27 @@ export function pathEscape(p) {
   return null;
 }
 
-function checkPathDeps(doc) {
+function checkPathDeps(doc, crateDir = null) {
   const { tables, problems } = collectDependencyTables(doc);
   const entries = tables.map(({ where, table }) => ({ where, table }));
-  if (isRecord(doc.patch)) for (const reg of Object.keys(doc.patch)) entries.push({ where: `patch.${JSON.stringify(reg)}`, table: doc.patch[reg] });
+  if (doc.patch !== undefined && !isRecord(doc.patch)) problems.push('patch 须为表');
+  else if (isRecord(doc.patch)) for (const reg of Object.keys(doc.patch)) entries.push({ where: `patch.${JSON.stringify(reg)}`, table: doc.patch[reg] });
   if (doc.replace !== undefined) entries.push({ where: 'replace', table: doc.replace });
+  let realCrate = null;
+  if (crateDir) { try { realCrate = fs.realpathSync(crateDir); } catch { /* 仓目录未落盘时仅词法校验 */ } }
   const bad = [];
   for (const { where, table } of entries) {
     if (!isRecord(table)) { problems.push(`${where} 须为表`); continue; }
     for (const name of Object.keys(table)) {
       const spec = depSpec(where, name, table[name], problems);
       if (!spec || spec.path === undefined) continue;
-      const why = pathEscape(spec.path);
+      let why = pathEscape(spec.path);
+      if (!why && realCrate) {
+        try {
+          const rel = path.relative(realCrate, fs.realpathSync(path.resolve(realCrate, spec.path)));
+          if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) why = '符号链接逃出 crate';
+        } catch { /* 目标尚未落盘 */ }
+      }
       if (why) bad.push(`${where}.${name}.path = ${String(spec.path)}（${why}）`);
     }
   }
@@ -463,8 +478,32 @@ export function blankRustLiterals(src) {
   return out + src.slice(last);
 }
 
-const UFCS_RE = /(?:^|[^A-Za-z0-9_])(?:Option|Result)\s*(?:::\s*<[^;{}()]*>\s*)?::\s*$/;
+const UFCS_QUAL_RE = /^(?:::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*(?:Option|Result)(?![A-Za-z0-9_])\s*(?:<[\s\S]*>)?$/;
 const turbofishAt = (s, i) => { let k = i - 1; while (k > 0 && /\s/.test(s[k])) k--; return s[k] === ':' && s[k - 1] === ':'; };
+
+function isUfcsUnwrap(s, i) {
+  let b = i - 1;
+  while (b >= 0 && /\s/.test(s[b])) b--;
+  if (s[b] !== ':' || s[b - 1] !== ':') return false;
+  for (b -= 2; b >= 0 && /\s/.test(s[b]);) b--;
+  if (b < 0) return false;
+  if (s[b] === '>') {
+    let ang = 1, k = b - 1;
+    while (k >= 0 && ang > 0 && b - k < 512) {
+      if (s[k] === '>' && s[k - 1] === '-') { k -= 2; continue; }
+      if (s[k] === '>') ang++; else if (s[k] === '<') ang--;
+      k--;
+    }
+    if (ang !== 0) return false;
+    let p = k;
+    while (p >= 0 && /\s/.test(s[p])) p--;
+    if (s[p] === ':' && s[p - 1] === ':') { for (b = p - 2; b >= 0 && /\s/.test(s[b]);) b--; }
+    else { const inner = s.slice(k + 2, b).trim(); return !/\bas\b/.test(inner) && UFCS_QUAL_RE.test(inner); }
+  }
+  const end = b + 1;
+  while (b >= 0 && isIdent(s[b])) b--;
+  return s.slice(b + 1, end) === 'Option' || s.slice(b + 1, end) === 'Result';
+}
 
 /** 返回非测试代码里 unwrap 调用的 { line, snippet }：`.unwrap(`（点、名字、括号间可有空白与换行）与 Option:: / Result:: 的 UFCS 调用。 */
 export function findUnwraps(srcText) {
@@ -473,6 +512,7 @@ export function findUnwraps(srcText) {
   const lines = srcText.split('\n');
   const problems = [];
   const testScopes = []; // 测试作用域所在的大括号深度
+  const pushScope = (d) => { if (testScopes[testScopes.length - 1] !== d) testScopes.push(d); };
   let depth = 0, paren = 0, angle = 0;
   let pending = null; // #[cfg(test)] / #[test] 之后、条目结束（{…}、; 或 ,）之前
   for (let i = 0; i < s.length; i++) {
@@ -481,19 +521,19 @@ export function findUnwraps(srcText) {
       let k = s.indexOf('[', i) + 1, bd = 1;
       while (k < s.length && bd > 0) { if (s[k] === '[') bd++; else if (s[k] === ']') bd--; k++; }
       const attr = s.slice(i, k).replace(/\s+/g, '');
-      if (attr === '#![cfg(test)]') testScopes.push(depth);
-      else if (attr === '#[cfg(test)]' || attr === '#[test]') { pending = { paren, depth, value: false }; angle = 0; }
+      if (attr === '#![cfg(test)]') pushScope(depth);
+      else if (attr === '#[cfg(test)]' || attr === '#[test]') { pending = { paren, depth, value: false, stmt: false }; angle = 0; }
       i = k - 1;
       continue;
     }
     if (ch === '(' || ch === '[') { paren++; continue; }
     if (ch === ')' || ch === ']') { paren--; continue; }
-    if (pending && paren === pending.paren) {
-      // 类型 / 泛型参数里 < > 计作尖括号；值表达式（= 之后、if 守卫、=> 分支体）里只认 turbofish ::<，其余是比较 / 移位运算符。
-      // <<、<<=、<=、>=、>>=、->、=>、== 一律按运算符跳过，不让它们把 ; / , 的条目终止吞掉。
+    if (pending && depth === pending.depth && paren === pending.paren) {
+      if (ch === ';') { pending = null; angle = 0; continue; }
+      // 类型 / 泛型参数里 < > 计作尖括号；值表达式（= 之后、if 守卫、=> 分支体）里只认 turbofish ::< 或已入泛型 angle > 0。
       if (ch === '<') {
-        if (s[i + 1] === '<' || s[i + 1] === '=') { i++; continue; }
-        if (!pending.value || turbofishAt(s, i)) angle++;
+        if (s[i + 1] === '=' || (pending.value && angle === 0 && s[i + 1] === '<')) { i++; continue; }
+        if (!pending.value || angle > 0 || turbofishAt(s, i)) angle++;
         continue;
       }
       if (ch === '>') {
@@ -504,22 +544,22 @@ export function findUnwraps(srcText) {
       }
       if (ch === '=') {
         if (s[i + 1] === '=') { i++; continue; }
-        if (angle === 0 && !/[!<>=+\-*/%&|^]/.test(s[i - 1] ?? '')) pending.value = true;
-        if (s[i + 1] === '>') i++;
+        if (s[i + 1] === '>') { if (angle === 0) pending.value = true; i++; continue; }
+        if (angle === 0 && s[i - 1] !== '!') { if (!pending.value) pending.stmt = true; pending.value = true; }
         continue;
       }
-      if (angle === 0 && ch === 'i' && s[i + 1] === 'f' && !isIdent(s[i - 1]) && !isIdent(s[i + 2])) { pending.value = true; i++; continue; }
-      if ((ch === ';' || ch === ',') && angle === 0) { pending = null; continue; }
+      if (angle === 0 && ((s.startsWith('if', i) && !isIdent(s[i + 2])) || (s.startsWith('while', i) && !isIdent(s[i + 5]))) && !isIdent(s[i - 1])) { pending.value = true; i += ch === 'i' ? 1 : 4; continue; }
+      if (ch === ',' && angle === 0) { pending = null; continue; }
     }
     if (ch === '{') {
       depth++;
-      if (pending && paren === pending.paren) { testScopes.push(depth); pending = null; }
+      if (pending && !pending.stmt && angle === 0 && depth - 1 === pending.depth && paren === pending.paren) { pushScope(depth); pending = null; }
       continue;
     }
     if (ch === '}') {
-      if (testScopes.length && testScopes[testScopes.length - 1] === depth) testScopes.pop();
+      while (testScopes.length && testScopes[testScopes.length - 1] >= depth) testScopes.pop();
       depth--;
-      if (pending && depth < pending.depth) pending = null;
+      if (pending && depth < pending.depth) { pending = null; angle = 0; }
       continue;
     }
     if (ch !== 'u' || !s.startsWith('unwrap', i) || isIdent(s[i - 1]) || isIdent(s[i + 6])) continue;
@@ -529,7 +569,7 @@ export function findUnwraps(srcText) {
     let b = i - 1;
     while (b >= 0 && /\s/.test(s[b])) b--;
     const dotCall = s[b] === '.' && s[b - 1] !== '.';
-    if (!dotCall && !UFCS_RE.test(s.slice(Math.max(0, i - 256), i))) continue;
+    if (!dotCall && !isUfcsUnwrap(s, i)) continue;
     if (testScopes.length || pending) continue;
     const line = lineOf(i);
     problems.push({ line, snippet: lines[line - 1].trim() });
@@ -548,10 +588,13 @@ function checkSourceUnwraps(srcDir) {
     }
   };
   try { walk(srcDir); } catch (e) { return { ok: false, detail: `读取 src 目录失败：${e.message}` }; }
+  if (!files.length) return { ok: false, detail: `src 目录不含任何 .rs 源文件：${srcDir}` };
   const problems = [];
   for (const file of files.sort()) {
     const rel = path.relative(srcDir, file).split(path.sep).join('/');
-    for (const u of findUnwraps(fs.readFileSync(file, 'utf8'))) problems.push(`${rel}:${u.line}: ${u.snippet}`);
+    let src;
+    try { src = fs.readFileSync(file, 'utf8'); } catch (e) { return { ok: false, detail: `读取源文件 ${rel} 失败：${e.message}` }; }
+    for (const u of findUnwraps(src)) problems.push(`${rel}:${u.line}: ${u.snippet}`);
   }
   if (problems.length) return { ok: false, detail: `非测试 .unwrap()：${problems.join(', ')}` };
   return { ok: true, detail: `扫描 ${files.length} 个 .rs 源文件，无非测试 .unwrap()` };
@@ -578,7 +621,7 @@ export function checkCoreRenderSplit(cargoPath, srcDir) {
   if (doc) {
     checks.defaultFeatures = checkDefaultFeatures(doc);
     checks.productionDeps = checkProductionDeps(doc);
-    checks.pathDeps = checkPathDeps(doc);
+    checks.pathDeps = checkPathDeps(doc, path.dirname(cargoPath));
   }
   checks.unwraps = checkSourceUnwraps(srcDir);
   for (const [name, result] of Object.entries(checks)) if (!result.ok) errors.push(`${name}: ${result.detail}`);
@@ -613,4 +656,8 @@ function main(argv) {
   if (!result.ok) process.exitCode = 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));
+const real = (p) => { try { return (fs.realpathSync.native ?? fs.realpathSync)(p); } catch { return path.resolve(p); } };
+if (process.argv[1]) {
+  const a = real(path.resolve(process.argv[1])), b = real(fileURLToPath(import.meta.url));
+  if (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b) main(process.argv.slice(2));
+}

@@ -11,7 +11,7 @@
 //   pixels 为小端字节：rgba8 每像素 4B（Uint8Array）、rgba16f 8B（Uint16Array）、gbrpf32le 12B（Float32Array）。
 //   退出码 0 且 stdout、stderr 排干（'close'）后才解析；取消、超时、会话关闭与输出超限一律 SIGTERM → 宽限 → SIGKILL 回收整棵进程树。
 import { Buffer } from 'node:buffer';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
 
@@ -216,12 +216,13 @@ const GROUP_KILL = process.platform !== 'win32';
 function signalTree(child, signal) {
   if (!child) return;
   const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
-  if (process.platform === 'win32') {
-    if (signal === 'SIGKILL' && pid) {
-      try { nodeSpawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); } catch { /* 无 taskkill 时退回 child.kill */ }
-    }
-  } else if (GROUP_KILL && pid) {
-    try { process.kill(-pid, signal); return; } catch { /* 不是进程组长（注入的 spawnImpl 未带 detached）时退回 child.kill */ }
+  if (process.platform === 'win32' && pid) {
+    const res = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15000 });
+    if (res.error || (res.status !== 0 && child.exitCode == null && child.signalCode == null)) { try { child.kill('SIGKILL'); } catch { /* 已退出 */ } }
+    return;
+  }
+  if (GROUP_KILL && pid) {
+    try { process.kill(-pid, signal); return; } catch (e) { if (e?.code === 'ESRCH' && (child.exitCode != null || child.signalCode != null)) return; }
   }
   try { child.kill(signal); } catch { /* 已退出 */ }
 }
@@ -277,7 +278,7 @@ export function createNativePluginShellBackend(options = {}) {
       // POSIX 进程组里是否还有成员：直接子进程的 'close' 只说明它自己退了、管道排干了，不证明组里的后代都没了（ESRCH 才算空）。
       function groupAlive() {
         if (!groupPid) return false;
-        try { process.kill(-groupPid, 0); return true; } catch { return false; }
+        try { process.kill(-groupPid, 0); return true; } catch (e) { return e?.code !== 'ESRCH'; }
       }
       // 收尾入口：组已空就结算；还有幸存后代就保持（或发起）SIGTERM → 宽限 → SIGKILL 升级，轮询到 ESRCH 再结算。
       function finish(error, value) {
@@ -306,6 +307,7 @@ export function createNativePluginShellBackend(options = {}) {
       function terminate(reason) {
         failure ??= reason;
         out.length = 0;
+        err.length = 0;
         if (terminating || settled) return;
         terminating = true;
         if (timer) { clearTimeout(timer); timer = null; }
@@ -354,7 +356,7 @@ export function createNativePluginShellBackend(options = {}) {
       child.stderr?.on('data', (d) => {
         errBytes += d.length;
         if (errBytes > limits.maxStderrBytes) terminate(createCrashError(`外部渲染器 stderr 超过上限 ${limits.maxStderrBytes} 字节`, { code: 'RENDER_OUTPUT_LIMIT' }));
-        else err.push(d);
+        else if (!failure) err.push(d);
       });
       if (child.stdin) {
         child.stdin.on?.('error', () => {}); // 插件不读 stdin 就退出时的 EPIPE 不当崩溃；结果以退出码与帧包为准
@@ -362,6 +364,7 @@ export function createNativePluginShellBackend(options = {}) {
       }
       timer = setTimeout(() => terminate(createTimeoutError(limits.timeoutMs)), limits.timeoutMs);
       for (const signal of signals) {
+        if (signal?.aborted) { terminate(createAbortError(signal.reason)); break; }
         const onAbort = () => terminate(createAbortError(signal.reason));
         signal.addEventListener('abort', onAbort, { once: true });
         listeners.push([signal, onAbort]);
