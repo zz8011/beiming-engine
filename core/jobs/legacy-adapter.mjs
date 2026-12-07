@@ -36,12 +36,20 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
     const rev = current.rev + 1;
     if (fsApi) {
       const state = status === 'cancelled' ? 'canceled' : status;
-      const nextAttempt = state === current.state ? current.attempt : undefined;
-      await legacyStore.updateJobState(jobId, current.attempt, { state, nextAttempt, meta: { rev, shards: snapshot } });
+      try {
+        await legacyStore.updateJobState(jobId, current.attempt, { state, nextAttempt: current.attempt + 1, meta: { rev, shards: snapshot } });
+      } catch (err) {
+        if (err?.code === 'busy.rev-conflict') throw conflict(jobId);
+        throw err;
+      }
     } else {
       await legacyStore.updateJob(jobId, { status, shards: snapshot, rev });
     }
     return Object.freeze({ jobId, status, rev });
+  }
+  function initialShards(jobId, normalized) {
+    return normalized.map((shard, seq) => ({ ...shard, shardId: `${jobId}#${seq}`, seq, jobId,
+      state: 'queued', epoch: 0, workerId: null, leaseExpiresAt: null, progress: null, result: null }));
   }
   // 同一作业的 claim / finish / heartbeat / 手动更新共用队列。写盘失败时旧快照仍然有效。
   async function commit(next) {
@@ -49,7 +57,9 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
     snapshot[next.seq] = view(next);
     const counts = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
     for (const shard of snapshot) counts[shard.state] += 1;
-    await persist(next.jobId, rollupStatus(counts), snapshot, await read(next.jobId));
+    const current = await read(next.jobId);
+    if (!current) throw new JobStoreError('NOT_FOUND', `作业 ${next.jobId} 不存在`, { jobId: next.jobId });
+    await persist(next.jobId, rollupStatus(counts), snapshot, current);
     shards.set(next.shardId, next);
   }
 
@@ -62,18 +72,16 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
         if (byJob.has(id) || await read(id)) throw conflict(id);
         const input = { id, filmId: job.filmId ?? null, backend: job.backend, deviceClass: job.deviceClass,
           status: 'queued', payload: job.payload ?? null };
-        if (fsApi) Object.assign(input, { filmId: job.filmId ?? id, kind: job.kind ?? 'render', payload: job.payload ?? {} });
+        if (fsApi) Object.assign(input, { filmId: job.filmId ?? id, kind: job.kind ?? 'render', payload: job.payload ?? {},
+          meta: { rev: 0, shards: initialShards(id, normalized) } });
         let record;
         try { record = fsApi ? await legacyStore.createJob(input) : await legacyStore.enqueueJob(input); }
         catch (err) { if (err?.code === 'busy.rev-conflict') throw conflict(id); throw err; }
         const jobId = needString(record?.id ?? record?.jobId ?? id, 'jobId');
         if (byJob.has(jobId)) throw conflict(jobId);
-        const shardIds = normalized.map((shard, seq) => {
-          const shardId = `${jobId}#${seq}`;
-          shards.set(shardId, { ...shard, shardId, seq, jobId, state: 'queued', epoch: 0, workerId: null,
-            leaseExpiresAt: null, progress: null, result: null });
-          return shardId;
-        });
+        const records = fsApi && jobId === id ? input.meta.shards : initialShards(jobId, normalized);
+        const shardIds = records.map((shard) => shard.shardId);
+        for (const shard of records) shards.set(shard.shardId, shard);
         byJob.set(jobId, shardIds);
         return Object.freeze({ jobId, shardIds: Object.freeze(shardIds) });
       });
@@ -133,7 +141,9 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
         const current = await read(jobId);
         if (!current) throw new JobStoreError('NOT_FOUND', `作业 ${jobId} 不存在`, { jobId });
         if (expectedRev !== undefined && current.rev !== expectedRev) throw conflict(jobId);
-        return persist(jobId, status, list(jobId), current);
+        const saved = fsApi ? current.meta?.shards : current.shards;
+        const snapshot = byJob.has(jobId) ? list(jobId) : (Array.isArray(saved) ? saved : []);
+        return persist(jobId, status, snapshot, current);
       });
     },
     async getJob(jobId) { checkOpen(); return read(needString(jobId, 'jobId')); },

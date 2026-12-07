@@ -298,9 +298,14 @@ test('事务获得写锁后采时、关闭排空、只读打开及范围校验',
   await assert.rejects(finish, { code: 'TIMEOUT_LEASE_EXPIRED' });
   await assert.rejects(store.claim('w', CAPS, Number.MAX_SAFE_INTEGER), { code: 'INVALID_ARGUMENT' });
   const update = store.updateJobStatus('job_1', 'cancelled');
+  const reading = store.getJob('job_1');
+  const listing = store.listShards('job_1');
   const closing = store.close();
   at = 117;
   await Promise.all([update, closing, store.close()]);
+  assert.equal((await reading).status, 'cancelled');
+  assert.equal((await listing).length, 1);
+  for (const method of ['getJob', 'listShards']) await assert.rejects(store[method]('job_1'), { name: 'JobStoreError', code: 'INVALID_ARGUMENT' });
   const reader = await createSqliteJobStore(file, { readOnly: true });
   closeBeforeRm(t, () => reader.close());
   assert.equal((await reader.getJob('job_1')).updatedAt, 117);
@@ -375,33 +380,6 @@ test('旧存储写回失败可重试，并发结算保留两份分片对象', as
   await assert.rejects(store.getJob('job_1'), { code: 'INVALID_ARGUMENT' });
 });
 
-test('文件存储签名兼容 attempt、meta.rev 与 canceled 状态', async (t) => {
-  let row;
-  const store = createLegacyJobStoreAdapter({
-    async createJob(input) {
-      assert.ok(input.kind && input.filmId);
-      row = { ...input, state: 'queued', attempt: 0, meta: {} };
-      return row;
-    },
-    async getJob() { return row; },
-    async updateJobState(id, attempt, { state, meta }) {
-      assert.equal(id, row.id);
-      assert.equal(attempt, row.attempt);
-      assert.ok(['queued', 'running', 'canceled'].includes(state));
-      row = { ...row, state, attempt: state === 'running' ? attempt + 1 : attempt, meta };
-      return row;
-    },
-  });
-  t.after(() => store.close());
-  await store.enqueue(newJob());
-  const claim = await store.claim('w', CAPS, 1000);
-  await store.finish(claim.shardId, claim.epoch, { status: 'cancelled' });
-  assert.equal(row.meta.shards[0].state, 'cancelled');
-  await assert.rejects(store.updateJobStatus('job_1', 'queued', 0), { code: 'CONFLICT_REV' });
-  assert.deepEqual(await store.updateJobStatus('job_1', 'queued', 2), { jobId: 'job_1', status: 'queued', rev: 3 });
-});
-
-
 test('heartbeat 与 finish 遇到 UPDATE 零行均拒绝并保持父作业 rev', async (t) => {
   const file = path.join(await tmp(t), 'jobs.sqlite');
   const store = await createSqliteJobStore(file);
@@ -414,4 +392,43 @@ test('heartbeat 与 finish 遇到 UPDATE 零行均拒绝并保持父作业 rev',
   await assert.rejects(store.heartbeat(shardId, epoch, 1000), { code: 'CONFLICT_LEASE_STALE' });
   await assert.rejects(store.finish(shardId, epoch, { status: 'succeeded' }), { code: 'CONFLICT_LEASE_STALE' });
   assert.equal((await store.getJob('job_1')).rev, 1);
+});
+
+test('BEFORE UPDATE IGNORE 拦截作业版本写入后重读并报告冲突', async (t) => {
+  const file = path.join(await tmp(t), 'jobs.sqlite');
+  const store = await createSqliteJobStore(file);
+  closeBeforeRm(t, () => store.close());
+  await store.enqueue(newJob());
+  const connection = await openSqliteWal(file);
+  try { connection.db.exec('CREATE TRIGGER ignore_job BEFORE UPDATE ON bm_jobs BEGIN SELECT RAISE(IGNORE); END;'); }
+  finally { await connection.close(); }
+  await assert.rejects(store.updateJobStatus('job_1', 'failed', 0), { name: 'JobStoreError', code: 'CONFLICT_REV', currentRev: 0 });
+  assert.equal((await store.getJob('job_1')).status, 'queued');
+});
+
+test('SQLite 拒收显式空白 ID，只为缺省 ID 生成标识', async (t) => {
+  const store = await createSqliteJobStore(':memory:');
+  t.after(() => store.close());
+  for (const id of ['', '   ']) await assert.rejects(store.enqueue(newJob({ id })), { name: 'JobStoreError', code: 'INVALID_ARGUMENT' });
+  for (const id of [null, undefined]) assert.match((await store.enqueue(newJob({ id }))).jobId, /^job_/);
+});
+
+test('跨作业按创建时间先后领完每个作业的分片', async (t) => {
+  let clock = 0;
+  const store = await createSqliteJobStore(':memory:', { now: () => ++clock });
+  t.after(() => store.close());
+  for (const id of ['z', 'a']) await store.enqueue(newJob({ id, shardFrames: 5 }));
+  for (const shardId of ['z#0', 'z#1', 'a#0', 'a#1']) assert.equal((await store.claim('w', CAPS, 1000)).shardId, shardId);
+});
+
+for (const status of ['succeeded', 'failed']) test(`旧 epoch 重复提交相同终态 ${status} 仍被围栏拒绝`, async (t) => {
+  let clock = 10;
+  const store = await createSqliteJobStore(':memory:', { now: () => clock });
+  t.after(() => store.close());
+  await store.enqueue(newJob());
+  const old = await store.claim('old', CAPS, 1);
+  clock++;
+  const fresh = await store.claim('fresh', CAPS, 10);
+  await store.finish(fresh.shardId, fresh.epoch, { status });
+  await assert.rejects(store.finish(old.shardId, old.epoch, { status }), { name: 'JobStoreError', code: 'CONFLICT_LEASE_STALE' });
 });

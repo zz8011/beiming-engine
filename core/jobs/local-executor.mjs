@@ -4,20 +4,23 @@
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { types } from 'node:util';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs, types } from 'node:util';
 import { createLogger, redactSecrets } from '../foundation/logger.mjs';
+import { SECRET_KEY } from '../foundation/redact-json.mjs';
 import { writeReproBundle } from '../foundation/repro.mjs';
 import { createSqliteJobStore, JobStoreError } from './sqlite-store.mjs';
 
 function shotPlanOf(plan, shot) {
   const selected = shot.plan ?? shot.compiled ?? {};
-  return { planId: plan.id, output: plan.output, lockHash: plan.lockHash ?? null, ...shot, ...selected,
+  return { planId: plan.id ?? plan.lockHash, output: plan.output, lockHash: plan.lockHash ?? null, ...shot, ...selected,
     input: selected.input ?? shot.input ?? plan.input, env: selected.env ?? shot.env ?? plan.env };
 }
 
 function normalizeShots(plan) {
   if (!plan || typeof plan !== 'object') throw new TypeError('execute: plan 必须是 CompiledPlan 对象');
-  if (typeof plan.id !== 'string' || !plan.id.trim()) throw new TypeError('execute: plan.id 必须是非空字符串');
+  const id = plan.id ?? plan.lockHash;
+  if (typeof id !== 'string' || !id.trim()) throw new TypeError('execute: plan.id 或 lockHash 必须是非空字符串');
   if (!Array.isArray(plan.shots) || !plan.shots.length) throw new TypeError('execute: plan.shots 必须是非空数组');
   const ids = new Set();
   return plan.shots.map((shot, index) => {
@@ -43,34 +46,68 @@ function hashPixels(packet, frame) {
   return createHash('sha256').update(Buffer.from(buffer, byteOffset, byteLength)).digest('hex');
 }
 
-function jsonSafe(value, parents = new Set()) {
+function jsonSafe(value, parents = new WeakSet(), depth = 0) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return String(value);
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value !== 'object' || types.isProxy(value) || parents.has(value)) return undefined;
-  if (parents.size > 12) return '[已截断]';
-  if (types.isDate(value)) return new Date(Date.prototype.getTime.call(value)).toJSON();
-  if (types.isTypedArray(value)) return Array.from(value, (n) => jsonSafe(n, parents));
-  const array = Array.isArray(value);
-  if (!array && ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return undefined;
+  if (typeof value !== 'object' || parents.has(value)) return undefined;
+  if (depth > 12) return '[已截断]';
   parents.add(value);
-  let result;
-  if (array) {
-    result = Array.from({ length: value.length }, (_, index) =>
-      jsonSafe(Object.getOwnPropertyDescriptor(value, index)?.value, parents) ?? null);
-  } else {
-    const entries = [];
-    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
-      if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) continue;
-      const item = jsonSafe(descriptor.value, parents);
-      if (item !== undefined) entries.push([key, item]);
+  try {
+    if (types.isDate(value)) return Date.prototype.toISOString.call(value);
+    if (ArrayBuffer.isView(value)) return { __typedArray: value.constructor?.name ?? 'TypedArray',
+      length: value.length ?? value.byteLength, byteLength: value.byteLength };
+    if (value instanceof EventTarget || types.isMap(value) || types.isSet(value) || types.isRegExp(value) ||
+        types.isPromise(value) || types.isNativeError(value) || types.isWeakMap(value) || types.isWeakSet(value)) return undefined;
+    const array = Array.isArray(value);
+    const result = array ? new Array(value.length).fill(null) : Object.create(null);
+    for (const key of Object.keys(value)) {
+      if (array && !/^(0|[1-9]\d*)$/.test(key)) continue;
+      try {
+        const item = jsonSafe(value[key], parents, depth + 1);
+        if (item !== undefined) result[key] = item;
+      } catch { continue; } // 单个 getter 失效时继续投影其余字段。
     }
-    result = Object.fromEntries(entries);
-  }
-  parents.delete(value);
-  return result;
+    return result;
+  } catch { return undefined; } // Proxy 已撤销或对象拒绝枚举。
+  finally { parents.delete(value); }
 }
-const reproValue = (value) => redactSecrets(jsonSafe(value));
+
+function reproValue(value) {
+  const safe = jsonSafe(value);
+  return safe && typeof safe === 'object' ? redactSecrets(safe) : {};
+}
+
+function errorStacks(err, seen = new Set()) {
+  if (seen.has(err)) return '';
+  seen.add(err);
+  const stacks = [String(err?.stack ?? err)];
+  if (err instanceof AggregateError) for (const child of err.errors) stacks.push(errorStacks(child, seen));
+  if (err?.cause != null) stacks.push(errorStacks(err.cause, seen));
+  return stacks.filter(Boolean).join('\n');
+}
+
+function reproArgv(argv) {
+  if (!Array.isArray(argv) || !argv.length || !argv[0]) throw new TypeError('argv 必须包含可执行命令');
+  let secretValue = false;
+  return Array.from(argv, (arg, index) => {
+    if (index === 0 && arg === process.execPath) return 'node';
+    if (typeof arg !== 'string' || arg.includes('\0') || /(?:^|=)(?:\/|[A-Za-z]:|\\)/.test(arg)) {
+      throw new TypeError(`argv[${index}] 必须是可移植参数，禁止宿主机绝对路径`);
+    }
+    if (secretValue) { secretValue = false; return '[已脱敏]'; }
+    const [key] = arg.split('=', 1);
+    if (SECRET_KEY.test(key) && (arg.startsWith('-') || arg.includes('='))) {
+      if (key !== arg) return `${key}=[已脱敏]`;
+      secretValue = true;
+    }
+    return redactSecrets(arg);
+  });
+}
+
+export class LocalExecutorError extends Error {
+  constructor(code, message) { super(message); this.name = 'LocalExecutorError'; this.code = code; }
+}
 
 function reproLocation(runDir, workDir) {
   const relative = path.relative(runDir, workDir);
@@ -79,16 +116,15 @@ function reproLocation(runDir, workDir) {
   while (parts[levels] === '..') levels++;
   const rootUp = parts.slice(0, levels).join('/') || '.';
   const cwd = parts.slice(levels).join('/') || '.';
-  const common = path.resolve(runDir, rootUp);
   // 外部输出卷没有可移植的公共项目目录，默认从 outDir 重放。
-  const external = path.isAbsolute(relative) || (common === path.parse(common).root && cwd !== '.');
+  const external = path.isAbsolute(relative);
   const portable = !cwd.includes('\\') && !/^[A-Za-z]:/.test(cwd) && Array.from(cwd).every((ch) => ch >= ' ' && ch !== '\x7f');
   if (external || !portable) return { rootUp: '../..', cwd: '.' };
   return { rootUp, cwd };
 }
 
 const lostLease = (err) => ['TIMEOUT_LEASE_EXPIRED', 'CONFLICT_LEASE_STALE'].includes(err?.code);
-const cancelled = (err, signal) => signal?.aborted || err?.name === 'AbortError' || (signal && err === signal.reason);
+const cancelled = (err, signal) => (signal?.aborted && err === signal.reason) || err?.name === 'AbortError' || err?.code === 'ABORT_ERR';
 
 export function createLocalExecutor(opts = {}) {
   const { backends, jobStore, concurrency = 1, leaseTtlMs = 30_000, heartbeatEvery = 8,
@@ -97,6 +133,9 @@ export function createLocalExecutor(opts = {}) {
   for (const [name, value] of Object.entries({ concurrency, leaseTtlMs, heartbeatEvery })) {
     if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`${name} 必须是正整数`);
   }
+
+  const customArgv = opts.argv === undefined ? null : reproArgv(opts.argv);
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 
   async function runShard(claim, ctx) {
     const { shardId, shotId, epoch, backend, startFrame, endFrame } = claim;
@@ -135,7 +174,7 @@ export function createLocalExecutor(opts = {}) {
     } catch (err) {
       error = err;
       // 兄弟分片可能在收到级联取消的同时独立报错；保留各自的异常栈。
-      if (err === signal.reason || err?.name === 'AbortError' || ctx.external?.aborted || (signal.aborted && !ctx.signal.aborted)) {
+      if (cancelled(err, signal) || cancelled(err, ctx.external)) {
         status = 'cancelled';
         controller.abort(err);
       } else {
@@ -178,11 +217,14 @@ export function createLocalExecutor(opts = {}) {
           if (claim) break;
         }
         if (!claim) return;
+        if (claim.jobId !== ctx.jobId) {
+          throw new LocalExecutorError('CLAIM_JOB_MISMATCH', `领取的分片属于 ${claim.jobId}，期望 ${ctx.jobId}`);
+        }
         ctx.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'shard.claim', shotId: claim.shotId, shardId: claim.shardId, epoch: claim.epoch });
         await runShard(claim, ctx);
       }
     } catch (err) {
-      const wasCancelled = cancelled(err, ctx.external) || err === ctx.signal.reason;
+      const wasCancelled = cancelled(err, ctx.external) || cancelled(err, ctx.signal);
       ctx.controller.abort(err);
       if (!wasCancelled || lostLease(err)) throw err;
     }
@@ -192,6 +234,7 @@ export function createLocalExecutor(opts = {}) {
     const { outDir, signal, onProgress } = execOpts;
     if (typeof outDir !== 'string' || !outDir.trim()) throw new TypeError('execute: outDir 必须是非空字符串');
     const shots = normalizeShots(plan);
+    const planId = plan.id ?? plan.lockHash;
     const backendIds = [...new Set(shots.map((shot) => shot.backend))];
     const selectedBackends = new Map(backendIds.map((id) => {
       const backend = backends.get(id);
@@ -200,7 +243,7 @@ export function createLocalExecutor(opts = {}) {
     }));
     const runId = `run_${now().toString(36)}_${randomBytes(12).toString('hex')}`;
     const runDir = path.join(outDir, 'runs', runId);
-    const log = opts.logger ?? createLogger({ runId, filmId: plan.id, stage: 'jobs' });
+    const log = opts.logger ?? createLogger({ runId, filmId: planId, stage: 'jobs' });
     signal?.throwIfAborted();
     if (!jobStore) await fs.mkdir(outDir, { recursive: true });
     const store = jobStore ?? await createSqliteJobStore(path.join(outDir, 'jobs.sqlite'), { now });
@@ -217,9 +260,9 @@ export function createLocalExecutor(opts = {}) {
     try {
       log.boundary('job.start', { shotId: null, frame: null });
       const enqueued = await store.enqueue({
-        id: execOpts.jobId ?? opts.jobId ?? `${plan.id}_${runId}`, filmId: plan.id, backend: backendIds[0], deviceClass: selectedBackends.get(backendIds[0]).deviceClass,
+        id: execOpts.jobId ?? opts.jobId ?? `${planId}_${runId}`, filmId: planId, backend: backendIds[0], deviceClass: selectedBackends.get(backendIds[0]).deviceClass,
         shards: shots.map((shot) => ({ shotId: shot.id, startFrame: shot.start, endFrame: shot.end, backend: shot.backend, deviceClass: selectedBackends.get(shot.backend).deviceClass })),
-        payload: { planId: plan.id, lockHash: plan.lockHash ?? null, output: plan.output ?? null },
+        payload: { planId, lockHash: plan.lockHash ?? null, output: plan.output ?? null },
       });
       ctx.jobId = enqueued.jobId;
       ctx.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'job.enqueued', jobId: ctx.jobId, shards: enqueued.shardIds.length });
@@ -230,20 +273,33 @@ export function createLocalExecutor(opts = {}) {
       if (failures.length > 1) throw new AggregateError(failures, '多个分片操作失败');
       if (failures.length) throw failures[0];
       ctx.signal.throwIfAborted();
+      const completed = new Set(ctx.results.map((result) => result.shardId));
+      if (ctx.results.length !== enqueued.shardIds.length || ctx.done !== ctx.total || !enqueued.shardIds.every((id) => completed.has(id))) {
+        throw new LocalExecutorError('EXECUTION_INCOMPLETE', `作业 ${ctx.jobId} 分片 ${completed.size}/${enqueued.shardIds.length}，帧 ${ctx.done}/${ctx.total}`);
+      }
       const seq = new Map(enqueued.shardIds.map((id, i) => [id, i]));
       const shards = Object.freeze(ctx.results.sort((a, b) => seq.get(a.shardId) - seq.get(b.shardId)));
       const frames = Object.freeze(shards.flatMap((result) => result.frames));
       log.boundary('job.done', { shotId: null, frame: null });
-      return Object.freeze({ runId, planId: plan.id, mode: 'local', jobId: ctx.jobId, shards, frames, closedSessions: ctx.closed });
+      return Object.freeze({ runId, planId, mode: 'local', jobId: ctx.jobId, shards, frames, closedSessions: ctx.closed });
     } catch (err) {
       if (!failures.length && cancelled(err, ctx.signal)) throw err;
-      log.error(err, { stage: 'jobs', shotId: null, frame: null, code: err?.code ?? 'INTERNAL_BUG' });
+      for (const failure of failures.length ? failures : [err]) {
+        log.error(failure, { stage: 'jobs', shotId: null, frame: null, code: failure?.code ?? 'INTERNAL_BUG' });
+      }
       try {
+        const workDir = execOpts.workDir ?? opts.workDir ?? (customArgv ? process.cwd() : repoRoot);
+        const location = reproLocation(runDir, workDir);
+        const rootUp = opts.rootUp ?? location.rootUp;
+        const cwd = opts.cwd ?? location.cwd;
+        const replayDir = path.resolve(runDir, rootUp, cwd);
+        const entry = path.relative(replayDir, fileURLToPath(import.meta.url)).split(path.sep).join('/');
+        const argv = customArgv ?? reproArgv(['node', path.isAbsolute(entry) ? 'core/jobs/local-executor.mjs' : entry, '--run-id', runId]);
         await writeReproBundle(runDir, {
           runId, ir: reproValue(plan), env: reproValue(envSnapshot),
           lock: reproValue({ lockHash: plan.lockHash ?? null, shots: shots.map(({ id, backend }) => ({ id, backend })) }),
-          argv: ['node', 'beiming', 'render', '--run-id', runId], ...reproLocation(runDir, execOpts.workDir ?? opts.workDir ?? process.cwd()),
-          trace: ctx.trace, stderr: String(err?.stack ?? err?.message ?? err),
+          argv, rootUp, cwd,
+          trace: ctx.trace, stderr: errorStacks(err),
         });
       } catch (bundleErr) { log.error(bundleErr, { stage: 'jobs', code: 'REPRO_BUNDLE_FAILED' }); }
       throw err;
@@ -252,4 +308,20 @@ export function createLocalExecutor(opts = {}) {
     }
   }
   return Object.freeze({ mode: 'local', execute });
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    const { values } = parseArgs({ options: { 'run-id': { type: 'string' }, repro: { type: 'string' } } });
+    const runId = values['run-id'];
+    if (!runId?.trim()) throw new TypeError('--run-id 必须是非空字符串');
+    if (values.repro !== undefined) {
+      if (!values.repro.trim() || path.win32.isAbsolute(values.repro) || /^[A-Za-z]:/.test(values.repro)) throw new TypeError('--repro 必须是相对目录');
+      for (const file of ['ir.json', 'lock.json']) JSON.parse(await fs.readFile(path.join(values.repro, file), 'utf8'));
+    }
+    console.log(JSON.stringify({ runId, repro: values.repro ?? null }));
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 2;
+  }
 }

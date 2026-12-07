@@ -5,6 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { createLogger } from '../foundation/logger.mjs';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
@@ -138,7 +140,8 @@ test('P0 异常：自动落一键复现包 6 件套并原样抛出原始错误',
     backends: new Map([['mock-a', a.backend], ['mock-b', b.backend]]),
     concurrency: 1,
     envSnapshot: { BEIMING_API_TOKEN: 'tok_plaintext_must_not_leak', BEIMING_DEBUG: '1' },
-    argv: [process.execPath, '-e', 'process.stdout.write("repro")'],
+    argv: [process.execPath, 'relative-entry.mjs', '--token', 'fixture-argv-secret', '--api-key=fixture-inline-secret'],
+    rootUp: '../..', cwd: '.',
   });
   const input = plan({ extensions: { token: 'private-fixture-one', nested: { secret: 'private-fixture-two' },
     seed: 9007199254740993n, signal: new AbortController().signal, callback() {} }, lockHash: { secret: 'private-fixture-three' } });
@@ -173,7 +176,12 @@ test('P0 异常：自动落一键复现包 6 件套并原样抛出原始错误',
   assert.equal(lock.lockHash.secret, '[已脱敏]');
   assert.equal(script.includes(process.execPath), false);
   assert.equal(script.includes(outDir), false);
-  assert.equal(script.includes('process.stdout.write'), false);
+  assert.match(script, /^exec 'node' 'relative-entry\.mjs' '--token' '\[已脱敏\]' '--api-key=\[已脱敏\]'$/m);
+  assert.doesNotMatch(script, /fixture-(argv|inline)-secret/);
+  await fs.writeFile(path.join(outDir, 'relative-entry.mjs'), 'console.log("重放成功")');
+  const replay = runRepro(reproDir, script);
+  assert.equal(replay.status, 0, replay.stderr ?? String(replay.error));
+  assert.match(replay.stdout, /重放成功/);
   assert.ok(script.includes("'../../..'"));
   const trace = (await fs.readFile(path.join(reproDir, 'trace.ndjson'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(trace.some((record) => record.code === 'frame.done'), true);
@@ -394,8 +402,156 @@ test('失败重跑使用新的 jobId，复现脚本可定位同项目的相邻�
   const script = await fs.readFile(path.join(reproDir, 'repro.sh'), 'utf8');
   const expectedDir = path.relative(reproDir, workDir).split(path.sep).join('/');
   assert.ok(script.includes(`'${expectedDir}'`));
+  const replay = runRepro(reproDir, script);
+  if (process.platform !== 'win32' || path.parse(root).root.toLowerCase() === path.parse(import.meta.dirname).root.toLowerCase()) {
+    assert.equal(replay.status, 0, replay.stderr ?? String(replay.error));
+    assert.deepEqual(JSON.parse(replay.stdout), { runId: failedRun, repro: null });
+  }
   backends.set('mock-a', mockBackend('mock-a').backend);
   const result = await executor.execute(input, { outDir });
   assert.equal(result.frames.length, 3);
   assert.deepEqual(await fs.readdir(path.join(outDir, 'runs')), [failedRun]);
+});
+
+function runRepro(dir, script) {
+  if (process.platform !== 'win32') return spawnSync('sh', [path.join(dir, 'repro.sh')], { encoding: 'utf8' });
+  // 这里的夹具参数都不含单引号；从生成的脚本提取工作目录与 argv。
+  const cwd = path.resolve(dir, /^cd .*\/"'([^']+)'$/m.exec(script)[1]);
+  const argv = [.../^exec (.+)$/m.exec(script)[1].matchAll(/'([^']*)'/g)].map((m) => m[1]);
+  assert.equal(argv.shift(), 'node');
+  return spawnSync(process.execPath, argv, { cwd, encoding: 'utf8' });
+}
+
+test('复现命令拒收 POSIX、Windows 与参数赋值中的绝对路径', () => {
+  for (const arg of ['/private/file', path.win32.join('C:', 'path', 'to', 'fixture'), String.raw`\\host\share`, '--input=/private/file']) {
+    assert.throws(() => createLocalExecutor({ backends: new Map(), argv: [process.execPath, arg] }), /绝对路径/);
+  }
+});
+
+test('真实进程环境与 CompiledPlan 自有字段落盘，open 的聚合错误保留子栈与 cause', async (t) => {
+  const outDir = await tmp(t);
+  // 只给子进程合成凭据，使用 Node 自身的环境对象，不采集测试主机的环境。
+  const program = `
+    import assert from 'node:assert/strict';
+    const { createLocalExecutor } = await import(process.argv[1]);
+    class CompiledPlan {
+      id = 'compiled';
+      shots = [{ id: 's', in: 0, out: 1, backend: 'cpu' }];
+      pixels = new Float32Array(100_000);
+      view = new DataView(new ArrayBuffer(8));
+      date = new Date(0);
+      secret = 'fixture-ir-value';
+    }
+    const plan = new CompiledPlan();
+    Object.defineProperty(plan, 'bad', { enumerable: true, get() { throw Error('坏 getter'); } });
+    const revoked = Proxy.revocable({}, {}); revoked.revoke(); plan.revoked = revoked.proxy;
+    const cause = new Error('子错误根因');
+    const failure = new AggregateError([new Error('首个子错误'), new Error('第二个子错误', { cause })], '打开设备失败');
+    const backend = { deviceClass: 'cpu', open() { throw failure; } };
+    const executor = createLocalExecutor({ backends: new Map([['cpu', backend]]), envSnapshot: process.env });
+    await assert.rejects(executor.execute(plan, { outDir: process.argv[2] }), (err) => err === failure);`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', program, new URL('./index.mjs', import.meta.url).href, outDir], {
+    encoding: 'utf8', env: { BEIMING_API_TOKEN: 'fixture-env-value', DEMO: '保留' },
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stderr, /"level":"error".*打开设备失败/);
+  const [runId] = await fs.readdir(path.join(outDir, 'runs'));
+  const dir = path.join(outDir, 'runs', runId, 'repro');
+  assert.deepEqual((await fs.readdir(dir)).sort(), [...REPRO_FILES].sort());
+  const read = (file) => fs.readFile(path.join(dir, file), 'utf8');
+  const ir = JSON.parse(await read('ir.json'));
+  assert.equal(ir.id, 'compiled');
+  assert.equal(ir.secret, '[已脱敏]');
+  assert.equal(ir.date, new Date(0).toISOString());
+  assert.equal(Object.hasOwn(ir, 'revoked') || Object.hasOwn(ir, 'bad'), false);
+  assert.deepEqual(ir.pixels, { __typedArray: 'Float32Array', length: 100000, byteLength: 400000 });
+  assert.deepEqual(ir.view, { __typedArray: 'DataView', length: 8, byteLength: 8 });
+  const { env } = JSON.parse(await read('env.json'));
+  assert.equal(env.BEIMING_API_TOKEN, '[已脱敏]');
+  assert.equal(env.DEMO, '保留');
+  const stderr = await read('stderr.tail');
+  for (const message of ['首个子错误', '第二个子错误', '子错误根因']) assert.ok(stderr.includes(`Error: ${message}\n    at`));
+  assert.ok((await read('repro.sh')).includes(`exec 'node' 'core/jobs/local-executor.mjs' '--run-id' '${runId}'`));
+});
+
+function captureLog() {
+  const records = [];
+  const logger = createLogger({ sink: { write(line) { records.push(JSON.parse(line)); } } });
+  return { logger, records };
+}
+
+test('外部 worker 领走剩余分片时拒绝截断的结果', async (t) => {
+  const outDir = await tmp(t);
+  const file = path.join(outDir, 'jobs.sqlite');
+  const peer = await createSqliteJobStore(file);
+  closeBeforeRm(t, () => peer.close());
+  const stolen = [];
+  const backend = mockBackend('mock-a', { async onFrame(frame) {
+    if (frame === 0) stolen.push(await peer.claim('peer', { jobId: 'shared', deviceClass: 'cpu', backends: ['mock-b'] }, 60_000));
+  } }).backend;
+  const { logger, records } = captureLog();
+  const executor = createLocalExecutor({ logger, backends: new Map([['mock-a', backend], ['mock-b', mockBackend('mock-b').backend]]) });
+  await assert.rejects(executor.execute(plan(), { jobId: 'shared', outDir }), { name: 'LocalExecutorError', code: 'EXECUTION_INCOMPLETE' });
+  assert.equal(stolen[0].shardId, 'shared#1');
+  assert.ok(records.some((r) => r.level === 'error' && r.code === 'EXECUTION_INCOMPLETE'));
+  assert.ok(records.every((r) => r.code !== 'job.done'));
+});
+
+test('外部取消期间 finish 报 SQLITE_FULL 仍写入错误日志并原样上抛', async (t) => {
+  const outDir = await tmp(t);
+  const controller = new AbortController();
+  const fault = Object.assign(new Error('写盘失败'), { code: 'SQLITE_FULL' });
+  const store = await createSqliteJobStore(':memory:');
+  closeBeforeRm(t, () => store.close());
+  t.mock.method(store, 'finish', () => { assert.ok(controller.signal.aborted); throw fault; });
+  const { backend } = mockBackend('mock-a', { onFrame: () => controller.abort() });
+  const { logger, records } = captureLog();
+  const executor = createLocalExecutor({ logger, jobStore: store, backends: new Map([['mock-a', backend]]) });
+  await assert.rejects(executor.execute(oneShot(), { outDir, signal: controller.signal }), (err) => err === fault);
+  assert.ok(records.some((r) => r.level === 'error' && r.code === 'SQLITE_FULL'));
+});
+
+test('忽略 jobId 的外部存储返回异作业时保留该租约原状', async (t) => {
+  const outDir = await tmp(t);
+  const store = await createSqliteJobStore(':memory:');
+  closeBeforeRm(t, () => store.close());
+  await store.enqueue({ ...oneShot(), id: 'other', deviceClass: 'cpu', backend: 'mock-a' });
+  const claim = store.claim.bind(store);
+  t.mock.method(store, 'claim', (worker, caps, ttl) => claim(worker, { ...caps, jobId: 'other' }, ttl));
+  const finish = t.mock.method(store, 'finish');
+  const { backend, state } = mockBackend('mock-a');
+  const executor = createLocalExecutor({ jobStore: store, backends: new Map([['mock-a', backend]]) });
+  await assert.rejects(executor.execute(oneShot(), { outDir }), { name: 'LocalExecutorError', code: 'CLAIM_JOB_MISMATCH' });
+  assert.equal(finish.mock.callCount(), 0);
+  assert.equal(state.opened, 0);
+  assert.equal((await store.listShards('other'))[0].state, 'running');
+});
+
+test('FilmIR v1 以 lockHash 标识没有 id 的影片和作业', async (t) => {
+  const outDir = await tmp(t);
+  const input = { ...oneShot(), id: null };
+  const { backend, state } = mockBackend('mock-a');
+  const result = await createLocalExecutor({ backends: new Map([['mock-a', backend]]) }).execute(input, { outDir });
+  assert.equal(result.planId, input.lockHash);
+  assert.ok(result.jobId.startsWith(`${input.lockHash}_`));
+  assert.equal(state.plans[0].planId, input.lockHash);
+  assert.equal(result.frames.length, 3);
+});
+
+test('本地复现入口校验两份 JSON，非法参数和损坏文件返回 2', async (t) => {
+  const cwd = await tmp(t);
+  const dir = path.join(cwd, 'repro');
+  await fs.mkdir(dir);
+  for (const file of ['ir.json', 'lock.json']) await fs.writeFile(path.join(dir, file), '{}');
+  const cli = (...args) => spawnSync(process.execPath, [path.join(import.meta.dirname, 'local-executor.mjs'), ...args], { cwd, encoding: 'utf8' });
+  const args = ['--run-id', 'r1', '--repro', 'repro'];
+  const valid = cli(...args);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.deepEqual(JSON.parse(valid.stdout), { runId: 'r1', repro: 'repro' });
+  for (const invalid of [[], ['--run-id', ' '], ['--unknown'], ['--run-id', 'r1', '--repro', cwd]]) assert.equal(cli(...invalid).status, 2);
+  for (const file of ['ir.json', 'lock.json']) {
+    await fs.writeFile(path.join(dir, file), '{');
+    assert.equal(cli(...args).status, 2);
+    await fs.writeFile(path.join(dir, file), '{}');
+  }
 });

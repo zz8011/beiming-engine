@@ -227,6 +227,7 @@ export class SqliteJobStore {
     this.#db.exec('PRAGMA foreign_keys = ON');
     const file = handle.path ?? ':memory:';
     this.#key = file === ':memory:' ? this.#db : realpathSync(path.resolve(file));
+    if (file !== ':memory:' && process.platform === 'win32') this.#key = this.#key.toLowerCase();
     this.#queue = file === ':memory:' ? new Map() : fileLocks;
     this.#ready = readOnly ? Promise.resolve() : serialize(this.#queue, this.#key, () => withSqliteTx(this.#db, (db) => db.exec(SCHEMA)));
   }
@@ -240,13 +241,15 @@ export class SqliteJobStore {
     } catch (err) { await handle.close(); throw err; }
   }
 
-  #tx(fn) {
+  #queued(fn) {
     if (this.#closing) throw invalid('作业存储已关闭');
     return serialize(this.#queue, this.#key, async () => {
       await this.#ready;
-      return withSqliteTx(this.#db, fn);
+      return fn(this.#db);
     });
   }
+
+  #tx(fn) { return this.#queued((db) => withSqliteTx(db, fn)); }
 
   #rollup(db, jobId, now) {
     const counts = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
@@ -258,7 +261,7 @@ export class SqliteJobStore {
 
   async enqueue(job) {
     const shards = normalizeShards(job);
-    const jobId = typeof job.id === 'string' && job.id.trim() !== '' ? job.id : `job_${randomUUID()}`;
+    const jobId = needString(job.id ?? `job_${randomUUID()}`, 'jobId');
     return this.#tx((db) => {
       const now = this.#now();
       if (db.prepare('SELECT 1 FROM bm_jobs WHERE job_id = ?').get(jobId)) {
@@ -285,11 +288,11 @@ export class SqliteJobStore {
     return this.#tx((db) => {
       const now = this.#now();
       const leaseExpiresAt = deadline(now, leaseTtlMs);
-      const row = db.prepare(`SELECT * FROM bm_shards
+      const row = db.prepare(`SELECT s.* FROM bm_shards s JOIN bm_jobs j ON s.job_id = j.job_id
         WHERE device_class = ? AND backend IN (${caps.backends.map(() => '?').join(', ')})
-          ${caps.jobId === undefined ? '' : 'AND job_id = ?'}
+          ${caps.jobId === undefined ? '' : 'AND s.job_id = ?'}
           AND (state = 'queued' OR (state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
-        ORDER BY seq ASC, shard_id ASC LIMIT 1`).get(caps.deviceClass, ...caps.backends, ...(caps.jobId === undefined ? [] : [caps.jobId]), now);
+        ORDER BY j.created_at ASC, s.seq ASC, s.shard_id ASC LIMIT 1`).get(caps.deviceClass, ...caps.backends, ...(caps.jobId === undefined ? [] : [caps.jobId]), now);
       if (!row) return null;
       const epoch = row.epoch + 1;
       const done = db.prepare(`UPDATE bm_shards SET state = 'running', epoch = ?, worker_id = ?, lease_expires_at = ?, updated_at = ?
@@ -348,22 +351,26 @@ export class SqliteJobStore {
       if (expectedRev !== undefined && row.rev !== expectedRev) {
         throw new JobStoreError('CONFLICT_REV', `作业 ${jobId} 的 rev 已从 ${expectedRev} 变为 ${row.rev}`, { jobId, expectedRev, currentRev: row.rev });
       }
-      db.prepare('UPDATE bm_jobs SET status = ?, rev = rev + 1, updated_at = ? WHERE job_id = ? AND rev = ?').run(status, now, jobId, row.rev);
+      const result = db.prepare('UPDATE bm_jobs SET status = ?, rev = rev + 1, updated_at = ? WHERE job_id = ? AND rev = ?').run(status, now, jobId, row.rev);
+      if (result.changes !== 1) {
+        const current = db.prepare('SELECT rev FROM bm_jobs WHERE job_id = ?').get(jobId);
+        if (!current) throw new JobStoreError('NOT_FOUND', `作业 ${jobId} 不存在`, { jobId });
+        throw new JobStoreError('CONFLICT_REV', `作业 ${jobId} 的版本更新未生效`, { jobId, expectedRev: row.rev, currentRev: current.rev });
+      }
       return Object.freeze({ jobId, status, rev: row.rev + 1 });
     });
   }
 
   async getJob(jobId) {
-    if (this.#closing) throw invalid('作业存储已关闭');
-    await this.#ready;
-    const row = this.#db.prepare('SELECT * FROM bm_jobs WHERE job_id = ?').get(needString(jobId, 'jobId'));
-    return row ? jobFromRow(row) : null;
+    return this.#queued((db) => {
+      const row = db.prepare('SELECT * FROM bm_jobs WHERE job_id = ?').get(needString(jobId, 'jobId'));
+      return row ? jobFromRow(row) : null;
+    });
   }
 
   async listShards(jobId) {
-    if (this.#closing) throw invalid('作业存储已关闭');
-    await this.#ready;
-    return Object.freeze(this.#db.prepare('SELECT * FROM bm_shards WHERE job_id = ? ORDER BY seq ASC').all(needString(jobId, 'jobId')).map(shardFromRow));
+    return this.#queued((db) => Object.freeze(db.prepare('SELECT * FROM bm_shards WHERE job_id = ? ORDER BY seq ASC')
+      .all(needString(jobId, 'jobId')).map(shardFromRow)));
   }
 
   async close() {
