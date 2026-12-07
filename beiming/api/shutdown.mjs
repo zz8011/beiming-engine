@@ -12,7 +12,7 @@ import { createLogger } from '../../core/foundation/logger.mjs';
 import { listManagedEntries, listManagedPids, onManagedPidChange } from '../host/page/gpu.mjs';
 const logger = createLogger({ stage: 'shutdown' }), STDERR_SAFE_CODES = new Set(['EPIPE', 'ERR_STREAM_WRITE_AFTER_END', 'EBADF']), // 脱离 attachStdioGuard 时可吞的断管类错误码
   report = (error, code) => { if (!process.stderr.writable || process.stderr.writableEnded) return; try { logger.error(error, { code }); } catch (e) { if (!STDERR_SAFE_CODES.has(e?.code)) throw e; } }, reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) report(error, code); };
-export const STOP_DEADLINE_MS = 30_000;
+export const STOP_DEADLINE_MS = 30_000; export const watchdogStderrReport = (logger) => { const SAFE = new Set(['EPIPE', 'ERR_STREAM_WRITE_AFTER_END', 'EBADF']); return (error, code) => { if (!(process.stderr?.writable && !process.stderr.writableEnded)) return; try { logger.error(error, { code }); } catch (e) { if (!SAFE.has(e?.code)) throw e; } }; }; // 看门狗 Worker 内联脚本专用的断管隔离写出口（主线程 report() 的 Worker 版，按 toString() 注入故必须自包含）：stderr 已断时跳过，写入抛出的断管类错误码吞掉、其余照常上抛——断管绝不阻断 killTrees() 与末尾 SIGKILL
 // 主线程接手收尾后汇总、写回执等同步工作的上限：Windows CI 上实测同步写回执最长约 0.4 秒，留足余量；超过仍由看门狗强杀并清理进程树
 export const FINALIZE_BUDGET_MS = 2_000;
 // 看门狗在停机截止后多等这么久仍不见主线程进收尾，才按同步死锁强杀
@@ -293,7 +293,7 @@ function createPrewarmedWatchdog(parentPid = process.pid, { supervisorPid = null
 import { parentPort, workerData } from 'node:worker_threads'; import { createLogger } from ${JSON.stringify(new URL('../../core/foundation/logger.mjs', import.meta.url).href)};
 const { sab, parentPid, supervisorPid, workerDetached, supervisorGraceMs, maxPids } = workerData;
 const ctrl = new Int32Array(sab, 0, 2), dl = new BigInt64Array(sab, 8, 1), slots = new Int32Array(sab, 16, maxPids * 2);
-const logger = createLogger({ stage: 'shutdown-watchdog' }), reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) logger.error(error, { code }); };
+const logger = createLogger({ stage: 'shutdown-watchdog' }), report = (${watchdogStderrReport.toString()})(logger), reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) report(error, code); };
 const watchdogLoop = ${watchdogLoop.toString()};
 const readManaged = () => {
   const n = Math.min(maxPids, Math.max(0, Atomics.load(ctrl, 1))), out = [];
@@ -328,7 +328,7 @@ const killTrees = () => {
     for (const r of rows) if (oGrps.has(r.pgid) && !pPids.has(r.pid) && !desc.has(r.pid)) desc.set(r.pid, r);
     for (const g of oGrps) { try { process.kill(-g, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.process-group-kill', ['ESRCH']); } }
     for (const pid of desc.keys()) { try { process.kill(pid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.process-kill', ['ESRCH']); } }
-  } catch (error) { logger.error(error, { code: 'watchdog.process-scan' }); }
+  } catch (error) { report(error, 'watchdog.process-scan'); }
   try { process.kill(parentPid, 'SIGKILL'); } catch (error) { reportUnexpected(error, 'watchdog.parent-kill', ['ESRCH']); }
 };
 parentPort.postMessage('ready');
