@@ -131,7 +131,7 @@ test('planCi：五个新架构稳定目录保留全部静态波及分片，golde
     'core/backends/': [4, 6, 5],
     'core/comp/': [4, 8, 9],
     'core/foundation/': [4, 6, 6],
-    'core/kernel/': [4, 7, 7],
+    'core/kernel/': [4, 8, 9],
     'packages/audio/': [4, 8, 9],
   };
   for (const [area, counts] of Object.entries(expected)) {

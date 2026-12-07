@@ -1,212 +1,343 @@
 [
   {
     "file": "SP1-script-in-pack.json",
-    "violates": [
-      "SP1"
-    ],
-    "why": "包目录里多了一个场景包清单没引用的脚本 scripts/rebuild.py"
+    "violates": ["SP1"],
+    "why": "包目录里多了一个场景包清单没引用的脚本 scripts/rebuild.py",
+    "seed": "check-part.json",
+    "edits": [
+      [["tables"]],
+      [["reads"]],
+      [["loads"]],
+      [["normalProbes"]],
+      [["exportLights"]],
+      [["roundTrip"]],
+      [["files",5,"bytes"],3491],
+      [["files",6],{"path":"scripts/rebuild.py","bytes":2140}]
+    ]
   },
   {
     "file": "SP2-z-up.json",
-    "violates": [
-      "SP2"
-    ],
-    "why": "units.up 写成了 Z：导出时没有换轴"
+    "violates": ["SP2"],
+    "why": "units.up 写成了 Z：导出时没有换轴",
+    "seed": "part.json",
+    "edits": [
+      [["units","up"],"Z"]
+    ]
   },
   {
     "file": "SP3-mirror-not-flagged.json",
-    "violates": [
-      "SP3"
-    ],
-    "why": "第 1 行的矩阵把 x 取反，行列式是 −1，实例表第四列却是 0"
+    "violates": ["SP3"],
+    "why": "第 1 行的矩阵把 x 取反，行列式是 −1，实例表第四列却是 0",
+    "seed": "check-part.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["reads"]],
+      [["loads"]],
+      [["normalProbes"]],
+      [["exportLights"]],
+      [["roundTrip"]],
+      [["tables","instances",1,3],0]
+    ]
   },
   {
     "file": "SP3-flag-without-mirror.json",
-    "violates": [
-      "SP3"
-    ],
-    "why": "第 0 行的矩阵行列式是 +1，实例表第四列却是 1；只抽了这一行"
+    "violates": ["SP3"],
+    "why": "第 0 行的矩阵行列式是 +1，实例表第四列却是 1；只抽了这一行",
+    "seed": "check-part.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["reads"]],
+      [["loads"]],
+      [["normalProbes"]],
+      [["exportLights"]],
+      [["roundTrip"]],
+      [["tables","instances",0,3],1],
+      [["tables","frameInstances",2]],
+      [["tables","frameInstances",1]]
+    ]
   },
   {
     "file": "SP4-row-drifts.json",
-    "violates": [
-      "SP4"
-    ],
-    "why": "相机表第 12 帧单独读和顺序读到的字节不一样"
+    "violates": ["SP4"],
+    "why": "相机表第 12 帧单独读和顺序读到的字节不一样",
+    "seed": "check-head.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["tables"]],
+      [["loads"]],
+      [["roundTrip"]],
+      [["reads"],[{"table":"camera","frame":12,"mode":"single","digest":"sha256:87a78b8863ac6d2a63dbfbd8052b912cd6e1a7e6c90c4c72b4c7b5c38a4ce5cc"},{"table":"camera","frame":12,"mode":"sequential","digest":"sha256:cd18333027c726f03ceff9bcb8478f22d13775f69600d38cbe9aa901efe086e7"}]]
+    ]
   },
   {
     "file": "SP5-unknown-node-dropped.json",
-    "violates": [
-      "SP5"
-    ],
-    "why": "材质里有登记表之外的节点 voronoi：导出器把登记表之外的词写进了场景包清单"
+    "violates": ["SP5"],
+    "why": "材质里有登记表之外的节点 voronoi：导出器把登记表之外的词写进了场景包清单",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"]]
+    ]
   },
   {
     "file": "SP5-unknown-node-empty-loads.json",
-    "violates": [
-      "SP5"
-    ],
-    "why": "材质里有登记表之外的节点 voronoi，loads 是空数组：没有读入的观测，仍归导出方这一条"
+    "violates": ["SP5"],
+    "why": "材质里有登记表之外的节点 voronoi，loads 是空数组：没有读入的观测，仍归导出方这一条",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"],[]]
+    ]
   },
   {
     "file": "SP6-hash-changes-on-rewrite.json",
-    "violates": [
-      "SP6"
-    ],
-    "why": "读入再写出之后包哈希变了"
+    "violates": ["SP6"],
+    "why": "读入再写出之后包哈希变了",
+    "seed": "check-part.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["tables"]],
+      [["reads"]],
+      [["loads"]],
+      [["normalProbes"]],
+      [["exportLights"]],
+      [["roundTrip","after"],"sha256:2b6fef600d81abf51fd7e1e2f8c13777e834efa849385c5907be67fc5ad56596"]
+    ]
   },
   {
     "file": "SP7-mirror-normal-not-flipped.json",
-    "violates": [
-      "SP7"
-    ],
-    "why": "第 1 行是镜像实例（第四列是 1），读入方用的几何法线却和直接叉乘的方向相同，没有取反"
+    "violates": ["SP7"],
+    "why": "第 1 行是镜像实例（第四列是 1），读入方用的几何法线却和直接叉乘的方向相同，没有取反",
+    "seed": "check-part.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["reads"]],
+      [["loads"]],
+      [["exportLights"]],
+      [["roundTrip"]],
+      [["tables","frameInstances"]],
+      [["normalProbes",1,"used",2],-1]
+    ]
   },
   {
     "file": "SP8-light-table-too-short.json",
-    "violates": [
-      "SP8"
-    ],
-    "why": "场景包清单里有 3 盏灯，灯表的第二维却是 2"
+    "violates": ["SP8"],
+    "why": "场景包清单里有 3 盏灯，灯表的第二维却是 2",
+    "seed": "part.json",
+    "edits": [
+      [["frames","lights","shape",1],2]
+    ]
   },
   {
     "file": "SP8-class-too-short.json",
-    "violates": [
-      "SP8"
-    ],
-    "why": "实例表有 9 行，instances.class 却只有 7 项；缺的两项里有 head.eye 的第二行"
+    "violates": ["SP8"],
+    "why": "实例表有 9 行，instances.class 却只有 7 项；缺的两项里有 head.eye 的第二行",
+    "seed": "head.json",
+    "edits": [
+      [["instances","class",8]],
+      [["instances","class",7]],
+      [["materials",2,"params"],{"baseColor":[0.1,0.6,0.3],"metallic":1,"roughness":0.1}]
+    ]
   },
   {
     "file": "SP8-observed-rows-short.json",
-    "violates": [
-      "SP8"
-    ],
-    "why": "场景包清单说实例表有 3 行，解出来的 tables.instances 只有 2 行"
+    "violates": ["SP8"],
+    "why": "场景包清单说实例表有 3 行，解出来的 tables.instances 只有 2 行",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"]],
+      [["pack","materials",0,"pattern",4]],
+      [["tables"],{"instances":[[0,0,1,0],[0,0,2,1]]}]
+    ]
   },
   {
     "file": "SP8-observed-rows-extra.json",
-    "violates": [
-      "SP8"
-    ],
-    "why": "场景包清单说实例表有 3 行，解出来的 tables.instances 有 4 行，多出来的一行编号沿用 3"
+    "violates": ["SP8"],
+    "why": "场景包清单说实例表有 3 行，解出来的 tables.instances 有 4 行，多出来的一行编号沿用 3",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"]],
+      [["pack","materials",0,"pattern",4]],
+      [["tables"],{"instances":[[0,0,1,0],[0,0,2,1],[1,1,3,0],[1,1,3,0]]}]
+    ]
   },
   {
     "file": "SP9-material-index-out-of-range.json",
-    "violates": [
-      "SP9"
-    ],
-    "why": "第 2 行的材质下标是 2，场景包清单里只有 2 个材质"
+    "violates": ["SP9"],
+    "why": "第 2 行的材质下标是 2，场景包清单里只有 2 个材质",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"]],
+      [["pack","materials",0,"pattern",4]],
+      [["tables"],{"instances":[[0,0,1,0],[0,0,2,1],[1,2,3,0]]}]
+    ]
   },
   {
     "file": "SP9-flag-not-0-or-1.json",
-    "violates": [
-      "SP9"
-    ],
-    "why": "第 1 行的第四列是 2；这一行同时被 frameInstances 和 normalProbes 抽到，SP3、SP7 不判它"
+    "violates": ["SP9"],
+    "why": "第 1 行的第四列是 2；这一行同时被 frameInstances 和 normalProbes 抽到，SP3、SP7 不判它",
+    "seed": "check-part.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["reads"]],
+      [["loads"]],
+      [["exportLights"]],
+      [["roundTrip"]],
+      [["tables","instances",1,3],2]
+    ]
   },
   {
     "file": "SP10-two-ids-one-name.json",
-    "violates": [
-      "SP10"
-    ],
-    "why": "编号 1 和编号 2 的两行用了同一个实体名 kit.part"
+    "violates": ["SP10"],
+    "why": "编号 1 和编号 2 的两行用了同一个实体名 kit.part",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"]],
+      [["pack","instances","names"],["kit.part","kit.part","floor"]],
+      [["pack","materials",0,"pattern",4]],
+      [["tables"],{"instances":[[0,0,1,0],[0,0,2,1],[1,1,3,0]]}]
+    ]
   },
   {
     "file": "SP11-mesh-without-corner-normal.json",
-    "violates": [
-      "SP11"
-    ],
-    "why": "网格 floor 的 attrs 里没有 cornerNormal"
+    "violates": ["SP11"],
+    "why": "网格 floor 的 attrs 里没有 cornerNormal",
+    "seed": "part.json",
+    "edits": [
+      [["geometry","meshes",1,"attrs",1]]
+    ]
   },
   {
     "file": "SP12-link-matches-nothing.json",
-    "violates": [
-      "SP12"
-    ],
-    "why": "灯 rim1 的链接 set.* 一个实体名都配不到"
+    "violates": ["SP12"],
+    "why": "灯 rim1 的链接 set.* 一个实体名都配不到",
+    "seed": "part.json",
+    "edits": [
+      [["lights",1,"link",0],"set.*"]
+    ]
   },
   {
     "file": "SP12-assembly-bare-name.json",
-    "violates": [
-      "SP12"
-    ],
-    "why": "灯 rim1 的链接写的是装配体的本名 kit：本名不匹配它下面的叶子实体，必须写成 kit.*"
+    "violates": ["SP12"],
+    "why": "灯 rim1 的链接写的是装配体的本名 kit：本名不匹配它下面的叶子实体，必须写成 kit.*",
+    "seed": "part.json",
+    "edits": [
+      [["lights",1,"link",0],"kit"]
+    ]
   },
   {
     "file": "SP13-dangling-value-name.json",
-    "violates": [
-      "SP13"
-    ],
-    "why": "mix 的 by 写的是 edge，前面没有哪个节点的 out 叫这个名字"
+    "violates": ["SP13"],
+    "why": "mix 的 by 写的是 edge，前面没有哪个节点的 out 叫这个名字",
+    "seed": "part.json",
+    "edits": [
+      [["materials",0,"pattern",3,"by"],"edge"]
+    ]
   },
   {
     "file": "SP14-assembly-takes-row.json",
-    "violates": [
-      "SP14"
-    ],
-    "why": "实例表第 0 行的实体名是 kit，第 1 行是 kit.part_R：装配体 kit 自己占了一行"
+    "violates": ["SP14"],
+    "why": "实例表第 0 行的实体名是 kit，第 1 行是 kit.part_R：装配体 kit 自己占了一行",
+    "seed": "part.json",
+    "edits": [
+      [["instances","names",0],"kit"]
+    ]
   },
   {
     "file": "SP15-class-differs-within-entity.json",
-    "violates": [
-      "SP15"
-    ],
-    "why": "head.eye 占两行，一行的 class 是 part，另一行是 particles"
+    "violates": ["SP15"],
+    "why": "head.eye 占两行，一行的 class 是 part，另一行是 particles",
+    "seed": "head.json",
+    "edits": [
+      [["instances","class",7],"particles"],
+      [["materials",2,"params"],{"baseColor":[0.1,0.6,0.3],"metallic":1,"roughness":0.1}]
+    ]
   },
   {
     "file": "SP16-dof-without-sensor-height.json",
-    "violates": [
-      "SP16"
-    ],
-    "why": "相机表带 focusDist、fstop 两列，camera 里却没有 sensorHeight"
+    "violates": ["SP16"],
+    "why": "相机表带 focusDist、fstop 两列，camera 里却没有 sensorHeight",
+    "seed": "part.json",
+    "edits": [
+      [["camera","sensorHeight"]]
+    ]
   },
   {
     "file": "SP17-unknown-node-dropped.json",
-    "violates": [
-      "SP17"
-    ],
-    "why": "材质里有登记表之外的节点 voronoi，读入方没报错，丢掉它接着读了"
+    "violates": ["SP17"],
+    "why": "材质里有登记表之外的节点 voronoi，读入方没报错，丢掉它接着读了",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"],[{"status":"ok"}]]
+    ]
   },
   {
     "file": "SP17-wrong-error-code.json",
-    "violates": [
-      "SP17"
-    ],
-    "why": "材质里有登记表之外的节点 voronoi，读入方报了错，错误码却不是 contract.unknown-node"
+    "violates": ["SP17"],
+    "why": "材质里有登记表之外的节点 voronoi，读入方报了错，错误码却不是 contract.unknown-node",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads",0,"code"],"contract.unknown-key"],
+      [["loads",1]]
+    ]
   },
   {
     "file": "SP18-frame-row-out-of-range.json",
-    "violates": [
-      "SP18"
-    ],
-    "why": "实例表只有 3 行，frameInstances 里有一项的 row 是 3"
+    "violates": ["SP18"],
+    "why": "实例表只有 3 行，frameInstances 里有一项的 row 是 3",
+    "seed": "check-unknown-node.json",
+    "edits": [
+      [["loads"]],
+      [["pack","materials",0,"pattern",4]],
+      [["tables"],{"instances":[[0,0,1,0],[0,0,2,1],[1,1,3,0]],"frameInstances":[{"frame":0,"row":3,"mat16":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}]
+    ]
   },
   {
     "file": "SP18-probe-row-out-of-range.json",
-    "violates": [
-      "SP18"
-    ],
-    "why": "实例表只有 3 行，normalProbes 里有一项的 row 是 3"
+    "violates": ["SP18"],
+    "why": "实例表只有 3 行，normalProbes 里有一项的 row 是 3",
+    "seed": "check-part.json",
+    "edits": [
+      [["files"]],
+      [["geometry"]],
+      [["reads"]],
+      [["loads"]],
+      [["exportLights"]],
+      [["roundTrip"]],
+      [["tables","frameInstances"]],
+      [["normalProbes",0,"row"],3],
+      [["normalProbes",1]]
+    ]
   },
   {
     "file": "SP19-name-with-hyphen.json",
-    "violates": [
-      "SP19"
-    ],
-    "why": "instances.names 第 0 项写成 kit.part-L：实体名的段里不得有连字符"
+    "violates": ["SP19"],
+    "why": "instances.names 第 0 项写成 kit.part-L：实体名的段里不得有连字符",
+    "seed": "part.json",
+    "edits": [
+      [["instances","names",0],"kit.part-L"]
+    ]
   },
   {
     "file": "SP19-link-bad-wildcard.json",
-    "violates": [
-      "SP19"
-    ],
-    "why": "灯 rim1 的链接写成 kit*：通配必须写成前缀加 .*"
+    "violates": ["SP19"],
+    "why": "灯 rim1 的链接写成 kit*：通配必须写成前缀加 .*",
+    "seed": "part.json",
+    "edits": [
+      [["lights",1,"link",0],"kit*"]
+    ]
   },
   {
     "file": "SP8-deform-wrong-count.json",
-    "violates": [
-      "SP8"
-    ],
-    "why": "布料网格的变形表只有 23 帧，包是 24 帧：变形表的第一维必须等于 frames.count"
+    "violates": ["SP8"],
+    "why": "布料网格的变形表只有 23 帧，包是 24 帧：变形表的第一维必须等于 frames.count",
+    "seed": "deform.json",
+    "edits": [
+      [["geometry","meshes",1,"deform","shape",0],23]
+    ]
   }
 ]

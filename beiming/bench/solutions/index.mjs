@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // B20：12 份公开考题的标准答案工程统一入口（film/3.0 契约校验、技术卡驱动成片渲染、真实读回判分与噪声地板量测）。
 // 命令行：node beiming/bench/solutions/index.mjs verify [--id <id>] [--out <dir>] [--noise-floor]
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../../core/kernel/schema.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -44,8 +44,8 @@ for (const entry of REGISTRY) {
 }
 BY_KEY.set('05-1', BY_KEY.get('5-1'));
 
-const ajv = new Ajv2020({ allErrors: true, strict: false, ownProperties: true });
-const validateFilmSchema = ajv.compile(filmSchema);
+const registry = new SchemaRegistry();
+const validateFilmSchema = registry.compile(filmSchema);
 const FILM_CHECK_IDS = ['D1', 'D2', 'D8', 'D10', 'D11', 'D12', 'D13', 'D14', 'D16', 'D17', 'D18', 'D19', 'D20'];
 
 function resolveEntry(id) {
@@ -98,7 +98,7 @@ export function loadSolutionFilm(id) {
 
 /**
  * 校验一份标准答案 film/3.0：
- * 1) Ajv2020 film.schema.json 结构校验；
+ * 1) SchemaRegistry film.schema.json 结构校验；
  * 2) film/check.mjs 全部片子级契约不变量（D1、D2、D8、D10–D14、D16–D20）；
  * 3) 与对应考题 deliverable（size/fps/frames）与 needs 所需卡对齐；
  * 4) scanQuestionLeaks 零泄露门禁。

@@ -1,4 +1,4 @@
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import fs from 'node:fs';
 import { parseDocument } from 'yaml';
 import { join } from 'node:path';
@@ -12,8 +12,8 @@ import { scanCardLeaks } from './scan-card-leaks.mjs';
 export { scanCardLeaks };
 
 const defaultRegistries = { predicates, source };
-const ajv = new Ajv2020({ allErrors: true, strict: false, ownProperties: true });
-const validateStructure = ajv.compile(schema);
+const registry = new SchemaRegistry();
+const validateStructure = registry.compile(schema);
 const cardId = new RegExp(schema.properties.id.pattern);
 /** 公开卡先过泄露门禁，再查结构和 CF 不变量。 */
 export function validateCard(cardObj, { registries = defaultRegistries } = {}) {

@@ -1,94 +1,120 @@
 [
   {
     "file": "PR1-duplicate-name.json",
-    "violates": [
-      "PR1"
-    ],
-    "why": "visible 登记了两次"
+    "violates": ["PR1"],
+    "why": "visible 登记了两次",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",27],{"name":"visible","params":[{"name":"entity","type":"entity","required":true}],"reads":["meta.entities.visible"],"requires":["meta","objectId"],"since":"0.1"}]
+    ]
   },
   {
     "file": "PR2-bbox-w-without-since.json",
-    "violates": [
-      "PR2"
-    ],
-    "why": "bbox_w 没写 since"
+    "violates": ["PR2"],
+    "why": "bbox_w 没写 since",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",8,"since"]]
+    ]
   },
   {
     "file": "PR3-template-uses-unregistered.json",
-    "violates": [
-      "PR3"
-    ],
-    "why": "floor 第 5 条的 uses 里有 screen_share，登记表里没有这个谓词"
+    "violates": ["PR3"],
+    "why": "floor 第 5 条的 uses 里有 screen_share，登记表里没有这个谓词",
+    "seed": "full.json",
+    "edits": [
+      [["templates",0,"items",4,"uses",1],"screen_share"]
+    ]
   },
   {
     "file": "PR4-floor-five-items.json",
-    "violates": [
-      "PR4"
-    ],
-    "why": "floor 的 1 版只有五条，少了 text_matches(copy)"
+    "violates": ["PR4"],
+    "why": "floor 的 1 版只有五条，少了 text_matches(copy)",
+    "seed": "full.json",
+    "edits": [
+      [["templates",0,"items",5]]
+    ]
   },
   {
     "file": "PR5-floor-uses-planned-predicate.json",
-    "violates": [
-      "PR5"
-    ],
-    "why": "floor 用到的 visible 的 since 写成了 planned"
+    "violates": ["PR5"],
+    "why": "floor 用到的 visible 的 since 写成了 planned",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",6,"since"],"planned"]
+    ]
   },
   {
     "file": "PR6-limited-item-needs-meta.json",
-    "violates": [
-      "PR6"
-    ],
-    "why": "floor 第 4 条 limited 是 true，它用的 inside_frame 却要帧源声明 meta"
+    "violates": ["PR6"],
+    "why": "floor 第 4 条 limited 是 true，它用的 inside_frame 却要帧源声明 meta",
+    "seed": "full.json",
+    "edits": [
+      [["templates",0,"items",3,"limited"],true]
+    ]
   },
   {
     "file": "PR7-skipped-without-reason.json",
-    "violates": [
-      "PR7"
-    ],
+    "violates": ["PR7"],
     "why": "判定条目：status 是 skipped，没带 reason",
-    "schema": "verdict.schema.json"
+    "schema": "verdict.schema.json",
+    "seed": "verdict-skipped.json",
+    "edits": [
+      [["reason"]]
+    ]
   },
   {
     "file": "PR2-reads-empty.json",
-    "violates": [
-      "PR2"
-    ],
-    "why": "bbox_w 的 reads 是空数组"
+    "violates": ["PR2"],
+    "why": "bbox_w 的 reads 是空数组",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",8,"reads"],[]]
+    ]
   },
   {
     "file": "PR4-floor-expr-differs.json",
-    "violates": [
-      "PR4"
-    ],
-    "why": "floor 的 1 版有六条，第 5 条的 expr 写成了 visible(hero) >= 0.6"
+    "violates": ["PR4"],
+    "why": "floor 的 1 版有六条，第 5 条的 expr 写成了 visible(hero) >= 0.6",
+    "seed": "full.json",
+    "edits": [
+      [["templates",0,"items",4,"expr"],"visible(hero) >= 0.6"]
+    ]
   },
   {
     "file": "PR6-limited-item-needs-object-id.json",
-    "violates": [
-      "PR6"
-    ],
-    "why": "floor 第 1 条 limited 是 true，它用的 delivery 却要帧源交物体编号层"
+    "violates": ["PR6"],
+    "why": "floor 第 1 条 limited 是 true，它用的 delivery 却要帧源交物体编号层",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",0,"requires",0],"objectId"]
+    ]
   },
   {
     "file": "PR2-bbox-w-without-params.json",
-    "violates": [
-      "PR2"
-    ],
-    "why": "bbox_w 没写 params"
+    "violates": ["PR2"],
+    "why": "bbox_w 没写 params",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",8,"params"]]
+    ]
   },
   {
     "file": "PR2-bbox-w-without-reads.json",
-    "violates": [
-      "PR2"
-    ],
-    "why": "bbox_w 没写 reads"
+    "violates": ["PR2"],
+    "why": "bbox_w 没写 reads",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",8,"reads"]]
+    ]
   },
   {
     "file": "PR2-bbox-w-without-requires.json",
-    "violates": [
-      "PR2"
-    ],
-    "why": "bbox_w 没写 requires"
+    "violates": ["PR2"],
+    "why": "bbox_w 没写 requires",
+    "seed": "full.json",
+    "edits": [
+      [["predicates",8,"requires"]]
+    ]
   }
 ]

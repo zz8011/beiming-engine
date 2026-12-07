@@ -1,44 +1,64 @@
 [
   {
     "file": "OW1-two-owners-for-cards.json",
-    "violates": [
-      "OW1"
-    ],
-    "why": "cards 有两个条目，属主一个是 cards、一个是 harvest"
+    "violates": ["OW1"],
+    "why": "cards 有两个条目，属主一个是 cards、一个是 harvest",
+    "seed": "minimal.json",
+    "edits": [
+      [["entries",16],{"path":"cards","owner":"harvest","holds":"候选卡"}],
+      [["entries",17],{"path":"bench","owner":"bench","holds":"考题"}],
+      [["entries",18],{"path":"harvest","owner":"harvest","holds":"收获"}],
+      [["entries",19],{"path":"calib","owner":"calib","holds":"校准场景"}],
+      [["entries",20],{"path":"crew","owner":"integrator","holds":"多代理施工：总则、角色、任务书模板、配置表"}],
+      [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
+    ]
   },
   {
     "file": "OW2-calib-missing.json",
-    "violates": [
-      "OW2"
-    ],
-    "why": "必有的条目里少了 calib"
+    "violates": ["OW2"],
+    "why": "必有的条目里少了 calib",
+    "seed": "minimal.json",
+    "edits": [
+      [["entries",18],{"path":"crew","owner":"integrator","holds":"多代理施工：总则、角色、任务书模板、配置表"}],
+      [["entries",19]],
+      [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
+    ]
   },
   {
     "file": "OW3-data-card-impl-in-eval.json",
-    "violates": [
-      "OW3"
-    ],
-    "why": "data-card-impl 的 where 写成了 kernel/eval，应该是 cards/<kind>/<name>"
+    "violates": ["OW3"],
+    "why": "data-card-impl 的 where 写成了 kernel/eval，应该是 cards/<kind>/<name>",
+    "seed": "minimal.json",
+    "edits": [
+      [["placements",2,"where"],"kernel/eval"],
+      [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
+    ]
   },
   {
     "file": "OW4-packages-overlap.json",
-    "violates": [
-      "OW4"
-    ],
-    "why": "cards-assembly 写 cards/camera，cards-camera 的 cards/camera/fit 和 cards/camera/shake 落在它之下"
+    "violates": ["OW4"],
+    "why": "cards-assembly 写 cards/camera，cards-camera 的 cards/camera/fit 和 cards/camera/shake 落在它之下",
+    "seed": "minimal.json",
+    "edits": [
+      [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/camera"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
+    ]
   },
   {
     "file": "OW4-same-path.json",
-    "violates": [
-      "OW4"
-    ],
-    "why": "cards-assembly 和 cards-camera 都写 cards/camera/fit，两条路径逐字符相同"
+    "violates": ["OW4"],
+    "why": "cards-assembly 和 cards-camera 都写 cards/camera/fit，两条路径逐字符相同",
+    "seed": "minimal.json",
+    "edits": [
+      [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap","cards/camera/fit"]},{"id":"cards-camera","writes":["cards/camera/fit","cards/camera/shake"]}]]
+    ]
   },
   {
     "file": "OW5-duplicate-package-id.json",
-    "violates": [
-      "OW5"
-    ],
-    "why": "两个工作包的 id 都是 cards-time；它们的写入范围并不重叠"
+    "violates": ["OW5"],
+    "why": "两个工作包的 id 都是 cards-time；它们的写入范围并不重叠",
+    "seed": "minimal.json",
+    "edits": [
+      [["packages"],[{"id":"cards-time","writes":["cards/time/timeline","cards/time/envelope","cards/time/events","cards/time/seeded"]},{"id":"cards-assembly","writes":["cards/assembly/schedule","cards/assembly/explode","cards/motion/snap"]},{"id":"cards-time","writes":["cards/camera/fit","cards/camera/shake"]}]]
+    ]
   }
 ]

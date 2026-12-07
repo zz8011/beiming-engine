@@ -1,507 +1,857 @@
 [
   {
     "file": "F1-color-not-delivered.json",
-    "violates": [
-      "F1"
-    ],
-    "why": "要了颜色层，返回成功，交回的东西里却没有颜色层"
+    "violates": ["F1"],
+    "why": "要了颜色层，返回成功，交回的东西里却没有颜色层",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","meta","depth"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["depth"]}]]
+    ]
   },
   {
     "file": "F2-color-encoded.json",
-    "violates": [
-      "F2"
-    ],
-    "why": "颜色层交的是编码后的数值，不是线性编码"
+    "violates": ["F2"],
+    "why": "颜色层交的是编码后的数值，不是线性编码",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","meta"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"],"colorTransfer":"encoded","colorRef":"scene","shotColorRef":"scene"}]]
+    ]
   },
   {
     "file": "F2-color-ref-differs.json",
-    "violates": [
-      "F2"
-    ],
-    "why": "颜色层是线性编码，元数据里的 colorRef 写成 display，镜头声明的是 scene"
+    "violates": ["F2"],
+    "why": "颜色层是线性编码，元数据里的 colorRef 写成 display，镜头声明的是 scene",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","meta"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"],"colorTransfer":"linear","colorRef":"display","shotColorRef":"scene"}]]
+    ]
   },
   {
     "file": "F3-silent-downgrade.json",
-    "violates": [
-      "F3"
-    ],
-    "why": "要了没声明的 motion 层，帧源没报错，少交一层就返回了成功"
+    "violates": ["F3"],
+    "why": "要了没声明的 motion 层，帧源没报错，少交一层就返回了成功",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","motion"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"]}]]
+    ]
   },
   {
     "file": "F3-undeclared-key-absent.json",
-    "violates": [
-      "F3"
-    ],
-    "why": "要了能力声明的 outputs 里根本没有的 albedo，帧源没报错，少交一层就返回了成功"
+    "violates": ["F3"],
+    "why": "要了能力声明的 outputs 里根本没有的 albedo，帧源没报错，少交一层就返回了成功",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","albedo"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"]}]]
+    ]
   },
   {
     "file": "F4-order-dependent.json",
-    "violates": [
-      "F4"
-    ],
-    "why": "哈希档的帧源，同一帧单独渲和乱序渲的摘要不同"
+    "violates": ["F4"],
+    "why": "哈希档的帧源，同一帧单独渲和乱序渲的摘要不同",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["orderRuns"],[{"shotFrame":150,"mode":"single","digest":"sha256:ea3149f0bee8698d19b68e5c0190683c7790120f6522949baa8baf0a5aac2178"},{"shotFrame":150,"mode":"shuffled","digest":"sha256:787f4a5a6127c724f6d3ed80c296101526facd8fd183b071e1ce065709f04f63"}]]
+    ]
   },
   {
     "file": "F4-caps-not-random-access.json",
-    "violates": [
-      "F4"
-    ],
+    "violates": ["F4"],
     "why": "单独的一份 Blender 能力声明，randomAccess 写成了 false"
   },
   {
     "file": "F5-motion-with-native-blur.json",
-    "violates": [
-      "F5"
-    ],
-    "why": "原生运动模糊开着（快门角 180 度）时要了冲突表里的 motion 层，帧源照样出了帧"
+    "violates": ["F5"],
+    "why": "原生运动模糊开着（快门角 180 度）时要了冲突表里的 motion 层，帧源照样出了帧",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["caps","id"],"ext.demo"],
+      [["caps","conformance"],"limited"],
+      [["caps","outputs","meta"],false],
+      [["caps","outputs","motion"],{"type":"f32"}],
+      [["renders"],[{"shotFrame":150,"want":["color","motion"],"shutterAngleDeg":180,"status":"ok","meta":false,"layers":["color","motion"]}]]
+    ]
   },
   {
     "file": "F6-gpu-error-exit-zero.json",
-    "violates": [
-      "F6"
-    ],
-    "why": "显卡出错之后进程用退出码 0 结束"
+    "violates": ["F6"],
+    "why": "显卡出错之后进程用退出码 0 结束",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["failures"],[{"cause":"gpu-error","exitCode":0,"elapsedMs":8200,"limitMs":600000}]]
+    ]
   },
   {
     "file": "F8-undeclared-query-answered.json",
-    "violates": [
-      "F8"
-    ],
-    "why": "能力声明里没列 intersect，问了却照样给了结果"
+    "violates": ["F8"],
+    "why": "能力声明里没列 intersect，问了却照样给了结果",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["caps","sceneQuery"],["bbox3d","anchor","belowGround"]],
+      [["queries"],[{"kind":"intersect","status":"ok","total":2,"returned":2}]]
+    ]
   },
   {
     "file": "F9-query-not-truncated.json",
-    "violates": [
-      "F9"
-    ],
-    "why": "命中 73 项全部交了回来，没有截到 50 项"
+    "violates": ["F9"],
+    "why": "命中 73 项全部交了回来，没有截到 50 项",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["queries"],[{"kind":"intersect","status":"ok","total":73,"returned":73}]]
+    ]
   },
   {
     "file": "F9-returned-too-few.json",
-    "violates": [
-      "F9"
-    ],
-    "why": "命中 73 项，truncated 写对了 23，交回的却只有 40 项，不是 50 项"
+    "violates": ["F9"],
+    "why": "命中 73 项，truncated 写对了 23，交回的却只有 40 项，不是 50 项",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["queries"],[{"kind":"intersect","status":"ok","total":73,"returned":40,"truncated":23}]]
+    ]
   },
   {
     "file": "F9-truncated-wrong-count.json",
-    "violates": [
-      "F9"
-    ],
-    "why": "命中 73 项、交回 50 项，truncated 却写了 20，应该是 23"
+    "violates": ["F9"],
+    "why": "命中 73 项、交回 50 项，truncated 却写了 20，应该是 23",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["queries"],[{"kind":"intersect","status":"ok","total":73,"returned":50,"truncated":20}]]
+    ]
   },
   {
     "file": "F9-truncated-without-cut.json",
-    "violates": [
-      "F9"
-    ],
-    "why": "一共只有 3 项、全部交回了，结果里却带着 truncated"
+    "violates": ["F9"],
+    "why": "一共只有 3 项、全部交回了，结果里却带着 truncated",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["queries"],[{"kind":"intersect","status":"ok","total":3,"returned":3,"truncated":1}]]
+    ]
   },
   {
     "file": "F10-blender-declares-limited.json",
-    "violates": [
-      "F10"
-    ],
-    "why": "Blender 帧源把合规档写成了 limited"
+    "violates": ["F10"],
+    "why": "Blender 帧源把合规档写成了 limited",
+    "seed": "caps-blender.json",
+    "edits": [
+      [["conformance"],"limited"]
+    ]
   },
   {
     "file": "F10-legacy-declares-full.json",
-    "violates": [
-      "F10"
-    ],
-    "why": "legacy-page 帧源把合规档写成了 full"
+    "violates": ["F10"],
+    "why": "legacy-page 帧源把合规档写成了 full",
+    "seed": "caps-blender.json",
+    "edits": [
+      [["id"],"legacy-page"],
+      [["version"],"1.0.0"],
+      [["language"],"js"],
+      [["hosts",0],"page"]
+    ]
   },
   {
     "file": "F11-entity-id-changes.json",
-    "violates": [
-      "F11"
-    ],
-    "why": "kit.fan_L 在实体清单里是 17 号，到第 151 帧的元数据里变成了 18 号"
+    "violates": ["F11"],
+    "why": "kit.fan_L 在实体清单里是 17 号，到第 151 帧的元数据里变成了 18 号",
+    "seed": "check-full.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["orderRuns"]],
+      [["failures"]],
+      [["queries"]],
+      [["badArgs"]],
+      [["textReadbacks"]],
+      [["scenePack"]],
+      [["metaEntities",1,"entities"],[{"id":18,"name":"kit.fan_L","class":"part"}]]
+    ]
   },
   {
     "file": "F11-duplicate-id.json",
-    "violates": [
-      "F11"
-    ],
-    "why": "实体清单里 kit.fan_L 和 fx.sparks 都是 17 号；元数据和清单逐项对得上"
+    "violates": ["F11"],
+    "why": "实体清单里 kit.fan_L 和 fx.sparks 都是 17 号；元数据和清单逐项对得上",
+    "seed": "check-full.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["orderRuns"]],
+      [["failures"]],
+      [["queries"]],
+      [["badArgs"]],
+      [["textReadbacks"]],
+      [["scenePack"]],
+      [["manifest","entities",2,"id"],17],
+      [["metaEntities",0,"entities",2,"id"],17],
+      [["metaEntities",1]]
+    ]
   },
   {
     "file": "F11-duplicate-name.json",
-    "violates": [
-      "F11"
-    ],
-    "why": "实体清单里有两项都叫 kit.fan_L（17 号和 18 号）"
+    "violates": ["F11"],
+    "why": "实体清单里有两项都叫 kit.fan_L（17 号和 18 号）",
+    "seed": "check-full.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["orderRuns"]],
+      [["failures"]],
+      [["queries"]],
+      [["badArgs"]],
+      [["textReadbacks"]],
+      [["scenePack"]],
+      [["manifest","entities",3],{"id":18,"name":"kit.fan_L","class":"part"}],
+      [["metaEntities",1,"entities"],[{"id":18,"name":"kit.fan_L","class":"part"}]]
+    ]
   },
   {
     "file": "F12-meta-shutter-differs.json",
-    "violates": [
-      "F12"
-    ],
-    "why": "这次 render 生效的快门角是 180 度，交回的元数据里 camera.shutterAngleDeg 却写了 0"
+    "violates": ["F12"],
+    "why": "这次 render 生效的快门角是 180 度，交回的元数据里 camera.shutterAngleDeg 却写了 0",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","meta"],"shutterAngleDeg":180,"status":"ok","meta":true,"layers":["color"],"metaShutterAngleDeg":0}]]
+    ]
   },
   {
     "file": "F13-zero-angle-multi-sample.json",
-    "violates": [
-      "F13"
-    ],
-    "why": "生效的快门角是 0、子帧采样数是 4，帧源没报错，照样出了帧"
+    "violates": ["F13"],
+    "why": "生效的快门角是 0、子帧采样数是 4，帧源没报错，照样出了帧",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["renders"],[{"shotFrame":150,"want":["color","meta"],"shutterAngleDeg":0,"shutterSamples":4,"status":"ok","meta":true,"layers":["color"],"metaShutterAngleDeg":0}]]
+    ]
   },
   {
     "file": "F14-no-seed-opened.json",
-    "violates": [
-      "F14"
-    ],
-    "why": "没有锁，镜头条目也没写种子，open 却成功了"
+    "violates": ["F14"],
+    "why": "没有锁，镜头条目也没写种子，open 却成功了",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":false,"usesCards":false,"usesAssets":false,"host":"page","mode":"native-code","status":"ok"}]]
+    ]
   },
   {
     "file": "F14-cards-opened.json",
-    "violates": [
-      "F14"
-    ],
-    "why": "没有锁，镜头用了卡，open 却成功了"
+    "violates": ["F14"],
+    "why": "没有锁，镜头用了卡，open 却成功了",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":true,"usesCards":true,"usesAssets":false,"host":"page","mode":"native-code","status":"ok"}]]
+    ]
   },
   {
     "file": "F14-assets-opened.json",
-    "violates": [
-      "F14"
-    ],
-    "why": "没有锁，镜头用了资产，open 却成功了"
+    "violates": ["F14"],
+    "why": "没有锁，镜头用了资产，open 却成功了",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":true,"usesCards":false,"usesAssets":true,"host":"page","mode":"native-code","status":"ok"}]]
+    ]
   },
   {
     "file": "F14-borrowed-mode-code.json",
-    "violates": [
-      "F14"
-    ],
-    "why": "没有锁，镜头条目也没写种子，open 报了错，码却借用了 contract.unsupported-mode"
+    "violates": ["F14"],
+    "why": "没有锁，镜头条目也没写种子，open 报了错，码却借用了 contract.unsupported-mode",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":false,"usesCards":false,"usesAssets":false,"host":"page","mode":"native-code","status":"error","code":"contract.unsupported-mode"}]]
+    ]
   },
   {
     "file": "F14-overlays-only-input-code.json",
-    "violates": [
-      "F14"
-    ],
-    "why": "没有锁，镜头条目写了种子、没有 cards，只带叠加层（展开出的卡也算用了卡），open 报的却是 contract.unsupported-input，不是 env.lock-required"
+    "violates": ["F14"],
+    "why": "没有锁，镜头条目写了种子、没有 cards，只带叠加层（展开出的卡也算用了卡），open 报的却是 contract.unsupported-input，不是 env.lock-required",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":true,"usesCards":true,"usesAssets":false,"host":"page","mode":"native-code","unfitInput":["overlays"],"status":"error","code":"contract.unsupported-input"}]]
+    ]
   },
   {
     "file": "F15-host-not-registered.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "Blender 帧源的能力声明多列了登记表里没有的宿主 eevee"
+    "violates": ["F15"],
+    "why": "Blender 帧源的能力声明多列了登记表里没有的宿主 eevee",
+    "seed": "caps-blender.json",
+    "edits": [
+      [["hosts",1],"eevee"]
+    ]
   },
   {
     "file": "F15-mode-not-registered.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "核心帧源的能力声明列了登记表里没有的作者模式 native-code"
+    "violates": ["F15"],
+    "why": "核心帧源的能力声明列了登记表里没有的作者模式 native-code",
+    "seed": "caps-core.json",
+    "edits": [
+      [["modes",2],"native-code"]
+    ]
   },
   {
     "file": "F15-query-not-registered.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "three 帧源的能力声明列了登记表里没有的场景查询 intersect"
+    "violates": ["F15"],
+    "why": "three 帧源的能力声明列了登记表里没有的场景查询 intersect",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["executorDigest"]],
+      [["id"],"three"],
+      [["version"],"0.187.0"],
+      [["hosts",0],"page"],
+      [["outputs","depth"],{"type":"f32","note":"不抗锯齿"}],
+      [["outputs","objectId"],{"type":"u32","note":"不抗锯齿，不带覆盖率"}],
+      [["outputs","normal"],{"type":"f32"}],
+      [["sceneQuery",0],"intersect"],
+      [["motionBlur","samples"],8],
+      [["modes"],["native-code"]],
+      [["metaNull"],["stats.noise","lights"]]
+    ]
   },
   {
     "file": "F15-output-type-differs.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "Blender 帧源把深度层的 type 写成 u32，登记表是 f32"
+    "violates": ["F15"],
+    "why": "Blender 帧源把深度层的 type 写成 u32，登记表是 f32",
+    "seed": "caps-blender.json",
+    "edits": [
+      [["outputs","depth","type"],"u32"]
+    ]
   },
   {
     "file": "F15-output-registered-false.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "three 帧源声明了运动矢量层，登记表里它写的是 false"
+    "violates": ["F15"],
+    "why": "three 帧源声明了运动矢量层，登记表里它写的是 false",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["executorDigest"]],
+      [["id"],"three"],
+      [["version"],"0.187.0"],
+      [["hosts",0],"page"],
+      [["outputs","depth"],{"type":"f32","note":"不抗锯齿"}],
+      [["outputs","objectId"],{"type":"u32","note":"不抗锯齿，不带覆盖率"}],
+      [["outputs","normal"],{"type":"f32"}],
+      [["outputs","motion"],{"type":"f32"}],
+      [["motionBlur","samples"],8],
+      [["modes"],["native-code"]],
+      [["metaNull"],["stats.noise","lights"]]
+    ]
   },
   {
     "file": "F15-output-not-registered.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "three 帧源声明了登记表里没出现的 denoiseAlbedo"
+    "violates": ["F15"],
+    "why": "three 帧源声明了登记表里没出现的 denoiseAlbedo",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["executorDigest"]],
+      [["id"],"three"],
+      [["version"],"0.187.0"],
+      [["hosts",0],"page"],
+      [["outputs","depth"],{"type":"f32","note":"不抗锯齿"}],
+      [["outputs","objectId"],{"type":"u32","note":"不抗锯齿，不带覆盖率"}],
+      [["outputs","normal"],{"type":"f32"}],
+      [["outputs","denoiseAlbedo"],{"type":"f32"}],
+      [["motionBlur","samples"],8],
+      [["modes"],["native-code"]],
+      [["metaNull"],["stats.noise","lights"]]
+    ]
   },
   {
     "file": "F15-blur-mode-differs.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "three 帧源把 motionBlur.mode 写成 native，登记表是 accumulate"
+    "violates": ["F15"],
+    "why": "three 帧源把 motionBlur.mode 写成 native，登记表是 accumulate",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["executorDigest"]],
+      [["id"],"three"],
+      [["version"],"0.187.0"],
+      [["hosts",0],"page"],
+      [["outputs","depth"],{"type":"f32","note":"不抗锯齿"}],
+      [["outputs","objectId"],{"type":"u32","note":"不抗锯齿，不带覆盖率"}],
+      [["outputs","normal"],{"type":"f32"}],
+      [["motionBlur","mode"],"native"],
+      [["motionBlur","samples"],8],
+      [["modes"],["native-code"]],
+      [["metaNull"],["stats.noise","lights"]]
+    ]
   },
   {
     "file": "F15-determinism-differs.json",
-    "violates": [
-      "F15"
-    ],
-    "why": "three 帧源把 determinism 写成 tolerance，登记表是 hash-same-machine"
+    "violates": ["F15"],
+    "why": "three 帧源把 determinism 写成 tolerance，登记表是 hash-same-machine",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["executorDigest"]],
+      [["id"],"three"],
+      [["version"],"0.187.0"],
+      [["hosts",0],"page"],
+      [["outputs","depth"],{"type":"f32","note":"不抗锯齿"}],
+      [["outputs","objectId"],{"type":"u32","note":"不抗锯齿，不带覆盖率"}],
+      [["outputs","normal"],{"type":"f32"}],
+      [["motionBlur","samples"],8],
+      [["determinism"],"tolerance"],
+      [["modes"],["native-code"]],
+      [["metaNull"],["stats.noise","lights"]]
+    ]
   },
   {
     "file": "F16-host-not-declared.json",
-    "violates": [
-      "F16"
-    ],
-    "why": "镜头条目的宿主 headless-page 不在能力声明的 hosts 里，open 却成功了"
+    "violates": ["F16"],
+    "why": "镜头条目的宿主 headless-page 不在能力声明的 hosts 里，open 却成功了",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":true,"hasSeed":true,"usesCards":false,"usesAssets":false,"host":"headless-page","mode":"native-code","status":"ok"}]]
+    ]
   },
   {
     "file": "F16-mode-not-declared.json",
-    "violates": [
-      "F16"
-    ],
-    "why": "镜头条目的作者模式 cards-data 不在能力声明的 modes 里，open 却成功了"
+    "violates": ["F16"],
+    "why": "镜头条目的作者模式 cards-data 不在能力声明的 modes 里，open 却成功了",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":true,"hasSeed":true,"usesCards":false,"usesAssets":false,"host":"page","mode":"cards-data","status":"ok"}]]
+    ]
   },
   {
     "file": "F16-borrowed-lock-code.json",
-    "violates": [
-      "F16"
-    ],
-    "why": "镜头条目的宿主 headless-page 不在能力声明的 hosts 里，同时没有锁也没写种子，open 报了错，码却是 env.lock-required"
+    "violates": ["F16"],
+    "why": "镜头条目的宿主 headless-page 不在能力声明的 hosts 里，同时没有锁也没写种子，open 报了错，码却是 env.lock-required",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":false,"usesCards":false,"usesAssets":false,"host":"headless-page","mode":"native-code","status":"error","code":"env.lock-required"}]]
+    ]
   },
   {
     "file": "F17-shape-not-output-size.json",
-    "violates": [
-      "F17"
-    ],
-    "why": "这次输出是 1280 × 720，颜色层引用的 shape 却写成 360 行、640 列"
+    "violates": ["F17"],
+    "why": "这次输出是 1280 × 720，颜色层引用的 shape 却写成 360 行、640 列",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","meta"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"],"size":[1280,720],"layerRefs":[{"output":"color","shape":[360,640,4],"hash":"sha256:ea3149f0bee8698d19b68e5c0190683c7790120f6522949baa8baf0a5aac2178","fileHash":"sha256:ea3149f0bee8698d19b68e5c0190683c7790120f6522949baa8baf0a5aac2178","fileBytes":3686400}]}]]
+    ]
   },
   {
     "file": "F17-hash-not-of-file.json",
-    "violates": [
-      "F17"
-    ],
-    "why": "颜色层引用里写的哈希和测试工具从层文件重算的不一样"
+    "violates": ["F17"],
+    "why": "颜色层引用里写的哈希和测试工具从层文件重算的不一样",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","meta"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"],"size":[1280,720],"layerRefs":[{"output":"color","shape":[720,1280,4],"hash":"sha256:ea3149f0bee8698d19b68e5c0190683c7790120f6522949baa8baf0a5aac2178","fileHash":"sha256:787f4a5a6127c724f6d3ed80c296101526facd8fd183b071e1ce065709f04f63","fileBytes":14745600}]}]]
+    ]
   },
   {
     "file": "F18-samples-substituted.json",
-    "violates": [
-      "F18"
-    ],
-    "why": "要了帧源交不出的每像素采样数，帧源没报错，换了一个值照样出帧"
+    "violates": ["F18"],
+    "why": "要了帧源交不出的每像素采样数，帧源没报错，换了一个值照样出帧",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","meta"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"],"unsupportedOpts":["samples"]}]]
+    ]
   },
   {
     "file": "F18-scale-substituted.json",
-    "violates": [
-      "F18"
-    ],
-    "why": "要了帧源交不出的缩放，帧源没报错，换了一个值照样出帧"
+    "violates": ["F18"],
+    "why": "要了帧源交不出的缩放，帧源没报错，换了一个值照样出帧",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","meta"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color"],"unsupportedOpts":["scale"]}]]
+    ]
   },
   {
     "file": "F18-borrowed-argument-code.json",
-    "violates": [
-      "F18"
-    ],
-    "why": "要了帧源交不出的每像素采样数，帧源报了错，码却借用了 usage.bad-argument"
+    "violates": ["F18"],
+    "why": "要了帧源交不出的每像素采样数，帧源报了错，码却借用了 usage.bad-argument",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","meta"],"shutterAngleDeg":0,"unsupportedOpts":["samples"],"status":"error","code":"usage.bad-argument"}]]
+    ]
   },
   {
     "file": "F19-unfit-object-rendered.json",
-    "violates": [
-      "F19"
-    ],
-    "why": "场景里有放不进编号层的对象，要了编号层，帧源没报错就出了帧"
+    "violates": ["F19"],
+    "why": "场景里有放不进编号层的对象，要了编号层，帧源没报错就出了帧",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","meta","objectId"],"shutterAngleDeg":0,"status":"ok","meta":true,"layers":["color","objectId"],"unfitOutputs":["objectId"]}]]
+    ]
   },
   {
     "file": "F19-borrowed-output-code.json",
-    "violates": [
-      "F19"
-    ],
-    "why": "场景里有放不进编号层的对象，帧源报了错，码却借用了 contract.unsupported-output"
+    "violates": ["F19"],
+    "why": "场景里有放不进编号层的对象，帧源报了错，码却借用了 contract.unsupported-output",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["renders"],[{"shotFrame":0,"want":["color","objectId"],"shutterAngleDeg":0,"unfitOutputs":["objectId"],"status":"error","code":"contract.unsupported-output"}]]
+    ]
   },
   {
     "file": "F20-ids-not-in-name-order.json",
-    "violates": [
-      "F20"
-    ],
-    "why": "没有场景包的镜头，名字排第一的 floor 编号是 2，排第二的 kit 编号是 1"
+    "violates": ["F20"],
+    "why": "没有场景包的镜头，名字排第一的 floor 编号是 2，排第二的 kit 编号是 1",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["badArgs"]],
+      [["manifest","entities",0,"id"],2],
+      [["manifest","entities",1,"id"],1],
+      [["metaEntities",0,"entities"],[{"id":2,"name":"floor","class":"part"},{"id":1,"name":"kit","class":"assembly"},{"id":3,"name":"kit.fan_L","class":"part"}]]
+    ]
   },
   {
     "file": "F20-ids-skip-a-number.json",
-    "violates": [
-      "F20"
-    ],
-    "why": "没有场景包的镜头，三个实体的编号是 1、2、4，跳过了 3"
+    "violates": ["F20"],
+    "why": "没有场景包的镜头，三个实体的编号是 1、2、4，跳过了 3",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["badArgs"]],
+      [["manifest","entities",2,"id"],4],
+      [["metaEntities",0,"entities",1],{"id":2,"name":"kit","class":"assembly"}],
+      [["metaEntities",0,"entities",2],{"id":4,"name":"kit.fan_L","class":"part"}]
+    ]
   },
   {
     "file": "F21-shape-components-differ.json",
-    "violates": [
-      "F21"
-    ],
+    "violates": ["F21"],
     "schema": "layer-ref.schema.json",
-    "why": "层引用的 shape 说每个像素 3 个分量，components 却列了 4 个"
+    "why": "层引用的 shape 说每个像素 3 个分量，components 却列了 4 个",
+    "seed": "layer-color.json",
+    "edits": [
+      [["shape",2],3]
+    ]
   },
   {
     "file": "F22-extra-source.json",
-    "violates": [
-      "F22"
-    ],
-    "why": "登记表里多登记了 legacy-page，条文的登记表只有三个帧源"
+    "violates": ["F22"],
+    "why": "登记表里多登记了 legacy-page，条文的登记表只有三个帧源",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["shot"]],
+      [["caps"]],
+      [["format"],"source/0.1"],
+      [["sources"],{"blender":{"hosts":["cycles"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"native"},"determinism":"tolerance"},"three":{"hosts":["page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"},"core":{"hosts":["offscreen","headless-page"],"modes":["cards-data","build-script"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":"f32","denoiseAlbedo":"f32","denoiseNormal":"f32","lightgroup:*":"f32","diffuseDirect":"f32","diffuseIndirect":"f32","glossyDirect":"f32","glossyIndirect":"f32","transmissionDirect":"f32","transmissionIndirect":"f32","emission":"f32","environment":"f32"},"motionBlur":{"mode":"native"}},"legacy-page":{"hosts":["page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"}}]
+    ]
   },
   {
     "file": "F22-host-differs.json",
-    "violates": [
-      "F22"
-    ],
-    "why": "登记表里 three 的 hosts 多了 headless-page，条文的登记表只有 page"
+    "violates": ["F22"],
+    "why": "登记表里 three 的 hosts 多了 headless-page，条文的登记表只有 page",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["shot"]],
+      [["caps"]],
+      [["format"],"source/0.1"],
+      [["sources"],{"blender":{"hosts":["cycles"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"native"},"determinism":"tolerance"},"three":{"hosts":["page","headless-page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"},"core":{"hosts":["offscreen","headless-page"],"modes":["cards-data","build-script"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":"f32","denoiseAlbedo":"f32","denoiseNormal":"f32","lightgroup:*":"f32","diffuseDirect":"f32","diffuseIndirect":"f32","glossyDirect":"f32","glossyIndirect":"f32","transmissionDirect":"f32","transmissionIndirect":"f32","emission":"f32","environment":"f32"},"motionBlur":{"mode":"native"}}}]
+    ]
   },
   {
     "file": "F22-missing-source.json",
-    "violates": [
-      "F22"
-    ],
-    "why": "登记表里少了 core，条文的登记表有三个帧源"
+    "violates": ["F22"],
+    "why": "登记表里少了 core，条文的登记表有三个帧源",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["shot"]],
+      [["caps"]],
+      [["format"],"source/0.1"],
+      [["sources"],{"blender":{"hosts":["cycles"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"native"},"determinism":"tolerance"},"three":{"hosts":["page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"}}]
+    ]
   },
   {
     "file": "F22-output-type-differs.json",
-    "violates": [
-      "F22"
-    ],
-    "why": "登记表里 three 的深度层写成 u32，条文的登记表是 f32"
+    "violates": ["F22"],
+    "why": "登记表里 three 的深度层写成 u32，条文的登记表是 f32",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["shot"]],
+      [["caps"]],
+      [["format"],"source/0.1"],
+      [["sources"],{"blender":{"hosts":["cycles"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"native"},"determinism":"tolerance"},"three":{"hosts":["page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"u32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"},"core":{"hosts":["offscreen","headless-page"],"modes":["cards-data","build-script"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":"f32","denoiseAlbedo":"f32","denoiseNormal":"f32","lightgroup:*":"f32","diffuseDirect":"f32","diffuseIndirect":"f32","glossyDirect":"f32","glossyIndirect":"f32","transmissionDirect":"f32","transmissionIndirect":"f32","emission":"f32","environment":"f32"},"motionBlur":{"mode":"native"}}}]
+    ]
   },
   {
     "file": "F22-blur-mode-differs.json",
-    "violates": [
-      "F22"
-    ],
-    "why": "登记表里 blender 的 motionBlur.mode 写成 accumulate，条文的登记表是 native"
+    "violates": ["F22"],
+    "why": "登记表里 blender 的 motionBlur.mode 写成 accumulate，条文的登记表是 native",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["shot"]],
+      [["caps"]],
+      [["format"],"source/0.1"],
+      [["sources"],{"blender":{"hosts":["cycles"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"tolerance"},"three":{"hosts":["page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"},"core":{"hosts":["offscreen","headless-page"],"modes":["cards-data","build-script"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":"f32","denoiseAlbedo":"f32","denoiseNormal":"f32","lightgroup:*":"f32","diffuseDirect":"f32","diffuseIndirect":"f32","glossyDirect":"f32","glossyIndirect":"f32","transmissionDirect":"f32","transmissionIndirect":"f32","emission":"f32","environment":"f32"},"motionBlur":{"mode":"native"}}}]
+    ]
   },
   {
     "file": "F22-determinism-filled.json",
-    "violates": [
-      "F22"
-    ],
-    "why": "登记表里给 core 填了 determinism，条文的登记表这一格还在等探针"
+    "violates": ["F22"],
+    "why": "登记表里给 core 填了 determinism，条文的登记表这一格还在等探针",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["shot"]],
+      [["caps"]],
+      [["format"],"source/0.1"],
+      [["sources"],{"blender":{"hosts":["cycles"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"native"},"determinism":"tolerance"},"three":{"hosts":["page"],"modes":["cards-data","build-script","native-code"],"sceneQuery":["bbox3d","anchor","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":false},"motionBlur":{"mode":"accumulate"},"determinism":"hash-same-machine"},"core":{"hosts":["offscreen","headless-page"],"modes":["cards-data","build-script"],"sceneQuery":["bbox3d","anchor","intersect","contact","belowGround"],"outputs":{"color":"f32","depth":"f32","objectId":"u32","normal":"f32","motion":"f32","denoiseAlbedo":"f32","denoiseNormal":"f32","lightgroup:*":"f32","diffuseDirect":"f32","diffuseIndirect":"f32","glossyDirect":"f32","glossyIndirect":"f32","transmissionDirect":"f32","transmissionIndirect":"f32","emission":"f32","environment":"f32"},"motionBlur":{"mode":"native"},"determinism":"tolerance"}}]
+    ]
   },
   {
     "file": "F23-bad-frame-rendered.json",
-    "violates": [
-      "F23"
-    ],
-    "why": "镜头只有 48 帧，要了第 48 帧，帧源没报错，照样出了一帧"
+    "violates": ["F23"],
+    "why": "镜头只有 48 帧，要了第 48 帧，帧源没报错，照样出了一帧",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs",0],{"call":"render","arg":"f","status":"ok"}]
+    ]
   },
   {
     "file": "F23-borrowed-option-code.json",
-    "violates": [
-      "F23"
-    ],
-    "why": "缩放给了 2，出了 (0, 1] 的值域，帧源报了错，码却借用了 contract.unsupported-option"
+    "violates": ["F23"],
+    "why": "缩放给了 2，出了 (0, 1] 的值域，帧源报了错，码却借用了 contract.unsupported-option",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["opens"]],
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs",0,"code"],"contract.unsupported-option"]
+    ]
   },
   {
     "file": "F24-declared-query-refused.json",
-    "violates": [
-      "F24"
-    ],
-    "why": "能力声明里列了 anchor，问了却报 contract.unsupported-query"
+    "violates": ["F24"],
+    "why": "能力声明里列了 anchor，问了却报 contract.unsupported-query",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["caps","sceneQuery"],["bbox3d","anchor","belowGround"]],
+      [["queries"],[{"kind":"anchor","status":"error","code":"contract.unsupported-query"}]]
+    ]
   },
   {
     "file": "F24-declared-query-uncoded-error.json",
-    "violates": [
-      "F24"
-    ],
-    "why": "能力声明里列了 bbox3d，问了却报了一个不带错误码的错"
+    "violates": ["F24"],
+    "why": "能力声明里列了 bbox3d，问了却报了一个不带错误码的错",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["caps","sceneQuery"],["bbox3d","anchor","belowGround"]],
+      [["queries"],[{"kind":"bbox3d","status":"error"}]]
+    ]
   },
   {
     "file": "F25-declared-mode-open-fails.json",
-    "violates": [
-      "F25"
-    ],
-    "why": "宿主 page 和作者模式 native-code 都声明过，镜头写了种子、没用卡和资产，open 却报了 contract.unsupported-mode"
+    "violates": ["F25"],
+    "why": "宿主 page 和作者模式 native-code 都声明过，镜头写了种子、没用卡和资产，open 却报了 contract.unsupported-mode",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":false,"hasSeed":true,"usesCards":false,"usesAssets":false,"host":"page","mode":"native-code","status":"error","code":"contract.unsupported-mode"}]]
+    ]
   },
   {
     "file": "F26-overlays-ignored.json",
-    "violates": [
-      "F26"
-    ],
-    "why": "带着锁文件、镜头输入带着这个帧源装不了的叠加层，open 没报错，装作没看见"
+    "violates": ["F26"],
+    "why": "带着锁文件、镜头输入带着这个帧源装不了的叠加层，open 没报错，装作没看见",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":true,"hasSeed":true,"usesCards":true,"usesAssets":false,"host":"page","mode":"native-code","unfitInput":["overlays"],"status":"ok"}]]
+    ]
   },
   {
     "file": "F26-borrowed-argument-code.json",
-    "violates": [
-      "F26"
-    ],
-    "why": "带着锁文件、镜头用了这个帧源还没接的卡，open 报了错，码却借用了 usage.bad-argument"
+    "violates": ["F26"],
+    "why": "带着锁文件、镜头用了这个帧源还没接的卡，open 报了错，码却借用了 usage.bad-argument",
+    "seed": "check-no-lock.json",
+    "edits": [
+      [["renders"]],
+      [["scenePack"]],
+      [["manifest"]],
+      [["metaEntities"]],
+      [["badArgs"]],
+      [["opens"],[{"hasLock":true,"hasSeed":false,"usesCards":true,"usesAssets":false,"host":"page","mode":"native-code","unfitInput":["cards"],"status":"error","code":"usage.bad-argument"}]]
+    ]
   },
   {
     "file": "F27-file-shorter-than-shape.json",
-    "violates": [
-      "F27"
-    ],
-    "why": "层文件比 shape 算出来的少 4 个字节，少了一个数；哈希照样对得上，F17 看不出来"
+    "violates": ["F27"],
+    "why": "层文件比 shape 算出来的少 4 个字节，少了一个数；哈希照样对得上，F17 看不出来",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders",0,"layerRefs",0,"fileBytes"],33177596]
+    ]
   },
   {
     "file": "F28-ext-declares-meta.json",
-    "violates": [
-      "F28"
-    ],
+    "violates": ["F28"],
     "why": "外部帧源插件的能力声明把 outputs.meta 写成 true，声明自己交每帧元数据"
   },
   {
     "file": "F29-three-declares-no-meta.json",
-    "violates": [
-      "F29"
-    ],
+    "violates": ["F29"],
     "why": "three 的能力声明把 outputs.meta 写成 false，声明自己不交每帧元数据，躲开 F1 的元数据一半和元数据核对记录"
   },
   {
     "file": "F30-non-ext-declares-range.json",
-    "violates": [
-      "F30"
-    ],
-    "why": "仓内 blender 帧源把 granularity 写成 range，非 ext.<名字> 帧源必须保持 frame"
+    "violates": ["F30"],
+    "why": "仓内 blender 帧源把 granularity 写成 range，非 ext.<名字> 帧源必须保持 frame",
+    "seed": "caps-blender.json",
+    "edits": [
+      [["granularity"],"range"]
+    ]
   },
   {
     "file": "F30-legacy-declares-range.json",
-    "violates": [
-      "F30"
-    ],
-    "why": "仓内 legacy-page 帧源把 granularity 写成 range，非 ext.<名字> 帧源必须保持 frame"
+    "violates": ["F30"],
+    "why": "仓内 legacy-page 帧源把 granularity 写成 range，非 ext.<名字> 帧源必须保持 frame",
+    "seed": "caps-ext-range.json",
+    "edits": [
+      [["id"],"legacy-page"],
+      [["hosts",0],"page"],
+      [["outputs","meta"],true],
+      [["motionBlur","mode"],"accumulate"],
+      [["motionBlur","samples"],8],
+      [["randomAccess"],true]
+    ]
   },
   {
     "file": "F30-ext-range-declares-full.json",
-    "violates": [
-      "F30"
-    ],
+    "violates": ["F30"],
     "why": "外部帧源插件 ext.sample 声明 granularity 为 range，但把 conformance 写成 full，必须是 limited"
   },
   {
     "file": "F30-ext-range-random-access.json",
-    "violates": [
-      "F30"
-    ],
-    "why": "外部帧源插件 ext.sample 声明 granularity 为 range，但把 randomAccess 写成 true，必须是 false"
+    "violates": ["F30"],
+    "why": "外部帧源插件 ext.sample 声明 granularity 为 range，但把 randomAccess 写成 true，必须是 false",
+    "seed": "caps-ext-range.json",
+    "edits": [
+      [["randomAccess"],true]
+    ]
   },
   {
     "file": "F30-ext-range-declares-meta.json",
-    "violates": [
-      "F30"
-    ],
-    "why": "外部帧源插件 ext.sample 声明 granularity 为 range，但把 outputs.meta 写成 true，必须是 false"
+    "violates": ["F30"],
+    "why": "外部帧源插件 ext.sample 声明 granularity 为 range，但把 outputs.meta 写成 true，必须是 false",
+    "seed": "caps-ext-range.json",
+    "edits": [
+      [["outputs","meta"],true]
+    ]
   },
   {
     "file": "F29-ext-full-no-meta.json",
-    "violates": [
-      "F29"
-    ],
-    "why": "合规档 full 的外部帧源插件 ext.full-demo 把 outputs.meta 写成 false，声明自己交得出完整元数据却不交每帧元数据"
+    "violates": ["F29"],
+    "why": "合规档 full 的外部帧源插件 ext.full-demo 把 outputs.meta 写成 false，声明自己交得出完整元数据却不交每帧元数据",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["outputs","meta"],false]
+    ]
   },
   {
     "file": "F4-ext-full-not-random-access.json",
-    "violates": [
-      "F4"
-    ],
-    "why": "合规档 full 的外部帧源插件 ext.full-demo 把 randomAccess 写成 false；只有 limited 档才免掉这一条"
+    "violates": ["F4"],
+    "why": "合规档 full 的外部帧源插件 ext.full-demo 把 randomAccess 写成 false；只有 limited 档才免掉这一条",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["randomAccess"],false]
+    ]
   },
   {
     "file": "F31-ext-full-missing-digest.json",
-    "violates": [
-      "F31"
-    ],
-    "why": "合规档 full 的外部帧源插件 ext.full-demo 没带执行器摘要 executorDigest，帧缓存无从区分不同版本的外部执行器"
+    "violates": ["F31"],
+    "why": "合规档 full 的外部帧源插件 ext.full-demo 没带执行器摘要 executorDigest，帧缓存无从区分不同版本的外部执行器",
+    "seed": "caps-ext-full.json",
+    "edits": [
+      [["executorDigest"]]
+    ]
   },
   {
     "file": "F15-ext-output-not-registered.json",
-    "violates": [
-      "F15"
-    ],
+    "violates": ["F15"],
     "why": "合规档 full 的外部帧源插件 ext.full-demo 声明了输出通道契约 3.1 登记表里没有的输出 unregisteredChannel"
   }
 ]

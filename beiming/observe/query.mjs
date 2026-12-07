@@ -10,11 +10,11 @@
 //   屏占、可见比例照抄元数据；bbox3d 和 depth 单位是米；亮度是元数据 stats 里的线性编码值，不另换算。
 // 预算：回答序列化成 JSON 后 estimateTokens ≤ 400 且字符数 ≤ 1400；超了就逐级去细节、从尾部丢条目，最后保底只留计数。
 
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import metaSchema from '../kernel/contracts/meta/schema/meta.schema.json' with { type: 'json' };
 import { checks } from '../kernel/contracts/meta/check.mjs';
 
-const validateMeta = new Ajv2020({ strict: false, strictNumbers: true, ownProperties: true }).compile(metaSchema);
+const validateMeta = new SchemaRegistry().compile(metaSchema);
 export const QUERY_TYPES = Object.freeze(['entities', 'framing', 'texts', 'stats', 'probes']);
 export const TOKEN_LIMIT = 400;
 export const CHAR_LIMIT = 1400;

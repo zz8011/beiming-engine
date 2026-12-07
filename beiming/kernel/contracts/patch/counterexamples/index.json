@@ -1,66 +1,94 @@
 [
   {
     "file": "PA1-rename-without-to.json",
-    "violates": [
-      "PA1"
-    ],
-    "why": "补丁：第 2 个操作是 rename，没带 to"
+    "violates": ["PA1"],
+    "why": "补丁：第 2 个操作是 rename，没带 to",
+    "seed": "full.json",
+    "edits": [
+      [["ops",1,"to"]],
+      [["ops",3],{"op":"add","path":"events","value":{"id":"title","frame":192}}],
+      [["ops",4]]
+    ]
   },
   {
     "file": "PA1-record-set-without-value.json",
-    "violates": [
-      "PA1"
-    ],
-    "why": "核对记录：补丁里的 set 没带 value。这个操作只归 PA1，PA3、PA4 不对它判"
+    "violates": ["PA1"],
+    "why": "核对记录：补丁里的 set 没带 value。这个操作只归 PA1，PA3、PA4 不对它判",
+    "seed": "check-rejected.json",
+    "edits": [
+      [["patch","ops",0,"value"]],
+      [["patch","ops",1]],
+      [["outcome"],"applied"]
+    ]
   },
   {
     "file": "PA1-record-rename-without-to.json",
-    "violates": [
-      "PA1"
-    ],
-    "why": "核对记录：补丁里的 rename 没带 to，结果写的是 applied。这个操作只归 PA1，不算不可作用，PA4 不对它判"
+    "violates": ["PA1"],
+    "why": "核对记录：补丁里的 rename 没带 to，结果写的是 applied。这个操作只归 PA1，不算不可作用，PA4 不对它判",
+    "seed": "check-rejected.json",
+    "edits": [
+      [["patch","ops"],[{"op":"rename","path":"shots/s01/cards/fit/params/margin"}]],
+      [["outcome"],"applied"]
+    ]
   },
   {
     "file": "PA2-rejected-half-applied.json",
-    "violates": [
-      "PA2"
-    ],
-    "why": "核对记录：整个补丁被拒，after 里 margin 却已经改成 0.82"
+    "violates": ["PA2"],
+    "why": "核对记录：整个补丁被拒，after 里 margin 却已经改成 0.82",
+    "seed": "check-rejected.json",
+    "edits": [
+      [["after","shots",0,"cards",0,"params","margin"],0.82]
+    ]
   },
   {
     "file": "PA3-applied-op-missing.json",
-    "violates": [
-      "PA3"
-    ],
-    "why": "核对记录：两个操作都能作用、结果写的是 applied，after 里却没有加进去的事件 title"
+    "violates": ["PA3"],
+    "why": "核对记录：两个操作都能作用、结果写的是 applied，after 里却没有加进去的事件 title",
+    "seed": "check-applied.json",
+    "edits": [
+      [["after","events",1]]
+    ]
   },
   {
     "file": "PA4-inapplicable-not-rejected.json",
-    "violates": [
-      "PA4"
-    ],
-    "why": "核对记录：remove 指向不存在的 style/finish/vignette，结果却写成 applied"
+    "violates": ["PA4"],
+    "why": "核对记录：remove 指向不存在的 style/finish/vignette，结果却写成 applied",
+    "seed": "check-rejected.json",
+    "edits": [
+      [["patch","ops"],[{"op":"remove","path":"style/finish/vignette"}]],
+      [["outcome"],"applied"]
+    ]
   },
   {
     "file": "PA4-duplicate-id-applied.json",
-    "violates": [
-      "PA4"
-    ],
-    "why": "核对记录：before 里有两个 id 都是 s01 的镜头，remove shots/s01 对上不止一项、不可作用（5.1），结果却写成 applied"
+    "violates": ["PA4"],
+    "why": "核对记录：before 里有两个 id 都是 s01 的镜头，remove shots/s01 对上不止一项、不可作用（5.1），结果却写成 applied",
+    "seed": "check-applied.json",
+    "edits": [
+      [["before"],{"shots":[{"id":"s01","cards":[]},{"id":"s01","cards":[{"as":"fit","use":"camera.fit@1","params":{}}]}]}],
+      [["patch","ops"],[{"op":"remove","path":"shots/s01"}]],
+      [["after"],{"shots":[{"id":"s01","cards":[{"as":"fit","use":"camera.fit@1","params":{}}]}]}]
+    ]
   },
   {
     "file": "PA4-cards-under-object-shots.json",
-    "violates": [
-      "PA4"
-    ],
-    "why": "核对记录：第 1 个操作把根下面的 shots 写成对象，第 2 个操作再往 shots/s01/cards/fit 下写；这时的 cards 不按实例名寻址（5.1），第 2 个操作不可作用，结果却写成 applied"
+    "violates": ["PA4"],
+    "why": "核对记录：第 1 个操作把根下面的 shots 写成对象，第 2 个操作再往 shots/s01/cards/fit 下写；这时的 cards 不按实例名寻址（5.1），第 2 个操作不可作用，结果却写成 applied",
+    "seed": "check-applied.json",
+    "edits": [
+      [["before"],{"shots":[{"id":"s01","cards":[]}]}],
+      [["patch","ops"],[{"op":"set","path":"shots","value":{"s01":{"cards":[{"as":"fit","use":"camera.fit@1","params":{}}]}}},{"op":"set","path":"shots/s01/cards/fit/params","value":{"margin":0.9}}]],
+      [["after"],{"shots":{"s01":{"cards":[{"as":"fit","use":"camera.fit@1","params":{"margin":0.9}}]}}}]
+    ]
   },
   {
     "file": "PA5-fix-rename-without-to.json",
-    "violates": [
-      "PA5"
-    ],
+    "violates": ["PA5"],
     "why": "修法：op 是 rename，没带 to，去掉 applicability 之后不是合法的补丁操作",
-    "schema": "fix.schema.json"
+    "schema": "fix.schema.json",
+    "seed": "fix-rename.json",
+    "edits": [
+      [["to"]]
+    ]
   }
 ]

@@ -1,198 +1,377 @@
 [
   {
     "file": "S1-state-accumulates.json",
-    "violates": [
-      "S1"
-    ],
-    "why": "同一个 f 和 sub，单独求和顺序求的状态摘要不同：state 在上一帧的基础上累加"
+    "violates": ["S1"],
+    "why": "同一个 f 和 sub，单独求和顺序求的状态摘要不同：state 在上一帧的基础上累加",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["build"],"ok"],
+      [["evaluations"],[{"f":10,"sub":0,"mode":"single","digest":"3f9a1c07"},{"f":10,"sub":0,"mode":"sequential","digest":"b61e44d2"}]]
+    ]
   },
   {
     "file": "S2-rebuilt-every-frame.json",
-    "violates": [
-      "S2"
-    ],
-    "why": "48 帧的镜头 build 跑了 48 次"
+    "violates": ["S2"],
+    "why": "48 帧的镜头 build 跑了 48 次",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["buildCalls"],48],
+      [["build"],"ok"]
+    ]
   },
   {
     "file": "S2-build-never-called.json",
-    "violates": [
-      "S2"
-    ],
-    "why": "观测点包在入口文件的 build 外面，一次装载里一次也没数到，构建却判成了通过"
+    "violates": ["S2"],
+    "why": "观测点包在入口文件的 build 外面，一次装载里一次也没数到，构建却判成了通过",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["buildCalls"],0],
+      [["build"],"ok"]
+    ]
   },
   {
     "file": "S3-two-sources.json",
-    "violates": [
-      "S3"
-    ],
-    "why": "一个镜头同时用了 three 和 Blender 两个帧源、两种语言"
+    "violates": ["S3"],
+    "why": "一个镜头同时用了 three 和 Blender 两个帧源、两种语言",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["sources",1],"blender"],
+      [["languages",1],"python"],
+      [["build"],"ok"]
+    ]
   },
   {
     "file": "S3-two-languages.json",
-    "violates": [
-      "S3"
-    ],
-    "why": "只有 three 一个出帧者，镜头却用了 js 和 python 两种语言"
+    "violates": ["S3"],
+    "why": "只有 three 一个出帧者，镜头却用了 js 和 python 两种语言",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["languages",1],"python"],
+      [["build"],"ok"]
+    ]
   },
   {
     "file": "S4-duplicate-entity.json",
-    "violates": [
-      "S4"
-    ],
-    "why": "实体名 kit.fan_L 出现了两次"
+    "violates": ["S4"],
+    "why": "实体名 kit.fan_L 出现了两次",
+    "seed": "minimal.json",
+    "edits": [
+      [["shot"],"s01"],
+      [["mode"],"native-code"],
+      [["entry"],"shots/s01/shot.py"],
+      [["buildCalls"],1],
+      [["entities",2],"kit.fan_L"]
+    ]
   },
   {
     "file": "S4-bad-entity-name.json",
-    "violates": [
-      "S4"
-    ],
-    "why": "实体名 kit.fan#L 里带了 #，不是点分路径"
+    "violates": ["S4"],
+    "why": "实体名 kit.fan#L 里带了 #，不是点分路径",
+    "seed": "python-entry.json",
+    "edits": [
+      [["metaKeys"]],
+      [["omittable"]],
+      [["metaEntities"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["entities"],["kit.body","kit.fan#L"]]
+    ]
   },
   {
     "file": "S4-meta-name-not-in-entities.json",
-    "violates": [
-      "S4"
-    ],
-    "why": "第 10 帧元数据里列了 kit.lid，构建交出的 entities 里没有它"
+    "violates": ["S4"],
+    "why": "第 10 帧元数据里列了 kit.lid，构建交出的 entities 里没有它",
+    "seed": "python-entry.json",
+    "edits": [
+      [["metaKeys"]],
+      [["omittable"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["metaEntities"],[{"f":10,"names":["kit.body","kit.fan_L","kit.fan_R","kit.lid"]}]]
+    ]
   },
   {
     "file": "S4-omitted-count-mismatch.json",
-    "violates": [
-      "S4"
-    ],
-    "why": "第 10 帧元数据缺了 kit.fan_R 一个实体，omittedParts 却没写（算 0）"
+    "violates": ["S4"],
+    "why": "第 10 帧元数据缺了 kit.fan_R 一个实体，omittedParts 却没写（算 0）",
+    "seed": "python-entry.json",
+    "edits": [
+      [["metaKeys"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["metaEntities"],[{"f":10,"names":["kit.body","kit.fan_L"]}]]
+    ]
   },
   {
     "file": "S4-missing-not-omittable.json",
-    "violates": [
-      "S4"
-    ],
-    "why": "第 10 帧元数据缺的是 kit.body，个数和 omittedParts 对得上，但它不在 omittable 里"
+    "violates": ["S4"],
+    "why": "第 10 帧元数据缺的是 kit.body，个数和 omittedParts 对得上，但它不在 omittable 里",
+    "seed": "python-entry.json",
+    "edits": [
+      [["metaKeys"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["metaEntities"],[{"f":10,"names":["kit.fan_L","kit.fan_R"],"omittedParts":1}]]
+    ]
   },
   {
     "file": "S5-patch-miss-ignored.json",
-    "violates": [
-      "S5"
-    ],
-    "why": "片段补丁命中 0 处，构建却判成了通过"
+    "violates": ["S5"],
+    "why": "片段补丁命中 0 处，构建却判成了通过",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["build"],"ok"],
+      [["patches"],[{"id":"toon.ramp","hits":0}]]
+    ]
   },
   {
     "file": "S6-cards-mode-with-entry.json",
-    "violates": [
-      "S6"
-    ],
-    "why": "「卡加数据」模式的镜头带了入口文件"
+    "violates": ["S6"],
+    "why": "「卡加数据」模式的镜头带了入口文件",
+    "seed": "minimal.json",
+    "edits": [
+      [["entry"],"shots/s03/shot.js"],
+      [["sources",0],"three"],
+      [["languages",0],"js"],
+      [["buildCalls"],1],
+      [["entities"],["title"]]
+    ]
   },
   {
     "file": "S7-math-random.json",
-    "violates": [
-      "S7"
-    ],
-    "why": "镜头代码里调了 Math.random"
+    "violates": ["S7"],
+    "why": "镜头代码里调了 Math.random",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["build"],"ok"],
+      [["scan"],{"wallClock":[],"unseededRandom":[{"path":"shots/s02/shot.js","call":"Math.random"}]}]
+    ]
   },
   {
     "file": "S7-indirect-import-random.json",
-    "violates": [
-      "S7"
-    ],
-    "why": "Math.random 写在第二层引用的本镜头文件里（入口文件引用 scene.js，scene.js 再引用 jitter.js），顺着引用追到了它"
+    "violates": ["S7"],
+    "why": "Math.random 写在第二层引用的本镜头文件里（入口文件引用 scene.js，scene.js 再引用 jitter.js），顺着引用追到了它",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["build"],"ok"],
+      [["scan"],{"wallClock":[],"unseededRandom":[{"path":"shots/s02/jitter.js","call":"Math.random"}]}]
+    ]
   },
   {
     "file": "S8-meta-overrides-camera.json",
-    "violates": [
-      "S8"
-    ],
-    "why": "meta(f) 交了 camera，那是宿主量的东西"
+    "violates": ["S8"],
+    "why": "meta(f) 交了 camera，那是宿主量的东西",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["build"],"ok"],
+      [["metaKeys"],["anchors","camera"]]
+    ]
   },
   {
     "file": "S9-undeclared-card.json",
-    "violates": [
-      "S9"
-    ],
-    "why": "镜头代码用了片子描述里没声明的实例名 logo，构建却判成了通过，也没报 contract.undeclared-card"
+    "violates": ["S9"],
+    "why": "镜头代码用了片子描述里没声明的实例名 logo，构建却判成了通过，也没报 contract.undeclared-card",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["build"],"ok"],
+      [["cardUses",0],{"as":"title"}]
+    ]
   },
   {
     "file": "S9-runtime-shadows-param.json",
-    "violates": [
-      "S9"
-    ],
-    "why": "runtime 的键 text 和卡声明的参数同名，构建却判成了通过，也没报 contract.runtime-shadows-param"
+    "violates": ["S9"],
+    "why": "runtime 的键 text 和卡声明的参数同名，构建却判成了通过，也没报 contract.runtime-shadows-param",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["build"],"ok"],
+      [["cardUses",1]]
+    ]
   },
   {
     "file": "S9-failed-without-code.json",
-    "violates": [
-      "S9"
-    ],
-    "why": "用了没声明的实例名 logo，构建判了失败，但没报 contract.undeclared-card"
+    "violates": ["S9"],
+    "why": "用了没声明的实例名 logo，构建判了失败，但没报 contract.undeclared-card",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"]],
+      [["cardUses",0],{"as":"title"}]
+    ]
   },
   {
     "file": "S9-reports-later-violation.json",
-    "violates": [
-      "S9"
-    ],
-    "why": "两种违反同时出现：先出现的是 runtime 键和参数同名，报的却是后出现的那一种 contract.undeclared-card"
+    "violates": ["S9"],
+    "why": "两种违反同时出现：先出现的是 runtime 键和参数同名，报的却是后出现的那一种 contract.undeclared-card",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["error"],"contract.undeclared-card"]
+    ]
   },
   {
     "file": "S9-same-call-both-wrong-code.json",
-    "violates": [
-      "S9"
-    ],
-    "why": "同一次调用里实例名 logo 没声明、runtime 的键 text 又和参数同名，按 5.8 算没声明那一种，报的却是 contract.runtime-shadows-param"
+    "violates": ["S9"],
+    "why": "同一次调用里实例名 logo 没声明、runtime 的键 text 又和参数同名，按 5.8 算没声明那一种，报的却是 contract.runtime-shadows-param",
+    "seed": "build-failed-two-card-errors.json",
+    "edits": [
+      [["cardUses",0,"as"],"logo"],
+      [["cardUses",1]]
+    ]
   },
   {
     "file": "S10-seed-off-by-one.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "这次装载生效的镜头种子是 20261118，镜头代码在 ctx.seed 里拿到的是 20261119"
+    "violates": ["S10"],
+    "why": "这次装载生效的镜头种子是 20261118，镜头代码在 ctx.seed 里拿到的是 20261119",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","seed"],20261119],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S10-wrong-fps.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "镜头输入的帧率是 24/1，镜头代码在 ctx.fps 里拿到的是 30/1"
+    "violates": ["S10"],
+    "why": "镜头输入的帧率是 24/1，镜头代码在 ctx.fps 里拿到的是 30/1",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","fps"],"30/1"],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S10-fps-not-a-fraction.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "镜头输入的帧率是 24/1，镜头代码在 ctx.fps 里拿到的是 24：数值相同，写法不是时间键契约的分数写法，逐字符不相同"
+    "violates": ["S10"],
+    "why": "镜头输入的帧率是 24/1，镜头代码在 ctx.fps 里拿到的是 24：数值相同，写法不是时间键契约的分数写法，逐字符不相同",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","fps"],"24"],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S10-wrong-frames.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "镜头是 48 帧，镜头代码在 ctx.frames 里拿到的是全片的 96 帧"
+    "violates": ["S10"],
+    "why": "镜头是 48 帧，镜头代码在 ctx.frames 里拿到的是全片的 96 帧",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","frames"],96],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S10-wrong-shot-in.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "镜头条目的起始帧是 48，镜头代码在 ctx.shot.in 里拿到的是 0"
+    "violates": ["S10"],
+    "why": "镜头条目的起始帧是 48，镜头代码在 ctx.shot.in 里拿到的是 0",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","shotIn"],0],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S10-wrong-size.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "镜头输入的画幅是 1920×1080，镜头代码在 ctx.size 里拿到的是宽高对调的 1080×1920"
+    "violates": ["S10"],
+    "why": "镜头输入的画幅是 1920×1080，镜头代码在 ctx.size 里拿到的是宽高对调的 1080×1920",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","size"],[1080,1920]],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S10-ctx-field-missing.json",
-    "violates": [
-      "S10"
-    ],
-    "why": "ctx 里没有 seed：观测点读到了另外四项，值都对，seed 这一项缺了"
+    "violates": ["S10"],
+    "why": "ctx 里没有 seed：观测点读到了另外四项，值都对，seed 这一项缺了",
+    "seed": "full.json",
+    "edits": [
+      [["metaEntities"]],
+      [["evaluations"]],
+      [["patches"]],
+      [["metaKeys"]],
+      [["scan"]],
+      [["declaredCards"]],
+      [["cardUses"]],
+      [["ctx",0,"seen","seed"]],
+      [["ctx",1]]
+    ]
   },
   {
     "file": "S11-error-not-registered.json",
-    "violates": [
-      "S11"
-    ],
-    "why": "构建失败报的错误码 contract.made-up-code 没有登记在错误码表里"
+    "violates": ["S11"],
+    "why": "构建失败报的错误码 contract.made-up-code 没有登记在错误码表里",
+    "seed": "minimal.json",
+    "edits": [
+      [["build"],"failed"],
+      [["error"],"contract.made-up-code"]
+    ]
   }
 ]

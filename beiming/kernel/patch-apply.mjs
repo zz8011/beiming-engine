@@ -1,10 +1,10 @@
 import { Buffer } from 'node:buffer';
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import schema from './contracts/film/schema/film.schema.json' with { type: 'json' };
 import sourceRegistry from './contracts/source/source.json' with { type: 'json' };
 import { checks as filmChecks } from './contracts/film/check.mjs';
 
-const validateFilmSchema = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
+const validateFilmSchema = new SchemaRegistry().compile(schema);
 const revStore = new WeakMap();
 const limit = 16 * 1024 * 1024;
 const get = (o, k) => o != null && Object.hasOwn(o, k) ? o[k] : undefined;

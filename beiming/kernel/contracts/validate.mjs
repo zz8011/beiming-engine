@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 // 契约的可执行校验：把正例和反例真的跑一遍。
-// 两层：结构（schema/ 里的 JSON Schema 2020-12，用 ajv 判）加行为（各契约目录里的 check.mjs，
+// 两层：结构（schema/ 里的 JSON Schema 2020-12，用 registry 判）加行为（各契约目录里的 check.mjs，
 // 每条不变量一个函数，照 CONTRACT.md 第 4 节「怎么查」一栏写）。
 // 契约目录里和目录同名的 JSON（errors/errors.json、predicates/predicates.json、ownership/ownership.json）是正式的登记表：
 // 它自己当正例跑一遍，同时放进判定函数的第二个参数 { registries, schema }，给「必须是登记过的」这类条文查；
 // schema 是不带 format 的内嵌值登记的结构定义文件名，带 format 的对象是 null。
 // 用法：node beiming/kernel/contracts/validate.mjs [契约目录 …]；不带参数跑本目录下全部契约。
 // 退出码 1：正例被拒，或者写了判定函数的不变量没拒掉它的反例、多拒了别的条。还没写判定函数的在这里只计数；全部写齐由 validate.test.mjs 把关。
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../../core/kernel/schema.mjs';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { counterexample } from './samples.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// schema 的 $id 写成相对路径（time/fps.schema.json），装进 ajv 前统一挂到这个基址上
+// schema 的 $id 写成相对路径（time/fps.schema.json），装进 registry 前统一挂到这个基址上
 const BASE = 'https://contracts.invalid/';
 
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
@@ -23,7 +24,7 @@ const contractDirs = (root) => readdirSync(root, { withFileTypes: true })
 
 /** 装入全部契约的结构定义和判定函数。返回 { validate(obj), contracts: Map<目录名, {checks, formats}> } */
 export async function loadContracts(root = HERE) {
-  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const registry = new SchemaRegistry({ strictNumbers: false });
   const byFormat = new Map(); // 格式标识 → { contract, id }
   const contracts = new Map();
   const registries = {}; // 契约目录名 → 那份契约的登记表
@@ -35,7 +36,7 @@ export async function loadContracts(root = HERE) {
     for (const f of existsSync(schemaDir) ? readdirSync(schemaDir).filter((n) => n.endsWith('.json')) : []) {
       const schema = readJson(join(schemaDir, f));
       const id = BASE + schema.$id;
-      ajv.addSchema({ ...schema, $id: id });
+      registry.addSchema({ ...schema, $id: id });
       const format = schema.properties?.format?.const;
       if (typeof format === 'string') {
         byFormat.set(format, { contract: name, id });
@@ -54,7 +55,7 @@ export async function loadContracts(root = HERE) {
    */
   function validate(obj, contract, schemaFile) {
     const hit = obj?.format === undefined && schemaFile ? { contract, id: `${BASE}${contract}/${schemaFile}` } : byFormat.get(obj?.format);
-    const fn = hit && ajv.getSchema(hit.id);
+    const fn = hit && registry.getSchema(hit.id);
     if (!fn) {
       const why = obj?.format === undefined ? '不带 format 的对象没有登记是哪份结构定义（examples/index.json 或 counterexamples/index.json 的 schema）' : `不认识的格式标识：${JSON.stringify(obj.format)}`;
       return { contract: null, schemaErrors: [why], violations: {} };
@@ -100,7 +101,7 @@ export function runContract(loaded, name) {
   const idxPath = join(dir, 'counterexamples', 'index.json');
   for (const entry of existsSync(idxPath) ? readJson(idxPath) : []) {
     const want = entry.violates[0];
-    const r = loaded.validate(readJson(join(dir, 'counterexamples', entry.file)), name, entry.schema);
+    const r = loaded.validate(counterexample(dir, entry), name, entry.schema);
     const got = Object.keys(r.violations);
     const extra = got.filter((id) => id !== want);
     let verdict;

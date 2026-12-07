@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { counterexample } from './samples.mjs';
 
 const SECTIONS = ['1. 范围', '2. 术语', '3. 结构', '4. 不变量', '5. 口径', '6. 待定', '7. 变更记录'];
 
@@ -56,7 +57,7 @@ export function lintContract(dir) {
     problems.push('没有 counterexamples/index.json');
     return { problems, counts };
   }
-  let index = [];
+  let index;
   try {
     index = JSON.parse(readFileSync(idxPath, 'utf8'));
   } catch {
@@ -70,7 +71,13 @@ export function lintContract(dir) {
   const covered = new Set();
   for (const entry of index) {
     const where = `index.json 里的 ${entry?.file ?? '（缺 file）'}`;
-    if (typeof entry?.file !== 'string' || !existsSync(join(dir, 'counterexamples', entry.file))) {
+    if (entry?.seed) {
+      try {
+        counterexample(dir, entry);
+      } catch (error) {
+        problems.push(`${where}：无法生成反例（${error.message}）`);
+      }
+    } else if (typeof entry?.file !== 'string' || !existsSync(join(dir, 'counterexamples', entry.file))) {
       problems.push(`${where}：文件不存在`);
     }
     if (!Array.isArray(entry?.violates) || entry.violates.length !== 1) {

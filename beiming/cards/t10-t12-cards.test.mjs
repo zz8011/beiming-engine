@@ -4,7 +4,7 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import { Quaternion, Vector3 } from 'three-webgpu';
 import { checkScene } from '../calib/check.mjs';
 import { resolveCalibScene } from '../calib/index.mjs';
@@ -42,7 +42,7 @@ function run(bin, args, options = {}) {
 test('T10/T12 五卡：结构与 CF、参数 schema、注册、全目录零泄漏及独立自测', () => {
   const cards = readCards();
   const registry = createCardRegistry(cards, { nowDate: '2026-11-25', allowReproducedUntilDate: '2026-11-30' });
-  const validate = new Ajv2020({ strict: false }).compile(cardSchema);
+  const validate = new SchemaRegistry().compile(cardSchema);
   for (const [i, [id, dir, exams]] of specs.entries()) {
     const card = cards[i], path = join(BM, 'cards', dir);
     assert.equal(card.id, id);
@@ -264,7 +264,7 @@ print('CHOREO_RESULT ' + json.dumps(dict(forward=forward, reverse=reverse, event
   const line = output.split('\n').find(s => s.startsWith('CHOREO_RESULT '));
   assert.ok(line, output);
   const { forward, reverse, events } = JSON.parse(line.slice('CHOREO_RESULT '.length));
-  const validate = new Ajv2020().compile(eventsSchema);
+  const validate = new SchemaRegistry().compile(eventsSchema);
   assert.ok(validate(events), JSON.stringify(validate.errors));
   assert.equal(Object.keys(forward).length, 5);
   assert.equal(new Set(Object.values(forward)).size, 5, '合成镜头确实在变化');

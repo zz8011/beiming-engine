@@ -1,261 +1,383 @@
 [
   {
     "file": "LK1-global-key-not-expanded.json",
-    "violates": [
-      "LK1"
-    ],
-    "why": "片子描述里有 style.finish，comp.finish 这一项却没带 from"
+    "violates": ["LK1"],
+    "why": "片子描述里有 style.finish，comp.finish 这一项却没带 from",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","cards","comp.finish","from"]],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK2-verified-on-other-version.json",
-    "violates": [
-      "LK2"
-    ],
-    "why": "light.studio 是在 5.1.0 上验的，锁的 blender 是 5.2.3"
+    "violates": ["LK2"],
+    "why": "light.studio 是在 5.1.0 上验的，锁的 blender 是 5.2.3",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","cards","light.studio","verified","source"],"5.1.0"],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK3-shot-seed-missing.json",
-    "violates": [
-      "LK3"
-    ],
-    "why": "seeds 里没有镜头 s02"
+    "violates": ["LK3"],
+    "why": "seeds 里没有镜头 s02",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","seeds","s02"]],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK4-shot-host-not-locked.json",
-    "violates": [
-      "LK4"
-    ],
-    "why": "镜头 s02 的宿主是 headless，锁文件里 three 锁的宿主是 page"
+    "violates": ["LK4"],
+    "why": "镜头 s02 的宿主是 headless，锁文件里 three 锁的宿主是 page",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","shots",1,"host"],"headless"],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK5-builtin-card-missing.json",
-    "violates": [
-      "LK5"
-    ],
-    "why": "cards 里没有内建卡 time.seeded"
+    "violates": ["LK5"],
+    "why": "cards 里没有内建卡 time.seeded",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","cards","time.seeded"]],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK6-rendered-by-other-version.json",
-    "violates": [
-      "LK6"
-    ],
-    "why": "元数据说这一帧是 blender 5.2.4 渲的，锁的是 5.2.3"
+    "violates": ["LK6"],
+    "why": "元数据说这一帧是 blender 5.2.4 渲的，锁的是 5.2.3",
+    "seed": "check-full.json",
+    "edits": [
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]],
+      [["renders",0,"version"],"5.2.4"],
+      [["renders",1]]
+    ]
   },
   {
     "file": "LK7-lock-of-another-film.json",
-    "violates": [
-      "LK7"
-    ],
-    "why": "锁文件的 film 是 f_other，片子描述的 id 是 f_8k2"
+    "violates": ["LK7"],
+    "why": "锁文件的 film 是 f_other，片子描述的 id 是 f_8k2",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","film"],"f_other"],
+      [["lock","seeds","film"],3161717236],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK8-template-not-locked.json",
-    "violates": [
-      "LK8"
-    ],
-    "why": "predicates.base 引用了 template:assembly@1，templates 里没有 assembly"
+    "violates": ["LK8"],
+    "why": "predicates.base 引用了 template:assembly@1，templates 里没有 assembly",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","templates","assembly"]],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK9-view-lut-not-locked.json",
-    "violates": [
-      "LK9"
-    ],
-    "why": "style.view.scene 是 agx-mhc，view 里锁的是 agx-base"
+    "violates": ["LK9"],
+    "why": "style.view.scene 是 agx-mhc，view 里锁的是 agx-base",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","view"],{"agx-base":"sha256:2a2be816d681a9f163992c5cb9cd29a1bb724d3eaee2d116d8edcfc48baa9947"}],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK10-overlay-card-missing.json",
-    "violates": [
-      "LK10"
-    ],
-    "why": "片子描述里有叠加层，cards 里没有 two-d.overlay"
+    "violates": ["LK10"],
+    "why": "片子描述里有叠加层，cards 里没有 two-d.overlay",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","cards","two-d.overlay"]],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK11-shutter-samples-differ.json",
-    "violates": [
-      "LK11"
-    ],
-    "why": "镜头 s01 在片子描述里写的子帧采样数是 8，锁文件里记的是 4"
+    "violates": ["LK11"],
+    "why": "镜头 s01 在片子描述里写的子帧采样数是 8，锁文件里记的是 4",
+    "seed": "check-full.json",
+    "edits": [
+      [["renders"]],
+      [["lock","shots","s01","shutterSamples"],4],
+      [["film","exam"]],
+      [["film","shots",0,"handles"]],
+      [["film","style","view","card"]]
+    ]
   },
   {
     "file": "LK1-global-key-card-missing.json",
-    "violates": [
-      "LK1"
-    ],
-    "why": "片子描述里有 style.finish，cards 里没有它绑的 comp.finish"
+    "violates": ["LK1"],
+    "why": "片子描述里有 style.finish，cards 里没有它绑的 comp.finish",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","cards","comp.finish"]]
+    ]
   },
   {
     "file": "LK1-card-major-differs.json",
-    "violates": [
-      "LK1"
-    ],
-    "why": "style.view.card 指定的是 comp.display@1，cards 里锁的是 2.0.0"
+    "violates": ["LK1"],
+    "why": "style.view.card 指定的是 comp.display@1，cards 里锁的是 2.0.0",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","cards","comp.display","version"],"2.0.0"]
+    ]
   },
   {
     "file": "LK1-from-on-wrong-card.json",
-    "violates": [
-      "LK1"
-    ],
-    "why": "comp.grade 的 from 是 style.finish，这个键绑的卡是 comp.finish"
+    "violates": ["LK1"],
+    "why": "comp.grade 的 from 是 style.finish，这个键绑的卡是 comp.finish",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","cards","comp.grade"],{"version":"1.0.0","impl":["comp"],"sha256":"5f1d0a7c2b9e4863a1c07d94e2b6f3085d7a1c9e4b2f60873a5d1e9c4b7f2a60","verified":{"level":"reproduced","host":"ffmpeg","source":"locked-build","gpu":"none"},"from":"style.finish"}]
+    ]
   },
   {
     "file": "LK1-absent-key-card-left.json",
-    "violates": [
-      "LK1"
-    ],
-    "why": "片子描述里没有 style.finish，cards 里还留着 from 是 style.finish 的 comp.finish"
+    "violates": ["LK1"],
+    "why": "片子描述里没有 style.finish，cards 里还留着 from 是 style.finish 的 comp.finish",
+    "seed": "check-full.json",
+    "edits": [
+      [["film","style","finish"]]
+    ]
   },
   {
     "file": "LK3-extra-seed-key.json",
-    "violates": [
-      "LK3"
-    ],
-    "why": "seeds 里多了 s03，片子描述里没有这个镜头"
+    "violates": ["LK3"],
+    "why": "seeds 里多了 s03，片子描述里没有这个镜头",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","seeds","s03"],7804]
+    ]
   },
   {
     "file": "LK3-shot-seed-differs.json",
-    "violates": [
-      "LK3"
-    ],
-    "why": "镜头 s01 在片子描述里写的 seed 是 7802，seeds 里是 7899"
+    "violates": ["LK3"],
+    "why": "镜头 s01 在片子描述里写的 seed 是 7802，seeds 里是 7899",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","seeds","s01"],7899]
+    ]
   },
   {
     "file": "LK4-shot-source-not-locked.json",
-    "violates": [
-      "LK4"
-    ],
-    "why": "镜头 s01 的帧源是 three，sources 里只有 blender"
+    "violates": ["LK4"],
+    "why": "镜头 s01 的帧源是 three，sources 里只有 blender",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["film","shots",0,"source"],"three"],
+      [["film","shots",0,"host"],"page"]
+    ]
   },
   {
     "file": "LK4-renderer-source-not-locked.json",
-    "violates": [
-      "LK4"
-    ],
-    "why": "镜头 s01 的 renderer.source 是 three，sources 里没有 three"
+    "violates": ["LK4"],
+    "why": "镜头 s01 的 renderer.source 是 three，sources 里没有 three",
+    "seed": "check-takeover.json",
+    "edits": [
+      [["film","shots",0,"renderer"],{"source":"three","host":"page","mode":"cards-data"}]
+    ]
   },
   {
     "file": "LK4-renderer-host-not-locked.json",
-    "violates": [
-      "LK4"
-    ],
-    "why": "镜头 s01 的 renderer.host 是 page，锁文件里 core 锁的宿主是 offscreen"
+    "violates": ["LK4"],
+    "why": "镜头 s01 的 renderer.host 是 page，锁文件里 core 锁的宿主是 offscreen",
+    "seed": "check-takeover.json",
+    "edits": [
+      [["film","shots",0,"renderer","host"],"page"]
+    ]
   },
   {
     "file": "LK10-overlay-card-without-from.json",
-    "violates": [
-      "LK10"
-    ],
-    "why": "片子描述里有叠加层，two-d.overlay 这一项却没带 from"
+    "violates": ["LK10"],
+    "why": "片子描述里有叠加层，two-d.overlay 这一项却没带 from",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","cards","two-d.overlay","from"]]
+    ]
   },
   {
     "file": "LK10-overlay-card-major-not-1.json",
-    "violates": [
-      "LK10"
-    ],
-    "why": "two-d.overlay 锁的是 2.0.0，第一段必须是 1"
+    "violates": ["LK10"],
+    "why": "two-d.overlay 锁的是 2.0.0，第一段必须是 1",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","cards","two-d.overlay","version"],"2.0.0"]
+    ]
   },
   {
     "file": "LK10-from-on-wrong-card.json",
-    "violates": [
-      "LK10"
-    ],
-    "why": "two-d.label 的 from 是 overlays，卡名必须是 two-d.overlay"
+    "violates": ["LK10"],
+    "why": "two-d.label 的 from 是 overlays，卡名必须是 two-d.overlay",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","cards","two-d.label"],{"version":"1.0.0","impl":["comp"],"sha256":"5f1d0a7c2b9e4863a1c07d94e2b6f3085d7a1c9e4b2f60873a5d1e9c4b7f2a60","verified":{"level":"reproduced","host":"ffmpeg","source":"locked-build","gpu":"none"},"from":"overlays"}]
+    ]
   },
   {
     "file": "LK10-no-overlays-card-left.json",
-    "violates": [
-      "LK10"
-    ],
-    "why": "片子描述里没有叠加层，cards 里还留着 from 是 overlays 的 two-d.overlay"
+    "violates": ["LK10"],
+    "why": "片子描述里没有叠加层，cards 里还留着 from 是 overlays 的 two-d.overlay",
+    "seed": "check-full.json",
+    "edits": [
+      [["film","overlays"]]
+    ]
   },
   {
     "file": "LK11-shot-entry-missing.json",
-    "violates": [
-      "LK11"
-    ],
-    "why": "锁文件的 shots 里没有镜头 s02"
+    "violates": ["LK11"],
+    "why": "锁文件的 shots 里没有镜头 s02",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","shots","s02"]]
+    ]
   },
   {
     "file": "LK11-extra-shot-entry.json",
-    "violates": [
-      "LK11"
-    ],
-    "why": "锁文件的 shots 里多了 s03，片子描述里没有这个镜头"
+    "violates": ["LK11"],
+    "why": "锁文件的 shots 里多了 s03，片子描述里没有这个镜头",
+    "seed": "check-full.json",
+    "edits": [
+      [["lock","shots","s03"],{"shutterSamples":1}]
+    ]
   },
   {
     "file": "LK12-derived-seed-wrong.json",
-    "violates": [
-      "LK12"
-    ],
-    "why": "镜头 s01 没写 seed，seeds 里填的是 1，照全片种子 1506961694 派生出来是 3984743648"
+    "violates": ["LK12"],
+    "why": "镜头 s01 没写 seed，seeds 里填的是 1，照全片种子 1506961694 派生出来是 3984743648",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["lock","seeds","s01"],1]
+    ]
   },
   {
     "file": "LK13-local-with-image.json",
-    "violates": [
-      "LK13"
-    ],
-    "why": "本机锁带了运行环境镜像的哈希，本机交不出这个值，写了就是编的"
+    "violates": ["LK13"],
+    "why": "本机锁带了运行环境镜像的哈希，本机交不出这个值，写了就是编的",
+    "seed": "minimal.json",
+    "edits": [
+      [["rev"]],
+      [["machine"]],
+      [["issuer"],"local"]
+    ]
   },
   {
     "file": "LK13-server-without-rev.json",
-    "violates": [
-      "LK13"
-    ],
-    "why": "服务器生成的锁没写修订号，认不出它锁的是哪一版片子描述"
+    "violates": ["LK13"],
+    "why": "服务器生成的锁没写修订号，认不出它锁的是哪一版片子描述",
+    "seed": "minimal.json",
+    "edits": [
+      [["rev"]]
+    ]
   },
   {
     "file": "LK14-film-seed-chosen-by-hand.json",
-    "violates": [
-      "LK14"
-    ],
-    "why": "片子描述没写顶层 seed，全片种子却写成了随手挑的 7800（没写种子的镜头也照它派生），不是由片子 id 派生的值，本机和服务器出的随机就对不上"
+    "violates": ["LK14"],
+    "why": "片子描述没写顶层 seed，全片种子却写成了随手挑的 7800（没写种子的镜头也照它派生），不是由片子 id 派生的值，本机和服务器出的随机就对不上",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["lock","seeds"],{"film":7800,"s01":2013376959}]
+    ]
   },
   {
     "file": "LK13-server-without-image.json",
-    "violates": [
-      "LK13"
-    ],
-    "why": "服务器生成的锁，帧源锁条目没写运行环境镜像的哈希，运行环境就没锁住"
+    "violates": ["LK13"],
+    "why": "服务器生成的锁，帧源锁条目没写运行环境镜像的哈希，运行环境就没锁住",
+    "seed": "minimal.json",
+    "edits": [
+      [["sources","blender","image"]]
+    ]
   },
   {
     "file": "LK13-server-without-machine.json",
-    "violates": [
-      "LK13"
-    ],
-    "why": "服务器生成的锁没写出片的机器"
+    "violates": ["LK13"],
+    "why": "服务器生成的锁没写出片的机器",
+    "seed": "minimal.json",
+    "edits": [
+      [["machine"]]
+    ]
   },
   {
     "file": "LK13-local-with-rev.json",
-    "violates": [
-      "LK13"
-    ],
-    "why": "本机锁写了修订号，本机锁不对应任何修订号，写了就是编的"
+    "violates": ["LK13"],
+    "why": "本机锁写了修订号，本机锁不对应任何修订号，写了就是编的",
+    "seed": "minimal-local.json",
+    "edits": [
+      [["rev"],1]
+    ]
   },
   {
     "file": "LK14-film-seed-not-written-one.json",
-    "violates": [
-      "LK14"
-    ],
-    "why": "片子描述顶层写了 seed 42，锁里的全片种子却还是由片子 id 派生的值"
+    "violates": ["LK14"],
+    "why": "片子描述顶层写了 seed 42，锁里的全片种子却还是由片子 id 派生的值",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["film","seed"],42]
+    ]
   },
   {
     "file": "LK10-empty-overlays-card-left.json",
-    "violates": [
-      "LK10"
-    ],
-    "why": "片子描述的 overlays 是空数组，cards 里还留着 from 是 overlays 的 two-d.overlay"
+    "violates": ["LK10"],
+    "why": "片子描述的 overlays 是空数组，cards 里还留着 from 是 overlays 的 two-d.overlay",
+    "seed": "check-full.json",
+    "edits": [
+      [["film","overlays"],[]]
+    ]
   },
   {
     "file": "LK15-chain-key-not-in-view.json",
-    "violates": [
-      "LK15"
-    ],
-    "why": "viewChain 有 agx-base 这条链，view 里只有 agx-mhc：链的键不是 view 的键"
+    "violates": ["LK15"],
+    "why": "viewChain 有 agx-base 这条链，view 里只有 agx-mhc：链的键不是 view 的键",
+    "seed": "view-chain.json",
+    "edits": [
+      [["viewChain"],{"agx-base":[{"file":"luts/agx-base.cube","sha256":"06aa17df39f3d81921f9eb01ea4c3697428687e330b0954a961ed7a10ce973cd"},{"file":"luts/agx-mhc-look.cube","sha256":"20a1303d52ec353316590257516da570d0bd007155dc4f4ee46439c7c37cb8a8"}]}]
+    ]
   },
   {
     "file": "LK15-summary-hash-mismatch.json",
-    "violates": [
-      "LK15"
-    ],
-    "why": "viewChain.agx-mhc 的两个算子调了次序，view.agx-mhc 还是原来那条链的汇总哈希，复算对不上"
+    "violates": ["LK15"],
+    "why": "viewChain.agx-mhc 的两个算子调了次序，view.agx-mhc 还是原来那条链的汇总哈希，复算对不上",
+    "seed": "view-chain.json",
+    "edits": [
+      [["viewChain","agx-mhc"],[{"file":"luts/agx-mhc-look.cube","sha256":"20a1303d52ec353316590257516da570d0bd007155dc4f4ee46439c7c37cb8a8"},{"file":"luts/agx-base.cube","sha256":"06aa17df39f3d81921f9eb01ea4c3697428687e330b0954a961ed7a10ce973cd"}]]
+    ]
   }
 ]
