@@ -568,7 +568,7 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
 
 test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
   // 1) 纯 core/api/（含 changelog 片段与文档）：跳过 render，保留 unit 与 windows
-  const rApi = classifyCiPaths(['core/api/index.mjs', 'core/api/verbs.test.mjs', 'changelog.d/feat-core-api.added.md'], { gitNull: true });
+  const rApi = classifyCiPaths(['core/api/index.mjs', 'core/api/x.test.mjs', 'changelog.d/feat-core-api.added.md'], { gitNull: true });
   assert.equal(rApi.docs_or_site_only, false);
   assert.equal(rApi.pure_backend_only, true);
   assert.equal(rApi.run_render, false);
@@ -576,6 +576,12 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos�
   assert.equal(rApi.run_env_smoke, false);
   assert.equal(rApi.run_rust, false);
   assert.ok(rApi.plan.unit.length >= 1 && rApi.plan.windows.length >= 1);
+
+  // core/api/verbs.test.mjs 被本文件按路径点名引用（ci-plan 按字面量判定跨域读），已登记进 TESTS_READ_BY_OTHERS：改它一律全量
+  const rApiShared = classifyCiPaths(['core/api/verbs.test.mjs'], { gitNull: true });
+  assert.equal(rApiShared.route, null);
+  assert.equal(rApiShared.pure_backend_only, false);
+  assert.equal(rApiShared.run_render, true);
 
   // 2) 纯 core/jobs/：跳过 render，精准命中对应 unit / windows 分片
   const rJobs = classifyCiPaths(['core/jobs/x.mjs', 'AGENTS.md', 'changelog.d/fix-jobs.fixed.md'], { gitNull: true });
@@ -585,8 +591,8 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos�
   assert.equal(rJobs.run_windows, true);
   assert.equal(rJobs.run_env_smoke, false);
   assert.equal(rJobs.run_rust, false);
-  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-rest']);
-  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-rest', 'tests-api-prod']);
+  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-beiming', 'tests-ci', 'tests-rest']);
+  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-beiming', 'tests-rest', 'tests-api-prod']);
 
   // 3) 纯 tests/chaos/ 与 tests/invariants/：跳过 render，精准命中对应 unit / windows 分片
   const rChaos = classifyCiPaths(['tests/chaos/chaos-01.test.mjs'], { gitNull: true });
