@@ -11,15 +11,18 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { MessageChannel, Worker, isMainThread, workerData } from 'node:worker_threads';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AtomicWriteError, atomicWriteJson, isAtomicTempName } from '../../core/foundation/atomic-fs.mjs';
+import { createLogger } from '../../core/foundation/logger.mjs';
 import { isSqliteBusy, openSqliteWalSync, withSqliteTx } from '../../core/foundation/sqlite-runtime.mjs';
 import { createSqliteJobStore } from '../../core/jobs/sqlite-store.mjs';
 import { createLocalExecutor } from '../../core/jobs/local-executor.mjs';
 
 export const BEIMING_TEST_SERIAL = '20 路真实跨 isolate worker_threads 并发与短持锁窗口均零 SQLITE_BUSY 泄露，墙钟上界见测试内断言';
 
+const SELF_PATH = fileURLToPath(import.meta.url);
 const WORKERS = 20;
 const WALL_CLOCK_MS = 30_000;
 
@@ -76,17 +79,19 @@ async function lockWorkerRun(workerDataSpec) {
   try {
     port.postMessage('ready');
     await once(port, 'message');
-    const started = Date.now();
+    // 唤醒后再回传 'engaging' 就绪握手，主线程收到后才开始 lockMs 计时并释放锁，消除高负载 CI 竞态。
+    const started = performance.now();
+    port.postMessage('engaging');
     let leaked = null;
     try {
       await withSqliteTx(handle.db, (db) => {
         db.exec('CREATE TABLE IF NOT EXISTS bm_lock_probe (id INTEGER PRIMARY KEY)');
-        db.prepare('INSERT INTO bm_lock_probe(id) VALUES(?)').run(started);
+        db.prepare('INSERT INTO bm_lock_probe(id) VALUES(?)').run(Date.now());
       });
     } catch (err) {
       leaked = { code: err?.code ?? err?.name, message: err?.message, sqliteBusy: isSqliteBusy(err) };
     }
-    port.postMessage({ elapsed: Date.now() - started, leaked });
+    port.postMessage({ elapsed: performance.now() - started, leaked });
   } finally {
     handle.close();
     port.close();
@@ -117,7 +122,7 @@ test('CHAOS-01 · 20 真实 worker_threads 并发风暴：零 SQLITE_BUSY 泄露
   const indices = Array.from({ length: WORKERS }, (_, i) => i);
   const workers = indices.map((index) => {
     const { port1: port, port2 } = new MessageChannel();
-    const worker = new Worker(new URL(import.meta.url), {
+    const worker = new Worker(SELF_PATH, {
       workerData: { file, workerIndex: index, port: port2 },
       transferList: [port2],
     });
@@ -185,7 +190,7 @@ test('CHAOS-01 · 短持锁窗口：worker 在 BEGIN IMMEDIATE 阻塞期间真�
   const file = path.join(dir, 'lock_probe.sqlite');
 
   const { port1: port, port2 } = new MessageChannel();
-  const worker = new Worker(new URL(import.meta.url), {
+  const worker = new Worker(SELF_PATH, {
     workerData: { file, port: port2, busyTimeoutMs: 5_000, mode: 'lock' },
     transferList: [port2],
   });
@@ -199,18 +204,30 @@ test('CHAOS-01 · 短持锁窗口：worker 在 BEGIN IMMEDIATE 阻塞期间真�
     const holder = openSqliteWalSync(file, { busyTimeoutMs: 200, readOnly: false });
     onCleanup(() => holder.close());
     holder.db.exec('BEGIN IMMEDIATE');
+    let holding = true;
 
-    const started = Date.now();
-    const lockMs = 40;
-    port.postMessage('go');
-    await delay(lockMs);
-    holder.db.exec('ROLLBACK');
+    const started = performance.now();
+    const lockMs = 50;
+    try {
+      port.postMessage('go');
+      const [engaging] = await receive();
+      assert.equal(engaging, 'engaging', '主线程必须收到 worker 就绪握手后再计时释放锁');
+
+      const holdStart = performance.now();
+      await delay(lockMs + 5);
+      while (performance.now() - holdStart < lockMs + 5) await delay(5);
+    } finally {
+      if (holding) {
+        holding = false;
+        holder.db.exec('ROLLBACK');
+      }
+    }
 
     const [result] = await receive();
-    const elapsed = Date.now() - started;
+    const elapsed = performance.now() - started;
     assert.equal(result.leaked, null, `worker 不应泄露 SQLITE_BUSY 错误：${JSON.stringify(result.leaked)}`);
-    assert.ok(result.elapsed >= lockMs, `worker 应至少等待锁窗口 ${lockMs}ms，实际 ${result.elapsed}ms`);
-    assert.ok(elapsed < WALL_CLOCK_MS, `短持锁窗口测试应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
+    assert.ok(result.elapsed >= lockMs, `worker 应至少等待锁窗口 ${lockMs}ms，实际 ${result.elapsed.toFixed(1)}ms`);
+    assert.ok(elapsed < WALL_CLOCK_MS, `短持锁窗口测试应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed.toFixed(1)}ms`);
   } finally {
     port.close();
     await worker.terminate();
@@ -218,6 +235,7 @@ test('CHAOS-01 · 短持锁窗口：worker 在 BEGIN IMMEDIATE 阻塞期间真�
 
   const probe = openSqliteWalSync(file, { readOnly: true, busyTimeoutMs: 200 });
   onCleanup(() => probe.close());
+  assert.equal(probe.db.prepare('SELECT COUNT(*) AS n FROM bm_lock_probe').get().n, 1, '释放锁后 worker 事务必须成功提交');
   assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 });
 
@@ -242,11 +260,16 @@ test('CHAOS-01 · 20 并发原子写风暴：目标内容永不撕裂、0 残余
   assert.deepEqual(await tempResidue(dir), [], '原子写结束后不允许残留临时文件');
 });
 
-test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、0 残余临时文件，故障真实传播后 LocalExecutor 仍能在可写 runDir 落盘 repro/', { timeout: WALL_CLOCK_MS }, async (t) => {
-  const { dir, onCleanup } = await tmp(t);
+test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、0 残余临时文件与 LocalExecutor 可写/不可写 runs 降级', { timeout: WALL_CLOCK_MS }, async (t) => {
+  const readonlySkip = process.platform === 'win32'
+    ? 'Windows 不支持 POSIX chmod(0o555) 目录只读语义，跳过 POSIX 只读父目录子测（目录冲突与不可写 runs 降级在全平台执行）'
+    : process.getuid?.() === 0
+      ? '当前进程以 root (uid=0) 运行，内核绕过 POSIX chmod(0o555) 权限检查，跳过只读父目录子测'
+      : false;
 
-  // 故障一：非 root 的 POSIX 进程在只读父目录中创建文件必须失败。
-  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+  // 故障一：非 root 的 POSIX 进程在只读父目录中创建文件必须失败；不可测环境以显式 skip 诊断，严禁静默跳过。
+  await t.test('POSIX 只读父目录拒绝原子写且 0 残余临时文件', { skip: readonlySkip }, async (st) => {
+    const { dir, onCleanup } = await tmp(st);
     const locked = path.join(dir, 'readonly');
     await fs.mkdir(locked);
     await fs.chmod(locked, 0o555);
@@ -261,39 +284,76 @@ test('CHAOS-01 · 磁盘权限与目录冲突故障：规范 AtomicWriteError、
     });
     assert.deepEqual(await tempResidue(locked), [], '失败路径不允许残留临时文件');
     assert.deepEqual(await fs.readdir(locked), [], '失败路径不允许留下任何文件');
-  }
-
-  // 故障二：所有平台都必须拒绝用文件替换非空目录。
-  const asDir = path.join(dir, 'target-is-a-directory');
-  await fs.mkdir(asDir);
-  const sentinel = path.join(asDir, 'keep.txt');
-  await fs.writeFile(sentinel, 'keep');
-  await assert.rejects(() => atomicWriteJson(asDir, { a: 1 }), (err) => {
-    assert.ok(err instanceof AtomicWriteError, '必须是规范 AtomicWriteError');
-    assert.ok(['EISDIR', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(err.code), `意外的 errno：${err.code}`);
-    return true;
   });
-  assert.equal(await fs.readFile(sentinel, 'utf8'), 'keep', '目录冲突后必须保留哨兵文件');
-  assert.deepEqual(await tempResidue(dir), [], '失败路径不允许残留临时文件');
 
-  // 故障之后：LocalExecutor 捕获渲染故障，在可写的 runDir 里照常落盘 runs/<runId>/repro/。
-  const outDir = path.join(dir, 'out');
-  const backends = new Map([['page', { deviceClass: 'cpu', async open() { throw new Error('注入的渲染故障'); } }]]);
-  const executor = createLocalExecutor({ backends, concurrency: 2 });
-  const plan = { id: 'plan_chaos', lockHash: null, shots: [{ id: 's01', in: 0, out: 4, backend: 'page' }] };
+  // 故障二：全平台拒绝用文件替换非空目录，保留原哨兵文件且 0 残余临时文件。
+  await t.test('全平台目录冲突：拒绝用文件覆盖非空目录且 0 残余临时文件', async (st) => {
+    const { dir } = await tmp(st);
+    const asDir = path.join(dir, 'target-is-a-directory');
+    await fs.mkdir(asDir);
+    const sentinel = path.join(asDir, 'keep.txt');
+    await fs.writeFile(sentinel, 'keep');
+    await assert.rejects(() => atomicWriteJson(asDir, { a: 1 }), (err) => {
+      assert.ok(err instanceof AtomicWriteError, '必须是规范 AtomicWriteError');
+      assert.ok(['EISDIR', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(err.code), `意外的 errno：${err.code}`);
+      return true;
+    });
+    assert.equal(await fs.readFile(sentinel, 'utf8'), 'keep', '目录冲突后必须保留哨兵文件');
+    assert.deepEqual(await tempResidue(dir), [], '失败路径不允许残留临时文件');
+  });
 
-  const started = Date.now();
-  await assert.rejects(() => executor.execute(plan, { outDir }), /注入的渲染故障/);
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < WALL_CLOCK_MS, `LocalExecutor 故障降级应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
+  // 故障三：LocalExecutor 捕获渲染故障，在可写 runDir 完整落盘 runs/<runId>/repro/。
+  await t.test('LocalExecutor 故障后在可写 runDir 完整落盘 repro/', async (st) => {
+    const { dir } = await tmp(st);
+    const outDir = path.join(dir, 'out');
+    const logs = [];
+    const logger = createLogger({ sink: { write(line) { logs.push(JSON.parse(line)); } } });
+    const backends = new Map([['page', { deviceClass: 'cpu', async open() { throw new Error('注入的渲染故障'); } }]]);
+    const executor = createLocalExecutor({ backends, concurrency: 2, logger });
+    const plan = { id: 'plan_chaos', lockHash: null, shots: [{ id: 's01', in: 0, out: 4, backend: 'page' }] };
 
-  const runs = await fs.readdir(path.join(outDir, 'runs'));
-  assert.equal(runs.length, 1, '一次失败的执行恰好留下一个 run');
-  const reproDir = path.join(outDir, 'runs', runs[0], 'repro');
-  assert.deepEqual((await fs.readdir(reproDir)).sort(), ['env.json', 'ir.json', 'lock.json', 'repro.sh', 'stderr.tail', 'trace.ndjson']);
-  const script = await fs.readFile(path.join(reproDir, 'repro.sh'), 'utf8');
-  assert.match(script, /^#!\/bin\/sh\n/);
-  assert.match(script, /exec 'node' 'core\/jobs\/local-executor\.mjs' '--run-id' '/);
-  assert.deepEqual(await tempResidue(outDir), []);
+    const started = Date.now();
+    await assert.rejects(() => executor.execute(plan, { outDir }), /注入的渲染故障/);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < WALL_CLOCK_MS, `LocalExecutor 故障降级应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
+
+    const runs = await fs.readdir(path.join(outDir, 'runs'));
+    assert.equal(runs.length, 1, '一次失败的执行恰好留下一个 run');
+    const reproDir = path.join(outDir, 'runs', runs[0], 'repro');
+    assert.deepEqual((await fs.readdir(reproDir)).sort(), ['env.json', 'ir.json', 'lock.json', 'repro.sh', 'stderr.tail', 'trace.ndjson']);
+    const script = await fs.readFile(path.join(reproDir, 'repro.sh'), 'utf8');
+    assert.match(script, /^#!\/bin\/sh\n/);
+    assert.match(script, /exec 'node' 'core\/jobs\/local-executor\.mjs' '--run-id' '/);
+    assert.equal(logs.some((entry) => entry.code === 'REPRO_BUNDLE_FAILED'), false, '可写 runDir 不应触发 REPRO_BUNDLE_FAILED');
+    assert.deepEqual(await tempResidue(outDir), []);
+  });
+
+  // 故障四：全平台实证 LocalExecutor 面对不可写 runs 路径（预先建为普通文件）时的真实降级：
+  // writeReproBundle 失败后记录 REPRO_BUNDLE_FAILED，且原始渲染错误原样传播绝不被吞没。
+  await t.test('全平台 LocalExecutor 不可写 runs 降级：记录 REPRO_BUNDLE_FAILED 且原错误不被吞没', async (st) => {
+    const { dir } = await tmp(st);
+    const outDir = path.join(dir, 'out-unwritable-runs');
+    await fs.mkdir(outDir, { recursive: true });
+    const runsBlocker = path.join(outDir, 'runs');
+    await fs.writeFile(runsBlocker, 'blocker-file');
+
+    const logs = [];
+    const logger = createLogger({ sink: { write(line) { logs.push(JSON.parse(line)); } } });
+    const rootCause = Object.assign(new Error('注入的渲染原错误'), { code: 'INJECTED_RENDER_FAULT' });
+    const backends = new Map([['page', { deviceClass: 'cpu', async open() { throw rootCause; } }]]);
+    const executor = createLocalExecutor({ backends, concurrency: 1, logger });
+    const plan = { id: 'plan_unwritable_runs', lockHash: null, shots: [{ id: 's01', in: 0, out: 4, backend: 'page' }] };
+
+    const started = Date.now();
+    await assert.rejects(() => executor.execute(plan, { outDir }), (err) => err === rootCause);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < WALL_CLOCK_MS, `不可写 runs 降级应在 ${WALL_CLOCK_MS}ms 内完成，实际 ${elapsed}ms`);
+
+    const reproFailed = logs.find((entry) => entry.level === 'error' && entry.stage === 'jobs' && entry.code === 'REPRO_BUNDLE_FAILED');
+    assert.ok(reproFailed, `writeReproBundle 失败时必须记录 REPRO_BUNDLE_FAILED，实际日志：${JSON.stringify(logs)}`);
+    assert.ok(logs.some((entry) => entry.level === 'error' && entry.code === 'INJECTED_RENDER_FAULT'), '原始渲染故障必须同样记录到结构化日志');
+    assert.equal(await fs.readFile(runsBlocker, 'utf8'), 'blocker-file', '占位的 runs 普通文件不得被覆盖或破坏');
+    assert.deepEqual(await tempResidue(outDir), [], '降级路径不允许残留临时文件');
+  });
 });
 }

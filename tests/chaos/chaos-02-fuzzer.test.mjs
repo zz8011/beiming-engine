@@ -6,12 +6,13 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CoreError } from '../../core/kernel/errors.mjs';
 import { compileFilmIR, resolveEvents } from '../../core/kernel/film-ir.mjs';
-import { alphaOver } from '../../core/comp/alpha-over.mjs';
+import { alphaOver, alphaOverToSrgb8 } from '../../core/comp/alpha-over.mjs';
 import { rawVideoInputArgs } from '../../core/comp/stream-mux.mjs';
 import { atomicWriteJson, isAtomicTempName } from '../../core/foundation/atomic-fs.mjs';
 import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
@@ -55,24 +56,73 @@ test('CHAOS-02 · 极端帧数：1 与 1000000 确定性展开不爆内存，0 /
   }
 });
 
-test('CHAOS-02 · 奇数与非法分辨率：奇数尺寸默认走 SIMD128 热路径并与标量逐元素一致，非正尺寸必拒收', () => {
+// 确定性非均匀梯度 RGBA 预乘像素：避免常量缓冲掩盖 SIMD128 通道错位或奇数尾像素截断。
+function makeGradientBuffers(width, height) {
+  const pixels = width * height;
+  const base = new Float32Array(pixels * 4);
+  const layer = new Float32Array(pixels * 4);
+  const invW = width > 1 ? 1 / (width - 1) : 1;
+  const invH = height > 1 ? 1 / (height - 1) : 1;
+  for (let y = 0; y < height; y += 1) {
+    const ty = y * invH;
+    for (let x = 0; x < width; x += 1) {
+      const tx = x * invW;
+      const idx = (y * width + x) * 4;
+      const ba = 0.1 + 0.9 * (tx * 0.6 + ty * 0.4);
+      const la = ((x * 37 + y * 17 + 13) % 101) / 100;
+      base[idx] = ba * tx;
+      base[idx + 1] = ba * ty;
+      base[idx + 2] = ba * (1 - tx * 0.5);
+      base[idx + 3] = ba;
+      layer[idx] = la * (1 - ty);
+      layer[idx + 1] = la * ((tx + ty) * 0.5);
+      layer[idx + 2] = la * tx;
+      layer[idx + 3] = la;
+    }
+  }
+  return { base, layer };
+}
+
+test('CHAOS-02 · 奇数与非法分辨率：奇数尺寸非均匀梯度走 SIMD128（alphaOver + alphaOverToSrgb8）并与标量逐元素一致，非正尺寸必拒收', () => {
   const odd = [[1, 1], [3, 5], [1921, 1081]];
   for (const [width, height] of odd) {
     // 编译器按契约只收正偶数像素：奇数尺寸在这里就要被规范拒绝。
     assert.throws(() => compileFilmIR(spec({ output: { size: [width, height], fps: '24/1', frames: 24 } })),
       (err) => assertCanonical(err, `/output/size/${width % 2 ? 0 : 1}`), `${width}x${height} 必须被编译器拒收`);
-    // 合成层：奇数尺寸是合法像素数，默认走 SIMD128 热路径，与标量参考实现逐元素一致。
+    // 合成层：奇数尺寸使用非均匀梯度像素，分别对拍 alphaOver 与 alphaOverToSrgb8 的 SIMD128 热路径和标量参考实现。
     const pixels = width * height;
-    const base = new Float32Array(pixels * 4).fill(0.5);
-    const layer = new Float32Array(pixels * 4).fill(0.25);
+    const { base, layer } = makeGradientBuffers(width, height);
     const simdOut = alphaOver(base, layer, new Float32Array(pixels * 4));
     const scalarOut = alphaOver(base, layer, new Float32Array(pixels * 4), { simd: false });
     assert.equal(simdOut.length, pixels * 4);
     assert.equal(scalarOut.length, pixels * 4);
-    assert.ok(simdOut.every(Number.isFinite), `${width}x${height} 的 SIMD 输出必须全部有限`);
-    assert.ok(scalarOut.every(Number.isFinite), `${width}x${height} 的标量输出必须全部有限`);
+    let maxDiff = 0;
+    let worstIdx = -1;
     for (let i = 0; i < simdOut.length; i += 1) {
-      assert.ok(Math.abs(simdOut[i] - scalarOut[i]) <= 1e-6, `${width}x${height} 第 ${i} 通道 SIMD ${simdOut[i]} 与标量 ${scalarOut[i]} 偏差超过 1e-6`);
+      const sv = simdOut[i];
+      const rv = scalarOut[i];
+      if (!Number.isFinite(sv) || !Number.isFinite(rv)) {
+        assert.fail(`${width}x${height} 第 ${i} 通道出现非有限值：SIMD=${sv}, 标量=${rv}`);
+      }
+      const diff = Math.abs(sv - rv);
+      if (diff > maxDiff) { maxDiff = diff; worstIdx = i; }
+    }
+    assert.ok(maxDiff <= 1e-6, `${width}x${height} 第 ${worstIdx} 通道 alphaOver SIMD 与标量偏差 ${maxDiff} 超过 1e-6`);
+
+    const simdSrgb = alphaOverToSrgb8(base, layer, new Uint8Array(pixels * 4));
+    const scalarSrgb = alphaOverToSrgb8(base, layer, new Uint8Array(pixels * 4), { simd: false });
+    assert.equal(simdSrgb.length, pixels * 4);
+    assert.equal(scalarSrgb.length, pixels * 4);
+    for (let i = 0; i < simdSrgb.length; i += 1) {
+      if (simdSrgb[i] !== scalarSrgb[i]) {
+        assert.fail(`${width}x${height} alphaOverToSrgb8 第 ${i} 字节 SIMD=${simdSrgb[i]} 与标量=${scalarSrgb[i]} 不一致`);
+      }
+    }
+    if (pixels > 1) {
+      const last = (pixels - 1) * 4;
+      const linearDiffers = [0, 1, 2, 3].some((c) => simdOut[c] !== simdOut[last + c]);
+      const srgbDiffers = [0, 1, 2, 3].some((c) => simdSrgb[c] !== simdSrgb[last + c]);
+      assert.ok(linearDiffers && srgbDiffers, `${width}x${height} 梯度输出必须是非均匀的`);
     }
     // 流式封装参数：奇数尺寸对 rgb24 合法，对 yuv420p 必须拒收。
     assert.equal(rawVideoInputArgs({ width, height, fps: '24/1', pixFmt: 'rgb24' }).length > 0, true);
@@ -114,7 +164,8 @@ test('CHAOS-02 · 中文 / 空格 / 特殊字符路径：原子写、SQLite WAL�
     argv: ['node', 'core/jobs/local-executor.mjs', '--run-id', 'run_数据'], cwd,
   });
   assert.equal(bundle.dir, path.join(runDir, 'repro'));
-  const script = await fs.readFile(path.join(bundle.dir, 'repro.sh'), 'utf8');
+  const reproScriptPath = path.join(bundle.dir, 'repro.sh');
+  const script = await fs.readFile(reproScriptPath, 'utf8');
   // 脚本从 repro/ 出发回到仓库根（rootUp 默认 '../..'，加上 repro/ 自身一层 = '../../..'），再进入记录的工作目录。
   assert.ok(script.includes(shellQuote(path.posix.join('../../..', cwd))), '工作目录必须完整出现在单引号字面量里，不能被截断');
   assert.ok(script.includes("exec 'node' 'core/jobs/local-executor.mjs' '--run-id' 'run_数据'"), 'argv 必须逐项 shell-quote');
@@ -122,6 +173,14 @@ test('CHAOS-02 · 中文 / 空格 / 特殊字符路径：原子写、SQLite WAL�
   assert.ok(script.includes("'$;"), '单引号、美元符、分号必须完整出现在 shell-quote 内');
   assert.ok(!script.includes('\u0000'));
   assert.deepEqual((await fs.readdir(runDir)).filter(isAtomicTempName), []);
+
+  await t.test('POSIX 下生成的 repro.sh 通过 sh -n 语法校验', {
+    skip: process.platform === 'win32' ? 'Windows 无 POSIX sh -n 环境' : false,
+  }, () => {
+    const syntax = spawnSync('sh', ['-n', reproScriptPath], { encoding: 'utf8', windowsHide: true });
+    assert.equal(syntax.error, undefined, `无法调用 sh -n：${syntax.error?.message}`);
+    assert.equal(syntax.status, 0, `repro.sh 未通过 sh -n 语法校验：${syntax.stderr}`);
+  });
 });
 
 test('CHAOS-02 · 截断 / 损坏 / 非 48 kHz WAV 与极端母带输入：安全检测拒绝，母带 Fail-Fast 且不爆增益', () => {
