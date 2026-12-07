@@ -57,6 +57,11 @@ from engine.audio import scorecache as SC  # noqa: E402
 import design as D  # noqa: E402
 import score  # noqa: E402  只取配乐的时间表（CUE_TIMES / LEVEL_WIN）；--score 时才真的渲染
 
+_READY_FILE = os.environ.get('BEIMING_MIX_READY_FILE', '').strip()
+if _READY_FILE:   # 测试就绪信号：信号处理器与顶层导入（含 C 扩展）都就位后落一个文件；正常构建不设、不受影响
+    with open(_READY_FILE, 'w', encoding='utf-8') as _f:
+        _f.write('ready\n')
+
 if ARGS.real_sfx:
     L.use(os.path.join(HERE, 'sfx_manifest.json'), os.path.join(HERE, 'samples', 'sfx'))
 

@@ -2,23 +2,21 @@
 """engine/audio 的回归测试（只用合成信号和临时文件，不需要采样库）。
 
 用法（仓库根）：python -m unittest engine.audio.test_audio
-需要 numpy / scipy / numba / soundfile / soxr / pillow；用到 ffmpeg 的几条在找不到 ffmpeg 时跳过。
+需要 numpy / scipy / soundfile / soxr；示波图那几条要 pillow；用到 ffmpeg 的几条在找不到 ffmpeg 时跳过。
 """
+import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
 from unittest import mock
 
-# numba 的 cache=True 会把编译缓存写进 engine/audio/__pycache__：import dsp 之前把缓存目录指到系统临时目录，
-# 与 audio/test_check.py、audio/test_timeline.py 的做法一致
-os.environ.setdefault('NUMBA_CACHE_DIR', os.path.join(tempfile.gettempdir(), 'beiming-numba-cache'))
-
 import numpy as np
 
-from engine.audio import meter, mixing, sampler, scope
+from engine.audio import dsp, meter, mixing, sampler, scope, stream
 from engine.audio.dsp import SR, N, undb, tp_limit
 
 HAS_FFMPEG = shutil.which('ffmpeg') is not None
@@ -274,10 +272,11 @@ class TestScopeFont(unittest.TestCase):
     """R58：没有中文字体、Pillow 又早于 10.1（load_default 不收字号）时不崩；BEIMING_CJK_FONT 能指定字体"""
 
     def test_fallback_without_size_parameter(self):
+        from PIL import ImageFont
         def old_load_default():          # Pillow 10.0.x 的签名
             return 'default-font'
         with mock.patch.object(scope, 'FONT_CANDS', []), mock.patch.dict(os.environ, {'BEIMING_CJK_FONT': ''}), \
-                mock.patch.object(scope.ImageFont, 'load_default', old_load_default), \
+                mock.patch.object(ImageFont, 'load_default', old_load_default), \
                 mock.patch.object(scope, '_WARNED', [1], create=True):
             self.assertEqual(scope.font(24), 'default-font')
 
@@ -289,6 +288,193 @@ class TestScopeFont(unittest.TestCase):
             self.skipTest('本机没有可用的中文字体文件')
         with mock.patch.object(scope, 'FONT_CANDS', []), mock.patch.dict(os.environ, {'BEIMING_CJK_FONT': cand}):
             self.assertEqual(scope.font(24).path, cand)
+
+
+# ———— 去 numba 核的标量参考（纯 Python 逐项，运算顺序与原 numba 版一致） ————
+
+def _ref_svf(x, fc, q, mode, sr):
+    y, ic1, ic2 = [], 0.0, 0.0
+    for i in range(len(x)):
+        f = max(min(float(fc[i]), 0.45 * sr), 5.0)
+        g = math.tan(math.pi * f / sr)
+        k = 1.0 / float(q[i])
+        a1 = 1.0 / (1.0 + g * (g + k)); a2 = g * a1; a3 = g * a2
+        v3 = float(x[i]) - ic2
+        v1 = a1 * ic1 + a2 * v3
+        v2 = ic2 + a2 * ic1 + a3 * v3
+        ic1, ic2 = 2.0 * v1 - ic1, 2.0 * v2 - ic2
+        y.append(v2 if mode == 0 else k * v1 if mode == 1 else float(x[i]) - k * v1 - v2)
+    return np.asarray(y, dtype=float)
+
+
+def _ref_hermite(x, d):
+    n = len(x); y = np.zeros(n)
+    for i in range(n):
+        p = i - d
+        if p < 0.0 or p >= n:
+            continue
+        if p >= n - 1:
+            y[i] = x[n - 1]; continue
+        k = int(math.floor(p)); f = p - k
+        x0, x1 = x[max(k - 1, 0)], x[k]
+        x2, x3 = x[min(k + 1, n - 1)], x[min(k + 2, n - 1)]
+        c1 = 0.5 * (x2 - x0)
+        c2 = x0 - 2.5 * x1 + 2.0 * x2 - 0.5 * x3
+        c3 = 0.5 * (x3 - x0) + 1.5 * (x1 - x2)
+        y[i] = ((c3 * f + c2) * f + c1) * f + x1
+    return y
+
+
+def _ref_follow(x, att, rel):
+    e, y = 0.0, []
+    for v in x:
+        c = att if v > e else rel
+        e = c * e + (1 - c) * float(v)
+        y.append(e)
+    return np.asarray(y, dtype=float)
+
+
+def _ref_release(g, a, v0=1.0):
+    v, y = v0, []
+    for gi in g:
+        v = float(gi) if gi < v else a * v + (1 - a) * float(gi)
+        y.append(v)
+    return np.asarray(y, dtype=float), v
+
+
+def _ref_raw(lvl, thr, slope, knee):
+    over = lvl - thr
+    if knee > 1e-6:
+        if over <= -knee / 2:
+            return 0.0
+        if over >= knee / 2:
+            return slope * over
+        d = over + knee / 2
+        return slope * d * d * (1.0 / (2.0 * knee))
+    return slope * over if over > 0.0 else 0.0
+
+
+class TestPilLazyImport(unittest.TestCase):
+    """击杀 M2 变异（scope 顶层 import PIL 回潮）必红：核心模块导入不触发 Pillow；屏蔽 PIL 时绘图入口抛清晰 ImportError"""
+    ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def _py(self, code):
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, cwd=self.ROOT, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-1200:])
+
+    def test_core_imports_do_not_load_pil(self):
+        self._py('import sys\n'
+                 'from engine.audio import dsp, stream, mixing, meter, scope\n'
+                 "assert 'PIL' not in sys.modules, [m for m in sys.modules if m.startswith('PIL')]\n")
+
+    def test_drawing_entry_without_pil_raises_clear_importerror(self):
+        self._py('import sys\n'
+                 'class NoPIL:\n'
+                 '    def find_spec(self, name, path=None, target=None):\n'
+                 "        if name == 'PIL' or name.startswith('PIL.'): raise ImportError('PIL blocked')\n"
+                 'sys.meta_path.insert(0, NoPIL())\n'
+                 'import numpy as np\n'
+                 'from engine.audio import scope\n'
+                 "assert 'PIL' not in sys.modules\n"
+                 'try:\n'
+                 '    scope.waveform(np.zeros((4800, 2)), 0.0, 0.1, 64, 32)\n'
+                 'except ImportError as e:\n'
+                 "    assert 'Pillow' in str(e), str(e)\n"
+                 'else:\n'
+                 "    raise AssertionError('缺 Pillow 时绘图入口没有抛 ImportError')\n")
+
+
+class TestNumbaFreeKernels(unittest.TestCase):
+    """去 numba 的 8 个数值核与标量参考一致（<= 1e-13）：n=0/1、_delay_line 边界、Hermite c1 斜率（M3 变异 c1=0 必红）、
+    knee_db=0、非零初态分块接缝都在断言里"""
+
+    def close(self, a, b, msg=''):
+        np.testing.assert_allclose(np.asarray(a, dtype=float), np.asarray(b, dtype=float), rtol=1e-13, atol=1e-13, err_msg=msg)
+
+    def test_svf_matches_scalar_reference(self):
+        r = np.random.default_rng(7)
+        x = r.normal(size=257)
+        fc = np.clip(r.normal(1200, 900, 257), 1.0, 30000.0)   # 含 <5 与 >0.45*SR 的越界值，考钳位
+        q = r.uniform(0.3, 2.0, 257)
+        for mode, name in ((0, 'lp'), (1, 'bp'), (2, 'hp')):
+            self.close(dsp.svf(x, fc, q, name), _ref_svf(x, fc, q, mode, float(SR)), name)
+        for n in (0, 1):
+            self.close(dsp.svf(x[:n], 1000.0), _ref_svf(x[:n], np.full(n, 1000.0), np.full(n, 0.707), 1, float(SR)), f'n={n}')
+
+    def test_delay_line_ramp_kills_c1_mutation(self):
+        # 线性斜坡上 Hermite 应精确重建线性函数（c2=c3=0，斜率全由 c1 承担）；c1 置 0 退化成阶梯，这条必红
+        x = np.arange(200) * 0.1
+        y = dsp._delay_line(x, 2.3)
+        want = (np.arange(200) - 2.3) * 0.1
+        self.close(y[:3], np.zeros(3))
+        self.close(y[4:], want[4:], 'Hermite c1 斜率')   # i=3（k=0）的 x0 被钳位到 x[0]，属边界行为，由参考对照测试覆盖
+
+    def test_delay_line_boundaries_and_reference(self):
+        x = np.random.default_rng(11).normal(size=64)
+        for d in (0.0, 0.5, 3.25, 63.5, 64.0, 70.0):
+            self.close(dsp._delay_line(x, d), _ref_hermite(x, d), f'delay={d}')
+        self.close(dsp._delay_line(np.array([0.7]), 0.0), [0.7])          # n=1
+        self.assertEqual(dsp._delay_line(np.zeros(0), 1.5).shape, (0,))   # n=0
+
+    def test_follow_release_match_reference(self):
+        r = np.random.default_rng(3)
+        p = np.abs(r.normal(size=300)) * 0.5
+        att, rel = np.exp(-1 / (0.012 * SR)), np.exp(-1 / (0.18 * SR))    # np.float64 标量：考入口 float 强转
+        self.close(dsp._follow(p, att, rel), _ref_follow(p, float(att), float(rel)))
+        g = r.uniform(0.2, 1.0, 300)
+        a = np.exp(-1 / (0.1 * SR))
+        self.close(dsp._release(g, a), _ref_release(g, float(a))[0])
+        y, v = stream._release_from(g, a, 0.6)
+        ref, rv = _ref_release(g, float(a), 0.6)
+        self.close(y, ref); self.assertAlmostEqual(v, rv, delta=1e-13)
+        self.assertEqual(dsp._follow(np.zeros(0), att, rel).shape, (0,))
+        self.close(dsp._follow(p[:1], att, rel), _ref_follow(p[:1], float(att), float(rel)))
+        self.close(dsp._release(g[:1], a), _ref_release(g[:1], float(a))[0])
+
+    def test_det_pow_chunk_seams_nonzero_state(self):
+        sc = np.abs(np.random.default_rng(5).normal(size=500)) * 0.3
+        a_det = float(np.exp(-1 / (0.004 * SR)))
+        ref, st = [], 0.02
+        for v in sc:
+            st = a_det * st + (1 - a_det) * float(v)
+            ref.append(st)
+        y1, s1 = stream._det_pow_chunk(sc[:200], a_det, 0.02)
+        y2, s2 = stream._det_pow_chunk(sc[200:], a_det, s1)
+        self.close(np.concatenate([y1, y2]), ref, '非零初态分块接缝')
+        self.assertAlmostEqual(s2, ref[-1], delta=1e-13)
+        e, s0 = stream._det_pow_chunk(np.zeros(0), a_det, 0.7)
+        self.assertEqual((e.shape, s0), ((0,), 0.7))
+
+    def test_glue_env_chunk_reference_knee_and_seams(self):
+        sc = np.abs(np.random.default_rng(9).normal(size=400)) * 0.4
+        a_det = float(np.exp(-1 / (0.004 * SR)))
+        a_att = float(np.exp(-1 / (0.010 * SR)))
+        a_rel = float(np.exp(-1 / (0.25 * SR)))
+        for knee in (6.0, 0.0):
+            det, env, ref = 0.03, 1.5, []
+            for v in sc:
+                det = a_det * det + (1 - a_det) * float(v)
+                raw = _ref_raw(10.0 * math.log10(det + 1e-24), -20.0, 0.5, knee)
+                env = a_att * env + (1 - a_att) * raw if raw > env else a_rel * env + (1 - a_rel) * raw
+                ref.append(min(env, 4.0))
+            g1, d1, e1 = stream._glue_env_chunk(sc[:150], -20.0, 0.5, knee, 4.0, a_det, a_att, a_rel, 0.03, 1.5)
+            g2, d2, e2 = stream._glue_env_chunk(sc[150:], -20.0, 0.5, knee, 4.0, a_det, a_att, a_rel, d1, e1)
+            self.close(np.concatenate([g1, g2]), ref, f'knee={knee} 非零初态分块接缝')
+            self.assertAlmostEqual(e2, env, delta=1e-13)
+        g0, d0, e0 = stream._glue_env_chunk(np.zeros(0), -20.0, 0.5, 6.0, 4.0, a_det, a_att, a_rel, 0.9, 2.0)
+        self.assertEqual((g0.shape, d0, e0), ((0,), 0.9, 2.0))
+
+    def test_max_gr_from_lvl_reference(self):
+        lvl = np.random.default_rng(13).uniform(-40.0, 0.0, 600)
+        a_att, a_rel = 0.9, 0.995
+        for knee in (6.0, 0.0):
+            env, mx = 0.0, 0.0
+            for l in lvl:
+                raw = _ref_raw(float(l), -18.0, 0.6, knee)
+                env = a_att * env + (1 - a_att) * raw if raw > env else a_rel * env + (1 - a_rel) * raw
+                mx = max(mx, env)
+            self.assertAlmostEqual(stream._max_gr_from_lvl(lvl, -18.0, 0.6, knee, a_att, a_rel), mx, delta=1e-13)
+        self.assertEqual(stream._max_gr_from_lvl(np.zeros(0), -18.0, 0.6, 6.0, a_att, a_rel), 0.0)
 
 
 if __name__ == '__main__':

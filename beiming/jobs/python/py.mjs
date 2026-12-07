@@ -33,7 +33,7 @@ const HELP = `北冥仓库 · 统一的 Python 入口
 用法：
   node beiming/jobs/python/py.mjs <python 参数…>      用仓库选定的解释器运行，例如：
       node beiming/jobs/python/py.mjs tools/casebook.py list
-      node beiming/jobs/python/py.mjs -c "import numpy, scipy, numba, soundfile, soxr"
+      node beiming/jobs/python/py.mjs -c "import numpy, scipy, soundfile, soxr"
       node beiming/jobs/python/py.mjs -m engine.audio.cuecheck --help
   node beiming/jobs/python/py.mjs --which [--json]    只显示选中的解释器与查找过程（每个候选只运行一次版本探测）
   node beiming/jobs/python/py.mjs --help              本说明

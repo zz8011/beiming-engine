@@ -278,11 +278,6 @@ export async function checkPython(root, spec, { env = process.env, imports = tru
     out.push(mk(`python.optional.${o.module}`, `可选 Python 包 ${o.module}`, { status: res.optional[o.module] ? 'pass' : 'info', required: false,
       found: res.optional[o.module] ? '已安装' : '未安装', expected: o.purpose, fix: res.optional[o.module] ? null : `需要时：uv pip install --python "${py.executable || py.cmd}" ${o.module}` }));
   }
-  const cacheDir = env.NUMBA_CACHE_DIR || path.join(root, 'engine', 'audio');
-  let writable = true;
-  try { fs.accessSync(fs.existsSync(cacheDir) ? cacheDir : path.dirname(cacheDir), fs.constants.W_OK); } catch { writable = false; }
-  out.push(mk('python.numba-cache', 'numba 编译缓存目录可写', { status: writable ? 'pass' : 'warn', required: false, found: cacheDir,
-    fix: writable ? null : '设 NUMBA_CACHE_DIR=<可写目录>；不设时每次运行都要重新编译', detail: env.NUMBA_CACHE_DIR ? '来自 NUMBA_CACHE_DIR' : 'engine/audio/dsp.py 用 @njit(cache=True)，缓存写在 engine/audio/__pycache__' }));
   return { checks: out, py };
 }
 

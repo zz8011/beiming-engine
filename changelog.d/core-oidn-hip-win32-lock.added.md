@@ -1,1 +1,0 @@
-- 核心路径追踪内核与 OIDN 对拍链新增 AMD HIP 降噪设备（`OidnDevice::Hip`、`--denoise-device hip`、`oidn-parity.mjs --device hip`）及 `win32-x64` Blender 5.2.3（OIDN 2.5.0）9 个 `blender.shared` 动态库 SHA-256 锁定与 `verifyOidnLibs` 跨平台校验，对既有作品画面无影响。

@@ -1,1 +1,0 @@
-- 修复 `tests/audio/test_audio_foundry.py` 的 `test_serve_idle_unloads_then_respawns_on_demand` 在并行 CI 负载下偶发失败：原来 `gen` 请求完成后再单独排入 `status` 请求，两者之间隔久了会被一次合法的空闲卸载收掉子进程；现在两条请求连着排进队列，并按 `id` 取 `status` 的应答，空闲超时 `0.6` 秒与各项断言不变，对作品画面与混音无影响。

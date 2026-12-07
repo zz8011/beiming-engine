@@ -1,3 +1,0 @@
-- 新增根目录 `orca.yaml` 与 `.worktreeinclude` 工作树共享配置，支持在多工作树环境下共享 `node_modules`、`.venv`、`.cache` 目录并自动复制本地忽略的环境配置文件；同步调整 `.gitignore` 中的 `.venv`、`.cache` 规则（去掉尾部斜杠，与 `node_modules` 一致），确保软链共享时 `git status` 保持洁净。
-- 新增跨平台工作树归档清理脚本 `tools/env/worktree-archive.mjs`（支持 `--root`、`--dry-run`、`--json`、`--help`），仅在工作区根目录内安全清理可再生的 `out`、`_previews`、`_site` 目录，严格跳过符号链接/目录联接并保留 `films/` 与共享依赖目录；`--root` 不存在、不是目录或无法访问（含路径中间一段是普通文件）时一律以退出码 `2` 的用法错误拒绝。
-- 加固 `tools/env/setup.mjs` 对共享符号链接（含悬空符号链接）`.venv` 与 `node_modules` 的只读保护：一致时保持幂等跳过，不一致、目标缺失或传入 `--recreate-venv` 时以退出码 `3`（`linked-venv` / `linked-node-modules`）明确拒绝改动。

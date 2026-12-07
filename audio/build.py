@@ -31,7 +31,7 @@ MIX_WAV = os.path.abspath(_ENV_OUT) if _ENV_OUT else os.path.join(ROOT, 'out', '
 _CK = os.path.join(os.path.dirname(MIX_WAV), 'check') if _ENV_OUT else os.path.join(HERE, 'check')
 REPORT = os.path.join(_CK, 'report.json')
 QA = os.path.join(_CK, 'qa.json')
-DEPS = ('numpy', 'scipy', 'soundfile', 'numba', 'soxr', 'PIL')
+DEPS = ('numpy', 'scipy', 'soundfile', 'soxr', 'PIL')
 
 
 def make_parser():

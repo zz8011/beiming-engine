@@ -1,3 +1,0 @@
-- 修复 `beiming/api/pipeline.mjs` 在计算镜头帧缓存键时仅按帧源名称字符串跳过 `executorDigest` 的问题，改为核对内建 `three` / `blender` 驱动身份，使依赖注入的同名替身驱动必须纳入 `executorDigest` 隔离 `.shot-cache`。
-- 修复 `beiming/api/work.mjs` 在 `q.runJob()` 同步抛错或返回 rejected Promise 以及 `submitDelegate` 在首笔 `save()` 之前抛错时内存 `admissions` 映射条目未释放的问题，并调整 `submitDelegate` 终态落盘与账本写入顺序，杜绝首次 `finish()` 瞬时失败且兜底 `finish('failed')` 成功时出现 `ledger.jsonl=succeeded` 与 `job.json=failed` 的状态分裂。
-- 修复 `beiming/api/server.mjs` 与 `beiming/api/work.mjs` 在 `beforeEnqueue` 钩子补丁合并后及 `planOf` 中未复核 `shots` / `frames` 数组与非负整数类型的问题，非法值统一 fail-closed 报 `contract.bad-value`（HTTP 422）不入队；并收紧 `mirrorToQueue` 外部队列驱动错误出站映射白名单，仅返回安全已登记错误码与固定脱敏文案，避免泄露外部驱动原文 `message` / `hint` / `data`。

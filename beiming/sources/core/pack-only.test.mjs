@@ -138,10 +138,10 @@ test('帧源起常驻进程一律带 --pack-only；packError 把违规的错误�
   assert.match(e.message, /场景包 serve：.*纯数据模式/);
 });
 
-test('特性声明：script-runtime 是默认特性，脚本引擎与 base64 都只挂在它下面；oidn 的两行原样；脚本模块挂在特性门后', () => {
+test('特性声明：默认构建是纯数据（default = []），脚本引擎与 base64 都只挂在可选特性 script-runtime 下；oidn 的两行原样；脚本模块挂在特性门后', () => {
   const cargo = read('path', 'Cargo.toml');
   for (const line of [
-    'default = ["script-runtime"]',
+    'default = []',
     'script-runtime = ["dep:rquickjs", "dep:base64"]',
     'rquickjs = { version = "0.12", optional = true }',
     'base64 = { version = "0.23", optional = true }',
@@ -149,6 +149,13 @@ test('特性声明：script-runtime 是默认特性，脚本引擎与 base64 都
     'oidn = ["dep:oidn"]',
   ]) assert.ok(cargo.split('\n').includes(line), `Cargo.toml 里没有这一行：${line}`);
   assert.match(read('path', 'src', 'lib.rs'), /#\[cfg\(all\(not\(target_arch = "wasm32"\), feature = "script-runtime"\)\)\]\npub mod script;/);
+});
+
+test('构建档位：default = [] 之下默认档必须显式 --features script-runtime，packOnly 传 --no-default-features；regress 的 cargo test 带同一特性，不漏脚本运行时单测', () => {
+  assert.match(read('chassis', 'build.mjs'), /\.\.\.\(packOnly \? \['--no-default-features'\] : \['--features', 'script-runtime'\]\)/,
+    'buildRenderer 的 cargo build 要按 packOnly 选特性：true 传 --no-default-features，false 显式 --features script-runtime（default = [] 时不传就静默丢脚本引擎）');
+  assert.match(read('chassis', 'regress.mjs'), /'test', '--locked', '--features', 'script-runtime'/,
+    'regress 的 cargo test 必须带 --features script-runtime，否则脚本运行时的单测被静默跳过');
 });
 
 // ------------------------------------------------------------------------------------------------ mock 子进程

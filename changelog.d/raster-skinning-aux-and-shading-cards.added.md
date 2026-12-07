@@ -1,2 +1,0 @@
-- 补齐离屏 WebGPU 渲染链路（`engine/offscreen/tsl/{idpass,ink,toon,look}.js`）对多层级 `SkinnedMesh` 骨骼蒙皮在主渲染、阴影投射（含 `vertexBegin` 前置位移同步）、`objectId`、线性视图深度与视图空间法线通道的一致变换与自动骨骼矩阵同步，新增端到端实测 `tests/offscreen/skinning-aux.test.mjs`。
-- 在零破锁平级路径 `beiming/cards/_raster/` 下新增 `light.emit-pool`、`shade.px-lod`、`shade.thin-line` 三张卡片的 `WebGPURenderer` / 纯 TSL 双端并存实现与自测（保留原锁卡目录零改动）。

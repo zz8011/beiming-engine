@@ -1,1 +1,0 @@
-- 新增 `engine.audio.load_template_cue` 并将四条路线声音模板及 `beiming/comp/audio.mjs`、`beiming/comp/script-audio.mjs` 切为 `audio.lock.json` 与本地 BYO 实录优先（Fail-Closed 校验），CI 与离线环境零开销回落既有确定性程序化合成，对《北冥》既有画面与混音无影响。

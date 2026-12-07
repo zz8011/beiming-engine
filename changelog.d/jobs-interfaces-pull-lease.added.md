@@ -1,4 +1,0 @@
-- 为作业组件（`beiming/jobs/`）新增控制面三接口与本地零运维默认实现（`createFsJobStore`、`createLocalFsCas`、`createLocalPullQueue`）以及无外部依赖的 `pull-lease/0.1` HTTP 拉取租约服务端与客户端（`createPullLeaseHandler`、`createPullLeaseServer`、`createPullLeaseClient`），并在错误码表 `beiming/kernel/contracts/errors/errors.json` 登记 `auth.policy-denied` 与 `busy.lease-expired`；对既有渲染与出片链路无影响。
-- 内容寻址产物库 `createLocalFsCas` 按合并审稿加固：流式写入按文件系统实写的字节数接着写剩下的，零进展立即报错，刷盘前核对长度，不发布截断的产物；POSIX 上产物以只读发布、物化默认建硬链接（工作区写不坏共享产物，传 `writable: true` 得到隔离的可写副本），Windows 一律隔离拷贝；`blobs`、`meta`、`tmp` 在构造期与发布前都校验为库内真实目录，发布与回收在跨进程文件锁里做，`materializeLocal` 拒绝落在产物库里的目标。
-- 持久化拉取队列 `createLocalPullQueue` 的每次状态迁移在跨进程文件锁里先读盘上最新的一份再改、再落盘：同一目录开着的多个实例或进程互不覆盖，同一条作业只会被一方领走；`createFsJobStore` 的作业 `meta` 必须是普通对象，等锁超时统一报 `busy.rev-conflict`。
-- `pull-lease/0.1` 收紧输入：`authToken` 不得含空白或控制字符，Bearer 方案名不分大小写，`baseUrl` 不得带查询串、片段、用户名或密码，错误响应上的 `status` 只在 100 到 599 之间采信，客户端只透传 1 到 255 的退出码并在本地拒收含 `NaN`、`Infinity`、循环引用的请求体；读请求体之前就判的 403、404、405 响应带 `connection: close`。

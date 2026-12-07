@@ -1,1 +1,0 @@
-- 新增 60 秒纯原生 3D 4K 跑车样片《挑衅 · 九千转》（GT3 RS v6）的 GitHub Release（`gt3rs-v6-2026.12`）接入、仓库首页 `README.md` / `README.en.md` 展示、北冥作品站 `北冥风格三渲二短片` 分组（作品站总展示数更新至 98 部，Pages 工作流自动同步 `gt3rs-provoke-v6-preview.mp4`），以及完整实战实录与 0 到 1 操作手册（`docs/cases/gt3rs-provoke-v6/`）；对《北冥》既有画面与混音无影响。

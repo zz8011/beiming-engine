@@ -1,1 +1,0 @@
-- 新增 `beiming/bench/seeds/ccore-concepts/`：400 条场景概念种子表，节选自 MIT 数据集 ccore/ThreeJS-3D-Scenes-v2 的提示词（50 个领域各 8 条、难度 1 到 8 均有，规则可复算，不含图片与助手代码）。只给 bench 出题时看概念多样性，不是题目也不进评分；对作品与出片链路无影响。登记在 THIRD-PARTY.md 第 15 节、`docs/rights/register.json` R18 与 REUSE.toml。

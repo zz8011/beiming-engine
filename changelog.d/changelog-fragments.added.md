@@ -1,1 +1,0 @@
-- 更新日志改用片段文件：日常改动在 `changelog.d/` 新建 `<名字>.<分类>.md`（分类为 added / changed / deprecated / removed / fixed / security），不再直接改 `CHANGELOG.md` 的 `[Unreleased]`，并行 PR 不会再因为都改同一处而冲突。`node tests/ci/changelog.mjs check` 一并校验片段；新增 `collect` 子命令在发版前把片段按分类并进 `[Unreleased]` 并删除片段（`--dry-run` 只预览）；`notes --unreleased` 预览时带上片段；`release.yml` 在还有未并入的片段时拒绝发布。写法见 `changelog.d/README.md`。对作品与出片链路无影响。

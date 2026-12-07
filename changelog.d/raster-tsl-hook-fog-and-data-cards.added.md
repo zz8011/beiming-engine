@@ -1,4 +1,0 @@
-- 新增面向 WebGPU 光栅路线的平级 TSL 节点实现与兼容回归套件（不触动既有锁卡与已发布作品画面）：
-  - `beiming/cards/_raster/mechanism/three-patch/raster.mjs`：提供面向 Three.js `NodeMaterial` 的幂等、有序链式组合、可卸载且不触碰 `onBeforeCompile` 的 TSL Node Hook 挂钩机制及自测。
-  - `beiming/cards/_raster/atmosphere/height-fog/raster.mjs`：以纯 `three-webgpu/tsl` 节点实现与 `atmo.height-fog` 解析公式一致的 `scene.fogNode` 高度雾（含水平射线四阶泰勒展开防除零、power/HG 双相位与动态 uniform 更新、精确释放还原）及离屏浮点对拍自测。
-  - `beiming/cards/_raster/data-cards-compat.test.mjs`：验证 `fx.post-state`、`motion.sweep-body`、`motion.roll-bank`、`motion.swim`、`motion.impulse`、`time.bake` 六张纯数据卡在无浏览器 / 无 WebGL2 环境下 2× 逐字节确定性及向 `BufferGeometry` / `NodeMaterial` / `WebGPURenderer` 直接消费的兼容性。

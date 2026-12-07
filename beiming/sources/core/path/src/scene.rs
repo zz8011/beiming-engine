@@ -1303,7 +1303,7 @@ pub fn preset_of(w: &World, presets_dir: &Path, overrides: Option<&serde_json::V
 }
 
 pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&serde_json::Value>) -> Result<Scene> {
-    let t0 = web_time::Instant::now();
+    let t0 = std::time::Instant::now();
     let st = &w.settings;
     let preset = preset_of(w, presets_dir, overrides)?;
     let order = w.ordered();

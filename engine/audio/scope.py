@@ -14,9 +14,19 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
 
 from .dsp import SR, N, undb
+
+
+def _pil():
+    """Pillow 懒导入：核心音频模块 import 不触发 PIL，只有真正画示波图时才要它。
+    缺 Pillow 时给出清晰提示（核心合成、测量不受影响）。"""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError as e:
+        raise ImportError('scope 示波图绘图需要 Pillow（pip install pillow，或 npm run setup 建仓库 .venv）；'
+                          '核心音频合成与测量不需要它') from e
+    return Image, ImageDraw, ImageFont
 
 FONT_CANDS = [
     # macOS
@@ -36,6 +46,7 @@ BG = (14, 14, 26)
 
 
 def font(sz):
+    ImageFont = _pil()[2]
     env = os.environ.get('BEIMING_CJK_FONT', '')
     for p in ([env] if env else []) + FONT_CANDS:
         if os.path.exists(p):
@@ -60,6 +71,7 @@ def heat(v):
 
 
 def spectrogram(sig, t0, t1, w, h, fmin=30, fmax=20000, dbr=(-100, -20), nfft=4096, hop=256):
+    Image = _pil()[0]
     seg = sig[N(t0):N(t1)]
     seg = seg.mean(1) if seg.ndim == 2 else seg
     seg = np.pad(seg, (nfft // 2, nfft // 2))
@@ -76,6 +88,7 @@ def spectrogram(sig, t0, t1, w, h, fmin=30, fmax=20000, dbr=(-100, -20), nfft=40
 
 
 def waveform(sig, t0, t1, w, h, ref_db=None):
+    Image, ImageDraw, _ = _pil()
     im = Image.new('RGB', (w, h), BG)
     dr = ImageDraw.Draw(im)
     seg = sig[N(t0):N(t1)]
@@ -100,6 +113,7 @@ def waveform(sig, t0, t1, w, h, ref_db=None):
 
 
 def curves(series, t0, t1, w, h, lo=-50, hi=0, refs=()):
+    Image, ImageDraw, _ = _pil()
     im = Image.new('RGB', (w, h), BG)
     dr = ImageDraw.Draw(im)
     f = font(16)

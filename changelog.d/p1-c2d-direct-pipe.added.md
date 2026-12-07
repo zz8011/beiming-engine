@@ -1,1 +1,0 @@
-- 新增纯 Canvas 2D 直通出片命令 `node tools/c2d-direct-render.mjs`，用 CPU 将 RGBA8 裸帧直接交给 FFmpeg 编成 BT.709 有限范围 MP4，并默认在缺少已注册的 WOFF2 字形时中止出片。
