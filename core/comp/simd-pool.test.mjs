@@ -204,6 +204,76 @@ test('PERF-05 alphaOver / encodeSrgb8 / alphaOverToSrgb8：WASM SIMD128（单线
   }
 });
 
+test('PERF-05 全不透明快路径 / 混合 alpha 组：单线程 + SAB 多线程与标量逐字节 0 ULP 一致', () => {
+  const pool = createCompPool({ threads: 4, arenaBytes: 8 * 1024 * 1024 });
+  try {
+    // 4 像素一组，逐一覆盖「整组全不透明（走 vLast 常数快路径）」与「混合量化 alpha（走查表路径）」
+    const groups = [
+      { layerAlpha: [1, 1, 1, 1], baseAlpha: [1, 1, 1, 1] },        // 全不透明
+      { layerAlpha: [1, 0.5, 1, 1], baseAlpha: [1, 1, 1, 1] },      // 混合：结果 alpha 仍为 1
+      { layerAlpha: [0, 1, 1, 1], baseAlpha: [1, 1, 1, 1] },
+      { layerAlpha: [0.5, 0.5, 0.5, 0.5], baseAlpha: [0.5, 1, 0, 1] }, // 混合：结果 alpha 有 0 / 0.75 / 1
+      { layerAlpha: [1, 1, 1, 1], baseAlpha: [1, 0, 1, 1] },        // 底图透明 → 结果 alpha 0/1 混合
+      { layerAlpha: [0.25, 1, 0.75, 1], baseAlpha: [1, 1, 1, 0.5] },
+    ];
+    const tail = 3; // 末尾留 3 像素，覆盖非 4 对齐的尾部单像素循环
+    const pixels = groups.length * 4 + tail;
+    const len = pixels * 4;
+    const base = new Float32Array(len);
+    const layer = new Float32Array(len);
+    // 颜色取值覆盖：负值、超 1 值、0、次正规数、常规中间值
+    const colors = [0.25, -0.5, 1.75, 0, 5e-45, 1, 0.99999994, 1e-38];
+    for (let p = 0; p < pixels; p++) {
+      const g = groups[Math.floor(p / 4)] ?? groups[0];
+      const lane = p % 4;
+      for (let c = 0; c < 3; c++) {
+        base[p * 4 + c] = colors[(p * 3 + c) % colors.length];
+        layer[p * 4 + c] = colors[(p * 5 + c + 1) % colors.length];
+      }
+      base[p * 4 + 3] = g.baseAlpha[lane];
+      layer[p * 4 + 3] = g.layerAlpha[lane];
+    }
+
+    const refOver8 = alphaOverToSrgb8Scalar(base, layer, new Uint8Array(len));
+    assert.deepEqual(alphaOverToSrgb8(base, layer, new Uint8Array(len)), refOver8, 'alphaOverToSrgb8 单线程');
+    assert.deepEqual(encodeSrgb8(base, new Uint8Array(len)), encodeSrgb8Scalar(base, new Uint8Array(len)), 'encodeSrgb8 单线程');
+
+    pool.resetArena();
+    const sBase = pool.allocFloat32(len); sBase.set(base);
+    const sLayer = pool.allocFloat32(len); sLayer.set(layer);
+    const sOver8 = pool.allocUint8(len);
+    const sEnc = pool.allocUint8(len);
+    alphaOverToSrgb8(sBase, sLayer, sOver8, { pool });
+    assert.deepEqual(sOver8, refOver8, 'alphaOverToSrgb8 多线程 SAB');
+    encodeSrgb8(sBase, sEnc, { pool });
+    assert.deepEqual(sEnc, encodeSrgb8Scalar(base, new Uint8Array(len)), 'encodeSrgb8 多线程 SAB');
+
+    // 每条 lane 各自注入非有限值：全不透明快路径与查表路径都必须精确报告首个违规下标与通道
+    for (const bad of [Number.NaN, Infinity, -Infinity]) {
+      for (const ch of [0, 1, 2, 3]) {
+        for (const pos of [0, 1, 2, 3, 5, pixels - 1]) {
+          sBase.set(base);
+          sLayer.set(layer);
+          // 底图与叠加层同位置同通道同时注入：alphaOverToSrgb8 与 encodeSrgb8（只读底图）都必然命中
+          sBase[pos * 4 + ch] = bad;
+          sLayer[pos * 4 + ch] = bad;
+          const expected = { index: pos, channel: ['R', 'G', 'B', 'A'][ch] };
+          assert.throws(
+            () => alphaOverToSrgb8(sBase, sLayer, sOver8, { pool }),
+            (e) => isNonFiniteErr(e) && e.detail.index === expected.index && e.detail.channel === expected.channel,
+          );
+          assert.throws(
+            () => encodeSrgb8(sBase, sEnc, { pool }),
+            (e) => isNonFiniteErr(e) && e.detail.index === expected.index && e.detail.channel === expected.channel,
+          );
+        }
+      }
+    }
+  } finally {
+    pool.close();
+  }
+});
+
 test('INV-02 变异：单线程 SIMD128 与多线程 SAB 池对 NaN / +Inf / -Inf 零漏报且精确报告最小像素下标', () => {
   const pool = createCompPool({ threads: 4, arenaBytes: 8 * 1024 * 1024 });
   try {
