@@ -585,8 +585,8 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos�
   assert.equal(rJobs.run_windows, true);
   assert.equal(rJobs.run_env_smoke, false);
   assert.equal(rJobs.run_rust, false);
-  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-rest']);
-  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-rest', 'tests-api-prod']);
+  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-media', 'tests-rest']);
+  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-rest', 'tests-core-media', 'tests-api-prod']);
 
   // 3) 纯 tests/chaos/ 与 tests/invariants/：跳过 render，精准命中对应 unit / windows 分片
   const rChaos = classifyCiPaths(['tests/chaos/chaos-01.test.mjs'], { gitNull: true });
