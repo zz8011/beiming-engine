@@ -286,12 +286,12 @@ test('C8-1 四个公开合成校准场景齐备、零私有素材且全部通过
     assert.equal(/lab:\/\/|原包源码|复刻\/|调研资料\/|\.glb|\.gltf|\.obj|\.exr|\.png/i.test(raw), false, `${ref} 不得引用外部或私有素材`);
   }
 
-  // 原有 7 个 probe-* 场景依然全部通过
+  // 原有 6 个 probe-* 场景依然全部通过
   const probes = loadScenes(HERE);
-  assert.equal(probes.length, 7);
+  assert.equal(probes.length, 6);
   for (const p of probes) assert.deepEqual(checkScene(p.scene, p.name), []);
   assert.equal(listCalibScenes().length, 4);
-  assert.equal(listCalibScenes({ includeProbes: true }).length, 11);
+  assert.equal(listCalibScenes({ includeProbes: true }).length, 10);
 });
 
 test('C8-2 beiming/calib/README.md 满足 <= 1500 token 预算且非法引用被拒收', () => {
@@ -528,11 +528,11 @@ test('C8-12 装载器不覆盖已有的 film.json：再调一次、两个调用�
   }
 });
 
-test('C8-13 直接运行 check.mjs 查全部 11 个场景；公开场景的答案被改，命令非零退出', async () => {
+test('C8-13 直接运行 check.mjs 查全部 10 个场景；公开场景的答案被改，命令非零退出', async () => {
   const run = (dir) => spawnSync(process.execPath, [join(dir, 'check.mjs')], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
   const ok = run(HERE);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.equal(ok.stdout.trim().split('\n').at(-1), '11 个场景，0 个有问题');
+  assert.equal(ok.stdout.trim().split('\n').at(-1), '10 个场景，0 个有问题');
   for (const ref of PUBLIC_CALIB_SCENES) assert.match(ok.stdout, new RegExp(`^${ref.slice('calib/'.length)}：通过`, 'm'));
 
   const root = await mkdtemp(join(tmpdir(), 'bm-c8-cli-'));
@@ -547,7 +547,7 @@ test('C8-13 直接运行 check.mjs 查全部 11 个场景；公开场景的答�
       const bad = run(copy);
       assert.equal(bad.status, 1, `${ref} 的答案改了，命令还是退出 ${bad.status}`);
       assert.match(bad.stdout, new RegExp(`^${id}：有问题`, 'm'));
-      assert.equal(bad.stdout.trim().split('\n').at(-1), '11 个场景，1 个有问题');
+      assert.equal(bad.stdout.trim().split('\n').at(-1), '10 个场景，1 个有问题');
     }
     // 少了一个场景也不算过
     const short = join(root, 'short');

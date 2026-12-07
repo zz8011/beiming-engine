@@ -22,7 +22,7 @@
 
 **服务端签锁。** 片子里有场景参考镜头时，服务端（`../../api/server.mjs`）才调用 `ensureViewChain` 派生算子链并对照 `view-chain-lock.json` 核对；只用显示参考镜头（纯 `display`）的片子仅跳过 `ensureViewChain`、签不带 `viewChain` 的锁，但提交签锁时仍会无条件调用 `ensureLut`（`../../api/runtime.mjs`）——本机有 Blender 且数据目录尚无 `view/agx-mhc.cube` 缓存时仍会触发 `bakeAgxLut` 读取本机色彩配置烘焙 65³ 表，无 Blender 且无正式表缓存时则生成纯 JS 兜底表 `view/agx-mhc.fallback.cube`。所以签场景参考片子的服务端，Blender 必须是清单 `blender` 一栏里的版本（现在是 5.2.0 LTS 或 5.2.3 LTS）：色彩配置一变，算子文件对不上，提交片子报 `env.lib-mismatch`，不会退回单张表。升级 Blender 之前，先在新版本上重新派生、核对算子链，更新 `view-chain-lock.json`。执行器（`../../api/work.mjs` 的 `pickView`）遇到带 `viewChain` 的锁时只在有场景参考镜头时读本机的链；遇到不带 `viewChain` 的锁时仍会调用 `ensureLut` 取 `lutPath`。
 
-**量到的读数。** 对拍阶梯第 6 级（[`beiming/sources/core/chassis/level6.mjs`](../../sources/core/chassis/level6.mjs) 的 color）拿 ffmpeg 执行交付链的输出对 Blender 直出比，门是浮点最大绝对差 1e-4、8 位最大级差 1（阈值文件 `beiming/verify/floor-gate.json` 的 `math.level6`）。苹果 M5 Pro、Blender 5.2.0 LTS、ffmpeg 8.0.1 上：
+**量到的读数。** 对拍阶梯第 6 级（`beiming/sources/core/chassis/level6.mjs` 的 color，已随 P2-S4b 删除，这里是历史读数留档）拿 ffmpeg 执行交付链的输出对 Blender 直出比，门是浮点最大绝对差 1e-4、8 位最大级差 1（阈值文件 `beiming/verify/floor-gate.json` 的 `math.level6`）。苹果 M5 Pro、Blender 5.2.0 LTS、ffmpeg 8.0.1 上：
 
 | 做法 | 灰阶 0 到 16（82 个） | 饱和色（51 个） | 黄色折点一带（34 个） | 判 |
 |---|---|---|---|---|

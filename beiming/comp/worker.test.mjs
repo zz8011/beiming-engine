@@ -1,6 +1,6 @@
 // 独立合成编码工作进程（beiming/comp/worker.mjs）与双轨编码围栏/亲和门禁测试。
-// 纯逻辑与隔离安全性测试（母版围栏、执行能力门禁、亲和护栏、路径穿越拒收、ArtifactRef 校验、--serve 容错/限行/EPIPE、
-// 进程树清理）在无 FFmpeg 环境下全部运行；真实出片与 deliverSpec 对拍在缺少 FFmpeg 时按外部工具依赖跳过。
+// 纯逻辑与隔离安全性测试（母版围栏、执行能力门禁、亲和护栏、路径穿越拒收、ArtifactRef 校验、--serve 容错/限行/EPIPE）
+// 在无 FFmpeg 环境下全部运行；真实出片与 deliverSpec 对拍在缺少 FFmpeg 时按外部工具依赖跳过。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -34,14 +34,6 @@ try {
     && spawnSync(bin.ffprobe, ['-version'], { stdio: 'ignore', windowsHide: true, timeout: 15000 }).status === 0;
 } catch (e) { if (e?.code !== 'env.ffmpeg-missing') throw e; }
 const NEED_FFMPEG = { skip: !HAS_FFMPEG && '环境缺少 ffmpeg / ffprobe' };
-
-let PYTHON_BIN = null;
-for (const candidate of [process.env.BEIMING_PYTHON, 'python3', 'python'].filter(Boolean)) {
-  if (spawnSync(candidate, ['--version'], { stdio: 'ignore', windowsHide: true, timeout: 5000 }).status === 0) {
-    PYTHON_BIN = candidate;
-    break;
-  }
-}
 
 function makeCube(n = 5) {
   const lines = ['TITLE "identity-test"', `LUT_3D_SIZE ${n}`, 'DOMAIN_MIN 0 0 0', 'DOMAIN_MAX 1 1 1'];
@@ -79,32 +71,6 @@ function makeStubFrames(dir, count, ext = 'exr') {
     return p;
   });
   return { pattern: join(dir, `l%04d.${ext}`), files };
-}
-
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return e?.code === 'EPERM'; }
-}
-
-async function waitForFile(file, timeoutMs = 5000) {
-  const until = Date.now() + timeoutMs;
-  while (Date.now() < until) {
-    if (existsSync(file)) {
-      const text = readFileSync(file, 'utf8').trim();
-      if (text) return text;
-    }
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  return null;
-}
-
-async function waitPidDead(pid, timeoutMs = 4000) {
-  const until = Date.now() + timeoutMs;
-  while (Date.now() < until) {
-    if (!pidAlive(pid)) return true;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  return !pidAlive(pid);
 }
 
 let root, exrInfo, pngInfo, lutPath, lutSha, lockPath, film, lock, events, casRoot, casRefs;
@@ -444,142 +410,6 @@ describe('亲和分组、WAN 预算与安全边界负向单测（无 FFmpeg 依�
     await assert.rejects(runCompWorkerJob(circular), TypeError);
     const leaked = readdirSync(tmpdir()).filter((n) => n.startsWith('beiming-comp-worker-') && !beforeTmp.has(n));
     assert.deepEqual(leaked, [], `序列化失败不应泄漏临时目录：${leaked.join(', ')}`);
-  });
-
-  test('POSIX 进程树清理：忽略 SIGTERM 的孙进程在异步取消与同步超时后均被 SIGKILL 彻底清理', {
-    skip: (process.platform === 'win32' && 'POSIX 进程组测试') || (!PYTHON_BIN && '缺少 Python'),
-  }, async () => {
-    const audioFilm = { ...structuredClone(film), audio: { mode: 'track' } };
-    const audioLock = {
-      ...structuredClone(lock),
-      cards: {
-        ...structuredClone(lock.cards),
-        'audio.master': { version: '1.0.0', impl: ['comp'], sha256: 'a'.repeat(64), from: 'audio', verified: { level: 'measured', host: 'ffmpeg', source: 'locked-build', gpu: 'none' } },
-      },
-    };
-    const audioLockPath = join(root, 'audio-lock.json');
-    writeFileSync(audioLockPath, `${JSON.stringify(audioLock, null, 2)}\n`);
-
-    const makeSleeperScript = (pidFile) => {
-      const py = join(root, `sleeper-${sha(Buffer.from(pidFile)).slice(0, 8)}.py`);
-      writeFileSync(py, [
-        'import os, signal, subprocess, sys, time',
-        `pid_file = ${JSON.stringify(pidFile)}`,
-        'if "--grandchild" in sys.argv:',
-        '    signal.signal(signal.SIGTERM, signal.SIG_IGN)',
-        '    with open(pid_file, "w") as f: f.write(str(os.getpid()))',
-        '    time.sleep(30)',
-        '    sys.exit(0)',
-        'p = subprocess.Popen([sys.executable, __file__, "--grandchild"])',
-        'p.wait()',
-      ].join('\n'));
-      return py;
-    };
-
-    const makeSlowJob = (outDir, pidFile) => {
-      const base = makeJob(outDir);
-      base.inputs.film = audioFilm;
-      base.inputs.events = eventsTable(audioFilm);
-      base.inputs.lock = fileRef(audioLockPath, 'application/json', 'studio-a');
-      base.inputs.audioScript = { script: makeSleeperScript(pidFile), python: PYTHON_BIN };
-      return base;
-    };
-
-    // A) 异步 AbortSignal 取消：worker 退出后，忽略 SIGTERM 的孙进程仍在组内 -> 必须等 SIGKILL 清理完才触发 onExit 且孙进程死亡
-    const pidFileAsync = join(root, 'grandchild-async.pid');
-    const ac = new AbortController();
-    let onExitSawAlive = null;
-    let grandchildAsyncPid = null;
-    const pAsync = runCompWorkerJob(makeSlowJob(join(root, 'cancel-gc-out'), pidFileAsync), {
-      localityGroup: 'studio-a',
-      signal: ac.signal,
-      onExit() {
-        if (grandchildAsyncPid) onExitSawAlive = pidAlive(grandchildAsyncPid);
-      },
-    });
-    const rawAsyncPid = await waitForFile(pidFileAsync, 8000);
-    assert.ok(rawAsyncPid, '未能等到孙进程启动');
-    grandchildAsyncPid = Number(rawAsyncPid);
-    assert.equal(pidAlive(grandchildAsyncPid), true);
-    ac.abort('cancel-with-grandchild');
-    await assert.rejects(pAsync, (err) => err === 'cancel-with-grandchild');
-    assert.equal(onExitSawAlive, false, 'onExit 触发时孙进程必须已彻底退出');
-    assert.equal(await waitPidDead(grandchildAsyncPid, 400), true, `取消后 400ms 内孙进程 ${grandchildAsyncPid} 必须死亡`);
-
-    // B) 同步 runCompWorkerJobSync 超时：脱离进程组并在超时后清理忽略 SIGTERM 的孙进程
-    const pidFileSync = join(root, 'grandchild-sync.pid');
-    assert.throws(
-      () => runCompWorkerJobSync(makeSlowJob(join(root, 'timeout-gc-out'), pidFileSync), { localityGroup: 'studio-a', timeoutMs: 700 }),
-      isCode('timeout.ffmpeg'),
-    );
-    const rawSyncPid = existsSync(pidFileSync) ? readFileSync(pidFileSync, 'utf8').trim() : '';
-    if (rawSyncPid) {
-      const gcSyncPid = Number(rawSyncPid);
-      assert.equal(await waitPidDead(gcSyncPid, 400), true, `同步超时后孙进程 ${gcSyncPid} 不得残留`);
-    }
-
-    // C) [R2-1 & R2-4] 独立子进程顶层 await 取消（无测试运行器 ref 句柄）+ CAS 作业强杀零暂存目录泄漏
-    const pidFileTla = join(root, 'grandchild-tla.pid');
-    const tlaJobPath = join(root, 'tla-cas-job.json');
-    const tlaJob = {
-      format: 'comp-job/0.1',
-      deliveryTier: 'master',
-      encoder: { family: 'ffmpeg-cpu' },
-      locality: { group: 'studio-a', hardAffinity: true },
-      inputs: {
-        film: audioFilm,
-        events: eventsTable(audioFilm),
-        lock: fileRef(audioLockPath, 'application/json', 'studio-a'),
-        frames: { s01: { kind: 'exr', transfer: 'linear', start: 0, artifacts: casRefs.frames } },
-        view: { lut: casRefs.lut, shaper: SHAPER },
-        audioScript: { script: makeSleeperScript(pidFileTla), python: PYTHON_BIN },
-      },
-      output: { outDir: join(root, 'tla-cancel-out'), casRoot },
-    };
-    writeFileSync(tlaJobPath, JSON.stringify(tlaJob));
-    const beforeStages = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('beiming-comp-stage-') || n.startsWith('beiming-comp-worker-')));
-    const tlaScript = `
-      import { existsSync, readFileSync } from 'node:fs';
-      import { pathToFileURL } from 'node:url';
-      const { runCompWorkerJob } = await import(${JSON.stringify(pathToFileURL(WORKER_PATH).href)});
-      const job = JSON.parse(readFileSync(${JSON.stringify(tlaJobPath)}, 'utf8'));
-      const pidFile = ${JSON.stringify(pidFileTla)};
-      const ac = new AbortController();
-      let onExitCalled = false, gcPid = null, onExitSawAlive = null;
-      const alive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e?.code === 'EPERM'; } };
-      const poll = setInterval(() => {
-        if (existsSync(pidFile)) {
-          const raw = readFileSync(pidFile, 'utf8').trim();
-          if (raw) { gcPid = Number(raw); clearInterval(poll); ac.abort('tla-cancel'); }
-        }
-      }, 20);
-      poll.unref();
-      let caught = null;
-      try {
-        await runCompWorkerJob(job, {
-          localityGroup: 'studio-a',
-          signal: ac.signal,
-          onExit() { onExitCalled = true; onExitSawAlive = gcPid ? alive(gcPid) : null; },
-        });
-      } catch (err) {
-        caught = err;
-      }
-      process.stdout.write(JSON.stringify({ caught, onExitCalled, onExitSawAlive, gcPid }) + '\\n');
-    `;
-    const tlaRun = spawnSync(process.execPath, ['--input-type=module', '-e', tlaScript], {
-      encoding: 'utf8', windowsHide: true, timeout: 15000,
-    });
-    assert.equal(tlaRun.status, 0, `独立顶层 await 取消不得以退出码 13 提前终止：status=${tlaRun.status}, stderr=${tlaRun.stderr}`);
-    const tlaOut = JSON.parse(tlaRun.stdout.trim());
-    assert.equal(tlaOut.caught, 'tla-cancel');
-    assert.equal(tlaOut.onExitCalled, true, 'onExit 必须在顶层 await 收敛前被触发');
-    assert.equal(tlaOut.onExitSawAlive, false, 'onExit 触发时忽略 SIGTERM 的孙进程必须已死亡');
-    assert.ok(Number.isInteger(tlaOut.gcPid) && tlaOut.gcPid > 1);
-    assert.equal(pidAlive(tlaOut.gcPid), false);
-    const leakedAfterKill = readdirSync(tmpdir()).filter(
-      (n) => (n.startsWith('beiming-comp-stage-') || n.startsWith('beiming-comp-worker-')) && !beforeStages.has(n),
-    );
-    assert.deepEqual(leakedAfterKill, [], `强杀 CAS 作业后不得残留暂存或工作目录：${leakedAfterKill.join(', ')}`);
   });
 
   test('[R2-2] preview 模式校验色彩锁、拒收未支持音轨且失败不留空目录（无 FFmpeg 依赖）', () => {

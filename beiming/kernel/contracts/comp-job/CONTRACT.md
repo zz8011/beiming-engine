@@ -65,7 +65,7 @@
 
 `ArtifactRef` 必填 `uri`（`cas://sha256/<64hex>` 或 `file://...`）与 `bytes`（非负整数），可选 `mime`、`localityGroup`、`localPath`、`sha256`、`name`。
 
-`inputs` 包含 `film`（`film/3.0`）、`lock`（`ArtifactRef` 或 `lock/1.0`）、`frames`（按 `shotId` 索引的帧序列与 `ArtifactRef[]`），以及可选的 `events`（`events/0.1`）、`view`（`lut`、`shaper`、`chainDir`、`chainArtifacts`）、`tracks`、`bed`、`audioScript`。
+`inputs` 包含 `film`（`film/3.0`）、`lock`（`ArtifactRef` 或 `lock/1.0`）、`frames`（按 `shotId` 索引的帧序列与 `ArtifactRef[]`），以及可选的 `events`（`events/0.1`）、`view`（`lut`、`shaper`、`chainDir`、`chainArtifacts`）、`tracks`、`bed`。
 
 ### 3.5 `output`
 

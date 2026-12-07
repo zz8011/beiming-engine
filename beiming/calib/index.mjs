@@ -34,7 +34,7 @@ export function resolveCalibScene(ref, { allowProbes = false } = {}) {
   return deepFreeze({ ref: `calib/${id}`, id, dir, scenePath, scene: JSON.parse(readFileSync(scenePath, 'utf8')) });
 }
 
-/** 默认列四个公开场景；includeProbes 时后面接七个 probe-* 探针场景 */
+/** 默认列四个公开场景；includeProbes 时后面接六个 probe-* 探针场景 */
 export function listCalibScenes({ includeProbes = false } = {}) {
   const refs = [...PUBLIC_CALIB_SCENES, ...(includeProbes ? loadScenes().map((s) => s.name) : [])];
   return Object.freeze(refs.map((ref) => resolveCalibScene(ref, { allowProbes: includeProbes })));

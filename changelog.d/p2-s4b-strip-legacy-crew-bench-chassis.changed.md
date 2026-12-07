@@ -1,0 +1,4 @@
+- 将 `beiming/bench/` 与 `beiming/calib/` 收敛为 10 个高信号回归场景（4 个公开场景 + 6 个 probe-* 探针场景），`beiming/calib/check.mjs` 与 `beiming/calib/index.mjs` 默认分别输出 6 探针 / 10 全量场景；新增 `beiming/bench/scenarios/index.mjs` 与 `beiming/bench/index.mjs` 最小 runner。
+- `beiming/bench/` 行数预算收紧至 626 行（上限 800 行），`beiming/kernel/size-budget.json` 同步移除 `crew`、`sources/legacy-page` 并更新 `bench` 说明；生产代码缩减约 97%。
+- `beiming-bench` 域迁移至 `unit-node24`，`tests/ci/shards.mjs`、`tests/ci/ci-plan.test.mjs`、`.github/workflows/ci.yml` 与 `tests/ci/workflows.test.mjs` 同步移除渲染分片 `tests-beiming-bench`、更新 render legs 计数与期望。
+- `tests/ci/workflows.test.mjs` 与 `tests/ci/README.md` 更新 `conformance-5090.yml` 断言与说明，以匹配移除 `exam` 后的作业集合与命令行。

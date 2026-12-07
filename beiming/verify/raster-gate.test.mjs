@@ -18,7 +18,7 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '../..');
-const M4_GATES = JSON.parse(fs.readFileSync(path.join(REPO, 'beiming/bench/questions/level-4/gates-m4.json'), 'utf8'));
+const M4_GATES = JSON.parse(fs.readFileSync(path.join(REPO, 'beiming/verify/gates-m4.json'), 'utf8'));
 const R187_GOLDEN = JSON.parse(fs.readFileSync(path.join(REPO, 'engine/shade/r187-toon-regression.golden.json'), 'utf8'));
 
 const clone = (o) => structuredClone(o);

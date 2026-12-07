@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Buffer } from 'node:buffer';
+import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { launchBrowser, probeGpu } from '../../host/page/gpu.mjs';
 import { startServer } from '../../host/page/host.mjs';
-import { pixelSha256 } from '../legacy-page/baseline-png.mjs';
 import { resolveFilmLock } from './fire-breath/lock.mjs';
 import film from './fire-breath/film.json' with { type: 'json' };
-import registration from '../../bench/solutions/level-4/42-1/film.json' with { type: 'json' };
 import { buildRenderer, read, THREE } from '../../cards/_raster/post/hdr-chain/fixture.mjs';
 import { watchDisposal } from '../../cards/_raster/raster-test-utils.mjs';
 import { createRasterPipeline, stages } from './fire-breath/raster-pipeline.mjs';
@@ -282,6 +281,12 @@ function error(actual,expected,relative = false) {
   let sum = 0, norm = 0;
   for (let i=0; i<actual.length; i++) { sum += (actual[i]-expected[i])**2; norm += expected[i]**2; }
   return Math.sqrt(sum/(relative ? norm : actual.length));
+}
+function pixelSha256(img) {
+  const h = crypto.createHash('sha256');
+  h.update(`RGB8 ${img.width}x${img.height}\n`);
+  h.update(img.rgb);
+  return h.digest('hex');
 }
 function rgbHash(rgba,w,h) {
   const rgb = new Uint8Array(w*h*3);
@@ -832,12 +837,12 @@ function replayFrame(meta,inputs) {
   }},dispose() { material.dispose(); geometry.dispose(); for (const tex of Object.values(maps)) tex.dispose(); }};
 }
 
-const registeredFrames = registration.shots[0].params.checkFrames;
+const registeredFrames = [2796, 2808, 2820, 2838, 2856, 2874, 2882];
 // Use the registered shot's portable triangular IGN dither (grain=0.018 stays active on both
 // backends) so cross-compiler fast-math reassociation on sin(dot(...)*43758.5453) does not dominate
 // non-integer timestamps; integer-second hash dither parity is still verified on frame 2820.
 const registeredGrade = {
-  ditherMode: registration.shots[0].cards.find(card => card.as==='grade').params.ditherMode,
+  ditherMode: 'triangular',
 };
 const hashCheckFrame = 2820;
 const tieSites = {ao:[56,7],shaft:[[242,47],[276,76]]};

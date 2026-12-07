@@ -13,12 +13,12 @@ import globals from 'globals';
 
 const BROWSER = [
   'engine/**/*.{js,mjs}', 'src/**/*.js', 'lab/**/*.js', 'routes/**/template/**/*.js', 'site/**/*.js', 'films/**/*.js',
-  'beiming/sources/three/**/*.js', 'beiming/sources/legacy-page/**/*.js',
+  'beiming/sources/three/**/*.js',
 ];
 // 纯浏览器脚本：虽然落在 beiming/** 下，但只在页面里跑，绝不能拿到 Node 全局（process / Buffer / require）。
 // NODE 块必须显式忽略它们，否则后面的 NODE 覆盖会盖掉 BROWSER 的浏览器全局。
 const BROWSER_ONLY = [
-  'beiming/sources/three/**/*.js', 'beiming/sources/legacy-page/**/*.js',
+  'beiming/sources/three/**/*.js',
 ];
 const NODE = [
   'core/**/*.{js,mjs,cjs}', 'packages/**/*.{js,mjs,cjs}', 'beiming/**/*.{js,mjs,cjs}',

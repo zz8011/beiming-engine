@@ -706,16 +706,16 @@ test('负向变异二：封禁 loadRepoModule 与未白名单动态 import 绕�
     assert.ok(result.problems.some((p) => p.rule === 'no-dynamic-bypass' && p.file === 'core/kernel/dyn.mjs'));
   });
 
-  // tools/nightly/published.mjs 仅放行受审静态目标，引用未登记目标仍报 no-reverse-import
+  // tools/nightly/rebuild.mjs 仅放行受审静态目标，引用未登记目标仍报 no-reverse-import
   withFixture(({ root, put }) => {
     put('beiming/kernel/eval/input.mjs', 'export const ok = 1;\n');
-    put('tools/nightly/published.mjs', "export { ok } from '../../beiming/kernel/eval/input.mjs';\n");
+    put('tools/nightly/rebuild.mjs', "export { ok } from '../../beiming/kernel/eval/input.mjs';\n");
     assert.deepEqual(checkArchitecture(root).problems, []);
 
-    put('tools/nightly/published.mjs', "export * from '../../beiming/api/public.mjs';\n");
+    put('tools/nightly/rebuild.mjs', "export * from '../../beiming/api/public.mjs';\n");
     const bad = checkArchitecture(root);
     assert.equal(bad.ok, false);
-    assert.ok(bad.problems.some((p) => p.rule === 'no-reverse-import' && p.file === 'tools/nightly/published.mjs'));
+    assert.ok(bad.problems.some((p) => p.rule === 'no-reverse-import' && p.file === 'tools/nightly/rebuild.mjs'));
   });
 });
 
@@ -1056,17 +1056,17 @@ test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符
     }
   });
 
-  // P2-6：环样本边必须跳过冻结债务边（beiming/cards->beiming/bench 是冻结债务，不应被当成新环样本）
+  // P2-6：环样本边必须跳过冻结债务边（beiming/cards->beiming/sources/blender 是冻结债务，不应被当成新环样本）
   withFixture(({ root, put, setOwnership, setSizeBudget }) => {
-    const entries = [...registered, 'cards', 'bench'];
+    const entries = [...registered, 'cards', 'sources/blender'];
     setOwnership(entries);
     setSizeBudget(defaultBudgetFor(entries));
-    // 既有冻结债务边：cards -> bench
-    put('beiming/cards/debt.mjs', "import '../bench/b.mjs';\nexport const d = 1;\n");
-    // 新增的真正成环边：cards -> api -> bench -> cards
+    // 既有冻结债务边：cards -> sources/blender
+    put('beiming/cards/debt.mjs', "import '../sources/blender/b.mjs';\nexport const d = 1;\n");
+    // 新增的真正成环边：cards -> api -> sources/blender -> cards
     put('beiming/cards/new-edge.mjs', "import '../api/public.mjs';\nexport const n = 1;\n");
-    put('beiming/api/public.mjs', "import '../bench/b.mjs';\nexport const p = 1;\n");
-    put('beiming/bench/b.mjs', "import '../cards/new-edge.mjs';\nexport const b = 1;\n");
+    put('beiming/api/public.mjs', "import '../sources/blender/b.mjs';\nexport const p = 1;\n");
+    put('beiming/sources/blender/b.mjs', "import '../../cards/new-edge.mjs';\nexport const b = 1;\n");
     const result = checkArchitecture(root);
     const cycles = result.problems.filter((p) => p.rule === 'dag-cycle');
     assert.equal(cycles.length, 1, JSON.stringify(result.problems));

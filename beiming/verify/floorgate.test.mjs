@@ -8,11 +8,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checks } from '../kernel/contracts/ref-pack/check.mjs';
-import { CYCLES, GATES as LEVEL2_GATES, PRINCIPLED, PRINCIPLED_F0 } from '../sources/core/chassis/level2.mjs';
 import { CLAMP_CASES, KNIFE_CASES, NEGATIVE } from '../sources/core/chassis/imaging.mjs';
 import { FUNCTIONS } from '../sources/core/fncheck/registry.mjs';
 import { THRESHOLDS, floorGate, welchGate } from './floorgate.mjs';
-import { LEVEL2, PROTECTED, REGRESS_SET, SIGNOFFS, defaultBase, guard, level2Gates } from './floorguard.mjs';
+import { PROTECTED, REGRESS_SET, SIGNOFFS, defaultBase, guard } from './floorguard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '../..');
@@ -20,14 +19,13 @@ const example = JSON.parse(fs.readFileSync(path.join(HERE, '../kernel/contracts/
 const withFloor = (floor) => ({ ...example, floor: { ...example.floor, ...floor } });
 const contractProblems = (pack, judgings) => ['RP3', 'RP4'].flatMap((id) => checks[id]({ format: 'ref-pack-check/0.1', pack, judgings }));
 
-test('阈值文件：k = 1.25，Welch α = 1%、每边 16 个种子；第 2 级的数学门和 level2.mjs 的 GATES 整个相同', () => {
+test('阈值文件：k = 1.25，Welch α = 1%、每边 16 个种子', () => {
   assert.equal(THRESHOLDS.k, 1.25);
   assert.equal(THRESHOLDS.floorMetric, 'seedVsSeedFlipMean');
   assert.deepEqual(THRESHOLDS.welch, { alpha: 0.01, seeds: 16, blockSize: 8, equivalence: 2 ** -22 });
   assert.deepEqual(THRESHOLDS.floorLevels, [3, 4, 5, 7]);
-  assert.deepEqual(THRESHOLDS.math.level2, { ...LEVEL2_GATES });
-  // 合并门从源码里抠出来的和模块导出的一样
-  assert.deepEqual(level2Gates(fs.readFileSync(path.join(REPO, LEVEL2), 'utf8')), { ...LEVEL2_GATES });
+  // math.level2 是第 2 级数学门的历史签字记录（signoffs.json），代码里已没有读它的门，数值保留不动
+  assert.deepEqual(THRESHOLDS.math.level2, { furnaceRel: 5e-3, analyticRel: 2e-3, analyticSE: 3, analyticFloor: 2e-6 });
 });
 
 test('门：差不超过 k × 地板判过（等于也算过），超过判不过；产出的 judging 过参考包契约 RP3、RP4', () => {
@@ -81,9 +79,6 @@ test('回归集：登记的条数不大于代码里现在的条数；runner 都�
   const items = JSON.parse(fs.readFileSync(path.join(REPO, REGRESS_SET), 'utf8')).items;
   const actual = {
     'level1.fncheck': FUNCTIONS.length,
-    'level2.furnace-metal': Object.keys(CYCLES.GGX).length + Object.keys(CYCLES.MULTI_GGX).length,
-    'level2.furnace-principled': Object.keys(PRINCIPLED.readings).length,
-    'level2.furnace-principled-f0': Object.keys(PRINCIPLED_F0.readings).length,
     'level2.imaging-knife': KNIFE_CASES.length,
     'level2.imaging-clamp': Object.keys(CLAMP_CASES).length,
     'level2.imaging-negative': NEGATIVE.length,
@@ -116,7 +111,6 @@ const json = (o) => `${JSON.stringify(o, null, 2)}\n`;
 const ITEMS = [{ id: 'a', level: 1, runner: 'x' }, { id: 'b', level: 2, runner: 'y', count: 3 }];
 const SIGN = { path: 'p', from: 'f', to: 't', change: '例', readingsSeen: '无', signer: '红队', review: 'r1' };
 const THRESH = { format: 'beiming.verify.floor-gate/1', k: 1.25, math: { level2: { furnaceRel: 0.005, analyticRel: 0.002 } } };
-const L2 = 'export const GATES = { furnaceRel: 5e-3, analyticRel: 2e-3 };\n';
 const signoffs = (entries) => json({ format: 'beiming.verify.signoffs/1', entries });
 const regress = (items) => json({ format: 'beiming.verify.regress-set/1', items });
 
@@ -127,7 +121,7 @@ function repo(t, { omit = [] } = {}) {
   const files = {
     [PROTECTED[0]]: json(THRESH), [PROTECTED[1]]: '闸\n', [PROTECTED[2]]: '// 门\n',
     [PROTECTED[3]]: fs.readFileSync(path.join(HERE, 'floorguard.mjs'), 'utf8'),
-    [LEVEL2]: L2, [REGRESS_SET]: regress(ITEMS), [SIGNOFFS]: signoffs([SIGN]),
+    [REGRESS_SET]: regress(ITEMS), [SIGNOFFS]: signoffs([SIGN]),
   };
   for (const [p, text] of Object.entries(files)) if (!omit.includes(p)) put(root, p, text);
   sh(root, 'add', '.');
@@ -225,16 +219,6 @@ test('合并门：签字记录删改旧条目、新条目缺字段，都被拦',
   assert.match(problems(root).join('\n'), /第 1 条被删或被改了/);
   put(root, SIGNOFFS, signoffs([SIGN, { ...SIGN, readingsSeen: ' ' }]));
   assert.match(problems(root).join('\n'), /第 2 条缺 readingsSeen/);
-});
-
-test('合并门：第 2 级的门在 level2.mjs 里放宽、或改得认不出，都被拦', (t) => {
-  const root = repo(t);
-  put(root, LEVEL2, 'export const GATES = { furnaceRel: 5e-2, analyticRel: 2e-3 };\n');
-  assert.match(problems(root).join('\n'), /GATES .* 和 .* 不一致/);
-  put(root, LEVEL2, 'export const GATES = { furnaceRel: 5e-3, analyticRel: 2e-3, extra: 1 };\n');
-  assert.match(problems(root).join('\n'), /不一致/);
-  put(root, LEVEL2, 'export const GATES = makeGates();\n');
-  assert.match(problems(root).join('\n'), /找不到/);
 });
 
 test('合并门：命令行被拦退出 4，基准解析不出来退出 3，参数错退出 2', (t) => {

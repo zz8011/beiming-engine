@@ -7,8 +7,8 @@ const scenes = loadScenes();
 const allScenes = loadScenes(CALIB_DIR, { all: true });
 const get = name => clone(allScenes.find(s => s.name === name).scene);
 
-test('七个场景都在，全部通过', () => {
-  assert.deepEqual(scenes.map(s => s.name), ['probe-aux-sample', 'probe-axes-turntable', 'probe-gray-chart', 'probe-moving-cube', 'probe-occlusion', 'probe-plane-steps', 'probe-thin-geometry']);
+test('六个场景都在，全部通过', () => {
+  assert.deepEqual(scenes.map(s => s.name), ['probe-axes-turntable', 'probe-gray-chart', 'probe-moving-cube', 'probe-occlusion', 'probe-plane-steps', 'probe-thin-geometry']);
   for (const { name, scene } of scenes) assert.deepEqual(checkScene(scene, name), [], name);
 });
 
@@ -132,24 +132,6 @@ test('不在单位表里的后缀不猜', () => {
   assert.equal(checkUnits({ fooPerFrame: 1 }).length, 1);
 });
 
-test('辅助样本场景：点名的像素换一种取法答案就变（挪四分之一像素、取快门中点），答案本身离边不止十六分之一像素', () => {
-  const s = get('probe-aux-sample');
-  const first = (px, t) => raycast(s, px, t)[0]?.objectId ?? null;
-  const hits = s.expected.filter(e => e.kind === 'pixelHits');
-  let byOffset = 0, byTime = 0, nearLens = 0;
-  for (const e of hits) {
-    const [x, y] = e.pixelPx, want = e.intendedHitIds[0] ?? null;
-    for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) assert.equal(first([x + dx / 16, y + dy / 16], e.atFrame), want, e.source);
-    if ([[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]].some(([dx, dy]) => first([x + dx, y + dy], e.atFrame) !== want)) byOffset++;
-    else if (first(e.pixelPx, e.atFrame + s.camera.shutterAngleDeg / 720) !== want) byTime++;
-    else if (want === null && [-3, 3].some(d => first([x + d, y], e.atFrame) === 'chip')) nearLens++;
-  }
-  assert.deepEqual([hits.length, byOffset, byTime, nearLens], [62, 36, 20, 6]);
-  // 小片离对焦面远：孔径不是 0 时它的弥散圆直径 = 孔径 × 焦距（像素）× |1/物距 − 1/对焦距离|，远大于一个像素
-  const c = s.camera, f = c.heightPx / 2 / Math.tan(c.yFovDeg * Math.PI / 360), chip = s.objects.find(o => o.id === 'chip');
-  assert.ok(c.apertureDiameterM * f * Math.abs(1 / -chip.positionM[2] - 1 / c.focusDistanceM) > 10);
-});
-
 test('零向量旋转轴报明确参数错误并说明改法，不算成 NaN', () => {
   // 直接调 axisAngle / objectTransform 遇到零向量或近零向量必须抛 RangeError 并提示怎么改
   for (const badAxis of [[0, 0, 0], [1e-12, 0, 0], [-0, 0, 0]]) {
@@ -201,8 +183,6 @@ test('标量字段写成单元素数组时按类型不符拒收并说明改法',
     ['probe-plane-steps', 'camera.nearM', s => { s.camera.nearM = [0.1]; }],
     ['probe-plane-steps', 'camera.farM', s => { s.camera.farM = [100]; }],
     ['probe-moving-cube', 'camera.shutterAngleDeg', s => { s.camera.shutterAngleDeg = [180]; }],
-    ['probe-aux-sample', 'camera.apertureDiameterM', s => { s.camera.apertureDiameterM = [0.05]; }],
-    ['probe-aux-sample', 'camera.focusDistanceM', s => { s.camera.focusDistanceM = [5]; }],
     ['probe-plane-steps', 'idIndex', s => { s.objects[0].idIndex = [1]; }],
     ['probe-thin-geometry', 'radiusM', s => { s.objects[0].radiusM = [0.002]; }],
     ['probe-thin-geometry', 'heightM', s => { s.objects[0].heightM = [2]; }],
@@ -262,12 +242,11 @@ test('标量字段写成单元素数组时按类型不符拒收并说明改法',
   }
 });
 
-test('全部 11 个校准场景逐一通过检查器（无误伤）', () => {
+test('全部 10 个校准场景逐一通过检查器（无误伤）', () => {
   const expectedNames = [
     'boxes-explode@1',
     'hdr-post@1',
     'mech-head-proxy@1',
-    'probe-aux-sample',
     'probe-axes-turntable',
     'probe-gray-chart',
     'probe-moving-cube',

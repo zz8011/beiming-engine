@@ -77,7 +77,7 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   for (const [m, legs] of [['unit', UNIT_LEGS], ['render', RENDER_LEGS], ['windows', WINDOWS_LEGS]]) assert.deepEqual(parts(full, m), legs.map(l => l.part), `${m} 全量就是分片表`);
   assert.deepEqual(parts(full, 'render'), [
     'golden', 'smoke', 'tests-beiming-a', 'tests-engine-a', 'tests-engine-b',
-    'tests-render-env', 'tests-beiming-b', 'tests-rest', 'tests-audio', 'tests-beiming-api', 'tests-beiming-bench',
+    'tests-render-env', 'tests-beiming-b', 'tests-rest', 'tests-audio', 'tests-beiming-api',
   ], 'RENDER_LEGS 须按实测耗时 LPT 降序置顶');
   assert.deepEqual(parts(full, 'windows'), [
     'core', 'tests-beiming', 'tests-rest', 'tests-core-media', 'tests-audio-py-a',
@@ -129,10 +129,10 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
 test('planCi：五个新架构稳定目录保留全部静态波及分片，golden=false 仅跳金标准且不缩 smoke', () => {
   const expected = {
     'core/backends/': [4, 6, 5],
-    'core/comp/': [4, 8, 9],
+    'core/comp/': [4, 7, 9],
     'core/foundation/': [4, 6, 6],
-    'core/kernel/': [4, 8, 9],
-    'packages/audio/': [4, 8, 9],
+    'core/kernel/': [4, 7, 9],
+    'packages/audio/': [4, 7, 9],
   };
   for (const [area, counts] of Object.entries(expected)) {
     const spec = ROUTABLE[area];

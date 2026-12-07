@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // 合并门：阈值写死、回归集只许涨。node beiming/verify/floorguard.mjs [--base <基准>] [--repo <目录>]
-// 与 merge-base 比四件事（工作区里没提交的改动也查）：
+// 与 merge-base 比三件事（工作区里没提交的改动也查）：
 //   1. 受保护的文件（PROTECTED）改了或删了，这个 PR 新追加的签字里必须有一条 from / to 对上改前、改后内容的 sha256；
 //   2. 回归集只许加项：merge-base 上的每一项，现在必须原样还在；id 不许重复；
-//   3. 签字记录只许追加：merge-base 上的每一条，现在必须原样在原位；
-//   4. 第 2 级的数学门：chassis/level2.mjs 里的 GATES 必须和阈值文件的 math.level2 逐项相同。
+//   3. 签字记录只许追加：merge-base 上的每一条，现在必须原样在原位。
 // 只用 node 内置模块：check-all 从 merge-base 取出基准上的这一份来跑，同一个 PR 改这个文件本身放不了自己的行。
 // 基准：--base，否则环境变量 BEIMING_FLOORGATE_BASE（全零的提交号当没给），否则 origin/main。
 // 退出码：0 过；4 被拦；3 取不到基准（缺 git、基准解析不出来）；2 用法错误。
@@ -19,7 +18,6 @@ import { fileURLToPath } from 'node:url';
 export const THRESHOLDS = 'beiming/verify/floor-gate.json';
 export const REGRESS_SET = 'beiming/verify/regress-set.json';
 export const SIGNOFFS = 'beiming/verify/signoffs.json';
-export const LEVEL2 = 'beiming/sources/core/chassis/level2.mjs';
 export const PROTECTED = [THRESHOLDS, 'beiming/sources/core/GATES.md', 'beiming/verify/floorgate.mjs', 'beiming/verify/floorguard.mjs'];
 const SIGNOFF_FIELDS = ['path', 'from', 'to', 'change', 'readingsSeen', 'signer', 'review'];
 
@@ -54,19 +52,6 @@ export function defaultBase(env = process.env) {
 export function mergeBase(root, base) {
   const top = git(root, ['rev-parse', '--show-toplevel']).trim();
   return { top, mb: git(top, ['merge-base', base, 'HEAD']).trim() };
-}
-
-// 从 level2.mjs 的源码里抠出 `export const GATES = { … };` 的数；找不到返回 null（判不过）
-export function level2Gates(src) {
-  const m = /export const GATES = \{([^}]*)\};/.exec(src ?? '');
-  if (!m) return null;
-  const out = {};
-  for (const part of m[1].split(',')) {
-    const kv = /^\s*(\w+)\s*:\s*([-+0-9.eE]+)\s*$/.exec(part);
-    if (!kv) return null;
-    out[kv[1]] = Number(kv[2]);
-  }
-  return out;
 }
 
 /** 与 base 的 merge-base 比，返回 { base, problems }；problems 空表示过 */
@@ -126,16 +111,6 @@ export function guard({ root, base = defaultBase() }) {
     for (const it of readJson(setBase, `merge-base 上的 ${REGRESS_SET}`).items ?? []) {
       if (!byId.has(it.id)) problems.push(`回归集删了 ${it.id}：回归集只许涨`);
       else if (JSON.stringify(byId.get(it.id)) !== JSON.stringify(it)) problems.push(`回归集改了 ${it.id}：已登记的项不许改，要换做法就加一项新的`);
-    }
-  }
-
-  const thresholdsNow = now(THRESHOLDS);
-  if (thresholdsNow !== null) {
-    const want = readJson(thresholdsNow, THRESHOLDS).math?.level2;
-    const got = level2Gates(now(LEVEL2));
-    if (!got) problems.push(`${LEVEL2} 里找不到 \`export const GATES = { … };\`，第 2 级的数学门核对不了`);
-    else if (JSON.stringify(Object.entries(got).sort()) !== JSON.stringify(Object.entries(want ?? {}).sort())) {
-      problems.push(`${LEVEL2} 的 GATES ${JSON.stringify(got)} 和 ${THRESHOLDS} 的 math.level2 ${JSON.stringify(want)} 不一致：改第 2 级的门要同时改阈值文件并签字`);
     }
   }
   return { base: mb, problems };

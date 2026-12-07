@@ -275,9 +275,6 @@
             "silence",
             "room"
           ]
-        },
-        "audioScript": {
-          "type": "object"
         }
       }
     },

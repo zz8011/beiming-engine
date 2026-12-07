@@ -10,6 +10,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { types } from 'node:util';
 import { framePath, hasValidPattern } from '../../core/comp/frame-sequence.mjs';
 import { applyLut1D, bakeShaperLut, bakeSrgbLut, lookupLut1D, lut1dFilter, shaperValue, srgbEncode, toCube1D, writeCube1DFile, LUT_SIZE } from '../../core/comp/lut.mjs';
 import { normalizeNoiseSeed } from '../../core/comp/noise.mjs';
@@ -19,6 +20,64 @@ import { chainFilter } from './lut/view-chain.mjs';
 export { CompError, bad, escapeFilterValue, runTool, spillFilter, tools };
 // 过渡期薄转发：色彩查表、噪点种子与帧序列路径已落到 core/comp（PERF-01 / INV-04），旧入口照旧导出同名函数。
 export { applyLut1D, bakeShaperLut, bakeSrgbLut, framePath, lookupLut1D, lut1dFilter, normalizeNoiseSeed, shaperValue, srgbEncode, toCube1D, LUT_SIZE };
+
+/**
+ * 零陷阱校验：拒绝 Proxy、getter/setter 属性陷阱、非纯对象与循环引用。
+ * 在读取属性值之前先检查描述符，确保恶意的 throwing getter 不会被触发。
+ */
+export function assertNoTraps(value, label = 'options', seen = new Set()) {
+  if (types.isProxy(value)) throw bad(`${label} 不能是 Proxy`);
+  if (value === null || typeof value !== 'object') return;
+  if (seen.has(value)) throw bad(`${label} 存在循环引用`);
+  seen.add(value);
+
+  const isArr = Array.isArray(value);
+  const proto = Object.getPrototypeOf(value);
+  if (isArr) {
+    if (proto !== Array.prototype) throw bad(`${label} 的原型链非法`);
+  } else if (proto !== Object.prototype && proto !== null) {
+    throw bad(`${label} 必须是纯对象`);
+  }
+
+  let cur = value;
+  while (cur && cur !== Object.prototype && cur !== Array.prototype) {
+    if (types.isProxy(cur)) throw bad(`${label} 原型链上不能有 Proxy`);
+    const descs = Object.getOwnPropertyDescriptors(cur);
+    for (const [k, d] of Object.entries(descs)) {
+      if (d.get || d.set) throw bad(`${label}.${k} 不允许使用 getter/setter`);
+    }
+    for (const sym of Object.getOwnPropertySymbols(cur)) {
+      const d = Object.getOwnPropertyDescriptor(cur, sym);
+      if (d?.get || d?.set) throw bad(`${label}[${String(sym)}] 不允许使用 getter/setter`);
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+
+  if (isArr) {
+    const ownKeys = Object.keys(Object.getOwnPropertyDescriptors(value));
+    if (ownKeys.length !== value.length + 1) {
+      throw bad(`${label} 包含稀疏数组空洞或多余属性`);
+    }
+    for (let i = 0; i < value.length; i++) {
+      if (!Object.hasOwn(value, i)) throw bad(`${label}[${i}] 缺失（不允许稀疏数组）`);
+      assertNoTraps(value[i], `${label}[${i}]`, seen);
+    }
+  } else {
+    const descs = Object.getOwnPropertyDescriptors(value);
+    for (const [k, d] of Object.entries(descs)) {
+      assertNoTraps(d.value, `${label}.${k}`, seen);
+    }
+  }
+  seen.delete(value);
+}
+
+export function assertPlainObject(value, label = 'options') {
+  if (types.isProxy(value)) throw bad(`${label} 不能是 Proxy`);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw bad(`${label} 必须是非空纯对象`);
+  }
+  assertNoTraps(value, label);
+}
 
 /** 帧率字符串 "num/den" → { num, den }；不合 T 契约写法的报错 */
 export function parseFps(fps) {

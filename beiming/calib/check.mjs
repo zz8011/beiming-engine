@@ -492,7 +492,7 @@ export function checkScene(s, dirName) {
 
 export const CALIB_DIR = dirname(fileURLToPath(import.meta.url));
 
-// 默认只列七个 probe-* 探针场景；all 时列目录下带 scene.json 的全部场景（再加四个带版本的公开场景），都按名字排。
+// 默认只列六个 probe-* 探针场景；all 时列目录下带 scene.json 的全部场景（再加四个带版本的公开场景），都按名字排。
 export function loadScenes(dir = CALIB_DIR, { all = false } = {}) {
   return readdirSync(dir).filter(n => (all ? existsSync(join(dir, n, 'scene.json')) : n.startsWith('probe-') && statSync(join(dir, n)).isDirectory())).sort()
     .map(name => ({ name, scene: JSON.parse(readFileSync(join(dir, name, 'scene.json'), 'utf8')) }));
@@ -509,5 +509,5 @@ if (entry && existsSync(entry) && fileURLToPath(import.meta.url) === realpathSyn
     else console.log(`${name}：通过，核对标准答案 ${scene.expected.length} 个`);
   }
   console.log(`${scenes.length} 个场景，${bad} 个有问题`);
-  process.exitCode = bad || scenes.length !== 11 ? 1 : 0; // 7 个探针场景加 4 个公开场景，少一个也不算过
+  process.exitCode = bad || scenes.length !== 10 ? 1 : 0; // 6 个探针场景加 4 个公开场景，少一个也不算过
 }
