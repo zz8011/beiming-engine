@@ -24,15 +24,69 @@ const types = new Map(Object.entries({
 const stringList = value => Array.isArray(value) && value.every(key => typeof key === 'string') && new Set(value).size === value.length;
 const expect = (ok, path) => { if (!ok) throw new TypeError(`Invalid schema at ${path}`); };
 const boundedRegex = new Script('expression.test(text)');
+const sharedContext = createContext({ expression: null, text: '' });
+
+function codePointLength(text) {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    count++;
+    const code = text.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) i++;
+    }
+  }
+  return count;
+}
+
+const symbolIds = new WeakMap();
+let symbolId = 0;
+const functionIds = new WeakMap();
+let functionId = 0;
 
 function jsonKey(value, depth = 0) {
   if (depth > 256) throw new RangeError('schema validation depth exceeded');
-  if (Array.isArray(value)) return `[${value.map(item => jsonKey(item, depth + 1)).join(',')}]`;
-  if (object(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${jsonKey(value[key], depth + 1)}`).join(',')}}`;
+  if (Array.isArray(value)) {
+    let out = '[';
+    for (let i = 0; i < value.length; i++) {
+      if (i) out += ',';
+      out += i in value ? jsonKey(value[i], depth + 1) : 'empty';
+    }
+    return out + ']';
+  }
+  if (object(value)) {
+    const keys = Object.keys(value).sort();
+    let out = '{';
+    for (let i = 0; i < keys.length; i++) {
+      if (i) out += ',';
+      const key = keys[i];
+      out += `${JSON.stringify(key)}:${jsonKey(value[key], depth + 1)}`;
+    }
+    return out + '}';
+  }
+  if (value === null) return 'null';
+  const type = typeof value;
+  if (type === 'boolean') return String(value);
+  if (type === 'string') return JSON.stringify(value);
+  if (type === 'number') {
+    if (Number.isNaN(value)) return 'num:NaN';
+    if (!Number.isFinite(value)) return value > 0 ? 'num:Inf' : 'num:-Inf';
+    return `num:${value === 0 ? 0 : value}`;
+  }
+  if (type === 'undefined') return 'u';
+  if (type === 'bigint') return `bi:${value}`;
+  if (type === 'symbol') {
+    if (!symbolIds.has(value)) symbolIds.set(value, ++symbolId);
+    return `sym:${symbolIds.get(value)}`;
+  }
+  if (type === 'function') {
+    if (!functionIds.has(value)) functionIds.set(value, ++functionId);
+    return `fn:${functionIds.get(value)}`;
+  }
   return JSON.stringify(value);
 }
 
-const equal = (left, right) => left === right || (left !== null && typeof left === 'object' && right !== null && typeof right === 'object' && jsonKey(left) === jsonKey(right));
+const equal = (left, right) => left === right || (Number.isNaN(left) && Number.isNaN(right)) || (left !== null && typeof left === 'object' && right !== null && typeof right === 'object' && jsonKey(left) === jsonKey(right));
 
 function checkDepth(value, state, depth) {
   if (value === null || typeof value !== 'object') return;
@@ -72,13 +126,14 @@ function matcher(source, path) {
   if (/^\^?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\]+\])+(?:[+*?]|\{\d+(?:,\d*)?\})?\$?$/.test(source)) {
     return text => expression.test(text);
   }
-  const context = createContext({ expression, text: '' });
   return text => {
-    context.text = text;
+    sharedContext.expression = expression;
+    sharedContext.text = text;
     try {
-      return boundedRegex.runInContext(context, { timeout: 100 });
+      return boundedRegex.runInContext(sharedContext, { timeout: 100 });
     } finally {
-      context.text = '';
+      sharedContext.text = '';
+      sharedContext.expression = null;
     }
   };
 }
@@ -130,6 +185,31 @@ export class SchemaRegistry {
     const cache = new Map();
     const strictNumbers = this.#strictNumbers;
 
+    function propertyNameParams(schemaNode, baseUri) {
+      if (typeof schemaNode === 'boolean') return {};
+      if (schemaNode?.$ref) {
+        const target = new URL(schemaNode.$ref, baseUri);
+        const fragment = decodeURIComponent(target.hash.slice(1));
+        target.hash = '';
+        let dest = target.href === root ? document : documents.get(target.href);
+        if (dest != null && (!fragment || fragment.startsWith('/'))) {
+          for (const token of fragment ? fragment.slice(1).split('/') : []) {
+            const prop = token.replaceAll('~1', '/').replaceAll('~0', '~');
+            dest = dest?.[prop];
+          }
+          return propertyNameParams(dest, target.href);
+        }
+        return {};
+      }
+      const params = {};
+      if (Object.hasOwn(schemaNode, 'pattern')) params.pattern = schemaNode.pattern;
+      if (Object.hasOwn(schemaNode, 'minLength')) params.minLength = schemaNode.minLength;
+      if (Object.hasOwn(schemaNode, 'maxLength')) params.maxLength = schemaNode.maxLength;
+      if (Object.hasOwn(schemaNode, 'enum')) params.allowedValues = schemaNode.enum;
+      if (Object.hasOwn(schemaNode, 'const')) params.allowedValue = schemaNode.const;
+      return params;
+    }
+
     function build(node, uri, path, depth) {
       expect(depth <= 256 && (typeof node === 'boolean' || object(node)), path);
       const cacheKey = uri + path;
@@ -137,13 +217,19 @@ export class SchemaRegistry {
       const rules = [];
       function check(value, at, state, errors, level) {
         if (level > 256 || ++state.visits > 2000000) throw new RangeError('schema validation limit exceeded');
-        const start = errors.length;
+        const start = errors?.length ?? 0;
         const fail = (keyword, message, params = {}) => {
+          if (errors === null) throw { trialFailed: true };
           if (errors.length >= 4096) throw new RangeError('schema diagnostic limit exceeded');
           errors.push({ keyword, message, params, instancePath: at, schemaPath: pointer(path, keyword) });
         };
-        for (const rule of rules) rule(value, at, state, errors, level + 1, fail);
-        return start === errors.length;
+        try {
+          for (const rule of rules) rule(value, at, state, errors, level + 1, fail);
+        } catch (error) {
+          if (error?.trialFailed) return false;
+          throw error;
+        }
+        return start === (errors?.length ?? 0);
       }
       cache.set(cacheKey, check);
       const child = (key, sub, name) => build(sub, uri, name === undefined ? pointer(path, key) : pointer(pointer(path, key), name), depth + 1);
@@ -165,7 +251,10 @@ export class SchemaRegistry {
         } else if (schemaLists.has(key)) {
           expect(Array.isArray(arg) && arg.length > 0, where);
           sub.set(key, arg.map((item, index) => child(key, item, index)));
-        } else if (childSchemas.has(key)) sub.set(key, child(key, arg));
+        } else if (childSchemas.has(key)) {
+          sub.set(key, child(key, arg));
+          if (key === 'propertyNames') sub.set('propertyNamesParams', propertyNameParams(arg, uri));
+        }
         else if (counts.has(key)) expect(Number.isSafeInteger(arg) && arg >= 0, where);
         else if (bounds.has(key)) expect(Number.isFinite(arg), where);
         else if (key === 'multipleOf') expect(Number.isFinite(arg) && arg > 0, where);
@@ -208,7 +297,9 @@ export class SchemaRegistry {
             dest = dest[prop];
           }
           const resolved = build(dest, target.href, '#' + fragment, depth + 1);
-          rules.push((value, at, state, errors, level) => resolved(value, at, state, errors, level));
+          rules.push((value, at, state, errors, level) => {
+            if (!resolved(value, at, state, errors, level) && errors === null) throw { trialFailed: true };
+          });
         } else if (key === 'dependentRequired' || key === 'dependencies') {
           expect(object(arg), where);
           for (const [prop, dep] of Object.entries(arg)) {
@@ -231,8 +322,11 @@ export class SchemaRegistry {
       const props = sub.get('properties') ?? new Map();
       const numericBounds = [...bounds].filter(([key]) => Object.hasOwn(node, key));
       rules.push((value, at, state, errors, level, fail) => {
-        const run = (validate, item, location) => validate(item, location, state, errors, level);
-        const trial = (validate, item) => validate(item, at, state, [], level);
+        const run = (validate, item, location) => {
+          const ok = validate(item, location, state, errors, level);
+          if (errors === null && !ok) throw { trialFailed: true };
+        };
+        const trial = (validate, item) => validate(item, at, state, null, level);
         const size = (length, min, max) => {
           if (length < node[min]) fail(min, `must have at least ${node[min]} (${min})`, { limit: node[min] });
           if (length > node[max]) fail(max, `must have at most ${node[max]} (${max})`, { limit: node[max] });
@@ -243,7 +337,7 @@ export class SchemaRegistry {
           }
           if (Object.hasOwn(node, 'multipleOf') && !multiple(value, node.multipleOf)) fail('multipleOf', `must be multiple of ${node.multipleOf}`, { multipleOf: node.multipleOf });
         }
-        if (typeof value === 'string' && ('minLength' in node || 'maxLength' in node)) size([...value].length, 'minLength', 'maxLength');
+        if (typeof value === 'string' && ('minLength' in node || 'maxLength' in node)) size(codePointLength(value), 'minLength', 'maxLength');
         if (Array.isArray(value)) {
           size(value.length, 'minItems', 'maxItems');
           const prefix = sub.get('prefixItems') ?? [];
@@ -278,7 +372,7 @@ export class SchemaRegistry {
             if (!Object.hasOwn(value, key)) fail('required', `must have required property '${key}'`, { missingProperty: key });
           }
           for (const key of keys) {
-            if (sub.has('propertyNames') && !trial(sub.get('propertyNames'), key)) fail('propertyNames', 'property name must be valid', { propertyName: key, pattern: node.propertyNames.pattern });
+            if (sub.has('propertyNames') && !trial(sub.get('propertyNames'), key)) fail('propertyNames', 'property name must be valid', { propertyName: key, ...sub.get('propertyNamesParams') });
             let matched = props.has(key);
             if (matched) run(props.get(key), value[key], pointer(at, key));
             for (const [name, matches] of patterns) if (matches(key)) {

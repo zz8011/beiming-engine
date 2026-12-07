@@ -92,3 +92,72 @@ test('exported DSL documents are independent, formats and limits fail closed', (
   assert.equal(compile(true)(cycle), false);
   assert.equal(compile({ uniqueItems: true })([{ a: 1, b: 2 }, { b: 2, a: 1 }]), false);
 });
+
+test('trial short-circuits without 4096 diagnostic limit on large arrays', () => {
+  const data = Array(5000).fill(1);
+  assert.ok(compile({ anyOf: [{ type: 'array', items: { type: 'integer' } }, { type: 'string' }] })(data));
+  assert.equal(compile({ anyOf: [{ type: 'string' }, { type: 'object' }] })(data), false);
+  assert.ok(compile({ oneOf: [{ type: 'array', items: { type: 'integer' } }] })(data));
+  assert.ok(compile({ if: { type: 'array' }, then: { items: { type: 'integer' } } })(data));
+  assert.equal(compile({ not: { type: 'array' } })(data), false);
+});
+
+test('jsonKey distinguishes non-JSON JavaScript values in const, enum and uniqueItems', () => {
+  assert.equal(compile({ const: [1] })([0n]), false);
+  assert.equal(compile({ const: [] })([undefined]), false);
+  assert.equal(compile({ const: { a: null } })({ a: NaN }), false);
+  assert.equal(compile({ const: { a: null } })({ a: Infinity }), false);
+  assert.equal(compile({ const: { a: null } })({ a: -Infinity }), false);
+  assert.ok(compile({ uniqueItems: true })([[], [undefined]]));
+  assert.ok(compile({ uniqueItems: true })([{ a: null }, { a: NaN }]));
+  assert.ok(compile({ uniqueItems: true })([{ a: undefined }, { a: null }]));
+  assert.equal(compile({ uniqueItems: true })([NaN, NaN]), false);
+  assert.equal(compile({ uniqueItems: true })([0, -0]), false);
+  const sym = Symbol('s');
+  assert.ok(compile({ const: sym })(sym));
+  assert.equal(compile({ const: sym })(Symbol('s')), false);
+  const fn = () => {};
+  assert.ok(compile({ const: fn })(fn));
+  assert.equal(compile({ const: fn })(() => {}), false);
+  assert.equal(compile({ const: undefined })(undefined), true);
+  assert.equal(compile({ const: 1n })(1n), true);
+});
+
+test('strictNumbers rejects non-finite numbers by default and allows them when disabled', () => {
+  assert.equal(compile({ type: 'number' })(NaN), false);
+  assert.equal(compile({ type: 'number' })(Infinity), false);
+  assert.equal(compile({ type: 'number' })(-Infinity), false);
+  assert.equal(new SchemaRegistry({ strictNumbers: false }).compile({ type: 'number' })(NaN), true);
+  assert.equal(new SchemaRegistry({ strictNumbers: false }).compile({ type: 'number' })(Infinity), true);
+  assert.equal(new SchemaRegistry({ strictNumbers: false }).compile({ type: 'number' })(-Infinity), true);
+});
+
+test('propertyNames errors expose schema constraint params', () => {
+  const pattern = compile({ propertyNames: { pattern: '^[a-z]+$' } });
+  assert.equal(pattern({ A: 1 }), false);
+  assert.equal(pattern.errors[0].params.pattern, '^[a-z]+$');
+  assert.equal(pattern.errors[0].params.propertyName, 'A');
+  const minMax = compile({ propertyNames: { minLength: 2, maxLength: 4 } });
+  assert.equal(minMax({ a: 1 }), false);
+  assert.equal(minMax.errors[0].params.minLength, 2);
+  const enumNames = compile({ propertyNames: { enum: ['a', 'b'] } });
+  assert.equal(enumNames({ c: 1 }), false);
+  assert.equal(enumNames.errors[0].params.allowedValues.join(','), 'a,b');
+  const constName = compile({ propertyNames: { const: 'a' } });
+  assert.equal(constName({ b: 1 }), false);
+  assert.equal(constName.errors[0].params.allowedValue, 'a');
+  const registry = new SchemaRegistry({ schemas: [{ $id: 'name-rule', pattern: '^[a-z]+$' }] });
+  const ref = registry.compile({ propertyNames: { $ref: 'name-rule' } });
+  assert.equal(ref({ A: 1 }), false);
+  assert.equal(ref.errors[0].params.pattern, '^[a-z]+$');
+});
+
+test('ReDoS timeout fails closed directly and under not', () => {
+  const evil = '^(([a-z])+.)+[A-Z]([a-z])+$';
+  const validate = compile({ pattern: evil });
+  assert.equal(validate('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), false);
+  assert.equal(validate.errors[0].keyword, 'limit');
+  const negated = compile({ not: { pattern: evil } });
+  assert.equal(negated('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), false);
+  assert.equal(negated.errors[0].keyword, 'limit');
+});
