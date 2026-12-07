@@ -1,0 +1,1 @@
+- 新增 P4-S2 `film-verified` 标杆短片与乱序分片 SHA-256 验收套件：`tools/verify/phase4-film-verified.mjs`、`tests/invariants/phase4-film-verified.mjs` 与 `tests/invariants/phase4-film-verified.test.mjs`。
