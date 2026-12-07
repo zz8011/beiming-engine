@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
-import { performance } from 'node:perf_hooks';
 import { CoreError, copyJson, plainRecord, pointer, suggestField } from './errors.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 import { frameToSampleIndex, parseRationalFps } from './time.mjs';
@@ -245,7 +244,6 @@ export function computeIrLockHash(compiledPlan) {
 }
 
 export function compileFilmIR(spec, opts = {}) {
-  const started = performance.now();
   let ir;
   try {
     ir = copyJson(spec);
@@ -268,5 +266,5 @@ export function compileFilmIR(spec, opts = {}) {
     delivery: deliveryPlan(ir.delivery === undefined ? {} : ir.delivery), extensions: ir.extensions ?? Object.freeze({}),
   };
   const lockHash = computeIrLockHash(plan);
-  return Object.freeze({ ...plan, lockHash, compileMs: performance.now() - started });
+  return Object.freeze({ ...plan, lockHash });
 }

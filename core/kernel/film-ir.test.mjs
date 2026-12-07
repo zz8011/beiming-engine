@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { CoreError } from './errors.mjs';
 import { compileFilmIR, computeIrLockHash, MINIMAL_FILM_IR_EXAMPLE, resolveEvents } from './film-ir.mjs';
@@ -24,9 +25,11 @@ function invalid(change, path, code) {
 
 test('十镜头纯内存编译耗时低于 5 ms', t => {
   const ir = fixture(10);
+  const started = performance.now();
   const plan = compileFilmIR(ir);
-  t.diagnostic(`compileFilmIR(10 shots) = ${plan.compileMs.toFixed(3)} ms`);
-  assert.ok(plan.compileMs < 5);
+  const compileMs = performance.now() - started;
+  t.diagnostic(`compileFilmIR(10 shots) = ${compileMs.toFixed(3)} ms`);
+  assert.ok(compileMs < 5);
   assert.equal(plan.shots.length, 10);
   assert.equal(plan.audioPlan.totalSamples, 480000n);
 });
@@ -85,7 +88,7 @@ for (const [path, change, suggestion] of [
       for (const patch of error.fix) {
         const [parent, key] = locate(patch.path);
         if (patch.op === 'move') {
-          const [from, old] = locate(patch.from); parent[key] = from[old]; delete from[old];
+          const [from, old] = locate(patch.from); parent[key] = from[old]; Reflect.deleteProperty(from, old);
         } else if (patch.op === 'remove') delete parent[key];
         else if (patch.op === 'add') parent[key] = patch.value;
         else assert.fail(`意外操作 ${patch.op}`);
