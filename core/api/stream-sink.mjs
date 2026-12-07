@@ -1,6 +1,5 @@
 // 北冥引擎 · CompiledPlan 严格校验、输出流原子写入与 FFmpeg 容器流式封装。
 // SPDX-License-Identifier: MIT
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { plainRecord } from '../kernel/errors.mjs';
@@ -10,7 +9,7 @@ import { atomicTempPath } from '../foundation/index.mjs';
 import { renameWithRetry } from '../foundation/atomic-fs.mjs';
 import { ffmpegPath } from '../foundation/config.mjs';
 import { assertPlainObject, envMissing, invalid } from './errors-helper.mjs';
-import { float16ToFloat32 } from './media-inspect.mjs';
+import { containerCodecArgs, encodeStereoFloatWav, packetToMuxBytes, probeFfmpegEncoders } from './mux-codec.mjs';
 
 const LOCK_HASH_RE = /^sha256:[0-9a-f]{64}$/;
 const FPS_RE = /^[1-9]\d*\/[1-9]\d*$/;
@@ -18,7 +17,6 @@ const SHOT_ID_RE = /^[a-z][a-z0-9_-]*$/;
 const UINT_STR_RE = /^(0|[1-9]\d*)$/;
 const RAW_EXTS = new Set(['.rgba', '.raw']);
 const CONTAINER_EXTS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm']);
-const encoderProbeCache = new Map();
 
 export function assertValidPlan(value) {
   assertPlainObject(value, '');
@@ -126,60 +124,13 @@ export function copyChunkBytes(data) {
   throw invalid('muxFn 返回值必须是 Buffer、TypedArray、ArrayBuffer 或字符串', '/muxFn', typeof data);
 }
 
-function probeFfmpegEncoders(bin) {
-  if (encoderProbeCache.has(bin)) return encoderProbeCache.get(bin);
-  const run = spawnSync(bin, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
-  const ok = !run.error && run.status === 0;
-  const text = ok ? (run.stdout || '') : '';
-  const info = {
-    available: ok,
-    h264: /\blibx264\b/.test(text) ? 'libx264' : /\blibopenh264\b/.test(text) ? 'libopenh264' : /\bmpeg4\b/.test(text) ? 'mpeg4' : null,
-    vp: /\blibvpx\b/.test(text) ? 'libvpx' : /\blibvpx-vp9\b/.test(text) ? 'libvpx-vp9' : null,
-  };
-  if (ok) encoderProbeCache.set(bin, info);
-  return info;
-}
-
-function containerCodecArgs(ext, tempOut, encoders) {
-  if (ext === '.webm') {
-    if (!encoders.vp) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少 libvpx 编码器，无法封装 WebM', '/out', ext);
-    return ['-c:v', encoders.vp, '-pix_fmt', 'yuv420p', '-b:v', '1M', '-f', 'webm', '-y', tempOut];
-  }
-  if (!encoders.h264) throw envMissing('ENV_FFMPEG_MISSING', 'ffmpeg 缺少可用视频编码器（libx264/mpeg4）', '/out', ext);
-  const format = ext === '.mkv' ? 'matroska' : ext === '.mov' ? 'mov' : 'mp4';
-  const faststart = (format === 'mp4' || format === 'mov') ? ['-movflags', '+faststart'] : [];
-  const tune = encoders.h264 === 'libx264' ? ['-crf', '18', '-preset', 'ultrafast'] : [];
-  return ['-c:v', encoders.h264, '-pix_fmt', 'yuv420p', ...tune, ...faststart, '-f', format, '-y', tempOut];
-}
-
-function packetToMuxInput(packet) {
-  if (packet.format === 'rgba8') {
-    return { pixFmt: 'rgba', bytes: Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength) };
-  }
-  if (packet.format === 'gbrpf32le') {
-    return { pixFmt: 'gbrpf32le', bytes: Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength) };
-  }
-  if (packet.format === 'rgba16f') {
-    const count = packet.width * packet.height;
-    const planar = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const o = i * 4;
-      planar[i] = float16ToFloat32(packet.pixels[o + 1]);
-      planar[count + i] = float16ToFloat32(packet.pixels[o + 2]);
-      planar[count * 2 + i] = float16ToFloat32(packet.pixels[o]);
-    }
-    return { pixFmt: 'gbrpf32le', bytes: Buffer.from(planar.buffer, planar.byteOffset, planar.byteLength) };
-  }
-  throw invalid(`不支持流式封装像素格式 ${packet.format}`, '/format', packet.format);
-}
-
 /**
  * 为 render() 建立流式落盘汇：
  * - 提供 muxFn 时按序接收帧、立即拷贝字节并流式写入临时文件后原子重命名；
  * - 无 muxFn 时仅允许 .rgba/.raw 裸像素或通过 core/comp/stream-mux.mjs 真 FFmpeg 容器封装（缺 ffmpeg Fail-Closed 抛 ENV_FFMPEG_MISSING）。
  */
 export function createOutputSink(plan, opts = {}) {
-  const { out, muxFn, signal } = opts;
+  const { out, muxFn, signal, masteredAudio = null } = opts;
   if (muxFn !== undefined && typeof muxFn !== 'function') throw invalid('muxFn 必须是函数', '/muxFn', typeof muxFn);
   if (out !== undefined && (typeof out !== 'string' || !out.trim())) throw invalid('out 必须是非空文件路径', '/out', out);
 
@@ -200,15 +151,28 @@ export function createOutputSink(plan, opts = {}) {
     if (!encoders.available) {
       throw envMissing('ENV_FFMPEG_MISSING', '需要可用的 ffmpeg 可执行文件（或显式提供 muxFn）', '/out', ffmpegBin);
     }
-    // 提前校验编码器是否齐备，避免渲染完才失败。
-    containerCodecArgs(ext, 'probe', encoders);
+    // 提前校验视频与音频编码器是否齐备，避免渲染完才失败或静默丢音轨。
+    containerCodecArgs(ext, 'probe', encoders, masteredAudio ? 'probe.wav' : null, masteredAudio?.sampleRate ?? 48000);
   }
 
   let handle = null;
   let tempOut = null;
+  let tempAudio = null;
   let bytesWritten = 0;
   let mux = null;
+  let muxPixFmt = null;
+  let muxWidth = null;
+  let muxHeight = null;
   let closed = false;
+
+  async function cleanupFile(filePath) {
+    if (!filePath) return;
+    try {
+      await fs.rm(filePath, { force: true, maxRetries: 5, retryDelay: 25 });
+    } catch (err) {
+      void err;
+    }
+  }
 
   async function ensureFileHandle() {
     if (handle) return handle;
@@ -240,13 +204,24 @@ export function createOutputSink(plan, opts = {}) {
         return;
       }
       if (useFfmpeg) {
-        const { pixFmt, bytes } = packetToMuxInput(packet);
         if (!mux) {
           await fs.mkdir(path.dirname(targetOut), { recursive: true });
           tempOut = atomicTempPath(targetOut);
-          const args = containerCodecArgs(ext, tempOut, encoders);
-          mux = openRawVideoMux({ ffmpeg: ffmpegBin, width: packet.width, height: packet.height, fps: plan.output.fps, pixFmt, args });
+          if (masteredAudio) {
+            tempAudio = `${atomicTempPath(targetOut)}.wav`;
+            await fs.writeFile(tempAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+          }
+          const hasLinearShot = Array.isArray(plan.shots) && plan.shots.some((s) => s.colorRef === 'linear');
+          muxPixFmt = (hasLinearShot || packet.format !== 'rgba8') ? 'gbrpf32le' : 'rgba';
+          muxWidth = packet.width;
+          muxHeight = packet.height;
+          const args = containerCodecArgs(ext, tempOut, encoders, tempAudio, masteredAudio?.sampleRate ?? 48000);
+          mux = openRawVideoMux({ ffmpeg: ffmpegBin, width: muxWidth, height: muxHeight, fps: plan.output.fps, pixFmt: muxPixFmt, args });
         }
+        if (packet.width !== muxWidth || packet.height !== muxHeight) {
+          throw invalid(`帧尺寸 ${packet.width}x${packet.height} 与封装管道 ${muxWidth}x${muxHeight} 不一致`, '/output/size', [packet.width, packet.height]);
+        }
+        const bytes = packetToMuxBytes(packet, muxPixFmt);
         await mux.write(bytes);
         bytesWritten += bytes.byteLength;
       }
@@ -256,14 +231,25 @@ export function createOutputSink(plan, opts = {}) {
       if (!targetOut) return null;
       if (useFfmpeg) {
         if (!mux) throw invalid('未收到任何渲染帧，无法生成容器文件', '/out', out);
-        await mux.finish();
-        mux = null;
-        await renameWithRetry(tempOut, targetOut, signal);
-        tempOut = null;
-        if ((ext === '.mp4' || ext === '.m4v' || ext === '.mov') && !topLevelBoxesFile(targetOut).includes('ftyp')) {
-          throw invalid('封装产物缺少有效 MP4 ftyp 盒', '/out', targetOut);
+        try {
+          await mux.finish();
+          mux = null;
+          if ((ext === '.mp4' || ext === '.m4v' || ext === '.mov') && !topLevelBoxesFile(tempOut).includes('ftyp')) {
+            throw invalid('封装产物缺少有效 MP4 ftyp 盒', '/out', targetOut);
+          }
+          await renameWithRetry(tempOut, targetOut, signal);
+          tempOut = null;
+          return targetOut;
+        } finally {
+          const staleAudio = tempAudio;
+          tempAudio = null;
+          await cleanupFile(staleAudio);
+          if (tempOut) {
+            const staleOut = tempOut;
+            tempOut = null;
+            await cleanupFile(staleOut);
+          }
         }
-        return targetOut;
       }
       if (!handle || bytesWritten === 0) {
         await this.abort();
@@ -290,10 +276,13 @@ export function createOutputSink(plan, opts = {}) {
         handle = null;
         try { await activeHandle.close(); } catch (err) { void err; }
       }
+      const staleAudio = tempAudio;
+      tempAudio = null;
+      await cleanupFile(staleAudio);
       if (tempOut) {
         const stale = tempOut;
         tempOut = null;
-        try { await fs.rm(stale, { force: true }); } catch (err) { void err; }
+        await cleanupFile(stale);
       }
     },
   };

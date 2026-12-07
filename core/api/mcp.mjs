@@ -13,7 +13,7 @@ const TOOLS = Object.freeze([
   { name: 'compile', description: '校验 FilmIR，展开确定性计划并返回内容哈希锁', inputSchema: schema({ spec, plan: spec }) },
   { name: 'preview', description: '通过本地作业执行器抽帧，返回帧摘要、空间框与曝光元数据', inputSchema: schema({ spec, plan: spec, frames: { type: 'integer', minimum: 1 }, scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, includePixels: { type: 'boolean' } }) },
   { name: 'render', description: '零中间帧落盘渲染，并自动返回 inspect 报告', inputSchema: schema({ spec, plan: spec, delivery: { type: 'object' }, out: { type: 'string' }, includePixels: { type: 'boolean' } }) },
-  { name: 'inspect', description: '检查内存运行结果或沙箱内 MP4/WAV 文件的规格、响度、黑帧与哈希', inputSchema: schema({ target: json, spec, plan: spec }) },
+  { name: 'inspect', description: '检查内存运行结果或沙箱内 MP4/WAV 文件的规格、响度、黑帧与哈希', inputSchema: schema({ target: json, spec, plan: spec, checks: { type: 'array', items: { type: 'string', enum: ['specs', 'audio', 'video', 'beats'] } } }) },
   { name: 'diff', description: '比较两次运行的参数、逐帧 PSNR/SSIM 与音频波形', inputSchema: schema({ runA: json, runB: json, a: json, b: json }) },
 ]);
 

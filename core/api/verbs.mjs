@@ -115,14 +115,9 @@ export async function render(planOrSpec, opts = {}) {
       const merged = { ...plan, delivery: validated };
       plan = Object.freeze({ ...merged, lockHash: computeIrLockHash(merged) });
     }
+    opts.signal?.throwIfAborted();
     let audio = audioChannels(opts.audio);
     if (!audio) audio = await loadDeclaredTracks(plan, opts);
-    sink = createOutputSink(plan, opts);
-    const keepPixels = Boolean(opts.keepFrames);
-    const result = await captureRun(plan, { ...opts, runId: id }, {
-      keepPixels,
-      onOrderedPacket: (packet, context) => sink.writePacket(packet, context),
-    });
     if (audio) {
       audio = {
         ...master(audio, { ...plan.audioPlan, sampleRate: audio.sampleRate }),
@@ -130,6 +125,12 @@ export async function render(planOrSpec, opts = {}) {
         channels: 2,
       };
     }
+    sink = createOutputSink(plan, { ...opts, masteredAudio: audio });
+    const keepPixels = Boolean(opts.keepFrames);
+    const result = await captureRun(plan, { ...opts, runId: id }, {
+      keepPixels,
+      onOrderedPacket: (packet, context) => sink.writePacket(packet, context),
+    });
     const writtenPath = await sink.finish();
     sink = null;
     const output = {
@@ -173,9 +174,30 @@ export async function render(planOrSpec, opts = {}) {
   }
 }
 
+const VALID_INSPECT_CHECKS = new Set(['specs', 'audio', 'video', 'beats']);
+
+function normalizeInspectChecks(checks) {
+  if (checks === undefined) return null;
+  if (!Array.isArray(checks) || checks.length === 0 || !checks.every((c) => typeof c === 'string' && VALID_INSPECT_CHECKS.has(c))) {
+    throw invalid('checks 必须是由 specs/audio/video/beats 组成的非空数组', '/checks', checks);
+  }
+  return new Set(checks);
+}
+
+function selectInspectSections(selected, builders, start) {
+  const out = { ok: true };
+  if (selected) out.checks = [...selected];
+  for (const key of ['specs', 'audio', 'video', 'beats']) {
+    if (!selected || selected.has(key)) out[key] = builders[key]();
+  }
+  out.inspectMs = elapsed(start);
+  return out;
+}
+
 export async function inspect(target, opts = {}) {
   const start = clock();
   try {
+    const selectedChecks = normalizeInspectChecks(opts.checks);
     let plan = null;
     if (opts.spec !== undefined) {
       plan = resolvePlan(opts.spec, opts);
@@ -196,43 +218,38 @@ export async function inspect(target, opts = {}) {
 
       if (target.toLowerCase().endsWith('.wav')) {
         const audio = wavInfo(await fs.readFile(target));
-        return {
-          ok: true,
-          specs: {
+        return selectInspectSections(selectedChecks, {
+          specs: () => ({
             source: 'file', fileBytes: stat.size,
             width: null, height: null, fps: null, frames: null, faststart: null,
             probedFields: ['fileBytes', 'audio'],
-          },
-          audio: audioInfo(audio),
-          video: videoInfo([], null),
-          beats: beatsFor({}, plan, audio),
-          inspectMs: elapsed(start),
-        };
+          }),
+          audio: () => audioInfo(audio),
+          video: () => videoInfo([], null),
+          beats: () => beatsFor({}, plan, audio),
+        }, start);
       }
       // MP4 / 容器路径：仅诚实回报实际探测到的字段（boxes / faststart / fileBytes），绝不伪造回显预期宽高帧率。
       const faststart = isFaststartFile(target);
       const boxes = topLevelBoxesFile(target);
-      return {
-        ok: true,
-        specs: {
+      return selectInspectSections(selectedChecks, {
+        specs: () => ({
           source: 'file', fileBytes: stat.size,
           width: null, height: null, fps: null, frames: null,
           faststart, boxes,
           probedFields: ['boxes', 'faststart', 'fileBytes'],
-        },
-        audio: audioInfo(null),
-        video: videoInfo([], null),
-        beats: beatsFor({}, null, null),
-        inspectMs: elapsed(start),
-      };
+        }),
+        audio: () => audioInfo(null),
+        video: () => videoInfo([], null),
+        beats: () => beatsFor({}, null, null),
+      }, start);
     }
 
     assertPlainObject(target, '/target');
     const frames = Array.isArray(target.frames) ? target.frames : [];
     const audio = target.audio ? audioChannels(target.audio) : null;
-    return {
-      ok: true,
-      specs: {
+    return selectInspectSections(selectedChecks, {
+      specs: () => ({
         source: 'memory',
         width: plan?.output?.size?.[0] ?? frames[0]?.width ?? null,
         height: plan?.output?.size?.[1] ?? frames[0]?.height ?? null,
@@ -240,12 +257,11 @@ export async function inspect(target, opts = {}) {
         frames: plan?.output?.frames ?? frames.length,
         faststart: null,
         probedFields: ['width', 'height', 'fps', 'frames', 'video', ...(audio ? ['audio'] : [])],
-      },
-      audio: audioInfo(audio),
-      video: videoInfo(frames, plan),
-      beats: beatsFor(target, plan, audio),
-      inspectMs: elapsed(start),
-    };
+      }),
+      audio: () => audioInfo(audio),
+      video: () => videoInfo(frames, plan),
+      beats: () => beatsFor(target, plan, audio),
+    }, start);
   } catch (error) {
     throw wrapCoreError(error, '/inspect', '成功完成检查');
   }

@@ -25,9 +25,21 @@ export function normalizePixels(frame) {
   if (ArrayBuffer.isView(raw)) return raw;
   if (typeof frame.pixelsBase64 === 'string') {
     const buf = Buffer.from(frame.pixelsBase64, 'base64');
-    if (frame.format === 'rgba16f') return new Uint16Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 2));
-    if (frame.format === 'gbrpf32le') return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    if (frame.format === 'rgba16f') {
+      const byteLen = Math.floor(buf.byteLength / 2) * 2;
+      const ab = new ArrayBuffer(byteLen);
+      new Uint8Array(ab).set(buf.subarray(0, byteLen));
+      return new Uint16Array(ab);
+    }
+    if (frame.format === 'gbrpf32le') {
+      const byteLen = Math.floor(buf.byteLength / 4) * 4;
+      const ab = new ArrayBuffer(byteLen);
+      new Uint8Array(ab).set(buf.subarray(0, byteLen));
+      return new Float32Array(ab);
+    }
+    const out = new Uint8Array(buf.byteLength);
+    out.set(buf);
+    return out;
   }
   if (Array.isArray(raw)) {
     if (frame.format === 'rgba16f') return Uint16Array.from(raw);
@@ -174,10 +186,15 @@ export function wavInfo(bytes) {
   return { left, right, sampleRate: format.sampleRate, channels: 2 };
 }
 
-function detectDiscreteOnset(audio, expectedSample) {
+const SYNC_TOLERANCE_MS = 50;
+const TIGHT_ONSET_WINDOW_SEC = 0.05;
+const EXTENDED_ONSET_WINDOW_SEC = 0.5;
+const BURST_REFRACTORY_SEC = 0.02;
+
+function detectDiscreteOnset(audio, expectedSample, windowSec = TIGHT_ONSET_WINDOW_SEC) {
   const n = audio?.left?.length ?? 0;
   if (!n || !Number.isFinite(audio.sampleRate) || audio.sampleRate <= 0) return null;
-  const radius = Math.max(1, Math.round(audio.sampleRate * 0.05));
+  const radius = Math.max(1, Math.round(audio.sampleRate * windowSec));
   const lo = Math.max(0, expectedSample - radius);
   const hi = Math.min(n - 1, expectedSample + radius);
   if (lo > hi) return null;
@@ -191,30 +208,54 @@ function detectDiscreteOnset(audio, expectedSample) {
   const rms = Math.sqrt(sumSq / len);
   if (peak < 1e-4 || peak <= rms * 3) return null;
   const threshold = peak * 0.5;
+  const refractory = Math.max(1, Math.round(audio.sampleRate * BURST_REFRACTORY_SEC));
+  let bestOnset = null;
+  let bestDist = Infinity;
+  let lastBurstStart = -Infinity;
   for (let i = lo; i <= hi; i++) {
-    if (Math.max(Math.abs(audio.left[i]), Math.abs(audio.right[i])) >= threshold) return i;
+    const amp = Math.max(Math.abs(audio.left[i]), Math.abs(audio.right[i]));
+    if (amp >= threshold) {
+      if (i - lastBurstStart >= refractory) {
+        const dist = Math.abs(i - expectedSample);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestOnset = i;
+        }
+      }
+      lastBurstStart = i;
+    }
   }
-  return null;
+  return bestOnset;
 }
 
-/** 基于真实 sampleIndex / fps 与音轨对齐（或离散瞬态检测）计算拍点误差，不盲目回读输入 errorMs。 */
+/** 基于真实 sampleIndex / fps 与音轨对齐（或离散瞬态检测）计算拍点误差，不盲目回读输入 errorMs；真实 PCM 漏音/失配绝不静默回退 0ms。 */
 export function beatsFor(target, plan, audio = null) {
   if (Array.isArray(target?.beats?.errorsMs) && target.beats.measured === true) {
-    const errors = target.beats.errorsMs.map(Number);
-    return { maxErrorMs: errors.length ? Math.max(...errors.map(Math.abs)) : 0, errorsMs: errors };
+    const errors = target.beats.errorsMs.map((v) => (v === null ? null : Number(v)));
+    const hasNull = errors.some((v) => v === null || !Number.isFinite(v));
+    const maxErrorMs = hasNull ? null : (errors.length ? Math.max(...errors.map(Math.abs)) : 0);
+    const unmatchedEvents = Array.isArray(target.beats.unmatchedEvents) ? target.beats.unmatchedEvents : [];
+    const aligned = !hasNull && unmatchedEvents.length === 0 && (maxErrorMs ?? Infinity) <= SYNC_TOLERANCE_MS;
+    return { maxErrorMs, errorsMs: errors, unmatchedEvents, aligned };
   }
   const events = Array.isArray(plan?.events) ? plan.events.filter((ev) => ev?.audio) : [];
-  if (!events.length || !plan?.output?.fps) return { maxErrorMs: 0, errorsMs: [] };
+  if (!events.length || !plan?.output?.fps) {
+    return { maxErrorMs: 0, errorsMs: [], unmatchedEvents: [], aligned: true };
+  }
   const { num, den } = parseRational(plan.output.fps);
   const planRate = plan.audioPlan?.sampleRate ?? audio?.sampleRate ?? 48000;
   const tracks = Array.isArray(plan.audioPlan?.tracks) ? plan.audioPlan.tracks : [];
+  const unmatchedEvents = [];
   const errorsMs = events.map((ev) => {
     const framePos = Number(ev.frame ?? ev.at ?? 0) + Number(ev.sub ?? 0);
     const expectedSec = (framePos * den) / num;
-    const expectedSample = Math.round(expectedSec * (audio?.sampleRate ?? planRate));
     if (audio) {
-      const onset = detectDiscreteOnset(audio, expectedSample);
+      const expectedSample = Math.round(expectedSec * audio.sampleRate);
+      const onset = detectDiscreteOnset(audio, expectedSample, TIGHT_ONSET_WINDOW_SEC)
+        ?? detectDiscreteOnset(audio, expectedSample, EXTENDED_ONSET_WINDOW_SEC);
       if (onset !== null) return (onset / audio.sampleRate - expectedSec) * 1000;
+      unmatchedEvents.push({ id: ev.id, frame: framePos, expectedSec });
+      return null;
     }
     const matchedTrack = ev.audio?.file ? tracks.find((t) => t.path === ev.audio.file) : null;
     const rawSample = matchedTrack?.sampleIndex ?? ev.sampleIndex;
@@ -224,7 +265,11 @@ export function beatsFor(target, plan, audio = null) {
     }
     return 0;
   });
-  return { maxErrorMs: errorsMs.length ? Math.max(...errorsMs.map(Math.abs)) : 0, errorsMs };
+  if (unmatchedEvents.length > 0) {
+    return { maxErrorMs: null, errorsMs, unmatchedEvents, aligned: false };
+  }
+  const maxErrorMs = errorsMs.length ? Math.max(...errorsMs.map(Math.abs)) : 0;
+  return { maxErrorMs, errorsMs, unmatchedEvents, aligned: maxErrorMs <= SYNC_TOLERANCE_MS };
 }
 
 export function videoInfo(frames, plan) {

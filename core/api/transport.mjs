@@ -116,8 +116,8 @@ export async function resolveSandboxPath(sandboxRoot, userPath, { mode = 'read',
     throw permissionDenied('禁止通过符号链接写入文件', at, userPath);
   }
   const ancestor = await deepestExistingAncestor(path.dirname(candidate));
-  const ancestorReal = await fs.realpath(ancestor);
-  if (!isInsideRoot(rootReal, ancestorReal)) {
+  const ancestorReal = await fs.realpath(ancestor).catch(() => null);
+  if (!ancestorReal || !isInsideRoot(rootReal, ancestorReal)) {
     throw permissionDenied('禁止父目录符号链接逃逸出 sandboxRoot', at, userPath);
   }
   const finalTarget = path.resolve(ancestorReal, path.relative(ancestor, candidate));
@@ -179,8 +179,10 @@ export async function sanitizeTransportCall(verb, rawPayload, serverOpts = {}) {
     }
     const target = rawRunDirect ? payload : payload.target;
     const spec = payload.spec ?? payload.plan ?? optsObj.spec;
+    const checks = payload.checks ?? optsObj.checks;
     const inspectOpts = {
       ...(spec !== undefined ? { spec } : {}),
+      ...(checks !== undefined ? { checks } : {}),
       ...(serverOpts.backendRegistry ? { backendRegistry: serverOpts.backendRegistry } : {}),
     };
     if (typeof target === 'string') {
@@ -224,9 +226,9 @@ export async function sanitizeTransportCall(verb, rawPayload, serverOpts = {}) {
     return { verb, args: [input, serverClean], includePixels: false };
   }
   if (verb === 'preview') {
-    const frames = payload.frames ?? optsObj.frames;
-    const scale = payload.scale ?? optsObj.scale;
-    const includePixels = Boolean(payload.includePixels ?? optsObj.includePixels ?? false);
+    const frames = rawSpec ? undefined : (payload.frames ?? optsObj.frames);
+    const scale = rawSpec ? undefined : (payload.scale ?? optsObj.scale);
+    const includePixels = rawSpec ? false : Boolean(payload.includePixels ?? optsObj.includePixels ?? false);
     const callOpts = {
       ...serverClean,
       ...(frames !== undefined ? { frames } : {}),
@@ -234,11 +236,11 @@ export async function sanitizeTransportCall(verb, rawPayload, serverOpts = {}) {
     };
     return { verb, args: [input, callOpts], includePixels };
   }
-  // verb === 'render'
-  const delivery = payload.delivery ?? optsObj.delivery;
-  const audio = payload.audio ?? optsObj.audio;
-  const outRaw = payload.out ?? optsObj.out;
-  const includePixels = Boolean(payload.includePixels ?? optsObj.includePixels ?? false);
+  // verb === 'render'：裸 FilmIR 负载的 payload.audio / payload.delivery 属 FilmIR 自身字段，绝不误作 PCM 覆盖选项提取。
+  const delivery = rawSpec ? undefined : (payload.delivery ?? optsObj.delivery);
+  const audio = rawSpec ? undefined : (payload.audio ?? optsObj.audio);
+  const outRaw = rawSpec ? undefined : (payload.out ?? optsObj.out);
+  const includePixels = rawSpec ? false : Boolean(payload.includePixels ?? optsObj.includePixels ?? false);
   let safeOut;
   if (outRaw !== undefined) {
     safeOut = await resolveSandboxPath(sandboxRoot, outRaw, { mode: 'write', at: '/out' });

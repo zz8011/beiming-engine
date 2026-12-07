@@ -72,11 +72,21 @@ function options(args) {
   return out;
 }
 
+function inspectJsonBody(body, ioOpts) {
+  const spec = body.spec ?? body.plan ?? body.options?.spec;
+  const checks = body.checks ?? body.options?.checks;
+  return inspect(body.target ?? body, {
+    ...(spec !== undefined ? { spec } : {}),
+    ...(checks !== undefined ? { checks } : {}),
+    ...ioOpts,
+  });
+}
+
 async function inspectFileOrJson(filePath, ioOpts) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.json') {
     const body = parseJsonBody(await readInput(filePath, null));
-    return inspect(body.target ?? body, { spec: body.spec, ...ioOpts });
+    return inspectJsonBody(body, ioOpts);
   }
   if (MEDIA_EXTS.has(ext)) return inspect(filePath, ioOpts);
   let bytes;
@@ -87,7 +97,7 @@ async function inspectFileOrJson(filePath, ioOpts) {
   const head = bytes.subarray(0, 64).toString('utf8').trimStart();
   if (head.startsWith('{')) {
     const body = parseJsonBody(bytes.toString('utf8'));
-    return inspect(body.target ?? body, { spec: body.spec, ...ioOpts });
+    return inspectJsonBody(body, ioOpts);
   }
   return inspect(filePath, ioOpts);
 }
@@ -110,7 +120,7 @@ async function invoke(verb, args, input, io = {}) {
     ...(args.out !== undefined ? { out: args.out } : {}),
   };
   if (verb === 'diff') return diff(body.runA ?? body.a, body.runB ?? body.b);
-  if (verb === 'inspect') return inspect(body.target ?? body, { spec: body.spec, ...ioOpts });
+  if (verb === 'inspect') return inspectJsonBody(body, ioOpts);
   return verbs[verb](body.spec ?? body.plan ?? body, opts);
 }
 

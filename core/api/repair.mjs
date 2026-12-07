@@ -93,7 +93,7 @@ function scopeForParent(parentPath) {
   return null;
 }
 
-function nearestKey(unknownKey, candidates, maxDistance = 2) {
+function nearestKey(unknownKey, candidates, maxDistance) {
   let best = null, bestDist = Infinity;
   for (const candidate of candidates) {
     if (Math.abs(candidate.length - unknownKey.length) > maxDistance) continue;

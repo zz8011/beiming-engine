@@ -49,12 +49,45 @@ export function audioChannels(audio) {
   return { left, right, sampleRate, channels: 2 };
 }
 
+export function cloneTypedPixels(pixels) {
+  if (pixels instanceof Float32Array) {
+    const out = new Float32Array(pixels.length);
+    out.set(pixels);
+    return out;
+  }
+  if (pixels instanceof Uint16Array) {
+    const out = new Uint16Array(pixels.length);
+    out.set(pixels);
+    return out;
+  }
+  const out = new Uint8Array(pixels.length);
+  out.set(pixels);
+  return out;
+}
+
+function resampleChannel(src, srcRate, targetRate) {
+  if (srcRate === targetRate || src.length === 0) return src;
+  const dstLen = Math.max(1, Math.round((src.length * targetRate) / srcRate));
+  const out = new Float32Array(dstLen);
+  const ratio = srcRate / targetRate;
+  const last = src.length - 1;
+  for (let i = 0; i < dstLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = idx <= last ? src[idx] : src[last];
+    const s1 = idx + 1 <= last ? src[idx + 1] : s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
 export async function loadDeclaredTracks(plan, opts) {
   const tracks = plan?.audioPlan?.tracks;
   if (!Array.isArray(tracks) || tracks.length === 0) return null;
+  const targetSampleRate = plan.audioPlan?.sampleRate ?? 48000;
   const loaded = [];
   let maxSamples = Number(plan.audioPlan.totalSamples ?? 0);
-  let baseRate = null;
   for (let i = 0; i < tracks.length; i++) {
     const track = tracks[i];
     const at = `/audio/tracks/${i}/path`;
@@ -72,22 +105,23 @@ export async function loadDeclaredTracks(plan, opts) {
       throw invalid('声明的音轨文件当前仅支持 WAV 格式', at, track.path);
     }
     const wav = wavInfo(bytes);
-    if (baseRate === null) baseRate = wav.sampleRate;
-    else if (wav.sampleRate !== baseRate) {
-      throw invalid('多条声明音轨的采样率必须一致', at, { expected: baseRate, received: wav.sampleRate });
-    }
+    const resampledLeft = resampleChannel(wav.left, wav.sampleRate, targetSampleRate);
+    const resampledRight = resampleChannel(wav.right, wav.sampleRate, targetSampleRate);
     const offset = Number(track.sampleIndex ?? 0);
-    maxSamples = Math.max(maxSamples, offset + wav.left.length);
-    loaded.push({ wav, offset, gain: 10 ** ((track.gainDb ?? 0) / 20) });
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw invalid('音轨采样偏移必须是非负安全整数', `/audio/tracks/${i}/sampleIndex`, track.sampleIndex);
+    }
+    maxSamples = Math.max(maxSamples, offset + resampledLeft.length);
+    loaded.push({ left: resampledLeft, right: resampledRight, offset, gain: 10 ** ((track.gainDb ?? 0) / 20) });
   }
   const left = new Float32Array(maxSamples), right = new Float32Array(maxSamples);
-  for (const { wav, offset, gain } of loaded) {
-    for (let i = 0; i < wav.left.length; i++) {
-      left[offset + i] += wav.left[i] * gain;
-      right[offset + i] += wav.right[i] * gain;
+  for (const { left: srcL, right: srcR, offset, gain } of loaded) {
+    for (let i = 0; i < srcL.length; i++) {
+      left[offset + i] += srcL[i] * gain;
+      right[offset + i] += srcR[i] * gain;
     }
   }
-  return { left, right, sampleRate: baseRate ?? plan.audioPlan.sampleRate ?? 48000, channels: 2 };
+  return { left, right, sampleRate: targetSampleRate, channels: 2 };
 }
 
 /**
@@ -107,8 +141,19 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     : Array.from({ length: plan.output.frames }, (_, i) => i);
   const pending = new Map();
   const summaries = new Map();
+  const sourceShots = new Map();
   let nextIdx = 0;
   let deliveryChain = Promise.resolve();
+
+  let shots = plan.shots;
+  if (selected) {
+    shots = selected.map((frame, i) => {
+      const source = plan.shots.find((shot) => frame >= shot.in && frame < shot.out);
+      const previewShotId = `preview_${i}`;
+      sourceShots.set(previewShotId, source);
+      return { ...source, id: previewShotId, in: frame, out: frame + 1 };
+    });
+  }
 
   const sessions = new Map();
   const backends = {
@@ -116,51 +161,65 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       if (!sessions.has(backendId)) {
         const backend = registry.get(backendId);
         if (!backend) throw envMissing('ENV_BACKEND_MISSING', `由运行时注册后端 ${backendId} 的实现`, '/shots/backend', backendId);
-        sessions.set(backendId, {
-          ...backend,
-          async open(shot, signal) {
-            const session = await backend.open(shot, signal);
-            return {
-              ...session,
-              async renderFrame(frame, frameOpts) {
-                const packet = validateFramePacket(await session.renderFrame(frame, frameOpts));
-                const meta = spatialMeta(packet);
-                const sha256 = pixelHash(packet);
-                const ownedPixels = packet.pixels.slice();
-                const ownedPacket = { ...packet, pixels: ownedPixels };
-                summaries.set(packet.frame, keepPixels
-                  ? { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, pixels: ownedPixels.slice(), sha256, meta }
-                  : { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, sha256, meta });
-                pending.set(packet.frame, ownedPacket);
-                deliveryChain = deliveryChain.then(async () => {
-                  while (nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
-                    const targetFrame = expectedFrames[nextIdx++];
-                    const ready = pending.get(targetFrame);
-                    pending.delete(targetFrame);
-                    if (onOrderedPacket) await onOrderedPacket(ready, { plan, frame: targetFrame });
-                    if (opts.onPacket) await opts.onPacket(ready, { plan, frame: targetFrame });
-                    ready.pixels = null;
-                  }
-                });
-                await deliveryChain;
-                return packet;
-              },
-              async close() { await session.close(); },
-            };
+        const wrapped = Object.create(backend, {
+          id: { value: backend.id, enumerable: true },
+          deviceClass: { value: backend.deviceClass, enumerable: true },
+          ...(backend.capabilities !== undefined ? { capabilities: { value: backend.capabilities, enumerable: true } } : {}),
+          open: {
+            enumerable: true,
+            async value(shot, signal) {
+              const sourceShot = sourceShots.get(shot.id);
+              const forwardShot = sourceShot
+                ? {
+                  ...shot,
+                  id: sourceShot.id,
+                  in: sourceShot.in,
+                  out: sourceShot.out,
+                  start: sourceShot.in,
+                  end: sourceShot.out,
+                }
+                : shot;
+              const session = await backend.open(forwardShot, signal);
+              return Object.create(session, {
+                renderFrame: {
+                  enumerable: true,
+                  async value(frame, frameOpts) {
+                    const packet = validateFramePacket(await session.renderFrame(frame, frameOpts));
+                    const meta = spatialMeta(packet);
+                    const sha256 = pixelHash(packet);
+                    const ownedPixels = cloneTypedPixels(packet.pixels);
+                    const ownedPacket = { ...packet, pixels: ownedPixels };
+                    summaries.set(packet.frame, keepPixels
+                      ? { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
+                      : { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, sha256, meta });
+                    pending.set(packet.frame, ownedPacket);
+                    deliveryChain = deliveryChain.then(async () => {
+                      while (nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
+                        const targetFrame = expectedFrames[nextIdx++];
+                        const ready = pending.get(targetFrame);
+                        pending.delete(targetFrame);
+                        if (onOrderedPacket) await onOrderedPacket(ready, { plan, frame: targetFrame });
+                        if (opts.onPacket) await opts.onPacket(ready, { plan, frame: targetFrame });
+                        ready.pixels = null;
+                      }
+                    });
+                    await deliveryChain;
+                    return packet;
+                  },
+                },
+                close: {
+                  enumerable: true,
+                  async value() { await session.close(); },
+                },
+              });
+            },
           },
         });
+        sessions.set(backendId, wrapped);
       }
       return sessions.get(backendId);
     },
   };
-
-  let shots = plan.shots;
-  if (selected) {
-    shots = selected.map((frame, i) => {
-      const source = plan.shots.find((shot) => frame >= shot.in && frame < shot.out);
-      return { ...source, id: `preview_${i}`, in: frame, out: frame + 1 };
-    });
-  }
 
   const execScratch = path.join(os.tmpdir(), `bm-exec-${id}-${randomBytes(4).toString('hex')}`);
   try {
