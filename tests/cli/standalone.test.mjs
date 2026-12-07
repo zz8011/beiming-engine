@@ -926,6 +926,69 @@ test('M5 无空格连写的未加引号属性必须拒收', t => {
   assertBuildError(dir, 4, 'contract.offline');
 });
 
+test('HTML 扫描拒收非法结束标签和声明', t => {
+  const dir = makeFixture(t);
+  for (const markup of ['</', '</>', '</!', '</1<title>', '</ <script type="text/plain">',
+    '</1<title><meta http-equiv="refresh" content="0;url=https://example.invalid/a"></title>',
+    '</ <script type="text/plain"><meta http-equiv="refresh" content="0;url=https://example.invalid/b"></script>',
+    '</1<title><script>location="https://example.invalid/c"</script></title>',
+    '<?xml version="1.0"?>', '<!bogus>', '<![CDATA[test]]>']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), pageWith('') + markup);
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+});
+
+test('删除纯文本 refresh 后在实际 charset 后插入 CSP', t => {
+  const dir = makeFixture(t);
+  const index = path.join(dir, 'index.html');
+  const refresh = '<meta http-equiv="refresh" content="0;url=data:text/plain,ok">';
+  const comment = `<!-- ${'填'.repeat(80)} -->`;
+  const charset = '<meta charset="utf-8">';
+  for (const prefix of [refresh + charset, charset + refresh, refresh + charset + refresh]) {
+    fs.writeFileSync(index, prefix + comment + '<script type=module src="./main.js"></script>');
+    const html = packedHtml(dir);
+    assert.match(html, /^<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="[^"]+"><!-- /);
+    assert.ok(html.includes(comment));
+    assert.ok(!html.includes(refresh));
+  }
+  const merged = '<meta charset="utf-8" http-equiv="refresh" content="0;url=data:text/plain,ok"><!-- pad -->';
+  for (const prefix of ['', charset]) {
+    fs.writeFileSync(index, prefix + merged + '<script type=module src="./main.js"></script>');
+    assert.match(assertBuildError(dir, 4, 'contract.offline').message, /禁止将 meta charset 与 http-equiv=refresh 合并/);
+  }
+});
+
+test('页内链接和文本属性的单次实体解码', t => {
+  const dir = makeFixture(t);
+  const index = path.join(dir, 'index.html');
+  const markup = '<a href="#credits">鸣谢</a><img src="data:image/png;base64,iVBORw0KGgo=" alt="R&amp;D" title="R&amp;D">';
+  fs.writeFileSync(index, pageWith(markup));
+  assert.ok(packedHtml(dir).includes(markup));
+  for (const tag of ['<a href="https://example.invalid/">', '<img src="#credits">', '<img title="&unknown;">']) {
+    fs.writeFileSync(index, pageWith(tag));
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+});
+
+test('data 模块中的非常量动态导入报离线契约错误', t => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'main.js'), `import "data:text/javascript,import('./a' + '.js')"`);
+  assertBuildError(dir, 4, 'contract.offline');
+});
+
+test('CSS 资源函数和导入指令识别反斜杠续行', t => {
+  const dir = makeFixture(t);
+  for (const newline of ['\n', '\r\n', '\r', '\f']) {
+    const continuation = '\\' + newline;
+    for (const css of [`body{background:u${continuation}rl(https://example.invalid/a.png)}`,
+      `body{background:\\75${continuation}rl(relative.png)}`, `@im${continuation}port "relative.css";`,
+      `body{background:image-${continuation}set("relative.png" 1x)}`]) {
+      fs.writeFileSync(path.join(dir, 'index.html'), pageWith(`<style>${css}</style>`));
+      assertBuildError(dir, 4, 'contract.offline');
+    }
+  }
+});
+
 test('charset 位于真实 head，整个标签落在前 1024 个 UTF-8 字节内', t => {
   const dir = makeFixture(t);
   const entry = '<script type="module" src="main.js"></script>';

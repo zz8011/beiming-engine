@@ -75,7 +75,8 @@ function packedHtml(dir, viteDir) {
 }
 
 function pageWith(content) {
-  return `<meta charset="utf-8">${content}<script type="module" src="./main.js"></script>`;
+  return '<meta http-equiv="refresh" content="0;url=data:text/plain,ok"><meta charset="utf-8">' +
+    `<!-- ${'填'.repeat(80)} -->${content}<script type="module" src="./main.js"></script>`;
 }
 
 function makeOfflinePage(t) {
@@ -110,6 +111,8 @@ test('Chromium 回环金丝雀在 file 和 HTTP 页面上验证离线执行与 C
       const expected = url === origin + '/page' ? ['/page'] : [];
       const page = await browser.newPage();
       await page.goto(url);
+      assert.deepEqual(await page.locator('head > meta').evaluateAll(tags =>
+        tags.map(tag => [tag.getAttribute('charset'), tag.httpEquiv])), [['utf-8', ''], [null, 'Content-Security-Policy']]);
       assert.equal(await page.evaluate(() => window.answer), 42);
       assert.equal(await page.evaluate(() => getComputedStyle(document.body).color), 'rgb(7, 8, 9)');
       assert.deepEqual(requests, expected);

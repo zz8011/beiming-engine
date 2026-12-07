@@ -135,6 +135,7 @@ function analyzeScript(code, file, sourceType = 'module', dataBase = true) {
       isModule = true;
       const value = constantString(node.source);
       if (typeof value !== 'string') {
+        if (!dataBase) throw new CliError('contract.offline', `离线模块的动态导入必须使用常量说明符（${file}）`);
         const prefix = node.source.operator === '+' && constantString(node.source.left);
         throw importError(prefix && isExternal(prefix) ? prefix : '(非常量表达式)', file);
       }
@@ -295,16 +296,22 @@ const allowedAttributes = new Set(('id class lang dir title role hidden tabindex
   'type rel media src href srcset data poster alt width height loading decoding async defer crossorigin ' +
   'min max step value disabled checked for controls loop muted preload').split(' '));
 
+const auditedAttributes = new Set(['src', 'href', 'data', 'poster', 'srcset', 'type', 'rel', 'style', 'http-equiv', 'content']);
+
 function decodeAttribute(raw, name) {
   const invalid = () => new CliError('contract.offline', `属性 ${name} 含不支持的 HTML 字符引用`);
-  const value = raw.replace(/&#(?:[xX]([0-9A-Fa-f]+)|(\d+));?|&([a-zA-Z][a-zA-Z0-9]*);/g,
+  const value = raw.replace(/&#(?:[xX]([0-9A-Fa-f]+)|(\d+));?|&([a-zA-Z][a-zA-Z0-9]*);?|&#/g,
     (reference, hex, decimal, named) => {
-      if (named) return htmlEntities.get(named) ?? reference;
+      if (named) {
+        if (!reference.endsWith(';') || !htmlEntities.has(named)) throw invalid();
+        return htmlEntities.get(named);
+      }
+      if (!hex && !decimal) throw invalid();
       const point = Number.parseInt(hex ?? decimal, hex ? 16 : 10);
       if (!point || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) || (point >= 0x80 && point <= 0x9f)) throw invalid();
       return String.fromCodePoint(point);
     });
-  if (name !== 'media' && /&[a-zA-Z#]/.test(value)) throw invalid();
+  if (auditedAttributes.has(name) && /&[a-zA-Z#]/.test(value)) throw invalid();
   return value;
 }
 
@@ -361,7 +368,8 @@ function scanHtmlTags(html) {
       i = end + 3;
       continue;
     }
-    if (html[i] === '!' || html[i] === '?') {
+    if (html[i] === '?') throw invalid();
+    if (html[i] === '!') {
       const end = html.indexOf('>', i);
       if (end < 0 || !/^!doctype[\t\n\f\r ]+html[\t\n\f\r ]*$/i.test(html.slice(i, end))) throw invalid();
       i = end + 1;
@@ -369,7 +377,11 @@ function scanHtmlTags(html) {
     }
     const closing = html[i] === '/';
     if (closing) i++;
-    if (i === html.length || !/[A-Za-z]/.test(html[i])) { preamble = false; continue; }
+    if (i === html.length || !/[A-Za-z]/.test(html[i])) {
+      if (closing) throw invalid();
+      preamble = false;
+      continue;
+    }
     const from = i++;
     while (i < html.length && !htmlSpace(html[i]) && !'/>'.includes(html[i])) i++;
     const name = html.slice(from, i).toLowerCase(), attrStart = i;
@@ -407,14 +419,14 @@ function auditStyleUri(uri, file) {
 function* cssReferences(css, file) {
   const invalid = () => new CliError('contract.offline', `CSS 含未离线化的资源或无法解析的地址（${file}）`);
   // 在标识符和字符串各自的边界内解码。转义产生的引号、括号属于值本身。
-  const escape = /\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\f\r ])?|\r\n|([\s\S]))/iy;
+  const escape = /\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\f\r ])?|\r\n|[\n\r\f]|([\s\S]))/iy;
   let i = 0;
   function escaped() {
     escape.lastIndex = i;
     const match = escape.exec(css);
     if (!match) throw invalid();
     i = escape.lastIndex;
-    if (!match[1]) return /[\r\n\f]/.test(match[0].slice(1)) ? '' : match[2];
+    if (!match[1]) return match[2] ?? '';
     const point = parseInt(match[1], 16);
     return !point || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? '�' : String.fromCodePoint(point);
   }
@@ -524,6 +536,7 @@ async function auditHtmlOffline(html, file, tags) {
     for (const key of ['src', 'href', 'data', 'poster']) {
       if (!attrs.has(key)) continue;
       const uri = attrs.get(key);
+      if (name === 'a' && key === 'href' && uri.startsWith('#')) continue;
       if (name === 'script' && key === 'src' && isJsType(attrs.get('type')?.trim().toLowerCase())) continue;
       if (name === 'link' && key === 'href' && /(?:^|\s)stylesheet(?:\s|$)/i.test(attrs.get('rel'))) auditStyleUri(uri, file);
       else auditResource(uri);
@@ -661,21 +674,34 @@ const offlinePolicy = "default-src 'none'; script-src data: 'unsafe-inline'; sty
 const policyMeta = `<meta http-equiv="Content-Security-Policy" content="${offlinePolicy}">`;
 
 function secureDocument(html, tags) {
-  const encoding = () => new CliError('contract.encoding', '离线 HTML 开头的 head 中须有完整的 UTF-8 声明（前 1024 字节）');
-  const charset = tags.find(t => t.name === 'meta' && t.attrs.get('charset')?.toLowerCase() === 'utf-8');
-  const prefix = Buffer.from(html, 'utf8').subarray(0, 1024).toString('utf8');
-  // CSP 必须在真正的 head 中、先于任何可能加载资源的元素生效。
-  if (!charset?.preamble || !prefix.startsWith(html.slice(0, charset.tagEnd))) throw encoding();
+  function charsetEnd(document, tokens) {
+    const charset = tokens.find(t => t.name === 'meta' && t.attrs.get('charset')?.toLowerCase() === 'utf-8');
+    if (!charset?.preamble || Buffer.byteLength(document.slice(0, charset.tagEnd)) > 1024) {
+      throw new CliError('contract.encoding', '离线 HTML 开头的 head 中须有完整的 UTF-8 声明（前 1024 字节）');
+    }
+    return charset.tagEnd;
+  }
+  let removedRefresh = false;
   for (const tag of tags.toReversed()) {
     if (tag.name !== 'meta' || tag.attrs.get('http-equiv')?.trim().toLowerCase() !== 'refresh') continue;
+    if (tag.attrs.has('charset')) throw new CliError('contract.offline', '禁止将 meta charset 与 http-equiv=refresh 合并');
     const value = tag.attrs.get('content')?.trim() ?? '';
     if (/^\d*(?:\.\d+)?$/.test(value)) continue;
     // 兼容旧页面的纯文本 data: 占位符，删除整个跳转指令，终包不导航。
     const target = /^\d+\s*;\s*url\s*=\s*(data:[\s\S]*)$/i.exec(value)?.[1];
     if (!target || decodeDataBody(target, 'meta refresh').mime !== 'text/plain') throw new CliError('contract.offline', '离线包禁止 meta refresh 跳转');
     html = html.slice(0, tag.start) + html.slice(tag.end);
+    removedRefresh = true;
   }
-  return html.startsWith(policyMeta, charset.tagEnd) ? html : html.slice(0, charset.tagEnd) + policyMeta + html.slice(charset.tagEnd);
+  const end = charsetEnd(html, removedRefresh ? scanHtmlTags(html) : tags);
+  const finalHtml = html.startsWith(policyMeta, end) ? html : html.slice(0, end) + policyMeta + html.slice(end);
+  const finalTags = scanHtmlTags(finalHtml);
+  const finalEnd = charsetEnd(finalHtml, finalTags);
+  if (!finalTags.some(tag => tag.start === finalEnd && tag.name === 'meta' &&
+      tag.attrs.get('http-equiv') === 'Content-Security-Policy' && tag.attrs.get('content') === offlinePolicy)) {
+    throw new CliError('contract.offline', '离线 HTML 缺少紧随 UTF-8 声明的内容安全策略');
+  }
+  return finalHtml;
 }
 
 async function pack(root) {
