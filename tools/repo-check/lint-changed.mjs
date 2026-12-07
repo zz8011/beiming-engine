@@ -194,6 +194,19 @@ function parseCheckerJson(run, label) {
   return { parsed, error: null };
 }
 
+// 两侧对称规范化：cwd 与检查器回报的路径都可能经软链，统一 realpath 后再算相对路径；
+// 目标不存在时退回「父目录 realpath + 文件名」，仍解析不了才原样返回。
+function realpathWithFallback(target) {
+  try { return fs.realpathSync(target); } catch {
+    try { return path.join(fs.realpathSync(path.dirname(target)), path.basename(target)); } catch { return target; }
+  }
+}
+
+/** 把检查器回报的文件路径归一成相对 realCwd 的 POSIX 风格路径（realCwd 由调用方在循环外缓存一次）。 */
+export function relativeReportPath(realCwd, runCwd, file) {
+  return path.relative(realCwd, realpathWithFallback(path.resolve(runCwd, file))).replaceAll('\\', '/');
+}
+
 export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = false, files = [], only = null } = {}) {
   const absRoot = path.resolve(root);
   if (only && only !== 'eslint' && only !== 'ruff') {
@@ -245,7 +258,8 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
     }
   }
   const runCwd = snap ? snap.dir : absRoot;
-  const reportFile = (file) => path.relative(fs.realpathSync(runCwd), path.resolve(runCwd, file)).replaceAll('\\', '/');
+  const realCwd = realpathWithFallback(runCwd);
+  const reportFile = (file) => relativeReportPath(realCwd, runCwd, file);
 
   try {
     if (jsFiles.length > 0) {

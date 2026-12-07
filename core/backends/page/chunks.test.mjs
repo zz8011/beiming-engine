@@ -133,8 +133,8 @@ test('掩码拒绝同底层缓冲的非原地重叠切片，保留原地与 Shar
   for (const length of [16, 256]) {
     const bytes = new Uint8Array(length + 1);
     const source = bytes.subarray(0, length);
-    assert.throws(() => copyMasked(bytes.subarray(1), 0, source, 0xf0af3215), RangeError);
-    assert.throws(() => copyMasked(bytes.subarray(0, length), 1, bytes.subarray(1), 0xf0af3215), RangeError);
+    assert.throws(() => copyMasked(bytes.subarray(1), 0, source, 0xf0af3215), { name: 'RangeError', message: /重叠/ });
+    assert.throws(() => copyMasked(bytes.subarray(0, length), 0, bytes.subarray(1), 0xf0af3215), { name: 'RangeError', message: /重叠/ });
     const inplace = source.map((byte, index) => byte ^ [0x15, 0x32, 0xaf, 0xf0][index % 4]);
     copyMasked(source, 0, source, 0xf0af3215);
     assert.deepEqual(source, inplace);
@@ -143,5 +143,5 @@ test('掩码拒绝同底层缓冲的非原地重叠切片，保留原地与 Shar
   const source = new Uint8Array(shared, 0, 16);
   const target = new Uint8Array(shared, 16, 16);
   assert.doesNotThrow(() => copyMasked(target, 0, source, 0));
-  assert.throws(() => copyMasked(new Uint8Array(shared, 8, 16), 0, source, 0), RangeError);
+  assert.throws(() => copyMasked(new Uint8Array(shared, 8, 16), 0, source, 0), { name: 'RangeError', message: /重叠/ });
 });
