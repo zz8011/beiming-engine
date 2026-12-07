@@ -1,0 +1,4 @@
+- 修复 `beiming/api/shutdown-stderr.test.mjs` 的 `runWatchdogWorker` 替换 `process.stderr` 丢失 Node 24 内部符号属性 `kStdioWantsMoreDataCallback` 引发的 CI 竞态，改为保留原对象仅覆写描述符并在发回消息前恢复。
+- 修复 `core/kernel/spi.mjs` 的 `checkKeys` 增加 32 层嵌套深度上限（超限报 `CoreError(INVALID_VALUE)`，消除深层嵌套 `RangeError`），并对齐 `core/backends/frame-packet.mjs` 与 `spi.mjs` 的自定义多分量 AOV 长度契约。
+- 修复 `core/kernel/errors.mjs` 的 `copyJson` 在 32 层合法容器包裹非法叶值时误报超深的问题，并扩展 `printableText` 脱敏规则覆盖带前缀与蛇形 `authHeader` 变体及模板。
+- 修复 `beiming/comp/worker.test.mjs` 在 Linux 无 init 容器下将僵尸态（`/proc/<pid>/stat` 第 3 字段为 `Z`）误判为存活进程的问题。

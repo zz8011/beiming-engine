@@ -16,8 +16,9 @@ function requireValue(ok, path, received, expected, code = 'INVALID_SPI') {
 }
 
 // 数据载荷须检查嵌套字段和 Map 条目。
-function checkKeys(value, path, seen = new Set()) {
+function checkKeys(value, path, seen = new Set(), depth = 0) {
   if (!value || typeof value !== 'object' || seen.has(value)) return;
+  requireValue(depth < 32, path, depth + 1, 'JSON 对象与数组最多嵌套 32 层', 'INVALID_VALUE');
   seen.add(value);
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype) {
@@ -31,7 +32,7 @@ function checkKeys(value, path, seen = new Set()) {
   if (value instanceof Map) {
     for (const [key, item] of value) {
       requireValue(id(key), path, key, '安全字符串键');
-      checkKeys(item, pointer(path, key), seen);
+      checkKeys(item, pointer(path, key), seen, depth + 1);
     }
   }
   for (const key of Reflect.ownKeys(value)) {
@@ -39,7 +40,7 @@ function checkKeys(value, path, seen = new Set()) {
     requireValue(!unsafeKey(key), at, key, '安全键名');
     const field = Object.getOwnPropertyDescriptor(value, key);
     requireValue('value' in field, at, key, '数据字段或方法');
-    checkKeys(field.value, at, seen);
+    checkKeys(field.value, at, seen, depth + 1);
   }
 }
 
