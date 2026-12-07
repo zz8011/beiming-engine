@@ -9,9 +9,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { JobStoreError, SqliteJobStore, createLegacyJobStoreAdapter, createSqliteJobStore } from './index.mjs';
 
+// node:test 的 t.after 按注册顺序（FIFO）执行：tmp() 里最先注册的删除钩子会先于之后注册的 store.close() 运行，
+// Windows 上未释放的 SQLite 文件句柄会让 fs.rm 报 EBUSY。所以句柄关闭统一收进同一个钩子，并在删除目录之前 await。
+const closers = new WeakMap();
+
+function closeBeforeRm(t, close) {
+  const list = closers.get(t);
+  if (list) list.push(close);
+  else t.after(close);
+}
+
 async function tmp(t) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bm-jobs-')));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const list = [];
+  closers.set(t, list);
+  t.after(async () => {
+    for (const close of list.splice(0).reverse()) await close(); // 严禁吞错：关闭失败要让测试失败
+    await fs.rm(dir, { recursive: true, force: true });
+  });
   return dir;
 }
 
@@ -20,7 +35,7 @@ const CAPS = { deviceClass: 'gpu', backends: ['webgpu'] };
 
 test('enqueue 按镜头自动切分并校验参数', async (t) => {
   const store = await createSqliteJobStore(path.join(await tmp(t), 'jobs.sqlite'));
-  t.after(() => store.close());
+  closeBeforeRm(t, () => store.close());
   const { jobId, shardIds } = await store.enqueue(newJob({ shardFrames: 4, payload: { planId: 'p1' } }));
   assert.equal(jobId, 'job_1');
   assert.deepEqual([...shardIds], ['job_1#0', 'job_1#1', 'job_1#2']);
@@ -40,7 +55,7 @@ test('enqueue 按镜头自动切分并校验参数', async (t) => {
 
 test('claim / heartbeat / finish 正常路径与终态幂等、防复写', async (t) => {
   const store = await createSqliteJobStore(path.join(await tmp(t), 'jobs.sqlite'));
-  t.after(() => store.close());
+  closeBeforeRm(t, () => store.close());
   await store.enqueue(newJob());
   const claimed = await store.claim('w1', CAPS, 5_000);
   assert.deepEqual({ ...claimed }, {
@@ -69,14 +84,14 @@ test('租约过期被接管后，迟到的旧 epoch 100% 被围栏拒绝（INV-0
   let clock = 1_000;
   const now = () => clock;
   const old = await createSqliteJobStore(file, { now });
-  t.after(() => old.close());
+  closeBeforeRm(t, () => old.close());
   await old.enqueue(newJob());
   const first = await old.claim('w-old', CAPS, 1_000);
   assert.equal(first.epoch, 1);
 
   clock = 2_500; // 租约已过期
   const fresh = await createSqliteJobStore(file, { now });
-  t.after(() => fresh.close());
+  closeBeforeRm(t, () => fresh.close());
   const second = await fresh.claim('w-new', CAPS, 1_000);
   assert.equal(second.epoch, 2, '过期租约被接管时 epoch 单调 +1');
   assert.equal(second.shardId, first.shardId);
@@ -96,7 +111,7 @@ test('租约过期被接管后，迟到的旧 epoch 100% 被围栏拒绝（INV-0
 test('租约超时但未被接管：heartbeat 抛 TIMEOUT_LEASE_EXPIRED（504 / 124）', async (t) => {
   let clock = 1_000;
   const store = await createSqliteJobStore(path.join(await tmp(t), 'jobs.sqlite'), { now: () => clock });
-  t.after(() => store.close());
+  closeBeforeRm(t, () => store.close());
   await store.enqueue(newJob());
   const claimed = await store.claim('w1', CAPS, 1_000);
   clock = 5_000;
@@ -111,7 +126,7 @@ test('20 并发 worker 抢领 20 个分片：零重复、epoch 严格单调', as
   const dir = await tmp(t);
   const file = path.join(dir, 'jobs.sqlite');
   const owner = await createSqliteJobStore(file);
-  t.after(() => owner.close());
+  closeBeforeRm(t, () => owner.close());
   await owner.enqueue(newJob({ shots: [{ id: 's01', in: 0, out: 20 }], shardFrames: 1 }));
 
   const claimed = (await Promise.all(Array.from({ length: 20 }, (_, index) => owner.claim(`w${index}`, CAPS, 60_000)))).filter(Boolean);
@@ -129,7 +144,7 @@ test('20 并发乐观锁更新 rev：恰好一次成功，其余 CONFLICT_REV，
   const dir = await tmp(t);
   const file = path.join(dir, 'jobs.sqlite');
   const owner = await createSqliteJobStore(file);
-  t.after(() => owner.close());
+  closeBeforeRm(t, () => owner.close());
   await owner.enqueue(newJob());
   const startRev = (await owner.getJob('job_1')).rev;
 
@@ -161,7 +176,7 @@ test('close 后重开完整恢复状态，且不留 -wal / -shm 残余', async (
   assert.deepEqual((await fs.readdir(dir)).filter((name) => name.endsWith('-wal') || name.endsWith('-shm')), [], '关闭时已把 WAL 合并回主文件');
 
   const second = await createSqliteJobStore(file);
-  t.after(() => second.close());
+  closeBeforeRm(t, () => second.close());
   const shards = await second.listShards('job_1');
   assert.equal(shards.length, 3);
   assert.equal(shards[0].state, 'running');

@@ -10,9 +10,24 @@ import path from 'node:path';
 import { REPRO_FILES } from '../foundation/repro.mjs';
 import { createLocalExecutor, createSqliteJobStore } from './index.mjs';
 
+// node:test 的 t.after 按注册顺序（FIFO）执行：tmp() 里最先注册的删除钩子会先于之后注册的 store.close() 运行，
+// Windows 上未释放的 SQLite 文件句柄会让 fs.rm 报 EBUSY。所以句柄关闭统一收进同一个钩子，并在删除目录之前 await。
+const closers = new WeakMap();
+
+function closeBeforeRm(t, close) {
+  const list = closers.get(t);
+  if (list) list.push(close);
+  else t.after(close);
+}
+
 async function tmp(t) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bm-exec-')));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const list = [];
+  closers.set(t, list);
+  t.after(async () => {
+    for (const close of list.splice(0).reverse()) await close(); // 严禁吞错：关闭失败要让测试失败
+    await fs.rm(dir, { recursive: true, force: true });
+  });
   return dir;
 }
 
@@ -60,7 +75,7 @@ test('正常执行：多镜头多帧、进度回调、结果按镜头与帧确�
   const b = mockBackend('mock-b');
   const events = [];
   const store = await createSqliteJobStore(path.join(outDir, 'jobs.sqlite'));
-  t.after(() => store.close());
+  closeBeforeRm(t, () => store.close());
   const executor = createLocalExecutor({
     backends: new Map([['mock-a', a.backend], ['mock-b', b.backend]]),
     jobStore: store, concurrency: 1, leaseTtlMs: 5_000, heartbeatEvery: 2,
@@ -103,7 +118,7 @@ test('AbortSignal 取消：级联停止、每个会话都 close、不落复现�
   const a = mockBackend('mock-a', { onFrame: (frame) => { if (frame === 1) controller.abort(new Error('用户取消')); } });
   const b = mockBackend('mock-b');
   const store = await createSqliteJobStore(path.join(outDir, 'jobs.sqlite'));
-  t.after(() => store.close());
+  closeBeforeRm(t, () => store.close());
   const executor = createLocalExecutor({ backends: new Map([['mock-a', a.backend], ['mock-b', b.backend]]), jobStore: store, concurrency: 1 });
   await assert.rejects(() => executor.execute(plan(), { outDir, signal: controller.signal }), (err) => err.message === '用户取消');
   assert.equal(a.state.closed, 1, '被取消的会话已 close');
@@ -133,8 +148,14 @@ test('P0 异常：自动落一键复现包 6 件套并原样抛出原始错误',
   const reproDir = path.join(outDir, 'runs', runId, 'repro');
   assert.deepEqual((await fs.readdir(reproDir)).sort(), [...REPRO_FILES].sort());
   const stat = await fs.stat(path.join(reproDir, 'repro.sh'));
-  assert.equal((stat.mode & 0o111) === 0o111, true, 'repro.sh 具备可执行位');
   const script = await fs.readFile(path.join(reproDir, 'repro.sh'), 'utf8');
+  if (process.platform !== 'win32') {
+    assert.equal((stat.mode & 0o111) === 0o111, true, 'repro.sh 具备可执行位');
+  } else {
+    // Windows NTFS 没有 POSIX 执行位：只校验文件存在且非空（与 core/foundation/repro.test.mjs 一致）
+    assert.equal(stat.isFile(), true, 'repro.sh 已落盘');
+    assert.ok(stat.size > 0, 'repro.sh 非空');
+  }
   assert.match(script, /^#!\/bin\/sh/);
   const env = JSON.parse(await fs.readFile(path.join(reproDir, 'env.json'), 'utf8'));
   assert.equal(env.env.BEIMING_API_TOKEN, '[已脱敏]');
