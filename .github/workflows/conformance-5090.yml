@@ -230,7 +230,7 @@ jobs:
             fi
           fi
           rc=0
-          node tools/nightly/rebuild.mjs --run-pipeline --backend linux-vulkan-5090 --date "$NIGHTLY_DATE" --stage-results out/nightly-stage-results.json --governance --out out/nightly-rebuild "${PREV_ARGS[@]}" || rc=$?
+          node tools/nightly/rebuild.mjs --run-pipeline --backend linux-vulkan-5090 --date "$NIGHTLY_DATE" --governance --out out/nightly-rebuild "${PREV_ARGS[@]}" || rc=$?
           if node tools/nightly/ci-workflow.mjs update-budget-cache --report out/nightly-rebuild/report.json --state .nightly-state/prev-report.json; then
             echo "budget_state_valid=true" >> "$GITHUB_OUTPUT"
           else

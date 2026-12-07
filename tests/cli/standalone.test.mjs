@@ -21,7 +21,7 @@ function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html =
   const fontBytes = Buffer.from('wOF2dummy-subset-bytes');
   const fontSha = createHash('sha256').update(fontBytes).digest('hex');
   fs.writeFileSync(path.join(dir, 'fonts/bm-title-400.woff2'), fontBytes);
-  fs.writeFileSync(path.join(dir, 'fonts/OFL.txt'), 'OFL license text\n');
+  fs.writeFileSync(path.join(dir, 'fonts', path.basename(LOCK_FONT.licenseFile)), 'OFL license text\n');
   fs.writeFileSync(path.join(dir, 'fonts/fonts.json'), JSON.stringify({
     fonts: [{
       family: 'BM Title',

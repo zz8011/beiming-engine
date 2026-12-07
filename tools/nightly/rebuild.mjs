@@ -2092,24 +2092,9 @@ export async function main(argv = process.argv.slice(2)) {
   let stageResults = null;
   if (opts.stageResultsFile) {
     try {
-      let raw;
-      try {
-        raw = fs.readFileSync(opts.stageResultsFile, 'utf8');
-      } catch (readErr) {
-        // 上游作业（如已下线的考试作业）不再产出阶段结果文件时，--run-pipeline 仍由本进程串行执行全部阻断阶段，
-        // 缺项由 strictCompleteness 兜底判红；未开 --run-pipeline 时仍按用法错误 fail-closed 退出 2。
-        if (readErr?.code === 'ENOENT' && opts.runPipeline) {
-          process.stderr.write(`::warning::未找到 --stage-results 文件 ${path.basename(opts.stageResultsFile)}，改由本进程串行执行全部阶段\n`);
-          raw = null;
-        } else {
-          throw readErr;
-        }
-      }
-      if (raw === null) {
-        stageResults = null;
-      } else {
-        stageResults = parseStageResultsJson(raw);
-      }
+      // 显式传入的 --stage-results 必须真实可读：文件不存在一律 fail-closed 退出 2（--run-pipeline 不再放行 ENOENT）
+      const raw = fs.readFileSync(opts.stageResultsFile, 'utf8');
+      stageResults = parseStageResultsJson(raw);
     } catch (e) {
       const msg = e.code?.startsWith('usage.')
         ? e.message
