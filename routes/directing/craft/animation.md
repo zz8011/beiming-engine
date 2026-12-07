@@ -34,7 +34,7 @@
 | `heldTime(f, n, fps)` | `floor(f/n)*n/fps` | 一拍 n 的姿态时间 | `clock.js:13`；`src/shotA.js:103,113`；`src/shotC.js:165` |
 | `tick(t, rate)` | `floor(t*rate + 1e-6)` | 只拿得到秒的绘制函数；1e-6 防边界 | `clock.js:14` |
 | `snapTime(t, rate)` | `tick(t, rate) / rate` | 同上，返回秒 | `clock.js:15`；`src/birds.js:67` |
-| `hashi(n)` | 整数 → 0, 1) | 同一拍取同一个随机值 | `engine/core/math.js:20` |
+| `hashi(n)` | 整数 → [0, 1) | 同一拍取同一个随机值 | `engine/core/math.js:20` |
 
 `clock.js:2-3` 的注释本身就写明了原则：不同东西走不同帧率，量化一律从整数帧号出发。页面约定要求 `render(t)` 确定性、任意帧可单独重渲（`engine/render/page.mjs:3-7`）；`engine/render/video.mjs:35` 按 `f / FPS` 求值，所以页面里的 `frameOf` 能精确还原输出帧号；影片外壳每帧先算 `f` 再交给镜头 `update(t, f)`（`engine/stage/film.js:40-42`）。
 
@@ -88,7 +88,7 @@
 | 渡船 | — | 位移按 t 平滑，起伏与摇晃一拍二 | `src/shotA.js:113-117` |
 | 鲲（被困） | 一拍三 | `heldTime(f, 3)`；海草、云丝读同一个 `uKunT`，也一拍三 | `src/shotA.js:103`；`src/shotC.js:165`；`src/kun.js:353,377-378,555` |
 | 镜片倒影里的鲲 | — | `q8`，与镜头 C 的鲲一致 | `src/girl.js:5,79,658` |
-| 鲲（苏醒） | 一拍二 | [占位卡（只读过，尚未接入渲染）；样片只有三个镜头 | `src/main.js:38-41` |
+| 鲲（苏醒） | 一拍二 | 占位卡（只读过，尚未接入渲染）；样片只有三个镜头 | `src/main.js:38-41` |
 | 鹏（化鹏后） | 一拍一 | 占位卡（只读过，尚未接入渲染）；现有"鲲鹏将化"模型是身体一拍三、翅膀一拍二 | `src/kun_peng.js:1,10-11`；`lab/kun_peng.js:4,138-139` |
 
 【通用工艺】为什么这样分层有效：一拍二是手绘动画的常态，人物动作带着"画出来"的颗粒；一拍三更省张、更慢更重，在这里被赋予"困、钝"的语义（`docs/作品.md:59`）；镜头与光每帧都动，否则观众会把镜头的跳读成卡顿。巨兽最后与镜头同拍，观众说不出原因却感到"突然顺滑"——前提是此前观众已经长时间看着它一拍三，对比才成立。

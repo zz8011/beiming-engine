@@ -15,6 +15,11 @@ import { chromium } from 'playwright-core';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../..');
 const CATALOG_PATH = path.join(REPO_ROOT, 'routes', 'directing', 'craft', 'styles', 'catalog.json');
+// 风格卡已从仓内 beiming/cards/*/craft-style-* 剥离（PR #16），渲染器改由外部目录提供：
+// --cards-dir <path> 优先，其次环境变量 BEIMING_STYLE_CARDS_DIR，最后才回落仓内默认目录。
+const DEFAULT_CARDS_ROOT = path.join(REPO_ROOT, 'beiming', 'cards');
+const CARDS_DIR_ENV = 'BEIMING_STYLE_CARDS_DIR';
+const CARD_DIR_PREFIX = 'craft-style-';
 const AUDIO_SCRIPT = path.join(HERE, 'synth-style-audio.py');
 const CONTACT_SHEET_TIMES = [0.8, 2.2, 4.0, 5.8, 7.6, 9.2];
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -222,7 +227,7 @@ function resolveChromiumExecutable() {
   try {
     const pwPath = chromium.executablePath();
     if (pwPath && fs.existsSync(pwPath)) return pwPath;
-  } catch {}
+  } catch { /* 取不到 playwright 自带 Chromium 时继续回落到缓存目录 */ }
   const cacheRoot = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
   if (fs.existsSync(cacheRoot)) {
     const dirs = fs.readdirSync(cacheRoot).filter((d) => d.startsWith('chromium-')).sort().reverse();
@@ -249,27 +254,106 @@ function loadCatalog() {
   return bySlug;
 }
 
-function discoverStyleCards() {
-  const cardsRoot = path.join(REPO_ROOT, 'beiming', 'cards');
+function resolveCardsRoot({ cardsDir, env = process.env } = {}) {
+  const raw = (cardsDir ?? '').toString().trim() || (env?.[CARDS_DIR_ENV] ?? '').toString().trim();
+  return raw ? path.resolve(raw) : DEFAULT_CARDS_ROOT;
+}
+
+/**
+ * 发现风格卡。支持两种布局：
+ *   1) <cardsRoot>/<kind>/craft-style-<slug>/card.json （仓内默认目录的历史布局）
+ *   2) <cardsRoot>/<slug>/card.json                    （外置目录的单层布局，slug 可带或不带 craft-style- 前缀）
+ * 根目录不存在或读不了时返回空 Map，由调用方给出可操作的错误提示，不抛底层 ENOENT。
+ */
+function discoverStyleCards(cardsRoot = resolveCardsRoot()) {
   const map = new Map();
-  for (const kindEntry of fs.readdirSync(cardsRoot, { withFileTypes: true })) {
-    if (!kindEntry.isDirectory() || kindEntry.name.startsWith('_')) continue;
+  let rootEntries;
+  try {
+    rootEntries = fs.readdirSync(cardsRoot, { withFileTypes: true });
+  } catch {
+    return map;
+  }
+  const add = (kind, dirName, dirPath) => {
+    const cardJsonPath = path.join(dirPath, 'card.json');
+    if (!fs.existsSync(cardJsonPath)) return;
+    let card;
+    try {
+      card = JSON.parse(fs.readFileSync(cardJsonPath, 'utf8'));
+    } catch {
+      return;
+    }
+    const slug = dirName.startsWith(CARD_DIR_PREFIX) ? dirName.slice(CARD_DIR_PREFIX.length) : dirName;
+    if (!slug) return;
+    map.set(slug, { slug, kind, dirRel: kind ? `${kind}/${dirName}` : dirName, dir: dirPath, card });
+  };
+  for (const kindEntry of rootEntries) {
+    if (!kindEntry.isDirectory() || kindEntry.name.startsWith('_') || kindEntry.name.startsWith('.')) continue;
     const kindDir = path.join(cardsRoot, kindEntry.name);
-    for (const cardEntry of fs.readdirSync(kindDir, { withFileTypes: true })) {
-      if (!cardEntry.isDirectory() || !cardEntry.name.startsWith('craft-style-')) continue;
-      const slug = cardEntry.name.slice('craft-style-'.length);
-      const cardJsonPath = path.join(kindDir, cardEntry.name, 'card.json');
-      if (!fs.existsSync(cardJsonPath)) continue;
-      const card = JSON.parse(fs.readFileSync(cardJsonPath, 'utf8'));
-      map.set(slug, {
-        slug,
-        kind: kindEntry.name,
-        dirRel: `${kindEntry.name}/${cardEntry.name}`,
-        card,
-      });
+    if (fs.existsSync(path.join(kindDir, 'card.json'))) {
+      add(path.basename(cardsRoot), kindEntry.name, kindDir);
+      continue;
+    }
+    let cardEntries;
+    try {
+      cardEntries = fs.readdirSync(kindDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const cardEntry of cardEntries) {
+      if (!cardEntry.isDirectory() || !cardEntry.name.startsWith(CARD_DIR_PREFIX)) continue;
+      add(kindEntry.name, cardEntry.name, path.join(kindDir, cardEntry.name));
     }
   }
   return map;
+}
+
+/**
+ * 解析 --style / --batch 并做可执行性校验；找不到任何风格卡时给出可操作的错误提示。
+ * 返回 { cardsRoot, cards, slugs }，main() 与单测共用。
+ */
+function resolveStyleSelection({ style, batch, cardsDir, env = process.env } = {}) {
+  const catalog = loadCatalog();
+  const cardsRoot = resolveCardsRoot({ cardsDir, env });
+  const external = cardsRoot !== DEFAULT_CARDS_ROOT;
+  if (external && !fs.existsSync(cardsRoot)) {
+    throw new Error(
+      `风格卡目录不存在：${cardsRoot}\n`
+      + `请用 --cards-dir <外部风格卡目录> 或环境变量 ${CARDS_DIR_ENV} 指向真实存在的目录。`,
+    );
+  }
+  const cards = discoverStyleCards(cardsRoot);
+
+  let slugs;
+  if (batch) {
+    if (batch.trim().toLowerCase() === 'all') {
+      slugs = [...catalog.keys()].filter((s) => cards.get(s)?.card?.livesIn?.includes('comp'));
+    } else {
+      slugs = batch.split(',').map((s) => s.trim().replace(/^bm\//, '')).filter(Boolean);
+    }
+  } else {
+    slugs = [(style ?? '').trim().replace(/^bm\//, '')].filter(Boolean);
+  }
+
+  if (cards.size === 0) {
+    throw new Error(
+      `在 ${cardsRoot} 下没有发现任何风格卡（${external ? '外置目录' : '仓内默认目录 beiming/cards'}，`
+      + '既没有 <kind>/craft-style-<slug>/card.json，也没有 <slug>/card.json）。\n'
+      + '仓内风格卡已在 PR #16 剥离，请用 --cards-dir <外部风格卡目录> '
+      + `或环境变量 ${CARDS_DIR_ENV} 指定存放风格卡的目录。`,
+    );
+  }
+  if (!slugs.length) throw new Error('No executable style cards matched the selection');
+
+  for (const s of slugs) {
+    if (!cards.has(s)) {
+      throw new Error(
+        `Style card directory not found for slug: ${s}\n`
+        + `已在 ${cardsRoot} 发现 ${cards.size} 张风格卡：${[...cards.keys()].sort().join(', ')}\n`
+        + '如需换目录请传 --cards-dir <外部风格卡目录>。',
+      );
+    }
+  }
+  return { cardsRoot, cards, slugs };
 }
 
 function runProcess(cmd, args, { cwd = REPO_ROOT } = {}) {
@@ -726,29 +810,18 @@ async function main() {
   if (values.help || (!values.style && !values.batch)) {
     process.stdout.write(
       'Usage: node tools/styles-33/render-style-film.mjs (--style <slug> | --batch <s1,s2,...|all>) --out-dir <dir> [options]\n'
-      + 'Options: --concurrency N --fps N --duration 10.0 --width 1280 --height 720 --poster-sec 9.1 --crf 19 --preset fast --json\n',
+      + 'Options: --cards-dir <外部风格卡目录> --concurrency N --fps N --duration 10.0 --width 1280 --height 720 --poster-sec 9.1 --crf 19 --preset fast --json\n'
+      + `环境变量 ${CARDS_DIR_ENV} 等价于 --cards-dir（命令行优先）。\n`,
     );
     return;
   }
 
+  const { cards, slugs } = resolveStyleSelection({
+    style: values.style,
+    batch: values.batch,
+    cardsDir: values['cards-dir'],
+  });
   const catalog = loadCatalog();
-  const cards = discoverStyleCards();
-
-  let slugs;
-  if (values.batch) {
-    if (values.batch.trim().toLowerCase() === 'all') {
-      slugs = [...catalog.keys()].filter((s) => cards.get(s)?.card?.livesIn?.includes('comp'));
-    } else {
-      slugs = values.batch.split(',').map((s) => s.trim().replace(/^bm\//, '')).filter(Boolean);
-    }
-  } else {
-    slugs = [values.style.trim().replace(/^bm\//, '')];
-  }
-  if (!slugs.length) throw new Error('No executable style cards matched the selection');
-
-  for (const s of slugs) {
-    if (!cards.has(s)) throw new Error(`Style card directory not found for slug: ${s}`);
-  }
 
   const opts = {
     fps: values.fps ? Number(values.fps) : null,
@@ -809,7 +882,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`${err.stack || err.message || err}\n`);
-  process.exitCode = 1;
-});
+export { CARDS_DIR_ENV, DEFAULT_CARDS_ROOT, discoverStyleCards, parseCliFlags, resolveCardsRoot, resolveStyleSelection };
+
+// 只有作为入口脚本执行时才跑 main；被单测 import 时不启动浏览器与 ffmpeg。
+const ENTRY_PATH = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (ENTRY_PATH === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    process.stderr.write(`${err.stack || err.message || err}\n`);
+    process.exitCode = 1;
+  });
+}
