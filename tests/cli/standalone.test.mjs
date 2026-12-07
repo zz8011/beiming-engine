@@ -506,9 +506,9 @@ test('EXP-PR17-R3-P2-1(d)：经典脚本只含动态 import() 时保持经典语
     assert.match(out, /<script type="module" src="data:text\/javascript;base64,/);
   }
   // 外链与绝对路径照旧拒收。
-  for (const [src, code] of [['https://example.invalid/ext.js', 'contract.offline'], ['//example.invalid/ext.js', 'contract.offline'], ['/abs/main.js', 'env.vite-missing']]) {
+  for (const src of ['https://example.invalid/ext.js', '//example.invalid/ext.js', '/abs/main.js']) {
     const bad = makeFixture(t, { html: `<meta charset="utf-8"><script type="module" src="${src}"></script>\n` });
-    assertBuildError(bad, code === 'contract.offline' ? 4 : 3, code);
+    assertBuildError(bad, 4, 'contract.offline');
   }
 });
 
@@ -641,4 +641,108 @@ test('PR20-R2-P1-3：经典 <script src="data:…"> 与 data: 内相对导入都
   const parent = makeFixture(t);
   fs.writeFileSync(path.join(parent, 'main.js'), `import "data:text/javascript,${encodeURIComponent("import '../unbundled.js';")}";\n`);
   assertBuildError(parent, 4, 'contract.offline');
+});
+
+const suite = 'Offline Packer Adversarial Bypass Regression Suite';
+
+test(`${suite} | data: 参数、URL 空白、百分号和 base64`, async t => {
+  const dir = makeFixture(t);
+  const main = path.join(dir, 'main.js');
+  const json = '{"value":7}';
+  const encoded = Buffer.from(json).toString('base64');
+  for (const spec of [
+    `data:application/json;base64;charset=utf-8,${json}`,
+    `data:application/json;charset=utf-8;BaSe64,%${encoded.charCodeAt(0).toString(16)}%20${encoded.slice(1)}#fragment`,
+    'data:application/json,tr\t\n\rue',
+  ]) {
+    fs.writeFileSync(main, `import result from ${JSON.stringify(spec)} with { type: 'json' }; export { result };`);
+    const [uri] = moduleSrcUris(packedHtml(dir));
+    const { result } = await import(uri);
+    assert.deepEqual(result, spec.endsWith('ue') ? true : { value: 7 });
+  }
+  for (const body of ['YQ===', 'Y=Q=', 'YQ=', 'Y', 'YQ-_', 'YQ!===', '%GG']) {
+    fs.writeFileSync(main, `import "data:text/javascript;base64,${body}";`);
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+  const incomplete = "void '";
+  const bytes = Buffer.from(incomplete).toString('base64');
+  for (const spec of [
+    `data:text/javascript;base64;charset=utf-8,${incomplete}`,
+    `data:text/javascript;base64,%${bytes.charCodeAt(0).toString(16)}${bytes.slice(1)}`,
+  ]) {
+    fs.writeFileSync(main, `import ${JSON.stringify(spec)};`);
+    assert.match(assertBuildError(dir, 4, 'contract.offline').message, /JavaScript 字面量/);
+  }
+});
+
+test(`${suite} | 经典脚本与模块入口共用 HTML 字符引用校验`, t => {
+  for (const type of ['', ' type="module"', ' type="text/javascript"', ' type="text/jscript"']) {
+    for (const entity of ['&unknownent;', '&#xD800;', '&#1114112;', '&amp;#59;', '&#x;']) {
+      const dir = makeFixture(t, { html: `<meta charset="utf-8"><script${type} src="data:text/javascript,${entity}"></script>` });
+      assertBuildError(dir, 4, 'contract.offline');
+    }
+    const valid = makeFixture(t, { html: `<meta charset="utf-8"><script${type} src="data&colon;text&sol;javascript&comma;void&lpar;&quot;ok&quot;&rpar;&#59;&Tab;&NewLine;"></script>` });
+    packedHtml(valid);
+    const code = 'void &#34;unterminated';
+    const invalidLiteral = makeFixture(t, { html: `<meta charset="utf-8"><script${type} src="data:text/javascript,${code}"></script>` });
+    assert.match(assertBuildError(invalidLiteral, 4, 'contract.offline').message, /JavaScript 字面量/);
+  }
+  const local = makeFixture(t, { html: '<meta charset="utf-8"><script type="mod&#117le" src="./&#109;&#x61;in.js"></script>' });
+  assert.equal(moduleSrcUris(packedHtml(local)).length, 1);
+});
+
+test(`${suite} | StringLiteral 和常量模板按实际值解析`, async t => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'export default 7;');
+  const main = path.join(dir, 'main.js');
+  for (const literal of [
+    String.raw`".\x2f\u0064\u{65}p.js"`, '`./\\u0064ep.js`', '"./d\\\r\nep.js"',
+    String.raw`"data:text/javascript,export default Number(\"7\")"`,
+    String.raw`'data:text/javascript,export default Number(\u00227\u0022)'`,
+    `"data:text/javascript;charset=utf-8;base64,${Buffer.from('export default 7;').toString('base64')}"`,
+  ]) {
+    fs.writeFileSync(main, `export const value = (await import(${literal})).default;`);
+    const [uri] = moduleSrcUris(packedHtml(dir));
+    assert.equal((await import(uri)).value, 7);
+  }
+  for (const literal of [String.raw`"\xG0"`, String.raw`"\u{110000}"`, String.raw`"\01"`, '"unfinished']) {
+    fs.writeFileSync(main, `import(${literal});`);
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+  for (const literal of [String.raw`"data:text/javascript,void \""`, String.raw`"data:text/javascript,void \u0022"`]) {
+    fs.writeFileSync(main, `import ${literal};`);
+    assert.match(assertBuildError(dir, 4, 'contract.offline').message, /JavaScript 字面量/);
+  }
+  fs.writeFileSync(main, 'const name = "dep"; import(`./${name}.js`);');
+  assertBuildError(dir, 3, 'env.vite-missing');
+});
+
+test(`${suite} | 相同 JSON 内容按路径区分模块身份`, async t => {
+  const dir = makeFixture(t);
+  for (const name of ['a', 'b']) fs.writeFileSync(path.join(dir, `${name}.json`), '{"n":0}');
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    'import a from "./a.json" with { type: "json" };',
+    'import b from "./b.json" with { type: "json" };',
+    'export { a, b };',
+  ].join('\n'));
+  const [uri] = moduleSrcUris(packedHtml(dir));
+  const tags = [...dataBody(uri).matchAll(/data:application\/json;base64,[^"#]+(#m=[a-f0-9]{12})"/g)];
+  assert.equal(tags.length, 2);
+  assert.notEqual(tags[0][1], tags[1][1]);
+  const { a, b } = await import(uri);
+  assert.notEqual(a, b);
+  a.n = 99;
+  assert.equal(b.n, 0);
+});
+
+test(`${suite} | media 引号形式与单次实体转义`, t => {
+  for (const [input, expected] of [
+    ['"screen and (width &gt; 600px)"', 'screen and (width &gt; 600px)'],
+    ["'screen and (width > 600px)'", 'screen and (width &gt; 600px)'],
+    ['print', 'print'], ['"x&amp;#59;"', 'x&amp;#59;'],
+  ]) {
+    const dir = makeFixture(t, { html: `<meta charset="utf-8"><link rel=stylesheet href=./main.css media=${input}><script type=module src="./main.js"></script>` });
+    fs.writeFileSync(path.join(dir, 'main.css'), 'body{}');
+    assert.ok(packedHtml(dir).includes(`<style media="${expected}">body{}</style>`));
+  }
 });

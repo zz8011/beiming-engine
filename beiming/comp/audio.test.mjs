@@ -301,6 +301,12 @@ test('EXP-PR18-P2-1(e)：外部音轨 gainDb 的非数字 / NaN / ±Infinity / �
     const half = track(-6), unity = track(0), implicit = mixEvents(events, { tracks: [{ path: wav, at: 0 }] });
     assert.ok(Math.abs(half.left[100] - 0.25 * 10 ** (-6 / 20)) < 1e-6, `−6 dB 实测 ${half.left[100]}`);
     assert.ok(Math.abs(unity.left[100] - 0.25) < 1e-6, `0 dB 实测 ${unity.left[100]}`);
+    const rms = samples => Math.sqrt(samples.reduce((sum, sample) => sum + sample ** 2, 0) / samples.length);
+    const louder = track(6);
+    for (const channel of ['left', 'right']) {
+      const ratio = rms(louder[channel]) / rms(unity[channel]);
+      assert.ok(Math.abs(ratio - 10 ** (6 / 20)) < 1e-6, `+6 dB ${channel} RMS 比值 ${ratio}`);
+    }
     assert.deepEqual(Array.from(implicit.left.slice(0, 16)), Array.from(unity.left.slice(0, 16)), '缺省 gainDb 等价于 0 dB');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
