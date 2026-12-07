@@ -40,6 +40,16 @@ test('流式集合与多行平铺标量', () => {
   assert.deepEqual(parse('a: one\n  two\nb: 3\n'), { a: 'one two', b: 3 });
 });
 
+test('YAML 1.2 的 JSON 子集：根流式集合与冒号后无空白的引号键', () => {
+  const compact = '{"a":{"b":"c"},"d":[1,true,null],"e":"x:y"}';
+  assert.deepEqual(parse(compact), { a: { b: 'c' }, d: [1, true, null], e: 'x:y' });
+  assert.deepEqual(parse('[{"a":1},2,false]'), [{ a: 1 }, 2, false]);
+  assert.deepEqual(parse('"a":1\n\'b\':{"c":2}\n'), { a: 1, b: { c: 2 } });
+  assert.deepEqual(parseDocument(compact, { schema: 'failsafe', stringKeys: true }).toJS(), {
+    a: { b: 'c' }, d: ['1', 'true', 'null'], e: 'x:y',
+  });
+});
+
 test('failsafe：标量一律当字符串', () => {
   const doc = parseDocument('a: 1\nb: true\nc:\nd: [1, 2]\n', { schema: 'failsafe', stringKeys: true });
   assert.deepEqual(doc.errors, []);
@@ -73,5 +83,7 @@ test('文档 AST：isMap / isPair / isScalar / isSeq 可遍历', () => {
 
 test('原型污染：危险键一律拒绝，对象原型不被写脏', () => {
   for (const key of ['__proto__', 'constructor', 'prototype']) assert.throws(() => parse(`${key}:\n  polluted: true\n`), /不安全的键/);
+  for (const key of ['__proto__', 'constructor', 'prototype']) assert.throws(() => parse(`{"safe":{"${key}":1}}`), /不安全的键/);
+  assert.throws(() => parse('{"__proto__":1}'), /不安全的键/);
   assert.equal({}.polluted, undefined);
 });

@@ -77,14 +77,13 @@ function readQuoted(s, from) {
   }
   return null;
 }
-/** 拆 `键: 值`。键可以是引号字符串或平铺标量；冒号必须跟空白或行尾，http://x 这类不算键。 */
+/** 拆 `键: 值`。平铺键的冒号必须跟空白或行尾；带引号的键与 JSON 一样，冒号后不要求空白。 */
 function splitKey(s) {
   if (s === '' || SEQ_ITEM.test(s)) return null;
   if (s[0] === '"' || s[0] === "'") {
     const quoted = readQuoted(s, 0);
     if (!quoted || s[quoted[1]] !== ':') return null;
-    const rest = s.slice(quoted[1] + 1);
-    return rest === '' || /^\s/.test(rest) ? { key: quoted[0], rest: rest.trim() } : null;
+    return { key: quoted[0], rest: s.slice(quoted[1] + 1).trim() };
   }
   const m = /^(.*?):(?:\s+(.*))?$/.exec(s);
   return m ? { key: m[1].trim(), rest: (m[2] ?? '').trim() } : null;
@@ -252,6 +251,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
     if (SEQ_ITEM.test(content)) return parseSeq(ind);
     if (splitKey(content)) return parseMap(ind);
     i++;
+    if (content[0] === '[' || content[0] === '{') return parseFlow(content);
     return parsePlain(content, ind);
   }
 

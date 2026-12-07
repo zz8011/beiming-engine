@@ -13,17 +13,105 @@ import { checkExisting, plan, readFilm } from '../fonts/subset.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 /**
- * vite 与 vite-plugin-singlefile 不再是仓库依赖：单文件打包只在出离线包时用得到，用到才按需加载。
- * 没装就报清楚怎么装，模块本身（checkEmbedded / isFilmEntry / verifyAssetIntegrity）照常可导入。
+ * vite 与 vite-plugin-singlefile 不再是仓库依赖：装了仍优先走 Vite；
+ * 没装 vite 时用下面的纯 Node 内联器处理不含裸包导入的页面。
  */
+function viteError(detail) {
+  return new CliError('env.vite-missing', detail,
+    { hint: '含裸包导入的单文件离线打包需要 Vite：另开一个目录运行 npm i --no-save vite@8.4.0 vite-plugin-singlefile@2.3.4 后重试，或用 NODE_PATH 指到已装好这两个包的 node_modules' });
+}
 async function loadVite() {
-  try {
-    const [{ build }, { viteSingleFile }] = await Promise.all([import('vite'), import('vite-plugin-singlefile')]);
-    return { build, viteSingleFile };
-  } catch (e) {
-    throw new CliError('env.vite-missing', `加载不了 vite / vite-plugin-singlefile（${String(e?.message ?? e).split('\n')[0]}）`,
-      { hint: '单文件离线打包是独立工具：另开一个目录运行 npm i --no-save vite@8.4.0 vite-plugin-singlefile@2.3.4 后重试，或用 NODE_PATH 指到已装好这两个包的 node_modules' });
+  let vite;
+  try { vite = await import('vite'); } catch (e) {
+    if (e?.code === 'ERR_MODULE_NOT_FOUND' && /Cannot find package 'vite'/.test(String(e?.message))) return null;
+    throw viteError(`加载不了 vite（${String(e?.message ?? e).split('\n')[0]}）`);
   }
+  try {
+    const { viteSingleFile } = await import('vite-plugin-singlefile');
+    return { build: vite.build, viteSingleFile };
+  } catch (e) {
+    throw viteError(`加载不了 vite-plugin-singlefile（${String(e?.message ?? e).split('\n')[0]}）`);
+  }
+}
+
+const dataModule = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+const dataStyle = code => `data:text/css;base64,${Buffer.from(code).toString('base64')}`;
+const isRelative = spec => spec.startsWith('./') || spec.startsWith('../');
+
+/** 内联本地 ESM；data 模块保留浏览器原生导入/导出与模块作用域。 */
+async function inlineModule(file, context, stack = []) {
+  const key = canonicalEntryPath(file);
+  if (context.modules.has(key)) return context.modules.get(key);
+  if (stack.includes(key)) throw viteError(`零依赖内联不支持循环 ESM 导入：${file}`);
+  let code = await fs.readFile(file, 'utf8');
+  // 静态 import/export from、副作用 import 与字符串形式的动态 import 都改写成内联模块 URL。
+  const imports = [...code.matchAll(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"]+)\2/g)];
+  for (let n = imports.length - 1; n >= 0; n--) {
+    const match = imports[n], spec = match[3];
+    if (spec.startsWith('data:')) continue;
+    if (!isRelative(spec)) throw viteError(`零依赖内联遇到外部裸包导入 ${JSON.stringify(spec)}（${file}）`);
+    const dependency = path.resolve(path.dirname(file), spec);
+    const inlined = dataModule(await inlineModule(dependency, context, [...stack, key]));
+    const start = match.index + match[1].length;
+    code = code.slice(0, start) + JSON.stringify(inlined) + code.slice(start + match[2].length + spec.length + match[2].length);
+  }
+  context.modules.set(key, code);
+  return code;
+}
+
+async function inlineStyle(file, context, stack = []) {
+  const key = canonicalEntryPath(file);
+  if (context.styles.has(key)) return context.styles.get(key);
+  if (stack.includes(key)) throw new CliError('contract.offline', `CSS @import 循环：${file}`);
+  let css = await fs.readFile(file, 'utf8');
+  const imports = [...css.matchAll(/(@import\s+(?:url\(\s*)?)(['"]?)([^'")\s]+)\2/gi)];
+  for (let n = imports.length - 1; n >= 0; n--) {
+    const match = imports[n], spec = match[3];
+    if (!isRelative(spec)) continue;
+    const dependency = path.resolve(path.dirname(file), spec);
+    const inlined = dataStyle(await inlineStyle(dependency, context, [...stack, key]));
+    const start = match.index + match[1].length;
+    css = css.slice(0, start) + JSON.stringify(inlined) + css.slice(start + match[2].length + spec.length + match[2].length);
+  }
+  context.styles.set(key, css);
+  return css;
+}
+
+async function replaceAsync(text, regexp, replacer) {
+  let out = '', last = 0;
+  for (const match of text.matchAll(regexp)) {
+    out += text.slice(last, match.index) + await replacer(match);
+    last = match.index + match[0].length;
+  }
+  return out + text.slice(last);
+}
+
+async function inlineWithoutVite(root, outDir, embedded) {
+  const context = { modules: new Map(), styles: new Map() };
+  let html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
+  html = html.replace(/<script\b[^>]*\btype\s*=\s*(["'])importmap\1[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+  html = await replaceAsync(html, /<link\b([^>]*)>/gi, async match => {
+    const attrs = match[1];
+    if (!/\brel\s*=\s*(["'])stylesheet\1/i.test(attrs)) return match[0];
+    const href = /\bhref\s*=\s*(["'])([^"']+)\1/i.exec(attrs);
+    if (!href || !isRelative(href[2])) return match[0];
+    const css = await inlineStyle(path.resolve(root, href[2]), context);
+    return `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>`;
+  });
+  html = await replaceAsync(html, /<script\b([^>]*)>\s*<\/script\s*>/gi, async match => {
+    const attrs = match[1];
+    if (!/\btype\s*=\s*(["'])module\1/i.test(attrs)) return match[0];
+    const src = /\bsrc\s*=\s*(["'])([^"']+)\1/i.exec(attrs);
+    if (!src || !isRelative(src[2])) return match[0];
+    const file = path.resolve(root, src[2]);
+    let code = await inlineModule(file, context);
+    if (isFilmEntry(file, path.join(root, 'main.js'))) {
+      code = `window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};\n${code}`;
+    }
+    return `<script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script>`;
+  });
+  await fs.mkdir(outDir, { recursive: true });
+  await fs.writeFile(path.join(outDir, 'index.html'), html);
 }
 function repoRel(p) {
   const abs = path.resolve(p);
@@ -134,11 +222,16 @@ async function pack(root) {
     }
     const three=await json('node_modules/three/package.json');
     if(three.version!=='0.170.0') throw Error(`需要 three 0.170.0，当前为 ${three.version}`);
-    const { build, viteSingleFile } = await loadVite();
-    await build({root,logLevel:'silent',configFile:false,base:'./',publicDir:false,plugins:[{
-      name:'offline-assets',transformIndexHtml:{order:'pre',handler:html=>html.replace(/<script type="importmap">[\s\S]*?<\/script>/,'')},
-      transform(code,id){if(isFilmEntry(id,path.join(root,'main.js'))) return `window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<','\\u003c')};\n${code}`;},
-    },viteSingleFile()],build:{target:'es2022',outDir,emptyOutDir:false,modulePreload:false,assetsInlineLimit:Infinity,license:false}});
+    const vite = await loadVite();
+    if (vite) {
+      const { build, viteSingleFile } = vite;
+      await build({root,logLevel:'silent',configFile:false,base:'./',publicDir:false,plugins:[{
+        name:'offline-assets',transformIndexHtml:{order:'pre',handler:html=>html.replace(/<script type="importmap">[\s\S]*?<\/script>/,'')},
+        transform(code,id){if(isFilmEntry(id,path.join(root,'main.js'))) return `window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<','\\u003c')};\n${code}`;},
+      },viteSingleFile()],build:{target:'es2022',outDir,emptyOutDir:false,modulePreload:false,assetsInlineLimit:Infinity,license:false}});
+    } else {
+      await inlineWithoutVite(root, outDir, embedded);
+    }
     const html=await fs.readFile(path.join(outDir,'index.html'),'utf8');
     checkEmbedded(html, embedded);
     if (!/<meta charset="utf-8">/i.test(html.slice(0, 1024))) throw new CliError('contract.encoding', '离线 HTML 的前 1024 字节缺 UTF-8 声明');
