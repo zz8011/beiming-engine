@@ -142,6 +142,14 @@ export function deliver(opts) {
 
 function deliverBundle(opts) {
   assertPlainObject(opts, 'deliver 选项');
+  // opts.audioScript 已随 script-audio 链路整体删除：以前是静默忽略，调用方会以为自己的混音脚本跑了。
+  // 现在只要显式传了非 undefined / null 的值就报错，绝不再静默吞掉。
+  if (opts.audioScript !== undefined && opts.audioScript !== null) {
+    throw bad(
+      `deliver 不再接受 audioScript（收到 ${typeof opts.audioScript}）：外部混音脚本链路已删除，传了也不会被执行`,
+      '去掉 audioScript，改用 tracks（外部 WAV 音轨 [{ path, at, gainDb }]）与 bed（\'silence\' | \'room\'）',
+    );
+  }
   const { film, frames, view = {}, tier = 'final', tracks = [], bed: bedKind = 'silence', timeoutMs } = opts;
   assertPlainObject(view, 'view');
   if (Object.hasOwn(view, 'shaperLutPath') || Object.hasOwn(view, 'displayLutPath')) throw mismatch('交付不接受锁外的 shaperLutPath 或 displayLutPath');

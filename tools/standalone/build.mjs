@@ -42,7 +42,10 @@ export async function loadVite() {
   }
 }
 
-const dataModule = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+// 同内容但不同路径的本地 ESM 若共用同一个 data: URI，浏览器与 Node 会把它们当成同一个模块实例（共享顶层状态）。
+// 给内联模块附上源路径短哈希片段（#m=…），让每个本地文件各自成为独立实例。
+const moduleTag = (key) => `#m=${createHash('sha256').update(String(key)).digest('hex').slice(0, 12)}`;
+const dataModule = (code, key) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}${key ? moduleTag(key) : ''}`;
 const dataStyle = code => `data:text/css;base64,${Buffer.from(code).toString('base64')}`;
 const isRelative = spec => spec.startsWith('./') || spec.startsWith('../');
 const isExternal = spec => /^(?:https?:)?\/\//i.test(spec);
@@ -124,6 +127,13 @@ function jsTokens(code) {
       regexAllowed = false;
       continue;
     }
+    // 词法相邻的 ++ / -- 之后的 / 一定是除号，不是正则字面量的开头。
+    // 若仍按正则扫，`x++ / 2; import "https://…"` 里的 import 会被整段吞进正则，外链导入就此漏检。
+    if ((c === '+' || c === '-') && code[k + 1] === c) {
+      push('punct', c + c, k, k += 2);
+      regexAllowed = false;
+      continue;
+    }
     if (interpolations.length) {
       if (c === '{') interpolations[interpolations.length - 1]++;
       if (c === '}' && --interpolations[interpolations.length - 1] < 0) {
@@ -140,6 +150,7 @@ function jsTokens(code) {
 function moduleImports(code, file, dataBase = true) {
   const tokens = jsTokens(code), found = [];
   let isModule = false;
+  let staticModule = false;
   const punct = (index, value) => tokens[index]?.type === 'punct' && tokens[index].value === value;
   const word = (index, value) => tokens[index]?.type === 'word' && tokens[index].value === value;
   const afterGroup = (index, open, close) => {
@@ -150,6 +161,29 @@ function moduleImports(code, file, dataBase = true) {
     }
     return tokens.length;
   };
+  // import attributes：`with { type: 'json' }` / `assert { type: 'json' }`，
+  // 以及动态 import 的第二参数 `{ with: { type: 'json' } }`。
+  const typeIsJson = (from, end) => {
+    for (let m = from; m < end - 1; m++) {
+      if (word(m, 'type') && punct(m + 1, ':') && tokens[m + 2]?.type === 'string' && tokens[m + 2].value === 'json') return true;
+    }
+    return false;
+  };
+  const jsonAttrAfter = (from) => {
+    let cursor = from;
+    if (punct(cursor, ',')) cursor++;
+    if (punct(cursor, '{')) {
+      const inner = cursor + 1;
+      if (!(word(inner, 'with') || word(inner, 'assert')) || !punct(inner + 1, ':') || !punct(inner + 2, '{')) return false;
+      return typeIsJson(inner + 3, afterGroup(inner + 2, '{', '}'));
+    }
+    if (!(word(cursor, 'with') || word(cursor, 'assert')) || !punct(cursor + 1, '{')) return false;
+    return typeIsJson(cursor + 2, afterGroup(cursor + 1, '{', '}'));
+  };
+  const pushSpec = (spec, after) => {
+    if (jsonAttrAfter(after)) spec.json = true;
+    found.push(spec);
+  };
   for (let n = 0; n < tokens.length; n++) {
     const token = tokens[n];
     if (token.type !== 'word' || (token.value !== 'import' && token.value !== 'export')) continue;
@@ -157,6 +191,7 @@ function moduleImports(code, file, dataBase = true) {
     const importing = token.value === 'import';
     if (importing && punct(n + 1, '.') && word(n + 2, 'meta')) {
       isModule = true;
+      staticModule = true;
       if (dataBase && ((punct(n + 3, '.') && (word(n + 4, 'url') || word(n + 4, 'resolve'))) ||
           (punct(n + 3, '[') && tokens[n + 4]?.type === 'string' && ['url', 'resolve'].includes(tokens[n + 4].value) && punct(n + 5, ']')))) {
         throw viteError(`模块使用了 import.meta.${tokens[n + 4].value}，纯 Node data-URI 离线打包无法提供相对路径基准，需要 vite 打包（${file}）`);
@@ -177,7 +212,8 @@ function moduleImports(code, file, dataBase = true) {
         }
         throw importError('(非常量表达式)', file);
       }
-      found.push(arg);
+      // 动态 import() 在经典脚本里同样合法，不因此把脚本判成 module。
+      pushSpec(arg, n + 3);
       isModule = true;
       continue;
     }
@@ -186,8 +222,9 @@ function moduleImports(code, file, dataBase = true) {
         !/[\n\r\u2028\u2029]/.test(code.slice(prev.end, token.start))) continue;
     let index = n + 1;
     if (importing && tokens[index]?.type === 'string') {
-      found.push(tokens[index]);
+      pushSpec(tokens[index], index + 1);
       isModule = true;
+      staticModule = true;
       continue;
     }
     if (importing && tokens[index]?.type === 'word') {
@@ -199,17 +236,36 @@ function moduleImports(code, file, dataBase = true) {
       index++;
       if (word(index, 'as')) index += 2;
     } else if (!importing) {
-      if (/^(?:async|function|const|let|var|class|default)$/.test(tokens[index]?.value)) isModule = true;
+      if (/^(?:async|function|const|let|var|class|default)$/.test(tokens[index]?.value)) { isModule = true; staticModule = true; }
       continue;
     }
-    if (!importing) isModule = true;
+    if (!importing) { isModule = true; staticModule = true; }
     if (!word(index, 'from')) continue;
     const spec = tokens[index + 1];
     if (spec?.type !== 'string') throw importError('(缺失模块说明符)', file);
-    found.push(spec);
+    pushSpec(spec, index + 2);
     isModule = true;
+    staticModule = true;
   }
-  return { imports: found, isModule };
+  return { imports: found, isModule, staticModule };
+}
+
+/** data: 模块同样要做外链 / 裸包离线审计，否则 `import "data:text/javascript,import 'https://…'"` 直接绕过。 */
+const DATA_MODULE = /^data:(?:text|application)\/(?:java|ecma)script(;base64)?,([\s\S]*)$/i;
+function decodeDataModule(spec, file) {
+  const match = DATA_MODULE.exec(spec);
+  if (!match) throw new CliError('contract.offline', `离线包只接受 data: 的 JavaScript 模块：${spec.slice(0, 80)}（${file}）`);
+  return match[1] ? Buffer.from(match[2], 'base64').toString('utf8') : decodeURIComponent(match[2]);
+}
+async function auditDataModule(spec, file, stack = []) {
+  const key = `data:${createHash('sha256').update(spec).digest('hex')}`;
+  if (stack.includes(key)) throw new CliError('contract.offline', `data: 模块循环导入（${file}）`);
+  const code = decodeDataModule(spec, file);
+  for (const inner of moduleImports(code, file).imports) {
+    const value = inner.value;
+    if (value.startsWith('data:')) { await auditDataModule(value, file, [...stack, key]); continue; }
+    if (!isRelative(value)) throw importError(value, file);
+  }
 }
 
 /** 内联本地 ESM；data 模块保留浏览器原生导入/导出与模块作用域。 */
@@ -224,13 +280,23 @@ async function inlineModule(file, context, stack = []) {
   return code;
 }
 
+/** 本地 ESM 的 data: URI：附源路径短哈希片段，同内容不同路径不会合并成同一个模块实例。 */
+async function moduleUri(file, context, stack) {
+  const real = localFile(file, context);
+  return dataModule(await inlineModule(real, context, stack), canonicalEntryPath(real));
+}
+
 async function rewriteImports(code, imports, file, context, stack) {
   for (let n = imports.length - 1; n >= 0; n--) {
     const match = imports[n], spec = match.value;
-    if (spec.startsWith('data:')) continue;
+    if (spec.startsWith('data:')) { await auditDataModule(spec, file, stack); continue; }
     if (!isRelative(spec)) throw importError(spec, file);
     const dependency = path.resolve(path.dirname(file), spec);
-    const inlined = dataModule(await inlineModule(dependency, context, stack));
+    // `with { type: 'json' }`：按 JSON 模块内联成 data:application/json，属性原样留在源码里，
+    // 否则 import(uri) 会报 ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE。
+    const inlined = match.json
+      ? `data:application/json;base64,${(await fs.readFile(localFile(dependency, context))).toString('base64')}`
+      : await moduleUri(dependency, context, stack);
     code = code.slice(0, match.start) + JSON.stringify(inlined) + code.slice(match.end);
   }
   return code;
@@ -290,12 +356,13 @@ function scriptAttributes(text) {
 
 const isJsType = type => !type || type === 'module' || /^(?:text|application)\/(?:java|ecma)script(?:\s*;|$)/i.test(type);
 
-function checkInlineScripts(html, file) {
+async function checkInlineScripts(html, file) {
   for (const [, text, body] of html.matchAll(SCRIPT)) {
     const attrs = scriptAttributes(text);
     if (attrs.has('src') || !body.trim() || !isJsType(attrs.get('type')?.trim().toLowerCase())) continue;
     for (const spec of moduleImports(body, file, false).imports) {
-      if (!spec.value.startsWith('data:')) throw new CliError('contract.offline', `内联脚本仍依赖未打包的模块：${spec.value}`);
+      if (spec.value.startsWith('data:')) { await auditDataModule(spec.value, file); continue; }
+      throw new CliError('contract.offline', `内联脚本仍依赖未打包的模块：${spec.value}`);
     }
   }
 }
@@ -314,7 +381,10 @@ async function inlineWithoutVite(root, outDir, embedded) {
     if (!href) return match[0];
     if (!isRelative(href[2])) throw new CliError('contract.offline', `样式表必须是允许目录内的相对文件：${href[2]}`);
     const css = await inlineStyle(path.resolve(root, href[2]), context);
-    return `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>`;
+    // media 属性原样透传，否则打印 / 小屏样式表会被无条件套用。
+    const media = /\bmedia\s*=\s*(["'])([^"']*)\1/i.exec(attrs);
+    const mediaAttr = media ? ` media="${media[2].replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"` : '';
+    return `<style${mediaAttr}>${css.replace(/<\/style/gi, '<\\/style')}</style>`;
   });
   let needsAssets = true;
   html = await replaceAsync(html, SCRIPT, async ([tag, text, body]) => {
@@ -329,13 +399,21 @@ async function inlineWithoutVite(root, outDir, embedded) {
         if (src.startsWith('data:')) return tag;
         throw new CliError('contract.offline', `离线包仍依赖外部脚本文件：${src}`);
       }
-      if (!isRelative(src)) throw importError(src, indexFile);
+      if (src.startsWith('data:')) { await auditDataModule(src, indexFile); return tag; }
+      // 无协议前缀的相对文件名（`src="main.js"`）按 filmRoot 解析；带协议或以 / 开头的仍是外链 / 绝对路径。
+      if (isExternal(src) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src) || src.startsWith('/')) throw importError(src, indexFile);
       code = await inlineModule(path.resolve(root, src), context);
     } else {
       if (!body.trim()) return tag;
-      const { isModule, imports } = moduleImports(body, indexFile);
+      const { isModule, staticModule, imports } = moduleImports(body, indexFile);
       if (type !== 'module' && !isModule) return tag;
       code = await rewriteImports(body, imports, indexFile, context, []);
+      // 经典脚本（无 type="module"）只含动态 import() 时保持经典语义：只把说明符换成 data: URI，不改 type。
+      if (type !== 'module' && !staticModule) {
+        const assets = needsAssets ? `<script>window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};</script>` : '';
+        needsAssets = false;
+        return `${assets}<script${text}>${code}</script>`;
+      }
       if (type && type !== 'module') return `<script${text}>${code}</script>`;
     }
     const assets = needsAssets ? `<script>window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};</script>` : '';
@@ -470,7 +548,7 @@ async function pack(root) {
       await inlineWithoutVite(root, outDir, embedded);
     }
     const html=await fs.readFile(path.join(outDir,'index.html'),'utf8');
-    checkInlineScripts(html, path.join(root, 'index.html'));
+    await checkInlineScripts(html, path.join(root, 'index.html'));
     checkEmbedded(html, embedded);
     if (!/<meta charset="utf-8">/i.test(html.slice(0, 1024))) throw new CliError('contract.encoding', '离线 HTML 的前 1024 字节缺 UTF-8 声明');
     if(/<(?:script|link|img|video|iframe)\b[^>]*\s(?:src|href)=["'](?!data:)/i.test(html)||/<video\b|data:video\/mp4/i.test(html)) throw new CliError('contract.offline','单文件依赖检查失败');

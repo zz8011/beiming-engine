@@ -1,0 +1,6 @@
+- 修复 `beiming/kernel/guard.mjs` 的 `findFunctionBody` 将无空格二元续行误判为后缀 `++`/`--` 的问题，补上 6 组回归矩阵。
+- 加固 `tools/standalone/build.mjs` 纯 Node 内联器：后缀 `++`/`--` 后的除号不再被吞进正则、`data:` 模块递归审计、`with { type: "json" }` 按 JSON 内联、经典脚本动态导入保持经典语义、同内容不同路径本地 ESM 各自实例、`<link media>` 透传。
+- `core/foundation/yaml.mjs` 的平铺标量一律拒绝未加引号的 `: `，failsafe 与 strict 模式均生效。
+- `beiming/bench/index.mjs` 复用共享 `isMain`（来自 `beiming/kernel/cli.mjs`），覆盖直接运行、符号链接与含 `#`/`%` 目录。
+- `beiming/comp/deliver.mjs` 对显式传入的 `opts.audioScript` 报 `usage.bad-argument`，不再静默忽略。
+- 补回 `beiming/comp/` 在 PR #18 中被误删的独立回归测试：`worker` 进程树清理、`stitch` 零陷阱校验、`audio` 资产锁与 WAV 解析。

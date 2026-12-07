@@ -56,6 +56,29 @@ function unescapeDouble(s) {
   return out;
 }
 
+/**
+ * 找出平铺标量里未加引号的 `: `（冒号后跟空白符）位置；没有则返回 -1。
+ * YAML 1.2 不允许平铺标量出现 `: `：解析器会把它当成下一个键，`run: echo status: ready` 实际是
+ * `run` 的值被截成 `echo status`、再冒出个 `status` 键。带引号的标量与冒号后紧跟非空白（`https://x`）都放行。
+ * 引号只在标量起始位置或紧跟空白 / 标点时才生效（与 stripComment 同一规则），所以 don't 里的撇号不会误开引号。
+ */
+function findPlainColonSpace(text) {
+  let quote = null;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (quote) {
+      if (c === '\\' && quote === '"') k++;
+      else if (c === quote) {
+        if (quote === "'" && text[k + 1] === "'") k++;
+        else quote = null;
+      }
+      continue;
+    }
+    if ((c === '"' || c === "'") && (k === 0 || /[\s,:[\]{}]/.test(text[k - 1]))) { quote = c; continue; }
+    if (c === ':' && k + 1 < text.length && /\s/.test(text[k + 1])) return k;
+  }
+  return -1;
+}
 /** 把一段标量文本解析成 JS 值；`failsafe` 下只认字符串（引号转义照常处理）。 */
 function resolveScalar(text, failsafe) {
   const s = text.trim();
@@ -65,6 +88,11 @@ function resolveScalar(text, failsafe) {
     return quoted[0][0] === '"' ? unescapeDouble(quoted[0].slice(1, -1)) : quoted[0].slice(1, -1).replaceAll("''", "'");
   }
   if (s === '') return failsafe ? '' : null;
+  // 平铺标量（含 failsafe）一律拒收未加引号的 `: `，宁可报错也不要静默按 YAML 1.2 的键值切分。
+  const colon = findPlainColonSpace(s);
+  if (colon >= 0) {
+    throw new YamlError(`平铺标量里不能出现未加引号的 ": "（冒号后跟空白），请给整段值加引号：${s}`);
+  }
   if (failsafe) return s;
   if (Object.hasOwn(WORDS, s)) return WORDS[s];
   if (INT.test(s)) return Number.isSafeInteger(Number(s)) ? Number(s) : s;

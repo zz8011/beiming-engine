@@ -396,3 +396,148 @@ test('入口目录经符号链接/目录联接或大小写不同的路径别名�
     assert.equal(JSON.parse(rCase.stdout).ok, true);
   }
 });
+
+// ───────────────────────── EXP-PR17-R3-P2-1：零 Vite 纯 Node 内联器 5 项边界加固 ─────────────────────────
+
+test('EXP-PR17-R3-P2-1(a)：后缀 ++ / -- 之后的 / 是除号，不得把后面的 import 吞进正则字面量', t => {
+  for (const source of [
+    'let x=1; x++ / 2; import "https://example.invalid/ext.js";\n',
+    'let x=1; x-- / 2; import "https://example.invalid/ext.js";\n',
+    'let x=1; x++ / 2; export * from "//example.invalid/ext.js";\n',
+    'const s = `x++ / 2`; import "https://example.invalid/ext.js";\n',
+  ]) {
+    const dir = makeFixture(t);
+    fs.writeFileSync(path.join(dir, 'main.js'), source);
+    const error = assertBuildError(dir, 4, 'contract.offline');
+    assert.match(error.message, /example\.invalid/, `${source} 应报外链：${error.message}`);
+  }
+  // 裸包同样要看见：以前整段 import 被吞进正则，这里会静默通过。
+  const bare = makeFixture(t);
+  fs.writeFileSync(path.join(bare, 'main.js'), 'let x=1; x++ / 2; import "three";\n');
+  assertBuildError(bare, 3, 'env.vite-missing');
+  // 反例：真正的正则字面量仍按正则扫，后面的 import 照常被审计。
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'main.js'), 'const re = /a\\/b/g; import "https://example.invalid/ext.js";\n');
+  assertBuildError(dir, 4, 'contract.offline');
+  // 除号本身不误伤：只含除法的模块照常打包。
+  const ok = makeFixture(t);
+  fs.writeFileSync(path.join(ok, 'main.js'), 'let x = 4; export const ok = x++ / 2;\n');
+  const built = runBuild(ok);
+  assert.equal(built.status, 0, built.stdout + built.stderr);
+});
+
+test('EXP-PR17-R3-P2-1(b)：data: 模块递归解码并执行同样的外链 / 裸包离线审计', t => {
+  const inner = `import 'https://example.invalid/ext.js';`;
+  const variants = [
+    `data:text/javascript,${encodeURIComponent(inner)}`,
+    `data:text/javascript;base64,${Buffer.from(inner).toString('base64')}`,
+    `data:application/javascript,${encodeURIComponent(inner)}`,
+  ];
+  for (const spec of variants) {
+    const dir = makeFixture(t);
+    fs.writeFileSync(path.join(dir, 'main.js'), `import ${JSON.stringify(spec)};\n`);
+    const error = assertBuildError(dir, 4, 'contract.offline');
+    assert.match(error.message, /example\.invalid/, `${spec.slice(0, 40)} 应报外链：${error.message}`);
+  }
+  // data: 里再套 data: 也要一路审下去。
+  const nested = `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(inner)}`)};`;
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'main.js'), `import ${JSON.stringify(`data:text/javascript,${encodeURIComponent(nested)}`)};\n`);
+  assertBuildError(dir, 4, 'contract.offline');
+  // 裸包同样按 env.vite-missing 拦下。
+  const bare = makeFixture(t);
+  fs.writeFileSync(path.join(bare, 'main.js'), `import "data:text/javascript,${encodeURIComponent("import 'three';")}";\n`);
+  assertBuildError(bare, 3, 'env.vite-missing');
+  // 干净的 data: 模块照常放行。
+  const clean = makeFixture(t);
+  fs.writeFileSync(path.join(clean, 'main.js'), `import "data:text/javascript,${encodeURIComponent('export const ok = 7;')}";\nexport const ok = 1;\n`);
+  assert.equal(runBuild(clean).status, 0, runBuild(clean).stdout);
+});
+
+test('EXP-PR17-R3-P2-1(c)：`with { type: "json" }` 按 JSON 模块内联，import(uri) 不报属性类型不兼容', async t => {
+  // runPackedEntry 断言入口代码里含 data:text/javascript（子模块），JSON 模块用例自己取入口。
+  async function entryOf(dir) {
+    const html = packedHtml(dir);
+    const [, uri] = /<script type="module" src="(data:text\/javascript;base64,[^"]+)">/.exec(html);
+    return import(uri);
+  }
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'data.json'), JSON.stringify({ v: 42 }));
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    'import data from "./data.json" with { type: "json" };',
+    'export const ok = data.v;',
+  ].join('\n'));
+  assert.equal((await entryOf(dir)).ok, 42);
+  // 动态形式同样识别。
+  const dyn = makeFixture(t);
+  fs.writeFileSync(path.join(dyn, 'data.json'), JSON.stringify({ v: 7 }));
+  fs.writeFileSync(path.join(dyn, 'main.js'), 'export const ok = (await import("./data.json", { with: { type: "json" } })).default.v;\n');
+  assert.equal((await entryOf(dyn)).ok, 7);
+  // assert 旧写法也识别（Node 24 已移除该语法，只核对产物，不执行）。
+  const legacy = makeFixture(t);
+  fs.writeFileSync(path.join(legacy, 'data.json'), JSON.stringify({ v: 9 }));
+  fs.writeFileSync(path.join(legacy, 'main.js'), 'import data from "./data.json" assert { type: "json" };\nexport const ok = data.v;\n');
+  const legacyHtml = packedHtml(legacy);
+  const [, legacyUri] = /<script type="module" src="(data:text\/javascript;base64,[^"]+)">/.exec(legacyHtml);
+  assert.match(Buffer.from(legacyUri.split(',')[1], 'base64').toString(), /data:application\/json;base64,/);
+  // 不带属性的 .json 仍按普通模块处理（保持既有行为，不静默升级）。
+  const plain = makeFixture(t);
+  fs.writeFileSync(path.join(plain, 'data.json'), JSON.stringify({ v: 1 }));
+  fs.writeFileSync(path.join(plain, 'main.js'), 'import data from "./data.json";\nexport const ok = data;\n');
+  const plainHtml = packedHtml(plain);
+  const [, plainUri] = /<script type="module" src="(data:text\/javascript;base64,[^"]+)">/.exec(plainHtml);
+  assert.match(Buffer.from(plainUri.split(',')[1], 'base64').toString(), /data:text\/javascript;base64,/);
+  assert.doesNotMatch(Buffer.from(plainUri.split(',')[1], 'base64').toString(), /data:application\/json;base64,/);
+});
+
+test('EXP-PR17-R3-P2-1(d)：经典脚本只含动态 import() 时保持经典语义；src="main.js" 按 filmRoot 解析内联', t => {
+  // 经典脚本不得被改成 type="module"。
+  const dir = makeFixture(t, { html: '<meta charset="utf-8"><script>import("./dep.js").then(m => { window.__x = m.ok; });</script>\n' });
+  fs.writeFileSync(path.join(dir, 'dep.js'), 'export const ok = 42;');
+  const html = packedHtml(dir);
+  assert.doesNotMatch(html, /<script type="module"/, '经典脚本不得被转成 module script');
+  assert.match(html, /<script>import\("data:text\/javascript;base64,/);
+  assert.ok(html.includes('window.__WX_ASSETS='));
+
+  // 无协议前缀的相对文件名按 filmRoot 解析，不再误报 env.vite-missing。
+  for (const src of ['main.js', './main.js']) {
+    const bare = makeFixture(t, { html: `<meta charset="utf-8"><script type="module" src="${src}"></script>\n` });
+    const out = packedHtml(bare);
+    assert.match(out, /<script type="module" src="data:text\/javascript;base64,/);
+  }
+  // 外链与绝对路径照旧拒收。
+  for (const [src, code] of [['https://example.invalid/ext.js', 'contract.offline'], ['//example.invalid/ext.js', 'contract.offline'], ['/abs/main.js', 'env.vite-missing']]) {
+    const bad = makeFixture(t, { html: `<meta charset="utf-8"><script type="module" src="${src}"></script>\n` });
+    assertBuildError(bad, code === 'contract.offline' ? 4 : 3, code);
+  }
+});
+
+test('EXP-PR17-R3-P2-1(e)：同内容不同路径的本地 ESM 各自成实例；<link media> 透传成 <style media>', async t => {
+  const dir = makeFixture(t);
+  const body = 'export const state = { n: 0 };\n';
+  fs.writeFileSync(path.join(dir, 'a.js'), body);
+  fs.writeFileSync(path.join(dir, 'b.js'), body);
+  fs.writeFileSync(path.join(dir, 'main.js'), [
+    'import { state as a } from "./a.js";',
+    'import { state as b } from "./b.js";',
+    'a.n = 1;',
+    'export const ok = a !== b && b.n === 0;',
+  ].join('\n'));
+  const entry = await runPackedEntry(dir);
+  assert.equal(entry.ok, true, '同内容不同路径的模块不得合并成同一实例');
+
+  // media 属性透传。
+  const styled = makeFixture(t, {
+    html: '<meta charset="utf-8"><link rel="stylesheet" media="print and (min-width: 40em)" href="./main.css"><script type="module" src="./main.js"></script>\n',
+  });
+  fs.writeFileSync(path.join(styled, 'main.css'), 'body { color: red }');
+  const html = packedHtml(styled);
+  assert.match(html, /<style media="print and \(min-width: 40em\)">/);
+  // 没有 media 时不加属性。
+  const plain = makeFixture(t, {
+    html: '<meta charset="utf-8"><link rel="stylesheet" href="./main.css"><script type="module" src="./main.js"></script>\n',
+  });
+  fs.writeFileSync(path.join(plain, 'main.css'), 'body { color: red }');
+  assert.match(packedHtml(plain), /<style>body \{ color: red \}<\/style>/);
+});
+
