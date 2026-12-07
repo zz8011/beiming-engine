@@ -9,8 +9,8 @@
 | [kernel](kernel/README.md) | 契约、时间线、事件、随机流、插值 |
 | [sources](sources/README.md)、[host](host/README.md) | 帧源与宿主 |
 | [comp](comp/README.md)、[observe](observe/README.md)、[verify](verify/README.md) | 合成、感知、验收 |
-| [cards](cards/README.md)、[harvest](harvest/README.md) | 技术卡及可复用经验 |
-| [calib](calib/README.md)、[bench](bench/README.md) | 校准场景与回归场景 |
+| [cards](cards/README.md) | 技术卡 |
+| [calib](calib/README.md)、[bench](bench/README.md) | 校准场景与考题 |
 | [api](api/README.md)、[jobs](jobs/README.md) | 协议与作业 |
 
 一级组件由[目录归属表](kernel/contracts/ownership/ownership.json)登记。每个组件的 `README.md` 随实现更新，入口预算为 1500 token，按 UTF-8 字节数除以 3.5 向上取整。CI 通过 `npm run check` 执行这项检查，本地可单跑 `npm run check:repo -- --only core.component-docs`。

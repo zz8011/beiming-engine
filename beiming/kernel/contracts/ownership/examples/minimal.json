@@ -83,11 +83,6 @@
       "holds": "考题"
     },
     {
-      "path": "harvest",
-      "owner": "harvest",
-      "holds": "收获"
-    },
-    {
       "path": "calib",
       "owner": "calib",
       "holds": "校准场景"
