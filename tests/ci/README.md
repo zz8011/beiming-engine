@@ -64,7 +64,7 @@
 
 - `docs_or_site_only` / `run_render`：仅当全部变更路径均落入纯文档（根部 `README.md`/`CHANGELOG.md`/`CONTRIBUTING.md`/`CODE_OF_CONDUCT.md`/`SECURITY.md`、`changelog.d/*.md`、`.github/pull_request_template.md`、`.github/ISSUE_TEMPLATE/*.{md,yml,yaml}`、`docs/**/*.md` 大小写不敏感排除 `docs/style-baselines/` 与 `docs/rights/`）或作品站（`site/` 排除被 `run-tests.mjs` 发现的测试文件）时输出 `run_render=false`，跳过 `unit-node24`、`render` 与 `env-smoke-matrix`；
 - `run_windows`：仅当全部变更路径均落入非跨平台纯文档、许可与合规元数据（`REUSE.toml`、`LICENSE`、`LICENSES/*.{txt,md}`、`cases/licenses/*.{txt,md}`、`THIRD-PARTY.md`、`README.en.md`）、案例说明（`cases/README.md`、`cases/NOTICES.md`、`cases/INDEX.md`）、导演规范与样式元数据（`routes/directing/**` 非代码文档与元数据）、`docs/**`（非代码文档/元数据/图片）、`changelog.d/*.md`、PR/Issue 模板或作品站静态前端资源（`site/**` 排除 `site/dev/**` 与代码/脚本/测试扩展名）时输出 `run_windows=false`，跳过 `windows-paths-matrix`；在任何白名单判定之前先逐段拦截 Windows / Git for Windows 保留设备名（`CON`/`CONIN$`/`CONOUT$`/`PRN`/`AUX`/`NUL`/`COM0..9`/`COM¹²³`/`LPT0..9`/`LPT¹²³`）、非法路径字符（`<>:"|?*` 与控制字符）及段末空格/点，同时用 `--tree-ref HEAD` 读取目标树检查受变更影响路径与各级父目录是否存在大小写不敏感文件/目录冲突（无法读取树清单时亦 fail-closed，均同时强制 `run_render=true` 与 `run_windows=true`），并按文件名优先拦截任意目录下的构建/依赖/换行配置（`package*.json`/`npm-shrinkwrap.json`/`pnpm-lock.ya?ml`/`yarn.lock`/`tsconfig*.json`/`jsconfig*.json`/`Cargo.*`/`pyproject.toml`/`requirements*.txt`/`CMakePresets.json`/`CMakeUserPresets.json`/`CMakeLists.txt`/`Dockerfile*`/`.gitattributes`）；其余任何跨平台代码、脚本（`*.ps1`/`*.cmd`/`*.bat`/`*.py`/`*.rs`/`*.mjs`/`*.js`/`*.cjs`/`*.ts`）、工作流、测试以及 `routes/`（`directing` 除外）或 `films/` 入口变更与空差异一律 fail-closed 输出 `run_windows=true`。
-- `plan`：`unit-matrix`、`render`、`windows-paths-matrix` 三个矩阵的分片计划（分片表与可分流区域集中在 `tests/ci/shards.mjs`，汇总门 `EXPECTED_LEGS` 同步读取 `fromJSON(needs.filter.outputs.plan || '{}')`）。直接 PR 仅改测试文件或仅改可分流区域代码（`audio/`、`beiming/api|jobs|calib|infer/`）时只跑受影响分片（只改测试文件时不跑 `smoke`）；存在命中 `windows_blocking` 但不在 `blocking` 内的路径（如 `site/dev/` 下的 `.mjs` 混入可分流改动）时，`windows` 矩阵强制回退全量五路兜底；其余路径、空差异、大小写冲突、读不到目标树、非直接 PR（含任何非空 `inputs.from_call`）或仓库变量 `CI_FULL_ONLY=true` 一律 fail-closed 输出全量计划。
+- `plan`：`unit-matrix`、`render`、`windows-paths-matrix` 三个矩阵的分片计划（分片表与可分流区域集中在 `tests/ci/shards.mjs`，汇总门 `EXPECTED_LEGS` 同步读取 `fromJSON(needs.filter.outputs.plan || '{}')`）。直接 PR 仅改测试文件或仅改可分流区域代码（`audio/`、`beiming/api|jobs|calib|infer/`、`core/backends|comp|foundation|kernel/`、`packages/audio/`）时只跑受影响分片（只改测试文件时不跑 `smoke`）；存在命中 `windows_blocking` 但不在 `blocking` 内的路径（如 `site/dev/` 下的 `.mjs` 混入可分流改动）时，`windows` 矩阵强制回退全量九路兜底；其余路径、空差异、大小写冲突、读不到目标树、非直接 PR（含任何非空 `inputs.from_call`）或仓库变量 `CI_FULL_ONLY=true` 一律 fail-closed 输出全量计划。
 - `use_isolated_render` / `use_isolated_unit`：`render` 九路与 `unit-matrix` 四片的运行器路由，默认 `false`（留在 GitHub 托管 `ubuntu-24.04`）。仓库变量 `ENABLE_ISOLATED_CI_RUNNERS` 设为字符串 `true` 后，仅**直接触发**（`inputs.from_call` 为空；任何非空值都按 `workflow_call` 复用处理）且来源可信时才把 `render` 与 `unit-matrix` 路由到隔离的自托管容器（中性标签 `[self-hosted, linux, x64, ci-isolated-cpu]`）：同仓维护者 PR（head 仓库与本仓完全同名、作者是 `User` 类型且关联为 `OWNER` / `MEMBER` / `COLLABORATOR`）、推 `main` 与 `workflow_dispatch`；`workflow_call`（`release.yml`）、fork PR、Bot 与其余事件一律留在托管运行器。判定是 `filter` 的**第一步**（`id: runner`，排在 `checkout` 与 `classify` 之前：判定时工作区零检出，没有 PR 代码先执行过、不可能先污染 `$GITHUB_ENV` / `$BASH_ENV`；纯内联 bash、不依赖检出，外部上下文先进 `env`，变量名避开平台保留的 `GITHUB_*`），`tests/ci/workflows.test.mjs` 会真实执行它核对整张真值表。路由到自托管容器时没有 `sudo`、不写 `/etc/apt`：Chromium 的系统依赖由镜像预装，只执行 `playwright-core install chromium-headless-shell`（不再 `--with-deps`），apt 缓存四步只在托管 runner 上跑；Playwright 浏览器缓存键带 `runner.environment`，托管与自托管不共用同一份缓存。
 
   **信任边界**：公开仓 `pull_request` 的工作流文件取自 PR 合并树，能改 `.github/workflows/` 的 PR 同样能改这段判定，所以 `id: runner` 只是纵深防御，不是独立安全边界。打开 `ENABLE_ISOLATED_CI_RUNNERS=true` 之前必须三项并存：① 仓库 Actions 设置启用 *Require approval for all outside collaborators*；② 维护者审批外部 PR 前核验 `.github/workflows/` 未改；③ 自托管容器一次性即焚（`--ephemeral`）、非特权只读、零凭据，并在宿主机级做网络隔离。
@@ -85,6 +85,24 @@ node tools/run-tests.mjs --parallel   # CI 的写法：Python 组与 Node 组两
 ```
 
 PowerShell 的写法：`.venv\Scripts\python -m pip install --require-hashes -r requirements.lock`，其余命令相同。干净检出里 `films/wonderx-m0/fonts/` 与 `films/wonderx/fonts/` 不进 git，未先生成这两组 WonderX 字体子集会触发 `style` 域里 `route-a.film-fonts` 规则报错。
+
+### Linux 搭建缓存与新架构目录分流
+
+`unit-matrix`、`unit-node24`、`check` 与 `render` 在 `actions/setup-python` 后用锁定 40 位 commit SHA 的 `actions/cache` 缓存仓外 `${{ runner.temp }}/.venv-ci` 整目录。键为 `venv-ci-v1 + runner.os + runner.arch + setup-python 的完整 Python 版本 + hashFiles('requirements.lock')`；命中后必须用 `.venv-ci/bin/python -I` 核对 Python 3.12 并导入 `numpy`、`scipy`、`numba`、`soundfile`、`soxr`、`PIL`、`fontTools`、`brotli`，失败则清空目录重装，重装后再次验真。未命中或验真失败时，有 `uv` 就用 `uv pip install --require-hashes -r requirements.lock`，否则用 `pip install --require-hashes`，不得去掉哈希校验；后续测试与字体生成统一使用 `steps.venv.outputs.python-path`。`render` 的 `self-hosted` 分支不读写云端缓存，继续使用 `setup-python` 的解释器与原哈希安装路径，不写预装只读目录。
+
+`unit-matrix (tests-media/tests-rest)` 与 `render (tests-rest/tests-render-env/tests-engine-a/tests-engine-b/tests-beiming-a)` 另外缓存 `films/wonderx-m0/fonts/` 和 `films/wonderx/fonts/`。缓存键覆盖 `subset.mjs` 及其字体处理依赖、`fonts/fonts.lock.json`、`requirements.lock`、Python/平台版本和两部作品全部输入的 `hashFiles(...)`；只有精确命中且逐作品 `node tools/fonts/subset.mjs <作品> --check` 通过（清单、码位、子集文件存在与 sha256 均一致）才复用，否则照常取原始字体并重新生成，生成后再 `--check`。这不是跳过检查，而是避免重复的 fontTools 子集化。
+
+五个新架构稳定目录的 `domains` 由 `ci-plan.test.mjs` 的真实静态引用图逐域守卫，且均不触及 `GOLDEN_PIXEL_PATHS` 的传递闭包，所以 `golden: false`；`smoke` 仍保留，未知子目录、非受控扩展名与共享配置继续 Fail-Closed 全量。单个代表 `.mjs` 文件的实际矩阵路数如下（另均输出 `run_rust=false`，不触发 Rust 作业）：
+
+| 目录 | unit | render | windows | 合计 |
+|---|---:|---:|---:|---:|
+| `core/backends/` | 4 | 6 | 5 | 15 |
+| `core/comp/` | 4 | 8 | 9 | 21 |
+| `core/foundation/` | 4 | 6 | 6 | 16 |
+| `core/kernel/` | 4 | 7 | 7 | 18 |
+| `packages/audio/` | 4 | 8 | 9 | 21 |
+
+`render` 浏览器系统依赖沿用现有按 runner 镜像版本与 `package-lock.json` 分键的 apt `.deb` 缓存，再由锁定版 `playwright-core install --with-deps chromium-headless-shell` 完成安装；自托管仍复用不可变镜像里的系统库。本阶段不引入自定义 Docker 镜像：那会新增 digest 锁定与镜像拉取成本，且没有证据证明优于现有 apt 缓存。线上冷/暖缓存耗时以 PR 的 Actions 日志为准，不用本机耗时冒充托管 runner 数据。
 
 ### check
 

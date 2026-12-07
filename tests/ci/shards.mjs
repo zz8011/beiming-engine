@@ -151,6 +151,11 @@ export function isGoldenPixelPath(p) {
 const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
+  'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
+  'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'core/foundation/': { domains: ['beiming', 'beiming-api', 'ci', 'core', 'env', 'invariants', 'offscreen', 'style'], golden: false },
+  'core/kernel/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
   'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style'], golden: false },
   'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false },
