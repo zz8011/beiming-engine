@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, ROUTABLE, isGoldenPixelPath, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, ROUTABLE, isGoldenPixelPath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -131,6 +131,7 @@ test('planCi：五个新架构稳定目录保留全部静态波及分片，golde
     'core/backends/': [4, 6, 5],
     'core/comp/': [4, 7, 9],
     'core/foundation/': [4, 6, 6],
+    'core/jobs/': [1, 2, 3],
     'core/kernel/': [4, 7, 9],
     'packages/audio/': [4, 7, 9],
   };
@@ -144,6 +145,37 @@ test('planCi：五个新架构稳定目录保留全部静态波及分片，golde
     assert.equal(plan.full, false, area);
     assert.equal(plan.need_golden, false, area);
   }
+});
+
+test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid 精准路由 4 路重型自托管 + 6 路免费托管，未知值 fail-closed', () => {
+  assert.equal(RENDER_HOSTED_RUNS_ON, 'ubuntu-24.04');
+  assert.deepEqual(RENDER_ISOLATED_RUNS_ON, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
+  assert.deepEqual([...RENDER_HYBRID_ISOLATED_PARTS].sort(), ['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+
+  const hosted = planCi({ full: true, renderRunner: 'false' });
+  const isolated = planCi({ full: true, renderRunner: 'true' });
+  const hybrid = planCi({ full: true, renderRunner: 'hybrid' });
+  const fallback = planCi({ full: true, renderRunner: 'HYBRID' });
+
+  for (const leg of hosted.render) assert.equal(leg.runs_on, RENDER_HOSTED_RUNS_ON);
+  for (const leg of fallback.render) assert.equal(leg.runs_on, RENDER_HOSTED_RUNS_ON);
+  for (const leg of isolated.render) assert.deepEqual(leg.runs_on, [...RENDER_ISOLATED_RUNS_ON]);
+
+  const hybIso = hybrid.render.filter(l => Array.isArray(l.runs_on));
+  const hybHosted = hybrid.render.filter(l => l.runs_on === RENDER_HOSTED_RUNS_ON);
+  assert.equal(hybIso.length, 4);
+  assert.equal(hybHosted.length, 6);
+  assert.deepEqual(hybIso.map(l => l.part).sort(), ['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+  for (const leg of hybIso) assert.deepEqual(leg.runs_on, [...RENDER_ISOLATED_RUNS_ON]);
+  assert.equal(renderRunsOn('golden', 'hybrid').join(','), RENDER_ISOLATED_RUNS_ON.join(','));
+  assert.equal(renderRunsOn('tests-engine-a', 'hybrid'), RENDER_HOSTED_RUNS_ON);
+
+  // skipRender=true 时纯单测域（如 invariants）保留收窄后的 unit / windows，不把矩阵退回全量
+  const invSkipped = planCi({ domains: ['invariants'], testOnly: true, skipRender: true, renderRunner: 'hybrid' });
+  assert.equal(invSkipped.full, false);
+  assert.deepEqual(parts(invSkipped, 'unit'), ['tests-rest']);
+  assert.deepEqual(parts(invSkipped, 'windows'), ['core', 'tests-api-prod']);
+  assert.equal(invSkipped.render.length, 10, '保底非空，满足 GHA matrix.include 约束');
 });
 
 const PASS = name => `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('${name}', () => assert.ok(true));\n`;
