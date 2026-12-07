@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { buildReport as buildReportDirect } from './phase4-film-verified.mjs';
@@ -177,7 +177,7 @@ test('buildReport 相对 outDir 基于调用方 cwd 解析（仓外 cwd 不写�
   try {
     // 仓外 cwd 起一个子进程调导出 API：--rpc 子进程以仓库根为 cwd 运行，相对路径必须先按调用方 cwd 解析。
     const script = [
-      `import { buildReport } from ${JSON.stringify(cliPath)};`,
+      `import { buildReport } from ${JSON.stringify(pathToFileURL(cliPath).href)};`,
       'const report = await buildReport({ outDir: "./out" });',
       'if (report.exitCode !== 0) { console.error(JSON.stringify(report)); process.exit(1); }',
     ].join('\n');
@@ -190,7 +190,7 @@ test('buildReport 相对 outDir 基于调用方 cwd 解析（仓外 cwd 不写�
     // 绝对 outDir 与缺省 outDir 不受影响：绝对路径原样透传，缺省仍走 runner 的临时目录。
     const abs = path.join(tmp, 'abs-out');
     const script2 = [
-      `import { buildReport } from ${JSON.stringify(cliPath)};`,
+      `import { buildReport } from ${JSON.stringify(pathToFileURL(cliPath).href)};`,
       `const report = await buildReport({ outDir: ${JSON.stringify(abs)} });`,
       'if (report.exitCode !== 0) { console.error(JSON.stringify(report)); process.exit(1); }',
     ].join('\n');

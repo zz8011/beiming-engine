@@ -476,7 +476,6 @@ test('groupMemberStates：只收本进程组成员，名字非数字的 /proc �
 test('Linux 真机：进程组只剩 Z 态僵尸时 groupAlive 判 false（kill(-pgid, 0) 仍成功），避免误报 unreaped',
   { skip: process.platform !== 'linux' && '依赖 Linux /proc', timeout: 30000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-zombie-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
     const pidFile = path.join(dir, 'zombie.pid');
     const keeperFile = path.join(dir, 'keeper.cjs');
     // 守护进程 spawn 一个独立进程组的后代后立刻 SIGSTOP 自己：后代退出后没人收尸，稳定留下一只 Z 态僵尸。
@@ -488,7 +487,12 @@ process.kill(process.pid, 'SIGSTOP');
 setInterval(() => {}, 1000);
 `);
     const keeper = spawn(process.execPath, [keeperFile, pidFile], { stdio: 'ignore', windowsHide: true });
-    t.after(() => { try { process.kill(keeper.pid, 'SIGCONT'); } catch { /* 已退出 */ } try { process.kill(keeper.pid, 'SIGKILL'); } catch { /* 已退出 */ } });
+    t.after(() => {
+      try { process.kill(keeper.pid, 'SIGCONT'); } catch { /* 已退出 */ }
+      try { process.kill(keeper.pid, 'SIGKILL'); } catch { /* 已退出 */ }
+      // 进程清理后再删目录：t.after 按 FIFO 执行，原先单独注册的 rmSync 会先于杀 keeper 运行。
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
     for (let i = 0; i < 300 && !(fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim()); i++) await new Promise((r) => setTimeout(r, 20));
     const zombie = Number(fs.readFileSync(pidFile, 'utf8').trim());
     assert.ok(Number.isInteger(zombie) && zombie > 0, '应拿到后代进程 pid');
