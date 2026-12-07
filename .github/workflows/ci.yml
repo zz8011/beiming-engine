@@ -324,15 +324,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements*
+          # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录（只有用系统解释器装 ruff 的 check 作业需要 cache: pip）
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
       - id: venv
@@ -380,7 +379,7 @@ jobs:
           path: |
             films/wonderx-m0/fonts
             films/wonderx/fonts
-          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成测试所需的演示字体
         if: matrix.part == 'tests-media' || matrix.part == 'tests-rest'
         env:
@@ -478,15 +477,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements*
+          # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录（只有用系统解释器装 ruff 的 check 作业需要 cache: pip）
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
       - id: venv
@@ -570,7 +568,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json；登记了 eslint 等开发依赖时一并装上）
         run: npm ci
       - name: 安装 ruff（按哈希固定，只用于 lint 报告）
@@ -684,15 +682,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: ${{ runner.environment != 'self-hosted' && 'pip' || '' }}
-          cache-dependency-path: ${{ runner.environment != 'self-hosted' && 'requirements*' || '' }}
+          # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录（只有用系统解释器装 ruff 的 check 作业需要 cache: pip）
       - id: venv_cache
         name: 缓存 Python 虚拟环境（requirements.lock）
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/.venv-ci
-          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
       - id: venv
@@ -789,7 +786,7 @@ jobs:
           path: |
             films/wonderx-m0/fonts
             films/wonderx/fonts
-          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成 WonderX 字体子集（缓存命中需验真）
         if: matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
         env:

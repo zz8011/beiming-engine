@@ -501,6 +501,20 @@ test('rebuild-15 新命令行参数严格校验：非法日期/预算/后端均�
 });
 
 
+test('rebuild-15b 显式 --stage-results 不存在时 fail-closed：--run-pipeline 也不得降级放行（退出 2 且不产出报告）', (t) => {
+  const outDir = makeTempDir(t);
+  const missing = path.join(outDir, 'nightly-stage-results.json');
+  const r = spawnSync(process.execPath, [REBUILD_CLI, '--run-pipeline', '--out', outDir, '--date', '2026-12-02', '--backend', 'linux-vulkan-5090', '--stage-results', missing, '--json'], { cwd: REPO, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(r.status, 2, `--run-pipeline + 不存在的 --stage-results 应退出 2，实际 ${r.status}\nstdout:${r.stdout}\nstderr:${r.stderr}`);
+  assert.doesNotMatch(r.stderr, /::warning::未找到 --stage-results/, '不得再以 warning 降级放行');
+  assert.match(r.stderr, /无法读取或解析 --stage-results 文件（ENOENT）/);
+  const env = JSON.parse(r.stdout);
+  assert.equal(env.exitCode, 2);
+  assert.equal(env.pass, false);
+  assert.equal(fs.existsSync(path.join(outDir, 'report.json')), false, 'fail-closed 时不得产出报告');
+});
+
+
 test('rebuild-17 串行阶段硬门回归：禁外部覆盖 blocking、禁重复阶段 ID、完整模式拒缺项/跳过、旧入口标 legacy-probe、浏览器失败保留已完成阶段', async () => {
   // 1. 外部 stageResults 企图把失败阶段改成 blocking: false -> 直接 exit 2 拒收
   const overrideRes = await runNightlyRebuild({

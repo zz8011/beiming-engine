@@ -1,0 +1,3 @@
+- CI 字体子集缓存键补上 `tools/lib/film-json.mjs` 与 `fonts/licenses/**`（此前改了清单解析或许可全文不会让缓存失效）；`tools/fonts/subset.mjs --check` 另加两项校验：缺对应 OFL 许可全文判过期、清单里 `file` 解析后越出字体目录（`../` 穿越、绝对路径、软链逃逸）判过期且不读取目录外的字节。
+- `tools/nightly/rebuild.mjs` 去掉 `--run-pipeline` 下对显式 `--stage-results` 的 ENOENT 降级放行：显式传入不存在的 `--stage-results` 一律 fail-closed 退出 2；`conformance-5090.yml` 与 `tests/ci/README.md` 同步不再传已无人产出的 `out/nightly-stage-results.json`。不兼容：此前靠该宽容分支跑通的夜间重建命令需去掉 `--stage-results`。
+- `ci.yml` 的 `unit-matrix` / `unit-node24` / `render` 去掉与 `.venv-ci` 独立缓存重复的 `cache: pip`（`check` 作业用系统解释器装 ruff，仍保留）；`venv-ci-v1` 缓存键加入 runner 镜像版本并在缺 `requirements.lock` 时改按 `requirements.txt` / `requirements.in` 分键，镜像升级后不再复用旧虚拟环境。
