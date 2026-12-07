@@ -177,7 +177,7 @@ test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、
     ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
     ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
     ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
     ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
   ];
   for (const [area, want] of cases) {

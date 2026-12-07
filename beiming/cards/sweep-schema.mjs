@@ -1,4 +1,4 @@
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,14 +18,14 @@ export function dataValidators(card) {
     if (!fs.existsSync(manifest)) continue;
     const registered = JSON.parse(fs.readFileSync(manifest, 'utf8'));
     if (registered.id !== card.id) continue;
-    const ajv = new Ajv2020({ ownProperties: true, addUsedSchema: false });
+    const registry = new SchemaRegistry();
     return fields.map(([name, field]) => {
       if (typeof field.schema !== 'string' || registered.params[name]?.schema !== field.schema) {
         throw new Error(`参数 ${name} 的 schema 未登记`);
       }
       const file = fs.realpathSync(path.resolve(base, field.schema));
       if (!file.startsWith(base + path.sep)) throw new Error(`参数 ${name} 的 schema 须在卡目录内`);
-      return [name, ajv.compile(JSON.parse(fs.readFileSync(file, 'utf8')))];
+      return [name, registry.compile(JSON.parse(fs.readFileSync(file, 'utf8')))];
     });
   }
   throw new Error('找不到数据参数所属的卡目录');

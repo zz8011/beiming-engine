@@ -11,7 +11,7 @@ const AUTH_NOTE = { account: '账户令牌', workspace: '这部片的工作区�
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const strings = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
 
-// 正式的契约校验器（带着 ajv），第一次读截短信封的全文时才装：装不上只是那一次全文报错，不挡 MCP 启动和别的动词。
+// 第一次读截短信封的全文时才装入契约定义，失败时由本次读取返回错误。
 let frozen;
 /** 一个对象不是合法的 envelope/0.1（结构加 EN1 到 EN4）时交回头一条原因，合法交回 null */
 async function envelopeProblem(body) {

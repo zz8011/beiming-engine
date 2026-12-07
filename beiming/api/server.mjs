@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { URL } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import { createCardRegistry } from '../cards/index.mjs';
 import { explainParam } from '../kernel/explain.mjs';
@@ -35,8 +35,8 @@ const missing = message => new ApiError('usage.bad-argument', message, { status:
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 const counted = (items, expectedCount = items.length) => ({ items, expectedCount, actualCount: items.length });
-const ajv = new Ajv2020({ strict: false, ownProperties: true });
-const validators = new Map(ROUTES.filter(r => r.request).map(r => [r.id, ajv.compile(r.request)]));
+const registry = new SchemaRegistry();
+const validators = new Map(ROUTES.filter(r => r.request).map(r => [r.id, registry.compile(r.request)]));
 const scriptPath = /^shots\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:py|mjs|js)$/;
 
 /* ---------------- 可选依赖注入与策略钩子 ---------------- */
@@ -251,7 +251,7 @@ async function readBody(req, route) {
 
 function validateBody(id, body) {
   const validate = validators.get(id);
-  if (!validate(body)) throw bad(ajv.errorsText(validate.errors));
+  if (!validate(body)) throw bad(registry.errorsText(validate.errors));
 }
 
 function schemaData(contracts, name) {

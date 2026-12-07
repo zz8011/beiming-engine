@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { counterexample } from '../kernel/contracts/samples.mjs';
 import {
   formatMetricRef,
   normalizeQuestionDraft,
@@ -80,8 +81,9 @@ test('B1-2: 契约的两个正例按对象和按原文都过，结果干净', ()
 test('B1-3: 契约的全部反例被拒，报的正好是登记的那条不变量', () => {
   const index = JSON.parse(readText('counterexamples/index.json'));
   assert.ok(index.length >= 4);
-  for (const { file, violates } of index) {
-    const res = validateQuestion(readText(`counterexamples/${file}`));
+  for (const entry of index) {
+    const { file, violates } = entry;
+    const res = validateQuestion(JSON.stringify(counterexample(contractDir, entry)));
     assert.equal(res.ok, false, file);
     assert.deepEqual(Object.keys(res.violations), violates, file);
   }

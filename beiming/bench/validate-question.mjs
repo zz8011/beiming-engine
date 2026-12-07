@@ -1,13 +1,13 @@
 // 题目文件（question/0.1）的校验：泄露门禁 → 结构 → QF1、QF2 → B1 增补规则。
 // 另有指标引用的解析与格式化、起草形态归一、隐藏题的公开投影。谓词只认 kernel/contracts/predicates/predicates.json 一张登记表。
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import { checks } from '../kernel/contracts/question-file/check.mjs';
 import schema from '../kernel/contracts/question-file/schema/question.schema.json' with { type: 'json' };
 import { REGISTRY, checkAssertion, parseFps, stripQuoted } from '../verify/predicates.mjs';
 import { dropComparisonUnit } from './base-predicates.mjs';
 
-const ajv = new Ajv2020({ allErrors: true, strict: false, ownProperties: true });
-const validateStructure = ajv.compile(schema);
+const registry = new SchemaRegistry();
+const validateStructure = registry.compile(schema);
 const metricName = new RegExp(schema.properties.scoring.items.properties.metric.pattern);
 const METRIC_PREFIX = 'metric:';
 // 契约 5.5：隐藏题只回给做题方这几项
@@ -242,7 +242,7 @@ function check(input, makeError = defaultThrowBad) {
     return stop({ schemaErrors: validateStructure.errors.map(({ instancePath, message, params }) =>
       `${instancePath || '/'} ${message}${params.additionalProperty === undefined ? '' : `：${JSON.stringify(params.additionalProperty)}`}`) });
   }
-  // 约定第 5 节的数值口径：整数要在安全整数范围内，Ajv 的 integer 只查 Number.isInteger
+  // 约定第 5 节的数值口径：整数要在安全整数范围内，结构校验的 integer 只查 Number.isInteger
   const unsafe = integerFields(question).filter(([, value]) => value !== undefined && !Number.isSafeInteger(value));
   if (unsafe.length) return stop({ schemaErrors: unsafe.map(([path]) => `${path} 超出安全整数范围`) });
   for (const [id, rule] of Object.entries(rules)) {

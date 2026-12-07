@@ -1,23 +1,29 @@
 [
   {
     "file": "ER1-code-without-prefix.json",
-    "violates": [
-      "ER1"
-    ],
-    "why": "quota.exceeded 不以七个前缀里的任何一个开头"
+    "violates": ["ER1"],
+    "why": "quota.exceeded 不以七个前缀里的任何一个开头",
+    "seed": "full.json",
+    "edits": [
+      [["codes",11],{"code":"quota.exceeded","meaning":"额度用完"}]
+    ]
   },
   {
     "file": "ER2-busy-maps-to-4.json",
-    "violates": [
-      "ER2"
-    ],
-    "why": "busy. 的退出码写成了 4，应该是 5"
+    "violates": ["ER2"],
+    "why": "busy. 的退出码写成了 4，应该是 5",
+    "seed": "full.json",
+    "edits": [
+      [["prefixes",3,"exitCode"],4]
+    ]
   },
   {
     "file": "ER3-duplicate-code.json",
-    "violates": [
-      "ER3"
-    ],
-    "why": "busy.rev-conflict 登记了两次"
+    "violates": ["ER3"],
+    "why": "busy.rev-conflict 登记了两次",
+    "seed": "full.json",
+    "edits": [
+      [["codes",11],{"code":"busy.rev-conflict","meaning":"写入带的修订号和服务器当前的修订号不同"}]
+    ]
   }
 ]

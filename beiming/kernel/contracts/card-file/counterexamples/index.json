@@ -1,100 +1,141 @@
 [
   {
     "file": "CF1-landing-without-impl.json",
-    "violates": [
-      "CF1"
-    ],
-    "why": "livesIn 里有 comp，impl 里没有落点是 comp 的卡的入口"
+    "violates": ["CF1"],
+    "why": "livesIn 里有 comp，impl 里没有落点是 comp 的卡的入口",
+    "seed": "full.json",
+    "edits": [
+      [["livesIn",2],"comp"],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF2-data-impl-create.json",
-    "violates": [
-      "CF2"
-    ],
-    "why": "落点是 data 的卡的入口，shape 写成了 create"
+    "violates": ["CF2"],
+    "why": "落点是 data 的卡的入口，shape 写成了 create",
+    "seed": "full.json",
+    "edits": [
+      [["impl",0,"shape"],"create"],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF3-data-impl-outside.json",
-    "violates": [
-      "CF3"
-    ],
-    "why": "落点是 data 的卡的入口放在 sources/blender/ 下面"
+    "violates": ["CF3"],
+    "why": "落点是 data 的卡的入口放在 sources/blender/ 下面",
+    "seed": "full.json",
+    "edits": [
+      [["impl",0,"entry"],"sources/blender/cards/fit_eval.mjs"],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF4-default-out-of-range.json",
-    "violates": [
-      "CF4"
-    ],
-    "why": "margin 的 default 是 0.5，不在 range 的 0.7 到 0.98 里"
+    "violates": ["CF4"],
+    "why": "margin 的 default 是 0.5，不在 range 的 0.7 到 0.98 里",
+    "seed": "full.json",
+    "edits": [
+      [["params","margin","default"],0.5],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF5-space-on-number.json",
-    "violates": [
-      "CF5"
-    ],
-    "why": "margin 的 type 是 number，却带了 space"
+    "violates": ["CF5"],
+    "why": "margin 的 type 是 number，却带了 space",
+    "seed": "full.json",
+    "edits": [
+      [["params","margin","space"],"scene-linear-rec709"],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF6-duplicate-status-key.json",
-    "violates": [
-      "CF6"
-    ],
-    "why": "status 里两项的 host、source、gpu 三个都相同"
+    "violates": ["CF6"],
+    "why": "status 里两项的 host、source、gpu 三个都相同",
+    "seed": "full.json",
+    "edits": [
+      [["verify","predicates",1]],
+      [["status",1,"host"],"cycles"],
+      [["status",1,"source"],"4.5.0"],
+      [["status",1,"gpu"],"rtx-5090"]
+    ]
   },
   {
     "file": "CF7-overlay-field-in-card.json",
-    "violates": [
-      "CF7"
-    ],
-    "why": "priors 第 1 项带了 source，这是私有覆盖层的字段"
+    "violates": ["CF7"],
+    "why": "priors 第 1 项带了 source，这是私有覆盖层的字段",
+    "seed": "full.json",
+    "edits": [
+      [["priors",0,"source"],"notes/fit.md:12"],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF8-unregistered-predicate.json",
-    "violates": [
-      "CF8"
-    ],
-    "why": "verify.predicates 里的 fits_frame 不在谓词登记表里"
+    "violates": ["CF8"],
+    "why": "verify.predicates 里的 fits_frame 不在谓词登记表里",
+    "seed": "full.json",
+    "edits": [
+      [["verify","predicates"],["fits_frame(hero) @ all"]]
+    ]
   },
   {
     "file": "CF8-semicolon-joined.json",
-    "violates": [
-      "CF8"
-    ],
-    "why": "verify.predicates 的一项用 ` ; ` 连了两条断言，两个谓词名都登记过"
+    "violates": ["CF8"],
+    "why": "verify.predicates 的一项用 ` ; ` 连了两条断言，两个谓词名都登记过",
+    "seed": "full.json",
+    "edits": [
+      [["verify","predicates"],["no_cut ; inside_frame(hero, margin=0.05) @ all"]]
+    ]
   },
   {
     "file": "CF8-semicolon-no-space.json",
-    "violates": [
-      "CF8"
-    ],
-    "why": "verify.predicates 的一项写成 `no_cut ;inside_frame(hero) @ all`：分号前后没全带空格，照样把两条断言塞进一项；谓词名 no_cut 登记过"
+    "violates": ["CF8"],
+    "why": "verify.predicates 的一项写成 `no_cut ;inside_frame(hero) @ all`：分号前后没全带空格，照样把两条断言塞进一项；谓词名 no_cut 登记过",
+    "seed": "full.json",
+    "edits": [
+      [["verify","predicates"],["no_cut ;inside_frame(hero) @ all"]]
+    ]
   },
   {
     "file": "CF9-data-without-schema.json",
-    "violates": [
-      "CF9"
-    ],
-    "why": "track 的 type 是 data，却没带 schema"
+    "violates": ["CF9"],
+    "why": "track 的 type 是 data，却没带 schema",
+    "seed": "typed-params.json",
+    "edits": [
+      [["params","track","schema"]]
+    ]
   },
   {
     "file": "CF10-string-default-is-path.json",
-    "violates": [
-      "CF10"
-    ],
-    "why": "target 的 type 是 string，default 写成了文件路径 data/hero.json"
+    "violates": ["CF10"],
+    "why": "target 的 type 是 string，default 写成了文件路径 data/hero.json",
+    "seed": "full.json",
+    "edits": [
+      [["params","target","default"],"data/hero.json"],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF11-degree-without-suffix.json",
-    "violates": [
-      "CF11"
-    ],
-    "why": "参数 azimuth 的 unit 是 deg，名字却不以 Deg 结尾"
+    "violates": ["CF11"],
+    "why": "参数 azimuth 的 unit 是 deg，名字却不以 Deg 结尾",
+    "seed": "full.json",
+    "edits": [
+      [["params","azimuthDeg"]],
+      [["params","azimuth"],{"type":"number","unit":"deg","range":[-180,180],"default":35,"coupling":"none"}],
+      [["verify","predicates",1]]
+    ]
   },
   {
     "file": "CF12-host-not-in-source.json",
-    "violates": [
-      "CF12"
-    ],
-    "why": "落点是 source:blender 的卡的入口挂在 page 上，page 是 three 帧源的宿主，不在 blender 帧源的 hosts 里"
+    "violates": ["CF12"],
+    "why": "落点是 source:blender 的卡的入口挂在 page 上，page 是 three 帧源的宿主，不在 blender 帧源的 hosts 里",
+    "seed": "full.json",
+    "edits": [
+      [["impl",1,"hosts",0,"host"],"page"],
+      [["verify","predicates",1]]
+    ]
   }
 ]

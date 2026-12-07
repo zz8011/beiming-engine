@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import verdictSchema from '../kernel/contracts/predicates/schema/verdict.schema.json' with { type: 'json' };
 import fixSchema from '../kernel/contracts/patch/schema/fix.schema.json' with { type: 'json' };
 import question28 from '../kernel/contracts/question-file/examples/full.json' with { type: 'json' };
@@ -20,7 +20,7 @@ import { findBlender } from '../sources/blender/host.mjs';
 import { estimateTokens, issueAccountToken, matchRoute, openApiText, ROUTES, createOpenAiVisionReviewer, runHandsOnAgent, startServer } from './index.mjs';
 
 const frozen = await loadContracts();
-const checkVerdict = new Ajv2020({ strict: false }).addSchema(fixSchema).compile(verdictSchema);
+const checkVerdict = new SchemaRegistry().addSchema(fixSchema).compile(verdictSchema);
 const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
 const limits = { guide: 1500, 'cards-search': 1500, 'card-get': 1500, 'schema-get': 1500, 'films-create': 600, 'assets-search': 600, 'film-assets': 300, 'film-get': 1500, 'film-put': 800, 'film-files': 800, explain: 300, render: 600, 'observe-query': 400, 'observe-sheet': 300, 'observe-metrics': 600, verify: 1000, review: 1000, deliver: 600, harvest: 600, ledger: 600, artifacts: null, 'job-get': 500, 'job-delete': 100 };
 let root, api, account;

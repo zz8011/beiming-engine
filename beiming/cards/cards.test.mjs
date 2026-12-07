@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import fs, { readFileSync } from 'node:fs';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   checkVersionBump, createCardRegistry, estimateTokens, getCardStatus, hashCardContents,
@@ -14,6 +15,7 @@ import fullCard from '../kernel/contracts/card-file/examples/full.json' with { t
 import minimalCard from '../kernel/contracts/card-file/examples/minimal.json' with { type: 'json' };
 import typedCard from '../kernel/contracts/card-file/examples/typed-params.json' with { type: 'json' };
 import counterexamples from '../kernel/contracts/card-file/counterexamples/index.json' with { type: 'json' };
+import { counterexample } from '../kernel/contracts/samples.mjs';
 
 const labUrl = 'lab:' + '//synthetic-test/0';
 const syntheticHash = 'a'.repeat(64);
@@ -91,9 +93,10 @@ test('卡文件契约全部三个正例通过', () => {
   for (const card of [fullCard, minimalCard, typedCard]) assert.equal(validateCard(card).ok, true);
 });
 
-for (const { file, violates } of counterexamples) {
+for (const entry of counterexamples) {
+  const { file, violates } = entry;
   test(`卡文件反例 ${file} 命中指定不变量`, () => {
-    const card = JSON.parse(readFileSync(new URL(`../kernel/contracts/card-file/counterexamples/${file}`, import.meta.url), 'utf8'));
+    const card = counterexample(fileURLToPath(new URL('../kernel/contracts/card-file', import.meta.url)), entry);
     const result = validateCard(card);
     assert.equal(result.ok, false);
     assert.deepEqual(result.schemaErrors, []);
@@ -214,7 +217,12 @@ test('同一对拍用例在缺少实验室时由测试运行器标为跳过，�
       aspect: 1, margin: 0.8, fovYDeg: 90, azimuthDeg: 0, elevationDeg: 0 }, 0);
     assert.ok(Math.abs(camera.distance - expected.get(verify.parity.truth)) < 1e-6);
   };
-  await t.test('缺少本卡覆盖层', (st) => runCardParity(st, fullCard, dir, assert.fail));
+  await t.test('缺少本卡覆盖层', async (st) => {
+    const skip = st.mock.fn();
+    await runCardParity({ skip }, fullCard, dir, assert.fail);
+    assert.equal(skip.mock.callCount(), 1);
+    assert.match(skip.mock.calls[0].arguments[0], /缺少该卡的实验室真值/);
+  });
 
   fs.writeFileSync(join(dir, fullCard.id + '.json'), '{}');
   fs.writeFileSync(join(dir, fullCard.id + '.yaml'), [
