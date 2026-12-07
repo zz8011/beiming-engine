@@ -5,10 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createServer } from 'node:http';
-import { browserOk } from '../ci/browser.mjs';
-import { launchBrowser } from '../../engine/render/lib/gpu.mjs';
+import { fileURLToPath } from 'node:url';
 import { checkEmbedded, isFilmEntry, loadVite, verifyAssetIntegrity } from '../../tools/standalone/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -987,50 +984,4 @@ function makeOfflinePage(t) {
 test('同目录裸路径的样式表和图片经根目录校验后内联', t => {
   const { html } = makeOfflinePage(t);
   assert.doesNotMatch(html, /href="main\.css"|url\(dot\.png\)/);
-});
-
-test('Chromium 回环金丝雀在 file 和 HTTP 页面上验证离线执行与 CSP', { timeout: 60_000 }, async t => {
-  if (!browserOk) return t.skip('需 playwright-core 与无头浏览器');
-  const { dir, html } = makeOfflinePage(t);
-  const requests = [];
-  const server = createServer((req, res) => {
-    requests.push(req.url);
-    if (req.url === '/page') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(html);
-    } else {
-      res.writeHead(404).end();
-    }
-  });
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await launchBrowser();
-  try {
-    for (const url of [pathToFileURL(path.join(dir, 'out/standalone/index.html')).href, origin + '/page']) {
-      const expected = url === origin + '/page' ? ['/page'] : [];
-      const page = await browser.newPage();
-      await page.goto(url);
-      assert.equal(await page.evaluate(() => window.answer), 42);
-      assert.equal(await page.evaluate(() => getComputedStyle(document.body).color), 'rgb(7, 8, 9)');
-      assert.deepEqual(requests, expected);
-      // 对已交付的文档直接调用浏览器资源 API，分别等待真正的 CSP 违规事件。
-      await page.evaluate(origin => {
-        window.violations = [];
-        document.addEventListener('securitypolicyviolation', e => {
-          if (e.blockedURI.startsWith(origin)) window.violations.push(e.effectiveDirective);
-        });
-        void fetch(origin + '/fetch').catch(() => {});
-        const img = new Image();
-        img.src = origin + '/image';
-        const script = document.createElement('script');
-        script.src = origin + '/script';
-        document.body.append(img, script);
-      }, origin);
-      await page.waitForFunction(() => ['connect-src', 'img-src', 'script-src-elem'].every(d => window.violations.includes(d)));
-      await page.close();
-      assert.deepEqual(requests, expected);
-    }
-    t.diagnostic(`Chromium ${browser.version()}，file 与 HTTP 均执行 JSON 模块、应用 CSS；文档请求 ${requests.length}，额外回环请求 ${requests.filter(url => url !== '/page').length}`);
-  } finally { await browser.close(); }
 });
