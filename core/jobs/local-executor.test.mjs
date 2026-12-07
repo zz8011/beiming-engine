@@ -23,8 +23,8 @@ function closeBeforeRm(t, close) {
   else t.after(close);
 }
 
-async function tmp(t) {
-  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bm-exec-')));
+async function tmp(t, parent = os.tmpdir()) {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(parent, 'bm-exec-')));
   const list = [];
   closers.set(t, list);
   t.after(async () => {
@@ -389,7 +389,7 @@ test('镜头自身 env.signal 取消时向执行器级联，并保留原始 reas
 
 
 test('失败重跑使用新的 jobId，复现脚本可定位同项目的相邻工作目录', async (t) => {
-  const root = await tmp(t);
+  const root = await tmp(t, path.resolve(import.meta.dirname, '../..'));
   const outDir = path.join(root, 'out', 'render');
   const workDir = path.join(root, 'film with spaces');
   await fs.mkdir(workDir);
@@ -403,10 +403,8 @@ test('失败重跑使用新的 jobId，复现脚本可定位同项目的相邻�
   const expectedDir = path.relative(reproDir, workDir).split(path.sep).join('/');
   assert.ok(script.includes(`'${expectedDir}'`));
   const replay = runRepro(reproDir, script);
-  if (process.platform !== 'win32' || path.parse(root).root.toLowerCase() === path.parse(import.meta.dirname).root.toLowerCase()) {
-    assert.equal(replay.status, 0, replay.stderr ?? String(replay.error));
-    assert.deepEqual(JSON.parse(replay.stdout), { runId: failedRun, repro: null });
-  }
+  assert.equal(replay.status, 0, replay.stderr ?? String(replay.error));
+  assert.deepEqual(JSON.parse(replay.stdout), { runId: failedRun, repro: null });
   backends.set('mock-a', mockBackend('mock-a').backend);
   const result = await executor.execute(input, { outDir });
   assert.equal(result.frames.length, 3);
@@ -440,6 +438,7 @@ test('真实进程环境与 CompiledPlan 自有字段落盘，open 的聚合错�
       pixels = new Float32Array(100_000);
       view = new DataView(new ArrayBuffer(8));
       date = new Date(0);
+      invalidDate = new Date(NaN);
       secret = 'fixture-ir-value';
     }
     const plan = new CompiledPlan();
@@ -463,6 +462,7 @@ test('真实进程环境与 CompiledPlan 自有字段落盘，open 的聚合错�
   assert.equal(ir.id, 'compiled');
   assert.equal(ir.secret, '[已脱敏]');
   assert.equal(ir.date, new Date(0).toISOString());
+  assert.equal(ir.invalidDate, null);
   assert.equal(Object.hasOwn(ir, 'revoked') || Object.hasOwn(ir, 'bad'), false);
   assert.deepEqual(ir.pixels, { __typedArray: 'Float32Array', length: 100000, byteLength: 400000 });
   assert.deepEqual(ir.view, { __typedArray: 'DataView', length: 8, byteLength: 8 });
@@ -533,9 +533,19 @@ test('FilmIR v1 以 lockHash 标识没有 id 的影片和作业', async (t) => {
   const { backend, state } = mockBackend('mock-a');
   const result = await createLocalExecutor({ backends: new Map([['mock-a', backend]]) }).execute(input, { outDir });
   assert.equal(result.planId, input.lockHash);
-  assert.ok(result.jobId.startsWith(`${input.lockHash}_`));
+  assert.equal(result.jobId, result.runId);
   assert.equal(state.plans[0].planId, input.lockHash);
   assert.equal(result.frames.length, 3);
+});
+
+test('经符号链接调用 CLI 仍执行参数校验', async (t) => {
+  const dir = await tmp(t);
+  // Windows 的目录联接不要求账户具备创建文件符号链接的权限。
+  const link = path.join(dir, 'jobs');
+  await fs.symlink(import.meta.dirname, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const result = spawnSync(process.execPath, [path.join(link, 'local-executor.mjs')], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--run-id 必须是非空字符串/);
 });
 
 test('本地复现入口校验两份 JSON，非法参数和损坏文件返回 2', async (t) => {
@@ -548,7 +558,12 @@ test('本地复现入口校验两份 JSON，非法参数和损坏文件返回 2'
   const valid = cli(...args);
   assert.equal(valid.status, 0, valid.stderr);
   assert.deepEqual(JSON.parse(valid.stdout), { runId: 'r1', repro: 'repro' });
-  for (const invalid of [[], ['--run-id', ' '], ['--unknown'], ['--run-id', 'r1', '--repro', cwd]]) assert.equal(cli(...invalid).status, 2);
+  for (const invalid of [[], ['--run-id', ' '], ['--unknown']]) assert.equal(cli(...invalid).status, 2);
+  for (const invalid of ['', ' ', '../outside', 'a/../../outside', 'bad\\dir', '/abs/dir', 'C:dir', 'bad\x7f', 'bad\n']) {
+    const rejected = cli('--run-id', 'r1', '--repro', invalid);
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, /--repro 必须是相对目录/);
+  }
   for (const file of ['ir.json', 'lock.json']) {
     await fs.writeFile(path.join(dir, file), '{');
     assert.equal(cli(...args).status, 2);

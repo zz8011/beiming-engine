@@ -6,4 +6,4 @@ export {
   normalizeShards,
 } from './sqlite-store.mjs';
 export { createLegacyJobStoreAdapter } from './legacy-adapter.mjs';
-export { createLocalExecutor } from './local-executor.mjs';
+export { createLocalExecutor, LocalExecutorError } from './local-executor.mjs';

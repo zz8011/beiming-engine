@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash, randomBytes } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs, types } from 'node:util';
 import { createLogger, redactSecrets } from '../foundation/logger.mjs';
 import { SECRET_KEY } from '../foundation/redact-json.mjs';
@@ -54,7 +55,7 @@ function jsonSafe(value, parents = new WeakSet(), depth = 0) {
   if (depth > 12) return '[已截断]';
   parents.add(value);
   try {
-    if (types.isDate(value)) return Date.prototype.toISOString.call(value);
+    if (types.isDate(value)) return Date.prototype.toJSON.call(value);
     if (ArrayBuffer.isView(value)) return { __typedArray: value.constructor?.name ?? 'TypedArray',
       length: value.length ?? value.byteLength, byteLength: value.byteLength };
     if (value instanceof EventTarget || types.isMap(value) || types.isSet(value) || types.isRegExp(value) ||
@@ -109,17 +110,33 @@ export class LocalExecutorError extends Error {
   constructor(code, message) { super(message); this.name = 'LocalExecutorError'; this.code = code; }
 }
 
+const entryFile = fileURLToPath(import.meta.url);
+const repoRoot = path.resolve(path.dirname(entryFile), '../..');
+
+function validRelative(value) {
+  if (!value.trim() || value.includes('\\') || /^[A-Za-z]:/.test(value) || path.posix.isAbsolute(value)) return false;
+  if (Array.from(value).some((ch) => ch < ' ' || ch === '\x7f')) return false;
+  const normalized = path.posix.normalize(value);
+  return normalized !== '..' && !normalized.startsWith('../');
+}
+
+function inRepo(dir) {
+  const relative = path.relative(repoRoot, dir);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
+
 function reproLocation(runDir, workDir) {
   const relative = path.relative(runDir, workDir);
+  const fallback = { rootUp: '../..', cwd: '.' };
+  if (path.isAbsolute(relative)) return fallback;
   const parts = relative.split(path.sep);
   let levels = 0;
   while (parts[levels] === '..') levels++;
   const rootUp = parts.slice(0, levels).join('/') || '.';
   const cwd = parts.slice(levels).join('/') || '.';
-  // 外部输出卷没有可移植的公共项目目录，默认从 outDir 重放。
-  const external = path.isAbsolute(relative);
-  const portable = !cwd.includes('\\') && !/^[A-Za-z]:/.test(cwd) && Array.from(cwd).every((ch) => ch >= ' ' && ch !== '\x7f');
-  if (external || !portable) return { rootUp: '../..', cwd: '.' };
+  const common = path.resolve(runDir, rootUp);
+  // 跨卷、攀至文件系统根或跨出项目才相交时，从 outDir 重放。
+  if (common === path.parse(common).root || (!inRepo(common) && cwd !== '.') || !validRelative(cwd)) return fallback;
   return { rootUp, cwd };
 }
 
@@ -135,7 +152,6 @@ export function createLocalExecutor(opts = {}) {
   }
 
   const customArgv = opts.argv === undefined ? null : reproArgv(opts.argv);
-  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 
   async function runShard(claim, ctx) {
     const { shardId, shotId, epoch, backend, startFrame, endFrame } = claim;
@@ -260,7 +276,7 @@ export function createLocalExecutor(opts = {}) {
     try {
       log.boundary('job.start', { shotId: null, frame: null });
       const enqueued = await store.enqueue({
-        id: execOpts.jobId ?? opts.jobId ?? `${planId}_${runId}`, filmId: planId, backend: backendIds[0], deviceClass: selectedBackends.get(backendIds[0]).deviceClass,
+        id: execOpts.jobId ?? opts.jobId ?? runId, filmId: planId, backend: backendIds[0], deviceClass: selectedBackends.get(backendIds[0]).deviceClass,
         shards: shots.map((shot) => ({ shotId: shot.id, startFrame: shot.start, endFrame: shot.end, backend: shot.backend, deviceClass: selectedBackends.get(shot.backend).deviceClass })),
         payload: { planId, lockHash: plan.lockHash ?? null, output: plan.output ?? null },
       });
@@ -293,8 +309,9 @@ export function createLocalExecutor(opts = {}) {
         const rootUp = opts.rootUp ?? location.rootUp;
         const cwd = opts.cwd ?? location.cwd;
         const replayDir = path.resolve(runDir, rootUp, cwd);
-        const entry = path.relative(replayDir, fileURLToPath(import.meta.url)).split(path.sep).join('/');
-        const argv = customArgv ?? reproArgv(['node', path.isAbsolute(entry) ? 'core/jobs/local-executor.mjs' : entry, '--run-id', runId]);
+        // 两端都在本仓内时，相对路径最多回到仓根；仓外始终使用固定入口。
+        const entry = inRepo(replayDir) ? path.relative(replayDir, entryFile).split(path.sep).join('/') : 'core/jobs/local-executor.mjs';
+        const argv = customArgv ?? reproArgv(['node', entry, '--run-id', runId]);
         await writeReproBundle(runDir, {
           runId, ir: reproValue(plan), env: reproValue(envSnapshot),
           lock: reproValue({ lockHash: plan.lockHash ?? null, shots: shots.map(({ id, backend }) => ({ id, backend })) }),
@@ -310,13 +327,17 @@ export function createLocalExecutor(opts = {}) {
   return Object.freeze({ mode: 'local', execute });
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+function realEntry(file) {
+  try { return realpathSync(file); } catch { return path.resolve(file); }
+}
+
+if (process.argv[1] && realEntry(process.argv[1]) === realEntry(entryFile)) {
   try {
     const { values } = parseArgs({ options: { 'run-id': { type: 'string' }, repro: { type: 'string' } } });
     const runId = values['run-id'];
     if (!runId?.trim()) throw new TypeError('--run-id 必须是非空字符串');
     if (values.repro !== undefined) {
-      if (!values.repro.trim() || path.win32.isAbsolute(values.repro) || /^[A-Za-z]:/.test(values.repro)) throw new TypeError('--repro 必须是相对目录');
+      if (!validRelative(values.repro)) throw new TypeError('--repro 必须是相对目录');
       for (const file of ['ir.json', 'lock.json']) JSON.parse(await fs.readFile(path.join(values.repro, file), 'utf8'));
     }
     console.log(JSON.stringify({ runId, repro: values.repro ?? null }));
