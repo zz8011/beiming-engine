@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT
+import { SECRET_KEY, redactText } from '../foundation/redact-json.mjs';
+
+const row = (code, httpStatus, exitCode, legacyCode) => Object.freeze({ code, httpStatus, exitCode, legacyCode });
+export const CANONICAL_ERROR_TABLE = Object.freeze(Object.fromEntries([
+  row('INVALID_ARGUMENT', 400, 2, 'contract.bad-value'),
+  row('UNKNOWN_FIELD', 400, 2, 'usage.bad-argument'),
+  row('AUTH_MISSING', 401, 4, 'auth.policy-denied'),
+  row('AUTH_INVALID_TOKEN', 401, 4, 'auth.policy-denied'),
+  row('AUTH_SCOPE_DENIED', 403, 4, 'auth.policy-denied'),
+  row('VERIFY_DIGEST_MISMATCH', 422, 4, 'contract.asset-digest-mismatch'),
+  row('CONFLICT_REV', 409, 5, 'contract.asset-conflict'),
+  row('CONFLICT_LEASE_STALE', 409, 5, 'busy.lease-fenced'),
+  row('TIMEOUT_LEASE_EXPIRED', 504, 124, 'busy.lease-expired'),
+  row('INTERNAL_BUG', 500, 1, 'internal.bug'),
+  row('INVALID_*', 400, 2, 'contract.bad-value'),
+  row('ENV_*', 503, 3, 'env.*'),
+  row('VERIFY_*', 422, 4, 'verify.*'),
+  row('TIMEOUT_*', 504, 124, 'busy.lease-expired'),
+].map(entry => [entry.code, entry])));
+
+export function mapCanonicalErrorCode(code) {
+  if (typeof code === 'string' && Object.hasOwn(CANONICAL_ERROR_TABLE, code)) return CANONICAL_ERROR_TABLE[code];
+  const match = typeof code === 'string' && /^(INVALID|ENV|VERIFY|TIMEOUT)_([A-Z0-9]+(?:_[A-Z0-9]+)*)$/.exec(code);
+  if (!match) return CANONICAL_ERROR_TABLE.INTERNAL_BUG;
+  const family = CANONICAL_ERROR_TABLE[`${match[1]}_*`];
+  return row(code, family.httpStatus, family.exitCode, family.legacyCode.replace('*', match[2].toLowerCase().replaceAll('_', '-')));
+}
+
+// 多个鉴权码共用的旧码只携带策略拒绝信息，反向采用 403 的代表项。
+const legacyCodes = new Map(Object.values(CANONICAL_ERROR_TABLE).filter(entry => !entry.code.endsWith('*')).map(entry => [entry.legacyCode, entry.code]));
+export function mapLegacyErrorCode(legacyCode) {
+  const code = legacyCodes.get(legacyCode);
+  if (code) return CANONICAL_ERROR_TABLE[code];
+  const match = typeof legacyCode === 'string' && /^(env|verify)\.([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(legacyCode);
+  if (!match) return CANONICAL_ERROR_TABLE.INTERNAL_BUG;
+  return mapCanonicalErrorCode(`${match[1]}_${match[2].replaceAll('-', '_')}`.toUpperCase());
+}
+
+export function levenshtein(a, b) {
+  const left = Array.from(a), right = Array.from(b);
+  const costs = Array.from({ length: right.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= left.length; i++) {
+    let diagonal = costs[0];
+    costs[0] = i;
+    for (let j = 1; j <= right.length; j++) {
+      const above = costs[j];
+      costs[j] = Math.min(above + 1, costs[j - 1] + 1, diagonal + Number(left[i - 1] !== right[j - 1]));
+      diagonal = above;
+    }
+  }
+  return costs[right.length];
+}
+
+export function suggestField(unknownKey, allowedKeys) {
+  const keys = Array.from(allowedKeys);
+  if (unknownKey.toLowerCase() === 'framerate' && keys.includes('fps')) return 'fps';
+  let best = null, distance = Infinity;
+  for (const key of keys) {
+    if (Math.abs(key.length - unknownKey.length) > 3) continue;
+    const cost = levenshtein(unknownKey.toLowerCase(), key.toLowerCase());
+    if (cost < distance && cost <= Math.max(2, Math.ceil(key.length / 3))) {
+      distance = cost;
+      best = key;
+    }
+  }
+  return best;
+}
+
+export const unsafeKey = key => key === '__proto__' || key === 'constructor' || key === 'prototype';
+export const pointer = (path, key) => `${path}/${String(key).replaceAll('~', '~0').replaceAll('/', '~1')}`;
+export const plainRecord = value => value !== null && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
+const masked = '[已脱敏]';
+function printable(value, path = '', ancestors = new Set()) {
+  if (SECRET_KEY.test(path) || /authHeader/i.test(path)) return masked;
+  if (typeof value === 'string') return redactText(value).replace(/\{\{[^{}]*(?:passw(?:or)?d|token|secret|authorization)[^{}]*\}\}/gi, masked);
+  if (typeof value === 'bigint') return String(value);
+  if (value === null || typeof value !== 'object') return ['number', 'boolean'].includes(typeof value) ? value : null;
+  if (ancestors.has(value) || ancestors.size >= 32 || ArrayBuffer.isView(value)) return '[省略]';
+  ancestors.add(value);
+  const result = Array.isArray(value) ? [] : {};
+  for (const key of Object.keys(value)) {
+    if (unsafeKey(key)) continue;
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    result[key] = field && 'value' in field ? printable(field.value, pointer(path, key), ancestors) : '[访问器]';
+  }
+  ancestors.delete(value);
+  return result;
+}
+
+export class CoreError extends Error {
+  constructor(fields = {}) {
+    const own = key => fields && Object.getOwnPropertyDescriptor(fields, key)?.value;
+    const mapping = mapCanonicalErrorCode(own('code'));
+    const path = typeof own('path') === 'string' ? own('path') : '';
+    const expected = printable(own('expected') ?? '有效输入');
+    super(printable(own('message') ?? `${path || '/'} 需要${typeof expected === 'string' ? expected : JSON.stringify(expected)}`));
+    this.name = 'CoreError';
+    Object.assign(this, mapping, {
+      path, received: printable(own('received'), path), expected,
+      didYouMean: printable(own('didYouMean')), fix: Array.isArray(own('fix')) ? printable(own('fix')) : [],
+      minimalExample: printable(own('minimalExample') ?? {}),
+    });
+    for (const patch of this.fix) {
+      if (plainRecord(patch) && Object.hasOwn(patch, 'value') && typeof patch.path === 'string' && SECRET_KEY.test(patch.path)) patch.value = masked;
+    }
+  }
+
+  toJSON() {
+    const { code, legacyCode, message, path, received, expected, didYouMean, fix, minimalExample } = this;
+    return { code, legacyCode, message, path, received, expected, didYouMean, fix, minimalExample };
+  }
+}
+
+export const createCoreError = fields => new CoreError(fields);
+export function formatErrorEnvelope(runId, errors) {
+  return { ok: false, runId, errors: Array.from(errors, error => (error instanceof CoreError ? error : new CoreError(error)).toJSON()) };
+}
+
+/** 在契约边界复制 JSON 值。访问器、稀疏数组、危险键及循环均不能进入计划或哈希。 */
+export function copyJson(value, path = '', ancestors = new Set()) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value;
+  const array = Array.isArray(value);
+  const invalid = at => { throw new CoreError({ code: 'INVALID_JSON', path: at, expected: '无循环、仅含安全自有数据字段的 JSON 值', received: typeof value }); };
+  if ((array ? Object.getPrototypeOf(value) !== Array.prototype : !plainRecord(value)) || ancestors.has(value)) invalid(path);
+  ancestors.add(value);
+  const result = array ? [] : {};
+  const keys = Reflect.ownKeys(value);
+  if (array && keys.length !== value.length + 1) invalid(path);
+  for (const key of keys) {
+    if (array && key === 'length') continue;
+    const at = pointer(path, key);
+    if (typeof key !== 'string' || unsafeKey(key) || (array && (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length))) invalid(at);
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (!field.enumerable || !('value' in field)) invalid(at);
+    result[key] = copyJson(field.value, at, ancestors);
+  }
+  ancestors.delete(value);
+  return Object.freeze(result);
+}
