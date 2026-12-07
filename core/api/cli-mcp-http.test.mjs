@@ -15,6 +15,8 @@ import { runStdioMcp } from './mcp.mjs';
 import { createCoreHttpServer } from './http-compat.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
 
+export const BEIMING_TEST_SERIAL = 'P2-8 asserts graceful server.close() wall-clock upper bound after body-limit rejection';
+
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cli = path.join(root, 'core/api/cli.mjs');
 const spec = {
