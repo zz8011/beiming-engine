@@ -21,8 +21,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createLogger } from '../../core/foundation/logger.mjs';
-import { chromium } from 'playwright-core';
-import { chromeArgs, chromeExecutable, killProcessTreePid, registerManagedPid, unregisterManagedPid } from '../host/page/gpu.mjs';
+import { chromeArgs, chromeExecutable, chromiumExecutablePath, killProcessTreePid, registerManagedPid, unregisterManagedPid } from '../host/page/gpu.mjs';
 import { aggregateL5Votes, filterL5SuggestedPredicates, reviewFailure, validateReview } from './agents.mjs';
 import { assetPaths } from './assets.mjs';
 import {
@@ -464,7 +463,7 @@ function renderSize({ film, lock, shot, tier, want, registry = defaultRegistry()
 
 /** 浏览器构建的指纹：可执行文件的路径（Playwright 的路径带构建号）、大小和修改时间。只进哈希，不落盘 */
 function browserBuild() {
-  const bin = chromeExecutable() ?? chromium.executablePath();
+  const bin = chromeExecutable() ?? chromiumExecutablePath();
   const st = statSync(bin, { throwIfNoEntry: false });
   return `${bin}|${st?.size ?? 0}|${st?.mtimeMs ?? 0}`;
 }

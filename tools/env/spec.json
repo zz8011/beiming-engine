@@ -425,6 +425,15 @@
       ]
     },
     {
+      "name": "BEIMING_VITE_DIR",
+      "group": "离线打包（tools/standalone）",
+      "purpose": "显式指定另目录安装的 vite 与 vite-plugin-singlefile 解析根；不设时使用仓库正常模块解析，缺包则走纯 Node 内联器",
+      "default": "不设",
+      "readBy": [
+        "tools/standalone/build.mjs"
+      ]
+    },
+    {
       "name": "BEIMING_PIPELINE_SERIAL",
       "group": "出片编排（tools/film）",
       "purpose": "设为 1 / true / yes 时关闭出片管线内 (mix -> cuecheck) 与 video/pathtrace 的并发支路，强制按步骤顺序串行执行（排障与回归比对用）",

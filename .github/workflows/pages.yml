@@ -16,6 +16,8 @@ on:
       - 'tools/build-showcase.py'
       - 'package.json'
       - 'package-lock.json'
+      - 'site/package.json'
+      - 'site/package-lock.json'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -44,8 +46,13 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: Install dependencies (three, gsap)
+          cache-dependency-path: |
+            package-lock.json
+            site/package-lock.json
+      - name: Install dependencies (three)
         run: npm ci
+      - name: Install site dependencies (gsap)
+        run: npm ci --prefix site
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'

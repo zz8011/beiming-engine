@@ -1,6 +1,6 @@
 import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import fs from 'node:fs';
-import { parseDocument } from 'yaml';
+import { parseDocument } from '../../core/foundation/yaml.mjs';
 import { join } from 'node:path';
 import { checks } from '../kernel/contracts/card-file/check.mjs';
 import schema from '../kernel/contracts/card-file/schema/card.schema.json' with { type: 'json' };
