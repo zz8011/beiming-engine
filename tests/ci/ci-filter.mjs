@@ -3,7 +3,7 @@
 // 1) docs_or_site_only / pure_backend_only / run_render：
 //    - 仅在严格命中纯文档（含根目录 AGENTS.md / README.md / changelog.d/*.md 等）/ 作品站白名单时输出 docs_or_site_only=true、run_render=false，
 //      跳过重型 unit-node24 / render / env-smoke-matrix / windows-paths-matrix；
-//    - 仅在直接 PR 的全部改动均落在纯 Node 非渲染后端逻辑域（core/jobs/、core/api/、tests/chaos/、tests/invariants/，可混入纯文档白名单，
+//    - 仅在直接 PR 的全部改动均落在纯 Node 非渲染后端逻辑域（core/jobs/、tests/chaos/、tests/invariants/，可混入纯文档白名单，
 //      零触及 engine/、beiming/、packages/、tools/baseline/、public/、docs/style-baselines/、.github/、package*.json 等）时输出
 //      docs_or_site_only=false、pure_backend_only=true、run_render=false（跳过 10 路浏览器渲染与 golden），仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；
 //    - 空变更或任意越界代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
@@ -275,7 +275,6 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
 // 仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；任意构建/依赖/套件配置/Rust/非 Node 代码或越界目录均 Fail-Closed。
 export const PURE_BACKEND_NODE_PREFIXES = Object.freeze([
   'core/jobs/',
-  'core/api/',
   'tests/chaos/',
   'tests/invariants/',
 ]);

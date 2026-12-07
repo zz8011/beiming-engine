@@ -1,0 +1,1 @@
+- 新增 `tests/chaos/` 混沌压测与故障注入套件（`CHAOS-01` 20 并发 SQLite WAL 风暴 + 原子写风暴 + 磁盘权限/目录冲突故障、`CHAOS-02` 确定性极端输入 Fuzzer、`CHAOS-03` 50% 帧 SIGKILL 进程树回收与零半写产物 + 本地回环网络 transport 故障注入），`chaos` 域路由进 `unit-node24`（`tests/ci/shards.mjs` 与 `ci.yml` 同步）。

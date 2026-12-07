@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { classifyCiPaths, isPureDocOrSitePath, DISCOVERED_TEST_RE } from './ci-filter.mjs';
+import { classifyCiPaths, isPureDocOrSitePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
 import { GOLDEN_PIXEL_PATHS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
 import { discover, OPT_IN_DOMAINS } from '../../tools/run-tests.mjs';
 import { REPO } from './helpers.mjs';
@@ -177,7 +177,7 @@ test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、
     ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
     ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
     ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/jobs/', 'tests-media tests-rest | smoke tests-render-env tests-rest | core tests-rest tests-core-media tests-api-prod'],
+    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest | core tests-beiming tests-rest tests-core-media tests-api-prod'],
     ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
     ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
   ];
@@ -190,6 +190,20 @@ test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、
     assert.equal(r.run_rust, false, `${area} 不是 Rust 内核路径`);
     const counts = Object.fromEntries(MATRICES.map(m => [m, r.plan[m].length]));
     console.log(`CI_ROUTE ${area} unit=${counts.unit} render=${counts.render} windows=${counts.windows} total=${counts.unit + counts.render + counts.windows} run_rust=${r.run_rust}`);
+  }
+});
+
+// 静态守卫：core/api/ 承载 FFmpeg 媒体链路（mux-codec / media-inspect / r3-regression 等），不得回到纯 Node 非渲染后端白名单，
+// 否则只改 core/api/ 的 PR 会跳过唯一带 FFmpeg 的 render (tests-rest)。改 core/api/ 一律 run_render=true 且 render 必含 tests-rest。
+test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 不得加回纯后端白名单，改它必须跑含 FFmpeg 的 render (tests-rest)', () => {
+  assert.ok(!PURE_BACKEND_NODE_PREFIXES.includes('core/api/'), 'core/api/ 承载 FFmpeg 媒体链路，不得加回纯 Node 非渲染后端白名单');
+  const media = [...ORACLE.tracked].filter(f => f.startsWith('core/api/') && /\.(?:mjs|js|cjs)$/i.test(f));
+  assert.ok(media.length >= 5, `core/api/ 下被跟踪的代码文件只有 ${media.length} 个，守卫可能空转`);
+  for (const f of media) {
+    const r = classifyCiPaths([f], { gitNull: true });
+    assert.equal(r.pure_backend_only, false, f);
+    assert.equal(r.run_render, true, f);
+    assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${f} 必须跑含 FFmpeg 的 render (tests-rest)`);
   }
 });
 

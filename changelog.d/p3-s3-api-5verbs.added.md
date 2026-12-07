@@ -1,0 +1,1 @@
+- 新增 `core/api/` 同构 5 动词 Agent API：`compile` / `preview` / `render` / `inspect` / `diff` 同时覆盖 SDK、CLI、5-Tool stdio JSON-RPC 2.0 MCP 与薄 HTTP 兼容网关；复用 `FilmIR`、`SqliteJobStore`、`LocalExecutor`，支持 RFC 6902 盲调自修、内存帧流、自动检查、逐帧 PSNR/SSIM、P0 一键复现包及 `pull-lease/0.1` 与 `auth.policy-denied` 兼容映射；agent 可不经出片链直接调这 5 个动词。
