@@ -347,9 +347,9 @@ CC0 检索之外，商用音效库（rog-5090 已购 63 G：BOOM Library / Sound
 - **质量门、前置快败、拍点核对与实时带声预览**：`engine/audio/qa.py`（含 `audio.loudness`、`audio.truepeak`、`audio.mono`、`audio.balance`、`audio.bands`、`audio.masking` 双向乐效平衡守卫 `music_dominance` / `music_buried`、对白清晰度硬门 `audio.dialogue`，并由 `engine/render/build.mjs` 在 `mix` 阶段自动跑前置快败拦截写出 `audio/qa.json`）、`engine/audio/cuecheck.py`、`engine/render/events.mjs`（`--telemetry` 逐帧运动与角色遥测采集）、`engine/render/serve.mjs`（`?preview=1` WebAudio 声卡相位锁定分轨 Mute/Solo 与一键重混调片栏）。
 
 ### 8.2 规划中的工程增强（只读占位卡）
-- **混音事件溯源台账（Cue Ledger）**（占位卡：[混音事件溯源台账](../../../beiming/cards/audio/craft-cue-ledger/card.json)，只读过，尚未接入渲染）：目前定位“第 1.25 秒左声道是谁响”仍需在作品脚本里按分轨逐一核对；后续可在 `foley.place_anchored` 与 `HDRMixer.add_cue` 中输出 `<run>/sound/ledger.json`（记录每个事件的起止毫秒、源文件名、切片区间、`raw_pk`、增益 $G$ 与 `pan`），实现按时间码一键反查。
-- **事件外高频底噪跳变门（`audio.floor_jump`）**（占位卡：[事件外高频底噪跳变门](../../../beiming/cards/audio/craft-floor-jump-gate/card.json)，只读过，尚未接入渲染）：`qa.py` 已实现逐窗左右差 `audio.balance`，但对居中放置（`pan = 0`）的低幅归一化底噪爆发，后续可结合 `events.json` 在非事件窗口增设 `>8 kHz` 底噪跳变检测。
-- **声画对齐波形叠帧图自动生成**（占位卡：[声画对齐波形叠帧图](../../../beiming/cards/audio/craft-sync-waveform-plot/card.json)，只读过，尚未接入渲染）：见 [../DIRECTING.md 步骤 10](../DIRECTING.md)。
+- **混音事件溯源台账（Cue Ledger）**（占位卡：混音事件溯源台账，只读过，尚未接入渲染）：目前定位“第 1.25 秒左声道是谁响”仍需在作品脚本里按分轨逐一核对；后续可在 `foley.place_anchored` 与 `HDRMixer.add_cue` 中输出 `<run>/sound/ledger.json`（记录每个事件的起止毫秒、源文件名、切片区间、`raw_pk`、增益 $G$ 与 `pan`），实现按时间码一键反查。
+- **事件外高频底噪跳变门（`audio.floor_jump`）**（占位卡：事件外高频底噪跳变门，只读过，尚未接入渲染）：`qa.py` 已实现逐窗左右差 `audio.balance`，但对居中放置（`pan = 0`）的低幅归一化底噪爆发，后续可结合 `events.json` 在非事件窗口增设 `>8 kHz` 底噪跳变检测。
+- **声画对齐波形叠帧图自动生成**（占位卡：声画对齐波形叠帧图，只读过，尚未接入渲染）：见 [../DIRECTING.md 步骤 10](../DIRECTING.md)。
 
 ---
 
