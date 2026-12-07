@@ -4,7 +4,7 @@
 
 ## 两组场景
 
-**探针场景（6 个，`probe-*`）**：量帧源口径用，各服务探针表的几行。`probe-gray-chart`（线性度、显示变换）、`probe-plane-steps`（深度）、`probe-thin-geometry`（编号层边缘）、`probe-axes-turntable`（坐标与相机）、`probe-moving-cube`（时间键、快门）、`probe-occlusion`（可见比例）。两个帧源的读数在 [table/](table/README.md)。
+**探针场景（7 个，`probe-*`）**：量帧源口径用，各服务探针表的几行。`probe-gray-chart`（线性度、显示变换）、`probe-plane-steps`（深度）、`probe-thin-geometry`（编号层边缘）、`probe-axes-turntable`（坐标与相机）、`probe-moving-cube`（时间键、快门）、`probe-occlusion`（可见比例）、`probe-aux-sample`（辅助层取样）。两个帧源的读数在 [table/](table/README.md)。
 
 **公开校准场景（4 个，带版本号）**：给后期链、灯光材质标定、爆炸拆解和取景考题复用，各带 three 和 Blender 两个帧源的镜头入口。物体名是 `meta/0.1` 认的实体名（`ball.gray`、`head.visor` 这样点分的），两个帧源交回的元数据直接过正式契约。
 
@@ -26,7 +26,7 @@ import { PUBLIC_CALIB_SCENES, calibMetaLights, listCalibScenes, materializeCalib
 const { id, scene } = resolveCalibScene('calib/hdr-post@1');   // 也认 'hdr-post@1'；结果深冻结
 resolveCalibScene('probe-gray-chart', { allowProbes: true });  // 探针场景要显式放行，不然报 RangeError
 checkScene(scene, id);                                         // 问题清单，空数组就是通过
-listCalibScenes({ includeProbes: true });                      // 4 个公开场景，加 6 个探针场景
+listCalibScenes({ includeProbes: true });                      // 4 个公开场景，加 7 个探针场景
 
 // 备好两个帧源的镜头输入；片子描述写到 outDir/film.json，已经有这个文件就报 EEXIST、不覆盖
 const { filmDir, threeShotInput, blenderShotInput } = await materializeCalibWorkspace('calib/hdr-post@1', outDir);
@@ -43,7 +43,7 @@ const { meta, layers } = await session.render(0, {}, ['color', 'depth', 'objectI
 ## 自检
 
 ```sh
-node beiming/calib/check.mjs              # 全部 10 个场景（6 个探针加 4 个公开）：查格式、查单位、查裁剪面、重算 expected 并比对
+node beiming/calib/check.mjs              # 全部 11 个场景（7 个探针加 4 个公开）：查格式、查单位、查裁剪面、重算 expected 并比对
 node --test 'beiming/calib/*.test.mjs'    # 检查器自测；四个公开场景过检查器，并在 three 和 Blender 上实渲
 ```
 
