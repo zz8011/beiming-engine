@@ -7,62 +7,72 @@ import { PIXEL_PATHS } from '../../tools/baseline/lib/git.mjs';
 import { loadSets } from '../../tools/baseline/lib/sets.mjs';
 
 // 一路分片：only = 显式认领的测试域（--only）；skip = 兜底片的 --skip 清单（没被任何一片认领的域自动落进来，不会漏）。
-// setup_browser / require_caps 只有 render 用；shard 用于 render（beiming 域 a / b）与 windows-paths-matrix（audio:python 域 a / b），
+// extra_only = 不由 --only 声明、但由同一路 shard-tests.mjs 额外捎带跑的域（如 render tests-beiming-a 同时跑 qa:node），只影响 domains 匹配与报告，不写进 tests_args。
+// setup_browser / require_caps 只有 render 用；shard 用于 render（beiming / engine 域 a / b）与 windows-paths-matrix（audio:python 域 a / b），
 // 带 shard 的分片的 tests_args 只说明认领的域与类型，ci.yml 不直接展开它，而是由 tests/ci/shard-tests.mjs 按文件再分。
+// shard_domain 告诉 shard-tests.mjs 哪一片按 shard 分（tests-beiming-a 的 shard 只作用于 beiming，qa 全跑）。
 // windows 的 core 一路不跑测试（always：任何计划里都跑），needs_python 仅 windows-paths-matrix 使用。
-function leg(part, { only, skip, extra_args, ...extra } = {}) {
+function leg(part, { only, skip, extra_args, extra_only, ...extra } = {}) {
   const base = only ? `--only ${only.join(',')}` : skip ? `--skip ${skip.join(',')}` : '';
   const tests_args = [base, extra_args].filter(Boolean).join(' ');
   return {
-    part, skip: skip ?? [], domains: only ?? [], catchAll: Array.isArray(skip),
+    part, skip: skip ?? [], domains: [...(only ?? []), ...(extra_only ?? [])], catchAll: Array.isArray(skip),
     tests_args,
+    extra_only: extra_only?.join(',') ?? '',
     ...extra,
   };
 }
 
-// unit-matrix（托管 ubuntu-24.04，Node 22，不装浏览器与 FFmpeg）：tests-audio 加 --kind node 仅跑 Node 22 音频单测，
-// 38 个 Python 3.12 音频文件由 render (tests-audio) 与 windows-paths (tests-audio-py-a / b) 双平台 100% 覆盖（消除 247s 双跑与重复下 FFmpeg）
+// unit-matrix（托管 ubuntu-24.04，Node 22，不装浏览器与 FFmpeg）：
+//   - tests-beiming 合并原 tests-audio（--kind node）一起跑，减少一路轻量片；
+//   - tests-media 跑 env / beiming-bench / film；
+//   - tests-ci 单独把 ci 域拆出来，减轻原 tests-rest（ci 域约 134s）的尾部压力；
+//   - tests-rest 兜底其余各域；38 个 Python 3.12 音频文件仍由 render (tests-audio) 与 windows-paths (tests-audio-py-a/b) 双平台 100% 覆盖。
 export const UNIT_LEGS = [
-  leg('tests-beiming', { only: ['beiming'] }),
-  leg('tests-audio', { only: ['audio'], extra_args: '--kind node' }),
+  leg('tests-beiming', { only: ['beiming', 'audio'], extra_args: '--kind node' }),
   leg('tests-media', { only: ['env', 'beiming-bench', 'film'] }),
-  leg('tests-rest', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film'] }),
+  leg('tests-ci', { only: ['ci'] }),
+  leg('tests-rest', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film', 'ci'] }),
 ];
 
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
 // render（Node 24，软件渲染）：按实测耗时降序排列（LPT scheduling 置顶最慢分片，消灭尾部排队）；
 // 原 smoke 拆为独立并行的 golden（--only golden --golden-jobs 4）与 smoke（--only a,c,b,b-render,d-render,beiming --parallel 2），
-// 其余 8 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域，纯单测域在 unit-node24。
+// 其余 9 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域，纯单测域在 unit-node24。
 export const RENDER_LEGS = [
   leg('golden', { always: true, setup_browser: true }),   // tests/ci/smoke-render.mjs --only golden --golden-jobs 4（只改测试文件时不跑）
   leg('smoke', { always: true, setup_browser: true }),    // tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming（只改测试文件时不跑）
-  leg('tests-engine', { only: ['engine', 'qa'], ...HEAVY }),
+  leg('tests-beiming-a', { only: ['beiming'], shard: 'a', extra_only: ['qa'], shard_domain: 'beiming', ...HEAVY }),
+  leg('tests-engine-a', { only: ['engine'], shard: 'a', shard_domain: 'engine', ...HEAVY }),
+  leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
-  leg('tests-beiming-b', { only: ['beiming'], shard: 'b', ...HEAVY }),
+  leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
   leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
   leg('tests-audio', { only: ['audio'], ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
   leg('tests-beiming-bench', { only: ['beiming-bench'], setup_browser: false, require_caps: 'ffmpeg,python' }),
-  leg('tests-beiming-a', { only: ['beiming'], shard: 'a', ...HEAVY }),
 ];
 
-// windows-paths-matrix（Windows Server 2025）：core 只跑检查与路径编码（PR 阶段必跑），其余 9 路测试按 LPT 耗时降序置顶并合起来 = npm test。
+// windows-paths-matrix（Windows Server 2025）：core 只跑检查与路径编码（PR 阶段必跑），其余 8 路测试按 LPT 耗时降序置顶并合起来 = npm test。
 // 按 windows-2025 实测耗时配平：
-//   1) 原 tests-audio（约 487s）拆为 tests-audio-py-a / b（audio:python 按稳定 POSIX 路径奇偶交替二分，经 shard-tests.mjs 执行，装 FFmpeg）+ tests-audio-node（--only audio --kind node，不装 FFmpeg/字体，仍保留 Python 供 audio:qa/texts 调 engine.audio.qa）；
-//   2) 将原 tests-rest 中零历史依赖的纯 Node 域（governance/native/lab/assets/pathtrace/routes）并入零 Python 分片 tests-api-prod（needs_python: false、浅克隆 fetch-depth: 1），并将需 Python 或演示字体的无历史域（cli/c-style/comp/style/site）迁入 tests-core-media（needs_python: true、已配字体子集与浅克隆），使 tests-rest（保留 --skip 兜底与 fetch-depth: 0 覆盖 ci/tools/golden）与 tests-core-media 均压进约 4–5 分钟；
-//   3) 零 Python 依赖的纯 Node 分片（tests-api-prod、tests-offscreen）显式标 needs_python: false 跳过 setup-python 与 pip；其余分片显式 defaults 为 needs_python: true（Fail-Closed，避免 GHA 中 null == false 误跳 Python）。
+//   1) 原 tests-audio 拆为 tests-audio-py-a / b（audio:python 按稳定 POSIX 路径奇偶交替二分，经 shard-tests.mjs 执行，装 FFmpeg）；
+//      tests-audio-node 并入 tests-api-prod（--kind node），减少一路并保持 Node 音频回归；
+//   2) 将原 tests-rest 中零历史依赖的纯 Node 域（governance/native/lab/assets/pathtrace/routes）并入 tests-api-prod，
+//      并将需 Python 或演示字体的无历史域（cli/c-style/comp/style/site）迁入 tests-core-media（needs_python: true、已配字体子集与浅克隆），
+//      使 tests-rest（保留 --skip 兜底与 fetch-depth: 0 覆盖 ci/tools/golden）与 tests-core-media 均压进约 4–5 分钟；
+//   3) 零 Python 依赖的分片（tests-offscreen）显式标 needs_python: false 跳过 setup-python 与 pip；
+//      其余分片显式 defaults 为 needs_python: true（Fail-Closed，避免 GHA 中 null == false 误跳 Python）。
 const winLeg = (part, opts = {}) => leg(part, { needs_python: true, ...opts });
 export const WINDOWS_LEGS = [
   winLeg('core', { always: true }),
   winLeg('tests-beiming', { only: ['beiming'] }),
   winLeg('tests-rest', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'] }),
   winLeg('tests-core-media', { only: ['engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site'] }),
-  winLeg('tests-audio-py-a', { only: ['audio'], extra_args: '--kind python', shard: 'a' }),
+  winLeg('tests-audio-py-a', { only: ['audio'], extra_args: '--kind python', shard: 'a', shard_domain: 'audio' }),
   winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer'] }),
-  winLeg('tests-audio-py-b', { only: ['audio'], extra_args: '--kind python', shard: 'b' }),
+  winLeg('tests-audio-py-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio' }),
   winLeg('tests-offscreen', { only: ['offscreen'], needs_python: false }),
-  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes'], needs_python: false }),
-  winLeg('tests-audio-node', { only: ['audio'], extra_args: '--kind node' }),
+  winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
 ];
 
 // audio:python 域分片（Windows 矩阵）：按稳定 POSIX 路径排序后奇偶交替二分，避免前缀相近的重型文件扎堆同一片；
@@ -71,6 +81,26 @@ export function splitAudioPy(files) {
   const sorted = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const out = { a: [], b: [] };
   sorted.forEach((f, i) => out[i % 2 === 0 ? 'a' : 'b'].push(f));
+  return out;
+}
+
+// engine:node 域分片（render 矩阵）：显式重文件隔离（heavy-file isolation sharding）+ 其余文件稳定分配。
+// Run 47697494748 实测：盲目奇偶二分把三个最重的浏览器测试全堆进 b 片（r187-look-regression ~300s、gpu ~45s、r187-toon-regression ~15s），
+// 导致 tests-engine-a 只有 8s、tests-engine-b 304s（38 倍失衡）。现在把最重的 r187-look-regression 独占 a 片（不与其他重型浏览器测试争抢
+// CPU / SwiftShader），其余全部文件（含 gpu 与 toon 两个次重文件）按稳定路径序归 b 片：a ∪ b 恒为全集（0 遗漏）、a ∩ b = ∅（0 重复）、
+// 与输入顺序无关，且未来新增的 engine 文件自动落入 b 片永不遗漏。
+export const ENGINE_HEAVY_ISOLATED = ['engine/look/r187-look-regression.test.mjs'];
+export function splitEngine(files) {
+  const sorted = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const heavy = new Set(ENGINE_HEAVY_ISOLATED);
+  const out = { a: [], b: [] };
+  for (const f of sorted) out[heavy.has(f) ? 'a' : 'b'].push(f);
+  if (!out.a.length && out.b.length > 1) {
+    // 隔离名单里的重文件不在清单里（被改名或删除）时退回稳定奇偶二分，保证两片都非空且仍然 0 遗漏 / 0 重复
+    out.a = [];
+    out.b = [];
+    sorted.forEach((f, i) => out[i % 2 === 0 ? 'a' : 'b'].push(f));
+  }
   return out;
 }
 
@@ -90,7 +120,7 @@ export function splitBeiming(files) {
 // 源码目录里的自检（*selftest.test.mjs：beiming/kernel、beiming/api 的测试会读它们），以及 tests/ci/run-tests.test.mjs 按路径点名的几个测试文件。
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/bench/exam.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'lab/regress.test.mjs'];
+export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/bench/exam.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
 
 // 金标准像素路径（单源读取 tools/baseline/lib/git.mjs 的 PIXEL_PATHS + tools/baseline/sets.json 全部页面与冻结页面路径）
 const SETS_FILE = fileURLToPath(new URL('../../tools/baseline/sets.json', import.meta.url));
@@ -140,14 +170,15 @@ export const ROUTABLE = {
 };
 
 // 测试域（domains）与 beiming 分片（halves：null = 两片都跑）→ 某个矩阵要跑的路：认领了这些域的每一片；有域没有任何一片认领、也不在兜底片的
-// --skip 清单里（新域、纯单测域）时兜底片也跑；beiming 两片按 halves 收窄；always 的路（windows 的 core）始终跑
+// --skip 清单里（新域、纯单测域）时兜底片也跑；beiming 两片按 halves 收窄；always 的路（windows 的 core）始终跑。
+// halves 只收窄「经 beiming 域命中」的那一片：tests-beiming-a 还捎带 qa 全域，只改 qa 时即使 halves 不含 a 也必须跑（否则 qa 没有片认领）。
 export function legsFor(legs, domains, halves = null) {
   const needRest = domains.some(d => !legs.some(l => l.domains.includes(d) || l.skip.includes(d)));
   return legs.filter(l => l.always || (l.catchAll ? needRest
-    : l.domains.some(d => domains.includes(d)) && (!l.shard || !l.domains.includes('beiming') || !halves || halves.includes(l.shard))));
+    : l.domains.some(d => domains.includes(d) && (d !== 'beiming' || !l.shard || !halves || halves.includes(l.shard)))));
 }
 
-const MATRIX_KEYS = ['part', 'tests_args', 'setup_browser', 'require_caps', 'shard', 'needs_python'];
+const MATRIX_KEYS = ['part', 'tests_args', 'setup_browser', 'require_caps', 'shard', 'shard_domain', 'extra_only', 'needs_python'];
 const matrixOf = legs => legs.map(l => Object.fromEntries(
   MATRIX_KEYS.filter(k => (k === 'needs_python' ? typeof l[k] === 'boolean' : Boolean(l[k]))).map(k => [k, l[k]]),
 ));   // 空值（core 的 tests_args）不进矩阵；needs_python 保留显式布尔值（false 也透传）

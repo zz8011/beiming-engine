@@ -262,7 +262,7 @@ jobs:
               echo "::warning::缓存命中键与期望精确键不一致，清除非精确命中的 .nightly-state 目录"
             fi
           fi
-          npm ci
+          # Node 依赖已在 prep-integration-env 一步 npm ci 装好，这里不再重复安装
           node tools/nightly/ci-workflow.mjs preflight-git
           node tools/nightly/ci-workflow.mjs prepare-exam-stage --exam-report out/exam/report.json --out out/nightly-stage-results.json
           PREV_ARGS=()
