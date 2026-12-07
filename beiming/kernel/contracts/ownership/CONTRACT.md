@@ -108,7 +108,6 @@
 | `verify` | `verify` | 验收 |
 | `cards` | `cards` | 技术卡：全部卡文件，以及内建能力之外的数据层卡的实现 |
 | `bench` | `bench` | 考题 |
-| `harvest` | `harvest` | 收获 |
 | `calib` | `calib` | 校准场景 |
 | `crew` | `integrator` | 多代理施工 |
 

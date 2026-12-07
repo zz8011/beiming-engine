@@ -164,7 +164,7 @@
 | [threejs](craft/threejs.md) | `engine/shade/patch.js:18-27`（锚点缺失即报错、程序缓存键）；`engine/shade/toon.js:260-276` 与 `engine/stage/outline.js:9-25`（形变在彩色、投影、墨线三处一致）；`src/kun.js:519-534`（阴影相机每帧贴合主体） | `src/kun_peng.js:900-904` 裸 `replace` 绕过锚点检查；`src/shotA.js:85` 鸽群画布没乘 K；`src/kun.js:531` 的 `radius` 在 PCFSoft 下不起作用 |
 | [sound](craft/sound.md) | `engine/audio/foley.py`（`composite_mechanism` 四层复合与 `precision_gear_turn` 拨齿落锁）；`engine/audio/director.py`（`hitech_laser_trace` 3.5 kHz 防扎耳凹槽、`hitech_micro_beep` 家族同构叠层、`SHOT_PAN_CAP` 景别声像上限）；`engine/audio/library.py`（`load_slice` 洁净增益门禁与 `sync_anchor` P-Center 标定） | <5 ms 针尖脉冲因 200 ms 响度积分听不见；低 `raw_pk` 切片峰值归一化放大底噪 +30～+50 dB；微距斜拍按几何底座算声像导致单耳偏重，而全片 `audio.mono` 仍达 0.97（sound §5） |
 
-运动模糊：A 路线页面出片已有整帧时间超采样，`--samples` 大于 1 时配合 `--shutter` 在线性光下累积子帧（`engine/render/lib/command.mjs:90-91`），`source:three` 帧源另有[线性子帧累积运动模糊](../../beiming/cards/mechanism/blur-subframe/card.json)；按屏幕速度自适应取样的写法 A 路线没有（[占位卡：相机运动的子帧模糊，只读过，尚未接入渲染](../../beiming/cards/mechanism/craft-motion-blur/card.json)），可以参照三件 C 路线作品：`S/keynote-B-kaitou/main.js:583-590`（按屏幕速度取 4–20 个子采样）；`S/style-52-hologram-hud/film.js:432-440` 与 `S/style-77-desktop-flythrough/src/main.js:39-50`（这两段代码来自 `$甲` 示例，见 SOURCES §3）。
+运动模糊：A 路线页面出片已有整帧时间超采样，`--samples` 大于 1 时配合 `--shutter` 在线性光下累积子帧（`engine/render/lib/command.mjs:90-91`），`source:three` 帧源另有[线性子帧累积运动模糊](../../beiming/cards/mechanism/blur-subframe/card.json)；按屏幕速度自适应取样的写法 A 路线没有（占位卡：相机运动的子帧模糊，只读过，尚未接入渲染），可以参照三件 C 路线作品：`S/keynote-B-kaitou/main.js:583-590`（按屏幕速度取 4–20 个子采样）；`S/style-52-hologram-hud/film.js:432-440` 与 `S/style-77-desktop-flythrough/src/main.js:39-50`（这两段代码来自 `$甲` 示例，见 SOURCES §3）。
 
 ## 4. 被否作品的技术备忘（不作范例，不可作依据）
 
