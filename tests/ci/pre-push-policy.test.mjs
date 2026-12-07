@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, findPython, materializeGitFiles, partitionBlobs, planChecks, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
+import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, materializeGitFiles, partitionBlobs, planChecks, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
 import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
 
 const policy = JSON.parse(fs.readFileSync(path.join(REPO, '.orca/track-policy.json'), 'utf8'));
@@ -987,4 +987,53 @@ test('主命令端到端：默认快档与 --with-affected 双档信封、预算
   const bad = await runNode(script, ['--budget-ms', 'abc', '--json']);
   assert.equal(bad.code, 2);
   assert.equal(bad.json.error.code, 'usage.bad-value');
+});
+
+// ───────────────────────── core-render 拆仓门禁：符号链接（tree mode 120000）Fail-Closed ─────────────────────────
+
+test('coreRenderSplitJob：crate 下 mode 120000 的 Git 符号链接被拒收，普通文件照常放行（暂存区与 HEAD 树都查）', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(git('init', '-q').status, 0);
+  const crate = path.join(root, 'beiming', 'sources', 'core', 'path');
+  fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "beiming-core-path"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nwgpu = "30"\n\n[features]\ndefault = []\n');
+  fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), 'fn main() {}\n');
+  assert.equal(git('add', '-A').status, 0);
+
+  // 负向：只有普通文件时不得误报
+  const clean = coreSplitSymlinks(root);
+  assert.deepEqual([clean.ok, clean.links, clean.error], [true, [], null]);
+  assert.equal(coreRenderSplitJob(root).fail, undefined, '没有符号链接时不得 Fail-Closed');
+
+  // 正向：加入一个指向 crate 外的符号链接并入库（快照物化会把它写成普通文件，词法放行会漏掉逃逸）
+  fs.symlinkSync('../../../../outside', path.join(crate, 'src', 'escape'));
+  assert.equal(git('add', '-A').status, 0);
+  const staged = git('ls-files', '-s', '--', 'beiming/sources/core/path');
+  assert.match(staged.stdout, /^120000 \S+ 0\tbeiming\/sources\/core\/path\/src\/escape$/m, '夹具应是 mode 120000 的符号链接');
+  assert.deepEqual(coreSplitSymlinks(root).links, ['beiming/sources/core/path/src/escape']);
+  assert.match(coreRenderSplitJob(root).fail ?? '', /符号链接/, '暂存区里的符号链接必须 Fail-Closed 拒收');
+
+  // HEAD 树同样查：提交后从暂存区删掉链接，base 快照（HEAD:file）仍会物化它
+  const commit = git('commit', '-qm', 'init');
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(git('rm', '-q', '--cached', 'beiming/sources/core/path/src/escape').status, 0);
+  fs.rmSync(path.join(crate, 'src', 'escape'));
+  assert.deepEqual(coreSplitSymlinks(root).links, ['beiming/sources/core/path/src/escape'], 'HEAD 树里的符号链接同样要检出');
+  assert.match(coreRenderSplitJob(root).fail ?? '', /符号链接/);
+});
+
+test('coreSplitSymlinks：crate 目录未被跟踪时返回空清单；git 读不到时 Fail-Closed 报错', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-empty-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.equal(spawnSync('git', ['-C', root, 'init', '-q'], { encoding: 'utf8', windowsHide: true }).status, 0);
+  const empty = coreSplitSymlinks(root);
+  assert.deepEqual([empty.ok, empty.links, empty.error], [true, [], null], '未跟踪 crate 时没有符号链接，也不该报错');
+  // 不是 git 仓库：ls-files 失败 → Fail-Closed，不静默放行
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-plain-'));
+  t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
+  const bad = coreSplitSymlinks(plain);
+  assert.equal(bad.ok, false, '读不到 git 清单时必须 Fail-Closed');
+  assert.match(bad.error ?? '', /读不到暂存区/);
 });
