@@ -46,6 +46,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            site/package-lock.json
       - name: Install dependencies (three)
         run: npm ci
       - name: Install site dependencies (gsap)

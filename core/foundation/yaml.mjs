@@ -30,23 +30,48 @@ const INT = /^[-+]?\d+$/;
 const HEX = /^0x[0-9a-fA-F]+$/;
 const NUM = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
 const SEQ_ITEM = /^-(\s|$)/;
+const MAX_DEPTH = 64;
 const WORDS = { null: null, Null: null, NULL: null, '~': null, true: true, True: true, TRUE: true, false: false, False: false, FALSE: false };
 const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', 0: '\0', '\\': '\\', '"': '"', '/': '/' };
 
-const unescapeDouble = (s) => s.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (_, e) => (
-  e[0] === 'u' || e[0] === 'x' ? String.fromCharCode(Number.parseInt(e.slice(1), 16)) : ESCAPES[e] ?? e
-));
+function unescapeDouble(s) {
+  let out = '';
+  for (let k = 0; k < s.length; k++) {
+    if (s[k] !== '\\') { out += s[k]; continue; }
+    const e = s[++k];
+    if (e === undefined) throw new YamlError('双引号字符串以反斜杠结尾');
+    if (e === 'u' || e === 'x') {
+      const count = e === 'u' ? 4 : 2;
+      const digits = s.slice(k + 1, k + 1 + count);
+      if (digits.length !== count || !new RegExp(`^[0-9a-fA-F]{${count}}$`).test(digits)) {
+        throw new YamlError(`非法的 \\${e} 转义`);
+      }
+      out += String.fromCharCode(Number.parseInt(digits, 16));
+      k += count;
+      continue;
+    }
+    if (!Object.hasOwn(ESCAPES, e)) throw new YamlError(`非法的 \\${e} 转义`);
+    out += ESCAPES[e];
+  }
+  return out;
+}
 
 /** 把一段标量文本解析成 JS 值；`failsafe` 下只认字符串（引号转义照常处理）。 */
 function resolveScalar(text, failsafe) {
   const s = text.trim();
-  if (s.length >= 2 && s[0] === '"' && s.at(-1) === '"') return unescapeDouble(s.slice(1, -1));
-  if (s.length >= 2 && s[0] === "'" && s.at(-1) === "'") return s.slice(1, -1).replaceAll("''", "'");
+  if (s[0] === '"' || s[0] === "'") {
+    const quoted = readQuoted(s, 0);
+    if (!quoted || s.slice(quoted[1]).trim() !== '') throw new YamlError('带引号的标量没有闭合或闭合后还有多余内容');
+    return quoted[0][0] === '"' ? unescapeDouble(quoted[0].slice(1, -1)) : quoted[0].slice(1, -1).replaceAll("''", "'");
+  }
   if (s === '') return failsafe ? '' : null;
   if (failsafe) return s;
   if (Object.hasOwn(WORDS, s)) return WORDS[s];
   if (INT.test(s)) return Number.isSafeInteger(Number(s)) ? Number(s) : s;
-  if (HEX.test(s)) return Number.parseInt(s, 16);
+  if (HEX.test(s)) {
+    const value = Number.parseInt(s, 16);
+    return Number.isSafeInteger(value) ? value : s;
+  }
   if (NUM.test(s)) return Number.isFinite(Number(s)) ? Number(s) : s;
   return s;
 }
@@ -57,7 +82,10 @@ function stripComment(s) {
     const c = s[k];
     if (quote) {
       if (c === '\\' && quote === '"') k++;
-      else if (c === quote) quote = null;
+      else if (c === quote) {
+        if (quote === "'" && s[k + 1] === "'") k++;
+        else quote = null;
+      }
       continue;
     }
     if ((c === '"' || c === "'") && (k === 0 || /[\s:,[{-]/.test(s[k - 1]))) quote = c;
@@ -79,7 +107,7 @@ function readQuoted(s, from) {
 }
 /** 拆 `键: 值`。平铺键的冒号必须跟空白或行尾；带引号的键与 JSON 一样，冒号后不要求空白。 */
 function splitKey(s) {
-  if (s === '' || SEQ_ITEM.test(s)) return null;
+  if (s === '' || SEQ_ITEM.test(s) || s[0] === '[' || s[0] === '{') return null;
   if (s[0] === '"' || s[0] === "'") {
     const quoted = readQuoted(s, 0);
     if (!quoted || s[quoted[1]] !== ':') return null;
@@ -97,6 +125,9 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
   let i = 0;
   const fail = (message, at = i) => errors.push(new YamlError(message, at + 1));
   const empty = () => new Scalar(failsafe ? '' : null);
+  const checkDepth = (depth, at = i) => {
+    if (depth > MAX_DEPTH) throw new YamlError(`嵌套深度超过 ${MAX_DEPTH}`, at + 1);
+  };
   /** 下一个有意义的行（跳过空行与整行注释）；块标量内容不走这里。 */
   const peek = (from = i) => {
     for (let j = from; j < total; j++) {
@@ -106,13 +137,17 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
     return -1;
   };
 
-  function parseFlow(s) {
+  function parseFlow(s, depth = 0, at = i) {
     let k = 0;
     const ws = () => { while (k < s.length && /\s/.test(s[k])) k++; };
     const token = (stop) => {
       ws();
-      const quoted = (s[k] === '"' || s[k] === "'") ? readQuoted(s, k) : null;
-      if (quoted) { k = quoted[1]; return quoted[0]; }
+      if (s[k] === '"' || s[k] === "'") {
+        const quoted = readQuoted(s, k);
+        if (!quoted) throw new YamlError('带引号的标量没有闭合', at + 1);
+        k = quoted[1];
+        return quoted[0];
+      }
       const from = k;
       while (k < s.length && !stop.test(s[k])) k++;
       return s.slice(from, k).trim();
@@ -122,33 +157,67 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       for (;;) {
         ws();
         if (s[k] === closer) { k++; return out; }
-        if (k >= s.length) { fail('流式集合没有闭合'); return out; }
+        if (k >= s.length) { fail('流式集合没有闭合', at); return out; }
         out.push(make());
         ws();
         if (s[k] === ',') { k++; continue; }
         if (s[k] === closer) { k++; return out; }
-        fail('流式集合分隔符只能是逗号');
+        fail('流式集合分隔符只能是逗号', at);
         return out;
       }
     };
-    const node = () => {
+    const node = (level) => {
+      checkDepth(level, at);
       ws();
-      if (s[k] === '[') { k++; return new Seq(items(']', node)); }
+      if (s[k] === '[') { k++; return new Seq(items(']', () => node(level + 1))); }
       if (s[k] === '{') {
         k++;
+        const seen = new Set();
         return new YamlMap(items('}', () => {
           const key = token(/[:,\]}]/);
+          const keyNode = new Scalar(resolveScalar(key, failsafe));
+          const name = String(keyNode.value);
+          if (uniqueKeys && seen.has(name)) fail(`重复的键 ${name}`, at);
+          seen.add(name);
           ws();
-          const value = s[k] === ':' ? (k++, node()) : empty();
-          return new Pair(new Scalar(resolveScalar(key, failsafe)), value);
+          const value = s[k] === ':' ? (k++, node(level + 1)) : empty();
+          return new Pair(keyNode, value);
         }));
       }
-      return new Scalar(resolveScalar(token(/[,\]}]/), failsafe));
+      const value = token(/[,\]}]/);
+      if (/^[&*!]/.test(value)) { fail(`不支持锚点、别名与标签：${value}`, at); return empty(); }
+      return new Scalar(resolveScalar(value, failsafe));
     };
-    const out = node();
+    const out = node(depth + 1);
     ws();
-    if (k !== s.length) fail('流式集合之后还有多余内容');
+    if (k !== s.length) fail('流式集合之后还有多余内容', at);
     return out;
+  }
+
+  /** 流式集合可以跨行；只在引号外统计括号，错误始终指向集合起始行。 */
+  function flowClosed(s) {
+    const stack = [];
+    let quote = null;
+    for (let k = 0; k < s.length; k++) {
+      const c = s[k];
+      if (quote) {
+        if (quote === '"' && c === '\\') k++;
+        else if (c === quote) {
+          if (quote === "'" && s[k + 1] === "'") k++;
+          else quote = null;
+        }
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '[' || c === '{') stack.push(c);
+      else if (c === ']' || c === '}') stack.pop();
+    }
+    return stack.length === 0;
+  }
+  function readFlow(first, depth, at) {
+    const parts = [first];
+    while (!flowClosed(parts.join('\n')) && i < total) parts.push(lines[i++]);
+    return parseFlow(parts.join('\n'), depth, at);
   }
 
   function readBlock(header, parentIndent) {
@@ -169,6 +238,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       i++;
     }
     while (body.length && body.at(-1) === null) { body.pop(); trailing++; i--; }
+    if (!body.length && !trailing) return new Scalar('');
     const rows = body.map((row) => row ?? '');
     const out = m[1] === '|' ? rows.join('\n') : rows.reduce((acc, row, k) => (k === 0 ? row
       : row.trim() === '' ? `${acc}\n` : rows[k - 1].trim() === '' ? acc + row : `${acc} ${row}`), '');
@@ -189,19 +259,20 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
     return new Scalar(resolveScalar(parts.join(' '), failsafe));
   }
 
-  function parseValue(rest, ind) {
+  function parseValue(rest, ind, depth) {
+    checkDepth(depth, Math.max(0, i - 1));
     if (rest === '') {
       const j = peek();
-      if (j >= 0 && (indentOf(lines[j]) > ind || (indentOf(lines[j]) === ind && SEQ_ITEM.test(lines[j].trim())))) return (i = j, parseNode(indentOf(lines[j])));
+      if (j >= 0 && (indentOf(lines[j]) > ind || (indentOf(lines[j]) === ind && SEQ_ITEM.test(lines[j].trim())))) return (i = j, parseNode(indentOf(lines[j]), depth + 1));
       return empty();
     }
-    if (/^[&*!]/.test(rest)) { fail(`不支持锚点、别名与标签：${rest}`); return empty(); }
+    if (/^[&*!]/.test(rest)) { fail(`不支持锚点、别名与标签：${rest}`, Math.max(0, i - 1)); return empty(); }
     if (rest[0] === '|' || rest[0] === '>') return readBlock(rest, ind);
-    if (rest[0] === '[' || rest[0] === '{') return parseFlow(rest);
+    if (rest[0] === '[' || rest[0] === '{') return readFlow(rest, depth, Math.max(0, i - 1));
     return parsePlain(rest, ind);
   }
 
-  function parseMap(ind) {
+  function parseMap(ind, depth) {
     const items = [];
     const seen = new Set();
     for (;;) {
@@ -215,12 +286,12 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       const name = String(keyNode.value);
       if (uniqueKeys && seen.has(name)) fail(`重复的键 ${name}`, j);
       seen.add(name);
-      items.push(new Pair(keyNode, parseValue(key.rest, ind)));
+      items.push(new Pair(keyNode, parseValue(key.rest, ind, depth + 1)));
     }
     return new YamlMap(items);
   }
 
-  function parseSeq(ind) {
+  function parseSeq(ind, depth) {
     const items = [];
     for (;;) {
       const j = peek();
@@ -235,23 +306,38 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       if (rest === '') {
         i = j + 1;
         const k = peek();
-        items.push(k >= 0 && indentOf(lines[k]) > ind ? (i = k, parseNode(indentOf(lines[k]))) : empty());
+        items.push(k >= 0 && indentOf(lines[k]) > ind ? (i = k, parseNode(indentOf(lines[k]), depth + 1)) : empty());
+        continue;
+      }
+      if (/^[&*!]/.test(rest)) {
+        fail(`不支持锚点、别名与标签：${rest}`, j);
+        i = j + 1;
+        items.push(empty());
+        continue;
+      }
+      if (rest[0] === '|' || rest[0] === '>') {
+        i = j + 1;
+        items.push(readBlock(rest, ind));
         continue;
       }
       // 把 `- 键: 值` 改写成同列的 `键: 值`，后面的兄弟键就能按同一列继续收。
       lines[j] = ' '.repeat(itemIndent) + rest;
       i = j;
-      items.push(parseNode(itemIndent));
+      items.push(parseNode(itemIndent, depth + 1));
     }
     return new Seq(items);
   }
 
-  function parseNode(ind) {
+  function parseNode(ind, depth = 0) {
+    checkDepth(depth);
     const content = stripComment(lines[i].trim());
-    if (SEQ_ITEM.test(content)) return parseSeq(ind);
-    if (splitKey(content)) return parseMap(ind);
+    if (content[0] === '[' || content[0] === '{') {
+      const at = i++;
+      return readFlow(content, depth, at);
+    }
+    if (SEQ_ITEM.test(content)) return parseSeq(ind, depth + 1);
+    if (splitKey(content)) return parseMap(ind, depth + 1);
     i++;
-    if (content[0] === '[' || content[0] === '{') return parseFlow(content);
     return parsePlain(content, ind);
   }
 

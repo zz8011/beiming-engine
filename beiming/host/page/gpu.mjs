@@ -15,16 +15,23 @@ export const listManagedEntries = () => [...managedPids.values()];
 export const listManagedPids = () => [...managedPids.keys()];
 export const onManagedPidChange = (fn) => { pidListeners.add(fn); return () => { pidListeners.delete(fn); }; };
 
+const PLAYWRIGHT_HINT = '在仓库根运行 npm ci（或 npm run setup），装好锁定版本的 npm 依赖与 headless shell';
+const missingPlaywright = e => e?.code === 'ERR_MODULE_NOT_FOUND' || e?.code === 'MODULE_NOT_FOUND';
+
 async function chromiumLib() {
   try { return (await import('playwright-core')).chromium; }
-  catch (e) { throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci（或 npm run setup），装好锁定版本的 npm 依赖与 headless shell' }); }
+  catch (e) {
+    if (!missingPlaywright(e)) throw e;
+    throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: PLAYWRIGHT_HINT });
+  }
 }
 
 /** playwright-core 是可选依赖：只有真要起浏览器页宿主才用得到，按需同步取；没装就报清楚的安装提示，核心 API 与 compile 不受影响。 */
-export function chromiumExecutablePath() {
-  try { return createRequire(import.meta.url)('playwright-core').chromium.executablePath(); }
+export function chromiumExecutablePath(requireImpl = createRequire(import.meta.url)) {
+  try { return requireImpl('playwright-core').chromium.executablePath(); }
   catch (e) {
-    throw new RenderError('env.playwright-missing', `加载不了可选依赖 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci --include=optional 装好可选依赖' });
+    if (!missingPlaywright(e)) throw e;
+    throw new RenderError('env.playwright-missing', `加载不了可选依赖 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: PLAYWRIGHT_HINT });
   }
 }
 

@@ -50,6 +50,41 @@ test('YAML 1.2 的 JSON 子集：根流式集合与冒号后无空白的引号�
   });
 });
 
+test('根流式集合优先于键拆分，支持带空格 JSON、序列项与跨行格式化 JSON', () => {
+  assert.deepEqual(parse('{a: 1}'), { a: 1 });
+  assert.deepEqual(parse('{"a": 1, "b": 2}'), { a: 1, b: 2 });
+  assert.deepEqual(parse('[{"a": 1}]'), [{ a: 1 }]);
+  assert.deepEqual(parse('- {a: 1}\n- {b: 2}\n'), [{ a: 1 }, { b: 2 }]);
+  assert.deepEqual(parse('{\n  "a": 1,\n  "b": [2, 3]\n}'), { a: 1, b: [2, 3] });
+  assert.deepEqual(parse('verify: {\n  "parity": {"truth": "lab://synthetic/truth"}\n}\n'), {
+    verify: { parity: { truth: 'lab://synthetic/truth' } },
+  });
+});
+
+test('流式映射查重、引号闭合、单引号注释与严格十六进制转义', () => {
+  assert.throws(() => parse('{"a":1,"a":2}'), /重复的键 a/);
+  assert.throws(() => parse('verify: {parity: {truth: first, truth: second}}'), /重复的键 truth/);
+  for (const source of ['truth: "abc', 'truth: "abc\\', 'a: {k: "unterminated}']) {
+    assert.throws(() => parse(source), YamlError, source);
+  }
+  assert.deepEqual(parse("note: 'it''s # not a comment'\n"), { note: "it's # not a comment" });
+  for (const source of ['a: "\\uhello"', 'a: "\\xZZ"']) assert.throws(() => parse(source), YamlError);
+  assert.equal(parse('a: "\\u0041\\x42"').a, 'AB');
+});
+
+test('深度上限、流式与块序列标签拒收、块标量边界和安全十六进制整数', () => {
+  const deepFlow = `${'['.repeat(70)}1${']'.repeat(70)}`;
+  const deepBlock = Array.from({ length: 70 }, (_, n) => `${' '.repeat(n * 2)}a:`).join('\n');
+  assert.throws(() => parse(deepFlow), YamlError);
+  assert.throws(() => parse(deepBlock), YamlError);
+  assert.throws(() => parse('a: [*alias, &anch 1, !!str 2]'), YamlError);
+  assert.throws(() => parse('- *alias\n- !!str 1\n'), YamlError);
+  assert.deepEqual(parse('a: |\nb: 1\n'), { a: '', b: 1 });
+  assert.deepEqual(parse('- |\n  hello\n'), ['hello\n']);
+  const hex = '0x20000000000001';
+  assert.equal(parse(`a: ${hex}`).a, hex);
+});
+
 test('failsafe：标量一律当字符串', () => {
   const doc = parseDocument('a: 1\nb: true\nc:\nd: [1, 2]\n', { schema: 'failsafe', stringKeys: true });
   assert.deepEqual(doc.errors, []);
