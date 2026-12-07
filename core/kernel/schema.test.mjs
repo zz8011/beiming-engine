@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Script } from 'node:vm';
 import { createNamedRng } from './rng.mjs';
 import { defineSchema, schema, SchemaRegistry } from './schema.mjs';
 
@@ -95,11 +96,38 @@ test('exported DSL documents are independent, formats and limits fail closed', (
 
 test('trial short-circuits without 4096 diagnostic limit on large arrays', () => {
   const data = Array(5000).fill(1);
-  assert.ok(compile({ anyOf: [{ type: 'array', items: { type: 'integer' } }, { type: 'string' }] })(data));
-  assert.equal(compile({ anyOf: [{ type: 'string' }, { type: 'object' }] })(data), false);
-  assert.ok(compile({ oneOf: [{ type: 'array', items: { type: 'integer' } }] })(data));
-  assert.ok(compile({ if: { type: 'array' }, then: { items: { type: 'integer' } } })(data));
-  assert.equal(compile({ not: { type: 'array' } })(data), false);
+  const strings = { type: 'array', items: { type: 'string' } };
+  const diagnostic = compile(strings);
+  assert.equal(diagnostic(data), false);
+  assert.equal(diagnostic.errors.at(-1).keyword, 'limit');
+  for (const definition of [
+    { anyOf: [strings, true] }, { oneOf: [strings, true] },
+    { if: strings, then: false, else: true }, { not: strings },
+  ]) {
+    const validate = compile(definition);
+    assert.ok(validate(data));
+    assert.equal(validate.errors, null);
+  }
+});
+
+test('schema-valued dependencies propagate success and failure through every trial applicator', () => {
+  const dependency = { dependencies: { tag: { required: ['id'] } } };
+  for (const [definition, expectsMatch] of [
+    [{ anyOf: [dependency, false] }, true], [{ oneOf: [dependency, true] }, false],
+    [{ not: dependency }, false], [{ if: dependency, then: true, else: false }, true],
+  ]) {
+    const validate = compile(definition);
+    assert.equal(validate({ tag: 1 }), !expectsMatch);
+    assert.equal(validate({ tag: 1, id: 1 }), expectsMatch);
+    assert.equal(validate({}), expectsMatch);
+  }
+});
+
+test('a foreign exception cannot signal a failed trial', () => {
+  const failure = Object.assign(new Error('unreadable value'), { trialFailed: true });
+  const unreadable = { get name() { throw failure; } };
+  const validate = compile({ not: { const: unreadable } });
+  assert.throws(() => validate({ name: 'x' }), error => error === failure);
 });
 
 test('jsonKey distinguishes non-JSON JavaScript values in const, enum and uniqueItems', () => {
@@ -116,6 +144,14 @@ test('jsonKey distinguishes non-JSON JavaScript values in const, enum and unique
   const sym = Symbol('s');
   assert.ok(compile({ const: sym })(sym));
   assert.equal(compile({ const: sym })(Symbol('s')), false);
+  const registered = Symbol.for('x');
+  assert.ok(compile({ const: [registered] })([Symbol.for('x')]));
+  assert.ok(compile({ enum: [{ value: [registered] }] })({ value: [Symbol.for('x')] }));
+  const unique = compile({ uniqueItems: true });
+  assert.ok(unique([[registered], [1]]));
+  assert.equal(unique([[registered], [Symbol.for('x')]]), false);
+  assert.ok(unique([[sym], [Symbol('s')], [Symbol.for('s')]]));
+  assert.equal(unique([{ value: sym }, { value: sym }]), false);
   const fn = () => {};
   assert.ok(compile({ const: fn })(fn));
   assert.equal(compile({ const: fn })(() => {}), false);
@@ -147,9 +183,56 @@ test('propertyNames errors expose schema constraint params', () => {
   assert.equal(constName({ b: 1 }), false);
   assert.equal(constName.errors[0].params.allowedValue, 'a');
   const registry = new SchemaRegistry({ schemas: [{ $id: 'name-rule', pattern: '^[a-z]+$' }] });
-  const ref = registry.compile({ propertyNames: { $ref: 'name-rule' } });
+  const ref = registry.compile({ propertyNames: { $ref: 'name-rule', minLength: 2 } });
   assert.equal(ref({ A: 1 }), false);
   assert.equal(ref.errors[0].params.pattern, '^[a-z]+$');
+  assert.equal(ref.errors[0].params.minLength, 2);
+});
+
+test('propertyNames bounds reference traversal and rejects inherited pointer targets', () => {
+  const registry = new SchemaRegistry({ schemas: [{ $id: 'a', $ref: 'b' }, { $id: 'b', $ref: 'a' }] });
+  const cycle = registry.compile({ propertyNames: { $ref: 'a' } });
+  assert.ok(cycle({}));
+  assert.equal(cycle({ name: 1 }), false);
+  assert.equal(cycle.errors[0].keyword, 'limit');
+  assert.throws(() => compile({ $defs: {}, propertyNames: { $ref: '#/$defs/constructor' } }), /Invalid schema/);
+  for (let index = 0; index <= 64; index++) {
+    registry.addSchema({ $id: `name${index}`, ...(index === 64 ? { const: 'end' } : { $ref: `name${index + 1}` }) });
+  }
+  const deep = registry.compile({ propertyNames: { $ref: 'name0', minLength: 2 } });
+  assert.equal(deep({ x: 1 }), false);
+  assert.deepEqual(deep.errors[0].params, { propertyName: 'x', minLength: 2 });
+});
+
+test('dotted entity names validate 10000 times within 10 ms', t => {
+  const validate = compile({ type: 'string', pattern: '^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$' });
+  for (const name of ['.hero', 'hero.', 'hero..arm', 'hero/arm']) assert.equal(validate(name), false);
+  function batch() {
+    const start = performance.now();
+    let passed = 0;
+    for (let index = 0; index < 10000; index++) if (validate('hero.arm_01')) passed++;
+    const elapsed = performance.now() - start;
+    assert.equal(passed, 10000);
+    return elapsed;
+  }
+  batch();
+  const median = [batch(), batch(), batch()].sort((left, right) => left - right)[1];
+  t.diagnostic(`10000 validations, median ${median.toFixed(3)} ms`);
+  assert.ok(median < 10, `${median} ms`);
+});
+
+test('ambiguous separators use the bounded VM and propagate timeouts through negation', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', (_context, options) => {
+    assert.equal(options.timeout, 100);
+    throw Object.assign(new Error('timed out'), { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' });
+  });
+  const ambiguous = { pattern: '^[a-z_]+(_[a-z_]+)*$' };
+  for (const definition of [ambiguous, { not: ambiguous }]) {
+    const validate = compile(definition);
+    assert.equal(validate('hero_arm'), false);
+    assert.equal(validate.errors[0].keyword, 'limit');
+  }
+  assert.equal(calls.mock.callCount(), 2);
 });
 
 test('ReDoS timeout fails closed directly and under not', () => {

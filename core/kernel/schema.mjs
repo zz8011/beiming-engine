@@ -25,6 +25,7 @@ const stringList = value => Array.isArray(value) && value.every(key => typeof ke
 const expect = (ok, path) => { if (!ok) throw new TypeError(`Invalid schema at ${path}`); };
 const boundedRegex = new Script('expression.test(text)');
 const sharedContext = createContext({ expression: null, text: '' });
+const TRIAL_FAILED = Object.freeze({});
 
 function codePointLength(text) {
   let count = 0;
@@ -76,6 +77,8 @@ function jsonKey(value, depth = 0) {
   if (type === 'undefined') return 'u';
   if (type === 'bigint') return `bi:${value}`;
   if (type === 'symbol') {
+    const regKey = Symbol.keyFor(value);
+    if (regKey !== undefined) return `sym:reg:${JSON.stringify(regKey)}`;
     if (!symbolIds.has(value)) symbolIds.set(value, ++symbolId);
     return `sym:${symbolIds.get(value)}`;
   }
@@ -120,10 +123,23 @@ function multiple(value, divisor) {
   return (left * 10n ** BigInt(Math.max(0, leftScale - rightScale))) % (right * 10n ** BigInt(Math.max(0, rightScale - leftScale))) === 0n;
 }
 
+function linearPattern(source) {
+  const simple = /^(\^)?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\[]+\])+(?:([+*?]|\{\d+(?:,\d*)?\}))?(\$)?$/.exec(source);
+  if (simple) {
+    const [, anchored, quantifier, end] = simple;
+    return Boolean(anchored || !quantifier || (!end && quantifier.length === 1));
+  }
+  const segments = /^\^(\[[A-Za-z0-9_-]+\])\+\((?:\?:)?(\\\.|[/:_-])(\[[A-Za-z0-9_-]+\])\+\)\*\$$/.exec(source);
+  if (!segments) return false;
+  const [, first, delimiter, repeated] = segments;
+  const separator = delimiter.at(-1);
+  return !new RegExp(first, 'u').test(separator) && !new RegExp(repeated, 'u').test(separator);
+}
+
 function matcher(source, path) {
   expect(typeof source === 'string' && source.length <= 2048, path);
   const expression = new RegExp(source, 'u');
-  if (/^\^?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\]+\])+(?:[+*?]|\{\d+(?:,\d*)?\})?\$?$/.test(source)) {
+  if (linearPattern(source)) {
     return text => expression.test(text);
   }
   return text => {
@@ -185,23 +201,32 @@ export class SchemaRegistry {
     const cache = new Map();
     const strictNumbers = this.#strictNumbers;
 
-    function propertyNameParams(schemaNode, baseUri) {
-      if (typeof schemaNode === 'boolean') return {};
-      if (schemaNode?.$ref) {
-        const target = new URL(schemaNode.$ref, baseUri);
-        const fragment = decodeURIComponent(target.hash.slice(1));
-        target.hash = '';
-        let dest = target.href === root ? document : documents.get(target.href);
-        if (dest != null && (!fragment || fragment.startsWith('/'))) {
-          for (const token of fragment ? fragment.slice(1).split('/') : []) {
-            const prop = token.replaceAll('~1', '/').replaceAll('~0', '~');
-            dest = dest?.[prop];
-          }
-          return propertyNameParams(dest, target.href);
-        }
-        return {};
+    function resolveRef(ref, baseUri, where) {
+      expect(typeof ref === 'string', where);
+      const target = new URL(ref, baseUri);
+      const fragment = decodeURIComponent(target.hash.slice(1));
+      target.hash = '';
+      let dest = target.href === root ? document : documents.get(target.href);
+      expect(dest !== undefined && (!fragment || fragment.startsWith('/')), where);
+      for (const token of fragment ? fragment.slice(1).split('/') : []) {
+        const prop = token.replaceAll('~1', '/').replaceAll('~0', '~');
+        expect(dest != null && Object.hasOwn(dest, prop), where);
+        dest = dest[prop];
       }
+      return { dest, uri: target.href, path: '#' + fragment };
+    }
+
+    function propertyNameParams(schemaNode, baseUri, seen = new Set(), depth = 0) {
       const params = {};
+      if (typeof schemaNode === 'boolean') return params;
+      if (depth < 64 && Object.hasOwn(schemaNode, '$ref')) {
+        const { dest, uri, path } = resolveRef(schemaNode.$ref, baseUri, 'propertyNames/$ref');
+        const key = uri + path;
+        if (!seen.has(key)) {
+          seen.add(key);
+          Object.assign(params, propertyNameParams(dest, uri, seen, depth + 1));
+        }
+      }
       if (Object.hasOwn(schemaNode, 'pattern')) params.pattern = schemaNode.pattern;
       if (Object.hasOwn(schemaNode, 'minLength')) params.minLength = schemaNode.minLength;
       if (Object.hasOwn(schemaNode, 'maxLength')) params.maxLength = schemaNode.maxLength;
@@ -219,14 +244,14 @@ export class SchemaRegistry {
         if (level > 256 || ++state.visits > 2000000) throw new RangeError('schema validation limit exceeded');
         const start = errors?.length ?? 0;
         const fail = (keyword, message, params = {}) => {
-          if (errors === null) throw { trialFailed: true };
+          if (errors === null) throw TRIAL_FAILED;
           if (errors.length >= 4096) throw new RangeError('schema diagnostic limit exceeded');
           errors.push({ keyword, message, params, instancePath: at, schemaPath: pointer(path, keyword) });
         };
         try {
           for (const rule of rules) rule(value, at, state, errors, level + 1, fail);
         } catch (error) {
-          if (error?.trialFailed) return false;
+          if (error === TRIAL_FAILED) return false;
           throw error;
         }
         return start === (errors?.length ?? 0);
@@ -285,20 +310,10 @@ export class SchemaRegistry {
             if (typeof value === 'string' && !matches(value)) fail(key, `must match pattern "${arg}"`, { pattern: arg });
           });
         } else if (key === '$ref') {
-          expect(typeof arg === 'string', where);
-          const target = new URL(arg, uri);
-          const fragment = decodeURIComponent(target.hash.slice(1));
-          target.hash = '';
-          let dest = target.href === root ? document : documents.get(target.href);
-          expect(dest !== undefined && (!fragment || fragment.startsWith('/')), where);
-          for (const token of fragment ? fragment.slice(1).split('/') : []) {
-            const prop = token.replaceAll('~1', '/').replaceAll('~0', '~');
-            expect(dest != null && Object.hasOwn(dest, prop), where);
-            dest = dest[prop];
-          }
-          const resolved = build(dest, target.href, '#' + fragment, depth + 1);
+          const target = resolveRef(arg, uri, where);
+          const resolved = build(target.dest, target.uri, target.path, depth + 1);
           rules.push((value, at, state, errors, level) => {
-            if (!resolved(value, at, state, errors, level) && errors === null) throw { trialFailed: true };
+            if (!resolved(value, at, state, errors, level) && errors === null) throw TRIAL_FAILED;
           });
         } else if (key === 'dependentRequired' || key === 'dependencies') {
           expect(object(arg), where);
@@ -306,7 +321,7 @@ export class SchemaRegistry {
             if (key === 'dependencies' && !Array.isArray(dep)) {
               const validate = child(key, dep, prop);
               rules.push((value, at, state, errors, level) => {
-                if (object(value) && Object.hasOwn(value, prop)) validate(value, at, state, errors, level);
+                if (object(value) && Object.hasOwn(value, prop) && !validate(value, at, state, errors, level) && errors === null) throw TRIAL_FAILED;
               });
             } else {
               expect(stringList(dep), where);
@@ -324,7 +339,7 @@ export class SchemaRegistry {
       rules.push((value, at, state, errors, level, fail) => {
         const run = (validate, item, location) => {
           const ok = validate(item, location, state, errors, level);
-          if (errors === null && !ok) throw { trialFailed: true };
+          if (errors === null && !ok) throw TRIAL_FAILED;
         };
         const trial = (validate, item) => validate(item, at, state, null, level);
         const size = (length, min, max) => {

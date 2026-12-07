@@ -14,11 +14,19 @@ test('dataValidators loads validators for data params of a registered card', () 
   assert.equal(typeof validate, 'function');
 });
 
-test('dataValidators reuses the cached SchemaRegistry instance across calls', () => {
+test('dataValidators reuses compiled functions across equivalent registered cards', () => {
   const first = dataValidators(card);
-  const second = dataValidators(card);
-  assert.equal(first.length, second.length);
-  for (let i = 0; i < first.length; i++) assert.equal(first[i][0], second[i][0]);
+  const second = dataValidators(structuredClone(card));
+  assert.strictEqual(first[0][1], second[0][1]);
+  first[0].pop();
+  assert.strictEqual(dataValidators(card)[0][1], second[0][1]);
+});
+
+test('unknown card IDs are rejected without inserting cache entries', t => {
+  const id = 'assembly.missing';
+  const set = t.mock.method(Map.prototype, 'set');
+  assert.throws(() => dataValidators({ ...card, id }), /找不到/);
+  assert.ok(set.mock.calls.every(call => call.arguments[0] !== id));
 });
 
 test('dataValidators rejects unregistered schema names', () => {
