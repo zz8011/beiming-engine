@@ -67,7 +67,9 @@ test('EXP-PR18-P2-1(b)：自定义原型与非法原型链一律拒收', () => {
 });
 
 test('EXP-PR18-P2-1(b)：稀疏数组、多余属性与循环引用一律拒收', () => {
-  const sparse = [1, , 3];
+  const sparse = new Array(3);
+  sparse[0] = 1;
+  sparse[2] = 3;
   assert.throws(() => assertNoTraps(sparse, 'v'), isBad);
   const extra = [1, 2, 3];
   extra.leak = 'x';
