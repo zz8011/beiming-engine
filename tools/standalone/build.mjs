@@ -673,6 +673,17 @@ export function verifyAssetIntegrity(data, expected, label) {
 const offlinePolicy = "default-src 'none'; script-src data: 'unsafe-inline'; style-src data: 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src data:; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
 const policyMeta = `<meta http-equiv="Content-Security-Policy" content="${offlinePolicy}">`;
 
+const isRefreshMeta = tag => tag.name === 'meta' && tag.attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh';
+
+/**
+ * 删除中间标签会把两侧字节拼成新标签（例如 `<<meta …>script src="https://…">` 变成一个外链 <script>），
+ * 所以改写后的文档必须重新完整核对；这里只做「残余 refresh 归零」这一项，让它先于 charset 判定，
+ * 拼接出来的 refresh 无论 url 是外链还是 data: 一律按离线契约拒收，而不是误报成编码错误。
+ */
+function assertNoResidualRefresh(tags) {
+  if (tags.some(isRefreshMeta)) throw new CliError('contract.offline', '离线包禁止 meta refresh 跳转（含拼接产生的新标签）');
+}
+
 function secureDocument(html, tags) {
   function charsetEnd(document, tokens) {
     const charset = tokens.find(t => t.name === 'meta' && t.attrs.get('charset')?.toLowerCase() === 'utf-8');
@@ -683,7 +694,7 @@ function secureDocument(html, tags) {
   }
   let removedRefresh = false;
   for (const tag of tags.toReversed()) {
-    if (tag.name !== 'meta' || tag.attrs.get('http-equiv')?.trim().toLowerCase() !== 'refresh') continue;
+    if (!isRefreshMeta(tag)) continue;
     if (tag.attrs.has('charset')) throw new CliError('contract.offline', '禁止将 meta charset 与 http-equiv=refresh 合并');
     const value = tag.attrs.get('content')?.trim() ?? '';
     if (/^\d*(?:\.\d+)?$/.test(value)) continue;
@@ -693,7 +704,7 @@ function secureDocument(html, tags) {
     html = html.slice(0, tag.start) + html.slice(tag.end);
     removedRefresh = true;
   }
-  const end = charsetEnd(html, removedRefresh ? scanHtmlTags(html) : tags);
+  const end = charsetEnd(html, removedRefresh ? assertNoResidualRefreshThen(html) : tags);
   const finalHtml = html.startsWith(policyMeta, end) ? html : html.slice(0, end) + policyMeta + html.slice(end);
   const finalTags = scanHtmlTags(finalHtml);
   const finalEnd = charsetEnd(finalHtml, finalTags);
@@ -702,6 +713,31 @@ function secureDocument(html, tags) {
     throw new CliError('contract.offline', '离线 HTML 缺少紧随 UTF-8 声明的内容安全策略');
   }
   return finalHtml;
+}
+
+/** 改写后的文档先重新扫一遍标签，残余 refresh 归零后才允许继续做编码与策略判定。 */
+function assertNoResidualRefreshThen(html) {
+  const rewritten = scanHtmlTags(html);
+  assertNoResidualRefresh(rewritten);
+  return rewritten;
+}
+
+/**
+ * 终极不可变审计：finalHtml 落盘前唯一的一次完整核对，通过后不再改动任何字节。
+ * 覆盖拼接产生的新 <script>/<link>/<img>/<style>/<a>、data:video/mp4 禁令与残余 refresh。
+ */
+async function auditFinalDocument(html, tags, file) {
+  assertNoResidualRefresh(tags);
+  const charset = tags.find(t => t.name === 'meta' && t.attrs.get('charset')?.toLowerCase() === 'utf-8' &&
+    Buffer.byteLength(html.slice(0, t.tagEnd)) <= 1024);
+  if (!charset?.preamble) {
+    throw new CliError('contract.encoding', '离线 HTML 开头的 head 中须有完整的 UTF-8 声明（前 1024 字节）');
+  }
+  if (!tags.some(t => t.name === 'meta' && t.attrs.get('http-equiv')?.trim().toLowerCase() === 'content-security-policy' &&
+      t.attrs.get('content') === offlinePolicy)) {
+    throw new CliError('contract.offline', '离线 HTML 缺少内容安全策略');
+  }
+  await auditHtmlOffline(html, file, tags);
 }
 
 async function pack(root) {
@@ -791,7 +827,10 @@ async function pack(root) {
     const output = await fs.readFile(candidate, 'utf8');
     const tags = scanHtmlTags(output);
     await auditHtmlOffline(output, path.join(root, 'index.html'), tags);
+    // 全部改写在此结束：finalHtml 之后不再有任何字节改动，落盘内容与终极审计的字节逐字节一致。
     const html = secureDocument(output, tags);
+    const finalTags = scanHtmlTags(html);
+    await auditFinalDocument(html, finalTags, path.join(root, 'index.html'));
     await fs.writeFile(candidate, html);
     checkEmbedded(html, embedded);
     const bytes=Buffer.byteLength(html); if(bytes>5500000) throw new CliError('contract.size',`超过 5.5 MB 硬顶，文件 ${bytes} B`);

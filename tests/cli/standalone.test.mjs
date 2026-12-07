@@ -958,6 +958,41 @@ test('删除纯文本 refresh 后在实际 charset 后插入 CSP', t => {
   }
 });
 
+test('PR20-R7-P1-1：删除合法 data:text/plain refresh 后拼接出的新标签必须被终极审计拒收', t => {
+  const dir = makeFixture(t);
+  const index = path.join(dir, 'index.html');
+  const legit = '<meta http-equiv="refresh" content="0;url=data:text/plain,ok">';
+  for (const spliced of [
+    `meta http-equiv="refresh" content="0;url=https://example.invalid/spliced">`,
+    'script src="https://example.invalid/x.js"></script>',
+    'script>import("https://example.invalid/x.js")</script>',
+    'img src="https://example.invalid/x.png">',
+    'style>@import "https://example.invalid/x.css";</style>',
+    'a href="https://example.invalid/">x</a>',
+  ]) {
+    fs.writeFileSync(index, pageWith(`<${legit}${spliced}`));
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+  fs.writeFileSync(index, pageWith(`data:video${legit}/mp4`));
+  assertBuildError(dir, 4, 'contract.offline');
+});
+
+test(`${suite} | CSS 字符串内续行与十六进制转义续行按解码后的地址审计`, t => {
+  const dir = makeFixture(t);
+  const index = path.join(dir, 'index.html');
+  const continuation = '\\\n';
+  for (const css of [
+    `body{background:url("ht${continuation}tps://example.invalid/a.png")}`,
+    `body{background:\\75${continuation}rl(https://example.invalid/a.png)}`,
+  ]) {
+    fs.writeFileSync(index, pageWith(`<style>${css}</style>`));
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+  const allowed = `body{background:url("data:image/pn${continuation}g;base64,AA==")}`;
+  fs.writeFileSync(index, pageWith(`<style>${allowed}</style>`));
+  assert.ok(packedHtml(dir).includes(allowed));
+});
+
 test('页内链接和文本属性的单次实体解码', t => {
   const dir = makeFixture(t);
   const index = path.join(dir, 'index.html');
