@@ -7,7 +7,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url)), NO_ARG = Symbol('no-a
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v), isNum = (v) => typeof v === 'number' && Number.isFinite(v), isIntGe = (v, min) => isNum(v) && Number.isInteger(v) && v >= min;
 const fmt = (v) => (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string' ? String(v) : types.isProxy(v) ? '[Proxy]' : Array.isArray(v) ? '[Array]' : typeof v === 'object' ? '[Object]' : `[${typeof v}]`);
 const getAt = (obj, p) => p.split('.').reduce((c, k) => (isObj(c) && Object.hasOwn(c, k) ? c[k] : undefined), obj);
-export const RASTER_GATES = freeze(JSON.parse(fs.readFileSync(path.join(HERE, 'raster-gate.json'), 'utf8'))), DEFAULT_M4_GATES = freeze(JSON.parse(fs.readFileSync(path.join(HERE, '../bench/questions/level-4/gates-m4.json'), 'utf8')));
+export const RASTER_GATES = freeze(JSON.parse(fs.readFileSync(path.join(HERE, 'raster-gate.json'), 'utf8'))), DEFAULT_M4_GATES = freeze(JSON.parse(fs.readFileSync(path.join(HERE, 'gates-m4.json'), 'utf8')));
 function snapshot(val, seen = new WeakSet(), p = '$', depth = 0) {
   if (depth > 32) return { ok: false, error: `${p} 嵌套深度超过上限 32` };
   if (val === null || val === undefined || typeof val === 'number' || typeof val === 'boolean' || typeof val === 'string') return { ok: true, value: val };

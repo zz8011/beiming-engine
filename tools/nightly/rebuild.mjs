@@ -2,12 +2,10 @@
 // 夜间加锁重建与串行流水线核验入口（tools/nightly/rebuild.mjs）：
 // 1. 终渲探针：启动真实页面宿主（beiming/host/page/host.mjs），对仓库带锁基准探针样片执行两次独立完整渲染，
 //    调用 beiming/verify/controllability.mjs 的 runRebuildTest 逐帧逐位核对哈希；
-// 2. 已发布作品基线/全量重建：读取 beiming/sources/legacy-page/baselines/published-baselines.json（beiming-10s / chendu / du），
-//    在 Mac 上执行逐字节哈希校验，在 Linux Vulkan / RTX 5090 上同时执行同机 2 遍逐字节哈希与标定跨后端容差门校验；
-// 3. 2 小时预算、真截止时间与次日轮跑一半治理：向各阶段与渲染循环传递统一 deadlineMs（留出红灯报告落盘余量），
-//    支持读取上次实测耗时（--prev-report 或输出目录历史报告）自动触发 alternate-half-nightly 奇偶日轮跑一半；
-// 4. 串行流水线报告与看板可控栏接入：5 阶段阻断属性写死于定义、禁止外部覆盖与重复 ID，输出全量路径脱敏的 JSON + Markdown
-//    报告、controllability.jsonl 与 board-controllability.json；--board-out 指向已有完整看板时仅无损合并或拒覆，绝不破坏原数据。
+// 2. 2 小时预算、真截止时间与探针-only 治理：向各阶段与渲染循环传递统一 deadlineMs（留出红灯报告落盘余量），
+//    支持读取上次实测耗时（--prev-report 或输出目录历史报告）写入跨夜预算状态；
+// 3. 串行流水线报告：3 阶段阻断属性写死于定义、禁止外部覆盖与重复 ID，输出全量路径脱敏的 JSON + Markdown
+//    报告、controllability.jsonl 与 board-controllability.json（看板目录发布与接管记录随 bench 收敛一并下线）。
 // 无头浏览器缺失或无法启动时直接 exit 3（保留已完成阶段真实状态）；锁/哈希/容差/预算/阻断阶段失败时 exit 1，绝不假绿。
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,15 +16,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commandEnvelope, isMain, scanArgv } from '../lib/cli.mjs';
 import { CONTENT_RULES } from '../compliance/lib/patterns.mjs';
 import { readFilmDocument } from '../lib/film-json.mjs';
-import {
-  DEFAULT_BASELINES_FILE,
-  DEFAULT_NIGHTLY_MAX_WALL_SEC,
-  isCalendarDate,
-  loadPublishedBaselines,
-  planNightlyWorkSchedule,
-  resolveBackendProfile,
-  runPublishedWorksRebuild,
-} from './published.mjs';
 import {
   DAY_TYPE_PLANS,
   buildGovernanceSnapshot,
@@ -51,6 +40,86 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
 export const NIGHTLY_REBUILD_FORMAT = 'nightly-rebuild-report/0.1';
 export const DEFAULT_FRAMES = 6;
+export const DEFAULT_NIGHTLY_MAX_WALL_SEC = 7200;
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** 校验 YYYY-MM-DD 日历日期合法性（不依赖 Date 解析与时区偏移）。 */
+export function isCalendarDate(value) {
+  if (typeof value !== 'string') return false;
+  const m = DATE_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
+}
+
+/** 按运行平台与显式覆盖参数解析当前后端口径。 */
+export function resolveBackendProfile(backend = 'auto', env = { platform: process.platform, arch: process.arch }) {
+  if (backend === 'mac-metal' || backend === 'linux-vulkan-5090') return backend;
+  if (backend !== 'auto') {
+    throw Object.assign(new RangeError(`backend 只能是 auto、mac-metal 或 linux-vulkan-5090，收到 ${String(backend)}`), {
+      code: 'usage.invalid-backend',
+      exitCode: 2,
+    });
+  }
+  if (env.platform === 'darwin') return 'mac-metal';
+  if (env.platform === 'linux') return 'linux-vulkan-5090';
+  return 'mac-metal';
+}
+
+/** 判定字符串是否含本机绝对路径、家目录、盘符或 UNC 路径（原 beiming/bench/publish.mjs 的同名门禁）。 */
+function hasLocalPath(value) {
+  const plain = value.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  return /file:\/|~[\\/]|(?<![a-z0-9])[a-z]:[\\/]|\\\\[^\\/\s]+[\\/][^\\/\s]+/i.test(plain)
+    || /(?<![\p{L}\p{N}_.])(?<!https?:\/)\/(?:Users|home|tmp|var|private|etc|opt|Volumes|mnt|root|usr|proc|dev|bin|sbin|lib|Library|System|Applications)(?:[\\/]|$)/iu.test(plain);
+}
+
+/** 校验目录中的目标必须是普通文件（禁符号链接与目录），返回已存在的名字列表。 */
+function listRegularTargets(dir, names, onInvalidTarget) {
+  return names.filter((name) => {
+    const st = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+    if (st && (st.isSymbolicLink() || !st.isFile())) {
+      onInvalidTarget(name);
+    }
+    return Boolean(st);
+  });
+}
+
+/** 多文件原子发布：暂存目录写全量 → 逐个 rename 换入，失败逆序回滚并清理暂存目录。 */
+function publishFilesAtomic(dir, names, contentsByName, { prefix = '.publish-', existing = null, onInvalidTarget } = {}) {
+  const prevExisting = existing ?? listRegularTargets(dir, names, onInvalidTarget ?? ((name) => {
+    throw new TypeError(`输出目标 ${name} 必须是普通文件`);
+  }));
+  const staging = fs.mkdtempSync(path.join(dir, prefix));
+  const replaced = [];
+  try {
+    for (const name of prevExisting) {
+      fs.copyFileSync(path.join(dir, name), path.join(staging, `${name}.old`));
+    }
+    for (const name of names) {
+      fs.writeFileSync(path.join(staging, name), contentsByName[name], 'utf8');
+    }
+    for (const name of names) {
+      fs.renameSync(path.join(staging, name), path.join(dir, name));
+      replaced.push(name);
+    }
+  } catch (error) {
+    for (const name of replaced.reverse()) {
+      try {
+        if (prevExisting.includes(name)) fs.renameSync(path.join(staging, `${name}.old`), path.join(dir, name));
+        else fs.unlinkSync(path.join(dir, name));
+      } catch { /* 回滚尽力而为，不覆盖原始异常 */ }
+    }
+    throw error;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
 
 const HELP = `北冥夜间加锁重建与串行流水线核验入口
 
@@ -59,28 +128,14 @@ const HELP = `北冥夜间加锁重建与串行流水线核验入口
 选项：
   --out <目录>                  输出结构化重建报告的目录（默认 out/nightly-rebuild）
   --frames <N>                  探针样片抽检或完整渲染的总帧数（正整数，默认 6；最大为样片总帧数 107）
-  --date <YYYY-MM-DD>           夜间作业日历日期（用于奇偶日轮跑一半调度与看板日期，默认 UTC 当天）
-  --split-half                  强制启用 alternate-half-nightly 奇偶日轮跑一半策略
-  --no-split-half               强制禁用轮跑一半（即使预估耗时超 2 小时）
-  --max-wall-sec <秒>           覆盖夜间预算上限（正数，默认读取基线 nightlyBudget.maxWallSec=7200）
-  --prev-report <文件>          指定上一次夜间报告或 controllability.jsonl，读取实测耗时驱动次日轮跑调度
-  --published                   显式开启已发布作品基线/容差重建（无参旧入口默认仅跑探针 legacy-probe）
-  --published-mode <模式>       已发布作品渲染范围：keyframes（默认，关键帧）| full（全量帧）
-  --published-2x                已发布作品强制执行同机 2 遍独立渲染逐字节一致校验
+  --date <YYYY-MM-DD>           夜间作业日历日期（用于跨夜预算状态与看板日期，默认 UTC 当天）
+  --max-wall-sec <秒>           覆盖夜间预算上限（正数，默认 7200）
+  --prev-report <文件>          指定上一次夜间报告或 controllability.jsonl，读取实测耗时写入跨夜预算状态
   --backend <口径>              后端口径：auto（默认）| mac-metal | linux-vulkan-5090
-  --works <列表>                限定已发布作品（逗号分隔，如 beiming-10s,du）
-  --baselines <文件>            指定 published-baselines.json 路径
-  --reference-dir <目录>        跨后端实算参考帧 PNG 目录（<作品>/<帧号>.png，先核验 Mac RGB8 SHA-256）
-  --probe-only                  仅跑加锁探针样片重建，跳过已发布作品核验
   --stage-results <文件>        注入上游串行阶段结果 JSON（进入完整流水线模式，阻断属性固定且拒缺项/重复）
-  --run-pipeline                进入完整流水线模式，按串行顺序执行 5 阶段（集成测试→小卷→终渲→作品重建→实验室汇总）
+  --run-pipeline                进入完整流水线模式，按串行顺序执行 3 阶段（集成测试→终渲→实验室汇总）
   --governance                  自动采集当日（--date UTC 全日）治理遥测（git 非合并提交与看板历史）并写入报告与看板
   --governance-input <文件>     注入治理输入 JSON（契约变更明细、日预算实耗、打回率样本等，可与 --governance 组合补齐未填项）
-  --board-out <目录>            写入独立夜跑看板，或对同日已有完整看板执行无损可控栏合并（跨日完整看板拒覆）
-  --takeover-record <文件>      同日合并含硬表面接管面板的看板时提供可信接管记录（takeover-record/0.1）
-  --takeover-expected-digest <摘要>  接管记录的发布方可信 sha256 摘要（生产必填）
-  --takeover-expected-commit <提交>  接管记录对应的发布提交号（生产必填）
-  --takeover-allow-untrusted-offline  显式允许无双钉值的离线接管演练记录
   --json                        标准输出打印 JSON 报告
   --help, -h                    打印本帮助信息
 
@@ -735,6 +790,8 @@ const GOVERNANCE_COMPLIANCE_RULES = CONTENT_RULES.filter((r) => r.id !== 'comp.f
 const GOVERNANCE_PRE_REDACT_RULES = GOVERNANCE_COMPLIANCE_RULES.filter((r) => r.id !== 'comp.local-paths');
 // eslint-disable-next-line no-control-regex
 const GOVERNANCE_CTRL_RE = /[\u0000-\u001F\u007F]/;
+// 裸 SHA-256 摘要不得进入公开治理快照（原 beiming/bench/publish.mjs 的 inspectRawJsonLeaks 门禁，随 bench 收敛移入本地）
+const BARE_SHA256_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])/;
 // eslint-disable-next-line no-control-regex
 const GOVERNANCE_CTRL_GLOBAL_RE = /[\u0000-\u001F\u007F]+/g;
 const LOOPBACK_URL_RE = /https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?![a-z0-9.-])/i;
@@ -763,7 +820,7 @@ function scanGovernanceTextViews(val, rules) {
   }
 }
 
-function assertPublicGovernanceSnapshot(snapshot, { date, boardMod, hasLocalPath, inspectRawJsonLeaks, rawSnapshot = null }) {
+function assertPublicGovernanceSnapshot(snapshot, { hasLocalPath, rawSnapshot = null }) {
   if (rawSnapshot !== null) {
     const walkRaw = (val) => {
       if (typeof val === 'string') {
@@ -796,6 +853,12 @@ function assertPublicGovernanceSnapshot(snapshot, { date, boardMod, hasLocalPath
           exitCode: 2,
         });
       }
+      if (BARE_SHA256_RE.test(val)) {
+        throw Object.assign(new Error('治理快照含有裸 SHA-256 摘要，已拒绝写入报告'), {
+          code: 'usage.invalid-governance-input',
+          exitCode: 2,
+        });
+      }
       scanGovernanceTextViews(val, GOVERNANCE_COMPLIANCE_RULES);
       return;
     }
@@ -810,97 +873,6 @@ function assertPublicGovernanceSnapshot(snapshot, { date, boardMod, hasLocalPath
     }
   };
   walk(snapshot);
-  const { overflow, leaks } = inspectRawJsonLeaks(JSON.stringify(snapshot));
-  if (overflow) {
-    throw Object.assign(new Error('治理快照含有超长词元，无法完成公开内容扫描'), {
-      code: 'usage.invalid-governance-input',
-      exitCode: 2,
-    });
-  }
-  if (leaks.length > 0) {
-    throw Object.assign(
-      new Error(`治理快照含有非公开内容（${leaks.slice(0, 4).map((l) => l.code).join('、')}），已拒绝写入报告`),
-      { code: 'usage.invalid-governance-input', exitCode: 2 },
-    );
-  }
-  try {
-    boardMod.buildBoard({ asOf: date, governance: toBoardGovernanceInput(snapshot) });
-  } catch (e) {
-    throw Object.assign(new Error(`治理快照未通过看板公开校验：${redactGovernanceText(e?.message ?? '格式无效')}`), {
-      code: 'usage.invalid-governance-input',
-      exitCode: 2,
-    });
-  }
-}
-
-function readBoardHistoryForGovernance(boardOutDir, date, boardMod, { filterFuture = true } = {}) {
-  const historyFile = path.join(path.resolve(boardOutDir), 'history.json');
-  let st;
-  try {
-    st = fs.lstatSync(historyFile);
-  } catch (e) {
-    if (e?.code === 'ENOENT') return { rows: [], status: 'missing-file' };
-    throw Object.assign(new Error(`无法检查看板历史文件（${e?.code ?? e?.name ?? 'error'}）`), {
-      code: 'usage.invalid-governance-history',
-      exitCode: 2,
-    });
-  }
-  if (!st.isFile()) {
-    throw Object.assign(new Error('看板历史文件 history.json 必须是普通文件'), {
-      code: 'usage.invalid-governance-history',
-      exitCode: 2,
-    });
-  }
-  let raw;
-  try {
-    raw = fs.readFileSync(historyFile, 'utf8');
-  } catch (e) {
-    throw Object.assign(new Error(`无法读取看板历史文件（${e?.code ?? e?.name ?? 'error'}）`), {
-      code: 'usage.invalid-governance-history',
-      exitCode: 2,
-    });
-  }
-  let duplicateKeys;
-  let parsed;
-  try {
-    duplicateKeys = hasDuplicateJsonKeys(raw);
-    if (!duplicateKeys) parsed = JSON.parse(raw);
-  } catch (e) {
-    throw Object.assign(new Error(`看板历史文件 history.json 不是合法 JSON（${e.name}）`), {
-      code: 'usage.invalid-governance-history',
-      exitCode: 2,
-    });
-  }
-  if (duplicateKeys) {
-    throw Object.assign(new Error('看板历史文件 history.json 含有重复键'), {
-      code: 'usage.invalid-governance-history',
-      exitCode: 2,
-    });
-  }
-  try {
-    // 与看板发布路径共用完整 history 校验（含 passRateByLevel、计数、校准记录与泄露检查）
-    boardMod.buildBoard({ asOf: date, history: parsed });
-    const rows = governanceFields(parsed, null, true).map((row) => governanceFields(row));
-    let prevAsOf = '';
-    for (const row of rows) {
-      if (typeof row.asOf !== 'string' || !isCalendarDate(row.asOf)) {
-        throw new TypeError('看板历史条目缺少合法的 YYYY-MM-DD asOf 日期');
-      }
-      if (prevAsOf && row.asOf <= prevAsOf) {
-        throw new TypeError('看板历史日期必须严格升序且不重复');
-      }
-      prevAsOf = row.asOf;
-    }
-    if (rows.length === 0) return { rows: [], status: 'empty-file' };
-    const filtered = filterFuture ? rows.filter((row) => row.asOf <= date) : rows;
-    if (filtered.length === 0) return { rows: [], status: 'none-as-of-date' };
-    return { rows: filtered, status: 'loaded' };
-  } catch (e) {
-    throw Object.assign(new Error(`看板历史文件 history.json 无效：${redactGovernanceText(e.message)}`), {
-      code: 'usage.invalid-governance-history',
-      exitCode: 2,
-    });
-  }
 }
 
 function resolveNightlyGovernance({
@@ -908,13 +880,9 @@ function resolveNightlyGovernance({
   governanceInput,
   collectGovernance,
   date,
-  boardOutDir,
-  boardHistory,
   repoRoot,
   readGitCommits,
-  boardMod,
   hasLocalPath,
-  inspectRawJsonLeaks,
 }) {
   if (collectGovernance !== undefined && typeof collectGovernance !== 'boolean') {
     throw Object.assign(new TypeError('collectGovernance 必须是布尔值'), {
@@ -933,7 +901,7 @@ function resolveNightlyGovernance({
     return undefined;
   }
 
-  const publicCheckCtx = { date, boardMod, hasLocalPath, inspectRawJsonLeaks };
+  const publicCheckCtx = { hasLocalPath };
 
   if (governance !== undefined) {
     let clean;
@@ -977,21 +945,6 @@ function resolveNightlyGovernance({
   // 与文件来源保持一致：显式注入的 historyRows 也按采集日 date 截断，不把晚于采集日的未来记录计入观测
   if (Object.hasOwn(merged, 'historyRows') && Array.isArray(merged.historyRows)) {
     merged.historyRows = merged.historyRows.filter((row) => typeof row?.asOf === 'string' && row.asOf <= date);
-  }
-
-  if (wantCollect && !Object.hasOwn(baseInput, 'historyRows') && boardOutDir) {
-    merged.historyRows = boardHistory ?? [];
-    try {
-      buildGovernanceSnapshot({
-        historyRows: merged.historyRows,
-        ...(Object.hasOwn(baseInput, 'windowDays') ? { windowDays: baseInput.windowDays } : {}),
-      });
-    } catch (e) {
-      throw Object.assign(new Error(`看板历史文件 history.json 无效：${redactGovernanceText(e.message)}`), {
-        code: 'usage.invalid-governance-history',
-        exitCode: 2,
-      });
-    }
   }
 
   if (wantCollect && !Object.hasOwn(baseInput, 'commits')) {
@@ -1214,12 +1167,9 @@ async function runSerialCommandStage(stageId, { stageRunners, repoRoot, deadline
     }
   }
 
-  const commandArgs = stageId === 'integration-tests'
-    ? [path.join(repoRoot, 'tools/run-tests.mjs'), '--json']
-    : [path.join(repoRoot, 'beiming/bench/exam.mjs'), '--json'];
-  const displayCmd = stageId === 'integration-tests'
-    ? 'node tools/run-tests.mjs --json'
-    : 'node beiming/bench/exam.mjs --json';
+  // 流水线里唯一由外部命令真实执行的阶段：全量集成测试（其余阶段由本进程内建）
+  const commandArgs = [path.join(repoRoot, 'tools/run-tests.mjs'), '--json'];
+  const displayCmd = 'node tools/run-tests.mjs --json';
   const remainingMs = typeof deadlineMs === 'number' && Number.isFinite(deadlineMs)
     ? Math.max(1000, deadlineMs - Date.now())
     : 30 * 60 * 1000;
@@ -1255,254 +1205,17 @@ async function runSerialCommandStage(stageId, { stageRunners, repoRoot, deadline
       isDeadlineError: false,
     };
   }
-  if (stageId === 'integration-tests') {
-    const verdict = evaluateIntegrationTestJson(r.stdout, r.status, { rawStderr: r.stderr });
-    return {
-      id: stageId,
-      status: verdict.ok ? 'pass' : 'fail',
-      ok: verdict.ok,
-      wallMs,
-      command: displayCmd,
-      summary: verdict.message,
-      error: verdict.ok ? null : { code: verdict.code, message: verdict.message },
-      isDeadlineError: false,
-    };
-  }
-  const ok = r.status === 0;
+  const verdict = evaluateIntegrationTestJson(r.stdout, r.status, { rawStderr: r.stderr });
   return {
     id: stageId,
-    status: ok ? 'pass' : 'fail',
-    ok,
+    status: verdict.ok ? 'pass' : 'fail',
+    ok: verdict.ok,
     wallMs,
     command: displayCmd,
-    summary: ok
-      ? `串行执行通过（${(wallMs / 1000).toFixed(2)}s）`
-      : `串行执行失败（exit ${r.status ?? 'error'}）`,
-    error: ok
-      ? null
-      : { code: `stage.${stageId}.failed`, message: `命令 ${displayCmd} 返回非零退出码 ${r.status}` },
+    summary: verdict.message,
+    error: verdict.ok ? null : { code: verdict.code, message: verdict.message },
     isDeadlineError: false,
   };
-}
-
-/**
- * 将夜间重建结果发布到看板目录（阻断 #4：仅凭显式 standaloneNightlyBoard: true 判定独立夜跑看板）：
- * - 若目标目录无 board.json 或已有 board.json 显式标注 standaloneNightlyBoard: true，则构建并更新独立夜跑看板；
- * - 其余任意合法看板（含仅有 packParity 等任意业务数据的看板）：同日仅无损原地合并 fourIndicators.controllability（绝不改动 history.json 或其它业务数据），跨日直接拒覆。
- */
-function assertNoTakeoverRecordCollision(dir, names, takeoverRecordMeta) {
-  if (!dir || !takeoverRecordMeta) return;
-  const resolvedDir = (() => { try { return (fs.realpathSync.native ?? fs.realpathSync)(dir); } catch { return path.resolve(dir); } })();
-  const metaNorm = normPath(takeoverRecordMeta.realPath);
-  for (const name of names) {
-    const cand = path.join(resolvedDir, name);
-    let lst = null;
-    try { lst = fs.lstatSync(cand); } catch { /* 尚未落盘 */ }
-    if (lst?.isSymbolicLink() && name.endsWith('.lock')) {
-      throw Object.assign(new Error('锁文件不能为符号链接，拒绝写入或清理'), {
-        code: 'usage.invalid-takeover-record',
-        exitCode: 2,
-      });
-    }
-    let st = lst;
-    if (lst?.isSymbolicLink()) {
-      try { st = fs.statSync(cand); } catch { st = null; }
-    }
-    const samePath = normPath(cand) === metaNorm;
-    const sameInode = st !== null && st.dev === takeoverRecordMeta.dev && st.ino === takeoverRecordMeta.ino && takeoverRecordMeta.ino !== 0;
-    if (samePath || sameInode) {
-      throw Object.assign(new Error('输入接管记录与输出或锁目标指向同一文件，拒绝覆盖或删除原始证据'), {
-        code: 'usage.invalid-takeover-record',
-        exitCode: 2,
-      });
-    }
-  }
-}
-
-const NIGHTLY_OUT_PROTECTED_NAMES = [
-  'report.json',
-  'report.md',
-  'board-controllability.json',
-  'probe-report.json',
-  'probe-report.md',
-  'probe-board-controllability.json',
-  'controllability.jsonl',
-  'controllability.jsonl.lock',
-];
-const BOARD_OUT_PROTECTED_NAMES = ['board.json', 'index.html', 'history.json', 'history.json.lock'];
-
-async function publishNightlyToBoardDir(boardOutDir, { date, boardControllability, takeoverVerify = null, takeoverRecordMeta = null, outDir = null }) {
-  const boardMod = await import(pathToFileURL(path.join(REPO, 'beiming/bench/board.mjs')).href);
-  const { withFileLock } = await import(pathToFileURL(path.join(REPO, 'beiming/jobs/ledger.mjs')).href);
-  const { listRegularTargets, publishFilesAtomic } = await import(pathToFileURL(path.join(REPO, 'beiming/bench/publish.mjs')).href);
-  assertNoTakeoverRecordCollision(outDir, NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-  assertNoTakeoverRecordCollision(boardOutDir, BOARD_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-  let dirSt = null;
-  try { dirSt = fs.lstatSync(boardOutDir); } catch (e) {
-    if (e?.code !== 'ENOENT') {
-      throw Object.assign(new Error(`无法检查看板输出目录（${e?.code ?? e?.name ?? 'error'}）`), {
-        code: 'usage.invalid-board-out',
-        exitCode: 2,
-      });
-    }
-  }
-  if (dirSt && !dirSt.isDirectory()) {
-    throw Object.assign(new Error('--board-out 必须是普通目录（禁止符号链接或非目录目标）'), {
-      code: 'usage.invalid-board-out',
-      exitCode: 2,
-    });
-  }
-  try {
-    fs.mkdirSync(boardOutDir, { recursive: true });
-    fs.accessSync(boardOutDir, fs.constants.W_OK | fs.constants.X_OK);
-  } catch (e) {
-    throw Object.assign(new Error(`无法创建或写入看板输出目录（${e?.code ?? e?.name ?? 'error'}）`), {
-      code: 'usage.invalid-board-out',
-      exitCode: 2,
-    });
-  }
-  return withFileLock(path.join(boardOutDir, 'history.json'), (locked) => {
-    const historyFile = locked();
-    const dir = path.dirname(historyFile);
-    const allNames = ['board.json', 'index.html', 'history.json'];
-    assertNoTakeoverRecordCollision(outDir, NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-    assertNoTakeoverRecordCollision(dir, BOARD_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-    const existing = listRegularTargets(dir, allNames, () => {
-      throw Object.assign(new Error('看板输出目标必须是普通文件（禁止符号链接或目录）'), {
-        code: 'usage.invalid-board-out',
-        exitCode: 2,
-      });
-    });
-    const validatedHistory = existing.includes('history.json')
-      ? readBoardHistoryForGovernance(dir, date, boardMod, { filterFuture: false }).rows
-      : undefined;
-
-    let existingBoard = null;
-    if (existing.includes('board.json')) {
-      try {
-        existingBoard = JSON.parse(fs.readFileSync(path.join(dir, 'board.json'), 'utf8'));
-      } catch {
-        throw Object.assign(new Error('目标目录已有无法解析的 board.json，拒绝覆盖'), {
-          code: 'nightly.board-overwrite-refused',
-        });
-      }
-      if (!isPlainObj(existingBoard) || existingBoard.format !== boardMod.BOARD_FORMAT) {
-        throw Object.assign(new Error('目标目录已有非标准看板 board.json，拒绝覆盖'), {
-          code: 'nightly.board-overwrite-refused',
-        });
-      }
-      if (existingBoard.standaloneNightlyBoard !== true) {
-        if (existingBoard.asOf !== date) {
-          throw Object.assign(
-            new Error(`目标看板目录已存在 ${existingBoard.asOf} 的非独立夜跑看板，拒绝直接以 ${date} 夜跑数据覆盖；请改用独立夜跑目录或通过 node beiming/bench/board.mjs build --nightly-report 合并发布`),
-            { code: 'nightly.board-overwrite-refused' },
-          );
-        }
-        // 同日已有看板：无损原地合并 fourIndicators.controllability，完整保留 packParity / 考题 / 卡 / history.json；
-        // 若同日已有已发布作品完整夜跑结果，仅探针运行绝不得覆盖原有总态或同机哈希统计
-        const validated = boardMod.buildBoard({
-          asOf: date,
-          ...(boardControllability.rebuild ? { rebuild: boardControllability.rebuild } : {}),
-          nightlyRebuild: boardControllability.nightlyRebuild,
-          ...(boardControllability.governance !== undefined ? { governance: boardControllability.governance } : {}),
-        });
-        const mergedBoard = structuredClone(existingBoard);
-        const curControl = mergedBoard.fourIndicators?.controllability ?? {};
-        const curRebuild = curControl.rebuild ?? {};
-        const curNightly = curControl.nightlyRebuild;
-        const incomingIsProbeOnly = boardControllability.nightlyRebuild?.coverage?.mode === 'probe-only';
-        const preservePublishedNightly = incomingIsProbeOnly
-          && isPlainObj(curNightly)
-          && curNightly.coverage?.mode !== 'probe-only';
-        if (preservePublishedNightly && boardControllability.nightlyRebuild?.ok === false && curNightly.ok === true) {
-          throw Object.assign(
-            new Error('同日看板已存在通过的完整夜跑结果，仅探针红灯不能覆盖或忽略'),
-            { code: 'nightly.board-overwrite-refused' },
-          );
-        }
-        const nextRebuild = validated.fourIndicators.controllability.rebuild;
-        mergedBoard.fourIndicators = {
-          ...mergedBoard.fourIndicators,
-          controllability: {
-            ...curControl,
-            rebuild: preservePublishedNightly
-              ? curRebuild
-              : {
-                  exact: nextRebuild.exact.status === 'not-run' ? (curRebuild.exact ?? nextRebuild.exact) : nextRebuild.exact,
-                  tolerance: nextRebuild.tolerance.status === 'not-run' ? (curRebuild.tolerance ?? nextRebuild.tolerance) : nextRebuild.tolerance,
-                  nightlyLegacy: nextRebuild.nightlyLegacy.status === 'not-run' ? (curRebuild.nightlyLegacy ?? nextRebuild.nightlyLegacy) : nextRebuild.nightlyLegacy,
-                },
-            nightlyRebuild: preservePublishedNightly ? curNightly : validated.fourIndicators.controllability.nightlyRebuild,
-            ...(validated.fourIndicators.controllability.governance !== undefined
-              ? { governance: validated.fourIndicators.controllability.governance }
-              : {}),
-          },
-        };
-        const mergedHtml = boardMod.renderBoardHtml(mergedBoard, takeoverVerify ?? undefined);
-        const mergeNames = ['board.json', 'index.html'];
-        publishFilesAtomic(dir, mergeNames, {
-          'board.json': `${JSON.stringify(mergedBoard, null, 2)}\n`,
-          'index.html': mergedHtml,
-        }, { prefix: '.board-', existing: existing.filter((n) => mergeNames.includes(n)) });
-        return {
-          ok: true,
-          mode: 'in-place-merge',
-          ...(preservePublishedNightly ? { preservedPublishedNightly: true } : {}),
-          boardFiles: mergeNames.map((n) => sanitizePublicPath(path.join(dir, n), REPO)),
-        };
-      }
-    }
-
-    const curStandaloneControl = existingBoard?.asOf === date ? existingBoard.fourIndicators?.controllability : null;
-    const curStandaloneNightly = curStandaloneControl?.nightlyRebuild;
-    const incomingIsProbeOnly = boardControllability.nightlyRebuild?.coverage?.mode === 'probe-only';
-    const preserveStandalonePublished = incomingIsProbeOnly
-      && isPlainObj(curStandaloneNightly)
-      && curStandaloneNightly.coverage?.mode !== 'probe-only';
-    if (preserveStandalonePublished && boardControllability.nightlyRebuild?.ok === false && curStandaloneNightly.ok === true) {
-      throw Object.assign(
-        new Error('同日独立夜跑看板已存在通过的完整夜跑结果，仅探针红灯不能覆盖或忽略'),
-        { code: 'nightly.board-overwrite-refused' },
-      );
-    }
-    const tallyToInput = (t) => (isPlainObj(t) && t.status !== 'not-run' && Number.isSafeInteger(t.passed) && Number.isSafeInteger(t.total)
-      ? { passed: t.passed, total: t.total }
-      : undefined);
-    const preservedRebuild = preserveStandalonePublished && isPlainObj(curStandaloneControl?.rebuild)
-      ? Object.fromEntries(
-          ['exact', 'tolerance', 'nightlyLegacy']
-            .map((k) => [k, tallyToInput(curStandaloneControl.rebuild[k])])
-            .filter(([, v]) => v !== undefined),
-        )
-      : null;
-    const effectiveRebuild = preserveStandalonePublished
-      ? (preservedRebuild && Object.keys(preservedRebuild).length > 0 ? preservedRebuild : undefined)
-      : boardControllability.rebuild;
-    const effectiveNightly = preserveStandalonePublished ? curStandaloneNightly : boardControllability.nightlyRebuild;
-    const effectiveGovernance = boardControllability.governance !== undefined
-      ? boardControllability.governance
-      : (preserveStandalonePublished && curStandaloneControl?.governance !== undefined ? curStandaloneControl.governance : undefined);
-
-    const board = boardMod.buildBoard({
-      asOf: date,
-      ...(validatedHistory ? { history: validatedHistory } : {}),
-      ...(effectiveRebuild ? { rebuild: effectiveRebuild } : {}),
-      nightlyRebuild: effectiveNightly,
-      ...(effectiveGovernance !== undefined ? { governance: effectiveGovernance } : {}),
-    });
-    const standaloneBoard = { ...board, standaloneNightlyBoard: true };
-    publishFilesAtomic(dir, allNames, {
-      'board.json': `${JSON.stringify(standaloneBoard, null, 2)}\n`,
-      'index.html': boardMod.renderBoardHtml(standaloneBoard),
-      'history.json': `${JSON.stringify(board.history, null, 2)}\n`,
-    }, { prefix: '.board-', existing });
-    return {
-      ok: true,
-      mode: 'standalone',
-      ...(preserveStandalonePublished ? { preservedPublishedNightly: true } : {}),
-      boardFiles: allNames.map((n) => sanitizePublicPath(path.join(dir, n), REPO)),
-    };
-  });
 }
 
 /**
@@ -1515,28 +1228,22 @@ export async function runNightlyRebuild(options = {}) {
   const allowPartialLock = options.allowPartialLock ?? true;
   const date = options.date ?? new Date().toISOString().slice(0, 10);
 
-  const hasPublishedInjection = Boolean(options.renderPublishedWork || options.publishedDriver || options.baselines);
   const strictPipeline = Boolean(options.runPipeline || options.stageResults);
-  const includePublished = options.includePublished !== undefined
-    ? Boolean(options.includePublished)
-    : Boolean(
-        strictPipeline
-        || hasPublishedInjection
-        || options.works
-        || options.splitHalf !== undefined
-        || options.referenceDir
-        || options.referenceFrames
-        || options.prevReportFile
-        || options.prevReport
-        || options.boardOutDir,
-      );
   const governanceRequested = options.governance !== undefined
     || options.governanceInput !== undefined
     || Boolean(options.collectGovernance);
-  const runMode = strictPipeline ? 'full-pipeline' : includePublished ? 'published-rebuild' : 'legacy-probe';
-  const writeMarkdown = options.writeMarkdown ?? (includePublished || governanceRequested);
-  const writeBoardExtra = options.writeBoardExtra ?? (includePublished || governanceRequested);
-  const hasSameDayPublishedReport = (dirPath, targetDate, boardDir) => {
+  const runMode = strictPipeline ? 'full-pipeline' : 'legacy-probe';
+  const writeMarkdown = options.writeMarkdown ?? (
+    strictPipeline
+    || governanceRequested
+    || Boolean(options.prevReportFile || options.prevReport)
+  );
+  const writeBoardExtra = options.writeBoardExtra ?? (
+    strictPipeline
+    || governanceRequested
+    || Boolean(options.prevReportFile || options.prevReport)
+  );
+  const hasSameDayPublishedReport = (dirPath, targetDate) => {
     if (dirPath) {
       try {
         const repFile = path.join(dirPath, 'report.json');
@@ -1552,22 +1259,9 @@ export async function runNightlyRebuild(options = {}) {
         }
       } catch { /* 读取失败不阻断，由正常路径校验 */ }
     }
-    if (boardDir) {
-      try {
-        const boardFile = path.join(path.resolve(boardDir), 'board.json');
-        const st = fs.lstatSync(boardFile);
-        if (st.isFile()) {
-          const prevBoard = JSON.parse(fs.readFileSync(boardFile, 'utf8'));
-          const prevNightly = prevBoard?.fourIndicators?.controllability?.nightlyRebuild;
-          if (isPlainObj(prevBoard) && prevBoard.asOf === targetDate && isPlainObj(prevNightly) && prevNightly.coverage?.mode !== 'probe-only') {
-            return true;
-          }
-        }
-      } catch { /* 读取失败不阻断，由看板发布校验 */ }
-    }
     return false;
   };
-  let useProbeOutPrefix = !includePublished && hasSameDayPublishedReport(outDir, date, options.boardOutDir);
+  let useProbeOutPrefix = !strictPipeline && hasSameDayPublishedReport(outDir, date);
   const reportFileName = (prefix) => `${prefix}report.json`;
   const reportMdName = (prefix) => `${prefix}report.md`;
   const reportBcName = (prefix) => `${prefix}board-controllability.json`;
@@ -1576,12 +1270,6 @@ export async function runNightlyRebuild(options = {}) {
     : `out/nightly-rebuild/${reportFileName(prefix)}`);
   const publicReportPath = publicReportPathFor(useProbeOutPrefix ? 'probe-' : '');
 
-  const {
-    hasLocalPath,
-    inspectRawJsonLeaks,
-    listRegularTargets,
-    publishFilesAtomic,
-  } = await import(pathToFileURL(path.join(REPO, 'beiming/bench/publish.mjs')).href);
   const outPrefix0 = useProbeOutPrefix ? 'probe-' : '';
   const outReportNames = [
     reportFileName(outPrefix0),
@@ -1613,118 +1301,26 @@ export async function runNightlyRebuild(options = {}) {
       });
     });
   };
-  const assertSafeBoardOutTargets = (boardDir, { includeHistory = true } = {}) => {
-    if (!boardDir) return;
-    const resolved = path.resolve(boardDir);
-    let dirStat;
-    try {
-      dirStat = fs.lstatSync(resolved);
-    } catch (e) {
-      if (e?.code !== 'ENOENT') {
-        throw Object.assign(new Error(`无法检查看板输出目录（${e?.code ?? e?.name ?? 'error'}）`), {
-          code: 'usage.invalid-board-out',
-          exitCode: 2,
-        });
-      }
-      // 目录尚未存在：向上找最近已存在的祖先目录，检查其可写性与类型（拦截 EACCES 等无权创建情况）
-      let anc = path.dirname(resolved);
-      while (true) {
-        let ancStat = null;
-        try { ancStat = fs.lstatSync(anc); } catch (ae) {
-          if (ae?.code !== 'ENOENT') {
-            throw Object.assign(new Error(`无法创建看板输出目录（${ae?.code ?? ae?.name ?? 'error'}）`), {
-              code: 'usage.invalid-board-out',
-              exitCode: 2,
-            });
-          }
-        }
-        if (ancStat) {
-          if (!ancStat.isDirectory()) {
-            throw Object.assign(new Error('--board-out 祖先路径不是目录'), {
-              code: 'usage.invalid-board-out',
-              exitCode: 2,
-            });
-          }
-          try { fs.accessSync(anc, fs.constants.W_OK); } catch (we) {
-            throw Object.assign(new Error(`无权创建看板输出目录（${we?.code ?? we?.name ?? 'EACCES'}）`), {
-              code: 'usage.invalid-board-out',
-              exitCode: 2,
-            });
-          }
-          return;
-        }
-        const parent = path.dirname(anc);
-        if (parent === anc) return;
-        anc = parent;
-      }
-    }
-    if (!dirStat.isDirectory()) {
-      throw Object.assign(new Error('--board-out 必须是普通目录（禁止符号链接或非目录目标）'), {
-        code: 'usage.invalid-board-out',
-        exitCode: 2,
-      });
-    }
-    try {
-      fs.accessSync(resolved, fs.constants.W_OK | fs.constants.X_OK);
-    } catch (we) {
-      throw Object.assign(new Error(`看板输出目录不可写（${we?.code ?? we?.name ?? 'EACCES'}）`), {
-        code: 'usage.invalid-board-out',
-        exitCode: 2,
-      });
-    }
-    const targets = includeHistory ? ['board.json', 'index.html', 'history.json'] : ['board.json', 'index.html'];
-    listRegularTargets(resolved, targets, () => {
-      throw Object.assign(new Error('看板输出目标必须是普通文件（禁止符号链接或目录）'), {
-        code: 'usage.invalid-board-out',
-        exitCode: 2,
-      });
-    });
-  };
-
-  const takeoverRecordMeta = options.takeoverRecordMeta ?? null;
-  const resolveFixedOutDir = ({ strict = false } = {}) => {
+  const resolveFixedOutDir = () => {
     if (!outDir) return null;
     try {
       return (fs.realpathSync.native ?? fs.realpathSync)(outDir);
-    } catch (e) {
-      if (strict && takeoverRecordMeta) {
-        throw Object.assign(new Error(`无法固定解析输出目录真实路径（${e?.code ?? e?.name ?? 'ENOENT'}），已中止写盘以保护原接管记录`), {
-          code: 'usage.invalid-takeover-record',
-          exitCode: 2,
-        });
-      }
+    } catch {
       return path.resolve(outDir);
     }
   };
   let lastFixedOutDir = null;
   const prepareFixedOutDir = () => {
     if (!outDir) return null;
-    if (lastFixedOutDir !== null) {
-      assertNoTakeoverRecordCollision(lastFixedOutDir, NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-      return lastFixedOutDir;
-    }
-    assertNoTakeoverRecordCollision(resolveFixedOutDir(), NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-    try {
-      fs.mkdirSync(outDir, { recursive: true });
-    } catch (e) {
-      if (takeoverRecordMeta) {
-        throw Object.assign(new Error(`无法准备输出目录（${e?.code ?? e?.name ?? 'error'}），已中止写盘以保护原接管记录`), {
-          code: 'usage.invalid-takeover-record',
-          exitCode: 2,
-        });
-      }
-      throw e;
-    }
-    const fixedOutDir = resolveFixedOutDir({ strict: true });
-    assertNoTakeoverRecordCollision(fixedOutDir, NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-    lastFixedOutDir = fixedOutDir;
-    return fixedOutDir;
+    if (lastFixedOutDir !== null) return lastFixedOutDir;
+    fs.mkdirSync(outDir, { recursive: true });
+    lastFixedOutDir = resolveFixedOutDir();
+    return lastFixedOutDir;
   };
   const writeOut = (report) => {
     if (!outDir) return [];
     const fixedOutDir = prepareFixedOutDir();
-    if (!includePublished && !useProbeOutPrefix
-      && (report?.boardPublish?.preservedPublishedNightly === true || hasSameDayPublishedReport(fixedOutDir, date, options.boardOutDir))) {
+    if (!strictPipeline && !useProbeOutPrefix && hasSameDayPublishedReport(fixedOutDir, date)) {
       useProbeOutPrefix = true;
     }
     const prefix = useProbeOutPrefix ? 'probe-' : '';
@@ -1780,7 +1376,6 @@ export async function runNightlyRebuild(options = {}) {
       recordedAt,
       reportPath: publicReportPath,
       probe: { ok: extra.probeOk ?? false },
-      published: extra.published ?? null,
       budget: budgetObj,
       wallMs,
       ...(governanceSnapshot !== undefined ? { governance: governanceSnapshot } : {}),
@@ -1788,7 +1383,6 @@ export async function runNightlyRebuild(options = {}) {
     const alerts = extra.alerts ?? collectBlockingAlerts({
       pipeline: basePipeline,
       probe: extra.probeOk === true ? { ok: true } : { ok: false, error: errorObj, filmId: extra.filmId ?? null },
-      published: extra.published ?? null,
       budget: budgetObj,
       topError: errorObj,
     });
@@ -1817,37 +1411,10 @@ export async function runNightlyRebuild(options = {}) {
     delete report.probeOk;
     const redacted = redactObjectLocalPaths(report);
     if (exitCode !== 2) {
-      try {
-        redacted.outputs = writeOut(redacted);
-      } catch (e) {
-        if (e?.exitCode === 2) {
-          return failReport(2, e.code ?? 'usage.invalid-takeover-record', e.message);
-        }
-        throw e;
-      }
+      redacted.outputs = writeOut(redacted);
     }
     return redacted;
   };
-
-  let takeoverVerify = null;
-  if (options.takeoverRecord !== undefined) {
-    takeoverVerify = {
-      takeoverRecord: options.takeoverRecord,
-      ...(options.takeoverExpectedDigest !== undefined ? { takeoverExpectedDigest: options.takeoverExpectedDigest } : {}),
-      ...(options.takeoverExpectedCommit !== undefined ? { takeoverExpectedCommit: options.takeoverExpectedCommit } : {}),
-      ...(options.takeoverAllowUntrustedOffline !== undefined ? { takeoverAllowUntrustedOffline: options.takeoverAllowUntrustedOffline } : {}),
-    };
-  } else if (options.takeoverExpectedDigest !== undefined || options.takeoverExpectedCommit !== undefined || options.takeoverAllowUntrustedOffline) {
-    return failReport(2, 'usage.invalid-takeover-record', '--takeover-expected-digest / --takeover-expected-commit / --takeover-allow-untrusted-offline 必须配合 --takeover-record 使用');
-  }
-  if (takeoverRecordMeta) {
-    try {
-      assertNoTakeoverRecordCollision(outDir, NIGHTLY_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-      assertNoTakeoverRecordCollision(options.boardOutDir, BOARD_OUT_PROTECTED_NAMES, takeoverRecordMeta);
-    } catch (e) {
-      return failReport(2, e.code ?? 'usage.invalid-takeover-record', e.message);
-    }
-  }
 
   // 先校验日期、后端口径、外部阶段结果、预算与治理输入，用法错误直接 exit 2 且绝不覆写已有报告
   let externalStages;
@@ -1862,12 +1429,6 @@ export async function runNightlyRebuild(options = {}) {
     }
     backendProfile = resolveBackendProfile(options.backend ?? 'auto', options.runtimeEnv ?? { platform: process.platform, arch: process.arch });
     externalStages = normalizeExternalStageResults(options.stageResults);
-    if (options.publishedMode !== undefined && !['keyframes', 'full'].includes(options.publishedMode)) {
-      throw Object.assign(new RangeError(`--published-mode 只能是 keyframes 或 full，收到 ${String(options.publishedMode)}`), {
-        code: 'usage.invalid-published-mode',
-        exitCode: 2,
-      });
-    }
     if (options.maxWallSec !== undefined && options.maxWallSec !== null) {
       if (typeof options.maxWallSec !== 'number' || !Number.isFinite(options.maxWallSec) || options.maxWallSec <= 0) {
         throw Object.assign(new RangeError(`--max-wall-sec 必须是正数，收到 ${String(options.maxWallSec)}`), {
@@ -1877,15 +1438,6 @@ export async function runNightlyRebuild(options = {}) {
       }
     }
     assertSafeOutTargets([...outReportNames, 'controllability.jsonl']);
-    assertSafeBoardOutTargets(options.boardOutDir, { includeHistory: false });
-    const boardMod = options.boardOutDir || governanceRequested
-      ? await import(pathToFileURL(path.join(REPO, 'beiming/bench/board.mjs')).href)
-      : null;
-    const boardHistoryInfo = options.boardOutDir
-      ? readBoardHistoryForGovernance(options.boardOutDir, date, boardMod)
-      : { rows: [], status: 'unconnected' };
-    const boardHistory = boardHistoryInfo.rows;
-    assertSafeBoardOutTargets(options.boardOutDir, { includeHistory: true });
     prevTiming = readPreviousNightlyTiming({
       prevReportFile: options.prevReportFile ?? null,
       prevReport: options.prevReport ?? null,
@@ -1897,24 +1449,13 @@ export async function runNightlyRebuild(options = {}) {
       governanceInput: options.governanceInput,
       collectGovernance: options.collectGovernance,
       date,
-      boardOutDir: options.boardOutDir ?? null,
-      boardHistory,
       repoRoot: options.repoRoot ?? REPO,
       readGitCommits: options.readGitCommits,
-      boardMod,
       hasLocalPath,
-      inspectRawJsonLeaks,
     });
     if (governanceSnapshot !== undefined) {
       const govIn = isPlainObj(options.governanceInput) ? options.governanceInput : null;
       const fromDirectSnapshot = options.governance !== undefined;
-      const boardDirHistorySource = boardHistoryInfo.status === 'loaded'
-        ? 'board-dir'
-        : boardHistoryInfo.status === 'missing-file'
-          ? 'board-dir-missing'
-          : boardHistoryInfo.status === 'none-as-of-date'
-            ? 'board-dir-none-as-of-date'
-            : 'board-dir-empty';
       const inputHistorySource = govIn && Object.hasOwn(govIn, 'historyRows')
         ? (!Array.isArray(govIn.historyRows) || govIn.historyRows.length === 0
           ? 'input-empty'
@@ -1928,11 +1469,7 @@ export async function runNightlyRebuild(options = {}) {
           : (govIn && Object.hasOwn(govIn, 'entries') ? 'input' : 'unprovided'),
         boardHistory: fromDirectSnapshot
           ? 'snapshot'
-          : (inputHistorySource !== null
-            ? inputHistorySource
-            : (options.collectGovernance === true && options.boardOutDir
-              ? boardDirHistorySource
-              : 'unconnected')),
+          : (inputHistorySource !== null ? inputHistorySource : 'unconnected'),
         gitCommits: fromDirectSnapshot
           ? 'snapshot'
           : (govIn && Object.hasOwn(govIn, 'commits')
@@ -1976,32 +1513,11 @@ export async function runNightlyRebuild(options = {}) {
     return failReport(e.exitCode ?? 1, e.code ?? 'usage.bad-argument', e.message);
   }
 
-  let baselinesDoc = null;
-  let preSchedule = null;
-  if (includePublished) {
-    try {
-      baselinesDoc = options.baselines ?? loadPublishedBaselines(options.baselinesFile ?? DEFAULT_BASELINES_FILE);
-      preSchedule = planNightlyWorkSchedule({
-        baselines: baselinesDoc,
-        date,
-        splitHalf: options.splitHalf ?? 'auto',
-        worksFilter: options.works ?? null,
-        estimatedWallSec: options.estimatedWallSec ?? null,
-        maxWallSec: options.maxWallSec ?? null,
-        previousActualWallSec: options.previousActualWallSec ?? prevTiming?.actualWallSec ?? null,
-        previousWithinBudget: options.previousWithinBudget ?? prevTiming?.withinBudget ?? null,
-        previousReportSource: prevTiming?.source ?? null,
-      });
-    } catch (e) {
-      return failReport(e.exitCode ?? 1, e.code ?? 'nightly.baseline-error', e.message);
-    }
-  }
-
   const { film, lock, fixturesDir } = prepared;
   const filmDir = options.filmDir ?? fixturesDir;
 
   // 统一截止时间与落盘余量（阻断 #4：运行中触达 deadlineMs 立即中止并留足红灯报告写盘时间）
-  const maxWallSec = preSchedule?.maxWallSec ?? options.maxWallSec ?? DEFAULT_NIGHTLY_MAX_WALL_SEC;
+  const maxWallSec = options.maxWallSec ?? DEFAULT_NIGHTLY_MAX_WALL_SEC;
   const budgetLimitMs = maxWallSec * 1000;
   const flushReserveMs = Math.min(30_000, Math.floor(budgetLimitMs * 0.05));
   const deadlineMs = startedAt + Math.max(1, budgetLimitMs - flushReserveMs);
@@ -2044,7 +1560,7 @@ export async function runNightlyRebuild(options = {}) {
       }
     }
 
-    // 串行阶段 1 & 2（启用 --run-pipeline 时，未由上游 stageResults 提供的阶段由本进程串行真实执行）
+    // 串行阶段 1（启用 --run-pipeline 时，未由上游 stageResults 提供的阶段由本进程串行真实执行）
     let deadlineHitInEarlyStage = false;
     if (options.runPipeline) {
       if (!externalStages.has('integration-tests')) {
@@ -2058,19 +1574,9 @@ export async function runNightlyRebuild(options = {}) {
         if (intStage.isDeadlineError) deadlineHitInEarlyStage = true;
       }
 
-      if (!deadlineHitInEarlyStage && !externalStages.has('mini-exam')) {
-        const examStage = await runSerialCommandStage('mini-exam', {
-          stageRunners: options.stageRunners,
-          repoRoot: REPO,
-          deadlineMs,
-          signal: deadlineController.signal,
-        });
-        executedStages.set('mini-exam', examStage);
-        if (examStage.isDeadlineError) deadlineHitInEarlyStage = true;
-      }
     }
 
-    // 串行阶段 3：加锁探针终渲（两次独立渲染逐帧逐位哈希校验，贯通 AbortSignal/deadlineMs）
+    // 串行阶段 2：加锁探针终渲（两次独立渲染逐帧逐位哈希校验，贯通 AbortSignal/deadlineMs）
     const probeStartedAt = Date.now();
     let startSourceFn = options.startSource;
     if (!startSourceFn) {
@@ -2183,22 +1689,20 @@ export async function runNightlyRebuild(options = {}) {
         });
         const wallMs = Date.now() - startedAt;
         const failBudget = {
-          ...(preSchedule ?? {
-            date,
-            dayParity: null,
-            policyMode: 'alternate-half-nightly',
-            maxWallSec,
-            triggerAboveSec: maxWallSec,
-            estimatedFullWallSec: 0,
-            estimatedSelectedWallSec: 0,
-            estimatedUtilizationRatio: 0,
-            splitHalfActive: false,
-            splitHalfReason: 'probe-only',
-            allWorks: [],
-            selectedWorks: [],
-            nextDayWorks: [],
-            coverageRatio: 0,
-          }),
+          date,
+          dayParity: null,
+          policyMode: 'alternate-half-nightly',
+          maxWallSec,
+          triggerAboveSec: maxWallSec,
+          estimatedFullWallSec: 0,
+          estimatedSelectedWallSec: 0,
+          estimatedUtilizationRatio: 0,
+          splitHalfActive: false,
+          splitHalfReason: 'probe-only',
+          allWorks: [],
+          selectedWorks: [],
+          nextDayWorks: [],
+          coverageRatio: 0,
           actualWallSec: round(wallMs / 1000, 3),
           actualUtilizationRatio: round(wallMs / (maxWallSec * 1000), 6),
           withinBudget: !isDeadlineErr && wallMs <= maxWallSec * 1000,
@@ -2215,7 +1719,8 @@ export async function runNightlyRebuild(options = {}) {
     } else {
       const wallMs = Date.now() - startedAt;
       const failBudget = {
-        ...(preSchedule ?? { date, maxWallSec }),
+        date,
+        maxWallSec,
         actualWallSec: round(wallMs / 1000, 3),
         actualUtilizationRatio: round(wallMs / (maxWallSec * 1000), 6),
         withinBudget: false,
@@ -2271,112 +1776,34 @@ export async function runNightlyRebuild(options = {}) {
           },
     });
 
-    // 串行阶段 4：已发布作品基线/容差重建与 2 小时轮跑预算治理（贯通真实 deadlineMs）
-    let publishedResult = null;
-    if (includePublished) {
-      publishedResult = await runPublishedWorksRebuild({
-        baselines: baselinesDoc,
-        baselinesFile: options.baselinesFile ?? DEFAULT_BASELINES_FILE,
-        repoRoot: REPO,
-        date,
-        splitHalf: options.splitHalf ?? 'auto',
-        worksFilter: options.works ?? null,
-        estimatedWallSec: options.estimatedWallSec ?? null,
-        maxWallSec: options.maxWallSec ?? null,
-        previousActualWallSec: options.previousActualWallSec ?? prevTiming?.actualWallSec ?? null,
-        previousWithinBudget: options.previousWithinBudget ?? prevTiming?.withinBudget ?? null,
-        previousReportSource: prevTiming?.source ?? null,
-        deadlineMs,
-        signal: deadlineController.signal,
-        backend: backendProfile,
-        mode: options.publishedMode ?? 'keyframes',
-        tier: 'final',
-        verify2x: options.published2x ?? null,
-        verifyEnv: options.verifyPublishedEnv ?? true,
-        referenceDir: options.referenceDir ?? null,
-        referenceFrames: options.referenceFrames ?? null,
-        driver: options.publishedDriver ?? null,
-        renderWork: options.renderPublishedWork ?? null,
-        runtimeEnv: options.runtimeEnv ?? { platform: process.platform, arch: process.arch },
-      });
-
-      if (publishedResult.browserError) {
-        // 建议 #2：保留已完成阶段（如 final-render=pass），仅将 published-rebuild 标红
-        executedStages.set('published-rebuild', {
-          id: 'published-rebuild',
-          status: 'error',
-          ok: false,
-          wallMs: publishedResult.wallMs,
-          summary: redactLocalPaths(publishedResult.browserError.message),
-          error: {
-            code: publishedResult.browserError.code ?? 'env.browser-launch-failed',
-            message: redactLocalPaths(publishedResult.browserError.message),
-          },
-        });
-        return failReport(
-          3,
-          publishedResult.browserError.code ?? 'env.browser-launch-failed',
-          publishedResult.browserError.message,
-          {
-            filmId: film.id ?? null,
-            tier,
-            probeOk: rebuildReport.pass,
-            published: publishedResult,
-            pipeline: buildSerialPipelineReport({ externalStages, executedStages, strictCompleteness: strictPipeline }),
-          },
-        );
-      }
-
-      executedStages.set('published-rebuild', {
-        id: 'published-rebuild',
-        status: publishedResult.ok ? 'pass' : 'fail',
-        ok: publishedResult.ok,
-        wallMs: publishedResult.wallMs,
-        summary: publishedResult.ok
-          ? `${publishedResult.counts.passedTotal}/${publishedResult.counts.selectedTotal} 部已发布作品通过（全量 ${publishedResult.counts.registeredTotal} 部，${publishedResult.schedule.splitHalfActive ? `轮跑一半，次日待跑：${publishedResult.schedule.nextDayWorks.join('、') || '无'}` : '全量覆盖'}，哈希 ${publishedResult.hashStatus} / 容差 ${publishedResult.toleranceStatus}）`
-          : redactLocalPaths(publishedResult.error?.message ?? '已发布作品重建未通过'),
-        error: publishedResult.error
-          ? { code: publishedResult.error.code, message: redactLocalPaths(publishedResult.error.message) }
-          : null,
-      });
-    }
-
     const totalWallMs = Date.now() - startedAt;
-    const deadlineExceeded = Boolean(publishedResult?.deadlineExceeded || deadlineController.signal.aborted);
+    const deadlineExceeded = Boolean(deadlineController.signal.aborted);
     const totalActualWallSec = round(totalWallMs / 1000, 3);
     const totalUtilizationRatio = round(totalWallMs / (maxWallSec * 1000), 6);
     const withinBudget = !deadlineExceeded && totalWallMs <= maxWallSec * 1000;
-    const budget = publishedResult
-      ? {
-          ...publishedResult.schedule,
-          actualWallSec: totalActualWallSec,
-          actualUtilizationRatio: totalUtilizationRatio,
-          withinBudget,
-          deadlineExceeded,
-        }
-      : {
-          date,
-          dayParity: null,
-          policyMode: 'alternate-half-nightly',
-          maxWallSec,
-          triggerAboveSec: maxWallSec,
-          estimatedFullWallSec: 0,
-          estimatedSelectedWallSec: 0,
-          estimatedUtilizationRatio: 0,
-          previousActualWallSec: prevTiming?.actualWallSec ?? null,
-          previousReportSource: prevTiming?.source ?? null,
-          actualWallSec: totalActualWallSec,
-          actualUtilizationRatio: totalUtilizationRatio,
-          withinBudget,
-          deadlineExceeded,
-          splitHalfActive: false,
-          splitHalfReason: 'probe-only',
-          allWorks: [],
-          selectedWorks: [],
-          nextDayWorks: [],
-          coverageRatio: 0,
-          recommendSplitHalfNextNight: !withinBudget,
-        };
+    const budget = {
+      date,
+      dayParity: null,
+      policyMode: 'alternate-half-nightly',
+      maxWallSec,
+      triggerAboveSec: maxWallSec,
+      estimatedFullWallSec: 0,
+      estimatedSelectedWallSec: 0,
+      estimatedUtilizationRatio: 0,
+      previousActualWallSec: prevTiming?.actualWallSec ?? null,
+      previousReportSource: prevTiming?.source ?? null,
+      actualWallSec: totalActualWallSec,
+      actualUtilizationRatio: totalUtilizationRatio,
+      withinBudget,
+      deadlineExceeded,
+      splitHalfActive: false,
+      splitHalfReason: 'probe-only',
+      allWorks: [],
+      selectedWorks: [],
+      nextDayWorks: [],
+      coverageRatio: 0,
+      recommendSplitHalfNextNight: !withinBudget,
+    };
 
     const recordedAt = new Date().toISOString();
     const controllabilityRow = buildControllabilityRow({
@@ -2384,10 +1811,9 @@ export async function runNightlyRebuild(options = {}) {
       recordedAt,
       film,
       rebuild: rebuildReport,
-      legacyNightlyPass: publishedResult ? publishedResult.ok : null,
     });
 
-    // 串行阶段 5：实验室状态汇总
+    // 串行阶段 3：实验室状态汇总
     const labStartedAt = Date.now();
     const labIssues = [];
     if (deadlineExceeded) {
@@ -2428,7 +1854,6 @@ export async function runNightlyRebuild(options = {}) {
     const pass = Boolean(
       rebuildReport.pass
       && controllabilityRow.overallPass
-      && (publishedResult ? publishedResult.ok : true)
       && pipeline.ok
       && withinBudget,
     );
@@ -2440,79 +1865,10 @@ export async function runNightlyRebuild(options = {}) {
       recordedAt,
       reportPath: publicReportPath,
       probe: { ok: rebuildReport.pass },
-      published: publishedResult,
       budget,
       wallMs: totalWallMs,
       ...(governanceSnapshot !== undefined ? { governance: governanceSnapshot } : {}),
     });
-
-    let preparedOutDir = null;
-    if (outDir && takeoverRecordMeta) {
-      try {
-        preparedOutDir = prepareFixedOutDir();
-      } catch (e) {
-        if (e?.exitCode === 2) {
-          return failReport(2, e.code ?? 'usage.invalid-takeover-record', e.message);
-        }
-        throw e;
-      }
-    }
-
-    let boardPublish = null;
-    let finalPass = pass;
-    let boardPublishError = null;
-    if (options.boardOutDir) {
-      try {
-        boardPublish = await publishNightlyToBoardDir(path.resolve(options.boardOutDir), {
-          date,
-          boardControllability,
-          takeoverVerify,
-          takeoverRecordMeta,
-          outDir: preparedOutDir ?? outDir,
-        });
-      } catch (e) {
-        if (e?.exitCode === 2) {
-          return failReport(2, e.code ?? 'usage.invalid-board-out', redactLocalPaths(`写入看板目录失败：${e.message}`));
-        }
-        finalPass = false;
-        boardPublishError = {
-          code: e.code ?? 'nightly.board-publish-failed',
-          message: redactLocalPaths(`写入看板目录失败：${e.message}`),
-        };
-      }
-    }
-
-    // 阻断 #5：等含看板发布在内的全部阶段落定后，由同一份最终顶层结论生成嵌入与独立双份摘要，绝不出现顶层红而摘要绿
-    const finalBoardControllability = finalPass === pass
-      ? boardControllability
-      : buildBoardControllabilityPayload({
-          ok: false,
-          date,
-          recordedAt,
-          reportPath: publicReportPath,
-          probe: { ok: rebuildReport.pass },
-          published: publishedResult,
-          budget,
-          wallMs: totalWallMs,
-          ...(governanceSnapshot !== undefined ? { governance: governanceSnapshot } : {}),
-        });
-    if (boardPublishError) {
-      return failReport(
-        1,
-        boardPublishError.code,
-        boardPublishError.message,
-        {
-          filmId: film.id ?? null,
-          tier,
-          wallMs: totalWallMs,
-          probeOk: rebuildReport.pass,
-          published: publishedResult,
-          pipeline,
-          budget,
-          boardControllability: finalBoardControllability,
-        },
-      );
-    }
 
     const probeFailureMsg = !rebuildReport.pass
       ? `加锁重建未通过（reason=${rebuildReport.reason}，一致帧 ${rebuildReport.identicalFrames}/${rebuildReport.totalFrames}，失配帧 [${rebuildReport.failedFrames.join(', ')}]，失配交付件 [${rebuildReport.mismatchedDeliverables.join(', ')}]）`
@@ -2521,24 +1877,21 @@ export async function runNightlyRebuild(options = {}) {
       ? null
       : !rebuildReport.pass
         ? { code: `rebuild.${rebuildReport.reason}`, message: probeFailureMsg }
-        : publishedResult && !publishedResult.ok
-          ? { code: publishedResult.error.code, message: redactLocalPaths(publishedResult.error.message) }
-          : !pipeline.ok
+        : !pipeline.ok
+          ? {
+              code: 'pipeline.blocking-failed',
+              message: `串行流水线阻断阶段红灯：${pipeline.blockingFailedIds.join('、')}`,
+            }
+          : !withinBudget
             ? {
-                code: 'pipeline.blocking-failed',
-                message: `串行流水线阻断阶段红灯：${pipeline.blockingFailedIds.join('、')}`,
+                code: deadlineExceeded ? 'nightly.budget-deadline-exceeded' : 'nightly.budget-exceeded',
+                message: `夜间总耗时 ${totalActualWallSec} 秒超过上限 ${maxWallSec} 秒`,
               }
-            : !withinBudget
-              ? {
-                  code: deadlineExceeded ? 'nightly.budget-deadline-exceeded' : 'nightly.budget-exceeded',
-                  message: `夜间总耗时 ${totalActualWallSec} 秒超过上限 ${maxWallSec} 秒`,
-                }
-              : { code: 'nightly.failed', message: '夜间重建未通过' };
+            : { code: 'nightly.failed', message: '夜间重建未通过' };
 
     const alerts = collectBlockingAlerts({
       pipeline,
       probe: rebuildReport.pass ? { ok: true } : { ok: false, filmId: rebuildReport.filmId, error: primaryError },
-      published: publishedResult,
       budget,
     });
 
@@ -2560,7 +1913,6 @@ export async function runNightlyRebuild(options = {}) {
       wallMs: totalWallMs,
       frames: frameSummaries,
       rebuild: rebuildReport,
-      published: publishedResult,
       budget,
       pipeline,
       labStatus,
@@ -2568,30 +1920,20 @@ export async function runNightlyRebuild(options = {}) {
       ...(governanceSnapshot !== undefined ? { governance: governanceSnapshot } : {}),
       ...(governanceSources !== undefined ? { governanceSources } : {}),
       controllabilityRow,
-      boardControllability: finalBoardControllability,
-      ...(boardPublish ? { boardPublish } : {}),
+      boardControllability,
       outputs: [],
       error: primaryError,
       createdAt: recordedAt,
     };
 
     const redactedReport = redactObjectLocalPaths(report);
-    let outputs;
-    try {
-      outputs = writeOut(redactedReport);
-      if (outDir) {
-        const fixedOutDir = prepareFixedOutDir();
-        assertSafeOutTargets(['controllability.jsonl'], fixedOutDir);
-        assertNoTakeoverRecordCollision(fixedOutDir, ['controllability.jsonl', 'controllability.jsonl.lock'], takeoverRecordMeta);
-        const jsonlFile = path.join(fixedOutDir, 'controllability.jsonl');
-        await appendControllabilityRow(jsonlFile, controllabilityRow);
-        outputs.push(jsonlFile);
-      }
-    } catch (e) {
-      if (e?.exitCode === 2) {
-        return failReport(2, e.code ?? 'usage.invalid-takeover-record', e.message);
-      }
-      throw e;
+    const outputs = writeOut(redactedReport);
+    if (outDir) {
+      const fixedOutDir = prepareFixedOutDir();
+      assertSafeOutTargets(['controllability.jsonl'], fixedOutDir);
+      const jsonlFile = path.join(fixedOutDir, 'controllability.jsonl');
+      await appendControllabilityRow(jsonlFile, controllabilityRow);
+      outputs.push(jsonlFile);
     }
     redactedReport.outputs = outputs;
     return redactedReport;
@@ -2611,31 +1953,16 @@ export function parseRebuildArgs(argv) {
     outDir: path.join(REPO, 'out/nightly-rebuild'),
     frames: DEFAULT_FRAMES,
     date: null,
-    splitHalf: 'auto',
     maxWallSec: null,
     prevReportFile: null,
-    published: false,
-    publishedMode: 'keyframes',
-    publishedModeExplicit: false,
-    published2x: null,
     backend: 'auto',
-    works: null,
-    baselinesFile: DEFAULT_BASELINES_FILE,
-    referenceDir: null,
-    probeOnly: false,
     stageResultsFile: null,
     runPipeline: false,
     collectGovernance: false,
     governanceInputFile: null,
-    boardOutDir: null,
-    takeoverRecordFile: null,
-    takeoverExpectedDigest: null,
-    takeoverExpectedCommit: null,
-    takeoverAllowUntrustedOffline: false,
     json: false,
     help: false,
   };
-  let splitFlagSeen = false;
   let governanceInputSeen = false;
   const positionals = scanArgv(argv, {
     isOption: (arg) => arg.startsWith('-'),
@@ -2661,29 +1988,8 @@ export function parseRebuildArgs(argv) {
       };
       if (flag === '--help' || flag === '-h') { noInline(); opts.help = true; return; }
       if (flag === '--json') { noInline(); opts.json = true; return; }
-      if (flag === '--probe-only') { noInline(); opts.probeOnly = true; return; }
-      if (flag === '--published') { noInline(); opts.published = true; return; }
-      if (flag === '--published-2x') { noInline(); opts.published2x = true; return; }
       if (flag === '--run-pipeline') { noInline(); opts.runPipeline = true; return; }
       if (flag === '--governance') { noInline(); opts.collectGovernance = true; return; }
-      if (flag === '--split-half') {
-        noInline();
-        if (splitFlagSeen && opts.splitHalf === false) {
-          throw Object.assign(new Error('--split-half 与 --no-split-half 不能同时指定'), { exitCode: 2, code: 'usage.conflicting-split-half' });
-        }
-        splitFlagSeen = true;
-        opts.splitHalf = true;
-        return;
-      }
-      if (flag === '--no-split-half') {
-        noInline();
-        if (splitFlagSeen && opts.splitHalf === true) {
-          throw Object.assign(new Error('--split-half 与 --no-split-half 不能同时指定'), { exitCode: 2, code: 'usage.conflicting-split-half' });
-        }
-        splitFlagSeen = true;
-        opts.splitHalf = false;
-        return;
-      }
       if (flag === '--out') {
         const val = requireRawPath('usage.missing-out', '--out 需要指定目录路径');
         const resolvedOut = path.resolve(val);
@@ -2691,15 +1997,6 @@ export function parseRebuildArgs(argv) {
           throw Object.assign(new Error('--out 不能指向仓库根目录'), { exitCode: 2, code: 'usage.invalid-out' });
         }
         opts.outDir = resolvedOut;
-        return;
-      }
-      if (flag === '--board-out') {
-        const val = requireRawPath('usage.missing-board-out', '--board-out 需要指定目录路径');
-        const resolvedBoard = path.resolve(val);
-        if (normPath(resolvedBoard) === normPath(REPO)) {
-          throw Object.assign(new Error('--board-out 不能指向仓库根目录'), { exitCode: 2, code: 'usage.invalid-board-out' });
-        }
-        opts.boardOutDir = resolvedBoard;
         return;
       }
       if (flag === '--frames') {
@@ -2732,15 +2029,6 @@ export function parseRebuildArgs(argv) {
         opts.prevReportFile = path.resolve(requireRawPath('usage.missing-prev-report', '--prev-report 需要指定历史报告路径'));
         return;
       }
-      if (flag === '--published-mode') {
-        const val = requireStr('usage.invalid-published-mode', '--published-mode 只能是 keyframes 或 full');
-        if (!['keyframes', 'full'].includes(val)) {
-          throw Object.assign(new Error(`--published-mode 只能是 keyframes 或 full，收到 ${val}`), { exitCode: 2, code: 'usage.invalid-published-mode' });
-        }
-        opts.publishedMode = val;
-        opts.publishedModeExplicit = true;
-        return;
-      }
       if (flag === '--backend') {
         const val = requireStr('usage.invalid-backend', '--backend 只能是 auto、mac-metal 或 linux-vulkan-5090');
         if (!['auto', 'mac-metal', 'linux-vulkan-5090'].includes(val)) {
@@ -2749,51 +2037,8 @@ export function parseRebuildArgs(argv) {
         opts.backend = val;
         return;
       }
-      if (flag === '--works') {
-        const val = requireStr('usage.invalid-works', '--works 需要指定逗号分隔的作品名');
-        const items = val.split(',').map((s) => s.trim()).filter(Boolean);
-        if (items.length === 0) {
-          throw Object.assign(new Error('--works 不能为空'), { exitCode: 2, code: 'usage.invalid-works' });
-        }
-        opts.works = items;
-        return;
-      }
-      if (flag === '--baselines') {
-        opts.baselinesFile = path.resolve(requireRawPath('usage.missing-baselines', '--baselines 需要指定文件路径'));
-        return;
-      }
-      if (flag === '--reference-dir') {
-        opts.referenceDir = path.resolve(requireRawPath('usage.missing-reference-dir', '--reference-dir 需要指定目录路径'));
-        return;
-      }
       if (flag === '--stage-results') {
         opts.stageResultsFile = path.resolve(requireRawPath('usage.missing-stage-results', '--stage-results 需要指定 JSON 文件路径'));
-        return;
-      }
-      if (flag === '--takeover-record') {
-        if (opts.takeoverRecordFile !== null) {
-          throw Object.assign(new Error('--takeover-record 不能重复指定'), { exitCode: 2, code: 'usage.duplicate-takeover-record' });
-        }
-        opts.takeoverRecordFile = path.resolve(requireRawPath('usage.missing-takeover-record', '--takeover-record 需要指定接管记录 JSON 路径'));
-        return;
-      }
-      if (flag === '--takeover-expected-digest') {
-        if (opts.takeoverExpectedDigest !== null) {
-          throw Object.assign(new Error('--takeover-expected-digest 不能重复指定'), { exitCode: 2, code: 'usage.duplicate-takeover-digest' });
-        }
-        opts.takeoverExpectedDigest = requireStr('usage.missing-takeover-digest', '--takeover-expected-digest 需要指定 sha256 摘要');
-        return;
-      }
-      if (flag === '--takeover-expected-commit') {
-        if (opts.takeoverExpectedCommit !== null) {
-          throw Object.assign(new Error('--takeover-expected-commit 不能重复指定'), { exitCode: 2, code: 'usage.duplicate-takeover-commit' });
-        }
-        opts.takeoverExpectedCommit = requireStr('usage.missing-takeover-commit', '--takeover-expected-commit 需要指定提交号');
-        return;
-      }
-      if (flag === '--takeover-allow-untrusted-offline') {
-        noInline();
-        opts.takeoverAllowUntrustedOffline = true;
         return;
       }
       if (flag === '--governance-input') {
@@ -2847,8 +2092,24 @@ export async function main(argv = process.argv.slice(2)) {
   let stageResults = null;
   if (opts.stageResultsFile) {
     try {
-      const raw = fs.readFileSync(opts.stageResultsFile, 'utf8');
-      stageResults = parseStageResultsJson(raw);
+      let raw;
+      try {
+        raw = fs.readFileSync(opts.stageResultsFile, 'utf8');
+      } catch (readErr) {
+        // 上游作业（如已下线的考试作业）不再产出阶段结果文件时，--run-pipeline 仍由本进程串行执行全部阻断阶段，
+        // 缺项由 strictCompleteness 兜底判红；未开 --run-pipeline 时仍按用法错误 fail-closed 退出 2。
+        if (readErr?.code === 'ENOENT' && opts.runPipeline) {
+          process.stderr.write(`::warning::未找到 --stage-results 文件 ${path.basename(opts.stageResultsFile)}，改由本进程串行执行全部阶段\n`);
+          raw = null;
+        } else {
+          throw readErr;
+        }
+      }
+      if (raw === null) {
+        stageResults = null;
+      } else {
+        stageResults = parseStageResultsJson(raw);
+      }
     } catch (e) {
       const msg = e.code?.startsWith('usage.')
         ? e.message
@@ -2899,103 +2160,26 @@ export async function main(argv = process.argv.slice(2)) {
     }
   }
 
-  let takeoverRecord;
-  let takeoverRecordMeta = null;
-  if (opts.takeoverRecordFile !== null) {
-    try {
-      const boardMod = await import(pathToFileURL(path.join(REPO, 'beiming/bench/board.mjs')).href);
-      const { inspectRawJsonLeaks } = await import(pathToFileURL(path.join(REPO, 'beiming/bench/publish.mjs')).href);
-      const loaded = boardMod.readTakeoverRecordFile(opts.takeoverRecordFile);
-      const { overflow, leaks } = inspectRawJsonLeaks(loaded.raw);
-      if (overflow) throw Object.assign(new Error('接管记录含有超长词元，无法完成泄露扫描'), { code: 'usage.invalid-takeover-record', exitCode: 2 });
-      const nonHashLeaks = leaks.filter((l) => l.code !== 'bare-sha256');
-      if (nonHashLeaks.length) {
-        throw Object.assign(new Error(`接管记录含有私有内容（${nonHashLeaks.slice(0, 4).map((l) => l.code).join('、')}）`), {
-          code: 'usage.invalid-takeover-record',
-          exitCode: 2,
-        });
-      }
-      takeoverRecord = loaded.data;
-      takeoverRecordMeta = { realPath: loaded.realPath, dev: loaded.dev, ino: loaded.ino };
-    } catch (e) {
-      const msg = e?.message ? redactLocalPaths(e.message) : '无法读取或校验 --takeover-record 文件';
-      if (wantJson) {
-        const errObj = commandEnvelope({
-          command: 'tools/nightly/rebuild.mjs',
-          exitCode: 2,
-          error: { code: e?.code ?? 'usage.invalid-takeover-record', message: msg, hint: '检查 --takeover-record 与双钉值参数' },
-          format: NIGHTLY_REBUILD_FORMAT,
-          pass: false,
-        });
-        process.stdout.write(`${JSON.stringify(errObj, null, 2)}\n`);
-      }
-      process.stderr.write(`${msg}\n`);
-      return 2;
-    }
-  } else if (opts.takeoverExpectedDigest !== null || opts.takeoverExpectedCommit !== null || opts.takeoverAllowUntrustedOffline) {
-    const msg = '--takeover-expected-digest / --takeover-expected-commit / --takeover-allow-untrusted-offline 必须配合 --takeover-record 使用';
-    if (wantJson) {
-      const errObj = commandEnvelope({
-        command: 'tools/nightly/rebuild.mjs',
-        exitCode: 2,
-        error: { code: 'usage.invalid-takeover-record', message: msg, hint: '补充 --takeover-record <文件>' },
-        format: NIGHTLY_REBUILD_FORMAT,
-        pass: false,
-      });
-      process.stdout.write(`${JSON.stringify(errObj, null, 2)}\n`);
-    }
-    process.stderr.write(`${msg}\n`);
-    return 2;
-  }
-
-  // 阻断 #1：无参旧入口默认保持纯探针 legacy-probe 语义；已发布作品与完整 5 阶段夜跑由显式参数驱动
-  const wantPublished = !opts.probeOnly && Boolean(
-    opts.published
-    || opts.runPipeline
-    || opts.stageResultsFile
-    || opts.works
-    || opts.splitHalf !== 'auto'
-    || opts.publishedModeExplicit
-    || opts.published2x
-    || opts.referenceDir
-    || opts.prevReportFile
-    || opts.boardOutDir,
-  );
+  // 阻断 #1：无参旧入口默认保持纯探针 legacy-probe 语义；完整 3 阶段夜跑由显式参数驱动
   const wantGovernance = Boolean(opts.collectGovernance || opts.governanceInputFile);
 
   const report = await runNightlyRebuild({
     outDir: opts.outDir,
     frames: opts.frames,
     date: opts.date ?? undefined,
-    splitHalf: opts.splitHalf,
     maxWallSec: opts.maxWallSec,
     prevReportFile: opts.prevReportFile,
-    publishedMode: opts.publishedMode,
-    published2x: opts.published2x,
     backend: opts.backend,
-    works: opts.works,
-    baselinesFile: opts.baselinesFile,
-    referenceDir: opts.referenceDir,
-    includePublished: wantPublished,
     runPipeline: opts.runPipeline,
     stageResults,
     collectGovernance: opts.collectGovernance,
     ...(governanceInput !== undefined ? { governanceInput } : {}),
-    boardOutDir: opts.boardOutDir,
-    ...(takeoverRecord !== undefined ? { takeoverRecord } : {}),
-    ...(takeoverRecordMeta !== null ? { takeoverRecordMeta } : {}),
-    ...(opts.takeoverExpectedDigest !== null ? { takeoverExpectedDigest: opts.takeoverExpectedDigest } : {}),
-    ...(opts.takeoverExpectedCommit !== null ? { takeoverExpectedCommit: opts.takeoverExpectedCommit } : {}),
-    ...(opts.takeoverAllowUntrustedOffline ? { takeoverAllowUntrustedOffline: true } : {}),
-    writeMarkdown: wantPublished || wantGovernance || Boolean(opts.boardOutDir),
-    writeBoardExtra: wantPublished || wantGovernance || Boolean(opts.boardOutDir),
+    writeMarkdown: wantGovernance || Boolean(opts.prevReportFile),
+    writeBoardExtra: wantGovernance || Boolean(opts.prevReportFile),
   });
 
-  const pubSuffix = report.published
-    ? `；已发布作品 ${report.published.counts.passedTotal}/${report.published.counts.selectedTotal}（全量 ${report.published.counts.registeredTotal} 部${report.budget?.splitHalfActive ? `，轮跑一半，次日待跑 ${report.budget.nextDayWorks.join('、') || '无'}` : ''}）`
-    : '';
   const summary = report.ok
-    ? `夜间重建通过（${report.filmId}）：${report.identicalFrames}/${report.totalFrames} 帧逐位一致${pubSuffix}，耗时 ${report.wallMs} ms\n`
+    ? `夜间重建通过（${report.filmId}）：${report.identicalFrames}/${report.totalFrames} 帧逐位一致，耗时 ${report.wallMs} ms\n`
     : `夜间重建未通过（exit ${report.exitCode}）：${redactLocalPaths(report.error?.message ?? '原因不明')}\n`;
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

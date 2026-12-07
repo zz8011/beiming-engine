@@ -22,7 +22,7 @@ node --input-type=module -e "import {loadProbeSuiteReport as load} from './beimi
 
 `hash-same-machine` 要求摘要相同。`tolerance` 要求每帧 PSNR ≥ 50 dB，且任一 RGB8 通道差值 > 5 的像素占比 ≤ 0.1%。每行返回 `status`、`measured`、`threshold`。必测项缺数或越线时，行状态为 `fail`，整份报告 `ok: false`。
 
-新帧源用 `evaluateSourceConformance` 传入 `readings` 或原始 `observations`。Three 和 Blender 固定走 `full`，两者均需三个具名方块的 IoU。`legacy-page` 和 `ext.<名字>` 可选 `limited`，其中深度、编号、法线、相机四行标为 `exempt`。目前 5090 两列缺法线和乱序补测，Blender 另缺三个方块的单渲证据。[字段与采集方法](DETAILS.md#帧源注册与升级七行报告)
+新帧源用 `evaluateSourceConformance` 传入 `readings` 或原始 `observations`。Three 和 Blender 固定走 `full`，两者均需三个具名方块的 IoU。目前 5090 两列缺法线和乱序补测，Blender 另缺三个方块的单渲证据。[字段与采集方法](DETAILS.md#帧源注册与升级七行报告)
 
 ## 历史不变量：逐项做正负对照
 

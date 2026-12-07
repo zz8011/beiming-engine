@@ -1166,7 +1166,7 @@
       "purpose": "基准评测隔离执行时额外禁止读取的目录列表（按系统路径分隔符分隔）",
       "default": "不设",
       "readBy": [
-        "beiming/bench/runner.mjs"
+        "core/foundation/config.mjs"
       ]
     },
     {
@@ -1200,13 +1200,9 @@
     {
       "name": "BEIMING_CORE_LADDER_ROOT",
       "group": "北冥核心光追内核（beiming/sources/core）",
-      "purpose": "核心对拍阶梯（第 3–6 级与光路通道对拍）参考包根目录；--root 优先",
+      "purpose": "核心光路通道对拍（lightpaths.mjs）的参考包根目录；--root 优先",
       "default": "不设",
       "readBy": [
-        "beiming/sources/core/chassis/level3.mjs",
-        "beiming/sources/core/chassis/level4.mjs",
-        "beiming/sources/core/chassis/level5.mjs",
-        "beiming/sources/core/chassis/level6.mjs",
         "beiming/sources/core/chassis/lightpaths.mjs"
       ]
     },

@@ -7,9 +7,9 @@ const REQUIRED = [
   ['.', 'integrator'], ['api', 'api'], ['jobs', 'jobs'], ['kernel', 'integrator'],
   ['kernel/contracts', 'integrator'], ['kernel/eval', 'kernel-eval'], ['sources', 'integrator'],
   ['sources/three', 'source-three'], ['sources/blender', 'source-blender'],
-  ['sources/legacy-page', 'source-legacy-page'], ['sources/core', 'source-core'], ['host', 'host'],
+  ['sources/core', 'source-core'], ['host', 'host'],
   ['comp', 'comp'], ['observe', 'observe'], ['verify', 'verify'], ['cards', 'cards'],
-  ['bench', 'bench'], ['calib', 'calib'], ['crew', 'integrator'],
+  ['bench', 'bench'], ['calib', 'calib'],
 ];
 
 // 5.3 三条放置规则；covers 不出现按空集合算

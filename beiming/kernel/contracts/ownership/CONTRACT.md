@@ -100,7 +100,6 @@
 | `sources` | `integrator` | `sources` 下不在子目录里的文件 |
 | `sources/three` | `source-three` | three 帧源 |
 | `sources/blender` | `source-blender` | Blender 帧源 |
-| `sources/legacy-page` | `source-legacy-page` | 旧的页面作品帧源 |
 | `sources/core` | `source-core` | 核心帧源 |
 | `host` | `host` | 宿主 |
 | `comp` | `comp` | 合成收尾 |
@@ -109,7 +108,6 @@
 | `cards` | `cards` | 技术卡：全部卡文件，以及内建能力之外的数据层卡的实现 |
 | `bench` | `bench` | 考题 |
 | `calib` | `calib` | 校准场景 |
-| `crew` | `integrator` | 多代理施工 |
 
 `integrator` 是集成负责人，`calib` 是校准场景，其余属主是同名的组件。
 

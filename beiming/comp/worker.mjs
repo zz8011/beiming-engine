@@ -139,7 +139,7 @@ function resolveSequence(seq, { casRoot, verifySha256, ensureStageDir, ns, shotI
   return out;
 }
 
-function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDir, execEnc, timeoutMs, ensureStageDir }) {
+function runPreviewEncode({ film, lock, frames, view, tracks, outDir, execEnc, timeoutMs, ensureStageDir }) {
   if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) throw bad('outDir 必须是不含空字节的非空路径');
   const destination = resolve(outDir);
   const st = lstatSync(destination, { throwIfNoEntry: false });
@@ -148,7 +148,7 @@ function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDi
     if (readdirSync(destination).length) throw bad('输出目录必须为空');
   }
   const audioMode = film.audio ? (film.audio.mode ?? 'script') : 'none';
-  if (audioMode !== 'none' || tracks.length > 0 || audioScript !== undefined) {
+  if (audioMode !== 'none' || tracks.length > 0) {
     throw new CompError('contract.unsupported-option', 'preview 独立快速预览编码暂不支持音轨/混音，请使用完整交付模式或将 audio 置为 none');
   }
   const lockObj = typeof lock === 'string' ? JSON.parse(readFileSync(lock, 'utf8')) : lock;
@@ -254,11 +254,10 @@ export function executeCompJob(job, { localityGroup, verifySha256 = true, stageD
     }));
     const events = inputs.events ?? eventsTable(inputs.film);
     const result = execEnc.mode === 'preview'
-      ? runPreviewEncode({ film: inputs.film, lock, frames, view, tracks, audioScript: inputs.audioScript, outDir: output.outDir, execEnc, timeoutMs: job.timeoutMs, ensureStageDir })
+      ? runPreviewEncode({ film: inputs.film, lock, frames, view, tracks, outDir: output.outDir, execEnc, timeoutMs: job.timeoutMs, ensureStageDir })
       : deliver({
         film: inputs.film, events, lock, frames, view, outDir: output.outDir, tier: execEnc.compTier, tracks,
         ...(inputs.bed !== undefined ? { bed: inputs.bed } : {}),
-        ...(inputs.audioScript !== undefined ? { audioScript: inputs.audioScript } : {}),
         ...(job.timeoutMs !== undefined ? { timeoutMs: job.timeoutMs } : {}),
       });
     return { ...result, workerPid: process.pid, profile, effectiveEncoder: execEnc.effectiveEncoder, locality };

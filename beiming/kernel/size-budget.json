@@ -8,8 +8,9 @@
       "reason": "出片管线的帧源池如实汇总每个驱动的 stop 结果（没清尽的保留槽位供下一次 stop 补扫、同一轮并发调用共享一次执行），缓存键带上生效的执行器摘要并对推理锁的次序无关化，帧源回包在写盘和入缓存之前先核成形"
     },
     "beiming/bench": {
-      "baselineLines": 19601,
-      "maxLines": 24600
+      "baselineLines": 626,
+      "maxLines": 800,
+      "reason": "P2-S4b 收敛为 10 个回归场景的最小入口（beiming/bench/index.mjs + scenarios/）与上游许可保留的概念种子表，出题、看板、发布与考试链路整体删除"
     },
     "beiming/calib": {
       "baselineLines": 737,
@@ -24,10 +25,6 @@
       "baselineLines": 3208,
       "maxLines": 4400,
       "reason": "新增独立合成编码工作进程（beiming/comp/worker.mjs）与双轨编码围栏/亲和门禁（beiming/comp/profiles.mjs），包含安全单段路径校验、无静默回退硬件编码门禁、跨平台进程树清理、ArtifactRef 零拷贝与流式限长 JSON-lines 常驻服务"
-    },
-    "beiming/crew": {
-      "baselineLines": 58,
-      "maxLines": 100
     },
     "beiming/host": {
       "baselineLines": 1447,
@@ -77,10 +74,6 @@
       "baselineLines": 33586,
       "maxLines": 56400,
       "reason": "透射/玻璃/折射/薄壁、次表面散射、均质体积与独立自发光/透明闭包及多闭包组合图编译器（含按需闭包追加器、精简透明阴影与 4 项新函数级对拍）；大规模实例化场景的显存优化（紧凑的三角形属性、BLAS 压缩与分批建、处理器一侧共享几何）及程序生成场景包的生成器与测试；第三级节点参数扫参测试套件与负对照校验；刚体运动模糊接入帧源（快门位置、窗口内插值、开快门的运动矢量与双精度插值、快门各步原位改实例与 TLAS）；变形网格的运动模糊（场景包变形表的读入与插值、快门各步原位重写变形三角形并只重建它们的 BLAS、变形网格的运动矢量）与帧源的快门位置，预留小幅裕量"
-    },
-    "beiming/sources/legacy-page": {
-      "baselineLines": 2195,
-      "maxLines": 2800
     },
     "beiming/sources/three": {
       "baselineLines": 4267,

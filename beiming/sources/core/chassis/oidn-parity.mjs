@@ -12,7 +12,7 @@
 // 行序：EXR 第一行是画面最上面一行；Cycles 的渲染缓冲第一行是最下面一行，OIDN 拿到的是后者，所以喂进去之前上下翻过来（--rows
 // cycles，默认），出来再翻回去；卷积网络对上下翻转不是逐位不变的。--rows exr 不翻，查口径用。
 // 判据：每个分量 |核心 − Combined| ≤ 1e-3 × max(1, |Combined|)（暗处看绝对差，亮处看相对差）；1e-3 读阈值文件
-// beiming/verify/floor-gate.json 的 math.level6.denoise（第 6 级降噪一半的门，level6.mjs 用同一个数）。另记最大绝对差与最大相对差
+// beiming/verify/floor-gate.json 的 math.level6.denoise（第 6 级降噪一半的门；第 6 级已随 P2-S4b 删除，数值保留）。另记最大绝对差与最大相对差
 // （分母取 max(|Combined|, 1e-6)）。退出码：0 过；4 不过（记录照写）；3 缺 Blender、库对不上、没编进 OIDN 或设备建不起来；2 用法错误。
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -215,7 +215,7 @@ export function main(argv) {
 
 /**
  * 跑一次对拍，返回 { record, line }，不写文件。o 的键同命令行（值是字符串）：device、prefilter、spp、width、height、exr、bin、rows、build。
- * 错误带 exit：3 缺 Blender、库对不上、没编进 OIDN 或设备建不起来；2 用法错误。第 6 级（level6.mjs）的降噪一半直接调它。
+ * 错误带 exit：3 缺 Blender、库对不上、没编进 OIDN 或设备建不起来；2 用法错误。第 6 级的降噪一半（已随 P2-S4b 删除）原来直接调它。
  */
 export function runParity(o = {}) {
   const device = o.device ?? 'cpu', prefilter = o.prefilter ?? 'accurate', rows = o.rows ?? 'cycles', build = o.build ?? 'oidn';

@@ -5,8 +5,7 @@
  *    锁定最近一个已结束的 UTC 日历日，避免 18:00 UTC 漏算、跨午夜排队或两种重跑方式漂移。
  * 2. read-date：严格校验已落盘的采集日期文件并输出 YYYY-MM-DD。
  * 3. preflight-git：重活前静默核验 HEAD、非浅克隆与 --since-as-filter 能力，绝不透传 Git stderr。
- * 4. prepare-exam-stage：将上游 exam 报告转为串行流水线阶段结果 JSON。
- * 5. check-prev-cache / update-budget-cache：共用同一份有效预算样本判定，
+ * 4. check-prev-cache / update-budget-cache：共用同一份有效预算样本判定，
  *    允许真实超预算/超时红灯及实际完成帧渲染的样本跨夜留存，排除零帧失败与早退短耗时样本，并按采集日防逆序覆盖。
  */
 
@@ -15,8 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { types } from 'node:util';
 import { isMain } from '../lib/cli.mjs';
-import { isCalendarDate } from './published.mjs';
-import { NIGHTLY_REBUILD_FORMAT, readPreviousNightlyTiming } from './rebuild.mjs';
+import { NIGHTLY_REBUILD_FORMAT, isCalendarDate, readPreviousNightlyTiming } from './rebuild.mjs';
 
 const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -495,24 +493,6 @@ export async function updateBudgetCache({
   return { saved: true, date: nextData.date };
 }
 
-/** 将上游 exam 报告转换为 rebuild.mjs --stage-results 消费的数组 JSON。 */
-export function prepareExamStageResults({ examReportFile, outFile } = {}) {
-  const { data: exam } = readJsonStrict(examReportFile);
-  if (!isPlainObj(exam) || typeof exam.ok !== 'boolean') {
-    throw new TypeError('上游 exam 报告缺少布尔字段 ok');
-  }
-  const wallMs = typeof exam.wallMs === 'number' && Number.isFinite(exam.wallMs) && exam.wallMs >= 0 ? exam.wallMs : 0;
-  const payload = [{
-    id: 'mini-exam',
-    ok: exam.ok,
-    status: exam.ok ? 'pass' : 'fail',
-    wallMs,
-    summary: exam.ok ? '上游 exam 作业通过' : '上游 exam 作业未通过',
-  }];
-  writeFileAtomic(outFile, `${JSON.stringify(payload, null, 2)}\n`);
-  return payload;
-}
-
 function parseFlags(args, allowed) {
   const opts = Object.create(null);
   for (let i = 0; i < args.length; i += 1) {
@@ -555,12 +535,6 @@ export async function main(argv = process.argv.slice(2)) {
       preflightGit({ cwd: opts.cwd ?? process.cwd() });
       return 0;
     }
-    if (cmd === 'prepare-exam-stage') {
-      const opts = parseFlags(rest, ['exam-report', 'out']);
-      if (!opts['exam-report'] || !opts.out) throw new RangeError('缺少 --exam-report 或 --out');
-      prepareExamStageResults({ examReportFile: opts['exam-report'], outFile: opts.out });
-      return 0;
-    }
     if (cmd === 'select-prev-cache-key') {
       const opts = parseFlags(rest, ['current-date']);
       if (!opts['current-date']) throw new RangeError('缺少 --current-date');
@@ -592,7 +566,7 @@ export async function main(argv = process.argv.slice(2)) {
       const res = await updateBudgetCache({ reportFile: opts.report, stateFile: opts.state, env: process.env });
       return res.saved ? 0 : 1;
     }
-    process.stderr.write('::error::未知子命令，支持 resolve-window / read-date / preflight-git / prepare-exam-stage / select-prev-cache-key / check-prev-cache / update-budget-cache\n');
+    process.stderr.write('::error::未知子命令，支持 resolve-window / read-date / preflight-git / select-prev-cache-key / check-prev-cache / update-budget-cache\n');
     return 2;
   } catch (err) {
     const code = Number.isInteger(err?.exitCode) ? err.exitCode : 2;

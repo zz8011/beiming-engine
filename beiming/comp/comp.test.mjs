@@ -656,7 +656,7 @@ describe('独立复核回归', () => {
   });
 
   test('X5 deliver 等全部编码端完成再验收并发布，写入失败则回收整套暂存目录', NEED_FFMPEG, async () => {
-    const base = audioDelivery('30/1', 30, { id: 'step1', frame: 12, audio: 'foley.step', sync: 'pcenter' });
+    const base = audioDelivery('30/1', 30, { id: 'step1', frame: 12, audio: 'hit.soft', sync: 'pcenter' });
     base.film.delivery = { master: 'h264-crf14-bt709', web: true };
     const dir = mkdtempSync(join(root, 'sink-delivery-'));
     const outDir = join(dir, 'bundle');

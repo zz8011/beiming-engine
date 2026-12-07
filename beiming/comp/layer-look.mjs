@@ -4,8 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { encodePng } from '../observe/sheet.mjs';
 import { checkContract } from './audio.mjs';
 import { deliver } from './deliver.mjs';
-import { assertPlainObject } from './script-audio.mjs';
-import { bad, framePath, normalizeShot, parseFps } from './stitch.mjs';
+import { assertPlainObject, bad, framePath, normalizeShot, parseFps } from './stitch.mjs';
 
 const AUXILIARY = ['depth', 'objectId', 'normal'];
 const STYLED_PATTERN = 'styled.%06d.png';
