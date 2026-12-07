@@ -1,2 +1,0 @@
-- 夜间重建入口（`tools/nightly/rebuild.mjs`）新增 `--governance` 与 `--governance-input <文件>`，支持按 `--date` UTC 日窗自动采集非合并提交与看板历史、公开内容与白名单校验、原子写入报告，以及同步发布至 `--board-out` 看板（含同日无损合并与独立夜跑看板）。
-- 夜间重建覆盖模式新增 `probe-only` 供仅探针报告被看板与成片墙无损回读，同时完整保留已发布作品覆盖门禁；`tools/nightly/governance.mjs` 的 `readGitCommitsSince` 改用 `--since-as-filter` 并新增可选 `until` 与 `noMerges` 参数。

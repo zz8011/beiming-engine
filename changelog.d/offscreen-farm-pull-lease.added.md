@@ -1,1 +1,0 @@
-- 离屏出片切片编排器 `tools/offscreen/farm.mjs` 接入 `beiming/jobs/pull-lease`（`--transport pull-lease` 与 `worker` 子命令），通过 `tools/offscreen/pull-lease-farm.mjs` 支持无状态抢单、心跳续租、超时回收重派、坏节点 Fail-Closed 隔离与内容寻址（CAS）流式上传核验；默认 `--transport local` 零行为变化。

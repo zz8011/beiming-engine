@@ -368,7 +368,8 @@ function withInjectLock(fn) {
 /**
  * 编出渲染程序，返回 { bin, key, shaders }。inject 是负对照用的故意改错：[{ file: 相对 beiming/sources/core/ 的路径, from, to }]，
  * from 必须恰好出现一次；有 inject 时在 out/ 下的拷贝里改和编，工作树不动。
- * 北冥：packOnly 为真编纯数据构建（cargo --no-default-features：没有特性 script-runtime，不链脚本引擎，只认场景包）：构建目录另用
+ * 北冥：Cargo.toml 的 default = []（纯数据）。packOnly 为真编纯数据构建（cargo --no-default-features：没有特性 script-runtime，
+ * 不链脚本引擎，只认场景包）；默认档显式 --features script-runtime 带上脚本引擎。纯数据构建目录另用
  * out/chassis/target-packonly，程序名前加 packonly-，与默认档分开存；源码摘要不变。不给这一项的调用方产物名与缓存布局照旧。
  */
 export function buildRenderer({ inject = [], packOnly = false } = {}) {
@@ -389,7 +390,7 @@ export function buildRenderer({ inject = [], packOnly = false } = {}) {
     // 纯数据构建与默认档的特性不同，各用各的构建目录，不互相顶掉对方的产物
     if (packOnly) target = `${target}-packonly`;
     freshTarget(target, key, path.join(root, 'path'));
-    const r = sh(cargoPath(), cargoNet(['build', '--locked', '--release', '--bin', 'core-render', ...(packOnly ? ['--no-default-features'] : [])]), { cwd: path.join(root, 'path'), stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, CARGO_TARGET_DIR: target } });
+    const r = sh(cargoPath(), cargoNet(['build', '--locked', '--release', '--bin', 'core-render', ...(packOnly ? ['--no-default-features'] : ['--features', 'script-runtime'])]), { cwd: path.join(root, 'path'), stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, CARGO_TARGET_DIR: target } });
     if (r.status !== 0) throw new Error(`内核编不过：\n${r.stderr.split('\n').slice(-40).join('\n')}`);
     installBin(path.join(target, 'release', `core-render${EXE}`), bin);
     return { bin, key, shaders, built: true };

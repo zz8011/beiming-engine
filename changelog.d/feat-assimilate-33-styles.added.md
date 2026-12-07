@@ -1,1 +1,0 @@
-- 导演工艺手册新增脱敏同化的 33 式风格工艺库（`routes/directing/craft/styles/`，含总览与跨风格方法论 `README.md`、六大视觉家族分册、机器可读目录 `catalog.json` 及合规回归测试 `tests/style/assimilated-styles.test.mjs`），并在 `routes/directing/craft/README.md`、`routes/c-style/README.md`、`routes/directing/SOURCES.md` 与 `THIRD-PARTY.md` 挂接索引与出处登记；不改动 `cases/vendor/` 只读快照与既有 86 式索引，对已有作品画面和声音无影响。

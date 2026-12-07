@@ -242,6 +242,10 @@ jobs:
         run: cargo check --all-targets
       - name: cargo test --lib
         run: cargo test --lib
+      - name: cargo check --all-targets --features script-runtime
+        run: cargo check --all-targets --features script-runtime
+      - name: cargo test --lib --features script-runtime
+        run: cargo test --lib --features script-runtime
 
   # 汇总：rust (core-render) 的检查名供逐路核对，这里收成 rust-gate 托底分支保护（矩阵跳过展开前不会报子检查名）。
   # run_rust=false 跳过时清晰打印原因并退出 0；rust 失败、超时或被取消必拒。
@@ -348,7 +352,7 @@ jobs:
           else
             valid=false
             if [ "$VENV_CACHE_HIT" = "true" ]; then
-              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'; then
                 valid=true
               else
                 echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
@@ -365,7 +369,7 @@ jobs:
                 else "$py" -m pip install -r requirements.txt; fi
               fi
             fi
-            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'
           fi
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - id: font_subsets
@@ -502,7 +506,7 @@ jobs:
           else
             valid=false
             if [ "$VENV_CACHE_HIT" = "true" ]; then
-              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'; then
                 valid=true
               else
                 echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
@@ -519,7 +523,7 @@ jobs:
                 else "$py" -m pip install -r requirements.txt; fi
               fi
             fi
-            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'
           fi
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 纯单测域（Node 24，不装浏览器与 FFmpeg）
@@ -588,7 +592,7 @@ jobs:
           else
             valid=false
             if [ "$VENV_CACHE_HIT" = "true" ]; then
-              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'; then
                 valid=true
               else
                 echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
@@ -605,7 +609,7 @@ jobs:
                 else "$py" -m pip install -r requirements.txt; fi
               fi
             fi
-            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'
           fi
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 改动文件静态检查（Fail-Closed）
@@ -708,7 +712,7 @@ jobs:
           else
             valid=false
             if [ "$VENV_CACHE_HIT" = "true" ]; then
-              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'; then
                 valid=true
               else
                 echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
@@ -725,7 +729,7 @@ jobs:
                 else "$py" -m pip install -r requirements.txt; fi
               fi
             fi
-            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'
           fi
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 缓存 FFmpeg

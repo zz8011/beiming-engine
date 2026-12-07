@@ -41,8 +41,8 @@
 //!   core-render info [--limits]            # print adapter info (北冥：--limits 打适配器与设备的上限、特性全文的 JSON)
 //!   core-render as-size --blas N,N,… [--instances K]   # 北冥：问驱动这些三角形数的 BLAS 与 K 个实例的 TLAS 各占多少字节（不建）
 //!
-//! 北冥：render、setup 与 serve 的游戏作业要内嵌脚本运行时（特性 script-runtime，默认开着）。没有这个特性的构建是纯数据构建
-//! （--no-default-features）：只认场景包，render、setup 在 stderr 报 contract.pack-only-violation 并以退出码 4 结束。
+//! 北冥：render、setup 与 serve 的游戏作业要内嵌脚本运行时（特性 script-runtime，默认关着，要时显式 --features script-runtime）。
+//! 没有这个特性的构建是纯数据构建（默认构建与 --no-default-features）：只认场景包，render、setup 在 stderr 报 contract.pack-only-violation 并以退出码 4 结束。
 
 #[cfg(feature = "script-runtime")]
 use beiming_core_path::script::ScriptHost;

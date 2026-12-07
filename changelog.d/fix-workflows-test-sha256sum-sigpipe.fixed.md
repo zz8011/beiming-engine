@@ -1,1 +1,0 @@
-- 修复 `tests/ci/workflows.test.mjs` 中 mock `sha256sum` 未消费 stdin 即退出，在 `set -euo pipefail` 管道下高并发偶发 `SIGPIPE`（`141`）失败的问题，对作品画面与混音无影响。

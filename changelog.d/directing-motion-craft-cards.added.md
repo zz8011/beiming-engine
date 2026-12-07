@@ -1,1 +1,0 @@
-- 新增运动基准帧条只读占位卡 `motion.craft-motion-baselines`（`beiming/cards/motion/craft-motion-baselines/`），用于记录一拍二与一拍三相邻帧基准的工艺手册出处，对作品画面与渲染链路无影响。

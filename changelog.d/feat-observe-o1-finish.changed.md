@@ -1,1 +1,0 @@
-- 调整 `beiming/observe/metrics/video-audio.mjs` 的 `cutScene` 默认切点打分口径为 FFmpeg `select` 滤镜的 `lavfi.scene_score`（阈值 0 至 1，与 `select='gt(scene,0.30)'` 一致），收口 `blackFreezeDup` 的统一默认阈值表 `BLACK_FREEZE_DUP_DEFAULTS`，并补充 `lavfi` 合成片回归测试与历史滤镜并排参考基准；对《北冥》成片画面与混音无影响。

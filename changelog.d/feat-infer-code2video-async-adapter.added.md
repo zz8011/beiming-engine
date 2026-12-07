@@ -1,1 +1,0 @@
-- 新增 `beiming/infer` 的 Code2Video 异步长任务适配器 `createCode2VideoAsyncAdapter`（幂等提交、长时轮询、超时/取消自动收尾）与 `film/3.0` 最小 manifest 校验 `validateCode2VideoManifest`，对既有作品画面与混音无影响。

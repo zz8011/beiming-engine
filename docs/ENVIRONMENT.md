@@ -31,7 +31,7 @@ npm run env:doctor -- --route a
 | 路径追踪运行时（D 路线） | 0.1.1-beiming.1 | `BEIMING_PT_BIN` 或默认缓存 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`；可执行文件的 sha256 与 `engine/pathtrace/runtime.lock.json` 按平台锁定值核对 | `pathtrace.runtime`（`--route d`） |
 | Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](decisions/2026-11-30-blender-version-lock.md)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警） | `blender.runtime` |
 
-锁文件里的 Python 包：numpy 2.5.4、scipy 1.18.1、numba 0.68.1（llvmlite 0.50.0）、soundfile 0.14.0、soxr 1.1.0、pillow 13.0.0、fonttools 4.68.0、brotli 1.2.1（A 路线字体子集化），以及它们的依赖。完整清单与哈希见 [`requirements.lock`](../requirements.lock)。三个目标平台解析出同一组版本，且都有 Python 3.12 的二进制轮子（`node tools/env/lock.mjs --check` 核对）。在锁定环境里重建《北冥》混音，`out/mix.wav` 的 sha256 是 `aebcb955d73e…`，与 numpy 2.5.3 / numba 0.67.0 的旧环境逐字节相同（2026-11-10，macOS arm64）；各平台的混音金标准由声音链路维护。
+锁文件里的 Python 包：numpy 2.5.4、scipy 1.18.1、soundfile 0.14.0、soxr 1.1.0、pillow 13.0.0、fonttools 4.68.0、brotli 1.2.1（A 路线字体子集化），以及它们的依赖。完整清单与哈希见 [`requirements.lock`](../requirements.lock)。三个目标平台解析出同一组版本，且都有 Python 3.12 的二进制轮子（`node tools/env/lock.mjs --check` 核对）。在锁定环境里重建《北冥》混音，`out/mix.wav` 的 sha256 是 `aebcb955d73e…`，与 numpy 2.5.3 的旧环境逐字节相同（2026-11-10，macOS arm64）；各平台的混音金标准由声音链路维护。
 
 QA 还会用到 blackdetect、freezedetect、signalstats、select、gblur、ssim、psnr 滤镜和 framemd5 封装；缺了只告警。Playwright 安装浏览器时会顺带下载一个精简版 ffmpeg，它没有 libx264，不能用来出片，doctor 会指出来。
 
@@ -174,9 +174,9 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `PYTHONPATH` | Python | py.mjs 与 B 路线 prepare 把仓库根加到最前面，脚本里可以直接 `import engine.audio` | 由工具设置 |
 | `PYTHONUTF8` | Python | py.mjs 固定设为 1 | 由工具设置 |
 | `PYTHONIOENCODING` | Python | py.mjs 固定设为 utf-8，覆盖外部的 gbk 等设置 | 由工具设置 |
-| `NUMBA_CACHE_DIR` | Python（numba） | numba 编译缓存目录；仓库目录只读时改到可写处 | `engine/audio/__pycache__` |
 | `BEIMING_SAMPLES` | 声音 | CC0 采样库目录；只有重渲配乐（`sh audio/build.sh --score`）需要 | 不设，用 `audio/score_cache.npz` |
 | `BEIMING_CJK_FONT` | 声音 | 声音自检图（`engine/audio/scope.py`）用的中文字体文件；找不到系统中文字体时设它 | 按 macOS、Windows（`%WINDIR%\Fonts`）、Linux 的常见位置查找 |
+| `BEIMING_MIX_READY_FILE` | 声音 | 测试就绪信号：`audio/mix.py` 顶层导入与信号处理器就位后向该路径落一个就绪文件（`tests/audio/test_audio_beiming.py` 的中断测试用），不要手动设 | 不设（正常构建不受影响） |
 | `BEIMING_AUDIO_OUT` | 声音 | 统一出片传给作品声音脚本的输出 wav 路径（`out/<运行号>/audio/mix.wav`），不要手动设 | 由统一出片设置；单独跑 `sound.py` / `mix.py` 时写 `films/<名>/out/mix.wav` |
 | `BEIMING_AUDIO_STEMS` | 声音 | 统一出片传给作品声音脚本的分轨输出目录（`out/<运行号>/audio/stems`），不要手动设 | 由统一出片设置；单独跑声音脚本时写 `<mix.wav 所在目录>/stems` |
 | `BEIMING_AUDIO_LOCK` | 声音 | 统一出片在作品目录存在 `audio.lock.json` 时传给声音脚本的锁定文件路径，不要手动设 | 由统一出片设置（作品目录无 `audio.lock.json` 时不设） |
@@ -345,9 +345,9 @@ npm run setup
 
 ## 第一次为什么慢
 
-- **Python**：新环境第一次 `import numpy, scipy, numba, soundfile, soxr` 要加载一批原生库，macOS 上实测 37–75 秒（墙钟；CPU 时间只有 1.5 秒左右，时间花在系统第一次检查这些新的原生库上）；第二次 0.5–2 秒。不是 numba 在编译：numba 编译只占约 0.2 秒。setup 装完会预先导入一次，把这笔时间提前付掉；远程工作站按锁文件哈希共享环境，每个锁文件只付一次。
+- **Python**：新环境第一次 `import numpy, scipy, soundfile, soxr` 要加载一批原生库，macOS 上实测 37–75 秒（墙钟；CPU 时间只有 1.5 秒左右，时间花在系统第一次检查这些新的原生库上）；第二次 0.5–2 秒。setup 装完会预先导入一次，把这笔时间提前付掉；远程工作站按锁文件哈希共享环境，每个锁文件只付一次。
 - **浏览器**：每次出片都要启动无头浏览器，冷启动 0.3–2 秒。4K 整片里这部分占比很小；短片和单帧预览里占比明显。
-- **声音**：`engine/audio/dsp.py` 的 numba 函数带缓存（`@njit(cache=True)`），缓存写在 `engine/audio/__pycache__`；目录不可写时设 `NUMBA_CACHE_DIR`。
+- **声音**：`engine/audio/dsp.py` 与 `stream.py` 已改为纯 Python / numpy / scipy 实现，无 JIT 编译与缓存，首次加载即与缓存后同速；目录只读不再影响音频合成。
 
 ## 存储分层与大文件
 

@@ -7,7 +7,7 @@
 //   const r = await preflight(['browser', 'ffmpeg', 'python:audio']);   // → {ok, ms, checks:[…], failed:[…]}
 //   await assertPreflight(['browser', 'ffmpeg', 'python:audio']);      // 不满足时抛 CliError（exitCode 3，hint = 第一条修复命令）
 // 可选项：node、npm、browser、ffmpeg、python、python:audio、sh、raea、disk
-//   python:audio = python + numpy / scipy / numba / soundfile / soxr 能找到（importlib.util.find_spec，不真正导入）
+//   python:audio = python + numpy / scipy / soundfile / soxr 能找到（importlib.util.find_spec，不真正导入）
 //
 // 命令行：node tools/env/preflight.mjs --need browser,ffmpeg,python:audio [--json]
 // 退出码：0 满足；3 不满足；2 用法错误。
@@ -24,7 +24,7 @@ const HELP = `北冥仓库 · 开工前快速预检（约 1 秒，不启动浏�
   node tools/env/preflight.mjs --need <项目,…> [--json]
 
 可选项目：${NEEDS.join('、')}
-  python:audio  解释器为 Python 3.12，且 numpy / scipy / numba / soundfile / soxr 都找得到
+  python:audio  解释器为 Python 3.12，且 numpy / scipy / soundfile / soxr 都找得到
 例：node tools/env/preflight.mjs --need browser,ffmpeg,python:audio
 
 完整体检（启动浏览器、核对锁文件、导入模块）用 npm run env:doctor。

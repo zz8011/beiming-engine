@@ -1,1 +1,0 @@
-- 修复 5090 自托管运行器镜像自带的 Git 过旧（Ubuntu 24.04 的 2.43.0）的问题：`tools/rtx/runner-container/Dockerfile` 新增 `git-builder` 多阶段，按 kernel.org 官方源码包编译 Git 2.56.1 并替换发行版 git，版本号与源码包 sha256 都锁定、构建期先校验再编译；`beiming/bench/takeover.mjs` 读取预登记要用的 `git --no-lazy-fetch`（Git 2.45 起才有）在运行器里可以直接用。与 `rog-5090` 上已热切换的镜像所用文件逐字节相同，对作品画面与声音无影响。

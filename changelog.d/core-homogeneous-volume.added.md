@@ -1,4 +1,0 @@
-- 核心帧源与场景包新增均质体积渲染（`volume_absorption`、`volume_scatter`、`principled_volume` 均质子集、纯体积 `closure: "volume_only"` 与 `world.volume`），完整对齐 Cycles v5.2.3 物理口径：
-  - 场景包契约（`scene-pack/0.1`）、能力表（`node-caps.json`）与 Blender 导出器（`export_pack.py`）支持均质体积参数与太阳光（`SUN`）导出，并显式拒收非均质（节点图/纹理驱动）、OpenVDB、黑体辐射（`Blackbody Intensity > 0`）、非 Henyey-Greenstein 相位函数、体积混合/叠加节点、多材质槽体积以及挂载物体体积的开放/非流形网格（`contract.unsupported-input`）。
-  - 路径追踪内核新增独立特性位 `F_VOL_HOMO` 与编译开关 `n2_vol_homo`（与旧介质 `F_MEDIA` 物理隔离，无均质体积场景着色器源码逐字不变）、`Table::CyclesVolumes` 体积表、`Material.volume_index` 与 `Params.n2` 体积配置，实现常量 `switch` 访问的 8 层体积堆栈（`volume_stack_{init,enter_exit,clean,update_for_subsurface}`）、小光学厚度三阶泰勒解析自发光积分、50/50 距离+等角幂启发式多重重要性采样直接光、Henyey-Greenstein 相函数多重散射、分段 RGB Beer-Lambert 阴影透射，以及三道薄壁/开放网格防泄漏兜底，并保持单趟 `--light-paths` 输出 0-bit 一致（内核结构冻结标记升至 `1.2.14`）。
-  - 补充均质体积 7 项 Cycles 函数级对拍与 1D χ² / MIS 无偏性 / 边界端点验证，并加固次表面散射零反照率逐通道断言、光路静态守卫与镜面反射入次表面散射对照组验证。对既有非体积作品画面与混音无影响。

@@ -1,3 +1,0 @@
-- 前向合并 exp/arch-refactor：core/foundation/config.mjs 采用完整环境变量入口，并补回 PR #3 需要的 `ffmpegPath` 导出。
-- 纯文本 `KEY=VALUE` 脱敏与凭据键表对齐，全部登记凭据与 `Cookie:` 头在三个脱敏入口都不再透传。
-- 复现包覆写时显式声明的可执行位不被旧权限覆盖，目标不是目录时在写暂存文件前就失败，更新前先检查中止信号。

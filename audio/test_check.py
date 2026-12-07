@@ -34,7 +34,6 @@ class TestCheckWhenMuxCannotRun(unittest.TestCase):
         for d in (('engine', 'render', 'lib'), ('tools', 'lib'), ('tools', 'env', 'lib'), ('tools', 'compliance', 'lib')):
             shutil.copytree(os.path.join(ROOT, *d), os.path.join(cls.td, *d), ignore=SKIP, dirs_exist_ok=True)
         cls.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        cls.env.setdefault('NUMBA_CACHE_DIR', os.path.join(tempfile.gettempdir(), 'beiming-numba-cache'))
         r = subprocess.run([sys.executable, os.path.join(cls.td, 'audio', 'mix.py')], cwd=cls.td, env=cls.env,
                            capture_output=True, encoding='utf-8', errors='replace')
         if r.returncode != 0:

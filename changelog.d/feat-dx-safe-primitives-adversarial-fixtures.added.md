@@ -1,1 +1,0 @@
-- 新增 Node 与 Python 双端共用安全文件原语（`beiming/kernel/fs-safe.mjs`、`engine/audio/_safe_io.py`）及 8 类跨平台对抗测试夹具（`tests/helpers/adversarial-fixtures.{mjs,py}`），统一沉淀路径包含校验、Windows 扩展前缀归一、原子写盘与 Symbol 受信任签章能力，对既有作品画面与混音输出无影响。

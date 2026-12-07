@@ -43,8 +43,8 @@ export const DEFAULT_GOLDEN_JOBS = 2;
 export const MAX_GOLDEN_JOBS = 16;
 const PHASE_WEIGHT = { golden: 6, a: 5, c: 4, beiming: 3, b: 2, 'b-render': 2, 'd-render': 1 };
 const NEEDS = {   // 每段要的能力（预检；缺了 exit 3）
-  a: ['browser', 'ffmpeg', 'sh', 'python', 'python:numpy+scipy+soundfile+numba'],
-  c: ['browser', 'ffmpeg', 'sh', 'python', 'python:numpy+scipy+soundfile+numba'],
+  a: ['browser', 'ffmpeg', 'sh', 'python', 'python:numpy+scipy+soundfile'],
+  c: ['browser', 'ffmpeg', 'sh', 'python', 'python:numpy+scipy+soundfile'],
   b: ['browser', 'python', 'python:numpy+soundfile'],
   'b-render': ['ffmpeg', 'sh', 'python', 'python:numpy+soundfile'],
   'd-render': ['ffmpeg', 'python', 'python:numpy+scipy+soundfile'],

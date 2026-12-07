@@ -1,1 +1,0 @@
-- 新增矢量或 SVG 管线、精灵表、世界内文字屏幕框投影三张二维只读占位卡（`two-d.craft-vector-svg`、`two-d.craft-sprite-sheet`、`two-d.craft-world-text-projection`），并将导演与工艺文档对应位置的「未实现」标记替换为占位卡相对链接并注明只读状态，不改变既有渲染画面与混音。

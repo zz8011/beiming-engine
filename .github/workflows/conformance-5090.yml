@@ -236,7 +236,7 @@ jobs:
           set -euo pipefail
           npm ci
           node tools/env/setup.mjs --skip-npm --skip-browser --no-hooks
-          node tools/run-tests.mjs --require python:numpy+scipy+numba+soundfile+soxr+PIL+fontTools+brotli --require ffmpeg --require browser --require sh --list
+          node tools/run-tests.mjs --require python:numpy+scipy+soundfile+soxr+PIL+fontTools+brotli --require ffmpeg --require browser --require sh --list
           # 与 ci.yml 同口径：style 等域要 films/wonderx-m0、films/wonderx 的字体子集（子集化用上面的仓库 .venv）
           node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc
           node tools/fonts/subset.mjs films/wonderx-m0

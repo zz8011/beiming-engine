@@ -1,1 +1,0 @@
-- 扩展帧源接口契约 `beiming/kernel/contracts/source/` 的能力声明 `granularity` 值域至 `["frame", "range"]`（非破坏兼容），并新增不变量 `F30` 与正反例及专项单测：仓内非外部插件帧源必须保持 `granularity: "frame"`，仅合法 `ext.<名字>` 外部受限插件允许声明 `granularity: "range"` 且必须同时满足 `conformance: "limited"`、`randomAccess: false`、`outputs.meta: false`；对已有帧源实现与作品画面无影响。

@@ -12,7 +12,7 @@ use crate::heap::{Heap, Live, Section, Stream, Table};
 use crate::scene::Scene;
 use crate::GROUPS;
 use anyhow::{anyhow, Result};
-use web_time::Instant;
+use std::time::Instant;
 use wgpu::util::DeviceExt;
 
 /// The uploaded texture pages of a texture set (texpack.rs).

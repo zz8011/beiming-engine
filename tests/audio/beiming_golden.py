@@ -8,7 +8,7 @@
 32 位浮点 WAV（分轨）的文件头里有 libsndfile 写的 PEAK 块，带写盘时刻，文件字节每次都不同，所以分轨只比样本；
 24 bit 的 out/mix.wav 没有这个块，文件字节也要相同（它就是交给封装的那个文件）。
 判定（test_audio_beiming.py 用同一套函数）：
-  · 同平台、同一组依赖版本（Python、numpy、scipy、numba、llvmlite、soundfile、libsndfile、soxr）：样本必须逐个相同，整数 PCM 的文件逐字节相同；
+  · 同平台、同一组依赖版本（Python、numpy、scipy、soundfile、libsndfile、soxr）：样本必须逐个相同，整数 PCM 的文件逐字节相同；
   · 同平台、依赖版本不同：sha256 可以不同（浮点库的最后一位），但指纹（每 0.25 秒每声道的均方根与峰值）差不能超过 2e-6，
     比 24 bit 量化的一个最低位（1.2e-7）大一个数量级，比任何听得出的改动（0.01 dB 约 1e-4 的相对变化）小两个数量级；
   · 本平台没有记录：不判（测试跳过并提示怎么记录）。
@@ -41,7 +41,7 @@ def platform_key():
 
 def env_versions():
     out = {'python': platform.python_version()}
-    for mod in ('numpy', 'scipy', 'numba', 'llvmlite', 'soundfile', 'soxr'):
+    for mod in ('numpy', 'scipy', 'soundfile', 'soxr'):
         try:
             out[mod] = __import__(mod).__version__
         except Exception:  # 没装就记 None

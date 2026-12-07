@@ -1,3 +1,0 @@
-- 场景包契约 `scene-pack/0.1` 非破坏性扩展可选 `world.env`（`{ file, size: [width, height], strength? }`，线性 Rec.709 RGB 32 位浮点等距柱状环境贴图，行优先 `[height, width, 3]`），纳入 SP1 文件白名单与 SP8 字节长度校验，旧场景包与现有正反例保持 100% 兼容。
-- 光追核心接入 `world.env` 加载、路径安全与有限非负像素校验，复用既有 `env_tex + env_cdf` 多重重要性采样通道与 `visibleToCamera` / `world.volume` 语义（零着色器改动、零冻结标记升级）；CLI 与常驻 `serve` 新增 `--max-bounces` / `--max-glossy-bounces` 弹射上限开关并与 `--override` 互操作。
-- Blender 导出器（`beiming/sources/blender/export_pack.py`）支持连线程序化世界与环境纹理（HDRI）自动通过 Cycles 360° 等距全景相机离线烘焙 `world_env.f32`（常量 `Background` 仍走轻量 `world.color` 不烘焙）。新增连线世界 16 种子 Cycles 对拍与方向/强度负对照测试（`world-env.test.mjs`）及双平行金属板光泽 8 弹射能量阶梯与俄罗斯轮盘无偏门禁（`glossy8.test.mjs`）。第 5 级对拍仅在所有灯具对相机不可见、材质与体积均无自发光且分层互斥时，按 `color - Σ(灯组分层)` 派生 `lightgroup:world`。灯功率负对照只检查灯具所属的分灯组。

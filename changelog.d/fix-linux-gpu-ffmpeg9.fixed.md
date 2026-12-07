@@ -1,1 +1,0 @@
-- 修复在 FFmpeg 9 上出片与量测会直接报错的两处：一是评测解法抽帧时用了 FFmpeg 9 已经删掉的 `-vsync` 选项，报「Unrecognized option 'vsync'」，现在改用 FFmpeg 5.1 起就有的 `-fps_mode passthrough`，解出的帧与原来逐字节相同；二是内容很规律的 WAV（例如某些音量的 1 kHz 测试音）会被 FFmpeg 9 误认成另一种格式而读不出来，交付时报「限制器：ffmpeg 退出码 187」或量不出响度，现在读取程序自己写出的 WAV（混音、限制器等中间文件）时明确告诉 FFmpeg「这是 WAV」；用户给的配乐、旁白等音频仍由 FFmpeg 自己识别格式，与以前一样。FFmpeg 7、8 上的行为不变，对作品画面和混音无影响。

@@ -1,6 +1,0 @@
-- `beiming/api/pipeline.mjs` 不再静态导入 three、blender、core 帧源，统一经 `beiming/sources/index.mjs` 的执行器注册表取；`sourcePool`、`renderPlan`、`buildShotCacheInputs`、`shotSources` 可注入 `registry`，外部帧源插件登记进注册表后即可出帧、走帧缓存，未登记的帧源名报 `contract.unknown-source`（此前报 `contract.unsupported-mode`）；`sourcePool` 只起服务 `batch-spot` 通道的驱动，不服务的报 `contract.unsupported-mode`。
-- 镜头帧缓存升到 `frame-cache/0.3`：缓存键第 5 项可带执行器摘要 `executorDigest`（能力声明里带它的帧源才进键：核心帧源、full 档的外部帧源插件），第 1 项可带推理锁 `inferLocks` 与负摘要 `payloadDigest`（次序无关，多一把、少一把、换一把都失效）。格式号进了键：升级后已有的 `frame-cache/0.2` 缓存整体失效一次，旧格式的镜头版本不再命中，`prune` 时只删认得出是旧格式的帧文件。
-- 核心帧源的能力声明 `beiming/sources/core/caps.mjs` 带上按版本算的执行器摘要 `executorDigest`，它的缓存键第 5 项随之多这一项；three、blender 镜头的第 5 项仍是原来的五个键、不带执行器摘要。
-- 进程外帧源插件驱动的参数校验收紧，不合规都报已登记的错误码：`caps` 显式给的执行器摘要必须是 `sha256:` 加 64 位小写十六进制；`planExtRender` 入口校验 `size` 是 `[宽, 高]` 两个正整数，宿主和作者模式按生效渲染器（镜头条目的 `renderer` 优先）校验。参考插件把它的出帧计划 `planRender` 交给驱动，规划期和出帧期算的是同一套规则；镜头条目的种子必须是 32 位无符号整数，锁里的子帧采样数必须是不小于 1 的整数。
-- 没给 `registry` 的 `sourcePool()` 每次各自建一份内建注册表（three、blender、core），不再共用同一份：一个池里登记、注销外部帧源插件不影响别的池。只读的调用方（规划、查能力声明）照旧共用缓存的那一份。
-- 帧缓存键只收生效的推理锁与负摘要：镜头条目或 `renderer` 里原样写的 `inferLocks`、`payloadDigest` 不再进键（生效的那一份，也就是显式参数、没有就取条目、再没有取 `renderer` 的，照旧进键）。条目里写 `inferLocks: []` 和不写、写在条目里又被显式参数盖掉，现在是同一个键，不再把缓存无谓地分开；生效值不同的照旧是不同的键。

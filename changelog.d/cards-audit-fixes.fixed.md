@@ -1,1 +1,0 @@
-- 登记 `fx.post-state`、`time.bake`、`fx.breath`、`motion.sweep-body`、`atmo.height-fog`、`shade.px-lod`、`shade.thin-line` 七张已上锁 `measured` 卡片的预期失败回归用例：覆盖帧率解析不一致与默认帧率分裂、轨道扫掠接口 `railW` 耦合缺陷及声明 `frame-meta` 端口卡片缺少 `meta()` 的问题；因受样片锁保护不改实现，待独立复核实测晋升后统一升版重签锁文件，既有作品画面与声音保持不变。
