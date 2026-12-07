@@ -5,6 +5,7 @@
 export { AtomicWriteError, atomicWriteJson, atomicWriteFile, atomicWriteFileSync, atomicTempPath, atomicTempSuffix, isAtomicTempName } from './atomic-fs.mjs';
 export { LOG_FIELDS, SLOW_FRAME_MS, STDERR_TAIL_BYTES, createLogger, redactForExternal, redactSecrets, tailBytes } from './logger.mjs';
 export { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
+export { YamlError, isMap, isPair, isScalar, isSeq, parse, parseDocument } from './yaml.mjs';
 export { REPRO_DIR_NAME, REPRO_FILES, ReproPayloadError, renderReproScript, shellQuote, writeReproBundle } from './repro.mjs';
 export { DEFAULT_GRACE_MS, DEFAULT_MAX_BUFFER, DEFAULT_TIMEOUT_MS, SubprocessError, killProcessTree, runSubprocess } from './proc.mjs';
 export {

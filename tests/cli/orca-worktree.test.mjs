@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isMap, isPair, isScalar, isSeq, parseDocument } from 'yaml';
+import { isMap, isPair, isScalar, isSeq, parseDocument } from '../../core/foundation/yaml.mjs';
 import { ARCHIVE_TARGETS, archiveWorktree } from '../../tools/env/worktree-archive.mjs';
 import { checkNpm } from '../../tools/env/lib/checks.mjs';
 import { sha256 } from '../../tools/env/lib/lockfile.mjs';

@@ -4,8 +4,6 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'vite';
-import { viteSingleFile } from 'vite-plugin-singlefile';
 
 import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
 import { readFilmDocumentAsync } from '../lib/film-json.mjs';
@@ -13,6 +11,20 @@ import { loadLock } from '../fonts/lock.mjs';
 import { checkExisting, plan, readFilm } from '../fonts/subset.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+/**
+ * vite 与 vite-plugin-singlefile 不再是仓库依赖：单文件打包只在出离线包时用得到，用到才按需加载。
+ * 没装就报清楚怎么装，模块本身（checkEmbedded / isFilmEntry / verifyAssetIntegrity）照常可导入。
+ */
+async function loadVite() {
+  try {
+    const [{ build }, { viteSingleFile }] = await Promise.all([import('vite'), import('vite-plugin-singlefile')]);
+    return { build, viteSingleFile };
+  } catch (e) {
+    throw new CliError('env.vite-missing', `加载不了 vite / vite-plugin-singlefile（${String(e?.message ?? e).split('\n')[0]}）`,
+      { hint: '单文件离线打包是独立工具：另开一个目录运行 npm i --no-save vite@8.4.0 vite-plugin-singlefile@2.3.4 后重试，或用 NODE_PATH 指到已装好这两个包的 node_modules' });
+  }
+}
 function repoRel(p) {
   const abs = path.resolve(p);
   const r = path.relative(ROOT, abs);
@@ -122,6 +134,7 @@ async function pack(root) {
     }
     const three=await json('node_modules/three/package.json');
     if(three.version!=='0.170.0') throw Error(`需要 three 0.170.0，当前为 ${three.version}`);
+    const { build, viteSingleFile } = await loadVite();
     await build({root,logLevel:'silent',configFile:false,base:'./',publicDir:false,plugins:[{
       name:'offline-assets',transformIndexHtml:{order:'pre',handler:html=>html.replace(/<script type="importmap">[\s\S]*?<\/script>/,'')},
       transform(code,id){if(isFilmEntry(id,path.join(root,'main.js'))) return `window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<','\\u003c')};\n${code}`;},

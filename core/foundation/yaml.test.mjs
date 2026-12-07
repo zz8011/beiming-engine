@@ -1,0 +1,77 @@
+// core/foundation/yaml.mjs 的单测：只认本仓真实用到的 YAML 子集，锚点 / 别名 / 标签 / 多文档必须报错。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { YamlError, isMap, isPair, isScalar, isSeq, parse, parseDocument } from './yaml.mjs';
+
+test('块映射、块序列与嵌套', () => {
+  assert.deepEqual(parse('a: 1\nb:\n  - x\n  - y\n'), { a: 1, b: ['x', 'y'] });
+  assert.deepEqual(parse('steps:\n  - name: a\n    with:\n      k: v\n  - name: b\n'), {
+    steps: [{ name: 'a', with: { k: 'v' } }, { name: 'b' }],
+  });
+  assert.deepEqual(parse('key:\n- a\n- b\n'), { key: ['a', 'b'] }, '序列可以与键同列');
+  assert.deepEqual(parse('a:\n  - - 1\n    - 2\n'), { a: [[1, 2]] }, '嵌套序列');
+});
+
+test('标量类型：布尔 / 数字 / null / 字符串，on 与版本号保持字符串', () => {
+  assert.deepEqual(parse('a: true\nb: false\nc: null\nd: ~\ne: 1.5\nf: -3\ng: 0x1f\nh: 1.2.3\ni: on\nj: ubuntu-24.04\nk:\n'), {
+    a: true, b: false, c: null, d: null, e: 1.5, f: -3, g: 31, h: '1.2.3', i: 'on', j: 'ubuntu-24.04', k: null,
+  });
+});
+
+test('引号、转义与行尾注释', () => {
+  assert.deepEqual(parse('a: "x # y"\nb: \'it\'\'s\'\nc: "tab\\there"\nd: "A"\n'), { a: 'x # y', b: "it's", c: 'tab\there', d: 'A' });
+  assert.deepEqual(parse("# 整行注释\na: 1 # 行尾注释\n# 中间注释\nb: 2\n"), { a: 1, b: 2 });
+  assert.deepEqual(parse("a: don't stop # c\n"), { a: "don't stop" }, '平铺标量里的撇号不是引号');
+  assert.deepEqual(parse('a: http://x/y\n'), { a: 'http://x/y' }, '冒号后不跟空白就不是键');
+});
+
+test('块标量：字面量、折叠与三种截断', () => {
+  assert.deepEqual(parse('run: |\n  line1\n  line2\nnext: 1\n'), { run: 'line1\nline2\n', next: 1 });
+  assert.deepEqual(parse('run: |-\n  line1\n  line2\nnext: 1\n'), { run: 'line1\nline2', next: 1 });
+  assert.deepEqual(parse('run: >-\n  a b\n  c d\nnext: 1\n'), { run: 'a b c d', next: 1 });
+  assert.deepEqual(parse('run: |+\n  a\n\nnext: 1\n'), { run: 'a\n\n', next: 1 });
+  assert.deepEqual(parse('run: |\n  a: b\n  # 不是注释\n  - 不是序列\nnext: 2\n'), { run: 'a: b\n# 不是注释\n- 不是序列\n', next: 2 });
+});
+
+test('流式集合与多行平铺标量', () => {
+  assert.deepEqual(parse('a: [1, 2, "x, y"]\nb: {c: 1, d: e}\n'), { a: [1, 2, 'x, y'], b: { c: 1, d: 'e' } });
+  assert.deepEqual(parse('a: one\n  two\nb: 3\n'), { a: 'one two', b: 3 });
+});
+
+test('failsafe：标量一律当字符串', () => {
+  const doc = parseDocument('a: 1\nb: true\nc:\nd: [1, 2]\n', { schema: 'failsafe', stringKeys: true });
+  assert.deepEqual(doc.errors, []);
+  assert.deepEqual(doc.warnings, []);
+  assert.deepEqual(doc.toJS(), { a: '1', b: 'true', c: '', d: ['1', '2'] });
+});
+
+test('重复键、锚点、别名、标签与多文档一律报错', () => {
+  assert.throws(() => parse('a: 1\na: 2\n'), /重复的键 a/);
+  assert.throws(() => parse('a: &x 1\nb: *x\n'), YamlError);
+  assert.throws(() => parse('a: !!str 1\n'), YamlError);
+  assert.throws(() => parse('---\na: 1\n'), /不支持多文档/);
+  const doc = parseDocument('a: 1\na: 2\n');
+  assert.equal(doc.errors.length, 1);
+  assert.equal(doc.errors[0].line, 2, '错误带 1 起的行号');
+  assert.doesNotThrow(() => parseDocument('a: 1\na: 2\n', { uniqueKeys: false }), '关掉 uniqueKeys 后重复键不报错');
+});
+
+test('文档 AST：isMap / isPair / isScalar / isSeq 可遍历', () => {
+  const doc = parseDocument('scripts:\n  setup: node x\nshared:\n  - node_modules\n  - .venv\n');
+  assert.deepEqual(doc.errors, []);
+  assert.ok(isMap(doc.contents));
+  const [scripts, shared] = doc.contents.items;
+  assert.ok(isPair(scripts) && isScalar(scripts.key));
+  assert.equal(scripts.key.value, 'scripts');
+  assert.ok(isMap(scripts.value));
+  assert.ok(isSeq(shared.value));
+  assert.deepEqual(shared.value.items.map((item) => item.value), ['node_modules', '.venv']);
+  assert.deepEqual(doc.toJS(), { scripts: { setup: 'node x' }, shared: ['node_modules', '.venv'] });
+});
+
+test('原型污染：危险键一律拒绝，对象原型不被写脏', () => {
+  for (const key of ['__proto__', 'constructor', 'prototype']) assert.throws(() => parse(`${key}:\n  polluted: true\n`), /不安全的键/);
+  assert.equal({}.polluted, undefined);
+});

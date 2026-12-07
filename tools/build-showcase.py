@@ -51,6 +51,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / 'cases' / 'catalog.json'
 NODE = ROOT / 'node_modules'
+SITE_NODE = ROOT / 'site' / 'node_modules'   # 作品站自己的依赖（gsap），与根仓解耦
 FONTS_DIR = ROOT / 'fonts'
 FILM = ROOT / 'media' / 'beiming.mp4'
 FILM_1280 = ROOT / 'media' / 'beiming-1280.mp4'
@@ -1295,14 +1296,14 @@ def build(args) -> int:
     log.info(f'  入口 {len(entries)} 个；复制依赖：' + '，'.join(f'{k} {v}' for k, v in sorted(groups.items())))
 
     log.info('[4/7] GSAP')
-    pkg = NODE / 'gsap' / 'package.json'
+    pkg = SITE_NODE / 'gsap' / 'package.json'
     if not pkg.exists():
-        raise BuildError('缺少 node_modules/gsap，先运行 npm ci')
+        raise BuildError('缺少 site/node_modules/gsap，先在 site/ 目录运行 npm ci（或在仓库根运行 npm run site:deps）')
     version = json.loads(pkg.read_text(encoding='utf-8')).get('version')
     if version != GSAP_VERSION:
-        log.warn(f'node_modules 里的 GSAP 是 {version}，package.json 锁定的是 {GSAP_VERSION}；请重新 npm ci')
+        log.warn(f'site/node_modules 里的 GSAP 是 {version}，site/package.json 锁定的是 {GSAP_VERSION}；请重新在 site/ 运行 npm ci')
     for name in GSAP_FILES:
-        src = NODE / 'gsap' / 'dist' / name
+        src = SITE_NODE / 'gsap' / 'dist' / name
         if not src.exists():
             raise BuildError(f'缺少 {src}')
         copy_file(src, out / 'vendor' / 'gsap' / name)
