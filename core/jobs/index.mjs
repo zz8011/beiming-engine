@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 export {
   DEVICE_CLASSES, TERMINAL_STATES, JobStoreError, SqliteJobStore, createSqliteJobStore,
-  createLegacyJobStoreAdapter, normalizeShards,
+  normalizeShards,
 } from './sqlite-store.mjs';
+export { createLegacyJobStoreAdapter } from './legacy-adapter.mjs';
 export { createLocalExecutor } from './local-executor.mjs';

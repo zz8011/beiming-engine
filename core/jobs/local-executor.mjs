@@ -1,172 +1,255 @@
-// 北冥引擎 · LocalExecutor：ClusterExecutor SPI 的默认单机实现（mode: 'local'）。
-// 流程：按镜头把 CompiledPlan 切片入队 JobStore → 并发 claim → backend.open → 逐帧 renderFrame → 定期 heartbeat → finish。
-// 任何未预期异常（P0）都会先落一键复现包（outDir/runs/<runId>/repro/）并写完整 NDJSON 服务端日志，再把原始错误抛给调用方。
-// 只依赖 Node 标准库与 core/foundation/*；不读 process.env（环境快照由调用方经 envSnapshot 传入）。
+// 北冥引擎 · LocalExecutor 单机分片执行器。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createLogger } from '../foundation/logger.mjs';
+import { types } from 'node:util';
+import { createLogger, redactSecrets } from '../foundation/logger.mjs';
 import { writeReproBundle } from '../foundation/repro.mjs';
-import { createSqliteJobStore } from './sqlite-store.mjs';
-
-const DEFAULT_LEASE_TTL_MS = 30_000;
-const DEFAULT_HEARTBEAT_EVERY = 8;
-
-const registryOf = (backends) => {
-  if (backends instanceof Map) return (id) => backends.get(id);
-  if (typeof backends?.get === 'function') return (id) => backends.get(id);
-  throw new TypeError('createLocalExecutor: backends 必须是 Map 或带 get(id) 的注册表');
-};
+import { createSqliteJobStore, JobStoreError } from './sqlite-store.mjs';
 
 function shotPlanOf(plan, shot) {
-  return shot.plan ?? shot.compiled ?? { ...shot, planId: plan.id, output: plan.output, lockHash: plan.lockHash ?? null };
+  const selected = shot.plan ?? shot.compiled ?? {};
+  return { planId: plan.id, output: plan.output, lockHash: plan.lockHash ?? null, ...shot, ...selected,
+    input: selected.input ?? shot.input ?? plan.input, env: selected.env ?? shot.env ?? plan.env };
 }
 
 function normalizeShots(plan) {
   if (!plan || typeof plan !== 'object') throw new TypeError('execute: plan 必须是 CompiledPlan 对象');
-  if (typeof plan.id !== 'string' || plan.id.trim() === '') throw new TypeError('execute: plan.id 必须是非空字符串');
-  if (!Array.isArray(plan.shots) || plan.shots.length === 0) throw new TypeError('execute: plan.shots 必须是非空数组');
+  if (typeof plan.id !== 'string' || !plan.id.trim()) throw new TypeError('execute: plan.id 必须是非空字符串');
+  if (!Array.isArray(plan.shots) || !plan.shots.length) throw new TypeError('execute: plan.shots 必须是非空数组');
+  const ids = new Set();
   return plan.shots.map((shot, index) => {
     const id = shot?.id ?? shot?.shotId;
     const start = shot?.in ?? shot?.startFrame;
     const end = shot?.out ?? shot?.endFrame;
-    if (typeof id !== 'string' || id.trim() === '') throw new TypeError(`execute: plan.shots[${index}].id 必须是非空字符串`);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start) {
-      throw new TypeError(`execute: plan.shots[${index}] 的帧区间必须满足 in < out（收到 ${start}..${end}）`);
+    if (typeof id !== 'string' || !id.trim() || ids.has(id)) throw new TypeError(`shots[${index}].id 必须是唯一非空字符串`);
+    ids.add(id);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) {
+      throw new TypeError(`镜头 ${id} 的帧区间必须满足 0 ≤ in < out`);
     }
-    if (typeof shot?.backend !== 'string' || shot.backend.trim() === '') throw new TypeError(`execute: plan.shots[${index}].backend 必须是非空字符串`);
-    return { id, start, end, backend: shot.backend };
+    if (typeof shot.backend !== 'string' || !shot.backend.trim()) throw new TypeError(`镜头 ${id} 缺少 backend`);
+    return { ...shot, id, start, end };
   });
 }
 
-function hashPixels(packet) {
-  const pixels = packet?.pixels;
-  if (!pixels || !ArrayBuffer.isView(pixels)) throw new TypeError('renderFrame 必须返回带 pixels TypedArray 的 FramePacket');
-  return createHash('sha256').update(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength)).digest('hex');
+function hashPixels(packet, frame) {
+  if (packet?.frame !== frame || !Number.isSafeInteger(packet.width) || packet.width < 1 ||
+      !Number.isSafeInteger(packet.height) || packet.height < 1 || !types.isTypedArray(packet.pixels) || !packet.pixels.byteLength) {
+    throw new TypeError(`第 ${frame} 帧的 FramePacket 必须带正确帧号、有效尺寸与 pixels TypedArray`);
+  }
+  const { buffer, byteOffset, byteLength } = packet.pixels;
+  return createHash('sha256').update(Buffer.from(buffer, byteOffset, byteLength)).digest('hex');
 }
 
-/**
- * 建单机执行器。
- * @param {object} opts { backends, jobStore?, concurrency?, leaseTtlMs?, heartbeatEvery?, envSnapshot?, argv?, logger?, workerId?, now? }
- */
-export function createLocalExecutor(opts = {}) {
-  const {
-    backends, jobStore = null, concurrency = 1, leaseTtlMs = DEFAULT_LEASE_TTL_MS,
-    heartbeatEvery = DEFAULT_HEARTBEAT_EVERY, envSnapshot = {}, argv = null, logger = null,
-    workerId = `local-${randomBytes(4).toString('hex')}`, now = () => Date.now(),
-  } = opts;
-  const lookup = registryOf(backends);
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new TypeError('createLocalExecutor: concurrency 必须是 ≥ 1 的整数');
-
-  async function runShard(claimed, context) {
-    const backend = lookup(claimed.backend);
-    if (!backend) throw new TypeError(`后端 ${claimed.backend} 未注册`);
-    const shot = context.shots.find((entry) => entry.id === claimed.shotId);
-    const session = await backend.open(shotPlanOf(context.plan, shot), context.signal);
-    const frames = [];
-    try {
-      for (let frame = claimed.startFrame; frame < claimed.endFrame; frame += 1) {
-        if (context.signal?.aborted) throw context.signal.reason ?? new Error('已取消');
-        const packet = await session.renderFrame(frame, { aov: context.aov });
-        const entry = Object.freeze({ shotId: claimed.shotId, frame, backend: claimed.backend, hash: hashPixels(packet), width: packet.width ?? null, height: packet.height ?? null });
-        frames.push(entry);
-        context.done += 1;
-        context.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'frame.done', shotId: claimed.shotId, frame, shardId: claimed.shardId });
-        context.onProgress?.(Object.freeze({ type: 'frame', shotId: claimed.shotId, frame, shardId: claimed.shardId, done: context.done, total: context.total }));
-        if (frames.length % heartbeatEvery === 0) {
-          await context.store.heartbeat(claimed.shardId, claimed.epoch, leaseTtlMs, { done: frames.length, total: claimed.endFrame - claimed.startFrame });
-        }
-      }
-      await context.store.finish(claimed.shardId, claimed.epoch, { status: 'succeeded', frames: frames.map((entry) => entry.frame), hashes: frames.map((entry) => entry.hash) });
-      return Object.freeze({ shardId: claimed.shardId, shotId: claimed.shotId, backend: claimed.backend, status: 'succeeded', frames });
-    } catch (err) {
-      const cancelled = Boolean(context.signal?.aborted);
-      const status = cancelled ? 'cancelled' : 'failed';
-      try {
-        await context.store.finish(claimed.shardId, claimed.epoch, { status, error: { message: String(err?.message ?? err), code: err?.code ?? null } });
-      } catch (finishErr) {
-        context.log.error(finishErr, { stage: 'jobs', code: 'SHARD_FINISH_FAILED', shotId: claimed.shotId, shardId: claimed.shardId });
-      }
-      if (!cancelled) context.failures.push(err);
-      return Object.freeze({ shardId: claimed.shardId, shotId: claimed.shotId, backend: claimed.backend, status, frames });
-    } finally {
-      await session.close();
-      context.closed += 1;
+function jsonSafe(value, parents = new Set()) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return String(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'object' || types.isProxy(value) || parents.has(value)) return undefined;
+  if (parents.size > 12) return '[已截断]';
+  if (types.isDate(value)) return new Date(Date.prototype.getTime.call(value)).toJSON();
+  if (types.isTypedArray(value)) return Array.from(value, (n) => jsonSafe(n, parents));
+  const array = Array.isArray(value);
+  if (!array && ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return undefined;
+  parents.add(value);
+  let result;
+  if (array) {
+    result = Array.from({ length: value.length }, (_, index) =>
+      jsonSafe(Object.getOwnPropertyDescriptor(value, index)?.value, parents) ?? null);
+  } else {
+    const entries = [];
+    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
+      if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) continue;
+      const item = jsonSafe(descriptor.value, parents);
+      if (item !== undefined) entries.push([key, item]);
     }
+    result = Object.fromEntries(entries);
+  }
+  parents.delete(value);
+  return result;
+}
+const reproValue = (value) => redactSecrets(jsonSafe(value));
+
+function reproLocation(runDir, workDir) {
+  const relative = path.relative(runDir, workDir);
+  const parts = relative.split(path.sep);
+  let levels = 0;
+  while (parts[levels] === '..') levels++;
+  const rootUp = parts.slice(0, levels).join('/') || '.';
+  const cwd = parts.slice(levels).join('/') || '.';
+  const common = path.resolve(runDir, rootUp);
+  // 外部输出卷没有可移植的公共项目目录，默认从 outDir 重放。
+  const external = path.isAbsolute(relative) || (common === path.parse(common).root && cwd !== '.');
+  const portable = !cwd.includes('\\') && !/^[A-Za-z]:/.test(cwd) && Array.from(cwd).every((ch) => ch >= ' ' && ch !== '\x7f');
+  if (external || !portable) return { rootUp: '../..', cwd: '.' };
+  return { rootUp, cwd };
+}
+
+const lostLease = (err) => ['TIMEOUT_LEASE_EXPIRED', 'CONFLICT_LEASE_STALE'].includes(err?.code);
+const cancelled = (err, signal) => signal?.aborted || err?.name === 'AbortError' || (signal && err === signal.reason);
+
+export function createLocalExecutor(opts = {}) {
+  const { backends, jobStore, concurrency = 1, leaseTtlMs = 30_000, heartbeatEvery = 8,
+    envSnapshot = {}, workerId = `local-${randomBytes(4).toString('hex')}`, now = Date.now } = opts;
+  if (typeof backends?.get !== 'function') throw new TypeError('backends 必须带 get(id)');
+  for (const [name, value] of Object.entries({ concurrency, leaseTtlMs, heartbeatEvery })) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`${name} 必须是正整数`);
   }
 
-  async function worker(index, context) {
-    const id = `${workerId}#${index}`;
-    for (;;) {
-      if (context.signal?.aborted) return;
-      let claimed = null;
-      for (const deviceClass of context.deviceClasses) {
-        claimed = await context.store.claim(id, { deviceClass, backends: context.backendIds }, leaseTtlMs);
-        if (claimed) break;
+  async function runShard(claim, ctx) {
+    const { shardId, shotId, epoch, backend, startFrame, endFrame } = claim;
+    const { store, controller } = ctx;
+    let signal = ctx.signal;
+    const frames = [];
+    let session, pending, leaseError;
+    let status = 'succeeded';
+    let error;
+    function renew() {
+      if (leaseError || pending) return pending;
+      pending = Promise.resolve().then(() => store.heartbeat(shardId, epoch, leaseTtlMs,
+        { done: frames.length, total: endFrame - startFrame })).catch((err) => {
+        leaseError = err;
+        ctx.fail(err);
+      }).finally(() => { pending = undefined; });
+      return pending;
+    }
+    const timer = setInterval(renew, Math.max(10, Math.floor(leaseTtlMs / 3)));
+    try {
+      const shotPlan = shotPlanOf(ctx.plan, ctx.shots.get(shotId));
+      if (shotPlan.env?.signal) signal = AbortSignal.any([signal, shotPlan.env.signal]);
+      signal.throwIfAborted();
+      session = await ctx.backends.get(backend).open(shotPlan, signal);
+      for (let frame = startFrame; frame < endFrame; frame += 1) {
+        signal.throwIfAborted();
+        const packet = await session.renderFrame(frame, { aov: ctx.aov });
+        signal.throwIfAborted();
+        frames.push(Object.freeze({ shotId, frame, backend, hash: hashPixels(packet, frame), width: packet.width, height: packet.height }));
+        ctx.done += 1;
+        ctx.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'frame.done', shotId, frame, shardId });
+        ctx.onProgress?.(Object.freeze({ type: 'frame', shotId, frame, shardId, done: ctx.done, total: ctx.total }));
+        if (frames.length % heartbeatEvery === 0) await renew();
       }
-      if (!claimed) return;
-      context.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'shard.claim', shotId: claimed.shotId, shardId: claimed.shardId, epoch: claimed.epoch });
-      context.results.push(await runShard(claimed, context));
+      signal.throwIfAborted();
+    } catch (err) {
+      error = err;
+      // 兄弟分片可能在收到级联取消的同时独立报错；保留各自的异常栈。
+      if (err === signal.reason || err?.name === 'AbortError' || ctx.external?.aborted || (signal.aborted && !ctx.signal.aborted)) {
+        status = 'cancelled';
+        controller.abort(err);
+      } else {
+        status = 'failed';
+        ctx.fail(err);
+      }
+    } finally {
+      try {
+        if (session) { await session.close(); ctx.closed += 1; }
+      } catch (err) {
+        ctx.log.error(err, { stage: 'jobs', code: 'SHARD_CLOSE_FAILED', shotId, shardId });
+        status = 'failed';
+        error ??= err;
+        ctx.fail(err);
+      } finally {
+        clearInterval(timer);
+        await pending;
+      }
+    }
+    if (leaseError && lostLease(leaseError)) return;
+    if (leaseError) { status = 'failed'; error ??= leaseError; }
+    if (status === 'succeeded' && signal.aborted) {
+      status = 'cancelled';
+      error = signal.reason;
+      controller.abort(error);
+    }
+    const outcome = status === 'succeeded' ? { status, frames: frames.map((f) => f.frame), hashes: frames.map((f) => f.hash) }
+      : { status, error: { message: String(error?.message ?? error), code: error?.code ?? null } };
+    await store.finish(shardId, epoch, outcome);
+    ctx.results.push(Object.freeze({ shardId, shotId, backend, status, frames }));
+  }
+
+  async function worker(index, ctx) {
+    try {
+      while (!ctx.signal.aborted) {
+        let claim;
+        for (const deviceClass of ctx.deviceClasses) {
+          if (ctx.signal.aborted) return;
+          claim = await ctx.store.claim(`${workerId}#${index}`, { jobId: ctx.jobId, deviceClass, backends: ctx.backendIds }, leaseTtlMs);
+          if (claim) break;
+        }
+        if (!claim) return;
+        ctx.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'shard.claim', shotId: claim.shotId, shardId: claim.shardId, epoch: claim.epoch });
+        await runShard(claim, ctx);
+      }
+    } catch (err) {
+      const wasCancelled = cancelled(err, ctx.external) || err === ctx.signal.reason;
+      ctx.controller.abort(err);
+      if (!wasCancelled || lostLease(err)) throw err;
     }
   }
 
   async function execute(plan, execOpts = {}) {
-    const { outDir, signal = null, onProgress = undefined } = execOpts;
-    if (typeof outDir !== 'string' || outDir.trim() === '') throw new TypeError('execute: outDir 必须是非空字符串');
+    const { outDir, signal, onProgress } = execOpts;
+    if (typeof outDir !== 'string' || !outDir.trim()) throw new TypeError('execute: outDir 必须是非空字符串');
     const shots = normalizeShots(plan);
-    const runId = `run_${now().toString(36)}_${randomBytes(4).toString('hex')}`;
-    const runDir = path.join(outDir, 'runs', runId);
-    const log = logger ?? createLogger({ runId, filmId: plan.id, stage: 'jobs' });
-    await fs.mkdir(runDir, { recursive: true });
-    const ownsStore = !jobStore;
-    const store = jobStore ?? await createSqliteJobStore(path.join(outDir, 'jobs.sqlite'), { now });
     const backendIds = [...new Set(shots.map((shot) => shot.backend))];
-    const deviceClasses = [...new Set(backendIds.map((id) => lookup(id)?.deviceClass ?? 'cpu'))];
-    const context = {
-      plan, shots, signal, store, log, onProgress, runId,
-      aov: plan.aov ?? plan.delivery?.aov ?? [],
-      backendIds, deviceClasses,
-      total: shots.reduce((sum, shot) => sum + (shot.end - shot.start), 0),
-      done: 0, closed: 0, failures: [], results: [], trace: [],
+    const selectedBackends = new Map(backendIds.map((id) => {
+      const backend = backends.get(id);
+      if (!backend) throw new JobStoreError('INVALID_ARGUMENT', `后端 ${id} 未注册`);
+      return [id, backend];
+    }));
+    const runId = `run_${now().toString(36)}_${randomBytes(12).toString('hex')}`;
+    const runDir = path.join(outDir, 'runs', runId);
+    const log = opts.logger ?? createLogger({ runId, filmId: plan.id, stage: 'jobs' });
+    signal?.throwIfAborted();
+    if (!jobStore) await fs.mkdir(outDir, { recursive: true });
+    const store = jobStore ?? await createSqliteJobStore(path.join(outDir, 'jobs.sqlite'), { now });
+    const controller = new AbortController();
+    const failures = [];
+    const ctx = {
+      plan, shots: new Map(shots.map((shot) => [shot.id, shot])), store, log, onProgress,
+      controller, external: signal, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+      fail(err) { failures.push(err); controller.abort(err); },
+      aov: plan.aov ?? plan.delivery?.aov ?? [], backendIds, backends: selectedBackends,
+      deviceClasses: [...new Set([...selectedBackends.values()].map((backend) => backend.deviceClass))],
+      total: shots.reduce((sum, shot) => sum + shot.end - shot.start, 0), done: 0, closed: 0, results: [], trace: [],
     };
-    log.boundary('job.start', { shotId: null, frame: null });
     try {
+      log.boundary('job.start', { shotId: null, frame: null });
       const enqueued = await store.enqueue({
-        id: plan.id, filmId: plan.id, backend: backendIds[0], deviceClass: deviceClasses[0],
-        shards: shots.map((shot) => ({ shotId: shot.id, startFrame: shot.start, endFrame: shot.end, backend: shot.backend })),
+        id: execOpts.jobId ?? opts.jobId ?? `${plan.id}_${runId}`, filmId: plan.id, backend: backendIds[0], deviceClass: selectedBackends.get(backendIds[0]).deviceClass,
+        shards: shots.map((shot) => ({ shotId: shot.id, startFrame: shot.start, endFrame: shot.end, backend: shot.backend, deviceClass: selectedBackends.get(shot.backend).deviceClass })),
         payload: { planId: plan.id, lockHash: plan.lockHash ?? null, output: plan.output ?? null },
       });
-      context.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'job.enqueued', jobId: enqueued.jobId, shards: enqueued.shardIds.length });
-      await Promise.all(Array.from({ length: Math.min(concurrency, enqueued.shardIds.length) }, (_, index) => worker(index, context)));
-      const shards = Object.freeze(context.results.map((result) => result).sort((a, b) => a.shardId.localeCompare(b.shardId)));
-      const frames = Object.freeze(shards.flatMap((result) => result.frames).sort((a, b) => (a.shotId === b.shotId ? a.frame - b.frame : a.shotId.localeCompare(b.shotId))));
-      if (context.failures.length > 0) throw context.failures[0];
-      if (signal?.aborted) throw signal.reason ?? new Error('已取消');
+      ctx.jobId = enqueued.jobId;
+      ctx.trace.push({ ts: new Date(now()).toISOString(), level: 'info', code: 'job.enqueued', jobId: ctx.jobId, shards: enqueued.shardIds.length });
+      const workers = Array.from({ length: Math.min(concurrency, enqueued.shardIds.length) }, (_, i) => worker(i, ctx));
+      for (const result of await Promise.allSettled(workers)) {
+        if (result.status === 'rejected') failures.push(result.reason);
+      }
+      if (failures.length > 1) throw new AggregateError(failures, '多个分片操作失败');
+      if (failures.length) throw failures[0];
+      ctx.signal.throwIfAborted();
+      const seq = new Map(enqueued.shardIds.map((id, i) => [id, i]));
+      const shards = Object.freeze(ctx.results.sort((a, b) => seq.get(a.shardId) - seq.get(b.shardId)));
+      const frames = Object.freeze(shards.flatMap((result) => result.frames));
       log.boundary('job.done', { shotId: null, frame: null });
-      return Object.freeze({ runId, planId: plan.id, mode: 'local', jobId: enqueued.jobId, shards, frames, closedSessions: context.closed });
+      return Object.freeze({ runId, planId: plan.id, mode: 'local', jobId: ctx.jobId, shards, frames, closedSessions: ctx.closed });
     } catch (err) {
-      if (signal?.aborted && err === signal.reason) throw err; // 取消不是 P0：不落复现包
+      if (!failures.length && cancelled(err, ctx.signal)) throw err;
       log.error(err, { stage: 'jobs', shotId: null, frame: null, code: err?.code ?? 'INTERNAL_BUG' });
       try {
         await writeReproBundle(runDir, {
-          runId,
-          ir: plan,
-          lock: { lockHash: plan.lockHash ?? null, shots: shots.map((shot) => ({ id: shot.id, backend: shot.backend })) },
-          env: envSnapshot,
-          argv: argv ?? [process.execPath, ...process.argv.slice(1)],
-          trace: context.trace,
-          stderr: String(err?.stack ?? err?.message ?? err),
+          runId, ir: reproValue(plan), env: reproValue(envSnapshot),
+          lock: reproValue({ lockHash: plan.lockHash ?? null, shots: shots.map(({ id, backend }) => ({ id, backend })) }),
+          argv: ['node', 'beiming', 'render', '--run-id', runId], ...reproLocation(runDir, execOpts.workDir ?? opts.workDir ?? process.cwd()),
+          trace: ctx.trace, stderr: String(err?.stack ?? err?.message ?? err),
         });
-      } catch (bundleErr) {
-        log.error(bundleErr, { stage: 'jobs', code: 'REPRO_BUNDLE_FAILED' });
-      }
-      throw err; // 严禁吞错：原样抛给调用方
+      } catch (bundleErr) { log.error(bundleErr, { stage: 'jobs', code: 'REPRO_BUNDLE_FAILED' }); }
+      throw err;
     } finally {
-      if (ownsStore) await store.close();
+      if (!jobStore) await store.close();
     }
   }
-
   return Object.freeze({ mode: 'local', execute });
 }
