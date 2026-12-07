@@ -29,10 +29,6 @@
       "baselineLines": 58,
       "maxLines": 100
     },
-    "beiming/harvest": {
-      "baselineLines": 482,
-      "maxLines": 700
-    },
     "beiming/host": {
       "baselineLines": 1447,
       "maxLines": 1900

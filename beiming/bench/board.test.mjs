@@ -30,6 +30,19 @@ const result = (questionId, source, model, status, score, extra = {}) => ({
 // 真实卡文件的状态写法（card-file 契约）：status 是逐环境的数组，等级是 read / reproduced / measured / film-verified
 const card = (id, kind, livesIn, level, date, extra = {}) => ({ id, kind, livesIn, status: [{ level, host: 'h', source: 's', gpu: 'g', date }], exams: [`cal:${id}`], ...extra });
 
+// 领域先验数据已整体迁出本仓，看板只吃调用方喂进来的表；这里用最小的本地样例表代替原来的仓内数据。
+const SAMPLE_PRIORS_TABLE = {
+  format: 'priors/0.1',
+  entries: [
+    { id: 'audio.master.target-loudness', verifiedInOurStack: false },
+    { id: 'audio.master.target-loudness.sum', verifiedInOurStack: false, summaryOf: ['audio.master.target-loudness'] },
+  ],
+};
+const SAMPLE_PRIORS_TABLE_EXTRA = {
+  format: 'priors/0.1',
+  entries: [{ id: 'camera.lens.base-focal', verifiedInOurStack: true }],
+};
+
 /* ---------------- 矩阵 ---------------- */
 
 const matrixInputs = () => ({
@@ -481,11 +494,10 @@ test('两个反向指标：预期失败题；停在复现过超过 14 天的卡�
   }
 });
 
-test('真实入库数据：仓库里的卡、公开题、先验表直接喂进去能出看板', () => {
+test('真实入库数据：仓库里的卡、公开题直接喂进去能出看板（先验表已外迁，用本地的样例表）', () => {
   const cards = jsonFiles(join(REPO, 'beiming/cards'), 'card.json');
   const questions = jsonFiles(join(REPO, 'beiming/bench/questions'));
-  const priors = ['audio-subs.json', 'audio-subs.card-priors.json'].map((name) =>
-    JSON.parse(readFileSync(join(REPO, 'beiming/cards/priors-data', name), 'utf8')));
+  const priors = [SAMPLE_PRIORS_TABLE, SAMPLE_PRIORS_TABLE_EXTRA];
   const board = buildBoard({ asOf: AS_OF, cards, questions, priors });
   assert.equal(board.integrationProgress.cards.total, cards.length);
   assert.equal(board.matrix.rows.length, questions.length);
@@ -985,7 +997,8 @@ test('命令行：从题目、结果、账本、卡、先验的真实文件端�
   assert.equal(aliasBoard.matrix.rows.find((r) => r.questionId === '5-1').cells[0].display, UNSUPPORTED_REASON);
   assert.equal(aliasBoard.integrationProgress.cards.total, 1);
 
-  const repoRun = run(['build', '--as-of', '2026-11-23', '--out-dir', join(dir, 'out-repo'), '--questions-dir', join(REPO, 'beiming/bench/questions'), '--cards-dir', join(REPO, 'beiming/cards'), '--priors', join(REPO, 'beiming/cards/priors-data/audio-subs.json')]);
+  put('repo-priors.json', JSON.stringify(SAMPLE_PRIORS_TABLE));
+  const repoRun = run(['build', '--as-of', '2026-11-23', '--out-dir', join(dir, 'out-repo'), '--questions-dir', join(REPO, 'beiming/bench/questions'), '--cards-dir', join(REPO, 'beiming/cards'), '--priors', join(dir, 'repo-priors.json')]);
   assert.equal(repoRun.code, 0, repoRun.stderr);
 });
 
