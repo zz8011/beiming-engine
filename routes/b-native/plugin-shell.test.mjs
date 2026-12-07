@@ -1,102 +1,375 @@
 // SPDX-License-Identifier: MIT
+// routes/b-native/plugin-shell.mjs 的单测（零 core/* 导入，守 no-reverse-import）：SPI 外形、帧包字节对齐、stdio 'close' 防截断、
+// SIGTERM → SIGKILL 进程树回收、session.close() 收尾、超时 / 取消 / 输出超限与构造期参数校验。
+// 真实 validateRenderBackend / validateFramePacket 与 createRenderBackendRegistry + createLocalExecutor 端到端见 tests/env/plugin-shell-spi.test.mjs。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createNativePluginShellBackend } from './plugin-shell.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  PLUGIN_PROTOCOL, createAbortError, createEnvMissingToolError, createNativePluginShellBackend, createTimeoutError,
+  decodeFramePacket, framePixelsFromBytes,
+} from './plugin-shell.mjs';
 
-function makePacket(frame = 0) {
-  const width = 2;
-  const height = 2;
-  const pixels = Buffer.alloc(width * height * 4, 128);
-  return { frame, width, height, colorSpace: 'srgb', format: 'rgba8', pixels: pixels.toString('base64') };
-}
+const POSIX = process.platform !== 'win32';
+const b64 = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+const rgba8 = (frame, w = 2, h = 2) => ({ frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels: b64(new Uint8Array(w * h * 4).fill(frame & 0xff)) });
+
+// ───────────────────────── 模拟子进程（无 pid：回收走 child.kill） ─────────────────────────
 
 class MockChild extends EventEmitter {
-  constructor({ stdoutData = [], exitCode = 0, stderrData = [], delay = 0 } = {}) {
+  constructor() {
     super();
     this.stdout = new EventEmitter();
     this.stderr = new EventEmitter();
-    this.killed = false;
-    this.exitCode = exitCode;
-    this.stdoutData = stdoutData;
-    this.stderrData = stderrData;
-    this.delay = delay;
+    this.stdin = { written: null, on() { return this; }, end: (d) => { this.stdin.written = d; } };
+    this.signals = [];
+    this.resistTerm = false;
+    this.exitCode = null;
+    this.signalCode = null;
   }
-
   kill(signal) {
-    this.killed = true;
-    this.signal = signal;
+    this.signals.push(signal);
+    if (!(this.resistTerm && signal === 'SIGTERM')) setImmediate(() => this.finish(null, signal));
+    return true;
   }
-
-  run() {
-    setTimeout(() => {
-      for (const d of this.stdoutData) this.stdout.emit('data', Buffer.from(d));
-      for (const d of this.stderrData) this.stderr.emit('data', Buffer.from(d));
-      this.emit('exit', this.exitCode);
-    }, this.delay);
+  finish(code, signal = null) {
+    if (this.done) return;
+    this.done = true;
+    this.exitCode = code;
+    this.signalCode = signal;
+    this.emit('exit', code, signal);
+    this.emit('close', code, signal);
   }
 }
 
-function mockSpawn(stdoutData, { exitCode = 0, delay = 0 } = {}) {
-  return (_cmd, _args, _opts) => {
-    const child = new MockChild({ stdoutData, exitCode, delay });
-    child.run();
+function mockSpawn(behave = () => {}) {
+  const calls = [];
+  const fn = (cmd, args, opts) => {
+    const child = new MockChild();
+    calls.push({ cmd, args, opts, child });
+    setImmediate(() => behave(child));
     return child;
   };
+  fn.calls = calls;
+  return fn;
 }
 
-test('插件壳导出符合 RenderBackend 契约的对象', () => {
-  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea' });
+const reply = (packet, code = 0) => (child) => { child.stdout.emit('data', Buffer.from(JSON.stringify(packet))); child.finish(code); };
+
+// ───────────────────────── 真实子进程夹具（写到临时目录，不入库） ─────────────────────────
+
+const FIXTURE = `
+const mode = process.argv[2];
+const chunks = [];
+process.stdin.on('data', (d) => chunks.push(d));
+process.stdin.on('end', () => {
+  const req = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (mode === 'render') {
+    const frame = req.frame.frame;
+    const body = JSON.stringify({ frame, width: 2, height: 2, colorSpace: 'srgb', format: 'rgba8',
+      pixels: Buffer.alloc(16, frame & 0xff).toString('base64'), telemetry: { entities: [], texts: [], protocol: req.protocol, shotId: req.shot && req.shot.id } });
+    process.stdout.write(body.slice(0, 7));
+    setTimeout(() => process.stdout.write(body.slice(7)), 15);
+  } else if (mode === 'resist') {
+    process.on('SIGTERM', () => process.stderr.write('got-sigterm\\n'));
+    process.stderr.write('ready\\n');
+    setInterval(() => {}, 1000);
+  } else if (mode === 'hang') {
+    process.stderr.write('ready\\n');
+    setInterval(() => {}, 1000);
+  } else if (mode === 'flood') {
+    const big = 'x'.repeat(65536);
+    const pump = () => { while (process.stdout.write(big)) { /* 填满管道 */ } process.stdout.once('drain', pump); };
+    pump();
+  }
+});
+`;
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-plugin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'fake-raea.cjs');
+  fs.writeFileSync(file, FIXTURE);
+  return { dir, file };
+}
+
+/** 包一层真实 spawn：记下子进程，stderr 打出 ready 时回调（SIGTERM 处理器已装好）。 */
+function realSpawn(onReady = () => {}) {
+  const children = [];
+  const fn = (cmd, args, opts) => {
+    const child = spawn(cmd, args, opts);
+    const rec = { child, stderr: '', closed: false };
+    children.push(rec);
+    child.stderr.on('data', (d) => { rec.stderr += d; if (String(d).includes('ready')) onReady(rec); });
+    child.on('close', () => { rec.closed = true; });
+    return child;
+  };
+  fn.children = children;
+  return fn;
+}
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+
+// ───────────────────────── SPI 契约与端到端 ─────────────────────────
+
+test('插件壳 RenderBackend 外形：id / deviceClass / capabilities，open 为异步并暴露 renderFrame / render / close', async () => {
+  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', capabilities: { aov: ['depth'], sceneQuery: ['bbox3d'] } });
+  assert.ok(Object.isFrozen(backend));
+  assert.deepEqual([...backend.capabilities.aov], ['depth']);
   assert.equal(backend.id, 'native-raea');
   assert.equal(backend.deviceClass, 'gpu');
-  assert.ok(typeof backend.open === 'function');
-  assert.ok(backend.capabilities && Array.isArray(backend.capabilities.tags));
-  assert.ok(backend.capabilities.tags.includes('native-raea'));
-  assert.ok(backend.capabilities.tags.includes('external-plugin'));
+  assert.deepEqual([...backend.capabilities.tags], ['native-raea', 'external-plugin']);
+  const opening = backend.open({ input: {}, env: {} });
+  assert.ok(opening instanceof Promise);
+  const session = await opening;
+  for (const k of ['renderFrame', 'render', 'close']) assert.equal(typeof session[k], 'function', k);
+  await session.close();
+  await assert.rejects(session.renderFrame(0), /会话已关闭/);
 });
 
-test('插件壳可注册进模拟的 RenderBackendRegistry', () => {
-  const registry = new Map();
-  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', id: 'bne-1' });
-  assert.ok(!registry.has(backend.id));
-  registry.set(backend.id, backend);
-  assert.equal(registry.get('bne-1').deviceClass, 'gpu');
+test('真实子进程：stdin 请求、分片 stdout 在 close 后完整解析，同一会话逐帧渲染后关闭', { skip: !POSIX && '依赖 POSIX 进程组', timeout: 30000 }, async (t) => {
+  const { file } = fixture(t);
+  const spawnImpl = realSpawn();
+  const backend = createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'render'], spawnImpl, timeoutMs: 20000 });
+  const session = await backend.open({ id: 's01', input: { scene: 'demo' }, env: { quality: 'draft' } });
+  for (const frame of [0, 1, 2]) {
+    const packet = await session.renderFrame(frame, { aov: [] });
+    assert.equal(packet.frame, frame);
+    assert.deepEqual([...packet.pixels], new Array(16).fill(frame));
+    assert.equal(packet.telemetry.protocol, PLUGIN_PROTOCOL);
+    assert.equal(packet.telemetry.shotId, 's01');
+  }
+  await session.close();
+  assert.ok(spawnImpl.children.every((rec) => rec.closed && rec.child.exitCode === 0));
 });
 
-test('open().render() 返回有效帧包', async () => {
-  const packet = makePacket(7);
-  const spawnImpl = mockSpawn([JSON.stringify(packet)]);
-  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl });
-  const session = backend.open();
-  const result = await session.render({ frame: 7, width: 2, height: 2, colorSpace: 'srgb', format: 'rgba8' });
-  assert.equal(result.frame, 7);
-  assert.equal(result.width, 2);
-  assert.equal(result.height, 2);
-  assert.ok(Buffer.isBuffer(result.pixels));
-  assert.equal(result.pixels.length, 16);
+test('renderFrame 走 stdin 协议、默认最小 env {}、windowsHide 与固定 argv，帧包为 Uint8Array 视图', async () => {
+  const spawnImpl = mockSpawn(reply(rgba8(7)));
+  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', args: ['--quiet'], spawnImpl });
+  const session = await backend.open({ id: 's01', input: { big: 'x'.repeat(40000) }, env: { signal: new AbortController().signal } });
+  const packet = await session.renderFrame(7, { aov: [] });
+  assert.ok(packet.pixels instanceof Uint8Array);
+  assert.equal(packet.pixels.length, 16);
+  const [{ cmd, args, opts, child }] = spawnImpl.calls;
+  assert.equal(cmd, '/bin/raea');
+  assert.deepEqual(args, ['--quiet', '--render-frame', '-']);
+  assert.deepEqual(opts.env, {});
+  assert.equal(opts.windowsHide, true);
+  assert.equal(opts.shell, false);
+  const req = JSON.parse(child.stdin.written);
+  assert.equal(req.protocol, PLUGIN_PROTOCOL);
+  assert.deepEqual(req.frame, { frame: 7 });
+  assert.equal(req.shot.input.big.length, 40000, '大 frameDesc / shotPlan 走 stdin 而不是 argv');
+  assert.equal(req.shot.env.signal, undefined, 'AbortSignal 不进协议');
+  const legacy = await session.render({ frame: 7, width: 2, height: 2 }, new AbortController().signal);
+  assert.equal(legacy.frame, 7, '旧 render(frameDesc, signal) 仍可用');
 });
 
-test('缺 binaryPath 时抛出 ENV_MISSING_TOOL', () => {
-  assert.throws(() => createNativePluginShellBackend({}), err => err.code === 'ENV_MISSING_TOOL');
-  assert.throws(() => createNativePluginShellBackend({ binaryPath: '' }), err => err.code === 'ENV_MISSING_TOOL');
+test("stdio 'close' 防截断：'exit' 先到、stdout 分片后到时仍等排干再解析", async () => {
+  const body = JSON.stringify(rgba8(3));
+  const spawnImpl = mockSpawn((child) => {
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from(body.slice(0, 10)));
+      setImmediate(() => { child.stdout.emit('data', Buffer.from(body.slice(10))); child.emit('close', 0, null); });
+    });
+  });
+  const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl }).open();
+  const packet = await session.renderFrame(3);
+  assert.equal(packet.frame, 3);
+  assert.equal(packet.pixels.length, 16);
 });
 
-test('外部取消会干净停止子进程', async () => {
-  const spawnImpl = mockSpawn([], { delay: 100 });
-  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl, timeoutMs: 5000 });
-  const session = backend.open();
+// ───────────────────────── 帧包字节对齐 ─────────────────────────
+
+test('1×1 rgba16f（8B → Uint16Array）与 gbrpf32le（12B → Float32Array）的视图与字节一致', async () => {
+  const half = new Uint16Array([0x3c00, 0x3800, 0x0000, 0x3c00]);
+  const rgb = new Float32Array([0.25, 0.5, 1]);
+  for (const [format, bytes, Type] of [['rgba16f', half, Uint16Array], ['gbrpf32le', rgb, Float32Array]]) {
+    const spawnImpl = mockSpawn(reply({ frame: 0, width: 1, height: 1, colorSpace: 'linear-rec709', format, pixels: b64(bytes) }));
+    const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl }).open();
+    const packet = await session.renderFrame(0);
+    assert.ok(packet.pixels instanceof Type, format);
+    assert.equal(packet.pixels.byteLength, bytes.byteLength);
+    assert.deepEqual([...packet.pixels], [...bytes]);
+  }
+});
+
+test('byteOffset 不满足 2B / 4B 对齐时先复制成对齐缓冲再建视图', () => {
+  const ab = new ArrayBuffer(13);
+  const odd = new Uint8Array(ab, 1, 12);
+  odd.set(new Uint8Array(new Float32Array([1.5, -2, 0.125]).buffer));
+  const px = framePixelsFromBytes('gbrpf32le', 1, 1, odd);
+  assert.ok(px instanceof Float32Array);
+  assert.equal(px.byteOffset % 4, 0);
+  assert.deepEqual([...px], [1.5, -2, 0.125]);
+  const ab2 = new ArrayBuffer(9);
+  const odd2 = new Uint8Array(ab2, 1, 8);
+  odd2.set(new Uint8Array(new Uint16Array([1, 2, 3, 4]).buffer));
+  const half = framePixelsFromBytes('rgba16f', 1, 1, odd2);
+  assert.ok(half instanceof Uint16Array);
+  assert.deepEqual([...half], [1, 2, 3, 4]);
+});
+
+test('M3 帧包负测：截断 / 非法长度 / 截断 base64 / 缺键 / 非法色彩空间 / 不安全键 / 帧号不符 / 非 JSON', async () => {
+  const bad = [
+    [{ ...rgba8(0), pixels: b64(new Uint8Array(15)) }, /字节长度 15/],
+    [{ ...rgba8(0, 1, 1), format: 'rgba16f' }, /字节长度 4 .*应有的 8/],
+    [{ ...rgba8(0, 1, 1), format: 'gbrpf32le' }, /应有的 12/],
+    [{ ...rgba8(0), pixels: b64(new Uint8Array(16)).slice(0, -2) }, /base64/],
+    [{ frame: 0, width: 1, height: 1, colorSpace: 'srgb', format: 'rgba8' }, /缺少 pixels/],
+    [{ ...rgba8(0), colorSpace: 'p3' }, /colorSpace/],
+    [{ ...rgba8(0), frame: -1 }, /frame 须为非负整数/],
+    [{ ...rgba8(0), format: 'rgb8' }, /format/],
+    [JSON.parse(`{"__proto__":{"x":1},${JSON.stringify(rgba8(0)).slice(1)}`), /不安全键/],
+    [rgba8(9), /帧号 9 与请求的 0 不符/],
+    [{ ...rgba8(0), aux: { depth: b64(new Float32Array(3)) } }, /aux.depth/],
+  ];
+  for (const [packet, re] of bad) {
+    const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl: mockSpawn(reply(packet)) }).open();
+    await assert.rejects(session.renderFrame(0), (e) => re.test(e.message) && e.code === 'VERIFY_FRAME_PACKET', String(re));
+  }
+  const notJson = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl: mockSpawn((c) => { c.stdout.emit('data', Buffer.from('{"frame":')); c.finish(0); }) }).open();
+  await assert.rejects(notJson.renderFrame(0), /无法解析 JSON/);
+  const withAux = decodeFramePacket({ ...rgba8(0, 1, 1), aux: { depth: b64(new Float32Array([2])), objectId: b64(new Uint32Array([5])) } });
+  assert.ok(withAux.aux.get('depth') instanceof Float32Array);
+  assert.ok(withAux.aux.get('objectId') instanceof Uint32Array);
+});
+
+// ───────────────────────── 子进程生命周期 ─────────────────────────
+
+test('抗 SIGTERM 的真实子进程：取消先发 SIGTERM，宽限后 SIGKILL 强制回收，无僵尸残留', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+  const { file } = fixture(t);
   const controller = new AbortController();
-  const promise = session.render({ frame: 0, width: 1, height: 1, colorSpace: 'srgb', format: 'rgba8' }, controller.signal);
-  setTimeout(() => controller.abort(), 10);
-  await assert.rejects(promise, err => err.name === 'AbortError');
+  const spawnImpl = realSpawn(() => controller.abort(new Error('用户取消')));
+  const backend = createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'resist'], spawnImpl, killGraceMs: 200, timeoutMs: 20000 });
+  const session = await backend.open();
+  await assert.rejects(session.renderFrame(0, { signal: controller.signal }), (e) => e.name === 'AbortError' && e.code === 'ABORT_ERR' && /用户取消/.test(e.message));
+  const [rec] = spawnImpl.children;
+  assert.equal(rec.closed, true, '收尾前已等到 close');
+  assert.equal(rec.child.signalCode, 'SIGKILL');
+  assert.match(rec.stderr, /got-sigterm/, '先收到 SIGTERM');
+  assert.equal(alive(rec.child.pid), false, '进程已被回收');
 });
 
-test('外部渲染器非零退出返回可理解错误', async () => {
-  const spawnImpl = mockSpawn(['bad'], { exitCode: 1 });
-  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl });
-  const session = backend.open();
-  await assert.rejects(
-    session.render({ frame: 0, width: 1, height: 1, colorSpace: 'srgb', format: 'rgba8' }),
-    /退出码 1/,
-  );
+test('session.close() 终止在途子进程，等实际回收后才 resolve；渲染以 AbortError 收尾', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+  const { file } = fixture(t);
+  let session;
+  let closing;
+  const spawnImpl = realSpawn(() => { closing = session.close(); });
+  session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, killGraceMs: 500 }).open();
+  await assert.rejects(session.renderFrame(0), (e) => e.name === 'AbortError' && /会话已关闭/.test(e.message));
+  await closing;
+  const [rec] = spawnImpl.children;
+  assert.equal(rec.closed, true);
+  assert.equal(rec.child.signalCode, 'SIGTERM');
+  assert.equal(alive(rec.child.pid), false);
+  assert.equal(session.close(), closing, '重复 close 返回同一个收尾承诺');
+});
+
+test('超时：TIMEOUT_RENDER（504 / 124 / busy.lease-expired），子进程被回收', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+  const { file } = fixture(t);
+  const spawnImpl = realSpawn();
+  const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, timeoutMs: 300, killGraceMs: 200 }).open();
+  await assert.rejects(session.renderFrame(0), (e) => e.name === 'TimeoutError' && e.code === 'TIMEOUT_RENDER' && e.httpStatus === 504 && e.exitCode === 124 && e.legacyCode === 'busy.lease-expired');
+  assert.equal(alive(spawnImpl.children[0].child.pid), false);
+});
+
+test('stdout 超过字节上限：Fail-Closed 报 RENDER_OUTPUT_LIMIT 并回收子进程', { skip: !POSIX && '依赖 POSIX 信号', timeout: 30000 }, async (t) => {
+  const { file } = fixture(t);
+  const spawnImpl = realSpawn();
+  const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'flood'], spawnImpl, maxStdoutBytes: 4096, killGraceMs: 200 }).open();
+  await assert.rejects(session.renderFrame(0), (e) => e.code === 'RENDER_OUTPUT_LIMIT' && /stdout 超过上限 4096/.test(e.message));
+  assert.equal(spawnImpl.children[0].closed, true);
+  assert.equal(alive(spawnImpl.children[0].child.pid), false);
+});
+
+test('模拟抗 SIGTERM 子进程：无 pid 时退回 child.kill，SIGTERM 后 SIGKILL', async () => {
+  const spawnImpl = mockSpawn((child) => { child.resistTerm = true; });
+  const controller = new AbortController();
+  const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl, killGraceMs: 20 }).open();
+  const pending = session.renderFrame(0, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 5);
+  await assert.rejects(pending, (e) => e.name === 'AbortError');
+  assert.deepEqual(spawnImpl.calls[0].child.signals, ['SIGTERM', 'SIGKILL']);
+});
+
+test('会话级取消：open 前已取消直接拒绝；open(shotPlan) 取 env.signal，取消后在途渲染被终止', async () => {
+  const backend = createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl: mockSpawn() });
+  const aborted = new AbortController();
+  aborted.abort(new Error('早取消'));
+  await assert.rejects(backend.open({ env: { signal: aborted.signal } }), (e) => e.code === 'ABORT_ERR' && /早取消/.test(e.message));
+  const controller = new AbortController();
+  const spawnImpl = mockSpawn();
+  const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl }).open({ input: {}, env: { signal: controller.signal } });
+  const pending = session.renderFrame(0);
+  setTimeout(() => controller.abort(), 5);
+  await assert.rejects(pending, (e) => e.name === 'AbortError');
+  assert.deepEqual(spawnImpl.calls[0].child.signals, ['SIGTERM']);
+  await assert.rejects(session.renderFrame(1), (e) => e.name === 'AbortError', '会话信号已取消后不再起子进程');
+});
+
+test('非零退出返回带 stderr 的可理解错误；二进制不存在报 ENV_MISSING_TOOL', async () => {
+  const spawnImpl = mockSpawn((c) => { c.stderr.emit('data', Buffer.from('GPU 丢失')); c.finish(1); });
+  const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl }).open();
+  await assert.rejects(session.renderFrame(0), (e) => /退出码 1：GPU 丢失/.test(e.message) && e.code === 'RENDER_BACKEND_CRASH');
+  const missing = await createNativePluginShellBackend({ binaryPath: path.join(os.tmpdir(), `bm-missing-raea-${process.pid}`) }).open();
+  await assert.rejects(missing.renderFrame(0), (e) => e.code === 'ENV_MISSING_TOOL' && e.exitCode === 3);
+});
+
+// ───────────────────────── 构造期校验与错误对象 ─────────────────────────
+
+test('构造期对齐 validateRenderBackend：拒绝数组 / 原型污染 / 非法 aov、sceneQuery / 空字节 binaryPath，timeoutMs 钳位', () => {
+  const ok = { binaryPath: '/bin/raea' };
+  assert.throws(() => createNativePluginShellBackend({}), (e) => e.code === 'ENV_MISSING_TOOL');
+  assert.throws(() => createNativePluginShellBackend({ binaryPath: '' }), (e) => e.code === 'ENV_MISSING_TOOL');
+  const invalid = [
+    [],
+    ['/bin/raea'],
+    JSON.parse('{"binaryPath":"/bin/raea","__proto__":{"polluted":true}}'),
+    { binaryPath: '/bin/ra\0ea' },
+    { binaryPath: 42 },
+    { ...ok, capabilities: [] },
+    { ...ok, capabilities: { aov: 'depth' } },
+    { ...ok, capabilities: { sceneQuery: ['__proto__'] } },
+    { ...ok, capabilities: JSON.parse('{"nested":{"constructor":1}}') },
+    { ...ok, capabilities: Object.create({ inherited: true }) },
+    { ...ok, id: '__proto__' },
+    { ...ok, deviceClass: 'tpu' },
+    { ...ok, timeoutMs: -1 },
+    { ...ok, timeoutMs: Number.NaN },
+    { ...ok, args: ['a\0b'] },
+    { ...ok, env: { 'A=B': 'x' } },
+    { ...ok, env: { A: 1 } },
+    { ...ok, spawnImpl: 'spawn' },
+    { ...ok, maxStdoutBytes: 1.5 },
+  ];
+  for (const opts of invalid) assert.throws(() => createNativePluginShellBackend(opts), (e) => e.code === 'INVALID_ARGUMENT' && e instanceof TypeError, JSON.stringify(opts));
+  assert.equal(createNativePluginShellBackend({ ...ok, timeoutMs: 1e12 }).limits.timeoutMs, 2147483647);
+  assert.equal(createNativePluginShellBackend({ ...ok, timeoutMs: Infinity }).limits.timeoutMs, 2147483647);
+  assert.equal(createNativePluginShellBackend(ok).limits.timeoutMs, 120000);
+});
+
+test('aov 只能取 capabilities.aov 的子集；frame 须为非负整数或帧描述对象', async () => {
+  const session = await createNativePluginShellBackend({ binaryPath: '/bin/raea', spawnImpl: mockSpawn() }).open();
+  await assert.rejects(session.renderFrame(0, { aov: ['depth'] }), (e) => e.code === 'INVALID_ARGUMENT');
+  await assert.rejects(session.renderFrame(-1), (e) => e.code === 'INVALID_ARGUMENT');
+  await assert.rejects(session.renderFrame(0, []), (e) => e.code === 'INVALID_ARGUMENT');
+});
+
+test('错误对象字段：createTimeoutError / createAbortError / createEnvMissingToolError 提示不再自相矛盾', () => {
+  const timeout = createTimeoutError(5);
+  assert.deepEqual([timeout.code, timeout.httpStatus, timeout.exitCode, timeout.legacyCode], ['TIMEOUT_RENDER', 504, 124, 'busy.lease-expired']);
+  const reason = new Error('原因');
+  const abort = createAbortError(reason);
+  assert.deepEqual([abort.name, abort.code, abort.cause], ['AbortError', 'ABORT_ERR', reason]);
+  const missing = createEnvMissingToolError('binaryPath 未提供');
+  assert.deepEqual([missing.code, missing.httpStatus, missing.exitCode, missing.legacyCode], ['ENV_MISSING_TOOL', 503, 3, 'env.missing-tool']);
+  assert.match(missing.hint, /binaryPath/);
+  assert.doesNotMatch(missing.hint, /spawnImpl/);
 });
