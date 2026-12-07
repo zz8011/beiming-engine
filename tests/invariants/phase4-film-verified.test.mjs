@@ -171,3 +171,32 @@ test('CLI 相对 --out-dir 基于调用方 cwd 解析，不写歪到仓库根', 
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('buildReport 相对 outDir 基于调用方 cwd 解析（仓外 cwd 不写歪到仓库根）', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'p4-api-outdir-'));
+  try {
+    // 仓外 cwd 起一个子进程调导出 API：--rpc 子进程以仓库根为 cwd 运行，相对路径必须先按调用方 cwd 解析。
+    const script = [
+      `import { buildReport } from ${JSON.stringify(cliPath)};`,
+      'const report = await buildReport({ outDir: "./out" });',
+      'if (report.exitCode !== 0) { console.error(JSON.stringify(report)); process.exit(1); }',
+    ].join('\n');
+    await execFileAsync(process.execPath, ['--input-type=module', '-e', script], { cwd: tmp });
+    const reportPath = path.join(tmp, 'out', 'p4-film-verified-report.json');
+    await assert.doesNotReject(
+      () => fs.access(reportPath),
+      `报告应写在调用方 cwd 下的 ${reportPath}（旧实现会误写到仓库根）`,
+    );
+    // 绝对 outDir 与缺省 outDir 不受影响：绝对路径原样透传，缺省仍走 runner 的临时目录。
+    const abs = path.join(tmp, 'abs-out');
+    const script2 = [
+      `import { buildReport } from ${JSON.stringify(cliPath)};`,
+      `const report = await buildReport({ outDir: ${JSON.stringify(abs)} });`,
+      'if (report.exitCode !== 0) { console.error(JSON.stringify(report)); process.exit(1); }',
+    ].join('\n');
+    await execFileAsync(process.execPath, ['--input-type=module', '-e', script2], { cwd: tmp });
+    await assert.doesNotReject(() => fs.access(path.join(abs, 'p4-film-verified-report.json')), '绝对 outDir 应原样透传');
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

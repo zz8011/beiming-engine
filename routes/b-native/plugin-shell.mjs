@@ -12,6 +12,7 @@
 //   退出码 0 且 stdout、stderr 排干（'close'）后才解析；取消、超时、会话关闭与输出超限一律 SIGTERM → 宽限 → SIGKILL 回收整棵进程树。
 import { Buffer } from 'node:buffer';
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import process from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
 
@@ -213,6 +214,49 @@ export function decodeFramePacket(raw, { expectedFrame } = {}) {
 
 const GROUP_KILL = process.platform !== 'win32';
 
+/** 读 /proc/<pid>/stat 的状态字段（Z = 僵尸）与进程组号；进程名可含空格与括号，一律按最后一个 ')' 定位字段。读不到返回 null。 */
+export function readProcStat(pid, readFile = fs.readFileSync) {
+  try {
+    const stat = readFile(`/proc/${pid}/stat`, 'utf8');
+    if (typeof stat !== 'string') return null;
+    const close = stat.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = stat.slice(close + 1).trim().split(/\s+/);
+    const state = fields[0], pgrp = Number(fields[2]); // 最后一个 ')' 之后依次是 state、ppid、pgrp
+    if (!state || !Number.isInteger(pgrp)) return null;
+    return { state, pgrp };
+  } catch { return null; }
+}
+
+/** Linux 上列出某个进程组里的全部成员状态；读不到 /proc 时返回 null（由调用方保守判活）。 */
+export function groupMemberStates(groupPid, { readdir = fs.readdirSync, readFile = fs.readFileSync } = {}) {
+  let names;
+  try { names = readdir('/proc'); } catch { return null; }
+  if (!Array.isArray(names)) return null;
+  const states = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(String(name))) continue;
+    const stat = readProcStat(Number(name), readFile);
+    if (stat && stat.pgrp === groupPid) states.push(stat.state);
+  }
+  return states;
+}
+
+/**
+ * POSIX 进程组里是否还有「活着的」成员：直接子进程的 'close' 只说明它自己退了、管道排干了，不证明组里的后代都没了（ESRCH 才算空）。
+ * Linux 下 kill(-pgid, 0) 对僵尸也算成功（僵尸仍占进程表项），无 init 的容器里没人收尸就会一直「活着」，
+ * 于是整组只剩 Z 态僵尸时必须判为已退出，否则会误报 RENDER_BACKEND_CRASH(unreaped:true)。
+ * 非 Linux、或读不到 /proc / 一个成员都列不出时保守判活（Fail-Closed，照旧升级 SIGKILL）。
+ */
+export function groupAlive(groupPid, { platform = process.platform, probe = (pgid) => process.kill(-pgid, 0), ...scan } = {}) {
+  if (!groupPid) return false;
+  try { probe(groupPid); } catch (e) { return e?.code !== 'ESRCH'; }
+  if (platform !== 'linux') return true;
+  const states = groupMemberStates(groupPid, scan);
+  if (!states || !states.length) return true;
+  return states.some((state) => state !== 'Z');
+}
+
 function signalTree(child, signal) {
   if (!child) return;
   const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
@@ -275,15 +319,10 @@ export function createNativePluginShellBackend(options = {}) {
         resolveReaped();
         if (error) reject(error); else resolve(value);
       }
-      // POSIX 进程组里是否还有成员：直接子进程的 'close' 只说明它自己退了、管道排干了，不证明组里的后代都没了（ESRCH 才算空）。
-      function groupAlive() {
-        if (!groupPid) return false;
-        try { process.kill(-groupPid, 0); return true; } catch (e) { return e?.code !== 'ESRCH'; }
-      }
       // 收尾入口：组已空就结算；还有幸存后代就保持（或发起）SIGTERM → 宽限 → SIGKILL 升级，轮询到 ESRCH 再结算。
       function finish(error, value) {
         if (settled) return;
-        if (!groupAlive()) { settle(error, value); return; }
+        if (!groupAlive(groupPid)) { settle(error, value); return; }
         if (!terminating) {
           terminating = true; // 正常退出却留下后代：同样回收，不漏进程
           if (timer) { clearTimeout(timer); timer = null; }
@@ -294,7 +333,7 @@ export function createNativePluginShellBackend(options = {}) {
         waitingGroup = true;
         const deadline = Date.now() + 3 * limits.killGraceMs;
         const poll = () => {
-          if (!groupAlive()) { settle(error, value); return; }
+          if (!groupAlive(groupPid)) { settle(error, value); return; }
           if (Date.now() >= deadline) {
             signalTree(child, 'SIGKILL');
             settle(Object.assign(error ?? createCrashError('外部渲染器的后代进程未能回收'), { unreaped: true }));

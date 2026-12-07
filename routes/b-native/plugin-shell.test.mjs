@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   PLUGIN_PROTOCOL, createAbortError, createEnvMissingToolError, createNativePluginShellBackend, createTimeoutError,
-  decodeFramePacket, framePixelsFromBytes,
+  decodeFramePacket, framePixelsFromBytes, groupAlive, groupMemberStates, readProcStat,
 } from './plugin-shell.mjs';
 
 const POSIX = process.platform !== 'win32';
@@ -419,3 +419,91 @@ test('错误对象字段：createTimeoutError / createAbortError / createEnvMiss
   assert.match(missing.hint, /binaryPath/);
   assert.doesNotMatch(missing.hint, /spawnImpl/);
 });
+
+// ───────────────────────── 进程组存活判定：Linux 僵尸（Z 态）不算活着 ─────────────────────────
+
+test('readProcStat：进程名含空格与括号时按最后一个 ")" 定位状态与进程组号，读不到返回 null', () => {
+  const read = (p) => ({
+    '/proc/7/stat': '7 (a b) c) Z 6 7 7 0 -1\n',
+    '/proc/8/stat': '8 (node) S 1 42 42 0 -1\n',
+    '/proc/9/stat': '9 (x',
+  })[p];
+  assert.deepEqual(readProcStat(7, read), { state: 'Z', pgrp: 7 }, '进程名里的 ") " 不得提前截断字段');
+  assert.deepEqual(readProcStat(8, read), { state: 'S', pgrp: 42 });
+  assert.equal(readProcStat(9, read), null, '没有 ")" 的行不可解析');
+  assert.equal(readProcStat(10, () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }), null, '进程已消失返回 null');
+  assert.equal(readProcStat(11, () => 42), null, '非字符串内容返回 null');
+});
+
+test('groupAlive：整组只剩 Z 态僵尸判为已退出，有任一非僵尸成员仍判活（注入 /proc 假读）', () => {
+  // members：pid → 状态；全部成员的进程组号都是 42，组外进程另列在 others 里
+  const fake = (members, others = {}) => ({
+    readdir: () => ['1', 'self', 'meminfo', ...Object.keys(members), ...Object.keys(others)],
+    readFile: (p) => {
+      const pid = Number(p.split('/')[2]);
+      const state = members[pid] ?? others[pid];
+      if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return `${pid} (name) ${state} 1 ${pid in members ? 42 : pid} ${pid in members ? 42 : pid} 0 -1\n`;
+    },
+  });
+  const probe = () => {}; // kill(-pgid, 0) 对僵尸组同样成功
+  const esrch = () => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); };
+  // 正向：整组都是僵尸 → 判为已退出，不再误报 unreaped
+  assert.equal(groupAlive(42, { platform: 'linux', probe, ...fake({ 42: 'Z', 43: 'Z' }) }), false);
+  // 负向：组里还有任一活成员 → 仍判活，照旧升级 SIGKILL
+  assert.equal(groupAlive(42, { platform: 'linux', probe, ...fake({ 42: 'Z', 43: 'S' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe, ...fake({ 42: 'R' }) }), true);
+  // 边界：ESRCH 直接判空；无 groupPid 判空；非 Linux 不看 /proc；读不到 /proc 或列不出成员时保守判活
+  assert.equal(groupAlive(42, { platform: 'linux', probe: esrch, ...fake({ 42: 'S' }) }), false);
+  assert.equal(groupAlive(0, { platform: 'linux', probe, ...fake({}) }), false);
+  assert.equal(groupAlive(42, { platform: 'darwin', probe, ...fake({ 42: 'Z' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe, readdir: () => { throw new Error('EACCES'); } }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe, ...fake({}, { 7: 'S' }) }), true, '组里一个成员都列不出：保守判活');
+  // 其他错误码（如 EPERM）沿用旧口径判活
+  assert.equal(groupAlive(42, { platform: 'linux', probe: () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); }, ...fake({ 42: 'Z' }) }), true);
+});
+
+test('groupMemberStates：只收本进程组成员，名字非数字的 /proc 条目跳过，读不到 /proc 返回 null', () => {
+  const readFile = (p) => {
+    const pid = Number(p.split('/')[2]);
+    return `${pid} (n) S 1 ${pid === 5 ? 42 : pid} 42 0 -1\n`;
+  };
+  assert.deepEqual(groupMemberStates(42, { readdir: () => ['5', '6', 'self', 'meminfo'], readFile }), ['S']);
+  assert.equal(groupMemberStates(42, { readdir: () => { throw new Error('ENOENT'); } }), null);
+  assert.equal(groupMemberStates(42, { readdir: () => 'not-an-array' }), null);
+});
+
+test('Linux 真机：进程组只剩 Z 态僵尸时 groupAlive 判 false（kill(-pgid, 0) 仍成功），避免误报 unreaped',
+  { skip: process.platform !== 'linux' && '依赖 Linux /proc', timeout: 30000 }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-zombie-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+    const pidFile = path.join(dir, 'zombie.pid');
+    const keeperFile = path.join(dir, 'keeper.cjs');
+    // 守护进程 spawn 一个独立进程组的后代后立刻 SIGSTOP 自己：后代退出后没人收尸，稳定留下一只 Z 态僵尸。
+    fs.writeFileSync(keeperFile, `
+const { spawn } = require('child_process');
+const child = spawn(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], String(process.pid));', process.argv[2]], { detached: true, stdio: 'ignore' });
+child.unref();
+process.kill(process.pid, 'SIGSTOP');
+setInterval(() => {}, 1000);
+`);
+    const keeper = spawn(process.execPath, [keeperFile, pidFile], { stdio: 'ignore', windowsHide: true });
+    t.after(() => { try { process.kill(keeper.pid, 'SIGCONT'); } catch { /* 已退出 */ } try { process.kill(keeper.pid, 'SIGKILL'); } catch { /* 已退出 */ } });
+    for (let i = 0; i < 300 && !(fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim()); i++) await new Promise((r) => setTimeout(r, 20));
+    const zombie = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(zombie) && zombie > 0, '应拿到后代进程 pid');
+    let stat = null;
+    for (let i = 0; i < 300; i++) {
+      stat = readProcStat(zombie);
+      if (stat?.state === 'Z') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.deepEqual(stat, { state: 'Z', pgrp: zombie }, '后代应是独立进程组里的 Z 态僵尸');
+    // 旧实现的判据：kill(-pgid, 0) 对僵尸组仍然成功 → 旧代码会一直判活并误报 unreaped
+    let probed = true;
+    try { process.kill(-zombie, 0); } catch { probed = false; }
+    assert.equal(probed, true, '僵尸组仍占进程表项，kill(-pgid, 0) 不返回 ESRCH');
+    assert.equal(groupAlive(zombie), false, '整组只剩 Z 态僵尸时必须判为已退出');
+    const ownGroup = readProcStat(process.pid)?.pgrp;
+    assert.equal(groupAlive(ownGroup), true, '活着的进程组仍须判活（负向）');
+  });
