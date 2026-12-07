@@ -36,6 +36,10 @@ const ENV_SCAN_RE = /^(beiming|engine|tools|routes|examples|audio|src|lab|\.gith
 const ENV_CODE_EXT_RE = /\.(mjs|cjs|js|ts|tsx|py|sh|rs)$/;
 const ENV_TEST_FILE_RE = /\.test\.(mjs|cjs|js|ts|tsx)$|(?:^|\/)test_[^/]+\.py$|\/tests\//;
 const RUN_TESTS = 'tools/run-tests.mjs';
+const CORE_SPLIT = 'tools/release/check-core-render-split.mjs';
+const CORE_SPLIT_CARGO = 'beiming/sources/core/path/Cargo.toml';
+const CORE_SPLIT_SRC = 'beiming/sources/core/path/src';
+const CORE_SPLIT_TRACKED = [CORE_SPLIT, CORE_SPLIT_CARGO, CORE_SPLIT_SRC];
 const ENV_VARS_TRIGGER_RE = /\.(?:mjs|cjs|js|ts|tsx|py|sh|rs|json|ya?ml|toml)$|^docs\/ENVIRONMENT\.md$/i;
 /** 无浏览器、无 FFmpeg、无可选外部运行时且 0 skip 的纯 Node 轻量测试域（--with-affected 白名单）。 */
 export const LIGHT_NODE_DOMAINS = Object.freeze(['assets', 'governance', 'lab', 'routes']);
@@ -330,17 +334,18 @@ function buildSnapshots(stagedList, pushedList, fallbackList) {
   return [fallbackList.map(file => ({ file, spec: `HEAD:${file}` }))];
 }
 
-function headChangelogFiles(root) {
+function headTreeFiles(root, paths) {
   const hasHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: root, timeout: GIT_TIMEOUT_MS, windowsHide: true });
   if (hasHead.error) throw new Error(`校验 HEAD 失败：${hasHead.error.message}`);
   if (hasHead.status !== 0) {
     if (hasHead.status === 1) return [];
     throw new Error(`校验 HEAD 失败（退出码 ${hasHead.status}）：${(hasHead.stderr?.toString() ?? '').trim()}`);
   }
-  const r = gitFiles(['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', 'CHANGELOG.md', 'changelog.d'], { cwd: root });
-  if (!r.ok) throw new Error(`读不到 HEAD 变更日志清单：${r.error}`);
+  const r = gitFiles(['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...paths], { cwd: root });
+  if (!r.ok) throw new Error(`读不到 HEAD 文件清单：${r.error}`);
   return r.files;
 }
+const headChangelogFiles = root => headTreeFiles(root, ['CHANGELOG.md', 'changelog.d']);
 
 function inspectTrackedChangelog(root) {
   const idx = gitFiles(['ls-files', '-z', '--cached', '--', 'CHANGELOG.md', 'changelog.d'], { cwd: root });
@@ -626,6 +631,45 @@ export function resolveAffectedDomains(files) {
   return { domains, reason: null };
 }
 
+/** core-render 拆仓边界门禁（Fail-Closed）：Git 仓库从 index / HEAD 快照物化 Cargo.toml 与 src/** 到临时目录运行 --root <snapDir>（finally 清理），仅非 Git 目录回退读磁盘。 */
+export function coreRenderSplitJob(root = REPO, base = null) {
+  const label = 'core-render 拆仓边界', script = path.join(REPO, CORE_SPLIT);
+  if (!fs.existsSync(script)) return { label, skipped: `当前仓库没有 ${CORE_SPLIT}，跳过 core-render 拆仓边界检查` };
+  if (!fs.existsSync(path.join(root, '.git'))) {
+    if (!fs.existsSync(path.join(root, CORE_SPLIT)) && !fs.existsSync(path.join(root, CORE_SPLIT_CARGO))) return { label, skipped: `当前目录没有 ${CORE_SPLIT} 与 ${CORE_SPLIT_CARGO}，跳过 core-render 拆仓边界检查` };
+    return { label, args: [script, '--root', root] };
+  }
+  const idx = gitFiles(['ls-files', '-z', '--cached', '--', ...CORE_SPLIT_TRACKED], { cwd: root });
+  if (!idx.ok) return { label, fail: `读不到暂存区 core-render 清单：${idx.error}` };
+  if (!idx.files.length) {
+    try { if (!headTreeFiles(root, CORE_SPLIT_TRACKED).length) return { label, skipped: '暂存区与 HEAD 均未跟踪 core-render crate 或门禁脚本，跳过 core-render 拆仓边界检查' }; }
+    catch (e) { return { label, fail: e.message }; }
+  }
+  const snapRun = specs => {
+    if (!specs.length) {
+      const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-lint-'));
+      return { args: [script, '--root', emptyDir], cleanup: () => fs.rmSync(emptyDir, { recursive: true, force: true }) };
+    }
+    const snap = materializeGitFiles(root, specs);
+    return { args: [script, '--root', snap.dir], cleanup: snap.cleanup };
+  };
+  const prepares = [() => {
+    const cur = gitFiles(['ls-files', '-z', '--cached', '--', CORE_SPLIT_CARGO, CORE_SPLIT_SRC], { cwd: root });
+    if (!cur.ok) throw new Error(`读不到暂存区 core-render 清单：${cur.error}`);
+    return snapRun(cur.files.map(file => ({ file, spec: `:${file}` })));
+  }];
+  if (base) {
+    prepares.push(() => {
+      const diff = spawnSync('git', ['diff', '--cached', '--quiet', '--', CORE_SPLIT_CARGO, CORE_SPLIT_SRC], { cwd: root, timeout: GIT_TIMEOUT_MS, windowsHide: true });
+      if (!diff.error && diff.status === 0) return { skip: true };
+      if (diff.error || diff.status !== 1) throw new Error(`比较暂存区与 HEAD core-render 失败：${(diff.stderr?.toString() ?? diff.error?.message ?? '').trim()}`);
+      const hf = headTreeFiles(root, [CORE_SPLIT_CARGO, CORE_SPLIT_SRC]);
+      return !hf.length && !headTreeFiles(root, [CORE_SPLIT]).length ? { skip: true } : snapRun(hf.map(file => ({ file, spec: `HEAD:${file}` })));
+    });
+  }
+  return { label, args: [script, '--root', root], prepare: prepares[0], prepares };
+}
+
 /** 把待检文件分派成要跑的检查（纯函数，便于单测）。每项是 { label, args }（起子进程）、{ label, run }（进程内异步快照检查）、{ label, skipped }（没有可查的，照实说）或 { label, fail }（Fail-Closed）。 */
 export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, pushedBlobs = null, base, mjs, py, eslintOk, pythonBin, withAffected = false, error = null, root = REPO }) {
   const jobs = [{ label: '架构守卫', args: ['beiming/kernel/guard.mjs'] },
@@ -713,6 +757,7 @@ export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, p
   } else {
     jobs.push({ label: '环境变量登记检查（env.vars）', args: [REPO_CHECK, '--only', 'env.vars', '--root', root] });
   }
+  jobs.push(coreRenderSplitJob(root, base));
   // --with-affected 变更域快测档：复用 ci-filter 仅跑无浏览器/无 FFmpeg 的纯 Node 受影响单测域（含已删除路径）
   if (withAffected) {
     const affected = resolveAffectedDomains(allTouched);
@@ -837,10 +882,10 @@ export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, file
 
 export const command = defineCommand({
   name: 'pre-push-check',
-  summary: '推送前双档硬包：默认快档（架构守卫、CI 分流单测、变更日志、合规扫描、ESLint、Python py_compile、env.vars 与轨道策略）与 --with-affected 变更域快测档，任一条不过或超预算即失败（Fail-Closed）',
+  summary: '推送前双档硬包：默认快档（架构守卫、CI 分流单测、变更日志、合规扫描、ESLint、Python py_compile、env.vars、core-render 拆仓边界与轨道策略）与 --with-affected 变更域快测档，任一条不过或超预算即失败（Fail-Closed）',
   usage: ['node tools/pre-push-check.mjs [--budget-ms <毫秒>] [--with-affected]', 'npm run check:pre-push [-- --budget-ms <毫秒>] [--with-affected]'],
   description: [`默认快档硬超时 ${DEFAULT_BUDGET_MS}ms，--with-affected 变更域快测档默认 ${DEFAULT_AFFECTED_BUDGET_MS}ms（显式传 --budget-ms 时以用户指定为准）；子进程到预算还没结束连同进程树一并终止并判失败。超过 ${WARN_MS}ms 快轨软告警线只告警（slowWarning），不影响退出码。`,
-    '待检文件 = 暂存区（git diff --cached）∪ 待推送提交（基点取上游 @{u}，没有上游时取 origin/main，都没有时只看暂存区）：ESLint / Python py_compile / 合规扫描只读新增、复制、修改、改名（ACMR），env.vars 触发与 --with-affected 分流同时纳入已删除路径（--diff-filter=D）。合规扫描对暂存区走 --staged，对待推送提交枚举 <基点>..HEAD 逐提交 blob 分层扫描并剔除与暂存区完全相同 (file, blobSha) 的冗余条目；变更日志、ESLint、Python py_compile 与 env.vars 均只检查暂存区 / HEAD 的 Git 快照（不读工作区、不写 __pycache__ 到工作区）。',
+    '待检文件 = 暂存区（git diff --cached）∪ 待推送提交（基点取上游 @{u}，没有上游时取 origin/main，都没有时只看暂存区）：ESLint / Python py_compile / 合规扫描只读新增、复制、修改、改名（ACMR），env.vars 触发与 --with-affected 分流同时纳入已删除路径（--diff-filter=D）。合规扫描对暂存区走 --staged，对待推送提交枚举 <基点>..HEAD 逐提交 blob 分层扫描并剔除与暂存区完全相同 (file, blobSha) 的冗余条目；变更日志、ESLint、Python py_compile、env.vars 与 core-render 拆仓边界均只检查暂存区 / HEAD 的 Git 快照（不读工作区、不写 __pycache__ 到工作区）。',
     '存在待检 .mjs 缺 eslint、或存在待检 .py 缺可用 Python 时判失败，不静默放行；代码或环境配置变更触发 env.vars 环境变量登记快照检查。',
     '--with-affected 复用 tests/ci/ci-filter.mjs 分流受影响的纯 Node 轻量测试域（无浏览器 / 无 FFmpeg）并要求 pass > 0、fail = 0、skipped = 0。',
     '规范见 docs/dev-pre-push-and-gpu-smoke.md。'],

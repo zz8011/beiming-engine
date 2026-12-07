@@ -1,0 +1,3 @@
+- 新增 `tools/release/check-core-render-split.mjs` 与单测，逐字符扫描 Rust 源码以判定非测试 `.unwrap()` 词法作用域，过滤注释、字符串、字符字面量与 raw string 假阳性。
+- 新增 `routes/b-native/plugin-shell.mjs` 与单测，把外部原生运行时（RAEA）封装为可选 RenderBackend 插件壳，零静态导入 `core/kernel/`，仅履行 `validateRenderBackend` 契约。
+- 新增 `docs/architecture/core-render-split-boundary.md`，说明 Rust `core-render` 独立拆分仓边界与发布契约。

@@ -131,7 +131,7 @@ test('planCi：五个新架构稳定目录保留全部静态波及分片，golde
     'core/backends/': [4, 6, 5],
     'core/comp/': [4, 7, 9],
     'core/foundation/': [4, 6, 6],
-    'core/jobs/': [3, 4, 4],
+    'core/jobs/': [4, 5, 5],
     'core/kernel/': [4, 7, 9],
     'packages/audio/': [4, 7, 9],
   };
