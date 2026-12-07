@@ -1,0 +1,2 @@
+- 将根目录 `AGENTS.md` 从 16 KB 瘦身至 2.6 KB，保留高频硬红线、`exp/arch-refactor` 新目录地图、5 动词、必过门禁与按需外链。
+- 新增 `docs/AGENT_REFERENCE.md`，完整迁移原 `AGENTS.md` 中仍有效的低频长说明，并剔除 Phase 2 已删除的过时目录引用。

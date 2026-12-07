@@ -204,8 +204,9 @@ test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
   assert.match(jobs.filter, /fetch-depth: 0\b/);
   assert.match(jobs.filter, /CI_FULL_ONLY: \$\{\{ vars\.CI_FULL_ONLY \}\}/);
+  assert.match(jobs.filter, /RENDER_RUNNER_MODE: \$\{\{ steps\.runner\.outputs\.use_isolated_render \}\}/);
   assert.match(jobs.filter, /\[ -n "\$FROM_CALL" \]/, 'classify 与 runner 一致：任何非空 FROM_CALL 都按 workflow_call 复用全量执行');
-  assert.match(jobs.filter, /\[ "\$CI_FULL_ONLY" = "true" \]; then\n {12}node tests\/ci\/ci-filter\.mjs --full >> "\$GITHUB_OUTPUT"\n/);
+  assert.match(jobs.filter, /\[ "\$CI_FULL_ONLY" = "true" \]; then\n {12}node tests\/ci\/ci-filter\.mjs --full --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"\n/);
   assert.match(jobs.filter, /docs_or_site_only: \$\{\{ steps\.classify\.outputs\.docs_or_site_only \}\}/);
   assert.match(jobs.filter, /run_render: \$\{\{ steps\.classify\.outputs\.run_render \}\}/);
   assert.match(jobs.filter, /run_windows: \$\{\{ steps\.classify\.outputs\.run_windows \}\}/);
@@ -217,12 +218,12 @@ test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs.filter, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
   assert.match(jobs.filter, /set -euo pipefail/);
   assert.match(jobs.filter, /plan: \$\{\{ steps\.classify\.outputs\.plan \}\}/);
-  assert.match(jobs.filter, /git diff -z --name-only --no-renames "\$BASE_SHA\.\.\.\$HEAD_SHA" \| node tests\/ci\/ci-filter\.mjs --null --tree-ref HEAD >> "\$GITHUB_OUTPUT"/);
+  assert.match(jobs.filter, /git diff -z --name-only --no-renames "\$BASE_SHA\.\.\.\$HEAD_SHA" \| node tests\/ci\/ci-filter\.mjs --null --tree-ref HEAD --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"/);
   assert.match(text, /\n {6}from_call:\n(?: {8}.*\n)*? {8}type: boolean\n(?: {8}.*\n)*? {8}default: true\n/, 'ci.yml 的 workflow_call 要有布尔哨兵 from_call，默认 true');
-  for (const k of ['unit-node24', 'render']) {
-    assert.match(jobs[k], /needs: filter\b/, `${k} 要依赖 filter`);
-    assert.match(jobs[k], /if: needs\.filter\.outputs\.run_render == 'true'/, `${k} 要按 filter.outputs.run_render 门控`);
-  }
+  assert.match(jobs['unit-node24'], /needs: filter\b/, 'unit-node24 要依赖 filter');
+  assert.match(jobs['unit-node24'], /if: needs\.filter\.outputs\.docs_or_site_only != 'true'/, 'unit-node24 仅对纯文档/作品站 PR 跳过，纯后端逻辑 PR 仍须保留运行');
+  assert.match(jobs.render, /needs: filter\b/, 'render 要依赖 filter');
+  assert.match(jobs.render, /if: needs\.filter\.outputs\.run_render == 'true'/, 'render 要按 filter.outputs.run_render 门控');
   assert.match(jobs['env-smoke-matrix'], /needs: filter\b/, 'env-smoke-matrix 要依赖 filter');
   assert.match(jobs['env-smoke-matrix'], /if: needs\.filter\.outputs\.run_env_smoke == 'true'/, 'env-smoke-matrix 要按 filter.outputs.run_env_smoke 门控');
   assert.match(jobs.rust, /needs: filter\b/, 'rust 要依赖 filter');
@@ -296,8 +297,8 @@ test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 
     const checkTail = script.slice(checkStart);
     if (sharedCheckLegsTail === null) sharedCheckLegsTail = checkTail;
     else assert.equal(checkTail, sharedCheckLegsTail, `${jobName} 的 调用共用脚本的写法必须与其他汇总门保持逐字一致`);
-    const okExtra = extraResultVar ? { [extraResultVar]: 'success' } : {};
-    const skipExtra = extraResultVar ? { [extraResultVar]: 'skipped' } : {};
+    const okExtra = extraResultVar ? { [extraResultVar]: 'success', DOCS_OR_SITE_ONLY: 'false' } : {};
+    const skipExtra = extraResultVar ? { [extraResultVar]: 'skipped', DOCS_OR_SITE_ONLY: 'true' } : {};
     const baseEnv = {
       ...process.env,
       GITHUB_ACTIONS: '',
@@ -318,9 +319,14 @@ test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 
       [{ FILTER_RESULT: 'cancelled', [runFlagVar]: 'false', [resultVar]: 'skipped', ...skipExtra, NEEDS_RESULTS: extraResultVar ? '["cancelled","skipped","skipped"]' : '["cancelled","skipped"]' }, 1],
       [{ FILTER_RESULT: 'failure', [runFlagVar]: 'false', [resultVar]: 'skipped', ...skipExtra, NEEDS_RESULTS: extraResultVar ? '["failure","skipped","skipped"]' : '["failure","skipped"]' }, 1],
       ...(extraResultVar ? [
-        [{ FILTER_RESULT: 'success', [runFlagVar]: 'true', [resultVar]: 'success', [extraResultVar]: 'failure', NEEDS_RESULTS: '["success","failure","success"]' }, 1],
-        [{ FILTER_RESULT: 'success', [runFlagVar]: 'true', [resultVar]: 'success', [extraResultVar]: 'cancelled', NEEDS_RESULTS: '["success","cancelled","success"]' }, 1],
-        [{ FILTER_RESULT: 'success', [runFlagVar]: 'true', [resultVar]: 'success', [extraResultVar]: 'skipped', NEEDS_RESULTS: '["success","skipped","success"]' }, 1],
+        // 纯 Node 非渲染后端 PR：docs_or_site_only=false 且 run_render=false，unit-node24 通过且 render 跳过时放行；unit-node24 跳过/失败/取消必拒
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'success', NEEDS_RESULTS: '["success","success","skipped"]' }, 0],
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'skipped', NEEDS_RESULTS: '["success","skipped","skipped"]' }, 1],
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: '', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'skipped', NEEDS_RESULTS: '["success","skipped","skipped"]' }, 1],
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'failure', NEEDS_RESULTS: '["success","failure","skipped"]' }, 1],
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'true', [resultVar]: 'success', [extraResultVar]: 'failure', NEEDS_RESULTS: '["success","failure","success"]' }, 1],
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'true', [resultVar]: 'success', [extraResultVar]: 'cancelled', NEEDS_RESULTS: '["success","cancelled","success"]' }, 1],
+        [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'true', [resultVar]: 'success', [extraResultVar]: 'skipped', NEEDS_RESULTS: '["success","skipped","success"]' }, 1],
       ] : []),
     ];
     if (process.platform !== 'win32') {
@@ -405,6 +411,29 @@ test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 
             encoding: 'utf8',
           });
           assert.equal(r.status, want, `${jobName} [${label}]：${r.stdout} ${r.stderr}`);
+        }
+        if (extraResultVar) {
+          // 纯 Node 非渲染后端 PR：render 跳过后，smoke-render 仍经 gate-legs 校验 unit-node24 且拦截任意异常的 render (*) 腿
+          const backendBase = {
+            ...baseEnv,
+            FILTER_RESULT: 'success',
+            DOCS_OR_SITE_ONLY: 'false',
+            [runFlagVar]: 'false',
+            [resultVar]: 'skipped',
+            [extraResultVar]: 'success',
+            NEEDS_RESULTS: '["success","success","skipped"]',
+          };
+          const unitOk = { id: 1, run_attempt: 1, name: 'unit-node24', status: 'completed', conclusion: 'success' };
+          for (const [tag, payload, want] of [
+            ['backend-unit24-ok', [{ jobs: [unitOk, selfRunning] }], 0],
+            ['backend-unit24-missing', [{ jobs: [selfRunning] }], 1],
+            ['backend-unit24-cancelled', [{ jobs: [{ ...unitOk, conclusion: 'cancelled' }, selfRunning] }], 1],
+            ['backend-stray-render-cancelled', [{ jobs: [unitOk, { id: 2, run_attempt: 1, name: 'render (smoke)', status: 'completed', conclusion: 'cancelled' }, selfRunning] }], 1],
+          ]) {
+            const f = writeJobs(tag, payload);
+            const r = spawnSync('bash', ['-c', script], { cwd: REPO, env: { ...backendBase, JOBS_JSON_FILE: f }, encoding: 'utf8' });
+            assert.equal(r.status, want, `${jobName} [${tag}]：${r.stdout} ${r.stderr}`);
+          }
         }
 
         // 实时 GITHUB_ACTIONS=true 轮询测试：注入模拟 gh CLI，精确断言返回码与实际轮询次数
@@ -637,8 +666,8 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
   assert.match(read('.github/workflows/release.yml'), /name: smoke-render\n\s+path: smoke/);
 });
 
-// render、unit-matrix 与 windows-paths-matrix 的运行器路由（默认关闭，仓库变量分别一键打开）：filter 的 id: runner 步骤与三者的 runs-on 共用这几个常量，改 ci.yml 时一起改
-const RENDER_RUNS_ON_EXPR = "needs.filter.outputs.use_isolated_render == 'true' && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"ci-isolated-cpu\"]') || 'ubuntu-24.04'";
+// render、unit-matrix 与 windows-paths-matrix 的运行器路由（默认关闭，仓库变量分别一键打开，render 支持 false / true / hybrid 三态）：filter 的 id: runner 步骤与三者的 runs-on 共用这几个常量，改 ci.yml 时一起改
+const RENDER_RUNS_ON_EXPR = "needs.filter.outputs.use_isolated_render == 'true' && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"ci-isolated-cpu\"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04'";
 const WIN_RUNS_ON_EXPR = "fromJSON(needs.filter.outputs.windows_runs_on || '[\"windows-2025\"]')";
 const ISOLATED_LABELS = ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu'];
 const HOSTED_WIN_LABELS = ['windows-2025'];
@@ -703,24 +732,58 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   // PR：仓库非空且完全同名（拦 fork），作者类型只认 User（拦 Bot / Organization），作者关联只认 OWNER / MEMBER / COLLABORATOR；then 与 case 之间只许夹注释
   assert.match(runner.run, /elif \[ "\$EVENT_NAME" = "pull_request" \] && \[ -n "\$REPO_FULL_NAME" \] && \[ "\$PR_HEAD_REPO" = "\$REPO_FULL_NAME" \] && \[ "\$PR_USER_TYPE" = "User" \]; then\n(?:\s*#[^\n]*\n)*\s+case "\$PR_AUTHOR_ASSOC" in\n\s+OWNER\|MEMBER\|COLLABORATOR\) trusted=true ;;\n\s+esac\n\s+fi\n\s*fi\n/);
   assert.equal((runner.run.match(/\btrusted=true\b/g) || []).length, 3, '恰好三处可信来源放行：workflow_dispatch、push main、同仓维护者 PR');
-  assert.match(runner.run, /use=false\nif \[ "\$ENABLE_ISOLATED_CI_RUNNERS" = "true" \] && \[ "\$trusted" = "true" \]; then\n\s+use=true\nfi\n/);
+  assert.match(runner.run, /use=false\nuse_unit=false\nif \[ "\$trusted" = "true" \]; then\n\s+if \[ "\$ENABLE_ISOLATED_CI_RUNNERS" = "true" \]; then\n\s+use=true\n\s+use_unit=true\n\s+elif \[ "\$ENABLE_ISOLATED_CI_RUNNERS" = "hybrid" \]; then\n\s+use=hybrid\n\s+fi\nfi\n/);
   assert.match(runner.run, /windows_runs_on='\["windows-2025"\]'\nif \[ "\$ENABLE_ISOLATED_WIN_CI_RUNNERS" = "true" \] && \[ "\$trusted" = "true" \]; then\n\s+windows_runs_on='\["self-hosted","windows","x64","ci-isolated-win"\]'\nfi\n/);
-  // 生产者只会写出精确的小写 true / false（runs-on 的 == 不分大小写，靠这里保证不会有 TRUE 之类的大小写变体漏进路由）
-  assert.deepEqual([...new Set([...runner.run.matchAll(/\buse=([A-Za-z]*)/g)].map(m => m[1]))].sort(), ['false', 'true'], 'use 只能被赋成字面量 true / false');
-  assert.match(runner.run, /echo "use_isolated_render=\$use" >> "\$GITHUB_OUTPUT"\n\s*echo "use_isolated_unit=\$use" >> "\$GITHUB_OUTPUT"\n\s*echo "windows_runs_on=\$windows_runs_on" >> "\$GITHUB_OUTPUT"\n/, '三个路由输出一次写出');
+  // 生产者只会写出精确的小写 false / hybrid / true（runs-on 的 == 不分大小写，靠这里保证不会有 TRUE / HYBRID 之类的大小写变体漏进路由）
+  assert.deepEqual([...new Set([...runner.run.matchAll(/\buse=([A-Za-z]*)/g)].map(m => m[1]))].sort(), ['false', 'hybrid', 'true'], 'use 只能被赋成字面量 false / hybrid / true');
+  assert.deepEqual([...new Set([...runner.run.matchAll(/\buse_unit=([A-Za-z]*)/g)].map(m => m[1]))].sort(), ['false', 'true'], 'use_unit 只能被赋成字面量 false / true');
+  assert.match(runner.run, /echo "use_isolated_render=\$use" >> "\$GITHUB_OUTPUT"\n\s*echo "use_isolated_unit=\$use_unit" >> "\$GITHUB_OUTPUT"\n\s*echo "windows_runs_on=\$windows_runs_on" >> "\$GITHUB_OUTPUT"\n/, '三个路由输出一次写出');
 
-  // render 与 windows-paths-matrix：runs-on 分别由 use_isolated_render / windows_runs_on 决定；unit-matrix 固定托管 ubuntu-24.04（filter 保留 use_isolated_unit 输出兼容旧引用）
+  // render 与 windows-paths-matrix：runs-on 分别由 use_isolated_render + matrix.runs_on / windows_runs_on 决定；unit-matrix 固定托管 ubuntu-24.04（filter 保留 use_isolated_unit 输出兼容旧引用）
   const runsOn = parsed.jobs.render['runs-on'];
   assert.equal(runsOn, `\${{ ${RENDER_RUNS_ON_EXPR} }}`);
   assert.equal(parsed.jobs['unit-matrix']['runs-on'], 'ubuntu-24.04', 'unit-matrix 固定使用免费零排队的 GitHub 托管 ubuntu-24.04');
   assert.equal(parsed.jobs['windows-paths-matrix']['runs-on'], `\${{ ${WIN_RUNS_ON_EXPR} }}`, 'windows-paths-matrix 经 fromJSON 读取 filter.outputs.windows_runs_on 并默认回落 ["windows-2025"]');
   assert.deepEqual(JSON.parse(/fromJSON\('(\[[^\]]*\])'\)/.exec(runsOn)[1]), ISOLATED_LABELS, '自托管标签只能是中性标签，不许夹带显卡等硬件标签');
   // GitHub 表达式的 && / || 与 JS 一样返回操作数，但字符串 == 不分大小写（'TRUE' / 'True' 也等于 'true'）：把比较换成不分大小写的 eq 后对表达式求值。
-  // 大小写变体因此也会路由，这不是漏洞：上面的 bash 生产者只可能输出精确的小写 true / false。
+  // 大小写变体因此也会路由，这不是漏洞：上面的 bash 生产者只可能输出精确的小写 false / hybrid / true。
   const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
-  const evalRunsOn = (expr, output, value) => new Function('needs', 'fromJSON', 'eq', `return ${expr.replace(/([^\s]+) == ('[^']*')/g, 'eq($1, $2)')};`)({ filter: { outputs: { [output]: value } } }, JSON.parse, eq);
-  for (const [value, want] of [['true', ISOLATED_LABELS], ['TRUE', ISOLATED_LABELS], ['True', ISOLATED_LABELS], ['false', 'ubuntu-24.04'], ['', 'ubuntu-24.04'], ['1', 'ubuntu-24.04'], [' true', 'ubuntu-24.04']]) {
-    assert.deepEqual(evalRunsOn(RENDER_RUNS_ON_EXPR, 'use_isolated_render', value), want, `use_isolated_render=${JSON.stringify(value)} 时 render 应跑在 ${JSON.stringify(want)}`);
+  const evalRunsOn = (expr, output, value, matrixRunsOn = undefined) => new Function('needs', 'matrix', 'fromJSON', 'eq', `return ${expr.replace(/([A-Za-z0-9_.]+)\s*==\s*('[^']*')/g, 'eq($1, $2)')};`)(
+    { filter: { outputs: { [output]: value } } },
+    { runs_on: matrixRunsOn },
+    JSON.parse,
+    eq,
+  );
+  for (const [value, matrixRunsOn, want] of [
+    ['true', 'ubuntu-24.04', ISOLATED_LABELS],
+    ['TRUE', undefined, ISOLATED_LABELS],
+    ['True', ISOLATED_LABELS, ISOLATED_LABELS],
+    ['hybrid', ISOLATED_LABELS, ISOLATED_LABELS],
+    ['hybrid', 'ubuntu-24.04', 'ubuntu-24.04'],
+    ['hybrid', '', 'ubuntu-24.04'],
+    ['hybrid', undefined, 'ubuntu-24.04'],
+    // 非可信 / false 时即便 matrix.runs_on 被篡改成自托管标签也必须强制落回托管 ubuntu-24.04（纵深防御）
+    ['false', ISOLATED_LABELS, 'ubuntu-24.04'],
+    ['', ISOLATED_LABELS, 'ubuntu-24.04'],
+    ['1', ISOLATED_LABELS, 'ubuntu-24.04'],
+    [' true', ISOLATED_LABELS, 'ubuntu-24.04'],
+    [' hybrid', ISOLATED_LABELS, 'ubuntu-24.04'],
+  ]) {
+    assert.deepEqual(evalRunsOn(RENDER_RUNS_ON_EXPR, 'use_isolated_render', value, matrixRunsOn), want, `use_isolated_render=${JSON.stringify(value)}, matrix.runs_on=${JSON.stringify(matrixRunsOn)} 时 render 应跑在 ${JSON.stringify(want)}`);
+  }
+  // 端到端串联 planCi({ full: true, renderRunner }) 与 ci.yml 的 runs-on 表达式：核对 false / true / hybrid 三态全部 10 路
+  const hybridIsoSet = new Set(['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+  for (const mode of ['false', 'true', 'hybrid']) {
+    const plan = planCi({ full: true, renderRunner: mode });
+    assert.equal(plan.render.length, 10);
+    let isoCount = 0;
+    for (const leg of plan.render) {
+      const actual = evalRunsOn(RENDER_RUNS_ON_EXPR, 'use_isolated_render', mode, leg.runs_on);
+      const want = mode === 'true' || (mode === 'hybrid' && hybridIsoSet.has(leg.part)) ? ISOLATED_LABELS : 'ubuntu-24.04';
+      assert.deepEqual(actual, want, `mode=${mode} 分片 ${leg.part} 应路由到 ${JSON.stringify(want)}`);
+      if (Array.isArray(actual)) isoCount++;
+    }
+    assert.equal(isoCount, mode === 'true' ? 10 : mode === 'hybrid' ? 4 : 0, `mode=${mode} 自托管路数不符`);
   }
   for (const [value, want] of [[ISOLATED_WIN_JSON, ISOLATED_WIN_LABELS], [HOSTED_WIN_JSON, HOSTED_WIN_LABELS], ['', HOSTED_WIN_LABELS], [undefined, HOSTED_WIN_LABELS]]) {
     assert.deepEqual(evalRunsOn(WIN_RUNS_ON_EXPR, 'windows_runs_on', value), want, `windows_runs_on=${JSON.stringify(value)} 时 windows-paths-matrix 应跑在 ${JSON.stringify(want)}`);
@@ -779,7 +842,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   }
 });
 
-test('ci.yml：真实执行 filter 的运行器判定脚本：Linux 与 Windows 路由各自独立受开关控制，只有开关为字符串 true、直接触发（inputs.from_call 为空）且来源可信（同仓 User 维护者 PR / push main / workflow_dispatch）才路由，其余一律 fail-closed 落回托管镜像', () => {
+test('ci.yml：真实执行 filter 的运行器判定脚本：Linux（false / true / hybrid 三态）与 Windows 路由各自独立受开关控制，只有直接触发且来源可信才路由，其余一律 fail-closed 落回托管镜像', () => {
   if (process.platform === 'win32') return;   // bash 脚本只在 POSIX 平台执行，结构由上一条测试守卫
   const runner = runnerStepOf(parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true }));
   const PUSH_MAIN = { EVENT_NAME: 'push', GIT_REF: 'refs/heads/main' };
@@ -791,60 +854,67 @@ test('ci.yml：真实执行 filter 的运行器判定脚本：Linux 与 Windows 
     REPO_FULL_NAME: 'owner/repo', GIT_REF: 'refs/pull/7/merge',
     PR_HEAD_REPO: 'owner/repo', PR_AUTHOR_ASSOC: 'MEMBER', PR_USER_TYPE: 'User',
   };
-  // [label, overrides, wantLinux, wantWin]
+  // [label, overrides, wantLinux ('false'|'true'|'hybrid'), wantWin (boolean)]
   const cases = [
     // Linux 与 Windows 开关互相独立，互不串通
-    ['仅开 Linux 开关（Windows 开关未设）', { ENABLE_ISOLATED_CI_RUNNERS: 'true', ENABLE_ISOLATED_WIN_CI_RUNNERS: '' }, true, false],
-    ['仅开 Linux 开关（Windows 开关为 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'true', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false' }, true, false],
-    ['仅开 Windows 开关（Linux 开关未设）', { ENABLE_ISOLATED_CI_RUNNERS: '', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'true' }, false, true],
-    ['仅开 Windows 开关（Linux 开关为 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'false', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'true' }, false, true],
+    ['仅开 Linux 开关（Windows 开关未设）', { ENABLE_ISOLATED_CI_RUNNERS: 'true', ENABLE_ISOLATED_WIN_CI_RUNNERS: '' }, 'true', false],
+    ['仅开 Linux 开关（Windows 开关为 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'true', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false' }, 'true', false],
+    ['Linux hybrid 模式（Windows 开关未设）', { ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', ENABLE_ISOLATED_WIN_CI_RUNNERS: '' }, 'hybrid', false],
+    ['Linux hybrid 模式 + Windows 开启', { ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'true' }, 'hybrid', true],
+    ['Linux hybrid 模式 + push main', { ...PUSH_MAIN, ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false' }, 'hybrid', false],
+    ['Linux hybrid 模式 + workflow_dispatch', { ...DISPATCH, ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false' }, 'hybrid', false],
+    ['Linux hybrid 模式 + fork PR（不可信必落回 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['Linux hybrid 模式 + Bot PR（不可信必落回 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', PR_USER_TYPE: 'Bot', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['Linux hybrid 模式 + workflow_call 复用（必落回 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'hybrid', FROM_CALL: 'true' }, 'false', false],
+    ['仅开 Windows 开关（Linux 开关未设）', { ENABLE_ISOLATED_CI_RUNNERS: '', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'true' }, 'false', true],
+    ['仅开 Windows 开关（Linux 开关为 false）', { ENABLE_ISOLATED_CI_RUNNERS: 'false', ENABLE_ISOLATED_WIN_CI_RUNNERS: 'true' }, 'false', true],
     // 开关：没设、false、大小写变体、1、带空白都算关
-    ...['', 'false', 'TRUE', '1', ' true'].map(v => [`两开关均为 ${JSON.stringify(v)}`, { ENABLE_ISOLATED_CI_RUNNERS: v, ENABLE_ISOLATED_WIN_CI_RUNNERS: v }, false, false]),
-    ...['', 'false', 'TRUE', '1', ' true'].map(v => [`Windows 开关为 ${JSON.stringify(v)}`, { ENABLE_ISOLATED_WIN_CI_RUNNERS: v }, true, false]),
+    ...['', 'false', 'TRUE', 'HYBRID', 'Hybrid', '1', ' true', ' hybrid'].map(v => [`两开关均为 ${JSON.stringify(v)}`, { ENABLE_ISOLATED_CI_RUNNERS: v, ENABLE_ISOLATED_WIN_CI_RUNNERS: v }, 'false', false]),
+    ...['', 'false', 'TRUE', '1', ' true'].map(v => [`Windows 开关为 ${JSON.stringify(v)}`, { ENABLE_ISOLATED_WIN_CI_RUNNERS: v }, 'true', false]),
     // inputs.from_call：只有空串算直接触发；任何非空值（true、false、0、1）都按 workflow_call 复用处理，开关开、事件可信也不路由
-    ['workflow_call 复用 + push main', { ...PUSH_MAIN, FROM_CALL: 'true' }, false, false],
-    ['workflow_call 复用 + workflow_dispatch', { ...DISPATCH, FROM_CALL: 'true' }, false, false],
-    ['workflow_call 复用 + 同仓 OWNER PR', { PR_AUTHOR_ASSOC: 'OWNER', FROM_CALL: 'true' }, false, false],
-    ['FROM_CALL=false（显式否认复用）+ 同仓 PR', { FROM_CALL: 'false' }, false, false],
-    ['FROM_CALL=false + push main', { ...PUSH_MAIN, FROM_CALL: 'false' }, false, false],
-    ['FROM_CALL=false + workflow_dispatch', { ...DISPATCH, FROM_CALL: 'false' }, false, false],
-    ['FROM_CALL=0 + 同仓 PR', { FROM_CALL: '0' }, false, false],
-    ['FROM_CALL=1 + 同仓 PR', { FROM_CALL: '1' }, false, false],
-    ['FROM_CALL 带空白 " true" + 同仓 PR', { FROM_CALL: ' true' }, false, false],
+    ['workflow_call 复用 + push main', { ...PUSH_MAIN, FROM_CALL: 'true' }, 'false', false],
+    ['workflow_call 复用 + workflow_dispatch', { ...DISPATCH, FROM_CALL: 'true' }, 'false', false],
+    ['workflow_call 复用 + 同仓 OWNER PR', { PR_AUTHOR_ASSOC: 'OWNER', FROM_CALL: 'true' }, 'false', false],
+    ['FROM_CALL=false（显式否认复用）+ 同仓 PR', { FROM_CALL: 'false' }, 'false', false],
+    ['FROM_CALL=false + push main', { ...PUSH_MAIN, FROM_CALL: 'false' }, 'false', false],
+    ['FROM_CALL=false + workflow_dispatch', { ...DISPATCH, FROM_CALL: 'false' }, 'false', false],
+    ['FROM_CALL=0 + 同仓 PR', { FROM_CALL: '0' }, 'false', false],
+    ['FROM_CALL=1 + 同仓 PR', { FROM_CALL: '1' }, 'false', false],
+    ['FROM_CALL 带空白 " true" + 同仓 PR', { FROM_CALL: ' true' }, 'false', false],
     // fork PR：head 仓库与本仓不完全同名，作者关联再高也不接
-    ['fork PR + OWNER', { PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: 'OWNER' }, false, false],
-    ['fork PR + CONTRIBUTOR', { PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: 'CONTRIBUTOR' }, false, false],
-    ['fork PR + 作者关联为空', { PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: '' }, false, false],
-    ['fork PR（本仓的复刻，只是名字前缀相同）+ MEMBER', { PR_HEAD_REPO: 'owner/repository' }, false, false],
-    ['fork PR（大小写不同）+ COLLABORATOR', { PR_HEAD_REPO: 'Owner/Repo', PR_AUTHOR_ASSOC: 'COLLABORATOR' }, false, false],
+    ['fork PR + OWNER', { PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['fork PR + CONTRIBUTOR', { PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: 'CONTRIBUTOR' }, 'false', false],
+    ['fork PR + 作者关联为空', { PR_HEAD_REPO: 'someone-else/fork', PR_AUTHOR_ASSOC: '' }, 'false', false],
+    ['fork PR（本仓的复刻，只是名字前缀相同）+ MEMBER', { PR_HEAD_REPO: 'owner/repository' }, 'false', false],
+    ['fork PR（大小写不同）+ COLLABORATOR', { PR_HEAD_REPO: 'Owner/Repo', PR_AUTHOR_ASSOC: 'COLLABORATOR' }, 'false', false],
     // 同仓 PR 但仓库身份缺失：无从判断是不是 fork，一律 false
-    ['PR_HEAD_REPO 为空 + OWNER', { PR_HEAD_REPO: '', PR_AUTHOR_ASSOC: 'OWNER' }, false, false],
-    ['REPO_FULL_NAME 为空 + OWNER', { REPO_FULL_NAME: '', PR_AUTHOR_ASSOC: 'OWNER' }, false, false],
-    ['PR_HEAD_REPO 与 REPO_FULL_NAME 都为空 + MEMBER', { PR_HEAD_REPO: '', REPO_FULL_NAME: '' }, false, false],
+    ['PR_HEAD_REPO 为空 + OWNER', { PR_HEAD_REPO: '', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['REPO_FULL_NAME 为空 + OWNER', { REPO_FULL_NAME: '', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['PR_HEAD_REPO 与 REPO_FULL_NAME 都为空 + MEMBER', { PR_HEAD_REPO: '', REPO_FULL_NAME: '' }, 'false', false],
     // 同仓 PR 但作者类型不是 User：Bot、Organization、空串、小写都不接，哪怕关联在白名单里
-    ['同仓 PR + Bot + OWNER', { PR_USER_TYPE: 'Bot', PR_AUTHOR_ASSOC: 'OWNER' }, false, false],
-    ['同仓 PR + Bot + MEMBER', { PR_USER_TYPE: 'Bot' }, false, false],
-    ['同仓 PR + 作者类型为空 + COLLABORATOR', { PR_USER_TYPE: '' }, false, false],
-    ['同仓 PR + Organization + OWNER', { PR_USER_TYPE: 'Organization', PR_AUTHOR_ASSOC: 'OWNER' }, false, false],
-    ['同仓 PR + 作者类型小写 user', { PR_USER_TYPE: 'user' }, false, false],
-    ['同仓 PR + 作者类型 "User "（带空白）', { PR_USER_TYPE: 'User ' }, false, false],
+    ['同仓 PR + Bot + OWNER', { PR_USER_TYPE: 'Bot', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['同仓 PR + Bot + MEMBER', { PR_USER_TYPE: 'Bot' }, 'false', false],
+    ['同仓 PR + 作者类型为空 + COLLABORATOR', { PR_USER_TYPE: '' }, 'false', false],
+    ['同仓 PR + Organization + OWNER', { PR_USER_TYPE: 'Organization', PR_AUTHOR_ASSOC: 'OWNER' }, 'false', false],
+    ['同仓 PR + 作者类型小写 user', { PR_USER_TYPE: 'user' }, 'false', false],
+    ['同仓 PR + 作者类型 "User "（带空白）', { PR_USER_TYPE: 'User ' }, 'false', false],
     // 同仓 PR 但作者关联不在白名单
-    ...['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE', '', 'FIRST_TIMER', 'owner', 'OWNER ', ' MEMBER'].map(a => [`同仓 PR + 作者关联 ${JSON.stringify(a)}`, { PR_AUTHOR_ASSOC: a }, false, false]),
+    ...['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE', '', 'FIRST_TIMER', 'owner', 'OWNER ', ' MEMBER'].map(a => [`同仓 PR + 作者关联 ${JSON.stringify(a)}`, { PR_AUTHOR_ASSOC: a }, 'false', false]),
     // 放行：同仓 + User + 白名单关联 + 开关 true
-    ...['OWNER', 'MEMBER', 'COLLABORATOR'].map(a => [`同仓 PR + ${a}`, { PR_AUTHOR_ASSOC: a }, true, true]),
+    ...['OWNER', 'MEMBER', 'COLLABORATOR'].map(a => [`同仓 PR + ${a}`, { PR_AUTHOR_ASSOC: a }, 'true', true]),
     // push：只有 main
-    ['push main', PUSH_MAIN, true, true],
-    ['push 其他分支', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/feat/x' }, false, false],
-    ['push 标签', { EVENT_NAME: 'push', GIT_REF: 'refs/tags/v1.0.0' }, false, false],
-    ['push main 的子分支 ref', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/main/x' }, false, false],
-    ['push 但 ref 为空', { EVENT_NAME: 'push', GIT_REF: '' }, false, false],
+    ['push main', PUSH_MAIN, 'true', true],
+    ['push 其他分支', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/feat/x' }, 'false', false],
+    ['push 标签', { EVENT_NAME: 'push', GIT_REF: 'refs/tags/v1.0.0' }, 'false', false],
+    ['push main 的子分支 ref', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/main/x' }, 'false', false],
+    ['push 但 ref 为空', { EVENT_NAME: 'push', GIT_REF: '' }, 'false', false],
     // 手动触发
-    ['workflow_dispatch', DISPATCH, true, true],
-    ['workflow_dispatch（任意 ref）', { EVENT_NAME: 'workflow_dispatch', GIT_REF: 'refs/heads/feat/x' }, true, true],
+    ['workflow_dispatch', DISPATCH, 'true', true],
+    ['workflow_dispatch（任意 ref）', { EVENT_NAME: 'workflow_dispatch', GIT_REF: 'refs/heads/feat/x' }, 'true', true],
     // 其余事件一律 false；事件名的空白与大小写变体不算
-    ...['schedule', 'workflow_call', 'merge_group', 'issue_comment', ''].map(e => [`事件 ${JSON.stringify(e)}`, { EVENT_NAME: e, GIT_REF: 'refs/heads/main' }, false, false]),
-    ['事件 " push"', { EVENT_NAME: ' push', GIT_REF: 'refs/heads/main' }, false, false],
-    ['事件 Push', { EVENT_NAME: 'Push', GIT_REF: 'refs/heads/main' }, false, false],
+    ...['schedule', 'workflow_call', 'merge_group', 'issue_comment', ''].map(e => [`事件 ${JSON.stringify(e)}`, { EVENT_NAME: e, GIT_REF: 'refs/heads/main' }, 'false', false]),
+    ['事件 " push"', { EVENT_NAME: ' push', GIT_REF: 'refs/heads/main' }, 'false', false],
+    ['事件 Push', { EVENT_NAME: 'Push', GIT_REF: 'refs/heads/main' }, 'false', false],
   ];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-ci-runner-'));
   try {
@@ -859,12 +929,18 @@ test('ci.yml：真实执行 filter 的运行器判定脚本：Linux 与 Windows 
       assert.equal(r.status, 0, `[${label}] 判定步骤不得失败：${r.stdout} ${r.stderr}`);
       assert.equal(r.stderr, '', `[${label}] 不应有 stderr 输出`);
       const wantWinJson = wantWin ? ISOLATED_WIN_JSON : HOSTED_WIN_JSON;
+      const wantUnit = wantLinux === 'true' ? 'true' : 'false';
       assert.equal(
         fs.readFileSync(output, 'utf8'),
-        `use_isolated_render=${wantLinux}\nuse_isolated_unit=${wantLinux}\nwindows_runs_on=${wantWinJson}\n`,
+        `use_isolated_render=${wantLinux}\nuse_isolated_unit=${wantUnit}\nwindows_runs_on=${wantWinJson}\n`,
         `[${label}] 的路由输出`,
       );
-      assert.match(r.stdout, wantLinux ? /render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24\.04/ : /render → GitHub 托管 ubuntu-24\.04.*unit-shard 固定托管 ubuntu-24\.04/, `[${label}] 日志要写明 Linux 路由结果`);
+      const wantLinuxLog = wantLinux === 'true'
+        ? /render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24\.04/
+        : wantLinux === 'hybrid'
+          ? /render → 混合并发路由（golden\/smoke\/tests-audio\/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 6 路与 unit-shard → GitHub 托管 ubuntu-24\.04）/
+          : /render → GitHub 托管 ubuntu-24\.04.*unit-shard 固定托管 ubuntu-24\.04/;
+      assert.match(r.stdout, wantLinuxLog, `[${label}] 日志要写明 Linux 路由结果`);
       assert.match(r.stdout, wantWin ? /windows-paths → 隔离自托管运行器/ : /windows-paths → GitHub 托管 windows-2025/, `[${label}] 日志要写明 Windows 路由结果`);
     }
   } finally {

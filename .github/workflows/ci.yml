@@ -1,14 +1,16 @@
 # 北冥仓库 · 持续集成：每个 PR、每次推 main 都跑；release.yml 打标签发布前整套复用（workflow_call）。
-#   filter         轻量路径分类（仅直接 pull_request 计算三点差异）：纯文档 / 作品站 PR 跳过重型 unit-node24 / render / env-smoke-matrix（run_render=false），
+#   filter         轻量路径分类（仅直接 pull_request 计算三点差异）：纯文档（含 AGENTS.md / README.md / changelog.d/*.md）/ 作品站 PR 跳过 unit-node24 / render / env-smoke-matrix / windows-paths-matrix（docs_or_site_only=true, run_render=false），
+#                  纯 Node 非渲染后端逻辑 PR（core/jobs/、core/api/、tests/chaos/、tests/invariants/ 等，零触及 engine/beiming/packages/基线/工作流/构建配置）跳过 10 路 render 矩阵（docs_or_site_only=false, run_render=false），仍完整保留 check / unit-matrix / unit-node24 / 对应 windows-paths 分片，
 #                  仅触及非跨平台文档/许可/作品站静态资源/样式元数据/案例说明的 PR 跳过 windows-paths-matrix（run_windows=false），
-#                  纯文档/作品站或完全命中可分流区域/仅改测试且零触及 tools/env、依赖锁文件、工作流与根配置的 PR 跳过 env-smoke-matrix（run_env_smoke=false），
+#                  纯文档/作品站或完全命中可分流区域/纯后端逻辑/仅改测试且零触及 tools/env、依赖锁文件、工作流与根配置的 PR 跳过 env-smoke-matrix（run_env_smoke=false），
 #                  零触及 Rust 内核目录、.rs / Cargo.* / rust-toolchain / .cargo/ / 工作流的 PR 跳过 rust (core-render)（run_rust=false，汇总门 rust-gate 放行），
 #                  始终保留 check 与 unit (Node 22)；push main、schedule、workflow_dispatch、workflow_call（如 release.yml）一律跑全套（含 Windows 与 env-smoke）。
 #                  另按改动给出三个矩阵的分片计划 plan（分片表与分流规则只在 tests/ci/shards.mjs）：直接 PR 只改测试文件、或只改可分流区域里的受控文件
 #                  时只跑受影响的分片，且零直达/传递影响金标准 pixelPaths 时跳过 render (golden)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（回滚开关，不用回滚代码）。
-#                  另给出运行器路由 use_isolated_render / use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS 分别设为字符串 "true" 时，
+#                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
+#                  windows-paths-matrix 留在托管 ["windows-2025"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（10 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio/tests-beiming-a 走自托管、其余 6 路走免费托管 ubuntu-24.04），
+#                  以及 ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu] 与
 #                  [self-hosted, windows, x64, ci-isolated-win]：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
 #                  OWNER / MEMBER / COLLABORATOR）、push main 与 workflow_dispatch；任何 workflow_call 复用（release.yml，含 from_call=false）、
@@ -153,18 +155,26 @@ jobs:
             fi
           fi
           use=false
-          if [ "$ENABLE_ISOLATED_CI_RUNNERS" = "true" ] && [ "$trusted" = "true" ]; then
-            use=true
+          use_unit=false
+          if [ "$trusted" = "true" ]; then
+            if [ "$ENABLE_ISOLATED_CI_RUNNERS" = "true" ]; then
+              use=true
+              use_unit=true
+            elif [ "$ENABLE_ISOLATED_CI_RUNNERS" = "hybrid" ]; then
+              use=hybrid
+            fi
           fi
           windows_runs_on='["windows-2025"]'
           if [ "$ENABLE_ISOLATED_WIN_CI_RUNNERS" = "true" ] && [ "$trusted" = "true" ]; then
             windows_runs_on='["self-hosted","windows","x64","ci-isolated-win"]'
           fi
           echo "use_isolated_render=$use" >> "$GITHUB_OUTPUT"
-          echo "use_isolated_unit=$use" >> "$GITHUB_OUTPUT"
+          echo "use_isolated_unit=$use_unit" >> "$GITHUB_OUTPUT"
           echo "windows_runs_on=$windows_runs_on" >> "$GITHUB_OUTPUT"
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
+          elif [ "$use" = hybrid ]; then
+            echo "render → 混合并发路由（golden/smoke/tests-audio/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 6 路与 unit-shard → GitHub 托管 ubuntu-24.04）"
           else
             echo "render → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）；unit-shard 固定托管 ubuntu-24.04"
           fi
@@ -187,14 +197,15 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CI_FULL_ONLY: ${{ vars.CI_FULL_ONLY }}
+          RENDER_RUNNER_MODE: ${{ steps.runner.outputs.use_isolated_render }}
         run: |
           set -euo pipefail
           # 仓库变量 CI_FULL_ONLY 恰为字符串 "true"：不分流的回滚开关
           if [ "$EVENT_NAME" != "pull_request" ] || [ -n "$FROM_CALL" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$CI_FULL_ONLY" = "true" ]; then
-            node tests/ci/ci-filter.mjs --full >> "$GITHUB_OUTPUT"
+            node tests/ci/ci-filter.mjs --full --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD >> "$GITHUB_OUTPUT"
+          git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
 
   # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译检查与库测试都必须过，没有任何 continue-on-error。
   # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
@@ -466,7 +477,7 @@ jobs:
   unit-node24:
     name: unit-node24
     needs: filter
-    if: needs.filter.outputs.run_render == 'true'
+    if: needs.filter.outputs.docs_or_site_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -670,8 +681,8 @@ jobs:
     name: render (${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_render == 'true'
-    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时才用中性标签的隔离自托管容器（纯 CPU，无显卡）
-    runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || 'ubuntu-24.04' }}
+    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 10 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路重型走自托管，其余 6 路走免费托管）
+    runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false   # 一路红了另一路照样跑完，两边的结果都要看到（拆分前 smoke 一步也是 if: always()）
@@ -978,10 +989,11 @@ jobs:
         run: |
           echo "::error::工作流已取消，smoke-render 汇总门不得通过"
           exit 1
-      - name: unit-node24 与 render 各路都要通过（纯文档或作品站 PR 按路径过滤跳过时放行；任一路取消必拒）
+      - name: unit-node24 与 render 各路都要通过（纯文档或作品站 PR 跳过两者；纯 Node 非渲染后端 PR 保留 unit-node24 并跳过 render；任一路取消必拒）
         if: always() && !cancelled()
         env:
           FILTER_RESULT: ${{ needs.filter.result }}
+          DOCS_OR_SITE_ONLY: ${{ needs.filter.outputs.docs_or_site_only }}
           RUN_RENDER: ${{ needs.filter.outputs.run_render }}
           UNIT_NODE24_RESULT: ${{ needs.unit-node24.result }}
           RENDER_RESULT: ${{ needs.render.result }}
@@ -993,17 +1005,22 @@ jobs:
             ${{ fromJSON(needs.filter.outputs.plan || '{}').render_gate }}
         run: |
           set -euo pipefail
-          echo "filter: $FILTER_RESULT, run_render: $RUN_RENDER, unit-node24: $UNIT_NODE24_RESULT, render: $RENDER_RESULT"
+          echo "filter: $FILTER_RESULT, docs_or_site_only: $DOCS_OR_SITE_ONLY, run_render: $RUN_RENDER, unit-node24: $UNIT_NODE24_RESULT, render: $RENDER_RESULT"
           case "${NEEDS_RESULTS:-}" in
             *cancelled*|*failure*) echo "::error::上游依赖存在 cancelled 或 failure（$NEEDS_RESULTS）"; exit 1 ;;
           esac
           test "$FILTER_RESULT" = success
-          if [ "$RUN_RENDER" = false ] && [ "$UNIT_NODE24_RESULT" = skipped ] && [ "$RENDER_RESULT" = skipped ]; then
+          if [ "$DOCS_OR_SITE_ONLY" = true ] && [ "$RUN_RENDER" = false ] && [ "$UNIT_NODE24_RESULT" = skipped ] && [ "$RENDER_RESULT" = skipped ]; then
             echo "纯文档或作品站 PR，已跳过 unit-node24 与 render（冒烟出片与渲染测试）"
             exit 0
           fi
           test "$UNIT_NODE24_RESULT" = success
-          test "$RENDER_RESULT" = success
+          if [ "$RUN_RENDER" = false ] && [ "$RENDER_RESULT" = skipped ]; then
+            echo "纯 Node 非渲染后端 PR（run_render=false），已跳过 10 路 render 矩阵，保留 unit-node24 并继续逐路核对"
+            export EXPECTED_LEGS="unit-node24"
+          else
+            test "$RENDER_RESULT" = success
+          fi
           if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
             node tests/ci/gate-legs.mjs
           fi

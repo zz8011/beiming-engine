@@ -71,16 +71,46 @@ export const unsafeKey = key => key === '__proto__' || key === 'constructor' || 
 export const pointer = (path, key) => `${path}/${String(key).replaceAll('~', '~0').replaceAll('/', '~1')}`;
 export const plainRecord = value => value !== null && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
 const masked = '[已脱敏]';
-const authHeader = /authheader/i;
+const authHeader = /auth[-_]?header/i;
 const sensitiveKey = key => SECRET_KEY.test(key) || authHeader.test(key);
 function isSensitivePath(pointerPath) {
   return pointerPath.split('/').some(segment => sensitiveKey(segment.replaceAll('~1', '/').replaceAll('~0', '~')));
 }
 
+const keySuffixChar = code => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45 || code === 95;
+const blankChar = code => code === 32 || code === 9;
+
+/**
+ * 纯文本 `authHeader…: 值` 脱敏：确定性 O(n) 线性扫描，键后缀与空白长度不设上限。
+ * 正则只定位定长关键字，游标单调前进；不匹配时停在失配位置继续搜索，每个字符至多访问两次，无回溯。
+ */
+function redactAuthHeaderLines(text) {
+  const finder = /auth[-_]?header/gi;
+  let out = '', copied = 0, match;
+  while ((match = finder.exec(text)) !== null) {
+    const start = match.index;
+    let i = start + match[0].length;
+    while (i < text.length && keySuffixChar(text.charCodeAt(i))) i++;
+    while (i < text.length && blankChar(text.charCodeAt(i))) i++;
+    if (text[i] !== '=' && text[i] !== ':') {
+      finder.lastIndex = i === start ? i + 1 : i;
+      continue;
+    }
+    i++;
+    while (i < text.length && blankChar(text.charCodeAt(i))) i++;
+    let end = i;
+    while (end < text.length && text[end] !== '\r' && text[end] !== '\n') end++;
+    out += text.slice(copied, i) + masked;
+    copied = end;
+    finder.lastIndex = end;
+  }
+  return out + text.slice(copied);
+}
+
 function printableText(value) {
   const templates = value.replace(/\{\{([^{}]*)\}\}/g, (match, key) => sensitiveKey(key.trim()) ? masked : match);
   const json = redactJsonText(templates, authHeader);
-  return redactText(json).replace(/(\bauthHeader[ \t]*[=:][ \t]*)[^\r\n]*/gi, `$1${masked}`);
+  return redactAuthHeaderLines(redactText(json));
 }
 
 function printable(value, path = '', ancestors = new Set()) {
@@ -136,10 +166,10 @@ export function formatErrorEnvelope(runId, errors) {
 /** 在契约边界复制 JSON 值。访问器、稀疏数组、危险键及循环均不能进入计划或哈希。 */
 export function copyJson(value, path = '', ancestors = new Set()) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value;
-  if (ancestors.size >= 32) throw new CoreError({ code: 'INVALID_VALUE', path, expected: 'JSON 对象与数组最多嵌套 32 层', received: ancestors.size + 1 });
   const array = Array.isArray(value);
   const invalid = at => { throw new CoreError({ code: 'INVALID_JSON', path: at, expected: '无循环、仅含安全自有数据字段的 JSON 值', received: typeof value === 'number' ? String(value) : typeof value }); };
   if ((array ? Object.getPrototypeOf(value) !== Array.prototype : !plainRecord(value)) || ancestors.has(value)) invalid(path);
+  if (ancestors.size >= 32) throw new CoreError({ code: 'INVALID_VALUE', path, expected: 'JSON 对象与数组最多嵌套 32 层', received: ancestors.size + 1 });
   ancestors.add(value);
   const result = array ? [] : {};
   const keys = Reflect.ownKeys(value);

@@ -700,13 +700,41 @@ describe('FFmpeg 端到端出片、deliverSpec 对拍、PNG 推断与多镜头�
 describe('EXP-PR18-P2-1(a)：POSIX 进程树清理（子进程 + 孙进程无孤儿残留）', () => {
   const POSIX_ONLY = { skip: process.platform === 'win32' && 'Windows 走 taskkill /T，进程组语义不同' };
 
-  const alive = (pid) => {
-    try { process.kill(pid, 0); return true; }
-    catch (e) { return e?.code === 'EPERM'; }
+  const readProcStat = (pid) => {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const end = stat.lastIndexOf(')');
+    if (end === -1) return null;
+    const parts = stat.slice(end + 1).trimStart().split(/\s+/);
+    return { state: parts[0], pgrp: Number(parts[2]) };
   };
-  const groupAlive = (pid) => {
-    try { process.kill(-pid, 0); return true; }
+  const alive = (pid) => {
+    try { process.kill(pid, 0); }
     catch (e) { return e?.code === 'EPERM'; }
+    if (process.platform !== 'linux') return true;
+    try {
+      const info = readProcStat(pid);
+      return info ? info.state !== 'Z' : true;
+    } catch (e) {
+      return e?.code !== 'ENOENT' && e?.code !== 'ESRCH';
+    }
+  };
+  const groupAlive = (pgid) => {
+    try { process.kill(-pgid, 0); }
+    catch (e) { return e?.code === 'EPERM'; }
+    if (process.platform !== 'linux') return true;
+    try {
+      for (const entry of readdirSync('/proc')) {
+        if (!/^\d+$/.test(entry)) continue;
+        try {
+          const info = readProcStat(entry);
+          if (info && info.pgrp === pgid && info.state !== 'Z') return true;
+        } catch (e) {
+          if (e?.code === 'ENOENT' || e?.code === 'ESRCH' || e?.code === 'EACCES' || e?.code === 'EPERM') continue;
+          return true;
+        }
+      }
+      return false;
+    } catch { return true; }
   };
   const waitFor = async (predicate, what, timeoutMs = 10000) => {
     const until = Date.now() + timeoutMs;

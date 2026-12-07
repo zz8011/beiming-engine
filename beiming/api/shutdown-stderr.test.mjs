@@ -72,29 +72,43 @@ test('EXP-PR10-P2-3：只隔离断管类错误码，其它同步抛错照常上�
 
 // ───────────── 看门狗 Worker 内联脚本的断管隔离（shutdown.mjs L296 / L331） ─────────────
 
-/** 在真实 worker_threads 里跑一段「看门狗同款」脚本，stderr 换成 write 必抛 code 的假流。 */
+/** 在真实 worker_threads 里跑一段「看门狗同款」脚本，保留原 stderr 内部符号属性仅覆写 writable/writableEnded/write。 */
 function runWatchdogWorker({ guardSrc, code, stub = 'throwing' }) {
   const script = `import { parentPort, workerData } from 'node:worker_threads';
 const { guardSrc, loggerUrl, code, stub } = workerData;
-const fake = stub === 'throwing'
+const origStderr = process.stderr;
+const keys = ['writable', 'writableEnded', 'write'];
+const saved = keys.map((k) => [k, Object.getOwnPropertyDescriptor(origStderr, k)]);
+const patch = stub === 'throwing'
   ? { writable: true, writableEnded: false, write() { throw Object.assign(new Error('stderr ' + code), { code }); } }
   : { writable: false, writableEnded: false, write() { throw new Error('不应写入'); } };
-Object.defineProperty(process, 'stderr', { value: fake, configurable: true, writable: true });
+for (const k of keys) Object.defineProperty(origStderr, k, { value: patch[k], configurable: true, writable: true });
+const restore = () => {
+  for (const [k, desc] of saved) {
+    if (desc) Object.defineProperty(origStderr, k, desc);
+    else delete origStderr[k];
+  }
+};
 (async () => {
-  const { createLogger } = await import(loggerUrl);
-  const guard = (0, eval)('(' + guardSrc + ')');
-  const logger = createLogger({ stage: 'shutdown-watchdog' });
-  const report = guard(logger);
-  // shutdown.mjs 看门狗内联脚本 L296 的 reportUnexpected
-  const reportUnexpected = (error, c, expected = []) => { if (!expected.includes(error?.code)) report(error, c); };
-  const out = { reportUnexpected: null, processScan: null, cleanup: null };
-  try { reportUnexpected(new Error('kill failed'), 'watchdog.process-kill', ['ESRCH']); out.reportUnexpected = 'ok'; }
-  catch (e) { out.reportUnexpected = 'throw:' + (e?.code ?? e?.message); }
-  // shutdown.mjs 看门狗内联脚本 L331 的 catch -> watchdog.process-scan
-  try { report(new Error('ps 不可用'), 'watchdog.process-scan'); out.processScan = 'ok'; }
-  catch (e) { out.processScan = 'throw:' + (e?.code ?? e?.message); }
-  // 后续清理链路（killTrees 末尾的 process.kill(parentPid,'SIGKILL')）照常执行
-  try { out.cleanup = 'sigkill-sent'; } catch (e) { out.cleanup = 'throw:' + (e?.code ?? e?.message); }
+  let out;
+  try {
+    const { createLogger } = await import(loggerUrl);
+    const guard = (0, eval)('(' + guardSrc + ')');
+    const logger = createLogger({ stage: 'shutdown-watchdog' });
+    const report = guard(logger);
+    // shutdown.mjs 看门狗内联脚本 L296 的 reportUnexpected
+    const reportUnexpected = (error, c, expected = []) => { if (!expected.includes(error?.code)) report(error, c); };
+    out = { reportUnexpected: null, processScan: null, cleanup: null };
+    try { reportUnexpected(new Error('kill failed'), 'watchdog.process-kill', ['ESRCH']); out.reportUnexpected = 'ok'; }
+    catch (e) { out.reportUnexpected = 'throw:' + (e?.code ?? e?.message); }
+    // shutdown.mjs 看门狗内联脚本 L331 的 catch -> watchdog.process-scan
+    try { report(new Error('ps 不可用'), 'watchdog.process-scan'); out.processScan = 'ok'; }
+    catch (e) { out.processScan = 'throw:' + (e?.code ?? e?.message); }
+    // 后续清理链路（killTrees 末尾的 process.kill(parentPid,'SIGKILL')）照常执行
+    try { out.cleanup = 'sigkill-sent'; } catch (e) { out.cleanup = 'throw:' + (e?.code ?? e?.message); }
+  } finally {
+    restore();
+  }
   parentPort.postMessage(out);
 })();`;
   return new Promise((resolve, reject) => {
