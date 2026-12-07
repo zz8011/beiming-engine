@@ -66,6 +66,15 @@
       "densityWarn": 1.0,
       "densityFail": 0.6
     },
+    "projection": {
+      "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限",
+      "maxBleedShare": 0.05,
+      "minCoverage": 0.88,
+      "minSeamEdges": 20,
+      "maxSeamContrast": 1.35,
+      "maxMae": 24,
+      "minSupport": 0.25
+    },
     "sync": {
       "earlyFrames": 0.25,
       "lateFrames": 1,

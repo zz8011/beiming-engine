@@ -339,21 +339,61 @@ fn bm_rect_sample(li: Light, x: vec3<f32>, u: vec2<f32>) -> LS {
     return LS(bm_rect_le(li, r) * (ls.eval_fac / ls.pdf), ls.D, ls.D, ls.t, ls.pdf);
 }
 
+// 北冥：本地灯多于 RIS_EXACT 盏（F_MANY_LOCAL）时，光源一侧每个着色点只挑一盏本地灯（direct_light、均质体积的直接光）。灯的
+// 功率不全相同时，宿主在本地灯记录的 x.w 里写按功率的累积分布（lib.rs `lamp_pick_cdf`：到这一盏为止的份额，最后一盏是 1），按它挑，
+// 补偿乘挑中概率的倒数；这个概率同时乘进两侧多重重要性采样的权重：光源一侧的密度乘它，材质一侧的射线打中这盏灯时灯一侧的密度同样
+// 乘它（Cycles 把选灯概率并进光源一侧的密度，light/sample.h 的 light_sample_mis_weight_nee 与 _forward_lamp），两侧权重之和仍是 1。
+// 上游顶替的闭包光源一侧不挑灯（local_lights），它的权重同样乘这个概率，材质一侧就不用分辨上一个着色点走的哪一路。
+// 功率全相同、盏数不多等情形（lib.rs `lamp_pick_cdf`）x.w 全是 0：均匀挑，两侧的密度都不乘，与按功率挑之前逐位相同。
+fn lamp_pick_on() -> bool {
+    return has(F_MANY_LOCAL) && light_at(P.counts.x - 1u).x.w > 0.0;
+}
+
+// 按功率挑时第 i 盏本地灯被挑中的概率：它与前一盏的累积分布之差（第一盏本地灯前面是 0；用分支不用 select，select 两边都求值，
+// 没有平行光时第 0 盏会去读第 0xffffffff 盏）
+fn lamp_pick_share(i: u32) -> f32 {
+    let c = light_at(i).x.w;
+    if (i == P.counts2.x) { return c; }
+    return c - light_at(i - 1u).x.w;
+}
+
+// 按功率挑：累积分布第一个大于 r 的那一盏（r 在 [0, 1) 里，最后一盏是 1；份额是 0 的灯挑不到）
+fn lamp_pick(r: f32) -> u32 {
+    var lo = P.counts2.x;
+    var hi = P.counts.x - 1u;
+    while (lo < hi) {
+        let mid = (lo + hi) / 2u;
+        if (r < light_at(mid).x.w) { hi = mid; } else { lo = mid + 1u; }
+    }
+    return lo;
+}
+
+// 第 i 盏本地灯在多重重要性采样权重里乘的挑中概率：按功率挑时是它的份额，否则是 1。路径在这个顶点之后不再按材质采样
+// （到了弹射上限：last_direct 的最后一个表面顶点、均质体积在上限那一次弹射）时，材质一侧没有射线来补，权重里不乘它，与均匀挑
+// 的期望相同（照旧也只有光源一侧，乘了会让这一处的光多丢）
+fn lamp_pick_mis(i: u32) -> f32 {
+    if (lamp_pick_on() && state.bounce < P.counts.z) { return lamp_pick_share(i); }
+    return 1.0;
+}
+
 // 表面顶点按材质采样的方向 d（立体角概率密度 pdf_b）在 t_hit 之前打到的矩形纯光：照 Cycles 的 integrate_light_forward
 // （kernel/integrator/shade_light.h:19-76）逐盏算，只认做多重重要性采样的灯（light.h:260），权重照
-// light_sample_mis_weight_forward_lamp（light/sample.h:522-560；选灯概率按 1，同光源一侧），逐盏写进颜色与灯组（film_add_forward）。
+// light_sample_mis_weight_forward_lamp（light/sample.h:522-560；选灯概率同光源一侧：按功率挑灯时灯一侧的密度乘挑中概率，见
+// lamp_pick_on，否则按 1），逐盏写进颜色与灯组（film_add_forward）。
 // o 是着色点本身，不是沿法线挪开之后的射线起点：光源采样一侧从着色点本身算，两侧要用同一个点。
 // 灯不挡光，射线照常往前走；不投影的灯在光源一侧不查遮挡，这一侧也不查。
 fn bm_rect_hits(o: vec3<f32>, d: vec3<f32>, t_hit: f32, pdf_b: f32) {
     let receiver = light_receiver_set(state.mis_ray_object);
+    let pick_on = lamp_pick_on();
     for (var i = P.counts2.x; i < P.counts.x; i++) {
         let li = light_at(i);
         if (u32(li.pos.w) != 3u || all(li.color.rgb <= vec3<f32>(0.0)) || (li.cy.w & SHADER_USE_MIS) == 0u || !light_linked(li, receiver)) { continue; }
         let r = bm_rect(li);
         let h = area_light_intersect(o, d, 0.0, select(t_hit, INF, li.ext.w < 0.5), li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
         if (!h.hit) { continue; }
-        let e = area_light_eval_from_intersection(o, d, h.t, li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
+        var e = area_light_eval_from_intersection(o, d, h.t, li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
         if (!(e.pdf > 0.0)) { continue; }
+        if (pick_on) { e.pdf *= lamp_pick_share(i); }
         // （PATH_RAY_MIS_SKIP 时照 Cycles 取权重 1）
         let w = select(power_heuristic(pdf_b, e.pdf), 1.0, (state.flag & PATH_RAY_MIS_SKIP) != 0u);
         film_add_forward(bm_rect_le(li, r) * e.eval_fac * w, light_lightgroup(li));
@@ -363,14 +403,16 @@ fn bm_rect_hits(o: vec3<f32>, d: vec3<f32>, t_hit: f32, pdf_b: f32) {
 // 北冥：N2a 透明穿透（光滑薄壁玻璃）后带下界 t_min 的矩形纯光前向命中，避免重复计入透明面之前已测过的灯
 @if(n2_closures) fn bm_rect_hits_range(o: vec3<f32>, d: vec3<f32>, t_min: f32, t_hit: f32, pdf_b: f32) {
     let receiver = light_receiver_set(state.mis_ray_object);
+    let pick_on = lamp_pick_on();
     for (var i = P.counts2.x; i < P.counts.x; i++) {
         let li = light_at(i);
         if (u32(li.pos.w) != 3u || all(li.color.rgb <= vec3<f32>(0.0)) || (li.cy.w & SHADER_USE_MIS) == 0u || !light_linked(li, receiver)) { continue; }
         let r = bm_rect(li);
         let h = area_light_intersect(o, d, t_min, select(t_hit, INF, li.ext.w < 0.5), li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
         if (!h.hit) { continue; }
-        let e = area_light_eval_from_intersection(o, d, h.t, li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
+        var e = area_light_eval_from_intersection(o, d, h.t, li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
         if (!(e.pdf > 0.0)) { continue; }
+        if (pick_on) { e.pdf *= lamp_pick_share(i); }
         let mis_w = select(power_heuristic(pdf_b, e.pdf), 1.0, (state.flag & PATH_RAY_MIS_SKIP) != 0u);
         film_add_forward(bm_rect_le(li, r) * e.eval_fac * mis_w, light_lightgroup(li));
     }
@@ -379,14 +421,16 @@ fn bm_rect_hits(o: vec3<f32>, d: vec3<f32>, t_hit: f32, pdf_b: f32) {
 // 北冥：均质体积段内带分段 RGB Beer-Lambert 衰减的矩形纯光前向命中（与体积直接光严格配对 MIS）
 @if(n2_vol_homo) fn bm_rect_hits_range_vol(o: vec3<f32>, d: vec3<f32>, t_min: f32, t_hit: f32, pdf_b: f32, sigma_t: vec3<f32>, d_orig: f32) {
     let receiver = light_receiver_set(state.mis_ray_object);
+    let pick_on = lamp_pick_on();
     for (var i = P.counts2.x; i < P.counts.x; i++) {
         let li = light_at(i);
         if (u32(li.pos.w) != 3u || all(li.color.rgb <= vec3<f32>(0.0)) || (li.cy.w & SHADER_USE_MIS) == 0u || !light_linked(li, receiver)) { continue; }
         let r = bm_rect(li);
         let h = area_light_intersect(o, d, t_min, select(t_hit, INF, li.ext.w < 0.5), li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
         if (!h.hit) { continue; }
-        let e = area_light_eval_from_intersection(o, d, h.t, li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
+        var e = area_light_eval_from_intersection(o, d, h.t, li.pos.xyz, r.u, r.len_u, r.v, r.len_v, li.dir.xyz, r.invarea);
         if (!(e.pdf > 0.0)) { continue; }
+        if (pick_on) { e.pdf *= lamp_pick_share(i); }
         let vol_mis_w = select(power_heuristic(pdf_b, e.pdf), 1.0, (state.flag & PATH_RAY_MIS_SKIP) != 0u);
         let att = volume_color_transmittance(sigma_t, max(h.t - d_orig, 0.0));
         film_add_forward(bm_rect_le(li, r) * e.eval_fac * vol_mis_w * att, light_lightgroup(li));
@@ -542,7 +586,8 @@ fn light_origin(sd: ShadingPoint, o: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
 }
 
 // 北冥：参数从 (Surface, Lobes, 视线) 换成着色点；材质求值经上游顶替专用的 surface_shader_bsdf_eval_legacy。
-// （`vol` 为真时不读着色点：雾里的散射点传一个全 0 的。）
+// （`vol` 为真时不读着色点：雾里的散射点传一个全 0 的。）矩形纯光的多重重要性采样权重里灯一侧的密度乘 lamp_pick_mis（按功率
+// 挑灯的场景里是这盏灯的挑中概率），与材质一侧 bm_rect_hits 的口径相同（见 lamp_pick_on）。
 fn local_lights(sd: ShadingPoint, o: vec3<f32>, x: vec3<f32>, vol: bool, d: vec3<f32>, rd: u32) -> vec3<f32> {
     let nd = P.counts2.x;
     let nl = P.counts.x - nd;
@@ -589,7 +634,7 @@ fn local_lights(sd: ShadingPoint, o: vec3<f32>, x: vec3<f32>, vol: bool, d: vec3
                     }
                     if (any(vis > vec3<f32>(0.0))) {
                         var c = ls.c;
-                        if (ls.pdf > 0.0) { c *= power_heuristic(ls.pdf, surface_shader_bsdf_eval(sd, ls.l, SHADER_USE_MIS).pdf); }
+                        if (ls.pdf > 0.0) { c *= power_heuristic(ls.pdf * lamp_pick_mis(i), surface_shader_bsdf_eval(sd, ls.l, SHADER_USE_MIS).pdf); }
                         sum += c * f * tr3(vis);
                         state.legacy.dl_spec += c * f * tr3(vis) * e.spec_frac;
                     }
@@ -660,7 +705,7 @@ fn local_lights(sd: ShadingPoint, o: vec3<f32>, x: vec3<f32>, vol: bool, d: vec3
             } else {
                 vis = light_vis(light_at(pick).ext.w >= 0.5, light_origin(sd, o, pick_ls.l), pick_ls.sl, pick_ls.dist * 0.999, rng_sub(rd, 0xffffffffu));
             }
-            if (!vol && pick_ls.pdf > 0.0) { c *= power_heuristic(pick_ls.pdf, surface_shader_bsdf_eval(sd, pick_ls.l, SHADER_USE_MIS).pdf); }
+            if (!vol && pick_ls.pdf > 0.0) { c *= power_heuristic(pick_ls.pdf * lamp_pick_mis(pick), surface_shader_bsdf_eval(sd, pick_ls.l, SHADER_USE_MIS).pdf); }
             if (any(vis > vec3<f32>(0.0))) {
                 let r = c * tr3(vis) * (wsum * f32(count) / (f32(m_cand) * pick_ph));
                 sum += r;
@@ -1282,6 +1327,14 @@ fn light_lightgroup(li: Light) -> u32 {
     return select(slot, LIGHTGROUP_NONE, slot == LIGHTGROUP_SLOT_MASK);
 }
 
+// 世界（环境、背景）写进 film 的第几个灯组（LIGHTGROUP_NONE：不进灯组）。照 Cycles：相机直接看到的背景与反弹后逃逸到
+// 背景的光（kernel/film/light_passes.h 的 film_write_background 传 kernel_data.background.lightgroup，每一次弹射都一样，
+// 值已乘多重重要性采样的权重）、表面与体积里对背景做的直接光采样（kernel/light/light.h 的 light_sample 取
+// object_lightgroup(ls->object)，背景灯那个物体的灯组由 blender/light.cpp 设成世界的灯组；kernel/film/light_passes.h 的
+// film_write_direct_light 把阴影射线带的贡献写进它）都进世界的灯组。P.n2.world_lightgroup 存槽位加 1，0 减 1 正是
+// LIGHTGROUP_NONE
+fn world_lightgroup() -> u32 { return P.n2.world_lightgroup - 1u; }
+
 // 上游点光与聚光的两样附加项：衰减范围的窗与聚光锥（场景脚本的灯才有；场景包的点光 range 是 0、不是聚光，恒为 1）。
 // Cycles 的点光没有这两项，聚光锥也不是这个式子
 fn local_atten(li: Light, x: vec3<f32>) -> f32 {
@@ -1325,6 +1378,8 @@ fn film_add_direct(c: vec3<f32>, lightgroup: u32, scale: f32) -> f32 {
 // 材质采样的射线在路上打到的一盏灯（已乘 MIS 权重，没乘通量）写进颜色与它的灯组：乘通量，照积分器路上找到的发光一处的规矩
 // 夹取（弹射数用这一段射线的顶点号减 1，照 Cycles 的 film_write_surface_emission），再 film_add_light。返回加进颜色的那个值。
 fn film_add_forward(c: vec3<f32>, lightgroup: u32) -> vec3<f32> {
+    // （卡通外观脸接间接光的射线还没散射：路上直接看到的太阳盘、矩形纯光与介质的自发光都不收，见积分主循环的 toon_gather）
+    @if(toon_closure) if (toon_gather) { return vec3<f32>(0.0); }
     var e = state.throughput * c;
     if (state.bounce > 1u && !state.legacy.straight) {
         let lum = luminance(e);
@@ -1405,9 +1460,10 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
     @if(light_pick) let sum_sun = sum;
     @if(light_pick) let spec_sun = state.legacy.dl_spec;
     // 照 Cycles 逐盏的灯：先平行光（下标在 P.counts2.x 之前），本地灯不超过 RIS_EXACT 盏时接着逐盏算本地灯；本地灯更多时
-    // 均匀抽一盏、权重乘本地灯的盏数，同样走下面逐盏的那一路（灯光链接、灯组、
+    // 挑一盏、权重乘挑中概率的倒数，同样走下面逐盏的那一路（灯光链接、灯组、
     // 灯自己的 SHADER_USE_MIS 位都照逐盏的规矩）。原来这时退回上游的 local_lights，三样都丢了。
-    // 抽一盏是期望不变的估计，与 Cycles 的灯光树（kernel/light/tree.h）期望相同、噪声分布不同
+    // 灯的功率不全相同时按功率挑，挑中概率乘进多重重要性采样的权重（lamp_pick_on）；全相同时均匀挑、权重乘本地灯的盏数，两侧的
+    // 密度都不乘。挑一盏是期望不变的估计，与 Cycles 的灯光树（kernel/light/tree.h）期望相同、噪声分布不同
     var want_local = true;
     @if(light_pick) { want_local = take_local; }
     let n_local = P.counts.x - P.counts2.x;
@@ -1418,11 +1474,23 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
     @if(light_pick) { local_w = pick_w; }
     var lamp_count = lamp_end;
     var picked = 0u;
+    var pick_p = 1.0;
+    var pick_mis = 1.0;
     // （抽灯这一段只在本地灯多于 RIS_EXACT 盏的场景里（场景特性位 F_MANY_LOCAL）：别的场景编译期去掉）
+    // （均匀挑那一支一字不改：同一个随机数、同一个下标算法、同一个式子。按功率挑另取一个随机数，两支不共用一个求出来的数，
+    // 苹果显卡的着色器编译器才不会把均匀挑那一支的乘法换个结合次序，在少数样本上挑出另一盏）
     if (has(F_MANY_LOCAL) && ported && want_local && !lamp_local && n_local > 0u) {
-        picked = P.counts2.x + min(u32(rng1(rng_sub(rng_legacy(D_LOCAL), 0xfffffffeu)) * f32(n_local)), n_local - 1u);
-        lamp_count = lamp_end + 1u;
-        local_w *= f32(n_local);
+        if (lamp_pick_on()) {
+            picked = lamp_pick(rng1(rng_sub(rng_legacy(D_LOCAL), 0xfffffffdu)));
+            pick_p = lamp_pick_share(picked);
+            pick_mis = lamp_pick_mis(picked);
+            local_w /= pick_p;
+            lamp_count = lamp_end + 1u;
+        } else {
+            picked = P.counts2.x + min(u32(rng1(rng_sub(rng_legacy(D_LOCAL), 0xfffffffeu)) * f32(n_local)), n_local - 1u);
+            lamp_count = lamp_end + 1u;
+            local_w *= f32(n_local);
+        }
     }
     let receiver = light_receiver_set(sd.object);
     let tri = shadow_tri(sd.object, sd.prim, sd.inst, sd.u, sd.v);
@@ -1457,7 +1525,8 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
         // （Cycles 的 light_sample 在密度不大于 0 时不算这盏灯）
         if (!(ls.pdf > 0.0)) { continue; }
         let e = surface_shader_bsdf_eval(sd, ls.D, li.cy.w & SHADER_USE_MIS);
-        var c = e.sum * (le * (ls.eval_fac / ls.pdf * power_heuristic(ls.pdf, e.pdf)));
+        // （挑出来的那一盏：权重里光源一侧的密度乘挑中概率；均匀挑时与到了弹射上限时 pick_mis 是 1，见 lamp_pick_mis）
+        var c = e.sum * (le * (ls.eval_fac / ls.pdf * power_heuristic(select(ls.pdf, ls.pdf * pick_mis, k == lamp_end), e.pdf)));
         // 抽样的补偿在夹取之后乘（film_add_direct）；--signals 与光路通道记的份额照样带上它
         let scale = select(local_w, 1.0, sun);
         if (all(c == vec3<f32>(0.0))) { continue; }
@@ -1540,8 +1609,25 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
     if (env_on) {
         // (`state.legacy.split_frac` is the sky sample's where its BSDF was not 0; where it was, e is 0.)
         let e = env_light(sd, o);
-        sum += e;
-        state.legacy.dl_spec += e * state.legacy.split_frac;
+        if (ported && P.n2.world_lightgroup != 0u) {
+            // 北冥：世界进了灯组：环境这一份照逐盏的灯单独进颜色与世界的灯组（同 direct_light_p 的 env_light_direct_p），
+            // 不并进返回值。世界没进灯组时走下面原样的那一支，出图逐位不变
+            if (any(e > vec3<f32>(0.0))) {
+                @if(light_passes) {
+                    let ee = surface_shader_bsdf_eval(sd, sample_env(rng_legacy(D_ENV)), SHADER_USE_MIS);
+                    film_lp.lamp_diffuse_weight = film_lp_share(ee.diffuse, ee.sum);
+                    film_lp.lamp_glossy_weight = film_lp_share(ee.glossy, ee.sum);
+                }
+                var env_scale = 1.0;
+                @if(light_pick) { env_scale = pick_w; }
+                let kept = film_add_direct(e, world_lightgroup(), env_scale);
+                state.legacy.dl_spec += e * kept * state.legacy.split_frac;
+                @if(light_passes) { lamp_spec += e * kept * state.legacy.split_frac; }
+            }
+        } else {
+            sum += e;
+            state.legacy.dl_spec += e * state.legacy.split_frac;
+        }
     }
     @if(light_pick) if (pick_w > 1.0) {
         sum = sum_sun + (sum - sum_sun) * pick_w;
@@ -1696,7 +1782,7 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
                         let vis = legacy_light_vis(li.ext.w >= 0.5, light_origin_p(sd, o, ls.l), ls.sl, ls.dist * 0.999, rng_sub(rd ^ 0x40000000u, i));
                         if (any(vis > vec3<f32>(0.0))) {
                             var c = ls.c;
-                            if (ls.pdf > 0.0) { c *= power_heuristic(ls.pdf, surface_shader_bsdf_eval_p(sd, ls.l, SHADER_USE_MIS).pdf); }
+                            if (ls.pdf > 0.0) { c *= power_heuristic(ls.pdf * lamp_pick_mis(i), surface_shader_bsdf_eval_p(sd, ls.l, SHADER_USE_MIS).pdf); }
                             let att = tr3_cycles(vis);
                             sum += c * f * att;
                             state.legacy.dl_spec += c * f * att * e.spec_frac;
@@ -1756,7 +1842,7 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
             }
             if (any(c > vec3<f32>(0.0))) {
                 let vis = legacy_light_vis(light_at(pick).ext.w >= 0.5, light_origin_p(sd, o, pick_ls.l), pick_ls.sl, pick_ls.dist * 0.999, rng_sub(rd, 0xffffffffu));
-                if (!vol && pick_ls.pdf > 0.0) { c *= power_heuristic(pick_ls.pdf, surface_shader_bsdf_eval_p(sd, pick_ls.l, SHADER_USE_MIS).pdf); }
+                if (!vol && pick_ls.pdf > 0.0) { c *= power_heuristic(pick_ls.pdf * lamp_pick_mis(pick), surface_shader_bsdf_eval_p(sd, pick_ls.l, SHADER_USE_MIS).pdf); }
                 if (any(vis > vec3<f32>(0.0))) {
                     let r = c * tr3_cycles(vis) * (wsum * f32(count) / (f32(m_cand) * pick_ph));
                     sum += r;
@@ -1804,7 +1890,7 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
             film_lp.lamp_diffuse_weight = dw_e;
             film_lp.lamp_glossy_weight = select(film_lp_share(e.glossy, e.sum), vec3<f32>(1.0) - dw_e, (e.diffuse + e.glossy == e.sum) & nz);
         }
-        let kept = film_add_direct(c, LIGHTGROUP_NONE, scale);
+        let kept = film_add_direct(c, world_lightgroup(), scale);
         return c * kept * state.legacy.split_frac;
     }
 
@@ -1869,10 +1955,20 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
         var local_w = pick_scale;
         var lamp_count = lamp_end;
         var picked = 0u;
+        var pick_p = 1.0;
+        var pick_mis = 1.0;
         if (has(F_MANY_LOCAL) && ported && want_local && !lamp_local && n_local > 0u) {
-            picked = P.counts2.x + min(u32(rng1(rng_sub(rng_legacy(D_LOCAL), 0xfffffffeu)) * f32(n_local)), n_local - 1u);
-            lamp_count = lamp_end + 1u;
-            local_w *= f32(n_local);
+            if (lamp_pick_on()) {
+                picked = lamp_pick(rng1(rng_sub(rng_legacy(D_LOCAL), 0xfffffffdu)));
+                pick_p = lamp_pick_share(picked);
+                pick_mis = lamp_pick_mis(picked);
+                local_w /= pick_p;
+                lamp_count = lamp_end + 1u;
+            } else {
+                picked = P.counts2.x + min(u32(rng1(rng_sub(rng_legacy(D_LOCAL), 0xfffffffeu)) * f32(n_local)), n_local - 1u);
+                lamp_count = lamp_end + 1u;
+                local_w *= f32(n_local);
+            }
         }
         let receiver = light_receiver_set((*sd).object);
         let tri = shadow_tri((*sd).object, (*sd).prim, (*sd).inst, (*sd).u, (*sd).v);
@@ -1904,7 +2000,7 @@ fn direct_light(sd: ShadingPoint) -> vec3<f32> {
             }
             if (!(ls.pdf > 0.0)) { continue; }
             let e = surface_shader_bsdf_eval_p(sd, ls.D, li.cy.w & SHADER_USE_MIS);
-            var c = e.sum * (le * (ls.eval_fac / ls.pdf * power_heuristic(ls.pdf, e.pdf)));
+            var c = e.sum * (le * (ls.eval_fac / ls.pdf * power_heuristic(select(ls.pdf, ls.pdf * pick_mis, k == lamp_end), e.pdf)));
             let scale = select(local_w, 1.0, sun);
             if (all(c == vec3<f32>(0.0))) { continue; }
             @if(!n2_vol_homo) let vis = shadow_ray_vis(tri, shadow_ray(tri, (*sd).P, (*sd).N, (*sd).Ng, ls.D, ls.P, sun), li.ext.w >= 0.5, rd_vis);

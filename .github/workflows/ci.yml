@@ -27,7 +27,7 @@
 #   unit           汇总 unit-matrix 各片：都通过才绿，任一片失败、超时或被取消都失败；检查名沿用拆分前的 unit (Node 22)，分支保护只需要选它。
 #                  始终运行：文档类 PR 也跑这一项（plan 为全量）。
 #   unit-node24    Node 24、Python 3.12，轻量作业（不装浏览器、FFmpeg 与字体）：只跑不依赖浏览器与 FFmpeg 的纯单测域
-#                  （agent-layer、assets、ci、cli、governance、lab、pathtrace、routes），避免在重型渲染容器里重复安装浏览器与 FFmpeg；
+#                  （agent-layer、assets、ci、cli、dcc、governance、lab、pathtrace、routes），避免在重型渲染容器里重复安装浏览器与 FFmpeg；
 #                  与 render (tests-*) 各片合起来不重不漏覆盖 Node 24 全部测试域（由 tests/ci/workflows.test.mjs 程序化扫描守卫）。
 #   rust           Rust 光追内核的强阻断：beiming/sources/core/path 下 cargo check --all-targets 与 cargo test --lib，
 #                  都必须过（无 continue-on-error）；由 filter.outputs.run_rust 门控，Swatinem/rust-cache + rustup 工具链缓存复用编译产物。
@@ -51,6 +51,9 @@
 #                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 耗时降序分八路（tests-audio-py-a/b 二分 38 个 audio:python 文件、tests-api-prod 承接 beiming-api/production/qa/governance/native/lab/assets/pathtrace/routes 与 audio:node、tests-core-media 承接 engine/film/render/env/cli/c-style/comp/style/site、tests-offscreen 显式 needs_python: false 跳过 pip/字体），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
 #                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况九路全跑。
 #   windows-paths  汇总 windows-paths-matrix 各路：都通过才绿，按路径过滤跳过时清晰打印原因并退出 0；检查名沿用拆分前，分支保护只需要选它。
+#   blender        独立检查（不进五个汇总门，不按路径分流，每个 PR 与推 main 都跑；release.yml 经 workflow_call 复用时不跑），固定托管 ubuntu-24.04：tools/env/fetch-blender.mjs 取 spec.json 锁定的官方
+#                  Blender linux-x64 包（核对包与主程序两个 SHA-256，解包结果按包哈希缓存）→ BEIMING_BLENDER → doctor 的 blender.runtime 必须 pass →
+#                  实跑 node --test 'beiming/sources/blender/*.test.mjs'，tests/ci/blender-skips.mjs 读回 TAP：没写原因或原因不在名单里的跳过即失败；任务汇总写冷/热缓存下取包与测试的耗时。
 # 五个汇总门（unit、smoke-render、env-smoke、windows-paths、rust-gate）共用 tests/ci/gate-legs.mjs 逐路核对各路结果（按最新一次尝试判定；接口 5xx、429、网络错误有上限地重试，4xx 不重试）。
 # 测试一律加 --parallel：Python 组（多是单线程数值计算）与 Node 组两条流水线同时跑，吃满 4 核 runner。
 # 每个 job 在本机怎么复现、金标准首次采集后怎么提交清单、已知问题与隔离项：见 tests/ci/README.md。
@@ -552,7 +555,7 @@ jobs:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require python
-          --only agent-layer,assets,beiming-bench,chaos,ci,cli,governance,invariants,lab,packages,pathtrace,routes
+          --only agent-layer,assets,beiming-bench,chaos,ci,cli,dcc,governance,invariants,lab,packages,pathtrace,routes
           --report out/ci/unit-node24.json
       - name: 上传测试报告
         if: always()
@@ -1459,3 +1462,104 @@ jobs:
           if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
             node tests/ci/gate-legs.mjs
           fi
+
+  blender:
+    name: blender
+    # 独立检查，不并进四个汇总门；固定托管 ubuntu-24.04，不走自托管运行器（conformance-5090 要求那边没有 Blender）。
+    # 只在直接触发的 CI 里跑：被 release.yml 经 workflow_call 复用时 inputs.from_call 非空（与 filter 判 FROM_CALL 同一口径，false 也算），
+    # 跳过，免得给早于本任务的旧标签发布时检出的旧代码里没有 fetch-blender.mjs，挡住后面的建草稿 Release
+    if: toJSON(inputs.from_call) == 'null'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: 安装 Node 依赖（按 package-lock.json）
+        run: npm ci
+      - name: 读锁定的 Blender 包哈希（缓存键）
+        id: blender-lock
+        run: echo "package_sha256=$(node -p "require('./tools/env/spec.json').blender.knownBinaries['linux-x64'].package.sha256")" >> "$GITHUB_OUTPUT"
+      - name: 缓存解包后的 Blender
+        id: blender-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/beiming-blender
+          key: blender-linux-x64-${{ steps.blender-lock.outputs.package_sha256 }}
+      # 官方 Linux 包自带 Python 与大部分库，无头运行仍要系统的 X11 客户端库与 GL/EGL 加载器（不起显示服务，-b 模式不开窗口）
+      - name: 安装 Blender 无头运行所需的系统库
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1
+      - name: 缓存 FFmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/beiming-ffmpeg
+          key: ffmpeg-linux64-${{ env.FFMPEG_SHA256 }}
+      # s14 的显示变换对拍要 ffmpeg；与 render 同一份静态构建、同一个缓存键
+      - name: 安装 FFmpeg（静态构建，校验 sha256）
+        run: |
+          set -euo pipefail
+          dir="$HOME/.cache/beiming-ffmpeg"
+          if [ ! -x "$dir/bin/ffmpeg" ] || [ ! -x "$dir/bin/ffprobe" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+            echo "$FFMPEG_SHA256  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+            rm -rf "$dir"
+            mkdir -p "$dir"
+            tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$dir" --strip-components=1
+            rm -f "$RUNNER_TEMP/ffmpeg.tar.xz"
+          fi
+          echo "$dir/bin" >> "$GITHUB_PATH"
+      - name: 取锁定的 Blender（下载 → 核对包哈希 → 解包 → 核对主程序哈希；缓存命中时直接复用）
+        env:
+          CACHE_HIT: ${{ steps.blender-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          # Blender 的用户配置与脚本目录隔离到这次运行的临时目录，不读写运行器家目录里的配置
+          echo "BLENDER_USER_RESOURCES=$RUNNER_TEMP/blender-user" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/blender-user"
+          start=$(date +%s)
+          bin="$(node tools/env/fetch-blender.mjs --dir "$HOME/.cache/beiming-blender")"
+          echo "BEIMING_BLENDER=$bin" >> "$GITHUB_ENV"
+          echo "FETCH_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+          echo "BLENDER_CACHE=$([ "$CACHE_HIT" = true ] && echo 热缓存 || echo 冷缓存)" >> "$GITHUB_ENV"
+      - name: 环境自检：blender.runtime 必须是通过（不是提示或告警）
+        run: |
+          set -euo pipefail
+          # 只看 blender.runtime 一项：这个任务没装浏览器与字体，别的必需项不合格时 doctor 退出 3，那不是这里要判的
+          code=0
+          node tools/env/doctor.mjs --quick --out "$RUNNER_TEMP/doctor.json" || code=$?
+          if [ "$code" != 0 ] && [ "$code" != 3 ]; then echo "::error::doctor 自身出错（退出码 $code）"; exit 1; fi
+          node -e '
+            const r = require(process.argv[1]);
+            const c = r.checks.find(x => x.id === "blender.runtime");
+            console.log(`blender.runtime: ${c?.status}（${c?.found}）`);
+            if (c?.status !== "pass" || c?.data?.verified !== true) { console.log("::error::blender.runtime 没有通过核对"); process.exit(1); }
+          ' "$RUNNER_TEMP/doctor.json"
+      - name: 实跑 beiming/sources/blender 测试（有不放行的跳过即失败）
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          code=0
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/blender.tap" \
+            'beiming/sources/blender/*.test.mjs' || code=$?
+          echo "TEST_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+          # 读回 TAP 判跳过：没写原因、或原因不在 tests/ci/blender-skips.mjs 的名单里都不过；报告读不到或零用例也不过
+          node tests/ci/blender-skips.mjs "$RUNNER_TEMP/blender.tap"
+          exit "$code"
+      - name: 汇总耗时
+        if: always()
+        run: |
+          {
+            echo "### blender 任务耗时（${BLENDER_CACHE:-未知}）"
+            echo "- 取包：${FETCH_SECONDS:-没跑到} 秒"
+            echo "- 测试：${TEST_SECONDS:-没跑到} 秒"
+          } >> "$GITHUB_STEP_SUMMARY"

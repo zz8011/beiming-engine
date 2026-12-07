@@ -298,6 +298,34 @@ test('场景包自发光、透明闭包与闭包组合树：正例通过、非�
   }
 });
 
+test('场景包卡通闭包：正例（含灯的 toonRole）通过；缺必填、值域、别的闭包的参数、卡通参数写在 surface 上、带图案节点 / 节点图 / 体积、两盏主光被拒', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const text = await readFile(new URL('./scene-pack/examples/toon.json', import.meta.url), 'utf8');
+  assert.deepEqual(loaded.validate(JSON.parse(text)).schemaErrors, []);
+  const minimal = JSON.parse(text);
+  minimal.materials[0].params = { baseColor: [1, 1, 1], shade1Color: [0.5, 0.5, 0.5] };
+  delete minimal.lights[0].toonRole;
+  assert.deepEqual(loaded.validate(minimal).schemaErrors, [], '只写两个色、灯不标角色也是合法的');
+  for (const mutate of [
+    (p) => { delete p.materials[0].params.shade1Color; },
+    (p) => { p.materials[0].params.step1 = 1.2; },
+    (p) => { p.materials[0].params.indirectGain = -0.1; },
+    (p) => { p.materials[0].params.rimColor = [1, 1.5, 1]; },
+    (p) => { p.materials[0].params.metallic = 0; },
+    (p) => { p.materials[0].params.color = [1, 1, 1]; },
+    (p) => { p.materials[0].pattern = [{ node: 'bevel', radius: 0.01, samples: 4, out: 'normal' }]; },
+    (p) => { p.materials[0].graph = { nodes: [], outputs: {} }; },
+    (p) => { p.materials[0].volume = { homogeneous: true, kind: 'absorption', color: [1, 1, 1], density: 1 }; },
+    (p) => { p.materials[1].params.rimAmt = 0.5; },
+    (p) => { p.lights[0].toonRole = 'rim'; },
+    (p) => { p.lights[1].toonRole = 'key'; },
+  ]) {
+    const pack = JSON.parse(text);
+    mutate(pack);
+    assert.notDeepEqual(loaded.validate(pack).schemaErrors, [], String(mutate));
+  }
+});
+
 test('锁文件的算子链：空数组是结构非法', async () => {
   const { readFile } = await import('node:fs/promises');
   const lock = JSON.parse(await readFile(new URL('./lock/examples/view-chain.json', import.meta.url), 'utf8'));
@@ -364,6 +392,59 @@ test('场景包网格可选 deform：正例与 SP1/SP8 通过，列不对由结�
   assert.deepEqual(Object.keys(loaded.validate(missing).violations), ['SP1']);
 });
 
+test('场景包可选 frames.shutter：正例与 SP1/SP3/SP8 通过，列与维数不对由结构定义拒，形状、字节数、漏文件、偏移、带变形表分别由 SP8、SP1、SP20 拒', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const packText = await readFile(new URL('./scene-pack/examples/shutter.json', import.meta.url), 'utf8');
+  const checkText = await readFile(new URL('./scene-pack/examples/check-shutter.json', import.meta.url), 'utf8');
+  const ok = { contract: 'scene-pack', schemaErrors: [], violations: {} };
+  assert.deepEqual(loaded.validate(JSON.parse(packText)), ok);
+  assert.deepEqual(loaded.validate(JSON.parse(checkText)), ok);
+  const plain = JSON.parse(packText);
+  delete plain.frames.shutter;
+  assert.deepEqual(loaded.validate(plain), ok);
+  for (const mutate of [
+    (p) => { p.frames.shutter.instances.fields = ['mat16', 'fovY']; },
+    (p) => { p.frames.shutter.camera.fields = ['mat16']; },
+    (p) => { p.frames.shutter.instances.shape = [24, 2, 32]; },
+    (p) => { p.frames.shutter.camera.shape = [24, 34]; },
+    (p) => { p.frames.shutter.offsets = []; },
+    (p) => { delete p.frames.shutter.offsets; },
+    (p) => { p.frames.shutter.lights = p.frames.lights; },
+    (p) => { p.frames.instances.shape = [24, 1, 2, 16]; },
+  ]) {
+    const p = JSON.parse(packText);
+    mutate(p);
+    assert.notDeepEqual(loaded.validate(p).schemaErrors, [], String(mutate));
+  }
+  for (const mutate of [
+    (p) => { p.frames.shutter.instances.shape = [24, 2, 3, 16]; },
+    (p) => { p.frames.shutter.camera.shape = [24, 1, 17]; },
+    (p) => { p.frames.shutter.camera.shape = [23, 2, 17]; },
+    (p) => { p.frames.shutter.offsets = [-0.25, 0.25, 0.5]; },
+  ]) {
+    const p = JSON.parse(packText);
+    mutate(p);
+    assert.deepEqual(Object.keys(loaded.validate(p).violations), ['SP8'], String(mutate));
+  }
+  for (const offsets of [[-1, 0.25], [-0.25, 1], [0.25, -0.25], [0.25, 0.25], [-0.25, 0]]) {
+    const p = JSON.parse(packText);
+    p.frames.shutter.offsets = offsets;
+    assert.deepEqual(Object.keys(loaded.validate(p).violations), ['SP20'], JSON.stringify(offsets));
+  }
+  const badBytes = JSON.parse(checkText);
+  badBytes.files.find((f) => f.path === 'frames/shutter-camera.f32').bytes -= 4;
+  assert.deepEqual(Object.keys(loaded.validate(badBytes).violations), ['SP8']);
+  const missing = JSON.parse(checkText);
+  missing.files = missing.files.filter((f) => f.path !== 'frames/shutter-instances.f32');
+  assert.deepEqual(Object.keys(loaded.validate(missing).violations), ['SP1']);
+  // 子帧那一行镜像了，实例表第四列却是 0
+  const mirrored = JSON.parse(checkText);
+  mirrored.tables.frameInstances[1].mat16[0] *= -1;
+  mirrored.tables.frameInstances[1].mat16[1] *= -1;
+  mirrored.tables.frameInstances[1].mat16[2] *= -1;
+  assert.deepEqual(Object.keys(loaded.validate(mirrored).violations), ['SP3']);
+});
+
 test('场景包可选 world.env：正例与 SP1/SP8 文件引用/字节数通过，非法路径/尺寸/强度/长度被拒', async () => {
   const { readFile } = await import('node:fs/promises');
   const packText = await readFile(new URL('./scene-pack/examples/world-env.json', import.meta.url), 'utf8');
@@ -373,6 +454,8 @@ test('场景包可选 world.env：正例与 SP1/SP8 文件引用/字节数通过
   assert.deepEqual(loaded.validate(JSON.parse(checkText)), { contract: 'scene-pack', schemaErrors: [], violations: {} });
   for (const mutate of [
     (p) => { delete p.world.env.strength; },
+    (p) => { delete p.world.group; },
+    (p) => { p.world.group = 'sky-2'; },
     (p) => { p.world.env.strength = 0; },
     (p) => { p.world.env.file = 'env/sky.f32'; p.world.visibleToCamera = true; },
     (p) => { p.world.volume = { homogeneous: true, kind: 'scatter', color: [0.8, 0.85, 0.9], density: 0.1, anisotropy: 0.2 }; },
@@ -383,6 +466,9 @@ test('场景包可选 world.env：正例与 SP1/SP8 文件引用/字节数通过
   }
   // 反例（Schema）：路径穿越、绝对路径、反斜杠、盘符、空段、非 .f32 扩展名、尺寸非正整数、负/非有限/非数字强度、多余键、缺必填键
   for (const mutate of [
+    (p) => { p.world.group = 'Sky'; },
+    (p) => { p.world.group = ''; },
+    (p) => { p.world.group = 3; },
     (p) => { p.world.env.file = '../world_env.f32'; },
     (p) => { p.world.env.file = '/abs/world_env.f32'; },
     (p) => { p.world.env.file = 'sub\\world_env.f32'; },

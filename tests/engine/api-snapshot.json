@@ -60,6 +60,39 @@
     "pitchYawWave"
    ]
   },
+  "engine/form/bent-ao.js": {
+   "stability": "experimental",
+   "exports": [
+    "buildBentAoScene",
+    "coneOcclusion",
+    "decodeBentNormalMap",
+    "encodeBentNormalMap",
+    "evalBentAo"
+   ]
+  },
+  "engine/form/bvh.js": {
+   "stability": "experimental",
+   "exports": [
+    "buildAdjacency",
+    "buildBvh",
+    "buildSdfGrid3D",
+    "closestPoint",
+    "closestPtOnTri",
+    "countSelfIntersections",
+    "evalSdfAo13Tap",
+    "fromGeometry",
+    "hashMesh",
+    "makeMesh",
+    "mergeMeshes",
+    "meshBounds",
+    "meshStats",
+    "occluded",
+    "raycast",
+    "sampleSdf3D",
+    "selfIntersectingTris",
+    "toGeometry"
+   ]
+  },
   "engine/form/curves.js": {
    "stability": "stable",
    "exports": [
@@ -82,6 +115,30 @@
     "poseEyes"
    ]
   },
+  "engine/form/fair.js": {
+   "stability": "experimental",
+   "exports": [
+    "auditGeometry",
+    "computeDihedralHygiene",
+    "computeVertexMeanCurvature",
+    "fairPositions"
+   ]
+  },
+  "engine/form/hull.js": {
+   "stability": "experimental",
+   "exports": [
+    "candidateAxes",
+    "computeConvexHull",
+    "decomposeConvexHulls",
+    "decomposeConvexHullsPerPart",
+    "hullPairIntersects",
+    "hullPlanes",
+    "hullPolicyGroups",
+    "hullRayIntersect",
+    "hullSignedDistancePoint",
+    "splitTrisByPlane"
+   ]
+  },
   "engine/form/loft.js": {
    "stability": "stable",
    "exports": [
@@ -95,6 +152,16 @@
     "unwrap"
    ]
   },
+  "engine/form/physics.js": {
+   "stability": "experimental",
+   "exports": [
+    "MATERIAL_DENSITIES",
+    "computeBodyInertia",
+    "computePhysicsReport",
+    "inferDensityFromMaterial",
+    "stabilizePositions"
+   ]
+  },
   "engine/form/plants.js": {
    "stability": "stable",
    "exports": [
@@ -105,6 +172,20 @@
     "pineTree",
     "strands",
     "tuft"
+   ]
+  },
+  "engine/form/policy-mlp.js": {
+   "stability": "experimental",
+   "exports": [
+    "POLICY_TABLES",
+    "decodePolicyTable",
+    "encodePolicyTable",
+    "evalInt8Mlp",
+    "formatPolicyTables",
+    "loadPolicy",
+    "policyInputInRange",
+    "policyTableBytes",
+    "quantizePolicyInput"
    ]
   },
   "engine/form/props.js": {
@@ -122,6 +203,28 @@
     "petalDisc",
     "petalFan",
     "scallop"
+   ]
+  },
+  "engine/form/repair.js": {
+   "stability": "experimental",
+   "exports": [
+    "alignPrincipal",
+    "fillHoles",
+    "fixNormals",
+    "flattenBase",
+    "pruneComponents",
+    "repairNonManifold",
+    "simplifyPlanar",
+    "topologyStats",
+    "weld"
+   ]
+  },
+  "engine/form/retopo.js": {
+   "stability": "experimental",
+   "exports": [
+    "crossField",
+    "localRemesh",
+    "quadRetopo"
    ]
   },
   "engine/form/rock.js": {
@@ -153,6 +256,65 @@
     "shapeInside"
    ]
   },
+  "engine/form/subdiv.js": {
+   "stability": "experimental",
+   "exports": [
+    "subdivideLoop"
+   ]
+  },
+  "engine/form/surface-weights.js": {
+   "stability": "experimental",
+   "exports": [
+    "SURFACE_CLASS_NAMES",
+    "classifyFaces",
+    "computeCurvature",
+    "computeOpenness",
+    "computeStaticLight",
+    "computeSurfaceWeights",
+    "weightOverlayColors"
+   ]
+  },
+  "engine/form/transact.js": {
+   "stability": "experimental",
+   "exports": [
+    "METRICS",
+    "transact"
+   ]
+  },
+  "engine/form/uv.js": {
+   "stability": "experimental",
+   "exports": [
+    "atlasMetrics",
+    "auditUvHealth",
+    "buildAtlas",
+    "joinRectStrips",
+    "layoutFingerprint",
+    "packCharts",
+    "packMultiPageUv",
+    "partitionAuthoredCharts",
+    "repackWeightedUv",
+    "segmentCharts",
+    "splitOversizedIslands",
+    "unwrapCharts",
+    "unwrapPreservingSeams"
+   ]
+  },
+  "engine/form/voxel.js": {
+   "stability": "experimental",
+   "exports": [
+    "voxelRemesh"
+   ]
+  },
+  "engine/shade/detail-layer.js": {
+   "stability": "experimental",
+   "exports": [
+    "detailCoarseLod",
+    "detailField",
+    "detailLayer",
+    "detailMix",
+    "detailNormalHooks"
+   ]
+  },
   "engine/shade/noise.glsl.js": {
    "stability": "stable",
    "exports": [
@@ -175,6 +337,17 @@
     "quantizeShadow",
     "strHash",
     "vec3Of"
+   ]
+  },
+  "engine/shade/pom.js": {
+   "stability": "experimental",
+   "exports": [
+    "attachPom",
+    "buildIslandAtlas",
+    "createMaterialPageLod",
+    "featherIslandAtlas",
+    "markConvexEdges",
+    "setPomHeight"
    ]
   },
   "engine/shade/surface.js": {
@@ -266,6 +439,13 @@
     "domePlate"
    ]
   },
+  "engine/stage/env-dome.js": {
+   "stability": "experimental",
+   "exports": [
+    "envDomeImage",
+    "skyGradient"
+   ]
+  },
   "engine/stage/film.js": {
    "stability": "stable",
    "exports": [
@@ -284,10 +464,27 @@
     "integratePath"
    ]
   },
+  "engine/stage/nav-graph.js": {
+   "stability": "experimental",
+   "exports": [
+    "bakeNavGraph",
+    "createWalker",
+    "simulateWalkGaze"
+   ]
+  },
   "engine/stage/outline.js": {
    "stability": "stable",
    "exports": [
     "wireOutlines"
+   ]
+  },
+  "engine/stage/pin-notes.js": {
+   "stability": "experimental",
+   "exports": [
+    "anchorNotes",
+    "blendNoteRegion",
+    "placeLabel",
+    "visibleNotes"
    ]
   },
   "engine/stage/plates.js": {
@@ -312,6 +509,17 @@
     "trackCanvasActor"
    ]
   },
+  "engine/stage/view-plan.js": {
+   "stability": "experimental",
+   "exports": [
+    "computeBudgetAdvice",
+    "orderAutoregressiveViews",
+    "planAdaptiveScene",
+    "planObjectViews",
+    "probeViewsCpu",
+    "sampleShotViews"
+   ]
+  },
   "engine/look/bloom.js": {
    "stability": "stable",
    "exports": [
@@ -331,6 +539,13 @@
    "exports": [
     "DEBUG_VIEWS",
     "createDebugView"
+   ]
+  },
+  "engine/look/diag-gbuf.js": {
+   "stability": "experimental",
+   "exports": [
+    "createDiagGbuf",
+    "readMrtAttachment"
    ]
   },
   "engine/look/fog.js": {
@@ -419,6 +634,36 @@
     "renderTarget"
    ]
   },
+  "engine/look/proj-critic.js": {
+   "stability": "experimental",
+   "exports": [
+    "DEFAULT_THRESHOLDS",
+    "PROJECTION_RECORD_VERSION",
+    "bakedShading",
+    "critiqueProjection",
+    "frameArtifacts",
+    "multiViewConsistency",
+    "projectionRecord",
+    "repairBoxes",
+    "surfaceDetail"
+   ]
+  },
+  "engine/look/proj-gate.js": {
+   "stability": "experimental",
+   "exports": [
+    "applyGateWeights",
+    "detectViewPartConsensusOutliers",
+    "fitSurfelShConsistency",
+    "gateProjection"
+   ]
+  },
+  "engine/look/proj-validate.js": {
+   "stability": "experimental",
+   "exports": [
+    "crossViewAgreement",
+    "surfaceLowPass"
+   ]
+  },
   "engine/look/stage.js": {
    "stability": "experimental",
    "exports": [
@@ -443,6 +688,17 @@
     "zoomAt"
    ]
   },
+  "engine/paint/atlas-project.js": {
+   "stability": "experimental",
+   "exports": [
+    "buildAtlasGuide",
+    "createAtlasProjector",
+    "projectView",
+    "readMrtAttachment",
+    "readScreenGeometry",
+    "viewCamera"
+   ]
+  },
   "engine/paint/brushwork.js": {
    "stability": "experimental",
    "exports": [
@@ -459,6 +715,29 @@
     "shadowOnly"
    ]
   },
+  "engine/paint/consolidate.js": {
+   "stability": "experimental",
+   "exports": [
+    "alignViewByFlow",
+    "atlasAdjacency",
+    "blendFeathered",
+    "carveSilhouetteBleed",
+    "chamferDistance",
+    "chooseViewPerTexel",
+    "clearOutside",
+    "consolidateAtlasViews",
+    "consolidationWriteback",
+    "dilateMask",
+    "matchBoundaryColor",
+    "measureSeams",
+    "occlusionContinuity",
+    "paintRegion",
+    "preAlignView",
+    "rimContinuity",
+    "screenedPoissonBlend",
+    "unchangedMask"
+   ]
+  },
   "engine/paint/curve.js": {
    "stability": "stable",
    "exports": [
@@ -468,10 +747,30 @@
     "spanPoints"
    ]
   },
+  "engine/paint/ground-tile.js": {
+   "stability": "experimental",
+   "exports": [
+    "balanceTiles",
+    "paintedGroundTone",
+    "standingFloorY",
+    "tileDirectionality",
+    "tileGround",
+    "wallNearness"
+   ]
+  },
   "engine/paint/ink.js": {
    "stability": "stable",
    "exports": [
     "createInk"
+   ]
+  },
+  "engine/paint/jbu.js": {
+   "stability": "experimental",
+   "exports": [
+    "JBU_ATLAS_GLSL",
+    "estimatePlaneTolerance",
+    "jointBilateralUpsampleRgba",
+    "jointBilateralUpsampleScalar"
    ]
   },
   "engine/paint/light.js": {
@@ -503,6 +802,16 @@
    "exports": [
     "strandOutline",
     "strandSpine"
+   ]
+  },
+  "engine/paint/uv-refine.js": {
+   "stability": "experimental",
+   "exports": [
+    "fillUnseenTexels",
+    "refineAtlas",
+    "removeBakedShading",
+    "seamGraph",
+    "sharpenImportant"
    ]
   },
   "engine/paint/wash.js": {

@@ -658,3 +658,180 @@ gpuTest('R66 暗场体积光与景深：光只加在没被挡的雾上、遮挡�
   assert.ok(r.jump[1] < r.jump[0] * 0.6, `焦平面在近处时，远处的墙顶边缘要变软（跳变 ${r.jump[0].toFixed(1)} → ${r.jump[1].toFixed(1)}）`);
   assert.ok(r.jump[2] > r.jump[0] * 0.85, `焦平面挪到竖条上时边缘恢复清晰（${r.jump[2].toFixed(1)} / ${r.jump[0].toFixed(1)}）`);
 });
+
+gpuTest('卡通材质的遮蔽 / 法线贴图：遮蔽把亮面压进阴影档（只读 R 通道，力度 0 不压），法线贴图改分档；不给或给中性贴图时画面不变', async () => {
+  const r = await run('toon-ao-normal', `
+import * as THREE from 'three';
+import { toonKind } from '/engine/shade/toon.js';
+const W = 64, H = 64, renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.setSize(W, H);
+const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 20); cam.position.set(0, 0, 5); cam.updateMatrixWorld();
+const gl = renderer.getContext(), plainKind = toonKind({ name: 'gpuAo' });
+// 两个纹素的横条：左半、右半各一个值（最近邻取样，读点离中缝远）
+const tex = (l, r) => { const t = new THREE.DataTexture(new Uint8Array([...l, 255, ...r, 255]), 2, 1, THREE.RGBAFormat); t.magFilter = t.minFilter = THREE.NearestFilter; t.needsUpdate = true; return t; };
+const K = [0, 0, 0], Wh = [255, 255, 255], UP = [128, 128, 255];
+function shot(o, kind = plainKind) {
+  const scene = new THREE.Scene(), sun = new THREE.DirectionalLight(0xffffff, 1); sun.position.set(0, 0, 5); scene.add(sun);
+  const m = kind.make({ color: '#ff8040', edgeNoise: 0, rimAmt: 0, ...o }), mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m);
+  kind.bind(mesh, m, { castShadow: false, receiveShadow: false }); scene.add(mesh);
+  renderer.render(scene, cam);
+  const at = x => { const a = new Uint8Array(4); gl.readPixels(x, H / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); return [a[0], a[1], a[2]]; };
+  return [at(16), at(48)];
+}
+window.RESULT = {
+  base: shot({}),
+  white: shot({ aoMap: tex(Wh, Wh), aoIntensity: 1 }),
+  half: shot({ aoMap: tex(K, Wh), aoIntensity: 1 }),
+  off: shot({ aoMap: tex(K, K), aoIntensity: 0 }),
+  orm: shot({ ormMap: tex([0, 255, 255], [255, 0, 0]), aoIntensity: 1 }),
+  ormMid: shot({ ormMap: tex([140, 255, 0], [140, 0, 255]), aoIntensity: 1 }),
+  ormRef: shot({ ormMap: tex([140, 0, 0], [140, 0, 0]), aoIntensity: 1 }),
+  hook: shot({ aoMap: tex(K, Wh), aoIntensity: 1 }, toonKind({ name: 'gpuAoHook', glsl: 'float gpuAoGain() { return 1.0; }' })),
+  flat: shot({ normalMap: tex(UP, UP) }),
+  tilt: shot({ normalMap: tex(UP, [255, 128, 128]) }),
+  both: shot({ normalMap: tex(UP, UP), aoMap: tex(K, Wh), aoIntensity: 1 }),
+};`, { w: 64, h: 64 });
+  assert.deepEqual(r.logs.filter(l => /WebGLProgram|Shader Error|ERROR:/.test(l)), [], '带贴图的几种组合都编得过');
+  const [lit] = r.base, [shade] = r.half, near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 1);
+  assert.deepEqual(r.base[1], lit, '整面一个颜色（正对主光的亮面）');
+  assert.ok(lit.every((v, i) => v - shade[i] >= 5), `遮蔽全黑的一半落进阴影档：${lit} → ${shade}`);
+  assert.deepEqual(r.half[1], lit, '遮蔽全白的一半不变');
+  assert.deepEqual(r.white, r.base, '遮蔽贴图全白：与不给贴图逐像素相同');
+  assert.deepEqual(r.off, r.base, 'aoIntensity = 0：给了全黑的遮蔽也不压');
+  assert.deepEqual(r.orm, [shade, lit], 'ormMap 只读 R 通道：R = 0 压暗，R = 255 时 G、B 是 0 也不压');
+  // R = 140/255 正落在亮 / 一影的羽化带里（step1 0.55 ± feather1 0.02 的一半），G 或 B 哪怕只掺进一点，颜色就会和只有 R 的读数不同
+  assert.deepEqual(r.ormMid, r.ormRef, `R 相同时，单独把 G 拉满、单独把 B 拉满，都与 G、B 为 0 的读数相同：${r.ormMid} / ${r.ormRef}`);
+  assert.ok(lit.every((v, i) => v - r.ormRef[0][i] >= 1 && r.ormRef[0][i] - shade[i] >= 1), `这个 R 值确实在羽化带里（颜色在亮档与阴影档之间）：${r.ormRef[0]}`);
+  assert.deepEqual(r.hook, r.half, '材质族的 glsl 钩子末尾没有换行，和遮蔽贴图一起用也编得过、画面相同');
+  assert.ok(near(r.flat[0], lit) && near(r.flat[1], lit), `中性法线贴图不改画面：${r.flat}`);
+  assert.ok(near(r.tilt[0], lit) && near(r.tilt[1], shade), `法线贴图把法线压到侧面的一半掉进阴影档：${r.tilt}`);
+  assert.ok(near(r.both[0], shade) && near(r.both[1], lit), `两种贴图一起给：${r.both}`);
+});
+
+// 几何诊断视图（engine/look/diag-gbuf.js + debug.js 的 zebra / clay / ao / curvature）共用的小场景：
+// 地面、球（凸）、贴地的盒子、开口朝相机的半球壳（从里面看是凹面）、一个两实例的实例化网格
+const DIAG_SCENE = `
+import * as THREE from 'three';
+const W = 320, H = 240, renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setPixelRatio(1); renderer.setSize(W, H);
+let shaderErrors = 0; renderer.debug.onShaderError = () => shaderErrors++;
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#406080');
+const std = new THREE.MeshStandardMaterial({ color: '#cccccc' });
+scene.add(new THREE.HemisphereLight('#ffffff', '#404040', 1));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), std); ground.rotation.x = -Math.PI / 2; scene.add(ground);
+const sphere = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), std); sphere.position.set(-1.7, 1, 0); scene.add(sphere);
+const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), std); box.position.set(1.4, .6, 0); scene.add(box);
+box.onBeforeRender = (r, s, c, g, m) => { m.color.set('#cccccc'); };   // 物体回调去改自己材质的属性：几何缓冲那一遍挂的是别的材质，不能因此报错
+const bowl = new THREE.Mesh(new THREE.SphereGeometry(.9, 48, 24, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+bowl.position.set(0, 1.2, -2.5); bowl.rotation.x = 70 * Math.PI / 180; scene.add(bowl);
+const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(.4, .4, .4), std, 2);
+inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(3, .2, 1)); inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(3, .2, -.5)); scene.add(inst);
+const cam = new THREE.PerspectiveCamera(40, W / H, .1, 100); cam.position.set(0, 3.5, 7); cam.lookAt(0, .6, 0); cam.updateMatrixWorld();
+// 不算几何的东西：挡在镜头前的透明底板（带一个实心的子物体）、加色的光晕片、不写深度的天空球、一串点
+const plate = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: .3 }));
+plate.position.set(0, 2.6, 5); plate.lookAt(cam.position); plate.layers.set(0); scene.add(plate);
+const child = new THREE.Mesh(new THREE.BoxGeometry(.5, .5, .5), std); plate.add(child); child.position.set(0, 0, -30);   // 透明父物体下的实心子物体照常进缓冲
+const glow = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: '#332211', blending: THREE.AdditiveBlending, depthWrite: false }));
+glow.position.set(0, 2.4, 4.5); glow.lookAt(cam.position); scene.add(glow);
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 16, 8), new THREE.MeshBasicMaterial({ color: '#406080', side: THREE.BackSide, depthWrite: false })));
+scene.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 3, 3), new THREE.Vector3(1, 3, 3)]), new THREE.PointsMaterial({ size: 40 })));
+scene.updateMatrixWorld();
+const px = p => { const v = new THREE.Vector3(...p).project(cam); return [Math.floor((v.x * .5 + .5) * W), Math.floor((-v.y * .5 + .5) * H)]; };
+const idx = (x, y) => ((H - 1 - y) * W + x) * 4;   // 读回的行序自下而上
+`;
+
+gpuTest('几何诊断视图：zebra / clay / ao / curvature 画面合理、无 NaN、同一帧两次逐字节相同；旧路径不多绘制、不多分配，用完释放', async t => {
+  const r = await run('diag-views', DIAG_SCENE + `
+import { createLook } from '/engine/look/index.js';
+const look = createLook(renderer, W, H, { ss: 1, msaa: 0 }); await look.ready;
+const rtF = new THREE.WebGLRenderTarget(W, H, { type: THREE.FloatType });
+const OFF = { t: 0, kuwahara: false, bloom: false, grade: false, vignette: 0, paper: false, grain: 0 };
+renderer.info.autoReset = false;
+const calls = p => { renderer.info.reset(); look.render(scene, cam, { ...OFF, ...p, target: rtF }); return renderer.info.render.calls; };
+const grab = v => { look.render(scene, cam, { ...OFF, debug: v, target: rtF }); const b = new Float32Array(W * H * 4); renderer.readRenderTargetPixels(rtF, 0, 0, W, H, b); return b; };
+// 场景本身一次渲染的绘制次数（几何缓冲那一遍就是这么多）
+renderer.setRenderTarget(rtF); renderer.info.reset(); renderer.render(scene, cam); const S = renderer.info.render.calls; renderer.setRenderTarget(null);
+const base = { none: [calls({}), calls({})], depth: calls({ debug: 'depth' }), kuwahara: calls({ debug: 'kuwahara' }) };
+const lazy0 = look.diag.allocated, tex0 = renderer.info.memory.textures;
+const views = {};
+for (const v of ['zebra', 'clay', 'ao', 'curvature']) {
+  const a = grab(v), b = grab(v);
+  let nan = 0, same = true, sum = 0, sum2 = 0;
+  for (let i = 0; i < a.length; i++) { if (!Number.isFinite(a[i])) nan++; if (a[i] !== b[i]) same = false; }
+  for (let i = 0; i < W * H; i++) { const l = (a[i * 4] + a[i * 4 + 1] + a[i * 4 + 2]) / 3; sum += l; sum2 += l * l; }
+  const at = p => { const i = idx(...px(p)); return [a[i], a[i + 1], a[i + 2]]; };
+  views[v] = { nan, same, std: Math.sqrt(sum2 / (W * H) - (sum / (W * H)) ** 2), bg: (() => { const i = idx(W >> 1, 2); return [a[i], a[i + 1], a[i + 2]]; })(),
+    sphere: at([-1.7, 1, 0]), bowl: at([0, 1.2, -2.5]), flat: at([0, 0, 2.2]), corner: at([1.4, 0, .68]),
+    lit: at([-1.7 - .5, 1 + .6, .62]), dark: at([-1.7 + .55, 1 - .35, .76]) };
+  if (v === 'zebra') {   // 沿球心那一列从上到下数明暗交替（带迟滞，0.35 / 0.65）
+    const [x, y0] = px([-1.7, 1.9, 0]), [, y1] = px([-1.7, .15, .3]);
+    let s = -1, n = 0; for (let y = y0; y <= y1; y++) { const l = a[idx(x, y)]; const k = l > .65 ? 1 : l < .35 ? 0 : s; if (s >= 0 && k !== s) n++; s = k; }
+    views[v].flips = n;
+  }
+}
+const lazy1 = look.diag.allocated, tex1 = renderer.info.memory.textures;
+const zebraCalls = calls({ debug: 'zebra' }), depthAfter = calls({ debug: 'depth' });
+look.diag.dispose();
+window.RESULT = { S, base, lazy0, lazy1, tex0, tex1, tex2: renderer.info.memory.textures, lazy2: look.diag.allocated, zebraCalls, depthAfter, views, shaderErrors };`, { w: 320, h: 240 });
+  t.diagnostic(`绘制次数 场景 ${r.S} / 不开调试 ${r.base.none} / depth ${r.base.depth} / kuwahara ${r.base.kuwahara} / zebra ${r.zebraCalls}；纹理 ${r.tex0} → ${r.tex1} → ${r.tex2}`);
+  for (const [k, v] of Object.entries(r.views)) t.diagnostic(`${k}：标准差 ${v.std.toFixed(3)} 球 ${v.sphere.map(x => x.toFixed(2))} 碗 ${v.bowl.map(x => x.toFixed(2))} 平地 ${v.flat.map(x => x.toFixed(2))} 夹角 ${v.corner.map(x => x.toFixed(2))} 受光 ${v.lit.map(x => x.toFixed(2))} 背光 ${v.dark.map(x => x.toFixed(2))}${v.flips !== undefined ? ` 交替 ${v.flips}` : ''}`);
+  assert.equal(r.shaderErrors, 0, '没有着色器编译错误');
+  // 老路径不多画：第一帧多出的次数是程序化纸纹第一次生成；之后不开调试与 depth / kuwahara 的绘制次数相同（调试视图只是把合成那一步换成一次全屏绘制）
+  assert.ok(r.base.none[0] >= r.base.none[1], '第一帧不比之后少');
+  assert.deepEqual([r.base.depth, r.base.kuwahara], [r.base.none[1], r.base.none[1]], '旧调试视图的绘制次数与不开调试相同');
+  assert.equal(r.lazy0, false, '只用过旧视图时几何缓冲没有分配');
+  assert.equal(r.lazy1, true, '用过新视图后几何缓冲已分配');
+  assert.equal(r.zebraCalls - r.base.depth, 6, `新视图只多画一遍实心物体（地面、球、盒子、半球壳、实例化网格、子物体各一次；整个场景一遍是 ${r.S} 次）`);
+  assert.equal(r.depthAfter, r.base.depth, '切回旧视图后不再画几何缓冲');
+  assert.ok(r.tex1 > r.tex0, `新视图占了纹理（${r.tex0} → ${r.tex1}）`);
+  assert.equal(r.lazy2, false, 'dispose 后回到未分配'); assert.equal(r.tex2, r.tex0, 'dispose 后纹理数回落');
+  for (const [k, v] of Object.entries(r.views)) {
+    assert.equal(v.nan, 0, `${k} 没有 NaN`); assert.ok(v.same, `${k} 同一帧连渲两次逐字节相同`);
+    assert.ok(v.std > .04, `${k} 画面有明暗变化（标准差 ${v.std.toFixed(3)}）`);
+    assert.ok(v.bg.every(c => Math.abs(c - v.bg[0]) < 1e-6) && Math.abs(v.bg[0] - .12) < .01, `${k} 背景是统一的深灰 ${v.bg}`);
+    assert.ok(Math.max(...v.sphere.map((c, i) => Math.abs(c - v.bg[i]))) > .05, `${k} 有几何处与背景不同`);
+  }
+  const Z = r.views.zebra, C = r.views.curvature, A = r.views.ao, L = r.views.clay;
+  assert.ok(Z.flips >= 4, `zebra 在球面上数出多条明暗交替（${Z.flips}）`);
+  assert.ok(C.sphere[0] > C.sphere[2] + .1, `curvature 球面偏红 ${C.sphere}`);
+  assert.ok(C.bowl[2] > C.bowl[0] + .1, `curvature 碗内（凹）偏蓝 ${C.bowl}`);
+  assert.ok(Math.abs(C.flat[0] - C.flat[2]) < .05, `curvature 平地接近灰 ${C.flat}`);
+  assert.ok(A.corner[0] < A.flat[0] - .1, `ao 盒子贴地的夹角比开阔处暗（${A.corner[0].toFixed(2)} / ${A.flat[0].toFixed(2)}）`);
+  assert.ok(L.lit[0] > L.dark[0] + .1, `clay 受光面比背光面亮（${L.lit[0].toFixed(2)} / ${L.dark[0].toFixed(2)}）`);
+});
+
+gpuTest('几何诊断缓冲：懒分配、换尺寸重建、dispose 释放；readMrtAttachment 读回单位法线与已知深度，实例化网格也画进去', async () => {
+  const r = await run('diag-gbuf', DIAG_SCENE + `
+import { createDiagGbuf, readMrtAttachment } from '/engine/look/diag-gbuf.js';
+const g = createDiagGbuf(renderer), tex0 = renderer.info.memory.textures, a0 = g.allocated;
+renderer.setClearColor('#123456', .5); renderer.autoClear = true;
+g.render(scene, cam, W, H);
+const stateOk = renderer.getRenderTarget() === null && renderer.getClearAlpha() === .5 && renderer.autoClear === true && scene.overrideMaterial === null && scene.background?.isColor;
+const N = readMrtAttachment(renderer, g.target, 0), P = readMrtAttachment(renderer, g.target, 1);
+let covered = 0, worst = 0;
+for (let i = 0; i < W * H; i++) if (N[i * 4 + 3] > .5) { covered++; worst = Math.max(worst, Math.abs(Math.hypot(N[i * 4], N[i * 4 + 1], N[i * 4 + 2]) - 1)); }
+// 球心那个像素：沿像素中心的视线求交，交点的视空间深度就是该像素的线性深度
+const [sx, sy] = px([-1.7, 1, 0]), ray = new THREE.Raycaster();
+ray.setFromCamera(new THREE.Vector2((sx + .5) / W * 2 - 1, 1 - (sy + .5) / H * 2), cam);
+const hit = ray.intersectObject(sphere)[0].point.clone().applyMatrix4(cam.matrixWorldInverse);
+const one = readMrtAttachment(renderer, g.target, 1, { x: sx, y: H - 1 - sy, w: 1, h: 1 });
+const [ix, iy] = px([3, .4, 1]), instN = N[idx(ix, iy) + 3];
+const sky = N[idx(W >> 1, 2) + 3], [cx, cy] = px(child.getWorldPosition(new THREE.Vector3())), childN = N[idx(cx, cy) + 3];
+const layersOk = plate.layers.mask === 1 && glow.layers.mask === 1 && child.layers.mask === 1;
+const tex1 = renderer.info.memory.textures, a1 = g.allocated;
+g.render(scene, cam, W / 2, H / 2); const half = [g.target.width, g.target.height], tex2 = renderer.info.memory.textures;
+g.dispose();
+window.RESULT = { a0, a1, a2: g.allocated, tex0, tex1, tex2, tex3: renderer.info.memory.textures, half, stateOk, covered, worst, depth: [one[3], -hit.z], posZ: [one[2], hit.z], instN, sky, childN, layersOk, shaderErrors };`, { w: 320, h: 240 });
+  assert.equal(r.shaderErrors, 0, '没有着色器编译错误');
+  assert.equal(r.a0, false, 'createDiagGbuf 本身不分配'); assert.equal(r.a1, true, '第一次 render 后分配');
+  assert.equal(r.tex1 - r.tex0, 3, `两张附件 + 深度纹理（${r.tex0} → ${r.tex1}）`);
+  assert.deepEqual(r.half, [160, 120], '尺寸变了重建'); assert.equal(r.tex2, r.tex1, '重建不泄漏纹理');
+  assert.equal(r.a2, false, 'dispose 后回到未分配'); assert.equal(r.tex3, r.tex0, 'dispose 后纹理数回落');
+  assert.ok(r.stateOk, '渲染目标、清屏色、autoClear、overrideMaterial、背景原样还原');
+  assert.ok(r.covered > 1000, `有几何的像素 ${r.covered}`);
+  assert.ok(r.worst <= .01, `法线模长在 1±0.01 内（最差偏 ${r.worst}）`);
+  assert.ok(Math.abs(r.depth[0] - r.depth[1]) < .01 * r.depth[1], `线性深度 ${r.depth[0]} 与求交得到的 ${r.depth[1]} 一致`);
+  assert.ok(Math.abs(r.posZ[0] - r.posZ[1]) < .01 * Math.abs(r.posZ[1]), `位置 z ${r.posZ[0]} 与 ${r.posZ[1]} 一致`);
+  assert.equal(r.instN, 1, '实例化网格画进了几何缓冲');
+  assert.equal(r.sky, 0, '透明底板、加色光晕、不写深度的天空、点都不进缓冲：只被它们盖住的像素仍是背景');
+  assert.equal(r.childN, 1, '透明父物体下的实心子物体照常进缓冲');
+  assert.ok(r.layersOk, '被跳过物体的 layers 画完原样还原');
+});

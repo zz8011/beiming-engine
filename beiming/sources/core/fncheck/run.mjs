@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 北冥 · 函数级比对外壳：同一批随机输入，一边交给 Cycles 内核函数编成的本机程序（标准答案），一边交给我方 WGSL
 // 函数在真显卡上算（被测），逐个比，报出不合格的函数、输入和差值。报告写到 out/report.json。
-// 登记 host 的几项（宿主一侧照 Cycles 移植的 Rust，像素滤波建表）被测的是 core-render fncheck-host，要 cargo 现编。
+// 登记 host 的几项（宿主一侧照 Cycles 移植的 Rust：像素滤波建表、法线的存储精度、快门里变焦）被测的是 core-render fncheck-host，要 cargo 现编。
 //   node beiming/sources/core/fncheck/run.mjs [函数名…] [--n 1000000] [--seed 1]
 // 退出码：0 全部合格（登记为在这块显卡上预期不过、又确实不过且没有非有限值的项不算）；4 有函数不合格；3 缺工具链（git、C++ 编译器、网络、硬件 WebGPU）。合格照 functionOk。
 // 这里只做逐组比与分段平均偏差；采样一类的统计检验（χ²、反照率、互易、辐照度，checks.mjs）只在 fncheck.test.mjs 里跑，命令行不带。

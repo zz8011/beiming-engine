@@ -90,7 +90,7 @@ function range(o, fps) {
 }
 
 export function normalizeQa(q, fps, warnings) {
-  const out = { intentional: [], waivers: [], safeArea: null, texts: null, visual: null, sync: null, plates: null, clearColor: null };
+  const out = { intentional: [], waivers: [], safeArea: null, texts: null, visual: null, sync: null, plates: null, projection: null, clearColor: null };
   if (q == null) return out;
   if (!isObj(q)) { warnings.push('qa 字段应是对象，已忽略'); return out; }
   const add = (list, kind) => {
@@ -109,7 +109,7 @@ export function normalizeQa(q, fps, warnings) {
   add(q.blackouts, 'black');
   add(q.flashes, 'flash');
   if (Array.isArray(q.waivers)) out.waivers = q.waivers;
-  for (const k of ['safeArea', 'texts', 'visual', 'sync', 'plates']) if (isObj(q[k])) out[k] = q[k];
+  for (const k of ['safeArea', 'texts', 'visual', 'sync', 'plates', 'projection']) if (isObj(q[k])) out[k] = q[k];
   if (typeof q.clearColor === 'string') out.clearColor = q.clearColor;
   return out;
 }

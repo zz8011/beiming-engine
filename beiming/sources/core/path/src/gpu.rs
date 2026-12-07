@@ -346,13 +346,60 @@ pub struct KernelN2Ext {
     pub has_transparent_shadow: u32,
     /// 均质体积场景相机近裁面距离（`f32::to_bits`，与 Cycles `camera_sample_perspective` 近平面起点对齐；无均质体积时为 0）。
     pub cam_near_bits: u32,
-    pub reserved2: u32,
-    pub reserved3: u32,
+    /// 北冥：关焦散（`CAUSTICS_OFF_REFLECTIVE`、`CAUSTICS_OFF_REFRACTIVE` 两位，0 两样都开，Cycles 的缺省）。render-pack 照请求或
+    /// 场景包填；按它选编译开关 `caustics_reflective_off`、`caustics_refractive_off`（`FilmSwitches::of`），内核不读。
+    pub caustics_off: u32,
+    /// 北冥：世界（环境、背景）的灯组槽位加 1；0 是世界不进任何灯组。照场景包的 `world.group` 填（`Pack::world_lightgroup`）。
+    pub world_lightgroup: u32,
 }
+
+/// 北冥：`KernelN2Ext::caustics_off` 的两位：关反射焦散（Cycles `caustics_reflective` 关）、关折射焦散（`caustics_refractive` 关）。
+pub const CAUSTICS_OFF_REFLECTIVE: u32 = 1;
+pub const CAUSTICS_OFF_REFRACTIVE: u32 = 2;
 
 impl Default for KernelN2Ext {
     fn default() -> Self {
-        Self { has_thin_shadow: 0, max_volume_bounce: 0, world_volume: u32::MAX, has_object_volumes: 0, has_transparent_shadow: 0, cam_near_bits: 0, reserved2: 0, reserved3: 0 }
+        Self { has_thin_shadow: 0, max_volume_bounce: 0, world_volume: u32::MAX, has_object_volumes: 0, has_transparent_shadow: 0, cam_near_bits: 0, caustics_off: 0, world_lightgroup: 0 }
+    }
+}
+
+/// 北冥：自适应采样（pathtrace.wgsl `KernelAdaptive`，全局参数末尾追加的一块，1 个 vec4）。阈值与最少样本数照 Cycles 宿主一侧定
+/// （`new`），检查点照 Cycles 排（`need_filter`）：`render_uploaded` 在检查点的样本之后依次调度判收敛与两趟扩张（film.wgsl 的
+/// `adaptive_check`、`adaptive_filter_x`、`adaptive_filter_y`）。`film_adaptive_first` 是 0 时不开（`FilmSwitches::adaptive_sampling`），
+/// 内核与加这一块之前逐字相同。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct KernelAdaptive {
+    /// 收敛的阈值，Cycles 内核的口径：界面上的噪声阈值乘 5。
+    pub threshold: f32,
+    /// 最少样本数。
+    pub min_samples: u32,
+    /// 自适应那两格在像素里的位置（film.wgsl 的 `FILM_ADAPTIVE_*`）；0：不开自适应采样。
+    pub film_adaptive_first: u32,
+    pub reserved: u32,
+}
+
+/// 北冥：Cycles 的 adaptive_step：每 16 个样本查一次（2 的幂，`need_filter` 按位与）。
+pub const ADAPTIVE_STEP: u32 = 16;
+/// 北冥：自适应那一块在每个像素里占几格（film.wgsl 的 `FILM_ADAPTIVE_AUX`、`FILM_ADAPTIVE_FILTER`）。
+pub const FILM_ADAPTIVE: u32 = 2;
+
+impl KernelAdaptive {
+    /// 照 Cycles 的 `Integrator::get_adaptive_sampling`（scene/integrator.cpp:468-523；不分块、不放大降噪、不取样本子集）：`threshold` 是
+    /// 界面上的噪声阈值（0：自动，取 max(0.001, 1 / 采样数)），`min_samples` 是界面上的最少样本数（0：自动，max(4, ⌈16 / 阈值^0.3⌉)），
+    /// `spp` 是采样数。自适应那两格接在 `film` 的灯组后面，步长跟着放大（照旧取到 `FILM_STRIDE_ALIGN` 的倍数）。
+    pub fn new(threshold: f32, min_samples: u32, spp: u32, film: &mut KernelFilm) -> KernelAdaptive {
+        let threshold = if spp > 0 && threshold == 0.0 { (1.0 / spp as f32).max(0.001) } else { threshold };
+        let min_samples = if threshold > 0.0 && min_samples == 0 { ((16.0 / threshold.powf(0.3)).ceil() as u32).max(4) } else { min_samples.max(4) };
+        let first = film.film_lightgroup_first + film.num_lightgroups;
+        film.film_stride = film.film_stride.max((first + FILM_ADAPTIVE).next_multiple_of(FILM_STRIDE_ALIGN));
+        KernelAdaptive { threshold: threshold * 5.0, min_samples, film_adaptive_first: first, reserved: 0 }
+    }
+
+    /// Cycles 的 `AdaptiveSampling::need_filter`（integrator/adaptive_sampling.cpp:44-55）：样本号 `sample`（从 0 数）渲完之后要不要判收敛、
+    /// 扩张。没开自适应采样时恒为假。
+    pub fn need_filter(&self, sample: u32) -> bool {
+        self.film_adaptive_first != 0 && sample > self.min_samples && (sample & (ADAPTIVE_STEP - 1)) == ADAPTIVE_STEP - 1
     }
 }
 
@@ -426,6 +473,8 @@ pub struct Params {
     pub filter_table: KernelFilterTable,
     /// 北冥：N2 扩展块（`KernelN2Ext`），归 N2 节点图线（N2a 薄壁阴影 + N2c 体积预留）。
     pub n2: KernelN2Ext,
+    /// 北冥：自适应采样（`KernelAdaptive`），归成像一路。着色器里这一格只在编译开关 `adaptive_sampling` 的变体里声明。
+    pub adaptive: KernelAdaptive,
 }
 
 /// The acceleration structure's binding in the scene's group (trace_hw.wgsl `acc`): the last, after every buffer.
@@ -635,6 +684,7 @@ fn grid_texture(d: &wgpu::Device, label: &str, dims: [u32; 3], written: bool) ->
         format: GRID_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | if written { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -727,6 +777,13 @@ const SSS: &str = include_str!("../../shaders/sss.wgsl");
 /// 北冥：照 Cycles 移植的材质节点数学。不在 `KERNEL_FILES` 里：只拼进带节点图的内核（`Kernel::graph_functions`）。
 const SVM: &str = include_str!("../../shaders/svm.wgsl");
 
+/// 北冥：照 Cycles 移植的自适应采样的判据与扩张。不在 `KERNEL_FILES` 里：只拼进 `adaptive_sampling` 的变体，没开的内核逐字不变。
+const ADAPTIVE: &str = include_str!("../../shaders/adaptive.wgsl");
+
+/// 北冥：关焦散用的共享函数（带开关的薄玻璃菲涅耳）。不在 `KERNEL_FILES` 里：只拼进 `caustics_reflective_off`、
+/// `caustics_refractive_off` 的变体，开着焦散的内核逐字不变。
+const CAUSTICS: &str = include_str!("../../shaders/caustics.wgsl");
+
 /// 把 `code` 换进 `src` 里一对 `// @<marker>-begin`、`// @<marker>-end` 标记之间（标记连同中间的原文一起换掉）；`code` 是空的就不动。
 fn splice(src: &str, marker: &str, code: &str) -> Result<String> {
     if code.is_empty() {
@@ -742,6 +799,7 @@ fn splice(src: &str, marker: &str, code: &str) -> Result<String> {
 pub(crate) fn kernel_source(template: &str, k: &Kernel) -> Result<String> {
     let src = splice(&splice(&splice(template, "material-functions", &k.functions)?, "volume-functions", &k.volume_functions)?, "geometry-functions", &k.geometry_functions)?;
     let src = splice(&splice(&src, "node-graph-functions", &k.graph_functions)?, "node-graph-dispatch", &k.graph_dispatch)?;
+    let src = splice(&src, "thin-shadow-graph-dispatch", &k.thin_shadow_graph_dispatch)?;
     let src = splice(&splice(&src, "closure-graph-functions", &k.closure_graph_functions)?, "closure-graph-dispatch", &k.closure_graph_dispatch)?;
     splice(&src, "shadow-graph-dispatch", &k.shadow_graph_dispatch)
 }
@@ -817,28 +875,49 @@ pub struct KernelVariant {
     pub light_passes: bool,
     /// 北冥：三角形属性按完整的存法读，不看特性（`Kernel::compact_attrs`：场景有拼进内核的体积函数、几何函数时）。
     pub full_attrs: bool,
+    /// 北冥：这次渲染开了自适应采样（编译开关 `adaptive_sampling`，`KernelAdaptive::film_adaptive_first` 不是 0）：拼进
+    /// `../../shaders/adaptive.wgsl`，多三个入口 `ADAPTIVE_ENTRIES`，颜色样本先看收敛标记。没有它时内核与没有这一项时逐字相同。
+    pub adaptive_sampling: bool,
+    /// 北冥：这次渲染照 Cycles 关反射焦散、关折射焦散（编译开关 `caustics_reflective_off`、`caustics_refractive_off`，
+    /// `KernelN2Ext::caustics_off` 的两位）：射线上一次散射是漫反射时，光泽反射一类、折射一类的闭包不建（shader.wgsl）。
+    /// 两样都开着时内核与没有这两项时逐字相同。
+    pub caustics_reflective_off: bool,
+    pub caustics_refractive_off: bool,
 }
 
-/// 北冥：一次渲染按全局参数决定的四个编译开关（`KernelVariant` 的 `aux`、`pixel_filter`、`sample_clamp`、`light_passes`）。不是显卡的开关：
-/// 管线与着色器按它分开缓存。请求了光路通道时在同一个管线里一趟同时写出颜色与光路通道（不再跑第二趟）。
+/// 北冥：一次渲染按全局参数决定的七个编译开关（`KernelVariant` 的 `aux`、`pixel_filter`、`sample_clamp`、`light_passes`、
+/// `adaptive_sampling`、`caustics_reflective_off`、`caustics_refractive_off`）。不是显卡的开关：管线与着色器按它分开缓存。请求了光路通道时在同一个管线里一趟同时写出颜色与光路通道（不再跑第二趟）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FilmSwitches {
     pub aux: bool,
     pub pixel_filter: bool,
     pub sample_clamp: bool,
     pub light_passes: bool,
+    pub adaptive_sampling: bool,
+    pub caustics_reflective_off: bool,
+    pub caustics_refractive_off: bool,
 }
 
 impl FilmSwitches {
     /// 这次渲染的参数要哪几个开关；`aux`：要不要辅助层
     pub fn of(p: &Params, aux: bool) -> FilmSwitches {
-        FilmSwitches { aux, pixel_filter: p.filter_table.use_filter_table != 0, sample_clamp: p.integrator.sample_clamp_direct != 0.0 || p.integrator.sample_clamp_indirect != 0.0, light_passes: p.film.film_lightpath_first != 0 }
+        FilmSwitches {
+            aux,
+            pixel_filter: p.filter_table.use_filter_table != 0,
+            sample_clamp: p.integrator.sample_clamp_direct != 0.0 || p.integrator.sample_clamp_indirect != 0.0,
+            light_passes: p.film.film_lightpath_first != 0,
+            adaptive_sampling: p.adaptive.film_adaptive_first != 0,
+            caustics_reflective_off: (p.n2.caustics_off & CAUSTICS_OFF_REFLECTIVE) != 0,
+            caustics_refractive_off: (p.n2.caustics_off & CAUSTICS_OFF_REFRACTIVE) != 0,
+        }
     }
 }
 
 /// 北冥：内核的两个入口：颜色样本（每个变体都有）；辅助样本（只在 `KernelVariant::aux` 的变体里）。
 pub const COLOR_ENTRY: &str = "main";
 pub const AUX_ENTRY: &str = "aux_sample";
+/// 北冥：自适应采样的三个入口（只在 `KernelVariant::adaptive_sampling` 的变体里），检查点上依次调度：判收敛、横向扩张、纵向扩张。
+pub const ADAPTIVE_ENTRIES: [&str; 3] = ["adaptive_check", "adaptive_filter_x", "adaptive_filter_y"];
 
 impl KernelVariant {
     /// A device's traversal and switches, a scene's features; the layout as written, no guard.
@@ -847,7 +926,7 @@ impl KernelVariant {
     }
 
     /// The flags of the kernel's conditional translation (pathtrace.wgsl's head).
-    pub fn flags(&self) -> [(&'static str, bool); 19] {
+    pub fn flags(&self) -> [(&'static str, bool); 23] {
         let k = &self.switches;
         [
             ("hwrt", self.hwrt),
@@ -869,6 +948,10 @@ impl KernelVariant {
             ("n2_subsurface", (self.features & F_SUBSURFACE) != 0),
             ("n2_vol_homo", (self.features & F_VOL_HOMO) != 0),
             ("compact_attrs", compact_attrs(self.features) && !self.full_attrs),
+            ("toon_closure", (self.features & F_TOON) != 0),
+            ("adaptive_sampling", self.adaptive_sampling),
+            ("caustics_reflective_off", self.caustics_reflective_off),
+            ("caustics_refractive_off", self.caustics_refractive_off),
         ]
     }
 
@@ -900,12 +983,17 @@ pub fn kernel_wgsl(src: &str, v: &KernelVariant) -> String {
 pub fn try_kernel_wgsl(src: &str, v: &KernelVariant) -> Result<String, String> {
     assert!(!(v.merged && v.uniform_tables), "the uniform tables are never in the merged layout");
     assert!(!(v.whole_tables && v.uniform_tables), "the uniform tables are copies of views the kernel reading the tables whole does not have");
-    let mut out = if (v.features & (F_SUBSURFACE | F_VOL_HOMO)) != 0 {
-        let with_sss = format!("{src}\n{SSS}");
-        try_wesl_wgsl(&with_sss, &v.flags(), &v.constants())?
-    } else {
-        try_wesl_wgsl(src, &v.flags(), &v.constants())?
-    };
+    let mut src = std::borrow::Cow::Borrowed(src);
+    if (v.features & (F_SUBSURFACE | F_VOL_HOMO)) != 0 {
+        src = format!("{src}\n{SSS}").into();
+    }
+    if v.adaptive_sampling {
+        src = format!("{src}\n{ADAPTIVE}").into();
+    }
+    if v.caustics_reflective_off || v.caustics_refractive_off {
+        src = format!("{src}\n{CAUSTICS}").into();
+    }
+    let mut out = try_wesl_wgsl(&src, &v.flags(), &v.constants())?;
     if v.guard.is_some() {
         guard_loops(&mut out);
     }
@@ -1276,6 +1364,7 @@ fn rest_key(scene: &Scene, prep: &crate::Prepared) -> [u8; 32] {
     put(bytemuck::cast_slice(&scene.object_ext));
     put(bytemuck::cast_slice(&scene.patterns));
     put(bytemuck::cast_slice(&scene.cycles_volumes));
+    put(bytemuck::cast_slice(&scene.toon_materials));
     put(bytemuck::cast_slice(&scene.gpu_vcolors));
     put(&crate::texpack::set_key(&scene.textures).to_le_bytes());
     // 两张表与 TLAS 的长度，每个实例用哪个网格，网格在池里的位置（BLAS 照它们建）
@@ -1465,6 +1554,8 @@ pub struct Kernel {
     /// 函数前面带节点的数学（`SVM`）。场景里没有节点图时都是空的。
     pub graph_functions: String,
     pub graph_dispatch: String,
+    /// 北冥：同一组节点图函数给薄壁玻璃阴影的分发（shader.wgsl `shader_eval_inputs_thin`），只含同时带薄壁与 Cycles 透射标志的材质的图。
+    pub thin_shadow_graph_dispatch: String,
     /// 北冥：多闭包组合图与精简阴影求值函数体及分发代码，拼进 shader.wgsl 的 `closure-graph-` 与 `shadow-graph-` 标记之间。
     pub closure_graph_functions: String,
     pub closure_graph_dispatch: String,
@@ -1562,7 +1653,7 @@ impl Kernel {
         functions.hash(&mut h);
         volume_functions.hash(&mut h);
         geometry_functions.hash(&mut h);
-        let (mut graph_functions, mut graph_dispatch) = (String::new(), String::new());
+        let (mut graph_functions, mut graph_dispatch, mut thin_shadow_graph_dispatch) = (String::new(), String::new(), String::new());
         let (mut closure_graph_functions, mut closure_graph_dispatch, mut shadow_graph_dispatch) = (String::new(), String::new(), String::new());
         let has_any_graph = !scene.graphs.is_empty() || !scene.closure_graphs.is_empty() || !scene.shadow_graphs.is_empty();
         if has_any_graph {
@@ -1573,8 +1664,11 @@ impl Kernel {
                 format!("{SVM}\n{functions}")
             };
             graph_dispatch = dispatch;
+            let thin = crate::scene::MATERIAL_FLAG_CYCLES_TRANSMISSION | crate::scene::MATERIAL_FLAG_THIN_WALLED;
+            thin_shadow_graph_dispatch = crate::nodegraph::graph_dispatch(&scene.graphs, |m| scene.materials.get(m as usize).is_some_and(|m| m.flags & thin == thin));
             graph_functions.hash(&mut h);
             graph_dispatch.hash(&mut h);
+            thin_shadow_graph_dispatch.hash(&mut h);
         }
         if !scene.closure_graphs.is_empty() || !scene.shadow_graphs.is_empty() {
             let (cf, cd) = crate::nodegraph::closure_kernel_code(&scene.closure_graphs);
@@ -1608,6 +1702,7 @@ impl Kernel {
             geometry_functions,
             graph_functions,
             graph_dispatch,
+            thin_shadow_graph_dispatch,
             closure_graph_functions,
             closure_graph_dispatch,
             shadow_graph_dispatch,
@@ -1629,6 +1724,9 @@ pub const F_SUBSURFACE: u32 = 1 << 2;
 pub const F_VOL_HOMO: u32 = 1 << 3;
 /// 北冥：Cycles 独立自发光 / 透明 / 多闭包组合图。与 `F_TRANSMISSION`、`F_SUBSURFACE` 共同进 `F_SOURCE` 开启 WESL `n2_closures` 变体位。
 pub const F_CLOSURE_GRAPH: u32 = 1 << 4;
+/// 北冥：有卡通材质（材质记录的闭包大类是 `MATERIAL_CLASS_TOON`，场景包的 `closure: "toon"`）。进 `F_SOURCE` 开启 WESL
+/// `toon_closure` 变体位：卡通的外观脸、参数表的读法、`CLOSURE_BSDF_TOON` 只编进这种场景的内核，别的场景源码逐字不变。
+pub const F_TOON: u32 = 1 << 5;
 pub const F_FOG: u32 = 64;
 pub const F_VOLUME: u32 = 128;
 pub const F_TEX: u32 = 256;
@@ -1681,7 +1779,8 @@ pub const F_PATTERN: u32 = 1 << 29;
 /// 相机射线逐盏看本地灯（light.wgsl `bm_rect_camera`）。别的场景里那一段编译期去掉：每个样本的相机射线逐盏读一遍本地灯，
 /// 24 盏点光的计时场景稳态慢 24%（RTX 5090）。
 pub const F_RECT_CAMERA: u32 = 1 << 30;
-/// 北冥：本地灯（非平行光）多于 `RIS_EXACT` 盏：移植的闭包上每个着色点均匀抽一盏本地灯走逐盏的那一路（light.wgsl `direct_light`）。
+/// 北冥：本地灯（非平行光）多于 `RIS_EXACT` 盏：移植的闭包上每个着色点挑一盏本地灯走逐盏的那一路（light.wgsl `direct_light`）；灯的
+/// 功率不全相同时按功率挑（灯表 `x[3]` 的累积分布，lib.rs `lamp_pick_cdf`），全相同（及那里列的两种场景）时均匀挑。
 /// 别的场景里抽灯那一段编译期去掉（本地灯都逐盏算，用不到它）：编进去时 1 盏灯的计时场景稳态慢 0.7%（RTX 5090）。
 pub const F_MANY_LOCAL: u32 = 1 << 26;
 /// 北冥：有材质可能各向异性（`GpuMaterial::flags` 带 `scene::MATERIAL_FLAG_ANISOTROPIC`，场景包材质的 `anisotropic` 大于 0
@@ -1702,7 +1801,7 @@ fn light_tiles_of(var: Option<&str>, android: bool) -> bool {
 pub const RIS_EXACT: usize = 8;
 /// The features that change the kernel's source (an `@if` flag) rather than switch code in it (`FEAT`). 北冥：贴图、材质函数、
 /// 不透明粒子也在内（它们都没有的内核用紧凑的三角形属性，`compact_attrs`）。
-pub const F_SOURCE: u32 = F_TRANSMISSION | F_SUBSURFACE | F_VOL_HOMO | F_CLOSURE_GRAPH | F_TEX | F_FUNC | F_PEMIT;
+pub const F_SOURCE: u32 = F_TRANSMISSION | F_SUBSURFACE | F_VOL_HOMO | F_CLOSURE_GRAPH | F_TOON | F_TEX | F_FUNC | F_PEMIT;
 
 /// 北冥：内核读三角形属性里的贴图坐标、切线、贴图取级常数与粒子面积，只在贴图（`F_TEX`）、材质函数（`F_FUNC`）、不透明粒子
 /// （`F_PEMIT`）之下。三样都没有的场景，三角形属性用紧凑的存法（`scene::GpuTriAttrCompact`，每个三角形 48 字节，原来 96 字节；
@@ -1811,6 +1910,9 @@ pub fn features_of(ms: &[crate::scene::GpuMaterial], environment: u32, textures:
     if ms.iter().any(|m| m.flags & crate::scene::MATERIAL_FLAG_ANISOTROPIC != 0) {
         f |= F_ANISOTROPIC;
     }
+    if ms.iter().any(|m| (m.flags & crate::scene::MATERIAL_FLAG_CLASS_MASK) >> crate::scene::MATERIAL_FLAG_CLASS_SHIFT == crate::scene::MATERIAL_CLASS_TOON) {
+        f |= F_TOON;
+    }
     if ms.iter().any(|m| {
         let class = (m.flags & crate::scene::MATERIAL_FLAG_CLASS_MASK) >> crate::scene::MATERIAL_FLAG_CLASS_SHIFT;
         (m.flags & crate::scene::MATERIAL_FLAG_CYCLES_TRANSMISSION) != 0 || class == crate::scene::MATERIAL_CLASS_GLASS || class == crate::scene::MATERIAL_CLASS_REFRACTION
@@ -1890,6 +1992,8 @@ pub struct Frame {
     /// 北冥：光路通道，请求了才有（`KernelFilm::film_lightpath_first` 不是 0）。
     pub light_paths: Option<LightPathLayers>,
     pub samples: u32,
+    /// 北冥：每个像素实际采了的样本数的均值（`FILM_COMBINED` 的 w）：开了自适应采样时比 `samples` 少。
+    pub samples_mean: f64,
 }
 
 /// 北冥：光路通道读回的几层（输出通道契约 3.1、5.11），每个像素一个值。
@@ -1979,7 +2083,7 @@ impl Gpu {
             label: Some("threert"),
             required_features: features,
             required_limits: limits,
-            // Ray queries are still flagged experimental in wgpu 30.
+            // Ray queries are still flagged experimental in wgpu 31.
             experimental_features: if hwrt { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             ..Default::default()
         }).await?;
@@ -2005,6 +2109,7 @@ impl Gpu {
             format: wgpu::TextureFormat::R32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let no_vis_view = one.create_view(&Default::default());
         let no_grid_view = grid_texture(&device, "no grid", [1, 1, 1], false).create_view(&Default::default());
@@ -2077,7 +2182,7 @@ impl Gpu {
 
     /// The variant: this device's traversal, switches, layout and loop guard, this scene's features (`kernel_module`).
     pub(crate) fn kernel_variant(&self, k: &Kernel, film: FilmSwitches) -> KernelVariant {
-        KernelVariant { merged: self.merged, uniform_tables: self.uniform_tables, whole_tables: self.whole_tables, guard: loop_guard_of(false), aux: film.aux, pixel_filter: film.pixel_filter, sample_clamp: film.sample_clamp, light_passes: film.light_passes, full_attrs: !k.compact_attrs(), ..KernelVariant::new(self.hwrt, self.switches, k.features & F_SOURCE) }
+        KernelVariant { merged: self.merged, uniform_tables: self.uniform_tables, whole_tables: self.whole_tables, guard: loop_guard_of(false), aux: film.aux, pixel_filter: film.pixel_filter, sample_clamp: film.sample_clamp, light_passes: film.light_passes, full_attrs: !k.compact_attrs(), adaptive_sampling: film.adaptive_sampling, caustics_reflective_off: film.caustics_reflective_off, caustics_refractive_off: film.caustics_refractive_off, ..KernelVariant::new(self.hwrt, self.switches, k.features & F_SOURCE) }
     }
 
     /// The kernel module for a scene: the shared one, or with its material functions spliced in.
@@ -2199,6 +2304,7 @@ impl Gpu {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         for (z, chain) in packed.layers.iter().enumerate() {
             for (lvl, img) in chain.iter().enumerate() {
@@ -2319,6 +2425,7 @@ impl Gpu {
             (Table::Patterns, bytemuck::cast_slice(&scene.patterns)),
             (Table::GgxGlassTables, bytemuck::cast_slice(crate::ggx_glass_tables())),
             (Table::CyclesVolumes, bytemuck::cast_slice(&scene.cycles_volumes)),
+            (Table::ToonMaterials, bytemuck::cast_slice(&scene.toon_materials)),
         ];
         assert!(parts.iter().enumerate().all(|(k, p)| p.0.index() == k), "the tables in `Table`'s order");
         storage_fits("各张表", Heap::<Table>::size_for(&parts.map(|p| p.1.len() as u64)), limit)?;
@@ -2522,7 +2629,7 @@ impl Gpu {
                 }
                 // Custom data = the first triangle, or past 2^24 (F_HUGE) the group: `Params::group_first` has its first.
                 let custom = if huge_scene { i as u32 } else { first as u32 };
-                t[base] = Some(wgpu::TlasInstance::new(blas_at(i), [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], custom, mask));
+                t[base] = Some(wgpu::TlasInstance::new(blas_at(i), [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], custom, mask, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
                 base += 1;
             }
             for (k, inst) in scene.instances.iter().enumerate() {
@@ -2530,7 +2637,7 @@ impl Gpu {
                 let row = |r: usize| [w.x_axis[r], w.y_axis[r], w.z_axis[r], w.w_axis[r]];
                 let [r0, r1, r2] = [row(0), row(1), row(2)];
                 let xf = [r0[0], r0[1], r0[2], r0[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3]];
-                t[base + k] = Some(wgpu::TlasInstance::new(blas_at(GROUPS + inst.mesh as usize), xf, INSTANCE_BIT | k as u32, instance_mask(inst.cast_shadow, inst.hidden)));
+                t[base + k] = Some(wgpu::TlasInstance::new(blas_at(GROUPS + inst.mesh as usize), xf, INSTANCE_BIT | k as u32, instance_mask(inst.cast_shadow, inst.hidden), 0, wgpu::AccelerationStructureInstanceFlags::empty()));
             }
             // Procedural geometry: one AABB BLAS per distinct geometry (object space; kept across uploads by the
             // geometry's hash, so a rebuild builds only new ones), and per mesh a TLAS instance of it after the model
@@ -2565,7 +2672,7 @@ impl Gpu {
                 let record = (scene.gpu_instances.len() + j) as u32;
                 anyhow::ensure!(record < INSTANCE_BIT, "too many instances for 23-bit custom data");
                 let k = scene.proc_layout.as_ref().map_or(j, |l| l.blob_of[j]);
-                t[proc_base + j] = Some(wgpu::TlasInstance::new(&geo_blas[k], tlas_rows(p.world), record, instance_mask(p.cast_shadow, p.hidden)));
+                t[proc_base + j] = Some(wgpu::TlasInstance::new(&geo_blas[k], tlas_rows(p.world), record, instance_mask(p.cast_shadow, p.hidden), 0, wgpu::AccelerationStructureInstanceFlags::empty()));
             }
             let entries: Vec<wgpu::BlasBuildEntry> = proc_new
                 .iter()
@@ -2742,6 +2849,7 @@ impl Gpu {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.write_env_texels(&t, env);
         t
@@ -2963,9 +3071,34 @@ impl Gpu {
         let film = FilmSwitches::of(&base, aux);
         let pipeline = self.pipeline_of(&up.kernel, film, COLOR_ENTRY)?;
         let aux_pipeline = if aux { Some(self.pipeline_of(&up.kernel, film, AUX_ENTRY)?) } else { None };
+        // 北冥：自适应采样（`KernelAdaptive`）：检查点的样本之后依次调度判收敛与两趟扩张。快门的各步是不同时刻的场景，全部步渲完之前停采会
+        // 截断拖尾，这一版不接
+        let adaptive = if film.adaptive_sampling {
+            Some([
+                self.pipeline_of(&up.kernel, film, ADAPTIVE_ENTRIES[0])?,
+                self.pipeline_of(&up.kernel, film, ADAPTIVE_ENTRIES[1])?,
+                self.pipeline_of(&up.kernel, film, ADAPTIVE_ENTRIES[2])?,
+            ])
+        } else {
+            None
+        };
+        if adaptive.is_some() {
+            let (a, f) = (base.adaptive, base.film);
+            if a.film_adaptive_first < f.film_lightgroup_first + f.num_lightgroups || a.film_adaptive_first + FILM_ADAPTIVE > f.film_stride {
+                return Err(anyhow!("全局参数的 adaptive 一块的位置不对（{a:?}，{f:?}）：在定好 film 之后用 KernelAdaptive::new 填"));
+            }
+            if shutter.is_some() {
+                return Err(anyhow!("自适应采样还不能与运动模糊（快门分几步）一起用"));
+            }
+        }
         let b_film = up.film.clone();
         let (b_params, bg) = (&up.params, &up.bg);
-        let film_size = b_film.size();
+        // 北冥：这次的布局要的输出缓冲大小。缓冲是按别的形状建的（调用方换了 film、复用了上传的场景）时：小了新的步长会写出界，报错；
+        // 大了只读回这次布局的那一段，多出来的不当成像素（`film_buffer` 建的缓冲恰好是这么大）
+        let film_size = film_bytes(w, h, &base.film, u64::MAX)?;
+        if film_size > b_film.size() {
+            return Err(anyhow!("输出缓冲放不下这次的布局（{:?}，要 {film_size} 字节，缓冲 {} 字节）：按定好的 film 重建输出缓冲（Gpu::film_buffer）", base.film, b_film.size()));
+        }
         let stopped_before = self.guard_trips(&self.no_vis_bufs)?;
         let t1 = Instant::now();
         let mut enc = d.create_command_encoder(&Default::default());
@@ -3049,6 +3182,12 @@ impl Gpu {
                         end_of_pass_write_index: Some(k * 2 + 1),
                     });
                     dispatch(&mut enc, pipeline, &up.bg, timestamp_writes);
+                    // 北冥：自适应采样的检查点（Cycles 在这个样本渲完、下一个样本之前判收敛并扩张）
+                    if let Some(passes) = adaptive.as_ref().filter(|_| p.adaptive.need_filter(s + k)) {
+                        for pass in passes {
+                            dispatch(&mut enc, pass, &up.bg, None);
+                        }
+                    }
                 }
                 let ts_bytes = u64::from(count) * 2 * std::mem::size_of::<u64>() as u64;
                 if let Some((query_set, resolve, read)) = &gpu_timer {
@@ -3170,11 +3309,13 @@ impl Gpu {
         let floats: &[f32] = bytemuck::cast_slice(&data);
         let n = (w * h) as usize;
         let (stride, groups) = (base.film.film_stride as usize * 4, base.film.num_lightgroups as usize);
-        let mut frame = Frame { width: w, height: h, color: Vec::with_capacity(n), albedo: Vec::with_capacity(n), normal: Vec::with_capacity(n), emission: Vec::with_capacity(n), specular: Vec::with_capacity(n), variance: Vec::with_capacity(n), lightgroups: vec![Vec::with_capacity(n); groups], alpha: Vec::with_capacity(n), aux: None, light_paths: None, samples: spp };
+        let mut frame = Frame { width: w, height: h, color: Vec::with_capacity(n), albedo: Vec::with_capacity(n), normal: Vec::with_capacity(n), emission: Vec::with_capacity(n), specular: Vec::with_capacity(n), variance: Vec::with_capacity(n), lightgroups: vec![Vec::with_capacity(n); groups], alpha: Vec::with_capacity(n), aux: None, light_paths: None, samples: spp, samples_mean: 0.0 };
+        let mut samples_total = 0.0f64;
         let lp_first = base.film.film_lightpath_first;
         let mut light_paths = (lp_first != 0).then(|| LightPathLayers { layers: std::array::from_fn(|_| Vec::with_capacity(n)), colors: std::array::from_fn(|_| Vec::with_capacity(n)) });
         let mut layers = aux.then(|| AuxLayers { depth: Vec::with_capacity(n), id: Vec::with_capacity(n), normal: Vec::with_capacity(n), coverage: Vec::with_capacity(n), hit: Vec::with_capacity(n), prim: Vec::with_capacity(n) });
         for p in floats.chunks_exact(stride) {
+            samples_total += f64::from(p[FILM_COMBINED as usize * 4 + 3]);
             let c = p[FILM_COMBINED as usize * 4 + 3].max(1.0);
             let at = |slot: u32, k: usize| Some(p[slot as usize * 4 + k]).filter(|v| v.is_finite()).unwrap_or(0.0);
             let rgb = |slot: u32| [at(slot, 0) / c, at(slot, 1) / c, at(slot, 2) / c];
@@ -3212,6 +3353,7 @@ impl Gpu {
         }
         frame.aux = layers;
         frame.light_paths = light_paths;
+        frame.samples_mean = samples_total / n.max(1) as f64;
         drop(data);
         readback.unmap();
         *cached = Some(readback);
@@ -3373,7 +3515,7 @@ mod tests {
     #[test]
     fn feature_bits_are_distinct() {
         let all = [
-            ("F_MASKED", F_MASKED), ("F_TRANSMISSION", F_TRANSMISSION), ("F_SUBSURFACE", F_SUBSURFACE), ("F_VOL_HOMO", F_VOL_HOMO), ("F_CLOSURE_GRAPH", F_CLOSURE_GRAPH), ("F_FOG", F_FOG), ("F_VOLUME", F_VOLUME), ("F_TEX", F_TEX), ("F_FUNC", F_FUNC),
+            ("F_MASKED", F_MASKED), ("F_TRANSMISSION", F_TRANSMISSION), ("F_SUBSURFACE", F_SUBSURFACE), ("F_VOL_HOMO", F_VOL_HOMO), ("F_CLOSURE_GRAPH", F_CLOSURE_GRAPH), ("F_TOON", F_TOON), ("F_FOG", F_FOG), ("F_VOLUME", F_VOLUME), ("F_TEX", F_TEX), ("F_FUNC", F_FUNC),
             ("F_GLASS", F_GLASS), ("F_COAT", F_COAT), ("F_HUGE", F_HUGE), ("F_INST", F_INST), ("F_MEDIA", F_MEDIA), ("F_PEMIT", F_PEMIT),
             ("F_HMEDIA", F_HMEDIA), ("F_PROC", F_PROC), ("F_TINT", F_TINT), ("F_UNLIT", F_UNLIT), ("F_BACKGROUND", F_BACKGROUND),
             ("F_VCOLOR", F_VCOLOR), ("F_AERIAL", F_AERIAL), ("F_GRID", F_GRID), ("F_LISTS", F_LISTS),
@@ -3494,6 +3636,15 @@ mod tests {
                 codegen_valid(&kernel_wgsl(&src, &v));
             }
         }
+        // 北冥：关焦散的两个开关在闭包组合图的玻璃、折射、原理化模板里也有；全部模板拼进去，单开、两个都开各编一遍
+        let all = closure_graph_helpers_for("closure_append_glass( closure_append_refraction( closure_append_principled( closure_thin_principled_shadow(");
+        assert_eq!(all.matches("caustics_diffuse_ray").count(), 9, "模板里关焦散的判断少了或多了");
+        k.closure_graph_functions = format!("{all}\n{cfns}\n{sfns}");
+        let src = kernel_source(&kernel_template(), &k).unwrap();
+        for (refl, refr) in [(true, false), (false, true), (true, true)] {
+            let v = KernelVariant { caustics_reflective_off: refl, caustics_refractive_off: refr, ..KernelVariant::new(false, KernelSwitches::default(), F_CLOSURE_GRAPH | F_TRANSMISSION) };
+            codegen_valid(&kernel_wgsl(&src, &v));
+        }
     }
 
     fn naga_valid(src: &str) {
@@ -3581,6 +3732,215 @@ mod tests {
                 assert!(!clamp_fn.contains("3.0e38"), "film_clamp_contribution 不得使用会翻转 FLT_MAX 最低位的阈值");
             }
         }
+    }
+
+    /// 北冥：编译开关 `toon_closure` 管的是什么：场景有卡通材质（F_TOON）时内核里才有卡通参数表的读法、外观脸、CLOSURE_BSDF_TOON
+    /// 与接间接光的那几处；别的场景（各种特性、开不开光路通道与辅助层）里一样都没有，源码与加这个开关之前逐字相同。开了的变体
+    /// 过校验与 SPIR-V、MSL 两个后端的代码生成（不带 n2_closures 的这几种 every_kernel_variant_generates_spirv_and_msl 里没有）。
+    #[test]
+    fn the_toon_switch_is_only_the_toon_closure() {
+        if std::env::var("THREERT_LOOP_GUARD").is_ok() {
+            return;
+        }
+        let template = kernel_template();
+        for hwrt in [false, true] {
+            for features in [0u32, F_TRANSMISSION, F_SUBSURFACE, F_CLOSURE_GRAPH, F_VOL_HOMO, F_SOURCE & !F_TOON] {
+                let plain = KernelVariant::new(hwrt, KernelSwitches::default(), features);
+                let toon = KernelVariant::new(hwrt, KernelSwitches::default(), features | F_TOON);
+                for (off, on) in [(plain, toon), (KernelVariant { aux: true, light_passes: true, ..plain }, KernelVariant { aux: true, light_passes: true, ..toon })] {
+                    let (off, on) = (kernel_wgsl(&template, &off), kernel_wgsl(&template, &on));
+                    for gone in ["toon_camera_face", "toon_material_at", "ToonMaterial", "CLOSURE_BSDF_TOON", "TOON_NO_KEY", "toon_gather", "P.table_first_ext[1].z"] {
+                        assert!(!off.contains(gone), "没有卡通材质的内核里有 {gone} (features={features:#x})");
+                        assert!(on.contains(gone), "有卡通材质的内核里没有 {gone} (features={features:#x})");
+                    }
+                    naga_valid(&on);
+                    codegen_valid(&on);
+                }
+            }
+        }
+    }
+
+    /// 北冥：两个关焦散的编译开关管的是什么：`Params.n2.caustics_off` 的两位各开一个；开着的变体里才有 `caustics_diffuse_ray`
+    /// （射线上一次散射是漫反射）与原理化薄壁玻璃带开关的菲涅耳，两个都关着（缺省，各种特性、开不开辅助层与光路通道）时内核里
+    /// 一样都没有。开了的变体（单开、两个都开，含闭包组合图的模板）过校验与 SPIR-V、MSL 两个后端的代码生成。
+    #[test]
+    fn the_caustics_switches_are_only_the_caustics_filter() {
+        if std::env::var("THREERT_LOOP_GUARD").is_ok() {
+            return;
+        }
+        let with = |off: u32| {
+            let mut p = Params::default();
+            p.n2.caustics_off = off;
+            FilmSwitches::of(&p, false)
+        };
+        assert_eq!(with(0), FilmSwitches::default());
+        assert_eq!(with(CAUSTICS_OFF_REFLECTIVE), FilmSwitches { caustics_reflective_off: true, ..Default::default() });
+        assert_eq!(with(CAUSTICS_OFF_REFRACTIVE), FilmSwitches { caustics_refractive_off: true, ..Default::default() });
+        assert_eq!(with(CAUSTICS_OFF_REFLECTIVE | CAUSTICS_OFF_REFRACTIVE), FilmSwitches { caustics_reflective_off: true, caustics_refractive_off: true, ..Default::default() });
+        let template = kernel_template();
+        for hwrt in [false, true] {
+            for features in [0u32, F_TRANSMISSION, F_SUBSURFACE, F_CLOSURE_GRAPH, F_VOL_HOMO, F_SOURCE] {
+                let plain = KernelVariant::new(hwrt, KernelSwitches::default(), features);
+                for off in [plain, KernelVariant { aux: true, light_passes: true, pixel_filter: true, sample_clamp: true, ..plain }] {
+                    let off_src = kernel_wgsl(&template, &off);
+                    // 开着焦散的内核里除了全局参数 n2 那一格的名字（caustics_off，内核不读），一处跟焦散有关的都没有
+                    assert!(!off_src.replace("caustics_off", "").contains("caustics"), "开着焦散的内核里有关焦散的代码 (features={features:#x})");
+                    for (refl, refr) in [(true, false), (false, true), (true, true)] {
+                        let on = KernelVariant { caustics_reflective_off: refl, caustics_refractive_off: refr, ..off };
+                        let on_src = kernel_wgsl(&template, &on);
+                        assert!(on_src.contains("caustics_diffuse_ray"), "关了焦散的内核里没有 caustics_diffuse_ray (features={features:#x})");
+                        if features & (F_TRANSMISSION | F_SUBSURFACE | F_CLOSURE_GRAPH) != 0 {
+                            assert!(on_src.contains("caustics_thin_glass_fresnel("), "关了焦散、有透射闭包的内核里没有带开关的薄壁菲涅耳 (features={features:#x})");
+                        }
+                    }
+                }
+            }
+            for (refl, refr) in [(true, false), (false, true), (true, true)] {
+                let v = KernelVariant { caustics_reflective_off: refl, caustics_refractive_off: refr, ..KernelVariant::new(hwrt, KernelSwitches::default(), F_SOURCE) };
+                let src = kernel_wgsl(&template, &v);
+                naga_valid(&src);
+                codegen_valid(&src);
+            }
+        }
+    }
+
+    /// 北冥：编译开关 `adaptive_sampling` 管的是什么：开了拼进 `../../shaders/adaptive.wgsl`，全局参数多一块 `adaptive`，多三个入口
+    /// `ADAPTIVE_ENTRIES`，颜色样本先看收敛标记、样本号取像素自己的样本数；关着时内核里一样都没有（各种特性、开不开辅助层与光路通道），
+    /// 源码与加这个开关之前逐字相同。开了的变体（含合并布局与循环守卫）过校验与 SPIR-V、MSL 两个后端的代码生成。开关只看
+    /// `KernelAdaptive::film_adaptive_first`。
+    #[test]
+    fn the_adaptive_switch_is_only_adaptive_sampling() {
+        if std::env::var("THREERT_LOOP_GUARD").is_ok() {
+            return;
+        }
+        let mut on = Params { film: KernelFilm::new(0), ..Params::default() };
+        on.adaptive = KernelAdaptive::new(0.01, 0, 1024, &mut on.film);
+        assert_eq!(FilmSwitches::of(&on, true), FilmSwitches { aux: true, adaptive_sampling: true, ..Default::default() });
+        assert_eq!(FilmSwitches::of(&Params::default(), true), FilmSwitches { aux: true, ..Default::default() });
+        let template = kernel_template();
+        let entries = |src: &str| {
+            let mut e = naga::front::wgsl::parse_str(src).unwrap().entry_points.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+            e.sort();
+            e
+        };
+        for hwrt in [false, true] {
+            for features in [0u32, F_TRANSMISSION, F_SUBSURFACE, F_CLOSURE_GRAPH, F_VOL_HOMO, F_SOURCE] {
+                let plain = KernelVariant::new(hwrt, KernelSwitches::default(), features);
+                for off in [plain, KernelVariant { aux: true, light_passes: true, pixel_filter: true, sample_clamp: true, ..plain }] {
+                    let (off_src, on_src) = (kernel_wgsl(&template, &off), kernel_wgsl(&template, &KernelVariant { adaptive_sampling: true, ..off }));
+                    for gone in ["adaptive", "ADAPTIVE", "sample_is_class_A", "film_need_sample_pixel", "film_adaptive_sampling_"] {
+                        assert!(!off_src.contains(gone), "没开自适应采样的内核里有 {gone} (features={features:#x})");
+                        assert!(on_src.contains(gone), "开了自适应采样的内核里没有 {gone} (features={features:#x})");
+                    }
+                    let mut want = entries(&off_src);
+                    want.extend(ADAPTIVE_ENTRIES.map(String::from));
+                    want.sort();
+                    assert_eq!(entries(&on_src), want);
+                }
+            }
+            let all = KernelVariant::new(hwrt, KernelSwitches::default(), F_SOURCE);
+            let mut variants = vec![KernelVariant { adaptive_sampling: true, guard: Some(1 << 16), ..all }, KernelVariant { adaptive_sampling: true, uniform_tables: true, ..all }];
+            if !hwrt {
+                variants.push(KernelVariant { adaptive_sampling: true, merged: true, guard: Some(1 << 16), ..all });
+            }
+            for v in variants {
+                let src = kernel_wgsl(&template, &v);
+                naga_valid(&src);
+                codegen_valid(&src);
+            }
+        }
+    }
+
+    /// 北冥：自适应采样的阈值、最少样本数与检查点照 Cycles：scene/integrator.cpp 注释里的三组（阈值 0.1、0.01、0.001 自动取
+    /// 32、64、128 个最少样本数），阈值 0 自动取 max(0.001, 1 / 采样数)，内核拿到的阈值乘 5；检查点是样本号大于最少样本数、又是 16 的
+    /// 倍数减 1（integrator/adaptive_sampling.cpp 的 align_samples 注释：第一次在 (最少样本数 + 1) | 15）。自适应那两格接在灯组后面。
+    #[test]
+    fn adaptive_sampling_settings_follow_cycles() {
+        let at = |threshold: f32, min: u32, spp: u32| {
+            let mut film = KernelFilm::new(0);
+            let a = KernelAdaptive::new(threshold, min, spp, &mut film);
+            (a.threshold, a.min_samples)
+        };
+        assert_eq!(at(0.1, 0, 1024), (0.1 * 5.0, 32));
+        assert_eq!(at(0.01, 0, 1024), (0.01 * 5.0, 64));
+        assert_eq!(at(0.001, 0, 1024), (0.001 * 5.0, 128));
+        assert_eq!(at(0.0, 0, 100), (0.01 * 5.0, 64));
+        assert_eq!(at(0.0, 0, 4096), (0.001 * 5.0, 128));
+        assert_eq!(at(0.01, 2, 1024).1, 4);
+        assert_eq!(at(0.01, 100, 1024).1, 100);
+        let mut film = KernelFilm::new(0);
+        let a = KernelAdaptive::new(0.01, 0, 1024, &mut film);
+        let first = (0..1024).find(|&s| a.need_filter(s)).unwrap();
+        assert_eq!(first, (a.min_samples + 1) | (ADAPTIVE_STEP - 1));
+        assert_eq!((0..1024).filter(|&s| a.need_filter(s)).collect::<Vec<_>>(), (first..1024).step_by(16).collect::<Vec<_>>());
+        assert!(!KernelAdaptive::default().need_filter(first));
+        // 两格的位置：不请求灯组时落在固定部分之后原本空着的两格，步长不变；有灯组、光路通道时接在它们后面
+        assert_eq!((a.film_adaptive_first, film.film_stride), (FILM_FIXED, KernelFilm::new(0).film_stride));
+        for (mut f, first, stride) in [(KernelFilm::new(2), FILM_FIXED + 2, 16), (KernelFilm::with_light_paths(2), FILM_FIXED + FILM_LIGHT_PATHS + 2, 28)] {
+            let a = KernelAdaptive::new(0.01, 0, 64, &mut f);
+            assert_eq!((a.film_adaptive_first, f.film_stride), (first, stride));
+        }
+    }
+
+    /// 北冥：开了自适应采样，收敛的像素停采，没停的像素的样本序列不受影响：每个像素采了 n 个样本，它的颜色就与不开自适应采样、
+    /// 采 n 个样本的那一张逐位相同（样本号取像素自己的样本数，被扩张拉回来的像素也不跳号；带受光高度雾的场景里雾散射的轮转也照这个
+    /// 样本号），n 只能是检查点之后的样本数；同一种子两遍逐位相同；灯组改了自适应那两格的位置，颜色不变；与快门一起开时报错。
+    #[cfg(feature = "script-runtime")]
+    #[test]
+    fn adaptive_sampling_stops_converged_pixels_and_keeps_their_sequences() {
+        let g = match Gpu::new_with(GpuOptions::default()) {
+            Ok(g) => g,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let foggy = LIGHTGROUPS_GAME.replace("skyLightIntensity: 1 } });", "skyLightIntensity: 1 }, fog: { density: 0.15, heightFalloff: 0, color: [0.05, 0.05, 0.05], volumetric: { scattering: 0.8 } } });");
+        assert_ne!(foggy, LIGHTGROUPS_GAME);
+        for game in [LIGHTGROUPS_GAME, foggy.as_str()] {
+            adaptive_sampling_keeps_sequences_in(&g, game);
+        }
+    }
+
+    #[cfg(feature = "script-runtime")]
+    fn adaptive_sampling_keeps_sequences_in(g: &Gpu, game: &str) {
+        let host = crate::script::ScriptHost::new(game).unwrap();
+        host.setup("room", None).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut sc = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let render = |params: Params, spp: u32| g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, params, spp, false, &mut vec![]);
+        let adaptive = |film: KernelFilm| {
+            let mut p = Params { film, ..prep.params };
+            p.adaptive = KernelAdaptive::new(0.003, 4, 64, &mut p.film);
+            p
+        };
+        let bits = |v: &[[f32; 3]]| v.iter().map(|c| c.map(f32::to_bits)).collect::<Vec<_>>();
+        let a = render(adaptive(KernelFilm::new(0)), 64).unwrap();
+        // 最少样本数 4：检查点在第 15、31、47、63 个样本之后
+        let counts = [16u32, 32, 48, 64];
+        let uniform = counts.map(|n| bits(&render(prep.params, n).unwrap().color));
+        let (mut early, mut full) = (0, 0);
+        for (i, c) in bits(&a.color).iter().enumerate() {
+            let matched = counts.iter().zip(&uniform).filter(|(_, u)| u[i] == *c).map(|(n, _)| *n).collect::<Vec<_>>();
+            assert!(!matched.is_empty(), "第 {i} 个像素的颜色不是哪个采样数的均匀采样");
+            early += usize::from(matched == [16] || matched == [32] || matched == [48]);
+            full += usize::from(matched == [64]);
+        }
+        assert!(early > 0 && full > 0, "这个阈值下应当有的像素停了、有的采满（早停 {early}，采满 {full}）");
+        assert!(a.samples_mean > 16.0 && a.samples_mean < 64.0, "样本数的均值 {}", a.samples_mean);
+        let again = render(adaptive(KernelFilm::new(0)), 64).unwrap();
+        assert_eq!((bits(&a.color), a.samples_mean.to_bits()), (bits(&again.color), again.samples_mean.to_bits()), "同一种子两遍不同");
+        let grouped = render(adaptive(KernelFilm::new(2)), 64).unwrap();
+        assert_eq!(bits(&a.color), bits(&grouped.color), "请求了灯组，自适应那两格挪了位置，颜色就变了");
+        // 复用上传的场景：输出缓冲比这次的布局大时只读回这次布局的那一段（像素数对、颜色同按布局建的），小了报错
+        let upload = |film: &KernelFilm| g.upload(&sc, &g.film_buffer(sc.width, sc.height, film).unwrap(), &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, &mut vec![]).unwrap();
+        let mut big = upload(&adaptive(KernelFilm::with_light_paths(2)).film);
+        let reused = g.render_uploaded(&mut big, sc.width, sc.height, adaptive(KernelFilm::new(0)), 64, false, &mut vec![], None).unwrap();
+        assert_eq!((reused.color.len(), bits(&reused.color)), (a.color.len(), bits(&a.color)), "大的输出缓冲读回了多余的像素或颜色变了");
+        let mut small = upload(&KernelFilm::new(0));
+        assert!(g.render_uploaded(&mut small, sc.width, sc.height, adaptive(KernelFilm::with_light_paths(2)), 64, false, &mut vec![], None).is_err(), "小的输出缓冲应当报错");
+        assert_eq!(render(prep.params, 64).unwrap().samples_mean, 64.0);
+        let mut no_more = || Ok(None);
+        let err = g.render_shutter(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, adaptive(KernelFilm::new(0)), 64, false, &mut vec![], Some(&mut no_more)).err().expect("与快门一起开应当报错");
+        assert!(err.to_string().contains("快门"), "{err}");
     }
 
     /// 北冥：光路通道的读出照 Cycles 的 safe_divide_even_color：颜色是 0 的分量用别的分量补成灰，三个都是 0 时是 0。
@@ -3727,7 +4087,7 @@ mod tests {
                 let vol_only = KernelVariant::new(hwrt, k, F_VOL_HOMO);
                 let all_features = KernelVariant::new(hwrt, k, F_SOURCE);
                 // （北冥：要辅助层的变体多一个入口 AUX_ENTRY，两个后端把每个入口都生成一遍。）
-                for v in [plain, vol_only, KernelVariant { uniform_tables: true, ..all_features }, KernelVariant { whole_tables: true, ..all_features }, KernelVariant { guard: Some(1 << 16), ..all_features }, KernelVariant { merged: true, ..plain }, KernelVariant { merged: true, guard: Some(1 << 16), ..all_features }, KernelVariant { aux: true, ..plain }, KernelVariant { aux: true, merged: true, guard: Some(1 << 16), ..all_features }, KernelVariant { aux: true, pixel_filter: true, sample_clamp: true, ..all_features }, KernelVariant { aux: true, light_passes: true, ..plain }, KernelVariant { aux: true, light_passes: true, pixel_filter: true, sample_clamp: true, ..all_features }] {
+                for v in [plain, vol_only, KernelVariant { uniform_tables: true, ..all_features }, KernelVariant { whole_tables: true, ..all_features }, KernelVariant { guard: Some(1 << 16), ..all_features }, KernelVariant { merged: true, ..plain }, KernelVariant { merged: true, guard: Some(1 << 16), ..all_features }, KernelVariant { aux: true, ..plain }, KernelVariant { aux: true, merged: true, guard: Some(1 << 16), ..all_features }, KernelVariant { aux: true, pixel_filter: true, sample_clamp: true, ..all_features }, KernelVariant { aux: true, light_passes: true, ..plain }, KernelVariant { aux: true, light_passes: true, pixel_filter: true, sample_clamp: true, ..all_features }, KernelVariant { aux: true, light_passes: true, pixel_filter: true, sample_clamp: true, adaptive_sampling: true, ..all_features }, KernelVariant { aux: true, light_passes: true, caustics_reflective_off: true, caustics_refractive_off: true, ..all_features }] {
                     // （合并布局是浏览器的，那里没有硬件求交。）
                     if v.merged && v.hwrt {
                         continue;
@@ -3738,8 +4098,9 @@ mod tests {
             }
         }
         // （北冥：成像一路的两个开关 pixel_filter、sample_clamp 与 aux 一起开的一种，软件、硬件求交各一；光路通道 light_passes 与 aux
-        // 一起开的两种，软件、硬件求交各一；另含纯均质体积单变体。）
-        assert_eq!(n, 8 * 12 + 8 * 9);
+        // 一起开的两种，软件、硬件求交各一；另含纯均质体积单变体；自适应采样与上面几个开关、全部特性一起开的一种，软件、硬件求交各一；
+        // 两个关焦散的开关与辅助层、光路通道、全部特性一起开的一种，软件、硬件求交各一。）
+        assert_eq!(n, 8 * 14 + 8 * 11);
         let bad = "struct S { a: vec3<f32>, b: f32 };\nfn half(p: ptr<function, vec3<f32>>) { *p = *p * 0.5; }\n@group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>>;\n@compute @workgroup_size(1) fn main() {\n    var s = S();\n    s.a = vec3<f32>(1.0);\n    half(&s.a);\n    out[0] = vec4<f32>(s.a, s.b);\n}\n";
         naga_valid(bad);
         let crash = std::panic::catch_unwind(|| codegen_valid(bad)).expect_err("成员指针当实参：SPIR-V 后端现在生成得出来了");
@@ -4923,7 +5284,7 @@ mod tests {
             flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         });
-        tlas[0] = Some(wgpu::TlasInstance::new(&blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], 0, 0xff));
+        tlas[0] = Some(wgpu::TlasInstance::new(&blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], 0, 0xff, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
         let entry = wgpu::BlasBuildEntry {
             blas: &blas,
             geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {

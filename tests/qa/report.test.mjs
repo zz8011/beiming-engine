@@ -20,7 +20,7 @@ after(cleanup);
 let dir;
 before(() => { dir = tmp(); });
 
-const SUBS = ['delivery', 'visual', 'texts', 'sync', 'report', 'profiles', 'validate'];
+const SUBS = ['delivery', 'visual', 'texts', 'sync', 'layer-a', 'sweep', 'projection', 'report', 'profiles', 'validate'];
 
 test('--help：每个子命令 exit 0、用法打到 stdout、不写任何文件', () => {
   const before0 = fs.readdirSync(dir);

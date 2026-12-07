@@ -465,6 +465,153 @@ print('RESULT:' + json.dumps({
   }
 });
 
+test('导出器：胶片透明（Film > Transparent）时背景对相机不可见：常量世界与要烘焙的世界都照这一条写 visibleToCamera，多帧之间这一条变了要拒收，相机看得见的矩形灯要拒收；关着焦散时写进 integrator；世界的分灯组写进 world.group', { skip: SKIP_BLENDER, timeout: 120000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'beiming-wenv-film-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const py = `
+import contextlib, importlib.util, json, math, pathlib, bpy
+
+spec = importlib.util.spec_from_file_location('export_pack', ${JSON.stringify(EXPORT_PACK_PY)})
+ep = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ep)
+root = pathlib.Path(${JSON.stringify(root)})
+
+@contextlib.contextmanager
+def noop_pose(_frame):
+    yield
+
+def build(procedural, transparent):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=0.5)
+    bpy.context.active_object.name = 'ball'
+    cam = bpy.data.objects.new('cam', bpy.data.cameras.new('cam'))
+    cam.location = (0, -3.0, 0.3)
+    cam.rotation_euler = (math.radians(84), 0, 0)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    world = bpy.data.worlds.new('w')
+    world.use_nodes = True
+    nt = world.node_tree
+    bg = next(n for n in nt.nodes if n.type == 'BACKGROUND')
+    bg.inputs['Color'].default_value = (0.2, 0.3, 0.4, 1.0)
+    if procedural:
+        tc = nt.nodes.new('ShaderNodeTexCoord')
+        sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+        nt.links.new(tc.outputs['Generated'], sep.inputs['Vector'])
+        nt.links.new(sep.outputs['Z'], bg.inputs['Strength'])
+    world.cycles_visibility.camera = True
+    scene.world = world
+    scene.render.film_transparent = transparent
+    return scene
+
+def export(scene, tag, frames, pose):
+    ep.export_scene_pack(scene, [{'name': 'ball', 'class': 'part', 'id': 1, '_roots': ['ball']}], {
+        'outDir': str(root / tag), 'frames': frames, 'packId': f'pack:film-{tag}@1', 'sourceSha256': '0' * 64, 'label': tag, 'worldEnvSize': [64, 32],
+    }, pose)
+
+seen = {}
+for procedural in (False, True):
+    for transparent in (False, True):
+        tag = f"{'proc' if procedural else 'const'}-{'film' if transparent else 'opaque'}"
+        export(build(procedural, transparent), tag, [1], noop_pose)
+        seen[tag] = json.loads((root / tag / 'pack.json').read_text())['world']['visibleToCamera']
+
+# 多帧：第 2 帧胶片改成透明，背景对相机从可见变成不可见，静态的 world 表示不了，要拒收
+@contextlib.contextmanager
+def film_on_second(frame):
+    bpy.context.scene.render.film_transparent = frame == 2
+    yield
+
+flip = {}
+for procedural in (False, True):
+    tag = f"{'proc' if procedural else 'const'}-flip"
+    try:
+        export(build(procedural, False), tag, [1, 2], film_on_second)
+        flip[tag] = None
+    except Exception as e:
+        flip[tag] = str(e)
+print('FLIP ' + json.dumps(flip, sort_keys=True, ensure_ascii=False))
+
+# 胶片透明时相机看得见的矩形灯：核心的透明底不画直视的灯（Cycles 画），要拒收；灯对相机不可见时照常导出
+lamp = {}
+for camera_visible in (True, False):
+    scene = build(False, True)
+    data = bpy.data.lights.new('rect', 'AREA')
+    data.shape = 'RECTANGLE'
+    data.size, data.size_y = 0.4, 0.2
+    obj = bpy.data.objects.new('rect', data)
+    obj.location = (0, -1.0, 0.3)
+    obj.visible_camera = camera_visible
+    scene.collection.objects.link(obj)
+    tag = f"lamp-{'seen' if camera_visible else 'hidden'}"
+    try:
+        export(scene, tag, [1], noop_pose)
+        lamp[tag] = None
+    except Exception as e:
+        lamp[tag] = f"{getattr(e, 'code', '')}: {e}"
+print('LAMP ' + json.dumps(lamp, sort_keys=True, ensure_ascii=False))
+
+# Cycles 的反射焦散、折射焦散关着时写进 integrator；两样都开着（缺省）不写
+caus = {}
+for refl, refr in ((True, True), (False, True), (True, False), (False, False)):
+    scene = build(False, False)
+    scene.cycles.caustics_reflective = refl
+    scene.cycles.caustics_refractive = refr
+    tag = f"caus-{int(refl)}{int(refr)}"
+    export(scene, tag, [1], noop_pose)
+    caus[tag] = json.loads((root / tag / 'pack.json').read_text()).get('integrator')
+# 反射焦散打关键帧：第 1 帧开、第 20 帧关，停在第 1 帧。只导第 20 帧要照第 20 帧写；导第 1、20 帧时两帧不一样，场景包只有一份，要拒收
+scene = build(False, False)
+scene.cycles.caustics_reflective = True
+scene.cycles.keyframe_insert('caustics_reflective', frame=1)
+scene.cycles.caustics_reflective = False
+scene.cycles.keyframe_insert('caustics_reflective', frame=20)
+scene.frame_set(1)
+@contextlib.contextmanager
+def at(frame):
+    scene.frame_set(frame)
+    yield
+    scene.frame_set(1)
+export(scene, 'caus-key20', [20], at)
+caus['caus-key20'] = json.loads((root / 'caus-key20' / 'pack.json').read_text()).get('integrator')
+try:
+    export(scene, 'caus-key1-20', [1, 20], at)
+    caus['caus-key1-20'] = None
+except Exception as e:
+    caus['caus-key1-20'] = str(e)
+print('CAUS ' + json.dumps(caus, sort_keys=True, ensure_ascii=False))
+# 世界的分灯组（World 的 lightgroup）：空的不写 world.group；非空、且在视图层灯组表里的写上，不合组名写法的照灯名那样改写；
+# 不在表里的（第 3 个）不写，Cycles 也当它没进组；常量世界与要烘焙的世界一样
+grp = {}
+for procedural in (False, True):
+    for k, name in enumerate(('', 'world', 'Sky Dome', 'ghost')):
+        scene = build(procedural, False)
+        for known in ('world', 'Sky Dome'):
+            scene.view_layers[0].lightgroups.add(name=known)
+        scene.world.lightgroup = name
+        tag = f"grp-{'proc' if procedural else 'const'}-{k}"
+        export(scene, tag, [1], noop_pose)
+        grp[tag] = json.loads((root / tag / 'pack.json').read_text())['world'].get('group')
+print('GRP ' + json.dumps(grp, sort_keys=True))
+print('SEEN ' + json.dumps(seen, sort_keys=True))
+`;
+  const stdout = runBlender(py);
+  const seen = JSON.parse(stdout.split('\n').find((l) => l.startsWith('SEEN ')).slice(5));
+  assert.deepEqual(seen, { 'const-film': false, 'const-opaque': true, 'proc-film': false, 'proc-opaque': true });
+  const flip = JSON.parse(stdout.split('\n').find((l) => l.startsWith('FLIP ')).slice(5));
+  for (const tag of ['const-flip', 'proc-flip']) assert.match(flip[tag] ?? '没拒收', /第 2 帧世界或可见灯集合变化/, tag);
+  const lamp = JSON.parse(stdout.split('\n').find((l) => l.startsWith('LAMP ')).slice(5));
+  assert.match(lamp['lamp-seen'] ?? '没拒收', /contract\.unsupported-input.*相机看得见的矩形灯.*rect/);
+  assert.equal(lamp['lamp-hidden'], null);
+  const caus = JSON.parse(stdout.split('\n').find((l) => l.startsWith('CAUS ')).slice(5));
+  assert.match(caus['caus-key1-20'] ?? '没拒收', /第 20 帧关焦散的设置变化/);
+  const grp = JSON.parse(stdout.split('\n').find((l) => l.startsWith('GRP ')).slice(4));
+  assert.deepEqual(grp, { 'grp-const-0': null, 'grp-const-1': 'world', 'grp-const-2': 'sky-dome', 'grp-const-3': null, 'grp-proc-0': null, 'grp-proc-1': 'world', 'grp-proc-2': 'sky-dome', 'grp-proc-3': null });
+  delete caus['caus-key1-20'];
+  assert.deepEqual(caus, { 'caus-11': null, 'caus-01': { causticsReflective: false }, 'caus-10': { causticsRefractive: false }, 'caus-00': { causticsReflective: false, causticsRefractive: false }, 'caus-key20': { causticsReflective: false } });
+});
+
 test('方向性程序化世界：16 种子 Cycles v5.2.3 实渲对拍（visibleToCamera 真/假）与负对照（90° 旋转/错乘强度必挂）', { skip: SKIP_BLENDER, timeout: 180000 }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'beiming-wenv-parity-'));
   t.after(() => rm(root, { recursive: true, force: true }));

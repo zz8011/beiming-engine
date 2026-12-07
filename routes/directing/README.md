@@ -31,12 +31,12 @@
 
 1. **状态三分离**：已输出、技术检查通过、用户认可分开记录。`cases/catalog.json` 的 historical-render 只表示出过片；rejected 的三件只当反例，不作任何正面依据（`docs/TRACKS.md:57`；`AGENTS.md:58`）。
 2. **看片分两层，不能互相代替**：agent 做"代理审片"（帧条、切点邻帧、逐帧变化曲线、声画对齐图、读字与安全区检查），结论只能写"代理检查通过"；全速带声的完整观看由用户或指定审片人做，记下审片人、日期和原话，agent 不替人勾选（`AGENTS.md:38`"技术检查通过不能替代观看整片"；`docs/routes/validation-and-rtx.md:324` 第 8 节"全片与声音"一行）。做法见 DIRECTING 步骤 10。
-3. **不把规划草案报告成已有能力**：本规范的 style-lock、作品工程描述、动态预演开关、各种检查脚本均处于规划草案阶段（见对应只读占位卡，尚未接入渲染）；阐述模板的示例也只许用已有能力，需新写的写明"需新写"。
+3. **不把规划草案报告成已有能力**：交付前机器 QA 门与感知观测已落地于 [`tools/qa/cli.mjs`](../../tools/qa/cli.mjs)（`npm run qa -- report`）与 [`beiming/observe/index.mjs`](../../beiming/observe/index.mjs)；本规范中的 style-lock、`PRODUCTION-SPEC` 扩展校验、动态预演开关及卡片库中仍标为 `read` 的条目标本仍处于规划草案或待晋升状态（见对应只读占位卡），不得写成已有渲染/校验 API；阐述模板的示例也只许用已有能力，需新写的写明"需新写"。
 4. **借来的要标出处**：C 路线历史作品的技法和部分代码来自风格库甲的示例；借用前查 [SOURCES.md §3](SOURCES.md)，沿用代码时保留原版权与许可声明（`THIRD-PARTY.md:36`）。
 
 ## 检查工具
 
-`tools/check_directing_docs.py`（本规范随附，入库后放在仓库 `tools/` 下）检查禁用名、第三方库名是否只出现在出处段、是否残留本机绝对路径，并带自测：
+`tools/check_directing_docs.py`（本规范随附，入库后放在仓库 `tools/` 下）检查禁用名、第三方库名是否只出现在出处段、是否残留本机绝对路径以及 `beiming/cards/.../card.json` 链接的过期占位状态一致性，并带自测：
 
 ```sh
 python3 tools/check_directing_docs.py --self-test

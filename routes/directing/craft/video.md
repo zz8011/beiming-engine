@@ -15,9 +15,9 @@
 3. **最大的一代画质损失在截图格式。**【仓库实证】逐帧 JPEG q95（4:2:0）对无损帧只有 37.7–40.4 dB；母带累计三代有损（JPEG → crf 14 → crf 19），网页版四代。无损截图可以做到每帧约 80 ms（JPEG 约 45 ms），像素与普通 PNG 完全一致。
 4. **成片响度是 −14.9 LUFS，不是 −14。**【仓库实证】混音本身已经是 −14.1 LUFS / −1.7 dBTP；封装时 loudnorm 第一遍对这条 10 秒声轨测成 −13.18 LUFS（文件末尾测量偏差），线性第二遍于是把整片多压了约 0.9 dB。
 5. **网页版 H.264 Level 5.0、没有固定关键帧间隔。**【仓库实证】`slow` 预设 5 个参考帧 × 1040 高触发 Level 5.0；GOP 只靠场景切点。
-6. **质量门大多只"打印"不"判定"。** 帧数/尺寸只打印（`build.sh:44`），响度只打印（`engine/render/mux.sh:27`）；黑场、静帧、色彩标签、最终响度阈值、文字可读性都仅有占位卡（黑场检测、缩小模糊后检测静帧、色彩标签、核对交付帧数、核对输出尺寸、封装后 AAC 的响度核验、核对文字可读时长，均只读过，尚未接入渲染），尚未接入自动检查。颗粒逐帧变化会让 `freezedetect` 对卡帧失明（已实测），需要"缩小 + 模糊"的代理再检。
+6. **基线旧管线只"打印"不"判定"，统一质量门现已在 `tools/qa/` 落地。** 原 `3b97946` 样片脚本 `build.sh:44`（帧数/尺寸）与 `engine/render/mux.sh:27`（响度）只打印不阻断；目前项目统一通过 `node tools/qa/cli.mjs report`（[docs/quality/QA-GATE.md](../../../docs/quality/QA-GATE.md)）完成硬门判定，已覆盖 `delivery.*`、`visual.*`、`texts.*`、`plates.*` 与 `sync.events`（卡片库中对应条目黑场检测、缩小模糊后检测静帧、色彩标签、核对交付帧数、核对输出尺寸、封装后 AAC 的响度核验、核对文字可读时长仍仅保留为只读占位卡）。注意如用独立 ffmpeg `freezedetect`，颗粒逐帧变化仍会让其对卡帧失明，需沿用"缩小 + 模糊"代理流（`visual.freeze` 已在降采样分析流上计算 16 列分块平均绝对差）。
 7. **失败清理不完整。**【仓库实证】探测页失败、缺 ffmpeg 时输出目录留下 `.segs-*`；渲染中途收到 SIGTERM，node 与 ffmpeg 挂住不退出；软件渲染只告警、照常出片；没有重试、没有输出锁。
-8. **优先做的三件事**：① 无损取帧 + 编码时一次性 RGB→BT.709 有限范围并写全四个色彩标签；② 一个交付质检脚本（帧数/时间戳/尺寸/标签/黑场/代理静帧/切点/ebur128/哈希）；③ 渲染器的信号处理与失败清理（C 路线快照里有现成的 MIT 实现可参照，移植须保留署名）。
+8. **优先做的三件事**：① 无损取帧 + 编码时一次性 RGB→BT.709 有限范围并写全四个色彩标签；② 统一交付质检（现已落地于 `tools/qa/cli.mjs`，新片统一走 `npm run qa -- report` 核对帧数/时间戳/尺寸/标签/黑场/静帧/切点/ebur128/文字/底板/声画同步/哈希）；③ 渲染器的信号处理与失败清理（C 路线快照里有现成的 MIT 实现可参照，移植须保留署名）。
 
 ---
 
@@ -311,17 +311,19 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 
 ## 6. 质量门
 
-| 检查 | A 现状 | B 现状 | C 快照 | 本次在 A 成片上实跑 | 缺口 |
+> 现行统一门禁：新片与交付统一运行 `node tools/qa/cli.mjs report <成片>`（`tools/qa/checks/{delivery,visual,texts,plates,sync}.mjs` 已落地实现）；下表保留对 `3b97946` 原样片脚本的逐行实测及卡片库待晋升条目的对应关系。
+
+| 检查 | A 现状（`3b97946` 样片） | B 现状 | C 快照 | 本次在 A 成片上实跑 | 现行 QA / 缺口 |
 |---|---|---|---|---|---|
-| 帧数 / 时长 / 尺寸 / 帧率 | `build.sh:44` 完整解码计数，**只打印** | `render.mjs:68` 断言 1920×1040、24/1、240 帧、AAC、时长误差 ≤0.05 秒 | — | 240 帧，24/1，时间戳均匀 | A 需要断言 |
-| 完整解码 | 同上 | 同上 | — | 计数即完整解码 | 手册模板有 `-xerror` 解码（`validation-and-rtx.md:263-283`），占位卡（只读过，尚未接入渲染）脚本 |
-| 色彩标签 | 无 | 无 | 有 BT.709 开关（`$甲/core/render/mux.sh:23,80-85`） | pc / bt470bg / 未标 | 占位卡（只读过，尚未接入渲染） |
-| 黑场 | 无 | 记录里写明需另行检查（`render.mjs:70`） | 工艺说明建议做（`$甲/TECHNIQUE.md:128`，§8） | 手册参数 `d=0.08:pix_th=0.02` 未检出 | 占位卡（只读过，尚未接入渲染） |
-| 静帧 | 无 | 同上 | — | `n=-50dB:d=0.75` 未检出；放宽到 `-40dB:0.25` 也未检出 | **颗粒让检测失明**，见下 |
-| 切点核对 | 无 | — | — | `scene>0.25` 检出 3.0 秒、5.0 秒两处（分数 0.456），与镜头表一致（`src/main.js:40`） | 占位卡（只读过，尚未接入渲染） |
-| 响度 | 混音 WAV 有完整自检（`audio/check.py`）；最终文件只打印（`mux.sh:27`） | 准备阶段归一；记录 −14.02 | 封装后偏离 ±1 LU 或峰值高于 −1 dB 时告警（`$甲/core/render/mux.sh:95-98`） | −14.9 LUFS / −2.4 dBTP | A 缺最终文件阈值 |
-| 联系表 | `build.sh:20-21` + `tools/contact_sheet.py` | 历史记录里人工看过 4 fps 联系表 | `core/render/sheet.py` | 21 张样张拼图正常（`<研究工作区>/video-run/contact_sheet.jpg`） | — |
-| 文字可读时长 / 安全区 | 页面提供 `window.TEXTS`（`film.js:49`、`src/hud.js:362`），**没有任何检查器读取** | 原生运行时自带检查（`docs/raea/experiment-qa.json` 的 `raea_check`） | 有可读时长检查（`$甲/core/render/readcheck.mjs:1-9`） | 直接拿快照的检查器跑 A 成片：服务根不同，`/node_modules/three` 返回 404，不能直接用 | 占位卡：核对文字可读时长、检查文字安全区（均只读过，尚未接入渲染） |
+| 帧数 / 时长 / 尺寸 / 帧率 | `build.sh:44` 完整解码计数，**只打印** | `render.mjs:68` 断言 1920×1040、24/1、240 帧、AAC、时长误差 ≤0.05 秒 | — | 240 帧，24/1，时间戳均匀 | `tools/qa/checks/delivery.mjs` 已硬门判定（`delivery.frame-count` / `duration` / `size` / `frame-rate` / `cfr`）；样片旧 `build.sh` 仍仅打印 |
+| 完整解码 | 同上 | 同上 | — | 计数即完整解码 | `delivery.decode` 已用 `-xerror` 完整解码；卡片库独立卡占位卡（只读过，尚未接入渲染） |
+| 色彩标签 | 无 | 无 | 有 BT.709 开关（`$甲/core/render/mux.sh:23,80-85`） | pc / bt470bg / 未标 | `delivery.color`、`delivery.pix-fmt`、`delivery.range-pixels` 已检验标签与采样范围；卡片库独立卡占位卡（只读过，尚未接入渲染） |
+| 黑场 | 无 | 记录里写明需另行检查（`render.mjs:70`） | 工艺说明建议做（`$甲/TECHNIQUE.md:128`，§8） | 手册参数 `d=0.08:pix_th=0.02` 未检出 | `visual.black` 已落地；卡片库独立卡占位卡（只读过，尚未接入渲染） |
+| 静帧 | 无 | 同上 | — | `n=-50dB:d=0.75` 未检出；放宽到 `-40dB:0.25` 也未检出 | **颗粒让 raw `freezedetect` 失明**（见下）；`visual.freeze` 已改用降采样 16 列分块差判定 |
+| 切点核对 | 无 | — | — | `scene>0.25` 检出 3.0 秒、5.0 秒两处（分数 0.456），与镜头表一致（`src/main.js:40`） | `visual.cuts` 已按镜头表 ±1 帧核对；卡片库独立卡占位卡（只读过，尚未接入渲染） |
+| 响度 | 混音 WAV 有完整自检（`audio/check.py`）；最终文件只打印（`mux.sh:27`） | 准备阶段归一；记录 −14.02 | 封装后偏离 ±1 LU 或峰值高于 −1 dB 时告警（`$甲/core/render/mux.sh:95-98`） | −14.9 LUFS / −2.4 dBTP | `delivery.loudness` / `delivery.true-peak` 已对最终文件判定 |
+| 联系表 | `build.sh:20-21` + `tools/contact_sheet.py` | 历史记录里人工看过 4 fps 联系表 | `core/render/sheet.py` | 21 张样张拼图正常（`<研究工作区>/video-run/contact_sheet.jpg`） | `tools/qa/cli.mjs report` 与 `beiming/observe/sheet.mjs` 已自动出 `contact.jpg` |
+| 文字可读时长 / 安全区 | 样片仅提供 `window.TEXTS`（`film.js:49`、`src/hud.js:362`），`build.sh` 未接检查 | 原生运行时自带检查（`docs/raea/experiment-qa.json` 的 `raea_check`） | 有可读时长检查（`$甲/core/render/readcheck.mjs:1-9`） | 直接拿快照的检查器跑 A 成片：服务根不同，`/node_modules/three` 返回 404，不能直接用 | `tools/qa/checks/texts.mjs` 已读 `window.TEXTS` 检查安全区/停留/对比/cmap；卡片库独立卡：核对文字可读时长、检查文字安全区（均只读过，尚未接入渲染） |
 | 软件渲染 | 只告警（`page.mjs:89`） | 渲染前 `nvidia-smi` 占用 >10% 拒跑（`render.mjs:52-53`），这是占用检查，不是软件渲染检查 | 同样只告警；注释写明新版无头浏览器在 macOS 上 `gl` 会回退软件渲染（`$甲/core/render/browser.mjs:3,9-19`） | 见 7.2 | 契约规定任务要求 5090 时软件回退不能算完成（`docs/routes/contracts.md:151`）；自动判失败（占位卡：只读过，尚未接入渲染） |
 | 渲染记录 | 模板 `docs/routes/templates/render-result.json`、校验函数 `engine/production/project.js:371` | `delivery/technical.json` 写 sha256 与 probe | — | — | 渲染器不消费契约（`project.js:10-11`），占位卡（只读过，尚未接入渲染）自动填写 |
 | 人工审片 | 必须看整片（`AGENTS.md:38`）；已输出、技术通过、人工认可是三件事（`docs/TRACKS.md:57`） | 同左 | 交付前清单（`$甲/DIRECTOR.md:113-119`，§11） | 本次只看了联系表，**没有替代整片审看** | — |
@@ -411,7 +413,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 | 15 | 网页版响度再低 0.1 LU、音质二次损失 | AAC→AAC 转码 | ebur128 | 网页版音频从 PCM 母带编码 | 实测 |
 | 16 | 静音或测不出响度时封装失败 | 测量值为 −inf | `mux.sh` 退出码 222 | 识别静音并跳过归一，给出告警 | 实测；C 快照已处理 |
 | 17 | 卡帧了却检测不出 | 颗粒逐帧变化让 `freezedetect` 失明 | 合成卡帧样例 | 缩小 + 模糊代理再检测 | 实测 |
-| 18 | 黑场、漏帧、重复帧没被发现 | 没有交付质检 | `blackdetect`、`-count_frames`、时间戳差 | 第 6 节的质检脚本 | 占位卡：黑场检测、核对交付帧数、核对交付帧时间戳、缩小模糊后检测静帧（均只读过，尚未接入渲染；手册有模板） |
+| 18 | 黑场、漏帧、重复帧没被发现 | 样片 `3b97946` 时期缺少交付质检 | `blackdetect`、`-count_frames`、时间戳差 | 第 6 节与 `tools/qa/cli.mjs`（`delivery.*` / `visual.*` 已落地） | 交付 QA 门已接管；卡片库独立卡仍占位：黑场检测、核对交付帧数、核对交付帧时间戳、缩小模糊后检测静帧（均只读过，尚未接入渲染） |
 | 19 | 出片慢 5–15 倍、像素也不同 | ANGLE 后端不可用，回退 SwiftShader | 渲染器 GPU 字符串 | 默认判失败 | 实测 |
 | 20 | Windows 上建不起 WebGL | ANGLE D3D11 选中核显 | `tools/rtx/gpucheck.mjs` | `BEIMING_ANGLE=vulkan` | 文档已记录 |
 | 21 | 输出目录残留 `.segs-*` | 先建临时目录，失败时 `process.exit` 跳过清理 | `ls -a` 输出目录 | 统一在退出与信号时清理；启动时清残留 | 实测 |
@@ -444,9 +446,9 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 
 - 渲染器断言"页面 fps = 渲染 fps"；页面导出 `window.FPS`。
 - 无损取帧（PNG / CDP 快速 PNG）与一次性 BT.709 有限范围转换、四个色彩标签。
-- 交付质检脚本：帧数、时间戳、尺寸、色彩标签、黑场、代理静帧、切点对镜头表、最终文件响度阈值、sha256。
-- 对最终 AAC 文件的响度判定；封装阶段跳过重复归一，或按 BS.1770 增益归一。
-- 文字可读时长与安全区检查（数据源 `window.TEXTS` 已在页面里）。
+- 交付质检脚本（卡片库独立卡仍只读占位）：统一入口已落地于 `tools/qa/cli.mjs`（帧数、时间戳、尺寸、色彩标签、黑场、降采样分块静帧、切点对镜头表、最终文件响度与真峰值、sha256）；A 路线原 `build.sh` / `mux.sh` 脚本本身未改写调用它。
+- 对最终 AAC 文件的响度判定（`delivery.loudness` / `delivery.true-peak` 已接入 QA 门）；封装阶段仍需避免重复跑 loudnorm（第 5.8 节）。
+- 文字可读时长、安全区与 cmap 缺字检查：`tools/qa/checks/texts.mjs` 已直接读取页面 `window.TEXTS(t)`；卡片库独立条目标为只读占位。
 - 软件渲染判失败；A 路线渲染前的共享机占用检查。
 - SIGTERM 处理、失败时清理编码器与临时目录、输出锁、段级重试、断点续跑、检查点恢复。
 - 渲染器自动填写 RenderResult（契约校验函数已有，但没被渲染器调用）。

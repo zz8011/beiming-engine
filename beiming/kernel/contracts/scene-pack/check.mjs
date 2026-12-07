@@ -18,13 +18,17 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]
 /** 网格的变形表（3.3 deform），带着它是第几个网格 */
 const deforms = (pack) => pack.geometry.meshes.flatMap((m, i) => (m.deform ? [[i, m.deform]] : []));
 
-/** 场景包清单里登记过的 file 字段的值：3.3（含网格的 deform）、3.4、3.6（world.env）、3.8。ext 里的键不算引用 */
+/** 子帧状态表（3.8 frames.shutter）的两张表，没有这一段时是空的 */
+const shutterTables = (pack) => (pack.frames.shutter ? [pack.frames.shutter.instances, pack.frames.shutter.camera] : []);
+
+/** 场景包清单里登记过的 file 字段的值：3.3（含网格的 deform）、3.4、3.6（world.env）、3.8（含 frames.shutter）。ext 里的键不算引用 */
 const fileRefs = (pack) => [
   pack.geometry.file,
   ...deforms(pack).map(([, t]) => t.file),
   pack.instances.file,
   ...(pack.world?.env?.file ? [pack.world.env.file] : []),
   ...['instances', 'camera', 'lights', 'materials'].flatMap((k) => (pack.frames[k] ? [pack.frames[k].file] : [])),
+  ...shutterTables(pack).map((t) => t.file),
 ];
 
 /** 清单里登记表之外的节点名，带上所在的材质 */
@@ -126,6 +130,13 @@ export const checks = {
       if (!sameList(fr[k].shape, w)) out.push(`frames.${k} 的 shape 是 ${JSON.stringify(fr[k].shape)}，必须是 ${JSON.stringify(w)}`);
     }
     if (fr.materials && fr.materials.shape[0] !== fr.count) out.push(`frames.materials 的第一维是 ${fr.materials.shape[0]}，帧数是 ${fr.count}`);
+    const sh = fr.shutter;
+    if (sh) {
+      const m = sh.offsets.length;
+      for (const [k, w] of [['instances', [fr.count, m, n, width(sh.instances)]], ['camera', [fr.count, m, width(sh.camera)]]]) {
+        if (!sameList(sh[k].shape, w)) out.push(`frames.shutter.${k} 的 shape 是 ${JSON.stringify(sh[k].shape)}，必须是 ${JSON.stringify(w)}`);
+      }
+    }
     // 变形表的第二维是几何文件里的顶点数，清单里没有，这里不比
     for (const [i, t] of deforms(pack)) {
       const w = width(t);
@@ -139,7 +150,7 @@ export const checks = {
     if (rows && rows.length !== n) out.push(`解出来的实例表有 ${rows.length} 行，实例数是 ${n}`);
     if (obj.format === 'scene-pack-check/0.1' && obj.files) {
       const bytes = new Map(obj.files.map((f) => [f.path, f.bytes]));
-      for (const t of [ins, fr.instances, fr.camera, fr.lights, fr.materials, ...deforms(pack).map(([, d]) => d)].filter(Boolean)) {
+      for (const t of [ins, fr.instances, fr.camera, fr.lights, fr.materials, ...deforms(pack).map(([, d]) => d), ...shutterTables(pack)].filter(Boolean)) {
         const b = t.shape.reduce((s, v) => s * v, 1) * 4;
         if (bytes.has(t.file) && bytes.get(t.file) !== b) out.push(`${t.file} 是 ${bytes.get(t.file)} 字节，照 shape 必须是 ${b}`);
       }
@@ -216,5 +227,16 @@ export const checks = {
     ...pack.instances.names.flatMap((nm, i) => (ENTITY_NAME.test(nm) ? [] : [`instances.names 第 ${i} 项 ${nm} 不是合法的实体名`])),
     ...pack.lights.flatMap((l) => (l.link ?? []).filter((p) => !ENTITY_TARGET.test(p)).map((p) => `灯 ${l.name} 的链接 ${p} 不是合法的实体名或带通配的实体名`)),
   ]),
+
+  SP20: onPack((pack) => {
+    const sh = pack.frames.shutter;
+    if (!sh) return [];
+    const out = sh.offsets.flatMap((o, j) => [
+      ...(o > -1 && o < 1 && o !== 0 ? [] : [`frames.shutter.offsets 第 ${j} 项是 ${o}，必须在 (−1, 1) 里且不是 0`]),
+      ...(j > 0 && !(o > sh.offsets[j - 1]) ? [`frames.shutter.offsets 第 ${j} 项 ${o} 不大于前一项 ${sh.offsets[j - 1]}，必须严格升序`] : []),
+    ]);
+    for (const [i] of deforms(pack)) out.push(`网格 ${pack.geometry.meshes[i].name} 带 deform，包里不得有 frames.shutter`);
+    return out;
+  }),
 };
 

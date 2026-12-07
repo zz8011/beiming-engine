@@ -1,4 +1,4 @@
-// 北冥引擎 · 屏幕空间手绘墨线：ID 图 + 深度 → 边缘（近的一侧拥有这条线）→ 笔画（圆头笔 + 域扭曲抖动 + 笔压 + 断线）。
+// 北冥引擎 · 屏幕空间手绘墨线：ID 图 + 深度 → 边缘（近的一侧拥有这条线）→ 粗格占位掩码 → 笔画（圆头笔 + 域扭曲抖动 + 笔压 + 断线）。
 // 抖动的种子 = floor(t * boilFps)，同一拍内线不动、换拍整体「沸腾」一次（24 fps 下 boilFps 12 即一拍二）。
 // 写了 boilHold 就按帧：种子 = floor(帧号 / boilHold)，帧号按影片帧率取（engine/core/clock.js），换成 25 / 30 fps 也是每 boilHold 帧一沸。
 //
@@ -79,13 +79,35 @@ void main(){
   gl_FragColor = vec4(strength, hw, gap, 1.);
 }`;
 
+// 粗格占位掩码（D2-1）：边缘图按 2^MASK_SHIFT × 2^MASK_SHIFT 像素分块，每块输出块内最大边缘浓度（0 = 整块无线）。
+// 笔画 pass 先查搜索窗覆盖的掩码块，全空就直接出 0、跳过 (2R+1)² 次全量取数——边缘通常只占画面百分之几，笔画成本因此降一个量级。
+const MASK_SHIFT = 2;
+const MASK_FS = /* glsl */`
+uniform sampler2D tEdge;
+uniform vec2 uRes;
+void main(){
+  ivec2 base = ivec2(gl_FragCoord.xy) << MS;
+  ivec2 mx = ivec2(uRes) - 1;
+  float m = 0.;
+  for (int j = 0; j < (1 << MS); j++) {
+    for (int i = 0; i < (1 << MS); i++) {
+      ivec2 p = base + ivec2(i, j);
+      if (any(lessThan(p, ivec2(0))) || any(greaterThan(p, mx))) continue;
+      m = max(m, texelFetch(tEdge, p, 0).x);
+    }
+  }
+  gl_FragColor = vec4(m, 0., 0., 1.);
+}`;
+
 // 笔画：以边缘像素为圆心画圆头笔，查找坐标做低频域扭曲（抖动）；SR = 搜索半径（编译期常量）
 // 搜索半径要盖住最粗的半线宽（基础 × 物体系数 × 远处系数 × 内部线系数 × 笔压），否则圆头笔被方窗截掉、线变细变方。
 // 上限随分辨率放宽：max(8, ceil(8·k))，最多 16（原生 4K 为 16）；1080 附近仍是 8，现有画面的变体不变。
 const STROKE_FS = /* glsl */`
 ${HASH_NOISE}
 uniform sampler2D tEdge;
+uniform sampler2D tMask;
 uniform vec2 uRes;
+uniform vec2 uMaskRes;   // 掩码图尺寸（块数）
 uniform float uWobble, uWarp, uPressure, uBreakup, uSeed;
 void main(){
   vec2 c = gl_FragCoord.xy;
@@ -100,7 +122,22 @@ void main(){
   // 笔压：沿线粗细起伏（低频噪声，和沸腾同一个种子）
   float pr = uPressure > 0. ? 1. + uPressure * (vnoise(q / (uWarp * .45), sd + 5u) * 2. - 1.) : 1.;
   ivec2 b0 = ivec2(floor(q)), mx = ivec2(uRes) - 1;
+  // 粗格掩码预检：搜索窗每轴恰好跨 2·KH+1 个掩码块（KH 是编译期常量，见 strokeMat：floor(SR/2^MS) + 余数进位），
+  // 全空 ⇒ 窗内每个 texel 都无边缘 ⇒ 直接出 0，跳过下面的全量取数。
+  // 静态循环 → 编译期展开，掩码取数并行发射；clamp 兜图像边框：越界方向钳到边缘块，
+  // 只可能多展开一次全量循环（假阳性、多干活），不会漏掉任何非空块。
+  ivec2 mres = ivec2(uMaskRes) - 1;
+  ivec2 b0m = b0 >> MS;
+  float hit = 0.;
+  for (int dy = -KH; dy <= KH; dy++) {
+    for (int dx = -KH; dx <= KH; dx++) {
+      hit = max(hit, texelFetch(tMask, clamp(b0m + ivec2(dx, dy), ivec2(0), mres), 0).x);
+    }
+  }
+  if (hit <= 0.) { gl_FragColor = vec4(0., 0., 0., 1.); return; }
   float cov = 0.;
+  // 单循环、与基线逐字一致（含逐 texel 边界检查）：所有像素共用同一循环体，
+  // ANGLE 对同一段源码生成同一套 FP 代码（FMA 收缩 / 展开顺序），cov 计算逐位相同。
   for (int j = -SR; j <= SR; j++) {
     for (int i = -SR; i <= SR; i++) {
       ivec2 e = b0 + ivec2(i, j);
@@ -118,9 +155,14 @@ void main(){
 export function createInk(fx) {
   const edgeMat = fx.material(EDGE_FS, { ...fogUniforms(), tId: { value: null }, tDepth: { value: null }, uRes: { value: new THREE.Vector2() }, uNear: { value: .1 }, uFar: { value: 100 }, uOrtho: { value: 0 },
     uHalfW: { value: 2 }, uDepthThr: { value: .03 }, uInner: { value: .6 }, uSil: { value: .12 }, uOpacity: { value: 1 }, uFogFade: { value: 1 }, uWD: { value: new THREE.Vector3() } });
+  const maskMat = fx.material(MASK_FS, { tEdge: { value: null }, uRes: { value: new THREE.Vector2() } }, { MS: MASK_SHIFT });
+  let maskRT = null;              // 首渲时按边缘图尺寸懒创建，尺寸变了重建
   const strokeMats = new Map();   // 搜索半径是编译期常量，按需要编译几个变体
   const strokeMat = R => {
-    if (!strokeMats.has(R)) strokeMats.set(R, fx.material(STROKE_FS, { tEdge: { value: null }, uRes: { value: new THREE.Vector2() }, uWobble: { value: 1 }, uWarp: { value: 60 }, uPressure: { value: 0 }, uBreakup: { value: 0 }, uSeed: { value: 0 } }, { SR: R }));
+    // KH = 搜索窗每轴跨的掩码块数一半：floor(SR/2^MS) 加上余数进位（窗宽 2·SR+1 texel，块宽 2^MS texel）
+    const B = 1 << MASK_SHIFT;
+    const KH = Math.floor(R / B) + (R % B > 0 ? 1 : 0);
+    if (!strokeMats.has(R)) strokeMats.set(R, fx.material(STROKE_FS, { tEdge: { value: null }, tMask: { value: null }, uRes: { value: new THREE.Vector2() }, uMaskRes: { value: new THREE.Vector2() }, uWobble: { value: 1 }, uWarp: { value: 60 }, uPressure: { value: 0 }, uBreakup: { value: 0 }, uSeed: { value: 0 } }, { SR: R, MS: MASK_SHIFT, KH }));
     return strokeMats.get(R);
   };
 
@@ -134,10 +176,19 @@ export function createInk(fx) {
     e.uOpacity.value = p.opacity; e.uFogFade.value = fog ? p.fogFade : 0; e.uWD.value.set(p.near, p.far, p.farScale);
     setFog(e, fog, camera, fogColor);
     fx.draw(edgeMat, edge);
+    const MW = Math.ceil(LW / (1 << MASK_SHIFT)), MH = Math.ceil(LH / (1 << MASK_SHIFT));
+    if (!maskRT || maskRT.width !== MW || maskRT.height !== MH) {
+      maskRT?.dispose();
+      maskRT = new THREE.WebGLRenderTarget(MW, MH, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    }
+    const mk = maskMat.uniforms;
+    mk.tEdge.value = edge.texture; mk.uRes.value.set(LW, LH);
+    fx.draw(maskMat, maskRT);
     const widest = hw * maxWidth * Math.max(1, p.farScale ?? 1) * Math.max(1, p.inner ?? 1) * (1 + Math.max(0, p.pressure ?? 0));
     const R = Math.min(Math.max(8, Math.min(16, Math.ceil(8 * k))), Math.max(2, Math.ceil(widest + 1)));
     const sm = strokeMat(R), s = sm.uniforms;
     s.tEdge.value = edge.texture; s.uRes.value.set(LW, LH);
+    s.tMask.value = maskRT.texture; s.uMaskRes.value.set(MW, MH);
     s.uWobble.value = p.wobble * k * ss; s.uWarp.value = p.warp * k * ss; s.uPressure.value = p.pressure; s.uBreakup.value = p.breakup;
     s.uSeed.value = boilSeed(t, p, fps);
     fx.draw(sm, line);
@@ -145,6 +196,6 @@ export function createInk(fx) {
 
   return {
     render,
-    dispose() { edgeMat.dispose(); for (const m of strokeMats.values()) m.dispose(); },
+    dispose() { edgeMat.dispose(); maskMat.dispose(); maskRT?.dispose(); for (const m of strokeMats.values()) m.dispose(); },
   };
 }

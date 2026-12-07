@@ -1,6 +1,6 @@
 # 授权与权利登记册
 
-> 本页由 `node tools/compliance/rights-inventory.mjs --write` 从 [register.json](register.json) 与 `cases/catalog.json` 生成，**不要手改**：改登记内容请改 register.json，再重新生成；`--check` 核对本页是否过期（规范检查 `comp.rights-register` 也会查）。登记日期：2026-11-18。
+> 本页由 `node tools/compliance/rights-inventory.mjs --write` 从 [register.json](register.json) 与 `cases/catalog.json` 生成，**不要手改**：改登记内容请改 register.json，再重新生成；`--check` 核对本页是否过期（规范检查 `comp.rights-register` 也会查）。登记日期：2026-12-07。
 
 ## 登记口径
 
@@ -34,6 +34,7 @@
 | R17 | 核心帧源 OIDN 档的运行时库：Intel Open Image Denoise 2.5.0 与 2.3.3、oneTBB 与 oidn crate（库取本机 Blender 自带的那一份，不入仓、不分发） | Intel Corporation（Open Image Denoise 与 oneTBB 的版权人）；Will Usher（oidn crate 的版权人） | 同权利方（OIDN 与 oneTBB 按 Apache-2.0，oidn crate 按 MIT 公开开源许可） | Apache-2.0（OIDN、oneTBB）：允许商业与非商业使用、复制、修改与分发，分发时须随附许可全文与 NOTICE、标明改动；MIT（oidn crate）：允许商业与非商业使用、复制、修改与分发，须保留版权与许可声明 | 公开开源许可，无期限 | 公开许可，以 Blender 安装里的第三方许可说明、oidn crate 包内 LICENSE.md 与仓库 LICENSES/Apache-2.0.txt、LICENSES/MIT.txt 为准 | 公开许可，按许可义务使用 | — |
 | R18 | 概念种子表：ccore/ThreeJS-3D-Scenes-v2 的 400 条提示词节选 | CCORE（数据集发布者） | 同权利方（公开许可） | MIT：可复制、修改、再分发，需保留版权与许可声明；数据集卡写明「在发布者持有权利的范围内」，发布者对提示词内容的权利链未独立核实 | 公开许可，无期限 | beiming/bench/seeds/ccore-concepts/LICENSE-upstream.txt；固定版本 Hugging Face 提交 370b2cf95727666a3ac570f7fdb3f63f4552d382 | 公开许可，按许可义务使用 | — |
 | R19 | Blender 自带的 AgX 色彩配置：config.ocio 与 AgX 的两张三维表（交付链的 agx-mhc 算子链取本机 Blender 安装里的那一份，不入仓、不分发） | 待补 | 待补 | 待补 | 待补 | 待补（要找到 config.ocio 文件头所指的 ocio-license.txt 或配置的上游许可原文） | 授权状态待用户确认 | — |
+| R20 | 外置网格整备工具（B 路线 cond 调用，不随仓库分发，实验阶段） | 工具源码所附 LICENSE 载明的版权人（Copyright (c) 2024-2026 beiming） | 同权利方（按 beiming-hull 源码可见许可） | beiming-hull Source Available License（自定义许可，不是 MIT / Apache）：允许任何用途的使用；完整源码必须按本许可提供，不得改用与之冲突的许可标识；再分发源码要保留版权声明，分发二进制要在随附材料里复现版权声明；改动过的版本要显著标明并保持本许可 | 永久、全球、非独占、免版税（许可第 1 条） | 工具源码所附的 LICENSE（随工具源码，没有公开发行，也不在本仓库） | 用户声明已获授权，书面证据待补 | — |
 
 ## R01 上海美术电影制片厂（上美影）相关 IP：IP 图、剧照与据此制作的发布会动画
 
@@ -537,6 +538,23 @@
 - **agent 规则**：只用 view-chain-lock.json 钉住的那一份，sha256 对不上就停，不换配置、不改清单；不把算子文件拷进仓库；要对外分发算子文件或配置先问用户
 - **对外分发点**：不随 git 仓库分发：取本机 Blender 安装自带的那一份，派生物放在被忽略的 out/ 或服务的数据目录下
 - **仓库主体里的相关文件**：`beiming/comp/lut/view-chain-lock.json`、`beiming/comp/lut/view-chain.mjs`、`beiming/comp/lut/bake_agx.py`、`beiming/comp/lut/bake-agx.mjs`
+
+## R20 外置网格整备工具（B 路线 cond 调用，不随仓库分发，实验阶段）
+
+- **权利方**：工具源码所附 LICENSE 载明的版权人（Copyright (c) 2024-2026 beiming）（依据：工具源码根目录的 LICENSE（标题 beiming-hull Source Available License）；THIRD-PARTY.md 第 1 节）
+- **授权方**：同权利方（按 beiming-hull 源码可见许可）
+- **授权范围**：beiming-hull Source Available License（自定义许可，不是 MIT / Apache）：允许任何用途的使用；完整源码必须按本许可提供，不得改用与之冲突的许可标识；再分发源码要保留版权声明，分发二进制要在随附材料里复现版权声明；改动过的版本要显著标明并保持本许可
+- **期限**：永久、全球、非独占、免版税（许可第 1 条）
+- **书面证据存放位置**：工具源码所附的 LICENSE（随工具源码，没有公开发行，也不在本仓库）
+- **状态**：用户声明已获授权，书面证据待补；许可原文不公开、也不在本仓库，这里的权利方、范围与期限按使用方的说明登记（issue #517 第 5 节）。仓库只有自有的调用代码与锁定记录，不含它的源码、二进制与 .wasm；实验阶段，尚未用于任何交付作品
+- **证据位置**：
+  - docs/rights/cond-cli-boundary.md（允许与禁止、固定版本、要留意的事）
+  - engine/native/cond-cli.lock.json（版本、来源提交、实测到哪一步）
+  - THIRD-PARTY.md 第 1 节
+- **义务与做法**：不复制或改写其源码进本仓库（本仓库的文件默认按 MIT 标注，与它「源码保持原许可」的要求冲突）、不把二进制或 .wasm 放进仓库、不随仓库分发；升级版本前重读新版本的 LICENSE，并在同一提交里更新锁文件与 cond-cli-boundary.md
+- **agent 规则**：只写调用它命令行的自有代码；我方命名一律用 cond，不用上游名；engine/form 下净室重写的同类算法只按公开算法写，不看它的源码；有人要分发它或要复制它的代码，先问用户
+- **对外分发点**：不分发（每台机器从取得许可的源码自行构建，用 BNE_COND_BIN 指向）
+- **仓库主体里的相关文件**：`engine/native/cond-cli.mjs`、`engine/native/cond-cli.lock.json`
 
 ## AI 生成内容的标识（D11）
 

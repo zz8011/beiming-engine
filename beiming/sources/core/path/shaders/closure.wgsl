@@ -193,6 +193,8 @@ fn bsdf_eval(c: Closure, wi: vec3<f32>, wo: vec3<f32>) -> ClosureEval {
 // 闭包的法线，这里没有曲线）。返回移植函数的 MicrofacetSample：label 为 LABEL_NONE、或 pdf 为 0 表示没采到
 fn bsdf_sample(c: Closure, Ng: vec3<f32>, wi: vec3<f32>, rand: vec3<f32>) -> MicrofacetSample {
     if (c.kind == CLOSURE_BSDF_DIFFUSE) { return bsdf_diffuse_sample(c.N, Ng, rand.xy); }
+    // 北冥：卡通外观脸接间接光的闭包照漫反射采样（求值在 bsdf_eval 里为 0：外观脸的直接光是分档给的，不再算一遍）
+    @if(toon_closure) if (c.kind == CLOSURE_BSDF_TOON) { return bsdf_diffuse_sample(c.N, Ng, rand.xy); }
     @if(n2_closures) {
         if (c.kind == CLOSURE_BSDF_MICROFACET_GGX_GLASS) {
             return bsdf_microfacet_ggx_sample_glass(c.N, Ng, wi, c.alpha_x, c.ior, c.f0, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, c.energy_scale, rand);

@@ -663,12 +663,12 @@ fn trace_local_closest_sw_and_hw_parity_on_gpu() {
         flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
         update_mode: wgpu::AccelerationStructureUpdateMode::Build,
     });
-    tlas[0] = Some(wgpu::TlasInstance::new(&world_blas, tlas_rows(Mat4::IDENTITY), 0, 0x01));
-    tlas[1] = Some(wgpu::TlasInstance::new(&proc_blas_10, tlas_rows(Mat4::IDENTITY), proc_first, 0x02));
-    tlas[2] = Some(wgpu::TlasInstance::new(&proc_blas_11, tlas_rows(Mat4::IDENTITY), proc_first + 1, 0x02));
-    tlas[3] = Some(wgpu::TlasInstance::new(&pool_blas, tlas_rows(inst_worlds[0]), INSTANCE_BIT | 0, 0x01));
-    tlas[4] = Some(wgpu::TlasInstance::new(&pool_blas, tlas_rows(inst_worlds[1]), INSTANCE_BIT | 1, 0x01));
-    tlas[5] = Some(wgpu::TlasInstance::new(&pool_blas, tlas_rows(inst_worlds[2]), INSTANCE_BIT | 2, 0x01));
+    tlas[0] = Some(wgpu::TlasInstance::new(&world_blas, tlas_rows(Mat4::IDENTITY), 0, 0x01, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+    tlas[1] = Some(wgpu::TlasInstance::new(&proc_blas_10, tlas_rows(Mat4::IDENTITY), proc_first, 0x02, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+    tlas[2] = Some(wgpu::TlasInstance::new(&proc_blas_11, tlas_rows(Mat4::IDENTITY), proc_first + 1, 0x02, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+    tlas[3] = Some(wgpu::TlasInstance::new(&pool_blas, tlas_rows(inst_worlds[0]), INSTANCE_BIT | 0, 0x01, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+    tlas[4] = Some(wgpu::TlasInstance::new(&pool_blas, tlas_rows(inst_worlds[1]), INSTANCE_BIT | 1, 0x01, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+    tlas[5] = Some(wgpu::TlasInstance::new(&pool_blas, tlas_rows(inst_worlds[2]), INSTANCE_BIT | 2, 0x01, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
 
     let world_entry = wgpu::BlasBuildEntry {
         blas: &world_blas,

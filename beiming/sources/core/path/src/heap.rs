@@ -67,15 +67,17 @@ pub enum Table {
     GgxGlassTables,
     /// 北冥：均质体积表（`scene::GpuCyclesVolume`，每项 3 个 vec4），首地址在 `table_first_ext[1].y`（见 `EXT_SLOTS`）。
     CyclesVolumes,
+    /// 北冥：卡通参数表（`scene::GpuToonMaterial`，每个材质一项、每项 6 个 vec4），首地址在 `table_first_ext[1].z`（见 `EXT_SLOTS`）。
+    ToonMaterials,
 }
 
 /// 北冥加的表（`Table` 第 12 张起）各占 `Params::table_first_ext` 的哪一格（0 到 7，`[k / 4][k % 4]`），照 STRUCTURES.md
 /// 的登记表：物体扩展表 `[0].x`，广义 Schlick 的两张表 `[0].z`、`[0].w`，图案节点表 `[0].y`，玻璃能量补偿 4 表 `[1].x`，
-/// 均质体积表 `[1].y`。
-pub const EXT_SLOTS: [usize; 6] = [0, 2, 3, 1, 4, 5];
+/// 均质体积表 `[1].y`，卡通参数表 `[1].z`。
+pub const EXT_SLOTS: [usize; 7] = [0, 2, 3, 1, 4, 5, 6];
 
 impl Section for Table {
-    const COUNT: usize = 18;
+    const COUNT: usize = 19;
     const UNIT: u64 = 16;
     const LABEL: &'static str = "tables";
     fn index(self) -> usize {

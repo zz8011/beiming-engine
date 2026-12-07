@@ -45,7 +45,16 @@ export const CHECKS = {
   'plates.inventory': { group: 'plates', severity: 'soft', title: '找得到作品用的底板；页面型作品能逐帧记到贴图面片的屏幕位置' },
   'plates.straight-fade': { group: 'plates', severity: 'soft', title: '透明底板的直线淡出 / 硬切边没有露在画内（静态找边 + 逐帧投影；遮挡不建模，故为软项）' },
   'plates.density': { group: 'plates', severity: 'hard', title: '画内底板的贴图密度 ≥ 0.6 texel/px（低于 1.0 为软项），按交付分辨率量' },
+  'projection.bleed': { group: 'projection', severity: 'hard', title: '多视角绘制里被判为轮廓溢色、清除掉的观测占比不超过档位上限（逐视角）' },
+  'projection.seam': { group: 'projection', severity: 'soft', title: '贴图接缝两侧的色差不超过同侧色差的档位倍数（接缝边太少不判）' },
+  'projection.coverage': { group: 'projection', severity: 'hard', title: '模型表面已绘制的比例不低于档位下限' },
+  'projection.fidelity': { group: 'projection', severity: 'soft', title: '各视角互相投过去比颜色：能对上的比例够、每个部件的平均差不超过档位上限' },
   'sync.events': { group: 'sync', severity: 'hard', title: '要求有声的事件，起音落在同步容差内（声音晚 0–1 帧、早不超过 0.25 帧）' },
+  'layer-a.contact-islands': { group: 'layer-a', severity: 'hard', title: '每个道具没有悬空的大件：所有大块都连在主体上（细小碎件只提醒）' },
+  'layer-a.self-intersection': { group: 'layer-a', severity: 'hard', title: '每个道具里连成一块的网格没有自己穿过自己（分开的几块之间互相穿插只记录）' },
+  'layer-a.stability': { group: 'layer-a', severity: 'soft', title: '立在地上的道具重心落在底面支撑范围内，放着不会倒' },
+  'layer-a.surface-hygiene': { group: 'layer-a', severity: 'soft', title: '道具表面相邻小面之间的折角不大，看着平顺不起皱（硬棱不算）' },
+  'sweep.hull-clearance': { group: 'sweep', severity: 'soft', title: '运动过程中，没说好要接触的道具外轮廓（凸包）在任何一帧都不互相穿入' },
   'known-issues.open': { group: 'report', severity: 'hard', title: '本作品在已知问题台账里没有未放行的 P0 / P1' },
 };
 

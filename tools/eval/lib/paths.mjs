@@ -2,7 +2,7 @@
 //
 // macOS 与 Windows 的默认文件系统不区分大小写，判断包含关系时按小写比较；
 // /tmp 与 /private/tmp、/var 与 /private/var 这类别名统一按 realpath 归一。
-// 接口：toPosix、canonical、relInside、isInside、expandHome、startsWithPrefix、homeDir
+// 接口：toPosix、canonical、relInside、isInside、expandHome、startsWithPrefix、homeDir、redactLocalPaths
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,4 +68,25 @@ export function startsWithPrefix(rel, prefix) {
   const b = CASE_INSENSITIVE ? prefix.toLowerCase() : prefix;
   if (b.endsWith('/')) return a === b.slice(0, -1) || a.startsWith(b);
   return a === b || a.startsWith(b + '/');
+}
+
+/** 把字符串里的本机路径换成 ~ / <路径>，结果文件要入库，不能带用户名与本机目录。 */
+export function redactLocalPaths(value, home = homeDir()) {
+  const h = toPosix(home).replace(/\/+$/, '');
+  let hits = 0;
+  const fix = s => {
+    let out = toPosix(s);
+    if (h && out.includes(h)) { out = out.split(h).join('~'); hits++; }
+    const before = out;
+    out = out.replace(/[A-Za-z]:\/Users\/[^/\s"'，。；]+/gi, '~').replace(/\/(Users|home)\/[^/\s"'，。；]+/g, '~');
+    if (out !== before) hits++;
+    return out === toPosix(s) ? s : out;
+  };
+  const walkValue = v => {
+    if (typeof v === 'string') return fix(v);
+    if (Array.isArray(v)) return v.map(walkValue);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walkValue(x)]));
+    return v;
+  };
+  return { value: walkValue(value), hits };
 }

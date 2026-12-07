@@ -1,0 +1,2 @@
+- 同步更新 `routes/directing/craft/styles/` 全部 6 篇分册（34 处链接、33 张 `craft-style-*` 技术卡）与 `craft/styles/README.md`，准确反映对应卡片已在 `beiming/cards/` 达到 `reproduced`（含 `data` 求值、`comp` 合成/像素滤镜及自测）的现状，同时保留共享 `engine/` 层待扩展边界，对已有作品画面与混音无影响。
+- 同步 `routes/directing/DIRECTING.md`、`VISUAL-DESIGN.md`、`README.md` 与 `craft/{README,two-five-d,threejs,animation,video}.md` 中已过时的「无检查器 / 无节拍网格 / 无声画对位」描述，指向已落地的 `tools/qa/checks/{delivery,visual,texts,plates,sync}.mjs`、`engine/production/timeline.js`、`engine/core/tempo.js` 与 `beiming/observe/`（卡片库中仍为 `read` 状态的独立占位卡维持如实标注）。

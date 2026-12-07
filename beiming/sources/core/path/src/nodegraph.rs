@@ -1505,18 +1505,30 @@ pub fn kernel_code(graphs: &[(u32, String)]) -> (String, String) {
     if graphs.is_empty() {
         return (String::new(), String::new());
     }
-    let groups = group_graphs(graphs);
-    let (mut functions, mut cases) = (KERNEL_HELPERS.to_string(), String::new());
-    for (k, (slots, body)) in groups.iter().enumerate() {
+    let mut functions = KERNEL_HELPERS.to_string();
+    for (k, (_, body)) in group_graphs(graphs).iter().enumerate() {
         let indented: String = body.lines().map(|l| format!("    {l}\n")).collect();
         functions.push_str(&format!("fn node_graph_{k}(sd: ptr<function, ShadingPoint>, base: ShaderInputs, width: f32) -> ShaderInputs {{\n    var o = base;\n{indented}    return o;\n}}\n"));
-        let list = slots.iter().map(|s| format!("{s}u")).collect::<Vec<_>>().join(", ");
-        cases.push_str(&format!("            case {list}: {{ return node_graph_{k}(sd, r.inputs, width); }}\n"));
     }
-    let dispatch = format!(
+    (functions, graph_dispatch(graphs, |_| true))
+}
+
+/// 北冥：`kernel_code` 的那段分发，只留 `keep` 收下的材质号（函数编号与 `kernel_code` 的一样）；一个都没留下时是空的。
+/// 薄壁玻璃的阴影求值（shader.wgsl `shader_eval_inputs_thin`）拼的是只留同时带薄壁与 Cycles 透射标志的材质的一份：别的材质走不到那里。
+pub fn graph_dispatch(graphs: &[(u32, String)], keep: impl Fn(u32) -> bool) -> String {
+    let mut cases = String::new();
+    for (k, (slots, _)) in group_graphs(graphs).iter().enumerate() {
+        let list = slots.iter().filter(|s| keep(**s)).map(|s| format!("{s}u")).collect::<Vec<_>>().join(", ");
+        if !list.is_empty() {
+            cases.push_str(&format!("            case {list}: {{ return node_graph_{k}(sd, r.inputs, width); }}\n"));
+        }
+    }
+    if cases.is_empty() {
+        return String::new();
+    }
+    format!(
         "    if (!is_proc(h)) {{\n        var graph_attr = tri_attr(h.tri);\n        if (has(F_INST) && h.inst != NO_INST) {{ graph_attr = inst_attr(instance_at(h.inst), graph_attr); }}\n        switch (bitcast<u32>(graph_attr.uv.w)) {{\n{cases}            default: {{}}\n        }}\n    }}\n"
-    );
-    (functions, dispatch)
+    )
 }
 
 /// 按需拼入 `shader.wgsl` 的闭包追加器与薄壁阴影辅助函数：仅当场景的多闭包组合图或精简阴影图实际调用时才编入内核，
@@ -1545,6 +1557,7 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
     var c = Closure();
     c.weight = vec3<f32>(w);
     c.sample_weight = closure_sample_weight(c.weight);
+    @if(caustics_reflective_off && caustics_refractive_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
     if (c.sample_weight > 0.0) {
         c.kind = CLOSURE_BSDF_MICROFACET_GGX_GLASS;
         c.N = valid_reflection_N;
@@ -1556,6 +1569,8 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
         c.exponent = -ior;
         c.reflection_tint = col;
         c.transmission_tint = col;
+        @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.reflection_tint = vec3<f32>(0.0); }
+        @if(caustics_refractive_off) if (caustics_diffuse_ray()) { c.transmission_tint = vec3<f32>(0.0); }
         let gs = bsdf_microfacet_setup_fresnel_generalized_schlick_glass(valid_reflection_N, wi, alpha, c.ior, vec3<f32>(F0_from_ior(ior)), c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, preserve);
         c.f0 = gs.f0;
         c.sample_weight *= average(bsdf_microfacet_estimate_albedo_generalized_schlick(valid_reflection_N, wi, alpha, c.ior, c.f0, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, true, true));
@@ -1590,6 +1605,7 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
     var c = Closure();
     c.weight = max(color_in, vec3<f32>(0.0)) * w;
     c.sample_weight = closure_sample_weight(c.weight);
+    @if(caustics_refractive_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
     if (c.sample_weight > 0.0) {
         c.kind = CLOSURE_BSDF_MICROFACET_GGX_REFRACTION;
         c.N = valid_reflection_N;
@@ -1653,6 +1669,7 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
         var c = Closure();
         c.weight = metallic * weight;
         c.sample_weight = closure_sample_weight(c.weight);
+        @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
         if (c.sample_weight > 0.0 && (*n) < MAX_CLOSURE) {
             c.kind = CLOSURE_BSDF_MICROFACET_GGX;
             c.N = valid_reflection_N;
@@ -1692,7 +1709,8 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
     }
     if (trans_w > 1e-5) {
         if (thin_wall) {
-            let fr = bsdf_thin_glass_fresnel(spec_tint, clamped_base_color, ior, dot(valid_reflection_N, wi));
+            @if(!caustics_reflective_off && !caustics_refractive_off) let fr = bsdf_thin_glass_fresnel(spec_tint, clamped_base_color, ior, dot(valid_reflection_N, wi));
+            @if(caustics_reflective_off || caustics_refractive_off) let fr = caustics_thin_glass_fresnel(spec_tint, clamped_base_color, ior, dot(valid_reflection_N, wi));
             if (!all(fr.reflectance == vec3<f32>(0.0))) {
                 var c = Closure();
                 c.weight = fr.reflectance * trans_w * weight;
@@ -1742,6 +1760,7 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
             var c = Closure();
             c.weight = trans_w * weight;
             c.sample_weight = closure_sample_weight(c.weight);
+            @if(caustics_reflective_off && caustics_refractive_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
             if (c.sample_weight > 0.0 && (*n) < MAX_CLOSURE) {
                 let backfacing = ((*sd).flag & SD_BACKFACING) != 0u;
                 c.kind = CLOSURE_BSDF_MICROFACET_GGX_GLASS;
@@ -1754,6 +1773,8 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
                 c.exponent = -ior;
                 c.reflection_tint = vec3<f32>(1.0);
                 c.transmission_tint = sqrt(clamped_base_color);
+                @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.reflection_tint = vec3<f32>(0.0); }
+                @if(caustics_refractive_off) if (caustics_diffuse_ray()) { c.transmission_tint = vec3<f32>(0.0); }
                 let g = bsdf_microfacet_setup_fresnel_generalized_schlick_glass(valid_reflection_N, wi, alpha, c.ior, vec3<f32>(F0_from_ior(ior)) * spec_tint, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, preserve);
                 c.f0 = g.f0;
                 c.sample_weight *= average(bsdf_microfacet_estimate_albedo_generalized_schlick(valid_reflection_N, wi, alpha, c.ior, c.f0, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, true, true));
@@ -1775,6 +1796,7 @@ pub fn closure_graph_helpers_for(code: &str) -> String {
         var c = Closure();
         c.weight = weight;
         c.sample_weight = closure_sample_weight(c.weight);
+        @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
         if (c.sample_weight > 0.0 && (*n) < MAX_CLOSURE) {
             c.kind = CLOSURE_BSDF_MICROFACET_GGX;
             c.N = valid_reflection_N;

@@ -6,7 +6,7 @@
 
 ## 1. 画风锁定：锁规则，不锁每镜的数值
 
-**原则**【仓库实证】风格版本锁的是规则；允许镜头级调整的字段、范围和理由写进版本记录；换色板、光照公式或后期顺序就建新版本，并重做跨镜头对照（`docs/routes/beiming-style.md:175`）。景别改变笔触半径就是有记录的合法调整（`:128`）。
+**原则**【仓库实证】风格版本锁的是规则；允许镜头级调整的字段、范围和理由写进版本记录；换色板、光照公式或后期顺序就建新版本，并重做跨镜头对照（`docs/routes/beiming-style.md:175`）。景别改变笔触半径就是有记录的合法调整（`:128`）。改风格前先定清核心本质与分界（是什么 / 不是什么，`$甲/styles/_template/STYLE.md §1`），再把调整按「可安全微调 / 改变风格性格 / 核心不变量禁改」三档分流进 `allowedOverrides`、`newVersionWhen` 与 `forbidden`（`$甲/MY-STYLES.md §2`，具体填法见 [templates/STYLE-LOCK.md](templates/STYLE-LOCK.md)）。
 
 **两个反例**（都是 rejected）：九分钟版用源文件哈希锁住原版十秒，政策写"原有色板、3 档材质、后期不改"，实际把全片锁在破晓色里（`cases/source/local-beiming-film-9min/docs/style-lock.json:2-12`；【推断】这是被否的原因之一）；纸上江山 E 组把画风写成导出常量，但只有一套数值、没有版本和允许范围（`cases/source/lab-2026-11-05-e-paper-15s/src/style.js:1-8`）。
 
@@ -40,7 +40,7 @@
 
 **写进阐述的色值要注明来源**：`style-17-spy-titles` 的四个色值与示例文件逐字相同（`$甲/styles/spy-titles/demo/paper.js:5-6`），"写进了阐述"不等于"是本片的设计"。
 
-**实现状态**：A 路线没有风格版本数据结构（T06 planned）；`docs/routes/templates/project-beiming.json` 只有 `style{id, version, baseline}`，渲染器暂不读取（占位卡：画风锁定交付前自动核验，只读过，尚未接入渲染）。本规范的 `templates/style-lock.json` 是草案；其中 `metrics`（调色后像素到最近色板色的 OKLab 距离分布、每百万像素的墨线长度、Kuwahara 有效半径）是给"同帧对照"配的辅助数字，计算脚本（占位卡：画风锁定同帧对照指标计算，只读过，尚未接入渲染）。
+**实现状态**：A 路线没有风格版本数据结构（T06 planned）；`docs/routes/templates/project-beiming.json` 只有 `style{id, version, baseline}`，渲染器暂不读取 `style-lock.json`（占位卡：画风锁定交付前自动核验，只读过，尚未接入渲染）。交付质检工具 `tools/qa/cli.mjs` 已承担规格、画面、文字、底板与同步检查，但本规范 `templates/style-lock.json` 的交稿前越界核验及 `metrics`（调色后像素到最近色板色的 OKLab 距离分布、每百万像素的墨线长度、Kuwahara 有效半径）计算脚本仍为规划草案（占位卡：画风锁定同帧对照指标计算，只读过，尚未接入渲染）。
 
 ## 2. 色彩脚本
 
@@ -234,7 +234,7 @@ C 路线的分对象节拍可以借：浪片 12 fps、人偶与镜头 24 fps（`
 
 ## 8. 画面 QA 清单
 
-每项写"通过／失败／未复核"、复核帧和原因（`docs/routes/validation-and-rtx.md` 第 8 节）。"现有工具"一列没有的，即暂未提供自动工具（待实现），要人工做。
+每项写"通过／失败／未复核"、复核帧和原因（`docs/routes/validation-and-rtx.md` 第 8 节）。交付机器 QA 总入口为 `node tools/qa/cli.mjs report`（[docs/quality/QA-GATE.md](../../docs/quality/QA-GATE.md)）；"现有工具"一列只标"无"或仅附只读占位卡的，即暂未提供独立自动化工具，要人工或按作品脚本核对。
 
 | 类 | 检查 | 怎么查 | 现有工具 |
 |---|---|---|---|
@@ -245,19 +245,19 @@ C 路线的分对象节拍可以借：浪片 12 fps、人偶与镜头 24 fps（`
 | 主体 | 主体与紧邻背景的明度差 | OKLab ΔL ≥ 约 0.15，或写明哪两项承担分离 | 色板级可算（toon §5.2 的命令）；成片取样无 |
 | 主体 | 关键时刻主体占画高 | 量轮廓面积或最短边 | 无 |
 | 主体 | 强调色出现的次数与位置 | 按 style-lock 的 `only` 规则逐镜核对 | 无 |
-| 2.5D | 露边、截断边、接缝 | 在最大相机运动处渲 `dbg=scene`（two-five-d 附录 B） | 无；逐帧投影检查（占位卡：只读过，尚未接入渲染） |
-| 2.5D | 纹素密度 ρ | two-five-d §2.2 的公式 | 无 |
+| 2.5D | 露边、截断边、接缝 | 在最大相机运动处渲 `dbg=scene`（two-five-d 附录 B）或跑 `qa plates` | `tools/qa/checks/plates.mjs`（`plates.straight-fade` 投影检查竖直截断/淡出边，雾/云遮挡仍人工复看）；`visual.edge-clear`、`visual.edge-line`；独立卡占位卡：只读过，尚未接入渲染 |
+| 2.5D | 纹素密度 ρ | two-five-d §2.2 与 `qa plates --size` | `tools/qa/checks/plates.mjs`（`plates.density` 硬门：< 0.6 不通过、< 1.0 注意；B 路线原生片暂仅静态登记） |
 | 线与笔触 | 原生 4K 与 1080 的 1:1 对照：屏幕墨线**和**材质内画线 | toon §5.3 的命令 | 无 |
 | 线与笔触 | 远景线密度、人脸笔触半径 | `dbg=line`、`dbg=kuwahara` | 有 |
-| 色彩交付 | 色彩标签、灰阶卡、误读模拟 | video §4.4–§4.5 | 无 |
+| 色彩交付 | 色彩标签、灰阶卡、误读模拟 | `qa delivery`（video §4.4–§4.5 另手动测灰阶卡/误读） | `tools/qa/checks/delivery.mjs`（`delivery.pix-fmt`、`delivery.color`、`delivery.range-pixels`）；灰阶卡与误读模拟手动做 |
 | 动作 | 拍内无跳变、周期混叠、接触 | 0.2 s 帧条；同一拍号内姿态哈希相同 | 无 |
-| 文字 | 白名单、读字时长、安全区、缺字回退 | `window.TEXTS(t)`；字形放大图 | 数据有，检查器无 |
+| 文字 | 白名单、读字时长、安全区、缺字回退 | `window.TEXTS(t)`；`qa texts`；字形放大图 | `tools/qa/checks/texts.mjs`（`texts.inframe`、`texts.safe-area`、`texts.duration`、`texts.contrast`、`texts.glyphs`、`texts.cjk-break`）；白名单语义人工审 |
 | IP | 授权证据、装裱位、占比、像素不改 | CREDITS 与阐述 §2 有授权记录；逐帧测占比 | 无（C 路线个别作品有自写脚本） |
 | 地图 | §7.4 各条 | 放大逐个核对地图镜头；CREDITS 写数据、来源与视角 | 无 |
 | 连续性 | 轴线、视线、落点、光向（§4.4） | 切点前后各一帧并排，量主体中心距离与主光方位 | 无 |
 | 文字 | 世界内文字可读 | 4K 与 1080 对照帧；投影成屏幕框加入 `TEXTS` | 无 |
-| 生成素材 | 伪文字、水印、标识 | 放大逐张看 | 无 |
-| 全片 | 联系表、帧条、逐帧变化曲线（代理审片） | `build.sh:20-21` 的样张与 `tools/contact_sheet.py`；DIRECTING 步骤 10 的 ffmpeg 命令 | 有 |
+| 生成素材 | 伪文字、水印、标识 | 放大逐张看；`delivery.aigc-label` 核元数据 | `tools/qa/checks/delivery.mjs`（`delivery.aigc-label` 查 D11 隐式元数据）；伪文字/水印人工看 |
+| 全片 | 联系表、帧条、逐帧变化曲线（代理审片） | `tools/qa/cli.mjs report`（自动出 `contact.jpg`、`visual.*`）、`tools/contact_sheet.py`、DIRECTING 步骤 10 的 ffmpeg 命令 | `tools/qa/checks/visual.mjs`、`beiming/observe/`（`sheet.mjs`、`curves.mjs`、`query.mjs`）、`tools/contact_sheet.py` |
 | 全片 | 全速带声完整观看 | 由用户或指定审片人做，记原话（DIRECTING 步骤 10） | 人工 |
 
 **审美复核**（技术检查通过之后另做；每项写由谁做、用什么、结果）【通用工艺·建议】：
@@ -274,7 +274,7 @@ C 路线的分对象节拍可以借：浪片 12 fps、人偶与镜头 24 fps（`
 ## 9. 出处与许可
 
 - 本文的规则由本仓库自有作品与文档整理而来；改编自第三方的部分在出现处标 `$甲/…`、`$乙/…`，均为转述。C 路线范例背后的 `$甲` 来源见 [SOURCES.md §3](SOURCES.md)。
-- `$甲` = `cases/vendor/lemo-opuscar`（风格库甲，MIT，LemoLab，固定提交 `bebbbe1a`）：改编或转述了 `DIRECTOR.md` 第 5、8、12、13 节，`MY-STYLES.md` 第 4 节，`styles/_template/STYLE.md` 的十一节分法与第 6 节（运镜词汇三列、不规定开场高潮结尾），`$甲/AGENTS.md:16`；"风格名是商标时只作描述"出自 `styles/hd-2d/STYLE.md:5`；"可识别的普通人不做慢动作主体"出自 `styles/city-symphony/STYLE.md:108`；木刻的物理规则出自 `styles/woodcut/STYLE.md:8-12`；手摇采样出自 `styles/silent-film/STYLE.md:39-40`；`style-17` 色值对照的示例文件是 `styles/spy-titles/demo/paper.js:5-6`。该库的示例影片与剧照是 CC BY 4.0，引用画面要署名 LemoLab、附仓库链接与许可链接并注明改动（`$甲/README.md:387`）。
+- `$甲` = `cases/vendor/lemo-opuscar`（风格库甲，MIT，LemoLab，固定提交 `bebbbe1a`）：改编或转述了 `DIRECTOR.md` 第 5、8、12、13 节，`MY-STYLES.md` 第 2、4 节，`styles/_template/STYLE.md` 第 1 节与十一节分法及第 6 节（运镜词汇三列、不规定开场高潮结尾），`$甲/AGENTS.md:16`；"风格名是商标时只作描述"出自 `styles/hd-2d/STYLE.md:5`；"可识别的普通人不做慢动作主体"出自 `styles/city-symphony/STYLE.md:108`；木刻的物理规则出自 `styles/woodcut/STYLE.md:8-12`；手摇采样出自 `styles/silent-film/STYLE.md:39-40`；`style-17` 色值对照的示例文件是 `styles/spy-titles/demo/paper.js:5-6`。该库的示例影片与剧照是 CC BY 4.0，引用画面要署名 LemoLab、附仓库链接与许可链接并注明改动（`$甲/README.md:387`）。
 - `$乙` = `cases/vendor/sy-style-100`（风格库乙，MIT，肖雄 XIAOXIONG，固定提交 `e41dee31`）：转述了 `AGENTS.md:10-14` 质量标准里"先弄清风格对应的现实工序"一条。
 - 版式数字、连续性规则、OKLab 明度差的依据是通行标准与规范（SOURCES §2.3），属【通用工艺】。
 - 用户对"三渲二"的纠正记在 `cases/source/lab-2026-11-05-e-paper-15s/docs/lemo-skill与北冥.md:23-27`（文件名含第三方库名，故只在此处列出；该作品是 rejected，这里只引用用户的纠正原话，不引用作品）。

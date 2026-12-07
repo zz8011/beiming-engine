@@ -1,0 +1,147 @@
+# 北冥引擎 · DCC 同步包 · Blender 导入脚本（由 node tools/dcc/sync.mjs 生成，除 PAYLOAD 一行外是固定模板）
+# 运行：blender -b --factory-startup --python import_blender.py -- <要存的 .blend>
+#   或在 Blender 文本编辑器里打开本文件运行（先把 .blend 存到同步包目录）。
+# 做的事：导入 GLB 进集合 → 建材质并把图集接到 Principled 的 Base Color → 赋给导入的网格的每个材质槽
+#        → 含 AI 生成内容时写 beiming_aigc 自定义属性 → 按需存盘 → 打印一行 BEIMING_DCC_RESULT。
+# 节点和输入一律按类型、标识找，不按名字找：界面语言是中文时名字会变。
+import base64
+import json
+import os
+import sys
+
+import bpy
+
+PAYLOAD = "__BEIMING_PAYLOAD__"
+
+
+def base_dir():
+    here = globals().get("__file__")
+    if here and os.path.isfile(here):
+        return os.path.dirname(os.path.abspath(here))
+    if bpy.data.filepath:
+        return os.path.dirname(os.path.abspath(bpy.data.filepath))
+    raise RuntimeError("请用 --python 运行，或先把 .blend 存到同步包目录")
+
+
+def local_file(base, rel):
+    full = os.path.normpath(os.path.join(base, rel))
+    if not os.path.isfile(full):
+        raise RuntimeError("找不到文件：" + rel)
+    return full
+
+
+def find_node(nodes, node_type, idname):
+    for node in nodes:
+        if node.type == node_type:
+            return node
+    return nodes.new(idname)
+
+
+def find_input(node, identifier):
+    sock = node.inputs.get(identifier)
+    if sock is not None:
+        return sock
+    for sock in node.inputs:
+        if sock.identifier == identifier:
+            return sock
+    raise RuntimeError("Principled 节点上找不到输入：" + identifier)
+
+
+def main():
+    data = json.loads(base64.b64decode(PAYLOAD).decode("utf-8"))
+    base = base_dir()
+    glb = local_file(base, data["glb"])
+    atlas = local_file(base, data["atlas"])
+    aigc = data["aigc"]
+    label = aigc["implicit"] if aigc["contains"] else None
+
+    # 无头运行、没打开任何 .blend 时从空场景开始：出厂场景自带的方块、灯和相机不该混进存出的文件（方块还会把模型挡住）。
+    if bpy.app.background and not bpy.data.filepath:
+        bpy.ops.wm.read_homefile(use_empty=True)
+    scene = bpy.context.scene
+    coll = bpy.data.collections.get(data["collection"])
+    if coll is None:
+        coll = bpy.data.collections.new(data["collection"])
+    if scene.collection.children.get(coll.name) is None:
+        scene.collection.children.link(coll)
+
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=glb)
+    objects = sorted((o for o in bpy.data.objects if o not in before), key=lambda o: o.name)
+    # 导入器给骨骼显示用的辅助网格（骨骼的自定义形状）不是模型的一部分：留在导入器放它的隐藏集合里，不换材质、不计数。
+    shapes = set()
+    for obj in objects:
+        if obj.type == "ARMATURE":
+            for bone in obj.pose.bones:
+                if bone.custom_shape is not None:
+                    shapes.add(bone.custom_shape)
+    objects = [o for o in objects if o not in shapes]
+    if not objects:
+        raise RuntimeError("GLB 里没有导入任何物体")
+    for obj in objects:
+        for owner in list(obj.users_collection):
+            owner.objects.unlink(obj)
+        coll.objects.link(obj)
+
+    mat = bpy.data.materials.new("Beiming_" + data["name"] + "_paint")
+    if mat.node_tree is None:
+        mat.use_nodes = True
+    tree = mat.node_tree
+    bsdf = find_node(tree.nodes, "BSDF_PRINCIPLED", "ShaderNodeBsdfPrincipled")
+    out = find_node(tree.nodes, "OUTPUT_MATERIAL", "ShaderNodeOutputMaterial")
+    surface = find_input(out, "Surface")
+    if not surface.is_linked:
+        tree.links.new(bsdf.outputs[0], surface)
+    image = bpy.data.images.load(atlas, check_existing=True)
+    tex = tree.nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    tex.location = (bsdf.location[0] - 400, bsdf.location[1])
+    tree.links.new(tex.outputs[0], find_input(bsdf, "Base Color"))
+
+    meshes = [o for o in objects if o.type == "MESH"]
+    # 绘制是整个模型共用一张图集：每个材质槽都换成绘制材质，没有槽的补一个。
+    for obj in meshes:
+        if len(obj.material_slots) == 0:
+            obj.data.materials.append(mat)
+        for slot in obj.material_slots:
+            slot.material = mat
+
+    if label is not None:
+        for target in objects + [mat, image]:
+            target["beiming_aigc"] = label
+
+    size = [image.size[0], image.size[1]]
+    # 存盘路径只在无头运行时认：界面里 sys.argv 是 Blender 启动时的命令行，和这次运行无关。
+    argv = sys.argv
+    rest = argv[argv.index("--") + 1:] if bpy.app.background and "--" in argv else []
+    blend = os.path.abspath(rest[0]) if len(rest) == 1 else bpy.data.filepath
+    if blend:
+        # 贴图路径存成相对 .blend 的写法：同步包整体拷到别的机器照样找得到贴图。
+        try:
+            image.filepath_raw = bpy.path.relpath(atlas, start=os.path.dirname(blend))
+        except ValueError:
+            pass  # Windows 上 .blend 和贴图不在同一个盘符时算不出相对路径，保持绝对路径
+    saved = False
+    if len(rest) == 1:
+        bpy.ops.wm.save_as_mainfile(filepath=blend)
+        saved = True
+
+    result = {
+        "objects": len(objects),
+        "meshes": len(meshes),
+        "material": mat.name,
+        "image": size,
+        "aigc": label is not None,
+        "saved": saved,
+    }
+    print("BEIMING_DCC_RESULT " + json.dumps(result, ensure_ascii=False))
+
+
+try:
+    main()
+except Exception as error:
+    print("BEIMING_DCC_ERROR " + " ".join(str(error).split()))
+    # 界面里运行时不调 sys.exit：它会直接关掉 Blender，没存的场景就丢了；把错误抛给文本编辑器显示。
+    if bpy.app.background:
+        sys.exit(1)
+    raise

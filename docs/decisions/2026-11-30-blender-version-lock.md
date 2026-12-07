@@ -4,7 +4,7 @@
 
 | 编号 | 事项 | 决定 | 来源 |
 |---|---|---|---|
-| D15 | Blender 主版本与二进制哈希锁（帧源 / 标准答案机 / 资产工具） | 三种角色（Blender 帧源 `beiming/sources/blender/`、核心对拍标准答案机、资产与场景包工具）统一锁定 **Blender 5.2.3 LTS**，在 [`tools/env/spec.json`](../../tools/env/spec.json) 的 `blender` 段登记锁定版本号、按平台-架构（`darwin-arm64`、`linux-x64`、`win32-x64`）的主可执行文件 SHA-256 与跨平台安装修复提示，由 `tools/env/doctor.mjs` 的 `blender.runtime` 项只读核对。未安装 Blender 且未设 `BEIMING_BLENDER` 的环境（包括 GitHub Actions CI）仅报 `info`、退出码仍为 0；显式设置 `BEIMING_BLENDER` 但路径失效或无法执行时判失败。4.5.x 历史参考版本统一登记为 **4.5.16**（见下面第 3 条）。三个平台的哈希均已真机实采，本条目生效。 | 用户授权、由集成负责人定（2026-12-01） |
+| D15 | Blender 主版本与二进制哈希锁（帧源 / 标准答案机 / 资产工具） | 三种角色（Blender 帧源 `beiming/sources/blender/`、核心对拍标准答案机、资产与场景包工具）统一锁定 **Blender 5.2.3 LTS**，在 [`tools/env/spec.json`](../../tools/env/spec.json) 的 `blender` 段登记锁定版本号、按平台-架构（`darwin-arm64`、`linux-x64`、`win32-x64`）的主可执行文件 SHA-256 与跨平台安装修复提示，由 `tools/env/doctor.mjs` 的 `blender.runtime` 项只读核对。未安装 Blender 且未设 `BEIMING_BLENDER` 的环境仅报 `info`、退出码仍为 0（CI 里的 `env-smoke` 等任务不装 Blender，属于这种情况）；ci.yml 的独立检查 `blender` 用 `tools/env/fetch-blender.mjs` 在托管 Linux 上装官方 linux-x64 包、核对包与主程序两个 SHA-256，要求本项判为 `pass`，再实跑 `beiming/sources/blender/` 的测试，没写原因或原因不在 `tests/ci/blender-skips.mjs` 放行名单上的跳过（包括找不到 Blender）都判失败（`release.yml` 复用 CI 时不跑这一项）；显式设置 `BEIMING_BLENDER` 但路径失效或无法执行时判失败。4.5.x 历史参考版本统一登记为 **4.5.16**（见下面第 3 条）。三个平台的哈希均已真机实采，本条目生效。 | 用户授权、由集成负责人定（2026-12-01） |
 
 ## 当前双机与历史构建档漂移盘点
 
@@ -20,7 +20,7 @@
   2. 版本精确等于 `5.2.3` 但该平台 `sha256` 为 `null` 或缺省（`status: pending-capture`）→ `warn`（`verified: false`，绝不静默标绿）。
   3. 版本精确等于 `5.2.3` 但实算摘要与已登记 `sha256` 不一致 → 可选模式 `warn`、强制模式 `fail`（绝不自动放行）。
   4. 版本不符（如 `5.2.0` 对 `5.2.3`）→ 可选模式 `warn`、强制模式 `fail`。
-  5. 未找到 Blender 且未设 `BEIMING_BLENDER` → 可选模式 `info`（不阻断 `npm run env:doctor` 与 CI `env-smoke`），强制模式 `fail`。
+  5. 未找到 Blender 且未设 `BEIMING_BLENDER` → 可选模式 `info`（不阻断 `npm run env:doctor` 与 CI `env-smoke`），强制模式 `fail`。CI 的 `blender` 任务设了 `BEIMING_BLENDER`，按强制模式核对，并另外要求结果为 `pass`。
   6. 显式设置 `BEIMING_BLENDER` 但路径不存在、非可执行文件、或 `--version` 执行失败/输出不可解析 → `fail`（阻断）。
 - **存储边界**：Blender 安装包、可执行文件与自带动态库均不入 git（沿用 D10）。
 

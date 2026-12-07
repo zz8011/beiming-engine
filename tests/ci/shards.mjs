@@ -47,7 +47,7 @@ export const RENDER_LEGS = [
   leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
-  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
+  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'dcc', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
   leg('tests-audio', { only: ['audio'], ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
 ];
@@ -176,8 +176,10 @@ export const ROUTABLE = {
   'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false },
   'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false },
   'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], golden: false },
-  'beiming/cards/': { domains: BEIMING_CORE_DOMAINS, golden: false },
-  'beiming/sources/': { domains: BEIMING_CORE_DOMAINS, golden: false },
+  // （render：tests/render/forma-glb.test.mjs 引用 asset.forma 卡）
+  'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false },
+  // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对）
+  'beiming/sources/': { domains: [...BEIMING_CORE_DOMAINS, 'engine'].sort(), golden: false },
   'beiming/verify/': { domains: BEIMING_CORE_DOMAINS, golden: false },
   'beiming/observe/': { domains: BEIMING_CORE_DOMAINS, golden: false },
   'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false },

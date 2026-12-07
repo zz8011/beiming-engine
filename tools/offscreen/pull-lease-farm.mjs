@@ -518,6 +518,9 @@ export async function schedulePullLeaseShards({
     if (Date.now() > deadline) throw new CliError('timeout.budget', `pull-lease 切片调度超时（剩余 ${pending}/${shards.length} 片）`, '确认工作节点在线或调大 --farm-timeout-ms');
     await sleep(pollMs, signal);
   }
+  // 独立工作节点靠轮询 /status 的 done 收工，而调用方拿到结果就关服务：留两个轮询周期让它们看到 done，
+  // 不然空等着的节点下一次领活连不上，会按内部错误非 0 退出。受管的本机节点由调用方结束，不用等。
+  if (!hasLiveWorkers) await sleep(2 * pollMs, signal);
   return results;
 }
 

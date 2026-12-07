@@ -395,7 +395,79 @@ export function glossyCases(bin, only = ['off', 'on']) {
   return rows;
 }
 
-/** 上限给 0、盒式宽 1 显式给出、滤光泽给 0：与不加参数逐位相同 */
+// ---------------------------------------------------------------------------------------------------------------
+// 关焦散：照 Cycles kernel/svm/closure.h 的 __CAUSTICS_TRICKS__，射线上一次散射是漫反射时，关掉的那一类闭包不建。场景照滤光泽那一个
+// （GLOSSY_REF.source.scene），换板的材质与灯（CAUSTICS_REF.source.variants）：metal 原来的近镜面金属板，关反射焦散时地面经板见不到
+// 灯；plastic 板换成电介质，关反射焦散时高光层不建、漫反射也不按它衰减；pane 板换成区域正上方的水平玻璃、灯挪到它上面朝下，关折射
+// 焦散时地面经玻璃见不到灯（相机经玻璃看到的灯的反射不受影响）；veil、veil-metal 地面换成半透（漫透射），玻璃或金属板与灯摆到地面
+// 下面，相机经地面漫透射下去才见到灯：漫透射之后也算漫反射之后（Cycles 给着色的是原始的可见类，带着漫反射那一位）。标准答案是
+// Blender 5.2.3 的 Cycles 渲的同一场景（cycles-caustics.json），同一读法，对它 ±4 个合并标准误，Cycles 那一行全黑（均值与标准误
+// 都是 0）时北冥也要全黑；plastic、pane、veil、veil-metal 的开与关之差在两边都要超过 5 个合并标准误。
+
+export const CAUSTICS_REF = JSON.parse(fs.readFileSync(new URL('./cycles-caustics.json', import.meta.url), 'utf8'));
+export const CAUSTICS = { spp: 16_384 };
+const CAUSTICS_VARIANTS = {
+  metal: {},
+  plastic: { plate: { base_color: [0.8, 0.8, 0.8], metallic: 0, roughness: 0.05 } },
+  pane: { plate: { base_color: [1, 1, 1], metallic: 0, roughness: 0.1, transmission: 1, ior: 1.45 }, pane: { center: [0.5, 0, 1.2], half: 0.4 }, light: { location: [0.5, 0, 2], size: [0.5, 0.5], watts: 100 } },
+  veil: { plate: { base_color: [1, 1, 1], metallic: 0, roughness: 0.1, transmission: 1, ior: 1.45 }, translucent: true, pane: { center: [0.5, 0, -1.2], half: 0.4 }, light: { location: [0.5, 0, -2], size: [0.5, 0.5], watts: 100, up: true } },
+  'veil-metal': { translucent: true, mirror: true },
+};
+/** 关焦散那几个场景：滤光泽的场景换板的材质、位置与灯（同 Cycles 一侧的脚本） */
+export function causticsPack(variant) {
+  const v = CAUSTICS_VARIANTS[variant], spec = glossyPack();
+  if (v.translucent) spec.manifest.materials[0] = { name: 'floor', closure: 'translucent', params: { color: GLOSSY_REF.source.scene.floor.material.base_color } };
+  if (v.mirror) {
+    // 板与灯照 z 镜到地面下面，灯朝下（同 Cycles 一侧的脚本）
+    const { light, plate } = GLOSSY_REF.source.scene, m = ([x, y, z]) => [x, y, -z];
+    const n = unit(axpy(unit(axpy(m(light.location), m(plate.center), -1)), unit(axpy(m(plate.target), m(plate.center), -1)), 1));
+    spec.meshes[1] = quadB('plate', m(plate.center), [0, 1, 0], [-n[2], 0, n[0]], plate.half);
+    spec.manifest.geometry.meshes[1] = mesh(spec.meshes[1]);
+    spec.tables.lights = matA([1, 0, 0], [0, 1, 0], [0, 0, 1], m(light.location));
+  }
+  if (v.plate) {
+    const m = v.plate;
+    spec.manifest.materials[1].params = { baseColor: m.base_color, metallic: m.metallic, roughness: m.roughness, ...(m.transmission ? { transmissionWeight: m.transmission, ior: m.ior } : {}) };
+  }
+  if (v.pane) {
+    spec.meshes[1] = quadB('plate', v.pane.center, [1, 0, 0], [0, 1, 0], v.pane.half);
+    spec.manifest.geometry.meshes[1] = mesh(spec.meshes[1]);
+  }
+  if (v.light) {
+    Object.assign(spec.manifest.lights[0], { size: v.light.size, watts: v.light.watts });
+    // 面光朝局部 −z 发光：朝下不转，朝上绕 x 轴转 180°
+    spec.tables.lights = v.light.up ? matA([1, 0, 0], [0, -1, 0], [0, 0, -1], v.light.location) : matA([1, 0, 0], [0, 1, 0], [0, 0, 1], v.light.location);
+  }
+  return spec;
+}
+const causticsRow = (variant, refl, refr) => CAUSTICS_REF.rows.find(r => r.variant === variant && r.caustics_reflective === refl && r.caustics_refractive === refr);
+const causticsFlags = (refl, refr) => [...(refl ? [] : ['--no-caustics-reflective']), ...(refr ? [] : ['--no-caustics-refractive'])];
+
+/** 关焦散：每一行对 Cycles；plastic、pane 两个场景开与关之差在两边都要超过 5 个合并标准误。only 挑行（负对照只跑关着的） */
+export function causticsCases(bin, only = CAUSTICS_REF.rows.map(r => [r.variant, r.caustics_reflective, r.caustics_refractive])) {
+  const ours = {}, rows = [];
+  const key = (v, a, b) => `${v}-${a}${b}`;
+  for (const [variant, refl, refr] of only) {
+    const ref = causticsRow(variant, refl, refr);
+    ours[key(variant, refl, refr)] = regionReading(Array.from({ length: ref.seeds }, (_, s) => render(bin, causticsPack(variant), { ...GLOSSY, spp: CAUSTICS.spp }, [...GLOSSY_OVERRIDE, ...causticsFlags(refl, refr)], { THREERT_SEED: String(s + 1) }).hdr), GLOSSY);
+    // Cycles 那一行全黑（均值与标准误都是 0）时合并标准误是 0，北冥也全黑才算对上
+    const o = ours[key(variant, refl, refr)], black = ref.region_mean === 0 && ref.se === 0;
+    const z = black ? (o.mean === 0 && o.se === 0 ? 0 : Infinity) : zOfPair(o, { mean: ref.region_mean, se: ref.se });
+    rows.push({ name: `关焦散 ${variant}：反射${refl ? '开' : '关'}、折射${refr ? '开' : '关'}对 Cycles${black ? '（全黑）' : ''}`, ours: o, cycles: { mean: ref.region_mean, se: ref.se }, z, ok: Math.abs(z) <= GATES.glossySE });
+  }
+  for (const [variant, off] of [['plastic', [false, true]], ['pane', [true, false]], ['veil', [true, false]], ['veil-metal', [false, true]]]) {
+    const on = key(variant, true, true), offKey = key(variant, ...off);
+    if (!ours[on] || !ours[offKey]) continue;
+    const c = zOfPair(...[causticsRow(variant, true, true), causticsRow(variant, ...off)].map(r => ({ mean: r.region_mean, se: r.se })));
+    const o = zOfPair(ours[on], ours[offKey]);
+    rows.push({ name: `关焦散 ${variant}：判得出（开与关之差）`, zCycles: c, zOurs: o, ok: Math.abs(c) > GATES.glossyDistinct && Math.abs(o) > GATES.glossyDistinct });
+  }
+  return rows;
+}
+
+const withIntegrator = (spec, integrator) => ({ ...spec, manifest: { ...spec.manifest, integrator } });
+
+/** 上限给 0、盒式宽 1 显式给出、滤光泽给 0、场景包写明两样焦散都开：与不加参数逐位相同 */
 export function bitwiseCases(bin) {
   const knife = knifePack(), corner = cornerPack(COLORED), glossy = glossyPack();
   const same = (spec, size, args) => render(bin, spec, size, args).bytes.equals(render(bin, spec, size).bytes);
@@ -403,6 +475,7 @@ export function bitwiseCases(bin) {
     { name: '盒式宽 1 显式给出', ok: same(knife, KNIFE, ['--pixel-filter', 'box', '--filter-width', '1']) },
     { name: '两个夹取上限给 0', ok: same(corner, CORNER, ['--clamp-direct', '0', '--clamp-indirect', '0']) },
     { name: '滤光泽给 0', ok: render(bin, glossy, { ...GLOSSY, spp: 256 }, [...GLOSSY_OVERRIDE, '--filter-glossy', '0']).bytes.equals(render(bin, glossy, { ...GLOSSY, spp: 256 }, GLOSSY_OVERRIDE).bytes) },
+    { name: '场景包写明两样焦散都开', ok: render(bin, withIntegrator(glossy, { causticsReflective: true, causticsRefractive: true }), { ...GLOSSY, spp: 256 }, GLOSSY_OVERRIDE).bytes.equals(render(bin, glossy, { ...GLOSSY, spp: 256 }, GLOSSY_OVERRIDE).bytes) },
   ];
 }
 
@@ -432,7 +505,7 @@ export const NEGATIVE = [
   },
   {
     name: '夹取：背景的弹射数没减 1（单面镜里的天空当成了间接光）',
-    inject: { file: 'path/shaders/integrator.wgsl', from: '@if(sample_clamp) c = film_clamp_contribution(c, i32(depth) - 1);\n            if (depth == 0u) { e0 += c; }\n            film_add_light(c, depth, LIGHTGROUP_NONE);\n            @if(light_passes) film_lp_forward(c, true);\n            break;', to: '@if(sample_clamp) c = film_clamp_contribution(c, i32(depth));\n            if (depth == 0u) { e0 += c; }\n            film_add_light(c, depth, LIGHTGROUP_NONE);\n            @if(light_passes) film_lp_forward(c, true);\n            break;' },
+    inject: { file: 'path/shaders/integrator.wgsl', from: '@if(sample_clamp) c = film_clamp_contribution(c, i32(depth) - 1);\n            if (depth == 0u) { e0 += c; }\n            film_add_light(c, depth, world_lightgroup());\n            @if(light_passes) film_lp_forward(c, true);\n            break;', to: '@if(sample_clamp) c = film_clamp_contribution(c, i32(depth));\n            if (depth == 0u) { e0 += c; }\n            film_add_light(c, depth, world_lightgroup());\n            @if(light_passes) film_lp_forward(c, true);\n            break;' },
     run: bin => clampCases(bin, ['mirrorDirectWhite', 'mirrorIndirect']).cases,
   },
   {
@@ -444,6 +517,16 @@ export const NEGATIVE = [
     name: '滤光泽：内核里再取一次倒数（全局参数里已经是 1 / blur_glossy）',
     inject: { file: 'path/shaders/closure.wgsl', from: 'filter_glossy_roughness(P.integrator.filter_glossy, state.min_ray_pdf)', to: 'filter_glossy_roughness(1.0 / P.integrator.filter_glossy, state.min_ray_pdf)' },
     run: bin => glossyCases(bin, ['on']),
+  },
+  {
+    name: '关焦散：上一次散射是不是漫反射判反（漫反射之后照旧建，别的反倒不建）',
+    inject: { file: 'path/shaders/shader.wgsl', from: '& PATH_RAY_VISIBILITY_DIFFUSE) != 0u;', to: '& PATH_RAY_VISIBILITY_DIFFUSE) == 0u;' },
+    run: bin => causticsCases(bin, [['metal', false, true], ['pane', true, false]]),
+  },
+  {
+    name: '关焦散：漫透射之后不算漫反射之后（照 path_state_ray_visibility 去掉透射过来的漫反射位）',
+    inject: { file: 'path/shaders/shader.wgsl', from: 'return (state.visibility & PATH_RAY_VISIBILITY_DIFFUSE) != 0u;', to: 'return (state.visibility & (PATH_RAY_VISIBILITY_DIFFUSE | PATH_RAY_VISIBILITY_TRANSMIT)) == PATH_RAY_VISIBILITY_DIFFUSE;' },
+    run: bin => causticsCases(bin, [['veil', true, false], ['veil-metal', false, true]]),
   },
 ];
 
@@ -471,7 +554,9 @@ export async function runImaging({ negatives = true, log = () => {} } = {}) {
   const clamp = clampCases(bin);
   say('滤光泽');
   const glossy = glossyCases(bin);
-  say('逐位相同的三项');
+  say('关焦散');
+  const caustics = causticsCases(bin);
+  say('逐位相同的几项');
   const bitwise = bitwiseCases(bin);
   const negative = [];
   if (negatives) {
@@ -482,13 +567,13 @@ export async function runImaging({ negatives = true, log = () => {} } = {}) {
     }
   }
   const geometry = { mirror: geometryOk(clamp.geometry.mirror, 1), corner: geometryOk(clamp.geometry.corner, 2) };
-  const ok = knife.every(c => c.ok) && geometry.mirror && geometry.corner && clamp.cases.every(c => c.ok) && glossy.every(c => c.ok) && bitwise.every(c => c.ok) && negative.every(n => n.caught);
-  return { ok, adapter: gpu.adapter, backend: gpu.backend, gates: GATES, knife, geometry, clamp, glossy, bitwise, negative };
+  const ok = knife.every(c => c.ok) && geometry.mirror && geometry.corner && clamp.cases.every(c => c.ok) && glossy.every(c => c.ok) && caustics.every(c => c.ok) && bitwise.every(c => c.ok) && negative.every(n => n.caught);
+  return { ok, adapter: gpu.adapter, backend: gpu.backend, gates: GATES, knife, geometry, clamp, glossy, caustics, bitwise, negative };
 }
 
 export const command = defineCommand({
   name: 'chassis-imaging',
-  summary: '成像一路的第 2 级：像素滤波的刀口剖面对解析式、Cycles 口径的夹取对手算值、滤光泽对 Cycles、负对照',
+  summary: '成像一路的第 2 级：像素滤波的刀口剖面对解析式、Cycles 口径的夹取对手算值、滤光泽与关焦散对 Cycles、负对照',
   usage: ['node beiming/sources/core/chassis/imaging.mjs [--out 报告.json] [--no-negatives]'],
   options: {
     out: { type: 'string', arg: '<文件>', describe: '报告写到这里（JSON）' },
@@ -507,6 +592,7 @@ export const command = defineCommand({
     for (const [k, want] of [['mirror', 1], ['corner', 2]]) ctx.out(`${report.geometry[k] ? '✓' : '✗'} 几何 ${k === 'mirror' ? '单面镜' : '直角反射器'}：视锥上 ${JSON.stringify(report.clamp.geometry[k].count)}（反射次数: 条数，应只有 ${want}），离开时朝下 ${report.clamp.geometry[k].down} 条`);
     for (const c of report.clamp.cases) ctx.out(`${c.ok ? '✓' : '✗'} 夹取 ${c.name}：${reading(c)}`);
     for (const c of report.glossy) ctx.out(`${c.ok ? '✓' : '✗'} ${c.name}：${reading(c)}`);
+    for (const c of report.caustics) ctx.out(`${c.ok ? '✓' : '✗'} ${c.name}：${reading(c)}`);
     for (const c of report.bitwise) ctx.out(`${c.ok ? '✓' : '✗'} 逐位相同 ${c.name}`);
     for (const n of report.negative) ctx.out(`${n.caught ? '✓' : '✗'} 负对照 ${n.name}：${n.rows.map(r => `${r.name} ${r.ok ? '过' : '不过'}（${r.reading}）`).join('；')}`);
     if (ctx.opts.out) fs.writeFileSync(ctx.opts.out, `${JSON.stringify(report, null, 2)}\n`);

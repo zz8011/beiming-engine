@@ -83,8 +83,10 @@ return {'entities': [{'name': 'body', 'class': 'part', 'objects': [body]}],
 - **报错**写明物体名、几张面、多少平方毫米和修法：多半是倒角或内插把窄处的两条边挤到交叉，收小宽度；手工建的面沿交叉处切开，拆成几张不自相交的面。
 - **为什么拦**：自相交的面三角化之后，翻面的三角形和同一张面里别的三角形叠在一起、朝向相反，光线打到哪一片由求交器在等距离时的取舍决定，渲染结果没有定义。实测（一个机甲头部的两块眼线板，正面各有一张这样的面，画面上约 1500 个像素）：其中 600 多个像素 Cycles 的处理器版渲成全黑，Cycles 的显卡版与核心帧源渲成被灯照亮。
 
+快门里的子帧状态：`job.shutterStates` 为真且 Cycles 会渲运动模糊（场景的总开关与当前视图层的开关都开着）时，每一帧另在快门里几个时刻各求一次实例矩阵与相机，写进场景包契约 3.8 的 `frames.shutter`（偏移相对本帧）。时刻照 Cycles 在快门里求场景的那几个（快门打开、正中、关上），落在整帧上的不重复写；相机是渲这一帧的那一台（时间线标记切镜时子帧时刻的场景相机可能已经换了，Cycles 求快门里的视角用的仍是这一帧的）；渲染核心把整帧行与子帧行按时刻排在一起插值。卷帘快门、不平的快门曲线、物体或相机单独关了运动模糊或运动步数不是 1、快门超过一帧、快门长短在帧与帧之间有变化、导出的帧不连续（子帧时刻按源帧算，相邻两行要正好隔一帧）、快门一整帧从帧起点打开或在帧起点关上而那一端落上的相邻一帧换了相机（那一端只能取相邻整帧那一行，它是另一台相机的），报 `contract.unsupported-input`。没打开这一项或运动模糊关着（含只在视图层关着）时，导出结果与以前逐字节相同。帧源会话的 `session.exportScenePack` 不收这一项（会话按整帧摆姿态，卡与 `state(f)` 给的都是整帧，子帧时刻的状态没有来源），传了报 `contract.unsupported-option`。
+
 ## 资产与自检
 
 支持 `kit-spec`、glTF、STL 和 `.blend` 资产。形状表和渲染前审计见[资产装载细则](DETAILS.md#资产装载)。
 
-`node --test beiming/sources/blender/*.test.mjs` 测装载、运行库与实渲；`node --test beiming/cards/blender-cards.test.mjs` 测机制卡与 `s01`。没有 Blender 只跳过实渲；按 `BEIMING_BLENDER`、macOS 应用目录、`PATH` 找可执行文件。
+`node --test beiming/sources/blender/*.test.mjs` 测装载、运行库与实渲；`node --test beiming/cards/blender-cards.test.mjs` 测机制卡与 `s01`。没有 Blender 只跳过实渲；按 `BEIMING_BLENDER`、macOS 应用目录、`PATH` 找可执行文件。CI 的 `blender` 任务装锁定的 Blender 实跑这一目录的测试，没写原因、或原因不在 `tests/ci/blender-skips.mjs` 放行名单上的跳过都判失败；这里新加的跳过要写原因，与 Blender 无关、托管 Linux 上必然跳过的原因要登记进名单（见 [tests/ci/README.md](../../../tests/ci/README.md)）。

@@ -1,0 +1,1 @@
+- 修掉 `tests/offscreen/farm-pull-lease.test.mjs` 里「墙钟预算」用例的偶发失败：租约从 120 ms 放宽到 600 ms、预算从 220 ms 放宽到 900 ms，机器卡顿几百毫秒时租约不再抢在预算定时器之前过期（此前在慢机器上会报 `busy.lease-expired` 而不是 `timeout.budget`）。只改测试的时间取值，被测代码不变。

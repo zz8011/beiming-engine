@@ -119,7 +119,7 @@ test('未支持的写法显式抛 unsupported.toon：只有 GLSL 钩子没给 TS
   const k = toonKind({ THREE, TSL }, { name: 't' });
   const bad = e => e.code === 'unsupported.toon' && /未支持/.test(e.message);
   assert.throws(() => k.make({ fragmentAlbedo: 'toonInk = 1.0;' }), bad);
-  assert.throws(() => k.make({ map: new THREE.Texture() }), bad);
+  for (const key of ['map', 'normalMap', 'aoMap', 'ormMap', 'bentNormalMap']) assert.throws(() => k.make({ [key]: new THREE.Texture() }), bad, key);
   assert.throws(() => toonKind({ THREE, TSL }, { glsl: 'float f(){return 1.0;}' }), bad);
   assert.throws(() => toonKind({ THREE, TSL }, { shade: { final: 'col *= 0.5;' } }), bad);
   assert.doesNotThrow(() => k.make({ fragmentAlbedo: 'toonInk = 1.0;', tsl: { fragmentAlbedo: () => {} } }));

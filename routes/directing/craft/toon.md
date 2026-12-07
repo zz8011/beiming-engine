@@ -22,11 +22,13 @@
 en  = 物体空间噪声(vToonObj × edgeNoiseScale) × edgeNoise              toon.js:119
 hl  = 0.5·N·L + 0.5 + en                                              toon.js:121
 hlS = hl × mix(1 − shadowDepth, 1, att)        att = 量化后的投影可见度   toon.js:122
+hlS ← 给了遮蔽贴图时再乘 mix(1, 遮蔽, aoIntensity)   只在 USE_AOMAP 里   shadeGlsl，紧跟上一行
 m1  = 线性坡((step1 − hlS)/max(feather1, fwidth·bandAA))                toon.js:123-124
 m1  = max(m1, castShade·(1 − att))             投影强制进一档            toon.js:125
 m2  = 线性坡((step2 − hl)/max(feather2, fwidth·bandAA))  不含投影        toon.js:126-127
 col = mix(alb·litTint, mix(alb·shade1Tint, alb·shade2Tint, m2), m1)     toon.js:129
 col ← 天空冷光：朝天且 m1>0 的面混 alb·skyTint                           toon.js:130-135
+col ← 给了弯曲法线贴图时：朝天判断改用 mix(N, 弯曲法线, bentSkyTint)、量乘 mix(1, 可见度, bentSkyTint)；两种边缘光乘 mix(1, 相对锥体遮蔽, bentSkyTint)   shadeGlsl
 col ← 下方补光：N·fillDir 两档量化，混暖色                                toon.js:137-145
 col ← 背光侧边缘光(rim*) → 受光侧边缘光(rimLit*，乘 att)                  toon.js:147-165
 col ← 材质内墨线 toonInk → 不受光的覆盖色 toonOverlay                     toon.js:167-168
@@ -223,6 +225,9 @@ out = col × uExposure + 自发光                                          toon
 | 不受光覆盖色 | 钩子写 `toonOverlay` | `toon.js:168`、`toon.js:196` | 眼睛高光就是这样贴在眼窝坐标上（`src/kun.js:129`、`src/kun.js:289-292`） |
 | 描边权重 / 实例 ID | `outlineW`、`instanceId` | `toon.js:68`、`toon.js:267-276` | `outlineW` 经 `bind` → `outlineWeight` → `wireOutlines` → `outlineWidth`（`patch.js:69`、`engine/stage/outline.js:21`） |
 | CPU 形变的纹样固定 | `rest: true` + `aRest` 属性 | `toon.js:70`、`toon.js:73-77` | GPU 形变不需要：`vToonObj` 取未变形的 `position` |
+| 遮蔽贴图 | `aoMap` 或 `ormMap`（读 R 通道）、`aoIntensity` | `shadeGlsl` 里紧跟 `float hlS`（`#ifdef USE_AOMAP`） | 只压第一道分档：遮蔽暗处从亮档掉进一影，二影位置不动；`aoIntensity` 默认 0，给了贴图也要调它才生效；网格要有 `uv`；离屏 TSL 版不支持（抛 `unsupported.toon`） |
+| 弯曲法线贴图 | `bentNormalMap`（RGBA8：RGB 是物体空间弯曲法线 `n·0.5+0.5`，A 是可见度）、`bentSkyTint`（0..1） | `shadeGlsl` 里 `BENT_SHADE`（`V` 之后）、`BENT_SKY`、`BENT_SKY_M`、`BENT_RIM` 四处 | 管三件事：天空冷光的朝向按弯曲法线取、天光量乘可见度、背光侧与受光侧边缘光乘相对锥体遮蔽（光锥半角 π/4，除以不挡时的值，开阔面不变）；`bentSkyTint` 默认 0，给了贴图也要调它才生效；不碰分档、投影、补光、墨线，和 `aoMap` 互不干扰；解出长度 ≤ 0.25 的纹素不起作用；贴图按线性数据取；网格要有 `uv`；蒙皮、变形目标与 `BatchedMesh` 不随形变；离屏 TSL 版不支持（抛 `unsupported.toon`） |
+| 法线贴图 | `normalMap` | three 自带的 `normal_fragment_maps`，在 `fragmentNormal` 钩子之前 | 默认分档、边缘光、补光、`uToonPass=1` 的法线都按扰动后的法线（材质族用 `shade.rimNormal`、`shade.passNormal` 另指法线的，边缘光与法线通道以钩子为准）；强度用 `material.normalScale`；正片 `ids.js` 的描边不看它；离屏 TSL 版不支持 |
 | 半透明 / 不进 ID 通道 | `translucent`、`noId` | `toon.js:176-178`、`toon.js:247-256` | 只影响 `uToonPass=1` 通道；正片 `ids.js` 看 `userData.outline` |
 
 材质族（`toonKind(spec)`，`engine/shade/toon.js:9-14`、`engine/shade/toon.js:186-191`）：`name / shared / firstId / featherMin / bandAA / skyStepUniform / rimCore / depth / layers / pars / glsl / uniforms / vars / shade{rimNormal, bands, skyMask, afterSky, flatMask, afterFill, rimScale, rimLitColor, afterRim, final, passPre, passNormal}`。新光照函数一律写在这些钩子里，不要改引擎公式。
@@ -240,8 +245,11 @@ out = col × uExposure + 自发光                                          toon
 | 斑块 | `patchLayer({ rust:'color'\|'tint', core, algaeK })`（`surface.js:14-69`） | `patchScale`、`rust*`、`algae*`、`spot*`、`dab*` |
 | 绘画感 | `paintLayer`（`surface.js:71-162`） | 上面全部 + `patchStretch`、`rustBreak/Pool/Spatter/Dapple`、`spotCluster`、`dabWarm`、`stroke*`、`grain*` |
 | 壁画风化 | `muralLayer`（`surface.js:164-217`） | `muralAmt/Scale/Ground`、`fleck*`、`chip*`、`fadeAmt`、`stainAmt`、`dotAmt` |
+| 近处细节（可选） | `detailLayer({ keep })` 加 `detailNormalHooks()`（`engine/shade/detail-layer.js`） | `detailMap`、`detailAmount`、`detailMetres`、`detailTexelMetres`、`detailFadeStart/End`、`detailDepth`、`detailBumpScale`、`detailSlopeCap`、`detailKeepMap` |
 
 高频部分按"一个像素覆盖多少物体单位"自动淡出（`surface.js:103`、`surface.js:108`、`surface.js:120`、`surface.js:126`、`surface.js:134`、`surface.js:157`）。
+
+近处细节层默认 `detailAmount: 0`，不起作用；只对朝上的面、离镜头近的地方起作用，远处自动淡出。细节图是线性数据（R 存亮度、G 存高度），要开多级缩小，两个方向都用镜像重复。保护图（`keep: true`）只在材质有 `map` 时生效，越白的地方越保持原样。离屏 TSL 版不支持这一层。
 
 ### 3.4 后期（每帧参数 `p`，默认值在 `src/look.js:22-48`）
 

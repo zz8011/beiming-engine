@@ -14,7 +14,7 @@
 // 必须对不上。
 // 另查：和景深同时开时两样的方差相加；同一个种子两遍逐字节相同、换种子不同；快门角 0 与不给快门逐字节相同；不动的场景开着快门与不开逐字节相同；
 // 最后一帧开快门（没有下一行可插值）、第 0 帧以帧起点为中心或在帧起点关上的快门（没有上一行）报 usage.bad-argument，在帧起点关上的快门渲得了最后一帧；
-// 子帧采样数取值。
+// 子帧采样数取值。场景包带快门里的子帧行（场景包契约 3.8）时，窗口照它们插值：前半个快门走完、后半个停住的细条，重心与方差照解析值。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,7 +24,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { PRESETS } from './build.mjs';
 import { PHASE, meanSe, moments, pixelsPerMeter, render, renderer } from './glow.mjs';
-import { GLOW, IDENTITY, glowPack, translate, writePack } from './scenepack.mjs';
+import { GLOW, IDENTITY, glowPack, translate, withShutter, writePack } from './scenepack.mjs';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-shutter-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -37,9 +37,10 @@ const shutter = (deg, ...more) => ['--shutter-angle', String(deg), ...more];
 
 let n = 0;
 const scratch = () => path.join(TMP, `d${n++}`);
+/** spec.sub：快门里的子帧行（{ offsets, object(k, o), camera(k, o) }，见 scenepack.mjs 的 withShutter） */
 function pack(spec) {
-  const dir = scratch();
-  writePack(dir, glowPack({ count: 2, ...spec }));
+  const dir = scratch(), p = glowPack({ count: 2, ...spec });
+  writePack(dir, spec.sub ? withShutter(p, spec.sub.offsets, spec.sub.object, spec.sub.camera) : p);
   return dir;
 }
 
@@ -99,6 +100,26 @@ for (const sw of [false, true]) {
     if (got) checkAlongX(t, got, SPEED * 0.5 * PPM, +1);
   });
 }
+
+// 快门里的子帧行（场景包契约 3.8 `frames.shutter`）：细条在第 0 帧起点到 +0.25 帧之间走完一整段 D、之后停住（子帧行在 +0.25 帧，
+// 第 1 行也停在 D）。从帧起点打开的 180 度窗口里一半时间均匀铺在 [0, D]、一半时间停在 D：重心挪 3D/4，方差多出 5D²/48。
+// 负对照：只照两个整帧行插值是匀速走半段，重心挪 D/4
+test('运动模糊：快门里的子帧行，细条在快门前一半走完一段、后一半停住，快门 180 度：重心挪 3/4 段、方差多 5/48 段²（只照整帧行插值的负对照不过）', { timeout: 900_000 }, (t) => {
+  const bin = renderer(t);
+  if (!bin) return;
+  const D = SPEED / 2, at = (px, x) => translate(-0.4 + px / PPM + x, 0, -Z);
+  const got = readings(t, bin, ([px]) => ({
+    rect: [-0.01, -0.3, 0.01, 0.3], object: (k) => at(px, D * k), camera: () => IDENTITY,
+    sub: { offsets: [0.25], object: () => at(px, D), camera: () => [...IDENTITY, GLOW.fovY] },
+  }), 180, alongX);
+  if (!got) return;
+  const [shift, spread] = [0.75 * D * PPM, Math.sqrt(12 * 5 / 48) * D * PPM];
+  assert.ok(got.length.se <= 0.01 * spread && got.shift.se <= 0.01 * shift, `读数太吵，判不了：标准误 ${got.length.se}、${got.shift.se}`);
+  near(t, '方差之差（折成均匀分布的段长）', got.length, spread, '像素');
+  near(t, '重心的位移', got.shift, shift, '像素');
+  near(t, '亮度总量之比', got.flux, 1, '');
+  assert.ok(Math.abs(got.shift.mean - D * PPM / 4) > 10 * got.shift.se, '负对照（只照整帧行插值）居然也对得上');
+});
 
 for (const [position, along] of [['center', 0], ['end', -1]]) {
   test(`运动模糊：快门位置 ${position}，匀速平移的细条，快门 180 度：模糊带长不变，重心${along ? '逆着运动方向挪半段' : '不挪'}（从帧起点打开的负对照不过）`, { timeout: 900_000 }, (t) => {

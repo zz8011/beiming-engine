@@ -52,9 +52,13 @@ export const prepare = {
     const N = ctx.film.native || {};
     const srcs = [...(N.images || []), ...(N.models || [])].map(x => x.from || x.module).filter(Boolean)
       .map(f => path.resolve(ctx.film.dir, f)).filter(f => fs.existsSync(f) && fs.statSync(f).isFile()).sort();
+    // 模型经外置整备工具处理的作品：换了 BNE_COND_BIN 指向的可执行文件，旧的整备结果不再复用。没用整备的作品键值不变。
+    const condBin = (N.models || []).some(m => m.condition) && (ctx.env || process.env).BNE_COND_BIN;
+    const condFile = condBin && path.resolve(ROOT, condBin);
+    const cond = condFile && fs.existsSync(condFile) && fs.statSync(condFile).isFile() ? { cond: ctx.fileHash(condFile) } : {};
     return ctx.hashJson({
       step: 'prepare@1', film: ctx.hashTree(ctx.film.dir, { exclude: [...FILM_EXCLUDE, 'media'] }), srcs: srcs.map(f => [ctx.rel(f), ctx.fileHash(f)]),
-      native: ctx.hashTree(path.join(ROOT, 'engine/native')), audio: ctx.hashTree(path.join(ROOT, 'engine/audio')), python: ctx.tools.python || null,
+      native: ctx.hashTree(path.join(ROOT, 'engine/native')), audio: ctx.hashTree(path.join(ROOT, 'engine/audio')), python: ctx.tools.python || null, ...cond,
     });
   },
   // 产物在作品的 media/（不在运行目录）：缓存只记哈希，命中条件是 media/prepared.json 列的每个文件都还在且哈希不变

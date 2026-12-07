@@ -18,7 +18,7 @@ const notSibling = name => !((name.startsWith('p06t-') || name.startsWith('.new-
 const statusBefore = new Set(gitStatus(SIBLING) || []);
 after(() => { for (const w of works) w.cleanup(); cleanupTestRoot(); });
 
-const SUBS = ['new', 'check', 'plan', 'stills', 'animatic', 'build', 'mix', 'assemble', 'render', 'qa', 'review', 'approve', 'status'];
+const SUBS = ['new', 'check', 'plan', 'stills', 'animatic', 'build', 'mix', 'assemble', 'render', 'qa', 'review', 'approve', 'status', 'job-status', 'job-cancel'];
 const ENVELOPE_KEYS = ['schemaVersion', 'ok', 'exitCode', 'command', 'error', 'outputs', 'runJson', 'warnings', 'data'];
 
 test('--help：总帮助与每个子命令都打印用法与退出码到 stdout、退出码 0、不建任何目录', t => {
@@ -314,6 +314,35 @@ test('审阅命令时间字段：review status 显示记录时间；review rejec
   const runBody = JSON.parse(fs.readFileSync(path.join(finalDir, 'run.json'), 'utf8'));
   const entry = runBody.creativeAcceptance.reviews.at(-1);
   assert.equal(entry.recordedAt, finRec.at, 'run.json 的审片条目应保留时间字段');
+});
+
+test('film qa：终渲补了一份坏的几何记录（缺 mesh）→ 补跑记成失败并回写，旧的 passed 失效，不能再拿它批准交付', () => {
+  const w = makeWork('c');
+  works.push(w);
+  const id = '20261110-102000-abcdef1';
+  const runDir = path.join(w.dir, 'out', id);
+  fs.mkdirSync(path.join(runDir, 'work'), { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'master.mp4'), 'mp4');
+  fs.writeFileSync(path.join(runDir, 'work', 'geometry.json'), `${JSON.stringify({ format: 'beiming.qa.geometry/1', props: [{ name: 'crate' }] })}\n`);
+  const spec = JSON.parse(fs.readFileSync(path.join(w.dir, 'film.json'), 'utf8'));
+  fs.writeFileSync(path.join(runDir, 'run.json'), `${JSON.stringify({
+    schemaVersion: 1, projectId: w.name, shotId: 'ALL', route: 'c', backend: 'canvas',
+    job: 'build', kind: 'final', final: true, outcome: 'complete', status: 'passed',
+    expected: { frames: spec.output.frameCount },
+    output: { path: 'master.mp4', width: spec.output.width, height: spec.output.height, fps: spec.output.fps, frames: spec.output.frameCount },
+    technicalAcceptance: { status: 'passed', evidence: ['qa/report.json'] },
+    creativeAcceptance: { status: 'not-reviewed', reviews: [] },
+  }, null, 2)}\n`);
+
+  const r = runCli(['qa', w.rel, '--run', id, '--json']);
+  assert.equal(r.code, 4, r.stderr);
+  assert.match(r.json.error.message, /几何记录不合规.*crate.*mesh/);
+  const body = JSON.parse(fs.readFileSync(path.join(runDir, 'run.json'), 'utf8'));
+  assert.equal(body.status, 'failed');
+  assert.equal(body.technicalAcceptance.status, 'failed');
+  assert.equal(body.qaRuns.at(-1).status, 'failed');
+  const app = runCli(['review', 'approve', 'final', w.rel, '--run', id, '--quote', '成片可以交付', '--source', '测试会话第 4 条', '--reviewer', '测试用户', '--json']);
+  assert.notEqual(app.json?.data?.accepted, true, '技术验收失效后不能标为 accepted');
 });
 
 test('film check：film.js check 报错时保留 data.diagnostics 中的全部错误诊断', () => {

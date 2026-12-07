@@ -198,9 +198,22 @@ test('ci.yml：check 对 PR / push 变更文件执行 lint-changed 强阻断，�
   assert.equal(step['continue-on-error'], undefined, 'lint-changed 不得吞红');
 });
 
-test('ci.yml：十三个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
+test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门，以及实跑 Blender 测试的独立检查 blender），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths']);
+  assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths', 'blender']);
+  const ciJobs = parseYaml(text, { strict: true, uniqueKeys: true }).jobs;
+  // blender：取锁定的 Blender 实跑 beiming/sources/blender 测试；独立检查，不进五个汇总门，不跟 filter 分流；release.yml 复用时不跑
+  assert.match(jobs.blender, /node tools\/env\/fetch-blender\.mjs --dir /);
+  assert.match(jobs.blender, /key: blender-linux-x64-\$\{\{ steps\.blender-lock\.outputs\.package_sha256 \}\}/);
+  assert.match(jobs.blender, /echo "BEIMING_BLENDER=\$bin" >> "\$GITHUB_ENV"/);
+  assert.match(jobs.blender, /BLENDER_USER_RESOURCES=\$RUNNER_TEMP\//);
+  assert.match(jobs.blender, /c\?\.status !== "pass"/, 'blender.runtime 要判成通过，提示或告警都不算');
+  assert.match(jobs.blender, /node --test [^\n]*\\\n[^\n]*--test-reporter=tap[^\n]*\\\n\s*'beiming\/sources\/blender\/\*\.test\.mjs'/);
+  assert.match(jobs.blender, /\n {10}node tests\/ci\/blender-skips\.mjs "\$RUNNER_TEMP\/blender\.tap"\n/, '跳过判定交给可测试的 tests/ci/blender-skips.mjs');
+  assert.doesNotMatch(jobs.blender, /grep/, '文件读不了时 grep 放进 if 会放行，要用 Node 读回判');
+  assert.equal(ciJobs.blender.if, "toJSON(inputs.from_call) == 'null'", 'blender 只在直接触发时跑：release.yml 经 workflow_call 复用（from_call 非空，false 也算）时跳过');
+  assert.equal(ciJobs.blender.needs, undefined, 'blender 不依赖 filter、不按路径跳过');
+  for (const gate of ['unit', 'smoke-render', 'env-smoke', 'windows-paths', 'rust-gate']) assert.doesNotMatch(jobs[gate], /needs: [^\n]*\bblender\b/, `blender 不并进汇总门 ${gate}`);
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
   assert.match(jobs.filter, /fetch-depth: 0\b/);
   assert.match(jobs.filter, /CI_FULL_ONLY: \$\{\{ vars\.CI_FULL_ONLY \}\}/);
@@ -830,7 +843,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   assert.match(jobs.render, /BEIMING_GPU: software-ok/);
   assert.match(jobs.render, /\n {4}if: needs\.filter\.outputs\.run_render == 'true'\n/);
   assert.match(jobs['smoke-render'], /needs: \[filter, unit-node24, render\]/);
-  for (const k of ['filter', 'unit-matrix', 'unit', 'unit-node24', 'check', 'smoke-render', 'env-smoke', 'windows-paths']) {
+  for (const k of ['filter', 'unit-matrix', 'unit', 'unit-node24', 'check', 'smoke-render', 'env-smoke', 'windows-paths', 'blender']) {
     assert.equal(parsed.jobs[k]['runs-on'], 'ubuntu-24.04', `${k} 仍固定在 GitHub 托管 ubuntu-24.04`);
   }
   assert.equal(parsed.jobs['windows-paths-matrix']['runs-on'], `\${{ ${WIN_RUNS_ON_EXPR} }}`);

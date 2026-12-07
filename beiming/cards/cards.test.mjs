@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs, { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   checkVersionBump, createCardRegistry, estimateTokens, getCardStatus, hashCardContents,
   makeStatusKey, mergeOverlay, runCardParity, scanCardLeaks, statusLevels, validateCard, verifyCardLock,
@@ -91,6 +91,16 @@ const ids = (rows) => rows.map(({ id }) => id);
 
 test('卡文件契约全部三个正例通过', () => {
   for (const card of [fullCard, minimalCard, typedCard]) assert.equal(validateCard(card).ok, true);
+});
+
+// 宿主加载卡库时逐张校验，一张不合格整批失败（接口出片会报缺工具），所以卡库里每张卡都要过。
+test('卡库里每张卡的卡文件都过契约校验', () => {
+  const here = fileURLToPath(new URL('.', import.meta.url));
+  const bad = fs.readdirSync(here, { recursive: true }).filter((p) => p.endsWith('card.json')).flatMap((p) => {
+    const r = validateCard(JSON.parse(readFileSync(join(here, p), 'utf8')));
+    return r.ok ? [] : [`${p}：${[...r.leaks, ...r.schemaErrors, ...Object.values(r.violations).flat()].join('；')}`];
+  });
+  assert.deepEqual(bad, [], '照报出的字段改卡文件，写法见 beiming/kernel/contracts/card-file/CONTRACT.md');
 });
 
 for (const entry of counterexamples) {

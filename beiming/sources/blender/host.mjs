@@ -658,6 +658,8 @@ export async function startSource({ blenderBin = findBlender(), limitMs, handsha
         if (typeof packId !== 'string' || !/^pack:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$/.test(packId)) throw bad('packId 必须是 pack:<名称>@<版本>');
         if (typeof label !== 'string') throw bad('label 必须是字符串');
         if (sourceSha256 !== undefined && (typeof sourceSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sourceSha256))) throw bad('sourceSha256 必须是小写十六进制 SHA-256');
+        // 会话按整帧摆姿态（卡与 state(f) 给的都是整帧的），快门里子帧时刻的状态没有来源：明说不收，不悄悄导出一个没有子帧行的包
+        if (options.shutterStates) throw new SourceError('contract.unsupported-option', 'shutterStates（快门里的子帧状态）会话导出不支持：会话的姿态按整帧摆，子帧时刻的状态没有来源；要子帧状态请直接用 export_pack.py 导出');
         const tracks = prepared ? { tracks: Object.fromEntries(frameList.map((f) => [f, tracksAt(f)])), initialTracks: initialTracks ??= tracksAt(0) } : {};
         return worker.call('export_pack', { outDir: resolve(options.outDir), frames: frameList, packId, label, sourceSha256, ...tracks });
       },

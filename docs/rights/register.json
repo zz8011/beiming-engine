@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updated": "2026-11-18",
+  "updated": "2026-12-07",
   "statement": {
     "date": "2026-11-10",
     "by": "用户",
@@ -659,6 +659,31 @@
         "beiming/comp/lut/view-chain.mjs",
         "beiming/comp/lut/bake_agx.py",
         "beiming/comp/lut/bake-agx.mjs"
+      ]
+    },
+    {
+      "id": "R20",
+      "title": "外置网格整备工具（B 路线 cond 调用，不随仓库分发，实验阶段）",
+      "kind": "upstream-runtime",
+      "holder": "工具源码所附 LICENSE 载明的版权人（Copyright (c) 2024-2026 beiming）",
+      "holderBasis": "工具源码根目录的 LICENSE（标题 beiming-hull Source Available License）；THIRD-PARTY.md 第 1 节",
+      "licensor": "同权利方（按 beiming-hull 源码可见许可）",
+      "scope": "beiming-hull Source Available License（自定义许可，不是 MIT / Apache）：允许任何用途的使用；完整源码必须按本许可提供，不得改用与之冲突的许可标识；再分发源码要保留版权声明，分发二进制要在随附材料里复现版权声明；改动过的版本要显著标明并保持本许可",
+      "term": "永久、全球、非独占、免版税（许可第 1 条）",
+      "writtenEvidence": "工具源码所附的 LICENSE（随工具源码，没有公开发行，也不在本仓库）",
+      "status": "user-declared",
+      "statusNote": "许可原文不公开、也不在本仓库，这里的权利方、范围与期限按使用方的说明登记（issue #517 第 5 节）。仓库只有自有的调用代码与锁定记录，不含它的源码、二进制与 .wasm；实验阶段，尚未用于任何交付作品",
+      "evidence": [
+        "docs/rights/cond-cli-boundary.md（允许与禁止、固定版本、要留意的事）",
+        "engine/native/cond-cli.lock.json（版本、来源提交、实测到哪一步）",
+        "THIRD-PARTY.md 第 1 节"
+      ],
+      "obligations": "不复制或改写其源码进本仓库（本仓库的文件默认按 MIT 标注，与它「源码保持原许可」的要求冲突）、不把二进制或 .wasm 放进仓库、不随仓库分发；升级版本前重读新版本的 LICENSE，并在同一提交里更新锁文件与 cond-cli-boundary.md",
+      "agentRule": "只写调用它命令行的自有代码；我方命名一律用 cond，不用上游名；engine/form 下净室重写的同类算法只按公开算法写，不看它的源码；有人要分发它或要复制它的代码，先问用户",
+      "distribution": "不分发（每台机器从取得许可的源码自行构建，用 BNE_COND_BIN 指向）",
+      "gitPaths": [
+        "engine/native/cond-cli.mjs",
+        "engine/native/cond-cli.lock.json"
       ]
     }
   ],

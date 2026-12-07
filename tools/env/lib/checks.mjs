@@ -62,6 +62,8 @@ export function checkNpm(root) {
   const bad = [];
   for (const [key, meta] of Object.entries(lock.packages || {})) {
     if (!key.startsWith('node_modules/') || meta.dev || meta.optional) continue;
+    // 仓库内的本地包（file: 依赖）锁文件只记链接、不记版本：只核对链接在不在
+    if (meta.link) { if (!fs.existsSync(path.join(root, key))) bad.push(`${key.slice(13)} 缺失（应链接到 ${meta.resolved}）`); continue; }
     const pj = path.join(root, key, 'package.json');
     let v = null;
     try { v = readJson(pj).version; } catch { /* 没装 */ }

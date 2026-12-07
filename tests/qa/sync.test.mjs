@@ -2,6 +2,7 @@
 // 容差按 routes/directing/craft/animation.md §5.7：声音晚 0–1 帧可以、早不超过 0.25 帧；口型类可晚 2 帧。
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { haveFfmpeg, tmp, cleanup, clip, qa, check, writeJson, TEST_PROFILES } from './helpers.mjs';
 import { findOnset, findPCenter } from '../../tools/qa/lib/audio.mjs';
@@ -96,6 +97,16 @@ const film = (events, extra = {}) => ({
   shots: [{ id: 'S1', in: 0, out: 96 }], events, aigc: { contains: false }, ...extra,
 });
 const run = events => qa(['sync', file, '--film', writeJson(path.join(dir, `film-${Math.random().toString(36).slice(2)}.json`), film(events)), '--profile', 't-360p24', '--profiles-file', TEST_PROFILES]);
+
+test('输出文件就是 --events 给的事件表时按用法错误退出，原文件不动', { skip }, () => {
+  const out = path.join(dir, 'same-events');
+  fs.mkdirSync(out);
+  const events = writeJson(path.join(out, 'sync.json'), { fps: 24, events: [{ id: 'a', frame: 24, audio: 'click' }] }), before = fs.readFileSync(events, 'utf8');
+  const r = qa(['sync', file, '--events', './sync.json', '--profile', 't-360p24', '--profiles-file', TEST_PROFILES, '--out', '.'], { cwd: out });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.env.error.message, /会覆盖事件表/);
+  assert.equal(fs.readFileSync(events, 'utf8'), before);
+});
 
 test('事件与声音对齐：sync.events 通过，偏差在 0–2 ms', { skip }, () => {
   const r = run([{ id: 'a', frame: 24, audio: 'click' }, { id: 'b', frame: 48, audio: 'click' }]);

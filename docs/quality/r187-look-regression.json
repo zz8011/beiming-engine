@@ -23,13 +23,13 @@
   },
   "versionGatePass": true,
   "platform": {
-    "os": "darwin",
-    "arch": "arm64",
-    "node": "v24.13.1",
+    "os": "linux",
+    "arch": "x64",
+    "node": "v26.13.1",
     "chrome": "153.0.8010.12",
-    "angle": "metal",
-    "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
-    "webglRendererGolden": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)"
+    "angle": "default",
+    "webglRenderer": "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5090/PCIe/SSE2, OpenGL ES 3.2)",
+    "webglRendererGolden": "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5090/PCIe/SSE2, OpenGL ES 3.2)"
   },
   "gate": {
     "minPsnrDb": 50,
@@ -279,8 +279,8 @@
     }
   ],
   "goldenAnchor": {
-    "baseline": "5b47179",
-    "backend": "metal：ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+    "baseline": "d538decf",
+    "backend": "default：ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5090/PCIe/SSE2, OpenGL ES 3.2)",
     "gate": {
       "maxBlockDiff": 4,
       "meanBlockDiff": 0.6,
@@ -291,7 +291,7 @@
         "ratio": 0.04
       }
     },
-    "shaders": 47,
+    "shaders": 49,
     "shadersChanged": {
       "added": 0,
       "removed": 0
@@ -493,8 +493,8 @@
       "psnrDb": 19.11,
       "exactMatch": false,
       "maxAbsDiff": 134,
-      "fracGt1": 0.993471,
-      "fracGt5": 0.966973,
+      "fracGt1": 0.993484,
+      "fracGt5": 0.96698,
       "pass": false,
       "caught": true
     },
@@ -504,8 +504,8 @@
       "psnrDb": 13.68,
       "exactMatch": false,
       "maxAbsDiff": 189,
-      "fracGt1": 0.992833,
-      "fracGt5": 0.767569,
+      "fracGt1": 0.992797,
+      "fracGt5": 0.767833,
       "pass": false,
       "caught": true
     },
@@ -515,8 +515,8 @@
       "psnrDb": 16.65,
       "exactMatch": false,
       "maxAbsDiff": 219,
-      "fracGt1": 0.123861,
-      "fracGt5": 0.122032,
+      "fracGt1": 0.123848,
+      "fracGt5": 0.122035,
       "pass": false,
       "caught": true
     }
@@ -528,8 +528,8 @@
       "psnrDb": 19.92,
       "exactMatch": false,
       "maxAbsDiff": 222,
-      "fracGt1": 0.066032,
-      "fracGt5": 0.064642,
+      "fracGt1": 0.066049,
+      "fracGt5": 0.064655,
       "pass": false,
       "caught": true
     },
@@ -539,19 +539,19 @@
       "psnrDb": 24.86,
       "exactMatch": false,
       "maxAbsDiff": 83,
-      "fracGt1": 0.981736,
-      "fracGt5": 0.940505,
+      "fracGt1": 0.981651,
+      "fracGt5": 0.940427,
       "pass": false,
       "caught": true
     },
     {
       "id": "abl-bloom",
       "what": "关掉 bloom",
-      "psnrDb": 38.05,
+      "psnrDb": 38.04,
       "exactMatch": false,
       "maxAbsDiff": 129,
-      "fracGt1": 0.076198,
-      "fracGt5": 0.032546,
+      "fracGt1": 0.076504,
+      "fracGt5": 0.032647,
       "pass": false,
       "caught": true
     },
@@ -561,8 +561,8 @@
       "psnrDb": 25.01,
       "exactMatch": false,
       "maxAbsDiff": 125,
-      "fracGt1": 0.989854,
-      "fracGt5": 0.96559,
+      "fracGt1": 0.989753,
+      "fracGt5": 0.965583,
       "pass": false,
       "caught": true
     },
@@ -572,8 +572,8 @@
       "psnrDb": 39.73,
       "exactMatch": false,
       "maxAbsDiff": 134,
-      "fracGt1": 0.030694,
-      "fracGt5": 0.017168,
+      "fracGt1": 0.030616,
+      "fracGt5": 0.017136,
       "pass": false,
       "caught": true
     },
@@ -583,8 +583,8 @@
       "psnrDb": 36.17,
       "exactMatch": false,
       "maxAbsDiff": 23,
-      "fracGt1": 0.736794,
-      "fracGt5": 0.223542,
+      "fracGt1": 0.736482,
+      "fracGt5": 0.223646,
       "pass": false,
       "caught": true
     },
@@ -594,8 +594,8 @@
       "psnrDb": 19.28,
       "exactMatch": false,
       "maxAbsDiff": 83,
-      "fracGt1": 0.759704,
-      "fracGt5": 0.668637,
+      "fracGt1": 0.759737,
+      "fracGt5": 0.668757,
       "pass": false,
       "caught": true
     },
@@ -605,7 +605,7 @@
       "psnrDb": 46.87,
       "exactMatch": false,
       "maxAbsDiff": 4,
-      "fracGt1": 0.278285,
+      "fracGt1": 0.278601,
       "fracGt5": 0,
       "pass": false,
       "caught": true

@@ -445,7 +445,7 @@ r170 的投影行为【仓库实证】：
 
 ### 8.2 TEXTS
 
-【仓库实证】页面可以选择性地暴露 `window.TEXTS(t)`，返回该时刻画面上的全部文字和方框（page.mjs:7；film.js:13、49；src/hud.js:7、364）。lab/hud.js 的 `boxes=1` 会把方框画出来（lab/hud.js:3）。手动调用方式：`page.evaluate(t => window.TEXTS(t), 9.8)`。在 tools 和 engine 里，`git grep TEXTS` 只能查到定义，没有调用者，自动文字检查仅有占位卡（核对文字可读时长、检查文字安全区，均只读过，尚未接入渲染）。
+【仓库实证】页面可以选择性地暴露 `window.TEXTS(t)`，返回该时刻画面上的全部文字和方框（page.mjs:7；film.js:13、49；src/hud.js:7、364）。lab/hud.js 的 `boxes=1` 会把方框画出来（lab/hud.js:3）。手动调用方式：`page.evaluate(t => window.TEXTS(t), 9.8)`。统一 QA 门 `tools/qa/checks/texts.mjs`（配合 `engine/render/lib/text-samples.mjs`）现已自动读取 `window.TEXTS(t)` 核验 `texts.inframe`、`texts.safe-area`、`texts.duration`、`texts.contrast`、`texts.glyphs`（cmap 查字）与 `texts.cjk-break`（基线 `3b97946` 研究期曾无自动检查器；卡片库条目核对文字可读时长、检查文字安全区仍仅保留为只读占位卡）。
 
 ### 8.3 日志会转发什么
 

@@ -185,3 +185,22 @@ path = [
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 北冥引擎 Beiming Engine"
 SPDX-License-Identifier = "MIT"
+
+# ── packages/forma：beiming-forma 子系统（Rust 几何内核 / 管道语言 / CLI / MCP / 打印切片 / WASM）──
+# 该子系统从 beiming-forma 仓库并入，保留它自己的许可标识，不并入本仓库根的 MIT：
+# 原文见 packages/forma/LICENSE（beiming-engine Source Available License）。
+# 权利人与本仓库相同（项目所有者），无第三方权属；许可证标识走 LicenseRef 形式，
+# 不改写原文、不重新许可（REUSE 规范 3.3 的 custom license 写法）。
+# 详见 docs/rights/forma-merge.md。
+[[annotations]]
+path = "packages/forma/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2024-2026 beiming"
+SPDX-License-Identifier = "LicenseRef-beiming-source-available"
+
+# 许可与声明原文按上游原样保留，署名义务优先
+[[annotations]]
+path = ["packages/forma/LICENSE", "packages/forma/CONTRIBUTING.md", "packages/forma/README.md"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2024-2026 beiming"
+SPDX-License-Identifier = "LicenseRef-beiming-source-available"

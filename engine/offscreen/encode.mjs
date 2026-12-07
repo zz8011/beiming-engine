@@ -304,7 +304,9 @@ export function selectStitchableH264Level({ width, height, fps, level = null } =
 //   Fast 母版因此是 H.264 High@5.1：web-1080p24（maxLevel 4.1）的 qa delivery.codec 给软告警（warn，不阻断）；
 //   master-1080p24（maxLevel 5.1）不告警。web.mp4 另经 encodeWeb 重编为 High@4.1。Pro（默认 x264 High）不走这条。
 // pixFmt：rgba（走 COLOR.png 的 swscale；Pro 默认）或 yuv420p（GPU 已转好有限范围 BT.709，只过零拷贝 setparams 打标记；Fast 默认）
-export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'medium', encoder = 'x264', cq = MASTER_CQ, qp = AMF_MASTER_QP, pixFmt = PRO_PIX_FMT, gop = null, timescale = null, stitchable = false, level = null, nvencLossless = false } = {}) {
+// nullOut（offscreen profile 计时用，不落盘）：'receive' 只收帧并过像素格式滤镜、不编码；'encode' 照出片参数编码后丢弃；缺省写 out
+export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'medium', encoder = 'x264', cq = MASTER_CQ, qp = AMF_MASTER_QP, pixFmt = PRO_PIX_FMT, gop = null, timescale = null, stitchable = false, level = null, nvencLossless = false, nullOut = null } = {}) {
+  if (nullOut != null && nullOut !== 'receive' && nullOut !== 'encode') throw new CliError('usage.bad-value', `nullOut 只能是 receive 或 encode，收到「${nullOut}」`, { hint: '缺省写成片文件' });
   if (!ENCODERS.includes(encoder)) throw new CliError('usage.bad-value', `--encoder 只能是 ${ENCODERS.join('、')}，收到「${encoder}」`, { hint: `可选 ${ENCODERS.join('、')}（命令行默认 --mode pro → x264 High）` });
   if (!PIX_FMTS.includes(pixFmt)) throw new CliError('usage.bad-value', `--pix-fmt 只能是 ${PIX_FMTS.join(' 或 ')}，收到「${pixFmt}」`, { hint: 'rgba 走 FFmpeg swscale；yuv420p 由 GPU 直接输出 BT.709 限范围平面字节' });
   if (gop != null && !(Number.isInteger(gop) && gop >= 1)) throw new CliError('usage.bad-value', `--gop 要是 ≥ 1 的整数，收到「${gop}」`, { hint: '切片拼接时各段统一的关键帧间隔（-g），见 tools/offscreen/farm.mjs' });
@@ -324,13 +326,12 @@ export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'mediu
   } else if (gop != null) {
     video.push('-g', String(gop));
   }
-  const mux = timescale != null ? ['-video_track_timescale', String(timescale)] : [];
-  if (pixFmt === 'yuv420p') {
-    return ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', ...TAGS, '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-',
-      '-vf', YUV_SETPARAMS, ...video, ...TAGS, ...mux, out];
-  }
-  return ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-',
-    '-vf', COLOR.png, ...video, ...TAGS, ...mux, out];
+  const mux = timescale != null && !nullOut ? ['-video_track_timescale', String(timescale)] : [];
+  const input = pixFmt === 'yuv420p'
+    ? ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', ...TAGS, '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', YUV_SETPARAMS]
+    : ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', COLOR.png];
+  if (nullOut === 'receive') return [...input, '-f', 'null', '-'];
+  return [...input, ...video, ...TAGS, ...mux, ...(nullOut ? ['-f', 'null', '-'] : [out])];
 }
 
 const describe = r => (r.error ? `没能启动（${r.error.code ?? r.error.message}）` : r.signal ? `被信号 ${r.signal} 结束` : `退出码 ${r.code}`);
@@ -370,13 +371,13 @@ export function startEncoder(opts) {
   ff.stderr.on('data', d => { tail = (tail + d).slice(-2000); });
   const exited = new Promise(r => { ff.once('close', (code, signal) => r({ code, signal })); ff.once('error', error => r({ error })); });
   ff.stdin.on('error', () => {});   // 中途退出时的 EPIPE：由 exited 报告
-  const removeOut = () => { try { fs.rmSync(out, { force: true }); } catch { /* 删不掉也不掩盖原来的错误 */ } };
+  const removeOut = () => { if (!out) return; try { fs.rmSync(out, { force: true }); } catch { /* 删不掉也不掩盖原来的错误 */ } };
   const failure = async () => {
     const r = await exited;
     removeOut();
     if (r.error) return noFfmpeg(bin, r.error);
     const detail = ffmpegFailureLines(tail).join('；');
-    return new CliError('failure.ffmpeg', `FFmpeg 编码 ${out} 时${describe(r)}${detail ? `：${detail}` : ''}`, {
+    return new CliError('failure.ffmpeg', `FFmpeg 编码 ${out ?? '（不落盘计时）'} 时${describe(r)}${detail ? `：${detail}` : ''}`, {
       hint: '运行 ffmpeg -version 确认可用（要带 libx264）；常见原因还有磁盘满、输出目录不可写',
     });
   };
@@ -403,4 +404,19 @@ export function startEncoder(opts) {
       removeOut();
     },
   };
+}
+
+/** offscreen profile 用：把 frames 依次写进 FFmpeg 直到它退出的墙钟毫秒（含进程启动与收尾）。opts 同 startEncoder，必须给 nullOut，不落盘 */
+export async function timeEncoderPipe(frames, opts) {
+  if (!opts?.nullOut) throw new CliError('usage.bad-value', 'timeEncoderPipe 要给 nullOut（receive 或 encode），计时不写成片', null);
+  const t = process.hrtime.bigint();
+  const enc = startEncoder({ ...opts, out: null });
+  try {
+    for (const px of frames) await enc.write(px);
+    await enc.finish();
+  } catch (e) {
+    await enc.abort();
+    throw e;
+  }
+  return Number(process.hrtime.bigint() - t) / 1e6;
 }

@@ -78,7 +78,7 @@ const isHomePlaceholder = name => HOME_PLACEHOLDER.has(name.toLowerCase()) || /^
 const WIN_SYSTEM = /^(windows|program files|programdata)(?![\w-])/i;
 const REGEX_ESC = /^[sdwbSDWBntrfv0]([+*?{}()[\]|^$\\.,:;'"`)\s]|$)/;
 const PATH_RULES = [
-  { re: /\/Users\/([A-Za-z0-9._$<>{}%*-][^/\s"'`()\[\]|\\]*)\//g, check: m => !isHomePlaceholder(m[1]), what: m => `macOS 用户目录（/Users/${m[1].slice(0, 2)}…）` },
+  { re: /\/Users\/([A-Za-z0-9._$<>{}%*-][^/\s"'`()[\]|\\]*)\//g, check: m => !isHomePlaceholder(m[1]), what: m => `macOS 用户目录（/Users/${m[1].slice(0, 2)}…）` },
   { re: /(?<![\w.])\/home\/([a-z_][a-z0-9_.-]*)\//g, check: m => !isHomePlaceholder(m[1]), what: () => 'Linux 用户目录（/home/…）' },
   { re: /\/(?:private\/)?tmp\/claude-[\w.-]*/g, what: () => 'Claude 会话临时目录（/tmp/' + 'claude-…）' },
   { re: /\/private\/var\/folders\/[\w+]{2}\//g, what: () => 'macOS 用户临时目录（/private/var/folders/…）' },
@@ -200,7 +200,7 @@ export function signedUrlInfo(url) {
   }
   // 有效期数值越界时 Date 无效，按「有效期未知」报告
   if (expires && !Number.isFinite(expires.getTime())) expires = null;
-  let host = '';
+  let host;
   try { host = new URL(url).host; } catch { host = url.slice(0, q).replace(/^https?:\/\//, '').split('/')[0]; }
   return { host, params: azure ? [...signed, 'sig'] : signed, queryStart: q, expires };
 }
@@ -248,11 +248,15 @@ const FSL_MARKERS = [
 const FSL_HEADER = new RegExp('SPDX-' + 'License-Identifier:\\s*LicenseRef-' + 'FSL-1\\.1-ALv2');
 // 上游 RAEA 是 Rust + WESL 写的；本仓库自己没有 Rust / WESL 代码，出现这类文件先确认是不是搬了上游源码。
 const UPSTREAM_SHAPE = /\.(rs|wesl)$|(^|\/)Cargo\.(toml|lock)$/i;
+// packages/forma 是本仓库自有的 Rust 子系统（beiming-forma：几何内核 / 管道语言 / CLI / MCP / 打印切片 / WASM），
+// 从 beiming-forma 仓库并入，不是上游 RAEA 的代码。按路径放行，其余位置照旧拦。
+// 依据：docs/rights/forma-merge.md、REUSE.toml 的 packages/forma 条目。
+const SELF_RUST_PREFIX = /^packages\/forma\//;
 function scanFsl(text, rel) {
   const out = [];
   const code = CODE_EXT.test(rel);
   if (FSL_HEADER.test(text)) return out;     // 已按派生代码单独标注许可
-  if (UPSTREAM_SHAPE.test(rel)) {
+  if (UPSTREAM_SHAPE.test(rel) && !SELF_RUST_PREFIX.test(rel)) {
     out.push({ index: 0, length: 0, level: 'error', message: '仓库主体出现 Rust / WESL 源码或 Cargo 清单：本仓库自己不写这类代码，先确认不是搬进来的上游 RAEA 源码',
       hint: '是上游源码就删掉（运行时与 SDK 不随本仓库分发，见 docs/rights/fsl-boundary.md）；确是自己写的，在文件头写 SPDX 许可与版权两行，并在允许清单里登记理由' });
   }

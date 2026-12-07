@@ -863,12 +863,21 @@ fn phase_direct(x: vec3<f32>, d: vec3<f32>, g: f32, rd: u32) -> vec3<f32> {
 
         // 2. 局部光源（点光/聚光/矩形面光：50/50 距离 + 等角幂启发式 MIS）
         if (nl > 0u) {
+            // （多于 RIS_EXACT 盏时挑一盏：功率不全相同时按功率挑、补偿乘挑中概率的倒数，挑中概率乘进权重里光源一侧的密度，
+            // 见 light.wgsl 的 lamp_pick_on；全相同时均匀挑、补偿乘盏数，密度不乘。两支各取各的随机数，理由同 direct_light）
             let pick_one = has(F_MANY_LOCAL) && nl > RIS_EXACT;
             let loop_n = select(nl, 1u, pick_one);
-            let local_scale = select(1.0, f32(nl), pick_one);
+            var local_scale = select(1.0, f32(nl), pick_one);
+            var pick_mis = 1.0;
             var picked_j = 0u;
             if (pick_one) {
-                picked_j = min(u32(rng1(rng_sub(rd, 0x1000u)) * f32(nl)), nl - 1u);
+                if (lamp_pick_on()) {
+                    picked_j = lamp_pick(rng1(rng_sub(rd, 0x1001u))) - nd;
+                    local_scale = 1.0 / lamp_pick_share(nd + picked_j);
+                    pick_mis = lamp_pick_mis(nd + picked_j);
+                } else {
+                    picked_j = min(u32(rng1(rng_sub(rd, 0x1000u)) * f32(nl)), nl - 1u);
+                }
             }
             for (var k = 0u; k < loop_n; k++) {
                 let j = select(k, picked_j, pick_one);
@@ -935,7 +944,7 @@ fn phase_direct(x: vec3<f32>, d: vec3<f32>, g: f32, rd: u32) -> vec3<f32> {
                 if (!(ls.pdf > 0.0)) { continue; }
                 let pe = volume_shader_phase_eval(state.volume_stack, ray_D, ls.D);
                 let phase_pdf_mis = select(0.0, pe.pdf, (li.cy.w & SHADER_USE_MIS) != 0u);
-                let mis_l = power_heuristic(ls.pdf, phase_pdf_mis);
+                let mis_l = power_heuristic(ls.pdf * pick_mis, phase_pdf_mis);
                 let c = weight_t_no_s * pe.eval_s * (le * (ls.eval_fac / ls.pdf * mis_l));
                 if (all(c <= vec3<f32>(0.0))) { continue; }
                 let vis = shadow_tr_cycles_vol(P_s, ls.D, ls.t, li.ext.w >= 0.5, 0u, rng_sub(rd, 0x3200u + k), state.volume_stack);
@@ -986,7 +995,7 @@ fn phase_direct(x: vec3<f32>, d: vec3<f32>, g: f32, rd: u32) -> vec3<f32> {
                     if (any(c > vec3<f32>(0.0))) {
                         let vis = shadow_tr_cycles_vol(P_s, l, INF, true, 1u, rng_sub(rd, 0x5002u), state.volume_stack);
                         if (any(vis > vec3<f32>(0.0))) {
-                            film_add_volume_direct(c * vis, LIGHTGROUP_NONE, 1.0);
+                            film_add_volume_direct(c * vis, world_lightgroup(), 1.0);
                         }
                     }
                 }

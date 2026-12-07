@@ -56,6 +56,7 @@ for (const [cases, why] of [
   [['links9'], '本地灯超过 8 盏时灯光链接与分灯组照样生效（修之前分灯组全 0、地面亮 69%）'],
   [['visible_rect', 'panel_seen'], '相机看得见的矩形灯照样认灯光链接与分灯组、相机照样看得见它（修之前它的分灯组全 0、地面亮 54%）'],
   [['flipped_back', 'flipped_front'], '角法线与绕序定的正面相反的单面板子，与 Cycles 一样暗（修之前亮 40 倍）'],
+  [['world_group', 'world_group_sky'], '世界的分灯组（World 的灯光组）：环境光单独一层，旁边进分灯组的灯与不进分灯组的自发光板不混进来'],
 ]) {
   test(`实渲对照：${why}`, { skip: SKIP, timeout: 900000 }, async (t) => {
     const config = await setup(t);

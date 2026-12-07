@@ -1,0 +1,157 @@
+{
+  "format": "scene-pack/0.1",
+  "id": "pack:spin@1",
+  "units": {
+    "meter": 1,
+    "up": "Y",
+    "hand": "right"
+  },
+  "geometry": {
+    "file": "geometry.glb",
+    "meshes": [
+      {
+        "name": "floor",
+        "tris": 2,
+        "attrs": [
+          "position",
+          "cornerNormal"
+        ]
+      },
+      {
+        "name": "rotor",
+        "tris": 32,
+        "attrs": [
+          "position",
+          "cornerNormal"
+        ]
+      }
+    ]
+  },
+  "instances": {
+    "file": "instances.u32",
+    "shape": [
+      2,
+      4
+    ],
+    "names": [
+      "floor",
+      "rotor"
+    ],
+    "class": [
+      "part",
+      "part"
+    ]
+  },
+  "materials": [
+    {
+      "name": "grey",
+      "closure": "surface",
+      "params": {
+        "baseColor": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "metallic": 0,
+        "roughness": 0.5
+      }
+    }
+  ],
+  "lights": [
+    {
+      "name": "key",
+      "type": "point",
+      "watts": 100,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "visibleToCamera": false
+    }
+  ],
+  "world": {
+    "color": [
+      0,
+      0,
+      0
+    ],
+    "visibleToCamera": true
+  },
+  "camera": {
+    "type": "persp",
+    "near": 0.1,
+    "far": 100
+  },
+  "frames": {
+    "count": 24,
+    "instances": {
+      "file": "frames/instances.f32",
+      "shape": [
+        24,
+        2,
+        16
+      ],
+      "fields": [
+        "mat16"
+      ]
+    },
+    "camera": {
+      "file": "frames/camera.f32",
+      "shape": [
+        24,
+        17
+      ],
+      "fields": [
+        "mat16",
+        "fovY"
+      ]
+    },
+    "lights": {
+      "file": "frames/lights.f32",
+      "shape": [
+        24,
+        1,
+        16
+      ],
+      "fields": [
+        "mat16"
+      ]
+    },
+    "shutter": {
+      "offsets": [
+        -0.25,
+        0
+      ],
+      "instances": {
+        "file": "frames/shutter-instances.f32",
+        "shape": [
+          24,
+          2,
+          2,
+          16
+        ],
+        "fields": [
+          "mat16"
+        ]
+      },
+      "camera": {
+        "file": "frames/shutter-camera.f32",
+        "shape": [
+          24,
+          2,
+          17
+        ],
+        "fields": [
+          "mat16",
+          "fovY"
+        ]
+      }
+    }
+  },
+  "source": {
+    "exporter": "sources/blender@0.1",
+    "blender": "5.2.3",
+    "sha256": "3f1b0c0de2a1e5f4b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3"
+  }
+}

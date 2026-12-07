@@ -292,7 +292,7 @@ test('分段平均偏差：末位按标准处的 float32 间距算；一段里�
 
 test('登记表里每个函数在它的 WGSL 文件和标准答案程序里都有，参数个数对得上', async () => {
   const cpp = (await readFile(new URL('./cycles/ref.cpp', import.meta.url), 'utf8')) + (await readFile(new URL('./cycles/ref_imaging.h', import.meta.url), 'utf8')) + (await readFile(new URL('./cycles/ref_svm.h', import.meta.url), 'utf8'));
-  for (const name of [...NEW, ...NEW_IMAGING, ...NEW_NORMAL_PACK]) assert.ok(byName(name), `登记表里没有 ${name}`);
+  for (const name of [...NEW, ...NEW_IMAGING, ...NEW_NORMAL_PACK, ...NEW_CAMERA]) assert.ok(byName(name), `登记表里没有 ${name}`);
   for (const f of FUNCTIONS) {
     const wgsl = await readFile(`${CORE}/${f.file}`, 'utf8');
     // 宿主一侧的几项是 Rust 的 pub fn
@@ -494,9 +494,13 @@ const NEW = [
 // 成像一路：像素滤波的滤波函数与建表（宿主一侧），查表与夹取（内核）
 // 法线的存储精度（宿主一侧）
 const NEW_NORMAL_PACK = ['packed_normal_encode', 'packed_normal_decode', 'packed_normal_decode_simd'];
+// 相机在快门里变焦（宿主一侧）
+const NEW_CAMERA = ['half_tan_between'];
 const NEW_IMAGING = [
   'filter_func_box', 'filter_func_gaussian', 'filter_func_blackman_harris', 'filter_table_box', 'filter_table_gaussian', 'filter_table_blackman_harris',
   'filter_table_read_box', 'filter_table_read_gaussian', 'filter_table_read_blackman_harris', 'film_clamp_light',
+  // 自适应采样：样本分类、像素的误差、两趟扩张
+  'sample_is_class_A', 'film_adaptive_sampling_error', 'film_adaptive_sampling_filter_x', 'film_adaptive_sampling_filter_y',
 ];
 
 /** 端到端测试的公共前置：缺工具链时跳过（E2E=1 时抛出），返回 null */
@@ -1050,6 +1054,11 @@ test('端到端：成像一路故意改错一项，对应的函数报不过（�
   await breakOne(t, file, src, 'return (1.0 - t) * data0 + t * data1;', 'return (1.0 - t) * data0 + t * data0;', ['filter_table_read_box', 'filter_table_read_gaussian', 'filter_table_read_blackman_harris'], 1, 1);
   // 夹取：直接、间接按 bounce > 1 分（相机射线之后第一次弹射的直接光被当成间接光）
   await breakOne(t, file, src, 'select(sample_clamp_direct, sample_clamp_indirect, bounce > 0)', 'select(sample_clamp_direct, sample_clamp_indirect, bounce > 1)', ['film_clamp_light'], 6, 3);
+  // 自适应采样：样本分类改成双号是 A 类；误差的归一项开方的分界写成 0.5；扩张把前一个像素已收敛（标记 1）也当成还要采
+  const ad = 'shaders/adaptive.wgsl', asrc = await readFile(`${CORE}/${ad}`, 'utf8'), names = NEW_IMAGING.slice(-4);
+  await breakOne(t, ad, asrc, 'countOneBits(sample & 0xaaaaaaaau) & 1u', '(sample + 1u) & 1u', ['sample_is_class_A'], 1, 1, names);
+  await breakOne(t, ad, asrc, 'if (intensity < 1.0) {', 'if (intensity < 0.5) {', ['film_adaptive_sampling_error'], 7, 1, names);
+  await breakOne(t, ad, asrc, 'prev == 0.0 || flag == 0.0 || next == 0.0', 'prev <= 1.0 || flag == 0.0 || next == 0.0', ['film_adaptive_sampling_filter_x', 'film_adaptive_sampling_filter_y'], 16, 16, names);
   // 宿主一侧：三种滤波各改错一项，在源码的拷贝上改了再编（../chassis/build.mjs 的 inject，工作树不动）
   const pf = 'path/src/pixel_filter.rs';
   const inject = [
@@ -1076,6 +1085,13 @@ test('端到端：法线的存储精度改错一项，对应的函数报不过�
   const r = await e2e(t, { names: ['packed_normal_encode', 'packed_normal_decode', 'packed_normal_decode_simd'], n: 100_000, seed: 3, inject });
   if (!r) return;
   assert.deepEqual(r.results.filter(x => !passes(x)).map(x => x.name), ['packed_normal_encode', 'packed_normal_decode_simd']);
+});
+
+test('端到端：快门里变焦的半视角正切改成按视角线性插值，报不过（宿主一侧的 Rust，在源码的拷贝上改了再编）', { timeout: 900_000 }, async t => {
+  const inject = [{ file: 'path/src/pack.rs', from: 'let (ta, tb) = ((a * 0.5).tan(), (b * 0.5).tan());\n    ta + (tb - ta) * s', to: '((a + (b - a) * s) * 0.5).tan()' }];
+  const r = await e2e(t, { names: NEW_CAMERA, n: 100_000, seed: 3, inject });
+  if (!r) return;
+  assert.deepEqual(r.results.filter(x => !passes(x)).map(x => x.name), NEW_CAMERA);
 });
 
 // 像素滤波的采样分布：内核的查表（filter_table_read）查宿主一侧 Rust 建的表（与 Cycles 建的逐位相同，见 filter_table_* 三项），

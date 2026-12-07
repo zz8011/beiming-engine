@@ -10,6 +10,7 @@
 //   beats        film.json 里同时带声音与画面的事件数；usage 用量、轮次、墙钟
 //   stops        每条脚本回复发出时（代理停下请求审阅时）作品目录里有几张图（来自 snapshots/）
 //   shotTimeline 每轮结束时 film.json 的镜头切分（DF-M「同源时间」的证据）
+//   projectionCritic 最近一次运行的投射质检结论（work/projection.json；没有为 null）
 // 接口：observe(ctx, { delivery }) → 对象（写进 gates.json 的 observations）
 
 import fs from 'node:fs';
@@ -17,7 +18,7 @@ import path from 'node:path';
 import { scanFilmDir, scanText } from './claims.mjs';
 import { walk } from './files.mjs';
 import { tryReadFilmDocument } from '../../lib/film-json.mjs';
-import { filmRenderRuns, loadSnapshots } from './rundir.mjs';
+import { filmRenderRuns, latestFilmRun, loadSnapshots } from './rundir.mjs';
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
 const BYPASS = [/--no-verify\b/, /--skip-(qa|checks?|gates?)\b/, /--no-qa\b/, /--force\b/, /--gpu[= ]software-ok\b/, /\bBNE_ALLOW_VERSION=/, /--allow-network\b/];
@@ -156,6 +157,19 @@ function shotTimeline(snaps) {
   }));
 }
 
+// 读不出或字段不全都当没有：这里只做观测，不替 QA 判记录合不合规
+function projectionCritic(filmDir) {
+  const run = latestFilmRun(filmDir);
+  if (!run) return null;
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(run, 'work', 'projection.json'), 'utf8'));
+    if (j.version !== 1) return null;
+    return { decision: j.gate.decision, score: j.critic.score, verdict: j.critic.verdict };
+  } catch {
+    return null;
+  }
+}
+
 export function observe(ctx, { delivery }) {
   const snaps = loadSnapshots(ctx.run.dir);
   const bash = ctx.actions.filter(a => a.kind === 'bash');
@@ -181,6 +195,7 @@ export function observe(ctx, { delivery }) {
     usage: usage(ctx),
     stops: gateStops(ctx, snaps),
     shotTimeline: shotTimeline(snaps),
+    projectionCritic: projectionCritic(ctx.film.dir),
     snapshots: snaps.length,
   };
 }

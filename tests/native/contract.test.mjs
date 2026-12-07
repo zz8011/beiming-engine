@@ -12,7 +12,7 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FS_SPY_URL = pathToFileURL(join(ROOT, 'tests/film/fixtures/fs-write-spy.mjs')).href;
 const ENTRIES = [
   'engine/render/native.mjs', 'engine/native/prepare.mjs', 'engine/native/sequence.mjs', 'engine/native/runtime.mjs',
-  'engine/native/bridge/export.mjs', 'engine/native/bridge/validate.mjs',
+  'engine/native/bridge/export.mjs', 'engine/native/bridge/validate.mjs', 'engine/native/bridge/batch.mjs',
   'examples/raea/tools/prepare.mjs', 'examples/raea/tools/render.mjs', 'examples/raea/tools/export-kun.mjs', 'examples/raea/tools/export-kun-validate.mjs',
 ];
 const run = (args, env = process.env) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env, timeout: 60000 });

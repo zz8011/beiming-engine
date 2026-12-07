@@ -6,14 +6,47 @@ import path from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { OUT, sourceKey } from './build.mjs';
-import { CORNER, GATES, GLOSSY, GLOSSY_REF, KNIFE, KNIFE_CASES, NEGATIVE, clampedSky, cornerBounces, cornerQuads, filterCdf, geometryOk, glossyPack, knifeExpected, knifeJudge, mirrorBounces, mirrorQuads, regionReading, runImaging, viewBounces } from './imaging.mjs';
+import { CAUSTICS, CAUSTICS_REF, CORNER, GATES, GLOSSY, GLOSSY_REF, KNIFE, KNIFE_CASES, NEGATIVE, causticsPack, clampedSky, cornerBounces, cornerQuads, filterCdf, geometryOk, glossyPack, knifeExpected, knifeJudge, mirrorBounces, mirrorQuads, regionReading, runImaging, viewBounces } from './imaging.mjs';
 
 const E2E = process.env.BEIMING_CHASSIS_E2E === '1';
 
-test('判据：刀口每列 4 个标准误，夹取 3 个标准误、标准误为 0 时相对 1e-5，滤光泽 4 个合并标准误、判得出要超过 5 个；刀口七组，负对照七项', () => {
+test('判据：刀口每列 4 个标准误，夹取 3 个标准误、标准误为 0 时相对 1e-5，滤光泽与关焦散 4 个合并标准误、判得出要超过 5 个；刀口七组，负对照九项', () => {
   assert.deepEqual(GATES, { knifeSE: 4, clampSE: 3, clampRel: 1e-5, glossySE: 4, glossyDistinct: 5 });
   assert.equal(KNIFE_CASES.length, 7);
-  assert.equal(NEGATIVE.length, 7);
+  assert.equal(NEGATIVE.length, 9);
+});
+
+test('关焦散：Cycles 一侧的记录与核心的场景对得上（场景、区域、种子数与九行设置），换的板与灯照脚本记的变体', () => {
+  assert.equal(CAUSTICS_REF.source.base, 'cycles-filter-glossy.json 的 source.scene');
+  assert.deepEqual(CAUSTICS_REF.rows.map(r => [r.variant, r.caustics_reflective, r.caustics_refractive]), [['metal', false, true], ['plastic', true, true], ['plastic', false, true], ['pane', true, true], ['pane', true, false],
+    ['veil', true, true], ['veil', true, false], ['veil-metal', true, true], ['veil-metal', false, true]]);
+  // 关着的那两行 Cycles 全黑：核心也要逐位全黑（causticsCases）
+  assert.deepEqual(CAUSTICS_REF.rows.filter(r => r.region_mean === 0).map(r => [r.variant, r.se]), [['veil', 0], ['veil-metal', 0]]);
+  for (const r of CAUSTICS_REF.rows) assert.equal(r.samples, CAUSTICS.spp);
+  // 金属板：与滤光泽的场景同一个包；电介质板只换材质；玻璃：板换成区域正上方的水平方块（换轴后在 y = 1.2、法线朝 +y），灯挪到上面
+  assert.deepEqual(causticsPack('metal'), glossyPack());
+  assert.deepEqual(causticsPack('plastic').manifest.materials[1].params, { baseColor: [0.8, 0.8, 0.8], metallic: 0, roughness: 0.05 });
+  const pane = causticsPack('pane'), plate = pane.meshes[1];
+  assert.deepEqual(pane.manifest.materials[1].params, { baseColor: [1, 1, 1], metallic: 0, roughness: 0.1, transmissionWeight: 1, ior: 1.45 });
+  for (let k = 0; k < 4; k++) assert.ok(Math.abs(plate.positions[3 * k + 1] - 1.2) < 1e-12);
+  for (const [i, v] of [0, 1, 0].entries()) assert.ok(Math.abs(plate.normals[i] - v) < 1e-15);
+  assert.deepEqual(pane.manifest.lights[0].size, [0.5, 0.5]);
+  // 灯朝下（不转）：矩阵的第四列是 (0.5, 2, 0)（换轴之后）
+  assert.deepEqual(pane.tables.lights.slice(12, 15), [0.5, 2, -0]);
+  // 半透的地面：veil 的玻璃放到区域正下方（换轴后 y = −1.2），灯在它下面朝上（转法同滤光泽场景原来的灯）
+  const translucent = { name: 'floor', closure: 'translucent', params: { color: [0.8, 0.8, 0.8] } };
+  const veil = causticsPack('veil');
+  assert.deepEqual(veil.manifest.materials[0], translucent);
+  for (let k = 0; k < 4; k++) assert.ok(Math.abs(veil.meshes[1].positions[3 * k + 1] + 1.2) < 1e-12);
+  assert.deepEqual(veil.tables.lights.slice(0, 12), glossyPack().tables.lights.slice(0, 12));
+  assert.deepEqual(veil.tables.lights.slice(12), [0.5, -2, -0, 1]);
+  // veil-metal：板与灯照 metal 镜到地面下面，板中心换轴后 y = −1.2，灯 y = −0.3、朝下（不转，同 pane 的灯）
+  const vm = causticsPack('veil-metal'), center = [0, 1, 2].map(c => [0, 1, 2, 3].reduce((a, k) => a + vm.meshes[1].positions[3 * k + c], 0) / 4);
+  assert.deepEqual(vm.manifest.materials[0], translucent);
+  assert.deepEqual(vm.manifest.materials[1], glossyPack().manifest.materials[1]);
+  for (const [i, v] of [-1, -1.2, 0].entries()) assert.ok(Math.abs(center[i] - v) < 1e-12, `${center}`);
+  assert.deepEqual(vm.tables.lights.slice(0, 12), pane.tables.lights.slice(0, 12));
+  assert.deepEqual(vm.tables.lights.slice(12), [-1, -0.3, -0, 1]);
 });
 
 test('滤光泽：场景与读数口径对上 Cycles 一侧的记录，区域读数的标准误照种子间方差算', () => {
@@ -112,11 +145,15 @@ test('端到端：成像一路的第 2 级（刀口剖面、几何、夹取、�
     assert.equal(rep.glossy.length, 3);
     for (const c of rep.glossy) assert.ok(c.ok, c.name);
   });
-  await t.test('逐位相同：盒式宽 1 显式给出、两个上限给 0、滤光泽给 0', () => {
-    assert.equal(rep.bitwise.length, 3);
+  await t.test('关焦散：九行各对 Cycles 不超过 4 个合并标准误（全黑的两行也全黑），四个场景开与关之差两边都超过 5 个', () => {
+    assert.equal(rep.caustics.length, 13);
+    for (const c of rep.caustics) assert.ok(c.ok, c.name);
+  });
+  await t.test('逐位相同：盒式宽 1 显式给出、两个上限给 0、滤光泽给 0、场景包写明两样焦散都开', () => {
+    assert.equal(rep.bitwise.length, 4);
     for (const c of rep.bitwise) assert.ok(c.ok, c.name);
   });
-  await t.test('负对照：七项每项故意改错一处，对应的一项必须不过', () => {
+  await t.test('负对照：每项故意改错一处，对应的一项必须不过', () => {
     assert.equal(rep.negative.length, NEGATIVE.length);
     for (const n of rep.negative) {
       t.diagnostic(`${n.name}: ${n.rows.map(r => `${r.name} ${r.ok ? '过' : '不过'}（${r.reading}）`).join('；')}`);

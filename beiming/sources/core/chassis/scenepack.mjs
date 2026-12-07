@@ -51,8 +51,9 @@ export function glb(meshes) {
 
 /**
  * 写出一个包。spec：{ manifest, meshes（同 glb 的输入，次序同 manifest.geometry.meshes）, rows（实例表的行，[网格, 材质, 实体, 镜像]）,
- * tables: { instances, camera, lights }（每张表按行主序摊平的数）, deform?（网格下标 → 它的变形表按行主序摊平的数，清单里那个网格要有
- * deform）, layout?（文件放在哪里照的清单，默认就是 manifest）}。
+ * tables: { instances, camera, lights, shutter?: { instances, camera } }（每张表按行主序摊平的数；shutter 是快门里的子帧状态表，
+ * 清单里要有 frames.shutter，见 withShutter）, deform?（网格下标 → 它的变形表按行主序摊平的数，清单里那个网格要有 deform）,
+ * layout?（文件放在哪里照的清单，默认就是 manifest）}。
  * 返回包里每个文件的 { path, bytes }，按路径排序。
  */
 export function writePack(dir, spec) {
@@ -66,6 +67,7 @@ export function writePack(dir, spec) {
     [m.frames.camera.file, f32(spec.tables.camera)],
     [m.frames.lights.file, f32(spec.tables.lights)],
     ...Object.entries(spec.deform ?? {}).map(([i, rows]) => [m.geometry.meshes[i].deform.file, f32(rows)]),
+    ...(m.frames.shutter ? ['instances', 'camera'].map((t) => [m.frames.shutter[t].file, f32(spec.tables.shutter[t])]) : []),
   ]);
   fs.rmSync(dir, { recursive: true, force: true });
   for (const [p, b] of files) {
@@ -73,6 +75,22 @@ export function writePack(dir, spec) {
     fs.writeFileSync(path.join(dir, p), b);
   }
   return [...files].map(([p, b]) => ({ path: p, bytes: b.length })).sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/**
+ * 给 spec 加上快门里的子帧状态表（场景包契约 3.8 `frames.shutter`）：第 k 帧第 j 个偏移那一时刻（k + offsets[j]）各实例的矩阵接成
+ * 一串是 instances(k, offsets[j])，相机的 mat16 与 fovY 是 camera(k, offsets[j])。原地改 spec 并返回它
+ */
+export function withShutter(spec, offsets, instances, camera) {
+  const { count } = spec.manifest.frames, n = spec.manifest.instances.shape[0];
+  spec.manifest.frames.shutter = {
+    offsets,
+    instances: { file: 'frames/shutter-instances.f32', shape: [count, offsets.length, n, 16], fields: ['mat16'] },
+    camera: { file: 'frames/shutter-camera.f32', shape: [count, offsets.length, 17], fields: ['mat16', 'fovY'] },
+  };
+  const rows = (f) => Array.from({ length: count }, (_, k) => offsets.flatMap((o) => f(k, o))).flat();
+  spec.tables.shutter = { instances: rows(instances), camera: rows(camera) };
+  return spec;
 }
 
 /** 一块斜板：在 xy 上 0.8 m 见方，z = -0.5 x，正面（逆时针）朝 (0.5, 0, 1) 那一侧；每角法线都是正面的单位法线 */
@@ -299,6 +317,109 @@ export function glowPack({ count = 1, rect: [x0, y0, x1, y1], object = () => IDE
       lights: frames.flatMap(() => translate(0, 5, 0)),
     },
     ...(deform ? { deform: { 0: frames.flatMap(k => deformRows(meshes[0], deform(k))) } } : {}),
+  };
+}
+
+/**
+ * 卡通与写实同框的包（卡通闭包的对拍与同框测试用），一帧。相机在 TOON.camera、不转（看 -z、y 向上）、fovY 是 TOON.fovY。
+ * 实体 1 是卡通球（UV 球，每角法线是精确的径向，球心 TOON.sphere.c、半径 TOON.sphere.r）；实体 2 是写实的灰地面（y = 0，
+ * 20 m 见方）；实体 3 是写实的镜子（金属度 1、粗糙度 0 的白金属，TOON.mirror：中心、法线、半宽半高，竖直放、斜着把球反射给
+ * 相机）；实体 4 是写实的绿挡板（水平，TOON.plate：中心与半边长，在主光与球之间，把影子投在球的受光面上）。唯一一盏灯是平行光
+ * （指向光来的方向 TOON.sun），没标 toonRole：它就是卡通的主光。toon：卡通材质的参数（省了的取默认值）；surface 为真时球换成
+ * 底色等于代理反照率的写实材质（对照：辅助层与卡通的一样）；plate 为 'transparent' 时挡板是半透明的（transparent 闭包，透过
+ * TOON.plate.color），为 null 时没有挡板；world：世界的颜色；above 为真时球的上方另有一个只发光的体积盒（不吸收、不散射，
+ * TOON.glow）与它上面一块全透明的顶棚（TOON.ceiling），实体编号排在后面。测试照这几个数自己求交。
+ */
+export const TOON = {
+  camera: [0, 0.7, 4.2], fovY: 0.6,
+  sphere: { c: [0, 0.6, 0], r: 0.6 },
+  mirror: { c: [1.05, 0.65, 0.9], angle: -1.29, half: [0.45, 0.55] },
+  plate: { c: [0.369, 1.703, 0.06], half: 0.15, color: [0.5, 0.5, 0.5] },
+  glow: { c: [0, 1.55, 0], half: [0.9, 0.2, 0.9], strength: 4 },
+  ceiling: { c: [0, 2, 0], half: 4 },
+  sun: [0.3, 1, -0.4].map(x => x / Math.hypot(0.3, 1, -0.4)),
+};
+export function toonPack({ toon = {}, surface = false, plate = 'surface', world = [0.05, 0.05, 0.06], above = false } = {}) {
+  const [nLon, nLat] = [64, 32];
+  const sphere = { name: 'ball', positions: [], normals: [], indices: [] };
+  for (let j = 0; j <= nLat; j++) {
+    for (let i = 0; i <= nLon; i++) {
+      const [th, ph] = [Math.PI * j / nLat, 2 * Math.PI * i / nLon];
+      const n = [Math.sin(th) * Math.cos(ph), Math.cos(th), -Math.sin(th) * Math.sin(ph)];
+      sphere.positions.push(...n.map(x => x * TOON.sphere.r));
+      sphere.normals.push(...n);
+    }
+  }
+  for (let j = 0; j < nLat; j++) {
+    for (let i = 0; i < nLon; i++) {
+      const [a, b] = [j * (nLon + 1) + i, (j + 1) * (nLon + 1) + i];
+      sphere.indices.push(a, b, b + 1, a, b + 1, a + 1);
+    }
+  }
+  const quad = (name, hx, hy) => ({ name, positions: [-hx, -hy, 0, hx, -hy, 0, hx, hy, 0, -hx, hy, 0], normals: Array(4).fill([0, 0, 1]).flat(), indices: [0, 1, 2, 0, 2, 3] });
+  // 居中的长方体（半长 hx、hy、hz），六个面各四个顶点，正面朝外
+  const box = (name, [hx, hy, hz]) => {
+    const faces = [
+      [[0, 0, 1], [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]]],
+      [[0, 0, -1], [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]]],
+      [[1, 0, 0], [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]]],
+      [[-1, 0, 0], [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]]],
+      [[0, 1, 0], [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]]],
+      [[0, -1, 0], [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]]],
+    ];
+    const m = { name, positions: [], normals: [], indices: [] };
+    for (const [n, vs] of faces) {
+      const b = m.positions.length / 3;
+      for (const v of vs) { m.positions.push(...v); m.normals.push(...n); }
+      m.indices.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    return m;
+  };
+  // 挡板与地面：网格的 +z 转到 +y（绕 x 轴转 -90°）
+  const flat = ([x, y, z]) => [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, x, y, z, 1];
+  // 球、地面、镜子之后的物体：[网格, 材质, 摆放]
+  const extra = [
+    ...(plate ? [[quad('plate', TOON.plate.half, TOON.plate.half), plate === 'transparent' ? { name: 'plate', closure: 'transparent', params: { color: TOON.plate.color } }
+      : { name: 'plate', closure: 'surface', params: { baseColor: [0.2, 0.7, 0.25], metallic: 0, roughness: 0.6 } }, flat(TOON.plate.c)]] : []),
+    ...(above ? [
+      [box('glow', TOON.glow.half), { name: 'glow', closure: 'volume_only', params: {},
+        volume: { kind: 'principled', homogeneous: true, color: [0, 0, 0], density: 1, absorptionColor: [1, 1, 1], emissionStrength: TOON.glow.strength, emissionColor: [1, 1, 1] } }, translate(...TOON.glow.c)],
+      [quad('ceiling', TOON.ceiling.half, TOON.ceiling.half), { name: 'ceiling', closure: 'transparent', params: { color: [1, 1, 1] } }, flat(TOON.ceiling.c)],
+    ] : []),
+  ];
+  const meshes = [sphere, quad('floor', 10, 10), quad('mirror', ...TOON.mirror.half), ...extra.map(e => e[0])];
+  const rows = meshes.map((_, i) => [i, i, i + 1, 0]);
+  const ball = { baseColor: [0.95, 0.55, 0.25], shade1Color: [0.6, 0.3, 0.22], shade2Color: [0.32, 0.14, 0.2], step1: 0.6, feather1: 0.03, step2: 0.35, feather2: 0.12,
+    shadowDepth: 0.2, castShade: 0.5, rimColor: [0.85, 0.95, 1], rimAmt: 1, rimPower: 0.6, rimInside: 0.2, rimDirK: 0.4, ...toon };
+  const proxy = ball.proxyAlbedo ?? ball.baseColor.map(x => Math.min(x, 0.85));
+  const manifest = {
+    format: 'scene-pack/0.1',
+    id: 'pack:chassis-toon@1',
+    units: UNITS,
+    geometry: { file: 'geometry.glb', meshes: meshes.map(mesh) },
+    instances: { file: 'instances.u32', shape: [meshes.length, 4], names: meshes.map(m => m.name), class: meshes.map(() => 'part') },
+    materials: [
+      surface ? { name: 'ball', closure: 'surface', params: { baseColor: proxy, metallic: 0, roughness: 1, specularIorLevel: 0 } } : { name: 'ball', closure: 'toon', params: ball },
+      { name: 'floor', closure: 'surface', params: { baseColor: [0.5, 0.5, 0.5], metallic: 0, roughness: 0.8 } },
+      { name: 'mirror', closure: 'surface', params: { baseColor: [1, 1, 1], metallic: 1, roughness: 0 } },
+      ...extra.map(e => e[1]),
+    ],
+    lights: [{ name: 'sun', type: 'sun', dir: TOON.sun, irradiance: 8, color: [1, 1, 1], visibleToCamera: false }],
+    world: { color: world, visibleToCamera: true },
+    camera: { type: 'persp', near: 0.05, far: 50 },
+    frames: {
+      count: 1,
+      instances: { file: 'frames/instances.f32', shape: [1, meshes.length, 16], fields: ['mat16'] },
+      camera: { file: 'frames/camera.f32', shape: [1, 17], fields: ['mat16', 'fovY'] },
+      lights: { file: 'frames/lights.f32', shape: [1, 1, 16], fields: ['mat16'] },
+    },
+    source: SOURCE,
+  };
+  const [c, s] = [Math.cos(TOON.mirror.angle), Math.sin(TOON.mirror.angle)];
+  const mirror = [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, ...TOON.mirror.c, 1];
+  return {
+    manifest, meshes, rows,
+    tables: { instances: [...translate(...TOON.sphere.c), ...flat([0, 0, 0]), ...mirror, ...extra.flatMap(e => e[2])], camera: [...translate(...TOON.camera), TOON.fovY], lights: IDENTITY },
   };
 }
 

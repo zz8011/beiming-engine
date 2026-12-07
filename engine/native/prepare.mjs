@@ -2,7 +2,7 @@
 // 北冥引擎 · 原生层 · 作品准备：按 <作品目录>/film.json 的 native 段，把原生场景要用的素材全部放进 <作品目录>/media/。
 // 原生运行时只认作品自己的 media/（staticFile('x') = media/x），所以图片、模型、序列帧、声音都要先落到这里。
 //
-//   node engine/native/prepare.mjs <作品目录> [--only images,models,sequences,audio] [--preview] [--timeout 秒] [--frame-timeout 秒] [--json]
+//   node engine/native/prepare.mjs <作品目录> [--only images,models,sequences,audio] [--preview] [--jobs <1-16>] [--timeout 秒] [--frame-timeout 秒] [--json]
 //
 // film.json → native 段（路径都相对作品目录；to 是 media/ 下的文件名）
 //   images     [{ to, from, edge?, crop?, flip? }]      复制图片 / 字体 / 许可文件；edge 给透明底板的截断边烘有机软边或圆形收边，
@@ -35,8 +35,9 @@ import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { pythonEnv, resolvePython } from '../../tools/env/lib/python.mjs';
 import { readFilmSpec, hashAsset } from './film.mjs';
-import { exportModels, isGenerated } from './bridge/export.mjs';
+import { checkProductNames, exportModels, isGenerated } from './bridge/export.mjs';
 import { validateGLB } from './bridge/validate.mjs';
+import { runCond } from './cond-cli.mjs';
 import { makeSequence } from './sequence.mjs';
 import { applyEdge } from './edge.mjs';
 
@@ -58,7 +59,7 @@ const canon = v => Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeo
 // 没写与空数组算同一份清单（readFilmSpec 会把缺省的 images / models / sequences 补成 []）
 export const specHash = (native, kind) => { const v = native?.[kind]; return createHash('sha256').update(canon(Array.isArray(v) && !v.length ? null : v ?? null)).digest('hex'); };
 
-export async function prepare(dir, { only = null, preview = false, timeout = null, frameTimeout = 30 } = {}) {
+export async function prepare(dir, { only = null, preview = false, timeout = null, frameTimeout = 30, jobs = 1 } = {}) {
   dir = resolve(dir);
   const spec = await readFilmSpec(dir), N = spec.native, media = resolve(dir, 'media'), made = [], inputs = {};
   const want = k => !only || only.includes(k);
@@ -78,11 +79,25 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
     made.push(im.to);
   }
   if (want('models')) {
+    const gen = (N.models || []).filter(isGenerated);
+    checkProductNames(N.models || []);
     for (const m of (N.models || []).filter(m => !isGenerated(m))) {
       if (!m.from) throw fail(EXIT.CONTRACT, 'model-entry', `models 条目要有 from（外部模型）或 module / recipe（代码生成）：${JSON.stringify(m)}`);
+      if (m.lods !== undefined) throw fail(EXIT.CONTRACT, 'model-entry', `外部模型 ${m.to} 不支持 lods（多级简化只对代码生成的模型做）`);
+      if (m.ktx2 !== undefined) throw fail(EXIT.CONTRACT, 'model-entry', `外部模型 ${m.to} 不支持 ktx2（贴图只在导出代码生成的模型时换）`);
+      if (m.condition !== undefined && !/\.glb$/i.test(m.to)) throw fail(EXIT.CONTRACT, 'model-entry', `外部模型 ${m.to} 的 condition 需要 .glb 目标文件`);
       const to = resolve(media, name(m.to)), from = need(resolve(dir, m.from), '模型');
       await mkdir(dirname(to), { recursive: true });
       await recordInput(from);
+      if (m.condition !== undefined) {
+        const { pipe, strict, allowQuantized, timeout: condTimeout } = m.condition;
+        const { glb, cond } = await runCond({ input: from, out: to, pipe, strict: strict ?? true, allowQuantized: allowQuantized ?? false,
+          validate: m.validate || {}, timeoutMs: 1000 * (condTimeout ?? 600) });
+        tools.cond = cond.version;
+        log(`外部模型 ${m.to}：已整备（${pipe}），${glb.sceneTriangles} 三角面`);
+        made.push(m.to);
+        continue;
+      }
       await copyFile(from, `${to}.part`);
       if (/\.glb$/i.test(m.to)) {
         let v;
@@ -92,12 +107,14 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
       await rename(`${to}.part`, to);
       made.push(m.to);
     }
-    const gen = (N.models || []).filter(isGenerated);
     if (gen.length) {
-      const reports = await exportModels(gen, { baseDir: dir, outDir: media, preview, timeoutMs: 1000 * (timeout ?? 900) });
+      const reports = await exportModels(gen, { baseDir: dir, outDir: media, preview, jobs, timeoutMs: 1000 * (timeout ?? 900) });
       const rt = Object.values(reports).find(r => r?.runtime)?.runtime;
       if (rt) Object.assign(tools, { three: rt.three, playwright: rt.playwright, browser: rt.browser });
-      for (const m of gen) { made.push(m.to, m.report || m.to.replace(/\.glb$/i, '-report.json')); for (const [f, h] of Object.entries(reports[m.to]?.sourceHashes || {})) inputs[`repo:${f}`] = h; }
+      for (const m of gen) {
+        made.push(m.to, m.report || m.to.replace(/\.glb$/i, '-report.json'), ...(m.lods ? reports[m.to].lods : []).map(l => l.to));
+        for (const [f, h] of Object.entries(reports[m.to]?.sourceHashes || {})) inputs[`repo:${f}`] = h;
+      }
     }
   }
   if (want('sequences') && (N.sequences || []).some(s => s.page !== undefined)) {
@@ -158,10 +175,11 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
 export const command = defineCommand({
   name: 'native:prepare',
   summary: '按 film.json 的 native 段把底板、模型、序列帧、声音准备进 <作品目录>/media/，写 media/prepared.json',
-  usage: ['node engine/native/prepare.mjs <作品目录> [--only images,models,sequences,audio] [--preview] [--timeout <秒>] [--json]'],
+  usage: ['node engine/native/prepare.mjs <作品目录> [--only images,models,sequences,audio] [--preview] [--jobs <1-16>] [--timeout <秒>] [--json]'],
   description: '每个产物先写临时文件、检查通过才换名；prepared.json 记每个产物的 sha256，渲染入口据此拒绝被改过的素材。',
   positionals: [{ name: 'film', label: '<作品目录>', describe: 'films/<名字>（B 路线作品，film.json 的 route 是 "b"）' }],
   options: {
+    jobs: { type: 'integer', arg: '<1-16>', min: 1, max: 16, describe: '多级简化的并行线程数（默认 1）' },
     only: { type: 'list', split: ',', arg: '<类别,…>', choices: ['images', 'models', 'sequences', 'audio'], describe: '只做其中几类；其余产物的旧哈希保留' },
     preview: { type: 'boolean', describe: '资产桥另存一张回读预览图（film.json 的 models[].preview）' },
     timeout: { type: 'number', arg: '<秒>', min: 1, describe: '资产桥（整批）与声音脚本各自的超时（默认 900 秒、600 秒）' },
@@ -172,7 +190,7 @@ export const command = defineCommand({
   async run(ctx) {
     bind(ctx);
     const only = ctx.opts.only.length ? [...new Set(ctx.opts.only)] : null;
-    const hashes = await prepare(ctx.args.film, { only, preview: ctx.opts.preview, timeout: ctx.opts.timeout, frameTimeout: ctx.opts['frame-timeout'] ?? 30 });
+    const hashes = await prepare(ctx.args.film, { only, preview: ctx.opts.preview, jobs: ctx.opts.jobs ?? 1, timeout: ctx.opts.timeout, frameTimeout: ctx.opts['frame-timeout'] ?? 30 });
     const media = resolve(ctx.args.film, 'media');
     return { outputs: Object.entries(hashes).map(([f, sha256]) => ({ path: posix(relative(ROOT, resolve(media, f))), sha256, kind: 'asset' })) };
   },

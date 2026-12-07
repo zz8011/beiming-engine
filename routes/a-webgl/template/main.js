@@ -5,7 +5,7 @@
 //   ?animatic=1  动态预演：关笔触与纸纹、底部画时间条（给 animatic 闸用，DIRECTING.md 步骤 7.5）；出片链的 film animatic 传的是 previs=1，两个都认
 //   ?guides=1    构图参考线：三分线、图文安全区 90%、动作安全区 93%、本帧文字方框（VISUAL-DESIGN §4.1、§6.3）
 //   ?sil=1       剪影检查：三维主体涂黑、底板与辉光全关、白底、不过后期（VISUAL-DESIGN §3「剪影」）
-//   ?dbg=id|depth|edge|line|bloom|paper|kuwahara|scene 看后期中间缓冲；?notext=1 不画字（出风格帧做对照时用）
+//   ?dbg=id|depth|edge|line|bloom|paper|kuwahara|scene|zebra|clay|ao|curvature 看后期中间缓冲；?notext=1 不画字（出风格帧做对照时用）
 //   ?lookdev=<JSON>（或 window.__LOOKDEV）定调扫参：把这组后期参数合并到每镜预设之上，不受 allowedOverrides 限制——
 //                只给 tools/lookdev/sweep.mjs 与 LOOKDEV.md 的扫参用；成片里出现它就说明画风还没定，要回去走定调
 import * as THREE from 'three';

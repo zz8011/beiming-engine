@@ -345,6 +345,8 @@ M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头�
 
 `offscreen profile <作品.mjs> --frames … --size …`（`engine/offscreen/gputimer.mjs`）：three 每次 `render()` 结束都立刻提交，在两次提交之间插一个带时间戳的计算通道，用一个工作组更新计时器自己的 4 字节缓冲区，避免 Metal 的零值和打点倒退，不读写渲染资源，按队列顺序把一帧切成 `pre`、`paper`、`scene`、`ink:ids`、`ink:edge`、`ink:stroke`、`fog`、`bloom`、`grade`、`kuwahara`、`overlay`、`compose` 等段（标记在 `tsl/look.js`、`tsl/ink.js`、`film.mjs`；没挂计时器时标记什么都不做，开计时画面逐字节不变，有测试）。先把要测的帧整遍渲一次预热，再每帧一个计时器连续提交、最后一起读回；第一版逐帧等读回，GPU 在帧间空转降频，1080p 读数偏高约六成，已改掉。读数含 GPU 等 CPU 提交的空闲；部分实现会量化时间戳，很短的段读数不准。C 路线（`c2d.mjs`）的画布作品目前只有 `pre` 一段。
 
+显卡分段之后，`offscreen profile` 还逐帧串行量出片链：`render`（等显卡做完的墙钟）、`readback`（`Host.readFrame` 只读回已画好的那一帧）、`pipe`（管道写入加 FFmpeg 收帧，含像素格式滤镜）、`encode`（编码器本身，硬件编码器把帧传上显卡也在这段），并报「读回 + 管道写入加收帧」占每帧的比例（WP4 立项门槛用的读数）。编码参数同 `render` 的 `--mode` / `--encoder` / `--pix-fmt`；`pipe` 与 `encode` 一帧量不出，按「整段 − 只送 1 帧」的墙钟差摊到每帧，所以要 ≥ 2 帧（4K 建议 `--frames 0:192:8`）；FFmpeg 输出丢弃、不落盘，没有 FFmpeg 时只跳过这一段。实测见规格书 WP4 一节。
+
 交叉核对（《化鹏闪羽》，Kuwahara 展开后，5 帧 `0,36,72,108,140`，各两次）：4K 每帧中位数 92.7 / 94.6 ms，`offscreen:bench` 稳态 96.7 ms；1080p 12.9 / 15.3 ms，bench 11.0 ms（测前 GPU 已被其他进程占 24%，单帧在 10–25 ms 之间跳，1080p 的绝对值只能看量级）。
 
 | 段 | 1080p | 4K |
@@ -493,8 +495,8 @@ npm run film -- build films/chendu --renderer offscreen --mode fast
 `npm run offscreen:farm -- render <作品.mjs> --out <成片.mp4> --frames a:b [--slots 2]`（`tools/offscreen/farm.mjs`，规格书 §3 WP3）：把帧区间切成连续帧段——优先对齐镜头切点（缺省读作品目录 `film.json` 的镜头表，`--seams` 可覆盖；单镜超过 `--block`（默认 240 帧，同时是 `-g`）按块长均分；段数不足 `--shards`（默认 `--slots`）平分最长段补足）——`--transport local` 用多个**独立渲染进程**（各自一个 `GPUDevice`，模拟多节点）并发执行 `offscreen render`，每片统一 `--gop` / `--timescale`（`fps×512`，MP4 时间基）与编码参数，首帧 IDR；最后 `ffmpeg -f concat -c copy` 无损合并并核验：总帧数、PTS 严格单调无空洞（按时间基整数步长）、四项 BT.709 标记、合并前后 framemd5 逐帧连续、逐段 sha256 留痕（信封 `data.shards`）。单块失败只重试该块（`--retries`，默认 1），已完成的切片不重跑；某片实际编码与首片不一致（如混卡回退）在拼接前就拦下（`contract.shard-encode-mismatch`，退出 4）。
 
 - **无接缝判据**（规格书 WP3 验收的「无损中间对比」）：各片带 `--frame-hashes on`，信封 `data.frameHashes` 是各片无损读回哈希的拼接，与**单机整段渲染**（`offscreen render --frames a:b --frame-hashes on`）逐帧相等即逐像素无接缝；分片合并与整段单编的**码流不逐字节相同**（分片边界是 IDR、整段是 P 帧，属预期，同混卡注意条款），但同参数重跑各自确定。
-- `--transport` 目前只实现 `local`；多机分发复用 `tools/remote`（机器档案 + 按提交出片），接入条件与实测状态见规格书 §5.4。
-- 实测（2026-11-22，RTX 4070 Laptop）：1080p / 4K × 《晨渡》+ `ink` 交替 A/B 共 10 轮，合并帧数、PTS、色彩标记、framemd5 连续全部通过，各片无损读回哈希与单机整段渲染逐帧逐字节相同（零接缝）；同参数各轮合并成片 sha256 相同（确定）。单卡双槽位对吞吐无稳定收益（单卡 GPU 已满载，分片收益在多卡 / 多机）；**多机 ≥ 1.7× 未测**（无已接入工作站档案）。数字与环境声明见规格书 [§5.4](spec-perf-first-principles.md)。
+- `--transport` 有 `local`（本机多进程，默认）与 `pull-lease`（协调器入队、各机 `worker` 拉单渲染并上传切片）两种；跨机实测状态见规格书 §5.4。
+- 实测（2026-11-22，RTX 4070 Laptop）：1080p / 4K × 《晨渡》+ `ink` 交替 A/B 共 10 轮，合并帧数、PTS、色彩标记、framemd5 连续全部通过，各片无损读回哈希与单机整段渲染逐帧逐字节相同（零接缝）；同参数各轮合并成片 sha256 相同（确定）。单卡双槽位对吞吐无稳定收益（单卡 GPU 已满载，分片收益在多卡 / 多机）；**同配置多机 ≥ 1.7× 仍未测成**（2026-12-07 试测时第二台连不上，只量了单机；异构两卡单轮探针见 §5.4）。数字与环境声明见规格书 [§5.4](spec-perf-first-principles.md)。
 
 ## 8. 风险
 

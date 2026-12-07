@@ -12,6 +12,10 @@ const dagRoots = ['core', 'packages'];
 const managedRoots = [newRoot, ...dagRoots];
 const legacyRoots = ['engine', 'tools', 'routes', 'films', 'site', 'cases'];
 const archives = new Set(['cases/vendor', 'cases/source']);
+const standalonePackages = new Set(['packages/forma']);
+const isStandalonePackage = (file) => [...standalonePackages].some((pkg) => isWithin(file, pkg));
+const releaseNonShippingResearch = new Set(['packages/forma/research']);
+const isReleaseNonShipping = (file) => [...releaseNonShippingResearch].some((dir) => isWithin(file, dir));
 const extensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py']);
 const jsLikeExtensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
 const evalRoot = 'beiming/kernel/eval';
@@ -122,28 +126,30 @@ const LEGACY_FILE_LINE_LIMITS = Object.freeze({
   'beiming/observe/align.mjs': 846,
   'beiming/sources/blender/choreo.py': 879,
   'beiming/sources/blender/cycles_parity.py': 992,
-  'beiming/sources/blender/export_pack.py': 1835,
-  'beiming/sources/blender/host.mjs': 674,
+  'beiming/sources/blender/export_pack.py': 1961,
+  'beiming/sources/blender/host.mjs': 676,
   'beiming/sources/blender/node_graph.py': 985,
   'beiming/sources/blender/worker.py': 808,
-  'beiming/sources/core/fncheck/cycles/ref.cpp': 1362,
+  'beiming/sources/core/chassis/imaging.mjs': 603,
+  'beiming/sources/core/chassis/level7.mjs': 646,
+  'beiming/sources/core/fncheck/cycles/ref.cpp': 1369,
   'beiming/sources/core/fncheck/cycles/ref_svm.h': 683,
-  'beiming/sources/core/fncheck/registry.mjs': 2124,
-  'beiming/sources/core/path/shaders/closure.wgsl': 1550,
-  'beiming/sources/core/path/shaders/integrator.wgsl': 1368,
+  'beiming/sources/core/fncheck/registry.mjs': 2174,
+  'beiming/sources/core/path/shaders/closure.wgsl': 1552,
+  'beiming/sources/core/path/shaders/integrator.wgsl': 1400,
   'beiming/sources/core/path/shaders/intersect.wgsl': 681,
-  'beiming/sources/core/path/shaders/light.wgsl': 2042,
-  'beiming/sources/core/path/shaders/pathtrace.wgsl': 603,
-  'beiming/sources/core/path/shaders/shader.wgsl': 1419,
-  'beiming/sources/core/path/shaders/volume.wgsl': 1101,
-  'beiming/sources/core/path/src/gpu.rs': 5150,
-  'beiming/sources/core/path/src/lib.rs': 1400,
-  'beiming/sources/core/path/src/main.rs': 1351,
-  'beiming/sources/core/path/src/merged.rs': 631,
-  'beiming/sources/core/path/src/nodegraph.rs': 2947,
-  'beiming/sources/core/path/src/pack.rs': 6988,
+  'beiming/sources/core/path/shaders/light.wgsl': 2138,
+  'beiming/sources/core/path/shaders/pathtrace.wgsl': 645,
+  'beiming/sources/core/path/shaders/shader.wgsl': 1537,
+  'beiming/sources/core/path/shaders/volume.wgsl': 1110,
+  'beiming/sources/core/path/src/gpu.rs': 5511,
+  'beiming/sources/core/path/src/lib.rs': 1523,
+  'beiming/sources/core/path/src/main.rs': 1419,
+  'beiming/sources/core/path/src/merged.rs': 648,
+  'beiming/sources/core/path/src/nodegraph.rs': 2969,
+  'beiming/sources/core/path/src/pack.rs': 8249,
   'beiming/sources/core/path/src/post.rs': 639,
-  'beiming/sources/core/path/src/scene.rs': 2669,
+  'beiming/sources/core/path/src/scene.rs': 2697,
   'beiming/sources/core/path/src/script.rs': 984,
   'beiming/sources/core/path/src/world.rs': 1484,
   'beiming/sources/core/shaders/microfacet.wgsl': 1586,
@@ -339,6 +345,7 @@ function trackedManagedSourceFiles(repoRoot, options, addProblem) {
     seen.add(file);
     // 仅统计普通文件（100644 / 100755）；软链接（120000）与子模块（160000）一律不计。
     if (mode !== '100644' && mode !== '100755') continue;
+    if (isStandalonePackage(file)) continue;
     if (!budgetSourceExtensions.has(path.extname(file))) continue;
     const slash = file.indexOf('/');
     const relative = slash === -1 ? file : file.slice(slash + 1);
@@ -1265,7 +1272,7 @@ function checkDynamicBypass(file, directory, tokens, addProblem) {
   const isTest = isTestFile(file.includes('/') ? file.slice(file.indexOf('/') + 1) : file);
   if (isTest) return;
   let loadRepoFlagged = false;
-  const strictDynamicScope = isDagRoot(directory) || directory === newRoot || isWithin(file, 'tools/nightly');
+  const strictDynamicScope = (isDagRoot(directory) && !isStandalonePackage(file)) || directory === newRoot || isWithin(file, 'tools/nightly');
   const allowRepoPath = STATIC_REPO_PATH_IMPORT_FILES.has(file);
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
@@ -1666,7 +1673,7 @@ function trackedReleaseFiles(repoRoot, options) {
       seen.add(file);
       if (mode !== '100644' && mode !== '100755') continue;
       const directory = managedRoots.find((root) => isWithin(file, root)) ?? (file === 'package.json' ? '.' : null);
-      if (!directory) continue;
+      if (!directory || isReleaseNonShipping(file)) continue;
       if (!ossExtensions.has(path.extname(file))) continue;
       if (isTestFile(directory === '.' ? file : file.slice(directory.length + 1)) || hasSymlinkParent(file)) continue;
       let stat;
@@ -1690,7 +1697,7 @@ function trackedReleaseFiles(repoRoot, options) {
       for (const entry of directoryEntries(path.join(repoRoot, current))) {
         const file = `${current}/${entry.name}`;
         if (entry.isDirectory()) {
-          if (!archives.has(file) && !RELEASE_SKIP_DIRS.has(entry.name)) stack.push(file);
+          if (!archives.has(file) && !isReleaseNonShipping(file) && !RELEASE_SKIP_DIRS.has(entry.name)) stack.push(file);
         } else if (entry.isFile() && ossExtensions.has(path.extname(file))) {
           const relative = file.slice(directory.length + 1);
           if (!isTestFile(relative)) files.push({ directory, file });
@@ -1775,7 +1782,7 @@ export function checkArchitecture(repoRoot, options = {}) {
     const isPython = file.endsWith('.py');
     const isJsLike = jsLikeExtensions.has(path.extname(file));
     const inManaged = directory === newRoot || isDagRoot(directory);
-    const inDag = isDagRoot(directory);
+    const inDag = isDagRoot(directory) && !isStandalonePackage(file);
     const evalSource = isEvalSource(file);
     const coreKernelSource = isWithin(file, coreKernelRoot) && !isTestFile(file.slice(coreKernelRoot.length + 1));
     const fileRelative = file.includes('/') ? file.slice(file.indexOf('/') + 1) : file;

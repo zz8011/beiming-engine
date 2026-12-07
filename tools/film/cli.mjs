@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // 北冥仓库 · 出片编排命令（npm run film -- <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
 //   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status> … [--json] [--help]
+//   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
+//   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
 // 参数解析、--help、--json 信封与退出码都用命令约定库 tools/lib/cli.mjs（P02，docs/CLI.md）：
 //   退出码 C1：0 成功 · 1 运行失败 · 2 用法错误 · 3 缺环境 · 4 契约 / 验收 / 闸门不通过 · 5 资源忙 · 124 超时 · 130/143 中断
 //   --json C2：stdout 只输出一个对象 { schemaVersion, ok, exitCode, command, error, outputs[], runJson, warnings[], data }；过程日志一律走 stderr
@@ -32,6 +34,12 @@ export const SUBCOMMANDS = {
   qa: { mod: './commands/qa.mjs', spec: 'qaSpec', doc: 'QA_DOC', run: (m, o, p) => m.qaCommand(o, p) },
   review: { mod: './commands/review.mjs', spec: 'reviewSpec', doc: 'REVIEW_DOC', run: (m, o, p) => m.reviewCommand(o, p) },
   status: { mod: './commands/status.mjs', spec: 'statusSpec', doc: 'STATUS_DOC', run: (m, o, p) => m.statusCommand(o, p) },
+  'job-status': { mod: './commands/job.mjs', spec: 'jobStatusSpec', doc: 'JOB_STATUS_DOC', run: (m, o, p) => m.jobStatusCommand(o, p) },
+  'job-cancel': { mod: './commands/job.mjs', spec: 'jobCancelSpec', doc: 'JOB_CANCEL_DOC', run: (m, o, p) => m.jobCancelCommand(o, p) },
+  'paint-plan': { mod: './commands/paint.mjs', spec: 'paintPlanSpec', doc: 'PAINT_PLAN_DOC', run: (m, o, p) => m.paintPlanCommand(o, p) },
+  'paint-approve': { mod: './commands/paint.mjs', spec: 'paintApproveSpec', doc: 'PAINT_APPROVE_DOC', run: (m, o, p) => m.paintApproveCommand(o, p) },
+  'paint-act': { mod: './commands/paint.mjs', spec: 'paintActSpec', doc: 'PAINT_ACT_DOC', run: (m, o, p) => m.paintActCommand(o, p) },
+  'paint-status': { mod: './commands/paint.mjs', spec: 'paintStatusSpec', doc: 'PAINT_STATUS_DOC', run: (m, o, p) => m.paintStatusCommand(o, p) },
 };
 const ALIASES = { approve: ['review', 'approve'] };
 
@@ -49,6 +57,12 @@ const TOP_DESCRIPTION = [
   '  qa <作品目录> [--run <run-id>]           对已出的片子补跑机器 QA 门（tools/qa），回写 run.json',
   '  review approve|reject|waive|note|status  闸门审阅记录；approve … 是 review approve … 的简写',
   '  status <作品目录>                        闸门、最近运行与下一步',
+  '  job-status <作品目录> [任务号]           查看后台任务、读取事件或等待结束',
+  '  job-cancel <作品目录> <任务号>           请求取消后台任务',
+  '  paint-plan <作品目录> <模型.glb> [选项]   绘制贴图先出计划：要出几张图、估多少钱（只读干跑）',
+  '  paint-approve <作品目录> <计划号> …      把人批准花钱的原话记成审批单 approvals/spend-<日期>.json',
+  '  paint-act <作品目录> <计划号> [--approval 文件名]  核对计划与审批后在后台绘制，立刻返回任务号',
+  '  paint-status <作品目录>                  绘制计划、审批、花费、后台任务与会话',
   '',
   '产物只写进 <作品>/out/<run-id>/（master.mp4 web.mp4 player.html contact.jpg poster.jpg run.json qa/report.json），',
   '最近一次整条链跑完且没失败的 build 记在 out/latest（指针文件；含 --no-qa、--size 的工作版）。每个子命令都有 --help；--json 时 stdout 只有一个 JSON 对象。',

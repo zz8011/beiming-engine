@@ -11,7 +11,7 @@ name = "core-render"
 path = "src/main.rs"
 
 [dependencies]
-wgpu = "30"
+wgpu = "31"
 # The kernel's variants (gpu.rs `kernel_wgsl`): WESL's conditional translation, by wesl-rs (WESL's compiler in Rust).
 wesl = { version = "0.6", features = ["naga-ext"] }
 bytemuck = { version = "1", features = ["derive"] }
@@ -41,7 +41,7 @@ base64 = { version = "0.23", optional = true }
 # 北冥：另开两个后端（SPIR-V、MSL）：库测试让内核的每个变体都过一遍两个后端的代码生成（src/gpu.rs `codegen_valid`）。
 # base64 在这里再列一次：src/files.rs 的测试自己编解码主机通道上的文件，不靠特性 script-runtime。
 [dev-dependencies]
-naga = { version = "30", features = ["wgsl-in", "spv-out", "msl-out"] }
+naga = { version = "31", features = ["wgsl-in", "spv-out", "msl-out"] }
 base64 = "0.23"
 
 [features]

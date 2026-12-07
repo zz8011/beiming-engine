@@ -195,22 +195,29 @@ mod tests {
     }
 
     /// 北冥：全局参数两侧是同一个格式：着色器的 `Params` 与 `gpu::Params` 逐字段同名、同偏移，总长度相同；末尾
-    /// 追加的 `integrator`、`film`、`filter_table`、`n2` 各块的字段也逐个比。物体扩展表的一项同样。
+    /// 追加的 `integrator`、`film`、`filter_table`、`n2`、`adaptive` 各块的字段也逐个比。`adaptive` 一块只在编译开关 `adaptive_sampling`
+    /// 的变体里声明：没开的变体里全局参数少最后这 16 字节，其余逐字段相同。物体扩展表的一项同样。
     #[test]
     fn the_parameters_are_the_kernels() {
-        use crate::gpu::{KernelFilm, KernelFilterTable, KernelIntegrator, KernelN2Ext, Params, FILM_FIXED, SOBOL_INDEX_MASK};
+        use crate::gpu::{KernelAdaptive, KernelFilm, KernelFilterTable, KernelIntegrator, KernelN2Ext, Params, FILM_FIXED, SOBOL_INDEX_MASK};
         use crate::scene::GpuObjectExt;
         let (m, _) = parse(&variant(0, false));
-        let want = fields!(Params; cam_pos, cam_fwd, cam_right, cam_up, size, counts, env, misc, sky_color, counts2, time, fog, fog_color, vol, vol2, raster, cache, motion, group_first, light_lod, emit_power, lod_view, ltree, procs, aerial, background, ltile, ltile2, lt_cam, table_first, word_first, live_first, live_len, integrator, film, table_first_ext, filter_table, n2);
-        assert_eq!(members(&m, "Params"), (want, std::mem::size_of::<Params>()));
+        let mut want = fields!(Params; cam_pos, cam_fwd, cam_right, cam_up, size, counts, env, misc, sky_color, counts2, time, fog, fog_color, vol, vol2, raster, cache, motion, group_first, light_lod, emit_power, lod_view, ltree, procs, aerial, background, ltile, ltile2, lt_cam, table_first, word_first, live_first, live_len, integrator, film, table_first_ext, filter_table, n2, adaptive);
+        let adaptive = want.pop().unwrap();
+        assert_eq!((adaptive.1, std::mem::size_of::<KernelAdaptive>()), (std::mem::size_of::<Params>() - 16, 16));
+        assert_eq!(members(&m, "Params"), (want.clone(), adaptive.1));
+        let (on, _) = parse(&kernel_wgsl(&kernel_template(), &KernelVariant { adaptive_sampling: true, ..KernelVariant::new(false, Default::default(), 0) }));
+        want.push(adaptive);
+        assert_eq!(members(&on, "Params"), (want, std::mem::size_of::<Params>()));
+        assert_eq!(members(&on, "KernelAdaptive"), (fields!(KernelAdaptive; threshold, min_samples, film_adaptive_first, reserved), std::mem::size_of::<KernelAdaptive>()));
         let want = fields!(KernelIntegrator; max_bounce, max_diffuse_bounce, max_glossy_bounce, max_transmission_bounce, transparent_max_bounce, transparent_min_bounce, min_bounce, sampling_pattern, sample_clamp_direct, sample_clamp_indirect, filter_glossy, light_inv_rr_threshold, seed, sobol_index_mask, pass_kind, background_transparent);
         assert_eq!(members(&m, "KernelIntegrator"), (want, std::mem::size_of::<KernelIntegrator>()));
         let want = fields!(KernelFilm; film_stride, film_lightgroup_first, num_lightgroups, film_lightpath_first);
         assert_eq!(members(&m, "KernelFilm"), (want, std::mem::size_of::<KernelFilm>()));
-        let want = fields!(KernelN2Ext; has_thin_shadow, max_volume_bounce, world_volume, has_object_volumes, has_transparent_shadow, cam_near_bits, reserved2, reserved3);
+        let want = fields!(KernelN2Ext; has_thin_shadow, max_volume_bounce, world_volume, has_object_volumes, has_transparent_shadow, cam_near_bits, caustics_off, world_lightgroup);
         assert_eq!(members(&m, "KernelN2Ext"), (want, std::mem::size_of::<KernelN2Ext>()));
         assert_eq!((std::mem::size_of::<KernelIntegrator>(), std::mem::size_of::<KernelFilm>(), std::mem::size_of::<KernelN2Ext>()), (4 * 16, 16, 2 * 16));
-        assert_eq!(KernelN2Ext::default(), KernelN2Ext { has_thin_shadow: 0, max_volume_bounce: 0, world_volume: u32::MAX, has_object_volumes: 0, has_transparent_shadow: 0, cam_near_bits: 0, reserved2: 0, reserved3: 0 });
+        assert_eq!(KernelN2Ext::default(), KernelN2Ext { has_thin_shadow: 0, max_volume_bounce: 0, world_volume: u32::MAX, has_object_volumes: 0, has_transparent_shadow: 0, cam_near_bits: 0, caustics_off: 0, world_lightgroup: 0 });
         let want = fields!(KernelFilterTable; use_filter_table, reserved0, reserved1, reserved2, table);
         assert_eq!(members(&m, "KernelFilterTable"), (want, std::mem::size_of::<KernelFilterTable>()));
         assert_eq!(std::mem::size_of::<KernelFilterTable>(), 257 * 16);
@@ -314,7 +321,7 @@ mod tests {
     /// 而这里没有的种类，这条测试会红。
     #[test]
     fn the_closure_kinds_keep_their_numbers() {
-        const KINDS: [(&str, u32); 12] = [
+        const KINDS: [(&str, u32); 13] = [
             ("CLOSURE_NONE", 0),
             ("CLOSURE_LEGACY", 1),
             ("CLOSURE_BSDF_MICROFACET_GGX", 2),
@@ -327,8 +334,10 @@ mod tests {
             ("CLOSURE_BSSRDF_BURLEY", 9),
             ("CLOSURE_BSSRDF_RANDOM_WALK", 10),
             ("CLOSURE_BSSRDF_RANDOM_WALK_SKIN", 11),
+            ("CLOSURE_BSDF_TOON", 12),
         ];
-        let (m, _) = parse(&variant(0, false));
+        // （卡通的种类号只编进有卡通材质的内核：在那种变体里数，各种类都在）
+        let (m, _) = parse(&variant(crate::gpu::F_TOON, false));
         for (name, value) in KINDS {
             assert_eq!(constant(&m, name), value, "{name}：已有的种类号不许变");
         }
@@ -516,7 +525,7 @@ mod tests {
             assert!(kernel_template().contains(&format!("const {constant}: u32 = {}u;", bytes / 16)), "{constant}");
             assert_eq!(layout(&m, name).1 as usize, bytes, "{name}");
         }
-        assert_eq!(<Table as crate::heap::Section>::COUNT, Table::CyclesVolumes as usize + 1);
+        assert_eq!(<Table as crate::heap::Section>::COUNT, Table::ToonMaterials as usize + 1);
         // The emitters' triangles.
         assert!(kernel_template().contains(&format!("const EMITTER_TRI_VEC4: u32 = {}u;", std::mem::size_of::<crate::GpuEmitterTri>() / 16)));
         assert!(kernel_template().contains("let b = P.table_first[2].w + i * EMITTER_TRI_VEC4;"));
@@ -548,6 +557,14 @@ mod tests {
         assert_eq!(crate::heap::EXT_SLOTS[Table::Patterns as usize - 12], 1, "`table_first_ext[0].y`");
         assert_eq!(crate::heap::EXT_SLOTS[Table::GgxGlassTables as usize - 12], 4, "`table_first_ext[1].x`");
         assert_eq!(crate::heap::EXT_SLOTS[Table::CyclesVolumes as usize - 12], 5, "`table_first_ext[1].y`");
+        assert_eq!(crate::heap::EXT_SLOTS[Table::ToonMaterials as usize - 12], 6, "`table_first_ext[1].z`");
+        assert!(kernel_template().contains("let b = P.table_first_ext[1].z + i * TOON_MATERIAL_VEC4;"));
+        assert!(kernel_template().contains(&format!("const TOON_MATERIAL_VEC4: u32 = {}u;", std::mem::size_of::<crate::scene::GpuToonMaterial>() / 16)));
+        assert!(kernel_template().contains(&format!("const TOON_NO_KEY: u32 = {:#x}u;", crate::scene::TOON_NO_KEY)));
+        assert_eq!(std::mem::size_of::<crate::scene::GpuToonMaterial>(), 6 * 16);
+        // 卡通参数表的一项两侧逐字段同名、同偏移（内核按 vec4 的次序位置式地拼成 ToonMaterial：一侧换了两格的次序这里就对不上）
+        let (mt, _) = parse(&variant(crate::gpu::F_TOON, false));
+        assert_eq!(members(&mt, "ToonMaterial"), (fields!(crate::scene::GpuToonMaterial; lit, shade1, shade2, rim, shape, more), std::mem::size_of::<crate::scene::GpuToonMaterial>()));
         assert!(kernel_template().contains("let b = P.table_first_ext[1].y + i * CYCLES_VOLUME_VEC4;"));
         assert!(kernel_template().contains(&format!("const CYCLES_VOLUME_VEC4: u32 = {}u;", std::mem::size_of::<crate::scene::GpuCyclesVolume>() / 16)));
         assert_eq!(std::mem::size_of::<crate::scene::GpuCyclesVolume>(), 3 * 16);
