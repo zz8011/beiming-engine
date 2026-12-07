@@ -508,6 +508,22 @@ test('rust 门控（run_rust）：仅零触及内核/工具链/工作流/过滤�
   assert.match(full.stdout, /^run_rust=true$/m);
 });
 
+test('新架构稳定目录路由正反例：五个登记目录分流且 run_rust=false，未知目录与非受控文件 Fail-Closed 全量', () => {
+  for (const area of ['core/backends/', 'core/comp/', 'core/foundation/', 'core/kernel/', 'packages/audio/']) {
+    const r = classifyCiPaths([`${area}x.mjs`], { gitNull: true });
+    assert.ok(r.route && !r.plan.full, `${area} 应命中 ROUTABLE`);
+    assert.equal(r.route.needGolden, false, `${area} 不应触及像素基线`);
+    assert.equal(r.run_rust, false, `${area} 普通 JS 改动不得触发 Rust`);
+    assert.equal(r.run_env_smoke, false, `${area} 不触及环境或共享脚本`);
+  }
+  for (const p of ['core/unknown/x.mjs', 'core/foundation/README.md', 'core/backends/x.ts', 'packages/audio/data.json']) {
+    const r = classifyCiPaths([p], { gitNull: true });
+    assert.equal(r.route, null, `${p} 不得因父目录已登记而放行`);
+    assert.equal(r.plan.full, true, `${p} 必须退回全量`);
+    assert.equal(r.run_rust, false, `${p} 仍不是 Rust 路径`);
+  }
+});
+
 test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/config.toml 均触发 run_rust', () => {
   const coreDir = path.join(REPO, 'beiming/sources/core/path');
   const rsFiles = [];

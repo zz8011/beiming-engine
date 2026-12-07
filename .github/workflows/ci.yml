@@ -322,23 +322,85 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements*
+      - id: venv_cache
+        name: 缓存 Python 虚拟环境（requirements.lock）
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/.venv-ci
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
-      - name: 安装 Python 依赖（有 requirements.lock 时按哈希装）
+      - id: venv
+        name: 准备 Python 虚拟环境（哈希安装与命中验真）
+        env:
+          SETUP_PY: ${{ steps.py.outputs.python-path }}
+          VENV_CACHE_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          if [ -f requirements.lock ]; then python -m pip install --require-hashes -r requirements.lock
-          else python -m pip install -r requirements.txt; fi
+          set -euo pipefail
+          venv="$RUNNER_TEMP/.venv-ci"
+          py="$venv/bin/python"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            py="$SETUP_PY"
+            if [ -f requirements.lock ]; then "$py" -m pip install --require-hashes -r requirements.lock
+            else "$py" -m pip install -r requirements.txt; fi
+          else
+            valid=false
+            if [ "$VENV_CACHE_HIT" = "true" ]; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+                valid=true
+              else
+                echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
+              fi
+            fi
+            if [ "$valid" != "true" ]; then
+              rm -rf "$venv"
+              "$SETUP_PY" -m venv "$venv"
+              if [ -f requirements.lock ]; then
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" --require-hashes -r requirements.lock
+                else "$py" -m pip install --require-hashes -r requirements.lock; fi
+              else
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" -r requirements.txt
+                else "$py" -m pip install -r requirements.txt; fi
+              fi
+            fi
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+          fi
+          echo "python-path=$py" >> "$GITHUB_OUTPUT"
+      - id: font_subsets
+        name: 缓存 WonderX 字体子集
+        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            films/wonderx-m0/fonts
+            films/wonderx/fonts
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成测试所需的演示字体
         if: matrix.part == 'tests-media' || matrix.part == 'tests-rest'
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
+          FONT_SUBSET_CACHE_HIT: ${{ steps.font_subsets.outputs.cache-hit }}
         run: |
-          node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc
-          node tools/fonts/subset.mjs films/wonderx-m0
-          node tools/fonts/subset.mjs films/wonderx
+          set -euo pipefail
+          sources_ready=false
+          for film in films/wonderx-m0 films/wonderx; do
+            if [ "$FONT_SUBSET_CACHE_HIT" = "true" ] && node tools/fonts/subset.mjs "$film" --check; then
+              echo "复用已验真的字体子集：$film"
+              continue
+            fi
+            if [ "$FONT_SUBSET_CACHE_HIT" = "true" ]; then echo "::warning::字体子集缓存不完整，重新生成：$film"; fi
+            if [ "$sources_ready" = "false" ]; then
+              node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc
+              sources_ready=true
+            fi
+            node tools/fonts/subset.mjs "$film"
+            node tools/fonts/subset.mjs "$film" --check
+          done
       - name: 测试（Node 22 全量单测；tests-beiming 合并跑 beiming 与 audio 的 --kind node）
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           TESTS_ARGS: ${{ matrix.tests_args }}
         run: node tools/run-tests.mjs --parallel $TESTS_ARGS --report out/ci/unit-node22-${{ matrix.part }}.json
       - name: 上传测试报告
@@ -414,15 +476,55 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements*
+      - id: venv_cache
+        name: 缓存 Python 虚拟环境（requirements.lock）
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/.venv-ci
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
-      - name: 安装 Python 依赖（有 requirements.lock 时按哈希装）
+      - id: venv
+        name: 准备 Python 虚拟环境（哈希安装与命中验真）
+        env:
+          SETUP_PY: ${{ steps.py.outputs.python-path }}
+          VENV_CACHE_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          if [ -f requirements.lock ]; then python -m pip install --require-hashes -r requirements.lock
-          else python -m pip install -r requirements.txt; fi
+          set -euo pipefail
+          venv="$RUNNER_TEMP/.venv-ci"
+          py="$venv/bin/python"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            py="$SETUP_PY"
+            if [ -f requirements.lock ]; then "$py" -m pip install --require-hashes -r requirements.lock
+            else "$py" -m pip install -r requirements.txt; fi
+          else
+            valid=false
+            if [ "$VENV_CACHE_HIT" = "true" ]; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+                valid=true
+              else
+                echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
+              fi
+            fi
+            if [ "$valid" != "true" ]; then
+              rm -rf "$venv"
+              "$SETUP_PY" -m venv "$venv"
+              if [ -f requirements.lock ]; then
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" --require-hashes -r requirements.lock
+                else "$py" -m pip install --require-hashes -r requirements.lock; fi
+              else
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" -r requirements.txt
+                else "$py" -m pip install -r requirements.txt; fi
+              fi
+            fi
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+          fi
+          echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 纯单测域（Node 24，不装浏览器与 FFmpeg）
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require python
           --only agent-layer,assets,ci,cli,governance,invariants,lab,packages,pathtrace,routes
@@ -458,10 +560,54 @@ jobs:
           cache-dependency-path: |
             requirements*
             tests/ci/requirements-lint.txt
+      - id: venv_cache
+        name: 缓存 Python 虚拟环境（requirements.lock）
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/.venv-ci
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
       - name: 安装 Node 依赖（按 package-lock.json；登记了 eslint 等开发依赖时一并装上）
         run: npm ci
       - name: 安装 ruff（按哈希固定，只用于 lint 报告）
         run: python -m pip install --require-hashes -r tests/ci/requirements-lint.txt
+      - id: venv
+        name: 准备 Python 虚拟环境（哈希安装与命中验真）
+        env:
+          SETUP_PY: ${{ steps.py.outputs.python-path }}
+          VENV_CACHE_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/.venv-ci"
+          py="$venv/bin/python"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            py="$SETUP_PY"
+            if [ -f requirements.lock ]; then "$py" -m pip install --require-hashes -r requirements.lock
+            else "$py" -m pip install -r requirements.txt; fi
+          else
+            valid=false
+            if [ "$VENV_CACHE_HIT" = "true" ]; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+                valid=true
+              else
+                echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
+              fi
+            fi
+            if [ "$valid" != "true" ]; then
+              rm -rf "$venv"
+              "$SETUP_PY" -m venv "$venv"
+              if [ -f requirements.lock ]; then
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" --require-hashes -r requirements.lock
+                else "$py" -m pip install --require-hashes -r requirements.lock; fi
+              else
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" -r requirements.txt
+                else "$py" -m pip install -r requirements.txt; fi
+              fi
+            fi
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+          fi
+          echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 改动文件静态检查（Fail-Closed）
         env:
           PR_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
@@ -478,9 +624,8 @@ jobs:
           fi
       - name: 生成离线演示的字体子集并核对哈希
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: |
-          python -m pip install --require-hashes -r requirements.lock
           node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc
           node tools/fonts/subset.mjs films/wonderx-m0
           node tools/fonts/subset.mjs films/wonderx
@@ -488,7 +633,7 @@ jobs:
         run: node beiming/kernel/guard.mjs
       - name: 检查（= npm run check -- --skip tests）
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           # 推到 main 时 origin/main 就是 HEAD，阈值与回归集那一步要和推之前的提交比；PR 留空，用 origin/main
           BEIMING_FLOORGATE_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: node tools/check-all.mjs --skip tests --report out/ci/check.json
@@ -537,12 +682,52 @@ jobs:
           python-version: '3.12'
           cache: ${{ runner.environment != 'self-hosted' && 'pip' || '' }}
           cache-dependency-path: ${{ runner.environment != 'self-hosted' && 'requirements*' || '' }}
+      - id: venv_cache
+        name: 缓存 Python 虚拟环境（requirements.lock）
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/.venv-ci
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
-      - name: 安装 Python 依赖（有 requirements.lock 时按哈希装）
+      - id: venv
+        name: 准备 Python 虚拟环境（哈希安装与命中验真）
+        env:
+          SETUP_PY: ${{ steps.py.outputs.python-path }}
+          VENV_CACHE_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          if [ -f requirements.lock ]; then python -m pip install --require-hashes -r requirements.lock
-          else python -m pip install -r requirements.txt; fi
+          set -euo pipefail
+          venv="$RUNNER_TEMP/.venv-ci"
+          py="$venv/bin/python"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            py="$SETUP_PY"
+            if [ -f requirements.lock ]; then "$py" -m pip install --require-hashes -r requirements.lock
+            else "$py" -m pip install -r requirements.txt; fi
+          else
+            valid=false
+            if [ "$VENV_CACHE_HIT" = "true" ]; then
+              if [ -x "$py" ] && "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'; then
+                valid=true
+              else
+                echo "::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装"
+              fi
+            fi
+            if [ "$valid" != "true" ]; then
+              rm -rf "$venv"
+              "$SETUP_PY" -m venv "$venv"
+              if [ -f requirements.lock ]; then
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" --require-hashes -r requirements.lock
+                else "$py" -m pip install --require-hashes -r requirements.lock; fi
+              else
+                if command -v uv >/dev/null 2>&1; then uv pip install --python "$py" -r requirements.txt
+                else "$py" -m pip install -r requirements.txt; fi
+              fi
+            fi
+            "$py" -I -c 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'
+          fi
+          echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 缓存 FFmpeg
         if: runner.environment != 'self-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -592,9 +777,31 @@ jobs:
           else
             node tools/fonts/fetch.mjs
           fi
-      - name: 生成 WonderX 字体子集
+      - id: font_subsets
+        name: 缓存 WonderX 字体子集
+        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            films/wonderx-m0/fonts
+            films/wonderx/fonts
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+      - name: 生成 WonderX 字体子集（缓存命中需验真）
         if: matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
-        run: node tools/fonts/subset.mjs films/wonderx-m0
+        env:
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
+          FONT_SUBSET_CACHE_HIT: ${{ steps.font_subsets.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          for film in films/wonderx-m0 films/wonderx; do
+            if [ "$FONT_SUBSET_CACHE_HIT" = "true" ] && node tools/fonts/subset.mjs "$film" --check; then
+              echo "复用已验真的字体子集：$film"
+              continue
+            fi
+            if [ "$FONT_SUBSET_CACHE_HIT" = "true" ]; then echo "::warning::字体子集缓存不完整，重新生成：$film"; fi
+            node tools/fonts/subset.mjs "$film"
+            node tools/fonts/subset.mjs "$film" --check
+          done
       # 缓存键带 runner.environment：GitHub 托管与自托管容器的基础镜像不同，不共用同一份浏览器缓存；自托管改用镜像预装缓存，跳过云端读写
       - name: 缓存 Playwright 浏览器
         if: matrix.setup_browser && runner.environment != 'self-hosted'
@@ -650,17 +857,12 @@ jobs:
             done
           fi
           ./node_modules/.bin/playwright-core install chromium-headless-shell
-      - name: 生成 WonderX Phase 2 字体子集
-        if: matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
-        env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
-        run: node tools/fonts/subset.mjs films/wonderx
       # R35 在 SwiftShader 下要 60 秒以上（3840×2080 再 2 倍超采样），超过测试里 page.goto 的 30 秒默认时限；
       # 已向 engine/look 的属主提请求，测试自己按软件渲染缩小尺寸后删掉这里的 --skip-grep（tests/ci/README.md「已知问题」）
       - name: 媒体与渲染测试（FFmpeg 在场，需浏览器的分片加装无头浏览器与软件渲染；纯单测域已拆到 unit-node24）
         if: startsWith(matrix.part, 'tests') && !matrix.shard
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           TESTS_ARGS: ${{ matrix.tests_args }}
           REQUIRE_CAPS: ${{ matrix.require_caps }}
           BEIMING_B20_TRACE: ${{ matrix.part == 'tests-beiming-bench' && format('{0}/out/ci/b20-media.jsonl', github.workspace) || '' }}
@@ -674,7 +876,7 @@ jobs:
       - name: 媒体与渲染测试（beiming / engine 域分片）
         if: matrix.shard
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
           SHARD_DOMAIN: ${{ matrix.shard_domain }}
           EXTRA_ONLY: ${{ matrix.extra_only }}
@@ -695,7 +897,7 @@ jobs:
       - name: 冒烟出片（tests/ci/smoke-render.mjs）
         if: matrix.part == 'smoke'
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           STILLS_SIZE: ${{ inputs.stills-size || '384x208' }}
         run: node tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2 --out out/ci/smoke --size-beiming "$STILLS_SIZE" --timeout 1200 --report out/ci/smoke/report.json
       - name: 上传冒烟产物（成片、静帧、接触印、报告）
@@ -711,7 +913,7 @@ jobs:
       - name: 金标准比对（tests/ci/smoke-render.mjs --only golden）
         if: matrix.part == 'golden'
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: node tests/ci/smoke-render.mjs --only golden --golden-jobs 4 --out out/ci/golden --timeout 1200 --report out/ci/golden/report.json
       - name: 上传金标准报告
         if: always() && matrix.part == 'golden'

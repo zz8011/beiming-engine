@@ -1571,15 +1571,20 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
   const renderSteps = parsed.jobs.render.steps;
   const renderCaches = renderSteps.filter(s => String(s.uses).startsWith('actions/cache'));
   assert.deepEqual(renderCaches.map(s => s.name), [
+    '缓存 Python 虚拟环境（requirements.lock）',
     '缓存 FFmpeg',
     '缓存字体',
+    '缓存 WonderX 字体子集',
     '缓存 Playwright 浏览器',
     '缓存 apt 包（Chromium 的系统依赖）',
   ]);
-  assert.equal(renderCaches[0].if, "runner.environment != 'self-hosted'", '缓存 FFmpeg 需排除自托管');
-  for (const s of renderCaches.slice(1)) {
-    assert.equal(s.if, HOSTED_ONLY_IF, `${s.name} 需限定 matrix.setup_browser && runner.environment != 'self-hosted'`);
+  for (const name of ['缓存 Python 虚拟环境（requirements.lock）', '缓存 FFmpeg']) {
+    assert.equal(renderCaches.find(s => s.name === name).if, "runner.environment != 'self-hosted'", `${name} 需排除自托管`);
   }
+  for (const name of ['缓存字体', '缓存 Playwright 浏览器', '缓存 apt 包（Chromium 的系统依赖）']) {
+    assert.equal(renderCaches.find(s => s.name === name).if, HOSTED_ONLY_IF, `${name} 需限定 matrix.setup_browser && runner.environment != 'self-hosted'`);
+  }
+  assert.equal(renderCaches.find(s => s.name === '缓存 WonderX 字体子集').if, "runner.environment != 'self-hosted' && (matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')", '字体子集缓存仅覆盖实际需要 WonderX 字体的 render 分片');
   const winSteps = parsed.jobs['windows-paths-matrix'].steps;
   const winCaches = winSteps.filter(s => String(s.uses).startsWith('actions/cache'));
   assert.deepEqual(winCaches.map(s => s.name), ['缓存字体', '缓存 FFmpeg（Windows）'], 'windows-paths-matrix 应有字体与 FFmpeg 云端缓存步骤');
@@ -1689,6 +1694,63 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
         if (fs.existsSync(d)) fs.chmodSync(d, 0o755);
       }
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中先验真且失败清空重装；WonderX 字体子集按全部输入分键并 Fail-Closed 复核', () => {
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+  const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+  const venvKey = "venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}";
+  const fontKey = "font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}";
+  const venvScripts = [];
+  for (const jobName of ['unit-matrix', 'unit-node24', 'check', 'render']) {
+    const steps = parsed.jobs[jobName].steps;
+    const setup = steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
+    const cache = steps.find(s => s.id === 'venv_cache');
+    const prepare = steps.find(s => s.id === 'venv');
+    assert.ok(setup && cache && prepare, `${jobName} 缺 setup-python、venv_cache 或 venv 步骤`);
+    assert.ok(steps.indexOf(setup) < steps.indexOf(cache) && steps.indexOf(cache) < steps.indexOf(prepare), `${jobName} 必须按 setup-python → cache → 验真/安装排序`);
+    assert.equal(cache.uses, cacheAction, `${jobName} 的 actions/cache 必须锁定指定 40 位 commit SHA`);
+    assert.equal(cache.if, "runner.environment != 'self-hosted'", `${jobName} 云端缓存不得写自托管环境`);
+    assert.equal(cache.with?.path, '${{ runner.temp }}/.venv-ci', `${jobName} 虚拟环境必须位于仓外 runner.temp`);
+    assert.equal(cache.with?.key, venvKey, `${jobName} 缓存键必须含 schema、OS、架构、Python 版本与 requirements.lock 哈希`);
+    assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
+    assert.match(prepare.run, /\[ "\$VENV_CACHE_HIT" = "true" \]/);
+    assert.match(prepare.run, /\[ -x "\$py" \] && "\$py" -I -c 'import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'/, `${jobName} 命中后必须验真解释器与全部核心锁定包`);
+    assert.match(prepare.run, /rm -rf "\$venv"[\s\S]*"\$SETUP_PY" -m venv "\$venv"/, `${jobName} 残缺缓存必须清空重建`);
+    assert.match(prepare.run, /uv pip install --python "\$py" --require-hashes -r requirements\.lock/);
+    assert.match(prepare.run, /"\$py" -m pip install --require-hashes -r requirements\.lock/);
+    assert.match(prepare.run, /if \[ "\$RUNNER_ENVIRONMENT" = "self-hosted" \]; then\n\s+py="\$SETUP_PY"\n\s+if \[ -f requirements\.lock \]; then "\$py" -m pip install --require-hashes -r requirements\.lock/, `${jobName} 自托管分支须保持 setup-python 解释器与哈希安装`);
+    assert.match(prepare.run, /echo "python-path=\$py" >> "\$GITHUB_OUTPUT"/);
+    for (const step of steps.filter(s => s.env?.BEIMING_PY)) assert.equal(step.env.BEIMING_PY, '${{ steps.venv.outputs.python-path }}', `${jobName} 后续步骤必须使用验真后的虚拟环境`);
+    venvScripts.push(prepare.run);
+    if (process.platform !== 'win32') {
+      const syntax = spawnSync('bash', ['-n'], { input: prepare.run, encoding: 'utf8' });
+      assert.equal(syntax.status, 0, `${jobName} Python 准备脚本语法错误：${syntax.stderr}`);
+    }
+  }
+  assert.equal(new Set(venvScripts).size, 1, '四个 Linux 作业的 Python 缓存验真与安装口径不得漂移');
+
+  const fontConditions = {
+    'unit-matrix': "runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest')",
+    render: "runner.environment != 'self-hosted' && (matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')",
+  };
+  for (const [jobName, condition] of Object.entries(fontConditions)) {
+    const steps = parsed.jobs[jobName].steps;
+    const cache = steps.find(s => s.id === 'font_subsets');
+    assert.ok(cache, `${jobName} 缺 WonderX 字体子集缓存`);
+    assert.equal(cache.uses, cacheAction);
+    assert.equal(cache.if, condition);
+    assert.equal(cache.with?.path, 'films/wonderx-m0/fonts\nfilms/wonderx/fonts\n');
+    assert.equal(cache.with?.key, fontKey, `${jobName} 字体缓存键必须覆盖生成器、依赖、字体清单、锁文件与两部作品全部输入`);
+    const generators = steps.filter(s => s.run?.includes('tools/fonts/subset.mjs'));
+    assert.ok(generators.length > 0 && generators.every(s => steps.indexOf(s) > steps.indexOf(cache)), `${jobName} 字体生成必须排在缓存恢复后`);
+    for (const step of generators) {
+      assert.equal(step.env?.FONT_SUBSET_CACHE_HIT, '${{ steps.font_subsets.outputs.cache-hit }}');
+      assert.match(step.run, /\[ "\$FONT_SUBSET_CACHE_HIT" = "true" \] && node tools\/fonts\/subset\.mjs "\$film" --check/, `${jobName} 命中后必须逐作品核对清单、码位、文件存在与 sha256`);
+      assert.match(step.run, /node tools\/fonts\/subset\.mjs "\$film"\n\s+node tools\/fonts\/subset\.mjs "\$film" --check/, `${jobName} 重新生成后也必须复核，不得盲信产物`);
+      if (process.platform !== 'win32') assert.equal(spawnSync('bash', ['-n'], { input: step.run, encoding: 'utf8' }).status, 0, `${jobName} 字体脚本语法错误`);
     }
   }
 });

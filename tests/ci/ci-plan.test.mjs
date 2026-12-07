@@ -101,6 +101,7 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
     'engine/render/page.mjs', 'engine/offscreen/tsl/x.mjs', 'engine/shade/x.js', 'engine/audio/scope.py', 'engine/audio/README.md',
     'unknown-pkg/x.mjs', 'newdir/deep/nested/file.py', 'tools2/x.mjs', 'beiming/newdir/x.mjs', 'tests/ci/new-helper.mjs', 'films/x/src/a.mjs', 'routes/c-style/x.mjs', 'lab/x.mjs',
     'audio/README.md', 'audio/requirements.in', 'beiming/api/README.md', 'beiming/jobs/contracts/x.json', 'beiming/calib/data.json', 'beiming/cards/x.json',
+    'core/unknown/x.mjs', 'core/foundation/README.md', 'core/backends/x.ts', 'packages/audio/data.json',
     'routes/a-webgl/template/x.json', 'routes/d-pathtrace/template/x.ts', '.claude/skills/evil.mjs', 'tools/repo-check/rules/agent/x.json',
     'beiming/cards/two-d/overlay-title/selftest.test.mjs', 'beiming/cards/camera/fit/blender_selftest.test.mjs', 'engine/audio/test_audio.py',
     'audio\0evil', 'audio\\x.mjs', '../audio/x.mjs', '/audio/x.mjs', 'audio//x.mjs', 'audio/x.mjs/', 'audio/CON.mjs', 'Audio/x.MJS',
@@ -168,6 +169,26 @@ test('精确命中：可分流区域（含 golden pixelPaths 门控）与「只�
     const r = classifyCiPaths(mix);
     assert.equal(r.route.needGolden, true, mix.join(' + '));
     assert.ok(r.plan.render.some(l => l.part === 'golden'), mix.join(' + '));
+  }
+});
+
+test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、跳过 golden、run_rust=false，并打印真实矩阵路数', () => {
+  const cases = [
+    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
+    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
+    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
+    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api tests-beiming-bench | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
+  ];
+  for (const [area, want] of cases) {
+    const r = classifyCiPaths([`${area}x.mjs`]);
+    assert.equal(textOf(r.plan), want, area);
+    assert.equal(r.plan.full, false, area);
+    assert.equal(r.plan.need_golden, false, `${area} 静态引用图不触及 pixelClosure，应跳过 golden`);
+    assert.ok(!r.plan.render.some(l => l.part === 'golden'), area);
+    assert.equal(r.run_rust, false, `${area} 不是 Rust 内核路径`);
+    const counts = Object.fromEntries(MATRICES.map(m => [m, r.plan[m].length]));
+    console.log(`CI_ROUTE ${area} unit=${counts.unit} render=${counts.render} windows=${counts.windows} total=${counts.unit + counts.render + counts.windows} run_rust=${r.run_rust}`);
   }
 });
 

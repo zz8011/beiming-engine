@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, isGoldenPixelPath, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, ROUTABLE, isGoldenPixelPath, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -123,6 +123,26 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
     assert.deepEqual(p.windows.map(l => l.part), ['core', ...p.windows.map(l => l.part).slice(1)], 'core 始终排在 windows 计划里');
     for (const m of ['unit', 'render', 'windows']) assert.ok(parts(p, m).every(part => parts(full, m).includes(part)), `${m} 的分流计划必须是全量的子集`);
     assert.ok(!p.render.some(l => l.part === 'smoke' || l.part === 'golden') || !p.test_only);
+  }
+});
+
+test('planCi：五个新架构稳定目录保留全部静态波及分片，golden=false 仅跳金标准且不缩 smoke', () => {
+  const expected = {
+    'core/backends/': [4, 6, 5],
+    'core/comp/': [4, 8, 9],
+    'core/foundation/': [4, 6, 6],
+    'core/kernel/': [4, 7, 7],
+    'packages/audio/': [4, 8, 9],
+  };
+  for (const [area, counts] of Object.entries(expected)) {
+    const spec = ROUTABLE[area];
+    assert.ok(spec, `${area} 必须登记进 ROUTABLE`);
+    assert.equal(spec.golden, false, `${area} 已经由 ci-plan 的 pixelClosure 守卫证明不触及像素基线`);
+    const plan = planCi({ domains: spec.domains, halves: spec.halves, needGolden: spec.golden });
+    assert.deepEqual(['unit', 'render', 'windows'].map(m => plan[m].length), counts, area);
+    assert.ok(plan.render.some(l => l.part === 'smoke') && !plan.render.some(l => l.part === 'golden'), `${area} 只跳 golden，不得跳 smoke`);
+    assert.equal(plan.full, false, area);
+    assert.equal(plan.need_golden, false, area);
   }
 });
 
