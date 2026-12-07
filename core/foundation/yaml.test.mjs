@@ -72,6 +72,44 @@ test('流式映射查重、引号闭合、单引号注释与严格十六进制�
   assert.equal(parse('a: "\\u0041\\x42"').a, 'AB');
 });
 
+test('跨行流式集合去除注释，保留标量里的撇号、转义与井号', () => {
+  for (const [source, expected] of [
+    ['verify: {\n  parity: {\n    # laboratory reference\n    truth: "lab://synthetic/truth"\n  }\n}',
+      { verify: { parity: { truth: 'lab://synthetic/truth' } } }],
+    ['verify: {\n  parity: { truth: "x" } # note with [unclosed\n}', { verify: { parity: { truth: 'x' } } }],
+    ["{ note: don't break, ok: true }", { note: "don't break", ok: true }],
+    [`{ a: "say \\" # [", b: 'it''s # }', c: tag#id }`, { a: 'say " # [', b: "it's # }", c: 'tag#id' }],
+  ]) {
+    const doc = parseDocument(source);
+    assert.deepEqual(doc.errors, []);
+    assert.deepEqual(doc.toJS(), expected);
+  }
+  const [error] = parseDocument('a: [\n  {x: 1]\n}').errors;
+  assert.ok(error instanceof YamlError);
+  assert.equal(error.line, 2);
+});
+
+test('parseDocument 将引号和转义错误记录到对应行', () => {
+  for (const source of ['truth: "abc', 'truth: "\\uhello"', 'truth: "\\xZZ"', 'truth: {"key": "\\xZZ"}']) {
+    const doc = parseDocument(`ok: 1\n${source}`);
+    assert.ok(doc.errors[0] instanceof YamlError);
+    assert.equal(doc.errors[0].line, 2);
+    assert.throws(() => parse(`ok: 1\n${source}`), { name: 'YamlError', line: 2 });
+  }
+});
+
+test('空块标量在后继键与文件结尾处按 clip、strip、keep 保留空行', () => {
+  for (const header of ['|', '>']) {
+    for (const suffix of ['', '-', '+']) {
+      for (const blanks of ['', '\n', '\n\n']) {
+        const expected = suffix === '+' ? blanks : '';
+        assert.deepEqual(parse(`a: ${header}${suffix}\n${blanks}b: 1\n`), { a: expected, b: 1 });
+        assert.deepEqual(parse(`a: ${header}${suffix}\n${blanks}`), { a: expected });
+      }
+    }
+  }
+});
+
 test('深度上限、流式与块序列标签拒收、块标量边界和安全十六进制整数', () => {
   const deepFlow = `${'['.repeat(70)}1${']'.repeat(70)}`;
   const deepBlock = Array.from({ length: 70 }, (_, n) => `${' '.repeat(n * 2)}a:`).join('\n');

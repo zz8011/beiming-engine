@@ -76,8 +76,8 @@ function resolveScalar(text, failsafe) {
   return s;
 }
 /** 去掉行尾注释。引号只在标量起始位置才生效，所以 don't 里的撇号不会把后半行吞进引号。 */
-function stripComment(s) {
-  let quote = null;
+function stripComment(s, flow, line) {
+  let quote = flow?.quote;
   for (let k = 0; k < s.length; k++) {
     const c = s[k];
     if (quote) {
@@ -88,9 +88,14 @@ function stripComment(s) {
       }
       continue;
     }
-    if ((c === '"' || c === "'") && (k === 0 || /[\s:,[{-]/.test(s[k - 1]))) quote = c;
-    else if (c === '#' && (k === 0 || /\s/.test(s[k - 1]))) return s.slice(0, k);
+    if ((c === '"' || c === "'") && (k === 0 || /[\s,:[\]{}]/.test(s[k - 1]))) quote = c;
+    else if (c === '#' && (k === 0 || /\s/.test(s[k - 1]))) { s = s.slice(0, k); break; }
+    else if (flow && (c === '[' || c === '{')) flow.closers.push(c === '[' ? ']' : '}');
+    else if (flow && (c === ']' || c === '}') && flow.closers.pop() !== c) {
+      throw new YamlError(`流式集合的闭合符 ${c} 不匹配`, line);
+    }
   }
+  if (flow) flow.quote = quote;
   return s;
 }
 /** 读出带引号的字符串，返回 [文本, 结束下标]；没闭合返回 null。 */
@@ -120,11 +125,20 @@ const indentOf = (line) => line.length - line.trimStart().length;
 
 function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
   const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  if (lines.at(-1) === '') lines.pop();
   const errors = [];
   const total = lines.length;
   let i = 0;
   const fail = (message, at = i) => errors.push(new YamlError(message, at + 1));
   const empty = () => new Scalar(failsafe ? '' : null);
+  function scalar(source, at, flowText = '', offset = 0) {
+    try { return new Scalar(resolveScalar(source, failsafe)); }
+    catch (error) {
+      if (!(error instanceof YamlError)) throw error;
+      fail(error.message, at + flowText.slice(0, offset).split('\n').length - 1);
+      return empty();
+    }
+  }
   const checkDepth = (depth, at = i) => {
     if (depth > MAX_DEPTH) throw new YamlError(`嵌套深度超过 ${MAX_DEPTH}`, at + 1);
   };
@@ -139,12 +153,14 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
 
   function parseFlow(s, depth = 0, at = i) {
     let k = 0;
+    let tokenStart = 0;
     const ws = () => { while (k < s.length && /\s/.test(s[k])) k++; };
     const token = (stop) => {
       ws();
+      tokenStart = k;
       if (s[k] === '"' || s[k] === "'") {
         const quoted = readQuoted(s, k);
-        if (!quoted) throw new YamlError('带引号的标量没有闭合', at + 1);
+        if (!quoted) throw new YamlError('带引号的标量没有闭合', at + s.slice(0, k).split('\n').length);
         k = quoted[1];
         return quoted[0];
       }
@@ -175,7 +191,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
         const seen = new Set();
         return new YamlMap(items('}', () => {
           const key = token(/[:,\]}]/);
-          const keyNode = new Scalar(resolveScalar(key, failsafe));
+          const keyNode = scalar(key, at, s, tokenStart);
           const name = String(keyNode.value);
           if (uniqueKeys && seen.has(name)) fail(`重复的键 ${name}`, at);
           seen.add(name);
@@ -186,7 +202,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       }
       const value = token(/[,\]}]/);
       if (/^[&*!]/.test(value)) { fail(`不支持锚点、别名与标签：${value}`, at); return empty(); }
-      return new Scalar(resolveScalar(value, failsafe));
+      return scalar(value, at, s, tokenStart);
     };
     const out = node(depth + 1);
     ws();
@@ -194,29 +210,13 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
     return out;
   }
 
-  /** 流式集合可以跨行；只在引号外统计括号，错误始终指向集合起始行。 */
-  function flowClosed(s) {
-    const stack = [];
-    let quote = null;
-    for (let k = 0; k < s.length; k++) {
-      const c = s[k];
-      if (quote) {
-        if (quote === '"' && c === '\\') k++;
-        else if (c === quote) {
-          if (quote === "'" && s[k + 1] === "'") k++;
-          else quote = null;
-        }
-        continue;
-      }
-      if (c === '"' || c === "'") quote = c;
-      else if (c === '[' || c === '{') stack.push(c);
-      else if (c === ']' || c === '}') stack.pop();
-    }
-    return stack.length === 0;
-  }
   function readFlow(first, depth, at) {
-    const parts = [first];
-    while (!flowClosed(parts.join('\n')) && i < total) parts.push(lines[i++]);
+    const flow = { closers: [], quote: null };
+    const parts = [stripComment(first, flow, at + 1)];
+    while (flow.closers.length && i < total) {
+      parts.push(stripComment(lines[i], flow, i + 1));
+      i++;
+    }
     return parseFlow(parts.join('\n'), depth, at);
   }
 
@@ -237,8 +237,8 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       body.push(line.slice(contentIndent));
       i++;
     }
-    while (body.length && body.at(-1) === null) { body.pop(); trailing++; i--; }
-    if (!body.length && !trailing) return new Scalar('');
+    while (body.length && body.at(-1) === null) { body.pop(); trailing++; }
+    if (!body.length) return new Scalar(chomp === '+' ? '\n'.repeat(trailing) : '');
     const rows = body.map((row) => row ?? '');
     const out = m[1] === '|' ? rows.join('\n') : rows.reduce((acc, row, k) => (k === 0 ? row
       : row.trim() === '' ? `${acc}\n` : rows[k - 1].trim() === '' ? acc + row : `${acc} ${row}`), '');
@@ -247,6 +247,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
   }
 
   function parsePlain(first, ind) {
+    const at = i - 1;
     const parts = [first];
     for (;;) {
       const j = peek();
@@ -256,7 +257,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       parts.push(content);
       i = j + 1;
     }
-    return new Scalar(resolveScalar(parts.join(' '), failsafe));
+    return scalar(parts.join(' '), at);
   }
 
   function parseValue(rest, ind, depth) {
@@ -282,7 +283,7 @@ function createParser(text, { failsafe = false, uniqueKeys = true } = {}) {
       const key = splitKey(stripComment(lines[j].trim()));
       if (!key) { fail('映射项缺少键', j); break; }
       i = j + 1;
-      const keyNode = new Scalar(resolveScalar(key.key, failsafe));
+      const keyNode = scalar(key.key, j);
       const name = String(keyNode.value);
       if (uniqueKeys && seen.has(name)) fail(`重复的键 ${name}`, j);
       seen.add(name);
@@ -374,7 +375,12 @@ export function parseDocument(text, options = {}) {
     failsafe: options.schema === 'failsafe',
     uniqueKeys: options.uniqueKeys !== false,
   });
-  const contents = parse();
+  let contents = null;
+  try { contents = parse(); }
+  catch (error) {
+    if (!(error instanceof YamlError)) throw error;
+    errors.push(error);
+  }
   return { contents, errors, warnings: [], toJS: () => toJS(contents) };
 }
 /** 解析成普通 JS 值；有任何解析错误就抛第一个。 */

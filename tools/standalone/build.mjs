@@ -1,5 +1,6 @@
 // 把 WonderX 的网页入口及运行资源打进同一个 HTML。预算按磁盘字节（十进制 MB）核算。
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -63,15 +64,31 @@ function importError(spec, file) {
   return viteError(`零依赖内联遇到外部裸包或不可静态解析的导入 ${JSON.stringify(spec)}（${file}）`);
 }
 
-/** 只给真实 JS 词法位置留 token；字符串、模板、注释与正则字面量不会触发导入改写。 */
+/** 只扫描 JS 代码与模板插值，保留源码偏移供导入改写。 */
 function jsTokens(code) {
   const tokens = [];
+  const interpolations = [];
+  let templateText = false;
   let k = 0, regexAllowed = true;
   const push = (type, value, start, end) => tokens.push({ type, value, start, end });
   while (k < code.length) {
     const c = code[k];
+    if (templateText) {
+      if (c === '\\') { k += 2; continue; }
+      if (c === '`') {
+        push('template', '`', k, ++k);
+        templateText = false;
+        regexAllowed = false;
+      } else if (code.startsWith('${', k)) {
+        push('punct', '${', k, k += 2);
+        interpolations.push(0);
+        templateText = false;
+        regexAllowed = true;
+      } else k++;
+      continue;
+    }
     if (/\s/.test(c)) { k++; continue; }
-    if (c === '/' && code[k + 1] === '/') { k += 2; while (k < code.length && code[k] !== '\n') k++; continue; }
+    if (c === '/' && code[k + 1] === '/') { k += 2; while (k < code.length && !/[\r\n\u2028\u2029]/.test(code[k])) k++; continue; }
     if (c === '/' && code[k + 1] === '*') { k += 2; while (k < code.length && !(code[k] === '*' && code[k + 1] === '/')) k++; k = Math.min(code.length, k + 2); continue; }
     if (c === '"' || c === "'") {
       const start = k++;
@@ -81,10 +98,8 @@ function jsTokens(code) {
       continue;
     }
     if (c === '`') {
-      const start = k++;
-      while (k < code.length) { if (code[k] === '\\') k += 2; else if (code[k++] === '`') break; }
-      push('template', code.slice(start, k), start, k);
-      regexAllowed = false;
+      push('template', '`', k, ++k);
+      templateText = true;
       continue;
     }
     if (/[A-Za-z0-9_$]/.test(c)) {
@@ -109,39 +124,92 @@ function jsTokens(code) {
       regexAllowed = false;
       continue;
     }
+    if (interpolations.length) {
+      if (c === '{') interpolations[interpolations.length - 1]++;
+      if (c === '}' && --interpolations[interpolations.length - 1] < 0) {
+        interpolations.pop();
+        templateText = true;
+      }
+    }
     push('punct', c, k, ++k);
     regexAllowed = !/^[)\]}]$/.test(c);
   }
   return tokens;
 }
 
-function moduleImports(code, file) {
+function moduleImports(code, file, dataBase = true) {
   const tokens = jsTokens(code), found = [];
+  let isModule = false;
+  const punct = (index, value) => tokens[index]?.type === 'punct' && tokens[index].value === value;
+  const word = (index, value) => tokens[index]?.type === 'word' && tokens[index].value === value;
+  const afterGroup = (index, open, close) => {
+    let depth = 0;
+    for (; index < tokens.length; index++) {
+      if (punct(index, open)) depth++;
+      if (punct(index, close) && --depth === 0) return index + 1;
+    }
+    return tokens.length;
+  };
   for (let n = 0; n < tokens.length; n++) {
     const token = tokens[n];
     if (token.type !== 'word' || (token.value !== 'import' && token.value !== 'export')) continue;
-    const next = tokens[n + 1];
-    if (token.value === 'import' && next?.value === '.') continue;
-    if (token.value === 'import' && next?.value === '(') {
+    if (punct(n - 1, '.') || punct(n - 1, '#')) continue;
+    const importing = token.value === 'import';
+    if (importing && punct(n + 1, '.') && word(n + 2, 'meta')) {
+      isModule = true;
+      if (dataBase && ((punct(n + 3, '.') && (word(n + 4, 'url') || word(n + 4, 'resolve'))) ||
+          (punct(n + 3, '[') && tokens[n + 4]?.type === 'string' && ['url', 'resolve'].includes(tokens[n + 4].value) && punct(n + 5, ']')))) {
+        throw viteError(`模块使用了 import.meta.${tokens[n + 4].value}，纯 Node data-URI 离线打包无法提供相对路径基准，需要 vite 打包（${file}）`);
+      }
+      continue;
+    }
+    if (importing && punct(n + 1, '(')) {
       const arg = tokens[n + 2];
-      if (arg?.type !== 'string' || (tokens[n + 3]?.value !== ')' && tokens[n + 3]?.value !== ',')) {
+      if (arg?.type !== 'string' || (!punct(n + 3, ')') && !punct(n + 3, ','))) {
+        const end = afterGroup(n + 1, '(', ')');
+        if (word(n - 1, 'function')) continue;
+        if (punct(end, '{')) {
+          const gap = code.slice(tokens[end - 1].end, tokens[end].start);
+          if (!/[\r\n\u2028\u2029]/.test(gap)) continue;
+          const asMethod = code.slice(0, token.start) + 'default' + code.slice(token.end);
+          const syntax = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: asMethod });
+          if (syntax.status === 0) continue;
+        }
         throw importError('(非常量表达式)', file);
       }
       found.push(arg);
+      isModule = true;
       continue;
     }
-    if (next?.type === 'string') { found.push(next); continue; }
-    for (let j = n + 1; j < tokens.length && tokens[j].value !== ';'; j++) {
-      if (tokens[j].type === 'word' && tokens[j].value === 'from') {
-        const spec = tokens[j + 1];
-        if (spec?.type !== 'string') throw importError('(缺失模块说明符)', file);
-        found.push(spec);
-        break;
-      }
-      if (j > n + 1 && (tokens[j].value === 'import' || tokens[j].value === 'export')) break;
+    const prev = tokens[n - 1];
+    if (prev && !punct(n - 1, ';') && !punct(n - 1, '{') && !punct(n - 1, '}') &&
+        !/[\n\r\u2028\u2029]/.test(code.slice(prev.end, token.start))) continue;
+    let index = n + 1;
+    if (importing && tokens[index]?.type === 'string') {
+      found.push(tokens[index]);
+      isModule = true;
+      continue;
     }
+    if (importing && tokens[index]?.type === 'word') {
+      index++;
+      if (punct(index, ',')) index++;
+    }
+    if (punct(index, '{')) index = afterGroup(index, '{', '}');
+    else if (punct(index, '*')) {
+      index++;
+      if (word(index, 'as')) index += 2;
+    } else if (!importing) {
+      if (/^(?:async|function|const|let|var|class|default)$/.test(tokens[index]?.value)) isModule = true;
+      continue;
+    }
+    if (!importing) isModule = true;
+    if (!word(index, 'from')) continue;
+    const spec = tokens[index + 1];
+    if (spec?.type !== 'string') throw importError('(缺失模块说明符)', file);
+    found.push(spec);
+    isModule = true;
   }
-  return found;
+  return { imports: found, isModule };
 }
 
 /** 内联本地 ESM；data 模块保留浏览器原生导入/导出与模块作用域。 */
@@ -150,17 +218,21 @@ async function inlineModule(file, context, stack = []) {
   const key = canonicalEntryPath(file);
   if (stack.includes(key)) throw viteError(`零依赖内联不支持循环 ESM 导入：${file}`);
   if (context.modules.has(key)) return context.modules.get(key);
-  let code = await fs.readFile(file, 'utf8');
-  const imports = moduleImports(code, file);
+  const source = await fs.readFile(file, 'utf8');
+  const code = await rewriteImports(source, moduleImports(source, file).imports, file, context, [...stack, key]);
+  context.modules.set(key, code);
+  return code;
+}
+
+async function rewriteImports(code, imports, file, context, stack) {
   for (let n = imports.length - 1; n >= 0; n--) {
     const match = imports[n], spec = match.value;
     if (spec.startsWith('data:')) continue;
     if (!isRelative(spec)) throw importError(spec, file);
     const dependency = path.resolve(path.dirname(file), spec);
-    const inlined = dataModule(await inlineModule(dependency, context, [...stack, key]));
+    const inlined = dataModule(await inlineModule(dependency, context, stack));
     code = code.slice(0, match.start) + JSON.stringify(inlined) + code.slice(match.end);
   }
-  context.modules.set(key, code);
   return code;
 }
 
@@ -205,13 +277,36 @@ async function replaceAsync(text, regexp, replacer) {
   return out + text.slice(last);
 }
 
+const SCRIPT = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi;
+
+function scriptAttributes(text) {
+  const attrs = new Map();
+  for (const match of text.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    const name = match[1].toLowerCase();
+    if (!attrs.has(name)) attrs.set(name, match[2] ?? match[3] ?? match[4] ?? '');
+  }
+  return attrs;
+}
+
+const isJsType = type => !type || type === 'module' || /^(?:text|application)\/(?:java|ecma)script(?:\s*;|$)/i.test(type);
+
+function checkInlineScripts(html, file) {
+  for (const [, text, body] of html.matchAll(SCRIPT)) {
+    const attrs = scriptAttributes(text);
+    if (attrs.has('src') || !body.trim() || !isJsType(attrs.get('type')?.trim().toLowerCase())) continue;
+    for (const spec of moduleImports(body, file, false).imports) {
+      if (!spec.value.startsWith('data:')) throw new CliError('contract.offline', `内联脚本仍依赖未打包的模块：${spec.value}`);
+    }
+  }
+}
+
 async function inlineWithoutVite(root, outDir, embedded) {
   const allowedRoots = [root, path.join(ROOT, 'engine'), path.join(ROOT, 'src')].map(dir => {
     try { return fsSync.realpathSync.native(dir); } catch { return null; }
   }).filter(Boolean);
   const context = { modules: new Map(), styles: new Map(), allowedRoots };
-  let html = await fs.readFile(localFile(path.join(root, 'index.html'), context), 'utf8');
-  html = html.replace(/<script\b[^>]*\btype\s*=\s*(["'])importmap\1[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+  const indexFile = path.join(root, 'index.html');
+  let html = await fs.readFile(localFile(indexFile, context), 'utf8');
   html = await replaceAsync(html, /<link\b([^>]*)>/gi, async match => {
     const attrs = match[1];
     if (!/\brel\s*=\s*(["'])stylesheet\1/i.test(attrs)) return match[0];
@@ -221,20 +316,34 @@ async function inlineWithoutVite(root, outDir, embedded) {
     const css = await inlineStyle(path.resolve(root, href[2]), context);
     return `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>`;
   });
-  html = await replaceAsync(html, /<script\b([^>]*)>\s*<\/script\s*>/gi, async match => {
-    const attrs = match[1];
-    if (!/\btype\s*=\s*(["'])module\1/i.test(attrs)) return match[0];
-    const src = /\bsrc\s*=\s*(["'])([^"']+)\1/i.exec(attrs);
-    if (!src) return match[0];
-    if (!isRelative(src[2])) throw importError(src[2], path.join(root, 'index.html'));
-    const file = localFile(path.resolve(root, src[2]), context);
-    const code = await inlineModule(file, context);
-    const assets = isFilmEntry(file, path.join(root, 'main.js'))
-      ? `<script>window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};</script>` : '';
+  let needsAssets = true;
+  html = await replaceAsync(html, SCRIPT, async ([tag, text, body]) => {
+    const attrs = scriptAttributes(text);
+    const type = attrs.get('type')?.trim().toLowerCase();
+    if (type === 'importmap') return '';
+    if (!isJsType(type)) return tag;
+    let code;
+    if (attrs.has('src')) {
+      const src = attrs.get('src');
+      if (type !== 'module') {
+        if (src.startsWith('data:')) return tag;
+        throw new CliError('contract.offline', `离线包仍依赖外部脚本文件：${src}`);
+      }
+      if (!isRelative(src)) throw importError(src, indexFile);
+      code = await inlineModule(path.resolve(root, src), context);
+    } else {
+      if (!body.trim()) return tag;
+      const { isModule, imports } = moduleImports(body, indexFile);
+      if (type !== 'module' && !isModule) return tag;
+      code = await rewriteImports(body, imports, indexFile, context, []);
+      if (type && type !== 'module') return `<script${text}>${code}</script>`;
+    }
+    const assets = needsAssets ? `<script>window.__WX_ASSETS=${JSON.stringify(embedded).replaceAll('<', '\\u003c')};</script>` : '';
+    needsAssets = false;
     return `${assets}<script type="module" src="${dataModule(code)}"></script>`;
   });
   for (const style of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
-    if (/@import\s+(?!["'(]*data:)/i.test(style[1]) || /url\(\s*(?!["']?data:)/i.test(style[1])) {
+    if (/@import\b(?!\s*(?:url\(\s*)?["']?data:)/i.test(style[1]) || /url\((?!\s*["']?data:)/i.test(style[1])) {
       throw new CliError('contract.offline', '<style> 内仍残留未离线化的 @import 或 url()');
     }
   }
@@ -361,6 +470,7 @@ async function pack(root) {
       await inlineWithoutVite(root, outDir, embedded);
     }
     const html=await fs.readFile(path.join(outDir,'index.html'),'utf8');
+    checkInlineScripts(html, path.join(root, 'index.html'));
     checkEmbedded(html, embedded);
     if (!/<meta charset="utf-8">/i.test(html.slice(0, 1024))) throw new CliError('contract.encoding', '离线 HTML 的前 1024 字节缺 UTF-8 声明');
     if(/<(?:script|link|img|video|iframe)\b[^>]*\s(?:src|href)=["'](?!data:)/i.test(html)||/<video\b|data:video\/mp4/i.test(html)) throw new CliError('contract.offline','单文件依赖检查失败');
