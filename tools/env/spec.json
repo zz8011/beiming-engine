@@ -629,6 +629,15 @@
       ]
     },
     {
+      "name": "BEIMING_MIX_READY_FILE",
+      "group": "声音",
+      "purpose": "测试就绪信号：audio/mix.py 顶层导入与信号处理器就位后向该路径落一个就绪文件（tests/audio/test_audio_beiming.py 的中断测试用，不要手动设）",
+      "default": "不设（正常构建不受影响）",
+      "readBy": [
+        "audio/mix.py"
+      ]
+    },
+    {
       "name": "BEIMING_AUDIO_OUT",
       "group": "声音",
       "purpose": "统一出片传给作品声音脚本的输出 wav 路径（out/<运行号>/audio/mix.wav；工具设置，不要手动设）",

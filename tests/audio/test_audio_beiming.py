@@ -278,9 +278,10 @@ class Interrupt(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.td, 'out', 'mix.wav')))
 
     def test_ctrl_c_to_callers_group_exits_130_without_traceback(self):
-        p = self.start([sys.executable, 'audio/build.py'], self.mixing)
-        # 去 numba 后没有 JIT 编译期；等 mix.py 装好信号处理器并进入主体计算（避开顶层 C 扩展导入窗口）再发 Ctrl+C
-        time.sleep(2.0)
+        # 去 numba 后没有 JIT 编译期；等 mix.py 装好信号处理器、顶层导入（含 C 扩展）完成后落下的就绪文件再发 Ctrl+C：
+        # 固定 sleep 在冷机导入超 2 s 时会落进 C 扩展导入窗口，这里改成确定性信号（start 自带 90 s 超时）
+        ready = os.path.join(self.td, 'mix-ready')
+        p = self.start([sys.executable, 'audio/build.py'], lambda: os.path.exists(ready), BEIMING_MIX_READY_FILE=ready)
         os.killpg(p.pid, signal.SIGINT)   # 终端 Ctrl+C：build.py 与同组的 mix.py 一起收到
         self.assert_clean_exit(p, 130)
         self.log.seek(0)

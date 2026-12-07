@@ -282,6 +282,7 @@ def peak_envelope(x, os=4, chunk_s=10.0):
 # ———————————————— 母带：分块前视真峰值限制 ————————————————
 # 峰值释放平滑是逐样本递归（取小/释放随比较切换）；纯 Python 循环，float64 算术与原 numba 版逐位相同。
 def _release_from(g, a, v0):
+    a, v0 = float(a), float(v0)         # np.float64 标量进 Python 循环每步走 numpy 标量运算，入口转原生 float
     gs = g.tolist()
     y = [0.0] * len(gs)
     v = v0
@@ -406,31 +407,29 @@ def _det_pow_chunk(sc_sq, a_det, det_state):
     return y, float(y[-1])
 
 
+def _knee_raw(over, slope, knee_db, half_k, inv_2k):
+    """软膝瞬时增益缩减（无状态，整段向量化）：逐项运算顺序与标量版一致"""
+    if knee_db > 1e-6:
+        d = over + half_k
+        return np.where(over <= -half_k, 0.0,
+                        np.where(over >= half_k, slope * over, slope * d * d * inv_2k))
+    return np.where(over > 0.0, slope * over, 0.0)
+
+
 def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a_rel, det_state, env_state):
-    """检测器功率用 lfilter 向量化（_det_pow_chunk）；软膝与起音/释放包络随比较切换，是逐样本递归，
-    纯 Python 循环，float64 算术与原 numba 版逐位相同。"""
+    """检测器功率用 lfilter 向量化（_det_pow_chunk）；检测器电平与软膝 raw 无状态，整段先提到循环外算好，
+    循环里只剩随比较切换的起音/释放包络递归，float64 算术与原 numba 版精度一致（<= 1e-13）。"""
     n = sc_sq.shape[0]
     det_arr, det = _det_pow_chunk(sc_sq, a_det, det_state)
-    dets = det_arr.tolist()
-    gr_out = [0.0] * n
     env_db = env_state
     om_att = 1.0 - a_att
     om_rel = 1.0 - a_rel
     half_k = 0.5 * knee_db
     inv_2k = 1.0 / (2.0 * knee_db) if knee_db > 1e-6 else 0.0
+    raws = _knee_raw(10.0 * np.log10(det_arr + 1e-24) - threshold_db, slope, knee_db, half_k, inv_2k).tolist()
+    gr_out = [0.0] * n
     for i in range(n):
-        lvl_db = 10.0 * math.log10(dets[i] + 1e-24)
-        over = lvl_db - threshold_db
-        if knee_db > 1e-6:
-            if over <= -half_k:
-                raw = 0.0
-            elif over >= half_k:
-                raw = slope * over
-            else:
-                d = over + half_k
-                raw = slope * d * d * inv_2k
-        else:
-            raw = slope * over if over > 0.0 else 0.0
+        raw = raws[i]
         if raw > env_db:
             env_db = a_att * env_db + om_att * raw
         else:
@@ -443,25 +442,13 @@ def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a
 
 
 def _max_gr_from_lvl(lvl_db, threshold_db, slope, knee_db, a_att, a_rel):
-    lvls = lvl_db.tolist()
     env_db = 0.0
     max_gr = 0.0
     om_att = 1.0 - a_att
     om_rel = 1.0 - a_rel
     half_k = 0.5 * knee_db
     inv_2k = 1.0 / (2.0 * knee_db) if knee_db > 1e-6 else 0.0
-    for lvl in lvls:
-        over = lvl - threshold_db
-        if knee_db > 1e-6:
-            if over <= -half_k:
-                raw = 0.0
-            elif over >= half_k:
-                raw = slope * over
-            else:
-                d = over + half_k
-                raw = slope * d * d * inv_2k
-        else:
-            raw = slope * over if over > 0.0 else 0.0
+    for raw in _knee_raw(lvl_db - threshold_db, slope, knee_db, half_k, inv_2k).tolist():
         if raw > env_db:
             env_db = a_att * env_db + om_att * raw
         else:

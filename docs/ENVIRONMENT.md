@@ -176,6 +176,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `PYTHONIOENCODING` | Python | py.mjs 固定设为 utf-8，覆盖外部的 gbk 等设置 | 由工具设置 |
 | `BEIMING_SAMPLES` | 声音 | CC0 采样库目录；只有重渲配乐（`sh audio/build.sh --score`）需要 | 不设，用 `audio/score_cache.npz` |
 | `BEIMING_CJK_FONT` | 声音 | 声音自检图（`engine/audio/scope.py`）用的中文字体文件；找不到系统中文字体时设它 | 按 macOS、Windows（`%WINDIR%\Fonts`）、Linux 的常见位置查找 |
+| `BEIMING_MIX_READY_FILE` | 声音 | 测试就绪信号：`audio/mix.py` 顶层导入与信号处理器就位后向该路径落一个就绪文件（`tests/audio/test_audio_beiming.py` 的中断测试用），不要手动设 | 不设（正常构建不受影响） |
 | `BEIMING_AUDIO_OUT` | 声音 | 统一出片传给作品声音脚本的输出 wav 路径（`out/<运行号>/audio/mix.wav`），不要手动设 | 由统一出片设置；单独跑 `sound.py` / `mix.py` 时写 `films/<名>/out/mix.wav` |
 | `BEIMING_AUDIO_STEMS` | 声音 | 统一出片传给作品声音脚本的分轨输出目录（`out/<运行号>/audio/stems`），不要手动设 | 由统一出片设置；单独跑声音脚本时写 `<mix.wav 所在目录>/stems` |
 | `BEIMING_AUDIO_LOCK` | 声音 | 统一出片在作品目录存在 `audio.lock.json` 时传给声音脚本的锁定文件路径，不要手动设 | 由统一出片设置（作品目录无 `audio.lock.json` 时不设） |

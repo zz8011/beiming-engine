@@ -182,34 +182,30 @@ def shelf(x, f, g_db, kind='low', s=0.8):
 # 纯 Python 逐样本递归（状态依赖上一样本，无法向量化）：运算顺序与逐项 float64 算术和原 numba 版一致，结果逐位相同；
 # 先转成 list 再循环，避开 numpy 标量索引的开销。
 def _svf(x, fc, q, mode, sr):
-    xs, fcs, qs = x.tolist(), fc.tolist(), q.tolist()
+    xs = x.tolist()
     n = len(xs)
     y = [0.0] * n
     ic1 = 0.0
     ic2 = 0.0
-    f_hi = 0.45 * sr
+    # 与状态无关的滤波系数整段先算（numpy 向量化，逐项运算顺序与标量版一致），循环里只剩状态递归
+    g = np.tan(math.pi * np.clip(fc, 5.0, 0.45 * sr) / sr)
+    k = 1.0 / q
+    a1 = 1.0 / (1.0 + g * (g + k))
+    a2 = g * a1
+    a3 = g * a2
+    a1s, a2s, a3s, ks = a1.tolist(), a2.tolist(), a3.tolist(), k.tolist()
     for i in range(n):
-        f = fcs[i]
-        if f > f_hi:
-            f = f_hi
-        if f < 5.0:
-            f = 5.0
-        g = math.tan(math.pi * f / sr)
-        k = 1.0 / qs[i]
-        a1 = 1.0 / (1.0 + g * (g + k))
-        a2 = g * a1
-        a3 = g * a2
         v3 = xs[i] - ic2
-        v1 = a1 * ic1 + a2 * v3
-        v2 = ic2 + a2 * ic1 + a3 * v3
+        v1 = a1s[i] * ic1 + a2s[i] * v3
+        v2 = ic2 + a2s[i] * ic1 + a3s[i] * v3
         ic1 = 2.0 * v1 - ic1
         ic2 = 2.0 * v2 - ic2
         if mode == 0:
             y[i] = v2                      # 低通
         elif mode == 1:
-            y[i] = k * v1                  # 带通（中心增益 1）
+            y[i] = ks[i] * v1              # 带通（中心增益 1）
         else:
-            y[i] = xs[i] - k * v1 - v2     # 高通
+            y[i] = xs[i] - ks[i] * v1 - v2  # 高通
     return np.asarray(y, dtype=float)
 
 
@@ -468,6 +464,7 @@ def echoes(st, taps, seed=5, blur=0.035):
 # ———— 动态 ————
 # 起音/释放系数随比较结果切换，是逐样本递归；纯 Python 循环，float64 算术与原 numba 版逐位相同。
 def _follow(x, att, rel):
+    att, rel = float(att), float(rel)   # np.float64 标量进 Python 循环每步走 numpy 标量运算（约 2 倍开销），入口转原生 float
     xs = x.tolist()
     y = [0.0] * len(xs)
     e = 0.0
@@ -494,6 +491,7 @@ def compress(st, thr=-18.0, ratio=2.0, att=0.012, rel=0.18, knee=6.0, makeup=0.0
 
 
 def _release(g, a):
+    a = float(a)                        # 同 _follow：避免 np.float64 标量拖慢逐样本循环
     gs = g.tolist()
     y = [0.0] * len(gs)
     v = 1.0

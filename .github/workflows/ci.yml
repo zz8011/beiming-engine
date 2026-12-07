@@ -242,6 +242,10 @@ jobs:
         run: cargo check --all-targets
       - name: cargo test --lib
         run: cargo test --lib
+      - name: cargo check --all-targets --features script-runtime
+        run: cargo check --all-targets --features script-runtime
+      - name: cargo test --lib --features script-runtime
+        run: cargo test --lib --features script-runtime
 
   # 汇总：rust (core-render) 的检查名供逐路核对，这里收成 rust-gate 托底分支保护（矩阵跳过展开前不会报子检查名）。
   # run_rust=false 跳过时清晰打印原因并退出 0；rust 失败、超时或被取消必拒。

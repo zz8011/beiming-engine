@@ -2070,7 +2070,13 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.equal(parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/checkout@')).with?.['fetch-depth'], 1, 'rust 零 git 历史依赖，fetch-depth 应为 1');
   const parseChannel = parsed.jobs.rust.steps.find(s => s.id === 'rust_tc');
   assert.ok(parseChannel?.run, 'rust_tc 必须解析工具链 channel');
-  assert.deepEqual(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run), [parseChannel.run, 'rustc --version', 'cargo check --all-targets', 'cargo test --lib']);
+  const rustRuns = parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run);
+  assert.deepEqual(rustRuns, [parseChannel.run, 'rustc --version', 'cargo check --all-targets', 'cargo test --lib',
+    'cargo check --all-targets --features script-runtime', 'cargo test --lib --features script-runtime']);
+  // 负向覆盖：default = [] 后不带特性的 check/test 摸不到 src/script.rs 与 14 条脚本运行时单测——两档都必须在场，缺哪档都拦
+  for (const cmd of ['cargo check --all-targets --features script-runtime', 'cargo test --lib --features script-runtime']) {
+    assert.ok(rustRuns.includes(cmd), `rust 缺少 script-runtime 档的「${cmd}」：脚本引擎编译检查与单测会被静默跳过`);
+  }
   assert.doesNotMatch(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run).join('\n'), /clippy/, 'rust 的任何一步都不得擅自换成 clippy：那是基线没有的更严新门，等于替内核凭空加阻断');
   // Swatinem/rust-cache 固定到提交哈希（行尾版本注释由供应链守卫统一核对），workspaces 指向内核目录
   const rustCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('Swatinem/rust-cache@'));

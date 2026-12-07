@@ -151,6 +151,13 @@ test('特性声明：默认构建是纯数据（default = []），脚本引擎�
   assert.match(read('path', 'src', 'lib.rs'), /#\[cfg\(all\(not\(target_arch = "wasm32"\), feature = "script-runtime"\)\)\]\npub mod script;/);
 });
 
+test('构建档位：default = [] 之下默认档必须显式 --features script-runtime，packOnly 传 --no-default-features；regress 的 cargo test 带同一特性，不漏脚本运行时单测', () => {
+  assert.match(read('chassis', 'build.mjs'), /\.\.\.\(packOnly \? \['--no-default-features'\] : \['--features', 'script-runtime'\]\)/,
+    'buildRenderer 的 cargo build 要按 packOnly 选特性：true 传 --no-default-features，false 显式 --features script-runtime（default = [] 时不传就静默丢脚本引擎）');
+  assert.match(read('chassis', 'regress.mjs'), /'test', '--locked', '--features', 'script-runtime'/,
+    'regress 的 cargo test 必须带 --features script-runtime，否则脚本运行时的单测被静默跳过');
+});
+
 // ------------------------------------------------------------------------------------------------ mock 子进程
 
 /** 可控的常驻进程：握手行照纯数据模式答（pack_only 取命令行里有没有 --pack-only），命令行记在程序旁的 argv 文件里；
