@@ -1,0 +1,324 @@
+// 北冥引擎 · 像素解码（rgba8 / rgba16f / gbrpf32le）、WAV/MP4 检查、拍点计算与逐帧 Diff。
+// SPDX-License-Identifier: MIT
+import { createHash } from 'node:crypto';
+import { measureLoudness, truePeakDb, parseRational } from '../../packages/audio/index.mjs';
+import { invalid } from './errors-helper.mjs';
+
+export function hashBytes(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** IEEE 754 binary16 位型转 float32。 */
+export function float16ToFloat32(bits) {
+  const sign = (bits & 0x8000) ? -1 : 1;
+  const exp = (bits >>> 10) & 0x1f;
+  const frac = bits & 0x03ff;
+  if (exp === 0) return sign * (frac / 1024) * 2 ** -14;
+  if (exp === 0x1f) return frac === 0 ? sign * Infinity : NaN;
+  return sign * (1 + frac / 1024) * 2 ** (exp - 15);
+}
+
+/** 把 TypedArray / JSON Array / base64 解为可读取的对应像素视图。 */
+export function normalizePixels(frame) {
+  if (!frame) return null;
+  const raw = frame.pixels;
+  if (ArrayBuffer.isView(raw)) return raw;
+  if (typeof frame.pixelsBase64 === 'string') {
+    const buf = Buffer.from(frame.pixelsBase64, 'base64');
+    if (frame.format === 'rgba16f') return new Uint16Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 2));
+    if (frame.format === 'gbrpf32le') return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  if (Array.isArray(raw)) {
+    if (frame.format === 'rgba16f') return Uint16Array.from(raw);
+    if (frame.format === 'gbrpf32le') return Float32Array.from(raw);
+    return Uint8Array.from(raw);
+  }
+  return null;
+}
+
+export function pixelHash(frame) {
+  if (typeof frame?.sha256 === 'string' && frame.sha256.length > 0) return frame.sha256;
+  const view = normalizePixels(frame);
+  if (!view) return hashBytes(Buffer.alloc(0));
+  return hashBytes(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
+}
+
+function finiteOrZero(v) {
+  return Number.isFinite(v) ? v : 0;
+}
+
+/** 将任意支持格式像素解码为归一化 RGBA Float64 平面（r, g, b, a 各长 count）。 */
+function decodeFrameRgba(frame) {
+  const view = normalizePixels(frame);
+  if (!view) return null;
+  const width = frame.width, height = frame.height, count = width * height;
+  const format = frame.format ?? 'rgba8';
+  const r = new Float64Array(count), g = new Float64Array(count), b = new Float64Array(count), a = new Float64Array(count);
+  if (format === 'rgba8') {
+    if (view.length < count * 4) return null;
+    for (let i = 0; i < count; i++) {
+      const o = i * 4;
+      r[i] = view[o] / 255;
+      g[i] = view[o + 1] / 255;
+      b[i] = view[o + 2] / 255;
+      a[i] = view[o + 3] / 255;
+    }
+  } else if (format === 'rgba16f') {
+    if (view.length < count * 4) return null;
+    for (let i = 0; i < count; i++) {
+      const o = i * 4;
+      r[i] = finiteOrZero(float16ToFloat32(view[o]));
+      g[i] = finiteOrZero(float16ToFloat32(view[o + 1]));
+      b[i] = finiteOrZero(float16ToFloat32(view[o + 2]));
+      a[i] = finiteOrZero(float16ToFloat32(view[o + 3]));
+    }
+  } else if (format === 'gbrpf32le') {
+    if (view.length < count * 3) return null;
+    const planeB = count, planeR = count * 2;
+    for (let i = 0; i < count; i++) {
+      g[i] = finiteOrZero(view[i]);
+      b[i] = finiteOrZero(view[planeB + i]);
+      r[i] = finiteOrZero(view[planeR + i]);
+      a[i] = 1;
+    }
+  } else {
+    throw invalid(`不支持的像素格式 ${format}`, '/format', format);
+  }
+  return { r, g, b, a, count, hasAlpha: format !== 'gbrpf32le' };
+}
+
+export function exposure(packet) {
+  const decoded = decodeFrameRgba(packet);
+  if (!decoded || decoded.count === 0) {
+    return { meanLuma: 0, clippedHighRatio: 0, clippedLowRatio: 1, isBlack: true };
+  }
+  const { r, g, b, count } = decoded;
+  let sum = 0, high = 0, low = 0;
+  for (let i = 0; i < count; i++) {
+    const luma = 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i];
+    sum += luma;
+    if (luma >= 0.98) high++;
+    if (luma <= 0.02) low++;
+  }
+  const meanLuma = sum / count;
+  return { meanLuma, clippedHighRatio: high / count, clippedLowRatio: low / count, isBlack: meanLuma < 0.005 };
+}
+
+export function spatialMeta(packet) {
+  const telemetry = packet.telemetry ?? {};
+  return {
+    bbox2d: telemetry.entities?.[0]?.bbox2d ?? [0, 0, packet.width, packet.height],
+    textBoxes: (telemetry.texts ?? []).map((text) => text.bbox2d ?? text),
+    exposure: exposure(packet),
+  };
+}
+
+export function wavInfo(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 12) {
+    throw invalid('WAV 文件长度不足，至少需要 12 字节 RIFF/WAVE 头', '/target', bytes?.length ?? 0);
+  }
+  if (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE') {
+    throw invalid('不是 RIFF/WAVE 文件', '/target');
+  }
+  let at = 12, format = null, pcm = null;
+  while (at + 8 <= bytes.length) {
+    const size = bytes.readUInt32LE(at + 4);
+    const type = bytes.toString('ascii', at, at + 4);
+    const bodyStart = at + 8;
+    const bodyEnd = bodyStart + size;
+    if (type === 'fmt ') {
+      if (size < 16 || bodyStart + 16 > bytes.length) {
+        throw invalid('WAV fmt 块被截断，至少需要 16 字节', '/target', Math.min(size, bytes.length - bodyStart));
+      }
+      const codec = bytes.readUInt16LE(bodyStart);
+      const channels = bytes.readUInt16LE(bodyStart + 2);
+      const sampleRate = bytes.readUInt32LE(bodyStart + 4);
+      const bits = bytes.readUInt16LE(bodyStart + 14);
+      format = { codec, channels, sampleRate, bits };
+    } else if (type === 'data') {
+      if (bodyEnd > bytes.length) {
+        throw invalid('WAV data 块被截断，实际字节不足声明长度', '/target', { declared: size, actual: bytes.length - bodyStart });
+      }
+      pcm = bytes.subarray(bodyStart, bodyEnd);
+    }
+    const step = 8 + size + (size & 1);
+    if (step <= 0) break;
+    at += step;
+  }
+  if (!format || !pcm) throw invalid('WAV 缺少 fmt 或 data 块', '/target');
+  const validCodec = (format.codec === 1 && (format.bits === 16 || format.bits === 32))
+    || (format.codec === 3 && format.bits === 32);
+  if (!validCodec) {
+    throw invalid('WAV 仅支持 PCM16/PCM32 (codec=1) 或 IEEE Float32 (codec=3)', '/target', { codec: format.codec, bits: format.bits });
+  }
+  if (format.channels !== 2 || format.sampleRate <= 0) {
+    throw invalid('WAV 必须是有效正采样率的双声道立体声', '/target', { channels: format.channels, sampleRate: format.sampleRate });
+  }
+  const bytesPerSample = format.bits / 8;
+  const frameStride = bytesPerSample * 2;
+  if (pcm.length % frameStride !== 0) {
+    throw invalid('WAV data 块长度不是立体声采样帧的整数倍', '/target', pcm.length);
+  }
+  const sampleCount = pcm.length / frameStride;
+  const left = new Float32Array(sampleCount), right = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    for (let c = 0; c < 2; c++) {
+      const offset = (i * 2 + c) * bytesPerSample;
+      const sample = format.bits === 16
+        ? pcm.readInt16LE(offset) / 32768
+        : format.codec === 3 ? pcm.readFloatLE(offset) : pcm.readInt32LE(offset) / 2147483648;
+      (c ? right : left)[i] = sample;
+    }
+  }
+  return { left, right, sampleRate: format.sampleRate, channels: 2 };
+}
+
+function detectDiscreteOnset(audio, expectedSample) {
+  const n = audio?.left?.length ?? 0;
+  if (!n || !Number.isFinite(audio.sampleRate) || audio.sampleRate <= 0) return null;
+  const radius = Math.max(1, Math.round(audio.sampleRate * 0.05));
+  const lo = Math.max(0, expectedSample - radius);
+  const hi = Math.min(n - 1, expectedSample + radius);
+  if (lo > hi) return null;
+  let peak = 0, sumSq = 0;
+  const len = hi - lo + 1;
+  for (let i = lo; i <= hi; i++) {
+    const amp = Math.max(Math.abs(audio.left[i]), Math.abs(audio.right[i]));
+    if (amp > peak) peak = amp;
+    sumSq += amp * amp;
+  }
+  const rms = Math.sqrt(sumSq / len);
+  if (peak < 1e-4 || peak <= rms * 3) return null;
+  const threshold = peak * 0.5;
+  for (let i = lo; i <= hi; i++) {
+    if (Math.max(Math.abs(audio.left[i]), Math.abs(audio.right[i])) >= threshold) return i;
+  }
+  return null;
+}
+
+/** 基于真实 sampleIndex / fps 与音轨对齐（或离散瞬态检测）计算拍点误差，不盲目回读输入 errorMs。 */
+export function beatsFor(target, plan, audio = null) {
+  if (Array.isArray(target?.beats?.errorsMs) && target.beats.measured === true) {
+    const errors = target.beats.errorsMs.map(Number);
+    return { maxErrorMs: errors.length ? Math.max(...errors.map(Math.abs)) : 0, errorsMs: errors };
+  }
+  const events = Array.isArray(plan?.events) ? plan.events.filter((ev) => ev?.audio) : [];
+  if (!events.length || !plan?.output?.fps) return { maxErrorMs: 0, errorsMs: [] };
+  const { num, den } = parseRational(plan.output.fps);
+  const planRate = plan.audioPlan?.sampleRate ?? audio?.sampleRate ?? 48000;
+  const tracks = Array.isArray(plan.audioPlan?.tracks) ? plan.audioPlan.tracks : [];
+  const errorsMs = events.map((ev) => {
+    const framePos = Number(ev.frame ?? ev.at ?? 0) + Number(ev.sub ?? 0);
+    const expectedSec = (framePos * den) / num;
+    const expectedSample = Math.round(expectedSec * (audio?.sampleRate ?? planRate));
+    if (audio) {
+      const onset = detectDiscreteOnset(audio, expectedSample);
+      if (onset !== null) return (onset / audio.sampleRate - expectedSec) * 1000;
+    }
+    const matchedTrack = ev.audio?.file ? tracks.find((t) => t.path === ev.audio.file) : null;
+    const rawSample = matchedTrack?.sampleIndex ?? ev.sampleIndex;
+    if (rawSample !== undefined && rawSample !== null) {
+      const sampleNum = typeof rawSample === 'bigint' ? Number(rawSample) : Number(rawSample);
+      if (Number.isFinite(sampleNum)) return (sampleNum / planRate - expectedSec) * 1000;
+    }
+    return 0;
+  });
+  return { maxErrorMs: errorsMs.length ? Math.max(...errorsMs.map(Math.abs)) : 0, errorsMs };
+}
+
+export function videoInfo(frames, plan) {
+  const list = Array.isArray(frames) ? frames : [];
+  const hashes = list.map((frame) => pixelHash(frame));
+  const blackFrames = list.filter((frame) => {
+    const exp = frame?.meta?.exposure ?? (normalizePixels(frame) ? exposure(frame) : null);
+    return Boolean(exp?.isBlack);
+  }).map((frame) => frame.frame);
+  const freezeFrames = list.filter((frame, i) => i > 0 && hashes[i] === hashes[i - 1]).map((frame) => frame.frame);
+  return {
+    blackFrames,
+    freezeFrames,
+    cuts: plan?.shots?.slice(1).map((shot) => shot.in) ?? [],
+    frameHashes: hashes,
+    contentHash: hashBytes(hashes.join(':')),
+  };
+}
+
+export function audioInfo(audio) {
+  if (!audio) return { lufs: null, truePeakDbtp: null, sampleRate: null, channels: 0 };
+  const measured = measureLoudness(audio.left, audio.right, { sampleRate: audio.sampleRate });
+  const peak = Number.isFinite(measured.truePeak) ? measured.truePeak : truePeakDb(audio.left, audio.right);
+  return { lufs: measured.integrated, truePeakDbtp: peak, sampleRate: audio.sampleRate, channels: 2 };
+}
+
+export function paramChanges(a, b, at = '', out = []) {
+  if (Object.is(a, b)) return out;
+  if (a && b && typeof a === 'object' && typeof b === 'object' && !ArrayBuffer.isView(a) && !ArrayBuffer.isView(b)) {
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) paramChanges(a[key], b[key], `${at}/${key}`, out);
+  } else {
+    out.push({ path: at, before: a ?? null, after: b ?? null });
+  }
+  return out;
+}
+
+function windowSsim(a, b, width, height, range = 1) {
+  const c1 = (0.01 * range) ** 2, c2 = (0.03 * range) ** 2;
+  let sum = 0, windows = 0;
+  for (let top = 0; top < height; top += 8) {
+    for (let left = 0; left < width; left += 8) {
+      const right = Math.min(width, left + 8), bottom = Math.min(height, top + 8), n = (right - left) * (bottom - top);
+      let ma = 0, mb = 0, va = 0, vb = 0, cov = 0;
+      for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) { ma += a[y * width + x]; mb += b[y * width + x]; }
+      ma /= n; mb /= n;
+      for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+        const da = a[y * width + x] - ma, db = b[y * width + x] - mb;
+        va += da * da; vb += db * db; cov += da * db;
+      }
+      const den = Math.max(1, n - 1);
+      va /= den; vb /= den; cov /= den;
+      const denom = (ma * ma + mb * mb + c1) * (va + vb + c2);
+      const val = denom > 0 ? ((2 * ma * mb + c1) * (2 * cov + c2)) / denom : 1;
+      sum += Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 0;
+      windows++;
+    }
+  }
+  return windows ? Math.max(0, Math.min(1, sum / windows)) : 0;
+}
+
+export function compareFrameMetrics(a, b) {
+  if (a.width !== b.width || a.height !== b.height) return { psnr: 0, ssim: 0, identical: false };
+  const da = decodeFrameRgba(a), db = decodeFrameRgba(b);
+  if (!da || !db) {
+    const sameHash = Boolean(a.sha256 && b.sha256 && a.sha256 === b.sha256);
+    return sameHash ? { psnr: Infinity, ssim: 1, identical: true } : { psnr: 0, ssim: 0, identical: false };
+  }
+  const n = da.count, channels = (da.hasAlpha || db.hasAlpha) ? 4 : 3;
+  let mse = 0, maxPeak = 1, alphaDiff = false;
+  const la = new Float64Array(n), lb = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const dr = da.r[i] - db.r[i], dg = da.g[i] - db.g[i], dbb = da.b[i] - db.b[i], dal = da.a[i] - db.a[i];
+    mse += dr * dr + dg * dg + dbb * dbb + (channels === 4 ? dal * dal : 0);
+    if (dal !== 0) alphaDiff = true;
+    const localMax = Math.max(Math.abs(da.r[i]), Math.abs(da.g[i]), Math.abs(da.b[i]), Math.abs(db.r[i]), Math.abs(db.g[i]), Math.abs(db.b[i]));
+    if (localMax > maxPeak) maxPeak = localMax;
+    la[i] = 0.2126 * da.r[i] + 0.7152 * da.g[i] + 0.0722 * da.b[i];
+    lb[i] = 0.2126 * db.r[i] + 0.7152 * db.g[i] + 0.0722 * db.b[i];
+  }
+  mse /= n * channels;
+  if (mse === 0) return { psnr: Infinity, ssim: 1, identical: true };
+  const lumaSsim = windowSsim(la, lb, a.width, a.height, maxPeak);
+  const ssim = alphaDiff ? 0.75 * lumaSsim + 0.25 * windowSsim(da.a, db.a, a.width, a.height, 1) : lumaSsim;
+  return { psnr: 10 * Math.log10((maxPeak * maxPeak) / mse), ssim, identical: false };
+}
+
+export function audioDelta(a, b) {
+  if (!a || !b) return a || b ? Infinity : 0;
+  let max = 0;
+  for (const ch of ['left', 'right']) {
+    const la = a[ch] ?? [], lb = b[ch] ?? [];
+    for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+      max = Math.max(max, Math.abs((la[i] ?? 0) - (lb[i] ?? 0)));
+    }
+  }
+  return max;
+}
