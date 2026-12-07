@@ -8,6 +8,12 @@ const digest = (value) => createHash('sha256').update(value, 'utf8').digest('hex
 const TOKEN_RE = /^bm(a|w)_[0-9a-f]{48}$/;
 export const authFile = (dataDir) => join(dataDir, 'auth.json');
 const empty = () => ({ format: 'api-auth/0.1', accounts: [], workspaces: {} });
+// ROLLBACK 失败不得盖掉原始错误：只吞「已无活动事务」（SQLite 已自动回滚），其余照常上抛。
+const rollbackQuietly = (db) => {
+  try { db.exec('ROLLBACK'); } catch (rollbackError) {
+    if (!/no transaction is active/i.test(String(rollbackError?.message ?? ''))) throw rollbackError;
+  }
+};
 
 function parse(text) {
   const data = JSON.parse(text);
@@ -47,11 +53,11 @@ function withTokens(dir, edit) {
     return result;
   } catch (err) {
     try {
-      if (replaced || err.stage === 'fsyncDir') {
+      if (replaced || err?.stage === 'fsyncDir') {
         if (mirror === null) unlinkSync(file);
         else atomicWriteFileSync(file, mirror, { mode: 0o600 });
       }
-    } finally { if (inTransaction) db.exec('ROLLBACK'); }
+    } finally { if (inTransaction) rollbackQuietly(db); }
     throw err;
   } finally { close(); }
 }

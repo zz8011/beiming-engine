@@ -1136,3 +1136,48 @@ test('无花括号箭头函数在顶层逗号及 ASI 处结束，多行随机后
     assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file).sort(), ['core/foundation/asi.mjs', 'core/foundation/comma.mjs']);
   });
 });
+
+test('EXP-PR11-P2-1：store/work/runtime/cli-shell 的 FIXED_TMP_DEBT 豁免已清零，重新引入 ${file}.tmp 必报 no-fixed-tmp 并 exit 1', () => {
+  const files = ['beiming/api/store.mjs', 'beiming/api/work.mjs', 'beiming/api/runtime.mjs', 'beiming/api/cli-shell.mjs'];
+  withFixture(({ root, put }) => {
+    for (const file of files) put(file, 'export const write = (file) => `${file}.tmp`;\n');
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file).sort(), [...files].sort());
+    const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json'], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const parsed = JSON.parse(run.stdout);
+    for (const file of files) {
+      assert.ok(parsed.problems.some((p) => p.rule === 'no-fixed-tmp' && p.file === file), `${file}：${JSON.stringify(parsed.problems)}`);
+    }
+  });
+});
+
+test('EXP-PR10-P2-1：运算符边界回归矩阵——词法相邻的 ++/-- 才是新行前缀更新，其余形态一律按二元续行接一元运算', () => {
+  const header = ["import { randomUUID } from 'node:crypto';", 'let counter = 0;'];
+  const use = 'export const badTmp = (f) => `${f}.${tag(1)}.tmp`;';
+  // 正例：合法多行箭头表达式，tag 含随机源 -> 只剩哨兵 fixed.mjs 被拦。
+  const continuations = [
+    ['plus-prefix-update', ['const tag = (seq) => seq', '+ ++counter + randomUUID();']],
+    ['plus-unary', ['const tag = (seq) => seq', '+ +counter + randomUUID();']],
+    ['plus-blank-unary', ['const tag = (seq) => seq', '+', '+counter + randomUUID();']],
+    ['postfix-then-plus', ['const tag = (seq) => seq++', '+ randomUUID();']],
+    ['postfix-binary-then-prefix', ['const tag = (seq) => seq++ +', '++counter + randomUUID();']],
+  ];
+  withFixture(({ root, put }) => {
+    for (const [name, lines] of continuations) put(`core/foundation/${name}.mjs`, [...header, ...lines, use].join('\n'));
+    put('core/foundation/fixed.mjs', 'export const temp = (file) => `${file}.tmp`;');
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file), ['core/foundation/fixed.mjs']);
+  });
+  // 反例：真正独立的次行语句必须截断箭头体，tag 不含随机源 -> 固定 .tmp 精准拦截。
+  const statements = [
+    ['postfix-prefix-update', ['const tag = (seq) => seq++', '++counter + randomUUID();']],
+    ['bare-prefix-update', ['const tag = (seq) => seq', '++counter + randomUUID();']],
+    ['postfix-word', ['const tag = (seq) => seq++', 'counter + randomUUID();']],
+    ['bare-decrement', ['const tag = (seq) => seq', '--counter + randomUUID();']],
+  ];
+  for (const [name, lines] of statements) {
+    withFixture(({ root, put }) => {
+      put(`core/foundation/${name}.mjs`, [...header, ...lines, use].join('\n'));
+      assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file), [`core/foundation/${name}.mjs`]);
+    });
+  }
+});

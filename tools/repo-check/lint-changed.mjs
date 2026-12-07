@@ -13,6 +13,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { describeNodeParseArgsError, isMain, parseNodeArgs, wantsLiteralHelp } from '../lib/cli.mjs';
+import { realpathWithFallback, relativeReportPath } from './report-path.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const USAGE = 'node tools/repo-check/lint-changed.mjs [文件...] [选项]';
@@ -245,7 +246,8 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
     }
   }
   const runCwd = snap ? snap.dir : absRoot;
-  const reportFile = (file) => path.relative(fs.realpathSync(runCwd), path.resolve(runCwd, file)).replaceAll('\\', '/');
+  const realCwd = realpathWithFallback(runCwd);
+  const reportFile = (file) => relativeReportPath(realCwd, runCwd, file);
 
   try {
     if (jsFiles.length > 0) {

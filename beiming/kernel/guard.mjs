@@ -104,10 +104,6 @@ const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
 
 // 硬编码 .tmp 拼接的极小显式 ratchet 债务表（待 P1-S7 切到 core/foundation/atomic-fs.mjs 后清零）。
 const FIXED_TMP_DEBT = Object.freeze({
-  'beiming/api/store.mjs': 1,
-  'beiming/api/work.mjs': 4,
-  'beiming/api/runtime.mjs': 1,
-  'beiming/api/cli-shell.mjs': 1,
   'beiming/sources/core/chassis/build.mjs': 1,
   'beiming/sources/core/fncheck/cycles/build.mjs': 1,
 });
@@ -563,6 +559,10 @@ const controlWords = new Set(['if', 'while', 'for', 'with']);
 function isToken(token, kind, value) {
   return token?.kind === kind && token.value === value;
 }
+// 两个 token 在源码里首尾相接（无空白、无换行）：用来区分 `++x`（前缀更新）与 `+ +x` / `+\n+x`（二元续行接一元运算）。
+function isAdjacent(left, right) {
+  return Number.isInteger(left?.start) && Number.isInteger(right?.start) && right.start === left.start + String(left.value ?? '').length;
+}
 
 function regexAllowed(tokens, parens) {
   const previous = tokens.at(-1);
@@ -593,8 +593,10 @@ function tokenize(source, python) {
   const templatePart = /((?:\\[^]|[^`\\$]|\$(?!\{))*)(`|\$\{)/y;
   const tokens = [];
   let newLine = false;
+  let tokenStart = 0;
   const emit = (token) => {
     token.newLine = newLine;
+    token.start = tokenStart;
     tokens.push(token);
     newLine = false;
   };
@@ -616,6 +618,7 @@ function tokenize(source, python) {
     const { skip, string, number, word, symbol } = groups;
     const start = offset;
     offset = tokenPattern.lastIndex;
+    tokenStart = start;
     if (skip) {
       newLine ||= /[\r\n\u2028\u2029]/.test(skip);
       continue;
@@ -1376,11 +1379,12 @@ function findFunctionBody(tokens, start, isFnDecl = false) {
       if (symbol && ',;)]}'.includes(symbol)) return { start: bodyStart, end };
       if (end > bodyStart && token.kind === 'word' && STATEMENT_BOUNDARY_WORDS.has(token.value)) return { start: bodyStart, end };
       const prev = tokens[end - 1];
-      // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符。
-      const postfix = (isToken(prev, 'symbol', '+') || isToken(prev, 'symbol', '-')) && !prev.newLine && isToken(tokens[end - 2], 'symbol', prev.value);
+      // 后缀 ++ / -- 结束时，前一个 + / - 不再是跨行二元续行运算符（必须词法相邻，`a++ + b` 的尾随二元 + 仍算续行）。
+      const postfix = (isToken(prev, 'symbol', '+') || isToken(prev, 'symbol', '-')) && !prev.newLine && isAdjacent(tokens[end - 2], prev);
       const prevIsCont = prev.kind === 'symbol' && '.?:&|+-*/%=!<>^~,([{'.includes(prev.value);
       const nextToken = tokens[end + 1];
-      const prefixUpdate = token.newLine && ((isToken(token, 'symbol', '+') && isToken(nextToken, 'symbol', '+')) ||
+      // 只有词法相邻的 ++ / -- 才是新行前缀更新；`+ ++x`、`+ +x`、`+\n+x` 都是二元续行接一元运算，箭头体必须续到语句边界。
+      const prefixUpdate = token.newLine && isAdjacent(token, nextToken) && ((isToken(token, 'symbol', '+') && isToken(nextToken, 'symbol', '+')) ||
         (isToken(token, 'symbol', '-') && isToken(nextToken, 'symbol', '-')));
       const nextIsCont = symbol && '.?:&|+-*/%=<>^(['.includes(symbol) && !prefixUpdate;
       if (end > bodyStart && token.newLine && (postfix || !prevIsCont) && !nextIsCont) return { start: bodyStart, end };

@@ -10,8 +10,8 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { createLogger } from '../../core/foundation/logger.mjs';
 import { listManagedEntries, listManagedPids, onManagedPidChange } from '../host/page/gpu.mjs';
-const logger = createLogger({ stage: 'shutdown' }), report = (error, code) => logger.error(error, { code }),
-  reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) report(error, code); };
+const logger = createLogger({ stage: 'shutdown' }), STDERR_SAFE_CODES = new Set(['EPIPE', 'ERR_STREAM_WRITE_AFTER_END', 'EBADF']), // 脱离 attachStdioGuard 时可吞的断管类错误码
+  report = (error, code) => { if (!process.stderr.writable || process.stderr.writableEnded) return; try { logger.error(error, { code }); } catch (e) { if (!STDERR_SAFE_CODES.has(e?.code)) throw e; } }, reportUnexpected = (error, code, expected = []) => { if (!expected.includes(error?.code)) report(error, code); };
 export const STOP_DEADLINE_MS = 30_000;
 // 主线程接手收尾后汇总、写回执等同步工作的上限：Windows CI 上实测同步写回执最长约 0.4 秒，留足余量；超过仍由看门狗强杀并清理进程树
 export const FINALIZE_BUDGET_MS = 2_000;

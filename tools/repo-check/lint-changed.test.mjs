@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { relativeReportPath } from './report-path.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'tools', 'repo-check', 'lint-changed.mjs');
@@ -179,4 +180,36 @@ test('P2-1 回归：外置脏 GIT_DIR / GIT_WORK_TREE 不得干扰 --root <正�
   const report = JSON.parse(run.stdout);
   assert.equal(report.ok, true);
   assert.deepEqual(report.jsFiles, ['clean.mjs']);
+});
+
+test('EXP-PR10-P2-4：--root 经软链时阻断文件仍回报仓库根相对路径（cwd 与目标两侧对称 realpath）', t => {
+  const real = makeRoot(t);
+  fs.writeFileSync(path.join(real, ESLINT_CFG), MINIMAL_ESLINT_CONFIG);
+  fs.writeFileSync(path.join(real, 'bad.mjs'), 'export function go() {\n  try { doIt(); } catch {}\n}\n');
+  const holder = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lint-changed-link-'));
+  t.after(() => fs.rmSync(holder, { recursive: true, force: true }));
+  const link = path.join(holder, 'repo');
+  fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const run = runCli(['--root', link, '--only', 'eslint', '--json', 'bad.mjs']);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(report.eslint.errors.map((e) => e.file), ['bad.mjs']);
+});
+
+test('EXP-PR10-P2-4：relativeReportPath 两侧对称 realpath（软链 cwd、绝对路径与缺失目标都归一到仓库根相对路径）', t => {
+  const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lint-real-')));
+  t.after(() => fs.rmSync(real, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(real, 'pkg'));
+  fs.writeFileSync(path.join(real, 'pkg/bad.py'), 'x = 1\n');
+  const holder = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-lint-real-link-'));
+  t.after(() => fs.rmSync(holder, { recursive: true, force: true }));
+  const link = path.join(holder, 'repo');
+  fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const realCwd = fs.realpathSync(link);
+  assert.equal(relativeReportPath(realCwd, link, 'pkg/bad.py'), 'pkg/bad.py');
+  assert.equal(relativeReportPath(realCwd, link, path.join(link, 'pkg/bad.py')), 'pkg/bad.py');
+  assert.equal(relativeReportPath(realCwd, link, path.join(real, 'pkg/bad.py')), 'pkg/bad.py');
+  assert.equal(relativeReportPath(realCwd, link, path.join(link, 'pkg/absent.py')), 'pkg/absent.py');
 });

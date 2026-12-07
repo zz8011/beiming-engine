@@ -30,7 +30,7 @@ const safeToken = (value) => nonEmpty(value) && !UNSAFE_TOKEN.test(value);
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
 const digest = (text) => createHash('sha256').update(String(text), 'utf8').digest();
 const fenceOf = options => Object.fromEntries(['epoch', 'leaseEpoch', 'fencingToken']
-  .filter(key => options != null && Object.hasOwn(options, key)).map(key => [key, options[key]]));
+  .filter(key => options != null && Object.hasOwn(options, key) && options[key] !== undefined).map(key => [key, options[key]]));
 
 /** 客户端收到服务端非 2xx 响应或协议不合时抛出的错误：保留登记码、HTTP 状态与提示 */
 export class PullLeaseError extends Error {
