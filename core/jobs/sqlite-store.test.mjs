@@ -13,6 +13,8 @@ import path from 'node:path';
 import { openSqliteWal } from '../foundation/sqlite-runtime.mjs';
 import { JobStoreError, SqliteJobStore, createLegacyJobStoreAdapter, createSqliteJobStore } from './index.mjs';
 
+export const BEIMING_TEST_SERIAL = '断言 20 独立连接同进程并发 claim 墙钟耗时上界（零事件循环卡死）';
+
 // node:test 的 t.after 按注册顺序（FIFO）执行：tmp() 里最先注册的删除钩子会先于之后注册的 store.close() 运行，
 // Windows 上未释放的 SQLite 文件句柄会让 fs.rm 报 EBUSY。所以句柄关闭统一收进同一个钩子，并在删除目录之前 await。
 const closers = new WeakMap();
