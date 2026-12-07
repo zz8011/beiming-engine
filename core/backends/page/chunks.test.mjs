@@ -129,6 +129,114 @@ test('掩码保持非对齐偏移、SIMD 尾字节与不同底层缓冲一致', 
   }
 });
 
+test('非 wasm 内存目标经中转内存掩码：跨 4MiB 分块、非对齐偏移与原地路径一致', () => {
+  const size = 5 * 1024 * 1024 + 37;
+  const source = Buffer.alloc(size);
+  for (let index = 0; index < size; index++) source[index] = (index * 7 + 3) & 0xff;
+  const expected = Buffer.allocUnsafe(size);
+  for (let index = 0; index < size; index++) expected[index] = source[index] ^ [0x15, 0x32, 0xaf, 0xf0][index & 3];
+  // 普通 Buffer、SharedArrayBuffer 目标都没有自己的 wasm 内存，走的是中转内存这条新路径。
+  for (const target of [Buffer.allocUnsafe(size + 13), Buffer.from(new SharedArrayBuffer(size + 13))]) {
+    copyMasked(target, 7, source, 0xf0af3215);
+    assert.ok(target.subarray(7, 7 + size).equals(expected));
+    // 目标前后的字节必须原样保留，中转写入不能越界。
+    assert.equal(target[6], 0);
+    assert.equal(target[7 + size], 0);
+  }
+  const inplace = Buffer.from(source);
+  copyMasked(inplace, 0, inplace, 0xf0af3215);
+  assert.ok(inplace.equals(expected));
+});
+
+test('原始 socket：跨分片大帧掩码偏移连续、控制帧穿插与异常帧拒收（node:http 回退）', { timeout: 30000 }, async t => {
+  const size = 3 * 1024 * 1024 + 37;
+  const channel = createBinaryFrameChannel();
+  const server = await startFrameHttpServer(channel, undefined, { useNative: false });
+  t.after(() => server.close());
+  const id = channel.newId();
+  const pixels = Buffer.alloc(size);
+  for (let index = 0; index < size; index++) pixels[index] = (index * 31 + 7) & 0xff;
+
+  function connect() {
+    return new Promise((resolve, reject) => {
+      const req = request(server.wsUrl.replace('ws:', 'http:'), {
+        headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': 13, 'Sec-WebSocket-Key': 'MTIzNDU2Nzg5MGFiY2RlZg==' },
+      });
+      req.on('upgrade', (_res, socket) => resolve(socket));
+      req.on('response', (res) => { res.resume(); reject(new Error(`upgrade ${res.statusCode}`)); });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+  const KEY = [0x15, 0x32, 0xaf, 0xf0];
+  // 客户端侧逐字节掩码独立实现，不复用被测的 copyMasked。
+  function frame(opcode, fin, payload, head0 = (fin ? 0x80 : 0) | opcode) {
+    const extended = payload.length < 126 ? 0 : payload.length <= 65535 ? 2 : 8;
+    const head = Buffer.alloc(6 + extended);
+    head[0] = head0;
+    head[1] = 0x80 | (extended === 8 ? 127 : extended === 2 ? 126 : payload.length);
+    if (extended === 8) head.writeBigUInt64BE(BigInt(payload.length), 2);
+    else if (extended === 2) head.writeUInt16BE(payload.length, 2);
+    head.writeUInt32LE(0xf0af3215, 2 + extended);
+    const masked = Buffer.allocUnsafe(payload.length);
+    for (let index = 0; index < payload.length; index++) masked[index] = payload[index] ^ KEY[index & 3];
+    return Buffer.concat([head, masked]);
+  }
+  const frames = [];
+  const socket = await connect();
+  t.after(() => socket.destroy());
+  let pending = Buffer.alloc(0);
+  socket.on('data', (data) => {
+    pending = pending.length ? Buffer.concat([pending, data]) : data;
+    while (pending.length >= 2 && pending.length >= 2 + (pending[1] & 127)) {
+      const length = pending[1] & 127;
+      frames.push({ opcode: pending[0] & 15, body: Buffer.from(pending.subarray(2, 2 + length)) });
+      pending = pending.subarray(2 + length);
+    }
+  });
+  const waitFor = async (predicate) => {
+    for (let attempt = 0; attempt < 5000; attempt++) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    throw new Error('等待服务端帧超时');
+  };
+
+  // 通道的分块协议是一帧一块：帧头单独一帧，后续每块各占一帧；块长刻意不是 4 的倍数，
+  // 逼出掩码偏移旋转与跨帧续传，中间再插一个 ping 验证控制帧不会打断消息。
+  const parts = [frameHeader(21, id, 'color', size, true)];
+  for (let cursor = 0; cursor < size;) {
+    const count = Math.min(size - cursor, 100003);
+    parts.push(pixels.subarray(cursor, cursor + count));
+    cursor += count;
+  }
+  assert.ok(parts.length > 20);
+  for (const [index, part] of parts.entries()) {
+    if (index === 2) socket.write(frame(9, true, Buffer.of(1, 2, 3, 4)));
+    socket.write(frame(2, true, part));
+  }
+  await waitFor(() => frames.some((entry) => entry.opcode === 2));
+  assert.deepEqual(frames.find((entry) => entry.opcode === 10)?.body, Buffer.of(1, 2, 3, 4));
+  const ack = frames.find((entry) => entry.opcode === 2).body;
+  assert.equal(ack.readUInt32BE(0), 21);
+  assert.equal(ack.readUInt32BE(4), 204);
+  assert.ok(Buffer.from(channel.take(id, 'color')).equals(pixels));
+  socket.end();
+
+  // 异常帧：RSV 位、未掩码、控制帧超长，都必须当场断开。
+  for (const [name, bytes] of [
+    ['RSV 位被置', Buffer.concat([Buffer.of(0xd2, 0x80), Buffer.of(1, 2, 3, 4)])],
+    ['客户端帧未掩码', Buffer.of(0x82, 0x00, 0, 0, 0, 0)],
+    ['控制帧超过 125 字节', Buffer.concat([Buffer.of(0x89, 0xfe, 0x00, 0x7e), Buffer.of(1, 2, 3, 4)])],
+  ]) {
+    const bad = await connect();
+    const closed = once(bad, 'close');
+    bad.write(bytes);
+    await closed;
+    assert.ok(bad.destroyed, `${name} 必须断开连接`);
+  }
+});
+
 test('掩码拒绝同底层缓冲的非原地重叠切片，保留原地与 SharedArrayBuffer 非重叠路径', () => {
   for (const length of [16, 256]) {
     const bytes = new Uint8Array(length + 1);
