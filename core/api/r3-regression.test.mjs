@@ -946,3 +946,114 @@ test('B0-3 Fail-Closed：executor 与 createExecutor 同时传入 / 无 execute 
     );
   }
 });
+
+// ── PR #36 R1：残缺/空帧集 Fail-Closed 与并发失败零 .tmp 泄漏 ──
+test('R1-P1-1a 方式 B 缺帧 render 拒收 VERIFY_INCOMPLETE_FRAMES 且输出目录零产物残留', async (t) => {
+  const dir = await tmp(t, 'bm-r1-p1-1a-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 3 },
+    shots: [{ id: 's0', in: 0, out: 3, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  // 3 帧计划只带回帧 0 与 2，缺失帧 1。
+  const executor = {
+    async execute(plan) {
+      const [w, h] = plan.output.size;
+      return { mode: 'partial', frames: [extPacket(0, w, h), extPacket(2, w, h)] };
+    },
+  };
+  await assert.rejects(
+    () => render(spec, { backendRegistry: reg, executor, out: path.join(dir, 'partial.raw') }),
+    (err) => {
+      assert.equal(err.code, 'VERIFY_INCOMPLETE_FRAMES', err.message);
+      assert.equal(err.path, '/frames');
+      assert.equal(err.httpStatus, 422);
+      assert.equal(err.exitCode, 4);
+      return true;
+    },
+  );
+  assert.deepEqual(await fs.readdir(dir), [], '残缺帧集不得落盘任何产物或 .tmp');
+});
+
+test('R1-P1-1b 方式 B 空帧 preview 拒收 VERIFY_INCOMPLETE_FRAMES', async (t) => {
+  await tmp(t, 'bm-r1-p1-1b-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = { async execute() { return { frames: [] }; } };
+  await assert.rejects(
+    () => preview(spec, { backendRegistry: reg, executor }),
+    (err) => {
+      assert.equal(err.code, 'VERIFY_INCOMPLETE_FRAMES', err.message);
+      assert.equal(err.path, '/frames');
+      assert.equal(err.httpStatus, 422);
+      assert.equal(err.exitCode, 4);
+      return true;
+    },
+  );
+});
+
+test('R1-P1-2 方式 A 并发 renderFrame 失败时排空投递链，收敛后零 .tmp 残留', async (t) => {
+  const dir = await tmp(t, 'bm-r1-p1-2-');
+  const failingBackend = validateRenderBackend({
+    id: 'page',
+    deviceClass: 'cpu',
+    async open(shot) {
+      const w = shot.output.size[0], h = shot.output.size[1];
+      return {
+        async renderFrame(frame) {
+          if (frame === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 8));
+            throw new Error('fixture frame 1 failed');
+          }
+          const pixels = new Uint8Array(w * h * 4).fill(80);
+          return { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels };
+        },
+        async close() {},
+      };
+    },
+  });
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [failingBackend] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan, execOpts) {
+      const shot = plan.shots.find((s) => 0 >= s.in && 0 < s.out);
+      const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: plan.output });
+      try {
+        // 帧 0 的投递链在 muxFn 里慢 25–40 ms，帧 1 在 5–10 ms 主动抛错：
+        // 失败时帧 0 尚未落盘，sink.abort() 与其 writePacket 构成竞态。
+        await Promise.all([session.renderFrame(0), session.renderFrame(1)]);
+      } finally {
+        await session.close();
+      }
+    },
+  };
+  let frame0Started = false;
+  let frame0Settled = false;
+  const slowMuxFn = async (packet) => {
+    if (packet.frame === 0) {
+      frame0Started = true;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      frame0Settled = true;
+    }
+    return packet.pixels;
+  };
+  await assert.rejects(
+    () => render(spec, { backendRegistry: reg, executor, out: path.join(dir, 'concurrent.raw'), muxFn: slowMuxFn }),
+    (err) => {
+      assert.equal(err.code, 'INTERNAL_BUG', err.message);
+      return true;
+    },
+  );
+  // 收敛等待：让任何脱离 captureRun 的在途投递彻底落定后再数残留。
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(frame0Started, true, '测试前提：失败时帧 0 的投递链确实已在途');
+  assert.equal(frame0Settled, true, '测试前提：帧 0 的投递链必须最终落定');
+  const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
+  assert.equal(leftovers.length, 0, `失败收敛后不得残留 .tmp：${leftovers.join(', ')}`);
+});

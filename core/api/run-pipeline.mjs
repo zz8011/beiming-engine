@@ -4,11 +4,11 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { plainRecord } from '../kernel/errors.mjs';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { createRenderBackendRegistry, validateFramePacket } from '../kernel/spi.mjs';
 import { createSqliteJobStore, createLocalExecutor } from '../jobs/index.mjs';
 import { createLogger } from '../foundation/index.mjs';
-import { envMissing, invalid, newRunId, notFound, validateRunId } from './errors-helper.mjs';
+import { attachEnvelope, envMissing, invalid, newRunId, notFound, validateRunId } from './errors-helper.mjs';
 import { pixelHash, spatialMeta, wavInfo } from './media-inspect.mjs';
 import { resolveSandboxPath } from './transport.mjs';
 
@@ -273,17 +273,38 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
         returned.set(entry.frame, entry);
       }
     }
+    // 先校验全部由外部执行器带回的 packet，确认无非法帧后再按 expectedFrames 顺序入队；
+    // 避免中途某帧校验失败时已把前面的帧写进投递链造成部分落盘。
+    const toEnqueue = [];
     for (const frameNum of expectedFrames) {
       if (summaries.has(frameNum)) continue;
       const entry = returned.get(frameNum);
       if (entry === undefined) continue;
-      enqueuePacket(validateFramePacket(entry));
+      toEnqueue.push(validateFramePacket(entry));
     }
+    for (const packet of toEnqueue) enqueuePacket(packet);
     await deliveryChain;
+    // P1-1：外部执行器可能只带回残缺/空帧集却正常返回。投递链排空后逐帧校验完整性，
+    // 不完整即 Fail-Closed 抛出 VERIFY_INCOMPLETE_FRAMES（HTTP 422 / 退出码 4），
+    // 由 render() 走 sink.abort() 清掉临时产物，绝不调用 sink.finish() 落盘残缺媒体。
+    if (nextIdx !== expectedFrames.length || summaries.size !== expectedFrames.length) {
+      const missing = expectedFrames.filter((frameNum) => !summaries.has(frameNum));
+      throw attachEnvelope(new CoreError({
+        code: 'VERIFY_INCOMPLETE_FRAMES',
+        path: '/frames',
+        expected: expectedFrames.length,
+        received: summaries.size,
+        message: `执行器返回的帧集不完整：期望 ${expectedFrames.length} 帧，实际 ${summaries.size} 帧，缺失 [${missing.join(', ')}]`,
+      }));
+    }
     const frames = expectedFrames.map((frameNum) => summaries.get(frameNum)).filter(Boolean);
     return { id, job, frames };
   } finally {
     pending.clear();
+    // P1-2：外部执行器并发渲染某帧失败时，已在途的 onOrderedPacket / sink.writePacket 仍可能
+    // 持有句柄或正在重建临时文件。先排空投递链再返回 verbs.mjs 执行 sink.abort()，
+    // 消除失败与 abort 竞态留下的孤立 .tmp 与句柄泄漏。
+    await deliveryChain.catch(() => {});
     if (ownStore) await store.close();
     try {
       await fs.rm(execScratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
