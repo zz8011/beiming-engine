@@ -216,7 +216,7 @@ node --test 'beiming/kernel/conformance/*.test.mjs' 'beiming/calib/*.test.mjs' \
   TAP="$TAP" node --input-type=module -e "import fs from 'node:fs'; const tap = fs.readFileSync(process.env.TAP, 'utf8'); process.stdout.write(tap); if (!/^# tests [1-9]/m.test(tap) || /^# skipped [1-9]/m.test(tap) || /# SKIP\b/.test(tap)) { console.error('::error::5090 上 three 实渲测试有被跳过或未产出有效 TAP，不能当绿灯'); process.exit(3); }" || exit $?
   test "$rc" -eq 0 || exit "$rc" )
 NIGHTLY_DATE="$(node tools/nightly/ci-workflow.mjs resolve-window --out out/nightly-date.txt >/dev/null && node tools/nightly/ci-workflow.mjs read-date --file out/nightly-date.txt)"
-node tools/nightly/rebuild.mjs --run-pipeline --backend linux-vulkan-5090 --date "$NIGHTLY_DATE" --stage-results out/nightly-stage-results.json --governance --out out/nightly-rebuild            # 夜间重建：按锁定日期执行加锁探针重建与治理遥测
+node tools/nightly/rebuild.mjs --run-pipeline --backend linux-vulkan-5090 --date "$NIGHTLY_DATE" --governance --out out/nightly-rebuild            # 夜间重建：按锁定日期执行加锁探针重建与治理遥测（上游考试作业已拆，不再传 --stage-results；显式传入不存在的 --stage-results 一律 fail-closed 退出 2）
 ```
 
 ## 金标准首次采集

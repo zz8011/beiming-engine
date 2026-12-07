@@ -735,11 +735,17 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   assert.deepEqual(hostedOnly.map(s => s.name), [
     '缓存字体',
     '缓存 Playwright 浏览器',
-    '记下 runner 镜像版本（apt 缓存键）',
     '准备 apt 下载缓存目录',
     '缓存 apt 包（Chromium 的系统依赖）',
     '安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖',
   ], '字体/Playwright 云端缓存与 apt 系统依赖步骤都要带 runner.environment != \'self-hosted\'');
+  // 镜像版本步骤上提到 venv_cache 之前并放宽到全部托管 runner：venv 与 apt 两处缓存键共用同一份 steps.image.outputs.version
+  const imageSteps = steps.filter(s => s.id === 'image');
+  assert.equal(imageSteps.length, 1, 'render 只能有一步 id: image，重复定义会让后一步的输出覆盖前一步');
+  assert.equal(imageSteps[0].if, "runner.environment != 'self-hosted'", '镜像版本步骤须面向全部托管 runner（venv_cache 也要用），不再限定 matrix.setup_browser');
+  assert.match(imageSteps[0].run, /echo "version=\$ImageVersion" >> "\$GITHUB_OUTPUT"/, '镜像版本必须经 $GITHUB_OUTPUT 写成步骤输出');
+  assert.ok(steps.indexOf(imageSteps[0]) < steps.findIndex(s => s.id === 'venv_cache'), '镜像版本步骤必须排在 venv_cache 之前');
+  assert.match(steps.find(s => s.name === '缓存 apt 包（Chromium 的系统依赖）').with?.key, /\$\{\{ steps\.image\.outputs\.version \}\}/, 'apt 缓存键继续复用同一份镜像版本输出');
   assert.ok(hostedOnly.some(s => s.run?.includes('--with-deps')), '--with-deps 安装步骤必须排除自托管');
   const isolatedOnly = steps.filter(s => s.if === ISOLATED_ONLY_IF);
   assert.equal(isolatedOnly.length, 1, 'render 恰有一步只面向自托管隔离容器');
@@ -1464,9 +1470,10 @@ test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090
   assert.match(activeNightlyLines, /node tools\/nightly\/ci-workflow\.mjs check-prev-cache --file \.nightly-state\/prev-report\.json --current-date "\$NIGHTLY_DATE"/, '恢复历史缓存前需经共享校验并核对采集日期');
   assert.match(
     activeNightlyLines,
-    /^\s*node tools\/nightly\/rebuild\.mjs --run-pipeline --backend linux-vulkan-5090 --date "\$NIGHTLY_DATE" --stage-results out\/nightly-stage-results\.json --governance --out out\/nightly-rebuild "\$\{PREV_ARGS\[@\]\}" \|\| rc=\$\?\s*$/m,
-    'nightly-rebuild 实际执行命令需显式传 --date "$NIGHTLY_DATE" 与 --governance 并保留退出码 rc',
+    /^\s*node tools\/nightly\/rebuild\.mjs --run-pipeline --backend linux-vulkan-5090 --date "\$NIGHTLY_DATE" --governance --out out\/nightly-rebuild "\$\{PREV_ARGS\[@\]\}" \|\| rc=\$\?\s*$/m,
+    'nightly-rebuild 实际执行命令需显式传 --date "$NIGHTLY_DATE" 与 --governance 并保留退出码 rc（上游考试作业已拆，不得再传已无人产出的 --stage-results）',
   );
+  assert.doesNotMatch(activeNightlyLines, /--stage-results/, '已无步骤产出 out/nightly-stage-results.json，nightly-rebuild 不得再传 --stage-results');
   assert.match(activeNightlyLines, /--prev-report \.nightly-state\/prev-report\.json/);
   assert.match(activeNightlyLines, /node tools\/nightly\/ci-workflow\.mjs update-budget-cache --report out\/nightly-rebuild\/report\.json --state \.nightly-state\/prev-report\.json/, '需通过 update-budget-cache 校验有效预算样本后再置 budget_state_valid=true');
   assert.match(activeNightlyLines, /^\s*exit "\$rc"\s*$/m, 'nightly-rebuild 需原样返回 rebuild 退出码，不得吞掉红灯');
@@ -1544,10 +1551,22 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
     assert.equal(evalGhaRunnerEnvExpr(setupNode.with?.cache, 'github-hosted'), 'npm', `${jobName} 托管 setup-node 保持 cache: npm`);
     assert.strictEqual(evalGhaRunnerEnvExpr(setupNode.with?.['package-manager-cache'], 'self-hosted'), false, `${jobName} 自托管 setup-node 须显式禁用 package-manager-cache`);
     assert.strictEqual(evalGhaRunnerEnvExpr(setupNode.with?.['package-manager-cache'], 'github-hosted'), true, `${jobName} 托管 setup-node 保持 package-manager-cache 启用`);
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.cache, 'self-hosted'), '', `${jobName} 自托管 setup-python 不得读写 pip 云端缓存`);
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.cache, 'github-hosted'), 'pip', `${jobName} 托管 setup-python 保持 cache: pip`);
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.['cache-dependency-path'], 'self-hosted'), '', `${jobName} 自托管 setup-python 清空 cache-dependency-path`);
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.['cache-dependency-path'], 'github-hosted'), 'requirements*', `${jobName} 托管 setup-python 保持 cache-dependency-path`);
+  }
+  // windows-paths-matrix 没有 .venv-ci 独立缓存，依赖直接装进 setup-python 解释器，保留 pip 云端缓存
+  {
+    const setupPy = parsed.jobs['windows-paths-matrix'].steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
+    assert.ok(setupPy, 'windows-paths-matrix 需包含 setup-python');
+    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.cache, 'self-hosted'), '', 'windows-paths-matrix 自托管 setup-python 不得读写 pip 云端缓存');
+    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.cache, 'github-hosted'), 'pip', 'windows-paths-matrix 托管 setup-python 保持 cache: pip');
+    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.['cache-dependency-path'], 'self-hosted'), '', 'windows-paths-matrix 自托管 setup-python 清空 cache-dependency-path');
+    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.['cache-dependency-path'], 'github-hosted'), 'requirements*', 'windows-paths-matrix 托管 setup-python 保持 cache-dependency-path');
+  }
+  // render 的依赖只进按锁文件独立缓存的 .venv-ci：setup-python 不得再叠一层冗余 pip 云端缓存
+  {
+    const setupPy = parsed.jobs.render.steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
+    assert.ok(setupPy, 'render 需包含 setup-python');
+    assert.equal(setupPy.with?.cache, undefined, 'render 已有 .venv-ci 独立缓存，setup-python 不得再开 cache: pip');
+    assert.equal(setupPy.with?.['cache-dependency-path'], undefined, 'render 的 setup-python 不再有 pip 缓存，cache-dependency-path 也应一并移除');
   }
 
   // render 与 windows-paths-matrix 中所有 actions/cache 步骤均须排除 self-hosted
@@ -1581,9 +1600,18 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
     const sn = parsed.jobs[k].steps.find(s => String(s.uses).startsWith('actions/setup-node@'));
     assert.equal(sn?.with?.cache, 'npm', `${k} 托管作业应保持 cache: npm`);
   }
-  for (const k of ['unit-matrix', 'unit-node24', 'check']) {
+  // 依赖装进独立缓存的 .venv-ci 的作业不再叠冗余 pip 云端缓存；check 用系统解释器装 ruff，仍需要 cache: pip
+  for (const k of ['unit-matrix', 'unit-node24', 'render']) {
     const sp = parsed.jobs[k].steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
-    assert.equal(sp?.with?.cache, 'pip', `${k} 托管作业应保持 cache: pip`);
+    assert.ok(sp, `${k} 需保留 setup-python`);
+    assert.equal(sp.with?.['python-version'], '3.12', `${k} 需固定 Python 3.12`);
+    assert.equal(sp.with?.cache, undefined, `${k} 已独立缓存 .venv-ci，不得再开冗余 cache: pip`);
+    assert.equal(sp.with?.['cache-dependency-path'], undefined, `${k} 不再有 pip 缓存，cache-dependency-path 也应一并移除`);
+  }
+  {
+    const sp = parsed.jobs.check.steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
+    assert.equal(sp?.with?.cache, 'pip', 'check 作业用系统解释器装 ruff，必须保持 cache: pip');
+    assert.equal(sp?.with?.['cache-dependency-path'], 'tests/ci/requirements-lint.txt', 'check 的 pip 缓存只按 ruff 锁定文件分键：业务依赖全在独立缓存的 .venv-ci，不得再把 requirements* 拉进 pip 云端缓存');
   }
   assert.doesNotMatch(JSON.stringify(parsed.jobs['unit-matrix'].steps), /playwright|ms-playwright|CI_PREBAKED_PLAYWRIGHT_DIR/, 'unit-matrix 必须保持无浏览器');
 
@@ -1684,8 +1712,8 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
 test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中先验真且失败清空重装；WonderX 字体子集按全部输入分键并 Fail-Closed 复核', () => {
   const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
   const cacheAction = 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
-  const venvKey = "venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock') }}";
-  const fontKey = "font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}";
+  const venvKey = "venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}";
+  const fontKey = "font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}";
   const venvScripts = [];
   for (const jobName of ['unit-matrix', 'unit-node24', 'check', 'render']) {
     const steps = parsed.jobs[jobName].steps;
@@ -1694,10 +1722,20 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     const prepare = steps.find(s => s.id === 'venv');
     assert.ok(setup && cache && prepare, `${jobName} 缺 setup-python、venv_cache 或 venv 步骤`);
     assert.ok(steps.indexOf(setup) < steps.indexOf(cache) && steps.indexOf(cache) < steps.indexOf(prepare), `${jobName} 必须按 setup-python → cache → 验真/安装排序`);
+    // 镜像版本只能经步骤输出传进缓存键：${{ env.ImageVersion }} 不含 Runner OS 进程环境变量，线上实测恒求为空串
+    const imageSteps = steps.filter(s => s.id === 'image');
+    assert.equal(imageSteps.length, 1, `${jobName} 必须恰有一步 id: image（重复定义会让后一步的输出覆盖前一步）`);
+    const image = imageSteps[0];
+    assert.equal(image.if, "runner.environment != 'self-hosted'", `${jobName} 的镜像版本步骤须与 venv_cache 同条件，面向全部托管 runner`);
+    assert.match(String(image.run), /echo "version=\$ImageVersion" >> "\$GITHUB_OUTPUT"/, `${jobName} 的镜像版本必须经 $GITHUB_OUTPUT 写成步骤输出`);
+    assert.ok(steps.indexOf(image) < steps.indexOf(cache), `${jobName} 的镜像版本步骤必须排在 venv_cache 之前`);
     assert.equal(cache.uses, cacheAction, `${jobName} 的 actions/cache 必须锁定指定 40 位 commit SHA`);
     assert.equal(cache.if, "runner.environment != 'self-hosted'", `${jobName} 云端缓存不得写自托管环境`);
     assert.equal(cache.with?.path, '${{ runner.temp }}/.venv-ci', `${jobName} 虚拟环境必须位于仓外 runner.temp`);
-    assert.equal(cache.with?.key, venvKey, `${jobName} 缓存键必须含 schema、OS、架构、Python 版本与 requirements.lock 哈希`);
+    assert.equal(cache.with?.key, venvKey, `${jobName} 缓存键必须含 schema、OS、架构、runner 镜像版本、Python 版本与依赖锁定哈希`);
+    assert.match(cache.with?.key, /\$\{\{ steps\.image\.outputs\.version \}\}/, `${jobName} 缓存键须带 runner 镜像版本（经步骤输出），镜像升级后不得复用旧虚拟环境`);
+    assert.doesNotMatch(cache.with?.key, /env\.ImageVersion/, `${jobName} 缓存键不得再用恒为空的 env.ImageVersion 表达式`);
+    assert.match(cache.with?.key, /hashFiles\('requirements\.lock', 'requirements\.txt', 'requirements\.in'\)/, `${jobName} 缺 requirements.lock 时仍须按 requirements.txt / requirements.in 分键`);
     assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
     assert.match(prepare.run, /\[ "\$VENV_CACHE_HIT" = "true" \]/);
     assert.match(prepare.run, /\[ -x "\$py" \] && "\$py" -I -c 'import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'/, `${jobName} 命中后必须验真解释器与全部核心锁定包`);
@@ -1714,6 +1752,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     }
   }
   assert.equal(new Set(venvScripts).size, 1, '四个 Linux 作业的 Python 缓存验真与安装口径不得漂移');
+  assert.doesNotMatch(read('.github/workflows/ci.yml'), /\$\{\{ env\.ImageVersion \}\}/, 'ci.yml 里不得再出现恒求为空串的 env.ImageVersion 表达式（Runner OS 进程环境变量不在 GHA 表达式的 env 里）');
 
   const fontConditions = {
     'unit-matrix': "runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest')",
@@ -1735,6 +1774,237 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
       assert.match(step.run, /node tools\/fonts\/subset\.mjs "\$film"\n\s+node tools\/fonts\/subset\.mjs "\$film" --check/, `${jobName} 重新生成后也必须复核，不得盲信产物`);
       if (process.platform !== 'win32') assert.equal(spawnSync('bash', ['-n'], { input: step.run, encoding: 'utf8' }).status, 0, `${jobName} 字体脚本语法错误`);
     }
+  }
+});
+
+test('ci.yml：Linux Python 虚拟环境与 WonderX 字体子集缓存守卫在隔离临时目录里实跑（暖命中 / 残缺重建 / uv 与 pip 兜底 / 自托管分支）', () => {
+  if (process.platform === 'win32') return;   // 实跑依赖 bash 与 POSIX shim
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+  const unitSteps = parsed.jobs['unit-matrix'].steps;
+  const venvRun = unitSteps.find(s => s.id === 'venv')?.run;
+  const fontRun = unitSteps.find(s => s.name === '生成测试所需的演示字体')?.run;
+  assert.ok(venvRun && fontRun, 'unit-matrix 缺 id: venv 或字体子集生成步骤');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-ci-shim-'));
+  try {
+    const shimBin = path.join(tmp, 'bin');
+    fs.mkdirSync(shimBin, { recursive: true });
+    const write = (file, body) => { fs.writeFileSync(file, body, { mode: 0o755 }); fs.chmodSync(file, 0o755); };
+
+    // 假 Python：-m venv 建出同款解释器、-m pip 记账、-I -c 验真只看解释器所在虚拟环境里有没有 .broken 标记
+    const pyShim = path.join(tmp, 'mock-python');
+    write(pyShim, [
+      '#!/bin/sh',
+      'if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then',
+      '  mkdir -p "$3/bin"',
+      '  cp "$0" "$3/bin/python"',
+      '  chmod +x "$3/bin/python"',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then',
+      '  shift 2',
+      '  echo "pip $*" >> "$BM_SHIM_LOG"',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then',
+      '  if [ -f "$(dirname "$0")/../.broken" ]; then exit 1; fi',
+      '  exit 0',
+      'fi',
+      'echo "意外的 python 参数：$*" >&2',
+      'exit 9',
+      '',
+    ].join('\n'));
+    const uvShim = path.join(shimBin, 'uv');
+    write(uvShim, '#!/bin/sh\necho "uv $*" >> "$BM_SHIM_LOG"\nexit 0\n');
+    // 假 node：记下每次调用；--check 的成败由控制目录里该作品的「前 N 次失败」计数决定
+    const nodeShim = path.join(shimBin, 'node');
+    write(nodeShim, [
+      '#!/bin/sh',
+      'echo "node $*" >> "$BM_SHIM_LOG"',
+      'film=""',
+      'for a in "$@"; do case "$a" in films/*) film="$a" ;; esac; done',
+      'key=$(echo "$film" | tr / _)',
+      'case "$*" in',
+      '  *fetch.mjs*) exit 0 ;;',
+      '  *--check*)',
+      '    cnt="$BM_SHIM_CTRL/$key.cnt"; n=0; [ -f "$cnt" ] && n=$(cat "$cnt")',
+      '    n=$((n + 1)); echo "$n" > "$cnt"',
+      '    fail=0; [ -f "$BM_SHIM_CTRL/$key.fail" ] && fail=$(cat "$BM_SHIM_CTRL/$key.fail")',
+      '    if [ "$n" -le "$fail" ]; then exit 1; fi',
+      '    exit 0 ;;',
+      '  *) exit 0 ;;',
+      'esac',
+      '',
+    ].join('\n'));
+
+    // 隔离 PATH：只留 shim 与一份最小 coreutils 软链，宿主机的 uv / node / python 一律不可见（有无 uv 由测试自己决定）
+    const sysBin = path.join(tmp, 'sysbin');
+    fs.mkdirSync(sysBin, { recursive: true });
+    for (const name of ['rm', 'mkdir', 'cp', 'chmod', 'dirname', 'cat', 'tr', 'sed', 'grep', 'head', 'bash', 'sh']) {
+      const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+      if (found) fs.symlinkSync(found, path.join(sysBin, name));
+    }
+    const bashPath = path.join(sysBin, 'bash');
+    const runStep = (script, { cwd, env }) => spawnSync(bashPath, ['-c', script], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${shimBin}${path.delimiter}${sysBin}`, ...env },
+    });
+
+    // ---- A. Python 虚拟环境 ----
+    const mkWs = name => {
+      const ws = path.join(tmp, name);
+      fs.mkdirSync(ws, { recursive: true });
+      fs.writeFileSync(path.join(ws, 'requirements.lock'), '# lock\n');
+      fs.writeFileSync(path.join(ws, 'requirements.txt'), '-r requirements.in\n');
+      fs.writeFileSync(path.join(ws, 'requirements.in'), 'fonttools\n');
+      return ws;
+    };
+    const venvEnv = (ws, extra = {}) => {
+      const runnerTemp = path.join(ws, 'runner-temp');
+      fs.mkdirSync(runnerTemp, { recursive: true });
+      const log = path.join(ws, 'calls.log');
+      const out = path.join(ws, 'github-output');
+      fs.writeFileSync(log, '');
+      fs.writeFileSync(out, '');
+      return {
+        runnerTemp, log, out,
+        env: {
+          SETUP_PY: pyShim, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: out,
+          BM_SHIM_LOG: log, VENV_CACHE_HIT: 'false', RUNNER_ENVIRONMENT: 'github-hosted', ...extra,
+        },
+      };
+    };
+    const venvOf = runnerTemp => path.join(runnerTemp, '.venv-ci');
+
+    // A1 暖命中：已验真的虚拟环境原样复用，不清空也不重装
+    {
+      const ws = mkWs('venv-warm'), { runnerTemp, log, out, env } = venvEnv(ws, { VENV_CACHE_HIT: 'true' });
+      const py = path.join(venvOf(runnerTemp), 'bin', 'python');
+      fs.mkdirSync(path.dirname(py), { recursive: true });
+      fs.copyFileSync(pyShim, py);
+      fs.chmodSync(py, 0o755);
+      const sentinel = path.join(venvOf(runnerTemp), 'warm-sentinel');
+      fs.writeFileSync(sentinel, 'warm\n');
+      const r = runStep(venvRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `暖命中应成功：${r.stdout}${r.stderr}`);
+      assert.equal(fs.readFileSync(log, 'utf8'), '', '暖命中不得触发任何 pip / uv 安装');
+      assert.equal(fs.existsSync(sentinel), true, '暖命中不得清空已验真的虚拟环境');
+      assert.match(fs.readFileSync(out, 'utf8'), new RegExp(`^python-path=${py.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    }
+
+    // A2 残缺缓存：验真不过必须告警、清空重建并按锁文件哈希安装（uv 在场走 uv）
+    {
+      const ws = mkWs('venv-broken'), { runnerTemp, log, env } = venvEnv(ws, { VENV_CACHE_HIT: 'true' });
+      const py = path.join(venvOf(runnerTemp), 'bin', 'python');
+      fs.mkdirSync(path.dirname(py), { recursive: true });
+      fs.copyFileSync(pyShim, py);
+      fs.chmodSync(py, 0o755);
+      const sentinel = path.join(venvOf(runnerTemp), 'stale-sentinel');
+      fs.writeFileSync(sentinel, 'stale\n');
+      fs.writeFileSync(path.join(venvOf(runnerTemp), '.broken'), 'x');
+      const r = runStep(venvRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `残缺重建应成功：${r.stdout}${r.stderr}`);
+      assert.match(r.stdout + r.stderr, /::warning::Python 虚拟环境缓存缺失或不可用/);
+      assert.equal(fs.existsSync(sentinel), false, '残缺缓存必须先清空再重建');
+      const calls = fs.readFileSync(log, 'utf8');
+      assert.match(calls, /^uv pip install --python .* --require-hashes -r requirements\.lock$/m, '有 uv 时按锁文件哈希装');
+      assert.doesNotMatch(calls, /^pip /m, '有 uv 时不再走 pip');
+    }
+
+    // A3 pip 兜底：PATH 上没有 uv 时退回 python -m pip（同样按哈希）
+    {
+      const ws = mkWs('venv-pip'), { log, env } = venvEnv(ws, { VENV_CACHE_HIT: 'false' });
+      fs.rmSync(path.join(shimBin, 'uv'), { force: true });
+      const r = runStep(venvRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `pip 兜底应成功：${r.stdout}${r.stderr}`);
+      assert.match(fs.readFileSync(log, 'utf8'), /^pip install --require-hashes -r requirements\.lock$/m, '无 uv 时退回 pip 并保持哈希安装');
+      write(uvShim, '#!/bin/sh\necho "uv $*" >> "$BM_SHIM_LOG"\nexit 0\n');
+    }
+
+    // A4 缺 requirements.lock：退回 requirements.txt，且无哈希要求
+    {
+      const ws = mkWs('venv-nolock'), { log, env } = venvEnv(ws, { VENV_CACHE_HIT: 'false' });
+      fs.rmSync(path.join(ws, 'requirements.lock'));
+      const r = runStep(venvRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `无锁文件应成功：${r.stdout}${r.stderr}`);
+      assert.match(fs.readFileSync(log, 'utf8'), /^uv pip install --python .* -r requirements\.txt$/m);
+    }
+
+    // A5 自托管分支：直接用 setup-python 解释器哈希安装，绝不碰 runner.temp 下的 .venv-ci
+    {
+      const ws = mkWs('venv-selfhosted'), { runnerTemp, log, out, env } = venvEnv(ws, { RUNNER_ENVIRONMENT: 'self-hosted', VENV_CACHE_HIT: 'true' });
+      const r = runStep(venvRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `自托管分支应成功：${r.stdout}${r.stderr}`);
+      assert.equal(fs.existsSync(venvOf(runnerTemp)), false, '自托管不得创建或写入 .venv-ci');
+      assert.match(fs.readFileSync(log, 'utf8'), /^pip install --require-hashes -r requirements\.lock$/m);
+      assert.match(fs.readFileSync(out, 'utf8'), new RegExp(`^python-path=${pyShim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    }
+
+    // ---- B. WonderX 字体子集缓存守卫 ----
+    const fontWs = name => {
+      const ws = path.join(tmp, name);
+      for (const film of ['films/wonderx-m0', 'films/wonderx']) fs.mkdirSync(path.join(ws, film, 'fonts'), { recursive: true });
+      const log = path.join(ws, 'calls.log');
+      const ctrl = path.join(ws, 'ctrl');
+      fs.mkdirSync(ctrl, { recursive: true });
+      fs.writeFileSync(log, '');
+      return { ws, log, ctrl, env: { FONT_SUBSET_CACHE_HIT: 'true', BM_SHIM_LOG: log, BM_SHIM_CTRL: ctrl } };
+    };
+    const calls = log => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+
+    // B1 暖命中：逐作品 --check 通过即复用，不取原始字体也不重新生成
+    {
+      const { ws, log, env } = fontWs('font-warm');
+      const r = runStep(fontRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `暖命中应成功：${r.stdout}${r.stderr}`);
+      assert.deepEqual(calls(log), [
+        'node tools/fonts/subset.mjs films/wonderx-m0 --check',
+        'node tools/fonts/subset.mjs films/wonderx --check',
+      ], '暖命中只允许两次 --check');
+      assert.match(r.stdout, /复用已验真的字体子集：films\/wonderx-m0/);
+      assert.match(r.stdout, /复用已验真的字体子集：films\/wonderx/);
+    }
+
+    // B2 残缺缓存：--check 不过必须告警并重新生成，生成后还要再复核一次；原始字体只取一次
+    {
+      const { ws, log, ctrl, env } = fontWs('font-broken');
+      fs.writeFileSync(path.join(ctrl, 'films_wonderx.fail'), '1');
+      const r = runStep(fontRun, { cwd: ws, env });
+      assert.equal(r.status, 0, `残缺重建应成功：${r.stdout}${r.stderr}`);
+      assert.match(r.stdout + r.stderr, /::warning::字体子集缓存不完整，重新生成：films\/wonderx/);
+      assert.deepEqual(calls(log), [
+        'node tools/fonts/subset.mjs films/wonderx-m0 --check',
+        'node tools/fonts/subset.mjs films/wonderx --check',
+        'node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc',
+        'node tools/fonts/subset.mjs films/wonderx',
+        'node tools/fonts/subset.mjs films/wonderx --check',
+      ], '残缺作品必须重新生成并复核，原始字体只取一次');
+    }
+
+    // B3 冷启动：缓存未命中时不做命中复核，直接取字体、生成并复核
+    {
+      const { ws, log, env } = fontWs('font-cold');
+      const r = runStep(fontRun, { cwd: ws, env: { ...env, FONT_SUBSET_CACHE_HIT: 'false' } });
+      assert.equal(r.status, 0, `冷启动应成功：${r.stdout}${r.stderr}`);
+      assert.deepEqual(calls(log), [
+        'node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc',
+        'node tools/fonts/subset.mjs films/wonderx-m0',
+        'node tools/fonts/subset.mjs films/wonderx-m0 --check',
+        'node tools/fonts/subset.mjs films/wonderx',
+        'node tools/fonts/subset.mjs films/wonderx --check',
+      ], '冷启动按 fetch → 生成 → 复核逐作品执行');
+    }
+
+    // B4 生成后复核仍不过：set -euo pipefail 必须让整步失败，不得当作绿灯
+    {
+      const { ws, ctrl, env } = fontWs('font-still-broken');
+      fs.writeFileSync(path.join(ctrl, 'films_wonderx.fail'), '9');
+      const r = runStep(fontRun, { cwd: ws, env });
+      assert.notEqual(r.status, 0, '生成后复核仍失败必须让步骤失败');
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

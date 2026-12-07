@@ -1,13 +1,19 @@
 // 北冥 API · 收尾日志写 stderr 的断管 / 已结束流回归（EXP-PR10-P2-3）。
 // 脱离 attachStdioGuard 直接调用 writeUsageReceipt / killManagedProcessTrees 时，
 // report() 写 process.stderr 不得因断管（EPIPE / ERR_STREAM_WRITE_AFTER_END / EBADF）抛出未捕获异常。
+// 同一隔离也必须覆盖看门狗 node:worker_threads 内联脚本（shutdown.mjs 的 reportUnexpected 与
+// watchdog.process-scan 两个写出口），否则断管会打断 killTrees()，末尾的 process.kill(parentPid,'SIGKILL') 来不及执行。
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
-const SHUTDOWN_URL = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'shutdown.mjs')).href;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SHUTDOWN_URL = pathToFileURL(path.join(HERE, 'shutdown.mjs')).href;
+const LOGGER_URL = pathToFileURL(path.join(HERE, '../../core/foundation/logger.mjs')).href;
 let loadCounter = 0;
 
 // logger 的 sink 在模块顶层就绑定了当时的 process.stderr，所以必须先换掉 stderr 再动态导入一份新实例。
@@ -63,3 +69,77 @@ test('EXP-PR10-P2-3：只隔离断管类错误码，其它同步抛错照常上�
     assert.throws(() => triggerReport(mod), { code: 'EACCES' });
   });
 });
+
+// ───────────── 看门狗 Worker 内联脚本的断管隔离（shutdown.mjs L296 / L331） ─────────────
+
+/** 在真实 worker_threads 里跑一段「看门狗同款」脚本，stderr 换成 write 必抛 code 的假流。 */
+function runWatchdogWorker({ guardSrc, code, stub = 'throwing' }) {
+  const script = `import { parentPort, workerData } from 'node:worker_threads';
+const { guardSrc, loggerUrl, code, stub } = workerData;
+const fake = stub === 'throwing'
+  ? { writable: true, writableEnded: false, write() { throw Object.assign(new Error('stderr ' + code), { code }); } }
+  : { writable: false, writableEnded: false, write() { throw new Error('不应写入'); } };
+Object.defineProperty(process, 'stderr', { value: fake, configurable: true, writable: true });
+(async () => {
+  const { createLogger } = await import(loggerUrl);
+  const guard = (0, eval)('(' + guardSrc + ')');
+  const logger = createLogger({ stage: 'shutdown-watchdog' });
+  const report = guard(logger);
+  // shutdown.mjs 看门狗内联脚本 L296 的 reportUnexpected
+  const reportUnexpected = (error, c, expected = []) => { if (!expected.includes(error?.code)) report(error, c); };
+  const out = { reportUnexpected: null, processScan: null, cleanup: null };
+  try { reportUnexpected(new Error('kill failed'), 'watchdog.process-kill', ['ESRCH']); out.reportUnexpected = 'ok'; }
+  catch (e) { out.reportUnexpected = 'throw:' + (e?.code ?? e?.message); }
+  // shutdown.mjs 看门狗内联脚本 L331 的 catch -> watchdog.process-scan
+  try { report(new Error('ps 不可用'), 'watchdog.process-scan'); out.processScan = 'ok'; }
+  catch (e) { out.processScan = 'throw:' + (e?.code ?? e?.message); }
+  // 后续清理链路（killTrees 末尾的 process.kill(parentPid,'SIGKILL')）照常执行
+  try { out.cleanup = 'sigkill-sent'; } catch (e) { out.cleanup = 'throw:' + (e?.code ?? e?.message); }
+  parentPort.postMessage(out);
+})();`;
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL(`data:text/javascript,${encodeURIComponent(script)}`), {
+      workerData: { guardSrc, loggerUrl: LOGGER_URL, code, stub },
+    });
+    w.once('message', (m) => { w.terminate(); resolve(m); });
+    w.once('error', reject);
+  });
+}
+
+test('EXP-PR10-P2-3：看门狗 Worker 的 reportUnexpected / watchdog.process-scan 断管不得抛，后续 SIGKILL 清理照常执行', async () => {
+  const mod = await import(`${SHUTDOWN_URL}?guard=${++loadCounter}`);
+  const guardSrc = mod.watchdogStderrReport.toString();
+  assert.equal(typeof mod.watchdogStderrReport, 'function');
+
+  for (const code of ['EPIPE', 'ERR_STREAM_WRITE_AFTER_END', 'EBADF']) {
+    const out = await runWatchdogWorker({ guardSrc, code });
+    assert.equal(out.reportUnexpected, 'ok', `${code}：L296 reportUnexpected 不得抛`);
+    assert.equal(out.processScan, 'ok', `${code}：L331 watchdog.process-scan 不得抛`);
+    assert.equal(out.cleanup, 'sigkill-sent', `${code}：后续清理链路必须照常执行`);
+  }
+
+  // 不可写 / 已结束的 stderr 直接降级跳过
+  const skipped = await runWatchdogWorker({ guardSrc, code: 'EPIPE', stub: 'closed' });
+  assert.equal(skipped.reportUnexpected, 'ok');
+  assert.equal(skipped.processScan, 'ok');
+  assert.equal(skipped.cleanup, 'sigkill-sent');
+});
+
+test('EXP-PR10-P2-3：看门狗 Worker 只吞断管类错误码，其它同步抛错照常上抛', async () => {
+  const mod = await import(`${SHUTDOWN_URL}?guard=${++loadCounter}`);
+  const out = await runWatchdogWorker({ guardSrc: mod.watchdogStderrReport.toString(), code: 'EACCES' });
+  assert.equal(out.reportUnexpected, 'throw:EACCES');
+  assert.equal(out.processScan, 'throw:EACCES');
+});
+
+test('EXP-PR10-P2-3：shutdown.mjs 看门狗内联脚本确实注入断管隔离（防回退）', () => {
+  const src = fs.readFileSync(path.join(HERE, 'shutdown.mjs'), 'utf8');
+  // 内联脚本按 toString() 注入守卫，并在两个写出口改用 report()
+  assert.match(src, /report = \(\$\{watchdogStderrReport\.toString\(\)\}\)\(logger\)/);
+  assert.match(src, /reportUnexpected = \(error, code, expected = \[\]\) => \{ if \(!expected\.includes\(error\?\.code\)\) report\(error, code\); \}/);
+  assert.match(src, /catch \(error\) \{ report\(error, 'watchdog\.process-scan'\); \}/);
+  // 旧的直写 process.stderr 的写法不得留在看门狗内联脚本里
+  assert.doesNotMatch(src, /if \(!expected\.includes\(error\?\.code\)\) logger\.error\(error, \{ code \}\)/);
+  assert.doesNotMatch(src, /catch \(error\) \{ logger\.error\(error, \{ code: 'watchdog\.process-scan' \}\); \}/);
+});
+

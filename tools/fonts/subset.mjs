@@ -77,12 +77,23 @@ export function plan(lock, fam) {
   return items;
 }
 
-/** --check：已有子集是否覆盖当前文字、文件是否被改、原始字体与字重是否变了 → 过期原因列表（空 = 有效）。 */
+/** --check：已有子集是否覆盖当前文字、文件是否被改、原始字体与字重是否变了、许可全文是否随行（且真的落在字体目录内、是普通文件）、清单里的文件是否越出字体目录 → 过期原因列表（空 = 有效）。 */
 export function checkExisting(outDir, items) {
   const mf = path.join(outDir, 'fonts.json'), stale = [];
   if (!fs.existsSync(mf)) return [`没有 ${rel(mf)}`];
   let M;
   try { M = JSON.parse(fs.readFileSync(mf, 'utf8')); } catch { return [`${rel(mf)} 不是合法 JSON`]; }
+  // 清单里的每个 file 都必须严格落在字体目录内：`../` 穿越、绝对路径与指向目录外的软链一律判过期，且绝不读取目录外的字节
+  const root = fs.realpathSync(outDir);
+  const inside = file => {
+    const lexical = path.resolve(root, file);
+    if (!lexical.startsWith(root + path.sep)) return false;
+    try { return fs.realpathSync(lexical).startsWith(root + path.sep); } catch { return true; }   // 不存在的文件交给下面的存在性检查报
+  };
+  for (const e of (M.fonts || [])) {
+    if (typeof e?.file !== 'string' || !e.file) continue;   // 缺 file 由下面按字族报
+    if (!inside(e.file)) stale.push(`清单里 ${e.family ?? '未命名字族'} 的 file 越出字体目录（${e.file}）`);
+  }
   for (const it of items) {
     const e = (M.fonts || []).find(f => f.family === it.family);
     if (!e) { stale.push(`清单里没有字族 ${it.family}`); continue; }
@@ -91,8 +102,17 @@ export function checkExisting(outDir, items) {
     if (miss.length) stale.push(`${it.family} 缺 ${miss.map(cp => `「${String.fromCodePoint(cp)}」`).join('')}`);
     if (!e.source || e.source.sha256 !== it.src.sha256) stale.push(`${it.family} 的原始字体换了（现在锁定 ${it.src.id} ${it.src.version}）`);
     if (String(e.weight) !== String(it.weight)) stale.push(`${it.family} 的字重从 ${e.weight} 改成了 ${it.weight}`);
-    const fp = path.join(outDir, e.file || '');
-    if (!e.file || !fs.existsSync(fp)) stale.push(`缺文件 ${e.file}`);
+    const lic = path.basename(it.src.licenseFile || '');
+    const licPath = path.join(outDir, lic);
+    // 许可全文同样必须真的落在字体目录内（词法 + realpath 双重 containment）且是普通文件：
+    // 指向目录外的软链、同名空目录都不能算「许可全文随行」
+    const licOk = !!lic && fs.existsSync(licPath) && inside(lic) && fs.statSync(licPath).isFile();
+    if (!licOk) stale.push(`${it.family} 缺许可全文 ${lic || it.src.licenseFile}`);
+    // file 必须先过类型闸：非字符串（如 123）会让 path.resolve 抛未捕获的 TypeError（退出 1），这里直接判过期（退出 4）
+    if (typeof e.file !== 'string' || e.file.length === 0) { stale.push(`${it.family} 的 file 不是非空字符串（${JSON.stringify(e.file ?? null)}）`); continue; }
+    if (!inside(e.file)) continue;   // 越界已在上面报过，这里不再碰目录外的文件
+    const fp = path.resolve(outDir, e.file);
+    if (!fs.existsSync(fp)) stale.push(`缺文件 ${e.file}`);
     else if (sha256File(fp) !== e.sha256) stale.push(`${e.file} 和清单记的 sha256 不一致（被改过）`);
   }
   return stale;
