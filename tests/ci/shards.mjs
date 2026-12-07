@@ -52,6 +52,19 @@ export const RENDER_LEGS = [
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
 ];
 
+// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 10 路走隔离自托管容器；
+// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时仅将最重且最吃浏览器/FFmpeg 预装缓存的 4 路路由到隔离自托管，其余 6 路留在免费托管，实现混合并发零排队。
+export const RENDER_HOSTED_RUNS_ON = 'ubuntu-24.04';
+export const RENDER_ISOLATED_RUNS_ON = Object.freeze(['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
+export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+const HYBRID_ISOLATED_SET = new Set(RENDER_HYBRID_ISOLATED_PARTS);
+
+export function renderRunsOn(part, mode = 'false') {
+  if (mode === 'true') return [...RENDER_ISOLATED_RUNS_ON];
+  if (mode === 'hybrid' && HYBRID_ISOLATED_SET.has(part)) return [...RENDER_ISOLATED_RUNS_ON];
+  return RENDER_HOSTED_RUNS_ON;
+}
+
 // windows-paths-matrix（Windows Server 2025）：core 只跑检查与路径编码（PR 阶段必跑），其余 8 路测试按 LPT 耗时降序置顶并合起来 = npm test。
 // 按 windows-2025 实测耗时配平：
 //   1) 原 tests-audio 拆为 tests-audio-py-a / b（audio:python 按稳定 POSIX 路径奇偶交替二分，经 shard-tests.mjs 执行，装 FFmpeg）；
@@ -153,6 +166,7 @@ export const ROUTABLE = {
   'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
   'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
   'core/foundation/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'core/jobs/': { domains: ['core', 'invariants'], golden: false },
   'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
   'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
@@ -182,7 +196,7 @@ export function legsFor(legs, domains, halves = null) {
     : l.domains.some(d => domains.includes(d) && (d !== 'beiming' || !l.shard || !halves || halves.includes(l.shard)))));
 }
 
-const MATRIX_KEYS = ['part', 'tests_args', 'setup_browser', 'require_caps', 'shard', 'shard_domain', 'extra_only', 'needs_python'];
+const MATRIX_KEYS = ['part', 'tests_args', 'setup_browser', 'require_caps', 'shard', 'shard_domain', 'extra_only', 'needs_python', 'runs_on'];
 const matrixOf = legs => legs.map(l => Object.fromEntries(
   MATRIX_KEYS.filter(k => (k === 'needs_python' ? typeof l[k] === 'boolean' : Boolean(l[k]))).map(k => [k, l[k]]),
 ));   // 空值（core 的 tests_args）不进矩阵；needs_python 保留显式布尔值（false 也透传）
@@ -192,16 +206,21 @@ const SMOKE_PARTS = new Set(['smoke', 'golden']);
 
 // 改动 → 三个矩阵的完整计划。full = 全量（push main、workflow_call、不可分流的改动、仓库变量 CI_FULL_ONLY）；
 // testOnly = 只改了测试文件：冒烟出片与金标准与它无关，同时跳过 smoke 与 golden；
-// needGolden = false（仅直接 PR 命中可分流区域且零路径影响 GOLDEN_PIXEL_PATHS 时）：跳过 golden、保留 smoke。分流出空矩阵退回全量
-export function planCi({ full = false, domains = [], halves = null, testOnly = false, needGolden = true } = {}) {
+// needGolden = false（仅直接 PR 命中可分流区域且零路径影响 GOLDEN_PIXEL_PATHS 时）：跳过 golden、保留 smoke；
+// renderRunner = 'false' | 'true' | 'hybrid'（其余一律 fail-closed 落回 'false'），给 render 矩阵每片写入 runs_on；
+// skipRender = true（仅直接 PR 全部改动落在纯 Node 非渲染后端逻辑域且 run_render=false 时）：允许 render 筛选为空时不把 unit/windows 退回全量（render 矩阵仍保底非空）。
+export function planCi({ full = false, domains = [], halves = null, testOnly = false, needGolden = true, renderRunner = 'false', skipRender = false } = {}) {
+  const mode = renderRunner === 'true' || renderRunner === 'hybrid' ? renderRunner : 'false';
   const pick = legs => (full ? legs : legsFor(legs, domains, halves));
   const unit = pick(UNIT_LEGS), windows = pick(WINDOWS_LEGS);
-  const render = pick(RENDER_LEGS).filter(l => full || (testOnly ? !SMOKE_PARTS.has(l.part) : (needGolden || l.part !== 'golden')));
-  if (!(unit.length && render.length && windows.length)) return planCi({ full: true });
+  const pickedRender = pick(RENDER_LEGS).filter(l => full || (testOnly ? !SMOKE_PARTS.has(l.part) : (needGolden || l.part !== 'golden')));
+  const render = !full && skipRender && !pickedRender.length ? RENDER_LEGS : pickedRender;
+  if (!(unit.length && render.length && windows.length)) return planCi({ full: true, renderRunner: mode });
+  const renderWithRunner = render.map(l => ({ ...l, runs_on: renderRunsOn(l.part, mode) }));
   return {
     full, test_only: testOnly, need_golden: full ? true : (!testOnly && needGolden),
-    unit: matrixOf(unit), render: matrixOf(render), windows: matrixOf(windows),
-    unit_gate: gateOf('unit-shard', unit), render_gate: gateOf('render', render), windows_gate: gateOf('windows-paths', windows),
+    unit: matrixOf(unit), render: matrixOf(renderWithRunner), windows: matrixOf(windows),
+    unit_gate: gateOf('unit-shard', unit), render_gate: gateOf('render', renderWithRunner), windows_gate: gateOf('windows-paths', windows),
   };
 }
 

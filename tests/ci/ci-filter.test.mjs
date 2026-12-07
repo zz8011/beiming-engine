@@ -9,13 +9,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { classifyCiPaths, findCaseCollisions, isEnvSmokeSensitivePath, isPureDocOrSitePath, isRustSkippablePath, isWindowsSkippablePath } from './ci-filter.mjs';
+import { classifyCiPaths, findCaseCollisions, isEnvSmokeSensitivePath, isPureBackendNodePath, isPureDocOrSitePath, isRustSkippablePath, isWindowsSkippablePath } from './ci-filter.mjs';
 import { makeRepo, REPO } from './helpers.mjs';
 
 const CLI = path.join(REPO, 'tests/ci/ci-filter.mjs');
 
 test('纯文档与作品站白名单路径判 docs_or_site_only=true（run_render=false, run_windows=false）', () => {
   const safe = [
+    'AGENTS.md',
     'README.md',
     'CHANGELOG.md',
     'CONTRIBUTING.md',
@@ -39,10 +40,21 @@ test('纯文档与作品站白名单路径判 docs_or_site_only=true（run_rende
   }
   const r = classifyCiPaths(safe, { gitNull: true });
   assert.equal(r.docs_or_site_only, true);
+  assert.equal(r.pure_backend_only, false);
   assert.equal(r.run_render, false);
   assert.equal(r.run_windows, false);
+  assert.equal(r.run_env_smoke, false);
+  assert.equal(r.run_rust, false);
   assert.deepEqual(r.blocking, []);
   assert.deepEqual(r.windows_blocking, []);
+
+  // 专项验证：根目录 AGENTS.md + README.md + changelog.d/*.md 组合纯文档 PR 跳过 10 路 render 与 9 路 Windows
+  const rAgentsDoc = classifyCiPaths(['AGENTS.md', 'README.md', 'changelog.d/ci-hybrid-runner-and-filter.changed.md'], { gitNull: true });
+  assert.equal(rAgentsDoc.docs_or_site_only, true);
+  assert.equal(rAgentsDoc.run_render, false);
+  assert.equal(rAgentsDoc.run_windows, false);
+  assert.equal(rAgentsDoc.run_env_smoke, false);
+  assert.equal(rAgentsDoc.run_rust, false);
 });
 
 test('任何代码、测试、契约、工作流、基线或敏感文档变更一律 fail-closed（run_render=true）', () => {
@@ -59,7 +71,6 @@ test('任何代码、测试、契约、工作流、基线或敏感文档变更�
     'docs/Rights/register.md',                     // 大小写绕过拦截
     'docs/notes.json',                             // docs/ 下非 .md 文件不放行渲染 CI
     'routes/c-style/STYLES.md',                    // 风格索引单测读取
-    'AGENTS.md',
     'CLAUDE.md',
     'REUSE.toml',
     'package.json',
@@ -91,6 +102,7 @@ test('任何代码、测试、契约、工作流、基线或敏感文档变更�
 
 test('Windows CI 安全跳过白名单：纯文档、许可文本、REUSE、作品站静态资源、导演规范与案例说明判 run_windows=false', () => {
   const winSafe = [
+    'AGENTS.md',
     'README.md',
     'README.en.md',
     'CHANGELOG.md',
@@ -554,6 +566,107 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
   assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 
+test('纯 Node 非渲染后端逻辑分流：core/jobs、core/api、tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
+  // 1) 纯 core/api/（含 changelog 片段与文档）：跳过 render，保留 unit 与 windows
+  const rApi = classifyCiPaths(['core/api/index.mjs', 'core/api/verbs.test.mjs', 'changelog.d/feat-core-api.added.md'], { gitNull: true });
+  assert.equal(rApi.docs_or_site_only, false);
+  assert.equal(rApi.pure_backend_only, true);
+  assert.equal(rApi.run_render, false);
+  assert.equal(rApi.run_windows, true);
+  assert.equal(rApi.run_env_smoke, false);
+  assert.equal(rApi.run_rust, false);
+  assert.ok(rApi.plan.unit.length >= 1 && rApi.plan.windows.length >= 1);
+
+  // 2) 纯 core/jobs/：跳过 render，精准命中对应 unit / windows 分片
+  const rJobs = classifyCiPaths(['core/jobs/x.mjs', 'AGENTS.md', 'changelog.d/fix-jobs.fixed.md'], { gitNull: true });
+  assert.equal(rJobs.docs_or_site_only, false);
+  assert.equal(rJobs.pure_backend_only, true);
+  assert.equal(rJobs.run_render, false);
+  assert.equal(rJobs.run_windows, true);
+  assert.equal(rJobs.run_env_smoke, false);
+  assert.equal(rJobs.run_rust, false);
+  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-rest']);
+  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-rest', 'tests-api-prod']);
+
+  // 3) 纯 tests/chaos/ 与 tests/invariants/：跳过 render，精准命中对应 unit / windows 分片
+  const rChaos = classifyCiPaths(['tests/chaos/chaos-01.test.mjs'], { gitNull: true });
+  assert.equal(rChaos.docs_or_site_only, false);
+  assert.equal(rChaos.pure_backend_only, true);
+  assert.equal(rChaos.run_render, false);
+  assert.equal(rChaos.run_windows, true);
+  assert.deepEqual(rChaos.plan.unit.map(l => l.part), ['tests-rest']);
+  assert.deepEqual(rChaos.plan.windows.map(l => l.part), ['core', 'tests-rest']);
+
+  const rInv = classifyCiPaths(['tests/invariants/inv-x.test.mjs'], { gitNull: true });
+  assert.equal(rInv.docs_or_site_only, false);
+  assert.equal(rInv.pure_backend_only, true);
+  assert.equal(rInv.run_render, false);
+  assert.equal(rInv.run_windows, true);
+  assert.deepEqual(rInv.plan.unit.map(l => l.part), ['tests-rest']);
+  assert.deepEqual(rInv.plan.windows.map(l => l.part), ['core', 'tests-api-prod']);
+
+  // 4) 任意越界路径（单独或与 core/api/ 混改）一律 fail-closed 强制 run_render=true
+  const mustRunRender = [
+    'engine/render/video.mjs',
+    'engine/look/look.mjs',
+    'beiming/api/server.mjs',
+    'beiming/jobs/remote.mjs',
+    'packages/audio/bs1770.mjs',
+    'tools/baseline/sets.json',
+    'public/index.html',
+    'docs/style-baselines/POLICY.md',
+    '.github/workflows/ci.yml',
+    'package.json',
+    'package-lock.json',
+    'core/foundation/config.mjs',
+    'core/kernel/time.mjs',
+    'core/comp/alpha-over.mjs',
+    'core/backends/frame-packet.mjs',
+    'core/unknown/x.mjs',
+    'core/api/package.json',
+    'core/api/requirements.lock',
+    'core/api/foo.py',
+    'core/api/shader.wgsl',
+    'core/api/page.html',
+    'core/jobs/x.rs',
+    'tests/chaos/suite.json',
+    'tests/invariants/selftest.test.mjs',
+    'Core/api/index.mjs',
+    'core/api/../engine/a.mjs',
+  ];
+  for (const p of mustRunRender) {
+    assert.equal(isPureBackendNodePath(p, { gitNull: true }), false, `不得判为纯 Node 非渲染后端路径：${p}`);
+    const r = classifyCiPaths(['core/api/index.mjs', p], { gitNull: true });
+    assert.equal(r.pure_backend_only, false, `混入 ${p} 时 pure_backend_only 必须为 false`);
+    assert.equal(r.run_render, true, `混入 ${p} 时必须 fail-closed 输出 run_render=true`);
+  }
+
+  // 5) 大小写冲突、treeError、空变更与 --full 一律 fail-closed（run_render=true）
+  for (const r of [
+    classifyCiPaths(['core/api/index.mjs'], { gitNull: true, treeError: true }),
+    classifyCiPaths(['core/api/index.mjs'], { gitNull: true, treePaths: ['core/api/Index.mjs', 'core/api/index.mjs'] }),
+    classifyCiPaths([], { gitNull: true }),
+  ]) {
+    assert.equal(r.pure_backend_only, false);
+    assert.equal(r.run_render, true);
+    assert.equal(r.run_windows, true);
+  }
+  const fullHybrid = spawnSync(process.execPath, [CLI, '--full', '--render-runner', 'hybrid'], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(fullHybrid.status, 0, fullHybrid.stderr);
+  assert.match(fullHybrid.stdout, /^docs_or_site_only=false$/m);
+  assert.match(fullHybrid.stdout, /^run_render=true$/m);
+  assert.match(fullHybrid.stdout, /^run_windows=true$/m);
+  const fullPlan = JSON.parse(/^plan=(.+)$/m.exec(fullHybrid.stdout)[1]);
+  assert.equal(fullPlan.full, true);
+  assert.equal(fullPlan.render.length, 10);
+  const isolatedParts = fullPlan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part).sort();
+  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+  for (const l of fullPlan.render) {
+    if (isolatedParts.includes(l.part)) assert.deepEqual(l.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
+    else assert.equal(l.runs_on, 'ubuntu-24.04');
+  }
+});
+
 // 前五行是 GITHUB_OUTPUT 键值，第六行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
 const kvLines = r => r.stdout.replace(/^plan=.*\n/m, '');
 
@@ -632,4 +745,19 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   const r3 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf3, encoding: 'utf8' });
   assert.equal(r3.status, 0, r3.stderr);
   assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\n');
+
+  // 纯后端 core/api + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
+  git('checkout', '-q', '-b', 'pure-backend-pr', base);
+  fs.mkdirSync(path.join(root, 'core/api'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'changelog.d'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'core/api/index.mjs'), 'export const api = 1;\n');
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), '# agents\n');
+  fs.writeFileSync(path.join(root, 'changelog.d/api.added.md'), '- api\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'pure backend');
+  const head4 = git('rev-parse', 'HEAD');
+  const diffBuf4 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head4}`]);
+  const r4 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--render-runner', 'hybrid'], { cwd: root, input: diffBuf4, encoding: 'utf8' });
+  assert.equal(r4.status, 0, r4.stderr);
+  assert.equal(kvLines(r4), 'docs_or_site_only=false\nrun_render=false\nrun_windows=true\nrun_env_smoke=false\nrun_rust=false\n');
 });
