@@ -139,17 +139,18 @@ const w = welchGate(coreSeeds, cyclesSeeds);                                // �
 - **只收 FLIP**：峰值信噪比越大越好，乘 k 没有意义，也不适合比带噪的图。
 - **Welch 不乘 k**：t 统计量已经除以换种子的标准误，本身就是相对噪声比的。`welchGate` 要每边正好 16 个种子，α = 1%、8×8 块，等价下限 2^-22，都照阈值文件。
 - **等价下限为什么是 2^-22**：被比的两边都是单精度渲染器，运算次序、乘加融合不同，同一个像素会差零点几到几个末位；近乎无噪声的块（白炉里粗糙度 0 的金属镜球、纯光照的平地板）种子间的离差比这还小，t 检验会把这种系统差当成显著。这个数是照实测定的，不是推出来的：白炉金属镜球上见过的这类差是 1.5e-9 到 7.4e-8，2^-22（约 2.4e-7，1 附近 2 个单精度末位）是它的 3.2 倍；对拍里见过的最小真偏差约 1e-6，是它的 4.2 倍。两边逐采样累加的方式不同时舍入差能更大，那只会让门误报不过，不会放过偏差。
-- **第 2 级**的数学门原登记在 `floor-gate.json` 的 `math.level2`，合并门曾逐项核对它和 `chassis/level2.mjs` 里 `export const GATES = { … };` 那一行的字面量相同；第 2 级随 P2-S4b 删除后，这道核对随之移除，`math.level2` 的数值作为历史签字记录（`signoffs.json`）保留，代码里已没有读它的门。**第 1 级**的门写在函数级比对的测试里，本门不锁，是已知缺口。
+- **第 2 级**的数学门登记在 `floor-gate.json` 的 `math.level2`，合并门逐项核对它和 `chassis/level2.mjs` 里 `export const GATES = { … };` 那一行的字面量相同：改这一行就得同时改阈值文件并签字。只锁这一行，`GATES` 在代码里怎么用（之后再赋值、判据里换成写死的数）这里看不出来，靠评审。**第 1 级**的门写在函数级比对的测试里，本门不锁，是已知缺口。
 
 ### 合并门：阈值写死、回归集只许涨
 
 `npm run check` 的「阈值与回归集」一步跑 `beiming/verify/floorguard.mjs`，跑的是 merge-base 上的那一份（基准上还没有时才跑现在这份）：同一个 PR 改合并门自己，或把它连同 `GATES.md` 一起删掉，都放不了自己的行。基准上和现在都没有合并门、也没有 `GATES.md` 时才跳过。合并门只用 Node 内置模块；它的命令行（`--repo`、`--base`）和退出码以后不能改，因为新的 `check-all` 要拿来调基准上旧的那一份。
 
-和 merge-base 比三件事，工作区里没提交的改动也查：
+和 merge-base 比四件事，工作区里没提交的改动也查：
 
 1. **受保护的文件**（`floor-gate.json`、`beiming/sources/core/GATES.md`、`floorgate.mjs`、`floorguard.mjs`）改了或删了，这个 PR 在 `signoffs.json` 末尾**新加**的签字里必须有一条 `path` 是它、`from` 和 `to` 等于改动前后内容的 sha256（删掉记 `deleted`）。条目七项都要写：`path`、`from`、`to`、`change`（改了哪一格、改之前是什么）、`readingsSeen`（改的时候已经看到了哪些读数）、`signer`（红队）、`review`（复核记录在哪）。基准上已有的旧签字不算，不能重放。签完又改一笔，哈希对不上，要重签。第一次加进来的文件不算改动。受保护的路径每一级都必须是普通目录或文件，任何一级换成符号链接都判不过。只换了换行（CRLF）不算改动，哈希也照 LF 算。这就是 `GATES.md` 第 7 节第 5 条的签字形式。
-2. **回归集**（`regress-set.json`）只许加项：merge-base 上的每一项现在必须原样还在，删一项、改一项、id 重复都拦。要换做法就加一项新的。登记了 `count` 的项，测试核对条数不大于代码里现在的条数。
+2. **回归集**（`regress-set.json`）只许加项：merge-base 上的每一项现在必须原样还在，删一项、改一项、id 重复都拦。要换做法就加一项新的。登记了 `count` 的项，测试核对条数不大于代码里现在的条数；没登记 `count` 的项（`analytic`、`mirror`、`edge`），从代码里删案例这里看不出来。
 3. **签字记录**只许在末尾追加，旧条目删了或改了都拦。
+4. **第 2 级的数学门**：见上。
 
 基准：`--base`，否则环境变量 `BEIMING_FLOORGATE_BASE`，否则 `origin/main`。CI 的检查任务在推到 main 时把它设成推之前的提交，PR 上留空。退出码：0 过，4 被拦，3 取不到基准（要完整克隆，CI 是 `fetch-depth: 0`；远程不叫 `origin` 时设环境变量）。
 
@@ -164,5 +165,5 @@ const w = welchGate(coreSeeds, cyclesSeeds);                                // �
 
 - **渲染器进程对账（`verifyRendererProcesses`）**：逐帧核对元数据 `source.renderer` 与实际启动过的渲染器可执行文件或入口脚本，不采信自报字段或命令行标志；当输入或进程记录携带 `jobId` / `attempt` 或开启 `requireAttemptBinding` 时，强制要求显式正整数 `attempt` 并逐条比对 `(jobId, attempt)`，禁止省略轮次或跨轮借用上一轮历史记录；拉起失败（`spawn-failed`）记录不计作正向渲染证据，但若试图拉起异源渲染器仍直接判红。
 - **参考图隔离（`verifyReferenceIsolation`）**：扫描提交目录、产物、逐帧元数据与作业日志，拦截参考包路径、标识、内容 SHA-256 及指向提交根目录外的符号链接。
-- **正式验收接入**：`beiming/verify/runAntiCheatChecks` 在判分流程中直接执行防作弊核查；凡防作弊未通过（如单帧实际由 Blender 渲染而元数据伪造声明 `core`，或产物/日志泄露参考包路径或哈希），直接判 `status: 'fail'`、`pass: false`、`score: 0`，并在结果与报告中仅保留脱敏摘要。
+- **正式验收接入**：`beiming/bench/runner.mjs` 的 `runExamQuestion`（及 `evaluateRunAntiCheat`）、`beiming/bench/exam.mjs` 与 `beiming/bench/suite.mjs` 在判分流程中直接执行 `runAntiCheatChecks`；凡防作弊未通过（如单帧实际由 Blender 渲染而元数据伪造声明 `core`，或产物/日志泄露参考包路径或哈希），直接判 `status: 'fail'`、`pass: false`、`score: 0`，并在结果与报告中仅保留脱敏摘要。
 - **宿主独占进程审计（`beiming/jobs/`）**：进程审计账本（`process-audit/0.1`）独立于队列成本账本，落在沙箱工作区之外的宿主独占目录，逐级检查符号链接并配合 `O_NOFOLLOW` 拒绝软链穿透；同一 `(jobId, attempt)` 下多步沙箱/看门狗进程证据由执行器统一汇总并随终态落盘，绝不提前写入零成本行占坑；看门狗与沙箱在 `ENOSPC` 等写盘故障时于独立 `finally` 释放租约并保留原结果，返回可重试的审计写入状态，拉起失败同样入账。
