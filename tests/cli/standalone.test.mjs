@@ -13,8 +13,8 @@ const BUILD = path.join(ROOT, 'tools/standalone/build.mjs');
 const LOCK = JSON.parse(fs.readFileSync(path.join(ROOT, 'fonts/fonts.lock.json'), 'utf8'));
 const LOCK_FONT = LOCK.fonts.find(f => f.id === 'ma-shan-zheng');
 
-function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./main.js"></script></body></html>\n' } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-standalone-test-')));
+function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./main.js"></script></body></html>\n', parentDir = os.tmpdir() } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(parentDir, 'beiming-standalone-test-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   fs.mkdirSync(path.join(dir, 'fonts'), { recursive: true });
@@ -205,22 +205,22 @@ test('循环 ESM 依赖报清晰错误，不无限递归', t => {
   assert.match(r.stdout, /循环 ESM/);
 });
 
-function assertBuildError(dir, status, code) {
-  const result = runBuild(dir);
+function assertBuildError(dir, status, code, viteDir) {
+  const result = runBuild(dir, viteDir);
   assert.equal(result.status, status, result.stdout + result.stderr);
   const error = JSON.parse(result.stdout).error;
   assert.equal(error.code, code);
   return error;
 }
 
-function packedHtml(dir) {
-  const result = runBuild(dir);
+function packedHtml(dir, viteDir) {
+  const result = runBuild(dir, viteDir);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return fs.readFileSync(path.join(dir, 'out/standalone/index.html'), 'utf8');
 }
 
-async function runPackedEntry(dir) {
-  const html = packedHtml(dir);
+async function runPackedEntry(dir, viteDir) {
+  const html = packedHtml(dir, viteDir);
   const [, uri] = /<script type="module" src="(data:text\/javascript;base64,[^"]+)">/.exec(html);
   const code = Buffer.from(uri.split(',')[1], 'base64').toString();
   assert.match(code, /data:text\/javascript;base64,/);
@@ -299,18 +299,26 @@ test('模板插值里的动态依赖递归改写，裸包与外链按 CLI 契约
 });
 
 test('无 Vite 时入口与共享子模块的 import.meta 路径基准均需明确拒收', t => {
-  const dir = makeFixture(t);
+  const outParent = path.join(ROOT, 'out');
+  fs.mkdirSync(outParent, { recursive: true });
+  const dir = makeFixture(t, { parentDir: outParent });
   const style = path.relative(dir, path.join(ROOT, 'engine/style/index.js')).split(path.sep).join('/');
+  assert.ok(style.startsWith('../'), `共享模块相对路径应以 ../ 开头，实际为 ${style}`);
+  const noViteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-vite-'));
+  t.after(() => fs.rmSync(noViteDir, { recursive: true, force: true }));
   for (const expression of [`import ${JSON.stringify(style)}`, 'import.meta.url', 'import.meta["url"]', 'import.meta.resolve("./dep.js")']) {
     fs.writeFileSync(path.join(dir, 'main.js'), expression);
-    const error = assertBuildError(dir, 3, 'env.vite-missing');
+    const error = assertBuildError(dir, 3, 'env.vite-missing', noViteDir);
     assert.match(error.message, /import\.meta/);
   }
 });
 
 test('ESM 命名列表、成员方法、同名标识符与真实共享模块保持合法可执行', async t => {
-  const dir = makeFixture(t);
+  const outParent = path.join(ROOT, 'out');
+  fs.mkdirSync(outParent, { recursive: true });
+  const dir = makeFixture(t, { parentDir: outParent });
   const light = path.relative(dir, path.join(ROOT, 'engine/paint/light.js')).split(path.sep).join('/');
+  assert.ok(light.startsWith('../'), `共享模块相对路径应以 ../ 开头，实际为 ${light}`);
   fs.writeFileSync(path.join(dir, 'dep.js'), 'export const from = 42;');
   fs.writeFileSync(path.join(dir, 'named.js'), 'import { from } from "./dep.js"; export default from;');
   fs.writeFileSync(path.join(dir, 'main.js'), [
@@ -324,7 +332,9 @@ test('ESM 命名列表、成员方法、同名标识符与真实共享模块保�
     'export const x = 1\nconst from = 2;',
     'export const ok = answer + from + new Local().import(expected - named.default);',
   ].join('\n'));
-  const entry = await runPackedEntry(dir);
+  const noViteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-vite-'));
+  t.after(() => fs.rmSync(noViteDir, { recursive: true, force: true }));
+  const entry = await runPackedEntry(dir, noViteDir);
   assert.equal(entry.from, 42);
   assert.equal(entry.dependency.from, 42);
   assert.equal(entry.ok, 44);
