@@ -5,7 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createServer } from 'node:http';
+import { browserOk } from '../ci/browser.mjs';
+import { launchBrowser } from '../../engine/render/lib/gpu.mjs';
 import { checkEmbedded, isFilmEntry, loadVite, verifyAssetIntegrity } from '../../tools/standalone/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -255,7 +258,7 @@ test('打包后再检查最终 HTML 中仍然存在的外链与相对模块导�
       export async function build({root, build, plugins}) {
         const code = plugins[0].transform(await fs.readFile(path.join(root, 'main.js'), 'utf8'), path.join(root, 'main.js'));
         await fs.mkdir(build.outDir, {recursive: true});
-        const markup = await fs.readFile(path.join(root, 'index.html'), 'utf8');
+        const markup = plugins[0].transformIndexHtml.handler(await fs.readFile(path.join(root, 'index.html'), 'utf8'));
         await fs.writeFile(path.join(build.outDir, 'index.html'), '<meta charset="utf-8"><script type="module">' + code + '</script>' + markup);
       }
     `],
@@ -275,6 +278,12 @@ test('打包后再检查最终 HTML 中仍然存在的外链与相对模块导�
   }
   fs.writeFileSync(path.join(dir, 'main.js'), 'export const ok = true;');
   assert.match(packedHtml(dir, dir), /export const ok = true/);
+  const src = 'data:text/javascript,export const u = import.meta.url;';
+  fs.writeFileSync(path.join(dir, 'index.html'), `<script type="importmap">{}</script><script type="module" src="${src}"></script>`);
+  const viteHtml = packedHtml(dir, dir);
+  assert.match(viteHtml, /<meta charset="utf-8"><meta http-equiv="Content-Security-Policy"/);
+  assert.ok(viteHtml.includes(src));
+  assert.doesNotMatch(viteHtml, /type="importmap"/);
   for (const element of ['<img src=https://example.invalid/pixel.png>', '<style>@import "https://example.invalid/site.css";</style>']) {
     fs.writeFileSync(path.join(dir, 'index.html'), element);
     assertBuildError(dir, 4, 'contract.offline', dir);
@@ -480,13 +489,14 @@ test('EXP-PR17-R3-P2-1(c)：`with { type: "json" }` 按 JSON 模块内联，impo
   fs.writeFileSync(path.join(dyn, 'data.json'), JSON.stringify({ v: 7 }));
   fs.writeFileSync(path.join(dyn, 'main.js'), 'export const ok = (await import("./data.json", { with: { type: "json" } })).default.v;\n');
   assert.equal((await entryOf(dyn)).ok, 7);
-  // assert 旧写法也识别（Node 24 已移除该语法，只核对产物，不执行）。
+  // 旧 assert 输入生成标准 with 属性，Node 和 Chromium 均可执行。
   const legacy = makeFixture(t);
   fs.writeFileSync(path.join(legacy, 'data.json'), JSON.stringify({ v: 9 }));
   fs.writeFileSync(path.join(legacy, 'main.js'), 'import data from "./data.json" assert { type: "json" };\nexport const ok = data.v;\n');
   const legacyHtml = packedHtml(legacy);
   const [, legacyUri] = /<script type="module" src="(data:text\/javascript;base64,[^"]+)">/.exec(legacyHtml);
   assert.match(Buffer.from(legacyUri.split(',')[1], 'base64').toString(), /data:application\/json;base64,/);
+  assert.equal((await import(legacyUri)).ok, 9);
   // 不带属性的 .json 仍按普通模块处理（保持既有行为，不静默升级）。
   const plain = makeFixture(t);
   fs.writeFileSync(path.join(plain, 'data.json'), JSON.stringify({ v: 1 }));
@@ -891,4 +901,136 @@ test(`${suite} | 资源标签、候选图、跳转和 CSS 的离线契约`, t =>
   assert.ok(packed.includes('data:text/css;base64,cHt9'));
   assert.equal(packed.split('data:image/png;base64,AQID').length - 1, 2);
   assert.ok(packed.includes("filter:url(#local);content:'url(ignored)'"));
+});
+
+test('HTML 白名单按标签、属性和资源类型拒收不支持的输入', t => {
+  const dir = makeFixture(t);
+  const denied = [
+    ...'svg math noscript iframe frame frameset object embed applet portal video base template'.split(' ').map(name => `<${name}>`),
+    ...'srcdoc xlink:href imagesrcset background ping manifest archive codebase longdesc usemap formaction action'.split(' ').map(attr => `<div ${attr}="">`),
+    '<script>/* <!-- */</script>', '<script type="text/plain"><!--<script></script></script>',
+    '<script/>', '<style/>', '<title/>', '<iframe srcdoc="ok"></iframe>', '<svg><title/></svg>',
+    '<svg><image href="data:,"/></svg>', '<svg><script href="data:,"/></svg>', '<noscript><img></noscript>',
+    '<link imagesrcset="unused.png">', '<body background="unused.png">',
+    '<img alt="x&nbsp">', '<p title="&copy">', '<span id="&unknown">',
+    '<link rel="stylesheet" href="data:,body{}">', '<a href="data:text/html,ok">',
+    '<img src="data:image/svg+xml,ok">', '<p data="data:application/xhtml+xml,ok">',
+    '<img srcset="data:image/svg+xml,ok 1x">', '<p poster="data:video/mp4,ok">',
+    '<p href="unused.png">',
+  ];
+  for (const html of denied) {
+    fs.writeFileSync(path.join(dir, 'index.html'), pageWith(html));
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+});
+
+test('M5 无空格连写的未加引号属性必须拒收', t => {
+  const dir = makeFixture(t, { html: pageWith(`<script data-x=a'src="unused.js"></script>`) });
+  assertBuildError(dir, 4, 'contract.offline');
+});
+
+test('charset 位于真实 head，整个标签落在前 1024 个 UTF-8 字节内', t => {
+  const dir = makeFixture(t);
+  const entry = '<script type="module" src="main.js"></script>';
+  for (const head of ['<!--<meta charset="utf-8">-->', '<!--' + '字'.repeat(400) + '--><meta charset="utf-8">',
+    '<body><meta charset="utf-8">', '<head></head><meta charset="utf-8">']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), head + entry);
+    assertBuildError(dir, 4, 'contract.encoding');
+  }
+  const charset = '<META CHARSET=UTF-8>';
+  fs.writeFileSync(path.join(dir, 'index.html'), ' '.repeat(1024 - charset.length) + charset + entry);
+  assert.ok(packedHtml(dir).includes(charset + '<meta http-equiv="Content-Security-Policy"'));
+});
+
+test('Acorn 保留合法正则和除法，在各语法位置识别真正的模块依赖', async t => {
+  const dir = makeFixture(t);
+  const main = path.join(dir, 'main.js');
+  const statements = ['for await (const item of []) /"/;', 'const f = () => {}\n/"/;', 'debugger\n/"/;',
+    'class C extends /"/.constructor {}', 'const of = 10; const x = of / 2;', 'do {} while (0)'];
+  for (const statement of [...statements, 'export default /"/;']) {
+    fs.writeFileSync(main, `${statement}\nimport "data:application/json,null";`);
+    assert.match(assertBuildError(dir, 4, 'contract.offline').message, /JavaScript 模块/);
+  }
+  fs.writeFileSync(main, statements.join('\n') + '\nexport default x;');
+  assert.equal((await import(moduleSrcUris(packedHtml(dir))[0])).default, 5);
+  for (const marker of ['<!--', '-->']) {
+    fs.writeFileSync(path.join(dir, 'index.html'), pageWith(`<script>0;\n${marker} 注释</script>`));
+    assertBuildError(dir, 4, 'contract.offline');
+  }
+  fs.writeFileSync(path.join(dir, 'index.html'), pageWith(''));
+  fs.writeFileSync(main, 'class C extends import("./" + "dep.js") {}');
+  assertBuildError(dir, 3, 'env.vite-missing');
+  fs.writeFileSync(main, 'class C extends import("https://example.invalid/" + "dep.js") {}');
+  assertBuildError(dir, 4, 'contract.offline');
+});
+
+test('动态导入遍历所有选项并按常量模板解析 JSON 属性', async t => {
+  const dir = makeFixture(t);
+  fs.writeFileSync(path.join(dir, 'a.json'), '{"n":42}');
+  for (const options of ["{ a: 1, with: { type: 'json' } }", '{ [`with`]: { [`type`]: `json` } }']) {
+    fs.writeFileSync(path.join(dir, 'main.js'), `export default (await import('./a.json', ${options})).default.n;`);
+    assert.equal((await import(moduleSrcUris(packedHtml(dir))[0])).default, 42);
+  }
+});
+
+function makeOfflinePage(t) {
+  const dir = makeFixture(t, { html: pageWith('<link rel="stylesheet" href="main.css">') });
+  fs.writeFileSync(path.join(dir, 'dot.png'), Buffer.from([1, 2, 3]));
+  fs.writeFileSync(path.join(dir, 'main.css'), 'body{color:rgb(7,8,9);background-image:url(dot.png)}');
+  fs.writeFileSync(path.join(dir, 'a.json'), '{"n":42}');
+  fs.writeFileSync(path.join(dir, 'main.js'), `import a from './a.json' with {type:'json'}; window.answer = a.n;`);
+  const html = packedHtml(dir);
+  assert.match(html, /data:image\/png;base64,AQID/);
+  return { dir, html };
+}
+
+test('同目录裸路径的样式表和图片经根目录校验后内联', t => {
+  const { html } = makeOfflinePage(t);
+  assert.doesNotMatch(html, /href="main\.css"|url\(dot\.png\)/);
+});
+
+test('Chromium 回环金丝雀在 file 和 HTTP 页面上验证离线执行与 CSP', { timeout: 60_000 }, async t => {
+  if (!browserOk) return t.skip('需 playwright-core 与无头浏览器');
+  const { dir, html } = makeOfflinePage(t);
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    if (req.url === '/page') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await launchBrowser();
+  try {
+    for (const url of [pathToFileURL(path.join(dir, 'out/standalone/index.html')).href, origin + '/page']) {
+      const expected = url === origin + '/page' ? ['/page'] : [];
+      const page = await browser.newPage();
+      await page.goto(url);
+      assert.equal(await page.evaluate(() => window.answer), 42);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.body).color), 'rgb(7, 8, 9)');
+      assert.deepEqual(requests, expected);
+      // 对已交付的文档直接调用浏览器资源 API，分别等待真正的 CSP 违规事件。
+      await page.evaluate(origin => {
+        window.violations = [];
+        document.addEventListener('securitypolicyviolation', e => {
+          if (e.blockedURI.startsWith(origin)) window.violations.push(e.effectiveDirective);
+        });
+        void fetch(origin + '/fetch').catch(() => {});
+        const img = new Image();
+        img.src = origin + '/image';
+        const script = document.createElement('script');
+        script.src = origin + '/script';
+        document.body.append(img, script);
+      }, origin);
+      await page.waitForFunction(() => ['connect-src', 'img-src', 'script-src-elem'].every(d => window.violations.includes(d)));
+      await page.close();
+      assert.deepEqual(requests, expected);
+    }
+    t.diagnostic(`Chromium ${browser.version()}，file 与 HTTP 均执行 JSON 模块、应用 CSS；文档请求 ${requests.length}，额外回环请求 ${requests.filter(url => url !== '/page').length}`);
+  } finally { await browser.close(); }
 });
