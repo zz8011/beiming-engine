@@ -1,20 +1,5 @@
 {
   "schemaVersion": 1,
   "about": "限期豁免：属主还没轮到改的存量问题。命中的错误降为提示并标出属主，--strict 时不降；问题修好后条目不再命中，check:repo 会提示删掉。只减不增：新增条目要写属主与原因，并在提交说明里写明。说明见 tools/repo-check/core/README.md。",
-  "waivers": [
-    {
-      "rule": "core.links",
-      "file": "beiming/cards/post-m4-queue.md",
-      "match": "bench/questions/expected-fail/10-1.json",
-      "owner": "cards",
-      "reason": "P2-S4b 已删除 beiming/bench/questions/，但 beiming/cards/** 属并行切片且按红线条款禁止本切片修改；待 cards 切片移除死链接。"
-    },
-    {
-      "rule": "core.links",
-      "file": "beiming/cards/post-m4-queue.md",
-      "match": "bench/questions/expected-fail/30-2.json",
-      "owner": "cards",
-      "reason": "同上，P2-S4b 删除 bench/questions/ 后 cards/post-m4-queue.md 遗留死链接，需 cards 切片处理。"
-    }
-  ]
+  "waivers": []
 }

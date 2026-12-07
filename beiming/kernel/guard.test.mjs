@@ -274,13 +274,13 @@ test('真实仓库架构守卫通过（含 --release-oss 发版边界扫描）',
 });
 
 // 复核独立夹具：每组单独建最小归属表和源码，经命令行比对规则名与归责文件。
-const reviewDirs = ['api', 'verify', 'host', 'kernel', 'kernel/contracts', 'kernel/eval', 'sources', 'sources/legacy-page'];
+const reviewDirs = ['api', 'verify', 'host', 'kernel', 'kernel/contracts', 'kernel/eval', 'sources', 'sources/three'];
 const legacyFile = 'engine/run.mjs';
 const apiFile = 'beiming/api/run.mjs';
 const apiPython = 'beiming/api/run.py';
 const evalFile = 'beiming/kernel/eval/frame.mjs';
 const evalPython = 'beiming/kernel/eval/frame.py';
-const pageFile = 'beiming/sources/legacy-page/use.mjs';
+const pageFile = 'beiming/sources/three/use.mjs';
 const valueModule = { 'beiming/api/value.mjs': 'export {}' };
 const qaPackage = { 'tools/qa/checks.py': 'ok = True' };
 const [W, R, E] = ['no-legacy-import', 'no-reverse-import', 'eval-pure'];
