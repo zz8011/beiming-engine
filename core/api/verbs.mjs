@@ -227,11 +227,17 @@ async function failureRepro(error, plan, opts, id) {
   if (!opts.runDir) return null;
   const target = path.join(opts.runDir, 'runs', id);
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const relative = path.relative(target, repoRoot).split(path.sep);
-  let levels = 0; while (relative[levels] === '..') levels++;
-  const rootUp = relative.slice(0, levels).join('/') || '.', cwd = relative.slice(levels).join('/') || '.';
+  const relative = path.relative(repoRoot, target);
+  const inRepo = !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+  const rootUp = inRepo ? path.posix.relative('/' + relative.split(path.sep).join('/'), '/') || '.' : '../..';
+  const command = opts.argv ?? ['node', 'core/jobs/local-executor.mjs', '--run-id', id];
+  if (!Array.isArray(command)) throw new TypeError('复现命令必须是参数数组');
+  const argv = command.map((arg, index) => index === 0 && arg === process.execPath ? 'node' : arg);
+  if (argv.some(arg => typeof arg !== 'string' || arg.includes('\\') || /(?:^|=)(?:\/|[A-Za-z]:)/.test(arg))) {
+    throw new TypeError('复现命令必须使用可移植参数和相对路径');
+  }
   const bundle = await writeReproBundle(target, { runId: id, ir: JSON.parse(JSON.stringify(plan, (_, value) => typeof value === 'bigint' ? String(value) : value)), lock: { lockHash: plan.lockHash }, env: opts.envSnapshot ?? {},
-    argv: opts.argv ?? ['node', 'core/jobs/local-executor.mjs', '--run-id', id], rootUp, cwd,
+    argv, rootUp, cwd: '.',
     trace: [{ level: 'error', runId: id, code: error.code ?? 'INTERNAL_BUG', stack: error.stack ?? String(error) }], stderr: error.stack ?? String(error) });
   return bundle.dir;
 }

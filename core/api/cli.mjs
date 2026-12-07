@@ -12,7 +12,9 @@ const HELP = `beiming <compile|preview|render|inspect|diff|mcp>\n  --input <file
 const verbs = { compile, preview, render, inspect, diff };
 const newRunId = () => `run_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`;
 function real(file) {
-  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+  let resolved;
+  try { resolved = fs.realpathSync(file); } catch { resolved = path.resolve(file); }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 export function isMain(entry = process.argv[1]) {
   return Boolean(entry) && real(entry) === real(fileURLToPath(import.meta.url));

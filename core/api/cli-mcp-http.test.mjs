@@ -7,9 +7,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createCoreHttpServer } from './http-compat.mjs';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const root = fileURLToPath(new URL('../..', import.meta.url));
 const cli = path.join(root, 'core/api/cli.mjs');
 const spec = { irVersion: '1.0', seed: 3, output: { size: [16, 16], fps: '24/1', frames: 4 },
   shots: [{ id: 's', in: 0, out: 4, backend: 'page', module: 'memory.mjs', colorRef: 'srgb' }] };

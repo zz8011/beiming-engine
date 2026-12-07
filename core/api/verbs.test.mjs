@@ -121,12 +121,32 @@ test('P0 后端崩溃自动写可执行 repro.sh，子进程实跑 exit 0', asyn
   let failure;
   try { await render(input, { backendRegistry, runDir: dir, runId: 'run_p0' }); } catch (error) { failure = error; }
   assert.ok(failure); assert.equal(failure.code, 'INTERNAL_BUG');
-  const script = path.join(dir, 'runs', 'run_p0', 'repro', 'repro.sh');
-  assert.equal(failure.reproDir, path.dirname(script));
-  const text = await fs.readFile(script, 'utf8'); assert.match(text, /core\/jobs\/local-executor\.mjs/); assert.doesNotMatch(text, /tools\/film\//);
-  if (process.platform !== 'win32') assert.ok((await fs.stat(script)).mode & 0o100);
-  const replay = spawnSync(script, { encoding: 'utf8' });
-  assert.equal(replay.status, 0, replay.stderr); assert.match(replay.stdout, /run_p0/);
+  const reproDir = path.join(dir, 'runs', 'run_p0', 'repro');
+  assert.equal(failure.reproDir, reproDir, failure.reproError?.message);
+  const script = path.join(reproDir, 'repro.sh');
+  const text = await fs.readFile(script, 'utf8');
+  const repoRoot = path.resolve(import.meta.dirname, '../..');
+  assert.ok(!text.includes(repoRoot) && !text.includes(dir));
+  // 仓外产物回退到自身根目录，仓内产物可以逐级回到仓根。
+  const replayRoot = dir.startsWith(repoRoot + path.sep) ? repoRoot : dir;
+  const expectedUp = path.relative(reproDir, replayRoot).split(path.sep).join('/');
+  assert.ok(text.split('\n').includes(`cd -- "$(dirname -- "$0")/"'${expectedUp}'`));
+  const execLine = text.trimEnd().split('\n').at(-1);
+  assert.equal(execLine, "exec 'node' 'core/jobs/local-executor.mjs' '--run-id' 'run_p0'");
+  let replay;
+  if (process.platform === 'win32') {
+    // Windows CI 没有 sh，直接在仓根执行脚本记录的参数。
+    const [command, ...args] = [...execLine.matchAll(/'([^']*)'/g)].map(match => match[1]);
+    assert.equal(command, 'node');
+    replay = spawnSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8' });
+  } else {
+    assert.ok((await fs.stat(script)).mode & 0o100);
+    // 仓外回退从产物根重放，在夹具里提供它依赖的 core/ 入口。
+    if (replayRoot === dir) await fs.symlink(path.join(repoRoot, 'core'), path.join(dir, 'core'));
+    replay = spawnSync('sh', [script], { encoding: 'utf8' });
+  }
+  assert.equal(replay.status, 0, replay.stderr || String(replay.error));
+  assert.deepEqual(JSON.parse(replay.stdout), { runId: 'run_p0', repro: null });
 });
 
 test('Canonical/Legacy 双向映射与 RFC 6902 原型污染拒绝', () => {
