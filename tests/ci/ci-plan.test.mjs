@@ -177,6 +177,7 @@ test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、
     ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
     ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
     ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
+    ['core/jobs/', 'tests-rest | smoke tests-rest | core tests-rest tests-api-prod'],
     ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
     ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
   ];
@@ -258,12 +259,13 @@ const CASES = Array.from({ length: 160 }, (_, i) => {
 // ④ 0 误降级：只改测试文件时，计划里每一片（冒烟除外）都跑得到受影响的测试；⑤ 顺序与重复不影响结果
 const STATS = { cases: 0, paths: 0, full: 0, routed: 0, testOnly: 0, missed: 0, downgraded: 0 };
 function checkCase({ tainted, paths }) {
-  const { route, plan, blocking, run_env_smoke } = classifyCiPaths(paths);
+  const { route, plan, blocking, run_render, run_env_smoke } = classifyCiPaths(paths);
   STATS.cases++;
   STATS.paths += paths.length;
   if (tainted) {
     assert.equal(route, null, `${paths} 混有不可分流的路径，却分流出去了`);
     assert.equal(run_env_smoke, true, `${paths} 混有不可分流的路径，必须保留 env-smoke`);
+    assert.equal(run_render, true, `${paths} 混有不可分流的路径，必须保留 render`);
   }
   if (!route || plan.full) {
     STATS.full++;
@@ -272,6 +274,7 @@ function checkCase({ tainted, paths }) {
   }
   STATS.routed++;
   if (blocking.some(p => !DISCOVERED_TEST_RE.test(p) && (isGoldenPixelPath(p) || ORACLE.pixelClosure.has(p)))) {
+    assert.equal(run_render, true, `${paths} 命中 golden pixelPaths 闭包，绝不允许跳过 render`);
     assert.ok(plan.render.some(l => l.part === 'golden'), `${paths} 命中 golden pixelPaths 闭包，绝不允许跳过 golden`);
   }
   for (const m of MATRICES) assert.ok(plan[m].length && plan[m].every(l => FULL[m].some(f => f.part === l.part)), `${m}：${partsOf(plan, m)} 不是全量的非空子集`);
@@ -283,6 +286,7 @@ function checkCase({ tainted, paths }) {
   }
   const live = [...hit].filter(f => DEFAULT.has(f));
   for (const [m, legs] of Object.entries(FILES)) {
+    if (m === 'render' && !run_render) continue;
     for (const [leg, files] of legs) if (live.some(f => files.has(f)) && !plan[m].some(l => l.part === leg)) { STATS.missed++; assert.fail(`${m}：${leg} 会跑受影响的测试，计划 ${partsOf(plan, m)} 却没有它`); }
     if (route.testOnly) {
       for (const l of plan[m]) {

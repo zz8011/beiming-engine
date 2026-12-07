@@ -2,6 +2,7 @@
 const FORMATS = new Set(['rgba16f', 'rgba8', 'gbrpf32le']);
 const COLOR_SPACES = new Set(['linear-rec709', 'srgb']);
 const PIXEL_TYPES = { rgba8: Uint8Array, rgba16f: Uint16Array, gbrpf32le: Float32Array };
+const STANDARD_AUX_COMPONENTS = { depth: 1, normal: 3, motion: 2, objectId: 1 };
 
 function fail(message) {
   throw Object.assign(new Error(message), { code: 'contract.bad-frame-packet' });
@@ -28,13 +29,18 @@ export function assertFramePacket(packet) {
 
   if (packet.aux !== undefined) {
     if (!(packet.aux instanceof Map)) fail('aux 必须是 Map');
+    const pixels = packet.width * packet.height;
     for (const [name, data] of packet.aux) {
       if (typeof name !== 'string' || !name) fail('aux 的层名必须是非空字符串');
       if (!ArrayBuffer.isView(data) || !(data instanceof Float32Array || data instanceof Uint32Array)) fail(`aux ${name} 必须是 Float32Array 或 Uint32Array`);
-      const components = name === 'normal' ? 3 : name === 'motion' ? 2 : 1;
-      if (['depth', 'normal', 'motion'].includes(name) && !(data instanceof Float32Array)) fail(`aux ${name} 必须是 Float32Array`);
-      if (name === 'objectId' && !(data instanceof Uint32Array)) fail('aux objectId 必须是 Uint32Array');
-      if (data.length !== packet.width * packet.height * components) fail(`aux ${name} 长度必须是 ${packet.width * packet.height * components}，给的是 ${data.length}`);
+      if (Object.hasOwn(STANDARD_AUX_COMPONENTS, name)) {
+        const Type = name === 'objectId' ? Uint32Array : Float32Array;
+        if (!(data instanceof Type)) fail(`aux ${name} 必须是 ${Type.name}`);
+        const expectedLen = pixels * STANDARD_AUX_COMPONENTS[name];
+        if (data.length !== expectedLen) fail(`aux ${name} 长度必须是 ${expectedLen}，给的是 ${data.length}`);
+      } else if (data.length <= 0 || data.length % pixels !== 0) {
+        fail(`aux ${name} 长度必须是像素数 ${pixels} 的正整数倍，给的是 ${data.length}`);
+      }
     }
   }
   if (packet.telemetry !== undefined && (packet.telemetry === null || typeof packet.telemetry !== 'object' || Array.isArray(packet.telemetry))) {

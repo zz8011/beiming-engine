@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // CI 路径分类器：判定 PR 变更的路径分层触发策略。
-// 1) docs_or_site_only / run_render：仅在严格命中纯文档/作品站白名单时输出 docs_or_site_only=true、run_render=false，
-//    跳过重型 unit-node24 / render / env-smoke-matrix；空变更或任意代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
+// 1) docs_or_site_only / pure_backend_only / run_render：
+//    - 仅在严格命中纯文档（含根目录 AGENTS.md / README.md / changelog.d/*.md 等）/ 作品站白名单时输出 docs_or_site_only=true、run_render=false，
+//      跳过重型 unit-node24 / render / env-smoke-matrix / windows-paths-matrix；
+//    - 仅在直接 PR 的全部改动均落在纯 Node 非渲染后端逻辑域（core/jobs/、core/api/、tests/chaos/、tests/invariants/，可混入纯文档白名单，
+//      零触及 engine/、beiming/、packages/、tools/baseline/、public/、docs/style-baselines/、.github/、package*.json 等）时输出
+//      docs_or_site_only=false、pure_backend_only=true、run_render=false（跳过 10 路浏览器渲染与 golden），仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；
+//    - 空变更或任意越界代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
 //    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 9 路 Windows Server 2025 矩阵（必需汇总门
 //    windows-paths 仍正常执行并打印跳过原因退出 0）；其余任何路径或空变更一律 fail-closed（run_windows=true）。
@@ -22,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, planCi, beimingHalf, domainOf } from './shards.mjs';
 
 export const ROOT_PURE_DOCS = new Set([
+  'AGENTS.md',
   'README.md',
   'CHANGELOG.md',
   'CONTRIBUTING.md',
@@ -265,6 +271,29 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
   return false;
 }
 
+// 纯 Node 非渲染后端逻辑域白名单：仅当直接 PR 的全部非纯文档改动均落在此白名单内时，允许跳过 10 路 render 矩阵（run_render=false），
+// 仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；任意构建/依赖/套件配置/Rust/非 Node 代码或越界目录均 Fail-Closed。
+export const PURE_BACKEND_NODE_PREFIXES = Object.freeze([
+  'core/jobs/',
+  'core/api/',
+  'tests/chaos/',
+  'tests/invariants/',
+]);
+const PURE_BACKEND_SAFE_EXT_RE = /\.(?:mjs|js|cjs|json|md)$/i;
+
+export function isPureBackendNodePath(raw, { gitNull = false } = {}) {
+  const p = normalizeRepoPath(raw, { gitNull });
+  if (!p) return false;
+  if (!PURE_BACKEND_NODE_PREFIXES.some(pre => p.startsWith(pre))) return false;
+  if (!PURE_BACKEND_SAFE_EXT_RE.test(p)) return false;
+  const base = p.slice(p.lastIndexOf('/') + 1);
+  if (BUILD_OR_DEP_BASENAME_RE.test(base) || ENV_SMOKE_REQUIREMENTS_RE.test(base)) return false;
+  if (base.toLowerCase() === 'suite.json') return false;
+  if (!isRustSkippablePath(p, { gitNull })) return false;
+  if (TEST_ALWAYS_FULL_RE.test(p) || TESTS_READ_BY_OTHERS.includes(p)) return false;
+  return true;
+}
+
 // 触发渲染的改动（blocking）→ 分流结果；返回 null 表示不可分流，一律全量。
 // 全是测试文件：只跑这些测试所在的域与分片（testOnly，冒烟出片与金标准均不跑；被别的域的测试读的测试文件除外，它们一律全量）。
 // 受控文件落在 ROUTABLE 区域里：跑该区域受影响的域与分片；仅当区域标明 golden:false 且不直达 GOLDEN_PIXEL_PATHS 时允许跳过 render (golden)。
@@ -301,18 +330,20 @@ export function classifyCiPaths(paths, opts = {}) {
     const s = String(raw);
     if (s.length > 0) cleaned.push(s);
   }
+  const renderRunner = opts.renderRunner === 'true' || opts.renderRunner === 'hybrid' ? opts.renderRunner : 'false';
+  const fullPlan = renderRunner === 'false' ? FULL_PLAN : planCi({ full: true, renderRunner });
   const r = classify(cleaned, opts);
   const route = r.blocking.length && !r.tree_error && !r.case_collisions.length ? routeChanges(r.blocking, opts) : null;
-  let plan = route ? planCi(route) : FULL_PLAN;
+  let plan = route ? planCi({ ...route, renderRunner, skipRender: !r.run_render }) : fullPlan;
   if (route) {
     const blockingSet = new Set(r.blocking);
     if (r.windows_blocking.some(p => !blockingSet.has(p))) {
-      plan = { ...plan, windows: FULL_PLAN.windows, windows_gate: FULL_PLAN.windows_gate };
+      plan = { ...plan, windows: fullPlan.windows, windows_gate: fullPlan.windows_gate };
     }
   }
   const envSensitive = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => isEnvSmokeSensitivePath(p, opts));
-  const runEnvSmoke = envSensitive || (!r.docs_or_site_only && !route);
+  const runEnvSmoke = envSensitive || (!r.docs_or_site_only && !r.pure_backend_only && !route);
   const runRust = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => !isRustSkippablePath(p, opts));
   return { ...r, run_env_smoke: runEnvSmoke, run_rust: runRust, route, plan };
@@ -328,9 +359,11 @@ function classify(paths, { gitNull = false, treePaths = null, treeError = false 
   if (!cleaned.length) {
     return {
       docs_or_site_only: false,
+      pure_backend_only: false,
       run_render: true,
       run_windows: true,
       blocking: [],
+      render_blocking: [],
       windows_blocking: [],
       case_collisions: [],
       total: 0,
@@ -339,9 +372,11 @@ function classify(paths, { gitNull = false, treePaths = null, treeError = false 
   if (treeError) {
     return {
       docs_or_site_only: false,
+      pure_backend_only: false,
       run_render: true,
       run_windows: true,
       blocking: [...cleaned],
+      render_blocking: [...cleaned],
       windows_blocking: [...cleaned],
       case_collisions: [],
       tree_error: true,
@@ -351,14 +386,19 @@ function classify(paths, { gitNull = false, treePaths = null, treeError = false 
   const caseCollisions = findCaseCollisions(cleaned, treePaths, { gitNull });
   const collisionPaths = new Set(caseCollisions.map(c => c.path));
   const blocking = cleaned.filter(p => collisionPaths.has(p) || !isPureDocOrSitePath(p, { gitNull }));
+  const renderBlocking = blocking.filter(p => collisionPaths.has(p) || !isPureBackendNodePath(p, { gitNull }));
   const windowsBlocking = cleaned.filter(p => collisionPaths.has(p) || !isWindowsSkippablePath(p, { gitNull }));
   const docsOnly = blocking.length === 0 && caseCollisions.length === 0;
+  const pureBackendOnly = !docsOnly && renderBlocking.length === 0 && caseCollisions.length === 0;
+  const runRender = !docsOnly && !pureBackendOnly;
   const runWindows = windowsBlocking.length > 0 || caseCollisions.length > 0;
   return {
     docs_or_site_only: docsOnly,
-    run_render: !docsOnly,
+    pure_backend_only: pureBackendOnly,
+    run_render: runRender,
     run_windows: runWindows,
     blocking,
+    render_blocking: renderBlocking,
     windows_blocking: windowsBlocking,
     case_collisions: caseCollisions,
     total: cleaned.length,
@@ -400,9 +440,11 @@ if (isEntry()) {
     else { treeError = true; treeErrMsg = loaded.error; }
   }
   const full = args.includes('--full');
+  const runnerIdx = args.indexOf('--render-runner');
+  const renderRunner = runnerIdx !== -1 ? (args[runnerIdx + 1] ?? 'false') : 'false';
   const raw = full ? '' : fs.readFileSync(0, 'utf8');
   const items = full ? [] : gitNull ? raw.split('\0') : raw.split(/\r?\n/);
-  const r = classifyCiPaths(items, { gitNull, treePaths, treeError });
+  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner });
   if (!r.total) {
     process.stderr.write(`${full ? '非直接 PR 或仓库变量 CI_FULL_ONLY=true：' : '未收到变更路径（fail-closed）：'}三个矩阵一律全量\n`);
   } else if (treeError) {
@@ -413,12 +455,15 @@ if (isEntry()) {
     }
     if (r.docs_or_site_only) {
       process.stderr.write(`纯文档/作品站 PR（共 ${r.total} 个路径）：跳过 unit-node24 / render / env-smoke-matrix，保留 check 与 unit\n`);
+    } else if (r.pure_backend_only) {
+      const names = m => r.plan[m].map(l => l.part).join(' ');
+      process.stderr.write(`纯 Node 非渲染后端逻辑 PR（共 ${r.total} 个路径）：跳过 10 路 render 矩阵，保留 check / unit-node24 / unit-matrix [${names('unit')}] / windows [${names('windows')}]\n`);
     } else if (r.route) {
       const names = m => r.plan[m].map(l => l.part).join(' ');
       process.stderr.write(`分流（${r.route.testOnly ? '只改了测试文件' : '可分流区域'}，受影响的测试域：${r.route.domains.join(', ') || '无'}）：unit-matrix [${names('unit')}]；render [${names('render')}]；windows [${names('windows')}]\n`);
     } else {
-      for (const p of r.blocking.slice(0, 20)) process.stderr.write(`触发渲染与全量检查：${p}\n`);
-      if (r.blocking.length > 20) process.stderr.write(`… 另有 ${r.blocking.length - 20} 个渲染触发路径\n`);
+      for (const p of r.render_blocking.slice(0, 20)) process.stderr.write(`触发渲染与全量检查：${p}\n`);
+      if (r.render_blocking.length > 20) process.stderr.write(`… 另有 ${r.render_blocking.length - 20} 个渲染触发路径\n`);
     }
     if (!r.run_windows) {
       process.stderr.write(`未触及跨平台代码/路径/CI/测试（共 ${r.total} 个路径）：跳过 windows-paths-matrix，汇总门 windows-paths 按路径过滤放行\n`);
