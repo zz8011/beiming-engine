@@ -88,8 +88,10 @@ test('每种 AOV 都要求正确的元素类型与分量数，自定义层按整
   }
   for (const Type of [Float32Array, Uint32Array]) {
     for (const length of [4, 8, 12]) check('custom', new Type(length));
-    for (const length of [0, 3, 5]) assert.throws(() => check('custom', new Type(length)), CoreError);
+    for (const length of [0, 3, 5, 7]) assert.throws(() => check('custom', new Type(length)), CoreError);
   }
+  assert.equal(check('uv', new Float32Array(8)).aux.get('uv').length, 8);
+  assert.throws(() => check('uv', new Float32Array(7)), { name: 'CoreError', path: '/aux/uv' });
   assert.throws(() => check('custom', new Uint8Array(4)), CoreError);
 });
 
@@ -160,3 +162,20 @@ for (const key of ['__proto__', 'constructor', 'prototype']) {
     await assert.rejects(createBuiltinMitPackProvider().resolve('mit/solid-bg@1', { backend: 'page', overrides: nested }), CoreError);
   });
 }
+
+test('EXP-PR24-P2-1：五个 SPI 入口对 10,000 层深层嵌套均返回规范 INVALID_VALUE，绝不抛 RangeError', async () => {
+  const deepArray = (depth) => { let value = 1; for (let i = 0; i < depth; i++) value = [value]; return value; };
+  const deepObject = (depth) => { let value = 1; for (let i = 0; i < depth; i++) value = { a: value }; return value; };
+  const deepMap = (depth) => { let value = 1; for (let i = 0; i < depth; i++) value = new Map([['m', value]]); return value; };
+  const tooDeep = { name: 'CoreError', code: 'INVALID_VALUE', expected: 'JSON 对象与数组最多嵌套 32 层' };
+  const provider = createBuiltinMitPackProvider();
+
+  for (const make of [deepArray, deepObject]) {
+    await assert.rejects(provider.resolve('mit/solid-bg@1', { backend: 'page', overrides: { deep: make(10000) } }), tooDeep);
+    await assert.rejects(provider.search({ extra: make(10000) }), tooDeep);
+    assert.throws(() => validateFramePacket({ ...packet(), telemetry: { deep: make(10000) } }), tooDeep);
+    assert.throws(() => validateClaimedShard({ ...shard, extra: make(10000) }), tooDeep);
+    assert.throws(() => validateRenderBackend({ ...backend, capabilities: { extra: make(10000) } }), tooDeep);
+  }
+  assert.throws(() => validateFramePacket({ ...packet(), telemetry: { deep: deepMap(10000) } }), tooDeep);
+});

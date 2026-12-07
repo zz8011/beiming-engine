@@ -71,7 +71,7 @@ export const unsafeKey = key => key === '__proto__' || key === 'constructor' || 
 export const pointer = (path, key) => `${path}/${String(key).replaceAll('~', '~0').replaceAll('/', '~1')}`;
 export const plainRecord = value => value !== null && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
 const masked = '[已脱敏]';
-const authHeader = /authheader/i;
+const authHeader = /auth[-_]?header/i;
 const sensitiveKey = key => SECRET_KEY.test(key) || authHeader.test(key);
 function isSensitivePath(pointerPath) {
   return pointerPath.split('/').some(segment => sensitiveKey(segment.replaceAll('~1', '/').replaceAll('~0', '~')));
@@ -80,7 +80,7 @@ function isSensitivePath(pointerPath) {
 function printableText(value) {
   const templates = value.replace(/\{\{([^{}]*)\}\}/g, (match, key) => sensitiveKey(key.trim()) ? masked : match);
   const json = redactJsonText(templates, authHeader);
-  return redactText(json).replace(/(\bauthHeader[ \t]*[=:][ \t]*)[^\r\n]*/gi, `$1${masked}`);
+  return redactText(json).replace(/(auth[-_]?header[A-Za-z0-9_-]{0,64}[ \t]{0,16}[=:][ \t]*)[^\r\n]*/gi, `$1${masked}`);
 }
 
 function printable(value, path = '', ancestors = new Set()) {
@@ -136,10 +136,10 @@ export function formatErrorEnvelope(runId, errors) {
 /** 在契约边界复制 JSON 值。访问器、稀疏数组、危险键及循环均不能进入计划或哈希。 */
 export function copyJson(value, path = '', ancestors = new Set()) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value;
-  if (ancestors.size >= 32) throw new CoreError({ code: 'INVALID_VALUE', path, expected: 'JSON 对象与数组最多嵌套 32 层', received: ancestors.size + 1 });
   const array = Array.isArray(value);
   const invalid = at => { throw new CoreError({ code: 'INVALID_JSON', path: at, expected: '无循环、仅含安全自有数据字段的 JSON 值', received: typeof value === 'number' ? String(value) : typeof value }); };
   if ((array ? Object.getPrototypeOf(value) !== Array.prototype : !plainRecord(value)) || ancestors.has(value)) invalid(path);
+  if (ancestors.size >= 32) throw new CoreError({ code: 'INVALID_VALUE', path, expected: 'JSON 对象与数组最多嵌套 32 层', received: ancestors.size + 1 });
   ancestors.add(value);
   const result = array ? [] : {};
   const keys = Reflect.ownKeys(value);
