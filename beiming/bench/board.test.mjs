@@ -38,7 +38,10 @@ const SAMPLE_PRIORS_TABLE = {
     { id: 'audio.master.target-loudness.sum', verifiedInOurStack: false, summaryOf: ['audio.master.target-loudness'] },
   ],
 };
-const SAMPLE_PRIORS_ENTRIES = [{ id: 'camera.lens.base-focal', verifiedInOurStack: true }];
+const SAMPLE_PRIORS_TABLE_EXTRA = {
+  format: 'priors/0.1',
+  entries: [{ id: 'camera.lens.base-focal', verifiedInOurStack: true }],
+};
 
 /* ---------------- 矩阵 ---------------- */
 
@@ -494,7 +497,7 @@ test('两个反向指标：预期失败题；停在复现过超过 14 天的卡�
 test('真实入库数据：仓库里的卡、公开题直接喂进去能出看板（先验表已外迁，用本地的样例表）', () => {
   const cards = jsonFiles(join(REPO, 'beiming/cards'), 'card.json');
   const questions = jsonFiles(join(REPO, 'beiming/bench/questions'));
-  const priors = [SAMPLE_PRIORS_TABLE, SAMPLE_PRIORS_ENTRIES];
+  const priors = [SAMPLE_PRIORS_TABLE, SAMPLE_PRIORS_TABLE_EXTRA];
   const board = buildBoard({ asOf: AS_OF, cards, questions, priors });
   assert.equal(board.integrationProgress.cards.total, cards.length);
   assert.equal(board.matrix.rows.length, questions.length);
