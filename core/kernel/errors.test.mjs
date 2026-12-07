@@ -126,6 +126,9 @@ test('EXP-PR28-R2-P1-1：300 KB 重复鉴权头文本线性耗时，不发生二
     ['authheader 重复', 'authheader'.repeat(30000)],
     ['auth_header_ 重复', 'auth_header_'.repeat(30000)],
     ['authheader 加 300 KB 空格', 'authheader' + ' '.repeat(300000)],
+    ['authheader 加 300 KB 制表符', 'authheader' + '\t'.repeat(300000)],
+    ['authheader 加 300 KB 后缀', 'authheader' + 'a'.repeat(300000)],
+    ['authheader 后缀加空白交替', ('authheader' + 'a'.repeat(20) + ' '.repeat(20)).repeat(6000)],
   ]) {
     const start = Date.now();
     const received = createCoreError({ received: value }).received;
@@ -133,4 +136,20 @@ test('EXP-PR28-R2-P1-1：300 KB 重复鉴权头文本线性耗时，不发生二
     assert.ok(elapsed < 500, `${name}（${value.length} 字符）耗时 ${elapsed}ms，疑似二次回溯`);
     assert.equal(received.length, value.length, `${name} 脱敏后长度不变`);
   }
+});
+
+test('EXP-PR28-P2-1：任意长度空白与键后缀的 authHeader 纯文本在三个出口全部脱敏', () => {
+  for (const [value, leak, expected] of [
+    ['authHeader' + ' '.repeat(17) + ': OPAQUE_17', /OPAQUE_17/, 'authHeader' + ' '.repeat(17) + ': [已脱敏]'],
+    ['authHeader' + '\t'.repeat(17) + '= OPAQUE_TAB17', /OPAQUE_TAB17/, 'authHeader' + '\t'.repeat(17) + '= [已脱敏]'],
+    ['authHeader' + ' \t'.repeat(500) + ': OPAQUE_1000', /OPAQUE_1000/, 'authHeader' + ' \t'.repeat(500) + ': [已脱敏]'],
+    ['authHeader_' + 'x'.repeat(80) + ': OPAQUE_LONG80', /OPAQUE_LONG80/, 'authHeader_' + 'x'.repeat(80) + ': [已脱敏]'],
+    ['authHeader   authHeader: OPAQUE_SECOND', /OPAQUE_SECOND/, 'authHeader   authHeader: [已脱敏]'],
+  ]) {
+    const error = createCoreError({ message: value, received: value });
+    assert.equal(error.received, expected);
+    assert.equal(error.message, expected);
+    assert.doesNotMatch(JSON.stringify(formatErrorEnvelope('run', [{ message: value, received: value }])), leak);
+  }
+  assert.equal(createCoreError({ received: 'authHeader 无分隔符\nauthHeader: OPAQUE\r\n下一行' }).received, 'authHeader 无分隔符\nauthHeader: [已脱敏]\r\n下一行');
 });
