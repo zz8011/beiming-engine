@@ -1,2 +1,0 @@
-- 新增宿主独占进程审计账本（`process-audit/0.1`）并安全接入作业队列、沙箱与看门狗：独立于作业成本账本，逐级防符号链接与 `O_NOFOLLOW` 校验并禁止落入沙箱工作区内，支持同一 `(jobId, attempt)` 多步骤汇总随终态落盘、拉起失败入账及 `ENOSPC` 可重试写盘且在独立 `finally` 块中释放终渲租约。
-- 将防作弊联合核查（`runAntiCheatChecks`：渲染器进程对账与参考图隔离）正式接入考场跑题器（`beiming/bench/runner.mjs`）、离线考场核验（`beiming/bench/exam.mjs`）与套卷调度（`beiming/bench/suite.mjs`），强制绑定 `(jobId, attempt)` 防止跨轮借用，对伪造渲染器元数据与参考包泄露直接判红清零，并补齐各验收门反例与集成回归测试。

@@ -78,7 +78,6 @@
     "imports": [
       "numpy",
       "scipy.signal",
-      "numba",
       "soundfile",
       "soxr",
       "PIL.Image",
@@ -606,16 +605,6 @@
       "readBy": [
         "tools/env/lib/python.mjs"
       ]
-    },
-    {
-      "name": "NUMBA_CACHE_DIR",
-      "group": "Python",
-      "purpose": "numba 编译缓存目录；仓库目录只读时改到可写处",
-      "default": "engine/audio/__pycache__",
-      "readBy": [
-        "tools/env/lib/checks.mjs"
-      ],
-      "external": "numba"
     },
     {
       "name": "BEIMING_SAMPLES",

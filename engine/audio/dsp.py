@@ -14,8 +14,9 @@
   make_ir(...) / reverb(st, ir, ...) / echoes(st, taps, ...)   多频段衰减的脉冲响应、卷积混响、离散回声
   compress(st, ...) / tp_limit(st, ceil_db, ...)   RMS 压缩、过采样检测的前视限制器
 """
+import math
+
 import numpy as np
-import numba
 from scipy.signal import butter, sosfilt, fftconvolve, resample_poly, lfilter
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
 
@@ -178,24 +179,27 @@ def shelf(x, f, g_db, kind='low', s=0.8):
 
 
 # ———— 时变滤波：Cytomic 梯形积分状态变量滤波器，截止频率/Q 逐样本变化 ————
-@numba.njit(cache=True)
+# 纯 Python 逐样本递归（状态依赖上一样本，无法向量化）：运算顺序与逐项 float64 算术和原 numba 版一致，结果逐位相同；
+# 先转成 list 再循环，避开 numpy 标量索引的开销。
 def _svf(x, fc, q, mode, sr):
-    n = x.shape[0]
-    y = np.empty(n)
+    xs, fcs, qs = x.tolist(), fc.tolist(), q.tolist()
+    n = len(xs)
+    y = [0.0] * n
     ic1 = 0.0
     ic2 = 0.0
+    f_hi = 0.45 * sr
     for i in range(n):
-        f = fc[i]
-        if f > 0.45 * sr:
-            f = 0.45 * sr
+        f = fcs[i]
+        if f > f_hi:
+            f = f_hi
         if f < 5.0:
             f = 5.0
-        g = np.tan(np.pi * f / sr)
-        k = 1.0 / q[i]
+        g = math.tan(math.pi * f / sr)
+        k = 1.0 / qs[i]
         a1 = 1.0 / (1.0 + g * (g + k))
         a2 = g * a1
         a3 = g * a2
-        v3 = x[i] - ic2
+        v3 = xs[i] - ic2
         v1 = a1 * ic1 + a2 * v3
         v2 = ic2 + a2 * ic1 + a3 * v3
         ic1 = 2.0 * v1 - ic1
@@ -205,8 +209,8 @@ def _svf(x, fc, q, mode, sr):
         elif mode == 1:
             y[i] = k * v1                  # 带通（中心增益 1）
         else:
-            y[i] = x[i] - k * v1 - v2      # 高通
-    return y
+            y[i] = xs[i] - k * v1 - v2     # 高通
+    return np.asarray(y, dtype=float)
 
 
 def _arr(v, n):
@@ -263,29 +267,29 @@ def decor_pair(make, n, r, corr=0.0):
     return np.stack([k * c + j * a, k * c + j * b], 1)
 
 
-@numba.njit(cache=True)
 def _delay_line(x, delay_samples):
-    """四点三次 Hermite 分数延迟线插值：保高频、无阶跃毛刺。"""
+    """四点三次 Hermite 分数延迟线插值：保高频、无阶跃毛刺。numpy 向量化 gather，逐项运算顺序与原 numba 版一致。"""
     n = x.shape[0]
     y = np.zeros(n)
-    for i in range(n):
-        pos = i - delay_samples[i]
-        if pos < 0.0 or pos >= n - 1:
-            if 0.0 <= pos < n:
-                idx = int(pos)
-                y[i] = x[idx]
-            continue
-        k = int(np.floor(pos))
-        f = pos - k
-        x0 = x[k - 1] if k > 0 else x[0]
+    pos = np.arange(n, dtype=float) - delay_samples
+    # 原分支：pos 在 [0, n) 之外置 0；n-1 ≤ pos < n 时取整落到最后一个样本
+    edge = (pos >= n - 1) & (pos < n)
+    if edge.any():
+        y[edge] = x[n - 1]
+    inner = (pos >= 0.0) & (pos < n - 1)
+    if inner.any():
+        p = pos[inner]
+        k = np.floor(p).astype(np.int64)
+        f = p - k
+        x0 = x[np.maximum(k - 1, 0)]
         x1 = x[k]
-        x2 = x[k + 1] if k + 1 < n else x[n - 1]
-        x3 = x[k + 2] if k + 2 < n else x2
+        x2 = x[np.minimum(k + 1, n - 1)]
+        x3 = x[np.minimum(k + 2, n - 1)]
         c0 = x1
         c1 = 0.5 * (x2 - x0)
         c2 = x0 - 2.5 * x1 + 2.0 * x2 - 0.5 * x3
         c3 = 0.5 * (x3 - x0) + 1.5 * (x1 - x2)
-        y[i] = ((c3 * f + c2) * f + c1) * f + c0
+        y[inner] = ((c3 * f + c2) * f + c1) * f + c0
     return y
 
 
@@ -462,17 +466,16 @@ def echoes(st, taps, seed=5, blur=0.035):
 
 
 # ———— 动态 ————
-@numba.njit(cache=True)
+# 起音/释放系数随比较结果切换，是逐样本递归；纯 Python 循环，float64 算术与原 numba 版逐位相同。
 def _follow(x, att, rel):
-    n = x.shape[0]
-    y = np.empty(n)
+    xs = x.tolist()
+    y = [0.0] * len(xs)
     e = 0.0
-    for i in range(n):
-        v = x[i]
+    for i, v in enumerate(xs):
         c = att if v > e else rel
         e = c * e + (1 - c) * v
         y[i] = e
-    return y
+    return np.asarray(y, dtype=float)
 
 
 def compress(st, thr=-18.0, ratio=2.0, att=0.012, rel=0.18, knee=6.0, makeup=0.0):
@@ -490,17 +493,17 @@ def compress(st, thr=-18.0, ratio=2.0, att=0.012, rel=0.18, knee=6.0, makeup=0.0
     return st * (g[:, None] if st.ndim == 2 else g)
 
 
-@numba.njit(cache=True)
 def _release(g, a):
-    y = np.empty_like(g)
+    gs = g.tolist()
+    y = [0.0] * len(gs)
     v = 1.0
-    for i in range(g.shape[0]):
-        if g[i] < v:
-            v = g[i]
+    for i, gi in enumerate(gs):
+        if gi < v:
+            v = gi
         else:
-            v = a * v + (1 - a) * g[i]
+            v = a * v + (1 - a) * gi
         y[i] = v
-    return y
+    return np.asarray(y, dtype=float)
 
 
 def tp_limit(st, ceil_db=-1.6, look=0.004, rel=0.10, os=4):

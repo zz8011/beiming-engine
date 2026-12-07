@@ -1,1 +1,0 @@
-- 修复 `pages` 工作流把 `actions/upload-pages-artifact` 与 `actions/deploy-pages` 放在同一个 job 里：重跑该 job 会重复上传第二个 `github-pages` 产物，发布因此确定性失败（`Multiple artifacts named "github-pages"`），上传刚结束就发布还会撞上产物列表的最终一致性（`Found 0 artifact(s)`）。现改为标准双 job：`build` 构建 `_site` 并上传，`deploy` 声明 `needs: build`、部署到 `github-pages` 环境并只做发布；单独重跑 `deploy` 不会再上传重复产物。`tests/ci/workflows.test.mjs` 加了对应的回归测试。

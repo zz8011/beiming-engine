@@ -41,7 +41,7 @@ mod unwrap_guard;
 use anyhow::Result;
 use glam::Vec3;
 use std::path::PathBuf;
-use web_time::Instant;
+use std::time::Instant;
 
 /// `presets/` next to (an ancestor of) the executable, else ./presets.
 pub fn default_presets_dir() -> PathBuf {

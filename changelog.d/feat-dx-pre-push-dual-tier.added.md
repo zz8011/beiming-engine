@@ -1,1 +1,0 @@
-- 推送前硬包 `tools/pre-push-check.mjs` 升级为双档门禁：默认快档新增快照级变更日志校验、Python `py_compile` 语法检查与 `env.vars` 环境变量登记检查，并优化多提交合规扫描去重；新增 `--with-affected` 档自动分流运行受影响的纯 Node 轻量测试域（默认预算 60000ms）。

@@ -1,1 +1,0 @@
-- 新增推送前硬包 `npm run check:pre-push`（默认 `--budget-ms 15000`，3000ms 快轨软告警 `slowWarning`；架构守卫、CI 分流单测、暂存区 ∪ 待推送提交合规扫描与待检 `.mjs` 的 eslint、轨道策略校验并行跑，Fail-Closed）与轨道策略 `.orca/track-policy.json`；规范见 `docs/dev-pre-push-and-gpu-smoke.md`。

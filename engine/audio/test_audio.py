@@ -2,7 +2,7 @@
 """engine/audio 的回归测试（只用合成信号和临时文件，不需要采样库）。
 
 用法（仓库根）：python -m unittest engine.audio.test_audio
-需要 numpy / scipy / numba / soundfile / soxr / pillow；用到 ffmpeg 的几条在找不到 ffmpeg 时跳过。
+需要 numpy / scipy / soundfile / soxr；示波图那几条要 pillow；用到 ffmpeg 的几条在找不到 ffmpeg 时跳过。
 """
 import os
 import shutil
@@ -11,10 +11,6 @@ import tempfile
 import unittest
 import warnings
 from unittest import mock
-
-# numba 的 cache=True 会把编译缓存写进 engine/audio/__pycache__：import dsp 之前把缓存目录指到系统临时目录，
-# 与 audio/test_check.py、audio/test_timeline.py 的做法一致
-os.environ.setdefault('NUMBA_CACHE_DIR', os.path.join(tempfile.gettempdir(), 'beiming-numba-cache'))
 
 import numpy as np
 
@@ -274,10 +270,11 @@ class TestScopeFont(unittest.TestCase):
     """R58：没有中文字体、Pillow 又早于 10.1（load_default 不收字号）时不崩；BEIMING_CJK_FONT 能指定字体"""
 
     def test_fallback_without_size_parameter(self):
+        from PIL import ImageFont
         def old_load_default():          # Pillow 10.0.x 的签名
             return 'default-font'
         with mock.patch.object(scope, 'FONT_CANDS', []), mock.patch.dict(os.environ, {'BEIMING_CJK_FONT': ''}), \
-                mock.patch.object(scope.ImageFont, 'load_default', old_load_default), \
+                mock.patch.object(ImageFont, 'load_default', old_load_default), \
                 mock.patch.object(scope, '_WARNED', [1], create=True):
             self.assertEqual(scope.font(24), 'default-font')
 

@@ -1,1 +1,0 @@
-- 将 `routes/directing/EXEMPLARS.md`、`routes/directing/templates/TREATMENT.md`、`routes/directing/templates/STYLE-LOCK.md` 与 `routes/directing/templates/style-lock.json` 中运动模糊、运动基准帧条、节拍轨道与分轨墨线时钟的未实现标记替换为对应卡片链接并注明真实状态，不改能力边界说明与工艺正文，对成片画面与渲染无影响。

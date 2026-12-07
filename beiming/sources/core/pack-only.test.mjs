@@ -138,10 +138,10 @@ test('帧源起常驻进程一律带 --pack-only；packError 把违规的错误�
   assert.match(e.message, /场景包 serve：.*纯数据模式/);
 });
 
-test('特性声明：script-runtime 是默认特性，脚本引擎与 base64 都只挂在它下面；oidn 的两行原样；脚本模块挂在特性门后', () => {
+test('特性声明：默认构建是纯数据（default = []），脚本引擎与 base64 都只挂在可选特性 script-runtime 下；oidn 的两行原样；脚本模块挂在特性门后', () => {
   const cargo = read('path', 'Cargo.toml');
   for (const line of [
-    'default = ["script-runtime"]',
+    'default = []',
     'script-runtime = ["dep:rquickjs", "dep:base64"]',
     'rquickjs = { version = "0.12", optional = true }',
     'base64 = { version = "0.23", optional = true }',

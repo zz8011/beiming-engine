@@ -1,2 +1,0 @@
-- 场景包导出与核心帧源支持原理化 BSDF 的高光等级（Specular IOR Level）、各向异性（Anisotropic 与 Anisotropic Rotation）以及切线（Tangent，含径向 X/Y/Z 三轴切线节点与缺省径向 Z 切线），从 Blender 导出到各向异性 GGX 金属与电介质高光闭包全链路打通，渲染结果与 Cycles 对齐。
-- 仍不支持的切线贴图模式（UV_MAP）、未变形纹理空间不一致的切线导出、以及开启各向异性但未接切线的场景包继续明确报 `contract.unsupported-input`，不静默回退；未开启各向异性的场景编译期去除各向异性分支，渲染结果不变。

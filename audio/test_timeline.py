@@ -36,7 +36,6 @@ def run_mix(edit):
     with open(p, 'w', encoding='utf-8') as fh:
         json.dump(d, fh, ensure_ascii=False, indent=1)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-    env.setdefault('NUMBA_CACHE_DIR', os.path.join(tempfile.gettempdir(), 'beiming-numba-cache'))
     r = subprocess.run([sys.executable, os.path.join(td, 'audio', 'mix.py')], cwd=td, env=env, capture_output=True, text=True)
     return r.returncode, r.stderr, td
 

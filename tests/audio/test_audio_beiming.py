@@ -17,7 +17,7 @@
     接着跑，out/mix.wav 不会在之后被写出；
   · 设了 BEIMING_SAMPLES（固定版本的采样库）时：--score 重渲可复现，重渲当次与之后读缓存的混音逐字节相同。
 门禁需要 ffmpeg（环境变量 FFMPEG / FFPROBE 可指完整路径）；没有时门禁的用例跳过，金标准与配乐缓存的用例照常跑。
-每次构建约 5–10 秒（numba 缓存冷时多十几秒）。
+每次构建约 5–20 秒（纯 Python 包络循环，无 JIT 预热）。
 """
 import json
 import os
@@ -247,16 +247,6 @@ class Interrupt(unittest.TestCase):
     def mixing(self):
         return any('mix.py' in c for c in self.cmdlines())
 
-    def jit_ready(self, cache_dir):
-        """mix.py 的首个 Numba 函数（_svf）已完成首次编译并原子落盘 .nbc 缓存。
-        信号落在顶层 C 扩展导入或 numba/llvmlite 编译期的 ctypes 回调、对象析构中途时，
-        上游会打印与本测试无关的 Traceback（甚至由 ctypes 吞掉 SystemExit）；
-        等独立缓存目录出现 .nbc 后立刻发 Ctrl+C，既避开导入与首次 JIT 初始化窗口，又停在混音主体计算期。"""
-        for _, _, files in os.walk(cache_dir):
-            if any(fn.endswith('.nbc') for fn in files):
-                return True
-        return False
-
     def cmdlines(self):
         keys = {self.td, os.path.realpath(self.td)}
         out = subprocess.run(['ps', '-A', '-o', 'command='], capture_output=True, text=True).stdout
@@ -288,9 +278,9 @@ class Interrupt(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.td, 'out', 'mix.wav')))
 
     def test_ctrl_c_to_callers_group_exits_130_without_traceback(self):
-        cache_dir = os.path.join(self.tmp, 'numba-cache')
-        os.makedirs(cache_dir, exist_ok=True)
-        p = self.start([sys.executable, 'audio/build.py'], lambda: self.mixing() and self.jit_ready(cache_dir), NUMBA_CACHE_DIR=cache_dir)
+        p = self.start([sys.executable, 'audio/build.py'], self.mixing)
+        # 去 numba 后没有 JIT 编译期；等 mix.py 装好信号处理器并进入主体计算（避开顶层 C 扩展导入窗口）再发 Ctrl+C
+        time.sleep(2.0)
         os.killpg(p.pid, signal.SIGINT)   # 终端 Ctrl+C：build.py 与同组的 mix.py 一起收到
         self.assert_clean_exit(p, 130)
         self.log.seek(0)

@@ -1,1 +1,0 @@
-- 修复 `beiming/infer/adapters.test.mjs` 中 `async-media` 取消与墙钟预算测试的定时器及 loopback 竞态（改用首次轮询因果握手与内存级确定性 `fetchImpl` 注入），对生产代码与作品画面无影响。

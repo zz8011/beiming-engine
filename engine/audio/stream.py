@@ -27,7 +27,7 @@
   loudness_to(x, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8, chunk_s=10) → (总增益 dB, 统计)
                                         原地：总增益 + 前视真峰值限制，按"限制后"的实测响度迭代（同 mixing.loudness_to）
   bus_glue_compress(x, *, threshold_db=-18.0, ratio=2.0, attack_ms=25.0, release_ms=160.0, knee_db=6.0, sc_hpf_hz=110.0, makeup_db=0.0, mix=1.0, chunk_s=10.0)
-                                        原地分块 SSL G-Bus 立体声联动软膝总线粘合压缩（跨块保持侧链高通 zi 与 Numba 包络状态，零接缝咔嗒）
+                                        原地分块 SSL G-Bus 立体声联动软膝总线粘合压缩（跨块保持侧链高通 zi 与包络状态，零接缝咔嗒）
   master_chain(x, *, target_lufs=-13.3, max_tp=-1.5, glue=True, glue_ratio=2.0, max_gr_db=3.2, sub_hpf_hz=28.0, mono_bass_hz=100.0, air_db=0.5, chunk_s=10.0)
                                         原地分块四步透明母带链（10 分钟立体声峰值内存 < 1.0 GB，诊断字典与 mixing.master_chain 同构）
   write_wav(path, x, sr=48000, subtype='PCM_24', chunk_s=10)   分块写盘
@@ -36,7 +36,6 @@ import math
 import warnings
 
 import numpy as np
-import numba
 from scipy.signal import butter, lfilter, resample_poly
 from scipy.ndimage import minimum_filter1d, uniform_filter1d
 
@@ -281,17 +280,18 @@ def peak_envelope(x, os=4, chunk_s=10.0):
 
 
 # ———————————————— 母带：分块前视真峰值限制 ————————————————
-@numba.njit(cache=True)
+# 峰值释放平滑是逐样本递归（取小/释放随比较切换）；纯 Python 循环，float64 算术与原 numba 版逐位相同。
 def _release_from(g, a, v0):
-    y = np.empty_like(g)
+    gs = g.tolist()
+    y = [0.0] * len(gs)
     v = v0
-    for i in range(g.shape[0]):
-        if g[i] < v:
-            v = g[i]
+    for i, gi in enumerate(gs):
+        if gi < v:
+            v = gi
         else:
-            v = a * v + (1 - a) * g[i]
+            v = a * v + (1 - a) * gi
         y[i] = v
-    return y, v
+    return np.asarray(y, dtype=float), v
 
 
 def _gains(pk, ceil, pre, look, rel, chunk_s):
@@ -396,32 +396,30 @@ def _shelf_ba(f_hz: float, g_db: float, kind: str = 'low', s: float = 0.8):
     return b / a[0], a / a[0]
 
 
-@numba.njit(cache=True)
 def _det_pow_chunk(sc_sq, a_det, det_state):
+    """4 ms 检测器功率单极点平滑：det ← a_det·det + (1−a_det)·sc_sq，是一阶 IIR，用 lfilter 带初态向量化；
+    逐项乘加与原 numba 循环相同（加法交换律下逐位一致），跨块状态由 zi 延续。"""
     n = sc_sq.shape[0]
-    out = np.empty(n, dtype=np.float64)
-    det = det_state
-    om = 1.0 - a_det
-    for i in range(n):
-        det = a_det * det + om * sc_sq[i]
-        out[i] = det
-    return out, det
+    if n == 0:
+        return np.empty(0, dtype=np.float64), det_state
+    y, _ = lfilter([1.0 - a_det], [1.0, -a_det], sc_sq, zi=[a_det * det_state])
+    return y, float(y[-1])
 
 
-@numba.njit(cache=True)
 def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a_rel, det_state, env_state):
+    """检测器功率用 lfilter 向量化（_det_pow_chunk）；软膝与起音/释放包络随比较切换，是逐样本递归，
+    纯 Python 循环，float64 算术与原 numba 版逐位相同。"""
     n = sc_sq.shape[0]
-    gr_out = np.empty(n, dtype=np.float64)
-    det = det_state
+    det_arr, det = _det_pow_chunk(sc_sq, a_det, det_state)
+    dets = det_arr.tolist()
+    gr_out = [0.0] * n
     env_db = env_state
-    om_det = 1.0 - a_det
     om_att = 1.0 - a_att
     om_rel = 1.0 - a_rel
     half_k = 0.5 * knee_db
     inv_2k = 1.0 / (2.0 * knee_db) if knee_db > 1e-6 else 0.0
     for i in range(n):
-        det = a_det * det + om_det * sc_sq[i]
-        lvl_db = 10.0 * math.log10(det + 1e-24)
+        lvl_db = 10.0 * math.log10(dets[i] + 1e-24)
         over = lvl_db - threshold_db
         if knee_db > 1e-6:
             if over <= -half_k:
@@ -441,20 +439,19 @@ def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a
         if cap_gr > 0.0 and gr_val > cap_gr:
             gr_val = cap_gr
         gr_out[i] = gr_val
-    return gr_out, det, env_db
+    return np.asarray(gr_out, dtype=np.float64), det, env_db
 
 
-@numba.njit(cache=True)
 def _max_gr_from_lvl(lvl_db, threshold_db, slope, knee_db, a_att, a_rel):
-    n = lvl_db.shape[0]
+    lvls = lvl_db.tolist()
     env_db = 0.0
     max_gr = 0.0
     om_att = 1.0 - a_att
     om_rel = 1.0 - a_rel
     half_k = 0.5 * knee_db
     inv_2k = 1.0 / (2.0 * knee_db) if knee_db > 1e-6 else 0.0
-    for i in range(n):
-        over = lvl_db[i] - threshold_db
+    for lvl in lvls:
+        over = lvl - threshold_db
         if knee_db > 1e-6:
             if over <= -half_k:
                 raw = 0.0
@@ -567,7 +564,7 @@ def master_chain(
 ):
     """流式原地四步透明母带链（10 分钟立体声峰值内存 < 1.0 GB，块边界全状态延续零咔嗒）：
     ① 28 Hz 次声波清理 + <100 Hz M/S 侧声道低频收紧（lfilter 跨块传递 zi）；
-    ② 分块 RMS/侧链分位点校准自适应阈值 SSL 总线粘合压缩（Numba @njit 跨块延续 env_db，峰值衰减落在 [1.5, max_gr_db]）；
+    ② 分块 RMS/侧链分位点校准自适应阈值 SSL 总线粘合压缩（纯 Python 包络跨块延续 env_db，峰值衰减落在 [1.5, max_gr_db]）；
     ③ 低频平衡护栏 + 可选 +0.5 dB @ 10 kHz 空气光泽搁架 + 奇次 C² 软膝微瞬态驯服 + 首尾微淡入淡出；
     ④ stream.loudness_to 原地精确响度与真峰值收口。
     返回 (x, diagnostics_dict)（键集合与 mixing.master_chain 完全一致）。"""

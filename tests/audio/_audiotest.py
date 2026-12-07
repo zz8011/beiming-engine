@@ -26,7 +26,6 @@ SKIP = shutil.ignore_patterns('stems', 'check', 'samples', '__pycache__', 'test_
 def env(**extra):
     e = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
     e['PYTHONPATH'] = os.pathsep.join([ROOT] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])
-    e.setdefault('NUMBA_CACHE_DIR', os.path.join(tempfile.gettempdir(), 'beiming-numba-cache'))
     e.update(extra)
     return e
 

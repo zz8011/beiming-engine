@@ -1717,7 +1717,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
     assert.equal(cache.with?.key, venvKey, `${jobName} 缓存键必须含 schema、OS、架构、Python 版本与 requirements.lock 哈希`);
     assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
     assert.match(prepare.run, /\[ "\$VENV_CACHE_HIT" = "true" \]/);
-    assert.match(prepare.run, /\[ -x "\$py" \] && "\$py" -I -c 'import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numba, numpy, PIL, scipy, soundfile, soxr'/, `${jobName} 命中后必须验真解释器与全部核心锁定包`);
+    assert.match(prepare.run, /\[ -x "\$py" \] && "\$py" -I -c 'import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'/, `${jobName} 命中后必须验真解释器与全部核心锁定包`);
     assert.match(prepare.run, /rm -rf "\$venv"[\s\S]*"\$SETUP_PY" -m venv "\$venv"/, `${jobName} 残缺缓存必须清空重建`);
     assert.match(prepare.run, /uv pip install --python "\$py" --require-hashes -r requirements\.lock/);
     assert.match(prepare.run, /"\$py" -m pip install --require-hashes -r requirements\.lock/);
@@ -2436,7 +2436,7 @@ test('conformance-5090.yml：nightly-rebuild 先补齐全量集成测试环境�
   assert.match(prepEnv.run, /^\s*set -euo pipefail\s*$/m, '环境准备步骤必须 set -euo pipefail，缺依赖时直接红灯');
   assert.match(prepEnv.run, /^\s*npm ci\s*$/m, '环境准备步骤需先按 package-lock.json 装 Node 依赖');
   assert.match(prepEnv.run, /node tools\/env\/setup\.mjs --skip-npm --skip-browser --no-hooks/, '需按 requirements.lock 建仓库 .venv');
-  assert.match(prepEnv.run, /--require python:numpy\+scipy\+numba\+soundfile\+soxr\+PIL\+fontTools\+brotli/, 'Python 侧必需模块要作为前置能力，缺了 exit 3');
+  assert.match(prepEnv.run, /--require python:numpy\+scipy\+soundfile\+soxr\+PIL\+fontTools\+brotli/, 'Python 侧必需模块要作为前置能力，缺了 exit 3');
   assert.match(prepEnv.run, /--require ffmpeg/, 'ffmpeg / ffprobe 缺了会让 render / offscreen / film / qa 的用例静默跳过，必须前置拦截');
   assert.match(prepEnv.run, /--require browser/);
   assert.match(prepEnv.run, /--require sh/);

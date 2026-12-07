@@ -37,7 +37,7 @@ test('仓库的 requirements.lock：文件头完整、每个包都固定版本�
     for (const h of p.hashes) assert.match(h, /^[0-9a-f]{64}$/);
   }
   const names = new Set(lock.pins.map(p => p.name));
-  for (const top of ['numpy', 'scipy', 'numba', 'soundfile', 'soxr', 'pillow']) assert.ok(names.has(top), `锁文件缺顶层依赖 ${top}`);
+  for (const top of ['numpy', 'scipy', 'soundfile', 'soxr', 'pillow']) assert.ok(names.has(top), `锁文件缺顶层依赖 ${top}`);
 });
 
 test('三个目标平台的 CPython 3.12 都装同一组包（锁文件是通用锁，不按平台分叉版本）', () => {

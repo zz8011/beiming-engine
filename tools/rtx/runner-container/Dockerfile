@@ -58,7 +58,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # 1. Base utilities, Vulkan/EGL/GLVND runtime, Python 3 (for PTY registration and pure-stdlib tests).
 #    Intentionally omits Blender and mesa-vulkan-drivers (avoiding software Lavapipe ICD).
 #    python3-venv 是必需的：全量集成测试（node tools/run-tests.mjs --json）里的 audio / cli / tools 三组 Python 测试
-#    要 import numpy、scipy、numba、soundfile、soxr、PIL，缺了只会整组报 DEPS_MISSING（exit 3）；npm run setup
+#    要 import numpy、scipy、soundfile、soxr、PIL，缺了只会整组报 DEPS_MISSING（exit 3）；npm run setup
 #    没有 uv 时用 `python3 -m venv` 建仓库 .venv，Ubuntu 的 python3 不带 ensurepip，必须显式装 python3-venv。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \

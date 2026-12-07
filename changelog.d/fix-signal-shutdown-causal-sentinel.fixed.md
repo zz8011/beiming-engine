@@ -1,1 +1,0 @@
-- 修复 `beiming/api/signal-shutdown.test.mjs` 第 11 项在 CI 并发负载下的墙钟假红：改用因果标记 `SYNC_BLOCK_ENDED` 断言 80ms 硬截止早于 700ms 主线程同步阻塞结束强退工作进程（等管道收齐再读 stderr，退出后 5 秒防挂兜底），不放宽超时、不加重试、不跳过；只动测试，对作品画面无影响。

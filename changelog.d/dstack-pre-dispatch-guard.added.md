@@ -1,1 +1,0 @@
-- 为远端算力渲染工具 `tools/dstack-render.mjs` 新增派发前门禁钩子（`--guard` 与 `~/.config/beiming/dstack.json` 的 `guards[host]` / `guard`），门禁返回非零时在任何 `ssh`/`rsync`/`dstack apply` 前中止并返回标准退出码 `5`（`busy.remote-guard`），防止打扰共用 GPU 节点。
