@@ -43,6 +43,21 @@ test('resolveBackendAlias 拒绝非法类型、空白、控制字符、不安全
   }
 });
 
+test('resolveBackendAlias 合法自定义直通 ID 返回对应 canonicalId', () => {
+  assert.equal(resolveBackendAlias('beiming-custom-1'), 'beiming-custom-1');
+  assert.equal(resolveBackendAlias('ext.my-renderer'), 'ext.my-renderer');
+  assert.equal(resolveBackendAlias('ext.my.renderer.sub'), 'ext.my.renderer.sub');
+  assert.equal(createRenderBackend({ id: 'beiming-custom-1' }).canonicalId, 'beiming-custom-1');
+  assert.equal(createRenderBackend({ id: 'ext.my-renderer' }).canonicalId, 'ext.my-renderer');
+});
+
+test('resolveBackendAlias 拒绝空后缀、连续点与非法首尾字符的自定义 ID', () => {
+  const invalid = ['beiming-', 'ext.', 'ext..', 'ext.a..b', 'beiming-.x', 'ext.-a'];
+  for (const input of invalid) {
+    assert.throws(() => resolveBackendAlias(input), (error) => error.code === 'INVALID_VALUE' && error.path === '/id', `input=${input}`);
+  }
+});
+
 test('createRenderBackend 设备类冲突 Fail-Closed 拒收', () => {
   assert.throws(() => createRenderBackend({ id: 'page', deviceClass: 'gpu' }), (error) => error.code === 'INVALID_VALUE' && error.path === '/deviceClass');
   assert.throws(() => createRenderBackend({ id: 'webgpu', deviceClass: 'cpu' }), (error) => error.code === 'INVALID_VALUE' && error.path === '/deviceClass');

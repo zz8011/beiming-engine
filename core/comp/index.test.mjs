@@ -166,6 +166,89 @@ test('createCompositor 复用预乘与编码原语', () => {
   assert.equal(out[0], 188);
 });
 
+test('createCompositor 扁平矩形图层与 rect 元组等价', () => {
+  const compositor = createCompositor({ width: 2, height: 2 });
+  const viaRect = compositor.composite({
+    width: 2,
+    height: 2,
+    background: [0, 0, 0, 1],
+    layers: [{ rgba: [1, 1, 1, 1], rect: [0, 0, 2, 2] }],
+  });
+  const viaFlat = compositor.composite({
+    width: 2,
+    height: 2,
+    background: [0, 0, 0, 1],
+    layers: [{ rgba: [1, 1, 1, 1], x0: 0, y0: 0, x1: 2, y1: 2 }],
+  });
+  assert.deepEqual([...viaFlat], [...viaRect]);
+  assert.deepEqual([...viaFlat.subarray(0, 4)], [255, 255, 255, 255]);
+});
+
+test('createCompositor 扁平矩形与 rect 冲突或缺字段 Fail-Closed', () => {
+  const compositor = createCompositor({ width: 2, height: 2 });
+  assert.throws(
+    () => compositor.composite({
+      width: 2,
+      height: 2,
+      layers: [{ rgba: [1, 1, 1, 1], rect: [0, 0, 2, 2], x0: 0, y0: 0, x1: 2, y1: 1 }],
+    }),
+    (error) => error.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => compositor.composite({ width: 2, height: 2, layers: [{ rgba: [1, 1, 1, 1], x0: 0, y0: 0, x1: 2 }] }),
+    (error) => error.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => compositor.composite({ width: 2, height: 2, layers: [{ rgba: [1, 1, 1, 1] }] }),
+    (error) => error.code === 'INVALID_ARGUMENT',
+  );
+});
+
+test('createCompositor 连续两帧返回独立缓冲且异常帧不污染下一帧', () => {
+  const compositor = createCompositor({ width: 2, height: 2 });
+  const spec = { width: 2, height: 2, background: [0, 0, 0, 1], layers: [{ rgba: [1, 0, 0, 1], rect: [0, 0, 2, 2] }] };
+  const first = compositor.composite(spec);
+  const second = compositor.composite(spec);
+  assert.notEqual(first, second);
+  first.fill(0);
+  assert.deepEqual([...second.subarray(0, 4)], [255, 0, 0, 255]);
+
+  assert.throws(
+    () => compositor.composite({ width: 2, height: 2, layers: [{ rgba: [1, 1, 1, 1], rect: [0, 0, 3, 2] }] }),
+    (error) => error.code === 'INVALID_ARGUMENT',
+  );
+  const after = compositor.composite(spec);
+  assert.deepEqual([...after.subarray(0, 4)], [255, 0, 0, 255]);
+});
+
+test('createCompositor 入参与 compositeBuffers 严格校验', () => {
+  assert.throws(() => createCompositor(null), (error) => error instanceof Error && error.code === 'INVALID_ARGUMENT' && error.path === '/');
+  assert.throws(() => createCompositor([]), (error) => error.code === 'INVALID_ARGUMENT');
+  assert.throws(() => createCompositor({ width: 2, height: 2, simd: 'false' }), (error) => error.code === 'INVALID_ARGUMENT' && error.path === '/simd');
+
+  const compositor = createCompositor({ width: 4, height: 4 });
+  const smallF32 = new Float32Array(16);
+  const fullF32 = new Float32Array(64);
+  const smallU8 = new Uint8Array(16);
+  assert.throws(() => compositor.compositeBuffers(smallF32, fullF32), (error) => error.code === 'INVALID_ARGUMENT' && error.path === '/base');
+  assert.throws(() => compositor.compositeBuffers(fullF32, smallF32), (error) => error.code === 'INVALID_ARGUMENT' && error.path === '/overlay');
+  assert.throws(() => compositor.compositeBuffers(fullF32, fullF32, smallU8), (error) => error.code === 'INVALID_ARGUMENT' && error.path === '/out');
+});
+
+test('createCompositor 图层 alpha 越界与 NaN 分别 Fail-Closed', () => {
+  const compositor = createCompositor({ width: 2, height: 2 });
+  for (const alpha of [-0.5, 2]) {
+    assert.throws(
+      () => compositor.composite({ width: 2, height: 2, layers: [{ rgba: [1, 1, 1, alpha], rect: [0, 0, 2, 2] }] }),
+      (error) => error.code === 'INVALID_ARGUMENT' && error.path === '/layers/0/rgba/3',
+    );
+  }
+  assert.throws(
+    () => compositor.composite({ width: 2, height: 2, layers: [{ rgba: [1, 1, 1, NaN], rect: [0, 0, 2, 2] }] }),
+    (error) => error.code === 'VERIFY_PIXEL_NON_FINITE',
+  );
+});
+
 test('createCompositor 1080p 整帧合成耗时实测', () => {
   const width = 1920;
   const height = 1080;
