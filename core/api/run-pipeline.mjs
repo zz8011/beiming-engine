@@ -4,11 +4,11 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { plainRecord } from '../kernel/errors.mjs';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { createRenderBackendRegistry, validateFramePacket } from '../kernel/spi.mjs';
 import { createSqliteJobStore, createLocalExecutor } from '../jobs/index.mjs';
 import { createLogger } from '../foundation/index.mjs';
-import { envMissing, invalid, newRunId, notFound, validateRunId } from './errors-helper.mjs';
+import { attachEnvelope, envMissing, invalid, newRunId, notFound, validateRunId } from './errors-helper.mjs';
 import { pixelHash, spatialMeta, wavInfo } from './media-inspect.mjs';
 import { resolveSandboxPath } from './transport.mjs';
 
@@ -136,6 +136,7 @@ export async function loadDeclaredTracks(plan, opts) {
  * - 多镜头跨 deviceClass（如 cpu -> gpu -> cpu）乱序到达时，缓存提前帧并在 nextExpectedFrame 齐备后按序投递；
  * - 投递后立即释放像素引用，仅在 preview 或 keepPixels=true 时保留像素数组；
  * - LocalExecutor 使用独立临时目录作为内部兜底，绝不在 process.cwd() 创建 ./runs/。
+ * - 支持通过 opts.executor 或 opts.createExecutor 注入外部（异构集群）执行器；外部执行器直接带回的帧与 renderFrame 帧走同一入队/有序投递路径。
  */
 export async function captureRun(plan, opts, { selected = null, keepPixels = false, onOrderedPacket = null } = {}) {
   const registry = registryFor(opts);
@@ -151,6 +152,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   const sourceShots = new Map();
   let nextIdx = 0;
   let deliveryChain = Promise.resolve();
+  let closed = false;
 
   let shots = plan.shots;
   if (selected) {
@@ -163,6 +165,38 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   }
 
   const sessions = new Map();
+
+  // 单帧入队 + 按序刷新投递链：renderFrame 与外部执行器直返帧共用同一路径。
+  const enqueuePacket = (packet) => {
+    if (closed) return;
+    const meta = spatialMeta(packet);
+    const sha256 = pixelHash(packet);
+    const ownedPixels = cloneTypedPixels(packet.pixels);
+    const ownedPacket = { ...packet, pixels: ownedPixels };
+    summaries.set(packet.frame, keepPixels
+      ? { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
+      : { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, sha256, meta });
+    pending.set(packet.frame, ownedPacket);
+    deliveryChain = deliveryChain.then(async () => {
+      if (closed) return;
+      while (!closed && nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
+        opts.signal?.throwIfAborted();
+        const targetFrame = expectedFrames[nextIdx++];
+        const ready = pending.get(targetFrame);
+        pending.delete(targetFrame);
+        if (onOrderedPacket) await onOrderedPacket(ready, { plan, frame: targetFrame });
+        if (closed) {
+          ready.pixels = null;
+          return;
+        }
+        opts.signal?.throwIfAborted();
+        if (opts.onPacket) await opts.onPacket(ready, { plan, frame: targetFrame });
+        ready.pixels = null;
+      }
+    });
+    return deliveryChain;
+  };
+
   const backends = {
     get(backendId) {
       if (!sessions.has(backendId)) {
@@ -191,26 +225,11 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
                 renderFrame: {
                   enumerable: true,
                   async value(frame, frameOpts) {
-                    const packet = validateFramePacket(await session.renderFrame(frame, frameOpts));
-                    const meta = spatialMeta(packet);
-                    const sha256 = pixelHash(packet);
-                    const ownedPixels = cloneTypedPixels(packet.pixels);
-                    const ownedPacket = { ...packet, pixels: ownedPixels };
-                    summaries.set(packet.frame, keepPixels
-                      ? { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
-                      : { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, sha256, meta });
-                    pending.set(packet.frame, ownedPacket);
-                    deliveryChain = deliveryChain.then(async () => {
-                      while (nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
-                        const targetFrame = expectedFrames[nextIdx++];
-                        const ready = pending.get(targetFrame);
-                        pending.delete(targetFrame);
-                        if (onOrderedPacket) await onOrderedPacket(ready, { plan, frame: targetFrame });
-                        if (opts.onPacket) await opts.onPacket(ready, { plan, frame: targetFrame });
-                        ready.pixels = null;
-                      }
-                    });
-                    await deliveryChain;
+                    if (closed) return null;
+                    const raw = await session.renderFrame(frame, frameOpts);
+                    if (closed) return null;
+                    const packet = validateFramePacket(raw);
+                    await enqueuePacket(packet);
                     return packet;
                   },
                 },
@@ -230,19 +249,80 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
 
   const execScratch = path.join(os.tmpdir(), `bm-exec-${id}-${randomBytes(4).toString('hex')}`);
   try {
-    const executor = createLocalExecutor({
-      backends,
-      jobStore: store,
-      concurrency: 1,
-      envSnapshot: opts.envSnapshot ?? {},
-      logger,
-    });
-    const job = await executor.execute({ ...plan, shots }, { outDir: execScratch, jobId: id, signal: opts.signal });
+    // 外部执行器注入：executor 与 createExecutor 互斥；结果必须是带 execute 方法的非空对象（Fail-Closed）。
+    if (opts.executor !== undefined && opts.createExecutor !== undefined) {
+      throw invalid('executor 与 createExecutor 不能同时传入', '/options/executor', { executor: typeof opts.executor, createExecutor: typeof opts.createExecutor });
+    }
+    let executor;
+    if (opts.createExecutor !== undefined) {
+      if (typeof opts.createExecutor !== 'function') {
+        throw invalid('createExecutor 必须是函数', '/options/createExecutor', typeof opts.createExecutor);
+      }
+      executor = await opts.createExecutor({ backends, jobStore: store, concurrency: 1, envSnapshot: opts.envSnapshot ?? {}, logger });
+    } else if (opts.executor !== undefined) {
+      executor = opts.executor;
+    } else {
+      executor = createLocalExecutor({
+        backends,
+        jobStore: store,
+        concurrency: 1,
+        envSnapshot: opts.envSnapshot ?? {},
+        logger,
+      });
+    }
+    if (!executor || typeof executor !== 'object' || typeof executor.execute !== 'function') {
+      throw invalid('executor 必须是非空对象且具备可调用的 execute 方法', '/options/executor', executor === null ? null : typeof executor);
+    }
+    const job = await executor.execute({ ...plan, shots }, { outDir: execScratch, jobId: id, signal: opts.signal, backends });
+    opts.signal?.throwIfAborted();
+    // 方式 B：外部执行器（如远程集群）自己调度 worker 并把未经过 renderFrame 的帧直接带回 job.frames / job.packets。
+    // 非对象条目（如 LocalExecutor 的帧号数组）与已进入 summaries 的帧一律跳过，其余按 expectedFrames 顺序走同一入队/投递路径。
+    const returned = new Map();
+    for (const list of [job?.frames, job?.packets]) {
+      if (!Array.isArray(list)) continue;
+      for (const entry of list) {
+        if (entry === null || typeof entry !== 'object') continue;
+        if (summaries.has(entry.frame)) continue;
+        returned.set(entry.frame, entry);
+      }
+    }
+    // 先校验全部由外部执行器带回的 packet，确认无非法帧后再按 expectedFrames 顺序入队；
+    // 避免中途某帧校验失败时已把前面的帧写进投递链造成部分落盘。
+    const toEnqueue = [];
+    for (const frameNum of expectedFrames) {
+      if (summaries.has(frameNum)) continue;
+      const entry = returned.get(frameNum);
+      if (entry === undefined) continue;
+      toEnqueue.push(validateFramePacket(entry));
+    }
+    for (const packet of toEnqueue) {
+      opts.signal?.throwIfAborted();
+      await enqueuePacket(packet);
+    }
     await deliveryChain;
+    opts.signal?.throwIfAborted();
+    // 投递链排空后核对 expectedFrames 完整性，残缺或空帧集一律抛 VERIFY_INCOMPLETE_FRAMES 拒收。
+    if (nextIdx !== expectedFrames.length || summaries.size !== expectedFrames.length) {
+      const missing = expectedFrames.filter((frameNum) => !summaries.has(frameNum));
+      throw attachEnvelope(new CoreError({
+        code: 'VERIFY_INCOMPLETE_FRAMES',
+        path: '/frames',
+        expected: expectedFrames.length,
+        received: summaries.size,
+        message: `执行器返回的帧集不完整：期望 ${expectedFrames.length} 帧，实际 ${summaries.size} 帧，缺失 [${missing.join(', ')}]`,
+      }));
+    }
     const frames = expectedFrames.map((frameNum) => summaries.get(frameNum)).filter(Boolean);
     return { id, job, frames };
   } finally {
+    closed = true;
     pending.clear();
+    // 先置关闭标记并循环排空在途投递链，再交由上层执行 sink.abort()，杜绝失败后的残档与回调。
+    let drained = null;
+    while (drained !== deliveryChain) {
+      drained = deliveryChain;
+      await drained.catch(() => {});
+    }
     if (ownStore) await store.close();
     try {
       await fs.rm(execScratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });

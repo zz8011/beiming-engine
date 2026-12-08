@@ -825,3 +825,370 @@ test('R4 P2-1 diff 检测 sampleRate 差异 + P3-1 .mov/.m4v faststart + P3-3 be
     assert.ok(res.inspection.specs.boxes.includes('ftyp'));
   }
 });
+
+// ── Line B0：core/api 可插拔 executor / createExecutor 注入 ──
+function extPacket(frame, w, h) {
+  const pixels = new Uint8Array(w * h * 4);
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = (40 + frame * 15) & 0xff;
+    pixels[i + 1] = 120;
+    pixels[i + 2] = 200;
+    pixels[i + 3] = 255;
+  }
+  return { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels };
+}
+
+function extSha(frame, w, h) {
+  return createHash('sha256').update(extPacket(frame, w, h).pixels).digest('hex');
+}
+
+test('B0-1 注入异构 gpu+cpu 外部 executor：乱序到帧仍按 0,1,2,3 有序投递且 sha256 正确', async () => {
+  const gpuBe = makeSolidBackend('gpu_ext', 'gpu');
+  const cpuBe = makeSolidBackend('cpu_ext', 'cpu');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [gpuBe, cpuBe] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 4 },
+    shots: [
+      { id: 's0', in: 0, out: 2, backend: 'gpu_ext', module: 'm0.mjs', colorRef: 'srgb' },
+      { id: 's1', in: 2, out: 4, backend: 'cpu_ext', module: 'm1.mjs', colorRef: 'srgb' },
+    ],
+  });
+  const seenExecOpts = [];
+  const executor = {
+    async execute(plan, execOpts) {
+      seenExecOpts.push(execOpts);
+      // 方式 A：经注入的 backends 渲染，乱序先出帧 2 再出帧 0（cpu 与 gpu 混合完成）
+      for (const frame of [2, 0]) {
+        const shot = plan.shots.find((s) => frame >= s.in && frame < s.out);
+        const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: plan.output });
+        await session.renderFrame(frame);
+        await session.close();
+      }
+      // 方式 B：远端 worker 自己从 CAS 拉回字节，未过 renderFrame 的帧 3、1 直接带回
+      const [w, h] = plan.output.size;
+      return { mode: 'remote-cluster', frames: [extPacket(3, w, h), extPacket(1, w, h)] };
+    },
+  };
+  const delivered = [];
+  const rendered = await render(spec, {
+    backendRegistry: reg,
+    keepFrames: true,
+    executor,
+    onPacket: (pkt) => delivered.push({ frame: pkt.frame, sha256: createHash('sha256').update(pkt.pixels).digest('hex') }),
+  });
+  assert.deepEqual(delivered.map((d) => d.frame), [0, 1, 2, 3]);
+  assert.deepEqual(rendered.frames.map((f) => f.frame), [0, 1, 2, 3]);
+  for (const f of rendered.frames) {
+    assert.equal(f.sha256, extSha(f.frame, 16, 16), `帧 ${f.frame} 的 sha256 不符`);
+    assert.equal(createHash('sha256').update(f.pixels).digest('hex'), f.sha256);
+  }
+  assert.deepEqual(delivered.map((d) => d.sha256), rendered.frames.map((f) => f.sha256));
+  assert.equal(seenExecOpts.length, 1);
+  assert.equal(typeof seenExecOpts[0].backends?.get, 'function');
+  assert.equal(typeof seenExecOpts[0].outDir, 'string');
+  assert.equal(typeof seenExecOpts[0].jobId, 'string');
+});
+
+test('B0-2 createExecutor 工厂收到 { backends, jobStore, concurrency, envSnapshot, logger } 并跑通 render()/preview()', async () => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({ output: { size: [16, 16], fps: '24/1', frames: 8 } });
+  const ctxs = [];
+  const createExecutor = (ctx) => {
+    ctxs.push(ctx);
+    return {
+      async execute(plan) {
+        const [w, h] = plan.output.size;
+        const frames = plan.shots.flatMap((s) => Array.from({ length: s.out - s.in }, (_, i) => extPacket(s.in + i, w, h)));
+        return { mode: 'factory', frames };
+      },
+    };
+  };
+  const rendered = await render(spec, { backendRegistry: reg, keepFrames: true, createExecutor });
+  assert.deepEqual(rendered.frames.map((f) => f.frame), [0, 1, 2, 3, 4, 5, 6, 7]);
+  for (const f of rendered.frames) assert.equal(f.sha256, extSha(f.frame, 16, 16));
+  assert.equal(ctxs.length, 1);
+  const ctx = ctxs[0];
+  assert.equal(typeof ctx.backends?.get, 'function');
+  assert.ok(ctx.jobStore, 'createExecutor 必须收到 jobStore');
+  assert.equal(ctx.concurrency, 1);
+  assert.deepEqual(ctx.envSnapshot, {});
+  assert.equal(typeof ctx.logger?.error, 'function');
+
+  const prev = await preview(spec, { frames: 2, scale: 0.5, backendRegistry: reg, createExecutor });
+  assert.deepEqual(prev.frames.map((f) => f.frame), [0, 7]);
+  for (const f of prev.frames) {
+    assert.equal(f.sha256, extSha(f.frame, 8, 8));
+    assert.equal(createHash('sha256').update(f.pixels).digest('hex'), f.sha256);
+  }
+  assert.equal(ctxs.length, 2);
+  assert.equal(ctxs[1].concurrency, 1);
+});
+
+test('B0-3 Fail-Closed：executor 与 createExecutor 同时传入 / 无 execute / 工厂返回无效对象 均抛 INVALID_ARGUMENT', async () => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec();
+  const validExecutor = { async execute() { return { frames: [] }; } };
+  const cases = [
+    { name: '同时传入 executor 与 createExecutor', opts: { executor: validExecutor, createExecutor: () => validExecutor }, path: '/options/executor' },
+    { name: 'executor 缺 execute 方法', opts: { executor: { run() {} } }, path: '/options/executor' },
+    { name: 'executor 不是对象', opts: { executor: 'nope' }, path: '/options/executor' },
+    { name: 'createExecutor 返回无效对象', opts: { createExecutor: () => ({}) }, path: '/options/executor' },
+    { name: 'createExecutor 不是函数', opts: { createExecutor: 'nope' }, path: '/options/createExecutor' },
+  ];
+  for (const c of cases) {
+    await assert.rejects(
+      () => render(spec, { backendRegistry: reg, ...c.opts }),
+      (err) => {
+        assert.equal(err.code, 'INVALID_ARGUMENT', `${c.name}: ${err.message}`);
+        assert.equal(err.path, c.path, `${c.name}: ${err.message}`);
+        return true;
+      },
+    );
+  }
+});
+
+// ── 外部执行器不变量：完整帧集校验、并发失败关闭门控与取消信号 ──
+test('R1-P1-1a 方式 B 缺帧 render 拒收 VERIFY_INCOMPLETE_FRAMES 且输出目录零产物残留', async (t) => {
+  const dir = await tmp(t, 'bm-r1-p1-1a-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 3 },
+    shots: [{ id: 's0', in: 0, out: 3, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  // 3 帧计划只带回帧 0 与 2，缺失帧 1。
+  const executor = {
+    async execute(plan) {
+      const [w, h] = plan.output.size;
+      return { mode: 'partial', frames: [extPacket(0, w, h), extPacket(2, w, h)] };
+    },
+  };
+  await assert.rejects(
+    () => render(spec, { backendRegistry: reg, executor, out: path.join(dir, 'partial.raw') }),
+    (err) => {
+      assert.equal(err.code, 'VERIFY_INCOMPLETE_FRAMES', err.message);
+      assert.equal(err.path, '/frames');
+      assert.equal(err.httpStatus, 422);
+      assert.equal(err.exitCode, 4);
+      return true;
+    },
+  );
+  assert.deepEqual(await fs.readdir(dir), [], '残缺帧集不得落盘任何产物或 .tmp');
+});
+
+test('R1-P1-1b 方式 B 空帧 preview 拒收 VERIFY_INCOMPLETE_FRAMES', async () => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = { async execute() { return { frames: [] }; } };
+  await assert.rejects(
+    () => preview(spec, { backendRegistry: reg, executor }),
+    (err) => {
+      assert.equal(err.code, 'VERIFY_INCOMPLETE_FRAMES', err.message);
+      assert.equal(err.path, '/frames');
+      assert.equal(err.httpStatus, 422);
+      assert.equal(err.exitCode, 4);
+      return true;
+    },
+  );
+});
+
+test('R1-P1-2 方式 A 并发 renderFrame 失败时排空投递链，收敛后零 .tmp 残留', async (t) => {
+  const dir = await tmp(t, 'bm-r1-p1-2-');
+  const failingBackend = validateRenderBackend({
+    id: 'page',
+    deviceClass: 'cpu',
+    async open(shot) {
+      const w = shot.output.size[0], h = shot.output.size[1];
+      return {
+        async renderFrame(frame) {
+          if (frame === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 8));
+            throw new Error('fixture frame 1 failed');
+          }
+          const pixels = new Uint8Array(w * h * 4).fill(80);
+          return { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels };
+        },
+        async close() {},
+      };
+    },
+  });
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [failingBackend] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan, execOpts) {
+      const shot = plan.shots.find((s) => 0 >= s.in && 0 < s.out);
+      const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: plan.output });
+      try {
+        // 帧 0 的投递链在 muxFn 里慢 25–40 ms，帧 1 在 5–10 ms 主动抛错：
+        // 失败时帧 0 尚未落盘，sink.abort() 与其 writePacket 构成竞态。
+        await Promise.all([session.renderFrame(0), session.renderFrame(1)]);
+      } finally {
+        await session.close();
+      }
+    },
+  };
+  let frame0Started = false;
+  let frame0Settled = false;
+  const slowMuxFn = async (packet) => {
+    if (packet.frame === 0) {
+      frame0Started = true;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      frame0Settled = true;
+    }
+    return packet.pixels;
+  };
+  await assert.rejects(
+    () => render(spec, { backendRegistry: reg, executor, out: path.join(dir, 'concurrent.raw'), muxFn: slowMuxFn }),
+    (err) => {
+      assert.equal(err.code, 'INTERNAL_BUG', err.message);
+      return true;
+    },
+  );
+  // 收敛等待：让任何脱离 captureRun 的在途投递彻底落定后再数残留。
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(frame0Started, true, '测试前提：失败时帧 0 的投递链确实已在途');
+  assert.equal(frame0Settled, true, '测试前提：帧 0 的投递链必须最终落定');
+  const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
+  assert.equal(leftovers.length, 0, `失败收敛后不得残留 .tmp：${leftovers.join(', ')}`);
+});
+
+test('外部执行器方式 A 反向时序并发失败：先败触发 abort 后延迟帧不回调 onPacket 且零 .tmp/句柄残留', async (t) => {
+  const dir = await tmp(t, 'bm-reverse-concurrent-');
+  let frame0Resolved = false;
+  const reverseFailingBackend = validateRenderBackend({
+    id: 'page',
+    deviceClass: 'cpu',
+    async open(shot) {
+      const w = shot.output.size[0], h = shot.output.size[1];
+      return {
+        async renderFrame(frame) {
+          if (frame === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            throw new Error('fixture frame 1 failed early');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          frame0Resolved = true;
+          return extPacket(frame, w, h);
+        },
+        async close() {},
+      };
+    },
+  });
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [reverseFailingBackend] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan, execOpts) {
+      const shot = plan.shots[0];
+      const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: plan.output });
+      try {
+        await Promise.all([session.renderFrame(0), session.renderFrame(1)]);
+      } finally {
+        await session.close();
+      }
+    },
+  };
+  let rejected = false;
+  let onPacketAfterReject = 0;
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      out: path.join(dir, 'reverse-concurrent.raw'),
+      onPacket: () => {
+        if (rejected) onPacketAfterReject += 1;
+      },
+    }),
+    (err) => {
+      assert.equal(err.code, 'INTERNAL_BUG', err.message);
+      return true;
+    },
+  );
+  rejected = true;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(frame0Resolved, true, '测试前提：延迟的帧 0 必须在 render() reject 后的等待窗口内完成');
+  assert.equal(onPacketAfterReject, 0, 'render() reject 之后不得再回调 opts.onPacket');
+  const entries = await fs.readdir(dir);
+  const leftovers = entries.filter((name) => name.endsWith('.tmp'));
+  assert.equal(leftovers.length, 0, `失败收敛后不得残留 .tmp：${leftovers.join(', ')}`);
+  assert.deepEqual(entries, [], `失败收敛后输出目录不得出现新文件或未关闭句柄产物：${entries.join(', ')}`);
+
+  // 纵深防御：createOutputSink 在 abort() 之后收到 writePacket 亦不得建档或泄漏句柄。
+  const sinkDir = await tmp(t, 'bm-sink-closed-');
+  const sink = createOutputSink(compile(spec, { backendRegistry: reg }).plan, {
+    out: path.join(sinkDir, 'aborted.raw'),
+  });
+  await sink.abort(new Error('aborted'));
+  await sink.writePacket(extPacket(0, 16, 16), {});
+  assert.deepEqual(await fs.readdir(sinkDir), [], 'sink.abort() 后再调用 writePacket 不得新建任何临时文件');
+});
+
+test('外部执行器方式 B 取消信号：onPacket(0) 触发 abort 立即中断交付后续帧并抛 ABORTED', async (t) => {
+  const dir = await tmp(t, 'bm-mode-b-abort-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan) {
+      const [w, h] = plan.output.size;
+      return { mode: 'remote-batch', frames: [extPacket(0, w, h), extPacket(1, w, h)] };
+    },
+  };
+  const ac = new AbortController();
+  const delivered = [];
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      signal: ac.signal,
+      out: path.join(dir, 'aborted-2f.raw'),
+      onPacket: (pkt) => {
+        delivered.push(pkt.frame);
+        if (pkt.frame === 0) ac.abort(new Error('cancel'));
+      },
+    }),
+    (err) => {
+      assert.equal(err.code, 'ABORTED', err.message);
+      assert.equal(err.httpStatus, 499);
+      assert.equal(err.exitCode, 130);
+      return true;
+    },
+  );
+  assert.deepEqual(delivered, [0], 'onPacket(0) 中止后不得继续交付帧 1');
+  assert.deepEqual(await fs.readdir(dir), [], '中止后不得残留任何输出或 .tmp 文件');
+
+  // 单帧末帧在 onPacket(0) 触发取消亦须在返回前抛 ABORTED，不可返回 ok: true。
+  const spec1 = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 1 },
+    shots: [{ id: 's0', in: 0, out: 1, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const ac1 = new AbortController();
+  const delivered1 = [];
+  await assert.rejects(
+    () => render(spec1, {
+      backendRegistry: reg,
+      executor: {
+        async execute(plan) {
+          const [w, h] = plan.output.size;
+          return { mode: 'remote-batch', frames: [extPacket(0, w, h)] };
+        },
+      },
+      signal: ac1.signal,
+      onPacket: (pkt) => {
+        delivered1.push(pkt.frame);
+        ac1.abort(new Error('cancel-last'));
+      },
+    }),
+    (err) => err.code === 'ABORTED',
+  );
+  assert.deepEqual(delivered1, [0]);
+});
