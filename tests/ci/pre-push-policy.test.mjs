@@ -164,7 +164,7 @@ test('pushBase 支持 GITHUB_BASE_REF：无 @{u} 时优先采用合规的 origin
     assert.deepEqual(f.pushed, ['pr-change.mjs']);
 
     // 非法 GITHUB_BASE_REF 安全拒绝并退回 refs/remotes/origin/main
-    for (const bad of ['../main', '-flag', 'a b', 'x//y', 'a.lock', '/exp/arch-refactor', 'exp/arch-refactor/', 'exp/\nmain', 'exp/\rmain', 'exp/\tmain', 'a.lock/b', 'a/.hidden', 'a.', '']) {
+    for (const bad of ['../main', '-flag', 'a b', 'x//y', 'a.lock', '/exp/arch-refactor', 'exp/arch-refactor/', 'exp/\nmain', 'exp/\rmain', 'exp/\tmain', 'a.lock/b', 'a/.hidden', 'a.', '', 'exp/arch-refactor~1', 'exp/arch-refactor^{commit}']) {
       assert.deepEqual(
         pushBase(root, { ...process.env, GITHUB_BASE_REF: bad }),
         { ref: 'refs/remotes/origin/main', sha: mainSha },
@@ -1089,4 +1089,59 @@ test('coreSplitSymlinks：crate 目录未被跟踪时返回空清单；git 读�
   const bad = coreSplitSymlinks(plain);
   assert.equal(bad.ok, false, '读不到 git 清单时必须 Fail-Closed');
   assert.match(bad.error ?? '', /读不到暂存区/);
+});
+
+test('coreSplitSymlinks：hasHead 仅在 status===1 且无信号/错误时按无 HEAD 放行，非 0 非 1 退出码、信号中断或进程错误一律 Fail-Closed', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-head-fail-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(git('init', '-q').status, 0);
+  const crate = path.join(root, 'beiming', 'sources', 'core', 'path', 'src');
+  fs.mkdirSync(crate, { recursive: true });
+  fs.writeFileSync(path.join(crate, 'lib.rs'), 'pub fn ok() {}\n');
+  assert.equal(git('add', '--', 'beiming/sources/core/path/src/lib.rs').status, 0);
+
+  // 1) 无 HEAD（未提交的全新仓库，真实 git rev-parse 退出码 1、无信号无错误）：正常放行
+  const revCheck = git('rev-parse', '--verify', '--quiet', 'HEAD');
+  assert.equal(revCheck.status, 1);
+  assert.equal(revCheck.signal, null);
+  assert.equal(revCheck.error, undefined);
+  const unborn = coreSplitSymlinks(root);
+  assert.deepEqual([unborn.ok, unborn.links, unborn.error], [true, [], null], 'status===1 且无信号/错误时应按无 HEAD 放行');
+
+  const withHeadStub = (headResult) => (cmd, args, opts) => (
+    args[0] === 'rev-parse' ? headResult : spawnSync(cmd, args, opts)
+  );
+
+  // 2) 非 0 非 1 退出码（真实子进程退出 128 与退出 2）：必须 Fail-Closed，绝不静默跳过 HEAD 符号链接扫描
+  const exit128 = spawnSync(process.execPath, ['-e', 'process.stderr.write("fatal: corrupted head\\n"); process.exit(128)'], { windowsHide: true });
+  assert.equal(exit128.status, 128);
+  assert.equal(exit128.signal, null);
+  assert.equal(exit128.error, undefined);
+  const r128 = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub(exit128) });
+  assert.equal(r128.ok, false, 'hasHead 退出码 128 必须 Fail-Closed');
+  assert.match(r128.error ?? '', /退出码 128/);
+  assert.match(r128.error ?? '', /fatal: corrupted head/);
+
+  const r2 = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 2, signal: null, error: undefined, stderr: Buffer.alloc(0) }) });
+  assert.equal(r2.ok, false, 'hasHead 退出码 2 必须 Fail-Closed');
+  assert.match(r2.error ?? '', /退出码 2/);
+
+  // 3) 信号中断（POSIX 下真实子进程被 SIGTERM 终止；以及 status===1 但带信号）：一律 Fail-Closed
+  const sigRes = process.platform === 'win32'
+    ? { status: null, signal: 'SIGTERM', error: undefined, stderr: Buffer.alloc(0) }
+    : spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], { windowsHide: true });
+  assert.equal(sigRes.signal, 'SIGTERM');
+  const rSig = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub(sigRes) });
+  assert.equal(rSig.ok, false, 'hasHead 被信号中断时必须 Fail-Closed');
+  assert.match(rSig.error ?? '', /SIGTERM/);
+
+  const rStatus1WithSig = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 1, signal: 'SIGTERM', error: undefined, stderr: Buffer.alloc(0) }) });
+  assert.equal(rStatus1WithSig.ok, false, '即使 status===1 但携带 signal 也必须 Fail-Closed');
+  assert.match(rStatus1WithSig.error ?? '', /SIGTERM/);
+
+  // 4) 进程错误（即使 status===1）：必须 Fail-Closed
+  const rErr = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 1, signal: null, error: new Error('spawnSync git ETIMEDOUT'), stderr: Buffer.alloc(0) }) });
+  assert.equal(rErr.ok, false, 'hasHead 出现进程错误时必须 Fail-Closed');
+  assert.match(rErr.error ?? '', /ETIMEDOUT/);
 });

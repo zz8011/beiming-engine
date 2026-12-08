@@ -101,8 +101,8 @@ const affectedPassed = (c, out = '') => ciPassed(c) && !/\d+\s*组因环境跳�
 // ───────────────────────── 待检文件：暂存区 ∪ 待推送提交 ─────────────────────────
 
 // 一条只读 git 查询，输出按 \0 切成文件名（-z：中文、空格文件名不被转义或拆开）。git 失败时 ok=false 并带原因，由调用方 Fail-Closed。
-export function gitFiles(args, { cwd = REPO } = {}) {
-  const r = spawnSync('git', args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+export function gitFiles(args, { cwd = REPO, spawnGit = spawnSync } = {}) {
+  const r = spawnGit('git', args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   if (r.error) return { ok: false, files: [], error: r.error.code === 'ENOENT' ? '找不到 git 命令' : `git ${args[0]} 没跑完：${r.error.message}` };
   if (r.status !== 0) return { ok: false, files: [], error: `git ${args.join(' ')} 退出码 ${r.status}：${(r.stderr?.toString() ?? '').trim().split('\n').pop() ?? ''}` };
   return { ok: true, files: r.stdout.toString('utf8').split('\0').filter(Boolean), error: null };
@@ -654,23 +654,30 @@ export function resolveAffectedDomains(files) {
  * 快照物化（git cat-file --batch）会把符号链接 blob 写成普通文件，链接目标一旦指向 crate 外，
  * checkPathDeps 的 realpath 判定就退化成纯词法放行，所以这里必须 Fail-Closed 拒收，而不是只靠词法校验。
  */
-export function coreSplitSymlinks(root, dir = CORE_SPLIT_DIR) {
+export function coreSplitSymlinks(root, dir = CORE_SPLIT_DIR, { spawnGit = spawnSync } = {}) {
   const parse = (entries) => entries.flatMap((entry) => {
     const tab = entry.indexOf('\t');
     if (tab < 0) return [];
     const mode = entry.slice(0, tab).split(' ')[0];
     return mode === '120000' ? [entry.slice(tab + 1)] : [];
   });
-  const cached = gitFiles(['ls-files', '-s', '-z', '--cached', '--', dir], { cwd: root });
+  const cached = gitFiles(['ls-files', '-s', '-z', '--cached', '--', dir], { cwd: root, spawnGit });
   if (!cached.ok) return { ok: false, links: [], error: `读不到暂存区 ${dir} 的模式清单：${cached.error}` };
   const links = parse(cached.files);
-  const hasHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: root, timeout: GIT_TIMEOUT_MS, windowsHide: true });
+  const hasHead = spawnGit('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: root, timeout: GIT_TIMEOUT_MS, windowsHide: true });
   if (hasHead.error) return { ok: false, links, error: `校验 HEAD 失败：${hasHead.error.message}` };
-  if (hasHead.status === 0) {
-    const head = gitFiles(['ls-tree', '-r', '-z', 'HEAD', '--', dir], { cwd: root });
-    if (!head.ok) return { ok: false, links, error: `读不到 HEAD ${dir} 的模式清单：${head.error}` };
-    for (const link of parse(head.files)) if (!links.includes(link)) links.push(link);
+  if (hasHead.signal) {
+    const detail = (hasHead.stderr?.toString() ?? '').trim();
+    return { ok: false, links, error: `校验 HEAD 失败（信号 ${hasHead.signal}）${detail ? `：${detail}` : ''}` };
   }
+  if (hasHead.status !== 0) {
+    if (hasHead.status === 1) return { ok: true, links, error: null };
+    const detail = (hasHead.stderr?.toString() ?? '').trim();
+    return { ok: false, links, error: `校验 HEAD 失败（退出码 ${hasHead.status}）${detail ? `：${detail}` : ''}` };
+  }
+  const head = gitFiles(['ls-tree', '-r', '-z', 'HEAD', '--', dir], { cwd: root, spawnGit });
+  if (!head.ok) return { ok: false, links, error: `读不到 HEAD ${dir} 的模式清单：${head.error}` };
+  for (const link of parse(head.files)) if (!links.includes(link)) links.push(link);
   return { ok: true, links, error: null };
 }
 
