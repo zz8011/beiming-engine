@@ -1,0 +1,11 @@
+[package]
+name = "beiming-raea-modules"
+version = "0.1.0"
+edition = "2021"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The agent's TypeScript and TSX loaded in process: resolved inside the space, transpiled by deno_ast (no bun), run as ES modules on the engine's JavaScriptCore"
+
+[dependencies]
+deno_ast = { version = "=0.53.3", features = ["transpiling"] }
+dunce = "1"

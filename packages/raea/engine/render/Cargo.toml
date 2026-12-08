@@ -1,0 +1,99 @@
+[package]
+name = "beiming-raea-render"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea's render engine: an edit's rows drawn by Bevy (3D) or the direct GPU path, its sound mixed, its video encoded"
+
+[dependencies]
+dunce = "1"
+# a frame's rows as the passes read them (FrameRows, the edit, the clock, row helpers, bevy_api)
+beiming-raea-sys-frame = { path = "../../systems/frame" }
+# the engine's shaders read from files as an Engine opens, and their constants set from TypeScript (NB5b, NB1a)
+beiming-raea-sys-engine-shaders = { path = "../../systems/engine-shaders" }
+# a part held where a hand has it, and wireframe (the app's scene inspector)
+beiming-raea-sys-hold = { path = "../../systems/hold" }
+# the passes, each a crate of its own (systems/)
+beiming-raea-sys-splat = { path = "../../systems/splat" }
+beiming-raea-sys-sprite = { path = "../../systems/sprite" }
+# soft shadows (experimental_pbr_pcss) are under the native feature with beiming-raea-runtime-scene3d/pcss: WebGPU refuses their sampling
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "multi_threaded", "3d_bevy_render", "ui_bevy_render", "png", "tonemapping_luts", "ktx2", "zstd_rust"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+# an edit as rows keyed per frame, and 3D shapes as values (docs/media.feature M2)
+beiming-raea-core-facts = { path = "../../core/facts" }
+beiming-raea-core-program = { path = "../../core/program" }
+# procedural surfaces on a mesh row (`proc`)
+beiming-raea-sys-procmat = { path = "../../systems/procmat" }
+beiming-raea-core-shape = { path = "../../core/shape" }
+# text in the 3D world (<RichText>): each glyph a lit, shaded entity
+beiming-raea-sys-text3d = { path = "../../systems/text3d" }
+beiming-raea-runtime-gpuframe = { path = "../../runtime/gpuframe", optional = true }
+beiming-raea-runtime-scene3d = { path = "../../runtime/scene3d" }
+beiming-raea-runtime-plugins = { path = "../../runtime/plugins" }
+beiming-raea-sys-screen = { path = "../../systems/screen" }
+beiming-raea-sys-matchmove = { path = "../../systems/matchmove" }
+beiming-raea-sys-grid = { path = "../../systems/grid" }
+# the view a camera on the Engine's target draws: the frame above its tag row, or a page's box (#130)
+beiming-raea-sys-viewbox = { path = "../../systems/viewbox" }
+beiming-raea-sys-meshseq = { path = "../../systems/meshseq" }
+beiming-raea-sys-environment = { path = "../../systems/environment" }
+beiming-raea-sys-look = { path = "../../systems/look" }
+beiming-raea-sys-compose = { path = "../../systems/compose" }
+beiming-raea-sys-material = { path = "../../systems/material" }
+beiming-raea-sys-toon = { path = "../../systems/toon" }
+# beiming-raea's modules as Bevy plugins (BeimingRaeaPlugins), a crate of their own
+beiming-raea-render-plugins = { path = "plugins" }
+beiming-raea-sys-memtally = { path = "../../systems/memtally" }
+beiming-raea-sys-shader = { path = "../../systems/shader" }
+# three.js's shaders: a ShaderMaterial's GLSL and a node material's WGSL (docs/r3f.feature R3F11)
+beiming-raea-sys-three-shader = { path = "../../systems/three-shader" }
+beiming-raea-sys-post = { path = "../../systems/post" }
+beiming-raea-sys-fog = { path = "../../systems/fog" }
+# a field of grass made in tiles by distance (<Grass>)
+beiming-raea-sys-grass = { path = "../../systems/grass" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# the direct render's views, the 2D rows, clips' masks and the paint device (runtime/view)
+beiming-raea-runtime-view = { path = "../../runtime/view", optional = true }
+beiming-raea-sys-page = { path = "../../systems/page", optional = true }
+# the shared device; its passes' errors, stalls and latency in the run's trace, as beiming-raea-render's
+beiming-raea-gpu-device = { path = "../../gpu/device", optional = true }
+beiming-raea-io-trace = { path = "../../io/trace", optional = true }
+# the same wgpu Bevy uses (the NV12 pass records on its device)
+wgpu = "=30.0.1"
+bytemuck = "1"
+# the media plane: clips decode through a MediaBackend (soft everywhere, apple on Apple)
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"], optional = true }
+
+# Bevy's Solari and MetalFX's denoiser on it (the raytracing feature)
+beiming-raea-render-raytrace = { path = "raytrace", optional = true }
+
+[features]
+# native: everything that only exists to render on the machine itself (clips' decoders, the GPU frame path and its
+# traces, the direct views, and Bevy's built-in font, JPEG, SMAA's and area lights' tables and gamepads, which a
+# page's download goes without); without it beiming-raea-render is the program format and the 3D engine, which is what a browser build needs (docs/web-export.md, milestone 1)
+native = ["bevy/default_font", "bevy/jpeg", "bevy/smaa_luts", "bevy/area_light_luts", "bevy/bevy_gilrs", "dep:beiming-raea-sys-page", "bevy/experimental_pbr_pcss", "beiming-raea-runtime-scene3d/pcss", "dep:beiming-raea-runtime-gpuframe", "dep:beiming-raea-runtime-view", "beiming-raea-sys-matchmove/native", "beiming-raea-sys-frame/native", "beiming-raea-sys-splat/native", "beiming-raea-sys-material/native", "beiming-raea-sys-text3d/native", "dep:beiming-raea-io-media", "dep:beiming-raea-gpu-device", "dep:beiming-raea-io-trace"]
+# web: the 3D engine on WebGPU in a browser (wasm32-unknown-unknown, without native)
+web = ["bevy/webgpu"]
+# AV1 (dav1d decode, rav1e encode) as a media backend: on by default; an exported game's player goes without it
+# (lightspeed R7: about 1 MB of code no game uses)
+default = ["native", "h264", "av1", "scripts", "network"]
+# Bevy's Solari, ray-traced lighting and its reference path tracer (docs/raytracing.feature RT3), and MetalFX's
+# denoiser on it on the Mac (RT4)
+raytracing = ["native", "dep:beiming-raea-render-raytrace"]
+# the soft backend's H.264 (openh264): mezzanines, beiming-raea-render export's GOPs, portable video decode; an exported game's
+# player goes without it and decodes video on the platform (lightspeed R7)
+h264 = ["native", "beiming-raea-io-media/h264"]
+av1 = ["native", "beiming-raea-io-media/av1"]
+# an HTML composition's <script>s and its http(s) assets (Google Fonts, CDN images): the native build always has both, so
+# these name what a build wants and add nothing to native
+scripts = ["native"]
+network = ["native"]
+# every Bevy feature a game developer or animator might use: the plugin catalog's "bevy" declaration
+# (sdk/beiming-raea/bench/bevy-plugins/package.json, 0.20). Measured beside the default build before it joins `default`
+# (the adopt-0.20 pass, docs/bevy-upgrade.md); native only, so the web build goes without
+# (but compressed_image_saver: ctt's AVX2 encoders set up C++ tables before main on any CPU, so beiming-raea.exe stopped at
+# start on a PC without AVX; sdk/beiming-raea/docs/bevy-plugins.md)
+bevy-all = ["bevy/bevy_gilrs", "bevy/gamepad", "bevy/area_light_luts", "bevy/experimental_pbr_pcss", "bevy/dfg_lut", "bevy/smaa_luts", "bevy/tonemapping_luts", "bevy/bluenoise_texture", "bevy/bevy_gizmos", "bevy/bevy_gizmos_render", "bevy/bevy_dev_tools", "bevy/debug", "bevy/bevy_ui_debug", "bevy/file_watcher", "bevy/embedded_watcher", "bevy/asset_processor", "bevy/png", "bevy/jpeg", "bevy/ktx2", "bevy/zstd_rust", "bevy/basis-universal", "bevy/exr", "bevy/hdr", "bevy/webp", "bevy/dds", "bevy/tga", "bevy/bmp", "bevy/gif", "bevy/ico", "bevy/qoi", "bevy/pnm", "bevy/tiff", "bevy/picking", "bevy/bevy_picking", "bevy/mesh_picking", "bevy/sprite_picking", "bevy/ui_picking", "bevy/meshlet", "bevy/meshlet_processor", "bevy/bevy_solari", "bevy/bevy_animation", "bevy/gltf_animation", "bevy/morph", "bevy/morph_animation", "bevy/bevy_gltf", "bevy/bevy_sprite", "bevy/bevy_sprite_render", "bevy/2d_bevy_render", "bevy/3d_bevy_render", "bevy/ui_bevy_render", "bevy/bevy_ui_widgets", "bevy/bevy_feathers", "bevy/custom_cursor", "bevy/bevy_input_focus", "bevy/bevy_camera_controller", "bevy/free_camera", "bevy/pan_camera", "bevy/bevy_text", "bevy/system_font_discovery", "bevy/scene", "bevy/bevy_state", "bevy/serialize", "bevy/reflect_functions", "bevy/reflect_documentation", "bevy/sysinfo_plugin", "bevy/bevy_clipboard", "bevy/system_clipboard", "bevy/clipboard_image", "bevy/ghost_nodes", "bevy/bevy_settings", "bevy/shader_format_spirv", "bevy/bevy_debug_stepping", "bevy/bevy_world_serialization", "bevy/bevy_audio", "bevy/mp3", "bevy/flac", "bevy/vorbis", "bevy/wav", "bevy/aac", "bevy/mp4", "bevy/http", "bevy/https", "bevy/web_asset_cache", "bevy/bevy_curve", "bevy/complex_script_segmentation", "bevy/compressed_image_saver_universal", "bevy/pan_orbit_camera", "bevy/pan_orbit_gizmo", "bevy/render_dev_tools"]
+# per-system spans as a chrome trace (RUST_LOG=info, trace-*.json in the working directory)
+trace = ["bevy/trace", "bevy/trace_chrome"]

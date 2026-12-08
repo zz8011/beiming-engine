@@ -1,8 +1,8 @@
-// B 路线出片入口的两道闸（engine/render/native.mjs，审查要求的回归）：用假的原生运行时（sh 脚本，BNE_ALLOW_VERSION 放行）在临时 git 仓库里跑
+// B 路线出片入口的两道闸（engine/render/native.mjs，审查要求的回归）：用带合法 .beiming-runtime.json 的假原生运行时（sh 脚本）在临时 git 仓库里跑
 //   · GPU 守卫：ComfyUI 队列有任务时，草图帧（--at）也 exit 5（busy.comfy），而且不建运行目录
-//   · 运行时自带的成片检查：check 写出 P1 问题 → exit 4（contract.raea-check），run.json 的 checks.raeaCheck.ok = false
+//   · 运行时自带的成片检查：floor 写出 P1 问题 → exit 4（contract.raea-check），run.json 的 checks.raeaCheck.ok = false
 //   · 运行目录建好之后的失败：--json 信封照样给出 runJson 与已经产出的文件（编排器据此找 run.json、成片与日志）
-// 假运行时的 render 用 FFmpeg 造一段 1 秒的纯色 H.264（BT.709 有限范围），check 按环境变量写出结果；不启动 GPU、不需要真的运行时。
+// 假运行时的 render 用 FFmpeg 造一段 1 秒的纯色 H.264（BT.709 有限范围），floor 按环境变量写出结果；不启动 GPU、不需要真的运行时。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,27 +13,32 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { specHash } from '../../engine/native/prepare.mjs';
+import { INSTALL_MARK, bundleLibName, hashSdkTree, platformKey } from '../../engine/native/runtime.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/render/native.mjs', import.meta.url));
+const LOCK = JSON.parse(readFileSync(new URL('../../engine/native/runtime.lock.json', import.meta.url), 'utf8'));
 const ff = process.env.FFMPEG || 'ffmpeg';
 const hasFFmpeg = spawnSync(ff, ['-hide_banner', '-version'], { timeout: 10000 }).status === 0 && /libx264/.test(spawnSync(ff, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 10000 }).stdout);
 const skip = (!hasFFmpeg && '本机没有带 libx264 的 FFmpeg') || (process.platform === 'win32' && '假运行时是 sh 脚本');
 const sha = buf => createHash('sha256').update(buf).digest('hex');
 
-// 假运行时：render 按 -o 写一段 1920×1080、24 帧的纯色视频（BNE_TEST_RENDER_FAIL 时报 ERROR 并 exit 1）；check 写 BNE_TEST_CHECK 给的 JSON
+// 假运行时：render 按 -o 写一段 1920×1080、24 帧的纯色视频（BNE_TEST_RENDER_FAIL 时报 ERROR 并 exit 1）；floor 写 BNE_TEST_CHECK 给的 JSON
 const FAKE = `#!/bin/sh
 cmd="$1"; shift
 out=""; man=""
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; --manifest) man="$2"; shift 2;; *) shift;; esac; done
 case "$cmd" in
   render)
+    if [ -n "$BNE_TEST_ENV_OUT" ]; then printf '%s:%s:%s:%s\n' "$BEIMING_RAEA_AUDIO_MUTE" "$BEIMING_RAEA_GOAL_RENDER" "\${BEIMING_RAEA_HOME:-UNSET}" "\${BEIMING_RAEA_NO_TREE:-UNSET}" > "$BNE_TEST_ENV_OUT"; fi
     if [ -n "$BNE_TEST_RENDER_FAIL" ]; then echo "ERROR shader: 测试用的编译失败" >&2; exit 1; fi
     "$BNE_TEST_FFMPEG" -hide_banner -loglevel error -nostdin -y -f lavfi -i "color=c=0x334455:s=1920x1080:r=24" -frames:v 24 -c:v libx264 -preset ultrafast \\
       -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv "$out" || exit 1
     [ -n "$man" ] && echo '{}' > "$man"
     exit 0;;
-  check) printf '%s' "$BNE_TEST_CHECK" > "$out"; exit 0;;
-  *) echo usage;;
+  floor|check) printf '%s' "$BNE_TEST_CHECK" > "$out"; exit 0;;
+  *)
+    if [ -n "$BNE_TEST_HELP_ENV_OUT" ]; then printf '%s:%s\n' "\${BEIMING_RAEA_HOME:-UNSET}" "\${BEIMING_RAEA_NO_TREE:-UNSET}" > "$BNE_TEST_HELP_ENV_OUT"; fi
+    echo usage;;
 esac
 `;
 
@@ -41,22 +46,41 @@ function setup() {
   const root = mkdtempSync(join(tmpdir(), 'bne-gates-'));
   const rt = join(root, 'rt', 'raea');
   mkdirSync(join(rt, 'bin'), { recursive: true });
-  mkdirSync(join(rt, 'share', 'raea'), { recursive: true });
-  const exe = join(rt, 'bin', 'raea');
+  mkdirSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
+  writeFileSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  const exe = join(rt, 'bin', 'beiming-raea');
   writeFileSync(exe, FAKE);
   chmodSync(exe, 0o755);
-  writeFileSync(join(rt, 'share', 'raea', 'VERSION'), '9.9.9-test\n');
+  const libFile = join(rt, 'bin', bundleLibName());
+  writeFileSync(libFile, 'fake-bundle');
+  chmodSync(libFile, 0o755);
+  writeFileSync(join(rt, 'share', 'beiming_raea', 'VERSION'), `${LOCK.version}\n`);
+  writeFileSync(join(rt, INSTALL_MARK), JSON.stringify({
+    schemaVersion: 2,
+    sourceDir: LOCK.sourceDir,
+    sourceTree: LOCK.sourceTree,
+    version: LOCK.version,
+    platform: platformKey(),
+    binaryName: LOCK.binaryName,
+    bundleLibName: bundleLibName(),
+    binarySha256: sha(readFileSync(exe)),
+    bundleSha256: sha(readFileSync(libFile)),
+    sdkSha256: hashSdkTree(join(rt, 'share', 'beiming_raea', 'sdk')),
+    builtAt: '2026-12-07T00:00:00.000Z',
+  }, null, 2) + '\n');
   const film = join(root, 'films', 'gate');
   mkdirSync(join(film, 'media'), { recursive: true });
   const native = { entry: 'film.tsx', images: [{ to: 'sky.png', from: 'sky-src.png' }] };
   writeFileSync(join(film, 'film.json'), JSON.stringify({ route: 'b', title: '闸门', dur: 1, fps: 24, size: [1920, 1080], native }));
-  writeFileSync(join(film, 'film.tsx'), "import { staticFile } from 'raea';\nexport const sky = staticFile('sky.png');\n");
+  writeFileSync(join(film, 'film.tsx'), "import { staticFile } from 'beiming-raea';\nexport const sky = staticFile('sky.png');\n");
   writeFileSync(join(film, 'media', 'sky.png'), 'not really a png');
   const specs = Object.fromEntries(['images', 'models', 'sequences', 'audio'].map(k => [k, specHash(native, k)]));
   writeFileSync(join(film, 'media', 'prepared.json'), JSON.stringify({ schemaVersion: 1, assets: { 'sky.png': sha(Buffer.from('not really a png')) }, specs }));
   spawnSync('git', ['init', '-q'], { cwd: root, timeout: 30000 });
   // COMFY_URL 指向关着的端口：开发机上真有 ComfyUI 在跑时也不受影响；BEIMING_GPU_BUSY_UTIL=100 避免桌面显卡占用干扰不启动 GPU 的假运行时测试
-  const env = { ...process.env, RAEA_BIN: exe, BNE_ALLOW_VERSION: '9.9.9-test', BNE_TEST_FFMPEG: ff, COMFY_URL: 'http://127.0.0.1:9', BEIMING_GPU_BUSY_UTIL: '100' };
+  const env = { ...process.env, RAEA_BIN: exe, BNE_TEST_FFMPEG: ff, COMFY_URL: 'http://127.0.0.1:9', BEIMING_GPU_BUSY_UTIL: '100' };
+  delete env.BEIMING_RAEA_AUDIO_MUTE;
+  delete env.BEIMING_RAEA_GOAL_RENDER;
   return { root, film, env };
 }
 
@@ -127,9 +151,15 @@ test('成片检查（0.1.4 findings 格式）：findings 含 level=error → exi
     assert.equal(record.checks.raeaCheck.ok, false);
     assert.deepEqual(record.checks.raeaCheck.issues, failCheck.findings);
 
+    const envOut = join(s.root, 'env.txt');
+    const helpEnvOut = join(s.root, 'help-env.txt');
+    const chk = await runEntry([s.film, '--check-only', '--json'], { ...s.env, BEIMING_RAEA_HOME: '/evil/home', BNE_TEST_HELP_ENV_OUT: helpEnvOut });
+    assert.equal(chk.code, 0, chk.err);
+    assert.equal(readFileSync(helpEnvOut, 'utf8').trim(), 'UNSET:1', 'native.mjs --check-only 必须清除 BEIMING_RAEA_HOME 并设 BEIMING_RAEA_NO_TREE=1');
     const warnCheck = { file: 'web.mp4', fps: 24, passed: ['clipped'], findings: [{ check: 'reading', level: 'warn', frames: [0, 10], says: '停留偏短（提示）' }] };
-    const ok = await runEntry([s.film, '--run-id', 'f014-warn', '--skip-qa', '--json'], { ...s.env, BNE_TEST_CHECK: JSON.stringify(warnCheck) });
+    const ok = await runEntry([s.film, '--run-id', 'f014-warn', '--skip-qa', '--json'], { ...s.env, BEIMING_RAEA_HOME: '/evil/home', BNE_TEST_CHECK: JSON.stringify(warnCheck), BNE_TEST_ENV_OUT: envOut });
     assert.equal(ok.code, 0, ok.err);
+    assert.equal(readFileSync(envOut, 'utf8').trim(), '1:0:UNSET:1', 'native.mjs 渲染时必须清除 BEIMING_RAEA_HOME 并注入 BEIMING_RAEA_NO_TREE=1、BEIMING_RAEA_AUDIO_MUTE=1 与 BEIMING_RAEA_GOAL_RENDER=0');
     const okRec = JSON.parse(readFileSync(join(s.film, 'out', 'f014-warn', 'run.json'), 'utf8'));
     assert.equal(okRec.checks.raeaCheck.ok, true);
     assert.deepEqual(okRec.checks.raeaCheck.issues, warnCheck.findings);

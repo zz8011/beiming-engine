@@ -11,7 +11,7 @@
 //   c        new-film c → film build --size 320x180（统一出片入口：事件 → 混音 → 拍点 → 逐帧 → 封装 → 海报）→ 核对成片与海报
 //   b        new-film b → engine/native/prepare.mjs（资产桥导出 GLB、底板、声音；不需要原生运行时）→ 声明的素材齐全、
 //            prepared.json 的哈希与文件一致；再准备一遍，两次产物逐字节相同（资产桥的确定性）
-//   b-render 只在设了 RAEA_BIN（原生运行时，仓库不分发）时运行：film build 按模版原尺寸出片并核对（B 没有小画幅工作版）；没设就跳过
+//   b-render 只在设了 RAEA_BIN（由 node engine/native/runtime.mjs build 从仓内 packages/raea 构建）时运行：film build 按模版原尺寸出片并核对（B 没有小画幅工作版）；没设就跳过
 //   d-render 只在本机安装了 D 路线光追运行时缓存（或设了 BEIMING_PT_BIN）且 GPU 探测可用时运行：new-film d → film build --size 384x216 → 核对成片与中段静帧；无运行时或无 GPU 时跳过
 //   beiming  《北冥》1.5 / 4.0 / 7.6 秒与 lab 自测页 look 的静帧（默认 384x208）→ 不是黑屏、不是纯色
 //   golden   tools/baseline/golden.mjs（P08）：tests/golden/<平台键>/manifest.json 在就 compare，缺失时默认跳过（显式传 --golden capture 才采集并把结果放进 --out）
@@ -369,7 +369,7 @@ function planOf(id, ctx) {
       `核对 ${film('b')}/media/ 的素材与 prepared.json，再准备一遍比对哈希`];
     case 'b-render': return process.env.RAEA_BIN
       ? [`RAEA_BIN=${process.env.RAEA_BIN} node tools/film/cli.mjs build ${film('b')} --gpu software-ok`, '核对成片规格']
-      : ['跳过：没有设 RAEA_BIN（原生运行时不随仓库分发）'];
+      : ['跳过：没有设 RAEA_BIN（需先运行 node engine/native/runtime.mjs build 从仓内源码构建）'];
     case 'd-render':
       if ((process.env.BEIMING_ANGLE || '').toLowerCase() === 'swiftshader' && !process.env.BEIMING_PT_BIN) {
         return ['跳过：软件渲染模式（BEIMING_ANGLE=swiftshader）且未设 BEIMING_PT_BIN'];
@@ -560,12 +560,12 @@ const RUNNERS = {
     ctx.bFilm = f;
   },
 
-  // 只在本机有原生运行时（RAEA_BIN）时跑：小尺寸出片，按与 A、C 相同的规格核对。仓库不分发运行时（D03），CI 上总是跳过。
+  // 只在本机已构建原生运行时（RAEA_BIN）时跑：按模版原尺寸出片，按与 A、C 相同的规格核对。仓内 packages/raea 编译产物不入库（D21），CI 上未设 RAEA_BIN 时自动跳过。
   async 'b-render'(ph, ctx) {
     const bin = process.env.RAEA_BIN;
     if (!bin || !fs.existsSync(bin)) {
       ph.status = 'skip';
-      ph.reason = bin ? `RAEA_BIN 指向的 ${bin} 不存在` : '没有设 RAEA_BIN（原生运行时不随仓库分发）：B 路线只核对到素材准备';
+      ph.reason = bin ? `RAEA_BIN 指向的 ${bin} 不存在` : '没有设 RAEA_BIN（需先运行 node engine/native/runtime.mjs build 从仓内源码构建）：B 路线只核对到素材准备';
       ph.log(`  · ${ph.reason}\n`);
       return;
     }

@@ -1,0 +1,15 @@
+[package]
+name = "beiming-raea-runtime-track"
+version = "0.1.0"
+edition = "2024"
+description = "Matchmove: a clip's camera solved for <Matchmove>, as `beiming-raea track` and the matchmove.solve native call"
+license = "FSL-1.1-ALv2"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-assets = { path = "../../io/assets" }
+beiming-raea-native = { path = "../../engine/native", default-features = false }
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-runtime-calls = { path = "../../runtime/calls" }
+beiming-raea-sys-bake = { path = "../../systems/bake" }
+serde_json = "1"

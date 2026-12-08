@@ -1,0 +1,8 @@
+{
+  "name": "beiming-raea-nobuild-catalog",
+  "private": true,
+  "description": "docs/nobuild.feature NB4a: a project choosing two plugins from the catalog the release beiming-raea has compiled in",
+  "beiming-raea": {
+    "plugins": ["avian", "hanabi"]
+  }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "beiming-raea-io-gen"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Generation flows: made.app's models at provider cost, ComfyUI workflows read and written, and the runner that routes each step to made, fal, Replicate, OpenRouter, Modal, a ComfyUI server or a local model"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-gen-comfy = { path = "../gen-comfy" }
+beiming-raea-io-gen-core = { path = "../gen-core" }
+beiming-raea-io-home = { path = "../home" }
+# a generated model measured and fitted after its step (beiming-raea gen check)
+beiming-raea-io-gen-fit = { path = "../gen-fit" }
+serde_json = "1"
+# image.crop, image.scale, image.stitch, run here (native.rs)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

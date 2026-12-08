@@ -1,70 +1,37 @@
-# B 路线的 FSL 使用边界（北冥原生 · BNE 与上游 RAEA）
+# B 路线原生运行时的源码、构建与目录边界（北冥原生 · BNE）
 
-读者｜做 B 路线、`engine/native/`、`examples/raea/` 的人与 agent，以及写对外材料的人　状态｜生效（2026-11-10）　依据｜决定 D03、D04；审计 COMP-02、GAP-13
+读者｜做 B 路线、`engine/native/`、`examples/raea/`、`packages/raea/` 的人与 agent　状态｜已由 D21 修订（2026-12-07）　依据｜[2026-12-07 · B 路线仓内原生运行时与构建锁决定](../decisions/2026-12-07-b-route-own-runtime.md)（D21，取代 D03 中 B 路线运行时不随仓库分发与不搬入源码的对应限制，并取代 D18 的 B 路线迁出条款）
 
-**一句话**：B 路线调用的原生运行时 RAEA 是第三方软件，许可是 FSL-1.1-ALv2（Functional Source License 1.1，到期转 Apache-2.0）。我们**只把它当内部制作工具**：用它做自己的影片、给客户交付成片；**不对外提供**基于它的产品、SDK 或渲染服务，不分发它，也不把它的源码搬进本仓库。
+**一句话**：B 路线（北冥原生 · BNE）的原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），由 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 通过 `sourceTree` git 树哈希锁定源码树与已构建二进制的一致性。
 
-## 上游与固定版本
+## 现行工程配置
 
 | 项 | 值 |
 |---|---|
-| 上游 | [shinyobjectz/raea](https://github.com/shinyobjectz/raea)，版权人 Shane Murphy |
-| 许可 | FSL-1.1-ALv2：每个版本在发布满两年后自动转为 Apache-2.0；两年内只许「允许的用途」，并排除「竞争性使用」 |
-| 源码对照的固定提交 | `fb3f70844e03cc40185e3a06c394060d26c5cd38`（只用于阅读与引用定位，见 [docs/raea/README.md](../raea/README.md)） |
-| 实际运行的发行版 | `v0.1.4`（标签提交 `d870159c4686bd1fcda094934602463549b26683`），发布于 **2026-11-15** |
-| 该版本转为 Apache-2.0 的日期 | **2028-11-15**（发布日加两年） |
-| 运行时在哪 | 不随本仓库分发；每台机器单独取得，用 `RAEA_BIN` 环境变量指向（见 [routes/b-native/README.md](../../routes/b-native/README.md)） |
+| 运行时源码位置 | 仓内 `packages/raea/`（`beiming-raea`，不拆仓；逐路径许可标识见 [REUSE.toml](../../REUSE.toml)） |
+| 构建命令 | `node engine/native/runtime.mjs build`（Cargo 编译缓存默认落 `<缓存>/beiming/raea/target`） |
+| 构建产物位置 | 仓库外缓存目录 `<缓存>/beiming/raea/<sourceTree>/<平台>/`（含 `bin/beiming-raea`、`bin/libbeiming_raea_bundle.*`、`share/beiming_raea/sdk/`、`share/beiming_raea/VERSION` 与 `.beiming-runtime.json`），永不提交进 git |
+| 运行时指向 | 环境变量 `RAEA_BIN` 指向上述构建目录中的可执行文件（见 [routes/b-native/README.md](../../routes/b-native/README.md)） |
+| 锁文件与校验 | `engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `packages/raea` 的 40 位 `sourceTree` git 树哈希与 `version`（`0.1.0-checkout`）；预检发现源码树变动或二进制哈希不匹配时退出码 3 拒绝执行 |
+| TSX SDK 导入名 | `beiming-raea`（及 `beiming-raea/*`），取代旧包名 `raea` |
+| 兼容保留名 | `RAEA_BIN`、`examples/raea/`、`docs/raea/` 保留原名不变 |
+| 历史记录说明 | `docs/raea/` 中的早期源码对照提交 `fb3f70844e03cc40185e3a06c394060d26c5cd38` 与旧外部发行版 `v0.1.4` 仅作历史研究与基线对比归档，不再用于现行构建与出片 |
 
-历史实验与早期提交曾用 `v0.1.0-canary.2`（2026-10-31 发布，2028-10-31 转换；审计 COMP-02 另记录 canary.3 于 2026-11-07、v0.1.0-rc1 于 2026-11-09）。**每个版本的转换日期按它自己的发布日单独算**：升级运行时的同一个提交里，更新本表与 [THIRD-PARTY.md](../../THIRD-PARTY.md) 第 1 节的版本、发布日与转换日期。
+## 目录边界与对外命名（D04、D10、D21）
 
-许可原文以固定提交里的 `LICENSE` 为准（[fb3f708 的 LICENSE](https://github.com/shinyobjectz/raea/blob/fb3f70844e03cc40185e3a06c394060d26c5cd38/LICENSE)）。本页是我们的理解与执行口径，不是法律意见；条款原文不抄进本仓库。
+- **源码边界**：B 路线原生运行时的 Rust 与 WESL 源码仅放在 `packages/raea/`；`engine/native/`、`routes/b-native/` 与 `examples/raea/` 仅保存编排、TSX 组件库、准备脚本与资产桥代码，不混入 `.rs` / `.wesl` / `.wgsl` 文件。
+- **构建产物边界**：编译后的可执行文件（`beiming-raea` / `beiming-raea.exe`）、动态库（`libbeiming_raea_bundle.*`）、`target/` 编译缓存以及 `share/beiming_raea/sdk/` 下的 `node_modules` 一律放在仓库外缓存目录，绝不提交进 git，也不在仓内 `packages/raea/` 执行 `bun install`。
+- **对外命名**：路线对外品牌名固定为 **北冥原生 · BNE**（Beiming Native Edition），产品名不带 RTX；`packages/raea/`、`examples/raea/`、`docs/raea/` 与 `RAEA_BIN` 为内部兼容路径与环境变量名，不作为对外产品或路线名。
 
-## 允许（我们正在做的）
+## agent 规则
 
-- **内部制作**：在自己的机器与工作站上用 RAEA 渲染自己的影片、样片、测试与研究。
-- **给客户做片、交付成片**：交付物是渲染出来的影片文件；运行时留在我们这边，不随交付物给出。
-- **为本身持有 RAEA 许可的客户提供专业服务**（例如帮客户在他们自己的 RAEA 上搭工程）：FSL 明确允许这类服务。
-- **写调用 RAEA 公开接口的自有代码**：`engine/native/`、`examples/raea/` 里的封装、桥接与例片都是我们写的，按本仓库 MIT 发布。代码公开不等于对外提供 SDK（见下文「对外怎么说」）。
-
-## 不允许
-
-- **把 BNE、`engine/native/` 或任何基于 RAEA 的东西做成对外的商业产品、SDK、托管渲染服务或 SaaS**，尤其是能替代 RAEA、或功能与 RAEA 实质相似的（这正是 FSL 的「竞争性使用」）。「通用原生渲染 / render anything」只描述 B 路线在**我们内部**能做什么，不是对外的产品承诺。
-- **分发运行时**：不把 RAEA 的二进制、SDK 或模型放进本仓库、Release、作品站或交付物。
-- **搬上游源码**：不复制或改写 RAEA 的源码（Rust、WESL 着色器、SDK 源文件）进本仓库。确有必要引用一小段时，那个文件必须单独标 `LicenseRef-FSL-1.1-ALv2` 并附 FSL 全文与上游版权行、登记进 THIRD-PARTY.md——先问用户再做。
-- **用上游的名字当我们的产品名**：RAEA 只在技术说明、署名区块与许可说明里如实出现（D04）。
-- **对外暗示是自研运行时**：不写「自研原生引擎」「BEIMING NATIVE ENGINE」一类说法。
-
-## 拿不准时（先问用户，必要时请法务）
-
-- 让外部客户自己登录、提交任务、在我们的机器上渲染（这就是渲染服务）；
-- 把 B 路线打包给别的团队「装上就能用」；
-- 向投资人或客户承诺 B 路线的商业化形态；
-- 任何「要把 RAEA 一起给出去」的交付。
-
-**商业化之前**：先取得上游的书面商业许可或法律意见，结论登记进 [register.json](register.json)（新开一类），再动手。
-
-## 对外怎么说（D04）
-
-- 路线名：**北冥原生 · BNE**。BNE 是「北冥原生」的英文缩写（Beiming Native Edition），不暗示自研运行时；产品名里不带 RTX。
-- 署名区块的固定文字（作品站页脚、README 署名节、Release 说明末尾，位置固定）：
-
-  > 北冥原生 · BNE 基于第三方原生运行时 RAEA（shinyobjectz/raea，FSL-1.1-ALv2，版权人 Shane Murphy）。运行时不随本仓库分发，需单独取得并遵守其许可。
-
-- 技术文档里可以如实写上游名与目录（如 `examples/raea/`、`RAEA_BIN`），这是「上游项目名（内部目录沿用）」，不是我们的产品名。
-
-## agent 规则（可直接抄进路线手册的「边界与常见坑」）
-
-1. RAEA 是第三方 FSL 软件：只在本机或工作站上调用，不提交、不打包、不随成片给出。
-2. `engine/native/` 只写调用 RAEA 公开接口的自有代码；不复制 SDK 或运行时源码，不加 Rust / WESL 文件。
-3. 交付物只有影片；有人要「把渲染做成服务」「把 BNE 给别人用」，停下来问用户。
-4. 对外只用「北冥原生 · BNE」，并带上面的署名句；不写「自研原生引擎」。
-5. 升级运行时版本：同一提交里更新本页与 THIRD-PARTY.md 的版本、发布日和 Apache-2.0 转换日期。
+1. 构建或更新 B 路线运行时统一使用 `node engine/native/runtime.mjs build`（修改 `packages/raea/` 后同步加 `--update-lock` 更新 `engine/native/runtime.lock.json`），将 `RAEA_BIN` 指向仓外缓存中的可执行文件。
+2. 不得将构建出的可执行文件、动态库、`target/` 或 `node_modules` 提交进 git，不得在仓内 `packages/raea/` 就地安装 SDK 依赖。
+3. `engine/native/`、`routes/b-native/`、`examples/raea/` 保持纯 TS / JS / Python 封装与作品代码，不放 `.rs` / `.wesl` / `.wgsl` 文件；TSX 作品与组件统一 `import … from 'beiming-raea'`。
+4. 对外命名遵守 D04，统一使用「北冥原生 · BNE」；B 路线外置实验工具 `rt`（`BNE_RT_BIN`）与 `cond`（`BNE_COND_BIN`）仍为未随仓库分发的外部程序，分别遵守 [rt-boundary.md](rt-boundary.md) 与 [cond-cli-boundary.md](cond-cli-boundary.md)。
+5. B 路线作品必须在 git 工作树中运行（`git archive` 导出目录会在预检阶段退出码 3 拒绝）。
 
 ## 机器检查
 
-`node tools/compliance/scan.mjs --only fsl-boundary`（也是仓库规范检查的 `comp.fsl-boundary`）：
-
-- MIT 目录的代码里出现 FSL 许可标题、FSL 许可标识、上游的版权行或「竞争性使用」条款原文 → 阻断；
-- 仓库主体出现 Rust / WESL 源码或 Cargo 清单 → 阻断（本仓库自己不写这类代码，先确认来源）；
-- 文档里逐字引用「竞争性使用」条款原文 → 提示（讨论许可可以，原文不要抄）；
-- 已按派生代码单独标 `LicenseRef-FSL-1.1-ALv2` 的文件不报。
+- `node tools/compliance/scan.mjs --only fsl-boundary`（及 `repo-check` 的 `comp.fsl-boundary`）：放行已登记的仓内 Rust 源码目录（`packages/forma/`、`packages/raea/`、`beiming/sources/core/path/`），在仓库其余 MIT 目录继续拦截未登记的 `.rs` / `.wesl` / `Cargo.toml` 与外部许可文本误入。
+- `node tools/repo-check.mjs --only route-b`：校验 `route-b.no-runtime-distribution`（禁止编译产物入库与 `engine/native` / `routes/b-native` / `examples/raea` 出现 `.rs` / `.wesl` / `.wgsl`）、`route-b.runtime-lock`（校验 `engine/native/runtime.lock.json` 的 `sourceTree` 与当前 `packages/raea` 一致）与 `route-b.manual-boundary`。

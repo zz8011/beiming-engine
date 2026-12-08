@@ -1,0 +1,13 @@
+[package]
+name = "beiming-raea-app-check-text"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea check's text rules on a render's manifest: clipped, UI zones, reading time, face, cues, brand kit"
+
+[dependencies]
+dunce = "1"
+serde_json = "1"
+# a transcript's words, read as `beiming-raea world` reads them (docs/direction.feature DR1)
+beiming-raea-core-facts = { path = "../../../core/facts" }

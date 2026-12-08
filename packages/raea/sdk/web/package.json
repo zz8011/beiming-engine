@@ -1,0 +1,23 @@
+{
+  "name": "@beiming-raea/web",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-raea in a browser (docs/web-export.md M3): a composition played live in a page, its React in the browser and its 3D drawn by beiming-raea's own engine (beiming-raea-web, wasm32 and WebGPU) into a canvas under the page.",
+  "type": "module",
+  "main": "src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./collect": "./src/collect.ts"
+  },
+  "//": "React is the SDK's own copy (sdk/beiming-raea), linked, so an edit and the host share one React",
+  "dependencies": {
+    "react": "file:../beiming-raea/node_modules/react",
+    "react-dom": "file:../beiming-raea/node_modules/react-dom",
+    "scheduler": "file:../beiming-raea/node_modules/scheduler"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3",
+    "@types/react-dom": "19.2.0"
+  }
+}

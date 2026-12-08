@@ -1,0 +1,18 @@
+[package]
+name = "beiming-raea-app-motion"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea make motion` and `beiming-raea setup motion`: body motion made by Kimodo on this machine, on MLX on a Mac, on PyTorch elsewhere"
+
+[dependencies]
+# a take's joints as vectors (score.rs)
+glam = "0.33"
+# beiming-raea's models folder, where the models and the PyTorch environment go
+beiming-raea-io-home = { path = "../../io/home" }
+serde_json = "1"
+# the verbs' flags read as a render reads its own
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+# Kimodo on MLX on a Mac, on PyTorch elsewhere (beiming-raea-sys-kimodo's torch.rs, plain Rust that runs the environment it makes)
+beiming-raea-sys-kimodo = { path = "../../systems/kimodo" }

@@ -1,0 +1,9 @@
+[package]
+name = "beiming-raea-core-ease"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Easing curves, analytic springs and Oklab colour blends, evaluated at any time (forked from Animato 1.7.1)"
+
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "beiming-raea-io-ffmpeg"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea's baseline media backend: the ffmpeg command line"
+
+[dependencies]
+beiming-raea-io-codec = { path = "../codec" }
+# beiming-raea's own FFmpeg on Windows, fetched the first time a video needs it (ffmpeg_tool)
+beiming-raea-io-assets = { path = "../assets" }
+serde_json = "1"

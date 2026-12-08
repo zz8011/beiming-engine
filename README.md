@@ -61,7 +61,7 @@
 | **C · 北冥代码动画风格 · 86 式** | 页面型代码动画的方法库，外加可直接出片的 C 模版；与 A 共用渲染器，不是另一个 GPU 后端 | [routes/c-style](routes/c-style/README.md) |
 | **D · 北冥光追 · 物理路径追踪** | 确定性的物理三维渲染：全局光照、面光源软阴影、拉丝金属与体积特效 | [routes/d-pathtrace](routes/d-pathtrace/README.md) |
 
-选路线的判据见 [routes/README.md](routes/README.md)，每条路线在哪里执行、做到哪一步、还有什么没做完见 [docs/TRACKS.md](docs/TRACKS.md)。四条路线分别验收，证据不混用。B 与 D 各自依赖一个不随仓库分发的运行时，出片前要先备好，许可边界见文末「权利与许可」。
+选路线的判据见 [routes/README.md](routes/README.md)，每条路线在哪里执行、做到哪一步、还有什么没做完见 [docs/TRACKS.md](docs/TRACKS.md)。四条路线分别验收，证据不混用。B 路线原生运行时从仓内 `packages/raea/` 源码构建到仓外缓存（`node engine/native/runtime.mjs build`），D 路线依赖不随仓库分发的外部运行时，出片前均需先备好，详见文末「权利与许可」。
 
 ## 画面怎么保证可复现
 
@@ -168,6 +168,7 @@ routes/     四条路线：总指引、路线注册表 routes.json、四份手�
 films/      作品，一部一个目录，由 npm run new 生成；films/<名字>/out/ 不提交
 engine/     画面引擎九层，加作品描述、不经浏览器的出片方式、B 路线制作层与 D 路线出片入口
 beiming/    开发中的新系统：契约、帧源、合成、感知、验收、技术卡、协议与作业
+packages/   仓内子包：几何内核 forma（packages/forma/）与 B 路线原生运行时（packages/raea/）
 site/       作品站源码，构建到 out/site/
 cases/      96 条归档：entries/ previews/ source/ vendor/ catalog.json
 tools/      出片编排、新建作品、规范检查、质检、环境、案例库与作品站工具
@@ -191,8 +192,8 @@ examples/   B 路线的《北冥》10 秒例片（目录名沿用上游项目名
 ## 权利与许可
 
 - 仓库自有代码以 [MIT](LICENSE) 发布。第三方代码、字体与采样的来源和许可逐项列在 [THIRD-PARTY.md](THIRD-PARTY.md)。
-- 北冥原生 · BNE 基于第三方原生运行时 RAEA（shinyobjectz/raea，FSL-1.1-ALv2，版权人 Shane Murphy）。运行时不随本仓库分发，需单独取得并遵守其许可；它只作内部制作层，可以用它做片并交付成片，不对外提供基于它的产品、SDK 或渲染服务（[使用边界](docs/rights/fsl-boundary.md)）。
-- 北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT），运行包同样不随仓库分发。新系统核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权人 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权人见各文件头）。
+- 北冥原生 · BNE 的原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存目录并由 `RAEA_BIN` 指向，编译产物不提交进 git；逐路径许可标识见 [REUSE.toml](REUSE.toml)，工程边界见 [D21](docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)。
+- 北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT），运行包不随仓库分发。新系统核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权人 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权人见各文件头）。
 - 归档案例各有技术状态、用户认可、权利三种独立状态；客户与 IP 相关素材默认不还原，也不得用进新作品或对外物料（[授权登记](docs/rights/register.md)）。
 
 ## Star History

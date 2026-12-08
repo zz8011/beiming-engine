@@ -107,6 +107,7 @@ pub struct KernelIntegrator {
     pub transparent_max_bounce: u32,
     pub transparent_min_bounce: u32,
     pub min_bounce: u32,
+    /// 只有 `SAMPLING_PATTERN_BLUE_NOISE_PURE`。内核不读。
     pub sampling_pattern: u32,
     pub sample_clamp_direct: f32,
     pub sample_clamp_indirect: f32,
@@ -115,8 +116,8 @@ pub struct KernelIntegrator {
     /// 用户种子过一次 `sample::hash_hp` 之后的值（`KernelIntegrator::new`）。内核的像素种子从这里来（sample.wgsl 的
     /// `rng_start`）。
     pub seed: u32,
-    /// Sobol 打乱后的索引取哪几位（sample.wgsl 的 `rng_index_at` 读它）。为 0 时每个样本取同一个点：`Gpu::render` 开渲前
-    /// 报错。
+    /// Sobol-Burley 图案下打乱后的索引取哪几位。蓝噪声图案不用掩码，取数不读它；film.wgsl、volume.wgsl 的保值舍入屏障拿它当
+    /// 「不是 0 的运行期数」，为 0 时 `Gpu::render` 开渲前报错。
     pub sobol_index_mask: u32,
     /// 0 颜色样本，1 辅助样本。
     pub pass_kind: u32,
@@ -128,13 +129,16 @@ pub struct KernelIntegrator {
 pub const PASS_KIND_COLOR: u32 = 0;
 pub const PASS_KIND_AUX: u32 = 1;
 
-/// 上游写死的 Sobol 索引掩码：打乱后的索引取高 16 位（65536 个样本之后重复）。经 `KernelIntegrator::new` 进全局参数。
+/// `KernelIntegrator::sampling_pattern` 唯一的值：蓝噪声图案，数值照 Cycles 的 `SAMPLING_PATTERN_BLUE_NOISE_PURE`（kernel/types.h）。
+pub const SAMPLING_PATTERN_BLUE_NOISE_PURE: u32 = 2;
+
+/// 上游写死的 Sobol 索引掩码（Sobol-Burley 图案用；蓝噪声图案的取数不读）。经 `KernelIntegrator::new` 进全局参数。
 pub const SOBOL_INDEX_MASK: u32 = 0xffff_0000;
 
 impl KernelIntegrator {
     /// 一次渲染的积分器参数：`seed` 是用户给的种子（`rng_seed`），进缓冲的是它过一次哈希之后的值。
     pub fn new(seed: u32) -> KernelIntegrator {
-        KernelIntegrator { seed: crate::sample::hash_hp(seed), sobol_index_mask: SOBOL_INDEX_MASK, ..Default::default() }
+        KernelIntegrator { seed: crate::sample::hash_hp(seed), sampling_pattern: SAMPLING_PATTERN_BLUE_NOISE_PURE, sobol_index_mask: SOBOL_INDEX_MASK, ..Default::default() }
     }
 }
 
@@ -3059,6 +3063,15 @@ impl Gpu {
             Ok(())
         };
         check_sobol_mask(&base, "全局参数")?;
+        // 北冥：蓝噪声图案的序列长（`size[3]`，sample.wgsl 的 rng_index_at）留 0 的填成这次渲染的采样数，快门每一步的参数同样填。
+        // 一张图分几次调用渲、或要取采样数更多的那一张的前几个点时，调用方自己填总采样数。
+        let sequence_length = |p: &mut Params| {
+            if p.size[3] == 0 {
+                p.size[3] = spp.max(1);
+            }
+        };
+        let mut base = base;
+        sequence_length(&mut base);
         const MAX_BATCH: u32 = 64;
         let fixed_batch = match std::env::var_os("BEIMING_CORE_BATCH") {
             None => None,
@@ -3255,6 +3268,7 @@ impl Gpu {
                     self.queue.submit([enc.finish()]);
                     submits += 1;
                     let mut p = step.params;
+                    sequence_length(&mut p);
                     moment.place(&mut p);
                     self.no_vis_bufs.place(&mut p);
                     p.integrator.pass_kind = PASS_KIND_COLOR;
@@ -3916,7 +3930,10 @@ mod tests {
         let a = render(adaptive(KernelFilm::new(0)), 64).unwrap();
         // 最少样本数 4：检查点在第 15、31、47、63 个样本之后
         let counts = [16u32, 32, 48, 64];
-        let uniform = counts.map(|n| bits(&render(prep.params, n).unwrap().color));
+        // 均匀采样的那几张取 64 个样本那一张的前 n 个点：序列长填 64（留 0 会按各自的采样数填，取到的是另一批点）
+        let mut first = prep.params;
+        first.size[3] = 64;
+        let uniform = counts.map(|n| bits(&render(first, n).unwrap().color));
         let (mut early, mut full) = (0, 0);
         for (i, c) in bits(&a.color).iter().enumerate() {
             let matched = counts.iter().zip(&uniform).filter(|(_, u)| u[i] == *c).map(|(n, _)| *n).collect::<Vec<_>>();

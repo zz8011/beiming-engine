@@ -1,0 +1,35 @@
+[package]
+name = "beiming-raea-runtime-dom"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "TSX roots on a Blitz page: their scripts, ops, events, timers, iframes and host calls, getComputedStyle, and media elements"
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+# the layers under it
+beiming-raea-sys-page = { path = "../../systems/page" }
+beiming-raea-runtime-twins = { path = "../../runtime/twins" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "bevy_render", "bevy_asset", "bevy_image", "bevy_log", "bevy_window", "ui_bevy_render", "bevy_picking", "ui_picking", "bevy_input_focus"] }
+# the document: stylo's styles, Taffy's and Blitz's layout (floats on, as Chrome lays them out)
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["svg", "woff", "system-fonts", "floats", "text-transform-icu", "complex-scripts"] }
+blitz-traits = "=0.3.0-beta.4"
+# keys as Blitz takes them (host.rs WindowInput: a window's KeyboardInput as DOM keys and codes), blitz-traits' own
+keyboard-types = "0.8"
+# a page's script host: JS engines, native calls, media, canvas, accessibility records
+beiming-raea-runtime-js = { path = "../js" }
+# the page's video and audio elements (runtime/dom/media)
+beiming-raea-runtime-dom-media = { path = "media" }
+# a canvas element's bitmap, drawn from its display list
+beiming-raea-sys-canvas = { path = "../../systems/canvas" }
+# the op wire, and the element tree beiming-raea's page diffs into ops (motion.rs)
+beiming-raea-core-wire = { path = "../../core/wire" }
+beiming-raea-io-net = { path = "../../io/net" }
+serde_json = "1"
+url = "2"
+# an element's damage when its picture changes (blitz-dom's own type)
+stylo = "=0.22.0"
+
+[dev-dependencies]
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "bevy_render", "bevy_core_pipeline", "bevy_log", "png", "bevy_window"] }

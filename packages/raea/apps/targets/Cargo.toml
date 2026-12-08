@@ -1,0 +1,16 @@
+[package]
+name = "beiming-raea-app-targets"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+description = "An app's target, web (Blitz on Bevy) or native (Rune), read from its file, and beiming-raea app run|check|bundle on either (docs/targets.feature)"
+
+[dependencies]
+dunce = "1"
+serde_json = "1"
+# the page host's frames over BRP
+base64 = "0.22"
+# beiming-raea's home: the SDK the web bundle resolves from, and the checkout's built hosts
+beiming-raea-io-home = { path = "../../io/home" }
+# the web bundle (beiming-raea-bundle's library, in process) and Tailwind's CSS for the app's classes
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle", features = ["modules"] }

@@ -78,11 +78,11 @@ test('验收 B1：不设 RAEA_BIN 时预检 exit 3，stderr 是一行原因加�
   const lines = r.stderr.trim().split('\n');
   assert.equal(lines.length, 2, r.stderr);
   assert.match(lines[0], /^错误\[env\.no-runtime\]：.*RAEA_BIN/);
-  assert.match(lines[1], /^提示：.*RAEA_BIN.*runtime\.mjs fetch --accept-license/);
+  assert.match(lines[1], /^提示：.*runtime\.mjs build.*RAEA_BIN/);
   const j = JSON.parse(run(['engine/render/native.mjs', 'routes/b-native/template', '--check-only', '--json'], noRuntime()).stdout);
   assert.equal(j.exitCode, 3);
   assert.equal(j.error.code, 'env.no-runtime');
-  assert.ok(j.error.hint.includes('RAEA_BIN'));
+  assert.ok(j.error.hint.includes('runtime.mjs build'));
 });
 
 test('参数自相矛盾、越界、已停用的写法都是用法错误（exit 2），在启动任何东西之前', () => {

@@ -7,11 +7,13 @@
 // （许可全文见仓库根的 LICENSES/Apache-2.0.txt）：
 //   随机维度的枚举 PRNG_* 的名字与数值：kernel/types.h（PathTraceDimension）
 //   取数接口 path_rng_1D、path_rng_2D、path_rng_3D、path_branched_rng_2D：kernel/integrator/path_state.h（path_state_rng_1D 到 3D、path_branched_rng_2D）
-//   像素种子的式子（rng_start）：kernel/sample/pattern.h（path_rng_pixel_init）
+//   像素种子的式子（rng_start、expand_bits、owen_rev_base4）：kernel/sample/pattern.h（path_rng_pixel_init）、kernel/sample/util.h（nested_uniform_scramble_base4、reversed_bit_owen_base4、morton2d、expand_bits）
+//   下标的式子（rng_index_at）：kernel/sample/pattern.h（blue_noise_indexing）
 // The kernel's random numbers: shuffled, Owen-scrambled Sobol (Burley 2020; Cycles' Sobol-Burley). Four dimensions,
 // more by padding: each decision has a dimension id that seeds the scramble. renderer/src/sample.rs: the same on the CPU.
 
-// Sobol dimensions 1-3 (Joe & Kuo, bit-reversed) of a 16-bit bit-reversed index, unrolled. Dimension 0: reverseBits.
+// Sobol dimensions 1-3 (Joe & Kuo, bit-reversed) of a bit-reversed index, unrolled. Dimension 0: reverseBits.
+// 北冥：32 位全展开（Cycles 的 sobol_burley_table 的前 32 项）。蓝噪声图案的下标是「样本号 + 像素序号 × 序列长」，用满 32 位。
 fn sobol_d1(x: u32) -> u32 {
     var r = 0u;
     r ^= select(0u, 0x00000001u, (x & 0x80000000u) != 0u);
@@ -30,6 +32,22 @@ fn sobol_d1(x: u32) -> u32 {
     r ^= select(0u, 0x00003333u, (x & 0x00040000u) != 0u);
     r ^= select(0u, 0x00005555u, (x & 0x00020000u) != 0u);
     r ^= select(0u, 0x0000ffffu, (x & 0x00010000u) != 0u);
+    r ^= select(0u, 0x00010001u, (x & 0x00008000u) != 0u);
+    r ^= select(0u, 0x00030003u, (x & 0x00004000u) != 0u);
+    r ^= select(0u, 0x00050005u, (x & 0x00002000u) != 0u);
+    r ^= select(0u, 0x000f000fu, (x & 0x00001000u) != 0u);
+    r ^= select(0u, 0x00110011u, (x & 0x00000800u) != 0u);
+    r ^= select(0u, 0x00330033u, (x & 0x00000400u) != 0u);
+    r ^= select(0u, 0x00550055u, (x & 0x00000200u) != 0u);
+    r ^= select(0u, 0x00ff00ffu, (x & 0x00000100u) != 0u);
+    r ^= select(0u, 0x01010101u, (x & 0x00000080u) != 0u);
+    r ^= select(0u, 0x03030303u, (x & 0x00000040u) != 0u);
+    r ^= select(0u, 0x05050505u, (x & 0x00000020u) != 0u);
+    r ^= select(0u, 0x0f0f0f0fu, (x & 0x00000010u) != 0u);
+    r ^= select(0u, 0x11111111u, (x & 0x00000008u) != 0u);
+    r ^= select(0u, 0x33333333u, (x & 0x00000004u) != 0u);
+    r ^= select(0u, 0x55555555u, (x & 0x00000002u) != 0u);
+    r ^= select(0u, 0xffffffffu, (x & 0x00000001u) != 0u);
     return r;
 }
 fn sobol_d2(x: u32) -> u32 {
@@ -50,6 +68,22 @@ fn sobol_d2(x: u32) -> u32 {
     r ^= select(0u, 0x00003903u, (x & 0x00040000u) != 0u);
     r ^= select(0u, 0x00007706u, (x & 0x00020000u) != 0u);
     r ^= select(0u, 0x0000aa09u, (x & 0x00010000u) != 0u);
+    r ^= select(0u, 0x00010117u, (x & 0x00008000u) != 0u);
+    r ^= select(0u, 0x0003033au, (x & 0x00004000u) != 0u);
+    r ^= select(0u, 0x00060671u, (x & 0x00002000u) != 0u);
+    r ^= select(0u, 0x000909a3u, (x & 0x00001000u) != 0u);
+    r ^= select(0u, 0x00171616u, (x & 0x00000800u) != 0u);
+    r ^= select(0u, 0x003a3939u, (x & 0x00000400u) != 0u);
+    r ^= select(0u, 0x00717777u, (x & 0x00000200u) != 0u);
+    r ^= select(0u, 0x00a3aaaau, (x & 0x00000100u) != 0u);
+    r ^= select(0u, 0x01170001u, (x & 0x00000080u) != 0u);
+    r ^= select(0u, 0x033a0003u, (x & 0x00000040u) != 0u);
+    r ^= select(0u, 0x06710006u, (x & 0x00000020u) != 0u);
+    r ^= select(0u, 0x09a30009u, (x & 0x00000010u) != 0u);
+    r ^= select(0u, 0x16160017u, (x & 0x00000008u) != 0u);
+    r ^= select(0u, 0x3939003au, (x & 0x00000004u) != 0u);
+    r ^= select(0u, 0x77770071u, (x & 0x00000002u) != 0u);
+    r ^= select(0u, 0xaaaa00a3u, (x & 0x00000001u) != 0u);
     return r;
 }
 fn sobol_d3(x: u32) -> u32 {
@@ -70,6 +104,22 @@ fn sobol_d3(x: u32) -> u32 {
     r ^= select(0u, 0x0000302du, (x & 0x00040000u) != 0u);
     r ^= select(0u, 0x00004041u, (x & 0x00020000u) != 0u);
     r ^= select(0u, 0x0000a0c3u, (x & 0x00010000u) != 0u);
+    r ^= select(0u, 0x0001f104u, (x & 0x00008000u) != 0u);
+    r ^= select(0u, 0x0002e28au, (x & 0x00004000u) != 0u);
+    r ^= select(0u, 0x000457dfu, (x & 0x00002000u) != 0u);
+    r ^= select(0u, 0x000c9baeu, (x & 0x00001000u) != 0u);
+    r ^= select(0u, 0x0011a105u, (x & 0x00000800u) != 0u);
+    r ^= select(0u, 0x002a7289u, (x & 0x00000400u) != 0u);
+    r ^= select(0u, 0x0079e7dbu, (x & 0x00000200u) != 0u);
+    r ^= select(0u, 0x00b6dba4u, (x & 0x00000100u) != 0u);
+    r ^= select(0u, 0x0100011au, (x & 0x00000080u) != 0u);
+    r ^= select(0u, 0x030002a7u, (x & 0x00000040u) != 0u);
+    r ^= select(0u, 0x0400079eu, (x & 0x00000020u) != 0u);
+    r ^= select(0u, 0x0a000b6du, (x & 0x00000010u) != 0u);
+    r ^= select(0u, 0x1f001001u, (x & 0x00000008u) != 0u);
+    r ^= select(0u, 0x2e003003u, (x & 0x00000004u) != 0u);
+    r ^= select(0u, 0x45004004u, (x & 0x00000002u) != 0u);
+    r ^= select(0u, 0xc900a00au, (x & 0x00000001u) != 0u);
     return r;
 }
 
@@ -158,34 +208,37 @@ fn white(d: u32, c: u32) -> f32 { return f32(hash_hp(rng_seed(d) ^ (state.sample
 fn rng_hash(d: u32, c: u32) -> f32 { return white(d, c); }
 fn rng_hash3(d: u32) -> vec3<f32> { return vec3<f32>(white(d, 0u), white(d, 1u), white(d, 2u)); }
 
-// Dimension id `d`'s scramble seed; the shuffled index, 16 bits (65,536 samples, then it repeats; Cycles' index mask).
+// 白噪声（white、rng_hash）的种子：按像素、按维度。
 fn rng_seed(d: u32) -> u32 { return state.rng_pixel ^ hash_hp(d); }
-// 北冥：掩码从全局参数读（P.integrator.sobol_index_mask；现在固定是上游写死的 0xffff0000，为 0 时开渲前报错）。
-// 换掩码算法的人只改 CPU 上填它的那一处。
+// 北冥：Sobol 取数照 Cycles 的蓝噪声图案（kernel/sample/pattern.h 的 blue_noise_indexing，SAMPLING_PATTERN_BLUE_NOISE_PURE，
+// Blender 出图的默认图案）：所有像素共用一条序列，种子只是维度的哈希（下面各 rngN 里的 hash_hp(d)）；像素 p 拿序列里
+// 从 state.rng_pixel × 序列长 起的一段，state.rng_pixel 是像素的莫顿码过一次四进制 Owen 打乱（rng_start），所以屏幕上相邻
+// 的像素拿到的是序列里相邻的几段，误差在相邻像素之间负相关。序列长 P.size.w（Cycles 的 kernel_data.integrator.blue_noise_sequence_length）是这次渲染
+// 的采样数（gpu.rs 开渲前填）。下标用满 32 位，不加掩码（Cycles 同；P.integrator.sobol_index_mask 是 Sobol-Burley 图案的，这里不读）。
 fn rng_index(salt: u32) -> u32 { return rng_index_at(state.sample, salt); }
 // 北冥：同上，样本号由调用方给（分支版取数用）。
-fn rng_index_at(index: u32, salt: u32) -> u32 { return owen_rev(reverseBits(index), salt) & P.integrator.sobol_index_mask; }
+fn rng_index_at(index: u32, salt: u32) -> u32 { return owen_rev(reverseBits(index + state.rng_pixel * P.size.w), salt); }
 
 fn rng1(d: u32) -> f32 {
     if (rng_white(d)) { return white(d, 0u); }
-    let s = rng_seed(d);
+    let s = hash_hp(d);
     return sobol_owen(rng_index(s ^ 0xbff95bfeu), 0u, s ^ 0x635c77bdu);
 }
 fn rng2(d: u32) -> vec2<f32> {
     if (rng_white(d)) { return vec2<f32>(white(d, 0u), white(d, 1u)); }
-    let s = rng_seed(d);
+    let s = hash_hp(d);
     let i = rng_index(s ^ 0xf8ade99au);
     return vec2<f32>(sobol_owen(i, 0u, s ^ 0xe0aaaf76u), sobol_owen(i, 1u, s ^ 0x94964d4eu));
 }
 fn rng3(d: u32) -> vec3<f32> {
     if (rng_white(d)) { return vec3<f32>(white(d, 0u), white(d, 1u), white(d, 2u)); }
-    let s = rng_seed(d);
+    let s = hash_hp(d);
     let i = rng_index(s ^ 0xcaa726acu);
     return vec3<f32>(sobol_owen(i, 0u, s ^ 0x9e78e391u), sobol_owen(i, 1u, s ^ 0x67c33241u), sobol_owen(i, 2u, s ^ 0x78c395c5u));
 }
 fn rng4(d: u32) -> vec4<f32> {
     if (rng_white(d)) { return vec4<f32>(white(d, 0u), white(d, 1u), white(d, 2u), white(d, 3u)); }
-    let s = rng_seed(d);
+    let s = hash_hp(d);
     let i = rng_index(s ^ 0xc2c1a055u);
     return vec4<f32>(sobol_owen(i, 0u, s ^ 0x39468210u), sobol_owen(i, 1u, s ^ 0xe9d8a845u), sobol_owen(i, 2u, s ^ 0x5f32b482u), sobol_owen(i, 3u, s ^ 0x1524cc56u));
 }
@@ -238,29 +291,41 @@ fn rng_scramble_offset(offset: u32, seed: u32) -> u32 {
     return hash_hp_seeded_uint(offset, seed) & 0x7ffffffcu;
 }
 // 分支版：同一个决定在一个样本里取 `num_branches` 个点（遮蔽与倒角节点一次发多条射线），第 `branch` 个。样本号换成
-// state.sample * num_branches + branch。索引只留 16 位，所以有效样本数是 65536 除以分支数，超过之后重复同一批点（不偏，
-// 但噪声不再降）；换掩码算法的人一并处理。
-// 下标照旧按像素打乱（种子含像素种子），**点的 Owen 打乱只用维度的种子、不含像素种子**：照 Cycles 蓝噪声图案
-// （kernel/sample/pattern.h 的 blue_noise_indexing，SAMPLING_PATTERN_BLUE_NOISE_PURE：所有像素共用一条序列，
-// sobol_burley_sample_2D 的种子只是 hash_hp_uint(维度)）里点的打乱。标准答案机用的是蓝噪声图案。这一点要紧：倒角把一次
-// 求值的几个分支点的结果归一化之后求和，它的期望取决于这几个点的联合分布；点按像素打乱（Sobol-Burley 图案）时每个像素的
-// 联合分布各不相同，像素之间、种子之间的差 1024 个采样也平均不掉。CPU 上照这里的发生器模拟立方体棱边旁 1 mm 处的倒角法线
-// （32 个像素、各 1024 个采样）：按像素打乱点时种子间方差 8.8e-4、平均偏角 16.5°；只用维度的种子时 2.6e-7、17.2°，与
-// Cycles 蓝噪声的取法（同一条序列错开）相同。不分支的取数（rng1 到 rng4）照旧按像素打乱，见 STRUCTURES.md「与 Cycles、与上游不一样的地方」第 57 条。
+// state.sample * num_branches + branch，其余与 rng2 相同（Cycles 的 path_branched_rng_2D 同）：像素的那一段从
+// state.rng_pixel × 序列长 起、长 num_branches × 序列长，与后面几个像素的段重叠，Cycles 也是这样。
 fn path_branched_rng_2D(branch: u32, num_branches: u32, dimension: u32) -> vec2<f32> {
-    let s = rng_seed(state.rng_offset + dimension);
+    let s = hash_hp(state.rng_offset + dimension);
     let i = rng_index_at(state.sample * num_branches + branch, s ^ 0xf8ade99au);
-    let v = hash_hp(state.rng_offset + dimension);
-    return vec2<f32>(sobol_owen(i, 0u, v ^ 0xe0aaaf76u), sobol_owen(i, 1u, v ^ 0x94964d4eu));
+    return vec2<f32>(sobol_owen(i, 0u, s ^ 0xe0aaaf76u), sobol_owen(i, 1u, s ^ 0x94964d4eu));
 }
 
 // Starts sample `index` of a pixel (the sample offline, the frame live) on path `path`; `seed`: the render's
 // (THREERT_SEED offline) and the stream's.
-// 北冥：像素种子照 Cycles 的 path_rng_pixel_init（kernel/sample/pattern.h）：像素坐标的二维哈希异或全局种子，不再是上游
-// 的三重哈希。`seed` 传 P.integrator.seed：用户种子在 CPU 上过一次 hash_hp 之后的值（gpu.rs 的 KernelIntegrator::new），
-// 所以只差低位的用户种子（1、2、3）给出的序列也互不相干。
+// 北冥：像素种子照 Cycles 的 path_rng_pixel_init（kernel/sample/pattern.h）蓝噪声图案的那一支：像素的莫顿码过一次以全局
+// 种子为种子的四进制 Owen 打乱（kernel/sample/util.h 的 nested_uniform_scramble_base4、morton2d）。它既是像素在公共序列里
+// 的段号（rng_index_at），也是白噪声与 lcg 的像素种子。`seed` 传 P.integrator.seed：用户种子在 CPU 上过一次 hash_hp 之后
+// 的值（gpu.rs 的 KernelIntegrator::new；Cycles 在这个图案下也先把种子哈希一次，scene/integrator.cpp）。
+fn expand_bits(x_in: u32) -> u32 {
+    var x = x_in & 0x0000ffffu;
+    x = (x ^ (x << 8u)) & 0x00ff00ffu;
+    x = (x ^ (x << 4u)) & 0x0f0f0f0fu;
+    x = (x ^ (x << 2u)) & 0x33333333u;
+    x = (x ^ (x << 1u)) & 0x55555555u;
+    return x;
+}
+fn owen_rev_base4(n_in: u32, seed: u32) -> u32 {
+    var n = n_in;
+    n ^= n * 0x3d20adeau;
+    n ^= (n >> 1u) & (n << 1u) & 0x55555555u;
+    n += seed;
+    n *= (seed >> 16u) | 1u;
+    n ^= (n >> 1u) & (n << 1u) & 0x55555555u;
+    n ^= n * 0x05526c56u;
+    n ^= n * 0x53a22864u;
+    return n;
+}
 fn rng_start(pix: vec2<u32>, index: u32, seed: u32, path: u32) {
-    state.rng_pixel = hash_iqnt2d(pix.x, pix.y) ^ seed;
+    state.rng_pixel = reverseBits(owen_rev_base4(reverseBits((expand_bits(pix.x) << 1u) | expand_bits(pix.y)), seed));
     state.sample = index;
     state.legacy.rng_path = path;
 }

@@ -1,0 +1,17 @@
+[package]
+name = "bevy-glsl"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Bevy's PBR programs for a playable (docs/playables.feature PA11): composed by Bevy's own ShaderCache with WebGL2's defs, translated to GLSL ES 3.00 by naga, with each uniform block's layout"
+
+# its own workspace: run on demand (sdk/playable/bevy/build.sh), not part of beiming-raea's build
+[workspace]
+
+[dependencies]
+bevy_shader = "=0.20.0"
+bevy_asset = "=0.20.0"
+naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

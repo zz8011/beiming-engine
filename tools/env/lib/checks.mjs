@@ -471,29 +471,55 @@ export function raeaValidatedVersion(root, spec) {
   return spec.raea.fallbackVersion;
 }
 
-export async function checkRaea(root, spec, { env = process.env, required = true } = {}) {
+export async function checkRaea(root, spec, { env = process.env, required = true, sourceTree, lock } = {}) {
   const want = raeaValidatedVersion(root, spec);
+  const buildCmd = spec.raea?.buildCommand || 'node engine/native/runtime.mjs build';
   const bin = env.RAEA_BIN;
-  const base = { required, expected: `原生运行时 ${want}（或 BNE_ALLOW_VERSION 放行的版本）` };
-  if (!bin) return mk('raea.runtime', 'B 路线原生运行时', { ...base, status: required ? 'fail' : 'info', found: '没有设 RAEA_BIN',
-    fix: process.platform === 'win32' ? "$env:RAEA_BIN = '<安装目录>\\bin\\raea.exe'（换成你的安装位置；运行时不随仓库分发，见 THIRD-PARTY.md）" : 'export RAEA_BIN=/opt/raea/bin/raea（换成你的安装位置；运行时不随仓库分发，见 THIRD-PARTY.md）' });
-  let real;
-  try { real = fs.realpathSync(bin); } catch { return mk('raea.runtime', 'B 路线原生运行时', { ...base, status: 'fail', found: `RAEA_BIN=${bin} 不存在`, fix: '改成运行时可执行文件的完整路径（安装包要保留 bin/ 与 share/）' }); }
-  if (process.platform !== 'win32') { try { fs.accessSync(real, fs.constants.X_OK); } catch { return mk('raea.runtime', 'B 路线原生运行时', { ...base, status: 'fail', found: `${real} 不可执行`, fix: `chmod +x "${real}"` }); } }
-  const vf = path.resolve(path.dirname(real), spec.raea.versionFile);
-  let version = null;
-  try { version = fs.readFileSync(vf, 'utf8').trim(); } catch { /* 缺版本文件 */ }
-  if (!version) return mk('raea.runtime', 'B 路线原生运行时', { ...base, status: 'fail', found: `缺 ${vf}`, fix: '安装包不完整：重新解压完整发行包（保留 bin/ 与 share/raea/VERSION）' });
-  const allowed = version === want || version === env.BNE_ALLOW_VERSION;
-  const digest = await fileSha256(real);          // 运行时可执行文件有几百 MB：流式计算，不整个读进内存
-  const key = `${process.platform}-${os.arch()}`;
-  const known = spec.raea.knownBinaries?.[key];
-  const sameBuild = !known || known.version !== version || known.sha256 === digest;
-  return mk('raea.runtime', 'B 路线原生运行时', { ...base, status: !allowed ? 'fail' : sameBuild ? 'pass' : 'warn', found: `${version}（${real}，sha256 ${digest.slice(0, 16)}…）`,
-    fix: !allowed ? `换回已验证的 ${want}；确实要用 ${version} 时先按 routes/b-native/README.md 重跑验收，再设 BNE_ALLOW_VERSION=${version}`
-      : sameBuild ? null : `确认安装包来源；按 routes/b-native/README.md 重跑验收后，把新哈希登记到 tools/env/spec.json 的 raea.knownBinaries["${key}"]`,
-    detail: !sameBuild ? `VERSION 都是 ${version}，但可执行文件与登记的已验证构建（sha256 ${known.sha256.slice(0, 16)}…，${known.recordedAt}）不同：可能是另一次构建` : known ? null : `本平台（${key}）还没有登记已验证构建的哈希`,
-    data: { version, path: real, sha256: digest, platformKey: key, knownSha256: known?.sha256 || null } });
+  const base = { required, expected: `仓内构建的原生运行时 ${want}（按 engine/native/runtime.lock.json 核对源码树与 sha256）` };
+  if (!bin) {
+    return mk('raea.runtime', 'B 路线原生运行时', {
+      ...base,
+      status: required ? 'fail' : 'info',
+      found: '没有设 RAEA_BIN',
+      fix: `${buildCmd}（构建完成后按提示设置 RAEA_BIN）`,
+    });
+  }
+  try {
+    const rtModFile = path.join(root, 'engine/native/runtime.mjs');
+    const { resolveRuntime } = await import(pathToFileURL(rtModFile).href);
+    const rt = await resolveRuntime({ env, cwd: root, root, lock, sourceTree });
+    if (rt.version !== want) {
+      return mk('raea.runtime', 'B 路线原生运行时', {
+        ...base,
+        status: 'fail',
+        found: `${rt.version}（engine/render/native.mjs 登记为 ${want}）`,
+        fix: `${buildCmd} --update-lock，并同步核对 engine/render/native.mjs 的 VALIDATED`,
+        data: { version: rt.version, path: rt.real, sha256: rt.binarySha256, sourceTree: rt.sourceTree, platformKey: rt.platform },
+      });
+    }
+    return mk('raea.runtime', 'B 路线原生运行时', {
+      ...base,
+      status: 'pass',
+      found: `${rt.version}（${rt.real}，源码树 ${rt.sourceTree.slice(0, 12)}…，sha256 ${rt.binarySha256.slice(0, 16)}…）`,
+      data: {
+        version: rt.version,
+        path: rt.real,
+        sha256: rt.binarySha256,
+        bundleSha256: rt.bundleSha256,
+        sourceTree: rt.sourceTree,
+        platformKey: rt.platform,
+        verified: rt.verified,
+      },
+    });
+  } catch (e) {
+    return mk('raea.runtime', 'B 路线原生运行时', {
+      ...base,
+      status: 'fail',
+      found: e?.message || 'B 路线原生运行时核对失败',
+      fix: e?.hint || buildCmd,
+      data: { code: e?.code || null },
+    });
+  }
 }
 
 // ── C 路线 ──

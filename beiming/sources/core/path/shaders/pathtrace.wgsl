@@ -165,15 +165,15 @@ struct KernelIntegrator {
     transparent_max_bounce: u32,    // 已定义，0
     transparent_min_bounce: u32,    // 已定义，0
     min_bounce: u32,                // 已定义，0：俄罗斯轮盘的起始深度现在还读上游的 P.counts.w
-    sampling_pattern: u32,          // 采样图案，只有 0（Sobol-Burley）
+    sampling_pattern: u32,          // 采样图案，只有 2（蓝噪声，Cycles 的 SAMPLING_PATTERN_BLUE_NOISE_PURE）。内核不读
     sample_clamp_direct: f32,       // 夹取的两个上限：存用户值 × 3，0 关（Cycles 关着时存 FLT_MAX）。编译开关 sample_clamp 的变体里读
     sample_clamp_indirect: f32,
     filter_glossy: f32,             // 滤光泽：存 1 / blur_glossy（照 Cycles 宿主一侧的存法），0 关（Cycles 关着时存 FLT_MAX）
     light_inv_rr_threshold: f32,    // 已定义，0
     seed: u32,                      // 随机数的全局种子。放的是用户种子过一次 hash_hp 之后的值（sample.wgsl 的 rng_start 要的那个）。
                                     // 已落地
-    sobol_index_mask: u32,          // Sobol 打乱后的索引取哪几位（sample.wgsl 的 rng_index_at）。现在固定是 0xffff0000；为 0 时
-                                    // 每个样本取同一个点，开渲前报错。已落地
+    sobol_index_mask: u32,          // Sobol-Burley 图案下打乱后的索引取哪几位。固定是 0xffff0000；蓝噪声图案不用掩码，取数不读它
+                                    // （只有夹取与体积里的保值舍入屏障拿它当「不是 0 的运行期数」）；为 0 时开渲前报错。已落地
     pass_kind: u32,                 // 这一趟调度写什么：0 颜色样本，1 辅助样本。gpu.rs 照实填；内核不读（两种样本各走自己的
                                     // 入口：main、aux_sample）
     background_transparent: u32,    // 背景对相机不可见。已落地（render-pack 照场景包填）
@@ -227,8 +227,9 @@ struct Params {
     cam_fwd: vec4<f32>,   // w = aspect
     cam_right: vec4<f32>, // w = lens radius
     cam_up: vec4<f32>,    // w = focus distance
-    size: vec4<u32>,      // width, height, sample index, 预留（北冥：上游在这一格放种子；种子挪到了 integrator.seed，
-                          // 这一格停写，恒 0）
+    size: vec4<u32>,      // width, height, sample index, 北冥：蓝噪声图案的序列长（每个像素占公共序列的多长一段：这次渲染的采样数，
+                          // sample.wgsl 的 rng_index_at 读；gpu.rs 开渲前填，到内核时不是 0）。上游在这一格放种子，种子挪到了
+                          // integrator.seed 之后这一格是预留格，现在起了名
     counts: vec4<u32>,    // lights, emitters, max bounces, rr depth
     env: vec4<f32>,       // has env map, env width, env height, sun light index (-1 none)
     misc: vec4<f32>,      // clamp (absolute radiance), emitter total weight, env total weight, _

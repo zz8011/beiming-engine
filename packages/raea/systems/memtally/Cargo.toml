@@ -1,0 +1,10 @@
+[package]
+name = "beiming-raea-sys-memtally"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Where a render's memory goes (docs/render-memory.feature RM0): after each BEIMING_RAEA_MEM_MARKS mark, each App's meshes, images and storage buffers with their CPU bytes, and its render world's meshes and images with their GPU bytes"
+
+[dependencies]
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render"] }

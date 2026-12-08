@@ -1,0 +1,1 @@
+{ "//": "Examples import only the SDK by name (beiming-raea, beiming-raea/<part>): the same map an author's project gets.", "extends": "../sdk/tsconfig.base.json" }

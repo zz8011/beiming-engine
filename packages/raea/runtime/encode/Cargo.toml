@@ -1,0 +1,23 @@
+[package]
+name = "beiming-raea-runtime-encode"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "An edit rendered to a file: Bevy's 3D or the direct GPU path, its sound mixed on the one mixer core, encoded; HTML compositions lowered to an edit and a Blitz page"
+
+[dependencies]
+beiming-raea-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+beiming-raea-core-program = { path = "../../core/program" }
+beiming-raea-sys-frame = { path = "../../systems/frame", features = ["native"] }
+beiming-raea-runtime-view = { path = "../view" }
+beiming-raea-runtime-segments = { path = "../segments" }
+beiming-raea-page = { path = "../../engine/page" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+beiming-raea-io-home = { path = "../../io/home" }
+beiming-raea-io-net = { path = "../../io/net" }
+beiming-raea-sys-mix = { path = "../../systems/mix" }
+beiming-raea-sys-k = { path = "../../systems/k" }
+beiming-raea-gpu-device = { path = "../../gpu/device" }
+serde_json = "1"
+wgpu = "=30.0.1"

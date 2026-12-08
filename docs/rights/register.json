@@ -474,26 +474,27 @@
     },
     {
       "id": "R13",
-      "title": "上游原生运行时 RAEA（B 路线 · 北冥原生 · BNE 调用，不随仓库分发）",
+      "title": "B 路线仓内源码运行时 beiming-raea（packages/raea/，编译产物不入仓）",
       "kind": "upstream-runtime",
-      "holder": "Shane Murphy（上游仓库 shinyobjectz/raea 的版权人）",
-      "holderBasis": "上游 LICENSE（固定提交 fb3f70844e03cc40185e3a06c394060d26c5cd38）；THIRD-PARTY.md 第 1 节",
-      "licensor": "同权利方（按 FSL-1.1-ALv2 公开许可）",
-      "scope": "FSL-1.1-ALv2：允许内部使用、为本身持有许可的客户提供专业服务；排除竞争性使用（对外提供替代 RAEA 或功能实质相似的商业产品或服务）；每个版本发布满两年转为 Apache-2.0",
-      "term": "实际运行的 v0.1.4（2026-11-15 发布）于 2028-11-15 转为 Apache-2.0；升级版本时按新版本的发布日另算",
-      "writtenEvidence": "公开许可，以上游固定提交的 LICENSE 为准；若要对外商业化，所需的书面商业许可或法律意见：待补",
+      "holder": "2024-2026 beiming（仓内运行时子树 packages/raea/；vendored crate 原权利人见各子目录 LICENSE*）",
+      "holderBasis": "REUSE.toml 的 packages/raea/** 条目与 docs/decisions/2026-12-07-b-route-own-runtime.md（D21）",
+      "licensor": "按 REUSE.toml 与 LICENSES/LicenseRef-beiming-source-available.txt 标注；vendored crate 保留各自原有许可文件",
+      "scope": "按 2026-12-07 决定 D21（取代 D03 关于 B 路线不搬入源码的限制与 D18 关于 B 路线迁出为独立外部插件壳的条款），B 路线运行时源码位于仓内 packages/raea/，构建产物（bin/beiming-raea、动态库与 staged SDK）落仓库外缓存目录且不提交进 git",
+      "term": "以仓库 REUSE.toml、packages/raea/ 各子目录原有许可文件与 D21 决定为准",
+      "writtenEvidence": "REUSE.toml、LICENSES/LicenseRef-beiming-source-available.txt 与 docs/decisions/2026-12-07-b-route-own-runtime.md",
       "status": "license-known",
-      "statusNote": "按 D03 只作内部制作层：用于自制影片与向客户交付成片，不作为对外的产品、SDK 或渲染服务；运行时与 SDK 不随本仓库分发",
+      "statusNote": "仓内源码位于 packages/raea/，通过 node engine/native/runtime.mjs build 构建到仓库外缓存目录并由 RAEA_BIN 指向；engine/native/runtime.lock.json（schemaVersion: 2）锁定 packages/raea 的 40 位 git tree 哈希",
       "evidence": [
-        "docs/decisions/2026-11-10-industrial-baseline.md D03、D04",
-        "docs/rights/fsl-boundary.md（允许与禁止、固定版本与转换日期、对外署名句）",
-        "docs/raea/README.md（源码固定提交与运行版本）",
-        "THIRD-PARTY.md 第 1 节"
+        "docs/decisions/2026-12-07-b-route-own-runtime.md（D21：B 路线切换为仓内 packages/raea/ 源码构建）",
+        "REUSE.toml（packages/raea/** 条目）",
+        "engine/native/runtime.lock.json（schemaVersion: 2，绑定 packages/raea git tree 哈希）",
+        "routes/b-native/README.md（构建命令与预检约束）"
       ],
-      "obligations": "不分发运行时、不复制或改写其源码；对外署名用 fsl-boundary.md 的固定署名句；升级运行时版本的同一提交里更新转换日期",
-      "agentRule": "B 路线只写调用 RAEA 公开接口的自有代码，不加 Rust / WESL 文件；有人要把渲染做成服务、把 BNE 给别人用或承诺商业化，先问用户",
-      "distribution": "不分发（每台机器单独取得，用 RAEA_BIN 指向）",
+      "obligations": "编译产物（beiming-raea 二进制、动态库、target/ 与 node_modules/）不提交进 git；B 路线业务目录（engine/native、routes/b-native、examples/raea）不散落 .rs / .wesl / .wgsl 文件；改动 packages/raea/ 后须同步更新 engine/native/runtime.lock.json 并重建",
+      "agentRule": "使用 node engine/native/runtime.mjs build 从仓内 packages/raea/ 构建到仓外缓存；TSX 编排文件从 beiming-raea 导入；不要把编译产物提交进 git（route-b.no-runtime-distribution 与 route-b.runtime-lock 把关）",
+      "distribution": "源码位于仓内 packages/raea/；编译后的可执行文件与动态库不随 git 仓库分发（由 node engine/native/runtime.mjs build 构建到本机缓存目录，RAEA_BIN 指向）",
       "gitPaths": [
+        "packages/raea/**",
         "engine/native/**",
         "examples/raea/**",
         "docs/raea/**"
@@ -698,12 +699,12 @@
       ]
     },
     {
-      "title": "B 路线的 FSL 使用边界（D03）",
+      "title": "B 路线仓内源码运行时边界（D21）",
       "lines": [
-        "- 上游原生运行时 RAEA 的许可是 FSL-1.1-ALv2（R13）。允许：内部制作、给客户做片并交付成片、为本身持有许可的客户提供专业服务。",
-        "- 不允许：把 BNE、engine/native 或任何基于 RAEA 的东西做成对外的商业产品、SDK、托管渲染服务；分发运行时；把上游源码搬进本仓库；用上游名当我方产品名。",
-        "- 固定版本：源码对照 fb3f70844e03cc40185e3a06c394060d26c5cd38；运行 v0.1.4（提交 d870159c4686bd1fcda094934602463549b26683，2026-11-15 发布），2028-11-15 转为 Apache-2.0。",
-        "- 商业化之前先取得上游书面许可或法律意见，结论登记进本册。全文：[fsl-boundary.md](fsl-boundary.md)。"
+        "- 依据 2026-12-07 决定 D21（取代 D03 关于 B 路线不搬入源码的限制与 D18 关于 B 路线迁出为独立外部插件壳的条款），B 路线（北冥原生 · BNE）运行时源码保留在仓内 `packages/raea/`（`beiming-raea`，R13）。",
+        "- 编译产物（`beiming-raea` 二进制、动态库与 staged SDK）由 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并用 `RAEA_BIN` 指向，不提交进 git；`engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `packages/raea` 的 40 位 git tree 哈希。",
+        "- `packages/raea/**` 在 `REUSE.toml` 中按 `packages/forma` 先例单独标注；B 路线业务目录（`engine/native`、`routes/b-native`、`examples/raea`）不散落 `.rs` / `.wesl` / `.wgsl` 文件；命名仍遵守 D04（对外用「北冥原生 · BNE」）。",
+        "- 全文：[2026-12-07 决定书](../decisions/2026-12-07-b-route-own-runtime.md) 与 [fsl-boundary.md](fsl-boundary.md)。"
       ]
     }
   ]

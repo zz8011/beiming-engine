@@ -1,0 +1,87 @@
+[package]
+name = "beiming-raea-runtime-react"
+version = "0.1.0"
+edition = "2024"
+description = "React inside Bevy: React's commits become Bevy entities, drawn by bevy_ui (beiming-raea-runtime-js)"
+license = "FSL-1.1-ALv2"
+
+[features]
+# Bevy plugins (beiming-raea-bevy-plugins): physics, GPU particles, tweens; beiming-raea-bevy-sdk generates their TypeScript
+bevy-plugins = ["dep:beiming-raea-bevy-plugins"]
+avian = ["bevy-plugins", "beiming-raea-bevy-plugins/avian"]
+hanabi = ["bevy-plugins", "beiming-raea-bevy-plugins/hanabi"]
+tweening = ["bevy-plugins", "beiming-raea-bevy-plugins/tweening"]
+default = ["h264", "av1", "scripts", "modules", "network", "ml"]
+# ONNX models and Pocket TTS speech for compositions (beiming-raea-runtime-calls: beiming-raea-sys-ml and beiming-raea-sys-speech)
+ml = ["beiming-raea-runtime-calls/ml"]
+# the soft backend's H.264 (openh264): beiming-raea keeps it; the game player goes without and decodes video through
+# AVFoundation (lightspeed R7)
+h264 = ["beiming-raea-render/h264", "beiming-raea-io-media/h264"]
+# beiming-raea-render's AV1 media backend: beiming-raea keeps it; the game player (--no-default-features) goes without (lightspeed R7)
+av1 = ["beiming-raea-render/av1"]
+# an HTML composition's <script>s and the TypeScript toolchain in process (beiming-raea-modules:
+# swc and deno_ast, for js-exec, the module seam and the incremental bake's function spans): beiming-raea keeps both;
+# the game player (--no-default-features) goes without (lightspeed R7)
+scripts = ["surfaces", "beiming-raea-render/scripts"]
+# app screens (`<Screen app>`, beiming-raea-runtime-page's screen.rs): a component on @beiming-raea/ui's react-dom in a beiming-raea-runtime-js root of its own.
+# beiming-raea keeps it; the game player takes it only when asked (beiming-raea-app-game `--features player,surfaces`, which export-game checks)
+surfaces = []
+modules = ["beiming-raea-native/modules", "beiming-raea-runtime-bundle/modules"]
+# the network (the engine's http(s) assets, the shell's net.*: ureq + rustls): beiming-raea keeps it; the game player
+# goes without and reads the fonts its export packaged (beiming-raea-app-game FONTS)
+network = ["beiming-raea-render/network", "beiming-raea-native/net"]
+
+[dependencies]
+beiming-raea-runtime-plugins = { path = "../../runtime/plugins" }
+beiming-raea-runtime-view = { path = "../../runtime/view" }
+beiming-raea-io-assets = { path = "../../io/assets" }
+# the one native-call layer (registry, generated types, the V8 binding and web shims)
+beiming-raea-native = { path = "../../engine/native", default-features = false }
+# the JS engine React runs on (JavaScriptCore on Apple, QuickJS elsewhere)
+beiming-raea-runtime-jsengine = { path = "../jsengine" }
+# the one BRP layer (engine/bevy-world): shared.rs reads and writes React's values through it (B3 H4)
+beiming-raea-bevy-world = { path = "../../engine/bevy-world" }
+# the same Bevy and feature set as beiming-raea-render, so the two share one build
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "default_font", "multi_threaded", "3d_bevy_render", "ui_bevy_render", "png", "tonemapping_luts", "ktx2", "zstd_rust", "jpeg", "webp", "gif", "bmp", "system_font_discovery"] }
+serde_json = { version = "1", features = ["raw_value"] }
+# the op wire: React's batches read (raw), the page's element tree diffed (tree)
+beiming-raea-core-wire = { path = "../../core/wire" }
+# the counting allocator's per-thread counts (ZeroHeap Z1): the op apply's and the JS flush's allocations
+beiming-raea-core-alloc = { path = "../../core/alloc" }
+# a composition's TSX bundled into the script the engine runs
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-core-scene = { path = "../../core/scene" }
+# a long BufferMesh kept on disk by its content (read.rs names3d, docs/render-memory.feature RM8)
+beiming-raea-core-shape = { path = "../../core/shape" }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+beiming-raea-runtime-calls = { path = "../../runtime/calls" }
+beiming-raea-runtime-shared = { path = "../../runtime/shared" }
+beiming-raea-runtime-scene = { path = "../../runtime/scene" }
+beiming-raea-sys-contact = { path = "../../systems/contact" }
+beiming-raea-sys-light-meter = { path = "../../systems/light-meter" }
+# the Blitz page (docs/blitz-bevy.feature), BEIMING_RAEA_PAGE=blitz until it is beiming-raea's page (B5)
+beiming-raea-page = { path = "../../engine/page" }
+beiming-raea-sys-page = { path = "../../systems/page" }
+beiming-raea-runtime-twins = { path = "../../runtime/twins" }
+beiming-raea-runtime-input = { path = "../../runtime/input" }
+# beiming-raea: <Video>/<Audio> decoded natively at their source times (the platform's decoders, Symphonia)
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+# beiming-raea's native calls: Manifold solids (beiming-raea_render::shape) and the scene's rows; with beiming-raea-render's native feature (the page
+# engine, media and GPU kernels it renders with), which its default features also bring but the game player's don't
+beiming-raea-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+# the animation substrate (a frame-pure fork of Animato): motion's <Animate> declarations sampled from the frame clock
+beiming-raea-core-animate = { path = "../../core/animate", features = ["bevy"] }
+beiming-raea-sys-animate = { path = "../../systems/animate" }
+# Bevy plugins compiled into the engine, each behind a feature (sdk/beiming-raea/docs/bevy-plugins.md); none by default
+beiming-raea-bevy-plugins = { path = "../../engine/bevy-plugins", optional = true }
+beiming-raea-sys-bake = { path = "../../systems/bake" }
+# matchmove (`beiming-raea track`, matchmove.solve), its own crate
+beiming-raea-runtime-track = { path = "../../runtime/track" }
+# <BlenderShot> and <GodotShot>'s native calls (blender.shot, godot.shot)
+beiming-raea-runtime-shots = { path = "../shots" }
+# a composition's 2D context's host calls (canvas.measure, canvas.advances, canvas.read; layout-reads LR6)
+beiming-raea-runtime-canvas = { path = "../canvas" }
+
+[package.metadata.cargo-shear]
+# beiming-raea-io-media is here for its features (h264), which the platform decoders beiming-raea-render reads take
+ignored = ["beiming-raea-io-media"]

@@ -1,0 +1,29 @@
+[package]
+name = "beiming-raea-app-make"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea make's Rust: a scene, kit or shot job's steps, and the record and critic gates beiming-raea/goal's packs read (docs/goal.feature)"
+
+[dependencies]
+# the plan: `make` on brief.ts
+beiming-raea-core-brief = { path = "../../core/brief" }
+# the project's record of renders and checks, and the folder it lives in
+beiming-raea-core-facts = { path = "../../core/facts" }
+# the parts a render showed closer than their planned detail (MK24)
+beiming-raea-runtime-lod-plan = { path = "../../runtime/lod-plan" }
+# the judge's rounds, passes and blocking defects, read as it keeps them
+beiming-raea-app-judge = { path = "../judge" }
+# the make questions, their calibrations and a sheet's ident, as beiming-raea ask keeps them (MK4)
+beiming-raea-core-ask = { path = "../../core/ask" }
+# a lens's field of view (MK15's lens chart), as the review sheets work it out
+beiming-raea-core-review = { path = "../../core/review" }
+# beiming-raea ask's ledger folder
+beiming-raea-io-home = { path = "../../io/home" }
+# the contact sheets: tiles composited, labels drawn in the system's fonts
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+resvg = { version = "=0.48.1", default-features = false, features = ["text", "system-fonts"] }
+dunce = "1"
+serde_json = "1"
+

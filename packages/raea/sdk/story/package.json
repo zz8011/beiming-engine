@@ -1,0 +1,20 @@
+{
+  "name": "@beiming-raea/story",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-raea's stories as data (docs/story.md, docs/story.feature): a world of facts and caused events, tellings of it as beats, an ECS whose systems derive value curves, knowledge, suspense, the cause graph and tension, lenses for the storytelling frameworks, seeded sampling, exact checks, mutation for training data, and compilers to beiming-raea/brief's Script, storylets and dialogue. No runtime dependencies.",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./beiming-raea/checks": "./src/beiming-raea/checks.ts",
+    "./beiming-raea/compose": "./src/beiming-raea/compose.tsx"
+  },
+  "scripts": {
+    "test": "bun test test"
+  },
+  "peerDependencies": {
+    "react": "19.2.0"
+  }
+}

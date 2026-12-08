@@ -1,0 +1,31 @@
+[package]
+name = "beiming-raea-sys-mix"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "FSL-1.1-ALv2"
+description = "beiming-raea's one mixer core: the same Firewheel graph plays live in the device callback and renders offline as the bounce, so a render and a play sound the same, sample for sample (sdk/react/docs/audio-stack.md)"
+
+[dependencies]
+# the mix before the master: dialogue at one level, room tone at the joins
+beiming-raea-sys-mix-level = { path = "level" }
+# the system's output: the stream live play runs in, moved onto the device in use
+beiming-raea-sys-mix-device = { path = "device" }
+beiming-raea-io-trace = { path = "../../io/trace" }
+# the bounce's scratch file, as the frames come (SG4a)
+beiming-raea-io-home = { path = "../../io/home" }
+# the audio graph: sample-accurate scheduled events, custom nodes, a CPAL stream live and a processor pulled by hand
+# offline. 0.12 because bevy_seedling 0.8 pins it: one Firewheel for beiming-raea and Bevy. On Bevy 0.20 both are vendored and
+# ported (vendor/firewheel*, vendor/bevy_seedling) until their releases catch up.
+firewheel = { version = "=0.12.1", default-features = false, features = ["std", "scheduled_events"] }
+# the device: the cpal react and the legacy app use (0.15), driving Firewheel's processor from its callback (live.rs). Firewheel's
+# own CPAL backend needs cpal 0.18, which can't link beside 0.15 (both link alsa-sys)
+cpal = "0.15"
+# the processor's buffers, pulled into a Vec for the bounce
+audioadapter-buffers = { version = "4.0.0", default-features = false, features = ["std"] }
+# sources decoded in 4 s windows (Symphonia)
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio"] }
+# the Tone graph and events (JSON from beiming-raea/tone)
+serde_json = "1"
+# its instruments and effects
+beiming-raea-sys-tone = { path = "../tone" }

@@ -1,0 +1,35 @@
+[package]
+name = "beiming-raea-sys-song"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Sound through ONNX models: a song's beats and energy map, stems, speech spans, shot cuts, and denoising"
+
+[features]
+denoise = ["dep:deep_filter", "dep:ndarray"]
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+# frames come from the media plane (VideoToolbox on Apple, ffmpeg or the software decoders elsewhere)
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["apple"] }
+beiming-raea-sys-vision = { path = "../vision" }
+# where its models are kept (beiming-raea_io_home::models)
+beiming-raea-io-home = { path = "../../io/home" }
+serde_json = "1"
+# TransNetV2 (MIT) through its ONNX export, the same ort pin and prebuilt runtime as ugc-embed
+ort = "=2.0.0-rc.13"
+# DeepFilterNet3 (MIT/Apache-2.0): the authors' own Rust library with its model built in, run by tract (pure Rust);
+# behind `denoise` so the default build stays lean
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"], optional = true }
+ndarray = { version = "0.15", optional = true }
+
+# Core ML on Apple only: ort has no prebuilt runtime with it elsewhere (the link fails)
+[target.'cfg(target_vendor = "apple")'.dependencies]
+ort = { version = "=2.0.0-rc.13", features = ["coreml"] }
+
+# Windows x64: ONNX Runtime is loaded from onnxruntime.dll beside the executable when a model first runs, never linked
+# in (#110; tools/release/onnxruntime.sh ships Microsoft's build). The static runtime ort downloads is built for AVX2, and
+# its static initializers ran before main, so beiming-raea.exe stopped at start on any CPU without AVX2 or BMI2.
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.13", features = ["load-dynamic"] }

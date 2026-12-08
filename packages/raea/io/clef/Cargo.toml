@@ -1,0 +1,18 @@
+[package]
+name = "beiming-raea-io-clef"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The decision model (clef-omni) called one way: the call, the media cut to its limits, the route (the person's beiming-raea plan first) and the cache"
+
+[dependencies]
+beiming-raea-core-ask = { path = "../../core/ask" }
+beiming-raea-io-home = { path = "../home" }
+# beiming-raea's own FFmpeg (fetched on Windows) and the H.264 encoder this machine has
+beiming-raea-io-assets = { path = "../assets" }
+beiming-raea-io-ffmpeg = { path = "../ffmpeg" }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+base64 = "0.22"
+sha2 = "0.10"

@@ -103,6 +103,7 @@
     "b:render": "node engine/render/native.mjs",
     "b:prepare": "node engine/native/prepare.mjs",
     "b:runtime": "node engine/native/runtime.mjs",
+    "b:build-runtime": "node engine/native/runtime.mjs build",
     "b:rt": "node engine/native/rt.mjs",
     "b:cond": "node engine/native/cond-cli.mjs",
     "test:native": "node tools/run-tests.mjs --only native",

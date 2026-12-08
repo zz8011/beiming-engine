@@ -1,0 +1,21 @@
+[package]
+name = "beiming-raea-app-tools"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The `beiming-raea` verbs that run beiming-raea's model tools: sao, tokensynth, setup-audio, sounds, splat, song and gen"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-assets = { path = "../../io/assets" }
+# generation flows: made.app, fal, Replicate, OpenRouter, Modal, ComfyUI (`beiming-raea gen`)
+beiming-raea-io-gen = { path = "../../io/gen" }
+beiming-raea-io-home = { path = "../../io/home" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false }
+serde_json = "1"
+# the verbs' flags read as a render reads its own
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-runtime-export = { path = "../../runtime/export" }
+# `beiming-raea make motion` and `beiming-raea setup motion` (apps/motion), still reached as tools::motion
+beiming-raea-app-motion = { path = "../motion" }

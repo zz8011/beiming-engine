@@ -7,12 +7,12 @@
 // 已知漏判：把 sin 与常数拆成多行或先存进变量、常数是 5 位以上纯整数（和音频的 ×32767 难分）、用变量当常数的非 fract 写法。
 // 已知误报：跨多行的块注释中间那几行按代码算。清单按数量记，同一个文件里删一处再加一处不会报。
 // 范围：工作树里的 .js .mjs .cjs .jsx .ts .mts .cts .tsx .html .glsl .frag .vert .wgsl .hlsl .metal .rs .py；.md .json 里只是“提到”，不算在用，不扫。
-// 跳过：cases/（历史归档）、node_modules 等（ctx.walk 已跳）、vendor / third_party / *.min.*。注释行与行内注释不算；井号开头的行只在 Python 里是注释，着色器里是 #define 这类预处理指令，照样查。
+// 跳过：cases/（历史归档）、packages/raea/（B 路线仓内源码运行时子树，见 2026-12-07 决定 D21）、node_modules 等（ctx.walk 已跳）、vendor / third_party / *.min.*。注释行与行内注释不算；井号开头的行只在 Python 里是注释，着色器里是 #define 这类预处理指令，照样查。
 const EXT = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx|html|glsl|frag|vert|wgsl|hlsl|metal|rs|py)$/;
-const SKIP = /^cases\/|(?:^|\/)(?:vendor|third_party)\/|\.min\./;
+const SKIP = /^(?:cases|packages\/raea)\/|(?:^|\/)(?:vendor|third_party)\/|\.min\./;
 export const BASELINE = 'tools/repo-check/rules/render/sine-hash.baseline.json';
 
-/** 去掉注释：整行注释返回空串；单行 /* … *​/ 与行尾 // 去掉 */
+/** 去掉注释：整行注释返回空串；单行块注释与行尾 // 注释去掉 */
 function code(l, py) {
   if ((py ? /^\s*#/ : /^\s*(\/\/|\/\*|\*)/).test(l)) return '';
   return l.replace(/\/\*.*?\*\//g, '').replace(/\s\/\/.*$/, '');

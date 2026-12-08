@@ -1,0 +1,24 @@
+[package]
+name = "beiming-raea-app-solid"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea make solid info and beiming-raea make solid view: a solid file run, its parts measured (beiming-raea-core-solidinfo), and its review sheets in colour and clay"
+
+[dependencies]
+dunce = "1"
+beiming-raea-core-solidinfo = { path = "../../core/solidinfo" }
+# what solid info finds, as beiming-raea's one Finding (docs/direction.feature DR3)
+beiming-raea-core-facts = { path = "../../core/facts" }
+serde_json = "1"
+# --set's and the CLI's flags, read as the bundler reads them
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+# `beiming-raea judge`, dispatched with `beiming-raea make solid` (verb())
+beiming-raea-app-judge = { path = "../judge" }
+beiming-raea-app-ask = { path = "../ask" }
+# a scene, kit or shot held to its plan (docs/goal.feature)
+beiming-raea-app-make = { path = "../make" }
+# `beiming-raea make solid export`: the solid built, written as .glb and read back (core/shape), named and coloured (core/meshcheck)
+beiming-raea-core-shape = { path = "../../core/shape" }
+beiming-raea-core-meshcheck = { path = "../../core/meshcheck" }

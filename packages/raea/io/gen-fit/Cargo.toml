@@ -1,0 +1,15 @@
+[package]
+name = "beiming-raea-io-gen-fit"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A generated model measured and fitted before a scene uses it: beiming-raea gen check, and every mesh.generate output of a run fitted by its step's size"
+
+[dependencies]
+beiming-raea-io-gen-core = { path = "../gen-core" }
+# the measuring and fitting (beiming-raea-core-meshcheck)
+beiming-raea-core-meshcheck = { path = "../../core/meshcheck" }
+# what gen check finds, as beiming-raea's one Finding (docs/direction.feature DR3)
+beiming-raea-core-facts = { path = "../../core/facts" }
+serde_json = "1"

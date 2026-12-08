@@ -133,6 +133,61 @@ test('干净文件通过并返回 0（回归：正常路径不被 Fail-Closed �
   assert.deepEqual(report.jsFiles, ['clean.mjs']);
 });
 
+const RARA_DIRTY_MJS = 'export function go() {\n  try { doIt(); } catch {}\n}\n';
+const RARA_DIRTY_PY = 'import os\ntry:\n    os.getcwd()\nexcept Exception:\n    pass\n';
+
+test('D21：显式路径下的 packages/raea/ 文件（.mjs/.py）一律忽略，含故意违规也退出 0', t => {
+  // 故意不软链 node_modules，也不提供 ruff：若忽略失效会因检查器缺失退出 3 或报违规，证明根本没进入检查。
+  const root = makeRoot(t, { withNodeModules: false });
+  fs.mkdirSync(path.join(root, 'packages', 'raea'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages/raea/bad.mjs'), RARA_DIRTY_MJS);
+  fs.writeFileSync(path.join(root, 'packages/raea/bad.py'), RARA_DIRTY_PY);
+
+  const run = runCli(['--root', root, '--json', 'packages/raea/bad.mjs', 'packages/raea/bad.py']);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.jsFiles, []);
+  assert.deepEqual(report.pyFiles, []);
+  assert.equal(report.eslint, null);
+  assert.equal(report.ruff, null);
+});
+
+test('D21：git diff 改动集合中的 packages/raea/ 文件被忽略（.mjs 与 .py 均不进入检查）', t => {
+  const root = makeRoot(t, { withNodeModules: false, git: true });
+  fs.mkdirSync(path.join(root, 'packages', 'raea'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages/raea/bad.mjs'), RARA_DIRTY_MJS);
+  fs.writeFileSync(path.join(root, 'packages/raea/bad.py'), RARA_DIRTY_PY);
+  runGitIn(root, ['add', 'packages/raea']);
+  runGitIn(root, ['commit', '-q', '-m', 'raea dirty']);
+
+  const run = runCli(['--root', root, '--base', 'HEAD~1', '--json']);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.jsFiles, []);
+  assert.deepEqual(report.pyFiles, []);
+  assert.equal(report.eslint, null);
+  assert.equal(report.ruff, null);
+});
+
+test('D21：忽略规则不误伤——packages/raea/ 之外的 .mjs 空 catch 仍强阻断退出 1', t => {
+  const root = makeRoot(t);
+  fs.writeFileSync(path.join(root, ESLINT_CFG), MINIMAL_ESLINT_CONFIG);
+  fs.mkdirSync(path.join(root, 'packages', 'raea'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages/raea/bad.mjs'), RARA_DIRTY_MJS);
+  fs.writeFileSync(path.join(root, 'bad.mjs'), RARA_DIRTY_MJS);
+
+  const run = runCli(['--root', root, '--only', 'eslint', '--json', 'bad.mjs', 'packages/raea/bad.mjs']);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.jsFiles, ['bad.mjs']);
+  assert.deepEqual(report.eslint.errors.map((e) => [e.file, e.rule]), [['bad.mjs', 'no-empty']]);
+});
+
 test('P1-5 双向对抗：--staged 只检查暂存区索引快照，彻底隔离工作区未暂存改动', t => {
   const root = makeRoot(t, { git: true });
   fs.writeFileSync(path.join(root, ESLINT_CFG), MINIMAL_ESLINT_CONFIG);

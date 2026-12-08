@@ -218,9 +218,10 @@ const snapList = (v) => {
 /**
  * 一次场景查询的计划。q 是 SceneQuery，names 是这个镜头的实体名。先判种类：不是字符串报 usage.bad-argument，
  * 能力声明里没列的报 contract.unsupported-query（带 next：替代办法）；再照 scene-query.schema.json 判写法，不对的报 usage.bad-argument。
- * 返回 { kind, of, tol, q }：of 是配上的实体名（去重，按字节序），tol 是容差（米，没写是 0），q 是判过的纯数据快照（页面宿主拿它进页面；of、against 是另抄的数组）。
+ * 返回 { kind, of, against, tol, q }：of、against 是配上的实体名（去重，按字节序；against 没写时不出现），tol 是容差（米，没写是 0），
+ * q 是判过的纯数据快照（页面宿主拿它进页面；of、against 是另抄的数组）。
  * 写了的实体名场景里必须有；「前缀.*」配名字以「前缀.」开头的全部实体，不含前缀自己，一个都没配上不算错。
- * against 这个帧源声明的三种查询都不用：写了照样判写法，不参与求值。
+ * against 只有 intersect、contact 用（核心帧源的穿插查询）；three 帧源声明的几种查询都不用，写了照样判写法，不参与求值。
  */
 export function planQuery(caps, q, names) {
   let kind;
@@ -245,6 +246,6 @@ export function planQuery(caps, q, names) {
     s[key] = list;
     return [...hit].sort();
   };
-  if (s.against !== undefined) match('against');
-  return { kind, of: match('of'), tol, q: s };
+  const against = s.against !== undefined ? match('against') : undefined;
+  return { kind, of: match('of'), ...(against ? { against } : {}), tol, q: s };
 }

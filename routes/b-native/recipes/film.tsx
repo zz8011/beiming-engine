@@ -6,11 +6,11 @@
 //   3–4 秒  水墨线描         顶光平光；steps 2、按材质名给纸色 / 淡墨 / 一条朱砂、2.8 px 墨线；灯关掉自发光；纸纹加重、不加暗角
 // 四个镜头的道具各用不同的 name：运行时按名字跨帧沿用实体，同名时换了材质覆盖也不生效（2026-11-10 实测）。
 // 渲样张：node engine/native/prepare.mjs routes/b-native/recipes && node engine/render/native.mjs routes/b-native/recipes --at 12,36,60,84
-import { AbsoluteFill, Composition, registerRoot, staticFile, useCurrentFrame } from 'raea';
-import { AmbientLight, DirectionalLight } from 'raea/light';
-import { Transform } from 'raea/transform';
-import { ToneMapping, FramePass, Canvas3D, Model } from 'raea/3d';
-import { StandardMaterial } from 'raea/pbr';
+import { AbsoluteFill, Composition, registerRoot, staticFile, useCurrentFrame } from 'beiming-raea';
+import { AmbientLight, DirectionalLight } from 'beiming-raea/light';
+import { Transform } from 'beiming-raea/transform';
+import { ToneMapping, FramePass, Canvas3D, Model } from 'beiming-raea/3d';
+import { StandardMaterial } from 'beiming-raea/pbr';
 import {
   palette, shotAt, project, cardInView, ShotCamera, Backdrop, PlateCard, ToonModel, PaperOverlay, Vignette, Glow, gradePass,
 } from '../../../engine/native/index.ts';

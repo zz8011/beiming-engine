@@ -7,10 +7,10 @@
 //   质感   纸纹是页面层整幅叠层、一拍二换一张「纸」（不钉在屏幕上）；暗角盖住天空与三维两层；不开距离雾（canary 的预乘雾会
 //          露出透明面片的矩形边），空气感由远层底板的冷色和江面远端淡出给出
 //   片名   A 路的毛笔片名页面（title/）在准备阶段渲成透明逐帧 PNG，这里用 <FrameSequence> 叠上去——按笔顺写出、收笔带飞白
-import { AbsoluteFill, Composition, registerRoot, staticFile, useCurrentFrame } from 'raea';
-import { AmbientLight, DirectionalLight } from 'raea/light';
-import { Transform } from 'raea/transform';
-import { ToneMapping, Bloom, Shadows, ShaderMesh, Canvas3D } from 'raea/3d';
+import { AbsoluteFill, Composition, registerRoot, staticFile, useCurrentFrame } from 'beiming-raea';
+import { AmbientLight, DirectionalLight } from 'beiming-raea/light';
+import { Transform } from 'beiming-raea/transform';
+import { ToneMapping, Bloom, Shadows, ShaderMesh, Canvas3D } from 'beiming-raea/3d';
 import {
   palette, shotAt, skyShift, headingYaw, behind, cardInView, ShotCamera, Backdrop, PlateCard, ToonBox, ToonModel, FrameSequence,
   PaperOverlay, Vignette, waterWesl, ribbonWesl,

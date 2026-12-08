@@ -1,0 +1,11 @@
+[package]
+name = "beiming-raea-sys-parity"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The parity probe (docs/control.feature FC0a): what a frame cost and what the World held, written as JSON lines at chosen frames, the same plugin in a Bevy example and in beiming-raea, off unless BEIMING_RAEA_PARITY is set"
+
+[dependencies]
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render", "ui_bevy_render", "bevy_picking"] }
+serde_json = "1"

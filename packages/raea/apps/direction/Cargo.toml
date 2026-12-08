@@ -1,0 +1,31 @@
+[package]
+name = "beiming-raea-app-direction"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "How beiming-raea takes direction (docs/direction.feature): `beiming-raea world`, a composition's frame as one world of facts, queried across media"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-home = { path = "../../io/home" }
+beiming-raea-runtime-world = { path = "../../runtime/world" }
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-core-facts = { path = "../../core/facts" }
+# a render's record named by when it was (UTC)
+beiming-raea-io-trace = { path = "../../io/trace" }
+# frame purity (SG9): the video's frames decoded, the stills read
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["apple", "soft"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+# `beiming-raea check PROJECT | EDIT.tsx` (DR4): the taste files' rules, the floor on a composition's newest render, the
+# project's compositions
+beiming-raea-core-brief = { path = "../../core/brief" }
+beiming-raea-app-check = { path = "../check" }
+# the check's text rules, held to a video render's manifest as it ends
+beiming-raea-app-check-text = { path = "../check/text" }
+beiming-raea-app-registry = { path = "../workspace/registry" }
+# the project's notes, whose asks' checks beiming-raea check runs beside its rules (DR6)
+beiming-raea-app-notes = { path = "../notes" }
+# a TS check's run printing nothing to the terminal (its ECHO)
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false }

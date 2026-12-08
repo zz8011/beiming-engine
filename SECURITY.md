@@ -17,8 +17,8 @@
 
 ## 范围
 
-- 在范围内：本仓库的代码、工具与工作流（`engine/`、`src/`、`tools/`、`routes/`、`.github/` 等），以及仓库或 Release 里意外公开的凭据、个人信息、内网信息。
-- 不在范围内：第三方组件本身的漏洞——请报告给上游：原生运行时 RAEA（不随本仓库分发，见 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）、`cases/vendor/` 下两套风格库快照、npm 依赖。若问题出在本仓库对它们的用法，仍在范围内。
+- 在范围内：本仓库的代码、工具与工作流（`engine/`、`src/`、`tools/`、`routes/`、`packages/`、`.github/` 等），以及仓库或 Release 里意外公开的凭据、个人信息、内网信息。
+- 不在范围内：第三方组件本身的漏洞——请报告给上游：`cases/vendor/` 下两套风格库快照、外部未随仓库分发的渲染与整备工具（ThreeRT、vork、beiming-hullyeah）、npm / Cargo 外部依赖。若问题出在本仓库对它们的用法，仍在范围内。
 
 ## 仓库里不能出现的东西
 

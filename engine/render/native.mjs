@@ -1,23 +1,24 @@
 #!/usr/bin/env node
-// 北冥引擎 · 原生渲染入口（北冥原生 · BNE，基于上游 RAEA 原生运行时；许可边界见 docs/rights/fsl-boundary.md）：任何 route = "b" 的作品目录都用它
+// 北冥引擎 · 原生渲染入口（北冥原生 · BNE，仓内 packages/raea 原生运行时）：任何 route = "b" 的作品目录都用它
 // 预检、出草图帧和出片。命令约定（参数、--help、--json 信封、退出码）用 tools/lib/cli.mjs，见 docs/CLI.md。
 //   node engine/render/native.mjs <作品目录> [--check-only | --at 0,36,71 | --frame N] [选项]，--help 看全部选项
 //
 // 步骤（任一步失败立即停止，按附录 C1 的退出码退出，运行目录里留下 run.json 与日志）
-//   1 预检     film.json（v1 / v2）→ 交付档位；RAEA_BIN 解析成绝对路径，版本与可执行文件 sha256 对照 engine/native/runtime.lock.json；
+//   1 预检     film.json（v1 / v2）→ 交付档位；RAEA_BIN 解析成绝对路径，按 engine/native/runtime.lock.json 核对 packages/raea
+//              源码树哈希、构建清单 .beiming-runtime.json、VERSION 与可执行文件 sha256；
 //              作品要在 git 工作树里（运行时按工作树认「项目目录」，git archive 导出的目录会被拒绝）；
 //              FFmpeg / ffprobe（要 libx264、aac、ebur128、colorspace）；film.json 声明的素材与源码里 staticFile / 'media/x' 字面量
 //              引用的素材都在 media/，且 sha256 与 prepare 写的 media/prepared.json 一致（素材在 prepare 之后被改过 → exit 4）。
 //              --check-only 到此为止，不启动 GPU（只跑一次运行时的 --help，确认它能启动）。
 //   2 GPU 守卫 复用 lib/slots.mjs：ComfyUI 队列（COMFY_URL）有任务、nvidia-smi 利用率超限或空闲显存不足 → exit 5；查不到队列只记录（--require-idle-check 时也 exit 5）。
 //              草图帧（--at / --frame）同样要过这一关；从不终止别人的进程。
-//   3 原生渲染 raea render（流式转发日志、超时 exit 124）；日志里出现 ERROR（例如着色器编译失败——运行时此时仍会 exit 0）一律判失败。
+//   3 原生渲染 beiming-raea render（流式转发日志、超时 exit 124，默认静音与关闭中间帧 goal 检查）；日志里出现 ERROR 一律判失败。
 //   4 母版     原生视频轨逐位复制 + 混音 PCM 按 BS.1770 实测线性增益编 AAC 48 kHz → master.mp4（母版不二次有损）；
 //   5 网页版   由母版编码 H.264 High / yuv420p / BT.709 有限范围（四个色彩标签写全）+ AAC 48 kHz → web.mp4（交付档位见
 //              engine/native/delivery.mjs，默认 D07 的 web-1080p24）；两份成片都对最终 AAC 复测响度与真峰值，超了自动减增益重编。
 //              含 AI 生成画面时 mp4 写隐式标识（tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
 //   6 证据     ffprobe 完整解码核对帧数 / 尺寸 / 帧率 / 时长 / 音轨 / 色彩标签；framemd5 逐帧哈希；联系表 contact.jpg；player.html；
-//              运行时自带的 raea check（字幕裁切、安全区、对比度、冻帧、响度；P0 / P1 → exit 4）。
+//              运行时自带的成片检查（floor：字幕裁切、安全区、对比度、冻帧、响度；P0 / P1 → exit 4）。
 //   7 QA 门    仓库的机器 QA（node tools/qa/cli.mjs report，规格 / 色彩 / 响度 / 画面 / 声画 / 底板）→ <运行目录>/qa/report.json；
 //              通过才把 run.json 的 status 与 technicalAcceptance 记为 passed，硬门不通过 exit 4。--skip-qa 时 status 记 rendered
 //              （渲染器只记实测事实），由编排器或 npm run qa 判定。技术检查通过 ≠ 画面通过：仍要看片。
@@ -25,7 +26,7 @@
 //       run-id = YYYYMMDD-HHMMSS-<短提交>[-dirty]；<作品>/out/latest 是写着最近一次成功 run-id 的指针文件。草图帧在 <run>/stills/f<帧号>.png。
 //       编排器（npm run film）用 --run-dir <目录> 指定运行目录、--json 读信封里的 outputs 与 runJson。运行目录建好之后的失败
 //       （QA 门不通过、成片检查 P0 / P1、编码失败、中断）信封里照样有 runJson 与已经产出的文件（含 render.log），按 kind 取用。
-// 环境变量：RAEA_BIN（必需）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BNE_ALLOW_VERSION。超时用 --timeout（秒）。
+// 环境变量：RAEA_BIN（必需）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_RAEA_AUDIO_MUTE（默认 1）、BEIMING_RAEA_GOAL_RENDER（默认 0）。超时用 --timeout（秒）。
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';
@@ -36,7 +37,7 @@ import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../tools
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { preflight } from '../../tools/env/preflight.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';
-import { resolveRuntime } from '../native/runtime.mjs';
+import { cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';
 import { SPEC_KINDS, specHash } from '../native/prepare.mjs';
 import * as D from '../native/delivery.mjs';
 import { probeSharedGpu } from './lib/slots.mjs';
@@ -45,12 +46,12 @@ import { USAGE_RECEIPT_ENV, writeUsageReceipt } from './lib/usage.mjs';
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // 已验证的原生运行时版本：与 engine/native/runtime.lock.json 的 version 相同（tests/native 核对两处一致）；
 // tools/env/spec.json 的 raea.versionSource 按正则读这一行（env:doctor、env:preflight 用）。
-export const VALIDATED = '0.1.4';
+export const VALIDATED = '0.1.0-checkout';
 const BIN = () => ffmpegBins(process.env);
 const posix = p => p.split(sep).join('/');
 const repoRel = p => { const r = relative(ROOT, p); return r.startsWith('..') ? p : posix(r) || '.'; };
 const now = () => performance.now() / 1000;
-const ANSI = /\u001b\[[0-9;]*m/g;
+const ANSI = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
 
 // 从原生运行时自报的 JSON 统计提取显卡秒（口径见 engine/render/README.md「显卡秒的口径」）：
 // 只认带 times.frames 与 times.ms_per_frame（含 wall 与 sink）的详细分段统计，每帧取 wall - sink（排除 setup_s / finish_s / sound_s 与编码 sink）。
@@ -101,7 +102,7 @@ async function ffmpegInfo() {
 // 原生运行时按 git 工作树认「项目目录」：作品不在工作树里（例如 git archive 导出的目录）时运行时会 REFUSED，提前说清楚
 function checkWorktree(dir) {
   let r;
-  try { r = runQuick('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { timeoutMs: 10000, label: 'git' }); }
+  try { r = runQuick('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { env: cleanGitEnv(process.env), timeoutMs: 10000, label: 'git' }); }
   catch (e) { if (e.exitCode === EXIT.ENV) throw fail(EXIT.ENV, 'git', '找不到 git：原生运行时要求作品在 git 工作树里', '装好 git 并放进 PATH'); throw e; }
   if (r.status !== 0) throw fail(EXIT.ENV, 'not-worktree', `作品目录不在 git 工作树里（${repoRel(dir)}）：原生运行时会以「outside raea's home and the project's folder」拒绝渲染`, '在仓库的 git 检出里做作品（films/<名字>/）；git archive 导出的目录先 git init 再用');
 }
@@ -189,9 +190,10 @@ function gpuNames() {
 // ───────── 运行目录 ─────────
 function gitInfo() {
   try {
-    const c = runQuick('git', ['-C', ROOT, 'rev-parse', '--short=7', 'HEAD'], { timeoutMs: 5000 });
-    const full = runQuick('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { timeoutMs: 5000 });
-    const s = runQuick('git', ['-C', ROOT, 'status', '--porcelain', '--untracked-files=no'], { timeoutMs: 10000 });
+    const gitEnv = cleanGitEnv(process.env);
+    const c = runQuick('git', ['-C', ROOT, 'rev-parse', '--short=7', 'HEAD'], { env: gitEnv, timeoutMs: 5000 });
+    const full = runQuick('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { env: gitEnv, timeoutMs: 5000 });
+    const s = runQuick('git', ['-C', ROOT, 'status', '--porcelain', '--untracked-files=no'], { env: gitEnv, timeoutMs: 10000 });
     if (c.status !== 0) return { short: 'nogit', commit: null, dirty: null };
     return { short: c.stdout.trim(), commit: full.stdout.trim(), dirty: s.stdout.trim().length > 0 };
   } catch { return { short: 'nogit', commit: null, dirty: null }; }
@@ -237,7 +239,7 @@ async function raeaRender(rt, spec, args, { label, logFile, timeoutMs, env, onSt
           }
         } catch { /* 不是统计行 */ }
       }
-      if (/\bERROR\b/.test(l)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
+      if (/\bERROR\b/.test(l) || /^beiming_raea(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
       if (errorTail > 0 && trimmed) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
       if (/REFUSED/.test(l)) log(`  │ ${trimmed}`);
@@ -326,10 +328,10 @@ export const command = defineCommand({
   ],
   description: () => [
     '不带选项时：预检 → GPU 守卫 → 原生渲染 → 母版 master.mp4（原生视频轨逐位复制）+ 网页版 web.mp4（D07 交付档）',
-    '→ 逐帧哈希、联系表、播放页 → 运行时自带的 raea check → 机器 QA 门；产物在 <作品>/out/<run-id>/，out/latest 指向最近一次成功的运行。',
+    '→ 逐帧哈希、联系表、播放页 → 运行时自带的成片检查（floor）→ 机器 QA 门；产物在 <作品>/out/<run-id>/，out/latest 指向最近一次成功的运行。',
     `交付档位：${Object.keys(D.PROFILES).join(' / ')}（默认取 film.json，没有就按尺寸与帧率推断）。`,
-    '环境变量：RAEA_BIN（必需，运行时不随仓库分发：node engine/native/runtime.mjs fetch --accept-license）、FFMPEG、FFPROBE、',
-    'WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BNE_ALLOW_VERSION。作品要在 git 工作树里。',
+    '环境变量：RAEA_BIN（必需，先运行 node engine/native/runtime.mjs build 从仓内 packages/raea 构建）、FFMPEG、FFPROBE、',
+    'WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_RAEA_AUDIO_MUTE（默认 1）、BEIMING_RAEA_GOAL_RENDER（默认 0）。作品要在 git 工作树里。',
   ],
   positionals: [{ name: 'film', label: '<作品目录>', describe: 'films/<名字>（film.json 的 route 是 "b"）' }],
   options: {
@@ -392,14 +394,14 @@ async function run(ctx) {
   const tools = { node: process.version, ...(await ffmpegInfo()) };
   const assets = await checkAssets(spec);
   timing.preflight = now() - t;
-  const runtime = { version: rt.version, platform: rt.platform, binarySha256: rt.binarySha256, lockedSha256: rt.entry?.binarySha256 ?? null, verified: rt.verified };
+  const runtime = { version: rt.version, platform: rt.platform, sourceTree: rt.sourceTree, binarySha256: rt.binarySha256, bundleSha256: rt.bundleSha256, verified: rt.verified };
   // 准备阶段（资产桥、序列帧、声音脚本）用过的工具版本记在 prepared.json，一并写进 run.json
   for (const k of ['python', 'playwright', 'browser', 'three']) if (assets.prepared?.tools?.[k]) tools[k] = `${assets.prepared.tools[k]}（准备阶段）`;
-  log(`预检通过：运行时 ${rt.version}（${rt.platform}，${rt.verified === true ? '哈希与锁一致' : rt.verified === 'unlocked' ? '该平台未锁定' : '未验证版本'}），${Object.keys(assets.hashes).length} 个素材与 prepared.json 一致，交付档位 ${p.name}（${p.source}）`);
+  log(`预检通过：运行时 ${rt.version}（${rt.platform}，源码树 ${rt.sourceTree.slice(0, 12)}… 与锁一致），${Object.keys(assets.hashes).length} 个素材与 prepared.json 一致，交付档位 ${p.name}（${p.source}）`);
   if (a['check-only']) {
-    let help = null;
-    try { help = runQuick(rt.exe, ['--help'], { timeoutMs: 30000, label: '原生运行时' }); }
-    catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, '检查执行权限；macOS 被隔离的下载包先 xattr -dr com.apple.quarantine <安装目录>；Windows 缺 DLL 时重装发行包'); }
+    let help;
+    try { help = runQuick(rt.exe, ['--help'], { env: runtimeExecEnv(process.env, { BEIMING_RAEA_AUDIO_MUTE: process.env.BEIMING_RAEA_AUDIO_MUTE ?? '1' }), timeoutMs: 30000, label: '原生运行时' }); }
+    catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, '检查执行权限，或重新构建：node engine/native/runtime.mjs build'); }
     if (help.status !== 0 && !/usage/i.test(help.stdout + help.stderr)) throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动（退出码 ${help.status}）：${(help.stderr || help.stdout).trim().slice(0, 200)}`);
     log('只做了预检，没有启动 GPU 渲染。');
     return { data: { runtime, profile: p.name, frames: spec.frames, assets: assets.hashes } };
@@ -410,8 +412,10 @@ async function run(ctx) {
   const git = gitInfo();
   const { runDir, runId } = await makeRunDir(spec, a, git);
   const rel = f => posix(relative(spec.dir, join(runDir, f)));
-  const env = { ...process.env };
+  const env = runtimeExecEnv(process.env);
   if (process.platform === 'win32' && !env.WGPU_BACKEND) env.WGPU_BACKEND = 'vulkan';
+  if (env.BEIMING_RAEA_AUDIO_MUTE === undefined) env.BEIMING_RAEA_AUDIO_MUTE = '1';
+  if (env.BEIMING_RAEA_GOAL_RENDER === undefined) env.BEIMING_RAEA_GOAL_RENDER = '0';
   const gpus = gpuNames();
   const record = {
     schemaVersion: 1, kind: stillFrames ? 'stills' : 'render-run', command: 'native', status: 'running',
@@ -621,11 +625,11 @@ async function run(ctx) {
     await writeFile(join(runDir, 'player.html'), playerHtml(spec, runId, deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4', spec.raw.aigc));
     if (!a['skip-check']) {
       const out = join(runDir, 'check.json');
-      const c = await spawnStream(rt.exe, ['check', rel(deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4'), '--manifest', rel('render.json'), '-o', rel('check.json')],
-        { cwd: spec.dir, env, timeoutMs: 1000 * (120 + spec.frames), quiet: true, label: 'raea check' });
+      const c = await spawnStream(rt.exe, ['floor', rel(deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4'), '--manifest', rel('render.json'), '-o', rel('check.json')],
+        { cwd: spec.dir, env, timeoutMs: 1000 * (120 + spec.frames), quiet: true, label: 'raea floor' });
       let check = null;
       try { check = JSON.parse(await readFile(out, 'utf8')); } catch { /* 下面判 */ }
-      if (!check) throw fail(EXIT.FAIL, 'raea-check', `raea check 没有写出结果（退出码 ${c.code}）：${c.stderr.replace(ANSI, '').trim().split('\n').slice(-2).join(' ')}`);
+      if (!check) throw fail(EXIT.FAIL, 'raea-check', `运行时成片检查（floor）没有写出结果（退出码 ${c.code}）：${c.stderr.replace(ANSI, '').trim().split('\n').slice(-2).join(' ')}`);
       const issues = check.findings || check.issues || [];
       const rank = i => String(i?.level ?? i?.p ?? i?.severity ?? i?.rank ?? (JSON.stringify(i).match(/\b(?:error|warn|note|P[0-3])\b/) || [''])[0]);
       const severe = issues.filter(i => /^(?:error|P[01])$/i.test(rank(i)));

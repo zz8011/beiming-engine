@@ -1,0 +1,15 @@
+[package]
+name = "beiming-raea-io-home"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Where beiming-raea's own files are ($BEIMING_RAEA_HOME, an install's share/beiming-raea, or the tree a build came from), and its per-user caches and logs"
+
+[dependencies]
+dunce = "1"
+serde_json = "1"
+
+[dev-dependencies]
+# a page's file:/// base joined as Blitz joins it (the url_path test)
+url = "2"

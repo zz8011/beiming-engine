@@ -1,0 +1,35 @@
+# beiming-raea cloud on one machine with Docker (docs/cloud.feature CL9): the image, its port and the home folder on a named
+# volume (the agents' sign-ins, beiming-raea's settings and the workspace). From sdk/cloud/deploy:
+#
+#   export BEIMING_RAEA_CLOUD_TOKEN=$(openssl rand -hex 32)      # keep it: every request carries it
+#   docker compose up -d                                 # builds the image the first time
+#   curl -H "authorization: Bearer $BEIMING_RAEA_CLOUD_TOKEN" localhost:8080/v1/health
+#
+# With an NVIDIA GPU: docker compose -f compose.yaml -f compose.gpu.yaml up -d
+# Agents that take a key read it from here: set it in the shell (or an .env file beside this one) before `up`.
+services:
+  beiming-raea:
+    image: ${BEIMING_RAEA_CLOUD_IMAGE:-beiming-raea-cloud:${BEIMING_RAEA_VERSION:-0.1.1}}
+    build:
+      context: ..
+      dockerfile: image/Dockerfile
+      args:
+        BEIMING_RAEA_VERSION: ${BEIMING_RAEA_VERSION:-0.1.1}
+        AGENTS: ${AGENTS:-kimi-code}
+    platform: linux/amd64
+    ports:
+      - "${BEIMING_RAEA_CLOUD_BIND:-127.0.0.1}:${BEIMING_RAEA_CLOUD_PORT:-8080}:8080"
+    environment:
+      BEIMING_RAEA_CLOUD_TOKEN: ${BEIMING_RAEA_CLOUD_TOKEN:?set BEIMING_RAEA_CLOUD_TOKEN (openssl rand -hex 32)}
+      BEIMING_RAEA_AGENT: ${BEIMING_RAEA_AGENT:-}
+      # the agents' own keys, passed through when set
+      ANTHROPIC_API_KEY:
+      CLAUDE_CODE_OAUTH_TOKEN:
+      OPENAI_API_KEY:
+      GEMINI_API_KEY:
+      OPENROUTER_API_KEY:
+    volumes:
+      - home:/home/beiming-raea
+    restart: unless-stopped
+volumes:
+  home:

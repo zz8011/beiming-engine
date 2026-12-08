@@ -1,7 +1,8 @@
-// core.links：全部 Markdown（cases/vendor/ 的第三方快照除外）的相对链接都能解析到仓库里的文件或目录；
+// core.links：全部 Markdown（cases/vendor/ 的第三方快照与 packages/raea/ 仓内运行时子树除外）的相对链接都能解析到仓库里的文件或目录；
 // 带 #锚点 的，锚点要对得上目标 .md 的标题（按 GitHub 的锚点规则）或显式 <a name/id>。
 //   - 模版里的 .md 按复制后的位置 films/<名字>/ 解析（模版是给那个深度写的）；
 //   - cases/source/** 是历史归档、不能改：其中指向 Release 素材包的链接按 cases/catalog.json 的资产条目判定有效；
+//   - packages/raea/** 是仓内源码运行时子树（2026-12-07 决定 D21），其内部文档引用子树自身结构与子模块，不按主仓相对路径检查；
 //   - http(s):、mailto: 等外部链接不查；/ 开头的按仓库根解析。
 import path from 'node:path';
 
@@ -52,7 +53,7 @@ export default {
     const out = [];
     let files = 0, n = 0;
     for (const f of ctx.mdFiles()) {
-      if (!ctx.inScope(f)) continue;
+      if (!ctx.inScope(f) || f.startsWith('packages/raea/')) continue;
       files++;
       const tpl = templates.find(t => f.startsWith(`${t}/`));
       const baseRel = tpl ? path.posix.dirname(`films/__template__/${f.slice(tpl.length + 1)}`) : path.posix.dirname(f);

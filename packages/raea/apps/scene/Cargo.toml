@@ -1,0 +1,30 @@
+[package]
+name = "beiming-raea-app-scene"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea scene lint|explain|faults|light|stage|lod: a composition's frames stepped without drawing and held to the contact, light and stage checks"
+
+[dependencies]
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-runtime-export = { path = "../../runtime/export" }
+beiming-raea-sys-contact = { path = "../../systems/contact" }
+beiming-raea-sys-light-meter = { path = "../../systems/light-meter" }
+beiming-raea-sys-stage = { path = "../../systems/stage" }
+# beiming-raea scene faults: whether a viewer would notice each lint finding, and the judge learning from verdicts
+beiming-raea-sys-notice = { path = "../../systems/notice" }
+# beiming-raea scene faults --clip: a character's motion held to what a body does
+beiming-raea-sys-motionfaults = { path = "../../systems/motionfaults" }
+beiming-raea-sys-body = { path = "../../systems/body" }
+# each part's planned detail beside how large the frames show it (MK21, MK23)
+beiming-raea-runtime-lod-plan = { path = "../../runtime/lod-plan" }
+# its results as Findings (docs/direction.feature DR3)
+beiming-raea-core-facts = { path = "../../core/facts" }
+# camera clearance (MK16): the parts, their models' triangles, and the camera's point in space
+beiming-raea-core-scene = { path = "../../core/scene" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+dunce = "1"
+# --ask: the fault ringed on its frame for the vision model
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"

@@ -1,0 +1,16 @@
+[package]
+name = "beiming-raea-app-check-make"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea hook`'s Stop gate for a `make` job (docs/goal.feature MK36): an agent can't end its turn until `beiming-raea goal check --at done` passes"
+
+[dependencies]
+serde_json = "1"
+# brief.ts found as beiming-raea finds a project (plain paths on Windows)
+dunce = "1"
+# the project's folder (record.rs `up`)
+beiming-raea-core-facts = { path = "../../../core/facts" }
+# the guard's counts, under the home folder
+beiming-raea-io-home = { path = "../../../io/home" }
