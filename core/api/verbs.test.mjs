@@ -13,6 +13,7 @@ import {
   compile, preview, render, inspect, diff, applyJsonPatchFix, isPlan, exposure,
   mapCanonicalErrorCode, mapLegacyErrorCode,
 } from './verbs.mjs';
+import { writeFailureRepro } from './repro-helper.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
 import { createSqliteJobStore } from '../jobs/index.mjs';
 import { alphaOverToSrgb8 } from '../comp/alpha-over.mjs';
@@ -446,12 +447,14 @@ test('P0-2 + P1-5 P0 崩溃单点写可执行 repro.sh（无绝对路径、禁 a
   assert.ok(!text.includes(REPO_ROOT) && !text.includes(dir));
   assert.ok(!text.includes('injected'));
   const execLine = text.trimEnd().split('\n').at(-1);
-  assert.equal(execLine, "exec 'node' 'core/api/cli.mjs' 'render' '--input' 'runs/run_p0/repro/ir.json' '--json'");
+  assert.equal(execLine, `exec 'sh' '-c' 'CLI="\${BEIMING_ROOT:-.}/$0"; exec node "$CLI" "$@"' 'core/api/cli.mjs' 'render' '--input' 'runs/run_p0/repro/ir.json' '--json'`);
 
   let replay;
   if (process.platform === 'win32') {
-    const [, ...args] = [...execLine.matchAll(/'([^']*)'/g)].map((m) => m[1]);
-    replay = spawnSync(process.execPath, [path.join(REPO_ROOT, args[0]), ...args.slice(1)], { cwd: dir, encoding: 'utf8' });
+    // repro.sh 用 sh -c 按 ${BEIMING_ROOT:-.}/$0 解析入口，Windows 上按同一语义直接用仓根入口重放。
+    replay = spawnSync(process.execPath, [
+      path.join(REPO_ROOT, 'core/api/cli.mjs'), 'render', '--input', 'runs/run_p0/repro/ir.json', '--json',
+    ], { cwd: dir, encoding: 'utf8' });
   } else {
     assert.ok((await fs.stat(script)).mode & 0o100);
     await fs.symlink(path.join(REPO_ROOT, 'core'), path.join(dir, 'core'));
@@ -507,4 +510,74 @@ test('P2-6 isPlan 严格校验 + P2-7 applyJsonPatchFix 健壮性 + P3-2 全部 
     assert.throws(() => applyJsonPatchFix({}, [{ op: 'add', path: `/${key}/x`, value: 1 }]));
   }
   assert.equal({}.x, undefined);
+});
+
+test('EXP-PR26-P2-3 仓外产物根的 repro.sh 经 BEIMING_ROOT 定位仓根 CLI（零宿主机绝对路径）', { skip: process.platform === 'win32' ? '需要 sh' : false }, async (t) => {
+  const dir = await tmp(t); // os.tmpdir()：仓外产物根，<dir>/core/api/cli.mjs 不存在
+  const runId = 'run_w1b1_repro';
+  const bundleDir = await writeFailureRepro({
+    verb: 'compile',
+    error: new Error('injected w1-b1 boom'),
+    input: spec(),
+    lock: {},
+    env: {},
+    runDir: dir,
+    runId,
+  });
+  assert.equal(bundleDir, path.join(dir, 'runs', runId, 'repro'));
+
+  const script = path.join(bundleDir, 'repro.sh');
+  const text = await fs.readFile(script, 'utf8');
+  // 脚本里只有仓内相对入口，绝不写宿主机绝对路径
+  assert.equal(text.includes(REPO_ROOT), false);
+  assert.equal(text.includes(dir), false);
+  assert.equal(/\/Users\/|\/home\/|[A-Za-z]:\\\\/.test(text), false);
+  assert.match(text, /'core\/api\/cli\.mjs' 'compile' '--input' 'runs\/run_w1b1_repro\/repro\/ir\.json' '--json'/);
+  assert.match(text, /BEIMING_ROOT/);
+
+  // 不建 core 软链：只靠 BEIMING_ROOT=<repoRoot> 就能在仓外目录真实跑通
+  await assert.rejects(() => fs.stat(path.join(dir, 'core')), { code: 'ENOENT' });
+  const replay = spawnSync('sh', [script], {
+    encoding: 'utf8',
+    env: { ...process.env, BEIMING_ROOT: REPO_ROOT },
+  });
+  assert.equal(replay.status, 0, `stderr=${replay.stderr}`);
+  assert.equal(replay.error, undefined);
+  const replayed = JSON.parse(replay.stdout);
+  assert.equal(replayed.ok, true);
+
+  // 不设 BEIMING_ROOT 且仓外目录没有 core/：必须失败而不是静默跑别的入口
+  const missing = spawnSync('sh', [script], { encoding: 'utf8', env: { ...process.env, BEIMING_ROOT: undefined } });
+  assert.notEqual(missing.status, 0);
+});
+
+test('EXP-PR26-P2-4 render audioPlan.mode=script 未传 PCM/tracks 时 Fail-Closed 抛 ENV_AUDIO_UNRENDERED', async () => {
+  const backendRegistry = testRegistry();
+  const scriptSpec = spec({ audio: { mode: 'script', script: 'sound.py' } });
+  assert.equal(compile(scriptSpec).plan.audioPlan.mode, 'script');
+
+  // 既没有 opts.audio PCM，也没有 audioPlan.tracks：拒绝，绝不静默返回 ok:true, audio:null
+  await assert.rejects(() => render(scriptSpec, { backendRegistry }), (err) => {
+    assert.equal(err.code, 'ENV_AUDIO_UNRENDERED');
+    assert.equal(typeof err.toEnvelope, 'function');
+    assert.equal(err.toEnvelope('r1').ok, false);
+    return true;
+  });
+
+  // 空 tracks 数组同样拒绝
+  await assert.rejects(() => render(spec({ audio: { mode: 'script', script: 'sound.py', tracks: [] } }), { backendRegistry }), (err) => {
+    assert.equal(err.code, 'ENV_AUDIO_UNRENDERED');
+    return true;
+  });
+
+  // 已传 opts.audio PCM：正常出片，不受影响
+  const n = 480, left = new Float32Array(n), right = new Float32Array(n);
+  const res = await render(scriptSpec, { backendRegistry, audio: { left, right, sampleRate: 48000 } });
+  assert.equal(res.ok, true);
+  assert.equal(res.audio.channels, 2);
+
+  // mode=none（默认）不传音频仍按原语义成功
+  const silent = await render(spec(), { backendRegistry });
+  assert.equal(silent.ok, true);
+  assert.equal(silent.audio, null);
 });
