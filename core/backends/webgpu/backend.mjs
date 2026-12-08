@@ -245,7 +245,8 @@ export function createWebGpuRenderBackend({ openHost, openOffscreenHost, resolve
         let work;
         let session;
         const lifecycle = createSessionLifecycle(host, signal, async () => {
-          if (typeof work?.dispose === 'function') await work.dispose();
+          // engine/offscreen/host.mjs 会在 host.dispose() 内统一释放已装载 works，仅无 dispose 的 close()-only 宿主需在此清理 work。
+          if (typeof work?.dispose === 'function' && typeof host?.dispose !== 'function') await work.dispose();
           else if (typeof session?.close === 'function') await session.close();
         });
         try {

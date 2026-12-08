@@ -215,19 +215,25 @@ test('EXP-PR26-P2-1 标准 CompiledShotPlan + openOffscreenHost 产出 rgba8/srg
     resolveModulePath: (mod, plan) => `/resolved/${plan.id}/${mod}`,
     openOffscreenHost: async ({ width, height, fps, shotPlan, signal }) => {
       events.push({ kind: 'openHost', width, height, fps, shotId: shotPlan.id, hasSignal: signal !== undefined });
+      const works = [];
       return {
         async load(modulePath) {
           events.push({ kind: 'load', modulePath });
-          return {
+          const work = {
             tag: 'work-obj',
             dispose: async () => { events.push('work-dispose'); },
           };
+          works.push(work);
+          return work;
         },
         async renderFrame(work, frame, opts) {
           events.push({ kind: 'renderFrame', workTag: work.tag, frame, opts });
           return rawPixels;
         },
-        dispose: async () => { events.push('host-dispose'); },
+        dispose: async () => {
+          for (const w of works) await w.dispose?.();
+          events.push('host-dispose');
+        },
       };
     },
   });
@@ -416,12 +422,20 @@ test('EXP-PR26-P2-1 CompiledShotPlan 路径的非法 fps、load 失败、无效�
       }
       return value;
     }
+    const works = [];
     const backend = createWebGpuRenderBackend({
       openOffscreenHost: ({ signal }) => {
         assert.equal(signal, controller.signal);
         return pause('host', {
-          dispose: () => { cleaned.push('host'); },
-          load: () => pause('load', { dispose: () => { cleaned.push('work'); } }),
+          dispose: () => {
+            for (const w of works) w.dispose?.();
+            cleaned.push('host');
+          },
+          load: async () => {
+            const work = await pause('load', { dispose: () => { cleaned.push('work'); } });
+            works.push(work);
+            return work;
+          },
           renderFrame: () => pause('renderFrame', new Uint8Array(4)),
         });
       },
@@ -434,4 +448,70 @@ test('EXP-PR26-P2-1 CompiledShotPlan 路径的非法 fps、load 失败、无效�
     await assert.rejects(op, (error) => error === reason);
     assert.deepEqual(cleaned, stage === 'host' ? ['host'] : ['work', 'host']);
   }
+});
+
+test('EXP-PR43-R2 离屏宿主按 dispose/close 所有权单次释放 work，避免非幂等 work.dispose 双重调用', async () => {
+  // 1) 自有 works 的 host.dispose() 宿主（对齐 engine/offscreen/host.mjs:169,212）
+  let workDisposeCalls = 0;
+  let hostDisposeCalls = 0;
+  const ownedHostBackend = createWebGpuRenderBackend({
+    openOffscreenHost: async () => {
+      const works = [];
+      return {
+        async load() {
+          const work = {
+            async dispose() {
+              workDisposeCalls += 1;
+              if (workDisposeCalls > 1) throw new Error('double dispose');
+            },
+          };
+          works.push(work);
+          return work;
+        },
+        async renderFrame() {
+          return new Uint8Array(4);
+        },
+        async dispose() {
+          hostDisposeCalls += 1;
+          for (const w of works) await w.dispose?.();
+        },
+      };
+    },
+  });
+  const ownedSession = await ownedHostBackend.open({ output: { size: [1, 1], fps: '24/1' }, module: 'owned.mjs' });
+  await ownedSession.renderFrame(0);
+  await ownedSession.close();
+  assert.equal(workDisposeCalls, 1);
+  assert.equal(hostDisposeCalls, 1);
+
+  // 2) 仅 host.close() 的自定义离屏宿主（不实现 host.dispose）
+  let closeOnlyWorkDisposeCalls = 0;
+  let hostCloseCalls = 0;
+  const closeOrder = [];
+  const closeOnlyBackend = createWebGpuRenderBackend({
+    openOffscreenHost: async () => ({
+      async load() {
+        return {
+          async dispose() {
+            closeOnlyWorkDisposeCalls += 1;
+            if (closeOnlyWorkDisposeCalls > 1) throw new Error('double dispose');
+            closeOrder.push('work-dispose');
+          },
+        };
+      },
+      async renderFrame() {
+        return new Uint8Array(4);
+      },
+      async close() {
+        hostCloseCalls += 1;
+        closeOrder.push('host-close');
+      },
+    }),
+  });
+  const closeOnlySession = await closeOnlyBackend.open({ output: { size: [1, 1], fps: '24/1' }, module: 'close-only.mjs' });
+  await closeOnlySession.renderFrame(0);
+  await closeOnlySession.close();
+  assert.equal(closeOnlyWorkDisposeCalls, 1);
+  assert.equal(hostCloseCalls, 1);
+  assert.deepEqual(closeOrder, ['work-dispose', 'host-close']);
 });

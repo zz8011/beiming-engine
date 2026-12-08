@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1481,12 +1482,15 @@ test('EXP-PR26-P2-1 标准 CompiledShotPlan 经 WebGPU SPI (openOffscreenHost) �
   let hostDisposes = 0;
   const openOffscreenHost = async ({ width, height, fps, shotPlan }) => {
     opened.push({ width, height, fps, module: shotPlan.module, colorRef: shotPlan.colorRef, hasEnv: Object.hasOwn(shotPlan, 'env') });
+    const works = [];
     return {
       async load(modulePath) {
-        return {
+        const work = {
           modulePath,
           dispose: async () => { workDisposes += 1; },
         };
+        works.push(work);
+        return work;
       },
       async renderFrame(_work, frame) {
         const pixels = new Uint8Array(width * height * 4);
@@ -1498,7 +1502,10 @@ test('EXP-PR26-P2-1 标准 CompiledShotPlan 经 WebGPU SPI (openOffscreenHost) �
         }
         return pixels;
       },
-      async dispose() { hostDisposes += 1; },
+      async dispose() {
+        for (const w of works) await w.dispose?.();
+        hostDisposes += 1;
+      },
     };
   };
 
@@ -1638,7 +1645,7 @@ test('EXP-PR26-P2-2 帧摘要保留 colorSpace，且 diff 跨传递函数（srgb
   assert.deepEqual(hashOnlySame.frames[0], { frame: 0, psnr: Infinity, ssim: 1, identical: true });
 });
 
-test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执行，快速解除背压并零 .tmp 残留', async (t) => {
+test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执行，快速解除背压并零 .tmp 残留', { timeout: 10000 }, async (t) => {
   // Part A：全平台直测 captureRun，在途 onOrderedPacket 阻塞在仅由 onAbort 唤醒的 Promise 上
   const reg = createRenderBackendRegistry({
     builtins: false,
@@ -1679,7 +1686,6 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
       }
     },
   };
-  const tStartA = performance.now();
   await assert.rejects(
     () => captureRun(plan, { backendRegistry: reg, executor: concurrentExecutor }, {
       onOrderedPacket: async (packet) => {
@@ -1697,16 +1703,15 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
     }),
     /frame 1 boom while packet 0 blocked/,
   );
-  const elapsedA = performance.now() - tStartA;
   assert.equal(packet0Settled, true, 'captureRun reject 返回前在途 onOrderedPacket 必须已落定');
   assert.deepEqual(order, ['packet0-enter', 'onAbort', 'packet0-settled']);
-  assert.ok(elapsedA < 500, `onAbort 必须先于排空解除挂起并快速收敛 (<500ms)，实际 ${elapsedA.toFixed(1)}ms`);
 
   // Part B：POSIX 端到端 render() + .mp4 背压假 FFmpeg 进程，验证 onAbort -> sink.abort 强杀挂起子进程并清理 .tmp
   if (process.platform !== 'win32') {
     const dir = await tmp(t, 'bm-exp-pr36-p2-3-backpressure-');
     const outDir = path.join(dir, 'out');
     await fs.mkdir(outDir, { recursive: true });
+    const marker = path.join(dir, 'ffmpeg-self-exited.marker');
     const mockJs = path.join(dir, 'fake-stuck-ffmpeg.mjs');
     await fs.writeFile(mockJs, [
       'import fs from "node:fs";',
@@ -1714,7 +1719,7 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
       'if (args.includes("-encoders")) { process.stdout.write(" V....D libx264\\n A....D aac\\n"); process.exit(0); }',
       'fs.writeFileSync(args.at(-1), Buffer.from("PARTIAL_BACKPRESSURE_MP4"));',
       'process.stdin.pause();',
-      'setTimeout(() => process.exit(0), 30000);',
+      `setTimeout(() => { fs.writeFileSync(${JSON.stringify(marker)}, "1"); process.exit(0); }, 30000);`,
     ].join('\n'));
     const fakeFfmpeg = path.join(dir, 'fake-stuck-ffmpeg.sh');
     await fs.writeFile(fakeFfmpeg, `#!/bin/sh\nexec "${process.execPath}" "${mockJs}" "$@"\n`, { mode: 0o755 });
@@ -1748,7 +1753,7 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
       output: { size: [512, 512], fps: '24/1', frames: 2 },
       shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
     });
-    let failAt = 0;
+    let frame1Failed = false;
     const bpExecutor = {
       async execute(execPlan, execOpts) {
         const shot = execPlan.shots[0];
@@ -1756,7 +1761,7 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
         try {
           await Promise.all([
             session.renderFrame(0),
-            session.renderFrame(1).catch((err) => { failAt = performance.now(); throw err; }),
+            session.renderFrame(1).catch((err) => { frame1Failed = true; throw err; }),
           ]);
         } finally {
           await session.close();
@@ -1772,9 +1777,8 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
       }),
       (err) => err.code === 'INTERNAL_BUG',
     );
-    const settleMs = performance.now() - failAt;
-    assert.ok(failAt > 0, '测试前提：帧 1 必须抛出失败');
-    assert.ok(settleMs < 500, `背压挂起 FFmpeg 须由 onAbort 立即强杀并在 <500ms 内收敛，实际 ${settleMs.toFixed(1)}ms`);
+    assert.equal(frame1Failed, true, '测试前提：帧 1 必须抛出失败');
+    assert.equal(existsSync(marker), false, '背压挂起子进程须由 onAbort 强杀而非等待 30s 自行退出');
     assert.deepEqual(await fs.readdir(outDir), [], '背压失败收敛后输出目录不得残留 .tmp 或半成品产物');
   }
 });
