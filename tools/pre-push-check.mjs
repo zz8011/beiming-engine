@@ -39,6 +39,7 @@ const RUN_TESTS = 'tools/run-tests.mjs';
 const CORE_SPLIT = 'tools/release/check-core-render-split.mjs';
 const CORE_SPLIT_CARGO = 'beiming/sources/core/path/Cargo.toml';
 const CORE_SPLIT_SRC = 'beiming/sources/core/path/src';
+const CORE_SPLIT_DIR = 'beiming/sources/core/path';
 const CORE_SPLIT_TRACKED = [CORE_SPLIT, CORE_SPLIT_CARGO, CORE_SPLIT_SRC];
 const ENV_VARS_TRIGGER_RE = /\.(?:mjs|cjs|js|ts|tsx|py|sh|rs|json|ya?ml|toml)$|^docs\/ENVIRONMENT\.md$/i;
 /** 无浏览器、无 FFmpeg、无可选外部运行时且 0 skip 的纯 Node 轻量测试域（--with-affected 白名单）。 */
@@ -631,6 +632,31 @@ export function resolveAffectedDomains(files) {
   return { domains, reason: null };
 }
 
+/**
+ * 检出 core-render crate 目录下 Git 树 mode 为 120000 的符号链接（暂存区与 HEAD 各查一遍）。
+ * 快照物化（git cat-file --batch）会把符号链接 blob 写成普通文件，链接目标一旦指向 crate 外，
+ * checkPathDeps 的 realpath 判定就退化成纯词法放行，所以这里必须 Fail-Closed 拒收，而不是只靠词法校验。
+ */
+export function coreSplitSymlinks(root, dir = CORE_SPLIT_DIR) {
+  const parse = (entries) => entries.flatMap((entry) => {
+    const tab = entry.indexOf('\t');
+    if (tab < 0) return [];
+    const mode = entry.slice(0, tab).split(' ')[0];
+    return mode === '120000' ? [entry.slice(tab + 1)] : [];
+  });
+  const cached = gitFiles(['ls-files', '-s', '-z', '--cached', '--', dir], { cwd: root });
+  if (!cached.ok) return { ok: false, links: [], error: `读不到暂存区 ${dir} 的模式清单：${cached.error}` };
+  const links = parse(cached.files);
+  const hasHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: root, timeout: GIT_TIMEOUT_MS, windowsHide: true });
+  if (hasHead.error) return { ok: false, links, error: `校验 HEAD 失败：${hasHead.error.message}` };
+  if (hasHead.status === 0) {
+    const head = gitFiles(['ls-tree', '-r', '-z', 'HEAD', '--', dir], { cwd: root });
+    if (!head.ok) return { ok: false, links, error: `读不到 HEAD ${dir} 的模式清单：${head.error}` };
+    for (const link of parse(head.files)) if (!links.includes(link)) links.push(link);
+  }
+  return { ok: true, links, error: null };
+}
+
 /** core-render 拆仓边界门禁（Fail-Closed）：Git 仓库从 index / HEAD 快照物化 Cargo.toml 与 src/** 到临时目录运行 --root <snapDir>（finally 清理），仅非 Git 目录回退读磁盘。 */
 export function coreRenderSplitJob(root = REPO, base = null) {
   const label = 'core-render 拆仓边界', script = path.join(REPO, CORE_SPLIT);
@@ -638,6 +664,11 @@ export function coreRenderSplitJob(root = REPO, base = null) {
   if (!fs.existsSync(path.join(root, '.git'))) {
     if (!fs.existsSync(path.join(root, CORE_SPLIT)) && !fs.existsSync(path.join(root, CORE_SPLIT_CARGO))) return { label, skipped: `当前目录没有 ${CORE_SPLIT} 与 ${CORE_SPLIT_CARGO}，跳过 core-render 拆仓边界检查` };
     return { label, args: [script, '--root', root] };
+  }
+  const symlinks = coreSplitSymlinks(root);
+  if (!symlinks.ok) return { label, fail: symlinks.error };
+  if (symlinks.links.length) {
+    return { label, fail: `${CORE_SPLIT_DIR} 下不允许 Git 符号链接（tree mode 120000），快照物化会把它退化成普通文件而漏掉仓外逃逸：${symlinks.links.join(', ')}` };
   }
   const idx = gitFiles(['ls-files', '-z', '--cached', '--', ...CORE_SPLIT_TRACKED], { cwd: root });
   if (!idx.ok) return { label, fail: `读不到暂存区 core-render 清单：${idx.error}` };

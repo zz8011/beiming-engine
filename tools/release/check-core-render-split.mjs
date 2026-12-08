@@ -371,21 +371,31 @@ function checkDefaultFeatures(doc) {
 function checkProductionDeps(doc) {
   const { tables, problems } = collectDependencyTables(doc);
   const bad = [];
+  const inherited = [];
   for (const { where, table, prod } of tables) {
-    if (!prod) continue;
     for (const name of Object.keys(table)) {
       const spec = depSpec(where, name, table[name], problems);
       if (!spec) continue;
+      // workspace 继承把版本、来源与可选性全交给本 crate 之外的 workspace 根解析，本门禁无从判定，一律 Fail-Closed 拒收
+      //（只认显式 workspace = false：true 与任何非布尔值都不放行）。
+      if (spec.workspace !== undefined && spec.workspace !== false) { inherited.push(`${where}.${name}`); continue; }
+      if (!prod) continue;
       const pkg = typeof spec.package === 'string' ? spec.package : name;
       if (!FORBIDDEN_PROD_DEPS.has(normCrate(name)) && !FORBIDDEN_PROD_DEPS.has(normCrate(pkg))) continue;
       if (spec.optional === true) continue;
       bad.push(pkg === name ? `${where}.${name}` : `${where}.${name}（package = "${pkg}"）`);
     }
   }
-  if (problems.length || bad.length) {
-    return { ok: false, detail: [...problems, ...(bad.length ? [`生产依赖含非可选禁用 crate：${bad.join(', ')}`] : [])].join('；') };
+  if (problems.length || bad.length || inherited.length) {
+    return {
+      ok: false,
+      detail: [...problems,
+        ...(bad.length ? [`生产依赖含非可选禁用 crate：${bad.join(', ')}`] : []),
+        ...(inherited.length ? [`依赖含 workspace 继承（本 crate 外解析，无法判定来源）：${inherited.join(', ')}`] : []),
+      ].join('；'),
+    };
   }
-  return { ok: true, detail: '生产依赖未含非可选 rquickjs / base64 / web-time' };
+  return { ok: true, detail: '生产依赖未含非可选 rquickjs / base64 / web-time，且无 workspace 继承依赖' };
 }
 
 /** path 依赖的跨平台逃逸判定：返回违规原因，合规返回 null。 */
@@ -409,11 +419,16 @@ function checkPathDeps(doc, crateDir = null) {
   let realCrate = null;
   if (crateDir) { try { realCrate = fs.realpathSync(crateDir); } catch { /* 仓目录未落盘时仅词法校验 */ } }
   const bad = [];
+  const inherited = [];
   for (const { where, table } of entries) {
     if (!isRecord(table)) { problems.push(`${where} 须为表`); continue; }
     for (const name of Object.keys(table)) {
       const spec = depSpec(where, name, table[name], problems);
-      if (!spec || spec.path === undefined) continue;
+      if (!spec) continue;
+      // workspace 继承的依赖由 crate 外的 workspace 根解析，path / 来源都不可判定：Fail-Closed 拒收，不做词法放行
+      //（只认显式 workspace = false：true 与任何非布尔值都不放行）。
+      if (spec.workspace !== undefined && spec.workspace !== false) { inherited.push(`${where}.${name}`); continue; }
+      if (spec.path === undefined) continue;
       let why = pathEscape(spec.path);
       if (!why && realCrate) {
         try {
@@ -424,8 +439,16 @@ function checkPathDeps(doc, crateDir = null) {
       if (why) bad.push(`${where}.${name}.path = ${String(spec.path)}（${why}）`);
     }
   }
-  if (problems.length || bad.length) return { ok: false, detail: [...problems, ...(bad.length ? [`发现仓外/绝对 path 依赖：${bad.join(', ')}`] : [])].join('；') };
-  return { ok: true, detail: 'path 依赖均在 crate 内' };
+  if (problems.length || bad.length || inherited.length) {
+    return {
+      ok: false,
+      detail: [...problems,
+        ...(bad.length ? [`发现仓外/绝对 path 依赖：${bad.join(', ')}`] : []),
+        ...(inherited.length ? [`依赖含 workspace 继承（path 由 crate 外的 workspace 根决定，无法判定）：${inherited.join(', ')}`] : []),
+      ].join('；'),
+    };
+  }
+  return { ok: true, detail: 'path 依赖均在 crate 内，且无 workspace 继承依赖' };
 }
 
 // ───────────────────────── Rust 源码：非测试 unwrap 调用（对齐 src/unwrap_guard.rs） ─────────────────────────
@@ -548,7 +571,7 @@ export function findUnwraps(srcText) {
         if (angle === 0 && s[i - 1] !== '!') { if (!pending.value) pending.stmt = true; pending.value = true; }
         continue;
       }
-      if (angle === 0 && ((s.startsWith('if', i) && !isIdent(s[i + 2])) || (s.startsWith('while', i) && !isIdent(s[i + 5]))) && !isIdent(s[i - 1])) { pending.value = true; i += ch === 'i' ? 1 : 4; continue; }
+      if (angle === 0 && ((s.startsWith('if', i) && !isIdent(s[i + 2])) || (s.startsWith('while', i) && !isIdent(s[i + 5])) || (s.startsWith('match', i) && !isIdent(s[i + 5]))) && !isIdent(s[i - 1])) { pending.value = true; i += ch === 'i' ? 1 : 4; continue; }
       if (ch === ',' && angle === 0) { pending = null; continue; }
     }
     if (ch === '{') {
