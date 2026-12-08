@@ -11,7 +11,7 @@ import { Readable, Writable } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { wrapCoreError } from './errors-helper.mjs';
-import { createOutputSink } from './stream-sink.mjs';
+import { createOutputSink, writeAtomicTempAudio } from './stream-sink.mjs';
 import { containerCodecArgs, packetToMuxBytes } from './mux-codec.mjs';
 import { cloneTypedPixels } from './run-pipeline.mjs';
 import { normalizePixels } from './media-inspect.mjs';
@@ -1194,12 +1194,82 @@ test('外部执行器方式 B 取消信号：onPacket(0) 触发 abort 立即中�
 });
 
 test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort 时零临时 WAV 与产物残留', async (t) => {
+  const tone = Float32Array.from({ length: 4800 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.25);
+  const audio = { left: tone, right: tone, sampleRate: 48000 };
+  const origWriteFile = fs.writeFile.bind(fs);
+
+  // Part A：writeAtomicTempAudio 全平台无条件直测（不依赖 ffmpeg）
+  const directEnospcDir = await tmp(t, 'bm-exp-pr36-p2-1-direct-enospc-');
+  const directEnospc = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      await origWriteFile(filePath, Buffer.from('PARTIAL_WAV_DATA'), opts);
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    }
+    return origWriteFile(filePath, data, opts);
+  });
+  try {
+    await assert.rejects(
+      () => writeAtomicTempAudio(path.join(directEnospcDir, 'direct.mp4'), audio, () => false),
+      (err) => err?.code === 'ENOSPC',
+    );
+  } finally {
+    directEnospc.mock.restore();
+  }
+  assert.deepEqual(await fs.readdir(directEnospcDir), [], '直测 ENOSPC 后目录必须为空');
+
+  const directEexistDir = await tmp(t, 'bm-exp-pr36-p2-1-direct-eexist-');
+  let directExisting = null;
+  const directEexist = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      await origWriteFile(filePath, Buffer.from('PREEXISTING_SENTINEL'), { mode: 0o600 });
+      directExisting = filePath;
+    }
+    return origWriteFile(filePath, data, opts);
+  });
+  try {
+    await assert.rejects(
+      () => writeAtomicTempAudio(path.join(directEexistDir, 'direct.mp4'), audio, () => false),
+      (err) => err?.code === 'EEXIST',
+    );
+  } finally {
+    directEexist.mock.restore();
+  }
+  assert.ok(directExisting, '测试前提：必须命中注入路径');
+  assert.equal(await fs.readFile(directExisting, 'utf8'), 'PREEXISTING_SENTINEL', 'EEXIST 不得误删既有文件');
+
+  const directCloseDir = await tmp(t, 'bm-exp-pr36-p2-1-direct-close-');
+  let directClosed = false;
+  const directClose = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    const r = await origWriteFile(filePath, data, opts);
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) directClosed = true;
+    return r;
+  });
+  let directResult;
+  try {
+    directResult = await writeAtomicTempAudio(path.join(directCloseDir, 'direct.mp4'), audio, () => directClosed);
+  } finally {
+    directClose.mock.restore();
+  }
+  assert.equal(directResult, null);
+  assert.deepEqual(await fs.readdir(directCloseDir), [], '写入期间关闭后目录必须为空');
+
+  // Part B：render() / createOutputSink() 端到端
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  if (!hasFfmpeg && process.platform === 'win32') {
+    const winDir = await tmp(t, 'bm-exp-pr36-p2-1-win-no-ffmpeg-');
+    await assert.rejects(
+      () => render(spec, { backendRegistry: reg, out: path.join(winDir, 'no-ffmpeg.mp4'), audio }),
+      (err) => err?.code === 'ENV_FFMPEG_MISSING',
+    );
+    assert.deepEqual(await fs.readdir(winDir), [], 'ENV_FFMPEG_MISSING 拒止后零临时或残留文件');
+    return;
+  }
   let ffmpegOpt;
   if (!hasFfmpeg) {
-    if (process.platform === 'win32') {
-      t.skip('缺少 ffmpeg，跳过容器合流音轨 .tmp.wav 回归实测');
-      return;
-    }
     const fakeDir = await tmp(t, 'bm-exp-pr36-p2-1-fake-ffmpeg-');
     const mockJs = path.join(fakeDir, 'fake-ffmpeg.mjs');
     await fs.writeFile(mockJs, [
@@ -1211,14 +1281,6 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
     await fs.writeFile(fakeFfmpeg, `#!/bin/sh\nexec "${process.execPath}" "${mockJs}" "$@"\n`, { mode: 0o755 });
     ffmpegOpt = fakeFfmpeg;
   }
-  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
-  const spec = baseSpec({
-    output: { size: [16, 16], fps: '24/1', frames: 2 },
-    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
-  });
-  const tone = Float32Array.from({ length: 4800 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.25);
-  const audio = { left: tone, right: tone, sampleRate: 48000 };
-  const origWriteFile = fs.writeFile.bind(fs);
 
   // 1) render() 经 useFfmpeg 写 .tmp.wav 半途落盘后抛 ENOSPC：必须拒收且清理掉半截 .tmp.wav，目录零残留
   const enospcDir = await tmp(t, 'bm-exp-pr36-p2-1-enospc-');
