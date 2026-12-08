@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   JobStoreError, TERMINAL_STATES, assertLease, deadline, invalid, needEpoch, needPositiveMs, needString,
-  normalizeShards, rollupStatus, serialize, stale, validateCaps, validateStatus,
+  normalizeDeviceClasses, normalizeShards, rollupStatus, serialize, stale, validateCaps, validateStatus,
 } from './sqlite-store.mjs';
 
 // 文件存储的标识符必须能安全用作 Windows 文件名。
@@ -122,15 +122,17 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
       needString(workerId, 'workerId');
       validateCaps(caps);
       needPositiveMs(leaseTtlMs, 'leaseTtlMs');
+      const classes = normalizeDeviceClasses(caps);
       // 文件存储没有 listJobs()，全局 claim 只能扫描本实例已知作业。
       for (const jobId of caps.jobId === undefined ? byJob.keys() : [caps.jobId]) {
         checkOpen();
         const claim = await serialize(queues, jobId, async () => {
           const current = await hydrate(jobId);
+          if (!current || TERMINAL_STATES.includes(current.status)) return null;
           const at = now();
           for (const id of byJob.get(jobId) ?? []) {
             const record = shards.get(id);
-            if (record.deviceClass !== caps.deviceClass || !caps.backends.includes(record.backend)) continue;
+            if (!classes.includes(record.deviceClass) || !caps.backends.includes(record.backend)) continue;
             if (record.state !== 'queued' && !(record.state === 'running' && record.leaseExpiresAt <= at)) continue;
             const next = { ...record, state: 'running', epoch: record.epoch + 1, leaseExpiresAt: deadline(at, leaseTtlMs), workerId };
             await commit(next, current);

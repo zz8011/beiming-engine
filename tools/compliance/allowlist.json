@@ -331,6 +331,15 @@
       "added": "2026-12-07"
     },
     {
+      "rule": "comp.provenance",
+      "path": "packages/raea/sdk/raea/library/components/numbers/raster-paint/index.tsx",
+      "match": "sy-style-100/lib/pixel.js",
+      "kind": "false-positive",
+      "reason": "同 tools/qa/lib/sheet.mjs：5×7 点阵字形表（字符到 7 行字符串数组的映射）经记号归一化后形状巧合，内容为该组件自带的点阵定义，与 cases/vendor 无关（全仓扫描因 maxHitsPerHash 饱和未显露，但 origin/main..HEAD --staged 推送范围扫描会命中）",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
       "rule": "comp.local-paths",
       "path": "packages/raea/README.md",
       "match": ".claude",

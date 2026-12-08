@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { ffmpegPath } from '../foundation/config.mjs';
 import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { wrapCoreError } from './errors-helper.mjs';
-import { createOutputSink, writeAtomicTempAudio } from './stream-sink.mjs';
+import { createOutputSink, writeAtomicTempAudio, writeAll } from './stream-sink.mjs';
 import { containerCodecArgs, packetToMuxBytes } from './mux-codec.mjs';
 import { captureRun, cloneTypedPixels } from './run-pipeline.mjs';
 import { normalizePixels, srgbToLinear } from './media-inspect.mjs';
@@ -1781,4 +1781,57 @@ test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执�
     assert.equal(existsSync(marker), false, '背压挂起子进程须由 onAbort 强杀而非等待 30s 自行退出');
     assert.deepEqual(await fs.readdir(outDir), [], '背压失败收敛后输出目录不得残留 .tmp 或半成品产物');
   }
+});
+
+test('B0-4 输出帧分辨率与 plan.output.size 不匹配在 renderFrame 与外部 executor 两条路径均抛 INVALID_ARGUMENT', async () => {
+  const wrongBackend = validateRenderBackend({
+    id: 'wrong', deviceClass: 'cpu',
+    async open() {
+      return {
+        async renderFrame(frame) { return extPacket(frame, 8, 8); },
+        async close() {},
+      };
+    },
+  });
+  const wrongReg = createRenderBackendRegistry({ builtins: false, backends: [wrongBackend] });
+  const specA = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'wrong', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  await assert.rejects(() => render(specA, { backendRegistry: wrongReg }), (err) => {
+    assert.equal(err.code, 'INVALID_ARGUMENT', err.message);
+    assert.equal(err.path, '/output/size');
+    assert.match(err.message, /16x16/);
+    return true;
+  });
+
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const specB = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = { async execute() { return { frames: [extPacket(0, 8, 8), extPacket(1, 8, 8)] }; } };
+  await assert.rejects(() => render(specB, { backendRegistry: reg, executor }), (err) => {
+    assert.equal(err.code, 'INVALID_ARGUMENT', err.message);
+    assert.equal(err.path, '/output/size');
+    assert.match(err.message, /16x16/);
+    return true;
+  });
+});
+
+test('stream-sink writeAll 短写补全全部字节，写 0 字节显式抛错', async () => {
+  const bytes = Buffer.from('abcdefghij');
+  const calls = [];
+  const fh = {
+    async write(buf, offset, length) {
+      calls.push(length);
+      if (calls.length === 1) return { bytesWritten: 3 };
+      return { bytesWritten: length };
+    },
+  };
+  assert.equal(await writeAll(fh, bytes), bytes.byteLength);
+  assert.deepEqual(calls, [10, 7]);
+
+  const zeroFh = { async write() { return { bytesWritten: 0 }; } };
+  await assert.rejects(() => writeAll(zeroFh, bytes), (err) => err.code === 'INVALID_ARGUMENT');
 });

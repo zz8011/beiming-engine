@@ -152,6 +152,20 @@ export async function writeAtomicTempAudio(targetOut, masteredAudio, isClosed = 
 }
 
 /**
+ * 循环写满整个 buffer：FileHandle.write() 可能短写，逐段推进 offset 直到全部落盘；
+ * 一次写 0 字节视为句柄异常，显式抛错，绝不静默截断。
+ */
+export async function writeAll(fh, bytes) {
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const { bytesWritten } = await fh.write(bytes, offset, bytes.byteLength - offset);
+    if (!(bytesWritten > 0)) throw invalid(`文件写入未前进（已写 ${offset}/${bytes.byteLength} 字节）`, '/out');
+    offset += bytesWritten;
+  }
+  return offset;
+}
+
+/**
  * 为 render() 建立流式落盘汇：
  * - 提供 muxFn 时按序接收帧、立即拷贝字节并流式写入临时文件后原子重命名；
  * - 无 muxFn 时仅允许 .rgba/.raw 裸像素或通过 core/comp/stream-mux.mjs 真 FFmpeg 容器封装（缺 ffmpeg Fail-Closed 抛 ENV_FFMPEG_MISSING）。
@@ -220,8 +234,7 @@ export function createOutputSink(plan, opts = {}) {
           if (copy.byteLength > 0) {
             const fh = await ensureFileHandle();
             if (!fh || closed) return;
-            await fh.write(copy);
-            bytesWritten += copy.byteLength;
+            bytesWritten += await writeAll(fh, copy);
           }
         }
         return;
@@ -230,8 +243,7 @@ export function createOutputSink(plan, opts = {}) {
         const fh = await ensureFileHandle();
         if (!fh || closed) return;
         const copy = copyChunkBytes(packet.pixels);
-        await fh.write(copy);
-        bytesWritten += copy.byteLength;
+        bytesWritten += await writeAll(fh, copy);
         return;
       }
       if (useFfmpeg) {

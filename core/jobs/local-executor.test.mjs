@@ -570,3 +570,48 @@ test('本地复现入口校验两份 JSON，非法参数和损坏文件返回 2'
     await fs.writeFile(path.join(dir, file), '{}');
   }
 });
+
+test('混合 CPU→GPU→CPU 镜头在并发 1 下按全局时间线顺序执行', async (t) => {
+  const outDir = await tmp(t);
+  const order = [];
+  const mk = (id, deviceClass) => ({ id, deviceClass, async open() { return {
+    async renderFrame(frame) {
+      order.push(frame);
+      return { frame, width: 2, height: 2, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(16).fill(frame) };
+    },
+    async close() {},
+  }; } });
+  const input = plan({
+    output: { size: [2, 2], fps: '24/1', frames: 3 },
+    shots: [
+      { id: 's0', in: 0, out: 1, backend: 'mock-a' },
+      { id: 's1', in: 1, out: 2, backend: 'mock-b' },
+      { id: 's2', in: 2, out: 3, backend: 'mock-c' },
+    ],
+  });
+  const executor = createLocalExecutor({
+    backends: new Map([['mock-a', mk('mock-a', 'cpu')], ['mock-b', mk('mock-b', 'gpu')], ['mock-c', mk('mock-c', 'cpu')]]),
+    concurrency: 1,
+  });
+  const result = await executor.execute(input, { outDir });
+  assert.deepEqual(result.frames.map((f) => f.frame), [0, 1, 2]);
+  assert.deepEqual(order, [0, 1, 2]);
+});
+
+test('镜头缺省 seed 继承 plan.seed，镜头自带 seed 优先覆盖', async (t) => {
+  const outDir = await tmp(t);
+  const a = mockBackend('mock-a');
+  const b = mockBackend('mock-b');
+  const input = plan({
+    seed: 42,
+    output: { size: [2, 2], fps: '24/1', frames: 2 },
+    shots: [
+      { id: 's0', in: 0, out: 1, backend: 'mock-a' },
+      { id: 's1', in: 1, out: 2, backend: 'mock-b', seed: 7 },
+    ],
+  });
+  const executor = createLocalExecutor({ backends: new Map([['mock-a', a.backend], ['mock-b', b.backend]]), concurrency: 1 });
+  await executor.execute(input, { outDir });
+  assert.equal(a.state.plans[0].seed, 42, '缺省镜头继承 plan.seed');
+  assert.equal(b.state.plans[0].seed, 7, '镜头级 seed 覆盖 plan.seed');
+});

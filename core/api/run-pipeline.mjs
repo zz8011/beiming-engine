@@ -169,6 +169,12 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   // 单帧入队 + 按序刷新投递链：renderFrame 与外部执行器直返帧共用同一路径。
   const enqueuePacket = (packet) => {
     if (closed) return;
+    const expectedSize = plan?.output?.size;
+    if (Array.isArray(expectedSize) && expectedSize.length === 2
+        && (packet.width !== expectedSize[0] || packet.height !== expectedSize[1])) {
+      throw invalid(`与 plan.output.size 一致的帧尺寸 ${expectedSize[0]}x${expectedSize[1]}`,
+        '/output/size', `${packet.width}x${packet.height}`);
+    }
     const meta = spatialMeta(packet);
     const sha256 = pixelHash(packet);
     const ownedPixels = cloneTypedPixels(packet.pixels);

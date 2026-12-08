@@ -14,7 +14,8 @@ import { createSqliteJobStore, JobStoreError } from './sqlite-store.mjs';
 
 function shotPlanOf(plan, shot) {
   const selected = shot.plan ?? shot.compiled ?? {};
-  return { planId: plan.id ?? plan.lockHash, output: plan.output, lockHash: plan.lockHash ?? null, ...shot, ...selected,
+  return { planId: plan.id ?? plan.lockHash, output: plan.output, lockHash: plan.lockHash ?? null,
+    ...(plan.seed !== undefined ? { seed: plan.seed } : {}), ...shot, ...selected,
     input: selected.input ?? shot.input ?? plan.input, env: selected.env ?? shot.env ?? plan.env };
 }
 
@@ -226,11 +227,23 @@ export function createLocalExecutor(opts = {}) {
   async function worker(index, ctx) {
     try {
       while (!ctx.signal.aborted) {
+        if (ctx.signal.aborted) return;
+        const caps = { jobId: ctx.jobId, deviceClasses: ctx.deviceClasses,
+          ...(ctx.deviceClasses.length === 1 ? { deviceClass: ctx.deviceClasses[0] } : {}), backends: ctx.backendIds };
         let claim;
-        for (const deviceClass of ctx.deviceClasses) {
-          if (ctx.signal.aborted) return;
-          claim = await ctx.store.claim(`${workerId}#${index}`, { jobId: ctx.jobId, deviceClass, backends: ctx.backendIds }, leaseTtlMs);
-          if (claim) break;
+        try {
+          claim = await ctx.store.claim(`${workerId}#${index}`, caps, leaseTtlMs);
+        } catch (err) {
+          // 仅为注入的不兼容旧 mock jobStore（只认单数 deviceClass）降级；正常混合设备类绝不回退。
+          const lacksDeviceClass = err instanceof JobStoreError && err.code === 'INVALID_ARGUMENT'
+            && /caps\.deviceClass/.test(err.message ?? '') && ctx.deviceClasses.length > 1;
+          if (!lacksDeviceClass) throw err;
+          claim = null;
+          for (const deviceClass of ctx.deviceClasses) {
+            if (ctx.signal.aborted) return;
+            claim = await ctx.store.claim(`${workerId}#${index}`, { jobId: ctx.jobId, deviceClass, backends: ctx.backendIds }, leaseTtlMs);
+            if (claim) break;
+          }
         }
         if (!claim) return;
         if (claim.jobId !== ctx.jobId) {
