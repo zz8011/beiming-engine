@@ -294,10 +294,10 @@ test('ReDoS bypass patterns hit 100ms VM timeout and fail closed directly and un
   const cases = [
     ['^a+b{0,1}a+b{0,1}a+b{0,1}a+b{0,1}c$', 'a'.repeat(400) + '!', true],
     [`^${'a?'.repeat(26)}a+b$`, 'a'.repeat(27), false],
-    [`^${'a{1,2}'.repeat(24)}b$`, 'a'.repeat(36) + '!', false],
-    ['^(\\t+){9}x$', '\t'.repeat(30) + '!', false],
+    [`^${'a{1,2}'.repeat(32)}b$`, 'a'.repeat(48) + '!', true],
+    ['^(\\t+){9}x$', '\t'.repeat(45) + '!', false],
     ['^x(\\.a+)+b*a+b*a+b*a+c$', 'x.a' + 'a'.repeat(400) + '!', false],
-    ['^(a|a){25}b$', 'a'.repeat(25) + '!', true],
+    ['^(a|a){30}b$', 'a'.repeat(30) + '!', true],
   ];
   for (const [pattern, input, checkNegated] of cases) {
     const validate = compile({ type: 'string', pattern });
