@@ -128,3 +128,18 @@ test('writeExrFile 同步直路也是原子发布：失败不留临时文件', (
   assert.throws(() => writeExrFile(join(dir, 'missing', 'x.exr'), spec(8, 8)));
   assert.deepEqual(readdirSync(dir), ['sync.exr']);
 });
+
+test('写线程出错透传 worker 侧 err.code（与 writeExrFile 对齐）；原错误没有 code 时不凭空编一个', async (t) => {
+  const dir = workDir(t);
+  const writer = createExrWriter({ workers: 1 });
+  try {
+    const missing = join(dir, 'missing', 'x.exr');
+    assert.throws(() => writeExrFile(missing, spec(8, 8)), { code: 'ENOENT' });
+    await assert.rejects(writer.write(missing, spec(8, 8)), (e) => e instanceof Error && e.code === 'ENOENT' && /^EXR 写出失败：/.test(e.message));
+    // writeExr 的参数校验错误本身不带 code：主线程照实交出原消息，不加 code 键
+    await assert.rejects(writer.write(join(dir, 'bad.exr'), { width: 0, height: 1, channels: {} }), (e) => e instanceof Error && !Object.hasOwn(e, 'code') && /EXR 写出失败：EXR: 无效尺寸/.test(e.message));
+    // 出过错的线程照常可用
+    assert.ok((await writer.write(join(dir, 'ok.exr'), spec(8, 8))).bytes > 0);
+  } finally { await writer.close(); }
+  assert.deepEqual(readdirSync(dir), ['ok.exr'], '失败的写出不留 .tmp');
+});

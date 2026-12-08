@@ -3,6 +3,7 @@
 // 默认转换 convertShot 单帧原子直写、多帧走 createExrWriter 的 worker_threads 块写器，任一步出错或中止都不留 seq/。
 // 这里逐位核对与旧标量公式一致（0 ULP），并经 renderPlan 真跑多帧转换（含 FFmpeg 出预览 PNG）与各种失败、中止边界。
 // 没装 FFmpeg 的机器（如 Windows CI 分片）：多帧转换照契约报 env.ffmpeg-missing 且零残留，RAW EXR 改由写线程与单帧直路直接写出再逐位核对，不跳过。
+// convertShot 另经 DI 钩子（createWriter、runFfmpeg、ffmpegBin）无条件真跑端到端接线，并确定性地核对取消、错码与 close 不掩盖主异常（不设墙钟断言）。
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
@@ -10,7 +11,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import process from 'node:process';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readExr } from '../../core/comp/exr.mjs';
@@ -160,6 +160,27 @@ test('颜色层 Buffer 不在 4 字节边界上也安全；保留 contract.bad-v
   assert.throws(() => pipeline.frameExr({ frame: 0, color: shortColor, files: {} }, { width: w, height: h }), coded('contract.bad-value'), '颜色层太短');
 });
 
+test('颜色层、辅助层超长（整像素、整分量倍数）也报 contract.bad-value：层大小必须严格相等', () => {
+  const [w, h] = [33, 17], n = w * h, dir = join(root, 'long-layers');
+  const { rec } = writeFrame(dir, w, h, 21, ['normal', 'depth']);
+  const longColor = Buffer.concat([readFileSync(rec.color), Buffer.alloc(16)]);
+  assert.equal(longColor.byteLength, n * 16 + 16);
+  for (const paper of [null, PAPER]) assert.throws(() => pipeline.colorChannels(longColor, w, h, paper), coded('contract.bad-value'), '颜色层多一个像素');
+  const longColorFile = join(dir, 'long-color.f32');
+  writeFileSync(longColorFile, longColor);
+  assert.throws(() => pipeline.frameExr({ ...rec, color: longColorFile }, { width: w, height: h }), coded('contract.bad-value'), 'frameExr 颜色层超长');
+  // normal 多 12 字节恰好是 3 个 f32 的整数倍（SoA 转置不会拦），depth 多 4 字节走单分量直赋：只有严格的大小比较能拦住
+  for (const [name, extra] of [['normal', 12], ['depth', 4]]) {
+    const file = join(dir, `long-${name}.f32`);
+    writeFileSync(file, Buffer.concat([readFileSync(rec.files[`${name}.f32`]), Buffer.alloc(extra)]));
+    const longRec = { ...rec, files: { ...rec.files, [`${name}.f32`]: file } };
+    assert.throws(() => pipeline.auxChannels(longRec, [name], n), coded('contract.bad-value'), `auxChannels ${name} 超长`);
+    assert.throws(() => pipeline.frameExr(longRec, { width: w, height: h, embed: [name] }), coded('contract.bad-value'), `frameExr ${name} 超长`);
+  }
+  // 大小刚好的同一帧照常写出
+  assert.equal(readExr(pipeline.frameExr(rec, { width: w, height: h, embed: ['normal', 'depth'] })).width, w);
+});
+
 /* ---------------- 默认转换 convertShot：经 renderPlan 真跑多帧 ---------------- */
 
 const SIZE = [48, 30];
@@ -211,6 +232,112 @@ async function runPlan(t, name, { frames = [0, 1, 2, 3, 4], shot = shotOf(), reg
   return { result, error, rendered, shotDir: join(outDir, shot.id) };
 }
 const exrFiles = (shotDir) => (existsSync(join(shotDir, 'exr')) ? readdirSync(join(shotDir, 'exr')) : []);
+
+/* ---------------- convertShot 直接调用：DI 钩子（createWriter、runFfmpeg、ffmpegBin），不看 FFmpeg 装没装 ---------------- */
+
+const CONVERT_SHOT = { id: 's01', in: 10, colorRef: 'display' };
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const pad4 = (i) => String(i).padStart(4, '0');
+/** 在 root/name/src 下写 count 帧（颜色 + depth + motion），交 { dir, records, frames }；badColorAt 那一帧的颜色层少 16 字节 */
+function convertFixture(name, count, { badColorAt = -1 } = {}) {
+  const [w, h] = SIZE, dir = join(root, name), frames = [];
+  const records = Array.from({ length: count }, (_, i) => {
+    const f = writeFrame(join(dir, 'src', `f${i}`), w, h, 400 + i, ['depth', 'motion']);
+    if (i === badColorAt) writeFileSync(f.rec.color, Buffer.alloc(w * h * 16 - 16));
+    frames.push(f);
+    return { ...f.rec, frame: CONVERT_SHOT.in + i, shape: [h, w, 4] };
+  });
+  return { dir, records, frames };
+}
+/** 记账的假写线程：onWrite(path, spec, 第几次) 交 write 的结果，onClose() 交 close 的结果 */
+function stubWriter({ onWrite = () => Promise.resolve({ bytes: 1, ms: 0 }), onClose = () => Promise.resolve() } = {}) {
+  const calls = { created: [], writes: [], closes: 0 };
+  const createWriter = (opts) => {
+    calls.created.push(opts);
+    return { write: (path, spec) => { calls.writes.push(path); return onWrite(path, spec, calls.writes.length); }, close: () => { calls.closes++; return onClose(); } };
+  };
+  return { calls, createWriter };
+}
+/** 走不到 FFmpeg 的用例：记下有没有被调用 */
+function noFfmpeg() {
+  const calls = [];
+  return { calls, runFfmpeg: async (...args) => { calls.push(args); } };
+}
+const leftovers = (dir) => ({ seq: existsSync(join(dir, 'seq')), exr: exrFiles(dir) });
+
+test('convertShot 端到端接线（无条件真跑，不要 FFmpeg）：5 帧与 1 帧都写 RAW EXR、叠纸底与辅助层逐位一致，发布后 seq/ 清空、零 .tmp', { timeout: 120000 }, async () => {
+  const n = SIZE[0] * SIZE[1];
+  for (const count of [5, 1]) {
+    const { dir, records, frames } = convertFixture(`convert-e2e-${count}`, count), seq = join(dir, 'seq'), seen = [];
+    const runFfmpeg = async (bin, args, opts) => {
+      seen.push(bin);
+      assert.equal(bin, 'stub-ffmpeg', '用注入的 FFmpeg 路径');
+      assert.equal(args[args.indexOf('-i') + 1], join(seq, '%04d.exr'));
+      assert.equal(args[args.indexOf('-framerate') + 1], '24/1');
+      assert.equal(args.at(-1), join(seq, '%04d.png'));
+      assert.equal(opts.what, '预览 PNG');
+      assert.ok(opts.timeoutMs > 0);
+      assert.deepEqual(readdirSync(seq).sort(), records.map((_, i) => `${pad4(i)}.exr`), 'seq/ 里只有发布好的帧，零 .tmp');
+      records.forEach((_, i) => {
+        const decoded = readExr(readFileSync(join(seq, `${pad4(i)}.exr`))), want = expectedChannels(frames[i].color, frames[i].layers, n, PAPER);
+        assert.equal(decoded.compression, 0, '转换写的是 RAW');
+        assert.deepEqual([decoded.width, decoded.height], SIZE);
+        assert.deepEqual(Object.keys(decoded.channels).sort(), Object.keys(want).sort());
+        for (const [ch, plane] of Object.entries(want)) sameBits(decoded.channels[ch], plane, `${count} 帧中第 ${i} 帧 ${ch}`);
+        writeFileSync(join(seq, `${pad4(i)}.png`), PNG_SIG);
+      });
+    };
+    await pipeline.convertShot(records, CONVERT_SHOT, { dir, fps: '24/1', lutPath: undefined, paperLinear: PAPER, embed: ['depth', 'motion'], ffmpegBin: 'stub-ffmpeg', runFfmpeg });
+    assert.deepEqual(seen, ['stub-ffmpeg'], 'FFmpeg 只调一次');
+    records.forEach((r, i) => {
+      assert.equal(r.exr, join(dir, 'exr', `l${pad4(r.frame - CONVERT_SHOT.in)}.exr`));
+      assert.equal(r.png, join(dir, 'png', `f${pad4(r.frame)}.png`));
+      sameBits(readExr(readFileSync(r.exr)).channels.A, new Float32Array(n).fill(1), `发布后第 ${i} 帧叠纸底 A=1`);
+      assert.equal(Buffer.compare(readFileSync(r.png), PNG_SIG), 0);
+    });
+    assert.deepEqual(leftovers(dir), { seq: false, exr: records.map((_, i) => `l${pad4(i)}.exr`) }, 'seq/ 不存在、exr/ 零 .tmp');
+  }
+});
+
+test('convertShot 多帧：首帧颜色层大小不对同步报 contract.bad-value，同一拍停派，写线程 write 零调用', async () => {
+  const { dir, records } = convertFixture('convert-bad-first', 5, { badColorAt: 0 }), w = stubWriter(), ff = noFfmpeg();
+  await assert.rejects(pipeline.convertShot(records, CONVERT_SHOT, { dir, fps: '24/1', ffmpegBin: 'stub-ffmpeg', runFfmpeg: ff.runFfmpeg, createWriter: w.createWriter }), coded('contract.bad-value'));
+  assert.equal(w.calls.created.length, 1);
+  assert.equal(w.calls.writes.length, 0, '其余槽没有先读帧、派帧');
+  assert.equal(w.calls.closes, 1, '写线程照样关');
+  assert.equal(ff.calls.length, 0);
+  assert.deepEqual(leftovers(dir), { seq: false, exr: [] });
+});
+
+test('convertShot 多帧：第 1 帧交给写线程时中止，不再派第 2 帧，交中止原因', async () => {
+  const { dir, records } = convertFixture('convert-abort', 5), ctl = new AbortController(), ff = noFfmpeg();
+  const reason = Object.assign(new Error('第 1 帧后中止'), { code: 'signal.sigterm' });
+  const w = stubWriter({ onWrite: (path, spec, k) => { if (k === 1) ctl.abort(reason); return Promise.resolve({ bytes: 1, ms: 0 }); } });
+  const err = await pipeline.convertShot(records, CONVERT_SHOT, { dir, fps: '24/1', signal: ctl.signal, ffmpegBin: 'stub-ffmpeg', runFfmpeg: ff.runFfmpeg, createWriter: w.createWriter }).then(() => null, (e) => e);
+  assert.equal(err, reason);
+  assert.equal(w.calls.writes.length, 1, '中止后写线程 write 一次也不再调');
+  assert.ok(w.calls.writes.length < records.length);
+  assert.equal(w.calls.closes, 1);
+  assert.equal(ff.calls.length, 0);
+  assert.deepEqual(leftovers(dir), { seq: false, exr: [] });
+});
+
+test('convertShot 多帧：writer.close() 出错不掩盖 write 的原错误；只有 close 出错时如实抛出且 seq/ 清空', async () => {
+  const ff = noFfmpeg(), closeFailed = () => Promise.reject(new Error('close failed'));
+  const enospc = Object.assign(new Error('磁盘满了'), { code: 'ENOSPC' });
+  const a = convertFixture('convert-enospc', 5), wa = stubWriter({ onWrite: () => Promise.reject(enospc), onClose: closeFailed });
+  const errA = await pipeline.convertShot(a.records, CONVERT_SHOT, { dir: a.dir, fps: '24/1', ffmpegBin: 'stub-ffmpeg', runFfmpeg: ff.runFfmpeg, createWriter: wa.createWriter }).then(() => null, (e) => e);
+  assert.equal(errA, enospc, 'write 的 ENOSPC 原样传出');
+  assert.equal(errA.code, 'ENOSPC');
+  assert.equal(wa.calls.closes, 1);
+  assert.deepEqual(leftovers(a.dir), { seq: false, exr: [] });
+
+  const b = convertFixture('convert-close-only', 5), wb = stubWriter({ onClose: closeFailed });
+  await assert.rejects(pipeline.convertShot(b.records, CONVERT_SHOT, { dir: b.dir, fps: '24/1', ffmpegBin: 'stub-ffmpeg', runFfmpeg: ff.runFfmpeg, createWriter: wb.createWriter }), /^Error: close failed$/);
+  assert.equal(wb.calls.writes.length, b.records.length, '全部帧都交了');
+  assert.equal(ff.calls.length, 0, 'close 失败不再走 FFmpeg');
+  assert.deepEqual(leftovers(b.dir), { seq: false, exr: [] });
+});
 
 /** 没有 FFmpeg 时：renderPlan 照契约报 env.ffmpeg-missing、零残留；RAW EXR 由 createExrWriter（多帧）与 writeExrFile（单帧）直接写出，读回逐位核对 */
 async function checkWithoutFfmpeg(t) {
@@ -270,6 +397,19 @@ test('多帧镜头：默认转换经 worker_threads 写 RAW EXR、FFmpeg 出预�
   const decoded = readExr(readFileSync(one.result.records[0].exr));
   sameBits(decoded.channels.R, refColor(one.rendered.get(2).color, n).R, '单帧 R');
   assert.equal(existsSync(join(one.shotDir, 'seq')), false);
+
+  // 真实 FFmpeg 直接跑多帧 convertShot（叠纸底 + depth、motion）：预览 PNG 合法，EXR 的 A=1、RGB 与叠纸底公式逐位一致
+  const fx = convertFixture('real-ffmpeg-paper', 3);
+  await pipeline.convertShot(fx.records, CONVERT_SHOT, { dir: fx.dir, fps: '24/1', paperLinear: PAPER, embed: ['depth', 'motion'] });
+  fx.records.forEach((r, i) => {
+    const got = readExr(readFileSync(r.exr)), want = expectedChannels(fx.frames[i].color, fx.frames[i].layers, n, PAPER);
+    assert.deepEqual(Object.keys(got.channels).sort(), Object.keys(want).sort());
+    for (const [name, plane] of Object.entries(want)) sameBits(got.channels[name], plane, `真 FFmpeg 帧 ${r.frame} ${name}`);
+    assert.equal(r.png, join(fx.dir, 'png', `f${pad4(r.frame)}.png`));
+    assert.equal(Buffer.compare(readFileSync(r.png).subarray(0, 8), PNG_SIG), 0, '真 FFmpeg 出了合法 PNG');
+  });
+  assert.equal(existsSync(join(fx.dir, 'seq')), false);
+  assert.deepEqual(readdirSync(join(fx.dir, 'exr')).sort(), ['l0000.exr', 'l0001.exr', 'l0002.exr']);
 });
 
 test('多帧镜头转换中途失败（某帧颜色层太短、查找表不存在）：报原错误码，seq/ 与 exr/ 零残留', { timeout: 120000 }, async (t) => {
@@ -314,8 +454,9 @@ test('静态守卫：pipeline.mjs 直接导入 core/comp 的 exr、aux-channels�
   assert.equal(specifiers.includes('../verify/exr/exr.mjs'), false, '不再经 verify/exr 的过渡转发');
   assert.equal(/\.filter\(\(_, i\) => i %/.test(PIPELINE_SRC), false, '零 data.filter((_, i) => i % S === at) 残留');
   assert.equal(/\bfunction planar\(/.test(PIPELINE_SRC), false, '旧的 planar() 已删');
-  assert.match(PIPELINE_SRC, /createExrWriter\(\{ workers: workerCount \}\)/, '写线程的选项键是 workers');
-  assert.match(PIPELINE_SRC, /finally \{ await writer\.close\(\); \}/, '写线程在 finally 里关');
+  assert.match(PIPELINE_SRC, /createWriter = createExrWriter\b/, '默认写线程是 core/comp 的 createExrWriter');
+  assert.match(PIPELINE_SRC, /createWriter\(\{ workers: workerCount \}\)/, '写线程的选项键是 workers');
+  assert.match(PIPELINE_SRC, /finally \{ try \{ await writer\.close\(\); \}/, '写线程在 finally 里关，close 出错不掩盖主异常');
 });
 
 test('1920×1080 实测（只打印，不设时间断言）：auxChannels 3 路、frameExr RAW 的 ms/帧', (t) => {
@@ -337,5 +478,4 @@ test('1920×1080 实测（只打印，不设时间断言）：auxChannels 3 路�
   assert.equal(readExr(raw.last).compression, 0);
   const line = `1080p auxChannels 3-ch ${aux.ms.toFixed(1)} ms/frame（旧 filter 闭包参考 ${legacy.ms.toFixed(1)} ms）；frameExr RAW 颜色 ${raw.ms.toFixed(1)} ms/frame（${(raw.last.length / 1048576).toFixed(1)} MiB）；frameExr RAW 颜色+normal ${rawAux.ms.toFixed(1)} ms/frame；对照 ZIPS 颜色 ${zips.ms.toFixed(1)} ms/frame`;
   t.diagnostic(line);
-  process.stdout.write(`# ${line}\n`);
 });
