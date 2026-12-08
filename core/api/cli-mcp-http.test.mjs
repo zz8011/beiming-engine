@@ -48,6 +48,71 @@ function createTestRegistry(onFrame = () => {}) {
   return createRenderBackendRegistry({ backends: [backend] });
 }
 
+/**
+ * 按 POSIX 规则切分 repro.sh 末行（只认单引号 / 双引号 / 反斜杠转义，不做变量展开）。
+ * 与 core/foundation/repro.mjs 的 shellQuote 互逆：单引号内的 `'` 被写成 `'\''`。
+ */
+function tokenizeReproExecLine(execLine) {
+  const tokens = [];
+  let current = null;
+  const push = () => { if (current !== null) { tokens.push(current); current = null; } };
+  for (let i = 0; i < execLine.length; i += 1) {
+    const char = execLine[i];
+    if (char === '\\') {
+      if (i + 1 >= execLine.length) throw new Error('repro.sh 末行以未闭合的反斜杠结尾');
+      current = (current ?? '') + execLine[i + 1];
+      i += 1;
+    } else if (char === "'") {
+      const end = execLine.indexOf("'", i + 1);
+      if (end < 0) throw new Error('repro.sh 末行有未闭合的单引号');
+      current = (current ?? '') + execLine.slice(i + 1, end);
+      i = end;
+    } else if (char === '"') {
+      let chunk = '';
+      for (i += 1; i < execLine.length && execLine[i] !== '"'; i += 1) {
+        if (execLine[i] === '\\' && i + 1 < execLine.length) i += 1;
+        chunk += execLine[i];
+      }
+      if (execLine[i] !== '"') throw new Error('repro.sh 末行有未闭合的双引号');
+      current = (current ?? '') + chunk;
+    } else if (/\s/.test(char)) {
+      push();
+    } else {
+      current = (current ?? '') + char;
+    }
+  }
+  push();
+  return tokens;
+}
+
+/**
+ * 把 repro.sh 末行解析成可直接交给 `node` 的参数数组（首项为仓根下的 CLI 绝对路径）。
+ * 支持两种格式：
+ *   新：exec 'sh' '-c' 'CLI="${BEIMING_ROOT:-.}/$0"; exec node "$CLI" "$@"' 'core/api/cli.mjs' ...rest
+ *   旧：exec 'node' 'core/api/cli.mjs' ...rest
+ * 认不出的格式一律抛错，绝不猜（Windows 重放依赖它，不能退化成 `node <root>/-c`）。
+ */
+export function extractReproNodeArgs(execLine, repoRoot) {
+  const tokens = tokenizeReproExecLine(String(execLine).trim());
+  if (tokens[0] !== 'exec') throw new Error(`repro.sh 末行必须以 exec 开头：${execLine}`);
+  const argv = tokens.slice(1);
+  let cliRel;
+  let rest;
+  if (argv[0] === 'sh' && argv[1] === '-c') {
+    const resolver = argv[2];
+    if (typeof resolver !== 'string' || !resolver.includes('$0') || !/\bnode\b/.test(resolver)) {
+      throw new Error(`repro.sh 的 sh -c 解析式无法识别：${execLine}`);
+    }
+    [cliRel, ...rest] = argv.slice(3);
+  } else if (argv[0] === 'node') {
+    [cliRel, ...rest] = argv.slice(1);
+  } else {
+    throw new Error(`repro.sh 末行不是 sh -c 或 node 重放格式：${execLine}`);
+  }
+  if (!cliRel) throw new Error(`repro.sh 末行缺少 CLI 相对路径：${execLine}`);
+  return [path.join(repoRoot, cliRel), ...rest];
+}
+
 function runSubprocess(args, input = '', cwd = root) {
   return spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '0' } });
 }
@@ -358,10 +423,13 @@ test('P1-4b + P1-5 + P2-8 HTTP 非对象返 400 无 repro、真实内部崩 500 
   assert.match(await fs.readFile(path.join(repro, 'trace.ndjson'), 'utf8'), /injected internal boom/);
   // 真实执行 HTTP 生成的 repro.sh，验证从 ir.json 重放
   const execLine = reproText.trimEnd().split('\n').at(-1);
+  // 所有平台都断言真实生成的末行能被解析器还原（否则只在 Windows 才会炸，本机测不到）。
+  assert.deepEqual(extractReproNodeArgs(execLine, root), [
+    path.join(root, 'core/api/cli.mjs'), 'render', '--input', `runs/${runId}/repro/ir.json`, '--json',
+  ]);
   let httpReplay;
   if (process.platform === 'win32') {
-    const [, ...args] = [...execLine.matchAll(/'([^']*)'/g)].map((m) => m[1]);
-    httpReplay = spawnSync(process.execPath, [path.join(root, args[0]), ...args.slice(1)], { cwd: dir, encoding: 'utf8' });
+    httpReplay = spawnSync(process.execPath, extractReproNodeArgs(execLine, root), { cwd: dir, encoding: 'utf8' });
   } else {
     await fs.symlink(path.join(root, 'core'), path.join(dir, 'core'));
     httpReplay = spawnSync('sh', [reproScript], { encoding: 'utf8' });
@@ -392,4 +460,26 @@ test('P1-4b + P1-5 + P2-8 HTTP 非对象返 400 无 repro、真实内部崩 500 
   const closeStart = performance.now();
   await new Promise((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   assert.ok(performance.now() - closeStart < 500, '超限后 server.close() 必须立即完成');
+});
+
+test('R1 repro.sh 末行解析：新 sh -c 包装与旧 exec node 两种格式在所有平台都还原成同一组 node 参数', () => {
+  const expected = [
+    path.join(root, 'core/api/cli.mjs'), 'render', '--input', 'runs/r1/repro/ir.json', '--json',
+  ];
+  const resolver = 'CLI="${BEIMING_ROOT:-.}/$0"; exec node "$CLI" "$@"';
+  const newFormat = `exec 'sh' '-c' '${resolver}' 'core/api/cli.mjs' 'render' '--input' 'runs/r1/repro/ir.json' '--json'`;
+  assert.deepEqual(extractReproNodeArgs(newFormat, root), expected);
+  // 旧格式（repro-helper 改用 sh -c 之前）继续可用
+  const legacy = `exec 'node' 'core/api/cli.mjs' 'render' '--input' 'runs/r1/repro/ir.json' '--json'`;
+  assert.deepEqual(extractReproNodeArgs(legacy, root), expected);
+  // shellQuote 的 '\'' 转义不破坏分词
+  const escaped = `exec 'node' 'core/api/cli.mjs' 'inspect' '--input' 'runs/it'\\''s/repro/ir.json' '--json'`;
+  assert.deepEqual(extractReproNodeArgs(escaped, root), [
+    path.join(root, 'core/api/cli.mjs'), 'inspect', '--input', "runs/it's/repro/ir.json", '--json',
+  ]);
+  // 认不出的格式必须抛错，绝不猜（否则 Windows 上会退化成 node <root>/-c）
+  assert.throws(() => extractReproNodeArgs(`exec 'sh' '-c' 'echo hi' 'core/api/cli.mjs'`, root), /无法识别/);
+  assert.throws(() => extractReproNodeArgs(`exec 'python' 'core/api/cli.mjs'`, root), /sh -c 或 node/);
+  assert.throws(() => extractReproNodeArgs(`exec 'node'`, root), /缺少 CLI/);
+  assert.throws(() => extractReproNodeArgs(`'node' 'core/api/cli.mjs'`, root), /exec 开头/);
 });

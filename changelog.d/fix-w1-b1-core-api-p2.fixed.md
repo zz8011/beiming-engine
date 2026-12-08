@@ -1,0 +1,2 @@
+- 修复 `core/api/repro-helper.mjs` 生成的 `repro.sh` 在仓外产物根下写死 `core/api/cli.mjs` 导致重放报「找不到入口」：改为 `sh -c` 先按 `${BEIMING_ROOT:-.}/core/api/cli.mjs` 解析仓根入口，动词与 `--input` 仍作为位置参数原样传给 node（零注入、脚本内仍无宿主机绝对路径），并在 `core/api/verbs.test.mjs` 补一条仓外临时目录实跑回归单测。
+- `core/api/verbs.mjs` 的 `render()` 在 `audioPlan.mode === 'script'` 且既未传 `opts.audio` PCM、也无 `audioPlan.tracks` 时改为 Fail-Closed 抛 `ENV_AUDIO_UNRENDERED`（提示先合成 PCM 再经 `opts.audio` 或 `audioPlan.tracks` 传入），不再静默返回 `ok: true, audio: null`；`audio.mode` 为 `none` 或已传 PCM/音轨的既有行为不变。

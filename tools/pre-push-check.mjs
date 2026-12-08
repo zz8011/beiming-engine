@@ -108,9 +108,26 @@ export function gitFiles(args, { cwd = REPO } = {}) {
   return { ok: true, files: r.stdout.toString('utf8').split('\0').filter(Boolean), error: null };
 }
 
-/** 待推送提交的基点：有上游取 @{u}，没有上游退回 origin/main；都没有（本地新分支、CI 的浅克隆）时返回 null，只查暂存区。 */
-export function pushBase(root = REPO) {
-  for (const ref of ['@{u}', 'refs/remotes/origin/main']) {
+const SAFE_BASE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
+function safeBaseRef(env) {
+  const ref = env?.GITHUB_BASE_REF;
+  if (typeof ref !== 'string' || !SAFE_BASE_REF_RE.test(ref)) return null;
+  if (ref.includes('..') || ref.includes('//') || ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.lock')) return null;
+  if (ref.split('/').some(seg => seg.startsWith('.') || seg.endsWith('.') || seg.endsWith('.lock'))) return null;
+  return ref;
+}
+
+/** 待推送提交的基点：有上游取 @{u}，否则优先 origin/<GITHUB_BASE_REF>（合规分支名），再退回 origin/main；都没有（本地新分支、CI 的浅克隆）时返回 null，只查暂存区。 */
+export function pushBase(root = REPO, env = process.env) {
+  const baseRef = safeBaseRef(env);
+  const refs = ['@{u}'];
+  if (baseRef) {
+    const candidate = `refs/remotes/origin/${baseRef}`;
+    if (candidate !== 'refs/remotes/origin/main') refs.push(candidate);
+  }
+  refs.push('refs/remotes/origin/main');
+  for (const ref of refs) {
     const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', ref], { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true });
     if (!r.error && r.status === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r.stdout.trim())) return { ref, sha: r.stdout.trim() };
   }
@@ -186,8 +203,8 @@ export function partitionBlobs(entries, exclude = null) {
 
 /** 待检文件：暂存区（git diff --cached）与待推送提交（git diff <基点>...HEAD）的去重并集，另带删除路径清单与暂存区 / <基点>..HEAD 逐提交 blob 清单。
  *  error 非空表示有一步 git 读不到（不能当成「没有文件」放过去）。 */
-export function collectFiles(root = REPO) {
-  const base = pushBase(root);
+export function collectFiles(root = REPO, env = process.env) {
+  const base = pushBase(root, env);
   const staged = collectStagedBlobs(root);
   const stagedDeleted = gitFiles(['diff', '--cached', '--name-only', '--no-renames', '-z', '--diff-filter=D'], { cwd: root });
   const pushed = base ? gitFiles(['diff', '--name-only', '-z', '--diff-filter=ACMR', `${base.sha}...HEAD`], { cwd: root }) : { ok: true, files: [], error: null };
@@ -850,7 +867,7 @@ async function run(ctx) {
 }
 
 /** 跑完全部检查并给出 { data } 或 { exitCode: 4, data, error }。root、files、eslintOk、pythonBin 与 withAffected 可由测试注入。 */
-export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, files = collectFiles(root), eslintOk = fs.existsSync(path.join(REPO, ESLINT)), pythonBin, withAffected = false }) {
+export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, env = process.env, files = collectFiles(root, env), eslintOk = fs.existsSync(path.join(REPO, ESLINT)), pythonBin, withAffected = false }) {
   const mjs = files.files.filter(f => f.endsWith('.mjs'));
   const py = files.files.filter(f => f.endsWith('.py'));
   const jobs = planChecks({ staged: files.staged, pushed: files.pushed, deleted: files.deleted ?? [], stagedBlobs: files.stagedBlobs ?? null, pushedBlobs: files.pushedBlobs, base: files.base, mjs, py, eslintOk, pythonBin, withAffected, error: files.error, root });
@@ -916,7 +933,7 @@ export const command = defineCommand({
   summary: '推送前双档硬包：默认快档（架构守卫、CI 分流单测、变更日志、合规扫描、ESLint、Python py_compile、env.vars、core-render 拆仓边界与轨道策略）与 --with-affected 变更域快测档，任一条不过或超预算即失败（Fail-Closed）',
   usage: ['node tools/pre-push-check.mjs [--budget-ms <毫秒>] [--with-affected]', 'npm run check:pre-push [-- --budget-ms <毫秒>] [--with-affected]'],
   description: [`默认快档硬超时 ${DEFAULT_BUDGET_MS}ms，--with-affected 变更域快测档默认 ${DEFAULT_AFFECTED_BUDGET_MS}ms（显式传 --budget-ms 时以用户指定为准）；子进程到预算还没结束连同进程树一并终止并判失败。超过 ${WARN_MS}ms 快轨软告警线只告警（slowWarning），不影响退出码。`,
-    '待检文件 = 暂存区（git diff --cached）∪ 待推送提交（基点取上游 @{u}，没有上游时取 origin/main，都没有时只看暂存区）：ESLint / Python py_compile / 合规扫描只读新增、复制、修改、改名（ACMR），env.vars 触发与 --with-affected 分流同时纳入已删除路径（--diff-filter=D）。合规扫描对暂存区走 --staged，对待推送提交枚举 <基点>..HEAD 逐提交 blob 分层扫描并剔除与暂存区完全相同 (file, blobSha) 的冗余条目；变更日志、ESLint、Python py_compile、env.vars 与 core-render 拆仓边界均只检查暂存区 / HEAD 的 Git 快照（不读工作区、不写 __pycache__ 到工作区）。',
+    '待检文件 = 暂存区（git diff --cached）∪ 待推送提交（基点取上游 @{u}，没有上游时依次尝试 origin/<GITHUB_BASE_REF> 与 origin/main，都没有时只看暂存区）：ESLint / Python py_compile / 合规扫描只读新增、复制、修改、改名（ACMR），env.vars 触发与 --with-affected 分流同时纳入已删除路径（--diff-filter=D）。合规扫描对暂存区走 --staged，对待推送提交枚举 <基点>..HEAD 逐提交 blob 分层扫描并剔除与暂存区完全相同 (file, blobSha) 的冗余条目；变更日志、ESLint、Python py_compile、env.vars 与 core-render 拆仓边界均只检查暂存区 / HEAD 的 Git 快照（不读工作区、不写 __pycache__ 到工作区）。',
     '存在待检 .mjs 缺 eslint、或存在待检 .py 缺可用 Python 时判失败，不静默放行；代码或环境配置变更触发 env.vars 环境变量登记快照检查。',
     '--with-affected 复用 tests/ci/ci-filter.mjs 分流受影响的纯 Node 轻量测试域（无浏览器 / 无 FFmpeg）并要求 pass > 0、fail = 0、skipped = 0。',
     '规范见 docs/dev-pre-push-and-gpu-smoke.md。'],

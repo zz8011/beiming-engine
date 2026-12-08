@@ -5,7 +5,7 @@ import { compileFilmIR, computeIrLockHash, MINIMAL_FILM_IR_EXAMPLE } from '../ke
 import { CoreError, createCoreError, formatErrorEnvelope, mapCanonicalErrorCode, mapLegacyErrorCode, CANONICAL_ERROR_TABLE, plainRecord } from '../kernel/errors.mjs';
 import { isFaststartFile, topLevelBoxesFile } from '../comp/faststart.mjs';
 import { master, frameToSample, parseRational } from '../../packages/audio/index.mjs';
-import { attachEnvelope, assertPlainObject, invalid, isAbortError, notFound, wrapCoreError } from './errors-helper.mjs';
+import { attachEnvelope, assertPlainObject, envMissing, invalid, isAbortError, notFound, wrapCoreError } from './errors-helper.mjs';
 import { applyJsonPatchFix, repairError } from './repair.mjs';
 import { writeFailureRepro } from './repro-helper.mjs';
 import { audioDelta, audioInfo, beatsFor, compareFrameMetrics, exposure, paramChanges, videoInfo, wavInfo } from './media-inspect.mjs';
@@ -118,6 +118,17 @@ export async function render(planOrSpec, opts = {}) {
     opts.signal?.throwIfAborted();
     let audio = audioChannels(opts.audio);
     if (!audio) audio = await loadDeclaredTracks(plan, opts);
+    // audioPlan.mode=script 声明了脚本配音：调用方必须先合成 PCM 再经 opts.audio 或 audioPlan.tracks 传入。
+    // 两者都没有时 Fail-Closed，绝不静默返回 ok:true, audio:null, channels:0。
+    if (!audio && plan.audioPlan?.mode === 'script') {
+      const declaredTracks = Array.isArray(plan.audioPlan.tracks) ? plan.audioPlan.tracks.length : 0;
+      throw envMissing(
+        'ENV_AUDIO_UNRENDERED',
+        'audioPlan.mode=script 需先合成 PCM，并通过 opts.audio（left/right PCM）或 audioPlan.tracks 传入 render()',
+        '/audio',
+        { mode: plan.audioPlan.mode, tracks: declaredTracks, optsAudio: opts.audio === undefined ? 'absent' : 'invalid' },
+      );
+    }
     if (audio) {
       audio = {
         ...master(audio, { ...plan.audioPlan, sampleRate: audio.sampleRate }),
