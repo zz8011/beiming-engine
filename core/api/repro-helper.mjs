@@ -8,6 +8,10 @@ import { invalid, safeJsonValue, validateRunId } from './errors-helper.mjs';
 export const ALLOWED_REPRO_VERBS = Object.freeze(['compile', 'preview', 'render', 'inspect', 'diff']);
 const ALLOWED_VERB_SET = new Set(ALLOWED_REPRO_VERBS);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+/** 仓内相对入口；repro.sh 以它为 $0，先拼 ${BEIMING_ROOT:-.} 再交给 node。 */
+export const REPRO_CLI_REL = 'core/api/cli.mjs';
+/** 只解析仓根入口与原样转发位置参数，不含调用方数据（动词与路径都走 "$@"）。 */
+export const REPRO_CLI_RESOLVER = 'CLI="${BEIMING_ROOT:-.}/$0"; exec node "$CLI" "$@"';
 
 function computeRelativeLayout(runTargetDir, runId) {
   const relFromRepo = path.relative(REPO_ROOT, runTargetDir);
@@ -34,7 +38,10 @@ export async function writeFailureRepro({ verb, error, input, lock, env, runDir,
   }
   const target = path.join(path.resolve(String(runDir)), 'runs', runId);
   const { rootUp, irRel } = computeRelativeLayout(target, runId);
-  const argv = ['node', 'core/api/cli.mjs', verb, '--input', irRel, '--json'];
+  // 仓外产物根下不存在 core/api/cli.mjs：repro.sh 用 sh -c 先按 ${BEIMING_ROOT:-.} 解析仓根入口，
+  // 再把动词与参数作为位置参数原样传给 node（绝不拼进脚本正文，零注入、零宿主机绝对路径）。
+  // $0 是 CLI 的仓内相对路径，"$@" 是动词与 --input/irRel/--json。
+  const argv = ['sh', '-c', REPRO_CLI_RESOLVER, REPRO_CLI_REL, verb, '--input', irRel, '--json'];
   const ir = safeJsonValue(input) ?? {};
   const safeLock = safeJsonValue(lock) ?? {};
   const safeEnv = safeJsonValue(env) ?? {};
