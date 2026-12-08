@@ -1,0 +1,2 @@
+- 收口 `tests/ci/ci-filter.mjs` 纯 Node 非渲染后端白名单 `PURE_BACKEND_NODE_PREFIXES`，将已被 `core/api/` 与 `render (tests-render-env)` 域测试导入的 `core/jobs/` 移出白名单（仅保留 `tests/chaos/`、`tests/invariants/`），并在 `tests/ci/ci-plan.test.mjs` 补齐 `!run_render` 漏检断言、静态反向引用守卫与 `ci.yml` `unit-node24` 全覆盖不变量（闭合 `EXP-PR32-P2-1`、`EXP-PR32-P2-2`）；对作品画面与混音无影响。
+- 修复 `tests/ci/ci-filter.test.mjs` 纯后端 Fail-Closed 越界/大小写冲突/`treeError` 与 CLI `--null` 测试因基路径失效导致的断言空转，改用经前置断言验证的 `tests/chaos/chaos-01.test.mjs` 作为基路径（闭合 `EXP-PR26-P2-5`）；对作品画面与混音无影响。
