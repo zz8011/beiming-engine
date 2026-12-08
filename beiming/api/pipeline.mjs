@@ -299,7 +299,7 @@ function parseHexLinear(hex) {
 /** 颜色层（RGBA f32 交错、预乘）→ EXR 平面 { R, G, B, A }：4 字节对齐时零拷贝视图（否则拷一份），core/comp 的 WASM SIMD128 单遍 4 路解交错；给了 paperLinear 时就地叠到纸底上（不另分配，算术同 f + inv * p）；导出只给单测 */
 export function colorChannels(buf, w, h, paperLinear = null) {
   const n = w * h;
-  if (buf.byteLength < n * 16) throw coded('contract.bad-value', `颜色层大小不对：${w}×${h} 要 ${n * 16} 字节，只有 ${buf.byteLength} 字节`);
+  if (buf.byteLength !== n * 16) throw coded('contract.bad-value', `颜色层大小不对：${w}×${h} 要 ${n * 16} 字节，给了 ${buf.byteLength} 字节`);
   const rgba = buf.byteOffset % 4 === 0 ? new Float32Array(buf.buffer, buf.byteOffset, n * 4) : new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + n * 16));
   const ch = deinterleaveSoA(rgba, 4, ['R', 'G', 'B', 'A']), { R, G, B, A } = ch, [pr, pg, pb] = paperLinear ?? [];
   if (paperLinear) for (let i = 0; i < n; i++) { const inv = 1 - A[i]; R[i] += inv * pr; G[i] += inv * pg; B[i] += inv * pb; A[i] = 1; }
@@ -411,25 +411,26 @@ function runFfmpegAsync(bin, args, { what = bin, timeoutMs = 600000, signal } = 
  * EXR 是 RAW 帧（frameExrSpec）：单帧直接原子写，多帧走 core/comp 的 worker_threads 块写器（≤ 4 线程、在飞 ≤ 4 帧，出错或中止即停派新帧）；
  * 异步执行 FFmpeg 出 PNG 并响应 signal 中止；临时目录 seq/ 不论成败都在 finally 里清掉。
  */
-async function convertShot(records, shot, { dir, fps, lutPath, viewChain, paperLinear, embed = [], signal }) {
+export async function convertShot(records, shot, { dir, fps, lutPath, viewChain, paperLinear, embed = [], signal, createWriter = createExrWriter, runFfmpeg = runFfmpegAsync, ffmpegBin } = {}) {
   if (!records.length) return;
   signal?.throwIfAborted();
-  const { ffmpeg } = compTools(), [h, w] = records[0].shape, seq = join(dir, 'seq'), spec = (r) => frameExrSpec(r, { width: w, height: h, paperLinear, embed });
+  const ffmpeg = ffmpegBin ?? compTools().ffmpeg, [h, w] = records[0].shape, seq = join(dir, 'seq'), spec = (r) => frameExrSpec(r, { width: w, height: h, paperLinear, embed });
   rmSync(seq, { recursive: true, force: true });
   try {
     for (const d of [seq, join(dir, 'exr'), join(dir, 'png')]) mkdirSync(d, { recursive: true });
     if (records.length === 1) { signal?.throwIfAborted(); writeExrFile(join(seq, `${pad(0)}.exr`), spec(records[0])); } else {
-      const workerCount = Math.min(records.length, Math.max(1, Math.min(4, availableParallelism()))), writer = createExrWriter({ workers: workerCount });
-      let nextIndex = 0, failed = false;
-      const slot = async () => { while (!failed && nextIndex < records.length) { signal?.throwIfAborted(); const i = nextIndex++; await writer.write(join(seq, `${pad(i)}.exr`), spec(records[i])); } }; // 每槽一次只读、只交一帧
+      const workerCount = Math.min(records.length, Math.max(1, Math.min(4, availableParallelism()))), writer = createWriter({ workers: workerCount });
+      let nextIndex = 0, failed = false, closeErr;
+      const slot = async () => { try { while (!failed && nextIndex < records.length) { signal?.throwIfAborted(); const i = nextIndex++; await writer.write(join(seq, `${pad(i)}.exr`), spec(records[i])); } } catch (e) { failed = true; throw e; } }; // 每槽一次只读、只交一帧；出错同步置 failed，其余槽不再读帧
       try {
-        const bad = (await Promise.allSettled(Array.from({ length: workerCount }, () => slot().catch((e) => { failed = true; throw e; })))).find((s) => s.status === 'rejected');
+        const bad = (await Promise.allSettled(Array.from({ length: workerCount }, () => slot()))).find((s) => s.status === 'rejected');
         if (bad) throw bad.reason;
-      } finally { await writer.close(); }
+      } finally { try { await writer.close(); } catch (e) { closeErr = [e]; } } // close 出错不盖住主异常
+      if (closeErr) throw closeErr[0];
     }
     signal?.throwIfAborted();
     const filter = branchFilter({ id: shot.id, colorRef: shot.colorRef, count: records.length, transfer: 'linear' }, { size: [w, h], fps: parseFps(fps), view: { lutPath, shaper: VIEW_SHAPER, ...(viewChain ? { chain: viewChain } : {}) } });
-    await runFfmpegAsync(ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'image2', '-framerate', fps, '-start_number', '0', '-i', join(seq, '%04d.exr'),
+    await runFfmpeg(ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'image2', '-framerate', fps, '-start_number', '0', '-i', join(seq, '%04d.exr'),
       '-filter_complex', `[0:v]${filter},format=rgb24[o]`, '-map', '[o]', '-start_number', '0', join(seq, '%04d.png')], { what: '预览 PNG', timeoutMs: ffmpegTimeoutMs(records.length, [w, h]), signal });
     signal?.throwIfAborted();
     records.forEach((r, i) => {
@@ -1639,6 +1640,5 @@ export function writeVerification(dir, verification) {
   writeFileSync(join(dir, 'report.json'), jsonBytes(report));
   return verifyDeliveryBundle(dir);
 }
-
 
 export const listDir = (dir) => (existsSync(dir) ? readdirSync(dir) : []);

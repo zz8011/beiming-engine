@@ -19,7 +19,7 @@ if (!isMainThread && parentPort && workerData?.beimingExrWorker === true) {
       publishBytes(path, bytes);
       parentPort.postMessage({ id, ok: true, bytes: bytes.length, ms: Number(process.hrtime.bigint() - started) / 1e6 });
     } catch (e) {
-      parentPort.postMessage({ id, ok: false, message: e?.message ?? String(e) });
+      parentPort.postMessage({ id, ok: false, message: e?.message ?? String(e), ...(typeof e?.code === 'string' && e.code ? { code: e.code } : {}) });
     }
   });
 }
@@ -55,7 +55,7 @@ export function createExrWriter(options = {}) {
       slot.pending.delete(msg.id);
       if (slot.pending.size === 0) worker.unref();
       if (msg.ok) entry.resolve({ bytes: msg.bytes, ms: msg.ms });
-      else entry.reject(new Error(`EXR 写出失败：${msg.message}`));
+      else entry.reject(Object.assign(new Error(`EXR 写出失败：${msg.message}`), typeof msg.code === 'string' && msg.code ? { code: msg.code } : {}));
     });
     worker.on('error', (e) => settleAll(e));
     worker.on('exit', (code) => settleAll(badArgument(`EXR 写线程意外退出（exit=${code}）`)));
