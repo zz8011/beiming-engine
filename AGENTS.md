@@ -23,7 +23,7 @@ films/<名字>/      # 作品目录（唯一可写产物区）
 
 ## 高频硬红线
 
-- **只读禁区**：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`、`.claude/`、`.githooks/`。
+- **只读禁区**：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`（仅架构决定如 D21 同步许可署名时随决定更新）、`.claude/`、`.githooks/`。
 - **写入范围**：作品只写 `films/<名字>/`，产物只在 `films/<名字>/out/`、不提交。
 - **B 路线运行时与 FSL 边界（D21）**：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`；`core/backends/` 中基于 RAEA 的 B 路线仅作内部制片插件，不发版、不做 SDK/服务（见 [D21](docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）。
 - **机器约束**：`.claude/settings.json` 与 `.claude/hooks/guard.mjs` 在工具调用前拦截；`.githooks/pre-commit` 提交前兜底。照拒绝理由改做法，不绕过。

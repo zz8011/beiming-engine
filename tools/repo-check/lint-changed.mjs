@@ -34,7 +34,7 @@ const HELP = `用法：${USAGE}
 `;
 const JS_EXT = new Set(['.js', '.mjs', '.cjs']);
 const PY_EXT = new Set(['.py']);
-const IGNORED_PREFIXES = ['cases/', 'out/', '_site/', '_previews/', '.venv/', 'node_modules/'];
+const IGNORED_PREFIXES = ['cases/', 'packages/raea/', 'out/', '_site/', '_previews/', '.venv/', 'node_modules/'];
 const GIT_ENV_KEYS = [
   'GIT_DIR',
   'GIT_WORK_TREE',
@@ -292,6 +292,7 @@ export function runLintChanged({ root = DEFAULT_ROOT, base = null, staged = fals
         ...ruff.prefix,
         'check',
         '--no-cache',
+        '--force-exclude',
         ...(fs.existsSync(cfg) ? ['--config', cfg] : []),
         '--output-format', 'json',
         ...pyFiles,
