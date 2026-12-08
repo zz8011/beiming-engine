@@ -1,0 +1,15 @@
+[package]
+name = "beiming-raea-sys-notice"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Whether a viewer would notice a 3D scene's fault: where each camera of a shot sees it, how large it shows, and a small model that learns from what people mark real or fine (beiming-raea scene faults)"
+
+[dependencies]
+beiming-raea-core-ease = { path = "../../core/ease" }
+beiming-raea-core-scene = { path = "../../core/scene" }
+# the models folder a trained judge is kept in
+beiming-raea-io-home = { path = "../../io/home" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"

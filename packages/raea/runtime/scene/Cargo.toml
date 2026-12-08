@@ -1,0 +1,25 @@
+[package]
+name = "beiming-raea-runtime-scene"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition's 3D as beiming-raea-render rows: the camera, lights, meshes, models and pictures, keyed per frame, and live play's row changes"
+
+[dependencies]
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-core-program = { path = "../../core/program" }
+beiming-raea-runtime-look = { path = "../look" }
+# the rows of the kinds placed as a whole (models, splats, grass and the rest)
+beiming-raea-runtime-kinds = { path = "../kinds" }
+beiming-raea-runtime-scene2d = { path = "../scene2d" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"
+# a material's `procedural` prop as its row's columns
+beiming-raea-sys-procmat = { path = "../../systems/procmat" }
+# a review's fixed camera (BEIMING_RAEA_CAMERA) in place of the scene's own
+beiming-raea-core-review = { path = "../../core/review" }
+# a part's layer key from its source stamp (docs/review.feature R2a)
+beiming-raea-sys-frame = { path = "../../systems/frame" }
+# which of an export's layers draw the 3D (BEIMING_RAEA_LAYER, docs/layers.feature LA2a)
+beiming-raea-sys-layers = { path = "../../systems/layers" }

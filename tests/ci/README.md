@@ -150,7 +150,7 @@ node tests/ci/smoke-render.mjs --out out/ci/smoke
 
 临时作品建在 `films/ci-smoke-*/`（页面服务只认仓库内的目录），结束、出错或被中断时都会删掉；加 `--keep` 可以保留下来排查。产物、报告和接触印 `contact.jpg` 放在 `--out` 指定的目录。`--plan` 只打印每段要跑的命令，不执行。
 
-外部运行时不随仓库分发（D03、D13），所以无显卡 CI 上的 b-render 与 d-render 总是跳过；在工作站上设好 `RAEA_BIN` 与光追运行时缓存（或 `BEIMING_PT_BIN`），就能把四条路线都完整走一遍。
+B 路线原生运行时需从仓内 `packages/raea/` 构建并依赖硬件 GPU（D21），D 路线外部运行时不随仓库分发（D13），所以无显卡 CI 上的 b-render 与 d-render 总是跳过；在工作站上构建并设好 `RAEA_BIN` 与光追运行时缓存（或 `BEIMING_PT_BIN`），就能把四条路线都完整走一遍。
 
 ### env-smoke（Linux、macOS、Windows 三平台）
 

@@ -1,0 +1,20 @@
+{
+  "name": "@beiming-raea/task",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-raea's plans and tasks (docs/plan.feature, docs/goal.feature MK40, MK43): a project's tasks as typed values, the brief's `plan` (inline or a module it imports), read from the brief's run and written back where each task is written, every edit by task id, keyword sequences, properties, kinds and views a plugin can add, and React hooks and components. No runtime dependencies; React only for ./react.",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./from-org": "./src/from-org.ts",
+    "./react": "./src/react.tsx"
+  },
+  "scripts": {
+    "test": "bun test test/doc test/from-org test/edit test/extend test/tools test/trackers test/source"
+  },
+  "peerDependencies": {
+    "react": "19.2.0"
+  }
+}

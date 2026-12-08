@@ -341,11 +341,11 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 | 0 | `max_bounce` | u32 | 总弹射的上限 | 已定义，0（总上限读上游的 `counts.z`） |
 | 0 | `max_diffuse_bounce`、`max_glossy_bounce`、`max_transmission_bounce` | u32 | 漫反射、光泽（含奇异的反射）、透射各自的上限，口径见表下「弹射上限」 | 已落地：`Params::set_preset` 照预设的 `maxDiffuseBounces`、`maxGlossyBounces`、`maxTransmissionBounces` 原样写，预设不写就是 `u32::MAX`（不限）；`path_state_next` 读 |
 | 1 | `transparent_max_bounce`、`transparent_min_bounce`、`min_bounce` | u32 | 透明弹射的上下限；俄罗斯轮盘的起始深度 | 已定义，0（轮盘的起始深度现在读上游的 `counts.w`） |
-| 1 | `sampling_pattern` | u32 | 采样图案，只有 0（Sobol-Burley） | 已定义 |
+| 1 | `sampling_pattern` | u32 | 采样图案，只有 2（蓝噪声，数值照 Cycles 的 `SAMPLING_PATTERN_BLUE_NOISE_PURE`）；内核不读 | 已定义 |
 | 2 | `sample_clamp_direct`、`sample_clamp_indirect` | f32 | 夹取的直接光、间接光上限：存**用户值 × 3**（照 Cycles 宿主一侧 `scene/integrator.cpp:311-315` 的存法），0 关（Cycles 关着时存浮点最大值，见「与 Cycles、与上游不一样的地方」第 38 条）。内核照 Cycles 的 `film_clamp_light` 比的是一次贡献**三个分量绝对值之和**（`reduce_add`），超了按比例缩到上限，所以灰的贡献每个分量夹到用户值；按「弹射数」选上限：大于 0 用间接光的 | 已落地：`render-pack` 照 `--clamp-direct`、`--clamp-indirect` 写；内核在编译开关 `sample_clamp` 的变体里经 `film.wgsl` 的 `film_clamp_contribution` 读。别的入口恒 0，照旧用上游的亮度夹取 `misc.x` |
 | 2 | `filter_glossy`、`light_inv_rr_threshold` | f32 | 滤光泽：存 1 / blur_glossy（照 Cycles 宿主一侧 `scene/integrator.cpp:269` 的存法），内核直接用，不再取倒数；0 关（Cycles 关着时存浮点最大值，见「与 Cycles、与上游不一样的地方」第 38 条）。写它的是命令行（换算在写的那一侧：`render-pack --filter-glossy <用户值>` 写 1 / 用户值，用户值 0 写 0）。灯的轮盘阈值 | `filter_glossy` 已落地（`surface_shader_prepare_closures` 读，`render-pack` 写，别的入口恒 0）；`light_inv_rr_threshold` 已定义，0 |
 | 3 | `seed` | u32 | 随机数的全局种子 | 已落地，见下 |
-| 3 | `sobol_index_mask` | u32 | Sobol 打乱后的索引取哪几位 | 已落地，见下 |
+| 3 | `sobol_index_mask` | u32 | Sobol-Burley 图案下打乱后的索引取哪几位；蓝噪声图案的取数不读它 | 已落地，见下 |
 
 **弹射上限**的口径（总的与分类的同一种，都是 Cycles 内核一侧的值）：上限 N 的意思是第 N 次散射（总的数全部散射，分类的只数这一类）之后的那个顶点是最后一个。总上限在主循环里比 `depth == P.counts.z`；分类上限照 Cycles `kernel/integrator/path_state.h:176-209` 在 `path_state_next` 里数（采样标签带 `LABEL_REFLECT` 的，再带 `LABEL_DIFFUSE` 记漫反射、不带的记光泽，奇异的反射也记光泽；不带 `LABEL_REFLECT` 的记透射，上游顶替的穿过光滑玻璃也记透射），数到 `max_*_bounce` 置 `PATH_RAY_TERMINATE_AFTER_TRANSPARENT`。带这一位的顶点照 Cycles（`surface_shader.h:1262-1266` 的 `max_closures` 取 0）只收射线路上打到的灯（发光面、天空、矩形纯光照常加，多重重要性采样的权重照常），闭包不参与（主循环照旧建了闭包才判这一位，建出来的不用）、不做直接光、不再散射，`last_direct`、`last_sun` 变体里也一样；路径在介质里撞上就停（Cycles `shade_volume.h:1738-1742` 只衰减不散射，期望里乘的是透过率）。总上限到了的那个顶点在 `last_direct`、`last_sun` 变体里还做直接光，这是上游的开关，桌面默认关。
 
@@ -353,10 +353,11 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 | 3 | `pass_kind` | u32 | 这一趟调度写什么：`PASS_KIND_COLOR`（0）颜色样本，`PASS_KIND_AUX`（1）辅助样本。两侧同名常数 | Rust 一侧照实填（要辅助层时清零之后、第一个颜色样本之前以 1 调度一次）；内核不读：两种样本各走自己的入口（见「编号登记表」的「编译开关与入口」） |
 | 3 | `background_transparent` | u32 | 背景对相机不可见：相机射线没打到表面的样本不透明度与颜色都记 0 | 已落地：`render-pack` 照场景包的 `world.visibleToCamera` 填；别的入口恒 0 |
 
-**种子与掩码现在从哪里读**：内核读 `P.integrator.seed` 与 `P.integrator.sobol_index_mask`。
+**种子与序列长现在从哪里读**：内核读 `P.integrator.seed` 与 `P.size.w`。
 
-- `seed` 里放的是**用户种子在 CPU 上过一次 `hash_hp` 之后的值**（原来着色器里对种子现算的那一次哈希挪到了 CPU 上）。所以只差低位的用户种子给出的序列也互不相干。上游放种子的位置 `size.w` 停写，标预留，恒 0。
-- `sobol_index_mask` 现在固定是上游写死的 `0xffff0000`（Rust 一侧的常数 `SOBOL_INDEX_MASK`）。为 0 时每个样本取同一个点，开渲前报错。Cycles 里它是按采样数算出来的；换掩码算法的人只改 CPU 上填它的那一处。
+- `seed` 里放的是**用户种子在 CPU 上过一次 `hash_hp` 之后的值**（原来着色器里对种子现算的那一次哈希挪到了 CPU 上）。所以只差低位的用户种子给出的序列也互不相干。上游放种子的位置 `size.w` 停写（后来改放蓝噪声图案的序列长，见下一条）。
+- 蓝噪声图案的序列长（Cycles 的 `kernel_data.integrator.blue_noise_sequence_length`）放在 `size.w`：这次渲染的采样数（Cycles 的 `scene/integrator.cpp` 同：`aa_samples`）。`size.w` 原是上游放种子的位置，种子挪走之后是预留格，换成蓝噪声图案时起了这个名（积分器块 16 格已满，块长度冻结，所以没有放进积分器块）。调用方留 0，`Gpu::render_uploaded` 开渲前按 `spp` 填，快门各步的参数同样填；一张图分几次调用渲、或要取采样数更多的那一张的前几个点时，调用方自己填总采样数。
+- `sobol_index_mask` 仍固定是上游写死的 `0xffff0000`（Rust 一侧的常数 `SOBOL_INDEX_MASK`），是 Sobol-Burley 图案用的；蓝噪声图案下标用满 32 位，取数不读它。`film.wgsl`、`volume.wgsl` 的保值舍入屏障拿它当「不是 0 的运行期数」，所以为 0 时照旧开渲前报错。
 
 **`film`**（`KernelFilm`，1 个 vec4）。写的人：`KernelFilm::new(请求的灯组数)`。
 
@@ -418,7 +419,7 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 | 函数 | 取法 |
 |---|---|
 | `path_rng_1D(dimension)`、`path_rng_2D(dimension)`、`path_rng_3D(dimension)` | 编号是 `state.rng_offset + dimension`，像素种子与样本号读路径状态 |
-| `path_branched_rng_2D(branch, num_branches, dimension)` | 样本号换成 `state.sample × num_branches + branch`；下标照旧按像素打乱，点的 Owen 打乱只用维度的种子、不含像素种子（1.2.6，见「与 Cycles、与上游不一样的地方」第 57 条） |
+| `path_branched_rng_2D(branch, num_branches, dimension)` | 样本号换成 `state.sample × num_branches + branch`，其余与 `path_rng_2D` 相同（Cycles 同） |
 
 - 它们不带状态参数：路径状态是模块级的私有变量，直接读。
 - `rng_offset` 初值 `PRNG_BOUNCE_NUM`（16），每弹射一次加 16；介质里散射一次也加。常数在 `shaders/integrator.wgsl`，Rust 一侧 `sample::PRNG_BOUNCE_NUM` 同值。
@@ -475,7 +476,7 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 
 ### 像素种子
 
-照 Cycles 的 `path_rng_pixel_init`：像素坐标的二维哈希 `hash_iqnt2d` 异或全局种子（`P.integrator.seed`）。`hash_iqnt2d` 照 Cycles 的 `util/hash.h` 移植，在 `shaders/hash.wgsl`，CPU 上的同一份在 `src/cycles_hash.rs`（这两个文件是 Apache-2.0）。入口是 `rng_start(pix, index, seed, path)`。
+照 Cycles 的 `path_rng_pixel_init` 蓝噪声图案的那一支：像素的莫顿码过一次以全局种子（`P.integrator.seed`）为种子的四进制 Owen 打乱（`kernel/sample/util.h` 的 `nested_uniform_scramble_base4(morton2d(x, y), seed)`）。它是像素在公共序列里的段号，也是白噪声与 `lcg_state_init` 的像素种子。入口是 `rng_start(pix, index, seed, path)`，CPU 上的同一份是 `src/sample.rs` 的 `rng_pixel`。（`shaders/hash.wgsl` 与 `src/cycles_hash.rs` 里的 `hash_iqnt2d` 是 Sobol-Burley 图案那一支用的，现在没有调用者。）
 
 ### 「互不相同」的保证范围
 
@@ -514,7 +515,7 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 
 ### 不在这次定的
 
-采样图案只有 Sobol-Burley 一种（分支版取数的点的打乱是一处例外，照蓝噪声图案的取法，见第 57 条），有意不照搬 Cycles 的表式 Sobol 与蓝噪声（参考包出题用蓝噪声）。依据是 5090 上的一组读数：同一帧把参考的图案从表式 Sobol 换成蓝噪声，PSNR 36.80 dB、HDR-FLIP 0.01221，只换种子是 36.84 dB、0.01228，两者分不开，图案带来的偏差在一帧里量不出来；第 3 到 5 级按「噪声地板乘 k」比，地板里已经含了这份差。不照搬的代价：低采样下颗粒的结构和 Cycles 不像，只影响观感，收敛后的数值一致。以后要补，表式 Sobol 的查表、蓝噪声的单序列加每像素偏移与序列长度都是全局参数和查表，不改这里的形状。
+采样图案只有蓝噪声一种，照 Cycles 的 `SAMPLING_PATTERN_BLUE_NOISE_PURE`（Blender 出图的默认图案，参考包出题用的也是它；`kernel/sample/pattern.h` 的 `blue_noise_indexing`）：所有像素共用一条打乱的 Owen-Sobol 序列，Owen 打乱与下标打乱的种子只是维度的哈希；像素拿序列里从「像素种子 × 序列长」起的一段，下标用满 32 位、不加掩码，Sobol 第 1 到 3 维的方向数展开到 32 位。像素种子是莫顿码的四进制 Owen 打乱，屏幕上相邻的像素拿到序列里相邻的几段，误差在相邻像素之间负相关。白噪声（`rng_hash`）仍按像素、按维度取种子。原来用的是每个像素一条独立打乱的序列（Cycles 的 Sobol-Burley 图案），当时的依据是整帧读数分不出两种图案；后来在只靠 BSDF 采样接到光的层上量出了差别，见「与 Cycles、与上游不一样的地方」第 57 条。表式 Sobol 没有做。
 
 ## 输出通道
 
@@ -661,7 +662,7 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 26. `rng_legacy` 的编号是「偏移加槽位」过一次哈希取 30 位、最高两位置成 10；`rng_sub` 的最高两位是 11。
 27. 上游的相机与俄罗斯轮盘两个槽位（0 与 2）退役。
 28. 「全部编号互不相同」的保证不包括介质跟踪步，登记的区段之外也没有保证（见「互不相同的保证范围」）。
-29. `seed` 里放的是哈希之后的用户种子；全局种子与掩码都从 `integrator` 块读，`size.w` 停用。
+29. `seed` 里放的是哈希之后的用户种子；全局种子与掩码都从 `integrator` 块读，`size.w` 停用（换成蓝噪声图案之后 `size.w` 放序列长，取数不再读掩码）。
 
 **输出通道**
 
@@ -717,7 +718,7 @@ Cycles 里「材质」是两层：每个材质一份的输入参数，和每个�
 
 **图案节点**（1.2.6 加）
 
-57. 分支版取数 `path_branched_rng_2D`（`shaders/sample.wgsl`）的点的 Owen 打乱只用维度的种子、不含像素种子；下标照旧按像素打乱。Cycles 在 Sobol-Burley 图案下两处都含像素种子，标准答案机用的是蓝噪声图案（`kernel/sample/pattern.h` 的 `blue_noise_indexing`：所有像素共用一条序列，种子只是维度的哈希）。倒角把一次求值里 4 个分支点的结果归一化之后求和，遮蔽的份额再过平滑阶梯，期望值都取决于一次求值里那几个点的联合分布：点按像素打乱时每个像素的联合分布各不相同，像素之间、种子之间的差 1024 个采样也平均不掉。【实测】第 4 级 `l4-bevel` 倒角带状区里降噪法线的种子间方差（苹果显卡，4 个种子）：按像素打乱点 5.1e-4，参考 2.2e-5，改后 2.3e-5；该取值点的整帧 HDR-FLIP 由 1.75e-3 降到 5.4e-4（地板 5.1e-4）；英伟达显卡（RTX 5090）改后 5.37e-4（地板 5.10e-4，门 6.39e-4）。【推断，CPU 模拟】立方体棱边旁 1 mm 处的倒角法线，32 个像素、各 1024 个采样：按像素打乱点时种子间方差 8.8e-4、平均偏角 16.5°；只用维度的种子 2.6e-7、17.2°；Cycles 蓝噪声的取法（同一条序列错开）6.2e-7、17.2°；独立随机数 2.3e-4、21.5°。不分支的取数照旧按像素打乱：它们的估计是线性的，图案只改噪声的分布。遮蔽的份额要再过平滑阶梯（非线性），期望同样取决于 8 个分支点的联合分布；照这里的混合取法（下标按像素打乱、点只用维度的种子）与照 Cycles 蓝噪声原样取数（下标 = 样本号 × 8 + 分支号 + 像素序号 × 序列长、种子只用维度、不加掩码）各模拟一遍：【推断，CPU 模拟】竖直面上离地 0.3 到 3 mm 的点、遮蔽距离 6 mm、边 0.52 到 0.88 的平滑阶梯，512 个像素各 256 个采样，6 个高度上两种取法的均值之差都在 1 个标准误以内（最大 0.78 个，差的绝对值不到 2.1e-4）；独立随机数的均值高出几倍（离地 0.3 mm 处 0.229 对 0.087）。所以两种取法的期望相同，`l4-ao` 的 Welch 不过不来自这里（根因见第 61 条）。
+57. （已收回，采样图案整个换成了 Cycles 的蓝噪声图案，这一条只留读数。）原来不分支的取数按像素独立打乱（Sobol-Burley 图案），只有分支版 `path_branched_rng_2D` 的点的打乱照蓝噪声图案只用维度的种子。当时认为不分支的取数「估计是线性的，图案只改噪声的分布」，所以不照搬。这个判断对期望成立，对噪声的大小不成立：第 3 到 5 级拿「参考两个种子之间的 HDR-FLIP」当地板，HDR-FLIP 带空间滤波，蓝噪声图案下相邻像素的误差负相关、滤波后小一截，独立打乱的没有这一截。只靠 BSDF 采样接到光的层最明显（常量世界光下的直射层：选哪个瓣、看不看得见天，都是非此即彼的被积函数）。【实测，RTX 5090，480×270、256 个采样，常量世界光下一块薄壁透射板加漫反射地面与方块】核心两个种子之间的 HDR-FLIP 除以参考两个种子之间的：`glossyDirect` 1.342、`diffuseDirect` 1.278（对拍读数是地板的 1.210、1.163 倍，能量比 1.0000）；参考改用 Sobol-Burley 图案出题，地板从 0.01116、0.00639 升到 0.01479、0.00817，同一个核心的两个比值变成 1.012、1.000；核心换成蓝噪声图案后对蓝噪声参考是 1.008、1.001，读数 0.997、0.990，能量比不变。灯的光源采样层（面光、平行光）两种图案下都在 0.96 到 1.02。下面是这一条原来的内容。 分支版取数 `path_branched_rng_2D`（`shaders/sample.wgsl`）的点的 Owen 打乱只用维度的种子、不含像素种子；下标照旧按像素打乱。Cycles 在 Sobol-Burley 图案下两处都含像素种子，标准答案机用的是蓝噪声图案（`kernel/sample/pattern.h` 的 `blue_noise_indexing`：所有像素共用一条序列，种子只是维度的哈希）。倒角把一次求值里 4 个分支点的结果归一化之后求和，遮蔽的份额再过平滑阶梯，期望值都取决于一次求值里那几个点的联合分布：点按像素打乱时每个像素的联合分布各不相同，像素之间、种子之间的差 1024 个采样也平均不掉。【实测】第 4 级 `l4-bevel` 倒角带状区里降噪法线的种子间方差（苹果显卡，4 个种子）：按像素打乱点 5.1e-4，参考 2.2e-5，改后 2.3e-5；该取值点的整帧 HDR-FLIP 由 1.75e-3 降到 5.4e-4（地板 5.1e-4）；英伟达显卡（RTX 5090）改后 5.37e-4（地板 5.10e-4，门 6.39e-4）。【推断，CPU 模拟】立方体棱边旁 1 mm 处的倒角法线，32 个像素、各 1024 个采样：按像素打乱点时种子间方差 8.8e-4、平均偏角 16.5°；只用维度的种子 2.6e-7、17.2°；Cycles 蓝噪声的取法（同一条序列错开）6.2e-7、17.2°；独立随机数 2.3e-4、21.5°。不分支的取数照旧按像素打乱：它们的估计是线性的，图案只改噪声的分布。遮蔽的份额要再过平滑阶梯（非线性），期望同样取决于 8 个分支点的联合分布；照这里的混合取法（下标按像素打乱、点只用维度的种子）与照 Cycles 蓝噪声原样取数（下标 = 样本号 × 8 + 分支号 + 像素序号 × 序列长、种子只用维度、不加掩码）各模拟一遍：【推断，CPU 模拟】竖直面上离地 0.3 到 3 mm 的点、遮蔽距离 6 mm、边 0.52 到 0.88 的平滑阶梯，512 个像素各 256 个采样，6 个高度上两种取法的均值之差都在 1 个标准误以内（最大 0.78 个，差的绝对值不到 2.1e-4）；独立随机数的均值高出几倍（离地 0.3 mm 处 0.229 对 0.087）。所以两种取法的期望相同，`l4-ao` 的 Welch 不过不来自这里（根因见第 61 条）。
 58. 硬件求交下的 `trace_local` 在 `trace_opaque_from` 上按距离步进拼（求交一节），不是 Cycles 的一次局部遍历；软件求交是一次遍历。两条路收命中的次序不同，命中多于 4 个时蓄水池留下的子集不同（期望相同）。两条路在两台显卡上的不一致率见求交一节：两台显卡上同一个样本的命中个数两条路都相同，带状区里余下的不一致只是舍入（最大夹角 0.3° 以下）；英伟达显卡在 `part_03B` 上那个夹角 174° 的像素是相机射线在轮廓棱上打中的三角形不同，与局部求交无关。同一距离上的第二个三角形（射线正打在公共边上）两条路都只收一次：软件求交靠 `local_record` 的「距离相同不算」，硬件求交靠下一步从这个距离之后的下一个 f32 查起。两条路都不做镂空的透明度测试（Cycles 的局部求交也不做）。
 59. 图案节点在 `shader_eval_inputs` 里求值，混合换的是贴图、物体颜色、顶点色乘过之后的底色（场景包没有这三样，与 Cycles 的节点图相同）。倒角的法线输入没接时 Cycles 自动接着色法线，`normalize(sd->N + (bevel_N − sd->N))` 与 `bevel_N` 只差舍入，这里直接取 `bevel_N`。
 60. 遮蔽节点 `onlyLocal` 为假时打阴影的问法（`trace` 的 `TRACE_SHADOW`：不投影的物体不挡，带镂空的三角形照旧做透明度测试），对应 Cycles 的 `scene_intersect_shadow(…, PATH_RAY_VISIBILITY_SHADOW_OPAQUE)`；射线起点是没挪动的着色点、跳过自己的图元（`trace_self`），同 Cycles 的 `ray.self`。
@@ -849,7 +850,7 @@ Cycles 的体积散射与表面复用 3 到 9 这一段（同一次弹射要么�
 | `n2`（`KernelN2Ext`） | 2 个 vec4（1.2.12 加） | 核心帧源 | 首格四项全部落地：`has_thin_shadow`（1.2.12）、`max_volume_bounce`、`world_volume`（无世界体积为 `VOLUME_NONE = 0xffffffffu`）、`has_object_volumes`（1.2.14）；次格 `has_transparent_shadow`（1.2.15，原 `reserved0`，场景含透明闭包或含透明阴影分支的闭包组合图时置 1）、`cam_near_bits`（1.2.14，均质体积相机近裁面距离位表示）、`caustics_off`（1.2.19，原 `reserved2`：关焦散的两位，`CAUSTICS_OFF_REFLECTIVE` = 1、`CAUSTICS_OFF_REFRACTIVE` = 2，0 两样都开；宿主照 `render-pack` 的请求或场景包的 `integrator` 填，`FilmSwitches::of` 按它开两个编译开关，内核不读）、`world_lightgroup`（1.2.20，原 `reserved3`：世界的灯组槽位加 1，0 是世界不进任何灯组；宿主照场景包的 `world.group` 填，内核经 `light.wgsl` 的 `world_lightgroup()` 读），没有空位了 |
 | `adaptive`（`KernelAdaptive`） | 1 个 vec4（1.2.18 加），只在编译开关 `adaptive_sampling` 的变体里声明 | 核心帧源（成像） | `reserved` 一格 |
 
-再要加东西：在末尾追加自己命名的一整块，在这里登记块名与主人。上游的 `size.w` 是停用后的预留格。
+再要加东西：在末尾追加自己命名的一整块，在这里登记块名与主人。上游的 `size.w` 是停用后的预留格，现在放蓝噪声图案的序列长。
 
 ### 新表首地址的 8 格（`Params.table_first_ext`）
 
@@ -1033,7 +1034,7 @@ node beiming/sources/core/chassis/level2.mjs            # 对 Cycles 的读数�
 | `AuxSample.motion`、`FILM_AUX_DATA` 的 zw（运动矢量） | 已定义，恒 0：motion 层（快门角为 0 与开着快门两种）由宿主从 `FILM_AUX_HIT` 求（见「输出通道」） | 变形网格的运动模糊 |
 | 请求灯组的任务描述字段（命令行 `render-pack --passes` 已出全部组） | 没有 | 帧源接口 |
 | `FILM_DENOISE_NORMAL` 换成 Cycles 的口径；降噪反照率的「跟反射」与按粗糙度加权；`FILM_LEGACY_VARIANCE`；`denoising_feature_throughput`；`PATH_RAY_DENOISING_FEATURES` | 只取相机首次命中那一点。反照率已照 Cycles 取漫反射类闭包的 `bsdf_albedo` 之和（上游顶替取底色，只发光的面取归一化的发光色），法线是闭包用的法线（含法线贴图）。Cycles（`kernel/film/denoising_passes.h`）开着「跟反射」时沿光滑的反射、透射一直跟到够粗糙的面才写，乘降噪特征的通量，法线是全部闭包按权重的平均。只有法线的坐标系出层时换成了 Cycles 的（见「输出通道」的「降噪特征的规则」）；两侧的差由第 6 级（`chassis/level6.mjs` 的 features）逐个参考包记读数，只记不判 | 降噪与采样 |
-| `sobol_index_mask` 的算法、`sampling_pattern`、分支版取数的有效样本数 | 上游写死的值 | 降噪与采样 |
+| 表式 Sobol 等别的采样图案（`sampling_pattern`） | 只有蓝噪声 | 降噪与采样 |
 | 着色点与光线的 `time` | 已定义，恒 0 | 运动模糊 |
 | `ObjectExt` 的阴影终止着色偏移 `shadow_terminator_shading_offset` | 已定义（几何偏移场景包读入器写 0.1、阴影射线读） | 移植闭包（`shift_cos_in`） |
 | 介质一侧的 `rng_legacy` 槽位（`D_FOG`、`D_MEDIA`、`D_PHASE`、`D_VOL_LIGHT`）；跨射线的跟踪步编号相撞 | 上游顶替 | 移植体积 |

@@ -277,6 +277,120 @@ print('S19JSON' + json.dumps([entry((1, 1, 1, 1), 1.5), entry((1, 0, 0, 1), 0), 
   assert.match(negative, /自发光强度是负的/);
 });
 
+test('S19 平行光的张角：原样写进 angle（弧度），改过的、默认的、0 都照写', { skip: SKIP }, () => {
+  const code = `
+import json, math, sys
+sys.path.insert(0, ${JSON.stringify(fileURLToPath(new URL('.', import.meta.url)))})
+import bpy, export_pack
+def entry(angle):
+    d = bpy.data.lights.new('sun', 'SUN')
+    if angle is not None:
+        d.angle = angle
+    o = bpy.data.objects.new('sun', d)
+    bpy.context.scene.collection.objects.link(o)
+    dg = bpy.context.evaluated_depsgraph_get()
+    return export_pack.light_entry(o, o.evaluated_get(dg), {})
+print('S19JSON' + json.dumps([entry(math.radians(2)), entry(None), entry(0.0)]))
+`;
+  const out = execFileSync(BLENDER, ['-b', '--factory-startup', '--python-exit-code', '1', '--python-expr', code], { encoding: 'utf8' });
+  const [two, fresh, zero] = JSON.parse(out.split('\n').find((l) => l.startsWith('S19JSON')).slice(7));
+  assert.equal(two.type, 'sun');
+  assert.ok(Math.abs(two.angle - 2 * Math.PI / 180) < 1e-7, String(two.angle));
+  assert.ok(Math.abs(fresh.angle - 0.526 * Math.PI / 180) < 1e-7, `新建灯的默认张角 ${fresh.angle}`);
+  assert.equal(zero.angle, 0);
+});
+
+test('S19 核心还没有的灯参数：默认值照常导出，离了默认值报错，写明哪盏灯、哪个参数、要改成什么', { skip: SKIP }, () => {
+  const code = `
+import json, math, sys
+sys.path.insert(0, ${JSON.stringify(fileURLToPath(new URL('.', import.meta.url)))})
+import bpy, export_pack
+def entry(kind, change=None):
+    d = bpy.data.lights.new('lamp', kind)
+    o = bpy.data.objects.new('lamp', d)
+    bpy.context.scene.collection.objects.link(o)
+    if change:
+        change(d, o)
+    dg = bpy.context.evaluated_depsgraph_get()
+    try:
+        return export_pack.light_entry(o, o.evaluated_get(dg), {})['type']
+    except ValueError as err:
+        return str(err)
+def set_(target, name, value):
+    return lambda d, o: setattr({'data': d, 'object': o, 'cycles': d.cycles}[target], name, value)
+def nodes(edit):
+    def change(d, o):
+        d.use_nodes = True
+        t = d.node_tree
+        edit(t, next(n for n in t.nodes if n.type == 'EMISSION'), next(n for n in t.nodes if n.type == 'OUTPUT_LIGHT'))
+    return change
+def mixed(t, em, out):
+    mix = t.nodes.new('ShaderNodeMixShader')
+    t.links.new(em.outputs[0], mix.inputs[1])
+    t.links.new(mix.outputs[0], out.inputs['Surface'])
+def stock(d, o):
+    # Blender 出厂默认场景自带的那盏灯：点光，半径 0.1，use_nodes 开、节点图是默认的
+    src = bpy.data.objects['Light'].data
+    assert (src.type, src.use_nodes) == ('POINT', True) and abs(src.shadow_soft_size - 0.1) < 1e-6 and src.node_tree is not None
+    o.data = src
+def stock_fixed(d, o):
+    stock(d, o)
+    o.data.shadow_soft_size = 0
+def spot_exposed(d, o):
+    d.exposure = 1.0
+cases = [
+    ('POINT', None), ('AREA', None), ('SUN', None),
+    ('POINT', set_('data', 'shadow_soft_size', 0.1)),
+    ('AREA', set_('data', 'spread', math.radians(60))),
+    ('AREA', set_('cycles', 'is_portal', True)),
+    ('SUN', set_('data', 'use_shadow', False)),
+    ('POINT', set_('data', 'exposure', 1.0)),
+    ('AREA', set_('data', 'normalize', False)),
+    ('SUN', set_('data', 'use_temperature', True)),
+    ('POINT', set_('cycles', 'max_bounces', 2)),
+    ('SUN', set_('cycles', 'use_multiple_importance_sampling', False)),
+    ('POINT', set_('cycles', 'is_caustics_light', True)),
+    ('AREA', set_('object', 'visible_diffuse', False)),
+    ('AREA', set_('object', 'visible_glossy', False)),
+    ('AREA', set_('object', 'visible_transmission', False)),
+    ('AREA', set_('object', 'visible_volume_scatter', False)),
+    ('POINT', nodes(lambda t, em, out: setattr(em.inputs['Strength'], 'default_value', 2))),
+    ('SUN', nodes(lambda t, em, out: setattr(em.inputs['Color'], 'default_value', (1, 0.5, 0.5, 1)))),
+    ('AREA', nodes(lambda t, em, out: setattr(em, 'mute', True))),
+    ('POINT', nodes(lambda t, em, out: t.links.remove(out.inputs['Surface'].links[0]))),
+    ('SUN', nodes(mixed)),
+    ('AREA', nodes(lambda t, em, out: None)),
+    ('POINT', stock),
+    ('POINT', stock_fixed),
+    ('SPOT', spot_exposed),
+    ('AREA', set_('data', 'spread', float('nan'))),
+]
+print('S19JSON' + json.dumps([entry(*c) for c in cases]))
+`;
+  const out = execFileSync(BLENDER, ['-b', '--factory-startup', '--python-exit-code', '1', '--python-expr', code], { encoding: 'utf8' });
+  const got = JSON.parse(out.split('\n').find((l) => l.startsWith('S19JSON')).slice(7));
+  assert.deepEqual(got.slice(0, 3), ['point', 'area-rect', 'sun'], '默认值照常导出');
+  const params = ['shadow_soft_size', 'spread', 'is_portal', 'use_shadow', 'exposure', 'normalize', 'use_temperature', 'max_bounces', 'use_multiple_importance_sampling',
+    'is_caustics_light', 'visible_diffuse', 'visible_glossy', 'visible_transmission', 'visible_volume_scatter'];
+  // 报错直接写出核心认的取值
+  const fixes = ['把半径改成 0', '把 spread 改成 180°', '关掉入口光', '把 use_shadow 打开', '把曝光改成 0', '把 normalize 打开', '关掉色温', '把最大反弹次数改成 1024',
+    '把多重重要性采样打开', '关掉阴影焦散', ...['visible_diffuse', 'visible_glossy', 'visible_transmission', 'visible_volume_scatter'].map((a) => `把 ${a} 打开`)];
+  params.forEach((name, i) => {
+    assert.match(got[3 + i], /^灯 lamp(\.\d+)? 的/, name);
+    assert.ok(got[3 + i].includes(name) && got[3 + i].includes(`核心暂不支持，${fixes[i]}再导出`), `${name}：${got[3 + i]}`);
+  });
+  // 灯的节点图：只放行默认的那一种。改强度、改颜色、停用 Emission、断开 Surface、中间插 Mix Shader 都拒
+  const graph = got.slice(3 + params.length, 3 + params.length + 5);
+  for (const g of graph) assert.ok(g.includes('节点图不是默认的') && g.includes('恢复成默认的'), g);
+  const [untouched, stock, stockFixed, spot, nan] = got.slice(3 + params.length + 5);
+  assert.equal(untouched, 'area-rect', 'use_nodes 开着、节点图没动过的照常导出');
+  assert.ok(stock.includes('shadow_soft_size') && stock.includes('把半径改成 0'), `默认场景自带的点光：${stock}`);
+  assert.equal(stockFixed, 'point', '默认场景自带的点光半径改成 0 以后导得出（它的 use_nodes 开着、节点图是默认的）');
+  assert.match(spot, /类型 SPOT\/ 不受支持/, '先判灯型：聚光灯不提参数');
+  assert.ok(nan.includes('spread'), `spread 是 NaN 也拒：${nan}`);
+  assert.equal(got.length, 3 + params.length + 10);
+});
+
 test('S19 cards-data：默认导出全镜头，轨道相机与 render 的世界矩阵一致', { skip: SKIP }, async (t) => {
   const root = await temporary(t), cards = ['cards/camera/spline'];
   const library = await loadCards(cards), assets = await loadAssets();

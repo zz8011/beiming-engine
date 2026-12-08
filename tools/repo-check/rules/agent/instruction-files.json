@@ -93,6 +93,22 @@
     {
       "path": "packages/forma/SKILL.md",
       "role": "packages/forma 子系统的建模 skill 说明（Forma-Pipe 语法与建模流程）。归属 forma 子系统对外发布用，不作为本仓库 agent 的自动加载指令；本仓库的建模流程以根 AGENTS.md 与仓库 skill 为准"
+    },
+    {
+      "path": "packages/raea/.claude-plugin/marketplace.json",
+      "role": "packages/raea 仓内运行时子树的 Claude 插件市场清单。仅归属 beiming-raea 运行时子树，不是本仓库的指令或插件配置；本仓库唯一指令是根目录 AGENTS.md"
+    },
+    {
+      "path": "packages/raea/docs/manual/reference/cli/skill.md",
+      "role": "packages/raea 仓内运行时子树的 CLI 参考文档（beiming-raea skill 命令说明）。不是本仓库的 skill 或指令来源；本仓库唯一指令是根目录 AGENTS.md"
+    },
+    {
+      "path": "packages/raea/docs/manual/start/agents.md",
+      "role": "packages/raea 仓内运行时子树的入门说明文档（agent 使用 beiming-raea 的流程）。不是本仓库的指令来源；本仓库唯一指令是根目录 AGENTS.md"
+    },
+    {
+      "path": "packages/raea/sdk/raea/bench/feature-layout/AGENTS.md",
+      "role": "packages/raea 仓内运行时子树基准用例的目录布局说明。仅用于该子树的特征布局基准，不是本仓库的指令来源；本仓库唯一指令是根目录 AGENTS.md"
     }
   ]
 }

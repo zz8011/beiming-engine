@@ -53,3 +53,6 @@ films/ci-smoke-*/
 films/ci-win-*/
 # 评测结果的半成品（P17）
 evals/results/*.partial
+# B 路线仓内源码运行时（packages/raea，2026-12-07 决定 D21）的构建与依赖缓存兜底忽略
+packages/raea/target/
+packages/raea/**/node_modules/

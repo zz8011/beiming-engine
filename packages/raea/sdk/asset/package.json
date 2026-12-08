@@ -1,0 +1,14 @@
+{
+  "name": "@beiming-raea/asset",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-raea's assets (bevy_asset): generated assets as values, and the glTF writer. Authors import it through \"beiming-raea\" as beiming-raea/asset (docs/sdk.feature S1d).",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./assets": "./src/assets.ts",
+    "./glb": "./src/glb.ts"
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "beiming-raea-sys-fingerprint-things"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Fingerprint's things (docs/fingerprint.feature FP13a, FP13c): a piece's shots, its things with their depth and the ground under them, and the camera's path, from a render's layer and AOV passes or from marks followed by EdgeTAM and Depth Anything; and the geometry checks beiming-raea check reports from them; and where a picture flag is (FP12a): patch heads bootstrapped from local defects, and a moment placed in the frame and its layers"
+
+[dependencies]
+# a mark followed by EdgeTAM, beiming-raea-perceive found, the percentile (grow.rs, profile.rs)
+beiming-raea-sys-fingerprint-use = { path = "../fingerprint-use" }
+# frames, and SigLIP 2 on each thing's box
+beiming-raea-sys-columns = { path = "../columns" }
+# a render's layer pass read back: its things' masks with no model run
+beiming-raea-sys-layers = { path = "../layers" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+# the boxes local defects go in, seeded (located.rs)
+fastrand = "2"

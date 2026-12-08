@@ -27,7 +27,7 @@ npm run env:doctor -- --route a
 | 无头浏览器 | chromium-headless-shell r1243（153.0.8010.12） | playwright-core 1.63.0 自带的版本表；setup 用仓库里的 playwright-core 安装 | `browser.headless-shell`、`browser.launch`、`gpu.renderer` |
 | FFmpeg 与 ffprobe | 7 以上；必须有 libx264、aac 编码器，loudnorm、ebur128、apad、aresample、scale、format、fps、noise 滤镜，mp4 封装，concat 与 image2pipe 读入 | 系统安装（各平台命令见下文） | `ffmpeg.version`、`ffmpeg.components`、`ffprobe.version` |
 | Python | 3.12 | `.python-version`；`requirements.in` → `requirements.lock`（macOS arm64、Windows x64、Linux x64，带哈希，只用二进制轮子） | `python.interpreter`、`python.packages` |
-| 原生运行时（B 路线） | 0.1.4 | `RAEA_BIN` 指向的安装包里的 `share/raea/VERSION`；可执行文件的 sha256 与 `tools/env/spec.json` 的 `raea.knownBinaries` 按平台登记的已验证构建比对（不同则告警） | `raea.runtime`（`--route b`） |
+| 原生运行时（B 路线） | `0.1.0-checkout`（仓内 `packages/raea/` 源码构建，需 Cargo 与 Bun） | `node engine/native/runtime.mjs build` 构建到仓外缓存并用 `RAEA_BIN` 指向 `bin/beiming-raea`；`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希，核对 `.beiming-runtime.json`、`share/beiming_raea/VERSION` 与可执行文件及动态库 sha256 | `raea.runtime`（`--route b`） |
 | 路径追踪运行时（D 路线） | 0.1.1-beiming.1 | `BEIMING_PT_BIN` 或默认缓存 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`；可执行文件的 sha256 与 `engine/pathtrace/runtime.lock.json` 按平台锁定值核对 | `pathtrace.runtime`（`--route d`） |
 | Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](decisions/2026-11-30-blender-version-lock.md)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警）；Linux x64 可用 `node tools/env/fetch-blender.mjs --dir <目录>` 取官方包并核对包与主程序两个 sha256（CI 的 `blender` 任务就这样装） | `blender.runtime` |
 
@@ -120,7 +120,7 @@ npm run env:doctor -- --route a
 
 | 选项 | 作用 |
 |---|---|
-| `--route a\|b\|c\|d` | 只看某条路线需要的项；可以重复或用逗号分隔。不写时检查通用项，B 路线与 D 路线的外部运行时只作提示 |
+| `--route a\|b\|c\|d` | 只看某条路线需要的项；可以重复或用逗号分隔。不写时检查通用项，B 路线与 D 路线的专用运行时只作提示 |
 | `--gpu required` | 要求硬件 GPU：软件渲染，或者有 NVIDIA 显卡却落到核显，都判失败 |
 | `--quick` | 不启动浏览器、不导入 Python 模块、不跑案例库校验，约 1 秒 |
 | `--out <文件>` | 另把报告写到文件 |
@@ -207,8 +207,11 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_SFX_OFFLINE` | 声音 | 设为 `1` 时强制统一声源路由层离线运行，跳过 `tier2_freesound` 等在线拉取源并平滑回退 | 不设（默认仅在显式提供在线源时触发） |
 | `BEIMING_FONT_CACHE` | 字体（tools/fonts） | 原始 OFL 字体的缓存目录（`fetch` 下载、`subset` 子集化都读它）；多个检出可以共用一份 | 仓库根的 `.cache/fonts`（已被 git 忽略） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
-| `RAEA_BIN` | B 路线 | 原生运行时可执行文件的完整路径；安装包要保留 `bin/` 与 `share/` | 不设（B 路线必需） |
-| `BNE_ALLOW_VERSION` | B 路线 | 临时放行未验证的运行时版本（先重跑验收）；光追外部后端 rt 与外置网格整备工具 cond 也认它 | 不设 |
+| `RAEA_BIN` | B 路线 | 仓内 `packages/raea/`（`beiming-raea`）经 `node engine/native/runtime.mjs build` 构建到仓外缓存的可执行文件完整路径；安装目录含 `bin/`、`share/beiming_raea/VERSION` 与 `.beiming-runtime.json` | 不设（B 路线必需） |
+| `BEIMING_RAEA_AUDIO_MUTE` | B 路线 | 原生运行时静音开关；`native.mjs` 默认传 `1` 使渲染与测试保持静音，设 `0` 取消静音 | `1`（由 `native.mjs` 补全） |
+| `BEIMING_RAEA_GOAL_RENDER` | B 路线 | 原生渲染结束后的目标检查开关；`native.mjs` 渲染无声中间视频 `native.mp4` 时设为 `0`，成片检查由 `beiming-raea floor` 单独执行 | `0`（由 `native.mjs` 设置） |
+| `CARGO_TARGET_DIR` | B 路线（Cargo） | `node engine/native/runtime.mjs build` 的 Cargo 编译缓存目录（`--target-dir` 优先）；默认落仓库外缓存 | `<缓存>/beiming/raea/target` |
+| `BNE_ALLOW_VERSION` | B 路线 | 临时放行光追外部后端 rt 与外置网格整备工具 cond 的未验证版本（B 路线原生运行时已改用源码树锁，不读取此变量） | 不设 |
 | `BNE_RT_BIN` | B 路线 | 光追外部后端 rt（实验）的渲染器可执行文件的完整路径；渲染器不随仓库分发，版本与哈希按 `engine/native/rt.lock.json` 核对 | 不设（只有用 `npm run b:rt` 时需要） |
 | `BNE_COND_BIN` | B 路线 | 外置网格整备工具 cond（实验）的可执行文件的完整路径；工具不随仓库分发，版本按 `engine/native/cond-cli.lock.json` 核对 | 不设（只有用 `npm run b:cond`、在 `film.json` 的外部模型上写 `condition`，或 `npm run eval:stress -- --cond-pipe` 时需要） |
 | `VORK_CACHE_DIR` | B 路线 | 光追外部渲染器自己的着色器缓存目录（变量名是上游渲染器定的）；`npm run b:rt -- render` 没设时替它设成本机缓存下的 ASCII 路径 | 不设 |

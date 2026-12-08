@@ -245,7 +245,11 @@ def try_fn(tag, fn):
 
 def fake_light(color=(1.0, 1.0, 1.0), energy=10.0, size=1.0, size_y=1.0, shape='RECTANGLE'):
     obj = SimpleNamespace(name='lamp', light_linking=SimpleNamespace(blocker_collection=None, receiver_collection=None))
-    ev = SimpleNamespace(data=SimpleNamespace(type='AREA', shape=shape, size=size, size_y=size_y, energy=energy, color=color), visible_camera=True)
+    # 导出器另外要读的灯参数都取 Blender 的默认值（离了默认值它会报「核心暂不支持」）
+    cycles = SimpleNamespace(max_bounces=1024, use_multiple_importance_sampling=True, is_caustics_light=False, is_portal=False)
+    data = SimpleNamespace(type='AREA', shape=shape, size=size, size_y=size_y, energy=energy, color=color, cycles=cycles, use_shadow=True, exposure=0.0, normalize=True,
+                           use_temperature=False, spread=math.pi, use_nodes=False, node_tree=None)
+    ev = SimpleNamespace(data=data, visible_camera=True, visible_diffuse=True, visible_glossy=True, visible_transmission=True, visible_volume_scatter=True)
     return obj, ev
 
 try_fn('light_neg_color', lambda: export_pack.light_entry(*fake_light(color=(-0.1, 1.0, 1.0)), {}))

@@ -1,0 +1,29 @@
+[package]
+name = "beiming-raea-app-fingerprint"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea fingerprint` (docs/fingerprint.feature FP3a): new, bootstrap, teach, score and report, run by a resident service on localhost that keeps the encoders loaded"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-home = { path = "../../io/home" }
+# the taxonomy, evidence and heads
+beiming-raea-sys-fingerprint = { path = "../../systems/fingerprint" }
+# scoring and the sheet, which one judges a piece, diff and profiles
+beiming-raea-sys-fingerprint-use = { path = "../../systems/fingerprint-use" }
+# score --ask: each flag asked again of the decision model (docs/ask.feature AK8)
+beiming-raea-app-double = { path = "../double" }
+# the critic a note is read by: a fresh session of the project's own agent (critic.rs)
+beiming-raea-io-clef = { path = "../../io/clef" }
+beiming-raea-sys-fingerprint-things = { path = "../../systems/fingerprint-things" }
+# the encoders and the columns they make
+beiming-raea-sys-columns = { path = "../../systems/columns" }
+# beiming-raea check's floor on the file: its findings go in the summary, and a check wins over a head (FP4c)
+beiming-raea-app-check = { path = "../check" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+# the draws of FP0b's few-shot curves, seeded (bootstrap.rs)
+fastrand = "2"

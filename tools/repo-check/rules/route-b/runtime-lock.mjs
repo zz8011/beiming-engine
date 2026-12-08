@@ -1,40 +1,65 @@
-// route-b.runtime-lock：原生运行时锁定记录 engine/native/runtime.lock.json 完整——版本、上游许可（FSL 1.1，到期转 Apache-2.0）、上游源码提交、
-// 三平台归档 sha256、至少一个平台的可执行文件 sha256（缺的平台逐个提示，info 列出哪些还没锁）；engine/render/native.mjs 登记的 VALIDATED 与锁的版本一致
-// （tools/env/spec.json 按正则读 VALIDATED，doctor / preflight 与渲染入口口径相同）。依据：加固计划 P14 · B1「运行时锁定」、M35。
+// route-b.runtime-lock：仓内源码运行时锁定记录 engine/native/runtime.lock.json（schemaVersion: 2）完整——
+// 指向 packages/raea、binaryName 为 beiming-raea、version 与 engine/render/native.mjs 的 VALIDATED 一致、
+// 40 位 sourceTree 与当前工作树 packages/raea 的 git 树哈希一致、packages/raea/Cargo.toml 存在、
+// 且不含上游下载地址（downloadBase / releaseUrl）。依据：docs/decisions/2026-12-07-b-route-own-runtime.md（D21）。
+import { spawnSync } from 'node:child_process';
+import { cleanGitEnv, computeSourceTree } from '../../../../engine/native/runtime.mjs';
+
 const LOCK = 'engine/native/runtime.lock.json';
-// 上游许可的 SPDX 标识拼起来写：合规扫描（comp.fsl-boundary）把 MIT 代码里出现的完整标识当作「搬了上游许可文本」的信号
-const UPSTREAM_LICENSE = ['FSL', '1.1', 'ALv2'].join('-');
-const PLATFORMS = ['macos-arm64', 'windows-x64', 'linux-x64'];
+const EXPECTED_SOURCE_DIR = 'packages/raea';
+const EXPECTED_BINARY_NAME = 'beiming-raea';
+
+function isInsideWorkTree(root) {
+  const r = spawnSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], {
+    env: cleanGitEnv(process.env),
+    encoding: 'utf8',
+    timeout: 15000,
+    windowsHide: true,
+  });
+  return !r.error && r.status === 0 && r.stdout.trim() === 'true';
+}
 
 export default {
   id: 'route-b.runtime-lock',
-  title: '原生运行时锁定记录完整，入口登记的版本与锁一致',
-  run(ctx) {
-    if (!ctx.exists(LOCK)) return [{ level: 'error', file: LOCK, message: '缺运行时锁定记录', hint: '从 git 历史恢复 engine/native/runtime.lock.json' }];
+  title: '仓内源码运行时锁完整，sourceTree 与源码树一致，入口登记的版本与锁一致',
+  async run(ctx) {
+    if (!ctx.exists(LOCK)) return [{ level: 'error', file: LOCK, message: '缺运行时锁定记录', hint: '运行 node engine/native/runtime.mjs build --update-lock 生成 engine/native/runtime.lock.json' }];
     let lock;
     try { lock = ctx.readJson(LOCK); } catch (e) { return [{ level: 'error', file: LOCK, message: `不是合法 JSON（${e.message}）` }]; }
     const out = [];
     const err = (message, hint) => out.push({ level: 'error', file: LOCK, message, hint });
+    if (lock.schemaVersion !== 2) err(`schemaVersion 应为 2（现在是 ${JSON.stringify(lock.schemaVersion)}）`, '按 2026-12-07 决定（D21）使用仓内源码锁 schemaVersion: 2');
+    if (lock.sourceDir !== EXPECTED_SOURCE_DIR) err(`sourceDir 应为 ${EXPECTED_SOURCE_DIR}（现在是 ${JSON.stringify(lock.sourceDir)}）`, `将 sourceDir 设为 "${EXPECTED_SOURCE_DIR}"`);
+    if (lock.binaryName !== EXPECTED_BINARY_NAME) err(`binaryName 应为 ${EXPECTED_BINARY_NAME}（现在是 ${JSON.stringify(lock.binaryName)}）`, `将 binaryName 设为 "${EXPECTED_BINARY_NAME}"`);
     if (!/^\d+\.\d+\.\d+/.test(lock.version || '')) err('version 缺失或不是版本号');
-    if (lock.license !== UPSTREAM_LICENSE) err(`license 应为 ${UPSTREAM_LICENSE}（现在是 ${JSON.stringify(lock.license)}）`, '许可写错会让 FSL 使用边界的检查失效（决定 D03）');
-    if (!/^[0-9a-f]{40}$/.test(lock.sourceCommit || '')) err('sourceCommit 应为 40 位上游提交号');
-    for (const k of PLATFORMS) {
-      const p = lock.platforms?.[k];
-      if (!p) { err(`缺平台 ${k}`); continue; }
-      if (!/^[0-9a-f]{64}$/.test(p.sha256 || '')) err(`${k} 的归档 sha256 缺失`, '取自上游发行页的资产 digest 或随包的 .sha256 文件');
-      if (!p.binarySha256) out.push({ level: 'warn', file: LOCK, message: `${k} 还没有可执行文件 sha256`, hint: '用官方归档运行 node engine/native/runtime.mjs fetch --accept-license --platform <平台> --from <归档> --dest <新目录>（任何平台都能解包计算），把信封里的 binarySha256 填进锁' });
-      else if (!/^[0-9a-f]{64}$/.test(p.binarySha256)) err(`${k} 的可执行文件 sha256 不是 64 位十六进制`);
+    if (!/^[0-9a-f]{40}$/.test(lock.sourceTree || '')) err('sourceTree 应为 40 位十六进制 git tree 哈希', '运行 node engine/native/runtime.mjs build --update-lock 更新 sourceTree');
+    for (const stale of ['downloadBase', 'releaseUrl']) {
+      if (Object.prototype.hasOwnProperty.call(lock, stale)) {
+        err(`锁文件不应再包含上游下载字段 ${stale}`, '删除上游发行包下载字段，改用仓内源码构建（决定 D21）');
+      }
     }
-    if (!Object.values(lock.platforms || {}).some(p => /^[0-9a-f]{64}$/.test(p?.binarySha256 || ''))) err('没有任何平台锁定了可执行文件 sha256');
+    const sourceDir = typeof lock.sourceDir === 'string' && lock.sourceDir ? lock.sourceDir.replace(/\/+$/, '') : EXPECTED_SOURCE_DIR;
+    const cargoToml = `${sourceDir}/Cargo.toml`;
+    if (!ctx.exists(cargoToml)) {
+      err(`找不到 ${cargoToml}`, `确认仓内运行时源码目录 ${sourceDir}/ 完整`);
+    } else if (/^[0-9a-f]{40}$/.test(lock.sourceTree || '') && isInsideWorkTree(ctx.root)) {
+      try {
+        const liveHash = await computeSourceTree(ctx.root, sourceDir);
+        if (liveHash !== lock.sourceTree) {
+          err(`sourceTree（${lock.sourceTree.slice(0, 12)}）与当前 ${sourceDir} 的 git tree 哈希（${liveHash.slice(0, 12)}）不一致`, '改动 packages/raea 后运行 node engine/native/runtime.mjs build --update-lock 同步锁文件并重建');
+        }
+      } catch (e) {
+        err(`无法计算 ${sourceDir} 的 git tree 哈希：${e?.message || e}`, '确认 git 可用且工作树完整');
+      }
+    }
     const entry = 'engine/render/native.mjs';
     if (ctx.exists(entry)) {
       const m = /export const VALIDATED = '([^']+)'/.exec(ctx.read(entry));
       if (!m) out.push({ level: 'error', file: entry, message: '缺 export const VALIDATED = \'<版本>\'（tools/env/spec.json 的 raea.versionSource 读这一行）' });
-      else if (lock.version && m[1] !== lock.version) out.push({ level: 'error', file: entry, message: `VALIDATED ${m[1]} 与 ${LOCK} 的版本 ${lock.version} 不一致`, hint: '换运行时版本时两处一起改，并重跑 B 手册「验收」' });
+      else if (lock.version && m[1] !== lock.version) out.push({ level: 'error', file: entry, message: `VALIDATED ${m[1]} 与 ${LOCK} 的版本 ${lock.version} 不一致`, hint: '更新运行时版本时两处一起改，并重跑 B 手册「验收」' });
     }
     if (!out.some(f => f.level === 'error')) {
-      const unlocked = PLATFORMS.filter(k => !lock.platforms?.[k]?.binarySha256);
-      out.push({ level: 'info', message: `运行时 ${lock.version}：许可与三平台归档哈希已锁定；可执行文件哈希${unlocked.length ? `已锁定 ${PLATFORMS.length - unlocked.length} 个平台，${unlocked.join('、')} 还没有` : '三平台都已锁定'}；入口登记的版本一致` });
+      out.push({ level: 'info', message: `运行时 ${lock.version}：仓内源码树 ${lock.sourceTree.slice(0, 12)} 已锁定；入口登记的版本一致` });
     }
     return out;
   },

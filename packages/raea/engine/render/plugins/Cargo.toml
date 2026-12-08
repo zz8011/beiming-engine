@@ -1,0 +1,42 @@
+[package]
+name = "beiming-raea-render-plugins"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea's Engine as Bevy plugins (docs/sdk.feature S6a): BeimingRaeaPlugins, each module's install as a Plugin in Engine::new's order, so any Bevy App can draw beiming-raea's looks"
+
+[dependencies]
+beiming-raea-core-program = { path = "../../../core/program" }
+beiming-raea-runtime-plugins = { path = "../../../runtime/plugins" }
+beiming-raea-runtime-scene3d = { path = "../../../runtime/scene3d" }
+beiming-raea-sys-compose = { path = "../../../systems/compose" }
+beiming-raea-sys-environment = { path = "../../../systems/environment" }
+beiming-raea-sys-fog = { path = "../../../systems/fog" }
+beiming-raea-sys-fog-half = { path = "../../../systems/fog-half" }
+beiming-raea-sys-frame = { path = "../../../systems/frame" }
+beiming-raea-sys-grid = { path = "../../../systems/grid" }
+beiming-raea-sys-look = { path = "../../../systems/look" }
+beiming-raea-sys-material = { path = "../../../systems/material" }
+beiming-raea-sys-meshseq = { path = "../../../systems/meshseq" }
+beiming-raea-sys-post = { path = "../../../systems/post" }
+beiming-raea-sys-screen = { path = "../../../systems/screen" }
+beiming-raea-sys-shader = { path = "../../../systems/shader" }
+beiming-raea-sys-splat = { path = "../../../systems/splat" }
+beiming-raea-sys-sprite = { path = "../../../systems/sprite" }
+beiming-raea-sys-text3d = { path = "../../../systems/text3d" }
+beiming-raea-sys-toon = { path = "../../../systems/toon" }
+beiming-raea-sys-volume = { path = "../../../systems/volume" }
+beiming-raea-sys-procmat = { path = "../../../systems/procmat" }
+beiming-raea-sys-rt = { path = "../../../systems/rt" }
+beiming-raea-sys-gi = { path = "../../../systems/gi" }
+beiming-raea-sys-grass = { path = "../../../systems/grass" }
+beiming-raea-sys-lod = { path = "../../../systems/lod" }
+beiming-raea-sys-three-shader = { path = "../../../systems/three-shader" }
+beiming-raea-sys-framepass = { path = "../../../systems/framepass" }
+beiming-raea-sys-compute = { path = "../../../systems/compute" }
+beiming-raea-sys-phase = { path = "../../../systems/phase" }
+beiming-raea-sys-parity = { path = "../../../systems/parity" }
+beiming-raea-sys-rendermap = { path = "../../../systems/rendermap" }
+beiming-raea-sys-sampler = { path = "../../../systems/sampler" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render"] }

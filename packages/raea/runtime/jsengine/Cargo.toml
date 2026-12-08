@@ -1,0 +1,31 @@
+[package]
+name = "beiming-raea-runtime-jsengine"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea's one JS engine seam (docs/ports.feature PT0b): JavaScriptCore on Apple, QuickJS elsewhere, behind one trait every host uses"
+
+[lib]
+name = "beiming_raea_runtime_jsengine"
+
+[features]
+# QuickJS on Apple too, beside JavaScriptCore: how the portable path is tested on a Mac
+portable = ["dep:rquickjs", "dep:miniz_oxide", "dep:iana-time-zone"]
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+beiming-raea-io-home = { path = "../../io/home" }
+rquickjs = { version = "0.14", optional = true, features = ["loader"] }
+# QuickJS's Intl (js/intl): its pack's chunks are raw deflate, and the date polyfill's default zone is the system's
+miniz_oxide = { version = "0.8", optional = true }
+iana-time-zone = { version = "0.1", optional = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+# JavaScriptCore's Objective-C module loader (JSScript, JSModuleLoaderDelegate): ES modules on the system engine
+objc2 = "0.6"
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rquickjs = { version = "0.14", features = ["loader"] }
+miniz_oxide = "0.8"
+iana-time-zone = "0.1"

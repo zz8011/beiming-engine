@@ -1,0 +1,20 @@
+[package]
+name = "beiming-raea-seedling"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "bevy_seedling on beiming-raea's one mixer core: seedling's graph (sample players, pools, effects, beiming-raea's Tone effects and limiter registered as nodes) stepped a frame at a time beside the game, its sound a voice of the core, so a render and a play of a game sound the same, sample for sample (sdk/react/docs/audio-stack.md)"
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "bevy_asset"] }
+# Bevy's audio on Firewheel 0.12 (MIT OR Apache-2.0). Default features off: no cpal 0.18 backend (it can't link beside
+# the cpal 0.15 react and the legacy app use) and no symphonia (beiming-raea decodes): beiming-raea's platform runs its processor
+bevy_seedling = { version = "=0.8.0", default-features = false }
+firewheel = { version = "=0.12.1", default-features = false, features = ["std", "scheduled_events"] }
+audioadapter-buffers = { version = "4.0.0", default-features = false, features = ["std"] }
+beiming-raea-sys-mix = { path = "../../systems/mix" }
+beiming-raea-sys-tone = { path = "../../systems/tone" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft"] }
+serde_json = "1"

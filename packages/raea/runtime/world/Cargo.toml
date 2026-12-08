@@ -1,0 +1,29 @@
+[package]
+name = "beiming-raea-runtime-world"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition's frames read into worlds of facts (docs/direction.feature DR1): React stepped with nothing drawn, its 3D, its page laid out and its timeline as entities with components"
+
+[dependencies]
+dunce = "1"
+beiming-raea-core-facts = { path = "../../core/facts" }
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-runtime-scene = { path = "../scene" }
+beiming-raea-runtime-react = { path = "../react", default-features = false }
+beiming-raea-runtime-bake = { path = "../bake" }
+beiming-raea-runtime-bundle = { path = "../bundle" }
+# the page laid out with nothing drawn (BevyPage::lay_out), its text and boxes read as a render's manifest reads them
+beiming-raea-runtime-page = { path = "../page" }
+beiming-raea-sys-layers = { path = "../../systems/layers" }
+# what a render's output measures, joined to the world (DR2), and its layers file read
+beiming-raea-sys-measure = { path = "../../systems/measure" }
+# the render's frames decoded once (a text's contrast, what OCR reads: DR28), its stills read, and OCR itself
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["apple"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+beiming-raea-sys-vision = { path = "../../systems/vision" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+serde_json = "1"
+# a clip's file's identity (its SHA-256, as beiming-raea's asset store names files)
+sha2 = "0.10"

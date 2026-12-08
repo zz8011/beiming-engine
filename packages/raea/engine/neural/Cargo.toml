@@ -1,0 +1,12 @@
+[package]
+name = "beiming-raea-neural"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea neural: DLSS 5 neural rendering on a `render --aov` folder through the user's own MLX-DLSS (docs/raytracing.feature RT2)"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+# the CLI's flag reader and result type
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }

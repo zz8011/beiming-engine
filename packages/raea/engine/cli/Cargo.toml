@@ -1,0 +1,117 @@
+[package]
+name = "beiming-raea-cli"
+version = "0.1.0"
+edition = "2024"
+description = "beiming-raea, the engine's command line: render, play, guide, song, add ... (src/lib.rs), and beiming-raea-bevy-sdk, the plugin build. The agent shell's half of the same command is this folder's @beiming-raea/cli (src/index.ts)"
+license = "FSL-1.1-ALv2"
+
+# one `beiming-raea` (docs/sdk.feature S1e): this binary, and @beiming-raea/cli in the agent's shell. beiming-raea-runtime-react's features are its own;
+# a build with Bevy plugins names them through this crate's bevy-plugins feature (tools/bevy-plugins.sh)
+[[bin]]
+name = "beiming-raea"
+path = "src/main.rs"
+
+# the plugin build (tools/bevy-plugins.sh build DIR, which names every declared plugin's feature): a build without them
+# (a plain or --workspace `cargo build --release`) leaves it out rather than writing a plugin-free beiming-raea-bevy-sdk over
+# the plugin build in target/release, which the bench harnesses run (bench/bevy-ts live-plugin lost avian so, 10-22)
+[[bin]]
+name = "beiming-raea-bevy-sdk"
+path = "src/bin/beiming-raea-bevy-sdk.rs"
+required-features = ["bevy-plugins"]
+
+[dependencies]
+dunce = "1"
+beiming-raea-runtime-plugins = { path = "../../runtime/plugins" }
+beiming-raea-io-home = { path = "../../io/home" }
+# the schemas of what an agent writes (brief.ts, script.ts, taste.ts, plan.ts): beiming-raea context reads specs against them
+beiming-raea-core-brief = { path = "../../core/brief" }
+# `beiming-raea workspace` and `beiming-raea project` (docs/projects.feature PJ1-PJ4)
+beiming-raea-app-workspace = { path = "../../apps/workspace" }
+# beiming-raea-runtime-react's defaults
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false, features = ["h264", "av1", "scripts", "modules", "network", "ml"] }
+# `beiming-raea make wear bake`: beiming-raea/wear's bake from a shell (docs/wear.feature WR4)
+beiming-raea-runtime-wear = { path = "../../runtime/wear" }
+# the sound of its renders and plays: <Seedling> samples and speech (beiming-raea-runtime-sound's features)
+beiming-raea-runtime-sound = { path = "../../runtime/sound", features = ["seedling", "ml"] }
+beiming-raea-runtime-export = { path = "../../runtime/export" }
+# a bake finds the bundle's functions (beiming-raea-modules), so an edit re-bakes only the frames it changed
+beiming-raea-runtime-bake = { path = "../../runtime/bake", features = ["modules"] }
+beiming-raea-runtime-live = { path = "../../runtime/live" }
+beiming-raea-core-alloc = { path = "../../core/alloc" }
+beiming-raea-render = { path = "../../engine/render", default-features = false }
+beiming-raea-native = { path = "../../engine/native", default-features = false, features = ["modules"] }
+beiming-raea-io-trace = { path = "../../io/trace" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["apple"] }
+# npm packages for a project (`beiming-raea add|remove|install`): beiming-raea's own package manager
+beiming-raea-io-npm = { path = "../../io/npm" }
+# the agent's sandbox (WASI tools on Wasmtime/Pulley) as wsx.* native calls
+wsx = { path = "../../engine/sandbox/wsx" }
+serde = "1"
+serde_json = "1"
+# `beiming-raea neural` (docs/raytracing.feature RT2)
+beiming-raea-neural = { path = "../neural" }
+# `beiming-raea light check` (docs/realism.feature LT1)
+beiming-raea-light = { path = "../light" }
+# `beiming-raea bench denoise`: each denoiser against its converged truth (docs/denoise.feature DN0)
+beiming-raea-denoise-bench = { path = "../render/denoise/bench" }
+# `beiming-raea fix`: a problem looked up in beiming-raea's own fixes and the library of community ones the release ships
+beiming-raea-sys-fixes = { path = "../../systems/fixes" }
+regex = "1"
+# the app crates' verbs: `beiming-raea check`, `beiming-raea ci`, and the local tools' (sao, tokensynth, setup-audio, sounds, splat)
+beiming-raea-app-check = { path = "../../apps/check" }
+beiming-raea-app-direction = { path = "../../apps/direction" }
+# `beiming-raea notes`: a person's notes as files the work is held to (docs/direction.feature DR5)
+beiming-raea-app-notes = { path = "../../apps/notes" }
+# `beiming-raea fingerprint`: axes with small heads over on-device encoders, and the service that keeps them loaded (docs/fingerprint.feature FP3a)
+beiming-raea-app-fingerprint = { path = "../../apps/fingerprint" }
+# `beiming-raea index`: every picture on a folder or a drive searchable by words, embedded on the Neural Engine (docs/index.feature IX13)
+beiming-raea-sys-index = { path = "../../systems/index" }
+beiming-raea-app-sound = { path = "../../apps/sound" }
+beiming-raea-app-ci = { path = "../../apps/ci" }
+beiming-raea-app-tools = { path = "../../apps/tools" }
+beiming-raea-app-engines = { path = "../../apps/engines" }
+# beiming-raea make solid info|view: a solid file measured and pictured
+beiming-raea-app-solid = { path = "../../apps/solid" }
+# beiming-raea judge: review sheets judged by clef-omni
+beiming-raea-app-judge = { path = "../../apps/judge" }
+# beiming-raea scene lint|explain|light|stage (docs/stage-guards.feature)
+beiming-raea-app-scene = { path = "../../apps/scene" }
+beiming-raea-app-voice = { path = "../../apps/voice" }
+beiming-raea-app-ask = { path = "../../apps/ask" }
+# beiming-raea make bake light (docs/bake.feature)
+beiming-raea-app-lightbake = { path = "../../apps/lightbake" }
+beiming-raea-app-make = { path = "../../apps/make" }
+# beiming-raea goal's verbs (goal/), and what a refused render changed (refused/): crates of their own (the size limit)
+beiming-raea-cli-goal = { path = "goal" }
+beiming-raea-cli-refused = { path = "refused" }
+beiming-raea-app-media = { path = "../../apps/media" }
+# `beiming-raea app run|check|bundle` and `beiming-raea rune` on either target (docs/targets.feature T0b)
+beiming-raea-app-targets = { path = "../../apps/targets" }
+beiming-raea-app-game = { path = "../../apps/game" }
+# `beiming-raea playable`: a game as a playable ad for each network (docs/playables.feature PA13)
+beiming-raea-app-playable = { path = "../../apps/playable" }
+beiming-raea-app-capcut = { path = "../../apps/capcut" }
+beiming-raea-app-layers = { path = "../../apps/layers" }
+beiming-raea-app-play = { path = "../../apps/play", features = ["ml"] }
+beiming-raea-bevy-plugins = { path = "../../engine/bevy-plugins", optional = true }
+# beiming-raea-bevy-sdk's reflection of the plugin build's App: the type registry, a one-camera program, the animation type
+bevy = { version = "=0.20.0", default-features = false }
+beiming-raea-core-program = { path = "../../core/program" }
+beiming-raea-core-animate = { path = "../../core/animate" }
+
+# the plugin catalog in the macOS build (docs/nobuild.feature NB4a): every plugin compiled in, added to an App only when
+# its project chooses it. Windows and Linux follow once their builders have built and checked it (tools/nobuild.sh catalog)
+[target.'cfg(target_os = "macos")'.dependencies]
+beiming-raea-bevy-plugins = { path = "../../engine/bevy-plugins", features = ["catalog"] }
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false, features = ["bevy-plugins"] }
+
+[features]
+# Bevy plugins compiled in (beiming-raea-bevy-plugins), as tools/bevy-plugins.sh names them: bevy-plugins,beiming-raea-bevy-plugins/avian,...
+bevy-plugins = ["dep:beiming-raea-bevy-plugins", "beiming-raea-runtime-react/bevy-plugins"]
+# every plugin engine/bevy-plugins declares but those it leaves out of its catalog, each added to an App only when its
+# project chooses it (beiming-raea_runtime_plugins::choose, docs/nobuild.feature NB4a)
+catalog = ["bevy-plugins", "beiming-raea-bevy-plugins/catalog"]
+
+[package.metadata.cargo-shear]
+# depended on only to turn their features on (beiming-raea-runtime-bake's modules, beiming-raea-runtime-sound's seedling and ml)
+ignored = ["beiming-raea-runtime-bake", "beiming-raea-runtime-sound"]

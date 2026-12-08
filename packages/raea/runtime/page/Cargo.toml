@@ -1,0 +1,32 @@
+[package]
+name = "beiming-raea-runtime-page"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition's page in Bevy: React's elements laid out and painted on Blitz (BevyPage, WorldPagePlugin), its app screens and a take's face track, and BeimingRaeaPlugin, beiming-raea in any Bevy App"
+
+[dependencies]
+beiming-raea-runtime-view = { path = "../view" }
+beiming-raea-runtime-appscreen = { path = "../appscreen" }
+# a take's face track, for <Video framing="face">
+beiming-raea-sys-facetrack = { path = "../../systems/facetrack" }
+beiming-raea-io-net = { path = "../../io/net" }
+beiming-raea-io-home = { path = "../../io/home" }
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-raea-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+# a <Screen> panel in Bevy's picking (world_input.rs)
+beiming-raea-sys-screen = { path = "../../systems/screen" }
+beiming-raea-page = { path = "../../engine/page" }
+beiming-raea-sys-shader = { path = "../../systems/shader" }
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-sys-page = { path = "../../systems/page" }
+beiming-raea-sys-fonts = { path = "../../systems/fonts" }
+beiming-raea-sys-image = { path = "../../systems/image" }
+beiming-raea-runtime-twins = { path = "../twins" }
+beiming-raea-runtime-input = { path = "../input" }
+beiming-raea-core-wire = { path = "../../core/wire" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+serde_json = "1"
+base64 = "0.22"
+wgpu = "=30.0.1"

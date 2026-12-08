@@ -1,0 +1,14 @@
+[package]
+name = "beiming-raea-runtime-kinds"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A 3D scene's rows for the kinds placed as a whole: glTF models, panels, decals, plates, fog volumes, fires, Gaussian splats, mesh sequences and fields of grass"
+
+[dependencies]
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-core-program = { path = "../../core/program" }
+beiming-raea-runtime-look = { path = "../look" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"

@@ -8,7 +8,7 @@
 
 | 判什么 | 断言与实测口径 |
 |---|---|
-| 穿插与接触 | `no_intersect(a, b, tol=0.5mm)` 检查最大穿插深度，默认不容许穿插；`contact(a, b, max=1mm)` 检查间隙上限。取 Blender 的 `measured.queries`，例如 `{frame, result:{kind:'contact', items:[{a,b,value,unit:'m'}]}}`。查询缺失不等于零间隙。 |
+| 穿插与接触 | `no_intersect(a, b, tol=0.5mm)` 检查最大穿插深度，默认不容许穿插；`contact(a, b, max=1mm)` 检查间隙上限。取帧源场景查询的 `measured.queries`（`no_intersect` 是 Blender 或核心帧源，`contact` 只有 Blender），例如 `{frame, result:{kind:'contact', items:[{a,b,value,unit:'m'}]}}`。查询缺失不等于零间隙。 |
 | 到位静止 | `at_rest(hero) @ [24,48)` 看实体运动读数或相邻抽样位置的变化，默认上限 `0.0001`。需要检查到位以后的保持段时，给区间而非只给到位帧。 |
 | 取景 | `bbox_w` / `bbox_h` 是 `bbox2d` 的宽高除以画幅宽高；`margin_lr` / `margin_tb` 分别看相对的两边中较小的边距，不能用平均值掩盖贴边。例如 `margin_lr(hero) >= 0.05`、`bbox_h(hero) in [0.4,0.7]`。 |
 | 反白与曝光 | `highlight_clip_ratio()` 看高光削顶像素占比，默认 `<= 0.02`；`luma_p99()` 看归一化亮度的 99 分位，默认 `<= 0.98`。有实体参数时只认实体统计，不能拿整片平均替代金属端面或地面读数。整片可直接传 O8/O9 读数。 |

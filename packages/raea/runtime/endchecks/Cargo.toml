@@ -1,0 +1,18 @@
+[package]
+name = "beiming-raea-runtime-endchecks"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A render's end checks as its frames come: beiming-raea-sys-contact's clipping, beiming-raea-sys-stage's staging and the manifest's word on the parts, each frame's parts read and let go"
+
+[dependencies]
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-core-facts = { path = "../../core/facts" }
+beiming-raea-sys-contact = { path = "../../systems/contact" }
+beiming-raea-sys-stage = { path = "../../systems/stage" }
+# the lint's other faults judged as the render shows them (docs/notice.feature NT9)
+beiming-raea-sys-notice = { path = "../../systems/notice" }
+# each part held to its planned detail (MK21)
+beiming-raea-runtime-lod-plan = { path = "../lod-plan" }
+serde_json = "1"

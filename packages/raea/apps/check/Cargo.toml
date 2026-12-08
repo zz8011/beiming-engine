@@ -1,0 +1,33 @@
+[package]
+name = "beiming-raea-app-check"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea check`: the floor's measurable lines on an export, ranked P0-P3"
+
+[dependencies]
+# taste.ts rules, as the beiming-raea CLI evaluates them (docs/projects.feature PJ0)
+beiming-raea-core-brief = { path = "../../core/brief" }
+# a transcript's words, read as `beiming-raea world` reads them (docs/direction.feature DR1)
+beiming-raea-core-facts = { path = "../../core/facts" }
+beiming-raea-io-home = { path = "../../io/home" }
+# a check's record named by when it was (UTC, DR3)
+beiming-raea-io-trace = { path = "../../io/trace" }
+# ffmpeg's flag for every decoded frame, by its version
+beiming-raea-io-ffmpeg = { path = "../../io/ffmpeg" }
+# caption contrast and loudness, measured as `beiming-raea world` measures a render (DR2)
+beiming-raea-sys-measure = { path = "../../systems/measure" }
+# what it reads of a video, through FFmpeg or beiming-raea's own decoders where it isn't installed
+beiming-raea-app-check-read = { path = "read" }
+# who can fix what it finds: the encode's or the picture's own, carried, a source (split out to keep this crate small)
+beiming-raea-app-check-cause = { path = "cause" }
+# the text rules on a render's manifest (split out: beiming-raea render holds its own text to them)
+beiming-raea-app-check-text = { path = "text" }
+# the flashing screen (WCAG 2.3.1), split out to keep this crate small
+beiming-raea-app-check-flash = { path = "flash" }
+# what the person sent from the beiming-raea app, handed to the agent (split out to keep this crate small)
+beiming-raea-app-check-inbox = { path = "inbox" }
+# the Stop gate for a `make` job (docs/goal.feature MK2; split out to keep this crate small)
+beiming-raea-app-check-make = { path = "make" }
+serde_json = "1"

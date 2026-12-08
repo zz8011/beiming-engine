@@ -1,0 +1,101 @@
+{
+ "kind": "T4",
+ "beiming-raea_version": "0.1.6",
+ "blender_version": "5.3.0",
+ "start": 3.5,
+ "device": "Tesla T4, 15360 MiB, 620.70.06",
+ "beiming-raea": {
+  "vulkan": [
+   "Tesla T4",
+   "Tesla T4",
+   "llvmpipe (LLVM 19.1.7, 256 bits)"
+  ],
+  "edit": {
+   "ok": true,
+   "s": 152.39,
+   "out": [
+    "APPLIED  90 frames rendered to /tmp/edit-1.mp4 (1604.6 ms a frame, pages handed to beiming-raea-render on the GPU)",
+    "beiming-raea times: the clipping check 112243 ms"
+   ],
+   "frames": {
+    "frames": 90,
+    "react": 222.34,
+    "sync": 113.37,
+    "draw3d": 0.0,
+    "gpu3d": 0.0,
+    "page": 0.0,
+    "gpupage": 0.0,
+    "gpu": 0.25
+   }
+  },
+  "edit-noclip": {
+   "ok": true,
+   "s": 32.29,
+   "out": [
+    "APPLIED  90 frames rendered to /tmp/edit-0.mp4 (324.2 ms a frame, pages handed to beiming-raea-render on the GPU)"
+   ],
+   "frames": {
+    "frames": 90,
+    "react": 213.13,
+    "sync": 90.48,
+    "draw3d": 0.0,
+    "gpu3d": 0.0,
+    "page": 0.0,
+    "gpupage": 0.0,
+    "gpu": 0.24
+   }
+  },
+  "solari": {
+   "ok": false,
+   "s": 12.15,
+   "out": "APPLIED  150 frames rendered to /tmp/solari-1.mp4 (64.3 ms a frame, pages handed to beiming-raea-render on the GPU)\nbeiming-raea render: 0 errors, 0 warns, 0 notes\n\u001b[2m2026-11-17T17:02:20.850057Z\u001b[0m \u001b[33m WARN\u001b[0m \u001b[2mbevy_core_pipeline::core_3d\u001b[0m\u001b[2m:\u001b[0m MSAA is incompatible with deferred rendering and has been disabled.\n[OpenH264] this = 0x0x2b9eb8000b70, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.\nbeiming-raea times: the clipping check 836 ms\ncorrupted size vs. prev_size while consolidating\n",
+   "frames": {
+    "frames": 150,
+    "react": 11.54,
+    "sync": 45.3,
+    "draw3d": 0.0,
+    "gpu3d": 0.0,
+    "page": 0.0,
+    "gpupage": 0.0,
+    "gpu": 0.48
+   }
+  },
+  "solari-noclip": {
+   "ok": true,
+   "s": 6.19,
+   "out": [
+    "APPLIED  150 frames rendered to /tmp/solari-0.mp4 (30.1 ms a frame, pages handed to beiming-raea-render on the GPU)"
+   ],
+   "frames": {
+    "frames": 150,
+    "react": 11.11,
+    "sync": 17.7,
+    "draw3d": 0.0,
+    "gpu3d": 0.0,
+    "page": 0.0,
+    "gpupage": 0.0,
+    "gpu": 0.02
+   }
+  }
+ },
+ "blender": {
+  "device": "Tesla T4",
+  "s": 128.19,
+  "samples_per_minute": {
+   "monster": 591.0,
+   "junkshop": 546.2,
+   "classroom": 435.5
+  },
+  "out": null
+ },
+ "frame": {
+  "ok": false,
+  "samples": null,
+  "load_s": null,
+  "render_s": null,
+  "total_s": 0.77,
+  "out": "00:00.104  system.path      | WARNING Could not get a list of mounted file-systems\n00:00.490  reports          | ERROR File format is not supported in file \"/root/.cache/blender-benchmark-launcher/scenes/936f0a528f03eba291c67ea87743a0ebde58938fb87471b262721b89b46b875d/classroom/._main.blend\"\nBlender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)\n\nBlender quit\n"
+ },
+ "s": 338.6,
+ "usd": 0.1163
+}

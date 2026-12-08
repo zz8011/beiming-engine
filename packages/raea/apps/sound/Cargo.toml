@@ -1,0 +1,14 @@
+[package]
+name = "beiming-raea-app-sound"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A render's sound alone (`beiming-raea render EDIT.tsx -o OUT.wav`, no frames drawn) and a video's sound written beside it from the same pass (`--audio OUT.wav`)"
+
+[dependencies]
+dunce = "1"
+beiming-raea-runtime-export = { path = "../../runtime/export" }
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-sys-mix = { path = "../../systems/mix" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false }

@@ -1,0 +1,11 @@
+[package]
+name = "beiming-raea-runtime-ecs"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea/ecs on Bevy's own ECS: worlds of real Bevy components registered by name at run time, a composition's native ecs.* calls"
+
+[dependencies]
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"

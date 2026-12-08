@@ -8,8 +8,8 @@
 target-version = "py312"
 line-length = 120
 
-# cases/ 是第三方快照与历史归档（只读）；其余是产物、虚拟环境和测试夹具（夹具里有故意写坏的文件）
-extend-exclude = ["cases", "out", "films/*/out", "node_modules", ".venv", "_site", "_previews", "**/fixtures", "**/__fixtures__"]
+# cases/ 是第三方快照与历史归档（只读）；packages/raea/ 为 B 路线仓内源码运行时子树（2026-12-07 决定 D21）；其余是产物、虚拟环境和测试夹具（夹具里有故意写坏的文件）
+extend-exclude = ["cases", "packages/raea", "out", "films/*/out", "node_modules", ".venv", "_site", "_previews", "**/fixtures", "**/__fixtures__"]
 
 [lint]
 select = ["E9", "F", "E722", "S110", "S112"]

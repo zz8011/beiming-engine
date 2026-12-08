@@ -1,0 +1,18 @@
+[package]
+name = "beiming-raea-app-capcut"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea export capcut`: a composition as a CapCut draft ready in its timeline, written from its layers (beiming-raea-app-layers: footage and sounds as clips of their files, the graphics, captions and what is under the footage as movies; docs/capcut.feature, docs/layers.feature LA4b)"
+
+[dependencies]
+dunce = "1"
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+beiming-raea-io-capcut = { path = "../../io/capcut" }
+beiming-raea-io-alpha = { path = "../../io/alpha" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+beiming-raea-io-home = { path = "../../io/home" }
+# the composition exported in layers (layers.json), which the draft is written from (docs/layers.feature LA4b)
+beiming-raea-app-layers = { path = "../layers" }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

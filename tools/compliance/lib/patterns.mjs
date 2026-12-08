@@ -246,19 +246,21 @@ const FSL_MARKERS = [
   { re: new RegExp('A Competing' + ' Use means', 'g'), what: 'FSL「Competing Use」条款原文', verbatim: true },
 ];
 const FSL_HEADER = new RegExp('SPDX-' + 'License-Identifier:\\s*LicenseRef-' + 'FSL-1\\.1-ALv2');
-// 上游 RAEA 是 Rust + WESL 写的；本仓库自己没有 Rust / WESL 代码，出现这类文件先确认是不是搬了上游源码。
+// 仓库主体（MIT 目录）自己不写 Rust / WESL 代码，出现这类文件先确认不是来源不明的源码。
 const UPSTREAM_SHAPE = /\.(rs|wesl)$|(^|\/)Cargo\.(toml|lock)$/i;
-// packages/forma 是本仓库自有的 Rust 子系统（beiming-forma：几何内核 / 管道语言 / CLI / MCP / 打印切片 / WASM），
-// 从 beiming-forma 仓库并入，不是上游 RAEA 的代码。按路径放行，其余位置照旧拦。
-// 依据：docs/rights/forma-merge.md、REUSE.toml 的 packages/forma 条目。
-const SELF_RUST_PREFIX = /^packages\/forma\//;
+// 仓内自带的 Rust 子系统（按路径显式放行，其余 MIT 目录照旧拦）：
+//   - packages/forma/：beiming-forma 几何内核子系统（docs/rights/forma-merge.md、REUSE.toml）
+//   - packages/raea/：B 路线（北冥原生 · BNE）仓内源码运行时 beiming-raea（docs/decisions/2026-12-07-b-route-own-runtime.md，D21、REUSE.toml）
+const IN_REPO_RUST_PREFIX = /^packages\/(?:forma|raea)\//;
+const RAEA_RUNTIME_PREFIX = /^packages\/raea\//;
 function scanFsl(text, rel) {
   const out = [];
   const code = CODE_EXT.test(rel);
-  if (FSL_HEADER.test(text)) return out;     // 已按派生代码单独标注许可
-  if (UPSTREAM_SHAPE.test(rel) && !SELF_RUST_PREFIX.test(rel)) {
-    out.push({ index: 0, length: 0, level: 'error', message: '仓库主体出现 Rust / WESL 源码或 Cargo 清单：本仓库自己不写这类代码，先确认不是搬进来的上游 RAEA 源码',
-      hint: '是上游源码就删掉（运行时与 SDK 不随本仓库分发，见 docs/rights/fsl-boundary.md）；确是自己写的，在文件头写 SPDX 许可与版权两行，并在允许清单里登记理由' });
+  if (RAEA_RUNTIME_PREFIX.test(rel)) return out;   // B 路线仓内源码运行时（非 MIT 目录，见 REUSE.toml 与 2026-12-07 决定 D21）
+  if (FSL_HEADER.test(text)) return out;           // 已按派生代码单独标注许可
+  if (UPSTREAM_SHAPE.test(rel) && !IN_REPO_RUST_PREFIX.test(rel)) {
+    out.push({ index: 0, length: 0, level: 'error', message: '仓库主体出现 Rust / WESL 源码或 Cargo 清单：本仓库 MIT 目录不写这类代码，先确认来源',
+      hint: '仓内 Rust 子系统仅允许放在 packages/forma/ 与 packages/raea/（见 docs/rights/forma-merge.md 与 docs/decisions/2026-12-07-b-route-own-runtime.md）；来源不明的源码请删除，确属自有代码在文件头写 SPDX 许可与版权两行并在允许清单登记理由' });
   }
   for (const f of FSL_MARKERS) {
     f.re.lastIndex = 0;
@@ -287,7 +289,7 @@ export const CONTENT_RULES = [
   { id: 'comp.personal-email', title: '个人邮箱', scan: scanEmails,
     hint: '删掉或改成 GitHub noreply 地址（<id>+<用户名>@users.noreply.github.com）；署名用名字即可' },
   { id: 'comp.fsl-boundary', title: 'FSL 文本误入 MIT 目录', scan: scanFsl,
-    hint: '不要把上游原生运行时 RAEA 的源码或许可正文搬进本仓库；确属派生的文件要加 LicenseRef 形式的 FSL 许可头并登记，写法见 docs/rights/fsl-boundary.md' },
+    hint: '不要把 FSL 许可正文或未经登记的 Rust / WESL 源码放进 MIT 目录；B 路线仓内运行时源码统一位于 packages/raea/（见 docs/decisions/2026-12-07-b-route-own-runtime.md），其余派生文件见 docs/rights/fsl-boundary.md' },
 ];
 export const NAME_RULE = { id: 'comp.sensitive-files', title: '不应入库的敏感文件',
   hint: '从仓库删除（新提交里 git rm --cached <文件>），凭据作废重发；忽略规则交集成负责人加进 .gitignore' };

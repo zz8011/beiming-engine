@@ -1,0 +1,19 @@
+[package]
+name = "beiming-raea-app-media"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea media|ffmpeg|ffprobe`: the agent's media work on beiming-raea-media (probe, stills, sheets, audio, loudness, motion, cuts, freezes, proxies, trims, concats), ffmpeg's command lines read as those verbs, and an HTML page's render and shots"
+
+[dependencies]
+beiming-raea-sys-frame = { path = "../../systems/frame" }
+beiming-raea-io-home = { path = "../../io/home" }
+beiming-raea-render = { path = "../../engine/render", default-features = false, features = ["native"] }
+# renders to files: RenderOpts, render, render_fed, render_file
+beiming-raea-runtime-encode = { path = "../../runtime/encode" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false }
+beiming-raea-page = { path = "../../engine/page" }
+serde_json = "1"
+# a model's lower levels of detail (lod.rs): the simplifier Bevy's meshlets use
+meshopt = "0.6.2"

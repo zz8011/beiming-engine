@@ -1,0 +1,56 @@
+[package]
+name = "beiming-raea-runtime-export"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition rendered to frames and files: React stepped frame by frame, its pages, 3D and sound made into one beiming-raea-render program; and its commits baked by frame"
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+dunce = "1"
+beiming-raea-runtime-view = { path = "../view" }
+beiming-raea-io-assets = { path = "../../io/assets" }
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-raea-runtime-page = { path = "../page" }
+beiming-raea-runtime-sound = { path = "../sound", default-features = false }
+beiming-raea-runtime-bake = { path = "../bake" }
+beiming-raea-render = { path = "../../engine/render", default-features = false, features = ["native", "raytracing"] }
+# a GPU that stopped drawing fails the render (gpu::said)
+beiming-raea-sys-frame = { path = "../../systems/frame" }
+# the draws a render takes of each frame (<Pathtracer samples>)
+beiming-raea-sys-rt = { path = "../../systems/rt" }
+# renders to files: RenderOpts, render, render_fed
+beiming-raea-runtime-encode = { path = "../encode" }
+beiming-raea-page = { path = "../../engine/page" }
+beiming-raea-sys-page = { path = "../../systems/page" }
+beiming-raea-sys-layers = { path = "../../systems/layers" }
+beiming-raea-gpu-device = { path = "../../gpu/device" }
+beiming-raea-io-net = { path = "../../io/net" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+# render -o OUT.mov --alpha: the transparent movie (docs/capcut.feature CC1)
+beiming-raea-io-alpha = { path = "../../io/alpha" }
+beiming-raea-core-program = { path = "../../core/program" }
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-runtime-scene = { path = "../scene" }
+beiming-raea-sys-contact = { path = "../../systems/contact" }
+# the staging checks a render runs at its end (docs/stage-guards.feature SG10-SG14)
+beiming-raea-sys-stage = { path = "../../systems/stage" }
+# the end checks as the frames come (SG4a)
+beiming-raea-runtime-endchecks = { path = "../endchecks" }
+# a render's findings, in one shape (docs/direction.feature DR3)
+beiming-raea-core-facts = { path = "../../core/facts" }
+beiming-raea-sys-light-meter = { path = "../../systems/light-meter" }
+# --clay: every standard surface grey (its clay switch)
+beiming-raea-runtime-scene3d = { path = "../scene3d" }
+# --review: the fixed cameras
+beiming-raea-core-review = { path = "../../core/review" }
+# render --review's tiles and sheets
+beiming-raea-runtime-review = { path = "../review" }
+beiming-raea-sys-mix = { path = "../../systems/mix" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+serde_json = "1"
+# the frames' pages written as assets, on workers
+beiming-raea-runtime-pagestore = { path = "../../runtime/pagestore" }
+wgpu = "=30.0.1"

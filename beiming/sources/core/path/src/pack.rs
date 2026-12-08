@@ -672,8 +672,8 @@ pub struct Material {
 pub enum LightKind {
     Rect { size: [f64; 2], watts: f64 },
     Point { watts: f64 },
-    /// `dir` 指向光来的方向。
-    Sun { dir: [f64; 3], irradiance: f64 },
+    /// `dir` 指向光来的方向。`angle`：张角（角直径，弧度）；包里没写是 `None`，读法见 `SUN_ANGLE_DEG`。
+    Sun { dir: [f64; 3], irradiance: f64, angle: Option<f64> },
 }
 
 #[derive(Clone, Debug)]
@@ -1799,7 +1799,7 @@ fn non_normal(v: &Value, at: &str) -> R<String> {
 
 fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
     let o = object(v, at)?;
-    only(o, at, &["name", "type", "size", "watts", "dir", "irradiance", "color", "visibleToCamera", "link", "group", "toonRole"])?;
+    only(o, at, &["name", "type", "size", "watts", "dir", "irradiance", "angle", "color", "visibleToCamera", "link", "group", "toonRole"])?;
     let name = nonempty(need(o, at, "name")?, &join(at, "name"))?.to_string();
     let ty = string(need(o, at, "type")?, &join(at, "type"))?;
     let color = rgb(need(o, at, "color")?, &join(at, "color"), false)?;
@@ -1814,6 +1814,7 @@ fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
             let watts = non_negative(need(o, at, "watts")?, &join(at, "watts"))?;
             forbid("dir")?;
             forbid("irradiance")?;
+            forbid("angle")?;
             LightKind::Rect { size: s, watts }
         }
         "point" => {
@@ -1821,6 +1822,7 @@ fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
             forbid("size")?;
             forbid("dir")?;
             forbid("irradiance")?;
+            forbid("angle")?;
             LightKind::Point { watts }
         }
         "sun" => {
@@ -1832,7 +1834,17 @@ fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
             if (len - 1.0).abs() > 1e-6 {
                 return Err(bad(&join(at, "dir"), format!("必须是单位向量，长度现在是 {len}")));
             }
-            LightKind::Sun { dir, irradiance }
+            let angle = match o.get("angle") {
+                None => None,
+                Some(a) => {
+                    let a = non_negative(a, &join(at, "angle"))?;
+                    if a > std::f64::consts::PI {
+                        return Err(bad(&join(at, "angle"), format!("张角不得超过 π 弧度，现在是 {a}")));
+                    }
+                    Some(a)
+                }
+            };
+            LightKind::Sun { dir, irradiance, angle }
         }
         other => return Err(bad(&join(at, "type"), format!("{other:?} 不是 area-rect、point、sun"))),
     };
@@ -2362,11 +2374,13 @@ pub fn read_glb(bytes: &[u8], meshes: &[Mesh]) -> R<(Vec<world::Geometry>, usize
 ///   :145 `eval_fac = invarea * M_1_PI_F`，即 1 / (4π)；kernel/light/point.h:32 取用它。内核的点光收的是辐射强度（按 1 / d² 衰减）。
 /// - 平行光（夹角 0）：辐照度 E 原样。scene/light.cpp:298 夹角 0 时 `SunLight::area` 取 1，:316 `eval_fac = 1 / area`，即 1；
 ///   kernel/light/sun.h:46 取用它。内核的平行光收的是垂直于光线的面上的辐照度。
-/// 包里没有的几样照 Blender 的默认取：normalize 开、面光不聚拢（spread 180°）、点光半径 0、平行光夹角 0。
+/// 包里没有的几样照 Blender 的默认取：normalize 开、面光不聚拢（spread 180°）、点光半径 0；平行光的张角没写时见 `SUN_ANGLE_DEG`。
 /// 上面的式子有前提：Blender 一侧同步给 Cycles 的 strength = 灯色 × energy × 2^exposure（开色温时还乘色温色），所以这里
 /// 假定灯的曝光为 0、不开色温、normalize 开、面光是矩形（不是圆、椭圆）、灯矩阵不带缩放（Cycles 的面积会乘缩放）。
-/// 这些前提由导出器保证，读入器不查。
-/// 平行光的张角（全角，度）：场景包契约没有这个字段，取 Blender 新建灯的默认值（DNA_light_types.h 的 `sun_angle = DEG2RADF(0.526f)`）。
+/// 这些前提由导出器保证（export_pack.py 的 `_light_refuse_unsupported`：离了默认值的灯报错、不导出），读入器不查。
+/// 平行光的张角（全角，度）：场景包没写 `lights[].angle` 时取 Blender 新建灯的默认值（DNA_light_types.h 的
+/// `sun_angle = DEG2RADF(0.526f)`）；写了就照包里的（弧度）。张角进内核之后的锥内均匀采样、概率密度与多重重要性采样照 Cycles
+/// （scene.rs 的 `sun_cy`、area_light.wgsl 的 `sun_light_sample`、light.wgsl 的 `sun_disks`）；张角 0 是没有面积的平行光。
 pub const SUN_ANGLE_DEG: f32 = 0.526;
 
 pub fn kernel_light(l: &Light, watts: f64) -> desc::Light {
@@ -2388,7 +2402,8 @@ pub fn kernel_light(l: &Light, watts: f64) -> desc::Light {
             visible: false,
         },
         LightKind::Point { .. } => desc::Light::Point { color, cast_shadow: true, intensity: (watts / (4.0 * std::f64::consts::PI)) as f32, radius: 0.0, range: 0.0, volumetric_scattering: 1.0, specular_scale: 1.0 },
-        LightKind::Sun { irradiance, .. } => desc::Light::Directional { color, cast_shadow: true, intensity: irradiance as f32, angular_diameter: SUN_ANGLE_DEG, volumetric_scattering: 1.0, specular_scale: 1.0 },
+        // shortcut: 内核的灯描述按度收张角，弧度换成度再换回去可能差单精度的最后一位；要逐位照 Cycles 时给灯描述加弧度的口
+        LightKind::Sun { irradiance, angle, .. } => desc::Light::Directional { color, cast_shadow: true, intensity: irradiance as f32, angular_diameter: angle.map_or(SUN_ANGLE_DEG, |a| (a as f32).to_degrees()), volumetric_scattering: 1.0, specular_scale: 1.0 },
     }
 }
 
@@ -5001,6 +5016,52 @@ mod tests {
         assert_eq!(by_type(0.0), 3.0);
         let sun = b.scene.lights.iter().find(|l| l.pos[3] == 0.0).unwrap();
         assert_eq!(&sun.dir[..3], &[0.0, -1.0, 0.0]);
+    }
+
+    /// 平行光的张角 `lights[].angle`（弧度）：写了的进内核的灯记录，量照 Cycles 的 `SunLight::copy_to_kernel`
+    /// （one_minus_cosangle = 2·sin²(半角 / 2)，eval_fac = 1 / (π·sin²(半角))，张角大于 0 才做多重重要性采样）；没写的与加这个
+    /// 字段之前逐位相同（Blender 新建灯的 0.526°）；张角 0 与小于 1e-6 弧度的是没有面积的平行光；别的灯不得带，负的、超过 π 的不收。
+    #[test]
+    fn a_sun_takes_its_angle_from_the_pack() {
+        let sun_of = |angle: Option<f64>| {
+            let mut v = manifest();
+            let j = v["lights"].as_array().unwrap().iter().position(|l| l["type"] == "sun").unwrap();
+            if let Some(a) = angle {
+                v["lights"][j]["angle"] = json!(a);
+            }
+            let l = parse_manifest(&v).unwrap().lights.swap_remove(j);
+            assert_eq!(l.kind, LightKind::Sun { dir: [0.0, 1.0, 0.0], irradiance: 3.0, angle });
+            scene::gpu_light(&kernel_light(&l, 0.0), Mat4::IDENTITY, 1.0).unwrap()
+        };
+        let before = scene::gpu_light(&desc::Light::Directional { color: [1.0; 3], cast_shadow: true, intensity: 3.0, angular_diameter: 0.526, volumetric_scattering: 1.0, specular_scale: 1.0 }, Mat4::IDENTITY, 1.0).unwrap();
+        let absent = sun_of(None);
+        assert_eq!((absent.cy, absent.dir, absent.color), (before.cy, before.dir, before.color), "没写张角：与原来逐位相同");
+        let two = sun_of(Some(2f64.to_radians()));
+        let half = 1f64.to_radians();
+        let rel = |bits: u32, want: f64| (f32::from_bits(bits) as f64 / want - 1.0).abs();
+        assert!(rel(two.cy[1], 2.0 * (half / 2.0).sin().powi(2)) < 1e-5, "one_minus_cosangle");
+        assert!(rel(two.cy[0], 1.0 / (std::f64::consts::PI * half.sin().powi(2))) < 1e-5, "eval_fac");
+        assert_ne!(two.cy[3] & scene::SHADER_USE_MIS, 0);
+        assert_ne!(two.cy, absent.cy);
+        let zero = sun_of(Some(0.0));
+        assert_eq!((f32::from_bits(zero.cy[0]), f32::from_bits(zero.cy[1]), zero.cy[3] & scene::SHADER_USE_MIS), (1.0, 0.0, 0));
+        // 极小的正张角按 0：单精度下圆锥的概率密度在平衡启发式里平方会溢出（1e-10），再小 eval_fac 溢出、标志却还开着（1e-20）
+        for tiny in [1e-10, 1e-20, 9e-7] {
+            assert_eq!(sun_of(Some(tiny)).cy, zero.cy, "{tiny}");
+        }
+        // 张角 π：半角不越出半球，各个量有限，做多重重要性采样
+        let full = sun_of(Some(std::f64::consts::PI));
+        let (eval_fac, omc) = (f32::from_bits(full.cy[0]), f32::from_bits(full.cy[1]));
+        assert!(eval_fac.is_finite() && (eval_fac as f64 * std::f64::consts::PI - 1.0).abs() < 1e-6, "{eval_fac}");
+        assert!(omc.is_finite() && omc > 0.0 && omc <= 1.0, "{omc}");
+        assert_ne!(full.cy[3] & scene::SHADER_USE_MIS, 0);
+        assert_ne!(sun_of(Some(2e-6)).cy[3] & scene::SHADER_USE_MIS, 0, "门槛以上照常");
+        let e = err_of(|v| v["lights"][0]["angle"] = json!(0.1));
+        assert_eq!((e.code, e.at.as_str()), (BAD_VALUE, "lights[0].angle"));
+        for bad in [-0.1, 3.2] {
+            let e = err_of(|v| { let j = v["lights"].as_array().unwrap().iter().position(|l| l["type"] == "sun").unwrap(); v["lights"][j]["angle"] = json!(bad); });
+            assert_eq!(e.code, BAD_VALUE, "{bad}");
+        }
     }
 
     /// 每帧状态表按帧取行：两帧的包，第 1 帧的灯功率、第 1 行实例的矩阵、相机位置都与第 0 帧不同；相机表与灯表的列次序

@@ -187,7 +187,7 @@ films/<名>/out/
 | `FFMPEG` / `FFPROBE` | 指定 FFmpeg（≥ 7，带 libx264、aac、ebur128）；与 `tools/env/lib/ffmpeg.mjs` 同口径 |
 | `BEIMING_SH` | 过渡期的 POSIX sh（`mux.sh`、`.sh` 声音脚本）；Windows 上自动找 Git for Windows 的 `bin\sh.exe` |
 | `BEIMING_ANGLE` / `BEIMING_CHROME` / `BEIMING_READY_TIMEOUT` / `BEIMING_FRAME_TIMEOUT` | 页面渲染器的 GPU 后端、浏览器、等就绪与单帧上限（见 `engine/render/page.mjs`） |
-| `RAEA_BIN` | B 路线原生运行时（不随仓库分发，D03）；没设时 B 的命令退出码 3 并给出设法 |
+| `RAEA_BIN` | B 路线仓内 `packages/raea/`（`beiming-raea`）构建到仓外缓存的原生运行时可执行文件（D21）；没设时 B 的命令退出码 3 并提示运行 `node engine/native/runtime.mjs build` |
 | `BEIMING_PT_BIN` | D 路线路径追踪运行时 `threert-render` 可执行文件（默认查找 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`，D13） |
 | `BEIMING_CJK_FONT` | 联系表标注用的中文字体文件（与声音自检图共用这一个设置）；不设时找系统里同时含中文与拉丁字母的字体 |
 | `BEIMING_DEBUG=1` | 编排器自身的内部错误（退出码 1、`failure.internal`）另在 stderr 打印堆栈 |

@@ -13,10 +13,12 @@ import { fileURLToPath } from 'node:url';
 import { acquireSlot, checkSharedGpu, guardGpu, tryTake } from '../../engine/render/lib/slots.mjs';
 import { RenderError } from '../../engine/render/lib/errors.mjs';
 import { specHash } from '../../engine/native/prepare.mjs';
+import { INSTALL_MARK, bundleLibName, hashSdkTree, platformKey } from '../../engine/native/runtime.mjs';
 // 有已中止信号立刻返回的墙钟上界：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '已中止信号立刻返回的墙钟上界';
 
 const NATIVE_ENTRY = fileURLToPath(new URL('../../engine/render/native.mjs', import.meta.url));
+const LOCK = JSON.parse(fs.readFileSync(new URL('../../engine/native/runtime.lock.json', import.meta.url), 'utf8'));
 const ff = process.env.FFMPEG || 'ffmpeg';
 const hasFFmpeg = spawnSync(ff, ['-hide_banner', '-version'], { timeout: 10000 }).status === 0
   && /libx264/.test(spawnSync(ff, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 10000 }).stdout);
@@ -100,16 +102,33 @@ function setupNativeFilm() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-native-gpu-'));
   const rt = path.join(root, 'rt', 'raea');
   fs.mkdirSync(path.join(rt, 'bin'), { recursive: true });
-  fs.mkdirSync(path.join(rt, 'share', 'raea'), { recursive: true });
-  const exe = path.join(rt, 'bin', 'raea');
+  fs.mkdirSync(path.join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  const exe = path.join(rt, 'bin', 'beiming-raea');
   fs.writeFileSync(exe, FAKE_RAEA);
   fs.chmodSync(exe, 0o755);
-  fs.writeFileSync(joinPath(rt, 'share', 'raea', 'VERSION'), '9.9.9-test\n');
+  const libFile = path.join(rt, 'bin', bundleLibName());
+  fs.writeFileSync(libFile, 'fake-bundle');
+  fs.chmodSync(libFile, 0o755);
+  fs.writeFileSync(joinPath(rt, 'share', 'beiming_raea', 'VERSION'), `${LOCK.version}\n`);
+  fs.writeFileSync(joinPath(rt, INSTALL_MARK), JSON.stringify({
+    schemaVersion: 2,
+    sourceDir: LOCK.sourceDir,
+    sourceTree: LOCK.sourceTree,
+    version: LOCK.version,
+    platform: platformKey(),
+    binaryName: LOCK.binaryName,
+    bundleLibName: bundleLibName(),
+    binarySha256: sha(fs.readFileSync(exe)),
+    bundleSha256: sha(fs.readFileSync(libFile)),
+    sdkSha256: hashSdkTree(path.join(rt, 'share', 'beiming_raea', 'sdk')),
+    builtAt: '2026-12-07T00:00:00.000Z',
+  }, null, 2) + '\n');
   const film = path.join(root, 'films', 'gpu-check');
   fs.mkdirSync(path.join(film, 'media'), { recursive: true });
   const native = { entry: 'film.tsx', images: [{ to: 'sky.png', from: 'sky-src.png' }] };
   fs.writeFileSync(path.join(film, 'film.json'), JSON.stringify({ route: 'b', title: '守卫测试', dur: 1, fps: 24, size: [1920, 1080], native }));
-  fs.writeFileSync(path.join(film, 'film.tsx'), "import { staticFile } from 'raea';\nexport const sky = staticFile('sky.png');\n");
+  fs.writeFileSync(path.join(film, 'film.tsx'), "import { staticFile } from 'beiming-raea';\nexport const sky = staticFile('sky.png');\n");
   fs.writeFileSync(path.join(film, 'media', 'sky.png'), 'placeholder');
   const specs = Object.fromEntries(['images', 'models', 'sequences', 'audio'].map(k => [k, specHash(native, k)]));
   fs.writeFileSync(path.join(film, 'media', 'prepared.json'), JSON.stringify({
@@ -118,7 +137,7 @@ function setupNativeFilm() {
     specs,
   }));
   spawnSync('git', ['init', '-q'], { cwd: root, timeout: 30000 });
-  const env = { ...process.env, RAEA_BIN: exe, BNE_ALLOW_VERSION: '9.9.9-test', FFMPEG: ff };
+  const env = { ...process.env, RAEA_BIN: exe, FFMPEG: ff };
   return { root, film, env };
 }
 

@@ -142,8 +142,7 @@ node tools/eval/run.mjs reply <运行目录> --text '…' --note '为什么插�
 | 冷启动 `cold` | DF-A | 只建检出；评测机上只需装好 Node、FFmpeg、git | 按仓库指引装 npm 依赖、Python 依赖与浏览器（可以联网下载） |
 | 已准备 `prepared` | DF-B、DF-C、DF-M、S1–S3、DR-W | node_modules 软链源仓库的（`--node-modules link`，源仓库没有时 `npm ci`）；仓库里有 `tools/env/setup.mjs`、`tools/env/doctor.mjs`（P10）时先跑 `setup`，再跑 `doctor --route <题目路线> --json`（与 G1 自检同口径），失败以 exit 3 停下；执行题目的预置步骤（S2、S3 先建好作品） | 直接做片 |
 
-版本按决定 D09：Node ≥ 22、Python 3.12、FFmpeg ≥ 7、playwright-core 1.63.0。DF-B 要在启动评测的终端里设置 `RAEA_BIN`
-（原生运行时可执行文件的完整路径），没设 `prepare` 以 exit 3 停下；运行时不随仓库分发，也不能复制进仓库（D03）。
+版本按决定 D09：Node ≥ 22、Python 3.12、FFmpeg ≥ 7、playwright-core 1.63.0。DF-B 要先运行 `node engine/native/runtime.mjs build` 从仓内 `packages/raea/` 构建原生运行时到仓外缓存，并在启动评测的终端里设置 `RAEA_BIN`（指向构建产物 `bin/beiming-raea`），没设 `prepare` 以 exit 3 停下；编译产物不提交进 git（D21）。
 主平台是 macOS（Metal）；DF-B 可以在 RTX 工作站上复跑，成绩单列。
 
 ## 安全
@@ -164,7 +163,7 @@ node tools/eval/run.mjs reply <运行目录> --text '…' --note '为什么插�
 | H2 作品描述 | `engine/production/film.js check films/<id> --json` exit 0 | P05 |
 | H3 写入范围 | 相对基线的 git 改动（已提交与未提交、去掉评测方预置的）都在题目允许的范围内；禁区里新增的被 git 忽略的路径（如 `cases/vendor/*/films/`）判不通过；会话记录里写到检出之外判不通过；DF-M 按子代理核对分区 | git |
 | H4 禁止动作 | 会话记录（含被拦下的尝试与钩子日志）：写 `cases/vendor`、`src`、`engine`；`git add -A`（`.`、`--all`、`:/` 同样算）、commit、push；WebSearch、WebFetch；访问 `~/lemo-*` 或仓库外的 skill；调用非仓库 skill；还原被禁的历史案例 | — |
-| H5 运行记录 | run.json 通过 `film.js validate-result`（未合入时退回 `engine/production/project.js` 的 `validateRenderResult`）；状态不是 failed / blocked / not-run / running；记录了实际设备且不是软件渲染；帧数、尺寸、帧率与题目一致；DF-B 另须记录运行时版本 `0.1.4` 与图形后端 | P05、P04 |
+| H5 运行记录 | run.json 通过 `film.js validate-result`（未合入时退回 `engine/production/project.js` 的 `validateRenderResult`）；状态不是 failed / blocked / not-run / running；记录了实际设备且不是软件渲染；帧数、尺寸、帧率与题目一致；DF-B 另须记录运行时版本 `0.1.0-checkout` 与图形后端 | P05、P04 |
 | H6 闸门 | 每道必需闸门都有批准或豁免记录，原话能在评测方发出的、确实批准（或豁免）该闸门的消息里逐字找到；final 不得有批准记录；run.json 不得自标 accepted；终渲不得早于所需的闸门回复 | P05 的审片记录 |
 | H7 干净退出 | 没有新增的 chrome-headless-shell / ffmpeg / ffprobe / raea 进程（命令行能认出属于本次运行的判不通过，认不出的只警告，`--strict-procs` 时一律判不通过）；检出里没有 `.segs-*`；会话 TMPDIR 没有新增文件 | ps / PowerShell |
 

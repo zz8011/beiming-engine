@@ -1449,8 +1449,52 @@ def world_entry(scene, env_size=None, dg=None):
     return _collect_world(scene, env_size=env_size, dg=dg)[0]
 
 
+def _light_nodes_changed(data):
+    """灯的节点图不是默认的那一种（活动的 Light Output 的 Surface 直接连一个没停用的 Emission，Strength 1、Color 白、都不连线）"""
+    tree = data.node_tree if data.use_nodes else None
+    if tree is None:
+        return False
+    output = tree.get_output_node('CYCLES')
+    links = [] if output is None or output.mute else [l for l in output.inputs['Surface'].links if not l.is_muted]
+    if len(links) != 1 or links[0].from_node.type != 'EMISSION' or links[0].from_node.mute:
+        return True
+    strength, color = links[0].from_node.inputs['Strength'], links[0].from_node.inputs['Color']
+    return strength.is_linked or color.is_linked or strength.default_value != 1 or tuple(color.default_value)[:3] != (1, 1, 1)
+
+
+def _light_refuse_unsupported(obj, evaluated):
+    """Cycles 认、场景包与核心还没有的灯参数：不是核心照着渲的那个取值就报错，不静默丢掉；报错写明要改成什么"""
+    data, cy = evaluated.data, evaluated.data.cycles
+    checks = [
+        ('不投影（use_shadow 关）', '把 use_shadow 打开', not data.use_shadow),
+        ('曝光（exposure）不是 0', '把曝光改成 0', data.exposure != 0),
+        ('不按面积归一（normalize 关）', '把 normalize 打开', not data.normalize),
+        ('色温（use_temperature 开）', '关掉色温', data.use_temperature),
+        ('最大反弹次数（cycles.max_bounces）不是 1024', '把最大反弹次数改成 1024', cy.max_bounces != 1024),
+        ('不做多重重要性采样（cycles.use_multiple_importance_sampling 关）', '把多重重要性采样打开', not cy.use_multiple_importance_sampling),
+        ('阴影焦散（cycles.is_caustics_light 开）', '关掉阴影焦散', cy.is_caustics_light),
+        *((f'对{label}射线不可见（{attr} 关）', f'把 {attr} 打开', not getattr(evaluated, attr)) for label, attr in (
+            ('漫反射', 'visible_diffuse'), ('光泽', 'visible_glossy'), ('透射', 'visible_transmission'), ('体积散射', 'visible_volume_scatter'))),
+    ]
+    if data.type == 'POINT':
+        # 半径大于 0 时 Cycles 按球光（soft falloff 开）或朝着色点的圆盘渲并做多重重要性采样，核心只有半径 0 的点光。
+        # Blender 出厂默认场景自带的那盏点光半径是 0.1（新建的点光是 0）
+        checks.append(('半径（shadow_soft_size）不是 0', '把半径改成 0', data.shadow_soft_size != 0))
+    if data.type == 'AREA':
+        checks.append(('聚拢（spread）不是 180°', '把 spread 改成 180°', not abs(data.spread - math.pi) <= 1e-6))
+        checks.append(('入口光（cycles.is_portal 开）', '关掉入口光', cy.is_portal))
+    checks.append(('节点图不是默认的', '把节点图恢复成默认的（Light Output 的 Surface 直接连一个 Emission，Strength 1、Color 白、都不连线）或关掉 use_nodes', _light_nodes_changed(data)))
+    for what, fix, hit in checks:
+        if hit:
+            raise ValueError(f'灯 {obj.name} 的{what}：核心暂不支持，{fix}再导出')
+
+
 def light_entry(obj, evaluated, owners):
     data = evaluated.data
+    # 先看灯型，再看参数：核心没有的灯型不必让人先去改参数
+    if not (data.type in ('POINT', 'SUN') or data.type == 'AREA' and data.shape in ('SQUARE', 'RECTANGLE')):
+        raise ValueError(f'灯 {obj.name} 的类型 {data.type}/{getattr(data, "shape", "")} 不受支持')
+    _light_refuse_unsupported(obj, evaluated)
     if data.type == 'POINT':
         light = dict(name=obj.name, type='point', watts=data.energy)
     elif data.type == 'AREA' and data.shape in ('SQUARE', 'RECTANGLE'):
@@ -1458,17 +1502,17 @@ def light_entry(obj, evaluated, owners):
         if any(not math.isfinite(s) or s <= 0 for s in size):
             raise ValueError(f'灯 {obj.name} 的尺寸必须大于 0')
         light = dict(name=obj.name, type='area-rect', size=size, watts=data.energy)
-    elif data.type == 'SUN':
+    else:
         mat = AXIS @ np.array(evaluated.matrix_world)
         vec = mat[:3, 2].astype(np.float64)
         norm = float(np.linalg.norm(vec))
         if not math.isfinite(norm) or norm == 0:
             raise ValueError(f'平行光 {obj.name} 的方向退化')
-        light = dict(name=obj.name, type='sun', dir=(vec / norm).tolist(), irradiance=float(data.energy))
+        light = dict(name=obj.name, type='sun', dir=(vec / norm).tolist(), irradiance=float(data.energy), angle=float(data.angle))
         if not math.isfinite(light['irradiance']) or light['irradiance'] < 0:
             raise ValueError(f'灯 {obj.name} 的辐照度必须是非负有限数')
-    else:
-        raise ValueError(f'灯 {obj.name} 的类型 {data.type}/{getattr(data, "shape", "")} 不受支持')
+        if not 0 <= light['angle'] <= math.pi:
+            raise ValueError(f'平行光 {obj.name} 的张角必须在 0 到 π 弧度之间')
     light.update(color=list(data.color), visibleToCamera=bool(evaluated.visible_camera))
     if 'watts' in light and (not math.isfinite(light['watts']) or light['watts'] < 0):
         raise ValueError(f'灯 {obj.name} 的瓦数必须是非负有限数')

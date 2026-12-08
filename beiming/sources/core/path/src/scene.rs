@@ -1152,10 +1152,13 @@ pub fn gpu_light_shown(l: &Light, m: Mat4, power: f32, shown: bool) -> Option<Gp
 
 /// 平行光记录的 `cy`：照 Cycles 的 scene/light.cpp `SunLight::copy_to_kernel`（:296-321，单精度照原式）。`angle` 是张角全角（弧度）：
 /// 半角 > 0 时做多重重要性采样，eval_fac = 1 / (π·sin²(半角))（`SunLight::area`），否则 1。
-fn sun_cy(angle: f32) -> [u32; 4] {
-    let half_angle = angle / 2.0;
+/// 张角小于 `SUN_ANGLE_MIN` 的按 0（没有面积的平行光，不做多重重要性采样）：单精度下圆锥的概率密度约 1e20 时平衡启发式里的平方
+/// 溢出成 +Inf 再算成 NaN，再小 eval_fac 溢出、one_minus_cosangle 下溢成 0。半角不超过 π/2（张角 π 经度与弧度换算可能多出 1 个末位）。
+pub(crate) const SUN_ANGLE_MIN: f32 = 1e-6;
+pub(crate) fn sun_cy(angle: f32) -> [u32; 4] {
+    let half_angle = if angle < SUN_ANGLE_MIN { 0.0 } else { (angle / 2.0).min(std::f32::consts::FRAC_PI_2) };
     let one_minus_cosangle = 2.0 * (0.5 * half_angle).sin().powi(2);
-    let eval_fac = if angle > 0.0 { 1.0 / (std::f32::consts::PI * (angle * 0.5).sin().powi(2)) } else { 1.0 };
+    let eval_fac = if half_angle > 0.0 { 1.0 / (std::f32::consts::PI * half_angle.sin().powi(2)) } else { 1.0 };
     let mut cy = GpuLight::cy_default(half_angle > 0.0);
     cy[0] = eval_fac.to_bits();
     cy[1] = one_minus_cosangle.to_bits();

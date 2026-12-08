@@ -1,0 +1,13 @@
+[package]
+name = "beiming-raea-runtime-look"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A 3D composition's look as beiming-raea-render row columns: the camera, its lens and motion blur, the frame's grade, paint and outline, a part's surface"
+
+[dependencies]
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-core-program = { path = "../../core/program" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"

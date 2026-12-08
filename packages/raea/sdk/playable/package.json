@@ -1,0 +1,27 @@
+{
+  "name": "@beiming-raea/playable",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-raea games as playable ads: the install call and end card authors use (beiming-raea/playable), and the browser host a playable export runs the game in (a fixed-step clock, touch input, the 3D drawn by three.js), docs/playables.feature.",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host/main.tsx"
+  },
+  "//": "React is the SDK's own copy (sdk/beiming-raea), linked, so a game and the host share one React",
+  "dependencies": {
+    "react": "file:../beiming-raea/node_modules/react",
+    "react-dom": "file:../beiming-raea/node_modules/react-dom",
+    "scheduler": "file:../beiming-raea/node_modules/scheduler",
+    "three": "0.180.0",
+    "tone": "15.1.22"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3",
+    "@types/react-dom": "19.2.0",
+    "@types/three": "0.180.0",
+    "playwright-core": "1.64.1"
+  }
+}

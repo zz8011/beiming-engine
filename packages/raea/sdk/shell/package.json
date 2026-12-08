@@ -1,0 +1,13 @@
+{
+  "name": "@beiming-raea/shell",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "description": "The agent's shell: just-bash (Apache-2.0) on beiming-raea's V8, with a beiming-raea filesystem and beiming-raea's commands as native calls",
+  "type": "module",
+  "dependencies": {
+    "just-bash": "3.6.0"
+  },
+  "overrides": {
+    "undici": "7.30.1"
+  }
+}

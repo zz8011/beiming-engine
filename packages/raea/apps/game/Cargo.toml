@@ -1,0 +1,37 @@
+[package]
+name = "beiming-raea-app-game"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "An exported game: `beiming-raea export-game` packages it, and `beiming-raea-game` (its player) plays it"
+
+# the exported game's player (sdk/react/docs/game-export.md): built only when asked for, with beiming-raea-runtime-react's defaults off
+#   cargo build --profile game -p beiming-raea-app-game --bin beiming-raea-game --features player
+[[bin]]
+name = "beiming-raea-game"
+path = "src/bin/beiming-raea-game.rs"
+required-features = ["player"]
+
+[features]
+player = []
+# app screens (`<Screen app>`) in the player too (export-game checks the player it ships has them)
+surfaces = ["beiming-raea-runtime-react/surfaces"]
+
+[dependencies]
+dunce = "1"
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-raea-runtime-page = { path = "../../runtime/page" }
+beiming-raea-runtime-export = { path = "../../runtime/export" }
+beiming-raea-runtime-live = { path = "../../runtime/live" }
+# its switches (env_on)
+beiming-raea-io-home = { path = "../../io/home" }
+serde_json = "1"
+winit = "=0.30.13"
+beiming-raea-gpu-device = { path = "../../gpu/device" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false }
+beiming-raea-io-net = { path = "../../io/net" }
+regex = "1"
+base64 = "0.22"
+# a packaged file's name from its source path (xxHash3)
+twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }

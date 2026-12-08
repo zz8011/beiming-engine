@@ -261,6 +261,7 @@
           "watts": { "type": "number", "minimum": 0 },
           "dir": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
           "irradiance": { "type": "number", "minimum": 0 },
+          "angle": { "type": "number", "minimum": 0, "maximum": 3.141592653589793 },
           "color": { "$ref": "#/$defs/rgb" },
           "visibleToCamera": { "type": "boolean" },
           "link": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
@@ -276,7 +277,7 @@
           {
             "if": { "properties": { "type": { "const": "sun" } } },
             "then": { "required": ["dir", "irradiance"], "not": { "required": ["watts"] } },
-            "else": { "required": ["watts"], "allOf": [{ "not": { "required": ["dir"] } }, { "not": { "required": ["irradiance"] } }] }
+            "else": { "required": ["watts"], "allOf": [{ "not": { "required": ["dir"] } }, { "not": { "required": ["irradiance"] } }, { "not": { "required": ["angle"] } }] }
           },
           {
             "description": "不写 group 时组名就是灯名，灯名必须符合分灯组名的写法。",

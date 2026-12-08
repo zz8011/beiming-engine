@@ -1,0 +1,13 @@
+[package]
+name = "beiming-raea-sys-motionfaults"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A clip's faults that only show in motion (docs/notice.feature NT10, NT11): knees buckling while the foot stands, feet skating, joints past their range, fingers twisted or bent back, jolts, and fingers through what the hand holds"
+
+[dependencies]
+beiming-raea-core-ease = { path = "../../core/ease" }
+beiming-raea-sys-body = { path = "../body" }
+glam = "0.33"
+serde_json = "1"

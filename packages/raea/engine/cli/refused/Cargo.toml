@@ -1,0 +1,11 @@
+[package]
+name = "beiming-raea-cli-refused"
+version = "0.1.0"
+edition = "2024"
+description = "What a refused beiming-raea render changed since the last refusal of the same file, so a fix that strays is seen"
+license = "FSL-1.1-ALv2"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-home = { path = "../../../io/home" }
+serde_json = "1"

@@ -8,7 +8,7 @@
 //   两种都给  会把回调交给 page.evaluate 在页面里执行的 Node 脚本：engine/render、engine/native/bridge、tools/site-qa.mjs、tools/rtx、tools/offscreen/compare.mjs、tests/offscreen/glsl-reference.mjs、
 //             site/dev、examples/raea/tools、作品目录里的 tools/*.mjs、beiming/host/page、core/backends/page，以及在测试里搭页面的 *.test.*
 //   forma 包  packages/forma/ 下的 .mjs 按 Node 端检查；lib/index.mjs 另认 Deno、Bun（它自己判断运行时）；lib/edge.mjs 给边缘与浏览器用，只给浏览器端全局
-// 不检查：cases/（第三方快照与历史归档，只读）、各类产物目录、测试夹具（里面有故意写坏的文件）、TypeScript（.ts / .tsx 由 B 路线的原生运行时自己校验）。
+// 不检查：cases/（第三方快照与历史归档，只读）、packages/raea/（仓内源码运行时子树，走自身工具链，见 2026-12-07 决定 D21）、各类产物目录、测试夹具（里面有故意写坏的文件）、TypeScript（.ts / .tsx 由 B 路线的原生运行时自己校验）。
 import js from '@eslint/js';
 import globals from 'globals';
 
@@ -35,7 +35,7 @@ const DRIVES_BROWSER = [
 export default [
   {
     ignores: [
-      'cases/**', 'out/**', 'films/*/out/**', '_site/**', '_previews/**', '.venv/**', 'node_modules/**',
+      'cases/**', 'packages/raea/**', 'out/**', 'films/*/out/**', '_site/**', '_previews/**', '.venv/**', 'node_modules/**',
       'examples/raea/media/**', 'examples/raea/delivery/**', '**/*.min.js', '**/fixtures/**', '**/__fixtures__/**',
     ],
   },

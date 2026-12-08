@@ -1,0 +1,4 @@
+- 考题 900-1（同框混合三渲二角色与写实物体）除了「核心接管写实」这一条前提，其余都能真正判分了：宿主判分 `beiming/bench/hybrid.mjs` 照成片和做题方留下的场景包量七条谓词与 `hybrid.mutual-shadow-reflection`、`hybrid.color-bleed-occlusion` 两项指标，三种假混合（分层硬叠、按深度合成、单向）必须判不过；`runner.mjs` 的默认判分遇到这两项指标时交给它。题目仍是预期失败，对作品画面无影响。
+- 核心帧源能答穿插查询（`intersect`，口径同 Blender 帧源），谓词 `no_intersect` 在核心镜头上也能判；核心帧源给 `roles` 点名的实体算可见比例（`visible`）；新增 `derivePack`（只画部分实体的派生包）和 `serveRenderer`（常驻渲染程序，帧源之外直接发作业）；能力声明的 `ext` 登记 `core.pathtrace-hybrid`。
+- 900-1 的标准答案 `beiming/bench/solutions/level-5/900-1.mjs` 用常驻的渲染程序逐帧渲（不再一帧起一个进程），可照 runner 强制实跑并录参考夹具 `beiming/bench/refs/level-5/900-1.json`；`exam.mjs` 在题目转正以后照夹具离线重判。
+- 套卷：不再预期失败的五级题单列在 `level5Questions`，不并进公开题，全卷二到四不会因此报错；考题测试里预期失败题的计数改成从题库里数。新增测试守住题目 `needs` 都落得到一张卡或帧源能力声明（没落地的欠账只减不增）。

@@ -71,7 +71,7 @@ node examples/raea/tools/export-kun-validate.mjs examples/raea/media/ferry.glb -
 
 ### 4.1 本任务目录和运行包预检
 
-用已有访问方式进入 `shared5090`，再打开 Windows PowerShell。`shared5090` 是执行目标名称，不是仓库附带的调度服务。以下假设已经进入本任务自己的检出目录，且 `RAEA_BIN` 指向完整发行包中的 `bin/raea.exe`；不改其他任务的路径、环境或安装包。
+用已有访问方式进入 `shared5090`，再打开 Windows PowerShell。`shared5090` 是执行目标名称，不是仓库附带的调度服务。以下假设已经进入本任务自己的检出目录，且 `RAEA_BIN` 指向由 `node engine/native/runtime.mjs build` 构建到仓外缓存的 `bin/beiming-raea.exe`；不改其他任务的路径、环境或缓存目录。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -83,11 +83,11 @@ New-Item -ItemType Directory -Path $qa | Out-Null
 git rev-parse HEAD | Set-Content -Encoding utf8 (Join-Path $qa 'source.txt')
 git status --short | Set-Content -Encoding utf8 (Join-Path $qa 'working-tree.txt')
 
-if (-not $env:RAEA_BIN) { throw '先设置 RAEA_BIN 为发行包内的完整可执行文件路径' }
+if (-not $env:RAEA_BIN) { throw '先运行 node engine/native/runtime.mjs build 并设置 RAEA_BIN 为构建出的可执行文件完整路径' }
 $raeaExe = (Resolve-Path $env:RAEA_BIN).Path
-$versionFile = Join-Path (Split-Path $raeaExe -Parent) '../share/raea/VERSION'
+$versionFile = Join-Path (Split-Path $raeaExe -Parent) '../share/beiming_raea/VERSION'
 $runtimeVersion = (Get-Content -Raw $versionFile).Trim()
-if ($runtimeVersion -ne '0.1.0-canary.2') { throw '运行包版本不匹配，停止本轮比较' }
+if ($runtimeVersion -ne '0.1.0-checkout') { throw '运行时版本不匹配，停止本轮比较' }
 $runtimeVersion | Set-Content -Encoding utf8 (Join-Path $qa 'runtime-version.txt')
 Get-FileHash -Algorithm SHA256 $raeaExe | Select-Object Hash |
     ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $qa 'runtime-binary-hash.json')
@@ -102,7 +102,7 @@ npm run b:preflight -- examples/raea
 if ($LASTEXITCODE -ne 0) { throw '原生例片预检失败' }
 ```
 
-另保存 Node、FFmpeg/ffprobe 的版本输出、Windows 版本、驱动版本、发行包压缩包 SHA256，以及包内 `share/raea` 文件树的相对路径和哈希。`VERSION` 只是包的版本声明，不能证明可执行文件和 SDK 未被替换；本地源码固定提交也不能独自证明某个二进制由该提交构建。`raea --version` 在 canary.2 不存在，不能用其失败判断安装损坏。
+另保存 Node、FFmpeg/ffprobe 的版本输出、Windows 版本、驱动版本、`node engine/native/runtime.mjs status --json` 输出（含 `sourceTree` 与 `.beiming-runtime.json` 校验）以及安装目录下的 `share/beiming_raea/VERSION`。`VERSION` 只是版本声明，预检会同时核对 `engine/native/runtime.lock.json` 的 `packages/raea` git 树哈希与可执行文件及动态库 SHA256。
 
 `prepared.json` 当前只覆盖六张底板、两个 GLB 和 `mix.wav`，还应为本次 TSX、着色器/字体、资产导出源文件、配置和锁文件保存 SHA256。以下命令在仓库根重新校验既有资产清单，无需渲染：
 
@@ -340,7 +340,7 @@ if ($LASTEXITCODE -ne 0) { throw '切点抽帧失败' }
 | 症状 | 先查证据/可能来源 | 处置与复验 |
 |---|---|---|
 | 预检通过但输入变了 | `render.mjs` 仅 `access()`；比较 `prepared.json` 与当前文件哈希 | 在自己的目录重新准备，保存新旧哈希；不能继续套用旧报告 |
-| 包版本/SDK 不匹配 | `share/raea/VERSION`、二进制/包哈希、SDK 树 | 恢复完整固定包；升级另立验证记录，不修改他人公共包 |
+| 运行时源码树 / 二进制不匹配 | `engine/native/runtime.lock.json`、`.beiming-runtime.json`、`share/beiming_raea/VERSION` 与二进制哈希 | 运行 `node engine/native/runtime.mjs build` 重建到仓外缓存并重设 `RAEA_BIN`，不修改他人缓存目录 |
 | Vulkan 但很慢/没用 5090 | adapter、浏览器 renderer、SwiftShader/lavapipe、进程与显存 | 核对本任务环境和设备；Three 软件回退仅警告，验收需主动判失败 |
 | 极快完成、性能异常好 | stdout 的 `from the export cache`；是否保存当次统计 | 用 `RAEA_EXPORT_CACHE=0` 新跑；缓存命中不计渲染吞吐 |
 | 帧数正常但物体/后期缺失 | stderr 的 shader、纹理、字体、3D 错误；[bevy_fed_gpu][raea-bevy-frame]可记录错误后继续取纹理 | 隔离单帧与最小材质/模型；修复后重看全片，不只看退出码 |

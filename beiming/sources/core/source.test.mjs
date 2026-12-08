@@ -170,7 +170,8 @@ test('两块错开的板经帧源接口出一帧：元数据过每帧元数据�
     ],
     queries: [
       { kind: 'bbox3d', status: 'ok', total: 1, returned: q.items.length },
-      { kind: 'intersect', status: 'error', code: await codeOf(s.query(0, { kind: 'intersect', of: ['front'], against: ['back'] })) },
+      { kind: 'intersect', status: 'ok', total: 0, returned: (await s.query(0, { kind: 'intersect', of: ['front'], against: ['back'] })).items.length },
+      { kind: 'contact', status: 'error', code: await codeOf(s.query(0, { kind: 'contact', of: ['front'], against: ['back'] })) },
     ],
     badArgs: [
       { call: 'render', arg: 'f', status: 'error', code: await codeOf(s.render(1, {}, ['color'])) },
@@ -182,6 +183,67 @@ test('两块错开的板经帧源接口出一帧：元数据过每帧元数据�
   assert.deepEqual([rec.renders[2].status, rec.renders[2].layers], ['ok', ['color', 'motion']]);
   assert.equal(rec.renders[4].code, 'usage.bad-argument');
   ok(validate(rec));
+  await s.close();
+});
+
+/** 两个 0.8 m 见方的闭合方块（八个顶点共用，十二个三角形朝外）：第 0 帧右边的方块往左后穿进左边的 0.2 m，第 1 帧挪开；相机在正前方 4 m */
+function cubesPack() {
+  const h = 0.4, at = [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]];
+  const cube = (name) => ({
+    name, positions: at.flat(), normals: at.flatMap((p) => p.map((v) => v / Math.hypot(...p))),
+    indices: [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3],
+  });
+  const meshes = [cube('left'), cube('right')];
+  const right = [translate(0.3, 0, 0.3), translate(0.9, 0, 0.3)];
+  return {
+    manifest: {
+      format: 'scene-pack/0.1', id: 'pack:test-cubes@1', units: { meter: 1, up: 'Y', hand: 'right' },
+      geometry: { file: 'geometry.glb', meshes: meshes.map((m) => ({ name: m.name, tris: 12, attrs: ['position', 'cornerNormal'] })) },
+      instances: { file: 'instances.u32', shape: [2, 4], names: ['left', 'right'], class: ['prop', 'prop'] },
+      materials: ['left', 'right'].map((name) => ({ name, closure: 'surface', params: { baseColor: [0.6, 0.6, 0.6], metallic: 0, roughness: 0.8 } })),
+      lights: [{ name: 'sun', type: 'sun', dir: [0.3, 0.8, 0.5].map((x) => x / Math.hypot(0.3, 0.8, 0.5)), irradiance: 3, color: [1, 1, 1], visibleToCamera: false }],
+      world: { color: [0.2, 0.2, 0.25], visibleToCamera: true },
+      camera: { type: 'persp', near: 0.05, far: 50 },
+      frames: {
+        count: 2,
+        instances: { file: 'frames/instances.f32', shape: [2, 2, 16], fields: ['mat16'] },
+        camera: { file: 'frames/camera.f32', shape: [2, 17], fields: ['mat16', 'fovY'] },
+        lights: { file: 'frames/lights.f32', shape: [2, 1, 16], fields: ['mat16'] },
+      },
+      source: { exporter: 'chassis/scenepack@0.1', blender: '5.2.3', sha256: '0'.repeat(64) },
+    },
+    meshes,
+    rows: [[0, 0, 1, 0], [1, 1, 2, 0]],
+    tables: { instances: right.flatMap((r) => [...translate(-0.3, 0, 0), ...r]), camera: [0, 1].flatMap(() => [...translate(0, 0, 4), 0.6]), lights: [...IDENTITY, ...IDENTITY] },
+  };
+}
+
+test('穿插查询照场景包的网格答：方块穿进去 0.2 m 报这一对，容差以内、挪开以后不报；有角色的实体在出了像素的帧上算可见比例（单独渲派生包），元数据过契约', async (t) => {
+  const bin = renderer(t);
+  if (!bin) return;
+  const dir = fresh('cubes');
+  writePack(dir, cubesPack());
+  const src = await startSource({ bin });
+  t.after(src.stop);
+  const env = envOf(), s = await src.open(inputOf(dir, [384, 216], { out: 2, roles: { hero: 'left', mustSee: ['right'] }, tiers: { draft: { samples: 4, scale: 1 } } }), env);
+  const r = await rendered(t, s, 0, {}, ['meta', 'color']);
+  if (!r) return;
+  ok(validate(r.meta));
+  const by = Object.fromEntries(r.meta.entities.map((e) => [e.name, e]));
+  assert.deepEqual([by.left.role, by.right.role], ['hero', 'mustSee']);
+  // 右边的方块在前、没被挡；左边的被它挡掉四分之一上下（透视算出来约 0.74；可见比例在四分之一分辨率 96×54 上数）
+  assert.equal(by.right.visible, 1);
+  assert.ok(by.left.visible > 0.6 && by.left.visible < 0.9, `左边方块的可见比例 ${by.left.visible}`);
+  const metaOnly = await s.render(0, {}, ['meta']);
+  ok(validate(metaOnly.meta));
+  assert.ok(metaOnly.meta.entities.every((e) => e.visible === null && e.role), '只要元数据的帧不算可见比例，角色照写');
+  const q = await s.query(0, { kind: 'intersect', of: ['left'], against: ['right'] });
+  ok(validate(q, 'source', 'query-result.schema.json'));
+  assert.deepEqual(q.items.map((i) => [i.a, i.b, i.unit]), [['left', 'right', 'm']]);
+  // 左边方块 x 的右界 0.1 与右边方块 x 的左界 −0.1 之间：两边表面的采样点离对方表面最远 0.2 m（GLB 里是单精度，差在 1e-6 以内）
+  assert.ok(Math.abs(q.items[0].value - 0.2) < 1e-6, `穿插深度 ${q.items[0].value}`);
+  assert.deepEqual((await s.query(0, { kind: 'intersect', of: ['left', 'right'], tol: 0.25 })).items, []);
+  assert.deepEqual((await s.query(1, { kind: 'intersect', of: ['left', 'right'] })).items, []);
   await s.close();
 });
 

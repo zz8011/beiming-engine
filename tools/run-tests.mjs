@@ -11,7 +11,7 @@
 // 发现规则（显式枚举，不用 node --test 的默认匹配：默认匹配会跑进 cases/ 下历史作品自带的 test.js）：
 //   文件：*.test.{mjs,js,cjs} 是 Node 测试，test_*.py 是 Python unittest。
 //   范围：git 跟踪的文件加上未跟踪、未被忽略的文件（不是 git 检出时遍历目录）。
-//   不发现：cases/、films/、packages/forma/ 目录（packages/forma 是并入的独立包，测试用包自己的命令跑；packages/audio 归 packages 域）；任何一级名为 fixtures、__fixtures__、node_modules、out、__pycache__ 或以点开头的目录。
+//   不发现：cases/、films/、packages/forma/、packages/raea/ 目录（packages/forma 与 packages/raea 是独立包，测试用包自己的命令跑；packages/audio 归 packages 域）；任何一级名为 fixtures、__fixtures__、node_modules、out、__pycache__ 或以点开头的目录。
 //   域：tests/<域>/… → <域>；engine/audio/… → audio（与 audio/、tests/audio/ 同属声音链路）；beiming/api/… → beiming-api；beiming/bench/… → beiming-bench；其余按第一级目录
 //       （engine、lab、audio、tools…），根目录下的文件 → root。同名的 tests/<域>/ 与同名目录里的测试合成一个域。
 // 每个域的 Node 测试由一个 `node --test` 进程运行，Python 测试默认由一个解释器进程运行（加 `--parallel` 或 `--py-workers <n>` 时，
@@ -390,7 +390,7 @@ export function probeCapability(name, ctx) {
 
 const SKIP_DIRS = new Set(['fixtures', '__fixtures__', 'node_modules', 'out', '__pycache__']);
 const SKIP_TOP = new Set(['cases', 'films']);   // 历史归档与第三方快照、用户作品：不是仓库自己的测试
-const SKIP_PREFIXES = ['packages/forma/'];      // 并入的独立包（自带测试框架与跑法）：不归本测试器跑（packages/audio 归 packages 域）
+const SKIP_PREFIXES = ['packages/forma/', 'packages/raea/']; // 并入的独立包（自带测试框架与跑法）：不归本测试器跑（packages/audio 归 packages 域）
 const NODE_TEST = /\.test\.(mjs|js|cjs)$/, PY_TEST = /^test_.*\.py$/;
 const isTestName = name => NODE_TEST.test(name) || PY_TEST.test(name);
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

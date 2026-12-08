@@ -1,0 +1,7 @@
+# The app whose registry holds the box image (deploy/fly/box.sh image): it runs no machines of its own. Each box is an
+# app of its own (beiming-raea-box-2, ...) whose one Machine runs this image with its volume.
+app = "beiming-raea-box-image"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"

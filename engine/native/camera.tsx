@@ -10,8 +10,8 @@
 //     ease：'linear'（默认）| 'ss' | 'ss5' | 'ei' | 'eo' | 'eio'，见 engine/core/math.js
 //   插值公式 a + (b − a)·u 与 engine/core/math.js 的 lerp 相同。
 
-import { Camera3d } from 'raea/camera';
-import { Transform } from 'raea/transform';
+import { Camera3d } from 'beiming-raea/camera';
+import { Transform } from 'beiming-raea/transform';
 import { shotAt } from './view.js';
 
 export { shotAt };

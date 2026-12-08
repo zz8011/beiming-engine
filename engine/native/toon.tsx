@@ -14,10 +14,10 @@
 //                                 （覆盖时 GLB 的 baseColorTexture 与 COLOR_0 仍然生效；不要给带贴图的部位写 base_color）
 //                                 其余属性（animation / time / loop / position / rotation / scale / name）原样交给 Model
 
-import { Transform, Quat } from 'raea/transform';
-import { Mesh3d, Cuboid } from 'raea/mesh';
-import { ToonMaterial } from 'raea/pbr';
-import { Model } from 'raea/3d';
+import { Transform, Quat } from 'beiming-raea/transform';
+import { Mesh3d, Cuboid } from 'beiming-raea/mesh';
+import { ToonMaterial } from 'beiming-raea/pbr';
+import { Model } from 'beiming-raea/3d';
 
 export type Vec3 = number[];
 export type ToonProps = Record<string, unknown>;

@@ -1,0 +1,11 @@
+[package]
+name = "beiming-raea-sys-layout"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A frame's layout from its pictures and text, the framing coach, and a render's legibility, framing and motion measured on them"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
