@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { classifyCiPaths, isPureDocOrSitePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
+import { classifyCiPaths, isPureDocOrSitePath, isPureBackendNodePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
 import { GOLDEN_PIXEL_PATHS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
 import { discover, OPT_IN_DOMAINS } from '../../tools/run-tests.mjs';
 import { REPO } from './helpers.mjs';
@@ -193,17 +193,31 @@ test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、
   }
 });
 
-// 静态守卫：core/api/ 承载 FFmpeg 媒体链路（mux-codec / media-inspect / r3-regression 等），不得回到纯 Node 非渲染后端白名单，
-// 否则只改 core/api/ 的 PR 会跳过唯一带 FFmpeg 的 render (tests-rest)。改 core/api/ 一律 run_render=true 且 render 必含 tests-rest。
-test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 不得加回纯后端白名单，改它必须跑含 FFmpeg 的 render (tests-rest)', () => {
+// 静态守卫：core/api/ 承载 FFmpeg 媒体链路，core/jobs/ 被 core/api/ 与 render (tests-render-env) 域测试直接导入，
+// 二者均影响含 FFmpeg / 渲染的测试域，不得进入纯 Node 非渲染后端白名单。
+test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 与 core/jobs/ 不得加回纯后端白名单，改它们必须跑受影响的 render 分片', () => {
   assert.ok(!PURE_BACKEND_NODE_PREFIXES.includes('core/api/'), 'core/api/ 承载 FFmpeg 媒体链路，不得加回纯 Node 非渲染后端白名单');
-  const media = [...ORACLE.tracked].filter(f => f.startsWith('core/api/') && /\.(?:mjs|js|cjs)$/i.test(f));
-  assert.ok(media.length >= 5, `core/api/ 下被跟踪的代码文件只有 ${media.length} 个，守卫可能空转`);
-  for (const f of media) {
+  assert.ok(!PURE_BACKEND_NODE_PREFIXES.includes('core/jobs/'), 'core/jobs/ 影响含 FFmpeg / 渲染的测试域，不得加回纯 Node 非渲染后端白名单');
+  const apiFiles = [...ORACLE.tracked].filter(f => f.startsWith('core/api/') && /\.(?:mjs|js|cjs)$/i.test(f));
+  assert.ok(apiFiles.length >= 5, `core/api/ 下被跟踪的代码文件只有 ${apiFiles.length} 个，守卫可能空转`);
+  for (const f of apiFiles) {
     const r = classifyCiPaths([f], { gitNull: true });
     assert.equal(r.pure_backend_only, false, f);
     assert.equal(r.run_render, true, f);
     assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${f} 必须跑含 FFmpeg 的 render (tests-rest)`);
+  }
+  const jobsFiles = [...ORACLE.tracked].filter(f => f.startsWith('core/jobs/') && /\.(?:mjs|js|cjs)$/i.test(f));
+  assert.ok(jobsFiles.length >= 2, `core/jobs/ 下被跟踪的代码文件只有 ${jobsFiles.length} 个，守卫可能空转`);
+  const jobsNonTest = jobsFiles.filter(f => !DISCOVERED_TEST_RE.test(f));
+  assert.ok(jobsNonTest.length >= 2, `core/jobs/ 下被跟踪的非测试源码文件只有 ${jobsNonTest.length} 个，守卫可能空转`);
+  for (const f of jobsFiles) {
+    const r = classifyCiPaths([f], { gitNull: true });
+    assert.equal(r.pure_backend_only, false, f);
+    assert.equal(r.run_render, true, f);
+    assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${f} 必须跑含 FFmpeg 的 render (tests-rest)`);
+    if (!DISCOVERED_TEST_RE.test(f)) {
+      assert.ok(r.plan.render.some(l => l.part === 'tests-render-env'), `${f} 必须跑受影响的 render (tests-render-env)`);
+    }
   }
 });
 
@@ -300,7 +314,15 @@ function checkCase({ tainted, paths }) {
   }
   const live = [...hit].filter(f => DEFAULT.has(f));
   for (const [m, legs] of Object.entries(FILES)) {
-    if (m === 'render' && !run_render) continue;
+    if (m === 'render' && !run_render) {
+      for (const [leg, files] of legs) {
+        if (live.some(f => files.has(f))) {
+          STATS.missed++;
+          assert.fail(`${paths} 跳过 render，但 ${leg} 会跑受影响的渲染测试`);
+        }
+      }
+      continue;
+    }
     for (const [leg, files] of legs) if (live.some(f => files.has(f)) && !plan[m].some(l => l.part === leg)) { STATS.missed++; assert.fail(`${m}：${leg} 会跑受影响的测试，计划 ${partsOf(plan, m)} 却没有它`); }
     if (route.testOnly) {
       for (const l of plan[m]) {
@@ -323,4 +345,78 @@ test(`Property-Based Test 汇总：种子 ${SEED}，${CASES.length} 组`, () => 
   assert.deepEqual([STATS.cases, STATS.missed, STATS.downgraded], [CASES.length, 0, 0]);
   assert.ok(STATS.full >= 40 && STATS.routed >= 40 && STATS.testOnly >= 10, '生成的用例要同时覆盖到全量回退、分流与只改测试');
   console.log(`Property-Based Test：${STATS.cases} 组 / ${STATS.paths} 条路径（种子 ${SEED}）：分流 ${STATS.routed}（其中只改测试文件 ${STATS.testOnly}）、全量回退 ${STATS.full}；漏检 ${STATS.missed}，误降级 ${STATS.downgraded}；${CASES.length} 组全部执行`);
+});
+
+test('PURE_BACKEND_NODE_PREFIXES 静态反向引用守卫与 unit-node24 全覆盖不变量 (EXP-PR32-P2-1 / EXP-PR32-P2-2)', () => {
+  assert.ok(PURE_BACKEND_NODE_PREFIXES.length >= 2, `PURE_BACKEND_NODE_PREFIXES 至少保留 2 个白名单前缀，实际只有 ${PURE_BACKEND_NODE_PREFIXES.length} 个`);
+  const ciYml = fs.readFileSync(path.join(REPO, '.github/workflows/ci.yml'), 'utf8');
+  const lines = ciYml.split(/\r?\n/);
+  let inJobs = false, inUnitNode24 = false;
+  const jobLines = [];
+  for (const line of lines) {
+    if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
+    if (inJobs && /^\S/.test(line)) { inJobs = false; inUnitNode24 = false; }
+    if (!inJobs) continue;
+    const jobHeader = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (jobHeader) { inUnitNode24 = jobHeader[1] === 'unit-node24'; continue; }
+    if (inUnitNode24) jobLines.push(line);
+  }
+  assert.ok(jobLines.length > 0, '.github/workflows/ci.yml 缺少 unit-node24 作业定义');
+  const runBlocks = [];
+  for (let i = 0; i < jobLines.length; i++) {
+    const rm = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(jobLines[i]);
+    if (!rm) continue;
+    const indent = rm[1].length + (jobLines[i].trimStart().startsWith('-') ? 2 : 0);
+    if (!/^[|>][-+]?\s*$/.test(rm[2])) { runBlocks.push(rm[2]); continue; }
+    const body = [];
+    for (let j = i + 1; j < jobLines.length && (jobLines[j].trim() === '' || jobLines[j].search(/\S/) > indent); j++) {
+      body.push(jobLines[j]);
+    }
+    runBlocks.push(body.join('\n'));
+  }
+  const testRuns = runBlocks
+    .map(b => b.replace(/(^|\n)\s*#[^\n]*/g, '$1'))
+    .filter(b => /\bnode\s+tools\/run-tests\.mjs\b/.test(b));
+  assert.equal(testRuns.length, 1, `unit-node24 应恰好有一个 node tools/run-tests.mjs 步骤，实际命中 ${testRuns.length} 个`);
+  const onlyMatch = /\bnode\s+tools\/run-tests\.mjs[\s\S]*?--only\s+([A-Za-z0-9_,-]+)/.exec(testRuns[0]);
+  assert.ok(onlyMatch, 'unit-node24 的 node tools/run-tests.mjs 命令缺少 --only <domains> 参数');
+  const unitNode24Domains = new Set(onlyMatch[1].split(',').map(s => s.trim()).filter(Boolean));
+  assert.ok(unitNode24Domains.size >= 8, `unit-node24 --only 域数量异常偏小：${unitNode24Domains.size}`);
+
+  const RENDER_FILES = new Set(FILES.render.flatMap(([, set]) => [...set]));
+  assert.ok(RENDER_FILES.size > 0, 'FILES.render 不得为空');
+
+  let checkedFiles = 0;
+  const allAffected = new Set();
+  let renderMissed = 0;
+  for (const pre of PURE_BACKEND_NODE_PREFIXES) {
+    const files = [...ORACLE.tracked].filter(f => f.startsWith(pre) && isPureBackendNodePath(f, { gitNull: true }));
+    assert.ok(files.length > 0, `白名单前缀 ${pre} 下没有任何命中 isPureBackendNodePath 的已跟踪文件，守卫可能空转`);
+    const prefixAffected = new Set();
+    for (const f of files) {
+      checkedFiles++;
+      const affected = ORACLE.tests.filter(t => DEFAULT.has(t) && (t === f || ORACLE.hit(t, f) || ORACLE.reads(t, f)));
+      if (DISCOVERED_TEST_RE.test(f)) {
+        assert.ok(affected.length > 0, `测试文件 ${f} 在 DEFAULT 中未命中任何受影响测试`);
+      }
+      for (const t of affected) {
+        prefixAffected.add(t);
+        allAffected.add(t);
+        if (RENDER_FILES.has(t)) {
+          renderMissed++;
+          assert.fail(`反向引用违例：纯后端白名单 ${pre} 的 ${f} 被 render 矩阵测试 ${t} 引用，跳过 render 会漏跑它`);
+        }
+        assert.ok(
+          unitNode24Domains.has(domainOf(t)),
+          `Node 24 覆盖违例：纯后端白名单 ${pre} 的 ${f} 影响测试 ${t}（域 ${domainOf(t)}），但该域不在 ci.yml unit-node24 --only 清单中`,
+        );
+      }
+    }
+    assert.ok(prefixAffected.size > 0, `白名单前缀 ${pre} 未命中任何受影响测试，守卫可能空转`);
+  }
+  const node24Covered = [...allAffected].filter(t => unitNode24Domains.has(domainOf(t))).length;
+  assert.equal(renderMissed, 0);
+  assert.equal(node24Covered, allAffected.size);
+  const coveragePct = allAffected.size ? ((node24Covered / allAffected.size) * 100).toFixed(1) : '0.0';
+  console.log(`PURE_BACKEND_GUARD prefixes=${PURE_BACKEND_NODE_PREFIXES.length} files=${checkedFiles} affected_tests=${allAffected.size} render_missed=${renderMissed} unit_node24_coverage=${coveragePct}% (${node24Covered}/${allAffected.size})`);
 });

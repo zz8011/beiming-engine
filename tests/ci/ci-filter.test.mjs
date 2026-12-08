@@ -566,7 +566,7 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
   assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 
-test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
+test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
   // 1) core/api/ 承载 FFmpeg 媒体链路（mux-codec / r3-regression 等），已从纯 Node 非渲染后端白名单移出：必须跑含 FFmpeg 的 render (tests-rest)，不得跳过
   for (const p of ['core/api/mux-codec.mjs', 'core/api/r3-regression.test.mjs']) {
     const r = classifyCiPaths([p], { gitNull: true });
@@ -591,16 +591,21 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/inv
   assert.equal(rApiShared.pure_backend_only, false);
   assert.equal(rApiShared.run_render, true);
 
-  // 2) 纯 core/jobs/：跳过 render，精准命中对应 unit / windows 分片
-  const rJobs = classifyCiPaths(['core/jobs/x.mjs', 'AGENTS.md', 'changelog.d/fix-jobs.fixed.md'], { gitNull: true });
-  assert.equal(rJobs.docs_or_site_only, false);
-  assert.equal(rJobs.pure_backend_only, true);
-  assert.equal(rJobs.run_render, false);
-  assert.equal(rJobs.run_windows, true);
-  assert.equal(rJobs.run_env_smoke, false);
-  assert.equal(rJobs.run_rust, false);
-  assert.deepEqual(rJobs.plan.unit.map(l => l.part), ['tests-beiming', 'tests-media', 'tests-ci', 'tests-rest']);
-  assert.deepEqual(rJobs.plan.windows.map(l => l.part), ['core', 'tests-beiming', 'tests-rest', 'tests-core-media', 'tests-api-prod']);
+  // 2) core/jobs/ 被 core/api/ 与 render (tests-render-env) 域测试直接导入，已从纯 Node 非渲染后端白名单移出：必须跑受影响的 render 分片
+  for (const paths of [
+    ['core/jobs/x.mjs', 'AGENTS.md', 'changelog.d/fix-jobs.fixed.md'],
+    ['core/jobs/local-executor.mjs'],
+  ]) {
+    const rJobs = classifyCiPaths(paths, { gitNull: true });
+    assert.equal(rJobs.docs_or_site_only, false, paths.join(', '));
+    assert.equal(rJobs.pure_backend_only, false, `${paths.join(', ')} 不是纯 Node 非渲染后端路径`);
+    assert.equal(rJobs.run_render, true, `${paths.join(', ')} 必须保留 render`);
+    assert.equal(rJobs.run_windows, true, paths.join(', '));
+    assert.equal(rJobs.run_env_smoke, false, paths.join(', '));
+    assert.equal(rJobs.run_rust, false, paths.join(', '));
+    assert.ok(rJobs.plan.render.some(l => l.part === 'tests-rest'), `${paths.join(', ')} 必须跑含 FFmpeg 的 render (tests-rest)`);
+    assert.ok(rJobs.plan.render.some(l => l.part === 'tests-render-env'), `${paths.join(', ')} 必须跑受影响的 render (tests-render-env)`);
+  }
 
   // 3) 纯 tests/chaos/ 与 tests/invariants/：跳过 render，精准命中对应 unit / windows 分片
   const rChaos = classifyCiPaths(['tests/chaos/chaos-01.test.mjs'], { gitNull: true });
@@ -619,7 +624,13 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/inv
   assert.deepEqual(rInv.plan.unit.map(l => l.part), ['tests-rest']);
   assert.deepEqual(rInv.plan.windows.map(l => l.part), ['core', 'tests-api-prod']);
 
-  // 4) 任意越界路径（单独或与 core/api/ 混改）一律 fail-closed 强制 run_render=true
+  // 4) 任意越界路径（单独或与验证通过白名单的 PURE_BASE 混改）一律 fail-closed 强制 run_render=true（EXP-PR26-P2-5）
+  const PURE_BASE = 'tests/chaos/chaos-01.test.mjs';
+  assert.equal(isPureBackendNodePath(PURE_BASE, { gitNull: true }), true, `${PURE_BASE} 必须命中纯 Node 非渲染后端白名单，防止后续 Fail-Closed 断言空转`);
+  const rPureBase = classifyCiPaths([PURE_BASE], { gitNull: true });
+  assert.equal(rPureBase.pure_backend_only, true, `${PURE_BASE} 基线必须 pure_backend_only=true`);
+  assert.equal(rPureBase.run_render, false, `${PURE_BASE} 基线必须 run_render=false`);
+  assert.equal(rPureBase.run_windows, true, `${PURE_BASE} 基线必须 run_windows=true`);
   const mustRunRender = [
     'engine/render/video.mjs',
     'engine/look/look.mjs',
@@ -642,6 +653,7 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/inv
     'core/api/foo.py',
     'core/api/shader.wgsl',
     'core/api/page.html',
+    'core/jobs/index.mjs',
     'core/jobs/x.rs',
     'tests/chaos/suite.json',
     'tests/invariants/selftest.test.mjs',
@@ -650,15 +662,15 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/inv
   ];
   for (const p of mustRunRender) {
     assert.equal(isPureBackendNodePath(p, { gitNull: true }), false, `不得判为纯 Node 非渲染后端路径：${p}`);
-    const r = classifyCiPaths(['core/api/index.mjs', p], { gitNull: true });
+    const r = classifyCiPaths([PURE_BASE, p], { gitNull: true });
     assert.equal(r.pure_backend_only, false, `混入 ${p} 时 pure_backend_only 必须为 false`);
     assert.equal(r.run_render, true, `混入 ${p} 时必须 fail-closed 输出 run_render=true`);
   }
 
   // 5) 大小写冲突、treeError、空变更与 --full 一律 fail-closed（run_render=true）
   for (const r of [
-    classifyCiPaths(['core/api/index.mjs'], { gitNull: true, treeError: true }),
-    classifyCiPaths(['core/api/index.mjs'], { gitNull: true, treePaths: ['core/api/Index.mjs', 'core/api/index.mjs'] }),
+    classifyCiPaths([PURE_BASE], { gitNull: true, treeError: true }),
+    classifyCiPaths([PURE_BASE], { gitNull: true, treePaths: ['tests/chaos/Chaos-01.test.mjs', PURE_BASE] }),
     classifyCiPaths([], { gitNull: true }),
   ]) {
     assert.equal(r.pure_backend_only, false);
@@ -760,11 +772,11 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   assert.equal(r3.status, 0, r3.stderr);
   assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\n');
 
-  // 纯后端 core/jobs + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
+  // 纯后端 tests/chaos + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
   git('checkout', '-q', '-b', 'pure-backend-pr', base);
-  fs.mkdirSync(path.join(root, 'core/jobs'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'tests/chaos'), { recursive: true });
   fs.mkdirSync(path.join(root, 'changelog.d'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'core/jobs/index.mjs'), 'export const jobs = 1;\n');
+  fs.writeFileSync(path.join(root, 'tests/chaos/chaos-01.test.mjs'), 'export const chaos = 1;\n');
   fs.writeFileSync(path.join(root, 'AGENTS.md'), '# agents\n');
   fs.writeFileSync(path.join(root, 'changelog.d/api.added.md'), '- api\n');
   git('add', '.');
