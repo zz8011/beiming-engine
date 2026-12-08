@@ -14,7 +14,7 @@ import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { release } from 'node:os';
+import { availableParallelism, release } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -35,7 +35,9 @@ import { outputKeyOf } from '../kernel/contracts/source/check.mjs';
 import { eventsTable, renderingOf, shotInput, shotShutterAt, shutterSubs } from '../kernel/eval/index.mjs';
 import { audioLoudness, blackFreezeDup, buildContactSheet, buildCutStrips, cutYdif, deliverSpec, videoAliasEdge, videoNoiseResidual } from '../observe/index.mjs';
 import { createBuiltinRegistry, executorDigestOf } from '../sources/index.mjs';
-import { readExr, writeExr } from '../verify/exr/exr.mjs';
+import { deinterleaveSoA } from '../../core/comp/aux-channels.mjs';
+import { readExr, writeExr } from '../../core/comp/exr.mjs';
+import { createExrWriter, writeExrFile } from '../../core/comp/exr-worker.mjs';
 import {
   checkL1, DEFAULT_MAX_ALIAS_EDGE, DEFAULT_MAX_NOISE_RESIDUAL, evaluateAssertion, evaluateFloor, guardPredicates, IOU_MIN, parseAssertion, runPureFunctionGate, scopeRange, toVerdict, verifySampledBboxes,
 } from '../verify/index.mjs';
@@ -294,22 +296,14 @@ function parseHexLinear(hex) {
   return [0, 2, 4].map((i) => srgbToLinear(parseInt(hex.slice(i + 1, i + 3), 16) / 255));
 }
 
-/** 颜色层（RGBA f32 交错、预乘）→ ffmpeg 要的平面 G、B、R、A；给了 paperLinear 时把透明区域叠到纸底上 */
-function planar(buf, w, h, paperLinear = null) {
-  const f = new Float32Array(buf.buffer, buf.byteOffset, w * h * 4);
-  const n = w * h, out = new Float32Array(n * 4);
-  if (paperLinear) {
-    const [pr, pg, pb] = paperLinear;
-    for (let i = 0; i < n; i++) {
-      const inv = 1 - f[i * 4 + 3];
-      out[i] = f[i * 4 + 1] + inv * pg; out[n + i] = f[i * 4 + 2] + inv * pb; out[2 * n + i] = f[i * 4] + inv * pr; out[3 * n + i] = 1;
-    }
-  } else {
-    for (let i = 0; i < n; i++) {
-      out[i] = f[i * 4 + 1]; out[n + i] = f[i * 4 + 2]; out[2 * n + i] = f[i * 4]; out[3 * n + i] = f[i * 4 + 3];
-    }
-  }
-  return Buffer.from(out.buffer);
+/** 颜色层（RGBA f32 交错、预乘）→ EXR 平面 { R, G, B, A }：4 字节对齐时零拷贝视图（否则拷一份），core/comp 的 WASM SIMD128 单遍 4 路解交错；给了 paperLinear 时就地叠到纸底上（不另分配，算术同 f + inv * p）；导出只给单测 */
+export function colorChannels(buf, w, h, paperLinear = null) {
+  const n = w * h;
+  if (buf.byteLength < n * 16) throw coded('contract.bad-value', `颜色层大小不对：${w}×${h} 要 ${n * 16} 字节，只有 ${buf.byteLength} 字节`);
+  const rgba = buf.byteOffset % 4 === 0 ? new Float32Array(buf.buffer, buf.byteOffset, n * 4) : new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + n * 16));
+  const ch = deinterleaveSoA(rgba, 4, ['R', 'G', 'B', 'A']), { R, G, B, A } = ch, [pr, pg, pb] = paperLinear ?? [];
+  if (paperLinear) for (let i = 0; i < n; i++) { const inv = 1 - A[i]; R[i] += inv * pr; G[i] += inv * pg; B[i] += inv * pb; A[i] = 1; }
+  return ch;
 }
 
 // 能随帧落盘的辅助层：层文件的类型和分量，照输出通道契约 3.1 的登记表。编号层不带覆盖率（层引用只带 id 一个分量，覆盖率另放一个文件）
@@ -335,29 +329,28 @@ const layerFile = (name) => `${name.replaceAll(':', '-')}.${auxOf(name)?.[0] ?? 
  * 一帧里点名的辅助层 → EXR 的通道 { 'depth.Z': 平面, 'lightgroup:key.R': 平面, … }，数就是层文件里的；通道名照契约的原样写，层文件按规范名取。
  * 点名的通道不在 3.1 登记表里、这一帧没有这一层、层的大小和分量数对不上：帧源规划出帧时就该报 contract.unsupported-output，真到了这里报登记过的错误码
  */
-function auxChannels(rec, names, n) {
+export function auxChannels(rec, names, n) {
+  if (!names.length) return {};
   const out = {};
   for (const name of names) {
     const layout = auxOf(name), file = layerFile(name);
     if (!layout || typeof rec.files?.[file] !== 'string') throw coded('contract.bad-value', `帧 ${rec.frame} 没有 ${name} 层`);
-    const [type, components] = layout, b = readFileSync(rec.files[file]);
+    const [type, components] = layout, b = readFileSync(rec.files[file]), Ctor = type === 'u32' ? Uint32Array : Float32Array;
     if (b.length !== n * components.length * 4) throw coded('contract.bad-value', `帧 ${rec.frame} 的 ${name} 层大小不对`);
-    const data = new (type === 'u32' ? Uint32Array : Float32Array)(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
-    components.forEach((c, at) => { out[`${name}.${c}`] = components.length === 1 ? data : data.filter((_, i) => i % components.length === at); });
+    const data = b.byteOffset % 4 === 0 ? new Ctor(b.buffer, b.byteOffset, b.length / 4) : new Ctor(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+    Object.assign(out, components.length === 1 ? { [`${name}.${components[0]}`]: data } : deinterleaveSoA(data, components.length, components.map((c) => `${name}.${c}`))); // 单分量零拷贝直赋
   }
   return out;
 }
 
 /**
- * 一帧的场景线性 EXR（ZIPS，32 位），verify/exr 的写入器写、读取器读得回来（FFmpeg 的 EXR 编码器不写 pixelAspectRatio，那边读不了）。
+ * 一帧的场景线性 EXR（32 位，默认 RAW、compression: 2 时 ZIPS），core/comp/exr.mjs 写、读得回来（FFmpeg 的 EXR 编码器不写 pixelAspectRatio，那边读不了）。
  * 通道是 R、G、B、A，加上 embed（delivery.layers 点名的辅助层）的 <层>.<分量>，comp 和预览只读颜色；
- * 通道名照契约的原样写（分灯组是 lightgroup:<名>.R），层文件按规范名（lightgroup-<名>.f32）从 rec.files 里取。
- */
-export function frameExr(rec, { width, height, paperLinear = null, embed = [] }) {
-  const p = planar(readFileSync(rec.color), width, height, paperLinear), n = width * height;
-  const [G, B, R, A] = [0, 1, 2, 3].map((at) => new Float32Array(p.buffer, p.byteOffset + at * n * 4, n));
-  return writeExr({ width, height, compression: 2, channels: { R, G, B, A, ...auxChannels(rec, embed, n) } });
+ * 通道名照契约的原样写（分灯组是 lightgroup:<名>.R），层文件按规范名（lightgroup-<名>.f32）从 rec.files 里取。frameExrSpec 交 writeExr 的参数（给 worker 写线程）。 */
+function frameExrSpec(rec, { width, height, paperLinear = null, embed = [], compression = 0 }) {
+  return { width, height, compression, channels: { ...colorChannels(readFileSync(rec.color), width, height, paperLinear), ...auxChannels(rec, embed, width * height) } };
 }
+export function frameExr(rec, { width, height, paperLinear = null, embed = [], compression = 0 }) { return writeExr(frameExrSpec(rec, { width, height, paperLinear, embed, compression })); }
 
 function runFfmpegAsync(bin, args, { what = bin, timeoutMs = 600000, signal } = {}) {
   signal?.throwIfAborted();
@@ -415,32 +408,39 @@ function runFfmpegAsync(bin, args, { what = bin, timeoutMs = 600000, signal } = 
 
 /**
  * 一个镜头渲好的帧：颜色转 EXR（场景线性，comp 的输入）和 PNG（过 comp 同一条显示变换，给联系表）。
- * EXR 由 frameExr 写；异步执行 FFmpeg 出 PNG 并响应 signal 中止，避免同步阻塞服务主线程导致停机超时失守。
+ * EXR 是 RAW 帧（frameExrSpec）：单帧直接原子写，多帧走 core/comp 的 worker_threads 块写器（≤ 4 线程、在飞 ≤ 4 帧，出错或中止即停派新帧）；
+ * 异步执行 FFmpeg 出 PNG 并响应 signal 中止；临时目录 seq/ 不论成败都在 finally 里清掉。
  */
 async function convertShot(records, shot, { dir, fps, lutPath, viewChain, paperLinear, embed = [], signal }) {
   if (!records.length) return;
   signal?.throwIfAborted();
-  const { ffmpeg } = compTools();
-  const [h, w] = records[0].shape;
-  const seq = join(dir, 'seq');
+  const { ffmpeg } = compTools(), [h, w] = records[0].shape, seq = join(dir, 'seq'), spec = (r) => frameExrSpec(r, { width: w, height: h, paperLinear, embed });
   rmSync(seq, { recursive: true, force: true });
-  mkdirSync(seq, { recursive: true });
-  mkdirSync(join(dir, 'exr'), { recursive: true });
-  mkdirSync(join(dir, 'png'), { recursive: true });
-  for (const [i, r] of records.entries()) {
+  try {
+    for (const d of [seq, join(dir, 'exr'), join(dir, 'png')]) mkdirSync(d, { recursive: true });
+    if (records.length === 1) { signal?.throwIfAborted(); writeExrFile(join(seq, `${pad(0)}.exr`), spec(records[0])); } else {
+      const workerCount = Math.min(records.length, Math.max(1, Math.min(4, availableParallelism()))), writer = createExrWriter({ workers: workerCount });
+      let nextIndex = 0, failed = false;
+      const slot = async () => { while (!failed && nextIndex < records.length) { signal?.throwIfAborted(); const i = nextIndex++; await writer.write(join(seq, `${pad(i)}.exr`), spec(records[i])); } }; // 每槽一次只读、只交一帧
+      try {
+        const bad = (await Promise.allSettled(Array.from({ length: workerCount }, () => slot().catch((e) => { failed = true; throw e; })))).find((s) => s.status === 'rejected');
+        if (bad) throw bad.reason;
+      } finally { await writer.close(); }
+    }
     signal?.throwIfAborted();
-    writeFileSync(join(seq, `${pad(i)}.exr`), frameExr(r, { width: w, height: h, paperLinear, embed }));
+    const filter = branchFilter({ id: shot.id, colorRef: shot.colorRef, count: records.length, transfer: 'linear' }, { size: [w, h], fps: parseFps(fps), view: { lutPath, shaper: VIEW_SHAPER, ...(viewChain ? { chain: viewChain } : {}) } });
+    await runFfmpegAsync(ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'image2', '-framerate', fps, '-start_number', '0', '-i', join(seq, '%04d.exr'),
+      '-filter_complex', `[0:v]${filter},format=rgb24[o]`, '-map', '[o]', '-start_number', '0', join(seq, '%04d.png')], { what: '预览 PNG', timeoutMs: ffmpegTimeoutMs(records.length, [w, h]), signal });
+    signal?.throwIfAborted();
+    records.forEach((r, i) => {
+      r.exr = join(dir, 'exr', `l${pad(r.frame - shot.in)}.exr`);
+      r.png = join(dir, 'png', `f${pad(r.frame)}.png`);
+      renameSync(join(seq, `${pad(i)}.exr`), r.exr);
+      renameSync(join(seq, `${pad(i)}.png`), r.png);
+    });
+  } finally {
+    rmSync(seq, { recursive: true, force: true });
   }
-  const filter = branchFilter({ id: shot.id, colorRef: shot.colorRef, count: records.length, transfer: 'linear' }, { size: [w, h], fps: parseFps(fps), view: { lutPath, shaper: VIEW_SHAPER, ...(viewChain ? { chain: viewChain } : {}) } });
-  await runFfmpegAsync(ffmpeg, ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'image2', '-framerate', fps, '-start_number', '0', '-i', join(seq, '%04d.exr'),
-    '-filter_complex', `[0:v]${filter},format=rgb24[o]`, '-map', '[o]', '-start_number', '0', join(seq, '%04d.png')], { what: '预览 PNG', timeoutMs: ffmpegTimeoutMs(records.length, [w, h]), signal });
-  records.forEach((r, i) => {
-    r.exr = join(dir, 'exr', `l${pad(r.frame - shot.in)}.exr`);
-    r.png = join(dir, 'png', `f${pad(r.frame)}.png`);
-    renameSync(join(seq, `${pad(i)}.exr`), r.exr);
-    renameSync(join(seq, `${pad(i)}.png`), r.png);
-  });
-  rmSync(seq, { recursive: true, force: true });
 }
 
 /* ---------------- 镜头帧缓存的键（A16，设计文档「缓存键」的六项） ---------------- */
