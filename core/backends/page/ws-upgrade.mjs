@@ -85,7 +85,7 @@ function reader(socket, channel) {
   return chunk => {
     consume(chunk);
     let read = 0;
-    while (!socket.destroyed && !socket.writableEnded && !socket.readableLength && read < 4 * 1024 * 1024) {
+    while (!socket.destroyed && !socket.writableEnded && !socket.readableLength && read < MAX_MESSAGE) {
       let length;
       const remaining = frame ? Math.min(scratch.length, frame.size - frame.offset) : 0;
       const target = remaining && frame.opcode < 8 ? message.destination?.(remaining) : undefined;

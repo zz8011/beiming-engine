@@ -35,6 +35,9 @@ const maskModule = new WebAssembly.Module(Uint8Array.from([
 ]));
 const maskers = new WeakMap();
 const SCRATCH_BYTES = 256 * 1024;
+// 目标不在 wasm 内存里时借用的中转内存：整块拷进来、向量异或、整块拷回去。
+const TRANSFER_BYTES = 4 * 1024 * 1024;
+let transferMasker;
 
 function arena(size, scratchBytes) {
   const memory = new WebAssembly.Memory({ initial: Math.max(1, Math.ceil((size + scratchBytes) / 65536)) });
@@ -43,6 +46,19 @@ function arena(size, scratchBytes) {
     scratch: new Uint8Array(memory.buffer, size, scratchBytes),
   });
   return Buffer.from(memory.buffer, 0, size);
+}
+
+// 普通 Buffer / SharedArrayBuffer 目标没有自己的 wasm 内存，逐字节 JS 循环只有约 1 GB/s；
+// 走这块模块级中转内存后是两次 memcpy 加一趟 SIMD 异或，掩码线程与接收端都受益。
+function transfer() {
+  transferMasker ??= (() => {
+    const memory = new WebAssembly.Memory({ initial: TRANSFER_BYTES / 65536 });
+    return {
+      xor: new WebAssembly.Instance(maskModule, { m: { m: memory } }).exports.xor,
+      scratch: new Uint8Array(memory.buffer, 0, TRANSFER_BYTES),
+    };
+  })();
+  return transferMasker;
 }
 
 export const maskedBuffer = (size) => arena(size, 0);
@@ -63,20 +79,24 @@ export function copyMasked(target, offset, source, key) {
     nativeMask(source, encodedKey, target, offset, length);
     return;
   }
-  const aligned = masker ? length & ~63 : 0;
-  if (aligned && shared) masker.xor(source.byteOffset, source.byteOffset + aligned, key, target.byteOffset + offset);
+  const aligned = length & ~63;
+  if (aligned && masker && shared) masker.xor(source.byteOffset, source.byteOffset + aligned, key, target.byteOffset + offset);
   else if (aligned) {
-    const { scratch, xor } = masker;
+    const local = masker ?? transfer();
     for (let index = 0; index < aligned;) {
-      const count = Math.min(aligned - index, scratch.length || SCRATCH_BYTES);
+      const count = Math.min(aligned - index, local.scratch.length || SCRATCH_BYTES);
       const part = source.subarray(index, index + count);
       const destination = target.byteOffset + offset + index;
-      if (scratch.length) {
-        scratch.set(part);
-        xor(scratch.byteOffset, scratch.byteOffset + count, key, destination);
+      if (!masker) {
+        local.scratch.set(part);
+        local.xor(0, count, key, 0);
+        target.set(local.scratch.subarray(0, count), offset + index);
+      } else if (local.scratch.length) {
+        local.scratch.set(part);
+        local.xor(local.scratch.byteOffset, local.scratch.byteOffset + count, key, destination);
       } else {
         target.set(part, offset + index);
-        xor(destination, destination + count, key, destination);
+        local.xor(destination, destination + count, key, destination);
       }
       index += count;
     }
