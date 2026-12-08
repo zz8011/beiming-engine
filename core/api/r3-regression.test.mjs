@@ -947,7 +947,7 @@ test('B0-3 Fail-Closed：executor 与 createExecutor 同时传入 / 无 execute 
   }
 });
 
-// ── PR #36 R1：残缺/空帧集 Fail-Closed 与并发失败零 .tmp 泄漏 ──
+// ── 外部执行器不变量：完整帧集校验、并发失败关闭门控与取消信号 ──
 test('R1-P1-1a 方式 B 缺帧 render 拒收 VERIFY_INCOMPLETE_FRAMES 且输出目录零产物残留', async (t) => {
   const dir = await tmp(t, 'bm-r1-p1-1a-');
   const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
@@ -975,8 +975,7 @@ test('R1-P1-1a 方式 B 缺帧 render 拒收 VERIFY_INCOMPLETE_FRAMES 且输出�
   assert.deepEqual(await fs.readdir(dir), [], '残缺帧集不得落盘任何产物或 .tmp');
 });
 
-test('R1-P1-1b 方式 B 空帧 preview 拒收 VERIFY_INCOMPLETE_FRAMES', async (t) => {
-  await tmp(t, 'bm-r1-p1-1b-');
+test('R1-P1-1b 方式 B 空帧 preview 拒收 VERIFY_INCOMPLETE_FRAMES', async () => {
   const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
   const spec = baseSpec({
     output: { size: [16, 16], fps: '24/1', frames: 2 },
@@ -1056,4 +1055,140 @@ test('R1-P1-2 方式 A 并发 renderFrame 失败时排空投递链，收敛后�
   assert.equal(frame0Settled, true, '测试前提：帧 0 的投递链必须最终落定');
   const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
   assert.equal(leftovers.length, 0, `失败收敛后不得残留 .tmp：${leftovers.join(', ')}`);
+});
+
+test('外部执行器方式 A 反向时序并发失败：先败触发 abort 后延迟帧不回调 onPacket 且零 .tmp/句柄残留', async (t) => {
+  const dir = await tmp(t, 'bm-reverse-concurrent-');
+  let frame0Resolved = false;
+  const reverseFailingBackend = validateRenderBackend({
+    id: 'page',
+    deviceClass: 'cpu',
+    async open(shot) {
+      const w = shot.output.size[0], h = shot.output.size[1];
+      return {
+        async renderFrame(frame) {
+          if (frame === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            throw new Error('fixture frame 1 failed early');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          frame0Resolved = true;
+          return extPacket(frame, w, h);
+        },
+        async close() {},
+      };
+    },
+  });
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [reverseFailingBackend] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan, execOpts) {
+      const shot = plan.shots[0];
+      const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: plan.output });
+      try {
+        await Promise.all([session.renderFrame(0), session.renderFrame(1)]);
+      } finally {
+        await session.close();
+      }
+    },
+  };
+  let rejected = false;
+  let onPacketAfterReject = 0;
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      out: path.join(dir, 'reverse-concurrent.raw'),
+      onPacket: () => {
+        if (rejected) onPacketAfterReject += 1;
+      },
+    }),
+    (err) => {
+      assert.equal(err.code, 'INTERNAL_BUG', err.message);
+      return true;
+    },
+  );
+  rejected = true;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(frame0Resolved, true, '测试前提：延迟的帧 0 必须在 render() reject 后的等待窗口内完成');
+  assert.equal(onPacketAfterReject, 0, 'render() reject 之后不得再回调 opts.onPacket');
+  const entries = await fs.readdir(dir);
+  const leftovers = entries.filter((name) => name.endsWith('.tmp'));
+  assert.equal(leftovers.length, 0, `失败收敛后不得残留 .tmp：${leftovers.join(', ')}`);
+  assert.deepEqual(entries, [], `失败收敛后输出目录不得出现新文件或未关闭句柄产物：${entries.join(', ')}`);
+
+  // 纵深防御：createOutputSink 在 abort() 之后收到 writePacket 亦不得建档或泄漏句柄。
+  const sinkDir = await tmp(t, 'bm-sink-closed-');
+  const sink = createOutputSink(compile(spec, { backendRegistry: reg }).plan, {
+    out: path.join(sinkDir, 'aborted.raw'),
+  });
+  await sink.abort(new Error('aborted'));
+  await sink.writePacket(extPacket(0, 16, 16), {});
+  assert.deepEqual(await fs.readdir(sinkDir), [], 'sink.abort() 后再调用 writePacket 不得新建任何临时文件');
+});
+
+test('外部执行器方式 B 取消信号：onPacket(0) 触发 abort 立即中断交付后续帧并抛 ABORTED', async (t) => {
+  const dir = await tmp(t, 'bm-mode-b-abort-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan) {
+      const [w, h] = plan.output.size;
+      return { mode: 'remote-batch', frames: [extPacket(0, w, h), extPacket(1, w, h)] };
+    },
+  };
+  const ac = new AbortController();
+  const delivered = [];
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      signal: ac.signal,
+      out: path.join(dir, 'aborted-2f.raw'),
+      onPacket: (pkt) => {
+        delivered.push(pkt.frame);
+        if (pkt.frame === 0) ac.abort(new Error('cancel'));
+      },
+    }),
+    (err) => {
+      assert.equal(err.code, 'ABORTED', err.message);
+      assert.equal(err.httpStatus, 499);
+      assert.equal(err.exitCode, 130);
+      return true;
+    },
+  );
+  assert.deepEqual(delivered, [0], 'onPacket(0) 中止后不得继续交付帧 1');
+  assert.deepEqual(await fs.readdir(dir), [], '中止后不得残留任何输出或 .tmp 文件');
+
+  // 单帧末帧在 onPacket(0) 触发取消亦须在返回前抛 ABORTED，不可返回 ok: true。
+  const spec1 = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 1 },
+    shots: [{ id: 's0', in: 0, out: 1, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const ac1 = new AbortController();
+  const delivered1 = [];
+  await assert.rejects(
+    () => render(spec1, {
+      backendRegistry: reg,
+      executor: {
+        async execute(plan) {
+          const [w, h] = plan.output.size;
+          return { mode: 'remote-batch', frames: [extPacket(0, w, h)] };
+        },
+      },
+      signal: ac1.signal,
+      onPacket: (pkt) => {
+        delivered1.push(pkt.frame);
+        ac1.abort(new Error('cancel-last'));
+      },
+    }),
+    (err) => err.code === 'ABORTED',
+  );
+  assert.deepEqual(delivered1, [0]);
 });

@@ -152,6 +152,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   const sourceShots = new Map();
   let nextIdx = 0;
   let deliveryChain = Promise.resolve();
+  let closed = false;
 
   let shots = plan.shots;
   if (selected) {
@@ -167,6 +168,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
 
   // 单帧入队 + 按序刷新投递链：renderFrame 与外部执行器直返帧共用同一路径。
   const enqueuePacket = (packet) => {
+    if (closed) return;
     const meta = spatialMeta(packet);
     const sha256 = pixelHash(packet);
     const ownedPixels = cloneTypedPixels(packet.pixels);
@@ -176,11 +178,18 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       : { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, sha256, meta });
     pending.set(packet.frame, ownedPacket);
     deliveryChain = deliveryChain.then(async () => {
-      while (nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
+      if (closed) return;
+      while (!closed && nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
+        opts.signal?.throwIfAborted();
         const targetFrame = expectedFrames[nextIdx++];
         const ready = pending.get(targetFrame);
         pending.delete(targetFrame);
         if (onOrderedPacket) await onOrderedPacket(ready, { plan, frame: targetFrame });
+        if (closed) {
+          ready.pixels = null;
+          return;
+        }
+        opts.signal?.throwIfAborted();
         if (opts.onPacket) await opts.onPacket(ready, { plan, frame: targetFrame });
         ready.pixels = null;
       }
@@ -216,7 +225,10 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
                 renderFrame: {
                   enumerable: true,
                   async value(frame, frameOpts) {
-                    const packet = validateFramePacket(await session.renderFrame(frame, frameOpts));
+                    if (closed) return null;
+                    const raw = await session.renderFrame(frame, frameOpts);
+                    if (closed) return null;
+                    const packet = validateFramePacket(raw);
                     await enqueuePacket(packet);
                     return packet;
                   },
@@ -262,6 +274,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       throw invalid('executor 必须是非空对象且具备可调用的 execute 方法', '/options/executor', executor === null ? null : typeof executor);
     }
     const job = await executor.execute({ ...plan, shots }, { outDir: execScratch, jobId: id, signal: opts.signal, backends });
+    opts.signal?.throwIfAborted();
     // 方式 B：外部执行器（如远程集群）自己调度 worker 并把未经过 renderFrame 的帧直接带回 job.frames / job.packets。
     // 非对象条目（如 LocalExecutor 的帧号数组）与已进入 summaries 的帧一律跳过，其余按 expectedFrames 顺序走同一入队/投递路径。
     const returned = new Map();
@@ -282,11 +295,13 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       if (entry === undefined) continue;
       toEnqueue.push(validateFramePacket(entry));
     }
-    for (const packet of toEnqueue) enqueuePacket(packet);
+    for (const packet of toEnqueue) {
+      opts.signal?.throwIfAborted();
+      await enqueuePacket(packet);
+    }
     await deliveryChain;
-    // P1-1：外部执行器可能只带回残缺/空帧集却正常返回。投递链排空后逐帧校验完整性，
-    // 不完整即 Fail-Closed 抛出 VERIFY_INCOMPLETE_FRAMES（HTTP 422 / 退出码 4），
-    // 由 render() 走 sink.abort() 清掉临时产物，绝不调用 sink.finish() 落盘残缺媒体。
+    opts.signal?.throwIfAborted();
+    // 投递链排空后核对 expectedFrames 完整性，残缺或空帧集一律抛 VERIFY_INCOMPLETE_FRAMES 拒收。
     if (nextIdx !== expectedFrames.length || summaries.size !== expectedFrames.length) {
       const missing = expectedFrames.filter((frameNum) => !summaries.has(frameNum));
       throw attachEnvelope(new CoreError({
@@ -300,11 +315,14 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     const frames = expectedFrames.map((frameNum) => summaries.get(frameNum)).filter(Boolean);
     return { id, job, frames };
   } finally {
+    closed = true;
     pending.clear();
-    // P1-2：外部执行器并发渲染某帧失败时，已在途的 onOrderedPacket / sink.writePacket 仍可能
-    // 持有句柄或正在重建临时文件。先排空投递链再返回 verbs.mjs 执行 sink.abort()，
-    // 消除失败与 abort 竞态留下的孤立 .tmp 与句柄泄漏。
-    await deliveryChain.catch(() => {});
+    // 先置关闭标记并循环排空在途投递链，再交由上层执行 sink.abort()，杜绝失败后的残档与回调。
+    let drained = null;
+    while (drained !== deliveryChain) {
+      drained = deliveryChain;
+      await drained.catch(() => {});
+    }
     if (ownStore) await store.close();
     try {
       await fs.rm(execScratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });

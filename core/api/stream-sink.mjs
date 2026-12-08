@@ -176,20 +176,32 @@ export function createOutputSink(plan, opts = {}) {
 
   async function ensureFileHandle() {
     if (handle) return handle;
+    if (closed) return null;
     await fs.mkdir(path.dirname(targetOut), { recursive: true });
-    tempOut = atomicTempPath(targetOut);
-    handle = await fs.open(tempOut, 'wx', 0o666);
+    if (closed) return null;
+    const candidate = atomicTempPath(targetOut);
+    const opened = await fs.open(candidate, 'wx', 0o666);
+    if (closed) {
+      try { await opened.close(); } catch (err) { void err; }
+      await cleanupFile(candidate);
+      return null;
+    }
+    tempOut = candidate;
+    handle = opened;
     return handle;
   }
 
   return {
     async writePacket(packet, context) {
+      if (closed) return;
       if (muxFn) {
         const chunk = await muxFn(packet, context);
+        if (closed) return;
         if (targetOut && chunk !== undefined && chunk !== null) {
           const copy = copyChunkBytes(chunk);
           if (copy.byteLength > 0) {
             const fh = await ensureFileHandle();
+            if (!fh || closed) return;
             await fh.write(copy);
             bytesWritten += copy.byteLength;
           }
@@ -198,6 +210,7 @@ export function createOutputSink(plan, opts = {}) {
       }
       if (useRawFile) {
         const fh = await ensureFileHandle();
+        if (!fh || closed) return;
         const copy = copyChunkBytes(packet.pixels);
         await fh.write(copy);
         bytesWritten += copy.byteLength;
@@ -206,11 +219,19 @@ export function createOutputSink(plan, opts = {}) {
       if (useFfmpeg) {
         if (!mux) {
           await fs.mkdir(path.dirname(targetOut), { recursive: true });
-          tempOut = atomicTempPath(targetOut);
+          if (closed) return;
+          const candidateOut = atomicTempPath(targetOut);
+          let candidateAudio = null;
           if (masteredAudio) {
-            tempAudio = `${atomicTempPath(targetOut)}.wav`;
-            await fs.writeFile(tempAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+            candidateAudio = `${atomicTempPath(targetOut)}.wav`;
+            await fs.writeFile(candidateAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+            if (closed) {
+              await cleanupFile(candidateAudio);
+              return;
+            }
           }
+          tempOut = candidateOut;
+          tempAudio = candidateAudio;
           const hasLinearShot = Array.isArray(plan.shots) && plan.shots.some((s) => s.colorRef === 'linear');
           muxPixFmt = (hasLinearShot || packet.format !== 'rgba8') ? 'gbrpf32le' : 'rgba';
           muxWidth = packet.width;
@@ -218,6 +239,7 @@ export function createOutputSink(plan, opts = {}) {
           const args = containerCodecArgs(ext, tempOut, encoders, tempAudio, masteredAudio?.sampleRate ?? 48000);
           mux = openRawVideoMux({ ffmpeg: ffmpegBin, width: muxWidth, height: muxHeight, fps: plan.output.fps, pixFmt: muxPixFmt, args });
         }
+        if (closed || !mux) return;
         if (packet.width !== muxWidth || packet.height !== muxHeight) {
           throw invalid(`帧尺寸 ${packet.width}x${packet.height} 与封装管道 ${muxWidth}x${muxHeight} 不一致`, '/output/size', [packet.width, packet.height]);
         }
