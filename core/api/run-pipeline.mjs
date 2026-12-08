@@ -138,7 +138,7 @@ export async function loadDeclaredTracks(plan, opts) {
  * - LocalExecutor 使用独立临时目录作为内部兜底，绝不在 process.cwd() 创建 ./runs/。
  * - 支持通过 opts.executor 或 opts.createExecutor 注入外部（异构集群）执行器；外部执行器直接带回的帧与 renderFrame 帧走同一入队/有序投递路径。
  */
-export async function captureRun(plan, opts, { selected = null, keepPixels = false, onOrderedPacket = null } = {}) {
+export async function captureRun(plan, opts, { selected = null, keepPixels = false, onOrderedPacket = null, onAbort = null } = {}) {
   const registry = registryFor(opts);
   const ownStore = !opts.jobStore;
   const store = opts.jobStore ?? await createSqliteJobStore(':memory:');
@@ -174,8 +174,8 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     const ownedPixels = cloneTypedPixels(packet.pixels);
     const ownedPacket = { ...packet, pixels: ownedPixels };
     summaries.set(packet.frame, keepPixels
-      ? { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
-      : { frame: packet.frame, width: packet.width, height: packet.height, format: packet.format, sha256, meta });
+      ? { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
+      : { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, sha256, meta });
     pending.set(packet.frame, ownedPacket);
     deliveryChain = deliveryChain.then(async () => {
       if (closed) return;
@@ -210,16 +210,24 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
             enumerable: true,
             async value(shot, signal) {
               const sourceShot = sourceShots.get(shot.id);
-              const forwardShot = sourceShot
-                ? {
-                  ...shot,
-                  id: sourceShot.id,
-                  in: sourceShot.in,
-                  out: sourceShot.out,
-                  start: sourceShot.in,
-                  end: sourceShot.out,
-                }
-                : shot;
+              const { env: shotEnv, ...restShot } = shot;
+              const hasEnv = shotEnv !== undefined || opts.env !== undefined;
+              const forwardShot = {
+                ...restShot,
+                ...(sourceShot
+                  ? {
+                    id: sourceShot.id,
+                    in: sourceShot.in,
+                    out: sourceShot.out,
+                    start: sourceShot.in,
+                    end: sourceShot.out,
+                  }
+                  : {}),
+                output: shot.output ?? plan.output,
+                module: shot.module ?? sourceShot?.module,
+                colorRef: shot.colorRef ?? sourceShot?.colorRef,
+                ...(hasEnv ? { env: shotEnv ?? opts.env } : {}),
+              };
               const session = await backend.open(forwardShot, signal);
               return Object.create(session, {
                 renderFrame: {
@@ -248,6 +256,8 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   };
 
   const execScratch = path.join(os.tmpdir(), `bm-exec-${id}-${randomBytes(4).toString('hex')}`);
+  let failed = false;
+  let failReason = null;
   try {
     // 外部执行器注入：executor 与 createExecutor 互斥；结果必须是带 execute 方法的非空对象（Fail-Closed）。
     if (opts.executor !== undefined && opts.createExecutor !== undefined) {
@@ -319,10 +329,21 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     }
     const frames = expectedFrames.map((frameNum) => summaries.get(frameNum)).filter(Boolean);
     return { id, job, frames };
+  } catch (err) {
+    failed = true;
+    failReason = err;
+    throw err;
   } finally {
     closed = true;
     pending.clear();
-    // 先置关闭标记并循环排空在途投递链，再交由上层执行 sink.abort()，杜绝失败后的残档与回调。
+    if ((failed || opts.signal?.aborted) && typeof onAbort === 'function') {
+      try {
+        await onAbort(failReason ?? opts.signal?.reason);
+      } catch (abortErr) {
+        void abortErr;
+      }
+    }
+    // 先置关闭标记并（失败/取消时）先行触发 onAbort 解除下游背压，再循环排空在途投递链，杜绝死等与失败后的残档与回调。
     let drained = null;
     while (drained !== deliveryChain) {
       drained = deliveryChain;
