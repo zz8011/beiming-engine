@@ -1,14 +1,14 @@
 # 文档与工具索引
 
-> 读者：第一次来、不知道先看哪篇的人｜状态：导航｜依据：2026-11-18 仓库内容
+> 读者：第一次来、不知道先看哪篇的人｜状态：导航｜依据：2026-12-08 仓库内容
 
-仓库首页 [README.md](../README.md) 讲是什么、怎么跑；agent 从 [AGENTS.md](../AGENTS.md) 开始。这里按要做的事列出该读的文档与该用的工具。`docs/` 下每篇文档开头都有一行「读者｜状态｜依据」，先看它再决定要不要往下读，约定见文末。命名与术语见 [GLOSSARY.md](GLOSSARY.md)。
+仓库首页 [README.md](../README.md) 讲是什么、怎么跑；agent 从 [AGENTS.md](../AGENTS.md) 与 [Agent 参考手册](AGENT_REFERENCE.md) 开始。这里按要做的事列出该读的文档与该用的工具。`docs/` 下每篇文档开头都有一行「读者｜状态｜依据」，先看它再决定要不要往下读，约定见文末。命名与术语见 [GLOSSARY.md](GLOSSARY.md)。
 
 ## 想看作品
 
 | 先看 | 讲什么 |
 |---|---|
-| [作品站](https://cuiyucheng0104-afk.github.io/beiming-engine/) | 浏览器里实时渲染的鲲，98 部成片，点开即播 |
+| [作品站](https://cuiyucheng0104-afk.github.io/beiming-engine/) | 浏览器里实时渲染的鲲，131 部成片，点开即播 |
 | [《北冥》样片](北冥样片.md) | 10 秒样片的故事、世界观、人物、镜头与色板 |
 | [样片下载](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0) | 有声完整版，1080p 与 4K |
 | [案例目录](../cases/INDEX.md) | 归档的全部 96 条记录、状态与时长，含没上站的实验和预演 |
@@ -37,6 +37,24 @@
 | [GPU 声音引擎规格书](audio/spec-gpu-audio.md) | 四层架构（L1 ERB 声源合成、L4 自动混音、L3 声画裁判、L2 声源铸造厂）的现状、验收线、Go / No-Go 与推进闸门；待拍板设计点集中在其 §7 |
 | [渲染与 4K](渲染与4K.md) | 4K 实测与怎么出 4K（含底板分辨率预算） |
 
+## 核心引擎、新制片系统、几何建模与绘制工具
+
+| 文档或入口 | 讲什么 |
+|---|---|
+| [核心引擎重构规范](specs/2026-12-06-core-refactor-spec.md) | 5 层严格 DAG 架构（`core/foundation/` → `kernel` → `backends` → `comp`/`jobs` → `api`）、`FilmIR v1`、三大通用插件 SPI 与同构 5 动词接口 |
+| [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK、HTTP 与 5 工具 stdio MCP（`node core/api/cli.mjs mcp`） |
+| [Agent 参考手册](AGENT_REFERENCE.md) | 面向 agent 的全量指令优先级、四条路线入口、创作闸门、多代理围栏与权利边界参考 |
+| [core-render 拆仓边界](architecture/core-render-split-boundary.md) | Rust `beiming-core-path`（`core-render`）独立拆分仓的 `Cargo.toml`、源码零 `unwrap` 与集成门禁契约 |
+| [新系统根目录 beiming/](../beiming/README.md) | 12 个一级组件总览、与 `core/` 5 层 DAG 的兼容边界、三条依赖规则与 `guard.mjs` 守门说明 |
+| [制片接口 beiming/api](../beiming/api/README.md) | 给 agent 用的 HTTP 与 stdio MCP 制片服务（23 个路由动词，[OpenAPI](../beiming/api/openapi.json)） |
+| [异步推理 beiming/infer](../beiming/infer/README.md) | 外部推理作业协议、内容寻址缓存、内容锁与用量入账 |
+| [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
+| [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |
+| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](decisions/2026-12-07-b-route-own-runtime.md) 本地构建到仓外缓存） |
+| [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`npm run paint`） |
+| [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`npm run dcc:sync`） |
+| [出片与绘制 MCP 入口 tools/mcp](../tools/mcp/server.mjs) | 面向 `tools/film` 的 5 工具 stdio JSON-RPC MCP 入口（不含人工花费审批） |
+
 ## 环境与工作站
 
 | 文档 | 讲什么 |
@@ -53,6 +71,7 @@
 | [画面基线](style-baselines/README.md) | 回归金标准与认可参照、怎么比、平台键与容差、画面有意改了怎么审批（[POLICY.md](style-baselines/POLICY.md)） |
 | [《北冥》认可画面参照](style-baselines/beiming-original@v1/README.md) | 二十帧清单、六张关键帧的登记、画风的几个数 |
 | [测试、检查、CI 与发布](../tests/ci/README.md) | 命令、测试放在哪里、每个 job 的本机复现、金标准首次采集、发布步骤、已知问题 |
+| [推送前硬包与 GPU 冒烟规范](dev-pre-push-and-gpu-smoke.md) | `npm run check:pre-push` 双档快检、离线轨道策略与远程 GPU 冒烟规则 |
 | [引擎测试](../tests/engine/README.md) | 改了 `engine/` 各层之后先跑的单测与 GPU 测试 |
 | [CHANGELOG.md](../CHANGELOG.md) | 版本变更记录；会改变《北冥》画面或混音的改动写明镜头 |
 | [agent 验收题库](../evals/agent/README.md) | 评测方用：8 道题、无头驱动与回复注入、会话隔离、硬门与评分；做作品的 agent 不需要读 |
@@ -89,6 +108,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | [北冥风格路线工程手册](routes/beiming-style.md)、[原生路线工程手册](routes/raea-native.md)、[北冥光追路线工程手册](routes/pathtrace.md) | A、B、D 路线的引擎层细节、直通管线与历史实验 |
 | [原生运行时源码与集成](raea/README.md) | B 路线底层：运行时源码对照、10 秒原生实验、集成设计稿 |
 | [命令约定](CLI.md) | 退出码、`--json` 信封、参数规则、全部 npm 脚本的清单与状态 |
+| [迁移核验记录](migrations/R15-sample-relocation.md)、[CLI 参数兼容矩阵](migrations/R12-cli-argv.md) | 《北冥》样片归位逐帧核验与工具侧命令行参数解析兼容矩阵 |
 | [决定书](decisions/2026-11-10-industrial-baseline.md) | D01–D13：四条路线、FSL 边界、命名、交付档位、创作闸门、运行时版本、存储、AI 标识、离屏出片与物理光追 |
 | [核心帧源的源码边界](decisions/2026-11-23-core-source-boundary.md) | D14：核心帧源的路径追踪内核源码进仓库的条件；D13 里源码不进主仓的那一句只管 D 路线 |
 | [Blender 主版本与二进制哈希锁定](decisions/2026-11-30-blender-version-lock.md) | D15：帧源、标准答案机与资产工具统一用 Blender 5.2.3，三个平台的可执行文件哈希登记在 `tools/env/spec.json`，由环境体检核对 |

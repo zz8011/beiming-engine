@@ -104,15 +104,6 @@
       "added": "2026-11-10"
     },
     {
-      "rule": "comp.provenance",
-      "path": "site/js/main.js",
-      "match": "urban-sketch/demo/world.js",
-      "kind": "false-positive",
-      "reason": "记号形状巧合：本文件是「键: $('#选择器')」的元素表，上游是「键: hex('#颜色')」的色板表，归一化后都成了「I: I(S)」序列；内容毫不相干（P01 判定）",
-      "owner": "site-session",
-      "added": "2026-11-10"
-    },
-    {
       "rule": "comp.aigc",
       "path": "site/index.html",
       "match": "手绘底板",
@@ -223,15 +214,6 @@
       "added": "2026-11-10"
     },
     {
-      "rule": "comp.provenance",
-      "path": "tools/qa/lib/sheet.mjs",
-      "match": "sy-style-100/lib/pixel.js",
-      "kind": "false-positive",
-      "reason": "联系表标签用的 5×7 点阵字是公开的 HD44780 液晶字库字形，写成「#」与空格的字符串；上游是「0/1」位串，且字形不同（如 3），记号归一化后都成了「键: [7 个字符串]」才连成一串（P00 集成时判定）",
-      "owner": "P07",
-      "added": "2026-11-10"
-    },
-    {
       "rule": "comp.fsl-boundary",
       "path": "beiming/sources/core/path/**",
       "match": "Rust / WESL",
@@ -336,15 +318,6 @@
       "match": "个人邮箱",
       "kind": "false-positive",
       "reason": "vendored crate muxide 原样保留的上游维护者联系说明文档（CODE_OF_CONDUCT / CONTRIBUTING / SECURITY / SPONSORS），不是本仓库成员邮箱",
-      "owner": "raea",
-      "added": "2026-12-07"
-    },
-    {
-      "rule": "comp.provenance",
-      "path": "packages/raea/sdk/raea/library/components/numbers/raster-paint/index.tsx",
-      "match": "sy-style-100/lib/pixel.js",
-      "kind": "false-positive",
-      "reason": "同 tools/qa/lib/sheet.mjs：5×7 点阵字形表（字符到 7 行字符串数组的映射）经记号归一化后形状巧合，内容为该组件自带的点阵定义，与 cases/vendor 无关",
       "owner": "raea",
       "added": "2026-12-07"
     },
