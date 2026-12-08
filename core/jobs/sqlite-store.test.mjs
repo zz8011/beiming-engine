@@ -432,3 +432,62 @@ for (const status of ['succeeded', 'failed']) test(`旧 epoch 重复提交相同
   await store.finish(fresh.shardId, fresh.epoch, { status });
   await assert.rejects(store.finish(old.shardId, old.epoch, { status }), { name: 'JobStoreError', code: 'CONFLICT_LEASE_STALE' });
 });
+
+test('claim 跨多个 deviceClasses 按全局 seq 领取（CPU→GPU→CPU）', async (t) => {
+  const store = await createSqliteJobStore(':memory:');
+  t.after(() => store.close());
+  await store.enqueue({ id: 'mix', backend: 'cpu-a', deviceClass: 'cpu', shots: [
+    { id: 's0', in: 0, out: 1, deviceClass: 'cpu', backend: 'cpu-a' },
+    { id: 's1', in: 1, out: 2, deviceClass: 'gpu', backend: 'gpu-b' },
+    { id: 's2', in: 2, out: 3, deviceClass: 'cpu', backend: 'cpu-a' },
+  ] });
+  const caps = { deviceClasses: ['cpu', 'gpu'], backends: ['cpu-a', 'gpu-b'] };
+  const seen = [];
+  let claim;
+  while ((claim = await store.claim('w', caps, 5000))) {
+    seen.push(claim.shotId);
+    await store.finish(claim.shardId, claim.epoch, { status: 'succeeded' });
+  }
+  assert.deepEqual(seen, ['s0', 's1', 's2']);
+  assert.equal((await store.getJob('mix')).status, 'succeeded');
+});
+
+test('updateJobStatus cancelled 后 claim 返回 null，作业与分片保持终态', async (t) => {
+  const store = await createSqliteJobStore(':memory:');
+  t.after(() => store.close());
+  await store.enqueue(newJob());
+  await store.updateJobStatus('job_1', 'cancelled');
+  assert.equal(await store.claim('w', CAPS, 5000), null);
+  assert.equal((await store.getJob('job_1')).status, 'cancelled');
+  assert.equal((await store.listShards('job_1'))[0].state, 'queued');
+});
+
+test('legacy-adapter 跨 deviceClasses 按全局 seq 领取且父作业终态不再 claim', async (t) => {
+  const jobs = new Map();
+  const legacy = {
+    enqueueJob: (job) => { const record = { ...job, rev: 0 }; jobs.set(job.id, record); return record; },
+    getJob: (id) => jobs.get(id) ?? null,
+    updateJob: (id, patch) => { const record = { ...jobs.get(id), ...patch, rev: jobs.get(id).rev + 1 }; jobs.set(id, record); return record; },
+    close: () => { jobs.clear(); },
+  };
+  const store = createLegacyJobStoreAdapter(legacy);
+  t.after(() => store.close());
+  await store.enqueue({ id: 'mix', backend: 'cpu-a', deviceClass: 'cpu', shots: [
+    { id: 's0', in: 0, out: 1, deviceClass: 'cpu', backend: 'cpu-a' },
+    { id: 's1', in: 1, out: 2, deviceClass: 'gpu', backend: 'gpu-b' },
+    { id: 's2', in: 2, out: 3, deviceClass: 'cpu', backend: 'cpu-a' },
+  ] });
+  const caps = { deviceClasses: ['cpu', 'gpu'], backends: ['cpu-a', 'gpu-b'] };
+  const seen = [];
+  let claim;
+  while ((claim = await store.claim('w', caps, 5000))) {
+    seen.push(claim.shotId);
+    await store.finish(claim.shardId, claim.epoch, { status: 'succeeded' });
+  }
+  assert.deepEqual(seen, ['s0', 's1', 's2']);
+
+  await store.enqueue({ id: 'cancel', backend: 'cpu-a', deviceClass: 'cpu', shots: [{ id: 's', in: 0, out: 1 }] });
+  await store.updateJobStatus('cancel', 'cancelled');
+  assert.equal(await store.claim('w', { deviceClass: 'cpu', backends: ['cpu-a'] }, 5000), null);
+  assert.equal((await store.getJob('cancel')).status, 'cancelled');
+});

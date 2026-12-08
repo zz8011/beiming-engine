@@ -119,8 +119,25 @@ export function rollupStatus(counts) {
   return counts.cancelled > 0 ? 'cancelled' : 'queued';
 }
 
+/**
+ * 归一化设备类清单：优先取 caps.deviceClasses（非空有效数组，去重），向后兼容单个 caps.deviceClass；
+ * 两者同时传入时都要校验合法并合并去重。抛出的失败都是 INVALID_ARGUMENT。
+ */
+export function normalizeDeviceClasses(caps) {
+  const listed = caps?.deviceClasses;
+  const single = caps?.deviceClass;
+  if (listed === undefined && single === undefined) throw invalid('caps.deviceClass 或 caps.deviceClasses 必须提供');
+  const classes = [];
+  if (listed !== undefined) {
+    if (!Array.isArray(listed) || listed.length === 0) throw invalid('caps.deviceClasses 必须是非空数组');
+    listed.forEach((value, index) => classes.push(needDeviceClass(value, `caps.deviceClasses[${index}]`)));
+  }
+  if (single !== undefined) classes.push(needDeviceClass(single, 'caps.deviceClass'));
+  return [...new Set(classes)];
+}
+
 export function validateCaps(caps) {
-  needDeviceClass(caps?.deviceClass, 'caps.deviceClass');
+  normalizeDeviceClasses(caps);
   if (!Array.isArray(caps.backends) || !caps.backends.length) throw invalid('caps.backends 必须是非空字符串数组');
   for (const id of caps.backends) needString(id, 'caps.backends[]');
   if (caps.jobId !== undefined) needString(caps.jobId, 'caps.jobId');
@@ -285,14 +302,17 @@ export class SqliteJobStore {
     needString(workerId, 'workerId');
     validateCaps(caps);
     needPositiveMs(leaseTtlMs, 'leaseTtlMs');
+    const classes = normalizeDeviceClasses(caps);
     return this.#tx((db) => {
       const now = this.#now();
       const leaseExpiresAt = deadline(now, leaseTtlMs);
       const row = db.prepare(`SELECT s.* FROM bm_shards s JOIN bm_jobs j ON s.job_id = j.job_id
-        WHERE device_class = ? AND backend IN (${caps.backends.map(() => '?').join(', ')})
+        WHERE s.device_class IN (${classes.map(() => '?').join(', ')})
+          AND s.backend IN (${caps.backends.map(() => '?').join(', ')})
+          AND j.status IN ('queued', 'running')
           ${caps.jobId === undefined ? '' : 'AND s.job_id = ?'}
-          AND (state = 'queued' OR (state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
-        ORDER BY j.created_at ASC, s.seq ASC, s.shard_id ASC LIMIT 1`).get(caps.deviceClass, ...caps.backends, ...(caps.jobId === undefined ? [] : [caps.jobId]), now);
+          AND (s.state = 'queued' OR (s.state = 'running' AND s.lease_expires_at IS NOT NULL AND s.lease_expires_at <= ?))
+        ORDER BY j.created_at ASC, s.seq ASC, s.shard_id ASC LIMIT 1`).get(...classes, ...caps.backends, ...(caps.jobId === undefined ? [] : [caps.jobId]), now);
       if (!row) return null;
       const epoch = row.epoch + 1;
       const done = db.prepare(`UPDATE bm_shards SET state = 'running', epoch = ?, worker_id = ?, lease_expires_at = ?, updated_at = ?

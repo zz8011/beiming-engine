@@ -166,9 +166,21 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
 
   const sessions = new Map();
 
+  // 帧尺寸统一校验：renderFrame 直送与外部执行器批量带回两条路径共用，
+  // 任一帧尺寸与 plan.output.size 不一致都在入队/投递/落盘前整批拒收。
+  const validatePacketDimensions = (packet) => {
+    const expectedSize = plan?.output?.size;
+    if (Array.isArray(expectedSize) && expectedSize.length === 2
+        && (packet.width !== expectedSize[0] || packet.height !== expectedSize[1])) {
+      throw invalid(`与 plan.output.size 一致的帧尺寸 ${expectedSize[0]}x${expectedSize[1]}`,
+        '/output/size', `${packet.width}x${packet.height}`);
+    }
+  };
+
   // 单帧入队 + 按序刷新投递链：renderFrame 与外部执行器直返帧共用同一路径。
   const enqueuePacket = (packet) => {
     if (closed) return;
+    validatePacketDimensions(packet);
     const meta = spatialMeta(packet);
     const sha256 = pixelHash(packet);
     const ownedPixels = cloneTypedPixels(packet.pixels);
@@ -310,7 +322,9 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       if (summaries.has(frameNum)) continue;
       const entry = returned.get(frameNum);
       if (entry === undefined) continue;
-      toEnqueue.push(validateFramePacket(entry));
+      const packet = validateFramePacket(entry);
+      validatePacketDimensions(packet);
+      toEnqueue.push(packet);
     }
     const missingBeforeDelivery = expectedFrames.filter((frameNum) => !summaries.has(frameNum) && !returned.has(frameNum));
     if (missingBeforeDelivery.length > 0) {
