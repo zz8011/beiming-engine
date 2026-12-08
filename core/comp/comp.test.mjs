@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { alphaOver, alphaOverToSrgb8, encodeSrgb8, premultiply, srgbCode8, unpremultiply } from './alpha-over.mjs';
+import { alphaOver, alphaOverToSrgb8, alphaOverToSrgb8Scalar, encodeSrgb8, encodeSrgb8Scalar, premultiply, srgbCode8, unpremultiply } from './alpha-over.mjs';
 import { deinterleaveAov, deinterleaveChannel, deinterleaveSoA } from './aux-channels.mjs';
 import { CompInvariantError, PIXEL_NON_FINITE } from './errors.mjs';
 import { isFaststart, isFaststartFile, topLevelBoxes, topLevelBoxesFile } from './faststart.mjs';
@@ -197,6 +197,40 @@ test('极小 alpha = 1e-4：解预乘不溢出，8 位输出不出白边', () =>
   const out = new Uint8Array(4);
   encodeSrgb8(layer, out);
   assert.deepEqual([...out], [0, 0, 0, 0], 'alpha 量化成 0 的像素颜色必须归零，否则出白边');
+});
+
+test('全不透明快路径与混合 alpha 组：与标量参考逐字节一致（含负值、超 1 值与次正规数）', () => {
+  // 4 像素一组：整组量化 alpha 全 255 时走常数快路径，否则走逐车道查表；两组都必须与标量 0 差异
+  const groups = [
+    { la: [1, 1, 1, 1], ba: [1, 1, 1, 1] },
+    { la: [1, 0.5, 1, 1], ba: [1, 1, 1, 1] },
+    { la: [0, 1, 1, 1], ba: [1, 1, 1, 1] },
+    { la: [0.5, 0.5, 0.5, 0.5], ba: [0.5, 1, 0, 1] },
+    { la: [1, 1, 1, 1], ba: [1, 0, 1, 1] },
+  ];
+  const pixels = groups.length * 4 + 3;
+  const len = pixels * 4;
+  const base = new Float32Array(len);
+  const layer = new Float32Array(len);
+  const colors = [0.25, -0.5, 1.75, 0, 5e-45, 1, 0.99999994, 1e-38];
+  for (let p = 0; p < pixels; p++) {
+    const g = groups[Math.floor(p / 4)] ?? groups[0];
+    const lane = p % 4;
+    for (let c = 0; c < 3; c++) {
+      base[p * 4 + c] = colors[(p * 3 + c) % colors.length];
+      layer[p * 4 + c] = colors[(p * 5 + c + 1) % colors.length];
+    }
+    base[p * 4 + 3] = g.ba[lane];
+    layer[p * 4 + 3] = g.la[lane];
+  }
+  const out = new Uint8Array(len);
+  alphaOverToSrgb8(base, layer, out);
+  assert.deepEqual(out, alphaOverToSrgb8Scalar(base, layer, new Uint8Array(len)));
+  const enc = new Uint8Array(len);
+  encodeSrgb8(base, enc);
+  assert.deepEqual(enc, encodeSrgb8Scalar(base, new Uint8Array(len)));
+  // 整组全不透明的首组：alpha 字节必须全 255
+  assert.deepEqual([out[3], out[7], out[11], out[15]], [255, 255, 255, 255]);
 });
 
 test('NaN / Infinity 必抛 VERIFY_PIXEL_NON_FINITE（不静默归零）', () => {

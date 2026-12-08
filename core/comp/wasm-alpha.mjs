@@ -2,6 +2,18 @@
 // (x - x) 位检精确拦截 NaN/±Infinity 并返回首个违规像素下标；无分支查反预乘表与 sRGB8 表。
 import { TYPE, OP, SIMD, uleb, i32Lit, v128F32SplatBytes, simdOp, v128Load, v128Load32Splat, v128Store, shuffle32, encodeFuncBody } from './wasm-emit.mjs';
 
+// wasm-emit.mjs 的 SIMD 子操作码表没有这两项（该文件不在本切片的写入围栏内），
+// 按 WebAssembly SIMD128 规范在此就地发射：
+//   i32x4.eq       = 0x37 (55) —— 已在 SIMD 表中，直接用 SIMD.i32x4_eq
+//   i32x4.all_true = 0xa3 (163)
+const SIMD_I32X4_ALL_TRUE = 163;
+
+/** 四个 i32 车道均为 255 的 v128 常量（用于判整组量化 alpha 是否全部不透明） */
+const V128_I32_255 = [
+  OP.simd, ...uleb(SIMD.v128_const),
+  255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0,
+];
+
 /**
  * 辅助：发射检测 1 个 v128 向量是否含 NaN / ±Infinity 的表达式（压栈 v128 掩码）。
  * 利用 IEEE 754 精确恒等式：在 WASM 唯一的 roundTiesToEven 舍入下，
@@ -143,7 +155,7 @@ export function buildAlphaOverSrgb8Body() {
   //   6=p(i32), 7=limit4(i32), 8=inOff(i32), 9=outBase(i32), 10=a8(i32), 11=packed(i32)
   //   12=vZero, 13=vOne, 14=vHalf, 15=v255, 16=vLast
   //   17=vb(vIdx), 18=vl, 19=vBad(vA8)
-  //   20=r0, 21=r1, 22=r2, 23=r3
+  //   20=r0, 21=r1, 22=r2, 23=r3, 24=vI255（i32 车道全 255 的常量）
   const b = [];
   const push = (...xs) => b.push(...xs);
 
@@ -177,15 +189,20 @@ export function buildAlphaOverSrgb8Body() {
   };
 
   // 已知 vA8 向量中第 lane 路的量化 alpha，对 resLoc 做无分支反预乘 + IEEE-754 魔术数舍入 + sRGB8 查表 + 32 位写出
-  const emitEncodeWithA8Lane = (resLoc, a8Lane, outByteDelta) => {
+  // opaque=true：整组 vA8 全为 255，invScale=4096.0（即 vLast），直接复用该常量即可，避免查表。
+  const emitEncodeWithA8Lane = (resLoc, a8Lane, outByteDelta, opaque = false) => {
     push(
-      OP.local_get, 19, ...simdOp(SIMD.i32x4_extract_lane), a8Lane,
-      OP.local_set, 10,
+      ...(opaque ? [] : [
+        OP.local_get, 19, ...simdOp(SIMD.i32x4_extract_lane), a8Lane,
+        OP.local_set, 10,
+      ]),
 
       OP.local_get, 16,
       OP.local_get, 12,
       OP.local_get, resLoc,
-      OP.local_get, 4, OP.local_get, 10, ...i32Lit(2), OP.i32_shl, OP.i32_add, ...v128Load32Splat(0, 2),
+      ...(opaque ? [OP.local_get, 16] : [
+        OP.local_get, 4, OP.local_get, 10, ...i32Lit(2), OP.i32_shl, OP.i32_add, ...v128Load32Splat(0, 2),
+      ]),
       ...simdOp(SIMD.f32x4_mul),
       ...simdOp(SIMD.f32x4_pmax),
       ...simdOp(SIMD.f32x4_pmin),
@@ -213,6 +230,7 @@ export function buildAlphaOverSrgb8Body() {
     ...v128F32SplatBytes(12582912.0), OP.local_set, 14,
     ...v128F32SplatBytes(255.0), OP.local_set, 15,
     ...v128F32SplatBytes(4096.0), OP.local_set, 16,
+    ...V128_I32_255, OP.local_set, 24,
     OP.local_get, 5, ...i32Lit(~3), OP.i32_and, OP.local_set, 7,
     ...i32Lit(0), OP.local_set, 6,
   );
@@ -254,10 +272,27 @@ export function buildAlphaOverSrgb8Body() {
     OP.local_set, 19,
   );
 
+  // 整组 4 个像素量化 alpha 全为 255（完全不透明）→ 走常驻常数快路径：
+  // invScale[255] 精确等于 4096.0（= vLast），因此可省掉 4 次 extract_lane + 4 次 load32_splat 表查，
+  // 结果与逐车道查表路径 0 ULP 完全一致。
+  push(
+    OP.local_get, 19,
+    OP.local_get, 24,
+    ...simdOp(SIMD.i32x4_eq),
+    ...simdOp(SIMD_I32X4_ALL_TRUE),
+    OP.if_, 0x40,
+    ...i32Lit(255), OP.local_set, 10,
+  );
+  emitEncodeWithA8Lane(20, 0, 0, true);
+  emitEncodeWithA8Lane(21, 1, 4, true);
+  emitEncodeWithA8Lane(22, 2, 8, true);
+  emitEncodeWithA8Lane(23, 3, 12, true);
+  push(OP.else_);
   emitEncodeWithA8Lane(20, 0, 0);
   emitEncodeWithA8Lane(21, 1, 4);
   emitEncodeWithA8Lane(22, 2, 8);
   emitEncodeWithA8Lane(23, 3, 12);
+  push(OP.end);
 
   push(
     OP.local_get, 6, ...i32Lit(4), OP.i32_add, OP.local_set, 6,
@@ -300,7 +335,7 @@ export function buildAlphaOverSrgb8Body() {
   );
 
   return encodeFuncBody(
-    [[6, TYPE.i32], [12, TYPE.v128]],
+    [[6, TYPE.i32], [13, TYPE.v128]],
     b,
   );
 }
@@ -314,7 +349,7 @@ export function buildEncodeSrgb8Body() {
   // locals:
   //   5=p(i32), 6=limit4(i32), 7=inOff(i32), 8=outBase(i32), 9=a8(i32), 10=packed(i32)
   //   11=vZero, 12=vOne, 13=vHalf, 14=v255, 15=vLast
-  //   16=v0, 17=v1, 18=v2, 19=v3, 20=vA8, 21=vIdx
+  //   16=v0, 17=v1, 18=v2, 19=v3, 20=vA8, 21=vIdx, 22=vI255（i32 车道全 255 的常量）
   const b = [];
   const push = (...xs) => b.push(...xs);
 
@@ -329,15 +364,20 @@ export function buildEncodeSrgb8Body() {
     );
   };
 
-  const emitEncodeWithA8Lane = (vLoc, a8Lane, outByteDelta) => {
+  // opaque=true：整组 vA8 全为 255，直接复用 vLast=4096.0（= invScale[255]），免查表且 0 ULP 等价
+  const emitEncodeWithA8Lane = (vLoc, a8Lane, outByteDelta, opaque = false) => {
     push(
-      OP.local_get, 20, ...simdOp(SIMD.i32x4_extract_lane), a8Lane,
-      OP.local_set, 9,
+      ...(opaque ? [] : [
+        OP.local_get, 20, ...simdOp(SIMD.i32x4_extract_lane), a8Lane,
+        OP.local_set, 9,
+      ]),
 
       OP.local_get, 15,
       OP.local_get, 11,
       OP.local_get, vLoc,
-      OP.local_get, 3, OP.local_get, 9, ...i32Lit(2), OP.i32_shl, OP.i32_add, ...v128Load32Splat(0, 2),
+      ...(opaque ? [OP.local_get, 15] : [
+        OP.local_get, 3, OP.local_get, 9, ...i32Lit(2), OP.i32_shl, OP.i32_add, ...v128Load32Splat(0, 2),
+      ]),
       ...simdOp(SIMD.f32x4_mul),
       ...simdOp(SIMD.f32x4_pmax),
       ...simdOp(SIMD.f32x4_pmin),
@@ -365,6 +405,7 @@ export function buildEncodeSrgb8Body() {
     ...v128F32SplatBytes(12582912.0), OP.local_set, 13,
     ...v128F32SplatBytes(255.0), OP.local_set, 14,
     ...v128F32SplatBytes(4096.0), OP.local_set, 15,
+    ...V128_I32_255, OP.local_set, 22,
     OP.local_get, 4, ...i32Lit(~3), OP.i32_and, OP.local_set, 6,
     ...i32Lit(0), OP.local_set, 5,
   );
@@ -407,10 +448,25 @@ export function buildEncodeSrgb8Body() {
     OP.local_set, 20,
   );
 
+  // 整组 4 个像素量化 alpha 全为 255（完全不透明）→ 常驻常数快路径（invScale[255] === 4096.0 === vLast）
+  push(
+    OP.local_get, 20,
+    OP.local_get, 22,
+    ...simdOp(SIMD.i32x4_eq),
+    ...simdOp(SIMD_I32X4_ALL_TRUE),
+    OP.if_, 0x40,
+    ...i32Lit(255), OP.local_set, 9,
+  );
+  emitEncodeWithA8Lane(16, 0, 0, true);
+  emitEncodeWithA8Lane(17, 1, 4, true);
+  emitEncodeWithA8Lane(18, 2, 8, true);
+  emitEncodeWithA8Lane(19, 3, 12, true);
+  push(OP.else_);
   emitEncodeWithA8Lane(16, 0, 0);
   emitEncodeWithA8Lane(17, 1, 4);
   emitEncodeWithA8Lane(18, 2, 8);
   emitEncodeWithA8Lane(19, 3, 12);
+  push(OP.end);
 
   push(
     OP.local_get, 5, ...i32Lit(4), OP.i32_add, OP.local_set, 5,
@@ -449,7 +505,7 @@ export function buildEncodeSrgb8Body() {
   );
 
   return encodeFuncBody(
-    [[6, TYPE.i32], [11, TYPE.v128]],
+    [[6, TYPE.i32], [12, TYPE.v128]],
     b,
   );
 }
