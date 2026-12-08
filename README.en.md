@@ -149,7 +149,7 @@ The repository currently ships 4 focused stdio MCP servers (all local-only, zero
 
 | MCP Server | Launch Command | Scope & Safety Boundary |
 |---|---|---|
-| **`core-api`** | `node core/api/cli.mjs mcp` | Isomorphic 5-verb zero-dependency stdio JSON-RPC 2.0 MCP for the 5-layer DAG core (`compile`, `preview`, `render`, `inspect`, `diff`, implemented in [`core/api/mcp.mjs`](core/api/mcp.mjs)), covering `FilmIR v1` plan compilation, sampled previews, zero-disk renders and QA diffs |
+| **`core-api`** | `node core/api/cli.mjs mcp` | Isomorphic 5-verb zero-dependency stdio JSON-RPC 2.0 MCP for the 5-layer DAG core (`compile`, `preview`, `render`, `inspect`, `diff`, implemented in [`core/api/mcp.mjs`](core/api/mcp.mjs)), covering `FilmIR v1` plan compilation, sampled previews, zero-disk renders and QA diffs; a standalone launch can run `compile`, `inspect`, `diff` directly, while `preview` and `render` need a concrete `RenderBackend` injected by the host via `createMcpServer({ backendRegistry })` or `runCli(argv, { backendRegistry })`, because the default `DEFAULT_BACKEND_REGISTRY` only holds a built-in placeholder that throws `ENV_BACKEND_MISSING` |
 | **`beiming-api`** | `node beiming/api/cli.mjs mcp` | 23 film-production verbs generated from `beiming/api/contract.mjs` ([OpenAPI](beiming/api/openapi.json)) (create, patch, render, query, contact sheet, verify, deliver, delegate), backed by local HTTP server and workspace tokens |
 | **`beiming-film`** | `node tools/mcp/server.mjs` | 5 film/paint background job tools (`film_job_status`, `film_job_cancel`, `film_paint_plan`, `film_paint_act`, `film_paint_status`); deliberately excludes `paint-approve` so only humans approve spend |
 | **`forma-mcp`** | `node packages/forma/bin/beiming-forma-mcp.mjs` | 4 local Rust/WASM 3D CAD tools (`eval`, `inspect`, `tx`, `export`, ~1,006 `o200k` tokens) outputting `.glb` assets and inline 4-view preview PNGs |
@@ -158,7 +158,7 @@ Example startup for `core-api`, `beiming/api` and the remaining MCP entrypoints 
 
 ```sh
 node core/api/cli.mjs --help                                                    # inspect the core-api 5-verb CLI and mcp subcommand
-node core/api/cli.mjs mcp                                                       # start the core-api 5-tool stdio MCP server (connect via MCP client stdin/stdout)
+node core/api/cli.mjs mcp                                                       # start the core-api 5-tool stdio MCP server (standalone runs compile/inspect/diff; preview/render require an injected backendRegistry)
 node beiming/api/cli.mjs issue-token --data-dir out/.beiming-api                # issue an account token (printed once)
 node beiming/api/cli.mjs serve --data-dir out/.beiming-api --port 8787          # start loopback server (run commands below in another terminal)
 export BEIMING_API_URL=http://127.0.0.1:8787 BEIMING_API_TOKEN=bma_xxxx         # replace with your token; PowerShell uses $env:NAME = 'value'

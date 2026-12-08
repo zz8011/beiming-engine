@@ -25,6 +25,16 @@
 
 ## 复验与接入命令
 
+本仓库已在 P2-S4b 拆除旧的 `beiming/bench/takeover.mjs` 与 `beiming/bench/board.mjs`，本目录仅保留上游 `073e3781` 签发的 `record.json`、`summary.json`、`blind-prereg.json` 等证据资产，用于复核记录本身，不再在本仓直接执行旧脚本。
+
+本仓可直接运行的回归校验：
+
+```bash
+node --test beiming/bench/**/*.test.mjs
+```
+
+上游历史归档复验命令（需在包含对应脚本的上游修订 `dfb761ff` 检出运行）：
+
 ```bash
 node beiming/bench/takeover.mjs resolve --record beiming/bench/takeover/hard-surface/record.json --expected-digest sha256:3219c96eb9e9820bad2f06c9f924bd0e929ee9cb7461d27b9442fc3b2b23bf13 --expected-commit 073e37817deb81aabbb9389944b3c53896bab2fa --as-of 2026-12-08T08:11:05.678Z --json
 node beiming/bench/board.mjs build --as-of 2026-12-08 --out-dir out/board --takeover-record beiming/bench/takeover/hard-surface/record.json --takeover-expected-digest sha256:3219c96eb9e9820bad2f06c9f924bd0e929ee9cb7461d27b9442fc3b2b23bf13 --takeover-expected-commit 073e37817deb81aabbb9389944b3c53896bab2fa

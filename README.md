@@ -149,7 +149,7 @@ npm run dcc:sync -- --help                       # 查看 Blender / Unreal 同�
 
 | MCP 服务 | 启动入口 | 覆盖范围与权限边界 |
 |---|---|---|
-| **`core-api`** | `node core/api/cli.mjs mcp` | 5 层 DAG 核心的同构 5 动词零依赖 stdio JSON-RPC 2.0 MCP（`compile`、`preview`、`render`、`inspect`、`diff`，实现见 [`core/api/mcp.mjs`](core/api/mcp.mjs)），面向 `FilmIR v1` 计划校验、抽帧预览、零落盘渲染与质检比对 |
+| **`core-api`** | `node core/api/cli.mjs mcp` | 5 层 DAG 核心的同构 5 动词零依赖 stdio JSON-RPC 2.0 MCP（`compile`、`preview`、`render`、`inspect`、`diff`，实现见 [`core/api/mcp.mjs`](core/api/mcp.mjs)），面向 `FilmIR v1` 计划校验、抽帧预览、零落盘渲染与质检比对；独立启动可直接运行 `compile`、`inspect`、`diff`，而 `preview` 与 `render` 因默认 `DEFAULT_BACKEND_REGISTRY` 仅含抛出 `ENV_BACKEND_MISSING` 的内置占位符，须由宿主经 `createMcpServer({ backendRegistry })` 或 `runCli(argv, { backendRegistry })` 注入具体 `RenderBackend` 实现后方可执行 |
 | **`beiming-api`** | `node beiming/api/cli.mjs mcp` | 由 `beiming/api/contract.mjs`（[OpenAPI](beiming/api/openapi.json)）单源生成的 23 个制片动词（建片、补丁、渲染、查询、联系表、验片、交付与委托编排），经本地 HTTP 服务与工作区令牌运行 |
 | **`beiming-film`** | `node tools/mcp/server.mjs` | 暴露 5 个制片/绘制后台工具（`film_job_status`、`film_job_cancel`、`film_paint_plan`、`film_paint_act`、`film_paint_status`），刻意不暴露 `paint-approve` 以守住人工花钱审批 |
 | **`forma-mcp`** | `node packages/forma/bin/beiming-forma-mcp.mjs` | 4 个纯本地 Rust/WASM 3D 建模工具（`eval`、`inspect`、`tx`、`export`，约 1,006 `o200k` token），可直接导出 `.glb` 与内联 4 视角预览 PNG |
@@ -158,7 +158,7 @@ npm run dcc:sync -- --help                       # 查看 Blender / Unreal 同�
 
 ```sh
 node core/api/cli.mjs --help                                                    # 查看 core-api 5 动词 CLI 与 mcp 子命令用法
-node core/api/cli.mjs mcp                                                       # 启动 core-api 5 工具 stdio MCP（供 MCP 客户端按 stdin/stdout 接入）
+node core/api/cli.mjs mcp                                                       # 启动 core-api 5 工具 stdio MCP（独立启动可直接 compile/inspect/diff；preview/render 须注入 backendRegistry）
 node beiming/api/cli.mjs issue-token --data-dir out/.beiming-api                # 签发账户令牌，仅显示这一次
 node beiming/api/cli.mjs serve --data-dir out/.beiming-api --port 8787          # 启动本地回环服务（另开终端执行后续命令）
 export BEIMING_API_URL=http://127.0.0.1:8787 BEIMING_API_TOKEN=bma_xxxx         # 替换为真实令牌；PowerShell 用 $env:NAME = '值'
