@@ -286,8 +286,15 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
         returned.set(entry.frame, entry);
       }
     }
-    // 先校验全部由外部执行器带回的 packet，确认无非法帧后再按 expectedFrames 顺序入队；
-    // 避免中途某帧校验失败时已把前面的帧写进投递链造成部分落盘。
+    const incompleteFramesError = (missing, received) => attachEnvelope(new CoreError({
+      code: 'VERIFY_INCOMPLETE_FRAMES',
+      path: '/frames',
+      expected: expectedFrames.length,
+      received,
+      message: `执行器返回的帧集不完整：期望 ${expectedFrames.length} 帧，实际 ${received} 帧，缺失 [${missing.join(', ')}]`,
+    }));
+    // 先校验全部由外部执行器带回的 packet，并在投递任何帧前核对 expectedFrames 完整性；
+    // 避免中途某帧校验失败或缺帧时提前触发 enqueuePacket / onOrderedPacket / sink.writePacket / opts.onPacket。
     const toEnqueue = [];
     for (const frameNum of expectedFrames) {
       if (summaries.has(frameNum)) continue;
@@ -295,22 +302,20 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       if (entry === undefined) continue;
       toEnqueue.push(validateFramePacket(entry));
     }
+    const missingBeforeDelivery = expectedFrames.filter((frameNum) => !summaries.has(frameNum) && !returned.has(frameNum));
+    if (missingBeforeDelivery.length > 0) {
+      throw incompleteFramesError(missingBeforeDelivery, expectedFrames.length - missingBeforeDelivery.length);
+    }
     for (const packet of toEnqueue) {
       opts.signal?.throwIfAborted();
       await enqueuePacket(packet);
     }
     await deliveryChain;
     opts.signal?.throwIfAborted();
-    // 投递链排空后核对 expectedFrames 完整性，残缺或空帧集一律抛 VERIFY_INCOMPLETE_FRAMES 拒收。
+    // 投递链排空后复核 expectedFrames 完整性，残缺或空帧集一律抛 VERIFY_INCOMPLETE_FRAMES 拒收。
     if (nextIdx !== expectedFrames.length || summaries.size !== expectedFrames.length) {
       const missing = expectedFrames.filter((frameNum) => !summaries.has(frameNum));
-      throw attachEnvelope(new CoreError({
-        code: 'VERIFY_INCOMPLETE_FRAMES',
-        path: '/frames',
-        expected: expectedFrames.length,
-        received: summaries.size,
-        message: `执行器返回的帧集不完整：期望 ${expectedFrames.length} 帧，实际 ${summaries.size} 帧，缺失 [${missing.join(', ')}]`,
-      }));
+      throw incompleteFramesError(missing, summaries.size);
     }
     const frames = expectedFrames.map((frameNum) => summaries.get(frameNum)).filter(Boolean);
     return { id, job, frames };

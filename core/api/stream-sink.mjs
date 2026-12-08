@@ -124,6 +124,33 @@ export function copyChunkBytes(data) {
   throw invalid('muxFn 返回值必须是 Buffer、TypedArray、ArrayBuffer 或字符串', '/muxFn', typeof data);
 }
 
+async function cleanupFile(filePath) {
+  if (!filePath) return;
+  try {
+    await fs.rm(filePath, { force: true, maxRetries: 5, retryDelay: 25 });
+  } catch (err) {
+    void err;
+  }
+}
+
+/**
+ * 原子写入合流用 .tmp.wav：失败（非 EEXIST）时清理半截文件；写完发现已关闭则清理并返回 null。
+ */
+export async function writeAtomicTempAudio(targetOut, masteredAudio, isClosed = () => false) {
+  const candidateAudio = `${atomicTempPath(targetOut)}.wav`;
+  try {
+    await fs.writeFile(candidateAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+  } catch (err) {
+    if (err?.code !== 'EEXIST') await cleanupFile(candidateAudio);
+    throw err;
+  }
+  if (isClosed()) {
+    await cleanupFile(candidateAudio);
+    return null;
+  }
+  return candidateAudio;
+}
+
 /**
  * 为 render() 建立流式落盘汇：
  * - 提供 muxFn 时按序接收帧、立即拷贝字节并流式写入临时文件后原子重命名；
@@ -164,15 +191,6 @@ export function createOutputSink(plan, opts = {}) {
   let muxWidth = null;
   let muxHeight = null;
   let closed = false;
-
-  async function cleanupFile(filePath) {
-    if (!filePath) return;
-    try {
-      await fs.rm(filePath, { force: true, maxRetries: 5, retryDelay: 25 });
-    } catch (err) {
-      void err;
-    }
-  }
 
   async function ensureFileHandle() {
     if (handle) return handle;
@@ -223,8 +241,9 @@ export function createOutputSink(plan, opts = {}) {
           const candidateOut = atomicTempPath(targetOut);
           let candidateAudio = null;
           if (masteredAudio) {
-            candidateAudio = `${atomicTempPath(targetOut)}.wav`;
-            await fs.writeFile(candidateAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+            candidateAudio = await writeAtomicTempAudio(targetOut, masteredAudio, () => closed);
+            if (!candidateAudio) return;
+            // post-await closure recheck：await 恢复的微任务间隙内 abort() 可能已执行，此处到 openRawVideoMux 之间无 await。
             if (closed) {
               await cleanupFile(candidateAudio);
               return;

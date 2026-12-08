@@ -200,13 +200,16 @@ test('极小 alpha = 1e-4：解预乘不溢出，8 位输出不出白边', () =>
 });
 
 test('全不透明快路径与混合 alpha 组：与标量参考逐字节一致（含负值、超 1 值与次正规数）', () => {
-  // 4 像素一组：整组量化 alpha 全 255 时走常数快路径，否则走逐车道查表；两组都必须与标量 0 差异
+  // 4 像素一组，按 out_a = la + ba * (1 - la) 实算覆盖全 255 快路径、混合组真实 out_a = 0 与 4 组单车道非 255；均须与标量 0 差异
   const groups = [
-    { la: [1, 1, 1, 1], ba: [1, 1, 1, 1] },
-    { la: [1, 0.5, 1, 1], ba: [1, 1, 1, 1] },
-    { la: [0, 1, 1, 1], ba: [1, 1, 1, 1] },
-    { la: [0.5, 0.5, 0.5, 0.5], ba: [0.5, 1, 0, 1] },
-    { la: [1, 1, 1, 1], ba: [1, 0, 1, 1] },
+    { la: [1, 1, 1, 1], ba: [1, 1, 1, 1] },          // out_a = [1, 1, 1, 1]（全不透明快路径）
+    { la: [1, 0.5, 1, 1], ba: [1, 1, 1, 1] },        // out_a = [1, 1, 1, 1]（layer 半透叠不透明底图，仍走快路径）
+    { la: [0, 1, 1, 1], ba: [1, 1, 1, 1] },          // out_a = [1, 1, 1, 1]（layer 全透叠不透明底图，仍走快路径）
+    { la: [0, 0.5, 0.5, 1], ba: [0, 0.5, 0, 1] },    // out_a = [0, 0.75, 0.5, 1]（混合查表路径，真实含 out_a = 0）
+    { la: [0, 1, 1, 1], ba: [0, 1, 1, 1] },          // out_a = [0, 1, 1, 1]（仅 lane 0 非 255）
+    { la: [1, 0.5, 1, 1], ba: [1, 0, 1, 1] },        // out_a = [1, 0.5, 1, 1]（仅 lane 1 非 255）
+    { la: [1, 1, 0.25, 1], ba: [1, 1, 0.5, 1] },     // out_a = [1, 1, 0.625, 1]（仅 lane 2 非 255）
+    { la: [1, 1, 1, 0.5], ba: [1, 1, 1, 0.5] },      // out_a = [1, 1, 1, 0.75]（仅 lane 3 非 255）
   ];
   const pixels = groups.length * 4 + 3;
   const len = pixels * 4;
@@ -229,8 +232,17 @@ test('全不透明快路径与混合 alpha 组：与标量参考逐字节一致�
   const enc = new Uint8Array(len);
   encodeSrgb8(base, enc);
   assert.deepEqual(enc, encodeSrgb8Scalar(base, new Uint8Array(len)));
-  // 整组全不透明的首组：alpha 字节必须全 255
-  assert.deepEqual([out[3], out[7], out[11], out[15]], [255, 255, 255, 255]);
+  // 整组全不透明的首组 alpha 字节全 255；第 3 组含真实 out_a = 0；第 4..7 组分别仅单车道非 255
+  const groupA8 = (gIdx) => [0, 1, 2, 3].map((lane) => out[(gIdx * 4 + lane) * 4 + 3]);
+  assert.deepEqual(groupA8(0), [255, 255, 255, 255]);
+  assert.equal(groupA8(3)[0], 0);
+  for (let lane = 0; lane < 4; lane++) {
+    const a8 = groupA8(4 + lane);
+    assert.ok(a8[lane] < 255, `第 ${4 + lane} 组 lane ${lane} 应非 255，实际 ${a8[lane]}`);
+    for (let other = 0; other < 4; other++) {
+      if (other !== lane) assert.equal(a8[other], 255, `第 ${4 + lane} 组 lane ${other} 应为 255`);
+    }
+  }
 });
 
 test('NaN / Infinity 必抛 VERIFY_PIXEL_NON_FINITE（不静默归零）', () => {

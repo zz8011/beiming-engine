@@ -207,14 +207,17 @@ test('PERF-05 alphaOver / encodeSrgb8 / alphaOverToSrgb8：WASM SIMD128（单线
 test('PERF-05 全不透明快路径 / 混合 alpha 组：单线程 + SAB 多线程与标量逐字节 0 ULP 一致', () => {
   const pool = createCompPool({ threads: 4, arenaBytes: 8 * 1024 * 1024 });
   try {
-    // 4 像素一组，逐一覆盖「整组全不透明（走 vLast 常数快路径）」与「混合量化 alpha（走查表路径）」
+    // 4 像素一组，按 out_a = la + ba * (1 - la) 实算覆盖「整组全不透明（走 vLast 常数快路径）」、
+    // 「混合量化 alpha（含真实 out_a = 0）」与「四组单车道非 255（逐车道覆盖 i32x4.all_true）」
     const groups = [
-      { layerAlpha: [1, 1, 1, 1], baseAlpha: [1, 1, 1, 1] },        // 全不透明
-      { layerAlpha: [1, 0.5, 1, 1], baseAlpha: [1, 1, 1, 1] },      // 混合：结果 alpha 仍为 1
-      { layerAlpha: [0, 1, 1, 1], baseAlpha: [1, 1, 1, 1] },
-      { layerAlpha: [0.5, 0.5, 0.5, 0.5], baseAlpha: [0.5, 1, 0, 1] }, // 混合：结果 alpha 有 0 / 0.75 / 1
-      { layerAlpha: [1, 1, 1, 1], baseAlpha: [1, 0, 1, 1] },        // 底图透明 → 结果 alpha 0/1 混合
-      { layerAlpha: [0.25, 1, 0.75, 1], baseAlpha: [1, 1, 1, 0.5] },
+      { layerAlpha: [1, 1, 1, 1], baseAlpha: [1, 1, 1, 1] },          // out_a = [1, 1, 1, 1]（全不透明快路径）
+      { layerAlpha: [1, 0.5, 1, 1], baseAlpha: [1, 1, 1, 1] },        // out_a = [1, 1, 1, 1]（layer 半透叠不透明底图，仍走快路径）
+      { layerAlpha: [0, 1, 1, 1], baseAlpha: [1, 1, 1, 1] },          // out_a = [1, 1, 1, 1]（layer 全透叠不透明底图，仍走快路径）
+      { layerAlpha: [0, 0.5, 0.5, 1], baseAlpha: [0, 0.5, 0, 1] },    // out_a = [0, 0.75, 0.5, 1]（混合查表路径，真实含 out_a = 0）
+      { layerAlpha: [0, 1, 1, 1], baseAlpha: [0, 1, 1, 1] },          // out_a = [0, 1, 1, 1]（仅 lane 0 非 255，走查表路径）
+      { layerAlpha: [1, 0.5, 1, 1], baseAlpha: [1, 0, 1, 1] },        // out_a = [1, 0.5, 1, 1]（仅 lane 1 非 255，走查表路径）
+      { layerAlpha: [1, 1, 0.25, 1], baseAlpha: [1, 1, 0.5, 1] },     // out_a = [1, 1, 0.625, 1]（仅 lane 2 非 255，走查表路径）
+      { layerAlpha: [1, 1, 1, 0.5], baseAlpha: [1, 1, 1, 0.5] },      // out_a = [1, 1, 1, 0.75]（仅 lane 3 非 255，走查表路径）
     ];
     const tail = 3; // 末尾留 3 像素，覆盖非 4 对齐的尾部单像素循环
     const pixels = groups.length * 4 + tail;
@@ -235,6 +238,17 @@ test('PERF-05 全不透明快路径 / 混合 alpha 组：单线程 + SAB 多线�
     }
 
     const refOver8 = alphaOverToSrgb8Scalar(base, layer, new Uint8Array(len));
+    // 确认夹具按实算命中全 255 快路径、混合组真实 out_a = 0，以及 4 组单车道非 255
+    const groupA8 = (gIdx) => [0, 1, 2, 3].map((lane) => refOver8[(gIdx * 4 + lane) * 4 + 3]);
+    assert.deepEqual(groupA8(0), [255, 255, 255, 255]);
+    assert.equal(groupA8(3)[0], 0);
+    for (let lane = 0; lane < 4; lane++) {
+      const a8 = groupA8(4 + lane);
+      assert.ok(a8[lane] < 255, `第 ${4 + lane} 组 lane ${lane} 应非 255，实际 ${a8[lane]}`);
+      for (let other = 0; other < 4; other++) {
+        if (other !== lane) assert.equal(a8[other], 255, `第 ${4 + lane} 组 lane ${other} 应为 255`);
+      }
+    }
     assert.deepEqual(alphaOverToSrgb8(base, layer, new Uint8Array(len)), refOver8, 'alphaOverToSrgb8 单线程');
     assert.deepEqual(encodeSrgb8(base, new Uint8Array(len)), encodeSrgb8Scalar(base, new Uint8Array(len)), 'encodeSrgb8 单线程');
 
@@ -248,10 +262,10 @@ test('PERF-05 全不透明快路径 / 混合 alpha 组：单线程 + SAB 多线�
     encodeSrgb8(sBase, sEnc, { pool });
     assert.deepEqual(sEnc, encodeSrgb8Scalar(base, new Uint8Array(len)), 'encodeSrgb8 多线程 SAB');
 
-    // 每条 lane 各自注入非有限值：全不透明快路径与查表路径都必须精确报告首个违规下标与通道
+    // 每条 lane 各自注入非有限值：全不透明快路径（0..3, 5）与混合查表路径（12..15）及尾部（pixels-1）都必须精确报告首个违规下标与通道
     for (const bad of [Number.NaN, Infinity, -Infinity]) {
       for (const ch of [0, 1, 2, 3]) {
-        for (const pos of [0, 1, 2, 3, 5, pixels - 1]) {
+        for (const pos of [0, 1, 2, 3, 5, 12, 13, 14, 15, pixels - 1]) {
           sBase.set(base);
           sLayer.set(layer);
           // 底图与叠加层同位置同通道同时注入：alphaOverToSrgb8 与 encodeSrgb8（只读底图）都必然命中
