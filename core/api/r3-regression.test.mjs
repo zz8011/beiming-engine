@@ -1819,6 +1819,36 @@ test('B0-4 输出帧分辨率与 plan.output.size 不匹配在 renderFrame 与�
   });
 });
 
+test('P2-Codex-4841003957 方式 B 批次第 0 帧尺寸正确、第 1 帧尺寸错误：整批预校验拒收且 onPacket 0 帧', async (t) => {
+  const dir = await tmp(t, 'bm-r3-codex-4841003957-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  // 外部执行器带回：第 0 帧尺寸正确 16x16，第 1 帧尺寸错误 8x8。
+  const executor = { async execute() { return { frames: [extPacket(0, 16, 16), extPacket(1, 8, 8)] }; } };
+  let onPacketCalls = 0;
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      out: path.join(dir, 'batch.raw'),
+      onPacket: () => {
+        onPacketCalls += 1;
+      },
+    }),
+    (err) => {
+      assert.equal(err.code, 'INVALID_ARGUMENT', err.message);
+      assert.equal(err.path, '/output/size');
+      assert.match(err.message, /16x16/);
+      return true;
+    },
+  );
+  assert.equal(onPacketCalls, 0, '第 1 帧尺寸不匹配时必须在任何投递/回调前整批拒收，onPacket 严格为 0 次');
+  assert.deepEqual(await fs.readdir(dir), [], '尺寸预校验拒收后输出目录必须零文件残留');
+});
+
 test('stream-sink writeAll 短写补全全部字节，写 0 字节显式抛错', async () => {
   const bytes = Buffer.from('abcdefghij');
   const calls = [];
