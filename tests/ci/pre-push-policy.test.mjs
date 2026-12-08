@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, findPython, materializeGitFiles, partitionBlobs, planChecks, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
+import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, findPython, materializeGitFiles, partitionBlobs, planChecks, preparePushRangeShared, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
 import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
 
 const policy = JSON.parse(fs.readFileSync(path.join(REPO, '.orca/track-policy.json'), 'utf8'));
@@ -936,6 +936,121 @@ test('core-render 拆仓边界快照隔离：纳入 planChecks，Git 仓库只�
   } finally { nonGit.cleanup(); }
   const afterTmp = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-lint-') && !beforeTmp.has(n));
   assert.deepEqual(afterTmp, [], `core-render 快照临时目录须清理干净，残留：${afterTmp.join(', ')}`);
+});
+
+test('多层待推送并发合规扫描：共享只读基准索引与有界并发截获隐藏在第 3 层的本机路径违规、短停无残留目录且默认预算未放宽', { timeout: 120000 }, async () => {
+  assert.equal(DEFAULT_BUDGET_MS, 15000, '默认快档预算不得放宽');
+  assert.equal(DEFAULT_AFFECTED_BUDGET_MS, 60000, '--with-affected 默认预算不得放宽');
+  const beforeTmp = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-')));
+
+  // 1) 5 层待推送历史：违规本机路径隐藏在第 3 层（layers[2]），后续提交覆盖并在 HEAD 删除该文件
+  const leakLine = `export const leak = "${['/ho', 'me/alice/repo/x.js'].join('')}";\n`;
+  const repoFail = makeRepo({
+    '.orca/track-policy.json': JSON.stringify(policy),
+    'a.mjs': 'export const a = 1;\n',
+  }, { git: true });
+  try {
+    const git = tempGit(repoFail.root);
+    git('commit', '-q', '-m', 'c1-base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const writeCommit = (body, msg) => {
+      fs.writeFileSync(path.join(repoFail.root, 'target.mjs'), body);
+      git('add', '--', 'target.mjs');
+      git('commit', '-q', '-m', msg);
+    };
+    // git log 按新到旧输出：c6 → layer 0，c5 → layer 1，c4（违规）→ layer 2（第 3 层），c3 → layer 3，c2 → layer 4
+    writeCommit('export const v = 1;\n', 'c2-clean-1');
+    writeCommit('export const v = 2;\n', 'c3-clean-2');
+    writeCommit(leakLine, 'c4-leak-layer3');
+    writeCommit('export const v = 4;\n', 'c5-clean-4');
+    writeCommit('export const v = 5;\n', 'c6-clean-5');
+    git('rm', '-q', 'target.mjs');
+    git('commit', '-q', '-m', 'c7-delete-target');
+
+    const f = collectFiles(repoFail.root);
+    assert.equal(f.error, null);
+    assert.deepEqual(f.staged, []);
+    assert.deepEqual(f.pushed, [], 'HEAD 删除后净树 diff 应为空');
+    const layers = partitionBlobs(f.pushedBlobs);
+    assert.equal(layers.length, 5, `应切出 5 个快照层，实际 ${layers.length}`);
+
+    // 验证 planChecks 对多层待推送合规扫描挂上共享基准与有界并发 4
+    const jobs = planChecks({
+      staged: f.staged, pushed: f.pushed, deleted: f.deleted,
+      stagedBlobs: f.stagedBlobs, pushedBlobs: f.pushedBlobs,
+      base: f.base, mjs: [], py: [], eslintOk: true, root: repoFail.root,
+    });
+    const compJob = jobs.find(j => j.label.startsWith('合规扫描（待推送提交'));
+    assert.ok(compJob, '应生成待推送提交合规扫描任务');
+    assert.equal(typeof compJob.prepareShared, 'function', '多层待推送合规扫描应挂上 prepareShared');
+    assert.equal(compJob.parallelPrepares, 4, '多层待推送合规扫描应使用有界并发 4');
+
+    // 直接验证 preparePushRangeShared + pushRangeGitdir(..., shared) 复刻第 3 层违规内容并清理基准目录
+    const shared = preparePushRangeShared(f.base, repoFail.root);
+    let baseDir = null;
+    try {
+      baseDir = path.dirname(shared.baseIndexPath);
+      assert.ok(fs.existsSync(shared.baseIndexPath), '共享基准 index 文件应存在');
+      const g = pushRangeGitdir(f.base, repoFail.root, layers[2], shared);
+      try {
+        const names = execFileSync('git', ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], { cwd: repoFail.root, env: g.env }).toString('utf8').split('\0').filter(Boolean);
+        assert.deepEqual(names, ['target.mjs']);
+        assert.equal(execFileSync('git', ['show', ':target.mjs'], { cwd: repoFail.root, env: g.env }).toString(), leakLine, '第 3 层快照应精确还原早先提交中的违规内容');
+      } finally { fs.rmSync(g.dir, { recursive: true, force: true }); }
+    } finally { shared.cleanup(); }
+    assert.equal(fs.existsSync(baseDir), false, 'shared.cleanup() 应删除基准临时目录');
+
+    // 端到端 runChecks：并发合规扫描必须 100% 截获隐藏在第 3 层的本机路径违规（exitCode 4）
+    const lines = [];
+    const t0 = Date.now();
+    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoFail.root });
+    assert.equal(r.exitCode, 4, `并发合规扫描必须截获隐藏在第 3 层的本机路径违规：\n${lines.join('\n')}`);
+    const scan = r.data.results.find(x => x.label.startsWith('合规扫描（待推送提交'));
+    assert.ok(scan, `缺少待推送合规扫描项：${JSON.stringify(r.data.results)}`);
+    assert.equal(scan.ok, false);
+    assert.equal(scan.code, 4);
+    assert.match(lines.join('\n'), /comp\.local-paths/);
+  } finally { repoFail.cleanup(); }
+
+  // 2) 全清洁多层历史（4 层）：并发扫描全部通过并返回 exitCode === undefined
+  const repoOk = makeRepo({
+    '.orca/track-policy.json': JSON.stringify(policy),
+    'a.mjs': 'export const a = 1;\n',
+  }, { git: true });
+  try {
+    const git = tempGit(repoOk.root);
+    git('commit', '-q', '-m', 'c1-base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    for (let i = 1; i <= 4; i++) {
+      fs.writeFileSync(path.join(repoOk.root, 'clean.mjs'), `export const step = ${i};\n`);
+      git('add', '--', 'clean.mjs');
+      git('commit', '-q', '-m', `c-clean-${i}`);
+    }
+    const fOk = collectFiles(repoOk.root);
+    assert.equal(partitionBlobs(fOk.pushedBlobs).length, 4);
+    const lOk = [], tOk = Date.now();
+    const rOk = await runChecks({ out: t => lOk.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: tOk, deadline: tOk + 60000, root: repoOk.root });
+    assert.equal(rOk.exitCode, undefined, `全清洁 4 层历史并发合规扫描应全部通过：\n${lOk.join('\n')}`);
+    const scanOk = rOk.data.results.find(x => x.label.startsWith('合规扫描（待推送提交'));
+    assert.equal(scanOk.ok, true);
+    assert.equal(scanOk.code, 0);
+  } finally { repoOk.cleanup(); }
+
+  // 3) runWithDeadline 收到 AbortSignal 早停：立即终止子进程与孙进程树
+  const ac = new AbortController();
+  const script = "const { spawn } = require('node:child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log('GRANDCHILD=' + g.pid); setInterval(() => {}, 1000);";
+  const abortTimer = setTimeout(() => ac.abort(), 1500);
+  const aborted = await runWithDeadline(['-e', script], Date.now() + 20000, { signal: ac.signal });
+  clearTimeout(abortTimer);
+  assert.equal(aborted.code, null);
+  assert.match(aborted.out, /已取消/);
+  const gpid = Number(/GRANDCHILD=(\d+)/.exec(aborted.out)?.[1]);
+  assert.ok(gpid > 0, `应拿到孙进程 pid，实际输出：${aborted.out}`);
+  assert.equal(await waitFor(() => gone(gpid), 10000), true, `早停中止后孙进程 ${gpid} 不得残留`);
+
+  // 4) 核实 os.tmpdir() 无任何新增残留 bm-pre-push-* 临时目录（含 bm-pre-push-base-* 与 bm-pre-push-*）
+  const afterTmp = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-') && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, [], `并发合规扫描与早停清理后不得残留 bm-pre-push-* 临时目录，残留：${afterTmp.join(', ')}`);
 });
 
 test('主命令端到端：默认快档与 --with-affected 双档信封、预算自动提升与 --help 均合规', { timeout: 240000 }, async () => {

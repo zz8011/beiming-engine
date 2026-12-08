@@ -203,30 +203,77 @@ export function collectFiles(root = REPO) {
   return { base, staged: staged.files, stagedBlobs: staged.entries, pushed: pushed.files, pushedBlobs: pushedBlobs.entries, deleted, files: [...new Set([...staged.files, ...pushed.files])], error };
 }
 
-// 给「待推送提交」造一个一次性的 git 目录，让合规扫描的 --staged 正好扫到待推送内容：
-//   HEAD 指向 merge-base(基点, HEAD)（无公共祖先时退回基点）、对象库借用本仓库（alternates）；
-//   不传 entries 时索引读入当前 HEAD 的树；传 entries（某快照层的 { file, mode, sha } 列表）时以 baseSha 建索引再注入该层 blob，
-//   既保留 cases/vendor/ 供来源检查，又能扫到中间提交引入后被后续提交删除或还原的违规内容。
-//   工作区与真正的暂存区都不碰；返回 { dir, env }，调用方用完删掉 dir。
-export function pushRangeGitdir(base, root = REPO, entries = null) {
+const rmDirSafe = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+
+function cleanGitEnv(dir, root) {
+  // 继承的环境里可能带着钩子给的 GIT_DIR、GIT_INDEX_FILE、GIT_OBJECT_DIRECTORY 等，全部清掉再指到这个临时目录
+  const inherited = Object.fromEntries(Object.entries(childEnv()).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
+  return { ...inherited, GIT_DIR: dir, GIT_WORK_TREE: root };
+}
+
+/** 为多层待推送快照预计算一次只读共享基准：HEAD、公共对象库、merge-base 与基准 index 文件（调用方须在 finally 中 cleanup）。 */
+export function preparePushRangeShared(base, root = REPO) {
   const git = (args, opts = {}) => spawnSync('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true, ...opts });
   const head = git(['rev-parse', 'HEAD']);
   const common = git(['rev-parse', '--git-common-dir']);
-  if (head.error || head.status !== 0 || common.error || common.status !== 0) throw new Error(`读不到 HEAD 或 git 公共目录：${(head.stderr || common.stderr || '').trim()}`);
+  if (head.error || head.status !== 0 || common.error || common.status !== 0) {
+    throw new Error(`读不到 HEAD 或 git 公共目录：${(head.stderr || common.stderr || '').trim()}`);
+  }
+  const headSha = head.stdout.trim();
+  const commonObjectsDir = path.resolve(root, common.stdout.trim(), 'objects');
   const mb = git(['merge-base', base.sha, 'HEAD']);
   const baseSha = !mb.error && mb.status === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(mb.stdout.trim()) ? mb.stdout.trim() : base.sha;
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-base-'));
+  try {
+    fs.mkdirSync(path.join(baseDir, 'refs'));
+    fs.mkdirSync(path.join(baseDir, 'objects', 'info'), { recursive: true });
+    fs.writeFileSync(path.join(baseDir, 'HEAD'), `${baseSha}\n`);
+    fs.writeFileSync(path.join(baseDir, 'objects', 'info', 'alternates'), `${commonObjectsDir}\n`);
+    const env = cleanGitEnv(baseDir, root);
+    const tree = git(['read-tree', baseSha], { env });
+    if (tree.error || tree.status !== 0) throw new Error(`git read-tree 没成功：${(tree.stderr || tree.error?.message || '').trim()}`);
+    const baseIndexPath = path.join(baseDir, 'index');
+    return { headSha, commonObjectsDir, baseSha, baseIndexPath, cleanup: () => rmDirSafe(baseDir) };
+  } catch (e) {
+    rmDirSafe(baseDir);
+    throw e;
+  }
+}
+
+// 给「待推送提交」造一个一次性的 git 目录，让合规扫描的 --staged 正好扫到待推送内容：
+//   HEAD 指向 merge-base(基点, HEAD)（无公共祖先时退回基点）、对象库借用本仓库（alternates）；
+//   不传 entries 时索引读入当前 HEAD 的树；传 entries（某快照层的 { file, mode, sha } 列表）时以 baseSha 建索引再注入该层 blob，
+//   传入 preparePushRangeShared 产出的 shared 时跳过重复 rev-parse / merge-base / read-tree，直接复制只读基准 index 再注入该层 blob；
+//   既保留 cases/vendor/ 供来源检查，又能扫到中间提交引入后被后续提交删除或还原的违规内容。
+//   工作区与真正的暂存区都不碰；返回 { dir, env }，调用方用完删掉 dir。
+export function pushRangeGitdir(base, root = REPO, entries = null, shared = null) {
+  const git = (args, opts = {}) => spawnSync('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true, ...opts });
+  let headSha, commonObjectsDir, baseSha;
+  if (shared) {
+    ({ headSha, commonObjectsDir, baseSha } = shared);
+  } else {
+    const head = git(['rev-parse', 'HEAD']);
+    const common = git(['rev-parse', '--git-common-dir']);
+    if (head.error || head.status !== 0 || common.error || common.status !== 0) throw new Error(`读不到 HEAD 或 git 公共目录：${(head.stderr || common.stderr || '').trim()}`);
+    headSha = head.stdout.trim();
+    commonObjectsDir = path.resolve(root, common.stdout.trim(), 'objects');
+    const mb = git(['merge-base', base.sha, 'HEAD']);
+    baseSha = !mb.error && mb.status === 0 && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(mb.stdout.trim()) ? mb.stdout.trim() : base.sha;
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-'));
   try {
     fs.mkdirSync(path.join(dir, 'refs'));
     fs.mkdirSync(path.join(dir, 'objects', 'info'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'HEAD'), `${baseSha}\n`);
-    fs.writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${path.resolve(root, common.stdout.trim(), 'objects')}\n`);
-    // 继承的环境里可能带着钩子给的 GIT_DIR、GIT_INDEX_FILE、GIT_OBJECT_DIRECTORY 等，全部清掉再指到这个临时目录
-    const inherited = Object.fromEntries(Object.entries(childEnv()).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
-    const env = { ...inherited, GIT_DIR: dir, GIT_WORK_TREE: root };
-    const treeRef = Array.isArray(entries) ? baseSha : head.stdout.trim();
-    const tree = git(['read-tree', treeRef], { env });
-    if (tree.error || tree.status !== 0) throw new Error(`git read-tree 没成功：${(tree.stderr || tree.error?.message || '').trim()}`);
+    fs.writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${commonObjectsDir}\n`);
+    const env = cleanGitEnv(dir, root);
+    if (shared && Array.isArray(entries)) {
+      fs.copyFileSync(shared.baseIndexPath, path.join(dir, 'index'));
+    } else {
+      const treeRef = Array.isArray(entries) ? baseSha : headSha;
+      const tree = git(['read-tree', treeRef], { env });
+      if (tree.error || tree.status !== 0) throw new Error(`git read-tree 没成功：${(tree.stderr || tree.error?.message || '').trim()}`);
+    }
     if (Array.isArray(entries) && entries.length) {
       const input = entries.map(e => `${e.mode} ${e.sha}\t${e.file}\0`).join('');
       const up = git(['update-index', '-z', '--index-info'], { env, input });
@@ -234,7 +281,7 @@ export function pushRangeGitdir(base, root = REPO, entries = null) {
     }
     return { dir, env };
   } catch (e) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmDirSafe(dir);
     throw e;
   }
 }
@@ -704,11 +751,16 @@ export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, p
     const label = pushLayers.length > 1
       ? `合规扫描（待推送提交 ${pushFilesCount} 个文件 / ${pushFlat.length} 个快照）`
       : `合规扫描（待推送提交 ${pushFilesCount} 个文件）`;
-    const prepares = pushLayers.map(layer => () => {
-      const range = pushRangeGitdir(base, root, layer);
-      return { env: range.env, cleanup: () => fs.rmSync(range.dir, { recursive: true, force: true }) };
+    const prepares = pushLayers.map(layer => (shared = null) => {
+      const range = pushRangeGitdir(base, root, layer, shared);
+      return { env: range.env, cleanup: () => rmDirSafe(range.dir) };
     });
-    jobs.push({ label, args: ['tools/compliance/scan.mjs', '--staged', '--root', root], prepare: prepares[0], prepares });
+    const job = { label, args: ['tools/compliance/scan.mjs', '--staged', '--root', root], prepare: prepares[0], prepares };
+    if (pushLayers.length > 1) {
+      job.prepareShared = () => preparePushRangeShared(base, root);
+      job.parallelPrepares = 4;
+    }
+    jobs.push(job);
   }
   if (!staged.length && !pushLayers.length) jobs.push({ label: '合规扫描', skipped: '暂存区与待推送提交都没有文件，没有要扫的内容' });
   // eslint：物化暂存区 / HEAD 快照到临时目录再跑（不直接读工作区，防未提交本地修复掩盖已提交/已暂存错误）；缺 eslint 判失败
@@ -785,8 +837,9 @@ export function killTree(child, signal = 'SIGKILL') {
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* 已退出 */ } }
 }
 
-// 跑一个子进程；到 deadline（绝对时间戳）还没结束就连同它的整棵进程树一起终止，按失败（code = null）返回，不让单个检查挂死整个硬包。
-export function runWithDeadline(args, deadline, { bin = process.execPath, env = childEnv(), root = REPO } = {}) {
+// 跑一个子进程；到 deadline（绝对时间戳）还没结束或收到中止信号（signal）就连同它的整棵进程树一起终止，按失败（code = null）返回，不让单个检查挂死整个硬包。
+export function runWithDeadline(args, deadline, { bin = process.execPath, env = childEnv(), root = REPO, signal = null } = {}) {
+  if (signal?.aborted) return Promise.resolve({ code: null, out: '\n已取消\n' });
   return new Promise(resolve => {
     const child = spawn(bin, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     live.add(child);
@@ -794,7 +847,20 @@ export function runWithDeadline(args, deadline, { bin = process.execPath, env = 
     const collect = d => { out += d; };
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
-    const finish = r => { clearTimeout(timer); live.delete(child); if (!settled) { settled = true; resolve(r); } };
+    const onAbort = () => {
+      if (settled) return;
+      killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish({ code: null, out: `${out}\n已取消\n` });
+    };
+    const finish = r => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      live.delete(child);
+      if (!settled) { settled = true; resolve(r); }
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => {
       killTree(child);
       // 不等 close：逃出进程组的孙进程只要还攥着管道，close 就永远不来；销毁管道后它们再写就 EPIPE
@@ -833,35 +899,112 @@ export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, file
       catch (e) { return done({ ok: false, code: null, summary: `没跑起来：${e.message}` }); }
     }
     const prepares = j.prepares ?? (j.prepare ? [j.prepare] : [null]);
-    let last = null, skipReason = null;
+    let shared = null, offSharedCleanup = null;
     try {
+      if (typeof j.prepareShared === 'function') {
+        if (Date.now() >= deadline) return done({ ok: false, code: null, summary: '超过剩余预算，已终止' });
+        shared = await j.prepareShared();
+        if (shared?.cleanup) offSharedCleanup = ctx.onCleanup(shared.cleanup);
+      }
+      const evalOut = (code, out) => {
+        const c = testCounts(out);
+        const summary = code === null ? tail(out) : (j.gate ? `pass ${c.pass ?? 0} / fail ${c.fail ?? 0} / skipped ${c.skipped ?? 0}` : tail(out)) || `退出码 ${code}`;
+        return { ok: code === 0 && (!j.gate || j.gate(c, out)), code, summary, detail: out.trim().split('\n').slice(-15).join('\n') };
+      };
+      const concurrency = Math.min(Math.max(1, Number(j.parallelPrepares) || 1), prepares.length);
+      if (concurrency > 1) {
+        const controller = new AbortController();
+        let nextIdx = 0;
+        let firstFailure = null;
+        let lastSuccess = null;
+        let lastSuccessIdx = -1;
+        const skipReasons = new Array(prepares.length).fill(null);
+        const runWorker = async () => {
+          while (!controller.signal.aborted) {
+            const idx = nextIdx++;
+            if (idx >= prepares.length) break;
+            const prep = prepares[idx];
+            let bin = j.bin, env, runRoot = j.root, runArgs = j.args, cleanup = null, offCleanup = null;
+            try {
+              if (Date.now() >= deadline) {
+                if (!firstFailure) firstFailure = { ok: false, code: null, summary: '超过剩余预算，已终止' };
+                controller.abort();
+                break;
+              }
+              if (prep) {
+                const p = await prep(shared);
+                if (p) {
+                  cleanup = p.cleanup ?? null;
+                  if (cleanup) offCleanup = ctx.onCleanup(cleanup);
+                  if (p.skip) { skipReasons[idx] = p.reason ?? null; continue; }
+                  if (controller.signal.aborted) break;
+                  if (p.bin) bin = p.bin;
+                  env = p.env;
+                  if (p.root) runRoot = p.root;
+                  if (p.args) runArgs = p.args;
+                }
+              }
+              if (controller.signal.aborted) break;
+              const runOpts = {
+                ...(bin ? { bin } : {}),
+                ...(env ? { env } : {}),
+                ...(runRoot ? { root: runRoot } : {}),
+                signal: controller.signal,
+              };
+              const { code, out } = await runWithDeadline(runArgs, deadline, runOpts);
+              if (controller.signal.aborted) break;
+              const res = evalOut(code, out);
+              if (!res.ok) {
+                if (!firstFailure) firstFailure = res;
+                controller.abort();
+                break;
+              }
+              if (idx > lastSuccessIdx) { lastSuccessIdx = idx; lastSuccess = res; }
+            } catch (e) {
+              if (!firstFailure) firstFailure = { ok: false, code: null, summary: `没跑起来：${e.message}` };
+              controller.abort();
+              break;
+            } finally {
+              offCleanup?.();
+              try { await cleanup?.(); } catch { /* 尽力清理临时目录，不阻断其余工作线程收口 */ }
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, runWorker));
+        if (firstFailure) return done(firstFailure);
+        return done(lastSuccess ?? { ok: true, code: 0, summary: skipReasons.find(Boolean) ?? '无需检查，已跳过' });
+      }
+      let last = null, skipReason = null;
       for (const prep of prepares) {
         let bin = j.bin, env, runRoot = j.root, runArgs = j.args, cleanup = null, offCleanup = null;
         try {
           if (prep) {
-            const p = prep();
-            if (p.skip) { skipReason ??= p.reason ?? null; continue; }
-            if (p.bin) bin = p.bin;
-            env = p.env;
-            if (p.root) runRoot = p.root;
-            if (p.args) runArgs = p.args;
-            cleanup = p.cleanup ?? null;
-            if (cleanup) offCleanup = ctx.onCleanup(cleanup);
+            const p = await prep(shared);
+            if (p) {
+              cleanup = p.cleanup ?? null;
+              if (cleanup) offCleanup = ctx.onCleanup(cleanup);
+              if (p.skip) { skipReason ??= p.reason ?? null; continue; }
+              if (p.bin) bin = p.bin;
+              env = p.env;
+              if (p.root) runRoot = p.root;
+              if (p.args) runArgs = p.args;
+            }
           }
           const runOpts = bin || env || runRoot ? { ...(bin ? { bin } : {}), ...(env ? { env } : {}), ...(runRoot ? { root: runRoot } : {}) } : undefined;
           const { code, out } = await runWithDeadline(runArgs, deadline, runOpts);
-          const c = testCounts(out);
-          const summary = code === null ? tail(out) : (j.gate ? `pass ${c.pass ?? 0} / fail ${c.fail ?? 0} / skipped ${c.skipped ?? 0}` : tail(out)) || `退出码 ${code}`;
-          last = { ok: code === 0 && (!j.gate || j.gate(c, out)), code, summary, detail: out.trim().split('\n').slice(-15).join('\n') };
+          last = evalOut(code, out);
           if (!last.ok) return done(last);
         } finally {
           offCleanup?.();
-          cleanup?.();
+          await cleanup?.();
         }
       }
       return done(last ?? { ok: true, code: 0, summary: skipReason ?? '无需检查，已跳过' });
     } catch (e) {
       return done({ ok: false, code: null, summary: `没跑起来：${e.message}` });
+    } finally {
+      offSharedCleanup?.();
+      await shared?.cleanup?.();
     }
   }));
   const policy = validateTrackPolicy(root);
