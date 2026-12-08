@@ -1,202 +1,241 @@
 <div align="center">
 
-# Beiming Engine · 北冥引擎
+# 北冥引擎 · Beiming Engine
 
 [简体中文](README.md) · English
 
 **Code is the film.**
 
-Four routes to a finished film, 131 films ready to play on the showcase site, and a film-making interface for agents (in development).
+A 5-layer strict DAG core engine (`FilmIR v1`, three universal plugin SPIs, and zero-Base64 `FramePacket` frame streams), four deterministic render routes, in-repo headless 3D modeling and multi-view texture painting tools, a deterministic audio stack, 131 watchable films, plus an isomorphic 5-verb agent API and 4 local stdio MCP servers.
 
-Modelling, lighting, ink lines, camera, layout and the sound mix are all written as code, and every frame is determined by its frame number alone: you can re-render it, trace how it was produced, or render it again in a different visual style.<br>
-Hand-painted plates, pitch artwork, AI-generated images and public-domain footage are used only as source material; each archived work's case card records its provenance.
+Geometry, lighting, ink lines, cameras, typography and mixing are written as code, and every frame is determined solely by its frame number: re-renderable, traceable and restylable.<br>
+Hand-painted plates, pitch artwork, AI-generated imagery or public-domain footage are used only as source assets, with provenance recorded per case in the archive.
 
-<a href="https://cuiyucheng0104-afk.github.io/beiming-engine/"><img src="media/preview.gif" width="100%" alt="Three shots from the Beiming sample film: a city and a ferry on the river at dusk, a female sailor wearing glasses, seen in profile, and a kun with seaweed on its back swimming overhead. Click to open the showcase site"></a>
+<a href="https://cuiyucheng0104-afk.github.io/beiming-engine/"><img src="media/preview.gif" width="100%" alt="Three shots from the Beiming sample: a dusk river city and ferry, a side profile of a sailor wearing glasses, and a seagrass-covered kun swimming overhead. Click to open the showcase site"></a>
 
-<sub><i>Beiming</i> concept sample · 10 seconds · full version with sound: <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0">1080p and native 4K</a></sub>
+<sub>*Beiming* concept sample · 10 s · full version with audio: <a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0">1080p and native 4K</a></sub>
 
 <br>
 
 ![three.js](https://img.shields.io/badge/three.js-r170-1d2140?style=flat-square)
-![Canvas 2D](https://img.shields.io/badge/Canvas-2D-1d2140?style=flat-square)
+![WebGPU / TSL](https://img.shields.io/badge/WebGPU-TSL-1d2140?style=flat-square)
+![Rust / WASM](https://img.shields.io/badge/Rust-WASM-1d2140?style=flat-square)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-1d2140?style=flat-square)
 ![License](https://img.shields.io/badge/code-MIT-1d2140?style=flat-square)
 
-Watch the films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming-engine/) · Projects and rights → [Casebook](cases/INDEX.md) · Pick a route and make a film → [Four routes](routes/README.md) · Brief an agent → [AGENTS.md](AGENTS.md) · [Download films and assets](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/casebook-2026.11) · [Docs index](docs/README.md)
+Watch films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming-engine/) · Browse cases & rights → [Casebook](cases/INDEX.md) · Pick a route → [Four routes](routes/README.md) · Architecture → [5-layer DAG spec](docs/specs/2026-12-06-core-refactor-spec.md) · Guide for agents → [AGENTS.md](AGENTS.md) / [Agent Reference](docs/AGENT_REFERENCE.md) · [Downloads](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/casebook-2026.11) · [Docs map](docs/README.md)
 
 </div>
 
 ---
 
-## Latest Pure Native 3D Showcase: *PROVOKE: 9,000 RPM* (60s · Native 4K)
+## Latest Pure-Native 3D Sample: *PROVOKE: 9,000 RPM* (60 s · Native 4K)
 
-<a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12"><img src="site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="PROVOKE: 9,000 RPM (v6) pure native 3D showcase finale: decelerating on a rain-slick overpass under the native-rendered BEIMING-ENGINE gantry. Click to open GitHub Release"></a>
+<a href="https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12"><img src="site/data/posters/gt3rs-provoke-v6.jpg" width="100%" alt="Finale frame of the PROVOKE: 9,000 RPM v6 pure-native 3D sample: heavy braking on a rain-slick overpass under a natively rendered BEIMING-ENGINE steel gantry. Click to watch and download on GitHub Release"></a>
 
-- **100% Pure Native WebGL2 3D (1,440/1,440 frames, zero video-gen clips)**: built on the Beiming Style Route (WebGL toon rendering) with `MaterialID (0-9)` 4-layer decoupling, Darkroom 2.0 Fresnel clearcoat and wet puddle contrast, Blender 5.2.3 camera rigs, deterministic `4x-24x` subframe motion blur, and a 48 kHz real-engine audio mix.
-- **Watch & Docs**: [Showcase Site](https://cuiyucheng0104-afk.github.io/beiming-engine/#works-webgl-3d) · [GitHub Release (1080p web preview & native 4K 10-bit)](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12) · [Case Specs](docs/cases/gt3rs-provoke-v6/README.md) · [0-to-1 Workflow Playbook](docs/cases/gt3rs-provoke-v6/WORKFLOW.md)
+- **100% Pure-Native WebGL2 3D (1,440/1,440 frames, zero generated video clips)**: Built on Beiming Style · WebGL Cel-Shading with 4-layer `MaterialID (0-9)` decoupling, Darkroom 2.0 Fresnel clearcoat and wet dual-roughness shaders, Blender 5.2.3 camera-arm and A-pillar pass-through rigs, global `>= 4x` to `24x` offline physical subframe motion blur, and a 48 kHz real-car exhaust mix.
+- **Watch and download**: [Watch on showcase site](https://cuiyucheng0104-afk.github.io/beiming-engine/#works-webgl-3d) · [GitHub Release (1080p preview & native 4K 10-bit master)](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12) · [Case study & specs](docs/cases/gt3rs-provoke-v6/README.md) · [0 to 1 workflow guide](docs/cases/gt3rs-provoke-v6/WORKFLOW.md)
 
-The Chinese [README.md](README.md) is the source of truth, and the documents linked below are written in Chinese. The route names here are translations of the Chinese names, which are the official ones.
+## Repository Overview: 5 Core Pillars & How They Connect
 
-## What is in this repository
-
-- **Four routes to a finished film.** Each route has a manual and a template: generate a film directory from the template, render with one shared command, and the film is checked automatically at the end.
-- **131 films and 96 archive records.** The films play directly on the [showcase site](https://cuiyucheng0104-afk.github.io/beiming-engine/); the archive keeps source code, asset hashes and rights status, and each record can be restored by its id.
-- **A film-making interface for agents** ([`beiming/`](beiming/README.md), in development). An agent never touches a renderer directly. It uses one set of verbs to create a film, edit it, render it, look at the frames, verify it and deliver it, step by step.
-
-## Films and archive
-
-| What | Count | Notes |
-|---|---:|---|
-| On the showcase site | 131 films | 1 Beiming Style WebGL 3D short (*PROVOKE: 9,000 RPM*, 60s native 4K), 99 Beiming code-animation style films (including 33 newly upgraded executable craft-style cards and 10s pure-code films hosted in [styles-33-2026.12](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/styles-33-2026.12)), 7 story films based on PowerPoint pitch artwork, and 24 launch-event animations (WONDER project cases, with only the finished films released). All have a watchable preview |
-| In the repository archive | 96 records | 95 creative and experimental projects plus 1 set of shared resources. These records include look experiments and technical previews as well as finished films; they are not 96 formal works. The first two groups on the site, 73 films in total, are all in the archive |
-
-The image assets registered for *Beiming* are just 13 plates: sky, clouds, city skyline, river, low mist and paper grain. The film itself loads 12 of them. The 12 colour painted plates were generated by AI (Midjourney V8 / GPT Image 2.5) and then cleaned up by hand; the provenance and processing details are in [assets/plates/plates.json](assets/plates/plates.json). The provenance of the paper grain was not recorded and is marked as undocumented. The score is programmed using CC0 instrument samples, see [audio/CREDITS](audio/CREDITS). The kun, the ferry, the characters, the ink lines, the lighting, the display layer and every sound effect are generated by code.
-
-In the 4K version of *Beiming*, the 3D elements, ink lines, paper grain and display layer are native 4K, while the painted plates are upscaled. 4K render measurements and instructions are in [docs/渲染与4K.md](docs/渲染与4K.md).
-
-## Four routes
-
-| Route | What it is for | Manual |
+| Pillar | What Ships Today | Key Paths & Entrypoints |
 |---|---|---|
-| **A · Beiming Style Route · WebGL toon rendering**<br>北冥风格路线 · WebGL 三渲二 | Deterministic toon rendering that gives 3D models a hand-drawn 2D look in the Beiming style: procedural modelling, three-step cel shading, screen-space ink lines, Kuwahara brush strokes and plate parallax | [routes/a-webgl](routes/a-webgl/README.md) |
-| **B · Beiming Native Edition · BNE**<br>北冥原生 · BNE | General-purpose native rendering (render anything). It can reuse Beiming assets but does not require the Beiming look; a film is written as one TSX composition file and rendered frame by frame by a native GPU runtime | [routes/b-native](routes/b-native/README.md) |
-| **C · Beiming Code Animation · 86 Styles**<br>北冥代码动画风格 · 86 式 | A library of methods for page-based code animation, plus a C template that renders a film directly. It shares its renderer with A and is not another GPU backend | [routes/c-style](routes/c-style/README.md) |
-| **D · Beiming Ray Tracing · Physical Path Tracing**<br>北冥光追 · 物理路径追踪 | Deterministic physically based 3D rendering: global illumination, soft shadows from area lights, brushed metal and volumetric effects | [routes/d-pathtrace](routes/d-pathtrace/README.md) |
+| **1. 5-Layer Strict DAG Core & Four Render Routes** | Agent-first `core/` 5-layer strict DAG core engine (`FilmIR v1`, three universal plugin SPIs, zero-Base64 `FramePacket` streams, single-process streaming mux, SQLite WAL job store and isomorphic 5-verb API) + four independently verified routes (A/B/C/D) and nine picture-engine layers; route B native runtime lives in-repo under `packages/raea/` and builds out-of-repo with a tree-hash lock (D21); the in-repo path-tracing core frame source passed hard-surface takeover gates on 2026-12-08 (28-day parallel comparison window until 2027-01-05) | [core/ architecture spec](docs/specs/2026-12-06-core-refactor-spec.md), [routes/](routes/README.md), [engine/](engine/render/README.md), [docs/offscreen/](docs/offscreen/README.md), [packages/raea/](packages/raea/README.md), [hard-surface takeover summary](beiming/bench/takeover/hard-surface/README.md) |
+| **2. Procedural 3D Modeling & Mesh Conditioning** | In-repo pure-Rust/WASM headless polyhedral modeling kernel `beiming-forma-3d` (~2.8 MB native / ~1.1 MB WASM, declarative `Forma-Pipe` language, manifold CSG booleans, QEM decimation, zero-GPU 4-view studio PNG preview, GLB/STEP/3MF/STL/SVG export) + `engine/form/` mesh repair, retopo, BVH, SDF/AO, UV, physics audit and transactional edits | [packages/forma/](packages/forma/README.md), [`engine/form/`](engine/form), `npm run forma:smoke` |
+| **3. Multi-View Texture Painting, PBR/KTX2 & DCC Sync** | Resumable local multi-view projection painting (procedural fallback or loopback-only ComfyUI at `127.0.0.1:8188`), outputting `atlas.png`, `provenance.json` and `projection.json` QA records; experimental dry-run-first DCC sync packages exporting Blender and Unreal import scripts | [`tools/paint/cli.mjs`](tools/paint/cli.mjs), [tools/dcc/](tools/dcc/README.md), `npm run paint`, `npm run dcc:sync` |
+| **4. Deterministic Audio, Foley, Voice & SFX Routing** | Unified `resolve_sfx.py` sound router with `audio.lock.json` hash locking (local BYO, parametric `.bne`, CC0 and procedural fallback), 96-band ERB synthesis, local GPU sound foundry, voice/subtitles/lipsync (`dialogue.json`), `packages/audio/` in-memory single-pass BS.1770-4 loudness and 4x polyphase FIR true-peak mastering, loudness QA and frame-accurate cuecheck | [`engine/audio/resolve_sfx.py`](engine/audio/resolve_sfx.py), [`packages/audio/`](packages/audio), [voice & subtitles](engine/audio/voice/README.md), `npm run audio:qa` |
+| **5. Automated QA Gates, Baselines & Agent Control Plane** | Unified film orchestration and delivery QA (`tools/film/`, `tools/qa/`), golden pixel baselines, 131 showcase films and 96 restorable archives; `core/api/` isomorphic 5-verb SDK/CLI/MCP/HTTP coexisting with the `beiming/` thin compatibility subsystem (12 top-level components, 72 technique cards including `asset.forma`, 23-verb `beiming/api`, content-locked async inference `beiming/infer/` and job ledger) | [`core/api/`](core/api), [beiming/](beiming/README.md), [beiming/api/](beiming/api/README.md), [beiming/infer/](beiming/infer/README.md), [QA gates](docs/quality/QA-GATE.md) |
 
-How to choose a route is in [routes/README.md](routes/README.md). Where each route runs, how far it has got and what is still unfinished is in [docs/TRACKS.md](docs/TRACKS.md). Each route is validated separately using its own evidence. Route B builds its native runtime from in-repo `packages/raea/` into an out-of-repo cache (`node engine/native/runtime.mjs build`), and route D depends on an external runtime that is not distributed with this repository; both must be prepared before rendering (see "Rights and licences" at the end).
+### Core Engine: 5-Layer Strict DAG Architecture (`core/`)
 
-## How frames stay reproducible
+`core/` is organized into 5 strict acyclic layers (6 module directories) running alongside `beiming/` (including `beiming/api` and `beiming/infer`), which acts as the legacy-entry thin compatibility adapter layer:
 
-- **Frame number only**: film code never reads the wall clock and random number generators are initialised with fixed seeds, so any frame can be re-rendered on its own or in parallel. Film authors are responsible for following this convention; the engine does not enforce all of it, and shots with accumulated state need their own handling. Before a multi-worker render, check with `npm run determinism -- films/my-film --seams --workers 4`, using the same worker count as the real render.
-- **One film description**: each film's `film.json` is the single source of timing, and shot boundaries and event timings are specified as integer frame numbers ([details](engine/production/README.md)).
-- **Automated QA**: the render chain ends by checking the frame count, frame dimensions, audio track and whether the output decodes, and page-based routes also check on-screen text. A film that fails has not passed the technical check (what each route checks is in the [criteria](docs/quality/QA-GATE.md)).
-- **Picture baselines**: a change that affects shared visuals is compared pixel by pixel against registered reference frames, and an intended picture change has to be approved by a person ([policy](docs/style-baselines/POLICY.md)).
-- **Three gates**: with human review enabled, look keyframes and the animatic need the user's confirmation or a valid waiver, and the user must approve this specific version of the final render. "Delivered" is written only after that approval ([review gates](docs/creative-review/README.md)).
-
-## The nine engine layers
-
-The picture engine shared by routes A and C, split into nine layers by responsibility:
-
-| Layer | What it does | Code |
+| Module | Responsibilities & Capabilities | Key Entrypoints |
 |---|---|---|
-| **Form** 形 | Lofts the fish body from profile tables, shapes the pectoral fins using airfoil profiles, and drives the whole body with a wave travelling along the spine; props are scattered on surfaces deterministically from a seed | [`engine/form`](engine/form) |
-| **Shade** 光 | Three-step cel shading, quantised shadows, rim lighting on both the backlit and light-facing sides, fill from below, with optional mottled and weathered surface layers | [`engine/shade`](engine/shade) |
-| **Stage** 景 | Painted plates placed as cards and dome layers in 3D space, so parallax appears naturally as soon as the camera moves | [`engine/stage`](engine/stage) |
-| **Look** 笔 | Screen-space ink lines, aerial perspective, bloom, colour grading, Kuwahara paint strokes, paper grain and film grain | [`engine/look`](engine/look) |
-| **Paint** 人 | Characters drawn stroke by stroke in Canvas 2D: a path language, variable-width ink lines, rim light and colour bleed, watercolour mottling | [`engine/paint`](engine/paint) |
-| **Overlay** 界 | The display layer and titles, composited last and always sharp; brush lettering is written in stroke order with dry-brush streaks | [`engine/overlay`](engine/overlay) |
-| **Time** 时 | Layered clocks: characters animate on twos, the kun on threes, while camera, mist and water move every frame | [`engine/core`](engine/core) |
-| **Sound** 声 | Procedural sound effects, sample arrangement, mixing and loudness, all deterministic; sound QA, sound-to-picture cue checks, voice tracks for narration and dialogue, and subtitles | [`engine/audio`](engine/audio) |
-| **Film** 片 | A headless browser captures frame by frame across parallel workers, and FFmpeg encodes and joins the result | [`engine/render`](engine/render) |
+| **`core/foundation/`** | Zero-dependency foundation (Node built-ins only): atomic writes with random suffixes, centralized environment config, NDJSON structured logging, subprocess tree management, one-click crash repro bundles and `node:sqlite` runtime wrapper | [`core/foundation/index.mjs`](core/foundation/index.mjs) |
+| **`core/kernel/`** | Zero-dependency pure-function kernel: deterministic `FilmIR v1` compiler (integer frames, rational FPS, content-hash locks) and three universal plugin SPIs (`PackProvider`, `RenderBackend`, `JobStore & ClusterExecutor`) | [`core/kernel/film-ir.mjs`](core/kernel/film-ir.mjs), [`core/kernel/spi.mjs`](core/kernel/spi.mjs) |
+| **`core/backends/`** | Unified zero-Base64 in-memory `FramePacket` streams: Node + Dawn offscreen WebGPU, `5.3x` faster WebSocket binary `page` channel, and unified `RenderBackend` SPI hooks for Blender 5.2.3 and `pathtrace` (see [split-repo contract](docs/architecture/core-render-split-boundary.md) for `core-render`) | [`core/backends/frame-packet.mjs`](core/backends/frame-packet.mjs), [`core/backends/webgpu/`](core/backends/webgpu), [`core/backends/page/`](core/backends/page) |
+| **`core/comp/`** | Zero-disk-intermediate compositing and streaming mux: pre-baked LUTs, `alpha_over_srgb8` fully opaque fast path (WASM SIMD128 and worker pool), single-process FFmpeg `rawvideo` streaming mux and `faststart` checks, paired with `inspect` / `diff` in `core/api` | [`core/comp/alpha-over.mjs`](core/comp/alpha-over.mjs), [`core/comp/stream-mux.mjs`](core/comp/stream-mux.mjs) |
+| **`core/jobs/`** | Default local `node:sqlite` WAL `JobStore` with monotonic `epoch` fencing, `LocalExecutor`, pluggable executor extension points and `legacy-adapter.mjs` compatibility bridge | [`core/jobs/index.mjs`](core/jobs/index.mjs), [`core/jobs/sqlite-store.mjs`](core/jobs/sqlite-store.mjs) |
+| **`core/api/`** | Isomorphic 5-verb (`compile`, `preview`, `render`, `inspect`, `diff`) SDK / CLI / 5-tool stdio MCP / HTTP compatibility gateway (`http-compat.mjs`), with 5-part self-explaining errors and JSON Patch repair hints | [`core/api/cli.mjs`](core/api/cli.mjs), [`core/api/mcp.mjs`](core/api/mcp.mjs) |
 
-Beyond the nine layers, `engine/` mainly holds four more parts: [`production`](engine/production/README.md) handles film descriptions and review gates, [`offscreen`](docs/offscreen/README.md) is an optional way for new A and C films to render without a browser, [`native`](routes/b-native/README.md) is the production layer for route B, and [`pathtrace`](routes/d-pathtrace/README.md) is the rendering entry point for route D. Two registries, `assets` and `style`, record shared assets and looks.
+**How they connect end to end**: build a watertight `.glb` prop with `packages/forma` → run `npm run film -- paint-plan` / `paint-approve` / `paint-act` (or `npm run paint`) to project multi-view textures and check `npm run qa -- projection` → optionally export to Blender/Unreal via `npm run dcc:sync`, or place the asset in `films/<name>/` to render and mix with `npm run film -- build` and `engine/audio/`, or drive agent production through `core/api` (5 verbs) or the `beiming/api` (23-verb compatibility layer) contract verbs.
 
-## Quick start
+## Capability Boundaries & Prerequisites
 
-You need Node.js ≥ 22 (24 recommended, see `.nvmrc`), FFmpeg ≥ 7 (with libx264) and Python 3.12. Run every command below from the repository root; bash, zsh and PowerShell use the same syntax. Installation per platform, versions and all environment variables are in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+| Area | Available Today | Explicit Boundaries & Prerequisites |
+|---|---|---|
+| **Runtime & Hosting** | Everything runs deterministically on your own workstation or self-hosted CI; local loopback preview via `npm run serve` | No hosted cloud service, and not an interactive 60fps desktop NLE or drag-and-drop 3D sculpting GUI |
+| **5-Layer DAG & Legacy Coexistence** | The `core/` 5-layer strict DAG core, the four production routes (`routes/` + `engine/` + `tools/film/`) and the `beiming/` thin compatibility subsystem all run independently | `beiming/` coexists alongside `core/` as a legacy-entry compatibility layer, strictly isolated from legacy routes by [`beiming/kernel/guard.mjs`](beiming/kernel/guard.mjs); `beiming/sources/core/` currently serves draft and benchmark scene packs, with hard-surface takeover in its 28-day parallel window starting 2026-12-08 |
+| **Render Backends & Hardware** | Routes A and C need only Node 22+, FFmpeg 7+ and the pinned headless browser (optional Node + Dawn offscreen WebGPU); `packages/forma` ships WASM requiring zero GPU | Route B compiles `packages/raea/` locally into an out-of-repo cache pointed to by `RAEA_BIN` (Rust, Bun and GPU driver, D21); Route D requires an external MIT runtime via `BEIMING_PT_BIN` (ThreeRT); the Blender frame source and `dcc:sync --live blender` require pinned Blender 5.2.3 (D15) |
+| **AI Painting, Audio & Review** | `tools/paint` supports procedural mode or loopback-only local ComfyUI at `127.0.0.1:8188` (prompts never leave loopback); `beiming/infer/` caches by content lock | Paid cloud painting requires human verbatim approval via `film paint-approve` (deliberately excluded from agent MCP tools); `audio:foundry` needs at least 18 GiB free VRAM; L5 visual review honestly reports `not-run` when no vision model is configured |
+| **Creative Gates & Rights** | Enforces three separate statuses (rendered / QA passed / user accepted) and automated machine QA | D08 creative review gates (look, animatic, final) require human approval; archived internal-clearance assets must not be reused in new works or external materials; AI-generated assets require [docs/rights/aigc.md](docs/rights/aigc.md) disclosure |
 
-### Make a new film
+## The Four Render Routes
+
+| Route | Role | Manual |
+|---|---|---|
+| **A · Beiming Style · WebGL Cel-Shading** | Deterministic Beiming cel-shading: procedural geometry, three-band toon lighting, screen-space ink outlines, Kuwahara brushwork and plate parallax (optional `--renderer offscreen` WebGPU) | [routes/a-webgl](routes/a-webgl/README.md) |
+| **B · Beiming Native Edition (BNE)** | General native rendering ("render anything") that can reuse Beiming assets without requiring the Beiming look; written as a TSX composition and rendered frame by frame by the native GPU runtime built out-of-repo from `packages/raea/` (D21) | [routes/b-native](routes/b-native/README.md) |
+| **C · Beiming Code-Animation Styles · 86 Styles** | Method library for page-based code animation plus the C template (including 33 executable craft-style cards); shares the page or offscreen renderer with A rather than adding another GPU backend | [routes/c-style](routes/c-style/README.md) |
+| **D · Beiming Ray Tracing · Physical Path Tracing** | Deterministic physically based 3D rendering: global illumination, area-light soft shadows, brushed metal and volumetric effects via an external MIT path-tracing runtime (`BEIMING_PT_BIN`) | [routes/d-pathtrace](routes/d-pathtrace/README.md) |
+
+The single source of truth for route selection is [routes/README.md](routes/README.md), and execution-surface coverage is tracked in [docs/TRACKS.md](docs/TRACKS.md). Each route is verified independently and evidence is never mixed across routes.
+
+## How Reproducibility Is Enforced
+
+- **Frame-number only**: film code never reads wall-clock time and seeds all randomness so any frame can be re-rendered in isolation or across parallel workers; check multi-worker seams with `npm run determinism -- films/my-film --seams --workers 4`.
+- **Single film description**: legacy routes treat `film.json` as the sole time source while the refactored core expands `FilmIR v1` into deterministic plans and content-hash locks, with shots and events in integer frames ([engine/production](engine/production/README.md)).
+- **Automated QA**: the build chain verifies frame count, resolution, audio loudness, decode integrity and on-screen text ([criteria](docs/quality/QA-GATE.md)).
+- **Pixel baselines**: shared visual changes are diffed pixel-by-pixel against registered references, and intentional shifts require human sign-off ([policy](docs/style-baselines/POLICY.md)).
+- **Three creative gates**: under review mode, look keyframes and animatics require approval or valid waiver, and "delivered" is recorded only after the user accepts the final render ([creative review](docs/creative-review/README.md)).
+
+## The Nine Picture-Engine Layers
+
+The shared visual engine for routes A and C is structured into nine layers:
+
+| Layer | Responsibility | Code |
+|---|---|---|
+| **Form** | Profile lofting, airfoil fins, spine waves, seeded scattering, plus mesh repair, retopo, BVH, SDF/AO, UVs, physics audit and transactional ops | [`engine/form`](engine/form) |
+| **Shade** | Three-band cel shading, quantized shadows, rim and under-fill lighting, with optional weathered surface layers | [`engine/shade`](engine/shade) |
+| **Stage** | Painted plates placed as 3D planes and domes for natural camera parallax, plus multi-view planning | [`engine/stage`](engine/stage) |
+| **Look** | Screen-space ink lines, atmospheric perspective, bloom, grading, Kuwahara brushwork, paper grain and projection QA | [`engine/look`](engine/look) |
+| **Paint** | Stroke-by-stroke Canvas 2D characters (paths, variable-width ink, wash) and multi-view atlas projection/consolidation | [`engine/paint`](engine/paint) |
+| **Overlay** | Display layer and brush-stroke titles, composited last and always crisp | [`engine/overlay`](engine/overlay) |
+| **Core** | Layered animation clocks, deterministic math and seeded RNG utilities | [`engine/core`](engine/core) |
+| **Audio** | Deterministic sound routing, ERB and `.bne` synthesis, mixing, loudness/cuecheck QA, voice and subtitles | [`engine/audio`](engine/audio) |
+| **Render** | Headless browser frame capture, multi-worker parallelism and FFmpeg muxing | [`engine/render`](engine/render) |
+
+Beyond the nine layers, `engine/` also holds [`production`](engine/production/README.md) (film specs and review gates), [`offscreen`](docs/offscreen/README.md) (WebGPU/TSL offscreen host), [`native`](routes/b-native/README.md) (route B authoring layer and build lock) and [`pathtrace`](routes/d-pathtrace/README.md) (route D render entry).
+
+## Quick Start
+
+Requires Node.js >= 22 (24 recommended, see `.nvmrc`), FFmpeg >= 7 (with libx264) and Python 3.12. Run all commands from the repository root; full platform instructions and environment variables are in [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+
+### 1. First-Time Setup & Make a New Film
 
 ```sh
 npm ci
-npm run setup                                    # npm dependencies, the pinned headless browser, and a Python 3.12 virtual environment inside the repo (.venv)
-npm run env:doctor -- --route a                  # read-only health check; exits with code 3 if a required check fails and lists the fix commands in the order to run them
-npm run new -- a my-film --title 晨渡            # generate films/my-film/ from the route template; b, c and d work the same way
-npm run fonts:fetch                              # route A only: fetch the pinned OFL fonts the first time on this machine (not committed)
-npm run fonts:subset -- films/my-film            # route A only: build this film's font subset from the text in film.json; fails on a missing glyph
-npm run film -- build films/my-film              # render a working version; output goes to films/my-film/out/<run-id>/
+npm run setup                                    # install dependencies, pinned headless browser and local Python 3.12 .venv
+npm run env:doctor -- --route a                  # read-only environment check; exits 3 with exact fix commands if missing deps
+npm run new -- a my-film --title 晨渡            # scaffold films/my-film/ from a route template (same for b, c, d)
+npm run fonts:fetch                              # route A first time only: fetch pinned OFL fonts (not committed to git)
+npm run fonts:subset -- films/my-film            # route A only: subset fonts for the exact text in film.json
+npm run film -- build films/my-film              # working render into films/my-film/out/<run-id>/
 ```
 
-Add `--final` to produce the final render and run automated QA. When human review is needed, review the look keyframes and the animatic in turn, then render the final with `--delivery-mode review` and record the user's confirmation of it. See the [render orchestration manual](tools/film/README.md).
-
-Any page that meets the contract below can be handed to the renderer and captured frame by frame (the full contract is in [engine/render/README.md](engine/render/README.md)):
+Pass `--final` for a full-quality render with automated QA; see [tools/film/README.md](tools/film/README.md) for every subcommand. Before your first route B render, run `npm run b:build-runtime` to build the native runtime from in-repo `packages/raea/`. Any page satisfying these 4 minimal hooks can be rendered frame by frame (full spec in [engine/render/README.md](engine/render/README.md)):
 
 ```js
 window.DUR = 10;                 // duration in seconds
-window.render = t => { … };      // draw the picture at time t; must be deterministic
-window.READY = true;             // textures, fonts and shaders are all ready
-window.TEXTS = t => [ … ];       // optional: the text on screen at that time, for checks
+window.render = t => { … };      // draw frame at time t deterministically
+window.READY = true;             // textures, fonts and shaders are ready
+window.TEXTS = t => [ … ];       // optional: on-screen text at time t for QA
 ```
 
-### Rebuild the *Beiming* sample
+### 2. 3D Modeling, Multi-View Painting & DCC Sync
 
 ```sh
-npm run beiming:build              # out/beiming.mp4 (1920×1040, 24 fps, 10 seconds); the run record and QA report are in out/beiming/<run-id>/
-npm run beiming:build -- --4k      # 3840×2080 working version: out/beiming_4k.mp4
+npm run forma:smoke                              # verify the in-repo pure-Rust/WASM 3D modeling kernel packages/forma
+node packages/forma/bin/beiming-forma.mjs spec   # print the compact Forma-Pipe language specification
+npm run paint -- --help                          # inspect local multi-view projection painting options
+npm run film -- paint-plan --help                # inspect film paint planning, approval and background run commands
+npm run dcc:sync -- --help                       # inspect Blender / Unreal sync-package export options
 ```
 
-The sample's source code and browser entry page are in [films/beiming-10s](films/beiming-10s/README.md).
+### 3. Agent Integration: The 4 In-Repo MCP Servers
 
-### Preview in a browser
+The repository currently ships 4 focused stdio MCP servers (all local-only, zero cloud hosting):
+
+| MCP Server | Launch Command | Scope & Safety Boundary |
+|---|---|---|
+| **`core-api`** | `node core/api/cli.mjs mcp` | Isomorphic 5-verb zero-dependency stdio JSON-RPC 2.0 MCP for the 5-layer DAG core (`compile`, `preview`, `render`, `inspect`, `diff`, implemented in [`core/api/mcp.mjs`](core/api/mcp.mjs)), covering `FilmIR v1` plan compilation, sampled previews, zero-disk renders and QA diffs |
+| **`beiming-api`** | `node beiming/api/cli.mjs mcp` | 23 film-production verbs generated from `beiming/api/contract.mjs` ([OpenAPI](beiming/api/openapi.json)) (create, patch, render, query, contact sheet, verify, deliver, delegate), backed by local HTTP server and workspace tokens |
+| **`beiming-film`** | `node tools/mcp/server.mjs` | 5 film/paint background job tools (`film_job_status`, `film_job_cancel`, `film_paint_plan`, `film_paint_act`, `film_paint_status`); deliberately excludes `paint-approve` so only humans approve spend |
+| **`forma-mcp`** | `node packages/forma/bin/beiming-forma-mcp.mjs` | 4 local Rust/WASM 3D CAD tools (`eval`, `inspect`, `tx`, `export`, ~1,006 `o200k` tokens) outputting `.glb` assets and inline 4-view preview PNGs |
+
+Example startup for `core-api`, `beiming/api` and the remaining MCP entrypoints (details in [beiming/api/README.md](beiming/api/README.md)):
 
 ```sh
-npm run serve                      # http://127.0.0.1:8080/ is the Beiming film page; a parameter such as ?test=kun opens the self-test page of that module under lab/
-npm run site:build                 # build the showcase site into out/site/
-npm run site:serve                 # http://127.0.0.1:8090/
+node core/api/cli.mjs --help                                                    # inspect the core-api 5-verb CLI and mcp subcommand
+node core/api/cli.mjs mcp                                                       # start the core-api 5-tool stdio MCP server (connect via MCP client stdin/stdout)
+node beiming/api/cli.mjs issue-token --data-dir out/.beiming-api                # issue an account token (printed once)
+node beiming/api/cli.mjs serve --data-dir out/.beiming-api --port 8787          # start loopback server (run commands below in another terminal)
+export BEIMING_API_URL=http://127.0.0.1:8787 BEIMING_API_TOKEN=bma_xxxx         # replace with your token; PowerShell uses $env:NAME = 'value'
+node beiming/api/cli.mjs --list-verbs                                           # list all 23 film-production verbs
+node beiming/api/cli.mjs mcp                                                    # start the beiming-api stdio MCP server
+node tools/mcp/server.mjs --help                                                # inspect the beiming-film 5-tool stdio MCP server
+node packages/forma/bin/beiming-forma-mcp.mjs                                   # start the forma-mcp 4-tool stdio MCP server (connect via MCP client stdin/stdout)
 ```
 
-Both servers listen on 127.0.0.1 only. Previews on the showcase site play directly from the GitHub Release by default; how to preview offline is in [site/CONTRACT.md](site/CONTRACT.md).
-
-### List and restore archived cases
+### 4. Rebuild *Beiming*, Preview Locally & Restore Archived Cases
 
 ```sh
-npm run cases:list                                         # the 96 archive records and their status
-npm run cases:check                                        # check archived source bytes, asset references and manifests
-npm run cases:restore -- style-02-watercolor --source-only # restore source only into out/casebook/; add --download to restore assets too, and use --dry-run first to see the download size
+npm run beiming:build                                      # build the 10 s 1920x1040 sample out/beiming.mp4
+npm run beiming:build -- --4k                              # build the 3840x2080 working render out/beiming_4k.mp4
+npm run serve                                              # http://127.0.0.1:8080/ preview for Beiming and ?test= lab pages
+npm run site:build                                         # build the showcase site into out/site/
+npm run site:serve                                         # http://127.0.0.1:8090/ browse the showcase site locally
+npm run cases:list                                         # list all 96 archive records and rights statuses
+npm run cases:check                                        # verify archive source hashes, asset refs and catalog
+npm run cases:restore -- style-02-watercolor --source-only # restore source only into out/casebook/; add --download for assets
 ```
 
-The repository has to be checked out with LF line endings (fixed by `.gitattributes`), otherwise hash checks fail; notes for Windows are in [THIRD-PARTY.md section 5](THIRD-PARTY.md#5-windows-注意).
+The *Beiming* sample lives in [films/beiming-10s](films/beiming-10s/README.md), and offline showcase playback is covered in [site/CONTRACT.md](site/CONTRACT.md). Check out the repo with LF line endings (enforced by `.gitattributes`); Windows notes are in [THIRD-PARTY.md section 5](THIRD-PARTY.md#5-windows-注意).
 
-## The film-making interface for agents
+## Films & Archive
 
-`beiming/` is a new system under development. It is maintained separately from the render tools of the four routes above, and the films and commands of those routes keep working as before. The system exposes each step of film production as a verb. An agent calls the verbs in the order "create the film, edit the film description, render, look at the frames, verify, deliver", and every step returns a result in one common format together with downloadable outputs.
+| What | Count | Notes |
+|---|---:|---|
+| On the showcase site | 131 films | 1 Beiming Style WebGL 3D short (*PROVOKE: 9,000 RPM*, 60 s native 4K), 99 Beiming code-animation style films (including 33 executable craft-style cards and 10 s pure-code films hosted in [styles-33-2026.12](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/styles-33-2026.12)), 7 PowerPoint-based story films, and 24 launch-event animations (WONDER project cases, finished films only), all with previews |
+| In the repository archive | 96 records | 95 creative and experimental projects plus 1 shared resource pack; includes look experiments and technical previews, not 96 formal works. All 73 films in the first two site groups are in the archive |
 
-```sh
-node beiming/api/cli.mjs issue-token --data-dir out/.beiming-api                # issue an account token; it is printed only this once
-node beiming/api/cli.mjs serve --data-dir out/.beiming-api --port 8787          # start the server, local-only by default; the server runs in the foreground, so run the rest in another terminal
-export BEIMING_API_URL=http://127.0.0.1:8787 BEIMING_API_TOKEN=bma_xxxx         # replace bma_xxxx with the token from the first step; in PowerShell use $env:NAME = 'value'
-node beiming/api/cli.mjs --list-verbs                                           # list every verb
-node beiming/api/cli.mjs mcp                                                    # expose the same verbs as MCP tools
-```
+The *Beiming* sample registers only 13 image plates (12 loaded in the film, AI-generated then cleaned by hand; provenance in [assets/plates/plates.json](assets/plates/plates.json); paper grain marked undocumented) and a code-arranged CC0 sample score ([audio/CREDITS](audio/CREDITS)); all 3D forms, ink lines, lighting, display overlays and sound effects are generated by code. 4K measurements and upscaling notes are in [docs/渲染与4K.md](docs/渲染与4K.md).
 
-Install dependencies first as in "Quick start" (`npm ci`, `npm run setup`). Rendering needs FFmpeg and, depending on the frame source a shot uses, Blender or the pinned headless browser. The visual review stage requires a separately configured vision model; without one, the stage is marked as not run. The repository only provides a server you run on your own machine; it does not offer a hosted service.
-
-The system is built from a few components: contracts, frame sources and hosts, compositing, observation, verification, technique cards, benchmark questions, and the protocol and job layers. Components hand work to each other only through contracts. What each component owns is in [beiming/README.md](beiming/README.md), the interface guide is in [beiming/api](beiming/api/README.md), and the contract is the [OpenAPI](beiming/api/openapi.json) file.
-
-## Repository map
+## Repository Map
 
 ```text
-routes/     the four routes: overview, the route registry routes.json, four manuals and templates, directing method
-films/      films, one directory each, generated by npm run new; films/<name>/out/ is not committed
-engine/     the nine picture-engine layers, plus film descriptions, browser-free rendering, the route B production layer and the route D rendering entry point
-beiming/    the new system under development: contracts, frame sources, compositing, observation, verification, technique cards, protocol and jobs
-packages/   in-repo packages: forma geometry kernel (packages/forma/) and route B native runtime (packages/raea/)
+core/       5-layer strict DAG core engine: foundation / kernel (FilmIR v1 & 3 SPIs) / backends (FramePacket) / comp / jobs / api (5 verbs)
+routes/     the four routes: overview, routes.json registry, four manuals and templates, directing craft
+films/      film workspaces generated by npm run new (films/<name>/out/ is not committed)
+engine/     nine picture-engine layers + production / offscreen / native / pathtrace / audio
+packages/   in-repo packages: BS.1770-4 audio mastering packages/audio/, pure-Rust/WASM 3D kernel packages/forma/, and route B runtime packages/raea/
+beiming/    contract-driven subsystem & legacy-entry compatibility layer (12 top-level components): kernel / sources (incl. core) / host / comp / observe / verify / cards / bench / calib / infer / api / jobs
+tools/      orchestration film/, multi-view painting paint/, DCC sync dcc/, MCP mcp/, QA qa/, repo-check/, compliance/, eval/, env and casebook tools
 site/       showcase site source, built into out/site/
 cases/      96 archive records: entries/ previews/ source/ vendor/ catalog.json
-tools/      render orchestration, new-film scaffolding, convention checks, QA, environment, casebook and showcase-site tools
-tests/      contract, governance and rendering tests
+tests/      contract, governance, rendering, invariant & chaos, and tooling tests
 evals/      agent evaluation tasks and results
-skills/     agent skills that ship with the repository (others are in .claude/skills/)
-docs/       documentation, indexed in docs/README.md
+skills/     bundled agent skills (others live in .claude/skills/)
+docs/       documentation hub in docs/README.md and full command list in docs/CLI.md
 lab/        module self-test pages (?test=<name>)
-src/        forwards old URLs to the Beiming sample modules so historical links keep working
-assets/ audio/ fonts/ media/   painted plates and paper grain, audio for Beiming, font subsets and licences, the sample and stills
-examples/   the 10-second Beiming example film for route B (the directory keeps the upstream project name)
+src/        compatibility forwarding for legacy Beiming sample module URLs
+assets/ audio/ fonts/ media/   painted plates and paper grain, Beiming audio, font subsets and licences, promo media
+examples/   10-second Beiming example film for route B (directory keeps its compatibility name)
 ```
 
-## Tests, CI and releases
+## Maintainer Checks, CI & Releases
 
-- `npm test` runs all Node and Python tests, skipping test domains whose prerequisites are missing and saying why; `npm run check` runs every check; `npm run lint` reports the number of lint warnings (report only).
-- Every PR runs `.github/workflows/ci.yml`: unit and rendering tests, repository convention checks, a smoke render of the route templates under software rendering without a GPU compared against reference frames (routes without their dedicated runtime only run asset preparation or are recorded as skipped), an environment self-check on Linux, macOS and Windows, and checks for PowerShell and for paths containing Chinese characters.
-- Pushing a `v*` tag triggers `.github/workflows/release.yml`, which creates a draft Release from the matching section of CHANGELOG.md for a maintainer to check and publish.
-- How to reproduce the checks locally and the release steps are in [tests/ci/README.md](tests/ci/README.md).
+All 115 npm scripts are cataloged in [docs/CLI.md](docs/CLI.md), and local CI reproduction plus release steps live in [tests/ci/README.md](tests/ci/README.md). Standard pre-PR checks:
 
-## Rights and licences
+```sh
+npm test                                         # run all Node and Python tests (missing prerequisites skip with reason)
+npm run check                                    # run full checks (conventions, compliance, casebook, changelog fragments)
+npm run check:repo                               # run all 104 repository convention rules only
+npm run check:pre-push                           # run fast pre-push hard pack (architecture guard, lint, changelog and core rules)
+npm run comp:scan                                # scan for secrets, local paths and licence boundaries
+npm run changelog:check                          # validate changelog.d/ fragments (do not edit CHANGELOG.md directly)
+```
 
-- The repository's own code is released under [MIT](LICENSE). The source and licence of third-party code, fonts and audio samples are listed item by item in [THIRD-PARTY.md](THIRD-PARTY.md).
-- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/raea/` (`beiming-raea`) into an out-of-repo cache directory via `node engine/native/runtime.mjs build`, pointed to by `RAEA_BIN`; build artifacts are not committed to git (see [REUSE.toml](REUSE.toml), [D21](docs/decisions/2026-12-07-b-route-own-runtime.md), and [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)).
-- Beiming Ray Tracing · Physical Path Tracing calls the third-party open-source path-tracing runtime ThreeRT (meshy-dev/ThreeRT, MIT), whose runtime package is not distributed with this repository. The path-tracing kernel of the new system's core frame source is derived from ThreeRT (MIT, copyright Meshy LLC) and Blender Cycles (BSD-3-Clause and Apache-2.0, copyright holders in each file header).
-- Every archived case has three independent states: technical status, user acceptance and rights. Client and IP-related assets are not restored by default and must not be used in new works or in any materials intended for external recipients ([rights register](docs/rights/register.md)).
+Every PR runs `.github/workflows/ci.yml` (unit/render tests, repo conventions, GPU-free software smoke renders, Linux/macOS/Windows env self-checks, PowerShell and CJK path checks); pushing a `v*` tag triggers `.github/workflows/release.yml` to draft a GitHub Release.
+
+## Rights & Licences
+
+- The repository's own code is released under [MIT](LICENSE). Third-party code, fonts and audio sample licences are listed item by item in [THIRD-PARTY.md](THIRD-PARTY.md).
+- Beiming Native Edition (BNE) builds its native runtime from in-repo `packages/raea/` (`beiming-raea`) into an out-of-repo cache directory via `node engine/native/runtime.mjs build`, pointed to by `RAEA_BIN`; compiled artifacts are never committed to git (see [REUSE.toml](REUSE.toml), [D21](docs/decisions/2026-12-07-b-route-own-runtime.md) and [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)).
+- Licence boundaries and build notes for the in-repo 3D modeling package `packages/forma/` are documented in [packages/forma/README.md](packages/forma/README.md) and [REUSE.toml](REUSE.toml).
+- Beiming Ray Tracing · Physical Path Tracing calls the third-party open-source path-tracing runtime ThreeRT (meshy-dev/ThreeRT, MIT), whose runtime package is not distributed with this repository. The path-tracing kernel of the new system's core frame source derives from ThreeRT (MIT, copyright Meshy LLC) and Blender Cycles (BSD-3-Clause and Apache-2.0, copyright holders in each file header).
+- Each archived case tracks technical status, user acceptance and rights independently. Internal client and IP assets are not restored by default and must not be reused in new works or external materials ([rights register](docs/rights/register.md)).
 
 ## Star History
 

@@ -1,0 +1,1017 @@
+{
+  "format": "takeover-record/0.1",
+  "filmType": "hard-surface",
+  "decidedAt": "2026-12-08T08:11:05.678Z",
+  "coreCommit": "073e37817deb81aabbb9389944b3c53896bab2fa",
+  "blindPrereg": {
+    "pairManifestDigest": "sha256:2eeaca82fbbf27b383b8416e9fd21e3327c504f87f1d9fc51e84b11d882e083f",
+    "preregisteredAt": "2026-12-07T22:29:00+08:00",
+    "effectiveSampleSize": 34,
+    "kCritFailAtOrAbove": 23,
+    "negativeCalibrationTotal": 2,
+    "dynamicClipsCount": 3,
+    "preregCommit": "1ee42e3ebe794d8ef060cc1ec38bf9288a9058cf",
+    "preregCommittedAt": "2026-12-07T14:23:33Z"
+  },
+  "expectedPreregDigest": "sha256:52fc9b1459b9abc0ee5e2afccb372a473404ca66f5e8c4c32b8747ef9851e269",
+  "packParitySpec": {
+    "requiredScenes": [
+      "studio-motion",
+      "chassis-moving"
+    ],
+    "minFramesPerScene": 2
+  },
+  "expectedPackParitySpecDigest": "sha256:67ca1ee5bb0b43332115ff2f43b6db6e3b93d708fc66bddb078cfe2663c3ee27",
+  "hiddenSpec": {
+    "scenes": [
+      {
+        "sceneId": "hidden-1",
+        "lightgroups": [
+          "lg1",
+          "lg2",
+          "lg3"
+        ]
+      },
+      {
+        "sceneId": "hidden-2",
+        "lightgroups": [
+          "lg1",
+          "lg2",
+          "lg3",
+          "lg4"
+        ]
+      },
+      {
+        "sceneId": "hidden-3",
+        "lightgroups": [
+          "lg1",
+          "lg2",
+          "lg3"
+        ]
+      },
+      {
+        "sceneId": "hidden-4",
+        "lightgroups": [
+          "lg1",
+          "lg2",
+          "lg3"
+        ]
+      }
+    ]
+  },
+  "expectedHiddenSpecDigest": "sha256:78011c3f1c0fe0984c559a9c21ef93647f577b12b31c80ecec8993a95446b7f9",
+  "evidence": {
+    "blind": {
+      "preregCommit": "1ee42e3ebe794d8ef060cc1ec38bf9288a9058cf",
+      "preregCommittedAt": "2026-12-07T14:23:33Z",
+      "pairManifestDigest": "sha256:2eeaca82fbbf27b383b8416e9fd21e3327c504f87f1d9fc51e84b11d882e083f",
+      "preregisteredAt": "2026-12-07T22:29:00+08:00",
+      "effectiveSampleSize": 34,
+      "kCritFailAtOrAbove": 23,
+      "negativeCalibrationTotal": 2,
+      "dynamicClipsCount": 3,
+      "firstViewedAt": "2026-12-07T22:29:46+08:00",
+      "correctCount": 20,
+      "negativeCalibrationCaught": 1,
+      "dynamicClipsPassed": true,
+      "preregDigest": "sha256:52fc9b1459b9abc0ee5e2afccb372a473404ca66f5e8c4c32b8747ef9851e269",
+      "waiver": {
+        "decidedBy": "负责人",
+        "decidedAt": "2026-12-08T01:30:57+08:00",
+        "quote": "不盲测了， 看不出也是好事。",
+        "voidReason": "负校准 2 组只认出 1 组，按预登记规则作废"
+      }
+    },
+    "speed": {
+      "width": 1920,
+      "height": 1080,
+      "spp": 256,
+      "steadySecPerFrame": 1.5039,
+      "packSecPerFrame": 0.232,
+      "twoRunBitExact": true,
+      "run1Hash": "sha256:bc7e045b5756842dae99e9e739476390ebf9eaa5100f81b695c389b5a4c1534a",
+      "run2Hash": "sha256:bc7e045b5756842dae99e9e739476390ebf9eaa5100f81b695c389b5a4c1534a",
+      "run1": {
+        "sceneId": "hard-surface-heavy",
+        "frame": 70,
+        "width": 1920,
+        "height": 1080,
+        "spp": 256,
+        "platform": "linux",
+        "backend": "vulkan",
+        "device": "RTX 5090",
+        "hash": "sha256:bc7e045b5756842dae99e9e739476390ebf9eaa5100f81b695c389b5a4c1534a",
+        "steadySecPerFrame": 1.5039,
+        "packSecPerFrame": 0.232,
+        "runId": "hard-surface-speed-run1-20261208T063052Z",
+        "startedAt": "2026-12-08T06:30:52.263236622Z",
+        "finishedAt": "2026-12-08T06:31:03.917746277Z",
+        "statsDigest": "sha256:3dee2b23c335a98ca59ed2532e80eb88e40dbf49f903fe2d5edb77bc5a542d5c",
+        "coreCommit": "073e37817deb81aabbb9389944b3c53896bab2fa"
+      },
+      "run2": {
+        "sceneId": "hard-surface-heavy",
+        "frame": 70,
+        "width": 1920,
+        "height": 1080,
+        "spp": 256,
+        "platform": "linux",
+        "backend": "vulkan",
+        "device": "RTX 5090",
+        "hash": "sha256:bc7e045b5756842dae99e9e739476390ebf9eaa5100f81b695c389b5a4c1534a",
+        "steadySecPerFrame": 1.4176,
+        "packSecPerFrame": 0.2299,
+        "runId": "hard-surface-speed-run2-20261208T063109Z",
+        "startedAt": "2026-12-08T06:31:09.059845813Z",
+        "finishedAt": "2026-12-08T06:31:11.574134860Z",
+        "statsDigest": "sha256:669451120891856b6a817665857d18d44f347f1a2270a963286d4d45f5ccf63a",
+        "coreCommit": "073e37817deb81aabbb9389944b3c53896bab2fa"
+      }
+    },
+    "packParity": {
+      "coreCommit": "073e37817deb81aabbb9389944b3c53896bab2fa",
+      "scenes": [
+        {
+          "id": "studio-motion",
+          "frameCount": 3,
+          "mismatchCount": 0,
+          "enginePackHash": "sha256:90d0ea398d5b886148f8fb28541c6162566a2fc86e58b337197a8252bd7faaeb",
+          "referencePackHash": "sha256:c86af95ac66c58b8c9783370dfc5dd5172174d03ff26dcaccc7cf3fd1c463503",
+          "maxChannelDiff": 2.384185791015625e-7
+        },
+        {
+          "id": "chassis-moving",
+          "frameCount": 3,
+          "mismatchCount": 0,
+          "enginePackHash": "sha256:ddce513b242b34a852de12e4ab6b20ed4fd3b4782d9811490f60e587f61b65db",
+          "referencePackHash": "sha256:72b65f532f6ef3627019cf0eeb4fc53bd4f1fbcfed945357d914440ddda763c7",
+          "maxChannelDiff": 7.549790126404332e-8
+        }
+      ]
+    },
+    "hiddenLevel5": {
+      "coreCommit": "073e37817deb81aabbb9389944b3c53896bab2fa",
+      "scenes": [
+        {
+          "sceneId": "hidden-1",
+          "physical": {
+            "hdrFlipRatio": 1.1501929641834752,
+            "energyRatioMin": 1.0000224716725286,
+            "energyRatioMax": 1.0022504707964273,
+            "lumaP01Diff": -0.02866800985650485,
+            "lumaP50Diff": 0.0016759873728748214,
+            "lumaP99Diff": 0.00033908158159303597,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0006095353188398,
+                "floorMean": 0.064299076795578,
+                "hdrFlipValue": 0.06509589403867722,
+                "hdrFlipRatio": 1.0123923590012418
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000224716725286,
+                "hdrFlipRatio": 1.0291938008650539
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0022504707964273,
+                "hdrFlipRatio": 0.988289821613333
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0002808065426472,
+                "hdrFlipRatio": 1.0924301670654315
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.001064115859358,
+                "hdrFlipRatio": 0.996753889480566
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0001630193509694,
+                "hdrFlipRatio": 1.1501929641834752
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0006564468329007,
+                "hdrFlipRatio": 1.007234223832853
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000809087542941,
+                "hdrFlipRatio": 0.8903981673390432
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              }
+            ],
+            "channelsChecked": 12,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "production": {
+            "hdrFlipRatio": 1.13503343300435,
+            "energyRatioMin": 1.0000224727331744,
+            "energyRatioMax": 1.0012642803770877,
+            "lumaP01Diff": -0.006217573707040421,
+            "lumaP50Diff": 0.0009308708690444833,
+            "lumaP99Diff": 0.001325874772907005,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0010727185274293,
+                "floorMean": 0.036375511437654495,
+                "hdrFlipValue": 0.03535803034901619,
+                "hdrFlipRatio": 0.9720284045935077
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000224727331744,
+                "hdrFlipRatio": 1.028965516912279
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0010261390351856,
+                "hdrFlipRatio": 0.9371394983724471
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.000280797985904,
+                "hdrFlipRatio": 1.092390679776094
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0012642803770877,
+                "hdrFlipRatio": 0.9510983821302451
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0001627372482385,
+                "hdrFlipRatio": 1.13503343300435
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0011645919308945,
+                "hdrFlipRatio": 0.9588269959178439
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0002047467153388,
+                "hdrFlipRatio": 0.8695630637053496
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              }
+            ],
+            "channelsChecked": 12,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "renderNegativeCaught": true,
+          "lightNegativeCaught": true
+        },
+        {
+          "sceneId": "hidden-2",
+          "physical": {
+            "hdrFlipRatio": 1.1674093228093176,
+            "energyRatioMin": 0.999994166649118,
+            "energyRatioMax": 1.0150521150045049,
+            "lumaP01Diff": 0.005119332090877585,
+            "lumaP50Diff": 0.009641979771881274,
+            "lumaP99Diff": -0.0005283222588773531,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0080868835389725,
+                "floorMean": 0.1283886581659317,
+                "hdrFlipValue": 0.1333027184009552,
+                "hdrFlipRatio": 1.0382748780556028
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000244269825989,
+                "hdrFlipRatio": 0.9072180032306847
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0018552421094875,
+                "hdrFlipRatio": 1.0085493120124571
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0150521150045049,
+                "hdrFlipRatio": 1.1234786327523305
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.004710381562621,
+                "hdrFlipRatio": 1.0346869378119137
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0032451688812358,
+                "hdrFlipRatio": 0.977786975661794
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0017919313458188,
+                "hdrFlipRatio": 1.1674093228093176
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0106097696369252,
+                "hdrFlipRatio": 1.0183359615376175
+              },
+              {
+                "name": "lightgroup:lg4",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0045658550670458,
+                "hdrFlipRatio": 1.0892666358587253
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.999994166649118,
+                "hdrFlipRatio": 1.005738870195997
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0029101359293184,
+                "hdrFlipRatio": 1.0656363260644413
+              }
+            ],
+            "channelsChecked": 13,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "production": {
+            "hdrFlipRatio": 1.156737847416689,
+            "energyRatioMin": 0.999994166360191,
+            "energyRatioMax": 1.0241052748490416,
+            "lumaP01Diff": -0.00032241036589308354,
+            "lumaP50Diff": 0.005241204022789237,
+            "lumaP99Diff": 0.0031641648368356348,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.012734875071109,
+                "floorMean": 0.04400022700428963,
+                "hdrFlipValue": 0.04510892927646637,
+                "hdrFlipRatio": 1.0251976489136898
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000244347120393,
+                "hdrFlipRatio": 0.9083850855562916
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.011470451959608,
+                "hdrFlipRatio": 1.017770997538055
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0150519309956128,
+                "hdrFlipRatio": 1.124287861101824
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0197703916828325,
+                "hdrFlipRatio": 1.1093947875040935
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0107697003882168,
+                "hdrFlipRatio": 0.900341873260303
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.001850139541544,
+                "hdrFlipRatio": 1.156737847416689
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0166427656446926,
+                "hdrFlipRatio": 0.9690559265849102
+              },
+              {
+                "name": "lightgroup:lg4",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0078241886799537,
+                "hdrFlipRatio": 0.9328601957860266
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.999994166360191,
+                "hdrFlipRatio": 1.0058114712789792
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0241052748490416,
+                "hdrFlipRatio": 1.0069528301503363
+              }
+            ],
+            "channelsChecked": 13,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "renderNegativeCaught": true,
+          "lightNegativeCaught": true
+        },
+        {
+          "sceneId": "hidden-3",
+          "physical": {
+            "hdrFlipRatio": 1.0124268713042712,
+            "energyRatioMin": 0.9999480324398153,
+            "energyRatioMax": 1.0005385780555343,
+            "lumaP01Diff": 0.0011459004310330572,
+            "lumaP50Diff": -0.0002449513616469055,
+            "lumaP99Diff": -0.00016674383457789305,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000561597682025,
+                "floorMean": 0.030003245919942856,
+                "hdrFlipValue": 0.028189098462462425,
+                "hdrFlipRatio": 0.9395349602399324
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999480324398153,
+                "hdrFlipRatio": 0.8879121590409069
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0005385780555343,
+                "hdrFlipRatio": 0.9654265484134139
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999578266646203,
+                "hdrFlipRatio": 0.9166072062186393
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.000342414213021,
+                "hdrFlipRatio": 0.9399888051419141
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0001269502846428,
+                "hdrFlipRatio": 0.9398913070947408
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999901433830807,
+                "hdrFlipRatio": 1.0124268713042712
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.999958952218257,
+                "hdrFlipRatio": 0.9229633098825591
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              }
+            ],
+            "channelsChecked": 12,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "production": {
+            "hdrFlipRatio": 1.0102715987788995,
+            "energyRatioMin": 0.9999480304617153,
+            "energyRatioMax": 1.0040088766063822,
+            "lumaP01Diff": -0.0008636958624306062,
+            "lumaP50Diff": 0.001362172959704147,
+            "lumaP99Diff": 0.0005686779638299918,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0008534512823632,
+                "floorMean": 0.01763243041932583,
+                "hdrFlipValue": 0.017027636989951134,
+                "hdrFlipRatio": 0.965699939543682
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999480304617153,
+                "hdrFlipRatio": 0.8879246467275087
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0011000397881615,
+                "hdrFlipRatio": 0.9340240264784859
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999578270169318,
+                "hdrFlipRatio": 0.9167517374218842
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0040088766063822,
+                "hdrFlipRatio": 0.9737176337393573
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0004369658420271,
+                "hdrFlipRatio": 0.8902922619188944
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999928093374439,
+                "hdrFlipRatio": 1.0102715987788995
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0014897096228914,
+                "hdrFlipRatio": 0.9309820818548475
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              }
+            ],
+            "channelsChecked": 12,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "renderNegativeCaught": true,
+          "lightNegativeCaught": true
+        },
+        {
+          "sceneId": "hidden-4",
+          "physical": {
+            "hdrFlipRatio": 1.039252013899,
+            "energyRatioMin": 0.9999980587885462,
+            "energyRatioMax": 1.0012085509883268,
+            "lumaP01Diff": 0,
+            "lumaP50Diff": 0,
+            "lumaP99Diff": 0.00001690805979043531,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0001468848750896,
+                "floorMean": 0.007510218303650618,
+                "hdrFlipValue": 0.007508469745516777,
+                "hdrFlipRatio": 0.9997671761241627
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000170885395667,
+                "hdrFlipRatio": 0.9230496596186982
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0012085509883268,
+                "hdrFlipRatio": 0.988009883535642
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000001096968076,
+                "hdrFlipRatio": 1.019147056556681
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000917058884438,
+                "hdrFlipRatio": 1.0094178953749835
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0004142723068192,
+                "hdrFlipRatio": 0.9858074475330314
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000760836192506,
+                "hdrFlipRatio": 0.9507696357752076
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0002380177839956,
+                "hdrFlipRatio": 0.9134528509961336
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999980587885462,
+                "hdrFlipRatio": 1.039252013899
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              }
+            ],
+            "channelsChecked": 12,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "production": {
+            "hdrFlipRatio": 1.0356967712355514,
+            "energyRatioMin": 0.9999978632143013,
+            "energyRatioMax": 1.0027032975123766,
+            "lumaP01Diff": 0,
+            "lumaP50Diff": 0,
+            "lumaP99Diff": 0.000024749493104954994,
+            "channels": [
+              {
+                "name": "color",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0001978688066953,
+                "floorMean": 0.004119886085391045,
+                "hdrFlipValue": 0.004187094513326883,
+                "hdrFlipRatio": 1.0163131762730424
+              },
+              {
+                "name": "diffuseDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000170901813583,
+                "hdrFlipRatio": 0.9230575654138315
+              },
+              {
+                "name": "diffuseIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0003468734207952,
+                "hdrFlipRatio": 0.9666175869537406
+              },
+              {
+                "name": "emission",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "environment",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0000001096968076,
+                "hdrFlipRatio": 1.019147056556681
+              },
+              {
+                "name": "glossyDirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.000091700099323,
+                "hdrFlipRatio": 1.0094168826109158
+              },
+              {
+                "name": "glossyIndirect",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0027032975123766,
+                "hdrFlipRatio": 0.9588981021294243
+              },
+              {
+                "name": "lightgroup:lg1",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0001532862451379,
+                "hdrFlipRatio": 0.9086097253823715
+              },
+              {
+                "name": "lightgroup:lg2",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 1.0002688470730683,
+                "hdrFlipRatio": 0.8746794226524189
+              },
+              {
+                "name": "lightgroup:lg3",
+                "refBlack": false,
+                "coreBlack": false,
+                "energyRatio": 0.9999978632143013,
+                "hdrFlipRatio": 1.0356967712355514
+              },
+              {
+                "name": "transmissionDirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              },
+              {
+                "name": "transmissionIndirect",
+                "refBlack": true,
+                "coreBlack": true,
+                "energyRatio": null,
+                "hdrFlipRatio": null
+              }
+            ],
+            "channelsChecked": 12,
+            "failedChannels": 0,
+            "blackChannelMismatches": 0
+          },
+          "renderNegativeCaught": true,
+          "lightNegativeCaught": true
+        }
+      ]
+    }
+  },
+  "evidenceDigests": {
+    "blind": "sha256:830c97c83bb0dd61aed37bf889de2fc31f45f07a083d9f2053b3c644d5a45d62",
+    "speed": "sha256:feb70d460c49e96ffb759c3618b29758c5fdb179baf5a198e8e08ce0dd9b2f9e",
+    "packParity": "sha256:6c241ae3a707705ce4075e16dce46afdd10ac4ea5684bae41bd6535e1edfd111",
+    "hiddenLevel5": "sha256:136cf61930319ad6ecca8401bdce8b858bc28394a26adcfebf9717e0bdfcf477",
+    "blindPrereg": "sha256:52fc9b1459b9abc0ee5e2afccb372a473404ca66f5e8c4c32b8747ef9851e269",
+    "packParitySpec": "sha256:67ca1ee5bb0b43332115ff2f43b6db6e3b93d708fc66bddb078cfe2663c3ee27",
+    "hiddenSpec": "sha256:78011c3f1c0fe0984c559a9c21ef93647f577b12b31c80ecec8993a95446b7f9"
+  },
+  "gates": {
+    "blind": {
+      "passed": false,
+      "reasons": [
+        "负校准漏抓"
+      ],
+      "waived": true
+    },
+    "speed": {
+      "passed": true,
+      "reasons": [],
+      "withinEngineeringTarget": false
+    },
+    "packParity": {
+      "passed": true,
+      "reasons": []
+    },
+    "hiddenLevel5": {
+      "passed": true,
+      "reasons": []
+    }
+  },
+  "approved": true,
+  "recordDigest": "sha256:3219c96eb9e9820bad2f06c9f924bd0e929ee9cb7461d27b9442fc3b2b23bf13"
+}
