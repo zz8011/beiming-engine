@@ -42,7 +42,6 @@ import random
 import re
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -500,7 +499,6 @@ def run_track_c(mcp_bin: Path, enc) -> Dict[str, Any]:
             ], log_path=log_path)
             after_bad_txt = resps[2]["result"]["content"][0]["text"]
             inspect_txt = resps[3]["result"]["content"][0]["text"]
-            after_rb_txt = resps[4]["result"]["content"][0]["text"]
             journal = [json.loads(ln) for ln in log_path.read_text().splitlines() if ln.strip()]
 
             # Blind critic sees WT=ok on `box(0.2,0.2,0.2)` and ships regressed geometry + stale GLB!

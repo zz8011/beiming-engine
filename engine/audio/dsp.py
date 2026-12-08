@@ -465,12 +465,16 @@ def echoes(st, taps, seed=5, blur=0.035):
 # 起音/释放系数随比较结果切换，是逐样本递归；纯 Python 循环，float64 算术与原 numba 版逐位相同。
 def _follow(x, att, rel):
     att, rel = float(att), float(rel)   # np.float64 标量进 Python 循环每步走 numpy 标量运算（约 2 倍开销），入口转原生 float
+    om_att = 1.0 - att
+    om_rel = 1.0 - rel
     xs = x.tolist()
     y = [0.0] * len(xs)
     e = 0.0
     for i, v in enumerate(xs):
-        c = att if v > e else rel
-        e = c * e + (1 - c) * v
+        if v > e:
+            e = att * e + om_att * v
+        else:
+            e = rel * e + om_rel * v
         y[i] = e
     return np.asarray(y, dtype=float)
 
@@ -492,14 +496,61 @@ def compress(st, thr=-18.0, ratio=2.0, att=0.012, rel=0.18, knee=6.0, makeup=0.0
 
 def _release(g, a):
     a = float(a)                        # 同 _follow：避免 np.float64 标量拖慢逐样本循环
+    n = len(g)
+    if n == 0:
+        return np.empty(0, dtype=float)
+    om = 1.0 - a
+    if 0.5 <= a <= 1.0 and float(g.max()) <= 1.0:
+        dips = np.flatnonzero(g < 1.0)
+        if len(dips) == 0:
+            return np.ones(n, dtype=float)
+        if len(dips) < n * 0.75:
+            splits = np.flatnonzero(np.diff(dips) > 1)
+            if len(splits) < 2048:
+                starts = np.empty(len(splits) + 1, dtype=np.intp)
+                ends = np.empty(len(splits) + 1, dtype=np.intp)
+                starts[0] = dips[0]
+                ends[-1] = dips[-1] + 1
+                if len(splits):
+                    ends[:-1] = dips[splits] + 1
+                    starts[1:] = dips[splits + 1]
+                out = np.empty(n, dtype=float)
+                b_lf = [om]
+                a_lf = [1.0, -a]
+                v = 1.0
+                pos = 0
+                for s, e in zip(starts.tolist(), ends.tolist()):
+                    if s > pos:
+                        if v == 1.0:
+                            out[pos:s] = 1.0
+                        else:
+                            seg, _ = lfilter(b_lf, a_lf, g[pos:s], zi=[a * v])
+                            out[pos:s] = seg
+                            v = float(seg[-1])
+                    seg_y = [0.0] * (e - s)
+                    for j, gi in enumerate(g[s:e].tolist()):
+                        if gi < v:
+                            v = gi
+                        else:
+                            v = a * v + om * gi
+                        seg_y[j] = v
+                    out[s:e] = seg_y
+                    pos = e
+                if pos < n:
+                    if v == 1.0:
+                        out[pos:n] = 1.0
+                    else:
+                        seg, _ = lfilter(b_lf, a_lf, g[pos:n], zi=[a * v])
+                        out[pos:n] = seg
+                return out
     gs = g.tolist()
-    y = [0.0] * len(gs)
+    y = [0.0] * n
     v = 1.0
     for i, gi in enumerate(gs):
         if gi < v:
             v = gi
         else:
-            v = a * v + (1 - a) * gi
+            v = a * v + om * gi
         y[i] = v
     return np.asarray(y, dtype=float)
 

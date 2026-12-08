@@ -244,3 +244,23 @@ test('ReDoS timeout fails closed directly and under not', () => {
   assert.equal(negated('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), false);
   assert.equal(negated.errors[0].keyword, 'limit');
 });
+
+test('deterministic lock and contract patterns run linearly without VM timeout overhead', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', () => {
+    throw new Error('deterministic pattern should not enter bounded VM');
+  });
+  const cases = [
+    ['^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$', ['0.1.0', '12.34.56'], ['01.0.0', '1.2', '1.2.3.4']],
+    ['^(blender|three|core|legacy-page|ext\\.[a-z0-9][a-z0-9-]*)$', ['three', 'ext.foo-1'], ['unknown', 'ext.']],
+    ['^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$', ['overlay.title', 'a.b.c-1'], ['single', '.a.b', 'a..b']],
+    ['^asset:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$', ['asset:rtx-card@1'], ['asset:rtx@0', 'rtx@1']],
+    ['^[1-9][0-9]*/[1-9][0-9]*$', ['24/1', '30000/1001'], ['0/1', '24']],
+    ['^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+@[1-9][0-9]*$', ['overlay.title@1'], ['overlay.title@0']],
+  ];
+  for (const [pattern, valid, invalid] of cases) {
+    const validate = compile({ type: 'string', pattern });
+    for (const value of valid) assert.equal(validate(value), true, `${pattern} should accept ${value}`);
+    for (const value of invalid) assert.equal(validate(value), false, `${pattern} should reject ${value}`);
+  }
+  assert.equal(calls.mock.callCount(), 0);
+});

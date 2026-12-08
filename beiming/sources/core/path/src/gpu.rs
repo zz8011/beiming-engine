@@ -3905,7 +3905,7 @@ mod tests {
         host.setup("room", None).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sc = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
-        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]).expect("prepare adaptive test scene");
         let render = |params: Params, spp: u32| g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, params, spp, false, &mut vec![]);
         let adaptive = |film: KernelFilm| {
             let mut p = Params { film, ..prep.params };

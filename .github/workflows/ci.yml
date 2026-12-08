@@ -9,7 +9,7 @@
 #                  时只跑受影响的分片，且零直达/传递影响金标准 pixelPaths 时跳过 render (golden)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（回滚开关，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（10 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio/tests-beiming-a 走自托管、其余 6 路走免费托管 ubuntu-24.04），
+#                  windows-paths-matrix 留在托管 ["windows-2025"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（11 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 7 路走免费托管 ubuntu-24.04），
 #                  以及 ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu] 与
 #                  [self-hosted, windows, x64, ci-isolated-win]：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
@@ -38,10 +38,10 @@
 #                  矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。最慢两路 golden 与 smoke 独立并行置顶：
 #                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 4：与 linux-swiftshader 金标准比对（独立 4 路截帧）；
 #                  smoke  tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2：A / C 模版小尺寸出片并核对规格，B 模版资产桥导出并核对可复现，《北冥》与 lab 静帧；
-#                  其余八路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
+#                  其余九路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
 #                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域重文件隔离二分，由 tests/ci/shard-tests.mjs 执行）、
 #                  tests-render-env（render + env）、tests-beiming-b（beiming 域 b 片）、
-#                  tests-rest（--skip 前面各片与 unit-node24 纯单测域并集，新增的域自动落进此片）、tests-audio（浏览器 + FFmpeg + 完整 38 个 Python 音频套件）、beiming-api。
+#                  tests-rest（--skip 前面各片与 unit-node24 纯单测域并集，新增的域自动落进此片）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node）、beiming-api。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render，release.yml 取接触印与静帧）沿用拆分前，
@@ -177,7 +177,7 @@ jobs:
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
           elif [ "$use" = hybrid ]; then
-            echo "render → 混合并发路由（golden/smoke/tests-audio/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 6 路与 unit-shard → GitHub 托管 ubuntu-24.04）"
+            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 7 路与 unit-shard → GitHub 托管 ubuntu-24.04）"
           else
             echo "render → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）；unit-shard 固定托管 ubuntu-24.04"
           fi
@@ -905,10 +905,11 @@ jobs:
           node tools/run-tests.mjs --parallel --timeout 900 --require "$REQUIRE_CAPS" $TESTS_ARGS
           --skip-grep "R35 墨线：宽线"
           --report out/ci/render-${{ matrix.part }}.json
-      # 域内 a / b 两片（beiming 按 BEIMING_SPLIT、engine 按 splitEngine，见 tests/ci/shards.mjs）：run-tests 只按域选测试，这几片由分片执行器按文件跑；
+      # 域内 a / b 两片（beiming 按 BEIMING_SPLIT、engine 按 splitEngine、audio 按 splitAudioPy，见 tests/ci/shards.mjs）：run-tests 只按域选测试，这几片由分片执行器按文件跑；
       # tests-beiming-a 另经 --extra-only qa 捎带全量 qa:node（原 tests-engine 的 qa 半区挪到这里，保持单矩阵路记账）；
+      # tests-audio-a 另经 --with-node 捎带全量 audio:node，tests-audio-b 只跑 audio:python b 片；
       # --timeout / --require / --skip-grep / 报告与上一步一致，串行名单与两阶段的时限也沿用 run-tests 的规矩
-      - name: 媒体与渲染测试（beiming / engine 域分片）
+      - name: 媒体与渲染测试（beiming / engine / audio 域分片）
         if: matrix.shard
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
@@ -916,9 +917,17 @@ jobs:
           SHARD_DOMAIN: ${{ matrix.shard_domain }}
           EXTRA_ONLY: ${{ matrix.extra_only }}
           REQUIRE_CAPS: ${{ matrix.require_caps }}
+          TESTS_ARGS: ${{ matrix.tests_args }}
         run: |
           set -euo pipefail
           args=(--domain "$SHARD_DOMAIN" --part "$SHARD" --timeout 900 --require "$REQUIRE_CAPS" --skip-grep "R35 墨线：宽线" --report "out/ci/render-${{ matrix.part }}.json")
+          if [ "$SHARD_DOMAIN" = "audio" ]; then
+            args+=(--kind python --parallel)
+            case " $TESTS_ARGS " in
+              *" --kind python "*) ;;
+              *) args+=(--with-node) ;;
+            esac
+          fi
           if [ -n "$EXTRA_ONLY" ]; then args+=(--extra-only "$EXTRA_ONLY"); fi
           node tests/ci/shard-tests.mjs "${args[@]}"
       - name: 上传测试报告

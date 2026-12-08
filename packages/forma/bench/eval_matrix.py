@@ -14,10 +14,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
-import os
-import re
 import statistics
-import subprocess
 import sys
 import tempfile
 import threading
@@ -27,9 +24,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from eval_ablation import FORMA_BIN, classify_forma_failure, extract_code, get_system_prompt, run_forma
+from eval_ablation import classify_forma_failure, extract_code, get_system_prompt, run_forma
 from eval_baseline import (
-    BLENDER_LOCK,
     SYSTEM_PROMPT_BPY,
     classify_failure as classify_bpy_failure,
     count_toks,

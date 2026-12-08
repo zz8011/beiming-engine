@@ -672,9 +672,9 @@ test('纯 Node 非渲染后端逻辑分流：core/jobs、tests/chaos、tests/inv
   assert.match(fullHybrid.stdout, /^run_windows=true$/m);
   const fullPlan = JSON.parse(/^plan=(.+)$/m.exec(fullHybrid.stdout)[1]);
   assert.equal(fullPlan.full, true);
-  assert.equal(fullPlan.render.length, 10);
+  assert.equal(fullPlan.render.length, 11);
   const isolatedParts = fullPlan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part).sort();
-  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
   for (const l of fullPlan.render) {
     if (isolatedParts.includes(l.part)) assert.deepEqual(l.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
     else assert.equal(l.runs_on, 'ubuntu-24.04');

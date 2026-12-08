@@ -14,14 +14,12 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import statistics
-import sys
 import tempfile
 import time
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List
 
-from eval_ablation import FORMA_BIN, classify_forma_failure, extract_code, get_system_prompt, run_forma
+from eval_ablation import extract_code, get_system_prompt, run_forma
 from eval_baseline import count_toks, load_api_key
 from eval_matrix import SUITE_6, call_openrouter_level
 from tasks import REF_DIR, TASK_BY_ID

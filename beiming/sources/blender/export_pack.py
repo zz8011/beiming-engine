@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import logging
 import math
 import os
 import re
@@ -12,7 +13,6 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-
 
 EXPORTER = 'sources/blender@0.1'
 AXIS = np.array(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)), dtype=np.float64)
@@ -1124,8 +1124,8 @@ def _node_sig(node, scene, dg=None):
         if prop.type in ('BOOLEAN', 'INT', 'FLOAT', 'ENUM', 'STRING'):
             try:
                 attrs.append((pid, _round_sig_value(getattr(node, pid))))
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug('skip unreadable node property %s: %s', pid, exc)
     if hasattr(node, 'color_ramp') and node.color_ramp is not None:
         cr = node.color_ramp
         attrs.append((

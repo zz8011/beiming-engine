@@ -1407,7 +1407,7 @@ def main() -> None:
                     reason = f"KEEP! {best_rm_s:.3f}->{res['score']:.3f} | err {best_rm['mean_err_pct']:.4f}%->{res['mean_err_pct']:.4f}% | {res['total_ms']:.1f}ms"
                     best_rm, best_rm_s = res, res["score"]
                 else:
-                    reason = f"unconfirmed 3x"
+                    reason = "unconfirmed 3x"
             else:
                 reason = f"no gain ({res['score']:.3f} vs {best_rm_s:.3f}, err {res['mean_err_pct']:.4f}%, {res['total_ms']:.1f}ms)"
         if not kept:

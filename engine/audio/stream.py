@@ -270,6 +270,31 @@ def measure(x, chunk_s=10.0, os=4):
             'samplePeak': sp, 'seconds': n / SR}
 
 
+def _integrated_loudness(x, chunk_s=10.0):
+    L = Loudness()
+    for blk in _blocks_of(x, chunk_s):
+        L.feed(_as2d(np.asarray(blk, dtype=np.float64)))
+    return L.integrated()
+
+
+def _loudness_and_peaks(x, chunk_s=10.0, os=4):
+    """单遍同时算积分响度与逐样本过采样峰值，避免 loudness_to 扫两遍 4x resample_poly。"""
+    L = Loudness()
+    out = np.empty(len(x))
+    i = 0
+
+    def tee():
+        for blk in _blocks_of(x, chunk_s):
+            blk = _as2d(np.asarray(blk, dtype=np.float64))
+            L.feed(blk)
+            yield blk
+
+    for p in peaks(tee(), os):
+        out[i:i + len(p)] = p
+        i += len(p)
+    return L.integrated(), out
+
+
 def peak_envelope(x, os=4, chunk_s=10.0):
     out = np.empty(len(x))
     i = 0
@@ -280,17 +305,68 @@ def peak_envelope(x, os=4, chunk_s=10.0):
 
 
 # ———————————————— 母带：分块前视真峰值限制 ————————————————
-# 峰值释放平滑是逐样本递归（取小/释放随比较切换）；纯 Python 循环，float64 算术与原 numba 版逐位相同。
+# 峰值释放平滑是逐样本递归（取小/释放随比较切换）；g == 1.0 平台段严格走释放支路，用 lfilter 向量化与标量循环逐位一致。
 def _release_from(g, a, v0):
     a, v0 = float(a), float(v0)         # np.float64 标量进 Python 循环每步走 numpy 标量运算，入口转原生 float
+    n = len(g)
+    if n == 0:
+        return np.empty(0, dtype=float), v0
+    om = 1.0 - a
+    if 0.5 <= a <= 1.0 and v0 <= 1.0 and float(g.max()) <= 1.0:
+        dips = np.flatnonzero(g < 1.0)
+        if len(dips) == 0:
+            if v0 == 1.0:
+                return np.ones(n, dtype=float), 1.0
+            seg, _ = lfilter([om], [1.0, -a], g, zi=[a * v0])
+            return seg, float(seg[-1])
+        if len(dips) < n * 0.75:
+            splits = np.flatnonzero(np.diff(dips) > 1)
+            if len(splits) < 2048:
+                starts = np.empty(len(splits) + 1, dtype=np.intp)
+                ends = np.empty(len(splits) + 1, dtype=np.intp)
+                starts[0] = dips[0]
+                ends[-1] = dips[-1] + 1
+                if len(splits):
+                    ends[:-1] = dips[splits] + 1
+                    starts[1:] = dips[splits + 1]
+                out = np.empty(n, dtype=float)
+                b_lf = [om]
+                a_lf = [1.0, -a]
+                v = v0
+                pos = 0
+                for s, e in zip(starts.tolist(), ends.tolist()):
+                    if s > pos:
+                        if v == 1.0:
+                            out[pos:s] = 1.0
+                        else:
+                            seg, _ = lfilter(b_lf, a_lf, g[pos:s], zi=[a * v])
+                            out[pos:s] = seg
+                            v = float(seg[-1])
+                    seg_y = [0.0] * (e - s)
+                    for j, gi in enumerate(g[s:e].tolist()):
+                        if gi < v:
+                            v = gi
+                        else:
+                            v = a * v + om * gi
+                        seg_y[j] = v
+                    out[s:e] = seg_y
+                    pos = e
+                if pos < n:
+                    if v == 1.0:
+                        out[pos:n] = 1.0
+                    else:
+                        seg, _ = lfilter(b_lf, a_lf, g[pos:n], zi=[a * v])
+                        out[pos:n] = seg
+                        v = float(seg[-1])
+                return out, v
     gs = g.tolist()
-    y = [0.0] * len(gs)
+    y = [0.0] * n
     v = v0
     for i, gi in enumerate(gs):
         if gi < v:
             v = gi
         else:
-            v = a * v + (1 - a) * gi
+            v = a * v + om * gi
         y[i] = v
     return np.asarray(y, dtype=float), v
 
@@ -336,10 +412,9 @@ def _limited_loudness(x, pk, g_db, tp, look, rel, chunk_s):
 def loudness_to(x, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8, chunk_s=10.0, os=4):
     if iters < 1:
         raise ValueError(f'loudness_to：iters 至少是 1（给的是 {iters}）')
-    cur = measure(x, chunk_s, os)['integrated']
+    cur, pk = _loudness_and_peaks(x, chunk_s, os)
     if not cur > -70.0:
         raise ValueError(f'loudness_to：整段混音没有可测的信号（积分响度 {cur}），无法定到 {lufs} LUFS')
-    pk = peak_envelope(x, os, chunk_s)
     g = lufs - cur
     err = None
     for k in range(iters):
@@ -418,27 +493,80 @@ def _knee_raw(over, slope, knee_db, half_k, inv_2k):
 
 def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a_rel, det_state, env_state):
     """检测器功率用 lfilter 向量化（_det_pow_chunk）；检测器电平与软膝 raw 无状态，整段先提到循环外算好，
-    循环里只剩随比较切换的起音/释放包络递归，float64 算术与原 numba 版精度一致（<= 1e-13）。"""
+    raw == 0.0 零衰减段严格走释放支路以 lfilter 向量化，循环里只剩活跃段的起音/释放包络递归，float64 算术与原 numba 版精度一致（<= 1e-13）。"""
     n = sc_sq.shape[0]
     det_arr, det = _det_pow_chunk(sc_sq, a_det, det_state)
-    env_db = env_state
+    env_db = float(env_state)
+    a_att, a_rel = float(a_att), float(a_rel)
     om_att = 1.0 - a_att
     om_rel = 1.0 - a_rel
     half_k = 0.5 * knee_db
     inv_2k = 1.0 / (2.0 * knee_db) if knee_db > 1e-6 else 0.0
-    raws = _knee_raw(10.0 * np.log10(det_arr + 1e-24) - threshold_db, slope, knee_db, half_k, inv_2k).tolist()
+    raw_arr = _knee_raw(10.0 * np.log10(det_arr + 1e-24) - threshold_db, slope, knee_db, half_k, inv_2k)
+    if n == 0:
+        return np.empty(0, dtype=np.float64), det, env_db
+    if env_db >= 0.0 and 0.0 <= a_rel <= 1.0:
+        nz = np.flatnonzero(raw_arr > 0.0)
+        if len(nz) == 0:
+            if env_db == 0.0:
+                return np.zeros(n, dtype=np.float64), det, 0.0
+            out, _ = lfilter([om_rel], [1.0, -a_rel], raw_arr, zi=[a_rel * env_db])
+            env_db = float(out[-1])
+            if cap_gr > 0.0:
+                np.minimum(out, cap_gr, out=out)
+            return out, det, env_db
+        if len(nz) < n * 0.75:
+            splits = np.flatnonzero(np.diff(nz) > 1)
+            if len(splits) < 2048:
+                starts = np.empty(len(splits) + 1, dtype=np.intp)
+                ends = np.empty(len(splits) + 1, dtype=np.intp)
+                starts[0] = nz[0]
+                ends[-1] = nz[-1] + 1
+                if len(splits):
+                    ends[:-1] = nz[splits] + 1
+                    starts[1:] = nz[splits + 1]
+                out = np.empty(n, dtype=np.float64)
+                b_lf = [om_rel]
+                a_lf = [1.0, -a_rel]
+                pos = 0
+                for s, e in zip(starts.tolist(), ends.tolist()):
+                    if s > pos:
+                        if env_db == 0.0:
+                            out[pos:s] = 0.0
+                        else:
+                            seg, _ = lfilter(b_lf, a_lf, raw_arr[pos:s], zi=[a_rel * env_db])
+                            out[pos:s] = seg
+                            env_db = float(seg[-1])
+                    seg_y = [0.0] * (e - s)
+                    for j, raw in enumerate(raw_arr[s:e].tolist()):
+                        if raw > env_db:
+                            env_db = a_att * env_db + om_att * raw
+                        else:
+                            env_db = a_rel * env_db + om_rel * raw
+                        seg_y[j] = env_db
+                    out[s:e] = seg_y
+                    pos = e
+                if pos < n:
+                    if env_db == 0.0:
+                        out[pos:n] = 0.0
+                    else:
+                        seg, _ = lfilter(b_lf, a_lf, raw_arr[pos:n], zi=[a_rel * env_db])
+                        out[pos:n] = seg
+                        env_db = float(seg[-1])
+                if cap_gr > 0.0:
+                    np.minimum(out, cap_gr, out=out)
+                return out, det, env_db
     gr_out = [0.0] * n
-    for i in range(n):
-        raw = raws[i]
+    for i, raw in enumerate(raw_arr.tolist()):
         if raw > env_db:
             env_db = a_att * env_db + om_att * raw
         else:
             env_db = a_rel * env_db + om_rel * raw
-        gr_val = env_db
-        if cap_gr > 0.0 and gr_val > cap_gr:
-            gr_val = cap_gr
-        gr_out[i] = gr_val
-    return np.asarray(gr_out, dtype=np.float64), det, env_db
+        gr_out[i] = env_db
+    out = np.asarray(gr_out, dtype=np.float64)
+    if cap_gr > 0.0:
+        np.minimum(out, cap_gr, out=out)
+    return out, det, env_db
 
 
 def _max_gr_from_lvl(lvl_db, threshold_db, slope, knee_db, a_att, a_rel):
@@ -558,7 +686,7 @@ def master_chain(
     if x.ndim == 1:
         x = stereo(x, 0.0).astype(np.float32)
     n = len(x)
-    if n == 0 or not measure(x, chunk_s=chunk_s)['integrated'] > -70.0:
+    if n == 0 or not _integrated_loudness(x, chunk_s=chunk_s) > -70.0:
         loudness_to(x, float(target_lufs), float(max_tp), chunk_s=chunk_s)
 
     dur = n / float(SR)

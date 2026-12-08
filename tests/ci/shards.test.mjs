@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, ROUTABLE, isGoldenPixelPath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, ROUTABLE, isGoldenPixelPath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -30,7 +30,7 @@ test('beiming 域按一级子目录分 a / b 两片：并集 = 全集（0 遗漏
   assert.equal(beimingHalf('beiming/cards/x.test.mjs'), 'a');
 });
 
-test('audio:python 域按稳定文件名排序二分：a ∪ b == 全部 audio python 测试、a ∩ b == ∅、两片均衡且与输入顺序无关', () => {
+test('audio:python 域按重文件权重 LPT 均衡二分：a ∪ b == 全部 audio python 测试、a ∩ b == ∅、两片数量与重文件权重均衡且与输入顺序无关', () => {
   assert.ok(AUDIO_PY.length >= 30, `audio:python 应有三十多个测试文件，现在是 ${AUDIO_PY.length}`);
   const { a, b } = splitAudioPy(AUDIO_PY);
   assert.deepEqual([...a, ...b].sort(), [...AUDIO_PY].sort(), 'a ∪ b 必须严格等于全部 audio:python 测试文件（0 遗漏）');
@@ -38,6 +38,9 @@ test('audio:python 域按稳定文件名排序二分：a ∪ b == 全部 audio p
   assert.equal(a.length + b.length, AUDIO_PY.length);
   assert.ok(a.length > 0 && b.length > 0 && Math.abs(a.length - b.length) <= 1, `两片数量差不得超过 1：a=${a.length}, b=${b.length}`);
   assert.deepEqual(splitAudioPy([...AUDIO_PY].reverse()), { a, b }, '稳定排序二分与输入顺序无关');
+  const wOf = list => list.reduce((s, f) => s + (AUDIO_PY_HEAVY_WEIGHTS[f.slice(f.lastIndexOf('/') + 1)] ?? 1), 0);
+  const [wA, wB] = [wOf(a), wOf(b)];
+  assert.ok(Math.abs(wA - wB) < 0.15 * Math.max(wA, wB), `audio:python 两片权重失衡：a=${wA}s, b=${wB}s`);
 });
 
 test('engine:node 域重文件隔离分片：最重的 r187-look-regression 独占 a 片、其余文件全归 b 片，a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片非空、与输入顺序无关', () => {
@@ -77,7 +80,7 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   for (const [m, legs] of [['unit', UNIT_LEGS], ['render', RENDER_LEGS], ['windows', WINDOWS_LEGS]]) assert.deepEqual(parts(full, m), legs.map(l => l.part), `${m} 全量就是分片表`);
   assert.deepEqual(parts(full, 'render'), [
     'golden', 'smoke', 'tests-beiming-a', 'tests-engine-a', 'tests-engine-b',
-    'tests-render-env', 'tests-beiming-b', 'tests-rest', 'tests-audio', 'tests-beiming-api',
+    'tests-render-env', 'tests-beiming-b', 'tests-rest', 'tests-audio-a', 'tests-audio-b', 'tests-beiming-api',
   ], 'RENDER_LEGS 须按实测耗时 LPT 降序置顶');
   assert.deepEqual(parts(full, 'windows'), [
     'core', 'tests-beiming', 'tests-rest', 'tests-core-media', 'tests-audio-py-a',
@@ -99,7 +102,7 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   const shape = p => [parts(p, 'unit'), parts(p, 'render'), parts(p, 'windows')];
   assert.deepEqual([planCi({ domains: ['beiming'], halves: ['b'], testOnly: true }), planCi({ domains: ['audio'] }), planCi({ domains: ['offscreen'], testOnly: true }), planCi({ domains: ['engine', 'film'], testOnly: true }), planCi({ domains: ['beiming-api'], testOnly: true }), planCi({ domains: ['native', 'governance'], testOnly: true }), planCi({ domains: ['c-style', 'style', 'cli'], testOnly: true }), planCi({ domains: ['qa'], testOnly: true }), planCi({ domains: ['beiming', 'qa'], halves: ['b'], testOnly: true })].map(shape), [
     [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming']],
-    [['tests-beiming'], ['golden', 'smoke', 'tests-audio'], ['core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-api-prod']],
+    [['tests-beiming'], ['golden', 'smoke', 'tests-audio-a', 'tests-audio-b'], ['core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-api-prod']],
     [['tests-rest'], ['tests-rest'], ['core', 'tests-offscreen']],
     [['tests-media', 'tests-rest'], ['tests-engine-a', 'tests-engine-b', 'tests-rest'], ['core', 'tests-core-media']],
     [['tests-rest'], ['tests-beiming-api'], ['core', 'tests-api-prod']],
@@ -129,11 +132,11 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
 test('planCi：五个新架构稳定目录保留全部静态波及分片，golden=false 仅跳金标准且不缩 smoke', () => {
   const expected = {
     'core/backends/': [4, 6, 5],
-    'core/comp/': [4, 7, 9],
+    'core/comp/': [4, 8, 9],
     'core/foundation/': [4, 6, 6],
     'core/jobs/': [4, 5, 5],
-    'core/kernel/': [4, 7, 9],
-    'packages/audio/': [4, 7, 9],
+    'core/kernel/': [4, 8, 9],
+    'packages/audio/': [4, 8, 9],
   };
   for (const [area, counts] of Object.entries(expected)) {
     const spec = ROUTABLE[area];
@@ -147,10 +150,10 @@ test('planCi：五个新架构稳定目录保留全部静态波及分片，golde
   }
 });
 
-test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid 精准路由 4 路重型自托管 + 6 路免费托管，未知值 fail-closed', () => {
+test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid 精准路由 4 路重型自托管 + 7 路免费托管，未知值 fail-closed', () => {
   assert.equal(RENDER_HOSTED_RUNS_ON, 'ubuntu-24.04');
   assert.deepEqual(RENDER_ISOLATED_RUNS_ON, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
-  assert.deepEqual([...RENDER_HYBRID_ISOLATED_PARTS].sort(), ['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+  assert.deepEqual([...RENDER_HYBRID_ISOLATED_PARTS].sort(), ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
 
   const hosted = planCi({ full: true, renderRunner: 'false' });
   const isolated = planCi({ full: true, renderRunner: 'true' });
@@ -164,8 +167,8 @@ test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid �
   const hybIso = hybrid.render.filter(l => Array.isArray(l.runs_on));
   const hybHosted = hybrid.render.filter(l => l.runs_on === RENDER_HOSTED_RUNS_ON);
   assert.equal(hybIso.length, 4);
-  assert.equal(hybHosted.length, 6);
-  assert.deepEqual(hybIso.map(l => l.part).sort(), ['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+  assert.equal(hybHosted.length, 7);
+  assert.deepEqual(hybIso.map(l => l.part).sort(), ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
   for (const leg of hybIso) assert.deepEqual(leg.runs_on, [...RENDER_ISOLATED_RUNS_ON]);
   assert.equal(renderRunsOn('golden', 'hybrid').join(','), RENDER_ISOLATED_RUNS_ON.join(','));
   assert.equal(renderRunsOn('tests-engine-a', 'hybrid'), RENDER_HOSTED_RUNS_ON);
@@ -175,7 +178,7 @@ test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid �
   assert.equal(invSkipped.full, false);
   assert.deepEqual(parts(invSkipped, 'unit'), ['tests-rest']);
   assert.deepEqual(parts(invSkipped, 'windows'), ['core', 'tests-api-prod']);
-  assert.equal(invSkipped.render.length, 10, '保底非空，满足 GHA matrix.include 约束');
+  assert.equal(invSkipped.render.length, 11, '保底非空，满足 GHA matrix.include 约束');
 });
 
 const PASS = name => `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('${name}', () => assert.ok(true));\n`;
@@ -343,6 +346,21 @@ test('shard-tests.mjs（audio:python）：在夹具仓库上真跑——按稳�
   assert.deepEqual(JSON.parse(fs.readFileSync(report('audio-b'), 'utf8')).suites[0].files, ['tests/audio/test_b1.py', 'tests/audio/test_d1.py']);
   const badKind = await runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', root, '--domain', 'audio', '--kind', 'node', '--part', 'a'], { env: pyEnv });
   assert.equal(badKind.code, 2, 'audio 域不支持 --kind node 分片');
+  const badWithNode = await runNode(path.join(REPO, 'tests/ci/shard-tests.mjs'), ['--root', root, '--domain', 'beiming', '--part', 'a', '--with-node'], { env: pyEnv });
+  assert.equal(badWithNode.code, 2, '--with-node 仅支持 audio:python');
+  const missingAudioNode = await runAudio('a', 'audio-missing-node', ['--with-node']);
+  assert.equal(missingAudioNode.code, 4, '缺少 audio:node 时 --with-node 须 Fail-Closed 退出 4');
+  // 加入 audio:node 后 --with-node 捎带跑并入同一份报告，audio:node 失败照样红灯
+  fs.writeFileSync(path.join(root, 'tests/audio/n1.test.mjs'), PASS('audio node 1'));
+  const withNodeOk = await runAudio('a', 'audio-with-node', ['--with-node']);
+  assert.equal(withNodeOk.code, 0, withNodeOk.stderr);
+  const repWN = JSON.parse(fs.readFileSync(report('audio-with-node'), 'utf8'));
+  assert.equal(repWN.summary.suites, 2);
+  assert.deepEqual(repWN.suites.map(s => s.id), ['audio:python[a]', 'audio:node']);
+  assert.deepEqual(repWN.suites[1].files, ['tests/audio/n1.test.mjs']);
+  fs.writeFileSync(path.join(root, 'tests/audio/n1.test.mjs'), FAIL('audio node 故意失败'));
+  const withNodeFail = await runAudio('a', 'audio-with-node-fail', ['--with-node']);
+  assert.equal(withNodeFail.code, 1, 'audio:node 失败时 --with-node 整片应退出 1');
 });
 
 test('shard-tests.mjs（audio:python）：--parallel --skip-grep 仅全过滤部分文件时通过，全部文件均 0 测试时拒收（exit 5 parity）', async t => {

@@ -123,17 +123,164 @@ function multiple(value, divisor) {
   return (left * 10n ** BigInt(Math.max(0, leftScale - rightScale))) % (right * 10n ** BigInt(Math.max(0, rightScale - leftScale))) === 0n;
 }
 
+const SIMPLE_PATTERN = /^(\^)?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\[]+\])+(?:([+*?]|\{\d+(?:,\d*)?\}))?(\$)?$/;
+
+function parseLinearAtoms(source) {
+  const atoms = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '(' || ch === ')' || ch === '|' || ch === '^' || ch === '$' || ch === '*' || ch === '+' || ch === '?' || ch === '{' || ch === '}') return null;
+    let atom, lit = null;
+    if (ch === '\\') {
+      if (i + 1 >= source.length) return null;
+      const esc = source[i + 1];
+      if (/[1-9kKpPbBuUxXc]/.test(esc)) return null;
+      atom = source.slice(i, i + 2);
+      if (!/[dDwWsS]/.test(esc)) lit = esc;
+      i += 2;
+    } else if (ch === '[') {
+      let j = i + 1;
+      if (j < source.length && source[j] === '^') j++;
+      if (j < source.length && source[j] === ']') j++;
+      while (j < source.length && source[j] !== ']') {
+        if (source[j] === '\\') j++;
+        else if (source[j] === '[') return null;
+        j++;
+      }
+      if (j >= source.length) return null;
+      atom = source.slice(i, j + 1);
+      i = j + 1;
+    } else if (ch === '.') {
+      atom = '.';
+      i += 1;
+    } else {
+      atom = ch;
+      lit = ch;
+      i += 1;
+    }
+    let quant = 'one';
+    if (i < source.length) {
+      const q = source[i];
+      if (q === '?' || q === '*' || q === '+') {
+        quant = q === '?' ? 'opt' : 'unbounded';
+        i += 1;
+      } else if (q === '{') {
+        const m = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(i));
+        if (!m) return null;
+        quant = m[2] === '' ? 'unbounded' : 'bounded';
+        i += m[0].length;
+      }
+      if (i < source.length && (source[i] === '?' || source[i] === '*' || source[i] === '+')) return null;
+    }
+    atoms.push({ atom, lit, quant });
+  }
+  return atoms;
+}
+
+const atomMatchesChar = (atom, ch) => new RegExp(`^(?:${atom})$`, 'u').test(ch);
+
+function isLinearAtomSeq(source, { disallowChar = null } = {}) {
+  const atoms = parseLinearAtoms(source);
+  if (!atoms || !atoms.length) return null;
+  for (let i = 0; i < atoms.length; i++) {
+    const cur = atoms[i];
+    if (disallowChar !== null && atomMatchesChar(cur.atom, disallowChar)) return null;
+    if (cur.quant === 'unbounded' && i + 1 < atoms.length) {
+      const next = atoms[i + 1];
+      if (next.lit === null || next.quant === 'opt' || atomMatchesChar(cur.atom, next.lit)) return null;
+    }
+  }
+  return atoms;
+}
+
+function isLinearAnchored(body) {
+  if (isLinearAtomSeq(body)) return true;
+
+  const seg = /^([^(|)]*?)\((?:\?:)?(\\\.|[/:_@-])([^(|)]+)\)(\*|\+)([^(|)]*)$/.exec(body);
+  if (seg) {
+    const [, headSrc, delimSrc, partSrc, , tailSrc] = seg;
+    const delimChar = delimSrc.startsWith('\\') ? delimSrc[1] : delimSrc;
+    const headAtoms = isLinearAtomSeq(headSrc);
+    const partAtoms = isLinearAtomSeq(partSrc, { disallowChar: delimChar });
+    const headDisjoint = headAtoms && headAtoms.every((a) => !atomMatchesChar(a.atom, delimChar));
+    let tailOk = true;
+    if (tailSrc && partAtoms) {
+      const tailAtoms = isLinearAtomSeq(tailSrc);
+      tailOk = Boolean(tailAtoms && tailAtoms[0].lit !== null && tailAtoms[0].quant !== 'opt'
+        && tailAtoms[0].lit !== delimChar
+        && !atomMatchesChar(partAtoms[partAtoms.length - 1].atom, tailAtoms[0].lit));
+    }
+    if (headDisjoint && partAtoms && tailOk) return true;
+  }
+
+  if (!body.includes('(')) return false;
+  const parts = [];
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] === '(') {
+      if (body[i + 1] === '?' && body[i + 2] !== ':') return false;
+      const start = body.startsWith('(?:', i) ? i + 3 : i + 1;
+      let j = start;
+      let inClass = false;
+      while (j < body.length) {
+        if (body[j] === '\\') { j += 2; continue; }
+        if (inClass) { if (body[j] === ']') inClass = false; j++; continue; }
+        if (body[j] === '[') { inClass = true; j++; continue; }
+        if (body[j] === '(') return false;
+        if (body[j] === ')') break;
+        j++;
+      }
+      if (j >= body.length) return false;
+      const groupBody = body.slice(start, j);
+      i = j + 1;
+      let optional = false;
+      if (i < body.length && (body[i] === '*' || body[i] === '+' || body[i] === '{')) return false;
+      if (i < body.length && body[i] === '?') { optional = true; i += 1; }
+      const parsedBranches = groupBody.split('|').map((b) => isLinearAtomSeq(b));
+      if (parsedBranches.some((a) => !a)) return false;
+      parts.push({ kind: 'group', optional, branches: parsedBranches });
+    } else {
+      let j = i;
+      let inClass = false;
+      while (j < body.length) {
+        if (body[j] === '\\') { j += 2; continue; }
+        if (inClass) { if (body[j] === ']') inClass = false; j++; continue; }
+        if (body[j] === '[') { inClass = true; j++; continue; }
+        if (body[j] === '(' || body[j] === ')' || body[j] === '|') break;
+        j++;
+      }
+      if (j === i || body[j] === ')' || body[j] === '|') return false;
+      const seqAtoms = isLinearAtomSeq(body.slice(i, j));
+      if (!seqAtoms) return false;
+      parts.push({ kind: 'seq', atoms: seqAtoms });
+      i = j;
+    }
+  }
+  for (let p = 0; p < parts.length - 1; p++) {
+    const cur = parts[p];
+    const next = parts[p + 1];
+    const tails = cur.kind === 'seq' ? [cur.atoms[cur.atoms.length - 1]] : cur.branches.map((b) => b[b.length - 1]);
+    const needsBarrier = cur.optional || tails.some((a) => a.quant === 'unbounded' || a.quant === 'opt');
+    if (needsBarrier) {
+      if (next.kind !== 'seq' || next.atoms[0].lit === null || next.atoms[0].quant === 'opt') return false;
+      const barrier = next.atoms[0].lit;
+      if (tails.some((a) => atomMatchesChar(a.atom, barrier))) return false;
+    }
+  }
+  return parts.length > 0;
+}
+
 function linearPattern(source) {
-  const simple = /^(\^)?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\[]+\])+(?:([+*?]|\{\d+(?:,\d*)?\}))?(\$)?$/.exec(source);
+  const simple = SIMPLE_PATTERN.exec(source);
   if (simple) {
     const [, anchored, quantifier, end] = simple;
     return Boolean(anchored || !quantifier || (!end && quantifier.length === 1));
   }
-  const segments = /^\^(\[[A-Za-z0-9_-]+\])\+\((?:\?:)?(\\\.|[/:_-])(\[[A-Za-z0-9_-]+\])\+\)\*\$$/.exec(source);
-  if (!segments) return false;
-  const [, first, delimiter, repeated] = segments;
-  const separator = delimiter.at(-1);
-  return !new RegExp(first, 'u').test(separator) && !new RegExp(repeated, 'u').test(separator);
+  if (source.startsWith('^') && source.endsWith('$') && source.length > 2) {
+    return isLinearAnchored(source.slice(1, -1));
+  }
+  return false;
 }
 
 function matcher(source, path) {

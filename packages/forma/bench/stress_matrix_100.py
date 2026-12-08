@@ -22,21 +22,16 @@ from __future__ import annotations
 
 import json
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
-import tiktoken
-import trimesh
 
 from stress_matrix_scenes import (
     ENC,
-    MAIN_ROOT,
     NATIVE_AFTER,
     NATIVE_BEFORE,
     WASM_AFTER,
@@ -1099,7 +1094,7 @@ def main() -> None:
     failures: List[Dict[str, Any]] = []
 
     t_start = time.perf_counter()
-    print(f"Running 100 diverse 3D model/scale/type/scene tests (Native + WASM + Main + trimesh)...\n", flush=True)
+    print("Running 100 diverse 3D model/scale/type/scene tests (Native + WASM + Main + trimesh)...\n", flush=True)
 
     for idx, tc in enumerate(all_cases, start=1):
         try:

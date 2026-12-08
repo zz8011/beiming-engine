@@ -120,7 +120,7 @@ def case_links9(scene):
     """超过 8 盏的本地灯（9 盏小矩形灯，各自一个分灯组）：第 0 盏只链接到方块，地面上它的分灯组要是 0、地面也不能更亮"""
     no_point(scene)
     cube = BASE.cube(scene, principled('cube'), scale=(0.6, 0.6, 0.6))
-    ground = floor(scene, principled('ground'))
+    floor(scene, principled('ground'))
     lamps = []
     for k in range(9):
         a = 2 * math.pi * k / 9
