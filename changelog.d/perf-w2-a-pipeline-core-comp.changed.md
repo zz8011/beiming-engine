@@ -1,0 +1,1 @@
+- `beiming/api/pipeline.mjs` 的转换链直接切入 `core/comp`：颜色层与辅助层改用零拷贝对齐视图加 `deinterleaveSoA`（WASM SIMD128 单遍 SoA 解交错，删掉 `data.filter((_, i) => i % S === at)` 闭包），`frameExr` 默认写 RAW（`compression: 0`，可传 `2` 写 ZIPS），默认转换 `convertShot` 多帧走 `createExrWriter` 的 worker_threads 块写器（≤ 4 线程、在飞 ≤ 4 帧），出错或中止都不留 `seq/`；EXR 通道值与旧实现逐位一致，文件改为不压缩（1080p 颜色帧约 32 MiB），对作品画面无影响。
