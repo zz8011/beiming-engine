@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, materializeGitFiles, partitionBlobs, planChecks, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
+import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, materializeGitFiles, partitionBlobs, planChecks, pushBase, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
 import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
 
 const policy = JSON.parse(fs.readFileSync(path.join(REPO, '.orca/track-policy.json'), 'utf8'));
@@ -133,6 +133,59 @@ test('待检文件 = 暂存区 ∪ 待推送提交（基点没有上游时取 or
     git('add', '--', 'a.mjs');
     assert.deepEqual(collectFiles(root).staged, ['a.mjs', 'c.mjs']);
     assert.deepEqual(collectFiles(root).files, ['a.mjs', 'c.mjs', 'renamed.mjs']);
+  } finally { cleanup(); }
+});
+
+test('pushBase 支持 GITHUB_BASE_REF：无 @{u} 时优先采用合规的 origin/<GITHUB_BASE_REF>，非法分支名安全拒绝并退回 origin/main', () => {
+  const { root, cleanup } = makeRepo({ 'base.mjs': 'v1\n' }, { git: true });
+  try {
+    const git = tempGit(root);
+    git('commit', '-q', '-m', 'c1-main');
+    const mainSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', mainSha);
+
+    fs.writeFileSync(path.join(root, 'exp-only.mjs'), 'exp\n');
+    git('add', '--', 'exp-only.mjs');
+    git('commit', '-q', '-m', 'c2-exp-base');
+    const expSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/exp/arch-refactor', expSha);
+
+    fs.writeFileSync(path.join(root, 'pr-change.mjs'), 'pr\n');
+    git('add', '--', 'pr-change.mjs');
+    git('commit', '-q', '-m', 'c3-pr');
+    // 模拟 GitHub Actions PR detached HEAD（无 @{u}）
+    git('checkout', '-q', '--detach', 'HEAD');
+
+    const expEnv = { ...process.env, GITHUB_BASE_REF: 'exp/arch-refactor' };
+    assert.deepEqual(pushBase(root, expEnv), { ref: 'refs/remotes/origin/exp/arch-refactor', sha: expSha });
+    const f = collectFiles(root, expEnv);
+    assert.equal(f.error, null);
+    assert.deepEqual(f.base, { ref: 'refs/remotes/origin/exp/arch-refactor', sha: expSha });
+    assert.deepEqual(f.pushed, ['pr-change.mjs']);
+
+    // 非法 GITHUB_BASE_REF 安全拒绝并退回 refs/remotes/origin/main
+    for (const bad of ['../main', '-flag', 'a b', 'x//y', 'a.lock', '/exp/arch-refactor', 'exp/arch-refactor/', 'exp/\nmain', 'exp/\rmain', 'exp/\tmain', 'a.lock/b', 'a/.hidden', 'a.', '']) {
+      assert.deepEqual(
+        pushBase(root, { ...process.env, GITHUB_BASE_REF: bad }),
+        { ref: 'refs/remotes/origin/main', sha: mainSha },
+        `非法 GITHUB_BASE_REF (${JSON.stringify(bad)}) 必须安全拒绝并退回 refs/remotes/origin/main`,
+      );
+    }
+
+    // 合法但远端不存在的 GITHUB_BASE_REF 同样退回 refs/remotes/origin/main
+    assert.deepEqual(
+      pushBase(root, { ...process.env, GITHUB_BASE_REF: 'nonexistent/branch' }),
+      { ref: 'refs/remotes/origin/main', sha: mainSha },
+    );
+
+    // 存在上游跟踪分支 @{u} 时优先取 @{u}
+    const prSha = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'feat-tracked');
+    git('config', 'remote.origin.url', 'https://example.invalid/repo.git');
+    git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+    git('update-ref', 'refs/remotes/origin/feat-tracked', prSha);
+    git('branch', '-q', '--set-upstream-to=origin/feat-tracked');
+    assert.deepEqual(pushBase(root, expEnv), { ref: '@{u}', sha: prSha });
   } finally { cleanup(); }
 });
 
