@@ -14,8 +14,9 @@ import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { wrapCoreError } from './errors-helper.mjs';
 import { createOutputSink, writeAtomicTempAudio } from './stream-sink.mjs';
 import { containerCodecArgs, packetToMuxBytes } from './mux-codec.mjs';
-import { cloneTypedPixels } from './run-pipeline.mjs';
-import { normalizePixels } from './media-inspect.mjs';
+import { captureRun, cloneTypedPixels } from './run-pipeline.mjs';
+import { normalizePixels, srgbToLinear } from './media-inspect.mjs';
+import { createWebGpuRenderBackend } from '../backends/webgpu/backend.mjs';
 import { writeFailureRepro } from './repro-helper.mjs';
 import { resolveSandboxPath, wireValue } from './transport.mjs';
 import { runCli } from './cli.mjs';
@@ -1050,10 +1051,11 @@ test('R1-P1-2 方式 A 并发 renderFrame 失败时排空投递链，收敛后�
       return true;
     },
   );
-  // 收敛等待：让任何脱离 captureRun 的在途投递彻底落定后再数残留。
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  // 反事实 M3 强断言：render() 一旦 reject 返回，在途帧 0 投递必须已落定（无需依赖额外 setTimeout 收敛）。
   assert.equal(frame0Started, true, '测试前提：失败时帧 0 的投递链确实已在途');
-  assert.equal(frame0Settled, true, '测试前提：帧 0 的投递链必须最终落定');
+  assert.equal(frame0Settled, true, 'render() reject 返回前，在途帧 0 投递必须已完成排空落定');
+  // 额外静默窗口复核：确认无迟到写入与零 .tmp 残留。
+  await new Promise((resolve) => setTimeout(resolve, 60));
   const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
   assert.equal(leftovers.length, 0, `失败收敛后不得残留 .tmp：${leftovers.join(', ')}`);
 });
@@ -1471,4 +1473,308 @@ test('EXP-PR36-P2-2 方式 B 缺帧在投递前即抛 VERIFY_INCOMPLETE_FRAMES�
   assert.equal(muxCalls, 0, '缺帧时不得提前触发 sink.writePacket / muxFn');
   assert.equal(onPacketCalls, 0, '缺帧时不得提前触发 onPacket');
   assert.deepEqual(await fs.readdir(muxDir), [], '缺帧拒收后输出目录必须零文件残留');
+});
+
+test('EXP-PR26-P2-1 标准 CompiledShotPlan 经 WebGPU SPI (openOffscreenHost) 贯通 compile -> preview -> render', async () => {
+  const opened = [];
+  let workDisposes = 0;
+  let hostDisposes = 0;
+  const openOffscreenHost = async ({ width, height, fps, shotPlan }) => {
+    opened.push({ width, height, fps, module: shotPlan.module, colorRef: shotPlan.colorRef, hasEnv: Object.hasOwn(shotPlan, 'env') });
+    return {
+      async load(modulePath) {
+        return {
+          modulePath,
+          dispose: async () => { workDisposes += 1; },
+        };
+      },
+      async renderFrame(_work, frame) {
+        const pixels = new Uint8Array(width * height * 4);
+        for (let i = 0; i < pixels.length; i += 4) {
+          pixels[i] = (20 + frame * 30) & 0xff;
+          pixels[i + 1] = 110;
+          pixels[i + 2] = 210;
+          pixels[i + 3] = 255;
+        }
+        return pixels;
+      },
+      async dispose() { hostDisposes += 1; },
+    };
+  };
+
+  const registry = createRenderBackendRegistry({
+    builtins: false,
+    backends: [createWebGpuRenderBackend({ openOffscreenHost })],
+  });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 4 },
+    shots: [{ id: 's0', in: 0, out: 4, backend: 'webgpu', module: 'films/demo/shot.mjs', colorRef: 'srgb' }],
+  });
+
+  const compiled = compile(spec, { backendRegistry: registry });
+  assert.equal(compiled.ok, true);
+
+  const prev = await preview(compiled.plan, { frames: 2, scale: 0.5, backendRegistry: registry });
+  assert.equal(prev.ok, true);
+  assert.deepEqual(prev.frames.map((f) => f.frame), [0, 3]);
+  for (const frame of prev.frames) {
+    assert.equal(frame.width, 8);
+    assert.equal(frame.height, 8);
+    assert.equal(frame.colorSpace, 'srgb');
+    assert.equal(frame.format, 'rgba8');
+    assert.equal(frame.pixels[0], (20 + frame.frame * 30) & 0xff);
+    assert.equal(frame.pixels[1], 110);
+    assert.equal(frame.pixels[2], 210);
+    assert.equal(frame.pixels[3], 255);
+  }
+
+  const rendered = await render(compiled.plan, { backendRegistry: registry, keepFrames: true });
+  assert.equal(rendered.ok, true);
+  assert.deepEqual(rendered.frames.map((f) => f.frame), [0, 1, 2, 3]);
+  for (const frame of rendered.frames) {
+    assert.equal(frame.width, 16);
+    assert.equal(frame.height, 16);
+    assert.equal(frame.colorSpace, 'srgb');
+    assert.equal(frame.format, 'rgba8');
+    assert.equal(frame.pixels[0], (20 + frame.frame * 30) & 0xff);
+  }
+
+  assert.equal(opened.length, 3, 'preview 2 帧 + render 1 镜头共打开宿主 3 次');
+  assert.equal(opened[0].width, 8);
+  assert.equal(opened[2].width, 16);
+  assert.equal(opened[2].fps, 24);
+  assert.equal(opened[2].module, 'films/demo/shot.mjs');
+  assert.equal(opened[2].colorRef, 'srgb');
+  assert.equal(opened[2].hasEnv, false, '未传 env 时 forwardShot 不应注入多余 env 字段');
+  assert.equal(workDisposes, 3, '每次会话结束必须调用 work.dispose()');
+  assert.equal(hostDisposes, 3, '每次会话结束必须调用 host.dispose()');
+});
+
+test('EXP-PR26-P2-2 帧摘要保留 colorSpace，且 diff 跨传递函数（srgb vs linear-rec709）按 IEC 61966-2-1 线性光校准比对', async () => {
+  // 1) preview() 与 render()（含 keepFrames=true 与 false）帧摘要均保留 colorSpace
+  const reg = createRenderBackendRegistry({
+    builtins: false,
+    backends: [
+      makeSolidBackend('be_srgb', 'cpu', 'rgba8'),
+      makeSolidBackend('be_lin', 'gpu', 'rgba16f'),
+    ],
+  });
+  const spec = baseSpec({
+    output: { size: [8, 8], fps: '24/1', frames: 4 },
+    shots: [
+      { id: 's0', in: 0, out: 2, backend: 'be_srgb', module: 'a.mjs', colorRef: 'srgb' },
+      { id: 's1', in: 2, out: 4, backend: 'be_lin', module: 'b.mjs', colorRef: 'linear' },
+    ],
+  });
+  const prev = await preview(spec, { frames: 2, scale: 1, backendRegistry: reg });
+  assert.deepEqual(prev.frames.map((f) => f.colorSpace), ['srgb', 'linear-rec709']);
+
+  const kept = await render(spec, { backendRegistry: reg, keepFrames: true });
+  assert.deepEqual(kept.frames.map((f) => f.colorSpace), ['srgb', 'srgb', 'linear-rec709', 'linear-rec709']);
+
+  const summaryOnly = await render(spec, { backendRegistry: reg, keepFrames: false });
+  assert.deepEqual(summaryOnly.frames.map((f) => f.colorSpace), ['srgb', 'srgb', 'linear-rec709', 'linear-rec709']);
+
+  // 2) 全填 0.5 的 gbrpf32le：srgb vs linear-rec709 在线性光下显著不同（0.214 vs 0.5），绝不可误判 identical
+  const w = 8, h = 8, count = w * h;
+  const halfSrgb = { frame: 0, width: w, height: h, colorSpace: 'srgb', format: 'gbrpf32le', pixels: new Float32Array(count * 3).fill(0.5) };
+  const halfLin = { frame: 0, width: w, height: h, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array(count * 3).fill(0.5) };
+  const mismatch = diff({ frames: [halfSrgb] }, { frames: [halfLin] });
+  assert.equal(mismatch.frames[0].identical, false);
+  assert.ok(Number.isFinite(mismatch.frames[0].psnr) && mismatch.frames[0].psnr < Infinity, `期望有限 PSNR，实际 ${mismatch.frames[0].psnr}`);
+  assert.deepEqual(mismatch.changedRanges, [{ start: 0, end: 0 }]);
+
+  // 3) 光学等价：srgb 0.5 与 linear-rec709 srgbToLinear(0.5) 应高一致（psnr > 60, ssim > 0.99）
+  const linVal = srgbToLinear(0.5);
+  const eqLin = { frame: 0, width: w, height: h, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array(count * 3).fill(linVal) };
+  const opticalEq = diff({ frames: [halfSrgb] }, { frames: [eqLin] });
+  assert.ok(opticalEq.frames[0].psnr > 60, `期望光学等价 PSNR > 60，实际 ${opticalEq.frames[0].psnr}`);
+  assert.ok(opticalEq.frames[0].ssim > 0.99, `期望光学等价 SSIM > 0.99，实际 ${opticalEq.frames[0].ssim}`);
+
+  // 4) 同空间同像素保持 identical: true, psnr: Infinity, ssim: 1
+  const sameSrgb = diff({ frames: [halfSrgb] }, { frames: [{ ...halfSrgb, pixels: new Float32Array(halfSrgb.pixels) }] });
+  assert.deepEqual(sameSrgb.frames[0], { frame: 0, psnr: Infinity, ssim: 1, identical: true });
+  assert.deepEqual(sameSrgb.changedRanges, []);
+
+  // 5) Alpha 通道绝不经 sRGB EOTF 转换（rgba8 srgb a=128 vs rgba16f linear a=128/255 仍高度一致）
+  const srgbByte = 128;
+  const linRgb = srgbToLinear(srgbByte / 255);
+  const f16 = (v) => {
+    const f32 = new Float32Array([v]);
+    const bits = new Uint32Array(f32.buffer)[0];
+    const sign = (bits >>> 16) & 0x8000;
+    const exp = ((bits >>> 23) & 0xff) - 127 + 15;
+    const man = (bits & 0x7fffff) >>> 13;
+    return sign | (exp << 10) | man;
+  };
+  const pxRgba8 = new Uint8Array(count * 4).fill(srgbByte);
+  const pxRgba16 = new Uint16Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const o = i * 4;
+    pxRgba16[o] = f16(linRgb);
+    pxRgba16[o + 1] = f16(linRgb);
+    pxRgba16[o + 2] = f16(linRgb);
+    pxRgba16[o + 3] = f16(srgbByte / 255);
+  }
+  const alphaPreserved = diff(
+    { frames: [{ frame: 0, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels: pxRgba8 }] },
+    { frames: [{ frame: 0, width: w, height: h, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: pxRgba16 }] },
+  );
+  assert.ok(alphaPreserved.frames[0].psnr > 60, `Alpha 不得走 EOTF，实际 PSNR=${alphaPreserved.frames[0].psnr}`);
+  assert.ok(alphaPreserved.frames[0].ssim > 0.99, `Alpha 不得走 EOTF，实际 SSIM=${alphaPreserved.frames[0].ssim}`);
+
+  // 6) 纯哈希回退分支：无 pixels、同 sha256、不同 colorSpace 绝不判 identical: true
+  const hashOnlyDiff = diff(
+    { frames: [{ frame: 0, width: w, height: h, colorSpace: 'srgb', format: 'gbrpf32le', sha256: 'abc123' }] },
+    { frames: [{ frame: 0, width: w, height: h, colorSpace: 'linear-rec709', format: 'gbrpf32le', sha256: 'abc123' }] },
+  );
+  assert.deepEqual(hashOnlyDiff.frames[0], { frame: 0, psnr: 0, ssim: 0, identical: false });
+  assert.deepEqual(hashOnlyDiff.changedRanges, [{ start: 0, end: 0 }]);
+
+  const hashOnlySame = diff(
+    { frames: [{ frame: 0, width: w, height: h, colorSpace: 'linear-rec709', format: 'gbrpf32le', sha256: 'abc123' }] },
+    { frames: [{ frame: 0, width: w, height: h, colorSpace: 'linear-rec709', format: 'gbrpf32le', sha256: 'abc123' }] },
+  );
+  assert.deepEqual(hashOnlySame.frames[0], { frame: 0, psnr: Infinity, ssim: 1, identical: true });
+});
+
+test('EXP-PR36-P2-3 captureRun 失败时 onAbort 先于 deliveryChain 排空执行，快速解除背压并零 .tmp 残留', async (t) => {
+  // Part A：全平台直测 captureRun，在途 onOrderedPacket 阻塞在仅由 onAbort 唤醒的 Promise 上
+  const reg = createRenderBackendRegistry({
+    builtins: false,
+    backends: [validateRenderBackend({
+      id: 'page',
+      deviceClass: 'cpu',
+      async open(shot) {
+        const [w, h] = shot.output.size;
+        return {
+          async renderFrame(frame) {
+            if (frame === 1) {
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              throw new Error('frame 1 boom while packet 0 blocked');
+            }
+            return extPacket(frame, w, h);
+          },
+          async close() {},
+        };
+      },
+    })],
+  });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const plan = compile(spec, { backendRegistry: reg }).plan;
+  const order = [];
+  const unblock = Promise.withResolvers();
+  let packet0Settled = false;
+  const concurrentExecutor = {
+    async execute(execPlan, execOpts) {
+      const shot = execPlan.shots[0];
+      const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: execPlan.output });
+      try {
+        await Promise.all([session.renderFrame(0), session.renderFrame(1)]);
+      } finally {
+        await session.close();
+      }
+    },
+  };
+  const tStartA = performance.now();
+  await assert.rejects(
+    () => captureRun(plan, { backendRegistry: reg, executor: concurrentExecutor }, {
+      onOrderedPacket: async (packet) => {
+        if (packet.frame === 0) {
+          order.push('packet0-enter');
+          await unblock.promise;
+          packet0Settled = true;
+          order.push('packet0-settled');
+        }
+      },
+      onAbort: async () => {
+        order.push('onAbort');
+        unblock.resolve();
+      },
+    }),
+    /frame 1 boom while packet 0 blocked/,
+  );
+  const elapsedA = performance.now() - tStartA;
+  assert.equal(packet0Settled, true, 'captureRun reject 返回前在途 onOrderedPacket 必须已落定');
+  assert.deepEqual(order, ['packet0-enter', 'onAbort', 'packet0-settled']);
+  assert.ok(elapsedA < 500, `onAbort 必须先于排空解除挂起并快速收敛 (<500ms)，实际 ${elapsedA.toFixed(1)}ms`);
+
+  // Part B：POSIX 端到端 render() + .mp4 背压假 FFmpeg 进程，验证 onAbort -> sink.abort 强杀挂起子进程并清理 .tmp
+  if (process.platform !== 'win32') {
+    const dir = await tmp(t, 'bm-exp-pr36-p2-3-backpressure-');
+    const outDir = path.join(dir, 'out');
+    await fs.mkdir(outDir, { recursive: true });
+    const mockJs = path.join(dir, 'fake-stuck-ffmpeg.mjs');
+    await fs.writeFile(mockJs, [
+      'import fs from "node:fs";',
+      'const args = process.argv.slice(2);',
+      'if (args.includes("-encoders")) { process.stdout.write(" V....D libx264\\n A....D aac\\n"); process.exit(0); }',
+      'fs.writeFileSync(args.at(-1), Buffer.from("PARTIAL_BACKPRESSURE_MP4"));',
+      'process.stdin.pause();',
+      'setTimeout(() => process.exit(0), 30000);',
+    ].join('\n'));
+    const fakeFfmpeg = path.join(dir, 'fake-stuck-ffmpeg.sh');
+    await fs.writeFile(fakeFfmpeg, `#!/bin/sh\nexec "${process.execPath}" "${mockJs}" "$@"\n`, { mode: 0o755 });
+
+    // 512x512 RGBA8 = 1 MiB >> 64 KiB OS pipe buffer，确保子进程不读 stdin 时 mux.write 真实阻塞在背压上
+    const bpBackend = validateRenderBackend({
+      id: 'page',
+      deviceClass: 'cpu',
+      async open(shot) {
+        const [w, h] = shot.output.size;
+        return {
+          async renderFrame(frame) {
+            if (frame === 1) {
+              const deadline = performance.now() + 300;
+              while (performance.now() < deadline) {
+                const files = await fs.readdir(outDir);
+                if (files.some((name) => name.endsWith('.tmp'))) break;
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              throw new Error('frame 1 failed under ffmpeg backpressure');
+            }
+            return { frame, width: w, height: h, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array(w * h * 4).fill(99) };
+          },
+          async close() {},
+        };
+      },
+    });
+    const bpReg = createRenderBackendRegistry({ builtins: false, backends: [bpBackend] });
+    const bpSpec = baseSpec({
+      output: { size: [512, 512], fps: '24/1', frames: 2 },
+      shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+    });
+    let failAt = 0;
+    const bpExecutor = {
+      async execute(execPlan, execOpts) {
+        const shot = execPlan.shots[0];
+        const session = await execOpts.backends.get(shot.backend).open({ ...shot, output: execPlan.output });
+        try {
+          await Promise.all([
+            session.renderFrame(0),
+            session.renderFrame(1).catch((err) => { failAt = performance.now(); throw err; }),
+          ]);
+        } finally {
+          await session.close();
+        }
+      },
+    };
+    await assert.rejects(
+      () => render(bpSpec, {
+        backendRegistry: bpReg,
+        executor: bpExecutor,
+        out: path.join(outDir, 'stuck.mp4'),
+        ffmpeg: fakeFfmpeg,
+      }),
+      (err) => err.code === 'INTERNAL_BUG',
+    );
+    const settleMs = performance.now() - failAt;
+    assert.ok(failAt > 0, '测试前提：帧 1 必须抛出失败');
+    assert.ok(settleMs < 500, `背压挂起 FFmpeg 须由 onAbort 立即强杀并在 <500ms 内收敛，实际 ${settleMs.toFixed(1)}ms`);
+    assert.deepEqual(await fs.readdir(outDir), [], '背压失败收敛后输出目录不得残留 .tmp 或半成品产物');
+  }
 });

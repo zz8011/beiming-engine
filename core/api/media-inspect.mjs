@@ -330,12 +330,42 @@ function windowSsim(a, b, width, height, range = 1) {
   return windows ? Math.max(0, Math.min(1, sum / windows)) : 0;
 }
 
+/** 带符号 IEC 61966-2-1 sRGB EOTF：将 sRGB 归一化通道转到线性光空间。 */
+export function srgbToLinear(c) {
+  const sign = c < 0 ? -1 : 1;
+  const v = Math.abs(c);
+  return sign * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+}
+
+/** 帧的有效色彩空间：未显式标注时按 rgba16f -> linear-rec709、其余 -> srgb 推断。 */
+export function effectiveColorSpace(frame) {
+  return frame?.colorSpace ?? (frame?.format === 'rgba16f' ? 'linear-rec709' : 'srgb');
+}
+
 export function compareFrameMetrics(a, b) {
   if (a.width !== b.width || a.height !== b.height) return { psnr: 0, ssim: 0, identical: false };
+  const csA = effectiveColorSpace(a);
+  const csB = effectiveColorSpace(b);
   const da = decodeFrameRgba(a), db = decodeFrameRgba(b);
   if (!da || !db) {
-    const sameHash = Boolean(a.sha256 && b.sha256 && a.sha256 === b.sha256);
+    const sameHash = Boolean(csA === csB && a.sha256 && b.sha256 && a.sha256 === b.sha256);
     return sameHash ? { psnr: Infinity, ssim: 1, identical: true } : { psnr: 0, ssim: 0, identical: false };
+  }
+  if (csA !== csB) {
+    if (csA === 'srgb') {
+      for (let i = 0; i < da.count; i++) {
+        da.r[i] = srgbToLinear(da.r[i]);
+        da.g[i] = srgbToLinear(da.g[i]);
+        da.b[i] = srgbToLinear(da.b[i]);
+      }
+    }
+    if (csB === 'srgb') {
+      for (let i = 0; i < db.count; i++) {
+        db.r[i] = srgbToLinear(db.r[i]);
+        db.g[i] = srgbToLinear(db.g[i]);
+        db.b[i] = srgbToLinear(db.b[i]);
+      }
+    }
   }
   const n = da.count, channels = (da.hasAlpha || db.hasAlpha) ? 4 : 3;
   let mse = 0, maxPeak = 1, alphaDiff = false;

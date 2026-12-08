@@ -141,6 +141,7 @@ export async function render(planOrSpec, opts = {}) {
     const result = await captureRun(plan, { ...opts, runId: id }, {
       keepPixels,
       onOrderedPacket: (packet, context) => sink.writePacket(packet, context),
+      onAbort: (reason) => sink?.abort(reason),
     });
     const writtenPath = await sink.finish();
     sink = null;
