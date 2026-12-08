@@ -659,6 +659,16 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
     'tests/invariants/selftest.test.mjs',
     'Core/api/index.mjs',
     'core/api/../engine/a.mjs',
+    // 命中当前活跃白名单前缀（tests/chaos/、tests/invariants/）的 9 条子守卫负测向量，确保不因前缀短路而空转
+    'tests/chaos/package.json',
+    'tests/invariants/requirements.lock',
+    'tests/chaos/foo.py',
+    'tests/chaos/shader.wgsl',
+    'tests/chaos/page.html',
+    'tests/chaos/x.rs',
+    'tests/chaos/.cargo/config.json',
+    'Tests/chaos/chaos-01.test.mjs',
+    'tests/chaos/../engine/a.mjs',
   ];
   for (const p of mustRunRender) {
     assert.equal(isPureBackendNodePath(p, { gitNull: true }), false, `不得判为纯 Node 非渲染后端路径：${p}`);

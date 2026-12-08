@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import test from 'node:test';
-import { createBinaryFrameChannel } from './binary-channel.mjs';
+import { MAX_MESSAGE, createBinaryFrameChannel } from './binary-channel.mjs';
 import { MAX_PREFIX, frameHeader, pixelChunks } from './frame-wire.mjs';
 import { startFrameHttpServer } from './http-server.mjs';
 import { copyMasked, maskedBuffer, receiveBuffer } from './mask.mjs';
@@ -136,12 +136,14 @@ test('非 wasm 内存目标经中转内存掩码：跨 4MiB 分块、非对齐�
   const expected = Buffer.allocUnsafe(size);
   for (let index = 0; index < size; index++) expected[index] = source[index] ^ [0x15, 0x32, 0xaf, 0xf0][index & 3];
   // 普通 Buffer、SharedArrayBuffer 目标都没有自己的 wasm 内存，走的是中转内存这条新路径。
+  // 预先填充非零哨兵（避免 allocUnsafe 在 MALLOC_PERTURB_ 环境下引入脏字节），校验前后保护字节原样保留。
   for (const target of [Buffer.allocUnsafe(size + 13), Buffer.from(new SharedArrayBuffer(size + 13))]) {
+    target.fill(0x5a);
     copyMasked(target, 7, source, 0xf0af3215);
     assert.ok(target.subarray(7, 7 + size).equals(expected));
-    // 目标前后的字节必须原样保留，中转写入不能越界。
-    assert.equal(target[6], 0);
-    assert.equal(target[7 + size], 0);
+    // 目标前后的哨兵字节必须原样保留，中转写入不能越界。
+    assert.equal(target[6], 0x5a);
+    assert.equal(target[7 + size], 0x5a);
   }
   const inplace = Buffer.from(source);
   copyMasked(inplace, 0, inplace, 0xf0af3215);
@@ -223,17 +225,35 @@ test('原始 socket：跨分片大帧掩码偏移连续、控制帧穿插与异�
   assert.ok(Buffer.from(channel.take(id, 'color')).equals(pixels));
   socket.end();
 
-  // 异常帧：RSV 位、未掩码、控制帧超长，都必须当场断开。
+  // 构造仅含 14 字节大头的 64 位扩展长度掩码帧头（不分配巨型载荷），触发单帧/续传总长超限断连。
+  function extendedHeader(opcode, fin, declaredSize) {
+    const head = Buffer.alloc(14);
+    head[0] = (fin ? 0x80 : 0) | opcode;
+    head[1] = 0x80 | 127;
+    head.writeBigUInt64BE(BigInt(declaredSize), 2);
+    head.writeUInt32LE(0xf0af3215, 10);
+    return head;
+  }
+  // 异常帧：RSV 位、未掩码、控制帧超长、单帧超 MAX_MESSAGE、两帧续传总长超 MAX_MESSAGE，都必须当场断开。
   for (const [name, bytes] of [
     ['RSV 位被置', Buffer.concat([Buffer.of(0xd2, 0x80), Buffer.of(1, 2, 3, 4)])],
     ['客户端帧未掩码', Buffer.of(0x82, 0x00, 0, 0, 0, 0)],
     ['控制帧超过 125 字节', Buffer.concat([Buffer.of(0x89, 0xfe, 0x00, 0x7e), Buffer.of(1, 2, 3, 4)])],
+    ['单帧载荷超过 MAX_MESSAGE', extendedHeader(2, true, MAX_MESSAGE + 1)],
+    ['两帧续传总长超过 MAX_MESSAGE', Buffer.concat([frame(2, false, Buffer.alloc(16)), extendedHeader(0, true, MAX_MESSAGE - 15)])],
   ]) {
     const bad = await connect();
-    const closed = once(bad, 'close');
-    bad.write(bytes);
-    await closed;
-    assert.ok(bad.destroyed, `${name} 必须断开连接`);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(new Error(`${name} 未在限时内断开`)), 3000);
+    try {
+      const closed = once(bad, 'close', { signal: ac.signal });
+      bad.write(bytes);
+      await closed;
+      assert.ok(bad.destroyed, `${name} 必须断开连接`);
+    } finally {
+      clearTimeout(timer);
+      bad.destroy();
+    }
   }
 });
 

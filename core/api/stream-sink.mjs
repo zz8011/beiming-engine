@@ -224,7 +224,12 @@ export function createOutputSink(plan, opts = {}) {
           let candidateAudio = null;
           if (masteredAudio) {
             candidateAudio = `${atomicTempPath(targetOut)}.wav`;
-            await fs.writeFile(candidateAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+            try {
+              await fs.writeFile(candidateAudio, encodeStereoFloatWav(masteredAudio), { flag: 'wx', mode: 0o600 });
+            } catch (err) {
+              if (err?.code !== 'EEXIST') await cleanupFile(candidateAudio);
+              throw err;
+            }
             if (closed) {
               await cleanupFile(candidateAudio);
               return;

@@ -1192,3 +1192,179 @@ test('外部执行器方式 B 取消信号：onPacket(0) 触发 abort 立即中�
   );
   assert.deepEqual(delivered1, [0]);
 });
+
+test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort 时零临时 WAV 与产物残留', async (t) => {
+  assert.equal(hasFfmpeg, true, 'EXP-PR36-P2-1 回归单测需要可用的 ffmpeg，禁止静默跳过');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 2 },
+    shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const tone = Float32Array.from({ length: 4800 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.25);
+  const audio = { left: tone, right: tone, sampleRate: 48000 };
+  const origWriteFile = fs.writeFile.bind(fs);
+
+  // 1) render() 经 useFfmpeg 写 .tmp.wav 半途落盘后抛 ENOSPC：必须拒收且清理掉半截 .tmp.wav，目录零残留
+  const enospcDir = await tmp(t, 'bm-exp-pr36-p2-1-enospc-');
+  const seenEnospcPaths = [];
+  const enospcMock = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      seenEnospcPaths.push(filePath);
+      await origWriteFile(filePath, Buffer.from('PARTIAL_WAV_DATA'), opts);
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    }
+    return origWriteFile(filePath, data, opts);
+  });
+  try {
+    await assert.rejects(
+      () => render(spec, { backendRegistry: reg, out: path.join(enospcDir, 'enospc.mp4'), audio }),
+      (err) => {
+        assert.equal(err.code, 'INTERNAL_BUG', err.message);
+        assert.equal(err.cause?.code, 'ENOSPC');
+        return true;
+      },
+    );
+  } finally {
+    enospcMock.mock.restore();
+  }
+  assert.equal(seenEnospcPaths.length, 1, '测试前提：必须真实命中 .tmp.wav 写入注入路径');
+  assert.deepEqual(await fs.readdir(enospcDir), [], 'ENOSPC 后输出目录不得残留 *.tmp* / *.wav / 产物');
+
+  // 2) EEXIST 保护：遇到已存在同名路径时只向上抛错，不得误删既有文件
+  const eexistDir = await tmp(t, 'bm-exp-pr36-p2-1-eexist-');
+  const existingPaths = [];
+  const eexistMock = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      await origWriteFile(filePath, Buffer.from('PREEXISTING_SENTINEL'), { mode: 0o600 });
+      existingPaths.push(filePath);
+      throw Object.assign(new Error('file already exists'), { code: 'EEXIST' });
+    }
+    return origWriteFile(filePath, data, opts);
+  });
+  try {
+    const plan = compile(spec, { backendRegistry: reg }).plan;
+    const sink = createOutputSink(plan, { out: path.join(eexistDir, 'eexist.mp4'), masteredAudio: audio });
+    await assert.rejects(
+      () => sink.writePacket(extPacket(0, 16, 16), { plan, frame: 0 }),
+      (err) => err?.code === 'EEXIST',
+    );
+    await sink.abort();
+  } finally {
+    eexistMock.mock.restore();
+  }
+  assert.equal(existingPaths.length, 1);
+  assert.equal(await fs.readFile(existingPaths[0], 'utf8'), 'PREEXISTING_SENTINEL', 'EEXIST 不可误删已有文件');
+
+  // 3) 写 .tmp.wav 在途遭遇并发 abort()（render 取消信号 + createOutputSink 竞态 abort）：均按预期拒收且目录零残留
+  const abortRenderDir = await tmp(t, 'bm-exp-pr36-p2-1-abort-render-');
+  const ac = new AbortController();
+  const seenAbortRenderPaths = [];
+  const abortRenderMock = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      seenAbortRenderPaths.push(filePath);
+      await origWriteFile(filePath, data, opts);
+      ac.abort(new Error('abort during wav write'));
+      return;
+    }
+    return origWriteFile(filePath, data, opts);
+  });
+  try {
+    await assert.rejects(
+      () => render(spec, { backendRegistry: reg, out: path.join(abortRenderDir, 'aborted.mp4'), audio, signal: ac.signal }),
+      (err) => err.code === 'ABORTED',
+    );
+  } finally {
+    abortRenderMock.mock.restore();
+  }
+  assert.equal(seenAbortRenderPaths.length, 1);
+  assert.deepEqual(await fs.readdir(abortRenderDir), [], 'render 并发取消后输出目录不得残留 *.tmp* / *.wav / 产物');
+
+  const abortRaceDir = await tmp(t, 'bm-exp-pr36-p2-1-abort-race-');
+  let markInFlight;
+  const inFlight = new Promise((resolve) => { markInFlight = resolve; });
+  let releaseWrite;
+  const writeGate = new Promise((resolve) => { releaseWrite = resolve; });
+  const raceMock = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      await origWriteFile(filePath, Buffer.from('PARTIAL_RACE_WAV'), opts);
+      markInFlight();
+      await writeGate;
+      throw Object.assign(new Error('no space left on device during abort'), { code: 'ENOSPC' });
+    }
+    return origWriteFile(filePath, data, opts);
+  });
+  try {
+    const plan = compile(spec, { backendRegistry: reg }).plan;
+    const sink = createOutputSink(plan, { out: path.join(abortRaceDir, 'race.mp4'), masteredAudio: audio });
+    const pendingWrite = sink.writePacket(extPacket(0, 16, 16), { plan, frame: 0 });
+    await inFlight;
+    const abortDone = sink.abort(new Error('concurrent abort'));
+    releaseWrite();
+    await assert.rejects(() => pendingWrite, (err) => err?.code === 'ENOSPC');
+    await abortDone;
+  } finally {
+    raceMock.mock.restore();
+  }
+  assert.deepEqual(await fs.readdir(abortRaceDir), [], '并发 abort + writeFile 抛错收敛后输出目录不得残留任何临时文件');
+});
+
+test('EXP-PR36-P2-2 方式 B 缺帧在投递前即抛 VERIFY_INCOMPLETE_FRAMES，onPacket 与 sink 零回调且零残留', async (t) => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 3 },
+    shots: [{ id: 's0', in: 0, out: 3, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const executor = {
+    async execute(plan) {
+      const [w, h] = plan.output.size;
+      return { mode: 'remote-partial', frames: [extPacket(0, w, h), extPacket(2, w, h)] };
+    },
+  };
+
+  // 1) 直写 .raw 路径：抛 VERIFY_INCOMPLETE_FRAMES，onPacket 严格为 0 次，输出目录零残留
+  const rawDir = await tmp(t, 'bm-exp-pr36-p2-2-raw-');
+  const deliveredRaw = [];
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      out: path.join(rawDir, 'partial.raw'),
+      onPacket: (pkt) => deliveredRaw.push(pkt.frame),
+    }),
+    (err) => {
+      assert.equal(err.code, 'VERIFY_INCOMPLETE_FRAMES', err.message);
+      assert.equal(err.path, '/frames');
+      assert.equal(err.expected, 3);
+      assert.equal(err.received, 2);
+      assert.equal(err.httpStatus, 422);
+      assert.equal(err.exitCode, 4);
+      assert.match(err.message, /缺失 \[1\]/);
+      return true;
+    },
+  );
+  assert.equal(deliveredRaw.length, 0, `缺帧时不得提前触发 onPacket，实际收到 [${deliveredRaw.join(', ')}]`);
+  assert.deepEqual(await fs.readdir(rawDir), [], '缺帧拒收后输出目录必须零文件残留');
+
+  // 2) 带 muxFn 路径：验证 sink.writePacket / muxFn 与 onPacket 同样严格 0 次触发
+  const muxDir = await tmp(t, 'bm-exp-pr36-p2-2-mux-');
+  let muxCalls = 0;
+  let onPacketCalls = 0;
+  await assert.rejects(
+    () => render(spec, {
+      backendRegistry: reg,
+      executor,
+      out: path.join(muxDir, 'partial.bin'),
+      muxFn: (pkt) => {
+        muxCalls += 1;
+        return pkt.pixels;
+      },
+      onPacket: () => {
+        onPacketCalls += 1;
+      },
+    }),
+    (err) => err.code === 'VERIFY_INCOMPLETE_FRAMES',
+  );
+  assert.equal(muxCalls, 0, '缺帧时不得提前触发 sink.writePacket / muxFn');
+  assert.equal(onPacketCalls, 0, '缺帧时不得提前触发 onPacket');
+  assert.deepEqual(await fs.readdir(muxDir), [], '缺帧拒收后输出目录必须零文件残留');
+});
