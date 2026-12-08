@@ -264,3 +264,49 @@ test('deterministic lock and contract patterns run linearly without VM timeout o
   }
   assert.equal(calls.mock.callCount(), 0);
 });
+
+test('unaudited backtracking patterns always execute inside bounded VM sandbox', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', (_context, options) => {
+    assert.equal(options.timeout, 100);
+    return false;
+  });
+  const patterns = [
+    '^a+b{0,1}a+b{0,1}a+b{0,1}a+b{0,1}c$',
+    '^(a+b*){9}c$',
+    `^${'a?'.repeat(26)}a+b$`,
+    `^${'a{1,2}'.repeat(24)}b$`,
+    `^${'a{0,2}'.repeat(15)}c$`,
+    '^(\\t+){9}x$',
+    '^x(\\.a+)+b*a+b*a+b*a+c$',
+    '^a+(\\.b+)*a+c$',
+    '^(a|a){25}b$',
+    '^(a|aa){24}b$',
+  ];
+  for (const pattern of patterns) {
+    calls.mock.resetCalls();
+    const validate = compile({ type: 'string', pattern });
+    assert.equal(validate('a'), false, pattern);
+    assert.ok(calls.mock.callCount() > 0, `pattern bypassed VM sandbox: ${pattern}`);
+  }
+});
+
+test('ReDoS bypass patterns hit 100ms VM timeout and fail closed directly and under negation', () => {
+  const cases = [
+    ['^a+b{0,1}a+b{0,1}a+b{0,1}a+b{0,1}c$', 'a'.repeat(400) + '!', true],
+    [`^${'a?'.repeat(26)}a+b$`, 'a'.repeat(27), false],
+    [`^${'a{1,2}'.repeat(24)}b$`, 'a'.repeat(36) + '!', false],
+    ['^(\\t+){9}x$', '\t'.repeat(30) + '!', false],
+    ['^x(\\.a+)+b*a+b*a+b*a+c$', 'x.a' + 'a'.repeat(400) + '!', false],
+    ['^(a|a){25}b$', 'a'.repeat(25) + '!', true],
+  ];
+  for (const [pattern, input, checkNegated] of cases) {
+    const validate = compile({ type: 'string', pattern });
+    assert.equal(validate(input), false, `direct should fail closed: ${pattern}`);
+    assert.equal(validate.errors[0].keyword, 'limit', `direct should report limit: ${pattern}`);
+    if (checkNegated) {
+      const negated = compile({ not: { type: 'string', pattern } });
+      assert.equal(negated(input), false, `negated should fail closed: ${pattern}`);
+      assert.equal(negated.errors[0].keyword, 'limit', `negated should report limit: ${pattern}`);
+    }
+  }
+});

@@ -35,7 +35,7 @@ function awaitHandshake(promise, label, guardMs = 5000) {
   let timer;
   return Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`handshake timeout: ${label}`)), guardMs); timer.unref?.(); })]).finally(() => clearTimeout(timer));
 }
-function waitForFile(file, guardMs = 15000) {
+function waitForFile(file, guardMs = 5000) {
   return new Promise((resolve, reject) => {
     const start = setInterval(() => {
       if (!fs.existsSync(file)) return;
