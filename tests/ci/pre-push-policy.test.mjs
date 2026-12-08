@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, findPython, materializeGitFiles, partitionBlobs, planChecks, preparePushRangeShared, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
+import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, materializeGitFiles, partitionBlobs, planChecks, preparePushRangeShared, pushBase, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
 import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
 
 const policy = JSON.parse(fs.readFileSync(path.join(REPO, '.orca/track-policy.json'), 'utf8'));
@@ -133,6 +133,59 @@ test('待检文件 = 暂存区 ∪ 待推送提交（基点没有上游时取 or
     git('add', '--', 'a.mjs');
     assert.deepEqual(collectFiles(root).staged, ['a.mjs', 'c.mjs']);
     assert.deepEqual(collectFiles(root).files, ['a.mjs', 'c.mjs', 'renamed.mjs']);
+  } finally { cleanup(); }
+});
+
+test('pushBase 支持 GITHUB_BASE_REF：无 @{u} 时优先采用合规的 origin/<GITHUB_BASE_REF>，非法分支名安全拒绝并退回 origin/main', () => {
+  const { root, cleanup } = makeRepo({ 'base.mjs': 'v1\n' }, { git: true });
+  try {
+    const git = tempGit(root);
+    git('commit', '-q', '-m', 'c1-main');
+    const mainSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', mainSha);
+
+    fs.writeFileSync(path.join(root, 'exp-only.mjs'), 'exp\n');
+    git('add', '--', 'exp-only.mjs');
+    git('commit', '-q', '-m', 'c2-exp-base');
+    const expSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/exp/arch-refactor', expSha);
+
+    fs.writeFileSync(path.join(root, 'pr-change.mjs'), 'pr\n');
+    git('add', '--', 'pr-change.mjs');
+    git('commit', '-q', '-m', 'c3-pr');
+    // 模拟 GitHub Actions PR detached HEAD（无 @{u}）
+    git('checkout', '-q', '--detach', 'HEAD');
+
+    const expEnv = { ...process.env, GITHUB_BASE_REF: 'exp/arch-refactor' };
+    assert.deepEqual(pushBase(root, expEnv), { ref: 'refs/remotes/origin/exp/arch-refactor', sha: expSha });
+    const f = collectFiles(root, expEnv);
+    assert.equal(f.error, null);
+    assert.deepEqual(f.base, { ref: 'refs/remotes/origin/exp/arch-refactor', sha: expSha });
+    assert.deepEqual(f.pushed, ['pr-change.mjs']);
+
+    // 非法 GITHUB_BASE_REF 安全拒绝并退回 refs/remotes/origin/main
+    for (const bad of ['../main', '-flag', 'a b', 'x//y', 'a.lock', '/exp/arch-refactor', 'exp/arch-refactor/', 'exp/\nmain', 'exp/\rmain', 'exp/\tmain', 'a.lock/b', 'a/.hidden', 'a.', '', 'exp/arch-refactor~1', 'exp/arch-refactor^{commit}']) {
+      assert.deepEqual(
+        pushBase(root, { ...process.env, GITHUB_BASE_REF: bad }),
+        { ref: 'refs/remotes/origin/main', sha: mainSha },
+        `非法 GITHUB_BASE_REF (${JSON.stringify(bad)}) 必须安全拒绝并退回 refs/remotes/origin/main`,
+      );
+    }
+
+    // 合法但远端不存在的 GITHUB_BASE_REF 同样退回 refs/remotes/origin/main
+    assert.deepEqual(
+      pushBase(root, { ...process.env, GITHUB_BASE_REF: 'nonexistent/branch' }),
+      { ref: 'refs/remotes/origin/main', sha: mainSha },
+    );
+
+    // 存在上游跟踪分支 @{u} 时优先取 @{u}
+    const prSha = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'feat-tracked');
+    git('config', 'remote.origin.url', 'https://example.invalid/repo.git');
+    git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+    git('update-ref', 'refs/remotes/origin/feat-tracked', prSha);
+    git('branch', '-q', '--set-upstream-to=origin/feat-tracked');
+    assert.deepEqual(pushBase(root, expEnv), { ref: '@{u}', sha: prSha });
   } finally { cleanup(); }
 });
 
@@ -1102,4 +1155,108 @@ test('主命令端到端：默认快档与 --with-affected 双档信封、预算
   const bad = await runNode(script, ['--budget-ms', 'abc', '--json']);
   assert.equal(bad.code, 2);
   assert.equal(bad.json.error.code, 'usage.bad-value');
+});
+
+// ───────────────────────── core-render 拆仓门禁：符号链接（tree mode 120000）Fail-Closed ─────────────────────────
+
+test('coreRenderSplitJob：crate 下 mode 120000 的 Git 符号链接被拒收，普通文件照常放行（暂存区与 HEAD 树都查）', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(git('init', '-q').status, 0);
+  const crate = path.join(root, 'beiming', 'sources', 'core', 'path');
+  fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "beiming-core-path"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nwgpu = "30"\n\n[features]\ndefault = []\n');
+  fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), 'fn main() {}\n');
+  assert.equal(git('add', '-A').status, 0);
+
+  // 负向：只有普通文件时不得误报
+  const clean = coreSplitSymlinks(root);
+  assert.deepEqual([clean.ok, clean.links, clean.error], [true, [], null]);
+  assert.equal(coreRenderSplitJob(root).fail, undefined, '没有符号链接时不得 Fail-Closed');
+
+  // 正向：加入一个指向 crate 外的符号链接并入库（快照物化会把它写成普通文件，词法放行会漏掉逃逸）
+  fs.symlinkSync('../../../../outside', path.join(crate, 'src', 'escape'));
+  assert.equal(git('add', '-A').status, 0);
+  const staged = git('ls-files', '-s', '--', 'beiming/sources/core/path');
+  assert.match(staged.stdout, /^120000 \S+ 0\tbeiming\/sources\/core\/path\/src\/escape$/m, '夹具应是 mode 120000 的符号链接');
+  assert.deepEqual(coreSplitSymlinks(root).links, ['beiming/sources/core/path/src/escape']);
+  assert.match(coreRenderSplitJob(root).fail ?? '', /符号链接/, '暂存区里的符号链接必须 Fail-Closed 拒收');
+
+  // HEAD 树同样查：提交后从暂存区删掉链接，base 快照（HEAD:file）仍会物化它
+  const commit = git('commit', '-qm', 'init');
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(git('rm', '-q', '--cached', 'beiming/sources/core/path/src/escape').status, 0);
+  fs.rmSync(path.join(crate, 'src', 'escape'));
+  assert.deepEqual(coreSplitSymlinks(root).links, ['beiming/sources/core/path/src/escape'], 'HEAD 树里的符号链接同样要检出');
+  assert.match(coreRenderSplitJob(root).fail ?? '', /符号链接/);
+});
+
+test('coreSplitSymlinks：crate 目录未被跟踪时返回空清单；git 读不到时 Fail-Closed 报错', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-empty-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.equal(spawnSync('git', ['-C', root, 'init', '-q'], { encoding: 'utf8', windowsHide: true }).status, 0);
+  const empty = coreSplitSymlinks(root);
+  assert.deepEqual([empty.ok, empty.links, empty.error], [true, [], null], '未跟踪 crate 时没有符号链接，也不该报错');
+  // 不是 git 仓库：ls-files 失败 → Fail-Closed，不静默放行
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-plain-'));
+  t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
+  const bad = coreSplitSymlinks(plain);
+  assert.equal(bad.ok, false, '读不到 git 清单时必须 Fail-Closed');
+  assert.match(bad.error ?? '', /读不到暂存区/);
+});
+
+test('coreSplitSymlinks：hasHead 仅在 status===1 且无信号/错误时按无 HEAD 放行，非 0 非 1 退出码、信号中断或进程错误一律 Fail-Closed', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-head-fail-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(git('init', '-q').status, 0);
+  const crate = path.join(root, 'beiming', 'sources', 'core', 'path', 'src');
+  fs.mkdirSync(crate, { recursive: true });
+  fs.writeFileSync(path.join(crate, 'lib.rs'), 'pub fn ok() {}\n');
+  assert.equal(git('add', '--', 'beiming/sources/core/path/src/lib.rs').status, 0);
+
+  // 1) 无 HEAD（未提交的全新仓库，真实 git rev-parse 退出码 1、无信号无错误）：正常放行
+  const revCheck = git('rev-parse', '--verify', '--quiet', 'HEAD');
+  assert.equal(revCheck.status, 1);
+  assert.equal(revCheck.signal, null);
+  assert.equal(revCheck.error, undefined);
+  const unborn = coreSplitSymlinks(root);
+  assert.deepEqual([unborn.ok, unborn.links, unborn.error], [true, [], null], 'status===1 且无信号/错误时应按无 HEAD 放行');
+
+  const withHeadStub = (headResult) => (cmd, args, opts) => (
+    args[0] === 'rev-parse' ? headResult : spawnSync(cmd, args, opts)
+  );
+
+  // 2) 非 0 非 1 退出码（真实子进程退出 128 与退出 2）：必须 Fail-Closed，绝不静默跳过 HEAD 符号链接扫描
+  const exit128 = spawnSync(process.execPath, ['-e', 'process.stderr.write("fatal: corrupted head\\n"); process.exit(128)'], { windowsHide: true });
+  assert.equal(exit128.status, 128);
+  assert.equal(exit128.signal, null);
+  assert.equal(exit128.error, undefined);
+  const r128 = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub(exit128) });
+  assert.equal(r128.ok, false, 'hasHead 退出码 128 必须 Fail-Closed');
+  assert.match(r128.error ?? '', /退出码 128/);
+  assert.match(r128.error ?? '', /fatal: corrupted head/);
+
+  const r2 = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 2, signal: null, error: undefined, stderr: Buffer.alloc(0) }) });
+  assert.equal(r2.ok, false, 'hasHead 退出码 2 必须 Fail-Closed');
+  assert.match(r2.error ?? '', /退出码 2/);
+
+  // 3) 信号中断（POSIX 下真实子进程被 SIGTERM 终止；以及 status===1 但带信号）：一律 Fail-Closed
+  const sigRes = process.platform === 'win32'
+    ? { status: null, signal: 'SIGTERM', error: undefined, stderr: Buffer.alloc(0) }
+    : spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], { windowsHide: true });
+  assert.equal(sigRes.signal, 'SIGTERM');
+  const rSig = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub(sigRes) });
+  assert.equal(rSig.ok, false, 'hasHead 被信号中断时必须 Fail-Closed');
+  assert.match(rSig.error ?? '', /SIGTERM/);
+
+  const rStatus1WithSig = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 1, signal: 'SIGTERM', error: undefined, stderr: Buffer.alloc(0) }) });
+  assert.equal(rStatus1WithSig.ok, false, '即使 status===1 但携带 signal 也必须 Fail-Closed');
+  assert.match(rStatus1WithSig.error ?? '', /SIGTERM/);
+
+  // 4) 进程错误（即使 status===1）：必须 Fail-Closed
+  const rErr = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 1, signal: null, error: new Error('spawnSync git ETIMEDOUT'), stderr: Buffer.alloc(0) }) });
+  assert.equal(rErr.ok, false, 'hasHead 出现进程错误时必须 Fail-Closed');
+  assert.match(rErr.error ?? '', /ETIMEDOUT/);
 });

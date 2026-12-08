@@ -82,8 +82,16 @@ function spawnRunner(args, { stdinPayload = null, inheritStdio = false } = {}) {
 }
 
 export async function buildReport(options = {}) {
-  const payload = JSON.stringify(options);
-  const { code, stdout, stderr } = await spawnRunner(['--rpc'], { stdinPayload: payload });
+  // 相对 outDir 必须基于调用方 cwd 解析为绝对路径：--rpc 子进程以仓库根为 cwd 运行，
+  // 若直接透传相对路径会被错误地写到仓库根下（与 runCli 的 --out-dir 同一口径）。
+  let payload = options;
+  if (options && typeof options === 'object' && !Array.isArray(options)) {
+    const outDir = options.outDir;
+    if (typeof outDir === 'string' && outDir !== '' && !path.isAbsolute(outDir)) {
+      payload = { ...options, outDir: path.resolve(process.cwd(), outDir) };
+    }
+  }
+  const { code, stdout, stderr } = await spawnRunner(['--rpc'], { stdinPayload: JSON.stringify(payload) });
   if (stderr && options.verbose) {
     process.stderr.write(stderr);
   }

@@ -342,3 +342,48 @@ test('lineIndex：行首偏移表二分查找与逐字符计数一致', () => {
     assert.equal(at(k), expected, `偏移 ${k}`);
   }
 });
+
+// ───────────────────────── workspace 继承：Fail-Closed 拒收 ─────────────────────────
+
+test('workspace 继承：workspace = true 在 productionDeps 与 pathDeps 两处都拒收，不返回 ok: true', (t) => {
+  const dep = run(t, { cargo: makeCargo().replace('[dependencies]\n', '[dependencies]\nbitflags = { workspace = true }\n') });
+  assertFail(dep, 'dependencies.bitflags', 'workspace 继承');
+  assert.equal(dep.checks.productionDeps.ok, false, 'checkProductionDeps 必须 Fail-Closed');
+  assert.equal(dep.checks.pathDeps.ok, false, 'checkPathDeps 必须 Fail-Closed');
+
+  // 禁用 crate 走 workspace 继承同样拦下（workspace 依赖没有 optional / version 可查）
+  const forbidden = run(t, { cargo: makeCargo().replace('[dependencies]\n', '[dependencies]\nrquickjs = { workspace = true }\n') });
+  assertFail(forbidden, 'dependencies.rquickjs');
+  assert.equal(forbidden.checks.productionDeps.ok, false);
+
+  // dev / build / target / patch 表里的 workspace 继承同样拒收
+  const devCargo = makeCargo().replace('[dev-dependencies]\n', '[dev-dependencies]\nfoo = { workspace = true }\n');
+  assertFail(run(t, { cargo: devCargo }), 'dev-dependencies.foo', 'workspace 继承');
+  for (const [extra, name] of [
+    ['\n[build-dependencies]\nfoo = { workspace = true }\n', 'build-dependencies.foo'],
+    ["\n[target.'cfg(unix)'.dependencies]\nfoo = { workspace = true }\n", 'target."cfg(unix)".dependencies.foo'],
+    ['\n[patch.crates-io]\nfoo = { workspace = true }\n', 'patch."crates-io".foo'],
+  ]) assertFail(run(t, { cargo: makeCargo({ extra }) }), name, 'workspace 继承');
+});
+
+test('workspace 继承负向：workspace = false、缺省与普通版本依赖照常放行；非布尔 workspace 值一律拒收', (t) => {
+  const off = run(t, { cargo: makeCargo().replace('[dependencies]\n', '[dependencies]\nbitflags = { workspace = false, version = "1" }\n') });
+  assert.equal(off.ok, true, `显式 workspace = false 应放行：${off.errors.join('\n')}`);
+  assert.equal(run(t).ok, true, '缺省 workspace 应放行');
+  for (const value of ['"true"', '1', '"1"']) {
+    const bad = run(t, { cargo: makeCargo().replace('[dependencies]\n', `[dependencies]\nbitflags = { workspace = ${value}, version = "1" }\n`) });
+    assertFail(bad, 'dependencies.bitflags', 'workspace 继承');
+  }
+});
+
+// ───────────────────────── unwrap：#[cfg(test)] match 守卫不吞后续生产 unwrap ─────────────────────────
+
+test('unwrap：#[cfg(test)] match a < b { … } 不得把 < 计入泛型而吞掉后续生产 unwrap', () => {
+  const src = '#[cfg(test)] match a < b {\n  _ => t.unwrap(),\n}\nfn prod() { z.unwrap(); }\n';
+  assert.deepEqual(lines(src), [4], '测试 match 块本身放行，其后的生产 unwrap 必须检出');
+  assert.deepEqual(lines('fn f(x: i32) -> i32 {\n  #[cfg(test)] match x { _ => t.unwrap() }\n  y.unwrap()\n}'), [3]);
+  assert.deepEqual(lines('#[cfg(test)] match a < b { _ => t.unwrap() }\nfn prod() { z.unwrap(); }'), [2]);
+  // 关键字识别不误伤近似名与成员访问
+  assert.deepEqual(lines('fn prod() { matches!(a, b); matcher.unwrap(); }'), [1]);
+  assert.deepEqual(lines('#[cfg(test)] matchers { fn t() { a.unwrap(); } }\nfn prod() { b.unwrap(); }'), [2]);
+});
