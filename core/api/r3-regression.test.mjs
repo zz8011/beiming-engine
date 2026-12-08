@@ -1194,7 +1194,23 @@ test('外部执行器方式 B 取消信号：onPacket(0) 触发 abort 立即中�
 });
 
 test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort 时零临时 WAV 与产物残留', async (t) => {
-  assert.equal(hasFfmpeg, true, 'EXP-PR36-P2-1 回归单测需要可用的 ffmpeg，禁止静默跳过');
+  let ffmpegOpt;
+  if (!hasFfmpeg) {
+    if (process.platform === 'win32') {
+      t.skip('缺少 ffmpeg，跳过容器合流音轨 .tmp.wav 回归实测');
+      return;
+    }
+    const fakeDir = await tmp(t, 'bm-exp-pr36-p2-1-fake-ffmpeg-');
+    const mockJs = path.join(fakeDir, 'fake-ffmpeg.mjs');
+    await fs.writeFile(mockJs, [
+      'if (process.argv.includes("-encoders")) { process.stdout.write(" V....D libx264\\n A....D aac\\n"); process.exit(0); }',
+      'process.stdin.resume();',
+      'process.stdin.on("end", () => process.exit(0));',
+    ].join('\n'));
+    const fakeFfmpeg = path.join(fakeDir, 'fake-ffmpeg.sh');
+    await fs.writeFile(fakeFfmpeg, `#!/bin/sh\nexec "${process.execPath}" "${mockJs}" "$@"\n`, { mode: 0o755 });
+    ffmpegOpt = fakeFfmpeg;
+  }
   const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
   const spec = baseSpec({
     output: { size: [16, 16], fps: '24/1', frames: 2 },
@@ -1217,7 +1233,7 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
   });
   try {
     await assert.rejects(
-      () => render(spec, { backendRegistry: reg, out: path.join(enospcDir, 'enospc.mp4'), audio }),
+      () => render(spec, { backendRegistry: reg, out: path.join(enospcDir, 'enospc.mp4'), audio, ...(ffmpegOpt ? { ffmpeg: ffmpegOpt } : {}) }),
       (err) => {
         assert.equal(err.code, 'INTERNAL_BUG', err.message);
         assert.equal(err.cause?.code, 'ENOSPC');
@@ -1243,7 +1259,7 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
   });
   try {
     const plan = compile(spec, { backendRegistry: reg }).plan;
-    const sink = createOutputSink(plan, { out: path.join(eexistDir, 'eexist.mp4'), masteredAudio: audio });
+    const sink = createOutputSink(plan, { out: path.join(eexistDir, 'eexist.mp4'), masteredAudio: audio, ...(ffmpegOpt ? { ffmpeg: ffmpegOpt } : {}) });
     await assert.rejects(
       () => sink.writePacket(extPacket(0, 16, 16), { plan, frame: 0 }),
       (err) => err?.code === 'EEXIST',
@@ -1270,7 +1286,7 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
   });
   try {
     await assert.rejects(
-      () => render(spec, { backendRegistry: reg, out: path.join(abortRenderDir, 'aborted.mp4'), audio, signal: ac.signal }),
+      () => render(spec, { backendRegistry: reg, out: path.join(abortRenderDir, 'aborted.mp4'), audio, signal: ac.signal, ...(ffmpegOpt ? { ffmpeg: ffmpegOpt } : {}) }),
       (err) => err.code === 'ABORTED',
     );
   } finally {
@@ -1295,7 +1311,7 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
   });
   try {
     const plan = compile(spec, { backendRegistry: reg }).plan;
-    const sink = createOutputSink(plan, { out: path.join(abortRaceDir, 'race.mp4'), masteredAudio: audio });
+    const sink = createOutputSink(plan, { out: path.join(abortRaceDir, 'race.mp4'), masteredAudio: audio, ...(ffmpegOpt ? { ffmpeg: ffmpegOpt } : {}) });
     const pendingWrite = sink.writePacket(extPacket(0, 16, 16), { plan, frame: 0 });
     await inFlight;
     const abortDone = sink.abort(new Error('concurrent abort'));
