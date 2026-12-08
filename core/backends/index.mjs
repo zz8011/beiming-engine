@@ -67,14 +67,22 @@ function missingHostBackend(canonicalId) {
     deviceClass: deviceClassFor(canonicalId),
     capabilities: frozenCapabilities(canonicalId),
     async open() {
-      throw new CoreError({ code: 'ENV_BACKEND_MISSING', path: '/backend', received: canonicalId, expected: '由运行时注入该后端的宿主实现' });
+      throw new CoreError({
+        code: 'ENV_BACKEND_UNAVAILABLE',
+        path: '/backend',
+        received: canonicalId,
+        expected: canonicalId === 'beiming-webgpu'
+          ? '由运行时注入 beiming-webgpu 离屏宿主实现（默认宿主将在 T2.4 接入，当前缺宿主 Fail-Closed）'
+          : '由运行时注入该后端的宿主实现',
+      });
     },
   }));
 }
 
 /**
- * 创建标准 RenderBackend。canonicalId 为 beiming-webgpu 且注入宿主时委托给 WebGPU 适配层；
- * 其余规范后端返回冻结描述符，open() 在缺宿主时 Fail-Closed。
+ * 创建标准 RenderBackend。canonicalId 为 beiming-webgpu 且注入宿主时委托给 WebGPU 适配层
+ * （beiming-webgpu 默认宿主将在 T2.4 接入，当前缺宿主 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE）；
+ * 其余规范后端返回冻结描述符，open() 在缺宿主时同样 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE。
  */
 export function createRenderBackend(options = {}) {
   if (!plainRecord(options)) {

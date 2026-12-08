@@ -1865,3 +1865,162 @@ test('stream-sink writeAll 短写补全全部字节，写 0 字节显式抛错',
   const zeroFh = { async write() { return { bytesWritten: 0 }; } };
   await assert.rejects(() => writeAll(zeroFh, bytes), (err) => err.code === 'INVALID_ARGUMENT');
 });
+
+test('T1.4 captureRun 外部执行器透传 jobId/selectedFrames/onShardReady 与流式乱序重排原子 rename', async (t) => {
+  const dir = await tmp(t, 'bm-t14-stream-ok-');
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 4 },
+    shots: [{ id: 's0', in: 0, out: 4, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const plan = compile(spec, { backendRegistry: reg }).plan;
+  const outFile = path.join(dir, 'stream.raw');
+
+  // 1) 非流式 preview：验证透传 plan.jobId / selectedFrames，且 onShardReady 为 undefined
+  const seenPreview = [];
+  const prevExec = {
+    async execute(execPlan, execOpts) {
+      seenPreview.push({ planJobId: execPlan.jobId, optJobId: execOpts.jobId, selectedFrames: execOpts.selectedFrames, hasShardCb: execOpts.onShardReady !== undefined });
+      const [w, h] = execPlan.output.size;
+      return { frames: execOpts.selectedFrames.map((f) => extPacket(f, w, h)) };
+    },
+  };
+  const prevRes = await preview(spec, { frames: 2, scale: 0.5, backendRegistry: reg, executor: prevExec, runId: 'run_t14_prev' });
+  assert.equal(prevRes.ok, true);
+  assert.deepEqual(seenPreview, [{ planJobId: 'run_t14_prev', optJobId: 'run_t14_prev', selectedFrames: [0, 3], hasShardCb: false }]);
+
+  // 2) 流式模式：乱序分片 [2, 3] -> [0] -> [1] 经滑动窗口重排为 0,1,2,3；落盘期间仅存在 .part.<pid>.<rand>，完成后原子 rename
+  const delivered = [];
+  let sawPartDuringStream = false;
+  let sawTargetDuringStream = false;
+  const streamExec = {
+    async execute(execPlan, execOpts) {
+      assert.equal(execPlan.jobId, 'run_t14_stream');
+      assert.equal(execOpts.jobId, 'run_t14_stream');
+      assert.equal(execOpts.selectedFrames, null);
+      assert.equal(typeof execOpts.onShardReady, 'function');
+      const [w, h] = execPlan.output.size;
+      // 先送提前帧 [2, 3]：游标仍在 0，不得提前投递
+      await execOpts.onShardReady({ shardId: 's-late', frames: [extPacket(2, w, h), extPacket(3, w, h)] });
+      assert.deepEqual(delivered, [], '帧 0 未到前不得提前投递提前帧');
+      // 再送帧 0：仅推进帧 0，并写出 .part.<pid>.<rand> 临时文件而非最终目标
+      await execOpts.onShardReady(extPacket(0, w, h));
+      assert.deepEqual(delivered, [0]);
+      const midFiles = await fs.readdir(dir);
+      sawPartDuringStream = midFiles.some((name) => /^stream\.raw\.part\.\d+\.[0-9a-f]{8}$/.test(name));
+      sawTargetDuringStream = midFiles.includes('stream.raw');
+      // 最后送帧 1：窗口连续推进 1, 2, 3
+      await execOpts.onShardReady([extPacket(1, w, h)]);
+      assert.deepEqual(delivered, [0, 1, 2, 3]);
+      return { mode: 'cluster-stream', frames: [0, 1, 2, 3] };
+    },
+  };
+  const res = await captureRun(plan, {
+    runId: 'run_t14_stream',
+    backendRegistry: reg,
+    executor: streamExec,
+    streaming: true,
+    out: outFile,
+    onPacket: (pkt) => delivered.push(pkt.frame),
+  });
+  assert.equal(sawPartDuringStream, true, '流式写入期间应使用 <out>.part.<pid>.<rand> 临时文件');
+  assert.equal(sawTargetDuringStream, false, '流式未完成前绝不能暴露最终目标文件');
+  assert.equal(res.out, outFile);
+  assert.deepEqual(res.frames.map((f) => f.frame), [0, 1, 2, 3]);
+  assert.deepEqual(await fs.readdir(dir), ['stream.raw']);
+  const bytes = await fs.readFile(outFile);
+  assert.equal(bytes.byteLength, 4 * 16 * 16 * 4);
+  for (let f = 0; f < 4; f++) {
+    const slice = bytes.subarray(f * 1024, (f + 1) * 1024);
+    assert.deepEqual([...slice], [...extPacket(f, 16, 16).pixels], `流式落盘帧 ${f} 字节顺序不符`);
+  }
+});
+
+test('T1.4 流式模式中途中止、重复帧、缺帧与分片报错立即终止并删除 .part 临时文件', async (t) => {
+  const reg = createRenderBackendRegistry({ builtins: false, backends: [makeSolidBackend('page')] });
+  const spec = baseSpec({
+    output: { size: [16, 16], fps: '24/1', frames: 3 },
+    shots: [{ id: 's0', in: 0, out: 3, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
+  });
+  const plan = compile(spec, { backendRegistry: reg }).plan;
+
+  // 1) 中途 AbortController 取消：立刻删除 .part 临时文件，目标文件不存在
+  const dirAbort = await tmp(t, 'bm-t14-abort-');
+  const ac = new AbortController();
+  await assert.rejects(
+    () => captureRun(plan, {
+      backendRegistry: reg,
+      streaming: true,
+      out: path.join(dirAbort, 'aborted.raw'),
+      signal: ac.signal,
+      executor: {
+        async execute(execPlan, execOpts) {
+          const [w, h] = execPlan.output.size;
+          await execOpts.onShardReady([extPacket(0, w, h)]);
+          assert.ok((await fs.readdir(dirAbort)).some((n) => n.includes('.part.')), '前提：已生成 .part 临时文件');
+          ac.abort(new Error('mid-stream stop'));
+          await execOpts.onShardReady([extPacket(1, w, h)]);
+        },
+      },
+    }),
+    /mid-stream stop/,
+  );
+  assert.deepEqual(await fs.readdir(dirAbort), [], '中途中止后不得残留任何 .part 或目标文件');
+
+  // 2) 重复帧：抛 VERIFY_DUPLICATE_FRAME (422/4) 并立刻删除 .part
+  const dirDup = await tmp(t, 'bm-t14-dup-');
+  await assert.rejects(
+    () => captureRun(plan, {
+      backendRegistry: reg,
+      streaming: true,
+      out: path.join(dirDup, 'dup.raw'),
+      executor: {
+        async execute(execPlan, execOpts) {
+          const [w, h] = execPlan.output.size;
+          await execOpts.onShardReady([extPacket(0, w, h)]);
+          await execOpts.onShardReady([extPacket(0, w, h)]);
+        },
+      },
+    }),
+    (err) => err.code === 'VERIFY_DUPLICATE_FRAME' && err.httpStatus === 422 && err.exitCode === 4,
+  );
+  assert.deepEqual(await fs.readdir(dirDup), [], '重复帧失败后不得残留任何 .part 文件');
+
+  // 3) 乱序缺帧（只到 0 和 2，缺 1）：抛 VERIFY_INCOMPLETE_FRAMES (422/4) 并立刻删除 .part
+  const dirMiss = await tmp(t, 'bm-t14-miss-');
+  await assert.rejects(
+    () => captureRun(plan, {
+      backendRegistry: reg,
+      streaming: true,
+      out: path.join(dirMiss, 'miss.raw'),
+      executor: {
+        async execute(execPlan, execOpts) {
+          const [w, h] = execPlan.output.size;
+          await execOpts.onShardReady([extPacket(2, w, h), extPacket(0, w, h)]);
+          return { frames: [0, 2] };
+        },
+      },
+    }),
+    (err) => err.code === 'VERIFY_INCOMPLETE_FRAMES' && err.httpStatus === 422 && err.exitCode === 4,
+  );
+  assert.deepEqual(await fs.readdir(dirMiss), [], '缺帧拒收后不得残留任何 .part 或目标文件');
+
+  // 4) 中途分片执行器抛错：立刻删除 .part
+  const dirErr = await tmp(t, 'bm-t14-err-');
+  await assert.rejects(
+    () => captureRun(plan, {
+      backendRegistry: reg,
+      streaming: true,
+      out: path.join(dirErr, 'err.raw'),
+      executor: {
+        async execute(execPlan, execOpts) {
+          const [w, h] = execPlan.output.size;
+          await execOpts.onShardReady([extPacket(0, w, h)]);
+          throw new Error('worker crashed mid-stream');
+        },
+      },
+    }),
+    /worker crashed mid-stream/,
+  );
+  assert.deepEqual(await fs.readdir(dirErr), [], '分片异常后不得残留任何 .part 文件');
+});

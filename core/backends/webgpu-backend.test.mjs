@@ -515,3 +515,78 @@ test('EXP-PR43-R2 离屏宿主按 dispose/close 所有权单次释放 work，避
   assert.equal(hostCloseCalls, 1);
   assert.deepEqual(closeOrder, ['work-dispose', 'host-close']);
 });
+
+test('T0.2 renderFrame({ format: rgba8|rgba16f, aov }) 确定性线性转 sRGB8 且保留 AOV', async () => {
+  // 1) 离屏宿主返回 colorF32 与 rgba16f 时请求 format:'rgba8' 确定性转 sRGB8（0.5 -> 188，alpha 0.5 -> 128）
+  const offBackend = createWebGpuRenderBackend({
+    openOffscreenHost: async () => ({
+      async load() { return {}; },
+      async renderFrame(_work, frame) {
+        if (frame === 0) {
+          return {
+            width: 1,
+            height: 1,
+            colorF32: new Float32Array([0.5, 0, 1, 0.5]),
+            layers: { depth: { data: new Float32Array([3.25]) } },
+            meta: { frame: 0, entities: [{ name: 'hero' }], texts: [] },
+          };
+        }
+        return {
+          frame: 1,
+          width: 1,
+          height: 1,
+          colorSpace: 'linear-rec709',
+          format: 'rgba16f',
+          pixels: new Uint16Array([0x3800, 0x0000, 0x3c00, 0x3c00]),
+          layers: { objectId: new Uint32Array([7]) },
+        };
+      },
+      async dispose() {},
+    }),
+  });
+  const offSession = await offBackend.open({ output: { size: [1, 1], fps: 24 }, module: 'm.mjs' });
+  const f0 = await offSession.renderFrame(0, { format: 'rgba8', aov: ['depth'] });
+  assert.equal(f0.format, 'rgba8');
+  assert.equal(f0.colorSpace, 'srgb');
+  assert.ok(f0.pixels instanceof Uint8Array);
+  assert.deepEqual([...f0.pixels], [188, 0, 255, 128]);
+  assert.deepEqual([...f0.aux.get('depth')], [3.25]);
+  assert.deepEqual(f0.telemetry, { entities: [{ name: 'hero' }], texts: [], luma: null });
+
+  const f1 = await offSession.renderFrame(1, { format: 'rgba8', aov: ['objectId'] });
+  assert.equal(f1.format, 'rgba8');
+  assert.equal(f1.colorSpace, 'srgb');
+  assert.deepEqual([...f1.pixels], [188, 0, 255, 255]);
+  assert.deepEqual([...f1.aux.get('objectId')], [7]);
+
+  const f1Raw = await offSession.renderFrame(1, { format: 'rgba16f', aov: ['objectId'] });
+  assert.equal(f1Raw.format, 'rgba16f');
+  assert.equal(f1Raw.colorSpace, 'linear-rec709');
+  assert.deepEqual([...f1Raw.pixels], [0x3800, 0x0000, 0x3c00, 0x3c00]);
+  await assert.rejects(() => offSession.renderFrame(0, { format: 'yuv420p' }), TypeError);
+  await offSession.close();
+
+  // 2) Legacy openHost 路径同样支持 format:'rgba8' 线性转 sRGB8 + AOV
+  const legBackend = createWebGpuRenderBackend({
+    openHost: async () => ({
+      open: async () => ({
+        render: async (frame) => ({
+          width: 1,
+          height: 1,
+          colorF32: new Float32Array([0.5, 0.5, 0.5, 1]),
+          layers: { depth: { data: new Float32Array([9]) } },
+          meta: { frame, entities: [], texts: [] },
+        }),
+        close: async () => {},
+      }),
+      close: async () => {},
+    }),
+  });
+  const legSession = await legBackend.open({ input: {}, env: {} });
+  const legPkt = await legSession.renderFrame(4, { format: 'rgba8', aov: ['depth'] });
+  assert.equal(legPkt.format, 'rgba8');
+  assert.equal(legPkt.colorSpace, 'srgb');
+  assert.deepEqual([...legPkt.pixels], [188, 188, 188, 255]);
+  assert.deepEqual([...legPkt.aux.get('depth')], [9]);
+  await legSession.close();
+});

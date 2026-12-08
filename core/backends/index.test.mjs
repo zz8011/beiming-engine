@@ -51,7 +51,7 @@ test('createRenderBackend 设备类冲突 Fail-Closed 拒收', () => {
   assert.equal(createRenderBackend({ id: 'webgpu', deviceClass: 'gpu' }).deviceClass, 'gpu');
 });
 
-test('createRenderBackend 缺宿主时返回冻结描述符且 open() Fail-Closed', async () => {
+test('createRenderBackend 缺宿主时返回冻结描述符且 open() Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE', async () => {
   const webgpu = createRenderBackend({ id: 'webgpu' });
   assert.equal(webgpu.id, 'beiming-webgpu');
   assert.equal(webgpu.canonicalId, 'beiming-webgpu');
@@ -59,18 +59,26 @@ test('createRenderBackend 缺宿主时返回冻结描述符且 open() Fail-Close
   assert.deepEqual(webgpu.capabilities, { aov: ['depth', 'normal', 'objectId'], sceneQuery: ['bbox3d', 'anchor', 'belowGround'] });
   assert.ok(Object.isFrozen(webgpu));
   assert.equal(validateRenderBackend(webgpu), webgpu);
-  await assert.rejects(() => webgpu.open({}), (error) => error.code === 'ENV_BACKEND_MISSING');
+  await assert.rejects(
+    () => webgpu.open({}),
+    (error) => error.code === 'ENV_BACKEND_UNAVAILABLE'
+      && error.exitCode === 3
+      && error.httpStatus === 503
+      && error.legacyCode === 'env.backend-unavailable',
+  );
 
   const page = createRenderBackend({ id: 'page' });
   assert.equal(page.id, 'beiming-page');
   assert.equal(page.deviceClass, 'cpu');
   assert.deepEqual(page.capabilities, { aov: [], sceneQuery: [] });
   assert.equal(validateRenderBackend(page), page);
+  await assert.rejects(() => page.open({}), (error) => error.code === 'ENV_BACKEND_UNAVAILABLE' && error.exitCode === 3);
 
   const blender = createRenderBackend({ id: 'blender' });
   assert.equal(blender.id, 'ext.blender');
   assert.equal(blender.deviceClass, 'gpu');
   assert.equal(validateRenderBackend(blender), blender);
+  await assert.rejects(() => blender.open({}), (error) => error.code === 'ENV_BACKEND_UNAVAILABLE' && error.exitCode === 3);
 });
 
 test('createRenderBackend 注入离屏宿主后 renderFrame 透传 format 与 aov', async () => {

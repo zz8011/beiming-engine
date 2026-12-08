@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  analyzeModuleAst,
+  checkEditorBoundaries,
+  DEFAULT_POLICIES,
+} from '../../tools/check-editor-boundaries.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const CLI = path.join(ROOT, 'tools', 'check-editor-boundaries.mjs');
+
+function makeTempRepo(t, files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-boundaries-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  }
+  return dir;
+}
+
+test('真实仓库执行 check-editor-boundaries 返回 0 泄漏且满足 CLI --help / --json 契约', () => {
+  const help = spawnSync(process.execPath, [CLI, '--help'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /用法/);
+  assert.match(help.stdout, /退出码/);
+
+  const run = spawnSync(process.execPath, [CLI, '--json'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const env = JSON.parse(run.stdout);
+  assert.equal(env.schemaVersion, 1);
+  assert.equal(env.ok, true);
+  assert.equal(env.exitCode, 0);
+  assert.equal(env.data.leaks.length, 0);
+  assert.ok(env.data.totalFilesScanned > 0);
+});
+
+test('正向测试：4 组边界（kernel-eval / kernel-film-ir / media-geom-pure / style-lib-pure / workbench-spa）全洁净通过', t => {
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': "export { tick } from './time.mjs';\n",
+    'beiming/kernel/eval/time.mjs': 'export const tick = (f) => f / 24;\n',
+    'core/kernel/film-ir.mjs': "import { createHash } from 'node:crypto';\nexport const hash = (s) => createHash('sha256').update(s).digest('hex');\n",
+    'core/media/geom/index.mjs': "export { box } from './raw.mjs';\n",
+    'core/media/geom/raw.mjs': 'export const box = () => new Float64Array(24);\n',
+    'core/media/style/index.mjs': 'export const filter = (px) => px;\n',
+    'core/api/workbench/app.mjs': "export { mount } from './view.mjs';\n",
+    'core/api/workbench/view.mjs': 'export const mount = (el) => el;\n',
+  });
+
+  const res = checkEditorBoundaries({ root: dir, requireAll: true });
+  assert.equal(res.ok, true, JSON.stringify(res.leaks, null, 2));
+  assert.equal(res.leaks.length, 0);
+  assert.equal(res.reports.length, DEFAULT_POLICIES.length);
+  assert.ok(res.reports.every(r => r.status === 'pass'));
+});
+
+test('负向测试：拦截全部 4 组边界的直接与传递式越界导入', t => {
+  const dir = makeTempRepo(t, {
+    // 1. kernel-eval 传递导入 node:fs 与 core/backends
+    'beiming/kernel/eval/index.mjs': "export * from './helper.mjs';\n",
+    'beiming/kernel/eval/helper.mjs': "import fs from 'node:fs';\nimport { b } from '../../../core/backends/x.mjs';\nexport const h = () => [fs, b];\n",
+    'core/backends/x.mjs': 'export const b = 1;\n',
+    // 2. kernel-film-ir 导入 three 与 core/media/geom
+    'core/kernel/film-ir.mjs': "import * as THREE from 'three';\nimport { g } from '../media/geom/index.mjs';\nexport const f = [THREE, g];\n",
+    // 3. media-geom-pure 导入 three 与 node:path
+    'core/media/geom/index.mjs': "import path from 'node:path';\nimport { Mesh } from 'three/addons/x.js';\nexport const g = [path, Mesh];\n",
+    // 4. style-lib-pure 导入 playwright-core
+    'core/media/style/index.mjs': "import pw from 'playwright-core';\nexport const s = pw;\n",
+    // 5. workbench-spa 导入 react / zustand / web-ifc / @react-three/fiber / node:os
+    'core/api/workbench/app.mjs': [
+      "import React from 'react';",
+      "import { Canvas } from '@react-three/fiber';",
+      "import { create } from 'zustand';",
+      "import * as WebIFC from 'web-ifc';",
+      "import os from 'node:os';",
+      'export const app = [React, Canvas, create, WebIFC, os];',
+    ].join('\n'),
+  });
+
+  const res = checkEditorBoundaries({ root: dir, requireAll: true });
+  assert.equal(res.ok, false);
+  const byPolicy = new Map();
+  for (const leak of res.leaks) {
+    if (!byPolicy.has(leak.policy)) byPolicy.set(leak.policy, []);
+    byPolicy.get(leak.policy).push(leak);
+  }
+  assert.ok(byPolicy.get('kernel-eval')?.some(l => l.kind === 'forbidden-node-builtin'));
+  assert.ok(byPolicy.get('kernel-eval')?.some(l => l.kind === 'forbidden-path'));
+  assert.ok(byPolicy.get('kernel-film-ir')?.some(l => l.kind === 'forbidden-package'));
+  assert.ok(byPolicy.get('kernel-film-ir')?.some(l => l.kind === 'forbidden-path'));
+  assert.ok(byPolicy.get('media-geom-pure')?.some(l => l.kind === 'forbidden-node-builtin'));
+  assert.ok(byPolicy.get('media-geom-pure')?.some(l => l.kind === 'forbidden-package'));
+  assert.ok(byPolicy.get('style-lib-pure')?.some(l => l.kind === 'forbidden-package'));
+  assert.equal(byPolicy.get('workbench-spa')?.length, 5);
+
+  const cliRun = spawnSync(process.execPath, [CLI, '--root', dir, '--require-all', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(cliRun.status, 4);
+  const env = JSON.parse(cliRun.stdout);
+  assert.equal(env.ok, false);
+  assert.equal(env.error.code, 'contract.editor-boundaries');
+});
+
+test('负向测试：拦截非字面量动态 import(expr)、require()、module.require() 与 import.meta.glob()', t => {
+  const bypassSource = [
+    'export async function load(name) {',
+    '  const a = await import(name);',
+    '  const b = await import(`./sub/${name}.mjs`);',
+    "  const c = require('three');",
+    "  const d = module.require('node:fs');",
+    "  const e = import.meta.glob('./*.mjs');",
+    '  return [a, b, c, d, e];',
+    '}',
+  ].join('\n');
+
+  const astResult = analyzeModuleAst(bypassSource, 'core/media/geom/bad.mjs');
+  const kinds = astResult.bypasses.map(b => b.kind);
+  assert.deepEqual(kinds, ['dynamic-import', 'dynamic-import', 'require-call', 'require-call', 'import-meta-glob']);
+
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': bypassSource,
+  });
+  const res = checkEditorBoundaries({ root: dir });
+  assert.equal(res.ok, false);
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.equal(geomLeaks.length, 5);
+  assert.ok(geomLeaks.some(l => l.kind === 'dynamic-import'));
+  assert.ok(geomLeaks.some(l => l.kind === 'require-call'));
+  assert.ok(geomLeaks.some(l => l.kind === 'import-meta-glob'));
+});

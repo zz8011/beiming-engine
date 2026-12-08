@@ -1,0 +1,418 @@
+#!/usr/bin/env node
+// 北冥仓库 · 编辑器与纯核 ESM 边界闭包门（基于既有的 acorn@8.19.0，零新依赖）：
+// 递归遍历 4 组关键入口的真实静态 ESM 导入/重导出闭包，拦截越界包、越界目录，
+// 并显式阻断非字面量动态 import(expr)、require(...) 与 import.meta.glob(...) 绕过。
+import fs from 'node:fs';
+import { builtinModules } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as acorn from 'acorn';
+import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const NODE_BUILTINS = new Set(builtinModules.flatMap(name => (name.startsWith('node:') ? [name, name.slice(5)] : [name, `node:${name}`])));
+const JS_EXTENSIONS = ['.mjs', '.js', '.cjs', '.jsx'];
+
+export const DEFAULT_POLICIES = Object.freeze([
+  {
+    id: 'kernel-eval',
+    entries: ['beiming/kernel/eval/index.mjs'],
+    optional: false,
+    forbidNode: true,
+    allowNodeBuiltins: [],
+    forbidPackages: [/^three(?:$|[/-])/i, /^@?playwright(?:$|[/-])/i],
+    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api', 'core/media/geom', 'packages/raea'],
+  },
+  {
+    id: 'kernel-film-ir',
+    entries: ['core/kernel/film-ir.mjs'],
+    optional: false,
+    forbidNode: true,
+    // core/kernel/film-ir.mjs 与 spi.mjs 仅使用 node:crypto 计算确定性 SHA-256 锁哈希，禁止其它所有 Node 宿主 API。
+    allowNodeBuiltins: ['node:crypto'],
+    forbidPackages: [/^three(?:$|[/-])/i, /^@?playwright(?:$|[/-])/i],
+    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api', 'core/media/geom', 'packages/raea'],
+  },
+  {
+    id: 'media-geom-pure',
+    entries: ['core/media/geom/index.mjs'],
+    optional: true,
+    forbidNode: true,
+    allowNodeBuiltins: [],
+    forbidPackages: [/^three(?:$|[/-])/i],
+    forbidPaths: ['core/backends', 'core/comp', 'core/jobs', 'core/api'],
+  },
+  {
+    id: 'style-lib-pure',
+    entries: ['core/media/style/index.mjs', 'packages/style-lib/index.mjs'],
+    optional: true,
+    forbidNode: true,
+    allowNodeBuiltins: [],
+    forbidPackages: [/^three(?:$|[/-])/i, /^@?playwright(?:$|[/-])/i],
+    forbidPaths: [],
+  },
+  {
+    id: 'workbench-spa',
+    entries: ['core/api/workbench/app.mjs'],
+    optional: true,
+    forbidNode: true,
+    allowNodeBuiltins: [],
+    forbidPackages: [
+      /^react(?:$|[/-])/i,
+      /^@react-three(?:$|\/)/i,
+      /^zustand(?:$|\/)/i,
+      /^next(?:$|\/)/i,
+      /^web-ifc(?:$|\/)/i,
+      /^three(?:$|[/-])/i,
+    ],
+    forbidPaths: [],
+  },
+]);
+
+function toPosix(rel) {
+  return rel.split(path.sep).join('/');
+}
+
+function isWithin(relPath, prefix) {
+  return relPath === prefix || relPath.startsWith(`${prefix}/`);
+}
+
+function resolveLocalModule(root, fromRel, specifier) {
+  const clean = specifier.split(/[?#]/, 1)[0];
+  const baseAbs = path.resolve(root, path.dirname(fromRel), clean);
+  const candidates = [
+    baseAbs,
+    ...JS_EXTENSIONS.map(ext => `${baseAbs}${ext}`),
+    ...JS_EXTENSIONS.map(ext => path.join(baseAbs, `index${ext}`)),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        const rel = toPosix(path.relative(root, candidate));
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+          return { outsideRepo: true, rel };
+        }
+        return { outsideRepo: false, rel };
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+    }
+  }
+  return null;
+}
+
+function walkAst(node, visitor) {
+  if (!node || typeof node !== 'object') return;
+  visitor(node);
+  for (const key of Object.keys(node)) {
+    if (key === 'start' || key === 'end' || key === 'loc') continue;
+    const value = node[key];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item.type === 'string') walkAst(item, visitor);
+      }
+    } else if (value && typeof value.type === 'string') {
+      walkAst(value, visitor);
+    }
+  }
+}
+
+export function analyzeModuleAst(source, relPath) {
+  let ast;
+  try {
+    ast = acorn.parse(source, {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      allowHashBang: true,
+      locations: true,
+    });
+  } catch (err) {
+    return {
+      specifiers: [],
+      bypasses: [{
+        kind: 'parse-error',
+        file: relPath,
+        line: err?.loc?.line ?? 1,
+        message: `Acorn 无法解析 ESM 源码：${err.message}`,
+      }],
+    };
+  }
+
+  const specifiers = [];
+  const bypasses = [];
+
+  walkAst(ast, node => {
+    const line = node.loc?.start?.line ?? 1;
+    if (node.type === 'ImportDeclaration' && node.source?.type === 'Literal' && typeof node.source.value === 'string') {
+      specifiers.push({ specifier: node.source.value, line });
+      return;
+    }
+    if ((node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration')
+      && node.source?.type === 'Literal' && typeof node.source.value === 'string') {
+      specifiers.push({ specifier: node.source.value, line });
+      return;
+    }
+    if (node.type === 'ImportExpression') {
+      const src = node.source;
+      if (src?.type === 'Literal' && typeof src.value === 'string') {
+        specifiers.push({ specifier: src.value, line });
+      } else if (src?.type === 'TemplateLiteral' && src.expressions.length === 0 && src.quasis.length === 1) {
+        specifiers.push({ specifier: src.quasis[0].value.cooked ?? src.quasis[0].value.raw, line });
+      } else {
+        bypasses.push({
+          kind: 'dynamic-import',
+          file: relPath,
+          line,
+          message: '禁止非字面量动态 import(expr)，静态边界闭包要求全部模块引用可判定',
+        });
+      }
+      return;
+    }
+    if (node.type === 'CallExpression') {
+      const callee = node.callee;
+      if (callee?.type === 'Identifier' && callee.name === 'require') {
+        bypasses.push({
+          kind: 'require-call',
+          file: relPath,
+          line,
+          message: '禁止调用 require(...)，静态边界闭包仅允许可分析的 ESM 导入',
+        });
+        return;
+      }
+      if (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier') {
+        if (callee.property.name === 'require'
+          && callee.object?.type === 'Identifier' && callee.object.name === 'module') {
+          bypasses.push({
+            kind: 'require-call',
+            file: relPath,
+            line,
+            message: '禁止调用 module.require(...)，静态边界闭包仅允许可分析的 ESM 导入',
+          });
+          return;
+        }
+        if ((callee.property.name === 'glob' || callee.property.name === 'globEager')
+          && callee.object?.type === 'MetaProperty'
+          && callee.object.meta?.name === 'import'
+          && callee.object.property?.name === 'meta') {
+          bypasses.push({
+            kind: 'import-meta-glob',
+            file: relPath,
+            line,
+            message: `禁止调用 import.meta.${callee.property.name}(...)，静态边界闭包禁止通配动态装载`,
+          });
+        }
+      }
+    }
+  });
+
+  return { specifiers, bypasses };
+}
+
+function checkSpecifierAgainstPolicy(specifier, resolvedRel, policy) {
+  const allowNode = new Set(policy.allowNodeBuiltins ?? []);
+  const isNodeSpec = specifier.startsWith('node:') || NODE_BUILTINS.has(specifier);
+  if (policy.forbidNode && isNodeSpec) {
+    const normalized = specifier.startsWith('node:') ? specifier : `node:${specifier}`;
+    if (!allowNode.has(specifier) && !allowNode.has(normalized)) {
+      return { kind: 'forbidden-node-builtin', reason: `边界 ${policy.id} 禁止导入 Node 内置模块 ${specifier}` };
+    }
+  }
+  for (const re of policy.forbidPackages ?? []) {
+    if (re.test(specifier)) {
+      return { kind: 'forbidden-package', reason: `边界 ${policy.id} 禁止导入受限包 ${specifier}` };
+    }
+  }
+  if (resolvedRel) {
+    for (const forbiddenDir of policy.forbidPaths ?? []) {
+      if (isWithin(resolvedRel, forbiddenDir)) {
+        return { kind: 'forbidden-path', reason: `边界 ${policy.id} 禁止跨界导入 ${resolvedRel}（禁止目录 ${forbiddenDir}）` };
+      }
+    }
+  }
+  return null;
+}
+
+export function checkEditorBoundaries({ root = ROOT, policies = DEFAULT_POLICIES, requireAll = false } = {}) {
+  const absRoot = path.resolve(root);
+  const reports = [];
+  const leaks = [];
+
+  for (const policy of policies) {
+    const existingEntries = policy.entries.filter(rel => {
+      try {
+        return fs.statSync(path.join(absRoot, rel)).isFile();
+      } catch {
+        return false;
+      }
+    });
+
+    if (existingEntries.length === 0) {
+      if (policy.optional && !requireAll) {
+        reports.push({ id: policy.id, status: 'skipped-absent', entries: policy.entries, filesScanned: 0, leaks: 0 });
+        continue;
+      }
+      const missingLeak = {
+        policy: policy.id,
+        kind: 'missing-entrypoint',
+        file: policy.entries[0],
+        line: 1,
+        specifier: null,
+        chain: [policy.entries[0]],
+        message: `缺少必需边界入口：${policy.entries.join(' / ')}`,
+      };
+      leaks.push(missingLeak);
+      reports.push({ id: policy.id, status: 'failed', entries: policy.entries, filesScanned: 0, leaks: 1 });
+      continue;
+    }
+
+    const visited = new Set();
+    const policyLeaks = [];
+
+    const visit = (relFile, chain) => {
+      if (visited.has(relFile)) return;
+      visited.add(relFile);
+      const source = fs.readFileSync(path.join(absRoot, relFile), 'utf8');
+      const { specifiers, bypasses } = analyzeModuleAst(source, relFile);
+
+      for (const bypass of bypasses) {
+        policyLeaks.push({
+          policy: policy.id,
+          kind: bypass.kind,
+          file: relFile,
+          line: bypass.line,
+          specifier: null,
+          chain: [...chain],
+          message: bypass.message,
+        });
+      }
+
+      for (const { specifier, line } of specifiers) {
+        const isRelative = specifier.startsWith('./') || specifier.startsWith('../');
+        if (isRelative) {
+          const resolved = resolveLocalModule(absRoot, relFile, specifier);
+          if (!resolved) {
+            policyLeaks.push({
+              policy: policy.id,
+              kind: 'unresolved-import',
+              file: relFile,
+              line,
+              specifier,
+              chain: [...chain, specifier],
+              message: `边界 ${policy.id} 存在无法解析的相对导入 ${specifier}`,
+            });
+            continue;
+          }
+          if (resolved.outsideRepo) {
+            policyLeaks.push({
+              policy: policy.id,
+              kind: 'outside-repo',
+              file: relFile,
+              line,
+              specifier,
+              chain: [...chain, resolved.rel],
+              message: `边界 ${policy.id} 禁止越出仓库根导入 ${specifier}`,
+            });
+            continue;
+          }
+          const violation = checkSpecifierAgainstPolicy(specifier, resolved.rel, policy);
+          if (violation) {
+            policyLeaks.push({
+              policy: policy.id,
+              kind: violation.kind,
+              file: relFile,
+              line,
+              specifier,
+              target: resolved.rel,
+              chain: [...chain, resolved.rel],
+              message: violation.reason,
+            });
+            continue;
+          }
+          if (JS_EXTENSIONS.includes(path.extname(resolved.rel))) {
+            visit(resolved.rel, [...chain, resolved.rel]);
+          }
+        } else {
+          const violation = checkSpecifierAgainstPolicy(specifier, null, policy);
+          if (violation) {
+            policyLeaks.push({
+              policy: policy.id,
+              kind: violation.kind,
+              file: relFile,
+              line,
+              specifier,
+              chain: [...chain, specifier],
+              message: violation.reason,
+            });
+          }
+        }
+      }
+    };
+
+    for (const entry of existingEntries) {
+      visit(entry, [entry]);
+    }
+
+    leaks.push(...policyLeaks);
+    reports.push({
+      id: policy.id,
+      status: policyLeaks.length === 0 ? 'pass' : 'fail',
+      entries: existingEntries,
+      filesScanned: visited.size,
+      leaks: policyLeaks.length,
+    });
+  }
+
+  return {
+    ok: leaks.length === 0,
+    reports,
+    leaks,
+    totalFilesScanned: reports.reduce((sum, item) => sum + item.filesScanned, 0),
+  };
+}
+
+function formatHuman(result) {
+  const lines = ['北冥仓库 · ESM 静态边界闭包检查'];
+  for (const r of result.reports) {
+    const tag = r.status === 'pass' ? 'OK  ' : r.status === 'skipped-absent' ? 'SKIP' : 'FAIL';
+    lines.push(`  ${tag}  ${r.id.padEnd(18)} ${r.entries.join(', ')} (${r.filesScanned} 文件, ${r.leaks} 泄漏)`);
+  }
+  for (const leak of result.leaks) {
+    lines.push(`  [FAIL:${leak.policy}:${leak.kind}] ${leak.file}:${leak.line} ${leak.message}`);
+    lines.push(`    链路: ${leak.chain.join(' -> ')}`);
+  }
+  lines.push(`总计：扫描 ${result.totalFilesScanned} 个模块，发现 ${result.leaks.length} 个边界泄漏。`);
+  return lines.join('\n');
+}
+
+const command = defineCommand({
+  name: 'check-editor-boundaries',
+  summary: '基于 acorn 递归检查 4 组纯核与工作台入口的 ESM 静态边界闭包（禁动态绕过）',
+  usage: ['node tools/check-editor-boundaries.mjs [--root <目录>] [--require-all] [--json]'],
+  options: {
+    root: { type: 'string', arg: '<目录>', describe: '指定仓库根目录（默认当前仓库）' },
+    'require-all': { type: 'boolean', describe: '要求所有可选边界入口必须存在，否则报错' },
+  },
+  async run(ctx) {
+    const result = checkEditorBoundaries({
+      root: ctx.opts.root ?? ROOT,
+      requireAll: Boolean(ctx.opts['require-all']),
+    });
+    ctx.out(formatHuman(result));
+    return {
+      exitCode: result.ok ? EXIT.OK : EXIT.CONTRACT,
+      error: result.ok
+        ? null
+        : {
+          code: 'contract.editor-boundaries',
+          message: `发现 ${result.leaks.length} 个 ESM 静态边界泄漏`,
+          hint: '清理受限包/跨层导入，或移除非字面量 import(expr) / require() / import.meta.glob()',
+        },
+      data: result,
+      outputs: [],
+    };
+  },
+});
+
+if (isMain(import.meta.url)) {
+  await runCli(command);
+}

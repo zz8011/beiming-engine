@@ -1211,3 +1211,42 @@ test('EXP-PR13-P2-1：无空格二元续行回归矩阵——`seq+` 换行不是
     });
   }
 });
+
+test('v4 增量扩位：core/media (L2) 与 core/verify (L3.5) 单向依赖及 F1 BIM 防火墙', () => {
+  // 正向：core/backends -> core/media，core/comp -> core/media，core/verify -> core/comp & core/media，core/api -> core/verify
+  withFixture(({ root, put }) => {
+    put('core/foundation/f.mjs', 'export const f = 1;\n');
+    put('core/kernel/k.mjs', "import { f } from '../foundation/f.mjs';\nexport const k = f;\n");
+    put('core/media/geom.mjs', "import { k } from '../kernel/k.mjs';\nexport const g = k;\n");
+    put('core/backends/b.mjs', "import { g } from '../media/geom.mjs';\nexport const b = g;\n");
+    put('core/comp/c.mjs', "import { b } from '../backends/b.mjs';\nimport { g } from '../media/geom.mjs';\nexport const c = b + g;\n");
+    put('core/verify/v.mjs', "import { c } from '../comp/c.mjs';\nimport { g } from '../media/geom.mjs';\nexport const v = c + g;\n");
+    put('core/api/a.mjs', "import { v } from '../verify/v.mjs';\nexport const a = v;\n");
+    assert.deepEqual(checkArchitecture(root).problems, []);
+  });
+
+  // 逆向：core/media -> core/backends、core/kernel -> core/media、core/comp -> core/verify 全部阻断
+  withFixture(({ root, put }) => {
+    put('core/kernel/k.mjs', "import { g } from '../media/geom.mjs';\nexport const k = g;\n");
+    put('core/media/geom.mjs', "import { b } from '../backends/b.mjs';\nexport const g = b;\n");
+    put('core/backends/b.mjs', 'export const b = 1;\n');
+    put('core/comp/c.mjs', "import { v } from '../verify/v.mjs';\nexport const c = v;\n");
+    put('core/verify/v.mjs', 'export const v = 1;\n');
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    for (const file of ['core/kernel/k.mjs', 'core/media/geom.mjs', 'core/comp/c.mjs']) {
+      assert.ok(result.problems.some((p) => p.rule === 'dag-layer' && p.file === file), `${file} 应报 dag-layer：${JSON.stringify(result.problems)}`);
+    }
+  });
+
+  // F1 BIM/AEC 防火墙：core/** 与 beiming/** 生产代码阻断，测试文件不误报
+  withFixture(({ root, put }) => {
+    const bimWall = ['Wall', 'Node'].join('');
+    const bimIfc = ['ifc', 'Role'].join('');
+    put('core/media/bad.mjs', `export class ${bimWall} {}\n`);
+    put('beiming/api/bad.mjs', `export const role = '${bimIfc}';\n`);
+    put('core/media/bad.test.mjs', `export class ${bimWall} {}\n`);
+    const problems = problemsFor(root, 'no-bim-entity');
+    assert.deepEqual(problems.map((p) => p.file).sort(), ['beiming/api/bad.mjs', 'core/media/bad.mjs']);
+  });
+});

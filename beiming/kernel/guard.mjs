@@ -44,17 +44,20 @@ const budgetSourceExtensions = new Set([...extensions, '.rs', '.wgsl', '.c', '.c
 const lockedEvalFieldDebt = [];
 const MAX_FILE_LINES = 600;
 
-// 5 层严格有向无环图（DAG）：core/foundation -> core/kernel -> core/backends / packages/audio -> core/comp / core/jobs -> core/api
-const CORE_LAYER_DIRS = new Set(['foundation', 'kernel', 'backends', 'comp', 'jobs', 'api']);
+// 严格有向无环图（DAG）：core/foundation -> core/kernel -> core/media <- core/backends | packages/audio -> core/comp / core/jobs -> core/verify -> core/api
+const CORE_LAYER_DIRS = new Set(['foundation', 'kernel', 'media', 'backends', 'comp', 'jobs', 'verify', 'api']);
 const DAG_LAYER_RANK = new Map([
   ['core/foundation', 0],
   ['core/kernel', 1],
+  ['core/media', 2],
   ['core/backends', 2],
   ['packages/audio', 2],
   ['core/comp', 3],
   ['core/jobs', 3],
+  ['core/verify', 3.5],
   ['core/api', 4],
 ]);
+const BIM_ENTITY_RE = new RegExp(`\\b(?:${['SiteNode', 'WallNode', 'SlabNode', 'ifcRole', 'storeyId', 'surfaceRole', 'HVAC'].join('|')})\\b`);
 
 // 旧目录到 beiming/* 的最小受审静态边界（仅限夜间回归核验入口，禁止动态 loadRepoModule 绕过）。
 const ALLOWED_LEGACY_STATIC_BOUNDARY = new Map([
@@ -1792,14 +1795,20 @@ export function checkArchitecture(repoRoot, options = {}) {
     const isFileTest = isTestFile(fileRelative);
     let parsed = isPython ? python.files.get(file) : undefined;
     let tokens = null;
+    let sourceText = null;
     if (!parsed) {
-      tokens = tokenize(readFileSync(path.join(root, file), 'utf8'), isPython);
+      sourceText = readFileSync(path.join(root, file), 'utf8');
+      tokens = tokenize(sourceText, isPython);
       parsed = {
         imports: isPython
           ? [...pythonTokenImports(tokens)]
           : [...jsReferences(tokens, inManaged, STATIC_REPO_PATH_IMPORT_FILES.has(file))],
         fields: evalSource ? [...forbiddenFields(tokens, isPython)] : [],
       };
+    }
+    if (inManaged && !isFileTest && file !== 'beiming/kernel/guard.mjs') {
+      const bimMatch = BIM_ENTITY_RE.exec(sourceText ?? readFileSync(path.join(root, file), 'utf8'));
+      if (bimMatch) addProblem('no-bim-entity', file, `F1 防火墙：禁止在北冥内核中引入 BIM/AEC 实体标识（${bimMatch[0]}）`);
     }
     if (isJsLike && tokens) {
       checkDynamicBypass(file, directory, tokens, addProblem);
@@ -1840,8 +1849,9 @@ export function checkArchitecture(repoRoot, options = {}) {
           if (inDag && targetInDag && fromComp && toComp && fromComp !== toComp) {
             const toRank = dagRankOf(toComp);
             if (fromRank !== undefined && toRank !== undefined) {
-              if (toRank > fromRank || (fromRank === 2 && toRank === 2)) {
-                addProblem('dag-layer', file, `违反 5 层 DAG 依赖方向：${fromComp}(L${fromRank}) 禁止依赖 ${toComp}(L${toRank})（${specifier}）`);
+              const allowedL2Edge = fromComp === 'core/backends' && toComp === 'core/media';
+              if (toRank > fromRank || (fromRank === 2 && toRank === 2 && !allowedL2Edge)) {
+                addProblem('dag-layer', file, `违反 DAG 依赖方向：${fromComp}(L${fromRank}) 禁止依赖 ${toComp}(L${toRank})（${specifier}）`);
               }
             }
           }

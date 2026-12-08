@@ -250,3 +250,69 @@ test('内容锁忽略执行耗时和对象键序，覆盖嵌套业务字段与�
   ir.shots[0].params.compileMs--; ir.shots[0].params.a.reverse();
   assert.notEqual(compileFilmIR(ir).lockHash, hash);
 });
+
+test('T1.3 compileFilmIR 物化只读 deviceClass/canonicalBackend 且 irVersion 1.0 黄金哈希逐字节零漂移', () => {
+  // 1) 最小示例黄金哈希锁（与新增派生字段前的 irVersion 1.0 逐字节一致）
+  const minimalPlan = compileFilmIR(MINIMAL_FILM_IR_EXAMPLE);
+  assert.equal(
+    minimalPlan.lockHash,
+    'sha256:daa5377a2afa052185a148c0e5bb9a5fa0a221f725a29e924cabfe8c48c31ed5',
+    'MINIMAL_FILM_IR_EXAMPLE 黄金哈希绝不可漂移',
+  );
+  assert.equal(minimalPlan.shots[0].deviceClass, 'cpu');
+  assert.equal(minimalPlan.shots[0].canonicalBackend, 'beiming-page');
+  assert.ok(Object.isFrozen(minimalPlan.shots) && Object.isFrozen(minimalPlan.shots[0]));
+
+  // 2) 多镜头 webgpu + page 黄金哈希锁与派生字段校验
+  const multi = minimal();
+  multi.output.frames = 48;
+  multi.shots = [
+    { id: 's0', in: 0, out: 24, backend: 'webgpu', module: 'a.mjs', colorRef: 'linear' },
+    { id: 's1', in: 24, out: 48, backend: 'page', module: 'b.mjs', colorRef: 'srgb' },
+  ];
+  const multiPlan = compileFilmIR(multi);
+  assert.equal(
+    multiPlan.lockHash,
+    'sha256:c376497f637213c8eb435758b228d1a6a675205db5f8774b18fbd9387339558f',
+    '多镜头 irVersion 1.0 黄金哈希绝不可漂移',
+  );
+  assert.equal(multiPlan.shots[0].deviceClass, 'gpu');
+  assert.equal(multiPlan.shots[0].canonicalBackend, 'beiming-webgpu');
+  assert.equal(multiPlan.shots[1].deviceClass, 'cpu');
+  assert.equal(multiPlan.shots[1].canonicalBackend, 'beiming-page');
+
+  // 3) computeIrLockHash 显式剔除 deviceClass / canonicalBackend / compileMs / lockHash / jobId
+  assert.equal(
+    computeIrLockHash({
+      ...multiPlan,
+      jobId: 'job_ephemeral_99',
+      compileMs: 12.5,
+      shots: multiPlan.shots.map(s => ({ ...s, deviceClass: 'cpu', canonicalBackend: 'override' })),
+    }),
+    multiPlan.lockHash,
+  );
+
+  // 4) 未知自定义后端：canonicalBackend 原样保留 shot.backend，deviceClass 取注册表值
+  const customReg = createRenderBackendRegistry({
+    builtins: false,
+    backends: [
+      { id: 'custom-ray', deviceClass: 'gpu', open() {} },
+      { id: 'blender', deviceClass: 'gpu', open() {} },
+    ],
+  });
+  const customIr = minimal();
+  customIr.output.frames = 48;
+  customIr.shots = [
+    { id: 'c0', in: 0, out: 24, backend: 'custom-ray', module: 'r.mjs', colorRef: 'linear' },
+    { id: 'c1', in: 24, out: 48, backend: 'blender', module: 'b.mjs', colorRef: 'linear' },
+  ];
+  const customPlan = compileFilmIR(customIr, { backends: customReg });
+  assert.equal(customPlan.shots[0].deviceClass, 'gpu');
+  assert.equal(customPlan.shots[0].canonicalBackend, 'custom-ray');
+  assert.equal(customPlan.shots[1].deviceClass, 'gpu');
+  assert.equal(customPlan.shots[1].canonicalBackend, 'ext.blender');
+
+  // 5) 输入 FilmIR 仍严禁自带派生字段
+  invalid(ir => { ir.shots[0].deviceClass = 'cpu'; }, '/shots/0/deviceClass', 'UNKNOWN_FIELD');
+  invalid(ir => { ir.shots[0].canonicalBackend = 'beiming-page'; }, '/shots/0/canonicalBackend', 'UNKNOWN_FIELD');
+});

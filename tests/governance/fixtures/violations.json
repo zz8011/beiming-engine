@@ -32,6 +32,7 @@
     { "rule": "core.doc-commands", "title": "文档里的新建命令路线不在注册表", "append": { "routes/README.md": "\n```sh\nnpm run new -- z my-film\n```\n" }, "expect": "不在注册表里" },
     { "rule": "core.vendor-immutable", "title": "作品被放进第三方快照", "write": { "cases/vendor/lock.json": "{ \"repositories\": [{ \"name\": \"demo\", \"path\": \"vendor/demo\", \"files\": [{ \"path\": \"README.md\", \"size\": 7 }] }] }\n", "cases/vendor/demo/README.md": "# demo\n", "cases/vendor/demo/films/x/index.html": "<p>x</p>\n" }, "expect": "films/" },
     { "rule": "core.vendor-immutable", "title": "快照里多了锁文件没登记的文件", "write": { "cases/vendor/lock.json": "{ \"repositories\": [{ \"name\": \"demo\", \"path\": \"vendor/demo\", \"files\": [{ \"path\": \"README.md\", \"size\": 7 }] }] }\n", "cases/vendor/demo/README.md": "# demo\n", "cases/vendor/demo/extra.js": "1\n" }, "expect": "没登记" },
+    { "rule": "core.test-hygiene", "title": "新增审轮命名测试文件", "write": { "tests/a99-round-check.test.mjs": "import test from 'node:test';\n" }, "expect": "T-001" },
     { "rule": "core.waivers", "title": "豁免条目缺属主与原因", "write": { "tools/repo-check/core/waivers.json": "{ \"waivers\": [{ \"rule\": \"core.terms\", \"file\": \"AGENTS.md\" }] }\n" }, "only": "core", "expect": "缺字段" }
   ]
 }

@@ -104,8 +104,26 @@
 
 状态：**已接入**＝遵守本页全部约定，契约测试 `tests/cli/contract.test.mjs` 自动识别并逐个验证 `--help`、未知参数与 `--json`。识别规则：目标文件调用 `tools/lib/cli.mjs` 的 `runCli`（或 `cli.py` 的 `run`），或调用契约测试 `CLI_KITS` 里登记的各包自带外壳（`tools/env/lib/cli.mjs`、`tools/eval/lib/cli.mjs`、`tools/compliance/lib/cli.mjs`、`tools/qa/lib/cli-kit.mjs`、`tools/run-tests.mjs`；错误码与信封已与 `tools/lib/cli.mjs` 对齐，改用它之后从 `CLI_KITS` 删掉）。**待改造**＝命令已有，但 `--help` 或未知参数的行为还不合规，在契约测试的已知例外表里登记属主与原因，**不执行**。**例外（不适用）**＝设计上就不是本页意义上的命令（参数原样交给别的程序），同样登记在已知例外表里。**在建**＝附录 C3 已分配、尚未合入。`package.json` 里既没接入、也没登记为例外的脚本会让契约测试失败。
 
+`package.json` 的 116 个脚本按以下 10 组连续排列（既有脚本全部保留、零改名）：
+
+| 分组 | 数量 | 常用入口 |
+|---|---|---|
+| 1. 能力自查、装机与环境 | 11 | `capabilities`、`setup`、`env:doctor`、`env:preflight`、`env:gpu`、`remote`、`serve` |
+| 2. 出片编排与金标准渲染 | 8 | `new`、`film`、`beiming:build`、`stills`、`video`、`golden`、`determinism` |
+| 3. 3D 几何、Forma、贴图与 DCC | 8 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill`、`paint`、`dcc:sync` |
+| 4. WebGPU 离屏与 TSL 管线 | 6 | `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
+| 5. A 路线（字体 / 底板 / UV / Lookdev） | 6 | `fonts:fetch`、`fonts:subset`、`plates:check`、`plates:bleed`、`plates:uv-plan`、`lookdev:sweep` |
+| 6. B 路线（原生运行时与桥接） | 10 | `b:build-runtime`、`b:preflight`、`b:render`、`b:prepare`、`native:bridge`、`native:batch` |
+| 7. C 路线（86 式代码动画与风格） | 7 | `c:styles`、`c:styles:check`、`c:setup`、`c:runtime`、`c:fonts:check` |
+| 8. 声音、音效检索、配音与配乐 | 10 | `audio:sfx`、`audio:build`、`audio:qa`、`audio:cuecheck`、`audio:voice`、`audio:music` |
+| 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`qa`、`comp:scan`、`test`、`lint` |
+| 10. 评测、案例库与作品站 | 23 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps`、`site:serve` |
+
+stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：首选统一中枢 `node tools/mcp/hub.mjs`（默认 10 工具：`beiming_capabilities` + 5 个 `film_*` + 4 个 `forma_*`，配置 `BEIMING_API_TOKEN` 或 `--include-api` 后扩展至 33 工具；严格排除 `paint-approve`），并保留独立入口 `node core/api/cli.mjs mcp`、`node tools/mcp/server.mjs`、`node packages/forma/bin/beiming-forma-mcp.mjs` 与 `node beiming/api/cli.mjs mcp` 向后兼容。
+
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
+| `capabilities` | `tools/capabilities.mjs` | 治理骨架 | 已接入：只读能力与边界自查（默认离线快查，支持 `--json` C2 信封、`--only <域,…>` 与 `--probe-loopback` 本机回环探测，不回显本机路径与令牌） |
 | `new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |

@@ -91,6 +91,8 @@ export function wrapCoreError(error, at = '/api', expected = '操作成功完成
     expected,
     message: error?.message ?? String(error),
   });
+  if (error?.refusalKeep !== undefined) core.refusalKeep = error.refusalKeep;
+  else if (error?.data?.refusalKeep !== undefined) core.refusalKeep = error.data.refusalKeep;
   core.cause = error;
   return attachEnvelope(core);
 }
@@ -103,6 +105,180 @@ export function httpStatusFor(error) {
 export function exitCodeFor(error) {
   if (error instanceof CoreError && Number.isInteger(error.exitCode)) return error.exitCode;
   return 1;
+}
+
+export const REFUSAL_KEEP_MAX_TOKENS = 160;
+
+/** 估算 token：UTF-8 字节 ÷ 3.5 向上取整（与全仓统一口径一致）。 */
+export function estimateTokens(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return Math.ceil(Buffer.byteLength(text ?? '', 'utf8') / 3.5);
+}
+
+export function trimRefusalKeep(value, maxTokens = REFUSAL_KEEP_MAX_TOKENS) {
+  const safe = safeJsonValue(value);
+  if (estimateTokens(safe) <= maxTokens) return safe;
+  if (typeof safe === 'string') {
+    const chars = Array.from(safe);
+    let lo = 0;
+    let hi = chars.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const candidate = `${chars.slice(0, mid).join('')}…`;
+      if (estimateTokens(candidate) <= maxTokens) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${chars.slice(0, lo).join('')}…` : '';
+  }
+  if (Array.isArray(safe)) {
+    const kept = [];
+    for (const item of safe) {
+      const next = [...kept, item];
+      if (estimateTokens(next) <= maxTokens) kept.push(item);
+      else break;
+    }
+    return kept;
+  }
+  if (safe !== null && typeof safe === 'object') {
+    const kept = {};
+    for (const [k, v] of Object.entries(safe)) {
+      const candidate = { ...kept, [k]: v };
+      if (estimateTokens(candidate) <= maxTokens) {
+        kept[k] = v;
+      } else if (typeof v === 'string') {
+        const budget = maxTokens - estimateTokens(kept) - estimateTokens(k) - 4;
+        if (budget > 2) {
+          const shortened = trimRefusalKeep(v, budget);
+          if (shortened && estimateTokens({ ...kept, [k]: shortened }) <= maxTokens) kept[k] = shortened;
+        }
+      }
+    }
+    return kept;
+  }
+  return null;
+}
+
+/**
+ * 把 envelope/0.1（或 core 错误信封）压进 token 上限，显式白名单保留 data.refusalKeep（≤ 160 tok），
+ * 压至 400 tok 仍不裁减 refusalKeep。
+ */
+export function fitEnvelope(env, limit, spill) {
+  const hasRefusalKeep = Boolean(
+    env?.data && typeof env.data === 'object' && !Array.isArray(env.data)
+    && Object.hasOwn(env.data, 'refusalKeep') && env.data.refusalKeep !== undefined,
+  );
+  if (!Number.isFinite(limit) || estimateTokens(env) <= limit) {
+    if (!hasRefusalKeep || estimateTokens(env.data.refusalKeep) <= REFUSAL_KEEP_MAX_TOKENS) return env;
+    const bounded = structuredClone(env);
+    bounded.data.refusalKeep = trimRefusalKeep(bounded.data.refusalKeep, REFUSAL_KEEP_MAX_TOKENS);
+    return bounded;
+  }
+  const full = structuredClone(env);
+  const out = structuredClone(env);
+  if (!out.data || typeof out.data !== 'object' || Array.isArray(out.data)) out.data = {};
+  const keptRefusal = hasRefusalKeep ? trimRefusalKeep(out.data.refusalKeep, REFUSAL_KEEP_MAX_TOKENS) : undefined;
+  if (hasRefusalKeep) out.data.refusalKeep = keptRefusal;
+  const extra = typeof spill === 'function' ? spill(full) : null;
+  if (extra && Array.isArray(out.outputs)) out.outputs = [...out.outputs, extra];
+  out.data.truncated = true;
+
+  if (Array.isArray(out.diagnostics) && out.diagnostics.length > 1) {
+    const total = out.diagnostics.length;
+    const order = out.diagnostics
+      .map((d, i) => [d, i])
+      .sort((a, b) => (a[0]?.severity === b[0]?.severity ? b[1] - a[1] : a[0]?.severity === 'warning' ? -1 : 1));
+    while (estimateTokens(out) > limit && out.diagnostics.length > 1) {
+      const [drop] = order.shift();
+      out.diagnostics = out.diagnostics.filter((d) => d !== drop);
+      out.data.diagnosticsTotal = total;
+    }
+  }
+
+  for (let guard = 0; estimateTokens(out) > limit && guard < 200; guard++) {
+    const arrays = Object.entries(out.data)
+      .filter(([k, v]) => k !== 'refusalKeep' && Array.isArray(v) && v.length > 0)
+      .sort((a, b) => JSON.stringify(b[1]).length - JSON.stringify(a[1]).length);
+    if (!arrays.length) break;
+    const [key, arr] = arrays[0];
+    out.data[`${key}Total`] ??= arr.length;
+    out.data[key] = arr.slice(0, Math.max(0, Math.floor(arr.length / 2)));
+  }
+
+  if (estimateTokens(out) > limit) {
+    out.data = Object.fromEntries(
+      Object.entries(out.data)
+        .filter(([k, v]) => k !== 'refusalKeep' && (v === null || typeof v !== 'object'))
+        .map(([k, v]) => [k, typeof v === 'string' && v.length > 200 ? `${v.slice(0, 200)}…` : v]),
+    );
+    out.data.truncated = true;
+    if (hasRefusalKeep) out.data.refusalKeep = keptRefusal;
+  }
+  if (hasRefusalKeep && estimateTokens(out) > limit) {
+    for (const key of Object.keys(out.data)) {
+      if (key === 'refusalKeep' || key === 'truncated') continue;
+      delete out.data[key];
+      if (estimateTokens(out) <= limit) break;
+    }
+  }
+  if (estimateTokens(out) > limit) {
+    if (Array.isArray(out.diagnostics)) {
+      out.diagnostics = out.diagnostics.slice(0, 1).map((d) => ({
+        code: d.code, layer: d.layer, severity: d.severity, message: String(d.message ?? '').slice(0, 120),
+      }));
+    }
+    if (Array.isArray(out.next)) out.next = out.next.slice(0, 1);
+  }
+  if (estimateTokens(out) > limit) {
+    if (Array.isArray(out.diagnostics)) out.diagnostics = [];
+    if (Array.isArray(out.next)) out.next = [];
+    if (out.error && typeof out.error === 'object') delete out.error.hint;
+    if (Array.isArray(out.errors) && out.errors.length > 0) {
+      out.errors = out.errors.slice(0, 1).map((entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const compact = { code: entry.code, legacyCode: entry.legacyCode, message: String(entry.message ?? '').slice(0, 120) };
+        if (entry.path) compact.path = entry.path;
+        return compact;
+      });
+    }
+  }
+  for (let guard = 0; out.error?.message && estimateTokens(out) > limit && out.error.message.length > 16 && guard < 40; guard++) {
+    out.error.message = `${Array.from(out.error.message.replace(/…$/, '')).slice(0, -8).join('')}…`;
+  }
+  return out;
+}
+
+/** 构造结构化 envelope/0.1 工具错误信封（兼容既有 errors[] 读取方）。 */
+export function formatToolErrorEnvelope(runId, error) {
+  const core = error instanceof CoreError ? error : wrapCoreError(error);
+  const refusalKeep = core.refusalKeep !== undefined
+    ? trimRefusalKeep(core.refusalKeep, REFUSAL_KEEP_MAX_TOKENS)
+    : undefined;
+  const at = typeof core.path === 'string' ? core.path.replace(/^\/+/, '').replace(/\/+$/, '') : '';
+  return {
+    format: 'envelope/0.1',
+    ok: false,
+    runId,
+    exitCode: exitCodeFor(core),
+    error: {
+      code: core.code,
+      legacyCode: core.legacyCode,
+      message: core.message,
+      ...(core.path ? { path: core.path } : {}),
+      ...(core.didYouMean ? { didYouMean: core.didYouMean } : {}),
+      ...(core.fix?.length ? { fix: core.fix } : {}),
+    },
+    errors: [core.toJSON()],
+    outputs: [],
+    data: refusalKeep === undefined ? {} : { refusalKeep },
+    diagnostics: [{
+      code: core.legacyCode,
+      layer: 'L1',
+      severity: 'error',
+      ...(at ? { at } : {}),
+      message: core.message,
+    }],
+    next: [],
+  };
 }
 
 export function safeJsonValue(value, seen = new WeakSet(), depth = 0) {

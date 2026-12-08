@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 import { StringDecoder } from 'node:string_decoder';
 import { compile, preview, render, inspect, diff } from './verbs.mjs';
-import { formatErrorEnvelope, plainRecord } from '../kernel/errors.mjs';
-import { newRunId, wrapCoreError } from './errors-helper.mjs';
+import { plainRecord } from '../kernel/errors.mjs';
+import { fitEnvelope, formatToolErrorEnvelope, invalid, newRunId, wrapCoreError } from './errors-helper.mjs';
 import { sanitizeTransportCall, wireValue } from './transport.mjs';
 
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -58,9 +58,15 @@ export function createMcpServer(opts = {}) {
     if (message.method === 'tools/list') return response(id, { tools: TOOLS });
     if (message.method !== 'tools/call') return failure(id, -32601, `Method not found: ${message.method}`);
 
-    if (!plainRecord(message.params)) return failure(id, -32602, 'Invalid params');
+    if (!plainRecord(message.params)) {
+      const env = formatToolErrorEnvelope(opts.runId ?? newRunId(), invalid('tools/call params 必须是普通对象', '/params', message.params));
+      return failure(id, -32602, 'Invalid params', env);
+    }
     const name = message.params.name;
-    if (!TOOLS.some((tool) => tool.name === name)) return failure(id, -32602, `Unknown tool: ${String(name)}`);
+    if (!TOOLS.some((tool) => tool.name === name)) {
+      const env = formatToolErrorEnvelope(opts.runId ?? newRunId(), invalid(`已知工具（${TOOLS.map((t) => t.name).join(', ')}）`, '/params/name', name));
+      return failure(id, -32602, `Unknown tool: ${String(name)}`, env);
+    }
     const rawArgs = message.params.arguments === undefined ? {} : message.params.arguments;
     try {
       const { result, includePixels } = await call(name, rawArgs);
@@ -68,7 +74,10 @@ export function createMcpServer(opts = {}) {
       return response(id, { content: [{ type: 'text', text: JSON.stringify(encoded) }] });
     } catch (error) {
       const core = wrapCoreError(error, `/tools/${name}`, '工具调用成功');
-      const envelope = formatErrorEnvelope(opts.runId ?? newRunId(), [core]);
+      let envelope = formatToolErrorEnvelope(opts.runId ?? newRunId(), core);
+      if (Number.isFinite(opts.envelopeTokenLimit)) {
+        envelope = fitEnvelope(envelope, opts.envelopeTokenLimit);
+      }
       return response(id, { content: [{ type: 'text', text: JSON.stringify(envelope) }], isError: true });
     }
   }

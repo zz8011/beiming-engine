@@ -113,6 +113,10 @@ test('createCompositor 尺寸与入参严格校验', () => {
 test('createCompositor NaN/Infinity Fail-Fast 抛 VERIFY_PIXEL_NON_FINITE', () => {
   const compositor = createCompositor({ width: 2, height: 2 });
   assert.throws(
+    () => compositor.composite({ width: 2, height: 2, background: [NaN, 0, 0, 1] }),
+    (error) => error.code === 'VERIFY_PIXEL_NON_FINITE',
+  );
+  assert.throws(
     () => compositor.composite({ width: 2, height: 2, background: [0, 0, 0, NaN] }),
     (error) => error.code === 'VERIFY_PIXEL_NON_FINITE',
   );
@@ -122,6 +126,19 @@ test('createCompositor NaN/Infinity Fail-Fast 抛 VERIFY_PIXEL_NON_FINITE', () =
   );
   assert.throws(
     () => compositor.composite({ width: 2, height: 2, layers: [{ rgba: [0, -Infinity, 0, 1], rect: [0, 0, 2, 2] }] }),
+    (error) => error.code === 'VERIFY_PIXEL_NON_FINITE',
+  );
+  const okBase = new Float32Array(16);
+  const nanOverlay = new Float32Array(16);
+  nanOverlay[0] = Number.NaN;
+  assert.throws(
+    () => compositor.compositeBuffers(okBase, nanOverlay),
+    (error) => error.code === 'VERIFY_PIXEL_NON_FINITE',
+  );
+  const infOverlay = new Float32Array(16);
+  infOverlay[1] = Number.POSITIVE_INFINITY;
+  assert.throws(
+    () => compositor.compositeBuffers(okBase, infOverlay),
     (error) => error.code === 'VERIFY_PIXEL_NON_FINITE',
   );
 });
@@ -166,17 +183,27 @@ test('createCompositor 复用预乘与编码原语', () => {
   assert.equal(out[0], 188);
 });
 
-test('createCompositor 1080p 整帧合成耗时实测', () => {
+test('createCompositor 1080p 整帧合成耗时实测与像素不变量验证', () => {
   const width = 1920;
   const height = 1080;
   const compositor = createCompositor({ width, height });
-  const layers = [
-    { rgba: [0.2, 0.3, 0.4, 0.9], rect: [0, 0, 1920, 1080] },
-    { rgba: [1, 1, 1, 0.5], rect: [100, 100, 1820, 980] },
-  ];
+  const spec = {
+    width,
+    height,
+    background: [0, 0, 0, 1],
+    layers: [{ rgba: [1, 1, 1, 0.5], rect: [0, 0, width, height] }],
+  };
+  // 预热一次后取 3 帧平均耗时，并验证 1080p 输出维持 188±1 线性合成不变量。
+  compositor.composite(spec);
+  const runs = 3;
   const began = performance.now();
-  const out = compositor.composite({ width, height, background: [0, 0, 0, 1], layers });
-  const ms = performance.now() - began;
+  let out;
+  for (let i = 0; i < runs; i++) out = compositor.composite(spec);
+  const ms = (performance.now() - began) / runs;
   assert.equal(out.length, width * height * 4);
-  console.log(`[perf] createCompositor 1080p 整帧合成：${ms.toFixed(1)} ms（${(1000 / Math.max(ms, 0.001)).toFixed(1)} fps）`);
+  assert.ok(Math.abs(out[0] - 188) <= 1, `1080p 首像素 R=${out[0]}`);
+  assert.equal(out[3], 255);
+  assert.ok(Number.isFinite(ms) && ms >= 0);
+  compositor.dispose();
+  console.log(`[perf] createCompositor 1080p 整帧合成（3 帧均值）：${ms.toFixed(2)} ms/帧（${(1000 / Math.max(ms, 0.001)).toFixed(1)} fps）`);
 });

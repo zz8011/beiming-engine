@@ -9,6 +9,27 @@ export const MINIMAL_FILM_IR_EXAMPLE = copyJson({
   shots: [{ id: 'intro', in: 0, out: 24, backend: 'page', module: 'intro.mjs', colorRef: 'srgb' }],
 });
 const defaultBackends = createRenderBackendRegistry();
+const CANONICAL_BACKEND_ALIASES = Object.freeze({
+  webgpu: 'beiming-webgpu',
+  three: 'beiming-webgpu',
+  'raster-tsl': 'beiming-webgpu',
+  page: 'beiming-page',
+  'legacy-page': 'beiming-page',
+  raea: 'beiming-raea',
+  'ext.raea': 'beiming-raea',
+  pathtrace: 'beiming-pt',
+  'ext.pt': 'beiming-pt',
+  core: 'beiming-core-pt',
+  'ext.vork': 'beiming-vork',
+  blender: 'ext.blender',
+  'beiming-webgpu': 'beiming-webgpu',
+  'beiming-page': 'beiming-page',
+  'beiming-raea': 'beiming-raea',
+  'beiming-pt': 'beiming-pt',
+  'beiming-vork': 'beiming-vork',
+  'beiming-core-pt': 'beiming-core-pt',
+  'ext.blender': 'ext.blender',
+});
 const sampleRate = 48000;
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const uint = value => Number.isSafeInteger(value) && value >= 0;
@@ -268,14 +289,43 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 
+function stripDerivedShot(shot) {
+  if (!shot || typeof shot !== 'object' || Array.isArray(shot)) return shot;
+  if (!Object.hasOwn(shot, 'deviceClass') && !Object.hasOwn(shot, 'canonicalBackend')) return shot;
+  const { deviceClass: _deviceClass, canonicalBackend: _canonicalBackend, ...rest } = shot;
+  return rest;
+}
+
+function lookupBackend(backends, backendId) {
+  return registryAccess(() => {
+    if (typeof backends.get === 'function') return backends.get(backendId);
+    return backends.list().find(entry => entry?.id === backendId);
+  });
+}
+
+function materializeShot(shot, backends) {
+  const entry = lookupBackend(backends, shot.backend);
+  const canonicalBackend = (typeof entry?.canonicalId === 'string' && entry.canonicalId.trim())
+    ? entry.canonicalId
+    : (Object.hasOwn(CANONICAL_BACKEND_ALIASES, shot.backend) ? CANONICAL_BACKEND_ALIASES[shot.backend] : shot.backend);
+  const deviceClass = entry?.deviceClass === 'cpu' || entry?.deviceClass === 'gpu'
+    ? entry.deviceClass
+    : (canonicalBackend === 'beiming-page' ? 'cpu' : 'gpu');
+  return Object.freeze({ ...shot, deviceClass, canonicalBackend });
+}
+
 export function computeIrLockHash(compiledPlan) {
   const content = { ...compiledPlan };
   if (content.output?.fps !== undefined) {
     const { num, den } = checkedFps(content.output.fps, '/output/fps');
     content.output = { ...content.output, fps: `${num}/${den}` };
   }
+  if (Array.isArray(content.shots)) {
+    content.shots = content.shots.map(stripDerivedShot);
+  }
   delete content.compileMs;
   delete content.lockHash;
+  delete content.jobId;
   return `sha256:${createHash('sha256').update(canonical(content)).digest('hex')}`;
 }
 
@@ -297,9 +347,10 @@ export function compileFilmIR(spec, opts = {}) {
   extensions(ir, '');
   const output = outputPlan(ir.output), fps = checkedFps(output.fps, '/output/fps');
   validateShots(ir.shots, output.frames, backends);
+  const compiledShots = Object.freeze(ir.shots.map(shot => materializeShot(shot, backends)));
   const plan = {
-    irVersion: ir.irVersion, id: ir.id ?? null, seed: ir.seed, output, shots: ir.shots,
-    events: expandEvents(ir.events === undefined ? [] : ir.events, ir.shots, fps),
+    irVersion: ir.irVersion, id: ir.id ?? null, seed: ir.seed, output, shots: compiledShots,
+    events: expandEvents(ir.events === undefined ? [] : ir.events, compiledShots, fps),
     audioPlan: audioPlan(ir.audio === undefined ? { mode: 'none' } : ir.audio, output.frames, fps),
     delivery: deliveryPlan(ir.delivery === undefined ? {} : ir.delivery), extensions: ir.extensions ?? Object.freeze({}),
   };

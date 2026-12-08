@@ -1,0 +1,3 @@
+- 新增离线能力与边界自查命令 `npm run capabilities`（`tools/capabilities.mjs` 与 `tests/tools/capabilities.test.mjs`），提供人类可读速查表、C2 `--json` 信封与显式 `--probe-loopback` 本机回环探测，不引入新依赖或未登记环境变量，且绝不回显令牌。
+- 新增统一 stdio MCP 命令中枢 `node tools/mcp/hub.mjs`（含 `tools/mcp/lib/stdio-proxy.mjs` 与 `tests/film/mcp-hub.test.mjs`），默认聚合 `beiming_capabilities`、5 个 `film_*` 与 4 个 `forma_*` 工具（共 10 个，严格排除人工花钱审批 `paint-approve`），配置 `BEIMING_API_TOKEN` 或传 `--include-api` 时经子进程 stdio 自动桥接 23 个 `beiming_api_*` 工具（共 33 个，零违反 `guard.mjs` 依赖边界），并保持既有专用 MCP 入口完全向后兼容。
+- 整理 `package.json` 全部 116 个脚本为 10 个清晰功能域分组（保留既有全部脚本、零改名且不改动依赖声明），同步更新 `docs/CLI.md`、`AGENTS.md`、`docs/README.md` 与 `tests/ci/shards.mjs`。
