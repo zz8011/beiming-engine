@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { spawnSync } from 'node:child_process';
+import { ffmpegPath } from '../foundation/config.mjs';
 import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { wrapCoreError } from './errors-helper.mjs';
 import { createOutputSink, writeAtomicTempAudio } from './stream-sink.mjs';
@@ -1259,22 +1260,23 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
     output: { size: [16, 16], fps: '24/1', frames: 2 },
     shots: [{ id: 's0', in: 0, out: 2, backend: 'page', module: 'm.mjs', colorRef: 'srgb' }],
   });
-  if (!hasFfmpeg && process.platform === 'win32') {
-    const winDir = await tmp(t, 'bm-exp-pr36-p2-1-win-no-ffmpeg-');
-    await assert.rejects(
-      () => render(spec, { backendRegistry: reg, out: path.join(winDir, 'no-ffmpeg.mp4'), audio }),
-      (err) => err?.code === 'ENV_FFMPEG_MISSING',
-    );
-    assert.deepEqual(await fs.readdir(winDir), [], 'ENV_FFMPEG_MISSING 拒止后零临时或残留文件');
-    return;
-  }
+  // ffmpegPath env parity：与生产 createOutputSink() 同源探测（尊重 FFMPEG 环境变量）
+  const hasConfiguredFfmpeg = spawnSync(ffmpegPath, ['-version'], { windowsHide: true }).status === 0;
+  const missingDir = await tmp(t, 'bm-exp-pr36-p2-1-missing-ffmpeg-');
+  await assert.rejects(
+    () => render(spec, { backendRegistry: reg, out: path.join(missingDir, 'no-ffmpeg.mp4'), audio, ffmpeg: path.join(missingDir, 'nonexistent-ffmpeg-bin') }),
+    (err) => err?.code === 'ENV_FFMPEG_MISSING',
+  );
+  assert.deepEqual(await fs.readdir(missingDir), [], 'ENV_FFMPEG_MISSING 拒止后零临时或残留文件');
+  if (!hasConfiguredFfmpeg && process.platform === 'win32') return;
   let ffmpegOpt;
-  if (!hasFfmpeg) {
+  if (!hasConfiguredFfmpeg) {
     const fakeDir = await tmp(t, 'bm-exp-pr36-p2-1-fake-ffmpeg-');
     const mockJs = path.join(fakeDir, 'fake-ffmpeg.mjs');
     await fs.writeFile(mockJs, [
       'if (process.argv.includes("-encoders")) { process.stdout.write(" V....D libx264\\n A....D aac\\n"); process.exit(0); }',
       'process.stdin.resume();',
+      'setTimeout(() => process.exit(0), 8000);',
       'process.stdin.on("end", () => process.exit(0));',
     ].join('\n'));
     const fakeFfmpeg = path.join(fakeDir, 'fake-ffmpeg.sh');
@@ -1384,6 +1386,30 @@ test('EXP-PR36-P2-1 容器合流音轨 .tmp.wav 写入 ENOSPC 与并发 abort �
     raceMock.mock.restore();
   }
   assert.deepEqual(await fs.readdir(abortRaceDir), [], '并发 abort + writeFile 抛错收敛后输出目录不得残留任何临时文件');
+
+  // 5) microtask abort race：isClosed() 复核通过后、writePacket 的 await 恢复前 abort()，不得残留 .tmp.wav / 子进程
+  const microDir = await tmp(t, 'bm-exp-pr36-p2-1-microtask-');
+  let microSink = null;
+  let microHit = 0;
+  const microMock = t.mock.method(fs, 'writeFile', async (filePath, data, opts) => {
+    const r = await origWriteFile(filePath, data, opts);
+    if (typeof filePath === 'string' && filePath.endsWith('.tmp.wav')) {
+      microHit += 1;
+      // 两级 microtask：排在 writeAtomicTempAudio 恢复(isClosed 复核)之后、writePacket 恢复之前
+      queueMicrotask(() => queueMicrotask(() => { void microSink.abort(new Error('microtask-boundary-abort')); }));
+    }
+    return r;
+  });
+  try {
+    const plan = compile(spec, { backendRegistry: reg }).plan;
+    microSink = createOutputSink(plan, { out: path.join(microDir, 'micro.mp4'), masteredAudio: audio, ...(ffmpegOpt ? { ffmpeg: ffmpegOpt } : {}) });
+    await microSink.writePacket(extPacket(0, 16, 16), { plan, frame: 0 });
+    await microSink.abort();
+  } finally {
+    microMock.mock.restore();
+  }
+  assert.equal(microHit, 1, '测试前提：必须命中 .tmp.wav 写入注入路径');
+  assert.deepEqual(await fs.readdir(microDir), [], 'microtask 边界 abort 后输出目录不得残留 .tmp.wav / 产物');
 });
 
 test('EXP-PR36-P2-2 方式 B 缺帧在投递前即抛 VERIFY_INCOMPLETE_FRAMES，onPacket 与 sink 零回调且零残留', async (t) => {

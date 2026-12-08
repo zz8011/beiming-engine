@@ -243,6 +243,11 @@ export function createOutputSink(plan, opts = {}) {
           if (masteredAudio) {
             candidateAudio = await writeAtomicTempAudio(targetOut, masteredAudio, () => closed);
             if (!candidateAudio) return;
+            // post-await closure recheck：await 恢复的微任务间隙内 abort() 可能已执行，此处到 openRawVideoMux 之间无 await。
+            if (closed) {
+              await cleanupFile(candidateAudio);
+              return;
+            }
           }
           tempOut = candidateOut;
           tempAudio = candidateAudio;
