@@ -1,0 +1,116 @@
+# 北冥引擎 · DCC 同步包 · Unreal 导入脚本（由 node tools/dcc/sync.mjs 生成，除 PAYLOAD 一行外是固定模板）
+# 运行：在 Unreal 编辑器的输出日志里切到 Python，输入  py "<本文件的完整路径>"
+# 做的事：导入 GLB 和图集到 destination → 建材质并把图集接到 BaseColor → 赋给导入的静态网格
+#        → 含 AI 生成内容时写 BeimingAIGC 元数据并保存 → 打印一行 BEIMING_DCC_RESULT。
+# 这份脚本还没有在装了 Unreal 的机器上运行过；标了「未在真机核对」的接口要先在真机上确认。
+import base64
+import json
+import os
+
+import unreal
+
+PAYLOAD = "__BEIMING_PAYLOAD__"
+
+
+class SyncError(Exception):
+    pass
+
+
+def fail(message):
+    print("BEIMING_DCC_ERROR " + " ".join(str(message).split()))
+    raise SyncError(message)
+
+
+def base_dir():
+    here = globals().get("__file__")
+    if here and os.path.isfile(here):
+        return os.path.dirname(os.path.abspath(here))
+    fail("请用 py \"<脚本完整路径>\" 运行，脚本要能找到同步包目录")
+
+
+def local_file(base, rel):
+    full = os.path.normpath(os.path.join(base, rel))
+    if not os.path.isfile(full):
+        fail("找不到文件：" + rel)
+    return full
+
+
+def import_task(filename, destination):
+    task = unreal.AssetImportTask()
+    task.set_editor_property("filename", filename)
+    task.set_editor_property("destination_path", destination)
+    task.set_editor_property("automated", True)
+    task.set_editor_property("replace_existing", True)
+    task.set_editor_property("save", True)
+    return task
+
+
+def main():
+    data = json.loads(base64.b64decode(PAYLOAD).decode("utf-8"))
+    base = base_dir()
+    glb = local_file(base, data["glb"])
+    atlas = local_file(base, data["atlas"])
+    dest = data["destination"]
+    aigc = data["aigc"]
+    label = aigc["implicit"] if aigc["contains"] else None
+    lib = unreal.EditorAssetLibrary
+    mel = unreal.MaterialEditingLibrary
+
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    tasks = [import_task(glb, dest), import_task(atlas, dest)]
+    tools.import_asset_tasks(tasks)
+    imported = []
+    for task in tasks:
+        # imported_object_paths 在 GLB 走新导入框架时是否齐全：未在真机核对
+        imported.extend(str(p) for p in task.get_editor_property("imported_object_paths"))
+    imported = sorted(set(imported))
+    assets = [lib.load_asset(p) for p in imported]
+    meshes = [a for a in assets if isinstance(a, unreal.StaticMesh)]
+    textures = [a for a in assets if isinstance(a, unreal.Texture2D)]
+    if not meshes:
+        fail("GLB 没有导入出静态网格")
+    texture = None
+    for tex in textures:
+        if tex.get_name() == os.path.splitext(os.path.basename(atlas))[0]:
+            texture = tex
+    if texture is None:
+        fail("图集没有导入成贴图")
+
+    mat_name = "M_Beiming_" + data["name"]
+    mat_path = dest + "/" + mat_name
+    if lib.does_asset_exist(mat_path):
+        material = lib.load_asset(mat_path)
+    else:
+        material = tools.create_asset(mat_name, dest, unreal.Material, unreal.MaterialFactoryNew())
+    if material is None:
+        fail("建不出材质：" + mat_path)
+    sample = mel.create_material_expression(material, unreal.MaterialExpressionTextureSample, -400, 0)
+    sample.set_editor_property("texture", texture)
+    # 输出名 "RGB" 与 MP_BASE_COLOR 的写法：未在真机核对
+    if not mel.connect_material_property(sample, "RGB", unreal.MaterialProperty.MP_BASE_COLOR):
+        fail("贴图采样接不到 BaseColor")
+    # recompile_material 的写法：未在真机核对
+    mel.recompile_material(material)
+
+    for mesh in meshes:
+        # static_materials 的条数即材质槽数：未在真机核对
+        for slot in range(len(mesh.get_editor_property("static_materials"))):
+            mesh.set_material(slot, material)
+
+    targets = meshes + [material, texture]
+    if label is not None:
+        for asset in targets:
+            lib.set_metadata_tag(asset, "BeimingAIGC", label)
+    for asset in targets:
+        lib.save_loaded_asset(asset)
+
+    result = {"imported": imported, "material": material.get_path_name(), "aigc": label is not None}
+    print("BEIMING_DCC_RESULT " + json.dumps(result, ensure_ascii=False))
+
+
+try:
+    main()
+except SyncError:
+    raise
+except Exception as error:
+    fail(error)

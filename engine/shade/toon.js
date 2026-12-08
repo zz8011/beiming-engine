@@ -15,7 +15,12 @@
 //   make(opts)：默认参数里的任意键，另加 uniforms / defines / objectId / outlineVertex；
 //     顶点钩子 vertexPars / vertexMainStart / vertexBegin（改 transformed）/ vertexNormal（改 objectNormal）；
 //     片元钩子 fragmentPars / fragmentBase（斑块前写固有色）/ fragmentAlbedo（改 diffuseColor、toonInk、toonOverlay）/ fragmentNormal；
-//     rest（噪声坐标取 aRest，CPU 形变网格用）/ translucent（彩色通道半透明，ID 通道自动不透明）/ noId（不进 ID 通道）
+//     rest（噪声坐标取 aRest，CPU 形变网格用）/ translucent（彩色通道半透明，ID 通道自动不透明）/ noId（不进 ID 通道）；
+//     贴图（不给遮蔽贴图时着色器与 uniform 表逐字节不变）：normalMap（切线空间法线贴图：分档、边缘光、补光、旧法线通道都按扰动后的法线，同 fragmentNormal）/
+//       aoMap、ormMap（遮蔽，读 R 通道；ormMap 是遮蔽 / 粗糙 / 金属合图，两个都给用 aoMap）+ aoIntensity（0..1，遮蔽把亮面压进阴影档的力度；0 = 给了贴图也不压）/
+//       bentNormalMap（RGBA8：RGB 物体空间弯曲法线 n·0.5+0.5、A 可见度）+ bentSkyTint（0..1，0 = 给了也不起作用）：天空冷光按弯曲法线取朝向、乘可见度，
+//         背光侧 / 受光侧边缘光乘相对锥体遮蔽（光锥半角 π/4，开阔面比值为 1）；不给时着色器与 uniform 表逐字节不变；
+//         蒙皮、变形目标与 BatchedMesh 的弯曲法线不随形变 / 批内矩阵变换，只按 normalMatrix（与实例矩阵）走，要用就给静止姿态烘的贴图并接受误差，或者不给
 //   两套 ID 通道都守这两条约定：旧的 uToonPass = 1 通道由着色器自己处理；engine/look 的 ID 图（ids.js）——
 //     noId 的材质 make 时带上 material.userData.noId = true：ids.js 只让用它画的这一个网格（多材质时这一组）不描边、不挡线，
 //     和 TOON_NO_ID 一样只管材质自己；bind 不替它改物体 userData 的描边开关（那些会被子物体继承）；
@@ -72,6 +77,8 @@ export const TOON_BASE = {
   outlineW: 1, instanceId: true,               // 法线长度 = 描边权重；instanceId=false 时整批实例同一个 ID（只画外轮廓）
   side: THREE.FrontSide, fog: true,
   rest: false, translucent: false, noId: false,
+  normalMap: null, aoMap: null, ormMap: null, aoIntensity: 0,   // 贴图（网格要有 uv）；遮蔽只压第一道分档（含投影的 hl）
+  bentNormalMap: null, bentSkyTint: 0,        // 弯曲法线贴图（物体空间）：天空冷光的朝向与量、边缘光的锥体遮蔽
 };
 
 const OWN_VERTEX = rest => ({
@@ -98,8 +105,53 @@ varying vec3 vToonObj;
 flat varying float vToonInst;
 ${join(L, 'pars')}${k.pars || ''}${LUM_GLSL}${NOISE_GLSL}${SS_GLSL}${join(L, 'glsl')}${k.glsl || ''}`;
 
-// 卡通光照合成（替换 meshtoon 里 outgoingLight 那一行）
-const shadeGlsl = (k, s) => {
+// 遮蔽贴图：只在给了 aoMap / ormMap 的材质里注入（不给时着色器与 uniform 表逐字节不变）；ambientOcclusion 由 three 的 aomap_fragment 声明
+const AO_PARS = '#ifdef USE_AOMAP\nuniform float uAoShadeBias;\n#endif\n';
+const AO_SHADE = '  #ifdef USE_AOMAP\n    hlS *= mix( 1.0, ambientOcclusion, uAoShadeBias );\n  #endif\n';
+
+// 弯曲法线贴图：只在给了 bentNormalMap 的材质里注入。贴图是物体空间，顶点把「物体法线 → 视空间」的矩阵三列传下来
+// （实例化时右乘实例矩阵的逆转置）；toonBentCone 是锥体遮蔽（可见锥 cos α = sqrt(1 − 遮蔽)，两球冠交的平滑阶跃近似），光锥半角 π/4
+const BENT_PARS = `uniform sampler2D uBentNormalMap;
+uniform float uBentSkyTint;
+varying vec2 vToonBentUv;
+varying vec3 vToonBentX, vToonBentY, vToonBentZ;
+float toonBentCone( vec3 r, vec3 axis, float vis ) {
+  float cv = acos( sqrt( clamp( 1.0 - vis, 0.0, 1.0 ) ) );
+  float cs = 0.7853981633974483;
+  float b = acos( clamp( dot( r, axis ), - 1.0, 1.0 ) );
+  float d = abs( cv - cs );
+  float x = 1.0 - clamp( ( b - d ) / max( cv + cs - d, 1e-4 ), 0.0, 1.0 );
+  return x * x * ( 3.0 - 2.0 * x ) * ( 1.0 - cos( min( cv, cs ) ) ) / ( 1.0 - cos( cs ) );
+}
+`;
+const BENT_SHADE = `  vec4 toonBentTex = texture2D( uBentNormalMap, vToonBentUv );
+  vec3 toonBentO = toonBentTex.xyz * 2.0 - 1.0;
+  float toonBentLen = length( toonBentO );
+  vec3 toonBentN = N;
+  float toonBentVis = 1.0;
+  if ( toonBentLen > 0.25 ) {
+    toonBentN = normalize( mat3( vToonBentX, vToonBentY, vToonBentZ ) * ( toonBentO / toonBentLen ) );
+    if ( dot( toonBentN, nonPerturbedNormal ) < 0.0 ) toonBentN = - toonBentN;
+    toonBentVis = toonBentTex.a;
+  }
+  vec3 toonBentR = reflect( - V, N );
+  float toonBentSpec = mix( 1.0, clamp( toonBentCone( toonBentR, toonBentN, toonBentVis ) / max( toonBentCone( toonBentR, N, 1.0 ), 1e-4 ), 0.0, 1.0 ), uBentSkyTint );
+`;
+const BENT_SKY = '  sk = dot( normalize( mix( N, toonBentN, uBentSkyTint ) ), skyV );\n';
+const BENT_SKY_M = '  skyM *= mix( 1.0, toonBentVis, uBentSkyTint );\n';
+const BENT_RIM = C => '  ap *= toonBentSpec; rl *= toonBentSpec;' + (C ? ' ap2 *= toonBentSpec; rl2 *= toonBentSpec;' : '') + '\n';
+const BENT_HEAD = 'varying vec2 vToonBentUv;\nvarying vec3 vToonBentX, vToonBentY, vToonBentZ;\n';
+const BENT_PROJECT = `
+vToonBentUv = uv;
+mat3 toonBentM = normalMatrix;
+#ifdef USE_INSTANCING
+  mat3 toonBentI = mat3( instanceMatrix );
+  toonBentM = toonBentM * toonBentI * mat3( 1.0 / dot( toonBentI[ 0 ], toonBentI[ 0 ] ), 0.0, 0.0, 0.0, 1.0 / dot( toonBentI[ 1 ], toonBentI[ 1 ] ), 0.0, 0.0, 0.0, 1.0 / dot( toonBentI[ 2 ], toonBentI[ 2 ] ) );
+#endif
+vToonBentX = toonBentM[ 0 ]; vToonBentY = toonBentM[ 1 ]; vToonBentZ = toonBentM[ 2 ];`;
+
+// 卡通光照合成（替换 meshtoon 里 outgoingLight 那一行）；ao = 带遮蔽压暗的那一版，bent = 带弯曲法线的那一版
+const shadeGlsl = (k, s, ao, bent) => {
   const NR = s.rimNormal ? 'NR' : 'N', C = k.rimCore, aa = glf(k.bandAA), sky = k.skyStepUniform ? 'uSkyStep' : '0.3';
   const rb = C ? 'rimBase' : '1.0 - ndv', rn = C ? ' + rn' : '';
   return /* glsl */`
@@ -108,7 +160,7 @@ vec3 outgoingLight;
   vec3 N = normal;${s.rimNormal ? `
   vec3 NR = ${s.rimNormal};` : ''}
   vec3 V = geometryViewDir;
-  vec3 L;
+${bent ? BENT_SHADE : ''}  vec3 L;
   #if NUM_DIR_LIGHTS > 0
     L = directionalLights[ 0 ].direction;
   #else
@@ -124,7 +176,7 @@ vec3 outgoingLight;
   // 三色分档（半兰伯特 + 两道羽化；羽化取 max(给定值, ${aa} 像素)）
   float hl = 0.5 * dot( N, L ) + 0.5 + en;
   float hlS = hl * mix( 1.0 - uShadowDepth, 1.0, att );
-  float f1 = max( uFeather1, fwidth( hlS ) * ${aa} );
+${ao ? AO_SHADE : ''}  float f1 = max( uFeather1, fwidth( hlS ) * ${aa} );
   float m1 = clamp( ( uStep1 - hlS ) / f1 + 0.5, 0.0, 1.0 );
   m1 = max( m1, uCastShade * ( 1.0 - att ) );
   float f2 = max( uFeather2, fwidth( hl ) * ${aa} );
@@ -134,9 +186,9 @@ vec3 outgoingLight;
   // 天空冷光：只进阴影档里朝天的面
   vec3 skyV = normalize( ( viewMatrix * vec4( uSkyDirW, 0.0 ) ).xyz );
   float sk = dot( N, skyV );
-  float fsk = max( 0.02, fwidth( sk ) );
+${bent ? BENT_SKY : ''}  float fsk = max( 0.02, fwidth( sk ) );
   float skyM = smoothstep( ${sky} - fsk, ${sky} + fsk, sk + en ) * m1 * uSkyAmt * uSkyGain;
-  col = mix( col, alb * uSkyTint, clamp( skyM, 0.0, 1.0 )${s.skyMask || ''} );
+${bent ? BENT_SKY_M : ''}  col = mix( col, alb * uSkyTint, clamp( skyM, 0.0, 1.0 )${s.skyMask || ''} );
   ${s.afterSky || ''}
   // 下方补光：自下而上，两档量化
   vec3 fillV = normalize( ( viewMatrix * vec4( uFillDirW, 0.0 ) ).xyz );
@@ -163,7 +215,7 @@ vec3 outgoingLight;
   float tLit = uRimLitInside + uRimLitDirK * ( 1.0 - hlv );
   float rl = smoothstep( tLit - fq, tLit + fq, rq ) * uRimLitAmt * att${s.rimScale || ''};${C ? `
   float rl2 = smoothstep( tLit + uRimLitCore - fq, tLit + uRimLitCore + fq, rq - rn * 0.6 ) * uRimLitAmt * att * uRimLitCoreOn;` : ''}
-  col = mix( col, uRimColor * mix( 1.0, lr, 0.35 ), clamp( ap, 0.0, 1.0 ) );${C ? `
+${bent ? BENT_RIM(C) : ''}  col = mix( col, uRimColor * mix( 1.0, lr, 0.35 ), clamp( ap, 0.0, 1.0 ) );${C ? `
   col = mix( col, uRimColor2, clamp( ap2, 0.0, 1.0 ) );` : ''}
   col = mix( col, ${s.rimLitColor || 'uRimLitColor'}, clamp( rl, 0.0, 1.0 ) );${C ? `
   col = mix( col, uRimLitColor2, clamp( rl2, 0.0, 1.0 ) );` : ''}
@@ -193,7 +245,7 @@ export function toonKind(spec = {}) {
   const shared = k.shared || makeToonShared();
   const next = counter(k.firstId);
   const defaults = Object.assign({}, TOON_BASE, ...L.map(l => l.defaults || {}), k.defaults || {});
-  const PARS = parsGlsl(k, L), SHADE = shadeGlsl(k, k.shade), PASS = passGlsl(k.shade);
+  const PARS = parsGlsl(k, L), PASS = passGlsl(k.shade);
   // 反照率阶段：钩子可写变量 → fragmentBase → toonBase → 表面层 → fragmentAlbedo → 后置表面层
   const albedo = o => /* glsl */`
 float toonInk = 0.0;            // 钩子可写：0..1，往墨线色混（光照之后）
@@ -208,7 +260,9 @@ ${join(L, 'surface')}${o.fragmentAlbedo || ''}${join(L, 'post')}`;
     const t2 = o.shade2 ? tintFrom(o.color, o.shade2) : vec3Of(o.shade2Tint);
     const mat = new THREE.MeshToonMaterial({ color: colorOf(o.color), side: o.side, fog: o.fog,
       transparent: !!(o.transparent || o.translucent), opacity: o.opacity ?? 1, map: o.map || null,
+      normalMap: o.normalMap || null, aoMap: o.aoMap || o.ormMap || null,
       depthWrite: o.depthWrite ?? true, vertexColors: !!o.vertexColors });
+    const ao = !!mat.aoMap, bent = !!o.bentNormalMap;
     const u = {
       uLitTint: { value: vec3Of(o.litTint) }, uShade1Tint: { value: t1 }, uShade2Tint: { value: t2 },
       uStep1: { value: o.step1 }, uFeather1: { value: Math.max(k.featherMin, o.feather1) }, uStep2: { value: o.step2 }, uFeather2: { value: Math.max(k.featherMin, o.feather2) },
@@ -225,23 +279,27 @@ ${join(L, 'surface')}${o.fragmentAlbedo || ''}${join(L, 'post')}`;
       uSkyTint: { value: vec3Of(o.skyTint) }, uSkyAmt: { value: o.skyAmt }, ...(k.skyStepUniform ? { uSkyStep: { value: o.skyStep } } : {}),
       uInkColor: { value: colorOf(o.inkColor) }, uObjectId: { value: o.objectId ?? next() },
       uOutlineW: { value: o.outlineW }, uInstIdOn: { value: o.instanceId ? 1 : 0 },
+      ...(ao ? { uAoShadeBias: { value: o.aoIntensity } } : {}),
+      ...(bent ? { uBentNormalMap: { value: o.bentNormalMap }, uBentSkyTint: { value: o.bentSkyTint } } : {}),
       ...Object.assign({}, ...L.map(l => l.uniforms ? l.uniforms(o) : {})),
       ...(k.uniforms ? k.uniforms(o) : {}),
       ...shared, ...(o.uniforms || {}),
     };
     const defines = { ...(o.defines || {}), ...(o.noId ? { TOON_NO_ID: 1 } : {}) };
-    const key = programKey(k.name, [o.rest, o.vertexPars, o.vertexMainStart, o.vertexBegin, o.vertexNormal, o.fragmentPars, o.fragmentBase, o.fragmentAlbedo, o.fragmentNormal, JSON.stringify(defines)]);
+    const key = programKey(k.name, [o.rest, o.vertexPars, o.vertexMainStart, o.vertexBegin, o.vertexNormal, o.fragmentPars, o.fragmentBase, o.fragmentAlbedo, o.fragmentNormal, JSON.stringify(defines), ...(ao ? ['ao'] : []), ...(bent ? ['bent'] : [])]);
     mat.onBeforeCompile = sh => {
       Object.assign(sh.uniforms, u);
       Object.assign(sh.defines || (sh.defines = {}), defines);
-      sh.vertexShader = patchVertex(sh.vertexShader, o, OWN_VERTEX(o.rest), who);
+      const own = OWN_VERTEX(o.rest);
+      sh.vertexShader = patchVertex(sh.vertexShader, o, bent ? { ...own, head: own.head + BENT_HEAD, project: own.project + BENT_PROJECT } : own, who);
       // 片元：参数 → 量化投影 → 反照率（斑块 + 钩子）→ 法线钩子 → 卡通合成 → 输出模式
       let f = sh.fragmentShader;
-      f = inject(f, '#include <common>', PARS + (o.fragmentPars || ''), 'after', who);
+      // 遮蔽与弯曲法线的声明排在最前：PARS 以材质族的 glsl 钩子结尾，钩子不一定以换行收尾，预处理指令接在它后面会连成一行
+      f = inject(f, '#include <common>', (ao ? AO_PARS : '') + (bent ? BENT_PARS : '') + PARS + (o.fragmentPars || ''), 'after', who);
       f = quantizeShadow(f, 'uShadowLo', 'uShadowHi', who);
       f = inject(f, '#include <color_fragment>', albedo(o), 'after', who);
       f = inject(f, '#include <normal_fragment_maps>', o.fragmentNormal || '', 'after', who);
-      f = inject(f, LIGHT_ANCHOR, SHADE, 'replace', who);
+      f = inject(f, LIGHT_ANCHOR, shadeGlsl(k, k.shade, ao, bent), 'replace', who);
       f = inject(f, '#include <dithering_fragment>', PASS, 'after', who);
       sh.fragmentShader = f;
     };

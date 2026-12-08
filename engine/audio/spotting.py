@@ -478,7 +478,7 @@ def spot_from_video(
     vf_parts = []
     if use_fps_filter:
         vf_parts.append(f'fps={eff_fps:.6f}')
-    vf_parts.append(f'scale={sw}:{sh}:flags=bilinear,format=gray')
+    vf_parts.append(f'scale={sw}:{sh}:flags=fast_bilinear,format=gray')
 
     cmd = [
         _env.ffmpeg(), '-v', 'error', '-nostdin',
@@ -513,7 +513,13 @@ def spot_from_video(
     stderr_bytes = b''
     # stderr 写入临时文件，避免只读 stdout 帧流时子进程写满 stderr 管道缓冲引发双管道死锁
     with tempfile.TemporaryFile() as stderr_file:
-        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr_file) as proc:
+        with subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
+            bufsize=max(65536, frame_pixels * 16),
+        ) as proc:
             try:
                 while True:
                     raw_buf = _read_exact(proc.stdout, frame_pixels)
@@ -526,11 +532,8 @@ def spot_from_video(
                     f_norm = frame_u8.astype(np.float32) * inv_255
                     luma_list.append(round(float(f_norm.mean()), 4))
                     pad = np.pad(f_norm, 1, mode='edge')
-                    cur_blur = (
-                        pad[:-2, :-2] + pad[:-2, 1:-1] + pad[:-2, 2:]
-                        + pad[1:-1, :-2] + pad[1:-1, 1:-1] + pad[1:-1, 2:]
-                        + pad[2:, :-2] + pad[2:, 1:-1] + pad[2:, 2:]
-                    ) * inv_nine
+                    h_sum = pad[:, :-2] + pad[:, 1:-1] + pad[:, 2:]
+                    cur_blur = (h_sum[:-2] + h_sum[1:-1] + h_sum[2:]) * inv_nine
 
                     if prev_blur is not None:
                         diff = np.abs(cur_blur - prev_blur)

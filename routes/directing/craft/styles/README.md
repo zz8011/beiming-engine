@@ -119,7 +119,7 @@
   - 绘图、距离场与字骨：`engine/paint/canvas.js`、`engine/paint/curve.js`、`engine/paint/ink.js`、`engine/paint/affine.js`、`engine/paint/light.js`、`engine/form/sdf.js`、`engine/overlay/skeleton.js`、`engine/overlay/text.js`、`engine/overlay/cjk.js`
   - 后期与离屏渲染：`engine/look/ids.js`、`engine/look/ink.js`、`engine/look/bloom.js`、`engine/look/grade.js`、`engine/offscreen/c2d.mjs`、`engine/render/lib/yuv.mjs`
   - 声音与拟音：`engine/audio/cues.py`、`engine/audio/cuecheck.py`、`engine/audio/director.py`、`engine/audio/foley.py`、`engine/audio/procedural.py`、`engine/audio/ambience.py`、`engine/audio/sampler.py`、`engine/audio/mixing.py`
-- **值得优先沉淀为共享层的共性【待实现】能力**（33 式各分册对应能力均已在 [技术卡目录](../../../../beiming/cards/README.md) 登记为只读占位卡）：
+- **值得优先沉淀为共享 `engine/` 层的共性【待实现】能力**（33 式各分册对应的 `craft-style-*` 技术卡已外置至独立风格卡目录（经 `--cards-dir` / `BEIMING_STYLE_CARDS_DIR` 加载）并升至 `reproduced`，含 `data` 求值、`comp` 合成/像素滤镜与自测，见 [技术卡目录](../../../../beiming/cards/README.md)；进一步向共享 WebGL2 / 二维着色器基座下沉的共性方向如下）：
   1. 物体空间/参考相机锚定着色器基座（同时服务彩铅科普、1-bit 点阵、流场风线、蜡笔立体世界）；
   2. 纸面/实体套印与密度透射合成器（同时服务视觉笔记、平板速写、马克笔、波普艺术、流水线图解）；
   3. 屏幕像素保底宽与多样本短快门亚像素抗闪烁线稿管线（同时服务线稿剖面、分色机械、雷达扫描、立体地图）。

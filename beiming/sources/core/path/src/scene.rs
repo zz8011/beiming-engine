@@ -530,6 +530,28 @@ pub struct GpuCyclesVolume {
     pub emission_p: [f32; 4],
 }
 
+/// 北冥：卡通闭包的参数表项（`heap::Table::ToonMaterials`，按材质记录的下标排，不是卡通的材质那一项全 0），6 × vec4 = 96 B，
+/// 对齐 `pathtrace.wgsl` 的 `ToonMaterial`。由场景包读入器写（`pack::toon_record`），含义见 STRUCTURES.md「材质记录」。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuToonMaterial {
+    /// rgb 亮面色，a step1（亮面与一档暗面的分界）
+    pub lit: [f32; 4],
+    /// rgb 一档暗面色，a feather1（不小于 0.015）
+    pub shade1: [f32; 4],
+    /// rgb 二档暗面色，a step2（一档与二档暗面的分界）
+    pub shade2: [f32; 4],
+    /// rgb 边缘光色，a feather2（不小于 0.015）
+    pub rim: [f32; 4],
+    /// shadowDepth、castShade、rimAmt、rimPower
+    pub shape: [f32; 4],
+    /// rimInside、rimDirK、indirectGain 三个浮点数的位，主光在灯表里的下标（`TOON_NO_KEY`：场景里没有能当主光的灯）
+    pub more: [u32; 4],
+}
+
+/// 北冥：卡通参数表里「没有主光」（与 `pathtrace.wgsl` 的 `TOON_NO_KEY` 相同）。
+pub const TOON_NO_KEY: u32 = u32::MAX;
+
 /// 上传用的材质表：每个材质的能量补偿位（`MATERIAL_FLAG_MULTISCATTER`）按全局开关写，别的原样。
 /// 独立 `MATERIAL_CLASS_GLASS` 按自身 `distribution`（`multi_ggx` / `ggx`）决定开不开能量补偿，全局开时不强行覆写；
 /// `MATERIAL_CLASS_REFRACTION` 在 Cycles 中恒不做多散射；全局关时一律清掉（供负对照关闭能量补偿）。
@@ -559,7 +581,7 @@ pub struct GpuLight {
     pub dir: [f32; 4],   // emission direction, w = cos(half angle) directional / radius point & spot / half height rect
     pub color: [f32; 4], // directional: lux rgb; point/spot: candela rgb; rect: luminance (nits) rgb; w = range
     pub ext: [f32; 4],   // spot: cos outer, 1/(cos inner - cos outer); rect: width axis x half width; w = cast shadow
-    pub x: [f32; 4],     // volumetric scattering scale, specular scale, rect: cos(barn door angle), -
+    pub x: [f32; 4],     // volumetric scattering scale, specular scale, rect: cos(barn door angle), 北冥：本地灯按功率挑的累积分布（lib.rs `lamp_pick_cdf` 写）
     /// 北冥：照 Cycles 的 KernelLight 存的几样（light.wgsl 的直接光读）。整数格，内核按 vec4<u32> 读（浮点格里放小整数的位会被
     /// 驱动当非规格化数冲成 0）：
     /// x　eval_fac 的位：color 里还没并进去的那部分（平行光 1 / 张角的面积，其余灯 1：点光的 1 / 4π 与面光的 1 / (π·面积) 已经在
@@ -740,6 +762,10 @@ pub struct Scene {
     pub cycles_volumes: Vec<GpuCyclesVolume>,
     pub world_volume: u32,
     pub has_object_volumes: bool,
+    /// 北冥：世界（环境、背景）的灯组槽位加 1（进 `KernelN2Ext::world_lightgroup`）；0 是世界不进任何灯组。
+    pub world_lightgroup: u32,
+    /// 北冥：卡通参数表（`heap::Table::ToonMaterials`），场景里有卡通材质时与 `materials` 一样长，否则是空的。
+    pub toon_materials: Vec<GpuToonMaterial>,
 }
 
 impl Scene {
@@ -2092,7 +2118,9 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
         gpu_instances: vec![],
         cycles_volumes: vec![],
         world_volume: VOLUME_NONE,
+        world_lightgroup: 0,
         has_object_volumes: false,
+        toon_materials: vec![],
     })
 }
 

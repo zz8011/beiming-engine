@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "$comment": "交付档位（决策 D07、计划附录 C7）的唯一权威表。出片编排、渲染器与机器 QA 都读这一份：QA（tools/qa/lib/profiles.mjs）直接读它，tools/qa/profiles.builtin.json 只在这里缺档位或缺字段时兜底（兜底会在 QA 报告里标 warn，仓库检查 spec.profiles 要求零兜底）。每个档位完整展开、不做继承，方便机器逐项比对。字段写法与 QA 的 adapt 对齐：video.color.{range,matrix,primaries,transfer}、video.profiles、audio.loudness.{integrated,tolerance,truePeak}；safeArea、texts、visual、plates、sync、container、aigc 各段 QA 原样读取（含义与出处见 docs/quality/QA-GATE.md）。秒数阈值换成本片帧数由 engine/production/film.js 的 qaExpectations 完成；作品可在 film.json 的 qa 段按键覆盖。",
+  "$comment": "交付档位（决策 D07、计划附录 C7）的唯一权威表。出片编排、渲染器与机器 QA 都读这一份：QA（tools/qa/lib/profiles.mjs）直接读它，tools/qa/profiles.builtin.json 只在这里缺档位或缺字段时兜底（兜底会在 QA 报告里标 warn，仓库检查 spec.profiles 要求零兜底）。每个档位完整展开、不做继承，方便机器逐项比对。字段写法与 QA 的 adapt 对齐：video.color.{range,matrix,primaries,transfer}、video.profiles、audio.loudness.{integrated,tolerance,truePeak}；safeArea、texts、visual、plates、projection、sync、container、aigc 各段 QA 原样读取（含义与出处见 docs/quality/QA-GATE.md）。秒数阈值换成本片帧数由 engine/production/film.js 的 qaExpectations 完成；作品可在 film.json 的 qa 段按键覆盖。",
   "default": "web-1080p24",
   "ffprobeFields": {
     "video.codec": "codec_name",
@@ -83,6 +83,7 @@
         "flashAreaFrac": 0.25
       },
       "plates": { "sides": ["left", "right"], "maxStdPx": 15, "minCoverage": 0.3, "minOpacity": 0.05, "densityWarn": 1, "densityFail": 0.6 },
+      "projection": { "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限", "maxBleedShare": 0.05, "minCoverage": 0.88, "minSeamEdges": 20, "maxSeamContrast": 1.35, "maxMae": 24, "minSupport": 0.25 },
       "sync": { "earlyFrames": 0.25, "lateFrames": 1, "lipLateFrames": 2, "minRiseDb": 8, "searchEarlySec": 0.15, "searchLateSec": 0.25 },
       "aigc": { "metadata": "required" }
     },
@@ -148,6 +149,7 @@
         "flashAreaFrac": 0.25
       },
       "plates": { "sides": ["left", "right"], "maxStdPx": 15, "minCoverage": 0.3, "minOpacity": 0.05, "densityWarn": 1, "densityFail": 0.6 },
+      "projection": { "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限", "maxBleedShare": 0.05, "minCoverage": 0.88, "minSeamEdges": 20, "maxSeamContrast": 1.35, "maxMae": 24, "minSupport": 0.25 },
       "sync": { "earlyFrames": 0.25, "lateFrames": 1, "lipLateFrames": 2, "minRiseDb": 8, "searchEarlySec": 0.15, "searchLateSec": 0.25 },
       "aigc": { "metadata": "required" }
     },
@@ -212,6 +214,7 @@
         "flashAreaFrac": 0.25
       },
       "plates": { "sides": ["left", "right"], "maxStdPx": 15, "minCoverage": 0.3, "minOpacity": 0.05, "densityWarn": 1, "densityFail": 0.6 },
+      "projection": { "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限", "maxBleedShare": 0.05, "minCoverage": 0.88, "minSeamEdges": 20, "maxSeamContrast": 1.35, "maxMae": 24, "minSupport": 0.25 },
       "sync": { "earlyFrames": 0.25, "lateFrames": 1, "lipLateFrames": 2, "minRiseDb": 8, "searchEarlySec": 0.15, "searchLateSec": 0.25 },
       "aigc": { "metadata": "required" }
     },
@@ -276,6 +279,7 @@
         "flashAreaFrac": 0.25
       },
       "plates": { "sides": ["left", "right"], "maxStdPx": 15, "minCoverage": 0.3, "minOpacity": 0.05, "densityWarn": 1, "densityFail": 0.6 },
+      "projection": { "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限", "maxBleedShare": 0.05, "minCoverage": 0.88, "minSeamEdges": 20, "maxSeamContrast": 1.35, "maxMae": 24, "minSupport": 0.25 },
       "sync": { "earlyFrames": 0.25, "lateFrames": 1, "lipLateFrames": 2, "minRiseDb": 8, "searchEarlySec": 0.15, "searchLateSec": 0.25 },
       "aigc": { "metadata": "required" }
     },
@@ -340,6 +344,7 @@
         "flashAreaFrac": 0.25
       },
       "plates": { "sides": ["left", "right"], "maxStdPx": 15, "minCoverage": 0.3, "minOpacity": 0.05, "densityWarn": 1, "densityFail": 0.6 },
+      "projection": { "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限", "maxBleedShare": 0.05, "minCoverage": 0.88, "minSeamEdges": 20, "maxSeamContrast": 1.35, "maxMae": 24, "minSupport": 0.25 },
       "sync": { "earlyFrames": 0.25, "lateFrames": 1, "lipLateFrames": 2, "minRiseDb": 8, "searchEarlySec": 0.15, "searchLateSec": 0.25 },
       "aigc": { "metadata": "required" }
     },
@@ -404,6 +409,7 @@
         "flashAreaFrac": 0.25
       },
       "plates": { "sides": ["left", "right"], "maxStdPx": 15, "minCoverage": 0.3, "minOpacity": 0.05, "densityWarn": 1, "densityFail": 0.6 },
+      "projection": { "$comment": "多视角投射绘制的质检（QA-GATE §4.8）：溢色占比上限、已绘制比例下限、接缝比上限（接缝边少于 minSeamEdges 不判）、多视角复核的平均差上限（0–255）与对上比例下限", "maxBleedShare": 0.05, "minCoverage": 0.88, "minSeamEdges": 20, "maxSeamContrast": 1.35, "maxMae": 24, "minSupport": 0.25 },
       "sync": { "earlyFrames": 0.25, "lateFrames": 1, "lipLateFrames": 2, "minRiseDb": 8, "searchEarlySec": 0.15, "searchLateSec": 0.25 },
       "aigc": { "metadata": "required" }
     }

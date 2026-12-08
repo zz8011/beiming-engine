@@ -1106,6 +1106,13 @@ static const Entry table[] = {
        put3(o, refl);
        put3(o + 3, trans);
      }},
+    {"bsdf_thin_glass_fresnel_caustics", 10, 6, [](const float *i, float *o) {
+       Spectrum refl = zero_spectrum(), trans = zero_spectrum();
+       FresnelThinFilm tf = {0.0f, 0.0f};
+       bsdf_thin_glass_fresnel(kg, i[0] > 0.5f, i[1] > 0.5f, get3(i + 2), get3(i + 5), tf, i[8], i[9], &refl, &trans);
+       put3(o, refl);
+       put3(o + 3, trans);
+     }},
     {"bsdf_thin_glass_transmission_roughness", 2, 1, [](const float *i, float *o) {
        o[0] = bsdf_thin_glass_transmission_roughness(i[0], i[1]);
      }},

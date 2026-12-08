@@ -69,6 +69,14 @@ test('旧 D 场景文字表支持无页面自动发现和有页面时显式 --te
   }
 });
 
+test('输出文件就是读进来的文字采样表时按用法错误退出，原文件不动', () => {
+  const fx = fixture(), before = fs.readFileSync(fx.table, 'utf8');
+  const r = fx.texts('--out', join(fx.runDir, 'work'));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.env.error.message, /会覆盖文字采样表/);
+  assert.equal(fs.readFileSync(fx.table, 'utf8'), before);
+});
+
 test('D 路线的 page-render 表优先于页面，有母版时必须匹配视频码流', { skip: skipVideo }, () => {
   const fx = fixture();
   fx.addPage();

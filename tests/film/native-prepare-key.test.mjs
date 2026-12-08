@@ -1,0 +1,32 @@
+// 出片流程里「原生素材准备」这一步的缓存键：模型经外置整备工具处理的作品，换了工具就不复用旧结果。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { prepare as prepareStep } from '../../tools/film/lib/native-steps.mjs';
+
+const pipe = '| weld()';
+
+test('出片的素材准备缓存：用了整备的作品换工具后键值改变，没用整备的作品键值不带工具指纹', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bne-prepare-key-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = join(dir, 'cube.glb'), bin = join(dir, 'tool');
+  writeFileSync(input, '模型');
+  const sha = f => createHash('sha256').update(readFileSync(f)).digest('hex');
+  const keyOf = (condition, env = { BNE_COND_BIN: bin }) => prepareStep.key({
+    film: { dir, native: { models: [{ from: relative(dir, input), to: 'mesh.glb', ...(condition ? { condition: { pipe } } : {}) }] } },
+    hashJson: v => v, hashTree: () => 'tree', rel: f => relative(dir, f), fileHash: sha, tools: {}, env,
+  });
+  writeFileSync(bin, '第一版');
+  const first = keyOf(true);
+  assert.equal(first.cond, sha(bin));
+  writeFileSync(bin, '第二版');
+  assert.notEqual(keyOf(true).cond, first.cond);
+  assert.ok(!Object.hasOwn(keyOf(false), 'cond'));
+  assert.ok(!Object.hasOwn(keyOf(true, {}), 'cond'));
+  assert.ok(!Object.hasOwn(keyOf(true, { BNE_COND_BIN: join(dir, 'missing') }), 'cond'));
+  // 误填成目录时不在算键值这一步报错，留给素材准备去报「工具不可用」。
+  assert.ok(!Object.hasOwn(keyOf(true, { BNE_COND_BIN: dir }), 'cond'));
+});

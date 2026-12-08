@@ -48,6 +48,7 @@
 | 节点图 | 照 Blender 材质的节点连法写下的一张图：节点、节点之间的连线、接到材质参数上的输出。 |
 | 灯光链接 | 一盏灯只照哪些实体的名单。 |
 | 每帧状态表 | 一张 32 位浮点的二进制表，第一维是帧。 |
+| 子帧状态表 | 快门里整帧之外若干时刻的实例与相机状态，写在 `frames.shutter` 的两张每帧状态表里，见 3.8、5.2。 |
 | 列 | 每帧状态表最后一维里有名字的一段，宽度是 1 个或 16 个数。 |
 | 动态网格 | 每一帧都重建的网格，例如粒子面片。 |
 | 变形网格 | 拓扑不变、顶点逐帧变的网格，写在网格的 `deform` 表里，见 5.13。 |
@@ -67,7 +68,7 @@
 | `pack.json` | 1 | 场景包清单，见 3.2 |
 | 几何文件，`.glb` | 1 | 静态网格，见 5.3 |
 | 实例表，`.u32` | 1 | 见 3.4 |
-| 每帧状态表，`.f32` | 3 或 4 | 见 3.8 |
+| 每帧状态表，`.f32` | 3 到 6 | 见 3.8；`frames.materials` 一张、`frames.shutter` 两张是可选的 |
 | 变形表，`.f32` | 0 个或更多 | 逐帧变形的网格每个一张，见 3.3 `deform`、5.13 |
 | 等距环境贴图，`.f32` | 0 或 1 | 见 3.6 `world.env` |
 | 动态网格的文件 | 0 个或更多 | 见 3.9 |
@@ -90,6 +91,7 @@
 | `frames` | 对象 | 无 | 是 | 见 3.8 | 每帧状态表 |
 | `dynamic` | 数组 | 无 | 否 | 至少 1 项，`name` 不重复；每项见 3.9 | 动态网格 |
 | `source` | 对象 | 无 | 是 | 见 3.10 | 这个包是谁、从什么导出的 |
+| `integrator` | 对象 | 无 | 否 | 见 3.12 | 积分器的设置；不写是 Cycles 的缺省 |
 | `ext` | 对象 | 无 | 否 | 键带点分前缀 | 私有数据 |
 
 ### 3.3 `geometry`
@@ -136,8 +138,8 @@
 | `closure` | 字符串 | 无 | 是 | `surface`、`toon`、`emission`、`transparent`、`glass`、`refraction`、`subsurface_scattering`、`translucent`、`volume_only`、`graph` | 闭包 |
 | `params` | 对象 | 无 | 是 | 键只能是下面参数登记表里的名字；`volume_only` 与 `graph` 必须为空对象 `{}` | 材质参数 |
 | `pattern` | 数组 | 无 | 否 | 至少 1 项；`out` 在同一个材质里不重复；仅用于 `surface` | 图案节点，按数组次序求值，每项见下面的节点登记表 |
-| `graph` | 对象 | 无 | `closure` 为 `graph` 时必填，其余可选 | 见下面「节点图」；不得与 `pattern` 同时出现；`volume_only` 不得出现 | 材质节点图：照 Blender 材质的节点连法写，算出参数登记表里的参数与法线，或在 `closure` 为 `graph` 时算出表面闭包树 |
-| `volume` | 对象 | 无 | `closure` 为 `volume_only` 时必填，其余可选 | 见下面「均质体积」 | 物体内部均质体积介质（与表面闭包配对时形成「表面 + 内部均质体积」材质） |
+| `graph` | 对象 | 无 | `closure` 为 `graph` 时必填，其余可选 | 见下面「节点图」；不得与 `pattern` 同时出现；`volume_only`、`toon` 不得出现 | 材质节点图：照 Blender 材质的节点连法写，算出参数登记表里的参数与法线，或在 `closure` 为 `graph` 时算出表面闭包树 |
+| `volume` | 对象 | 无 | `closure` 为 `volume_only` 时必填，`toon` 不得出现，其余可选 | 见下面「均质体积」 | 物体内部均质体积介质（与表面闭包配对时形成「表面 + 内部均质体积」材质） |
 
 参数登记表。名字照 Principled 着色器的输入，改成小驼峰：
 
@@ -164,8 +166,23 @@
 | `subsurfaceIor` | 双精度 | 无 | `(0, 1000]` | 次表面折射率（内核夹到 `[1.01, 3.8]`；`surface` 的 `random_walk_skin` 与独立 `subsurface_scattering` 读取）。可选，不写时是 `1.4` |
 | `subsurfaceAnisotropy` | 双精度 | 无 | `[-1, 1]` | 次表面散射相位各向异性（实体随机游走按方法夹到 `[-0.99, 0.99]` / `[-0.99, 0.9]`，薄壁模式分配前/背向比例）。可选，不写时是 `0` |
 | `subsurfaceMethod` | 字符串 | 无 | `random_walk`、`burley`、`random_walk_skin` | 次表面散射方法（`surface` 与 `subsurface_scattering` 可选，不写时是 `random_walk`）；不支持 `random_walk_legacy` 等模式 |
+| `shade1Color` | 数组 | 无 | `[r, g, b]`，每个在 `[0, 1]` | 卡通的一档暗面色（仅 `toon`，必填）；场景线性，Rec.709 原色。`toon` 闭包的 `baseColor` 是亮面色。求值时先照 toon.js 换算，见 5.14 |
+| `shade2Color` | 数组 | 无 | `[r, g, b]`，每个在 `[0, 1]` | 卡通的二档暗面色（仅 `toon`）。可选，不写时是 `baseColor` 逐个分量乘 `[0.36, 0.38, 0.58]`；写了的求值时先照 toon.js 换算，见 5.14 |
+| `step1` | 双精度 | 无 | `[0, 1]` | 卡通亮面与一档暗面的分界，作用在含投影的半兰伯特上（仅 `toon`）。可选，不写时是 0.55 |
+| `feather1` | 双精度 | 无 | `[0, 1]` | `step1` 处的羽化宽度（仅 `toon`），读入方按 0.015 下限取。可选，不写时是 0.02 |
+| `step2` | 双精度 | 无 | `[0, 1]` | 卡通一档与二档暗面的分界，作用在原始的半兰伯特上（仅 `toon`）。可选，不写时是 0.3 |
+| `feather2` | 双精度 | 无 | `[0, 1]` | `step2` 处的羽化宽度（仅 `toon`），读入方按 0.015 下限取。可选，不写时是 0.03 |
+| `shadowDepth` | 双精度 | 无 | `[0, 1]` | 主光被挡时半兰伯特压低的比例（仅 `toon`）。可选，不写时是 0.5 |
+| `castShade` | 双精度 | 无 | `[0, 1]` | 主光被挡时至少压进暗面的份额（仅 `toon`）。可选，不写时是 1 |
+| `rimColor` | 数组 | 无 | `[r, g, b]`，每个在 `[0, 1]` | 卡通背光侧边缘光的颜色（仅 `toon`）。可选，不写时是 `[1, 1, 1]` |
+| `rimAmt` | 双精度 | 无 | `[0, 1]` | 边缘光的强度（仅 `toon`），0 是没有边缘光。可选，不写时是 1 |
+| `rimPower` | 双精度 | 无 | `[0, 1]` | 边缘光随视线变斜收拢的快慢，指数是 2 的 3 × (1 − `rimPower`) 次方（仅 `toon`）。可选，不写时是 0.2 |
+| `rimInside` | 双精度 | 无 | `[0, 1]` | 边缘光的起始阈值（仅 `toon`）。可选，不写时是 0.42 |
+| `rimDirK` | 双精度 | 无 | `[0, 1]` | 阈值随主光的半兰伯特抬高的系数：越朝主光的一侧边缘光越窄（仅 `toon`）。可选，不写时是 0.3 |
+| `indirectGain` | 双精度 | 无 | `[0, 1]` | 卡通外观脸接收在别处散射过来的光的倍数（仅 `toon`，5.14）。可选，不写时是 0：只有分档的颜色 |
+| `proxyAlbedo` | 数组 | 无 | `[r, g, b]`，每个在 `[0, 1]` | 卡通代理脸的漫反射率（仅 `toon`，5.14）。可选，不写时是 `baseColor` 每个分量夹到 0.85 以内 |
 
-`closure` 是 `surface` 时 `baseColor`、`metallic`、`roughness` 都必填。`emissionColor`、`emissionStrength` 是可选的：表面自己发出的辐亮度 = `emissionColor` × `emissionStrength`，逐个分量乘，口径同 `world.color`（3.6）。`specularIorLevel`、`anisotropic`、`anisotropicRotation`、`ior`、`transmissionWeight`、`thinWall`、`specularTint`、`subsurfaceWeight`、`subsurfaceRadius`、`subsurfaceScale`、`subsurfaceIor`、`subsurfaceAnisotropy`、`subsurfaceMethod` 是可选的，含义同 Principled 着色器的同名输入（5.12）；各向异性要切线：`anisotropic` 不是 0 或节点图接了 `anisotropic` 时，节点图必须接 `tangent`，否则读入方报 `contract.unsupported-input`。`closure` 是 `glass` 或 `refraction` 时 `color`、`roughness`、`ior` 必填，`distribution` 可选（`glass` 取 `multi_ggx` 或 `ggx`，`refraction` 仅取 `ggx`）。`closure` 是 `subsurface_scattering` 时 `color` 必填，`subsurfaceRadius`、`subsurfaceScale`、`subsurfaceIor`、`subsurfaceAnisotropy`、`subsurfaceMethod`、`roughness` 可选（`roughness` 不写时 `1.0`）。`closure` 是 `translucent` 时仅 `color` 必填。`closure` 是 `emission` 时 `color`、`strength` 必填，`params` 不得带其它键，`graph.outputs` 仅允许 `color`、`strength`，且不得带 `pattern`（双面朗伯自发光，辐射亮度为 `max(color, 0) × max(strength, 0)`，不产生 BSDF 闭包）。`closure` 是 `transparent` 时仅 `color` 必填，`graph.outputs` 仅允许 `color`，且不得带 `pattern`（光线沿原方向穿透，不消耗漫反射/光泽/透射弹射计数，阴影射线按同色 RGB 权重衰减）。`closure` 是 `graph` 时 `params` 必须为空对象 `{}`、`graph` 必填、`graph.outputs` 必须且仅含 `surface`（指向 `closure` 类型输出口），不得带 `pattern`；支持在节点图内通过 `add_closure`、`mix_closure` 任意组合 `principled_bsdf`、`glass_bsdf`、`refraction_bsdf`、`emission` 与 `transparent_bsdf`，双输入口命名为 `shader1`、`shader2` 且悬空口省略该键，`closure` 端口类型严禁与值类型（`float`/`color`/`vector`）互转，静态最坏闭包槽数超过读入方上限时显式报 `contract.unsupported-input` 拒收。`closure` 是 `volume_only` 时 `params` 必须为空对象 `{}`、`volume` 必填、且不得带 `pattern` 或 `graph`（表示无表面着色、仅作为均质体积边界的纯体积材质）。实体次表面散射（`subsurface_scattering` 闭包，或 `surface` 上 `thinWall` 为 `false` 且 `subsurfaceWeight > 0` 或节点图接了 `subsurfaceWeight`）的同物体局部追踪按 `instances[]` 的单条实例对象编号匹配；Blender 导出器在遇到使用超过 1 个材质槽且任一槽含实体次表面散射的网格物体时（即使各槽绑同一材质），因按材质槽拆成多条实例会丢失跨槽出射，必须显式报 `contract.unsupported-input` 拒收（多槽非 SSS 与 `thinWall: true` 网格不受此限）。同样，凡挂载物体均质体积（`materials[].volume`）的网格必须为单一材质槽的闭合流形（每条无向边恰好属于 2 个非退化三角形），否则导出器显式报 `contract.unsupported-input` 拒收以防体积堆栈泄漏。仅剩 `toon` 闭包的参数：`待定：材质参数登记`。
+`closure` 是 `surface` 时 `baseColor`、`metallic`、`roughness` 都必填。`emissionColor`、`emissionStrength` 是可选的：表面自己发出的辐亮度 = `emissionColor` × `emissionStrength`，逐个分量乘，口径同 `world.color`（3.6）。`specularIorLevel`、`anisotropic`、`anisotropicRotation`、`ior`、`transmissionWeight`、`thinWall`、`specularTint`、`subsurfaceWeight`、`subsurfaceRadius`、`subsurfaceScale`、`subsurfaceIor`、`subsurfaceAnisotropy`、`subsurfaceMethod` 是可选的，含义同 Principled 着色器的同名输入（5.12）；各向异性要切线：`anisotropic` 不是 0 或节点图接了 `anisotropic` 时，节点图必须接 `tangent`，否则读入方报 `contract.unsupported-input`。`closure` 是 `glass` 或 `refraction` 时 `color`、`roughness`、`ior` 必填，`distribution` 可选（`glass` 取 `multi_ggx` 或 `ggx`，`refraction` 仅取 `ggx`）。`closure` 是 `subsurface_scattering` 时 `color` 必填，`subsurfaceRadius`、`subsurfaceScale`、`subsurfaceIor`、`subsurfaceAnisotropy`、`subsurfaceMethod`、`roughness` 可选（`roughness` 不写时 `1.0`）。`closure` 是 `translucent` 时仅 `color` 必填。`closure` 是 `emission` 时 `color`、`strength` 必填，`params` 不得带其它键，`graph.outputs` 仅允许 `color`、`strength`，且不得带 `pattern`（双面朗伯自发光，辐射亮度为 `max(color, 0) × max(strength, 0)`，不产生 BSDF 闭包）。`closure` 是 `transparent` 时仅 `color` 必填，`graph.outputs` 仅允许 `color`，且不得带 `pattern`（光线沿原方向穿透，不消耗漫反射/光泽/透射弹射计数，阴影射线按同色 RGB 权重衰减）。`closure` 是 `graph` 时 `params` 必须为空对象 `{}`、`graph` 必填、`graph.outputs` 必须且仅含 `surface`（指向 `closure` 类型输出口），不得带 `pattern`；支持在节点图内通过 `add_closure`、`mix_closure` 任意组合 `principled_bsdf`、`glass_bsdf`、`refraction_bsdf`、`emission` 与 `transparent_bsdf`，双输入口命名为 `shader1`、`shader2` 且悬空口省略该键，`closure` 端口类型严禁与值类型（`float`/`color`/`vector`）互转，静态最坏闭包槽数超过读入方上限时显式报 `contract.unsupported-input` 拒收。`closure` 是 `volume_only` 时 `params` 必须为空对象 `{}`、`volume` 必填、且不得带 `pattern` 或 `graph`（表示无表面着色、仅作为均质体积边界的纯体积材质）。实体次表面散射（`subsurface_scattering` 闭包，或 `surface` 上 `thinWall` 为 `false` 且 `subsurfaceWeight > 0` 或节点图接了 `subsurfaceWeight`）的同物体局部追踪按 `instances[]` 的单条实例对象编号匹配；Blender 导出器在遇到使用超过 1 个材质槽且任一槽含实体次表面散射的网格物体时（即使各槽绑同一材质），因按材质槽拆成多条实例会丢失跨槽出射，必须显式报 `contract.unsupported-input` 拒收（多槽非 SSS 与 `thinWall: true` 网格不受此限）。同样，凡挂载物体均质体积（`materials[].volume`）的网格必须为单一材质槽的闭合流形（每条无向边恰好属于 2 个非退化三角形），否则导出器显式报 `contract.unsupported-input` 拒收以防体积堆栈泄漏。`closure` 是 `toon` 时 `baseColor`（亮面色）与 `shade1Color` 必填，其余卡通参数（`shade2Color` 到 `proxyAlbedo`）与 `emissionColor`、`emissionStrength` 可选，不收别的参数，不得带 `pattern`、`graph`、`volume`；卡通参数只有 `toon` 闭包收，写在别的闭包上（含图案节点 `mix` 的 `set`）读入方报 `contract.unsupported-input`。卡通参数的名字与默认值照北冥 WebGL 三渲二的卡通着色（`engine/shade/toon.js` 的 `TOON_BASE`），求值见 5.14。
 
 均质体积 `volume`（可用于 `materials[].volume` 与 `world.volume`）：
 
@@ -252,6 +269,7 @@
 | `visibleToCamera` | 布尔 | 无 | 是 | | 相机能不能直接看见这盏灯的发光面 |
 | `link` | 数组 | 无 | 否 | 至少 1 项；每项是实体名，或带通配的实体名（写法见 F 契约 5.5）；写法由 SP19 管 | 灯光链接：这盏灯只照名单里的实体。不出现表示照全部实体。不带通配的一项只和同名的叶子实体相配；装配体必须写成 `前缀.*`，装配体的本名不匹配它下面的叶子实体 |
 | `group` | 字符串 | 无 | 否 | 小写字母、数字、连字符，以字母或数字开头 | 分灯组名，输出通道契约（PS）的 `lightgroup:<名>` 取它。不出现时组名就是灯名，这时 `name` 必须符合同一种写法 |
+| `toonRole` | 字符串 | 无 | 否 | `key`、`none` | 对卡通材质的角色（5.14）：`key` 是卡通的主光，整个包至多一盏；`none` 不当主光。没有卡通材质的包不读它 |
 
 `type` 是 `sun` 的灯在灯表里仍占一行，读入方不读这一行，方向只看 `dir`。这一行写什么：`待定：sun 在灯表里的那一行`。
 
@@ -263,6 +281,9 @@
 | `visibleToCamera` | 布尔 | 无 | 是 | | 相机能不能直接看见背景（常量 `color` 或环境贴图 `env`） |
 | `volume` | 对象 | 无 | 否 | 见 3.5「均质体积」 | 世界空间的均质背景体积介质 |
 | `env` | 对象 | 无 | 否 | 见下表 | 等距柱状环境贴图；存在时替代常量 `color` 作为环境辐射度并开启背景重要性采样 |
+| `group` | 字符串 | 无 | 否 | 写法同 `lights[].group` | 世界的分灯组名：背景朝场景里发的光（常量 `color` 或 `env`）记进输出通道契约（PS）的 `lightgroup:<名>`，口径见本表后一段。和某盏灯的组同名时并进同一组。不出现表示世界不进任何分灯组，读法和加这个字段之前相同 |
+
+`world.group` 记进分灯组的是光源为背景的全部贡献，照 Cycles：相机直接看到的背景，经过任意次反弹之后逃逸到背景的光，表面和体积里对背景做的直接光采样（都带多重重要性采样的权重）。世界体积自己的发光不算，太阳光和自发光表面不算。`world.visibleToCamera` 是 `false` 时相机直接看到的背景不进颜色，也不进这一组。
 
 `world.env`：
 
@@ -296,13 +317,14 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 | `camera` | `Table` | 无 | 是 | `fields` 必须有 `mat16`、`fovY`；`focusDist`、`fstop` 要么都有，要么都没有 | 相机每一帧的状态。没有 `focusDist`、`fstop` 表示不做景深；有这两列时 `camera.sensorHeight` 必须出现（SP16） |
 | `lights` | `Table` | 无 | 是 | `fields` 必须有 `mat16`，可以有 `watts` | 每盏灯在每一帧的状态 |
 | `materials` | `Table` | 无 | 否 | `fields` 的词汇：`待定：材质逐帧表的列` | 材质参数在每一帧的值 |
+| `shutter` | 对象 | 无 | 否 | 见下面「子帧状态表」 | 快门里整帧之外若干时刻的实例与相机状态 |
 
 `Table`：
 
 | 字段 | 类型 | 单位 | 必填 | 值域 | 说明 |
 |---|---|---|---|---|---|
 | `file` | 字符串 | 无 | 是 | 相对路径，以 `.f32` 结尾 | 这张表的文件 |
-| `shape` | 数组 | 无 | 是 | 2 个或 3 个整数，每个 ≥ 0；取值由 SP8 管 | 各维的大小，第一维是帧 |
+| `shape` | 数组 | 无 | 是 | 2 到 4 个整数，每个 ≥ 0；4 个的只有 `frames.shutter.instances`；取值由 SP8 管 | 各维的大小，第一维是帧 |
 | `fields` | 数组 | 无 | 是 | 至少 1 项，不重复 | 最后一维里依次排着哪些列 |
 
 各张表的形状：
@@ -313,18 +335,33 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 | `camera` | `[count, 列宽]` | 相机 |
 | `lights` | `[count, 灯数, 列宽]` | `lights` 里的一盏灯 |
 | 网格的 `deform`（3.3） | `[count, 顶点数, 列宽]` | 几何文件里这个网格的一个顶点；顶点数是它的 `POSITION` 有几项 |
+| `shutter.instances` | `[count, offsets 的项数, 实例数, 列宽]` | 第 j 个子帧时刻实例表的一行 |
+| `shutter.camera` | `[count, offsets 的项数, 列宽]` | 第 j 个子帧时刻的相机 |
 
 列的登记表：
 
 | 列 | 宽度 | 单位 | 用在哪张表 | 值域 | 说明 |
 |---|---|---|---|---|---|
-| `mat16` | 16 | 平移分量是米，其余无单位 | `instances`、`camera`、`lights` | 第 4、8、12 个数是 0，第 16 个数是 1 | 这个东西自己的坐标到世界坐标的矩阵，列主序 |
-| `fovY` | 1 | 弧度 | `camera` | `(0, π)` | 垂直视场角 |
+| `mat16` | 16 | 平移分量是米，其余无单位 | `instances`、`camera`、`lights`、`shutter` 的两张 | 第 4、8、12 个数是 0，第 16 个数是 1 | 这个东西自己的坐标到世界坐标的矩阵，列主序 |
+| `fovY` | 1 | 弧度 | `camera`、`shutter.camera` | `(0, π)` | 垂直视场角 |
 | `focusDist` | 1 | 米 | `camera` | > 0 | 对焦距离 |
 | `fstop` | 1 | 无 | `camera` | > 0 | 光圈值 |
 | `watts` | 1 | 瓦 | `lights` | ≥ 0 | 这一帧的功率，口径见 5.5 |
 | `position` | 3 | 米 | 网格的 `deform` | | 这一帧这个顶点的位置，网格自己的坐标 |
 | `cornerNormal` | 3 | 无 | 网格的 `deform` | 长度是 1 | 这一帧这个顶点的每角法线，网格自己的坐标 |
+
+子帧状态表 `shutter`：
+
+| 字段 | 类型 | 单位 | 必填 | 值域 | 说明 |
+|---|---|---|---|---|---|
+| `offsets` | 数组 | 帧 | 是 | 至少 1 项；每项在 (−1, 1) 里、不是 0，严格升序（SP20） | 每一帧在整帧之外还写了哪些时刻：相对这一帧起点的偏移 |
+| `instances` | `Table` | 无 | 是 | `fields` 正好是 `["mat16"]` | 实例表每一行在这些时刻的矩阵 |
+| `camera` | `Table` | 无 | 是 | `fields` 正好是 `["mat16", "fovY"]` | 相机在这些时刻的矩阵与垂直视场角 |
+
+- 第 k 帧第 j 个偏移那一行是第 k 帧起点之后 `offsets[j]` 帧那一刻的状态，时间键见 5.2；相机那一行是渲第 k 帧的那台相机的（两帧之间换了相机时也是它）。正好落在整帧上的时刻（偏移是 −1、0、1）就是整帧那一行，不另写，所以第 k 帧的窗口一端落在相邻一帧上、那一帧又换了相机时，这一段表示不了。
+- 导出器照渲染时运动模糊取状态的时刻写。Blender 的 Cycles 在物体运动步数为 1 时，于快门打开、正中、关上三刻各求一次实例与相机，快门正中在哪由快门位置定：以帧为中心、快门 0.5 帧时偏移是 `[−0.25, 0.25]`，从帧起点打开时是 `[0.25, 0.5]`，在帧起点关上时是 `[−0.5, −0.25]`。
+- 只有实例与相机有子帧行。灯、材质、对焦距离与光圈值只在整帧那一行：Cycles 渲一帧时这几样只取一次，不随快门里的时刻变。网格带 `deform` 的包不得有这一段（SP20），变形网格的子帧状态还没定。
+- 没有这一段的包，快门里的时刻在相邻两个整帧行之间插值，读法不变。
 
 ### 3.9 `dynamic[]`
 
@@ -381,13 +418,13 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 | 字段 | 类型 | 单位 | 必填 | 值域 | 来历 | 说明 |
 |---|---|---|---|---|---|---|
 | `instances` | 数组 | 无 | 否 | 每项是 4 个整数，每个 ≥ 0 | `量的` | 实例表的全部行，次序同文件；行数必须等于实例数，由 SP8 管 |
-| `frameInstances` | 数组 | 无 | 否；出现时 `instances` 必须出现 | 每项 `{ frame, row, mat16 }` | `量的` | 从 `frames.instances` 里抽出的若干行。抽哪一帧哪一行是测试工具自己挑的，`mat16` 是它从表文件里解出来的。`frame` 是帧号，整数帧，在 `[0, count)` 内；`row` 是实例表的行号，整数，必须小于实例数，由 SP18 管；`mat16` 是 16 个双精度，单位同列登记表 |
+| `frameInstances` | 数组 | 无 | 否；出现时 `instances` 必须出现 | 每项 `{ frame, row, mat16 }` | `量的` | 从 `frames.instances` 或 `frames.shutter.instances` 里抽出的若干行（子帧那一行的 `frame` 记它所属的帧）。抽哪一帧哪一行是测试工具自己挑的，`mat16` 是它从表文件里解出来的。`frame` 是帧号，整数帧，在 `[0, count)` 内；`row` 是实例表的行号，整数，必须小于实例数，由 SP18 管；`mat16` 是 16 个双精度，单位同列登记表 |
 
 `reads[]`：测试工具自己打开包里的表文件，把某张表某一帧的那一行读一次。读的是文件，不经过读入方：读入方读到了什么，这一段看不到。
 
 | 字段 | 类型 | 单位 | 必填 | 值域 | 来历 | 说明 |
 |---|---|---|---|---|---|---|
-| `table` | 字符串 | 无 | 是 | `instances`、`camera`、`lights`、`materials` | `请求` | 哪张表 |
+| `table` | 字符串 | 无 | 是 | `instances`、`camera`、`lights`、`materials`、`shutter.instances`、`shutter.camera` | `请求` | 哪张表；最后两个是 `frames.shutter` 的两张 |
 | `frame` | 整数 | 帧 | 是 | `[0, count)` | `请求` | 帧号 |
 | `mode` | 字符串 | 无 | 是 | `single`、`shuffled`、`sequential`、`repeat` | `请求` | 读的方式，见 5.8 |
 | `digest` | 字符串 | 无 | 是 | `sha256:` 加 64 位小写十六进制 | `量的` | 读到的那一帧全部字节的 SHA-256 |
@@ -424,18 +461,27 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 | `after` | 字符串 | 无 | 是 | 同上 | `量的` | 把这个包读入、再写出之后的包哈希 |
 | `locked` | 字符串 | 无 | 否 | 同上 | `自报` | 锁文件里记的这个包的包哈希，从锁文件里直接抄出来 |
 
+### 3.12 `integrator`
+
+照 Cycles 的积分器设置（Blender 的 Render > Light Paths）。两项都可选，没写的按 Cycles 的缺省（开着）读；导出器只在关着时写这两项，整个包一份：Blender 里这两项打了关键帧、导出的各帧不一样时导出器报错。读这个包出图的帧源在渲染请求里没给对应的设置时取这里的值。
+
+| 字段 | 类型 | 单位 | 必填 | 值域 | 说明 |
+|---|---|---|---|---|---|
+| `causticsReflective` | 布尔 | 无 | 否 | | 反射焦散（Cycles 的 `caustics_reflective`）。`false`：射线上一次散射是漫反射（漫透射也算）时，打到的面不建光泽反射一类的闭包 |
+| `causticsRefractive` | 布尔 | 无 | 否 | | 折射焦散（Cycles 的 `caustics_refractive`）。`false`：射线上一次散射是漫反射（漫透射也算）时，打到的面不建折射一类的闭包 |
+
 ## 4. 不变量
 
 | 编号 | 条文 | 怎么查 | 反例文件 |
 |---|---|---|---|
-| SP1 | 场景包里必须只有求值后的数据：包目录里的文件必须正好是场景包清单和场景包清单引用到的文件，几何文件不得带蒙皮、动画和变形目标。 | `files` 的 `path` 作为集合必须等于 `pack.json` 加场景包清单里登记过的 `file` 字段指到的路径：3.3 的 `geometry.file`、3.3 的每个网格的 `deform.file`（出现时）、3.4 的 `instances.file`、3.6 的 `world.env.file`（出现时）、3.8 的 `frames` 里出现的每张表的 `file`。`ext` 里的键不算引用。`geometry` 的三个计数必须都是 0 | `SP1-script-in-pack.json` |
+| SP1 | 场景包里必须只有求值后的数据：包目录里的文件必须正好是场景包清单和场景包清单引用到的文件，几何文件不得带蒙皮、动画和变形目标。 | `files` 的 `path` 作为集合必须等于 `pack.json` 加场景包清单里登记过的 `file` 字段指到的路径：3.3 的 `geometry.file`、3.3 的每个网格的 `deform.file`（出现时）、3.4 的 `instances.file`、3.6 的 `world.env.file`（出现时）、3.8 的 `frames` 里出现的每张表的 `file`（含 `frames.shutter` 的两张）。`ext` 里的键不算引用。`geometry` 的三个计数必须都是 0 | `SP1-script-in-pack.json` |
 | SP2 | `units` 必须正好是 `{ "meter": 1, "up": "Y", "hand": "right" }`，导出器不得换算功率。 | `pack.units` 的三个键逐个比；`exportLights` 每一项的 `packWatts` 必须等于 `sourceWatts`，没有容差 | `SP2-z-up.json` |
-| SP3 | 矩阵左上 3×3 的行列式不等于 0 的每一帧：实例表第四列是 1 的实例行列式必须为负，第四列是 0 的实例行列式必须为正；行列式等于 0 的那一帧不判。 | `tables.frameInstances` 每一项：照 5.4 算行列式，小于 0 时 `tables.instances[row]` 的第四个数必须是 1，大于 0 时必须是 0，等于 0 时这一项不判。`row` 不小于实例数的项归 SP18，第四个数不是 0 或 1 的行归 SP9，这两种在这一条里不判 | `SP3-mirror-not-flagged.json`、`SP3-flag-without-mirror.json` |
+| SP3 | 矩阵左上 3×3 的行列式不等于 0 的每一帧：实例表第四列是 1 的实例行列式必须为负，第四列是 0 的实例行列式必须为正；行列式等于 0 的那一帧不判。`frames.shutter.instances` 的子帧行同样要求。 | `tables.frameInstances` 每一项：照 5.4 算行列式，小于 0 时 `tables.instances[row]` 的第四个数必须是 1，大于 0 时必须是 0，等于 0 时这一项不判。`row` 不小于实例数的项归 SP18，第四个数不是 0 或 1 的行归 SP9，这两种在这一条里不判 | `SP3-mirror-not-flagged.json`、`SP3-flag-without-mirror.json` |
 | SP4 | 每帧状态必须只从表里读，同一个帧号读到的那一行必须逐位相同，与读的次序和次数无关。 | `reads` 里 `table` 和 `frame` 都相同的项，`digest` 必须逐位相同。`reads` 是测试工具自己读表文件得到的（3.11、5.8），所以这里判的是包：同一个帧号的那一行不论怎么读都是同一段字节。读入方照不照做这里不判，见第 6 节 | `SP4-row-drifts.json` |
 | SP5 | 导出器写出的场景包清单里，图案节点的 `node` 必须是 3.5 节点登记表里的词。 | 只看场景包清单：每个 `pattern[].node` 必须在登记表里。`loads` 至少有 1 项的核对记录不判这一条，归 SP17 | `SP5-unknown-node-dropped.json`、`SP5-unknown-node-empty-loads.json` |
 | SP6 | 包哈希必须只由包里各文件的路径和内容决定：同一个包读入再写出，包哈希必须逐位相同，锁文件里记的包哈希必须等于它。 | `roundTrip.after` 必须等于 `roundTrip.before`；`roundTrip.locked` 出现时必须等于 `roundTrip.before` | `SP6-hash-changes-on-rewrite.json` |
 | SP7 | 读入方对实例表第四列是 1 的实例必须把由顶点绕序算出的几何法线取反，对第四列是 0 的实例不得取反。 | `normalProbes` 每一项：`tables.instances[row]` 的第四个数是 1 时 `used` 和 `raw` 的点积必须小于 0，是 0 时必须大于 0。`row` 不小于实例数的项归 SP18，第四个数不是 0 或 1 的行归 SP9，这两种在这一条里不判 | `SP7-mirror-normal-not-flipped.json` |
-| SP8 | 每张表的 `shape` 必须和场景包清单对得上：实例表是 `[实例数, 4]` 并且 `names` 和 `class` 的项数都等于实例数，每帧状态表与网格的 `deform` 的第一维等于 `frames.count`，`instances` 表的第二维等于实例数，`lights` 表的第二维等于灯数，`deform` 的第二维等于几何文件里这个网格的顶点数，最后一维等于 `fields` 各列宽度之和；解出来的实例表的行数必须等于实例数。 | 照 3.3、3.4、3.8 逐张表比 `shape`（`deform` 的第二维要读几何文件，场景包清单里没有顶点数，判定函数不比，由读入方读几何文件时对）；`files` 出现时，每张表文件的 `bytes` 必须等于它的 `shape` 各项之积乘以 4，`world.env` 出现时其文件的 `bytes` 必须等于 `size[0] × size[1] × 3 × 4`；`tables.instances` 出现时，它的项数必须等于实例数 | `SP8-light-table-too-short.json`、`SP8-class-too-short.json`、`SP8-observed-rows-short.json`、`SP8-observed-rows-extra.json` |
+| SP8 | 每张表的 `shape` 必须和场景包清单对得上：实例表是 `[实例数, 4]` 并且 `names` 和 `class` 的项数都等于实例数，每帧状态表与网格的 `deform` 的第一维等于 `frames.count`，`instances` 表的第二维等于实例数，`lights` 表的第二维等于灯数，`deform` 的第二维等于几何文件里这个网格的顶点数，`frames.shutter` 两张表的第二维等于 `offsets` 的项数、`shutter.instances` 的第三维等于实例数，最后一维等于 `fields` 各列宽度之和；解出来的实例表的行数必须等于实例数。 | 照 3.3、3.4、3.8 逐张表比 `shape`（`deform` 的第二维要读几何文件，场景包清单里没有顶点数，判定函数不比，由读入方读几何文件时对）；`files` 出现时，每张表文件的 `bytes` 必须等于它的 `shape` 各项之积乘以 4，`world.env` 出现时其文件的 `bytes` 必须等于 `size[0] × size[1] × 3 × 4`；`tables.instances` 出现时，它的项数必须等于实例数 | `SP8-light-table-too-short.json`、`SP8-class-too-short.json`、`SP8-observed-rows-short.json`、`SP8-observed-rows-extra.json`、`SP8-shutter-wrong-count.json` |
 | SP9 | 实例表每一行的网格下标必须小于网格数，材质下标必须小于材质数，实体编号必须不小于 1，第四列必须是 0 或 1。 | `tables.instances` 每一行的四个数，依次和 `geometry.meshes` 的项数、`materials` 的项数、1、`{0, 1}` 比 | `SP9-material-index-out-of-range.json`、`SP9-flag-not-0-or-1.json` |
 | SP10 | 实例表里的实体编号和叶子实体的名字必须一一对应：编号相同的行实体名必须相同，编号不同的行实体名必须不同。 | 把 `tables.instances` 第 i 行的第三个数和 `instances.names[i]` 配成对，同一个编号只能配一个名字，同一个名字只能配一个编号；只配两个数组都有的下标，行数对不上归 SP8 | `SP10-two-ids-one-name.json` |
 | SP11 | 每个网格的 `attrs` 必须同时有 `position` 和 `cornerNormal`。 | `geometry.meshes` 每一项的 `attrs` 里这两个词都要出现 | `SP11-mesh-without-corner-normal.json` |
@@ -447,6 +493,7 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 | SP17 | 读入方读到 3.5 节点登记表之外的 `node` 必须报错，错误码必须是 `contract.unknown-node`，不得丢掉这个节点接着读。 | 只看核对记录：`pack` 里有登记表之外的 `pattern[].node` 时，`loads` 每一项的 `status` 必须是 `error`，`code` 必须是 `contract.unknown-node`。清单本身不在这一条里判 | `SP17-unknown-node-dropped.json`、`SP17-wrong-error-code.json` |
 | SP18 | 核对记录里 `tables.frameInstances[].row` 和 `normalProbes[].row` 必须小于实例数。 | 这两个数组每一项的 `row` 和 `pack.instances.shape` 的第一个数比，必须小于它 | `SP18-frame-row-out-of-range.json`、`SP18-probe-row-out-of-range.json` |
 | SP19 | `instances.names` 的每一项必须是合法的实体名，`lights[].link` 的每一项必须是合法的实体名或带通配的实体名。 | `instances.names` 每一项必须匹配 `^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`（镜头契约 5.2）；`lights[].link` 每一项必须匹配 `^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*(\.\*)?$`（F 契约 5.5） | `SP19-name-with-hyphen.json`、`SP19-link-bad-wildcard.json` |
+| SP20 | `frames.shutter` 出现时，`offsets` 的每一项必须在 (−1, 1) 里、不等于 0，整个数组严格升序；网格带 `deform` 的包不得有 `frames.shutter`。 | 只看场景包清单：`frames.shutter.offsets` 逐项和 −1、1、0 与前一项比；`frames.shutter` 出现时 `geometry.meshes[].deform` 一项都不得出现 | `SP20-offset-on-whole-frame.json`、`SP20-shutter-with-deform.json` |
 
 ## 5. 口径
 
@@ -463,6 +510,8 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 - 多维的表按行主序排：最后一维变得最快。文件里只有数，没有文件头，所以文件的字节数等于 `shape` 各项之积乘以 4。
 - 表里不得出现 `NaN` 和无穷。
 - 每帧状态表第一维的下标 k 就是镜头局部帧号 k，这一行是 `{ frame: k, sub: 0 }` 这一时刻的状态。
+- 子帧状态表（`frames.shutter`）第 k 帧第 j 个偏移那一行是第 k 帧起点之后 `offsets[j]` 帧那一刻：偏移为正时时间键是 `{ frame: k, sub: offsets[j] }`，为负时是 `{ frame: k − 1, sub: 1 + offsets[j] }`。
+- 渲第 k 帧要快门里某一刻的状态时，取夹住它的两个时刻插值：可取的时刻是第 k − 1、k、k + 1 帧的整帧行，加上落在这一帧前后一帧之内的子帧行；相邻帧的子帧行和第 k 帧自己的落在同一刻时，取第 k 帧自己的。没有子帧状态表的包，夹住它的就是相邻两个整帧行。
 
 ### 5.3 几何文件
 
@@ -545,13 +594,26 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 - 变形是导出时求好的值（SP1：几何文件里没有蒙皮、动画、变形目标）：骨骼、形状键、修改器这些由导出器在每一帧求成顶点，读入方不算。
 - 和 `dynamic[]` 不是一回事：`dynamic[]` 是每一帧都重建、拓扑会变的网格（例如粒子面片），写法还待定（第 6 节）；拓扑不变的变形写在网格的 `deform` 里。
 
+### 5.14 卡通闭包怎么求值
+
+- 卡通（`toon`）材质有两张脸。外观脸：相机射线，以及从相机出发、路上没有漫反射（光泽反射、透射、介质里的散射都不算漫反射）、不超过 3 次弹射的射线打到它时看到的样子，颜色按下面的式子由参数直接给，不随灯的亮度变。代理脸：别的射线（漫反射与经过漫反射之后的射线、阴影射线）打到它时，它是漫反射率为 `proxyAlbedo` 的朗伯表面，照常给别的物体投影、溢色、遮蔽，也照常被灯照亮。两张脸都挡阴影射线。
+- 主光：标了 `toonRole: "key"` 的那盏灯；没有就是第一盏没标 `none` 的平行光；再没有就是这一帧功率（`watts`）最大的没标 `none` 的本地灯，一样大取在 `lights[]` 里靠前的。主光只给方向与可见性：L 是着色点指向灯的单位向量（平行光取 `dir`，点光与矩形面光取灯的中心），可见性 `att` 是着色点到灯（平行光沿 `dir` 不设上限，别的到灯的中心为止）的阴影射线透过的份额（三个分量的平均，`transparent` 面按它的 `color` 透过一部分），在 0 到 1 之间；矩形面光照不到它背面的点，灯光链接（`link`）不含这个实体时也算照不到（`att` 为 0）。包里没有能当主光的灯时，L 取世界坐标里 `(0.3, 0.8, 0.5)` 的单位向量、`att` 取 1。
+- 外观脸的颜色（N 是着色法线，V 指向来路，clamp、mix、smoothstep 照着色语言的定义，羽化取 `max(feather, 0.015)`）：
+  - `hl = 0.5 × (N · L) + 0.5`，`hlS = hl × mix(1 − shadowDepth, 1, att)`
+  - `m1 = max(clamp((step1 − hlS) ÷ feather1 + 0.5, 0, 1), castShade × (1 − att))`，`m2 = clamp((step2 − hl) ÷ feather2 + 0.5, 0, 1)`
+  - `c = mix(baseColor, mix(S1, S2, m2), m1)`；`S1`、`S2` 是照 toon.js 换算过的两档暗面色：直接写了的 `shade1Color`、`shade2Color` 逐个分量乘 `baseColor ÷ max(baseColor, 1e-4)`（`baseColor` 这个分量不小于 1e-4 时就是写的值，是 0 时是 0），没写的 `shade2Color` 是 3.5 的默认值
+  - 背光侧边缘光：`rp = (1 − clamp(N · V, 0, 1))` 的 `2^(3 × (1 − rimPower))` 次方，`t = rimInside + rimDirK × clamp(hl, 0, 1)`，`ap = smoothstep(t − 0.012, t + 0.012, rp) × rimAmt`，`c = mix(c, rimColor × mix(1, lr, 0.35), clamp(ap, 0, 1))`，其中 `lr = clamp(lum(baseColor) ÷ max(lum(baseColor), 1e-4), 0, 1.4)`，lum 取 Rec.709 的亮度系数
+  - 外观脸朝来路发出的辐亮度是 `c` 加上 `emissionColor × emissionStrength`。
+- 这组式子就是 `engine/shade/toon.js` 着色器里的三档分档与背光侧边缘光，少了它按屏幕导数（`fwidth`）加宽羽化的两项与边缘噪声：读入方每个样本各算一遍，像素里平均就是抗锯齿。toon.js 的受光侧边缘光、下方补光、天空冷光在这里没有（它们在 toon.js 里默认是 0）。
+- `indirectGain` 大于 0 时，外观脸另外收在别处散射过来的光：辐亮度加上 `proxyAlbedo × indirectGain` 乘余弦加权平均的入射辐亮度，入射辐亮度里不算直接从灯、天空、自发光表面与发光介质来的那一部分（那一部分由分档的颜色代替；穿过 `transparent` 面、进出只有体积的边界不算散射，之后直接看到的也不算），只算在别的表面上或介质里至少散射过一次的。0 时外观脸只有分档的颜色。
+- 写实与卡通在同一帧里的互动由此成立：写实的物体挡住主光时卡通的那一处落进暗面；卡通的代理脸给写实的物体投影、溢色、遮蔽；光滑的写实表面（镜面、清漆、玻璃）里映出的是卡通的外观脸。描边要的三层（`objectId`、`depth`、`normal`，输出通道契约）只看几何，卡通与写实材质写法相同。
+
 ## 6. 待定
 
 | 项 | 现在怎么写 | 等什么 |
 |---|---|---|
-| 每帧状态表的行和时间键的对应，`frames.count`，`reads[].frame`、`tables.frameInstances[].frame`、`normalProbes[].frame` | 第 k 行是 `{ frame: k, sub: 0 }` 的状态；`sub` 不是 0 的时刻怎么得到（在两行之间插值，还是另加行）不定 | 按倾向定，合作者不同意时再改 |
+| 每帧状态表的行和时间键的对应，`frames.count`，`reads[].frame`、`tables.frameInstances[].frame`、`normalProbes[].frame` | 第 k 行是 `{ frame: k, sub: 0 }` 的状态；`sub` 不是 0 的时刻另加行，写在子帧状态表 `frames.shutter` 里（3.8、5.2），没写的时刻在夹住它的两行之间插值 | 已定：另加行 |
 | 功率换算之后两个帧源的亮度差 | 留空 | `待探针：同一盏矩形面光、同一个功率下核心帧源和 Cycles 的画面亮度比` |
-| `toon` 闭包用哪些参数 | 参数登记表已有 `surface`、`emission`、`transparent`、`glass`、`refraction`、`subsurface_scattering`、`translucent` 的全部参数；仅 `toon` 闭包的参数待定 | `待定：材质参数登记` |
 | `frames.materials` 的列 | 字段留着，列的词汇空着，形状也不定 | `待定：材质逐帧表的列` |
 | `dynamic[].files` 的写法，动态网格用哪个材质、属于哪个实体，带 `dynamic` 的包 SP1 的文件集合怎么数 | 字段留着，写法空着 | `待定：动态网格的文件命名` |
 | 场景包清单的文件名 | 【起草者补】`pack.json` | 集成负责人确认 |
@@ -611,3 +673,7 @@ Blender 为核心烘焙全景贴图时，宽和高均须至少为 4 像素。核
 | 2026-12-03 | 3.5 补齐 `emission` 与 `transparent` 参数登记，新增 `closure: "graph"` 闭包组合树；参数登记表加 `strength`；`graph.outputs` 加 `strength`、`surface` 并放开 `surface` 的 `emissionColor`、`emissionStrength`；5.12 补齐自发光、透明穿透、加法/混合闭包与透明底穿透背景的求值口径；结构定义与例子（`emission.json`、`transparent.json`、`closure-graph.json`）同步扩展。不变量、判定函数、格式标识没动，版本不升 | 补齐独立自发光与透明 BSDF、表面节点图自发光输出及 `add_closure`/`mix_closure` 任意闭包组合树；照契约写法约定第 6 节，新增可选字段与枚举值不算破坏，旧场景包读法不变 |
 | 2026-12-03 | 3.1、3.6 新增可选 `world.env` 等距柱状环境贴图（`file`、`size`、`strength` 及 Y 向上右手系投影口径）；SP1 `fileRefs` 与 SP8 字节数校验纳入 `world.env.file`；结构定义与例子（`world-env.json`、`check-world-env.json`）同步扩展。不变量数目与格式标识不变，版本不升 | 支持连线/程序化或 HDRI 世界光离线烘焙为等距柱状线性 `.f32` 环境贴图并复用背景重要性采样；照契约写法约定第 6 节，新增可选字段不算破坏，旧场景包与现有正反例完全兼容 |
 | 2026-12-04 | 2、3.1、3.3 新增网格的可选字段 `deform`（逐帧变形：每一帧每个顶点的位置与每角法线），3.8 列登记表加 `position`、`cornerNormal` 与「各张表的形状」一行，新增 5.13；SP1 的「怎么查」把 `deform.file` 算进引用，SP8 的条文与「怎么查」把 `deform` 的形状算进去，5.4 `raw` 的算法补一句变形的网格取这一帧的顶点；结构定义与例子（`deform.json`、`check-deform.json`）、反例 `SP8-deform-wrong-count.json` 同步。不变量数目与格式标识不变，版本不升 | 网格逐帧变形（骨骼、形状键）要进场景包，运动模糊与 motion 层要跟着三角形的顶点走；拓扑不变的变形与 `dynamic[]`（拓扑会变、写法待定）分开写。照契约写法约定第 6 节，加可选字段不算破坏，不带 `deform` 的包读法不变 |
+| 2026-12-04 | 3.5 参数登记表加 `toon` 闭包的 15 个参数（`shade1Color`、`shade2Color`、`step1`、`feather1`、`step2`、`feather2`、`shadowDepth`、`castShade`、`rimColor`、`rimAmt`、`rimPower`、`rimInside`、`rimDirK`、`indirectGain`、`proxyAlbedo`）与表后的写法，`graph`、`volume` 两行写明 `toon` 不得带；3.6 灯表加可选字段 `toonRole`；新加 5.14；第 6 节删掉「`toon` 闭包用哪些参数」一行；结构定义 `params` 加这 15 个键（`surface` 不收它们），`toon` 的条件分支，灯加 `toonRole`（至多一盏 `key`）；加例子 `toon.json`。不变量、判定函数、格式标识没动，版本不升 | 卡通材质与写实材质要在同一帧里互相投影、反射、溢色；`toon` 枚举早就收着，只差参数登记。照契约写法约定第 6 节，加可选字段不算破坏，不写这几项的包读法不变 |
+| 2026-12-06 | 3.2 加可选字段 `integrator`，新加 3.12：两项关焦散 `causticsReflective`、`causticsRefractive` | 帧源要能照 Cycles 关反射焦散、关折射焦散（第 7 级运动镜头的参考是关着焦散渲的）；加可选字段不算破坏，不写 `integrator` 的包读法不变 |
+| 2026-12-07 | 第 2 节加「子帧状态表」；3.1、3.8 加可选字段 `frames.shutter`（`offsets` 与 `instances`、`camera` 两张表）、`Table.shape` 放到 4 维、列登记表与「各张表的形状」跟着加；3.11 `tables.frameInstances` 可以抽子帧行、`reads[].table` 加两个值；SP1 的「怎么查」、SP3 与 SP8 的条文把子帧状态表算进去，SP8 加反例 `SP8-shutter-wrong-count.json`；新加 SP20 与两个反例；5.2 加两条；第 6 节第一行定成另加行。结构定义、判定函数与例子（`shutter.json`、`check-shutter.json`）同步。格式标识不变，版本不升 | 快门里带加速度的运动和变焦，只在整帧之间插值对不上 Cycles 在快门里求的那几刻；加可选字段不算破坏，不带 `frames.shutter` 的包读法不变 |
+| 2026-12-07 | 3.6 `world` 加可选字段 `group` 与表后一段（哪些贡献算世界的分灯组）；结构定义 `world` 加 `group`；例子 `world-env.json`、`check-world-env.json` 写上 `group`。不变量、判定函数、格式标识没动，版本不升 | 帧源要能直接交出世界这一组的分灯组层（场景里有自发光物体时拿颜色减各灯组派生不出来）；加可选字段不算破坏，不写 `group` 的包读法不变 |

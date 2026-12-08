@@ -123,8 +123,31 @@ function multiple(value, divisor) {
   return (left * 10n ** BigInt(Math.max(0, leftScale - rightScale))) % (right * 10n ** BigInt(Math.max(0, rightScale - leftScale))) === 0n;
 }
 
+const SIMPLE_PATTERN = /^(\^)?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\[]+\])+(?:([+*?]|\{\d+(?:,\d*)?\}))?(\$)?$/;
+
+// Explicit allowlist of audited backtrack-free patterns exempt from 100ms VM execution.
+const AUDITED_LINEAR_PATTERNS = Object.freeze(new Set([
+  '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$',
+  '^(blender|three|core|legacy-page|ext\\.[a-z0-9][a-z0-9-]*)$',
+  '^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$',
+  '^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)*$',
+  '^asset:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$',
+  '^pack:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$',
+  '^[1-9][0-9]*/[1-9][0-9]*$',
+  '^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+@[1-9][0-9]*$',
+  '^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+@[0-9]+$',
+  '^[a-z][a-z0-9-]*/[0-9]+\\.[0-9]+$',
+  '^[0-9]+\\.[0-9]+\\.[0-9]+$',
+  '^[0-9]{4}-[0-9]{2}-[0-9]{2}$',
+  '^\\d{4}-\\d{2}-\\d{2}$',
+  '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$',
+  '^[1-9][0-9]*-[1-9][0-9]*$',
+  '^[A-Z]+-[0-9]+$',
+]));
+
 function linearPattern(source) {
-  const simple = /^(\^)?(?:[a-zA-Z0-9._:/@-]|\\[.dwSs-]|\[[^\]\\[]+\])+(?:([+*?]|\{\d+(?:,\d*)?\}))?(\$)?$/.exec(source);
+  if (AUDITED_LINEAR_PATTERNS.has(source)) return true;
+  const simple = SIMPLE_PATTERN.exec(source);
   if (simple) {
     const [, anchored, quantifier, end] = simple;
     return Boolean(anchored || !quantifier || (!end && quantifier.length === 1));

@@ -29,7 +29,7 @@ npm run env:doctor -- --route a
 | Python | 3.12 | `.python-version`；`requirements.in` → `requirements.lock`（macOS arm64、Windows x64、Linux x64，带哈希，只用二进制轮子） | `python.interpreter`、`python.packages` |
 | 原生运行时（B 路线） | 0.1.4 | `RAEA_BIN` 指向的安装包里的 `share/raea/VERSION`；可执行文件的 sha256 与 `tools/env/spec.json` 的 `raea.knownBinaries` 按平台登记的已验证构建比对（不同则告警） | `raea.runtime`（`--route b`） |
 | 路径追踪运行时（D 路线） | 0.1.1-beiming.1 | `BEIMING_PT_BIN` 或默认缓存 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`；可执行文件的 sha256 与 `engine/pathtrace/runtime.lock.json` 按平台锁定值核对 | `pathtrace.runtime`（`--route d`） |
-| Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](decisions/2026-11-30-blender-version-lock.md)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警） | `blender.runtime` |
+| Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](decisions/2026-11-30-blender-version-lock.md)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警）；Linux x64 可用 `node tools/env/fetch-blender.mjs --dir <目录>` 取官方包并核对包与主程序两个 sha256（CI 的 `blender` 任务就这样装） | `blender.runtime` |
 
 锁文件里的 Python 包：numpy 2.5.4、scipy 1.18.1、soundfile 0.14.0、soxr 1.1.0、pillow 13.0.0、fonttools 4.68.0、brotli 1.2.1（A 路线字体子集化），以及它们的依赖。完整清单与哈希见 [`requirements.lock`](../requirements.lock)。三个目标平台解析出同一组版本，且都有 Python 3.12 的二进制轮子（`node tools/env/lock.mjs --check` 核对）。在锁定环境里重建《北冥》混音，`out/mix.wav` 的 sha256 是 `aebcb955d73e…`，与 numpy 2.5.3 的旧环境逐字节相同（2026-11-10，macOS arm64）；各平台的混音金标准由声音链路维护。
 
@@ -208,11 +208,19 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_FONT_CACHE` | 字体（tools/fonts） | 原始 OFL 字体的缓存目录（`fetch` 下载、`subset` 子集化都读它）；多个检出可以共用一份 | 仓库根的 `.cache/fonts`（已被 git 忽略） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
 | `RAEA_BIN` | B 路线 | 原生运行时可执行文件的完整路径；安装包要保留 `bin/` 与 `share/` | 不设（B 路线必需） |
-| `BNE_ALLOW_VERSION` | B 路线 | 临时放行未验证的运行时版本（先重跑验收）；光追外部后端 rt 也认它 | 不设 |
+| `BNE_ALLOW_VERSION` | B 路线 | 临时放行未验证的运行时版本（先重跑验收）；光追外部后端 rt 与外置网格整备工具 cond 也认它 | 不设 |
 | `BNE_RT_BIN` | B 路线 | 光追外部后端 rt（实验）的渲染器可执行文件的完整路径；渲染器不随仓库分发，版本与哈希按 `engine/native/rt.lock.json` 核对 | 不设（只有用 `npm run b:rt` 时需要） |
+| `BNE_COND_BIN` | B 路线 | 外置网格整备工具 cond（实验）的可执行文件的完整路径；工具不随仓库分发，版本按 `engine/native/cond-cli.lock.json` 核对 | 不设（只有用 `npm run b:cond`、在 `film.json` 的外部模型上写 `condition`，或 `npm run eval:stress -- --cond-pipe` 时需要） |
 | `VORK_CACHE_DIR` | B 路线 | 光追外部渲染器自己的着色器缓存目录（变量名是上游渲染器定的）；`npm run b:rt -- render` 没设时替它设成本机缓存下的 ASCII 路径 | 不设 |
 | `WGPU_BACKEND` | B 路线（wgpu） | 原生运行时的图形后端；与 `BEIMING_ANGLE` 是两套设置 | Windows 上 native.mjs 设为 vulkan |
-| `COMFY_URL` | B 路线 | 共享 GPU 检查时查询的 ComfyUI 队列地址 | `http://127.0.0.1:8188` |
+| `COMFY_URL` | B 路线 | 共享 GPU 检查时查询的 ComfyUI 队列地址；绘制贴图命令没设 `BEIMING_PAINT_LOCAL_URL` 时也用它当本机出图服务地址；出片编排的 `film paint-plan`、`paint-act` 不读它，只认命令行选项 | `http://127.0.0.1:8188` |
+| `BEIMING_PAINT_BACKEND` | 绘制贴图（tools/paint） | 绘制贴图命令的出图后端：`comfyui`（本机出图服务，AI 生成）或 `procedural`（程序化纹理，不用 AI）；`--backend` 优先；出片编排的 `film paint-plan`、`paint-act` 不读它，只认命令行选项 | `comfyui` |
+| `BEIMING_PAINT_LOCAL_URL` | 绘制贴图（tools/paint） | 绘制贴图命令连的本机出图服务地址，只收 `127.0.0.1` 或 `[::1]` 的字面量；`--local-url` 优先，没设再退到 `COMFY_URL`；出片编排的 `film paint-plan`、`paint-act` 不读它，只认命令行选项 | `http://127.0.0.1:8188` |
+| `BEIMING_PAINT_WORKFLOW` | 绘制贴图（tools/paint） | 绘制贴图命令用的 ComfyUI 工作流文件（「导出（API）」存的 JSON）；`--workflow` 优先；出片编排的 `film paint-plan`、`paint-act` 不读它，只认命令行选项 | 不设（`comfyui` 后端必需） |
+| `BEIMING_PAINT_TIMEOUT_MS` | 绘制贴图（tools/paint） | 绘制贴图命令每个视角出图的总时限（毫秒，1000–3600000）；`--timeout-ms` 优先；出片编排的 `film paint-plan`、`paint-act` 不读它，只认命令行选项 | `600000` |
+| `SOURCE_DATE_EPOCH` | 绘制贴图（可复现构建约定） | 十进制秒：绘制贴图命令新建会话时拿它当创建时间，同样的输入写出逐字节相同的溯源记录 | 不设（用当前时间） |
+| `BEIMING_DCC_BLENDER_BIN` | 资产同步（tools/dcc） | `dcc:sync --live blender` 用的 Blender 程序完整路径；不从 PATH 里找 | 不设（只有用 `--live blender` 时需要） |
+| `BEIMING_DCC_TIMEOUT_MS` | 资产同步（tools/dcc） | `dcc:sync --live blender` 整个 Blender 进程的时限（毫秒，10000–3600000）；`--timeout-ms` 优先 | `300000` |
 | `BNE_OUT` | B 路线 | prepare 传给作品 `sound.py` 的输出 wav 路径，不要手动设 | 由 prepare 设置 |
 | `BNE_DUR` | B 路线 | prepare 传给 `sound.py` 的片长（秒） | 由 prepare 设置 |
 | `BNE_FILM` | B 路线 | prepare 传给 `sound.py` 的作品目录 | 由 prepare 设置 |

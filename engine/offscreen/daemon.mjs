@@ -31,7 +31,7 @@ import { setFilmFps } from '../core/clock.js';
 import { loadGpu } from './load.mjs';
 import { createHost } from './host.mjs';
 import { renderFrames, renderFrameList } from './frames.mjs';
-import { AMF_MASTER_QP, MASTER_CQ, resolveEncodeAsync, startEncoder } from './encode.mjs';
+import { AMF_MASTER_QP, MASTER_CQ, resolveEncodeAsync, startEncoder, timeEncoderPipe } from './encode.mjs';
 import { createGpuTimer, attachGpuTimer, detachGpuTimer } from './gputimer.mjs';
 
 const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
@@ -89,6 +89,26 @@ function lstatOrNull(p) {
 }
 
 /** 默认本机 IPC 路径（不走 TCP）：类 Unix 落在当前用户专属目录里；Windows 命名管道名带仓库与用户名的哈希 */
+/**
+ * profile 的出片链分段：渲染、读回取各帧中位数（墙钟毫秒）；管道写入加 FFmpeg 收帧（pipe）与编码器本身（encode）一帧量不出，
+ * 按「N 帧整段 − 只送 1 帧」的墙钟差摊到每帧（扣掉进程启动与编码器初始化），encode 再扣掉 pipe。噪声让斜率为负时记 0。
+ * threshold = 读回 + pipe，即 WP4 立项门槛那三项里出片链量得到的部分（硬件编码器把帧传上显卡的那段在 encode 里，FFmpeg 路径拆不开）。
+ */
+export function chainBreakdown({ renderMs, readbackMs, receive, encode }) {
+  const n = renderMs.length;
+  if (n < 2 || readbackMs.length !== n) throw new RangeError(`出片链分段要 ≥ 2 帧且渲染与读回帧数一致，收到 ${n} / ${readbackMs.length}`);
+  const slope = ({ all, one }) => Math.max(0, (all - one) / (n - 1));
+  const pipe = slope(receive);
+  const parts = [['render', median(renderMs)], ['readback', median(readbackMs)], ['pipe', pipe], ['encode', Math.max(0, slope(encode) - pipe)]];
+  const total = parts.reduce((a, [, ms]) => a + ms, 0) || 1;
+  return {
+    perFrameMs: r3(total),
+    segments: parts.map(([label, ms]) => ({ label, ms: r3(ms), share: r3(ms / total) })),
+    thresholdMs: r3(parts[1][1] + pipe),
+    thresholdShare: r3((parts[1][1] + pipe) / total),
+  };
+}
+
 export function defaultSocketPath({ env = process.env, platform = process.platform, root = ROOT, tmpdir = os.tmpdir(), uid = currentUid(), user = currentUser() } = {}) {
   const explicit = String(env.BEIMING_OFFSCREEN_SOCKET ?? '').trim();
   if (explicit) return explicit;
@@ -313,8 +333,53 @@ export async function executeOffscreenJob({
       if (frames.some(fr => fr.clamped)) {
         warnings.push({ code: 'profile.non-monotonic', message: '有时间戳倒退，对应段记 0', hint: '多跑几次看是否稳定' });
       }
+      // 出片链分段：逐帧串行渲染 → 读回，再把读回的帧分别送进「只收帧」与「照出片参数编码」的 FFmpeg（都不落盘），各段不重叠
+      let chain = null;
+      // 读回的帧要整批留在内存里再送 FFmpeg（按 rgba 每像素 4 字节估上限）；超过 2 GiB 就不量，免得把机器内存吃光
+      const chainBytes = params.frameList.length * params.width * params.height * 4;
+      if (chainBytes > 2 ** 31) {
+        warnings.push({ code: 'profile.chain-skipped', message: `${params.frameList.length} 帧 ${params.width}x${params.height} 要占约 ${(chainBytes / 2 ** 30).toFixed(1)} GiB 内存，出片链分段跳过`, hint: '减少帧数，4K 建议 --frames 0:192:8' });
+      } else if (params.frameList.length < 2) {
+        warnings.push({ code: 'profile.chain-skipped', message: '只有 1 帧，没法拆出管道与编码的每帧耗时，出片链分段跳过', hint: '给 ≥ 2 帧，4K 建议 --frames 0:192:8' });
+      } else {
+        const encPick = await resolveEncodeAsync({ mode: params.mode, encoder: params.encoder, pixFmt: params.pixFmt, width: params.width, height: params.height });
+        const { encoder, pixFmt } = encPick;
+        const encOpts = {
+          width: params.width, height: params.height, fps: params.fps, encoder, pixFmt,
+          crf: params.crf ?? 14, preset: params.preset ?? 'medium', cq: params.cq ?? MASTER_CQ, qp: params.qp ?? AMF_MASTER_QP,
+        };
+        const ms = since => Number(process.hrtime.bigint() - since) / 1e6;
+        const renderMs = [], readbackMs = [], pixels = [];
+        for (const f of params.frameList) {
+          let t = process.hrtime.bigint();
+          host.stepFrame(work, f);
+          await host.device.queue.onSubmittedWorkDone();
+          renderMs.push(ms(t));
+          t = process.hrtime.bigint();
+          const px = await host.readFrame(work, pixFmt);
+          readbackMs.push(ms(t));
+          pixels.push(Buffer.from(px));   // 拷一份再送 FFmpeg：读回缓冲会被下一帧复用
+        }
+        const timePipe = async nullOut => ({
+          all: await timeEncoderPipe(pixels, { ...encOpts, nullOut }),
+          one: await timeEncoderPipe(pixels.slice(0, 1), { ...encOpts, nullOut }),
+        });
+        try {
+          const receive = await timePipe('receive');
+          chain = { encoder, pixFmt, mode: encPick.mode, frames: pixels.length, ...chainBreakdown({ renderMs, readbackMs, receive, encode: await timePipe('encode') }) };
+        } catch (e) {
+          if (e?.code !== 'env.ffmpeg') throw e;
+          warnings.push({ code: 'profile.chain-skipped', message: `没有 FFmpeg，出片链分段跳过（${e.message}）`, hint: e.hint ?? null });   // GPU 分段照常输出
+        }
+      }
+      if (chain) {
+        humanLines.push(`出片链分段（逐帧串行、墙钟）编码器 ${chain.encoder}  ${chain.pixFmt}  ${chain.frames} 帧  每帧合计 ${chain.perFrameMs} ms`);
+        for (const sg of chain.segments) humanLines.push(`  ${sg.label.padEnd(12)} ${sg.ms.toFixed(2).padStart(8)} ms  ${(sg.share * 100).toFixed(1).padStart(5)}%`);
+        humanLines.push(`  读回 + 管道写入加收帧 ${chain.thresholdMs.toFixed(2)} ms，占每帧 ${(chain.thresholdShare * 100).toFixed(1)}%`);
+        humanLines.push('  render、readback 取各帧中位数；pipe = 管道写入加 FFmpeg 收帧（含像素格式滤镜），encode = 编码器本身（硬件编码器把帧传上显卡也在这段），两段按整段减 1 帧的墙钟差摊到每帧');
+      }
       return {
-        data: { width: params.width, height: params.height, fps: params.fps, adapter, software, frames, passes, medianFrameMs, seconds: +seconds(t0).toFixed(2) },
+        data: { width: params.width, height: params.height, fps: params.fps, adapter, software, frames, passes, medianFrameMs, chain, seconds: +seconds(t0).toFixed(2) },
         outputs: [],
         warnings,
         humanLines,

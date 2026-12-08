@@ -153,8 +153,8 @@ C 路线的风格（木刻、水彩、像素、皮影……）落到 A 路线执
 | 颜料笔触 | Kuwahara（`src/look.js:41`） | 版画、像素、扁平矢量这类风格通常要关掉 |
 | 轮廓线 | ID 墨线（屏幕后期）或 2D 自绘线 | ID 墨线的线色是整帧一个（toon 判据 8；占位卡：只读过，尚未接入渲染） |
 | 分对象帧率 | `hold(f, n)`、`heldTime(f, n)`（`engine/core/clock.js:12-13`） | 切换锚点见 animation §2.9 |
-| 时间线、事件表、cuecheck | 作品自建 `timeline.js`，格式见 PRODUCTION-SPEC | A 路线没有节拍网格模块（占位卡：只读过，尚未接入渲染） |
-| 读字检查 | 页面已有 `window.TEXTS`（`src/hud.js:362-381`） | 检查器（占位卡：核对文字可读时长、检查文字安全区，均只读过，尚未接入渲染）；C 快照的检查器直接跑 A 片会 404（video §6） |
+| 时间线、事件表、cuecheck | 作品按 `film.json` 接 `engine/production/timeline.js` 与 `engine/core/tempo.js` | A/C 对齐核验已接入 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py`；卡片库独立节拍网格卡仍为只读（占位卡：只读过，尚未接入渲染） |
+| 读字检查 | 页面已有 `window.TEXTS`（`src/hud.js:362-381`） | `tools/qa/checks/texts.mjs`（`npm run qa -- texts`）已自动核验画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡：核对文字可读时长、检查文字安全区在卡片库仍为只读占位卡；C 快照旧脚本直接跑 A 片会 404，见 video §6） |
 | 运动模糊 | — | A 路线（占位卡：只读过，尚未接入渲染）；做法参照 two-five-d §3.3 |
 | 矢量或 SVG 管线、二维骨架、精灵表 | — | 占位卡：矢量或 SVG 管线、通用二维骨架、精灵表（均只读过，尚未接入渲染） |
 

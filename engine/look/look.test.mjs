@@ -262,3 +262,12 @@ test('Kuwahara：默认 anisotropy=0 只画单 pass；开启 anisotropy > 0 时�
   kw.dispose();
   out.dispose();
 });
+
+test('调试视图：新旧 12 个名字都在；几何诊断四个视图的模式号是 10–13，7–9 空着', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('./debug.js', import.meta.url), 'utf8');
+  const { DEBUG_VIEWS } = await import('./debug.js');
+  assert.deepEqual([...DEBUG_VIEWS].sort(), ['ao', 'bloom', 'clay', 'curvature', 'depth', 'edge', 'id', 'kuwahara', 'line', 'paper', 'scene', 'zebra']);
+  const modes = Function(`return (${src.match(/const MODES = (\{[^}]*\})/)[1]})`)();
+  assert.deepEqual({ zebra: modes.zebra, clay: modes.clay, ao: modes.ao, curvature: modes.curvature }, { zebra: 10, clay: 11, ao: 12, curvature: 13 });
+  assert.ok(!Object.values(modes).some(m => m >= 7 && m <= 9), '模式号 7–9 预留，不许占用');
+});

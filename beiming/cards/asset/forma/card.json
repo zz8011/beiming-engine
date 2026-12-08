@@ -1,0 +1,50 @@
+{
+  "format": "card/0.1",
+  "id": "asset.forma",
+  "version": "1.0.0",
+  "kind": "asset",
+  "title": "Forma 几何生成",
+  "intent": "把一段 Forma-Pipe 源码求值成水密多边形实体，导出 GLB/STEP/3MF/STL/OBJ，并可出 PNG 四视图预览与 SVG 工程蓝图，交给 glb-bridge 装进场景",
+  "visibleToAgent": true,
+  "livesIn": ["bake"],
+  "impl": [{
+    "livesIn": "bake",
+    "entry": "cards/asset/forma/index.mjs",
+    "shape": "create",
+    "hosts": [],
+    "selftest": "cards/asset/forma/selftest.test.mjs"
+  }],
+  "params": {
+    "code": { "type": "string", "unit": "none", "default": "", "coupling": "none" },
+    "format": { "type": "string", "unit": "none", "default": "glb", "coupling": "none" },
+    "withPreview": { "type": "boolean", "unit": "none", "default": false, "coupling": "none" }
+  },
+  "ports": {
+    "in": [],
+    "out": [],
+    "order": { "before": ["asset.glb-bridge"], "after": [] },
+    "requires": [
+      "烘焙入口 create({code, format, withPreview}) 在 Node 进程里求值，返回导出的字节（withPreview 时另带 PNG 预览）；字节落成文件后交给 asset.glb-bridge 装进场景。本卡不进页面宿主",
+      "code 是 Forma-Pipe 源码；语法面由 describe() 取（getSpec / getSpecTopic），不要凭记忆写",
+      "format 只接受 glb / step / 3mf / stl / obj；默认 glb，因为 GLB 是 glb-bridge 的输入",
+      "走的是 packages/forma 的 WASM 通道（process 内调用），不需要 Rust 工具链、不起子进程",
+      "几何正确性由 forma 保证：输出是水密、无流形的多边形实体，本卡不做二次校验。要核 GLB 的节点树与零件命名，交给下游的 asset.glb-bridge"
+    ]
+  },
+  "conditions": {
+    "appliesWhen": ["需要程序化生成硬表面零件、齿轮、外壳、支架、螺纹、放样与布尔组合，或需要 STEP/3MF 这类工程格式"],
+    "notWhen": ["输入是已有的 GLB 文件且只需校验与装载（用 asset.glb-bridge）", "需要骨骼、变形动画或材质贴图烘焙"]
+  },
+  "calibration": "probe-axes-turntable",
+  "verify": {
+    "selftest": "正反例覆盖求值水密校验、五种格式导出、GLB 魔数与 PNG 签名、语法面获取、参数校验（非法格式/空 code/多余字段）与确定性（同源码两次导出逐字节相同）",
+    "predicates": []
+  },
+  "pitfalls": [
+    { "symptom": "求值报 unknown identifier", "fix": "Forma-Pipe 的图元是函数调用形式 box(4,2,0.4)，不是空格分隔；用 describe() 取当前语法面" },
+    { "symptom": "导出的零件偏转或单位不对", "fix": "Forma-Pipe 默认米制、Z 向上；需要毫米时在源码里写 units(\"mm\")，不要在本卡的参数里换单位" }
+  ],
+  "provenance": { "cases": [], "note": "几何内核来自 packages/forma（beiming-forma 并入 monorepo，权利人同本仓库），经其 WASM 产物调用；见 docs/rights/forma-merge.md" },
+  "status": [{ "level": "reproduced", "host": "page", "source": "0.187.0", "gpu": "rtx-4060-laptop", "date": "2026-12-07" }],
+  "exams": ["cal:asset.forma"]
+}

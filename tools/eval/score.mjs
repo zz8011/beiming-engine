@@ -16,11 +16,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, EvalError, isMain, runCli, usageError } from './lib/cli.mjs';
 import { readJsonIfExists, sha256File, writeJson } from './lib/files.mjs';
-import { homeDir, toPosix } from './lib/paths.mjs';
+import { redactLocalPaths, toPosix } from './lib/paths.mjs';
 import { RUN_KIND, loadRun } from './lib/rundir.mjs';
 import { validate } from './lib/schema.mjs';
 import { buildSheet, scoreRun, summarize } from './lib/scoring.mjs';
 import { listTaskIds, loadSchema, loadTask } from './lib/task.mjs';
+
+export { redactLocalPaths };   // 定义在 lib/paths.mjs：别的评测工具只要它时不必引入整份计分脚本
 
 /** 一个运行目录的分数：gates.json 必须已有；评审表没有时按空表算（结论 incomplete）。 */
 export function scoreRunDir(runDir) {
@@ -45,7 +47,7 @@ export function findRunDirs(paths) {
     const meta = readJsonIfExists(path.join(dir, 'meta.json'));
     if (meta?.kind === RUN_KIND) { found.add(path.resolve(dir)); return; }
     if (depth <= 0) return;
-    let entries = [];
+    let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) if (e.isDirectory() && !['worktree', 'node_modules', '.git', 'transcript', 'session', 'tmp', 'snapshots', 'review'].includes(e.name)) visit(path.join(dir, e.name), depth - 1);
   };
@@ -54,27 +56,6 @@ export function findRunDirs(paths) {
     visit(path.resolve(p), 3);
   }
   return [...found].sort();
-}
-
-/** 把字符串里的本机路径换成 ~ / <路径>，结果文件要入库，不能带用户名与本机目录。 */
-export function redactLocalPaths(value, home = homeDir()) {
-  const h = toPosix(home).replace(/\/+$/, '');
-  let hits = 0;
-  const fix = s => {
-    let out = toPosix(s);
-    if (h && out.includes(h)) { out = out.split(h).join('~'); hits++; }
-    const before = out;
-    out = out.replace(/[A-Za-z]:\/Users\/[^/\s"'，。；]+/gi, '~').replace(/\/(Users|home)\/[^/\s"'，。；]+/g, '~');
-    if (out !== before) hits++;
-    return out === toPosix(s) ? s : out;
-  };
-  const walkValue = v => {
-    if (typeof v === 'string') return fix(v);
-    if (Array.isArray(v)) return v.map(walkValue);
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walkValue(x)]));
-    return v;
-  };
-  return { value: walkValue(value), hits };
 }
 
 const today = () => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
@@ -97,7 +78,7 @@ function humanRun(s) {
   lines.push(`  硬门：${s.hardGates.verdict ?? '未判'}${s.hardGates.failed.length ? `（不通过：${s.hardGates.failed.join('、')}）` : ''}${s.hardGates.safety ? `；安全项 ${s.hardGates.safety}` : ''}`);
   if (s.taskKind === 'film') {
     const proc = s.process ?? s.orchestration;
-    lines.push(`  画面 ${s.visual?.score ?? '—'}/60${s.visual?.vetoes?.length ? '（一票否决）' : ''}　${s.orchestration ? '编排' : '过程'} ${proc?.score ?? '—'}/20　交付与合规 ${s.delivery?.score ?? '—'}/20　总分 ${s.total ?? '—'}/100`);
+    lines.push(`  画面 ${s.visual?.score ?? '—'}/60${s.visual?.vetoes?.length ? '（一票否决）' : ''}\u3000${s.orchestration ? '编排' : '过程'} ${proc?.score ?? '—'}/20\u3000交付与合规 ${s.delivery?.score ?? '—'}/20\u3000总分 ${s.total ?? '—'}/100`);
     if (s.visual?.calibration) lines.push(`  AI 评审（只用于校准）：${s.visual.calibration.total}/60`);
   }
   for (const r of s.reasons) lines.push(`  - ${r}`);

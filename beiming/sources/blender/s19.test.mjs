@@ -198,6 +198,7 @@ test('S19 内建：跨帧换轴、镜像共享、求值修改器、分材质与�
         await assert.rejects(session.exportScenePack({ ...output, frames }), { code: 'usage.bad-argument' });
       }
       await assert.rejects(session.exportScenePack({ ...output, frames: [0, 3] }), /符号|行列式|determinant|sign/i);
+      await assert.rejects(session.exportScenePack({ ...output, frames: [0, 1], shutterStates: true }), { code: 'contract.unsupported-option' });
       assert.deepEqual(a.stats.frameLightWatts.map(([fill]) => fill), [10, 11, 12]);
       for (const changed of [{ instanceTris: 47 }, { meshTris: a.stats.meshTris.toReversed() }, { lights: 0 },
         { instances: 0 }, { frameLightWatts: a.stats.frameLightWatts.toReversed() }, { lightWatts: { ...a.stats.lightWatts, fill: 1 } }]) {

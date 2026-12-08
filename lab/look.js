@@ -5,6 +5,7 @@
 // 查询参数：
 //   cfg = raw | line | kuwa | bloom | grade | fog | paper | full | nolines | nokuwa   各效果开/关
 //   dbg = id | depth | edge | line | bloom | paper | kuwahara | scene                  看中间缓冲
+//         zebra | clay | ao | curvature                                               几何诊断（斑马纹、黏土、接触遮蔽、曲率）
 //   ss=1|2  墨线超采样；lw 线宽；wob 抖动；kr Kuwahara 半径；kf 远处半径；ks 强度；pk 纸纹；bs bloom 强度
 //   shot = mid（默认，中景）| close（近景看笔触）；still=1 镜头不动（看一拍二沸腾 / 一拍三）
 //   hud=1 在后期之后叠一层模拟眼镜显示层；grain=0.x 页面内颗粒；paper=<url> 外部纸纹图

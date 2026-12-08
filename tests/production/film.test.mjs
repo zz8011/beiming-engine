@@ -312,6 +312,26 @@ test('路线：注册表 id 是规范值，别名只提示；后端按路线校�
   assert.equal(d.film.entry, 'scene.ts');
 });
 
+test('外部模型的 condition 校验来源、管线、布尔选项、正数超时及未知字段', () => {
+  const pipe = '| weld()', from = 'source.glb', to = 'mesh.glb';
+  const check = model => v(minimalFilm({ route: 'b', backend: 'native', audio: { mode: 'native' }, native: { models: [{ to, ...model }] } }));
+  assert.deepEqual(errors(check({ from, condition: { pipe } })), []);
+  assert.deepEqual(errors(check({ from, condition: { pipe, strict: false, allowQuantized: true, timeout: 0.5 } })), []);
+  for (const [model, field] of [
+    [{ module: 'mesh.js', export: 'build', condition: { pipe } }, ''],
+    [{ recipe: 'mesh', condition: { pipe } }, ''],
+    ...[null, [], 'weld'].map(condition => [{ from, condition }, '']),
+    ...[{}, { pipe: '' }, { pipe: 'weld()' }].map(condition => [{ from, condition }, '.pipe']),
+    [{ from, condition: { pipe, strict: 0 } }, '.strict'],
+    [{ from, condition: { pipe, allowQuantized: 'true' } }, '.allowQuantized'],
+    ...[0, -1, '1'].map(timeout => [{ from, condition: { pipe, timeout } }, '.timeout']),
+    [{ from, condition: { pipe, other: true } }, '.other'],
+  ]) {
+    const failures = check(model).diagnostics.filter(d => d.level === 'error');
+    assert.deepEqual(failures.map(d => [d.code, d.path]), [['native-invalid', `native.models[0].condition${field}`]], JSON.stringify(model));
+  }
+});
+
 test('路线专属段：native 只属于 B，pathtrace 只属于 D，cuecheck 允许 A / C / D', () => {
   assert.ok(errors(v(minimalFilm({ native: { entry: 'film.tsx' } }))).includes('native-wrong-route'));
   assert.ok(errors(v(minimalFilm({ pathtrace: { spp: 32 } }))).includes('pathtrace-wrong-route'));

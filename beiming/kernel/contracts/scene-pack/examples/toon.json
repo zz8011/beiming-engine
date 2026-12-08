@@ -1,0 +1,179 @@
+{
+  "format": "scene-pack/0.1",
+  "id": "pack:toon@1",
+  "units": {
+    "meter": 1,
+    "up": "Y",
+    "hand": "right"
+  },
+  "geometry": {
+    "file": "geometry.glb",
+    "meshes": [
+      {
+        "name": "ball",
+        "tris": 2,
+        "attrs": [
+          "position",
+          "cornerNormal"
+        ]
+      },
+      {
+        "name": "floor",
+        "tris": 2,
+        "attrs": [
+          "position",
+          "cornerNormal"
+        ]
+      }
+    ]
+  },
+  "instances": {
+    "file": "instances.u32",
+    "shape": [
+      2,
+      4
+    ],
+    "names": [
+      "ball",
+      "floor"
+    ],
+    "class": [
+      "prop",
+      "prop"
+    ]
+  },
+  "materials": [
+    {
+      "name": "ball_toon",
+      "closure": "toon",
+      "params": {
+        "baseColor": [
+          0.95,
+          0.55,
+          0.25
+        ],
+        "shade1Color": [
+          0.6,
+          0.3,
+          0.22
+        ],
+        "shade2Color": [
+          0.32,
+          0.14,
+          0.2
+        ],
+        "step1": 0.6,
+        "feather1": 0.03,
+        "rimColor": [
+          0.85,
+          0.95,
+          1
+        ],
+        "rimAmt": 0.8,
+        "indirectGain": 0.2
+      }
+    },
+    {
+      "name": "floor",
+      "closure": "surface",
+      "params": {
+        "baseColor": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "metallic": 0,
+        "roughness": 0.8
+      }
+    }
+  ],
+  "lights": [
+    {
+      "name": "sun",
+      "type": "sun",
+      "dir": [
+        0.268328157,
+        0.894427191,
+        -0.357770876
+      ],
+      "irradiance": 3,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "visibleToCamera": false,
+      "toonRole": "key"
+    },
+    {
+      "name": "fill",
+      "type": "area-rect",
+      "size": [
+        1,
+        1
+      ],
+      "watts": 50,
+      "color": [
+        1,
+        1,
+        1
+      ],
+      "visibleToCamera": false,
+      "toonRole": "none"
+    }
+  ],
+  "world": {
+    "color": [
+      0.1,
+      0.1,
+      0.1
+    ],
+    "visibleToCamera": true
+  },
+  "camera": {
+    "type": "persp",
+    "near": 0.1,
+    "far": 100
+  },
+  "frames": {
+    "count": 1,
+    "instances": {
+      "file": "frames/instances.f32",
+      "shape": [
+        1,
+        2,
+        16
+      ],
+      "fields": [
+        "mat16"
+      ]
+    },
+    "camera": {
+      "file": "frames/camera.f32",
+      "shape": [
+        1,
+        17
+      ],
+      "fields": [
+        "mat16",
+        "fovY"
+      ]
+    },
+    "lights": {
+      "file": "frames/lights.f32",
+      "shape": [
+        1,
+        2,
+        16
+      ],
+      "fields": [
+        "mat16"
+      ]
+    }
+  },
+  "source": {
+    "exporter": "sources/blender@0.1",
+    "blender": "5.2.3",
+    "sha256": "a6485068bd927d9078acd55a293021264960098be27bbaacbed9e483c00e0094"
+  }
+}

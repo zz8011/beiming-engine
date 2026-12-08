@@ -41,6 +41,7 @@ const test = (key, type = 'string') => row(key, type, 'test', { scope: 'test' })
 export const ENV_SCHEMA = Object.freeze([
   // 外部可执行文件与运行时
   str('FFMPEG', 'bin'), str('FFPROBE', 'bin'), str('BEIMING_BLENDER', 'bin'), str('BLENDER_BIN', 'bin'),
+  str('BEIMING_DCC_BLENDER_BIN', 'bin'),
   str('BEIMING_CHROME', 'bin'), str('BEIMING_PYTHON', 'bin'), str('BEIMING_PY', 'bin'), str('PYTHON', 'bin'),
   str('BEIMING_CORE_RENDER', 'bin'), str('BEIMING_PT_BIN', 'bin'), str('BEIMING_OIDN_LIB', 'bin'), str('CXX', 'bin'),
   str('BEIMING_EVAL_CLAUDE', 'bin'),
@@ -48,7 +49,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
   str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'),
   str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
-  str('BEIMING_VITE_DIR', 'path'),
+  str('BEIMING_VITE_DIR', 'path'), str('BEIMING_PAINT_WORKFLOW', 'path'),
   list('BEIMING_DENY_READ_DIRS', 'path'),
   // 渲染
   str('BEIMING_ANGLE', 'render', { enum: ['swiftshader', 'metal', 'vulkan', 'd3d11', 'd3d9', 'gl', 'gles', 'default', 'd3d12', 'opengl', 'auto', ''] }),
@@ -60,6 +61,10 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_PIPELINE_SERIAL', 'render'), str('BEIMING_OFFSCREEN_DAEMON', 'render'), str('BEIMING_OFFSCREEN_SOCKET', 'render'),
   str('BEIMING_SHADER_CACHE', 'render'), str('BEIMING_SHADER_CACHE_DIR', 'render'), int('BEIMING_CORE_BATCH', 'render', { max: 64 }),
   str('BEIMING_CORE_FILM_DUMP', 'render'), str('BEIMING_WORLD_ENV_SIZE', 'render'),
+  int('BEIMING_DCC_TIMEOUT_MS', 'render', { min: 10000, max: 3600000 }),
+  str('BEIMING_PAINT_BACKEND', 'render', { enum: ['comfyui', 'procedural'] }),
+  str('BEIMING_PAINT_LOCAL_URL', 'render'),
+  int('BEIMING_PAINT_TIMEOUT_MS', 'render', { min: 1000, max: 3600000 }),
   str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_MIX_READY_FILE', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
   str('BEIMING_DIALOGUE_DIR', 'audio'), str('BEIMING_KINEMATICS', 'audio'), str('BEIMING_ACESTEP_URL', 'audio'),
   str('BEIMING_SUNO_MCP_URL', 'audio'), str('BEIMING_NVCC', 'audio'), str('BEIMING_ERB_CACHE', 'audio'),

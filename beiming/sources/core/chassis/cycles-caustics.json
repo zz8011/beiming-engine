@@ -1,0 +1,155 @@
+{
+ "what": "Cycles 关焦散（caustics_reflective、caustics_refractive）的标准答案：滤光泽那个场景（cycles-filter-glossy.json）换板的材质与灯，关与开各几个种子，画面中央一块区域的均值",
+ "source": {
+  "renderer": "Blender 5.2.3 LTS（构建 e13b728c6880）的 Cycles，处理器渲染",
+  "date": "2026-12-06T13:53:35Z",
+  "script_sha256": "11dde1c32680e39fec0141f728564506c4cdb4e0971b7689cc6f667bf01fabfd",
+  "base": "cycles-filter-glossy.json 的 source.scene",
+  "settings": "同 cycles-filter-glossy.json：关自适应与降噪、两个钳制为 0、盒式宽 1、各类弹射上限 128、blur_glossy 0，画面 64×64 透视、世界全黑，原理化 BSDF 只设底色、金属度、粗糙度（玻璃另设透射 1 与 IOR）；面光 normalize 开、spread 180°",
+  "variants": {
+   "metal": "板是原来的近镜面金属（底色 1、金属度 1、粗糙度 0.05），灯在板下朝上；地面只经板上的反射见光",
+   "plastic": "板换成电介质（底色 0.8、金属度 0、粗糙度 0.05，IOR 1.5 缺省）：关反射焦散时高光层不建，漫反射也不按它衰减",
+   "pane": "板换成水平的玻璃（透射 1、粗糙度 0.1、IOR 1.45），放在区域正上方 z = 1.2、半边长 0.4；灯挪到 (0.5, 0, 2) 朝下、0.5 × 0.5：地面只经玻璃的透射见光",
+   "veil": "地面换成半透（Translucent BSDF，颜色 0.8），玻璃同 pane 但放在区域正下方 z = −1.2，灯挪到 (0.5, 0, −2) 朝上：相机经地面漫透射下去、再经玻璃的透射才见到灯",
+   "veil-metal": "地面换成半透（同 veil），板与灯照 metal 那样摆、整体照 z 镜到地面下面（板中心 z = −1.2、灯 z = −0.3 朝下）：相机经地面漫透射下去、再经板的反射才见到灯"
+  },
+  "readout": "同 cycles-filter-glossy.json"
+ },
+ "rows": [
+  {
+   "variant": "metal",
+   "caustics_reflective": false,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 0.012188346671670958,
+   "se": 0.001306958377804103,
+   "per_seed": [
+    0.0150224001170578,
+    0.012097188758072308,
+    0.011415585141428375,
+    0.010218212670125348
+   ]
+  },
+  {
+   "variant": "plastic",
+   "caustics_reflective": true,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 0.07662181825071457,
+   "se": 0.0014735506796967944,
+   "per_seed": [
+    0.07687824523600284,
+    0.07299954208428971,
+    0.07921872234146576,
+    0.07739076334109996
+   ]
+  },
+  {
+   "variant": "plastic",
+   "caustics_reflective": false,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 0.05248784071591217,
+   "se": 0.0001553553086321961,
+   "per_seed": [
+    0.05270495645527262,
+    0.05229498147673439,
+    0.05224274628562853,
+    0.05270867864601314
+   ]
+  },
+  {
+   "variant": "pane",
+   "caustics_reflective": true,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 5.773758005350828,
+   "se": 0.0016358915586250297,
+   "per_seed": [
+    5.774530412629247,
+    5.768861534073949,
+    5.775600800290704,
+    5.776039274409413
+   ]
+  },
+  {
+   "variant": "pane",
+   "caustics_reflective": true,
+   "caustics_refractive": false,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 4.491261118091643,
+   "se": 0.000845297473069529,
+   "per_seed": [
+    4.49032018519938,
+    4.491520693525672,
+    4.489685697481036,
+    4.493517896160483
+   ]
+  },
+  {
+   "variant": "veil",
+   "caustics_reflective": true,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 2.4651731804478914,
+   "se": 0.0011119316497640148,
+   "per_seed": [
+    2.4654013384133577,
+    2.464541188441217,
+    2.4647213919088244,
+    2.4660288030281663
+   ]
+  },
+  {
+   "variant": "veil",
+   "caustics_reflective": true,
+   "caustics_refractive": false,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 0.0,
+   "se": 0.0,
+   "per_seed": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "variant": "veil-metal",
+   "caustics_reflective": true,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 0.6358717048424296,
+   "se": 0.005646330210039424,
+   "per_seed": [
+    0.6318328566849232,
+    0.6414594637462869,
+    0.6204623444355093,
+    0.649732154502999
+   ]
+  },
+  {
+   "variant": "veil-metal",
+   "caustics_reflective": false,
+   "caustics_refractive": true,
+   "samples": 16384,
+   "seeds": 4,
+   "region_mean": 0.0,
+   "se": 0.0,
+   "per_seed": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  }
+ ]
+}

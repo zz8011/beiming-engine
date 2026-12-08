@@ -239,6 +239,51 @@
       "reason": "核心帧源的路径追踪内核：从 ThreeRT（MIT，版权人 Meshy LLC）的固定提交分叉后自己维护的 Rust 源码与 Cargo 清单，不是上游 RAEA 的源码；来源见该目录的 PROVENANCE.md，依据 docs/decisions/2026-11-23-core-source-boundary.md",
       "owner": "core",
       "added": "2026-11-23"
+    },
+    {
+      "rule": "comp.private-network",
+      "path": "packages/forma/research/schemas/*.schema.json",
+      "match": "forma",
+      "kind": "false-positive",
+      "reason": "JSON Schema 的 $id 用 RFC 2606 保留名作占位域名（schema 文档惯例，不对应任何真实主机）；这些 schema 只是结构定义，不含内网资产地址",
+      "owner": "forma",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.private-network",
+      "path": "packages/forma/research/corpus/manufacturers.jsonl",
+      "match": "ratos",
+      "kind": "false-positive",
+      "reason": "3D 打印机厂商资料库里的示例登录串：RatOS 官方文档的标准示例主机名，属于被收录的上游公开文档原文，不是本仓库或任何工作站的真实地址",
+      "owner": "forma",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/forma/research/corpus/manufacturers.jsonl",
+      "match": "home/pi/",
+      "kind": "false-positive",
+      "reason": "RatOS / Klipper 官方文档里的标准日志路径样例（树莓派默认用户 pi 的 printer_data 目录），属于被收录的上游公开文档原文，不是本机路径",
+      "owner": "forma",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.fsl-boundary",
+      "path": "packages/forma/research/rag/build_rag.py",
+      "match": "FSL-1.1",
+      "kind": "false-positive",
+      "reason": "RAG 知识库里一条被收录项目的许可元数据字段（nurb 项目）：这是「描述第三方项目用了什么许可」的数据，不是许可正文、也不是从上游运行时搬来的源码",
+      "owner": "forma",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.provenance",
+      "path": "engine/paint/ground-tile.js",
+      "match": "chalkboard/demo/js/r2d.js",
+      "kind": "false-positive",
+      "reason": "盒式模糊的滑动窗口累加（从半径之前起步，进窗的加、出窗的减）是公开的通用写法，任何实现都是这个形状；只有六行、占本文件 3%，上游那行还带除以窗口宽度，本文件的铺贴、取样与混合都不同（集成时人工判定）",
+      "owner": "paint",
+      "added": "2026-12-07"
     }
   ]
 }

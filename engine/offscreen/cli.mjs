@@ -4,7 +4,7 @@
 //                                       [--mode pro|fast] [--encoder auto|x264|nvenc] [--crf 14] [--preset medium] [--cq 7] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs stills <作品.mjs> --out <目录> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--inflight 3] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs probe  <作品.mjs> [--size 1920x1080] [--fps 24] [--query k=v&…] [--json]
-//   node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--query k=v&…] [--json]
+//   node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs daemon  [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]
 // 退出码：0 · 1 渲染或编码失败 · 2 用法错误 · 3 缺可选依赖（webgpu、three-webgpu）· 4 契约或成片帧数不符 · 5 资源忙。
 // 计时用 process.hrtime（这个文件在确定性扫描的范围里，渲染路径之外也不用 performance.now）。
@@ -155,7 +155,7 @@ export const command = defineCommand({
     'node engine/offscreen/cli.mjs render <作品.mjs> --out <文件.mp4> --frames a:b [--size WxH] [--fps 24] [--inflight 3] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--no-cache] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--usage <文件>] [--daemon off|auto|on|<socket>] [--json]',
     'node engine/offscreen/cli.mjs stills <作品.mjs> --out <目录> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--inflight 3] [--query k=v&…] [--usage <文件>] [--daemon off|auto|on|<socket>] [--json]',
     'node engine/offscreen/cli.mjs probe  <作品.mjs> [--size WxH] [--fps 24] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
-    'node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
+    'node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
     'node engine/offscreen/cli.mjs batch  <清单.json | 作品.mjs…> [--out-dir <目录>] [--concurrency 4] [--max-encoders 4] [--fail-fast] [--no-cache] [--usage <文件>] [--json]',
     'node engine/offscreen/cli.mjs daemon [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]',
   ],
@@ -163,7 +163,7 @@ export const command = defineCommand({
     '  offscreen render <作品.mjs>：逐帧流水线渲染并经 FFmpeg 编成有限范围 BT.709 的 H.264',
     '  offscreen stills <作品.mjs>：按帧号列表输出无损 PNG（f000048.png），不依赖 FFmpeg',
     '  offscreen probe  <作品.mjs>：只读校验作品 build(ctx) 契约与 GPU 适配器，不渲帧、不写盘',
-    '  offscreen profile <作品.mjs>：GPU 时间戳把每帧切成主场景、墨线各遍、雾、辉光、调色、Kuwahara、纸纹、合成等段，报各段中位数与占比；先把这些帧整遍渲一次预热，计时不含读回，不写盘',
+    '  offscreen profile <作品.mjs>：GPU 时间戳把每帧切成主场景、墨线各遍、雾、辉光、调色、Kuwahara、纸纹、合成等段，报各段中位数与占比；先把这些帧整遍渲一次预热，这段计时不含读回。接着逐帧串行量出片链：渲染、读回、管道写入加 FFmpeg 收帧、编码器本身（编码参数同 render 的 --mode/--encoder/--pix-fmt），报每帧各段与「读回 + 管道写入加收帧」的占比，要 ≥ 2 帧；不写盘',
     '  offscreen batch  <清单.json | 作品.mjs…>：单进程共用一个 GPUDevice 并发调度多作业（含编码限流与故障隔离）',
     '  offscreen daemon：启动或管理常驻渲染守护进程（本机 IPC：类 Unix 为私有 0700 目录里的 0600 socket，Windows 为命名管道且只有系统默认访问控制；复用 GPUDevice 与作品缓存，客户端用 --daemon 显式接入；改了 engine/ 要重启守护进程）',
     '  需要可选依赖 webgpu 与 three-webgpu（npm install --include=optional --ignore-scripts）',
@@ -270,10 +270,12 @@ export const command = defineCommand({
       hashFrames,
       ...(a.out ? { out: a.out } : {}),
       ...(a.frameList ? { frameList: a.frameList } : {}),
-      ...(a.sub === 'render' ? {
-        from: a.from, to: a.to, mode: ctx.opts.mode, encoder: ctx.opts.encoder,
+      ...(a.sub === 'render' || a.sub === 'profile' ? {
+        mode: ctx.opts.mode, encoder: ctx.opts.encoder,
         pixFmt: ctx.opts['pix-fmt'], crf: ctx.opts.crf, cq: ctx.opts.cq, qp: ctx.opts.qp, preset: ctx.opts.preset,
-        gop: ctx.opts.gop, timescale: ctx.opts.timescale, noCache: Boolean(ctx.opts['no-cache']),
+      } : {}),
+      ...(a.sub === 'render' ? {
+        from: a.from, to: a.to, gop: ctx.opts.gop, timescale: ctx.opts.timescale, noCache: Boolean(ctx.opts['no-cache']),
       } : {}),
       ...(ctx.opts['events-out'] ? { eventsOut: path.resolve(ctx.opts['events-out']) } : {}),
     };

@@ -1,0 +1,8 @@
+{
+  "pairManifestDigest": "sha256:2eeaca82fbbf27b383b8416e9fd21e3327c504f87f1d9fc51e84b11d882e083f",
+  "preregisteredAt": "2026-12-07T22:29:00+08:00",
+  "effectiveSampleSize": 34,
+  "kCritFailAtOrAbove": 23,
+  "negativeCalibrationTotal": 2,
+  "dynamicClipsCount": 3
+}

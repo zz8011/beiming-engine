@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import logging
 import math
 import os
 import re
@@ -13,7 +14,6 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-
 EXPORTER = 'sources/blender@0.1'
 AXIS = np.array(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)), dtype=np.float64)
 _spec = importlib.util.spec_from_file_location('beiming_blender_node_graph', Path(__file__).with_name('node_graph.py'))
@@ -23,6 +23,7 @@ GraphError = NODE_GRAPH.GraphError
 CAPS = NODE_GRAPH.load_caps()
 FILES = sorted(['pack.json', 'geometry.glb', 'instances.u32', 'frames/instances.f32',
                 'frames/camera.f32', 'frames/lights.f32'])
+SHUTTER_FILES = {'instances': 'frames/shutter-instances.f32', 'camera': 'frames/shutter-camera.f32'}
 WORLD_ENV_FILE = 'world_env.f32'
 WORLD_ENV_DEFAULT_SIZE = (2048, 1024)
 WORLD_ENV_MAX_DIM = 16384
@@ -1123,8 +1124,8 @@ def _node_sig(node, scene, dg=None):
         if prop.type in ('BOOLEAN', 'INT', 'FLOAT', 'ENUM', 'STRING'):
             try:
                 attrs.append((pid, _round_sig_value(getattr(node, pid))))
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug('skip unreadable node property %s: %s', pid, exc)
     if hasattr(node, 'color_ramp') and node.color_ramp is not None:
         cr = node.color_ramp
         attrs.append((
@@ -1268,6 +1269,11 @@ def _world_camera_visibility(world, check_rays=True):
     return bool(getattr(vis, 'camera', True))
 
 
+def _world_visible_to_camera(scene, world, check_rays=True):
+    # 胶片透明（Film > Transparent）时相机直接看到的背景不进画面、透明度记 0：场景包契约 3.6 里就是背景对相机不可见
+    return _world_camera_visibility(world, check_rays) and not scene.render.film_transparent
+
+
 def _world_signature(scene, dg=None):
     world = scene.world
     if world is None:
@@ -1281,7 +1287,7 @@ def _world_signature(scene, dg=None):
     vol_link = source_node(vol_sock) if vol_sock is not None else None
     volume = _volume_entry('世界', vol_link[0]) if vol_link else None
     nodes_sig, links_sig = _walk_world_surface(world.node_tree, output.inputs['Surface'], scene, dg=dg)
-    return ('linked', _world_camera_visibility(world), volume, nodes_sig, links_sig)
+    return ('linked', _world_visible_to_camera(scene, world), volume, nodes_sig, links_sig)
 
 
 def _bake_world_env(scene, world, size):
@@ -1412,7 +1418,7 @@ def _collect_world(scene, env_size=None, dg=None, multi_frame=False):
                         base = constant(node.inputs['Color'])[:3]
                         if any(not math.isfinite(c) or c < 0 for c in base):
                             raise ValueError('世界光颜色必须是非负有限数')
-                camera_visible = _world_camera_visibility(world)
+                camera_visible = _world_visible_to_camera(scene, world)
                 _walk_world_surface(world.node_tree, output.inputs['Surface'], scene, dg=dg, multi_frame=multi_frame)
                 size = WORLD_ENV_DEFAULT_SIZE if env_size is None else _parse_world_env_size(env_size)
                 env_pixels, color = _bake_world_env(scene, orig_world, size)
@@ -1424,8 +1430,14 @@ def _collect_world(scene, env_size=None, dg=None, multi_frame=False):
     if any(not math.isfinite(c) or c < 0 for c in color):
         raise ValueError('世界光颜色必须是非负有限数')
     if env_meta is None:
-        camera_visible = _world_camera_visibility(world, check_rays=any(color))
+        camera_visible = _world_visible_to_camera(scene, world, check_rays=any(color))
     entry = dict(color=color, visibleToCamera=camera_visible)
+    # 世界的分灯组（World > Settings > Light Group）：非空、且在当前视图层的灯组表里才写 world.group（不在表里时 Cycles 当它没进组：
+    # scene/background.cpp 查不到就是 LIGHTGROUP_NONE）；不合组名写法的照灯名那样改写
+    group = getattr(world, 'lightgroup', '')
+    view_layer = bpy.context.view_layer if bpy.context.scene == scene else scene.view_layers[0]
+    if group and group in view_layer.lightgroups:
+        entry['group'] = group if re.fullmatch(r'[a-z0-9][a-z0-9-]*', group) else re.sub('[^a-z0-9-]+', '-', group.lower()).strip('-') or 'world'
     if env_meta is not None:
         entry['env'] = env_meta
     if volume is not None:
@@ -1479,8 +1491,9 @@ def light_entry(obj, evaluated, owners):
     return light
 
 
-def camera_sample(scene, dg):
-    camera = scene.camera.evaluated_get(dg)
+def camera_sample(scene, dg, obj=None):
+    """`obj` 是要读的相机物体，缺省是场景当前的相机"""
+    camera = (obj or scene.camera).evaluated_get(dg)
     data = camera.data
     if data.type != 'PERSP' or data.shift_x or data.shift_y:
         raise ValueError('导出要求不偏轴的透视相机')
@@ -1620,11 +1633,63 @@ def collect_texspaces(rows, dg):
     return {name: tuple(dict.fromkeys(vals)) for name, vals in texspaces.items()}
 
 
+def _caustics_off(scene):
+    """Cycles 的「反射焦散」「折射焦散」（Render > Light Paths > Caustics）关着的那几项，照场景包契约 3.12 的键名写 False；都开着是空的。
+    这两项能打关键帧，要在导出的那一帧的 pose 里读"""
+    cycles = getattr(scene, 'cycles', None)
+    return {key: False for key, prop in (('causticsReflective', 'caustics_reflective'), ('causticsRefractive', 'caustics_refractive'))
+            if cycles is not None and not getattr(cycles, prop, True)}
+
+
+def _motion_blur_on(scene):
+    """Cycles 渲不渲运动模糊：场景的总开关与当前视图层自己的开关都开着才渲（blender/sync.cpp `sync_view_layer`）"""
+    return scene.render.use_motion_blur and bpy.context.view_layer.use_motion_blur
+
+
+def _shutter_offsets(scene, objects):
+    """快门里的子帧时刻（场景包契约 3.8 `frames.shutter`）：Cycles 在快门里求场景的那几个时刻相对整帧的偏移，去掉整帧本身和正好
+    落在相邻整帧上的（那就是相邻整帧那一行），返回（偏移，落在相邻整帧上的那几个 ±1）；关着运动模糊（`_motion_blur_on`）是两个空的。
+    照 Cycles（blender/object.cpp `sync_motion`）：时刻 = 整帧 + 快门位置带来的偏移（从帧起点打开加快门的一半，在帧起点关上减一半）+
+    相对时刻 × 快门 ÷ 2，运动步数是 1 时相对时刻是 −1、0、1。`objects` 是实例表各行的物体。场景包写不出的几种拒收：运动步数不是 1
+    （步数多时 Cycles 只在快门两端与正中取视角，中间几个时刻只有矩阵）、物体或相机关了自己的运动模糊（Cycles 不让它动，场景包没有
+    这一项）、快门曲线不平、卷帘快门、快门超过一帧；导出的帧不连续、窗口一端借的相邻整帧换了相机在 `_collect_pack` 里拒收"""
+    r = scene.render
+    if not _motion_blur_on(scene):
+        return [], []
+
+    def reject(why):
+        raise GraphError('contract.unsupported-input', f'快门里的子帧状态：{why}，场景包写不出')
+    if scene.cycles.rolling_shutter_type != 'NONE':
+        reject('开了卷帘快门')
+    points = r.motion_blur_shutter_curve.curves[0].points
+    if any(p.location[1] != points[0].location[1] for p in points):
+        reject('快门曲线不平（快门里各时刻的权重不一样）')
+    for obj in [scene.camera, *sorted(objects, key=lambda o: o.name)]:
+        if not obj.cycles.use_motion_blur or obj.cycles.motion_steps != 1:
+            reject(f'{obj.name} 关了自己的运动模糊或运动步数不是 1')
+    sh = r.motion_blur_shutter
+    if sh > 1:
+        reject(f'快门是 {sh} 帧，超过一帧')
+    delta = {'START': sh / 2, 'CENTER': 0.0, 'END': -sh / 2}[r.motion_blur_position]
+    times = {delta - sh / 2, delta, delta + sh / 2}
+    return sorted(times - {-1.0, 0.0, 1.0}), sorted(times & {-1.0, 1.0})
+
+
 def _collect_pack(scene, entities, job, pose):
+    """`job['shutterStates']` 为真且 Cycles 会渲运动模糊（`_motion_blur_on`）时，另写快门里的子帧状态（`_shutter_offsets`）：每一帧在
+    `pose` 里读完整帧之后 `frame_set` 到各个子帧时刻，读实例矩阵和这一帧那台相机的 mat16、fovY（时间线标记切镜时子帧时刻的场景
+    相机可能是另一台，Cycles 照这一帧的相机求快门里的视角）。`pose` 要在子帧时刻给出这一帧快门里的真实状态（比如关键帧打在
+    那几个时刻上）；只会摆整帧的 `pose` 不要开它"""
     frames = job['frames']
     repaired = dict(face=0, fallbackZ=0)
+    want_sub = bool(job.get('shutterStates'))
+    # 子帧偏移按源帧算，包里相邻两行要正好隔一帧（快门时长一帧、从帧起点打开或在帧起点关上时，窗口的另一端就是相邻那一行）
+    if want_sub and _motion_blur_on(scene) and any(b - a != 1 for a, b in zip(frames, frames[1:])):
+        raise GraphError('contract.unsupported-input', f'快门里的子帧状态：导出的帧 {list(frames)} 不是连续的，子帧时刻和相邻的整帧行对不上，场景包写不出')
     with pose(frames[0]):
         dg = bpy.context.evaluated_depsgraph_get()
+        # 有子帧时刻要查的，只导一帧也要记下网格的样子
+        several = len(frames) > 1 or (want_sub and _motion_blur_on(scene))
         meshes, rows, owners, materials, stats, row_slots = static_geometry(scene, dg, entities, repaired, frame=frames[0])
         defaults = principled_defaults()
         # 每个材质落在哪些预乘进顶点的缩放与网格纹理空间上：物体坐标与切线生成坐标的补偿要用（node_graph 的 build_graph）
@@ -1673,36 +1738,69 @@ def _collect_pack(scene, entities, job, pose):
         light_defs = [light_entry(o, o.evaluated_get(dg), owners) for o in lights]
         stats.update(lights=len(lights), lightWatts={o.name: o.evaluated_get(dg).data.energy for o in lights if o.evaluated_get(dg).data.type != 'SUN'}, frames=frames)
         world, world_env_pixels = _collect_world(scene, env_size=_world_env_size(job), dg=dg, multi_frame=len(frames) > 1)
+        # 胶片透明时核心的透明底只算几何（输出通道契约 5.2），相机直视的矩形灯不进画面；Cycles 照样画出灯面，两边画不一样，先拒收
+        seen = [d['name'] for d in light_defs if d['type'] == 'area-rect' and d['visibleToCamera']]
+        if scene.render.film_transparent and seen:
+            raise GraphError('contract.unsupported-input', f'胶片透明时相机看得见的矩形灯核心画不出来（透明底只算几何）：{"、".join(seen)}；关掉这些灯的相机可见性，或关掉胶片透明')
         world_sig = _world_signature(scene, dg)
+        caustics = _caustics_off(scene)
         guarded = {obj: geometry_signature(obj.evaluated_get(dg).data) for obj in (scene.objects[n] for n in owners)
-                   if len(frames) > 1 and (obj.modifiers or obj.data.shape_keys or obj.data.animation_data)}
-        mesh_data0 = {obj: obj.data for obj in (scene.objects[n] for n in owners)} if len(frames) > 1 else {}
+                   if several and (obj.modifiers or obj.data.shape_keys or obj.data.animation_data)}
+        mesh_data0 = {obj: obj.data for obj in (scene.objects[n] for n in owners)} if several else {}
         material_state = {(e['name'], m, tuple(sorted(scales[e['name']]))): (e, unexported.get(e['name'], {}))
                           for e in entries if (m := materials[e['name']]) is not None}
 
     signs = {}
     instance_table = np.empty((len(frames), len(rows), 16), dtype='<f4')
     light_table = np.empty((len(frames), len(lights), 17), dtype='<f4')
-    camera_rows, source_watts = [], []
+    camera, camera_rows, source_watts = None, [], []
+    offsets, ends, cams, sub_instances, sub_camera = None, [], [], [], []
+
+    def same_geometry(dg, frame):
+        """实例表与几何文件要的那几样和导出的第一帧一样：没有体积物体、可见网格集合不变、没有动态网格"""
+        _reject_visible_volumes(scene, frame=frame)
+        if {o.name for o in scene.objects if o.type == 'MESH' and not o.hide_render} != owners.keys():
+            raise ValueError(f'第 {frame} 帧可见网格集合变化，静态实例表无法表示')
+        if any(geometry_signature(o.evaluated_get(dg).data) != signature for o, signature in guarded.items()):
+            raise ValueError(f'第 {frame} 帧出现动态网格，静态 GLB 无法表示')
+        for o, d0 in mesh_data0.items():
+            if o in guarded:
+                continue
+            try:
+                swapped = o.data != d0 or bool(o.modifiers or o.data.shape_keys)
+                changed = swapped and geometry_signature(o.evaluated_get(dg).data) != geometry_signature(d0)
+            except ReferenceError:
+                changed = True
+            if changed:
+                raise ValueError(f'第 {frame} 帧出现动态网格，静态 GLB 无法表示')
+
+    def instance_rows(dg, frame):
+        out = np.empty((len(rows), 16), dtype='<f4')
+        for i, (obj, scale, _mesh, _material, entity) in enumerate(rows):
+            matrix = AXIS @ np.array(obj.evaluated_get(dg).matrix_world) @ AXIS.T
+            matrix[:3, :3] /= scale
+            matrix = matrix.astype('<f4')
+            det = determinant(matrix)
+            if not math.isfinite(det) or det == 0 or signs.setdefault(i, det < 0) != (det < 0):
+                raise ValueError(f'{entity["name"]} 第 {frame} 帧行列式为零、非有限或变号')
+            out[i] = matrix.T.ravel()
+        return out
+
+    def camera_row(dg, obj=None):
+        nonlocal camera
+        current, cam_row = camera_sample(scene, dg, obj)
+        if camera is None:
+            camera = current
+        elif (camera.keys() != current.keys() or any(camera[p] != current[p] for p in ('near', 'far')) or
+              not math.isclose(camera.get('sensorHeight', 0), current.get('sensorHeight', 0), rel_tol=1e-5)):
+            raise ValueError('相机静态参数在帧间变化')
+        return cam_row
+
     for k, frame in enumerate(frames):
         with pose(frame):
             dg = bpy.context.evaluated_depsgraph_get()
             if k:
-                _reject_visible_volumes(scene, frame=frame)
-                if {o.name for o in scene.objects if o.type == 'MESH' and not o.hide_render} != owners.keys():
-                    raise ValueError(f'第 {frame} 帧可见网格集合变化，静态实例表无法表示')
-                if any(geometry_signature(o.evaluated_get(dg).data) != signature for o, signature in guarded.items()):
-                    raise ValueError(f'第 {frame} 帧出现动态网格，静态 GLB 无法表示')
-                for o, d0 in mesh_data0.items():
-                    if o in guarded:
-                        continue
-                    try:
-                        swapped = o.data != d0 or bool(o.modifiers or o.data.shape_keys)
-                        changed = swapped and geometry_signature(o.evaluated_get(dg).data) != geometry_signature(d0)
-                    except ReferenceError:
-                        changed = True
-                    if changed:
-                        raise ValueError(f'第 {frame} 帧出现动态网格，静态 GLB 无法表示')
+                same_geometry(dg, frame)
                 if any(slot_material(obj.evaluated_get(dg), slot) != expected for obj, slot, expected in row_slots):
                     raise ValueError(f'第 {frame} 帧材质绑定变化，静态材质表无法表示')
                 frame_texspaces = collect_texspaces(rows, dg)
@@ -1710,21 +1808,10 @@ def _collect_pack(scene, entities, job, pose):
                     raise ValueError(f'第 {frame} 帧材质变化，静态材质表无法表示')
                 if _world_signature(scene, dg) != world_sig or {o for o in scene.objects if o.type == 'LIGHT' and not o.hide_render} != set(lights):
                     raise ValueError(f'第 {frame} 帧世界或可见灯集合变化')
-            for i, (obj, scale, _mesh, _material, entity) in enumerate(rows):
-                matrix = AXIS @ np.array(obj.evaluated_get(dg).matrix_world) @ AXIS.T
-                matrix[:3, :3] /= scale
-                matrix = matrix.astype('<f4')
-                det = determinant(matrix)
-                if not math.isfinite(det) or det == 0 or signs.setdefault(i, det < 0) != (det < 0):
-                    raise ValueError(f'{entity["name"]} 第 {frame} 帧行列式为零、非有限或变号')
-                instance_table[k, i] = matrix.T.ravel()
-            current, cam_row = camera_sample(scene, dg)
-            if k == 0:
-                camera = current
-            elif (camera.keys() != current.keys() or any(camera[p] != current[p] for p in ('near', 'far')) or
-                  not math.isclose(camera.get('sensorHeight', 0), current.get('sensorHeight', 0), rel_tol=1e-5)):
-                raise ValueError('相机静态参数在帧间变化')
-            camera_rows.append(cam_row)
+                if _caustics_off(scene) != caustics:
+                    raise ValueError(f'第 {frame} 帧关焦散的设置变化（反射焦散、折射焦散），场景包只有一份 integrator')
+            instance_table[k] = instance_rows(dg, frame)
+            camera_rows.append(camera_row(dg))
             source_watts.append([o.evaluated_get(dg).data.energy for o in lights])
             for i, obj in enumerate(lights):
                 evaluated = obj.evaluated_get(dg)
@@ -1739,8 +1826,38 @@ def _collect_pack(scene, entities, job, pose):
                 if not math.isfinite(evaluated.data.energy) or evaluated.data.energy < 0:
                     raise ValueError(f'灯 {obj.name} 第 {frame} 帧瓦数为负或非有限')
                 light_table[k, i] = [*matrix.T.ravel(), evaluated.data.energy]
+            if not want_sub:
+                continue
+            # 子帧时刻只读 Cycles 在快门里求的东西：实例与相机（灯、材质、世界 Cycles 只取快门正中）
+            here, here_ends = _shutter_offsets(scene, {row[0] for row in rows})
+            if offsets is None:
+                offsets, ends = here, here_ends
+            elif here != offsets:
+                raise GraphError('contract.unsupported-input', f'第 {frame} 帧的快门（时长、位置）和第 {frames[0]} 帧的不一样，场景包只有一组子帧时刻')
+            # 这一帧的相机：子帧时刻 frame_set 会照时间线标记换场景相机，Cycles 求快门里的视角用的是整帧这一台（blender/object.cpp `sync_motion`）
+            cams.append(scene.camera)
+            for o in offsets:
+                t = frame + o
+                scene.frame_set(math.floor(t), subframe=t - math.floor(t))
+                dg = bpy.context.evaluated_depsgraph_get()
+                same_geometry(dg, t)
+                sub_instances.append(instance_rows(dg, t))
+                sub_camera.append(camera_row(dg, cams[-1])[:17])
+            if offsets:
+                scene.frame_set(frame, subframe=0.0)
+    # 窗口一端正好落在相邻整帧上（快门一帧、从帧起点打开或在帧起点关上）时那一端取相邻整帧那一行，它的相机是那一帧的；Cycles 用这一帧
+    # 的相机，两帧之间换了相机（时间线标记切镜）场景包写不出
+    for k, e in ((k, e) for k in range(len(cams)) for e in ends):
+        n = k + int(e)
+        if 0 <= n < len(cams) and cams[n] != cams[k]:
+            raise GraphError('contract.unsupported-input', f'快门里的子帧状态：第 {frames[k]} 帧的快门一端落在第 {frames[n]} 帧上，那一帧换了相机（{cams[k].name} 换成 {cams[n].name}），场景包写不出')
     camera_table = np.asarray(camera_rows, dtype='<f4')
-    if not all(np.isfinite(table).all() for table in (instance_table, camera_table, light_table)):
+    # 快门里的子帧状态表：第 k 帧第 j 个偏移那一行是 frames[k] + offsets[j] 这一时刻的（场景包契约 3.8）
+    shutter = {}
+    if offsets:
+        shutter['instances'] = np.asarray(sub_instances, dtype='<f4').reshape(len(frames), len(offsets), len(rows), 16)
+        shutter['camera'] = np.asarray(sub_camera, dtype='<f4').reshape(len(frames), len(offsets), 17)
+    if not all(np.isfinite(table).all() for table in (instance_table, camera_table, light_table, *shutter.values())):
         raise ValueError('状态表出现非有限数')
     light_fields = ['mat16']
     if np.any(light_table[:, :, 16] != light_table[0, :, 16]):
@@ -1764,7 +1881,14 @@ def _collect_pack(scene, entities, job, pose):
                 source=dict(exporter=EXPORTER, blender=bpy.app.version_string.split()[0], sha256=job['sourceSha256']),
                 ext={'blender.sourceFrames': frames, 'blender.label': job['label'], 'blender.zeroCornerNormals': repaired,
                      'blender.unexported': unexported})
+    # 关着的焦散写进 integrator（导出的第一帧读的，各帧要一样）；两样都开着（缺省）不写，包与原来逐字相同
+    if caustics:
+        pack['integrator'] = caustics
     extra_files = [(world['env']['file'], world_env_pixels)] if world_env_pixels is not None else []
+    if shutter:
+        pack['frames']['shutter'] = dict(offsets=offsets, **{name: dict(file=SHUTTER_FILES[name], shape=list(t.shape), fields=fields)
+                                                            for (name, t), fields in zip(shutter.items(), (['mat16'], ['mat16', 'fovY']))})
+        extra_files += [(SHUTTER_FILES[name], t) for name, t in shutter.items()]
     return pack, meshes, instances, tables, stats, extra_files
 
 
@@ -1774,7 +1898,9 @@ def collect(scene, entities, job, pose):
 
 def pack_files(pack):
     env = pack.get('world', {}).get('env')
-    return sorted([*FILES, env['file']]) if env else list(FILES)
+    shutter = pack['frames'].get('shutter')
+    extra = ([env['file']] if env else []) + ([shutter['instances']['file'], shutter['camera']['file']] if shutter else [])
+    return sorted([*FILES, *extra]) if extra else list(FILES)
 
 
 def pack_digest(path, files=None):

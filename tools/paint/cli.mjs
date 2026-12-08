@@ -1,0 +1,422 @@
+// 北冥工具 · 本机逐视角绘制模型贴图：规划视角 → 逐视角出图并落盘 → 投射到图集 → 放行判定 → 整合接缝
+// → 写 atlas.png、provenance.json 与投射质检记录 projection.json（npm run qa -- projection --projection <文件> 读它）。
+// 中途断了用同一条命令重跑，画好的视角不重画；已完整做完的再跑什么都不做、不起浏览器、不联系出图服务。
+// 浏览器只做两件事（读模型、画画面几何），只放行发给本进程静态服务的请求；出图请求、读写文件、规划、投射、整合都在 Node 里。
+// 放行判定只降权、不重画：离群视角按降权后的观测整合，结论写进记录交给机器 QA 和人。
+//
+//   runPaint({ mesh, renderScreen, provider, session, workflow, produceId, signal, onEvent, memoryLimit, maxCalls })
+//     → { session, views, painted, reused, calls, coverage, outputs, aigc, projection }：不碰浏览器的那部分流程
+//     calls 是这次向出图后端发出的请求数（失败的也算）；到了 maxCalls 还有视角没画 → contract.paint-max-calls
+//   estimatePaintMemory({ views, atlasSize, viewPixels }) → 投射与整合阶段的内存估计（字节）
+//   command：defineCommand 的结果（node tools/paint/cli.mjs --help 看选项）
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { makeMesh, meshBounds } from '../../engine/form/bvh.js';
+import { critiqueProjection, projectionRecord } from '../../engine/look/proj-critic.js';
+import { gateProjection } from '../../engine/look/proj-gate.js';
+import { crossViewAgreement } from '../../engine/look/proj-validate.js';
+import { parseGlb } from '../../engine/native/bridge/quantize.mjs';
+import { buildAtlasGuide, projectView, viewCamera } from '../../engine/paint/atlas-project.js';
+import { consolidateAtlasViews, consolidationWriteback } from '../../engine/paint/consolidate.js';
+import { refineAtlas } from '../../engine/paint/uv-refine.js';
+import { planObjectViews } from '../../engine/stage/view-plan.js';
+import { CliError, defineCommand, isMain, repoRel, runCli, sha256 } from '../lib/cli.mjs';
+import { encodePng } from '../lib/png.mjs';
+import { buildProvenance, checkProvenance } from './lib/provenance.mjs';
+import { BACKENDS, createProvider, DEFAULT_LOCAL_URL, resolveLocalUrl } from './lib/provider.mjs';
+import {
+  countCall, finishSession, intactViews, openSession, pendingViews, readView, recordView, RUN_FILE, sessionDone, sessionKey, setPlan, viewOrder,
+  writeOutput,
+} from './lib/session.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const KINDS = { 'atlas.png': 'texture', 'provenance.json': 'provenance', 'projection.json': 'qa' };
+const READY_POLLS = 2400, READY_POLL_MS = 25;   // 页面就绪最多等约 60 秒（数轮询次数，不读时钟）
+const MEMORY_SHARE = 0.7;                        // 投射阶段最多用到本机内存的这个比例，估计超过就不开画
+
+// 投射与整合阶段要同时留在内存里的量：每个视角一份图集大小的观测、一份画面大小的复核帧，再加整合用的图集大小工作数组。
+// 系数是照实测峰值定的上界（字节；实测表和「盖得住、又不超过两倍」的核对在 tests/paint/pipeline.test.mjs），不是精确值。
+const MEMORY = Object.freeze({ base: 300e6, atlasPixel: 400, viewAtlasPixel: 45, screenPixel: 100 });
+
+export function estimatePaintMemory({ views, atlasSize, viewPixels }) {
+  const a = atlasSize * atlasSize;
+  return MEMORY.base + MEMORY.atlasPixel * a + MEMORY.viewAtlasPixel * views * a + MEMORY.screenPixel * viewPixels;
+}
+
+const gib = bytes => (bytes / 2 ** 30).toFixed(1);
+
+export async function runPaint({
+  mesh, renderScreen, provider, session, workflow = null, produceId, signal, onEvent = () => {}, memoryLimit = Infinity, maxCalls = Infinity,
+}) {
+  const inp = session.data.inputs, id = session.data.id;
+  // 贴图坐标先查：缺了或不能用时不必花时间规划视角。
+  if (!mesh.uvs) throw new CliError('contract.paint-uv', '模型没有贴图坐标', { hint: '先给模型展好一套落在单位方格里、互不重叠的贴图坐标' });
+  let guide;
+  try { guide = buildAtlasGuide(mesh, { pages: 1, size: inp.atlasSize }).pages[0]; } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new CliError('contract.paint-uv', `模型的贴图坐标不能直接用：${error.message}`, { hint: '先给模型展好一套落在单位方格里、互不重叠的贴图坐标' });
+  }
+  const w = inp.viewSize, height = view => Math.max(1, Math.round(w / view.aspect));
+  const fresh = session.data.plan ? null : planObjectViews(mesh, { imageSize: inp.viewSize, atlasSide: inp.atlasSize, viewCap: inp.views });
+  // 内存先估：不够就在出第一张图之前停下。出完图才在投射阶段撑爆的话，同一组参数续跑还会再爆，图白出了。
+  const planned = (fresh ?? session.data.plan).views;
+  const need = estimatePaintMemory({
+    views: planned.length, atlasSize: inp.atlasSize, viewPixels: planned.reduce((sum, view) => sum + w * height(view), 0),
+  });
+  if (need > memoryLimit) {
+    throw new CliError('usage.paint-memory',
+      `这组参数投射时估计要 ${gib(need)} GiB 内存（${planned.length} 个视角、贴图边长 ${inp.atlasSize}、画面宽 ${w}），超过本机可用的 ${gib(memoryLimit)} GiB`,
+      { hint: '调小 --atlas-size、--views 或 --view-size' });
+  }
+  const plan = setPlan(session, fresh);
+  const cell = Math.max(1e-4, meshBounds(mesh).diag / 128);
+  const total = plan.views.length;
+
+  let painted = 0, calls = 0;
+  for (const vid of pendingViews(session)) {
+    signal?.throwIfAborted();
+    if (calls >= maxCalls) {
+      throw new CliError('contract.paint-max-calls', `还有视角没画，但这次最多只许出 ${maxCalls} 张图`, {
+        hint: '已画的都留着；要接着画，调大或去掉 --max-calls 重跑同一条命令',
+      });
+    }
+    const view = plan.views[vid], h = height(view);
+    const screen = await renderScreen(view, w, h);
+    const p = plan.parent[vid];
+    let ref = null;
+    if (p >= 0 && Object.hasOwn(session.data.views, p)) {
+      const img = readView(session, p);
+      ref = { width: img.width, height: img.height, rgba: img.data };
+    }
+    calls++;
+    countCall(session);
+    const r = await provider.paint({
+      tag: 'bp-' + id + '-v' + vid, viewId: vid, screen, ref, prompt: inp.prompt, negative: inp.negative, seed: inp.seed, cell,
+    }, signal);
+    recordView(session, vid, encodePng({ width: w, height: h, data: r.rgba, channels: 4 }), { requestId: r.requestId, backend: provider.backend });
+    painted++;
+    onEvent({ type: 'view', id: vid, done: Object.keys(session.data.views).length, total });
+  }
+
+  // 画面几何不存盘：重画比存盘便宜，也不会留下和模型不一致的旧几何。
+  const observations = [], eyes = [], cams = [], frames = [], images = [];
+  for (const vid of viewOrder(session)) {
+    signal?.throwIfAborted();
+    const view = plan.views[vid], h = height(view);
+    const screen = await renderScreen(view, w, h);
+    const img = readView(session, vid);
+    const rgba = new Float32Array(img.data.length);
+    for (let i = 0; i < rgba.length; i++) rgba[i] = img.data[i] / 255;
+    const o = projectView(guide, screen, { width: w, height: h, rgba }, view);
+    observations.push({ rgba: o.rgba, trust: o.trust, interior: o.interior });
+    const { eye, dir, tanHalf, viewProj } = viewCamera(view);
+    eyes.push(eye);
+    cams.push({ position: eye, dir, tanHalf, height: h });
+    frames.push({ width: w, height: h, color: rgba, pos: screen.pos, dist: screen.dist, nrm: screen.nrm, label: screen.label, viewProj, eye });
+    images.push({ width: img.width, height: img.height, data: img.data });
+  }
+  // 放行判定只降权、不重画（maxRetries 0：离群直接判 escalate），整合用降权后的观测。
+  const gate = gateProjection(observations, eyes, guide, { maxRetries: 0 });
+  const result = consolidateAtlasViews(gate.weighted, guide);
+  const refined = refineAtlas(result.rgba, guide);
+  const { color } = consolidationWriteback({ ...result, rgba: refined.rgba }, guide);
+
+  // 引导第 0 行是贴图 v 最小的行，glTF 的 v = 0 是图片最上面一行：PNG 第 j 行直接取引导第 j 行，不翻转。
+  const n = guide.label.length, bytes = new Uint8Array(4 * n);
+  let surface = 0, seen = 0;
+  for (let p = 0; p < n; p++) {
+    if (guide.label[p] > 0) { surface++; if (result.chosen[p] >= 0) seen++; }
+    if (!(color[4 * p + 3] > 0)) continue;
+    for (let c = 0; c < 3; c++) bytes[4 * p + c] = Math.round(Math.min(1, Math.max(0, color[4 * p + c])) * 255);
+    bytes[4 * p + 3] = 255;
+  }
+  const atlas = writeOutput(session, 'atlas.png', encodePng({ width: guide.width, height: guide.height, data: bytes, channels: 4 }));
+  const prov = buildProvenance({ session, outputs: [atlas], workflow, produceId: produceId ?? 'paint@' + id });
+  const [problem] = checkProvenance(prov);
+  if (problem !== undefined) throw new CliError('contract.paint-provenance', `溯源记录不合格：${problem}`, { hint: null });
+  const record = writeOutput(session, 'provenance.json', Buffer.from(JSON.stringify(prov, null, 1) + '\n'));
+  // 投射质检记录：放行判定、评分和多视角复核的摘要，机器 QA 的 projection 一组读它。
+  // 评的是细化后的颜色；没有任何视角看到、靠补洞填上的纹素算没画（不然已绘制比例恒为 1）。
+  const judged = Float32Array.from(refined.rgba);
+  for (let p = 0; p < n; p++) if (result.chosen[p] < 0) judged[4 * p + 3] = 0;
+  const critic = critiqueProjection({ views: gate.weighted, cams, guide, atlas: judged, seams: result.seams.final, gate, frames: images });
+  const validation = frames.length >= 2 ? crossViewAgreement(frames) : null;
+  const quality = writeOutput(session, 'projection.json',
+    Buffer.from(JSON.stringify(projectionRecord({ gate, critic, validation }), null, 1) + '\n'));
+  const outputs = [atlas, record, quality];
+  finishSession(session, outputs);
+  return {
+    session: id, views: total, painted, reused: total - painted, calls, coverage: surface ? seen / surface : 0, outputs, aigc: prov.aigc.contains,
+    projection: { decision: gate.decision, score: critic.score, verdict: critic.verdict },
+  };
+}
+
+const usage = (code, message, hint = null) => new CliError('usage.' + code, message, { hint });
+
+// 选项 > 环境变量 > 默认值；返回值和来源名（报错时写明是哪个选项或环境变量）。
+function pick(opt, flag, env, names, fallback) {
+  if (opt !== null && opt !== undefined) return { value: opt, source: flag };
+  for (const name of names) if (env[name] !== undefined && env[name] !== '') return { value: env[name], source: name };
+  return { value: fallback, source: flag };
+}
+
+function inRange(value, source, min, max) {
+  const n = typeof value === 'number' ? value : /^[+-]?\d+$/.test(String(value).trim()) ? Number(value) : NaN;
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw usage('paint-range', `${source} 要是 ${min}–${max} 的整数（收到 ${value}）`);
+  }
+  return n;
+}
+
+function readRecord(out) {
+  try { return JSON.parse(fs.readFileSync(path.join(out, RUN_FILE), 'utf8')); } catch { return null; }
+}
+
+function createdAtNow(env) {
+  const raw = env.SOURCE_DATE_EPOCH;
+  if (raw !== undefined && raw !== '' && !/^\d+$/.test(raw)) {
+    throw usage('paint-range', `SOURCE_DATE_EPOCH 要是十进制秒数（收到 ${raw}）`);
+  }
+  // 只在新建会话时读一次时钟：溯源的日期要真实；设了 SOURCE_DATE_EPOCH（可复现构建的通行约定）就用它，同样输入出同样的记录。
+  return raw ? new Date(Number(raw) * 1000).toISOString() : new Date().toISOString();
+}
+
+const TYPES = { Float64Array, Float32Array, Uint32Array, Uint16Array, Uint8Array, Int32Array, Int16Array, Int8Array };
+
+// 页面把类型化数组写成 { type, base64 }；按类型名还原（复制到对齐的新缓冲）。
+function unpack(obj) {
+  const out = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value && typeof value === 'object' && typeof value.type === 'string' && typeof value.base64 === 'string') {
+      const Type = TYPES[value.type];
+      if (!Type) throw new CliError('failure.paint-page', `绘制页面回了不认识的数组类型 ${value.type}`);
+      const bytes = Buffer.from(value.base64, 'base64');
+      out[key] = new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    } else out[key] = value;
+  }
+  return out;
+}
+
+async function run(ctx) {
+  const { opts, env } = ctx;
+  // ── 1. 选项、环境变量与范围（不碰外部环境）
+  for (const [flag, min, max] of [['seed', 0, 2147483647], ['views', 1, 64], ['view-size', 64, 2048], ['atlas-size', 64, 4096], ['max-calls', 0, 64]]) {
+    if (opts[flag] !== null) inRange(opts[flag], '--' + flag, min, max);
+  }
+  const seed = opts.seed ?? 0, views = opts.views ?? 12, viewSize = opts['view-size'] ?? 1024, atlasSize = opts['atlas-size'] ?? 1024;
+  const backendPick = pick(opts.backend, '--backend', env, ['BEIMING_PAINT_BACKEND'], 'comfyui');
+  const backend = backendPick.value;
+  if (!BACKENDS.includes(backend)) {
+    throw usage('paint-backend', `${backendPick.source} 不认识出图后端 ${backend}（可用：${BACKENDS.join('、')}）`);
+  }
+  const timeoutPick = pick(opts['timeout-ms'], '--timeout-ms', env, ['BEIMING_PAINT_TIMEOUT_MS'], 600000);
+  const timeoutMs = inRange(timeoutPick.value, timeoutPick.source, 1000, 3600000);
+  const { resolveAngle, resolveGpuPolicy } = await import('../../engine/render/lib/gpu.mjs');
+  const { angle } = resolveAngle(undefined, { env });
+  const gpuPolicy = resolveGpuPolicy(opts.gpu, { env });
+
+  const meshFile = path.resolve(ctx.args.mesh);
+  let meshBytes;
+  try { meshBytes = fs.readFileSync(meshFile); } catch {
+    throw usage('paint-mesh', `模型文件不存在或读不了：${ctx.args.mesh}`, '给一个 glTF 二进制（.glb）文件');
+  }
+  const badMesh = message => new CliError('contract.paint-mesh', `模型不能用：${message}`, { hint: '给一个带网格的 glTF 2 二进制（.glb）文件' });
+  let meshCount;
+  try { meshCount = parseGlb(meshBytes).json?.meshes?.length; } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw badMesh(error.message);
+  }
+  if (!(meshCount > 0)) throw badMesh('文件里没有网格');
+  let localUrl = null, workflow = null, workflowText = null;
+  if (backend === 'comfyui') {
+    const urlPick = pick(opts['local-url'], '--local-url', env, ['BEIMING_PAINT_LOCAL_URL', 'COMFY_URL'], DEFAULT_LOCAL_URL);
+    try { localUrl = resolveLocalUrl(urlPick.value); } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+      throw new CliError(error.code, `${urlPick.source}：${error.message}`, { hint: error.hint });
+    }
+    const flowPick = pick(opts.workflow, '--workflow', env, ['BEIMING_PAINT_WORKFLOW'], null);
+    if (flowPick.value !== null) {
+      try { workflowText = fs.readFileSync(path.resolve(flowPick.value), 'utf8'); } catch {
+        throw usage('paint-workflow', `${flowPick.source} 指的工作流文件不存在或读不了：${flowPick.value}`, '在 ComfyUI 里用「导出（API）」存一份 JSON');
+      }
+      try { workflow = JSON.parse(workflowText); } catch (error) {
+        throw new CliError('contract.paint-workflow', `工作流文件不是 JSON：${error.message}`, { hint: '在 ComfyUI 里用「导出（API）」存一份 JSON' });
+      }
+    }
+  }
+
+  // ── 2. 会话标识与输出目录（标识不含地址和时限：换端口、调时限仍接着同一次绘制）
+  const inputs = {
+    mesh: sha256(meshBytes), backend, workflow: workflowText === null ? null : sha256(workflowText),
+    prompt: opts.prompt ?? '', negative: opts.negative ?? '', seed, views, viewSize, atlasSize,
+  };
+  const id = sessionKey(inputs);
+  const out = path.resolve(opts.out ?? path.join(ROOT, 'out', 'paint', id));
+
+  // ── 3. 出图后端（工作流、地址、时限的毛病在这里报出来）
+  const provider = createProvider({ backend, localUrl: localUrl ?? undefined, workflow, timeoutMs });
+
+  // ── 4. 只检查
+  const prior = readRecord(out);
+  const same = prior?.id === id && prior.views && typeof prior.views === 'object';
+  if (opts['dry-run']) {
+    // 已画的只数图还在、摘要对得上的：其余的开会话时会被丢掉重画，照样要出图
+    const recorded = same ? intactViews(out, prior) : 0;
+    return { data: {
+      session: id, out, backend, url: provider.url, aigc: provider.aigc, unitUsd: provider.unitUsd, views, timeoutMs,
+      recorded, done: Boolean(same && prior.partial === false && recorded === Object.keys(prior.views).length),
+    } };
+  }
+
+  // ── 5. 本机出图服务探活（在开会话之前：连不上不留任何文件）。记录写着已做完的先不探：做完的再跑不该要求服务开着
+  const looksDone = Boolean(same && prior.partial === false);
+  if (backend === 'comfyui' && !looksDone) await provider.probe(ctx.signal);
+
+  const held = [];
+  const hold = fn => {
+    let done = false;
+    const once = async () => { if (!done) { done = true; await fn(); } };
+    const off = ctx.onCleanup(once);
+    held.push(async () => { off(); await once(); });
+  };
+  try {
+    // ── 6. 会话（同目录有人在跑 → 退出码 5）
+    const createdAt = typeof prior?.createdAt === 'string' ? prior.createdAt : createdAtNow(env);
+    const session = openSession(out, { inputs, mesh: { file: path.basename(meshFile), bytes: meshBytes.length }, createdAt });
+    hold(() => session.release());
+    for (const warning of session.warnings) ctx.warn(warning);
+    const runJson = repoRel(ROOT, path.join(session.dir, RUN_FILE));
+    const listOutputs = outputs => outputs.map(o => ({ path: repoRel(ROOT, path.join(session.dir, o.path)), sha256: o.sha256, kind: KINDS[o.path] ?? 'file' }));
+
+    // ── 7. 已完整做完：直接交回已有产物，不起浏览器
+    if (sessionDone(session)) {
+      const total = session.data.plan?.views.length ?? 0;
+      const outputs = session.data.outputs;
+      return {
+        data: { session: id, views: total, painted: 0, reused: total, calls: 0, coverage: null, outputs, aigc: provider.aigc },
+        outputs: listOutputs(outputs), runJson,
+      };
+    }
+    // 记录写着做完、产物却对不上：要接着画，把刚才跳过的探活补上
+    if (backend === 'comfyui' && looksDone) await provider.probe(ctx.signal);
+
+    // ── 8. 资源守卫，都不等待：忙就退出码 5，由调用方决定何时重试
+    const { acquireSlot, guardGpu } = await import('../../engine/render/lib/slots.mjs');
+    const releaseSlot = await acquireSlot({ wait: false, signal: ctx.signal, label: 'paint' });
+    hold(releaseSlot);
+    // 共享显卡只问本机：没走本机出图服务时，环境里的 COMFY_URL 也得是回环地址才用，不是就改问默认的本机地址
+    let queueUrl = provider.url;
+    if (queueUrl === null && env.COMFY_URL) {
+      try { queueUrl = resolveLocalUrl(env.COMFY_URL); } catch (error) {
+        if (!(error instanceof CliError)) throw error;
+        ctx.warn({ code: 'paint.comfy-url-ignored', message: 'COMFY_URL 不是本机回环地址，查共享显卡时改问默认的本机地址', hint: null });
+      }
+    }
+    await guardGpu({ wait: false, signal: ctx.signal, env: { ...env, COMFY_URL: queueUrl ?? DEFAULT_LOCAL_URL } });
+
+    // ── 9. 浏览器：只读仓库里的静态文件
+    const { createServer } = await import('../../engine/render/lib/server.mjs');
+    const { enforceGpu, launchBrowser, probeGpu } = await import('../../engine/render/lib/gpu.mjs');
+    const server = createServer({ root: ROOT });
+    const { url } = await server.listen(0);
+    hold(() => server.close());
+    const browser = await launchBrowser({ angle });
+    hold(() => browser.close().catch(() => {}));
+    const page = await browser.newPage();
+    hold(() => page.close().catch(() => {}));
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error?.message ?? error)));
+    const pageFailure = message => new CliError('failure.paint-page', `绘制页面出错：${message}`, { hint: '设 BEIMING_DEBUG=1 重跑，或换 BEIMING_ANGLE 再试' });
+    const call = async (fn, arg) => {
+      if (errors.length) throw pageFailure(errors[0]);
+      let value;
+      try { value = await page.evaluate(fn, arg); } catch (error) {
+        throw pageFailure(errors[0] ?? String(error?.message ?? error).split('\n')[0]);
+      }
+      if (errors.length) throw pageFailure(errors[0]);
+      return value;
+    };
+    // 页面只许向本进程的静态服务发请求：模型里写的外链贴图、外链缓冲一律拦掉（内嵌的 data: 不经过这里）
+    const { origin } = new URL(url);
+    const sameOrigin = raw => URL.canParse(raw) && new URL(raw).origin === origin;
+    await page.route('**/*', route => (sameOrigin(route.request().url()) ? route.continue() : route.abort()));
+    await page.goto(url + 'tools/paint/page.html', { waitUntil: 'commit' });
+    for (let i = 0; !(await call(() => globalThis.READY === true)); i++) {
+      if (i >= READY_POLLS) throw pageFailure('页面一直没有就绪');
+      await delay(READY_POLL_MS, undefined, { signal: ctx.signal });
+    }
+    const gpu = enforceGpu(await probeGpu(page), gpuPolicy, { angle });
+    for (const message of gpu.warnings) ctx.warn({ code: 'paint.software-gl', message, hint: null });
+
+    // ── 10. 读模型
+    const answer = await call(b64 => globalThis.paintLoad(b64), meshBytes.toString('base64'));
+    if (typeof answer?.error === 'string') throw badMesh(answer.error);
+    const mesh = makeMesh(unpack(answer));
+
+    // ── 11、12. 逐视角出图、投射、整合
+    const renderScreen = async (view, w, h) => unpack(await call(a => globalThis.paintScreen(a.view, a.w, a.h), { view, w, h }));
+    const r = await runPaint({
+      mesh, renderScreen, provider, session, workflow, signal: ctx.signal, memoryLimit: Math.floor(os.totalmem() * MEMORY_SHARE),
+      maxCalls: opts['max-calls'] ?? Infinity,
+      onEvent: e => ctx.log.info(`视角 ${e.id} 画好（${e.done}/${e.total}）`),
+    });
+    if (r.projection.verdict !== 'pass') {
+      ctx.warn({
+        code: 'paint.projection', message: `投射质检没通过（放行判定 ${r.projection.decision}，评分 ${r.projection.score.toFixed(1)}），贴图照常写出`,
+        hint: 'npm run qa -- projection --projection ' + repoRel(ROOT, path.join(session.dir, 'projection.json')),
+      });
+    }
+    // ── 13.
+    return { data: r, outputs: listOutputs(r.outputs), runJson };
+  } finally {
+    // 逐个收尾：一个出错不耽误后面的（不然浏览器、静态服务、目录锁会留下）
+    while (held.length) {
+      try { await held.pop()(); } catch (error) {
+        ctx.warn({ code: 'paint.cleanup', message: `收尾时出错：${String(error?.message ?? error).split('\n')[0]}`, hint: null });
+      }
+    }
+  }
+}
+
+export const command = defineCommand({
+  name: 'paint',
+  summary: '本机逐视角绘制模型贴图（可续跑、带 AI 生成溯源）',
+  usage: [
+    'node tools/paint/cli.mjs <模型.glb> --backend procedural [--atlas-size 1024] [--out <目录>]',
+    'node tools/paint/cli.mjs <模型.glb> --workflow <工作流.json> --prompt <提示词> [--local-url http://127.0.0.1:8188]',
+  ],
+  description: [
+    '给一个带贴图坐标的模型，逐视角出图、投到贴图图集上并整合接缝，写出 atlas.png、provenance.json 和投射质检记录 projection.json。',
+    '中途断了用同一条命令重跑会接着画；已完成的再跑直接返回，不要求出图服务开着。',
+    '画坏的视角会被判为离群并降权（不重画），结论写进 projection.json；用 npm run qa -- projection --projection <文件> 看逐项结论。',
+    '投射阶段要用的内存按视角数、贴图边长和画面宽估算，超过本机内存的七成就不开画（退出码 2），调小这三个参数再跑。',
+    '模型里写的外链贴图不会被请求：页面只读本进程提供的仓库文件。',
+  ],
+  positionals: [{ name: 'mesh', label: '<模型.glb>', describe: 'glTF 二进制模型（要带一套展好的贴图坐标）' }],
+  options: {
+    out: { type: 'string', arg: '<目录>', describe: '输出目录（默认 out/paint/<会话 id>）' },
+    backend: { type: 'string', arg: '<名>', describe: '出图后端 procedural | comfyui（默认 comfyui；环境变量 BEIMING_PAINT_BACKEND）' },
+    'local-url': { type: 'string', arg: '<地址>', describe: '本机出图服务地址，只收 127.0.0.1 / [::1]（BEIMING_PAINT_LOCAL_URL，再退到 COMFY_URL）' },
+    workflow: { type: 'string', arg: '<文件>', describe: 'ComfyUI「导出（API）」的 JSON；comfyui 必填（BEIMING_PAINT_WORKFLOW）' },
+    'timeout-ms': { type: 'integer', arg: '<毫秒>', describe: '每个视角出图的总时限 1000–3600000（默认 600000；BEIMING_PAINT_TIMEOUT_MS）' },
+    prompt: { type: 'string', arg: '<文字>', describe: '提示词' },
+    negative: { type: 'string', arg: '<文字>', describe: '反向提示词' },
+    seed: { type: 'integer', arg: '<整数>', describe: '所有视角共用的种子 0–2147483647（默认 0）' },
+    views: { type: 'integer', arg: '<个数>', describe: '视角上限 1–64（默认 12）' },
+    'view-size': { type: 'integer', arg: '<像素>', describe: '每视角画面宽度 64–2048（默认 1024）' },
+    'atlas-size': { type: 'integer', arg: '<像素>', describe: '贴图边长 64–4096（默认 1024）' },
+    'max-calls': { type: 'integer', arg: '<张数>', describe: '这次最多向出图后端要几张图 0–64（默认不限）；到了上限还有视角没画就停（退出码 4），已画的留着' },
+    gpu: { type: 'string', arg: '<策略>', describe: 'required | any | software-ok（同渲染器，默认读 BEIMING_GPU）' },
+    'dry-run': { type: 'boolean', describe: '只解析和检查：不联系出图服务、不起浏览器、不写盘' },
+  },
+  exitCodes: {
+    0: '成功', 1: '运行失败', 2: '用法错误', 3: '缺外部环境（本机出图服务没开、没有浏览器、缺工作流）',
+    4: '模型或工作流不合格；到了 --max-calls 的上限还有视角没画', 5: '资源忙（同目录有人在画、渲染槽位满、共享显卡忙）', 124: '超时', 130: '收到 SIGINT', 143: '收到 SIGTERM',
+  },
+  run,
+});
+
+if (isMain(import.meta.url)) runCli(command);

@@ -125,6 +125,11 @@ struct PathState {
 
 var<private> state: PathState;
 
+// 北冥：路径正走在卡通外观脸接间接光的那一段上（shader.wgsl 的 toon_camera_face 采出方向之后、还没在别处真的散射）：只收经别处
+// 散射过来的光，路上直接看到的灯、天空、太阳盘与自发光（表面的、介质的）都不收，外观脸的直接光已经由分档给了。穿过透明面、
+// 跨过纯体积的边界不算散射；在别的表面上采样弹射或在介质里散射之后清掉。积分主循环每条路径开头置 false
+@if(toon_closure) var<private> toon_gather: bool;
+
 // 光线。照 Cycles 的 Ray，加上游的射线锥（它跟着光线走，不随闭包的移植删除）。
 // 上游的求交函数签名没动：`trace(起点, 方向, 最远距离, 模式)`，调用处从这里取字段。
 // 两个三维向量排在最后，是有意的：它们排在前面、后面紧跟标量时，苹果显卡上两个带水的场景像素会变（实测）。推测是
@@ -679,8 +684,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= w || gid.y >= h) { return; }
     let pix = gid.y * w + gid.x;
     state.render_pixel_index = pix;
+    // 北冥：自适应采样（film.wgsl）：已收敛的像素不采；样本号取这个像素自己的样本数（Cycles 的 init_from_camera.h:83-89）
+    @if(adaptive_sampling) if (!film_need_sample_pixel()) { return; }
     if (has(F_LISTS)) { lt_fb = LT_NONE; }
-    rng_start(gid.xy, P.size.z, P.integrator.seed, 0u);
+    @if(!adaptive_sampling) rng_start(gid.xy, P.size.z, P.integrator.seed, 0u);
+    @if(adaptive_sampling) rng_start(gid.xy, film_adaptive_sample(), P.integrator.seed, 0u);
     state.bounce = 0u;
     state.rng_offset = PRNG_BOUNCE_NUM;
     state.min_ray_pdf = 3.4028235e38;
@@ -780,6 +788,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     @if(n2_subsurface) var sss_exit = false;
     @if(n2_subsurface) var sss_exit_hit = Hit(INF, 0xffffffffu, 0.0, 0.0, NO_INST);
     @if(n2_subsurface) var sss_exit_width = 0.0;
+    @if(toon_closure) toon_gather = false;
     for (var depth = 0u; depth <= P.counts.z; depth++) {
         state.bounce = depth;
         var hit: Hit;
@@ -814,8 +823,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let tr = max(exp(-od), 1.0 - P.fog_color.w);
                 // Interleaved over 8x4 tiles (one SIMD group each, so skipped tiles really idle), rotating per sample:
                 // a quarter of the pixels at 4x weight; the low-frequency fog converges in the accumulation.
-                if (has(F_VOLUME) && depth == 0u && P.vol.x > 0.0 && (((gid.x >> 3u) + 2u * (gid.y >> 2u) + pcg(P.size.z)) & VOL_RATE_MASK) == 0u) {
+                @if(!adaptive_sampling) if (has(F_VOLUME) && depth == 0u && P.vol.x > 0.0 && (((gid.x >> 3u) + 2u * (gid.y >> 2u) + pcg(P.size.z)) & VOL_RATE_MASK) == 0u) {
                     // Firefly clamp: a fog point next to a bright sign is rare and huge; haze is a few nits.
+                    var fs = f32(VOL_RATE_MASK + 1u) * fog_scatter(ray.P, ray.D, t0, max(tv, t0), trv, rng_legacy(D_FOG));
+                    let fl = luminance(fs);
+                    let fmax = 0.02 * clamp_v;
+                    if (fl > fmax) { fs *= fmax / fl; }
+                    @if(!sample_clamp) film_add_light(state.throughput * fs, depth, LIGHTGROUP_NONE);
+                    @if(sample_clamp) film_add_light(film_clamp_contribution(state.throughput * fs, i32(depth)), depth, LIGHTGROUP_NONE);
+                }
+                // 北冥：自适应采样：轮转照这个像素自己的样本号（state.sample，见 main 开头），被扩张拉回来的像素与不开自适应、采同样多样本的
+                // 那张逐位相同。这一段与上面那段只差这一处：条件翻译只能整条语句取舍，没开时内核逐字不变
+                @if(adaptive_sampling) if (has(F_VOLUME) && depth == 0u && P.vol.x > 0.0 && (((gid.x >> 3u) + 2u * (gid.y >> 2u) + pcg(state.sample)) & VOL_RATE_MASK) == 0u) {
                     var fs = f32(VOL_RATE_MASK + 1u) * fog_scatter(ray.P, ray.D, t0, max(tv, t0), trv, rng_legacy(D_FOG));
                     let fl = luminance(fs);
                     let fmax = 0.02 * clamp_v;
@@ -932,11 +951,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             @if(n2_vol_homo) if (has(F_VOL_HOMO)) {
                 let vol_ev = volume_integrate_homogeneous(&ray, hit.t, hit.tri == 0xffffffffu, depth, &first_t, &albedo, &normal, &e0);
+                // （卡通接间接光的射线在介质里散射了：散射之后找到的光都是间接的）
+                @if(toon_closure) if (vol_ev == VOL_EVENT_SCATTERED) { toon_gather = false; }
                 if (vol_ev == VOL_EVENT_SCATTERED) { continue; }
                 if (vol_ev == VOL_EVENT_TERMINATED) { break; }
             }
         }
         if (hit.tri == 0xffffffffu) {
+            @if(toon_closure) if (toon_gather) { break; }
             // 北冥：背景对相机不可见（P.integrator.background_transparent）时，相机射线什么都没打到的样本不透明度与颜色都记 0
             // （输出通道契约 5.2）：路上已经加进来的雾也不算（相机直视的矩形灯这时本来就没加进来，见上）
             if (depth == 0u && P.integrator.background_transparent != 0u) {
@@ -966,9 +988,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let lum = luminance(c);
                 if (lum > clamp_v) { c *= clamp_v / lum; }
             }
+            // （相机直接看到的背景与反弹后逃逸到背景的光都进世界的灯组：light.wgsl 的 world_lightgroup）
             @if(sample_clamp) c = film_clamp_contribution(c, i32(depth) - 1);
             if (depth == 0u) { e0 += c; }
-            film_add_light(c, depth, LIGHTGROUP_NONE);
+            film_add_light(c, depth, world_lightgroup());
             @if(light_passes) film_lp_forward(c, true);
             break;
         }
@@ -1056,6 +1079,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             @if(light_passes && !n2_closures) film_lp_colors(state.throughput * surface_shader_diffuse(sd), state.throughput * surface_shader_glossy(sd), state.throughput * surface_shader_transmission(sd));
             @if(light_passes && n2_closures) if (!has(F_CLOSURE_GRAPH) || (state.flag & PATH_RAY_TERMINATE_ON_NEXT_SURFACE) == 0u) { film_lp_colors(state.throughput * surface_shader_diffuse_p(&sd), state.throughput * surface_shader_glossy_p(&sd), state.throughput * surface_shader_transmission_p(&sd)); }
         }
+        // 北冥：卡通的外观脸（shader.wgsl 的 toon_camera_face）。降噪特征与光路通道的三类表面颜色在上面已经照代理脸取了
+        @if(toon_closure) let toon_face = toon_camera_face(&sd, inputs.flags, inputs.N);
+        @if(toon_closure) if (toon_gather) { sd.emission = vec3<f32>(0.0); }
         // Emission (one-sided for rect light cards)
         @if(!n2_closures) let le = surface_shader_emission(sd);
         @if(n2_closures) let le = surface_shader_emission_p(&sd);
@@ -1183,6 +1209,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             @if(!n2_closures) { bs = surface_shader_bsdf_sample_closure(sd, pick.closure, pick.rand); }
             @if(n2_closures) { bs = surface_shader_bsdf_sample_closure_p(&sd, pick.closure, pick.rand); }
         }
+        // （卡通外观脸接间接光的那一个闭包照漫反射采样：高光份额是 0，相机命中处拆漫反射、高光两层时接到的光归漫反射）
+        @if(toon_closure) if (toon_face) { state.legacy.split_frac = vec3<f32>(0.0); }
         let l = bs.wo;
         // （穿过光滑玻璃：上游顶替的奇异的透射一瓣。没有概率密度，不做多重重要性采样，后面的东西算全份。移植的闭包的奇异
         // 一瓣（粗糙度 0 的镜面反射或 Cycles 玻璃奇异透射）不算在这里：它照 Cycles 带着乘了 1e6 的概率密度走下面普通的一支，并置 PATH_RAY_MIS_SKIP。）
@@ -1330,6 +1358,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         path_state_next(bs.label);
         @if(n2_closures || n2_vol_homo) state.flag &= ~PATH_RAY_TRANSPARENT;
         state.legacy.bm_surf = !through;
+        // （这里是一次真的散射：之前在接间接光的，从这里起找到的光都是间接的；外观脸采出方向时开始接，材质采样的射线打到矩形纯光
+        // 也不收，见 toon_gather）
+        @if(toon_closure) toon_gather = toon_face;
+        @if(toon_closure) if (toon_face) { state.legacy.bm_surf = false; }
         ray.cone_w = width;
         if (!has(F_TEX) && !has(F_FUNC) && sd.closure[0].kind != CLOSURE_LEGACY) {
             ray.cone_a = ray_bounce_widen_dD(ray.cone_a, bs_avg_r2, P.integrator.filter_glossy);

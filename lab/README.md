@@ -11,7 +11,7 @@ node tools/lookdev/sweep.mjs . --t 1.0 --q test=look --q kr=3,5,7      # 扫一�
 
 | 页 | 验证什么 | 正片后期 | 常用参数 |
 |---|---|---|---|
-| `look` | 后期各道（墨线、雾、bloom、调色、Kuwahara、纸纹、暗角、颗粒）的开关与调试视图；测试材质 | 是（测试场景） | `lw wob kr kf ks pk bs`（见页头注释）、`dbg=id\|depth\|edge\|line\|bloom\|paper\|kuwahara\|scene` |
+| `look` | 后期各道（墨线、雾、bloom、调色、Kuwahara、纸纹、暗角、颗粒）的开关与调试视图；测试材质 | 是（测试场景） | `lw wob kr kf ks pk bs`（见页头注释）、`dbg=id\|depth\|edge\|line\|bloom\|paper\|kuwahara\|scene\|zebra\|clay\|ao\|curvature` |
 | `kun` | 原版鲲：造型、卡通材质、一拍三姿态、眼睛 | 是（默认） | `view=side\|top\|far\|eye\|under\|reveal`、`lod`、`roll`、`look=1`、`noink=1`、`pass=1`、`dbg=` |
 | `kun_refine` | 原版精修（图上标「东方化」） | 是（默认） | 同上，另有 `nopine nowhisk noclouds nowisps`、`cam= at= fov= sky=` 自由机位 |
 | `kun_qinglv` | 青绿仙山：瀑布、仙岛、扇形胸鳍 | 是（默认） | 同 `kun`，另有 `view=hero\|isle\|front\|tail` |

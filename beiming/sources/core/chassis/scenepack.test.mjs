@@ -172,7 +172,7 @@ const BAD = [
   ['清单里有契约没定义的键', s => { s.manifest.camera.fov = 1; }, 'contract.unknown-key', 'camera.fov'],
   ['灯光链接一个实体都配不到（SP12）', s => { s.manifest.lights[0].link = ['nobody']; }, 'contract.bad-value', 'lights[0].link[0]'],
   ['正交相机', s => { s.manifest.camera.type = 'ortho'; }, 'contract.unsupported-input', 'camera.type'],
-  ['参数还没登记的闭包', s => { s.manifest.materials[0].closure = 'toon'; }, 'contract.unsupported-input', 'materials[0].closure'],
+  ['卡通闭包缺必填的一档暗面色', s => { s.manifest.materials[0].closure = 'toon'; }, 'contract.bad-value', 'materials[0].params.shade1Color'],
 ];
 
 test('坏包：下标越界、形状不符、字节数不符、NaN 与无穷、路径带 .. 或绝对路径、未知节点名……全部是带错误码的报错', (t) => {

@@ -1,0 +1,2 @@
+- `tools/check_directing_docs.py` 新增第 5 条检查规则：当 `routes/directing/` 文档仍将实际状态已达 `reproduced` / `measured` 的 `beiming/cards/.../card.json` 卡片标为「待建」「占位卡」「只读过」「尚未接入渲染」时报错（含 `--self-test` 与 `tests/tools/test_check_directing_docs.py` 单测），防止文档与卡片实现再度漂移，对现有作品画面无影响。
+- `routes/directing/templates/STYLE-LOCK.md` 与 `routes/directing/VISUAL-DESIGN.md §1` 新增「核心本质与分界（是什么 / 不是什么）」及「可安全微调 / 改变风格性格 / 核心不变量禁改」三档改风格权限规则；`.claude/skills/beiming-film/SKILL.md` 与 `routes/directing/DIRECTING.md` 补充借风格交稿前「七项对照」防模板化自检与烧录字幕外挂命名隔离（`subtitles_<lang>.srt`）指引，对已有成片无影响。

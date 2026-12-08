@@ -66,9 +66,16 @@ function track(path) {
 const tempIn = (dir, stem) => join(dir, `.${stem}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`);
 
 function writeDurable(path, text, flag) {
+  // 字符串按 UTF-8，数组视图按它底下的原始字节写（不按元素取整）；别的类型在建文件之前就拒绝。
+  if (typeof text !== 'string' && !ArrayBuffer.isView(text)) throw new TypeError('写入内容必须是字符串或字节数组');
+  const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : new Uint8Array(text.buffer, text.byteOffset, text.byteLength);
   const fd = openSync(path, flag);
   try {
-    writeSync(fd, text);
+    for (let done = 0; done < bytes.length;) {
+      const n = writeSync(fd, bytes, done);
+      if (!(n > 0)) throw new Error(`写入 ${path} 中断：只写了 ${done}/${bytes.length} 字节`);
+      done += n;
+    }
     try { fsyncSync(fd); } catch { /* 部分文件系统不支持 fsync */ }
   } finally {
     closeSync(fd);

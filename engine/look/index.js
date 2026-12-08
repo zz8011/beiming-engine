@@ -43,7 +43,8 @@
 //               缩回 1080 后颗粒高频弱四成）。默认的 1 像素颗粒在非整数倍画幅上做不到等比，这是整像素格子的物理限制
 //             holdFrames 每几帧换一次颗粒（1 = 每帧换，默认；2 = 一拍二，压码率）
 //   target    输出到哪个 WebGLRenderTarget（默认 null = 屏幕）
-//   debug     'id' | 'depth' | 'edge' | 'line' | 'bloom' | 'paper' | 'kuwahara' | 'scene'   看中间缓冲
+//   debug     'id' | 'depth' | 'edge' | 'line' | 'bloom' | 'paper' | 'kuwahara' | 'scene'   看中间缓冲；
+//             'zebra' | 'clay' | 'ao' | 'curvature'   几何诊断（见 debug.js；几何缓冲 diag-gbuf.js 只在这四个视图下才分配、才多画一遍场景）
 // 哪些物体描边、怎么挡线，由物体的 userData 决定，见 ids.js。
 // 体积光（p.stage.shaft）的光源：场景里第一盏 userData.stageLight = true 且投影的聚光灯（SpotLight）；它的阴影图由主场景那一次渲染顺带生成。
 
@@ -61,6 +62,7 @@ import { createKuwahara } from './kuwahara.js';
 import { createPaper } from './paper.js';
 import { createCompose } from './compose.js';
 import { createDebugView } from './debug.js';
+import { createDiagGbuf } from './diag-gbuf.js';
 import { filmFps } from '../core/clock.js';
 
 // 中性默认：黑墨、不调色、不加雾、不加颗粒；像素量按 refHeight 标定
@@ -146,7 +148,7 @@ export function createLook(renderer, w, h, opts = {}) {
 
   const fx = createFullscreen(renderer);
   const ids = createIdPass(renderer), ink = createInk(fx), fog = createFogPass(fx), stage = createStageLight(fx), bloom = createBloom(fx, { refHeight });
-  const grade = createGrade(fx), kuwa = createKuwahara(fx), compose = createCompose(fx), debug = createDebugView(fx);
+  const grade = createGrade(fx), kuwa = createKuwahara(fx), compose = createCompose(fx), debug = createDebugView(fx), gbuf = createDiagGbuf(renderer);
   const paper = createPaper(fx, renderer, { url: opts.paperUrl ?? null, refHeight });
   const out = new OutputPass();
 
@@ -214,7 +216,8 @@ export function createLook(renderer, w, h, opts = {}) {
       }
       const layer = paper.layer(PA, kp, k);
       if (p.debug) {
-        debug.render(p.debug, { id: T.id.texture, depth: T.id.depthTexture, edge: T.edge.texture, line: T.line.texture, bloom: glow, paper: layer.tex, kuwahara: col, scene: T.scene.texture }, camera, target);
+        debug.render(p.debug, { id: T.id.texture, depth: T.id.depthTexture, edge: T.edge.texture, line: T.line.texture, bloom: glow, paper: layer.tex, kuwahara: col, scene: T.scene.texture,
+          diag: () => gbuf.render(scene, camera, W, H) }, camera, target);
       } else {
         compose.render({ src: col, line: lineOn ? T.line.texture : null, ink: OL, paper: layer, vignette: VG, grain: GN,
           grainSeed: grainSeedOf(t, fps ?? filmFps(), grainHold), grainCell: grainCellOf(grainSize, k, kp), w: W, h: H }, target);
@@ -226,7 +229,7 @@ export function createLook(renderer, w, h, opts = {}) {
 
   function dispose() {
     for (const k in T) if (k !== 'paper') T[k]?.dispose?.();
-    for (const m of [ids, ink, fog, stage, bloom, grade, kuwa, compose, debug, paper, fx]) m.dispose();
+    for (const m of [ids, ink, fog, stage, bloom, grade, kuwa, compose, debug, gbuf, paper, fx]) m.dispose();
     out.material.dispose();   // 不调 out.dispose()：它经 FullScreenQuad.dispose 删掉 three 全局共享的全屏几何体（见 pass.js）
   }
 
@@ -235,5 +238,6 @@ export function createLook(renderer, w, h, opts = {}) {
     setSize(nw, nh) { if (nw !== W || nh !== H) alloc(nw, nh); },
     get targets() { return T; },
     get size() { return { w: W, h: H, ss }; },
+    get diag() { return gbuf; },   // 几何诊断缓冲（allocated 看是否占着显存）
   };
 }

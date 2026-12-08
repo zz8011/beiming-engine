@@ -139,8 +139,8 @@ fn film_pixel_first() -> u32 { return state.render_pixel_index * P.film.film_str
 
 // 路径上的一次贡献（已乘通量、已夹取）：加进这个样本的颜色；`lightgroup` 不是 LIGHTGROUP_NONE 时，同一个值直接加进
 // film 里的那个灯组。每一次贡献调一次。`bounce`：这次贡献出在路径的第几个顶点（以后按它分直接光与间接光的夹取上限）。
-// 现在各处传的都是 LIGHTGROUP_NONE，而且一次调用里还是几盏灯的和：把算灯的函数改成逐盏调用、带上灯组槽位，
-// 是做灯的人的活。夹取在调用处：上游的亮度夹取，编译开关 sample_clamp 的变体里再经 film_clamp_contribution（Cycles 的口径）。
+// 逐盏的灯带自己的灯组槽位，环境与背景带世界的（light.wgsl 的 world_lightgroup）；自发光的面与上游顶替的几路仍传
+// LIGHTGROUP_NONE。夹取在调用处：上游的亮度夹取，编译开关 sample_clamp 的变体里再经 film_clamp_contribution（Cycles 的口径）。
 // 一个像素一条线程，直接加没有竞争。非有限的值不进灯组（颜色那边在样本结束时整个样本一起查）。
 fn film_add_light(L: vec3<f32>, bounce: u32, lightgroup: u32) {
     film_sample.L += L;
@@ -286,6 +286,35 @@ fn film_write_aux(aux: AuxSample) {
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// 北冥：自适应采样，照 Cycles 的 kernel/film/adaptive_sampling.h 与宿主一侧的 integrator/adaptive_sampling.cpp。只在编译开关
+// adaptive_sampling 的变体里（src/gpu.rs FilmSwitches：全局参数的 adaptive.film_adaptive_first 不是 0）。每个像素在 film 里多两格，
+// 从 P.adaptive.film_adaptive_first 起：
+//   FILM_ADAPTIVE_AUX     xyz 是 A 类样本颜色累加和的 2 倍，w 是收敛标记（0 还要采，1 已收敛）：Cycles 的 pass_adaptive_aux_buffer；
+//   FILM_ADAPTIVE_FILTER  x 是横向扩张那一趟的结果（adaptive_filter_x 写、adaptive_filter_y 读），其余不用。
+// 样本数就是 FILM_COMBINED 的 w（Cycles 的 pass_sample_count）。宿主在样本号大于最少样本数、又是 16 的倍数减 1 的样本之后依次调度
+// adaptive_check、adaptive_filter_x、adaptive_filter_y（src/gpu.rs `KernelAdaptive::need_filter`）。颜色样本先看收敛标记，已收敛的
+// 像素不采；样本号取这个像素已经采了的样本数（Cycles 的 film_write_sample 交回的计数），被扩张拉回来的像素接着自己的序列采，不跳号。
+@if(adaptive_sampling) {
+    const FILM_ADAPTIVE_AUX: u32 = 0u;
+    const FILM_ADAPTIVE_FILTER: u32 = 1u;
+
+    // 这个像素自适应那两格的第一格
+    fn film_adaptive_first() -> u32 { return film_pixel_first() + P.adaptive.film_adaptive_first; }
+
+    // 第 pixel 个像素的（步长只在 film_pixel_first 里乘）
+    fn film_adaptive_first_of(pixel: u32) -> u32 {
+        state.render_pixel_index = pixel;
+        return film_adaptive_first();
+    }
+
+    // Cycles 的 film_need_sample_pixel：收敛标记是 0 才采
+    fn film_need_sample_pixel() -> bool { return film[film_adaptive_first() + FILM_ADAPTIVE_AUX].w == 0.0; }
+
+    // Cycles 的 film_write_sample（开了样本数通道时）：这个样本的号是这个像素已经采了的样本数
+    fn film_adaptive_sample() -> u32 { return u32(film[film_pixel_first() + FILM_COMBINED].w); }
+}
+
 // 样本结束时写其余通道（颜色、样本数、降噪用的反照率与法线、上游的几格）。每个样本调一次。
 // 这一段是上游 main 末尾写累加缓冲的语句，次序没动；只是每个通道各自成了 film 里的一格。
 fn film_write_sample(r: SampleResult) {
@@ -303,6 +332,8 @@ fn film_write_sample(r: SampleResult) {
     let denoise_normal = film[b + FILM_DENOISE_NORMAL];
     let variance = film[b + FILM_LEGACY_VARIANCE];
     film[b + FILM_COMBINED] = combined + vec4<f32>(radiance, 1.0);
+    // 北冥：自适应采样：A 类样本的颜色乘 2 另加进 FILM_ADAPTIVE_AUX（Cycles 的 film_write_adaptive_buffer，加的是与颜色同一个值）
+    @if(adaptive_sampling) if (sample_is_class_A(state.sample)) { film[film_adaptive_first() + FILM_ADAPTIVE_AUX] += vec4<f32>(radiance * 2.0, 0.0); }
     let lum = luminance(radiance);
     film[b + FILM_DENOISE_ALBEDO] = denoise_albedo + vec4<f32>(albedo, r.alpha);
     // 覆盖率计数（输出通道契约 5.4）：这个样本相机射线首次命中的实体编号（没打到表面、或打到的不属于任何实体：0）等于辅助
@@ -325,4 +356,47 @@ fn film_write_sample(r: SampleResult) {
         film[b + FILM_LEGACY_EMIT] += vec4<f32>(em, 0.0);
         film[b + FILM_LEGACY_SPEC] += vec4<f32>(sp, 0.0);
     }
+}
+
+// 北冥：自适应采样的三个入口，照 Cycles 的 kernel/device/gpu/kernel.h:715-793 的三个核函数，一个像素一条线程（不是一行、一列一条）。
+// adaptive_check：还没收敛的像素算误差（shaders/adaptive.wgsl 的 film_adaptive_sampling_error），小于阈值就标收敛；已收敛的不再判
+// （Cycles 的 film_adaptive_sampling_convergence_check 在最终渲染里 reset 恒为假）。不数还剩几个像素：全收敛之后，之后每次颜色
+// 样本的调度每个像素只读一格就退出，出的图与停采相同
+@if(adaptive_sampling) @compute @workgroup_size(8, 8, 1)
+fn adaptive_check(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= P.size.x || gid.y >= P.size.y) { return; }
+    let aux = film_adaptive_first_of(gid.y * P.size.x + gid.x) + FILM_ADAPTIVE_AUX;
+    let A = film[aux];
+    if (A.w != 0.0) { return; }
+    let I = film[film_pixel_first() + FILM_COMBINED];
+    film[aux].w = select(0.0, 1.0, film_adaptive_sampling_error(I.xyz, A.xyz, I.w) < P.adaptive.threshold);
+}
+
+// adaptive_filter_x：横向扩张（film_adaptive_sampling_filter_x）。结果写 FILM_ADAPTIVE_FILTER，不原地改：左右的线程还要读这一格的原值
+@if(adaptive_sampling) @compute @workgroup_size(8, 8, 1)
+fn adaptive_filter_x(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = P.size.x;
+    if (gid.x >= w || gid.y >= P.size.y) { return; }
+    let p = gid.y * w + gid.x;
+    var prev = 1.0;
+    var next = 1.0;
+    if (gid.x > 0u) { prev = film[film_adaptive_first_of(p - 1u) + FILM_ADAPTIVE_AUX].w; }
+    if (gid.x + 1u < w) { next = film[film_adaptive_first_of(p + 1u) + FILM_ADAPTIVE_AUX].w; }
+    let at = film_adaptive_first_of(p);
+    film[at + FILM_ADAPTIVE_FILTER].x = film_adaptive_sampling_dilate(prev, film[at + FILM_ADAPTIVE_AUX].w, next);
+}
+
+// adaptive_filter_y：纵向扩张（film_adaptive_sampling_filter_y），读横向那一趟的结果，写回收敛标记
+@if(adaptive_sampling) @compute @workgroup_size(8, 8, 1)
+fn adaptive_filter_y(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = P.size.x;
+    let h = P.size.y;
+    if (gid.x >= w || gid.y >= h) { return; }
+    let p = gid.y * w + gid.x;
+    var prev = 1.0;
+    var next = 1.0;
+    if (gid.y > 0u) { prev = film[film_adaptive_first_of(p - w) + FILM_ADAPTIVE_FILTER].x; }
+    if (gid.y + 1u < h) { next = film[film_adaptive_first_of(p + w) + FILM_ADAPTIVE_FILTER].x; }
+    let at = film_adaptive_first_of(p);
+    film[at + FILM_ADAPTIVE_AUX].w = film_adaptive_sampling_dilate(prev, film[at + FILM_ADAPTIVE_FILTER].x, next);
 }

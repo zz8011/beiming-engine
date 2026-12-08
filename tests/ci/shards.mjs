@@ -38,7 +38,7 @@ export const UNIT_LEGS = [
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
 // render（Node 24，软件渲染）：按实测耗时降序排列（LPT scheduling 置顶最慢分片，消灭尾部排队）；
 // 原 smoke 拆为独立并行的 golden（--only golden --golden-jobs 4）与 smoke（--only a,c,b,b-render,d-render,beiming --parallel 2），
-// 其余 8 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域，纯单测域在 unit-node24。
+// 其余 9 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域（audio 按 splitAudioPy 均衡拆分为 tests-audio-a/b，tests-audio-a 捎带 audio:node），纯单测域在 unit-node24。
 export const RENDER_LEGS = [
   leg('golden', { always: true, setup_browser: true }),   // tests/ci/smoke-render.mjs --only golden --golden-jobs 4（只改测试文件时不跑）
   leg('smoke', { always: true, setup_browser: true }),    // tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming（只改测试文件时不跑）
@@ -47,16 +47,17 @@ export const RENDER_LEGS = [
   leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
-  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
-  leg('tests-audio', { only: ['audio'], ...HEAVY }),
+  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'dcc', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
+  leg('tests-audio-a', { only: ['audio'], shard: 'a', shard_domain: 'audio', ...HEAVY }),
+  leg('tests-audio-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio', ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
 ];
 
-// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 10 路走隔离自托管容器；
-// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时仅将最重且最吃浏览器/FFmpeg 预装缓存的 4 路路由到隔离自托管，其余 6 路留在免费托管，实现混合并发零排队。
+// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 11 路走隔离自托管容器；
+// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时仅将最重且最吃浏览器/FFmpeg 预装缓存的 4 路路由到隔离自托管，其余 7 路留在免费托管，实现混合并发零排队。
 export const RENDER_HOSTED_RUNS_ON = 'ubuntu-24.04';
 export const RENDER_ISOLATED_RUNS_ON = Object.freeze(['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
-export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio', 'tests-beiming-a']);
+export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
 const HYBRID_ISOLATED_SET = new Set(RENDER_HYBRID_ISOLATED_PARTS);
 
 export function renderRunsOn(part, mode = 'false') {
@@ -87,12 +88,44 @@ export const WINDOWS_LEGS = [
   winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
 ];
 
-// audio:python 域分片（Windows 矩阵）：按稳定 POSIX 路径排序后奇偶交替二分，避免前缀相近的重型文件扎堆同一片；
-// 任意新加的 test_*.py 按路径序自动落入 a / b 之一，并集恒为全集（0 遗漏）、交集为空（0 重复）、输入顺序无关。
+// audio:python 域分片（render 与 Windows 矩阵共用）：按实测重文件耗时权重做确定性 LPT 均衡分配，并保持 |a.length - b.length| <= 1；
+// 原先按字典序奇偶交替会把全部重型文件（vo_stream / beiming / route_templates / cuecheck / check / qa）扎堆到同一片（约 1300s vs 300s）；
+// 任意未登记的新增 test_*.py 以默认权重 1 按路径序自动落入 a / b 之一，并集恒为全集（0 遗漏）、交集为空（0 重复）、输入顺序无关。
+export const AUDIO_PY_HEAVY_WEIGHTS = Object.freeze({
+  'test_audio_vo_stream.py': 319,
+  'test_audio_beiming.py': 273,
+  'test_route_templates_real_first.py': 198,
+  'test_audio_cuecheck.py': 142,
+  'test_check.py': 124,
+  'test_audio_qa.py': 100,
+  'test_audio_bne.py': 75,
+  'test_audio_editorial.py': 60,
+  'test_timeline.py': 47,
+  'test_audio_spotting.py': 45,
+  'test_audio_foundry.py': 36,
+  'test_audio_voice.py': 35,
+});
 export function splitAudioPy(files) {
-  const sorted = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const cmpPath = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  const weightOf = f => AUDIO_PY_HEAVY_WEIGHTS[f.slice(f.lastIndexOf('/') + 1)] ?? 1;
+  const ordered = [...files].sort((x, y) => (weightOf(y) - weightOf(x)) || cmpPath(x, y));
+  const cap = Math.ceil(ordered.length / 2);
   const out = { a: [], b: [] };
-  sorted.forEach((f, i) => out[i % 2 === 0 ? 'a' : 'b'].push(f));
+  let wA = 0;
+  let wB = 0;
+  for (const f of ordered) {
+    const w = weightOf(f);
+    const pickA = out.a.length >= cap ? false : out.b.length >= cap ? true : wA !== wB ? wA < wB : out.a.length <= out.b.length;
+    if (pickA) {
+      out.a.push(f);
+      wA += w;
+    } else {
+      out.b.push(f);
+      wB += w;
+    }
+  }
+  out.a.sort(cmpPath);
+  out.b.sort(cmpPath);
   return out;
 }
 
@@ -176,8 +209,10 @@ export const ROUTABLE = {
   'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false },
   'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false },
   'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], golden: false },
-  'beiming/cards/': { domains: BEIMING_CORE_DOMAINS, golden: false },
-  'beiming/sources/': { domains: BEIMING_CORE_DOMAINS, golden: false },
+  // （render：tests/render/forma-glb.test.mjs 引用 asset.forma 卡）
+  'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false },
+  // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对）
+  'beiming/sources/': { domains: [...BEIMING_CORE_DOMAINS, 'engine'].sort(), golden: false },
   'beiming/verify/': { domains: BEIMING_CORE_DOMAINS, golden: false },
   'beiming/observe/': { domains: BEIMING_CORE_DOMAINS, golden: false },
   'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false },

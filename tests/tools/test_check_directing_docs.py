@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -71,6 +72,40 @@ class CheckDirectingDocsTests(unittest.TestCase):
             bad = run_cli(str(base))
             self.assertEqual(bad.returncode, 1, bad.stderr)
             self.assertIn('问题数 1', bad.stdout)
+
+    def test_stale_placeholder_card_guard(self):
+        with tempfile.TemporaryDirectory(prefix='directing-cards-test-') as tmp:
+            root = Path(tmp)
+            repro = root / 'beiming' / 'cards' / 'post' / 'demo-repro'
+            meas = root / 'beiming' / 'cards' / 'shading' / 'demo-meas'
+            readonly = root / 'beiming' / 'cards' / 'delivery' / 'demo-read'
+            for d, lvl in ((repro, 'reproduced'), (meas, 'measured'), (readonly, 'read')):
+                d.mkdir(parents=True)
+                (d / 'card.json').write_text(json.dumps({'status': [{'level': lvl}]}), encoding='utf-8')
+
+            docs = root / 'routes' / 'directing'
+            docs.mkdir(parents=True)
+            (docs / 'ok.md').write_text(
+                '# 正文\n已有[已落地工艺卡](../../beiming/cards/post/demo-repro/card.json)；未接入（[占位卡：待实现](../../beiming/cards/delivery/demo-read/card.json)，只读过，尚未接入渲染）\n',
+                encoding='utf-8',
+            )
+            ok = run_cli(str(docs))
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn('问题数 0', ok.stdout)
+
+            (docs / 'stale_repro.md').write_text(
+                '# 正文\n- 待建（占位卡：[风格卡](../../beiming/cards/post/demo-repro/card.json)，只读过，尚未接入渲染）\n',
+                encoding='utf-8',
+            )
+            (docs / 'stale_meas.md').write_text(
+                '# 正文\n详见（[测量卡](../../beiming/cards/shading/demo-meas/card.json)，只读过）\n',
+                encoding='utf-8',
+            )
+            bad = run_cli(str(docs))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn('问题数 2', bad.stdout)
+            self.assertIn('reproduced', bad.stdout)
+            self.assertIn('measured', bad.stdout)
 
 
 if __name__ == '__main__':

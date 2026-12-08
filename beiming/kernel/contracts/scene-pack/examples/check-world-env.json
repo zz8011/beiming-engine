@@ -57,6 +57,7 @@
         0.01
       ],
       "visibleToCamera": false,
+      "group": "world",
       "env": {
         "file": "world_env.f32",
         "size": [

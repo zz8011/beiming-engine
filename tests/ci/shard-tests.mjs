@@ -17,13 +17,14 @@ import { splitBeiming, splitAudioPy, splitEngine } from './shards.mjs';
 
 const SPEC = {
   domain: { type: 'string' }, kind: { type: 'string' }, part: { type: 'string' }, require: { type: 'list' },
-  'extra-only': { type: 'list' },
+  'extra-only': { type: 'list' }, 'with-node': { type: 'bool' },
   'skip-grep': { type: 'multi' }, parallel: { type: 'bool' }, 'py-workers': { type: 'int' },
   timeout: { type: 'int' }, report: { type: 'string' }, root: { type: 'string' }, help: { type: 'bool', short: 'h' },
 };
-const HELP = `用法：node tests/ci/shard-tests.mjs --domain <beiming|engine|audio> [--kind <node|python>] --part <a|b> [--extra-only <域,…>] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
+const HELP = `用法：node tests/ci/shard-tests.mjs --domain <beiming|engine|audio> [--kind <node|python>] --part <a|b> [--extra-only <域,…>] [--with-node] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
 只跑域内二分（beiming:node 按 BEIMING_SPLIT，engine:node 按 splitEngine，audio:python 按 splitAudioPy）里的一片：串行名单里的文件留到最后单独跑，其余文件并发跑。
---extra-only 额外全量跑列出的 node 域（不分片），结果并入同一份报告；只支持 node 类型，且不能与 --domain 相同。`;
+--extra-only 额外全量跑列出的 node 域（不分片），结果并入同一份报告；只支持 node 类型，且不能与 --domain 相同。
+--with-node 仅支持 --domain audio --kind python：在同一片里捎带全量 audio:node 套件，结果并入同一份报告。`;
 
 const BLAS_ENV_KEYS = ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'];
 const PY_DRIVER = String.raw`
@@ -253,6 +254,9 @@ export async function main(argv = process.argv.slice(2)) {
   if ((!isBeimingNode && !isEngineNode && !isAudioPy) || !['a', 'b'].includes(opts.part)) {
     return bail(EXIT.USAGE, 'shard.bad-args', `只支持 --domain beiming|engine [--kind node] 或 --domain audio --kind python，且 --part a|b；现在是 --domain ${opts.domain ?? '（空）'} --kind ${opts.kind ?? '（空）'} --part ${opts.part ?? '（空）'}`);
   }
+  if (opts['with-node'] && !isAudioPy) {
+    return bail(EXIT.USAGE, 'shard.bad-args', `--with-node 仅支持 --domain audio --kind python；现在是 --domain ${opts.domain ?? '（空）'} --kind ${kind ?? '（空）'}`);
+  }
   const suiteId = `${opts.domain}:${kind}`;
   const allSuites = discover(root);
   const extras = opts['extra-only'];
@@ -274,6 +278,11 @@ export async function main(argv = process.argv.slice(2)) {
     const unsupported = domainSuites.find(s => s.id !== suiteId);
     if (unsupported) return bail(EXIT.CONTRACT, 'shard.unsupported-suite', `发现未受分片支持的 ${opts.domain} 套件 ${unsupported.id}（${unsupported.files.length} 个文件）：shard-tests.mjs 目前只分片 ${suiteId}，请先扩展分片执行器再合入`);
   }
+  let audioNodeSuite = null;
+  if (opts['with-node']) {
+    audioNodeSuite = domainSuites.find(s => s.id === 'audio:node') || null;
+    if (!audioNodeSuite?.files.length) return bail(EXIT.CONTRACT, 'shard.extra-no-tests', '--with-node 要求 audio 域存在 audio:node 测试文件');
+  }
   const suite = domainSuites.find(s => s.id === suiteId);
   const mine = suite && (isBeimingNode ? splitBeiming(suite.files) : isEngineNode ? splitEngine(suite.files) : splitAudioPy(suite.files))[opts.part];
   if (!mine?.length) return bail(EXIT.CONTRACT, 'shard.no-tests', `${suiteId} 套件的 ${opts.part} 片没有测试文件`);
@@ -285,7 +294,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (!r.ok) return bail(r.unknown ? EXIT.USAGE : EXIT.ENV, r.unknown ? 'usage.bad-value' : 'env.missing', r.unknown ? r.detail : `要求的能力「${cap}」不具备：${r.detail}`);
   }
   const suiteRequires = [...(suite.config.requires || [])];
-  const extraSuites = extras.map(d => allSuites.find(s => s.id === `${d}:node`));
+  const extraSuites = [...extras.map(d => allSuites.find(s => s.id === `${d}:node`)), ...(audioNodeSuite ? [audioNodeSuite] : [])];
   // 整组预检失败或跳过时，报告保留每个计划套件与停跑原因。
   const stopBeforeRun = (target, status, reason, error = null) => {
     const suites = [suite, ...extraSuites].map(s => ({
@@ -394,8 +403,8 @@ export async function main(argv = process.argv.slice(2)) {
   for (const f of r.failures) process.stderr.write(`✖ ${f.name}\n`);
   const kindLabel = kind === 'python' ? 'Python' : 'Node';
   const totalFiles = mine.length + extraViews.reduce((a, v) => a + v.files.length, 0);
-  process.stdout.write(`${table(['域', '类型', '文件', '测试', '通过', '失败', '跳过', '耗时'], [[extras.length ? `${opts.domain}+${extras.join('+')}` : opts.domain, `${kindLabel}（${opts.part} 片${extras.length ? '，含捎带域' : ''}）`, String(totalFiles), r.counts.tests, r.counts.pass, r.counts.fail, r.counts.skipped, `${(r.durationMs / 1000).toFixed(1)}s`]])}\n`);
-  const rerun = isAudioPy ? `node tests/ci/shard-tests.mjs --domain audio --kind python --part ${opts.part}` : `node tests/ci/shard-tests.mjs --domain ${opts.domain} --part ${opts.part}${extras.length ? ` --extra-only ${extras.join(',')}` : ''}`;
+  process.stdout.write(`${table(['域', '类型', '文件', '测试', '通过', '失败', '跳过', '耗时'], [[extras.length ? `${opts.domain}+${extras.join('+')}` : opts.domain, `${kindLabel}（${opts.part} 片${opts['with-node'] ? '+Node' : extras.length ? '，含捎带域' : ''}）`, String(totalFiles), r.counts.tests, r.counts.pass, r.counts.fail, r.counts.skipped, `${(r.durationMs / 1000).toFixed(1)}s`]])}\n`);
+  const rerun = isAudioPy ? `node tests/ci/shard-tests.mjs --domain audio --kind python --part ${opts.part}${opts['with-node'] ? ' --with-node' : ''}` : `node tests/ci/shard-tests.mjs --domain ${opts.domain} --part ${opts.part}${extras.length ? ` --extra-only ${extras.join(',')}` : ''}`;
   const error = exitCode === EXIT.OK ? null : new CliError(
     exitCode,
     status === 'env' ? 'DEPS_MISSING' : status === 'timeout' ? 'TIMEOUT' : 'TESTS_FAILED',

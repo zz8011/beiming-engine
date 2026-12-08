@@ -120,7 +120,7 @@ def case_links9(scene):
     """超过 8 盏的本地灯（9 盏小矩形灯，各自一个分灯组）：第 0 盏只链接到方块，地面上它的分灯组要是 0、地面也不能更亮"""
     no_point(scene)
     cube = BASE.cube(scene, principled('cube'), scale=(0.6, 0.6, 0.6))
-    ground = floor(scene, principled('ground'))
+    floor(scene, principled('ground'))
     lamps = []
     for k in range(9):
         a = 2 * math.pi * k / 9
@@ -167,6 +167,43 @@ def case_panel_seen(scene):
 def case_hidden_rect(scene):
     """visible_rect 的对照：同一盏灯相机看不见"""
     return case_visible_rect(scene, visible=False)
+
+
+def case_world_group(scene, gradient=False):
+    """世界进分灯组（World 的 lightgroup）：常量世界、一盏进分灯组的矩形灯、一块不进任何分灯组的自发光板。世界那一层只收环境光，
+    灯与自发光板的光不进"""
+    no_point(scene)
+    BASE.cube(scene, principled('cube'), scale=(0.6, 0.6, 0.6))
+    floor(scene, principled('ground'))
+    glow, _, b = BASE.material('glow')
+    b.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    b.inputs['Emission Color'].default_value = (1.0, 0.5, 0.2, 1)
+    b.inputs['Emission Strength'].default_value = 6.0
+    mesh(scene, 'glow', [(1.2, -0.6, -0.9), (1.2, 0.6, -0.9), (1.2, 0.6, 0.1), (1.2, -0.6, 0.1)], [(0, 1, 2, 3)], glow, 3)
+    lamp = rect_light(scene, 'Key', (-1.5, -1.5, 2.5), (0.8, 0.8), 150.0)
+    lamp.rotation_euler = (0.5, -0.5, 0)
+    group(scene, lamp, 'key')
+    group(scene, scene.world, 'world')
+    tree = scene.world.node_tree
+    bg = tree.nodes['Background']
+    if gradient:
+        # 上亮下暗的天空：导出时烘成环境贴图，核心对它做光源采样（常量世界只走逃逸到背景的那一路）
+        tc, sep, mr, ramp = (tree.nodes.new(t) for t in ('ShaderNodeTexCoord', 'ShaderNodeSeparateXYZ', 'ShaderNodeMapRange', 'ShaderNodeValToRGB'))
+        mr.inputs['From Min'].default_value, mr.inputs['From Max'].default_value = -1.0, 1.0
+        ramp.color_ramp.elements[0].color = (0.05, 0.05, 0.08, 1)
+        ramp.color_ramp.elements[1].color = (1.2, 1.5, 2.0, 1)
+        tree.links.new(tc.outputs['Generated'], sep.inputs['Vector'])
+        tree.links.new(sep.outputs['Z'], mr.inputs['Value'])
+        tree.links.new(mr.outputs['Result'], ramp.inputs['Fac'])
+        tree.links.new(ramp.outputs['Color'], bg.inputs['Color'])
+    else:
+        bg.inputs['Color'].default_value = (0.4, 0.5, 0.7, 1)
+    return {'regions': {'cube': 1, 'floor': 2}, 'layers': ['color', 'group:key', 'group:world']}
+
+
+def case_world_group_sky(scene):
+    """world_group 换成上亮下暗的天空（烘成环境贴图）：对环境的直接光采样也进世界那一层"""
+    return case_world_group(scene, gradient=True)
 
 
 def flipped(scene, faces, normal):

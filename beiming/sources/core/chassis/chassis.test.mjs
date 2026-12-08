@@ -8,7 +8,7 @@ import process from 'node:process';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { COMMIT, KERNEL, SHADERS, WIN_ESM_HOOK, ensureNodeModules, installBin, npmInvocation, oidnKey, singleCopyProblems, sourceKey, upstreamNodeArgs, winDriveSpecifierToUrl } from './build.mjs';
+import { COMMIT, INPUTS, KERNEL, SHADERS, WIN_ESM_HOOK, ensureNodeModules, installBin, npmInvocation, oidnKey, singleCopyProblems, sourceKey, upstreamNodeArgs, winDriveSpecifierToUrl } from './build.mjs';
 import { lineServer } from './harness.mjs';
 
 test('内核源码的来源：来源说明写了上游与固定提交，上游许可全文在，每个源文件第一行注明来源，不含本机路径', () => {
@@ -65,11 +65,24 @@ test('内核源码的来源：来源说明写了上游与固定提交，上游�
   }
 });
 
-test('内核的包名与程序名不用上游项目名；七个移植的着色器仓库里只有一份，内核直接读它', () => {
+test('内核 include_str! 读的每个文件都在构建的输入里（不在的话负对照与 OIDN 2.3 的构建在拷贝的源码上编不过，摘要也不算它）', () => {
+  const src = path.join(KERNEL, 'src'), core = path.join(KERNEL, '..'), covered = (f) => INPUTS.some((i) => f === i || f.startsWith(`${i}/`));
+  const seen = [];
+  for (const name of fs.readdirSync(src).filter((n) => n.endsWith('.rs'))) {
+    for (const m of fs.readFileSync(path.join(src, name), 'utf8').matchAll(/include_(?:str|bytes)!\("([^"]+)"\)/g)) {
+      const f = path.relative(core, path.resolve(src, m[1])).split(path.sep).join('/');
+      seen.push(f);
+      assert.ok(covered(f), `${name} 读的 ${f} 不在 build.mjs 的 INPUTS 里`);
+    }
+  }
+  assert.ok(seen.includes('shaders/caustics.wgsl') && seen.includes('shaders/adaptive.wgsl'), seen.join(' '));
+});
+
+test('内核的包名与程序名不用上游项目名；九个移植的着色器仓库里只有一份，内核直接读它', () => {
   const cargo = fs.readFileSync(path.join(KERNEL, 'Cargo.toml'), 'utf8');
   assert.match(cargo, /^name = "beiming-core-path"$/m);
   assert.match(cargo, /^\[\[bin\]\]\nname = "core-render"$/m);
-  assert.equal(SHADERS.length, 7);
+  assert.equal(SHADERS.length, 9);
   assert.deepEqual(singleCopyProblems(), []);
   for (const f of SHADERS) assert.ok(fs.existsSync(path.join(KERNEL, '..', 'shaders', f)), f);
   // 程序按源码内容的摘要命名，负对照的改错也算进摘要

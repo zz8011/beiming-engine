@@ -53,6 +53,8 @@ films/<名字>/
 | 浏览器里能用 engine 搭的 three.js 对象 | `models` 写 `module / export / args`：资产桥在无头 Chromium 里导出 GLB（材质转 PBR，源材质有名字就沿用），`clip` 逐帧调 `pose(t)` 采样动作 | 已实测：渡船、模版浮标（Idle） |
 | GPU 着色器里的程序形变 | 写配方 `recipe`：`bridge/rig.mjs` 把弯曲波换成骨骼、`geometry.mjs` 合并实例 / morph、`bake.mjs` 烘反照率 | 已实测：鲲（回归基准 `examples/raea/expected-assets.json`） |
 | 外部 GLB / glTF | `models` 写 `from`；`.glb` 复制后做结构检查 | `.glb` 已实测；`.gltf` 未实测 |
+| 给模型出多级简化、压小顶点数据、另存 USDZ | 代码生成的 `models` 条目加 `lods: [0.5, 0.25]`，同目录另写 `<名>.lod1.glb`、`<名>.lod2.glb`（`--jobs` 并行）；已有的 GLB 用 `npm run native:batch -- <in.glb…> --out-dir <目录> [--lods …] [--quantize]`；`bridge/quantize.mjs` 的 `quantizeGlb` 把静态网格的顶点换成整数（蒙皮、形变和碰撞体保持原样），`bridge/usdz.mjs` 的 `exportUsdz` 把网格和贴图打成 USDZ | 已实测：渡船两级简化（硬边多，824 面减到 544 / 478 面，报告会写明没到目标）、渡船与鲲的量化（被换掉的顶点数据小一半；渡船整个文件约小两成，鲲的体积大头是贴图和带骨骼的网格，整个文件只小约百分之一）、USDZ 过系统自带检查并能渲染 |
+| 把模型的贴图换成 KTX2（省显存） | 代码生成的 `models` 条目加 `ktx2: true`，或导出命令加 `--ktx2`：内嵌的不透明 PNG 贴图换成 KTX2（显存约为原来的四分之一），带透明度、宽高不是 4 的倍数的留原样，逐张结果写进报告的 `ktx2.images`；可以和 `lods` 一起用，每一级都换。默认不转 | 已实测：无头浏览器用 KTX2 加载器回读落盘的文件，和转换前的贴图逐像素比（测试图案 34 dB）。**原生运行时能不能读这种贴图没有验证过，给它用的模型先别开** |
 | 图片 | `images`（`edge` 有机软边 / 圆形收边，`crop` 裁一块、`flip` 翻转）；`<Backdrop>` 二维底板、`<PlateCard>` 三维面片 | 已实测（`crop` / `flip` 只有单测） |
 | A / C 路线的页面作品 | `sequences` 写 `page`：逐帧渲成图集（`<SequencePlane>`）或透明逐帧 PNG（`<FrameSequence>`） | 已实测：《北冥》页面 → 面片；毛笔片名页面 → 透明叠层 |
 | 视频 / 图片序列 | `sequences` 写 `video` / `frames` | 视频已实测；图片目录未单独实测 |
@@ -142,6 +144,7 @@ films/<名字>/
 - **原生 GPU 与编码器分开记录**（run.json 自动记）：macOS 是 VideoToolbox；Windows canary 默认 OpenH264 软件编码，不能写成 NVENC。共享工作站先查队列（入口自动查，`--require-idle-check` 查不到也拒绝）。
 - **换运行时版本**：入口只放行锁文件里的版本与哈希；新版本先重跑本手册「验收」，再用 `BNE_ALLOW_VERSION` 临时放行，补齐锁文件后再去掉。各平台可执行文件哈希不必在该平台上算：`node engine/native/runtime.mjs fetch --accept-license --platform <平台> --from <官方归档> --dest <新目录> --json` 的 `data.binarySha256` 就是。
 - **光追外部后端 rt（实验，不在出片链路里）**：`npm run b:rt -- render <场景.json> --out <目录>` 调用另一个外部渲染器出带硬件光追光照的分层图，`engine/look/layers.js` 把分层图做成北冥画风（自测页 `?test=rt_look`）。渲染器同样不随仓库分发：按 `engine/native/rt.lock.json` 取得官方发行包、核对 sha256 后用 `BNE_RT_BIN` 指过去。它是第三方预览许可软件，不是开源，边界见 [docs/rights/rt-boundary.md](../../docs/rights/rt-boundary.md)；`film.json` 的 `backend` 还不能选它，统一出片命令也不认它。
+- **外部模型整备 cond（实验，可选）**：外部模型条目加 `"condition": { "pipe": "| weld() | fix_normals()" }`（还可写 `strict`、`allowQuantized`、`timeout` 秒），`b:prepare` 在把模型放进 `media/` 之前先调用外置的网格整备工具处理一遍；单独试用 `npm run b:cond -- run <输入> --out <输出.glb> --pipe '<管线代码>'`，`npm run b:cond -- status` 看工具是否就位。输出先写进本次运行自己的临时目录、过了 GLB 结构检查才落位；输出与输入是同一个文件时拒绝（exit 2），不会把结果写回源文件；工具的断言没过时不留任何输出（exit 4），`--json` 结果的 `data.candidate` 里是没通过的那一版的指标。工具不随仓库分发：按 `engine/native/cond-cli.lock.json` 的说明自行取得后用 `BNE_COND_BIN` 指过去。它的许可不是 MIT / Apache，边界见 [docs/rights/cond-cli-boundary.md](../../docs/rights/cond-cli-boundary.md)。
 - **`fetch --dest` 只认新目录**：给的目录已有内容、又不是上次 fetch 装的（没有 `.beiming-runtime.json` 标记）时拒绝覆盖（exit 2；不给 `--dest` 时用的默认缓存目录归工具管理，照常替换）；先解包到旁边的临时目录、哈希通过才替换，失败时旧安装原样不动。
 - **对外命名**：对外只叫「北冥原生 · BNE」；`raea` 只留在 `examples/raea`、`raea:*` 命令、`RAEA_BIN`、`import … from 'raea'` 与许可署名里。
 - **AI 生成内容标识（决定 D11）**：用了 AI 生成底板的作品，film.json 写 `aigc: { contains: true, note }`，渲染入口在 mp4 comment 与 `player.html` 写「含 AI 生成画面」。

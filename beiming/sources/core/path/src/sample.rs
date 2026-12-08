@@ -355,9 +355,10 @@ var<private> P: Params;
                     self.draw(self.sub(rd ^ 0x8000_0000, 0x1000 + k), what);
                 }
                 self.ray(self.sub(rd, 0xffff_ffff), what);
-                // light.wgsl direct_light：本地灯多于 RIS_EXACT 盏时抽哪一盏
+                // light.wgsl direct_light：本地灯多于 RIS_EXACT 盏时挑哪一盏（均匀挑与按功率挑各用一个数）
                 if !vol {
                     self.draw(self.sub(rd, 0xffff_fffe), what);
+                    self.draw(self.sub(rd, 0xffff_fffd), what);
                 }
             }
         }
@@ -422,6 +423,7 @@ var<private> P: Params;
             ids.ray(ids.sub(rd, 0x501), "D_VOL_LIGHT");
             // volume.wgsl volume_direct_light(rd)（Cycles 均质体积直接光与等角/距离 MIS 子流）
             ids.draw(ids.sub(rd, 0x1000), "D_VOL_LIGHT(homo_pick)");
+            ids.draw(ids.sub(rd, 0x1001), "D_VOL_LIGHT(homo_pick_power)");
             for i in 0..DIR_LIGHTS {
                 ids.draw(ids.sub(rd, 0x2000 + i), "D_VOL_LIGHT(homo_sun)");
                 ids.ray(ids.sub(rd, 0x2100 + i), "D_VOL_LIGHT(homo_sun_vis)");

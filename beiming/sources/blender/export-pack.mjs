@@ -164,21 +164,25 @@ function frameTables(record, data, samples) {
   check('SP9', record);
   const probes = new Set([0, Math.floor((fr.count - 1) / 2), fr.count - 1]);
   const watts = fr.lights.fields.includes('watts') ? Array.from({ length: fr.count }, () => []) : undefined;
-  for (const name of ['instances', 'camera', 'lights']) {
-    const { fields, file, shape } = fr[name], bytes = data.get(file);
-    const width = shape.at(-1), rowsPerFrame = shape.length === 3 ? shape[1] : 1;
-    for (let frame = 0; frame < fr.count; frame++) for (let row = 0; row < rowsPerFrame; row++) {
-      let offset = 4 * width * (frame * rowsPerFrame + row);
+  // 子帧状态表（frames.shutter）照整帧的同一套查：一帧里的行是 [偏移, 实例] 排开的，实例行号取余；SP3 的抽样带上子帧行
+  const sh = fr.shutter, tables = [['instances', fr.instances], ['camera', fr.camera], ['lights', fr.lights],
+    ...(sh ? [['shutter.instances', sh.instances], ['shutter.camera', sh.camera]] : [])];
+  for (const [name, { fields, file, shape }] of tables) {
+    const bytes = data.get(file);
+    const width = shape.at(-1), rowsPerFrame = shape.slice(1, -1).reduce((a, b) => a * b, 1);
+    for (let frame = 0; frame < fr.count; frame++) for (let at = 0; at < rowsPerFrame; at++) {
+      const row = name === 'shutter.instances' ? at % instances.length : at;
+      let offset = 4 * width * (frame * rowsPerFrame + at);
       for (const field of fields) {
         if (field === 'mat16') {
           const m = Array.from({ length: 16 }, (_, i) => bytes.readFloatLE(offset + i * 4));
           need(m[3] === 0 && m[7] === 0 && m[11] === 0 && m[15] === 1, `SP8: ${file} 非仿射矩阵`);
-          if (name === 'instances') {
+          if (name.endsWith('instances')) {
             const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
-            need(det !== 0, `SP3: 第 ${frame} 帧第 ${row} 行行列式为零`);
+            need(det !== 0, `SP3: ${file} 第 ${frame} 帧第 ${row} 行行列式为零`);
             frameInstances.push({ frame, row, mat16: m });
             const sample = samples[instances[row][0]];
-            if (sample && probes.has(frame)) normalProbes.push({ row, frame, ...normalProbe(m, det, sample) });
+            if (name === 'instances' && sample && probes.has(frame)) normalProbes.push({ row, frame, ...normalProbe(m, det, sample) });
           }
           offset += 64;
         } else {
@@ -246,7 +250,10 @@ export async function verifyScenePackDir(packDir, { blenderStats, secondPassDir 
   after.set(pack.geometry.file, parsed.rewrittenHash);
   after.set('pack.json', sha(`${JSON.stringify(pack, null, 1)}\n`));
   record.reads = [];
-  for (const [name, table] of [['static', pack.instances], ...Object.entries(pack.frames).filter(([k]) => k !== 'count')]) {
+  const sh = pack.frames.shutter;
+  const binaries = [['static', pack.instances], ...Object.entries(pack.frames).filter(([k]) => k !== 'count' && k !== 'shutter'),
+    ...(sh ? [['shutter.instances', sh.instances], ['shutter.camera', sh.camera]] : [])];
+  for (const [name, table] of binaries) {
     const bytes = data.get(table.file), rewritten = Buffer.alloc(bytes.length);
     for (let i = 0; i < bytes.length; i += 4) {
       if (name === 'static') rewritten.writeUInt32LE(bytes.readUInt32LE(i), i);

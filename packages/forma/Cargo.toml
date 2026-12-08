@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/beiming-forma-core",
+    "crates/beiming-forma-lang",
+    "crates/beiming-forma-cli",
+    "crates/beiming-forma-mcp",
+    "crates/beiming-forma-server",
+    "crates/beiming-forma-wasm",
+    "crates/beiming-forma-print",
+]
+default-members = [
+    "crates/beiming-forma-core",
+    "crates/beiming-forma-lang",
+    "crates/beiming-forma-cli",
+    "crates/beiming-forma-mcp",
+]
+
+[workspace.package]
+version = "0.4.5"
+edition = "2021"
+license = "beiming-engine"
+
+[profile.release]
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.static-release]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = "symbols"

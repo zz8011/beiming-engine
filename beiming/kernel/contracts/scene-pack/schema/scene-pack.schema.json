@@ -75,7 +75,7 @@
               "properties": {
                 "params": {
                   "required": ["baseColor", "metallic", "roughness"],
-                  "propertyNames": { "not": { "enum": ["color", "distribution", "strength"] } }
+                  "propertyNames": { "not": { "enum": ["color", "distribution", "strength", "shade1Color", "shade2Color", "step1", "feather1", "step2", "feather2", "shadowDepth", "castShade", "rimColor", "rimAmt", "rimPower", "rimInside", "rimDirK", "indirectGain", "proxyAlbedo"] } }
                 },
                 "graph": {
                   "properties": {
@@ -207,6 +207,18 @@
             }
           },
           {
+            "if": { "properties": { "closure": { "const": "toon" } } },
+            "then": {
+              "not": { "anyOf": [{ "required": ["pattern"] }, { "required": ["graph"] }, { "required": ["volume"] }] },
+              "properties": {
+                "params": {
+                  "required": ["baseColor", "shade1Color"],
+                  "propertyNames": { "enum": ["baseColor", "emissionColor", "emissionStrength", "shade1Color", "shade2Color", "step1", "feather1", "step2", "feather2", "shadowDepth", "castShade", "rimColor", "rimAmt", "rimPower", "rimInside", "rimDirK", "indirectGain", "proxyAlbedo"] }
+                }
+              }
+            }
+          },
+          {
             "if": { "properties": { "closure": { "const": "volume_only" } } },
             "then": {
               "required": ["volume"],
@@ -234,6 +246,10 @@
     },
     "lights": {
       "type": "array",
+      "description": "卡通的主光（toonRole 为 key）至多一盏。",
+      "contains": { "required": ["toonRole"], "properties": { "toonRole": { "const": "key" } } },
+      "minContains": 0,
+      "maxContains": 1,
       "items": {
         "type": "object",
         "required": ["name", "type", "color", "visibleToCamera"],
@@ -248,7 +264,8 @@
           "color": { "$ref": "#/$defs/rgb" },
           "visibleToCamera": { "type": "boolean" },
           "link": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-          "group": { "$ref": "#/$defs/groupName" }
+          "group": { "$ref": "#/$defs/groupName" },
+          "toonRole": { "enum": ["key", "none"] }
         },
         "allOf": [
           {
@@ -277,7 +294,8 @@
         "color": { "$ref": "#/$defs/rgb" },
         "visibleToCamera": { "type": "boolean" },
         "volume": { "$ref": "#/$defs/volume" },
-        "env": { "$ref": "#/$defs/worldEnv" }
+        "env": { "$ref": "#/$defs/worldEnv" },
+        "group": { "$ref": "#/$defs/groupName" }
       }
     },
     "camera": {
@@ -317,7 +335,30 @@
           "$ref": "#/$defs/table",
           "properties": { "fields": { "items": { "enum": ["mat16", "watts"] }, "contains": { "const": "mat16" } } }
         },
-        "materials": { "$ref": "#/$defs/table" }
+        "materials": { "$ref": "#/$defs/table" },
+        "shutter": {
+          "description": "子帧状态表（3.8）：偏移的值域与次序由 SP20 管，两张表的形状由 SP8 管。",
+          "type": "object",
+          "required": ["offsets", "instances", "camera"],
+          "additionalProperties": false,
+          "properties": {
+            "offsets": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+            "instances": {
+              "type": "object",
+              "required": ["file", "shape", "fields"],
+              "additionalProperties": false,
+              "properties": {
+                "file": { "$ref": "#/$defs/path", "pattern": "\\.f32$" },
+                "shape": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer", "minimum": 0 } },
+                "fields": { "const": ["mat16"] }
+              }
+            },
+            "camera": {
+              "$ref": "#/$defs/table",
+              "properties": { "shape": { "minItems": 3 }, "fields": { "const": ["mat16", "fovY"] } }
+            }
+          }
+        }
       }
     },
     "dynamic": {
@@ -338,6 +379,14 @@
         "exporter": { "type": "string", "pattern": "^[^@]+@[^@]+$" },
         "blender": { "type": "string", "minLength": 1 },
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "integrator": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "causticsReflective": { "type": "boolean" },
+        "causticsRefractive": { "type": "boolean" }
       }
     },
     "ext": { "type": "object", "propertyNames": { "pattern": "^[a-z][a-z0-9-]*\\.[A-Za-z0-9_.-]+$" } }
@@ -372,7 +421,22 @@
         "subsurfaceScale": { "type": "number", "minimum": 0 },
         "subsurfaceIor": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
         "subsurfaceAnisotropy": { "type": "number", "minimum": -1, "maximum": 1 },
-        "subsurfaceMethod": { "enum": ["random_walk", "burley", "random_walk_skin"] }
+        "subsurfaceMethod": { "enum": ["random_walk", "burley", "random_walk_skin"] },
+        "shade1Color": { "$ref": "#/$defs/unitRgb" },
+        "shade2Color": { "$ref": "#/$defs/unitRgb" },
+        "step1": { "type": "number", "minimum": 0, "maximum": 1 },
+        "feather1": { "type": "number", "minimum": 0, "maximum": 1 },
+        "step2": { "type": "number", "minimum": 0, "maximum": 1 },
+        "feather2": { "type": "number", "minimum": 0, "maximum": 1 },
+        "shadowDepth": { "type": "number", "minimum": 0, "maximum": 1 },
+        "castShade": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rimColor": { "$ref": "#/$defs/unitRgb" },
+        "rimAmt": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rimPower": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rimInside": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rimDirK": { "type": "number", "minimum": 0, "maximum": 1 },
+        "indirectGain": { "type": "number", "minimum": 0, "maximum": 1 },
+        "proxyAlbedo": { "$ref": "#/$defs/unitRgb" }
       }
     },
     "volume": {

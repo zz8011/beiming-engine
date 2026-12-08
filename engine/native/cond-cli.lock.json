@@ -1,0 +1,28 @@
+{
+  "$note": "北冥原生 · BNE 的外置网格整备工具（cond）的锁定记录。仓库不分发它、不复制其源码、不放二进制，只把它当外部命令行工具调用；这里只记版本、来源、许可与哈希，供 engine/native/cond-cli.mjs 核对。上游项目名只在 upstream 字段与许可说明里出现，我方命名一律用 cond。许可边界见 docs/rights/cond-cli-boundary.md。",
+  "upstream": "beiming-hullyeah（上游项目名；我方命名用 cond）",
+  "version": "0.4.0",
+  "sourceCommit": "edf53bb",
+  "sourceCommitNote": "短提交哈希：实测所用源码所在的提交",
+  "license": "LicenseRef-beiming-hull",
+  "licenseName": "beiming-hull（源码可见的自定义许可，不是 MIT / Apache）",
+  "usageBoundary": "只当外部命令行工具调用：不复制源码（.rs、Cargo.*）、不把二进制或 .wasm 放进仓库、不随仓库分发。",
+  "fetch": "本仓库不提供下载或构建命令：由人从取得许可的源码自行构建（cargo build --release --locked），再把 BNE_COND_BIN 指向构建出的可执行文件。",
+  "platforms": {
+    "macos-arm64": {
+      "binary": "beiming-hullyeah",
+      "binarySha256": null,
+      "verified": "未运行。自行构建的可执行文件哈希随工具链变化，不锁定。"
+    },
+    "windows-x64": {
+      "binary": "beiming-hullyeah.exe",
+      "binarySha256": null,
+      "verified": "未运行。自行构建的可执行文件哈希随工具链变化，不锁定。"
+    },
+    "linux-x64": {
+      "binary": "beiming-hullyeah",
+      "binarySha256": null,
+      "verified": "2026-12 在 x86-64 Linux 上从该提交自行构建后实测：--version 输出「beiming-hullyeah 0.4.0」；eval 子命令成功时退出 0 并写出文件，严格断言不过时退出 3 且不写输出文件，用法错退出 2。自行构建的可执行文件哈希随工具链变化，不锁定。"
+    }
+  }
+}

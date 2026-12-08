@@ -37,7 +37,14 @@ function awaitHandshake(promise, label, guardMs = 5000) {
 }
 function waitForFile(file, guardMs = 5000) {
   return new Promise((resolve, reject) => {
-    const start = setInterval(() => { if (fs.existsSync(file)) { clearInterval(start); clearTimeout(guard); resolve(fs.readFileSync(file, 'utf8').trim()); } }, 10);
+    const start = setInterval(() => {
+      if (!fs.existsSync(file)) return;
+      const text = fs.readFileSync(file, 'utf8').trim();
+      if (!text) return;
+      clearInterval(start);
+      clearTimeout(guard);
+      resolve(text);
+    }, 10);
     const guard = setTimeout(() => { clearInterval(start); reject(new Error(`timeout waiting ${file}`)); }, guardMs);
     start.unref?.(); guard.unref?.();
   });
@@ -201,15 +208,16 @@ test('2. 录音路径安全契约（JS + Python 双端阻断逃逸、前导空�
 
 test('3. proc.exec 原生 AbortSignal 取消：立即终止子进程确认死亡（ESRCH）且不波及同进程无关子进程', async () => {
   const root = mkTmp();
+  const acA = new AbortController(), acB = new AbortController();
+  let pA = null, pB = null;
   try {
     const pidA = path.join(root, 'a.pid'), pidB = path.join(root, 'b.pid');
-    const script = `const fs=require('node:fs');fs.writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000);`;
+    const script = `const fs=require('node:fs');const tmp=process.argv[1]+'.tmp';fs.writeFileSync(tmp,String(process.pid));fs.renameSync(tmp,process.argv[1]);setInterval(()=>{},1000);`;
     const preAborted = new AbortController(); preAborted.abort(new Error('already-aborted'));
     await assert.rejects(() => procExec(process.execPath, ['-e', 'process.exit(0)'], { signal: preAborted.signal, quiet: true }), /already-aborted/);
 
-    const acA = new AbortController(), acB = new AbortController();
-    const pA = procExec(process.execPath, ['-e', script, pidA], { label: 'victim-A', signal: acA.signal, quiet: true, killGraceMs: 300, forceWaitMs: 1000 });
-    const pB = procExec(process.execPath, ['-e', script, pidB], { label: 'bystander-B', signal: acB.signal, quiet: true, killGraceMs: 300, forceWaitMs: 1000 });
+    pA = procExec(process.execPath, ['-e', script, pidA], { label: 'victim-A', signal: acA.signal, quiet: true, killGraceMs: 300, forceWaitMs: 1000 });
+    pB = procExec(process.execPath, ['-e', script, pidB], { label: 'bystander-B', signal: acB.signal, quiet: true, killGraceMs: 300, forceWaitMs: 1000 });
     const [numA, numB] = (await Promise.all([waitForFile(pidA), waitForFile(pidB)])).map(Number);
 
     const boom = new FilmError(EXIT.CONTRACT, 'cuecheck-failed', 'stop-A');
@@ -221,7 +229,12 @@ test('3. proc.exec 原生 AbortSignal 取消：立即终止子进程确认死亡
     acB.abort(new Error('cleanup-B'));
     await assert.rejects(() => pB, /cleanup-B/);
     assert.throws(() => process.kill(numB, 0), e => e.code === 'ESRCH');
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (!acA.signal.aborted) acA.abort(new Error('finally-cleanup-A'));
+    if (!acB.signal.aborted) acB.abort(new Error('finally-cleanup-B'));
+    await Promise.allSettled([pA, pB].filter(Boolean));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('4. cuecheck 退出码 4 落盘 audio/cuecheck.txt 并报 CONTRACT(4) + cuecheck@2 缓存键完整性', async () => withCleanEnv({}, async () => {

@@ -1,0 +1,370 @@
+{
+  "schema": "beiming.ablation-trials/1",
+  "example": true,
+  "arms": [
+    "plain",
+    "guided"
+  ],
+  "tasks": [
+    {
+      "id": "stool",
+      "targetHeight": 0.5,
+      "maxTris": 2000,
+      "requireUv": true,
+      "minUvArea": 0.14,
+      "hulls": {
+        "min": 1,
+        "max": 4,
+        "maxConcavity": 0.2
+      }
+    },
+    {
+      "id": "rock",
+      "targetHeight": 1,
+      "maxTris": null,
+      "requireUv": false,
+      "minUvArea": 0,
+      "hulls": null
+    }
+  ],
+  "trials": [
+    {
+      "model": "m1",
+      "task": "stool",
+      "arm": "plain",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 1000,
+          "engineMs": 10,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 0.5,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "stool",
+      "arm": "plain",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 800,
+          "engineMs": 3,
+          "error": "boom",
+          "passed": false
+        },
+        {
+          "turn": 2,
+          "tokens": 2000,
+          "engineMs": 20,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 0.5,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "rock",
+      "arm": "plain",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 1000,
+          "engineMs": 10,
+          "error": null,
+          "passed": false,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 1.2,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "tokens": 2000,
+          "engineMs": 20,
+          "error": null,
+          "passed": false,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 1,
+            "minY": 0.1,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "tokens": 3000,
+          "engineMs": 30,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 1,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "rock",
+      "arm": "plain",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 1000,
+          "engineMs": 10,
+          "error": null,
+          "passed": false,
+          "metrics": {
+            "watertight": false,
+            "components": 1,
+            "height": 1,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "stool",
+      "arm": "guided",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 500,
+          "engineMs": 10,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 0.5,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "stool",
+      "arm": "guided",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 700,
+          "engineMs": 10,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 0.5,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "rock",
+      "arm": "guided",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 600,
+          "engineMs": 10,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 1,
+            "minY": 0,
+            "tris": 5,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "model": "m1",
+      "task": "rock",
+      "arm": "guided",
+      "turns": [
+        {
+          "turn": 1,
+          "tokens": 900,
+          "engineMs": 10,
+          "error": null,
+          "passed": false,
+          "metrics": {
+            "watertight": true,
+            "components": 3,
+            "height": 1,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "tokens": 400,
+          "engineMs": 20,
+          "error": null,
+          "passed": true,
+          "metrics": {
+            "watertight": true,
+            "components": 1,
+            "height": 1,
+            "minY": 0,
+            "tris": 1000,
+            "uvInUnit": 1,
+            "uvArea": 0.3,
+            "meshVolume": 0.9,
+            "hulls": [
+              {
+                "verts": 20,
+                "watertight": true,
+                "convex": true,
+                "volume": 1
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

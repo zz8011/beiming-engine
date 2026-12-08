@@ -46,13 +46,13 @@
 | VISUAL §7.1、§7.4 | `DIRECTOR.md` §12（第 134–138 行） | 参考只学语法；用户没有权利的作品、品牌、角色、事件不进片，否则画虚构替身 |
 | VISUAL §7.4 地图 | `DIRECTOR.md` §13（第 140–149 行） | 地图默认不画边界；中国入画必须画全；默认边界数据不能用来画中国；文字口径同地图；交付前放大核对，CREDITS 写明地图数据与视角 |
 | DIRECTING 步骤 3 | `styles/silent-film/DEMO.md:26` | 复杂版本缩成缩略图读不懂，宁可删也不加 |
-| DIRECTING §2、步骤 5 | `MY-STYLES.md` §2（第 55–59 行） | 改库风格时把各节分成"可放心改／改了会变性格／不能改"三组 |
+| DIRECTING §2、步骤 5；VISUAL §1；templates/STYLE-LOCK | `MY-STYLES.md` §2（第 55–59 行） | 改库风格时把各节分成"可放心改／改了会变性格／不能改"三组 |
 | PRODUCTION-SPEC 原则 2、§4 | `TECHNIQUE.md` §2–§3（第 38–42、84–93 行）；`core/render/events.mjs:9-10`；`core/README.md:24-26` | 一份时间线驱动画面、配乐、混音、字幕和核对，事件写成"段，拍"，核对到 0 ms；页面导出 `window.EV`，工具写出 `{dur, ev}`；`window.TEXTS(t)` 报告每一时刻的文字与方框 |
 | craft/video | `TECHNIQUE.md` §2（第 33 行起）、§6（第 113–117 行）；`core/render/video.mjs`、`mux.sh`、`readcheck.mjs`、`slot.mjs`、`browser.mjs` | 页面契约与确定性；颗粒画面的编码建议；渲染核心的工程防护（只作对照） |
 | VISUAL §1 | `styles/spy-titles/demo/paper.js:5-6` | 用来核对 `cases/source/style-17-spy-titles` 的色值来源 |
 | VISUAL §7.3、§7.4 | `styles/hd-2d/STYLE.md:5`；`styles/city-symphony/STYLE.md:108` | 风格名是商标时只作描述；可识别的普通人不做慢动作主体 |
 | VISUAL §3 | `styles/woodcut/STYLE.md` 第 1 节（第 6–12 行） | 浮雕版画的三条物理规则：墨色是留下的木面、白是刻掉的部分，亮处靠多刻；画面是刻出来的；版是镜像，揭纸才回正 |
-| templates/STYLE-LOCK | `styles/_template/STYLE.md`（第 18–72 行，十一节） | 风格不变量分成固定编号的十一节（本质与不是什么、材质与渲染、色彩逻辑、字体、运动、镜头词汇、声音调色板、原生招式、陷阱、引擎、变化空间）；本规范的分项由此改编 |
+| templates/STYLE-LOCK；VISUAL §1 | `styles/_template/STYLE.md`（第 18–72 行，十一节） | 风格不变量分成固定编号的十一节（本质与不是什么、材质与渲染、色彩逻辑、字体、运动、镜头词汇、声音调色板、原生招式、陷阱、引擎、变化空间）；本规范的分项与「是什么 / 不是什么」边界由此改编 |
 | craft/toon | `styles/cel-anime-80s/STYLE.md` §1–§3、§9 | 每套光照一份色指定、线用填充色的深色版而不用纯黑、肤色每套单独给、边缘光宽度控制 |
 | C 路线范例 | 见 §3 | 各范例技法的 `$甲` 来源 |
 | `craft/styles/`（33 式同化风格工艺库） | `$甲-v2`（`439b98af`，仅离线考察） | 仅吸收 33 种新增风格的媒介物理规律、色彩职责结构、节拍与媒介陷阱等方法论思想，以北冥自有术语与引擎映射独立撰写；未引入上游任何源码、文档原文、提示词、字体或影像素材 |

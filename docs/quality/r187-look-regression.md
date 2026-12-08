@@ -2,10 +2,10 @@
 
 本页由 `node engine/look/r187-look-regression.mjs --write` 生成，数据在同名的 `.json` 里；不要手改，重跑即可。卡通着色层那一半见 [r187-toon-regression.md](r187-toon-regression.md)。
 
-结论：**过门**。`engine/look`（ID 图与整条后期链）在 three r187 下实渲的结果对 r170 金标准：版本门（按两张渲染页实际发出的模块请求）过；ID 图的离散编号 0 个像素不同（要 0；低段 0、高段 0，各比各的），非有限数（NaN / Infinity）的像素 0 个（要 0），线宽 / 可见度通道最大差 0（容差 0.001）；逐级与整帧 18 / 18 项过门（PSNR ≥ 50 dB、差 > 1 级的像素 ≤ 0.1%、差 > 5 级的像素 ≤ 0.1%），其中 18 项逐字节相同；负对照 3 / 3 组跌破 35 dB；逐道消融 20 / 20 组被门拦住；r170 对冻结的金标准（基线 `5b47179`）没变；两版页面控制台告警 0 条。
+结论：**过门**。`engine/look`（ID 图与整条后期链）在 three r187 下实渲的结果对 r170 金标准：版本门（按两张渲染页实际发出的模块请求）过；ID 图的离散编号 0 个像素不同（要 0；低段 0、高段 0，各比各的），非有限数（NaN / Infinity）的像素 0 个（要 0），线宽 / 可见度通道最大差 0（容差 0.001）；逐级与整帧 18 / 18 项过门（PSNR ≥ 50 dB、差 > 1 级的像素 ≤ 0.1%、差 > 5 级的像素 ≤ 0.1%），其中 18 项逐字节相同；负对照 3 / 3 组跌破 35 dB；逐道消融 20 / 20 组被门拦住；r170 对冻结的金标准（基线 `d538decf`）没变；两版页面控制台告警 0 条。
 
-- 实际运行平台：darwin-arm64，Node v24.13.1，无头 Chrome 153.0.8010.12，ANGLE 后端 metal
-- WebGL 渲染器：ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)
+- 实际运行平台：linux-x64，Node v26.13.1，无头 Chrome 153.0.8010.12，ANGLE 后端 default
+- WebGL 渲染器：ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5090/PCIe/SSE2, OpenGL ES 3.2)
 - 两页的 three 实报 r170 / r187
 - 两张渲染页实际请求的 OutputPass：`/node_modules/three/examples/jsm/postprocessing/OutputPass.js`（r170） / `/node_modules/three-webgpu/examples/jsm/postprocessing/OutputPass.js`（r187）；请求到另一版包里的文件 0 / 0 个（都要 0）
 - 这份读数只代表上面这台机器；别的显卡或软件渲染要在那台机器上重跑
@@ -71,9 +71,9 @@
 
 ## r170 对冻结的金标准
 
-上面的 r170 与 r187 跑的是同一份 `engine/look`，两版一起改坏时互比照样全等。所以 r170 这边另外对一份冻结的金标准（`engine/look/r187-look-regression.golden.json`，基线 `5b47179`，冻结于 metal：ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)），它不随待测代码重生：
+上面的 r170 与 r187 跑的是同一份 `engine/look`，两版一起改坏时互比照样全等。所以 r170 这边另外对一份冻结的金标准（`engine/look/r187-look-regression.golden.json`，基线 `d538decf`，冻结于 default：ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 5090/PCIe/SSE2, OpenGL ES 3.2)），它不随待测代码重生：
 
-- 着色器摘要：标定场景这一趟在 r170 下交给 WebGL 编译的全部着色器源码（three 展开 `#include`、加完前缀之后的最终文本，共 47 段）各自的 SHA-256，逐字节比。没有变化。
+- 着色器摘要：标定场景这一趟在 r170 下交给 WebGL 编译的全部着色器源码（three 展开 `#include`、加完前缀之后的最终文本，共 49 段）各自的 SHA-256，逐字节比。没有变化。
 - 缩略图：逐级画面各一张 16 × 12 的缩略图，每块 40 × 40 像素，存 RGB 均值与粗糙度（块内绿色通道相邻像素差的平均值 × 8；均值看不出的颗粒、纸纹、笔触靠它）。均值差最大不超过 4 级、平均不超过 0.6 级（按 RGB 里最差的通道），粗糙度差最大不超过 8、平均不超过 0.6。容差是给不同显卡 / 软件渲染留的：macOS Metal 对 SwiftShader 实测均值最大差 1 级、平均不到 0.28 级，粗糙度最大差 3、平均不到 0.22；只关一道后期时至少有一项远超容差（关颗粒：粗糙度平均 5；关 Kuwahara：粗糙度最大 32；关 bloom：均值最大 24）。离散的 ID / 深度 / 边缘视图（`view-id`、`view-depth`、`view-edge`）不存缩略图：物体边缘差一个像素块差就很大，ID 由下一条的编号像素数管，深度与边缘的结果落在墨线里。
 - ID 图：冻结的每个编号都要在、不能多，像素数与冻结时相差不超过 24 个或 4%（取大的）。本次 12 / 12 个编号对上。
 
@@ -102,9 +102,9 @@
 
 | 项 | 改了什么 | PSNR | 最大单通道差 | 差 > 1 级的像素 | 差 > 5 级的像素 |
 |---|---|---|---|---|---|
-| `neg-exposure` | 调色曝光 1.1 → 1.8 | 19.11 dB | 134 | 99.347% | 96.697% |
-| `neg-fog-dense` | 雾的密度 0.035 → 0.5、从 0 起 | 13.68 dB | 189 | 99.283% | 76.757% |
-| `neg-ink-thick` | 墨线线宽 3 → 14 | 16.65 dB | 219 | 12.386% | 12.203% |
+| `neg-exposure` | 调色曝光 1.1 → 1.8 | 19.11 dB | 134 | 99.348% | 96.698% |
+| `neg-fog-dense` | 雾的密度 0.035 → 0.5、从 0 起 | 13.68 dB | 189 | 99.280% | 76.783% |
+| `neg-ink-thick` | 墨线线宽 3 → 14 | 16.65 dB | 219 | 12.385% | 12.204% |
 
 ## 逐道消融（在 r187 上只关一道后期，再对 r170 金标准的整帧）
 
@@ -112,14 +112,14 @@
 
 | 项 | 关掉了什么 | PSNR | 最大单通道差 | 差 > 1 级的像素 | 差 > 5 级的像素 |
 |---|---|---|---|---|---|
-| `abl-outline` | 关掉墨线 | 19.92 dB | 222 | 6.603% | 6.464% |
-| `abl-fog` | 关掉空气透视雾 | 24.86 dB | 83 | 98.174% | 94.050% |
-| `abl-bloom` | 关掉 bloom | 38.05 dB | 129 | 7.620% | 3.255% |
-| `abl-grade` | 调色换回中性默认（OutputPass 仍在） | 25.01 dB | 125 | 98.985% | 96.559% |
-| `abl-kuwahara` | 关掉 Kuwahara 笔触 | 39.73 dB | 134 | 3.069% | 1.717% |
-| `abl-paper` | 关掉纸纹 | 36.17 dB | 23 | 73.679% | 22.354% |
-| `abl-vignette` | 关掉暗角 | 19.28 dB | 83 | 75.970% | 66.864% |
-| `abl-grain` | 关掉颗粒 | 46.87 dB | 4 | 27.829% | 0.000% |
+| `abl-outline` | 关掉墨线 | 19.92 dB | 222 | 6.605% | 6.466% |
+| `abl-fog` | 关掉空气透视雾 | 24.86 dB | 83 | 98.165% | 94.043% |
+| `abl-bloom` | 关掉 bloom | 38.04 dB | 129 | 7.650% | 3.265% |
+| `abl-grade` | 调色换回中性默认（OutputPass 仍在） | 25.01 dB | 125 | 98.975% | 96.558% |
+| `abl-kuwahara` | 关掉 Kuwahara 笔触 | 39.73 dB | 134 | 3.062% | 1.714% |
+| `abl-paper` | 关掉纸纹 | 36.17 dB | 23 | 73.648% | 22.365% |
+| `abl-vignette` | 关掉暗角 | 19.28 dB | 83 | 75.974% | 66.876% |
+| `abl-grain` | 关掉颗粒 | 46.87 dB | 4 | 27.860% | 0.000% |
 
 ## ID 图消融（在 r187 上只改坏 ID 图的一个分支，再对 r170 金标准的 ID 图）
 

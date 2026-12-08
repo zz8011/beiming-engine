@@ -72,6 +72,7 @@ node tools/compliance/aigc.mjs check films/<名>/out/<run-id>/web.mp4     # 用 
      ```
 
      不知道的字段写「待补」，不要编。
+- **绘制贴图命令出的贴图**（`npm run paint`）：贴图旁边的 `provenance.json` 就是它的来源记录——写着是不是 AI 生成（`aigc.contains`）、隐式标识的文字，以及每个视角的「来源」（工具、工作流里的模型、日期、提示词、参考图、原图 sha256，格式同上面的底板清单）。贴图用进作品时把这份文件一起保存；`aigc.contains` 为 `true` 的，作品照本页加显式与隐式标识。
 - 查看现状：`node tools/compliance/aigc.mjs plates`（逐张列出有没有 C2PA、有没有来源记录）。
 
 ## film.json 怎么写

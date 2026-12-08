@@ -46,7 +46,7 @@
 | `output` | `profile` 必填，宽、高、帧率必须等于档位；`frameCount` 是时长的唯一来源。新作品默认 `web-1080p24`；`beiming-1040p24` 只给《北冥》样片 |
 | `shots` | 半开区间 `[in, out)`，首尾相接，正好覆盖 `[0, frameCount)`；切点要落在本镜各轨道一拍 n 的公倍数帧（`tracks[].step`、`actorClockOrigin`），否则提示 `cut-off-step`。作品必填；模版可以不写（`new-film` 生成作品时补整片一个镜头 `S1`，`check --template` 按同一口径读） |
 | `events` | `frame` 是结果帧（看见或听见的那一帧），必须落在 `shot` 里；`end` 不含；写了 `beat` 就必须与 `frame` 同源（第 b 拍所在帧取 floor）；声音写 `audio`（声音表的 cue id：英文字母、数字和 `. _ : -`，如 `bell.glass`；中文说明写进 `visual` / `desc`）。`sync` 与机器 QA 同口径：不写 = 起音对结果帧的硬门，`lip` 口型类可晚 2 帧，`soft` 缓起类超出只记注意，`none` 不查（铺底、渐入） |
-| `qa` | 机器 QA 段（`tools/qa` 读它，[QA-GATE.md](../../docs/quality/QA-GATE.md)）：`intentional` 是刻意的静帧、黑场、闪白（`{ kind, from, to, reason }`，半开区间、写理由；是设计声明，不是豁免）；`safeArea` / `texts` / `visual` / `sync` / `plates` 按键覆盖档位阈值（键名必须是档位里有的）；`clearColor`；`waivers` 是用户批准的 QA 豁免（`approvedBy`、`quote`、`source` 必填，不能是 agent）。改切点时 `intentional` 与豁免帧段跟着镜头走；`intentional[].shot` 写了就必须落在那一镜里（`qa-intentional-outside-shot`），跨切点的不写 `shot` |
+| `qa` | 机器 QA 段（`tools/qa` 读它，[QA-GATE.md](../../docs/quality/QA-GATE.md)）：`intentional` 是刻意的静帧、黑场、闪白（`{ kind, from, to, reason }`，半开区间、写理由；是设计声明，不是豁免）；`safeArea` / `texts` / `visual` / `sync` / `plates` / `projection` 按键覆盖档位阈值（键名必须是档位里有的）；`clearColor`；`waivers` 是用户批准的 QA 豁免（`approvedBy`、`quote`、`source` 必填，不能是 agent）。改切点时 `intentional` 与豁免帧段跟着镜头走；`intentional[].shot` 写了就必须落在那一镜里（`qa-intentional-outside-shot`），跨切点的不写 `shot` |
 | `timeline` | 节拍三种写法只能用一种：`sections`（按 BPM 分段，`start` 为整数帧）、`beats`（逐拍帧表）、`bars`（小节数组，每小节逐拍帧数）。`drive: "beat"` 时必填（C 路线写 `tempo`） |
 | `tempo` / `cues` | C 路线页面的节拍写法（`routes/c-style/template`）：`tempo` 是 `engine/core/tempo.js` 的段落表 `[{ id, t0, bpm, meter }]`（`t0` 秒，必须落在整帧），`cues` 是画面打点 `{ 名字: [段落, 小节, 拍, 拍内分数] }`。与 `timeline` 只能写一种。校验用页面的同一公式（`createTempo().at`）：每个打点要落在整帧（容差 1e-4 帧，与页面自检相同）、在片长之内，段落存在、拍号不超出小节 |
 | `audio` | `mode`：`script`（声音脚本）、`wav`（现成混音）、`none`、`native`（B 路线）。`targetLUFS` 省略时取档位值。`erb: { "enabled": true }` 打开拟音的 ERB 来源（`engine/audio/erb_foley.py`，缺省关闭）。`telemetry`（布尔，缺省 false）与 `telemetryScale`（1–32，缺省 8）按需开启画面遥测；`dialogue`（布尔，缺省 true）控制 `dialogue.json` 自动构建；`qa`（布尔，缺省 true；或 `{ strictMasking?, preciseWindow? }`）控制前置声音 QA 门禁与细项 |
@@ -86,7 +86,7 @@
 | `audio` | `codec`、`aacProfile`、`sampleRate`、`channels`、`channelLayout`、`loudness { integrated, tolerance, truePeak, measure }`（D07：−14 ±1 LU；广播档 −23 ±0.5；真峰值一律 ≤ −1.0 dBTP） |
 | `container` | `formats`、`faststart` |
 | `safeArea` | `title` / `action` 每边比例：16:9 按 EBU R95（5% / 3.5%），竖屏按平台界面的保守交集 |
-| `texts` / `visual` / `plates` / `sync` / `aigc` | 机器 QA 的判定阈值，键名与含义见 [QA-GATE.md](../../docs/quality/QA-GATE.md)；作品可在 film.json 的 `qa` 段按键覆盖 |
+| `texts` / `visual` / `plates` / `projection` / `sync` / `aigc` | 机器 QA 的判定阈值，键名与含义见 [QA-GATE.md](../../docs/quality/QA-GATE.md)；作品可在 film.json 的 `qa` 段按键覆盖 |
 
 `node engine/production/film.js expect <作品> [--json]`（库：`qaExpectations(film)`；档位叠加作品 `qa` 段用 `effectiveProfile(film)`，与 QA 的 `resolveProfile` 同一规则）给出这部片 QA 要比的全部数：ffprobe 应有的字段值、帧数与时长、切点、事件帧与秒（`needsSound` 与 QA 判断一致）、刻意画面、豁免、响度窗口、安全区、换成本片帧数的阈值（例如文字最短停留 0.8 秒 = 20 帧、静帧 0.5 秒 = 12 帧 @24 fps）、AIGC 标识。改一个镜头的 `out`，这里的帧数、切点、事件、刻意画面随之变化。
 

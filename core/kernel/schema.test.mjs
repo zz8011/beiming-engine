@@ -244,3 +244,69 @@ test('ReDoS timeout fails closed directly and under not', () => {
   assert.equal(negated('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), false);
   assert.equal(negated.errors[0].keyword, 'limit');
 });
+
+test('deterministic lock and contract patterns run linearly without VM timeout overhead', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', () => {
+    throw new Error('deterministic pattern should not enter bounded VM');
+  });
+  const cases = [
+    ['^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$', ['0.1.0', '12.34.56'], ['01.0.0', '1.2', '1.2.3.4']],
+    ['^(blender|three|core|legacy-page|ext\\.[a-z0-9][a-z0-9-]*)$', ['three', 'ext.foo-1'], ['unknown', 'ext.']],
+    ['^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$', ['overlay.title', 'a.b.c-1'], ['single', '.a.b', 'a..b']],
+    ['^asset:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$', ['asset:rtx-card@1'], ['asset:rtx@0', 'rtx@1']],
+    ['^[1-9][0-9]*/[1-9][0-9]*$', ['24/1', '30000/1001'], ['0/1', '24']],
+    ['^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+@[1-9][0-9]*$', ['overlay.title@1'], ['overlay.title@0']],
+  ];
+  for (const [pattern, valid, invalid] of cases) {
+    const validate = compile({ type: 'string', pattern });
+    for (const value of valid) assert.equal(validate(value), true, `${pattern} should accept ${value}`);
+    for (const value of invalid) assert.equal(validate(value), false, `${pattern} should reject ${value}`);
+  }
+  assert.equal(calls.mock.callCount(), 0);
+});
+
+test('unaudited backtracking patterns always execute inside bounded VM sandbox', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', (_context, options) => {
+    assert.equal(options.timeout, 100);
+    return false;
+  });
+  const patterns = [
+    '^a+b{0,1}a+b{0,1}a+b{0,1}a+b{0,1}c$',
+    '^(a+b*){9}c$',
+    `^${'a?'.repeat(26)}a+b$`,
+    `^${'a{1,2}'.repeat(24)}b$`,
+    `^${'a{0,2}'.repeat(15)}c$`,
+    '^(\\t+){9}x$',
+    '^x(\\.a+)+b*a+b*a+b*a+c$',
+    '^a+(\\.b+)*a+c$',
+    '^(a|a){25}b$',
+    '^(a|aa){24}b$',
+  ];
+  for (const pattern of patterns) {
+    calls.mock.resetCalls();
+    const validate = compile({ type: 'string', pattern });
+    assert.equal(validate('a'), false, pattern);
+    assert.ok(calls.mock.callCount() > 0, `pattern bypassed VM sandbox: ${pattern}`);
+  }
+});
+
+test('ReDoS bypass patterns hit 100ms VM timeout and fail closed directly and under negation', () => {
+  const cases = [
+    ['^a+b{0,1}a+b{0,1}a+b{0,1}a+b{0,1}c$', 'a'.repeat(400) + '!', true],
+    [`^${'a?'.repeat(26)}a+b$`, 'a'.repeat(27), false],
+    [`^${'a{1,2}'.repeat(32)}b$`, 'a'.repeat(48) + '!', true],
+    ['^(\\t+){9}x$', '\t'.repeat(45) + '!', false],
+    ['^x(\\.a+)+b*a+b*a+b*a+c$', 'x.a' + 'a'.repeat(400) + '!', false],
+    ['^(a|a){30}b$', 'a'.repeat(30) + '!', true],
+  ];
+  for (const [pattern, input, checkNegated] of cases) {
+    const validate = compile({ type: 'string', pattern });
+    assert.equal(validate(input), false, `direct should fail closed: ${pattern}`);
+    assert.equal(validate.errors[0].keyword, 'limit', `direct should report limit: ${pattern}`);
+    if (checkNegated) {
+      const negated = compile({ not: { type: 'string', pattern } });
+      assert.equal(negated(input), false, `negated should fail closed: ${pattern}`);
+      assert.equal(negated.errors[0].keyword, 'limit', `negated should report limit: ${pattern}`);
+    }
+  }
+});

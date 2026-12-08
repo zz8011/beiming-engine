@@ -45,6 +45,20 @@ export function loadProfiles(root) {
 
 export const policyOf = (e, side) => (typeof e.edgePolicy === 'string' ? e.edgePolicy : e.edgePolicy && e.edgePolicy[side]);
 
+export function validateSource(src) {
+  const p = [];
+  if (!src || typeof src !== 'object' || Array.isArray(src)) p.push('「来源」要是对象');
+  else {
+    for (const k of SOURCE_KEYS) if (!(k in src)) p.push(`「来源」缺字段「${k}」（不知道就写「待补」）`);
+    for (const [k, v] of Object.entries(src)) {
+      if (k === '人工修改') { if (!(typeof v === 'string' || (Array.isArray(v) && v.every(x => typeof x === 'string')))) p.push('「来源」的「人工修改」要是字符串数组（或「待补」）'); }
+      else if (typeof v !== 'string' || !v.trim()) p.push(`「来源」的「${k}」要是非空字符串（不知道就写「待补」）`);
+    }
+    if (typeof src['原图sha256'] === 'string' && !/^待补/.test(src['原图sha256']) && !/^[0-9a-f]{64}$/.test(src['原图sha256'])) p.push('「来源」的「原图sha256」要是 64 位小写十六进制，或「待补」');
+  }
+  return p;
+}
+
 export function validateEntry(e) {
   const p = [], w = [];
   if (!e || typeof e !== 'object') return { errors: ['不是对象'], warnings: w };
@@ -64,17 +78,7 @@ export function validateEntry(e) {
   if (e.aigc !== undefined && typeof e.aigc !== 'boolean') p.push('aigc 要是 true / false（是否 AI 生成，决定 D11）');
   const src = e['来源'];
   if (e.aigc === true && src === undefined) p.push('AI 生成的底板（aigc: true）要写「来源」对象（docs/rights/aigc.md「来源链」）：不知道的字段写「待补」，不要编');
-  if (src !== undefined) {
-    if (!src || typeof src !== 'object' || Array.isArray(src)) p.push('「来源」要是对象');
-    else {
-      for (const k of SOURCE_KEYS) if (!(k in src)) p.push(`「来源」缺字段「${k}」（不知道就写「待补」）`);
-      for (const [k, v] of Object.entries(src)) {
-        if (k === '人工修改') { if (!(typeof v === 'string' || (Array.isArray(v) && v.every(x => typeof x === 'string')))) p.push('「来源」的「人工修改」要是字符串数组（或「待补」）'); }
-        else if (typeof v !== 'string' || !v.trim()) p.push(`「来源」的「${k}」要是非空字符串（不知道就写「待补」）`);
-      }
-      if (typeof src['原图sha256'] === 'string' && !/^待补/.test(src['原图sha256']) && !/^[0-9a-f]{64}$/.test(src['原图sha256'])) p.push('「来源」的「原图sha256」要是 64 位小写十六进制，或「待补」');
-    }
-  }
+  if (src !== undefined) p.push(...validateSource(src));
   const sizeOk = Array.isArray(e.size) && e.size.length === 2 && e.size.every(v => Number.isInteger(v) && v > 0);
   if (e.sourceSize !== undefined && !(Array.isArray(e.sourceSize) && e.sourceSize.length === 2 && e.sourceSize.every(v => Number.isInteger(v) && v > 0))) p.push(`sourceSize 要是原图的 [宽, 高] 正整数，现在是 ${JSON.stringify(e.sourceSize)}`);
   if (e.upscale !== undefined && e.upscale !== null) {

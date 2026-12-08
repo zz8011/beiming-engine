@@ -108,6 +108,27 @@ test('PBT：随机帧段与异构速度多节点 pull-lease 抢单，汇总帧�
   }
 });
 
+test('回归：出完片后调度多留两个轮询周期再返回，空等着的独立节点看得到 done 正常收工', async (t) => {
+  const dir = mkTmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 4000, maxAttempts: 2 });
+  t.after(() => server.close().catch(() => {}));
+  // idleExitMs 0 = 只等协调器完成；慢节点干唯一一片，另一个节点全程空等轮询
+  const mk = (workerId, delayMs) => runPullLeaseWorker({ baseUrl: server.url, authToken: server.authToken, workerId, leaseMs: 4000, pollMs: 100, idleExitMs: 0, executor: fakeExecutor({ delayMs }) });
+  const busy = mk('node-busy', 300);
+  await new Promise((r) => setTimeout(r, 100));
+  const idle = mk('node-idle', 0);
+  let doneAt = 0;
+  const results = await schedulePullLeaseShards({ server, shards: [[0, 6]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: 4000, retries: 1, pollMs: 100, farmTimeoutMs: 15_000, onShardDone: () => { doneAt = performance.now(); } });
+  const lingered = performance.now() - doneAt;
+  await server.close();
+  assert.ok(results.every((r) => r.ok));
+  assert.ok(lingered >= 190, `最后一片完成后只留了 ${lingered.toFixed(0)}ms，不足两个轮询周期（200ms）`);
+  const [b, i] = await Promise.all([busy, idle]);
+  assert.equal(b.completed + i.completed, 1);
+  assert.equal(b.lastError ?? i.lastError, null);
+});
+
 test('pull-lease 心跳续租：渲染耗时超过 leaseMs 时心跳自动延寿，一次完成不重派', async (t) => {
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -503,12 +524,13 @@ test('P2 回归（受管 worker 空转）：本机受管 worker 启动参数固�
 });
 
 test('P2 回归（墙钟预算）：maxWallMs 预算定时器不可被心跳续期重置，触顶上报 timeout.budget 且零残留 timer', async (t) => {
+  // 租约 600 ms、预算 900 ms：机器一卡几百毫秒时，租约不会抢在预算定时器前过期
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 120, maxAttempts: 1 });
+  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 600, maxAttempts: 1 });
   t.after(() => server.close());
   const enq = await server.queue.enqueue({
-    idempotencyKey: 'wall-budget-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 220, maxAttempts: 1,
+    idempotencyKey: 'wall-budget-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 900, maxAttempts: 1,
     payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
   });
   let heartbeats = 0, aborted = false, sentinelExpired = false;
@@ -516,7 +538,7 @@ test('P2 回归（墙钟预算）：maxWallMs 预算定时器不可被心跳续�
   const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
   const sum = await runPullLeaseWorker({
     baseUrl: server.url, authToken: server.authToken, workerId: 'node-budget',
-    leaseMs: 120, heartbeatMs: 30, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
+    leaseMs: 600, heartbeatMs: 30, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
     onEvent: (ev) => {
       if (ev.type === 'heartbeat') heartbeats++;
       if (ev.type === 'failed') failedCodes.push(ev.code);

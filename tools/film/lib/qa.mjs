@@ -8,10 +8,11 @@
 //   film.effective.json（tools/film/lib/effective.mjs），一致时给作品目录的 film.json；页面型作品另把视口 --size 明确交给 QA。
 //   --events：film.json 没写 events、页面导出了 window.EV 时（C 路线），把运行目录里的 events.json 交给声画同步组——
 //   QA 原本到作品目录找它，但编排器把这份导出写进了运行目录（附录 C4：产物只写进运行目录）。
-//   report 跑全部检查组（交付规格、画面异常、文字、底板、声画同步，再加已知问题台账），写 qa/report.json、report.md、contact.jpg；
+//   report 跑全部检查组（交付规格、画面异常、文字、底板、声画同步，运行目录里有几何记录时再加道具几何两组，最后是已知问题台账），写 qa/report.json、report.md、contact.jpg；
 //   B 路线没有页面，文字与底板组由 QA 自己跳过并写明原因。
 //   stdout 是 C2 信封：result 是 C8 报告本身，result.technicalAcceptance 是 QA 给的技术验收结论。
-//   退出码：0 → passed；4 → failed（硬门不过，整个出片失败）；2 → 参数不匹配（编排器与 QA 版本不一致，按 not-run 并告警）；
+//   退出码：0 → passed；4 → failed（硬门不过，整个出片失败）；2 → 参数不匹配（编排器与 QA 版本不一致，按 not-run 并告警），
+//          但错误码是 usage.bad-geometry 时是运行目录里的几何记录本身有错，按 failed（旧的技术验收要随之失效）；
 //          3 → 缺环境（退出码 3）；124 → 超时；其余 → 运行失败。
 // run.json 的 technicalAcceptance.evidence 写相对运行目录的 qa/report.json（作品描述包的运行记录校验器按运行目录解析）；
 // 仓库相对路径另记在 technicalAcceptance.report。
@@ -70,6 +71,7 @@ export async function runQa({ master, film, filmFile = null, profile, runDir, ex
   }
   const out = parseOut(res.stdout);
   const err = out?.error ? `${out.error.message}${out.error.hint ? `（${out.error.hint}）` : ''}` : lastLine(res.stderr);
+  if (res.code === 2 && out?.error?.code === 'usage.bad-geometry') return { status: 'failed', reason: 'qa-geometry-invalid', message: `QA 不通过：${err}`, failed: [], exitCode: 2 };
   if (res.code === 2) return { status: 'not-run', reason: 'qa-usage-mismatch', message: `QA 不接受编排器给的参数（退出码 2）：${err}`, exitCode: 2 };
   if (res.code === 3) {
     throw new FilmError(EXIT.ENV, 'qa-env', `机器 QA 门缺环境（退出码 3）：${err}`, `按提示补齐后补跑：npm run film -- qa ${film.relDir}；体检：npm run env:doctor`);

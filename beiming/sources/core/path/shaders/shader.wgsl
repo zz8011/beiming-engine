@@ -51,6 +51,7 @@ const CLOSURE_BSDF_TRANSLUCENT: u32 = 8u;                // 半透漫射（bsdf_
 const CLOSURE_BSSRDF_BURLEY: u32 = 9u;                   // Christensen-Burley 圆盘次表面散射
 const CLOSURE_BSSRDF_RANDOM_WALK: u32 = 10u;             // Random Walk 次表面散射（Van de Hulst 映射）
 const CLOSURE_BSSRDF_RANDOM_WALK_SKIN: u32 = 11u;        // Random Walk Skin 次表面散射（偶极子半径 + 50% 漫射入口）
+@if(toon_closure) const CLOSURE_BSDF_TOON: u32 = 12u;    // 卡通外观脸接间接光的那一个闭包（toon_camera_face）：采样同漫反射，求值为 0
 
 // 菲涅耳种类，数值照 Cycles 的 MicrofacetFresnel。F82_TINT、GENERALIZED_SCHLICK 已落地，其余已定义。
 // （CONDUCTOR 要一个复数折射率，Closure 里还没有放它的字段：种类号先占着，用到时加两个字段。）
@@ -554,6 +555,26 @@ fn closure_store(sd: ptr<function, ShadingPoint>, n: u32, c: Closure) {
     }
 }
 
+// 北冥：关焦散（编译开关 caustics_reflective_off、caustics_refractive_off；照 Cycles kernel/svm/closure.h 的 __CAUSTICS_TRICKS__）。
+// 打到这一点的射线上一次散射是漫反射时为真：Cycles 的 integrate_surface（kernel/integrator/shade_surface.h:774-789）把原始的
+// path.visibility 交给着色，带 PATH_RAY_VISIBILITY_DIFFUSE 就算，漫透射（Translucent）之后也算（path_state_ray_visibility 去掉透射
+// 过来的漫反射位只用于求交）；穿过透明面不改可见类；相机射线、介质散射之后不算。只在积分主循环里求表面闭包时用（阴影一路
+// shader_eval_shadow_cycles 照 Cycles 的阴影可见类不滤，不调它）。
+@if(caustics_reflective_off || caustics_refractive_off) fn caustics_diffuse_ray() -> bool {
+    return (state.visibility & PATH_RAY_VISIBILITY_DIFFUSE) != 0u;
+}
+
+// 北冥：原理化 BSDF 薄壁玻璃的菲涅耳带上关焦散（Cycles bsdf_thin_glass_setup 把 reflective_caustics、refractive_caustics 传给
+// bsdf_thin_glass_fresnel）。两样都开着时等于 bsdf_thin_glass_fresnel
+@if(caustics_reflective_off || caustics_refractive_off) fn caustics_thin_glass_fresnel(reflection_tint: vec3<f32>, transmission_tint: vec3<f32>, ior: f32, cos_theta_i: f32) -> FresnelRT {
+    let off = caustics_diffuse_ray();
+    var reflective = true;
+    var refractive = true;
+    @if(caustics_reflective_off) { reflective = !off; }
+    @if(caustics_refractive_off) { refractive = !off; }
+    return bsdf_thin_glass_fresnel_caustics(reflective, refractive, reflection_tint, transmission_tint, ior, cos_theta_i);
+}
+
 fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) {
     (*sd).emission = inputs.emission;
     (*sd).num_closure = 0u;
@@ -596,6 +617,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
             c = Closure();
             c.weight = vec3<f32>(1.0);
             c.sample_weight = closure_sample_weight(c.weight);
+            // 关焦散（Cycles kernel/svm/closure.h:780-826）：两样都关时不建；只关一样时关掉的那一边染色写 0
+            @if(caustics_reflective_off && caustics_refractive_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
             if (c.sample_weight > 0.0) {
                 c.kind = CLOSURE_BSDF_MICROFACET_GGX_GLASS;
                 c.N = valid_reflection_N;
@@ -607,6 +630,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
                 c.exponent = -ior;
                 c.reflection_tint = col;
                 c.transmission_tint = col;
+                @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.reflection_tint = vec3<f32>(0.0); }
+                @if(caustics_refractive_off) if (caustics_diffuse_ray()) { c.transmission_tint = vec3<f32>(0.0); }
                 let gs = bsdf_microfacet_setup_fresnel_generalized_schlick_glass(valid_reflection_N, wi, alpha, c.ior, vec3<f32>(F0_from_ior(ior)), c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, preserve);
                 c.f0 = gs.f0;
                 c.sample_weight *= average(bsdf_microfacet_estimate_albedo_generalized_schlick(valid_reflection_N, wi, alpha, c.ior, c.f0, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, true, true));
@@ -629,6 +654,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
             c = Closure();
             c.weight = max(inputs.base_color, vec3<f32>(0.0));
             c.sample_weight = closure_sample_weight(c.weight);
+            // 关折射焦散时不建（Cycles kernel/svm/closure.h:738-749）
+            @if(caustics_refractive_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
             if (c.sample_weight > 0.0) {
                 c.kind = CLOSURE_BSDF_MICROFACET_GGX_REFRACTION;
                 c.N = valid_reflection_N;
@@ -706,6 +733,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
         c = Closure();
         c.weight = inputs.metallic * weight;
         c.sample_weight = closure_sample_weight(c.weight);
+        // 关反射焦散时金属这一层不建，下面照旧按金属度衰减（Cycles kernel/svm/closure.h:322-353）
+        @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
         if (c.sample_weight > 0.0) {
             c.kind = CLOSURE_BSDF_MICROFACET_GGX;
             c.N = valid_reflection_N;
@@ -746,7 +775,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
         let clamped_base_color = clamp(inputs.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
         let ior = max(inputs.ior, 1e-5);
         if ((inputs.flags & MATERIAL_FLAG_THIN_WALLED) != 0u) {
-            let fr = bsdf_thin_glass_fresnel(inputs.specular_tint, clamped_base_color, ior, dot(valid_reflection_N, wi));
+            @if(!caustics_reflective_off && !caustics_refractive_off) let fr = bsdf_thin_glass_fresnel(inputs.specular_tint, clamped_base_color, ior, dot(valid_reflection_N, wi));
+            @if(caustics_reflective_off || caustics_refractive_off) let fr = caustics_thin_glass_fresnel(inputs.specular_tint, clamped_base_color, ior, dot(valid_reflection_N, wi));
             if (!all(fr.reflectance == vec3<f32>(0.0))) {
                 c = Closure();
                 c.weight = fr.reflectance * inputs.transmission_weight * weight;
@@ -800,6 +830,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
             c = Closure();
             c.weight = inputs.transmission_weight * weight;
             c.sample_weight = closure_sample_weight(c.weight);
+            // 关焦散（Cycles kernel/svm/closure.h:363-418，generalized_schlick_setup）：两样都关时不建；只关一样时关掉的那一边染色写 0
+            @if(caustics_reflective_off && caustics_refractive_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
             if (c.sample_weight > 0.0) {
                 let backfacing = ((*sd).flag & SD_BACKFACING) != 0u;
                 c.kind = CLOSURE_BSDF_MICROFACET_GGX_GLASS;
@@ -812,6 +844,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
                 c.exponent = -ior;
                 c.reflection_tint = vec3<f32>(1.0);
                 c.transmission_tint = sqrt(clamped_base_color);
+                @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.reflection_tint = vec3<f32>(0.0); }
+                @if(caustics_refractive_off) if (caustics_diffuse_ray()) { c.transmission_tint = vec3<f32>(0.0); }
                 let g = bsdf_microfacet_setup_fresnel_generalized_schlick_glass(valid_reflection_N, wi, alpha, c.ior, vec3<f32>(F0_from_ior(ior)) * inputs.specular_tint, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, preserve);
                 c.f0 = g.f0;
                 c.sample_weight *= average(bsdf_microfacet_estimate_albedo_generalized_schlick(valid_reflection_N, wi, alpha, c.ior, c.f0, c.f90_or_b, c.exponent, c.reflection_tint, c.transmission_tint, true, true));
@@ -832,6 +866,8 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
         c = Closure();
         c.weight = weight;
         c.sample_weight = closure_sample_weight(c.weight);
+        // 关反射焦散时这一层不建，下面的漫反射也不按它的反照率衰减（Cycles kernel/svm/closure.h:439-472）
+        @if(caustics_reflective_off) if (caustics_diffuse_ray()) { c.sample_weight = 0.0; }
         if (c.sample_weight > 0.0) {
             c.kind = CLOSURE_BSDF_MICROFACET_GGX;
             c.N = valid_reflection_N;
@@ -925,6 +961,70 @@ fn shader_setup_closures(sd: ptr<function, ShadingPoint>, inputs: ShaderInputs) 
     (*sd).num_closure = n;
 }
 
+// 北冥：卡通闭包（场景包的 closure: "toon"，场景包契约 5.14）的外观脸。材质记录是代理脸：底色是代理反照率、高光等级 0，
+// shader_setup_closures 照原理化 BSDF 给它建一个朗伯漫反射闭包（第 0 格）；漫反射、经过漫反射之后的射线与阴影射线看到的
+// 都是它，写实的物体照常从它那里得到投影、溢色与遮蔽。相机射线与路上没有漫反射的射线（不超过 3 次弹射；光泽、透射与介质里的散射不算）看到的是外观脸：
+// 颜色照 engine/shade/toon.js 的三档分档与背光侧边缘光逐样本算，主光的方向与阴影（真投一条阴影射线，写实与卡通的物体都挡）由
+// 卡通参数表里登记的那盏灯给，只取方向与可见性、不取灯的亮度（toon.js 的颜色按参数绝对给定），算出来的颜色加进这一点的自发光，
+// 不做直接光。toon.js 里按 fwidth 加宽羽化的那一项这里没有：逐样本分档再在像素里平均就是抗锯齿。indirect_gain 大于 0 时
+// 第 0 格换成 CLOSURE_BSDF_TOON（权重是代理反照率乘它），接在别处散射过来的光（积分主循环的 toon_gather）；否则没有闭包，
+// 路径到这里结束。返回这一点是不是外观脸。`N`：闭包用的法线（材质输入值的 N）。
+@if(toon_closure) fn toon_camera_face(sd: ptr<function, ShadingPoint>, flags: u32, N: vec3<f32>) -> bool {
+    if (((flags & MATERIAL_FLAG_CLASS_MASK) >> MATERIAL_FLAG_CLASS_SHIFT) != MATERIAL_CLASS_TOON) { return false; }
+    // （过程几何没有三角形属性：卡通材质只从场景包来，场景包里没有过程几何，这一句只防读出界）
+    if (state.diffuse_bounce != 0u || state.bounce > 3u || (has(F_PROC) && ((*sd).prim & PROC_BIT) != 0u)) { return false; }
+    let t = toon_material_at(bitcast<u32>(tri_attr((*sd).prim).uv.w));
+    // 主光的方向（指向灯）与它照不照得到这一点；没有主光时照 toon.js 取固定的方向、不投影
+    var L = normalize(vec3<f32>(0.3, 0.8, 0.5));
+    var att = 1.0;
+    if (t.more.w != TOON_NO_KEY) {
+        let li = light_at(t.more.w);
+        let sun = t.more.w < P.counts2.x;
+        L = select(safe_normalize_fallback(li.pos.xyz - (*sd).P, L), -li.dir.xyz, sun);
+        att = 0.0;
+        // 矩形面光只朝 dir 那一侧发光；灯光链接不照这个物体时也算照不到
+        if ((sun || u32(li.pos.w) != 3u || dot(li.dir.xyz, (*sd).P - li.pos.xyz) > 0.0) && light_linked(li, light_receiver_set((*sd).object))) {
+            let tri = shadow_tri((*sd).object, (*sd).prim, (*sd).inst, (*sd).u, (*sd).v);
+            let sr = shadow_ray(tri, (*sd).P, (*sd).N, (*sd).Ng, L, li.pos.xyz, sun);
+            // （rd 只给上游有界介质的阴影取随机数，场景包里没有那种介质：卡通的阴影不取随机数）
+            @if(!n2_vol_homo) let vis = shadow_ray_vis(tri, sr, li.ext.w >= 0.5, 0u);
+            @if(n2_vol_homo) var vis = vec3<f32>(0.0);
+            @if(n2_vol_homo) if (has(F_VOL_HOMO)) {
+                vis = shadow_ray_vis_vol(tri, sr, li.ext.w >= 0.5, 0u, shadow_volume_stack_for_surface((*sd).object, (*sd).prim, (*sd).inst, (*sd).flag, (*sd).Ng, sr.D));
+            } else {
+                vis = shadow_ray_vis(tri, sr, li.ext.w >= 0.5, 0u);
+            }
+            // （透过率照写实的直接光取：移植闭包的变体经 tr3_cycles，透明面、薄壁挡着时的部分透过不丢）
+            @if(!n2_closures) let tr = tr3(vis);
+            @if(n2_closures) let tr = tr3_cycles(vis);
+            att = select(0.0, dot(tr, vec3<f32>(1.0 / 3.0)), any(vis > vec3<f32>(0.0)));
+        }
+    }
+    // 三档：半兰伯特 hl 定亮面与一档暗面（投影把 hl 压低 shadowDepth，并按 castShade 压进暗面），原始 hl 定一档与二档暗面
+    let hl = 0.5 * dot(N, L) + 0.5;
+    let hl_s = hl * mix(1.0 - t.shape.x, 1.0, att);
+    let m1 = max(clamp((t.lit.w - hl_s) / t.shade1.w + 0.5, 0.0, 1.0), t.shape.y * (1.0 - att));
+    let m2 = clamp((t.shade2.w - hl) / t.rim.w + 0.5, 0.0, 1.0);
+    var col = mix(t.lit.rgb, mix(t.shade1.rgb, t.shade2.rgb, m2), m1);
+    // 背光侧的边缘光（toon.js 的 Ap）：视线越斜越亮，阈值随主光的半兰伯特抬高，受光的一侧要更斜才亮
+    let ndv = clamp(dot(N, (*sd).wi), 0.0, 1.0);
+    let rp = pow(1.0 - ndv, exp2(3.0 * (1.0 - t.shape.w)));
+    let t_ap = bitcast<f32>(t.more.x) + bitcast<f32>(t.more.y) * clamp(hl, 0.0, 1.0);
+    let ap = smoothstep(t_ap - 0.012, t_ap + 0.012, rp) * t.shape.z;
+    let lum = luminance(t.lit.rgb);
+    col = mix(col, t.rim.rgb * mix(1.0, clamp(lum / max(lum, 1e-4), 0.0, 1.4), 0.35), clamp(ap, 0.0, 1.0));
+    (*sd).emission += col;
+    var c = (*sd).closure[0];
+    c.kind = CLOSURE_BSDF_TOON;
+    c.weight *= bitcast<f32>(t.more.z);
+    c.sample_weight = closure_sample_weight(c.weight);
+    c.alpha_x = 1.0;
+    c.alpha_y = 1.0;
+    closure_store(sd, 0u, c);
+    (*sd).num_closure = select(0u, 1u, (*sd).num_closure > 0u && c.sample_weight > 0.0);
+    return true;
+}
+
 // 北冥：多闭包组合图（closure: "graph"）分发器与代码拼接点（仅在 n2_closures 变体编入；闭包追加辅助函数按需由宿主拼入）。
 @if(n2_closures) {
     // @closure-graph-functions-begin
@@ -954,6 +1054,24 @@ fn shader_eval_shadow(h: Hit, d: vec3<f32>, t: f32) -> vec3<f32> {
     return g.share * g.tint;
 }
 
+// 北冥：下面薄壁玻璃阴影用的 shader_eval_inputs，除了标记名逐字相同（pack.rs 的测试 `node_graphs_inline_once_and_thin_glass_graphs_also_into_shadows` 守着）。
+// 标记之间拼的分发（gpu.rs `Kernel::new`）只含同时带薄壁与 Cycles 透射标志的材质的节点图：只有它们走得到这里（光滑与否求值之后才判）。阴影求值在内核里内联十来处，
+// 整张分发跟着复制十来份，驱动编译的时间与内存跟着翻几倍（二十张节点图的场景，Windows 上编到十几 GB 还没编完）。
+@if(n2_closures) fn shader_eval_inputs_thin(sd: ptr<function, ShadingPoint>, o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> ShaderInputs {
+    let r = surface(o, d, h, width);
+    (*sd).legacy.surface = r.surface;
+    // @thin-shadow-graph-dispatch-begin
+    // @thin-shadow-graph-dispatch-end
+    // 图案节点（F_PATTERN 的内核）：贴图与材质函数之后、闭包之前，照材质记录的 pattern_first、pattern_count 依次求值
+    if (has(F_PATTERN) && !is_proc(h)) {
+        var a = tri_attr(h.tri);
+        if (has(F_INST) && h.inst != NO_INST) { a = inst_attr(instance_at(h.inst), a); }
+        let m = material_at(bitcast<u32>(a.uv.w));
+        if (m.pattern_count > 0u) { return shader_eval_pattern(sd, r.inputs, m.pattern_first, m.pattern_count); }
+    }
+    return r.inputs;
+}
+
 // 北冥：统一 Cycles 透明与光滑薄壁玻璃阴影求值入口（仅在 n2_closures 变体编入，复用单份着色点与几何法线，零二次光线）。
 @if(n2_closures) fn shader_eval_shadow_cycles(h: Hit, o: vec3<f32>, d: vec3<f32>, out_ng: ptr<function, vec3<f32>>) -> vec3<f32> {
     if (is_proc(h)) { return vec3<f32>(0.0); }
@@ -977,7 +1095,7 @@ fn shader_eval_shadow(h: Hit, d: vec3<f32>, t: f32) -> vec3<f32> {
         }
         return vec3<f32>(0.0);
     }
-    let inp = shader_eval_inputs(&sd_s, o, d, h, 0.0);
+    let inp = shader_eval_inputs_thin(&sd_s, o, d, h, 0.0);
     if (inp.coat_weight > 0.0 || inp.diffuse_roughness > 0.0 || inp.alpha < 1.0) { return vec3<f32>(0.0); }
     if (!(inp.transmission_weight > 1e-5)) { return vec3<f32>(0.0); }
     let base_w = select(1.0, 1.0 - inp.metallic, inp.metallic > 1e-5);

@@ -47,6 +47,14 @@ function fixture(n = frameCount) {
   writeJson(join(film, 'film.json'), { schemaVersion: 2, id: 'demo', route: 'a', title: '零重渲夹具',
     output: { ...spec, frameCount: n, profile: 't-360p24' }, shots: [{ id: 'S1', in: 0, out: n }],
     events: [{ id: 'tone', frame: 12, audio: 'tone' }], aigc: { contains: false } });
+  // 四项全过的投射质检记录：每组都执行，只有几何两组记未执行
+  writeJson(join(work, 'projection.json'), { version: 1,
+    gate: { decision: 'accept', outlierViews: [], views: [
+      { view: 0, decision: 'accept', observed: 2304, carved: 0, masked: 0, dropShare: 0, badParts: [] },
+      { view: 1, decision: 'accept', observed: 2304, carved: 0, masked: 0, dropShare: 0, badParts: [] }] },
+    critic: { score: 99, verdict: 'pass', parts: {}, metrics: { coverage: 1, seamContrast: 1.1, seamEdges: 48 }, actions: [] },
+    validation: { support: 0.917729, mae: 1.756392, lowBandMae: 1.8, highBandMae: 0.148796, highBandCorrelation: 0.997525,
+      parts: [{ part: 0, samples: 408, support: 0.973747, mae: 0.585937 }, { part: 1, samples: 384, support: 0.864865, mae: 3 }] } });
   fs.writeFileSync(join(film, 'index.html'), `<script>window.DUR=${n / fps};window.TEXTS=()=>[];window.render=()=>{};window.READY=true</script>`);
   const calls = join(repo, 'calls'), hook = join(repo, 'count.mjs');
   fs.writeFileSync(hook, `export ${resolve.toString()}`);
@@ -106,17 +114,18 @@ async function pageRecords(fix, bad = false) {
   return records;
 }
 
-function assert38(r) {
+function assert42(r) {
   const report = r.env.result;
-  assert.deepEqual(report.skipped, []);
-  assert.deepEqual(report.checks.map(c => c.id).sort(), Object.keys(CHECKS).sort());
-  assert.equal(report.checks.length, 38);
+  // 夹具没有几何记录：layer-a、sweep 两组记为未执行，其余各组全部执行
+  assert.deepEqual(report.skipped, ['layer-a', 'sweep'].map(group => ({ group, reason: '作品没有几何记录 work/geometry.json' })));
+  assert.deepEqual(report.checks.map(c => c.id).sort(), Object.keys(CHECKS).filter(id => !['layer-a', 'sweep'].includes(CHECKS[id].group)).sort());
+  assert.equal(report.checks.length, 42);
   assert.deepEqual(report.checks.filter(c => c.evidence?.notRun || c.findings?.some(f => f.key === 'not-run')).map(c => c.id), []);
   assert.equal(check(r.env, 'sync.events').evidence.events[0].id, 'tone');
   assert.deepEqual(r.calls, noCalls);
 }
 
-test('V11：自动发现三份记录；38 项全部执行；显式覆盖不会吞掉越界、短字、缺字、低对比与过低贴图密度', { skip }, async () => {
+test('V11：自动发现四份记录；42 项全部执行（没有几何记录的两组记未执行）；显式覆盖不会吞掉越界、短字、缺字、低对比与过低贴图密度', { skip }, async () => {
   const fx = fixture();
   clip(fx.mp4, { size: `${width}x${height}`, rate: fps, dur: frameCount/fps, audio: "aevalsrc='0.125*sin(2*PI*440*t)*gte(t,0.5)':s=48000:d=2" });
   const telemetry = await visualRecord(fx.mp4);
@@ -126,7 +135,7 @@ test('V11：自动发现三份记录；38 项全部执行；显式覆盖不会�
   for (const key of ['texts', 'plates']) writeJson(join(fx.work, key + '.json'), good[key]);
   const reportArgs = ['report', fx.mp4, '--no-sheet'];
   const auto = fx.invoke(reportArgs);
-  code(auto, 0); assert38(auto);
+  code(auto, 0); assert42(auto);
   assert.equal(check(auto.env, 'texts.contrast').evidence.rows[0].ratio, 12);
   assert.equal(check(auto.env, 'texts.glyphs').status, 'pass');
   assert.ok(check(auto.env, 'plates.density').evidence.rows[0].texelPerPx > 1);
@@ -136,7 +145,7 @@ test('V11：自动发现三份记录；38 项全部执行；显式覆盖不会�
   manifest.events[0].frame -= 3;
   writeJson(join(fx.film, 'film.json'), manifest);
   const late = fx.invoke(reportArgs);
-  code(late, 4); assert38(late);
+  code(late, 4); assert42(late);
   assert.deepEqual(late.env.result.summary.hardFailures, ['sync.events']);
   manifest.events[0].frame += 3;
   writeJson(join(fx.film, 'film.json'), manifest);
@@ -146,7 +155,7 @@ test('V11：自动发现三份记录；38 项全部执行；显式覆盖不会�
   const telemetryFile = join(fx.work, 'telemetry.json');
   fs.renameSync(telemetryFile, join(fx.repo, 'other-telemetry.json')); fs.writeFileSync(telemetryFile, '{');
   const explicit = fx.invoke([...reportArgs, '--texts', texts, '--plates', plates, '--telemetry', join(fx.repo, 'other-telemetry.json')]);
-  code(explicit, 4); assert38(explicit);
+  code(explicit, 4); assert42(explicit);
   assert.deepEqual(explicit.env.result.summary.hardFailures.sort(), ['texts.inframe', 'texts.safe-area', 'texts.duration', 'texts.contrast', 'texts.glyphs', 'plates.density'].sort());
   assert.deepEqual(check(explicit.env, 'texts.inframe').findings[0].frames, [16, 19]);
   assert.equal(check(explicit.env, 'texts.contrast').evidence.rows[0].ratio, 1.2);
@@ -322,7 +331,7 @@ for (const samples of [1, 2]) test(`V11：真实 video CLI 编码并采集（${s
   const silent = join(fx.run, 'silent.mp4'); fs.renameSync(fx.mp4, silent);
   ffmpeg(['-i', silent, '-f', 'lavfi', '-i', "aevalsrc='0.33*sin(2*PI*440*t)*gte(t,0.5)':s=48000:d=1", '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-movflags', '+faststart', fx.mp4]);
   const report = fx.invoke(['report', fx.mp4, '--no-sheet']);
-  code(report, 4); assert38(report);
+  code(report, 4); assert42(report);
   assert.equal(check(report.env, 'texts.glyphs').status, 'pass');
   const contrast = check(report.env, 'texts.contrast').evidence.rows[0];
   assert.equal(contrast.id, 'digit'); assert.ok(contrast.ratio > 4.5, JSON.stringify(contrast));

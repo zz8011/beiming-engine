@@ -44,6 +44,15 @@
 //   compact_attrs         北冥：场景没有贴图、材质函数、不透明粒子（`FEAT & (F_TEX | F_FUNC | F_PEMIT) == 0`，gpu.rs `compact_attrs`），
 //                         也没有拼进内核的体积函数、几何函数（gpu.rs `Kernel::compact_attrs`）：三角形属性用紧凑的存法
 //                         （records.wgsl `TriAttrCompact`），内核经 `tri_attr` 读
+//   toon_closure          北冥：场景有卡通材质（`FEAT & F_TOON != 0`，场景包的 closure: "toon"）：卡通参数表的读法、外观脸
+//                         （shader.wgsl `toon_camera_face`）与 CLOSURE_BSDF_TOON；别的场景源码逐字不变
+//   caustics_reflective_off, caustics_refractive_off
+//                         北冥：这次渲染照 Cycles 关反射焦散、关折射焦散（gpu.rs `KernelVariant` 的同名两项，`Params.n2.caustics_off`
+//                         的两位）：射线上一次散射是漫反射时，光泽反射一类、折射一类的闭包不建（shader.wgsl `caustics_diffuse_ray`）。
+//                         两样都开着（缺省）时源码逐字不变
+//   adaptive_sampling     北冥：这次渲染开了自适应采样（gpu.rs `KernelVariant::adaptive_sampling`，照 Cycles）：全局参数多一块
+//                         `adaptive`，film 每个像素多两格，颜色样本先看收敛标记，另有三个入口 adaptive_check、adaptive_filter_x、
+//                         adaptive_filter_y（film.wgsl）；没开时内核里一样都没有
 // The numbers a variant is compiled for are WESL constants (`import constants::`, gpu.rs `KernelVariant::constants`): the
 // uniform tables' lengths, the loop guard's limit.
 //
@@ -137,7 +146,7 @@ const F_VCOLOR: u32 = 4194304u; // vertex colours (`vcolor`)
 const F_GRID: u32 = 33554432u; // density grids (`vgrid`)
 const F_LISTS: u32 = 134217728u; // light tiles (`lt_list_start`): a scene whose shadow-casting local lights are resampled
 const F_PATTERN: u32 = 536870912u; // 北冥：有材质带图案节点（Material.pattern_count 不为 0）：材质求值走图案节点的解释器（shader_eval_pattern）
-const F_MANY_LOCAL: u32 = 67108864u; // 北冥：本地灯多于 RIS_EXACT 盏：direct_light 均匀抽一盏本地灯
+const F_MANY_LOCAL: u32 = 67108864u; // 北冥：本地灯多于 RIS_EXACT 盏：direct_light 挑一盏本地灯（功率不全相同时按功率，见 lamp_pick_on）
 const F_RECT_CAMERA: u32 = 1073741824u; // 北冥：有对相机可见的矩形纯光（灯记录不带 SHADER_EXCLUDE_CAMERA）：相机射线逐盏看本地灯（bm_rect_camera）
 const F_ANISOTROPIC: u32 = 2147483648u; // 北冥：有材质可能各向异性（flags 带 MATERIAL_FLAG_ANISOTROPIC）：材质求值读各向异性与切线，闭包走各向异性的 GGX
 const F_SPECULAR_TINT: u32 = 268435456u; // 北冥：有材质的边缘色（Material.specular_tint）不是白：材质求值从材质记录读它
@@ -198,8 +207,19 @@ struct KernelN2Ext {
     has_object_volumes: u32,
     has_transparent_shadow: u32,
     cam_near_bits: u32,
-    reserved2: u32,
-    reserved3: u32,
+    caustics_off: u32,              // 关焦散：位 0 反射焦散关、位 1 折射焦散关，0 两样都开（Cycles 的缺省）。宿主照请求填，按它选
+                                    // 编译开关 caustics_reflective_off、caustics_refractive_off；内核不读
+    world_lightgroup: u32,          // 世界（环境、背景）的灯组槽位加 1；0：世界不进任何灯组（light.wgsl 的 world_lightgroup）。宿主照场景包的
+                                    // world.group 填
+};
+
+// 北冥：自适应采样（1 个 vec4，src/gpu.rs `KernelAdaptive`）。只在编译开关 adaptive_sampling 的变体里有，连同 Params 里的那一格：
+// 关着时全局参数的声明与加这一块之前逐字相同（Rust 一侧的缓冲照样多这 16 字节，内核不读）。
+@if(adaptive_sampling) struct KernelAdaptive {
+    @align(16) threshold: f32,      // 收敛的阈值：Cycles 内核的口径，界面上的噪声阈值乘 5
+    min_samples: u32,               // 最少样本数（宿主排检查点用，内核不读）
+    film_adaptive_first: u32,       // 自适应那两格在像素里的位置（film.wgsl 的 FILM_ADAPTIVE_*）
+    reserved: u32,
 };
 
 struct Params {
@@ -243,10 +263,12 @@ struct Params {
     // 只许用这里的 8 格，取用前要登记。现在登记的六个去向：
     //   [0].x 物体扩展表（object_ext_at，已落地，全 0）   [0].y 图案节点表（pattern_node_at，已落地）
     //   [0].z、[0].w 广义 Schlick 的两张能量表（已落地）   [1].x 玻璃能量补偿 4 表（已落地）
-    //   [1].y 均质体积表（cycles_volume_at，已落地）       [1].zw 空闲
+    //   [1].y 均质体积表（cycles_volume_at，已落地）       [1].z 卡通参数表（toon_material_at，已落地）
+    //   [1].w 空闲
     table_first_ext: array<vec4<u32>, 2>,
     filter_table: KernelFilterTable, // 北冥：像素滤波的表（成像一路）
     n2: KernelN2Ext,                 // 北冥：扩展参数块（薄壁阴影 + 均质体积弹射与世界/物体体积标记）
+    @if(adaptive_sampling) adaptive: KernelAdaptive, // 北冥：自适应采样
 };
 
 // (`TriAttr`, a triangle's attributes: records.wgsl.)
@@ -313,7 +335,8 @@ const MATERIAL_CLASS_CLOSURE_GRAPH: u32 = 8u;            // 北冥：多闭包�
 const VOLUME_NONE: u32 = 0xffffffffu;                    // 无均质体积槽位
 const VOLUME_STACK_SIZE: u32 = 8u;                       // 体积堆栈深度（含末尾哨兵槽）
 const VOLUME_BOUNDS_MAX: u32 = 1024u;                    // 纯体积边界穿透次数硬上限（防异常几何死循环）
-// See scene::GpuLight (x = volumetric scattering scale, specular scale, rect barn-door cosine, -).
+// See scene::GpuLight (x = volumetric scattering scale, specular scale, rect barn-door cosine, 北冥：本地灯按功率挑的累积分布
+// （lib.rs `lamp_pick_cdf`，light.wgsl `lamp_pick_on`）).
 // 北冥：cy 是照 Cycles 的 KernelLight 加的一格（src/scene.rs GpuLight 的 cy）：eval_fac 与 one_minus_cosangle 的位、灯光链接的
 // 成员掩码、灯组槽位与 SHADER_USE_MIS。存成整数：浮点格里放小整数的位会被驱动冲成 0
 struct Light { pos: vec4<f32>, dir: vec4<f32>, color: vec4<f32>, ext: vec4<f32>, x: vec4<f32>, cy: vec4<u32> };
@@ -436,6 +459,25 @@ fn object_ext_at(object: u32) -> ObjectExt {
     fn cycles_volume_at(i: u32) -> CyclesVolume {
         let b = P.table_first_ext[1].y + i * CYCLES_VOLUME_VEC4;
         return CyclesVolume(table_f(b), table_f(b + 1u), table_f(b + 2u));
+    }
+}
+// 北冥：卡通参数表（每个材质记录一项，同材质号；不是卡通的材质那一项全 0），每项 TOON_MATERIAL_VEC4 个 vec4，首地址在
+// P.table_first_ext[1].z。Rust 一侧镜像为 scene::GpuToonMaterial，由场景包读入器写（pack.rs 的 toon_record）。只在有卡通材质的
+// 场景的内核里（编译开关 toon_closure）。各格都是 vec4，三维向量后面不紧跟标量（见 ../STRUCTURES.md 总则）
+@if(toon_closure) {
+    struct ToonMaterial {
+        lit: vec4<f32>,       // rgb 亮面色，a step1
+        shade1: vec4<f32>,    // rgb 一档暗面色，a feather1（不小于 0.015）
+        shade2: vec4<f32>,    // rgb 二档暗面色，a step2
+        rim: vec4<f32>,       // rgb 边缘光色，a feather2（不小于 0.015）
+        shape: vec4<f32>,     // shadowDepth、castShade、rimAmt、rimPower
+        more: vec4<u32>,      // rimInside、rimDirK、indirectGain 的位，主光在灯表里的下标（TOON_NO_KEY：没有主光）
+    };
+    const TOON_MATERIAL_VEC4: u32 = 6u;
+    const TOON_NO_KEY: u32 = 0xffffffffu;
+    fn toon_material_at(i: u32) -> ToonMaterial {
+        let b = P.table_first_ext[1].z + i * TOON_MATERIAL_VEC4;
+        return ToonMaterial(table_f(b), table_f(b + 1u), table_f(b + 2u), table_f(b + 3u), table_f(b + 4u), tables[b + 5u]);
     }
 }
 // An emitter's triangle (lib.rs `GpuEmitterTri`): in world space, the light list's own copy, so a light sample reads

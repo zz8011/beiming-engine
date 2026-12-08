@@ -7,6 +7,7 @@
 //   Host.renderFrame(work, f)   推进帧时钟（时刻 = f / fps），把 work.render(f) 画进 sRGB 渲染目标，不等待地发起读回；
 //                               返回读回的 Promise<Uint8Array>（RGBA8，行序自上而下）。读回的拷贝命令在返回前已提交，可以接着渲下一帧
 //   Host.renderFrameYuv(work,f) 同上，但经 GPU 计算管线直接打包成有限范围 BT.709 yuv420p（width×height×1.5 字节，省 62.5% 读回与 CPU swscale）
+//   Host.readFrame(work, format) 只读回渲染目标里已画好的那一帧（format 为 rgba 或 yuv420p），不推进时钟、不重渲；offscreen profile 给读回单独计时用
 //   Host.pipeline(node)         后期管线工厂：RenderPipeline，关掉管线内的 sRGB 输出变换（渲染目标已经是 sRGB，再转一次会亮一截）
 //   Host.dispose()              释放作品、管线、渲染目标与渲染器（自己建的设备随渲染器销毁；共用的设备不动）
 // 帧时钟见 clock.mjs：three 在构造渲染器时取全局 self 当动画循环的上下文，所以每个宿主在构造前把自己的时钟装成 self。
@@ -135,6 +136,25 @@ export async function createHost({ gpu, width, height, fps = 24, device, query =
     pipelines.push(p);
     return p;
   };
+  // 读回一律读「画之前选定的那个目标」：作品可能在 render() 里改 depthBuffer，画完再重选会读到没画过的另一个目标
+  const stepped = new WeakMap();   // 作品 → stepFrame 实际画的目标
+  const readRgba = rt => {
+    const gpuTex = renderer.backend?.get?.(rt.texture)?.texture;
+    // 作品可以覆盖渲染器读回方法，自定义读回沿用原接口。
+    if (renderer.readRenderTargetPixelsAsync === defaultReadback && gpuTex &&
+        typeof device.createCommandEncoder === 'function' && globalThis.GPUBufferUsage && globalThis.GPUMapMode &&
+        (!gpuTex.format || gpuTex.format === 'rgba8unorm' || gpuTex.format === 'rgba8unorm-srgb')) {
+      rgbaReader ??= createRgbaReader({ device: renderer.backend.device, width, height });
+      return rgbaReader.readTexture(gpuTex).then(px => { check(); return px; });
+    }
+    return renderer.readRenderTargetPixelsAsync(rt, 0, 0, width, height).then(px => { check(); return px; });
+  };
+  const readYuv = rt => {
+    yuvPacker ??= createYuvPacker({ device: renderer.backend.device, width, height });
+    const gpuTex = renderer.backend.get(rt.texture)?.texture;
+    if (!gpuTex) throw new CliError('failure.gpu', '渲染目标未分配 GPU 纹理（作品 render(f) 没有向目标绘制任何内容）', null);
+    return yuvPacker.packTexture(gpuTex).then(px => { check(); return px; });
+  };
   return {
     THREE, TSL, renderer, device: renderer.backend.device, width, height, fps, pipeline,
     isFaulted: () => Boolean(fault),
@@ -156,6 +176,7 @@ export async function createHost({ gpu, width, height, fps = 24, device, query =
       renderer.setRenderTarget(rt);
       work.render(f);
       check();
+      stepped.set(work, rt);
     },
     renderFrame(work, f) {
       check();
@@ -163,15 +184,7 @@ export async function createHost({ gpu, width, height, fps = 24, device, query =
       const rt = targetFor(work);
       renderer.setRenderTarget(rt);
       work.render(f);
-      const gpuTex = renderer.backend?.get?.(rt.texture)?.texture;
-      // 作品可以覆盖渲染器读回方法，自定义读回沿用原接口。
-      if (renderer.readRenderTargetPixelsAsync === defaultReadback && gpuTex &&
-          typeof device.createCommandEncoder === 'function' && globalThis.GPUBufferUsage && globalThis.GPUMapMode &&
-          (!gpuTex.format || gpuTex.format === 'rgba8unorm' || gpuTex.format === 'rgba8unorm-srgb')) {
-        rgbaReader ??= createRgbaReader({ device: renderer.backend.device, width, height });
-        return rgbaReader.readTexture(gpuTex).then(px => { check(); return px; });
-      }
-      return renderer.readRenderTargetPixelsAsync(rt, 0, 0, width, height).then(px => { check(); return px; });
+      return readRgba(rt);
     },
     renderFrameYuv(work, f) {
       check();
@@ -179,10 +192,11 @@ export async function createHost({ gpu, width, height, fps = 24, device, query =
       const rt = targetFor(work);
       renderer.setRenderTarget(rt);
       work.render(f);
-      yuvPacker ??= createYuvPacker({ device: renderer.backend.device, width, height });
-      const gpuTex = renderer.backend.get(rt.texture)?.texture;
-      if (!gpuTex) throw new CliError('failure.gpu', '渲染目标未分配 GPU 纹理（作品 render(f) 没有向目标绘制任何内容）', null);
-      return yuvPacker.packTexture(gpuTex).then(px => { check(); return px; });
+      return readYuv(rt);
+    },
+    readFrame: (work, format) => {
+      const rt = stepped.get(work) ?? targetFor(work);   // 该作品 stepFrame 实际画的那个目标；要紧跟在它的 stepFrame 之后读，同一目标被别的作品重画后读到的是后者
+      return format === 'yuv420p' ? readYuv(rt) : readRgba(rt);
     },
     async dispose() {
       let firstErr;

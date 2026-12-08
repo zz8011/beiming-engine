@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检查导演与画面规范（Markdown / JSON）的命名与路径纪律。
+"""检查导演与画面规范（Markdown / JSON）的命名、路径与占位卡状态一致性纪律。
 
 规则：
 1. 禁用名：任何位置出现都报错（不区分大小写，英文按词边界）。
@@ -7,6 +7,8 @@
    或者 SOURCES.md 全文。标题只认代码块之外的 Markdown 标题行。
 3. 本机绝对路径（/private/tmp/、/Users/、/home/、~/、Windows 盘符）：任何位置出现都报错，没有豁免。
 4. RAEA 大写写法：只报告位置，供人工核对是否属于路径、命令或出处，不算错误。
+5. 过期占位描述：链接到真实 `beiming/cards/.../card.json` 且其状态已非只读 `read`（如 `reproduced`/`measured`）时，
+   同句/同括注内不得继续将其标为「待建」「占位卡」「只读过」「尚未接入渲染」。
 
 用法：
     python3 tools/check_directing_docs.py <规范目录>      # 有问题时退出码 1；目录不存在或用法错误退出码 2
@@ -15,6 +17,7 @@
 
 退出码：0 通过；1 发现规范问题；2 用法错误或目录不存在。
 """
+import json
 import re
 import sys
 import tempfile
@@ -47,6 +50,44 @@ ABS_PATH = [
 ]
 ALLOW_HEAD = re.compile(r'出处|许可|来源')
 WHOLE_OK = {'SOURCES.md'}
+CARD_LINK_RE = re.compile(r'\[([^\]\n]+)\]\(([^)\s]+beiming/cards/[^)\s]+/card\.json)(?:#[^)\s]*)?\)')
+PLACEHOLDER_CLAIM_RE = re.compile(r'待建|占位卡|只读过|尚未接入渲染')
+CLAUSE_SPLIT_RE = re.compile(r'[；;。|]')
+
+
+def _card_levels(md_file: Path, target: str) -> list[str]:
+    """解析规范文档中相对链接指向的 card.json，返回 status[].level 列表；解析不到返回空。"""
+    if target.startswith('/') or re.match(r'^[A-Za-z]:', target):
+        return []
+    try:
+        card_path = (md_file.parent / target).resolve()
+        if not card_path.is_file():
+            return []
+        data = json.loads(card_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    statuses = data.get('status') if isinstance(data, dict) else None
+    if not isinstance(statuses, list):
+        return []
+    return [s.get('level') for s in statuses if isinstance(s, dict) and isinstance(s.get('level'), str)]
+
+
+def _stale_placeholder_problems(md_file: Path, rel: Path, line_no: int, line: str) -> list[str]:
+    """检查单个 card.json 链接及其紧邻子句是否将已升级卡误写为待建/只读占位。"""
+    matches = list(CARD_LINK_RE.finditer(line))
+    out = []
+    for idx, m in enumerate(matches):
+        prev_end = matches[idx - 1].end() if idx > 0 else 0
+        next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
+        pre = CLAUSE_SPLIT_RE.split(line[prev_end:m.start()])[-1]
+        post = CLAUSE_SPLIT_RE.split(line[m.end():next_start])[0]
+        if not PLACEHOLDER_CLAIM_RE.search(f'{m.group(1)} {pre} {post}'):
+            continue
+        levels = _card_levels(md_file, m.group(2))
+        if levels and any(lv != 'read' for lv in levels):
+            shown = '/'.join(dict.fromkeys(levels))
+            out.append(f'过期占位描述：{rel}:{line_no}: {m.group(2)} 真实状态已达 {shown}，不得继续标为待建/只读占位')
+    return out
 
 
 def scan(root: Path):
@@ -79,6 +120,8 @@ def scan(root: Path):
                 if pat.search(line):
                     problems.append(f'本机绝对路径 {pat.pattern!r}：{rel}:{i}: {line[:100]}')
                     break
+            if not in_code and f.suffix == '.md':
+                problems.extend(_stale_placeholder_problems(f, rel, i, line))
             if 'RAEA' in line and not whole_ok and not ALLOW_HEAD.search(heading):
                 notes.append(f'（核对）RAEA：{rel}:{i} [{heading[:30]}]: {line[:100]}')
     return problems, notes
@@ -122,6 +165,30 @@ def self_test() -> int:
             if name in hit:
                 print(f'自测失败：{name} 不应报错却报了')
                 bad += 1
+
+        cards = base / 'beiming' / 'cards'
+        (cards / 'repro').mkdir(parents=True)
+        (cards / 'readonly').mkdir(parents=True)
+        (cards / 'repro' / 'card.json').write_text(json.dumps({'status': [{'level': 'reproduced'}]}), encoding='utf-8')
+        (cards / 'readonly' / 'card.json').write_text(json.dumps({'status': [{'level': 'read'}]}), encoding='utf-8')
+        docs = base / 'routes'
+        docs.mkdir()
+        (docs / 'stale.md').write_text(
+            '# 正文\n- 待建（占位卡：[已复现](../beiming/cards/repro/card.json)）\n',
+            encoding='utf-8',
+        )
+        (docs / 'fresh.md').write_text(
+            '# 正文\n已接入双端[已复现](../beiming/cards/repro/card.json)；真正未接入的有（[占位卡](../beiming/cards/readonly/card.json)，只读过）\n',
+            encoding='utf-8',
+        )
+        card_problems, _ = scan(docs)
+        card_hit = '\n'.join(card_problems)
+        if 'stale.md' not in card_hit:
+            print('自测失败：stale.md 的过期占位卡应当报错却没有报')
+            bad += 1
+        if 'fresh.md' in card_hit:
+            print('自测失败：fresh.md 的有效描述不应报错却报了')
+            bad += 1
     print('自测', '通过' if not bad else f'失败 {bad} 项')
     return 1 if bad else 0
 

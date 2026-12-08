@@ -62,7 +62,7 @@
         "required": ["table", "frame", "mode", "digest"],
         "additionalProperties": false,
         "properties": {
-          "table": { "enum": ["instances", "camera", "lights", "materials"] },
+          "table": { "enum": ["instances", "camera", "lights", "materials", "shutter.instances", "shutter.camera"] },
           "frame": { "type": "integer", "minimum": 0 },
           "mode": { "enum": ["single", "shuffled", "sequential", "repeat"] },
           "digest": { "$ref": "#/$defs/packHash" }

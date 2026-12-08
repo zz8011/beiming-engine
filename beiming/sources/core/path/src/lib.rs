@@ -371,6 +371,48 @@ pub fn light_groups(lights: &[scene::GpuLight]) -> Vec<[f32; 4]> {
     out
 }
 
+/// 北冥：本地灯多于 `gpu::RIS_EXACT` 盏时内核每个着色点挑一盏（light.wgsl `lamp_pick_on`）。灯的功率不全相同时按功率挑：本地灯
+/// 记录（在内核的灯序里，平行光之后）的 `x[3]` 写累积分布，到这一盏为止的份额，最后一盏是 1；盏数不多、功率全相同（相对差不到
+/// 1e-5：同瓦数、不同尺寸的矩形面光从辐亮度乘面积算回来末位不一样）或全黑时都写 0，内核照均匀挑，与按功率挑之前逐位相同。功率是
+/// 灯发出的总功率除以 π（同瓦数的点光、聚光与矩形面光一样大）：点光与聚光是辐射强度乘 4（总功率是 4π 乘强度），矩形面光是辐亮度
+/// 乘面积（总功率是 π 乘辐亮度乘面积）；颜色取三个分量绝对值的平均。有功率的灯每盏至少留 `LAMP_PICK_FLOOR` 除以这样的盏数的份额：
+/// 份额太小时它的区间在单精度的累积分布里会挤成零宽、或比随机数的间隔还窄，点光又没有材质一侧来补，那盏灯的光就丢了。
+/// 两种场景照旧均匀挑（全写 0）：有矩形面光的高光倍率不是 1（上游顶替的闭包在光源一侧乘这个倍率，材质一侧打中这盏灯时不乘），或有
+/// 有界介质（`media`：材质射线在灯后的介质里碰撞时，integrator.wgsl 连灯前的那次矩形灯命中也跳过）。这两处主干的两侧本来就对不上，
+/// 多重重要性采样的权重一变平均亮度就跟着变；均匀挑时权重与之前相同。场景准备时写一次（`prepare_inner`），灯表照这一份上传。
+pub fn lamp_pick_cdf(lights: &mut [scene::GpuLight], media: bool) {
+    let nd = lights.iter().take_while(|l| l.pos[3] == 0.0).count();
+    let local = &mut lights[nd..];
+    for l in local.iter_mut() {
+        l.x[3] = 0.0;
+    }
+    if local.len() <= gpu::RIS_EXACT || media || local.iter().any(|l| l.pos[3] == 3.0 && l.x[1] != 1.0) {
+        return;
+    }
+    let power = |l: &scene::GpuLight| {
+        let i = l.color[..3].iter().map(|c| c.abs() as f64).sum::<f64>() / 3.0;
+        if l.pos[3] == 3.0 { i * 4.0 * Vec3::from_slice(&l.ext[..3]).length() as f64 * l.dir[3].abs() as f64 } else { 4.0 * i }
+    };
+    let w: Vec<f64> = local.iter().map(power).collect();
+    let total: f64 = w.iter().sum();
+    let max = w.iter().copied().fold(0.0, f64::max);
+    if !(total > 0.0 && total.is_finite()) || w.iter().all(|&x| (x - w[0]).abs() <= 1e-5 * max) {
+        return;
+    }
+    let lit = w.iter().filter(|&&x| x > 0.0).count() as f64;
+    let mut acc = 0.0;
+    for (l, x) in local.iter_mut().zip(&w) {
+        if *x > 0.0 {
+            acc += (1.0 - LAMP_PICK_FLOOR) * x / total + LAMP_PICK_FLOOR / lit;
+        }
+        l.x[3] = acc as f32;
+    }
+    local[local.len() - 1].x[3] = 1.0;
+}
+
+/// 按功率挑灯时平分给有功率的灯的那一份（`lamp_pick_cdf`）
+pub const LAMP_PICK_FLOOR: f64 = 0.05;
+
 /// Buckets of the emitter CDF's guide table (pathtrace.wgsl `EMITTER_GUIDE`, a power of two).
 pub const EMITTER_GUIDE: usize = 65536;
 
@@ -664,8 +706,15 @@ fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f
     let class = light_class;
     let order = light_order(&sc.lights);
     sc.lights = order.iter().map(|&i| sc.lights[i]).collect();
+    lamp_pick_cdf(&mut sc.lights, !sc.media.is_empty());
     if sc.retained.light_nodes.len() == order.len() {
         sc.retained.light_nodes = order.iter().map(|&i| sc.retained.light_nodes[i].clone()).collect();
+    }
+    // 北冥：卡通参数表登记的主光是重排前的下标（pack.rs `toon_record`），跟着换成重排后的（没有主光的 TOON_NO_KEY 不动）
+    for t in &mut sc.toon_materials {
+        if let Some(k) = order.iter().position(|&i| i as u32 == t.more[3]) {
+            t.more[3] = k as u32;
+        }
     }
     let n_dir = sc.lights.iter().filter(|l| l.pos[3] == 0.0).count() as u32;
     let first_shadowed = sc.lights.iter().position(|l| class(l) == 2).unwrap_or(sc.lights.len()) as u32;
@@ -755,6 +804,7 @@ fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f
                     tr * tr <= 2e-10
                 })),
                 world_volume: sc.world_volume,
+                world_lightgroup: sc.world_lightgroup,
                 has_object_volumes: u32::from(has_obj_vol),
                 has_transparent_shadow: u32::from(sc.materials.iter().any(|m| {
                     let class = (m.flags & scene::MATERIAL_FLAG_CLASS_MASK) >> scene::MATERIAL_FLAG_CLASS_SHIFT;
@@ -764,6 +814,8 @@ fn prepare_inner(hwrt: bool, sc: &mut scene::Scene, timings: &mut Vec<(String, f
                 ..Default::default()
             }
         },
+        // （北冥：不开自适应采样。要开的调用方在定好 film 之后换成 `KernelAdaptive::new`。）
+        adaptive: gpu::KernelAdaptive::default(),
     };
     let mut params = params;
     params.set_preset(&sc.preset.native, &cam.exposure);
@@ -1396,5 +1448,76 @@ mod light_lod_tests {
         let t = light_groups(&dark);
         assert!(t[0][3] > 0.0);
         assert_eq!(t[1][3], -1.0);
+    }
+
+    /// 北冥：按功率挑灯的累积分布（`lamp_pick_cdf`）：本地灯多于 RIS_EXACT 盏、功率不全相同时，相邻两盏之差是功率（点光是强度乘 4，
+    /// 矩形面光是辐亮度乘面积）的份额乘 1 − LAMP_PICK_FLOOR 再加上平分的那一份，没有功率的灯是 0，最后一盏正好是 1，平行光不写；
+    /// 再弱的灯也有一段能挑到的区间。功率全相同（相对差不到 1e-5；同瓦数的点光与矩形面光混着也算）、全黑、算出非有限值、盏数不多、
+    /// 有矩形面光的高光倍率不是 1 或场景有有界介质时全写 0（内核照均匀挑）
+    #[test]
+    fn lamp_pick_cdf_follows_power() {
+        let sun = scene::GpuLight { pos: [0.0, 0.0, 0.0, 0.0], x: [1.0, 1.0, 0.0, 0.5], ..Default::default() };
+        let point = |i: f32| scene::GpuLight { pos: [0.0, 1.0, 0.0, 1.0], color: [i, i, i, 0.0], x: [1.0, 1.0, 0.0, 7.0], ..Default::default() };
+        // 矩形面光：半宽 0.5（ext 的长度）、半高 0.25（dir.w），面积 0.5；颜色的平均是 8，总功率 π·8·0.5 = 4π，等于强度 1 的点光
+        let rect = scene::GpuLight { pos: [0.0, 1.0, 0.0, 3.0], dir: [0.0, -1.0, 0.0, 0.25], color: [4.0, 8.0, 12.0, 0.0], ext: [0.5, 0.0, 0.0, 1.0], x: [1.0, 1.0, 0.0, 0.0], ..Default::default() };
+        let mut lights = vec![sun];
+        lights.extend((0..gpu::RIS_EXACT).map(|k| point(1.0 + k as f32)));
+        lights.push(rect);
+        lights.push(point(0.0));
+        lamp_pick_cdf(&mut lights, false);
+        assert_eq!(lights[0].x[3], 0.5, "平行光不写");
+        let total = (1..=gpu::RIS_EXACT).sum::<usize>() as f64 + 1.0;
+        let lit = gpu::RIS_EXACT as f64 + 1.0;
+        let cdf: Vec<f64> = lights[1..].iter().map(|l| l.x[3] as f64).collect();
+        assert_eq!(*cdf.last().unwrap(), 1.0);
+        let mut prev = 0.0;
+        for (k, w) in (1..=gpu::RIS_EXACT).map(|k| k as f64).chain([1.0, 0.0]).enumerate() {
+            let want = if w > 0.0 { (1.0 - LAMP_PICK_FLOOR) * w / total + LAMP_PICK_FLOOR / lit } else { 0.0 };
+            assert!((cdf[k] - prev - want).abs() < 1e-6, "第 {k} 盏：{} 对 {want}", cdf[k] - prev);
+            prev = cdf[k];
+        }
+        // 很弱的点光（前 8 盏各 1000，这一盏 1e-7）照样有一段能挑到的区间，不少于平分的那一份
+        let mut faint: Vec<_> = (0..gpu::RIS_EXACT).map(|_| point(1000.0)).chain([point(1e-7)]).collect();
+        lamp_pick_cdf(&mut faint, false);
+        assert!(faint[gpu::RIS_EXACT].x[3] - faint[gpu::RIS_EXACT - 1].x[3] >= (LAMP_PICK_FLOOR / (gpu::RIS_EXACT as f64 + 1.0)) as f32 * 0.999);
+        // 功率全相同（颜色相同的点光），或只差单精度末位（同瓦数、不同尺寸的矩形面光算回来那样）：全写 0，原来写在那一格的数也清掉
+        let mut same: Vec<_> = (0..gpu::RIS_EXACT + 1).map(|_| point(300.0)).collect();
+        lamp_pick_cdf(&mut same, false);
+        assert!(same.iter().all(|l| l.x[3] == 0.0));
+        let mut near: Vec<_> = (0..gpu::RIS_EXACT + 1).map(|k| point(if k % 2 == 0 { 31.830988 } else { 31.83099 })).collect();
+        lamp_pick_cdf(&mut near, false);
+        assert!(near.iter().all(|l| l.x[3] == 0.0));
+        // 全黑、算出非有限值、不多于 RIS_EXACT 盏：全写 0
+        let mut dark: Vec<_> = (0..gpu::RIS_EXACT + 4).map(|_| point(0.0)).collect();
+        lamp_pick_cdf(&mut dark, false);
+        assert!(dark.iter().all(|l| l.x[3] == 0.0));
+        let mut bad: Vec<_> = (0..gpu::RIS_EXACT + 1).map(|k| point(if k == 3 { f32::NAN } else { 1.0 + k as f32 })).collect();
+        lamp_pick_cdf(&mut bad, false);
+        assert!(bad.iter().all(|l| l.x[3] == 0.0));
+        let mut few: Vec<_> = (0..gpu::RIS_EXACT).map(|k| point(1.0 + k as f32)).collect();
+        lamp_pick_cdf(&mut few, false);
+        assert!(few.iter().all(|l| l.x[3] == 0.0));
+        // 场景包的同瓦数白灯，点光与不同尺寸的矩形面光混着（宿主照场景包的换算建灯记录）：功率相同，全写 0
+        let pack_light = |kind: pack::LightKind, watts: f64| {
+            let l = pack::Light { name: String::new(), kind, color: [1.0; 3], visible: false, link: None, group: String::new(), toon_role: pack::ToonRole::Auto };
+            scene::gpu_light(&pack::kernel_light(&l, watts), glam::Mat4::IDENTITY, 1.0).unwrap()
+        };
+        let mut mixed: Vec<_> = (0..gpu::RIS_EXACT).map(|_| pack_light(pack::LightKind::Point { watts: 100.0 }, 100.0)).collect();
+        mixed.push(pack_light(pack::LightKind::Rect { size: [0.6, 0.4], watts: 100.0 }, 100.0));
+        mixed.push(pack_light(pack::LightKind::Rect { size: [2.0, 0.3], watts: 100.0 }, 100.0));
+        lamp_pick_cdf(&mut mixed, false);
+        assert!(mixed.iter().all(|l| l.x[3] == 0.0), "同瓦数的点光与矩形面光照均匀挑");
+        mixed.push(pack_light(pack::LightKind::Point { watts: 50.0 }, 50.0));
+        lamp_pick_cdf(&mut mixed, false);
+        assert!(mixed.iter().any(|l| l.x[3] > 0.0), "瓦数不同就按功率挑");
+        // 主干两侧本来对不上的两种场景照均匀挑：有矩形面光的高光倍率不是 1；有有界介质
+        let mut spec: Vec<_> = (0..gpu::RIS_EXACT).map(|k| point(1.0 + k as f32)).chain([scene::GpuLight { x: [1.0, 0.5, 0.0, 0.0], ..rect }]).collect();
+        lamp_pick_cdf(&mut spec, false);
+        assert!(spec.iter().all(|l| l.x[3] == 0.0));
+        let mut media: Vec<_> = (0..gpu::RIS_EXACT).map(|k| point(1.0 + k as f32)).chain([rect]).collect();
+        lamp_pick_cdf(&mut media, true);
+        assert!(media.iter().all(|l| l.x[3] == 0.0));
+        lamp_pick_cdf(&mut media, false);
+        assert!(media.iter().any(|l| l.x[3] > 0.0), "同一份灯没有介质时按功率挑");
     }
 }

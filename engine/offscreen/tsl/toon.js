@@ -16,7 +16,7 @@
 // 投影：主光要先 useR170Shadow(TSL, light)，滤波与 r170 的 PCFSoftShadowMap 同式（r187 删掉了 PCFSoft 类型，用 PCFShadowMap 即可：那时深度纹理开了
 //   硬件比较过滤，但照搬的取样点都先对齐到纹素中心，双线性权重是 1/0/0/0，等于逐纹素比较）；量化 smoothstep(shadowLo, shadowHi) 在材质里做，
 //   只在 light.shadow.intensity = 1 时与 GLSL 版相同（不是 1 抛错）。环境光、半球光不进卡通合成（GLSL 版也不进）。
-// 不支持（抛 Error，code unsupported.toon）：map、defines、spec.shade / pars / glsl / vars / uniforms（GLSL 的插桩钩子）。
+// 不支持（抛 Error，code unsupported.toon）：map、normalMap、aoMap、ormMap、bentNormalMap、defines、spec.shade / pars / glsl / vars / uniforms（GLSL 的插桩钩子）。
 import { TOON_BASE, tintFrom, setToonShared } from '../../shade/toon.js';
 import { colorOf, vec3Of } from '../../shade/patch.js';
 
@@ -135,7 +135,7 @@ export function toonKind({ THREE, TSL }, spec = {}) {
     const o = { ...defaults, ...opts };
     const hooked = GLSL_HOOKS.filter(h => o[h]);
     if (hooked.length && !o.tsl) throw unsupported(`材质钩子 ${hooked.join('、')} 只有 GLSL 版：给 opts.tsl 一份 TSL 版（${k.name}）`);
-    if (o.map) throw unsupported(`map（${k.name}）`);
+    for (const key of ['map', 'normalMap', 'aoMap', 'ormMap', 'bentNormalMap']) if (o[key]) throw unsupported(`${key}（${k.name}）`);
     if (o.outlineVertex && !o.outlineVertex.tsl) throw unsupported(`outlineVertex 只有 GLSL 版（${k.name}）`);
     if (o.defines && Object.keys(o.defines).length) throw unsupported(`defines（${k.name}）`);
     const t1 = o.shade1 ? tintFrom(o.color, o.shade1) : vec3Of(o.shade1Tint);

@@ -1,0 +1,1 @@
+- 新增 `npm run dcc:sync`（实验）：把绘制好的模型和贴图整理成一个同步包，里面有在 Blender、Unreal 里直接运行就能导入模型、建好材质、贴上贴图的脚本，AI 生成标识会一起带过去。缺省只写文件、不碰任何软件；装了 Blender 的机器设好 `BEIMING_DCC_BLENDER_BIN` 后可加 `--live blender` 让它在后台导入一遍并存出 `.blend`。Unreal 脚本要在编辑器里手动运行，还没有在装了 Unreal 的机器上跑过。

@@ -61,7 +61,7 @@ test('合格的小仓库：film 域全部规则没有错误', () => {
   const r = check(dir, 'film');
   assert.deepEqual(r.errors, [], JSON.stringify(r.errors, null, 1));
   const ids = (r.json.data.rules || []).map(x => x.id).filter(id => id.startsWith('film.'));
-  assert.deepEqual(ids.sort(), ['film.entrypoints', 'film.loadable', 'film.out-untracked', 'film.review-records', 'film.templates']);
+  assert.deepEqual(ids.sort(), ['film.entrypoints', 'film.loadable', 'film.out-untracked', 'film.review-records', 'film.spend-approvals', 'film.templates']);
 });
 
 test('film.review-records：agent 自己批准、缺原话、final 豁免、旧台账、文件名不对都报错', () => {
@@ -76,6 +76,39 @@ test('film.review-records：agent 自己批准、缺原话、final 豁免、旧�
   const files = r.errors.map(e => e.file);
   for (const f of ['look-2026-11-11.json', 'animatic-2026-11-11.json', 'final-2026-11-11.json', 'waivers.json', 'approve.json']) assert.ok(files.some(x => x.endsWith(f)), `应报出 ${f}：${files.join(' ')}`);
   assert.ok(!files.some(x => x.endsWith('look-2026-11-10.json')), '合格的记录不该报');
+});
+
+const SPEND = { schemaVersion: 1, kind: 'paint-spend', film: 'ok-film', plan: { id: '0123456789abcdef', estimateUsd: 0.4, session: 'a1b2c3d4e5f60718', backend: 'comfyui' },
+  maxSpendUsd: 0.5, approver: { kind: 'human', name: '用户' }, quote: '可以，按这个花', source: { kind: 'session', ref: '会话 2026-12-07 第 5 条', at: '2026-12-07T10:00:00+08:00' },
+  recordedBy: { kind: 'ai', name: 'agent' }, at: '2026-12-07T10:01:00+08:00' };
+
+test('film.spend-approvals：合格审批单通过；agent 批的、文件名不对的报错', () => {
+  const { dir, w } = repo();
+  w('films/ok-film/approvals/spend-2026-12-07.json', SPEND);
+  const ok = check(dir, 'film.spend-approvals');
+  assert.deepEqual(ok.errors, [], JSON.stringify(ok.errors, null, 1));
+  assert.equal(ok.code, 0);
+  w('films/ok-film/approvals/spend-2026-12-07-2.json', { ...SPEND, approver: { kind: 'ai', name: '用户' } });
+  const ai = check(dir, 'film.spend-approvals');
+  assertContractFail(ai);
+  assert.ok(ai.errors.every(e => e.rule === 'film.spend-approvals'));
+  assert.ok(ai.errors.some(e => e.file.endsWith('spend-2026-12-07-2.json')));
+  assert.ok(!ai.errors.some(e => e.file.endsWith('spend-2026-12-07.json')), '合格的审批单不该报');
+  fs.rmSync(path.join(dir, 'films/ok-film/approvals/spend-2026-12-07-2.json'));
+  w('films/ok-film/approvals/notes.json', {});
+  const notes = check(dir, 'film.spend-approvals');
+  assertContractFail(notes);
+  assert.ok(notes.errors.some(e => e.file.endsWith('approvals/notes.json')));
+  fs.rmSync(path.join(dir, 'films/ok-film/approvals/notes.json'));
+  // 花费台账放在 approvals/used/，和审批单同名；对不上审批单的报错
+  const LEDGER = { approval: 'spend-2026-12-07.json', plan: '0123456789abcdef', jobId: null, reservedUsd: 0.4, spentUsd: 0.4, status: 'done' };
+  w('films/ok-film/approvals/used/spend-2026-12-07.json', LEDGER);
+  const used = check(dir, 'film.spend-approvals');
+  assert.deepEqual(used.errors, [], JSON.stringify(used.errors, null, 1));
+  w('films/ok-film/approvals/used/spend-2026-12-08.json', { ...LEDGER, approval: 'spend-2026-12-08.json' });
+  const orphan = check(dir, 'film.spend-approvals');
+  assertContractFail(orphan);
+  assert.ok(orphan.errors.every(e => e.file.endsWith('approvals/used/spend-2026-12-08.json')));
 });
 
 test('film.loadable：作品读不懂（缺帧数、页面缺 index.html、声音脚本不存在）报错', () => {

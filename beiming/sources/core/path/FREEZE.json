@@ -1,8 +1,8 @@
 {
   "schema": "beiming.core.freeze/1",
   "name": "核心帧源路径追踪内核的四样内部结构",
-  "version": "1.2.16",
-  "frozen": "2026-12-04",
+  "version": "1.2.20",
+  "frozen": "2026-12-07",
   "structures": [
     "材质记录",
     "光线负载",
@@ -44,7 +44,8 @@
     "F_CLOSURE_GRAPH",
     "VOLUME_",
     "CYCLES_VOLUME_",
-    "PATTERN_"
+    "PATTERN_",
+    "TOON_"
   ],
   "pinned": {
     "shaders/pathtrace.wgsl": {
@@ -53,9 +54,11 @@
         "KernelIntegrator": "2367e5f3cf51884191a931ed744238213fffc32e88235836bbb0c08fb95165fd",
         "KernelFilm": "809a1aac9bc0884be662ee7f1e7a61b423f4ffdb4f73b0b1d9d683d13d88f721",
         "KernelFilterTable": "42be0a2c684596eafd6ff4ef733c94b59d184d95276d670b54b003cb4b2b1487",
-        "KernelN2Ext": "5b16389d3cbe99e2bf10319993f65bfb00ef0e035342449376db2735cbaf7890",
-        "Params": "8a8ba766a658ef3aff88a564ebc487ef63633d724d6bd276767c4e1c975616fd",
-        "ObjectExt": "2ed64bfa6c339ec884681b9b659b81845449e45512e4cfc0c4be4a56714ce026"
+        "KernelN2Ext": "9e9725964c4706d34edea1f835b68177e65cefabd738d8040a2e9636ddd7112e",
+        "Params": "05ef5b16892eb67d0278abe624bfbe3666b5c6211b7192c821ea61f9dc1370a8",
+        "ObjectExt": "2ed64bfa6c339ec884681b9b659b81845449e45512e4cfc0c4be4a56714ce026",
+        "ToonMaterial": "e187d6f205114f6678bb54354fdb36783029670d7fbb4e3b73a9bc409f8e9803",
+        "KernelAdaptive": "4d646e87ab27d5de32d6d6e9740341f8eea3916add4b5e17539c0fd95a698000"
       },
       "constants": {
         "MATERIAL_VEC4": "u32 = 26u",
@@ -107,7 +110,9 @@
         "F_CLOSURE_GRAPH": "u32 = 16u",
         "MATERIAL_FLAG_HAS_TRANSPARENT": "u32 = 1u << 14u",
         "MATERIAL_FLAG_HAS_EMISSION": "u32 = 1u << 15u",
-        "MATERIAL_CLASS_CLOSURE_GRAPH": "u32 = 8u"
+        "MATERIAL_CLASS_CLOSURE_GRAPH": "u32 = 8u",
+        "TOON_MATERIAL_VEC4": "u32 = 6u",
+        "TOON_NO_KEY": "u32 = 0xffffffffu"
       },
       "functions": {
         "object_ext_at": "(object: u32) -> ObjectExt"
@@ -138,7 +143,8 @@
         "CLOSURE_BSDF_TRANSLUCENT": "u32 = 8u",
         "CLOSURE_BSSRDF_BURLEY": "u32 = 9u",
         "CLOSURE_BSSRDF_RANDOM_WALK": "u32 = 10u",
-        "CLOSURE_BSSRDF_RANDOM_WALK_SKIN": "u32 = 11u"
+        "CLOSURE_BSSRDF_RANDOM_WALK_SKIN": "u32 = 11u",
+        "CLOSURE_BSDF_TOON": "u32 = 12u"
       },
       "functions": {
         "shader_setup_from_hit": "(sd: ptr<function, ShadingPoint>, o: vec3<f32>, d: vec3<f32>, h: Hit)",
@@ -307,7 +313,9 @@
         "FILM_LP_GLOSSY_COLOR": "u32 = 9u",
         "FILM_LP_TRANSMISSION_COLOR": "u32 = 10u",
         "FILM_LIGHT_PATHS": "u32 = 11u",
-        "FILM_AUX_PRIM": "u32 = 9u"
+        "FILM_AUX_PRIM": "u32 = 9u",
+        "FILM_ADAPTIVE_AUX": "u32 = 0u",
+        "FILM_ADAPTIVE_FILTER": "u32 = 1u"
       },
       "functions": {
         "film_pixel_first": "() -> u32",

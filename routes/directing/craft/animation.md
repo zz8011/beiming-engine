@@ -442,7 +442,7 @@ C 路线阐述的结构（候选结构 → 一句话与弧线 → 对标（只�
 
 【仓库实证·反例】北冥样片的显示层时间表写在 `src/hud.js:49-57`（并被 `src/main.js:31` 改写），声音表在 `audio/cues.json` 里又各写了一遍（识别 5.45、未能识别 6.25、导航 7.0、片名 9.0）。目前数值一致，但描述已经漂移：画面 12 只鸽子、9/12 向右（`src/birds.js:15-16`），声音按 10 只、72% 向右合成（`audio/cues.json:73`；`audio/design.py:99-101`）；画面扑翼 7.9–9.9 Hz 被一拍二取样成 2–4 Hz 的视觉频率，声音扑翼 6.5–10 Hz（`audio/design.py:108`）。远景鸽群看不出问题，主角的动作就会。
 
-【通用工艺·建议格式】A 路线没有节拍网格模块（占位卡：只读过，尚未接入渲染），C 路线每部片各写一份。新片可用：
+【仓库实证 + 建议格式】共享层 `engine/production/timeline.js`（`beatGrid` / `pageTiming`）与 `engine/core/tempo.js`（`createTempo` / `createTempoFromFrames`）已为新片提供整数帧时间轴与节拍换算（卡片库独立条目占位卡：只读过，尚未接入渲染仍仅作目录登记；C 路线历史案例按作品各自维护）。新片优先使用上述共享模块，轻量示意如下：
 
 ```js
 // timeline.js：拍号是唯一输入，帧号由整数运算得到
@@ -494,7 +494,7 @@ export function hitFrame(name) {
 【仓库实证】
 - 《十二秒》的核对脚本逐个事件比较四项：音乐网格、24 fps 画格、成片音频的实测起音、同一时刻是否有乐谱音符；网格偏差超过 0.5 ms 或起音超过 12 ms 即失败（`cases/source/style-62-archive-lighttable/tools/cuecheck.py:1-6,52`）。用法：`python -I tools/cuecheck.py <项目目录>`。它用的是对称窗口；本规范改用下面的不对称窗口。
 - 《见龙》用成片音轨与旁白做互相关核对落位，全部偏 +2 ms（AAC 编码延迟）（`jianlong/ARCH.md:269`）。
-- 北冥样片的声音自检只查响度、频段、切点爆音（`audio/check.py:49-59`），不查声画对位（占位卡：只读过，尚未接入渲染）。
+- 北冥样片的声音自检只查响度、频段、切点爆音（`audio/check.py:49-59`），不查声画对位；现行统一交付 QA 门 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py` 已实现对照本节不对称容差表的声画对位核验（卡片库对应条目占位卡：只读过，尚未接入渲染仍仅作目录登记）。
 - 验收文档要求切点和分段边界前后至少 3 帧、起点/峰值/终点帧加带声片段（`docs/routes/validation-and-rtx.md:321-322`）；"动作事件用全局时码对齐声音，最终对 AAC 复测"（`docs/routes/beiming-style.md:46`）。
 
 **同步容差表**（DIRECTING 步骤 7、PRODUCTION-SPEC §4 与 §11 只引用这一处）【通用工艺；依据见 [../SOURCES.md §2.3](../SOURCES.md)】：声画不同步的容忍度不对称，声音超前比滞后更容易被察觉，所以宁可画面结果帧在前、声音在后。
@@ -555,14 +555,14 @@ AAC 编码本身会带来固定的小延迟：《见龙》的互相关核对全�
 - 鲲"苏醒一拍二"、鹏"化鹏后一拍一"——只有定调（`docs/作品.md:81`）；现有将化形态身体一拍三、翅膀一拍二。
 - 巨物的时间尺度：鲲的游动周期、眨眼按尺度放慢（§3.9）——样片没有做，是否要做由看片决定。
 - 节拍轨道表与切换锚点的公共函数（§2.9 只是建议）。
-- A 路线的节拍网格 / 事件表模块（C 路线每部片各有 `timeline.js`）。
+- `beiming/cards/` 独立节拍网格技术卡待晋升（共享层已新增 `engine/production/timeline.js` `beatGrid` 与 `engine/core/tempo.js`）。
 - A 路线动作与镜头用 `monotone` 关键帧表（目前只用于造型）。
 - back、阻尼弹簧类缓动（`engine/core/math.js` 没有）。
 - 扫视、眼睑跟随、非周期眨眼；人物"她"的眼动与眨眼。
 - 通用二维骨架、姿态库替换、口型；音素级口型。
 - 按对象分开的墨线沸腾时钟（目前全场共享）。
 - A 路线的运动模糊与拖影帧。
-- 声画对位自动核对（北冥样片的 `audio/check.py` 不查对位）；拍内无跳变检查。
+- 声画对位卡片库条目仍占位（统一 QA 门 `tools/qa/checks/sync.mjs` 与 `engine/audio/cuecheck.py` 已落地，`audio/check.py` 不查对位）；拍内无跳变检查。
 - 时钟函数的单元测试（`tests/` 下只有 production 相关测试）。
 - 帧状态里的视线与手目标（`docs/routes/contracts.md:86`，设计稿）。
 - 六秒表演夹具（`docs/routes/beiming-style.md:190-201`，未制作）。

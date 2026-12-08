@@ -5,13 +5,14 @@
 //     pid 已不在、或心跳过期（进程卡死、pid 被别的进程复用）→ 视为残留：先原子改名再重建，两个进程同时接管也只有一个成功；
 //     读不出内容的锁（别人刚用 'wx' 建出、还没写进去）10 秒内也算有人持有（与 slots.mjs 的 MUTEX_STALE_MS 同口径）
 //   - 释放时只删自己的锁（nonce 对得上才删），进程退出（含异常、信号）时自动释放
-//   acquireLock(target, { argv }) → release()
+//   acquireLock(target, { argv }) → release()；STALE_MS：心跳多久没刷新算过期（别处要按同一口径判断锁新不新时用）
 import fs from 'node:fs';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { RenderError } from './errors.mjs';
 
-const HEARTBEAT_MS = 30000, STALE_MS = 5 * 60 * 1000, EMPTY_GRACE_MS = 10000;
+const HEARTBEAT_MS = 30000, EMPTY_GRACE_MS = 10000;
+export const STALE_MS = 5 * 60 * 1000;
 export const lockPath = target => `${target}.lock`;
 
 export const alive = pid => {
@@ -43,13 +44,13 @@ export function acquireLock(target, { argv = process.argv.slice(1), now = Date.n
     }
     // 残留的锁：原子改名后删掉，再重试创建（只有改名成功的进程有机会接管）
     const tomb = `${file}.stale-${process.pid}-${now()}`;
-    try { fs.renameSync(file, tomb); fs.rmSync(tomb, { force: true }); } catch {}
+    try { fs.renameSync(file, tomb); fs.rmSync(tomb, { force: true }); } catch { /* 另一进程已抢先清理残留锁，下一轮重试建锁 */ }
   }
   throw new RenderError('busy.output-locked', `输出锁 ${file} 争用太激烈，没能取得`, { hint: '同一个 --out 只能有一次渲染' });
 }
 
 function arm(file, nonce) {
-  const beat = setInterval(() => { try { const t = new Date(); fs.utimesSync(file, t, t); } catch {} }, HEARTBEAT_MS);
+  const beat = setInterval(() => { try { const t = new Date(); fs.utimesSync(file, t, t); } catch { /* 心跳刷新锁文件 mtime 失败时忽略，释放逻辑照常清理 */ } }, HEARTBEAT_MS);
   beat.unref();
   let released = false;
   const release = () => {
@@ -57,7 +58,7 @@ function arm(file, nonce) {
     released = true;
     clearInterval(beat);
     process.removeListener('exit', release);
-    if (readLock(file)?.nonce === nonce) { try { fs.rmSync(file, { force: true }); } catch {} }
+    if (readLock(file)?.nonce === nonce) { try { fs.rmSync(file, { force: true }); } catch { /* 退出清理阶段锁文件可能已被移除，忽略即可 */ } }
   };
   process.on('exit', release);
   return release;
