@@ -2,8 +2,10 @@
 // 颜色层与辅助层走 deinterleaveSoA（WASM SIMD128 单遍 SoA 转置）、零拷贝视图；frameExr 默认 RAW（compression 0），可传 2 写 ZIPS；
 // 默认转换 convertShot 单帧原子直写、多帧走 createExrWriter 的 worker_threads 块写器，任一步出错或中止都不留 seq/。
 // 这里逐位核对与旧标量公式一致（0 ULP），并经 renderPlan 真跑多帧转换（含 FFmpeg 出预览 PNG）与各种失败、中止边界。
+// 没装 FFmpeg 的机器（如 Windows CI 分片）：多帧转换照契约报 env.ffmpeg-missing 且零残留，RAW EXR 改由写线程与单帧直路直接写出再逐位核对，不跳过。
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +14,8 @@ import process from 'node:process';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readExr } from '../../core/comp/exr.mjs';
+import { createExrWriter, writeExrFile } from '../../core/comp/exr-worker.mjs';
+import { tools as compTools } from '../comp/index.mjs';
 import { createExecutorRegistry } from '../sources/index.mjs';
 import * as pipeline from './pipeline.mjs';
 
@@ -19,6 +23,8 @@ const PIPELINE_SRC = readFileSync(fileURLToPath(new URL('./pipeline.mjs', import
 const coded = (code) => (e) => e?.code === code && !(e instanceof TypeError) && !(e instanceof RangeError);
 const OK_STOP = { ok: true, complete: true, timedOut: false, errors: [] };
 const PAPER = [0.91, 0.84, 0.7];
+/** 和 convertShot 同源的 FFmpeg（尊重 FFMPEG 环境变量）能不能跑起来 */
+const hasFfmpeg = spawnSync(compTools().ffmpeg, ['-version'], { windowsHide: true, stdio: 'ignore' }).status === 0;
 
 let root;
 before(() => { root = mkdtempSync(join(tmpdir(), 'beiming-pipeline-core-comp-')); });
@@ -206,7 +212,42 @@ async function runPlan(t, name, { frames = [0, 1, 2, 3, 4], shot = shotOf(), reg
 }
 const exrFiles = (shotDir) => (existsSync(join(shotDir, 'exr')) ? readdirSync(join(shotDir, 'exr')) : []);
 
+/** 没有 FFmpeg 时：renderPlan 照契约报 env.ffmpeg-missing、零残留；RAW EXR 由 createExrWriter（多帧）与 writeExrFile（单帧）直接写出，读回逐位核对 */
+async function checkWithoutFfmpeg(t) {
+  for (const [name, opts] of [['multi-ok', {}], ['single-ok', { frames: [2] }]]) {
+    const { result, error, shotDir } = await runPlan(t, name, opts);
+    assert.equal(result, undefined, `${name} 缺 FFmpeg 不交结果`);
+    assert.ok(coded('env.ffmpeg-missing')(error), String(error?.stack ?? error));
+    assert.equal(existsSync(join(shotDir, 'seq')), false, `${name} 缺 FFmpeg 时 seq/ 清干净`);
+    assert.deepEqual(exrFiles(shotDir), [], `${name} 缺 FFmpeg 时不发布残帧`);
+  }
+  const [w, h] = SIZE, n = w * h, dir = join(root, 'no-ffmpeg-writer'), out = join(dir, 'exr');
+  mkdirSync(out, { recursive: true });
+  const job = (tag, seed) => {
+    const { rec, color, layers } = writeFrame(join(dir, tag), w, h, seed, ['depth', 'motion']);
+    const channels = { ...pipeline.colorChannels(readFileSync(rec.color), w, h), ...pipeline.auxChannels(rec, ['depth', 'motion'], n) };
+    return { path: join(out, `${tag}.exr`), spec: { width: w, height: h, channels, compression: 0 }, want: expectedChannels(color, layers, n, null) };
+  };
+  const jobs = [0, 1, 2, 3, 4].map((i) => job(`l${String(i).padStart(4, '0')}`, 100 + i));
+  const writer = createExrWriter({ workers: 2 });
+  try {
+    const written = await Promise.all(jobs.map((j) => writer.write(j.path, j.spec)));
+    for (const r of written) assert.ok(r.bytes > 0, '写线程交回字节数');
+  } finally { await writer.close(); }
+  const single = job('single', 102);
+  assert.ok(writeExrFile(single.path, single.spec) > 0, '单帧直路交回字节数');
+  for (const j of [...jobs, single]) {
+    const decoded = readExr(readFileSync(j.path));
+    assert.equal(decoded.compression, 0, `${j.path} 是 RAW`);
+    assert.deepEqual([decoded.width, decoded.height], [w, h]);
+    assert.deepEqual(Object.keys(decoded.channels).sort(), Object.keys(j.want).sort());
+    for (const [name, plane] of Object.entries(j.want)) sameBits(decoded.channels[name], plane, `${j.path} ${name}`);
+  }
+  assert.deepEqual(readdirSync(out).sort(), ['l0000.exr', 'l0001.exr', 'l0002.exr', 'l0003.exr', 'l0004.exr', 'single.exr'], '没有残留的 .tmp');
+}
+
 test('多帧镜头：默认转换经 worker_threads 写 RAW EXR、FFmpeg 出预览 PNG，逐帧逐位对得上，seq/ 清干净', { timeout: 120000 }, async (t) => {
+  if (!hasFfmpeg) return checkWithoutFfmpeg(t);
   const { result, error, rendered, shotDir } = await runPlan(t, 'multi-ok');
   assert.equal(error, undefined, String(error?.stack ?? error));
   const n = SIZE[0] * SIZE[1];
