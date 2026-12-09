@@ -81,6 +81,23 @@ function rgba8FromGbrpf32le(pixels, width, height) {
   return out;
 }
 
+/** 平面 gbrpf32le（线性光 G|B|R）转交错 half-float RGBA，alpha 补不透明；不裁剪，保留 HDR。 */
+function rgba16fFromGbrpf32le(pixels, width, height) {
+  const count = width * height;
+  if (!(pixels instanceof Float32Array) || pixels.length !== count * 3) {
+    throw new TypeError('rgba16fFromGbrpf32le 需要长度为 3*W*H 的 Float32Array');
+  }
+  const out = new Uint16Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const j = i * 4;
+    out[j] = float32ToFloat16(pixels[count * 2 + i]);
+    out[j + 1] = float32ToFloat16(pixels[i]);
+    out[j + 2] = float32ToFloat16(pixels[count + i]);
+    out[j + 3] = 0x3c00;
+  }
+  return out;
+}
+
 function rgba16fFromSrgb8(pixels) {
   const out = new Uint16Array(pixels.length);
   for (let i = 0; i < pixels.length; i += 4) {
@@ -272,6 +289,8 @@ function wrapOffscreenSession(host, work, { width, height, run, close }) {
       } else if (opts.format === 'rgba16f') {
         if (!hasColorF32 && format === 'rgba8' && raw.pixels instanceof Uint8Array) {
           pixels = rgba16fFromSrgb8(raw.pixels);
+        } else if (!hasColorF32 && format === 'gbrpf32le' && raw.pixels instanceof Float32Array) {
+          pixels = rgba16fFromGbrpf32le(raw.pixels, outWidth, outHeight);
         }
         colorSpace = 'linear-rec709';
         format = 'rgba16f';

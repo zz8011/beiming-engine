@@ -20,6 +20,8 @@ test('T0.2 renderFrame({ format: rgba8|rgba16f, aov }) 确定性线性转 sRGB8 
             meta: { frame: 0, entities: [{ name: 'hero' }], texts: [] },
           };
         }
+        // 平面 gbrpf32le（线性光 G|B|R，这里 G=0.5, B=0, R=1）：请求 rgba16f 时转交错 half-float RGBA 并补不透明 alpha
+        if (frame === 2) return { width: 1, height: 1, colorSpace: 'linear-rec709', format: 'gbrpf32le', pixels: new Float32Array([0.5, 0, 1]) };
         return {
           frame: 1,
           width: 1,
@@ -52,6 +54,9 @@ test('T0.2 renderFrame({ format: rgba8|rgba16f, aov }) 确定性线性转 sRGB8 
   assert.equal(f1Raw.format, 'rgba16f');
   assert.equal(f1Raw.colorSpace, 'linear-rec709');
   assert.deepEqual([...f1Raw.pixels], [0x3800, 0x0000, 0x3c00, 0x3c00]);
+  const f2 = await offSession.renderFrame(2, { format: 'rgba16f' });
+  assert.deepEqual([...f2.pixels], [0x3c00, 0x3800, 0x0000, 0x3c00]);
+  assert.equal(f2.colorSpace, 'linear-rec709');
   await assert.rejects(() => offSession.renderFrame(0, { format: 'yuv420p' }), TypeError);
   await offSession.close();
 

@@ -137,6 +137,17 @@ export function flipNegativeDeterminantWinding(geometry, matrix) {
   return true;
 }
 
+/** 能保持索引数组类型的属性构造器：Float32BufferAttribute 之类会把 Uint16 / Uint32 索引转成浮点数组。 */
+function indexAttributeCtor(source, indexArray) {
+  const { constructor: positionCtor } = source.attributes.position;
+  for (const Ctor of new Set([source.index?.constructor, positionCtor, Object.getPrototypeOf(positionCtor)])) {
+    try {
+      if (new Ctor(indexArray, 1).array?.constructor === indexArray.constructor) return Ctor;
+    } catch { /* 这个候选不能当属性构造器用，换下一个 */ }
+  }
+  throw new TypeError('splitGroupedGeometry 找不到能保持无符号整数索引类型的 BufferAttribute 构造器');
+}
+
 function makeSubGeometry(source, attributes, indexArray, materialIndex) {
   if (typeof source.constructor === 'function' && source.isBufferGeometry) {
     const sub = new source.constructor();
@@ -145,7 +156,7 @@ function makeSubGeometry(source, attributes, indexArray, materialIndex) {
       sub.setAttribute(name, new AttrCtor(array, itemSize, normalized));
     }
     if (indexArray) {
-      const IdxCtor = source.index?.constructor ?? source.attributes.position.constructor;
+      const IdxCtor = indexAttributeCtor(source, indexArray);
       sub.setIndex(new IdxCtor(indexArray, 1));
     }
     sub.userData = { ...(sub.userData ?? {}), materialIndex };

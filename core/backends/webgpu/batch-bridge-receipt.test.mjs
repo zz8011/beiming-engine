@@ -97,6 +97,20 @@ test('E4-5 batch-helpers: 排序、WeakMap 零冗余上传、负行列式翻面�
   assert.ok(bigParts[0].indexArray instanceof Uint32Array);
 });
 
+test('PR #77 R1: 非索引几何体拆分后的索引保持 Uint16 / Uint32，不随 Float32BufferAttribute 变成浮点', () => {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(65539 * 3), 3));
+  geo.addGroup(0, 3, 0);
+  geo.addGroup(3, 65536, 1);
+  const parts = splitGroupedGeometry(geo);
+  geo.dispose();
+  const [small, big] = parts.map((p) => p.geometry.index.array);
+  assert.ok(small instanceof Uint16Array, `3 顶点子几何的索引应是 Uint16Array，实际是 ${small.constructor.name}`);
+  assert.ok(big instanceof Uint32Array, `65536 顶点子几何的索引应是 Uint32Array，实际是 ${big.constructor.name}`);
+  assert.deepEqual([...small], [0, 1, 2]);
+  for (const p of parts) p.geometry.dispose();
+});
+
 test('E4-5 BatchedMesh indirectId TSL 节点: 通过 _indirectTexture 与 drawIndex/instanceIndex 构造逐实例 ID', async () => {
   const boxGeo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
   const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -142,6 +156,23 @@ test('three-bridge: RawMesh <-> THREE.BufferGeometry 无损往返与 DAG 方向�
     bg.dispose();
   }
   assert.throws(() => fromBufferGeometry({}), TypeError);
+});
+
+test('PR #77 R1: normalized 整数 UV / Normal 属性按 GPU 归一化语义解码后写入 RawMesh', () => {
+  const bg = new THREE.BufferGeometry();
+  bg.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  bg.setAttribute('uv', new THREE.BufferAttribute(new Uint16Array([0, 0, 65535, 0, 0, 65535]), 2, true));
+  bg.setAttribute('normal', new THREE.BufferAttribute(new Int8Array([0, 0, 127, 0, 0, -128, 0, -127, 127]), 3, true));
+  const raw = fromBufferGeometry(bg);
+  bg.dispose();
+  assert.deepEqual([...raw.uvs], [0, 0, 1, 0, 0, 1]);
+  assert.deepEqual([...raw.normals], [0, 0, 1, 0, 0, -1, 0, -1, 1]);
+  // 未标 normalized 的整数 UV 原值照抄，不除以 255
+  const plain = new THREE.BufferGeometry();
+  plain.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  plain.setAttribute('uv', new THREE.BufferAttribute(new Uint8Array([0, 0, 1, 0, 0, 1]), 2));
+  assert.deepEqual([...fromBufferGeometry(plain).uvs], [0, 0, 1, 0, 0, 1]);
+  plain.dispose();
 });
 
 test('E4-8 ShotRenderReceipt: spansFrom 钳位倒退时间戳、摘要计算与 NDJSON 落盘', async (t) => {
