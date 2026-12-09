@@ -220,9 +220,29 @@ export function scanText(source, options) {
     () => ({ kind: 'unseededRandom', call: 'random()' })));
 }
 
-/** 目录下（含子目录）的 .js、.mjs，不含测试；返回相对 root 的路径，正斜杠，排好序 */
+const NON_RUNTIME_DIR = new Set(['__bench__', '__tests__']);
+const NON_RUNTIME_FILE = /\.(?:test|spec|bench)\.m?js$/i;
+
+/** 目录下（含子目录）的 .js、.mjs，不含测试与基准目录/脚本（除非被渲染路径静态引用）；返回相对 root 的路径，正斜杠，排好序 */
 export function renderSourceFiles(root, extraDirs = []) {
-  return sourceFiles(root, ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs]);
+  const dirs = ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs];
+  const files = sourceFiles(root, dirs);
+  const seen = new Set(files);
+  const queue = [...files];
+  const prefixes = dirs.map((d) => relative(root, resolve(root, d)).split(sep).join('/'));
+  const underDirs = (rel) => !rel.startsWith('../') && rel !== '..' && prefixes.some((p) => p === '' || rel === p || rel.startsWith(`${p}/`));
+  for (let i = 0; i < queue.length; i++) {
+    const cur = queue[i];
+    if (!/\.m?js$/i.test(cur)) continue;
+    for (const spec of importSpecifiers(readFileSync(join(root, cur), 'utf8'))) {
+      const dep = relative(root, resolve(root, dirname(cur), spec)).split(sep).join('/');
+      if (/\.m?js$/i.test(dep) && underDirs(dep) && !seen.has(dep) && existsSync(join(root, dep))) {
+        seen.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return [...seen].sort();
 }
 
 export function sourceFiles(root, dirs) {
@@ -230,8 +250,9 @@ export function sourceFiles(root, dirs) {
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (/\.m?js$/.test(e.name) && !/\.test\.m?js$/.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
+      if (e.isDirectory()) {
+        if (!NON_RUNTIME_DIR.has(e.name.toLowerCase())) walk(p);
+      } else if (/\.m?js$/.test(e.name) && !NON_RUNTIME_FILE.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
     }
   };
   for (const d of dirs) walk(join(root, d));

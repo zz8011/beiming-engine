@@ -63,6 +63,33 @@ test('K8 scans wall clock and unseeded random in the shared kernel', (t) => {
   assert.deepEqual(report.unseededRandom, [{ path, call: calls[1] }]);
 });
 
+test('T2/T11 排除未被引用的 __bench__/__tests__ 与 *.bench/*.test/*.spec 文件，但静态引用链引入时照常拦截', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-scan-bench-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['core/kernel/__bench__', 'core/kernel/__tests__', 'beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three']) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  const perfNow = ['performance', 'now'].join('.');
+  const mathRand = ['Math', 'random'].join('.');
+  writeFileSync(join(root, 'core/kernel/pure.mjs'), 'export const add = (a, b) => a + b;\n');
+  writeFileSync(join(root, 'core/kernel/__bench__/patch.bench.mjs'), `export const sample = () => ${perfNow}();\n`);
+  writeFileSync(join(root, 'core/kernel/__tests__/helper.mjs'), `export const r = () => ${mathRand}();\n`);
+  writeFileSync(join(root, 'core/kernel/micro.bench.mjs'), `export const t = () => ${perfNow}();\n`);
+  writeFileSync(join(root, 'core/kernel/extra.spec.mjs'), `export const u = () => ${mathRand}();\n`);
+
+  const cleanFiles = renderSourceFiles(root);
+  assert.deepEqual(cleanFiles, ['core/kernel/pure.mjs']);
+  const cleanReport = scanFiles(root, cleanFiles);
+  assert.deepEqual([cleanReport.wallClock, cleanReport.unseededRandom], [[], []]);
+
+  // 反绕过：渲染路径模块若静态引用了 __bench__ 或 *.bench.mjs，必须顺着引用拉回并判红
+  writeFileSync(join(root, 'core/kernel/pure.mjs'), "import { sample } from './__bench__/patch.bench.mjs';\nexport const run = () => sample();\n");
+  const leakedFiles = renderSourceFiles(root);
+  assert.deepEqual(leakedFiles, ['core/kernel/__bench__/patch.bench.mjs', 'core/kernel/pure.mjs']);
+  const leakedReport = scanFiles(root, leakedFiles);
+  assert.deepEqual(leakedReport.wallClock, [{ path: 'core/kernel/__bench__/patch.bench.mjs', call: perfNow }]);
+});
+
 test('静态扫描认得出墙钟和不带种子的随机，白名单只放行点名的那一处', () => {
   // 被找的调用名拆开写：这个目录也会被同样的规则搜
   const clock = ['Date', 'now'].join('.'), perf = ['performance', 'now'].join('.'), random = ['Math', 'random'].join('.');
