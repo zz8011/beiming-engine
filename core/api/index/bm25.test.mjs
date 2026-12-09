@@ -159,3 +159,48 @@ test('非法入参 Fail-Closed：未知分面、非法 limit、空索引均安�
   assert.deepEqual(miss.hits, []);
   assert.ok(miss.relaxedHints.length > 0);
 });
+
+test('P1-2 原型链注入防护：危险属性名索引/检索零异常且不污染原型', () => {
+  const dangerous = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'];
+  const index = createBm25Index([{
+    id: 'evil-proto-probe',
+    ns: 'card',
+    grade: 'L1',
+    costBand: 'low',
+    title: 'constructor __proto__ toString hasOwnProperty valueOf',
+    summary: '原型链危险名探针',
+    tags: dangerous,
+    backends: dangerous,
+  }]);
+
+  for (const q of dangerous) {
+    assert.doesNotThrow(() => index.search(q), `search(${q}) 不得抛错`);
+    assert.doesNotThrow(() => index.search('', { backends: [q] }), `backend 过滤 ${q} 不得抛错`);
+  }
+
+  const hits = index.search('', {});
+  for (const hit of hits.hits) {
+    assert.ok(hit.doc.backends.every((b) => typeof b === 'string'), 'doc.backends 不得泄漏函数');
+    assert.ok(JSON.stringify(hit.doc).includes('[Function') === false);
+  }
+
+  // 原型未被污染，Object.prototype 保持原状
+  assert.equal({}.constructor, Object);
+  assert.equal(Object.prototype.constructor, Object);
+  assert.equal({}.polluted, undefined);
+});
+
+test('EXP-PR53-P2-2: 空查询对重复 ns 先去重，不重复计分也不虚高 totalMatches', () => {
+  const index = createBm25Index(DOCS);
+  const single = index.search('', { ns: ['card'] });
+  const dup = index.search('', { ns: ['card', 'card', 'card'] });
+  assert.equal(single.totalMatches, 2);
+  assert.equal(dup.totalMatches, single.totalMatches);
+  const ids = dup.hits.map((h) => h.doc.id);
+  assert.equal(ids.length, 2);
+  assert.equal(new Set(ids).size, ids.length, '重复 ns 不得产生重复命中');
+  // relaxedHints 的 removedValue 同样不带重复项
+  const miss = index.search('雾', { ns: ['asset', 'asset'] });
+  const hint = miss.relaxedHints.find((h) => h.filter === 'ns');
+  assert.equal(hint?.removedValue, 'asset');
+});

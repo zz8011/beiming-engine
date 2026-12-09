@@ -8,8 +8,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { BUSY_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, openSqliteWalSync, withSqliteTx } from './sqlite-runtime.mjs';
+import { MessageChannel, Worker } from 'node:worker_threads';
+import {
+  BUSY_TIMEOUT_MS, SYNC_TX_TIMEOUT_MS, SqliteRuntimeError, importSqlite, isSqliteBusy,
+  openSqliteWal, openSqliteWalSync, withSqliteBusyRetrySync, withSqliteTx, withSqliteTxSync,
+} from './index.mjs';
 
 const ENTRY = new URL('./index.mjs', import.meta.url).href;
 const execFileAsync = promisify(execFile);
@@ -249,4 +254,261 @@ process.stdout.write(JSON.stringify({ same: a === b, restored: process.emitWarni
   assert.equal(result.seen.filter(([text, type]) => text === 'SQLite is an experimental feature' && type === 'DeprecationWarning').length, 2);
   assert.ok(result.seen.some(([text, options]) => text === 'deprecation sentinel' && options?.type === 'DeprecationWarning'));
   assert.ok(!result.seen.some(([, type]) => type === 'ExperimentalWarning'));
+});
+
+test('withSqliteTxSync 基础提交、onRollback 回滚、保留 rollbackError、禁嵌套与禁返回 Promise', async (t) => {
+  assert.ok(Number.isSafeInteger(SYNC_TX_TIMEOUT_MS) && SYNC_TX_TIMEOUT_MS >= BUSY_TIMEOUT_MS);
+  const dir = await tmp(t);
+  const { db, close } = openSqliteWalSync(path.join(dir, 'sync-tx.sqlite'), { busyTimeoutMs: 321 });
+  try {
+    db.exec('CREATE TABLE t (v TEXT NOT NULL)');
+
+    assert.equal(withSqliteTxSync(db, (conn) => {
+      conn.prepare('INSERT INTO t VALUES (?)').run('ok');
+      return 'committed';
+    }), 'committed');
+    assert.equal(db.prepare('SELECT v FROM t').get().v, 'ok');
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 321);
+
+    const boom = new Error('business failure');
+    const seenRollback = [];
+    let attempts = 0;
+    assert.throws(() => withSqliteTxSync(db, (conn) => {
+      attempts += 1;
+      conn.prepare('INSERT INTO t VALUES (?)').run('rolled-back');
+      throw boom;
+    }, { onRollback: (err) => seenRollback.push(err) }), (err) => err === boom);
+    assert.equal(attempts, 1, '非锁错误严禁重试');
+    assert.deepEqual(seenRollback, [boom]);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM t').get().c, 1);
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 321);
+
+    assert.throws(() => withSqliteTxSync(db, () => withSqliteTxSync(db, () => 1)), (err) => {
+      assert.ok(err instanceof SqliteRuntimeError);
+      assert.equal(err.code, 'SQLITE_TX_NESTED');
+      return true;
+    });
+    assert.equal(withSqliteTxSync(db, () => 'after-nested'), 'after-nested');
+
+    assert.throws(() => withSqliteTxSync(db, (conn) => {
+      conn.prepare('INSERT INTO t VALUES (?)').run('async-leak');
+      return Promise.resolve('nope');
+    }), TypeError);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM t').get().c, 1);
+
+    const original = new Error('tx boom');
+    const hookErr = new Error('mirror restore failed');
+    const rollbackErr = new Error('rollback failed');
+    const mockDb = { exec(sql) { if (sql === 'ROLLBACK') throw rollbackErr; } };
+    assert.throws(() => withSqliteTxSync(mockDb, () => { throw original; }, {
+      onRollback: () => { throw hookErr; },
+    }), (err) => err === original && err.rollbackError === hookErr);
+
+    const original2 = new Error('tx boom 2');
+    assert.throws(() => withSqliteTxSync(mockDb, () => { throw original2; }), (err) => err === original2 && err.rollbackError === rollbackErr);
+
+    assert.throws(() => withSqliteTxSync({}, () => 1), TypeError);
+    assert.throws(() => withSqliteTxSync(db, 'not-a-fn'), TypeError);
+    assert.throws(() => withSqliteTxSync(db, () => 1, { onRollback: 'bad' }), TypeError);
+    for (const bad of [-1, 1.5, NaN, Infinity, '2']) {
+      assert.throws(() => withSqliteTxSync(db, () => 1, { retries: bad }), RangeError);
+      assert.throws(() => withSqliteTxSync(db, () => 1, { timeoutMs: bad }), RangeError);
+      assert.throws(() => withSqliteBusyRetrySync(db, () => 1, { retries: bad }), RangeError);
+      assert.throws(() => withSqliteBusyRetrySync(db, () => 1, { timeoutMs: bad }), RangeError);
+    }
+  } finally { close(); }
+});
+
+test('withSqliteTxSync 与 withSqliteBusyRetrySync 仅重试 SQLITE_BUSY/LOCKED 并在预算内终止', () => {
+  const makeBusy = (code = 5) => Object.assign(new Error('database is locked'), { errcode: code });
+  let beginCalls = 0;
+  let commitCalls = 0;
+  const dbBeginRetry = {
+    exec(sql) {
+      if (sql === 'BEGIN IMMEDIATE') {
+        beginCalls += 1;
+        if (beginCalls <= 3) throw makeBusy(5);
+      }
+      if (sql === 'COMMIT') commitCalls += 1;
+    },
+  };
+  assert.equal(withSqliteTxSync(dbBeginRetry, () => 'ok', { retries: 3 }), 'ok');
+  assert.equal(beginCalls, 4);
+  assert.equal(commitCalls, 1);
+
+  let commitAttempts = 0;
+  let rollbacks = 0;
+  let hookCalls = 0;
+  const dbCommitRetry = {
+    exec(sql) {
+      if (sql === 'COMMIT') {
+        commitAttempts += 1;
+        if (commitAttempts === 1) throw makeBusy(5);
+      }
+      if (sql === 'ROLLBACK') rollbacks += 1;
+    },
+  };
+  assert.equal(withSqliteTxSync(dbCommitRetry, () => 'retried', {
+    retries: 2,
+    onRollback: () => { hookCalls += 1; },
+  }), 'retried');
+  assert.equal(commitAttempts, 2);
+  assert.equal(rollbacks, 1);
+  assert.equal(hookCalls, 1);
+
+  let alwaysBusyCalls = 0;
+  const alwaysBusyDb = {
+    exec(sql) {
+      if (sql === 'BEGIN IMMEDIATE') {
+        alwaysBusyCalls += 1;
+        throw makeBusy(5);
+      }
+    },
+  };
+  assert.throws(() => withSqliteTxSync(alwaysBusyDb, () => 'never', { retries: 2 }), (err) => isSqliteBusy(err));
+  assert.equal(alwaysBusyCalls, 3);
+
+  alwaysBusyCalls = 0;
+  assert.throws(() => withSqliteTxSync(alwaysBusyDb, () => 'never', { retries: 0 }), (err) => isSqliteBusy(err));
+  assert.equal(alwaysBusyCalls, 1);
+
+  let readAttempts = 0;
+  assert.equal(withSqliteBusyRetrySync({ exec() {} }, () => {
+    readAttempts += 1;
+    if (readAttempts <= 2) throw makeBusy(6);
+    return 'read-ok';
+  }, { retries: 3 }), 'read-ok');
+  assert.equal(readAttempts, 3);
+
+  let nonBusyAttempts = 0;
+  const ioErr = new Error('disk io error');
+  assert.throws(() => withSqliteBusyRetrySync({ exec() {} }, () => {
+    nonBusyAttempts += 1;
+    throw ioErr;
+  }, { retries: 3 }), (err) => err === ioErr);
+  assert.equal(nonBusyAttempts, 1);
+});
+
+test('withSqliteTxSync 跨线程写锁竞争：短切片消化 SQLITE_BUSY 且耗尽预算明确失败并恢复 busy_timeout', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'sync-contention.sqlite');
+  const setup = openSqliteWalSync(file, { busyTimeoutMs: 432 });
+  setup.db.exec('CREATE TABLE log (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL)');
+  setup.close();
+
+  const workerScript = `
+    import { workerData } from 'node:worker_threads';
+    import { once } from 'node:events';
+    import { isSqliteBusy, openSqliteWalSync, withSqliteTxSync } from ${JSON.stringify(ENTRY)};
+    const { file, timeoutMs, who, port } = workerData;
+    const { db, close } = openSqliteWalSync(file, { busyTimeoutMs: 432 });
+    try {
+      port.postMessage('ready');
+      await once(port, 'message');
+      const started = performance.now();
+      port.postMessage('engaging');
+      try {
+        withSqliteTxSync(db, (conn) => {
+          conn.prepare('INSERT INTO log (who) VALUES (?)').run(who);
+        }, { timeoutMs });
+        port.postMessage({
+          ok: true,
+          elapsed: performance.now() - started,
+          restoredTimeout: db.prepare('PRAGMA busy_timeout').get().timeout,
+        });
+      } catch (err) {
+        port.postMessage({
+          ok: false,
+          busy: isSqliteBusy(err),
+          elapsed: performance.now() - started,
+          restoredTimeout: db.prepare('PRAGMA busy_timeout').get().timeout,
+          message: err.message,
+        });
+      }
+    } finally {
+      close();
+      port.close();
+    }
+  `;
+
+  async function runContendedWorker(timeoutMs, holdMs, who) {
+    const { port1: port, port2 } = new MessageChannel();
+    const worker = new Worker(workerScript, { eval: true, workerData: { file, timeoutMs, who, port: port2 }, transferList: [port2] });
+    const failure = once(worker, 'error').then(([err]) => { throw err; });
+    const receive = () => Promise.race([once(port, 'message'), failure]);
+    const holder = openSqliteWalSync(file, { busyTimeoutMs: 500 });
+    let holding = false;
+    try {
+      assert.equal((await receive())[0], 'ready');
+      holder.db.exec('BEGIN IMMEDIATE');
+      holding = true;
+      port.postMessage('go');
+      assert.equal((await receive())[0], 'engaging');
+      const resultPromise = receive();
+      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      holder.db.exec('COMMIT');
+      holding = false;
+      return (await resultPromise)[0];
+    } finally {
+      if (holding) holder.db.exec('ROLLBACK');
+      holder.close();
+      port.close();
+      await worker.terminate();
+    }
+  }
+
+  const okRes = await runContendedWorker(5_000, 140, 'waiter-ok');
+  assert.equal(okRes.ok, true, `应在持锁释放后成功提交：${JSON.stringify(okRes)}`);
+  assert.equal(okRes.restoredTimeout, 432);
+
+  const timeoutRes = await runContendedWorker(60, 260, 'waiter-timeout');
+  assert.equal(timeoutRes.ok, false, '超出预算应明确失败');
+  assert.equal(timeoutRes.busy, true, `超时失败应为 SQLITE_BUSY：${JSON.stringify(timeoutRes)}`);
+  assert.equal(timeoutRes.restoredTimeout, 432);
+});
+
+test('8 个 worker_threads 冷启动 openSqliteWalSync + withSqliteTxSync 并发自增零失败且库完整', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'cold-start.sqlite');
+  const script = `
+    import { workerData } from 'node:worker_threads';
+    import { once } from 'node:events';
+    import { SYNC_TX_TIMEOUT_MS, openSqliteWalSync, withSqliteTxSync } from ${JSON.stringify(ENTRY)};
+    const { file, count, port } = workerData;
+    port.postMessage('ready');
+    await once(port, 'message');
+    for (let i = 0; i < count; i++) {
+      const { db, close } = openSqliteWalSync(file, { busyTimeoutMs: SYNC_TX_TIMEOUT_MS });
+      try {
+        withSqliteTxSync(db, (conn) => {
+          conn.exec('CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK(id=1), n INTEGER NOT NULL)');
+          conn.exec('INSERT OR IGNORE INTO counter VALUES (1, 0)');
+          conn.exec('UPDATE counter SET n = n + 1 WHERE id = 1');
+        }, { timeoutMs: SYNC_TX_TIMEOUT_MS });
+      } finally { close(); }
+    }
+    port.postMessage('done');
+    port.close();
+  `;
+  const workers = Array.from({ length: 8 }, () => {
+    const { port1: port, port2 } = new MessageChannel();
+    const worker = new Worker(script, { eval: true, workerData: { file, count: 10, port: port2 }, transferList: [port2] });
+    const failure = once(worker, 'error').then(([err]) => { throw err; });
+    return { port, worker, receive: () => Promise.race([once(port, 'message'), failure]) };
+  });
+  try {
+    const ready = await Promise.all(workers.map((w) => w.receive()));
+    assert.ok(ready.every(([m]) => m === 'ready'));
+    const done = workers.map((w) => w.receive());
+    for (const { port } of workers) port.postMessage('go');
+    const results = await Promise.all(done);
+    assert.ok(results.every(([m]) => m === 'done'));
+  } finally {
+    await Promise.all(workers.map(({ worker, port }) => { port.close(); return worker.terminate(); }));
+  }
+  const probe = openSqliteWalSync(file, { readOnly: true });
+  try {
+    assert.equal(probe.db.prepare('SELECT n FROM counter WHERE id = 1').get().n, 80);
+    assert.equal(probe.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally { probe.close(); }
 });
