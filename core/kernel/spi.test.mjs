@@ -179,3 +179,59 @@ test('EXP-PR24-P2-1：五个 SPI 入口对 10,000 层深层嵌套均返回规范
   }
   assert.throws(() => validateFramePacket({ ...packet(), telemetry: { deep: deepMap(10000) } }), tooDeep);
 });
+
+test('T1.3 PackProvider 可选 exportIndexEntries 校验与注册表 _snapshot/restore 原子无污染', () => {
+  const baseProvider = {
+    id: 'ext-pack',
+    async search() { return []; },
+    async resolve() { return {}; },
+    async lockDigest() { return `sha256:${'0'.repeat(64)}`; },
+  };
+  assert.equal(validatePackProvider(baseProvider), baseProvider);
+  const withIndex = { ...baseProvider, exportIndexEntries() { return []; } };
+  assert.equal(validatePackProvider(withIndex), withIndex);
+  for (const bad of [null, 123, 'fn', {}, []]) {
+    assert.throws(
+      () => validatePackProvider({ ...baseProvider, exportIndexEntries: bad }),
+      { name: 'CoreError', code: 'INVALID_SPI', path: '/exportIndexEntries' },
+    );
+  }
+  const throwing = Object.defineProperty({ ...baseProvider }, 'exportIndexEntries', { get() { throw new Error('boom'); } });
+  assert.throws(
+    () => validatePackProvider(throwing),
+    { name: 'CoreError', code: 'INVALID_SPI', path: '/exportIndexEntries' },
+  );
+
+  // RenderBackendRegistry: _snapshot / restore 与失败注册零污染
+  const bReg = createRenderBackendRegistry();
+  const snap0 = bReg._snapshot();
+  assert.throws(() => bReg.register({ id: 'broken-be', deviceClass: 'quantum', open() {} }), CoreError);
+  assert.equal(bReg.has('broken-be'), false);
+  const customA = { id: 'ext.alpha', deviceClass: 'gpu', async open() {} };
+  bReg.register(customA);
+  bReg.unregister('page');
+  assert.equal(bReg.has('ext.alpha'), true);
+  assert.equal(bReg.has('page'), false);
+  // 损坏快照恢复必须先全量校验，失败时零污染当前表
+  assert.throws(() => bReg.restore(null), { name: 'CoreError', code: 'INVALID_SPI', path: '/snapshot' });
+  assert.throws(() => bReg.restore({ entries: [['bad', { id: 'bad', deviceClass: 'nope', open() {} }]] }), CoreError);
+  assert.equal(bReg.has('ext.alpha'), true);
+  // 合法快照恢复精确回滚状态
+  bReg.restore(snap0);
+  assert.equal(bReg.has('ext.alpha'), false);
+  assert.equal(bReg.has('page'), true);
+  assert.deepEqual(bReg.list().map(item => item.id), ['webgpu', 'blender', 'pathtrace', 'page']);
+
+  // PackProviderRegistry: _snapshot / restore 与失败注册零污染
+  const pReg = createPackProviderRegistry();
+  const pSnap = pReg._snapshot();
+  assert.throws(() => pReg.register({ ...baseProvider, exportIndexEntries: 'not-a-fn' }), CoreError);
+  assert.equal(pReg.has('ext-pack'), false);
+  pReg.register(withIndex);
+  assert.equal(pReg.has('ext-pack'), true);
+  assert.throws(() => pReg.restore({ entries: [['mismatch', withIndex]] }), CoreError);
+  assert.equal(pReg.has('ext-pack'), true);
+  pReg.restore(pSnap);
+  assert.equal(pReg.has('ext-pack'), false);
+  assert.equal(pReg.has('mit'), true);
+});

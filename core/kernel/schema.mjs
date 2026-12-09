@@ -433,7 +433,62 @@ export class SchemaRegistry {
       });
       return check;
     }
+    // 做法参考 pascalorg/editor@470a4857:packages/core/src/schema/base.ts:11-56
+    // 显式禁止递归 metadata schema，阻断通用递归 JSON 定义导致的校验器编译退化与深度放大。
+    function assertNoRecursiveMetadata() {
+      const visited = new Set();
+      function visitChildren(node, uri, path, onChild) {
+        if (!object(node)) return;
+        if (typeof node.$ref === 'string') {
+          const target = resolveRef(node.$ref, uri, pointer(path, '$ref'));
+          onChild(target.dest, target.uri, target.path, false);
+        }
+        for (const key of schemaMaps) {
+          if (!object(node[key])) continue;
+          for (const [name, item] of Object.entries(node[key])) {
+            onChild(item, uri, pointer(pointer(path, key), name), key === 'properties' && name === 'metadata');
+          }
+        }
+        for (const key of schemaLists) {
+          if (!Array.isArray(node[key])) continue;
+          node[key].forEach((item, index) => onChild(item, uri, pointer(pointer(path, key), index), false));
+        }
+        for (const key of childSchemas) {
+          if (Object.hasOwn(node, key)) onChild(node[key], uri, pointer(path, key), false);
+        }
+        if (object(node.dependencies)) {
+          for (const [prop, dep] of Object.entries(node.dependencies)) {
+            if (!Array.isArray(dep)) onChild(dep, uri, pointer(pointer(path, 'dependencies'), prop), false);
+          }
+        }
+      }
+      function checkMetadataAcyclic(node, uri, path, active, clean) {
+        if (!object(node)) return;
+        const key = uri + path;
+        if (active.has(key)) throw new TypeError(`Invalid schema: recursive metadata schema is forbidden at ${path}`);
+        if (clean.has(key)) return;
+        active.add(key);
+        visitChildren(node, uri, path, (subNode, subUri, subPath) => {
+          checkMetadataAcyclic(subNode, subUri, subPath, active, clean);
+        });
+        active.delete(key);
+        clean.add(key);
+      }
+      function scan(node, uri, path) {
+        if (!object(node)) return;
+        const key = uri + path;
+        if (visited.has(key)) return;
+        visited.add(key);
+        visitChildren(node, uri, path, (subNode, subUri, subPath, isMetadataProp) => {
+          if (isMetadataProp) checkMetadataAcyclic(subNode, subUri, subPath, new Set(), new Set());
+          scan(subNode, subUri, subPath);
+        });
+      }
+      scan(document, root, '#');
+    }
+
     const check = build(document, root, '#', 0);
+    assertNoRecursiveMetadata();
     function validate(value) {
       const errors = [];
       try {

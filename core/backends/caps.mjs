@@ -1,0 +1,170 @@
+// 北冥引擎 · 渲染后端能力描述协议（caps/1.0）：覆盖全部 8 类规范后端（7 内置 + ext.<id>）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
+
+export const CAPS_FORMAT = 'caps/1.0';
+export const VALID_RENDER_MODES = Object.freeze(['stylized-raster', 'realtime-native', 'pathtrace', 'external']);
+export const VALID_TRANSPORTS = Object.freeze(['in-process', 'binary-channel', 'ipc-jsonl']);
+export const VALID_PIXEL_FORMATS = Object.freeze(['rgba8', 'rgba16f', 'gbrpf32le']);
+export const VALID_DETERMINISM = Object.freeze(['hash-cross-machine', 'hash-same-machine', 'non-deterministic']);
+export const CANONICAL_BACKEND_IDS = Object.freeze([
+  'beiming-webgpu',
+  'beiming-page',
+  'beiming-raea',
+  'beiming-pt',
+  'beiming-vork',
+  'beiming-core-pt',
+  'ext.blender',
+]);
+
+const BACKEND_ID_RE = /^(?:beiming-[a-z][a-z0-9-]{0,55}|ext\.[a-z][a-z0-9._-]{0,59})$/;
+const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+
+const fail = (path, expected, received) => {
+  throw new CoreError({ code: 'INVALID_VALUE', path, expected, received });
+};
+
+function freezeStringList(value, path, allowed = null) {
+  if (!Array.isArray(value)) fail(path, '字符串数组', value);
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (typeof item !== 'string') fail(`${path}/${i}`, '非空安全字符串', item);
+    const trimmed = item.trim();
+    if (!trimmed || unsafeKey(trimmed)) fail(`${path}/${i}`, '非空安全字符串', item);
+    if (allowed && !allowed.includes(trimmed)) fail(`${path}/${i}`, allowed.join(' | '), item);
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return Object.freeze(out);
+}
+
+/** 校验并冻结 caps/1.0 渲染后端能力描述对象（Fail-Closed）。 */
+export function validateCapsDescriptor(raw) {
+  if (!plainRecord(raw)) fail('/caps', 'caps/1.0 普通对象', raw);
+  if (raw.format !== CAPS_FORMAT) fail('/caps/format', CAPS_FORMAT, raw.format);
+  if (typeof raw.backendId !== 'string' || !BACKEND_ID_RE.test(raw.backendId) || unsafeKey(raw.backendId)) {
+    fail('/caps/backendId', 'beiming-* 或 ext.<id> 规范后端标识', raw.backendId);
+  }
+  if (!VALID_RENDER_MODES.includes(raw.renderMode)) {
+    fail('/caps/renderMode', VALID_RENDER_MODES.join(' | '), raw.renderMode);
+  }
+  if (raw.deviceClass !== 'cpu' && raw.deviceClass !== 'gpu') {
+    fail('/caps/deviceClass', 'cpu | gpu', raw.deviceClass);
+  }
+  if (!VALID_TRANSPORTS.includes(raw.transport)) {
+    fail('/caps/transport', VALID_TRANSPORTS.join(' | '), raw.transport);
+  }
+  const formats = freezeStringList(raw.formats ?? ['rgba8'], '/caps/formats', VALID_PIXEL_FORMATS);
+  if (formats.length === 0) fail('/caps/formats', '至少一种像素格式', formats);
+  const aov = freezeStringList(raw.aov ?? [], '/caps/aov');
+  const sceneQuery = freezeStringList(raw.sceneQuery ?? [], '/caps/sceneQuery');
+  const determinism = raw.determinism ?? 'hash-same-machine';
+  if (!VALID_DETERMINISM.includes(determinism)) {
+    fail('/caps/determinism', VALID_DETERMINISM.join(' | '), determinism);
+  }
+  const maxResolution = raw.maxResolution ?? [3840, 2160];
+  if (!Array.isArray(maxResolution) || maxResolution.length !== 2 || !maxResolution.every((n) => Number.isSafeInteger(n) && n >= 2 && n % 2 === 0)) {
+    fail('/caps/maxResolution', '正偶数宽高二元组 [width, height]', maxResolution);
+  }
+  const supportsProbe = raw.supportsProbe ?? true;
+  if (typeof supportsProbe !== 'boolean') fail('/caps/supportsProbe', '布尔值', supportsProbe);
+  if (raw.executorDigest !== undefined && (typeof raw.executorDigest !== 'string' || !SHA256_RE.test(raw.executorDigest))) {
+    fail('/caps/executorDigest', 'sha256:<64位小写十六进制>', raw.executorDigest);
+  }
+  return Object.freeze({
+    format: CAPS_FORMAT,
+    backendId: raw.backendId,
+    renderMode: raw.renderMode,
+    deviceClass: raw.deviceClass,
+    transport: raw.transport,
+    formats,
+    aov,
+    sceneQuery,
+    determinism,
+    maxResolution: Object.freeze([maxResolution[0], maxResolution[1]]),
+    supportsProbe,
+    ...(raw.executorDigest ? { executorDigest: raw.executorDigest } : {}),
+  });
+}
+
+const builtin = (backendId, renderMode, deviceClass, transport, extra = {}) => validateCapsDescriptor({
+  format: CAPS_FORMAT,
+  backendId,
+  renderMode,
+  deviceClass,
+  transport,
+  ...extra,
+});
+
+export const BUILTIN_CAPS_DESCRIPTORS = Object.freeze({
+  'beiming-webgpu': builtin('beiming-webgpu', 'stylized-raster', 'gpu', 'in-process', {
+    formats: ['rgba8', 'rgba16f'],
+    aov: ['depth', 'normal', 'objectId'],
+    sceneQuery: ['bbox3d', 'anchor', 'belowGround'],
+    maxResolution: [3840, 2160],
+  }),
+  'beiming-page': builtin('beiming-page', 'stylized-raster', 'cpu', 'binary-channel', {
+    formats: ['rgba8'],
+    aov: [],
+    sceneQuery: ['bbox2d'],
+    maxResolution: [3840, 2160],
+  }),
+  'beiming-raea': builtin('beiming-raea', 'realtime-native', 'gpu', 'ipc-jsonl', {
+    formats: ['rgba8', 'rgba16f'],
+    aov: ['depth', 'normal', 'objectId'],
+    sceneQuery: ['bbox3d', 'anchor'],
+    maxResolution: [3840, 2160],
+  }),
+  'beiming-pt': builtin('beiming-pt', 'pathtrace', 'gpu', 'ipc-jsonl', {
+    formats: ['rgba16f', 'rgba8'],
+    aov: ['depth', 'normal', 'objectId', 'motion'],
+    sceneQuery: ['bbox3d', 'anchor'],
+    maxResolution: [4096, 2160],
+  }),
+  'beiming-vork': builtin('beiming-vork', 'pathtrace', 'gpu', 'ipc-jsonl', {
+    formats: ['rgba16f', 'rgba8'],
+    aov: ['depth', 'normal', 'objectId'],
+    sceneQuery: ['bbox3d'],
+    maxResolution: [4096, 2160],
+  }),
+  'beiming-core-pt': builtin('beiming-core-pt', 'pathtrace', 'gpu', 'ipc-jsonl', {
+    formats: ['rgba16f', 'rgba8'],
+    aov: ['depth', 'normal', 'objectId'],
+    sceneQuery: ['bbox3d'],
+    maxResolution: [4096, 2160],
+  }),
+  'ext.blender': builtin('ext.blender', 'external', 'gpu', 'ipc-jsonl', {
+    formats: ['rgba16f', 'rgba8'],
+    aov: ['depth', 'normal', 'objectId', 'motion'],
+    sceneQuery: ['bbox3d', 'anchor'],
+    maxResolution: [4096, 2160],
+  }),
+});
+
+export function getBuiltinCapsDescriptor(canonicalId) {
+  if (typeof canonicalId !== 'string' || !BACKEND_ID_RE.test(canonicalId) || unsafeKey(canonicalId)) return null;
+  if (Object.hasOwn(BUILTIN_CAPS_DESCRIPTORS, canonicalId)) return BUILTIN_CAPS_DESCRIPTORS[canonicalId];
+  if (canonicalId.startsWith('ext.')) {
+    return builtin(canonicalId, 'external', 'gpu', 'ipc-jsonl', {
+      formats: ['rgba8', 'rgba16f'],
+      aov: ['depth', 'normal', 'objectId'],
+      sceneQuery: ['bbox3d'],
+    });
+  }
+  return null;
+}
+
+export function createCapsDescriptor(overrides = {}) {
+  if (!plainRecord(overrides)) fail('/caps', 'caps/1.0 配置对象', overrides);
+  const base = typeof overrides.backendId === 'string' ? getBuiltinCapsDescriptor(overrides.backendId) : null;
+  return validateCapsDescriptor({
+    format: CAPS_FORMAT,
+    ...(base ?? {}),
+    ...overrides,
+  });
+}
