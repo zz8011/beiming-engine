@@ -7,3 +7,13 @@ export { LIMITER_MARGIN_DB, LOOKAHEAD, MAX_GAIN_DB, master } from './master.mjs'
 export {
   SAMPLE_RATE, anchorStart, filmSampleCount, frameToSample, globalSample, parseRational,
 } from './timeline.mjs';
+export {
+  ALLOWED_LICENSES, AUDIO_LOCK_SCHEMA, AudioLockError, BLOCKED_NON_COMMERCIAL_MODELS,
+  POLICY_GPU_BNE_FIRST, POLICY_REAL_FIRST, VALID_POLICIES, VALID_TIERS,
+  assertCommercialSafeProvenance, computeCueKey, loadAudioLock, safeUnderDir, saveAudioLock,
+  sha256File, validateAudioLock, validateLockEntry, validateRelPath, verifyLockEntry,
+} from './audio-lock.mjs';
+export {
+  BNE_MAGIC, BNE_MAGIC_BYTES, BNE_MAX_PACK_BYTES, BNE_MIN_VALID_BYTES,
+  CORE_BNE_MANIFEST_SCHEMA, CoreBneError, inspectBneHeader, loadCoreBneManifest, matchCoreBneAsset,
+} from './core-bne.mjs';
