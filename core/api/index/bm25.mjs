@@ -101,7 +101,8 @@ function matchesFacets(compiled, facets) {
 }
 
 function normalizeFacets(filters = {}) {
-  const nsList = toStringList(filters.ns);
+  // EXP-PR53-P2-2：先对 ns 去重，重复 ns 不得让空查询 totalMatches 虚高或产生重复命中。
+  const nsList = [...new Set(toStringList(filters.ns))];
   const backendList = normalizeBackendFilter(filters.backends ?? filters.backend);
   const costList = toStringList(filters.costBand);
   const minGrade = filters.minGrade ? String(filters.minGrade).toUpperCase() : 'L1';

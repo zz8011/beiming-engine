@@ -189,3 +189,18 @@ test('P1-2 原型链注入防护：危险属性名索引/检索零异常且不�
   assert.equal(Object.prototype.constructor, Object);
   assert.equal({}.polluted, undefined);
 });
+
+test('EXP-PR53-P2-2: 空查询对重复 ns 先去重，不重复计分也不虚高 totalMatches', () => {
+  const index = createBm25Index(DOCS);
+  const single = index.search('', { ns: ['card'] });
+  const dup = index.search('', { ns: ['card', 'card', 'card'] });
+  assert.equal(single.totalMatches, 2);
+  assert.equal(dup.totalMatches, single.totalMatches);
+  const ids = dup.hits.map((h) => h.doc.id);
+  assert.equal(ids.length, 2);
+  assert.equal(new Set(ids).size, ids.length, '重复 ns 不得产生重复命中');
+  // relaxedHints 的 removedValue 同样不带重复项
+  const miss = index.search('雾', { ns: ['asset', 'asset'] });
+  const hint = miss.relaxedHints.find((h) => h.filter === 'ns');
+  assert.equal(hint?.removedValue, 'asset');
+});
