@@ -159,19 +159,31 @@ export function createLocalExecutor(opts = {}) {
     const { store, controller } = ctx;
     let signal = ctx.signal;
     const frames = [];
-    let session, pending, leaseError;
+    let session, pending, leaseError, timer, stopped = false;
     let status = 'succeeded';
     let error;
+    const interval = Math.max(10, Math.floor(leaseTtlMs / 3));
+    function scheduleRenew(delay) {
+      if (stopped) return;
+      clearTimeout(timer); // 逐帧 renew 可能先于定时器启动心跳，重排前清掉旧定时器，保证至多一个。
+      timer = setTimeout(renew, delay);
+    }
     function renew() {
-      if (leaseError || pending) return pending;
+      if (stopped || leaseError) return;
+      if (pending) return pending;
+      const started = now();
       pending = Promise.resolve().then(() => store.heartbeat(shardId, epoch, leaseTtlMs,
         { done: frames.length, total: endFrame - startFrame })).catch((err) => {
         leaseError = err;
         ctx.fail(err);
-      }).finally(() => { pending = undefined; });
+      }).finally(() => {
+        pending = undefined;
+        // 心跳耗时跨越一个周期时立即续租，绝不静默丢 tick（否则劣化成 2×interval）。
+        if (!stopped && !leaseError) scheduleRenew(Math.max(0, interval - (now() - started)));
+      });
       return pending;
     }
-    const timer = setInterval(renew, Math.max(10, Math.floor(leaseTtlMs / 3)));
+    scheduleRenew(interval);
     try {
       const shotPlan = shotPlanOf(ctx.plan, ctx.shots.get(shotId));
       if (shotPlan.env?.signal) signal = AbortSignal.any([signal, shotPlan.env.signal]);
@@ -207,7 +219,8 @@ export function createLocalExecutor(opts = {}) {
         error ??= err;
         ctx.fail(err);
       } finally {
-        clearInterval(timer);
+        stopped = true;
+        clearTimeout(timer);
         await pending;
       }
     }
