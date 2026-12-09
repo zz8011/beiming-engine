@@ -1,0 +1,552 @@
+// 北冥引擎 · v4 统一控制面 HTTP 服务器（单源 contract.mjs：8 正交动词 + 4 HTTP-Only 端点 + 5 扩展钩子）。
+// 严守不变式：/probe 零落盘零 rev 增长；PUT /film 过 5 阶 PatchGuard 与 shots/<shotId>/* 不相交变基；/approvals 仅限人类。
+// SPDX-License-Identifier: MIT
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { atomicWriteJson, createLogger } from '../foundation/index.mjs';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { applyPatchTransaction } from '../kernel/patch-apply.mjs';
+import { buildCapabilities, buildCapabilitiesRouter } from './capabilities.mjs';
+import { CONTRACT_VERB_NAMES, HTTP_ONLY_NAMES, RUN_ACTIONS, resolveRetiredRoute } from './contract.mjs';
+import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, httpStatusFor, invalid, newRunId, notFound, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
+import { createCompiledIndex } from './index/index.mjs';
+import { runPatchGuards } from './patch-guard.mjs';
+import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
+import { wireValue } from './transport.mjs';
+
+const DEFAULT_BODY_LIMIT = 4 * 1024 * 1024;
+const DEFAULT_WORKBENCH_DIR = fileURLToPath(new URL('./workbench', import.meta.url));
+const MIME_BY_EXT = Object.freeze({
+  '.html': 'text/html; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.webp': 'image/webp', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav',
+  '.exr': 'application/octet-stream',
+});
+
+const normPath = (p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+const pathsOverlap = (a, b) => {
+  const x = normPath(a), y = normPath(b);
+  return !x || !y || x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+};
+
+// 调用方主体（principal）：authHook 决策中透传的归一化身份，仅接受普通对象 + 非空安全字符串 id，杜绝伪造与原型污染。
+const PRINCIPAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+function normalizePrincipal(value) {
+  if (!plainRecord(value)) return null;
+  const id = typeof value.id === 'string' ? value.id.trim() : '';
+  if (!PRINCIPAL_ID_RE.test(id)) return null;
+  const actor = typeof value.actor === 'string' && value.actor.trim() ? value.actor.trim() : 'principal';
+  const role = typeof value.role === 'string' && value.role.trim() ? value.role.trim() : null;
+  const principal = { id, actor };
+  if (role) principal.role = role;
+  return Object.freeze(principal);
+}
+
+function principalError(code, httpStatus, legacyCode, expected) {
+  const err = new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/principal', expected });
+  err.code = code;
+  err.httpStatus = httpStatus;
+  err.exitCode = 4;
+  err.legacyCode = legacyCode;
+  return attachEnvelope(err);
+}
+
+// ~25 行 shots/<shotId>/* 确定性不相交路径前缀变基（零 Proxy DependencyRecorder）。
+export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = null, ops = [], history = [] } = {}) {
+  const incoming = Array.isArray(ops) ? ops : [];
+  if (latestRev <= baseRev) return { ok: true, rebased: false, baseRev, targetRev: baseRev, ops: incoming };
+  const shotScope = shotId ? `shots/${normPath(shotId)}` : null;
+  const changed = new Set();
+  let shotDeleted = false;
+  for (const revEntry of history) {
+    if (!revEntry || (typeof revEntry.rev === 'number' && (revEntry.rev <= baseRev || revEntry.rev > latestRev))) continue;
+    for (const hOp of Array.isArray(revEntry.ops) ? revEntry.ops : []) {
+      const sp = normPath(hOp?.path);
+      if (shotScope && (!sp || sp === 'shots' || (sp === shotScope && (hOp?.op === 'remove' || hOp?.value == null)))) {
+        shotDeleted = true; changed.add(sp || 'shots');
+      } else if ((shotScope && pathsOverlap(shotScope, sp)) || incoming.some((o) => pathsOverlap(o?.path, sp))) {
+        changed.add(sp || '/');
+      }
+    }
+  }
+  if (shotDeleted || changed.size > 0) {
+    return { ok: false, status: 409, code: 'CONFLICT_REV', legacyCode: 'busy.rev-conflict', baseRev, latestRev, shotDeleted, changed: [...changed].sort() };
+  }
+  return { ok: true, rebased: true, baseRev, targetRev: latestRev, ops: incoming };
+}
+
+function tokenMatches(actual, expected) {
+  const a = Buffer.from(actual), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function authorizeRequest(req, route, opts) {
+  if (typeof opts.authHook === 'function') {
+    const decision = await opts.authHook(req, route);
+    if (decision === false) throw attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/headers/authorization', expected: 'authHook 授权通过' }));
+    const record = plainRecord(decision) ? decision : { ok: true };
+    const principal = normalizePrincipal(record.principal);
+    if (!principal) {
+      throw Object.hasOwn(record, 'principal')
+        ? principalError('AUTH_PRINCIPAL_INVALID', 403, 'auth.principal-invalid', 'authHook 返回合法 principal（{id: 非空安全字符串, actor?}）')
+        : principalError('AUTH_PRINCIPAL_MISSING', 401, 'auth.principal-missing', 'authHook 返回包含 principal 的授权决策');
+    }
+    return { ...record, principal };
+  }
+  if (!opts.authToken || route.auth === 'loopback') {
+    const id = route.auth === 'loopback' ? 'loopback' : 'public';
+    return { ok: true, actor: id, principal: Object.freeze({ id, actor: id }) };
+  }
+  const match = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
+  if (!match) throw attachEnvelope(new CoreError({ code: 'AUTH_MISSING', path: '/headers/authorization', expected: 'Authorization: Bearer <token>' }));
+  if (!tokenMatches(match[1], opts.authToken)) throw attachEnvelope(new CoreError({ code: 'AUTH_INVALID_TOKEN', path: '/headers/authorization', expected: '有效 Bearer token' }));
+  return { ok: true, actor: 'token', principal: Object.freeze({ id: 'token', actor: 'token' }) };
+}
+
+async function readJsonBody(req, limit = DEFAULT_BODY_LIMIT) {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > limit) { req.pause(); throw invalid(`请求体不超过 ${limit} 字节`, '/body', declared); }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) { req.pause(); throw invalid(`请求体不超过 ${limit} 字节`, '/body', size); }
+    chunks.push(chunk);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text.trim()) return {};
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (error) {
+    throw attachEnvelope(new CoreError({ code: 'INVALID_JSON', path: '/body', received: error.message, expected: '合法 JSON 请求体' }));
+  }
+  if (!plainRecord(parsed)) throw invalid('JSON 请求体必须为普通对象', '/body', parsed);
+  return parsed;
+}
+
+function sendJson(res, status, value, { wireOpts = {} } = {}) {
+  const payload = `${JSON.stringify(wireValue(value, wireOpts))}\n`;
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+async function resolveJailedPath(rootDir, relSegments) {
+  const rootAbs = await fs.realpath(rootDir).catch(() => path.resolve(rootDir));
+  for (const seg of relSegments) {
+    if (!seg || seg === '.' || seg === '..' || seg.includes('\0') || seg.includes('\\')) {
+      throw attachEnvelope(new CoreError({ code: 'INVALID_VALUE', path: '/path', received: seg, expected: '安全相对路径段（禁止目录穿越）' }));
+    }
+  }
+  const candidate = path.resolve(rootAbs, ...relSegments);
+  if (candidate !== rootAbs && !candidate.startsWith(`${rootAbs}${path.sep}`)) throw attachEnvelope(new CoreError({ code: 'INVALID_VALUE', path: '/path', expected: '位于受控目录内的安全路径' }));
+  const realCandidate = await fs.realpath(candidate).catch((err) => {
+    if (err?.code === 'ENOENT') throw notFound('目标静态资源或产物不存在', '/path', relSegments.join('/'));
+    throw err;
+  });
+  if (realCandidate !== rootAbs && !realCandidate.startsWith(`${rootAbs}${path.sep}`)) throw attachEnvelope(new CoreError({ code: 'INVALID_VALUE', path: '/path', expected: '禁止符号链接越界读取' }));
+  return realCandidate;
+}
+
+async function serveJailedFile(res, rootDir, relSegments) {
+  const filePath = await resolveJailedPath(rootDir, relSegments);
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile()) throw notFound('目标不是可读文件', '/path', relSegments.join('/'));
+  const body = await fs.readFile(filePath);
+  res.writeHead(200, {
+    'content-type': MIME_BY_EXT[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
+    'content-length': body.byteLength,
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-cache',
+  });
+  res.end(body);
+}
+
+function makeApprovalRefusal(message, pathStr = '/approvals') {
+  const err = attachEnvelope(new CoreError({ code: 'AUTH_SPEND_APPROVAL_REQUIRED', path: pathStr, expected: '由人类导演通过 POST /v1/films/:id/approvals/:aid 签署 approvals/spend-*.json', message }));
+  err.refusalKeep = trimRefusalKeep({
+    guard: 'human-only-approval-gate', capabilityId: 'unapproved-paid-cloud-aigc', offendingPath: pathStr.replace(/^\/+/, ''),
+    readings: { humanOnly: true }, alternatives: ['由人类通过 POST /v1/films/:id/approvals/:aid 签署审批文件'],
+  });
+  return err;
+}
+
+export function createV4ControlPlane(opts = {}) {
+  const films = new Map();
+  const jobs = new Map();
+  const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim() ? path.resolve(opts.dataDir) : null;
+  const workbenchDir = opts.workbenchDir ? path.resolve(opts.workbenchDir) : DEFAULT_WORKBENCH_DIR;
+  let cachedCaps = null;
+  let cachedIndex = opts.compiledIndex ?? null;
+
+  function getCapabilities() {
+    if (typeof opts.capabilitiesProvider === 'function') return opts.capabilitiesProvider();
+    if (!cachedCaps) cachedCaps = buildCapabilities({ root: opts.root ?? null, env: opts.env ?? {}, backends: opts.backends ?? null, packs: opts.packs ?? null });
+    return cachedCaps;
+  }
+
+  function getCompiledIndex() {
+    if (!cachedIndex) {
+      cachedIndex = createCompiledIndex({
+        root: opts.root ?? null, capabilities: getCapabilities(), packProviders: opts.packProviders ?? [],
+        cards: opts.cards ? Object.entries(opts.cards).map(([id, def]) => ({ id, ...def })) : undefined,
+      });
+    }
+    return cachedIndex;
+  }
+
+  const requireFilm = (filmId) => {
+    const record = films.get(filmId);
+    if (!record) throw notFound(`影片工作区不存在: ${filmId}`, `/films/${filmId}`, filmId);
+    return record;
+  };
+
+  async function emitEvent(filmId, type, payload = {}) {
+    const film = films.get(filmId);
+    if (!film) return null;
+    const seq = film.events.length + 1;
+    const evt = { format: 'workbench/events/1.0', seq, type, filmId, timestamp: new Date().toISOString(), payload };
+    film.events.push(evt);
+    if (dataDir) {
+      const logPath = path.join(dataDir, 'films', filmId, 'events.ndjson');
+      await fs.mkdir(path.dirname(logPath), { recursive: true });
+      await fs.appendFile(logPath, `${JSON.stringify(evt)}\n`, 'utf8');
+    }
+    const frame = `id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify(evt)}\n\n`;
+    for (const client of film.sseClients) if (!client.writableEnded) client.write(frame);
+    return evt;
+  }
+
+  async function runPolicyHook(ctx, principal = null) {
+    if (typeof opts.policyHook === 'function') {
+      const res = await opts.policyHook(principal ? { ...ctx, principal } : ctx);
+      if (res === false) throw attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: `/policy/${ctx.verb}`, expected: 'policyHook 允许执行' }));
+    }
+  }
+
+  async function capabilities({ view = 'full' } = {}) {
+    const caps = getCapabilities();
+    return view === 'router' ? buildCapabilitiesRouter(caps) : caps;
+  }
+
+  async function indexSearch(body = {}) {
+    const idx = getCompiledIndex();
+    if (typeof idx.ready === 'function') await idx.ready();
+    const constraints = plainRecord(body.constraints) ? body.constraints : {};
+    return idx.search(body.q ?? body.query ?? '', {
+      ...(Array.isArray(body.namespaces) ? { ns: body.namespaces } : {}),
+      ...(body.ns !== undefined ? { ns: body.ns } : {}),
+      ...(Array.isArray(constraints.backends) ? { backends: constraints.backends } : {}),
+      ...(constraints.costBand ? { costBand: constraints.costBand } : {}),
+      ...(Number.isSafeInteger(body.limit) ? { limit: body.limit } : {}),
+    });
+  }
+
+  async function indexGet(id, { sections } = {}) {
+    const idx = getCompiledIndex();
+    if (typeof idx.ready === 'function') await idx.ready();
+    const item = idx.get(id, { sections });
+    if (!item) throw notFound(`索引条目不存在: ${id}`, `/index/item/${id}`, id);
+    return item;
+  }
+
+  async function compileOpen(body = {}, principal = null) {
+    await runPolicyHook({ verb: 'compile', op: 'open', body }, principal);
+    const id = typeof body.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.id) ? body.id : `f_${randomBytes(4).toString('hex')}`;
+    const doc = plainRecord(body.spec) ? structuredClone(body.spec) : (plainRecord(body.film) ? structuredClone(body.film) : {
+      irVersion: '1.0', id, seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 },
+      shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }],
+    });
+    if (!doc.id) doc.id = id;
+    let plan = null;
+    if (doc.irVersion === '1.0' && doc.shots?.every((s) => typeof s.module === 'string')) {
+      try { plan = compileVerb(doc, { backendRegistry: opts.backends }); } catch { plan = null; }
+    }
+    films.set(id, {
+      id, rev: 1, doc, plan, history: [], approvals: new Map(), events: [],
+      sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 },
+    });
+    if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', id, 'film.json'), { rev: 1, doc }, { mkdir: true });
+    await emitEvent(id, 'film.rev.bumped', { prevRev: 0, rev: 1, ops: [], touchedShots: [], actor: 'compile.open' });
+    return { ok: true, film: id, filmId: id, rev: 1, doc, ...(plan ? { lockHash: plan.lockHash } : {}) };
+  }
+
+  async function compileRead(filmId, { view = 'film' } = {}) {
+    const film = requireFilm(filmId);
+    if (view === 'lock') return { ok: true, filmId, rev: film.rev, lockHash: film.plan?.lockHash ?? null };
+    if (view === 'explain') return { ok: true, filmId, rev: film.rev, shots: (film.doc.shots ?? []).map((s) => ({ id: s.id, backend: s.backend ?? s.source, cards: s.cards ?? [] })) };
+    if (view === 'files') return { ok: true, filmId, rev: film.rev, files: ['film.json', 'events.ndjson'] };
+    return { ok: true, filmId, rev: film.rev, doc: film.doc };
+  }
+
+  async function compileDryRun(filmId, body = {}) {
+    const film = requireFilm(filmId);
+    const ops = Array.isArray(body.ops) ? body.ops : [];
+    const applied = ops.length ? applyPatchTransaction(film.doc, ops) : { doc: structuredClone(body.film ?? film.doc), dirty: { shotIds: [], trackIds: [], global: false } };
+    const guardRes = runPatchGuards(film.doc, applied.doc, ops, { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, spendApproval: film.approvals.get('spend'), tokenLimit: opts.envelopeTokenLimit });
+    if (!guardRes.ok) throw guardRes.error;
+    return { ok: true, dryRun: true, filmId, rev: film.rev, dirty: applied.dirty, doc: applied.doc };
+  }
+
+  // POST /v1/films/:id/probe — 单飞、零磁盘写入、rev 严格 0 增长
+  async function probe(filmId, body = {}) {
+    const film = requireFilm(filmId);
+    const shotId = typeof body.shotId === 'string' && body.shotId ? body.shotId : (film.doc.shots?.[0]?.id ?? 's01');
+    film.probeInFlight.get(shotId)?.abort();
+    const ac = new AbortController();
+    film.probeInFlight.set(shotId, ac);
+    const started = performance.now();
+    try {
+      const ops = Array.isArray(body.ops) ? body.ops : [];
+      const previewDoc = ops.length ? applyPatchTransaction(film.doc, ops).doc : film.doc;
+      const rendered = typeof opts.probeRenderer === 'function'
+        ? await opts.probeRenderer({ filmId, shotId, frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal })
+        : { width: Math.min(body.maxWidth ?? 960, previewDoc.output?.size?.[0] ?? 960), height: 540, channel: body.channel ?? 'beauty', pixelsSummary: { ok: true } };
+      film.ledger.probes += 1;
+      return {
+        format: 'probe/0.1', ok: true, overlayId: body.overlayId ?? `ovl_${randomBytes(3).toString('hex')}`,
+        filmId, baseRev: body.baseRev ?? film.rev, rev: film.rev, shotId, frame: body.frame ?? 0, tier: body.tier ?? 'proxy',
+        meta: { format: 'meta/0.1', rev: film.rev, transient: true, diskWrites: 0 },
+        receipt: { format: 'shot-render-receipt/1.0', shotId, rev: film.rev, timingMs: { wallTotalMs: Number((performance.now() - started).toFixed(2)) } },
+        preview: rendered,
+      };
+    } finally {
+      if (film.probeInFlight.get(shotId) === ac) film.probeInFlight.delete(shotId);
+    }
+  }
+
+  // PUT /v1/films/:id/film — 5 阶 PatchGuard + ~25L shots/<shotId>/* 不相交变基 + 原子递增 rev
+  async function commitFilm(filmId, body = {}, principal = null) {
+    await runPolicyHook({ verb: 'diff', op: 'commit', filmId, body }, principal);
+    const film = requireFilm(filmId);
+    const ops = Array.isArray(body.ops) ? body.ops : [];
+    const baseRev = Number.isSafeInteger(body.baseRev) ? body.baseRev : (Number.isSafeInteger(body.rev) ? body.rev : film.rev);
+    let rebased = false;
+    if (baseRev < film.rev) {
+      const rebase = rebaseDisjointOps({ baseRev, latestRev: film.rev, shotId: body.shotId ?? null, ops, history: film.history });
+      if (!rebase.ok) {
+        const conflict = attachEnvelope(new CoreError({ code: 'CONFLICT_REV', path: '/rev', received: baseRev, expected: `与当前 rev=${film.rev} 一致或路径前缀不相交`, message: `修订冲突（baseRev=${baseRev}, latestRev=${film.rev}），重叠路径：${rebase.changed.join(', ')}` }));
+        conflict.refusalKeep = trimRefusalKeep({ guard: 'disjoint-rebase', offendingPath: rebase.changed[0] ?? 'rev', readings: { baseRev, latestRev: film.rev, changed: rebase.changed, shotDeleted: rebase.shotDeleted }, alternatives: ['拉取最新 film 状态后重试变更'] });
+        throw conflict;
+      }
+      rebased = rebase.rebased;
+    }
+    const applied = ops.length ? applyPatchTransaction(film.doc, ops) : { doc: plainRecord(body.film) ? structuredClone(body.film) : film.doc, dirty: { shotIds: [], trackIds: [], global: false } };
+    const guardRes = runPatchGuards(film.doc, applied.doc, ops, { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend'), server: body._server === true, tokenLimit: opts.envelopeTokenLimit });
+    if (!guardRes.ok) throw guardRes.error;
+
+    const prevRev = film.rev;
+    film.rev += 1;
+    film.doc = applied.doc;
+    film.history.push({ rev: film.rev, ops: structuredClone(ops) });
+    film.ledger.commits += 1;
+    if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', filmId, 'film.json'), { rev: film.rev, doc: film.doc }, { mkdir: true });
+    await emitEvent(filmId, 'film.rev.bumped', { prevRev, rev: film.rev, ops, touchedShots: applied.dirty.shotIds, rebased, actor: body.actor ?? 'client' });
+    return { ok: true, filmId, prevRev, rev: film.rev, rebased, dirty: applied.dirty, doc: film.doc };
+  }
+
+  async function diffFilms(filmId, body = {}) {
+    if (body.runA && body.runB) return diffVerb(body.runA, body.runB);
+    const film = requireFilm(filmId);
+    return { ok: true, filmId, rev: film.rev, historyCount: film.history.length, fromRev: body.fromRev ?? Math.max(1, film.rev - 1), toRev: body.toRev ?? film.rev };
+  }
+
+  async function runAction(filmId, body = {}, principal = null) {
+    const action = body.action;
+    const retired = resolveRetiredRoute(action);
+    if (retired?.forbiddenApproval) throw makeApprovalRefusal(retired.migrationHint, '/action');
+    if (typeof action !== 'string' || !RUN_ACTIONS.includes(action)) throw invalid(`允许的动作：${RUN_ACTIONS.join(', ')}`, '/action', action);
+    await runPolicyHook({ verb: 'run', action, filmId, body }, principal);
+    const film = requireFilm(filmId);
+    const jobId = `j_${randomBytes(4).toString('hex')}`;
+    const job = { id: jobId, filmId, action, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
+    jobs.set(jobId, job);
+    film.ledger.runs += 1;
+    await emitEvent(filmId, 'job.state', { jobId, action, status: 'running' });
+    try {
+      const output = typeof opts.runHandler === 'function' ? await opts.runHandler({ filmId, film, jobId, action, body }) : { ok: true, filmId, rev: film.rev, action, tier: job.tier };
+      job.status = 'succeeded';
+      job.result = output;
+      await emitEvent(filmId, 'job.state', { jobId, action, status: 'succeeded' });
+      if ((action === 'verify' || action === 'review') && typeof opts.criticHook === 'function') {
+        const verdict = await opts.criticHook(output, { filmId, jobId, action, film });
+        if (verdict) await emitEvent(filmId, 'qa.verdict', verdict);
+      }
+      return { ok: true, jobId, status: job.status, action, result: output };
+    } catch (error) {
+      job.status = 'failed';
+      job.error = error?.message ?? String(error);
+      await emitEvent(filmId, 'job.state', { jobId, action, status: 'failed', error: job.error });
+      throw error;
+    }
+  }
+
+  async function inspectFilm(filmId, body = {}) {
+    const kind = body.kind ?? 'metrics';
+    if (!filmId && body.target) return inspectVerb(body.target, body);
+    const film = requireFilm(filmId);
+    const report = kind === 'ledger'
+      ? { ok: true, kind, filmId, rev: film.rev, ledger: { ...film.ledger } }
+      : (kind === 'layer-a'
+        ? (() => { const g = runPatchGuards(film.doc, film.doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets }); return { ok: g.ok, kind, filmId, rev: film.rev, diagnostics: g.ok ? [] : [g.error.toJSON()] }; })()
+        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0 });
+    if (typeof opts.criticHook === 'function') {
+      const verdict = await opts.criticHook(report, { filmId, kind, film });
+      if (verdict) { report.verdict = verdict; await emitEvent(filmId, 'qa.verdict', verdict); }
+    }
+    return report;
+  }
+
+  const getJob = (jobId) => {
+    const job = jobs.get(jobId);
+    if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
+    return { ok: true, job };
+  };
+
+  async function cancelJob(jobId) {
+    const job = jobs.get(jobId);
+    if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
+    job.status = 'cancelled';
+    await emitEvent(job.filmId, 'job.state', { jobId, action: job.action, status: 'cancelled' });
+    return { ok: true, jobId, status: 'cancelled' };
+  }
+
+  // POST /v1/films/:id/approvals/:aid — Human-Only D08 / #518 审批闸门
+  async function recordApproval(filmId, aid, body = {}, { actorHeader = '', principal = null } = {}) {
+    const film = requireFilm(filmId);
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(aid)) throw invalid('合法审批 ID', '/aid', aid);
+    const signedByRaw = typeof body.signedBy === 'string' ? body.signedBy.trim() : '';
+    const reviewerRaw = typeof body.reviewer === 'string' ? body.reviewer.trim() : '';
+    if ([actorHeader, signedByRaw, reviewerRaw, String(body.actor ?? '')].some((v) => v.toLowerCase() === 'agent')) {
+      throw makeApprovalRefusal('禁止自动化代理自签审批，请由人类导演签署', `/films/${filmId}/approvals/${aid}`);
+    }
+    const decision = body.decision === undefined ? 'approve' : body.decision;
+    if (decision !== 'approve' && decision !== 'reject') throw invalid('decision 只能为 approve 或 reject', `/films/${filmId}/approvals/${aid}/decision`, decision);
+    const kind = typeof body.kind === 'string' && body.kind.trim() ? body.kind.trim() : 'spend';
+    const reviewer = reviewerRaw || (signedByRaw && signedByRaw.toLowerCase() !== 'human' ? signedByRaw : '');
+    const quoteRaw = typeof body.quote === 'string' && body.quote.trim() ? body.quote.trim() : (typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : '');
+    const quote = quoteRaw || (body.humanConfirmed === true && reviewer ? `${decision} ${kind} by ${reviewer}` : '');
+    if (!quote || !reviewer) throw invalid('人类审批必须包含 quote/reason 与 reviewer/signedBy 字段', `/films/${filmId}/approvals/${aid}`, body);
+    const status = decision === 'reject' ? 'rejected' : 'approved';
+    const maxCostUsd = Number.isFinite(body.maxCostUsd) ? body.maxCostUsd : (Number.isFinite(body.estCostUsd) ? body.estCostUsd : null);
+    const record = { approvalId: aid, filmId, kind, decision, status, quote, reviewer, source: typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'workbench-human', maxCostUsd, signedBy: 'human', signedAt: new Date().toISOString(), ...(principal ? { principal } : {}) };
+    const hookResult = typeof opts.approvalHook === 'function' ? await opts.approvalHook({ filmId, aid, record, film, principal }) : null;
+    if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), record, { mkdir: true });
+    if (decision === 'reject') film.approvals.delete(record.kind);
+    else film.approvals.set(record.kind, record);
+    await emitEvent(filmId, 'approval.resolved', { approvalId: aid, kind: record.kind, decision, status, signedBy: 'human', reviewer: record.reviewer });
+    return { ok: true, approval: record, ...(hookResult ? { hookResult } : {}) };
+  }
+
+  return Object.freeze({
+    films, jobs, workbenchDir, dataDir, capabilities, indexSearch, indexGet,
+    compileOpen, compileRead, compileDryRun, probe, commitFilm, diffFilms, runAction,
+    inspectFilm, getJob, cancelJob, recordApproval, emitEvent,
+  });
+}
+
+export function createV4HttpHandler(opts = {}) {
+  const logger = opts.logger ?? createLogger({ stage: 'v4-http', sink: opts.logSink });
+  const plane = opts.controlPlane ?? createV4ControlPlane(opts);
+  const bodyLimit = opts.bodyLimit ?? DEFAULT_BODY_LIMIT;
+
+  return async function v4Handler(req, res) {
+    const runId = newRunId();
+    try {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const pathname = url.pathname;
+      const method = (req.method ?? 'GET').toUpperCase();
+      // 每请求上下文：authorizeRequest 返回的 principal 归一化后挂入 ctx，随 runPolicyHook / recordApproval 完整透传，缺失/伪造即 Fail-Closed。
+      const ctx = { principal: null };
+      const auth = async (name, authLevel) => {
+        const decision = await authorizeRequest(req, { name, auth: authLevel, method, pathname }, opts);
+        ctx.principal = decision.principal;
+        return decision.principal;
+      };
+
+      if (pathname.startsWith('/pull-lease/v0.1') && typeof opts.pullLeaseHandler === 'function') return await opts.pullLeaseHandler(req, res);
+      if (method === 'GET' && pathname === '/v1/health') return sendJson(res, 200, { ok: true, version: '4.0.0', verbs: CONTRACT_VERB_NAMES, httpOnly: HTTP_ONLY_NAMES });
+      if (method === 'GET' && (pathname === '/workbench' || pathname === '/workbench/' || pathname.startsWith('/workbench/'))) {
+        await auth('workbench-ui', 'loopback');
+        const rel = pathname === '/workbench' || pathname === '/workbench/' ? ['index.html'] : pathname.slice('/workbench/'.length).split('/').map(decodeURIComponent);
+        return await serveJailedFile(res, plane.workbenchDir, rel);
+      }
+      if (method === 'GET' && pathname === '/v1/capabilities') { await auth('capabilities', 'account'); return sendJson(res, 200, await plane.capabilities({ view: url.searchParams.get('view') ?? 'full' })); }
+      if (method === 'POST' && pathname === '/v1/index/search') { await auth('index', 'account'); return sendJson(res, 200, await plane.indexSearch(await readJsonBody(req, bodyLimit))); }
+      if (method === 'POST' && pathname === '/v1/films') { const principal = await auth('compile', 'workspace'); return sendJson(res, 201, await plane.compileOpen(await readJsonBody(req, bodyLimit), principal)); }
+
+      let m;
+      if (method === 'GET' && (m = /^\/v1\/index\/item\/([^/]+)$/.exec(pathname))) {
+        await auth('index', 'account');
+        const sections = url.searchParams.get('sections') ? url.searchParams.get('sections').split(',') : undefined;
+        return sendJson(res, 200, await plane.indexGet(decodeURIComponent(m[1]), { sections }));
+      }
+      if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)$/.exec(pathname))) {
+        await auth('compile', 'workspace');
+        return sendJson(res, 200, await plane.compileRead(decodeURIComponent(m[1]), { view: url.searchParams.get('view') ?? 'film' }));
+      }
+      if (method === 'PUT' && (m = /^\/v1\/films\/([^/]+)\/film$/.exec(pathname))) {
+        const principal = await auth('diff', 'workspace');
+        const filmId = decodeURIComponent(m[1]), body = await readJsonBody(req, bodyLimit);
+        return sendJson(res, 200, url.searchParams.get('dryRun') === 'true' ? await plane.compileDryRun(filmId, body) : await plane.commitFilm(filmId, body, principal));
+      }
+      if (method === 'POST' && (m = /^\/v1\/films\/([^/]+)\/(probe|run|observe|diff)$/.exec(pathname))) {
+        const [, rawId, sub] = m;
+        const filmId = decodeURIComponent(rawId);
+        const principal = await auth(sub === 'observe' ? 'inspect' : sub, 'workspace');
+        const body = await readJsonBody(req, bodyLimit);
+        const out = sub === 'probe' ? await plane.probe(filmId, body) : (sub === 'run' ? await plane.runAction(filmId, body, principal) : (sub === 'observe' ? await plane.inspectFilm(filmId, body) : await plane.diffFilms(filmId, body)));
+        return sendJson(res, 200, out);
+      }
+      if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)\/ledger$/.exec(pathname))) {
+        await auth('inspect', 'workspace');
+        return sendJson(res, 200, await plane.inspectFilm(decodeURIComponent(m[1]), { kind: 'ledger' }));
+      }
+      if (method === 'POST' && (m = /^\/v1\/films\/([^/]+)\/approvals\/([^/]+)$/.exec(pathname))) {
+        const principal = await auth('film-approval', 'workspace');
+        return sendJson(res, 200, await plane.recordApproval(decodeURIComponent(m[1]), decodeURIComponent(m[2]), await readJsonBody(req, bodyLimit), { actorHeader: String(req.headers['x-beiming-actor'] ?? ''), principal }));
+      }
+      if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)\/artifacts\/(.+)$/.exec(pathname))) {
+        await auth('film-artifacts', 'workspace');
+        const filmId = decodeURIComponent(m[1]);
+        const artRoot = opts.artifactsDir ? path.resolve(opts.artifactsDir, filmId) : (plane.dataDir ? path.join(plane.dataDir, 'films', filmId, 'artifacts') : null);
+        if (!artRoot) throw notFound('未配置产物存储目录', pathname, filmId);
+        return await serveJailedFile(res, artRoot, m[2].split('/').map(decodeURIComponent));
+      }
+      if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)\/events$/.exec(pathname))) {
+        await auth('film-events', 'workspace');
+        const filmId = decodeURIComponent(m[1]);
+        const film = plane.films.get(filmId);
+        if (!film) throw notFound(`影片工作区不存在: ${filmId}`, pathname, filmId);
+        const since = Math.max(0, Number(req.headers['last-event-id'] ?? url.searchParams.get('since') ?? 0) || 0);
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
+        for (const evt of film.events) if (evt.seq > since) res.write(`id: ${evt.seq}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+        if (url.searchParams.get('once') === 'true') return res.end();
+        film.sseClients.add(res);
+        req.on('close', () => film.sseClients.delete(res));
+        return;
+      }
+      if ((method === 'GET' || method === 'DELETE') && (m = /^\/v1\/jobs\/([^/]+)$/.exec(pathname))) {
+        await auth('job', 'job');
+        const jobId = decodeURIComponent(m[1]);
+        return sendJson(res, 200, method === 'DELETE' ? await plane.cancelJob(jobId) : plane.getJob(jobId));
+      }
+      throw notFound(`未知路由：${method} ${pathname}`, pathname, `${method} ${pathname}`);
+    } catch (error) {
+      const core = wrapCoreError(error, '/http', '请求成功完成');
+      logger.error(core, { runId, code: core.code });
+      let envelope = formatToolErrorEnvelope(runId, core);
+      if (Number.isFinite(opts.envelopeTokenLimit)) envelope = fitEnvelope(envelope, opts.envelopeTokenLimit);
+      return sendJson(res, httpStatusFor(core), envelope);
+    }
+  };
+}
+
+export function createV4HttpServer(opts = {}) {
+  const controlPlane = opts.controlPlane ?? createV4ControlPlane(opts);
+  const server = http.createServer(createV4HttpHandler({ ...opts, controlPlane }));
+  server.controlPlane = controlPlane;
+  return server;
+}
