@@ -7,6 +7,27 @@ import { dedupeOverlayOps, normalizePath, rebaseOverlay } from './rebase.mjs';
 export const PROBE_DEBOUNCE_MS = 150;
 
 /**
+ * Remove only the ops already committed unchanged; keep ops added in-flight
+ * or re-edited to a new value while the PUT was in-flight (in-flight wins).
+ * @param {Array<{ op?: string, path: string, value?: unknown }>} currentOps
+ * @param {Array<{ op?: string, path: string, value?: unknown }>} submittedOps
+ */
+export function stripCommittedOps(currentOps, submittedOps) {
+  const submitted = new Map();
+  for (const op of submittedOps) {
+    if (op && typeof op === 'object') submitted.set(normalizePath(op.path), op);
+  }
+  return currentOps.filter((op) => {
+    if (!op || typeof op !== 'object') return true;
+    const submittedOp = submitted.get(normalizePath(op.path));
+    if (!submittedOp) return true;
+    const curOp = op.op || 'set';
+    const subOp = submittedOp.op || 'set';
+    return curOp !== subOp || !Object.is(op.value, submittedOp.value);
+  });
+}
+
+/**
  * Create an in-memory FilmTransientOverlay (zero disk writes, rev delta === 0).
  */
 export function createTransientOverlay({
@@ -90,6 +111,7 @@ export function createProbeController({
 } = {}) {
   const overlay = createTransientOverlay({ filmId, baseRev, shotId, frame, tier, maxWidth });
   let pendingTimer = null;
+  let pendingDebounceSettlers = [];
   let inFlightAbort = null;
   let inFlightSeq = 0;
 
@@ -106,6 +128,11 @@ export function createProbeController({
     if (pendingTimer != null) {
       clearTimeoutImpl(pendingTimer);
       pendingTimer = null;
+    }
+    const settlers = pendingDebounceSettlers;
+    pendingDebounceSettlers = [];
+    for (const resolve of settlers) {
+      resolve({ aborted: true, debounced: true });
     }
   }
 
@@ -147,13 +174,14 @@ export function createProbeController({
         },
       );
       if (seq !== inFlightSeq) return { aborted: true, seq };
-      inFlightAbort = null;
       let body;
       try {
         body = await res.json();
       } catch {
         body = { ok: res.ok, status: res.status };
       }
+      if (seq !== inFlightSeq) return { aborted: true, seq };
+      inFlightAbort = null;
       stats.probeCompletedCount += 1;
       const result = { ok: Boolean(res.ok), status: res.status, seq, rev: overlay.baseRev, data: body };
       stats.lastProbe = result;
@@ -172,8 +200,11 @@ export function createProbeController({
   function scheduleProbe() {
     cancelPendingDebounce();
     return new Promise((resolve, reject) => {
+      pendingDebounceSettlers.push(resolve);
       pendingTimer = setTimeoutImpl(() => {
         pendingTimer = null;
+        const idx = pendingDebounceSettlers.indexOf(resolve);
+        if (idx !== -1) pendingDebounceSettlers.splice(idx, 1);
         dispatchProbe().then(resolve, reject);
       }, debounceMs);
     });
@@ -221,6 +252,8 @@ export function createProbeController({
     if (typeof fetchImpl !== 'function') {
       throw new Error('fetch implementation is required for commit');
     }
+    const submittedShotId = overlay.shotId;
+    const submittedOps = rebased.ops.map((op) => ({ ...op }));
     const headers = { 'content-type': 'application/json' };
     if (token) headers.authorization = `Bearer ${token}`;
     const res = await fetchImpl(
@@ -261,8 +294,10 @@ export function createProbeController({
     const nextRev = Number.isInteger(body?.rev)
       ? body.rev
       : (Number.isInteger(body?.data?.rev) ? body.data.rev : rebased.targetRev + 1);
-    overlay.baseRev = nextRev;
-    overlay.ops = [];
+    if (overlay.shotId === submittedShotId) {
+      overlay.baseRev = nextRev;
+      overlay.ops = stripCommittedOps(overlay.ops, submittedOps);
+    }
     stats.commitCount += 1;
     stats.lastConflict = null;
     const done = { ok: true, status: res.status, rev: nextRev, rebased: rebased.rebased, body };

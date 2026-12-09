@@ -50,7 +50,7 @@ export function dedupeOverlayOps(ops = []) {
 function isHostShotDeleted(shotId, op) {
   if (!shotId || !op) return false;
   const p = normalizePath(op.path);
-  const shotPrefix = `shots/${shotId}`;
+  const shotPrefix = `shots/${normalizePath(shotId)}`;
   if (!p || p === 'shots') return true;
   if (p === shotPrefix && (op.op === 'remove' || op.value == null)) return true;
   return false;
@@ -82,11 +82,25 @@ export function rebaseOverlay({
   }
   const shotScope = shotId ? `shots/${normalizePath(shotId)}` : null;
   const changed = new Set();
+  const coveredRevs = new Set();
   let shotDeleted = false;
 
   for (const revEntry of historyRevs) {
     if (!revEntry || typeof revEntry !== 'object') continue;
-    if (typeof revEntry.rev === 'number' && (revEntry.rev <= baseRev || revEntry.rev > latestRev)) continue;
+    if (!Number.isInteger(revEntry.rev)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CONFLICT_REV',
+        historyIncomplete: true,
+        baseRev,
+        latestRev,
+        shotDeleted: false,
+        changed: [],
+      };
+    }
+    if (revEntry.rev <= baseRev || revEntry.rev > latestRev) continue;
+    coveredRevs.add(revEntry.rev);
     const revOps = Array.isArray(revEntry.ops) ? revEntry.ops : [];
     for (const serverOp of revOps) {
       if (!serverOp || typeof serverOp !== 'object') continue;
@@ -99,6 +113,21 @@ export function rebaseOverlay({
       if ((shotScope && pathsOverlap(shotScope, sp)) || ops.some((o) => pathsOverlap(o.path, sp))) {
         changed.add(sp || '/');
       }
+    }
+  }
+
+  for (let rev = baseRev + 1; rev <= latestRev; rev += 1) {
+    if (!coveredRevs.has(rev)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CONFLICT_REV',
+        historyIncomplete: true,
+        baseRev,
+        latestRev,
+        shotDeleted: false,
+        changed: [],
+      };
     }
   }
 
