@@ -138,7 +138,7 @@ test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core
     ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
     ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest | tests-render-env tests-beiming-b tests-rest | core tests-beiming tests-rest tests-core-media tests-api-prod'],
     ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/media/', 'tests-beiming tests-ci tests-rest | tests-beiming-b tests-rest | core tests-beiming tests-rest'],
+    ['core/media/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
     ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
   ];
   for (const [area, want] of cases) {
