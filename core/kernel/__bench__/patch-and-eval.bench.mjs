@@ -203,6 +203,7 @@ export async function runPatchAndEvalBench({
   let dirtyFastPathVerified;
   let totalDirtyShots = 0;
   let totalDirtyEvents = 0;
+  let eventLoopLag;
 
   const tStart = performance.now();
   try {
@@ -269,8 +270,8 @@ export async function runPatchAndEvalBench({
     await yieldTick();
   } finally {
     harness.disarm();
+    eventLoopLag = sampler.stop();
   }
-  const eventLoopLag = sampler.stop();
   const totalMs = Number((performance.now() - tStart).toFixed(3));
 
   assert.equal(harness.counters.fullCopies, 0, `expected 0 full copies, got ${harness.counters.fullCopies}`);

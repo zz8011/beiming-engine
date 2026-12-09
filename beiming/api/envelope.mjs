@@ -1,9 +1,10 @@
 // 信封 envelope/0.1 的拼装：错误码只认 errors.json 里登记过的，退出码按前缀表取（EN3），ok 跟着退出码走（EN1、EN2）。
 // 诊断补齐 layer、severity；没登记的码换成登记过的近义码，原码记进 evidence（EN4）。
 // token 估算口径：UTF-8 字节数 ÷ 3.5 向上取整（和 observe/query.mjs 的 estimateTokens 同一口径）。
-import { readFileSync, writeSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
 import { createLogger, redactSecrets } from '../../core/foundation/logger.mjs';
 import { writeReproBundle } from '../../core/foundation/repro.mjs';
 
@@ -281,4 +282,31 @@ export function createErrorReporter(dataDir, { logger, logStream, onLog }) {
     } catch (cause) { record(cause, { ...fields, code: 'REPRO_WRITE_FAILED' }); }
     return runId;
   };
+}
+
+/** 内容寻址全文已落盘且摘要一致时直接复用（避免 Windows NTFS 覆盖刚读完句柄触发 rename 冲突），否则异步原子写。 */
+export async function persistSpillFile({ file, bytes, digest }) {
+  const existing = statSync(file, { throwIfNoEntry: false });
+  if (existing?.isFile() && existing.size === Buffer.byteLength(bytes)) {
+    try {
+      if (createHash('sha256').update(readFileSync(file)).digest('hex') === digest) return;
+    } catch { /* fall through to atomic write */ }
+  }
+  await atomicWriteFile(file, bytes, { mkdir: true });
+}
+
+/** 后置阶段（spill 落盘、序列化等）抛错兜底收口，绝不退化成 unhandledRejection 拖挂连接直至 headersTimeout。 */
+export function sendFallbackError(res, { runId, wallMs, limit, shuttingDown, err }) {
+  if (!res.headersSent && !res.destroyed) {
+    let fallback = fail('INTERNAL_BUG', '服务端处理失败', { ...(runId ? { data: { runId } } : {}), cost: { wallMs } });
+    fallback.cost.tokens = limit;
+    fallback = fitEnvelope(fallback, limit);
+    fallback.cost.tokens = estimateTokens(fallback);
+    fallback.cost.tokens = estimateTokens(fallback);
+    if (shuttingDown) res.setHeader('connection', 'close');
+    res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });
+    res.end(JSON.stringify(fallback));
+  } else if (!res.writableEnded && !res.destroyed) {
+    res.destroy(err);
+  }
 }

@@ -95,10 +95,14 @@ export function createLook({ THREE, TSL, renderer }, { width: W, height: H, ss =
       markGpu(renderer, 'paper'); paper.prepare();
       camera.updateMatrixWorld();
 
-      // ① 主场景；lookdev 令牌有效且 __LOOKDEV 全部键在纯后期白名单内时才复用快照，普通出片永远重渲
+      // ① 主场景；优先使用显式 p.lookdevCache（传 null/false 显式禁用且绝不回读 globalThis），仅在未传时向后兼容旧 sweep.mjs 令牌
       const lineOn = !!(OL && OL.opacity > 0 && OL.width > 0);
-      const rawToken = globalThis.__OFFSCREEN_LOOKDEV_CACHE ?? null;
-      const token = rawToken !== null && lookdevCacheSafe(globalThis.__LOOKDEV) ? rawToken : null;
+      const explicitCache = p.lookdevCache;
+      const cacheReq = explicitCache !== undefined
+        ? (explicitCache || null)
+        : { token: globalThis.__OFFSCREEN_LOOKDEV_CACHE ?? null, overrides: globalThis.__LOOKDEV };
+      const rawToken = cacheReq?.token ?? null;
+      const token = rawToken !== null && lookdevCacheSafe(cacheReq?.overrides) ? rawToken : null;
       const reuse = token !== null && snapshot?.key === token && snapshot.scene === scene && snapshot.camera === camera;
       let sceneTarget = reuse ? snapshot.target : null;
       let ids = reuse ? snapshot.ids : null;

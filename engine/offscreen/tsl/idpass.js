@@ -6,17 +6,20 @@
 //   renderMrt 接受双附件目标（output + inkId）或按需创建目标的工厂函数；只在全部物体满足与双遍等价的严格条件时才调用工厂并同遍写 ID，否则返回 null。
 //
 // 支持的开关（userData，子物体继承父物体，显式写了以子物体为准）：
-//   outline、outlineWidth、outlineAlpha、outlineGroup、outlinePerInstance（InstancedMesh 默认 true = 逐实例分配连续 ID；false = 共用一个 ID）、
+//   outline、outlineWidth、outlineAlpha、outlineGroup、outlinePerInstance（InstancedMesh / BatchedMesh 默认 true = 逐实例分配连续 ID；false = 共用一个 ID）、
 //   outlineVertex: { tsl: node | ({ THREE, TSL }) => node }（描边物体的自定义顶点位移节点；若材质自带 positionNode 也会自动继承）、
 //   outlineOccluder（'auto' | 'solid' | 'soft' | 'own' | false）：soft = 用物体自己的材质、只按自身 alpha 削减线的可见度（不写深度）；own = 用自己的材质实心挡线（全写 0）。
-//   材质带 map 且设了 alphaTest 或 transparent 时，按贴图 alpha 镂空（阈值 alphaTest > 0 ? alphaTest : 0.5）；MeshBasicNodeMaterial 原生处理 InstancedMesh、SkinnedMesh 与变形目标。
+//   材质带 map 且设了 alphaTest 或 transparent 时，按贴图 alpha 镂空（阈值 alphaTest > 0 ? alphaTest : 0.5）；MeshBasicNodeMaterial 原生处理 InstancedMesh、BatchedMesh、SkinnedMesh 与变形目标。
 //   材质上 userData.noId = true：这个物体不进 ID 图（不描边也不挡线）。
-// 不支持（遇到抛 Error(code 'unsupported.outline')，不静默画错）：BatchedMesh、多材质数组、只给 GLSL 字符串没给 tsl 的 outlineVertex。
+// 不支持（遇到抛 Error(code 'unsupported.outline')，不静默画错）：多材质数组、只给 GLSL 字符串没给 tsl 的 outlineVertex。
 // MRT 只接受与双遍深度/混合语义完全等价的不透明 toonKind 网格（depthWrite/depthTest/LessEqualDepth/NormalBlending、非线框、无本地裁剪/多边形偏移/自定义 fragmentNode、
 // 无 soft/own/outlineVertex/noId、无 overrideMaterial/纹理背景）；任一不满足即回退双遍，且不修改主材质的 mrtNode，避免着色器缓存跨路径污染。
 
 export function createIdPass({ THREE, TSL, renderer }) {
-  const { Fn, If, Discard, uniform, texture, float, vec4, floor, max, normalize, instanceIndex, positionView, normalView, mrt, output } = TSL;
+  const {
+    Fn, If, Discard, uniform, texture, textureLoad, textureSize, float, int, vec4, ivec2,
+    floor, max, normalize, instanceIndex, drawIndex, varying, positionView, normalView, mrt, output,
+  } = TSL;
   const cache = new WeakMap();   // 物体 → { mat, u, sig }：签名不变就复用同一个 ID 材质
   const auxCache = new WeakMap(); // 物体 → { mat, u, sig }：辅助通道（objectId + 线性深度 + 视图法线）缓存
   const objKey = new WeakMap();  // 引用对象 → 递增序号（拼缓存签名用）
@@ -84,8 +87,24 @@ export function createIdPass({ THREE, TSL, renderer }) {
   const drawn = m => !!m && m.visible !== false;
   const inId = m => drawn(m) && m.userData?.noId !== true;
 
-  function idNode(u, inst) {
-    const vId = inst ? u.baseId.add(u.perInstance.mul(float(instanceIndex))) : u.baseId;
+  function batchedIndirectIdNode(batchMesh) {
+    const indirectTex = batchMesh._indirectTexture;
+    if (!indirectTex) throw unsupported(batchMesh, 'BatchedMesh 缺少 _indirectTexture');
+    const vertexIndirectId = Fn((_, builder) => {
+      const batchingIdNode = builder.getDrawIndex() === null ? instanceIndex : drawIndex;
+      const size = int(textureSize(textureLoad(indirectTex), 0).x).toConst();
+      const idx = int(batchingIdNode).toConst();
+      const x = idx.mod(size).toConst();
+      const y = idx.div(size).toConst();
+      return float(textureLoad(indirectTex, ivec2(x, y)).x);
+    })();
+    return varying(vertexIndirectId, 'vBeimingBatchIndirectId');
+  }
+
+  function idNode(u, inst, indirectId = null) {
+    const vId = indirectId
+      ? u.baseId.add(u.perInstance.mul(indirectId))
+      : (inst ? u.baseId.add(u.perInstance.mul(float(instanceIndex))) : u.baseId);
     const hi = floor(vId.div(2048));
     return vec4(vId.sub(hi.mul(2048)), hi, u.width, u.alpha);
   }
@@ -97,10 +116,12 @@ export function createIdPass({ THREE, TSL, renderer }) {
     const side = m0 ? m0.side : THREE.FrontSide;
     const cut = !!(m0 && m0.map && (m0.alphaTest > 0 || m0.transparent));
     const inst = !!o.isInstancedMesh;
+    const batched = !!o.isBatchedMesh;
+    const batchKey = batched ? keyOf(o._indirectTexture) : 0;
     const skelKey = o.isSkinnedMesh ? keyOf(o.skeleton) : 0;
     const posInit = m0?.toonPosInit ?? null;
     const posSrc = ov ? ov.tsl : (m0?.positionNode ?? null);
-    const sig = `${side}|${inst ? 1 : 0}|${skelKey}|${cut ? m0.map.uuid : ''}|${keyOf(posSrc)}|${keyOf(posInit)}`;
+    const sig = `${side}|${inst ? 1 : 0}|${batchKey}|${skelKey}|${cut ? m0.map.uuid : ''}|${keyOf(posSrc)}|${keyOf(posInit)}`;
     let e = cache.get(o);
     if (!e || e.sig !== sig) {
       if (e) { e.mat.dispose(); made.delete(e.mat); }
@@ -113,9 +134,10 @@ export function createIdPass({ THREE, TSL, renderer }) {
       }
       const mat = posInit ? new IdNodeMaterial({ side }) : new THREE.MeshBasicNodeMaterial({ side });
       if (posSrc) mat.positionNode = typeof posSrc === 'function' ? posSrc({ THREE, TSL }) : posSrc;
+      const indirectId = batched ? batchedIndirectIdNode(o) : null;
       mat.fragmentNode = Fn(() => {
         if (cut) If(texture(m0.map).a.lessThan(u.cutRef), () => { Discard(); });
-        return idNode(u, inst);
+        return idNode(u, inst, indirectId);
       })();
       mat.fog = false; mat.toneMapped = false;
       e = { mat, u, sig };
@@ -126,7 +148,6 @@ export function createIdPass({ THREE, TSL, renderer }) {
   }
 
   const checkMesh = (o, ov) => {
-    if (o.isBatchedMesh) throw unsupported(o, 'BatchedMesh');
     if (Array.isArray(o.material)) throw unsupported(o, '多材质数组');
     if (ov && !ov.tsl) throw unsupported(o, 'outlineVertex 只有 GLSL 版，未提供 tsl 节点');
   };
@@ -153,7 +174,10 @@ export function createIdPass({ THREE, TSL, renderer }) {
             if (!groups.has(st.grp)) groups.set(st.grp, nextId++);
             baseId = groups.get(st.grp);
           } else {
-            const n = o.isInstancedMesh && st.per !== false ? o.count : 1;
+            const instCount = o.isInstancedMesh
+              ? o.count
+              : (o.isBatchedMesh ? (o._instanceInfo?.length ?? o.maxInstanceCount ?? 1) : 1);
+            const n = (o.isInstancedMesh || o.isBatchedMesh) && st.per !== false ? instCount : 1;
             baseId = nextId; perInst = n > 1 ? 1 : 0; nextId += Math.max(1, n);
           }
           const wmul = st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
@@ -230,7 +254,7 @@ export function createIdPass({ THREE, TSL, renderer }) {
 
   // 与双遍 idMaterialFor（默认 depthTest=true / LessEqualDepth / NormalBlending / 非线框 / 无本地裁剪与多边形偏移）逐状态核对等价性
   const canMrt = (scene, entries) => !scene.overrideMaterial && !scene.backgroundNode && !scene.background?.isTexture &&
-    entries.every(e => (e.mode === 'outline' || e.mode === 'solid') && !e.ov && e.o.isMesh &&
+    entries.every(e => (e.mode === 'outline' || e.mode === 'solid') && !e.ov && e.o.isMesh && !e.o.isBatchedMesh &&
       e.m0?.isToonTslMaterial === true && !e.m0.transparent && !e.m0.wireframe && e.m0.depthWrite === true &&
       e.m0.depthTest === true && e.m0.depthFunc === THREE.LessEqualDepth &&
       e.m0.colorWrite === true && e.m0.blending === THREE.NormalBlending &&
@@ -280,11 +304,13 @@ export function createIdPass({ THREE, TSL, renderer }) {
     const cutOpacity = !!(m0 && m0.alphaTest > 0);
     const hasCut = !!(cutMap || cutAlphaMap || cutOpacity);
     const inst = !!o.isInstancedMesh;
+    const batched = !!o.isBatchedMesh;
+    const batchKey = batched ? keyOf(o._indirectTexture) : 0;
     const skelKey = o.isSkinnedMesh ? keyOf(o.skeleton) : 0;
     const posInit = m0?.toonPosInit ?? null;
     const normInit = m0?.toonNormalInit ?? null;
     const posSrc = ov ? ov.tsl : (m0?.positionNode ?? null);
-    const sig = `${side}|${inst ? 1 : 0}|${skelKey}|${cutMap ? cutMap.uuid : ''}|${cutAlphaMap ? cutAlphaMap.uuid : ''}|${cutOpacity ? 1 : 0}|${keyOf(posSrc)}|${keyOf(posInit)}|${keyOf(normInit)}`;
+    const sig = `${side}|${inst ? 1 : 0}|${batchKey}|${skelKey}|${cutMap ? cutMap.uuid : ''}|${cutAlphaMap ? cutAlphaMap.uuid : ''}|${cutOpacity ? 1 : 0}|${keyOf(posSrc)}|${keyOf(posInit)}|${keyOf(normInit)}`;
     let e = auxCache.get(o);
     if (!e || e.sig !== sig) {
       if (e) { e.mat.dispose(); made.delete(e.mat); }
@@ -298,6 +324,7 @@ export function createIdPass({ THREE, TSL, renderer }) {
       }
       const mat = (posInit || normInit) ? new AuxNodeMaterial({ side }) : new THREE.MeshBasicNodeMaterial({ side });
       if (posSrc) mat.positionNode = typeof posSrc === 'function' ? posSrc({ THREE, TSL }) : posSrc;
+      const indirectId = batched ? batchedIndirectIdNode(o) : null;
       const idDepthNode = Fn(() => {
         if (hasCut) {
           let a = u.matOpacity;
@@ -305,7 +332,7 @@ export function createIdPass({ THREE, TSL, renderer }) {
           if (cutAlphaMap) a = a.mul(texture(cutAlphaMap).g);
           If(a.lessThanEqual(u.cutRef), () => { Discard(); });
         }
-        const id = idNode(u, inst);
+        const id = idNode(u, inst, indirectId);
         const depth = max(positionView.z.negate(), float(0));
         return vec4(id.x, id.y, depth, id.w);
       })();

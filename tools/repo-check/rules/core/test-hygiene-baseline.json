@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "rule": "core.test-hygiene",
+  "about": "T-001 审轮与审计命名测试文件只减不增冻结基线；新测试一律使用能力语义命名，删除或重命名旧测试后须同步缩减本表。",
+  "files": [
+    "beiming/api/a19-delegate-roles.test.mjs",
+    "beiming/api/m1b-visual-review.test.mjs",
+    "beiming/cards/m1a-cards.test.mjs",
+    "beiming/cards/m4-v15-promotion.test.mjs",
+    "beiming/cards/t10-t12-cards.test.mjs",
+    "beiming/cards/t11-cards.test.mjs",
+    "beiming/cards/t13-cards.test.mjs",
+    "beiming/cards/t14-cards.test.mjs",
+    "beiming/cards/t15-cards.test.mjs",
+    "beiming/cards/t16-cards.test.mjs",
+    "beiming/cards/t17-post-cards.test.mjs",
+    "beiming/cards/t18-look-atmo-cards.test.mjs",
+    "beiming/cards/t19-spine-cards.test.mjs",
+    "beiming/cards/t20-particle-cards.test.mjs",
+    "beiming/cards/t6-cards.test.mjs",
+    "beiming/cards/t7-cards.test.mjs",
+    "beiming/cards/t9-cards.test.mjs",
+    "beiming/sources/o11.test.mjs",
+    "beiming/verify/m3-predicates.test.mjs",
+    "tests/engine/form-fair-audit.test.mjs",
+    "tests/engine/graphics-audit-fixes.test.mjs",
+    "tests/offscreen/t0-vram-diet.test.mjs",
+    "tests/qa/v11-contrast.test.mjs",
+    "tests/qa/v11-resume-integrity.test.mjs",
+    "tests/qa/v11-text-source.test.mjs",
+    "tests/qa/v11-zero-rerender.test.mjs"
+  ]
+}
