@@ -123,6 +123,20 @@ function verifyExistingAudioFile(filePath) {
   return stat.isFile() && stat.size > 0;
 }
 
+// 供 assertCommercialSafeProvenance 使用的合规视图：剔除 Buffer / ArrayBufferView（TypedArray/Uint8Array）等二进制载荷，
+// 避免对 1.9MB 级 PCM 音频逐字节 Object.entries 造成内存暴涨 OOM；字符串与元数据字段仍完整保留以继续执行 #286 红线拦截。
+function provenanceView(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return null;
+  if (Array.isArray(value)) return value.map(provenanceView);
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) continue;
+    out[k] = provenanceView(v);
+  }
+  return out;
+}
+
 export async function resolveSfx(spec, options = {}) {
   const query = typeof spec === 'string' ? spec : String(spec?.query ?? '');
   const cueId = typeof spec === 'object' && spec !== null ? (spec.cueId ?? spec.cue_id ?? null) : null;
@@ -177,9 +191,12 @@ export async function resolveSfx(spec, options = {}) {
   }
   reasons.push('tier0_lock: miss');
 
-  // 预解析可选 Core .bne 清单
+  // 预解析可选 Core .bne 清单：仅在 tier0_lock miss 后惰性加载；首次加载后缓存回 options 供 resolveSfxBatch 复用，
+  // 全量命中 tier0_lock 缓存重放时绝不触碰 coreBneDir（避免缺目录误报错）。
+  const hasExplicitManifest = options.coreBneManifest !== undefined;
   const bneManifest = options.coreBneManifest
     ?? (options.coreBneDir ? loadCoreBneManifest(options.coreBneDir) : null);
+  if (!hasExplicitManifest && options.coreBneDir) options.coreBneManifest = bneManifest;
 
   const tierOrder = resolveTierOrder(policy, offline);
   for (const tier of tierOrder) {
@@ -245,7 +262,7 @@ export async function resolveSfx(spec, options = {}) {
     }
 
     // 商业合规红线（#286 非商用权重硬拒，绝不降级吞错）与许可白名单校验
-    assertCommercialSafeProvenance(cand, tier);
+    assertCommercialSafeProvenance(provenanceView(cand), tier);
     const license = assertCandidateLicense(cand.license, tier);
     const sourceId = typeof cand.sourceId === 'string' && cand.sourceId.trim() ? cand.sourceId.trim() : `${tier}_${cueKey}`;
     const ext = cand.ext ?? (cand.path ? path.extname(cand.path) || '.wav' : '.wav');
@@ -259,6 +276,12 @@ export async function resolveSfx(spec, options = {}) {
     }
 
     let finalPath = cand.path ? path.resolve(cand.path) : null;
+    // Fail-Closed：候选仅有 bytes 且未提供 cacheDir（也无 lockPath 推导的 cacheDir）时无法落盘，
+    // 严禁返回 path: null 与不存在的 cachePath 伪装成功；记为该层失败继续下探，最终统一抛 SfxResolveError。
+    if (!finalPath && !cacheDir) {
+      reasons.push(`${tier}: bytes-require-cacheDir`);
+      continue;
+    }
     let relPath;
     let digest;
 
@@ -269,7 +292,7 @@ export async function resolveSfx(spec, options = {}) {
       digest = staged.sha256;
     } else {
       digest = cand.bytes ? sha256OfBytes(cand.bytes) : sha256File(finalPath);
-      relPath = path.basename(finalPath || `${sourceId}${ext}`);
+      relPath = path.basename(finalPath);
     }
 
     const resolved = buildResolved({
@@ -292,7 +315,8 @@ export async function resolveSfx(spec, options = {}) {
     }
 
     if (lockPath) {
-      const nextEntries = { ...(lockDoc?.entries ?? {}) };
+      // null 原型累加：杜绝 cueKey === '__proto__' 触发原型 setter 吞键（闭环 EXP-PR83-P2-1）。
+      const nextEntries = Object.assign(Object.create(null), lockDoc?.entries ?? {});
       nextEntries[cueKey] = {
         cache_path: relPath,
         sha256: digest,
@@ -316,12 +340,21 @@ export async function resolveSfx(spec, options = {}) {
 
 export async function resolveSfxBatch(cues, options = {}) {
   if (!Array.isArray(cues)) throw new TypeError('resolveSfxBatch 需要数组');
-  const coreBneManifest = options.coreBneManifest
-    ?? (options.coreBneDir ? loadCoreBneManifest(options.coreBneDir) : null);
-  const shared = { ...options, coreBneManifest };
+  // 不在此急切加载 coreBneDir manifest：全量命中 tier0_lock 缓存重放时无需也绝不应因缺 coreBneDir 报错；
+  // resolveSfx 会在首次 tier0_lock miss 后惰性加载并缓存回 shared.coreBneManifest。
+  const shared = { ...options, coreBneManifest: options.coreBneManifest };
   const results = [];
   for (const cue of cues) {
     results.push(await resolveSfx(cue, shared));
+    // 同时传 options.lock 与 lockPath 时，向后合并最新已落盘 entries，避免下一条覆盖上一条已落盘记录。
+    if (options.lockPath && shared.lock) {
+      const lockPath = path.resolve(options.lockPath);
+      const base = validateAudioLock(shared.lock);
+      const onDisk = fs.existsSync(lockPath) ? loadAudioLock(lockPath) : null;
+      const merged = Object.assign(Object.create(null), base.entries);
+      if (onDisk) Object.assign(merged, onDisk.entries);
+      shared.lock = { schema: AUDIO_LOCK_SCHEMA, policy: base.policy, entries: merged };
+    }
   }
   return results;
 }

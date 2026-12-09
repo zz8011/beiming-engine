@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -267,4 +268,109 @@ test('resolveSfxBatch 保持顺序并可与 BigInt 采样换算、BS.1770-4 响�
   assert.equal(audio.frameToSample(24, 0, '24/1', audio.SAMPLE_RATE), 48000);
   assert.equal(typeof audio.measureLoudness, 'function');
   assert.equal(typeof audio.master, 'function');
+});
+
+// 回归 Codex #4862349974：cueId === '__proto__' 时锁写回不得触发原型 setter 吞键（闭环 EXP-PR83-P2-1）。
+test('resolveSfx：cueId === "__proto__" 落锁写回不丢键', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'cache');
+  const res = await audio.resolveSfx(
+    { query: 'proto', cueId: '__proto__', seed: 1, durationS: 0.5 },
+    {
+      lockPath,
+      cacheDir,
+      byoAdapter: async () => ({ bytes: makeFakeWavBytes('proto'), sourceId: 'proto_src', license: 'cc0' }),
+    },
+  );
+  assert.equal(res.cueKey, '__proto__');
+  const loaded = audio.loadAudioLock(lockPath);
+  assert.ok(Object.prototype.hasOwnProperty.call(loaded.entries, '__proto__'), '落锁后不得丢 __proto__ 键');
+  assert.equal(Object.getPrototypeOf(loaded.entries), null, '落锁 entries 不得污染原型');
+});
+
+// 回归 Codex #4862350001：二进制 bytes 载荷不得进入逐字节 Object.entries 合规扫描（防大 PCM OOM）。
+test('resolveSfx：合规扫描跳过二进制 bytes 载荷（受限堆下大 PCM 不逐字节扫描 OOM）', t => {
+  const dir = makeTempDir(t);
+  const cacheDir = path.join(dir, 'cache');
+  const probe = path.join(dir, 'oom-probe.mjs');
+  const resolveSfxPath = path.join(import.meta.dirname, 'resolve-sfx.mjs');
+  fs.writeFileSync(probe, [
+    `import { resolveSfx } from ${JSON.stringify(resolveSfxPath)};`,
+    'const bytes = new Uint8Array(2 * 1024 * 1024);',
+    'const res = await resolveSfx({ query: "big", cueId: "big", seed: 1, durationS: 0.25 }, {',
+    '  cacheDir: process.argv[2],',
+    '  byoAdapter: async () => ({ bytes, sourceId: "big", license: "cc0" }),',
+    '});',
+    'if (res.tier !== "tier1_byo") process.exit(3);',
+  ].join('\n'), 'utf8');
+  // 64MB 旧生代上限：修复前 Object.entries(2MB) 会 OOM 退出非 0；修复后应快速成功。
+  execFileSync(process.execPath, ['--max-old-space-size=64', probe, cacheDir], { stdio: 'pipe' });
+});
+
+// 回归 Codex #4862349983：同时传 lock 与 lockPath 时逐条向后合并已落盘 entries，防止下一条覆盖上一条。
+test('resolveSfxBatch：同时传 lock 与 lockPath 时逐条合并已落盘 entries 不互相覆盖', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'cache');
+  const initialLock = { schema: audio.AUDIO_LOCK_SCHEMA, policy: audio.POLICY_REAL_FIRST, entries: {} };
+  const results = await audio.resolveSfxBatch(
+    [
+      { query: 'a', cueId: 'cue_a', seed: 1, durationS: 0.25 },
+      { query: 'b', cueId: 'cue_b', seed: 2, durationS: 0.5 },
+    ],
+    {
+      lock: initialLock,
+      lockPath,
+      cacheDir,
+      offline: true,
+      proceduralSynth: async ({ cueKey }) => ({ bytes: makeFakeWavBytes(cueKey), durationS: 0.25 }),
+    },
+  );
+  assert.equal(results.length, 2);
+  const loaded = audio.loadAudioLock(lockPath);
+  assert.deepEqual(Object.keys(loaded.entries).sort(), ['cue_a', 'cue_b'], '第二条不得覆盖第一条已落盘记录');
+});
+
+// 回归 Codex #4862349991：仅返回 bytes 且无 cacheDir/lockPath 时必须 Fail-Closed，严禁返回 path:null 伪装成功。
+test('resolveSfx：仅返回 bytes 且无 cacheDir/lockPath 时 Fail-Closed 抛 SfxResolveError', async () => {
+  await assert.rejects(
+    () => audio.resolveSfx(
+      { query: 'bytes only', cueId: 'bytes_only', seed: 1, durationS: 0.25 },
+      { byoAdapter: async () => ({ bytes: makeFakeWavBytes('raw'), sourceId: 'raw', license: 'cc0' }) },
+    ),
+    err => err instanceof audio.SfxResolveError && err.code === 'AUDIO_SFX_UNRESOLVED',
+  );
+});
+
+// 回归 Codex #4862350020：全量命中 tier0_lock 缓存重放时缺 coreBneDir 不得报错（manifest 惰性加载）。
+test('resolveSfxBatch：全量命中 tier0_lock 缓存重放时缺 coreBneDir 不报错（惰性加载）', async t => {
+  const dir = makeTempDir(t);
+  const cacheDir = path.join(dir, 'cache');
+  const rel = 'tier1_byo/hit.wav';
+  const wavPath = path.join(cacheDir, rel);
+  fs.mkdirSync(path.dirname(wavPath), { recursive: true });
+  const wav = makeFakeWavBytes('cached');
+  fs.writeFileSync(wavPath, wav);
+  const digest = audio.sha256File(wavPath);
+  const cachedEntry = {
+    cache_path: rel,
+    sha256: digest,
+    tier: 'tier1_byo',
+    source_id: 'cached',
+    license: 'cc0',
+    policy: 'real_first',
+    duration_s: 0.25,
+    meta: {},
+  };
+  const lockDoc = {
+    schema: audio.AUDIO_LOCK_SCHEMA,
+    policy: audio.POLICY_REAL_FIRST,
+    entries: { cue_a: cachedEntry, cue_b: cachedEntry },
+  };
+  const results = await audio.resolveSfxBatch(
+    [{ query: 'a', cueId: 'cue_a' }, { query: 'b', cueId: 'cue_b' }],
+    { lock: lockDoc, cacheDir, coreBneDir: path.join(dir, 'missing-core-bne') },
+  );
+  assert.deepEqual(results.map(r => r.tier), ['tier0_lock', 'tier0_lock']);
 });
