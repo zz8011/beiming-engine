@@ -6,39 +6,26 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  analyticAgxCube,
+  BEIMING,
+  CONTRACTS_VERSION,
+  KERNEL_EVAL_VERSION,
+  loadCardLibrary,
+  THREE_VERSION,
+} from '../cards/library-snapshot.mjs';
 import { tools as compTools, bakeAgxLut, ensureViewChain as ensureChainDir, SHAPER } from '../comp/index.mjs';
 import { findBlender } from '../sources/blender/host.mjs';
 import { sourceKey as coreKey } from '../sources/core/chassis/build.mjs';
 import { packDir } from '../sources/core/source.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-export const BEIMING = join(HERE, '..');
+export { analyticAgxCube, BEIMING, CONTRACTS_VERSION, KERNEL_EVAL_VERSION, loadCardLibrary, THREE_VERSION };
+
 const REPO = join(BEIMING, '..');
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-// 求值核与契约集的版本：kernel/eval 和契约目录没有导出版本常量，这里照卡文件验证记录里写的版本（0.1.0）
-export const KERNEL_EVAL_VERSION = '0.1.0';
-export const CONTRACTS_VERSION = '0.1.0';
-export const THREE_VERSION = '0.187.0';
 /** comp 分流拼接的对数整形参数（stitch 的写法），取自查找表烘焙的常数 */
 export const VIEW_SHAPER = Object.freeze({ minEv: SHAPER.minStops, maxEv: SHAPER.maxStops, mid: SHAPER.midGray });
-
-/** 读 beiming/cards 下的全部卡：{ 卡名: { card, dir（相对 beiming/）, files: { 相对路径: 字节 } } } */
-export function loadCardLibrary() {
-  const root = join(BEIMING, 'cards');
-  const out = {};
-  for (const p of readdirSync(root, { recursive: true }).filter((x) => String(x).endsWith('card.json')).sort()) {
-    const abs = join(root, dirname(String(p)));
-    const card = JSON.parse(readFileSync(join(abs, 'card.json'), 'utf8'));
-    const files = {};
-    for (const e of readdirSync(abs, { recursive: true, withFileTypes: true })) {
-      if (e.isFile()) files[relative(abs, join(e.parentPath, e.name)).split(sep).join('/')] = readFileSync(join(e.parentPath, e.name));
-    }
-    out[card.id] = { card, dir: relative(BEIMING, abs).split(sep).join('/'), files };
-  }
-  return out;
-}
 
 let blenderCache;
 let blenderEnvKey;
@@ -90,32 +77,102 @@ function collectRuntimeFiles(dir, root, out = []) {
   return out;
 }
 
+const SCENE_PROBE_PLAN = 'beiming/sources/scene-probe-plan.mjs';
+const HOST_SCENE_PROBE_PLAN = 'beiming/host/page/scene-probe-plan.mjs';
+const SCENE_PROBE_MEASURE = 'beiming/sources/scene-probe-measure.mjs';
+const BLENDER_PROBE_DEPS = new Set([
+  HOST_SCENE_PROBE_PLAN,
+  SCENE_PROBE_MEASURE,
+  'beiming/host/page/measure.js',
+  'beiming/sources/three/hosts.mjs',
+]);
+
+const SOURCE_RUNTIME_PROFILES = Object.freeze({
+  three: Object.freeze({
+    dirs: Object.freeze(['beiming/sources/three', 'beiming/host/page']),
+    files: Object.freeze([SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE]),
+    dualLoaded: true,
+    probeDepsNodeOnly: false,
+    hasScenePacks: false,
+    extraCardIds: Object.freeze(['camera.spline']),
+    builtinLegacy: true,
+    launchMode: 'page',
+    slotByDevice: false,
+    browserLaunchError: true,
+    usePageFilmDir: true,
+    hasBrowserBuild: true,
+    nativeSceneExr: true,
+    supportsAbortSignal: true,
+    metersInFlightGpu: true,
+    compositesDisplayPaper: true,
+    isolateInputSnapshot: false,
+    usesCoreLane: false,
+    imageCheck: 'three',
+  }),
+  blender: Object.freeze({
+    dirs: Object.freeze(['beiming/sources/blender']),
+    files: Object.freeze([SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS]),
+    dualLoaded: false,
+    probeDepsNodeOnly: true,
+    hasScenePacks: false,
+    extraCardIds: Object.freeze(['camera.spline']),
+    builtinLegacy: true,
+    launchMode: 'blender',
+    slotByDevice: true,
+    browserLaunchError: false,
+    usePageFilmDir: false,
+    hasBrowserBuild: false,
+    nativeSceneExr: false,
+    supportsAbortSignal: false,
+    metersInFlightGpu: false,
+    compositesDisplayPaper: false,
+    isolateInputSnapshot: true,
+    usesCoreLane: false,
+    imageCheck: 'blender',
+  }),
+  core: Object.freeze({
+    dirs: Object.freeze(['beiming/sources/core']),
+    files: Object.freeze([]),
+    dualLoaded: false,
+    probeDepsNodeOnly: false,
+    hasScenePacks: true,
+    extraCardIds: Object.freeze([]),
+    builtinLegacy: false,
+    launchMode: 'core',
+    slotByDevice: false,
+    browserLaunchError: false,
+    usePageFilmDir: false,
+    hasBrowserBuild: false,
+    nativeSceneExr: false,
+    supportsAbortSignal: false,
+    metersInFlightGpu: false,
+    compositesDisplayPaper: false,
+    isolateInputSnapshot: false,
+    usesCoreLane: true,
+    imageCheck: null,
+  }),
+});
+const runtimeProfileOf = (id) => (typeof id === 'string' && Object.hasOwn(SOURCE_RUNTIME_PROFILES, id) ? SOURCE_RUNTIME_PROFILES[id] : null);
+export const sourceRuntimeProfile = runtimeProfileOf;
+export const cardTargetsSource = (card, sourceId) => Array.isArray(card?.livesIn) && new Set(card.livesIn).has(`source:${sourceId}`);
+
 export function engineCodeDirs(source) {
   // packages/audio 是所有帧源共用的内存母带 / 响度计代码，Node 进程静态导入，必须进引擎代码摘要。
   // core 覆盖 core/kernel 与 core/comp（PR #7 的合成实现）。
   const dirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
-  if (source === 'three') {
-    dirs.push('beiming/sources/three', 'beiming/host/page');
-  } else if (source === 'blender') {
-    dirs.push('beiming/sources/blender');
+  const profile = runtimeProfileOf(source);
+  if (profile) {
+    dirs.push(...profile.dirs);
   } else if (typeof source === 'string' && /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/.test(source)) {
     dirs.push(`beiming/sources/${source}`);
   }
   return dirs;
 }
 
-const SCENE_PROBE_PLAN = 'beiming/sources/scene-probe-plan.mjs';
-const SCENE_PROBE_MEASURE = 'beiming/sources/scene-probe-measure.mjs';
-const BLENDER_PROBE_DEPS = new Set([
-  SCENE_PROBE_MEASURE,
-  'beiming/host/page/measure.js',
-  'beiming/sources/three/hosts.mjs',
-]);
-
 export function engineCodeFiles(source) {
   const files = ['beiming/comp/audio.mjs'];
-  if (source === 'three') files.push(SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE);
-  if (source === 'blender') files.push(SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS);
+  const profile = runtimeProfileOf(source);
+  if (profile) files.push(...profile.files);
   return files;
 }
 
@@ -129,6 +186,7 @@ const NODE_ONLY_ESM_EXACT = new Set([
   'core/backends/webgpu/backend.mjs',
   'beiming/comp/audio.mjs',
   'beiming/host/page/host.mjs',
+  HOST_SCENE_PROBE_PLAN,
   'beiming/sources/blender/caps.mjs',
   'beiming/sources/blender/host.mjs',
   SCENE_PROBE_PLAN,
@@ -149,14 +207,15 @@ const isFoundationMjs = (rel) => rel.startsWith('core/foundation/') && rel.endsW
 const isTrackedInProcessRel = (rel) => isKernelEvalMjs(rel) || isPackagesAudioMjs(rel) || isCoreKernelMjs(rel) || isCoreCompMjs(rel) || isFoundationMjs(rel)
   || NODE_ONLY_ESM_EXACT.has(rel) || DUAL_LOADED_THREE_EXACT.has(rel) || BLENDER_PROBE_DEPS.has(rel);
 // 仅在 Node 进程静态加载、不被浏览器/子进程按请求从磁盘现读的 ESM 文件
-const isNodeOnlyEsmRel = (source, rel) => (
-  NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || isCoreCompMjs(rel) || isFoundationMjs(rel)
-  || (source !== 'three' && (rel === 'core/backends/page/frame-wire.mjs' || isKernelEvalMjs(rel) || isCoreKernelMjs(rel)))
-  || (source === 'blender' && BLENDER_PROBE_DEPS.has(rel))
-);
+const isNodeOnlyEsmRel = (source, rel) => {
+  const profile = runtimeProfileOf(source);
+  return NODE_ONLY_ESM_EXACT.has(rel) || isPackagesAudioMjs(rel) || isCoreCompMjs(rel) || isFoundationMjs(rel)
+    || (!profile?.dualLoaded && (rel === 'core/backends/page/frame-wire.mjs' || isKernelEvalMjs(rel) || isCoreKernelMjs(rel)))
+    || (Boolean(profile?.probeDepsNodeOnly) && BLENDER_PROBE_DEPS.has(rel));
+};
 // 同时被 Node 启动静态导入且被页面宿主按请求从磁盘读给浏览器的双端加载文件（three 帧源）
 const isDualLoadedRel = (source, rel) => (
-  source === 'three' && (DUAL_LOADED_THREE_EXACT.has(rel) || isKernelEvalMjs(rel) || isCoreKernelMjs(rel))
+  Boolean(runtimeProfileOf(source)?.dualLoaded) && (DUAL_LOADED_THREE_EXACT.has(rel) || isKernelEvalMjs(rel) || isCoreKernelMjs(rel))
 );
 
 function runtimeFileDigest(abs) {
@@ -329,6 +388,20 @@ export function coreImage(version, opts = {}) {
   return `sha256:${sha256(Buffer.from(`core\0${version}\0${code}\0`))}`;
 }
 
+const LIVE_IMAGE_RESOLVERS = Object.freeze({
+  three: () => threeImage({ effective: true }),
+  blender: (lockedSource) => {
+    const ver = blenderInfo()?.version ?? lockedSource?.version;
+    return ver ? blenderImage(ver, { effective: true }) : null;
+  },
+});
+
+/** 交付核锁用：返回需核对有效镜像的帧源当前有效摘要；无需镜像核对的帧源返回 undefined */
+export function liveSourceImage(source, lockedSource) {
+  const key = runtimeProfileOf(source)?.imageCheck;
+  return key ? LIVE_IMAGE_RESOLVERS[key](lockedSource) : undefined;
+}
+
 /** 场景包契约 5.7 要算哈希的那段文本：包目录里每个文件一行「sha256、两个空格、相对路径」，按路径的 UTF-8 字节序排。
  *  包里有符号链接就拒、不跟随：5.7 和 SP6 要包哈希只由包里各文件的路径和内容定，跟随链接会把包外的东西算进来，跳过又会漏掉读入方读得到的文件。
  *  包目录本身是符号链接也一样拒：readdirSync 会跟着它读到别处 */
@@ -341,25 +414,6 @@ export function packHashText(dir) {
   const files = entries.filter((e) => e.isFile()).map(rel)
     .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   return Buffer.from(files.map((f) => `${sha256(readFileSync(join(dir, f)))}  ${f}\n`).join(''));
-}
-
-/** 纯 JS 确定性解析式 AgX 对数整形三维查找表（无 Blender 裸机环境兜底，输入已在 SHAPER 对数域 [0, 1]）。 */
-export function analyticAgxCube(gridSize = 33) {
-  const curve = (t) => {
-    const x = Math.min(1, Math.max(0, t));
-    const x2 = x * x;
-    const x4 = x2 * x2;
-    return Math.min(1, Math.max(0, 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232));
-  };
-  const step = 1 / (gridSize - 1);
-  const table = Array.from({ length: gridSize }, (_, i) => curve(i * step).toFixed(6));
-  const lines = ['TITLE "agx-mhc"', `LUT_3D_SIZE ${gridSize}`, 'DOMAIN_MIN 0.0 0.0 0.0', 'DOMAIN_MAX 1.0 1.0 1.0'];
-  for (let b = 0; b < gridSize; b++) {
-    for (let g = 0; g < gridSize; g++) {
-      for (let r = 0; r < gridSize; r++) lines.push(`${table[r]} ${table[g]} ${table[b]}`);
-    }
-  }
-  return `${lines.join('\n')}\n`;
 }
 
 /**
@@ -424,7 +478,7 @@ export function lockContext({ rev, library, lut, chain, assets, machine = { clas
   if (b) sources.blender = { version: b.version, host: 'cycles', image: blenderImage(b.version, opts) };
   const coreShots = (film?.shots ?? []).flatMap((shot) => {
     // 写了 renderer 时出帧的是它那一套（片子描述契约 3.3），场景包取它的 entry；它不是 core、镜头顶层是 core 时，锁生成器照样要顶层这一份
-    const p = [shot.renderer, shot].find((x) => x?.source === 'core');
+    const p = [shot.renderer, shot].find((x) => runtimeProfileOf(x?.source)?.hasScenePacks);
     // 没写 entry 的核心镜头不进 scenePacks：锁生成器照缺了这个镜头的场景包报错
     return typeof p?.entry === 'string' ? [[shot.id, p.entry]] : [];
   });
@@ -439,7 +493,7 @@ export function lockContext({ rev, library, lut, chain, assets, machine = { clas
   return {
     issuer: 'server', contracts: CONTRACTS_VERSION, rev, machine, sources,
     cards: Object.fromEntries(Object.entries(library).map(([id, { card, files }]) => {
-      const status = b && card.livesIn.includes('source:blender') && !card.status.some((s) => s.host === 'cycles' && s.source === b.version)
+      const status = b && cardTargetsSource(card, 'blender') && !card.status.some((s) => s.host === 'cycles' && s.source === b.version)
         && card.status.some((s) => s.host === 'cycles' && sameMinor(s.source, b.version))
         ? [...card.status, { ...card.status.find((s) => s.host === 'cycles'), source: b.version }]
         : card.status;
@@ -460,8 +514,16 @@ function signedChain({ dir, chain }) {
   });
 }
 
+/** 交给指定帧源的卡目录：落点在该帧源的卡，加上其额外声明的跨源数据卡（如相机样条） */
+export function sourceCardDirs(library, sourceId) {
+  const extras = new Set(runtimeProfileOf(sourceId)?.extraCardIds ?? []);
+  return Object.values(library)
+    .filter(({ card }) => cardTargetsSource(card, sourceId) || extras.has(card.id))
+    .map((c) => c.dir)
+    .sort();
+}
+
 /** 交给 three 帧源的卡目录：落点在 three 的卡，加相机样条（数据卡里唯一在 three 有地方写的） */
-export const threeCardDirs = (library) => Object.values(library)
-  .filter(({ card }) => card.livesIn.includes('source:three') || card.id === 'camera.spline').map((c) => c.dir).sort();
+export const threeCardDirs = (library) => sourceCardDirs(library, 'three');
 
 export const monotonicMs = () => Number(process.hrtime.bigint()) / 1e6;
