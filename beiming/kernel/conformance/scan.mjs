@@ -220,7 +220,7 @@ export function scanText(source, options) {
     () => ({ kind: 'unseededRandom', call: 'random()' })));
 }
 
-/** 目录下（含子目录）的 .js、.mjs，不含测试；返回相对 root 的路径，正斜杠，排好序 */
+/** 目录下（含子目录）的 .js、.mjs，不含测试与基准；返回相对 root 的路径，正斜杠，排好序 */
 export function renderSourceFiles(root, extraDirs = []) {
   return sourceFiles(root, ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs]);
 }
@@ -230,8 +230,9 @@ export function sourceFiles(root, dirs) {
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (/\.m?js$/.test(e.name) && !/\.test\.m?js$/.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
+      // 基准脚本量耗时是它的本分，又不在渲染路径上：__bench__ 目录整个不进清单，别处的 .bench.mjs、.bench.js 也不进
+      if (e.isDirectory()) { if (e.name !== '__bench__') walk(p); }
+      else if (/\.m?js$/.test(e.name) && !/\.(?:test|bench)\.m?js$/.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
     }
   };
   for (const d of dirs) walk(join(root, d));

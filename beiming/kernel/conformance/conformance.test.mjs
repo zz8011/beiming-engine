@@ -63,6 +63,25 @@ test('K8 scans wall clock and unseeded random in the shared kernel', (t) => {
   assert.deepEqual(report.unseededRandom, [{ path, call: calls[1] }]);
 });
 
+test('K8 扫描跳过基准：__bench__ 目录里的文件和 .bench.mjs、.bench.js 不进清单，旁边渲染路径里的照抓；仓库的 core/kernel 扫不出墙钟和不带种子的随机', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-k8-bench-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // 调用名拆开写，理由同上一条；写进文件的是真调用。六个文件内容一样，只凭名字分进不进清单
+  const clock = ['performance', 'now'].join('.'), kept = ['bad.mjs', 'benchmark.mjs'];
+  // 基准的四种写法各一个：__bench__ 目录里带 .bench 的、子目录的 __bench__ 里不带 .bench 的、目录外的 .bench.mjs 和 .bench.js
+  const bench = ['__bench__/ok.bench.mjs', 'deep/__bench__/helper.js', 'patch.bench.mjs', 'patch.bench.js'];
+  for (const d of ['beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three', 'core/kernel/__bench__', 'core/kernel/deep/__bench__']) mkdirSync(join(root, d), { recursive: true });
+  for (const f of [...kept, ...bench]) writeFileSync(join(root, 'core/kernel', f), `export const at = () => ${clock}();\n`);
+  const files = renderSourceFiles(root);
+  assert.deepEqual(files, kept.map((f) => `core/kernel/${f}`));
+  assert.deepEqual(scanFiles(root, files), { files, wallClock: files.map((path) => ({ path, call: clock })), unseededRandom: [], allowed: [] });
+  // 真实仓库：基准脚本不在渲染路径的清单里，core/kernel 扫出来是干净的
+  const repo = fileURLToPath(REPO), real = renderSourceFiles(repo);
+  assert.deepEqual(real.filter((f) => f.includes('__bench__/') || /\.bench\.m?js$/.test(f)), []);
+  const { wallClock, unseededRandom } = scanFiles(repo, real.filter((f) => f.startsWith('core/kernel/')));
+  assert.deepEqual([wallClock, unseededRandom], [[], []]);
+});
+
 test('静态扫描认得出墙钟和不带种子的随机，白名单只放行点名的那一处', () => {
   // 被找的调用名拆开写：这个目录也会被同样的规则搜
   const clock = ['Date', 'now'].join('.'), perf = ['performance', 'now'].join('.'), random = ['Math', 'random'].join('.');
