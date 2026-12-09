@@ -132,10 +132,12 @@ export function formatReceiptBreakdown(receipt = {}) {
   const gpuTotalMs = Math.max(sumPasses, Number(receipt.timingMs?.gpuTotalMs) || 0);
   const denom = gpuTotalMs > 0 ? gpuTotalMs : 1;
   return {
-    receiptId: receipt.receiptId ?? 'rcpt_unknown',
+    receiptId: receipt.receiptId ?? receipt.jobId ?? 'rcpt_unknown',
     shotId: receipt.shotId ?? 's01',
-    frameRange: Array.isArray(receipt.frameRange) ? receipt.frameRange : [0, 0],
-    backend: receipt.backend ?? 'unknown',
+    frameRange: Array.isArray(receipt.frameRange)
+      ? receipt.frameRange
+      : (Number.isInteger(receipt.frame) ? [receipt.frame, receipt.frame] : [0, 0]),
+    backend: receipt.backendId ?? receipt.backend ?? 'unknown',
     outcome: receipt.outcome ?? 'settled',
     gpuTotalMs,
     wallTotalMs: Number(receipt.timingMs?.wallTotalMs) || gpuTotalMs,
@@ -288,7 +290,19 @@ export function connectEventsStream({
     } catch {
       parsed = {};
     }
-    const idNum = Number(ev?.lastEventId ?? parsed.seq ?? parsed.id);
+    const rawLastEventId = ev?.lastEventId;
+    const hasLastEventId =
+      (typeof rawLastEventId === 'string' && rawLastEventId.trim() !== '') ||
+      Number.isFinite(rawLastEventId);
+    const idCandidate = hasLastEventId ? rawLastEventId : (parsed.seq ?? parsed.id);
+    const idNum =
+      idCandidate === null ||
+      idCandidate === undefined ||
+      typeof idCandidate === 'boolean' ||
+      typeof idCandidate === 'object' ||
+      (typeof idCandidate === 'string' && idCandidate.trim() === '')
+        ? Number.NaN
+        : Number(idCandidate);
     if (Number.isFinite(idNum) && idNum > cursor) cursor = Math.trunc(idNum);
     onEvent?.({
       seq: Number.isFinite(idNum) ? Math.trunc(idNum) : cursor,
