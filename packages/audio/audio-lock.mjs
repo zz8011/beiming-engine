@@ -219,7 +219,8 @@ export function validateAudioLock(doc) {
   if (!doc.entries || typeof doc.entries !== 'object' || Array.isArray(doc.entries)) {
     throw new AudioLockError('audio.lock.json entries 须为对象');
   }
-  const entries = {};
+  // null 原型累加器：杜绝 cue_id === '__proto__' 触发原型 setter 吞键/污染原型，保证 saveAudioLock 不丢条目。
+  const entries = Object.create(null);
   for (const cid of Object.keys(doc.entries).sort()) {
     if (!cid.trim() || hasSensitiveText(cid)) {
       throw new AudioLockError(`audio.lock.json cue_id 非法或含敏感信息：${cid}`);
