@@ -7,6 +7,7 @@ import {
   COLLECTION_NAMESPACE_MAP, REF_MANIFEST, applyDeletePolicy,
   discoverReferences, extractEventDependency, validateParentCycles,
 } from './ref-manifest.mjs';
+import { tryComputeLocalizedDirtyScopes } from './patch-incremental.mjs';
 
 // 模块私有 Symbol：防止外部伪造凭证篡改编译派生字段，且对 JSON.stringify / Object.keys 零泄漏。
 const DERIVED_WRITE_TOKEN = Symbol('beiming.kernel.derived-write-token');
@@ -343,6 +344,9 @@ const indexByKey = (arr, keyFn) => new Map(Array.isArray(arr) ? arr.map((item, i
 
 // before ∪ after 脏区间失效计算：严格覆盖补丁前后双侧引用集合，防止缓存残留过期镜头/轨道。
 export function computeDirtyScopes(prevDoc, nextDoc, ops = [], manifest = REF_MANIFEST) {
+  if (prevDoc === nextDoc) return { shotIds: [], trackIds: [], global: false };
+  const localized = tryComputeLocalizedDirtyScopes(prevDoc, nextDoc, ops);
+  if (localized) return localized;
   const shotIds = new Set(), trackIds = new Set();
   const prev = plainRecord(prevDoc) ? prevDoc : {}, next = plainRecord(nextDoc) ? nextDoc : {};
   const global = GLOBAL_TOP_KEYS.some(k => !deepEqual(prev[k], next[k]))

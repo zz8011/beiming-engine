@@ -49,14 +49,13 @@ test('doctor validates D21 runtime.lock.json hash mismatch and emits host-path-f
   const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-d21-'));
   t.after(() => fs.rm(repo, { recursive: true, force: true }));
 
-  const lockDir = path.join(repo, 'engine/native');
-  await fs.mkdir(lockDir, { recursive: true });
-  await fs.writeFile(path.join(lockDir, 'runtime.lock.json'), JSON.stringify({ sourceTree: 'sha256:abc123' }), 'utf8');
+  const lockPath = path.join(repo, 'runtime.lock.json');
+  await fs.writeFile(lockPath, JSON.stringify({ sourceTree: 'sha256:abc123' }), 'utf8');
 
   const match = await checkRuntimeLock(repo, { expectedSourceTree: 'sha256:abc123' });
   assert.equal(match.ok, true);
 
-  const mismatch = await checkRuntimeLock(repo, { expectedSourceTree: 'sha256:deadbeef' });
+  const mismatch = await checkRuntimeLock(repo, { expectedSourceTree: 'sha256:deadbeef', lockPath });
   assert.equal(mismatch.ok, false);
   assert.equal(mismatch.code, 'ENV_BACKEND_UNAVAILABLE');
   assert.equal(mismatch.exitCode, 3);

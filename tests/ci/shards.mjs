@@ -47,7 +47,7 @@ export const RENDER_LEGS = [
   leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
-  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'dcc', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
+  leg('tests-rest', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'], ...HEAVY }),
   leg('tests-audio-a', { only: ['audio'], shard: 'a', shard_domain: 'audio', ...HEAVY }),
   leg('tests-audio-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio', ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
@@ -195,15 +195,15 @@ export function isGoldenPixelPath(p) {
 // tests/native、tests/offscreen、tests/style、beiming/jobs 的测试都会跑到它（ci-plan.test.mjs 按引用图算出来 12 个域）。
 // （film：tests/film/mcp-hub.test.mjs 经 tools/mcp/hub.mjs 拉起 beiming/api/cli.mjs mcp）
 const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'];
-const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
+const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'eval', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
-  'core/api/': { domains: ['beiming', 'ci', 'core'], golden: false },
-  'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
-  'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'invariants'], golden: false },
-  'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
+  'core/api/': { domains: ['beiming', 'ci', 'core', 'evals', 'tools'], golden: false },
+  'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'film', 'invariants', 'style', 'tools'], golden: false },
+  'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
+  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'evals', 'invariants', 'tools'], golden: false },
+  'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
   // （film/tools：tools/mcp/hub.mjs 与 tools/capabilities.mjs 拉起/探测 beiming/api/cli.mjs）
   'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'film', 'invariants', 'style', 'tools'], golden: false },

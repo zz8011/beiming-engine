@@ -118,15 +118,38 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
   const rows = documents.map(compileDocument);
   const totalDocs = rows.length;
   const df = new Map();
+  const postings = new Map();
+  const idIndex = new Map();
+  const nsIndex = new Map();
   let sumLength = 0;
 
-  for (const row of rows) {
+  for (let idx = 0; idx < totalDocs; idx += 1) {
+    const row = rows[idx];
     sumLength += row.length;
-    for (const term of row.tf.keys()) {
+    if (row.idLower && !idIndex.has(row.idLower)) idIndex.set(row.idLower, idx);
+    let nsBucket = nsIndex.get(row.doc.ns);
+    if (!nsBucket) {
+      nsBucket = [];
+      nsIndex.set(row.doc.ns, nsBucket);
+    }
+    nsBucket.push(idx);
+    for (const [term, freq] of row.tf.entries()) {
       df.set(term, (df.get(term) ?? 0) + 1);
+      let list = postings.get(term);
+      if (!list) {
+        list = [];
+        postings.set(term, list);
+      }
+      list.push({ idx, tf: freq });
     }
   }
   const avgLen = totalDocs > 0 ? sumLength / totalDocs : 1;
+  let lastQueryStats = {
+    totalDocs,
+    postingsVisited: 0,
+    candidatesEvaluated: 0,
+    fullRowScans: 0,
+  };
 
   function idf(term) {
     const freq = df.get(term) ?? 0;
@@ -134,15 +157,8 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
     return Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5));
   }
 
-  function scoreRow(row, queryWeights, rawLower) {
-    let score = 0;
-    for (const [term, qWeight] of queryWeights.entries()) {
-      const freq = row.tf.get(term);
-      if (!freq) continue;
-      const termIdf = idf(term);
-      const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
-      score += qWeight * termIdf * ((freq * (k1 + 1)) / norm);
-    }
+  function applyExactBoost(row, baseScore, rawLower) {
+    let score = baseScore;
     if (rawLower.length >= 2) {
       if (row.idLower === rawLower) score += 12.0;
       else if (row.idLower.includes(rawLower)) score += 6.0;
@@ -151,20 +167,68 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
     return score;
   }
 
-  function runQuery(rawQuery, facets) {
+  function runQuery(rawQuery, facets, { recordStats = false } = {}) {
     const trimmed = String(rawQuery ?? '').trim();
     const rawLower = trimmed.toLowerCase();
     const queryWeights = trimmed ? tokenizeWithWeights(trimmed, { expandSynonyms: true }) : null;
     const hits = [];
 
-    for (const row of rows) {
-      if (!matchesFacets(row, facets)) continue;
-      if (!queryWeights || queryWeights.size === 0) {
+    if (!queryWeights || queryWeights.size === 0) {
+      const idxs = facets.nsList.length > 0
+        ? facets.nsList.flatMap((ns) => nsIndex.get(ns) ?? [])
+        : null;
+      const sourceCount = idxs ? idxs.length : totalDocs;
+      for (let i = 0; i < sourceCount; i += 1) {
+        const row = rows[idxs ? idxs[i] : i];
+        if (!matchesFacets(row, facets)) continue;
         hits.push({ doc: row.doc, score: 0, gradeRank: row.gradeRank });
-        continue;
       }
-      const score = scoreRow(row, queryWeights, rawLower);
-      if (score > 0) hits.push({ doc: row.doc, score, gradeRank: row.gradeRank });
+      if (recordStats) {
+        lastQueryStats = {
+          totalDocs,
+          postingsVisited: 0,
+          candidatesEvaluated: sourceCount,
+          fullRowScans: idxs ? 0 : 1,
+        };
+      }
+    } else {
+      const candidateScores = new Map();
+      let postingsVisited = 0;
+
+      for (const [term, qWeight] of queryWeights.entries()) {
+        const list = postings.get(term);
+        if (!list) continue;
+        const termIdf = idf(term);
+        if (termIdf === 0) continue;
+        for (let i = 0; i < list.length; i += 1) {
+          const { idx, tf: freq } = list[i];
+          postingsVisited += 1;
+          const row = rows[idx];
+          const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
+          const contrib = qWeight * termIdf * ((freq * (k1 + 1)) / norm);
+          candidateScores.set(idx, (candidateScores.get(idx) ?? 0) + contrib);
+        }
+      }
+      if (rawLower.length >= 2) {
+        const exactIdx = idIndex.get(rawLower);
+        if (exactIdx !== undefined && !candidateScores.has(exactIdx)) {
+          candidateScores.set(exactIdx, 0);
+        }
+      }
+      for (const [idx, baseScore] of candidateScores.entries()) {
+        const row = rows[idx];
+        if (!matchesFacets(row, facets)) continue;
+        const score = applyExactBoost(row, baseScore, rawLower);
+        if (score > 0) hits.push({ doc: row.doc, score, gradeRank: row.gradeRank });
+      }
+      if (recordStats) {
+        lastQueryStats = {
+          totalDocs,
+          postingsVisited,
+          candidatesEvaluated: candidateScores.size,
+          fullRowScans: 0,
+        };
+      }
     }
 
     hits.sort((a, z) => {
@@ -241,7 +305,7 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
   function search(query = '', filters = {}) {
     const facets = normalizeFacets(filters);
     const limit = Number.isInteger(filters.limit) && filters.limit > 0 ? Math.min(filters.limit, 24) : 8;
-    const matched = runQuery(query, facets);
+    const matched = runQuery(query, facets, { recordStats: true });
     const relaxedHints = matched.length === 0 ? buildRelaxedHints(query, facets) : [];
     return {
       totalMatches: matched.length,
@@ -252,6 +316,8 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
 
   return Object.freeze({
     size: totalDocs,
+    postingTerms: postings.size,
+    getLastQueryStats: () => ({ ...lastQueryStats }),
     search,
   });
 }

@@ -4,6 +4,7 @@ export * from './film-ir.mjs';
 export * from './id-allocator.mjs';
 export * from './interp.mjs';
 export * from './patch-apply.mjs';
+export * from './patch-incremental.mjs';
 export * from './ref-manifest.mjs';
 export * from './rng.mjs';
 export * from './schema.mjs';

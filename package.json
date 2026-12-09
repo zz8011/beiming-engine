@@ -8,6 +8,19 @@
   "engines": {
     "node": ">=22"
   },
+  "files": [
+    "core/**/*.mjs",
+    "core/**/*.js",
+    "core/**/*.html",
+    "core/**/*.css",
+    "!core/**/*.test.*",
+    "!core/**/__bench__/**",
+    "packages/audio/**/*.mjs",
+    "!packages/audio/**/*.test.*",
+    "!packages/audio/bench.mjs",
+    "LICENSES/MIT.txt",
+    "THIRD-PARTY.md"
+  ],
   "scripts": {
     "capabilities": "node tools/capabilities.mjs",
     "setup": "node tools/env/setup.mjs",

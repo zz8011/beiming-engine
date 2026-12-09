@@ -1,0 +1,106 @@
+// 北冥引擎 · 插件清单规范校验器（plugin-manifest/1.0）：覆盖 4 类插件并守卫开源净室与摘要锁。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
+import { validateCapsDescriptor } from './caps.mjs';
+
+export const PLUGIN_MANIFEST_FORMAT = 'plugin-manifest/1.0';
+export const PLUGIN_KINDS = Object.freeze(['render-backend', 'card-pack', 'audio-provider', 'qa-probe']);
+export const VALID_ISOLATION = Object.freeze(['in-process', 'subprocess']);
+
+const PLUGIN_ID_RE = /^[a-z][a-z0-9._-]{1,63}$/;
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
+const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+const COPYLEFT_RE = /\b(?:GPL|AGPL|LGPL)\b/i;
+
+const fail = (path, expected, received) => {
+  throw new CoreError({ code: 'INVALID_VALUE', path, expected, received });
+};
+
+function assertSafeEntryPath(entry) {
+  if (typeof entry !== 'string' || !entry.trim()) fail('/manifest/entry', '非空相对入口路径', entry);
+  if (entry.startsWith('/') || entry.startsWith('\\') || /^[A-Za-z]:/.test(entry) || entry.includes('\0')) {
+    fail('/manifest/entry', '禁止绝对路径与空字节', entry);
+  }
+  const parts = entry.replaceAll('\\', '/').split('/');
+  if (parts.some((p) => p === '..' || unsafeKey(p))) {
+    fail('/manifest/entry', '禁止目录穿越与危险路径段', entry);
+  }
+  return entry.trim();
+}
+
+function freezeNonEmptyStringArray(value, path) {
+  if (!Array.isArray(value) || value.length === 0) fail(path, '非空字符串数组', value);
+  const out = [];
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== 'string' || !value[i].trim() || unsafeKey(value[i])) fail(`${path}/${i}`, '非空安全字符串', value[i]);
+    out.push(value[i].trim());
+  }
+  return Object.freeze(out);
+}
+
+const KIND_VALIDATORS = Object.freeze({
+  'render-backend': (raw) => {
+    const backendId = raw.backendId ?? raw.caps?.backendId;
+    if (typeof backendId !== 'string' || !/^(?:beiming-|ext\.)[a-z][a-z0-9._-]{0,59}$/.test(backendId)) {
+      fail('/manifest/backendId', 'beiming-* 或 ext.* 规范后端标识', backendId);
+    }
+    const caps = raw.caps !== undefined ? validateCapsDescriptor({ backendId, ...raw.caps }) : undefined;
+    return { backendId, ...(caps ? { caps } : {}) };
+  },
+  'card-pack': (raw) => ({
+    cards: freezeNonEmptyStringArray(raw.cards, '/manifest/cards'),
+    namespaces: raw.namespaces ? freezeNonEmptyStringArray(raw.namespaces, '/manifest/namespaces') : Object.freeze(['card']),
+  }),
+  'audio-provider': (raw) => {
+    if (raw.commercialLicense !== true) {
+      fail('/manifest/commercialLicense', 'true（禁止加载 #286 非商用音频权重）', raw.commercialLicense);
+    }
+    return {
+      commercialLicense: true,
+      tiers: freezeNonEmptyStringArray(raw.tiers, '/manifest/tiers'),
+    };
+  },
+  'qa-probe': (raw) => ({
+    metrics: freezeNonEmptyStringArray(raw.metrics, '/manifest/metrics'),
+  }),
+});
+
+/** 严格校验并冻结 plugin-manifest/1.0 对象（Fail-Closed）。 */
+export function validatePluginManifest(raw) {
+  if (!plainRecord(raw)) fail('/manifest', 'plugin-manifest/1.0 普通对象', raw);
+  if (raw.format !== PLUGIN_MANIFEST_FORMAT) fail('/manifest/format', PLUGIN_MANIFEST_FORMAT, raw.format);
+  if (typeof raw.id !== 'string' || !PLUGIN_ID_RE.test(raw.id) || unsafeKey(raw.id)) {
+    fail('/manifest/id', '小写字母开头的合法插件标识', raw.id);
+  }
+  if (typeof raw.version !== 'string' || !SEMVER_RE.test(raw.version)) {
+    fail('/manifest/version', 'SemVer 版本号（如 1.0.0）', raw.version);
+  }
+  if (typeof raw.kind !== 'string' || !Object.hasOwn(KIND_VALIDATORS, raw.kind)) {
+    fail('/manifest/kind', PLUGIN_KINDS.join(' | '), raw.kind);
+  }
+  if (typeof raw.license !== 'string' || !raw.license.trim()) {
+    fail('/manifest/license', '非空 SPDX 许可标识', raw.license);
+  }
+  const isolation = raw.isolation ?? 'in-process';
+  if (!VALID_ISOLATION.includes(isolation)) fail('/manifest/isolation', VALID_ISOLATION.join(' | '), isolation);
+  if (isolation === 'in-process' && COPYLEFT_RE.test(raw.license)) {
+    fail('/manifest/isolation', 'GPL/AGPL/LGPL 插件禁止 in-process 装载，必须使用 subprocess 隔离', isolation);
+  }
+  const entry = assertSafeEntryPath(raw.entry);
+  if (typeof raw.executorDigest !== 'string' || !SHA256_RE.test(raw.executorDigest)) {
+    fail('/manifest/executorDigest', 'sha256:<64位小写十六进制>（用于缓存失效锁）', raw.executorDigest);
+  }
+  const extra = KIND_VALIDATORS[raw.kind](raw);
+  return Object.freeze({
+    format: PLUGIN_MANIFEST_FORMAT,
+    id: raw.id,
+    version: raw.version,
+    kind: raw.kind,
+    license: raw.license.trim(),
+    isolation,
+    entry,
+    executorDigest: raw.executorDigest,
+    ...extra,
+  });
+}

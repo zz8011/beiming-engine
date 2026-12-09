@@ -1,6 +1,11 @@
 ---
 name: beiming-tsl
 description: 在北冥仓库里改 Three.js TSL / WebGPU 离屏渲染管线（engine/offscreen/tsl/）或为它调参、加 pass、扩展节点时用它：墨线、Kuwahara 笔触、三档卡通、纸纹颗粒、雾、bloom、调色、底板合成、ID 通道、分层风格化与调试视图的模块路由、参数表与确定性/风格基线约束。做整部片先走 beiming-film；纯 Canvas 2D 页面、音频、普通脚本、Shadertoy/GLSL 片段不触发本 skill。
+metadata:
+  internal: false
+  packageVersion: "1.0.0"
+  contractVersion: "contract/4.0"
+  capabilitiesFormat: "capabilities/1.0"
 ---
 
 # 北冥 TSL 离屏管线：模块路由与调参
@@ -21,7 +26,7 @@ description: 在北冥仓库里改 Three.js TSL / WebGPU 离屏渲染管线（en
 
 1. 拿诉求查 [subject-routing.md](references/subject-routing.md) 的总表，落到模块与符号。
 2. 打开那个模块读**文件头注释**——参数、默认值、坑都写在头 30 行里（仓内约定，比任何二手文档准）。
-3. 按现有作品抄结构：完整 A 风格接法看 `films/chendu/offscreen.mjs` + `films/chendu/world.js`，最小演示看 `lab/offscreen/ink.mjs`。
+3. 按现有作品抄结构：完整 A 风格接法看 `films/chendu/offscreen.mjs` + `films/chendu/world.js`，最小演示夹具看 `tests/offscreen/fixtures/demo-ink.mjs`。
 4. 单帧验证 → `debug` 视图 → 确定性 → 基线，流程照 [workflow-and-debugging.md](references/workflow-and-debugging.md) 第 0 节走完。
 
 ## 管线关键约束（改前自查）

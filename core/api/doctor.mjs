@@ -59,10 +59,10 @@ export async function checkPosixPermissions(targetPath, { expectedMode = 0o700, 
   }
 }
 
-export async function checkRuntimeLock(repoRoot, { expectedSourceTree = null } = {}) {
-  const lockRel = 'engine/native/runtime.lock.json';
-  if (!repoRoot) return { id: 'd21.runtime-lock', ok: true, status: 'skipped' };
-  const lockAbs = path.join(repoRoot, lockRel);
+export async function checkRuntimeLock(repoRoot, { expectedSourceTree = null, lockPath = null, lockFile = 'runtime.lock.json' } = {}) {
+  const lockRel = typeof lockPath === 'string' && lockPath.trim() ? lockPath.trim() : lockFile;
+  if (!repoRoot && !path.isAbsolute(lockRel)) return { id: 'd21.runtime-lock', ok: true, status: 'skipped' };
+  const lockAbs = path.isAbsolute(lockRel) ? lockRel : path.join(repoRoot, lockRel);
   let raw;
   try {
     raw = await fs.readFile(lockAbs, 'utf8');
@@ -142,7 +142,7 @@ export async function runDoctor(opts = {}) {
   const [homePerm, tokenPerm, runtimeLock] = await Promise.all([
     checkPosixPermissions(homeDir, { expectedMode: 0o700, label: 'home' }),
     checkPosixPermissions(tokenPath, { expectedMode: 0o600, label: 'token' }),
-    checkRuntimeLock(opts.repoRoot ?? null, { expectedSourceTree: opts.expectedSourceTree ?? null }),
+    checkRuntimeLock(opts.repoRoot ?? null, { expectedSourceTree: opts.expectedSourceTree ?? null, lockPath: opts.lockPath ?? null }),
   ]);
 
   const checks = [

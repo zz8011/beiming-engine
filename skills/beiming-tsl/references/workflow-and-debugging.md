@@ -7,7 +7,7 @@
 1. **路由**：按 [subject-routing.md](subject-routing.md) 把诉求映射到模块与符号；先查 [library-index.md](library-index.md) 确认符号与依赖没记错（`node tools/tsl-skill-index.mjs --check` 保证它不过期）。
 2. **复用**：能用现有节点组合就不写新 pass——look 参数（`outline` / `kuwahara` / `bloom` / `grade` / `fog` / `paper` / `vignette` / `grain`）和 `toonKind` 的参数表覆盖大部分调参需求；surface 层（`patchLayer` / `muralLayer`）挂在 `toonKind({ layers })` 上。
 3. **组合 / 扩展**：确实要新 pass 时用 `pass.js` 的 `createFullscreen({ THREE, renderer })` 建全屏遍（`material(fragmentNode)` 建材质、`draw(mat, target)` 指定渲染目标），坐标按需用 `glCoord(TSL, h)`（GL 左下角约定）或 `screenCoordinate`（WebGPU 左上角约定）。全屏 pass 的输出目标用 `THREE.RenderTarget`，中间层 HalfFloat。改 `look.js` 的组合顺序=改画风，走风格基线审批（见下）。
-4. **单帧验证**：预览宿主 `lab/offscreen/index.html?work=/lab/offscreen/ink.mjs`（Chrome WebGPU）；出片宿主单帧：`npm run offscreen -- render <作品.mjs> --frames 0:1 --out /tmp/probe.mp4`。调中间层用 look 参数 `debug: '<视图名>'`（见「调试视图」）。
+4. **单帧验证**：导演工作台预览入口 `core/api/workbench/index.html`（配合最小夹具 `tests/offscreen/fixtures/demo-ink.mjs`）；出片宿主单帧：`npm run offscreen -- render <作品.mjs> --frames 0:1 --out /tmp/probe.mp4`。调中间层用 look 参数 `debug: '<视图名>'`（见「调试视图」）。
 5. **确定性验证**：`npm run determinism -- films/<名字> --renderer offscreen --seams`；改了 `engine/`、`src/`、`lab/`、`assets/`、路线模版还要跑金标准（见「风格基线保护」）。
 6. **闸门**：整片仍走 `npm run film -- stills / animatic / build --final` 三道用户闸（D08）；本 skill 只管技术层，不代替闸门。
 

@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "skill": "beiming-tsl",
+  "internal": false,
+  "packageVersion": "1.0.0",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "cases": [
+    {
+      "id": "tsl-pos-ink-outline",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "帮我调整 engine/offscreen/tsl 里墨线描边粗细和深度法线阈值，避免远景细线闪烁",
+      "reason": "直接涉及 WebGPU/TSL 离屏墨线通道与参数调优"
+    },
+    {
+      "id": "tsl-pos-height-fog",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "Add an exponential height fog pass and ACES grade stage inside engine/offscreen/tsl for our WebGPU film",
+      "reason": "WebGPU/TSL offscreen post-processing pass authoring"
+    },
+    {
+      "id": "tsl-pos-kuwahara-debug",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "离屏 TSL 管线开启 debug 视图排查 Kuwahara 笔触与纸纹颗粒顺序对不对",
+      "reason": "TSL 离屏调试视图与风格通道顺序核验"
+    },
+    {
+      "id": "tsl-pos-id-pass",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "Wire object ID pass and layered stylized toon bands in our offscreen TSL look pipeline",
+      "reason": "Direct TSL ID pass and layered look extension"
+    },
+    {
+      "id": "tsl-neg-audio-foley",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "帮我给短片配一套拟音音效，锁定 audio.lock.json 并做 -14 LUFS 响度母带",
+      "expectedSkill": "sound-design",
+      "reason": "属于音频与拟音链路，不应触发 beiming-tsl"
+    },
+    {
+      "id": "tsl-neg-shadertoy-glsl",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Port this Shadertoy GLSL fragment shader verbatim into a standalone WebGL demo",
+      "expectedSkill": null,
+      "reason": "Explicitly excluded Shadertoy/GLSL porting request"
+    },
+    {
+      "id": "tsl-neg-whole-film-review",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "帮我跑 QA 门禁审一下刚出片的 master.mp4，看看响度和 BT.709 能不能交付",
+      "expectedSkill": "beiming-review",
+      "reason": "属于审片与 QA 交付验收，应由内部 skill beiming-review 承接"
+    },
+    {
+      "id": "tsl-neg-bim-out-of-domain",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Build an interactive 60fps architectural floorplan editor with building-code CAD constraints",
+      "expectedSkill": null,
+      "reason": "Out-of-domain BIM/AEC request outside Beiming capabilities"
+    }
+  ]
+}

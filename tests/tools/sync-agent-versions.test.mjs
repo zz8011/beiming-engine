@@ -1,0 +1,186 @@
+// 北冥引擎 · tools/sync-agent-versions.mjs 与技能 public/internal 隔离单元测试。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { checkAgentVersions, parseSkillFrontmatter } from '../../tools/sync-agent-versions.mjs';
+
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const CLI_PATH = path.join(REPO_ROOT, 'tools/sync-agent-versions.mjs');
+
+function runTool(args) {
+  return spawnSync(process.execPath, [CLI_PATH, ...args], { encoding: 'utf8' });
+}
+
+function makeFixtureRepo(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-sync-versions-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const write = (rel, content) => {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  };
+
+  write('package.json', JSON.stringify({ name: 'beiming-engine', version: '1.0.0' }, null, 2));
+  write('core/api/contract.mjs', "export const CONTRACT_VERSION = 'contract/4.0';\n");
+  write('core/api/capabilities.mjs', "export const CAPABILITIES_FORMAT = 'capabilities/1.0';\n");
+  write('core/api/mcp.mjs', [
+    "const a = { serverInfo: { name: 'beiming', version: '1.0.0' } };",
+    "const b = { serverInfo: { name: 'beiming-v4', version: '4.0.0' } };",
+  ].join('\n'));
+  write('core/api/server.mjs', "if (pathname === '/v1/health') return sendJson(res, 200, { ok: true, version: '4.0.0' });\n");
+  write('skills/public-demo/SKILL.md', [
+    '---',
+    'name: public-demo',
+    'description: 公开技能夹具描述用于测试版本一致性与隔离校验。',
+    'metadata:',
+    '  internal: false',
+    '  packageVersion: "1.0.0"',
+    '  contractVersion: "contract/4.0"',
+    '  capabilitiesFormat: "capabilities/1.0"',
+    '---',
+    '# Public Demo',
+  ].join('\n'));
+  write('skills/public-demo/trigger-evals.json', JSON.stringify({
+    schemaVersion: 1,
+    skill: 'public-demo',
+    internal: false,
+    packageVersion: '1.0.0',
+    contractVersion: 'contract/4.0',
+    capabilitiesFormat: 'capabilities/1.0',
+    cases: [
+      { id: 'p1', shouldTrigger: true, prompt: 'run public demo' },
+      { id: 'n1', shouldTrigger: false, prompt: 'unrelated task' },
+    ],
+  }, null, 2));
+  write('.claude/skills/internal-demo/SKILL.md', [
+    '---',
+    'name: internal-demo',
+    'description: 在北冥仓库内部使用的技能夹具描述用于隔离校验。',
+    'metadata:',
+    '  internal: true',
+    '  packageVersion: "1.0.0"',
+    '  contractVersion: "contract/4.0"',
+    '  capabilitiesFormat: "capabilities/1.0"',
+    '---',
+    '# Internal Demo',
+  ].join('\n'));
+  write('.claude/skills/internal-demo/trigger-evals.json', JSON.stringify({
+    schemaVersion: 1,
+    skill: 'internal-demo',
+    internal: true,
+    packageVersion: '1.0.0',
+    contractVersion: 'contract/4.0',
+    capabilitiesFormat: 'capabilities/1.0',
+    cases: [
+      { id: 'p1', shouldTrigger: true, prompt: 'run internal demo' },
+      { id: 'n1', shouldTrigger: false, prompt: 'public only task' },
+    ],
+  }, null, 2));
+  write('skills/trigger-evals.json', JSON.stringify({
+    schemaVersion: 1,
+    packageVersion: '1.0.0',
+    contractVersion: 'contract/4.0',
+    capabilitiesFormat: 'capabilities/1.0',
+    skills: [
+      { name: 'public-demo', internal: false },
+      { name: 'internal-demo', internal: true },
+    ],
+  }, null, 2));
+  return { dir, write };
+}
+
+test('parseSkillFrontmatter 正确解析 metadata.internal 与版本标量', () => {
+  const fm = parseSkillFrontmatter([
+    '---',
+    'name: demo',
+    'description: single line description',
+    'metadata:',
+    '  internal: false',
+    '  packageVersion: "1.0.0"',
+    '  contractVersion: "contract/4.0"',
+    '---',
+    'body',
+  ].join('\n'));
+  assert.equal(fm.name, 'demo');
+  assert.equal(fm.metadata.internal, false);
+  assert.equal(fm.metadata.packageVersion, '1.0.0');
+  assert.equal(fm.metadata.contractVersion, 'contract/4.0');
+});
+
+test('实仓 --help 与 --check --json 均退出 0 且验证公私技能分离', () => {
+  const help = runTool(['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /sync-agent-versions/);
+
+  const res = runTool(['--check', '--json']);
+  assert.equal(res.status, 0, `实仓校验失败: ${res.stdout}${res.stderr}`);
+  const env = JSON.parse(res.stdout);
+  assert.equal(env.ok, true);
+  assert.deepEqual(env.data.drifts, []);
+  assert.equal(env.data.anchors.packageVersion, '1.0.0');
+  assert.equal(env.data.anchors.contractVersion, 'contract/4.0');
+  assert.equal(env.data.anchors.capabilitiesFormat, 'capabilities/1.0');
+
+  const publicSkills = env.data.skills.filter((s) => s.internal === false);
+  const internalSkills = env.data.skills.filter((s) => s.internal === true);
+  assert.deepEqual(publicSkills.map((s) => s.name), ['beiming-tsl']);
+  assert.deepEqual(internalSkills.map((s) => s.name), ['beiming-film', 'beiming-review', 'sound-design']);
+  assert.equal(env.data.triggerEvals.length, 4);
+  for (const te of env.data.triggerEvals) {
+    assert.ok(te.positiveCount >= 3 && te.negativeCount >= 3, `${te.path} 正负例不足`);
+  }
+});
+
+test('临时夹具同步时通过；篡改 mcp.mjs 版本时退出 4 并精确定位漂移路径', (t) => {
+  const { dir, write } = makeFixtureRepo(t);
+  assert.equal(checkAgentVersions(dir).ok, true);
+
+  write('core/api/mcp.mjs', [
+    "const a = { serverInfo: { name: 'beiming', version: '1.0.0' } };",
+    "const b = { serverInfo: { name: 'beiming-v4', version: '3.9.0' } };",
+  ].join('\n'));
+  const res = runTool(['--check', '--json', '--root', dir]);
+  assert.equal(res.status, 4, `漂移应退出 4，实际 ${res.status}`);
+  const env = JSON.parse(res.stdout);
+  assert.equal(env.ok, false);
+  assert.equal(env.error?.code, 'contract.version-drift');
+  assert.ok(env.data.drifts.some((d) => d.file === 'core/api/mcp.mjs' && d.field === 'serverInfo[beiming-v4].version'));
+});
+
+test('篡改 SKILL.md internal 标志或 trigger-evals.json 版本时退出 4 并报精确文件', (t) => {
+  const { dir, write } = makeFixtureRepo(t);
+  write('skills/public-demo/SKILL.md', [
+    '---',
+    'name: public-demo',
+    'description: 篡改公开技能 metadata.internal 与 contractVersion',
+    'metadata:',
+    '  internal: true',
+    '  packageVersion: "1.0.0"',
+    '  contractVersion: "contract/3.0"',
+    '  capabilitiesFormat: "capabilities/1.0"',
+    '---',
+  ].join('\n'));
+  write('.claude/skills/internal-demo/trigger-evals.json', JSON.stringify({
+    schemaVersion: 1,
+    skill: 'internal-demo',
+    internal: true,
+    packageVersion: '1.0.0',
+    contractVersion: 'contract/4.0',
+    capabilitiesFormat: 'capabilities/0.9',
+    cases: [{ id: 'p1', shouldTrigger: true, prompt: 'x' }, { id: 'n1', shouldTrigger: false, prompt: 'y' }],
+  }, null, 2));
+
+  const res = runTool(['--check', '--json', '--root', dir]);
+  assert.equal(res.status, 4);
+  const env = JSON.parse(res.stdout);
+  const paths = new Set(env.data.drifts.map((d) => d.file));
+  assert.ok(paths.has('skills/public-demo/SKILL.md'));
+  assert.ok(paths.has('.claude/skills/internal-demo/trigger-evals.json'));
+});

@@ -149,3 +149,17 @@ test('createCoreRenderBackend 与 default 导出指向同一入口', () => {
   assert.equal(createCoreRenderBackend, createRenderBackend);
   assert.equal(createRenderBackendDefault, createRenderBackend);
 });
+
+test('createRenderBackend 接入全部 8 类规范后端并在缺二进制/锁失配时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE (exitCode=3)', async () => {
+  const ipcBacked = ['beiming-raea', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender', 'ext.custom-plug'];
+  for (const id of ipcBacked) {
+    const backend = createRenderBackend({ id, env: {} });
+    assert.equal(backend.id, id);
+    assert.equal(backend.deviceClass, 'gpu');
+    assert.equal(validateRenderBackend(backend), backend);
+    await assert.rejects(
+      () => backend.open({ id: 's1' }),
+      (error) => error.code === 'ENV_BACKEND_UNAVAILABLE' && error.exitCode === 3 && error.httpStatus === 503,
+    );
+  }
+});
