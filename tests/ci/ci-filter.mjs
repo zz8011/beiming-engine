@@ -6,7 +6,7 @@
 //    - 仅在直接 PR 的全部改动均落在纯 Node 非渲染后端逻辑域（目前仅 tests/chaos/、tests/invariants/，可混入纯文档白名单，
 //      零触及 engine/、beiming/、packages/、tools/baseline/、public/、docs/style-baselines/、.github/、package*.json 等）时输出
 //      docs_or_site_only=false、pure_backend_only=true、run_render=false（跳过 10 路浏览器渲染与 golden），仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；
-//      注：core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入纯 Node 非渲染后端白名单；
+//      注：core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入纯 Node 非渲染后端白名单；
 //    - 空变更或任意越界代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
 //    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 9 路 Windows Server 2025 矩阵（必需汇总门
@@ -278,7 +278,7 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
 }
 
 // 纯 Node 非渲染后端逻辑域白名单：目前仅纳入 tests/chaos/、tests/invariants/。
-// core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入本白名单。
+// core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入本白名单。
 // 仅当直接 PR 的全部非纯文档改动均落在此白名单内时，允许跳过 10 路 render 矩阵（run_render=false），
 // 仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；任意构建/依赖/套件配置/Rust/非 Node 代码或越界目录均 Fail-Closed。
 export const PURE_BACKEND_NODE_PREFIXES = Object.freeze([
@@ -335,7 +335,7 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
             if (d === 'beiming') fHalves.add(beimingHalf(t));
           }
           // 只有收窄后的域集合仍能产出非空 render 计划（例如不只被纯单测域 tests/ci/*.test.mjs 的字符串字面量引用）时才采用文件级收窄，
-          // 否则 Fail-Closed 回落到所属区域的目录级保守上界（防止 planCi 因 render 为空而误反弹成 11 路全量）。
+          // 否则 Fail-Closed 回落到所属区域的目录级保守上界（防止 planCi 因 render 为空而误反弹成 12 路全量）。
           const probe = planCi({
             domains: [...fDomains],
             halves: fHalves.size === 1 ? [...fHalves] : null,
@@ -511,7 +511,7 @@ if (isEntry()) {
       process.stderr.write(`纯文档/作品站 PR（共 ${r.total} 个路径）：跳过 unit-node24 / render / env-smoke-matrix，保留 check 与 unit\n`);
     } else if (r.pure_backend_only) {
       const names = m => r.plan[m].map(l => l.part).join(' ');
-      process.stderr.write(`纯 Node 非渲染后端逻辑 PR（共 ${r.total} 个路径）：跳过 11 路 render 矩阵，保留 check / unit-node24 / unit-matrix [${names('unit')}] / windows [${names('windows')}]\n`);
+      process.stderr.write(`纯 Node 非渲染后端逻辑 PR（共 ${r.total} 个路径）：跳过 12 路 render 矩阵，保留 check / unit-node24 / unit-matrix [${names('unit')}] / windows [${names('windows')}]\n`);
     } else if (r.route) {
       const names = m => r.plan[m].map(l => l.part).join(' ');
       const modeLabel = r.route.testOnly ? '只改了测试文件' : (r.route.fileTia ? '可分流区域（文件级 TIA）' : '可分流区域');

@@ -10,21 +10,22 @@
 #                  另按改动给出三个矩阵的分片计划 plan（分片表与分流规则只在 tests/ci/shards.mjs）：直接 PR 只改测试文件、或只改可分流区域里的受控文件
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
-#                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（11 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 7 路走免费托管 ubuntu-24.04），
-#                  以及 ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true" 时，
-#                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu] 与
-#                  [self-hosted, windows, x64, ci-isolated-win]：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
+#                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
+#                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
+#                  [self-hosted, windows, x64, ci-isolated-win] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
 #                  OWNER / MEMBER / COLLABORATOR）、push main 与 workflow_dispatch；任何 workflow_call 复用（release.yml，含 from_call=false）、
 #                  fork PR、Bot 与其余事件一律留在托管运行器。判定是 filter 的第一步（排在 checkout 与 classify 之前，纯内联 bash），但只是纵深防御
 #                  而非独立安全边界：公开仓 pull_request 的工作流文件取自 PR 合并树，能改本文件的 PR 同样能改这段判定。打开开关前必须三项并存：
 #                  仓库 Actions 设置启用 Require approval for all outside collaborators；维护者审批外部 PR 前核验 .github/workflows/ 未改；
 #                  自托管容器一次性即焚（--ephemeral）、非特权只读、零凭据，并在宿主机级做网络隔离。
-#   unit-matrix    固定托管 ubuntu-24.04，Node 22、Python 3.12，不装浏览器与 FFmpeg，四片并行（matrix.part，检查名 unit-shard (tests-*)）：
+#   unit-matrix    固定托管 ubuntu-24.04，Node 22、Python 3.12，不装浏览器与 FFmpeg，五片并行（matrix.part，检查名 unit-shard (tests-*)）：
 #                  tests-beiming（--only beiming,audio --kind node，合并原 tests-audio 的 Node 音频单测；38 个 Python 3.12 音频文件由 render 与 windows-paths 双平台 100% 覆盖）、
-#                  tests-media（--only env,beiming-bench,film）、tests-ci（--only ci，从原 tests-rest 拆出约 134s 的 ci 域）、
-#                  tests-rest（--skip 前三片的并集，新增的域自动落进此片，不会漏）；
-#                  仅 tests-media 与 tests-rest 生成演示字体子集；各片上传自己的报告 unit-node22-<part>。
+#                  tests-media（--only env,beiming-bench,film）、tests-ci（--only ci）、
+#                  tests-rest-a（--only engine,beiming-api,offscreen，浅克隆 fetch-depth: 1）、
+#                  tests-rest-b（--skip 前四片的并集，保留 fetch-depth: 0，新增的域自动落进此片，不会漏）；
+#                  仅 tests-media 与 tests-rest-a/b 生成演示字体子集；各片上传自己的报告 unit-node22-<part>。
 #                  需要浏览器 / FFmpeg 的测试在这里自己跳过，到 render (tests-*) 里跑。矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。
 #   unit           汇总 unit-matrix 各片：都通过才绿，任一片失败、超时或被取消都失败；检查名沿用拆分前的 unit (Node 22)，分支保护只需要选它。
 #                  始终运行：文档类 PR 也跑这一项（plan 为全量）。
@@ -36,22 +37,22 @@
 #   rust-gate      汇总 rust：run_rust=false 跳过时清晰打印原因并退出 0；检查名 rust-gate 供分支保护选作必需检查。
 #   check          node tools/check-all.mjs --skip tests（= npm run check，测试在 unit-matrix、unit-node24 与 render 里跑）：仓库规范、工程计划、风格索引、案例库、
 #                  导演规范、语法、更新日志；eslint 与 ruff 只报告告警数、不阻塞。
-#   render         无显卡（SwiftShader 软件 WebGL）+ FFmpeg 8（自托管优先复用预装 /opt/ci-cache/beiming-ffmpeg）+ 按需锁定版本的 headless shell，十一路按 LPT 耗时降序置顶并行（matrix.part，只装本路需要的环境），
+#   render         无显卡（SwiftShader 软件 WebGL）+ FFmpeg 8（自托管优先复用预装 /opt/ci-cache/beiming-ffmpeg）+ 按需锁定版本的 headless shell，十二路按 LPT 耗时降序置顶并行（matrix.part，只装本路需要的环境），
 #                  矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。最慢两路 golden 与 smoke 独立并行置顶：
 #                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 4：与 linux-swiftshader 金标准比对（独立 4 路截帧）；
 #                  smoke  tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2：A / C 模版小尺寸出片并核对规格，B 模版资产桥导出并核对可复现，《北冥》与 lab 静帧；
-#                  其余九路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
+#                  其余十路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
 #                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域重文件隔离二分，由 tests/ci/shard-tests.mjs 执行）、
 #                  tests-render-env（render + env）、tests-beiming-b（beiming 域 b 片）、
-#                  tests-rest（--skip 前面各片与 unit-node24 纯单测域并集，新增的域自动落进此片）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node）、beiming-api。
+#                  tests-rest-a（film + offscreen + style，浅克隆，留在免费托管）、tests-rest-b（--skip 前面各片与 unit-node24 纯单测域并集，保留 fetch-depth: 0，新增的域自动落进此片，留在免费托管）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node）、tests-beiming-api。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render，release.yml 取接触印与静帧）沿用拆分前，
 #                  分支保护只需要选它，不会漏掉任何一路。
 #   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
-#                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 耗时降序分八路（tests-audio-py-a/b 二分 38 个 audio:python 文件、tests-api-prod 承接 beiming-api/production/qa/governance/native/lab/assets/pathtrace/routes 与 audio:node、tests-core-media 承接 engine/film/render/env/cli/c-style/comp/style/site、tests-offscreen 显式 needs_python: false 跳过 pip/字体），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
-#                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况九路全跑。
+#                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 耗时降序分九路（tests-rest-a 独立承接 ci 域且浅克隆/免字体、tests-rest-b 保留 --skip 兜底与 fetch-depth: 0、tests-audio-py-a/b 二分 38 个 audio:python 文件、tests-api-prod 承接 beiming-api/production/qa/governance/native/lab/assets/pathtrace/routes 与 audio:node、tests-core-media 承接 engine/film/render/env/cli/c-style/comp/style/site、tests-offscreen 显式 needs_python: false 跳过 pip/字体），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
+#                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况十路全跑。
 #   windows-paths  汇总 windows-paths-matrix 各路：都通过才绿，按路径过滤跳过时清晰打印原因并退出 0；检查名沿用拆分前，分支保护只需要选它。
 #   blender        独立检查（不进五个汇总门，不按路径分流，每个 PR 与推 main 都跑；release.yml 经 workflow_call 复用时不跑），固定托管 ubuntu-24.04：tools/env/fetch-blender.mjs 取 spec.json 锁定的官方
 #                  Blender linux-x64 包（核对包与主程序两个 SHA-256，解包结果按包哈希缓存）→ BEIMING_BLENDER → doctor 的 blender.runtime 必须 pass →
@@ -123,22 +124,24 @@ jobs:
       use_isolated_render: ${{ steps.runner.outputs.use_isolated_render }}
       use_isolated_unit: ${{ steps.runner.outputs.use_isolated_unit }}
       windows_runs_on: ${{ steps.runner.outputs.windows_runs_on }}
+      light_runs_on: ${{ steps.runner.outputs.light_runs_on }}
     steps:
-      # render、unit-matrix 与 windows-paths-matrix 的运行器路由（默认关闭，fail-closed，共用同一可信来源判定）：必须是 filter 的第一步，排在 checkout 与 classify 之前，判定时工作区零检出、
+      # render、unit-matrix、windows-paths-matrix 与五个纯轻量汇总门的运行器路由（默认关闭，fail-closed，共用同一可信来源判定）：必须是 filter 的第一步，排在 checkout 与 classify 之前，判定时工作区零检出、
       # 没有任何 PR 代码先执行过（不可能先污染 $GITHUB_ENV / $BASH_ENV）；纯内联 bash，不依赖检出，外部上下文一律先进 env
       # （变量名避开平台保留的 GITHUB_*），不在 run 里展开。只有以下三条同时成立才路由到对应隔离运行器，其余一律留在托管运行器：
-      #   1) 对应仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS 恰为字符串 "true"（没设、false、TRUE、1 都算关）；
+      #   1) 对应仓库变量 ENABLE_ISOLATED_CI_RUNNERS / ENABLE_ISOLATED_WIN_CI_RUNNERS / ENABLE_LIGHT_CI_RUNNER 恰为字符串 "true"（没设、false、TRUE、1 都算关）；
       #   2) 直接触发：inputs.from_call 为空（任何非空值都按 workflow_call 复用处理，release.yml 发版始终留在托管权威基线）；
       #   3) 触发来源可信：push main、workflow_dispatch，或 head 与本仓完全同名、作者是 User 且关联为 OWNER / MEMBER / COLLABORATOR 的 PR
       #      （fork PR 与 Bot 一律不接）。
       # 注意：公开仓 pull_request 的工作流文件取自 PR 合并树，能改本文件的 PR 同样能改这段判定，所以这一步只是纵深防御而非独立安全边界；
       # 打开开关前必须三项并存（仓库 Actions 启用 Require approval for all outside collaborators、维护者审批外部 PR 前核验 .github/workflows/
       # 未改、自托管容器 --ephemeral 一次性即焚且非特权只读零凭据并在宿主机级做网络隔离），见文件头的运行器路由说明。
-      - name: 判定 render、unit-matrix 与 windows-paths-matrix 是否路由到隔离的自托管运行器（默认关闭，只接同仓维护者 PR、push main 与手动触发）
+      - name: 判定 render、unit-matrix、windows-paths-matrix 与轻量汇总门是否路由到自托管运行器（默认关闭，只接同仓维护者 PR、push main 与手动触发）
         id: runner
         env:
           ENABLE_ISOLATED_CI_RUNNERS: ${{ vars.ENABLE_ISOLATED_CI_RUNNERS }}
           ENABLE_ISOLATED_WIN_CI_RUNNERS: ${{ vars.ENABLE_ISOLATED_WIN_CI_RUNNERS }}
+          ENABLE_LIGHT_CI_RUNNER: ${{ vars.ENABLE_LIGHT_CI_RUNNER }}
           EVENT_NAME: ${{ github.event_name }}
           FROM_CALL: ${{ inputs.from_call }}
           REPO_FULL_NAME: ${{ github.repository }}
@@ -175,13 +178,18 @@ jobs:
           if [ "$ENABLE_ISOLATED_WIN_CI_RUNNERS" = "true" ] && [ "$trusted" = "true" ]; then
             windows_runs_on='["self-hosted","windows","x64","ci-isolated-win"]'
           fi
+          light_runs_on='["ubuntu-24.04"]'
+          if [ "$ENABLE_LIGHT_CI_RUNNER" = "true" ] && [ "$trusted" = "true" ]; then
+            light_runs_on='["self-hosted","linux","x64","ci-light-cpu"]'
+          fi
           echo "use_isolated_render=$use" >> "$GITHUB_OUTPUT"
           echo "use_isolated_unit=$use_unit" >> "$GITHUB_OUTPUT"
           echo "windows_runs_on=$windows_runs_on" >> "$GITHUB_OUTPUT"
+          echo "light_runs_on=$light_runs_on" >> "$GITHUB_OUTPUT"
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
           elif [ "$use" = hybrid ]; then
-            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 7 路与 unit-shard → GitHub 托管 ubuntu-24.04）"
+            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 8 路与 unit-shard → GitHub 托管 ubuntu-24.04）"
           else
             echo "render → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）；unit-shard 固定托管 ubuntu-24.04"
           fi
@@ -189,6 +197,11 @@ jobs:
             echo "windows-paths → 隔离自托管运行器（self-hosted,windows,x64,ci-isolated-win）"
           else
             echo "windows-paths → GitHub 托管 windows-2025（开关未开、workflow_call 复用或触发来源不在白名单）"
+          fi
+          if [ "$light_runs_on" = '["self-hosted","linux","x64","ci-light-cpu"]' ]; then
+            echo "light-gates → 独立轻量自托管运行器（self-hosted,linux,x64,ci-light-cpu）"
+          else
+            echo "light-gates → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）"
           fi
       # 任何触发都检出：classify 要跑仓库里的 tests/ci/ci-filter.mjs（只依赖 Node 内置模块，不用 npm ci）
       - name: 检出（直接 PR 触发时计算三点差异，要完整历史）
@@ -276,7 +289,7 @@ jobs:
     name: rust-gate
     needs: [filter, rust]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.filter.outputs.light_runs_on || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -338,11 +351,11 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.filter.outputs.plan || '{}').unit }}
     steps:
-      # tests-rest 需完整历史（work-plan 与 golden CLI 核对历史提交），其余分片仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
+      # tests-rest-b 需完整历史（work-plan 与 golden CLI 核对历史提交），其余分片仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: ${{ matrix.part != 'tests-rest' && 1 || 0 }}
+          fetch-depth: ${{ matrix.part != 'tests-rest-b' && 1 || 0 }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -407,7 +420,7 @@ jobs:
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - id: font_subsets
         name: 缓存 WonderX 字体子集
-        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest')
+        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -415,7 +428,7 @@ jobs:
             films/wonderx/fonts
           key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成测试所需的演示字体
-        if: matrix.part == 'tests-media' || matrix.part == 'tests-rest'
+        if: matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b'
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           FONT_SUBSET_CACHE_HIT: ${{ steps.font_subsets.outputs.cache-hit }}
@@ -455,7 +468,7 @@ jobs:
     name: unit (Node 22)
     needs: [filter, unit-matrix]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.filter.outputs.light_runs_on || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -698,7 +711,7 @@ jobs:
     name: render (${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_render == 'true' && needs.filter.outputs.is_draft != 'true'
-    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 10 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路重型走自托管，其余 6 路走免费托管）
+    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 12 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路重型走自托管，其余 8 路含 tests-rest-a/b 走免费托管）
     runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
@@ -713,11 +726,11 @@ jobs:
       # 渲染器 v2 默认拒绝软件渲染，这里显式放行（旧渲染器不认这个变量）
       BEIMING_GPU: software-ok
     steps:
-      # golden 与 tests-rest 需完整历史（golden / work-plan 核对历史提交），其余分片（含 smoke）仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
+      # golden 与 tests-rest-b 需完整历史（golden / work-plan 核对历史提交），其余分片（含 smoke 与 tests-rest-a）仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: ${{ matrix.part != 'golden' && matrix.part != 'tests-rest' && 1 || 0 }}
+          fetch-depth: ${{ matrix.part != 'golden' && matrix.part != 'tests-rest-b' && 1 || 0 }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -832,7 +845,7 @@ jobs:
           fi
       - id: font_subsets
         name: 缓存 WonderX 字体子集
-        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')
+        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -840,7 +853,7 @@ jobs:
             films/wonderx/fonts
           key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成 WonderX 字体子集（缓存命中需验真）
-        if: matrix.part == 'tests-rest' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
+        if: matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           FONT_SUBSET_CACHE_HIT: ${{ steps.font_subsets.outputs.cache-hit }}
@@ -998,7 +1011,7 @@ jobs:
     name: smoke-render
     needs: [filter, unit-node24, render]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.filter.outputs.light_runs_on || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1043,7 +1056,7 @@ jobs:
           fi
           test "$UNIT_NODE24_RESULT" = success
           if [ "$RUN_RENDER" = false ] && [ "$RENDER_RESULT" = skipped ]; then
-            echo "纯 Node 非渲染后端 PR（run_render=false），已跳过 11 路 render 矩阵，保留 unit-node24 并继续逐路核对"
+            echo "纯 Node 非渲染后端 PR（run_render=false），已跳过 12 路 render 矩阵，保留 unit-node24 并继续逐路核对"
             export EXPECTED_LEGS="unit-node24"
           elif [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_RENDER" = true ] && [ "$RENDER_RESULT" = skipped ]; then
             echo "::error::Draft PR 快检模式已延后 render 矩阵（不占用自托管槽位、严禁伪造绿灯）；标记为 Ready for review 后将自动触发完整门禁"
@@ -1167,7 +1180,7 @@ jobs:
     name: env-smoke
     needs: [filter, env-smoke-matrix]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.filter.outputs.light_runs_on || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1245,11 +1258,11 @@ jobs:
             Write-Output "::warning::Defender exclusion skipped: $_"
           }
       # 按 Windows 开发机的默认设置检出（runner 的 core.autocrlf=true），用来核对 .gitattributes 是否让文本保持 LF；
-      # core 与 tests-rest 需完整历史（check-all / work-plan / golden CLI），其余测试分片仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
+      # core 与 tests-rest-b 需完整历史（check-all / work-plan / golden CLI），其余测试分片（含 tests-rest-a）仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: ${{ matrix.part != 'core' && matrix.part != 'tests-rest' && 1 || 0 }}
+          fetch-depth: ${{ matrix.part != 'core' && matrix.part != 'tests-rest-b' && 1 || 0 }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1279,13 +1292,13 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 缓存字体
-        if: runner.environment != 'self-hosted' && (matrix.part == 'core' || matrix.part == 'tests-core-media' || matrix.part == 'tests-rest')
+        if: runner.environment != 'self-hosted' && (matrix.part == 'core' || matrix.part == 'tests-core-media' || matrix.part == 'tests-rest-b')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/fonts
           key: fonts-win-${{ hashFiles('fonts/fonts.lock.json') }}
       - name: 生成离线演示的字体子集并核对哈希
-        if: matrix.part == 'core' || matrix.part == 'tests-core-media' || matrix.part == 'tests-rest'
+        if: matrix.part == 'core' || matrix.part == 'tests-core-media' || matrix.part == 'tests-rest-b'
         env:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}
         run: |
@@ -1452,7 +1465,7 @@ jobs:
     name: windows-paths
     needs: [filter, windows-paths-matrix]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.filter.outputs.light_runs_on || '["ubuntu-24.04"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
