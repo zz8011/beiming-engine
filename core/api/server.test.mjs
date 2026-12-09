@@ -1202,3 +1202,42 @@ test('Codex P1 #4862946993: 审批闸门先校验已认证 principal（actor 与
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.body.approval.signedBy, 'human');
 });
+
+// ── PR #96 随单补丁：历史位置路径 Fail-Closed（Codex P1 #4864984938，先红后绿）──────────
+
+test('Codex P1 #4864984938: 历史位置路径 Fail-Closed — rev 2 经 shots/1/module 写 s02、rev 3 删 s01 后，baseRev=1 以实体 ID 写 shots/s02/module 必须 409 CONFLICT_REV 且保留 rev 2 编辑', async (t) => {
+  const { baseUrl, close } = await startServer({ ...QUIET });
+  t.after(close);
+  const put = (baseRev, ops) => reqJson(baseUrl, 'PUT', '/v1/films/f_hpos/film', { baseRev, ops });
+  const opened = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_hpos', spec: mkTwoShotSpec() });
+  // rev 2：以当前 rev 经数值下标写 s02.module（合法），history 原样记下 shots/1/module
+  const indexed = await put(1, [{ op: 'set', path: 'shots/1/module', value: 's02_v2.mjs' }]);
+  // rev 3：删 shots/s01 并把 s02 提前 —— shots/1 自此在最新文档映射不到，s02 升为 shots/0
+  const removed = await put(2, [{ op: 'remove', path: 'shots/s01' }, { op: 'set', path: 'shots/s02/in', value: 0 }]);
+  // rev 1 过期请求：入站是实体 ID 路径（无数值段），撞的是 rev 2 那条数值下标历史写
+  const stale = await put(1, [{ op: 'set', path: 'shots/s02/module', value: 'hijacked.mjs' }]);
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_hpos');
+
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  assert.equal(indexed.status, 200, JSON.stringify(indexed.body));
+  assert.deepEqual(indexed.body.doc.shots.map((s) => s.module), ['s01.mjs', 's02_v2.mjs']);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual([stale.status, stale.body.error?.code, read.body.rev, read.body.doc.shots[0].module], [409, 'CONFLICT_REV', 3, 's02_v2.mjs'], `${JSON.stringify(stale.body)} | ${JSON.stringify(read.body.doc)}`);
+  // 冲突原因只能经 changed 通道带出：点名的正是 rev 2 那条历史数值路径
+  assert.match(stale.body.error?.message ?? '', /shots\/1\/module/);
+});
+
+test('历史 op 的 move.from / rename.to 含数值段同样 409 Fail-Closed；实体 ID 历史与窗口外（rev <= baseRev）的数值段历史不误伤', () => {
+  const doc = { shots: [{ id: 's02' }] }; // rev 3 删 s01 后：shots/1 在最新文档映射不到
+  const rebased = (rev2Op, ops, baseRev = 1) => rebaseDisjointOps({ baseRev, latestRev: 3, ops, doc, history: [{ rev: 2, ops: [rev2Op] }, { rev: 3, ops: [{ op: 'remove', path: 'shots/s01' }] }] });
+  const stale = [{ op: 'set', path: 'shots/s02/module', value: 'stale.mjs' }];
+  // 数值段落在 move 源 / rename 新键上：与入站实体 ID 路径不相交，不得据此判为可变基
+  const fromHistory = rebased({ op: 'move', from: 'shots/1/module', path: 'shots/s02/spare' }, stale);
+  const toHistory = rebased({ op: 'rename', path: 'shots/s02/tags/a', to: '3' }, [{ op: 'set', path: 'shots/s02/tags/b', value: 1 }]);
+  // 对照：历史全是实体 ID 路径，或数值段历史不在 (baseRev, latestRev] 窗口内，照常无损变基
+  const idHistory = rebased({ op: 'move', from: 'shots/s01/module', path: 'shots/s02/spare' }, stale);
+  const outside = rebased({ op: 'set', path: 'shots/1/module', value: 'x' }, stale, 2);
+
+  for (const r of [fromHistory, toHistory]) assert.deepEqual([r.ok, r.status, r.code], [false, 409, 'CONFLICT_REV']);
+  for (const r of [idHistory, outside]) assert.deepEqual([r.ok, r.rebased], [true, true]);
+});
