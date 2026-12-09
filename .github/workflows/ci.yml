@@ -4,10 +4,12 @@
 #                  仅触及非跨平台文档/许可/作品站静态资源/样式元数据/案例说明的 PR 跳过 windows-paths-matrix（run_windows=false），
 #                  纯文档/作品站或完全命中可分流区域/纯后端逻辑/仅改测试且零触及 tools/env、依赖锁文件、工作流与根配置的 PR 跳过 env-smoke-matrix（run_env_smoke=false），
 #                  零触及 Rust 内核目录、.rs / Cargo.* / rust-toolchain / .cargo/ / 工作流的 PR 跳过 rust (core-render)（run_rust=false，汇总门 rust-gate 放行），
+#                  Draft PR（github.event.pull_request.draft == true 且未设 CI_FULL_ONLY=true）输出 is_draft=true：迭代期仅跑托管 check + unit (Node 22) + unit-node24，延后重型 render / windows / env-smoke / rust / blender（0 自托管槽位），
+#                  被延后的汇总门（smoke-render / windows-paths / env-smoke / rust-gate）显式 exit 1 绝不伪造绿灯，PR 转为 Ready for review 时由 on.pull_request.types 的 ready_for_review 强制触发完整门禁；
 #                  始终保留 check 与 unit (Node 22)；push main、schedule、workflow_dispatch、workflow_call（如 release.yml）一律跑全套（含 Windows 与 env-smoke）。
 #                  另按改动给出三个矩阵的分片计划 plan（分片表与分流规则只在 tests/ci/shards.mjs）：直接 PR 只改测试文件、或只改可分流区域里的受控文件
-#                  时只跑受影响的分片，且零直达/传递影响金标准 pixelPaths 时跳过 render (golden)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
-#                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（回滚开关，不用回滚代码）。
+#                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
+#                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
 #                  windows-paths-matrix 留在托管 ["windows-2025"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（11 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 7 路走免费托管 ubuntu-24.04），
 #                  以及 ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true" 时，
@@ -65,6 +67,7 @@ name: ci
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -115,6 +118,7 @@ jobs:
       run_windows: ${{ steps.classify.outputs.run_windows }}
       run_env_smoke: ${{ steps.classify.outputs.run_env_smoke }}
       run_rust: ${{ steps.classify.outputs.run_rust }}
+      is_draft: ${{ steps.classify.outputs.is_draft }}
       plan: ${{ steps.classify.outputs.plan }}
       use_isolated_render: ${{ steps.runner.outputs.use_isolated_render }}
       use_isolated_unit: ${{ steps.runner.outputs.use_isolated_unit }}
@@ -199,16 +203,21 @@ jobs:
           FROM_CALL: ${{ inputs.from_call }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           CI_FULL_ONLY: ${{ vars.CI_FULL_ONLY }}
           RENDER_RUNNER_MODE: ${{ steps.runner.outputs.use_isolated_render }}
         run: |
           set -euo pipefail
-          # 仓库变量 CI_FULL_ONLY 恰为字符串 "true"：不分流的回滚开关
+          # 仓库变量 CI_FULL_ONLY 恰为字符串 "true"：不分流且不延后 Draft 的回滚开关
           if [ "$EVENT_NAME" != "pull_request" ] || [ -n "$FROM_CALL" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$CI_FULL_ONLY" = "true" ]; then
             node tests/ci/ci-filter.mjs --full --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
+          draft_flag=()
+          if [ "$PR_DRAFT" = "true" ]; then
+            draft_flag+=(--draft)
+          fi
+          git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --tia "${draft_flag[@]}" --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
 
   # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译检查与库测试都必须过，没有任何 continue-on-error。
   # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
@@ -218,7 +227,7 @@ jobs:
   rust:
     name: rust (core-render)
     needs: filter
-    if: needs.filter.outputs.run_rust == 'true'
+    if: needs.filter.outputs.run_rust == 'true' && needs.filter.outputs.is_draft != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -289,6 +298,7 @@ jobs:
         env:
           FILTER_RESULT: ${{ needs.filter.result }}
           RUN_RUST: ${{ needs.filter.outputs.run_rust }}
+          IS_DRAFT: ${{ needs.filter.outputs.is_draft }}
           RUST_RESULT: ${{ needs.rust.result }}
           NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
           GH_TOKEN: ${{ github.token }}
@@ -297,7 +307,7 @@ jobs:
             rust (core-render)
         run: |
           set -euo pipefail
-          echo "filter: $FILTER_RESULT, run_rust: $RUN_RUST, rust: $RUST_RESULT"
+          echo "filter: $FILTER_RESULT, run_rust: $RUN_RUST, is_draft: $IS_DRAFT, rust: $RUST_RESULT"
           case "${NEEDS_RESULTS:-}" in
             *cancelled*|*failure*) echo "::error::上游依赖存在 cancelled 或 failure（$NEEDS_RESULTS）"; exit 1 ;;
           esac
@@ -305,6 +315,10 @@ jobs:
           if [ "$RUN_RUST" = false ] && [ "$RUST_RESULT" = skipped ]; then
             echo "PR 零触及 Rust 内核/工具链/工作流（run_rust=false），已跳过 rust (core-render) 并放行必需汇总门"
             exit 0
+          fi
+          if [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_RUST" = true ] && [ "$RUST_RESULT" = skipped ]; then
+            echo "::error::Draft PR 快检模式已延后 rust (core-render)（严禁伪造绿灯）；标记为 Ready for review 后将自动触发完整门禁"
+            exit 1
           fi
           test "$RUST_RESULT" = success
           if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -683,7 +697,7 @@ jobs:
   render:
     name: render (${{ matrix.part }})
     needs: filter
-    if: needs.filter.outputs.run_render == 'true'
+    if: needs.filter.outputs.run_render == 'true' && needs.filter.outputs.is_draft != 'true'
     # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 10 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路重型走自托管，其余 6 路走免费托管）
     runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -1007,6 +1021,7 @@ jobs:
           FILTER_RESULT: ${{ needs.filter.result }}
           DOCS_OR_SITE_ONLY: ${{ needs.filter.outputs.docs_or_site_only }}
           RUN_RENDER: ${{ needs.filter.outputs.run_render }}
+          IS_DRAFT: ${{ needs.filter.outputs.is_draft }}
           UNIT_NODE24_RESULT: ${{ needs.unit-node24.result }}
           RENDER_RESULT: ${{ needs.render.result }}
           NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
@@ -1017,7 +1032,7 @@ jobs:
             ${{ fromJSON(needs.filter.outputs.plan || '{}').render_gate }}
         run: |
           set -euo pipefail
-          echo "filter: $FILTER_RESULT, docs_or_site_only: $DOCS_OR_SITE_ONLY, run_render: $RUN_RENDER, unit-node24: $UNIT_NODE24_RESULT, render: $RENDER_RESULT"
+          echo "filter: $FILTER_RESULT, docs_or_site_only: $DOCS_OR_SITE_ONLY, run_render: $RUN_RENDER, is_draft: $IS_DRAFT, unit-node24: $UNIT_NODE24_RESULT, render: $RENDER_RESULT"
           case "${NEEDS_RESULTS:-}" in
             *cancelled*|*failure*) echo "::error::上游依赖存在 cancelled 或 failure（$NEEDS_RESULTS）"; exit 1 ;;
           esac
@@ -1028,8 +1043,11 @@ jobs:
           fi
           test "$UNIT_NODE24_RESULT" = success
           if [ "$RUN_RENDER" = false ] && [ "$RENDER_RESULT" = skipped ]; then
-            echo "纯 Node 非渲染后端 PR（run_render=false），已跳过 10 路 render 矩阵，保留 unit-node24 并继续逐路核对"
+            echo "纯 Node 非渲染后端 PR（run_render=false），已跳过 11 路 render 矩阵，保留 unit-node24 并继续逐路核对"
             export EXPECTED_LEGS="unit-node24"
+          elif [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_RENDER" = true ] && [ "$RENDER_RESULT" = skipped ]; then
+            echo "::error::Draft PR 快检模式已延后 render 矩阵（不占用自托管槽位、严禁伪造绿灯）；标记为 Ready for review 后将自动触发完整门禁"
+            exit 1
           else
             test "$RENDER_RESULT" = success
           fi
@@ -1041,7 +1059,7 @@ jobs:
   env-smoke-matrix:
     name: env-smoke (${{ matrix.os }})
     needs: filter
-    if: needs.filter.outputs.run_env_smoke == 'true'
+    if: needs.filter.outputs.run_env_smoke == 'true' && needs.filter.outputs.is_draft != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -1171,6 +1189,7 @@ jobs:
         env:
           FILTER_RESULT: ${{ needs.filter.result }}
           RUN_ENV_SMOKE: ${{ needs.filter.outputs.run_env_smoke }}
+          IS_DRAFT: ${{ needs.filter.outputs.is_draft }}
           ENV_RESULT: ${{ needs.env-smoke-matrix.result }}
           NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
           GH_TOKEN: ${{ github.token }}
@@ -1181,7 +1200,7 @@ jobs:
             env-smoke (windows-2025)
         run: |
           set -euo pipefail
-          echo "filter: $FILTER_RESULT, run_env_smoke: $RUN_ENV_SMOKE, env-smoke-matrix: $ENV_RESULT"
+          echo "filter: $FILTER_RESULT, run_env_smoke: $RUN_ENV_SMOKE, is_draft: $IS_DRAFT, env-smoke-matrix: $ENV_RESULT"
           case "${NEEDS_RESULTS:-}" in
             *cancelled*|*failure*) echo "::error::上游依赖存在 cancelled 或 failure（$NEEDS_RESULTS）"; exit 1 ;;
           esac
@@ -1189,6 +1208,10 @@ jobs:
           if [ "$RUN_ENV_SMOKE" = false ] && [ "$ENV_RESULT" = skipped ]; then
             echo "PR 仅触及纯文档/作品站或未触及环境/依赖/工作流/根配置的可分流路径（run_env_smoke=false），已跳过 env-smoke-matrix 并放行必需汇总门"
             exit 0
+          fi
+          if [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_ENV_SMOKE" = true ] && [ "$ENV_RESULT" = skipped ]; then
+            echo "::error::Draft PR 快检模式已延后 env-smoke-matrix（严禁伪造绿灯）；标记为 Ready for review 后将自动触发完整门禁"
+            exit 1
           fi
           test "$ENV_RESULT" = success
           if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -1198,7 +1221,7 @@ jobs:
   windows-paths-matrix:
     name: windows-paths (${{ matrix.part }})
     needs: filter
-    if: needs.filter.outputs.run_windows == 'true'
+    if: needs.filter.outputs.run_windows == 'true' && needs.filter.outputs.is_draft != 'true'
     # 默认 GitHub 托管 ["windows-2025"]；filter 在 ENABLE_ISOLATED_WIN_CI_RUNNERS=true 且来源可信时输出隔离自托管标签
     runs-on: ${{ fromJSON(needs.filter.outputs.windows_runs_on || '["windows-2025"]') }}
     timeout-minutes: 25
@@ -1451,6 +1474,7 @@ jobs:
         env:
           FILTER_RESULT: ${{ needs.filter.result }}
           RUN_WINDOWS: ${{ needs.filter.outputs.run_windows }}
+          IS_DRAFT: ${{ needs.filter.outputs.is_draft }}
           WINDOWS_RESULT: ${{ needs.windows-paths-matrix.result }}
           NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
           GH_TOKEN: ${{ github.token }}
@@ -1458,7 +1482,7 @@ jobs:
           EXPECTED_LEGS: ${{ fromJSON(needs.filter.outputs.plan || '{}').windows_gate }}
         run: |
           set -euo pipefail
-          echo "filter: $FILTER_RESULT, run_windows: $RUN_WINDOWS, windows-paths-matrix: $WINDOWS_RESULT"
+          echo "filter: $FILTER_RESULT, run_windows: $RUN_WINDOWS, is_draft: $IS_DRAFT, windows-paths-matrix: $WINDOWS_RESULT"
           case "${NEEDS_RESULTS:-}" in
             *cancelled*|*failure*) echo "::error::上游依赖存在 cancelled 或 failure（$NEEDS_RESULTS）"; exit 1 ;;
           esac
@@ -1466,6 +1490,10 @@ jobs:
           if [ "$RUN_WINDOWS" = false ] && [ "$WINDOWS_RESULT" = skipped ]; then
             echo "PR 仅触及纯文档/许可/作品站静态资源/样式元数据/案例说明等非跨平台路径（run_windows=false），已跳过 windows-paths-matrix 并放行必需汇总门"
             exit 0
+          fi
+          if [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_WINDOWS" = true ] && [ "$WINDOWS_RESULT" = skipped ]; then
+            echo "::error::Draft PR 快检模式已延后 windows-paths-matrix（严禁伪造绿灯）；标记为 Ready for review 后将自动触发完整门禁"
+            exit 1
           fi
           test "$WINDOWS_RESULT" = success
           if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -1475,9 +1503,9 @@ jobs:
   blender:
     name: blender
     # 独立检查，不并进四个汇总门；固定托管 ubuntu-24.04，不走自托管运行器（conformance-5090 要求那边没有 Blender）。
-    # 只在直接触发的 CI 里跑：被 release.yml 经 workflow_call 复用时 inputs.from_call 非空（与 filter 判 FROM_CALL 同一口径，false 也算），
+    # 只在直接触发的非 Draft CI 里跑（设 CI_FULL_ONLY=true 时 Draft 也照跑）：被 release.yml 经 workflow_call 复用时 inputs.from_call 非空（与 filter 判 FROM_CALL 同一口径，false 也算），
     # 跳过，免得给早于本任务的旧标签发布时检出的旧代码里没有 fetch-blender.mjs，挡住后面的建草稿 Release
-    if: toJSON(inputs.from_call) == 'null'
+    if: toJSON(inputs.from_call) == 'null' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || vars.CI_FULL_ONLY == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

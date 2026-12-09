@@ -8,9 +8,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { classifyCiPaths, isPureDocOrSitePath, isPureBackendNodePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
-import { GOLDEN_PIXEL_PATHS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
+import { GOLDEN_PIXEL_PATHS, SMOKE_PATHS, RENDER_HYBRID_ISOLATED_PARTS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
+import { buildTiaGraph } from './tia-graph.mjs';
 import { discover, OPT_IN_DOMAINS } from '../../tools/run-tests.mjs';
 import { REPO } from './helpers.mjs';
 
@@ -36,63 +36,8 @@ const filesOf = ({ tests_args: args, shard, shard_domain, extra_only }) => {
 };
 const FILES = Object.fromEntries(MATRICES.map(m => [m, FULL[m].map(l => [l.part, filesOf(l)])]));
 
-// oracle：按仓库真实的 import 图算「改一条路径会波及哪些测试」。测试 T 受路径 p 影响 = T 的传递闭包里有文件等于 p 或在 p/ 下。
-// 闭包 = 相对 import / require / new URL(…, import.meta.url)、Python 的包内 import（含 python -m pkg.mod 这类点分模块名），
-// 加上能对上已跟踪文件的字符串字面量（指向代码文件时继续传递）。
-// 静态口径看不到计算式的动态导入、页面在浏览器里加载的模块、按目录枚举文件的测试，所以 engine/、tests/ 下的非测试文件、工作流与共享脚本不进 ROUTABLE
-function oracle() {
-  const ls = spawnSync('git', ['ls-files', '-z'], { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 28 });
-  assert.equal(ls.status, 0, `读不到 git 文件清单：${ls.stderr}`);
-  const tracked = new Set([...ls.stdout.split('\0'), ...DEFAULT].filter(Boolean));   // 新加还没提交的测试文件也要算进来
-  const code = new Map([...tracked].filter(f => /\.(?:mjs|js|cjs|py)$/.test(f) && !/^(?:cases|node_modules|out|\.venv)\//.test(f)).map(f => [f, fs.readFileSync(path.join(REPO, f), 'utf8')]));
-  const isPy = f => f.endsWith('.py');
-  const pyTarget = (f, spec) => {
-    let base = '';
-    if (spec[0] === '.') { const n = spec.match(/^\.+/)[0].length; base = path.posix.normalize(path.posix.join(path.posix.dirname(f), ...Array(n - 1).fill('..'))); spec = spec.slice(n); }
-    const words = spec.split('.');
-    for (let i = words.length; i > 0; i--) {
-      const b = [base, ...words.slice(0, i)].filter(Boolean).join('/');
-      if (code.has(`${b}/__init__.py`)) return `${b}/__init__.py`;
-      if (code.has(`${b}.py`)) return `${b}.py`;
-    }
-    return null;
-  };
-  const jsTarget = (f, spec) => {
-    if (!spec.startsWith('.')) return null;
-    const base = path.posix.normalize(path.posix.join(path.posix.dirname(f), spec));
-    return ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'].map(e => base + e).find(c => code.has(c)) ?? null;
-  };
-  const IMPORT_RE = /(?:^|[^\w$])(?:import|export)\s*(?:[\s\S]*?\sfrom\s*)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|require\s*\(\s*["']([^"']+)["']\s*\)|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g;
-  const PY_RE = /^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm;
-  const deps = new Map(), refs = new Map();
-  for (const [f, src] of code) {
-    const out = new Set(), literals = new Set();
-    const specs = isPy(f) ? [...src.matchAll(PY_RE)].map(m => m[1] || m[2]) : [...src.matchAll(IMPORT_RE)].map(m => m[1] || m[2] || m[3] || m[4]);
-    for (const s of specs) { const x = isPy(f) ? pyTarget(f, s) : jsTarget(f, s); if (x) out.add(x); }
-    for (const m of src.matchAll(/["'`]([^"'\n]{3,200})["'`]/g)) {
-      const s = m[1], rel = /^\.\.?\//.test(s) ? path.posix.normalize(path.posix.join(path.posix.dirname(f), s)) : s;
-      if (tracked.has(rel)) { literals.add(rel); if (code.has(rel)) out.add(rel); }
-      else if (/^[a-z]\w*(?:\.\w+)+$/.test(s)) { const x = pyTarget(f, s); if (x) out.add(x); }
-    }
-    deps.set(f, out); refs.set(f, literals);
-  }
-  const reach = f => { const acc = new Set([f]); for (const q = [f]; q.length;) for (const d of deps.get(q.pop()) ?? []) if (!acc.has(d)) { acc.add(d); q.push(d); } return acc; };
-  const seen = new Map([...DEFAULT].map(t => { const s = reach(t); for (const x of s) for (const r of refs.get(x) ?? []) s.add(r); return [t, s]; }));
-  const hit = (t, p) => { const k = p.replace(/\/$/, ''); return [...seen.get(t)].some(x => x === k || x.startsWith(`${k}/`)); };
-  // 金标准像素路径传递闭包：所有在 GOLDEN_PIXEL_PATHS 或 tools/baseline/ 下的非测试文件及其静态代码传递依赖与引用
-  const pixelClosure = new Set();
-  const isPixelSeed = f => (isGoldenPixelPath(f) || f.startsWith('tools/baseline/')) && !DISCOVERED_TEST_RE.test(f);
-  for (const f of tracked) if (isPixelSeed(f)) pixelClosure.add(f);
-  for (const f of [...pixelClosure]) {
-    if (!code.has(f)) continue;
-    for (const x of reach(f)) {
-      pixelClosure.add(x);
-      for (const r of refs.get(x) ?? []) pixelClosure.add(r);
-    }
-  }
-  return { tracked, tests: [...DEFAULT], hit, reads: (t, u) => seen.get(t).has(u), pixelClosure };
-}
-const ORACLE = oracle();
+// oracle：复用 tests/ci/tia-graph.mjs 单源构建全仓静态依赖图，确保运行时 --tia 与测试 ORACLE 零漂移。
+const ORACLE = buildTiaGraph(REPO, { suites: SUITES });
 
 test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（route=null、plan.full、run_render）', () => {
   const FULL_ONLY = [
@@ -122,7 +67,7 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
   // 命中 windows_blocking 但不在 blocking 内的路径（如 site/dev/stage/check.mjs）混入可分流路径时，windows 矩阵强制回退全量兜底
   const winFallback = classifyCiPaths(['beiming/infer/x.mjs', 'site/dev/stage/check.mjs']);
   assert.equal(partsOf(winFallback.plan, 'unit'), 'tests-beiming');
-  assert.equal(partsOf(winFallback.plan, 'render'), 'smoke tests-beiming-b');
+  assert.equal(partsOf(winFallback.plan, 'render'), 'tests-beiming-b');
   assert.deepEqual(winFallback.plan.windows, FULL.windows, '存在仅命中 windows_blocking 的路径时 windows 矩阵必须全量兜底');
   assert.equal(winFallback.plan.windows_gate, FULL.windows_gate, 'windows_gate 同步回退全量');
   const winFallbackTestOnly = classifyCiPaths(['beiming/infer/x.test.mjs', 'site/dev/stage/check.mjs']);
@@ -132,23 +77,25 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
   assert.equal(winFallbackTestOnly.plan.windows_gate, FULL.windows_gate);
 });
 
-test('精确命中：可分流区域（含 golden pixelPaths 门控）与「只改测试文件」只跑受影响的分片（unit | render | windows）', () => {
+test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只改测试文件」只跑受影响的分片（unit | render | windows）', () => {
   const x = area => `${area}x.mjs`;
   for (const [p, want] of [
     [x('audio/'), 'tests-beiming tests-media tests-rest | golden smoke tests-render-env tests-rest tests-audio-a tests-audio-b | core tests-core-media tests-audio-py-a tests-audio-py-b tests-api-prod'],
-    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
-    [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | smoke tests-beiming-a tests-beiming-b | core tests-beiming tests-rest tests-bench'],
-    [x('beiming/infer/'), 'tests-beiming | smoke tests-beiming-b | core tests-beiming'],
-    [x('tools/offscreen/'), 'tests-ci tests-rest | smoke tests-rest | core tests-rest tests-offscreen'],
-    [x('beiming/bench/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('beiming/cards/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
+    [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | tests-beiming-a tests-beiming-b | core tests-beiming tests-rest tests-bench'],
+    [x('beiming/infer/'), 'tests-beiming | tests-beiming-b | core tests-beiming'],
+    [x('tools/offscreen/'), 'tests-ci tests-rest | tests-rest | core tests-rest tests-offscreen'],
+    [x('tools/policy/'), 'tests-rest | tests-engine-a tests-engine-b tests-rest | core tests-rest tests-core-media'],
+    [x('tools/release/'), 'tests-ci tests-rest | tests-rest | core tests-rest'],
+    [x('beiming/bench/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    [x('beiming/cards/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
     [x('routes/a-webgl/'), 'tests-beiming tests-media tests-ci tests-rest | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
     [x('routes/b-native/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
     [x('routes/d-pathtrace/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
     ['.claude/skills/demo/SKILL.md', 'tests-rest | smoke | core tests-bench'],
-    ['tools/repo-check/rules/agent/x.mjs', 'tests-media tests-rest | smoke tests-render-env tests-rest | core tests-rest tests-core-media tests-bench tests-api-prod'],
-    [x('beiming/api/') + ' docs/a.md', textOf(planCi({ ...ROUTABLE['beiming/api/'], needGolden: false }))],
+    ['tools/repo-check/rules/agent/x.mjs', 'tests-media tests-rest | tests-render-env tests-rest | core tests-rest tests-core-media tests-bench tests-api-prod'],
+    [x('beiming/api/') + ' docs/a.md', textOf(planCi({ ...ROUTABLE['beiming/api/'], needGolden: false, needSmoke: false }))],
     ['beiming/jobs/x.test.mjs', 'tests-beiming | tests-beiming-b | core tests-beiming'],
     ['beiming/cards/x.test.mjs', 'tests-beiming | tests-beiming-a | core tests-beiming'],
     ['engine/audio/x.test.mjs', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-api-prod'],
@@ -164,33 +111,124 @@ test('精确命中：可分流区域（含 golden pixelPaths 门控）与「只�
     assert.equal(r.route.testOnly, DISCOVERED_TEST_RE.test(p), p);
     assert.equal(r.run_env_smoke, false, `${p} 不触及环境/依赖/工作流/根配置，应跳过 env-smoke-matrix`);
   }
-  // 混入可影响像素的可分流路径时必须强制保留 render (golden)
+  // 混入可影响像素的可分流路径时必须强制保留 render (golden) 与 render (smoke)
   for (const mix of [['beiming/infer/x.mjs', 'routes/a-webgl/template/x.js'], ['beiming/infer/x.mjs', 'audio/x.py']]) {
     const r = classifyCiPaths(mix);
     assert.equal(r.route.needGolden, true, mix.join(' + '));
+    assert.equal(r.route.needSmoke, true, mix.join(' + '));
     assert.ok(r.plan.render.some(l => l.part === 'golden'), mix.join(' + '));
+    assert.ok(r.plan.render.some(l => l.part === 'smoke'), mix.join(' + '));
   }
+  // 混入 routes/b-native/ 时跳过 golden 但必须保留 render (smoke)
+  const bMix = classifyCiPaths(['core/api/index/x.mjs', 'routes/b-native/template/layout.js']);
+  assert.equal(bMix.route.needGolden, false);
+  assert.equal(bMix.route.needSmoke, true);
+  assert.ok(!bMix.plan.render.some(l => l.part === 'golden'));
+  assert.ok(bMix.plan.render.some(l => l.part === 'smoke'));
 });
 
-test('新架构稳定目录精确分流：core/* 与 packages/audio 零漏域、跳过 golden、run_rust=false，并打印真实矩阵路数', () => {
+test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core/* 与 packages/audio 零漏域、跳过 golden/smoke、run_rust=false，并打印真实矩阵路数', () => {
   const cases = [
-    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
-    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
-    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest | core tests-beiming tests-rest tests-core-media tests-api-prod'],
-    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
-    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod'],
+    ['core/api/index/', 'tests-ci tests-rest | tests-rest | core tests-rest'],
+    ['core/api/infer/', 'tests-ci tests-rest | tests-rest | core tests-rest'],
+    ['core/api/', 'tests-beiming tests-ci tests-rest | tests-beiming-b tests-rest | core tests-beiming tests-rest'],
+    ['core/backends/webgpu/tsl/', 'tests-ci tests-rest | tests-rest | core tests-rest'],
+    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
+    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
+    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
+    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest | tests-render-env tests-beiming-b tests-rest | core tests-beiming tests-rest tests-core-media tests-api-prod'],
+    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
+    ['core/media/', 'tests-beiming tests-ci tests-rest | tests-beiming-b tests-rest | core tests-beiming tests-rest'],
+    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
   ];
   for (const [area, want] of cases) {
     const r = classifyCiPaths([`${area}x.mjs`]);
     assert.equal(textOf(r.plan), want, area);
     assert.equal(r.plan.full, false, area);
     assert.equal(r.plan.need_golden, false, `${area} 静态引用图不触及 pixelClosure，应跳过 golden`);
-    assert.ok(!r.plan.render.some(l => l.part === 'golden'), area);
+    assert.equal(r.plan.need_smoke, false, `${area} 静态引用图不触及 smokeClosure，应跳过 smoke`);
+    assert.ok(!r.plan.render.some(l => l.part === 'golden' || l.part === 'smoke'), area);
     assert.equal(r.run_rust, false, `${area} 不是 Rust 内核路径`);
     const counts = Object.fromEntries(MATRICES.map(m => [m, r.plan[m].length]));
     console.log(`CI_ROUTE ${area} unit=${counts.unit} render=${counts.render} windows=${counts.windows} total=${counts.unit + counts.render + counts.windows} run_rust=${r.run_rust}`);
   }
+});
+
+test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实文件 0 漏检、0 退回全量，独立子模块 0 占用自托管槽位，未登记 core/<dir>/ 必须 Fail-Closed 全量，删除/无引用文件回落目录级', () => {
+  const isoSet = new Set(RENDER_HYBRID_ISOLATED_PARTS);
+  const routableAreas = Object.keys(ROUTABLE).sort((a, b) => b.length - a.length);
+  const allCoreSrcFiles = [...ORACLE.tracked]
+    .filter(f => f.startsWith('core/') && /\.(?:mjs|js|cjs)$/i.test(f) && !DISCOVERED_TEST_RE.test(f))
+    .sort();
+  const coreSrcFiles = [];
+  const unregisteredCoreSrcFiles = [];
+  for (const f of allCoreSrcFiles) {
+    const area = routableAreas.find(a => f.startsWith(a));
+    if (area && ROUTABLE[area].fileTia === true) coreSrcFiles.push(f);
+    else if (!area) unregisteredCoreSrcFiles.push(f);
+  }
+  assert.ok(coreSrcFiles.length >= 50, `core/ 已登记 fileTia 源码文件数异常偏小：${coreSrcFiles.length}`);
+  let narrowedCount = 0;
+  let zeroVmaxCount = 0;
+  for (const f of coreSrcFiles) {
+    const r = classifyCiPaths([f], { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE });
+    assert.equal(r.plan.full, false, `${f} 不应退回全量`);
+    assert.equal(r.run_render, true, `${f} 必须保留受影响的 render 分片`);
+    const live = [...ORACLE.affectedTests(f)].filter(t => DEFAULT.has(t));
+    for (const [m, legs] of Object.entries(FILES)) {
+      for (const [leg, files] of legs) {
+        if (live.some(t => files.has(t))) {
+          assert.ok(r.plan[m].some(l => l.part === leg), `文件级 TIA 漏检：${f} 波及 ${m}/${leg}，计划 ${partsOf(r.plan, m)} 未包含`);
+        }
+      }
+    }
+    if (r.route.fileTia) narrowedCount++;
+    if (!r.plan.render.some(l => isoSet.has(l.part))) zeroVmaxCount++;
+  }
+  assert.ok(narrowedCount >= 40, `命中文件级 TIA 的 core/* 文件偏少：${narrowedCount}`);
+  assert.ok(zeroVmaxCount >= 20, `0 占用自托管槽位的 core/* 文件偏少：${zeroVmaxCount}`);
+  // 代表性 v4 独立模块：hybrid 下 0 占用自托管槽位（仅跑免费托管 render (tests-rest) 等）
+  for (const f of [
+    'core/api/index/bm25.mjs',
+    'core/api/infer/cas.mjs',
+    'core/api/capabilities.mjs',
+    'core/api/run-pipeline.mjs',
+    'core/backends/caps.mjs',
+    'core/backends/webgpu/host.mjs',
+    'core/backends/webgpu/tsl/mrt-pass.mjs',
+    'core/kernel/patch-incremental.mjs',
+    'core/jobs/local-executor.mjs',
+    'core/media/geom/hash.mjs',
+    'core/media/geom/raw-mesh.mjs',
+  ]) {
+    const r = classifyCiPaths([f], { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE });
+    const vmax = r.plan.render.filter(l => isoSet.has(l.part)).map(l => l.part);
+    assert.deepEqual(vmax, [], `${f} 在 hybrid 模式下不应占用自托管槽位，实际：${vmax.join(', ')}`);
+  }
+  // 未登记进 ROUTABLE 的未来新 core/<dir>/：必须 Fail-Closed 回退全量（杜绝新目录合入 main 误放行或误炸单）
+  for (const f of [...unregisteredCoreSrcFiles, 'core/future-unregistered/module.mjs']) {
+    const r = classifyCiPaths([f], { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE });
+    assert.equal(r.route, null, `${f} 未登记进 ROUTABLE，route 必须为 null`);
+    assert.equal(r.plan.full, true, `${f} 未登记进 ROUTABLE，必须 Fail-Closed 回退全量`);
+  }
+  // 删除/不存在（不在 tiaGraph.code 中）与无静态引用（在 tiaGraph.code 中但 affectedTests 为空）：
+  // 使用合成确定性 tiaGraph 守卫两条 Fail-Closed 回落目录级路径，避免随 main 真实源码新增 import 漂移。
+  const unreferencedPath = 'core/kernel/__unreferenced__.mjs';
+  const deletedPath = 'core/kernel/deleted.mjs';
+  const syntheticGraph = {
+    ...ORACLE,
+    code: new Set([...ORACLE.code, unreferencedPath]),
+    affectedTests: p => (p === unreferencedPath ? new Set() : ORACLE.affectedTests(p)),
+  };
+  assert.equal(syntheticGraph.code.has(unreferencedPath), true);
+  assert.equal(syntheticGraph.code.has(deletedPath), false);
+  for (const f of [unreferencedPath, deletedPath]) {
+    const withGraph = classifyCiPaths([f], { gitNull: true, tiaGraph: syntheticGraph });
+    const withoutGraph = classifyCiPaths([f], { gitNull: true });
+    assert.equal(withGraph.route.fileTia, false, `${f} 无静态引用或不存在，应回落目录级`);
+    assert.deepEqual(withGraph.plan, withoutGraph.plan, `${f} 回落结果必须与目录级保守上界一致`);
+  }
+  console.log(`SYNAPSE_TIA_CORE files=${coreSrcFiles.length} unregistered=${unregisteredCoreSrcFiles.length} file_tia_narrowed=${narrowedCount} zero_vmax=${zeroVmaxCount} missed=0`);
 });
 
 // 静态守卫：core/api/ 承载 FFmpeg 媒体链路，core/jobs/ 被 core/api/ 与 render (tests-render-env) 域测试直接导入，
@@ -221,20 +259,34 @@ test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 与 core/jobs/ 不得�
   }
 });
 
-test('golden 像素路径静态不变量：任一可直达或经静态引用图传递影响 GOLDEN_PIXEL_PATHS 的非测试路径绝不允许跳过 render (golden)', () => {
+test('golden / smoke 像素与出片路径静态不变量：任一可直达或经静态引用图传递影响 GOLDEN_PIXEL_PATHS / SMOKE_PATHS 的非测试路径绝不允许跳过 render (golden) / render (smoke)', () => {
   assert.ok(GOLDEN_PIXEL_PATHS.length >= 12 && ORACLE.pixelClosure.size >= 50, 'pixelPaths 闭包规模异常偏小');
-  const violations = [];
+  assert.ok(SMOKE_PATHS.length >= 20 && ORACLE.smokeClosure.size >= 200, 'smokePaths 闭包规模异常偏小');
+  const goldenViolations = [];
   for (const p of ORACLE.pixelClosure) {
     if (DISCOVERED_TEST_RE.test(p) || isPureDocOrSitePath(p)) continue;
-    const r = classifyCiPaths([p]);
-    if (!r.run_render || !r.plan.render.some(l => l.part === 'golden')) violations.push(p);
+    for (const opts of [{}, { tiaGraph: ORACLE }]) {
+      const r = classifyCiPaths([p], opts);
+      if (!r.run_render || !r.plan.render.some(l => l.part === 'golden')) goldenViolations.push(p);
+    }
   }
-  assert.deepEqual(violations, [], '下列可通向 golden pixelPaths 的路径不得跳过 render (golden)');
-  // 区域级双保险：ROUTABLE 中凡受控文件触及 pixelClosure 或 isGoldenPixelPath，绝不能标 golden: false
+  assert.deepEqual(goldenViolations, [], '下列可通向 golden pixelPaths 的路径不得跳过 render (golden)');
+  const smokeViolations = [];
+  for (const p of ORACLE.smokeClosure) {
+    if (DISCOVERED_TEST_RE.test(p) || isPureDocOrSitePath(p)) continue;
+    for (const opts of [{}, { tiaGraph: ORACLE }]) {
+      const r = classifyCiPaths([p], opts);
+      if (!r.run_render || !r.plan.render.some(l => l.part === 'smoke')) smokeViolations.push(p);
+    }
+  }
+  assert.deepEqual(smokeViolations, [], '下列可通向 smokePaths 的路径不得跳过 render (smoke)');
+  // 区域级双保险：ROUTABLE 中凡受控文件触及 pixelClosure / smokeClosure，绝不能标 golden: false / smoke: false
   for (const [area, spec] of Object.entries(ROUTABLE)) {
     const re = spec.fileRe ?? /\.(?:mjs|js|cjs|py)$/i;
-    const hits = [...ORACLE.tracked].filter(f => f.startsWith(area) && re.test(f) && (isGoldenPixelPath(f) || ORACLE.pixelClosure.has(f)));
-    if (hits.length) assert.notEqual(spec.golden, false, `${area} 的受控文件 ${hits[0]} 可通向 pixelPaths，禁止设 golden: false`);
+    const pixelHits = [...ORACLE.tracked].filter(f => f.startsWith(area) && re.test(f) && !DISCOVERED_TEST_RE.test(f) && (isGoldenPixelPath(f) || ORACLE.pixelClosure.has(f)));
+    if (pixelHits.length) assert.notEqual(spec.golden, false, `${area} 的受控文件 ${pixelHits[0]} 可通向 pixelPaths，禁止设 golden: false`);
+    const smokeHits = [...ORACLE.tracked].filter(f => f.startsWith(area) && re.test(f) && !DISCOVERED_TEST_RE.test(f) && (isSmokePath(f) || ORACLE.smokeClosure.has(f)));
+    if (smokeHits.length) assert.notEqual(spec.smoke, false, `${area} 的受控文件 ${smokeHits[0]} 可通向 smokePaths，禁止设 smoke: false`);
   }
 });
 
@@ -286,8 +338,8 @@ const CASES = Array.from({ length: 160 }, (_, i) => {
 // 不变量：① 含不可分流的路径即全量；② 分流计划非空且是全量的子集（某个矩阵无片可跑时整份计划退回全量）；③ 0 漏检：全量里会跑受影响测试的每一片都在计划里；
 // ④ 0 误降级：只改测试文件时，计划里每一片（冒烟除外）都跑得到受影响的测试；⑤ 顺序与重复不影响结果
 const STATS = { cases: 0, paths: 0, full: 0, routed: 0, testOnly: 0, missed: 0, downgraded: 0 };
-function checkCase({ tainted, paths }) {
-  const { route, plan, blocking, run_render, run_env_smoke } = classifyCiPaths(paths);
+function checkCase({ tainted, paths }, tiaGraph = null) {
+  const { route, plan, blocking, run_render, run_env_smoke } = classifyCiPaths(paths, tiaGraph ? { tiaGraph } : {});
   STATS.cases++;
   STATS.paths += paths.length;
   if (tainted) {
@@ -304,6 +356,10 @@ function checkCase({ tainted, paths }) {
   if (blocking.some(p => !DISCOVERED_TEST_RE.test(p) && (isGoldenPixelPath(p) || ORACLE.pixelClosure.has(p)))) {
     assert.equal(run_render, true, `${paths} 命中 golden pixelPaths 闭包，绝不允许跳过 render`);
     assert.ok(plan.render.some(l => l.part === 'golden'), `${paths} 命中 golden pixelPaths 闭包，绝不允许跳过 golden`);
+  }
+  if (blocking.some(p => !DISCOVERED_TEST_RE.test(p) && (isSmokePath(p) || ORACLE.smokeClosure.has(p)))) {
+    assert.equal(run_render, true, `${paths} 命中 smokePaths 闭包，绝不允许跳过 render`);
+    assert.ok(plan.render.some(l => l.part === 'smoke'), `${paths} 命中 smokePaths 闭包，绝不允许跳过 smoke`);
   }
   for (const m of MATRICES) assert.ok(plan[m].length && plan[m].every(l => FULL[m].some(f => f.part === l.part)), `${m}：${partsOf(plan, m)} 不是全量的非空子集`);
   // 受影响的测试（只看触发渲染的路径，纯文档不算）：测试文件 = 它自己加上读它的测试；代码文件 = 闭包里有它的测试
@@ -337,14 +393,14 @@ function checkCase({ tainted, paths }) {
     }
   }
   if (route.testOnly) STATS.testOnly++;
-  assert.deepEqual(classifyCiPaths([...[...paths].reverse(), ...paths]).plan, plan);
+  assert.deepEqual(classifyCiPaths([...[...paths].reverse(), ...paths], tiaGraph ? { tiaGraph } : {}).plan, plan);
 }
-for (const c of CASES) test(`Property-Based Test #${c.i}：${c.paths.join(' ')}`, () => checkCase(c));
+for (const c of CASES) test(`Property-Based Test #${c.i}：${c.paths.join(' ')}`, () => { checkCase(c, null); checkCase(c, ORACLE); });
 
-test(`Property-Based Test 汇总：种子 ${SEED}，${CASES.length} 组`, () => {
-  assert.deepEqual([STATS.cases, STATS.missed, STATS.downgraded], [CASES.length, 0, 0]);
-  assert.ok(STATS.full >= 40 && STATS.routed >= 40 && STATS.testOnly >= 10, '生成的用例要同时覆盖到全量回退、分流与只改测试');
-  console.log(`Property-Based Test：${STATS.cases} 组 / ${STATS.paths} 条路径（种子 ${SEED}）：分流 ${STATS.routed}（其中只改测试文件 ${STATS.testOnly}）、全量回退 ${STATS.full}；漏检 ${STATS.missed}，误降级 ${STATS.downgraded}；${CASES.length} 组全部执行`);
+test(`Property-Based Test 汇总：种子 ${SEED}，${CASES.length} 组 × 2 模式（目录级 + 文件级 TIA）`, () => {
+  assert.deepEqual([STATS.cases, STATS.missed, STATS.downgraded], [CASES.length * 2, 0, 0]);
+  assert.ok(STATS.full >= 80 && STATS.routed >= 80 && STATS.testOnly >= 20, '生成的用例要同时覆盖到全量回退、分流与只改测试');
+  console.log(`Property-Based Test：${STATS.cases} 次评估（${CASES.length} 组 × 2 模式） / ${STATS.paths} 条路径（种子 ${SEED}）：分流 ${STATS.routed}（其中只改测试文件 ${STATS.testOnly}）、全量回退 ${STATS.full}；漏检 ${STATS.missed}，误降级 ${STATS.downgraded}；全部执行`);
 });
 
 test('PURE_BACKEND_NODE_PREFIXES 静态反向引用守卫与 unit-node24 全覆盖不变量 (EXP-PR32-P2-1 / EXP-PR32-P2-2)', () => {
