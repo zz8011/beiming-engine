@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Antigravity Stop mechanical gate for beiming-engine (Item #726)."""
+from __future__ import annotations
+
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+TTL_SECONDS = 6 * 3600
+MAX_ROUNDS = 2
+CHECK_TIMEOUT_SECONDS = 20
+GIT_TIMEOUT_SECONDS = 5
+STATE_FILENAME = "agy-stop-gate-state.json"
+READONLY_PROFILE_FILENAME = "readonly-review-profile.json"
+WORKER_STOPLOSS_FILENAME = "worker-stoploss.json"
+
+READONLY_MARKERS = (
+    "s-review",
+    "s审",
+    "neon-review",
+    "blind-judge",
+    "pr-review-pool",
+    "blind-review",
+)
+
+_RE_ISO_TS = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
+)
+_RE_CLOCK = re.compile(r"\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b")
+_RE_DUR = re.compile(
+    r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?\s*(?:ms|us|µs|ns|sec|secs|min|mins|s)\b",
+    re.IGNORECASE,
+)
+_RE_HEX = re.compile(r"\b0x[0-9a-fA-F]+\b")
+_RE_TMP = re.compile(r"/(?:private/)?(?:tmp|var/folders)/[^\s\"'<>()\[\]]+")
+_RE_PID = re.compile(r"\b(?:pid|ppid)\s*[:=#]?\s*\d+\b", re.IGNORECASE)
+_RE_WS = re.compile(r"\s+")
+
+
+def emit(obj: dict[str, Any]) -> int:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+def allow() -> int:
+    return emit({"decision": ""})
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def read_json_nofollow(path: str) -> dict[str, Any] | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            fd = -1
+            parsed = json.load(f)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def load_state(state_path: str, now: float) -> dict[str, dict[str, Any]]:
+    raw = read_json_nofollow(state_path)
+    if not raw:
+        return {}
+    clean: dict[str, dict[str, Any]] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not isinstance(v, dict):
+            continue
+        updated_at = v.get("updated_at")
+        if not isinstance(updated_at, (int, float)) or isinstance(updated_at, bool):
+            continue
+        if now - float(updated_at) > TTL_SECONDS:
+            continue
+        clean[k] = v
+    return clean
+
+
+def write_state_atomic(state_path: str, state: dict[str, dict[str, Any]]) -> None:
+    parent = os.path.dirname(state_path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix="agy-stop-gate-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, separators=(",", ":"), ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp_path, state_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def clear_conv_state(
+    state_path: str, state: dict[str, dict[str, Any]], conv_id: str
+) -> None:
+    remaining = {k: v for k, v in state.items() if k != conv_id}
+    if not remaining:
+        try:
+            os.unlink(state_path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+    else:
+        write_state_atomic(state_path, remaining)
+
+
+def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=GIT_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def resolve_git_context(work_dir: str) -> tuple[str, str, str] | None:
+    res = run_git(["rev-parse", "--git-dir", "--show-toplevel"], work_dir)
+    if res.returncode != 0:
+        return None
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return None
+    git_dir = os.path.abspath(os.path.join(work_dir, lines[0]))
+    repo_root = os.path.abspath(os.path.join(work_dir, lines[1]))
+
+    branch_name = ""
+    sym = run_git(["symbolic-ref", "--short", "HEAD"], repo_root)
+    if sym.returncode == 0 and sym.stdout.strip():
+        branch_name = sym.stdout.strip()
+    else:
+        ab = run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root)
+        if ab.returncode == 0:
+            branch_name = ab.stdout.strip()
+
+    return git_dir, repo_root, branch_name
+
+
+def is_ignored_status_path(raw_path: str) -> bool:
+    p = raw_path.strip()
+    if p.startswith('"') and p.endswith('"') and len(p) >= 2:
+        p = p[1:-1]
+    p = p.replace("\\", "/").rstrip("/")
+    if not p:
+        return True
+    parts = [seg for seg in p.split("/") if seg]
+    if not parts:
+        return True
+    if ".orca" in parts or ".factory" in parts or "__pycache__" in parts:
+        return True
+    base = parts[-1]
+    if base == ".DS_Store":
+        return True
+    if base.endswith(".log") or base.endswith(".tmp"):
+        return True
+    return False
+
+
+def has_real_dirty_files(status_stdout: str) -> bool:
+    for line in status_stdout.splitlines():
+        if len(line) < 4:
+            continue
+        xy = line[:2]
+        rest = line[3:]
+        if (xy[0] in ("R", "C") or xy[1] in ("R", "C")) and " -> " in rest:
+            paths = rest.split(" -> ", 1)
+        else:
+            paths = [rest]
+        if any(not is_ignored_status_path(p) for p in paths):
+            return True
+    return False
+
+
+def build_extended_path(base_path: str) -> str:
+    parts = [p for p in base_path.split(os.pathsep) if p] if base_path else []
+    candidates = [
+        os.path.expanduser("~/.local/share/mise/shims"),
+        *sorted(glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin")), reverse=True),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+    seen = set(parts)
+    for c in candidates:
+        if c not in seen and os.path.isdir(c):
+            parts.append(c)
+            seen.add(c)
+    return os.pathsep.join(parts)
+
+
+def normalize_tail_fingerprint(lines: list[str]) -> str:
+    tail20 = lines[-20:]
+    norm_lines: list[str] = []
+    for ln in tail20:
+        s = _RE_ISO_TS.sub("<TS>", ln)
+        s = _RE_CLOCK.sub("<TIME>", s)
+        s = _RE_DUR.sub("<DUR>", s)
+        s = _RE_HEX.sub("<HEX>", s)
+        s = _RE_TMP.sub("<TMP>", s)
+        s = _RE_PID.sub("<PID>", s)
+        s = _RE_WS.sub(" ", s).strip()
+        norm_lines.append(s)
+    payload = "\n".join(norm_lines).encode("utf-8")
+    return hashlib.sha1(payload).hexdigest()[:12]
+
+
+def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
+    check_script = os.path.join(repo_root, "tools", "pre-push-check.mjs")
+    if not os.path.isfile(check_script):
+        return None
+    ext_path = build_extended_path(os.environ.get("PATH", ""))
+    node_bin = shutil.which("node", path=ext_path)
+    if not node_bin:
+        return None
+
+    child_env = dict(os.environ)
+    child_env["PATH"] = ext_path
+    proc = subprocess.Popen(
+        [node_bin, check_script],
+        cwd=repo_root,
+        env=child_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=CHECK_TIMEOUT_SECONDS)
+        rc = proc.returncode
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            if os.name != "nt" and hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+        out, err = proc.communicate()
+        rc = 124
+
+    parts = []
+    if out:
+        parts.append(out.rstrip("\n"))
+    if err:
+        parts.append(err.rstrip("\n"))
+    if timed_out:
+        parts.append(
+            f"[beiming-stop-gate] pre-push-check timed out after {CHECK_TIMEOUT_SECONDS}s (SIGKILL process group)"
+        )
+    combined = "\n".join(p for p in parts if p)
+    return rc, combined, timed_out
+
+
+def run_gate() -> int:
+    # 护栏 1：严格触发条件
+    raw = sys.stdin.read()
+    if not raw or not raw.strip():
+        return allow()
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        return allow()
+    if data.get("terminationReason") != "NO_TOOL_CALL" or data.get("fullyIdle") is not True:
+        return allow()
+
+    # 护栏 2：只读 / 熔断 / 无脏改动豁免
+    if os.environ.get("ORCA_READ_ONLY") == "1":
+        return allow()
+
+    raw_cwd = data.get("cwd")
+    work_dir = (
+        raw_cwd
+        if isinstance(raw_cwd, str) and raw_cwd and os.path.isdir(raw_cwd)
+        else os.getcwd()
+    )
+
+    git_ctx = resolve_git_context(work_dir)
+    if git_ctx is None:
+        return allow()
+    git_dir, repo_root, branch_name = git_ctx
+
+    ro_profile = read_json_nofollow(os.path.join(git_dir, READONLY_PROFILE_FILENAME))
+    if (
+        ro_profile is not None
+        and ro_profile.get("mode") == "read_only_review"
+        and ro_profile.get("disable_user_hooks") is True
+    ):
+        return allow()
+
+    for target in (work_dir, repo_root, branch_name):
+        low = target.lower()
+        if any(marker in low for marker in READONLY_MARKERS):
+            return allow()
+
+    stoploss = read_json_nofollow(os.path.join(git_dir, WORKER_STOPLOSS_FILENAME))
+    if stoploss is not None and stoploss.get("tripped") is True:
+        return allow()
+
+    status_res = run_git(
+        ["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+        repo_root,
+    )
+    if status_res.returncode != 0 or not has_real_dirty_files(status_res.stdout):
+        return allow()
+
+    # 护栏 4：2 轮硬封顶（不依赖实测失灵的 continuationActive）
+    now = time.time()
+    state_path = os.path.join(git_dir, STATE_FILENAME)
+    state = load_state(state_path, now)
+    conv_id = str(data.get("conversationId") or "default")
+    conv_state = state.get(conv_id, {})
+    prev_count = safe_int(conv_state.get("count"), 0)
+    exec_num = safe_int(data.get("executionNum"), 0)
+    if exec_num >= MAX_ROUNDS or prev_count >= MAX_ROUNDS:
+        clear_conv_state(state_path, state, conv_id)
+        return allow()
+
+    # 护栏 3：秒级快检（tools/pre-push-check.mjs）
+    check_res = run_pre_push_check(repo_root)
+    if check_res is None:
+        return allow()
+    rc, combined, timed_out = check_res
+    if rc == 0 and not timed_out:
+        clear_conv_state(state_path, state, conv_id)
+        return allow()
+
+    # 护栏 5：Same-SAW 同错指纹熔断
+    all_lines = [ln for ln in combined.splitlines() if ln.strip()]
+    if not all_lines:
+        all_lines = [f"(no output, exit code {rc})"]
+    fp = normalize_tail_fingerprint(all_lines)
+    prev_fp = conv_state.get("last_fingerprint")
+    prev_streak = safe_int(conv_state.get("same_err_streak"), 0)
+    streak = max(prev_streak, 1) + 1 if prev_fp == fp else 1
+    if streak >= 2:
+        clear_conv_state(state_path, state, conv_id)
+        print(
+            f"[beiming-stop-gate] SAME_ERROR_BREAKER fingerprint={fp} streak={streak}: "
+            "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。",
+            file=sys.stderr,
+        )
+        return allow()
+
+    # 护栏 6：拦停续跑，单行 JSON 输出
+    new_count = prev_count + 1
+    state[conv_id] = {
+        "count": new_count,
+        "last_fingerprint": fp,
+        "same_err_streak": streak,
+        "updated_at": now,
+    }
+    write_state_atomic(state_path, state)
+
+    tail25 = "\n".join(all_lines[-25:])
+    reason = (
+        f"[beiming-stop-gate {new_count}/{MAX_ROUNDS}] 机械门禁检查未通过："
+        f"命令 `node tools/pre-push-check.mjs` 失败（rc={rc}）。"
+        "请在修复问题并重新运行 `node tools/pre-push-check.mjs` 通过后再结束：\n"
+        f"{tail25}"
+    )
+    return emit({"decision": "continue", "reason": reason})
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+    try:
+        return run_gate()
+    except Exception:
+        return allow()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
