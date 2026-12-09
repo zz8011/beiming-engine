@@ -18,7 +18,13 @@ export const CANONICAL_BACKEND_IDS = Object.freeze([
   'ext.blender',
 ]);
 
-const BACKEND_ID_RE = /^(?:beiming-[a-z][a-z0-9-]{0,55}|ext\.[a-z][a-z0-9._-]{0,59})$/;
+/**
+ * caps/1.0 BackendId Canonical Regex（EXP-PR56-R1-P2-3）：与 core/backends/index.mjs 的 resolveBackendAlias
+ * 自定义后缀语法（PR #50 Custom Suffix Guard）同源，描述符与插件清单因此可往返同一后端工厂：
+ * `beiming-<label>` 或 `ext.<label>[.<label>]*`，label 以小写字母/数字开头、其后仅 [a-z0-9_-]；
+ * 禁止空后缀、连续点、首尾的 `.` `_` `-`，总长 1..64。
+ */
+export const BACKEND_ID_RE = Object.freeze(/^(?=.{1,64}$)(?:beiming-[a-z0-9][a-z0-9_-]*|ext\.[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*)$/);
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 
 const fail = (path, expected, received) => {

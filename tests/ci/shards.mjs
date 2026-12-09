@@ -233,7 +233,7 @@ export const ROUTABLE = {
   'core/api/index/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
   'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
   'core/api/': { domains: ['beiming', 'ci', 'core'], halves: ['b'], golden: false, smoke: false, fileTia: true },
-  'core/backends/webgpu/tsl/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
+  'core/backends/webgpu/tsl/': { domains: ['ci', 'core', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/comp/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
