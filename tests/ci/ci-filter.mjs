@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DISCOVERED_TEST_RE, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, beimingHalf, domainOf } from './shards.mjs';
+import { DIR_SCAN_ALWAYS_DOMAINS, DISCOVERED_TEST_RE, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, beimingHalf, domainOf } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
 
 export { DISCOVERED_TEST_RE };
@@ -354,6 +354,12 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
       if (!narrowed) {
         spec.domains.forEach(d => domains.add(d));
         if (spec.domains.includes('beiming')) (spec.halves ?? ['a', 'b']).forEach(h => halves.add(h));
+      }
+      // 目录扫描根（shards.mjs 的 DIR_SCAN_ALWAYS_DOMAINS）：按目录读它的测试不在静态图里，收窄与否都强制保留 alwaysDomains 的域与 beiming 两片
+      for (const [root, always] of Object.entries(DIR_SCAN_ALWAYS_DOMAINS)) {
+        if (!p.startsWith(root)) continue;
+        always.forEach(d => domains.add(d));
+        if (always.includes('beiming')) ['a', 'b'].forEach(h => halves.add(h));
       }
       if (fileNeedGolden) needGolden = true;
       if (fileNeedSmoke) needSmoke = true;
