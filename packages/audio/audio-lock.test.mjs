@@ -66,6 +66,15 @@ test('validateLockEntry：归一化、冻结并负向拦截非法 sha/tier/licen
   assert.throws(() => validateLockEntry(entry({ source_id: 'http://user@secret.example' })), AudioLockError);
 });
 
+// IPv6 样例拆写与 tests/audio/test_cold_start_sfx.py 同例：避免合规扫描把夹具当成真实内网地址。
+test('敏感文本：macOS 用户目录与私网/链路本地 IPv6 一律拦截，cueId 只打码不回原文（对齐 resolve_sfx.py）', () => {
+  for (const s of ['/Users/someone/library/a.wav', 'fd' + '00::1', 'fe' + '80::1']) {
+    assert.throws(() => validateLockEntry(entry({ source_id: s })), AudioLockError, s);
+    assert.throws(() => validateLockEntry(entry({ meta: { source_root: s } })), AudioLockError, s);
+    assert.equal(computeCueKey({ cueId: s }), 'cue_' + sha(s).slice(0, 16), s);
+  }
+});
+
 test('saveAudioLock 原子写回（建目录、无临时残留）并原样 loadAudioLock 读回、按键排序', () => {
   withTmp(dir => {
     const doc = lockDoc({ cue_b: entry({ cache_path: 'b.wav', source_id: 'cue_b' }), cue_a: entry({ cache_path: 'a.wav', source_id: 'cue_a' }) });
@@ -99,6 +108,26 @@ test('computeCueKey：确定性、参数敏感，敏感 cueId 打码', () => {
   assert.throws(() => computeCueKey({ cueId: '  ' }), RangeError);
 });
 
+// golden 由仓内 python3 调 engine/audio/resolve_sfx.py::_cue_key 实测得出：整数时长保留 .0、4 位小数半偶舍入、
+// 负零保留负号、>= 1e16 科学计数法；含 | 时走 json.dumps(ensure_ascii=False) 的 ", " 分隔数组。
+test('computeCueKey：与 Python _cue_key 跨语言 golden key 逐字节对齐，非有限时长 Fail-Closed', () => {
+  const golden = [
+    [{ query: 'click', seed: 1, durationS: 1.0, sampleRate: 48000 }, 'cue_8ba151ab2f5c5b22'],
+    [{ query: 'a|b', seed: 0, durationS: 1.0, sampleRate: 48000 }, 'cue_fb327f049155a134'],
+    [{ query: 'boom', seed: 2, durationS: 1.5, sampleRate: 48000 }, 'cue_ed64386b97198bf5'],
+    [{ query: 'click', category: 'ui|sfx', seed: 7, durationS: 0.03125, sampleRate: 44100 }, 'cue_815d981bb993794f'],
+    [{ query: 'a|b', category: 'c|d', seed: 3, durationS: 0.09375, sampleRate: 22050 }, 'cue_18fb57f2f95b5cad'],
+    [{ query: '点击', seed: -3, durationS: 2 / 3, sampleRate: 48000 }, 'cue_db7e47efbdd04fce'],
+    [{ query: 'click', seed: 1, durationS: -0.0, sampleRate: 48000 }, 'cue_046dd5bad07d6abf'],
+    [{ query: 'click', seed: 1, durationS: 1e16, sampleRate: 48000 }, 'cue_1e7d0207ff10bcec'],
+  ];
+  for (const [args, key] of golden) assert.equal(computeCueKey(args), key, JSON.stringify(args));
+  assert.equal(computeCueKey({ query: 'click', seed: 1 }), 'cue_8ba151ab2f5c5b22');
+  for (const durationS of [NaN, Infinity, -Infinity, '1']) {
+    assert.throws(() => computeCueKey({ durationS }), RangeError, String(durationS));
+  }
+});
+
 test('safeUnderDir：拒绝经符号链接逃逸目录', () => {
   withTmp(dir => {
     const inside = path.join(dir, 'pack');
@@ -111,6 +140,30 @@ test('safeUnderDir：拒绝经符号链接逃逸目录', () => {
     try { symlinkSync(outside, path.join(inside, 'link'), 'dir'); } catch { linked = false; }
     if (linked) assert.throws(() => safeUnderDir(inside, 'link/leak.wav'), err => err.code === 'AUDIO_LOCK_TRAVERSAL');
     assert.equal(safeUnderDir(inside, 'a.wav'), path.join(inside, 'a.wav'));
+  });
+});
+
+test('safeUnderDir：目录 symlink 下未创建目标、末级悬空 symlink 与成环链接一律拦截', () => {
+  withTmp(dir => {
+    const inside = path.join(dir, 'pack');
+    const outside = path.join(dir, 'outside');
+    mkdirSync(inside);
+    mkdirSync(outside);
+    let linked = true;
+    try {
+      symlinkSync(outside, path.join(inside, 'link'), 'dir');
+      symlinkSync(path.join('..', 'outside', 'dangling.wav'), path.join(inside, 'dangling.wav'), 'file');
+      symlinkSync('in.wav', path.join(inside, 'inside.wav'), 'file');
+      symlinkSync('loop-b', path.join(inside, 'loop-a'), 'file');
+      symlinkSync('loop-a', path.join(inside, 'loop-b'), 'file');
+    } catch { linked = false; }
+    assert.equal(safeUnderDir(inside, 'new/new_write.wav'), path.join(inside, 'new', 'new_write.wav'));
+    if (linked) {
+      for (const rel of ['link/new_write.wav', 'dangling.wav', 'loop-a', 'loop-b']) {
+        assert.throws(() => safeUnderDir(inside, rel), err => err instanceof AudioLockError && err.code === 'AUDIO_LOCK_TRAVERSAL', rel);
+      }
+      assert.equal(safeUnderDir(inside, 'inside.wav'), path.join(inside, 'in.wav'));
+    }
   });
 });
 
@@ -161,6 +214,16 @@ test('loadCoreBneManifest：解析清单、校验 sha256 与总预算、排序�
     assert.throws(() => loadCoreBneManifest(dir, { manifestFile: 'lic.json' }), err => err.code === 'AUDIO_LICENSE_REJECTED');
     write('big.json', { assets: [{ id: 'x', path: 'b.bne', license: 'cc0' }] });
     assert.throws(() => loadCoreBneManifest(dir, { manifestFile: 'big.json', maxPackBytes: 8 }), CoreBneError);
+  });
+});
+
+test('loadCoreBneManifest：license 缺失或非字符串一律 Fail-Closed，不再默认 cc0', () => {
+  withTmp(dir => {
+    writeFileSync(path.join(dir, 'a.bne'), bne(0x41));
+    for (const license of [undefined, null, '', ' ', 42, ['gpl-3.0'], { id: 'cc0' }]) {
+      writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ assets: [{ id: 'x', path: 'a.bne', license }] }));
+      assert.throws(() => loadCoreBneManifest(dir), err => err instanceof CoreBneError && err.code === 'AUDIO_LICENSE_REJECTED', String(license));
+    }
   });
 });
 

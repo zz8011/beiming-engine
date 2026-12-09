@@ -122,9 +122,9 @@ export function loadCoreBneManifest(packDir, { manifestFile = 'manifest.json', m
 
     const relPath = validateRelPath(item.path ?? item.file);
     const fullPath = safeUnderDir(absPack, relPath);
-    const lic = typeof item.license === 'string' ? item.license.trim().toLowerCase() : 'cc0';
+    const lic = typeof item.license === 'string' ? item.license.trim().toLowerCase() : '';
     if (!ALLOWED_LICENSES.includes(lic)) {
-      throw new CoreBneError(`core .bne 资产 ${id} 许可不在白名单：${lic}`, 'AUDIO_LICENSE_REJECTED');
+      throw new CoreBneError(`core .bne 资产 ${id} 许可缺失或不在白名单：${String(item.license)}`, 'AUDIO_LICENSE_REJECTED');
     }
 
     const header = inspectBneHeader(fullPath, { maxBytes: maxPackBytes });

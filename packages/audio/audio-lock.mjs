@@ -42,7 +42,7 @@ const ALLOWED_META_KEYS = new Set([
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const WIN_DRIVE_RE = /^[A-Za-z]:/;
 const PRIV_IP_RE = /(?<![0-9.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![0-9.])/;
-const SENSITIVE_RE = /(?:\/\/[^\s/@]+@|(?:\\\\|(?<!:)\/\/)[^\s/\\]+[/\\]|\/(?:home|tmp)\/|[A-Za-z]:[/\\]|\/mnt\/data\d+\/|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|\b(?:token|secret|password|passwd|authorization)\b)/i;
+const SENSITIVE_RE = /(?:\/\/[^\s/@]+@|(?:\\\\|(?<!:)\/\/)[^\s/\\]+[/\\]|\b(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]+|\/(?:home|Users|tmp)\/|[A-Za-z]:[/\\]|\/mnt\/data\d+\/|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|\b(?:token|secret|password|passwd|authorization)\b)/i;
 const BLOCKED_MODEL_RE = new RegExp(`(?:^|[^a-z0-9])(?:${BLOCKED_NON_COMMERCIAL_MODELS.join('|')})(?:$|[^a-z0-9])`, 'i');
 
 export class AudioLockError extends Error {
@@ -100,12 +100,32 @@ export function validateRelPath(raw) {
   return parts.join('/');
 }
 
+// 等价 Python Path.resolve()（非 strict）：逐级回溯最近存在祖先取 realpath 并拼回剩余段，悬空 symlink 也展开目标。
+function resolveReal(absPath) {
+  let cur = absPath;
+  let rest = [];
+  let hops = 0;
+  for (;;) {
+    let stat = null;
+    try { stat = fs.lstatSync(cur); } catch { /* 尚未创建的尾段 */ }
+    if (stat && !stat.isSymbolicLink()) return path.join(fs.realpathSync(cur), ...rest);
+    if (stat) {
+      if (++hops > 40) throw new AudioLockError(`符号链接层数过深或成环：${absPath}`, 'AUDIO_LOCK_TRAVERSAL');
+      cur = path.join(path.resolve(fs.realpathSync(path.dirname(cur)), fs.readlinkSync(cur)), ...rest);
+      rest = [];
+    } else if (cur === path.dirname(cur)) {
+      return path.join(cur, ...rest);
+    } else {
+      rest.unshift(path.basename(cur));
+      cur = path.dirname(cur);
+    }
+  }
+}
+
 export function safeUnderDir(baseDir, relPath) {
   const rel = validateRelPath(relPath);
-  const absBase = path.resolve(baseDir);
-  const realBase = fs.existsSync(absBase) ? fs.realpathSync(absBase) : absBase;
-  const cand = path.resolve(realBase, rel);
-  const realCand = fs.existsSync(cand) ? fs.realpathSync(cand) : cand;
+  const realBase = resolveReal(path.resolve(baseDir));
+  const realCand = resolveReal(path.resolve(realBase, rel));
   const diff = path.relative(realBase, realCand);
   if (!diff || diff === '..' || diff.startsWith(`..${path.sep}`) || path.isAbsolute(diff)) {
     throw new AudioLockError(`路径越界或经符号链接逃逸目录：${relPath}`, 'AUDIO_LOCK_TRAVERSAL');
@@ -268,9 +288,21 @@ export function computeCueKey({ query = '', cueId = null, category = '', seed = 
     String(query).trim().toLowerCase(),
     String(category || '').trim().toLowerCase(),
     String(seed),
-    String(Number(Number(durationS).toFixed(4))),
+    formatDuration(durationS),
     String(sampleRate),
   ];
-  const raw = fields.slice(0, 2).some(v => v.includes('|')) ? JSON.stringify(fields) : fields.join('|');
+  // 序列化对齐 Python resolve_sfx.py::_cue_key：整数时长保留 .0；含分隔符时用 json.dumps(ensure_ascii=False) 的 ", " 分隔数组。
+  const raw = fields.slice(0, 2).some(v => v.includes('|')) ? `[${fields.map(v => JSON.stringify(v)).join(', ')}]` : fields.join('|');
   return 'cue_' + createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+}
+
+function formatDuration(d) {
+  if (typeof d !== 'number' || !Number.isFinite(d)) throw new RangeError(`durationS 须为有限数：${String(d)}`);
+  const a = Math.abs(d);
+  let digits = a.toFixed(4);
+  const t = a * 32;
+  if (Number.isInteger(t) && t % 4 === 1) digits = digits.slice(0, -1) + String(+digits.at(-1) - 1); // 恰为半值：toFixed 进位，Python 取偶
+  const n = Number(digits);
+  const body = n >= 1e16 ? n.toExponential() : String(n);
+  return (d < 0 || Object.is(d, -0) ? '-' : '') + (/[.e]/.test(body) ? body : body + '.0');
 }
