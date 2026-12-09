@@ -1,0 +1,1 @@
+- 修复 `tests/ci/shards.mjs` 中 `ROUTABLE['core/media/'].domains` 缺少 `tools` 域导致 PR #66 与 PR #75 交叉合入后 main CI `ci-plan.test.mjs` 失败的问题，对作品画面与业务引擎无影响。
