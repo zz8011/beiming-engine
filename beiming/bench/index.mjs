@@ -1,108 +1,33 @@
-// 考题、跑题器、看板、人工审片三页面与每日小卷/全卷调度（B1 / B8 / B9 / B11 / B13 / B14）统一导出入口
-export {
-  formatMetricRef,
-  normalizeQuestionDraft,
-  parseMetricRef,
-  projectPublicQuestion,
-  scanQuestionLeaks,
-  validateQuestion,
-} from './validate-question.mjs';
-export {
-  CACHE_READ_TOKEN_WEIGHT,
-  RESULT_FORMAT,
-  SOURCES,
-  computeBilledTokens,
-  computeRawTokens,
-  defaultJudge,
-  evaluateRunAntiCheat,
-  hasBlockedByChanged,
-  runExamQuestion,
-} from './runner.mjs';
-export {
-  ALLOWED_RENDERERS,
-  BOARD_FORMAT,
-  FILM_TYPES,
-  TOTAL_PRIORS_BASELINE,
-  UNSUPPORTED_REASON,
-  appendBoardHistory,
-  buildBoard,
-  buildHiddenIdMap,
-  escapeHtml,
-  renderBoardHtml,
-} from './board.mjs';
-export { WALL_FORMAT, DEFAULT_MAX_DAILY, buildFilmWall, renderFilmWallHtml } from './wall.mjs';
-export {
-  LEDGER_FORMAT,
-  MISSED_LAYERS,
-  recordRejection,
-  translateRejection,
-  confirmRejectionTriage,
-  recordLedgerRead,
-  computeWeeklyRejectionStats,
-  loadLedgerState,
-  renderLedgerHtml,
-} from './wall.mjs';
-export {
-  BLIND_PUBLIC_FORMAT,
-  BLIND_KEY_FORMAT,
-  BLIND_BALLOT_FORMAT,
-  BLIND_REPORT_FORMAT,
-  AGREEMENT_DISABLE_THRESHOLD,
-  createBlindSession,
-  renderBlindPageHtml,
-  recordBlindBallot,
-  unblindBlindSession,
-} from './wall.mjs';
-export {
-  SUITE_FORMAT,
-  DEFAULT_MINI_MAX_BUDGET_SHARE,
-  DEFAULT_T2_UNIT_TOKENS,
-  B18_STEPPING_STONE_IDS,
-  B19_LEVEL4_SHOT_IDS,
-  discoverQuestions,
-  discoverSuiteQuestions,
-  planMiniExam,
-  planFullExam1,
-  planFullExam2,
-  planFullExam3,
-  planFullExam4,
-  runExamSuite,
-  runFullExam2,
-  runFullExam3,
-  runFullExam4,
-} from './suite.mjs';
-export {
-  BLIND_SUITE_PUBLIC_FORMAT,
-  BLIND_SUITE_KEY_FORMAT,
-  BLIND_DECISION_LINE_FORMAT,
-  BLIND_SUITE_BALLOT_FORMAT,
-  BLIND_SUITE_REPORT_FORMAT,
-  BLIND_TIE_POLICIES,
-  MIN_BLIND_STILL_PAIRS,
-  MIN_BLIND_CLIP_PAIRS,
-  REQUIRED_CLIP_DURATION_SEC,
-  DEFAULT_ALTERNATIVE_RATE,
-  MIN_BLIND_SEED_BITS,
-  exactBinomialTest,
-  computeBinomialPower,
-  computeRequiredSampleSize,
-  registerDecisionLine,
-  verifyDecisionLineFile,
-  createBlindSuite,
-  renderBlindSuiteHtml,
-  recordBlindSuiteBallot,
-  unblindBlindSuite,
-} from './blind-suite.mjs';
-export {
-  TAKEOVER_SUMMARY_FORMAT,
-  TAKEOVER_THRESHOLDS,
-  verifyBlindGate,
-  verifySpeedGate,
-  verifyPackParityGate,
-  verifyHiddenLevel5Gate,
-  evaluateTakeoverGate,
-  verifyTakeoverRecord,
-  resolveHardSurfaceRenderer,
-  renderTakeoverMarkdown,
-  toPublicTakeoverSummary,
-} from './takeover.mjs';
+#!/usr/bin/env node
+// 回归场景的最小运行入口：把 beiming/calib/ 里的 10 个高信号场景逐个过一遍检查器。
+//   node beiming/bench/index.mjs            全部 10 个场景，0 个有问题时退出码 0
+//   node beiming/bench/index.mjs --json     同样的结果以 JSON 交出
+// 场景本体在 beiming/calib/（scene.json + 镜头入口），这里不做渲染、不读外部素材，只跑格式/单位/裁剪面与 expected 重算比对。
+import process from 'node:process';
+import { checkFormat, checkScene, checkUnits } from '../calib/check.mjs';
+// 复用共享 isMain（与 tools/lib/cli.mjs 同一份实现）：按 realpath 比较，经符号链接或含 # / % 的路径直接运行也认得出。
+// 不能直接 import tools/lib/cli.mjs——beiming/* 引用 tools/ 会被 guard 判 no-legacy-import。
+import { isMain } from '../kernel/cli.mjs';
+import { REGRESSION_SCENARIO_COUNT, loadRegressionScenarios } from './scenarios/index.mjs';
+
+export { REGRESSION_SCENARIO_COUNT, REGRESSION_SCENARIOS, loadRegressionScenarios } from './scenarios/index.mjs';
+
+/** 逐个场景跑检查器，返回 [{ id, kind, dimensions, problems }]；problems 为空数组即通过。 */
+export function runRegressionScenarios() {
+  return loadRegressionScenarios().map(({ id, kind, dimensions, scene }) => ({
+    id, kind, dimensions,
+    problems: [...checkFormat(scene), ...checkUnits(scene), ...checkScene(scene, id)],
+  }));
+}
+
+if (isMain(import.meta.url)) {
+  const results = runRegressionScenarios();
+  const bad = results.filter((r) => r.problems.length);
+  if (process.argv.includes('--json')) {
+    process.stdout.write(`${JSON.stringify({ scenarios: results.length, bad: bad.length, results }, null, 2)}\n`);
+  } else {
+    for (const r of bad) for (const p of r.problems) process.stderr.write(`${r.id}：${p}\n`);
+    process.stdout.write(`${results.length} 个场景，${bad.length} 个有问题\n`);
+  }
+  process.exitCode = bad.length || results.length !== REGRESSION_SCENARIO_COUNT ? 1 : 0;
+}

@@ -1,0 +1,15 @@
+[package]
+name = "beiming-raea-app-check-cause"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Who can fix what beiming-raea check finds: the encode's or the picture's own, carried from an earlier export, a source rather than a delivery"
+
+[dependencies]
+# a project's record of renders and checks (DR3)
+beiming-raea-core-facts = { path = "../../../core/facts" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+serde_json = "1"

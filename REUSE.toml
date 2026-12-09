@@ -204,3 +204,13 @@ path = ["packages/forma/LICENSE", "packages/forma/CONTRIBUTING.md", "packages/fo
 precedence = "closest"
 SPDX-FileCopyrightText = "2024-2026 beiming"
 SPDX-License-Identifier = "LicenseRef-beiming-source-available"
+
+# ── packages/raea：B 路线（北冥原生 · BNE）仓内源码运行时 beiming-raea ──
+# 依据 docs/decisions/2026-12-07-b-route-own-runtime.md（D21），该子树沿用 packages/forma 先例的自定义标识，
+# 不并入本仓库根的 MIT；使用 override 以避免 packages/raea/vendor/** 中第三方文档/着色器的不完整或带反引号
+# SPDX 片段触发误报（各子目录原有 LICENSE* 与 NOTICE 原样保留）。
+[[annotations]]
+path = "packages/raea/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2024-2026 beiming"
+SPDX-License-Identifier = "LicenseRef-beiming-source-available"

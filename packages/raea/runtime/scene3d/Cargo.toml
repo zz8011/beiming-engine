@@ -1,0 +1,34 @@
+[package]
+name = "beiming-raea-runtime-scene3d"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "The 3D kinds beiming-raea's 3D SDK writes, drawn with Bevy: meshes, lights, the camera and its post-processing, fog volumes and glTF models, moved frame by frame from the rows"
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+beiming-raea-sys-frame = { path = "../../systems/frame" }
+beiming-raea-sys-material = { path = "../../systems/material" }
+beiming-raea-sys-toon = { path = "../../systems/toon" }
+beiming-raea-sys-framepass = { path = "../../systems/framepass" }
+beiming-raea-sys-compute = { path = "../../systems/compute" }
+beiming-raea-sys-sampler = { path = "../../systems/sampler" }
+beiming-raea-sys-shader = { path = "../../systems/shader" }
+# an <Instances>' copies: a mesh's or a model's parts at each placement, sharing their material handles
+beiming-raea-sys-copies = { path = "../../systems/copies" }
+# equal parts share one mesh and material, let go once no part holds them
+beiming-raea-sys-share = { path = "../../systems/share" }
+beiming-raea-sys-fog = { path = "../../systems/fog" }
+beiming-raea-sys-fog-half = { path = "../../systems/fog-half" }
+beiming-raea-sys-post = { path = "../../systems/post" }
+beiming-raea-sys-look = { path = "../../systems/look" }
+beiming-raea-runtime-plugins = { path = "../plugins" }
+beiming-raea-core-program = { path = "../../core/program" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "default_font", "multi_threaded", "3d_bevy_render", "ui_bevy_render", "png", "jpeg", "tonemapping_luts", "ktx2", "zstd_rust", "smaa_luts", "area_light_luts", "bevy_gilrs"] }
+serde_json = "1"
+
+[features]
+# soft shadows (PCSS: a light's softShadow in beiming-raea/3d), native only: Bevy 0.20's PCSS samples depth maps with a
+# filtering sampler, which WebGPU refuses, so a browser build (beiming-raea-web) goes without and its shadows are filtered (PCF)
+pcss = ["bevy/experimental_pbr_pcss"]

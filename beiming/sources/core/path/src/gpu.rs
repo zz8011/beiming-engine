@@ -12,7 +12,7 @@ use crate::heap::{Heap, Live, Section, Stream, Table};
 use crate::scene::Scene;
 use crate::GROUPS;
 use anyhow::{anyhow, Result};
-use web_time::Instant;
+use std::time::Instant;
 use wgpu::util::DeviceExt;
 
 /// The uploaded texture pages of a texture set (texpack.rs).
@@ -107,6 +107,7 @@ pub struct KernelIntegrator {
     pub transparent_max_bounce: u32,
     pub transparent_min_bounce: u32,
     pub min_bounce: u32,
+    /// 只有 `SAMPLING_PATTERN_BLUE_NOISE_PURE`。内核不读。
     pub sampling_pattern: u32,
     pub sample_clamp_direct: f32,
     pub sample_clamp_indirect: f32,
@@ -115,8 +116,8 @@ pub struct KernelIntegrator {
     /// 用户种子过一次 `sample::hash_hp` 之后的值（`KernelIntegrator::new`）。内核的像素种子从这里来（sample.wgsl 的
     /// `rng_start`）。
     pub seed: u32,
-    /// Sobol 打乱后的索引取哪几位（sample.wgsl 的 `rng_index_at` 读它）。为 0 时每个样本取同一个点：`Gpu::render` 开渲前
-    /// 报错。
+    /// Sobol-Burley 图案下打乱后的索引取哪几位。蓝噪声图案不用掩码，取数不读它；film.wgsl、volume.wgsl 的保值舍入屏障拿它当
+    /// 「不是 0 的运行期数」，为 0 时 `Gpu::render` 开渲前报错。
     pub sobol_index_mask: u32,
     /// 0 颜色样本，1 辅助样本。
     pub pass_kind: u32,
@@ -128,13 +129,16 @@ pub struct KernelIntegrator {
 pub const PASS_KIND_COLOR: u32 = 0;
 pub const PASS_KIND_AUX: u32 = 1;
 
-/// 上游写死的 Sobol 索引掩码：打乱后的索引取高 16 位（65536 个样本之后重复）。经 `KernelIntegrator::new` 进全局参数。
+/// `KernelIntegrator::sampling_pattern` 唯一的值：蓝噪声图案，数值照 Cycles 的 `SAMPLING_PATTERN_BLUE_NOISE_PURE`（kernel/types.h）。
+pub const SAMPLING_PATTERN_BLUE_NOISE_PURE: u32 = 2;
+
+/// 上游写死的 Sobol 索引掩码（Sobol-Burley 图案用；蓝噪声图案的取数不读）。经 `KernelIntegrator::new` 进全局参数。
 pub const SOBOL_INDEX_MASK: u32 = 0xffff_0000;
 
 impl KernelIntegrator {
     /// 一次渲染的积分器参数：`seed` 是用户给的种子（`rng_seed`），进缓冲的是它过一次哈希之后的值。
     pub fn new(seed: u32) -> KernelIntegrator {
-        KernelIntegrator { seed: crate::sample::hash_hp(seed), sobol_index_mask: SOBOL_INDEX_MASK, ..Default::default() }
+        KernelIntegrator { seed: crate::sample::hash_hp(seed), sampling_pattern: SAMPLING_PATTERN_BLUE_NOISE_PURE, sobol_index_mask: SOBOL_INDEX_MASK, ..Default::default() }
     }
 }
 
@@ -271,12 +275,18 @@ pub fn storage_fits(what: &str, bytes: u64, limit: u64) -> Result<()> {
 /// 一条，不封顶会一直涨。
 const COMPILE_CACHE_MAX: usize = 64;
 
-/// 北冥：从编译缓存里取，没有就现做一条放进去；满了先整个清掉（取出去的句柄各自计数，正在用的不受影响，只是下次再编）。
-fn cached<K: Eq + std::hash::Hash, V: Clone>(cache: &mut std::collections::HashMap<K, V>, key: K, make: impl FnOnce() -> V) -> V {
-    if cache.len() >= COMPILE_CACHE_MAX && !cache.contains_key(&key) {
+/// 北冥：编译结果的小缓存：先取，没有才构造；构造可能失败（编不出着色器模块、锁中毒）就原样把错误传出去，缓存里不留半成品，
+/// 也不为一次没成功的构造清掉已有的条目。放满了才整体清空（取出去的句柄各自计数，正在用的不受影响，只是下次再编）。
+fn cached_try<K: Eq + std::hash::Hash, V: Clone, E>(cache: &mut std::collections::HashMap<K, V>, key: K, make: impl FnOnce() -> Result<V, E>) -> Result<V, E> {
+    if let Some(v) = cache.get(&key) {
+        return Ok(v.clone());
+    }
+    let v = make()?;
+    if cache.len() >= COMPILE_CACHE_MAX {
         cache.clear();
     }
-    cache.entry(key).or_insert_with(make).clone()
+    cache.insert(key, v.clone());
+    Ok(v)
 }
 
 impl KernelFilm {
@@ -779,21 +789,22 @@ const ADAPTIVE: &str = include_str!("../../shaders/adaptive.wgsl");
 const CAUSTICS: &str = include_str!("../../shaders/caustics.wgsl");
 
 /// 把 `code` 换进 `src` 里一对 `// @<marker>-begin`、`// @<marker>-end` 标记之间（标记连同中间的原文一起换掉）；`code` 是空的就不动。
-fn splice(src: &str, marker: &str, code: &str) -> String {
+fn splice(src: &str, marker: &str, code: &str) -> Result<String> {
     if code.is_empty() {
-        return src.to_string();
+        return Ok(src.to_string());
     }
-    let (head, rest) = src.split_once(&format!("// @{marker}-begin")).unwrap();
-    let (_, tail) = rest.split_once(&format!("// @{marker}-end")).unwrap();
-    format!("{head}{code}{tail}")
+    let (begin, end) = (format!("// @{marker}-begin"), format!("// @{marker}-end"));
+    let (head, rest) = src.split_once(&begin).ok_or_else(|| anyhow!("内核模板里没有 `{begin}` 标记，材质函数无处可拼"))?;
+    let (_, tail) = rest.split_once(&end).ok_or_else(|| anyhow!("内核模板里 `{begin}` 之后没有 `{end}` 标记，材质函数收不了尾"))?;
+    Ok(format!("{head}{code}{tail}"))
 }
 
 /// 内核模板拼进一个场景自己的代码之后的源码：三种函数、材质值节点图与多闭包组合图/精简阴影图。
-pub(crate) fn kernel_source(template: &str, k: &Kernel) -> String {
-    let src = splice(&splice(&splice(template, "material-functions", &k.functions), "volume-functions", &k.volume_functions), "geometry-functions", &k.geometry_functions);
-    let src = splice(&splice(&src, "node-graph-functions", &k.graph_functions), "node-graph-dispatch", &k.graph_dispatch);
-    let src = splice(&src, "thin-shadow-graph-dispatch", &k.thin_shadow_graph_dispatch);
-    let src = splice(&splice(&src, "closure-graph-functions", &k.closure_graph_functions), "closure-graph-dispatch", &k.closure_graph_dispatch);
+pub(crate) fn kernel_source(template: &str, k: &Kernel) -> Result<String> {
+    let src = splice(&splice(&splice(template, "material-functions", &k.functions)?, "volume-functions", &k.volume_functions)?, "geometry-functions", &k.geometry_functions)?;
+    let src = splice(&splice(&src, "node-graph-functions", &k.graph_functions)?, "node-graph-dispatch", &k.graph_dispatch)?;
+    let src = splice(&src, "thin-shadow-graph-dispatch", &k.thin_shadow_graph_dispatch)?;
+    let src = splice(&splice(&src, "closure-graph-functions", &k.closure_graph_functions)?, "closure-graph-dispatch", &k.closure_graph_dispatch)?;
     splice(&src, "shadow-graph-dispatch", &k.shadow_graph_dispatch)
 }
 
@@ -2141,23 +2152,24 @@ impl Gpu {
     /// The pipelines made since the last call, to the cache's file (pipeline_cache.rs: nothing when none was made, or
     /// the cache already had them). The renderer calls it after it compiles a kernel variant, a scene's passes and
     /// the live passes; a host that makes pipelines of its own with `cache` calls it after them.
-    pub fn save_pipeline_cache(&self) {
+    pub fn save_pipeline_cache(&self) -> Result<()> {
         if let Some(c) = &self.pipeline_cache {
-            c.save();
+            c.save()?;
         }
+        Ok(())
     }
 
     /// The path-tracing kernel specialised for a scene (feature mask + material functions), compiled on first use.
-    pub fn pipeline(&self, k: &Kernel) -> wgpu::ComputePipeline {
+    pub fn pipeline(&self, k: &Kernel) -> Result<wgpu::ComputePipeline> {
         self.pipeline_of(k, FilmSwitches::default(), COLOR_ENTRY)
     }
 
     /// 北冥：`pipeline`，指定这次渲染的编译开关（`FilmSwitches`：辅助层、像素滤波表、Cycles 的夹取）与入口（`COLOR_ENTRY`、
     /// `AUX_ENTRY`）。
-    pub fn pipeline_of(&self, k: &Kernel, film: FilmSwitches, entry: &'static str) -> wgpu::ComputePipeline {
-        let mut cache = self.pipelines.lock().unwrap();
-        cached(&mut cache, (k.features, k.hash, film, entry), || {
-                let module = self.kernel_module(k, film);
+    pub fn pipeline_of(&self, k: &Kernel, film: FilmSwitches, entry: &'static str) -> Result<wgpu::ComputePipeline> {
+        let mut cache = crate::lock::lock(&self.pipelines, "着色器管线缓存")?;
+        cached_try(&mut cache, (k.features, k.hash, film, entry), || {
+                let module = self.kernel_module(k, film)?;
                 let constants = k.constants();
                 let p = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("pathtrace"),
@@ -2167,8 +2179,8 @@ impl Gpu {
                     compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
                     cache: self.cache(),
                 });
-                self.save_pipeline_cache();
-                p
+                self.save_pipeline_cache()?;
+                Ok(p)
         })
     }
 
@@ -2178,14 +2190,14 @@ impl Gpu {
     }
 
     /// The kernel module for a scene: the shared one, or with its material functions spliced in.
-    fn kernel_module(&self, k: &Kernel, film: FilmSwitches) -> wgpu::ShaderModule {
+    fn kernel_module(&self, k: &Kernel, film: FilmSwitches) -> Result<wgpu::ShaderModule> {
         let patches = k.features & F_SOURCE;
         if film == FilmSwitches::default() && patches == 0 && k.functions.is_empty() && k.volume_functions.is_empty() && k.geometry_functions.is_empty() && k.graph_functions.is_empty() {
-            return self.module.clone();
+            return Ok(self.module.clone());
         }
-        let mut mods = self.modules.lock().unwrap();
-        cached(&mut mods, (k.hash, patches, film), || {
-                let src = kernel_source(&self.source, k);
+        let mut mods = crate::lock::lock(&self.modules, "着色器模块缓存")?;
+        cached_try(&mut mods, (k.hash, patches, film), || {
+                let src = kernel_source(&self.source, k)?;
                 // The variant: this device's traversal, switches, layout and loop guard, this scene's features.
                 let v = self.kernel_variant(k, film);
                 // A scene's functions that do not compile (a game's own WGSL) cost the game its functions, not the
@@ -2201,7 +2213,7 @@ impl Gpu {
                     eprintln!("{msg}");
                     kernel_wgsl(&self.source, &v)
                 });
-                unsafe { self.device.create_shader_module_trusted(wgpu::ShaderModuleDescriptor { label: Some("pathtrace+functions"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) }, kernel_checks()) }
+                Ok(unsafe { self.device.create_shader_module_trusted(wgpu::ShaderModuleDescriptor { label: Some("pathtrace+functions"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) }, kernel_checks()) })
         })
     }
 
@@ -2238,7 +2250,7 @@ impl Gpu {
                         block.push_str(stub);
                     }
                 }
-                splice(&self.source, "material-functions", &block)
+                splice(&self.source, "material-functions", &block)?
             }
         };
         let v = KernelVariant {
@@ -2275,17 +2287,17 @@ impl Gpu {
     }
 
     /// Texture pages for the scene's texture set (see `texpack`), cached across uploads of the same set.
-    fn texture_pages(&self, scene: &Scene, timings: &mut Vec<(String, f64)>) -> (wgpu::TextureView, std::sync::Arc<Vec<[f32; 4]>>) {
+    fn texture_pages(&self, scene: &Scene, timings: &mut Vec<(String, f64)>) -> Result<(wgpu::TextureView, std::sync::Arc<Vec<[f32; 4]>>)> {
         let key = crate::texpack::set_key(&scene.textures);
-        let mut cache = self.pages.lock().unwrap();
+        let mut cache = crate::lock::lock(&self.pages, "纹理页缓存")?;
         if let Some(p) = cache.as_ref() {
             if p.key == key {
-                return (p.view.clone(), p.info.clone());
+                return Ok((p.view.clone(), p.info.clone()));
             }
         }
         let t = Instant::now();
         let d = &self.device;
-        let packed = crate::texpack::pack(&scene.textures);
+        let packed = crate::texpack::pack(&scene.textures)?;
         let side = packed.side;
         let tex = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("texture pages"),
@@ -2312,7 +2324,7 @@ impl Gpu {
         let info = std::sync::Arc::new(packed.info);
         timings.push(("texture_pages_ms".into(), t.elapsed().as_secs_f64() * 1000.0));
         *cache = Some(Pages { key, view: view.clone(), info: info.clone() });
-        (view, info)
+        Ok((view, info))
     }
 
     /// Uploads a prepared scene (geometry, materials, textures, environment, acceleration structures) and returns the
@@ -2373,7 +2385,8 @@ impl Gpu {
         let (words, region_words) = self.upload_words(scene, env_cdf, timings)?;
         // Density grids: field A of each in the atlas (stacked along z), their data.
         let grids = (!scene.grids.is_empty()).then(|| {
-            let dims = [scene.grids.iter().map(|g| g.dims[0]).max().unwrap(), scene.grids.iter().map(|g| g.dims[1]).max().unwrap(), scene.grids.iter().map(|g| g.dims[2]).sum()];
+            // 网格非空（外层 `then`），逐轴取最大值：空表时 fold 给 0，与 `max()` 的结果一致而不 panic。
+            let dims = [scene.grids.iter().map(|g| g.dims[0]).fold(0, u32::max), scene.grids.iter().map(|g| g.dims[1]).fold(0, u32::max), scene.grids.iter().map(|g| g.dims[2]).sum()];
             let atlas = grid_texture(d, "grid atlas", dims, true);
             for g in &scene.grids {
                 if let Some(data) = &g.data {
@@ -2386,7 +2399,7 @@ impl Gpu {
         let b_film = film.clone();
         let b_params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 
-        let (tex_view, tex_info) = self.texture_pages(scene, timings);
+        let (tex_view, tex_info) = self.texture_pages(scene, timings)?;
         // The scene's tables, the sections of one buffer (heap.rs), written as it is made (the procedural objects' records
         // follow the model instances').
         let none = [crate::scene::GpuInstance::default()];
@@ -2523,7 +2536,7 @@ impl Gpu {
             // 北冥：要新建的分批建（每批不超过 `BLAS_BATCH_TRIS` 个三角形，一个网格超过就单独一批），静止的建完就压缩：驱动给出
             // 压缩后的尺寸，再拷一份紧凑的、放掉原件（`compact_blas`）。压缩不成（这个后端不支持）的留着原件。一批的压缩拷贝做完
             // （原件这时才放得掉）再建下一批，没压缩的原件与建的临时缓冲只多出最大的那一批的量。键相同的只建一个。
-            let mut cache = self.tri_blases.lock().unwrap();
+            let mut cache = crate::lock::lock(&self.tri_blases, "三角形 BLAS 缓存")?;
             let mut kept: std::collections::HashMap<[u8; 32], wgpu::Blas> = Default::default();
             let mut slots: Vec<Option<wgpu::Blas>> = vec![None; GROUPS + scene.meshes.len()];
             // 要新建的：（`wanted` 里的下标，要它的各个位置）
@@ -2634,7 +2647,7 @@ impl Gpu {
             // geometry's hash, so a rebuild builds only new ones), and per mesh a TLAS instance of it after the model
             // instances, whose custom data is the mesh's record; its hits are told apart by their kind.
             let proc_base = base + scene.instances.len();
-            let mut built = self.proc_blases.lock().unwrap();
+            let mut built = crate::lock::lock(&self.proc_blases, "程序化几何 BLAS 缓存")?;
             let mut kept: std::collections::HashMap<[u8; 32], (wgpu::Blas, u64)> = Default::default();
             let mut proc_new: Vec<(usize, wgpu::Buffer, wgpu::BlasAABBGeometrySizeDescriptor)> = vec![];
             let geo_blas: Vec<wgpu::Blas> = scene.proc_layout.as_ref().map_or(vec![], |l| {
@@ -2775,7 +2788,7 @@ impl Gpu {
         let blob_at = (head * 4) as u64;
         let blob_bytes = (blob_words * 4) as u64;
         let key = l.map(|l| l.key());
-        let mut cache = self.proc_cache.lock().unwrap();
+        let mut cache = crate::lock::lock(&self.proc_cache, "程序化几何堆缓存")?;
         let reuse = cache.as_ref().filter(|c| blob_bytes > 0 && Some(&c.key) == key.as_ref() && c.bytes == blob_bytes);
         // Reused blobs: the small parts written through the queue, the blobs copied on the GPU (a mapped buffer of the
         // whole size would be zero-filled on the CPU first: 17 ms for 256 MB). New ones: written into the mapping.
@@ -3050,6 +3063,15 @@ impl Gpu {
             Ok(())
         };
         check_sobol_mask(&base, "全局参数")?;
+        // 北冥：蓝噪声图案的序列长（`size[3]`，sample.wgsl 的 rng_index_at）留 0 的填成这次渲染的采样数，快门每一步的参数同样填。
+        // 一张图分几次调用渲、或要取采样数更多的那一张的前几个点时，调用方自己填总采样数。
+        let sequence_length = |p: &mut Params| {
+            if p.size[3] == 0 {
+                p.size[3] = spp.max(1);
+            }
+        };
+        let mut base = base;
+        sequence_length(&mut base);
         const MAX_BATCH: u32 = 64;
         let fixed_batch = match std::env::var_os("BEIMING_CORE_BATCH") {
             None => None,
@@ -3060,11 +3082,19 @@ impl Gpu {
         };
         // 北冥：颜色与光路通道（请求了光路通道时）合在同一个管线里一趟出图，见 `FilmSwitches`
         let film = FilmSwitches::of(&base, aux);
-        let pipeline = self.pipeline_of(&up.kernel, film, COLOR_ENTRY);
-        let aux_pipeline = aux.then(|| self.pipeline_of(&up.kernel, film, AUX_ENTRY));
+        let pipeline = self.pipeline_of(&up.kernel, film, COLOR_ENTRY)?;
+        let aux_pipeline = if aux { Some(self.pipeline_of(&up.kernel, film, AUX_ENTRY)?) } else { None };
         // 北冥：自适应采样（`KernelAdaptive`）：检查点的样本之后依次调度判收敛与两趟扩张。快门的各步是不同时刻的场景，全部步渲完之前停采会
         // 截断拖尾，这一版不接
-        let adaptive = film.adaptive_sampling.then(|| ADAPTIVE_ENTRIES.map(|e| self.pipeline_of(&up.kernel, film, e)));
+        let adaptive = if film.adaptive_sampling {
+            Some([
+                self.pipeline_of(&up.kernel, film, ADAPTIVE_ENTRIES[0])?,
+                self.pipeline_of(&up.kernel, film, ADAPTIVE_ENTRIES[1])?,
+                self.pipeline_of(&up.kernel, film, ADAPTIVE_ENTRIES[2])?,
+            ])
+        } else {
+            None
+        };
         if adaptive.is_some() {
             let (a, f) = (base.adaptive, base.film);
             if a.film_adaptive_first < f.film_lightgroup_first + f.num_lightgroups || a.film_adaptive_first + FILM_ADAPTIVE > f.film_stride {
@@ -3238,12 +3268,13 @@ impl Gpu {
                     self.queue.submit([enc.finish()]);
                     submits += 1;
                     let mut p = step.params;
+                    sequence_length(&mut p);
                     moment.place(&mut p);
                     self.no_vis_bufs.place(&mut p);
                     p.integrator.pass_kind = PASS_KIND_COLOR;
                     let start = end;
                     end = end.saturating_add(step.samples).min(spp);
-                    run(moment, &self.pipeline_of(&moment.kernel, film, COLOR_ENTRY), p, start, end, &mut submits, &mut syncs)?;
+                    run(moment, &self.pipeline_of(&moment.kernel, film, COLOR_ENTRY)?, p, start, end, &mut submits, &mut syncs)?;
                 }
                 timings.push(("shutter_upload_ms".into(), upload_ms));
                 timings.push(("shutter_in_place".into(), f64::from(in_place)));
@@ -3264,7 +3295,7 @@ impl Gpu {
         }
         let t2 = Instant::now();
         // 解除映射后才放回缓存，读回或调试文件写入失败时也不会留下仍在映射的缓冲。
-        let mut cached = self.readback.lock().unwrap();
+        let mut cached = crate::lock::lock(&self.readback, "读回缓冲缓存")?;
         let readback = cached.take().filter(|b| b.size() >= film_size).unwrap_or_else(|| d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"), size: film_size,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
@@ -3475,11 +3506,11 @@ mod tests {
         let mut cache = std::collections::HashMap::new();
         let mut made = 0;
         for key in 0..COMPILE_CACHE_MAX as u32 * 3 + 5 {
-            assert_eq!(cached(&mut cache, key, || { made += 1; key * 2 }), key * 2);
+            assert_eq!(cached_try(&mut cache, key, || -> Result<u32> { made += 1; Ok(key * 2) }).unwrap(), key * 2);
             assert!(cache.len() <= COMPILE_CACHE_MAX, "第 {key} 条之后有 {} 条", cache.len());
         }
         let mut cache: std::collections::HashMap<u32, u32> = (0..COMPILE_CACHE_MAX as u32).map(|k| (k, k)).collect();
-        assert_eq!(cached(&mut cache, 3, || unreachable!("已经在缓存里")), 3);
+        assert_eq!(cached_try(&mut cache, 3, || -> Result<u32> { unreachable!("已经在缓存里") }).unwrap(), 3);
         assert_eq!(cache.len(), COMPILE_CACHE_MAX);
         assert_eq!(made, COMPILE_CACHE_MAX * 3 + 5);
     }
@@ -3557,10 +3588,10 @@ mod tests {
         let (functions, dispatch) = kernel_code(&[(0, body(&inked)), (3, body(&math)), (5, body(&crate::nodegraph::tests::grainy())), (6, body(&ramp)), (7, body(&crate::nodegraph::tests::layered())), (8, body(&crate::nodegraph::tests::anisotropic()))]);
         let mut k = Kernel { features: F_ANISOTROPIC, ..Default::default() };
         let template = kernel_template();
-        assert_eq!(kernel_source(&template, &k), template);
+        assert_eq!(kernel_source(&template, &k).unwrap(), template);
         k.graph_functions = format!("{SVM}\n{functions}");
         k.graph_dispatch = dispatch;
-        let src = kernel_source(&template, &k);
+        let src = kernel_source(&template, &k).unwrap();
         assert!(src.contains("fn node_graph_1(") && src.contains("case 3u: { return node_graph_1(sd, r.inputs, width); }"));
         for hwrt in [false, true] {
             for features in [0, F_SOURCE | F_INST] {
@@ -3610,7 +3641,7 @@ mod tests {
         k.closure_graph_functions = format!("{helpers}\n{cfns}\n{sfns}");
         k.closure_graph_dispatch = cdisp;
         k.shadow_graph_dispatch = sdisp;
-        let src = kernel_source(&kernel_template(), &k);
+        let src = kernel_source(&kernel_template(), &k).unwrap();
         assert!(src.contains("fn node_graph_closure_0(") && src.contains("fn node_graph_shadow_0(") && src.contains("fn node_graph_shadow_1("));
         for hwrt in [false, true] {
             for light_passes in [false, true] {
@@ -3623,7 +3654,7 @@ mod tests {
         let all = closure_graph_helpers_for("closure_append_glass( closure_append_refraction( closure_append_principled( closure_thin_principled_shadow(");
         assert_eq!(all.matches("caustics_diffuse_ray").count(), 9, "模板里关焦散的判断少了或多了");
         k.closure_graph_functions = format!("{all}\n{cfns}\n{sfns}");
-        let src = kernel_source(&kernel_template(), &k);
+        let src = kernel_source(&kernel_template(), &k).unwrap();
         for (refl, refr) in [(true, false), (false, true), (true, true)] {
             let v = KernelVariant { caustics_reflective_off: refl, caustics_refractive_off: refr, ..KernelVariant::new(false, KernelSwitches::default(), F_CLOSURE_GRAPH | F_TRANSMISSION) };
             codegen_valid(&kernel_wgsl(&src, &v));
@@ -3888,7 +3919,7 @@ mod tests {
         host.setup("room", None).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sc = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
-        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]).expect("prepare adaptive test scene");
         let render = |params: Params, spp: u32| g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, params, spp, false, &mut vec![]);
         let adaptive = |film: KernelFilm| {
             let mut p = Params { film, ..prep.params };
@@ -3899,7 +3930,10 @@ mod tests {
         let a = render(adaptive(KernelFilm::new(0)), 64).unwrap();
         // 最少样本数 4：检查点在第 15、31、47、63 个样本之后
         let counts = [16u32, 32, 48, 64];
-        let uniform = counts.map(|n| bits(&render(prep.params, n).unwrap().color));
+        // 均匀采样的那几张取 64 个样本那一张的前 n 个点：序列长填 64（留 0 会按各自的采样数填，取到的是另一批点）
+        let mut first = prep.params;
+        first.size[3] = 64;
+        let uniform = counts.map(|n| bits(&render(first, n).unwrap().color));
         let (mut early, mut full) = (0, 0);
         for (i, c) in bits(&a.color).iter().enumerate() {
             let matched = counts.iter().zip(&uniform).filter(|(_, u)| u[i] == *c).map(|(n, _)| *n).collect::<Vec<_>>();
@@ -4213,7 +4247,7 @@ mod tests {
         let shot = |g: &Gpu| {
             let mut sc = scene();
             let mut timings = vec![];
-            let prep = crate::prepare(g, &mut sc, &mut timings);
+            let prep = crate::prepare(g, &mut sc, &mut timings).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 4, false, &mut timings).unwrap();
             let n = |k: &str| timings.iter().find(|t| t.0 == k).map(|t| t.1 as u32).unwrap();
             (f.color.iter().flatten().map(|x| x.to_bits()).collect::<Vec<u32>>(), n("blas_built"), n("blas_reused"))
@@ -4281,7 +4315,7 @@ mod tests {
         host.setup("room", None).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sc = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
-        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
         let batch: u32 = std::env::var("BEIMING_CORE_BATCH").unwrap().parse().unwrap();
         let render = || {
             let mut timings = vec![];
@@ -4313,7 +4347,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sc = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
         let mut timings = vec![];
-        let prep = crate::prepare(&g, &mut sc, &mut timings);
+        let prep = crate::prepare(&g, &mut sc, &mut timings).unwrap();
         let render_with = |film: KernelFilm, aux: bool| {
             let params = Params { film, ..prep.params };
             let mut t = vec![];
@@ -4452,7 +4486,7 @@ mod tests {
         // 快门路径每一步上传前也必须拒绝 sobol_index_mask == 0
         {
             let mut sc2 = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
-            let prep2 = crate::prepare(&g, &mut sc2, &mut vec![]);
+            let prep2 = crate::prepare(&g, &mut sc2, &mut vec![]).unwrap();
             let mut bad_step_params = prep2.params;
             bad_step_params.integrator.sobol_index_mask = 0;
             let mut step = Some(ShutterStep { scene: sc2, prep: prep2, params: bad_step_params, samples: 2 });
@@ -4706,7 +4740,7 @@ mod tests {
         let body = |g: &serde_json::Value| compile(&Graph::parse(g, "g").unwrap(), "m", "g").unwrap();
         let (functions, dispatch) = kernel_code(&[(0, body(&crate::nodegraph::tests::grainy())), (1, body(&ramp)), (2, body(&crate::nodegraph::tests::layered()))]);
         let k = Kernel { graph_functions: format!("{SVM}\n{functions}"), graph_dispatch: dispatch, ..Default::default() };
-        let graphed = kernel_source(&t, &k);
+        let graphed = kernel_source(&t, &k).unwrap();
         assert!(!graphed.contains("min(i32("));
         assert_eq!(graphed.matches("= clamp(i32(").count(), 6 + 3);
         assert!(graphed.contains("let n = clamp(i32(min(max(detail, 0.0), f32(max_octaves))), 0, max_octaves);") && graphed.contains("let i = clamp(i32(f), 0, RAMP_TABLE_SIZE - 1);"));
@@ -5481,7 +5515,7 @@ mod tests {
         host.setup("room", None).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sc = crate::scene::build(&host.world.borrow(), root, &root.join("presets"), None).unwrap();
-        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
         let mut timings = vec![];
         // spp=8 跨两个默认批次（4+4），同时验证多批累计与读回缓冲复用
         let _frame = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 8, false, &mut timings).unwrap();

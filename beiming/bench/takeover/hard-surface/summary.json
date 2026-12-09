@@ -1,0 +1,48 @@
+{
+  "format": "hard-surface-takeover-summary/0.1",
+  "filmType": "hard-surface",
+  "decidedAt": "2026-12-08T08:11:05.678Z",
+  "approved": true,
+  "routing": {
+    "defaultSource": "core",
+    "takeoverActive": true,
+    "parallelComparisonActive": true,
+    "comparisonDaysRemaining": 28,
+    "legacyRole": "parallel-comparison"
+  },
+  "gates": {
+    "blind": {
+      "passed": false,
+      "waived": true,
+      "effectiveSampleSize": 34,
+      "correctCount": 20,
+      "kCritFailAtOrAbove": 23,
+      "negativeCalibrationCaught": 1,
+      "negativeCalibrationTotal": 2,
+      "dynamicClipsCount": 3,
+      "dynamicClipsPassed": true,
+      "preregBeforeViewing": true
+    },
+    "speed": {
+      "passed": true,
+      "steadySecPerFrame": 1.5039,
+      "packSecPerFrame": 0.232,
+      "limitSteadySec": 2.97,
+      "limitPackSec": 5,
+      "twoRunBitExact": true
+    },
+    "packParity": {
+      "passed": true,
+      "sceneCount": 2,
+      "mismatchCount": 0,
+      "maxChannelDiff": 2.384185791015625e-7,
+      "limitDiff": 0.001
+    },
+    "hiddenLevel5": {
+      "passed": true,
+      "sceneCount": 4,
+      "passedSceneCount": 4,
+      "negativeControlsCaughtCount": 4
+    }
+  }
+}

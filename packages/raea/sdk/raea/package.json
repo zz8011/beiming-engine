@@ -1,0 +1,26 @@
+{
+  "name": "beiming-raea",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.3.0",
+  "description": "beiming-raea's TypeScript SDK for video, motion and games: a familiar API for React video, rendered by Bevy",
+  "type": "module",
+  "main": "src/index.tsx",
+  "exports": {
+    ".": "./src/prelude.ts"
+  },
+  "scripts": {
+    "test": "bun test conformance",
+    "guard": "tools/clean-room.sh"
+  },
+  "dependencies": {
+    "mediabunny": "1.61.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3",
+    "@types/react": "^19.2.0",
+    "typescript": "7.0.2"
+  }
+}

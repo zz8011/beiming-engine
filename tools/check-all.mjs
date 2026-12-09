@@ -353,7 +353,8 @@ sys.stdout.write(json.dumps(bad, ensure_ascii=False))
 async function syntaxCheck(st, ctx) {
   const files = listFiles(ctx.root);
   const by = ext => files.filter(f => ext.includes(path.extname(f).toLowerCase()));
-  const js = by(['.js', '.mjs', '.cjs']), py = by(['.py']), json = by(['.json']), sh = by(['.sh']);
+  // packages/raea/ 为仓内源码运行时子树（2026-12-07 决定 D21），其自带 .sh 脚本使用 bash/zsh 语法（进程替换、glob 限定符），不按主仓 POSIX sh -n 检查
+  const js = by(['.js', '.mjs', '.cjs']), py = by(['.py']), json = by(['.json']), sh = by(['.sh']).filter(f => !f.startsWith('packages/raea/'));
   const bad = [];
   const n = Math.max(2, (os.availableParallelism?.() || os.cpus().length || 2));
   if (js.length) {

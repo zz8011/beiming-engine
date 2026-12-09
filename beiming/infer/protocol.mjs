@@ -1,5 +1,5 @@
 // 异步推理协议：infer-job/0.1 与 infer-lock/0.1 的运行时严格校验、请求键派生与内容锁核验。
-// 条文在 beiming/kernel/contracts/infer/CONTRACT.md；这里不依赖 ajv，手写判定，值域与结构定义一致（测试拿契约正反例对拍）。
+// 条文在 beiming/kernel/contracts/infer/CONTRACT.md，测试用契约正反例核对协议的值域与结构。
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../jobs/cache.mjs';
 import { badValue, digestMismatch, InferError } from './errors.mjs';
@@ -122,7 +122,7 @@ function fileUriProblems(uri) {
       continue;
     }
     if (segment === '.' || segment === '..') problems.push(`路径含 ${segment} 段`);
-    if (/[\/\\\0]/.test(segment)) problems.push('路径段解码后含斜杠、反斜杠或空字节');
+    if (/[/\\\0]/.test(segment)) problems.push('路径段解码后含斜杠、反斜杠或空字节');
   }
   return problems;
 }

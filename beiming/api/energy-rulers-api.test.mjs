@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import { tools, verifyDeliveryBundle } from '../comp/index.mjs';
 import fixSchema from '../kernel/contracts/patch/schema/fix.schema.json' with { type: 'json' };
 import verdictSchema from '../kernel/contracts/predicates/schema/verdict.schema.json' with { type: 'json' };
@@ -12,7 +12,7 @@ import { DEFAULT_MAX_ALIAS_EDGE, DEFAULT_MAX_NOISE_RESIDUAL } from '../verify/in
 import { estimateTokens, issueAccountToken, openApiText, ROUTES, startServer } from './index.mjs';
 import { layerL3, measureMaster, writeVerification } from './pipeline.mjs';
 
-const checkVerdict = new Ajv2020({ strict: false }).addSchema(fixSchema).compile(verdictSchema);
+const checkVerdict = new SchemaRegistry().addSchema(fixSchema).compile(verdictSchema);
 
 function pageMediaSkip() {
   const { ffmpeg, ffprobe } = tools();

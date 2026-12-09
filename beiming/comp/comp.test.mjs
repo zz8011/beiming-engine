@@ -161,7 +161,8 @@ describe('纯函数口径', () => {
     assert.deepEqual(finishFilters({ grain: 0, vignette: 0 }, 7), { rgb: null, yuv: null });
     assert.deepEqual(finishFilters(undefined, 7), { rgb: null, yuv: null });
     const f = finishFilters({ grain: 0.04, vignette: 0.2 }, 7802);
-    assert.equal(f.yuv, 'noise=all_seed=7802:c0s=4:c0f=t');
+    // INV-04：种子一律过 normalizeNoiseSeed（1 + seed % 2147483646），7802 → 7803
+    assert.equal(f.yuv, 'noise=all_seed=7803:c0s=4:c0f=t');
     assert.match(f.rgb, /^vignette=angle=0\.20943951\d*:mode=forward:eval=init:dither=0$/);
     assert.throws(() => finishFilters({ grain: 1.5 }), code('usage.bad-argument'));
   });
@@ -385,7 +386,7 @@ describe('真实 ffmpeg：母带与交付六件套', NEED_FFMPEG, () => {
     assert.equal(best.lag, 0);
   });
 
-  test('限制器真的压峰：安静的音底加尖峰，归一要抬 6 dB 以上（尖峰 0.9 抬过天花板 0.74），真峰值仍压在天花板（−2.6 dBTP）附近、不过 −1 dBTP', () => {
+  test('限制器真的压峰：增益超过 6 dB，采样峰值服从样本域天花板，FFmpeg 真峰值服从独立的交付目标', () => {
     const n = 4 * 48000;
     const left = new Float32Array(n);
     for (let i = 0; i < n; i++) left[i] = 0.05 * Math.sin((2 * Math.PI * 1000 * i) / 48000) + (i % 24000 < 48 ? 0.9 : 0);
@@ -393,9 +394,14 @@ describe('真实 ffmpeg：母带与交付六件套', NEED_FFMPEG, () => {
     const m = masterAudio({ left, right: Float32Array.from(left), length: n }, work, { loudness: -14, truePeak: -1 });
     assert.ok(m.passes[1].gainDb > 6, `增益 ${m.passes[1].gainDb} dB`);
     assert.equal(m.ceilingDb, -2.6);
+    const wav = readWav(readFileSync(m.path));
+    const samplePeak = wav.left.reduce((peak, value) => Math.max(peak, Math.abs(value)), 0);
+    assert.ok(Math.abs(20 * Math.log10(samplePeak) - m.ceilingDb) < 0.01);
     const meas = measureLoudness(m.path);
     assert.ok(meas.integrated >= -15 && meas.integrated <= -13, `I=${meas.integrated}`);
-    assert.ok(meas.truePeak <= -2.0, `TP=${meas.truePeak}`);
+    assert.ok(meas.truePeak <= -1 && Math.abs(meas.truePeak - m.truePeak) <= 0.1, `TP=${meas.truePeak}`);
+    const stricter = masterAudio({ left, right: left }, work, { truePeak: -2 });
+    assert.ok(measureLoudness(stricter.path).truePeak <= -2.0);
   });
 
   let first;
@@ -433,7 +439,7 @@ describe('真实 ffmpeg：母带与交付六件套', NEED_FFMPEG, () => {
     const again = deliver({ film, events, seed: 5, lock: lockFor(fx.warm), frames: framesFor(), view: { lutPath: fx.warm, shaper: SHAPER }, outDir: join(root, 'deliver-b') });
     assert.deepEqual(again.files, first.files);
     const run = JSON.parse(readFileSync(join(again.dir, 'run.json')));
-    assert.deepEqual(run.finish.filters.map((f) => f.yuv), [7802, 7803].map((n) => `noise=all_seed=${n}:c0s=4:c0f=t`));
+    assert.deepEqual(run.finish.filters.map((f) => f.yuv), [7802, 7803].map((n) => `noise=all_seed=${n + 1}:c0s=4:c0f=t`));
   });
 
   test('M07 默认复验逐件检出删除、单字节修改和缩减交付清单', () => {
@@ -650,7 +656,7 @@ describe('独立复核回归', () => {
   });
 
   test('X5 deliver 等全部编码端完成再验收并发布，写入失败则回收整套暂存目录', NEED_FFMPEG, async () => {
-    const base = audioDelivery('30/1', 30, { id: 'step1', frame: 12, audio: 'foley.step', sync: 'pcenter' });
+    const base = audioDelivery('30/1', 30, { id: 'step1', frame: 12, audio: 'hit.soft', sync: 'pcenter' });
     base.film.delivery = { master: 'h264-crf14-bt709', web: true };
     const dir = mkdtempSync(join(root, 'sink-delivery-'));
     const outDir = join(dir, 'bundle');
@@ -739,7 +745,7 @@ describe('独立复核回归', () => {
     base.lock.cards['comp.finish'] = LOCK_FULL.cards['comp.finish'];
     const bundle = deliver({ ...base, seed: 5, outDir: join(root, 'derived') });
     const run = JSON.parse(readFileSync(join(bundle.dir, PIECES.run)));
-    assert.match(run.steps.find((s) => s.step === 'encode').args.join(' '), /all_seed=2013376959:c0s=12/);
+    assert.match(run.steps.find((s) => s.step === 'encode').args.join(' '), /all_seed=2013376960:c0s=12/);
     base.lock.seeds.s01++;
     assert.throws(() => deliver(base), /LK12/);
   });

@@ -1,5 +1,0 @@
-- 修复 `conformance-5090.yml` 的 `nightly-rebuild` 没给 `films/wonderx-m0`、`films/wonderx` 生成字体子集，`style` 域的 `route-a.film-fonts` 在 5090 夜间重建里必红：环境准备步骤现在与 `ci.yml` 同口径先取锁定字体再子集化，缺字或缺 fontTools 直接红灯。对作品画面无影响。
-- 修复 `beiming/bench/takeover.mjs` 读预登记时无条件传 `--no-lazy-fetch`，Git 2.46 之前（如 Ubuntu 24.04 的 2.43）直接报「无法从指定 Git 提交读取预登记」：现在先探测 `git` 是否支持该选项，始终设 `GIT_TERMINAL_PROMPT=0` 与空的 `GIT_ALLOW_PROTOCOL`，不支持且仓库启用了部分克隆（promisor）时拒读。
-- 修复离屏预览对拍在 Linux 无头容器里静默落到 SwiftShader、与出片侧的硬件 GPU 对不上：`tools/offscreen/compare.mjs` 的 `WEBGPU_ARGS` 在 Linux 追加 `--disable-vulkan-surface`，预览工作台与对拍都带上它。
-- 修复 `tests/offscreen` 按核数并行时多路浏览器与 NVENC 抢同一张卡的显存（`CUDA_ERROR_OUT_OF_MEMORY`）：新增 `tests/offscreen/suite.json`，这一域同一时刻只跑一个文件。`engine/offscreen/encode.mjs` 的 FFmpeg 失败报错改为带出根因行与末行，不再只剩「Nothing was written into output file」。
-- 修复夜间重建的 `report.md` 在多行诊断处断开告警与阶段清单表格：多行诊断折成一行，竖线转义。

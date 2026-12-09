@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { tools } from '../comp/index.mjs';
+import { releasePrivateLutDir } from '../comp/stitch.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { blackFreezeDup } from '../observe/index.mjs';
 import { caps as blenderCaps } from '../sources/blender/caps.mjs';
@@ -277,6 +278,7 @@ test('M1b-4 真实渲染与交付端到端：默认 60f/30fps title、24f/24fps 
     await assertCleanDeliver(max24Title.film, max24Deliver);
   } finally {
     await api.close();
+    releasePrivateLutDir();
     if (prevTemp === undefined) delete process.env[tempVar];
     else process.env[tempVar] = prevTemp;
     rmSync(root, { recursive: true, force: true });
@@ -357,6 +359,7 @@ test('M1b-5 真实 Blender + three 双镜 turntable（60f/30fps deliver 与最�
     assert.notEqual(f2.hash.color, f3.hash.color, '最短 4 帧 turntable 的 s02 第 2、3 帧哈希必须不同');
   } finally {
     await api.close();
+    releasePrivateLutDir();
     if (prevTemp === undefined) delete process.env[tempVar];
     else process.env[tempVar] = prevTemp;
     rmSync(root, { recursive: true, force: true });

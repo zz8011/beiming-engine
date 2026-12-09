@@ -1,6 +1,7 @@
 // 命令行薄壳：合同 ROUTES 的每个动词一条子命令（名字就是 route.id），经 HTTP 调真实服务，标准输出一行信封。
 // 命令表、选项与请求全部由 ROUTES 推出，改合同不用改这里。退出码按冻结错误码表的前缀取（errors 契约 5.1）。
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { artifactName, callRoute, checkArgs, defaultUrl, imageMime, inputsOf, readEnvelope, sha256Hex, unreachable, whyOf } from './client.mjs';
@@ -105,12 +106,9 @@ export async function runApiCli(argv = process.argv.slice(2), { env = process.en
   }
   if (values.out === undefined) { stdout.write(bytes); return 0; }
   // 先写临时文件再改名：中途失败不留半个文件，也不动原来的文件。
-  const tmp = `${values.out}.${process.pid}.tmp`;
   try {
-    writeFileSync(tmp, bytes);
-    renameSync(tmp, values.out);
+    await atomicWriteFile(values.out, bytes);
   } catch (e) {
-    rmSync(tmp, { force: true });
     return usage(`--out 写不进去：${e.message}`, cmd.help);
   }
   return print(ok({ data: { out: resolve(values.out), bytes: bytes.length, sha256: sha256Hex(bytes), mimeType } }));

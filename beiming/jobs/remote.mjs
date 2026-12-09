@@ -31,8 +31,6 @@ const KILL_GRACE_MS = 300;
 export const REPORT_GRACE_MS = 30_000;
 // 命令行正常退出后等管道关闭的上限（重负载下读完缓冲要时间）；到点还没关就主动销毁，留下的后代不再拖住派发。
 const PIPE_DRAIN_MS = 5_000;
-// Windows 上 taskkill 的时限：超时按没清理成回报，不让停止一直挂着。
-const KILL_CONFIRM_MS = 10_000;
 
 function codedError(code, message, details = {}, ErrorCtor = Error) {
   return Object.assign(new ErrorCtor(message), { code }, details);
@@ -196,6 +194,9 @@ export function planRemoteDispatch(spec) {
     protocol: PROTOCOL,
     machine,
     commit,
+    ...(spec.epoch !== undefined && { epoch: spec.epoch }),
+    ...(spec.leaseEpoch !== undefined && { leaseEpoch: spec.leaseEpoch }),
+    ...(spec.fencingToken !== undefined && { fencingToken: spec.fencingToken }),
     command: Object.freeze(argv),
     fetch: Object.freeze(fetchList),
     dest: dest ?? null,
@@ -473,24 +474,27 @@ export function verifyRemoteArtifacts(manifest, artifactRoot, options = {}) {
   return result;
 }
 
+export function leaseFenceMatches(fence, epoch) {
+  return ['epoch', 'leaseEpoch', 'fencingToken'].every(key => fence?.[key] === undefined
+    || (Number.isSafeInteger(epoch) && epoch > 0 && fence[key] === epoch));
+}
+
 function parseJsonEnvelope(stdout) {
   if (typeof stdout !== 'string') return null;
-  const trimmed = stdout.trim();
-  if (!trimmed) return null;
+  const frame = /^BEIMING_ENVELOPE_LEN:(0|[1-9]\d*)\r?\n/m.exec(stdout);
+  let payload = stdout.trim();
+  if (frame) {
+    payload = stdout.slice(frame.index + frame[0].length);
+    const length = Number(frame[1]);
+    if (Buffer.byteLength(payload) !== length) payload = payload.replace(/\r?\n$/, '');
+    if (Buffer.byteLength(payload) !== length) return null;
+  } else if (/[\r\n]/.test(payload)) return null;
   try {
-    const whole = JSON.parse(trimmed);
-    if (isPlainObject(whole)) return whole;
-  } catch { /* 按行回退 */ }
-  const lines = trimmed.split(/\r?\n/).reverse();
-  for (const line of lines) {
-    const candidate = line.trim();
-    if (!candidate.startsWith('{')) continue;
-    try {
-      const parsed = JSON.parse(candidate);
-      if (isPlainObject(parsed)) return parsed;
-    } catch { /* 继续 */ }
+    const envelope = JSON.parse(payload);
+    return isPlainObject(envelope) ? envelope : null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 // 命令行执行器的进程树：POSIX 上以独立进程组起（组号即首领进程号），按组发信号；Windows 上只在首领未退出时按进程号 taskkill /T。
@@ -562,8 +566,8 @@ function spawnRemoteCli(cliPath, args, { cwd, env, signal, timeoutMs, reportGrac
       }
       let treeKilled = false;
       try {
-        treeKilled = signalOwnedProcess(child.pid, 'SIGKILL', { group: true }); // Windows：taskkill /T，限时 KILL_CONFIRM_MS
-      } catch {}
+        treeKilled = signalOwnedProcess(child.pid, 'SIGKILL', { group: true });
+      } catch { cleanup = 'unconfirmed'; }
       if (!treeKilled) {
         cleanup = 'unconfirmed';
         try { signalOwnedProcess(child.pid, 'SIGKILL'); } catch { /* 已退出 */ }
@@ -581,7 +585,7 @@ function spawnRemoteCli(cliPath, args, { cwd, env, signal, timeoutMs, reportGrac
         signal: error ? null : child.signalCode,
         timedOut: stopped === 'timeout',
         aborted: stopped === 'aborted',
-        stdout,
+        stdout: stdout ?? '',
         stderr,
         error: error ?? null,
         cleanup,
@@ -618,8 +622,9 @@ function spawnRemoteCli(cliPath, args, { cwd, env, signal, timeoutMs, reportGrac
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     if (timeoutMs !== undefined) later(timeoutMs, () => stop('timeout'));
 
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
-      if (stdout.length < MAX_STDOUT_CHARS) stdout += chunk.toString('utf8').slice(0, MAX_STDOUT_CHARS - stdout.length);
+      if (stdout !== null) stdout = stdout.length + chunk.length > MAX_STDOUT_CHARS ? null : stdout + chunk;
     });
     // 命令行开跑时在 stderr 单独一行告知运行编号与运行记录路径（event: remote.run-started），收到就更新找回标识
     let pendingLine = '';
@@ -787,7 +792,7 @@ function createRecovery(plan, onRecover) {
       current = next;
       try {
         onRecover?.({ ...current });
-      } catch {}
+      } catch { return; }
     },
   };
 }
@@ -998,6 +1003,15 @@ function sanitizeTiming(timing) {
 export async function dispatchRemoteJob(spec, options = {}) {
   if (!isPlainObject(options)) throw badArgument('options 必须是普通对象。');
   const plan = planRemoteDispatch(spec);
+  const currentEpoch = () => typeof options.currentEpoch === 'function' ? options.currentEpoch() : options.currentEpoch;
+  const issued = { epoch: currentEpoch() };
+  const assertFence = fence => {
+    const current = currentEpoch();
+    if (!leaseFenceMatches(issued, current) || !leaseFenceMatches(fence, current)) {
+      throw codedError('CONFLICT_LEASE_STALE', '租约轮次已失效', { status: 409, legacyCode: 'busy.lease-fenced' });
+    }
+  };
+  assertFence(spec);
   const {
     runner,
     cliPath: cliOverride,
@@ -1038,6 +1052,7 @@ export async function dispatchRemoteJob(spec, options = {}) {
   const run = { startedAt: performance.now(), recovery, commit: plan.commit, cwd, baseCost, launched: false, instance };
   try {
     const result = await dispatchOnce();
+    assertFence(spec);
     run.succeeded = true;
     return withUsage(result, usageOf(run));
   } catch (error) {
@@ -1046,7 +1061,7 @@ export async function dispatchRemoteJob(spec, options = {}) {
 
   async function dispatchOnce() {
     let raw;
-    let stopped = null;
+    let stopped;
     const onRunRecord = record => recovery.update({
       runId: record?.runId,
       manifestPath: typeof record?.manifestPath === 'string' ? path.resolve(cwd, record.manifestPath) : undefined,
@@ -1085,6 +1100,7 @@ export async function dispatchRemoteJob(spec, options = {}) {
     if (!isPlainObject(raw)) {
       throw codedError('remote.bad-response', '远程执行器没有返回有效的结果对象。');
     }
+    assertFence(raw);
 
     let envelope;
     let exitCode;
@@ -1131,6 +1147,7 @@ export async function dispatchRemoteJob(spec, options = {}) {
     }
 
     const rawManifestPath = raw.manifestPath ?? raw.runJson ?? envelope?.runJson ?? null;
+    assertFence(envelope);
     const resolvedManifestPath = typeof rawManifestPath === 'string' && rawManifestPath
       ? path.resolve(cwd, rawManifestPath)
       : null;
@@ -1160,6 +1177,7 @@ export async function dispatchRemoteJob(spec, options = {}) {
       manifest = parsed;
     }
 
+    assertFence(manifest);
     const runId = manifest?.runId ?? envelope?.remote?.runId ?? raw.runId ?? null;
     const effectiveSha = manifest ? manifest.sha : (raw.sha ?? plan.commit);
     const remoteMeta = {
@@ -1329,27 +1347,8 @@ export async function dispatchRemoteJob(spec, options = {}) {
  */
 export function createRemoteJobHandler(options = {}) {
   if (!isPlainObject(options)) throw badArgument('createRemoteJobHandler 选项必须是普通对象。');
-  const {
-    runner,
-    cliPath,
-    cwd,
-    env,
-    timeoutMs,
-    verify = true,
-    artifactRoot,
-    defaultMachine,
-    defaultSetup,
-    defaultWait,
-    defaultKeep,
-    defaultAllowDirty,
-    machinesFile,
-    transport,
-    ssh,
-    shell,
-    root,
-    dest,
-    reportGraceMs,
-  } = options;
+  const { runner, cliPath, cwd, env, timeoutMs, verify = true, artifactRoot, defaultMachine, defaultSetup,
+    defaultWait, defaultKeep, defaultAllowDirty, machinesFile, transport, ssh, shell, root, dest, reportGraceMs } = options;
 
   checkBoolean(verify, 'verify');
   if (runner !== undefined && typeof runner !== 'function') throw badArgument('runner 必须是函数。');
@@ -1368,6 +1367,7 @@ export function createRemoteJobHandler(options = {}) {
       machine: payload.machine ?? defaultMachine,
       commit: payload.commit,
       command: payload.command,
+      epoch: payload.epoch ?? job.attempt, leaseEpoch: payload.leaseEpoch, fencingToken: payload.fencingToken,
       ...(payload.fetch !== undefined && { fetch: payload.fetch }),
       ...((payload.setup ?? defaultSetup) !== undefined && { setup: payload.setup ?? defaultSetup }),
       ...((payload.wait ?? defaultWait) !== undefined && { wait: payload.wait ?? defaultWait }),
@@ -1383,14 +1383,8 @@ export function createRemoteJobHandler(options = {}) {
     };
 
     const run = () => dispatchRemoteJob(spec, {
-      runner,
-      cliPath,
-      cwd,
-      env,
-      signal,
-      timeoutMs,
-      verify,
-      artifactRoot,
+      runner, cliPath, cwd, env, signal, timeoutMs, verify, artifactRoot,
+      currentEpoch: () => signal?.aborted ? undefined : job.attempt,
       ...(reportGraceMs !== undefined && { reportGraceMs }),
       ...(typeof registerRecovery === 'function' && { onRecover: registerRecovery }),
       ...(typeof registerProcess === 'function' && { onProcess: registerProcess }),

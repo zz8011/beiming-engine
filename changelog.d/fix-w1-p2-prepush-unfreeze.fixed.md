@@ -1,0 +1,2 @@
+- 修复 `tools/pre-push-check.mjs` 中 `coreSplitSymlinks` 的 `hasHead` 判定（`EXP-PR35-P2-1`）：对齐 `headTreeFiles` 的 Fail-Closed 口径，仅在 `status === 1 && !signal && !error` 时按无 HEAD 放行，非 0 非 1 退出码、信号中断或进程错误一律显式失败并在 `tests/ci/pre-push-policy.test.mjs` 补齐负向单测；对作品画面与混音无影响。
+- 加固 `tests/ci/pre-push-policy.test.mjs` 对 `pushBase` / `safeBaseRef` 的非法 ref 回归断言（`EXP-PR38-P2-1`）：补入已存在分支的 git 修订表达式变体 `exp/arch-refactor~1` 与 `exp/arch-refactor^{commit}`，击杀旁路 `safeBaseRef` 的变异逃逸；对作品画面与混音无影响。

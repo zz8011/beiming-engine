@@ -12,7 +12,7 @@ import {
   FORMAL, GATE, LogHist, MASK, PERTURB_GAIN, PROBE, WINDOW, alignRequest, flickerVerdict, flipRows, formalGaps, formalSegmentProblems, frozenLead, leadKeys, negativeCaught, packRow, parseDeterminism,
   renderRequest, runLevel7, segmentFlicker, segmentFrames, segmentProblems, windowStats,
 } from './level7.mjs';
-import { MATCH } from './level3.mjs';
+import { MATCH } from './harness.mjs';
 import { IDENTITY, MOVING, movingPack, translate, withShutter, writePack } from './scenepack.mjs';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-level7-'));

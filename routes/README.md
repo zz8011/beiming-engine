@@ -20,7 +20,7 @@
 四条路线的定位（与 [routes.json](routes.json) 的 `summary` 一致）：
 
 - **A · 北冥风格路线 · WebGL 三渲二**：北冥画风的确定性三渲二。程序化造型、三档卡通着色、屏幕空间墨线、Kuwahara 笔触、底板视差，无头 Chrome 的 WebGL（或 `--backend webgpu` 离屏出片，D12）逐帧出片。
-- **B · 北冥原生 · BNE**：通用原生渲染（render anything），可以复用北冥资产，但不要求北冥画风。作品写成一个 TSX 编排，由原生 GPU 运行时逐帧确定性渲出。BNE 是「北冥原生」的英文缩写（Beiming Native Edition），不表示自研运行时：底层是上游的 RAEA 原生运行时（FSL-1.1-ALv2，不随仓库分发），本路线只做内部制作层，用于自制影片与向客户交付成片（D03）。
+- **B · 北冥原生 · BNE**：通用原生渲染（render anything），可以复用北冥资产，但不要求北冥画风。作品写成一个 TSX 编排，由原生 GPU 运行时逐帧确定性渲出。BNE 是「北冥原生」的英文缩写（Beiming Native Edition）；原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定源码树哈希（D21）。
 - **C · 北冥代码动画风格 · 86 式**：页面型代码动画的方法库，外加可直接出片的 C 模版。Canvas 2D、SVG、DOM、WebGL（新片也可走 `--backend webgpu` 离屏出片，D12）各自实现画法，一张时间表同时驱动画面与声音；与 A 共用页面/离屏渲染器，不是第三个 GPU 后端；复刻历史作品是 C 的一个子流程（D01）。
 - **D · 北冥光追 · 物理路径追踪**：物理路径追踪路线。基于硬件光追与 Compute BVH 回退的确定性三维渲染，多次弹射全局光照、面光源软阴影、拉丝金属与体积特效直出无损 PNG 序列封装成片；底层采用第三方开源运行时 ThreeRT（MIT，不进 git，由 `BEIMING_PT_BIN` 或本地缓存指向），全商业可用（D13）。
 
@@ -59,14 +59,15 @@
 | `engine/` | 共享引擎：A 的九层（`core form shade stage look paint overlay audio render`）、`offscreen/`、`production/`；B 的通用原生层 `engine/native/`；D 的路径追踪层 `engine/pathtrace/` | 可加模块；改已有模块要先出基线再逐帧比对 |
 | `src/` | 《北冥》10 秒样片（A 的参考实现与视觉基准） | 只读 |
 | `lab/` | A 路线与离屏工作台各模块自测页（`index.html?test=<名字>`） | 可加自测页 |
-| `examples/raea/` | B 路线已实跑的 10 秒原生例片（目录名沿用上游项目名） | 参考；新作品放 `films/` |
+| `examples/raea/` | B 路线已实跑的 10 秒原生例片（目录名保留兼容） | 参考；新作品放 `films/` |
+| `packages/` | 仓内子包：几何内核 `packages/forma/` 与 B 路线原生运行时源码 `packages/raea/`（`beiming-raea`） | 改 `packages/raea/` 后需重建并同步更新锁文件 |
 | `cases/` | C 的资料：`vendor/` 第三方风格库快照、`source/` 历史源码归档、`catalog.json` 目录、`entries/` 案例卡、`licenses/` | `vendor/`、`source/`、`catalog.json`、`licenses/` 只读；用 `npm run cases:list` 查、`npm run cases:restore -- <id>` 还原到别处再看 |
 | `docs/` | 深入文档、命令约定 [CLI.md](../docs/CLI.md)、[决定书](../docs/decisions/2026-11-10-industrial-baseline.md) | 由集成负责人维护 |
 | `tools/` | `new-film.mjs`、`repo-check.mjs`（规则在 `tools/repo-check/rules/`）、命令约定库 `tools/lib/`、`casebook.py` 等 | 改工具要跑 `node --test tests/cli tests/governance` |
 | `audio/`、`assets/`、`fonts/`、`media/` | 《北冥》的声音工程、底板与纸纹、字体子集（OFL）、样片与参考帧 | 只读；新素材放作品目录 |
 | `site/` | 作品站源码 | 由作品站维护者改 |
 
-**命名**（D04、D13）：对外只用「北冥风格路线 · WebGL 三渲二」「北冥原生 · BNE」「北冥代码动画风格 · 86 式」「北冥光追 · 物理路径追踪」，产品名不带 RTX。上游项目名（RAEA、ThreeRT、两套风格库名）在技术说明、署名与许可说明里如实写，例如「基于 RAEA 原生运行时（FSL-1.1-ALv2）」「基于 ThreeRT 路径追踪运行时（MIT）」；不得当我方的产品名、路线名、目录名或文件名。已有内部目录 `examples/raea/`、`docs/raea/`和环境变量 `RAEA_BIN` 沿用上游项目名。来源与许可见 [THIRD-PARTY.md](../THIRD-PARTY.md)。
+**命名**（D04、D13、D21）：对外只用「北冥风格路线 · WebGL 三渲二」「北冥原生 · BNE」「北冥代码动画风格 · 86 式」「北冥光追 · 物理路径追踪」，产品名不带 RTX。上游项目名（ThreeRT、两套风格库名等）在技术说明、署名与许可说明里如实写，例如「基于 ThreeRT 路径追踪运行时（MIT）」；不得当我方的产品名、路线名、目录名或文件名。内部目录 `packages/raea/`、`examples/raea/`、`docs/raea/` 和环境变量 `RAEA_BIN` 保留兼容名。来源与许可见 [THIRD-PARTY.md](../THIRD-PARTY.md)。
 
 ## 常用命令
 

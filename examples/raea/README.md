@@ -1,6 +1,6 @@
 # 《北冥》10 秒原生例片（北冥原生 · BNE）
 
-北冥原生 · BNE（Beiming Native Edition）路线的完整示范片：基于外部原生运行时 RAEA（FSL-1.1-ALv2，不随仓库分发），三个镜头、骨骼鲲、渡船与尾迹、绘画水面、按镜头摆的云、毛笔片名、事件表驱动的声音。`film.tsx` 只写这 10 秒的编排；镜头、卡片、片名、纸纹、水面 / 尾迹着色器、确定性数学都来自 `engine/native/`；准备与出片用通用入口。路线手册见 [routes/b-native/README.md](../../routes/b-native/README.md)（目录名 `raea` 是上游项目名，内部沿用）。
+北冥原生 · BNE（Beiming Native Edition）路线的完整示范片：使用仓内 `packages/raea/`（`beiming-raea`）源码构建的原生运行时（[D21](../../docs/decisions/2026-12-07-b-route-own-runtime.md)），三个镜头、骨骼鲲、渡船与尾迹、绘画水面、按镜头摆的云、毛笔片名、事件表驱动的声音。`film.tsx` 只写这 10 秒的编排（从 `beiming-raea` 导入）；镜头、卡片、片名、纸纹、水面 / 尾迹着色器、确定性数学都来自 `engine/native/`；准备与出片用通用入口。路线手册见 [routes/b-native/README.md](../../routes/b-native/README.md)（目录名 `examples/raea/` 保留兼容）。
 
 ## 文件与调用关系
 
@@ -34,12 +34,12 @@ film.tsx + layout.js + media/ → node engine/render/native.mjs examples/raea
 
 ```sh
 npm run setup                                   # node 依赖、无头 Chromium（资产桥与片名页面）、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
-node engine/native/runtime.mjs fetch --accept-license   # 原生运行时：读过上游许可后获取并校验哈希，打印 RAEA_BIN 应设的值
-export RAEA_BIN=/absolute/path/to/raea/bin/raea
-node engine/native/runtime.mjs status           # 版本与可执行文件 sha256 是否与 engine/native/runtime.lock.json 一致
+node engine/native/runtime.mjs build            # 从仓内 packages/raea/ 构建原生运行时到仓外缓存，打印 RAEA_BIN 应设的值（需 Cargo 与 Bun）
+export RAEA_BIN=/absolute/path/to/bin/beiming-raea
+node engine/native/runtime.mjs status           # 源码树与可执行文件 sha256 是否与 engine/native/runtime.lock.json 一致
 ```
 
-Windows PowerShell：`$env:RAEA_BIN = '<runtime-dir>\raea\bin\raea.exe'`（换成 `runtime.mjs fetch` 打印的路径）。运行时与仓库都放在**纯英文路径**下（含中文的路径曾让外部字体加载失败，见 [docs/raea/experiment.md](../../docs/raea/experiment.md)）；`WGPU_BACKEND` 默认设为 `vulkan`；工具不在 PATH 时设 `FFMPEG`、`FFPROBE`，要用别的 Python 时设 `BEIMING_PYTHON`。作品要在 git 工作树里（`git archive` 导出的目录会被运行时拒绝）。不需要 Git Bash（交付编码直接调 FFmpeg，不经 `sh`）。新入口尚未在 Windows / 5090 上重跑。
+Windows PowerShell：`$env:RAEA_BIN = '<runtime-dir>\bin\beiming-raea.exe'`（换成 `runtime.mjs build` 打印的路径）。运行时与仓库都放在**纯英文路径**下（含中文的路径曾让外部字体加载失败，见 [docs/raea/experiment.md](../../docs/raea/experiment.md)）；`WGPU_BACKEND` 默认设为 `vulkan`；工具不在 PATH 时设 `FFMPEG`、`FFPROBE`，要用别的 Python 时设 `BEIMING_PYTHON`。作品要在 git 工作树里（`git archive` 导出的目录会被运行时拒绝）。不需要 Git Bash（交付编码直接调 FFmpeg，不经 `sh`）。新入口尚未在 Windows / 5090 上重跑。
 
 ## 2. 准备素材
 
@@ -88,4 +88,4 @@ node engine/render/native.mjs examples/raea                  # 出片
 
 没有真人物表演；鲲的视线 / 高光已烘焙，只有眼睑有动画；城市 / 云是 2.5D 绘画面片；没有 A 路的屏幕 ID 墨线与 Kuwahara。它证明资产与运行路径可迁移、画面达到「方向正确且不粗糙」，不证明 A 路笔触已完整复现。底板由 AI 生成后人工整理，成片 comment 元数据与 `player.html` 标「含 AI 生成画面」。
 
-本目录原创代码遵循仓库 MIT。片名用的马善政字体遵循 [fonts/LICENSE.md](../../fonts/LICENSE.md) 中的 OFL（只在准备阶段渲成 PNG，不随成片分发字体）；影片、底板和艺术资产沿用仓库保留权利的范围。外部原生运行时及其 SDK 由上游 FSL-1.1-ALv2 约束，不包含在本仓库 MIT 授权内；本仓库只把它用作内部制作层（自制影片、向客户交付成片），不分发、不复制其源码，也不作为对外的产品、SDK 或渲染服务——许可边界与 agent 规则见 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。
+本目录原创代码遵循仓库 MIT。片名用的马善政字体遵循 [fonts/LICENSE.md](../../fonts/LICENSE.md) 中的 OFL（只在准备阶段渲成 PNG，不随成片分发字体）；影片、底板和艺术资产沿用仓库保留权利的范围。B 路线原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，构建产物不提交进 git；逐路径许可标识见 [REUSE.toml](../../REUSE.toml)，目录与锁边界见 [D21](../../docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。

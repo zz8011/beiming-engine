@@ -1,37 +1,55 @@
 [
   {
     "file": "EN1-ok-false-exit-0.json",
-    "violates": [
-      "EN1"
-    ],
-    "why": "exitCode 是 0，ok 却是 false"
+    "violates": ["EN1"],
+    "why": "exitCode 是 0，ok 却是 false",
+    "seed": "full.json",
+    "edits": [
+      [["ok"],false]
+    ]
   },
   {
     "file": "EN2-exit-4-without-error.json",
-    "violates": [
-      "EN2"
-    ],
-    "why": "exitCode 是 4，error 却是 null"
+    "violates": ["EN2"],
+    "why": "exitCode 是 4，error 却是 null",
+    "seed": "error-unknown-key.json",
+    "edits": [
+      [["error"],null],
+      [["diagnostics",0],{"code":"contract.unknown-key","layer":"L1","severity":"error","at":"shots/s01/cards/fit/params/margn","message":"实例 fit（camera.fit@1）没有参数 margn","expected":"margin: 0.7 到 0.98","atFrames":[],"hint":"最接近的键是 margin","fix":{"op":"rename","path":"shots/s01/cards/fit/params/margn","to":"margin","applicability":"machine"}}],
+      [["next",0,"why"],"把 1 条机器可应用的修法写进补丁再写一次"]
+    ]
   },
   {
     "file": "EN3-busy-code-exit-4.json",
-    "violates": [
-      "EN3"
-    ],
-    "why": "error.code 是 busy.rev-conflict，按错误码表应该是退出码 5，这里是 4"
+    "violates": ["EN3"],
+    "why": "error.code 是 busy.rev-conflict，按错误码表应该是退出码 5，这里是 4",
+    "seed": "error-unknown-key.json",
+    "edits": [
+      [["error"],{"code":"busy.rev-conflict","message":"修订号对不上","hint":"把修法放进补丁的 ops 重交一次"}],
+      [["diagnostics",0]],
+      [["next",0,"why"],"把 1 条机器可应用的修法写进补丁再写一次"]
+    ]
   },
   {
     "file": "EN4-unregistered-code.json",
-    "violates": [
-      "EN4"
-    ],
-    "why": "error.code 是 contract.no-such-code，错误码表里没有登记"
+    "violates": ["EN4"],
+    "why": "error.code 是 contract.no-such-code，错误码表里没有登记",
+    "seed": "error-unknown-key.json",
+    "edits": [
+      [["error"],{"code":"contract.no-such-code","message":"片子描述里有 1 个没定义的键","hint":"把修法放进补丁的 ops 重交一次"}],
+      [["diagnostics",0]],
+      [["next",0,"why"],"把 1 条机器可应用的修法写进补丁再写一次"]
+    ]
   },
   {
     "file": "EN4-unknown-prefix.json",
-    "violates": [
-      "EN4"
-    ],
-    "why": "error.code 是 foo.bar，前缀不在错误码表里，码也没登记；EN3 找不到前缀，不判"
+    "violates": ["EN4"],
+    "why": "error.code 是 foo.bar，前缀不在错误码表里，码也没登记；EN3 找不到前缀，不判",
+    "seed": "error-unknown-key.json",
+    "edits": [
+      [["error"],{"code":"foo.bar","message":"服务器交回了一个不认识的错误"}],
+      [["diagnostics",0]],
+      [["next",0]]
+    ]
   }
 ]

@@ -8,7 +8,7 @@
 //   浏览器   用本仓库的 playwright-core（1.63.0）安装它配套的 chromium-headless-shell，不会拉到更新的版本；Linux 加 --with-deps 时顺带装系统库（需要 sudo）
 //   Python   有 uv：uv venv --python 3.12 .venv + uv pip sync --require-hashes --only-binary :all: --compile-bytecode requirements.lock；
 //            没有 uv：找 Python 3.12 → python -m venv .venv → pip install --require-hashes --only-binary :all: -r requirements.lock；
-//            装完导入一次 numpy / scipy / numba / soundfile / soxr / PIL（新环境第一次加载原生库要 30–60 秒，提前付掉）
+//            装完导入一次 numpy / scipy / soundfile / soxr / PIL（新环境第一次加载原生库要 30–60 秒，提前付掉）
 //   钩子     仓库有 .githooks/ 时设 git config core.hooksPath .githooks
 // 退出码：0 成功；2 用法错误；3 缺前置条件（Node 太旧、没有 uv 也没有 Python 3.12、拒绝改动链接的 node_modules 或 .venv）；1 某一步执行失败；124 超时；130/143 被中断（已结束子进程）。
 import fs from 'node:fs';
@@ -212,7 +212,6 @@ async function stepPython(o, spec) {
   const v = await verifyVenv(venv, spec);
   if (!v.ok) throw Object.assign(new CliError(EXIT.FAIL, 'step-failed', `装完核对没通过：${v.found}`, '加 --recreate-venv 重跑；仍失败时把这段输出连同平台信息报给维护者'), { step: s });
   if (exact) writeStamp('ok');
-  st = await venvState(venv, spec, lockSha);
   finishStep(s, 'done', `${uv ? 'uv' : 'pip'}：${v.found}${v.detail ? `；${v.detail}` : ''}`);
 }
 

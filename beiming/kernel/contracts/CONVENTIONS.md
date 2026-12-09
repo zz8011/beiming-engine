@@ -11,8 +11,8 @@ kernel/contracts/<名字>/
   types.d.ts             函数接口的签名（只当文档，不编译；没有函数接口就不写）
   examples/<短名>.json    正例
   examples/index.json    不带 format 的正例各对哪份结构定义（没有这种正例就不写）
-  counterexamples/<不变量编号>-<短名>.json   反例
-  counterexamples/index.json   每个反例违反哪一条、为什么
+  counterexamples/index.json   反例名称、不变量编号、原因、种子和变异操作
+  counterexamples/<短名>.json  外部测试按路径直接读取的反例
   check.mjs              判定函数：每条不变量一个，照第 4 节「怎么查」一栏写
 ```
 
@@ -21,7 +21,8 @@ kernel/contracts/<名字>/
 - 正例和反例由 `node beiming/kernel/contracts/validate.mjs` 真的跑一遍：正例必须结构合法且一条不违反；反例必须正好被 `index.json` 写的那一条判出来，不多不少。
 
 - 条文和结构定义说法不一样时，以 `CONTRACT.md` 为准，并且算一个缺陷。
-- 反例文件本身是纯数据，不往里加「我违反了哪条」这类字段；这些信息写在 `counterexamples/index.json` 里：`[{ "file": "...", "violates": ["T2"], "why": "一句话" }]`。
+- 每条反例用 `file` 保留条文引用的名称，`violates` 与 `why` 记录预期。`seed` 指向本契约 `examples/` 的正例。`edits` 依次应用变异，`[路径数组, 值]` 设置字段或数组项，`[路径数组]` 删除该项。`samples.mjs` 根据登记生成独立对象，未指定 `seed` 的条目直接读取同名文件。
+- `node --test beiming/kernel/contracts/property.test.mjs` 遍历每份结构定义，用具名随机流检验合法种子与不同的结构变异。每个变异从正例出发，按触发的关键字核对诊断。行为反例仍须逐条核对不变量。
 - 一个反例只违反一条不变量，其余全部合法，结构也必须合法：结构不合法的对象校验器不再跑判定函数。
 - 一条不变量可以有不止一个反例。条文里有几种违反方式（「或」「并且」的每一支），每一种配一个反例，文件名都以这条的编号开头。
 - 不带 `format` 的内嵌值当正例或反例时，要登记它是哪份结构定义：正例写在 `examples/index.json`（`[{ "file": "…", "schema": "<schema/ 里的文件名>" }]`），反例在 `counterexamples/index.json` 的那一项里加 `"schema"`。判定函数从第二个参数的 `schema` 认这是哪种内嵌值，不靠字段猜。

@@ -17,6 +17,7 @@
 //!    process compiled meanwhile is compiled once more, by whoever misses it, and saved then.
 //!  - **It may be deleted** at any time, and is not read past `MAX_BYTES` (a cache nobody cleared starts again).
 
+use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -124,16 +125,17 @@ impl PipelineCache {
 
     /// The cache to its file, if a pipeline was made since the last save and the data changed (a pipeline the cache
     /// already had changes nothing). A failure to write is not an error: the next run compiles again.
-    pub fn save(&self) {
+    pub fn save(&self) -> Result<()> {
         if !self.dirty.swap(false, Ordering::Relaxed) {
-            return;
+            return Ok(());
         }
-        let Some(data) = self.cache.get_data() else { return };
+        let Some(data) = self.cache.get_data() else { return Ok(()) };
         let hash: [u8; 32] = Sha256::digest(&data).into();
-        let mut saved = self.saved.lock().unwrap();
+        let mut saved = crate::lock::lock(&self.saved, "管线缓存文件指纹")?;
         if *saved != hash && write_whole(&self.path, &seal(&data)).is_ok() {
             *saved = hash;
         }
+        Ok(())
     }
 }
 

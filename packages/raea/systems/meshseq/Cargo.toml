@@ -1,0 +1,15 @@
+[package]
+name = "beiming-raea-sys-meshseq"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Baked simulations played back by the frame (<MeshSequence>, <Goo>) and glitches on any mesh"
+
+[dependencies]
+beiming-raea-sys-material = { path = "../material" }
+beiming-raea-sys-frame = { path = "../frame" }
+beiming-raea-core-program = { path = "../../core/program" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render"] }
+# baked simulations as a mesh a frame (.rseq, beiming-raea_io_assets::meshseq)
+beiming-raea-io-assets = { path = "../../io/assets" }

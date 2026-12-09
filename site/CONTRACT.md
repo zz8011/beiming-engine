@@ -164,14 +164,14 @@ npm run site:serve              # = python3 -m http.server 8090 -d out/site
 python3 tools/build-showcase.py --out _site --previews-dir <目录> [--copy-previews]
 ```
 
-依赖：Python 3.9 以上（CI 用 3.12）；`npm ci` 装好的 `three` 与 `gsap`（缺了构建失败）；ffmpeg 可选（构建时只用来剪悬停短循环，找不到就跳过，悬停退回整部预览；`--make-film-1280` 重转手机版样片时必须有）；联网可选（取字体子集，失败退回）。
+依赖：Python 3.9 以上（CI 用 3.12）；仓库根 `npm ci` 装好的 `three`，以及 `site/` 目录里 `npm ci` 装好的 `gsap`（根仓不再依赖 gsap；两者缺了构建失败）；ffmpeg 可选（构建时只用来剪悬停短循环，找不到就跳过，悬停退回整部预览；`--make-film-1280` 重转手机版样片时必须有）；联网可选（取字体子集，失败退回）。
 
 构建器步骤：
 
 1. 读 `cases/catalog.json` + 策展规则 + `site/data/works-meta.json` → 作品列表（79 部；数字与旧规则一致；片名残留、简介字数、时长与分组文案的范围、`previewStart` 都在这里校验）。接着剪悬停短循环：要同时有 `--previews-dir` 和 ffmpeg，没给 `--no-hover-clips`；剪好的放在缓存目录 `out/.cache/hover/<id>-<key>.mp4`，key 由预览文件的 sha256（`catalog.json` 里记的，没有就用文件大小）、`previewStart` 与剪辑参数算出，预览、起播点或参数一变就重剪；哪一部剪失败，那一部退回整部预览，ffmpeg 的完整命令与报错原文写进构建日志。
-2. 复制 `site/`（不含 `*.md`、`dev/`、`data/works-meta.json`、`data/posters/`）→ 输出目录；把作品区标记填进 `<!-- @works -->`；写 `data/works.json`。
+2. 复制 `site/`（不含 `*.md`、`dev/`、`node_modules/`、`package.json`、`package-lock.json`、`data/works-meta.json`、`data/posters/`）→ 输出目录；把作品区标记填进 `<!-- @works -->`；写 `data/works.json`。
 3. 从 `site/js/` 下**每一个** `.js` 文件出发解析 import 图（静态与动态 import、`new URL(…, import.meta.url)`；相对路径、`@engine/`、`@film/`、`three/addons/`），只复制用到的 `engine/`、`src/` 文件到 `engine/`、`src/`，以及 `node_modules/three/build/three.module.min.js` 和用到的 addons 到 `vendor/three/`。缺文件就报错退出。
-4. 复制 `node_modules/gsap/dist/{gsap,ScrollTrigger,Flip}.min.js` → `vendor/gsap/`（`package.json` 锁定 `"gsap": "3.15.1"`）。
+4. 复制 `site/node_modules/gsap/dist/{gsap,ScrollTrigger,Flip}.min.js` → `vendor/gsap/`（`site/package.json` 锁定 `"gsap": "3.15.1"`）。
 5. 字体：收集 `.f-brush` 元素与 Stage 层名里的汉字，通过 Google Fonts CSS2 API 的 `text=` 参数取 Ma Shan Zheng 子集；Barlow 取 300/400/500/600 的 ASCII 子集；写出 `css/fonts.css`。取到的 CSS 与字体文件缓存在 `out/.cache/fonts/`（`--offline` 只用缓存）。网络失败时打印警告，退回仓库自带子集与系统字体（构建不失败）。
 6. 媒体：海报（含 `works-meta.json` 指定的覆盖海报）→ `media/posters/`；预览视频 → `media/previews/`、悬停短循环 → `media/hover/`（两者本地软链接，`--copy-previews` 时复制）；样片 `media/beiming.mp4`，以及手机版样片 `media/beiming-1280.mp4`（提交在仓库里，页面在窄屏用 `<source media>` 选它；构建核对它不超过 6 MB、是从现在这份原片转的，换了原片用 `--make-film-1280` 重转）。
 7. 校验：输出目录里所有本地 `src` / `href` / `poster` / `srcset` / CSS `url()` 都能解析到文件，页内锚点都存在，页面可见文字里没有破折号、内部代号和工程残留；否则报错退出。

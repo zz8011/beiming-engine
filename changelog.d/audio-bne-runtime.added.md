@@ -1,1 +1,0 @@
-- `engine/audio/bne/`：.bne 参数拟合音效包的确定性解码回放（item #267）：codec.py 是容器编解码（BNE1 magic + LZMA + 量化差分字段，坏包抛 ValueError），render.py 是回放核（纯 numpy + scipy + 标准库、无 torch；单层模态/噪声/点击/峰整形/am 周期调幅与两层+前景原子层的纹理铺满/事件层/M/S 侧声道/活动门控），与冻结试验脚本逐位等价（B03、A05、C02 r19、C05 final-r9 四包回放输出 SHA-256 全同，am 调幅与冻结实现逐位一致）；Node 入口 `npm run audio:bne -- --in|--tex+--evt --out`（48 kHz 立体声 PCM_24，同包同种子逐样本一致）。

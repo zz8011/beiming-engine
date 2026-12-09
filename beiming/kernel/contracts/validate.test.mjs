@@ -326,6 +326,28 @@ test('场景包卡通闭包：正例（含灯的 toonRole）通过；缺必填�
   }
 });
 
+test('场景包平行光的张角：正例（写了、写 0、不写）通过；负的、超过 π 的、不是数的、别的类型的灯带它被拒', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const text = await readFile(new URL('./scene-pack/examples/head.json', import.meta.url), 'utf8');
+  const sun = (p) => p.lights.find((l) => l.type === 'sun');
+  assert.ok(sun(JSON.parse(text)).angle > 0, '例子里的平行光写着张角');
+  for (const angle of [0, Math.PI, undefined]) {
+    const pack = JSON.parse(text);
+    if (angle === undefined) delete sun(pack).angle; else sun(pack).angle = angle;
+    assert.deepEqual(loaded.validate(pack).schemaErrors, [], String(angle));
+  }
+  for (const mutate of [
+    (p) => { sun(p).angle = -0.01; },
+    (p) => { sun(p).angle = 3.2; },
+    (p) => { sun(p).angle = '2deg'; },
+    (p) => { p.lights.find((l) => l.type !== 'sun').angle = 0.1; },
+  ]) {
+    const pack = JSON.parse(text);
+    mutate(pack);
+    assert.notDeepEqual(loaded.validate(pack).schemaErrors, [], String(mutate));
+  }
+});
+
 test('锁文件的算子链：空数组是结构非法', async () => {
   const { readFile } = await import('node:fs/promises');
   const lock = JSON.parse(await readFile(new URL('./lock/examples/view-chain.json', import.meta.url), 'utf8'));

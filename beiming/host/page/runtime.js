@@ -23,12 +23,21 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
 const coded = (code, message) => Object.assign(new Error(message), { code });
 
-function base64(view) {
-  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+const frameWorker = new Worker(new URL('./frame-worker.js', import.meta.url), { type: 'module' });
+await new Promise((resolve, reject) => {
+  frameWorker.onmessage = () => resolve();
+  frameWorker.onerror = (event) => reject(new Error(event.message || '帧传输线程未能启动'));
+});
+function sendFrame(wsUrl, id, name, pixels) {
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      port1.close();
+      if (data === null) resolve();
+      else reject(new Error(data));
+    };
+    frameWorker.postMessage({ wsUrl, id, name, pixels }, [port2, pixels.buffer]);
+  });
 }
 
 /**
@@ -355,14 +364,22 @@ export async function openSession({ input, env, filmBase, cards = {} }) {
     manifest: () => session.manifest(),
 
     /** 渲一帧。带错误码的错作为结果交回（错误码过得了页面和 node 之间那道序列化），别的错照常抛 */
-    async render(f, opts, want, probes = []) {
+    async render(f, opts, want, { probes = [], transferId, wsUrl } = {}) {
       try {
         const res = await session.render(f, opts, want);
         const readings = probes.map((plan) => querySceneProbe(sceneLoaded, f, plan, res.meta.size));
-        const layers = {};
-        for (const [name, l] of Object.entries(res.layers)) layers[name] = { type: l.type, components: l.components, size: l.size, base64: base64(l.data) };
-        // 场景参考通路另交的（半浮点的成片、2 倍编号层）也编成 base64，宽高 node 一侧照颜色层的算
-        const extra = res.extra && Object.fromEntries(Object.entries(res.extra).map(([name, data]) => [name, base64(data)]));
+        const layers = {}, sends = [];
+        for (const [name, l] of Object.entries(res.layers)) {
+          layers[name] = { type: l.type, components: l.components, size: l.size };
+          sends.push(sendFrame(wsUrl, transferId, name, l.data));
+          layers[name].transfer = name;
+        }
+        // 场景参考通路另交的半浮点成片与 2 倍编号层同样走当前传输，宽高 node 一侧照颜色层算
+        const extra = res.extra && Object.fromEntries(Object.entries(res.extra).map(([name, data]) => {
+          sends.push(sendFrame(wsUrl, transferId, name, data));
+          return [name, { transfer: name }];
+        }));
+        await Promise.all(sends);
         return { ok: true, meta: withProbeMeta(res.meta, readings), layers, ...(extra && { extra }) };
       } catch (e) {
         if (!e.code) throw e;

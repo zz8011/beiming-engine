@@ -1,15 +1,13 @@
 // 夜间重建串行流水线编排、结构化 Markdown/JSON 报告与看板可控栏数据映射（tools/nightly/report.mjs）。
 // 严禁在公开报告字段、阶段摘要、错误信息或看板输入中泄露本机绝对路径、用户名或裸 SHA-256 哈希；
-// 5 个串行阶段的阻断属性由代码内固定定义，严禁外部 JSON 覆写或重复阶段 ID 覆盖失败态。
+// 3 个串行阶段的阻断属性由代码内固定定义，严禁外部 JSON 覆写或重复阶段 ID 覆盖失败态。
 import path from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
 
 export const SERIAL_PIPELINE_STAGES = Object.freeze([
   Object.freeze({ id: 'integration-tests', label: '全量集成测试', order: 1, blocking: true, defaultCommand: 'node tools/run-tests.mjs --json' }),
-  Object.freeze({ id: 'mini-exam', label: '小卷', order: 2, blocking: true, defaultCommand: 'node beiming/bench/exam.mjs --json' }),
-  Object.freeze({ id: 'final-render', label: '终渲', order: 3, blocking: true, defaultCommand: 'node tools/nightly/rebuild.mjs --probe-only' }),
-  Object.freeze({ id: 'published-rebuild', label: '已发布作品重建/容差校验', order: 4, blocking: true, defaultCommand: 'node tools/nightly/rebuild.mjs' }),
-  Object.freeze({ id: 'lab-status', label: '实验室状态汇总', order: 5, blocking: true, defaultCommand: 'built-in:lab-status' }),
+  Object.freeze({ id: 'final-render', label: '终渲', order: 2, blocking: true, defaultCommand: 'node tools/nightly/rebuild.mjs' }),
+  Object.freeze({ id: 'lab-status', label: '实验室状态汇总', order: 3, blocking: true, defaultCommand: 'built-in:lab-status' }),
 ]);
 
 const STAGE_DEF_BY_ID = new Map(SERIAL_PIPELINE_STAGES.map((s) => [s.id, s]));
@@ -209,7 +207,7 @@ export function normalizeExternalStageResults(raw) {
   return map;
 }
 
-/** 组装 5 阶段串行夜间流水线报告（阻断属性写死于阶段定义；strictCompleteness=true 时缺项与 skipped 也判阻断红灯）。 */
+/** 组装 3 阶段串行夜间流水线报告（阻断属性写死于阶段定义；strictCompleteness=true 时缺项与 skipped 也判阻断红灯）。 */
 export function buildSerialPipelineReport({
   externalStages = new Map(),
   executedStages = new Map(),
@@ -287,7 +285,7 @@ export function buildSerialPipelineReport({
 }
 
 /** 汇总所有阻断级红灯告警（统一脱敏本机路径，用于报告置顶展示与非零退出判定）。 */
-export function collectBlockingAlerts({ pipeline, probe, published, budget, topError } = {}) {
+export function collectBlockingAlerts({ pipeline, probe, budget, topError } = {}) {
   const alerts = [];
   const seen = new Set();
   const push = (source, code, message) => {
@@ -314,17 +312,6 @@ export function collectBlockingAlerts({ pipeline, probe, published, budget, topE
       probe.error?.code ?? 'rebuild.failed',
       probe.error?.message ?? `加锁探针重建未通过（${probe.filmId ?? 'probe'}）`,
     );
-  }
-
-  if (published && published.ok === false) {
-    for (const work of published.works ?? []) {
-      if (!work.ok) {
-        push(`published:${work.workId}`, work.error?.code ?? 'nightly.published-work-failed', work.error?.message ?? `已发布作品 ${work.workId} 未通过`);
-      }
-    }
-    if ((published.works ?? []).every((w) => w.ok) && published.error) {
-      push('published-rebuild', published.error.code ?? 'nightly.published-works-failed', published.error.message);
-    }
   }
 
   if (budget && (budget.withinBudget === false || budget.deadlineExceeded === true)) {
@@ -507,58 +494,40 @@ function resolveReportGovernance(report) {
 }
 
 /**
- * 组装可供 beiming/bench/board.mjs 直接消费的看板可控栏数据（--extra 或 --nightly-report）。
+ * 组装看板可控栏数据（随报告一并落盘为 board-controllability.json，供外部看板消费方读取）。
  * 100% 公开安全（无本机绝对路径、无裸哈希），并严格保持与 buildBoard 的 rebuild / nightlyRebuild 口径一致。
  */
 export function buildBoardControllabilityPayload(options = {}) {
   const panel = resolveReportGovernance(options);
-  const { ok, date, recordedAt, reportPath, probe = null, published = null, budget = null, wallMs = 0 } = options;
+  const { ok, date, recordedAt, reportPath, probe = null, budget = null, wallMs = 0 } = options;
   const safeWallMs = typeof wallMs === 'number' && Number.isFinite(wallMs) && wallMs >= 0 ? Math.round(wallMs) : 0;
   const maxWallSec = budget?.maxWallSec ?? 7200;
   const utilizationRatio = round(safeWallMs / (maxWallSec * 1000), 6);
   const deadlineTriggered = Boolean(budget?.deadlineExceeded);
   const withinBudget = !deadlineTriggered && safeWallMs <= maxWallSec * 1000;
 
-  const totalWorks = published?.counts?.registeredTotal ?? 0;
-  const coveredWorks = published?.schedule?.selectedWorks ? [...published.schedule.selectedWorks] : [];
-  const nextDayWorks = published?.schedule?.nextDayWorks ? [...published.schedule.nextDayWorks] : [];
-  const passedWorks = published?.counts?.passedTotal ?? 0;
-  const splitHalfActive = Boolean(published?.schedule?.splitHalfActive);
-  const rawPolicy = published?.schedule?.policyMode ?? 'alternate-half-nightly';
-  const policyMode = ['alternate-half-nightly', 'full-nightly'].includes(rawPolicy) ? rawPolicy : 'alternate-half-nightly';
-  const coverageMode = published?.schedule?.coverageMode
-    ?? (published == null
-      ? 'probe-only'
-      : (splitHalfActive ? 'split-half' : (totalWorks > 0 && coveredWorks.length < totalWorks ? 'subset' : 'full')));
+  // 夜间只跑加锁探针终渲：作品级覆盖恒为 probe-only，容差门与作品级统计不再产生。
+  const coverageMode = 'probe-only';
+  const totalWorks = 0;
+  const coveredWorks = [];
+  const nextDayWorks = [];
+  const passedWorks = 0;
+  const splitHalfActive = false;
+  const policyMode = 'alternate-half-nightly';
 
   const probeOk = probe ? Boolean(probe.ok) : null;
-  const pubHash = published?.hashStatus ?? 'not-run';
   let hashStatus = 'not-run';
-  if (probeOk === false || pubHash === 'fail') hashStatus = 'fail';
-  else if (probeOk === true || pubHash === 'pass') hashStatus = 'pass';
+  if (probeOk === false) hashStatus = 'fail';
+  else if (probeOk === true) hashStatus = 'pass';
 
-  const toleranceStatus = published?.toleranceStatus ?? 'not-run';
+  const toleranceStatus = 'not-run';
 
   const exactItems = [];
   if (probeOk !== null) exactItems.push({ pass: probeOk });
-  for (const w of published?.works ?? []) {
-    const exactOk = Boolean(w.missingFrames?.length === 0 && w.mismatchedFrames?.length === 0 && w.sameMachine2xOk !== false && w.envCheck?.ok);
-    exactItems.push({ pass: exactOk });
-  }
-  const toleranceItems = (published?.works ?? [])
-    .filter((w) => w.toleranceGate?.applicable)
-    .map((w) => ({ pass: Boolean(w.toleranceGate.ok) }));
-  const nightlyLegacyItems = (published?.works ?? []).map((w) => ({ pass: Boolean(w.ok) }));
 
   const rebuild = {};
   if (exactItems.length > 0) {
     rebuild.exact = { passed: exactItems.filter((x) => x.pass).length, total: exactItems.length };
-  }
-  if (toleranceItems.length > 0) {
-    rebuild.tolerance = { passed: toleranceItems.filter((x) => x.pass).length, total: toleranceItems.length };
-  }
-  if (nightlyLegacyItems.length > 0) {
-    rebuild.nightlyLegacy = { passed: nightlyLegacyItems.filter((x) => x.pass).length, total: nightlyLegacyItems.length };
   }
 
   return {
@@ -599,7 +568,7 @@ const statusBadge = (status) => ({
   'not-run': '未执行 (not-run)',
 }[status] ?? String(status));
 
-/** 渲染每日夜间重建 Markdown 摘要报告（全量本机路径脱敏 + 阻断告警置顶 + 串行阶段清单 + 预算轮跑策略 + 作品明细 + 看板可控栏字段）。 */
+/** 渲染每日夜间重建 Markdown 摘要报告（全量本机路径脱敏 + 阻断告警置顶 + 串行阶段清单 + 预算状态 + 看板可控栏字段）。 */
 export function renderNightlyMarkdownReport(report) {
   const governance = resolveReportGovernance(report);
   const lines = [];
@@ -625,7 +594,7 @@ export function renderNightlyMarkdownReport(report) {
   lines.push(`| 总结论 | ${overallLabel} |`);
   lines.push(`| 运行模式 | \`${report.mode ?? 'legacy-probe'}\` |`);
   lines.push(`| 报告日期 / 时间戳 | ${report.date ?? '—'} / ${report.createdAt ?? '—'} |`);
-  lines.push(`| 运行后端口径 | ${report.published?.backendProfile ?? report.labStatus?.backendProfile ?? 'mac-metal'} |`);
+  lines.push(`| 运行后端口径 | ${report.labStatus?.backendProfile ?? 'mac-metal'} |`);
   lines.push(`| 总墙钟耗时 | ${fmtSec(report.wallMs ?? 0)}（${report.wallMs ?? 0} ms） |`);
   if (report.budget) {
     lines.push(`| 预算上限与占比 | ${report.budget.maxWallSec}s（${(report.budget.maxWallSec / 3600).toFixed(1)}h），实测占比 ${fmtPct(report.budget.actualUtilizationRatio)}，预算内：${report.budget.withinBudget ? '是' : '否'} |`);
@@ -659,30 +628,9 @@ export function renderNightlyMarkdownReport(report) {
       lines.push(`| 上次实测耗时 | ${b.previousActualWallSec} 秒（来源：${b.previousReportSource ?? '历史记录'}） |`);
     }
     lines.push(`| 实测耗时 / 占比 | ${b.actualWallSec} 秒 / ${fmtPct(b.actualUtilizationRatio)} |`);
-    const isProbeOnly = report.boardControllability?.nightlyRebuild?.coverage?.mode === 'probe-only' || !report.published;
+    const isProbeOnly = report.boardControllability?.nightlyRebuild?.coverage?.mode === 'probe-only';
     lines.push(`| 本晚覆盖集 | ${b.selectedWorks?.length ? b.selectedWorks.map((w) => `\`${w}\``).join('、') : (isProbeOnly ? '未跑已发布作品（仅探针）' : '无')} |`);
     lines.push(`| 次日待跑集 | ${b.nextDayWorks?.length ? b.nextDayWorks.map((w) => `\`${w}\``).join('、') : (isProbeOnly ? '未跑已发布作品（仅探针）' : '无（本晚已全量覆盖）')} |`);
-    lines.push('');
-  }
-
-  if (report.published?.works?.length) {
-    lines.push('## 已发布作品重建与跨后端容差明细');
-    lines.push('');
-    lines.push('| 作品 | 模式 | 后端口径 | 关键帧逐字节匹配 | 同机 2 遍 | 标定跨后端容差门 | 最低 PSNR / SSIM / >5 级占比 | 耗时 | 结论 |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
-    for (const w of report.published.works) {
-      const tol = w.toleranceGate;
-      const tolText = !tol?.applicable
-        ? '不适用（同后端逐字节）'
-        : tol.ok
-          ? `通过（${tol.mode}）`
-          : `红灯（${redactLocalPaths(tol.reasons?.join('；') || '超容差')}）`;
-      const metricsText = tol?.summary
-        ? `${tol.summary.minPsnr ?? '∞'} dB / ${tol.summary.minSsim ?? '—'} / ${tol.summary.maxFracAbove5 != null ? fmtPct(tol.summary.maxFracAbove5) : '—'}`
-        : '—';
-      const exact2xText = w.sameMachine2xOk === null ? '单遍基线核对' : w.sameMachine2xOk ? '一致' : '漂移';
-      lines.push(`| \`${w.workId}\` | ${w.mode} | ${w.backendProfile} | ${w.matchedKeyframes}/${w.keyframeCount} | ${exact2xText} | ${tolText.replace(/\|/g, '\\|')} | ${metricsText} | ${fmtSec(w.wallMs)} | ${w.ok ? '通过' : '红灯'} |`);
-    }
     lines.push('');
   }
 
@@ -690,7 +638,7 @@ export function renderNightlyMarkdownReport(report) {
   lines.push('');
   lines.push(`- 探针样片 \`${report.filmId ?? 'skeleton-calib'}\`：逐位一致帧 ${report.identicalFrames ?? 0}/${report.totalFrames ?? 0}，锁校验 \`${report.lockCheck ?? '—'}\`，失配交付件 ${report.mismatchedDeliverables?.length ?? 0}。`);
   if (report.controllabilityRow) {
-    lines.push(`- 可控栏行（\`controllability-row/0.1\`）：\`overallPass=${report.controllabilityRow.overallPass}\`，\`legacyNightlyPass=${String(report.controllabilityRow.legacyNightlyPass)}\`。`);
+    lines.push(`- 可控栏行（\`controllability-row/0.1\`）：\`overallPass=${report.controllabilityRow.overallPass}\`。`);
   }
   if (report.boardControllability?.nightlyRebuild) {
     const nr = report.boardControllability.nightlyRebuild;

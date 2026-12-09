@@ -11,6 +11,7 @@
 // 场景参考通路（04 §4.1）：场景参考镜头颜色那一遍的场景画进一张挂着深度纹理的 RGBA16F 目标，各子帧从它读回半浮点再平均；
 // 成片（过完后期链）落回这张目标、读回半浮点，由宿主送出浏览器落成 EXR；要了编号层时再渲一张 2 倍超采样的。
 import { renderingOf } from '../../kernel/eval/input.mjs';
+import { normalizeFrameSub } from '../../kernel/eval/time.mjs';
 import { caps, VERSION } from './caps.mjs';
 import { planFrame, planQuery, planRender, SourceError } from './plan.mjs';
 
@@ -362,10 +363,9 @@ export function createThreeSource({ THREE, host }) {
         // 场景参考镜头出了像素时另交的：rgba16f 是成片的半浮点位型，objectId2x 是 2 倍超采样的编号层
         let color = null, tris = null, extra = null;
 
-        // 负的子帧相位落在上一帧：写成上一帧和 1 加相位（时间键契约 5.5）
         const applyAt = (sub) => timed('stateMs', () => {
-          if (sub < 0) host.apply(loaded, f - 1, 1 + sub);
-          else host.apply(loaded, f, sub);
+          const moment = normalizeFrameSub(f, sub);
+          host.apply(loaded, moment.frame, moment.sub);
           if (camera.isPerspectiveCamera) {
             const wantAspect = plan.size[0] / plan.size[1];
             if (camera.aspect !== wantAspect) {

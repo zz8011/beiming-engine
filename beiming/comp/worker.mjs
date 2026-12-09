@@ -41,9 +41,15 @@ function safeChildPath(baseDir, seg, label, { mustNotExist = true } = {}) {
 }
 
 function linkZeroCopy(src, dst) {
-  try { linkSync(src, dst); return; } catch {}
-  try { symlinkSync(src, dst, process.platform === 'win32' ? 'file' : undefined); return; } catch {}
-  copyFileSync(src, dst);
+  try { linkSync(src, dst); }
+  catch {
+    try { symlinkSync(src, dst, process.platform === 'win32' ? 'file' : undefined); }
+    catch { copyFileSync(src, dst); }
+  }
+}
+
+function bestEffort(action) {
+  try { return action(); } catch { return undefined; }
 }
 
 /** 零拷贝解析单个 ArtifactRef：始终校验 uri 格式与 UNC 禁令、单段安全 name、存在性、字节数与可选 sha256。 */
@@ -133,7 +139,7 @@ function resolveSequence(seq, { casRoot, verifySha256, ensureStageDir, ns, shotI
   return out;
 }
 
-function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDir, execEnc, timeoutMs, ensureStageDir }) {
+function runPreviewEncode({ film, lock, frames, view, tracks, outDir, execEnc, timeoutMs, ensureStageDir }) {
   if (typeof outDir !== 'string' || !outDir.trim() || outDir.includes('\0')) throw bad('outDir 必须是不含空字节的非空路径');
   const destination = resolve(outDir);
   const st = lstatSync(destination, { throwIfNoEntry: false });
@@ -142,7 +148,7 @@ function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDi
     if (readdirSync(destination).length) throw bad('输出目录必须为空');
   }
   const audioMode = film.audio ? (film.audio.mode ?? 'script') : 'none';
-  if (audioMode !== 'none' || tracks.length > 0 || audioScript !== undefined) {
+  if (audioMode !== 'none' || tracks.length > 0) {
     throw new CompError('contract.unsupported-option', 'preview 独立快速预览编码暂不支持音轨/混音，请使用完整交付模式或将 audio 置为 none');
   }
   const lockObj = typeof lock === 'string' ? JSON.parse(readFileSync(lock, 'utf8')) : lock;
@@ -164,8 +170,10 @@ function runPreviewEncode({ film, lock, frames, view, tracks, audioScript, outDi
     if (locked !== lutSha) throw new CompError('contract.delivery-mismatch', `查找表 ${film.style.view.scene} 的哈希 ${lutSha} 和锁文件里的 ${locked} 不同`);
   }
   const shots = film.shots.map((s) => ({ ...frames[s.id], id: s.id, in: s.in, out: s.out, colorRef: s.colorRef }));
+  const workDir = safeChildPath(ensureStageDir(), 'stitch-lut', 'sRGB LUT 生成目录');
+  mkdirSync(workDir);
   const graph = stitchGraph({
-    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain },
+    shots, size: film.output.size, fps: film.output.fps, view: { ...view, chain }, workDir,
     finish: film.style?.finish, transitions: film.transitions ?? [], shotSeeds: lockObj.seeds,
   });
   const stageOut = safeChildPath(ensureStageDir(), 'preview-out', 'preview 暂存目录');
@@ -246,11 +254,10 @@ export function executeCompJob(job, { localityGroup, verifySha256 = true, stageD
     }));
     const events = inputs.events ?? eventsTable(inputs.film);
     const result = execEnc.mode === 'preview'
-      ? runPreviewEncode({ film: inputs.film, lock, frames, view, tracks, audioScript: inputs.audioScript, outDir: output.outDir, execEnc, timeoutMs: job.timeoutMs, ensureStageDir })
+      ? runPreviewEncode({ film: inputs.film, lock, frames, view, tracks, outDir: output.outDir, execEnc, timeoutMs: job.timeoutMs, ensureStageDir })
       : deliver({
         film: inputs.film, events, lock, frames, view, outDir: output.outDir, tier: execEnc.compTier, tracks,
         ...(inputs.bed !== undefined ? { bed: inputs.bed } : {}),
-        ...(inputs.audioScript !== undefined ? { audioScript: inputs.audioScript } : {}),
         ...(job.timeoutMs !== undefined ? { timeoutMs: job.timeoutMs } : {}),
       });
     return { ...result, workerPid: process.pid, profile, effectiveEncoder: execEnc.effectiveEncoder, locality };
@@ -269,14 +276,14 @@ function isGroupAlive(pid) {
 function killWorkerTree(pid, force = false) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') {
-    try { spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); } catch {}
+    bestEffort(() => spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, timeout: 3000 }));
     return;
   }
   const sig = force ? 'SIGKILL' : 'SIGTERM';
-  try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
+  try { process.kill(-pid, sig); } catch { bestEffort(() => process.kill(pid, sig)); }
 }
 
-async function reapWorkerTree(pid, graceMs = 250) {
+export async function reapWorkerTree(pid, graceMs = 250) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') { killWorkerTree(pid, true); return; }
   killWorkerTree(pid, false);
@@ -291,7 +298,7 @@ async function reapWorkerTree(pid, graceMs = 250) {
   while (monoMs() < hardUntil && isGroupAlive(pid)) await sleepAsync(20);
 }
 
-function reapWorkerTreeSync(pid, graceMs = 200) {
+export function reapWorkerTreeSync(pid, graceMs = 200) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') { killWorkerTree(pid, true); return; }
   killWorkerTree(pid, false);
@@ -308,11 +315,9 @@ function reapWorkerTreeSync(pid, graceMs = 200) {
 
 function mapProcessFailure(status, stderrText, outPath) {
   if (existsSync(outPath)) {
-    try {
-      const payload = JSON.parse(readFileSync(outPath, 'utf8'));
-      if (payload?.ok === true) return { ok: true, result: payload.result };
-      if (payload?.error) return { ok: false, error: deserializeError(payload.error) };
-    } catch {}
+    const payload = bestEffort(() => JSON.parse(readFileSync(outPath, 'utf8')));
+    if (payload?.ok === true) return { ok: true, result: payload.result };
+    if (payload?.error) return { ok: false, error: deserializeError(payload.error) };
   }
   const code = status === 2 ? 'usage.bad-argument' : status === 3 ? 'env.ffmpeg-missing'
     : status === 4 ? 'contract.bad-value' : status === 124 ? 'timeout.ffmpeg' : 'failure.comp-worker';
@@ -344,7 +349,7 @@ export function runCompWorkerJob(job, { localityGroup, signal, timeoutMs, onSpaw
       settled = true;
       if (timeoutHandle) clearTimeout(timeoutHandle);
       if (signal) signal.removeEventListener('abort', onAbort);
-      if (pid) try { onExit?.(pid); } catch {}
+      if (pid) bestEffort(() => onExit?.(pid));
       rmSync(work, { recursive: true, force: true });
       if (err) rejectPromise(err); else resolvePromise(value);
     };
@@ -365,7 +370,7 @@ export function runCompWorkerJob(job, { localityGroup, signal, timeoutMs, onSpaw
         return mapped.ok ? finish(null, mapped.result) : finish(mapped.error);
       });
     });
-    if (pid) try { onSpawn?.(pid); } catch {}
+    if (pid) bestEffort(() => onSpawn?.(pid));
     if (signal?.aborted && !aborted) onAbort();
   });
 }
@@ -421,7 +426,7 @@ async function runServe(localityGroup, maxLineBytes = MAX_SERVE_LINE_BYTES) {
   });
   const reply = (obj) => {
     if (stdoutBroken || process.stdout.destroyed) return;
-    try { process.stdout.write(`${JSON.stringify(obj)}\n`); } catch {}
+    bestEffort(() => process.stdout.write(`${JSON.stringify(obj)}\n`));
   };
   const handleLine = (buf) => {
     const line = buf.toString('utf8').trim();
@@ -487,7 +492,10 @@ async function runCli() {
     else process.stdout.write(text);
   } catch (err) {
     const payload = { ok: false, error: serializeError(err) };
-    if (opts.out) { try { mkdirSync(dirname(resolve(opts.out)), { recursive: true }); writeFileSync(opts.out, `${JSON.stringify(payload, null, 2)}\n`); } catch {} }
+    if (opts.out) bestEffort(() => {
+      mkdirSync(dirname(resolve(opts.out)), { recursive: true });
+      writeFileSync(opts.out, `${JSON.stringify(payload, null, 2)}\n`);
+    });
     process.stderr.write(`${payload.error.code}: ${payload.error.message}\n`);
     process.exit(errorExitCode(payload.error.code));
   }

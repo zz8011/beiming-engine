@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codepointsOf, missingChars, unicodeRange, parseFontsManifest, GlyphError } from '../../engine/style/fonts.js';
 import { validateLock, loadLock, cacheStatus, cacheDir, findFontPython } from '../../tools/fonts/lock.mjs';
-import { plan, readFilm } from '../../tools/fonts/subset.mjs';
+import { plan, readFilm, checkExisting } from '../../tools/fonts/subset.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SUBSET = path.join(ROOT, 'tools/fonts/subset.mjs');
@@ -143,6 +143,7 @@ test('subset.mjs --check：清单缺字、文件被改都判过期（退出码 4
     fs.mkdirSync(path.join(d, 'fonts'));
     const woff = Buffer.from('不是真的字体，只用来算哈希');
     fs.writeFileSync(path.join(d, 'fonts', 'bm-title-400.woff2'), woff);
+    fs.writeFileSync(path.join(d, 'fonts', path.basename(src.licenseFile)), 'OFL 许可全文（测试用）\n');
     const manifest = chars => ({ schemaVersion: 1, fonts: [{ family: 'BM Title', file: 'bm-title-400.woff2', weight: '400', chars, sha256: crypto.createHash('sha256').update(woff).digest('hex'), source: { id: src.id, sha256: src.sha256 } }] });
     fs.writeFileSync(path.join(d, 'fonts', 'fonts.json'), JSON.stringify(manifest('晨渡')));
     assert.equal(run([d, '--check']).status, 0, '覆盖全部文字时 --check 通过');
@@ -156,10 +157,150 @@ test('subset.mjs --check：清单缺字、文件被改都判过期（退出码 4
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
+test('subset.mjs --check：缺许可全文与清单路径越界（../ 穿越、绝对路径、软链逃逸）都判过期，且不读取目录外的文件', () => {
+  const lock = loadLock(), src = lock.fonts.find(f => f.id === 'ma-shan-zheng');
+  const lic = path.basename(src.licenseFile);
+  const woff = Buffer.from('不是真的字体，只用来算哈希');
+  const sha = crypto.createHash('sha256').update(woff).digest('hex');
+  const mk = () => {
+    const d = tmpFilm({ ...FILM, fonts: [FILM.fonts[0]], texts: [FILM.texts[0]] });
+    fs.mkdirSync(path.join(d, 'fonts'));
+    fs.writeFileSync(path.join(d, 'fonts', 'bm-title-400.woff2'), woff);
+    fs.writeFileSync(path.join(d, 'fonts', lic), 'OFL 许可全文（测试用）\n');
+    const manifest = file => ({ schemaVersion: 1, fonts: [{ family: 'BM Title', file, weight: '400', chars: '晨渡', sha256: sha, source: { id: src.id, sha256: src.sha256 } }] });
+    fs.writeFileSync(path.join(d, 'fonts', 'fonts.json'), JSON.stringify(manifest('bm-title-400.woff2')));
+    return { d, manifest };
+  };
+  const stale = d => JSON.parse(run([d, '--check', '--json']).stdout).error.message;
+
+  // 基线：许可与文件都在位时通过
+  const base = mk();
+  try { assert.equal(run([base.d, '--check']).status, 0, '许可全文在位时 --check 通过'); }
+  finally { fs.rmSync(base.d, { recursive: true, force: true }); }
+
+  // (a) 缺 OFL 许可全文
+  const noLic = mk();
+  try {
+    fs.rmSync(path.join(noLic.d, 'fonts', lic));
+    const r = run([noLic.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(JSON.parse(r.stdout).error.message, new RegExp(`缺许可全文 ${lic}`));
+  } finally { fs.rmSync(noLic.d, { recursive: true, force: true }); }
+
+  // (b) `../` 穿越：清单指向作品目录外，判过期且不去读那个文件
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-fonts-outside-'));
+  const esc = mk();
+  try {
+    const target = path.join(outside, 'escaped.woff2');
+    fs.writeFileSync(target, woff);
+    fs.writeFileSync(path.join(esc.d, 'fonts', 'fonts.json'), JSON.stringify(esc.manifest(`../${path.basename(outside)}/escaped.woff2`)));
+    const r = run([esc.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(JSON.parse(r.stdout).error.message, /越出字体目录/);
+    assert.doesNotMatch(JSON.parse(r.stdout).error.message, /sha256 不一致/, '越界文件不得被读取核对');
+  } finally { fs.rmSync(esc.d, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+
+  // (c) 绝对路径指向目录外同样越界
+  const abs = mk();
+  const absOut = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-fonts-absout-'));
+  try {
+    const target = path.join(absOut, 'escaped.woff2');
+    fs.writeFileSync(target, woff);
+    fs.writeFileSync(path.join(abs.d, 'fonts', 'fonts.json'), JSON.stringify(abs.manifest(target)));
+    const r = run([abs.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(JSON.parse(r.stdout).error.message, /越出字体目录/);
+  } finally { fs.rmSync(abs.d, { recursive: true, force: true }); fs.rmSync(absOut, { recursive: true, force: true }); }
+
+  // (d) 软链逃逸：目录内的名字，真实目标在目录外
+  const link = mk();
+  const linkOut = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-fonts-linkout-'));
+  try {
+    fs.writeFileSync(path.join(linkOut, 'real.woff2'), woff);
+    fs.rmSync(path.join(link.d, 'fonts', 'bm-title-400.woff2'));
+    fs.symlinkSync(path.join(linkOut, 'real.woff2'), path.join(link.d, 'fonts', 'bm-title-400.woff2'));
+    const r = run([link.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(JSON.parse(r.stdout).error.message, /越出字体目录/);
+  } finally { fs.rmSync(link.d, { recursive: true, force: true }); fs.rmSync(linkOut, { recursive: true, force: true }); }
+
+  // (e) 清单里与本次无关的条目越界同样要报（不因字族不在 film.json 里就放过）
+  const extra = mk();
+  try {
+    const M = JSON.parse(fs.readFileSync(path.join(extra.d, 'fonts', 'fonts.json'), 'utf8'));
+    M.fonts.push({ family: '别的字族', file: '../../etc/passwd', weight: '400', chars: '', sha256: 'x', source: { id: src.id, sha256: src.sha256 } });
+    fs.writeFileSync(path.join(extra.d, 'fonts', 'fonts.json'), JSON.stringify(M));
+    const r = run([extra.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(stale(extra.d), /别的字族.*越出字体目录/);
+  } finally { fs.rmSync(extra.d, { recursive: true, force: true }); }
+});
+
+test('subset.mjs --check：许可全文必须是字体目录内的普通文件（软链逃逸、同名目录都判过期），清单里非字符串的 file 判过期而不是抛 TypeError', () => {
+  const lock = loadLock(), src = lock.fonts.find(f => f.id === 'ma-shan-zheng');
+  const lic = path.basename(src.licenseFile);
+  const woff = Buffer.from('不是真的字体，只用来算哈希');
+  const sha = crypto.createHash('sha256').update(woff).digest('hex');
+  const mk = () => {
+    const d = tmpFilm({ ...FILM, fonts: [FILM.fonts[0]], texts: [FILM.texts[0]] });
+    fs.mkdirSync(path.join(d, 'fonts'));
+    fs.writeFileSync(path.join(d, 'fonts', 'bm-title-400.woff2'), woff);
+    fs.writeFileSync(path.join(d, 'fonts', lic), 'OFL 许可全文（测试用）\n');
+    const manifest = file => ({ schemaVersion: 1, fonts: [{ family: 'BM Title', file, weight: '400', chars: '晨渡', sha256: sha, source: { id: src.id, sha256: src.sha256 } }] });
+    fs.writeFileSync(path.join(d, 'fonts', 'fonts.json'), JSON.stringify(manifest('bm-title-400.woff2')));
+    return { d, manifest };
+  };
+  const staleOf = d => checkExisting(path.join(d, 'fonts'), plan(lock, readFilm(d).fam));
+
+  // 基线：许可与文件都在位时通过
+  const base = mk();
+  try {
+    assert.equal(run([base.d, '--check']).status, 0, '许可全文在位时 --check 通过');
+    assert.deepEqual(staleOf(base.d), []);
+  } finally { fs.rmSync(base.d, { recursive: true, force: true }); }
+
+  // (a) OFL-*.txt 是指向目录外的软链：existsSync 为真也不算数，必须判过期
+  const link = mk();
+  const linkOut = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-fonts-liclink-'));
+  try {
+    fs.writeFileSync(path.join(linkOut, 'real-license.txt'), 'OFL 许可全文（目录外）\n');
+    fs.rmSync(path.join(link.d, 'fonts', lic));
+    fs.symlinkSync(path.join(linkOut, 'real-license.txt'), path.join(link.d, 'fonts', lic));
+    assert.equal(fs.existsSync(path.join(link.d, 'fonts', lic)), true, '前置条件：软链目标存在，旧的 existsSync 校验会放过它');
+    assert.ok(staleOf(link.d).some(s => s.includes(`缺许可全文 ${lic}`)), 'checkExisting() 须判许可全文过期');
+    const r = run([link.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(JSON.parse(r.stdout).error.message, new RegExp(`缺许可全文 ${lic}`));
+  } finally { fs.rmSync(link.d, { recursive: true, force: true }); fs.rmSync(linkOut, { recursive: true, force: true }); }
+
+  // (b) OFL-*.txt 是同名目录：存在但不是普通文件，同样判过期
+  const asDir = mk();
+  try {
+    fs.rmSync(path.join(asDir.d, 'fonts', lic));
+    fs.mkdirSync(path.join(asDir.d, 'fonts', lic));
+    assert.ok(staleOf(asDir.d).some(s => s.includes(`缺许可全文 ${lic}`)), 'checkExisting() 须判许可全文过期');
+    const r = run([asDir.d, '--check', '--json']);
+    assert.equal(r.status, 4);
+    assert.match(JSON.parse(r.stdout).error.message, new RegExp(`缺许可全文 ${lic}`));
+  } finally { fs.rmSync(asDir.d, { recursive: true, force: true }); }
+
+  // (c) 清单里 file 是非字符串真值（123）：判过期并退出 4，绝不因 path.resolve 抛未捕获的 TypeError 退 1
+  const nonString = mk();
+  try {
+    fs.writeFileSync(path.join(nonString.d, 'fonts', 'fonts.json'), JSON.stringify(nonString.manifest(123)));
+    const stale = staleOf(nonString.d);
+    assert.ok(stale.some(s => s.includes('file 不是非空字符串')), `checkExisting() 须判过期，实际：${JSON.stringify(stale)}`);
+    const r = run([nonString.d, '--check', '--json']);
+    assert.equal(r.status, 4, `非字符串 file 必须退出 4（实际 ${r.status}，stderr：${r.stderr}）`);
+    assert.equal(JSON.parse(r.stdout).error.code, 'contract.subset-stale');
+    assert.doesNotMatch(r.stderr ?? '', /TypeError/, '不得抛未捕获的 TypeError');
+  } finally { fs.rmSync(nonString.d, { recursive: true, force: true }); }
+});
+
 test('真正子集化：缺字立即失败；成功时子集覆盖全部文字、两次结果逐字节相同（需要 fontTools 与字体缓存）', async t => {
   const lock = loadLock(), dir = cacheDir(lock);
   const ready = cacheStatus(lock, dir, ['ma-shan-zheng', 'noto-sans-sc']).every(s => s.state === 'ok');
-  let py = null;
+  let py;
   try { py = await findFontPython(); } catch { py = null; }
   if (!ready || !py) return t.skip(`跳过：${!ready ? `字体缓存 ${dir} 不全（先跑 node tools/fonts/fetch.mjs，或设 BEIMING_FONT_CACHE）` : ''}${!py ? '没有装了 fontTools 与 brotli 的 Python（npm run setup，或设 BEIMING_PYTHON）' : ''}`);
   const env = {};

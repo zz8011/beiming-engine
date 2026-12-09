@@ -29,8 +29,8 @@
 //                                          不用 mix-blend-mode：canary.2 的页面层里「径向渐变 + mix-blend-mode」整块不出图（实测），
 //                                          纯色块加 blend 才生效；所以晕用浅暖色低透明度普通叠加
 
-import { staticFile } from 'raea';
-import { ImagePlane } from 'raea/3d';
+import { staticFile } from 'beiming-raea';
+import { ImagePlane } from 'beiming-raea/3d';
 import { sinHash } from './math.ts';
 import { rgb } from './palette.ts';
 

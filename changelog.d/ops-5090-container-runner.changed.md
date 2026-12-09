@@ -1,2 +1,0 @@
-- 新增 RTX 5090 自托管运行器容器化配置（`tools/rtx/runner-container/`），基于摘要锁定 Ubuntu 24.04 CUDA 镜像、NVIDIA Vulkan/EGL 透传、SHA-256 锁定 Node 24 与完整性校验的 Playwright Chromium Headless Shell，以非特权最小权限（`--cap-drop=ALL`、`--security-opt=no-new-privileges:true`）运行，经关闭回显的受控 PTY 注册并强制启用 `--disableupdate`（凭据以 `umask 077` 原子落盘至仓库外状态目录），在镜像构建与容器启动时统一核查不含可执行 Blender 文件。
-- 在 `.github/workflows/conformance-5090.yml` 新增无 Blender 隔离核查步骤（`id: check-no-blender`）并补充 `tests/ci/workflows.test.mjs` 顺序及正负向边界校验，对作品画面无影响。

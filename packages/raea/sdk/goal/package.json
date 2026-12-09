@@ -1,0 +1,17 @@
+{
+  "name": "@beiming-raea/goal",
+  "license": "FSL-1.1-ALv2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "beiming-raea's goals (docs/goal.feature): the brief's `goal`, one or several in order (a workflow), each a cut(), shot(), kit(), scene() or rules() preset with its rules; beiming-raea's rule packs as beiming-raea/check checks; `beiming-raea goal check` at four moments (edit, render, publish, done); `beiming-raea goal tasks`, the brief's plan read and written back; and the registration rule (every beiming-raea file reached from brief.ts). Runs on beiming-raea's own engine with Node's core, and under node on a box.",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./run": "./src/run.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun test test"
+  }
+}

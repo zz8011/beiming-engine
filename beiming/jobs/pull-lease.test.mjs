@@ -79,6 +79,26 @@ test('pull-lease/0.1 端到端全链路：enqueue → claim → heartbeat → co
   await srv.close();
 });
 
+test('拉取客户端和 HTTP 处理器仅转发业务字段和三个围栏字段', async t => {
+  const received = [];
+  const capture = (...args) => { received.push(args.at(-1)); return {}; };
+  const queue = { ...createLocalPullQueue(null), heartbeat: capture, complete: capture, fail: capture };
+  const srv = await createPullLeaseServer({ queue });
+  t.after(() => srv.close());
+  const client = createPullLeaseClient({ baseUrl: srv.url });
+  const fence = { epoch: 2, leaseEpoch: 2, fencingToken: 2 };
+  await client.complete('lease', {}, { ...fence, extra: () => {} });
+  assert.deepEqual(received.pop(), fence);
+  for (const action of ['heartbeat', 'complete', 'fail']) {
+    const res = await fetch(`${srv.url}/pull-lease/v0.1/leases/lease/${action}`, {
+      method: 'POST', body: JSON.stringify({ ...fence, progress: 1, extendMs: 30, partialArtifacts: [], retryable: true, extra: 'discard' }),
+    });
+    assert.equal(res.status, 200);
+    const expected = { heartbeat: { progress: 1, extendMs: 30, partialArtifacts: [] }, complete: {}, fail: { retryable: true } };
+    assert.deepEqual(received.pop(), { ...expected[action], ...fence });
+  }
+});
+
 test('pull-lease/0.1 故障恢复集成：节点 A 失联租约过期，迟到提交被 409 拒收，节点 B 继承 partialArtifacts 续渲完成', async (t) => {
   let now = 200_000;
   const queue = createLocalPullQueue(null, { clock: () => now, defaultLeaseMs: 5_000, maxAttempts: 3 });
@@ -514,4 +534,366 @@ test('pull-lease/0.1 客户端：响应协议不符拒收与请求超时中止',
     () => client.getJob('j-slow'),
     (err) => err.name === 'TimeoutError' || err.name === 'AbortError',
   );
+});
+
+test('pull-lease/0.1 maxRetries > 0：非瞬时错误、不可重试方法、4xx HTML 与本地 NaN 校验均原样抛出不重试不伪造 attempts', async (t) => {
+  const token = `tok-${randomUUID()}`;
+  const queue = createLocalPullQueue();
+  const handler = createPullLeaseHandler({ queue, authToken: token });
+  let hits = 0;
+  let routeMode = 'normal';
+  const server = http.createServer((req, res) => {
+    hits += 1;
+    if (routeMode === 'html-403') {
+      res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<html><body>403 Forbidden</body></html>');
+      return;
+    }
+    if (routeMode === 'html-400') {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+    if (routeMode === 'html-401') {
+      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<html>Unauthorized</html>');
+      return;
+    }
+    if (routeMode === 'html-404') {
+      res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<html>Not Found</html>');
+      return;
+    }
+    if (routeMode === 'redirect-302') {
+      res.writeHead(302, { location: '/elsewhere' });
+      res.end();
+      return;
+    }
+    if (routeMode === '502-always') {
+      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Bad Gateway');
+      return;
+    }
+    if (routeMode === '502-then-409') {
+      if (hits === 1) {
+        res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Bad Gateway');
+        return;
+      }
+      res.writeHead(409, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(`${JSON.stringify({ format: PULL_LEASE_FORMAT, ok: false, exitCode: 5, error: { code: 'busy.rev-conflict', message: '版本冲突' } })}\n`);
+      return;
+    }
+    handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // 重试参数输入守卫
+  for (const badOpts of [{ maxRetries: -1 }, { maxRetries: 1.5 }, { retryDelayMs: -1 }, { retryMaxDelayMs: -1 }]) {
+    assert.throws(() => createPullLeaseClient({ baseUrl, ...badOpts }), rejectedUsage);
+  }
+
+  // 1) 403 错令牌：仅命中 1 次，原样抛 auth.policy-denied，不包装为 timeout.budget
+  const badAuth = createPullLeaseClient({ baseUrl, authToken: `wrong-${randomUUID()}`, workerId: 'w1', maxRetries: 3, retryDelayMs: 5 });
+  hits = 0;
+  await assert.rejects(
+    () => badAuth.getJob('j-any'),
+    (err) => err instanceof PullLeaseError && err.status === 403 && err.code === 'auth.policy-denied' && err.exitCode === 4 && err.attempts === undefined,
+  );
+  assert.equal(hits, 1, '403 错令牌不得重试');
+
+  const client = createPullLeaseClient({ baseUrl, authToken: token, workerId: 'w1', maxRetries: 3, retryDelayMs: 5 });
+
+  // 2) 404 不存在作业：仅命中 1 次，原样抛 usage.bad-argument
+  hits = 0;
+  await assert.rejects(
+    () => client.getJob('j-missing'),
+    (err) => err instanceof PullLeaseError && err.status === 404 && err.code === 'usage.bad-argument' && err.attempts === undefined,
+  );
+  assert.equal(hits, 1, '404 不得重试');
+
+  // 3) 409 幂等键冲突：先入队一次，再冲突入队仅命中 1 次，原样抛 busy.rev-conflict
+  await client.enqueue(SAMPLE_ENVELOPE);
+  hits = 0;
+  await assert.rejects(
+    () => client.enqueue({ ...SAMPLE_ENVELOPE, maxWallMs: 999_999 }),
+    (err) => err instanceof PullLeaseError && err.status === 409 && err.code === 'busy.rev-conflict' && err.attempts === undefined,
+  );
+  assert.equal(hits, 1, '409 冲突不得重试');
+
+  // 4) 400 / 401 / 403 / 404 非 JSON HTML / 纯文本错误页：一律非瞬时，仅命中 1 次即原样抛出
+  for (const [mode, expectedStatus] of [['html-400', 400], ['html-401', 401], ['html-403', 403], ['html-404', 404]]) {
+    routeMode = mode;
+    hits = 0;
+    await assert.rejects(
+      () => client.getJob('j-html'),
+      (err) => err instanceof PullLeaseError && err.status === expectedStatus && err.code === 'usage.bad-argument' && /非 JSON 响应/.test(err.message) && err.attempts === undefined,
+    );
+    assert.equal(hits, 1, `${mode} 非 JSON 错误页不得重试`);
+  }
+
+  // 5) 非网络 TypeError（HTTP 302 触发 redirect: 'error'）：不得当作网络瞬时故障重试
+  routeMode = 'redirect-302';
+  hits = 0;
+  await assert.rejects(
+    () => client.getJob('j-redir'),
+    (err) => err instanceof TypeError && !(err instanceof PullLeaseError),
+  );
+  assert.equal(hits, 1, '非网络 TypeError 不得重试');
+
+  // 6) claim 与无 idempotencyKey 的 enqueue 不可重试：即使 502 也只打 1 次并原样抛出
+  routeMode = '502-always';
+  hits = 0;
+  await assert.rejects(
+    () => client.claim({ pools: ['render-gpu'], lanes: ['pathtrace'], caps: ['bvh', 'exr'], localityGroup: 'local' }),
+    (err) => err instanceof PullLeaseError && err.status === 502 && err.attempts === undefined,
+  );
+  assert.equal(hits, 1, 'claim 不可重试');
+
+  const noKeyEnvelope = { ...SAMPLE_ENVELOPE };
+  delete noKeyEnvelope.idempotencyKey;
+  hits = 0;
+  await assert.rejects(
+    () => client.enqueue(noKeyEnvelope),
+    (err) => err instanceof PullLeaseError && err.status === 502 && err.attempts === undefined,
+  );
+  assert.equal(hits, 1, '无 idempotencyKey 的 enqueue 不可重试');
+
+  // 7) 首次瞬时 502 后第 2 次收到非瞬时 409：原样抛 409，绝不篡改为 timeout.budget 或伪造 attempts
+  routeMode = '502-then-409';
+  hits = 0;
+  await assert.rejects(
+    () => client.getJob('j-mid-409'),
+    (err) => err instanceof PullLeaseError && err.status === 409 && err.code === 'busy.rev-conflict' && err.attempts === undefined,
+  );
+  assert.equal(hits, 2, '第 1 次 502 重试后遇 409 必须立即停止');
+
+  // 8) canonicalJson NaN 本地报错：hits = 0，原样抛 JobInterfaceError，不篡改为 PullLeaseError
+  routeMode = 'normal';
+  hits = 0;
+  await assert.rejects(
+    () => client.enqueue({ ...SAMPLE_ENVELOPE, payload: { bad: Number.NaN } }),
+    rejectedUsage,
+  );
+  await assert.rejects(
+    () => client.heartbeat('lease-1', { progress: { done: Number.NaN } }),
+    rejectedUsage,
+  );
+  assert.equal(hits, 0, '本地纯 JSON 校验失败不得发起任何网络请求');
+});
+
+test('pull-lease/0.1 maxRetries > 0：complete / fail 首包已提交但响应截断时绝不自动重放触发假 CONFLICT_LEASE_STALE', async (t) => {
+  const queue = createLocalPullQueue();
+  const handler = createPullLeaseHandler({ queue });
+  let truncateNext = false;
+  let truncatedHits = 0;
+
+  const server = http.createServer((req, res) => {
+    if (truncateNext && /\/leases\/[^/]+\/(?:complete|fail)$/.test(req.url ?? '')) {
+      truncatedHits += 1;
+      const stub = {
+        status: 0, headers: {}, body: '', writableEnded: false, destroyed: false, headersSent: false,
+        once() { return stub; },
+        writeHead(status, headers) { stub.status = status; stub.headers = { ...headers }; stub.headersSent = true; },
+        end(payload) { stub.body = payload ?? ''; stub.writableEnded = true; },
+      };
+      handler(req, stub).then(() => {
+        const payload = stub.body ?? '';
+        res.writeHead(stub.status || 200, { ...stub.headers, 'content-length': String(Buffer.byteLength(payload) + 64), connection: 'close' });
+        res.write(payload.slice(0, Math.max(0, payload.length - 4)));
+        req.socket.destroy();
+      }).catch(() => req.socket.destroy());
+      return;
+    }
+    handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+
+  const client = createPullLeaseClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, workerId: 'w-trunc', maxRetries: 3, retryDelayMs: 5 });
+
+  // 场景 A：complete 已在服务端落盘清空 lease，随后响应截断 → 客户端仅打 1 次并抛传输错，调用方经 getJob 对账确认 succeeded
+  const jobA = await client.enqueue({ ...SAMPLE_ENVELOPE, idempotencyKey: 'trunc-complete' });
+  const leaseA = await client.claim({ pools: ['render-gpu'], lanes: ['pathtrace'], caps: ['bvh', 'exr'], localityGroup: 'local' });
+  truncateNext = true;
+  truncatedHits = 0;
+  await assert.rejects(
+    () => client.complete(leaseA.leaseId, { ok: true }, { epoch: leaseA.epoch }),
+    (err) => err.code !== 'CONFLICT_LEASE_STALE' && err.code !== 'timeout.budget' && !(err instanceof PullLeaseError),
+  );
+  assert.equal(truncatedHits, 1, 'complete 截断后绝不得自动重放');
+  truncateNext = false;
+  const reconciledA = await client.getJob(jobA.jobId);
+  assert.equal(reconciledA.state, 'succeeded');
+  assert.deepEqual(reconciledA.outcome, { ok: true });
+
+  // 场景 B：fail 已在服务端落盘清空 lease，随后响应截断 → 客户端仅打 1 次并抛传输错，调用方经 getJob 对账确认 failed
+  const jobB = await client.enqueue({ ...SAMPLE_ENVELOPE, idempotencyKey: 'trunc-fail' });
+  const leaseB = await client.claim({ pools: ['render-gpu'], lanes: ['pathtrace'], caps: ['bvh', 'exr'], localityGroup: 'local' });
+  truncateNext = true;
+  truncatedHits = 0;
+  await assert.rejects(
+    () => client.fail(leaseB.leaseId, 'fatal boom', { retryable: false, epoch: leaseB.epoch }),
+    (err) => err.code !== 'CONFLICT_LEASE_STALE' && err.code !== 'timeout.budget' && !(err instanceof PullLeaseError),
+  );
+  assert.equal(truncatedHits, 1, 'fail 截断后绝不得自动重放');
+  truncateNext = false;
+  const reconciledB = await client.getJob(jobB.jobId);
+  assert.equal(reconciledB.state, 'failed');
+  assert.equal(reconciledB.lastError.message, 'fatal boom');
+});
+
+test('pull-lease/0.1 TimeoutError 与 maxRetries=0 默认兼容：幂等超时耗尽报真实 attempts，非幂等 1 次原样抛出', async (t) => {
+  const timers = new Set();
+  let hits = 0;
+  let succeedAfter = Number.POSITIVE_INFINITY;
+  const slowServer = http.createServer((req, res) => {
+    hits += 1;
+    if (hits > succeedAfter) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(`${JSON.stringify({ format: PULL_LEASE_FORMAT, ok: true, data: { jobId: 'j-recovered', state: 'queued' } })}\n`);
+      return;
+    }
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!res.writableEnded) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(`${JSON.stringify({ format: PULL_LEASE_FORMAT, ok: true, data: null })}\n`);
+      }
+    }, 5_000);
+    timer.unref();
+    timers.add(timer);
+    req.once('close', () => {
+      clearTimeout(timer);
+      timers.delete(timer);
+    });
+  });
+  await new Promise((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer);
+    return new Promise((resolve) => { slowServer.closeAllConnections?.(); slowServer.close(resolve); });
+  });
+  const baseUrl = `http://127.0.0.1:${slowServer.address().port}`;
+
+  // 1) 幂等请求 TimeoutError 耗尽：真实 attempts = maxRetries + 1，报 timeout.budget (504 / exitCode 124)
+  const retryClient = createPullLeaseClient({ baseUrl, workerId: 'w1', timeoutMs: 40, maxRetries: 2, retryDelayMs: 5 });
+  hits = 0;
+  await assert.rejects(
+    () => retryClient.getJob('j-slow'),
+    (err) => err instanceof PullLeaseError
+      && err.code === 'timeout.budget'
+      && err.status === 504
+      && err.exitCode === 124
+      && err.attempts === 3
+      && err.cause?.name === 'TimeoutError',
+  );
+  assert.equal(hits, 3, '幂等超时耗尽应精确尝试 3 次');
+
+  // 2) 非幂等请求（claim）遇 TimeoutError：仅 1 次即原样抛 TimeoutError，不包装为 timeout.budget
+  hits = 0;
+  await assert.rejects(
+    () => retryClient.claim({ pools: ['render-gpu'], lanes: ['pathtrace'], caps: [], localityGroup: 'local' }),
+    (err) => err.name === 'TimeoutError' && !(err instanceof PullLeaseError),
+  );
+  assert.equal(hits, 1, '非幂等 claim 超时不得重试');
+
+  // 3) 幂等请求前 1 次超时、第 2 次恢复：自动重试收敛成功
+  succeedAfter = 1;
+  hits = 0;
+  const recovered = await retryClient.getJob('j-recovered');
+  assert.equal(recovered.jobId, 'j-recovered');
+  assert.equal(hits, 2);
+
+  // 4) 默认 maxRetries = 0 兼容：幂等超时只打 1 次，原样抛 TimeoutError（无 timeout.budget 包装）
+  succeedAfter = Number.POSITIVE_INFINITY;
+  const defaultClient = createPullLeaseClient({ baseUrl, timeoutMs: 40 });
+  hits = 0;
+  await assert.rejects(
+    () => defaultClient.getJob('j-default-zero'),
+    (err) => err.name === 'TimeoutError' && !(err instanceof PullLeaseError) && err.attempts === undefined,
+  );
+  assert.equal(hits, 1, 'maxRetries=0 默认不重试');
+});
+
+test('pull-lease/0.1 429 Retry-After 秒数与 HTTP-date 解析及 retryMaxDelayMs 退避上限', async (t) => {
+  let hits = 0;
+  let scripted = () => ({ status: 200, headers: {}, body: JSON.stringify({ format: PULL_LEASE_FORMAT, ok: true, data: { ok: true } }) });
+
+  const server = http.createServer((req, res) => {
+    hits += 1;
+    const reply = scripted(hits);
+    res.writeHead(reply.status, { 'content-type': 'application/json; charset=utf-8', ...reply.headers });
+    res.end(reply.body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const err429 = JSON.stringify({ format: PULL_LEASE_FORMAT, ok: false, error: { code: 'busy.rev-conflict', message: 'rate limited' } });
+
+  // 1) maxRetries=0 验证 Retry-After 解析值（秒数、HTTP-date 未来/过去、非法值）及 retryMaxDelayMs 封顶
+  const inspectClient = createPullLeaseClient({ baseUrl, maxRetries: 0, retryMaxDelayMs: 60 });
+
+  scripted = () => ({ status: 429, headers: { 'retry-after': '0' }, body: err429 });
+  await assert.rejects(() => inspectClient.getJob('j-ra-0'), (err) => err instanceof PullLeaseError && err.status === 429 && err.retryAfterMs === 0);
+
+  scripted = () => ({ status: 429, headers: { 'retry-after': '12' }, body: err429 });
+  await assert.rejects(() => inspectClient.getJob('j-ra-sec'), (err) => err instanceof PullLeaseError && err.status === 429 && err.retryAfterMs === 60);
+
+  const futureHttpDate = new Date(Date.now() + 60_000).toUTCString();
+  scripted = () => ({ status: 429, headers: { 'retry-after': futureHttpDate }, body: err429 });
+  await assert.rejects(() => inspectClient.getJob('j-ra-future'), (err) => err instanceof PullLeaseError && err.status === 429 && err.retryAfterMs === 60);
+
+  const pastHttpDate = new Date(Date.now() - 60_000).toUTCString();
+  scripted = () => ({ status: 429, headers: { 'retry-after': pastHttpDate }, body: err429 });
+  await assert.rejects(() => inspectClient.getJob('j-ra-past'), (err) => err instanceof PullLeaseError && err.status === 429 && err.retryAfterMs === 0);
+
+  for (const invalid of ['-5', '1.5', 'not-a-date']) {
+    scripted = () => ({ status: 429, headers: { 'retry-after': invalid }, body: err429 });
+    await assert.rejects(
+      () => inspectClient.getJob('j-ra-bad'),
+      (err) => err instanceof PullLeaseError && err.status === 429 && err.retryAfterMs === undefined,
+      `非法 Retry-After ${JSON.stringify(invalid)} 应忽略并回退到指数退避`,
+    );
+  }
+
+  // 2) maxRetries > 0：极大 Retry-After 秒数与未来 HTTP-date 必须受 retryMaxDelayMs 封顶，过去日期与 0 秒不等待
+  const recordedDelays = [];
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...rest) => {
+    if (new Error().stack?.includes('pull-lease.mjs')) recordedDelays.push(ms);
+    return realSetTimeout(fn, ms, ...rest);
+  });
+
+  const retryClient = createPullLeaseClient({ baseUrl, maxRetries: 2, retryDelayMs: 500, retryMaxDelayMs: 30, timeoutMs: 2_000 });
+
+  for (const [label, retryAfter, expectedDelays] of [
+    ['秒数 120s', '120', [30, 30]],
+    ['未来 HTTP-date', futureHttpDate, [30, 30]],
+    ['过去 HTTP-date', pastHttpDate, []],
+    ['0 秒', '0', []],
+  ]) {
+    hits = 0;
+    recordedDelays.length = 0;
+    scripted = (attempt) => (attempt <= 2
+      ? { status: 429, headers: { 'retry-after': retryAfter }, body: err429 }
+      : { status: 200, headers: {}, body: JSON.stringify({ format: PULL_LEASE_FORMAT, ok: true, data: { label } }) });
+    const data = await retryClient.getJob('j-ra-cap');
+    assert.equal(data.label, label);
+    assert.equal(hits, 3, `${label} 应在第 3 次收敛`);
+    assert.deepEqual(recordedDelays, expectedDelays, `${label} 的实际退避等待序列必须匹配 retryMaxDelayMs 上限`);
+  }
+
+  // 3) 502 指数退避（20 -> 40 -> 50）验证倍增与 retryMaxDelayMs 封顶
+  const backoffClient = createPullLeaseClient({ baseUrl, maxRetries: 3, retryDelayMs: 20, retryMaxDelayMs: 50, timeoutMs: 2_000 });
+  hits = 0;
+  recordedDelays.length = 0;
+  scripted = (attempt) => (attempt <= 3
+    ? { status: 502, headers: { 'content-type': 'text/plain' }, body: 'Bad Gateway' }
+    : { status: 200, headers: {}, body: JSON.stringify({ format: PULL_LEASE_FORMAT, ok: true, data: { capped: true } }) });
+  const capped = await backoffClient.getJob('j-backoff-cap');
+  assert.deepEqual(capped, { capped: true });
+  assert.equal(hits, 4);
+  assert.deepEqual(recordedDelays, [20, 40, 50], '指数退避必须严格按 min(20 * 2^attempt, 50) 封顶');
 });

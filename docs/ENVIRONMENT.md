@@ -27,11 +27,11 @@ npm run env:doctor -- --route a
 | 无头浏览器 | chromium-headless-shell r1243（153.0.8010.12） | playwright-core 1.63.0 自带的版本表；setup 用仓库里的 playwright-core 安装 | `browser.headless-shell`、`browser.launch`、`gpu.renderer` |
 | FFmpeg 与 ffprobe | 7 以上；必须有 libx264、aac 编码器，loudnorm、ebur128、apad、aresample、scale、format、fps、noise 滤镜，mp4 封装，concat 与 image2pipe 读入 | 系统安装（各平台命令见下文） | `ffmpeg.version`、`ffmpeg.components`、`ffprobe.version` |
 | Python | 3.12 | `.python-version`；`requirements.in` → `requirements.lock`（macOS arm64、Windows x64、Linux x64，带哈希，只用二进制轮子） | `python.interpreter`、`python.packages` |
-| 原生运行时（B 路线） | 0.1.4 | `RAEA_BIN` 指向的安装包里的 `share/raea/VERSION`；可执行文件的 sha256 与 `tools/env/spec.json` 的 `raea.knownBinaries` 按平台登记的已验证构建比对（不同则告警） | `raea.runtime`（`--route b`） |
+| 原生运行时（B 路线） | `0.1.0-checkout`（仓内 `packages/raea/` 源码构建，需 Cargo 与 Bun） | `node engine/native/runtime.mjs build` 构建到仓外缓存并用 `RAEA_BIN` 指向 `bin/beiming-raea`；`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希，核对 `.beiming-runtime.json`、`share/beiming_raea/VERSION` 与可执行文件及动态库 sha256 | `raea.runtime`（`--route b`） |
 | 路径追踪运行时（D 路线） | 0.1.1-beiming.1 | `BEIMING_PT_BIN` 或默认缓存 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`；可执行文件的 sha256 与 `engine/pathtrace/runtime.lock.json` 按平台锁定值核对 | `pathtrace.runtime`（`--route d`） |
 | Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](decisions/2026-11-30-blender-version-lock.md)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警）；Linux x64 可用 `node tools/env/fetch-blender.mjs --dir <目录>` 取官方包并核对包与主程序两个 sha256（CI 的 `blender` 任务就这样装） | `blender.runtime` |
 
-锁文件里的 Python 包：numpy 2.5.4、scipy 1.18.1、numba 0.68.1（llvmlite 0.50.0）、soundfile 0.14.0、soxr 1.1.0、pillow 13.0.0、fonttools 4.68.0、brotli 1.2.1（A 路线字体子集化），以及它们的依赖。完整清单与哈希见 [`requirements.lock`](../requirements.lock)。三个目标平台解析出同一组版本，且都有 Python 3.12 的二进制轮子（`node tools/env/lock.mjs --check` 核对）。在锁定环境里重建《北冥》混音，`out/mix.wav` 的 sha256 是 `aebcb955d73e…`，与 numpy 2.5.3 / numba 0.67.0 的旧环境逐字节相同（2026-11-10，macOS arm64）；各平台的混音金标准由声音链路维护。
+锁文件里的 Python 包：numpy 2.5.4、scipy 1.18.1、soundfile 0.14.0、soxr 1.1.0、pillow 13.0.0、fonttools 4.68.0、brotli 1.2.1（A 路线字体子集化），以及它们的依赖。完整清单与哈希见 [`requirements.lock`](../requirements.lock)。三个目标平台解析出同一组版本，且都有 Python 3.12 的二进制轮子（`node tools/env/lock.mjs --check` 核对）。在锁定环境里重建《北冥》混音，`out/mix.wav` 的 sha256 是 `aebcb955d73e…`，与 numpy 2.5.3 的旧环境逐字节相同（2026-11-10，macOS arm64）；各平台的混音金标准由声音链路维护。
 
 QA 还会用到 blackdetect、freezedetect、signalstats、select、gblur、ssim、psnr 滤镜和 framemd5 封装；缺了只告警。Playwright 安装浏览器时会顺带下载一个精简版 ffmpeg，它没有 libx264，不能用来出片，doctor 会指出来。
 
@@ -120,7 +120,7 @@ npm run env:doctor -- --route a
 
 | 选项 | 作用 |
 |---|---|
-| `--route a\|b\|c\|d` | 只看某条路线需要的项；可以重复或用逗号分隔。不写时检查通用项，B 路线与 D 路线的外部运行时只作提示 |
+| `--route a\|b\|c\|d` | 只看某条路线需要的项；可以重复或用逗号分隔。不写时检查通用项，B 路线与 D 路线的专用运行时只作提示 |
 | `--gpu required` | 要求硬件 GPU：软件渲染，或者有 NVIDIA 显卡却落到核显，都判失败 |
 | `--quick` | 不启动浏览器、不导入 Python 模块、不跑案例库校验，约 1 秒 |
 | `--out <文件>` | 另把报告写到文件 |
@@ -156,6 +156,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `WORKERS_4K` | 渲染（engine/render） | `build.sh --4k` 时并行的浏览器数 | 8 |
 | `BEIMING_USAGE_RECEIPT` | 渲染（engine/render） | 远端派发代理或编排器传给渲染命令的独立固定大小用量回执文件路径（原子写入最终显卡秒、`costGap` 与已核验批次小计，不受 stdout 截断或工作树清理影响；由工具设置，不要手动设） | 不设 |
 | `BEIMING_OUTPUTS_MANIFEST` | 渲染（engine/render） | 远端派发代理传给仓库命令行的独立完整产物清单文件路径（原子写入信封 `outputs` 列表，防止海量静帧撑爆 stdout 尾部缓冲导致产物无法核验；由工具设置，不要手动设） | 不设 |
+| `BEIMING_VITE_DIR` | 离线打包（tools/standalone） | 显式指定另目录安装的 `vite` 与 `vite-plugin-singlefile` 解析根；不设时使用仓库正常模块解析，缺包则走纯 Node 内联器 | 不设 |
 | `BEIMING_PIPELINE_SERIAL` | 出片编排（tools/film） | 设为 `1` / `true` / `yes` 时关闭出片管线内 `(mix -> cuecheck)` 与 `video`/`pathtrace` 的并发支路，强制按步骤顺序串行执行（排障与回归比对用） | 不设（默认允许相邻分支并发） |
 | `BEIMING_OFFSCREEN_DAEMON` | 离屏出片（engine/offscreen） | 控制 `offscreen render/stills/probe/profile` 是否连本机常驻守护进程（`1`/`auto` 连不上退回冷启动，`on`/`required` 必须连上，或写 socket 路径）；CLI `--daemon` 优先 | 不设（默认 `off`，一次性进程） |
 | `BEIMING_OFFSCREEN_SOCKET` | 离屏出片（engine/offscreen） | 覆写离屏守护进程默认的本机 Unix Domain Socket / Windows Named Pipe 路径；类 Unix 上父目录须为本人所有、非符号链接、权限 0700，否则守护进程拒绝监听 | `$XDG_RUNTIME_DIR/beiming-offscreen.sock`（无则 `<临时目录>/beiming-offscreen-<uid>/daemon.sock`；Windows 为带仓库与用户名哈希的命名管道，只有系统默认访问控制） |
@@ -174,9 +175,9 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `PYTHONPATH` | Python | py.mjs 与 B 路线 prepare 把仓库根加到最前面，脚本里可以直接 `import engine.audio` | 由工具设置 |
 | `PYTHONUTF8` | Python | py.mjs 固定设为 1 | 由工具设置 |
 | `PYTHONIOENCODING` | Python | py.mjs 固定设为 utf-8，覆盖外部的 gbk 等设置 | 由工具设置 |
-| `NUMBA_CACHE_DIR` | Python（numba） | numba 编译缓存目录；仓库目录只读时改到可写处 | `engine/audio/__pycache__` |
 | `BEIMING_SAMPLES` | 声音 | CC0 采样库目录；只有重渲配乐（`sh audio/build.sh --score`）需要 | 不设，用 `audio/score_cache.npz` |
 | `BEIMING_CJK_FONT` | 声音 | 声音自检图（`engine/audio/scope.py`）用的中文字体文件；找不到系统中文字体时设它 | 按 macOS、Windows（`%WINDIR%\Fonts`）、Linux 的常见位置查找 |
+| `BEIMING_MIX_READY_FILE` | 声音 | 测试就绪信号：`audio/mix.py` 顶层导入与信号处理器就位后向该路径落一个就绪文件（`tests/audio/test_audio_beiming.py` 的中断测试用），不要手动设 | 不设（正常构建不受影响） |
 | `BEIMING_AUDIO_OUT` | 声音 | 统一出片传给作品声音脚本的输出 wav 路径（`out/<运行号>/audio/mix.wav`），不要手动设 | 由统一出片设置；单独跑 `sound.py` / `mix.py` 时写 `films/<名>/out/mix.wav` |
 | `BEIMING_AUDIO_STEMS` | 声音 | 统一出片传给作品声音脚本的分轨输出目录（`out/<运行号>/audio/stems`），不要手动设 | 由统一出片设置；单独跑声音脚本时写 `<mix.wav 所在目录>/stems` |
 | `BEIMING_AUDIO_LOCK` | 声音 | 统一出片在作品目录存在 `audio.lock.json` 时传给声音脚本的锁定文件路径，不要手动设 | 由统一出片设置（作品目录无 `audio.lock.json` 时不设） |
@@ -206,8 +207,11 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_SFX_OFFLINE` | 声音 | 设为 `1` 时强制统一声源路由层离线运行，跳过 `tier2_freesound` 等在线拉取源并平滑回退 | 不设（默认仅在显式提供在线源时触发） |
 | `BEIMING_FONT_CACHE` | 字体（tools/fonts） | 原始 OFL 字体的缓存目录（`fetch` 下载、`subset` 子集化都读它）；多个检出可以共用一份 | 仓库根的 `.cache/fonts`（已被 git 忽略） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
-| `RAEA_BIN` | B 路线 | 原生运行时可执行文件的完整路径；安装包要保留 `bin/` 与 `share/` | 不设（B 路线必需） |
-| `BNE_ALLOW_VERSION` | B 路线 | 临时放行未验证的运行时版本（先重跑验收）；光追外部后端 rt 与外置网格整备工具 cond 也认它 | 不设 |
+| `RAEA_BIN` | B 路线 | 仓内 `packages/raea/`（`beiming-raea`）经 `node engine/native/runtime.mjs build` 构建到仓外缓存的可执行文件完整路径；安装目录含 `bin/`、`share/beiming_raea/VERSION` 与 `.beiming-runtime.json` | 不设（B 路线必需） |
+| `BEIMING_RAEA_AUDIO_MUTE` | B 路线 | 原生运行时静音开关；`native.mjs` 默认传 `1` 使渲染与测试保持静音，设 `0` 取消静音 | `1`（由 `native.mjs` 补全） |
+| `BEIMING_RAEA_GOAL_RENDER` | B 路线 | 原生渲染结束后的目标检查开关；`native.mjs` 渲染无声中间视频 `native.mp4` 时设为 `0`，成片检查由 `beiming-raea floor` 单独执行 | `0`（由 `native.mjs` 设置） |
+| `CARGO_TARGET_DIR` | B 路线（Cargo） | `node engine/native/runtime.mjs build` 的 Cargo 编译缓存目录（`--target-dir` 优先）；默认落仓库外缓存 | `<缓存>/beiming/raea/target` |
+| `BNE_ALLOW_VERSION` | B 路线 | 临时放行光追外部后端 rt 与外置网格整备工具 cond 的未验证版本（B 路线原生运行时已改用源码树锁，不读取此变量） | 不设 |
 | `BNE_RT_BIN` | B 路线 | 光追外部后端 rt（实验）的渲染器可执行文件的完整路径；渲染器不随仓库分发，版本与哈希按 `engine/native/rt.lock.json` 核对 | 不设（只有用 `npm run b:rt` 时需要） |
 | `BNE_COND_BIN` | B 路线 | 外置网格整备工具 cond（实验）的可执行文件的完整路径；工具不随仓库分发，版本按 `engine/native/cond-cli.lock.json` 核对 | 不设（只有用 `npm run b:cond`、在 `film.json` 的外部模型上写 `condition`，或 `npm run eval:stress -- --cond-pipe` 时需要） |
 | `VORK_CACHE_DIR` | B 路线 | 光追外部渲染器自己的着色器缓存目录（变量名是上游渲染器定的）；`npm run b:rt -- render` 没设时替它设成本机缓存下的 ASCII 路径 | 不设 |
@@ -353,9 +357,9 @@ npm run setup
 
 ## 第一次为什么慢
 
-- **Python**：新环境第一次 `import numpy, scipy, numba, soundfile, soxr` 要加载一批原生库，macOS 上实测 37–75 秒（墙钟；CPU 时间只有 1.5 秒左右，时间花在系统第一次检查这些新的原生库上）；第二次 0.5–2 秒。不是 numba 在编译：numba 编译只占约 0.2 秒。setup 装完会预先导入一次，把这笔时间提前付掉；远程工作站按锁文件哈希共享环境，每个锁文件只付一次。
+- **Python**：新环境第一次 `import numpy, scipy, soundfile, soxr` 要加载一批原生库，macOS 上实测 37–75 秒（墙钟；CPU 时间只有 1.5 秒左右，时间花在系统第一次检查这些新的原生库上）；第二次 0.5–2 秒。setup 装完会预先导入一次，把这笔时间提前付掉；远程工作站按锁文件哈希共享环境，每个锁文件只付一次。
 - **浏览器**：每次出片都要启动无头浏览器，冷启动 0.3–2 秒。4K 整片里这部分占比很小；短片和单帧预览里占比明显。
-- **声音**：`engine/audio/dsp.py` 的 numba 函数带缓存（`@njit(cache=True)`），缓存写在 `engine/audio/__pycache__`；目录不可写时设 `NUMBA_CACHE_DIR`。
+- **声音**：`engine/audio/dsp.py` 与 `stream.py` 已改为纯 Python / numpy / scipy 实现，无 JIT 编译与缓存，首次加载即与缓存后同速；目录只读不再影响音频合成。
 
 ## 存储分层与大文件
 

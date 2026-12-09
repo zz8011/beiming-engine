@@ -104,15 +104,6 @@
       "added": "2026-11-10"
     },
     {
-      "rule": "comp.provenance",
-      "path": "site/js/main.js",
-      "match": "urban-sketch/demo/world.js",
-      "kind": "false-positive",
-      "reason": "记号形状巧合：本文件是「键: $('#选择器')」的元素表，上游是「键: hex('#颜色')」的色板表，归一化后都成了「I: I(S)」序列；内容毫不相干（P01 判定）",
-      "owner": "site-session",
-      "added": "2026-11-10"
-    },
-    {
       "rule": "comp.aigc",
       "path": "site/index.html",
       "match": "手绘底板",
@@ -223,15 +214,6 @@
       "added": "2026-11-10"
     },
     {
-      "rule": "comp.provenance",
-      "path": "tools/qa/lib/sheet.mjs",
-      "match": "sy-style-100/lib/pixel.js",
-      "kind": "false-positive",
-      "reason": "联系表标签用的 5×7 点阵字是公开的 HD44780 液晶字库字形，写成「#」与空格的字符串；上游是「0/1」位串，且字形不同（如 3），记号归一化后都成了「键: [7 个字符串]」才连成一串（P00 集成时判定）",
-      "owner": "P07",
-      "added": "2026-11-10"
-    },
-    {
       "rule": "comp.fsl-boundary",
       "path": "beiming/sources/core/path/**",
       "match": "Rust / WESL",
@@ -283,6 +265,321 @@
       "kind": "false-positive",
       "reason": "盒式模糊的滑动窗口累加（从半径之前起步，进窗的加、出窗的减）是公开的通用写法，任何实现都是这个形状；只有六行、占本文件 3%，上游那行还带除以窗口宽度，本文件的铺贴、取样与混合都不同（集成时人工判定）",
       "owner": "paint",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.secrets",
+      "path": "packages/raea/engine/cli/conformance/bug.test.ts",
+      "match": "API 密钥",
+      "kind": "false-positive",
+      "reason": "beiming-raea bug 命令的脱敏单元测试构造的假密钥样例，用来验证上报前 scrub() 会将其替换成 <secret>，不是任何真实凭据",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.private-network",
+      "path": "packages/raea/sdk/godot/src/types/godot*.gen.d.ts",
+      "match": "192.168.x.x",
+      "kind": "false-positive",
+      "reason": "Godot 自动生成类型定义注释中的网络接口示例地址，属于公开 API 文档样例，不指向任何真实主机",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.private-network",
+      "path": "packages/raea/sdk/ui/parity/cases/p17-platform/url.tsx",
+      "match": "192.168.x.x",
+      "kind": "false-positive",
+      "reason": "URL 解析一致性测试中构造的局域网地址样例，用于验证端口与路径解析，不指向任何真实主机",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.private-network",
+      "path": "packages/raea/vendor/firewheel-graph/src/ftz.rs",
+      "match": "10.2.x.x",
+      "kind": "false-positive",
+      "reason": "Intel 手册第 10 章 Flush-To-Zero 四段式小节编号被 IPv4 正则误认，不是网络地址",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.personal-email",
+      "path": "packages/raea/vendor/*/Cargo.toml*",
+      "match": "个人邮箱",
+      "kind": "false-positive",
+      "reason": "packages/raea/vendor 下第三方 vendored Rust crate 原样保留的 Cargo.toml authors 署名元数据，不是本仓库成员邮箱",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.personal-email",
+      "path": "packages/raea/vendor/muxide/*.md",
+      "match": "个人邮箱",
+      "kind": "false-positive",
+      "reason": "vendored crate muxide 原样保留的上游维护者联系说明文档（CODE_OF_CONDUCT / CONTRIBUTING / SECURITY / SPONSORS），不是本仓库成员邮箱",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.provenance",
+      "path": "packages/raea/sdk/r3f/src/input/seed.ts",
+      "match": "engraving/demo/engine/burin.js",
+      "kind": "false-positive",
+      "reason": "11 行标准公有领域 mulberry32 伪随机数生成器与 FNV-1a 种子哈希实现，任何实现都是此形状，与 cases/vendor 无关",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.provenance",
+      "path": "packages/raea/sdk/raea/library/components/numbers/raster-paint/index.tsx",
+      "match": "sy-style-100/lib/pixel.js",
+      "kind": "false-positive",
+      "reason": "同 tools/qa/lib/sheet.mjs：5×7 点阵字形表（字符到 7 行字符串数组的映射）经记号归一化后形状巧合，内容为该组件自带的点阵定义，与 cases/vendor 无关（全仓扫描因 maxHitsPerHash 饱和未显露，但 origin/main..HEAD --staged 推送范围扫描会命中）",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/README.md",
+      "match": ".claude",
+      "kind": "false-positive",
+      "reason": "运行时 README 说明 agent 技能默认安装目录（Claude Code 约定位置），不是本机隐私路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/docs/**",
+      "match": "家目录下的个人目录",
+      "kind": "false-positive",
+      "reason": "运行时手册与特性规格中描述默认工作区与技能安装约定位置，不是本机真实路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/docs/cloud.feature",
+      "match": "home/sprite/",
+      "kind": "false-positive",
+      "reason": "云容器工作目录规格说明（Fly / Sprite 容器镜像内固定路径），不是个人本机路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/apps/tools/src/agent_skills.rs",
+      "match": ".claude",
+      "kind": "false-positive",
+      "reason": "技能安装器模块注释列出各代理工具约定技能目录，不是本机隐私路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/apps/workspace/src/workspace.rs",
+      "match": "Documents",
+      "kind": "false-positive",
+      "reason": "工作区默认目录提示文案与注释（未配置 beiming_raea.root 时的约定路径），不是本机隐私路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/apps/workspace/src/workspace.rs",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "注释说明 Windows 默认工作区路径展示格式（占位用户名 you），不是真实本机路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/engine/cli/src/cli.rs",
+      "match": "Documents",
+      "kind": "false-positive",
+      "reason": "CLI 帮助文本说明默认工作区目录位置，不是本机真实路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/bench/denoise/cases.json",
+      "match": "Documents",
+      "kind": "false-positive",
+      "reason": "降噪基准测试配置里的默认工作区示例路径，不是个人本机路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/bench/rerender/bench.ps1",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "PowerShell 基准脚本头部用法注释中的占位参数路径样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/sdk/react/bench/corpus/list.txt",
+      "match": "Downloads",
+      "kind": "false-positive",
+      "reason": "基准语料库说明注释里提到常见本地媒体来源目录，不是个人真实路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/apps/layers/src/tests.rs",
+      "match": "本机路径",
+      "kind": "false-positive",
+      "reason": "XML pathurl 跨平台编码单元测试中构造的 Windows 盘符与非 ASCII 用户名样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/apps/layers/src/xml.rs",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "XML pathurl 注释中说明 Windows 盘符转 file URL 的格式示例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/engine/bundle/src/edit.rs",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "Windows 8.3 短路径与 UNC 前缀剥离函数的注释与单元测试样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/engine/cli/conformance/app.test.ts",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "CLI Windows 路径解析与应用查找一致性测试构造的虚拟路径样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/engine/native/src/node.js",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "模块注释说明 Windows 盘符路径解析边界，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/engine/native/tests/node.rs",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "path.join 与 resolve 跨平台集成测试构造的 Windows 盘符样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/io/home/src/lib.rs",
+      "match": "本机路径",
+      "kind": "false-positive",
+      "reason": "跨平台路径与 URL 互转单元测试构造的占位路径（用户名 a / Ada 等），不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/runtime/cssurls/src/lib.rs",
+      "match": "本机路径",
+      "kind": "false-positive",
+      "reason": "CSS url() 路径转义单元测试构造的 Windows 临时目录样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/systems/page-net/src/lib.rs",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "页面网络路径映射注释与 Windows 盘符 URL 单元测试样例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/sdk/cloud/**",
+      "match": "Linux 用户目录",
+      "kind": "false-positive",
+      "reason": "云端 Fly / Sprite 容器镜像内固定服务账号目录（sprite / raea / beiming-raea），不是个人本机路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/sdk/godot/src/types/godot*.gen.d.ts",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "Godot 自动生成类型定义文档注释里的跨平台路径示例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/tools/memprobe/*.sh",
+      "match": "Documents",
+      "kind": "false-positive",
+      "reason": "运行时自带内存探针脚本中的默认示例工作区目录，不是个人本机隐私路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/tools/garments/wear.sh",
+      "match": "Documents",
+      "kind": "false-positive",
+      "reason": "服装基准脚本中环境变量未设置时的默认工作区回退路径示例，不是个人本机路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/tools/public-guard.sh",
+      "match": "tmp/claude-",
+      "kind": "false-positive",
+      "reason": "运行时自带公开仓守卫脚本里的检测正则表达式字面量本身，不是本机路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/tools/release-check.sh",
+      "match": "Windows 本机路径",
+      "kind": "false-positive",
+      "reason": "发布检查脚本注释里说明含重音字符 Windows 目录的示例，不是真实机器路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/tools/release.sh",
+      "match": ".claude",
+      "kind": "false-positive",
+      "reason": "发布打包脚本注释说明 Claude Code 约定技能目录，不是本机隐私路径",
+      "owner": "raea",
+      "added": "2026-12-07"
+    },
+    {
+      "rule": "comp.local-paths",
+      "path": "packages/raea/tools/skills.sh",
+      "match": "Documents",
+      "kind": "false-positive",
+      "reason": "技能同步脚本注释说明默认工作区目录约定，不是本机隐私路径",
+      "owner": "raea",
       "added": "2026-12-07"
     }
   ]

@@ -1,8 +1,8 @@
 # 纯开源宽松协议原生渲染方案调研与对照
 
-> 读者：负责北冥原生 · BNE 长期演进与技术选型的维护者｜状态：架构调研储备｜许可约束：见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)
+> 读者：负责北冥原生 · BNE 长期演进与技术选型的维护者｜状态：历史调研储备（2026-12-07 起 B 路线已按 [D21](../decisions/2026-12-07-b-route-own-runtime.md) 切为仓内 `packages/raea/` 源码构建）｜目录与构建边界见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)
 
-当前北冥原生 · BNE 基于上游原生运行时 RAEA 构建，受其源可用许可约束（决定 D03：只作内部自制影片与向客户交付成片使用，不对外分发运行时或提供托管渲染服务，详见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)）。本文梳理社区中采用宽松开源许可（MIT / Apache-2.0）的同类程序化视频与原生 GPU 渲染项目，评估其在「完全无源可用边界限制」场景下的可借鉴点与演进路径。
+本文为早期外部运行时阶段留存的社区宽松开源协议（MIT / Apache-2.0）原生渲染技术调研；现行 B 路线已按 [D21](../decisions/2026-12-07-b-route-own-runtime.md) 直接由仓内 `packages/raea/`（`beiming-raea`）源码构建并保留在主仓内，下表保留对社区同类项目的技术机制对照供参考。
 
 ## 1. 候选开源项目概览
 

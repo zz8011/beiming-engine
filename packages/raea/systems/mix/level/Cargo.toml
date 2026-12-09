@@ -1,0 +1,10 @@
+[package]
+name = "beiming-raea-sys-mix-level"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea's mix before its master: dialogue at one level, and the room's tone at a join into dead silence"
+
+[dependencies]
+beiming-raea-io-media = { path = "../../../io/media", default-features = false, features = ["soft-audio"] }

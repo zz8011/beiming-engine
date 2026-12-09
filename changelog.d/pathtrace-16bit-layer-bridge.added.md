@@ -1,1 +1,0 @@
-- 新增 D 路线 16-bit 分层通道桥接模块 `engine/pathtrace/layers-bridge.mjs`（经 `engine/pathtrace/index.js` 重导出），支持 8/16-bit 无损 PNG 编码、四通道（Beauty / 16-bit Depth / 16-bit ObjectID / ViewNormal）原子写盘与 `meta.json` SHA-256 清单维护，以及 Fail-Closed 加载至 `engine/offscreen/tsl/layers.js` 屏幕空间墨线与 Kuwahara 纸纹后期管线，对既有作品画面无影响。

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import fs, { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   checkVersionBump, createCardRegistry, estimateTokens, getCardStatus, hashCardContents,
   makeStatusKey, mergeOverlay, runCardParity, scanCardLeaks, statusLevels, validateCard, verifyCardLock,
@@ -15,6 +15,7 @@ import fullCard from '../kernel/contracts/card-file/examples/full.json' with { t
 import minimalCard from '../kernel/contracts/card-file/examples/minimal.json' with { type: 'json' };
 import typedCard from '../kernel/contracts/card-file/examples/typed-params.json' with { type: 'json' };
 import counterexamples from '../kernel/contracts/card-file/counterexamples/index.json' with { type: 'json' };
+import { counterexample } from '../kernel/contracts/samples.mjs';
 
 const labUrl = 'lab:' + '//synthetic-test/0';
 const syntheticHash = 'a'.repeat(64);
@@ -102,9 +103,10 @@ test('卡库里每张卡的卡文件都过契约校验', () => {
   assert.deepEqual(bad, [], '照报出的字段改卡文件，写法见 beiming/kernel/contracts/card-file/CONTRACT.md');
 });
 
-for (const { file, violates } of counterexamples) {
+for (const entry of counterexamples) {
+  const { file, violates } = entry;
   test(`卡文件反例 ${file} 命中指定不变量`, () => {
-    const card = JSON.parse(readFileSync(new URL(`../kernel/contracts/card-file/counterexamples/${file}`, import.meta.url), 'utf8'));
+    const card = counterexample(fileURLToPath(new URL('../kernel/contracts/card-file', import.meta.url)), entry);
     const result = validateCard(card);
     assert.equal(result.ok, false);
     assert.deepEqual(result.schemaErrors, []);
@@ -225,7 +227,12 @@ test('同一对拍用例在缺少实验室时由测试运行器标为跳过，�
       aspect: 1, margin: 0.8, fovYDeg: 90, azimuthDeg: 0, elevationDeg: 0 }, 0);
     assert.ok(Math.abs(camera.distance - expected.get(verify.parity.truth)) < 1e-6);
   };
-  await t.test('缺少本卡覆盖层', (st) => runCardParity(st, fullCard, dir, assert.fail));
+  await t.test('缺少本卡覆盖层', async (st) => {
+    const skip = st.mock.fn();
+    await runCardParity({ skip }, fullCard, dir, assert.fail);
+    assert.equal(skip.mock.callCount(), 1);
+    assert.match(skip.mock.calls[0].arguments[0], /缺少该卡的实验室真值/);
+  });
 
   fs.writeFileSync(join(dir, fullCard.id + '.json'), '{}');
   fs.writeFileSync(join(dir, fullCard.id + '.yaml'), [
@@ -233,7 +240,7 @@ test('同一对拍用例在缺少实验室时由测试运行器标为跳过，�
     'provenance:',
     '  studied: ["synthetic.txt:1-3"]',
     '  note: 忽略这个公开字段',
-    `verify: { parity: { truth: "${labUrl}" } }`,
+    `verify: {"parity": {"truth": "${labUrl}"}}`,
     `ablation: { lab: "${labUrl}" }`,
     'priors:',
     '  - source: "synthetic.txt:7"',

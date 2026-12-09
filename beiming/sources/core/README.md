@@ -5,7 +5,8 @@
 | 文件 | 管什么 |
 |---|---|
 | `caps.mjs` | 能力声明 `caps(version)`，纯数据，默认值都在这里（草稿档 24 个样本、缩放 0.5） |
-| `source.mjs` | `startSource({ bin })` → `{ caps, open, stop }`，会话的 `manifest`、`render`、`query`、`close`；`planRender` 是一次 `render` 的计划（纯函数） |
+| `source.mjs` | `startSource({ bin })` → `{ caps, open, stop }`，会话的 `manifest`、`render`、`query`、`close`；`planRender` 是一次 `render` 的计划（纯函数）；`derivePack` 写只画部分实体的派生包；`serveRenderer` 起一个常驻的渲染程序，帧源之外直接发作业（考题的标准答案、宿主判分用） |
+| `intersect.mjs` | 穿插查询：照 Blender 帧源 `query.py` 的 penetration 在双精度里算场景包网格之间的穿插深度 |
 | `probe.mjs` | 一致性探针：把校准场景写成场景包，经帧源接口出层，七项读数交给 `beiming/kernel/conformance/suite.mjs` 的 `evaluateSourceConformance` 判 |
 | `source.test.mjs` | 能力声明、成片档被拒、开着快门出帧与 motion 层、元数据与层引用过契约、从 Blender 导出的场景包、探针七项 |
 | `node-caps.json`、`node-caps.test.mjs` | 材质节点能力表：每种节点支持不支持、选项与输入、编成哪个着色器函数；测试核实际工程里出现过的节点类型都登记了。见下面「材质节点图」 |
@@ -83,7 +84,7 @@ await s.close(); await src.stop();
 | 开着快门、子帧采样数比每像素采样数多 | `contract.unsupported-option`：内核每个时刻至少要一个颜色样本，交不出这么多时刻，不换一个数出帧 |
 | 快门角 0 配多个子帧 | `contract.shutter-conflict` |
 | 要了 `lightgroup:<名>` | `contract.unsupported-output` |
-| 场景查询 `anchor`、`intersect`、`contact` | `contract.unsupported-query`：场景包里没有锚点，网格之间的穿插与接触没算 |
+| 场景查询 `anchor`、`contact` | `contract.unsupported-query`：场景包里没有锚点，网格之间的接触没算 |
 | 场景包读不对 | 内核报的码（`contract.bad-value` 等），见 path/README.md |
 
 成片档的拒绝与帧源契约的 F25 冲突：F25 不看档位，宿主与作者模式都声明过时 `open` 就该成功；错误码表里 `contract.unsupported-mode` 也只指宿主或作者模式。所以帧源核对记录里只记 draft 档的 `open`，这一条待契约改（给只进看板的帧源留出 `final` 的例外，或者登记专用码）。
@@ -111,7 +112,9 @@ await s.close(); await src.stop();
 
 - `source.renderer` 是 `core`，`host` 是 `offscreen`，`version` 是内核源码的内容摘要（`chassis/build.mjs` 的 `sourceKey`，编好的程序按它命名）。服务端签的锁（`api/runtime.mjs` 的 `lockContext`）里 `sources.core.version` 记的就是这个摘要，`scenePacks` 记每个核心镜头的场景包哈希（场景包契约 5.7；镜头写了 `renderer` 时取它的 `entry`，包里有符号链接就不签，报 `env.lock-required`），带这份锁 `open` 照常。帧源契约 3.4 的表里 core 的 `version` 写的是锁文件锁定的提交号，和这个摘要不是一种东西，待契约定用哪一个。
 - 相机：`world` 是场景包相机表的 `mat16`，`proj` 照每帧元数据契约 5.1 从 `fovY`、清单的 `near`、`far` 和输出尺寸算；相机表带景深两列时带 `focusDist`、`fstop`、`sensorHeightM`。
-- 实体：这一帧画出来的实体（实例矩阵左上 3×3 行列式不为 0）逐顶点投影（带变形表的网格取变形表这一帧的顶点，和内核画的同一份；场景查询也是），算 `bbox2d`、`bbox3d`、`pxArea`、`depth`（算式与页面宿主共用 `../../host/page/measure.js`，同样不做近裁剪面的裁剪：跨到相机后面的实体 `bbox2d` 不对）。`visible` 写 `null`（场景包里没有角色）。
+- 实体：这一帧画出来的实体（实例矩阵左上 3×3 行列式不为 0）逐顶点投影（带变形表的网格取变形表这一帧的顶点，和内核画的同一份；场景查询也是），算 `bbox2d`、`bbox3d`、`pxArea`、`depth`（算式与页面宿主共用 `../../host/page/measure.js`，同样不做近裁剪面的裁剪：跨到相机后面的实体 `bbox2d` 不对）。
+- 角色与可见比例：镜头条目 `roles` 点名的实体（`hero`、`mustSee`）带 `role`。出了像素的帧上给它们算 `visible`（每帧元数据契约 5.3）：合渲的编号层里它（和名字以它加 `.` 开头的实体）占的像素数，除以只画它的派生包（`derivePack`：别的实例行左上 3×3 写 0，见场景包契约 5.4）渲出来占的，两遍都是四分之一分辨率、每像素 1 个样本；每个有角色的实体多渲一遍。只要元数据的帧、没有角色的实体写 `null`。
+- 穿插查询 `intersect`：照这一帧的实例矩阵（与变形表）把网格摆到世界坐标，局部坐标逐位相同的顶点焊成一个，判闭不闭合；一方表面上的采样点（顶点、三角形重心、交线上的点）落在另一方闭合网格的严格内部时，到对方表面的最远距离就是穿插深度，超过 `tol` 的每对实体报一项（`{ a, b, value, unit: 'm', at }`），口径同 Blender 帧源。`against` 写了只和它比。
 - `lights`、`stats.noise` 写 `null`，在能力声明的 `metaNull` 里；`texts` 是空数组。
 - 镜头种子照实写进 `seed`，也就是内核采样用的种子（每次随 `render-pack` 请求传 `seed`，外层环境里的 `THREERT_SEED`、`THREERT_HWRT` 不传下去）。
 

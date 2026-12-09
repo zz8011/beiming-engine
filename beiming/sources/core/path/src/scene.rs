@@ -1004,11 +1004,11 @@ pub(crate) fn file_key(path: &Path) -> String {
 fn cached_gltf(key: &str, load: impl FnOnce() -> Result<skin::Model>) -> Result<Arc<skin::Model>> {
     static CACHE: std::sync::Mutex<Option<HashMap<String, Arc<skin::Model>>>> = std::sync::Mutex::new(None);
     let key = key.to_string();
-    if let Some(g) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)) {
+    if let Some(g) = crate::lock::lock(&CACHE, "glTF 解析缓存")?.as_ref().and_then(|c| c.get(&key)) {
         return Ok(g.clone());
     }
     let g = Arc::new(load()?);
-    let mut c = CACHE.lock().unwrap();
+    let mut c = crate::lock::lock(&CACHE, "glTF 解析缓存")?;
     let c = c.get_or_insert_with(HashMap::new);
     if c.len() > 2048 {
         c.clear();
@@ -1020,11 +1020,11 @@ fn cached_gltf(key: &str, load: impl FnOnce() -> Result<skin::Model>) -> Result<
 fn cached_image(key: &str, load: impl FnOnce() -> Result<image::RgbaImage>) -> Result<Arc<image::RgbaImage>> {
     static CACHE: std::sync::Mutex<Option<HashMap<String, Arc<image::RgbaImage>>>> = std::sync::Mutex::new(None);
     let key = key.to_string();
-    if let Some(i) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)) {
+    if let Some(i) = crate::lock::lock(&CACHE, "贴图解码缓存")?.as_ref().and_then(|c| c.get(&key)) {
         return Ok(i.clone());
     }
     let img = Arc::new(load()?);
-    let mut c = CACHE.lock().unwrap();
+    let mut c = crate::lock::lock(&CACHE, "贴图解码缓存")?;
     let c = c.get_or_insert_with(HashMap::new);
     // Byte budget, not a count: a street scene references ~100 maps and structural edits rebuild the scene.
     let bytes: usize = c.values().map(|i| i.as_raw().len()).sum();
@@ -1152,10 +1152,13 @@ pub fn gpu_light_shown(l: &Light, m: Mat4, power: f32, shown: bool) -> Option<Gp
 
 /// 平行光记录的 `cy`：照 Cycles 的 scene/light.cpp `SunLight::copy_to_kernel`（:296-321，单精度照原式）。`angle` 是张角全角（弧度）：
 /// 半角 > 0 时做多重重要性采样，eval_fac = 1 / (π·sin²(半角))（`SunLight::area`），否则 1。
-fn sun_cy(angle: f32) -> [u32; 4] {
-    let half_angle = angle / 2.0;
+/// 张角小于 `SUN_ANGLE_MIN` 的按 0（没有面积的平行光，不做多重重要性采样）：单精度下圆锥的概率密度约 1e20 时平衡启发式里的平方
+/// 溢出成 +Inf 再算成 NaN，再小 eval_fac 溢出、one_minus_cosangle 下溢成 0。半角不超过 π/2（张角 π 经度与弧度换算可能多出 1 个末位）。
+pub(crate) const SUN_ANGLE_MIN: f32 = 1e-6;
+pub(crate) fn sun_cy(angle: f32) -> [u32; 4] {
+    let half_angle = if angle < SUN_ANGLE_MIN { 0.0 } else { (angle / 2.0).min(std::f32::consts::FRAC_PI_2) };
     let one_minus_cosangle = 2.0 * (0.5 * half_angle).sin().powi(2);
-    let eval_fac = if angle > 0.0 { 1.0 / (std::f32::consts::PI * (angle * 0.5).sin().powi(2)) } else { 1.0 };
+    let eval_fac = if half_angle > 0.0 { 1.0 / (std::f32::consts::PI * half_angle.sin().powi(2)) } else { 1.0 };
     let mut cy = GpuLight::cy_default(half_angle > 0.0);
     cy[0] = eval_fac.to_bits();
     cy[1] = one_minus_cosangle.to_bits();
@@ -1329,7 +1332,7 @@ pub fn preset_of(w: &World, presets_dir: &Path, overrides: Option<&serde_json::V
 }
 
 pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&serde_json::Value>) -> Result<Scene> {
-    let t0 = web_time::Instant::now();
+    let t0 = std::time::Instant::now();
     let st = &w.settings;
     let preset = preset_of(w, presets_dir, overrides)?;
     let order = w.ordered();
@@ -1671,7 +1674,10 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                 // Posed rigid model: static nodes as triangles, moving nodes as instances (`RigidModel`); a movable one
                 // too (each update re-places its instances from the object's transform).
                 if instancing && posed && nodes.is_none() && glb.rigid() {
-                    let a = animation.as_ref().unwrap();
+                    // `posed` 就是 `animation.is_some()`；取不到说明上面哪个条件变了，按错处理，不当它没动画。
+                    let Some(a) = animation.as_ref() else {
+                        return Err(anyhow!("object {}: a posed model without an animation clip", n.name));
+                    };
                     let moving = glb.moving_nodes(&a.clip)?;
                     let globals = glb.node_globals(Some(a))?;
                     let static_tris = glb.node_triangles(m, Some(a), &|ni| !moving[ni], false, &|_| false)?;
@@ -1777,7 +1783,9 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                     let group = match pose_group_of.get(key) {
                         Some(g) => *g,
                         None => {
-                            let a = animation.as_ref().unwrap();
+                            let Some(a) = animation.as_ref() else {
+                                return Err(anyhow!("object {}: a shared pose without an animation clip", n.name));
+                            };
                             let local = glb.triangles(Mat4::IDENTITY, nodes.as_deref(), Some(a))?;
                             let mut classed: [Vec<(usize, u32)>; 3] = Default::default();
                             for (k, t) in local.iter().enumerate() {
@@ -1966,7 +1974,8 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                             let z0 = grids.iter().map(|b| b.dims[2]).sum::<u32>();
                             let cells = grids.iter().chain([&GridBuild { id: 0, dims: dg.dims, z0, data: None }]).map(|b| b.dims.iter().map(|&d| d as u64).product::<u64>()).sum::<u64>();
                             // (The atlas is as wide and high as the widest and highest grid: its texels count too.)
-                            let atlas = grids.iter().map(|b| b.dims[0]).chain([dg.dims[0]]).max().unwrap() as u64 * grids.iter().map(|b| b.dims[1]).chain([dg.dims[1]]).max().unwrap() as u64 * (z0 + dg.dims[2]) as u64;
+                            // 链尾带着这张网格自己的尺寸，非空：fold 取最大值与 `max()` 的结果一致而不 panic。
+                            let atlas = grids.iter().map(|b| b.dims[0]).chain([dg.dims[0]]).fold(0, u32::max) as u64 * grids.iter().map(|b| b.dims[1]).chain([dg.dims[1]]).fold(0, u32::max) as u64 * (z0 + dg.dims[2]) as u64;
                             if cells > world::GRID_MAX_SCENE_CELLS || atlas > 2 * world::GRID_MAX_SCENE_CELLS || z0 + dg.dims[2] > world::GRID_MAX_LAYERS {
                                 return Err(anyhow!("object {}: the scene's density grids exceed {} cells or {} layers along z together (or differ too much in width and height)", n.name, world::GRID_MAX_SCENE_CELLS, world::GRID_MAX_LAYERS));
                             }

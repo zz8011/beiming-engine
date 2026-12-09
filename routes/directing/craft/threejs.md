@@ -102,7 +102,7 @@
 | GLSL 编译或链接失败 | 内部函数改签名、变量改名、块改名 | three 输出 `console.error` 的 Shader Error；该物体不画，渲染照常继续 | 只能在 stderr 的 `[页面]` 行里看到；帧数照样正常 | 【仓库实证】node_modules/three/src/renderers/webgl/WebGLProgram.js:943；page.mjs:75；docs/routes/validation-and-rtx.md:332；docs/routes/contracts.md:150 |
 | 警告 | REVISION 不符、弃用、精度降级 | `console.warn` | 看不到：page.mjs 只转发 error 级别 | 【仓库实证】patch.js:18；page.mjs:75；node_modules/three/src/renderers/webgl/WebGLCapabilities.js:84-89 |
 
-【通用工艺】因此升级验收要做两件事：把 stderr 里的 `[页面]` 行视为失败；另外在可见的浏览器里打开控制台，或者临时写一个转发 warning 的脚本来看警告。仓库现有的脚本不转发警告（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-page-warnings/card.json)）。three 提供 `renderer.debug.onShaderError` 钩子（WebGLProgram.js:932-934），可以把编译错误改成直接抛错。仓库没有接这个钩子（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-shader-errors/card.json)）。
+【通用工艺】因此升级验收要做两件事：把 stderr 里的 `[页面]` 行视为失败；另外在可见的浏览器里打开控制台，或者临时写一个转发 warning 的脚本来看警告。仓库现有的脚本不转发警告（占位卡：只读过，尚未接入渲染）。three 提供 `renderer.debug.onShaderError` 钩子（WebGLProgram.js:932-934），可以把编译错误改成直接抛错。仓库没有接这个钩子（占位卡：只读过，尚未接入渲染）。
 
 ### 1.4 r170 现状核对（命令输出）
 
@@ -148,7 +148,7 @@ distinct patched sources 69 distinct keys if customProgramCacheKey were left def
 7. **更新记录。** README.md:16、docs/raea/README.md:26、docs/raea/architecture.md:17，以及模板里的 `runtime.three`（docs/routes/templates/project-beiming.json:8）。
 8. **重跑 B 路线资产桥。** 它的 GLB 导出用的是同一份 three，需要重跑导出、结构验证和动画回读（AGENTS.md:47）。`cases/source` 里自带 engine 副本的作品不随主线升级。
 
-[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/mechanism/craft-three-revision/card.json)：没有工具检查 `runtime.three` 是否与已安装版本、`THREE.REVISION` 一致（project.js:213 只检查字段是否存在）。
+占位卡（只读过，尚未接入渲染）：没有工具检查 `runtime.three` 是否与已安装版本、`THREE.REVISION` 一致（project.js:213 只检查字段是否存在）。
 
 ---
 
@@ -260,7 +260,7 @@ Kuwahara（sRGB 空间）→ 合成（墨色用 srgbVec）…… kuwahara.js:2�
 
 r170 的投影行为【仓库实证】：
 
-- 平行光和聚光用 `object.customDepthMaterial`，点光源用 `object.customDistanceMaterial`（WebGLShadowMap.js:247）。仓库只设了前者，所有主光都是 DirectionalLight（src/shotA.js:54；src/shotC.js:111）。点光源下形变网格的投影仅有[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/lighting/craft-deformed-point-shadow/card.json)，尚未接入渲染。
+- 平行光和聚光用 `object.customDepthMaterial`，点光源用 `object.customDistanceMaterial`（WebGLShadowMap.js:247）。仓库只设了前者，所有主光都是 DirectionalLight（src/shotA.js:54；src/shotC.js:111）。点光源下形变网格的投影仅有占位卡（只读过，尚未接入渲染），尚未接入渲染。
 - three 每次画阴影时，会用主材质的 `shadowSide`（没设时取正反面翻转）覆盖深度材质的 `side`（WebGLShadowMap.js:31、297-301）。所以传给 `makeDepthMaterial` 的 `side`（patch.js:51；toon.js:264）会被覆盖。要控制投影面，请设主材质的 `shadowSide`。
 - 接收阴影时，法线偏移用的是 `transformedNormal`（ShaderChunk/shadowmap_vertex.glsl.js:6、18）。所以 `vertexNormal` 钩子（弯过的法线）会影响投影偏移的方向。
 
@@ -303,7 +303,7 @@ r170 的投影行为【仓库实证】：
 - **bias。**【仓库实证】`bias = -0.0005`，`normalBias = 1.5 × 模型缩放`（src/kun.js:531）。【通用工艺】`normalBias` 是世界单位，必须随模型尺度缩放。正交阴影相机的深度是线性的；按 5R 的深度跨度算，`bias -0.0005` 约等于 0.0025R 的世界距离。
 - **ID 通道不更新阴影。**【仓库实证】渲 ID 图时临时关掉 `shadowMap.autoUpdate`，并清空背景（ids.js:151-152）。
 - **【通用工艺】贴合式阴影相机的爬行问题。** 阴影相机跟着主体走，主体平移时阴影像素网格随之平移，不会爬行；主体转动或光向改变时仍会爬行。卡通量化窗口越窄，爬行越显眼。缓解办法：按阴影像素对齐、加大贴图、放宽窗口、阴影相机跟随一拍三的拍点更新。
-- 仅保留占位卡（均只读过，尚未接入渲染）：[阴影相机按像素对齐](../../../beiming/cards/lighting/craft-shadow-snap/card.json)、[级联阴影](../../../beiming/cards/lighting/craft-cascade-shadow/card.json)、[点光源下形变网格的距离阴影材质](../../../beiming/cards/lighting/craft-deformed-point-shadow/card.json)。
+- 仅保留占位卡（均只读过，尚未接入渲染）：阴影相机按像素对齐、级联阴影、点光源下形变网格的距离阴影材质。
 
 ---
 
@@ -363,20 +363,20 @@ r170 的投影行为【仓库实证】：
 ### 7.1 dispose
 
 - 【仓库实证】look 的释放是完整的（index.js:144-148；bloom.js:54、79；paper.js:78）。ID 材质在签名变化时会先释放旧的（ids.js:74）。
-- 场景级的释放仅有[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/mechanism/craft-scene-dispose/card.json)：film.js 里没有（film.js:35-54），contracts.md:129 的 `dispose()` 还只是设计。【仓库实证】每个 video worker 是新开的浏览器，分段渲完就关闭（video.mjs:30、42），所以泄漏的范围限于单个进程的生命周期。
-- 【通用工艺】长片或同页多镜头时，镜头切走后应释放几何、材质、纹理和渲染目标，并用 `renderer.info.memory` / `renderer.info.programs` 核对。仓库没有使用这两个统计（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-gpu-memory-audit/card.json)）。
+- 场景级的释放仅有占位卡（只读过，尚未接入渲染）：film.js 里没有（film.js:35-54），contracts.md:129 的 `dispose()` 还只是设计。【仓库实证】每个 video worker 是新开的浏览器，分段渲完就关闭（video.mjs:30、42），所以泄漏的范围限于单个进程的生命周期。
+- 【通用工艺】长片或同页多镜头时，镜头切走后应释放几何、材质、纹理和渲染目标，并用 `renderer.info.memory` / `renderer.info.programs` 核对。仓库没有使用这两个统计（占位卡：只读过，尚未接入渲染）。
 
 ### 7.2 纹理与绘制
 
 - 【仓库实证】底板开 mip，`LinearMipmapLinear` 加各向异性 8（plates.js:22）。three 会把各向异性限制在设备上限以内（WebGLTextures.js:653）。
 - 【仓库实证】`plateCopy` 用 `clone` 复制纹理，共享同一份图像源（plates.js:40-45）。three 按 wrap、过滤、colorSpace 等参数决定是否共用一份 GPU 副本（WebGLTextures.js:487-506）：参数相同的副本共用一份；参数不同（例如 `wrapS` 改成 Repeat）才会另传一份。`offset` / `repeat` 走 uv 变换，不在这个键里，所以每个副本可以各自卷动，不额外占显存（src/shotA.js:31、40、44、96-98）。
-- 【仓库实证】画布层每帧都重新上传（src/shotA.js:139；src/shotB.js:48、52）。【通用工艺】4K 下一张画布每帧约 32 MB。CanvasTexture 默认每次更新都重建 mip；屏幕对齐的画布用不到 mip，可以设 `minFilter = LinearFilter`、`generateMipmaps = false`。仓库没有这样做（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/two-d/craft-canvas-mips/card.json)，属可选优化）。
+- 【仓库实证】画布层每帧都重新上传（src/shotA.js:139；src/shotB.js:48、52）。【通用工艺】4K 下一张画布每帧约 32 MB。CanvasTexture 默认每次更新都重建 mip；屏幕对齐的画布用不到 mip，可以设 `minFilter = LinearFilter`、`generateMipmaps = false`。仓库没有这样做（占位卡：只读过，尚未接入渲染，属可选优化）。
 - 【仓库实证】穹顶底板是双面加透明（dome.js:34）。three 对这类材质默认分两遍画，并在每次绘制时置 `needsUpdate`（node_modules/three/src/renderers/WebGLRenderer.js:1615-1623）。toon 的半透明分支已经用 `forceSinglePass` 关掉了这一行为（toon.js:249）；穹顶也可以照做，目前没有做。
 
 ### 7.3 WebGL2 上限与精度
 
 - 【仓库实证】r170 只支持 WebGL2。仓库用到了 WebGL2 特性：`texelFetch`、`ivec2`（ink.js:32-33）、`uint` 哈希（glsl.js:10）、`flat varying`（toon.js:74）、`gl_InstanceID`。three 在初始化时会申请 `EXT_color_buffer_float` 等扩展（node_modules/three/src/renderers/webgl/WebGLExtensions.js:54-63），HalfFloat 和 Float 颜色附件依赖它们。
-- 【仓库实证】MSAA 样本数会被限制（WebGLTextures.js:2080）。仓库不检查 `MAX_TEXTURE_SIZE` 或 `MAX_RENDERBUFFER_SIZE`：4K 加 ss=2 时，ID、edge、line 三个目标都是 7680×4160（index.js:78；package.json:12）。设备能力预检仅有[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/mechanism/craft-gl-limits/card.json)，contracts.md:124 的 `inspectCapabilities()` 还只是设计。
+- 【仓库实证】MSAA 样本数会被限制（WebGLTextures.js:2080）。仓库不检查 `MAX_TEXTURE_SIZE` 或 `MAX_RENDERBUFFER_SIZE`：4K 加 ss=2 时，ID、edge、line 三个目标都是 7680×4160（index.js:78；package.json:12）。设备能力预检仅有占位卡（只读过，尚未接入渲染），contracts.md:124 的 `inspectCapabilities()` 还只是设计。
 - 【仓库实证】精度默认 highp（WebGLCapabilities.js:84；WebGLProgram.js:322-328）。设备不支持时 three 只发警告并降级，这条警告不会被 page.mjs 转发。PCG 整数哈希需要 32 位整数精度（glsl.js:10）。
 - 【仓库实证】跨机器一致性：引擎的噪声用的是不含正弦的哈希（noise.glsl.js:4、11-15）和 PCG（glsl.js）。但有些着色器仍在用 `fract(sin(…))`（src/ferry.js:114；lab/look.js:52）。【通用工艺】正弦哈希在参数较大时，不同 GPU 和驱动的结果会不同；要求跨机器逐像素一致时，优先用整数哈希。实测 Mac 与 RTX 工作站的差异主要在文字边缘，另有零星墨线像素（docs/渲染与4K.md:50-56）。
 - 【仓库实证】深度范围：镜头 A 为 5–40000，镜头 C 为 1–60000（src/shotA.js:19；src/shotC.js:23）。墨线用 1/z 的二阶差分加相对阈值，平面上恒为 0，所以掠射的地面不会误报（ink.js:52-58）。【通用工艺】标准（非反向）深度映射配合浮点深度，远处精度仍然下降。反向 Z 和对数深度都没有使用。
@@ -408,14 +408,14 @@ r170 的投影行为【仓库实证】：
 - 【仓库实证】Windows 默认的 D3D11 后端可能落到核显，连 WebGL 上下文都建不起来；切到 Vulkan 才会用上 RTX（docs/RTX工作站.md:7-15、72）。
 - 【仓库实证】`node tools/rtx/gpucheck.mjs` 依次试 default、d3d11、vulkan、gl 四个后端，打印渲染器串和重着色器的每帧毫秒数（gpucheck.mjs:1-6、17-33）。实测 RTX 5090 Vulkan 0.52 ms，M5 Pro Metal 5.17 ms（docs/RTX工作站.md:17-22）。它没有单列 metal；macOS 上 default 即 metal（page.mjs:48）。
 - 【仓库实证】软件渲染的识别：用正则 `swiftshader|llvmpipe|software` 匹配渲染器串，命中只打印提示，不让渲染失败（page.mjs:84-89）。验收手册要求主动判失败（docs/routes/validation-and-rtx.md:13、330；contracts.md:151）。video.mjs 会打印 GPU 串（video.mjs:23），still.mjs 不打印（still.mjs:19）。
-- 【通用工艺】Windows 的 WARP 软件回退通常显示为 "Microsoft Basic Render Driver"，现有正则匹配不到。建议交付 RTX 任务时，渲染器串里不含目标 GPU 名就判失败（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-gpu-fallback/card.json)）。另外，page.mjs 是另开一个 WebGL2 上下文读的渲染器串（page.mjs:84-88），一般与 three 的上下文落在同一块 GPU；严格起见可以改从 `renderer.getContext()` 读（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-renderer-context/card.json)）。
+- 【通用工艺】Windows 的 WARP 软件回退通常显示为 "Microsoft Basic Render Driver"，现有正则匹配不到。建议交付 RTX 任务时，渲染器串里不含目标 GPU 名就判失败（占位卡：只读过，尚未接入渲染）。另外，page.mjs 是另开一个 WebGL2 上下文读的渲染器串（page.mjs:84-88），一般与 three 的上下文落在同一块 GPU；严格起见可以改从 `renderer.getContext()` 读（占位卡：只读过，尚未接入渲染）。
 - 实测的后端回退与计时（macOS：`gl` 静默回退 SwiftShader，READY 慢约 18 倍，像素也不同）见 [video.md §7.2](video.md)。
 
 ### 7.6 预热与编译
 
 - 【仓库实证】`film.run` 的 `warm` 列表里每个时刻渲一帧，用来编译着色器、上传贴图、生成阴影贴图，最后回到 t=0（film.js:14、51-52；src/main.js:49）。
 - 【仓库实证】每个 worker 都是新页面，都要再付一次编译和上传的代价（video.mjs:30）。1080 下工作站的耗时主要花在启动 Chrome 上（docs/渲染与4K.md:40）。
-- 【通用工艺】`renderer.compileAsync` 或 `KHR_parallel_shader_compile` 可以缩短预热，仓库没有使用（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-shader-prewarm/card.json)）。
+- 【通用工艺】`renderer.compileAsync` 或 `KHR_parallel_shader_compile` 可以缩短预热，仓库没有使用（占位卡：只读过，尚未接入渲染）。
 
 ---
 
@@ -445,7 +445,7 @@ r170 的投影行为【仓库实证】：
 
 ### 8.2 TEXTS
 
-【仓库实证】页面可以选择性地暴露 `window.TEXTS(t)`，返回该时刻画面上的全部文字和方框（page.mjs:7；film.js:13、49；src/hud.js:7、364）。lab/hud.js 的 `boxes=1` 会把方框画出来（lab/hud.js:3）。手动调用方式：`page.evaluate(t => window.TEXTS(t), 9.8)`。统一 QA 门 `tools/qa/checks/texts.mjs`（配合 `engine/render/lib/text-samples.mjs`）现已自动读取 `window.TEXTS(t)` 核验 `texts.inframe`、`texts.safe-area`、`texts.duration`、`texts.contrast`、`texts.glyphs`（cmap 查字）与 `texts.cjk-break`（基线 `3b97946` 研究期曾无自动检查器；卡片库条目[核对文字可读时长](../../../beiming/cards/delivery/craft-text-duration/card.json)、[检查文字安全区](../../../beiming/cards/delivery/craft-text-safe-area/card.json)仍仅保留为只读占位卡）。
+【仓库实证】页面可以选择性地暴露 `window.TEXTS(t)`，返回该时刻画面上的全部文字和方框（page.mjs:7；film.js:13、49；src/hud.js:7、364）。lab/hud.js 的 `boxes=1` 会把方框画出来（lab/hud.js:3）。手动调用方式：`page.evaluate(t => window.TEXTS(t), 9.8)`。统一 QA 门 `tools/qa/checks/texts.mjs`（配合 `engine/render/lib/text-samples.mjs`）现已自动读取 `window.TEXTS(t)` 核验 `texts.inframe`、`texts.safe-area`、`texts.duration`、`texts.contrast`、`texts.glyphs`（cmap 查字）与 `texts.cjk-break`（基线 `3b97946` 研究期曾无自动检查器；卡片库条目核对文字可读时长、检查文字安全区仍仅保留为只读占位卡）。
 
 ### 8.3 日志会转发什么
 
@@ -469,7 +469,7 @@ r170 的投影行为【仓库实证】：
 | 颜色发暗、过饱和 | 渲到渲染目标后漏了 OutputPass，线性值直接上屏；在 sRGB 空间的 pass 里用了线性颜色，或者反过来 | 保留 OutputPass；按 pass 所在空间选 `linVec` 或 `srgbVec` | 【仓库实证】index.js:126；params.js:19-20；compose.js:59；fog.js:43 |
 | 色板整体偏移，亮部发灰发黄 | 渲染器开了 ACES、AgX 等色调映射；材质上的 `toneMapped:false` 在 look 管线内无效 | 回到 `NoToneMapping`；高光交给调色的 `shoulder` | 【仓库实证】film.js:25；WebGLPrograms.js:165-171；OutputPass.js:51-66；grade.js:33-39 |
 | 橙色灯过曝成黄白 | 不做色调映射时逐通道截断 | `grade.shoulder < 1`；配合 Kuwahara 的 `protect` | 【仓库实证】grade.js:20-24、33-39；src/look.js:41、43 |
-| 投影与形变错位（尾巴摆了，影子没摆） | 形变只写在主材质里 | 用 `bindToon` 自动挂 `customDepthMaterial`；或改做 CPU 形变；点光源需要 `customDistanceMaterial`（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/lighting/craft-deformed-point-shadow/card.json)） | 【仓库实证】toon.js:260-276；patch.js:51-66；WebGLShadowMap.js:247；src/toon_peng.js:56 |
+| 投影与形变错位（尾巴摆了，影子没摆） | 形变只写在主材质里 | 用 `bindToon` 自动挂 `customDepthMaterial`；或改做 CPU 形变；点光源需要 `customDistanceMaterial`（占位卡：只读过，尚未接入渲染） | 【仓库实证】toon.js:260-276；patch.js:51-66；WebGLShadowMap.js:247；src/toon_peng.js:56 |
 | 投影面不对（正反面） | three 用主材质的 `shadowSide` 或翻转后的 `side` 覆盖了深度材质的 `side` | 在主材质上设 `shadowSide` | 【仓库实证】WebGLShadowMap.js:31、297-301 |
 | 墨线不贴形变后的轮廓 | ID 通道没拿到同样的顶点形变 | `wireOutlines`，或用 `modeHooks` 带出 `outlineVertex` | 【仓库实证】outline.js:9-25；bend.js:42-47、55；ids.js:16-17 |
 | 改了 `shadow.radius` 没有变化 | r170 的 PCFSoft 不读 radius | 换 PCF 再配 radius；或调 `shadowLo` / `shadowHi` | 【仓库实证】src/kun.js:531；shadowmap_pars_fragment.glsl.js:154-189；§1.4 |

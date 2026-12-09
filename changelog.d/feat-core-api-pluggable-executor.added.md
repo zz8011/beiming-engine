@@ -1,0 +1,1 @@
+- 新增 `core/api/run-pipeline.mjs` 的 `captureRun` 开放可插拔执行器注入：调用 `render()` / `preview()` / `captureRun()` 时可经 `opts.executor` 或 `opts.createExecutor`（两者互斥，Fail-Closed 抛 `INVALID_ARGUMENT`）接入外部异构 GPU+CPU 集群执行器，默认仍走内置 `createLocalExecutor`；外部执行器经注入 `backends` 出的帧与直接带回 `job.frames` / `job.packets` 的帧共用同一 `enqueuePacket` 入队与按帧号有序投递路径，`onOrderedPacket` / `opts.onPacket` 仍严格按帧号交付。

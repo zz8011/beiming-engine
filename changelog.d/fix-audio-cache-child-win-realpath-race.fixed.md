@@ -1,1 +1,0 @@
-- 修复 Windows 并发创建缓存目录时 `ntpath.realpath` 泄漏 `\\?\` 前缀导致 `_cache_child` 误报符号链接错误，保留显式超长路径与 `\\?\Volume{...}` 语义并加固 `is_junction` 校验，对既有画面与混音输出无影响。

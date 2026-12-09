@@ -1,65 +1,84 @@
 [
   {
     "file": "IJ1-unc-host.json",
-    "violates": [
-      "IJ1"
-    ],
-    "why": "file:// 引用带了主机段（UNC 路径）"
+    "violates": ["IJ1"],
+    "why": "file:// 引用带了主机段（UNC 路径）",
+    "seed": "job-image-gen.json",
+    "edits": [
+      [["inputs",0,"ref","uri"],"file://remote-host/share/reference.png"]
+    ]
   },
   {
     "file": "IJ1-dotdot-segment.json",
-    "violates": [
-      "IJ1"
-    ],
-    "why": "file:// 路径含 .. 段（穿越）"
+    "violates": ["IJ1"],
+    "why": "file:// 路径含 .. 段（穿越）",
+    "seed": "job-image-gen.json",
+    "edits": [
+      [["inputs",0,"ref","uri"],"file:///var/tmp/infer/../reference.png"]
+    ]
   },
   {
     "file": "IJ1-encoded-backslash.json",
-    "violates": [
-      "IJ1"
-    ],
-    "why": "file:// 路径段解码后含反斜杠"
+    "violates": ["IJ1"],
+    "why": "file:// 路径段解码后含反斜杠",
+    "seed": "job-image-gen.json",
+    "edits": [
+      [["inputs",0,"ref","uri"],"file:///var/tmp/infer/ref%5C..%5Creference.png"]
+    ]
   },
   {
     "file": "IJ1-encoded-slash.json",
-    "violates": [
-      "IJ1"
-    ],
-    "why": "file:// 路径段解码后含斜杠（%2F）"
+    "violates": ["IJ1"],
+    "why": "file:// 路径段解码后含斜杠（%2F）",
+    "seed": "job-image-gen.json",
+    "edits": [
+      [["inputs",0,"ref","uri"],"file:///var/tmp/infer/..%2Freference.png"]
+    ]
   },
   {
     "file": "IJ2-key-mismatch.json",
-    "violates": [
-      "IJ2"
-    ],
-    "why": "idempotencyKey 与按 5.1 派生的请求键不一致"
+    "violates": ["IJ2"],
+    "why": "idempotencyKey 与按 5.1 派生的请求键不一致",
+    "seed": "job-llm-plan.json",
+    "edits": [
+      [["idempotencyKey"],"sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
+    ]
   },
   {
     "file": "IJ3-duplicate-role.json",
-    "violates": [
-      "IJ3"
-    ],
-    "why": "两项输入的 role 都是 reference"
+    "violates": ["IJ3"],
+    "why": "两项输入的 role 都是 reference",
+    "seed": "job-image-gen.json",
+    "edits": [
+      [["inputs",1,"role"],"reference"]
+    ]
   },
   {
     "file": "IL1-duplicate-role.json",
-    "violates": [
-      "IL1"
-    ],
-    "why": "两项输出的 role 都是 image"
+    "violates": ["IL1"],
+    "why": "两项输出的 role 都是 image",
+    "seed": "lock-image-gen.json",
+    "edits": [
+      [["outputs",1],{"role":"image","ref":{"uri":"cas://sha256/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","bytes":2048,"mime":"image/png"}}]
+    ]
   },
   {
     "file": "IL2-cache-hit-with-usage.json",
-    "violates": [
-      "IL2"
-    ],
-    "why": "cacheHit 为 true 却登记了墙钟与用量"
+    "violates": ["IL2"],
+    "why": "cacheHit 为 true 却登记了墙钟与用量",
+    "seed": "lock-image-gen.json",
+    "edits": [
+      [["usage","wallMs"],12],
+      [["usage","cacheHit"],true]
+    ]
   },
   {
     "file": "IL3-impossible-date.json",
-    "violates": [
-      "IL3"
-    ],
-    "why": "createdAt 是 2 月 30 日，不是真实存在的时刻"
+    "violates": ["IL3"],
+    "why": "createdAt 是 2 月 30 日，不是真实存在的时刻",
+    "seed": "lock-image-gen.json",
+    "edits": [
+      [["createdAt"],"2026-02-30T00:00:00Z"]
+    ]
   }
 ]

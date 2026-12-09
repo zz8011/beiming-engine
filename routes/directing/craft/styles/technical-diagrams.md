@@ -37,7 +37,7 @@
 - **声音**：清脆精密音高打击乐/拨弦（颤音琴、钟琴、竖琴、拨弦低音）配极轻细密绘图仪滴答脉冲，拒绝厚重管弦与鼓组；拟音紧贴画面事件（剖面窄带扫频、写字微滴答、标尺棘轮、分层升起气声、合拢金属轻咔、路径亮起升调细鸣）；转折前留两处近静默。
 - **路线与模块**：推荐 **A 路线（关闭 Kuwahara 与纸纹，启用自定义三级深度法线线稿 pass）** 或 **C 路线 WebGL**。
   - 可复用：`engine/look/ids.js`、`engine/look/ink.js`、`engine/render/lib/yuv.mjs`（子帧累积能力）、`engine/overlay/text.js`、`engine/audio/director.py`、`engine/audio/foley.py`（含微机械与精密制图配方）。
-  - 技术卡与仍需扩展（[线稿剖面三级线宽与旋转网格抗闪烁](../../../../beiming/cards/shading/craft-style-cad-cutaway-lines/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入三维场景，仍需在作品层或 `engine/` 补齐三级线宽深度/法线着色器、多样本旋转网格短快门线稿抗闪烁累积器与世界空间 3D 剖面斜线材质。
+  - 技术卡与仍需扩展（线稿剖面三级线宽与旋转网格抗闪烁（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入三维场景，仍需在作品层或 `engine/` 补齐三级线宽深度/法线着色器、多样本旋转网格短快门线稿抗闪烁累积器与世界空间 3D 剖面斜线材质。
 - **常见媒介陷阱**：全画面等宽线条像粗糙网格预览；无亚像素累积导致密件狂闪；共面紧贴的异质零件画不出分界线（需微退半毫米或分斜线）；二维锚点落在被遮挡部件上浮空穿透；动态放大镜复用旧尺寸渲染目标导致放大变糊。
 
 ---
@@ -69,7 +69,7 @@
 - **声音**：机械拟音按真实节拍贴齐音乐网格（三段式微咔哒解锁/冲量/落锁、金属剖切轻嘶、黄铜落位声、随转速连续变化的齿频嗡鸣）；配乐为拨弦与轻击乐器，关键机械接触前以静默衬托。
 - **路线与模块**：推荐 **A 路线（关闭默认 Kuwahara 与纸纹，使用 `engine/shade/toon.js` 或定制两档着色 + 自身色 ID/深度描边）** 或 **C 路线 WebGL**。
   - 可复用：`engine/shade/toon.js`、`engine/look/ids.js`、`engine/look/ink.js`、`engine/core/math.js`、`engine/audio/foley.py`（内建 `precision_gear_turn`、`ratchet_detent`、`spring_coil`、`composite_mechanism` 等精密机械拟音原语）、`engine/audio/director.py`。
-  - 技术卡与仍需扩展（[分色机械自身混墨描边与渐开线齿轮](../../../../beiming/cards/shading/craft-style-system-coded-mech/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入三维场景，仍需在作品层或 `engine/` 补齐自身色混墨描边 pass、球面波前染色着色器与渐开线齿轮参数化几何库。
+  - 技术卡与仍需扩展（分色机械自身混墨描边与渐开线齿轮（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入三维场景，仍需在作品层或 `engine/` 补齐自身色混墨描边 pass、球面波前染色着色器与渐开线齿轮参数化几何库。
 - **常见媒介陷阱**：每个零件乱上彩虹色而非按系统分色；加高光/倒角破坏解剖图谱质感；细齿高速旋转产生车轮混叠与描边狂闪；剖面斜线写在屏幕空间随镜头漂移；外壳爆炸路径穿模穿过内部机芯。
 
 ---
@@ -103,7 +103,7 @@
 - **声音**：干脆清点型室内小合奏（拨弦、马林巴、钟琴、毡槌钢琴），每件落位音阶上升一音；纸箱、木敲、螺栓棘轮、咔嗒落锁与橡皮印章（`✗`/`✓`）拟音；出错瞬间音乐骤停再落 `✗`，结尾近静默后一声清铃。
 - **路线与模块**：推荐 **C 路线（Canvas 2D 正交等距引擎 / 离屏 `engine/offscreen/c2d.mjs`）**。
   - 可复用：`engine/core/math.js`、`engine/paint/affine.js`、`engine/paint/canvas.js`、`engine/overlay/text.js`、`engine/audio/cues.py`、`engine/audio/foley.py`。
-  - 技术卡与仍需扩展（[说明书真等距分组排序与手部骨架](../../../../beiming/cards/two-d/craft-style-ortho-assembly-guide/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐真等距 45° 分组深度排序渲染器与两段式人物/近景手部等距骨架库。
+  - 技术卡与仍需扩展（说明书真等距分组排序与手部骨架（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐真等距 45° 分组深度排序渲染器与两段式人物/近景手部等距骨架库。
 - **常见媒介陷阱**：每步各画一套独立图导致零件漂移或数量前后对不上（必须全片共用单一模型 + 状态表核对总数）；人偶膝盖按世界轴弯折而非随身体朝向；远侧腿未加深一档导致双腿粘成一团；人物站在视线与操作件之间或脚落入家具轮廓内；出现任何真实品牌名、产品编码或卡通五官。
 
 ---
@@ -134,7 +134,7 @@
 - **声音**：机器本身即主节奏——步进电机随笔速变调的细鸣、落笔点叩、笔尖刮纸声、抬笔舵机声、笔架电磁抓手咔嗒与拖链轻响；可选「一笔一乐器」（不同墨色配马林巴、颤音琴、钟琴、拨弦）且配乐退居机台声之下，跳剪可点轻木鱼，结论前抽空配乐只留房间底噪与画外换笔声。
 - **路线与模块**：推荐 **A 路线（关闭北冥风格后期，用 Three.js 搭三维机台 + 纸面 CanvasTexture）** 或 **C 路线 WebGL**。
   - 可复用：`engine/core/math.js`、`engine/core/tempo.js`、`engine/overlay/skeleton.js`、`engine/audio/foley.py`（微机械拟音）、`engine/audio/director.py`。
-  - 技术卡与仍需扩展（[笔式绘图仪梯形运动学与增量补丁](../../../../beiming/cards/motion/craft-style-flatbed-pen-plotter/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐梯形加减速绘图仪运动学编译器与增量纸面高分局部补丁渲染器。
+  - 技术卡与仍需扩展（笔式绘图仪梯形运动学与增量补丁（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐梯形加减速绘图仪运动学编译器与增量纸面高分局部补丁渲染器。
 - **常见媒介陷阱**：加速飞笔失去真实机器质感；横梁与滑车遮挡观众需读的文字（须从开阔侧取景或等笔离场）；单灯横梁硬影压住阅读区；远景细线因 mipmap 消失（关键线须重描加粗）；伪造「实测感」地图数据（真实地形须标注公开数据来源并遵守 `VISUAL-DESIGN.md §7.4` 地图合规红线）。
 
 ---
@@ -167,7 +167,7 @@
 - **声音**：配乐本身即一条稳定进行曲流水线，每进一站叠加一种新声部（巴松、单簧管、长笛等），冲压用木鱼与大鼓、亮号用钟琴；闸门关闭或警报拉响全乐队骤停，放行即续奏；每处可见机械动作配干脆短拟音，旁白高出音乐约 9–10 dB 并挖空 300 Hz–4 kHz，−14 LUFS 收口。
 - **路线与模块**：推荐 **C 路线（Canvas 2D / SVG，或离屏 `engine/offscreen/c2d.mjs`）**。
   - 可复用：`engine/core/tempo.js`、`engine/core/math.js`、`engine/paint/canvas.js`、`engine/overlay/text.js`、`engine/audio/cues.py`、`engine/audio/cuecheck.py`、`engine/audio/director.py`、`engine/audio/foley.py`。
-  - 技术卡与仍需扩展（[流水线矢量套印微错位与分级工位图元](../../../../beiming/cards/two-d/craft-style-cutaway-factory-flow/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐 SVG/Canvas 矢量版套印微错位滤镜与分级 LOD 工位剖面图元库。
+  - 技术卡与仍需扩展（流水线矢量套印微错位与分级工位图元（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐 SVG/Canvas 矢量版套印微错位滤镜与分级 LOD 工位剖面图元库。
 - **常见媒介陷阱**：退化成流水账流程图而缺少叙事钩子与反转；标牌与引线失控堆积；拉远未做线宽与细节剔除糊成灰网；房间贴死轮廓边导致主体剪影消失；为塞房间把人形躯干吹成水桶（大拉远应交叉切换为正常比例示意形体）；隐喻过度简化而未在制作核验记录中交代事实边界。
 
 ---

@@ -25,8 +25,7 @@ import { floorGate, welchGate, THRESHOLDS } from '../../../verify/floorgate.mjs'
 import { hdrFlip } from '../../../verify/hdrflip.mjs';
 import { LIGHT_PATHS } from '../caps.mjs';
 import { OUT, buildRenderer, missing } from './build.mjs';
-import { MATCH, SEEDS } from './level3.mjs';
-import { energyRatio, renderPasses } from './level4.mjs';
+import { MATCH, SEEDS, energyRatio, renderPasses } from './harness.mjs';
 
 const WORK = path.join(OUT, 'lightpaths');
 /** 三类闭包：直接光、间接光两个通道与表面颜色那一层的名字 */

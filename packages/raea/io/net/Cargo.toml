@@ -1,0 +1,21 @@
+[package]
+name = "beiming-raea-io-net"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "What a URL names, read: data: URLs, HTTP(S) requests, WebSockets, beiming-raea's URL cache"
+
+[features]
+# ws.rs: a page's WebSockets (the net.ws host calls); beiming-raea-native's shell fetches only
+ws = ["dep:tungstenite"]
+
+[dependencies]
+beiming-raea-io-home = { path = "../../io/home" }
+serde_json = "1"
+base64 = "0.22"
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"], optional = true }
+
+# HTTP(S) on the machine; a browser build (wasm32) fetches in the page, so it goes without (ring has no wasm32 randomness)
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = "2"

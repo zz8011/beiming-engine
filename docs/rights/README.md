@@ -8,7 +8,7 @@
 
 1. **第三方与客户素材只用于登记过的作品。** 上美影 IP、乐奇客户材料、参考图等已由用户声明获得授权（2026-11-10），但授权范围等字段还「待补」；要用到新作品、模版、作品站新页面或其他对外物料，先问用户并在 [register.json](register.json) 写明范围。
 2. **从上游借代码要写来源头。** 照抄、改名、改写都算；写法见 [licensing.md](licensing.md)「派生代码的来源头」。
-3. **B 路线的运行时 RAEA 是第三方 FSL 软件**：只当内部制作工具，不分发、不搬源码、不做成对外的产品或服务（[fsl-boundary.md](fsl-boundary.md)）。
+3. **B 路线原生运行时位于仓内 `packages/raea/`（D21）**：源码在 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存目录并由 `RAEA_BIN` 指向，编译产物永不入库，锁文件 `engine/native/runtime.lock.json` 核对源码树哈希（[D21](../decisions/2026-12-07-b-route-own-runtime.md)、[fsl-boundary.md](fsl-boundary.md)）。
 4. **含 AI 生成内容就做标识**：片尾与说明写「含 AI 生成画面」等固定文字，成片 comment 写隐式标识，派生底板记来源链（[aigc.md](aigc.md)）。
 5. **不入库**：凭据与令牌、`.env`、私钥与证书、本机绝对路径、内网地址与工作站主机名、个人邮箱、带签名的下载链接。提交前跑 `node tools/compliance/scan.mjs --staged`。
 6. **提交身份用 GitHub noreply 邮箱**（带账号数字 ID 的正式写法，见决定文档「补充约定」）。
@@ -22,7 +22,7 @@
 | [register.json](register.json) | 授权登记册的数据：13 类素材与运行时的权利方、授权方、范围、期限、书面证据存放位置、状态、证据位置、义务与 agent 规则、匹配哪些案例 | 手改（唯一的数据源） |
 | [register.md](register.md) | 由上面生成的登记册：每类受影响的案例、Release 附件、预览与仓库内文件 | `node tools/compliance/rights-inventory.mjs --write` 生成，不要手改 |
 | [licensing.md](licensing.md) | 根 LICENSE 的适用范围、REUSE.toml 的文字说明、文件头写法、派生代码的来源头与判定、已登记的派生文件 | 手改 |
-| [fsl-boundary.md](fsl-boundary.md) | B 路线（北冥原生 · BNE）使用上游 RAEA 的许可边界、固定版本与转换日期、对外署名 | 升级运行时时同步改 |
+| [fsl-boundary.md](fsl-boundary.md) | B 路线（北冥原生 · BNE）仓内运行时源码目录、仓外构建产物边界与机器检查（D21） | 变更构建或目录边界时同步改 |
 | [aigc.md](aigc.md) | AI 生成内容的显式与隐式标识、C2PA 与来源链、对外描述 | 手改 |
 | [signed-urls.md](signed-urls.md) | 历史 TTS 原始响应里的签名下载链接清单（不含签名原值） | `node tools/compliance/signed-urls.mjs list --md --out docs/rights/signed-urls.md` 生成 |
 

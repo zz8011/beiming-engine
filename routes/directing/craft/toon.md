@@ -69,7 +69,7 @@ out = col × uExposure + 自发光                                          toon
 - 镜头 A 让鲲背朝远处，海草成剪影边（`src/shotA.js:107`）。
 - 手册：先保证远中近景轮廓再提细分（`docs/routes/beiming-style.md:36`）；校准第一步是灰模和轮廓（`docs/routes/beiming-style.md:142`）。
 
-【自检】正式卡通材质没有灰模/纯反照率开关（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/shading/craft-albedo-view/card.json)）；目前只能临时把 `fillAmt/skyAmt/rimAmt/rimLitAmt` 置 0、表面层量置 0 来看剪影与分档。校准场景是计划任务 T05，状态 `planned`，`lab/style-calibration/` 不存在（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/shading/craft-style-calibration/card.json)）（`docs/routes/work-plan.json:164-168`、`docs/routes/work-breakdown.md:126-132`）。
+【自检】正式卡通材质没有灰模/纯反照率开关（占位卡：只读过，尚未接入渲染）；目前只能临时把 `fillAmt/skyAmt/rimAmt/rimLitAmt` 置 0、表面层量置 0 来看剪影与分档。校准场景是计划任务 T05，状态 `planned`，`lab/style-calibration/` 不存在（占位卡：只读过，尚未接入渲染）（`docs/routes/work-plan.json:164-168`、`docs/routes/work-breakdown.md:126-132`）。
 
 ### 判据 2 · 主光是设计出来的：按镜头定方向，先保形体可读
 
@@ -79,7 +79,7 @@ out = col × uExposure + 自发光                                          toon
 - 北冥日出段选的是低角度逆光（`docs/作品.md:63`：日出一行写"粉紫、橙、金，逆光"）；色彩脚本的其他四段光向未定。样片主光仰角：镜头 A `(-0.72, 0.12, -0.68)` 约 6.9°（`src/shotA.js:53-55`），镜头 C `dirOf(30°, 7°)` 即 7.0°（`src/shotC.js:110-112`）；自测页 `(0.75, 0.1, 0.65)` 约 5.8°（`lab/kun.js:34-35`），不属于样片【仓库实证·复算，见 §5.1】。
 - 青铜变体的色板注释直接写明：逆光里镜头看到的大多是一档阴影色（`src/toon_bronze.js:21`）。
 - 灯只给方向和投影，颜色按色板绝对给定（`src/toon.js:4-5`）；场景里没有平行光时用共享的 `uKeyDirW`（`engine/shade/toon.js:108-112`）。主光方向可以逐镜设：`setToonGlobals({ keyDir })`（`src/shotA.js:142`、`src/shotC.js:198`）。
-- 卡通材质只认第一盏平行光的方向（`engine/shade/toon.js:107-112`），点光源、聚光的位置、颜色、衰减都不进来；"灯照到哪里哪里才亮"这种局部光（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/lighting/craft-toon-local/card.json)），要做得在材质族钩子里新写点光分支和照射范围遮罩。
+- 卡通材质只认第一盏平行光的方向（`engine/shade/toon.js:107-112`），点光源、聚光的位置、颜色、衰减都不进来；"灯照到哪里哪里才亮"这种局部光（占位卡：只读过，尚未接入渲染），要做得在材质族钩子里新写点光分支和照射范围遮罩。
 - 主光移动后要每帧重新罩阴影相机：`kun.fitShadow(light, { size })`（`src/kun.js:519-533`，镜头里见 `src/shotA.js:110`、`src/shotC.js:174`）。
 
 【自检】改主光方向时，交界线、投影、两种边缘光、天光遮罩会一起变；改 `DirectionalLight` 的颜色或强度，卡通材质**没有任何变化**是正常的。逆光镜头另看灰度缩略图：主体落进阴影档后，与背景的明度差常常不够（§5.2 末尾的北冥实例），要靠墨线、边缘光、补光承担分离。
@@ -107,7 +107,7 @@ out = col × uExposure + 自发光                                          toon
 - 薄片、羽毛不想被投影压死：`castShade 0.7–0.8`（`src/kun_peng.js:666`、`src/kun_peng.js:819`）。
 - 逐像素"抬档"：青铜变体的 `toonLift` 把玉、绿松石从阴影档往亮档抬（`src/toon_bronze.js:4`、`src/toon_bronze.js:84-85`，用法 `src/kun_bronze.js:358`）。
 
-（占位卡：[阴影阈值贴图与顶点色偏移](../../../beiming/cards/shading/craft-shadow-threshold/card.json)、[面部法线编辑](../../../beiming/cards/shading/craft-face-normals/card.json)、[从代理体传递法线](../../../beiming/cards/shading/craft-normal-transfer/card.json)，均只读过，尚未接入渲染）通用的阴影阈值贴图（贴图或顶点色逐像素偏移 `step1`）；面部法线编辑/法线传递（仓库没有三维人脸，人物画在透明 2D 画布上，见 `src/girl.js:3`）。
+（占位卡：阴影阈值贴图与顶点色偏移、面部法线编辑、从代理体传递法线，均只读过，尚未接入渲染）通用的阴影阈值贴图（贴图或顶点色逐像素偏移 `step1`）；面部法线编辑/法线传递（仓库没有三维人脸，人物画在透明 2D 画布上，见 `src/girl.js:3`）。
 
 ### 判据 5 · 阴影色是"换色相"，不是"压暗"
 
@@ -157,7 +157,7 @@ out = col × uExposure + 自发光                                          toon
 - 底板不描边（`engine/stage/plates.js:2`、`engine/stage/plates.js:33`）；透明云片按 alpha 半挡线（`engine/look/ids.js:14-15`）。
 - 线叠在 Kuwahara 之后，笔触抹不糊它（`engine/look/index.js:6`、`engine/look/compose.js:2`）——**但只对屏幕墨线成立**，材质内画的线在 Kuwahara 之前（见失败模式 F16）。
 
-（占位卡：[逐物体屏幕线色](../../../beiming/cards/post/craft-object-ink-color/card.json)、[正片法线折痕线](../../../beiming/cards/post/craft-crease-ink/card.json)、[按受光方向与曲率调整线宽](../../../beiming/cards/post/craft-ink-width/card.json)，均只读过，尚未接入渲染）屏幕墨线的逐物体线色（`ids.js` 输出只有 ID、线宽系数、可见度，`engine/look/ids.js:2`；墨色是整帧一个 + 吸底色）；正片里的法线折痕线（只在实验页 `lab/kun.js:82`）；按受光方向调线宽。
+（占位卡：逐物体屏幕线色、正片法线折痕线、按受光方向与曲率调整线宽，均只读过，尚未接入渲染）屏幕墨线的逐物体线色（`ids.js` 输出只有 ID、线宽系数、可见度，`engine/look/ids.js:2`；墨色是整帧一个 + 吸底色）；正片里的法线折痕线（只在实验页 `lab/kun.js:82`）；按受光方向调线宽。
 
 ### 判据 9 · 颜料笔触与纸纹的分寸
 
@@ -193,7 +193,7 @@ out = col × uExposure + 自发光                                          toon
 - 镜头 C 片尾（9–10 秒）是一段写在代码里的色彩脚本：城市补光 `fillGain 1 → 0.62`（假暖退场），材质曝光 `1 → 1.12`、调色暖度 `0.12 → 0.2`、曝光 `1 → 1.2`、bloom `0.6 → 1.05`、暗角 `0.24 → 0.16`（真暖登场）（`src/shotC.js:4`、`src/shotC.js:197-210`）。
 - C 路线案例的色指定写法见判据 5 的 `pal.js`（白天、午后、夕阳、逆光四套，同一构图换一套色指定重画是该片的收尾手法，`cases/source/style-27-cel-anime-80s/TREATMENT.md:39`）。
 
-（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/shading/craft-color-script/card.json)）A 路线没有"色指定表 / 风格版本"数据结构；`docs/routes/templates/project-beiming.json` 写明渲染器不读它（`docs/routes/templates/project-beiming.json:2`），风格版本是计划任务 T06（`docs/routes/work-breakdown.md:136`）。
+（占位卡：只读过，尚未接入渲染）A 路线没有"色指定表 / 风格版本"数据结构；`docs/routes/templates/project-beiming.json` 写明渲染器不读它（`docs/routes/templates/project-beiming.json:2`），风格版本是计划任务 T06（`docs/routes/work-breakdown.md:136`）。
 
 ### 判据 12 · 节拍：让着色"活"在拍子上
 
@@ -397,16 +397,16 @@ node engine/render/still.mjs . 7.5 --size 3840x2080 --query "dbg=scene&nohud=1" 
 | F5 | 投影和形体对不上；描边不跟形变 | 彩色、深度、ID 三个通道的顶点形变不一致 | `bind` 自动挂同形变的阴影深度材质（`engine/shade/toon.js:260-276`、`engine/shade/patch.js:51-61`）；`wireOutlines` 把顶点钩子交给 ID 图（`engine/stage/outline.js:14-20`、`engine/look/ids.js:16-17`）；手册要求三通道同形变（`docs/routes/beiming-style.md:38`） | 已有（忘了调用就会坏） |
 | F6 | 阴影痤疮、条纹 | 深度偏移不够、阴影相机罩得太大 | `fitShadow`：阴影相机紧罩主体，`normalBias = 1.5 × 缩放`、`bias -0.0005`，近景 4096、远景 2048（`src/kun.js:519-533`、`src/shotC.js:174`、`src/shotA.js:110`）；同处写的 `radius 2` 在正片的 PCFSoft 下不起作用（[threejs.md §5](threejs.md)） | 已有（只在鲲上） |
 | F7 | 投影边软糊，和色阶语言不一致 | PCF 软阴影的渐变直接进画面 | 投影量化 `shadowLo/Hi`（`engine/shade/patch.js:42-47`） | 已有 |
-| F8 | 投影边在镜头运动时轻微爬动 | 阴影相机随主体重摆，阴影贴图像素没对齐【通用工艺】 | 主体按拍保持时阴影相机也只在换拍时动（`src/shotC.js:165-174`）；高分辨率阴影贴图 | 部分；阴影相机按像素对齐（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/lighting/craft-shadow-snap/card.json)） |
+| F8 | 投影边在镜头运动时轻微爬动 | 阴影相机随主体重摆，阴影贴图像素没对齐【通用工艺】 | 主体按拍保持时阴影相机也只在换拍时动（`src/shotC.js:165-174`）；高分辨率阴影贴图 | 部分；阴影相机按像素对齐（占位卡：只读过，尚未接入渲染） |
 | F9 | 暗部发脏、发灰 | 阴影靠压暗得到；投影进了最深档；暗部只剩一个色 | 换色相的 `shade1/2`（判据 5）；投影只进一档（`engine/shade/toon.js:122-127`）；天光只进暗部（`toon.js:130-135`）；`lift` 带紫（`src/look.js:43`） | 已有（靠调色板） |
 | F10 | 逆光主体一片死暗不可读 | 一影色没设计；没有补光和边缘光 | 一影当主色设计（`src/toon_bronze.js:21`）；补光、天光、两种边缘光（判据 6、7） | 已有 |
-| F11 | 全身像菲涅尔一样发亮；细薄物体整片被边缘光吃掉 | 边缘光只看 N·V，薄片和掠射面 N·V 处处很小【推断】 | 逐材质压 rim（薄绸 `rimAmt 0`，`src/toon_xuan.js:88`；小花 `rimInside 0.55`，`src/toon_refine.js:90`）；`toonSoftRim`（`src/toon_qinglv.js:63`） | 部分；按屏幕厚度自动限宽（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/shading/craft-rim-width/card.json)） |
+| F11 | 全身像菲涅尔一样发亮；细薄物体整片被边缘光吃掉 | 边缘光只看 N·V，薄片和掠射面 N·V 处处很小【推断】 | 逐材质压 rim（薄绸 `rimAmt 0`，`src/toon_xuan.js:88`；小花 `rimInside 0.55`，`src/toon_refine.js:90`）；`toonSoftRim`（`src/toon_qinglv.js:63`） | 部分；按屏幕厚度自动限宽（占位卡：只读过，尚未接入渲染） |
 | F12 | 浮雕纹每条都起亮边或多出描边 | 扰动后的法线也进了边缘光和法线描边 | `toonRimN / toonPassN` 用未扰动法线（`src/toon_bronze.js:5-6`、`src/toon_bronze.js:83-87`、`src/kun_bronze.js:363-364`）；正片 ID 描边本来就不看法线 | 已有（青铜族） |
 | F13 | 描边闪烁、抖得太快 | 每帧换抖动种子；线没有超采样 | `boilFps 12`（一拍二，`engine/look/ink.js:128`）；材质线同拍 `uInkTime = hold(f,2)`（`src/shotA.js:142`）；ID 图 2 倍超采样（`engine/look/index.js:11`、`engine/look/compose.js:28`） | 已有 |
 | F14 | 两个部件穿插处出双线或锯齿 | 深度几乎相同，两侧轮流画 | 固定让 ID 大的一侧画（`engine/look/ink.js:48-49`）；或同组 `outlineGroup` | 已有 |
-| F15 | 远景线条过密，实例群糊成一片黑 | 每个实例都有 ID，线宽不随距离变 | `instanceId:false` / `outlinePerInstance:false`（`src/kun.js:351`、`engine/look/ids.js:12`）；`near/far/farScale`（`src/shotA.js:147`）；整树线透明度（`src/shotA.js:60`）；低 LOD 少而大（`src/kun.js:147`）；雾里淡出（只在后期 `fog` 打开时，`engine/look/ink.js:64-65`） | 部分；按屏幕线密度自动简化（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/post/craft-ink-density/card.json)） |
-| F16 | **原生 4K 下材质内画线（褶沟、嘴线、眼圈）消失或变细** | 材质线按 `fwidth` 定宽、不随分辨率缩放；Kuwahara 半径按高度缩放并在线之前执行 | 屏幕墨线、Kuwahara、纸纹已按 `refHeight` 标定（`engine/look/index.js:93`、`engine/look/paper.js:59`）；不要靠提高像素比放大（`docs/routes/beiming-style.md:128`） | 【仓库实证·实测】存在；材质线宽的分辨率标定、材质线免受 Kuwahara 的保护（占位卡：[材质线宽的分辨率标定](../../../beiming/cards/shading/craft-ink-resolution/card.json)、[保护材质线免受笔触滤波抹除](../../../beiming/cards/post/craft-ink-preservation/card.json)，均只读过，尚未接入渲染） |
-| F17 | 4K 下再加粗屏幕墨线，线被"削平" | 笔画搜索半径上限 8 个 ID 像素（`engine/look/ink.js:124`）；4K、`ss 2`、笔压 0.35 时，`width × 最大 outlineWidth` 超过约 2.69 就会碰到上限；正片 `2.6 × 1` 刚好在线内【推断】 | 暂无；1080 下上限约 5.38，余量大 | [占位卡（只读过，尚未接入渲染）](../../../beiming/cards/post/craft-stroke-radius/card.json) |
+| F15 | 远景线条过密，实例群糊成一片黑 | 每个实例都有 ID，线宽不随距离变 | `instanceId:false` / `outlinePerInstance:false`（`src/kun.js:351`、`engine/look/ids.js:12`）；`near/far/farScale`（`src/shotA.js:147`）；整树线透明度（`src/shotA.js:60`）；低 LOD 少而大（`src/kun.js:147`）；雾里淡出（只在后期 `fog` 打开时，`engine/look/ink.js:64-65`） | 部分；按屏幕线密度自动简化（占位卡：只读过，尚未接入渲染） |
+| F16 | **原生 4K 下材质内画线（褶沟、嘴线、眼圈）消失或变细** | 材质线按 `fwidth` 定宽、不随分辨率缩放；Kuwahara 半径按高度缩放并在线之前执行 | 屏幕墨线、Kuwahara、纸纹已按 `refHeight` 标定（`engine/look/index.js:93`、`engine/look/paper.js:59`）；不要靠提高像素比放大（`docs/routes/beiming-style.md:128`） | 【仓库实证·实测】存在；材质线宽的分辨率标定、材质线免受 Kuwahara 的保护（占位卡：材质线宽的分辨率标定、保护材质线免受笔触滤波抹除，均只读过，尚未接入渲染） |
+| F17 | 4K 下再加粗屏幕墨线，线被"削平" | 笔画搜索半径上限 8 个 ID 像素（`engine/look/ink.js:124`）；4K、`ss 2`、笔压 0.35 时，`width × 最大 outlineWidth` 超过约 2.69 就会碰到上限；正片 `2.6 × 1` 刚好在线内【推断】 | 暂无；1080 下上限约 5.38，余量大 | 占位卡（只读过，尚未接入渲染） |
 | F18 | Kuwahara 把屏幕墨线抹糊 | 线在笔触之前合成 | 线在 Kuwahara 之后叠加（`engine/look/index.js:128-138`） | 已有 |
 | F19 | Kuwahara 把灯点抹成星形 | 高亮小点被扇区平均 | `protect [1.05, 1.6]`（`engine/look/grade.js:24`、`engine/look/kuwahara.js:67`） | 已有 |
 | F20 | 人脸被大笔触抹平 | 全画面同一半径 | 按深度换半径 + 人物层深度遮罩（`src/shotB.js:60`、`engine/stage/plates.js:10`） | 已有 |

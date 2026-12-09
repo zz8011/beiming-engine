@@ -5,7 +5,7 @@
 //              声音按 BS.1770 线性增益编 AAC）；网页版、AIGC 标识、联系表、机器 QA 由编排器的交付步骤统一做。
 //              预演用 --quality draft 出 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
 // B 的画幅与帧率来自 film.json（native.mjs 与 film.tsx 都读它），档位不一致时拒绝（退出码 4），不偷偷改画面尺寸。
-// 运行时不随仓库分发（决定 D03）：RAEA_BIN 未设时一行中文指引 + 退出码 3。
+// 仓内源码运行时由 node engine/native/runtime.mjs build 构建到仓库外缓存：RAEA_BIN 未设或过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './repo.mjs';
@@ -13,23 +13,52 @@ import { addUsageRecord } from './session.mjs';
 
 const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
+const LOCK_FILE = path.join(ROOT, 'engine/native/runtime.lock.json');
 const FILM_EXCLUDE = ['out', 'review', 'events.json', 'timeline.json'];
 
-export function raeaInfo() {
-  const bin = process.env.RAEA_BIN;
-  if (!bin) return { ok: false, reason: 'unset' };
+export function raeaInfo({ env = process.env, lockFile = LOCK_FILE, cwd = ROOT } = {}) {
+  const rawBin = env.RAEA_BIN;
+  if (!rawBin) return { ok: false, reason: 'unset' };
+  const bin = path.resolve(cwd, rawBin);
   if (!fs.existsSync(bin)) return { ok: false, reason: 'missing', bin };
+  let real = bin;
+  try { real = fs.realpathSync(bin); } catch { /* 用 bin */ }
+  const prefix = path.resolve(path.dirname(real), '..');
   let version = null;
-  try { version = fs.readFileSync(path.resolve(path.dirname(fs.realpathSync(bin)), '../share/raea/VERSION'), 'utf8').trim(); } catch { /* 下面报 */ }
-  return { ok: !!version, reason: version ? null : 'no-version', bin, version };
+  try { version = fs.readFileSync(path.join(prefix, 'share/beiming_raea/VERSION'), 'utf8').trim(); } catch { /* 下面报 */ }
+  if (!version) return { ok: false, reason: 'no-version', bin };
+  const meta = readJson(path.join(prefix, '.beiming-runtime.json'));
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { ok: false, reason: 'no-manifest', bin, version };
+  const lock = readJson(lockFile);
+  if (!lock || typeof lock !== 'object' || Array.isArray(lock)
+    || typeof lock.version !== 'string' || !lock.version.trim()
+    || typeof lock.sourceTree !== 'string' || !/^[0-9a-f]{40}$/.test(lock.sourceTree)) {
+    return { ok: false, reason: 'bad-lock', bin, version };
+  }
+  if (version !== lock.version) return { ok: false, reason: 'version-mismatch', bin, version, expectedVersion: lock.version };
+  if (meta.sourceTree !== lock.sourceTree) return { ok: false, reason: 'stale', bin, version, sourceTree: meta.sourceTree || null, expectedSourceTree: lock.sourceTree };
+  const binarySha256 = typeof meta.binarySha256 === 'string' && /^[0-9a-f]{64}$/.test(meta.binarySha256) ? meta.binarySha256 : null;
+  return { ok: true, reason: null, bin, version, sourceTree: meta.sourceTree, binarySha256 };
 }
 
 export function requireRaea(ctx) {
-  const r = raeaInfo();
+  const r = raeaInfo({ env: ctx.env || process.env });
   if (r.ok) return r;
-  const why = r.reason === 'unset' ? '没有设 RAEA_BIN' : r.reason === 'missing' ? `RAEA_BIN 指向的文件不存在：${r.bin}` : `RAEA_BIN 的安装包里没有 share/raea/VERSION：${r.bin}`;
-  ctx.fail(3, 'raea-missing', `B 路线需要单独安装的原生运行时（${why}）`,
-    '把 RAEA_BIN 设为运行时可执行文件的完整路径（安装包保留 bin/ 与 share/，版本 0.1.4），例：macOS / Linux `RAEA_BIN=/<路径>/raea npm run film -- build films/<名>`；PowerShell `$env:RAEA_BIN="<盘符>:\\<路径>\\raea.exe"`');
+  const why = r.reason === 'unset'
+    ? '没有设 RAEA_BIN'
+    : r.reason === 'missing'
+      ? `RAEA_BIN 指向的文件不存在：${r.bin}`
+      : r.reason === 'no-version'
+        ? `RAEA_BIN 构建目录缺少 share/beiming_raea/VERSION：${r.bin}`
+        : r.reason === 'no-manifest'
+          ? `RAEA_BIN 构建目录缺少 .beiming-runtime.json：${r.bin}`
+          : r.reason === 'bad-lock'
+            ? 'engine/native/runtime.lock.json 缺失或格式非法'
+            : r.reason === 'version-mismatch'
+              ? `RAEA_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
+              : `RAEA_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
+  ctx.fail(3, 'raea-missing', `B 路线原生运行时不可用（${why}）`,
+    '先从仓内源码构建：node engine/native/runtime.mjs build（或 npm run b:build-runtime），再按输出设置 RAEA_BIN（macOS / Linux：`export RAEA_BIN="<路径>"`；PowerShell：`$env:RAEA_BIN = "<路径>"`）');
 }
 
 // 从运行时日志里认出实际设备、图形后端与编码器（日志没写的不猜，写 null）
@@ -99,7 +128,8 @@ function nativeStep({ kind }) {
     id: 'native', title: draft ? '原生预演（--quality draft）' : '原生渲染与母版（native.mjs）',
     key: ctx => ctx.hashJson({
       step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
-      entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', raea: (ctx.raea || {}).version || null,
+      entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', raea: (ctx.raea || {}).version || null, sourceTree: (ctx.raea || {}).sourceTree || null,
+      binarySha256: (ctx.raea || {}).binarySha256 || null,
       backend: process.env.WGPU_BACKEND || null, platform: `${process.platform}-${process.arch}`,
     }),
     outputs: () => ({ [draft ? 'animatic' : 'master']: outName, technical: 'native/run.json', manifest: 'native/render.json' }),
@@ -157,7 +187,8 @@ export async function nativeStills(ctx, frames, destDir) {
 }
 
 export function nativeKey(ctx) {
-  return ctx.hashJson({ step: 'native-stills@1', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), raea: raeaInfo().version || null, platform: `${process.platform}-${process.arch}` });
+  const rt = raeaInfo({ env: ctx.env || process.env });
+  return ctx.hashJson({ step: 'native-stills@1', film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE }), native: ctx.hashTree(path.join(ROOT, 'engine/native')), entry: ctx.fileHash(NATIVE), raea: rt.version || null, sourceTree: rt.sourceTree || null, binarySha256: rt.binarySha256 || null, platform: `${process.platform}-${process.arch}` });
 }
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }

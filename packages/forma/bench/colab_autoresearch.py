@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import os
 import random
@@ -1282,8 +1283,8 @@ def get_openrouter_key() -> Optional[str]:
         key = (userdata.get("OPENROUTER_API_KEY") or "").strip()
         if key:
             return key
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("colab userdata lookup skipped: %s", exc)
     return None
 
 
@@ -1367,8 +1368,8 @@ def save_checkpoint(out_dir: Path, drive_dir: Optional[Path], log_rows: List[Dic
                 if fp.is_file():
                     shutil.copy2(fp, drive_dir / fp.name)
             shutil.copy2(tar_path, drive_dir / tar_path.name)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("failed to sync checkpoint to drive %s: %s", drive_dir, exc)
 
 
 def main() -> None:

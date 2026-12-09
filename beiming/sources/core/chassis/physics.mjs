@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { UPSTREAM, ensureUpstream } from './build.mjs';
-import { bundle, renderSeeds } from './level2.mjs';
+import { bundle, renderSeeds } from './harness.mjs';
 
 export const SEEDS = [1, 2, 3, 4];
 const SIZE = { width: 160, height: 90 };

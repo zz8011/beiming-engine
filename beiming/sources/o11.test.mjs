@@ -1,4 +1,4 @@
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { findBlender, startSource as startBlender } from './blender/host.mjs';
 import { measureProbe } from './scene-probe-measure.mjs';
 import { planProbe } from './scene-probe-plan.mjs';
 
-const validMeta = new Ajv2020({ strict: false }).compile(metaSchema);
+const validMeta = new SchemaRegistry().compile(metaSchema);
 const ground = { kind: 'probe.ground', of: ['finger'], tol: 0.001 };
 const near = { kind: 'probe.near-clip', of: ['near', 'edge', 'outside', 'behind'] };
 const tris = { ...near, kind: 'probe.tri-budget', limit: 1 };

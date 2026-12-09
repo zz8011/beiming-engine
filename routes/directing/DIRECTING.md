@@ -63,9 +63,9 @@
 | 4 写阐述 | 同模板 | 同模板；镜头表另存一份 `film.board` | 写完三候选才打开该风格的 `DEMO.md` 和示例代码；阐述要有"与示例片对照"一节（`$甲/AGENTS.md:34`） |
 | 5 证明画风 | 与 `media/shot_*.jpg` 基准同帧对照；按灰模→反照率→分档→边缘光→底板→笔触的顺序（`docs/routes/beiming-style.md:140-147`）；画风变体要成为有记录的风格版本（`:175`） | `style.baseline` 可以为空；把北冥画风搬到原生后端时必须声明迁移状态 design-only／partial／verified（`engine/production/project.js:27,235-248`）；GLB 不带屏幕墨线和后期（`AGENTS.md:39`），样片里靠墨线承担的明度分离要重新核对；材质按视觉目标改写成原生材质，不机械照搬同名参数（`docs/routes/beiming-style.md:184`） | 风格不变量来自该风格的 `STYLE.md`；本片改了哪些写进 style-lock。改风格按"可放心改／改了会变性格／不能改"三组判断（`$甲/MY-STYLES.md:55-59`）。落到 A 路线时先关掉北冥默认后期，再逐道加回（[craft/README.md §6](craft/README.md) 对照表） |
 | 6 镜头设计 | 定调：固定或缓推，不变焦、不甩、不斜；城市长焦、海面广角（`docs/作品.md:69-72`）。运镜种类少是北冥的取舍，不是缺陷。2.5D 按屏幕像素加深度摆面片（[craft/two-five-d.md](craft/two-five-d.md)） | 卡片按世界坐标和宽度摆（`docs/routes/archive/raea-native.md:42`）；天空要能随相机旋转（two-five-d §6） | 镜头写成相机关键帧数据；标注与相机共用一个 world→screen 函数 |
-| 7 节奏 | 共享层已提供 `engine/production/timeline.js`（`beatGrid` / `pageTiming`）与 `engine/core/tempo.js`（`createTempo` / `createTempoFromFrames`、`window.EV`）；独立卡片库条目[占位卡：只读过，尚未接入渲染](../../beiming/cards/time/craft-beat-grid/card.json)待晋升；现样片是画面主导 | Composition 以整数帧为准（`examples/raea/film.tsx:105`）；声音时刻硬编码在 `tools/sound.py`，没有事件导出 | 83 部 historical-render 里，时间轴、`events.json`、cuecheck 三者齐全的有 69 部（`cases/catalog.json` 文件清单统计），可以借写法；借代码前先查 catalog 的 `upstream` 字段，再与 vendor 逐行对照；沿用 `$甲` 代码时保留原作者的版权与许可声明（`THIRD-PARTY.md:36`；SOURCES §3） |
+| 7 节奏 | 共享层已提供 `engine/production/timeline.js`（`beatGrid` / `pageTiming`）与 `engine/core/tempo.js`（`createTempo` / `createTempoFromFrames`、`window.EV`）；独立卡片库条目占位卡：只读过，尚未接入渲染待晋升；现样片是画面主导 | Composition 以整数帧为准（`examples/raea/film.tsx:105`）；声音时刻硬编码在 `tools/sound.py`，没有事件导出 | 83 部 historical-render 里，时间轴、`events.json`、cuecheck 三者齐全的有 69 部（`cases/catalog.json` 文件清单统计），可以借写法；借代码前先查 catalog 的 `upstream` 字段，再与 vendor 逐行对照；沿用 `$甲` 代码时保留原作者的版权与许可声明（`THIRD-PARTY.md:36`；SOURCES §3） |
 | 8 声音 | `audio/cues.json` → `audio/mix.py` → `audio/check.py`；封装时不要再做 loudnorm（[craft/video.md §5.8](craft/video.md)）；交付门槛见步骤 8 | `examples/raea/tools/prepare.mjs:34-42` 两遍 loudnorm，没检查是否走线性 | 混音按 `events.json` 放拟音 |
-| 9 字幕 | 显示层是不经后期的最上层画布；页面通过 `window.TEXTS` 上报文字与方框，`tools/qa/checks/texts.mjs`（`npm run qa -- texts`）已自动检查画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡[核对文字可读时长](../../beiming/cards/delivery/craft-text-duration/card.json)、[检查文字安全区](../../beiming/cards/delivery/craft-text-safe-area/card.json)在卡片库仍为只读占位卡） | 原生运行时自带检查（`docs/raea/experiment-qa.json`）；字幕要在目标层级上（`docs/routes/archive/raea-native.md:54`） | 有读字时长检查器（`$甲/core/render/readcheck.mjs`），但直接拿去查 A 片会 404（[craft/video.md §6](craft/video.md)） |
+| 9 字幕 | 显示层是不经后期的最上层画布；页面通过 `window.TEXTS` 上报文字与方框，`tools/qa/checks/texts.mjs`（`npm run qa -- texts`）已自动检查画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡核对文字可读时长、检查文字安全区在卡片库仍为只读占位卡） | 原生运行时自带检查（`docs/raea/experiment-qa.json`）；字幕要在目标层级上（`docs/routes/archive/raea-native.md:54`） | 有读字时长检查器（`$甲/core/render/readcheck.mjs`），但直接拿去查 A 片会 404（[craft/video.md §6](craft/video.md)） |
 | 10 审片 | 证据只算 A 的 | 实际设备、图形后端、编码器分别记录（`docs/TRACKS.md:28`）；墨线、笔触、后期只验本作品承诺的效果，不拿北冥风格当默认门槛（`docs/routes/validation-and-rtx.md` 第 8 节） | 历史成片的编码参数不等于被认可的交付规格 |
 
 证据分路线：A 的 WebGL 数据、B 的原生设备与编码器、C 的历史成片，三者不互相引用为对方成绩（`docs/TRACKS.md:56`）。
@@ -168,7 +168,7 @@
 | `style-76-circuit-board` | 触点弹跳三下（`TREATMENT.md:15,70`） | 四次（`src/timeline.js:10`） |
 | `style-16-swiss-motion` | 灰线 `#D3D2CD / #C4C3BE / #E1E0DB`（`TREATMENT.md:34`） | `grid #DDDCD7`、`gridPage #CFCEC9`、`ghost #C4C3BE`（`film.js:4`）：三种里两种对不上 |
 
-规则：规格头的时长、镜头时间、拍点表由时间轴导出，或者用脚本核对"阐述里的数字＝时间轴"（占位卡：[阐述规格与时间轴一致性校验](../../beiming/cards/delivery/craft-treatment-timeline-check/card.json)，只读过，尚未接入渲染），见 PRODUCTION-SPEC §11。
+规则：规格头的时长、镜头时间、拍点表由时间轴导出，或者用脚本核对"阐述里的数字＝时间轴"（占位卡：阐述规格与时间轴一致性校验，只读过，尚未接入渲染），见 PRODUCTION-SPEC §11。
 
 **仓库范例**：`keynote-C-kaitou/TREATMENT.md`（全套：决定日志、候选、对标学／不学、带"为什么"的镜头表、写明量化规则的 cue map、声音表、版式网格、IP 自查、全数字自检、两轮返修）；`style-16-swiss-motion/TREATMENT.md`（设计系统写成 token、自检节完整；token 逐项来自 `$甲/styles/swiss-motion/STYLE.md`，且灰线已漂移，见上表）；`style-23-dataviz/TREATMENT.md`（事实、推算、示意三分，返修带"复查实测"列）。
 
@@ -245,7 +245,7 @@
 
 **仓库范例**：`style-66-city-symphony/timeline.js:6-27`（"每拍帧数"本身就是速度表）；`style-19-blueprint/TREATMENT.md:72`（90 而非 100 BPM：摆的半周期 0.667 s，对应图上标注的摆长）；`ppt-jianlong/jianlong/ARCH.md:69`（画面动作的时刻从声音事件表取，不在 JS 里另写数）。
 
-**路线差异**：共享层 `engine/production/timeline.js` 与 `engine/core/tempo.js` 已提供整数帧镜头表、`beatGrid` 与 `window.EV` 事件生成，交付 QA 门 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py` 已实现声音对位核验（卡片库对应卡[动作节拍网格与事件表](../../beiming/cards/time/craft-beat-grid/card.json)、[核对成片声音与动作结果帧](../../beiming/cards/audio/craft-cue-alignment/card.json)仍为只读占位卡；原 10 秒样片的 `audio/check.py:49-59` 仍只查响度、频段和切点爆音）。新片照 PRODUCTION-SPEC 使用共享时间轴与 `events.json`。
+**路线差异**：共享层 `engine/production/timeline.js` 与 `engine/core/tempo.js` 已提供整数帧镜头表、`beatGrid` 与 `window.EV` 事件生成，交付 QA 门 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py` 已实现声音对位核验（卡片库对应卡动作节拍网格与事件表、核对成片声音与动作结果帧仍为只读占位卡；原 10 秒样片的 `audio/check.py:49-59` 仍只查响度、频段和切点爆音）。新片照 PRODUCTION-SPEC 使用共享时间轴与 `events.json`。
 
 ### 步骤 7.5 · 动态预演
 
@@ -260,7 +260,7 @@
 node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目录>/previs.mp4
 ```
 
-`--size` 必须是不小于 16 的偶数（`engine/render/page.mjs:55-63`）；`--query` 原样传给页面（`engine/render/video.mjs:14`）。预演开关要在作品里自写，一键预演工具仓库暂未提供（占位卡：[一键低成本动态预演开关](../../beiming/cards/mechanism/craft-previs-toggle/card.json)，只读过，尚未接入渲染）。B 路线用原生运行时的低质量档出片，同样配临时声。
+`--size` 必须是不小于 16 的偶数（`engine/render/page.mjs:55-63`）；`--query` 原样传给页面（`engine/render/video.mjs:14`）。预演开关要在作品里自写，一键预演工具仓库暂未提供（占位卡：一键低成本动态预演开关，只读过，尚未接入渲染）。B 路线用原生运行时的低质量档出片，同样配临时声。
 
 **判定标准**
 
@@ -302,7 +302,7 @@ node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目�
 - 字幕跟着声音起止，不跨切点（[craft/animation.md §5.6](craft/animation.md)）；每行不超过 18 字（`ppt-jianlong/制作规范.md:93-96`）；双语时每种语言一行。字幕已烧录进画面时，若另行导出外挂字幕文件，命名须与成片区分（如 `subtitles_zh.srt` 而非与 `<片名>.mp4` 同名），避免播放器自动加载造成双层字幕重叠（`$甲/DIRECTOR.md §11`；参见 [craft/styles/README.md §1.4](craft/styles/README.md)）。
 - 安全区、字号、明度对比、中文断行、字幕最长停留与最小间隔，按 [VISUAL-DESIGN.md §6.3](VISUAL-DESIGN.md) 的建议数字核对，并在目标设备上实看【通用工艺·建议】。
 - 字体子集覆盖全部字形（缺字会静默回退到系统字体，`engine/overlay/text.js:28`）；在成片尺寸下检查易混字（`style-26-rubber-hose/TREATMENT.md:99` 换掉会把"床"认错的字体；`style-32-microgame/TREATMENT.md:153-155` 粗描边把"住"糊成"任"）。
-- 片名属于画面世界：印字砖、屋顶灯箱、按笔顺写出的毛笔字（`style-37`、`style-42:90`、`src/hud.js:282-308`）。画在世界里的字要经过 Kuwahara、纸纹和颗粒；A 路线的读字数据 `window.TEXTS` 只报显示层（`src/hud.js:362-381`），世界内文字要自己投影成屏幕框再交给检查（占位卡：[世界内文字屏幕框投影](../../beiming/cards/two-d/craft-world-text-projection/card.json)，只读过，尚未接入渲染）。
+- 片名属于画面世界：印字砖、屋顶灯箱、按笔顺写出的毛笔字（`style-37`、`style-42:90`、`src/hud.js:282-308`）。画在世界里的字要经过 Kuwahara、纸纹和颗粒；A 路线的读字数据 `window.TEXTS` 只报显示层（`src/hud.js:362-381`），世界内文字要自己投影成屏幕框再交给检查（占位卡：世界内文字屏幕框投影，只读过，尚未接入渲染）。
 - 文字不压主体，有底板（`style-52-hologram-hud/TREATMENT.md:137`）。
 - A 路线显示层：最后叠加、不经后期、同时最多两行字（`src/hud.js:53`）。
 
@@ -316,7 +316,7 @@ node engine/render/video.mjs . --size 960x520 --query previs=1 --out <输出目�
 
 **判定标准**
 
-- **代理审片（agent 做）**：运行统一 QA 门 `node tools/qa/cli.mjs report <成片>`（自动生成 `contact.jpg` 联系表，并核验 `delivery.*`、`visual.*`、`texts.*`、`plates.*`、`sync.events`），每 1–2 秒一张联系表至少看两遍；关键动作做 0.2 秒步长的帧条和 24 fps 连续帧条；切点和分段边界前后至少各 3 帧（`docs/routes/validation-and-rtx.md:321-322`），建议 6 帧；逐帧变化曲线（可用下述 ffmpeg 命令或 `beiming/observe/` 的 `sheet.mjs` / `curves.mjs` / `query.mjs`），用来找卡帧、频闪和跳拍；声画对齐图（波形或声谱叠上事件帧号，占位卡：[声画对齐波形叠帧图](../../beiming/cards/audio/craft-sync-waveform-plot/card.json)，只读过，尚未接入渲染）；读字与安全区检查已由 `tools/qa/checks/texts.mjs` 自动化覆盖（卡片库对应条[核对文字可读时长](../../beiming/cards/delivery/craft-text-duration/card.json)、[检查文字安全区](../../beiming/cards/delivery/craft-text-safe-area/card.json)仍登记为只读占位卡）。结论只能写"代理检查通过"。这一层的帧条与联系表做法改编自 `$甲/TECHNIQUE.md §8`。
+- **代理审片（agent 做）**：运行统一 QA 门 `node tools/qa/cli.mjs report <成片>`（自动生成 `contact.jpg` 联系表，并核验 `delivery.*`、`visual.*`、`texts.*`、`plates.*`、`sync.events`），每 1–2 秒一张联系表至少看两遍；关键动作做 0.2 秒步长的帧条和 24 fps 连续帧条；切点和分段边界前后至少各 3 帧（`docs/routes/validation-and-rtx.md:321-322`），建议 6 帧；逐帧变化曲线（可用下述 ffmpeg 命令或 `beiming/observe/` 的 `sheet.mjs` / `curves.mjs` / `query.mjs`），用来找卡帧、频闪和跳拍；声画对齐图（波形或声谱叠上事件帧号，占位卡：声画对齐波形叠帧图，只读过，尚未接入渲染）；读字与安全区检查已由 `tools/qa/checks/texts.mjs` 自动化覆盖（卡片库对应条核对文字可读时长、检查文字安全区仍登记为只读占位卡）。结论只能写"代理检查通过"。这一层的帧条与联系表做法改编自 `$甲/TECHNIQUE.md §8`。
 - **人工观看（人做）**：全速、带声、从头到尾，由用户或指定审片人完成，记下原话（`AGENTS.md:38`；`docs/routes/validation-and-rtx.md:324`）。音色与混音好坏同样只能由人判断；agent 只提供响度、频谱、静默电平这些数据。agent 不得替人勾选这一项。
 - 技术检查有工具、有数字、有证据路径：帧数、时间戳、尺寸、色彩标签、黑场、代理静帧、切点对照镜头表、响度、哈希（[craft/video.md §6](craft/video.md)）。
 - 返修表六列：意见原话｜根因｜改法｜是否动拍点｜改了哪个文件｜复测数字。返修后回改阐述里所有受影响的表。

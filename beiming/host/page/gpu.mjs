@@ -1,22 +1,38 @@
 // 北冥引擎 · GPU 后端与浏览器：选 ANGLE 后端（按平台校验）、经 launchServer 持有真实受管子进程启动无头 Chrome、读实际 GPU、按 --gpu 策略判软件渲染。
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import { RenderError } from './errors.mjs';
 
 const monoMs = () => Number(process.hrtime.bigint()) / 1e6;
 const managedPids = new Map(); // pid -> { pid, detached }
 const pidListeners = new Set();
 let launchSeq = 0;
-const notifyPids = () => { const snap = listManagedEntries(); for (const fn of pidListeners) { try { fn(snap); } catch {} } };
+const notifyPids = () => { const snap = listManagedEntries(); for (const fn of pidListeners) { try { fn(snap); } catch { /* 忽略 */ } } };
 export const registerManagedPid = (pid, { detached = true } = {}) => { if (Number.isSafeInteger(pid) && pid > 1) { managedPids.set(pid, { pid, detached: Boolean(detached) }); notifyPids(); } };
 export const unregisterManagedPid = (pid) => { if (managedPids.delete(pid)) notifyPids(); };
 export const listManagedEntries = () => [...managedPids.values()];
 export const listManagedPids = () => [...managedPids.keys()];
 export const onManagedPidChange = (fn) => { pidListeners.add(fn); return () => { pidListeners.delete(fn); }; };
 
+const PLAYWRIGHT_HINT = '在仓库根运行 npm ci（或 npm run setup），装好锁定版本的 npm 依赖与 headless shell';
+const missingPlaywright = e => e?.code === 'ERR_MODULE_NOT_FOUND' || e?.code === 'MODULE_NOT_FOUND';
+
 async function chromiumLib() {
   try { return (await import('playwright-core')).chromium; }
-  catch (e) { throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci（或 npm run setup），装好锁定版本的 npm 依赖与 headless shell' }); }
+  catch (e) {
+    if (!missingPlaywright(e)) throw e;
+    throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: PLAYWRIGHT_HINT });
+  }
+}
+
+/** playwright-core 是可选依赖：只有真要起浏览器页宿主才用得到，按需同步取；没装就报清楚的安装提示，核心 API 与 compile 不受影响。 */
+export function chromiumExecutablePath(requireImpl = createRequire(import.meta.url)) {
+  try { return requireImpl('playwright-core').chromium.executablePath(); }
+  catch (e) {
+    if (!missingPlaywright(e)) throw e;
+    throw new RenderError('env.playwright-missing', `加载不了可选依赖 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: PLAYWRIGHT_HINT });
+  }
 }
 
 const VALID = { darwin: ['metal', 'gl', 'swiftshader', 'default'], win32: ['vulkan', 'd3d11', 'd3d9', 'gl', 'swiftshader', 'default'], linux: ['vulkan', 'gl', 'gles', 'swiftshader', 'default'] };
@@ -69,7 +85,7 @@ export async function raceAbort(promise, signal) {
 const pidAlive = (pid, killImpl = process.kill.bind(process)) => { try { killImpl(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; } };
 export function killProcessTreePid(rootPid, { platform = process.platform, execFileSyncImpl = execFileSync, spawnSyncImpl = spawnSync, killImpl = process.kill.bind(process) } = {}) {
   if (!Number.isSafeInteger(rootPid) || rootPid <= 1 || rootPid === process.pid) return 0;
-  if (platform === 'win32') { try { spawnSyncImpl('taskkill', ['/PID', String(rootPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); } catch {} return 1; }
+  if (platform === 'win32') { try { spawnSyncImpl('taskkill', ['/PID', String(rootPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); } catch { /* 忽略 */ } return 1; }
   const targets = new Set([rootPid]), ownedGroups = new Set();
   try {
     const rows = [], byPid = new Map(), kids = new Map();
@@ -84,9 +100,9 @@ export function killProcessTreePid(rootPid, { platform = process.platform, execF
     while (q.length) for (const ch of kids.get(q.shift()) ?? []) if (ch.pid > 1 && ch.pid !== process.pid && !targets.has(ch.pid)) { targets.add(ch.pid); q.push(ch.pid); }
     for (const pid of targets) { const r = byPid.get(pid); if (r && r.pgid === r.pid && r.pgid > 1 && !protGroups.has(r.pgid)) ownedGroups.add(r.pgid); }
     for (const r of rows) if (ownedGroups.has(r.pgid) && r.pid > 1 && r.pid !== process.pid) targets.add(r.pid);
-  } catch {}
-  for (const g of ownedGroups) { try { killImpl(-g, 'SIGKILL'); } catch {} }
-  for (const pid of targets) { try { killImpl(pid, 'SIGKILL'); } catch {} }
+  } catch { /* 忽略 */ }
+  for (const g of ownedGroups) { try { killImpl(-g, 'SIGKILL'); } catch { /* 忽略 */ } }
+  for (const pid of targets) { try { killImpl(pid, 'SIGKILL'); } catch { /* 忽略 */ } }
   return targets.size;
 }
 function listDirectChildren() {
@@ -112,7 +128,7 @@ function findTaggedPids(tag, beforePids = null) {
       const pid = Number(m[1]), ppid = Number(m[2]), pgid = Number(m[3]);
       if (pid > 1 && pid !== process.pid && ((tag && m[4].includes(tag)) || (beforePids && ppid === process.pid && pgid === pid && !beforePids.has(pid) && !managedPids.has(pid)))) found.add(pid);
     }
-  } catch {}
+  } catch { /* 忽略 */ }
   return [...found];
 }
 async function waitPidDead(pid, timeoutMs = 1500) {
@@ -124,7 +140,7 @@ async function waitPidDead(pid, timeoutMs = 1500) {
 async function forceKillServer(server, timeoutMs = 2000) {
   const proc = server?.process?.(), pid = proc?.pid, deadline = monoMs() + Math.max(100, timeoutMs);
   if (pid) { killProcessTreePid(pid); unregisterManagedPid(pid); }
-  try { proc?.kill?.('SIGKILL'); } catch {}
+  try { proc?.kill?.('SIGKILL'); } catch { /* 忽略 */ }
   const stopFn = typeof server?.kill === 'function' ? () => server.kill() : typeof server?.close === 'function' ? () => server.close() : null;
   if (stopFn) await raceDeadline(Promise.resolve().then(stopFn).catch(() => {}), deadline, () => {});
   if (pid && !(await waitPidDead(pid, Math.max(50, deadline - monoMs())))) throw new Error(`浏览器进程 ${pid} 强杀后未退出`);
@@ -211,7 +227,7 @@ export async function closeBrowserBounded(browser, timeoutMs = 10_000) {
   if (timedOut) {
     closing.catch(() => {});
     if (typeof browser.forceKill === 'function') await browser.forceKill(2000).catch(() => {});
-    else { const proc = browser.process?.(); if (proc?.pid) killProcessTreePid(proc.pid); try { proc?.kill?.('SIGKILL'); } catch {} if (proc?.pid) await waitPidDead(proc.pid, 1500); }
+    else { const proc = browser.process?.(); if (proc?.pid) killProcessTreePid(proc.pid); try { proc?.kill?.('SIGKILL'); } catch { /* 忽略 */ } if (proc?.pid) await waitPidDead(proc.pid, 1500); }
     throw Object.assign(new RenderError('timeout.browser-close', `关闭无头浏览器超过 ${Math.round(limit)}ms 未完成`), { cleanupIncomplete: true, timedOut: true });
   }
 }

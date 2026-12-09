@@ -13,7 +13,6 @@ import {
   isValidBudgetSample,
   listRemoteBudgetCaches,
   preflightGit,
-  prepareExamStageResults,
   previousUtcCalendarDay,
   resolveNightlyWindow,
   selectPreviousRemoteBudgetCacheKey,
@@ -120,40 +119,24 @@ test('resolveNightlyWindow 按不可变 run.created_at 锁定最近已结束 UTC
   assert.equal(explicitRes.date, '2026-11-30');
 });
 
-test('isValidBudgetSample 与 checkPreviousBudgetCache / updateBudgetCache 拒绝零帧失败、损坏缓存与旧日覆盖新日', async (t) => {
+test('isValidBudgetSample 与 checkPreviousBudgetCache / updateBudgetCache 拒绝早退失败、损坏缓存与旧日覆盖新日', async (t) => {
   const dir = makeTempDir(t);
 
-  // 1. 用真实 runNightlyRebuild 生成全部作品在首帧前失败的零帧红灯报告，验证被严格排除
+  // 1. 用真实 runNightlyRebuild 生成首帧前就失败、预算内耗时的红灯报告，验证被严格排除
   const zeroOut = path.join(dir, 'zero-frame-out');
   const zeroFrameReport = await runNightlyRebuild({
     outDir: zeroOut,
     date: '2026-12-04',
-    includePublished: true,
     backend: 'linux-vulkan-5090',
     runtimeEnv: { platform: 'linux', arch: 'x64' },
-    renderLocked: async (film) => {
-      const [width, height] = film.output.size;
-      const frames = [];
-      const deliverables = {};
-      for (const shot of film.shots) {
-        for (let f = shot.in; f < shot.out; f += 1) {
-          const color = new Float32Array(width * height * 3);
-          color.fill((f + 1) / (film.output.frames + 1));
-          frames.push({ frame: f, shot: shot.id, width, height, channels: 3, color });
-          deliverables[`${shot.id}/f${String(f).padStart(4, '0')}.color.f32`] = `sha256:${String(f + 100).padStart(64, '0')}`;
-        }
-      }
-      return { frames, deliverables };
-    },
-    renderPublishedWork: async () => {
+    renderLocked: async () => {
       throw new Error('synthetic pre-frame launch error');
     },
   });
   assert.equal(zeroFrameReport.ok, false);
   assert.equal(zeroFrameReport.exitCode, 1);
-  assert.ok(zeroFrameReport.published.works.length > 0);
-  assert.ok(zeroFrameReport.published.works.every((w) => w.totalFramesRendered === 0));
-  assert.equal(isValidBudgetSample(zeroFrameReport), false, '全零帧失败报告不得当作有效预算样本');
+  assert.equal(zeroFrameReport.budget.withinBudget, true);
+  assert.equal(isValidBudgetSample(zeroFrameReport), false, '预算内耗时的早退失败报告不得当作有效预算样本');
 
   // 保存端不会用零帧失败报告覆盖已有有效缓存
   const stateFile = path.join(dir, 'state', 'prev-report.json');
@@ -177,7 +160,6 @@ test('isValidBudgetSample 与 checkPreviousBudgetCache / updateBudgetCache 拒�
       outDir: null,
       date: '2026-12-03',
       runPipeline: true,
-      includePublished: true,
       backend: 'linux-vulkan-5090',
       browserOk: true,
       maxWallSec: 7200,
@@ -477,7 +459,7 @@ test('preflight-git 与 CLI 子命令捕获全部 Git stderr，绝不向日志�
   assert.equal(cliRes.stderr.includes('core.bare'), false);
   assert.match(cliRes.stderr, /^::error::自托管运行器 Git 预检失败（校验 HEAD：退出码 \d+）\n$/);
 
-  // read-date 与 prepare-exam-stage 真实 CLI 联测
+  // read-date 真实 CLI 联测
   const dateFile = path.join(dir, 'nightly-date.txt');
   const rwCli = spawnSync(process.execPath, [CI_WORKFLOW_CLI, 'resolve-window', '--now', '2026-12-04T00:01:00Z', '--out', dateFile], {
     encoding: 'utf8',
@@ -488,12 +470,4 @@ test('preflight-git 与 CLI 子命令捕获全部 Git stderr，绝不向日志�
   const rdCli = spawnSync(process.execPath, [CI_WORKFLOW_CLI, 'read-date', '--file', dateFile], { encoding: 'utf8' });
   assert.equal(rdCli.status, 0, rdCli.stderr);
   assert.equal(rdCli.stdout.trim(), '2026-12-03');
-
-  const examFile = path.join(dir, 'exam-report.json');
-  const stageFile = path.join(dir, 'stage-results.json');
-  fs.writeFileSync(examFile, JSON.stringify({ ok: true, wallMs: 1234 }), 'utf8');
-  const stages = prepareExamStageResults({ examReportFile: examFile, outFile: stageFile });
-  assert.equal(stages[0].id, 'mini-exam');
-  assert.equal(stages[0].status, 'pass');
-  assert.equal(JSON.parse(fs.readFileSync(stageFile, 'utf8'))[0].wallMs, 1234);
 });

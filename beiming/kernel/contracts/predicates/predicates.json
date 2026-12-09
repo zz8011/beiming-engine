@@ -437,7 +437,8 @@
         "intersect"
       ],
       "only": [
-        "blender"
+        "blender",
+        "core"
       ],
       "since": "0.1"
     },

@@ -44,13 +44,13 @@ export function acquireLock(target, { argv = process.argv.slice(1), now = Date.n
     }
     // 残留的锁：原子改名后删掉，再重试创建（只有改名成功的进程有机会接管）
     const tomb = `${file}.stale-${process.pid}-${now()}`;
-    try { fs.renameSync(file, tomb); fs.rmSync(tomb, { force: true }); } catch {}
+    try { fs.renameSync(file, tomb); fs.rmSync(tomb, { force: true }); } catch { /* 另一进程已抢先清理残留锁，下一轮重试建锁 */ }
   }
   throw new RenderError('busy.output-locked', `输出锁 ${file} 争用太激烈，没能取得`, { hint: '同一个 --out 只能有一次渲染' });
 }
 
 function arm(file, nonce) {
-  const beat = setInterval(() => { try { const t = new Date(); fs.utimesSync(file, t, t); } catch {} }, HEARTBEAT_MS);
+  const beat = setInterval(() => { try { const t = new Date(); fs.utimesSync(file, t, t); } catch { /* 心跳刷新锁文件 mtime 失败时忽略，释放逻辑照常清理 */ } }, HEARTBEAT_MS);
   beat.unref();
   let released = false;
   const release = () => {
@@ -58,7 +58,7 @@ function arm(file, nonce) {
     released = true;
     clearInterval(beat);
     process.removeListener('exit', release);
-    if (readLock(file)?.nonce === nonce) { try { fs.rmSync(file, { force: true }); } catch {} }
+    if (readLock(file)?.nonce === nonce) { try { fs.rmSync(file, { force: true }); } catch { /* 退出清理阶段锁文件可能已被移除，忽略即可 */ } }
   };
   process.on('exit', release);
   return release;

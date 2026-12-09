@@ -1,1 +1,0 @@
-- 审批转正 Linux SwiftShader 金标准基线 `tests/golden/linux-swiftshader/manifest.json`（`sets.ci` 共 38 帧，登记源提交 `736a455b75fb`，并追加 `tests/golden/approvals.jsonl` 审批记录；同步更新 `docs/style-baselines/POLICY.md` 已有基线清单），无显卡 CI 冒烟此后直接执行像素哈希回归比对。

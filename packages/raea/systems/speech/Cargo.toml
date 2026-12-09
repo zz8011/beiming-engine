@@ -1,0 +1,21 @@
+[package]
+name = "beiming-raea-sys-speech"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Speech on beiming-raea's ONNX facility: Pocket TTS streamed sentence by sentence, its word clock, and the speech service games and renders use"
+license = "FSL-1.1-ALv2"
+
+[dependencies]
+beiming-raea-io-home = { path = "../../io/home" }
+beiming-raea-sys-ml = { path = "../ml" }
+ort = { version = "=2.0.0-rc.13", features = ["half"] }
+anyhow = "1"
+serde_json = "1"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+
+# Windows x64: ONNX Runtime is loaded from onnxruntime.dll beside the executable when a model first runs, never linked
+# in (#110; tools/release/onnxruntime.sh ships Microsoft's build). The static runtime ort downloads is built for AVX2, and
+# its static initializers ran before main, so beiming-raea.exe stopped at start on any CPU without AVX2 or BMI2.
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.13", features = ["load-dynamic"] }

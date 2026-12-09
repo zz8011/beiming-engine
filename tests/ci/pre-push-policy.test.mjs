@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, findPython, materializeGitFiles, partitionBlobs, planChecks, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
+import { DEFAULT_AFFECTED_BUDGET_MS, DEFAULT_BUDGET_MS, LIGHT_NODE_DOMAINS, REPO, WARN_MS, ciPassed, collectFiles, collectPushBlobs, command, coreRenderSplitJob, coreSplitSymlinks, findPython, materializeGitFiles, partitionBlobs, planChecks, preparePushRangeShared, pushBase, pushRangeGitdir, resolveAffectedDomains, runChecks, runWithDeadline, testCounts, validateTrackPolicy } from '../../tools/pre-push-check.mjs';
 import { alive, makeRepo, runNode, waitFor } from './helpers.mjs';
 
 const policy = JSON.parse(fs.readFileSync(path.join(REPO, '.orca/track-policy.json'), 'utf8'));
@@ -64,6 +64,7 @@ test('非法策略逐条报错：缺文件、坏 JSON、错类型、坏正则、
     [d => { d.track1.max_loc = 251; }, 'track1.max_loc'],
     [d => { d.track1.max_imports = 4; }, 'track1.max_imports'],
     [d => { d.redline_regex = 'beiming/(kernel|api)'; }, 'redline_regex 被弱化'],
+    [d => { d.redline_regex = `^(?!core/kernel/)(?:${d.redline_regex})`; }, 'core/kernel/time.mjs'],
     [d => { d.track3_whitelist = []; }, 'track3_whitelist'],
     [d => { d.redline_regex = 'beiming/(kernel'; }, 'redline_regex 不是合法正则'],
     [d => { d.semantic_triggers[0].pattern = '('; }, 'semantic_triggers[0].pattern 不是合法正则'],
@@ -132,6 +133,59 @@ test('待检文件 = 暂存区 ∪ 待推送提交（基点没有上游时取 or
     git('add', '--', 'a.mjs');
     assert.deepEqual(collectFiles(root).staged, ['a.mjs', 'c.mjs']);
     assert.deepEqual(collectFiles(root).files, ['a.mjs', 'c.mjs', 'renamed.mjs']);
+  } finally { cleanup(); }
+});
+
+test('pushBase 支持 GITHUB_BASE_REF：无 @{u} 时优先采用合规的 origin/<GITHUB_BASE_REF>，非法分支名安全拒绝并退回 origin/main', () => {
+  const { root, cleanup } = makeRepo({ 'base.mjs': 'v1\n' }, { git: true });
+  try {
+    const git = tempGit(root);
+    git('commit', '-q', '-m', 'c1-main');
+    const mainSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', mainSha);
+
+    fs.writeFileSync(path.join(root, 'exp-only.mjs'), 'exp\n');
+    git('add', '--', 'exp-only.mjs');
+    git('commit', '-q', '-m', 'c2-exp-base');
+    const expSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/exp/arch-refactor', expSha);
+
+    fs.writeFileSync(path.join(root, 'pr-change.mjs'), 'pr\n');
+    git('add', '--', 'pr-change.mjs');
+    git('commit', '-q', '-m', 'c3-pr');
+    // 模拟 GitHub Actions PR detached HEAD（无 @{u}）
+    git('checkout', '-q', '--detach', 'HEAD');
+
+    const expEnv = { ...process.env, GITHUB_BASE_REF: 'exp/arch-refactor' };
+    assert.deepEqual(pushBase(root, expEnv), { ref: 'refs/remotes/origin/exp/arch-refactor', sha: expSha });
+    const f = collectFiles(root, expEnv);
+    assert.equal(f.error, null);
+    assert.deepEqual(f.base, { ref: 'refs/remotes/origin/exp/arch-refactor', sha: expSha });
+    assert.deepEqual(f.pushed, ['pr-change.mjs']);
+
+    // 非法 GITHUB_BASE_REF 安全拒绝并退回 refs/remotes/origin/main
+    for (const bad of ['../main', '-flag', 'a b', 'x//y', 'a.lock', '/exp/arch-refactor', 'exp/arch-refactor/', 'exp/\nmain', 'exp/\rmain', 'exp/\tmain', 'a.lock/b', 'a/.hidden', 'a.', '', 'exp/arch-refactor~1', 'exp/arch-refactor^{commit}']) {
+      assert.deepEqual(
+        pushBase(root, { ...process.env, GITHUB_BASE_REF: bad }),
+        { ref: 'refs/remotes/origin/main', sha: mainSha },
+        `非法 GITHUB_BASE_REF (${JSON.stringify(bad)}) 必须安全拒绝并退回 refs/remotes/origin/main`,
+      );
+    }
+
+    // 合法但远端不存在的 GITHUB_BASE_REF 同样退回 refs/remotes/origin/main
+    assert.deepEqual(
+      pushBase(root, { ...process.env, GITHUB_BASE_REF: 'nonexistent/branch' }),
+      { ref: 'refs/remotes/origin/main', sha: mainSha },
+    );
+
+    // 存在上游跟踪分支 @{u} 时优先取 @{u}
+    const prSha = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'feat-tracked');
+    git('config', 'remote.origin.url', 'https://example.invalid/repo.git');
+    git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+    git('update-ref', 'refs/remotes/origin/feat-tracked', prSha);
+    git('branch', '-q', '--set-upstream-to=origin/feat-tracked');
+    assert.deepEqual(pushBase(root, expEnv), { ref: '@{u}', sha: prSha });
   } finally { cleanup(); }
 });
 
@@ -239,7 +293,8 @@ test('检查分派：双档门禁（changelog / py_compile / env.vars / --with-a
   assert.equal(typeof pyJob.prepare, 'function');
   // 纯文档变更不触发 env.vars，也不要求 eslint / python
   const nothing = planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: false, pythonBin: null });
-  assert.equal(nothing.length, 7, '架构守卫、CI 分流单测、变更日志之外，合规扫描、ESLint、Python 语法与 env.vars 各一行');
+  assert.equal(nothing.length, 8, '架构守卫、CI 分流单测、变更日志与 core-render 拆仓边界之外，合规扫描、ESLint、Python 语法与 env.vars 各一行');
+  assert.ok(nothing.some(j => j.label === 'core-render 拆仓边界' && typeof j.prepare === 'function'));
   assert.equal(nothing.filter(j => j.skipped).length, 4, '无待检文件时合规扫描、ESLint、Python 语法与 env.vars 均跳过');
   assert.ok(nothing.every(j => !j.fail && !j.args?.[0]?.includes('eslint')), '没有待检 .mjs/.py 时不要求 eslint/python');
   assert.match(planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: true, error: '读不到暂存区：x' }).find(j => j.label === '待检文件').fail, /读不到暂存区/);
@@ -891,6 +946,166 @@ test('--with-affected 端到端：命中纯 Node 轻量测试域时真跑 run-te
   } finally { cleanup(); }
 });
 
+test('core-render 拆仓边界快照隔离：纳入 planChecks，Git 仓库只检 index / HEAD 快照（工作区脏改不误污染、未提交修复不误放行）并清理临时目录', { timeout: 120000 }, async () => {
+  const beforeTmp = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-lint-')));
+  const cargo = '[package]\nname = "beiming-core-path"\nversion = "0.1.0"\n[features]\ndefault = []\n';
+  const cargoPath = 'beiming/sources/core/path/Cargo.toml', libPath = 'beiming/sources/core/path/src/lib.rs';
+  const { root, cleanup } = makeRepo({ '.orca/track-policy.json': JSON.stringify(policy), [cargoPath]: cargo, [libPath]: 'pub fn ok() {}\n' }, { git: true });
+  const run = async () => {
+    const out = [], t0 = Date.now();
+    const res = await runChecks({ out: t => out.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root });
+    return { res, split: res.data.results.find(x => x.label === 'core-render 拆仓边界'), log: out.join('\n') };
+  };
+  try {
+    const git = tempGit(root), badRs = 'pub fn bad() { Some(1).unwrap(); }\n', okRs = 'pub fn ok() {}\n';
+    git('commit', '-q', '-m', 'c1');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    assert.equal(typeof planChecks({ staged: [], pushed: [], base: { ref: 'refs/remotes/origin/main', sha: git('rev-parse', 'HEAD') }, mjs: [], eslintOk: true, root }).find(j => j.label === 'core-render 拆仓边界')?.prepare, 'function');
+    // 1) 工作区脏改 + 未跟踪脏文件：Git 快照仍干净，不得误判失败
+    fs.writeFileSync(path.join(root, libPath), badRs);
+    fs.writeFileSync(path.join(root, 'beiming/sources/core/path/src/untracked.rs'), 'fn dirty() { x.unwrap(); }\n');
+    const r1 = await run();
+    assert.equal(r1.res.exitCode, undefined, `工作区未暂存脏改不得污染 Git 快照校验：\n${r1.log}`);
+    assert.equal(r1.split.ok, true);
+    fs.rmSync(path.join(root, 'beiming/sources/core/path/src/untracked.rs'));
+    // 2) 暂存坏代码后工作区改干净（未重暂存）：必须校验 index 快照并拦截退出 4
+    git('add', '--', libPath);
+    fs.writeFileSync(path.join(root, libPath), okRs);
+    const r2 = await run();
+    assert.equal(r2.res.exitCode, 4, `暂存区含 .unwrap() 但工作区改好仍应拦截：\n${r2.log}`);
+    assert.equal(r2.split.ok, false);
+    // 3) HEAD 提交坏代码，仅暂存修复不提交：必须校验 HEAD 快照并拦截退出 4
+    fs.writeFileSync(path.join(root, libPath), badRs); git('add', '--', libPath); git('commit', '-q', '-m', 'c2-bad');
+    fs.writeFileSync(path.join(root, libPath), okRs); git('add', '--', libPath);
+    const r3 = await run();
+    assert.equal(r3.res.exitCode, 4, `HEAD 含 .unwrap() 仅暂存修复未提交仍应拦截：\n${r3.log}`);
+    assert.equal(r3.split.ok, false);
+  } finally { cleanup(); }
+  const nonGit = makeRepo({ [cargoPath]: cargo, [libPath]: 'pub fn ok() {}\n' });
+  try {
+    const j = planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: true, root: nonGit.root }).find(x => x.label === 'core-render 拆仓边界');
+    assert.equal(j.prepare, undefined);
+    assert.deepEqual(j.args.slice(-2), ['--root', nonGit.root]);
+  } finally { nonGit.cleanup(); }
+  const afterTmp = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-lint-') && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, [], `core-render 快照临时目录须清理干净，残留：${afterTmp.join(', ')}`);
+});
+
+test('多层待推送并发合规扫描：共享只读基准索引与有界并发截获隐藏在第 3 层的本机路径违规、短停无残留目录且默认预算未放宽', { timeout: 120000 }, async () => {
+  assert.equal(DEFAULT_BUDGET_MS, 15000, '默认快档预算不得放宽');
+  assert.equal(DEFAULT_AFFECTED_BUDGET_MS, 60000, '--with-affected 默认预算不得放宽');
+  const beforeTmp = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-')));
+
+  // 1) 5 层待推送历史：违规本机路径隐藏在第 3 层（layers[2]），后续提交覆盖并在 HEAD 删除该文件
+  const leakLine = `export const leak = "${['/ho', 'me/alice/repo/x.js'].join('')}";\n`;
+  const repoFail = makeRepo({
+    '.orca/track-policy.json': JSON.stringify(policy),
+    'a.mjs': 'export const a = 1;\n',
+  }, { git: true });
+  try {
+    const git = tempGit(repoFail.root);
+    git('commit', '-q', '-m', 'c1-base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const writeCommit = (body, msg) => {
+      fs.writeFileSync(path.join(repoFail.root, 'target.mjs'), body);
+      git('add', '--', 'target.mjs');
+      git('commit', '-q', '-m', msg);
+    };
+    // git log 按新到旧输出：c6 → layer 0，c5 → layer 1，c4（违规）→ layer 2（第 3 层），c3 → layer 3，c2 → layer 4
+    writeCommit('export const v = 1;\n', 'c2-clean-1');
+    writeCommit('export const v = 2;\n', 'c3-clean-2');
+    writeCommit(leakLine, 'c4-leak-layer3');
+    writeCommit('export const v = 4;\n', 'c5-clean-4');
+    writeCommit('export const v = 5;\n', 'c6-clean-5');
+    git('rm', '-q', 'target.mjs');
+    git('commit', '-q', '-m', 'c7-delete-target');
+
+    const f = collectFiles(repoFail.root);
+    assert.equal(f.error, null);
+    assert.deepEqual(f.staged, []);
+    assert.deepEqual(f.pushed, [], 'HEAD 删除后净树 diff 应为空');
+    const layers = partitionBlobs(f.pushedBlobs);
+    assert.equal(layers.length, 5, `应切出 5 个快照层，实际 ${layers.length}`);
+
+    // 验证 planChecks 对多层待推送合规扫描挂上共享基准与有界并发 4
+    const jobs = planChecks({
+      staged: f.staged, pushed: f.pushed, deleted: f.deleted,
+      stagedBlobs: f.stagedBlobs, pushedBlobs: f.pushedBlobs,
+      base: f.base, mjs: [], py: [], eslintOk: true, root: repoFail.root,
+    });
+    const compJob = jobs.find(j => j.label.startsWith('合规扫描（待推送提交'));
+    assert.ok(compJob, '应生成待推送提交合规扫描任务');
+    assert.equal(typeof compJob.prepareShared, 'function', '多层待推送合规扫描应挂上 prepareShared');
+    assert.equal(compJob.parallelPrepares, 4, '多层待推送合规扫描应使用有界并发 4');
+
+    // 直接验证 preparePushRangeShared + pushRangeGitdir(..., shared) 复刻第 3 层违规内容并清理基准目录
+    const shared = preparePushRangeShared(f.base, repoFail.root);
+    let baseDir = null;
+    try {
+      baseDir = path.dirname(shared.baseIndexPath);
+      assert.ok(fs.existsSync(shared.baseIndexPath), '共享基准 index 文件应存在');
+      const g = pushRangeGitdir(f.base, repoFail.root, layers[2], shared);
+      try {
+        const names = execFileSync('git', ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], { cwd: repoFail.root, env: g.env }).toString('utf8').split('\0').filter(Boolean);
+        assert.deepEqual(names, ['target.mjs']);
+        assert.equal(execFileSync('git', ['show', ':target.mjs'], { cwd: repoFail.root, env: g.env }).toString(), leakLine, '第 3 层快照应精确还原早先提交中的违规内容');
+      } finally { fs.rmSync(g.dir, { recursive: true, force: true }); }
+    } finally { shared.cleanup(); }
+    assert.equal(fs.existsSync(baseDir), false, 'shared.cleanup() 应删除基准临时目录');
+
+    // 端到端 runChecks：并发合规扫描必须 100% 截获隐藏在第 3 层的本机路径违规（exitCode 4）
+    const lines = [];
+    const t0 = Date.now();
+    const r = await runChecks({ out: t => lines.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0, deadline: t0 + 60000, root: repoFail.root });
+    assert.equal(r.exitCode, 4, `并发合规扫描必须截获隐藏在第 3 层的本机路径违规：\n${lines.join('\n')}`);
+    const scan = r.data.results.find(x => x.label.startsWith('合规扫描（待推送提交'));
+    assert.ok(scan, `缺少待推送合规扫描项：${JSON.stringify(r.data.results)}`);
+    assert.equal(scan.ok, false);
+    assert.equal(scan.code, 4);
+    assert.match(lines.join('\n'), /comp\.local-paths/);
+  } finally { repoFail.cleanup(); }
+
+  // 2) 全清洁多层历史（4 层）：并发扫描全部通过并返回 exitCode === undefined
+  const repoOk = makeRepo({
+    '.orca/track-policy.json': JSON.stringify(policy),
+    'a.mjs': 'export const a = 1;\n',
+  }, { git: true });
+  try {
+    const git = tempGit(repoOk.root);
+    git('commit', '-q', '-m', 'c1-base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    for (let i = 1; i <= 4; i++) {
+      fs.writeFileSync(path.join(repoOk.root, 'clean.mjs'), `export const step = ${i};\n`);
+      git('add', '--', 'clean.mjs');
+      git('commit', '-q', '-m', `c-clean-${i}`);
+    }
+    const fOk = collectFiles(repoOk.root);
+    assert.equal(partitionBlobs(fOk.pushedBlobs).length, 4);
+    const lOk = [], tOk = Date.now();
+    const rOk = await runChecks({ out: t => lOk.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: tOk, deadline: tOk + 60000, root: repoOk.root });
+    assert.equal(rOk.exitCode, undefined, `全清洁 4 层历史并发合规扫描应全部通过：\n${lOk.join('\n')}`);
+    const scanOk = rOk.data.results.find(x => x.label.startsWith('合规扫描（待推送提交'));
+    assert.equal(scanOk.ok, true);
+    assert.equal(scanOk.code, 0);
+  } finally { repoOk.cleanup(); }
+
+  // 3) runWithDeadline 收到 AbortSignal 早停：立即终止子进程与孙进程树
+  const ac = new AbortController();
+  const script = "const { spawn } = require('node:child_process'); const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log('GRANDCHILD=' + g.pid); setInterval(() => {}, 1000);";
+  const abortTimer = setTimeout(() => ac.abort(), 1500);
+  const aborted = await runWithDeadline(['-e', script], Date.now() + 20000, { signal: ac.signal });
+  clearTimeout(abortTimer);
+  assert.equal(aborted.code, null);
+  assert.match(aborted.out, /已取消/);
+  const gpid = Number(/GRANDCHILD=(\d+)/.exec(aborted.out)?.[1]);
+  assert.ok(gpid > 0, `应拿到孙进程 pid，实际输出：${aborted.out}`);
+  assert.equal(await waitFor(() => gone(gpid), 10000), true, `早停中止后孙进程 ${gpid} 不得残留`);
+
+  // 4) 核实 os.tmpdir() 无任何新增残留 bm-pre-push-* 临时目录（含 bm-pre-push-base-* 与 bm-pre-push-*）
+  const afterTmp = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('bm-pre-push-') && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, [], `并发合规扫描与早停清理后不得残留 bm-pre-push-* 临时目录，残留：${afterTmp.join(', ')}`);
+});
+
 test('主命令端到端：默认快档与 --with-affected 双档信封、预算自动提升与 --help 均合规', { timeout: 240000 }, async () => {
   // 跑的是真仓库（架构守卫、轨道策略、合规扫描都要读它）；预算放宽到不因 CI 机器慢而误杀，默认预算与快轨线是常量，另行断言
   assert.equal(DEFAULT_BUDGET_MS, 15000);
@@ -913,7 +1128,7 @@ test('主命令端到端：默认快档与 --with-affected 双档信封、预算
   assert.equal(d.passed, d.total);
   assert.equal(d.results.length, d.total);
   const labels = d.results.map(x => x.label);
-  for (const name of ['架构守卫', 'CI 分流单测', '变更日志检查', '轨道策略']) assert.ok(labels.includes(name), `缺「${name}」：${labels.join('、')}`);
+  for (const name of ['架构守卫', 'CI 分流单测', '变更日志检查', 'core-render 拆仓边界', '轨道策略']) assert.ok(labels.includes(name), `缺「${name}」：${labels.join('、')}`);
   assert.ok(labels.some(l => l.startsWith('合规扫描')), labels.join('、'));
   assert.ok(labels.some(l => l.startsWith('ESLint')), labels.join('、'));
   assert.ok(labels.some(l => l.startsWith('Python 语法检查')), labels.join('、'));
@@ -940,4 +1155,108 @@ test('主命令端到端：默认快档与 --with-affected 双档信封、预算
   const bad = await runNode(script, ['--budget-ms', 'abc', '--json']);
   assert.equal(bad.code, 2);
   assert.equal(bad.json.error.code, 'usage.bad-value');
+});
+
+// ───────────────────────── core-render 拆仓门禁：符号链接（tree mode 120000）Fail-Closed ─────────────────────────
+
+test('coreRenderSplitJob：crate 下 mode 120000 的 Git 符号链接被拒收，普通文件照常放行（暂存区与 HEAD 树都查）', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(git('init', '-q').status, 0);
+  const crate = path.join(root, 'beiming', 'sources', 'core', 'path');
+  fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "beiming-core-path"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nwgpu = "30"\n\n[features]\ndefault = []\n');
+  fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), 'fn main() {}\n');
+  assert.equal(git('add', '-A').status, 0);
+
+  // 负向：只有普通文件时不得误报
+  const clean = coreSplitSymlinks(root);
+  assert.deepEqual([clean.ok, clean.links, clean.error], [true, [], null]);
+  assert.equal(coreRenderSplitJob(root).fail, undefined, '没有符号链接时不得 Fail-Closed');
+
+  // 正向：加入一个指向 crate 外的符号链接并入库（快照物化会把它写成普通文件，词法放行会漏掉逃逸）
+  fs.symlinkSync('../../../../outside', path.join(crate, 'src', 'escape'));
+  assert.equal(git('add', '-A').status, 0);
+  const staged = git('ls-files', '-s', '--', 'beiming/sources/core/path');
+  assert.match(staged.stdout, /^120000 \S+ 0\tbeiming\/sources\/core\/path\/src\/escape$/m, '夹具应是 mode 120000 的符号链接');
+  assert.deepEqual(coreSplitSymlinks(root).links, ['beiming/sources/core/path/src/escape']);
+  assert.match(coreRenderSplitJob(root).fail ?? '', /符号链接/, '暂存区里的符号链接必须 Fail-Closed 拒收');
+
+  // HEAD 树同样查：提交后从暂存区删掉链接，base 快照（HEAD:file）仍会物化它
+  const commit = git('commit', '-qm', 'init');
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(git('rm', '-q', '--cached', 'beiming/sources/core/path/src/escape').status, 0);
+  fs.rmSync(path.join(crate, 'src', 'escape'));
+  assert.deepEqual(coreSplitSymlinks(root).links, ['beiming/sources/core/path/src/escape'], 'HEAD 树里的符号链接同样要检出');
+  assert.match(coreRenderSplitJob(root).fail ?? '', /符号链接/);
+});
+
+test('coreSplitSymlinks：crate 目录未被跟踪时返回空清单；git 读不到时 Fail-Closed 报错', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-empty-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.equal(spawnSync('git', ['-C', root, 'init', '-q'], { encoding: 'utf8', windowsHide: true }).status, 0);
+  const empty = coreSplitSymlinks(root);
+  assert.deepEqual([empty.ok, empty.links, empty.error], [true, [], null], '未跟踪 crate 时没有符号链接，也不该报错');
+  // 不是 git 仓库：ls-files 失败 → Fail-Closed，不静默放行
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-symlink-plain-'));
+  t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
+  const bad = coreSplitSymlinks(plain);
+  assert.equal(bad.ok, false, '读不到 git 清单时必须 Fail-Closed');
+  assert.match(bad.error ?? '', /读不到暂存区/);
+});
+
+test('coreSplitSymlinks：hasHead 仅在 status===1 且无信号/错误时按无 HEAD 放行，非 0 非 1 退出码、信号中断或进程错误一律 Fail-Closed', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pre-push-head-fail-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(git('init', '-q').status, 0);
+  const crate = path.join(root, 'beiming', 'sources', 'core', 'path', 'src');
+  fs.mkdirSync(crate, { recursive: true });
+  fs.writeFileSync(path.join(crate, 'lib.rs'), 'pub fn ok() {}\n');
+  assert.equal(git('add', '--', 'beiming/sources/core/path/src/lib.rs').status, 0);
+
+  // 1) 无 HEAD（未提交的全新仓库，真实 git rev-parse 退出码 1、无信号无错误）：正常放行
+  const revCheck = git('rev-parse', '--verify', '--quiet', 'HEAD');
+  assert.equal(revCheck.status, 1);
+  assert.equal(revCheck.signal, null);
+  assert.equal(revCheck.error, undefined);
+  const unborn = coreSplitSymlinks(root);
+  assert.deepEqual([unborn.ok, unborn.links, unborn.error], [true, [], null], 'status===1 且无信号/错误时应按无 HEAD 放行');
+
+  const withHeadStub = (headResult) => (cmd, args, opts) => (
+    args[0] === 'rev-parse' ? headResult : spawnSync(cmd, args, opts)
+  );
+
+  // 2) 非 0 非 1 退出码（真实子进程退出 128 与退出 2）：必须 Fail-Closed，绝不静默跳过 HEAD 符号链接扫描
+  const exit128 = spawnSync(process.execPath, ['-e', 'process.stderr.write("fatal: corrupted head\\n"); process.exit(128)'], { windowsHide: true });
+  assert.equal(exit128.status, 128);
+  assert.equal(exit128.signal, null);
+  assert.equal(exit128.error, undefined);
+  const r128 = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub(exit128) });
+  assert.equal(r128.ok, false, 'hasHead 退出码 128 必须 Fail-Closed');
+  assert.match(r128.error ?? '', /退出码 128/);
+  assert.match(r128.error ?? '', /fatal: corrupted head/);
+
+  const r2 = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 2, signal: null, error: undefined, stderr: Buffer.alloc(0) }) });
+  assert.equal(r2.ok, false, 'hasHead 退出码 2 必须 Fail-Closed');
+  assert.match(r2.error ?? '', /退出码 2/);
+
+  // 3) 信号中断（POSIX 下真实子进程被 SIGTERM 终止；以及 status===1 但带信号）：一律 Fail-Closed
+  const sigRes = process.platform === 'win32'
+    ? { status: null, signal: 'SIGTERM', error: undefined, stderr: Buffer.alloc(0) }
+    : spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], { windowsHide: true });
+  assert.equal(sigRes.signal, 'SIGTERM');
+  const rSig = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub(sigRes) });
+  assert.equal(rSig.ok, false, 'hasHead 被信号中断时必须 Fail-Closed');
+  assert.match(rSig.error ?? '', /SIGTERM/);
+
+  const rStatus1WithSig = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 1, signal: 'SIGTERM', error: undefined, stderr: Buffer.alloc(0) }) });
+  assert.equal(rStatus1WithSig.ok, false, '即使 status===1 但携带 signal 也必须 Fail-Closed');
+  assert.match(rStatus1WithSig.error ?? '', /SIGTERM/);
+
+  // 4) 进程错误（即使 status===1）：必须 Fail-Closed
+  const rErr = coreSplitSymlinks(root, undefined, { spawnGit: withHeadStub({ status: 1, signal: null, error: new Error('spawnSync git ETIMEDOUT'), stderr: Buffer.alloc(0) }) });
+  assert.equal(rErr.ok, false, 'hasHead 出现进程错误时必须 Fail-Closed');
+  assert.match(rErr.error ?? '', /ETIMEDOUT/);
 });

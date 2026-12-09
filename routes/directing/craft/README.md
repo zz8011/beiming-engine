@@ -105,7 +105,7 @@ B 北冥原生路线 · BNE 的材质、场景与运行在 `docs/routes/raea-nat
 
 | 词 | 含义 |
 |---|---|
-| 中间件／高码率分发版／网页版 | `video.mjs` 产物／`mux.sh` 产物（仓库现称"母带"，实际是 H.264 分发件）／`build.sh` 两遍 9 Mbps 产物。行业里的母带指最高质量的交付件（无损序列或 ProRes、配 24-bit PCM），A 路线仅保留[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-master-intermediate/card.json) |
+| 中间件／高码率分发版／网页版 | `video.mjs` 产物／`mux.sh` 产物（仓库现称"母带"，实际是 H.264 分发件）／`build.sh` 两遍 9 Mbps 产物。行业里的母带指最高质量的交付件（无损序列或 ProRes、配 24-bit PCM），A 路线仅保留占位卡（只读过，尚未接入渲染） |
 | 代际损失 | 每多一代有损编码叠加的画质损失（video §5.2） |
 | 全范围／有限范围 | YUV 的 0–255 与 16–235；标签与像素要一致（video §4） |
 | 质量门 | 判定而不只是打印的交付检查（video §6） |
@@ -148,15 +148,15 @@ C 路线的风格（木刻、水彩、像素、皮影……）落到 A 路线执
 |---|---|---|
 | Canvas 2D 画法（人物、道具、纸片） | 画布层 `canvasLayer`（`engine/stage/plates.js:48`）；要按深度取细笔触就用抠像面片 `cutoutPlane`（`plates.js:78`） | 画布按设计尺寸乘 K 建；Canvas 滤镜长度不随变换缩放，要手动乘倍率（`src/shotB.js:16-17,36,40`） |
 | 二维笔刷、墨迹、水洗、发丝 | `engine/paint/` 下的 `ink.js`、`wash.js`、`path.js`、`strand.js`、`curve.js` | 人物配方见 animation §4.4（`src/girl.js`） |
-| 二维光效：轮廓光、内渗光、光包裹、垫底辉光 | `engine/paint/light.js`（`rimPass`、`rimBleed`、`lightWrap`、`glowBehind`，`light.js:1-12`） | 只作用于 2D 画布层；三维物体与底板之间的光包裹（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/post/craft-plate-light-wrap/card.json)）（two-five-d §4.1） |
+| 二维光效：轮廓光、内渗光、光包裹、垫底辉光 | `engine/paint/light.js`（`rimPass`、`rimBleed`、`lightWrap`、`glowBehind`，`light.js:1-12`） | 只作用于 2D 画布层；三维物体与底板之间的光包裹（占位卡：只读过，尚未接入渲染）（two-five-d §4.1） |
 | 纸纹、颗粒、暗角 | look 的 `paper`、`grain`、`vignette`（`src/look.js:45-47`） | 非北冥风格先关掉，再按本风格重定强度与尺度 |
 | 颜料笔触 | Kuwahara（`src/look.js:41`） | 版画、像素、扁平矢量这类风格通常要关掉 |
-| 轮廓线 | ID 墨线（屏幕后期）或 2D 自绘线 | ID 墨线的线色是整帧一个（toon 判据 8；[占位卡：只读过，尚未接入渲染](../../../beiming/cards/post/craft-object-ink-color/card.json)） |
+| 轮廓线 | ID 墨线（屏幕后期）或 2D 自绘线 | ID 墨线的线色是整帧一个（toon 判据 8；占位卡：只读过，尚未接入渲染） |
 | 分对象帧率 | `hold(f, n)`、`heldTime(f, n)`（`engine/core/clock.js:12-13`） | 切换锚点见 animation §2.9 |
-| 时间线、事件表、cuecheck | 作品按 `film.json` 接 `engine/production/timeline.js` 与 `engine/core/tempo.js` | A/C 对齐核验已接入 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py`；卡片库独立节拍网格卡仍为只读（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/time/craft-beat-grid/card.json)） |
-| 读字检查 | 页面已有 `window.TEXTS`（`src/hud.js:362-381`） | `tools/qa/checks/texts.mjs`（`npm run qa -- texts`）已自动核验画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡：[核对文字可读时长](../../../beiming/cards/delivery/craft-text-duration/card.json)、[检查文字安全区](../../../beiming/cards/delivery/craft-text-safe-area/card.json)在卡片库仍为只读占位卡；C 快照旧脚本直接跑 A 片会 404，见 video §6） |
-| 运动模糊 | — | A 路线（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-motion-blur/card.json)）；做法参照 two-five-d §3.3 |
-| 矢量或 SVG 管线、二维骨架、精灵表 | — | 占位卡：[矢量或 SVG 管线](../../../beiming/cards/two-d/craft-vector-svg/card.json)、[通用二维骨架](../../../beiming/cards/two-d/craft-skeleton/card.json)、[精灵表](../../../beiming/cards/two-d/craft-sprite-sheet/card.json)（均只读过，尚未接入渲染） |
+| 时间线、事件表、cuecheck | 作品按 `film.json` 接 `engine/production/timeline.js` 与 `engine/core/tempo.js` | A/C 对齐核验已接入 `tools/qa/checks/sync.mjs`（`sync.events`）与 `engine/audio/cuecheck.py`；卡片库独立节拍网格卡仍为只读（占位卡：只读过，尚未接入渲染） |
+| 读字检查 | 页面已有 `window.TEXTS`（`src/hud.js:362-381`） | `tools/qa/checks/texts.mjs`（`npm run qa -- texts`）已自动核验画内、安全区、停留时长、对比度、cmap 缺字与中文断行（独立卡：核对文字可读时长、检查文字安全区在卡片库仍为只读占位卡；C 快照旧脚本直接跑 A 片会 404，见 video §6） |
+| 运动模糊 | — | A 路线（占位卡：只读过，尚未接入渲染）；做法参照 two-five-d §3.3 |
+| 矢量或 SVG 管线、二维骨架、精灵表 | — | 占位卡：矢量或 SVG 管线、通用二维骨架、精灵表（均只读过，尚未接入渲染） |
 
 ## 7. 待实现能力与占位卡去哪查
 

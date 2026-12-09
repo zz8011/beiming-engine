@@ -1,5 +1,5 @@
 // S12：输入计划、F9、真实 Blender 求值网格和渲染隔离。
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../../core/kernel/schema.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ const NAMES = ['part.b', 'part', 'part.a.z', 'part.a', 'partly', 'root'];
 const BAD_FRAMES = [-1, 2, 0.5, NaN, Infinity, '0', null, undefined, 0n, {}, Symbol('frame')];
 const code = (want) => (e) => { assert.equal(e.code, want, e.message); return true; };
 const bad = code('usage.bad-argument');
-const valid = new Ajv2020({ strict: false }).compile(resultSchema);
+const valid = new SchemaRegistry().compile(resultSchema);
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `期望 ${b} ± ${eps}，实际 ${a}`);
 const nearArray = (a, b) => { assert.equal(a.length, b.length); a.forEach((v, i) => near(v, b[i])); };
 

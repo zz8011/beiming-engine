@@ -1,0 +1,3 @@
+- 修复 `tools/styles-33/render-style-film.mjs` 在仓内风格卡被剥离后 `--batch all` 与 `--style <slug>` 100% 失败：新增 `--cards-dir <path>` 与环境变量 `BEIMING_STYLE_CARDS_DIR` 指定外置风格卡目录（支持 `<kind>/craft-style-<slug>/card.json` 与 `<slug>/card.json` 两种布局），找不到风格卡时报可操作的错误提示，并补 `tools/styles-33/render-style-film.test.mjs` 回归单测。
+- 移除 `site/data/assimilated-styles.json` 里 33 处指向已剥离 `beiming/cards/*/craft-style-*` 的失效 `cardPath`，`tools/build-showcase.py` 不再为这 33 条风格拼出 GitHub 404 的 `sourceUrl`；`tests/style/assimilated-styles.test.mjs` 新增死链断言。
+- 修正 `routes/directing/craft/animation.md` 第 37、91 行被批量去链接误删的方括号（恢复 `[0, 1)`，清理未闭合的 `[`）。

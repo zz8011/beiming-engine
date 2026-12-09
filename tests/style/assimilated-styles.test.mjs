@@ -116,6 +116,28 @@ test('33 式同化风格目录完整、标识符脱敏、锚点有效且引擎�
   }
 });
 
+test('EXP-PR16-P2-2：站点风格数据不含指向已剥离仓内风格卡的死 cardPath', () => {
+  const siteDataPath = path.join(ROOT, 'site/data/assimilated-styles.json');
+  const films = JSON.parse(fs.readFileSync(siteDataPath, 'utf8'));
+  assert.ok(Array.isArray(films) && films.length === 33, `站点风格数据应仍是 33 条，实际 ${films?.length}`);
+
+  for (const film of films) {
+    assert.ok(film.id && film.styleId && film.docPath, `${film.id} 缺少必要字段`);
+    // tools/build-showcase.py 会把 cardPath 拼成 {REPO}/tree/main/{cardPath} 的 sourceUrl；
+    // 仓内 beiming/cards/*/craft-style-* 已在 PR #16 剥离，留着就是 GitHub 404 死链。
+    if (film.cardPath === undefined) continue;
+    assert.equal(
+      /^beiming\/cards\//.test(film.cardPath),
+      false,
+      `${film.id} 的 cardPath 指向已剥离的仓内风格卡目录: ${film.cardPath}`,
+    );
+    assert.ok(
+      fs.existsSync(path.join(ROOT, film.cardPath)),
+      `${film.id} 的 cardPath 在仓内不存在: ${film.cardPath}`,
+    );
+  }
+});
+
 test('同化风格目录与全部七册全文零上游标识、零色值常量、零样片残余且出处合规', () => {
   const rawJson = fs.readFileSync(CATALOG_PATH, 'utf8');
   for (const pat of STRICT_FORBIDDEN) {

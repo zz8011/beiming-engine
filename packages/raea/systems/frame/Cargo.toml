@@ -1,0 +1,29 @@
+[package]
+name = "beiming-raea-sys-frame"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A frame's rows as beiming-raea's passes read them: FrameRows, the loaded edit, the clock, a row's values, colours and sources, and the passes' share of Bevy's render API"
+
+[features]
+# the clips' decoders (Media)
+native = ["dep:beiming-raea-io-media"]
+
+[dependencies]
+# a row's per-frame tables (tables), split out at the crate limit (11-29)
+beiming-raea-core-tables = { path = "../../core/tables" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render", "bevy_ui"] }
+beiming-raea-core-program = { path = "../../core/program" }
+# cuts between cameras (systems/shots), as beiming-raea_sys_frame::shots
+beiming-raea-sys-shots = { path = "../shots" }
+# a staticFile path (/media/x) as a file: the media folders it can be in (beiming-raea-core-scene media_path)
+beiming-raea-core-scene = { path = "../../core/scene" }
+# the layer key (key_of), shared with the page's half of the layer pass
+beiming-raea-sys-layers = { path = "../layers" }
+serde_json = "1"
+beiming-raea-io-media = { path = "../../io/media", default-features = false, optional = true }
+
+# the Vulkan device's own memory, for the shadow maps' default size (shadow.rs)
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+wgpu = "=30.0.1"

@@ -1,0 +1,3 @@
+- `core/backends/page/mask.mjs`：`copyMasked` 的目标不在 wasm 内存里时（普通 `Buffer`、`SharedArrayBuffer`）改走一块模块级中转内存，按块拷入、SIMD 向量异或后再拷出，不再逐字节走 JS 循环；掩码线程与接收端都受益，协议与安全边界不变。
+- `core/backends/page/ws-upgrade.mjs`：`node:http` 回退路径上 `readSync` 直读循环的单次排水上限从 4 MiB 提到 `MAX_MESSAGE`，一帧 1080p RGBA8 可以一次事件读完，不必等下一次 `data` 事件。
+- 实测（Node 26.14.0 `abi=147`，`node core/backends/bench.mjs --node-http`，1920×1080 RGBA8 四帧 SHA-256 核对）：`medianMs` 由 8.36–8.52 ms 降到 1.51–1.72 ms，`sha256Matches: true`、0 损坏帧；`limitMs: 1.5` 未改动。

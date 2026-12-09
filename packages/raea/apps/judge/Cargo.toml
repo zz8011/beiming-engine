@@ -1,0 +1,18 @@
+[package]
+name = "beiming-raea-app-judge"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea judge: a review's sheets judged by clef-omni on a frozen rubric, the pass decided in code, calibrated against the person's eye before it gates"
+
+[dependencies]
+dunce = "1"
+beiming-raea-io-home = { path = "../../io/home" }
+# what a judge saw, as beiming-raea's one Finding (docs/direction.feature DR3)
+beiming-raea-core-facts = { path = "../../core/facts" }
+serde_json = "1"
+beiming-raea-runtime-bundle = { path = "../../runtime/bundle" }
+# the one clef client: the question format and the call, routed to the person's plan first (docs/ask.feature AK1b)
+beiming-raea-core-ask = { path = "../../core/ask" }
+beiming-raea-io-clef = { path = "../../io/clef" }

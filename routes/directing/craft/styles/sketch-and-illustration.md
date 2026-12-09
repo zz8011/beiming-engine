@@ -14,7 +14,7 @@
 - **适用题材**：自然科普剖面、生态与地质演化、地下管网与隐蔽构造解说、儿童与博物绘本科普。
 
 ### 材质与渲染管线
-1. **双倍超采样 G-Buffer 重绘**（技术卡：[彩铅科普插画四层纸齿与完整度通道](../../../../beiming/cards/shading/craft-style-colored-pencil-cutaway/card.json) 已达 `reproduced`、`c2d-comp` 含像素滤镜与自测，3D G-Buffer 通道仍需作品层着色器）：三维场景以 2× 分辨率输出反照率/对象编号、光照/深度/法线、排线方向以及参考相机锚点坐标与显现时间缓冲，随后经全屏着色器按纸齿（细颗粒 + 纤维 + 柔和起伏）完成四层彩铅着色并 2× 盒式下采样。
+1. **双倍超采样 G-Buffer 重绘**（技术卡：彩铅科普插画四层纸齿与完整度通道（外置风格卡目录 `--cards-dir`）已达 `reproduced`、`c2d-comp` 含像素滤镜与自测，3D G-Buffer 通道仍需作品层着色器）：三维场景以 2× 分辨率输出反照率/对象编号、光照/深度/法线、排线方向以及参考相机锚点坐标与显现时间缓冲，随后经全屏着色器按纸齿（细颗粒 + 纤维 + 柔和起伏）完成四层彩铅着色并 2× 盒式下采样。
 2. **四层固定叠加顺序**：
    - `L0 铅侧轻铺`：受纸齿限制的柔和大面积固有色底铺；
    - `L1 固有色分块排线`：成片短平行线，按物体结构顺向排布（沿茎干/管线走向、绕石块轮廓、土层固定斜向）；
@@ -41,7 +41,7 @@
 - **声音**：铅笔拟音按绘制事件实时触发（写字高频细沙、排线宽频来回摩擦、土层横扫随屏幕横坐标摆声像），地表风声随相机下沉低通收窄为低频土层底噪；配乐以原声室内乐器为主，避让旁白 300 Hz–4 kHz。
 - **路线与模块**：推荐 **A 路线**（关闭默认北冥 Kuwahara 与墨线，自定义彩铅后期 pass）或 **C 路线 WebGL**。
   - 可复用：`engine/core/clock.js`、`engine/core/math.js`、`engine/overlay/skeleton.js`、`engine/overlay/text.js`、`engine/look/ids.js`、`engine/audio/director.py`、`engine/audio/foley.py`。
-  - 技术卡与仍需扩展（[彩铅科普插画四层纸齿与完整度通道](../../../../beiming/cards/shading/craft-style-colored-pencil-cutaway/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入三维场景，仍需在作品层或 `engine/` 补齐参考相机锚点 G-Buffer 彩铅四层着色器、无透视虚化的「绘制完整度景深」通道。
+  - 技术卡与仍需扩展（彩铅科普插画四层纸齿与完整度通道（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入三维场景，仍需在作品层或 `engine/` 补齐参考相机锚点 G-Buffer 彩铅四层着色器、无透视虚化的「绘制完整度景深」通道。
 - **常见媒介陷阱**：排线锁屏幕导致「透过玻璃看物体」；空白纸面静止等待超 1 秒像渲染故障；生长尖端先出白棍再上色；镜头内出现发光/辉光/景深虚化等三维 CG 痕迹；广角线条过细闪烁。
 
 ---
@@ -77,7 +77,7 @@
 - **声音**：每笔入画向 `window.EV` 登记笔画类型与屏幕横坐标，驱动针管笔高频刮纸、写字短促划动、马克笔柔和低频摩擦以及甩镜纸风声；配乐采用轻盈木质拨奏/敲击乐器，留白段只留落笔声，避开鼓组与厚铺底。
 - **路线与模块**：推荐 **C 路线（Canvas 2D / 离屏 `engine/offscreen/c2d.mjs`）**。
   - 可复用：`engine/paint/ink.js`、`engine/paint/curve.js`、`engine/paint/canvas.js`、`engine/overlay/skeleton.js`、`engine/overlay/brush.js`、`engine/core/clock.js`、`engine/core/tempo.js`、`engine/audio/cues.py`、`engine/audio/cuecheck.py`。
-  - 技术卡与仍需扩展（[视觉笔记倾角排笔积墨填充](../../../../beiming/cards/two-d/craft-style-dotgrid-sketchnote/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐倾斜笔排 + 边缘积墨的 `multiply` 马克笔程序化填充模块。
+  - 技术卡与仍需扩展（视觉笔记倾角排笔积墨填充（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐倾斜笔排 + 边缘积墨的 `multiply` 马克笔程序化填充模块。
 - **常见媒介陷阱**：每帧重随机导致剧烈闪烁；文字整行擦除显像幻灯片；黄色滥用失去索引意义；点阵留白不足导致终帧拥挤；下潜微距时未同步按页面尺度缩细线宽与抖动幅度；中文字体误用常规黑体/楷体与英文手写体割裂。
 
 ---
@@ -112,7 +112,7 @@
 - **声音**：轻盈音高打击/拨弦随牵手与节点计数攀升音阶；拟音包括柔和掌触轻拍、弹起短音、脉冲左右扫频与图形穿切低频轻击；结论前可留纯环境底噪停顿。
 - **路线与模块**：推荐 **C 路线（Canvas 2D / 离屏 `engine/offscreen/c2d.mjs`）**。
   - 可复用：`engine/core/math.js`、`engine/core/tempo.js`、`engine/paint/affine.js`、`engine/overlay/text.js`、`engine/overlay/cjk.js`、`engine/audio/director.py`、`engine/audio/procedural.py`。
-  - 技术卡与仍需扩展（[火柴人切线连续握手与弹簧骨骼](../../../../beiming/cards/motion/craft-style-curve-stick-figure/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐双臂切线连续握手曲线与确定性分段弹簧骨骼求解器。
+  - 技术卡与仍需扩展（火柴人切线连续握手与弹簧骨骼（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐双臂切线连续握手曲线与确定性分段弹簧骨骼求解器。
 - **常见媒介陷阱**：折线四肢显得僵硬断裂；头部做平移弹簧导致头颈脱离；双手碰角而非切线连续；远景人群未切换等比线宽导致细线断碎；弹簧过冲使手臂穿入躯干；引入第二种强调色破坏视觉语义。
 
 ---
@@ -147,7 +147,7 @@
 - **声音**：由页面笔道事件实时合成石墨沙沙声（构造线轻高、写字短促、涂色低宽往复节律）、落笔微轻点与双指滑纸气声；配乐用温暖轻盈原声乐器（尼龙吉他、低音提琴、轻沙锤、颤音琴），转折前可留纯铅笔声近静默。
 - **路线与模块**：推荐 **C 路线（Canvas 2D + 可选 WebGL 纸齿阈值合成）**。
   - 可复用：`engine/paint/curve.js`、`engine/paint/canvas.js`、`engine/overlay/skeleton.js`、`engine/core/math.js`、`engine/core/noise.js`、`engine/audio/director.py`、`engine/audio/foley.py`。
-  - 技术卡与仍需扩展（[平板速写纸齿铅笔与牛耕填色](../../../../beiming/cards/two-d/craft-style-stylus-offset-sketch/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐纸齿阈值化铅笔笔刷合成器与牛耕往复填色揭露器。
+  - 技术卡与仍需扩展（平板速写纸齿铅笔与牛耕填色（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐纸齿阈值化铅笔笔刷合成器与牛耕往复填色揭露器。
 - **常见媒介陷阱**：线条沸腾串味成视觉笔记；色块压在铅笔线上像贴纸；色块边缘过于规整像矢量图；纸齿放在屏幕空间导致缩放爬行；手写笔停在字上挡视野；单页塞入过多对象导致拉远总览辨识不清。
 
 ---
@@ -182,7 +182,7 @@
 - **声音**：毡头粗笔摩擦纸面拟音（较针管笔更低柔、随笔速变亮、落笔带厚实纸垫轻叩、排线短促轻刷），掀页带纸角脆响与滑纸声；配乐采用思考型小型室内乐（低音提琴拨奏、断奏单簧管/巴松、响棒），仅红笔落答案时点缀竖琴或钟琴，问句挂未解决和弦、答句收束主和弦。
 - **路线与模块**：推荐 **C 路线（Canvas 2D / 离屏 `engine/offscreen/c2d.mjs`）**。
   - 可复用：`engine/core/clock.js`、`engine/core/math.js`、`engine/paint/ink.js`、`engine/paint/curve.js`、`engine/overlay/skeleton.js`、`engine/audio/cues.py`、`engine/audio/director.py`、`engine/audio/foley.py`。
-  - 技术卡与仍需扩展（[马克笔墨水密度透射与折角掀页](../../../../beiming/cards/post/craft-style-tri-ink-marker/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐基于密度缓冲的非线性墨水透射合成器与页角折卷掀页转场模块。
+  - 技术卡与仍需扩展（马克笔墨水密度透射与折角掀页（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要沉淀为通用库，仍需在 `engine/` 补齐基于密度缓冲的非线性墨水透射合成器与页角折卷掀页转场模块。
 - **常见媒介陷阱**：文字每帧重随机抖动闪烁；纸面脏污或乱加暗角投影；单页出现两处红焦点稀释语义；推镜把问题标题裁掉半截；在抖动后路径上检测折角导致墨点跳闪；单页塞入多道题而非一页一问。
 
 ---

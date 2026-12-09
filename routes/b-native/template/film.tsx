@@ -10,10 +10,10 @@
 //          声音脚本读同一个帧号放玻璃铃。
 //   灯     灯的材质单独一层卡通覆盖并保留自发光；灯晕在页面层：motion.js 的 lampAt(t) 与 Idle 片段同一个公式，
 //          用 view.js 的 project 投到屏幕贴 <Glow>（layered 画布里三维 Bloom 的光晕落在透明处会丢，天空前看不到）。
-import { AbsoluteFill, Composition, registerRoot, staticFile, useCurrentFrame } from 'raea';
-import { AmbientLight, DirectionalLight } from 'raea/light';
-import { Transform } from 'raea/transform';
-import { ToneMapping, Canvas3D } from 'raea/3d';
+import { AbsoluteFill, Composition, registerRoot, staticFile, useCurrentFrame } from 'beiming-raea';
+import { AmbientLight, DirectionalLight } from 'beiming-raea/light';
+import { Transform } from 'beiming-raea/transform';
+import { ToneMapping, Canvas3D } from 'beiming-raea/3d';
 import { palette, shotAt, project, ShotCamera, Backdrop, PlateCard, ToonModel, TitleReveal, PaperOverlay, Vignette, Glow } from '../../engine/native/index.ts';
 import { lampAt } from './motion.js';
 import { layout } from './layout.js';

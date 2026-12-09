@@ -9,11 +9,9 @@ import os
 import pathlib
 import re
 import select
-import shutil
 import struct
 import subprocess
 import tempfile
-import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile

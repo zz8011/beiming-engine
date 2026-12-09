@@ -1,114 +1,177 @@
 [
   {
     "file": "PS1-missing-denoise-normal.json",
-    "violates": [
-      "PS1"
-    ],
-    "why": "出层方 core 的通道声明里，七个固定通道少了 denoiseNormal"
+    "violates": ["PS1"],
+    "why": "出层方 core 的通道声明里，七个固定通道少了 denoiseNormal",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["sides",0,"table","channels",6]]
+    ]
   },
   {
     "file": "PS1-unregistered-name.json",
-    "violates": [
-      "PS1"
-    ],
-    "why": "单独一份通道声明里有一项叫 lightgroup:Rim：组名带大写字母，不合 3.1 的 lightgroup:<名> 写法，不在登记表里"
+    "violates": ["PS1"],
+    "why": "单独一份通道声明里有一项叫 lightgroup:Rim：组名带大写字母，不合 3.1 的 lightgroup:<名> 写法，不在登记表里",
+    "seed": "table-full.json",
+    "edits": [
+      [["channels",7,"name"],"lightgroup:Rim"],
+      [["channels",9]],
+      [["channels",8]]
+    ]
   },
   {
     "file": "PS1-duplicate-name.json",
-    "violates": [
-      "PS1"
-    ],
-    "why": "单独一份通道声明里 depth 写了两项：通道名重复"
+    "violates": ["PS1"],
+    "why": "单独一份通道声明里 depth 写了两项：通道名重复",
+    "seed": "table-minimal.json",
+    "edits": [
+      [["channels",7],{"name":"depth","components":[{"name":"Z","type":"f32"}],"colorSpace":"none","sample":"sub0","antialiased":false}]
+    ]
   },
   {
     "file": "PS2-depth-antialiased.json",
-    "violates": [
-      "PS2"
-    ],
-    "why": "depth 写成了样本累积、抗锯齿，登记表里是取辅助样本、不抗锯齿"
+    "violates": ["PS2"],
+    "why": "depth 写成了样本累积、抗锯齿，登记表里是取辅助样本、不抗锯齿",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["sides",0,"table","channels",1,"sample"],"accumulate"],
+      [["sides",0,"table","channels",1,"antialiased"],true]
+    ]
   },
   {
     "file": "PS2-normal-components-reversed.json",
-    "violates": [
-      "PS2"
-    ],
-    "why": "core 的 normal 分量写成 Z、Y、X，登记表的次序是 X、Y、Z"
+    "violates": ["PS2"],
+    "why": "core 的 normal 分量写成 Z、Y、X，登记表的次序是 X、Y、Z",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["sides",0,"table","channels",3,"components",0,"name"],"Z"],
+      [["sides",0,"table","channels",3,"components",2,"name"],"X"]
+    ]
   },
   {
     "file": "PS2-albedo-colorspace-none.json",
-    "violates": [
-      "PS2"
-    ],
-    "why": "core 的 denoiseAlbedo 色彩空间写成 none，登记表里是 scene-linear-rec709"
+    "violates": ["PS2"],
+    "why": "core 的 denoiseAlbedo 色彩空间写成 none，登记表里是 scene-linear-rec709",
+    "seed": "check-minimal.json",
+    "edits": [
+      [["sides",0,"table","channels",5,"colorSpace"],"none"]
+    ]
   },
   {
     "file": "PS3-core-lacks-lightgroup.json",
-    "violates": [
-      "PS3"
-    ],
-    "why": "oracle 有 lightgroup:rim2，core 没有：两侧的通道对不上"
+    "violates": ["PS3"],
+    "why": "oracle 有 lightgroup:rim2，core 没有：两侧的通道对不上",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels"]],
+      [["sides",0,"table","channels",9]]
+    ]
   },
   {
     "file": "PS3-oracle-lacks-lightgroup.json",
-    "violates": [
-      "PS3"
-    ],
-    "why": "core 有 lightgroup:rim2，oracle 没有：两侧的通道对不上，和 PS3-core-lacks-lightgroup.json 是相反的那一支"
+    "violates": ["PS3"],
+    "why": "core 有 lightgroup:rim2，oracle 没有：两侧的通道对不上，和 PS3-core-lacks-lightgroup.json 是相反的那一支",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels"]],
+      [["sides",1,"table","channels",9]]
+    ]
   },
   {
     "file": "PS4-depth-id-averaged.json",
-    "violates": [
-      "PS4"
-    ],
-    "why": "边缘像素的辅助样本深度是 2、编号是 3，四个累积样本的深度是 2、5、5、2，编号是 3、7、7、3；交出来的是平均值 3.5 和 5，不是辅助样本的 2 和 3"
+    "violates": ["PS4"],
+    "why": "边缘像素的辅助样本深度是 2、编号是 3，四个累积样本的深度是 2、5、5、2，编号是 3、7、7、3；交出来的是平均值 3.5 和 5，不是辅助样本的 2 和 3",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels",0,"out"],{"depth":3.5,"id":5,"coverage":0.5}],
+      [["pixels",2]],
+      [["pixels",1]]
+    ]
   },
   {
     "file": "PS4-normal-averaged.json",
-    "violates": [
-      "PS4"
-    ],
-    "why": "边缘像素的辅助样本法线是 [0, 0, 1]，交出来的是四个累积样本的平均 [0, 0.3, 0.9]"
+    "violates": ["PS4"],
+    "why": "边缘像素的辅助样本法线是 [0, 0, 1]，交出来的是四个累积样本的平均 [0, 0.3, 0.9]",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels",0,"out","normal"],[0,0.3,0.9]],
+      [["pixels",2]],
+      [["pixels",1]]
+    ]
   },
   {
     "file": "PS4-motion-aux-missing.json",
-    "violates": [
-      "PS4"
-    ],
-    "why": "out 读回了 motion，aux 却没有 motion：交出的值没有辅助样本可对，算不相等"
+    "violates": ["PS4"],
+    "why": "out 读回了 motion，aux 却没有 motion：交出的值没有辅助样本可对，算不相等",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels"],[{"producer":"oracle","x":300,"y":200,"aux":{"id":3,"depth":2.3125},"samples":[{"id":3,"depth":2.25},{"id":3,"depth":2.5},{"id":3,"depth":2.125},{"id":3,"depth":2.375}],"out":{"depth":2.3125,"id":3,"coverage":1,"motion":[0,0]}}]]
+    ]
   },
   {
     "file": "PS5-coverage-is-one.json",
-    "violates": [
-      "PS5"
-    ],
-    "why": "四个累积样本里只有两个的编号和辅助样本相同，覆盖率应是 0.5，写成了 1"
+    "violates": ["PS5"],
+    "why": "四个累积样本里只有两个的编号和辅助样本相同，覆盖率应是 0.5，写成了 1",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels",0,"out","coverage"],1],
+      [["pixels",2]],
+      [["pixels",1]]
+    ]
   },
   {
     "file": "PS6-sides-producer-twice.json",
-    "violates": [
-      "PS6"
-    ],
-    "why": "sides 的两项都是 core：同一个出层方写了两次"
+    "violates": ["PS6"],
+    "why": "sides 的两项都是 core：同一个出层方写了两次",
+    "seed": "check-full.json",
+    "edits": [
+      [["pixels"]],
+      [["sides",0,"table","channels",9]],
+      [["sides",0,"table","channels",8]],
+      [["sides",0,"table","channels",7]],
+      [["sides",1,"producer"],"core"],
+      [["sides",1,"table","channels",9]],
+      [["sides",1,"table","channels",8]],
+      [["sides",1,"table","channels",7]]
+    ]
   },
   {
     "file": "PS6-pixel-producer-not-in-sides.json",
-    "violates": [
-      "PS6"
-    ],
-    "why": "sides 里只有 core，pixels 的第 2 项却写着是 oracle 渲的"
+    "violates": ["PS6"],
+    "why": "sides 里只有 core，pixels 的第 2 项却写着是 oracle 渲的",
+    "seed": "check-full.json",
+    "edits": [
+      [["sides",0,"table","channels",9]],
+      [["sides",0,"table","channels",8]],
+      [["sides",0,"table","channels",7]],
+      [["sides",1]],
+      [["pixels",2]]
+    ]
   },
   {
     "file": "PS1-lightpath-misspelled.json",
-    "violates": [
-      "PS1"
-    ],
-    "why": "单独一份通道声明里有一项叫 diffuseIndirekt：光路通道名拼错，不在登记表里"
+    "violates": ["PS1"],
+    "why": "单独一份通道声明里有一项叫 diffuseIndirekt：光路通道名拼错，不在登记表里",
+    "seed": "table-full.json",
+    "edits": [
+      [["channels",7,"name"],"diffuseDirect"],
+      [["channels",8,"name"],"diffuseIndirekt"],
+      [["channels",9,"name"],"glossyDirect"],
+      [["channels",10],{"name":"glossyIndirect","components":[{"name":"R","type":"f32"},{"name":"G","type":"f32"},{"name":"B","type":"f32"}],"colorSpace":"scene-linear-rec709","sample":"accumulate","antialiased":true}],
+      [["channels",11],{"name":"transmissionDirect","components":[{"name":"R","type":"f32"},{"name":"G","type":"f32"},{"name":"B","type":"f32"}],"colorSpace":"scene-linear-rec709","sample":"accumulate","antialiased":true}],
+      [["channels",12],{"name":"transmissionIndirect","components":[{"name":"R","type":"f32"},{"name":"G","type":"f32"},{"name":"B","type":"f32"}],"colorSpace":"scene-linear-rec709","sample":"accumulate","antialiased":true}],
+      [["channels",13],{"name":"emission","components":[{"name":"R","type":"f32"},{"name":"G","type":"f32"},{"name":"B","type":"f32"}],"colorSpace":"scene-linear-rec709","sample":"accumulate","antialiased":true}],
+      [["channels",14],{"name":"environment","components":[{"name":"R","type":"f32"},{"name":"G","type":"f32"},{"name":"B","type":"f32"}],"colorSpace":"scene-linear-rec709","sample":"accumulate","antialiased":true}]
+    ]
   },
   {
     "file": "PS2-lightpath-with-alpha.json",
-    "violates": [
-      "PS2"
-    ],
-    "why": "core 的 emission 分量写成 R、G、B、A，登记表里光路通道只有 R、G、B"
+    "violates": ["PS2"],
+    "why": "core 的 emission 分量写成 R、G、B、A，登记表里光路通道只有 R、G、B",
+    "seed": "check-lightpaths.json",
+    "edits": [
+      [["sides",0,"table","channels",13,"components",3],{"name":"A","type":"f32"}],
+      [["sides",1]]
+    ]
   }
 ]

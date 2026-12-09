@@ -1,0 +1,10 @@
+{
+  "bevy": "0.20",
+  "plugins": {
+    "render": {
+      "crate": "beiming-raea-render",
+      "beiming-raea": true,
+      "schema": "29d3be85d09e76b5"
+    }
+  }
+}

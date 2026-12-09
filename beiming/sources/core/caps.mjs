@@ -93,7 +93,8 @@ export const caps = (version, opts = {}) => {
       // 输出通道契约 3.1 的八个光路通道（5.11），照 Cycles 的同名渲染层；只在要了其中一个时内核才多写这几格（render-pack --light-paths）
       ...Object.fromEntries(LIGHT_PATHS.map((n) => [n, { type: 'f32', note: LIGHT_PATH_NOTE[n] }])),
     },
-    sceneQuery: ['bbox3d', 'belowGround'],
+    // 穿插按场景包的网格在双精度里算（intersect.mjs，口径同 Blender 帧源）；contact、anchor 没接
+    sceneQuery: ['bbox3d', 'belowGround', 'intersect'],
   // 原生运动模糊：生效的快门交给内核（render-pack 的 shutterAngle、shutterSamples、shutterPosition），见 README.md「运动模糊」
     motionBlur: { mode: 'native', auxAt: 'sub0' },
     determinism: 'hash-same-machine',
@@ -108,5 +109,7 @@ export const caps = (version, opts = {}) => {
     cost: { unit: 'gpu-second' },
     // 灯在元数据里写 null；噪声不估
     metaNull: ['stats.noise', 'lights'],
+    // 考题 needs 引用的能力名：卡通闭包与写实闭包（场景包契约 5.14）在同一次路径追踪里同框出帧，互相投影、反射、溢色
+    ext: { 'core.pathtrace-hybrid': { closures: ['toon', 'surface'] } },
   };
 };

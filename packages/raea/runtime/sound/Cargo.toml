@@ -1,0 +1,24 @@
+[package]
+name = "beiming-raea-runtime-sound"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition's sound, live and rendered: each frame's <Audio> and <Video> sounds, Tone, speech and <Seedling> samples for the one mixer core (beiming-raea-sys-mix)"
+
+[features]
+# bevy_seedling on the one mixer core (beiming-raea-seedling): a game's <Seedling> samples (beiming-raea/seedling); the game
+# player goes without
+seedling = ["dep:beiming-raea-seedling"]
+# the lines said on a frame (beiming-raea/speech), from beiming-raea-runtime-calls' speech worker
+ml = ["dep:beiming-raea-runtime-calls", "beiming-raea-runtime-calls/ml"]
+
+[dependencies]
+beiming-raea-io-trace = { path = "../../io/trace" }
+beiming-raea-io-assets = { path = "../../io/assets" }
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-raea-sys-mix = { path = "../../systems/mix" }
+beiming-raea-seedling = { path = "../../engine/seedling", optional = true }
+beiming-raea-runtime-calls = { path = "../calls", optional = true }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app"] }
+serde_json = "1"

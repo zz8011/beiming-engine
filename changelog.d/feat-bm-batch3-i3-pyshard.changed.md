@@ -1,1 +1,0 @@
-- 优化 `tools/run-tests.mjs` 多文件 Python 测试执行（I3）：开启 `--parallel` 时多文件 Python 组（如 `audio:python` 34 个文件）自动按文件分片多进程并发执行（默认上限 4 进程，新增 `--py-workers <n>` 显式可控，尊重 `tests/<域>/suite.json` 的 `concurrency` 上限，默认设置子进程 BLAS 单线程避免超配，共享整组超时截止时间并按原始文件顺序确定性归并计数、失败与日志）；在 `unit (Node 22)`、`render (tests-beiming)` 与 `windows-paths` 中无需改动工作流即可显著降低 `audio:python` 墙钟耗时。

@@ -1,1 +1,0 @@
-- 优化 GitHub Actions 云端缓存治理：新增 `.github/workflows/cache-cleanup.yml` 在同仓 PR 关闭时零检出自动清理 `refs/pull/<N>/merge` 缓存；`ci.yml` 的 `unit-matrix` 与 `render` 在自托管运行器路径跳过云端缓存读写并在 `render` 优先复用镜像预装 Playwright 浏览器；移除 `conformance-5090.yml` 两个自托管作业的 `setup-node` `cache: npm`（托管 `ubuntu-24.04` 行为不变）。对作品画面与混音无影响。

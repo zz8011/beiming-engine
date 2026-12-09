@@ -1,5 +1,5 @@
 // 契约 6 的独立读回核对。所有观测取自包文件；源场景计数由调用方从 Blender IPC 提供。
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../../core/kernel/schema.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { open, readFile, readdir, stat } from 'node:fs/promises';
@@ -9,15 +9,15 @@ import errorSchema from '../../kernel/contracts/errors/schema/errors.schema.json
 import recordSchema from '../../kernel/contracts/scene-pack/schema/scene-pack-check.schema.json' with { type: 'json' };
 import packSchema from '../../kernel/contracts/scene-pack/schema/scene-pack.schema.json' with { type: 'json' };
 
-const ajv = new Ajv2020({ strict: false, schemas: [errorSchema, packSchema, recordSchema] });
+const registry = new SchemaRegistry({ schemas: [errorSchema, packSchema, recordSchema] });
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const same = (a, b) => Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 function need(condition, message) {
   if (!condition) throw new Error(message);
 }
 function validate(schema, value) {
-  const valid = ajv.getSchema(schema.$id);
-  need(valid(value), `${schema.title} schema: ${ajv.errorsText(valid.errors)}`);
+  const valid = registry.getSchema(schema.$id);
+  need(valid(value), `${schema.title} schema: ${registry.errorsText(valid.errors)}`);
 }
 function check(id, record) {
   const errors = checks[id](record);

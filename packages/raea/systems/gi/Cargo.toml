@@ -1,0 +1,14 @@
+[package]
+name = "beiming-raea-sys-gi"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "beiming-raea GI's screen side: each pixel's indirect diffuse light from the world cache, read by the main pass"
+
+[dependencies]
+beiming-raea-sys-rt = { path = "../rt" }
+beiming-raea-sys-compose = { path = "../compose" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std", "default_app", "3d_bevy_render"] }
+# the screen passes' GPU timestamps (as beiming-raea-sys-rt times its own)
+wgpu = "=30.0.1"

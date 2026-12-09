@@ -78,7 +78,6 @@
     "imports": [
       "numpy",
       "scipy.signal",
-      "numba",
       "soundfile",
       "soxr",
       "PIL.Image",
@@ -140,28 +139,14 @@
     "integratedPattern": "intel\\(r\\) (uhd|iris|hd)|intel.*graphics|radeon\\(tm\\) graphics|amd radeon\\(tm\\) graphics"
   },
   "raea": {
+    "lockFile": "engine/native/runtime.lock.json",
+    "sourceDir": "packages/raea",
     "versionSource": "engine/render/native.mjs",
     "versionPattern": "export const VALIDATED = '([^']+)'",
-    "fallbackVersion": "0.1.4",
-    "versionFile": "../share/raea/VERSION",
-    "knownBinaries": {
-      "$comment": "已验证安装包里 bin/ 下可执行文件的 sha256，按「平台-架构」登记（process.platform-os.arch()）。VERSION 文本一致但哈希不同，说明是另一次构建：doctor 告警，先按 B 路线手册重跑验收再登记。没登记的平台只报告哈希。",
-      "darwin-arm64": {
-        "version": "0.1.4",
-        "sha256": "d0097523c33b3653c1f581d520e1c4ceb8d224824d948684e6172285fd09bd04",
-        "recordedAt": "2026-11-15"
-      },
-      "linux-x64": {
-        "version": "0.1.4",
-        "sha256": "bd85379e2212ce90b063ea3c0285e18396516caaceddb289c084a859e2a357c8",
-        "recordedAt": "2026-11-15"
-      },
-      "win32-x64": {
-        "version": "0.1.4",
-        "sha256": "6148ec573c0af97043bcfe60031abf2535513683bd8ac69cdc239c090c61e36a",
-        "recordedAt": "2026-11-15"
-      }
-    }
+    "fallbackVersion": "0.1.0-checkout",
+    "versionFile": "../share/beiming_raea/VERSION",
+    "manifestFile": "../.beiming-runtime.json",
+    "buildCommand": "node engine/native/runtime.mjs build"
   },
   "pathtrace": {
     "lockFile": "engine/pathtrace/runtime.lock.json",
@@ -277,6 +262,7 @@
     "GITHUB_REPOSITORY",
     "GITHUB_REF",
     "GITHUB_REF_NAME",
+    "GITHUB_BASE_REF",
     "GITHUB_RUN_ID",
     "GITHUB_TOKEN",
     "GH_TOKEN",
@@ -423,6 +409,15 @@
       "readBy": [
         "tools/lib/cli.mjs",
         "tools/remote/agent.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_VITE_DIR",
+      "group": "离线打包（tools/standalone）",
+      "purpose": "显式指定另目录安装的 vite 与 vite-plugin-singlefile 解析根；不设时使用仓库正常模块解析，缺包则走纯 Node 内联器",
+      "default": "不设",
+      "readBy": [
+        "tools/standalone/build.mjs"
       ]
     },
     {
@@ -608,16 +603,6 @@
       ]
     },
     {
-      "name": "NUMBA_CACHE_DIR",
-      "group": "Python",
-      "purpose": "numba 编译缓存目录；仓库目录只读时改到可写处",
-      "default": "engine/audio/__pycache__",
-      "readBy": [
-        "tools/env/lib/checks.mjs"
-      ],
-      "external": "numba"
-    },
-    {
       "name": "BEIMING_SAMPLES",
       "group": "声音",
       "purpose": "CC0 采样库目录；只有重渲配乐（sh audio/build.sh --score）需要，平时用 audio/score_cache.npz",
@@ -637,6 +622,15 @@
       "default": "按 macOS / Windows（%WINDIR%\\Fonts）/ Linux 的常见位置查找",
       "readBy": [
         "engine/audio/scope.py"
+      ]
+    },
+    {
+      "name": "BEIMING_MIX_READY_FILE",
+      "group": "声音",
+      "purpose": "测试就绪信号：audio/mix.py 顶层导入与信号处理器就位后向该路径落一个就绪文件（tests/audio/test_audio_beiming.py 的中断测试用，不要手动设）",
+      "default": "不设（正常构建不受影响）",
+      "readBy": [
+        "audio/mix.py"
       ]
     },
     {
@@ -917,23 +911,51 @@
     {
       "name": "RAEA_BIN",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "原生运行时可执行文件的完整路径；安装包需保留 bin/ 与 share/（版本声明在 share/raea/VERSION）",
-      "default": "不设（B 路线必需）",
+      "purpose": "仓内源码构建的原生运行时可执行文件（beiming-raea）完整路径；构建产物需保留 bin/、share/beiming_raea/ 与 .beiming-runtime.json",
+      "default": "不设（B 路线必需；运行 node engine/native/runtime.mjs build 或 npm run b:build-runtime 构建）",
       "readBy": [
+        "engine/native/runtime.mjs",
         "engine/render/native.mjs",
-        "tools/env/lib/checks.mjs"
+        "tools/env/lib/checks.mjs",
+        "tools/film/lib/native-steps.mjs"
       ]
+    },
+    {
+      "name": "BEIMING_RAEA_AUDIO_MUTE",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "B 路线原生运行时静音开关：设 1 时不打开音频设备（native.mjs 默认注入 1，避免批量渲染或测试出声）",
+      "default": "1（由 native.mjs 默认注入；显式设为 0 可恢复播放）",
+      "readBy": [
+        "engine/render/native.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_RAEA_GOAL_RENDER",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "原生运行时 render 结束后的自动 goal 检查开关；native.mjs 默认注入 0（改在母版与网页版封装完成后统一用 floor 检查最终成片）",
+      "default": "0（由 native.mjs 默认注入）",
+      "readBy": [
+        "engine/render/native.mjs"
+      ]
+    },
+    {
+      "name": "CARGO_TARGET_DIR",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "Cargo 编译缓存目录；engine/native/runtime.mjs build 未传 --target-dir 时读取，未设则落到仓库外缓存 <缓存>/beiming/raea/target",
+      "default": "<缓存>/beiming/raea/target",
+      "readBy": [
+        "engine/native/runtime.mjs"
+      ],
+      "external": "Cargo"
     },
     {
       "name": "BNE_ALLOW_VERSION",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "临时放行未验证的运行时版本（先重跑验收）；光追外部后端 rt 与外置网格整备工具 cond 也认它",
+      "purpose": "光追外部后端 rt 与外置网格整备工具 cond 临时放行未验证版本（B 路线仓内原生运行时已由源码树哈希锁校验，不再读取本变量）",
       "default": "不设",
       "readBy": [
-        "engine/render/native.mjs",
         "engine/native/rt.mjs",
-        "engine/native/cond-cli.mjs",
-        "tools/env/lib/checks.mjs"
+        "engine/native/cond-cli.mjs"
       ]
     },
     {
@@ -1234,7 +1256,7 @@
       "purpose": "基准评测隔离执行时额外禁止读取的目录列表（按系统路径分隔符分隔）",
       "default": "不设",
       "readBy": [
-        "beiming/bench/runner.mjs"
+        "core/foundation/config.mjs"
       ]
     },
     {
@@ -1268,13 +1290,9 @@
     {
       "name": "BEIMING_CORE_LADDER_ROOT",
       "group": "北冥核心光追内核（beiming/sources/core）",
-      "purpose": "核心对拍阶梯（第 3–6 级与光路通道对拍）参考包根目录；--root 优先",
+      "purpose": "核心光路通道对拍（lightpaths.mjs）的参考包根目录；--root 优先",
       "default": "不设",
       "readBy": [
-        "beiming/sources/core/chassis/level3.mjs",
-        "beiming/sources/core/chassis/level4.mjs",
-        "beiming/sources/core/chassis/level5.mjs",
-        "beiming/sources/core/chassis/level6.mjs",
         "beiming/sources/core/chassis/lightpaths.mjs"
       ]
     },

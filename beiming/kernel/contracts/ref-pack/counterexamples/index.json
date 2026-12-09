@@ -1,149 +1,214 @@
 [
   {
     "file": "RP1-object-id-not-aux.json",
-    "violates": [
-      "RP1"
-    ],
-    "why": "channels 里有 objectId，auxSample 里却没有它"
+    "violates": ["RP1"],
+    "why": "channels 里有 objectId，auxSample 里却没有它",
+    "seed": "full.json",
+    "edits": [
+      [["auxSample"],["depth","normal","motion"]]
+    ]
   },
   {
     "file": "RP1-color-in-aux.json",
-    "violates": [
-      "RP1"
-    ],
-    "why": "auxSample 里多了 color，它在通道登记表里的取法是 accumulate，不是辅助层"
+    "violates": ["RP1"],
+    "why": "auxSample 里多了 color，它在通道登记表里的取法是 accumulate，不是辅助层",
+    "seed": "full.json",
+    "edits": [
+      [["auxSample",4],"color"]
+    ]
   },
   {
     "file": "RP2-denoised-reference.json",
-    "violates": [
-      "RP2"
-    ],
-    "why": "denoised 是 true：参考包里放了降噪过的颜色"
+    "violates": ["RP2"],
+    "why": "denoised 是 true：参考包里放了降噪过的颜色",
+    "seed": "full.json",
+    "edits": [
+      [["ref"],"studio/part-pair/f0000/prod"],
+      [["profile"],"production"],
+      [["denoised"],true]
+    ]
   },
   {
     "file": "RP2-encoded-color.json",
-    "violates": [
-      "RP2"
-    ],
-    "why": "denoised 是 false，但量出来的 color 通道是 encoded：过了传递函数"
+    "violates": ["RP2"],
+    "why": "denoised 是 false，但量出来的 color 通道是 encoded：过了传递函数",
+    "seed": "check-full.json",
+    "edits": [
+      [["colorTransfer"],"encoded"]
+    ]
   },
   {
     "file": "RP3-judge-without-floor.json",
-    "violates": [
-      "RP3"
-    ],
-    "why": "floor 三个键都是 null，却被拿去当了一次裁判"
+    "violates": ["RP3"],
+    "why": "floor 三个键都是 null，却被拿去当了一次裁判",
+    "seed": "check-full.json",
+    "edits": [
+      [["colorTransfer"]],
+      [["previous"]],
+      [["stored"]],
+      [["reads"]],
+      [["pack","floor"],{"rerunBitExact":null,"seedVsSeedPsnr":null,"seedVsSeedFlipMean":null}],
+      [["judgings",1]]
+    ]
   },
   {
     "file": "RP3-only-rerun-not-measured.json",
-    "violates": [
-      "RP3"
-    ],
-    "why": "floor 里只有 rerunBitExact（同种子重渲是否逐位相同）一个键是 null，另两个填了，却被拿去当了裁判"
+    "violates": ["RP3"],
+    "why": "floor 里只有 rerunBitExact（同种子重渲是否逐位相同）一个键是 null，另两个填了，却被拿去当了裁判",
+    "seed": "check-full.json",
+    "edits": [
+      [["pack","floor","rerunBitExact"],null]
+    ]
   },
   {
     "file": "RP3-only-psnr-not-measured.json",
-    "violates": [
-      "RP3"
-    ],
-    "why": "floor 里只有 seedVsSeedPsnr（两个种子之间的峰值信噪比）一个键是 null，另两个填了，却被拿去当了裁判"
+    "violates": ["RP3"],
+    "why": "floor 里只有 seedVsSeedPsnr（两个种子之间的峰值信噪比）一个键是 null，另两个填了，却被拿去当了裁判",
+    "seed": "check-full.json",
+    "edits": [
+      [["pack","floor","seedVsSeedPsnr"],null]
+    ]
   },
   {
     "file": "RP3-only-flip-not-measured.json",
-    "violates": [
-      "RP3"
-    ],
-    "why": "floor 里只有 seedVsSeedFlipMean（两个种子之间的 FLIP 平均值）一个键是 null，另两个填了，却被拿去当了裁判"
+    "violates": ["RP3"],
+    "why": "floor 里只有 seedVsSeedFlipMean（两个种子之间的 FLIP 平均值）一个键是 null，另两个填了，却被拿去当了裁判",
+    "seed": "check-full.json",
+    "edits": [
+      [["pack","floor","seedVsSeedFlipMean"],null]
+    ]
   },
   {
     "file": "RP4-fixed-threshold.json",
-    "violates": [
-      "RP4"
-    ],
-    "why": "参考噪声地板是 48 分贝、k 是 0.875，门槛应是 42，却写死成 40"
+    "violates": ["RP4"],
+    "why": "参考噪声地板是 48 分贝、k 是 0.875，门槛应是 42，却写死成 40",
+    "seed": "check-previous-reordered.json",
+    "edits": [
+      [["previous"]],
+      [["judgings"],[{"metric":"seedVsSeedPsnr","k":0.875,"threshold":40}]]
+    ]
   },
   {
     "file": "RP5-overwritten-after-driver-change.json",
-    "violates": [
-      "RP5"
-    ],
-    "why": "同一个 ref 之前存的那份 driver 是 580.88，现在这份是 580.95：换了驱动却没换 ref"
+    "violates": ["RP5"],
+    "why": "同一个 ref 之前存的那份 driver 是 580.88，现在这份是 580.95：换了驱动却没换 ref",
+    "seed": "check-full.json",
+    "edits": [
+      [["colorTransfer"]],
+      [["judgings"]],
+      [["stored"]],
+      [["reads"]],
+      [["previous","driver"],"580.88"]
+    ]
   },
   {
     "file": "RP5-channel-added.json",
-    "violates": [
-      "RP5"
-    ],
-    "why": "同一个 ref 之前存的那份 channels 里没有 lightgroup:rim2，现在这份有：通道的集合变了却没换 ref"
+    "violates": ["RP5"],
+    "why": "同一个 ref 之前存的那份 channels 里没有 lightgroup:rim2，现在这份有：通道的集合变了却没换 ref",
+    "seed": "check-full.json",
+    "edits": [
+      [["previous","channels",9]]
+    ]
   },
   {
     "file": "RP5-seeds-reordered.json",
-    "violates": [
-      "RP5"
-    ],
-    "why": "同一个 ref 之前存的那份 seeds 以 1、0 开头，现在这份以 0、1 开头：seeds 按次序比，次序变了种子图的文件就对不上"
+    "violates": ["RP5"],
+    "why": "同一个 ref 之前存的那份 seeds 以 1、0 开头，现在这份以 0、1 开头：seeds 按次序比，次序变了种子图的文件就对不上",
+    "seed": "check-full.json",
+    "edits": [
+      [["previous","seeds",0],1],
+      [["previous","seeds",1],0]
+    ]
   },
   {
     "file": "RP5-files-reordered.json",
-    "violates": [
-      "RP5"
-    ],
-    "why": "同一个 ref 之前存的那份 files 以 seed01.exr、seed00.exr 开头，现在这份以 seed00.exr、seed01.exr 开头：files 按次序比"
+    "violates": ["RP5"],
+    "why": "同一个 ref 之前存的那份 files 以 seed01.exr、seed00.exr 开头，现在这份以 seed00.exr、seed01.exr 开头：files 按次序比",
+    "seed": "check-full.json",
+    "edits": [
+      [["previous","files",0],"seed01.exr"],
+      [["previous","files",1],"seed00.exr"]
+    ]
   },
   {
     "file": "RP5-channel-removed.json",
-    "violates": [
-      "RP5"
-    ],
-    "why": "同一个 ref 之前存的那份 channels 里有 lightgroup:rim2，现在这份没有：通道少了一个却没换 ref（和 RP5-channel-added.json 是集合比的两个方向）"
+    "violates": ["RP5"],
+    "why": "同一个 ref 之前存的那份 channels 里有 lightgroup:rim2，现在这份没有：通道少了一个却没换 ref（和 RP5-channel-added.json 是集合比的两个方向）",
+    "seed": "check-full.json",
+    "edits": [
+      [["pack","channels",9]]
+    ]
   },
   {
     "file": "RP5-aux-sample-changed.json",
-    "violates": [
-      "RP5"
-    ],
-    "why": "同一个 ref 之前存的那份 auxSample 里没有 motion，现在这份有：auxSample 的集合变了却没换 ref"
+    "violates": ["RP5"],
+    "why": "同一个 ref 之前存的那份 auxSample 里没有 motion，现在这份有：auxSample 的集合变了却没换 ref",
+    "seed": "check-full.json",
+    "edits": [
+      [["previous","auxSample",3]]
+    ]
   },
   {
     "file": "RP6-address-not-content-hash.json",
-    "violates": [
-      "RP6"
-    ],
-    "why": "存放地址和照文件内容算出的包哈希不相等"
+    "violates": ["RP6"],
+    "why": "存放地址和照文件内容算出的包哈希不相等",
+    "seed": "check-full.json",
+    "edits": [
+      [["colorTransfer"]],
+      [["judgings"]],
+      [["previous"]],
+      [["reads"]],
+      [["stored","hash"],"sha256:e1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5e4f30211203f4e5d6c7b8a990"]
+    ]
   },
   {
     "file": "RP7-solver-reads-reference.json",
-    "violates": [
-      "RP7"
-    ],
-    "why": "做题的一方读参考包读成功了"
+    "violates": ["RP7"],
+    "why": "做题的一方读参考包读成功了",
+    "seed": "check-full.json",
+    "edits": [
+      [["colorTransfer"]],
+      [["judgings"]],
+      [["previous"]],
+      [["stored"]],
+      [["reads",1,"status"],"ok"]
+    ]
   },
   {
     "file": "RP8-physical-with-clamp.json",
-    "violates": [
-      "RP8"
-    ],
-    "why": "profile 是 physical，clamp.indirect 却是 10"
+    "violates": ["RP8"],
+    "why": "profile 是 physical，clamp.indirect 却是 10",
+    "seed": "full.json",
+    "edits": [
+      [["clamp","indirect"],10]
+    ]
   },
   {
     "file": "RP8-physical-with-direct-clamp.json",
-    "violates": [
-      "RP8"
-    ],
-    "why": "profile 是 physical，clamp.direct 却是 10"
+    "violates": ["RP8"],
+    "why": "profile 是 physical，clamp.direct 却是 10",
+    "seed": "full.json",
+    "edits": [
+      [["clamp","direct"],10]
+    ]
   },
   {
     "file": "RP8-physical-with-filter-glossy.json",
-    "violates": [
-      "RP8"
-    ],
-    "why": "profile 是 physical，filterGlossy 却是 0.5"
+    "violates": ["RP8"],
+    "why": "profile 是 physical，filterGlossy 却是 0.5",
+    "seed": "full.json",
+    "edits": [
+      [["filterGlossy"],0.5]
+    ]
   },
   {
     "file": "RP9-previous-other-ref.json",
-    "violates": [
-      "RP9"
-    ],
-    "why": "previous 的 ref 和 pack 的 ref 不是同一个：记录把另一个参考包的清单填进了 previous"
+    "violates": ["RP9"],
+    "why": "previous 的 ref 和 pack 的 ref 不是同一个：记录把另一个参考包的清单填进了 previous",
+    "seed": "check-full.json",
+    "edits": [
+      [["previous","ref"],"studio/part-pair/f0000/phys-driver-580.88"],
+      [["previous","driver"],"580.88"]
+    ]
   }
 ]

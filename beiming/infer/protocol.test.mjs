@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { counterexample } from '../kernel/contracts/samples.mjs';
 import { isRegistered } from '../api/envelope.mjs';
 import { canonicalJson } from '../jobs/cache.mjs';
 import { digest, makeJob } from './test-support.mjs';
@@ -27,8 +29,9 @@ test('infer：运行时校验与契约正反例对拍——正例全过，每个
     const example = readJson(`examples/${file}`);
     (example.format === 'infer-job/0.1' ? validateInferJob : validateInferLock)(example);
   }
-  for (const { file, violates } of readJson('counterexamples/index.json')) {
-    const example = readJson(`counterexamples/${file}`);
+  for (const entry of readJson('counterexamples/index.json')) {
+    const { violates } = entry;
+    const example = counterexample(fileURLToPath(CONTRACT), entry);
     rejects(() => (example.format === 'infer-job/0.1' ? validateInferJob : validateInferLock)(example), new RegExp(`^${violates[0]}：`));
   }
 });

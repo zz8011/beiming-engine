@@ -1,1 +1,0 @@
-- 核心路径追踪内核（`core-render`）新增硬件 `TIMESTAMP_QUERY` 追踪计时（`timings_ms.gpu_trace_ms`，保留原 `trace_ms` 向后兼容）与常驻服务只读 `"op": "check-wgsl"` 着色器校验接口；回归基线脚本 `regress.mjs` 新增目标画幅升频预热丢弃与硬件 GPU 稳态中位耗时 `gpuSteadyMs` 记录。

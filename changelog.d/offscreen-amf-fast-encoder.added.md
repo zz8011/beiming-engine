@@ -1,1 +1,0 @@
-- 离屏 Fast 编码档接入 AMD `h264_amf` 硬件编码器（`HW_ENCODERS` 按 `nvenc > amf > x264` 探测，默认 `AMF_MASTER_QP = 12`、最小画幅 `128×128`），并为 `offscreen:farm` 支持 `--qp` 与 `--daemon` / `--socket` 透传。

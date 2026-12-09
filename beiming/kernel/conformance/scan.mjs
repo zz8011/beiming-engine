@@ -221,6 +221,10 @@ export function scanText(source, options) {
 }
 
 /** 目录下（含子目录）的 .js、.mjs，不含测试；返回相对 root 的路径，正斜杠，排好序 */
+export function renderSourceFiles(root, extraDirs = []) {
+  return sourceFiles(root, ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs]);
+}
+
 export function sourceFiles(root, dirs) {
   const out = [];
   const walk = (dir) => {

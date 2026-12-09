@@ -1,0 +1,14 @@
+[package]
+name = "beiming-raea-sys-damage"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "Where a building breaks: cracks from the corners of its openings, how readily each point loses its coat, and debris under the losses (beiming-raea/wear's crumbling)"
+
+[dependencies]
+parry3d = "0.31"
+rayon = "1"
+beiming-raea-sys-touch = { path = "../touch" }
+# smoothstep, shared with beiming-raea-sys-foliage
+beiming-raea-core-ease = { path = "../../core/ease" }

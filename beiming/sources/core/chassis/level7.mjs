@@ -58,8 +58,9 @@ import { readExr } from '../../../verify/exr/exr.mjs';
 import { floorGate } from '../../../verify/floorgate.mjs';
 import { hdrFlip } from '../../../verify/hdrflip.mjs';
 import { OUT, PRESETS, buildOidnRenderer, buildRenderer, missing } from './build.mjs';
-import { MATCH } from './level3.mjs';
-import { REF_FILTER } from './level5.mjs';
+import { MATCH } from './harness.mjs';
+
+const REF_FILTER = ['--pixel-filter', 'box', '--filter-width', '1'];
 
 const WORK = path.join(OUT, 'level7');
 /** 对拍阶梯第 7 级的初始门：核心对参考的闪烁中位数比、95 分位比的上限 */

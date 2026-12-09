@@ -75,10 +75,7 @@ pub fn sobol_owen(rev_index: u32, dim: usize, seed: u32) -> f32 {
         r = rev_index.reverse_bits();
     } else {
         let (mut x, mut i) = (rev_index, 0usize);
-        for _ in 0..16 {
-            if x == 0 {
-                break;
-            }
+        while x != 0 {
             let j = x.leading_zeros() as usize;
             r ^= SOBOL_REV[dim - 1][i + j];
             i += j + 1;
@@ -88,43 +85,38 @@ pub fn sobol_owen(rev_index: u32, dim: usize, seed: u32) -> f32 {
     owen_rev(r, seed).reverse_bits() as f32 * (1.0 / 4294967808.0)
 }
 
-/// `rng_index_at` of sample.wgsl: the shuffled index, masked (`KernelIntegrator::sobol_index_mask`).
-fn rng_index_at(index: u32, salt: u32) -> u32 {
-    owen_rev(index.reverse_bits(), salt) & crate::gpu::SOBOL_INDEX_MASK
+// 北冥：下面的 `index` 是公共序列里的下标（sample.wgsl 的 `rng_index_at` 括号里的那个和）：样本号加 `section(像素种子, 序列长)`。
+// 种子只是维度的哈希（蓝噪声图案，见 sample.wgsl）。分支版 `path_branched_rng_2D` 就是 `rng2`，样本号换成样本号乘分支数加分支号。
+
+/// 像素在公共序列里的那一段从哪里起：`state.rng_pixel × P.size.w`（序列长）。
+pub fn section(rng_pixel: u32, sequence_length: u32) -> u32 {
+    rng_pixel.wrapping_mul(sequence_length)
 }
 
-/// `rng1` of sample.wgsl for a pixel seed (`state.rng_pixel`), a sample index and a dimension id.
-pub fn rng1(pixel_seed: u32, index: u32, d: u32) -> f32 {
-    let s = pixel_seed ^ hash_hp(d);
-    sobol_owen(rng_index_at(index, s ^ 0xbff95bfe), 0, s ^ 0x635c77bd)
+/// `rng1` of sample.wgsl for an index in the shared sequence and a dimension id.
+pub fn rng1(index: u32, d: u32) -> f32 {
+    let s = hash_hp(d);
+    sobol_owen(owen_rev(index.reverse_bits(), s ^ 0xbff95bfe), 0, s ^ 0x635c77bd)
 }
 
 /// `rng2` of sample.wgsl.
-pub fn rng2(pixel_seed: u32, index: u32, d: u32) -> [f32; 2] {
-    let s = pixel_seed ^ hash_hp(d);
-    let i = rng_index_at(index, s ^ 0xf8ade99a);
+pub fn rng2(index: u32, d: u32) -> [f32; 2] {
+    let s = hash_hp(d);
+    let i = owen_rev(index.reverse_bits(), s ^ 0xf8ade99a);
     [sobol_owen(i, 0, s ^ 0xe0aaaf76), sobol_owen(i, 1, s ^ 0x94964d4e)]
 }
 
-/// 北冥：`path_branched_rng_2D` of sample.wgsl（`index` 已是样本号乘分支数加分支号，`d` 是偏移加维度）：下标照 `rng2`
-/// 按像素打乱，点的 Owen 打乱只用维度的种子（蓝噪声图案的取法，见 STRUCTURES.md 第 57 条）。
-pub fn branched2(pixel_seed: u32, index: u32, d: u32) -> [f32; 2] {
-    let i = rng_index_at(index, pixel_seed ^ hash_hp(d) ^ 0xf8ade99a);
-    let v = hash_hp(d);
-    [sobol_owen(i, 0, v ^ 0xe0aaaf76), sobol_owen(i, 1, v ^ 0x94964d4e)]
-}
-
 /// `rng3` of sample.wgsl.
-pub fn rng3(pixel_seed: u32, index: u32, d: u32) -> [f32; 3] {
-    let s = pixel_seed ^ hash_hp(d);
-    let i = rng_index_at(index, s ^ 0xcaa726ac);
+pub fn rng3(index: u32, d: u32) -> [f32; 3] {
+    let s = hash_hp(d);
+    let i = owen_rev(index.reverse_bits(), s ^ 0xcaa726ac);
     [sobol_owen(i, 0, s ^ 0x9e78e391), sobol_owen(i, 1, s ^ 0x67c33241), sobol_owen(i, 2, s ^ 0x78c395c5)]
 }
 
 /// `rng4` of sample.wgsl.
-pub fn rng4(pixel_seed: u32, index: u32, d: u32) -> [f32; 4] {
-    let s = pixel_seed ^ hash_hp(d);
-    let i = rng_index_at(index, s ^ 0xc2c1a055);
+pub fn rng4(index: u32, d: u32) -> [f32; 4] {
+    let s = hash_hp(d);
+    let i = owen_rev(index.reverse_bits(), s ^ 0xc2c1a055);
     [sobol_owen(i, 0, s ^ 0x39468210), sobol_owen(i, 1, s ^ 0xe9d8a845), sobol_owen(i, 2, s ^ 0x5f32b482), sobol_owen(i, 3, s ^ 0x1524cc56)]
 }
 
@@ -134,9 +126,25 @@ pub fn rng4(pixel_seed: u32, index: u32, d: u32) -> [f32; 4] {
 /// 每次弹射占的随机维度个数（integrator.wgsl 的 `PRNG_BOUNCE_NUM`，照 Cycles）：`state.rng_offset` 的初值与步长。
 pub const PRNG_BOUNCE_NUM: u32 = 16;
 
-/// sample.wgsl 的 `rng_start`：像素种子。`seed` 是 `KernelIntegrator::seed`（用户种子过一次 `hash_hp`）。
+/// sample.wgsl 的 `rng_start`：像素种子，莫顿码过一次四进制 Owen 打乱（Cycles kernel/sample/util.h 的
+/// `nested_uniform_scramble_base4(morton2d(x, y), seed)`）。`seed` 是 `KernelIntegrator::seed`（用户种子过一次 `hash_hp`）。
 pub fn rng_pixel(x: u32, y: u32, seed: u32) -> u32 {
-    crate::cycles_hash::hash_iqnt2d(x, y) ^ seed
+    fn expand_bits(mut x: u32) -> u32 {
+        x &= 0x0000_ffff;
+        x = (x ^ (x << 8)) & 0x00ff_00ff;
+        x = (x ^ (x << 4)) & 0x0f0f_0f0f;
+        x = (x ^ (x << 2)) & 0x3333_3333;
+        (x ^ (x << 1)) & 0x5555_5555
+    }
+    let mut n = ((expand_bits(x) << 1) | expand_bits(y)).reverse_bits();
+    n ^= n.wrapping_mul(0x3d20adea);
+    n ^= (n >> 1) & (n << 1) & 0x5555_5555;
+    n = n.wrapping_add(seed);
+    n = n.wrapping_mul((seed >> 16) | 1);
+    n ^= (n >> 1) & (n << 1) & 0x5555_5555;
+    n ^= n.wrapping_mul(0x05526c56);
+    n ^= n.wrapping_mul(0x53a22864);
+    n.reverse_bits()
 }
 
 /// sample.wgsl 的 `rng_legacy`：还没照 Cycles 移植的决定的编号。`slot` 小于 `PRNG_BOUNCE_NUM`。
@@ -153,26 +161,27 @@ pub fn rng_sub(d: u32, k: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// The table is sample.wgsl's, and Cycles' (`sobol_burley_table`, its last entries).
+    /// The table is sample.wgsl's (all 32 entries a dimension), and Cycles' (`sobol_burley_table`, its last entries).
     #[test]
     fn the_directions_are_the_shaders() {
         let wgsl = include_str!("../shaders/sample.wgsl");
         for row in SOBOL_REV {
-            for v in &row[..16] {
+            for v in row {
                 assert!(wgsl.contains(&format!("0x{v:08x}u")), "{v:#010x}");
             }
         }
         assert_eq!([SOBOL_REV[0][31], SOBOL_REV[1][31], SOBOL_REV[2][31]], [0xffffffff, 0xaaaa00a3, 0xc900a00a]);
     }
 
-    /// Each 2D pair of a 4D point set of 2^m samples is a (0, m, 2)-net: every elementary interval of area 2^-m holds
-    /// exactly one point (dimensions 0-1 of Sobol are; the shuffle and Owen scrambling keep it). And 1D strata.
+    /// Each 2D pair of a 4D point set of a pixel's 2^m samples (its section of the shared sequence, the sequence 2^m a
+    /// pixel) is a (0, m, 2)-net: every elementary interval of area 2^-m holds exactly one point (dimensions 0-1 of
+    /// Sobol are; the shuffle and Owen scrambling keep it). And 1D strata.
     #[test]
-    fn the_first_2_to_the_m_points_are_a_net() {
-        for (seed, d) in [(0u32, 0u32), (0x1234_5678, 7), (hash_hp(99), 0xdead)] {
+    fn a_pixels_2_to_the_m_points_are_a_net() {
+        for (seed, d) in [(0u32, 0u32), (rng_pixel(3, 5, 0x1234_5678), 7), (rng_pixel(1919, 1079, hash_hp(99)), 0xdead)] {
             for m in [4u32, 6, 8] {
                 let n = 1u32 << m;
-                let pts: Vec<[f32; 4]> = (0..n).map(|i| rng4(seed, i, d)).collect();
+                let pts: Vec<[f32; 4]> = (0..n).map(|i| rng4(i.wrapping_add(section(seed, n)), d)).collect();
                 let cell = |v: f32, k: u32| ((v * (1u64 << k) as f32) as u32).min((1 << k) - 1);
                 for a in 0..=m {
                     let mut seen = vec![false; n as usize];
@@ -191,6 +200,30 @@ mod tests {
         }
     }
 
+    /// 北冥：蓝噪声图案要的性质：屏幕上相邻的像素合起来还是一张网。莫顿码同父的 2×2 块（再上一层的 4×4 块）里各像素的
+    /// 2^m 个点合在一起，是 (0, m+2, 2)-网（(0, m+4, 2)-网）：面积 2^-(m+2) 的每个基本区间里恰好一个点，所以相邻像素的误差
+    /// 负相关，带空间滤波的读数（HDR-FLIP）下噪声比各像素独立打乱时小。各像素独立打乱（Sobol-Burley 图案）时这条测试必挂：
+    /// 采样图案退回去就会被它拦住。
+    #[test]
+    fn neighbouring_pixels_together_are_a_net() {
+        let cell = |v: f32, k: u32| ((v * (1u64 << k) as f32) as u32).min((1 << k) - 1);
+        for (x0, y0, seed) in [(0u32, 0u32, hash_hp(0)), (12, 40, hash_hp(1)), (1916, 1076, 0x1234_5678)] {
+            for m in [0u32, 2, 4] {
+                for (side, d) in [(2u32, 0u32), (4, 0), (2, 19), (4, 35)] {
+                    let (x0, y0, k) = (x0 / side * side, y0 / side * side, m + 2 * side.trailing_zeros());
+                    let pts: Vec<[f32; 2]> = (0..side * side).flat_map(|p| (0..1u32 << m).map(move |i| rng2(i.wrapping_add(section(rng_pixel(x0 + p % side, y0 + p / side, seed), 1 << m)), d))).collect();
+                    for a in 0..=k {
+                        let mut seen = vec![false; 1 << k];
+                        for p in &pts {
+                            let c = (cell(p[0], a) << (k - a)) | cell(p[1], k - a);
+                            assert!(!std::mem::replace(&mut seen[c as usize], true), "({x0}, {y0}) 起的 {side}×{side} 块，每像素 {} 个点，维度 {d}：{a}×{} 的基本区间里有两个点", 1 << m, k - a);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// sample.wgsl on the GPU gives these numbers, offline (`LIVE` false; to the last place: a u32's conversion to f32
     /// may round either way). (Skipped without a GPU.)
     #[test]
@@ -202,19 +235,20 @@ mod tests {
         };
         let d = &g.device;
         let seeds = [0u32, 0x1234_5678, hash_hp(99)];
+        const LENGTH: u32 = 24; // 序列长：不是 2 的幂，像素的段跨着公共序列的块边界
         // 每个 i 写 16 个数：rng4(rng_legacy(槽位))、path_rng_3D、path_rng_1D、分支版的 2 维、一个子流的 2 维，再加
         // 三个编号（像素种子、rng_legacy、rng_sub）。路径状态与全局参数在这里用只含所需字段的替身。
         let stub = "const LIVE: bool = false;
 struct PathLegacy { rng_path: u32 };
 struct PathState { sample: u32, bounce: u32, rng_pixel: u32, rng_offset: u32, legacy: PathLegacy };
 var<private> state: PathState;
-struct KernelIntegrator { seed: u32, sobol_index_mask: u32 };
-struct Params { integrator: KernelIntegrator };
+struct KernelIntegrator { seed: u32 };
+struct Params { size: vec4<u32>, integrator: KernelIntegrator };
 var<private> P: Params;
 @group(0) @binding(0) var<storage, read_write> out: array<u32>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
-    P.integrator.sobol_index_mask = MASK;
+    P.size.w = LENGTH;
     P.integrator.seed = SEEDS[i % 3u];
     state.rng_offset = 16u * (1u + i % 7u);
     rng_start(vec2<u32>(i * 13u, i / 3u), i, P.integrator.seed, 0u);
@@ -238,7 +272,7 @@ var<private> P: Params;
     out[o + 15u] = rng_scramble_offset(state.rng_offset, 0xdeadbeefu);
 }
 ";
-        let src = format!("{}\n{}\nconst MASK: u32 = {}u;\nconst SEEDS = array<u32, 3>({}u, {}u, {}u);\n{stub}", include_str!("../shaders/sample.wgsl"), include_str!("../shaders/hash.wgsl"), crate::gpu::SOBOL_INDEX_MASK, seeds[0], seeds[1], seeds[2]);
+        let src = format!("{}\n{}\nconst LENGTH: u32 = {LENGTH}u;\nconst SEEDS = array<u32, 3>({}u, {}u, {}u);\n{stub}", include_str!("../shaders/sample.wgsl"), include_str!("../shaders/hash.wgsl"), seeds[0], seeds[1], seeds[2]);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
         let n = 256u32;
@@ -265,13 +299,13 @@ var<private> P: Params;
             let sub = rng_sub(rng_legacy(offset, 6) ^ 0x4000_0000, i);
             let scrambled = rng_scramble_offset(offset, 0xdeadbeef);
             assert_eq!((w[12], w[13], w[14], w[15]), (pixel, legacy, sub, scrambled), "index {i}: the pixel seed, rng_legacy, rng_sub, rng_scramble_offset");
-            // (path_rng_*: the offset plus Cycles' enumeration; the branched one: index * branches + branch, the points'
-            // scramble seeded by the dimension alone.)
-            let mut want = rng4(pixel, i, legacy).to_vec();
-            want.extend(rng3(pixel, i, offset + 3));
-            want.push(rng1(pixel, i, offset));
-            want.extend(branched2(pixel, i * 4 + i % 4, offset + 4));
-            want.extend(rng2(pixel, i, sub));
+            // (path_rng_*: the offset plus Cycles' enumeration; the branched one: index * branches + branch.)
+            let at = section(pixel, LENGTH);
+            let mut want = rng4(i.wrapping_add(at), legacy).to_vec();
+            want.extend(rng3(i.wrapping_add(at), offset + 3));
+            want.push(rng1(i.wrapping_add(at), offset));
+            want.extend(rng2((i * 4 + i % 4).wrapping_add(at), offset + 4));
+            want.extend(rng2(i.wrapping_add(at), sub));
             for (k, want) in want.into_iter().enumerate() {
                 let got = f32::from_bits(w[k]);
                 assert!((got - want).abs() <= 1.2e-7, "index {i} number {k}: {got} on the GPU, {want} here");
@@ -489,18 +523,19 @@ var<private> P: Params;
         eprintln!("编号 {} 个（含次表面 {} 个），阴影射线 {} 条，介质跟踪 {} 次", all.len(), sss_all.len(), ids.rays.len(), tracks.len());
     }
 
-    /// Different dimension ids and seeds give different (uncorrelated) sequences.
+    /// Different dimension ids give different (uncorrelated) sequences. (Pixels are not held to this: they are sections
+    /// of one sequence, anticorrelated between neighbours by design.)
     #[test]
-    fn ids_and_seeds_decorrelate() {
-        let a: Vec<[f32; 2]> = (0..64).map(|i| rng2(5, i, 1)).collect();
-        let b: Vec<[f32; 2]> = (0..64).map(|i| rng2(5, i, 2)).collect();
-        let c: Vec<[f32; 2]> = (0..64).map(|i| rng2(6, i, 1)).collect();
+    fn ids_decorrelate() {
+        let p = section(rng_pixel(5, 5, 7), 64);
+        let a: Vec<[f32; 2]> = (0..64).map(|i| rng2(p.wrapping_add(i), 1)).collect();
+        let b: Vec<[f32; 2]> = (0..64).map(|i| rng2(p.wrapping_add(i), 2)).collect();
         let corr = |x: &[[f32; 2]], y: &[[f32; 2]]| {
             let (mx, my) = (x.iter().map(|p| p[0]).sum::<f32>() / 64.0, y.iter().map(|p| p[0]).sum::<f32>() / 64.0);
             let cov: f32 = x.iter().zip(y).map(|(p, q)| (p[0] - mx) * (q[0] - my)).sum();
             let (vx, vy): (f32, f32) = (x.iter().map(|p| (p[0] - mx).powi(2)).sum(), y.iter().map(|q| (q[0] - my).powi(2)).sum());
             cov / (vx * vy).sqrt()
         };
-        assert!(corr(&a, &b).abs() < 0.35 && corr(&a, &c).abs() < 0.35, "{} {}", corr(&a, &b), corr(&a, &c));
+        assert!(corr(&a, &b).abs() < 0.35, "{}", corr(&a, &b));
     }
 }

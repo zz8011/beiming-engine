@@ -1,0 +1,7 @@
+node_modules
+deploy
+test
+README.md
+# a box image (deploy/fly/Dockerfile) takes these two from deploy/
+!deploy/git
+!deploy/fly/start.sh

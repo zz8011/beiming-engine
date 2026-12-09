@@ -29,10 +29,8 @@ createPriorsStore(table).query({ unit: 'LUFS', onlyVerified: true });
 - `verifiedInOurStack: true` 必须带 `readbackEvidence` 对象（含字符串 `envKey`、`reportSha256`），`false` 不得带；`false` 的值没在我方读回，不能当默认值。`get`/`query` 返回条目带 `readbackLabel`，`get`/`query`/`stats` 返回深冻结只读视图。
 - 汇总行用无重复的字符串 ID 数组 `summaryOf` 指回明细，默认不进查询，`stats().detailCount` 不计。同子题、同案例、同适用条件只收一条。
 - 拒收私有路径（`复刻/`、`调研资料/`、`北冥引擎规划/`、`实验室/`、`原包源码`、`cards-overlay`、`exams-hidden`）、`lab://`、本机路径（含 `~`、`/tmp/`、`file:///`，公开 `http(s)` 路由不误伤）、不带规范小写 `sha256:` 前缀的 64 位十六进制，以及非纯 JSON、保留键、重复 JSON 键、超安全整数、孤立代理码元。自检：`node --test beiming/cards/priors.test.mjs`。
-## 批次先验库（C10 / C11 / C12）
+## 外部先验包
 
-- 第一批（C10）：`priors-audio-subs.mjs` 载入 `audio-subs`（540 条），经 `index.mjs` 导出 `loadAudioSubsPriorsStore` 等；自检 `node --test beiming/cards/c10-priors.test.mjs`。
-- 第二批（C11）：`priors-batch2.mjs` 载入 `C11_COLLECTIONS`（`arch-scene` 526、`motion-rig` 609、`light-cam` 687 条）；导出 `loadBatch2PriorsStore(collection)`（及三别名）、`getBatch2CardPriors(cardId, collection?)`（`useAsDefault: false`）、`getBatch2Practices(collection?)`、`getBatch2MigrationManifest(collection)`（`rows`、`detailRefs`、`routeOverrides`、`summaryLinkOverrides`、`blindAudit`、`knownFixes`；未知集合抛 `TypeError`）。自检 `node --test beiming/cards/c11-priors.test.mjs`。
-- 第三批（C12）：`priors-batch3.mjs` 载入 `C12_COLLECTIONS`（`fx-ui` 528、`mat-hardsurf` 759、`render-pipe` 287 条，共 1,574 条，数据在 `priors-data/<集合>.{json,card-priors.json,practices.json,manifest.json}`）；导出 `loadBatch3PriorsStore(collection)`（及三别名，直传 `createPriorsStore`）、`getBatch3CardPriors(cardId, collection?)`（`useAsDefault: false`）、`getBatch3Practices(collection?)`、`getBatch3MigrationManifest(collection)`（深冻结只读，未知集合抛 `RangeError`）。自检 `node --test beiming/cards/c12-priors.test.mjs`。
-  - C12 依 05 §8.1 判定：主体为独立物理/时序/工程尺寸/交付/通用界面规范/单一 PBR 标量入 `portable`（无合法值可提则降级挂卡）；特定角色/技能/着色器公式/多槽色板/模板参数包入 `card-coupled`（`useAsDefault: false`）；跨项目通用算法/工序/排错入 `practice`；纯指针/空壳/版本冲突对账入 `skipped-or-conflict`。
+领域先验数据已整体迁出本仓，本仓只保留上面的校验与检索运行时（`priors.mjs`）和 `createPriorsStore`。外部包按 `priors/0.1` 自行装载后交给 `createPriorsStore`，本仓不再内置任何批次数据或加载器。
+
 - M4 晋升（V15）：峡谷吐息 `film.lock` 全部 25 张卡已完成逐张负对照（`../sources/three/fire-breath/v15-controls.json`），其中 22 张由独立复核升级为 `measured`（全库 ≥39 张）；自检 `node --test beiming/cards/m4-v15-promotion.test.mjs`。

@@ -1,0 +1,12 @@
+[package]
+name = "beiming-raea-core-tables"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A row's per-frame tables: the column sets that change from frame to frame (a frame's look, the camera's post-processing, a light's), laid onto the row frame by frame"
+
+[dependencies]
+beiming-raea-core-program = { path = "../program" }
+bevy = { version = "=0.20.0", default-features = false, features = ["std"] }
+serde_json = "1"

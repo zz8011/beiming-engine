@@ -131,9 +131,9 @@ async function ruleVersions(ctx) {
   if (nvmrc.split('.')[0] !== String(s.node.recommended)) f.push({ file: '.nvmrc', message: `.nvmrc 是「${nvmrc}」，应为 ${s.node.recommended}（D09）` });
   const minMajor = +s.node.min.split('.')[0];
   if (+nvmrc.split('.')[0] < minMajor) f.push({ file: '.nvmrc', message: `.nvmrc（${nvmrc}）低于最低版本 ${s.node.min}` });
-  let pkg = {};
+  let pkg;
   try { pkg = JSON.parse(ctx.read('package.json')); } catch { return [...f, { message: 'package.json 读不出来' }]; }
-  const pw = pkg.dependencies?.[s.playwright.package];
+  const pw = pkg.dependencies?.[s.playwright.package] ?? pkg.optionalDependencies?.[s.playwright.package];   // playwright-core 是可选依赖，两处都认
   if (pw !== s.playwright.version) f.push({ file: 'package.json', message: `package.json 的 ${s.playwright.package} 是 ${pw ?? '未声明'}，tools/env/spec.json 要求 ${s.playwright.version}（两处一起改，并核对 browsers.json 的 revision）` });
   const eng = pkg.engines?.node;
   if (!eng) f.push({ level: 'warn', file: 'package.json', message: `package.json 没有 engines.node（D09 要求 ">=${minMajor}"）`, fix: `集成者在 package.json 加 "engines": { "node": ">=${minMajor}" }` });
@@ -391,7 +391,7 @@ const PY_CALL = /(^|&&|\|\||;)\s*python3?\s/;
 // 把命令里每一段开头的 python / python3 换成 node tools/env/py.mjs（&& || ; 分隔的每一段都换）
 export const pyViaNode = cmd => cmd.replace(/(^|&&|\|\||;)(\s*)python3?(?=\s)/g, '$1$2node tools/env/py.mjs');
 async function ruleNpmScripts(ctx) {
-  let pkg = {};
+  let pkg;
   try { pkg = JSON.parse(ctx.read('package.json')); } catch { return []; }
   const f = [];
   for (const [k, v] of Object.entries(pkg.scripts || {})) {

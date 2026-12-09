@@ -8,7 +8,7 @@
 //   按当前 ANGLE 设置启动一次浏览器，报告 WebGL 实际用的 GPU（识别软件渲染与「有独显却落到核显」）；
 //   FFmpeg ≥ 7 及 libx264、aac、loudnorm、ebur128 等组件；Python 3.12 解释器与 requirements.lock 一致、核心模块可导入；
 //   字体；sh（仍有 sh 入口时）；工作区换行；磁盘空间；生效的环境变量（拼错的会提示）；
-//   --route b：RAEA_BIN、share/raea/VERSION 与已登记构建的 sha256；--route c：案例库与风格库快照（casebook check）；
+//   --route b：RAEA_BIN、packages/raea 源码树锁、share/beiming_raea/VERSION 与构建清单 sha256；--route c：案例库与风格库快照（casebook check）；
 //   Blender 运行时（blender.runtime）：核对 Blender 5.2.3 主版本锁与平台可执行文件 sha256（未安装仅作提示，不阻断 CI）。
 // 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 npm run setup 一步）；--json 的 nextSteps 字段同此。
 // 供别的 Node 工具调用：import { doctor, nextSteps } from './tools/env/doctor.mjs'

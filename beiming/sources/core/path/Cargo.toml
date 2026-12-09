@@ -26,16 +26,12 @@ half = { version = "2", features = ["bytemuck"] }
 # Procedural geometry data: content hashes (asset files and inline data alike; src/procasset.rs).
 sha2 = "0.10"
 
-# The clock of a frame: std's natively (a re-export, nothing changes), the page's `performance.now()` in a browser,
-# where std's `Instant` panics.
-web-time = "1.1"
-
 # The native shell only: the embedded script runtime, blocking on the GPU's futures, the denoiser.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4"
 oidn = { version = "2.5", optional = true }
 # Scene runtime of the render node (game bundles run in the renderer process, src/script.rs).
-# 北冥：只挂在特性 script-runtime 下（见 [features]）：纯数据构建（--no-default-features）不链脚本引擎，只吃场景包。
+# 北冥：只挂在特性 script-runtime 下（见 [features]）：默认构建是纯数据构建，不链脚本引擎，只吃场景包。
 rquickjs = { version = "0.12", optional = true }
 # Files on the host channel are base64 (docs/RUNTIME.md "Files"): the script runtime's codec (src/script.rs).
 base64 = { version = "0.23", optional = true }
@@ -49,8 +45,9 @@ naga = { version = "31", features = ["wgsl-in", "spv-out", "msl-out"] }
 base64 = "0.23"
 
 [features]
-# 北冥：内嵌脚本运行时（rquickjs + base64）。默认开着；--no-default-features 编出纯数据构建，只认场景包，没有脚本引擎。
-default = ["script-runtime"]
+# 北冥：内嵌脚本运行时（rquickjs + base64）。默认关着：默认构建是纯数据构建，只认场景包，没有脚本引擎；
+# 要脚本运行时显式 --features script-runtime。
+default = []
 script-runtime = ["dep:rquickjs", "dep:base64"]
 # Intel Open Image Denoise (needs OIDN_DIR at build time and the shared libs at runtime).
 oidn = ["dep:oidn"]

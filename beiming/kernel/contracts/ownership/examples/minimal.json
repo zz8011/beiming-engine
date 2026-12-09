@@ -48,11 +48,6 @@
       "holds": "Blender 帧源"
     },
     {
-      "path": "sources/legacy-page",
-      "owner": "source-legacy-page",
-      "holds": "旧的页面作品帧源"
-    },
-    {
       "path": "sources/core",
       "owner": "source-core",
       "holds": "核心帧源"
@@ -88,19 +83,9 @@
       "holds": "考题"
     },
     {
-      "path": "harvest",
-      "owner": "harvest",
-      "holds": "收获"
-    },
-    {
       "path": "calib",
       "owner": "calib",
       "holds": "校准场景"
-    },
-    {
-      "path": "crew",
-      "owner": "integrator",
-      "holds": "多代理施工：总则、角色、任务书模板、配置表"
     }
   ],
   "placements": [

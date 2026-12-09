@@ -221,7 +221,7 @@ loudness(film) in [-15,-13] ; true_peak(film) <= -1
 | `type` 写成数组 | 【起草者补】`text_matches` 的参数要加收 `ref`；写成 `["text", "ref"]`，别的谓词的 `type` 还是一个词 | 集成负责人确认 |
 | `reads` 和 `requires` 的词表 | 【起草者补】从需求来源每个谓词的中文说明归并出来 | 集成负责人确认 |
 | `requiresPerEntity` | 【起草者补】为「按实体判时另要编号层」加的字段 | 集成负责人确认 |
-| `only` | 需求来源写的是「只有 Blender」；写成 `["blender"]` | 别的帧源能答这两种查询时改 |
+| `only` | 需求来源写的是「只有 Blender」；写成 `["blender"]`。核心帧源接上穿插查询后 `no_intersect` 改成 `["blender", "core"]`（第 7 节）；`contact` 仍只有 Blender | 别的帧源能答 `contact` 时改 |
 | `audio` 和 `film-audio` 是不是同一样 | 需求来源一处写「成片音轨」，一处写「音轨」；分成两个词 | 集成负责人确认 |
 | 完整的文法 | 只定了 5.5 的形式。没定的：没写范围时默认是什么；两个调用相减再比较的写法；实参里写比较（`hold>=0.8s`）；范围里 `event` 加减之后是一帧还是一段 | 集成负责人确认 |
 | 响度和真峰值的单位 | 需求来源只有数，没写单位 | 集成负责人确认 |
@@ -249,3 +249,4 @@ loudness(film) in [-15,-13] ; true_peak(film) <= -1
 | 2026-11-19 | PR2 补反例 `PR2-bbox-w-without-params.json`、`PR2-bbox-w-without-reads.json`、`PR2-bbox-w-without-requires.json`。条文和判定函数没动 | 四个键缺哪个是四种违反方式，原来只有缺 `since` 的一个反例 |
 | 2026-11-19 | 5.5 里 `;` 的那一句 | 原来只禁 ` ; `（前后带空格），`no_cut ;inside_frame(hero)` 这类不留空格的写法照样能把两条断言塞进一项；改成模板条目以外一律不得出现 `;`，双引号括起来的文字里的不算 |
 | 2026-11-19 | 第 6 节加一行 | 没闭合的双引号怎么算，三处判法已经一致，照实登记 |
+| 2026-12-08 | `predicates.json` 里 `no_intersect` 的 `only`；第 6 节 `only` 一行 | 核心帧源接上了穿插查询（能力声明的 `sceneQuery` 列了 `intersect`，算法同 Blender 帧源），`no_intersect` 在核心镜头上也能判 |

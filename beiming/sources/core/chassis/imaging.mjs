@@ -371,7 +371,7 @@ export function regionReading(images, { w, region: [a, b] }) {
   return { mean: sum / n, se: Math.sqrt(varSum / k) / n };
 }
 // 渲染设置对上 Cycles 一侧：原理化 BSDF 默认的分布是多重散射 GGX（能量补偿开），弹射上限 128。render-pack 默认的预设
-// （cinematic）能量补偿是 0、弹射上限 8，所以用 --override 改这两项，做法同 level2.mjs 的白炉
+// （cinematic）能量补偿是 0、弹射上限 8，所以用 --override 改这两项，做法同 harness.mjs 的白炉
 export const GLOSSY_OVERRIDE = ['--override', JSON.stringify({ native: { energyCompensation: 1, maxBounces: 128 } })];
 const glossyRender = (bin, args, spp) => regionReading(Array.from({ length: GLOSSY.seeds }, (_, s) => render(bin, glossyPack(), { ...GLOSSY, spp }, [...GLOSSY_OVERRIDE, ...args], { THREERT_SEED: String(s + 1) }).hdr), GLOSSY);
 const cyclesRow = blur => GLOSSY_REF.rows.find(r => r.blur_glossy === blur);

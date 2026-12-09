@@ -1,0 +1,14 @@
+{
+  "name": "beiming-raea",
+  "owner": { "name": "beiming-raea", "url": "https://beiming-raea.io" },
+  "metadata": {
+    "description": "beiming-raea's plugin for Claude, from the skills/ folder of beiming/beiming-raea-skills: the beiming-raea skill and its hooks."
+  },
+  "plugins": [
+    {
+      "name": "beiming-raea",
+      "source": { "source": "git-subdir", "url": "https://github.com/beiming/beiming-raea-skills.git", "path": "skills" },
+      "description": "Make video, motion graphics, games and 3D scenes with beiming-raea, the Render Anything Engine: the beiming-raea skill, and hooks that run beiming-raea's quick check on a composition after it's saved and show media in the beiming-raea app instead of the Mac's viewer."
+    }
+  ]
+}

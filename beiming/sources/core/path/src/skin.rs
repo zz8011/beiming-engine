@@ -85,7 +85,7 @@ impl Model {
         }
         let mut prims = vec![];
         for &ni in &order {
-            let node = doc.nodes().nth(ni).unwrap();
+            let node = doc.nodes().nth(ni).ok_or_else(|| anyhow!("node {ni} is not in the document"))?;
             let Some(mesh) = node.mesh() else { continue };
             for prim in mesh.primitives() {
                 if prim.mode() != gltf::mesh::Mode::Triangles {
@@ -123,7 +123,7 @@ impl Model {
     }
 
     fn clip(&self, name: &str) -> Result<Arc<Clip>> {
-        if let Some(c) = self.clips.lock().unwrap().get(name) {
+        if let Some(c) = crate::lock::lock(&self.clips, "动画片段缓存")?.get(name) {
             return Ok(c.clone());
         }
         let (doc, bufs, _) = &self.gltf;
@@ -150,7 +150,7 @@ impl Model {
             channels.push(Channel { node: ch.target().node().index(), path, interpolation: ch.sampler().interpolation(), times, values });
         }
         let c = Arc::new(Clip { channels, duration });
-        self.clips.lock().unwrap().insert(name.to_string(), c.clone());
+        crate::lock::lock(&self.clips, "动画片段缓存")?.insert(name.to_string(), c.clone());
         Ok(c)
     }
 
@@ -435,7 +435,7 @@ mod bench {
         let path = std::env::var("THREERT_SKIN_GLB").unwrap();
         let m = super::Model::new(gltf::import(&path).unwrap()).unwrap();
         let clip = m.clip_names()[0].clone();
-        let t0 = web_time::Instant::now();
+        let t0 = std::time::Instant::now();
         let mut n = 0;
         for k in 0..100 {
             let a = crate::desc::Animation { clip: clip.clone(), time: k as f32 * 0.016, r#loop: true };
@@ -444,7 +444,7 @@ mod bench {
         eprintln!("{n} triangles: {:.3} ms per pose", t0.elapsed().as_secs_f64() * 1000.0 / 100.0);
         let a = crate::desc::Animation { clip, time: 0.3, r#loop: true };
         let tris = m.triangles(glam::Mat4::IDENTITY, None, Some(&a)).unwrap();
-        let t0 = web_time::Instant::now();
+        let t0 = std::time::Instant::now();
         let mut x = 0.0;
         for _ in 0..100 {
             for t in &tris {

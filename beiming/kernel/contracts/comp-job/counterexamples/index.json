@@ -2,36 +2,105 @@
   {
     "file": "CJ1-master-vpu-proxy.json",
     "violates": ["CJ1"],
-    "why": "母版交付使用了代理编码族 vpu-proxy"
+    "why": "母版交付使用了代理编码族 vpu-proxy",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj1"],
+      [["inputs","lock","uri"],"file:///var/tmp/film.lock"],
+      [["inputs","frames","s01"],{"kind":"png","transfer":"srgb","pattern":"/var/tmp/f%04d.png"}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   },
   {
     "file": "CJ1-master-unknown-family.json",
     "violates": ["CJ1"],
-    "why": "母版交付使用了未列入白名单的编码族 custom-hw"
+    "why": "母版交付使用了未列入白名单的编码族 custom-hw",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["encoder","family"],"custom-hw"],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj1b"],
+      [["inputs","lock","uri"],"file:///var/tmp/film.lock"],
+      [["inputs","frames","s01"],{"kind":"png","transfer":"srgb","pattern":"/var/tmp/f%04d.png"}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   },
   {
     "file": "CJ2-master-cpu-hwencoder.json",
     "violates": ["CJ2"],
-    "why": "母版 ffmpeg-cpu 指定了硬件编码器 h264_nvenc"
+    "why": "母版 ffmpeg-cpu 指定了硬件编码器 h264_nvenc",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["encoder"],{"family":"ffmpeg-cpu","hwEncoder":"h264_nvenc"}],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj2"],
+      [["inputs","lock","uri"],"file:///var/tmp/film.lock"],
+      [["inputs","frames","s01"],{"kind":"png","transfer":"srgb","pattern":"/var/tmp/f%04d.png"}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   },
   {
     "file": "CJ3-frame-count-mismatch.json",
     "violates": ["CJ3"],
-    "why": "镜头 s01 共 2 帧，但 artifacts 只给了 1 帧"
+    "why": "镜头 s01 共 2 帧，但 artifacts 只给了 1 帧",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["encoder","family"],"ffmpeg-cpu"],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj3"],
+      [["inputs","lock","uri"],"file:///var/tmp/film.lock"],
+      [["inputs","frames","s01"],{"kind":"png","transfer":"srgb","artifacts":[{"uri":"file:///var/tmp/f0000.png","bytes":1024}]}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   },
   {
     "file": "CJ3-extra-frame-shot.json",
     "violates": ["CJ3"],
-    "why": "inputs.frames 包含未在 film.shots 中声明的额外镜头键 s99"
+    "why": "inputs.frames 包含未在 film.shots 中声明的额外镜头键 s99",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["encoder","family"],"ffmpeg-cpu"],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj3b"],
+      [["inputs","lock","uri"],"file:///var/tmp/film.lock"],
+      [["inputs","frames"],{"s01":{"kind":"png","transfer":"srgb","pattern":"/var/tmp/f%04d.png"},"s99":{"kind":"png","transfer":"srgb","pattern":"/var/tmp/extra%04d.png"}}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   },
   {
     "file": "CJ4-cas-sha256-mismatch.json",
     "violates": ["CJ4"],
-    "why": "ArtifactRef 的 cas://sha256 摘要与 sha256 字段不一致"
+    "why": "ArtifactRef 的 cas://sha256 摘要与 sha256 字段不一致",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["encoder","family"],"ffmpeg-cpu"],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj4"],
+      [["inputs","lock"],{"uri":"cas://sha256/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":256}],
+      [["inputs","frames","s01"],{"kind":"png","transfer":"srgb","pattern":"/var/tmp/f%04d.png"}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   },
   {
     "file": "CJ5-shot-without-source.json",
     "violates": ["CJ5"],
-    "why": "镜头 s01 既无 pattern 也无 artifacts"
+    "why": "镜头 s01 既无 pattern 也无 artifacts",
+    "seed": "proxy-social.json",
+    "edits": [
+      [["deliveryTier"],"master"],
+      [["encoder","family"],"ffmpeg-cpu"],
+      [["locality"],{"group":"local"}],
+      [["inputs","film","id"],"f_cj5"],
+      [["inputs","lock","uri"],"file:///var/tmp/film.lock"],
+      [["inputs","frames","s01"],{"kind":"png","transfer":"srgb"}],
+      [["output","outDir"],"/var/tmp/out"]
+    ]
   }
 ]

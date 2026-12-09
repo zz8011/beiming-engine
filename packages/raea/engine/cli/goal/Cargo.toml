@@ -1,0 +1,13 @@
+[package]
+name = "beiming-raea-cli-goal"
+version = "0.1.0"
+edition = "2024"
+description = "beiming-raea goal's verbs in beiming-raea's command line: the loop's runner (sdk/goal), the render moment, and beiming-raea make's asset tools regrouped"
+license = "FSL-1.1-ALv2"
+
+[dependencies]
+beiming-raea-io-home = { path = "../../../io/home" }
+beiming-raea-core-brief = { path = "../../../core/brief" }
+beiming-raea-app-make = { path = "../../../apps/make" }
+beiming-raea-native = { path = "../../native", default-features = false, features = ["modules"] }
+serde_json = "1"

@@ -15,7 +15,7 @@
 3. **最大的一代画质损失在截图格式。**【仓库实证】逐帧 JPEG q95（4:2:0）对无损帧只有 37.7–40.4 dB；母带累计三代有损（JPEG → crf 14 → crf 19），网页版四代。无损截图可以做到每帧约 80 ms（JPEG 约 45 ms），像素与普通 PNG 完全一致。
 4. **成片响度是 −14.9 LUFS，不是 −14。**【仓库实证】混音本身已经是 −14.1 LUFS / −1.7 dBTP；封装时 loudnorm 第一遍对这条 10 秒声轨测成 −13.18 LUFS（文件末尾测量偏差），线性第二遍于是把整片多压了约 0.9 dB。
 5. **网页版 H.264 Level 5.0、没有固定关键帧间隔。**【仓库实证】`slow` 预设 5 个参考帧 × 1040 高触发 Level 5.0；GOP 只靠场景切点。
-6. **基线旧管线只"打印"不"判定"，统一质量门现已在 `tools/qa/` 落地。** 原 `3b97946` 样片脚本 `build.sh:44`（帧数/尺寸）与 `engine/render/mux.sh:27`（响度）只打印不阻断；目前项目统一通过 `node tools/qa/cli.mjs report`（[docs/quality/QA-GATE.md](../../../docs/quality/QA-GATE.md)）完成硬门判定，已覆盖 `delivery.*`、`visual.*`、`texts.*`、`plates.*` 与 `sync.events`（卡片库中对应条目[黑场检测](../../../beiming/cards/delivery/craft-black-frames/card.json)、[缩小模糊后检测静帧](../../../beiming/cards/delivery/craft-freeze-proxy/card.json)、[色彩标签](../../../beiming/cards/delivery/craft-color-tags/card.json)、[核对交付帧数](../../../beiming/cards/delivery/craft-frame-count/card.json)、[核对输出尺寸](../../../beiming/cards/delivery/craft-frame-size/card.json)、[封装后 AAC 的响度核验](../../../beiming/cards/delivery/craft-aac-loudness/card.json)、[核对文字可读时长](../../../beiming/cards/delivery/craft-text-duration/card.json)仍仅保留为只读占位卡）。注意如用独立 ffmpeg `freezedetect`，颗粒逐帧变化仍会让其对卡帧失明，需沿用"缩小 + 模糊"代理流（`visual.freeze` 已在降采样分析流上计算 16 列分块平均绝对差）。
+6. **基线旧管线只"打印"不"判定"，统一质量门现已在 `tools/qa/` 落地。** 原 `3b97946` 样片脚本 `build.sh:44`（帧数/尺寸）与 `engine/render/mux.sh:27`（响度）只打印不阻断；目前项目统一通过 `node tools/qa/cli.mjs report`（[docs/quality/QA-GATE.md](../../../docs/quality/QA-GATE.md)）完成硬门判定，已覆盖 `delivery.*`、`visual.*`、`texts.*`、`plates.*` 与 `sync.events`（卡片库中对应条目黑场检测、缩小模糊后检测静帧、色彩标签、核对交付帧数、核对输出尺寸、封装后 AAC 的响度核验、核对文字可读时长仍仅保留为只读占位卡）。注意如用独立 ffmpeg `freezedetect`，颗粒逐帧变化仍会让其对卡帧失明，需沿用"缩小 + 模糊"代理流（`visual.freeze` 已在降采样分析流上计算 16 列分块平均绝对差）。
 7. **失败清理不完整。**【仓库实证】探测页失败、缺 ffmpeg 时输出目录留下 `.segs-*`；渲染中途收到 SIGTERM，node 与 ffmpeg 挂住不退出；软件渲染只告警、照常出片；没有重试、没有输出锁。
 8. **优先做的三件事**：① 无损取帧 + 编码时一次性 RGB→BT.709 有限范围并写全四个色彩标签；② 统一交付质检（现已落地于 `tools/qa/cli.mjs`，新片统一走 `npm run qa -- report` 核对帧数/时间戳/尺寸/标签/黑场/静帧/切点/ebur128/文字/底板/声画同步/哈希）；③ 渲染器的信号处理与失败清理（C 路线快照里有现成的 MIT 实现可参照，移植须保留署名）。
 
@@ -73,7 +73,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 
 全仓 `engine/ src/ lab/` 检索：`Date.now` 只出现在渲染工具的日志计时里（`video.mjs:25,38,52`、`still.mjs:21,25`）；`performance.now` 只出现在构建耗时统计（`src/kun_bronze.js:499`，写进 `debug.timings`）和 `lab/` 自测计时。README 的"没有 `Date.now`、没有无种子随机"（`README.md:140`）与代码一致。【仓库实证】
 
-【通用工艺】把这条做成门禁：`rg -n "Date\.now|performance\.now|Math\.random\(\)|new THREE\.Clock|getDelta" src engine`，命中处逐个列进白名单（日志计时允许，画面路径不允许）。仓库目前仅有[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/time/craft-clock-random-audit/card.json)，尚未接入这道门禁。
+【通用工艺】把这条做成门禁：`rg -n "Date\.now|performance\.now|Math\.random\(\)|new THREE\.Clock|getDelta" src engine`，命中处逐个列进白名单（日志计时允许，画面路径不允许）。仓库目前仅有占位卡（只读过，尚未接入渲染），尚未接入这道门禁。
 
 ### 2.5 资源就绪之后才置 READY
 
@@ -246,7 +246,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 
 ### 5.3 crf、预设与颗粒
 
-【通用工艺】带逐像素颗粒的画面是编码器最难处理的内容。可选做法：交付母带用 crf 14–16、`slow` 或更慢的预设；颗粒重的片子加 `-tune grain`，网页版给更高码率，或者为分发版单独降低页面内颗粒强度。C 路线快照的工艺说明给出过同样的建议（`$甲/TECHNIQUE.md:117`，§6）。天空大面积渐变如果出现色带，可以考虑 10-bit，但网页兼容性会下降。这些在 A 路线都仅有占位卡（[颗粒保真的编码参数](../../../beiming/cards/delivery/craft-grain-encode/card.json)、[分发版颗粒强度](../../../beiming/cards/post/craft-web-grain/card.json)、[渐变色带的十位编码](../../../beiming/cards/delivery/craft-ten-bit/card.json)，均只读过，尚未接入渲染），需要在目标设备上看片后再定。
+【通用工艺】带逐像素颗粒的画面是编码器最难处理的内容。可选做法：交付母带用 crf 14–16、`slow` 或更慢的预设；颗粒重的片子加 `-tune grain`，网页版给更高码率，或者为分发版单独降低页面内颗粒强度。C 路线快照的工艺说明给出过同样的建议（`$甲/TECHNIQUE.md:117`，§6）。天空大面积渐变如果出现色带，可以考虑 10-bit，但网页兼容性会下降。这些在 A 路线都仅有占位卡（颗粒保真的编码参数、分发版颗粒强度、渐变色带的十位编码，均只读过，尚未接入渲染），需要在目标设备上看片后再定。
 
 ### 5.4 关键帧间隔与网页播放
 
@@ -262,7 +262,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 - 实测：240 帧；时间戳从 0 到 9.958333 均匀递增，相邻差都是 1/24；段首（0/60/120/180）都是 IDR 帧。同参数两次的 sha256 相同；worker 数不同时码流不同（见 2.7）。【仓库实证】
 - 【通用工艺】`concat` 要求各段编码参数、时间基一致，且是闭合 GOP；同一条命令产出的段满足这些条件。手册另外要求混拼前核对色彩与音轨参数，A、B 两条路线的 H.264 不能因为都是 H.264 就直接拼（`docs/routes/validation-and-rtx.md:38`）。
 - 声音不分段，全片一次混完（`docs/routes/validation-and-rtx.md:232`）。
-- 段级重试、断点续跑：占位卡 [分段渲染失败重试](../../../beiming/cards/delivery/craft-segment-retry/card.json)、[渲染检查点与断点续跑](../../../beiming/cards/delivery/craft-render-resume/card.json)（均只读过，尚未接入渲染；手册把它们列为"不能说已经上线"，`docs/routes/validation-and-rtx.md:18`）。
+- 段级重试、断点续跑：占位卡 分段渲染失败重试、渲染检查点与断点续跑（均只读过，尚未接入渲染；手册把它们列为"不能说已经上线"，`docs/routes/validation-and-rtx.md:18`）。
 
 ### 5.7 母带与网页版两档
 
@@ -274,7 +274,7 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 | 高码率分发版（仓库现称母带） | H.264 High，crf 14–16，`slow` | BT.709 有限范围，四个标签写全 | AAC-LC 48 kHz 256–320 kbps；给剪辑的版本另存 PCM | 平台上传 |
 | 网页 | H.264 High@4.1，crf 18–20 + maxrate/bufsize（或两遍），`-g 48`，faststart | 同上 | AAC-LC 48 kHz 192 kbps，从 PCM 母带直接编码 | 网页内嵌、预览 |
 
-行业意义上的母带——最高质量的交付与归档件：无损序列（PNG、FFV1）或 ProRes 4444／422 HQ，配 24-bit WAV；需要反复剪辑时也用它：[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-master-intermediate/card.json)。
+行业意义上的母带——最高质量的交付与归档件：无损序列（PNG、FFV1）或 ProRes 4444／422 HQ，配 24-bit WAV；需要反复剪辑时也用它：占位卡（只读过，尚未接入渲染）。
 
 ### 5.8 声音：48 kHz、两遍线性 loudnorm、真峰值
 
@@ -316,16 +316,16 @@ C 是"方法与案例资料层"，新片的执行落回 A 或 B（`docs/TRACKS.m
 | 检查 | A 现状（`3b97946` 样片） | B 现状 | C 快照 | 本次在 A 成片上实跑 | 现行 QA / 缺口 |
 |---|---|---|---|---|---|
 | 帧数 / 时长 / 尺寸 / 帧率 | `build.sh:44` 完整解码计数，**只打印** | `render.mjs:68` 断言 1920×1040、24/1、240 帧、AAC、时长误差 ≤0.05 秒 | — | 240 帧，24/1，时间戳均匀 | `tools/qa/checks/delivery.mjs` 已硬门判定（`delivery.frame-count` / `duration` / `size` / `frame-rate` / `cfr`）；样片旧 `build.sh` 仍仅打印 |
-| 完整解码 | 同上 | 同上 | — | 计数即完整解码 | `delivery.decode` 已用 `-xerror` 完整解码；卡片库独立卡[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-decode-check/card.json) |
-| 色彩标签 | 无 | 无 | 有 BT.709 开关（`$甲/core/render/mux.sh:23,80-85`） | pc / bt470bg / 未标 | `delivery.color`、`delivery.pix-fmt`、`delivery.range-pixels` 已检验标签与采样范围；卡片库独立卡[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-color-tags/card.json) |
-| 黑场 | 无 | 记录里写明需另行检查（`render.mjs:70`） | 工艺说明建议做（`$甲/TECHNIQUE.md:128`，§8） | 手册参数 `d=0.08:pix_th=0.02` 未检出 | `visual.black` 已落地；卡片库独立卡[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-black-frames/card.json) |
+| 完整解码 | 同上 | 同上 | — | 计数即完整解码 | `delivery.decode` 已用 `-xerror` 完整解码；卡片库独立卡占位卡（只读过，尚未接入渲染） |
+| 色彩标签 | 无 | 无 | 有 BT.709 开关（`$甲/core/render/mux.sh:23,80-85`） | pc / bt470bg / 未标 | `delivery.color`、`delivery.pix-fmt`、`delivery.range-pixels` 已检验标签与采样范围；卡片库独立卡占位卡（只读过，尚未接入渲染） |
+| 黑场 | 无 | 记录里写明需另行检查（`render.mjs:70`） | 工艺说明建议做（`$甲/TECHNIQUE.md:128`，§8） | 手册参数 `d=0.08:pix_th=0.02` 未检出 | `visual.black` 已落地；卡片库独立卡占位卡（只读过，尚未接入渲染） |
 | 静帧 | 无 | 同上 | — | `n=-50dB:d=0.75` 未检出；放宽到 `-40dB:0.25` 也未检出 | **颗粒让 raw `freezedetect` 失明**（见下）；`visual.freeze` 已改用降采样 16 列分块差判定 |
-| 切点核对 | 无 | — | — | `scene>0.25` 检出 3.0 秒、5.0 秒两处（分数 0.456），与镜头表一致（`src/main.js:40`） | `visual.cuts` 已按镜头表 ±1 帧核对；卡片库独立卡[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-cut-check/card.json) |
+| 切点核对 | 无 | — | — | `scene>0.25` 检出 3.0 秒、5.0 秒两处（分数 0.456），与镜头表一致（`src/main.js:40`） | `visual.cuts` 已按镜头表 ±1 帧核对；卡片库独立卡占位卡（只读过，尚未接入渲染） |
 | 响度 | 混音 WAV 有完整自检（`audio/check.py`）；最终文件只打印（`mux.sh:27`） | 准备阶段归一；记录 −14.02 | 封装后偏离 ±1 LU 或峰值高于 −1 dB 时告警（`$甲/core/render/mux.sh:95-98`） | −14.9 LUFS / −2.4 dBTP | `delivery.loudness` / `delivery.true-peak` 已对最终文件判定 |
 | 联系表 | `build.sh:20-21` + `tools/contact_sheet.py` | 历史记录里人工看过 4 fps 联系表 | `core/render/sheet.py` | 21 张样张拼图正常（`<研究工作区>/video-run/contact_sheet.jpg`） | `tools/qa/cli.mjs report` 与 `beiming/observe/sheet.mjs` 已自动出 `contact.jpg` |
-| 文字可读时长 / 安全区 | 样片仅提供 `window.TEXTS`（`film.js:49`、`src/hud.js:362`），`build.sh` 未接检查 | 原生运行时自带检查（`docs/raea/experiment-qa.json` 的 `raea_check`） | 有可读时长检查（`$甲/core/render/readcheck.mjs:1-9`） | 直接拿快照的检查器跑 A 成片：服务根不同，`/node_modules/three` 返回 404，不能直接用 | `tools/qa/checks/texts.mjs` 已读 `window.TEXTS` 检查安全区/停留/对比/cmap；卡片库独立卡：[核对文字可读时长](../../../beiming/cards/delivery/craft-text-duration/card.json)、[检查文字安全区](../../../beiming/cards/delivery/craft-text-safe-area/card.json)（均只读过，尚未接入渲染） |
-| 软件渲染 | 只告警（`page.mjs:89`） | 渲染前 `nvidia-smi` 占用 >10% 拒跑（`render.mjs:52-53`），这是占用检查，不是软件渲染检查 | 同样只告警；注释写明新版无头浏览器在 macOS 上 `gl` 会回退软件渲染（`$甲/core/render/browser.mjs:3,9-19`） | 见 7.2 | 契约规定任务要求 5090 时软件回退不能算完成（`docs/routes/contracts.md:151`）；自动判失败（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/mechanism/craft-gpu-fallback/card.json)） |
-| 渲染记录 | 模板 `docs/routes/templates/render-result.json`、校验函数 `engine/production/project.js:371` | `delivery/technical.json` 写 sha256 与 probe | — | — | 渲染器不消费契约（`project.js:10-11`），[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-render-record/card.json)自动填写 |
+| 文字可读时长 / 安全区 | 样片仅提供 `window.TEXTS`（`film.js:49`、`src/hud.js:362`），`build.sh` 未接检查 | 原生运行时自带检查（`docs/raea/experiment-qa.json` 的 `raea_check`） | 有可读时长检查（`$甲/core/render/readcheck.mjs:1-9`） | 直接拿快照的检查器跑 A 成片：服务根不同，`/node_modules/three` 返回 404，不能直接用 | `tools/qa/checks/texts.mjs` 已读 `window.TEXTS` 检查安全区/停留/对比/cmap；卡片库独立卡：核对文字可读时长、检查文字安全区（均只读过，尚未接入渲染） |
+| 软件渲染 | 只告警（`page.mjs:89`） | 渲染前 `nvidia-smi` 占用 >10% 拒跑（`render.mjs:52-53`），这是占用检查，不是软件渲染检查 | 同样只告警；注释写明新版无头浏览器在 macOS 上 `gl` 会回退软件渲染（`$甲/core/render/browser.mjs:3,9-19`） | 见 7.2 | 契约规定任务要求 5090 时软件回退不能算完成（`docs/routes/contracts.md:151`）；自动判失败（占位卡：只读过，尚未接入渲染） |
+| 渲染记录 | 模板 `docs/routes/templates/render-result.json`、校验函数 `engine/production/project.js:371` | `delivery/technical.json` 写 sha256 与 probe | — | — | 渲染器不消费契约（`project.js:10-11`），占位卡（只读过，尚未接入渲染）自动填写 |
 | 人工审片 | 必须看整片（`AGENTS.md:38`）；已输出、技术通过、人工认可是三件事（`docs/TRACKS.md:57`） | 同左 | 交付前清单（`$甲/DIRECTOR.md:113-119`，§11） | 本次只看了联系表，**没有替代整片审看** | — |
 
 **颗粒与静帧检测**【仓库实证】：用第 84 帧做一段 1.5 秒的"画面卡住、颗粒照常逐帧变化"的样例，`freezedetect=n=-50dB:d=0.75` 检测不出来；先 `scale=240:-2,gblur=sigma=2` 再检测就能抓到。同样的预处理放在真成片上不会误报（本片镜头一直在动，一拍二、一拍三的角色也不会让整帧静止）。手册已提醒不要为了一拍三放宽阈值（`docs/routes/validation-and-rtx.md:285`）。
@@ -387,7 +387,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 
 ### 7.4 共享机纪律
 
-- 共享 GPU 先查队列和负载，不终止别人的任务（`AGENTS.md:41`）。B 路线的包装会查 ComfyUI 队列和 `nvidia-smi` 占用（`render.mjs:45-53`），但手册明确说这不是可靠的预约机制（`docs/routes/validation-and-rtx.md:16`）。A 路线的渲染器没有任何占用检查：[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/mechanism/craft-gpu-load/card.json)。
+- 共享 GPU 先查队列和负载，不终止别人的任务（`AGENTS.md:41`）。B 路线的包装会查 ComfyUI 队列和 `nvidia-smi` 占用（`render.mjs:45-53`），但手册明确说这不是可靠的预约机制（`docs/routes/validation-and-rtx.md:16`）。A 路线的渲染器没有任何占用检查：占位卡（只读过，尚未接入渲染）。
 - 计时只能在空闲时测，并记录同时运行的任务（`docs/RTX工作站.md:76`）。本次计时有外部负载，所以只作量级参考。
 
 ---
@@ -396,12 +396,12 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 
 | # | 症状 | 根因 | 怎么确认 | 修法 | 状态 |
 |---|---|---|---|---|---|
-| 1 | 并行段的段首跳变，和顺序渲染对不上 | 镜头有累计状态，或者用了没播种的随机 | 无损帧哈希：顺序推进 / 跳帧 / 新页面 | 改成按帧号求值（absolute），或先烘焙（baked）；顺序型从片头回放再丢弃预热帧 | 契约有（`contracts.md:133`），工具（[占位卡：只读过，尚未接入渲染](../../../beiming/cards/delivery/craft-frame-determinism/card.json)） |
+| 1 | 并行段的段首跳变，和顺序渲染对不上 | 镜头有累计状态，或者用了没播种的随机 | 无损帧哈希：顺序推进 / 跳帧 / 新页面 | 改成按帧号求值（absolute），或先烘焙（baked）；顺序型从片头回放再丢弃预热帧 | 契约有（`contracts.md:133`），工具（占位卡：只读过，尚未接入渲染） |
 | 2 | 同一帧渲两次结果不同 | 墙钟、无种子随机、没等资源就绪 | 同页重渲比 PNG 哈希 | 去掉墙钟与无种子随机；READY 前预热 | 现片实测通过 |
-| 3 | 一拍二节奏乱、颗粒成对重复 | `--fps` 与场景 fps 不一致 | 对照页面 fps 与命令行参数 | 页面导出 `window.FPS`，渲染器断言一致 | 【推断】，[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-page-fps/card.json) |
+| 3 | 一拍二节奏乱、颗粒成对重复 | `--fps` 与场景 fps 不一致 | 对照页面 fps 与命令行参数 | 页面导出 `window.FPS`，渲染器断言一致 | 【推断】，占位卡（只读过，尚未接入渲染） |
 | 4 | 跨机器差异集中在文字边 | 系统字形光栅化不同 | 差值热图 | 记录并接受；关键字形可预渲染成贴图 | 文档已记录 |
-| 5 | 某台机器上字体变了 | 子集缺字，回退到系统 sans-serif | 用 `TEXTS` 的文本对照字体子集 | 构建时校验子集覆盖全部字形 | 【推断】，[占位卡（只读过，尚未接入渲染）](../../../beiming/cards/delivery/craft-glyph-coverage/card.json) |
-| 6 | 纸纹悄悄变成程序化纸纹 | 外部纸纹加载失败被吞掉（`paper.js:48`） | 看网络 404 与纸纹均值 | 必需资源失败即报错 | [占位卡（只读过，尚未接入渲染）](../../../beiming/cards/asset/craft-required-load/card.json) |
+| 5 | 某台机器上字体变了 | 子集缺字，回退到系统 sans-serif | 用 `TEXTS` 的文本对照字体子集 | 构建时校验子集覆盖全部字形 | 【推断】，占位卡（只读过，尚未接入渲染） |
+| 6 | 纸纹悄悄变成程序化纸纹 | 外部纸纹加载失败被吞掉（`paper.js:48`） | 看网络 404 与纸纹均值 | 必需资源失败即报错 | 占位卡（只读过，尚未接入渲染） |
 | 7 | 4K 下纸纹比 1080 细 | 外部纸纹按输出像素平铺 | 4K 缩回 1040 后对比纸纹 | `paper.scale = H/1080` | 【推断】 |
 | 8 | `ss` 改大后墨线闪烁或断线 | 单次双线性取样不再是盒滤波 | 放大看细线 | 加显式下采样 | 【推断】 |
 | 9 | 在某些平台/电视上发灰或死黑 | 全范围 + BT.601 标记被忽略 | ffprobe 标签；改标签模拟 | 无损取帧 + 一次 RGB→BT.709 tv + 写全标签 | 实测风险 |
@@ -413,7 +413,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 | 15 | 网页版响度再低 0.1 LU、音质二次损失 | AAC→AAC 转码 | ebur128 | 网页版音频从 PCM 母带编码 | 实测 |
 | 16 | 静音或测不出响度时封装失败 | 测量值为 −inf | `mux.sh` 退出码 222 | 识别静音并跳过归一，给出告警 | 实测；C 快照已处理 |
 | 17 | 卡帧了却检测不出 | 颗粒逐帧变化让 `freezedetect` 失明 | 合成卡帧样例 | 缩小 + 模糊代理再检测 | 实测 |
-| 18 | 黑场、漏帧、重复帧没被发现 | 样片 `3b97946` 时期缺少交付质检 | `blackdetect`、`-count_frames`、时间戳差 | 第 6 节与 `tools/qa/cli.mjs`（`delivery.*` / `visual.*` 已落地） | 交付 QA 门已接管；卡片库独立卡仍占位：[黑场检测](../../../beiming/cards/delivery/craft-black-frames/card.json)、[核对交付帧数](../../../beiming/cards/delivery/craft-frame-count/card.json)、[核对交付帧时间戳](../../../beiming/cards/delivery/craft-frame-timestamps/card.json)、[缩小模糊后检测静帧](../../../beiming/cards/delivery/craft-freeze-proxy/card.json)（均只读过，尚未接入渲染） |
+| 18 | 黑场、漏帧、重复帧没被发现 | 样片 `3b97946` 时期缺少交付质检 | `blackdetect`、`-count_frames`、时间戳差 | 第 6 节与 `tools/qa/cli.mjs`（`delivery.*` / `visual.*` 已落地） | 交付 QA 门已接管；卡片库独立卡仍占位：黑场检测、核对交付帧数、核对交付帧时间戳、缩小模糊后检测静帧（均只读过，尚未接入渲染） |
 | 19 | 出片慢 5–15 倍、像素也不同 | ANGLE 后端不可用，回退 SwiftShader | 渲染器 GPU 字符串 | 默认判失败 | 实测 |
 | 20 | Windows 上建不起 WebGL | ANGLE D3D11 选中核显 | `tools/rtx/gpucheck.mjs` | `BEIMING_ANGLE=vulkan` | 文档已记录 |
 | 21 | 输出目录残留 `.segs-*` | 先建临时目录，失败时 `process.exit` 跳过清理 | `ls -a` 输出目录 | 统一在退出与信号时清理；启动时清残留 | 实测 |
@@ -465,7 +465,7 @@ C 路线快照里已有对应实现，可以作为补强 A 路线的参照（MIT
 
 - **风格库甲** = `cases/vendor/lemo-opuscar`：MIT（LemoLab），固定提交 `bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00`（`THIRD-PARTY.md:10`）。本章引用了它的 `core/render/video.mjs`、`core/render/mux.sh`、`core/render/readcheck.mjs`、`core/render/slot.mjs`、`TECHNIQUE.md` §6/§8、`DIRECTOR.md` §11，均为转述，没有复制代码。快照不得就地修改（`AGENTS.md:56`）；移植时保留派生说明与许可（`THIRD-PARTY.md:36`）。
 - **风格库乙** = `cases/vendor/sy-style-100`：许可见 `THIRD-PARTY.md:9` 与其目录内 LICENSE。本章没有引用它的代码。
-- **原生运行时** = RAEA，FSL-1.1-ALv2（`THIRD-PARTY.md:11`），包装要求的固定版本是 `0.1.4`（`engine/render/native.mjs:46`、`engine/native/runtime.lock.json`）。不在本仓库分发，单独取得；许可含 Competing Use 限制（不得用于与许可方竞争的用途），两年后转为 Apache-2.0；B 路线做商用交付前先核对条款。
+- **原生运行时** = 仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定源码树哈希与版本 `0.1.0-checkout`（[D21](../../../docs/decisions/2026-12-07-b-route-own-runtime.md)、`THIRD-PARTY.md` 第 1、7 节；本文早期对比数据保留原测试记录）。
 - **本次实跑的工具链**：Chrome Headless Shell 153.0.8010.12（Playwright 1.63.0，浏览器修订号 1243），three 0.170.0，FFmpeg 8.0.1（Homebrew，libx264），Node 24.13.1，Python 3.12（numpy 2.5.3、scipy 1.18.1、soundfile 0.14.0、numba 0.67.0、Pillow 12.3.0；借用本机另一个项目的虚拟环境，只读使用）。
 
 ---

@@ -664,6 +664,8 @@ def site_files(site: Path):
         rel = rel_posix(path, site)
         if rel.startswith('dev/') or path.suffix.lower() == '.md' or path.name == '.DS_Store':
             continue
+        if rel == 'node_modules' or rel.startswith('node_modules/') or path.name in {'package.json', 'package-lock.json'}:
+            continue          # 依赖目录与 npm 清单只给构建器用，绝不发布到作品站
         if rel in {'data/works-meta.json', 'data/wonder-films.json', 'data/showcase-films.json', 'data/assimilated-styles.json'} or rel.startswith('data/posters/'):
             continue          # 策展源数据与海报覆盖只给构建器用；海报由第 6 步放进 media/posters/
         yield rel, path
@@ -1295,14 +1297,15 @@ def build(args) -> int:
     log.info(f'  入口 {len(entries)} 个；复制依赖：' + '，'.join(f'{k} {v}' for k, v in sorted(groups.items())))
 
     log.info('[4/7] GSAP')
-    pkg = NODE / 'gsap' / 'package.json'
+    site_node = site / 'node_modules'   # 依赖根随 --site 走，不能硬编码顶层 site/
+    pkg = site_node / 'gsap' / 'package.json'
     if not pkg.exists():
-        raise BuildError('缺少 node_modules/gsap，先运行 npm ci')
+        raise BuildError('缺少 site/node_modules/gsap，先在 site/ 目录运行 npm ci（或在仓库根运行 npm run site:deps）')
     version = json.loads(pkg.read_text(encoding='utf-8')).get('version')
     if version != GSAP_VERSION:
-        log.warn(f'node_modules 里的 GSAP 是 {version}，package.json 锁定的是 {GSAP_VERSION}；请重新 npm ci')
+        log.warn(f'site/node_modules 里的 GSAP 是 {version}，site/package.json 锁定的是 {GSAP_VERSION}；请重新在 site/ 运行 npm ci')
     for name in GSAP_FILES:
-        src = NODE / 'gsap' / 'dist' / name
+        src = site_node / 'gsap' / 'dist' / name
         if not src.exists():
             raise BuildError(f'缺少 {src}')
         copy_file(src, out / 'vendor' / 'gsap' / name)

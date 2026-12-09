@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|
 | [xiaoxiong20xx-code/sy-style-100](https://github.com/xiaoxiong20xx-code/sy-style-100) | `e41dee31a5c05dffa12b2f241378e648d2a22df6` | MIT（XIAOXIONG） | `cases/vendor/sy-style-100/`（331 个跟踪文件，原样） | 20 风格 / 100 示例、lib、渲染与声音工具；画风参照 | 保留版权声明与 MIT 许可（`docs/rights/third-party-notices/XIAOXIONG-MIT.txt`） |
 | [lemomo-ai/lemo-opuscar](https://github.com/lemomo-ai/lemo-opuscar) | `bebbbe1aa92a3cb4bb6f83500e61b23a17d1aa00` | 代码 MIT（LemoLab）；例片与静帧 CC BY 4.0 | `cases/vendor/lemo-opuscar/`（2478 个跟踪文件，原样） | 66 风格、demo、core、导演与技术文档；历史 66 部风格实验的方法来源 | 保留版权声明与 MIT 许可（`docs/rights/third-party-notices/LemoLab-MIT.txt`）；例片与静帧按 CC BY 4.0 署名 LemoLab；本仓库主体的派生代码见第 8 节 |
-| [shinyobjectz/raea](https://github.com/shinyobjectz/raea) | 源码对照 `fb3f70844e03cc40185e3a06c394060d26c5cd38`；运行发行版 v0.1.4（对应提交 `d870159c4686bd1fcda094934602463549b26683`，2026-11-15 发布，2028-11-15 转为 Apache-2.0；早期基线 v0.1.0-canary.2 为 2026-10-31 → 2028-10-31） | FSL-1.1-ALv2（Functional Source License 1.1，到期转 Apache-2.0；版权人 Shane Murphy） | **运行时与 SDK 不随本仓库分发**；仓库仅含源码对照、集成方案与自有的调用代码（`engine/native/`、`examples/raea/`） | B 路线（北冥原生 · BNE）的原生运行时 | 单独取得并按 FSL 条款使用；只作内部制作层（D03），不对外提供基于它的产品、SDK 或渲染服务；不分发运行时、不复制其源码；边界见第 7 节与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)；升级版本时同步更新本行的版本、发布日与转换日期 |
+| `packages/raea/`（`beiming-raea`，B 路线仓内原生运行时） | 源码树哈希锁在 `engine/native/runtime.lock.json`（`sourceTree`）；`docs/raea/` 历史源码对照固定提交 `fb3f70844e03cc40185e3a06c394060d26c5cd38` 仅作历史研究记录 | 逐路径许可标识见 [REUSE.toml](REUSE.toml) | 源码位于仓内 `packages/raea/`（[D21](docs/decisions/2026-12-07-b-route-own-runtime.md)）；编译产物经 `node engine/native/runtime.mjs build` 输出到仓库外缓存目录并由 `RAEA_BIN` 指向，不提交进 git；自有的调用层在 `engine/native/` 与 `examples/raea/` | B 路线（北冥原生 · BNE）的原生运行时 | 编译产物与 `target/` 缓存永不提交进 git；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl` 文件；源码改动须同步更新 `engine/native/runtime.lock.json`；边界见第 7 节、[D21](docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md) |
 | [voyager-so/vork](https://github.com/voyager-so/vork) | 运行发行版 0.5.1（2026-11-11 发布；`--version` 报的短提交 `626653ebf900`） | vork Preview License（上游自定义的预览许可，不是开源许可；版权人 Nullframe, Inc.） | **渲染器不随本仓库分发**，仓库也不含它的源码、着色器与文档原文；仓库只有自有的调用代码与锁定记录（`engine/native/rt.mjs`、`engine/native/rt.lock.json`）和自有的分层风格化（`engine/look/layers.js`） | B 路线（北冥原生 · BNE）的光追外部后端 rt，实验阶段：出写实光照的分层图，北冥做风格化 | 单独取得官方发行包并核对 sha256；只作内部制作层与学术研究，不分发、不复制其代码、不做对外渲染服务；许可只覆盖这一版，升级前重读新版本的许可；边界见 [docs/rights/rt-boundary.md](docs/rights/rt-boundary.md) |
 | beiming-hullyeah（工具自报的名字；没有公开发行页） | 运行版本 0.4.0（来源提交 `edf53bb`） | beiming-hull Source Available License（工具自带的源码可见许可，不是 MIT / Apache；版权声明 Copyright (c) 2024-2026 beiming） | **工具不随本仓库分发**，仓库也不含它的源码、二进制与 `.wasm`；仓库只有自有的调用代码与锁定记录（`engine/native/cond-cli.mjs`、`engine/native/cond-cli.lock.json`） | B 路线（北冥原生 · BNE）的外置网格整备工具 cond，实验阶段：`b:prepare` 在外部模型进 `media/` 之前可选地调用它整备 | 从取得许可的源码自行构建后用 `BNE_COND_BIN` 指向；不分发、不复制其代码；升级前重读新版本的许可；边界见 [docs/rights/cond-cli-boundary.md](docs/rights/cond-cli-boundary.md)，授权登记 R20 |
 | [meshy-dev/ThreeRT](https://github.com/meshy-dev/ThreeRT) | 短提交 `c946cc9`（完整 40 位提交与三平台二进制 `sha256` 锁在 `engine/pathtrace/runtime.lock.json`，运行包版本 `0.1.1-beiming.1`） | MIT（2026 Meshy LLC；若运行包开启 `--features oidn` 则动态链接 Intel Open Image Denoise，Apache-2.0） | D 路线：**可执行文件不进本仓库 git，`engine/pathtrace/` 与 `routes/d-pathtrace/` 两个目录内不放 Rust / WESL / WGSL 源码**（D10、D13），运行包存放在仓库外本地缓存 `~/.cache/beiming/pathtrace/` 或由 `BEIMING_PT_BIN` 指向，这两个目录仅含自有的 MIT 调用与场景封装层。核心帧源：路径追踪内核从同一固定提交分叉、只留离线渲染一路，源码在 `beiming/sources/core/path/`（上游许可全文 `LICENSE-upstream.txt`，来源说明 `PROVENANCE.md`），源码边界见[核心帧源的源码边界](docs/decisions/2026-11-23-core-source-boundary.md)（D14）；编出的程序与构建缓存不进 git；跑测试时 `beiming/sources/core/chassis/build.mjs` 仍按同一固定提交把上游取到被忽略的 `out/chassis/`，只用它的场景打包工具与自带的测试脚本 | D 路线（北冥光追 · 物理路径追踪）的原生 wgpu 硬件光追与 Compute BVH 运行时；核心帧源路径追踪内核的分叉起点 | 保留上游 MIT 版权与许可声明（核心帧源的分叉源码随附许可全文，每个源文件注明来源与改过，见第 8 节）；分发含 OIDN 的预编译运行包时一并附 Apache-2.0 许可与 NOTICE；遵守 D04 命名规则，不用上游项目名作我方产品名、路线名或目录名（登记见 [docs/rights/register.md](docs/rights/register.md) R15） |
@@ -65,13 +65,15 @@ node tools/env/py.mjs -m unittest discover -s tools -p test_casebook.py
 - 站上播放的作品预览来自 [casebook-2026.11](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/casebook-2026.11) Release，海报来自 `cases/previews/`，样片是仓库里的 `media/beiming.mp4`（与 [v1.0](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/v1.0) Release 的 1080p 版逐字节相同）。它们的权利范围同第 2 节的影片与历史素材，不因进入站点而改变。
 - 作品站可见文字只用对外名称（见 [AGENTS.md](AGENTS.md)「命名」）；上游来源与许可仍以本页第 1 节为准，不因对外改名而省略。
 
-## 7. FSL 使用边界（B 路线 · 北冥原生 · BNE）
+## 7. B 路线原生运行时边界（北冥原生 · BNE）
 
-B 路线调用的原生运行时 RAEA 以 FSL-1.1-ALv2 发布：每个版本发布满两年后转为 Apache-2.0，在此之前排除「竞争性使用」。本仓库只把它当内部制作工具：自制影片、为客户制作并交付成片、为本身持有 RAEA 许可的客户提供专业服务。
+<a id="7-fsl-使用边界b-路线--北冥原生--bne"></a>
 
-- 不把 BNE、`engine/native/` 或任何基于 RAEA 的东西作为对外的商业产品、SDK 或托管渲染服务；不分发运行时与 SDK；不复制或改写其源码；上游名只在技术说明、署名区块与许可说明里出现。
-- 现用版本 v0.1.4（标签提交 `d870159c4686bd1fcda094934602463549b26683`），2026-11-15 发布，2028-11-15 转为 Apache-2.0（早期基线 v0.1.0-canary.2 于 2026-10-31 发布、2028-10-31 转换）；`docs/raea/` 源码对照固定在完整提交 `fb3f70844e03cc40185e3a06c394060d26c5cd38`。每个版本的转换日期按它自己的发布日单独算。
-- 商业化之前须先取得上游书面许可或法律意见。全文见 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)。
+依据[2026-12-07 · B 路线仓内原生运行时与构建锁决定](docs/decisions/2026-12-07-b-route-own-runtime.md)（D21），B 路线（北冥原生 · BNE）保留在主仓内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），取代此前通过外部 0.1.4 发行包下载取得运行时的做法（D03 对应限制及 D18 迁出条款均已由 D21 取代）。
+
+- 运行时通过 `node engine/native/runtime.mjs build` 从 `packages/raea/` 构建到仓库外缓存目录（含 `bin/beiming-raea`、`bin/libbeiming_raea_bundle.*` 与暂存的 `share/beiming_raea/sdk/`），由 `RAEA_BIN` 指向，编译产物永不提交进 git。
+- `engine/native/runtime.lock.json` 锁定 `packages/raea` 的 git 树哈希（`sourceTree`），预检不匹配时以退出码 3 拒绝执行。
+- `packages/raea/**` 的逐路径许可标识见 [REUSE.toml](REUSE.toml)；详细工程与边界记录见 [docs/decisions/2026-12-07-b-route-own-runtime.md](docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)。
 
 ## 8. 派生代码（LemoLab MIT）
 
@@ -99,7 +101,7 @@ B 路线调用的原生运行时 RAEA 以 FSL-1.1-ALv2 发布：每个版本发�
 
 Release 说明末尾用这一句（作品站页脚已有同义文字）。仓库首页 README 的「权利与许可」一节只写其中运行时与内核的三句；画法库的来源与许可不在首页复述，以本文件第 1、8 节为准：
 
-> 北冥原生 · BNE 基于第三方原生运行时 RAEA（shinyobjectz/raea，FSL-1.1-ALv2，版权人 Shane Murphy）。运行时不随本仓库分发，需单独取得并遵守其许可。北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT）。核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权人 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权人见各文件头）。北冥代码动画风格的画法库部分来自 MIT 开源项目 lemo-opuscar（LemoLab）与 sy-style-100（肖雄 XIAOXIONG），版权与许可原样保留。
+> 北冥原生 · BNE 使用仓内源码构建的原生运行时（`packages/raea/`，`beiming-raea`，逐路径许可标识见 REUSE.toml，构建产物落仓外缓存不入库）。北冥光追 · 物理路径追踪调用第三方开源路径追踪运行时 ThreeRT（meshy-dev/ThreeRT，MIT）。核心帧源的路径追踪内核派生自 ThreeRT（MIT，版权人 Meshy LLC）与 Blender Cycles（BSD-3-Clause 与 Apache-2.0，版权人见各文件头）。北冥代码动画风格的画法库部分来自 MIT 开源项目 lemo-opuscar（LemoLab）与 sy-style-100（肖雄 XIAOXIONG），版权与许可原样保留。
 
 ## 10. CC BY 署名
 
@@ -124,6 +126,10 @@ Release 说明末尾用这一句（作品站页脚已有同义文字）。仓库
 | [@napi-rs/canvas](https://github.com/Brooooooklyn/canvas)，含平台包 `@napi-rs/canvas-linux-x64-gnu` | `1.1.1` | 包与平台包的 npm 元数据都声明 MIT，主包 `LICENSE` 为 MIT（Copyright (c) 2020，作者署名见包内 `LICENSE`）；平台二进制内含 Skia 等 138 个组件，随包 `sbom.cdx.json` 列出的许可有 MIT / Apache-2.0 / BSD / Zlib / ISC，另有 MPL-2.0 4 项、FTL（FreeType）1 项、未声明 9 项（待补） | 离屏出片的 Canvas 2D（程序化贴图、片名与显示层，可选依赖）；只作内部制作，不分发。若以后分发，先按 SBOM 逐项核对义务（MPL-2.0 的源码提供、FTL 的署名），未声明的 9 项先查清 |
 
 Skia Canvas 仅在仓库外做过 C 模版对照实验（MIT），没有加入产品依赖，也没有复制其代码。
+
+页面帧宿主可选用 `uWebSockets.js` 20.67.0 的原生 HTTP 接收器。npm 锁定上游提交 `e0f56ebb4b349017f006e14d1cd29052f2a7121d` 与归档完整性。包采用 Apache-2.0，版权署名与许可证随上游包保留。当前平台没有对应绑定时由 Node HTTP 接收帧。
+
+Node HTTP 回退接收器可选用 `bufferutil` 4.2.0，在写入目标缓冲时解开 WebSocket 掩码。该包使用 MIT 许可证，版权署名与许可证随 npm 包保留。
 
 ## 13. 做法参考（没有搬代码）
 

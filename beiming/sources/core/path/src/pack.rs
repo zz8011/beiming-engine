@@ -672,8 +672,8 @@ pub struct Material {
 pub enum LightKind {
     Rect { size: [f64; 2], watts: f64 },
     Point { watts: f64 },
-    /// `dir` 指向光来的方向。
-    Sun { dir: [f64; 3], irradiance: f64 },
+    /// `dir` 指向光来的方向。`angle`：张角（角直径，弧度）；包里没写是 `None`，读法见 `SUN_ANGLE_DEG`。
+    Sun { dir: [f64; 3], irradiance: f64, angle: Option<f64> },
 }
 
 #[derive(Clone, Debug)]
@@ -1799,7 +1799,7 @@ fn non_normal(v: &Value, at: &str) -> R<String> {
 
 fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
     let o = object(v, at)?;
-    only(o, at, &["name", "type", "size", "watts", "dir", "irradiance", "color", "visibleToCamera", "link", "group", "toonRole"])?;
+    only(o, at, &["name", "type", "size", "watts", "dir", "irradiance", "angle", "color", "visibleToCamera", "link", "group", "toonRole"])?;
     let name = nonempty(need(o, at, "name")?, &join(at, "name"))?.to_string();
     let ty = string(need(o, at, "type")?, &join(at, "type"))?;
     let color = rgb(need(o, at, "color")?, &join(at, "color"), false)?;
@@ -1814,6 +1814,7 @@ fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
             let watts = non_negative(need(o, at, "watts")?, &join(at, "watts"))?;
             forbid("dir")?;
             forbid("irradiance")?;
+            forbid("angle")?;
             LightKind::Rect { size: s, watts }
         }
         "point" => {
@@ -1821,6 +1822,7 @@ fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
             forbid("size")?;
             forbid("dir")?;
             forbid("irradiance")?;
+            forbid("angle")?;
             LightKind::Point { watts }
         }
         "sun" => {
@@ -1832,7 +1834,17 @@ fn light(v: &Value, at: &str, names: &[String]) -> R<Light> {
             if (len - 1.0).abs() > 1e-6 {
                 return Err(bad(&join(at, "dir"), format!("必须是单位向量，长度现在是 {len}")));
             }
-            LightKind::Sun { dir, irradiance }
+            let angle = match o.get("angle") {
+                None => None,
+                Some(a) => {
+                    let a = non_negative(a, &join(at, "angle"))?;
+                    if a > std::f64::consts::PI {
+                        return Err(bad(&join(at, "angle"), format!("张角不得超过 π 弧度，现在是 {a}")));
+                    }
+                    Some(a)
+                }
+            };
+            LightKind::Sun { dir, irradiance, angle }
         }
         other => return Err(bad(&join(at, "type"), format!("{other:?} 不是 area-rect、point、sun"))),
     };
@@ -2362,11 +2374,13 @@ pub fn read_glb(bytes: &[u8], meshes: &[Mesh]) -> R<(Vec<world::Geometry>, usize
 ///   :145 `eval_fac = invarea * M_1_PI_F`，即 1 / (4π)；kernel/light/point.h:32 取用它。内核的点光收的是辐射强度（按 1 / d² 衰减）。
 /// - 平行光（夹角 0）：辐照度 E 原样。scene/light.cpp:298 夹角 0 时 `SunLight::area` 取 1，:316 `eval_fac = 1 / area`，即 1；
 ///   kernel/light/sun.h:46 取用它。内核的平行光收的是垂直于光线的面上的辐照度。
-/// 包里没有的几样照 Blender 的默认取：normalize 开、面光不聚拢（spread 180°）、点光半径 0、平行光夹角 0。
+/// 包里没有的几样照 Blender 的默认取：normalize 开、面光不聚拢（spread 180°）、点光半径 0；平行光的张角没写时见 `SUN_ANGLE_DEG`。
 /// 上面的式子有前提：Blender 一侧同步给 Cycles 的 strength = 灯色 × energy × 2^exposure（开色温时还乘色温色），所以这里
 /// 假定灯的曝光为 0、不开色温、normalize 开、面光是矩形（不是圆、椭圆）、灯矩阵不带缩放（Cycles 的面积会乘缩放）。
-/// 这些前提由导出器保证，读入器不查。
-/// 平行光的张角（全角，度）：场景包契约没有这个字段，取 Blender 新建灯的默认值（DNA_light_types.h 的 `sun_angle = DEG2RADF(0.526f)`）。
+/// 这些前提由导出器保证（export_pack.py 的 `_light_refuse_unsupported`：离了默认值的灯报错、不导出），读入器不查。
+/// 平行光的张角（全角，度）：场景包没写 `lights[].angle` 时取 Blender 新建灯的默认值（DNA_light_types.h 的
+/// `sun_angle = DEG2RADF(0.526f)`）；写了就照包里的（弧度）。张角进内核之后的锥内均匀采样、概率密度与多重重要性采样照 Cycles
+/// （scene.rs 的 `sun_cy`、area_light.wgsl 的 `sun_light_sample`、light.wgsl 的 `sun_disks`）；张角 0 是没有面积的平行光。
 pub const SUN_ANGLE_DEG: f32 = 0.526;
 
 pub fn kernel_light(l: &Light, watts: f64) -> desc::Light {
@@ -2388,7 +2402,8 @@ pub fn kernel_light(l: &Light, watts: f64) -> desc::Light {
             visible: false,
         },
         LightKind::Point { .. } => desc::Light::Point { color, cast_shadow: true, intensity: (watts / (4.0 * std::f64::consts::PI)) as f32, radius: 0.0, range: 0.0, volumetric_scattering: 1.0, specular_scale: 1.0 },
-        LightKind::Sun { irradiance, .. } => desc::Light::Directional { color, cast_shadow: true, intensity: irradiance as f32, angular_diameter: SUN_ANGLE_DEG, volumetric_scattering: 1.0, specular_scale: 1.0 },
+        // shortcut: 内核的灯描述按度收张角，弧度换成度再换回去可能差单精度的最后一位；要逐位照 Cycles 时给灯描述加弧度的口
+        LightKind::Sun { irradiance, angle, .. } => desc::Light::Directional { color, cast_shadow: true, intensity: irradiance as f32, angular_diameter: angle.map_or(SUN_ANGLE_DEG, |a| (a as f32).to_degrees()), volumetric_scattering: 1.0, specular_scale: 1.0 },
     }
 }
 
@@ -3790,7 +3805,7 @@ mod tests {
             // 渲染准备把灯表重排（平行光排到最前，`crate::light_order`）：登记的下标跟着换，指的还是同一盏灯
             let want = b.scene.lights[key];
             let mut sc = b.scene;
-            crate::prepare_as(false, &mut sc, &mut vec![]);
+            crate::prepare_as(false, &mut sc, &mut vec![]).unwrap();
             let now = sc.toon_materials[slot].more[3] as usize;
             assert_eq!(bytemuck::bytes_of(&sc.lights[now]), bytemuck::bytes_of(&want), "重排之后的主光（下标 {key} 换成 {now}）");
         }
@@ -3987,7 +4002,7 @@ mod tests {
         p.geometry[0] = world::Geometry { positions: positions.into(), normals, uvs: vec![], indices: indices.into(), groups: vec![], colors: vec![] };
         let render = |g: &crate::gpu::Gpu| {
             let mut sc = build(&p, 0, (64, 32), None, &presets(), None).unwrap().scene;
-            let prep = crate::prepare(g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(g, &mut sc, &mut vec![]).unwrap();
             let mut timings = vec![];
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, true, &mut timings).unwrap();
             let aux = f.aux.as_ref().unwrap();
@@ -4022,7 +4037,7 @@ mod tests {
         assert!(sc0.materials.iter().any(|m| m.pattern_count > 0), "要有图案节点");
         let render = |g: &crate::gpu::Gpu| {
             let mut sc = build(&p, 0, (64, 32), None, &presets(), None).unwrap().scene;
-            let prep = crate::prepare(g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, true, &mut vec![]).unwrap();
             let aux = f.aux.as_ref().unwrap();
             let bits = |v: &[[f32; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<u32>>();
@@ -4171,7 +4186,7 @@ mod tests {
         };
         let render = |p: &Pack| {
             let mut sc = build(p, 0, SIZE, None, &presets(), None).unwrap().scene;
-            let mut prep = crate::prepare_with_seed(g.hwrt, &mut sc, &mut vec![], Some(7));
+            let mut prep = crate::prepare_with_seed(g.hwrt, &mut sc, &mut vec![], Some(7)).unwrap();
             let mut params = prep.params;
             apply_world_env(p.world_env.as_deref(), &mut prep, &mut params);
             params.misc[0] = f32::MAX;
@@ -4247,7 +4262,7 @@ mod tests {
         // 每个像素三个通道的平均
         let render = |g: &crate::gpu::Gpu, p: &Pack, uniform: bool, seed: u64| -> Vec<f64> {
             let mut sc = build(p, 0, SIZE, None, &presets(), None).unwrap().scene;
-            let prep = crate::prepare_with_seed(g.hwrt, &mut sc, &mut vec![], Some(seed));
+            let prep = crate::prepare_with_seed(g.hwrt, &mut sc, &mut vec![], Some(seed)).unwrap();
             assert!(sc.lights.iter().any(|l| l.x[3] > 0.0), "功率不全相同，灯表要写累积分布");
             if uniform {
                 sc.lights.iter_mut().for_each(|l| l.x[3] = 0.0);
@@ -4313,7 +4328,7 @@ mod tests {
         assert!(!g.hwrt, "THREERT_HWRT=0 开的是软件求交的设备");
         let p = pack(1, true);
         let mut sc = build(&p, 0, (64, 32), None, &presets(), None).unwrap().scene;
-        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
         let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
         assert!(f.color.iter().flatten().any(|x| *x > 0.0), "画面不是全黑");
     }
@@ -4328,11 +4343,11 @@ mod tests {
         let bits = |p: &crate::Prepared, sc: &crate::scene::Scene| {
             (bytemuck::cast_slice::<_, u32>(&p.tri_verts).to_vec(), bytemuck::cast_slice::<_, u32>(&sc.attrs).to_vec(), bytemuck::cast_slice::<_, u32>(&sc.gpu_instances).to_vec())
         };
-        let first = crate::prepare_as(true, &mut sc, &mut vec![]);
+        let first = crate::prepare_as(true, &mut sc, &mut vec![]).unwrap();
         let a = bits(&first, &sc);
-        let again = crate::prepare_as(true, &mut sc, &mut vec![]);
+        let again = crate::prepare_as(true, &mut sc, &mut vec![]).unwrap();
         assert!(a == bits(&again, &sc), "再准备一次，数组不同");
-        let once = crate::prepare_once(true, &mut sc, &mut vec![], None);
+        let once = crate::prepare_once(true, &mut sc, &mut vec![], None).unwrap();
         assert!(a == bits(&once, &sc), "prepare_once 准备出的数组不同");
         assert!(sc.pool_tris.is_empty() && sc.pool_attrs.is_empty(), "prepare_once 之后网格池放掉了");
     }
@@ -4356,7 +4371,7 @@ mod tests {
             assert!(!k.compact_attrs(), "带自己的 WGSL 的场景照完整的存法");
             let v = g.kernel_variant(&k, crate::gpu::FilmSwitches::default());
             assert!(v.flags().contains(&("compact_attrs", false)), "内核的编译开关与上传的格式不一致");
-            crate::gpu::try_kernel_wgsl(&crate::gpu::kernel_source(&crate::gpu::kernel_template(), &k), &v).unwrap();
+            crate::gpu::try_kernel_wgsl(&crate::gpu::kernel_source(&crate::gpu::kernel_template(), &k).unwrap(), &v).unwrap();
         }
         let material = "fn material_function(f: i32, i: MatIn, m: Material, base: MatOut) -> MatOut { var o = base; o.roughness = attrs[0].uv.x; return o; }";
         g.check_wgsl(Some(material), crate::gpu::KernelSwitches::default(), g.hwrt).unwrap();
@@ -4410,7 +4425,7 @@ mod tests {
         };
         let render = |p: &Pack| {
             let mut sc = scene(p);
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             bytemuck::cast_slice::<[f32; 3], u8>(&f.color).to_vec()
         };
@@ -4461,7 +4476,7 @@ mod tests {
         }
         let k = crate::gpu::Kernel::new(&sc, [0; crate::GROUPS]);
         assert_ne!(k.features & crate::gpu::F_TRANSMISSION, 0, "阴影求值只编进带透射的内核");
-        let src = crate::gpu::kernel_source(&crate::gpu::kernel_template(), &k);
+        let src = crate::gpu::kernel_source(&crate::gpu::kernel_template(), &k).unwrap();
         for hwrt in [false, true] {
             let wgsl = crate::gpu::kernel_wgsl(&src, &crate::gpu::KernelVariant::new(hwrt, crate::gpu::KernelSwitches::default(), k.features));
             let module = naga::front::wgsl::parse_str(&wgsl).unwrap();
@@ -4545,7 +4560,7 @@ mod tests {
         let scene = |p: &Pack| build(p, 0, (64, 32), None, &presets(), None).unwrap().scene;
         let render = |p: &Pack| {
             let mut sc = scene(p);
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             bytemuck::cast_slice::<[f32; 3], u8>(&f.color).to_vec()
         };
@@ -4639,7 +4654,7 @@ mod tests {
         };
         let render = |p: &Pack| {
             let mut sc = scene(p);
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             bytemuck::cast_slice::<[f32; 3], u8>(&f.color).to_vec()
         };
@@ -4725,7 +4740,7 @@ mod tests {
         let spp = 16;
         let still = |p: &Pack| {
             let mut sc = scene(p);
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, spp, false, &mut vec![]).unwrap().color
         };
         // 快门里灯不插值（取第 k 帧的），所以这里只靠均匀的背景光照亮：整个场景平移时光照不变
@@ -4739,7 +4754,7 @@ mod tests {
         let d = [0.37f32, 0.21, 0.0];
         let mut moving = two_frames(lit(object_noise([0.0; 3])), d);
         let mut sc = scene(&moving);
-        let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+        let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
         let (steps, mut i) = (4u32, 0u32);
         let mut next = || -> Result<Option<crate::gpu::ShutterStep>> {
             if i == steps {
@@ -4747,7 +4762,7 @@ mod tests {
             }
             let mut sc = build_at(&mut moving, 0, (f64::from(i) + 0.5) / f64::from(steps), (64, 32), None, &presets(), None)?.scene;
             check_traversal(&sc, true)?;
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let params = prep.params;
             i += 1;
             Ok(Some(crate::gpu::ShutterStep { scene: sc, prep, params, samples: spp / steps }))
@@ -4802,7 +4817,7 @@ mod tests {
         let render = |p: &Pack| {
             let mut sc = scene(p);
             check_traversal(&sc, g.hwrt).unwrap();
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             f.color
         };
@@ -4981,7 +4996,7 @@ mod tests {
             let mut b = build(&p, 0, size, None, &presets(), None).unwrap();
             b.scene.width = size.0;
             b.scene.height = size.1;
-            let prep = crate::prepare_as(false, &mut b.scene, &mut vec![]);
+            let prep = crate::prepare_as(false, &mut b.scene, &mut vec![]).unwrap();
             let want = 0.024 / (2.0 * (0.8f64 / 2.0).tan()) / 2.8;
             let got = 2.0 * prep.params.cam_right[3] as f64;
             assert!((got / want - 1.0).abs() < 1e-5, "{size:?}: {got} vs {want}");
@@ -5001,6 +5016,52 @@ mod tests {
         assert_eq!(by_type(0.0), 3.0);
         let sun = b.scene.lights.iter().find(|l| l.pos[3] == 0.0).unwrap();
         assert_eq!(&sun.dir[..3], &[0.0, -1.0, 0.0]);
+    }
+
+    /// 平行光的张角 `lights[].angle`（弧度）：写了的进内核的灯记录，量照 Cycles 的 `SunLight::copy_to_kernel`
+    /// （one_minus_cosangle = 2·sin²(半角 / 2)，eval_fac = 1 / (π·sin²(半角))，张角大于 0 才做多重重要性采样）；没写的与加这个
+    /// 字段之前逐位相同（Blender 新建灯的 0.526°）；张角 0 与小于 1e-6 弧度的是没有面积的平行光；别的灯不得带，负的、超过 π 的不收。
+    #[test]
+    fn a_sun_takes_its_angle_from_the_pack() {
+        let sun_of = |angle: Option<f64>| {
+            let mut v = manifest();
+            let j = v["lights"].as_array().unwrap().iter().position(|l| l["type"] == "sun").unwrap();
+            if let Some(a) = angle {
+                v["lights"][j]["angle"] = json!(a);
+            }
+            let l = parse_manifest(&v).unwrap().lights.swap_remove(j);
+            assert_eq!(l.kind, LightKind::Sun { dir: [0.0, 1.0, 0.0], irradiance: 3.0, angle });
+            scene::gpu_light(&kernel_light(&l, 0.0), Mat4::IDENTITY, 1.0).unwrap()
+        };
+        let before = scene::gpu_light(&desc::Light::Directional { color: [1.0; 3], cast_shadow: true, intensity: 3.0, angular_diameter: 0.526, volumetric_scattering: 1.0, specular_scale: 1.0 }, Mat4::IDENTITY, 1.0).unwrap();
+        let absent = sun_of(None);
+        assert_eq!((absent.cy, absent.dir, absent.color), (before.cy, before.dir, before.color), "没写张角：与原来逐位相同");
+        let two = sun_of(Some(2f64.to_radians()));
+        let half = 1f64.to_radians();
+        let rel = |bits: u32, want: f64| (f32::from_bits(bits) as f64 / want - 1.0).abs();
+        assert!(rel(two.cy[1], 2.0 * (half / 2.0).sin().powi(2)) < 1e-5, "one_minus_cosangle");
+        assert!(rel(two.cy[0], 1.0 / (std::f64::consts::PI * half.sin().powi(2))) < 1e-5, "eval_fac");
+        assert_ne!(two.cy[3] & scene::SHADER_USE_MIS, 0);
+        assert_ne!(two.cy, absent.cy);
+        let zero = sun_of(Some(0.0));
+        assert_eq!((f32::from_bits(zero.cy[0]), f32::from_bits(zero.cy[1]), zero.cy[3] & scene::SHADER_USE_MIS), (1.0, 0.0, 0));
+        // 极小的正张角按 0：单精度下圆锥的概率密度在平衡启发式里平方会溢出（1e-10），再小 eval_fac 溢出、标志却还开着（1e-20）
+        for tiny in [1e-10, 1e-20, 9e-7] {
+            assert_eq!(sun_of(Some(tiny)).cy, zero.cy, "{tiny}");
+        }
+        // 张角 π：半角不越出半球，各个量有限，做多重重要性采样
+        let full = sun_of(Some(std::f64::consts::PI));
+        let (eval_fac, omc) = (f32::from_bits(full.cy[0]), f32::from_bits(full.cy[1]));
+        assert!(eval_fac.is_finite() && (eval_fac as f64 * std::f64::consts::PI - 1.0).abs() < 1e-6, "{eval_fac}");
+        assert!(omc.is_finite() && omc > 0.0 && omc <= 1.0, "{omc}");
+        assert_ne!(full.cy[3] & scene::SHADER_USE_MIS, 0);
+        assert_ne!(sun_of(Some(2e-6)).cy[3] & scene::SHADER_USE_MIS, 0, "门槛以上照常");
+        let e = err_of(|v| v["lights"][0]["angle"] = json!(0.1));
+        assert_eq!((e.code, e.at.as_str()), (BAD_VALUE, "lights[0].angle"));
+        for bad in [-0.1, 3.2] {
+            let e = err_of(|v| { let j = v["lights"].as_array().unwrap().iter().position(|l| l["type"] == "sun").unwrap(); v["lights"][j]["angle"] = json!(bad); });
+            assert_eq!(e.code, BAD_VALUE, "{bad}");
+        }
     }
 
     /// 每帧状态表按帧取行：两帧的包，第 1 帧的灯功率、第 1 行实例的矩阵、相机位置都与第 0 帧不同；相机表与灯表的列次序
@@ -5252,7 +5313,7 @@ mod tests {
         }
         let kernel = |b: Built| {
             let mut sc = b.scene;
-            let prep = crate::prepare_as(false, &mut sc, &mut vec![]);
+            let prep = crate::prepare_as(false, &mut sc, &mut vec![]).unwrap();
             (prep.params.cam_pos[3], prep.params.cam_right[3], prep.params.cam_up[3])
         };
         let at = |p: &mut Pack, k: usize, t: f64| kernel(build_at(p, k, t, (64, 32), None, &presets(), None).unwrap());
@@ -5289,7 +5350,7 @@ mod tests {
         p.meshes.push(Mesh { name: "ramp2".into(), tris: 1 });
         let attrs = |p: &mut Pack, t: f64| {
             let mut sc = build_at(p, 1, t, (64, 32), None, &presets(), None).unwrap().scene;
-            crate::prepare_as(true, &mut sc, &mut vec![]);
+            crate::prepare_as(true, &mut sc, &mut vec![]).unwrap();
             bytemuck::cast_slice::<_, u8>(&sc.attrs).to_vec()
         };
         assert_ne!(attrs(&mut p, -0.25), attrs(&mut p, 0.25), "烘进世界空间的法线跟着那一刻的矩阵变");
@@ -5713,7 +5774,7 @@ mod tests {
                 p.materials[0].closure = Closure::Glass;
             }
             let Built { scene: mut sc, placed } = build(p, 1, (64, 32), None, &presets(), None).unwrap();
-            let prep = crate::prepare_as(hwrt, &mut sc, &mut vec![]);
+            let prep = crate::prepare_as(hwrt, &mut sc, &mut vec![]).unwrap();
             let tris = DeformTris::new(&HashSet::from([0, 1]), &sc, &prep);
             let pool_first: usize = prep.groups.iter().sum();
             let corners = |t: usize| [0, 1, 2].map(|c| Vec3::from_slice(&prep.tri_verts[t * 3 + c][..3]));
@@ -5767,7 +5828,7 @@ mod tests {
             p.in_motion = rows_in_motion(&p, 1, 0.5, ShutterPosition::Center);
             assert_eq!(p.in_motion, [true]);
             let mut sc = build(&p, 1, size, None, &presets(), None).unwrap().scene;
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let mut up = g.upload(&sc, &g.film_buffer(size.0, size.1, &prep.params.film).unwrap(), &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, &mut vec![]).unwrap();
             let (mut sc, mut prep) = (sc, prep);
             if keyed {
@@ -5786,7 +5847,7 @@ mod tests {
                 let built = build_at(&mut p, 1, -0.25 + (f64::from(i) + 0.5) / f64::from(steps) * 0.5, size, None, &presets(), None);
                 p.in_motion = saved;
                 let mut sc = built?.scene;
-                let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+                let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
                 let params = prep.params;
                 i += 1;
                 Ok(Some(crate::gpu::ShutterStep { scene: sc, prep, params, samples: spp / steps }))
@@ -5819,7 +5880,7 @@ mod tests {
                 p.deform = vec![None];
             }
             let mut sc = build(&p, 1, size, None, &presets(), None).unwrap().scene;
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let mut up = g.upload(&sc, &g.film_buffer(size.0, size.1, &prep.params.film).unwrap(), &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, &mut vec![]).unwrap();
             let (mut sc, mut prep) = (sc, prep);
             if keyed {
@@ -5831,7 +5892,7 @@ mod tests {
                     return Ok(None);
                 }
                 let mut sc = build_at(&mut p, 1, (f64::from(i) + 0.5) / f64::from(steps) * 0.5, size, None, &presets(), None)?.scene;
-                let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+                let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
                 let params = prep.params;
                 i += 1;
                 Ok(Some(crate::gpu::ShutterStep { scene: sc, prep, params, samples: spp / steps }))
@@ -6085,7 +6146,7 @@ mod tests {
                 }
             };
             let mut sc = build_scene();
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             assert_eq!(prep.params.counts[2], 1, "弹射上限须为 1");
             assert_eq!(prep.params.n2.has_thin_shadow, 1, "光滑薄壁须置 has_thin_shadow");
             if light_paths {
@@ -6222,7 +6283,7 @@ mod tests {
                 gm.cycles_transmission = 1.0;
                 gm.flags |= scene::MATERIAL_FLAG_CYCLES_TRANSMISSION | scene::MATERIAL_FLAG_THIN_WALLED | scene::MATERIAL_FLAG_MULTISCATTER;
             }
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             assert_eq!(prep.params.n2.has_thin_shadow, u32::from(add_unrelated_thin || add_blocking_thin));
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             let mut sum = [0.0f64; 3];
@@ -6337,7 +6398,7 @@ mod tests {
             if mat_class == scene::MATERIAL_CLASS_GLASS {
                 gm.flags |= scene::MATERIAL_FLAG_MULTISCATTER;
             }
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 8, false, &mut vec![]).unwrap();
             let mut sum = 0.0f64;
             for y in 4..12 {
@@ -6484,7 +6545,7 @@ mod tests {
                 gm.cycles_transmission = 1.0;
                 gm.flags |= scene::MATERIAL_FLAG_CYCLES_TRANSMISSION | scene::MATERIAL_FLAG_THIN_WALLED | scene::MATERIAL_FLAG_MULTISCATTER;
             }
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             assert!(prep.light_tree.is_some(), "324 个发光三角须启用发光体光树");
             prep.params.integrator.max_diffuse_bounce = max_diffuse;
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 64, false, &mut vec![]).unwrap();
@@ -6630,7 +6691,7 @@ mod tests {
                 gm.cycles_transmission = 1.0;
                 gm.flags |= scene::MATERIAL_FLAG_CYCLES_TRANSMISSION | scene::MATERIAL_FLAG_THIN_WALLED | scene::MATERIAL_FLAG_MULTISCATTER;
             }
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             assert_eq!(prep.params.n2.has_thin_shadow, u32::from(thin_pos.is_some()));
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             let mut sum = [0.0f64; 3];
@@ -6857,7 +6918,7 @@ mod tests {
             let mut sc = scene::build(&w, Path::new("."), &presets(), None).unwrap();
             let slot = sc.retained.materials[&1] as usize;
             setup_mat(&mut sc.materials[slot]);
-            let prep = crate::prepare(g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 32, false, &mut vec![]).unwrap();
             let mut sum = [0.0f64; 3];
             let mut n = 0usize;
@@ -6978,7 +7039,7 @@ mod tests {
         assert!((v2.sigma_t_g[1] - (1.4 + 0.3 * 1.0 * 2.0)).abs() < 1e-5);
         assert!((v2.sigma_t_g[2] - 1.6).abs() < 1e-5);
         assert!((v2.emission_p[0] - 1.5).abs() < 1e-5 && (v2.emission_p[1] - 0.75).abs() < 1e-5 && (v2.emission_p[2] - 0.3).abs() < 1e-5);
-        let prep = crate::prepare_as(false, &mut b.scene, &mut vec![]);
+        let prep = crate::prepare_as(false, &mut b.scene, &mut vec![]).unwrap();
         assert_eq!(prep.params.n2.world_volume, 3);
         assert_eq!(prep.params.n2.has_object_volumes, 1);
         assert_ne!(crate::gpu::features_of(&b.scene.materials, 0, false, false, [0; crate::GROUPS], b.scene.world_volume) & crate::gpu::F_VOL_HOMO, 0);
@@ -7073,7 +7134,7 @@ mod tests {
             });
             let mut sc = scene::build(&w, Path::new("."), &presets(), None).unwrap();
             setup(&mut sc);
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 32, false, &mut vec![]).unwrap();
             let mut sum = [0.0f64; 3];
             let mut n = 0usize;
@@ -7232,7 +7293,7 @@ mod tests {
                 | (scene::MATERIAL_CLASS_VOLUME_ONLY << scene::MATERIAL_FLAG_CLASS_SHIFT)
                 | scene::MATERIAL_FLAG_VOLUME_ONLY
                 | scene::MATERIAL_FLAG_HAS_VOLUME;
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             prep.params.integrator.background_transparent = 1;
             prep.params.film = crate::gpu::KernelFilm::with_light_paths(0);
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, true, &mut vec![]).unwrap();
@@ -7304,7 +7365,7 @@ mod tests {
             sc.object_ext = vec![scene::GpuObjectExt::default(); sc.objects.len() / sc.object_stride()];
             sc.object_ext[o_blocker].entity_id = 11.0;
             sc.object_ext[o_target].entity_id = 22.0;
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 8, true, &mut vec![]).unwrap();
             let aux = f.aux.as_ref().expect("辅助层应存在");
             let center = 8 * 16 + 8;
@@ -7427,7 +7488,7 @@ mod tests {
                 | (scene::MATERIAL_CLASS_VOLUME_ONLY << scene::MATERIAL_FLAG_CLASS_SHIFT)
                 | scene::MATERIAL_FLAG_VOLUME_ONLY
                 | scene::MATERIAL_FLAG_HAS_VOLUME;
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 64, false, &mut vec![]).unwrap();
             let mut avg = [0.0f64; 3];
             for p in &f.color {
@@ -7762,7 +7823,7 @@ mod tests {
             if cg.has_cycles_transmission { gm.flags |= scene::MATERIAL_FLAG_CYCLES_TRANSMISSION; }
             sc.closure_graphs.push((slot, cg.closure_body));
             if let Some(sh) = cg.shadow_body { sc.shadow_graphs.push((slot, sh)); }
-            let prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, 16, false, &mut vec![]).unwrap();
             f.color.iter().map(|c| (c[0] + c[1] + c[2]) / 3.0).sum::<f32>() / f.color.len() as f32
         };
@@ -7811,7 +7872,7 @@ mod tests {
                 | (scene::MATERIAL_CLASS_TRANSPARENT << scene::MATERIAL_FLAG_CLASS_SHIFT)
                 | scene::MATERIAL_FLAG_HAS_TRANSPARENT
                 | scene::MATERIAL_FLAG_HAS_VOLUME;
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             prep.params.integrator.background_transparent = 1;
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, spp, false, &mut vec![]).unwrap();
             let n = f.color.len() as f64;
@@ -7879,7 +7940,7 @@ mod tests {
                 | (scene::MATERIAL_CLASS_VOLUME_ONLY << scene::MATERIAL_FLAG_CLASS_SHIFT)
                 | scene::MATERIAL_FLAG_VOLUME_ONLY
                 | scene::MATERIAL_FLAG_HAS_VOLUME;
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             prep.params.integrator.background_transparent = 1;
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, spp, false, &mut vec![]).unwrap();
             let n = f.color.len() as f64;
@@ -7933,7 +7994,7 @@ mod tests {
                 emission_p: [0.0; 4],
             });
             sc.world_volume = 0;
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             prep.params.integrator.background_transparent = 1;
             let f = g.render(&sc, &prep.tri_verts, prep.groups, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris, crate::ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf, &prep.energy, prep.params, spp, false, &mut vec![]).unwrap();
             let n = f.color.len() as f64;
@@ -8199,7 +8260,7 @@ mod tests {
                 sc.cycles_volumes.push(scene::GpuCyclesVolume { sigma_t_g: [0.2, 0.2, 0.2, 0.0], sigma_s_f: [0.0; 4], emission_p: [0.0; 4] });
                 sc.world_volume = 0;
             }
-            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]);
+            let mut prep = crate::prepare(&g, &mut sc, &mut vec![]).unwrap();
             let mut params = prep.params;
             apply_world_env(Some(&env), &mut prep, &mut params);
             params.integrator.background_transparent = (!visible) as u32;

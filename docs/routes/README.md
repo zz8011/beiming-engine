@@ -1,11 +1,11 @@
 # 引擎工程手册
 
-> 读者：改引擎、加共享能力、分派工程任务的人｜状态：工程手册入口｜依据：[基线决定书](../decisions/2026-11-10-industrial-baseline.md)（D01、D06、D12、D13）与[2026-12-03 架构与边界决定书](../decisions/2026-12-03-architecture-and-boundaries.md)（D16–D20）。早期工程计划见 [work-plan.json](work-plan.json) 冻结归档。
+> 读者：改引擎、加共享能力、分派工程任务的人｜状态：工程手册入口｜依据：[基线决定书](../decisions/2026-11-10-industrial-baseline.md)（D01、D06、D12、D13）、[2026-12-03 架构与边界决定书](../decisions/2026-12-03-architecture-and-boundaries.md)（D16–D20）与[2026-12-07 B 路线仓内原生运行时决定](../decisions/2026-12-07-b-route-own-runtime.md)（D21）。早期工程计划见 [work-plan.json](work-plan.json) 冻结归档。
 
 做作品不从这里开始：新片按[四条路线总指引](../../routes/README.md)在 A、B、C、D 里选一条，用 `npm run new` 建作品，进度由作品的 `film.json` 与 `films/<名>/review/` 记录（D06）。本手册给要改 `engine/`、加共享能力或查阅各路线工程手册的人，同时明晰本目录内文档按路线与新旧架构的归属边界。
 
 - **页面主干与离屏宿主（D16、D18）**：C（北冥代码动画风格 · 86 式）与 A（北冥风格路线 · WebGL 三渲二）共用页面渲染器 `engine/render`（过渡期沿用 WebGL + GLSL，D01、D16）；离屏宿主 `engine/offscreen`（Node + Dawn / WebGPU）定位为核心光栅路线与页面作品通用离屏宿主，由主仓库全权维护（见[离屏出片](../offscreen/README.md)，D12、D18）。
-- **B 路线归档说明（D18）**：B（北冥原生 · BNE，基于上游 RAEA 运行时）已调整定位为后续迁出的独立外部插件壳，本目录中 B 路线专用工程手册与项目模板已归档至 `archive/`；迁出前的现行操作入口仍见 [B 路线手册](../../routes/b-native/README.md)。
+- **B 路线仓内运行时说明（D21）**：依据 D21（取代 D18 的 B 路线迁出条款），B（北冥原生 · BNE）继续保留在本仓库内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `engine/native/runtime.lock.json` 锁定源码树哈希；本目录 `archive/` 仅保留早期的历史工程手册与旧模板，现行操作入口见 [B 路线手册](../../routes/b-native/README.md)。
 
 ## 文档归属与拆分导航
 
@@ -16,7 +16,7 @@
 | **旧链共享契约（`engine/production`）** | [contracts.md](contracts.md) + `templates/{asset,film,project-beiming,render-result,review,run,shot}.json` | 原地保留：旧生产链 `engine/production/` 与 `film.json` v2 契约；**注意与新引擎契约 [`beiming/kernel/contracts/`](../../beiming/kernel/contracts/CONVENTIONS.md) 严格区分** |
 | **共享运维与验收** | [validation-and-rtx.md](validation-and-rtx.md) | 原地保留：交付验收与 RTX 5090 共享工作站执行手册 |
 | **冻结历史归档** | [work-breakdown.md](work-breakdown.md) + [work-plan.json](work-plan.json) | 冻结只读归档：早期 T / H 工程计划，由 `tools/work-plan.mjs` 只读校验，不再改动 |
-| **B 路线专用归档（D18）** | [archive/raea-native.md](archive/raea-native.md)、[archive/project-raea.json](archive/project-raea.json) | 已归档：B 路线专用原生工程手册与 ProjectSpec 模板；原路径 [raea-native.md](raea-native.md) 留作归档指向页，[templates/project-raea.json](templates/project-raea.json) 暂留作生产层契约测试兼容镜像 |
+| **B 路线早期归档（现行以 D21 与路线手册为准）** | [archive/raea-native.md](archive/raea-native.md)、[archive/project-raea.json](archive/project-raea.json) | 历史归档：早期原生工程手册与 ProjectSpec 模板；原路径 [raea-native.md](raea-native.md) 为指向页，[templates/project-raea.json](templates/project-raea.json) 暂留作生产层契约测试兼容镜像；现行仓内运行时操作见 [B 路线手册](../../routes/b-native/README.md) |
 
 ## 按要做的事阅读
 
@@ -28,7 +28,7 @@
 | 旧生产链（`engine/production`）共用的数据与接口 | [模块契约](contracts.md) | 作品描述以 `film.json` v2 为准，校验器 `engine/production/film.js` 统一核对；新引擎契约见 [beiming/kernel/contracts/CONVENTIONS.md](../../beiming/kernel/contracts/CONVENTIONS.md) |
 | 在 5090 出片、比较质量与速度 | [验收与 RTX](validation-and-rtx.md) | 运行环境、画面、动作、技术输出与性能分开检查 |
 | 查阅已冻结的历史工程任务与分工 | [工作分解（历史归档）](work-breakdown.md) | 当前任务拆解与写入范围以当轮任务书为准 |
-| 查阅 B 路线已归档原生工程资料与源码对照 | [原生路线工程手册（已归档）](archive/raea-native.md)、[固定版本源码对照](../raea/architecture.md) | 现行操作入口与 FSL 边界见 [B 路线手册](../../routes/b-native/README.md) |
+| 查阅 B 路线仓内运行时与早期归档资料 | [B 路线手册](../../routes/b-native/README.md)、[历史原生工程手册（已归档）](archive/raea-native.md) | 仓内源码位于 `packages/raea/`，构建与锁规则见 [D21](../decisions/2026-12-07-b-route-own-runtime.md) |
 
 ## 三种状态分开写
 

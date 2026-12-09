@@ -1,4 +1,0 @@
-- 离屏出片 WP2.3 `stateKey(f)` 基础设施与真实样板：
-  - `engine/offscreen/`（`cli.mjs` / `daemon.mjs` / `batch.mjs` / `frames.mjs`）新增 `--no-cache` 选项与 `renderedFrames` / `reusedFrames` 统计，支持显式禁用 `stateKey(f)` 帧复用以一键做逐字节 A/B 对拍，默认行为 100% 向后兼容；
-  - `engine/offscreen/c2d.mjs` 的 `createCanvasFilm().work({ ..., stateKey })` 补齐 `stateKey` 透传与类型校验；
-  - 新增 A 路线 WebGPU 同源离屏一拍二 + 定格（Hitstop）样板 `films/ink-beat/`（`film.json` + `offscreen.mjs`），全片 144 帧覆盖一拍二、1 秒定格停顿与一拍一 Fail-Closed 对照段（73 帧实渲 / 71 帧复用，复用率 49.3%），实测开启缓存与 `--no-cache` 的 MP4 SHA-256 逐字节一致。

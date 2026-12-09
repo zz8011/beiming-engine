@@ -1,0 +1,29 @@
+[package]
+name = "beiming-raea-app-play"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "`beiming-raea play`: a composition played live, in a window of its own or offscreen with its numbers"
+
+[features]
+# the models' numbers in play's report
+ml = ["beiming-raea-runtime-react/ml", "dep:beiming-raea-sys-speech", "beiming-raea-runtime-sound/ml"]
+
+[dependencies]
+beiming-raea-runtime-plugins = { path = "../../runtime/plugins" }
+beiming-raea-runtime-react = { path = "../../runtime/react", default-features = false }
+beiming-raea-runtime-live = { path = "../../runtime/live" }
+beiming-raea-core-alloc = { path = "../../core/alloc" }
+serde_json = "1"
+winit = "=0.30.13"
+beiming-raea-gpu-device = { path = "../../gpu/device" }
+beiming-raea-io-trace = { path = "../../io/trace" }
+beiming-raea-sys-speech = { path = "../../systems/speech", optional = true }
+# the lines said on a frame, in its sound (beiming-raea-runtime-sound's ml)
+beiming-raea-runtime-sound = { path = "../../runtime/sound", default-features = false, optional = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[package.metadata.cargo-shear]
+# depended on only to turn its ml feature on
+ignored = ["beiming-raea-runtime-sound"]

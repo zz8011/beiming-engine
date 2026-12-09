@@ -57,9 +57,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import hashlib
 import json
+import logging
 import math
 import os
 import random
@@ -75,7 +75,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -138,8 +138,8 @@ def get_openrouter_key(drive_dir: Optional[Path] = None) -> Optional[str]:
         key = (userdata.get("OPENROUTER_API_KEY") or "").strip()
         if key:
             return key
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("colab userdata lookup skipped: %s", exc)
     # Private Google Drive key file fallback (never stored in git)
     candidates: List[Path] = []
     if drive_dir:
@@ -151,8 +151,8 @@ def get_openrouter_key(drive_dir: Optional[Path] = None) -> Optional[str]:
                 k = p.read_text().strip()
                 if k:
                     return k
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("failed reading openrouter key file %s: %s", p, exc)
     return None
 
 
@@ -1296,8 +1296,8 @@ def probe_mcp_latency() -> Optional[float]:
         ms = (time.perf_counter() - t0) * 1000.0
         if r.returncode == 0 and '"eval"' in r.stdout:
             return round(ms, 2)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("mcp cold-start probe failed: %s", exc)
     return None
 
 

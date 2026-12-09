@@ -14,7 +14,7 @@
 4. **字体**：SIL OFL 1.1（`fonts/*.woff2`、B 路线例片内嵌的片名字体 `examples/raea/title-font.ts`，该文件的代码部分仍是 MIT）。字体说明见 [fonts/LICENSE.md](../../fonts/LICENSE.md)。
 5. **历史案例归档** `cases/source/`：不统一改为 MIT，条款见 [LicenseRef-Casebook-Archive](../../LICENSES/LicenseRef-Casebook-Archive.txt)；其中的客户与第三方素材见 [register.md](register.md)。
 6. **第三方风格库快照** `cases/vendor/`：原样收录，按上游许可（lemo-opuscar：代码 MIT、例片与静帧 CC BY 4.0；sy-style-100：MIT），见 [THIRD-PARTY.md](../../THIRD-PARTY.md)。
-7. **上游原生运行时 RAEA 不在本仓库**：许可是 FSL-1.1-ALv2，与本仓库的 MIT 无关；B 路线怎么用它见 [fsl-boundary.md](fsl-boundary.md)。
+7. **B 路线原生运行时（`packages/raea/`）**：源码位于仓内 `packages/raea/`（`beiming-raea`），逐路径许可标识见根目录 [REUSE.toml](../../REUSE.toml)；构建与目录边界见 [D21](../decisions/2026-12-07-b-route-own-runtime.md) 与 [fsl-boundary.md](fsl-boundary.md)。
 
 ## 权利人
 
@@ -61,7 +61,7 @@
 
 **只借思路、没有搬代码**（读了上游的做法，自己从头写）：不用版权行，但建议在说明里写一句「做法参考 lemo-opuscar 的 <路径>」，方便后人核对。
 
-**不能借的**：上游原生运行时 RAEA 的任何源码（FSL，见 [fsl-boundary.md](fsl-boundary.md)）；`cases/source/` 里客户与第三方的素材（见 [register.md](register.md)）。
+**不能借的**：外部未随仓库分发的实验工具源码（`vork` 与 `beiming-hullyeah`，见 [rt-boundary.md](rt-boundary.md) 与 [cond-cli-boundary.md](cond-cli-boundary.md)）；`cases/source/` 里客户与第三方的素材（见 [register.md](register.md)）。
 
 同时要在 [THIRD-PARTY.md](../../THIRD-PARTY.md) 的派生文件清单里加一行（根文档由整合包维护；改不了时在汇报里写明）。
 

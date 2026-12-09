@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { checks as scenePackChecks } from '../../../kernel/contracts/scene-pack/check.mjs';
-import { LIGHT_NEGATIVE, scaledLightsPack } from './level5.mjs';
 import { STUDIO_L5_PROFILES, STUDIO_LIMITS, boxMesh, lookAt, main, sphereMesh, studioL5Jobs, studioMotionPack, studioStillPack, wedgeMesh, writeStudioPacks } from './refpack-studio.mjs';
 import { packDigest } from './rerender.mjs';
 
@@ -70,7 +69,7 @@ test('静帧包与动态包均通过 scene-pack/0.1 契约检查且覆盖 L5 必
   assert.equal(studioMotionPack(25).manifest.frames.count, 25);
 });
 
-test('写出确定性、L5 作业表与分灯组负对照兼容', (t) => {
+test('写出确定性与 L5 作业表', (t) => {
   const a = tmp(t), b = tmp(t);
   const ra = writeStudioPacks(a, { frames: 11 });
   const rb = writeStudioPacks(b, { frames: 11 });
@@ -82,9 +81,6 @@ test('写出确定性、L5 作业表与分灯组负对照兼容', (t) => {
   assert.deepEqual(jobs.jobs[0].settings, STUDIO_L5_PROFILES.physical);
   assert.deepEqual(jobs.jobs[1].settings, STUDIO_L5_PROFILES.production);
   assert.deepEqual(studioL5Jobs().size, [640, 360]);
-  const scaled = scaledLightsPack(ra.still.dir, LIGHT_NEGATIVE, path.join(tmp(t), 'scaled'));
-  const scaledManifest = JSON.parse(fs.readFileSync(path.join(scaled, 'pack.json'), 'utf8'));
-  assert.ok(Math.abs(scaledManifest.lights[0].watts - studioStillPack().manifest.lights[0].watts * LIGHT_NEGATIVE) < 1e-9);
 });
 
 const STILL_DIGEST = 'f78c428acdf9f3f0347dc535a2a53e1d66fa84b8b098a623ebb757ea0eaa98d9';

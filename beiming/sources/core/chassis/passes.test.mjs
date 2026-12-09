@@ -105,7 +105,7 @@ function sobolOwen(revIndex, dim, seed) {
   if (dim === 0) r = rev(revIndex);
   else {
     let [x, i] = [u(revIndex), 0];
-    for (let k = 0; k < 16 && x !== 0; k++) {
+    while (x !== 0) {
       const j = Math.clz32(x);
       r = u(r ^ SOBOL1[i + j]);
       i += j + 1;
@@ -114,12 +114,22 @@ function sobolOwen(revIndex, dim, seed) {
   }
   return Math.fround(Math.fround(rev(owenRev(r, seed))) * K);
 }
-const hashIqnt2d = (x, y) => mul(1103515245, u(mul(1103515245, u((x >>> 1) ^ y)) ^ (mul(1103515245, u((y >>> 1) ^ x)) >>> 3)));
-/** 第 s 个颜色样本在像素 (x, y) 里的位置：内核相机那一段的 rng2(PRNG_FILTER)，种子是默认用户种子 0x5eed 过一次 hash_hp */
-function jitter(x, y, s) {
-  const px = u(hashIqnt2d(x, y) ^ hashHp(0x5eed));
-  const seed = u(px ^ hashHp(0));
-  const i = u(owenRev(rev(s), u(seed ^ 0xf8ade99a)) & 0xffff0000);
+const expandBits = (x) => {
+  x &= 0xffff; x = (x ^ (x << 8)) & 0x00ff00ff; x = (x ^ (x << 4)) & 0x0f0f0f0f; x = (x ^ (x << 2)) & 0x33333333;
+  return u((x ^ (x << 1)) & 0x55555555);
+};
+/** 像素种子（sample.rs 的 rng_pixel）：莫顿码过一次四进制 Owen 打乱 */
+function rngPixel(x, y, seed) {
+  let n = rev(u((expandBits(x) << 1) | expandBits(y)));
+  n = u(n ^ mul(n, 0x3d20adea)); n = u(n ^ ((n >>> 1) & (n << 1) & 0x55555555)); n = u(n + seed); n = mul(n, u((seed >>> 16) | 1));
+  n = u(n ^ ((n >>> 1) & (n << 1) & 0x55555555)); n = u(n ^ mul(n, 0x05526c56)); n = u(n ^ mul(n, 0x53a22864));
+  return rev(n);
+}
+/** 一共 spp 个颜色样本时，第 s 个在像素 (x, y) 里的位置：内核相机那一段的 rng2(PRNG_FILTER)。蓝噪声图案：像素拿公共序列里从
+ * 「像素种子 × spp」起的一段，种子只是维度的哈希；像素种子的种子是默认用户种子 0x5eed 过一次 hash_hp */
+function jitter(x, y, s, spp) {
+  const seed = hashHp(0);
+  const i = owenRev(rev(u(s + mul(rngPixel(x, y, hashHp(0x5eed)), spp))), u(seed ^ 0xf8ade99a));
   return [sobolOwen(i, 0, u(seed ^ 0xe0aaaf76)), sobolOwen(i, 1, u(seed ^ 0x94964d4e))];
 }
 
@@ -182,7 +192,7 @@ test('两块错开的板：深度、编号、法线取首个样本，边缘上�
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
       const center = plates(x, y, 0.5, 0.5, w, h);
-      const samples = Array.from({ length: spp }, (_, s) => plates(x, y, ...jitter(x, y, s), w, h));
+      const samples = Array.from({ length: spp }, (_, s) => plates(x, y, ...jitter(x, y, s, spp), w, h));
       const k = samples.filter(s => s.id === center.id).length;
       // 每个像素：编号就是像素中心那条射线打到的；深度与法线是那块板在像素中心的值（不是两块的混合）
       assert.equal(id[p], center.id, `(${x}, ${y}) 的编号`);

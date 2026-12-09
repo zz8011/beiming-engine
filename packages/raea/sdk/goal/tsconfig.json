@@ -1,0 +1,21 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": true,
+    "types": [
+      "bun"
+    ],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "typeRoots": [
+      "../beiming-raea/node_modules/@types"
+    ]
+  },
+  "include": [
+    "src",
+    "test"
+  ]
+}

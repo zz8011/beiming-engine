@@ -1,0 +1,351 @@
+# Each crate of ours and its layer (docs/overhaul.md, "Layers"). tools/layers.sh reads this file. A dependency may
+# point down to a lower layer. Within a layer, it may point sideways only where the layer allows it: core, io,
+# gpu, runtime, apps and tools do; systems don't, except to a crate listed under [facility]. Vendored crates sit
+# below everything. A crate missing from this file fails the check: give every new crate its layer here.
+# The order, lowest first: core io gpu systems runtime sdk apps tools
+
+[crates]
+beiming-raea-core-program = "core"
+beiming-raea-core-tables = "core"
+beiming-raea-core-scene = "core"
+beiming-raea-core-shape = "core"
+beiming-raea-core-meshcheck = "core"
+beiming-raea-core-sdf = "core"
+beiming-raea-core-grow = "core"
+beiming-raea-core-review = "core"
+beiming-raea-core-zfight = "core"
+beiming-raea-core-modelbox = "core"
+beiming-raea-core-facts = "core"
+beiming-raea-core-solidinfo = "core"
+beiming-raea-core-place = "core"
+beiming-raea-shape-web = "runtime"
+beiming-raea-web = "runtime"
+beiming-raea-core-wire = "core"
+beiming-raea-core-alloc = "core"
+beiming-raea-io-net = "io"
+beiming-raea-io-net-calls = "io"
+beiming-raea-io-os = "io"
+# beiming-raea's own build: the CLI with the signer installed (private)
+beiming-raea-io-trace = "io"
+beiming-raea-io-media = "io"
+beiming-raea-io-assets = "io"
+beiming-raea-io-clef = "io"
+beiming-raea-io-gen = "io"
+beiming-raea-io-gen-comfy = "io"
+beiming-raea-io-gen-core = "io"
+beiming-raea-io-gen-fit = "io"
+beiming-raea-io-home = "io"
+beiming-raea-io-codec = "io"
+beiming-raea-io-soft = "io"
+beiming-raea-io-av1 = "io"
+beiming-raea-io-ffmpeg = "io"
+beiming-raea-io-apple = "io"
+beiming-raea-io-apple-coding = "io"
+beiming-raea-io-alpha = "io"
+beiming-raea-io-capcut = "io"
+beiming-raea-io-shell = "io"
+beiming-raea-core-animate = "core"
+beiming-raea-core-ease = "core"
+beiming-raea-core-fonts = "core"
+beiming-raea-sys-animate = "systems"
+beiming-raea-gpu-device = "gpu"
+beiming-raea-core-k = "core"
+beiming-raea-core-calls = "core"
+beiming-raea-core-brief = "core"
+beiming-raea-core-ask = "core"
+beiming-raea-sys-k = "systems"
+beiming-raea-sys-mix = "systems"
+beiming-raea-sys-mix-level = "systems"
+beiming-raea-sys-mix-device = "systems"
+beiming-raea-sys-tone = "systems"
+beiming-raea-seedling = "systems"
+beiming-raea-sys-ml = "systems"
+# MLX on Apple silicon, beside beiming-raea-sys-ml's ONNX Runtime (empty on other systems)
+beiming-raea-sys-mlx = "systems"
+# Kimodo's text to SOMA motion on MLX (beiming-raea motion; docs/character.feature CH15c)
+beiming-raea-sys-kimodo = "systems"
+beiming-raea-sys-speech = "systems"
+beiming-raea-sys-layout = "systems"
+beiming-raea-sys-vision = "systems"
+# Index's fast pass (docs/index.feature): pictures embedded on the Neural Engine, searched by words
+beiming-raea-sys-index = "systems"
+# beiming-raea fix: beiming-raea's own fixes and the community library (SQLite FTS5), looked up by symptom
+beiming-raea-sys-fixes = "systems"
+# Fingerprint (docs/fingerprint.feature): the columns its heads read, and the heads
+beiming-raea-sys-columns = "systems"
+beiming-raea-sys-fingerprint = "systems"
+beiming-raea-sys-fingerprint-use = "systems"
+beiming-raea-sys-fingerprint-things = "systems"
+beiming-raea-sys-song = "systems"
+beiming-raea-sys-perceive = "systems"
+beiming-raea-sys-footage = "systems"
+beiming-raea-perceive = "tools"
+beiming-raea-bridge-bench = "tools"
+beiming-raea-bevy-parity = "tools"  # Bevy's own examples with the parity probe (docs/control.feature FC0a)
+beiming-raea-lightbench = "tools"  # LightBench (bench/lightbench): a test renderer on Bevy alone, proving lighting before it moves into beiming-raea
+beiming-raea-rerender-ios = "tools"  # RR0's film on the iPhone (bench/rerender/ios): a static library the bench app calls
+beiming-raea-sys-parity = "systems"  # the parity probe, in beiming-raea's App and the examples'
+beiming-raea-bench-swatch = "systems"  # a Blitz widget fixture (bench/bridge/swatch) the plugin catalog declares: a leaf on vendored crates, so a runtime crate may build it in
+beiming-raea-render = "runtime"
+beiming-raea-render-raytrace = "runtime"
+beiming-raea-render-plugins = "runtime"
+beiming-raea-runtime-ecs = "runtime"
+beiming-raea-runtime-kinds = "runtime"
+# `beiming-raea light check`: beiming-raealism's measures (docs/realism.feature LT1)
+beiming-raea-light = "runtime"
+# `beiming-raea bench denoise`: each denoiser against its converged truth (docs/denoise.feature DN0), on beiming-raea light's runner
+beiming-raea-denoise-bench = "runtime"
+beiming-raea-bevy-plugins = "runtime"
+beiming-raea-bevy-calls = "runtime"
+beiming-raea-bevy-adapters = "runtime"
+wsx = "systems"
+beiming-raea-native = "runtime"
+beiming-raea-modules = "runtime"
+beiming-raea-io-npm = "io"
+beiming-raea-bevy-world = "runtime"
+beiming-raea-runtime-js = "runtime"
+beiming-raea-runtime-jsengine = "runtime"
+beiming-raea-sys-a11y = "systems"
+beiming-raea-sys-bake = "systems"
+beiming-raea-sys-contact = "systems"
+beiming-raea-sys-notice = "systems"  # beiming-raea scene faults: whether a viewer would notice a lint finding
+beiming-raea-sys-motionfaults = "systems"  # beiming-raea scene faults --clip: faults that only show in motion
+beiming-raea-sys-light-meter = "systems"
+beiming-raea-sys-stage = "systems"  # SG10-SG14: 3D type that reads, parts that don't snap, a camera that settles, a composed frame
+beiming-raea-sys-measure = "systems"
+beiming-raea-sys-canvas = "systems"
+beiming-raea-sys-tweak = "systems"
+beiming-raea-sys-filters = "systems"
+beiming-raea-sys-weathering = "systems"
+beiming-raea-sys-atlas = "systems"
+beiming-raea-sys-runoff = "systems"
+beiming-raea-sys-touch = "systems"
+beiming-raea-sys-exposure = "systems"
+beiming-raea-sys-damage = "systems"
+beiming-raea-sys-glb = "systems"
+beiming-raea-sys-procmat = "systems"
+beiming-raea-sys-grass = "systems"
+beiming-raea-sys-page = "systems"
+beiming-raea-sys-page-net = "systems"
+beiming-raea-sys-page-ops = "systems"
+beiming-raea-sys-frame = "systems"
+# a take's face track (TAKE.faces.json), for <Video framing="face">
+beiming-raea-sys-facetrack = "systems"
+beiming-raea-sys-shots = "systems"
+beiming-raea-sys-hold = "systems"
+beiming-raea-sys-body = "systems"
+beiming-raea-sys-grab = "systems"
+beiming-raea-sys-splat = "systems"
+beiming-raea-sys-sprite = "systems"
+beiming-raea-sys-rt = "systems"
+beiming-raea-sys-memtally = "systems"  # RM0: what each App holds in meshes and images, CPU and GPU, at each mark (docs/render-memory.feature)
+beiming-raea-sys-gi = "systems"
+beiming-raea-sys-engine-shaders = "systems"
+beiming-raea-sys-lod = "systems"
+beiming-raea-sys-foliage = "systems"
+beiming-raea-sys-text3d = "systems"
+beiming-raea-runtime-gpuframe = "runtime"
+beiming-raea-runtime-scene3d = "runtime"
+beiming-raea-sys-screen = "systems"
+beiming-raea-sys-matchmove = "systems"
+beiming-raea-sys-grid = "systems"
+beiming-raea-sys-viewbox = "systems"
+beiming-raea-sys-rendermap = "systems"
+beiming-raea-sys-meshseq = "systems"
+beiming-raea-sys-environment = "systems"
+beiming-raea-sys-look = "systems"
+beiming-raea-sys-compose = "systems"
+beiming-raea-sys-material = "systems"
+beiming-raea-sys-toon = "systems"
+beiming-raea-sys-mesh = "systems"
+beiming-raea-sys-layers = "systems"
+beiming-raea-sys-framepass = "systems"
+beiming-raea-sys-compute = "systems"
+beiming-raea-sys-phase = "systems"
+beiming-raea-sys-sampler = "systems"
+beiming-raea-sys-shader = "systems"
+beiming-raea-sys-shader-wgsl = "systems"
+beiming-raea-sys-copies = "systems"
+# equal parts share one mesh and material, let go once no part holds them (runtime/scene3d re-exports it)
+beiming-raea-sys-share = "systems"
+beiming-raea-sys-three-shader = "systems"
+beiming-raea-sys-post = "systems"
+beiming-raea-sys-fog = "systems"
+beiming-raea-sys-fog-half = "systems"
+beiming-raea-sys-volume = "systems"
+beiming-raea-sys-fonts = "systems"
+beiming-raea-sys-image = "systems"
+beiming-raea-runtime-twins = "runtime"
+beiming-raea-runtime-dom = "runtime"
+beiming-raea-runtime-dom-media = "runtime"
+beiming-raea-runtime-edit = "runtime"
+beiming-raea-runtime-input = "runtime"
+beiming-raea-runtime-bake = "runtime"
+beiming-raea-runtime-bundle = "runtime"
+beiming-raea-runtime-bundle-lib = "runtime"
+beiming-raea-runtime-calls = "runtime"
+beiming-raea-runtime-shots = "runtime"
+beiming-raea-runtime-segments = "runtime"
+beiming-raea-runtime-canvas = "runtime"
+beiming-raea-runtime-wear = "runtime"
+beiming-raea-runtime-export = "runtime"
+beiming-raea-runtime-pagestore = "runtime"
+# render --review's tiles and sheets (beiming-raea-runtime-export measures and places the cameras)
+beiming-raea-runtime-review = "runtime"
+beiming-raea-runtime-cssurls = "runtime"
+beiming-raea-runtime-pid = "runtime"
+beiming-raea-runtime-page = "runtime"
+beiming-raea-runtime-appscreen = "runtime"
+beiming-raea-runtime-sound = "runtime"
+beiming-raea-runtime-view = "runtime"
+beiming-raea-runtime-world = "runtime"
+beiming-raea-runtime-encode = "runtime"
+beiming-raea-runtime-endchecks = "runtime"
+beiming-raea-runtime-lod-plan = "runtime"  # MK21: a part planned far or as a grey box that a shot shows closer than its plan
+beiming-raea-runtime-plugins = "runtime"
+beiming-raea-runtime-live = "runtime"
+beiming-raea-runtime-look = "runtime"
+beiming-raea-runtime-scene = "runtime"
+beiming-raea-runtime-scene2d = "runtime"
+beiming-raea-runtime-shared = "runtime"
+beiming-raea-page = "runtime"
+beiming-raea-app-check = "apps"
+beiming-raea-app-check-cause = "apps"
+beiming-raea-app-check-flash = "apps"
+beiming-raea-app-check-inbox = "apps"
+beiming-raea-app-check-make = "apps"
+beiming-raea-app-check-read = "apps"
+beiming-raea-app-check-text = "apps"
+beiming-raea-app-direction = "apps"
+beiming-raea-app-notes = "apps"
+# `beiming-raea fingerprint`: its verbs and the resident service that keeps the encoders loaded
+beiming-raea-app-fingerprint = "apps"
+beiming-raea-app-sound = "apps"
+beiming-raea-app-ci = "apps"
+beiming-raea-app-tools = "apps"
+beiming-raea-app-motion = "apps"
+beiming-raea-app-engines = "apps"
+beiming-raea-app-interchange = "apps"
+beiming-raea-app-judge = "apps"
+beiming-raea-app-make = "apps"
+beiming-raea-app-scene = "apps"  # beiming-raea scene lint|explain|light|stage
+beiming-raea-app-voice = "apps"  # beiming-raea voice: speech to speech on this computer, as lines of JSON
+beiming-raea-app-ask = "apps"
+beiming-raea-app-lightbake = "apps"  # beiming-raea make bake light (docs/bake.feature)
+beiming-raea-sys-lightbake = "systems"  # light baked over beiming-raea/wear's atlas on beiming-raea's ray tracer (docs/bake.feature)
+beiming-raea-app-double = "apps"
+beiming-raea-app-solid = "apps"
+beiming-raea-app-media = "apps"
+beiming-raea-app-targets = "apps"
+beiming-raea-app-game = "apps"
+beiming-raea-app-capcut = "apps"
+beiming-raea-app-layers = "apps"
+beiming-raea-app-play = "apps"
+beiming-raea-app-playable = "apps"
+beiming-raea-page-host = "runtime"
+beiming-raea-rune-host = "runtime"
+beiming-raea-rune-page = "runtime"
+beiming-raea-rune-media = "runtime"
+beiming-raea-rune-look = "runtime"
+beiming-raea-rune-style = "runtime"
+beiming-raea-rune-js = "runtime"
+beiming-raea-rune-bevy = "runtime"
+beiming-raea-rune-layer = "runtime"
+beiming-raea-rune-slots = "runtime"
+beiming-raea-page-stage = "runtime"
+beiming-raea-page-window = "runtime"
+beiming-raea-page-ax = "runtime"
+beiming-raea-page-sound = "runtime"
+beiming-raea-runtime-react = "runtime"
+beiming-raea-runtime-track = "runtime"
+beiming-raea-cli = "apps"
+beiming-raea-cli-goal = "apps"  # beiming-raea goal's verbs in the command line
+beiming-raea-cli-refused = "apps"  # what a refused render changed
+beiming-raea-neural = "runtime"
+beiming-raea-app-registry = "apps"
+beiming-raea-app-workspace = "apps"
+beiming-raea-bundle = "apps"
+beiming-raea-sdk-props = "tools"
+conformance = "tools"
+ui-parity = "tools"
+ui-parity-compare = "tools"
+conformance-fake = "tools"
+rtools = "tools"
+skillcheck = "tools"
+seetool = "tools"
+beiming-raea-hands-audit = "tools"
+bevy-glsl = "tools"  # Bevy's PBR shaders as WebGL2 GLSL for a playable's light host (docs/playables.feature PA11)
+
+# systems that hold only a facility another system may build on (docs/overhaul.md: the mixer graph, ONNX sessions,
+# Vision requests, K kernels on the GPU)
+[facility]
+# the frame's rows every pass reads (FrameRows, the edit, the clock, row helpers)
+beiming-raea-sys-frame = true
+# cuts between cameras: the frames that start a shot and the last cut drawn (beiming-raea-sys-frame re-exports it)
+beiming-raea-sys-shots = true
+# the layer pass's keys, table, raster and NAME.layers (beiming-raea-sys-frame records the 3D through it)
+beiming-raea-sys-layers = true
+# a row's standard material and its maps (meshseq builds its mesh's on it)
+beiming-raea-sys-material = true
+# a row's mesh from JSON, Bevy's primitives by name (materials and reflected Mesh handles build on it)
+beiming-raea-sys-mesh = true
+# the character's rig, poses, forward kinematics, IK and joint limits (what the hands do with things builds on it)
+beiming-raea-sys-body = true
+# how a texture is read (materials, shaders and models set it the same way)
+beiming-raea-sys-sampler = true
+# a shader's inputs, accessors and registration (surface shaders and frame passes share them)
+beiming-raea-sys-shader = true
+# a WGSL source read as text: uniform and storage layouts, bindings renumbered (beiming-raea-sys-shader builds on it)
+beiming-raea-sys-shader-wgsl = true
+# the pass mask (looks and the paint look read which pass drew each pixel)
+beiming-raea-sys-compose = true
+# ink outlines (the frame's look sets its camera's)
+beiming-raea-sys-post = true
+# the froxel grid and glass fogged through it (looks and greybox surfaces keep a mesh's fog copy)
+beiming-raea-sys-fog = true
+# simulated volumes (a fire row with a sim is one)
+beiming-raea-sys-volume = true
+# the scene's ray tracing (the traced-light pass reads its scene)
+beiming-raea-sys-rt = true
+beiming-raea-sys-mix = true
+# the mix before the master: dialogue at one level, room tone at the joins (the mix masters what it gives)
+beiming-raea-sys-mix-level = true
+# the mixer's output: the device stream live play runs in, followed when the system's output changes
+beiming-raea-sys-mix-device = true
+beiming-raea-sys-tone = true
+beiming-raea-sys-ml = true
+beiming-raea-sys-mlx = true
+beiming-raea-sys-layout = true
+beiming-raea-sys-vision = true
+# a file's encoder columns (Fingerprint's heads read them)
+beiming-raea-sys-columns = true
+# a fingerprint's taxonomy, evidence and heads (beiming-raea-sys-fingerprint-use scores, compares and picks with them)
+beiming-raea-sys-fingerprint = true
+# grow, profile and the heads' readings over a file (beiming-raea-sys-fingerprint-things reads things on them)
+beiming-raea-sys-fingerprint-use = true
+beiming-raea-sys-song = true
+beiming-raea-sys-k = true
+beiming-raea-sys-procmat = true
+# trees grown by species as meshes: crowns, leaves, bark and roots (the city's tree LODs build on them)
+beiming-raea-sys-foliage = true
+beiming-raea-sys-canvas = true
+beiming-raea-sys-filters = true
+beiming-raea-sys-page = true
+# a page's loads (beiming-raea-sys-page's net)
+beiming-raea-sys-page-net = true
+# the op wire applied to a page (beiming-raea-sys-page's ops)
+beiming-raea-sys-page-ops = true
+beiming-raea-sys-fonts = true
+beiming-raea-sys-image = true
+# rain's run-off over a model's surfaces (the weathering bake builds its flow and stains on it)
+beiming-raea-sys-runoff = true
+# where hands, feet and wheels wear a model, and where things belong (the weathering bake's touch and spots)
+beiming-raea-sys-touch = true
+# what a model is exposed to through the year: the sun by date, driven snow, where blown things settle (the weathering bake's causes3)
+beiming-raea-sys-exposure = true
+# where a building breaks: cracks from its openings' corners, how readily a coat comes off, debris under the losses (the weathering bake's causes3 a and debris)
+beiming-raea-sys-damage = true
+# a .glb read as JSON and bytes and written back (the weathering bake reads and rewrites models through it)
+beiming-raea-sys-glb = true
+# the atlas beiming-raea's bakes share: charts, packing, each texel's point (the cause maps and the light bake lie over it)
+beiming-raea-sys-atlas = true

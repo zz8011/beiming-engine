@@ -1,1 +1,0 @@
-- 为 Code2Video 异步长任务适配器新增断点续接（`adapter.reattach` / `reattachJob`）、只读健康探针（`adapter.probeEndpoint` / `probeEndpoint`）与 `job-ledger/0.2` 兼容用量回执（`toLedgerUsage`），支持跳过重复提交进入 `Poll → Materialize`、严格校验 `remoteJobId`/`idempotencyKey`/`requestDigest` 及终态 `film/3.0` 安全围栏。

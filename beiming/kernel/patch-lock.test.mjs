@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { loadContracts } from './contracts/validate.mjs';
+import { counterexample } from './contracts/samples.mjs';
+import { fileURLToPath } from 'node:url';
 import { parseRequestText, applyFilmWrite, getFilmRev } from './patch-apply.mjs';
 import { generateLock, serializeLock } from './lock-gen.mjs';
 import { explainParam } from './explain.mjs';
@@ -671,7 +673,7 @@ test('冻结的片子反例 34 个都在第 6 步按值域拒', () => {
   let count = 0;
   for (const entry of read('index.json')) {
     if (!own.has(entry.violates[0])) continue;
-    const record = read(entry.file), film = record.format === 'film/3.0' ? record : record.film;
+    const record = counterexample(fileURLToPath(new URL('../', dir)), entry), film = record.format === 'film/3.0' ? record : record.film;
     const r = write(film, patch(set('title', '无关')));
     assert.deepEqual([r.ok, r.step, r.code], [false, 6, bad], entry.file);
     assert.match(r.message, new RegExp(`^${entry.violates[0]}：`), entry.file);

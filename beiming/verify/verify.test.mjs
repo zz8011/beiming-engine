@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../core/kernel/schema.mjs';
 import { checks } from '../kernel/contracts/patch/check.mjs';
 import {
   scanShot, guardPredicates, boundsOf, boxOfIds, iou, checkL1, runPureFunctionGate, verifySampledBboxes, parseAssertion, checkAssertion, evaluateAssertion, evaluateItem,
@@ -483,7 +483,7 @@ test('削弱 (e)：换用没有空间断言的模板绕过第 4、5 条被拦下
 
 test('用冻结 PA1、PA5 和 fix.schema.json 检查 L1 与守卫交出的每种修法', () => {
   const schema = JSON.parse(readFileSync(new URL('../kernel/contracts/patch/schema/fix.schema.json', import.meta.url)));
-  const validate = new Ajv2020().compile(schema);
+  const validate = new SchemaRegistry().compile(schema);
   const film = makeFilm();
   film.output.frams = film.output.frames;
   delete film.output.frames;
@@ -810,7 +810,7 @@ test('noise_residual 与 alias_edge：登记为 0.1 谓词、不改 floor@1 六�
   // toVerdict 过 verdict.schema.json 与 PR7
   const verdictSchema = JSON.parse(readFileSync(new URL('../kernel/contracts/predicates/schema/verdict.schema.json', import.meta.url)));
   const fixSchema = JSON.parse(readFileSync(new URL('../kernel/contracts/patch/schema/fix.schema.json', import.meta.url)));
-  const validateVerdict = new Ajv2020({ strict: false }).addSchema(fixSchema).compile(verdictSchema);
+  const validateVerdict = new SchemaRegistry().addSchema(fixSchema).compile(verdictSchema);
   for (const res of [
     evaluateAssertion('noise_residual(film) <= 4.5', film, { noiseResidual: 0.2 }),
     noisyFail,

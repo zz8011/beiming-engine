@@ -1,318 +1,643 @@
 #!/usr/bin/env node
-// 北冥引擎 · 原生层 · 运行时锁定与获取：外部原生运行时（上游项目名 RAEA；许可写在 runtime.lock.json 的 license，
-// 使用边界见 docs/rights/fsl-boundary.md）不随仓库分发，
-// 这里按 engine/native/runtime.lock.json 核对版本与哈希，并在用户明确接受许可后把官方发行包装到本机缓存。
+// 北冥引擎 · 原生层 · 仓内源码运行时构建与校验：B 路线（北冥原生 · BNE）的原生运行时源码在仓内 packages/raea/，
+// 由本工具编译并打包到仓库外缓存目录（不把二进制提交入库），engine/native/runtime.lock.json 绑定 packages/raea 的 git tree 哈希。
 //
-//   node engine/native/runtime.mjs status [--json]       读 RAEA_BIN：版本、平台、可执行文件 sha256 是否与锁一致（不启动 GPU）
-//   node engine/native/runtime.mjs hash [--json]         打印 RAEA_BIN 的可执行文件与 VERSION 哈希（给维护者补齐锁里 null 的平台）
-//   node engine/native/runtime.mjs fetch --accept-license [--platform macos-arm64|windows-x64|linux-x64] [--dest 目录] [--from 本地归档]
-//        从锁里的官方发行地址下载归档（或用 --from 指定已下载的归档），校验归档 sha256 → 先解包到 <dest> 旁边的临时目录 →
-//        校验可执行文件 sha256 → 才换名成 <dest>（默认 <缓存>/beiming/raea/<版本>/<平台>/）→ 打印 RAEA_BIN 应设的值。
-//        不传 --accept-license 拒绝执行（exit 2）。用户给的 --dest 已有内容、又不是 fetch 装的（没有标记文件 .beiming-runtime.json）时
-//        拒绝覆盖（exit 2，防止 --dest 指错目录把别的东西删掉）；任何一步失败，<dest> 原样不动、临时目录删掉。
-//        缓存位置：XDG_CACHE_HOME 或 ~/.cache（Windows 用 %LOCALAPPDATA%）。
+//   node engine/native/runtime.mjs status [--json]
+//        核对 RAEA_BIN：仓内 packages/raea 树哈希与锁一致、构建清单 .beiming-runtime.json 的 sourceTree 与当前源码一致、
+//        share/beiming_raea/VERSION 与锁一致、可执行文件与动态库 sha256 与构建清单一致（不启动 GPU）。
+//   node engine/native/runtime.mjs hash [--json]
+//        计算当前 packages/raea 的 git tree 哈希并与锁比对；若已设 RAEA_BIN，一并输出可执行文件与 VERSION 哈希。
+//   node engine/native/runtime.mjs build [--dest <目录>] [--target-dir <目录>] [--update-lock] [--json]
+//        检查 packages/raea/Cargo.toml、cargo 与 bun → cargo build --release --locked -p beiming-raea-cli --no-default-features →
+//        暂存到 <dest> 旁边的临时目录（bin/beiming-raea、bin/libbeiming_raea_bundle.*、share/beiming_raea/sdk/ + bun install --frozen-lockfile、
+//        share/beiming_raea/VERSION、.beiming-runtime.json）→ 原子替换 <dest>（默认 <缓存>/beiming/raea/<sourceTree>/<平台>/）→
+//        打印 RAEA_BIN 应设的值。--dest 已有非空内容且不是本工具构建的（缺少 .beiming-runtime.json）时拒绝覆盖（exit 2）。
+//        缓存位置：XDG_CACHE_HOME 或 ~/.cache（Windows 用 %LOCALAPPDATA%）；Cargo 构建目录可用 --target-dir 或 CARGO_TARGET_DIR 覆写。
 //
-// 代码里：resolveRuntime({ allowVersion }) → { exe, version, platform, binarySha256, lock, entry, verified, problems }
-//   exe 是 RAEA_BIN 按调用者当前目录解析后的绝对路径（相对路径也可，之后所有调用都用它）；
-//   verified：true 哈希与锁一致；'unlocked' 该平台锁里还没有哈希；'allowed' 用 BNE_ALLOW_VERSION 放行的未验证版本。
-//   版本不符、哈希不符、文件缺失 / 不可执行 → exit 3（env.*）。
-// 退出码：0 · 2 用法（含未接受许可）· 3 运行时缺失或不合格 · 124 下载 / 解包超时。
-import { access, chmod, constants, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { createWriteStream, existsSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import { homedir } from 'node:os';
+// 代码里：
+//   computeSourceTree(root, sourceDir) → 40 位 hex git tree 哈希（临时 GIT_INDEX_FILE 计算，与 HEAD:<sourceDir> 一致且能感知未提交改动）
+//   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, manifestFile, sourceTree, platform, binarySha256, bundleSha256, lock, verified, problems }
+//   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
+// 退出码：0 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
+import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File, warn } from './cli.mjs';
+import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File, spawnStream, warn } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = resolve(HERE, '../..');
 export const LOCK_PATH = join(HERE, 'runtime.lock.json');
-// fetch 装好后写在 <dest> 里的标记：只有带这个标记（或空）的目录才允许被下一次 fetch 整个替换
+// build 写进 <dest> 的构建清单：既用于核对 sourceTree 与可执行文件 sha256，也作为 --dest 可安全替换的标记
 export const INSTALL_MARK = '.beiming-runtime.json';
-export const loadLock = async () => JSON.parse(await readFile(LOCK_PATH, 'utf8'));
+export const DEFAULT_SOURCE_DIR = 'packages/raea';
+export const DEFAULT_BINARY_NAME = 'beiming-raea';
+const SDK_BUN_DIRS = ['raea', 'react/js', 'react/tw'];
+const GIT_ENV_STRIP = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE'];
+const BUILD_HINT = '运行 node engine/native/runtime.mjs build（或 npm run b:build-runtime），再按输出设置 RAEA_BIN';
+
+export const loadLock = async (root = REPO_ROOT) => JSON.parse(await readFile(root === REPO_ROOT ? LOCK_PATH : join(root, 'engine/native/runtime.lock.json'), 'utf8'));
+
+export function cleanGitEnv(baseEnv = process.env, extra = null) {
+  const out = { ...baseEnv };
+  for (const k of GIT_ENV_STRIP) delete out[k];
+  return extra ? { ...out, ...extra } : out;
+}
+
+export function runtimeExecEnv(baseEnv = process.env, extra = null) {
+  const out = { ...baseEnv };
+  delete out.BEIMING_RAEA_HOME;
+  out.BEIMING_RAEA_NO_TREE = '1';
+  return extra ? { ...out, ...extra } : out;
+}
+
+function buildCargoEnv(baseEnv = process.env) {
+  const out = { ...baseEnv };
+  delete out.BEIMING_RAEA_BUNDLE_SKIP;
+  delete out.BEIMING_RAEA_HOME;
+  return out;
+}
+
+async function canonicalPath(p) {
+  const abs = resolve(p);
+  const tail = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = await realpath(cur);
+      return tail.length ? join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function isSameOrInside(child, parent, platform = process.platform) {
+  const norm = s => (platform === 'win32' ? s.toLowerCase() : s);
+  const rel = relative(norm(parent), norm(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
+}
+
+export function hashSdkTree(sdkDir) {
+  const st = lstatSync(sdkDir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`SDK 目录非法：${sdkDir}`);
+  }
+  const h = createHash('sha256');
+  const walk = (dir, rel) => {
+    const entries = readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) {
+      if (e.name === 'node_modules' || e.name === 'bench') continue;
+      const full = join(dir, e.name);
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isSymbolicLink()) {
+        h.update(`L\0${p}\0${readlinkSync(full)}\0`);
+      } else if (e.isDirectory()) {
+        h.update(`D\0${p}\0`);
+        walk(full, p);
+      } else if (e.isFile()) {
+        const buf = readFileSync(full);
+        h.update(`F\0${p}\0${buf.length}\0`);
+        h.update(buf);
+      }
+    }
+  };
+  walk(sdkDir, '');
+  return h.digest('hex');
+}
 
 export function platformKey(platform = process.platform, arch = process.arch) {
   const os = platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : 'linux';
   return `${os}-${arch === 'arm64' ? 'arm64' : 'x64'}`;
 }
 
-const NO_BIN_HINT = '把 RAEA_BIN 设为原生运行时可执行文件的完整路径（安装包要保留 bin/ 与 share/）；没装就运行 node engine/native/runtime.mjs fetch --accept-license';
+export function binaryFileName(binaryName = DEFAULT_BINARY_NAME, platform = process.platform) {
+  return platform === 'win32' ? `${binaryName}.exe` : binaryName;
+}
 
-export async function resolveRuntime({ env = process.env, cwd = process.cwd(), lock } = {}) {
-  lock ??= await loadLock();
+export function bundleLibName(platform = process.platform) {
+  if (platform === 'darwin') return 'libbeiming_raea_bundle.dylib';
+  if (platform === 'win32') return 'beiming_raea_bundle.dll';
+  return 'libbeiming_raea_bundle.so';
+}
+
+export function cacheRoot(env = process.env, platform = process.platform) {
+  if (platform === 'win32') return join(env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'beiming');
+  return join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'beiming');
+}
+
+// 计算仓内 sourceDir（默认 packages/raea）的精确 40 位 git tree 哈希：
+// 若该目录已入库且工作区/暂存区零改动，直接返回 HEAD:<sourceDir>；否则用临时 GIT_INDEX_FILE 构造空索引、
+// git add -- <sourceDir>（自动遵守 .gitignore，忽略 target/ 与 node_modules/）再 git write-tree --prefix=<sourceDir>/，
+// 提交后与 git rev-parse HEAD:<sourceDir> 完全一致，同时能立刻检出未提交的源码改动。
+export async function computeSourceTree(root = REPO_ROOT, sourceDir = DEFAULT_SOURCE_DIR, { run = runQuick, env = process.env } = {}) {
+  const rel = String(sourceDir || DEFAULT_SOURCE_DIR).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const abs = join(root, rel);
+  if (!existsSync(abs)) {
+    throw fail(EXIT.ENV, 'no-source', `找不到仓内运行时源码目录：${abs}`, '确认仓库检出完整（packages/raea/ 存在）');
+  }
+  const baseGitEnv = cleanGitEnv(env);
+  const head = run('git', ['-C', root, 'rev-parse', '--verify', '-q', `HEAD:${rel}`], { env: baseGitEnv, timeoutMs: 15000, label: 'git rev-parse' });
+  const headHash = head.status === 0 ? head.stdout.trim() : '';
+  if (/^[0-9a-f]{40}$/.test(headHash)) {
+    const st = run('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all', '--', rel], { env: baseGitEnv, timeoutMs: 30000, label: 'git status' });
+    if (st.status === 0 && !st.stdout.trim()) return headHash;
+  }
+  const tmpDir = await mkdtemp(join(tmpdir(), 'beiming-raea-tree-'));
+  const tmpIndex = join(tmpDir, 'index');
+  const gitEnv = cleanGitEnv(env, { GIT_INDEX_FILE: tmpIndex });
+  try {
+    // 有 HEAD 时从 HEAD 初始化临时索引，保证 Windows（core.filemode=false / core.symlinks=false）上保留 100755 与 120000 模式位，
+    // 再用 git add --all -- <rel> 反映工作树中的增删改，确保未提交漂移仍会被检出。
+    const hasHead = run('git', ['-C', root, 'rev-parse', '--verify', '-q', 'HEAD'], { env: gitEnv, timeoutMs: 15000, label: 'git rev-parse' }).status === 0;
+    const init = run('git', ['-C', root, ...(hasHead ? ['read-tree', 'HEAD'] : ['read-tree', '--empty'])], { env: gitEnv, timeoutMs: 30000, label: 'git read-tree' });
+    if (init.status !== 0) {
+      throw fail(EXIT.ENV, 'git', `无法初始化临时 git 索引：${(init.stderr || init.stdout || '').trim().slice(0, 200)}`, '确认当前目录在有效的 git 工作树中');
+    }
+    const add = run('git', ['-C', root, 'add', '--all', '--', rel], { env: gitEnv, timeoutMs: 120000, label: 'git add' });
+    if (add.status !== 0) {
+      throw fail(EXIT.ENV, 'git', `计算 ${rel} 树哈希失败（git add）：${(add.stderr || add.stdout || '').trim().slice(0, 200)}`, '检查 git 状态与目录权限');
+    }
+    const write = run('git', ['-C', root, 'write-tree', `--prefix=${rel}/`], { env: gitEnv, timeoutMs: 60000, label: 'git write-tree' });
+    const hash = write.status === 0 ? write.stdout.trim() : '';
+    if (!/^[0-9a-f]{40}$/.test(hash)) {
+      throw fail(EXIT.ENV, 'git', `计算 ${rel} 树哈希失败（git write-tree）：${(write.stderr || write.stdout || '').trim().slice(0, 200)}`, '确认源码目录非空且位于 git 工作树中');
+    }
+    return hash;
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function resolveRuntime({ env = process.env, cwd = process.cwd(), root = REPO_ROOT, lock, sourceTree } = {}) {
+  lock ??= await loadLock(root);
   const raw = env.RAEA_BIN;
-  if (!raw) throw fail(EXIT.ENV, 'no-runtime', '没有设置 RAEA_BIN（原生运行时不随仓库分发）', NO_BIN_HINT);
+  if (!raw) {
+    throw fail(EXIT.ENV, 'no-runtime', '没有设置 RAEA_BIN（需要先从仓内源码 packages/raea 构建原生运行时）', BUILD_HINT);
+  }
   const exe = resolve(cwd, raw);
-  try { await access(exe, process.platform === 'win32' ? constants.F_OK : constants.X_OK); }
-  catch { throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的文件不存在或不可执行：${exe}`, process.platform === 'darwin' ? '检查路径；macOS 上被隔离的下载包先运行 xattr -dr com.apple.quarantine <安装目录>' : NO_BIN_HINT); }
+  try {
+    await access(exe, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+  } catch {
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的文件不存在或不可执行：${exe}`, BUILD_HINT);
+  }
   let real = exe;
   try { real = await realpath(exe); } catch { /* 用 exe */ }
-  const versionFile = resolve(dirname(real), '../share/raea/VERSION');
+  const sourceDir = lock.sourceDir || DEFAULT_SOURCE_DIR;
+  const liveSourceTree = sourceTree ?? await computeSourceTree(root, sourceDir, { env });
+  if (!/^[0-9a-f]{40}$/.test(lock.sourceTree || '') || liveSourceTree !== lock.sourceTree) {
+    throw fail(EXIT.ENV, 'source-drift', `仓内源码 ${sourceDir} 的树哈希 ${liveSourceTree} 与 runtime.lock.json 锁定值 ${lock.sourceTree || '缺失'} 不符`,
+      '运行 node engine/native/runtime.mjs build --update-lock 重新构建并刷新锁文件');
+  }
+  const prefix = resolve(dirname(real), '..');
+  const manifestFile = join(prefix, INSTALL_MARK);
+  let meta;
+  try {
+    meta = JSON.parse(await readFile(manifestFile, 'utf8'));
+  } catch {
+    throw fail(EXIT.ENV, 'bad-runtime', `找不到或无法读取运行时构建清单 ${manifestFile}`, BUILD_HINT);
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    throw fail(EXIT.ENV, 'bad-runtime', `运行时构建清单格式非法：${manifestFile}`, BUILD_HINT);
+  }
+  if (meta.sourceTree !== liveSourceTree) {
+    throw fail(EXIT.ENV, 'runtime-stale', `RAEA_BIN 构建时的源码树哈希 ${meta.sourceTree || '缺失'} 与当前 ${sourceDir}（${liveSourceTree}）不一致（运行时已过期）`, BUILD_HINT);
+  }
+  const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
   let version;
-  try { version = (await readFile(versionFile, 'utf8')).trim(); }
-  catch { throw fail(EXIT.ENV, 'bad-runtime', `找不到运行时版本声明 ${versionFile}`, '安装包要完整保留 bin/ 与 share/ 两个目录'); }
-  const platform = platformKey(), entry = lock.platforms?.[platform] ?? null;
-  const allow = env.BNE_ALLOW_VERSION;
-  if (version !== lock.version && version !== allow) {
-    throw fail(EXIT.ENV, 'runtime-version', `已验证的运行时版本是 ${lock.version}，RAEA_BIN 是 ${version}`, `换回 ${lock.version}；新版本要先重跑 routes/b-native/README.md「验收」一节，再用 BNE_ALLOW_VERSION=${version} 临时放行`);
+  try {
+    version = (await readFile(versionFile, 'utf8')).trim();
+  } catch {
+    throw fail(EXIT.ENV, 'bad-runtime', `找不到运行时版本声明 ${versionFile}`, `构建目录需保留 bin/、share/beiming_raea/ 与 ${INSTALL_MARK}；请重跑 node engine/native/runtime.mjs build`);
+  }
+  if (version !== lock.version) {
+    throw fail(EXIT.ENV, 'runtime-version', `runtime.lock.json 锁定版本是 ${lock.version}，RAEA_BIN 是 ${version}`, BUILD_HINT);
   }
   const binarySha256 = await sha256File(real);
-  let verified;
-  const problems = [];
-  if (version !== lock.version) { verified = 'allowed'; warn(`运行时 ${version} 是用 BNE_ALLOW_VERSION 放行的未验证版本，哈希不做核对`); }
-  else if (!entry?.binarySha256) { verified = 'unlocked'; warn(`runtime.lock.json 里 ${platform} 还没有可执行文件哈希（实测值 ${binarySha256.slice(0, 12)}…）：用 node engine/native/runtime.mjs hash 补齐`); }
-  else if (entry.binarySha256 !== binarySha256) {
-    throw fail(EXIT.ENV, 'runtime-hash', `RAEA_BIN 的 sha256 ${binarySha256} 与锁定值 ${entry.binarySha256} 不符（同名版本被替换或被改动过）`, '重新获取：node engine/native/runtime.mjs fetch --accept-license，再把 RAEA_BIN 指向它打印的路径');
-  } else verified = true;
-  return { exe, real, version, versionFile, platform, binarySha256, lock, entry, verified, problems };
-}
-
-function cacheRoot() {
-  if (process.platform === 'win32') return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'beiming');
-  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'beiming');
-}
-
-export async function download(url, file, timeoutMs = 30 * 60 * 1000, { fetchFn = fetch } = {}) {
-  const ac = new AbortController();
-  let timedOut = false;
-  let timer = null;
-  const abortPromise = new Promise((_, rej) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      const err = new Error(`超过 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒未完成`);
-      err.name = 'TimeoutError';
-      ac.abort(err);
-      rej(err);
-    }, timeoutMs);
-  });
-  abortPromise.catch(() => {});
-
-  const wrapErr = e => {
-    if (e?.exitCode != null) return e;
-    const isTimeout = timedOut || e?.name === 'TimeoutError' || (e?.name === 'AbortError' && ac.signal.aborted);
-    return fail(isTimeout ? EXIT.TIMEOUT : EXIT.ENV, 'download', `下载失败：${url}（${e?.message ?? e}）`, '检查网络；也可以手动下载后用 --from <归档> 安装');
-  };
-
-  let part = null;
-  let dropPart = null;
-  let out = null;
-  let body = null;
+  if (typeof meta.binarySha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.binarySha256) || meta.binarySha256 !== binarySha256) {
+    throw fail(EXIT.ENV, 'runtime-hash', `RAEA_BIN 的 sha256 ${binarySha256} 与构建清单记录 ${meta.binarySha256 || '缺失'} 不符（可执行文件被替换或改动过）`, BUILD_HINT);
+  }
+  const expectedBundleLib = bundleLibName();
+  if (meta.bundleLibName !== expectedBundleLib) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单的 bundleLibName（${meta.bundleLibName || '缺失'}）与当前平台期望值 ${expectedBundleLib} 不符`, BUILD_HINT);
+  }
+  if (typeof meta.bundleSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.bundleSha256)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的配套动态库 sha256（${meta.bundleSha256 || '缺失'}）`, BUILD_HINT);
+  }
+  const libFile = join(dirname(real), expectedBundleLib);
+  if (!existsSync(libFile)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `缺少配套动态库 ${libFile}`, BUILD_HINT);
+  }
+  const bundleSha256 = await sha256File(libFile);
+  if (bundleSha256 !== meta.bundleSha256) {
+    throw fail(EXIT.ENV, 'runtime-hash', `配套动态库 ${basename(libFile)} 的 sha256 ${bundleSha256} 与构建清单记录 ${meta.bundleSha256} 不符`, BUILD_HINT);
+  }
+  if (typeof meta.sdkSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.sdkSha256)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的 SDK 完整性哈希（${meta.sdkSha256 || '缺失'}）`, BUILD_HINT);
+  }
+  const sdkDir = join(prefix, 'share', 'beiming_raea', 'sdk');
+  let sdkSha256;
   try {
-    const r = await Promise.race([fetchFn(url, { signal: ac.signal, redirect: 'follow' }), abortPromise]);
-    if (!r.ok) throw fail(EXIT.ENV, 'download', `下载失败：${url}（HTTP ${r.status}）`, '确认发行页仍在；也可以手动下载后用 --from <归档> 安装');
-    await mkdir(dirname(file), { recursive: true });
-    part = join(dirname(file), `.${basename(file)}.part-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    dropPart = onCleanup(() => rm(part, { force: true }));
-    out = createWriteStream(part);
-    let writeErr = null;
-    out.on('error', err => { writeErr = err; });
-    body = r.body;
-    if (body) {
-      const iter = body[Symbol.asyncIterator]();
-      try {
-        while (true) {
-          const step = await Promise.race([iter.next(), abortPromise]);
-          if (step.done) break;
-          if (writeErr) throw writeErr;
-          if (!out.write(step.value)) {
-            await Promise.race([
-              new Promise((res, rej) => {
-                const onDrain = () => { out.off('error', onErr); res(); };
-                const onErr = err => { out.off('drain', onDrain); rej(err); };
-                out.once('drain', onDrain);
-                out.once('error', onErr);
-              }),
-              abortPromise,
-            ]);
-          }
-        }
-      } catch (err) {
-        await iter.return?.().catch(() => {});
-        throw err;
+    sdkSha256 = hashSdkTree(sdkDir);
+  } catch {
+    throw fail(EXIT.ENV, 'runtime-hash', `缺少或无法读取运行时 SDK 目录 ${sdkDir}`, BUILD_HINT);
+  }
+  if (sdkSha256 !== meta.sdkSha256) {
+    throw fail(EXIT.ENV, 'runtime-hash', `运行时 SDK 目录 ${sdkDir} 的哈希 ${sdkSha256} 与构建清单记录 ${meta.sdkSha256} 不符（SDK 被改动或残缺）`, BUILD_HINT);
+  }
+  return {
+    exe,
+    real,
+    version,
+    versionFile,
+    manifestFile,
+    sourceTree: liveSourceTree,
+    platform: platformKey(),
+    binarySha256,
+    bundleSha256,
+    sdkSha256,
+    lock,
+    verified: true,
+    problems: [],
+  };
+}
+
+// <dest> 不存在、是空目录、或是本工具构建的（带 .beiming-runtime.json 普通文件）才允许整个替换；否则拒绝（exit 2），一个文件都不动
+export async function assertReplaceable(dest) {
+  let st;
+  try {
+    st = await lstat(dest);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return;
+    throw fail(EXIT.USAGE, 'dest', `无法检查目标路径 ${dest}：${e?.message || e}`, '给一个新目录，或省略 --dest 用默认缓存位置');
+  }
+  if (st.isSymbolicLink()) {
+    throw fail(EXIT.USAGE, 'dest', `${dest} 是符号链接，拒绝替换`, '给一个真实目录路径，或省略 --dest 用默认缓存位置');
+  }
+  if (!st.isDirectory()) {
+    throw fail(EXIT.USAGE, 'dest', `${dest} 不是目录`, '给一个新目录，或省略 --dest 用默认缓存位置');
+  }
+  let entries;
+  try { entries = await readdir(dest); } catch { throw fail(EXIT.USAGE, 'dest', `无法读取目录 ${dest}`, '给一个新目录，或省略 --dest 用默认缓存位置'); }
+  if (!entries.length) return;
+  if (!entries.includes(INSTALL_MARK)) {
+    throw fail(EXIT.USAGE, 'dest-not-empty', `${dest} 里已有 ${entries.length} 项内容，且不是本工具构建的运行时（没有 ${INSTALL_MARK}）：拒绝覆盖`, '给一个新的空目录，或省略 --dest 用默认缓存位置');
+  }
+  let markStat;
+  try { markStat = await lstat(join(dest, INSTALL_MARK)); } catch { markStat = null; }
+  if (!markStat || !markStat.isFile()) {
+    throw fail(EXIT.USAGE, 'dest-not-empty', `${dest} 中的 ${INSTALL_MARK} 不是普通文件：拒绝覆盖`, '给一个新的空目录，或省略 --dest 用默认缓存位置');
+  }
+}
+
+// 复制 packages/raea/sdk/ 到暂存目录 share/beiming_raea/sdk/：跳过 node_modules 与 bench/（后者含示例符号链接，运行时不读取），
+// 遇到其它符号链接时不跟随解引用，避免失效链接触发 ENOENT，也不在仓库内执行 bun install。
+async function copySdkTree(srcDir, dstDir) {
+  await mkdir(dstDir, { recursive: true });
+  const entries = await readdir(srcDir, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.name === 'node_modules' || e.name === 'bench') continue;
+    const src = join(srcDir, e.name);
+    const dst = join(dstDir, e.name);
+    if (e.isSymbolicLink()) {
+      const target = await readlink(src);
+      const resolvedTarget = resolve(dirname(src), target);
+      if (!existsSync(resolvedTarget)) continue;
+      if (process.platform === 'win32') continue;
+      await symlink(target, dst);
+    } else if (e.isDirectory()) {
+      await copySdkTree(src, dst);
+    } else if (e.isFile()) {
+      await copyFile(src, dst);
+    }
+  }
+}
+
+export async function buildRuntime({
+  root = REPO_ROOT,
+  dest = null,
+  targetDir = null,
+  updateLock = false,
+  env = process.env,
+  run = runQuick,
+  spawnFn = spawnStream,
+  renameFn = rename,
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const lock = await loadLock(root);
+  const sourceDir = lock.sourceDir || DEFAULT_SOURCE_DIR;
+  const binaryName = lock.binaryName || DEFAULT_BINARY_NAME;
+  const sourceRoot = join(root, sourceDir);
+  if (!existsSync(join(sourceRoot, 'Cargo.toml'))) {
+    throw fail(EXIT.ENV, 'no-source', `找不到 ${join(sourceRoot, 'Cargo.toml')}`, '确认仓内 packages/raea/ 源码完整');
+  }
+  const srcSdkDir = join(sourceRoot, 'sdk');
+  if (!existsSync(srcSdkDir)) {
+    throw fail(EXIT.ENV, 'no-source', `找不到 ${srcSdkDir}`, '确认仓内 packages/raea/sdk/ 源码完整');
+  }
+  const cargoCheck = run('cargo', ['--version'], { env, timeoutMs: 15000, label: 'cargo' });
+  if (cargoCheck.status !== 0) {
+    throw fail(EXIT.ENV, 'missing-program', `cargo 不可用：${(cargoCheck.stderr || cargoCheck.stdout || '').trim()}`, '安装 Rust 工具链（https://rustup.rs）并把 ~/.cargo/bin 加进 PATH');
+  }
+  const bunCheck = run('bun', ['--version'], { env, timeoutMs: 15000, label: 'bun' });
+  if (bunCheck.status !== 0) {
+    throw fail(EXIT.ENV, 'missing-program', `bun 不可用：${(bunCheck.stderr || bunCheck.stdout || '').trim()}`, '安装 Bun（https://bun.sh）并把 ~/.bun/bin 加进 PATH');
+  }
+  // packages/raea/sdk 的 bun.lock 是 lockfileVersion 2，bun 1.4 起才能按锁原样安装（--frozen-lockfile）
+  const [bunMajor, bunMinor] = ((bunCheck.stdout || '').match(/(\d+)\.(\d+)/) || [0, 0, 0]).slice(1).map(Number);
+  if (bunMajor < 1 || (bunMajor === 1 && bunMinor < 4)) {
+    throw fail(EXIT.ENV, 'missing-program', `bun ${(bunCheck.stdout || '').trim() || '版本未知'} 太旧：packages/raea/sdk 的 bun.lock 要用 bun 1.4 或更新版本才能按锁安装`, '运行 bun upgrade 升到 1.4 或更新版本后重试');
+  }
+  const sourceTree = await computeSourceTree(root, sourceDir, { run, env });
+  const platKey = platformKey(platform, arch);
+  const resolvedTargetDir = resolve(targetDir || env.CARGO_TARGET_DIR || join(cacheRoot(env, platform), 'raea', 'target'));
+  const resolvedDest = resolve(dest || join(cacheRoot(env, platform), 'raea', sourceTree, platKey));
+
+  const [canonRoot, canonDest, canonTarget] = await Promise.all([
+    canonicalPath(root),
+    canonicalPath(resolvedDest),
+    canonicalPath(resolvedTargetDir),
+  ]);
+  if (isSameOrInside(canonDest, canonRoot, platform) || isSameOrInside(canonRoot, canonDest, platform)) {
+    throw fail(EXIT.USAGE, 'dest-in-repo', `安装目录 ${resolvedDest} 位于仓库 ${root} 内或包含仓库目录：拒绝写入`, '将 --dest / XDG_CACHE_HOME / LOCALAPPDATA 指向仓库外的缓存目录');
+  }
+  if (isSameOrInside(canonTarget, canonRoot, platform)) {
+    throw fail(EXIT.USAGE, 'target-in-repo', `Cargo 构建目录 ${resolvedTargetDir} 位于仓库 ${root} 内：拒绝写入`, '将 --target-dir / CARGO_TARGET_DIR 指向仓库外的缓存目录');
+  }
+  if (isSameOrInside(canonDest, canonTarget, platform) || isSameOrInside(canonTarget, canonDest, platform)) {
+    throw fail(EXIT.USAGE, 'dest-target-overlap', `安装目录 ${resolvedDest} 与 Cargo 构建目录 ${resolvedTargetDir} 重叠或互为父子：拒绝构建`, '为 --dest 与 --target-dir 指定互不重叠的仓库外目录');
+  }
+  await assertReplaceable(resolvedDest);
+
+  const cargoEnv = buildCargoEnv(env);
+  log(`构建仓内运行时 ${sourceDir}（tree ${sourceTree.slice(0, 12)}，target ${resolvedTargetDir}）……`);
+  const t0 = performance.now();
+  const buildRes = await spawnFn('cargo', ['build', '--release', '--locked', '-p', 'beiming-raea-cli', '--no-default-features', '--target-dir', resolvedTargetDir], {
+    cwd: sourceRoot,
+    env: cargoEnv,
+    timeoutMs: 60 * 60 * 1000,
+    label: 'cargo build beiming-raea-cli',
+  });
+  if (buildRes.code !== 0) {
+    throw fail(EXIT.FAIL, 'cargo-build', `cargo build 失败（退出码 ${buildRes.code ?? buildRes.signal}）`, '检查 Rust / Xcode Metal（macOS）或系统构建依赖后重试');
+  }
+  const postBuildTree = await computeSourceTree(root, sourceDir, { run, env });
+  if (postBuildTree !== sourceTree) {
+    throw fail(EXIT.ENV, 'source-drift', `构建期间仓内源码 ${sourceDir} 发生变化（构建前 ${sourceTree.slice(0, 12)}，构建后 ${postBuildTree.slice(0, 12)}）`, '确认 Cargo 构建未改写仓内文件（含 Cargo.lock）且无并发改动后重试');
+  }
+  const binFile = binaryFileName(binaryName, platform);
+  const builtBin = join(resolvedTargetDir, 'release', binFile);
+  if (!existsSync(builtBin)) {
+    throw fail(EXIT.FAIL, 'cargo-output', `构建成功但找不到可执行文件：${builtBin}`, '确认 packages/raea/engine/cli/Cargo.toml 的 bin 名称与 runtime.lock.json 的 binaryName 一致');
+  }
+  const libFile = bundleLibName(platform);
+  const builtLib = join(resolvedTargetDir, 'release', libFile);
+  if (!existsSync(builtLib)) {
+    throw fail(EXIT.FAIL, 'cargo-output', `构建成功但找不到配套动态库：${builtLib}`, '确认未跳过 bundle 动态库构建且 packages/raea/runtime/react 构建完整');
+  }
+
+  await mkdir(dirname(resolvedDest), { recursive: true });
+  const staging = await mkdtemp(join(dirname(resolvedDest), `.${basename(resolvedDest)}.part-`));
+  const dropStaging = onCleanup(() => rm(staging, { recursive: true, force: true }));
+  let version = lock.version;
+  let binarySha256;
+  let bundleSha256;
+  let sdkSha256;
+  let exe;
+  try {
+    const stageBinDir = join(staging, 'bin');
+    const stageShareDir = join(staging, 'share', 'beiming_raea');
+    const stageSdkDir = join(stageShareDir, 'sdk');
+    await mkdir(stageBinDir, { recursive: true });
+    await mkdir(stageShareDir, { recursive: true });
+
+    const stagedBin = join(stageBinDir, binFile);
+    await copyFile(builtBin, stagedBin);
+    if (platform !== 'win32') await chmod(stagedBin, 0o755);
+
+    const stagedLib = join(stageBinDir, libFile);
+    await copyFile(builtLib, stagedLib);
+    if (platform !== 'win32') await chmod(stagedLib, 0o755);
+
+    log('暂存 SDK 并安装依赖到仓外缓存……');
+    await copySdkTree(srcSdkDir, stageSdkDir);
+    for (const sub of SDK_BUN_DIRS) {
+      const pkgDir = join(stageSdkDir, sub);
+      if (!existsSync(join(pkgDir, 'package.json'))) continue;
+      // 按 bun.lock 原样安装、不改写（锁对不上就失败），SDK 依赖随源码树一起锁定；只在仓外暂存副本里装，绝不在仓内 packages/raea/ 执行
+      const bunRes = await spawnFn('bun', ['install', '--frozen-lockfile'], {
+        cwd: pkgDir,
+        env: cargoEnv,
+        timeoutMs: 10 * 60 * 1000,
+        quiet: true,
+        label: `bun install (${sub})`,
+      });
+      if (bunRes.code !== 0) {
+        throw fail(EXIT.ENV, 'bun-install', `bun install 失败（${sub}，退出码 ${bunRes.code ?? bunRes.signal}）：${(bunRes.stderr || bunRes.stdout || '').trim().split('\n').slice(-4).join(' ')}`, '检查网络或 bun 缓存后重试');
       }
     }
-    if (writeErr) throw writeErr;
-    await Promise.race([
-      new Promise((res, rej) => {
-        out.once('error', rej);
-        out.end(err => (err ? rej(err) : res()));
-      }),
-      abortPromise,
-    ]);
-    await rename(part, file);
-    part = null;
-  } catch (e) {
-    body?.cancel?.().catch(() => {});
-    if (out && !out.destroyed) {
-      const closed = new Promise(res => out.once('close', res));
-      out.destroy();
-      await closed;
-    }
-    if (part) await rm(part, { force: true }).catch(() => {});
-    throw wrapErr(e);
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (dropPart) offCleanup(dropPart);
-    if (part) await rm(part, { force: true }).catch(() => {});
-  }
-}
 
-export function extractArchive(archive, staging, { platform = process.platform, timeoutMs = 10 * 60 * 1000, run = runQuick } = {}) {
-  const isZip = /\.zip$/i.test(archive);
-  if (!isZip) {
-    const t = run('tar', ['-xf', archive, '-C', staging], { timeoutMs, label: 'tar 解包' });
-    if (t.status !== 0) throw fail(EXIT.ENV, 'extract', `解包失败：${(t.stderr || t.stdout || '').trim()}`, '确认归档完整后重试；也可以手动解压后用 RAEA_BIN 指向可执行文件');
-    return;
-  }
-  const candidates = platform === 'win32'
-    ? [
-        { cmd: 'tar', args: ['-xf', archive, '-C', staging], label: 'tar 解包' },
-        {
-          cmd: 'powershell',
-          args: ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath $env:BEIMING_ARCHIVE -DestinationPath $env:BEIMING_DEST -Force'],
-          env: { ...process.env, BEIMING_ARCHIVE: archive, BEIMING_DEST: staging },
-          label: 'PowerShell 解包',
-        },
-      ]
-    : platform === 'darwin'
-      ? [
-          { cmd: 'unzip', args: ['-qo', archive, '-d', staging], label: 'unzip 解包' },
-          { cmd: 'tar', args: ['-xf', archive, '-C', staging], label: 'tar 解包' },
-          { cmd: 'python3', args: ['-m', 'zipfile', '-e', archive, staging], label: 'python3 解包' },
-        ]
-      : [
-          { cmd: 'unzip', args: ['-qo', archive, '-d', staging], label: 'unzip 解包' },
-          { cmd: 'bsdtar', args: ['-xf', archive, '-C', staging], label: 'bsdtar 解包' },
-          { cmd: 'python3', args: ['-m', 'zipfile', '-e', archive, staging], label: 'python3 解包' },
-        ];
-  const hint = platform === 'win32'
-    ? 'Windows 10 及以上自带 tar（bsdtar）可解 zip；更旧的系统请手动解压后用 RAEA_BIN 指向 bin/raea.exe'
-    : 'Linux / macOS 解包 .zip 需要 unzip（或 bsdtar / python3）；也可以手动解压后用 RAEA_BIN 指向可执行文件';
-  let lastMissing = null;
-  for (const c of candidates) {
-    let t;
     try {
-      t = run(c.cmd, c.args, { env: c.env, timeoutMs, label: c.label });
+      const probe = run(stagedBin, ['--version'], { env: runtimeExecEnv(env), timeoutMs: 30000, label: `${binaryName} --version` });
+      const firstLine = (probe.stdout || '').trim().split(/\r?\n/)[0]?.trim();
+      if (probe.status === 0 && firstLine) version = firstLine;
+    } catch { /* 用锁里的版本 */ }
+
+    await writeFile(join(stageShareDir, 'VERSION'), `${version}\n`);
+    binarySha256 = await sha256File(stagedBin);
+    bundleSha256 = await sha256File(stagedLib);
+    sdkSha256 = hashSdkTree(stageSdkDir);
+
+    const manifest = {
+      schemaVersion: 2,
+      sourceDir,
+      sourceTree,
+      version,
+      platform: platKey,
+      binaryName,
+      bundleLibName: libFile,
+      binarySha256,
+      bundleSha256,
+      sdkSha256,
+      builtAt: new Date().toISOString(),
+    };
+    await writeFile(join(staging, INSTALL_MARK), JSON.stringify(manifest, null, 2) + '\n');
+    if (platform !== 'win32') await chmod(staging, 0o755);
+
+    // 替换前再次以 lstat 核对目标路径，采用「旧目录备份 rename → 新目录 rename → 失败回滚 → 清理备份」原子替换
+    await assertReplaceable(resolvedDest);
+    let destExists = true;
+    try { await lstat(resolvedDest); } catch (e) { if (e?.code === 'ENOENT') destExists = false; else throw e; }
+    let backup = null;
+    if (destExists) {
+      backup = join(dirname(resolvedDest), `.${basename(resolvedDest)}.old-${process.pid}-${Date.now()}`);
+      await renameFn(resolvedDest, backup);
+    }
+    try {
+      await renameFn(staging, resolvedDest);
+    } catch (swapErr) {
+      if (backup) {
+        try { await renameFn(backup, resolvedDest); } catch { /* 尽力回滚 */ }
+      }
+      throw swapErr;
+    }
+    if (backup) await rm(backup, { recursive: true, force: true }).catch(() => {});
+    exe = join(resolvedDest, 'bin', binFile);
+  } finally {
+    offCleanup(dropStaging);
+    await rm(staging, { recursive: true, force: true });
+  }
+
+  let lockUpdated = false;
+  if (updateLock) {
+    const lockFile = root === REPO_ROOT ? LOCK_PATH : join(root, 'engine/native/runtime.lock.json');
+    const nextLock = {
+      ...lock,
+      schemaVersion: 2,
+      sourceDir,
+      binaryName,
+      version,
+      sourceTree,
+    };
+    const tmpLock = `${lockFile}.${process.pid}.part`;
+    try {
+      await writeFile(tmpLock, JSON.stringify(nextLock, null, 2) + '\n');
+      await renameFn(tmpLock, lockFile);
     } catch (e) {
-      if (e?.code === 'env.missing-program') { lastMissing = e; continue; }
+      await rm(tmpLock, { force: true }).catch(() => {});
       throw e;
     }
-    if (t.status !== 0) throw fail(EXIT.ENV, 'extract', `解包失败：${(t.stderr || t.stdout || '').trim()}`, hint);
-    return;
+    lockUpdated = true;
+    log(`已更新 ${sourceDir} 源码树锁：${sourceTree}（版本 ${version}）`);
+  } else if (sourceTree !== lock.sourceTree || version !== lock.version) {
+    warn(`engine/native/runtime.lock.json 仍锁定 ${lock.sourceTree?.slice(0, 12) || '缺失'} / ${lock.version}，与本次构建（${sourceTree.slice(0, 12)} / ${version}）不同；若有意更新仓内运行时源码，请运行 node engine/native/runtime.mjs build --update-lock`);
   }
-  throw fail(EXIT.ENV, 'missing-program', lastMissing?.message || '找不到可用的 .zip 解包工具', hint);
+
+  const seconds = +((performance.now() - t0) / 1000).toFixed(1);
+  log(`构建完成（${version}，${platKey}，用时 ${seconds} 秒）。设置：`);
+  log(platform === 'win32' ? `  $env:RAEA_BIN = '${exe}'` : `  export RAEA_BIN="${exe}"`);
+  return {
+    exe,
+    dest: resolvedDest,
+    targetDir: resolvedTargetDir,
+    sourceDir,
+    sourceTree,
+    version,
+    platform: platKey,
+    binarySha256,
+    bundleSha256,
+    sdkSha256,
+    seconds,
+    lockUpdated,
+  };
 }
 
-async function findBinary(dir, name) {
-  const want = name.split('/').pop();
-  const stack = [dir];
-  while (stack.length) {
-    const d = stack.pop();
-    for (const e of await readdir(d, { withFileTypes: true })) {
-      const p = join(d, e.name);
-      if (e.isDirectory()) stack.push(p);
-      else if (e.name === want && p.split(/[\\/]/).slice(-2, -1)[0] === 'bin') return p;
-    }
-  }
-  return null;
-}
-
-// <dest> 不存在、是空目录、或是上一次 fetch 装的（有标记文件）才允许整个替换；否则拒绝（exit 2），一个文件都不动
-export async function assertReplaceable(dest) {
-  if (!existsSync(dest)) return;
-  let entries;
-  try { entries = await readdir(dest); } catch { throw fail(EXIT.USAGE, 'dest', `--dest ${dest} 不是目录`, '给一个新目录，或省略 --dest 用默认缓存位置'); }
-  if (entries.length && !entries.includes(INSTALL_MARK)) {
-    throw fail(EXIT.USAGE, 'dest-not-empty', `--dest ${dest} 里已有 ${entries.length} 项内容，且不是 fetch 装的运行时（没有 ${INSTALL_MARK}）：拒绝覆盖`, '给一个新的空目录（例如 <目录>/raea-0.1.4），或省略 --dest 用默认缓存位置');
-  }
-}
-
-async function cmdFetch(a) {
-  const lock = await loadLock();
-  if (!a['accept-license']) {
-    throw fail(EXIT.USAGE, 'license', `原生运行时以 ${lock.license} 许可发布，安装前要先阅读并接受：${lock.licenseUrl}`,
-      '本仓库只把它用作内部制作层（自制影片、向客户交付成片），不分发运行时、不复制其源码；同意后加 --accept-license 重试');
-  }
-  const platform = a.platform || platformKey(), entry = lock.platforms[platform];
-  if (!entry) throw fail(EXIT.USAGE, 'platform', `锁里没有平台 ${platform}`, `可用：${Object.keys(lock.platforms).join('、')}`);
-  const dest = resolve(a.dest || join(cacheRoot(), 'raea', lock.version, platform));
-  if (a.dest) await assertReplaceable(dest);   // 默认缓存目录（<缓存>/beiming/raea/<版本>/<平台>）归本工具管，旧版 fetch 装的没有标记也照常替换
-  const archive = a.from ? resolve(a.from) : join(dest, '..', entry.archive);
-  if (!a.from) { log(`下载 ${lock.downloadBase}${entry.archive}（约 ${(entry.size / 1e6).toFixed(0)} MB）……`); await download(lock.downloadBase + entry.archive, archive, 30 * 60 * 1000); }
-  if (!existsSync(archive)) throw fail(EXIT.USAGE, 'no-archive', `找不到归档 ${archive}`);
-  const archiveSha = await sha256File(archive);
-  if (entry.sha256 && archiveSha !== entry.sha256) throw fail(EXIT.ENV, 'archive-hash', `归档 sha256 ${archiveSha} 与锁定值 ${entry.sha256} 不符`, '删掉这个归档重新下载；仍不符说明上游重打了同名包，先停下来核对');
-  if (!entry.sha256) warn(`锁里 ${platform} 没有归档哈希；本次实测 ${archiveSha}，核对上游发行页的 .sha256 后再补进 runtime.lock.json`);
-  await mkdir(dirname(dest), { recursive: true });
-  const staging = await mkdtemp(join(dirname(dest), `.${basename(dest)}.part-`));
-  const dropStaging = onCleanup(() => rm(staging, { recursive: true, force: true }));
-  let exe, binSha;
-  try {
-    log(`解包到 ${staging} ……`);
-    extractArchive(archive, staging, { timeoutMs: 10 * 60 * 1000 });
-    const found = await findBinary(staging, entry.binary);
-    if (!found) throw fail(EXIT.ENV, 'extract', `解包后找不到 ${entry.binary}`, '归档结构与锁里登记的不同：核对上游发行页');
-    binSha = await sha256File(found);
-    if (entry.binarySha256 && binSha !== entry.binarySha256) throw fail(EXIT.ENV, 'runtime-hash', `可执行文件 sha256 ${binSha} 与锁定值不符`, '删掉这个归档重新下载；仍不符说明上游重打了同名包，先停下来核对');
-    await writeFile(join(staging, INSTALL_MARK), JSON.stringify({ version: lock.version, platform, archiveSha256: archiveSha, binarySha256: binSha, installedAt: new Date().toISOString() }, null, 2) + '\n');
-    await chmod(staging, 0o755);   // mkdtemp 建的是 0700；装好的运行时与以前 mkdir 的权限一致
-    if (existsSync(dest)) await rm(dest, { recursive: true, force: true });   // 上面已确认它是空的或是上一次 fetch 装的
-    await rename(staging, dest);
-    exe = join(dest, relative(staging, found));
-  } finally { offCleanup(dropStaging); await rm(staging, { recursive: true, force: true }); }
-  log(`已安装 ${lock.version}（${platform}）。设置：`);
-  log(process.platform === 'win32' ? `  $env:RAEA_BIN = '${exe}'` : `  export RAEA_BIN="${exe}"`);
-  // 运行时装在仓库外：信封的 outputs 只列仓库内产物，可执行文件路径放在 data（给人设 RAEA_BIN 用）
-  return { data: { exe, archiveSha256: archiveSha, binarySha256: binSha, platform, version: lock.version } };
-}
-
-async function cmdStatus(a, hashOnly = false) {
+async function cmdStatus() {
   const lock = await loadLock();
   const r = await resolveRuntime({ lock });
   const versionSha = await sha256File(r.versionFile);
-  if (hashOnly) {
-    log(`平台 ${r.platform}，版本 ${r.version}`);
-    log(`  binarySha256  ${r.binarySha256}`);
-    log(`  VERSION sha256 ${versionSha}`);
-    log('补锁：把 binarySha256 填进 engine/native/runtime.lock.json 对应平台；归档哈希用 shasum -a 256 / Get-FileHash 计算发行包得到。');
-  } else {
-    log(`运行时 ${r.version}（${r.platform}）：${r.exe}`);
-    log(`  可执行文件 sha256 ${r.binarySha256.slice(0, 16)}…  ${r.verified === true ? '与 runtime.lock.json 一致' : r.verified === 'unlocked' ? '该平台尚未锁定' : '未验证版本（BNE_ALLOW_VERSION）'}`);
+  log(`运行时 ${r.version}（${r.platform}）：${r.exe}`);
+  log(`  源码树 ${r.sourceTree.slice(0, 12)}…  与 runtime.lock.json 一致`);
+  log(`  可执行文件 sha256 ${r.binarySha256.slice(0, 16)}…${r.bundleSha256 ? `，动态库 ${r.bundleSha256.slice(0, 16)}…` : ''}  与构建清单一致`);
+  return {
+    data: {
+      exe: r.exe,
+      version: r.version,
+      platform: r.platform,
+      sourceTree: r.sourceTree,
+      verified: r.verified,
+      binarySha256: r.binarySha256,
+      bundleSha256: r.bundleSha256,
+      sdkSha256: r.sdkSha256,
+      versionSha256: versionSha,
+    },
+  };
+}
+
+async function cmdHash() {
+  const lock = await loadLock();
+  const sourceDir = lock.sourceDir || DEFAULT_SOURCE_DIR;
+  const sourceTree = await computeSourceTree(REPO_ROOT, sourceDir);
+  const matchesLock = sourceTree === lock.sourceTree;
+  log(`源码目录 ${sourceDir}`);
+  log(`  sourceTree    ${sourceTree}  ${matchesLock ? '（与 runtime.lock.json 一致）' : `（与锁 ${lock.sourceTree || '缺失'} 不一致）`}`);
+  const data = {
+    sourceDir,
+    sourceTree,
+    lockedSourceTree: lock.sourceTree ?? null,
+    matchesLock,
+    version: lock.version,
+  };
+  if (process.env.RAEA_BIN) {
+    const exe = resolve(process.cwd(), process.env.RAEA_BIN);
+    let real = exe;
+    try { real = await realpath(exe); } catch { /* 用 exe */ }
+    if (existsSync(real)) {
+      const binarySha256 = await sha256File(real);
+      const prefix = resolve(dirname(real), '..');
+      const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
+      const versionSha256 = existsSync(versionFile) ? await sha256File(versionFile) : null;
+      const libFile = join(dirname(real), bundleLibName());
+      const bundleSha256 = existsSync(libFile) ? await sha256File(libFile) : null;
+      log(`  binarySha256  ${binarySha256}`);
+      if (bundleSha256) log(`  bundleSha256  ${bundleSha256}`);
+      if (versionSha256) log(`  VERSION sha256 ${versionSha256}`);
+      Object.assign(data, { exe, binarySha256, bundleSha256, versionSha256 });
+    }
   }
-  return { data: { exe: r.exe, version: r.version, platform: r.platform, verified: r.verified, binarySha256: r.binarySha256, versionSha256: versionSha } };
+  return { data };
+}
+
+async function cmdBuild(a) {
+  const data = await buildRuntime({
+    dest: a.dest || null,
+    targetDir: a['target-dir'] || null,
+    updateLock: Boolean(a['update-lock']),
+  });
+  return { data };
 }
 
 export const command = defineCommand({
   name: 'native:runtime',
-  summary: '原生运行时（上游项目名 RAEA）的核对、哈希与获取；运行时不随仓库分发，许可与使用边界见 docs/rights/fsl-boundary.md',
+  summary: 'B 路线（北冥原生 · BNE）仓内源码运行时（packages/raea）的构建、源码树哈希与核对',
   usage: [
     'node engine/native/runtime.mjs status [--json]',
     'node engine/native/runtime.mjs hash [--json]',
-    'node engine/native/runtime.mjs fetch --accept-license [--platform <平台>] [--dest <目录>] [--from <归档>] [--json]',
+    'node engine/native/runtime.mjs build [--dest <目录>] [--target-dir <目录>] [--update-lock] [--json]',
   ],
   description: [
-    '  status  核对 RAEA_BIN：版本、平台、可执行文件 sha256 与 engine/native/runtime.lock.json 是否一致（不启动 GPU）',
-    '  hash    打印 RAEA_BIN 的哈希（给维护者补齐锁里还是 null 的平台）',
-    '  fetch   从锁里的官方发行地址获取并校验运行时；本仓库只把它用作内部制作层（决定 D03），不分发运行时、不复制其源码，',
-    '          必须显式 --accept-license。边界见 docs/rights/fsl-boundary.md',
+    '  status  核对 RAEA_BIN：packages/raea 源码树哈希、构建清单 .beiming-runtime.json、VERSION 与可执行文件 sha256（不启动 GPU）',
+    '  hash    计算 packages/raea 的 git tree 哈希并与 engine/native/runtime.lock.json 比对（已设 RAEA_BIN 时一并打印二进制哈希）',
+    '  build   从仓内 packages/raea/ 源码构建 beiming-raea 与 SDK 到仓库外缓存目录（默认 <缓存>/beiming/raea/<sourceTree>/<平台>/）',
   ],
-  positionals: [{ name: 'sub', label: '<status|hash|fetch>', describe: '子命令' }],
+  positionals: [{ name: 'sub', label: '<status|hash|build>', describe: '子命令' }],
   options: {
-    'accept-license': { type: 'boolean', describe: 'fetch：已阅读并接受上游许可（runtime.lock.json 的 licenseUrl）' },
-    platform: { type: 'string', arg: '<平台>', choices: ['macos-arm64', 'windows-x64', 'linux-x64'], describe: 'fetch：要获取的平台（默认本机）' },
-    dest: { type: 'string', arg: '<目录>', describe: 'fetch：安装目录（默认 <缓存>/beiming/raea/<版本>/<平台>/）；要是新目录、空目录或上次 fetch 装的，否则拒绝覆盖' },
-    from: { type: 'string', arg: '<归档>', describe: 'fetch：用已下载的发行归档，不联网' },
+    dest: { type: 'string', arg: '<目录>', describe: 'build：安装目录（默认 <缓存>/beiming/raea/<sourceTree>/<平台>/）；要是新目录、空目录或上次 build 装的，否则拒绝覆盖' },
+    'target-dir': { type: 'string', arg: '<目录>', describe: 'build：Cargo 构建缓存目录（默认取 CARGO_TARGET_DIR 或 <缓存>/beiming/raea/target）' },
+    'update-lock': { type: 'boolean', describe: 'build：构建完成后同步更新 engine/native/runtime.lock.json 的 sourceTree 与 version' },
   },
-  exitCodes: { 0: '成功', 2: '用法错误或未接受许可', 3: '运行时缺失、版本或哈希不符', 124: '下载 / 解包超时' },
-  examples: ['node engine/native/runtime.mjs status', 'node engine/native/runtime.mjs fetch --accept-license'],
+  exitCodes: { 0: '成功', 2: '用法错误', 3: '运行时、源码树、工具缺失或核对失败', 124: '构建超时' },
+  examples: [
+    'node engine/native/runtime.mjs build',
+    'node engine/native/runtime.mjs status',
+    'node engine/native/runtime.mjs hash --json',
+  ],
   async run(ctx) {
     bind(ctx);
     const a = { ...ctx.opts };
     const sub = ctx.args.sub;
-    if (sub === 'fetch') return cmdFetch(a);
-    if (sub === 'status') return cmdStatus(a);
-    if (sub === 'hash') return cmdStatus(a, true);
-    throw fail(EXIT.USAGE, 'bad-subcommand', `未知子命令 ${sub}`, '可用：status、hash、fetch');
+    if (sub === 'build') return cmdBuild(a);
+    if (sub === 'status') return cmdStatus();
+    if (sub === 'hash') return cmdHash();
+    throw fail(EXIT.USAGE, 'bad-subcommand', `未知子命令 ${sub}`, '可用：status、hash、build');
   },
 });
 

@@ -197,7 +197,7 @@ const venvPy = venvDir
   ? (process.platform === 'win32' ? path.join(venvDir, 'Scripts', 'python.exe') : path.join(venvDir, 'bin', 'python'))
   : null;
 const pyProbeEnv = venvPy && fs.existsSync(venvPy) ? { ...process.env, BEIMING_PYTHON: venvPy } : process.env;
-const hasPyAudio = spawnSync(process.execPath, [path.join(ROOT, 'tools/env/py.mjs'), '-c', 'import numpy, scipy, numba, soundfile, soxr, PIL'], {
+const hasPyAudio = spawnSync(process.execPath, [path.join(ROOT, 'tools/env/py.mjs'), '-c', 'import numpy, scipy, soundfile, soxr, PIL'], {
   cwd: ROOT,
   env: pyProbeEnv,
   encoding: 'utf8',

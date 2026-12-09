@@ -9,6 +9,7 @@ const EVENT_EXPR = /^event\(([a-z][a-z0-9-]*)\)(?: [+-] [1-9]\d*)?$/;
 const list = (o, k) => { const v = get(o, k); return Array.isArray(v) ? v : []; };
 const byId = (items, id) => items.find(item => get(item, 'id') === id);
 const byAs = (items, as) => items.find(item => get(item, 'as') === as);
+const invalidPath = message => Object.assign(new TypeError(message), { code: 'usage.bad-argument' });
 
 // 时刻算式复用求值核的算式与切点校验展开成全片帧号；展开不了的返回 null
 function expand(film, value, { allowEnd = false } = {}) {
@@ -145,7 +146,7 @@ function affectsOf(film, parts, context) {
 // 胜出的层另挂在不可枚举的 winnerLayer 上：cardDefault、templateOrToken、film、jobOverride 之一。
 export function explainParam(film, query, context = {}) {
   const path = typeof query === 'string' ? query : get(query, 'path');
-  if (typeof path !== 'string' || !/^[^/#\s]+(?:\/[^/#\s]+)*$/u.test(path)) throw new TypeError('参数路径不合法');
+  if (typeof path !== 'string' || !/^[^/#\s]+(?:\/[^/#\s]+)*$/u.test(path)) throw invalidPath('参数路径不合法');
   const parts = path.split('/');
   // 只照 JSON 的结构走：对象按自有键，按标识寻址的数组按标识，走到标量或别的数组就停，不读字符串、数组自带的属性
   let explicit = film;
@@ -154,19 +155,19 @@ export function explainParam(film, query, context = {}) {
       const cards = i === 3 && parts[0] === 'shots' && parts[2] === 'cards';
       const identified = i === 1 && ['shots', 'events', 'transitions', 'overlays'].includes(parts[0]) ||
         i === 2 && parts[0] === 'audio' && parts[1] === 'narration';
-      if (!cards && !identified || identified && /^[0-9]+$/.test(key)) throw new TypeError('数组路径不合法');
+      if (!cards && !identified || identified && /^[0-9]+$/.test(key)) throw invalidPath('数组路径不合法');
       explicit = explicit.find(v => get(v, cards ? 'as' : 'id') === key);
-      if (!explicit) throw new TypeError(`条目标识不存在 ${key}`);
+      if (!explicit) throw invalidPath(`条目标识不存在 ${key}`);
     } else if (isObj(explicit)) {
       explicit = get(explicit, key);
     } else if (explicit === undefined) {
       break;
     } else {
-      throw new TypeError(`${parts.slice(0, i).join('/')} 是标量，下面没有 ${key} 这个键`);
+      throw invalidPath(`${parts.slice(0, i).join('/')} 是标量，下面没有 ${key} 这个键`);
     }
   }
   const problems = checks.D5({ format: 'film-check/0.1', film, paths: [{ use: 'explain.path', path }] });
-  if (problems.length) throw new TypeError(problems[0]);
+  if (problems.length) throw invalidPath(problems[0]);
   const knownRev = get(context, 'rev') ?? getFilmRev(film);
   const hasRev = Number.isSafeInteger(knownRev) && knownRev >= 0;
   const customFilmFrom = get(get(get(context, 'film'), path), 'from');
@@ -199,10 +200,10 @@ export function explainParam(film, query, context = {}) {
     }
     layers.push(entry);
   }
-  if (winnerLayer === undefined) throw new TypeError(`参数没有生效值 ${path}`);
+  if (winnerLayer === undefined) throw invalidPath(`参数没有生效值 ${path}`);
   const { hit, range, none } = affectsOf(film, parts, context);
   // Explain 的 frameRange 要求起 < 止，写不出「一帧都不影响」
-  if (!hit.length) throw new TypeError(`参数 ${path} 现在不影响任何镜头${none ? `：${none}` : ''}`);
+  if (!hit.length) throw invalidPath(`参数 ${path} 现在不影响任何镜头${none ? `：${none}` : ''}`);
   const free = parts[0] === 'shots' && (parts[2] === 'params' && parts.length > 3 || parts[2] === 'cards' && parts[4] === 'params' && parts.length > 5);
   const unit = free ? paramUnit(film, parts, path, query, context, layerUnit) : contractUnit(parts) ?? '无';
   if (typeof unit !== 'string' || !unit) throw new TypeError('单位必须是不空的字符串');

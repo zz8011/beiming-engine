@@ -1,0 +1,39 @@
+[package]
+name = "beiming-raea-runtime-calls"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A composition's native calls answered in Rust: Manifold solids, ECS worlds on Bevy's ECS, media, assets, models and speech"
+
+[features]
+# ONNX models and Pocket TTS speech for compositions (beiming-raea-sys-ml and beiming-raea-sys-speech: beiming-raea/ml and /speech)
+ml = ["dep:beiming-raea-sys-ml", "dep:beiming-raea-sys-speech"]
+
+[dependencies]
+beiming-raea-runtime-plugins = { path = "../plugins" }
+# beiming-raea/wear's bake as the native call wear.bake, registered with these (docs/wear.feature WR4)
+beiming-raea-runtime-wear = { path = "../wear" }
+beiming-raea-native = { path = "../../engine/native", default-features = false }
+beiming-raea-io-trace = { path = "../../io/trace" }
+beiming-raea-core-shape = { path = "../../core/shape" }
+# ECS worlds on Bevy's own ECS (ecs.*), a crate of their own
+beiming-raea-runtime-ecs = { path = "../ecs" }
+beiming-raea-core-place = { path = "../../core/place" }
+beiming-raea-core-scene = { path = "../../core/scene" }
+beiming-raea-io-media = { path = "../../io/media", default-features = false, features = ["soft-audio", "apple"] }
+beiming-raea-io-net = { path = "../../io/net" }
+beiming-raea-sys-mix = { path = "../../systems/mix" }
+beiming-raea-sys-grab = { path = "../../systems/grab" }
+beiming-raea-sys-fonts = { path = "../../systems/fonts" }
+beiming-raea-sys-ml = { path = "../../systems/ml", optional = true }
+beiming-raea-sys-speech = { path = "../../systems/speech", optional = true }
+manifold-rust = "0.16.0"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+serde_json = "1"
+parley = { version = "=0.12.0", default-features = false, features = ["std", "system"] }
+
+# Core ML on Apple only: ort has no prebuilt runtime with it elsewhere (the link fails)
+[target.'cfg(target_vendor = "apple")'.dependencies]
+beiming-raea-sys-ml = { path = "../../systems/ml", optional = true, features = ["coreml"] }

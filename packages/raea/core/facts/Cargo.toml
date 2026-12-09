@@ -1,0 +1,16 @@
+[package]
+name = "beiming-raea-core-facts"
+version = "0.1.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+description = "A project as one world of facts in beiming-raea/ecs's form: its layers, text, parts, shots, clips and cues as entities with components, for any kind of piece"
+
+[dependencies]
+dunce = "1"
+# a taste line and its check, as a rule (rule.rs)
+beiming-raea-core-brief = { path = "../brief" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# the TypeScript declarations are generated from these types, so a check's types can't drift from what beiming-raea reads
+ts-rs = "12"

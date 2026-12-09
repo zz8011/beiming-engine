@@ -32,7 +32,7 @@
 - **声音**：各方势力绑定专属乐器家族（如大号/长号 vs 手风琴）用音色昭示谁占上风，跳跃与剪纸配木琴，严肃格转低音弦乐与定音鼓且禁用一切滑稽音效；纸品拟音覆盖拍击脆响、剪刀双金属声、撕纸、揉纸、胶带与分脚钉轻响；重拍前留细微颤音近静默。
 - **路线与模块**：推荐 **C 路线（Canvas 2D + Python 抠像分件预处理）**。
   - 可复用：`engine/core/clock.js`、`engine/paint/affine.js`、`engine/paint/canvas.js`、`engine/overlay/text.js`、`engine/audio/foley.py`、`engine/audio/director.py`。
-  - 技术卡与仍需扩展（[历史卡通绿幕纸偶抠图与翻折纸角](../../../../beiming/cards/two-d/craft-style-paper-puppet-chronicle/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐绿幕纸偶分件自动抠图扩白边流水线、翻折纸角变形器与分格页面相机框架。
+  - 技术卡与仍需扩展（历史卡通绿幕纸偶抠图与翻折纸角（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐绿幕纸偶分件自动抠图扩白边流水线、翻折纸角变形器与分格页面相机框架。
 - **常见媒介陷阱**：直接改地图填色而不走纸片动作；新补丁色与原印刷色完全一致导致失去层次；年份误用旧体数字；气泡互撞或盖地名；在战争/严肃段落误加滑稽音效；放大分格超过 1:1 导致发糊。
 
 ---
@@ -64,7 +64,7 @@
 - **声音**：音乐主导片适合快节拍高能摇滚/电子节奏，切格落小节、砸格落正拍，可把主体标志声（快门、铃、脚步）编进打击组；每格墨入前微提前触发毛笔刷纸拟音，配格缝滑纸声、闪光金属清鸣与手翻书哗啦声；大高潮前全停一拍、大撞击后留 0.5–1 s 真静默。
 - **路线与模块**：推荐 **C 路线（Canvas 2D + Python 网点预处理）**。
   - 可复用：`engine/core/tempo.js`、`engine/core/clock.js`、`engine/paint/canvas.js`、`engine/overlay/text.js`、`engine/overlay/cjk.js`、`engine/audio/cues.py`、`engine/audio/cuecheck.py`。
-  - 技术卡与仍需扩展（[黑白漫画分级网点与竖排漫画框气泡](../../../../beiming/cards/two-d/craft-style-mono-screentone-manga/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐按显示尺寸分级 45° AM 网点转化器、出格白边预处理与竖排漫画框/气泡排版器。
+  - 技术卡与仍需扩展（黑白漫画分级网点与竖排漫画框气泡（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐按显示尺寸分级 45° AM 网点转化器、出格白边预处理与竖排漫画框/气泡排版器。
 - **常见媒介陷阱**：引入 alpha 淡入或平滑渐变破坏纯黑白网点观感；小图沿用大图网点糊成灰斑；专色渗进文字或衣服；拟声字白边太窄导致字孔塞黑；单格静止超一拍毫无微动或沸腾；文字放在相机变换内被推近变糊或裁边。
 
 ---
@@ -96,7 +96,7 @@
 - **声音**：手工质感音色（敲/弓颤音琴、钟琴、拨弦低音提琴、原木鼓、鼓刷）避开常规钢琴弦乐；针刻拟音为高颗粒尖刮配细游走哨音、小刻痕干脆轻叩；可用模拟光学声带微颤音点亮光点；高潮前骤切全部配乐，静音后第一声留给钢针划刻。
 - **路线与模块**：推荐 **C 路线（Canvas 2D + 轻 WebGL/Canvas 双层加色光晕）**。
   - 可复用：`engine/core/clock.js`、`engine/paint/curve.js`、`engine/paint/ink.js`、`engine/paint/light.js`、`engine/overlay/text.js`、`engine/audio/procedural.py`、`engine/audio/director.py`。
-  - 技术卡与仍需扩展（[胶片直刻定幅崩边笔刷与乳剂光晕](../../../../beiming/cards/post/craft-style-direct-film-etch/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐屏幕像素定幅针刻崩边笔刷与双层乳剂光晕/片门微抖合成 pass。
+  - 技术卡与仍需扩展（胶片直刻定幅崩边笔刷与乳剂光晕（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐屏幕像素定幅针刻崩边笔刷与双层乳剂光晕/片门微抖合成 pass。
 - **常见媒介陷阱**：用实心平涂块画亮面像数码画；把手刻颤幅随镜头缩放导致微距狂晃、远景糊线；文字每帧重随机无法阅读；点群用均匀矩形盒撒点露出硬边框（应用高斯分布）；纯黑空画面超过 1 秒没有任何刻画动作。
 
 ---
@@ -128,7 +128,7 @@
 - **声音**：以相机快门声作为显影与套准的媒介标点；配乐走克制细腻弦乐床底（每主体配一和声色）、竖琴/钟琴/弓拉颤音琴点亮每盏暖灯，仅在跃升与穿水点缀低鼓；内景环境拟音（风、闷滤水声、动物低鸣、翅声、远钟）随窗口开启渗入，套准前大幅抽薄音乐留白。
 - **路线与模块**：推荐 **A 路线 / C 路线（WebGL2 片元着色器合成）**。
   - 可复用：`engine/form/sdf.js`（精确欧氏距离变换）、`engine/core/math.js`、`engine/look/grade.js`、`engine/overlay/text.js`、`engine/audio/director.py`、`engine/audio/ambience.py`。
-  - 技术卡与仍需扩展（[双重曝光脊线逆映射弯曲与滤色合成](../../../../beiming/cards/post/craft-style-darkroom-double-exp/card.json) 已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐沿脊线迭代逆映射弯曲采样着色器、`screen` 滤色双曝合成与内外同源水线折射 pass。
+  - 技术卡与仍需扩展（双重曝光脊线逆映射弯曲与滤色合成（外置风格卡目录 `--cards-dir`）已达 `reproduced`，含 `data` 求值 + `comp` 合成/像素滤镜及自测）：若要接入全片工作流，仍需在作品层或 `engine/` 补齐沿脊线迭代逆映射弯曲采样着色器、`screen` 滤色双曝合成与内外同源水线折射 pass。
 - **常见媒介陷阱**：内外两张繁杂照片叠加糊成灰泥；硬边轮廓无内暗圈外晕像剪贴纸；用简单正弦错切冒充游动导致图片歪斜；做 SDF 形状变形出现怪异中间体；照片亮灯恰好落在动物眼/鳍位置像穿帮灯泡；随意使用版权不明网络照片（必须限于用户自有或明确 CC0 / 公有领域图源并在 `CREDITS` 逐张留档）。
 
 ---

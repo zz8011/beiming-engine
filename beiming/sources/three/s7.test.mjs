@@ -1,5 +1,5 @@
 // S7：three 帧源场景查询 bbox3d、anchor、belowGround 与未声明查询 contract.unsupported-query（含 next 替代办法）
-import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaRegistry } from '../../../core/kernel/schema.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -63,7 +63,7 @@ test('S7-2 校准场景实测 bbox3d / anchor / belowGround、通配符与 F9 �
   let source;
   try { source = await startSource(); } catch (e) { t.skip(`起不了浏览器：${String(e.message).split('\n')[0]}`); return; }
   const workspace = await mkdtemp(join(tmpdir(), 'beiming-s7-'));
-  const valid = new Ajv2020({ strict: false }).compile(await readJson(join(CONTRACT, 'schema/query-result.schema.json')));
+  const valid = new SchemaRegistry().compile(await readJson(join(CONTRACT, 'schema/query-result.schema.json')));
   const opened = [];
   const open = async (id) => { const s = await source.open(shotInput(FILM, id), { lock: null, tier: 'final', workspace, filmDir: HERE }); opened.push(s); return s; };
   /** 问一次，结果必须合乎 QueryResult 的结构；交回 { 结果, 各项按 a 取 } */
