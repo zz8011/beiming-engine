@@ -211,6 +211,7 @@ export async function runIndexSearchBench({
   let maxL1Tokens = 0;
   let maxL2SliceTokens = 0;
   let maxCandidatesPerQuery = 0;
+  let eventLoopLag;
 
   const tStart = performance.now();
   try {
@@ -262,8 +263,8 @@ export async function runIndexSearchBench({
     await yieldTick();
   } finally {
     harness.disarm();
+    eventLoopLag = sampler.stop();
   }
-  const eventLoopLag = sampler.stop();
   const totalMs = Number((performance.now() - tStart).toFixed(3));
 
   assert.equal(harness.counters.fullCopies, 0, `expected 0 full copies, got ${harness.counters.fullCopies}`);

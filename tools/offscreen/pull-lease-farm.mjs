@@ -178,8 +178,13 @@ function createFarmPullQueue(queueDir = null, { clock = () => Date.now(), defaul
   const persist = () => {
     if (!file) return;
     const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ format: 'pull-queue/0.1', jobs: [...jobs.values()] })}\n`);
-    fs.renameSync(tmp, file);
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify({ format: 'pull-queue/0.1', jobs: [...jobs.values()] })}\n`);
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw err;
+    }
   };
   const envOf = (j) => ({ pool: j.spec.pool, lane: j.spec.lane, capsRequired: [...j.spec.capsRequired], localityGroup: j.spec.localityGroup, maxWallMs: j.spec.maxWallMs, payload: structuredClone(j.spec.payload), maxAttempts: j.maxAttempts });
   const leaseView = (j) => ({ leaseId: j.lease.leaseId, jobId: j.jobId, attempt: j.lease.attempt, workerId: j.lease.workerId, expiresAt: j.lease.expiresAt, envelope: envOf(j), partialArtifacts: structuredClone(j.partialArtifacts) });
@@ -624,6 +629,7 @@ export async function runPullLeaseWorker({
     for (;;) {
       if (signal?.aborted) break;
       let lease;
+      const claimStart = performance.now();
       try { lease = await client.claim({ pools, lanes, caps, localityGroup, leaseMs, signal }); }
       catch (err) {
         if (signal?.aborted) break;
@@ -673,14 +679,25 @@ export async function runPullLeaseWorker({
           }
         }, Math.min(wallBudgetMs, 0x7fffffff));
       }
+      const claimRtt = Math.max(0, performance.now() - claimStart);
       const startedAt = Date.now();
-      const hbTimer = setInterval(async () => {
+      let hbTimer = null;
+      const scheduleHb = (delay) => {
+        if (leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
+        if (hbTimer) { clearTimeout(hbTimer); hbTimer = null; }
+        hbTimer = setTimeout(runHeartbeat, Math.max(0, delay));
+        hbTimer.unref?.();
+      };
+      async function runHeartbeat() {
+        hbTimer = null;
         if (hbInFlight || leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
         if (performance.now() >= confirmedDeadline) { leaseLost = true; leaseAbort.abort(); return; }
         hbInFlight = true;
         const hbStart = performance.now();
+        let succeeded = false;
         try {
           await client.heartbeat(lease.leaseId, { progress: { shardId, elapsedMs: Date.now() - startedAt, state: 'rendering' }, extendMs: leaseMs, signal: leaseAbort.signal });
+          succeeded = true;
           if (leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
           armDeadline(Math.max(1, leaseMs - (performance.now() - hbStart)));
           onEvent?.({ type: 'heartbeat', workerId, shardId, leaseId: lease.leaseId });
@@ -691,9 +708,16 @@ export async function runPullLeaseWorker({
           } else if (performance.now() >= confirmedDeadline) {
             leaseLost = true; leaseAbort.abort();
           }
-        } finally { hbInFlight = false; }
-      }, heartbeatMs);
-      hbTimer.unref?.();
+        } finally {
+          hbInFlight = false;
+          if (!leaseFinished && !leaseLost && !budgetExceeded && !leaseAbort.signal.aborted) {
+            // 自重排 setTimeout 链：慢心跳跨越周期后立即续租不丢 tick；瞬态失败时保留退避间隔避免忙等热循环
+            const elapsed = performance.now() - hbStart;
+            scheduleHb(succeeded ? Math.max(0, heartbeatMs - elapsed) : Math.max(10, heartbeatMs - elapsed));
+          }
+        }
+      }
+      scheduleHb(Math.max(0, heartbeatMs - claimRtt));
       onEvent?.({ type: 'claimed', workerId, shardId, attempt: lease.attempt, leaseId: lease.leaseId });
       try {
         if (leaseAbort.signal.aborted) throw new PullLeaseError(budgetExceeded ? 'timeout.budget' : 'busy.lease-expired', budgetExceeded ? `切片 ${shardId} 超过墙钟预算 ${wallBudgetMs}ms，已中止。` : '渲染期间租约已失效。', { status: budgetExceeded ? 504 : 409 });
@@ -725,7 +749,7 @@ export async function runPullLeaseWorker({
         if (String(err?.code || '').startsWith('env.') || quarantined || failureLimitReached) break;
       } finally {
         leaseFinished = true;
-        clearInterval(hbTimer);
+        if (hbTimer) { clearTimeout(hbTimer); hbTimer = null; }
         if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = null; }
         signal?.removeEventListener('abort', onOuterAbort);
