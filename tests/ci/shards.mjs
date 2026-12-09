@@ -162,10 +162,11 @@ export function splitBeiming(files) {
 }
 
 // 只改测试文件时只跑它所在的域与分片，前提是没有别的域（或 beiming 另一片）的测试把它当数据读。下面两类改到一律全量：
-// 源码目录里的自检（*selftest.test.mjs：beiming/kernel、beiming/api 的测试会读它们），以及 tests/ci/run-tests.test.mjs 按路径点名的几个测试文件。
+// 源码目录里的自检（*selftest.test.mjs：beiming/kernel、beiming/api 的测试会读它们），以及 tests/ci/run-tests.test.mjs / shards.mjs 按路径点名的几个测试文件。
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
+export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[^/]*\.py)$/i;
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'core/api/r3-regression.test.mjs', 'core/api/verbs.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
+export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
 
 // 金标准像素路径（单源读取 tools/baseline/lib/git.mjs 的 PIXEL_PATHS + tools/baseline/sets.json 全部页面与冻结页面路径）
 const SETS_FILE = fileURLToPath(new URL('../../tools/baseline/sets.json', import.meta.url));
@@ -187,40 +188,79 @@ export function isGoldenPixelPath(p) {
   });
 }
 
-// 可分流区域：改到这里受控扩展名的文件（默认 .mjs/.js/.cjs/.py，.claude/skills/ 限 .md）只跑受影响的测试域。domains 是保守上界；
-// halves 是 beiming 域受影响的片（缺省两片）；golden 缺省 true（Fail-Closed），仅零直达/传递触及 GOLDEN_PIXEL_PATHS 的区域允许标 false。
-// ci-plan.test.mjs 按仓库真实的静态引用图逐个区域核对 0 漏检，并守卫所有通向 pixelPaths 的路径绝不跳 golden。
+// 冒烟出片路径（tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming 实际执行与读取的全部入口及传统目录）：
+// 仅零直达/传递触及 SMOKE_PATHS（且由 beiming/kernel/guard.mjs 守卫旧目录禁止逆向导入新目录）的区域才允许在 ROUTABLE 中标 smoke: false；
+// 命中任一 SMOKE_PATHS 或传递闭包的改动一律保留 render (smoke)（Fail-Closed）。
+export const SMOKE_PATHS = Object.freeze([...new Set([
+  ...GOLDEN_PIXEL_PATHS,
+  'tests/ci/smoke-render.mjs',
+  'tools/new-film.mjs',
+  'tools/film',
+  'tools/fonts',
+  'tools/qa',
+  'tools/lib',
+  'tools/run-tests.mjs',
+  'tools/env',
+  'engine',
+  'routes',
+  'audio',
+  'films/beiming-10s',
+  'lab',
+  'index.html',
+  'fonts',
+  'assets',
+])].sort());
+export function isSmokePath(p) {
+  if (typeof p !== 'string' || !p) return false;
+  const lower = p.toLowerCase();
+  return SMOKE_PATHS.some(sp => {
+    const k = sp.replace(/\/+$/, '').toLowerCase();
+    return lower === k || lower.startsWith(`${k}/`);
+  });
+}
+
+// 可分流区域：改到这里受控扩展名的文件（默认 .mjs/.js/.cjs/.py，.claude/skills/ 限 .md）按最长前缀匹配只跑受影响的测试域。domains 是保守上界；
+// halves 是 beiming 域受影响的片（缺省两片）；golden / smoke 均缺省 true（Fail-Closed），仅零直达/传递触及 GOLDEN_PIXEL_PATHS / SMOKE_PATHS 的区域允许标 false；
+// fileTia 仅在受 beiming/kernel/guard.mjs 严格禁止动态 import() 与旧目录逆向导入的 core/* 五层 DAG 目录开启：存在真实静态反向依赖测试时收窄到文件级受影响域，
+// 删除/新增/无静态引用文件或未传图时一律 Fail-Closed 回落到所属区域的 domains / halves 保守上界。
+// ci-plan.test.mjs 按仓库真实的静态引用图逐个区域核对 0 漏检，并守卫所有通向 pixelPaths / smokePaths 的路径绝不跳 golden / smoke。
 // 不在表里的代码路径一律全量：根配置、工作流、共享脚本、tests/ 下的非测试文件、未知目录，以及 engine/ 整个目录——有跨引用或不确定就 Fail-Closed。
 // engine/ 不进表有两个原因：页面在浏览器里加载这些模块，引用图看不到；engine/audio/ 还被出片链以 python -m engine.audio.voice / engine.audio.qa 调用，
 // tests/native、tests/offscreen、tests/style、beiming/jobs 的测试都会跑到它（ci-plan.test.mjs 按引用图算出来 12 个域）。
 const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
-  'core/api/': { domains: ['beiming', 'ci', 'core'], golden: false },
-  'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
-  'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'invariants'], golden: false },
-  'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
-  'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
-  'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style'], golden: false },
-  'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false },
-  'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false },
-  'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false },
-  'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], golden: false },
+  'core/api/index/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
+  'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
+  'core/api/': { domains: ['beiming', 'ci', 'core'], halves: ['b'], golden: false, smoke: false, fileTia: true },
+  'core/backends/webgpu/tsl/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
+  'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/comp/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'invariants'], halves: ['b'], golden: false, smoke: false, fileTia: true },
+  'core/kernel/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/media/': { domains: ['beiming', 'ci', 'core'], halves: ['b'], golden: false, smoke: false, fileTia: true },
+  'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'chaos', 'ci', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
+  'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true, smoke: true },
+  'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style'], golden: false, smoke: false },
+  'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
+  'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false, smoke: false },
+  'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false, smoke: false },
+  'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], halves: ['b'], golden: false, smoke: false },
   // （render：tests/render/forma-glb.test.mjs 引用 asset.forma 卡）
-  'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false },
+  'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false, smoke: false },
   // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对）
-  'beiming/sources/': { domains: [...BEIMING_CORE_DOMAINS, 'engine'].sort(), golden: false },
-  'beiming/verify/': { domains: BEIMING_CORE_DOMAINS, golden: false },
-  'beiming/observe/': { domains: BEIMING_CORE_DOMAINS, golden: false },
-  'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false },
-  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'native'].sort(), halves: ['b'], golden: true },
-  'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native'].sort(), halves: ['b'], golden: false },
-  'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b'], golden: false },
-  '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false },
-  'tools/repo-check/rules/agent/': { domains: ['agent-layer', 'c-style', 'env', 'golden', 'governance', 'native', 'production', 'style'], golden: false },
+  'beiming/sources/': { domains: [...BEIMING_CORE_DOMAINS, 'engine'].sort(), golden: false, smoke: false },
+  'beiming/verify/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
+  'beiming/observe/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
+  'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false, smoke: false },
+  'tools/policy/': { domains: ['engine', 'tools'], golden: false, smoke: false },
+  'tools/release/': { domains: ['ci', 'tools'], golden: false, smoke: false },
+  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'native'].sort(), halves: ['b'], golden: true, smoke: true },
+  'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native'].sort(), halves: ['b'], golden: false, smoke: true },
+  'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b'], golden: false, smoke: true },
+  '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false, smoke: true },
+  'tools/repo-check/rules/agent/': { domains: ['agent-layer', 'c-style', 'env', 'golden', 'governance', 'native', 'production', 'style'], golden: false, smoke: false },
 };
 
 // 测试域（domains）与 beiming 分片（halves：null = 两片都跑）→ 某个矩阵要跑的路：认领了这些域的每一片；有域没有任何一片认领、也不在兜底片的
@@ -242,19 +282,22 @@ const SMOKE_PARTS = new Set(['smoke', 'golden']);
 
 // 改动 → 三个矩阵的完整计划。full = 全量（push main、workflow_call、不可分流的改动、仓库变量 CI_FULL_ONLY）；
 // testOnly = 只改了测试文件：冒烟出片与金标准与它无关，同时跳过 smoke 与 golden；
-// needGolden = false（仅直接 PR 命中可分流区域且零路径影响 GOLDEN_PIXEL_PATHS 时）：跳过 golden、保留 smoke；
+// needGolden = false（仅直接 PR 命中可分流区域且零路径影响 GOLDEN_PIXEL_PATHS 时）：跳过 golden；
+// needSmoke = false（仅直接 PR 命中可分流区域且零路径影响 SMOKE_PATHS 时）：跳过 smoke；
 // renderRunner = 'false' | 'true' | 'hybrid'（其余一律 fail-closed 落回 'false'），给 render 矩阵每片写入 runs_on；
 // skipRender = true（仅直接 PR 全部改动落在纯 Node 非渲染后端逻辑域且 run_render=false 时）：允许 render 筛选为空时不把 unit/windows 退回全量（render 矩阵仍保底非空）。
-export function planCi({ full = false, domains = [], halves = null, testOnly = false, needGolden = true, renderRunner = 'false', skipRender = false } = {}) {
+export function planCi({ full = false, domains = [], halves = null, testOnly = false, needGolden = true, needSmoke = true, renderRunner = 'false', skipRender = false } = {}) {
   const mode = renderRunner === 'true' || renderRunner === 'hybrid' ? renderRunner : 'false';
   const pick = legs => (full ? legs : legsFor(legs, domains, halves));
   const unit = pick(UNIT_LEGS), windows = pick(WINDOWS_LEGS);
-  const pickedRender = pick(RENDER_LEGS).filter(l => full || (testOnly ? !SMOKE_PARTS.has(l.part) : (needGolden || l.part !== 'golden')));
+  const pickedRender = pick(RENDER_LEGS).filter(l => full || (testOnly
+    ? !SMOKE_PARTS.has(l.part)
+    : ((needGolden || l.part !== 'golden') && (needSmoke || l.part !== 'smoke'))));
   const render = !full && skipRender && !pickedRender.length ? RENDER_LEGS : pickedRender;
   if (!(unit.length && render.length && windows.length)) return planCi({ full: true, renderRunner: mode });
   const renderWithRunner = render.map(l => ({ ...l, runs_on: renderRunsOn(l.part, mode) }));
   return {
-    full, test_only: testOnly, need_golden: full ? true : (!testOnly && needGolden),
+    full, test_only: testOnly, need_golden: full ? true : (!testOnly && needGolden), need_smoke: full ? true : (!testOnly && needSmoke),
     unit: matrixOf(unit), render: matrixOf(renderWithRunner), windows: matrixOf(windows),
     unit_gate: gateOf('unit-shard', unit), render_gate: gateOf('render', renderWithRunner), windows_gate: gateOf('windows-paths', windows),
   };
