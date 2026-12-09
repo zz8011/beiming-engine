@@ -201,8 +201,11 @@ test('ci.yml：check 对 PR / push 变更文件执行 lint-changed 强阻断，�
 test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 与汇总门 rust-gate、Node 22 分片 unit-matrix 与汇总门 unit、轻量纯单测 unit-node24 与 smoke-render、env-smoke、windows-paths 非矩阵汇总门，以及实跑 Blender 测试的独立检查 blender），各有时限；权限只读；windows-paths 用 PowerShell 且去掉 Git Bash；环境自检三平台', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
   assert.deepEqual(Object.keys(jobs), ['filter', 'rust', 'rust-gate', 'unit-matrix', 'unit', 'unit-node24', 'check', 'render', 'smoke-render', 'env-smoke-matrix', 'env-smoke', 'windows-paths-matrix', 'windows-paths', 'blender']);
-  const ciJobs = parseYaml(text, { strict: true, uniqueKeys: true }).jobs;
-  // blender：取锁定的 Blender 实跑 beiming/sources/blender 测试；独立检查，不进五个汇总门，不跟 filter 分流；release.yml 复用时不跑
+  const parsedCi = parseYaml(text, { strict: true, uniqueKeys: true });
+  const ciJobs = parsedCi.jobs;
+  // pull_request 必须补齐 ready_for_review，保证 Draft 转为 Ready for review 时立即触发完整门禁
+  assert.deepEqual(parsedCi.on.pull_request?.types, ['opened', 'synchronize', 'reopened', 'ready_for_review'], 'pull_request.types 必须包含 opened / synchronize / reopened / ready_for_review');
+  // blender：取锁定的 Blender 实跑 beiming/sources/blender 测试；独立检查，不进五个汇总门，不跟 filter 分流；release.yml 复用与 Draft PR（非 CI_FULL_ONLY）时不跑
   assert.match(jobs.blender, /node tools\/env\/fetch-blender\.mjs --dir /);
   assert.match(jobs.blender, /key: blender-linux-x64-\$\{\{ steps\.blender-lock\.outputs\.package_sha256 \}\}/);
   assert.match(jobs.blender, /echo "BEIMING_BLENDER=\$bin" >> "\$GITHUB_ENV"/);
@@ -211,12 +214,13 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs.blender, /node --test [^\n]*\\\n[^\n]*--test-reporter=tap[^\n]*\\\n\s*'beiming\/sources\/blender\/\*\.test\.mjs'/);
   assert.match(jobs.blender, /\n {10}node tests\/ci\/blender-skips\.mjs "\$RUNNER_TEMP\/blender\.tap"\n/, '跳过判定交给可测试的 tests/ci/blender-skips.mjs');
   assert.doesNotMatch(jobs.blender, /grep/, '文件读不了时 grep 放进 if 会放行，要用 Node 读回判');
-  assert.equal(ciJobs.blender.if, "toJSON(inputs.from_call) == 'null'", 'blender 只在直接触发时跑：release.yml 经 workflow_call 复用（from_call 非空，false 也算）时跳过');
+  assert.equal(ciJobs.blender.if, "toJSON(inputs.from_call) == 'null' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || vars.CI_FULL_ONLY == 'true')", 'blender 只在直接触发的非 Draft（或 CI_FULL_ONLY=true）CI 里跑');
   assert.equal(ciJobs.blender.needs, undefined, 'blender 不依赖 filter、不按路径跳过');
   for (const gate of ['unit', 'smoke-render', 'env-smoke', 'windows-paths', 'rust-gate']) assert.doesNotMatch(jobs[gate], /needs: [^\n]*\bblender\b/, `blender 不并进汇总门 ${gate}`);
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
   assert.match(jobs.filter, /fetch-depth: 0\b/);
   assert.match(jobs.filter, /CI_FULL_ONLY: \$\{\{ vars\.CI_FULL_ONLY \}\}/);
+  assert.match(jobs.filter, /PR_DRAFT: \$\{\{ github\.event\.pull_request\.draft \}\}/);
   assert.match(jobs.filter, /RENDER_RUNNER_MODE: \$\{\{ steps\.runner\.outputs\.use_isolated_render \}\}/);
   assert.match(jobs.filter, /\[ -n "\$FROM_CALL" \]/, 'classify 与 runner 一致：任何非空 FROM_CALL 都按 workflow_call 复用全量执行');
   assert.match(jobs.filter, /\[ "\$CI_FULL_ONLY" = "true" \]; then\n {12}node tests\/ci\/ci-filter\.mjs --full --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"\n/);
@@ -225,28 +229,29 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs.filter, /run_windows: \$\{\{ steps\.classify\.outputs\.run_windows \}\}/);
   assert.match(jobs.filter, /run_env_smoke: \$\{\{ steps\.classify\.outputs\.run_env_smoke \}\}/);
   assert.match(jobs.filter, /run_rust: \$\{\{ steps\.classify\.outputs\.run_rust \}\}/);
+  assert.match(jobs.filter, /is_draft: \$\{\{ steps\.classify\.outputs\.is_draft \}\}/);
   assert.match(jobs.filter, /- id: classify\b|id: classify\b/);
   assert.match(jobs.filter, /FROM_CALL: \$\{\{ inputs\.from_call \}\}/);
   assert.match(jobs.filter, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
   assert.match(jobs.filter, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
   assert.match(jobs.filter, /set -euo pipefail/);
   assert.match(jobs.filter, /plan: \$\{\{ steps\.classify\.outputs\.plan \}\}/);
-  assert.match(jobs.filter, /git diff -z --name-only --no-renames "\$BASE_SHA\.\.\.\$HEAD_SHA" \| node tests\/ci\/ci-filter\.mjs --null --tree-ref HEAD --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"/);
+  assert.match(jobs.filter, /git diff -z --name-only --no-renames "\$BASE_SHA\.\.\.\$HEAD_SHA" \| node tests\/ci\/ci-filter\.mjs --null --tree-ref HEAD --tia "\$\{draft_flag\[@\]\}" --render-runner "\$RENDER_RUNNER_MODE" >> "\$GITHUB_OUTPUT"/);
   assert.match(text, /\n {6}from_call:\n(?: {8}.*\n)*? {8}type: boolean\n(?: {8}.*\n)*? {8}default: true\n/, 'ci.yml 的 workflow_call 要有布尔哨兵 from_call，默认 true');
   assert.match(jobs['unit-node24'], /needs: filter\b/, 'unit-node24 要依赖 filter');
-  assert.match(jobs['unit-node24'], /if: needs\.filter\.outputs\.docs_or_site_only != 'true'/, 'unit-node24 仅对纯文档/作品站 PR 跳过，纯后端逻辑 PR 仍须保留运行');
+  assert.match(jobs['unit-node24'], /if: needs\.filter\.outputs\.docs_or_site_only != 'true'/, 'unit-node24 仅对纯文档/作品站 PR 跳过，纯后端逻辑与 Draft PR 仍须保留运行');
   assert.match(jobs.render, /needs: filter\b/, 'render 要依赖 filter');
-  assert.match(jobs.render, /if: needs\.filter\.outputs\.run_render == 'true'/, 'render 要按 filter.outputs.run_render 门控');
+  assert.match(jobs.render, /if: needs\.filter\.outputs\.run_render == 'true' && needs\.filter\.outputs\.is_draft != 'true'/, 'render 要按 filter.outputs.run_render 与非 Draft 门控');
   assert.match(jobs['env-smoke-matrix'], /needs: filter\b/, 'env-smoke-matrix 要依赖 filter');
-  assert.match(jobs['env-smoke-matrix'], /if: needs\.filter\.outputs\.run_env_smoke == 'true'/, 'env-smoke-matrix 要按 filter.outputs.run_env_smoke 门控');
+  assert.match(jobs['env-smoke-matrix'], /if: needs\.filter\.outputs\.run_env_smoke == 'true' && needs\.filter\.outputs\.is_draft != 'true'/, 'env-smoke-matrix 要按 filter.outputs.run_env_smoke 与非 Draft 门控');
   assert.match(jobs.rust, /needs: filter\b/, 'rust 要依赖 filter');
-  assert.match(jobs.rust, /if: needs\.filter\.outputs\.run_rust == 'true'/, 'rust 要按 filter.outputs.run_rust 门控');
+  assert.match(jobs.rust, /if: needs\.filter\.outputs\.run_rust == 'true' && needs\.filter\.outputs\.is_draft != 'true'/, 'rust 要按 filter.outputs.run_rust 与非 Draft 门控');
   assert.match(jobs['rust-gate'], /needs: \[filter, rust\]/);
   assert.match(jobs['rust-gate'], /if: always\(\)/);
   assert.match(jobs['rust-gate'], /RUN_RUST: \$\{\{ needs\.filter\.outputs\.run_rust \}\}/);
   assert.match(jobs['rust-gate'], /if \[ "\$RUN_RUST" = false \] && \[ "\$RUST_RESULT" = skipped \]/);
   assert.match(jobs['windows-paths-matrix'], /needs: filter\b/, 'windows-paths-matrix 要依赖 filter');
-  assert.match(jobs['windows-paths-matrix'], /if: needs\.filter\.outputs\.run_windows == 'true'/, 'windows-paths-matrix 要按 filter.outputs.run_windows 门控');
+  assert.match(jobs['windows-paths-matrix'], /if: needs\.filter\.outputs\.run_windows == 'true' && needs\.filter\.outputs\.is_draft != 'true'/, 'windows-paths-matrix 要按 filter.outputs.run_windows 与非 Draft 门控');
   // unit-node24 只跑不依赖浏览器/FFmpeg 的纯单测域，不得安装浏览器、FFmpeg、apt 依赖或字体
   assert.match(jobs['unit-node24'], /node-version: '24'/);
   assert.match(jobs['unit-node24'], /python-version: '3\.12'/);
@@ -316,14 +321,19 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
       ...process.env,
       GITHUB_ACTIONS: '',
       JOBS_JSON_FILE: '',
+      IS_DRAFT: 'false',
       NEEDS_RESULTS: extraResultVar ? '["success","success","success"]' : '["success","success"]',
       GATE_PREFIX: prefix,
       EXPECTED_LEGS: expectedLegs.join('\n'),
       ...okExtra,
     };
+    assert.match(jobs[jobName], /IS_DRAFT: \$\{\{ needs\.filter\.outputs\.is_draft \}\}/, `${jobName} 必须透传 filter.outputs.is_draft 防止 Draft 伪绿`);
     const cases = [
       [{ FILTER_RESULT: 'success', [runFlagVar]: 'true', [resultVar]: 'success', ...okExtra }, 0],
       [{ FILTER_RESULT: 'success', [runFlagVar]: 'false', [resultVar]: 'skipped', ...skipExtra, NEEDS_RESULTS: extraResultVar ? '["success","skipped","skipped"]' : '["success","skipped"]' }, 0],
+      // Draft PR：路径本身合法跳过（run=false）仍放行；因 Draft 延后重型矩阵（IS_DRAFT=true && run=true && skipped）必须显式退出 1 绝不伪造绿灯
+      [{ FILTER_RESULT: 'success', IS_DRAFT: 'true', [runFlagVar]: 'false', [resultVar]: 'skipped', ...skipExtra, NEEDS_RESULTS: extraResultVar ? '["success","skipped","skipped"]' : '["success","skipped"]' }, 0],
+      [{ FILTER_RESULT: 'success', IS_DRAFT: 'true', [runFlagVar]: 'true', [resultVar]: 'skipped', ...(extraResultVar ? okExtra : {}), NEEDS_RESULTS: extraResultVar ? '["success","success","skipped"]' : '["success","skipped"]' }, 1],
       [{ FILTER_RESULT: 'success', [runFlagVar]: 'true', [resultVar]: 'skipped', ...skipExtra, NEEDS_RESULTS: extraResultVar ? '["success","skipped","skipped"]' : '["success","skipped"]' }, 1],
       [{ FILTER_RESULT: 'success', [runFlagVar]: '', [resultVar]: 'skipped', ...skipExtra, NEEDS_RESULTS: extraResultVar ? '["success","skipped","skipped"]' : '["success","skipped"]' }, 1],
       [{ FILTER_RESULT: 'success', [runFlagVar]: 'true', [resultVar]: 'failure', ...okExtra, NEEDS_RESULTS: extraResultVar ? '["success","success","failure"]' : '["success","failure"]' }, 1],
@@ -334,6 +344,8 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
       ...(extraResultVar ? [
         // 纯 Node 非渲染后端 PR：docs_or_site_only=false 且 run_render=false，unit-node24 通过且 render 跳过时放行；unit-node24 跳过/失败/取消必拒
         [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'success', NEEDS_RESULTS: '["success","success","skipped"]' }, 0],
+        [{ FILTER_RESULT: 'success', IS_DRAFT: 'true', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'success', NEEDS_RESULTS: '["success","success","skipped"]' }, 0],
+        [{ FILTER_RESULT: 'success', IS_DRAFT: 'true', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'true', [resultVar]: 'skipped', [extraResultVar]: 'failure', NEEDS_RESULTS: '["success","failure","skipped"]' }, 1],
         [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'skipped', NEEDS_RESULTS: '["success","skipped","skipped"]' }, 1],
         [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: '', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'skipped', NEEDS_RESULTS: '["success","skipped","skipped"]' }, 1],
         [{ FILTER_RESULT: 'success', DOCS_OR_SITE_ONLY: 'false', [runFlagVar]: 'false', [resultVar]: 'skipped', [extraResultVar]: 'failure', NEEDS_RESULTS: '["success","failure","skipped"]' }, 1],
@@ -351,6 +363,9 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
         assert.equal(r.status, want, `${jobName} ${JSON.stringify(env)}：${r.stdout} ${r.stderr}`);
         if (want === 0 && env[runFlagVar] === 'false') {
           assert.match(r.stdout, /跳过/, `${jobName} 按路径过滤跳过放行时应清晰打印跳过原因`);
+        }
+        if (want === 1 && env.IS_DRAFT === 'true' && env[runFlagVar] === 'true' && env[resultVar] === 'skipped' && (!extraResultVar || env[extraResultVar] === 'success')) {
+          assert.match(r.stdout + r.stderr, /::error::Draft PR 快检模式已延后/, `${jobName} 被 Draft 延后时必须打印 ::error:: 拒绿说明`);
         }
       }
       // 矩阵各路真实 API 结论校验：
@@ -723,10 +738,10 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
 
   // filter：classify 步骤与时限不动，只追加 plan 与三个路由输出、排在最前的 runner 步骤；检出步骤不带条件（classify 要跑仓库脚本）
   assert.match(jobs.filter, /timeout-minutes: 5\b/);
-  for (const k of ['docs_or_site_only', 'plan', 'run_env_smoke', 'run_render', 'run_rust', 'run_windows']) {
+  for (const k of ['docs_or_site_only', 'is_draft', 'plan', 'run_env_smoke', 'run_render', 'run_rust', 'run_windows']) {
     assert.equal(parsed.jobs.filter.outputs[k], `\${{ steps.classify.outputs.${k} }}`, `${k} 仍由 classify 给出`);
   }
-  assert.deepEqual(Object.keys(parsed.jobs.filter.outputs).sort(), ['docs_or_site_only', 'plan', 'run_env_smoke', 'run_render', 'run_rust', 'run_windows', 'use_isolated_render', 'use_isolated_unit', 'windows_runs_on']);
+  assert.deepEqual(Object.keys(parsed.jobs.filter.outputs).sort(), ['docs_or_site_only', 'is_draft', 'plan', 'run_env_smoke', 'run_render', 'run_rust', 'run_windows', 'use_isolated_render', 'use_isolated_unit', 'windows_runs_on']);
   assert.match(jobs.filter, /use_isolated_render: \$\{\{ steps\.runner\.outputs\.use_isolated_render \}\}/);
   assert.match(jobs.filter, /use_isolated_unit: \$\{\{ steps\.runner\.outputs\.use_isolated_unit \}\}/);
   assert.match(jobs.filter, /windows_runs_on: \$\{\{ steps\.runner\.outputs\.windows_runs_on \}\}/);
@@ -844,7 +859,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
   assert.match(jobs.render, /fail-fast: false/);
   assert.match(jobs.render, /BEIMING_ANGLE: swiftshader/);
   assert.match(jobs.render, /BEIMING_GPU: software-ok/);
-  assert.match(jobs.render, /\n {4}if: needs\.filter\.outputs\.run_render == 'true'\n/);
+  assert.match(jobs.render, /\n {4}if: needs\.filter\.outputs\.run_render == 'true' && needs\.filter\.outputs\.is_draft != 'true'\n/);
   assert.match(jobs['smoke-render'], /needs: \[filter, unit-node24, render\]/);
   for (const k of ['filter', 'unit-matrix', 'unit', 'unit-node24', 'check', 'smoke-render', 'env-smoke', 'windows-paths', 'blender']) {
     assert.equal(parsed.jobs[k]['runs-on'], 'ubuntu-24.04', `${k} 仍固定在 GitHub 托管 ubuntu-24.04`);
@@ -2407,7 +2422,7 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.ok(rust, 'ci.yml 缺少 rust job');
   assert.match(rust, /^ {4}name: rust \(core-render\)$/m);
   assert.match(rust, /needs: filter\b/, 'rust 要依赖 filter');
-  assert.match(rust, /if: needs\.filter\.outputs\.run_rust == 'true'/, 'rust 要按 filter.outputs.run_rust 门控，零触及内核/工具链/工作流的 PR 不白跑冷编译');
+  assert.match(rust, /if: needs\.filter\.outputs\.run_rust == 'true' && needs\.filter\.outputs\.is_draft != 'true'/, 'rust 要按 filter.outputs.run_rust 与非 Draft 门控，零触及内核/工具链/工作流或 Draft PR 不白跑冷编译');
   assert.match(rust, /timeout-minutes:\s*\d+/, 'rust 没有 timeout-minutes');
   assert.doesNotMatch(rust.replace(/^\s*#.*$/gm, ''), /continue-on-error/, 'rust 不许用 continue-on-error 吞红');
   assert.equal(parsed.jobs.rust.env?.RUSTFLAGS, '-D warnings', 'RUSTFLAGS 必须是 -D warnings：编译告警当错误');

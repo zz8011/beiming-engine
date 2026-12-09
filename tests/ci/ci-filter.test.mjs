@@ -520,8 +520,8 @@ test('rust 门控（run_rust）：仅零触及内核/工具链/工作流/过滤�
   assert.match(full.stdout, /^run_rust=true$/m);
 });
 
-test('新架构稳定目录路由正反例：五个登记目录分流且 run_rust=false，未知目录与非受控文件 Fail-Closed 全量', () => {
-  for (const area of ['core/backends/', 'core/comp/', 'core/foundation/', 'core/kernel/', 'packages/audio/']) {
+test('新架构稳定目录路由正反例：登记目录分流且 run_rust=false，未知目录与非受控文件 Fail-Closed 全量', () => {
+  for (const area of ['core/backends/', 'core/comp/', 'core/foundation/', 'core/kernel/', 'core/media/', 'packages/audio/']) {
     const r = classifyCiPaths([`${area}x.mjs`], { gitNull: true });
     assert.ok(r.route && !r.plan.full, `${area} 应命中 ROUTABLE`);
     assert.equal(r.route.needGolden, false, `${area} 不应触及像素基线`);
@@ -566,9 +566,9 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
   assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 
-test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 10 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
-  // 1) core/api/ 承载 FFmpeg 媒体链路（mux-codec / r3-regression 等），已从纯 Node 非渲染后端白名单移出：必须跑含 FFmpeg 的 render (tests-rest)，不得跳过
-  for (const p of ['core/api/mux-codec.mjs', 'core/api/r3-regression.test.mjs']) {
+test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 11 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
+  // 1) core/api/ 承载 FFmpeg 媒体链路（mux-codec 等），已从纯 Node 非渲染后端白名单移出：必须跑含 FFmpeg 的 render (tests-rest)，不得跳过
+  for (const p of ['core/api/mux-codec.mjs', 'core/api/sample-r3.test.mjs']) {
     const r = classifyCiPaths([p], { gitNull: true });
     assert.equal(r.docs_or_site_only, false, p);
     assert.equal(r.pure_backend_only, false, `${p} 不是纯 Node 非渲染后端路径`);
@@ -576,20 +576,23 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
     assert.equal(r.run_windows, true, p);
     assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${p} 必须跑含 FFmpeg 的 render (tests-rest)`);
   }
-  // 只改 core/api/ 源码：精准分流到受影响的分片，不跑 golden
-  const rApiCode = classifyCiPaths(['core/api/mux-codec.mjs'], { gitNull: true });
+  // 只改 core/api/ 源码：精准分流到受影响的分片，不跑 golden / smoke，且 halves=['b'] 不占用 tests-beiming-a
+  const rApiCode = classifyCiPaths(['core/api/mux-codec.mjs'], { gitNull: true, renderRunner: 'hybrid' });
   assert.equal(rApiCode.route.testOnly, false);
-  assert.ok(!rApiCode.plan.render.some(l => l.part === 'golden'), 'core/api/ 源码不触及 pixelPaths，不应跑 render (golden)');
-  // 只改 core/api/r3-regression.test.mjs：本文件按路径点名引用它（ci-plan 按字面量判定跨域读），已登记进 TESTS_READ_BY_OTHERS：改它一律全量
-  const rApiTest = classifyCiPaths(['core/api/r3-regression.test.mjs'], { gitNull: true });
-  assert.equal(rApiTest.route, null);
-  assert.equal(rApiTest.plan.full, true);
+  assert.ok(!rApiCode.plan.render.some(l => l.part === 'golden' || l.part === 'smoke'), 'core/api/ 源码不触及 pixelPaths/smokePaths，不应跑 render (golden/smoke)');
+  assert.ok(!rApiCode.plan.render.some(l => Array.isArray(l.runs_on)), 'core/api/ 源码 hybrid 模式下应 0 占用自托管槽位');
+  // 只改 core/api/ 普通测试文件（未被其他域引用）：按 testOnly 仅跑 core 域受影响分片
+  const rApiTest = classifyCiPaths(['core/api/sample-r3.test.mjs'], { gitNull: true });
+  assert.equal(rApiTest.route.testOnly, true);
+  assert.equal(rApiTest.plan.full, false);
+  assert.deepEqual(rApiTest.plan.render.map(l => l.part), ['tests-rest']);
 
-  // core/api/verbs.test.mjs 被本文件按路径点名引用（ci-plan 按字面量判定跨域读），已登记进 TESTS_READ_BY_OTHERS：改它一律全量
-  const rApiShared = classifyCiPaths(['core/api/verbs.test.mjs'], { gitNull: true });
-  assert.equal(rApiShared.route, null);
-  assert.equal(rApiShared.pure_backend_only, false);
-  assert.equal(rApiShared.run_render, true);
+  // 被其他域读取的测试文件（已登记进 TESTS_READ_BY_OTHERS）：改它一律 fail-closed 全量
+  const rSharedTest = classifyCiPaths(['beiming/api/api.test.mjs'], { gitNull: true });
+  assert.equal(rSharedTest.route, null);
+  assert.equal(rSharedTest.plan.full, true);
+  assert.equal(rSharedTest.pure_backend_only, false);
+  assert.equal(rSharedTest.run_render, true);
 
   // 2) core/jobs/ 被 core/api/ 与 render (tests-render-env) 域测试直接导入，已从纯 Node 非渲染后端白名单移出：必须跑受影响的 render 分片
   for (const paths of [
@@ -703,10 +706,50 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   }
 });
 
-// 前五行是 GITHUB_OUTPUT 键值，第六行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
+// 前六行是 GITHUB_OUTPUT 键值，第七行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
 const kvLines = r => r.stdout.replace(/^plan=.*\n/m, '');
 
-test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行 GITHUB_OUTPUT 键值与一行 plan=', t => {
+test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错时为 true，--full / 空变更 / treeError 一律 Fail-Closed 为 false', () => {
+  const dCode = classifyCiPaths(['engine/render/video.mjs'], { gitNull: true, draft: true });
+  assert.equal(dCode.is_draft, true);
+  assert.equal(dCode.run_render, true, 'Draft 保留真实路径需求 run_render=true，供汇总门显式拒绿而非伪造跳过');
+  assert.equal(dCode.run_windows, true);
+  assert.equal(dCode.run_env_smoke, true);
+
+  const dDocs = classifyCiPaths(['README.md'], { gitNull: true, draft: true });
+  assert.equal(dDocs.is_draft, true);
+  assert.equal(dDocs.docs_or_site_only, true);
+  assert.equal(dDocs.run_render, false);
+  assert.equal(dDocs.run_windows, false);
+
+  for (const r of [
+    classifyCiPaths([], { gitNull: true, draft: true }),
+    classifyCiPaths(['engine/render/video.mjs'], { gitNull: true, draft: true, treeError: true }),
+    classifyCiPaths(['engine/render/video.mjs'], { gitNull: true, draft: false }),
+  ]) {
+    assert.equal(r.is_draft, false);
+  }
+
+  // CLI：--full --draft（等价 CI_FULL_ONLY=true / push main / workflow_call）必须输出 is_draft=false
+  const fullDraft = spawnSync(process.execPath, [CLI, '--full', '--draft', '--render-runner', 'hybrid'], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(fullDraft.status, 0, fullDraft.stderr);
+  assert.match(fullDraft.stdout, /^is_draft=false$/m);
+  assert.match(fullDraft.stdout, /^run_render=true$/m);
+
+  // CLI：真实仓库下 --tia 精准收窄 core/backends/webgpu/host.mjs 至 0 自托管槽位
+  const tiaRun = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--tia', '--render-runner', 'hybrid'], {
+    cwd: REPO,
+    input: Buffer.from('core/backends/webgpu/host.mjs\0'),
+    encoding: 'utf8',
+  });
+  assert.equal(tiaRun.status, 0, tiaRun.stderr);
+  assert.match(tiaRun.stdout, /^is_draft=false$/m);
+  const tiaPlan = JSON.parse(/^plan=(.+)$/m.exec(tiaRun.stdout)[1]);
+  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-rest']);
+  assert.equal(tiaPlan.render[0].runs_on, 'ubuntu-24.04', '独立 v4 core 模块经 --tia 收窄后应 0 占用自托管槽位');
+});
+
+test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行 GITHUB_OUTPUT 键值与一行 plan=', t => {
   const { root, cleanup } = makeRepo({
     'README.md': '初版\n',
     'docs/中文说明.md': '初版\n',
@@ -727,12 +770,12 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   const diffBuf = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head}`]);
   const r1 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf, encoding: 'utf8' });
   assert.equal(r1.status, 0, r1.stderr);
-  assert.equal(kvLines(r1), 'docs_or_site_only=true\nrun_render=false\nrun_windows=false\nrun_env_smoke=false\nrun_rust=false\n');
+  assert.equal(kvLines(r1), 'docs_or_site_only=true\nrun_render=false\nrun_windows=false\nrun_env_smoke=false\nrun_rust=false\nis_draft=false\n');
 
-  // --tree-ref 指向不存在引用时 fail-closed（不得跳过）
-  const rBadRef = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'refs/heads/does-not-exist'], { cwd: root, input: diffBuf, encoding: 'utf8' });
+  // --tree-ref 指向不存在引用时 fail-closed（不得跳过，is_draft=false）
+  const rBadRef = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'refs/heads/does-not-exist', '--draft'], { cwd: root, input: diffBuf, encoding: 'utf8' });
   assert.equal(rBadRef.status, 0, rBadRef.stderr);
-  assert.equal(kvLines(rBadRef), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\n');
+  assert.equal(kvLines(rBadRef), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\nis_draft=false\n');
 
   // 真实 git 树中同时存在 docs/CLI.md 与 docs/cli.md/readme.md（经索引构树，兼容大小写不敏感宿主文件系统）→ --tree-ref 必须拦截
   const blobCli = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: '# CLI\n', encoding: 'utf8' }).trim();
@@ -754,7 +797,7 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   const diffCol = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${baseColCommit}...${headColCommit}`]);
   const rCol = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', headColCommit], { cwd: root, input: diffCol, encoding: 'utf8' });
   assert.equal(rCol.status, 0, rCol.stderr);
-  assert.equal(kvLines(rCol), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\n');
+  assert.equal(kvLines(rCol), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=true\nis_draft=false\n');
   assert.match(rCol.stderr, /大小写/);
 
   // 混入许可/导演文档/案例说明 → 触发渲染与全量检查，但仍安全跳过 Windows CI
@@ -769,7 +812,7 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   const diffBuf2 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head2}`]);
   const r2 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf2, encoding: 'utf8' });
   assert.equal(r2.status, 0, r2.stderr);
-  assert.equal(kvLines(r2), 'docs_or_site_only=false\nrun_render=true\nrun_windows=false\nrun_env_smoke=true\nrun_rust=false\n');
+  assert.equal(kvLines(r2), 'docs_or_site_only=false\nrun_render=true\nrun_windows=false\nrun_env_smoke=true\nrun_rust=false\nis_draft=false\n');
 
   // 再混入一个代码文件 → 必须切回 run_render=true 且 run_windows=true；非 Rust 代码不触及内核，run_rust 仍为 false
   fs.mkdirSync(path.join(root, 'tools'), { recursive: true });
@@ -780,7 +823,12 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   const diffBuf3 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head3}`]);
   const r3 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD'], { cwd: root, input: diffBuf3, encoding: 'utf8' });
   assert.equal(r3.status, 0, r3.stderr);
-  assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\n');
+  assert.equal(kvLines(r3), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\nis_draft=false\n');
+
+  // 同一代码提交传 --draft → 输出 is_draft=true 且保留 run_render=true / run_windows=true / run_env_smoke=true
+  const r3Draft = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--draft'], { cwd: root, input: diffBuf3, encoding: 'utf8' });
+  assert.equal(r3Draft.status, 0, r3Draft.stderr);
+  assert.equal(kvLines(r3Draft), 'docs_or_site_only=false\nrun_render=true\nrun_windows=true\nrun_env_smoke=true\nrun_rust=false\nis_draft=true\n');
 
   // 纯后端 tests/chaos + AGENTS.md + changelog.d 片段通过 CLI --null 管道输出 run_render=false, run_windows=true
   git('checkout', '-q', '-b', 'pure-backend-pr', base);
@@ -795,5 +843,5 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出五行
   const diffBuf4 = execFileSync('git', ['-C', root, 'diff', '-z', '--name-only', '--no-renames', `${base}...${head4}`]);
   const r4 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--render-runner', 'hybrid'], { cwd: root, input: diffBuf4, encoding: 'utf8' });
   assert.equal(r4.status, 0, r4.stderr);
-  assert.equal(kvLines(r4), 'docs_or_site_only=false\nrun_render=false\nrun_windows=true\nrun_env_smoke=false\nrun_rust=false\n');
+  assert.equal(kvLines(r4), 'docs_or_site_only=false\nrun_render=false\nrun_windows=true\nrun_env_smoke=false\nrun_rust=false\nis_draft=false\n');
 });
