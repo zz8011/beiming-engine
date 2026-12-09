@@ -265,6 +265,64 @@ test('deterministic lock and contract patterns run linearly without VM timeout o
   assert.equal(calls.mock.callCount(), 0);
 });
 
+test('film contract linear patterns take the linear fast path and never enter the bounded VM', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', () => {
+    throw new Error('audited linear pattern should not enter bounded VM');
+  });
+  // 前六条逐字取自 film 契约的 color / freeKey / ext 键 / 卡基址 / 锚点 / 时刻，曾经漏在白名单外而每次进 vm
+  const cases = [
+    ['^#[0-9A-F]{6}$', ['#1A2B3C'], ['#1a2b3c', '#FFF', '1A2B3C', '#GGGGGG']],
+    ['^[^/#\\s]+$', ['hero.title', 'a-b_c'], ['a/b', 'a#b', 'a b', 'a\nb', '']],
+    ['^[a-z][a-z0-9-]*\\.[A-Za-z0-9_.-]+$', ['vendor.plugin_1.v2', 'a.B', 'a..b'], ['a', '.a.b', 'A.b', 'a/b', 'a b', '']],
+    ['^(floor|template:[a-z][a-z0-9-]*)@[1-9][0-9]*$', ['floor@1', 'template:title@12'], ['floor@0', 'template:@1', 'x@1', 'floor@1 ', 'Floor@1']],
+    ['^(screen|[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*#[A-Za-z0-9_]+)$', ['screen', 'hero.arm_01#Hand_L', 'hero#a'], ['hero#', '#a', 'hero.arm#a#b', 'hero.arm#', 'hero..arm#a']],
+    ['^(cut\\((0|[1-9][0-9]*)\\)|event\\([a-z][a-z0-9-]*\\))( [+-] [1-9][0-9]*)?$', ['cut(0)', 'cut(12) + 3', 'event(onset) - 2'], ['cut(00)', 'cut(1) + 0', 'event(A)', 'cut(1) ', 'cut(01)']],
+    ['^sha256:[0-9a-f]{64}$', [`sha256:${'a'.repeat(64)}`], [`sha256:${'a'.repeat(63)}`, `sha256:${'g'.repeat(64)}`]],
+    ['^[a-z][a-z0-9-]*$', ['f-001', 'a'], ['A', '', 'a_b']],
+    ['^[a-z0-9][a-z0-9-]*$', ['title', '0a-1'], ['', '.a', 'a_b']],
+    ['^[a-z][a-z0-9]*$', ['tracks0', 'a'], ['a-b', 'A', '']],
+    ['^[a-z][a-z0-9_-]*$', ['f_001-a', 'a'], ['-a', 'A', 'a.b']],
+  ];
+  let samples = 0;
+  for (const [pattern, valid, invalid] of cases) {
+    const validate = compile({ type: 'string', pattern });
+    for (const value of valid) {
+      samples++;
+      assert.equal(validate(value), true, `${pattern} should accept ${JSON.stringify(value)}`);
+    }
+    for (const value of invalid) {
+      samples++;
+      assert.equal(validate(value), false, `${pattern} should reject ${JSON.stringify(value)}`);
+    }
+  }
+  assert.equal(calls.mock.callCount(), 0);
+  t.diagnostic(`film contract: ${cases.length} linear patterns, ${samples} samples, ${calls.mock.callCount()} bounded VM entries`);
+});
+
+test('lookahead and ambiguous nested-quantifier patterns stay behind the 100ms bounded VM', t => {
+  const calls = t.mock.method(Script.prototype, 'runInContext', (_context, options) => {
+    assert.equal(options.timeout, 100);
+    throw Object.assign(new Error('timed out'), { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' });
+  });
+  const guarded = [
+    '^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\\\:]+$',
+    '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\\\]+$',
+    '^(a+)+$', '^(a+)*$', '^(a*)*$', '^(a|a)+$', '^(a+)+b$',
+  ];
+  for (const pattern of guarded) {
+    calls.mock.resetCalls();
+    const validate = compile({ type: 'string', pattern });
+    assert.equal(validate('screen'), false, pattern);
+    assert.equal(validate.errors[0].keyword, 'limit', pattern);
+    const negated = compile({ not: { type: 'string', pattern } });
+    assert.equal(negated('screen'), false, pattern);
+    assert.equal(negated.errors[0].keyword, 'limit', pattern);
+    assert.ok(calls.mock.callCount() > 0, `pattern bypassed VM sandbox: ${pattern}`);
+  }
+  assert.equal(calls.mock.callCount(), 2);
+  t.diagnostic(`${guarded.length} guarded patterns x (direct, not) = ${guarded.length * 2} bounded VM entries, every one with timeout 100`);
+});
+
 test('unaudited backtracking patterns always execute inside bounded VM sandbox', t => {
   const calls = t.mock.method(Script.prototype, 'runInContext', (_context, options) => {
     assert.equal(options.timeout, 100);
@@ -298,6 +356,7 @@ test('ReDoS bypass patterns hit 100ms VM timeout and fail closed directly and un
     ['^(\\t+){9}x$', '\t'.repeat(45) + '!', false],
     ['^x(\\.a+)+b*a+b*a+b*a+c$', 'x.a' + 'a'.repeat(400) + '!', false],
     ['^(a|a){30}b$', 'a'.repeat(30) + '!', true],
+    ['^(a+)+$', 'a'.repeat(64) + '!', true],
   ];
   for (const [pattern, input, checkNegated] of cases) {
     const validate = compile({ type: 'string', pattern });
