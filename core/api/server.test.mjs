@@ -607,8 +607,8 @@ test('P1-9: 数字下标 patch 在变基重叠判定前规整为实体 ID，防�
   const stale = await reqJson(baseUrl, 'PUT', '/v1/films/f_idx/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/0/module', value: 'evil.mjs' }] });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.error.code, 'CONFLICT_REV');
-  // 不相交的数字下标 shots/1（s02）仍可无损变基 -> rev 3
-  const ok = await reqJson(baseUrl, 'PUT', '/v1/films/f_idx/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/1/module', value: 's02_v2.mjs' }] });
+  // 不相交的实体 ID 写 s02 仍可无损变基 -> rev 3（陈旧数字下标 shots/1 自 Codex P1 #4864567551 起同样一律 409）
+  const ok = await reqJson(baseUrl, 'PUT', '/v1/films/f_idx/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/s02/module', value: 's02_v2.mjs' }] });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.rev, 3);
   assert.equal(ok.body.rebased, true);
@@ -1134,4 +1134,71 @@ test('R3-P1-4: 重启水合回填 approvals/spend-*.json 与 events.ndjson — �
   assert.equal(replay.status, 200, replay.text);
   assert.deepEqual([...replay.text.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1])), [1, 2, 3, 4]);
   assert.match(replay.text, /event: approval\.resolved/);
+});
+
+// ── S 审 R3 Codex 两条阻塞 P1 回归（先红后绿）─────────────────────────────────
+
+test('Codex P1 #4864567551: 陈旧位置下标 Fail-Closed — rev 2 删 shots/s01 后 baseRev=1 改 shots/0/module 必须 409 CONFLICT_REV 且 s02.module 原样，非陈旧数值路径照常', async (t) => {
+  const { baseUrl, close } = await startServer({ ...QUIET });
+  t.after(close);
+  const hijack = { op: 'set', path: 'shots/0/module', value: 'hijacked.mjs' };
+  const opened = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_pos', spec: mkTwoShotSpec() });
+  // rev 2：删除 shots/s01（镜头区间须自 0 连续，故同步把 s02 提前）——shots/0 自此从 s01 漂移到 s02
+  const removed = await reqJson(baseUrl, 'PUT', '/v1/films/f_pos/film', { baseRev: 1, ops: [{ op: 'remove', path: 'shots/s01' }, { op: 'set', path: 'shots/s02/in', value: 0 }] });
+  const stale = await reqJson(baseUrl, 'PUT', '/v1/films/f_pos/film', { baseRev: 1, ops: [hijack] });
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_pos');
+  // 对照：同一数值路径以当前 rev 提交照常生效（只拒陈旧变基）
+  const fresh = await reqJson(baseUrl, 'PUT', '/v1/films/f_pos/film', { baseRev: 2, ops: [{ ...hijack, value: 's02_v2.mjs' }] });
+  // move 源 from 与 rename 新键同样纳入数值段判定
+  const unit = [{ op: 'move', from: 'tracks/0/gain', path: 'shots/s01/gain' }, { op: 'rename', path: 'shots/s01/tags/a', to: '3' }].map((op) => rebaseDisjointOps({ baseRev: 1, latestRev: 2, ops: [op], history: [{ rev: 2, ops: [{ op: 'set', path: 'seed', value: 1 }] }] }));
+
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(removed.body.doc.shots.map((s) => s.id), ['s02']);
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.error?.code, 'CONFLICT_REV');
+  assert.equal(read.body.rev, 2);
+  assert.equal(read.body.doc.shots[0].module, 's02.mjs');
+  assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+  assert.equal(fresh.body.doc.shots[0].module, 's02_v2.mjs');
+  for (const r of unit) assert.deepEqual([r.ok, r.status, r.code], [false, 409, 'CONFLICT_REV']);
+});
+
+test('Codex P1 #4862946993: 审批闸门先校验已认证 principal（actor 与 role）— agent / role:agent / bot.1 / 带空白 actor 一律 403 且零签发零落盘，合法人类仍 200', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-apr-');
+  const sign = { quote: '导演批准云绘制', reviewer: 'director' };
+  const human = { id: 'h', actor: 'human' };
+  const forms = [
+    ['a1', { id: 'a1', actor: 'agent' }, sign, {}],
+    ['a2', { id: 'a2', actor: 'principal', role: 'agent' }, sign, {}],
+    ['a3', { id: 'a3', actor: 'bot.1' }, sign, {}],
+    ['a4', human, { ...sign, actor: ' agent ' }, {}],
+    // 头值首尾 ASCII 空白会被 HTTP 层裁掉；非 ASCII 空白（NBSP）原样到达服务端
+    ['a5', human, sign, { 'x-beiming-actor': '\u00a0agent\u00a0' }],
+  ];
+  const results = [];
+  for (const [id, principal, body, headers] of forms) {
+    let hooked = 0;
+    const s = await startServer({ dataDir, authHook: async () => ({ ok: true, principal }), approvalHook: () => { hooked += 1; }, ...QUIET });
+    t.after(s.close);
+    await reqJson(s.baseUrl, 'POST', '/v1/films', { id });
+    const r = await reqJson(s.baseUrl, 'POST', `/v1/films/${id}/approvals/x1`, body, headers);
+    const film = s.server.controlPlane.films.get(id);
+    const onDisk = await fs.readdir(path.join(dataDir, 'films', id, 'approvals')).catch(() => []);
+    results.push({ id, r, state: [film.approvals.size, film.events.filter((e) => e.type === 'approval.resolved').length, onDisk.length, hooked] });
+  }
+  // 未裁剪的 actorHeader 直达 recordApproval（进程内复现）；同一人类 principal 经 HTTP 签署为合法对照
+  const hs = await startServer({ dataDir, authHook: async () => ({ ok: true, principal: human }), ...QUIET });
+  t.after(hs.close);
+  for (const id of ['a6', 'h1']) await reqJson(hs.baseUrl, 'POST', '/v1/films', { id });
+  const padded = await hs.server.controlPlane.recordApproval('a6', 'x1', sign, { actorHeader: ' agent ', principal: human }).then(() => 'resolved', (e) => e.code);
+  const ok = await reqJson(hs.baseUrl, 'POST', '/v1/films/h1/approvals/x1', sign);
+
+  for (const { id, r, state } of results) {
+    assert.deepEqual([r.status, r.body.error?.code], [403, 'AUTH_SPEND_APPROVAL_REQUIRED'], `${id}: ${JSON.stringify(r.body)}`);
+    assert.deepEqual(state, [0, 0, 0, 0], `${id} 不得签发/落盘审批`);
+  }
+  assert.equal(padded, 'AUTH_SPEND_APPROVAL_REQUIRED');
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.approval.signedBy, 'human');
 });

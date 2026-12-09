@@ -19,6 +19,8 @@ export const pathsOverlap = (a, b) => {
   const x = normPath(a), y = normPath(b);
   return !x || !y || x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 };
+// 数值路径段 = 数组位置下标（patch 引擎恒按下标解析）：其指称随集合成员增删而漂移，如删 shots/s01 后 shots/0 从 s01 变成 s02。
+const POSITIONAL_SEG_RE = /(^|\/)\d+(\/|$)/;
 // 数组下标 -> 实体 ID 映射（patch 同时接受 /shots/0/module 与 /shots/s01/module，重叠判定前先规整）。
 export const shotIndexMap = (doc) => {
   const m = new Map();
@@ -64,7 +66,8 @@ function principalError(code, httpStatus, legacyCode, expected) {
   return attachEnvelope(err);
 }
 
-export const AUTOMATED_ACTOR_RE = /(^|[-_:])(agent|bot|automation|machine|worker|ci|service)([-_:]|$)/;
+// 自动化身份 token 两侧为行首/行尾、- _ : . / 或空白即命中；尾随数字（worker1）同样视为自动化，大小写与首尾空白先归一。
+export const AUTOMATED_ACTOR_RE = /(^|[-_:./\s])(agent|bot|automation|machine|worker|ci|service)\d*([-_:./\s]|$)/;
 export const isAutomatedActor = (actor) => AUTOMATED_ACTOR_RE.test(String(actor ?? '').trim().toLowerCase());
 
 export function revConflict(baseRev, latestRev, changed, shotDeleted = false) {
@@ -79,6 +82,9 @@ export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = n
   if (latestRev <= baseRev) return { ok: true, rebased: false, baseRev, targetRev: baseRev, ops: incoming };
   const idx = shotIndexMap(doc);
   const inc = incoming.flatMap((o) => opPaths(o, idx));
+  // stale positional index：服务端不留 baseRev 历史快照，无从证明数值段在 (baseRev, latestRev] 期间未漂移到别的实体，
+  // 拿当前文档规整只会把改写静默转嫁给后来占据该下标的实体（如 s02）——path / move from / rename to 含数值段一律 409 Fail-Closed。
+  const staleIndex = incoming.filter((o) => [o?.path, o?.from, o?.to].some((p) => POSITIONAL_SEG_RE.test(normPath(p)))).map((o) => normPath(o.path));
   const shotScope = shotId ? `shots/${normPath(shotId)}` : null;
   const changed = new Set();
   const seen = new Set(history.filter((e) => typeof e?.rev === 'number' && e.rev > baseRev && e.rev <= latestRev).map((e) => e.rev));
@@ -95,8 +101,8 @@ export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = n
       }
     }
   }
-  if (baseRev < historyBaseRev || seen.size < latestRev - baseRev || shotDeleted || changed.size > 0) {
-    return { ok: false, status: 409, code: 'CONFLICT_REV', legacyCode: 'busy.rev-conflict', baseRev, latestRev, shotDeleted, changed: [...changed].sort() };
+  if (baseRev < historyBaseRev || seen.size < latestRev - baseRev || shotDeleted || changed.size > 0 || staleIndex.length > 0) {
+    return { ok: false, status: 409, code: 'CONFLICT_REV', legacyCode: 'busy.rev-conflict', baseRev, latestRev, shotDeleted, changed: [...changed, ...staleIndex].sort() };
   }
   return { ok: true, rebased: true, baseRev, targetRev: latestRev, ops: incoming };
 }

@@ -378,14 +378,14 @@ export function createV4ControlPlane(opts = {}) {
 
   // POST /v1/films/:id/approvals/:aid — Human-Only D08 / #518 审批闸门
   async function recordApproval(filmId, aid, body = {}, { actorHeader = '', principal = null } = {}) {
+    // 审批闸门最先校验已认证 principal（actor 与 role 任一命中自动化身份即拒），其次才是调用方自报的头/体字段；命中一律 403，绝不落盘或签发 signedBy:'human'。
+    const refusal = () => makeApprovalRefusal('禁止自动化代理自签审批，请由人类导演签署', `/films/${filmId}/approvals/${aid}`);
+    if (isAutomatedActor(principal?.actor) || isAutomatedActor(principal?.role)) throw refusal();
     const film = await requireFilm(filmId);
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(aid)) throw invalid('合法审批 ID', '/aid', aid);
-    if (isAutomatedActor(principal?.actor)) throw makeApprovalRefusal('禁止自动化代理自签审批，请由人类导演签署', `/films/${filmId}/approvals/${aid}`);
     const signedByRaw = typeof body.signedBy === 'string' ? body.signedBy.trim() : '';
     const reviewerRaw = typeof body.reviewer === 'string' ? body.reviewer.trim() : '';
-    if ([actorHeader, signedByRaw, reviewerRaw, String(body.actor ?? '')].some((v) => v.toLowerCase() === 'agent')) {
-      throw makeApprovalRefusal('禁止自动化代理自签审批，请由人类导演签署', `/films/${filmId}/approvals/${aid}`);
-    }
+    if ([actorHeader, String(body.actor ?? ''), signedByRaw, reviewerRaw].some(isAutomatedActor)) throw refusal();
     const decision = body.decision === undefined ? 'approve' : body.decision;
     if (decision !== 'approve' && decision !== 'reject') throw invalid('decision 只能为 approve 或 reject', `/films/${filmId}/approvals/${aid}/decision`, decision);
     const kind = typeof body.kind === 'string' && body.kind.trim() ? body.kind.trim() : 'spend';
