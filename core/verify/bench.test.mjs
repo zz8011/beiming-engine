@@ -75,9 +75,10 @@ test('Adversarial self-check: Proxy instrumentation genuinely catches O(N) full 
   assert.ok(iHarness.counters.sectionsTouchedDuringSearch >= 200, 'Proxy must detect L2 section reads during search');
 });
 
-test('Guard Clause #3 regression: throwing inside try must not leak the 1ms event-loop lag sampler (subprocess exits fast & non-zero)', () => {
-  // 先红后绿回归：修前 try 内抛错会跳过 sampler.stop()，1ms setInterval 永久挂死 node --test；
-  // 修后 stop() 移入 finally，异常路径也会清掉定时器，子进程应迅速以非零码退出而非挂起。
+test('Guard Clause #3 regression: subprocess must drain the event loop naturally even when the bench throws (Codex P2 #4863385773)', () => {
+  // 反作弊补强：旧探测用顶层 `await fn()`，抛错时 unhandledRejection 会先杀进程——即使 1ms interval 已泄漏也瞬间退出，
+  // 造成假绿。新探测把预期 rejection 捕获、设 process.exitCode = 0，且绝不 process.exit() / 放任 unhandledRejection，
+  // 事件循环只能因 sampler.stop() 清掉定时器而自然退出：修前必挂起(timeout 红)，修后快速自然退出(绿)。
   const kernelUrl = new URL('../kernel/__bench__/patch-and-eval.bench.mjs', import.meta.url).href;
   const indexUrl = new URL('../api/index/__bench__/index-search.bench.mjs', import.meta.url).href;
   const cases = [
@@ -86,9 +87,17 @@ test('Guard Clause #3 regression: throwing inside try must not leak the 1ms even
   ];
 
   for (const { name, moduleUrl, fn, args } of cases) {
-    const script = `import { ${fn} } from ${JSON.stringify(moduleUrl)};\nawait ${fn}(${JSON.stringify(args)});\n`;
+    const script = `import { ${fn} } from ${JSON.stringify(moduleUrl)};
+let unhandled = false;
+process.on('unhandledRejection', (reason) => { unhandled = true; console.error('UNHANDLED_REJECTION', reason); });
+let caught = false;
+try { await ${fn}(${JSON.stringify(args)}); } catch { caught = true; }
+process.exitCode = (caught && !unhandled) ? 0 : 9;
+console.log(\`PROBE caught=\${caught} unhandled=\${unhandled}\`);
+`;
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000, encoding: 'utf8' });
-    assert.equal(res.error?.code, undefined, `${name}: subprocess must not hang on a leaked 1ms setInterval (${res.error?.message ?? 'spawn error'})`);
-    assert.ok(res.status !== 0 && res.signal === null, `${name}: subprocess must exit non-zero on its own, got status=${res.status} signal=${res.signal}`);
+    assert.equal(res.error, undefined, `${name}: subprocess must not hang on a leaked 1ms setInterval (${res.error?.code ?? 'ok'})`);
+    assert.equal(res.status, 0, `${name}: subprocess must exit naturally with code 0, got status=${res.status} signal=${res.signal}`);
+    assert.match(res.stdout, /PROBE caught=true unhandled=false/, `${name}: probe must catch the expected rejection without an unhandledRejection`);
   }
 });
