@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { CoreError } from '../kernel/errors.mjs';
+import {
+  BUILTIN_CAPS_DESCRIPTORS,
+  CANONICAL_BACKEND_IDS,
+  CAPS_FORMAT,
+  createCapsDescriptor,
+  getBuiltinCapsDescriptor,
+  validateCapsDescriptor,
+} from './caps.mjs';
+import { PLUGIN_KINDS, PLUGIN_MANIFEST_FORMAT, validatePluginManifest } from './plugin-manifest.mjs';
+import { createIpcJsonlBackend, createIpcJsonlClient, decodeIpcFramePacket } from './ipc-jsonl.mjs';
+import { createPathtraceBackend } from './pathtrace.mjs';
+import { createBlenderBackend } from './blender.mjs';
+
+const VALID_DIGEST = `sha256:${'a'.repeat(64)}`;
+
+const MOCK_IPC_WORKER_SOURCE = `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const mode = process.argv[2] || 'ok';
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+  if (mode === 'hang' && req.op === 'render') { process.stderr.write('READY_HANG\\n'); return; }
+  if (mode === 'bad-json' && req.op === 'render') { process.stdout.write('{not-json\\n'); return; }
+  if (mode === 'bad-frame' && req.op === 'render') {
+    send({ id: req.id, ok: true, result: { frame: 0, width: 2, height: 2, format: 'rgba8', pixels: [1, 2] } });
+    return;
+  }
+  if (req.op === 'caps') {
+    send({
+      id: req.id,
+      ok: true,
+      result: {
+        format: 'caps/1.0',
+        backendId: 'ext.mock-ipc',
+        renderMode: 'external',
+        deviceClass: 'gpu',
+        transport: 'ipc-jsonl',
+        formats: ['rgba8'],
+        aov: ['objectId', 'depth'],
+        sceneQuery: ['bbox3d'],
+        executorDigest: '${VALID_DIGEST}',
+      },
+    });
+    return;
+  }
+  if (req.op === 'open') { send({ id: req.id, ok: true, result: { opened: true } }); return; }
+  if (req.op === 'render') {
+    const w = 2, h = 2;
+    const pixels = Buffer.from(new Uint8Array(w * h * 4).fill(120 + (req.params.frame || 0))).toString('base64');
+    const objId = Buffer.from(new Uint32Array(w * h).fill(3).buffer).toString('base64');
+    const depth = Buffer.from(new Float32Array(w * h).fill(1.5).buffer).toString('base64');
+    send({
+      id: req.id,
+      ok: true,
+      result: {
+        frame: req.params.frame,
+        width: w,
+        height: h,
+        colorSpace: 'srgb',
+        format: 'rgba8',
+        pixelsBase64: pixels,
+        aux: { objectId: objId, depth },
+      },
+    });
+    return;
+  }
+  if (req.op === 'query') { send({ id: req.id, ok: true, result: { bbox3d: [0, 0, 0, 1, 1, 1] } }); return; }
+  if (req.op === 'probe') { send({ id: req.id, ok: true, result: { ok: true, frame: req.params.frame ?? 0 } }); return; }
+  if (req.op === 'close') { send({ id: req.id, ok: true, result: { closed: true } }); rl.close(); process.exit(0); }
+});
+`;
+
+test('caps/1.0 covers all 8 canonical backend classes (7 built-in + ext.<id>) and fails closed on bad schemas', () => {
+  assert.equal(CANONICAL_BACKEND_IDS.length, 7);
+  for (const id of CANONICAL_BACKEND_IDS) {
+    const desc = BUILTIN_CAPS_DESCRIPTORS[id];
+    assert.equal(desc.format, CAPS_FORMAT);
+    assert.equal(desc.backendId, id);
+    assert.ok(Object.isFrozen(desc));
+    assert.equal(validateCapsDescriptor(desc).backendId, id);
+  }
+  const extDesc = getBuiltinCapsDescriptor('ext.custom-toon');
+  assert.equal(extDesc.backendId, 'ext.custom-toon');
+  assert.equal(extDesc.renderMode, 'external');
+  assert.equal(extDesc.transport, 'ipc-jsonl');
+
+  const built = createCapsDescriptor({ backendId: 'ext.custom-toon', executorDigest: VALID_DIGEST });
+  assert.equal(built.executorDigest, VALID_DIGEST);
+
+  assert.throws(() => validateCapsDescriptor({ format: 'caps/0.9', backendId: 'beiming-webgpu', renderMode: 'stylized-raster', deviceClass: 'gpu', transport: 'in-process' }), CoreError);
+  assert.throws(() => validateCapsDescriptor({ format: CAPS_FORMAT, backendId: 'bad-id', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl' }), CoreError);
+  assert.throws(() => validateCapsDescriptor({ format: CAPS_FORMAT, backendId: 'ext.x', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl', executorDigest: 'md5:123' }), CoreError);
+});
+
+test('plugin-manifest/1.0 validates all 4 plugin kinds and enforces copyleft/commercial/traversal firewalls', () => {
+  assert.deepEqual(PLUGIN_KINDS, ['render-backend', 'card-pack', 'audio-provider', 'qa-probe']);
+  const common = { format: PLUGIN_MANIFEST_FORMAT, version: '1.2.3', license: 'MIT', entry: 'index.mjs', executorDigest: VALID_DIGEST };
+
+  assert.equal(validatePluginManifest({ ...common, id: 'ext.rb', kind: 'render-backend', backendId: 'ext.rb', isolation: 'subprocess' }).kind, 'render-backend');
+  assert.equal(validatePluginManifest({ ...common, id: 'ext.pack', kind: 'card-pack', cards: ['card.a@1'] }).kind, 'card-pack');
+  assert.equal(validatePluginManifest({ ...common, id: 'ext.aud', kind: 'audio-provider', commercialLicense: true, tiers: ['tier2'] }).kind, 'audio-provider');
+  assert.equal(validatePluginManifest({ ...common, id: 'ext.qa', kind: 'qa-probe', metrics: ['iou', 'psnr'] }).kind, 'qa-probe');
+
+  // 禁止 GPL in-process 装载（允许 subprocess 隔离）
+  assert.throws(() => validatePluginManifest({ ...common, id: 'ext.gpl', kind: 'render-backend', backendId: 'ext.gpl', license: 'GPL-3.0-only', isolation: 'in-process' }), CoreError);
+  assert.equal(validatePluginManifest({ ...common, id: 'ext.gpl', kind: 'render-backend', backendId: 'ext.gpl', license: 'GPL-3.0-only', isolation: 'subprocess' }).isolation, 'subprocess');
+
+  // 禁止 #286 非商用音频权重与路径穿越
+  assert.throws(() => validatePluginManifest({ ...common, id: 'ext.aud-nc', kind: 'audio-provider', commercialLicense: false, tiers: ['tier3'] }), CoreError);
+  assert.throws(() => validatePluginManifest({ ...common, id: 'ext.trav', kind: 'qa-probe', entry: '../escape.mjs', metrics: ['iou'] }), CoreError);
+});
+
+test('ipc-jsonl runs live subprocess handshake/open/render/query/probe/close and fails closed on timeout, bad JSON, or bad FramePacket', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-ipc-test-'));
+  const workerPath = path.join(dir, 'worker.mjs');
+  await fs.writeFile(workerPath, MOCK_IPC_WORKER_SOURCE, 'utf8');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  // 1. 正常全链路：caps/1.0 握手 -> open -> renderFrame (含 AOV) -> query -> probe -> close
+  const backend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'ok'], timeoutMs: 3000 });
+  const session = await backend.open({ id: 's1', output: { size: [2, 2], fps: '24/1' } });
+  assert.equal(session.caps.backendId, 'ext.mock-ipc');
+  assert.equal(session.executorDigest, VALID_DIGEST);
+
+  const frame0 = await session.renderFrame(0, { aov: ['objectId', 'depth'] });
+  assert.equal(frame0.width, 2);
+  assert.equal(frame0.pixels[0], 120);
+  assert.equal(frame0.aux.get('objectId')[0], 3);
+  assert.equal(frame0.aux.get('depth')[0], 1.5);
+
+  const qRes = await session.query({ type: 'bbox3d' });
+  assert.deepEqual(qRes.bbox3d, [0, 0, 0, 1, 1, 1]);
+  const pRes = await session.probe({ frame: 2 });
+  assert.equal(pRes.ok, true);
+  await session.close();
+
+  // 2. 超时必须 Fail-Closed 抛 TIMEOUT_RENDER 并清理子进程
+  const hangBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 120 });
+  const hangSession = await hangBackend.open({ id: 's1' });
+  await assert.rejects(() => hangSession.renderFrame(0), (err) => err instanceof CoreError && err.code === 'TIMEOUT_RENDER');
+  await hangSession.close();
+
+  // 3. 损坏 JSON 必须 Fail-Closed
+  const badJsonBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'bad-json'], timeoutMs: 2000 });
+  const badJsonSession = await badJsonBackend.open({ id: 's1' });
+  await assert.rejects(() => badJsonSession.renderFrame(0), (err) => err instanceof CoreError && err.code === 'INVALID_JSON');
+  await badJsonSession.close();
+
+  // 4. 非法 FramePacket 长度必须被 assertFramePacket 拦截
+  const badFrameBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'bad-frame'], timeoutMs: 2000 });
+  const badFrameSession = await badFrameBackend.open({ id: 's1' });
+  await assert.rejects(() => badFrameSession.renderFrame(0), /pixels 长度/);
+  await badFrameSession.close();
+
+  assert.throws(() => decodeIpcFramePacket({ frame: 0, width: 2, height: 2, format: 'bogus', pixels: [] }), CoreError);
+});
+
+test('pathtrace and blender adapters Fail-Closed with ENV_BACKEND_UNAVAILABLE (exitCode=3, HTTP 503) when binary is absent', async () => {
+  for (const id of ['beiming-pt', 'beiming-vork', 'beiming-core-pt']) {
+    const backend = createPathtraceBackend({ id, env: {} });
+    assert.equal(backend.id, id);
+    await assert.rejects(
+      () => backend.open({ id: 's1' }),
+      (err) => err instanceof CoreError && err.code === 'ENV_BACKEND_UNAVAILABLE' && err.exitCode === 3 && err.httpStatus === 503,
+    );
+  }
+  const blender = createBlenderBackend({ env: {} });
+  assert.equal(blender.id, 'ext.blender');
+  await assert.rejects(
+    () => blender.open({ id: 's1' }),
+    (err) => err instanceof CoreError && err.code === 'ENV_BACKEND_UNAVAILABLE' && err.exitCode === 3 && err.httpStatus === 503,
+  );
+});
+
+test('child.stdin 异步 EPIPE 不崩宿主：秒退子进程 + 大 payload 写入以 CoreError 拒绝', async () => {
+  const client = createIpcJsonlClient({
+    backendId: 'ext.epipe',
+    command: process.execPath,
+    args: ['-e', 'process.exit(0)'],
+    timeoutMs: 2000,
+  });
+  // 子进程秒退，紧随其后写入大 payload，触发异步 EPIPE / ERR_STREAM_DESTROYED；宿主进程不得抛未捕获错误。
+  await assert.rejects(
+    () => client.request('render', { blob: 'x'.repeat(8 * 1024 * 1024) }),
+    (err) => err instanceof CoreError,
+  );
+  await client.close();
+});
+
+function createTrackedHangSpawn() {
+  let spawnedChild = null;
+  let resolveReady;
+  let resolveExit;
+  const readyHang = new Promise((resolve) => { resolveReady = resolve; });
+  const childExited = new Promise((resolve) => { resolveExit = resolve; });
+  const spawnFn = (command, args, options) => {
+    const child = spawn(command, args, options);
+    spawnedChild = child;
+    let buf = '';
+    child.stderr?.on('data', (chunk) => {
+      buf += String(chunk);
+      if (buf.includes('READY_HANG')) resolveReady();
+    });
+    child.once('exit', (code, signal) => resolveExit({ code, signal }));
+    return child;
+  };
+  return { spawnFn, readyHang, childExited, getChild: () => spawnedChild };
+}
+
+test('单次 AbortSignal 取消挂起 render：握手后立即以指定原因拒绝并退出子进程', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-abort-'));
+  const workerPath = path.join(dir, 'worker.mjs');
+  await fs.writeFile(workerPath, MOCK_IPC_WORKER_SOURCE, 'utf8');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const tracker = createTrackedHangSpawn();
+  const backend = createIpcJsonlBackend({
+    id: 'ext.mock-ipc',
+    command: process.execPath,
+    args: [workerPath, 'hang'],
+    timeoutMs: 30_000,
+    spawnFn: tracker.spawnFn,
+  });
+  const session = await backend.open({ id: 's1' });
+  const controller = new AbortController();
+  const pending = session.renderFrame(0, {}, controller.signal);
+  await tracker.readyHang;
+  controller.abort(new Error('cancel-now'));
+  await assert.rejects(pending, (err) => err instanceof Error && err.message === 'cancel-now');
+  await session.close();
+  await tracker.childExited;
+  const child = tracker.getChild();
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+});
+
+test('open(shot, signal) 绑定 session 级 AbortSignal：挂起 renderFrame(0) 无单次 sig 也立即取消并退出子进程', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-session-abort-'));
+  const workerPath = path.join(dir, 'worker.mjs');
+  await fs.writeFile(workerPath, MOCK_IPC_WORKER_SOURCE, 'utf8');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const tracker = createTrackedHangSpawn();
+  const backend = createIpcJsonlBackend({
+    id: 'ext.mock-ipc',
+    command: process.execPath,
+    args: [workerPath, 'hang'],
+    timeoutMs: 30_000,
+    spawnFn: tracker.spawnFn,
+  });
+  const controller = new AbortController();
+  const session = await backend.open({ id: 's1' }, controller.signal);
+  const pending = session.renderFrame(0);
+  await tracker.readyHang;
+  controller.abort(new Error('session-cancel'));
+  await assert.rejects(pending, (err) => err instanceof Error && err.message === 'session-cancel');
+  await assert.rejects(() => session.renderFrame(1), (err) => err instanceof Error && err.message === 'session-cancel');
+  await assert.rejects(() => session.query({}), (err) => err instanceof Error && err.message === 'session-cancel');
+  await assert.rejects(() => session.probe({}), (err) => err instanceof Error && err.message === 'session-cancel');
+  await session.close();
+  await tracker.childExited;
+  const child = tracker.getChild();
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+});
+
+const CORE_RENDER_STUB_SOURCE = `
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const zlib = require('node:zlib');
+
+const args = process.argv.slice(2);
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const t = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crcBuf]);
+}
+function encodeRgbaPng(w, h, rgba) {
+  const stride = w * 4;
+  const scan = Buffer.alloc(h * (1 + stride));
+  for (let y = 0; y < h; y++) {
+    scan[y * (1 + stride)] = 0;
+    rgba.copy(scan, y * (1 + stride) + 1, y * stride, (y + 1) * stride);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(scan)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+if (args.length === 0) {
+  process.stderr.write('usage: core-render serve [--pack-only] | info | pack-info | render-pack\\n');
+  process.exit(2);
+}
+if (args[0] === 'info') {
+  process.stdout.write(JSON.stringify({
+    adapter: 'Mock Vulkan GPU',
+    hwrt: true,
+    backend: 'Vulkan',
+    device_type: 'DiscreteGpu',
+    driver: 'mock-1.0',
+  }) + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'serve') {
+  if (!args.includes('--pack-only')) {
+    process.stderr.write('expected --pack-only\\n');
+    process.exit(2);
+  }
+  process.stdout.write(JSON.stringify({
+    ready: true,
+    adapter: 'Mock Vulkan GPU',
+    init_ms: 1.5,
+    pack_only: true,
+    script_runtime: false,
+  }) + '\\n');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const req = JSON.parse(trimmed);
+    const reply = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    if (req.op === 'pack-info') {
+      if (req.pack && fs.existsSync(req.pack)) {
+        fs.writeFileSync(path.join(req.pack, 'serve.pid'), String(process.pid) + '\\n', 'utf8');
+      }
+      const frames = Array.isArray(req.frames) ? req.frames : [0];
+      reply({ id: req.id, ok: true, info: frames.map((f) => ({ frame: f, pack: req.pack, meshes: 2 })) });
+      return;
+    }
+    if (req.op === 'render-pack') {
+      if (req.pack && fs.existsSync(req.pack)) {
+        fs.writeFileSync(path.join(req.pack, 'serve.pid'), String(process.pid) + '\\n', 'utf8');
+        fs.writeFileSync(path.join(req.pack, 'last-render-pack.json'), JSON.stringify(req), 'utf8');
+      }
+      if (String(req.pack || '').includes('hang')) {
+        fs.writeFileSync(path.join(req.pack, 'hang-serve.pid'), String(process.pid) + '\\n', 'utf8');
+        return;
+      }
+      const w = Number(req.width || 2);
+      const h = Number(req.height || 2);
+      const frame = Number(req.frame || 0);
+      const rgba = Buffer.alloc(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        rgba[i * 4] = (20 + i * 9 + frame) & 0xff;
+        rgba[i * 4 + 1] = (40 + i * 7) & 0xff;
+        rgba[i * 4 + 2] = (60 + i * 5) & 0xff;
+        rgba[i * 4 + 3] = (210 + i) & 0xff;
+      }
+      fs.writeFileSync(req.out, encodeRgbaPng(w, h, rgba));
+      reply({ id: req.id, ok: true, stats: { spp: req.spp || 1, width: w, height: h } });
+      return;
+    }
+    reply({ id: req.id, ok: false, error: '不认识的作业 op：' + String(req.op) });
+  });
+  return;
+}
+process.stderr.write('unknown command\\n');
+process.exit(2);
+`;
+
+async function writeCoreRenderStub(dir) {
+  const stubJs = path.join(dir, 'core-render-stub.js');
+  await fs.writeFile(stubJs, CORE_RENDER_STUB_SOURCE, 'utf8');
+  if (process.platform === 'win32') {
+    const cmd = path.join(dir, 'core-render.cmd');
+    await fs.writeFile(cmd, `@"${process.execPath}" "${stubJs}" %*\r\n`, 'utf8');
+    return cmd;
+  }
+  const sh = path.join(dir, 'core-render');
+  await fs.writeFile(sh, `#!/bin/sh\nexec "${process.execPath}" "${stubJs}" "$@"\n`, 'utf8');
+  await fs.chmod(sh, 0o755);
+  return sh;
+}
+
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForPidFile(pidFile, maxAttempts = 200) {
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isSafeInteger(pid) && pid > 0) return pid;
+    } catch { /* 等待写出 */ }
+    await waitMs(25);
+  }
+  throw new Error(`等待 PID 文件超时：${pidFile}`);
+}
+
+async function waitForPidDead(pid, maxAttempts = 200) {
+  for (let i = 0; i < maxAttempts; i++) {
+    if (!isPidAlive(pid)) return true;
+    await waitMs(25);
+  }
+  return !isPidAlive(pid);
+}
+
+test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --pack-only 完成 probe/query/renderFrame 真 PNG 解码与关闭/取消回收', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-e2e-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+
+  // 验证真实 core-render 契约：空参直接执行必须打 usage 并 exit 2
+  const bareRun = spawnSync(mockBin, [], {
+    encoding: 'utf8',
+    windowsHide: true,
+    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(mockBin),
+  });
+  assert.equal(bareRun.status, 2);
+
+  const packDir = path.join(dir, 'scene-pack');
+  await fs.mkdir(packDir, { recursive: true });
+
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+
+  const session = await backend.open({
+    packDir,
+    output: { size: [2, 2] },
+    spp: 16,
+    seed: 7,
+    maxBounces: 4,
+    maxGlossyBounces: 2,
+    denoise: false,
+    preset: 'studio',
+    shutter: { angleDeg: 180, samples: 8, position: 'center' },
+  });
+  assert.equal(session.caps.backendId, 'beiming-core-pt');
+  assert.equal(session.caps.renderMode, 'pathtrace');
+  assert.equal(session.caps.transport, 'ipc-jsonl');
+  assert.deepEqual(session.caps.formats, ['rgba8']);
+
+  const probe = await session.probe({ frame: 0 });
+  assert.equal(probe.ok, true);
+  assert.equal(probe.info.adapter, 'Mock Vulkan GPU');
+  assert.equal(probe.info.hwrt, true);
+
+  const query = await session.query({ frame: 0 });
+  assert.equal(Array.isArray(query.info), true);
+  assert.equal(query.info[0].frame, 0);
+  assert.equal(query.info[0].pack, packDir);
+
+  const frame0 = await session.renderFrame(0);
+  assert.equal(frame0.frame, 0);
+  assert.equal(frame0.width, 2);
+  assert.equal(frame0.height, 2);
+  assert.equal(frame0.format, 'rgba8');
+  assert.equal(frame0.colorSpace, 'srgb');
+  assert.ok(frame0.pixels instanceof Uint8Array);
+  assert.equal(frame0.pixels.length, 2 * 2 * 4);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(frame0.pixels[i * 4], (20 + i * 9) & 0xff);
+    assert.equal(frame0.pixels[i * 4 + 1], (40 + i * 7) & 0xff);
+    assert.equal(frame0.pixels[i * 4 + 2], (60 + i * 5) & 0xff);
+    assert.equal(frame0.pixels[i * 4 + 3], (210 + i) & 0xff);
+  }
+  assert.equal(frame0.telemetry?.spp, 16);
+
+  const recorded = JSON.parse(fsSync.readFileSync(path.join(packDir, 'last-render-pack.json'), 'utf8'));
+  assert.equal(recorded.op, 'render-pack');
+  assert.equal(recorded.spp, 16);
+  assert.equal(recorded.seed, 7);
+  assert.equal(recorded.maxBounces, 4);
+  assert.equal(recorded.maxGlossyBounces, 2);
+  assert.equal(recorded.denoise, false);
+  assert.equal(recorded.preset, 'studio');
+  assert.equal(recorded.shutterAngle, 180);
+  assert.equal(recorded.shutterSamples, 8);
+  assert.equal(recorded.shutterPosition, 'center');
+
+  const servePid = await waitForPidFile(path.join(packDir, 'serve.pid'));
+  assert.equal(isPidAlive(servePid), true, '关闭前常驻 serve 孙进程应存活');
+  await session.close();
+  assert.equal(await waitForPidDead(servePid), true, 'session.close() 后常驻 serve 孙进程必须已回收');
+
+  // 标准 FilmIR shot.module 场景打开 + renderFrame(0, { aov: [] })
+  const filmIrPack = path.join(dir, 'film-ir-pack');
+  await fs.mkdir(filmIrPack, { recursive: true });
+  const filmIrSession = await backend.open({
+    id: 's1', in: 0, out: 24, backend: 'beiming-core-pt', module: filmIrPack,
+    colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
+  });
+  const filmIrFrame = await filmIrSession.renderFrame(0, { aov: [], shutter: { angleDeg: 90, samples: 4, position: 'end' } });
+  assert.equal(filmIrFrame.width, 2);
+  assert.equal(filmIrFrame.height, 2);
+  const filmIrRec = JSON.parse(fsSync.readFileSync(path.join(filmIrPack, 'last-render-pack.json'), 'utf8'));
+  assert.equal(filmIrRec.pack, filmIrPack);
+  assert.deepEqual([filmIrRec.shutterAngle, filmIrRec.shutterSamples, filmIrRec.shutterPosition], [90, 4, 'end']);
+  await filmIrSession.close();
+
+  // 取消正在挂起渲染的 core-render serve --pack-only 孙进程
+  const hangPackDir = path.join(dir, 'hang-pack');
+  await fs.mkdir(hangPackDir, { recursive: true });
+  const controller = new AbortController();
+  const hangSession = await backend.open({ packDir: hangPackDir, output: { size: [2, 2] } }, controller.signal);
+  const pendingRender = hangSession.renderFrame(0);
+  const hangServePid = await waitForPidFile(path.join(hangPackDir, 'hang-serve.pid'));
+  assert.equal(isPidAlive(hangServePid), true, '取消前挂起 serve 孙进程应存活');
+  controller.abort(new Error('cancel-core-pt-serve'));
+  await assert.rejects(pendingRender, (err) => err instanceof Error && err.message === 'cancel-core-pt-serve');
+  await hangSession.close();
+  assert.equal(await waitForPidDead(hangServePid), true, 'AbortSignal 取消后挂起 serve 孙进程必须已回收');
+});
+
+test('createIpcJsonlClient 仅在 Windows .cmd/.bat 附带 shell: true，且 abort 关闭 stdin 触发子进程退出', async (t) => {
+  const seen = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    seen.push({ cmd, opts });
+    return spawn(process.execPath, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  };
+  const c1 = createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: 'mock-tool.cmd', spawnFn: fakeSpawn, timeoutMs: 2000 });
+  const c2 = createIpcJsonlClient({ backendId: 'ext.shell-exe', command: 'mock-tool', spawnFn: fakeSpawn, timeoutMs: 2000 });
+  assert.equal(Boolean(seen[0].opts.shell), process.platform === 'win32');
+  assert.equal(seen[1].opts.shell, undefined);
+  await c1.close();
+  await c2.close();
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-stdin-reap-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, 'stdin-closed.txt');
+  const script = path.join(dir, 'reap-worker.mjs');
+  await fs.writeFile(script, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const finish = () => { fs.writeFileSync(${JSON.stringify(marker)}, 'closed'); process.exit(0); };
+process.stdin.once('end', finish);
+process.stdin.once('close', finish);
+process.once('SIGTERM', finish);
+rl.on('line', (l) => {
+  const r = JSON.parse(l);
+  if (r.op === 'caps') process.stdout.write(JSON.stringify({ id: r.id, ok: true, result: { format: 'caps/1.0', backendId: 'ext.stdin-reap', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl', formats: ['rgba8'], aov: [], sceneQuery: [] } }) + '\\n');
+  else if (r.op === 'open') process.stdout.write(JSON.stringify({ id: r.id, ok: true, result: { opened: true } }) + '\\n');
+  else if (r.op === 'render') process.stderr.write('READY_HANG\\n');
+});
+`, 'utf8');
+  const tracker = createTrackedHangSpawn();
+  const controller = new AbortController();
+  const backend = createIpcJsonlBackend({ id: 'ext.stdin-reap', command: process.execPath, args: [script], timeoutMs: 10_000, spawnFn: tracker.spawnFn });
+  const session = await backend.open({ id: 's1' }, controller.signal);
+  const pending = session.renderFrame(0);
+  await tracker.readyHang;
+  controller.abort(new Error('abort-stdin-close'));
+  await assert.rejects(pending, /abort-stdin-close/);
+  await session.close();
+  await tracker.childExited;
+  const child = tracker.getChild();
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+  if (child.exitCode === 0) assert.equal(fsSync.readFileSync(marker, 'utf8'), 'closed');
+});
+
