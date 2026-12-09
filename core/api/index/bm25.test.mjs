@@ -1,0 +1,161 @@
+// 北冥引擎 · Wave 1-B 双语分词与 BM25 核心检索引擎聚焦单测（零外部依赖，锁定 core/api/index 底座）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  estimateTokens,
+  stemAscii,
+  tokenize,
+  tokenizeWithWeights,
+  truncateToTokens,
+} from './tokenizer.mjs';
+import {
+  VALID_COST_BANDS,
+  VALID_GRADES,
+  VALID_NAMESPACES,
+  createBm25Index,
+} from './bm25.mjs';
+
+const DOCS = [
+  { id: 'atmo.height-fog', ns: 'card', grade: 'L1', costBand: 'low', title: '指数高度雾', summary: 'Exponential height fog', tags: ['fog', 'atmosphere', '雾'], backends: ['beiming-webgpu'] },
+  { id: 'camera.orbit', ns: 'card', grade: 'L1', costBand: 'low', title: '环绕转台运镜', summary: 'Orbit turntable camera rig', tags: ['orbit', 'camera', 'turntable'], backends: ['beiming-webgpu'] },
+  { id: 'recipe:stylized-ink-voyage-15s', ns: 'recipe', grade: 'L2', costBand: 'high', title: '水墨墨线片头', summary: 'Stylized ink outline cel short film', tags: ['ink', 'stylized', 'outline'], backends: ['beiming-page'] },
+  { id: 'audio.master', ns: 'asset', grade: 'L1', costBand: 'mid', title: '响度母带', summary: 'Loudness LUFS mastering', tags: ['lufs', 'master', 'audio'], backends: ['beiming-webgpu'] },
+  { id: 'cap:backend:beiming-pt', ns: 'capability', grade: 'L2', costBand: 'high', title: '路径追踪离屏渲染', summary: 'Path traced offline rendering', tags: ['pathtrace', 'pt', 'offline'], backends: ['beiming-pt'] },
+];
+
+test('estimateTokens 统一按 UTF-8 字节 ÷ 3.5 向上取整，空值与空串为 0', () => {
+  assert.equal(estimateTokens(null), 0);
+  assert.equal(estimateTokens(undefined), 0);
+  assert.equal(estimateTokens(''), 0);
+  assert.equal(estimateTokens('中'), 1);
+  assert.equal(estimateTokens('中文'), 2);
+  assert.equal(estimateTokens('abcdefg'), 2);
+  assert.equal(estimateTokens('x'.repeat(8)), 3);
+  const obj = { id: 'atmo.height-fog', title: '指数高度雾' };
+  assert.equal(estimateTokens(obj), Math.ceil(Buffer.byteLength(JSON.stringify(obj), 'utf8') / 3.5));
+});
+
+test('truncateToTokens 预算裁剪：超预算截断、非法 maxTokens 返回空串、不劈裂代理对', () => {
+  assert.equal(truncateToTokens('abc', 0), '');
+  assert.equal(truncateToTokens('abc', NaN), '');
+  assert.equal(truncateToTokens('abc', Infinity), '');
+  assert.equal(truncateToTokens(null, 5), '');
+  const short = 'abcdefg';
+  assert.equal(truncateToTokens(short, estimateTokens(short)), short);
+  const clipped = truncateToTokens('x'.repeat(100), 10);
+  assert.ok(estimateTokens(clipped) <= 10, `裁剪结果 ${estimateTokens(clipped)} > 10`);
+  assert.ok(clipped.endsWith('…'));
+  const emoji = truncateToTokens('🎨'.repeat(10), 5);
+  assert.ok(estimateTokens(emoji) <= 5);
+  assert.deepEqual([...emoji].slice(-1), ['…']);
+});
+
+test('stemAscii 轻词干归一：ing/ies/ed/复数折叠，短词与 ss/us/is 词尾保留', () => {
+  assert.equal(stemAscii('running'), 'runn');
+  assert.equal(stemAscii('studies'), 'study');
+  assert.equal(stemAscii('walked'), 'walk');
+  assert.equal(stemAscii('boxes'), 'box');
+  assert.equal(stemAscii('cats'), 'cat');
+  assert.equal(stemAscii('class'), 'class');
+  assert.equal(stemAscii('status'), 'status');
+  assert.equal(stemAscii('analysis'), 'analysis');
+  assert.equal(stemAscii('ABC'), 'abc');
+});
+
+test('中英双语分词：CJK unigram/bigram、ASCII camelCase 拆词、同义词双向扩展', () => {
+  const zh = tokenizeWithWeights('高度雾');
+  assert.equal(zh.get('高度雾'), 1.0);
+  assert.equal(zh.get('高度'), 1.0);
+  assert.equal(zh.get('度雾'), 1.0);
+  assert.equal(zh.get('高'), 0.85);
+  assert.equal(zh.get('fog'), 0.55);
+
+  const en = tokenizeWithWeights('fog');
+  assert.equal(en.get('fog'), 1.0);
+  assert.equal(en.get('雾'), 0.55);
+
+  const camel = tokenizeWithWeights('volumetricLight', { expandSynonyms: false });
+  assert.equal(camel.get('volumetric'), 1.0);
+  assert.equal(camel.get('light'), 1.0);
+
+  const noBigram = tokenizeWithWeights('高度雾', { includeBigrams: false });
+  assert.ok(!noBigram.has('高度'));
+  assert.ok(!noBigram.has('度雾'));
+
+  const terms = tokenize('环绕转台');
+  assert.ok(terms.includes('环绕'));
+  assert.ok(terms.includes('转台'));
+  assert.deepEqual(tokenize(null), []);
+  assert.equal(tokenizeWithWeights(null).size, 0);
+});
+
+test('BM25 相关性排序：中文、英文与跨语同义词查询均召回正确 Top-1', () => {
+  const index = createBm25Index(DOCS);
+  assert.equal(index.size, 5);
+  assert.equal(index.postingTerms > 0, true);
+
+  const zh = index.search('高度雾');
+  assert.equal(zh.hits[0].doc.id, 'atmo.height-fog');
+  assert.ok(zh.hits[0].score > 0);
+
+  const en = index.search('loudness lufs master');
+  assert.equal(en.hits[0].doc.id, 'audio.master');
+  assert.ok(en.hits[0].score > 0);
+
+  const cross = index.search('fog');
+  assert.equal(cross.hits[0].doc.id, 'atmo.height-fog');
+
+  const stats = index.getLastQueryStats();
+  assert.equal(stats.totalDocs, 5);
+});
+
+test('namespace/grade/costBand 分面硬约束过滤与 0 命中 relaxedHints', () => {
+  assert.deepEqual(VALID_NAMESPACES, ['card', 'recipe', 'asset', 'capability', 'prior']);
+  assert.deepEqual(VALID_COST_BANDS, ['low', 'mid', 'high']);
+  assert.deepEqual(VALID_GRADES, ['L1', 'L2']);
+  const index = createBm25Index(DOCS);
+
+  const recipes = index.search('', { ns: 'recipe' });
+  assert.equal(recipes.totalMatches, 1);
+  assert.ok(recipes.hits.every((h) => h.doc.ns === 'recipe'));
+
+  const high = index.search('', { costBand: 'high' });
+  assert.equal(high.totalMatches, 2);
+  assert.ok(high.hits.every((h) => h.doc.costBand === 'high'));
+
+  const l2 = index.search('', { minGrade: 'L2' });
+  assert.equal(l2.totalMatches, 2);
+  assert.ok(l2.hits.every((h) => h.gradeRank === 2));
+
+  const zero = index.search('雾', { ns: 'recipe', costBand: 'low' });
+  assert.equal(zero.totalMatches, 0);
+  assert.deepEqual(zero.hits, []);
+  assert.ok(zero.relaxedHints.length > 0);
+  assert.ok(zero.relaxedHints.some((h) => h.wouldMatch > 0));
+});
+
+test('非法入参 Fail-Closed：未知分面、非法 limit、空索引均安全返回不抛异常', () => {
+  const index = createBm25Index(DOCS);
+
+  const unknownNs = index.search('雾', { ns: 'nope' });
+  assert.equal(unknownNs.totalMatches, 0);
+  assert.deepEqual(unknownNs.hits, []);
+  assert.ok(unknownNs.relaxedHints.length > 0);
+
+  const badLimit = index.search('', { limit: -5 });
+  assert.equal(badLimit.hits.length, 5);
+  const capped = index.search('', { limit: 100 });
+  assert.equal(capped.hits.length, 5);
+
+  assert.equal(index.search(null).totalMatches, 5);
+
+  const empty = createBm25Index();
+  assert.equal(empty.size, 0);
+  assert.equal(empty.postingTerms, 0);
+  const miss = empty.search('anything');
+  assert.equal(miss.totalMatches, 0);
+  assert.deepEqual(miss.hits, []);
+  assert.ok(miss.relaxedHints.length > 0);
+});
