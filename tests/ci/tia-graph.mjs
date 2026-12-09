@@ -1,0 +1,167 @@
+// 确定性静态依赖图（Synapse TIA 单源构建器）：供 tests/ci/ci-filter.mjs（--tia 文件级影响分析）与
+// tests/ci/ci-plan.test.mjs（ORACLE 0 漏检不变量守卫）共用，纯 Node 内置模块、零第三方依赖（可在 filter 作业 npm ci 前直接运行）。
+// 闭包口径 = 相对 JS/ESM import / export / import() / require / new URL(..., import.meta.url)、
+// Python 包内/点分模块 import（含 python -m pkg.mod），叠加命中已跟踪文件的字符串字面量（指向代码文件时继续传递）。
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { discover, OPT_IN_DOMAINS } from '../../tools/run-tests.mjs';
+import { DISCOVERED_TEST_RE, isGoldenPixelPath, isSmokePath } from './shards.mjs';
+
+const CODE_EXT_RE = /\.(?:mjs|js|cjs|py)$/;
+const IGNORED_CODE_PREFIX_RE = /^(?:cases|node_modules|out|\.venv)\//;
+const IMPORT_RE = /(?:^|[^\w$])(?:import|export)\s*(?:[\s\S]*?\sfrom\s*)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|require\s*\(\s*["']([^"']+)["']\s*\)|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g;
+const PY_RE = /^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm;
+const STRING_LITERAL_RE = /["'`]([^"'\n]{3,200})["'`]/g;
+const PY_DOTTED_RE = /^[a-z]\w*(?:\.\w+)+$/;
+const JS_EXTS = ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'];
+
+function isPy(file) {
+  return file.endsWith('.py');
+}
+
+function pyTarget(code, file, spec) {
+  let base = '';
+  let mod = spec;
+  if (mod[0] === '.') {
+    const dots = mod.match(/^\.+/)[0].length;
+    base = path.posix.normalize(path.posix.join(path.posix.dirname(file), ...Array(dots - 1).fill('..')));
+    mod = mod.slice(dots);
+  }
+  const words = mod.split('.');
+  for (let i = words.length; i > 0; i--) {
+    const b = [base, ...words.slice(0, i)].filter(Boolean).join('/');
+    if (code.has(`${b}/__init__.py`)) return `${b}/__init__.py`;
+    if (code.has(`${b}.py`)) return `${b}.py`;
+  }
+  return null;
+}
+
+function jsTarget(code, file, spec) {
+  if (!spec.startsWith('.')) return null;
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+  return JS_EXTS.map(ext => base + ext).find(c => code.has(c)) ?? null;
+}
+
+function collectClosure(seeds, code, reach, refs) {
+  const out = new Set(seeds);
+  for (const f of [...out]) {
+    if (!code.has(f)) continue;
+    for (const x of reach(f)) {
+      out.add(x);
+      for (const r of refs.get(x) ?? []) out.add(r);
+    }
+  }
+  return out;
+}
+
+export function buildTiaGraph(repoRoot, { trackedFiles = null, suites = null } = {}) {
+  const activeSuites = suites ?? discover(repoRoot).filter(s => !OPT_IN_DOMAINS.has(s.domain));
+  const defaultTests = new Set(activeSuites.flatMap(s => s.files));
+
+  let gitTracked = trackedFiles;
+  if (!Array.isArray(gitTracked)) {
+    const ls = spawnSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 });
+    if (ls.error || ls.status !== 0) {
+      throw new Error(`读不到 git 文件清单：${(ls.stderr || ls.error?.message || `exit ${ls.status}`).trim()}`);
+    }
+    gitTracked = ls.stdout.split('\0').filter(Boolean);
+  }
+
+  const tracked = new Set([...gitTracked, ...defaultTests].filter(Boolean));
+  const code = new Map();
+  for (const f of tracked) {
+    if (!CODE_EXT_RE.test(f) || IGNORED_CODE_PREFIX_RE.test(f)) continue;
+    const abs = path.join(repoRoot, f);
+    if (!fs.existsSync(abs)) continue;
+    code.set(f, fs.readFileSync(abs, 'utf8'));
+  }
+
+  const deps = new Map();
+  const refs = new Map();
+  for (const [f, src] of code) {
+    const out = new Set();
+    const literals = new Set();
+    const specs = isPy(f)
+      ? [...src.matchAll(PY_RE)].map(m => m[1] || m[2])
+      : [...src.matchAll(IMPORT_RE)].map(m => m[1] || m[2] || m[3] || m[4]);
+    for (const s of specs) {
+      const target = isPy(f) ? pyTarget(code, f, s) : jsTarget(code, f, s);
+      if (target) out.add(target);
+    }
+    for (const m of src.matchAll(STRING_LITERAL_RE)) {
+      const s = m[1];
+      const rel = /^\.\.?\//.test(s) ? path.posix.normalize(path.posix.join(path.posix.dirname(f), s)) : s;
+      if (tracked.has(rel)) {
+        literals.add(rel);
+        if (code.has(rel)) out.add(rel);
+      } else if (PY_DOTTED_RE.test(s)) {
+        const target = pyTarget(code, f, s);
+        if (target) out.add(target);
+      }
+    }
+    deps.set(f, out);
+    refs.set(f, literals);
+  }
+
+  const reachCache = new Map();
+  const reach = f => {
+    if (reachCache.has(f)) return reachCache.get(f);
+    const acc = new Set([f]);
+    for (const q = [f]; q.length;) {
+      for (const d of deps.get(q.pop()) ?? []) {
+        if (!acc.has(d)) {
+          acc.add(d);
+          q.push(d);
+        }
+      }
+    }
+    reachCache.set(f, acc);
+    return acc;
+  };
+
+  const seen = new Map();
+  const revTests = new Map();
+  for (const t of defaultTests) {
+    const s = new Set(reach(t));
+    for (const x of [...s]) {
+      for (const r of refs.get(x) ?? []) s.add(r);
+    }
+    seen.set(t, s);
+    for (const x of s) {
+      let bucket = revTests.get(x);
+      if (!bucket) {
+        bucket = new Set();
+        revTests.set(x, bucket);
+      }
+      bucket.add(t);
+    }
+  }
+
+  const pixelSeeds = [...tracked].filter(f => (isGoldenPixelPath(f) || f.startsWith('tools/baseline/')) && !DISCOVERED_TEST_RE.test(f));
+  const pixelClosure = collectClosure(pixelSeeds, code, reach, refs);
+
+  const smokeSeeds = [...tracked].filter(f => isSmokePath(f) && !DISCOVERED_TEST_RE.test(f));
+  const smokeClosure = collectClosure(smokeSeeds, code, reach, refs);
+
+  const hit = (t, p) => {
+    const k = p.replace(/\/$/, '');
+    const set = seen.get(t);
+    if (!set) return false;
+    if (set.has(k)) return true;
+    const prefix = `${k}/`;
+    for (const x of set) if (x.startsWith(prefix)) return true;
+    return false;
+  };
+
+  return {
+    tracked,
+    code,
+    tests: [...defaultTests],
+    hit,
+    reads: (t, u) => Boolean(seen.get(t)?.has(u)),
+    affectedTests: file => revTests.get(file) ?? new Set(),
+    pixelClosure,
+    smokeClosure,
+  };
+}

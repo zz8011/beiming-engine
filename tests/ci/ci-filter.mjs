@@ -17,15 +17,21 @@
 //    精确路径 beiming/sources/core/node-caps.json、tests/ci/ci-filter.mjs 与 tests/ci/gate-legs.mjs（判定口径本身）；
 //    任意位置的文件名 *.rs / Cargo.toml / Cargo.lock / Cargo-*.lock / rust-toolchain / rust-toolchain.toml（均不区分大小写）。
 //    其余任何合法仓内路径（JS/TS/MJS/Python/测试/样式/文档等全部非 Rust 路径）一律可跳过；空变更、读不到目标树、大小写冲突、--full 一律 fail-closed（run_rust=true）。
-// 4) plan：unit-matrix、render、windows-paths-matrix 三个矩阵各跑哪几路（分片表与分流规则见 tests/ci/shards.mjs），输出成一行 plan=<JSON>：
-//    只改测试文件、或只改可分流区域里的代码文件时只跑受影响的分片，其余任何路径、空变更、读不到目标树一律全量（fail-closed）；
-//    --full 不读标准输入，直接给全量计划（push main、workflow_call、手动触发，或仓库变量 CI_FULL_ONLY=true）。
-//   git diff -z --name-only --no-renames <base>...<head> | node tests/ci/ci-filter.mjs --null --tree-ref HEAD >> "$GITHUB_OUTPUT"
+// 4) is_draft：仅直接 pull_request 且显式传入 --draft（且未设 CI_FULL_ONLY=true、非空变更、未读树失败）时输出 is_draft=true；
+//    Draft PR 迭代期仅跑托管 check + unit (Node 22) + unit-node24，延后重型 render / windows / env-smoke / rust / blender（0 自托管槽位）；
+//    且被 Draft 延后的汇总门（smoke-render / windows-paths / env-smoke / rust-gate）在 ci.yml 中显式 exit 1 绝不伪造绿灯，转为 Ready for review 后由 ready_for_review 事件自动触发完整门禁。
+// 5) plan：unit-matrix、render、windows-paths-matrix 三个矩阵各跑哪几路（分片表与分流规则见 tests/ci/shards.mjs），输出成一行 plan=<JSON>：
+//    只改测试文件、或只改可分流区域里的代码文件时只跑受影响的分片（传入 --tia 时对 core/* 启用静态文件级依赖图收窄，零静态引用/删文件/构建失败一律 Fail-Closed 回落目录级），
+//    其余任何路径、空变更、读不到目标树一律全量（fail-closed）；--full 不读标准输入，直接给全量计划（push main、workflow_call、手动触发，或仓库变量 CI_FULL_ONLY=true）。
+//   git diff -z --name-only --no-renames <base>...<head> | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --tia >> "$GITHUB_OUTPUT"
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, planCi, beimingHalf, domainOf } from './shards.mjs';
+import { DISCOVERED_TEST_RE, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, beimingHalf, domainOf } from './shards.mjs';
+import { buildTiaGraph } from './tia-graph.mjs';
+
+export { DISCOVERED_TEST_RE };
 
 export const ROOT_PURE_DOCS = new Set([
   'AGENTS.md',
@@ -58,10 +64,9 @@ export const DOCS_EXCLUDED_PREFIXES = [
   'docs/rights/',
 ];
 
-// 与 tools/run-tests.mjs 的 NODE_TEST / PY_TEST 口径一致（含点开头文件名，且大小写不敏感）
-export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[^/]*\.py)$/i;
 // 可分流区域里只有代码文件按依赖分流；同目录下的配置、数据、字体等其余文件改了一律全量。被别的域的测试当数据读的测试文件（清单在 shards.mjs）同样全量
 const ROUTABLE_CODE_RE = /\.(?:mjs|js|cjs|py)$/i;
+const ROUTABLE_AREAS = Object.keys(ROUTABLE).sort((a, b) => b.length - a.length);
 const CHANGELOG_FRAGMENT_RE = /^changelog\.d\/[^/]+\.md$/;
 const ISSUE_TEMPLATE_RE = /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/;
 const LICENSE_TEXT_RE = /^(?:LICENSES|cases\/licenses)\/[^/]+\.(?:txt|md)$/;
@@ -297,16 +302,19 @@ export function isPureBackendNodePath(raw, { gitNull = false } = {}) {
 
 // 触发渲染的改动（blocking）→ 分流结果；返回 null 表示不可分流，一律全量。
 // 全是测试文件：只跑这些测试所在的域与分片（testOnly，冒烟出片与金标准均不跑；被别的域的测试读的测试文件除外，它们一律全量）。
-// 受控文件落在 ROUTABLE 区域里：跑该区域受影响的域与分片；仅当区域标明 golden:false 且不直达 GOLDEN_PIXEL_PATHS 时允许跳过 render (golden)。
+// 受控文件落在 ROUTABLE 区域里：按最长前缀匹配跑该区域受影响的域与分片（开启 fileTia 且传入 tiaGraph 时，对存在真实静态反向测试的文件收窄到文件级受影响域，
+// 缺失/删除/0 静态引用文件一律 Fail-Closed 回落目录级上界）；仅当区域标明 golden:false / smoke:false 且零直达/传递触及对应闭包时允许跳过 render (golden) / render (smoke)。
 // 其余任何一条路径（根配置、工作流、共享脚本、未知目录、tests/ 下的非测试文件、区域里的非受控文件、读不出规范路径的条目）都返回 null
-export function routeChanges(blocking, { gitNull = false } = {}) {
+export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}) {
   if (!blocking.length) return null;
   const domains = new Set(), halves = new Set();
   let testOnly = true;
   let needGolden = false;
+  let needSmoke = false;
+  let usedFileTia = false;
   for (const raw of blocking) {
     const p = normalizeRepoPath(raw, { gitNull });
-    const area = p && Object.keys(ROUTABLE).find(a => p.startsWith(a));
+    const area = p && ROUTABLE_AREAS.find(a => p.startsWith(a));
     if (p && DISCOVERED_TEST_RE.test(p)) {
       if (TEST_ALWAYS_FULL_RE.test(p) || TESTS_READ_BY_OTHERS.includes(p)) return null;
       domains.add(domainOf(p));
@@ -314,17 +322,49 @@ export function routeChanges(blocking, { gitNull = false } = {}) {
     } else if (p && area && (ROUTABLE[area].fileRe ?? ROUTABLE_CODE_RE).test(p)) {
       testOnly = false;
       const spec = ROUTABLE[area];
-      spec.domains.forEach(d => domains.add(d));
-      if (spec.domains.includes('beiming')) (spec.halves ?? ['a', 'b']).forEach(h => halves.add(h));
-      if (spec.golden !== false || isGoldenPixelPath(p)) needGolden = true;
+      const fileNeedGolden = spec.golden !== false || isGoldenPixelPath(p) || tiaGraph?.pixelClosure?.has(p);
+      const fileNeedSmoke = spec.smoke !== false || isSmokePath(p) || tiaGraph?.smokeClosure?.has(p);
+      let narrowed = false;
+      if (spec.fileTia && tiaGraph && tiaGraph.code?.has(p)) {
+        const affected = tiaGraph.affectedTests?.(p);
+        if (affected && affected.size > 0) {
+          const fDomains = new Set(), fHalves = new Set();
+          for (const t of affected) {
+            const d = domainOf(t);
+            fDomains.add(d);
+            if (d === 'beiming') fHalves.add(beimingHalf(t));
+          }
+          // 只有收窄后的域集合仍能产出非空 render 计划（例如不只被纯单测域 tests/ci/*.test.mjs 的字符串字面量引用）时才采用文件级收窄，
+          // 否则 Fail-Closed 回落到所属区域的目录级保守上界（防止 planCi 因 render 为空而误反弹成 11 路全量）。
+          const probe = planCi({
+            domains: [...fDomains],
+            halves: fHalves.size === 1 ? [...fHalves] : null,
+            testOnly: false,
+            needGolden: fileNeedGolden,
+            needSmoke: fileNeedSmoke,
+          });
+          if (!probe.full) {
+            narrowed = true;
+            usedFileTia = true;
+            fDomains.forEach(d => domains.add(d));
+            fHalves.forEach(h => halves.add(h));
+          }
+        }
+      }
+      if (!narrowed) {
+        spec.domains.forEach(d => domains.add(d));
+        if (spec.domains.includes('beiming')) (spec.halves ?? ['a', 'b']).forEach(h => halves.add(h));
+      }
+      if (fileNeedGolden) needGolden = true;
+      if (fileNeedSmoke) needSmoke = true;
     } else return null;
   }
-  return { domains: [...domains].sort(), halves: halves.size === 1 ? [...halves] : null, testOnly, needGolden };
+  return { domains: [...domains].sort(), halves: halves.size === 1 ? [...halves] : null, testOnly, needGolden, needSmoke, fileTia: usedFileTia };
 }
 
 const FULL_PLAN = planCi({ full: true });
 
-// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）与 run_rust（rust job 门控，均默认 Fail-Closed true）、route（分流结果，不可分流时为 null）与 plan（三个矩阵各跑哪几路）
+// classify 的结果之外附带 run_env_smoke（env-smoke-matrix 门控）、run_rust（rust job 门控，均默认 Fail-Closed true）、is_draft（Draft PR 快检门控）、route（分流结果，不可分流时为 null）与 plan（三个矩阵各跑哪几路）
 export function classifyCiPaths(paths, opts = {}) {
   const cleaned = [];
   for (const raw of paths) {
@@ -347,7 +387,8 @@ export function classifyCiPaths(paths, opts = {}) {
   const runEnvSmoke = envSensitive || (!r.docs_or_site_only && !r.pure_backend_only && !route);
   const runRust = r.total === 0 || !!r.tree_error || r.case_collisions.length > 0
     || cleaned.some(p => !isRustSkippablePath(p, opts));
-  return { ...r, run_env_smoke: runEnvSmoke, run_rust: runRust, route, plan };
+  const isDraft = Boolean(opts.draft) && r.total > 0 && !r.tree_error;
+  return { ...r, run_env_smoke: runEnvSmoke, run_rust: runRust, is_draft: isDraft, route, plan };
 }
 
 function classify(paths, { gitNull = false, treePaths = null, treeError = false } = {}) {
@@ -433,19 +474,31 @@ if (isEntry()) {
   let treePaths = null;
   let treeError = false;
   let treeErrMsg = '';
+  let treeRef = '';
   const treeIdx = args.indexOf('--tree-ref');
   if (treeIdx !== -1) {
-    const ref = args[treeIdx + 1] ?? '';
-    const loaded = loadGitTreePaths(ref);
+    treeRef = args[treeIdx + 1] ?? '';
+    const loaded = loadGitTreePaths(treeRef);
     if (loaded.ok) treePaths = loaded.paths;
     else { treeError = true; treeErrMsg = loaded.error; }
   }
   const full = args.includes('--full');
+  const draft = !full && args.includes('--draft');
+  const useTia = !full && args.includes('--tia');
   const runnerIdx = args.indexOf('--render-runner');
   const renderRunner = runnerIdx !== -1 ? (args[runnerIdx + 1] ?? 'false') : 'false';
   const raw = full ? '' : fs.readFileSync(0, 'utf8');
   const items = full ? [] : gitNull ? raw.split('\0') : raw.split(/\r?\n/);
-  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner });
+  let tiaGraph = null;
+  if (useTia && treeRef === 'HEAD' && !treeError && items.some(Boolean)) {
+    try {
+      tiaGraph = buildTiaGraph(process.cwd(), { trackedFiles: treePaths });
+    } catch (e) {
+      process.stderr.write(`静态依赖图构建失败（fail-closed 回退目录级分流）：${e.message}\n`);
+      tiaGraph = null;
+    }
+  }
+  const r = classifyCiPaths(items, { gitNull, treePaths, treeError, renderRunner, tiaGraph, draft });
   if (!r.total) {
     process.stderr.write(`${full ? '非直接 PR 或仓库变量 CI_FULL_ONLY=true：' : '未收到变更路径（fail-closed）：'}三个矩阵一律全量\n`);
   } else if (treeError) {
@@ -458,10 +511,11 @@ if (isEntry()) {
       process.stderr.write(`纯文档/作品站 PR（共 ${r.total} 个路径）：跳过 unit-node24 / render / env-smoke-matrix，保留 check 与 unit\n`);
     } else if (r.pure_backend_only) {
       const names = m => r.plan[m].map(l => l.part).join(' ');
-      process.stderr.write(`纯 Node 非渲染后端逻辑 PR（共 ${r.total} 个路径）：跳过 10 路 render 矩阵，保留 check / unit-node24 / unit-matrix [${names('unit')}] / windows [${names('windows')}]\n`);
+      process.stderr.write(`纯 Node 非渲染后端逻辑 PR（共 ${r.total} 个路径）：跳过 11 路 render 矩阵，保留 check / unit-node24 / unit-matrix [${names('unit')}] / windows [${names('windows')}]\n`);
     } else if (r.route) {
       const names = m => r.plan[m].map(l => l.part).join(' ');
-      process.stderr.write(`分流（${r.route.testOnly ? '只改了测试文件' : '可分流区域'}，受影响的测试域：${r.route.domains.join(', ') || '无'}）：unit-matrix [${names('unit')}]；render [${names('render')}]；windows [${names('windows')}]\n`);
+      const modeLabel = r.route.testOnly ? '只改了测试文件' : (r.route.fileTia ? '可分流区域（文件级 TIA）' : '可分流区域');
+      process.stderr.write(`分流（${modeLabel}，受影响的测试域：${r.route.domains.join(', ') || '无'}）：unit-matrix [${names('unit')}]；render [${names('render')}]；windows [${names('windows')}]\n`);
     } else {
       for (const p of r.render_blocking.slice(0, 20)) process.stderr.write(`触发渲染与全量检查：${p}\n`);
       if (r.render_blocking.length > 20) process.stderr.write(`… 另有 ${r.render_blocking.length - 20} 个渲染触发路径\n`);
@@ -478,6 +532,9 @@ if (isEntry()) {
     if (!r.run_rust) {
       process.stderr.write(`未触及 Rust 内核/工具链/工作流/过滤门脚本（共 ${r.total} 个路径）：跳过 rust (core-render)，汇总门 rust-gate 按路径过滤放行\n`);
     }
+    if (r.is_draft) {
+      process.stderr.write('Draft PR 快检模式（is_draft=true）：仅跑托管 check / unit (Node 22) / unit-node24，延后重型矩阵（不占用自托管槽位），被延后的汇总门显式拒绿直至 Ready for review\n');
+    }
   }
-  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_rust=${r.run_rust}\nplan=${JSON.stringify(r.plan)}\n`);
+  process.stdout.write(`docs_or_site_only=${r.docs_or_site_only}\nrun_render=${r.run_render}\nrun_windows=${r.run_windows}\nrun_env_smoke=${r.run_env_smoke}\nrun_rust=${r.run_rust}\nis_draft=${r.is_draft}\nplan=${JSON.stringify(r.plan)}\n`);
 }
