@@ -12,6 +12,7 @@ export { NO_HIT_DEPTH, createAuxPass } from './webgpu/aov.mjs';
 export { createBinaryFrameChannel, MAX_MESSAGE } from './page/binary-channel.mjs';
 
 const ID_RE = /^[a-z][a-z0-9._-]{0,63}$/;
+const CUSTOM_ID_RE = /^(?:beiming-[a-z0-9][a-z0-9_-]*|ext\.[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*)$/;
 const AOV = Object.freeze(['depth', 'normal', 'objectId']);
 const SCENE_QUERY = Object.freeze(['bbox3d', 'anchor', 'belowGround']);
 
@@ -45,7 +46,7 @@ export function resolveBackendAlias(id) {
   }
   const mapped = BACKEND_ALIAS_MAP[id];
   if (mapped) return mapped;
-  if (id.startsWith('beiming-') || id.startsWith('ext.')) return id;
+  if (CUSTOM_ID_RE.test(id)) return id;
   throw new CoreError({ code: 'INVALID_VALUE', path: '/id', received: id, expected: '已知后端别名或 beiming-* / ext.* 规范标识' });
 }
 
