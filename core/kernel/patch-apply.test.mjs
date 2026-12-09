@@ -55,6 +55,13 @@ function makeTimelineDoc() {
   };
 }
 
+// 断言 call(doc) 抛出指定错误码，且原 doc 全程未被改动
+function failsWith(code, doc, call) {
+  const snap = JSON.stringify(doc);
+  assert.throws(() => call(doc), err => err instanceof CoreError && err.code === code);
+  assert.equal(JSON.stringify(doc), snap);
+}
+
 test('applyPatchTransaction enforces atomic rollback on parent cycles, range gaps, freeze violations, and invalid ops', () => {
   const doc = makeTimelineDoc();
   const snap = JSON.stringify(doc);
@@ -298,4 +305,51 @@ test('module-private Symbol derived-field guard seals compiler fields against di
   assert.equal(typeof kernelIndex.computeDirtyScopes, 'function');
   assert.equal(typeof kernelIndex.validateParentCycles, 'function');
   assert.equal(typeof kernelIndex.withIdAllocator, 'function');
+});
+
+test('retimeShot roll rejects span events at the old cut whose end would cross the new cut', () => {
+  // 贴旧切点起播的区间事件（下镜绑定 end=26 / 无镜头绑定 end=28 贴边）终点不超新切点 -> 负时长：冲突且原文档不变；否则随切点推进
+  for (const bind of [{ shot: 's2', end: 26 }, { end: 28 }]) failsWith('INVALID_RETIME_CONFLICT', { ...makeTimelineDoc(), events: [{ id: 'ex', frame: 24, ...bind }] }, d => retimeShot(d, 's1', { out: 28 }, { mode: 'roll' }));
+  const rolled = retimeShot({ ...makeTimelineDoc(), events: [{ id: 'ex', frame: 24, end: 30 }, { id: 'cap', frame: 24, end: 24 }, { id: 'pt', frame: 24 }] }, 's1', { out: 28 }, { mode: 'roll' });
+  assert.deepEqual(rolled.doc.events, [{ id: 'ex', frame: 28, end: 30 }, { id: 'cap', frame: 28, end: 28 }, { id: 'pt', frame: 28 }]);
+});
+
+test('derived guard blocks nested-seal bypass and derived tampering on JSON-deserialized documents', () => {
+  // 1. 嵌套封存：s1 封存 deviceClass 且子 meta 封存 nestedSealed；整对象替换保留 deviceClass 但篡改子树 -> 拒绝
+  const sealed = makeTimelineDoc();
+  for (const shot of sealed.shots.slice(0, 2)) sealDerivedFields(shot, ['deviceClass'], { deviceClass: 'cpu' });
+  sealDerivedFields(Object.assign(sealed.shots[0], { meta: { nestedSealed: 'x' } }).meta, ['nestedSealed']);
+  failsWith('INVALID_DERIVED_FIELD_MUTATION', sealed, d => applyPatchTransaction(d, [{ op: 'replace', path: '/shots/s1', value: { ...d.shots[0], meta: { nestedSealed: 'tampered' } } }]));
+  // 仅自身封存（s2）且派生值保留的整对象替换合法，结果继承封存
+  const kept = applyPatchTransaction(sealed, [{ op: 'replace', path: '/shots/s2', value: { ...sealed.shots[1], module: 's2-v2.mjs' } }]);
+  assert.deepEqual([isDerivedFieldSealed(kept.doc.shots[1], 'deviceClass'), kept.doc.shots[1].module], [true, 's2-v2.mjs']);
+  // 2. 反序列化文档（无 Symbol 封存）：叶子改写、整对象/整数组篡改、add 数组语法糖与下标注入一律拒绝
+  const plain = () => JSON.parse(JSON.stringify(sealed)), s9 = { id: 's9', in: 72, out: 96, backend: 'page', module: 's9.mjs', colorRef: 'srgb' };
+  for (const ops of [
+    [{ op: 'replace', path: '/shots/s1/deviceClass', value: 'gpu' }],
+    [{ op: 'replace', path: '/shots/s1', value: { ...plain().shots[0], deviceClass: 'gpu' } }],
+    [{ op: 'replace', path: '/shots', value: plain().shots.map((s, i) => (i === 1 ? { ...s, deviceClass: 'gpu' } : s)) }],
+    [{ op: 'add', path: '/shots', value: { ...s9, deviceClass: 'gpu' } }],
+    [{ op: 'add', path: '/shots/-', value: { ...s9, deviceClass: 'gpu' } }],
+    [{ op: 'replace', path: '/events/e1', value: { ...plain().events[0], sampleIndex: 3 } }],
+    [{ op: 'replace', path: '/audioPlan', value: { mode: 'a', totalSamples: 5, tracks: [{ id: 'a1', sampleIndex: 9 }] } }],
+    [{ op: 'replace', path: '/audioPlan/tracks', value: [{ id: 'a1', sampleIndex: 9 }] }],
+  ]) failsWith('INVALID_DERIVED_FIELD_MUTATION', { ...plain(), audioPlan: { mode: 'a', totalSamples: 5, tracks: [{ id: 'a1', sampleIndex: 2 }] } }, d => applyPatchTransaction(d, ops));
+  // 合法编辑：保留派生值的整对象替换与无派生字段的新增照常成功
+  const legal = applyPatchTransaction(plain(), [{ op: 'replace', path: '/shots/s1', value: { ...plain().shots[0], module: 's1-v2.mjs' } }, { op: 'add', path: '/shots/-', value: s9 }, { op: 'replace', path: '/output/frames', value: 96 }]);
+  assert.deepEqual(legal.doc.shots.map(s => [s.module, s.deviceClass]), [['s1-v2.mjs', 'cpu'], ['s2.mjs', 'cpu'], ['s3.mjs', undefined], ['s9.mjs', undefined]]);
+});
+
+test('applyPatchTransaction routes whole-collection removal, replacement, and moves through the delete policy', () => {
+  // 被冻结引用的实体不得经整集合删除/清空、搬离集合或原地改 id 消失；失败后原文档完好
+  for (const ops of [
+    [{ op: 'remove', path: '/assets' }],
+    [{ op: 'replace', path: '/assets', value: [] }],
+    [{ op: 'move', from: '/assets/tex-shared', path: '/trash' }],
+    [{ op: 'replace', path: '/assets/tex-shared/id', value: 'tex-renamed' }],
+  ]) failsWith('INVALID_REFERENCE_FROZEN', makeTimelineDoc(), d => applyPatchTransaction(d, ops));
+  // 未被引用的实体移出集合不受限；非冻结策略同样生效：drop 摘除悬空引用，cascade 级联清空依赖实体
+  assert.deepEqual(applyPatchTransaction(makeTimelineDoc(), [{ op: 'move', from: '/assets/tex-unused', path: '/trash' }]).doc.assets.map(a => a.id), ['tex-shared']);
+  assert.deepEqual(applyPatchTransaction({ shots: [{ id: 's1', in: 0, out: 24, cameraId: 'cam-a' }], cameras: [{ id: 'cam-a' }], output: { frames: 24 } }, [{ op: 'remove', path: '/cameras' }]).doc.shots, [{ id: 's1', in: 0, out: 24 }]);
+  assert.deepEqual(applyPatchTransaction(makeTimelineDoc(), [{ op: 'remove', path: '/shots' }]).doc.events, []);
 });
