@@ -7,7 +7,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBuiltinMitPackProvider, createPackProviderRegistry } from '../../kernel/spi.mjs';
+import { compileFilmIR } from '../../kernel/film-ir.mjs';
 import { buildCapabilities, canonicalBackendId } from '../capabilities.mjs';
+import { BUILTIN_RECIPES, loadCardsFromRoot, normalizeCardEntry } from './compiler.mjs';
 import {
   createCompiledIndex,
   createCompiledIndexAsync,
@@ -360,4 +362,33 @@ test('P1-3 fitSliceToTokens 按 JSON.stringify 度量：控制字符/转义字�
   const clipped = fitSliceToTokens({ emoji: emojiHeavy }, 100);
   assert.ok(estimateTokens(JSON.stringify(clipped)) <= 100);
   assert.equal(hasLoneSurrogate(clipped.emoji ?? ''), false, '字符串截断不得产生孤立代理项');
+});
+
+test('EXP-PR64-P2-2: 6 份内置配方蓝图对齐 FilmIR 1.0 schema，经 compileFilmIR 校验零 UNKNOWN_FIELD', () => {
+  assert.equal(BUILTIN_RECIPES.length, 6);
+  for (const recipe of BUILTIN_RECIPES) {
+    const ir = compileFilmIR(recipe.sections.blueprint);
+    assert.equal(ir.irVersion, '1.0');
+    assert.equal(ir.output.fps, '24/1');
+    assert.ok(Array.isArray(ir.shots) && ir.shots.length > 0, `${recipe.id} 蓝图必须含镜头`);
+    assert.equal(ir.shots.at(-1).out, ir.output.frames, `${recipe.id} 镜头必须覆盖全片`);
+    for (const shot of ir.shots) {
+      assert.ok(Number.isInteger(shot.in) && Number.isInteger(shot.out) && shot.out > shot.in);
+      assert.ok(typeof shot.module === 'string' && shot.module.trim());
+      assert.ok(['linear', 'srgb'].includes(shot.colorRef));
+    }
+  }
+});
+
+test('EXP-PR64-P2-4: normalizeCardEntry 原样保留 card.pitfalls 数组', () => {
+  const cards = loadCardsFromRoot(REPO_ROOT);
+  const studio = cards.find((c) => c.id === 'light.studio');
+  assert.ok(studio && Array.isArray(studio.pitfalls) && studio.pitfalls.length > 0);
+  const entry = normalizeCardEntry(studio);
+  assert.ok(entry);
+  assert.deepEqual(entry.sections.pitfalls.list, studio.pitfalls);
+  // 没有 pitfalls 数组的卡不得凭空造出 list 键
+  const bare = normalizeCardEntry({ id: 'probe.bare', kind: 'probe', title: 't', intent: 'i' });
+  assert.ok(bare);
+  assert.equal(Object.hasOwn(bare.sections.pitfalls, 'list'), false);
 });
