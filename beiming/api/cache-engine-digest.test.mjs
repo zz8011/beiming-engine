@@ -44,7 +44,7 @@ test('digest manifest covers every runtime directory, file, and exclusion by sou
   const sharedDirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
   const probe = ['beiming/sources/scene-probe-plan.mjs', 'beiming/sources/scene-probe-measure.mjs'];
   const cases = [
-    ['three', ['beiming/sources/three', 'beiming/host/page'], probe],
+    ['three', ['beiming/sources/three', 'beiming/host/page'], [...probe, 'beiming/cards/two-d/stage.js']],
     ['blender', ['beiming/sources/blender'], [...probe, 'beiming/host/page/scene-probe-plan.mjs', 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
     ['custom', ['beiming/sources/custom'], []],
     ['../invalid', [], []],
@@ -90,6 +90,42 @@ test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => 
     assert.notEqual(digest('blender'), before[1], file);
     assert.equal(digest('legacy-page'), legacy, file);
   }
+});
+
+test('迁出 sources/three 的二维舞台 stage.js 登记进 three 运行时摘要：热改实时失效且不波及 blender/core', async () => {
+  const stage = 'beiming/cards/two-d/stage.js';
+  const others = ['blender', 'core'];
+  const digestWith = (fn) => Object.fromEntries(['three', ...others].map(source => [source, fn(source)]));
+
+  // 外部 root：two-d.js 迁出后实现落在 sources/three 扫描目录之外，必须按文件登记才进 three 摘要
+  const root = makeEngineRoot('two-d-stage-digest');
+  const before = digestWith(source => runtime.engineCodeDigest(source, { root }));
+  writeText(root, stage, 'export const STAGE = 1;\n');
+  const staged = digestWith(source => runtime.engineCodeDigest(source, { root }));
+  assert.notEqual(staged.three, before.three, '改 stage.js 必须实时改变 three 摘要');
+  for (const source of others) assert.equal(staged[source], before[source], `改 stage.js 不改变 ${source} 摘要`);
+  writeText(root, stage, 'export const STAGE = 2;\n');
+  const revised = digestWith(source => runtime.engineCodeDigest(source, { root }));
+  assert.notEqual(revised.three, staged.three, '再改 stage.js，three 摘要确定性再变');
+  assert.equal(runtime.engineCodeDigest('three', { root }), revised.three, '未改动时 three 摘要确定性一致');
+  for (const source of others) assert.equal(revised[source], staged[source], `再改 stage.js 不改变 ${source} 摘要`);
+  assert.ok(runtime.engineCodeFiles('three').includes(stage), 'stage.js 必须登记进 engineCodeFiles(three) 清单');
+  for (const source of others) assert.ok(!runtime.engineCodeFiles(source).includes(stage), `stage.js 不登记进 engineCodeFiles(${source}) 清单`);
+
+  // 常驻进程：stage.js 由浏览器经页面宿主按请求从磁盘现读（two-d.js 只是薄 re-export），不是 Node 启动期静态加载的模块，
+  // 热改磁盘后 effective 摘要必须立即跟随磁盘，而不是停在启动期快照
+  const repo = makeIsolatedServerRepo('two-d-stage-hot-edit');
+  const iso = await import(pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href);
+  const disk = () => iso.engineCodeDigest('three');
+  const effective = () => iso.engineCodeDigest('three', { effective: true });
+  const initial = effective();
+  const blenderBefore = iso.engineCodeDigest('blender');
+  assert.equal(initial, disk(), '启动时未改磁盘，effective 与磁盘摘要严格一致');
+  writeText(repo, stage, `${readFileSync(join(repo, stage), 'utf8')}\n// two-d-stage-hot-edit\n`);
+  assert.notEqual(disk(), initial, 'effective=false 实时感知磁盘 stage.js 热改');
+  assert.notEqual(effective(), initial, '浏览器现读的 stage.js 热改后 effective=true 立即脱离旧键');
+  assert.equal(effective(), disk(), 'stage.js 仅浏览器加载：热改后有效摘要与磁盘摘要一致，不产生 #in-process 混合键');
+  assert.equal(iso.engineCodeDigest('blender'), blenderBefore, '热改 stage.js 不改变 blender 摘要');
 });
 
 test('engineCodeDigest 实时无缓存、按帧源隔离、跳过非运行时文件并防改名与空目录碰撞', () => {
