@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { measureProbe, poseKey, probeFrames, probeTargets } from '../../sources/scene-probe-measure.mjs';
+import { measureProbe, poseKey, probeFrames, probeTargets } from './measure.js';
 
 function meshIndices(mesh, cameraProbe) {
   const { geometry } = mesh;

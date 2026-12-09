@@ -43,6 +43,8 @@ export const opPaths = (o, idx) => {
   }
   return [p];
 };
+// 位置 op：path / move from / rename to 任一含数值段，入站与历史 op 同一判定。
+export const opHasPositionalSegment = (o) => [o?.path, o?.from, o?.to].some((p) => POSITIONAL_SEG_RE.test(normPath(p)));
 
 // 调用方主体（principal）：authHook 决策中透传的归一化身份，仅接受普通对象 + 非空安全字符串 id，杜绝伪造与原型污染。
 export const PRINCIPAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -84,7 +86,7 @@ export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = n
   const inc = incoming.flatMap((o) => opPaths(o, idx));
   // stale positional index：服务端不留 baseRev 历史快照，无从证明数值段在 (baseRev, latestRev] 期间未漂移到别的实体，
   // 拿当前文档规整只会把改写静默转嫁给后来占据该下标的实体（如 s02）——path / move from / rename to 含数值段一律 409 Fail-Closed。
-  const staleIndex = incoming.filter((o) => [o?.path, o?.from, o?.to].some((p) => POSITIONAL_SEG_RE.test(normPath(p)))).map((o) => normPath(o.path));
+  const staleIndex = incoming.filter(opHasPositionalSegment).map((o) => normPath(o.path));
   const shotScope = shotId ? `shots/${normPath(shotId)}` : null;
   const changed = new Set();
   const seen = new Set(history.filter((e) => typeof e?.rev === 'number' && e.rev > baseRev && e.rev <= latestRev).map((e) => e.rev));
@@ -92,6 +94,9 @@ export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = n
   for (const revEntry of history) {
     if (!revEntry || (typeof revEntry.rev === 'number' && (revEntry.rev <= baseRev || revEntry.rev > latestRev))) continue;
     for (const hOp of Array.isArray(revEntry.ops) ? revEntry.ops : []) {
+      // 历史侧同理（Codex P1 #4864984938）：history 记的是提交当时的原始路径，删 s01 后 shots/1/module 拿最新 shotIndexMap 映射不到而原样保留，
+      // 与实体 ID 入站路径 shots/s02/module 判不出重叠 -> 误判不相交并覆盖已接受的写入；窗口内历史 op 含数值段一律 409，不拿最新下标规整。
+      if (opHasPositionalSegment(hOp)) { changed.add(normPath(hOp.path)); continue; }
       for (const sp of opPaths(hOp, idx)) {
         if (shotScope && (!sp || sp === 'shots' || (sp === shotScope && (hOp?.op === 'remove' || hOp?.value == null)))) {
           shotDeleted = true; changed.add(sp || 'shots');

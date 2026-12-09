@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Beiming v4 · Headless 3-Surface Director Workbench</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="wb-topbar">
+    <div class="wb-brand">
+      <span class="wb-dot" aria-hidden="true"></span>
+      <h1>Beiming v4 Director Workbench</h1>
+      <span class="wb-subtitle">Zero-Framework · 3 Surfaces · Single-Source Control Plane</span>
+    </div>
+  </header>
+
+  <main id="workbench-root" class="wb-grid">
+    <section id="surface-frames" class="wb-surface" aria-label="Surface 1 Progressive Reference Filmstrip"></section>
+    <section id="surface-events" class="wb-surface" aria-label="Surface 2 Live Telemetry and Audio Console"></section>
+    <section id="surface-probe" class="wb-surface" aria-label="Surface 3 Scoped Shot Probe"></section>
+  </main>
+
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
