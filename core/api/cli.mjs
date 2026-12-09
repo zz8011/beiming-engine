@@ -1,4 +1,4 @@
-// 北冥引擎 · 5 动词 CLI；stdout 只承载结果或 JSON 错误信封。
+// 北冥引擎 · 5 动词 CLI 与 MCP 子命令（mcp / mcp v4 / mcp connect）；stdout 只承载结果或 JSON 错误信封。
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -9,10 +9,10 @@ import { CoreError, formatErrorEnvelope } from '../kernel/errors.mjs';
 import { assertPlainObject, exitCodeFor, invalid, newRunId, notFound, wrapCoreError } from './errors-helper.mjs';
 import { wireValue } from './transport.mjs';
 
-const HELP = 'beiming <compile|preview|render|inspect|diff|mcp>\n  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
+const HELP = 'beiming <compile|preview|render|inspect|diff|mcp>\n  mcp [connect|v4]  --data-dir <dir>  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
 const verbs = { compile, preview, render, inspect, diff };
 const BOOL_FLAGS = new Set(['json', 'help']);
-const VALUE_FLAGS = new Set(['input', 'frames', 'scale', 'out']);
+const VALUE_FLAGS = new Set(['input', 'frames', 'scale', 'out', 'data-dir']);
 const MEDIA_EXTS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.wav']);
 const CLI_MAX_INLINE_PIXEL_BYTES = 16384;
 
@@ -66,7 +66,7 @@ function options(args) {
         out[key] = args[++i];
       }
     } else {
-      throw invalid(`未知选项 --${key}（允许 --input/--json/--frames/--scale/--out/--help）`, `/argv/--${key}`, arg);
+      throw invalid(`未知选项 --${key}（允许 --input/--json/--frames/--scale/--out/--data-dir/--help）`, `/argv/--${key}`, arg);
     }
   }
   return out;
@@ -143,6 +143,18 @@ export async function runCli(argv, io = {}) {
       return 2;
     }
     if (verb === 'mcp') {
+      const sub = args._[1];
+      // v4 入口按需加载：5 动词与旧版 mcp 的启动导入图不变。
+      if (sub === 'connect') {
+        const { runMcpConnect } = await import('./mcp-connect.mjs');
+        await runMcpConnect({ input, output, dataDir: args['data-dir'] ?? io.dataDir, ...io.mcpConnect });
+        return 0;
+      }
+      if (sub === 'v4') {
+        const { createV4McpServer, runStdioMcp } = await import('./mcp.mjs');
+        await runStdioMcp({ input, output, server: createV4McpServer({ dataDir: args['data-dir'] ?? io.dataDir, ...io.mcp }) });
+        return 0;
+      }
       const { runStdioMcp } = await import('./mcp.mjs');
       await runStdioMcp({ input, output, ...(io.backendRegistry ? { backendRegistry: io.backendRegistry } : {}), ...io.mcp });
       return 0;

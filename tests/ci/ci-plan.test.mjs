@@ -130,7 +130,7 @@ test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只
 
 test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core/* 与 packages/audio 零漏域、跳过 golden/smoke、run_rust=false，并打印真实矩阵路数', () => {
   const cases = [
-    ['core/api/index/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
+    ['core/api/index/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b'],
     ['core/api/infer/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
     ['core/api/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b'],
     ['core/backends/webgpu/tsl/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],

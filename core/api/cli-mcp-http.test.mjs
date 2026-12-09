@@ -11,8 +11,10 @@ import { Readable, Writable } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runCli } from './cli.mjs';
-import { runStdioMcp } from './mcp.mjs';
+import { createMcpServer, runStdioMcp } from './mcp.mjs';
 import { createCoreHttpServer } from './http-compat.mjs';
+import { estimateTokens, fitEnvelope, formatToolErrorEnvelope, wrapCoreError } from './errors-helper.mjs';
+import { CoreError } from '../kernel/errors.mjs';
 import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
 
 export const BEIMING_TEST_SERIAL = 'P2-8 asserts graceful server.close() wall-clock upper bound after body-limit rejection';
@@ -482,4 +484,76 @@ test('R1 repro.sh 末行解析：新 sh -c 包装与旧 exec node 两种格式�
   assert.throws(() => extractReproNodeArgs(`exec 'python' 'core/api/cli.mjs'`, root), /sh -c 或 node/);
   assert.throws(() => extractReproNodeArgs(`exec 'node'`, root), /缺少 CLI/);
   assert.throws(() => extractReproNodeArgs(`'node' 'core/api/cli.mjs'`, root), /exec 开头/);
+});
+
+test('T1.2 MCP tools/call 错误返结构化 envelope/0.1 + isError:true，fitEnvelope 压至 400 tok 仍完整保留 data.refusalKeep', async () => {
+  const mcp = createMcpServer({ runId: 'run_t12_mcp', envelopeTokenLimit: 400 });
+
+  // 1) 参数非法与缺后端均输出 envelope/0.1 + isError:true
+  const badArgs = await mcp.handleMessage(requestFrame('tools/call', 11, { name: 'compile', arguments: null }));
+  assert.equal(badArgs.result.isError, true);
+  const badEnv = JSON.parse(badArgs.result.content[0].text);
+  assert.equal(badEnv.format, 'envelope/0.1');
+  assert.equal(badEnv.ok, false);
+  assert.equal(badEnv.exitCode, 2);
+  assert.equal(badEnv.error.code, 'INVALID_ARGUMENT');
+  assert.equal(badEnv.errors[0].code, 'INVALID_ARGUMENT');
+
+  // 2) 非前缀族规范码经 wrapCoreError / MCP 绝不回落 INTERNAL_BUG，并保留 refusalKeep
+  for (const [code, expectedExit] of [
+    ['INVALID_SHADOWED_PARAM', 4],
+    ['INVALID_UNKNOWN_ASSET_REF', 4],
+    ['AUTH_SPEND_APPROVAL_REQUIRED', 4],
+    ['CAPABILITY_UNSUPPORTED', 4],
+    ['ENV_BACKEND_UNAVAILABLE', 3],
+  ]) {
+    const err = Object.assign(new Error(`refused: ${code}`), {
+      code,
+      refusalKeep: { reason: code, action: 'use-human-cli' },
+    });
+    const wrapped = wrapCoreError(err, '/tools/compile', 'ok');
+    assert.equal(wrapped.code, code);
+    assert.equal(wrapped.exitCode, expectedExit);
+    const env = formatToolErrorEnvelope('run_t12_refusal', wrapped);
+    assert.equal(env.format, 'envelope/0.1');
+    assert.equal(env.exitCode, expectedExit);
+    assert.deepEqual(env.data.refusalKeep, { reason: code, action: 'use-human-cli' });
+  }
+
+  // 3) fitEnvelope 压包至 400 tok 时完整保留 data.refusalKeep（≤ 160 tok）
+  const refusalKeep = {
+    code: 'AUTH_SPEND_APPROVAL_REQUIRED',
+    command: 'npm run film -- paint-approve films/demo plan-1 --quote "..."',
+    alternatives: ['procedural', 'local-cache'],
+  };
+  assert.ok(estimateTokens(refusalKeep) <= 160);
+  const bloated = {
+    ...formatToolErrorEnvelope('run_t12_fit', new CoreError({ code: 'AUTH_SPEND_APPROVAL_REQUIRED', message: '需要人工审批' })),
+    data: {
+      refusalKeep,
+      items: Array.from({ length: 120 }, (_, i) => ({ id: i, detail: 'x'.repeat(60) })),
+      verboseNote: 'y'.repeat(1200),
+    },
+    diagnostics: Array.from({ length: 20 }, (_, i) => ({ code: 'auth.spend-approval-required', layer: 'L1', severity: 'warning', message: `warn-${i}-${'z'.repeat(80)}` })),
+  };
+  assert.ok(estimateTokens(bloated) > 1000);
+  const fitted = fitEnvelope(bloated, 400);
+  assert.ok(estimateTokens(fitted) <= 400, `期望 <= 400 tok，实际 ${estimateTokens(fitted)}`);
+  assert.equal(fitted.data.truncated, true);
+  assert.deepEqual(fitted.data.refusalKeep, refusalKeep);
+
+  // 4) 超长 refusalKeep（> 160 tok）硬上限收敛到 ≤ 160 tok
+  const oversized = {
+    format: 'envelope/0.1',
+    ok: false,
+    exitCode: 4,
+    error: { code: 'CAPABILITY_UNSUPPORTED', message: 'unsupported' },
+    outputs: [],
+    data: { refusalKeep: { note: '超长拒答说明'.repeat(120) } },
+    diagnostics: [],
+    next: [],
+  };
+  const clamped = fitEnvelope(oversized, 400);
+  assert.ok(estimateTokens(clamped.data.refusalKeep) <= 160);
+  assert.ok(estimateTokens(clamped) <= 400);
 });
