@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
+import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_ROOTS = Object.freeze(['packages/forma', 'beiming/sources/core/path/src']);
@@ -181,7 +181,8 @@ export function tokenizeRust(source) {
 }
 
 function isTestCfgAttr(tokens, hashIndex) {
-  // 匹配 #[cfg(test)]、#[cfg(all(..., test, ...))]、#[cfg(any(..., test, ...))] 以及独立 #[test] / #[*::test]；排除 #[cfg(not(test))]
+  // 匹配「可证为 test-only」的 #[cfg(...)]（如 #[cfg(test)]、#[cfg(all(..., test, ...))]）以及独立 #[test] / #[*::test]；
+  // #[cfg(any(test, ...))]、#[cfg(not(test))] 等并非 test-only，绝不跳过。
   let idx = hashIndex + 1;
   if (tokens[idx]?.value === '!') return { isAttr: true, isTest: false, end: findBalanced(tokens, idx + 1, '[', ']') };
   if (tokens[idx]?.value !== '[') return { isAttr: false, isTest: false, end: hashIndex };
@@ -199,43 +200,78 @@ function isTestCfgAttr(tokens, hashIndex) {
   if (inner[0]?.kind === 'ident' && inner[0].value === 'cfg' && inner[1]?.value === '(') {
     const parenClose = findBalanced(inner, 1, '(', ')');
     const expr = inner.slice(2, parenClose === -1 ? inner.length : parenClose);
-    if (containsPositiveTestCfg(expr)) {
+    if (isProvablyTestOnly(expr)) {
       return { isAttr: true, isTest: true, end: closeBracket };
     }
   }
   return { isAttr: true, isTest: false, end: closeBracket };
 }
 
-function containsPositiveTestCfg(exprTokens) {
-  let notDepth = 0;
-  let parenDepth = 0;
-  const notStarts = [];
-  for (let i = 0; i < exprTokens.length; i += 1) {
-    const t = exprTokens[i];
-    if (t.kind === 'ident' && t.value === 'not' && exprTokens[i + 1]?.value === '(') {
-      notDepth += 1;
-      notStarts.push(parenDepth + 1);
-      continue;
-    }
-    if (t.value === '(') {
-      parenDepth += 1;
-      continue;
-    }
-    if (t.value === ')') {
-      if (notStarts.length && notStarts[notStarts.length - 1] === parenDepth) {
-        notStarts.pop();
-        notDepth -= 1;
-      }
-      parenDepth -= 1;
-      continue;
-    }
-    if (t.kind === 'ident' && t.value === 'test' && notDepth === 0) {
-      const next = exprTokens[i + 1]?.value;
-      const prev = exprTokens[i - 1]?.value;
-      if (next !== '=' && prev !== '=') return true;
-    }
+/**
+ * 判断 cfg(...) 括号内的谓词是否「可证为 test-only」（Fail-Closed）：
+ *   - 裸 `test` → test-only；
+ *   - `all(...)` 中任一分支可证为 test-only → test-only（all 要求每个分支都成立）；
+ *   - `any(...)` 仅当每个分支都可证为 test-only（等价于单分支 test）时才成立；
+ *   - `not(...)`、`name = "value"` 以及其它未知谓词一律不可证。
+ * 组合谓词如 any(test, unix) 并非 test-only：unix 单独成立时该 item 也会编译，必须继续扫描。
+ */
+function isProvablyTestOnly(expr) {
+  const r = parseCfgPredicate(expr, 0);
+  return r.ok && r.end === expr.length && r.testOnly;
+}
+
+function parseCfgPredicate(tokens, start) {
+  const first = tokens[start];
+  if (!first || first.kind !== 'ident') return { ok: false, end: start, testOnly: false };
+
+  // key = "value" 谓词（如 feature = "x" / target_os = "linux"）：不可证为 test-only
+  if (tokens[start + 1]?.value === '=') {
+    const end = start + 2 < tokens.length ? start + 3 : start + 2;
+    return { ok: true, end, testOnly: false };
   }
-  return false;
+
+  // 函数式谓词 all(...) / any(...) / not(...) / 其它未知
+  if (tokens[start + 1]?.value === '(') {
+    const close = findBalanced(tokens, start + 1, '(', ')');
+    if (close === -1) return { ok: false, end: start, testOnly: false };
+    const name = first.value;
+    if (name === 'not') return { ok: true, end: close + 1, testOnly: false };
+    const args = splitTopLevelArgs(tokens, start + 2, close);
+    if (name === 'all') {
+      for (const [as, ae] of args) {
+        const sub = parseCfgPredicate(tokens, as);
+        if (sub.ok && sub.end === ae && sub.testOnly) return { ok: true, end: close + 1, testOnly: true };
+      }
+      return { ok: true, end: close + 1, testOnly: false };
+    }
+    if (name === 'any') {
+      let testOnly = args.length > 0;
+      for (const [as, ae] of args) {
+        const sub = parseCfgPredicate(tokens, as);
+        if (!sub.ok || sub.end !== ae || !sub.testOnly) { testOnly = false; break; }
+      }
+      return { ok: true, end: close + 1, testOnly };
+    }
+    return { ok: true, end: close + 1, testOnly: false };
+  }
+
+  // 裸标识符：只有 test 可证
+  return { ok: true, end: start + 1, testOnly: first.value === 'test' };
+}
+
+/** 按顶层逗号切分谓词参数（只在括号/方括号/花括号深度为 0 的逗号处切分）。 */
+function splitTopLevelArgs(tokens, start, end) {
+  const args = [];
+  let depth = 0;
+  let cur = start;
+  for (let i = start; i < end; i += 1) {
+    const v = tokens[i].value;
+    if (v === '(' || v === '[' || v === '{') depth += 1;
+    else if (v === ')' || v === ']' || v === '}') depth -= 1;
+    else if (v === ',' && depth === 0) { args.push([cur, i]); cur = i + 1; }
+  }
+  if (cur < end) args.push([cur, end]);
+  return args;
 }
 
 function findBalanced(tokens, openIndex, openSym, closeSym) {
@@ -275,8 +311,11 @@ export function findProductionUnwrapsInSource(source) {
           if (nextEnd === -1) break;
           i = nextEnd + 1;
         }
-        // 前进到该 item 的闭合 } 或终止 ;
+        // 前进到该 item 的闭合 }、终止 ; 或顶层 ,（struct 字段 / enum variant / match arm 以逗号结尾）。
+        // 只有花括号、圆括号、方括号深度都为 0 的逗号/分号才是 item 边界，严禁误吞后续生产代码。
         let braceDepth = 0;
+        let parenDepth = 0;
+        let bracketDepth = 0;
         let sawBrace = false;
         while (i < tokens.length) {
           const val = tokens[i].value;
@@ -289,7 +328,15 @@ export function findProductionUnwrapsInSource(source) {
               i += 1;
               break;
             }
-          } else if (val === ';' && braceDepth === 0) {
+          } else if (val === '(') {
+            parenDepth += 1;
+          } else if (val === ')') {
+            parenDepth -= 1;
+          } else if (val === '[') {
+            bracketDepth += 1;
+          } else if (val === ']') {
+            bracketDepth -= 1;
+          } else if ((val === ';' || val === ',') && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
             i += 1;
             break;
           }
@@ -317,7 +364,12 @@ export function findProductionUnwrapsInSource(source) {
 function collectRustFiles(absRoot, scanRootRel) {
   const absStart = path.join(absRoot, scanRootRel);
   const files = [];
-  if (!fs.existsSync(absStart)) return files;
+  if (!fs.existsSync(absStart)) {
+    throw new CliError('usage.bad-root', `扫描目录不存在：${scanRootRel}`, `确认 --roots 里的目录在仓库内存在，当前根目录：${absRoot}`);
+  }
+  if (!fs.statSync(absStart).isDirectory()) {
+    throw new CliError('usage.bad-root', `扫描路径不是目录：${scanRootRel}`, '确认 --roots 只包含目录，不要指向文件');
+  }
 
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -345,6 +397,13 @@ function crateLabelFor(relPath) {
 
 export function scanRustUnwraps({ root = ROOT, roots = DEFAULT_ROOTS, baseline = null, zero = false } = {}) {
   const absRoot = path.resolve(root);
+  if (!fs.existsSync(absRoot)) {
+    throw new CliError('usage.bad-root', `仓库根目录不存在：${absRoot}`, '确认 --root 指向真实仓库根，或省略 --root 使用当前仓库');
+  }
+  if (!fs.statSync(absRoot).isDirectory()) {
+    throw new CliError('usage.bad-root', `仓库根不是目录：${absRoot}`, '确认 --root 指向目录而非文件');
+  }
+
   const byFile = {};
   const byCrate = {};
   let totalFiles = 0;
@@ -380,10 +439,21 @@ export function scanRustUnwraps({ root = ROOT, roots = DEFAULT_ROOTS, baseline =
     }
   }
 
-  if (baseline && typeof baseline === 'object') {
-    const allowedMap = baseline.files && typeof baseline.files === 'object' ? baseline.files : baseline;
+  if (baseline != null) {
+    if (typeof baseline !== 'object' || Array.isArray(baseline)) {
+      throw new CliError('usage.bad-baseline', '--baseline 内容须为对象（{ files: { 文件: 非负整数 } }）', '例：{ "files": { "packages/forma/crates/demo/src/lib.rs": 3 } }');
+    }
+    const allowedMap = baseline.files && typeof baseline.files === 'object' && !Array.isArray(baseline.files) ? baseline.files : baseline;
+    if (typeof allowedMap !== 'object' || Array.isArray(allowedMap)) {
+      throw new CliError('usage.bad-baseline', '--baseline 的 files 字段须为对象（{ 文件: 非负整数 }）', '例：{ "files": { "packages/forma/crates/demo/src/lib.rs": 3 } }');
+    }
+    for (const [file, allowed] of Object.entries(allowedMap)) {
+      if (!Number.isInteger(allowed) || allowed < 0) {
+        throw new CliError('usage.bad-baseline', `--baseline 条目「${file}」须为有限非负整数，收到 ${JSON.stringify(allowed)}`, '基线值只能是 0、1、2 等整数，不要用字符串、小数、负数、NaN 或对象');
+      }
+    }
     for (const [file, info] of Object.entries(byFile)) {
-      const allowed = Object.hasOwn(allowedMap, file) ? Number(allowedMap[file]) : 0;
+      const allowed = Object.hasOwn(allowedMap, file) ? allowedMap[file] : 0;
       if (info.count > allowed) {
         violations.push({
           kind: 'baseline-exceeded',
@@ -395,8 +465,7 @@ export function scanRustUnwraps({ root = ROOT, roots = DEFAULT_ROOTS, baseline =
         });
       }
     }
-    for (const [file, rawAllowed] of Object.entries(allowedMap)) {
-      const allowed = Number(rawAllowed);
+    for (const [file, allowed] of Object.entries(allowedMap)) {
       const actual = byFile[file]?.count ?? 0;
       if (actual < allowed) {
         violations.push({

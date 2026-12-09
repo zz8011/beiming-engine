@@ -60,6 +60,105 @@ pub fn after_tests(x: Option<i32>) -> i32 {
   assert.deepEqual(hits.map(h => h.line), [10, 12, 39]);
 });
 
+test('P2-1 谓词精度：any(test, ...) / not(test) 不视为 test-only，仅可证的 test / all(test, ...) 才跳过', () => {
+  const sample = `
+#[cfg(any(test, unix))]
+fn any_gated() {
+    let _ = Some(1).unwrap();
+}
+
+#[cfg(all(test, unix))]
+fn all_gated() {
+    let _ = Some(2).unwrap();
+}
+
+#[cfg(not(test))]
+fn not_gated() {
+    let _ = Some(3).unwrap();
+}
+
+pub fn prod(x: Option<i32>) -> i32 {
+    x.unwrap()
+}
+`;
+  const hits = findProductionUnwrapsInSource(sample);
+  assert.equal(hits.length, 3, JSON.stringify(hits));
+  assert.deepEqual(hits.map(h => h.line), [4, 14, 18]);
+});
+
+test('P2-2 逗号边界：#[cfg(test)] 修饰的 struct 字段 / enum variant / match arm 以顶层逗号终止，不吞后续生产代码', () => {
+  const sample = `
+struct S {
+    #[cfg(test)]
+    test_field: Option<u32>,
+    prod_field: Option<u32>,
+}
+
+enum E {
+    #[cfg(test)]
+    TestVariant(u32),
+    ProdVariant(u32),
+}
+
+pub fn choose(x: Option<u32>) -> u32 {
+    match x {
+        #[cfg(test)]
+        Some(v) => v,
+        None => x.unwrap(),
+    }
+}
+`;
+  const hits = findProductionUnwrapsInSource(sample);
+  assert.equal(hits.length, 1, JSON.stringify(hits));
+  assert.deepEqual(hits.map(h => h.line), [18]);
+});
+
+test('P2-3 Fail-Closed：--root / --roots 指向不存在或非目录路径时显式报错且非零退出', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-rust-unwrap-root-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 仓库根不存在
+  const missing = path.join(dir, 'does-not-exist');
+  assert.throws(() => scanRustUnwraps({ root: missing }), /不存在/);
+
+  // 仓库根是文件而非目录
+  const aFile = path.join(dir, 'root.txt');
+  fs.writeFileSync(aFile, 'not a dir', 'utf8');
+  assert.throws(() => scanRustUnwraps({ root: aFile }), /不是目录/);
+
+  // --roots 中某个目录不存在（或不是目录）
+  const scanDir = path.join(dir, 'repo');
+  fs.mkdirSync(path.join(scanDir, 'packages/forma/crates/demo/src'), { recursive: true });
+  fs.writeFileSync(path.join(scanDir, 'packages/forma/crates/demo/src/lib.rs'), 'pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n', 'utf8');
+  assert.throws(() => scanRustUnwraps({ root: scanDir, roots: ['packages/forma', 'missing-dir'] }), /不存在/);
+
+  // CLI 契约：不存在的 --root 非零退出（usage.bad-root → 2），绝不静默返回 0
+  const cli = spawnSync(process.execPath, [CLI, '--root', missing, '--zero', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(cli.status, 2, cli.stdout + cli.stderr);
+  assert.match(cli.stderr, /不存在/);
+});
+
+test('P2-4 Fail-Closed：baseline 条目值必须为有限非负整数，拒绝字符串 / NaN / 负数 / 小数 / 对象', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-rust-unwrap-baseline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  };
+  write('packages/forma/crates/demo/src/lib.rs', 'pub fn f(x: Option<i32>) -> i32 { x.unwrap() }\n');
+  write('beiming/sources/core/path/src/ok.rs', 'pub fn g(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n');
+
+  for (const bad of ['2', NaN, -1, 1.5, { n: 1 }, Infinity]) {
+    const baseline = { files: { 'packages/forma/crates/demo/src/lib.rs': bad } };
+    assert.throws(() => scanRustUnwraps({ root: dir, baseline }), /非负整数/);
+  }
+
+  // 顶层 baseline 不是对象也要 Fail-Closed
+  assert.throws(() => scanRustUnwraps({ root: dir, baseline: [] }), /须为对象/);
+  assert.throws(() => scanRustUnwraps({ root: dir, baseline: 'nope' }), /须为对象/);
+});
+
 test('目录过滤、--zero 与 --baseline 只减不增门禁（含过期基线报错）', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-rust-unwrap-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -120,9 +219,11 @@ test('CLI 契约：--help 与 --zero --json 门禁（合规 fixture 退 0，违�
     fs.writeFileSync(abs, content, 'utf8');
   };
 
-  // 合规 fixture：生产路径无 .unwrap()，tests/ 被跳过 → 门禁退 0
+  // 合规 fixture：生产路径无 .unwrap()，tests/ 被跳过 → 门禁退 0。
+  // 默认扫描根之一 beiming/sources/core/path/src 也必须存在（Fail-Closed：根目录缺失会报错），此处建空目录。
   write('packages/forma/crates/demo/src/lib.rs', 'pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n');
   write('packages/forma/crates/demo/tests/skip.rs', 'fn t() { Some(1).unwrap(); }\n');
+  fs.mkdirSync(path.join(dir, 'beiming/sources/core/path/src'), { recursive: true });
   const zero = spawnSync(process.execPath, [CLI, '--root', dir, '--zero', '--json'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(zero.status, 0, zero.stdout + zero.stderr);
   const env = JSON.parse(zero.stdout);
