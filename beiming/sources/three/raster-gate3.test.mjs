@@ -15,7 +15,7 @@ import { sampleFrame } from './fire-breath/scene.js';
 import { createWeather } from './fire-breath/post-weather.js';
 import { evaluateRasterGate, evaluateRasterSample, REQUIRED_NEGATIVE_CONTROLS } from '../../verify/raster-gate.mjs';
 import config from '../../verify/raster-gate.json' with { type: 'json' };
-import { probeOffscreenGpu } from '../../../core/backends/webgpu/host.mjs';
+import { probeOffscreenGpu } from '../../host/offscreen/host.mjs';
 import { applyAO } from '../../cards/post/ao/three.js';
 import { evaluateAOPixel, glDepthSampler } from '../../cards/_raster/post/ao/raster.mjs';
 import { volumetricCPU } from '../../cards/post/volumetric/three.js';

@@ -1,7 +1,8 @@
 // S8：three 离屏实验宿主注册（严禁进入主线验收与考题）、host:'any' 解析与页面/离屏双宿主像素对拍（PSNR ≥ 50 dB 且差 > 5 级像素 ≤ 0.1%）
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -11,10 +12,11 @@ import { scaffold } from '../../api/films.mjs';
 import { startServer } from '../../api/server.mjs';
 import {
   compareHostFrames,
-  createHost,
   linearRgbaToUint8,
+  openOffscreenHost,
   probeOffscreenGpu,
-} from '../../../core/backends/webgpu/host.mjs';
+} from '../../host/offscreen/host.mjs';
+import { startSource } from '../../host/page/host.mjs';
 import { checks as lockChecks } from '../../kernel/contracts/lock/check.mjs';
 import { loadContracts } from '../../kernel/contracts/validate.mjs';
 import { SHOT_INPUT_EXAM, shotInput } from '../../kernel/eval/input.mjs';
@@ -26,7 +28,6 @@ import { planOpen } from './plan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const isCode = (code) => (err) => err instanceof SourceError && err.code === code;
-const isBadCompareArg = (err) => err?.code === 'INVALID_VALUE' || err?.legacyCode === 'usage.bad-argument' || err?.code === 'usage.bad-argument';
 
 function resolvePlaywrightBrowsersDir(env = process.env, cwd = process.cwd()) {
   const root = resolve(HERE, '../../..'), envPath = env.PLAYWRIGHT_BROWSERS_PATH;
@@ -289,72 +290,191 @@ test('S8-3 compareHostFrames 对拍比较器算式：精确 PSNR ≥ 50 dB 且�
   assert.equal(compareHostFrames(f32A, f32B, { width, height }).psnrDb, Infinity);
   assert.equal(linearRgbaToUint8(new Uint8ClampedArray([10, 20, 30, 255]))[2], 30);
 
-  assert.throws(() => compareHostFrames(base, base, null), isBadCompareArg);
-  assert.throws(() => compareHostFrames(base, base, { width: 0, height: 10 }), isBadCompareArg);
-  assert.throws(() => compareHostFrames(base, base, { width: 100, height: 10, minPsnr: -1 }), isBadCompareArg);
-  assert.throws(() => compareHostFrames(base, base, { width: 100, height: 10, maxDiff5Ratio: 1.5 }), isBadCompareArg);
-  assert.throws(() => compareHostFrames(base, base, { width: 100, height: 10, stray: 1 }), isBadCompareArg);
-  assert.throws(() => compareHostFrames(base.subarray(0, 16), base, { width: 100, height: 10 }), isBadCompareArg);
-  assert.throws(() => compareHostFrames([1, 2, 3, 4], base, { width: 1, height: 1 }), isBadCompareArg);
+  assert.throws(() => compareHostFrames(base, base, null), isCode('usage.bad-argument'));
+  assert.throws(() => compareHostFrames(base, base, { width: 0, height: 10 }), isCode('usage.bad-argument'));
+  assert.throws(() => compareHostFrames(base, base, { width, height, minPsnr: -1 }), isCode('usage.bad-argument'));
+  assert.throws(() => compareHostFrames(base, base, { width, height, maxDiff5Ratio: 1.5 }), isCode('usage.bad-argument'));
+  assert.throws(() => compareHostFrames(base, base, { width, height, stray: 1 }), isCode('usage.bad-argument'));
+  assert.throws(() => compareHostFrames(base.subarray(0, 16), base, { width, height }), isCode('usage.bad-argument'));
+  assert.throws(() => compareHostFrames([1, 2, 3, 4], base, { width: 1, height: 1 }), isCode('usage.bad-argument'));
 });
 
-test('S8-4 统一 WebGPU 离屏宿主（core/backends/webgpu/host.mjs）多帧确定性渲染与对拍比较器校验', async (t) => {
-  const W = 64;
-  const H = 64;
+test('S8-4 host:any 镜头真实双宿主对拍（Chromium page WebGL2 vs Node+Dawn offscreen WebGPU）：多帧 PSNR ≥ 50 dB 且差 > 5 级像素 ≤ 0.1%', async (t) => {
+  // 主线验收与考题下 openOffscreenHost 必须直接拒绝
+  await assert.rejects(() => openOffscreenHost({ mainline: true }), isCode('contract.unsupported-mode'));
+  await assert.rejects(() => openOffscreenHost({ exam: true }), isCode('contract.unsupported-mode'));
+
+  const W = 320;
+  const H = 180;
+  const FILM = {
+    format: 'film/3.0',
+    id: 's8-dual-host-parity',
+    output: { size: [W, H], fps: '24/1', frames: 12 },
+    shots: [
+      {
+        id: 'parity',
+        in: 0,
+        out: 12,
+        source: 'three',
+        host: 'any',
+        mode: 'native-code',
+        entry: 's8-parity.shot.js',
+        colorRef: 'display',
+        seed: 19,
+        shutter: { angleDeg: 180, samples: 4 },
+      },
+    ],
+  };
+
+  const input = shotInput(FILM, 'parity');
+  assert.deepEqual(resolveThreeHost(input.shot, { allowExperimental: true }), ['page', 'offscreen']);
+  assert.equal(resolveThreeHost(input.shot, { allowExperimental: true, mainline: true }), 'page');
+
   const gpuProbe = await probeOffscreenGpu();
   if (!gpuProbe.available) {
-    t.skip(`跳过真实 GPU 离屏校验（Dawn WebGPU 不可用：${gpuProbe.reason}）`);
+    t.skip(`跳过真实 GPU 双宿主对拍（Dawn WebGPU 不可用：${gpuProbe.reason}）`);
     return;
   }
-  const host = await createHost({ gpu: gpuProbe, width: W, height: H, fps: 24 });
-  try {
-    const work = await host.load({
-      build({ THREE, renderer, width, height }) {
-        const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x305080);
-        const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-        camera.position.set(0, 0, 4);
-        const mesh = new THREE.Mesh(
-          new THREE.BoxGeometry(1.2, 1.2, 1.2),
-          new THREE.MeshBasicMaterial({ color: 0xe08040 }),
-        );
-        scene.add(mesh);
-        return {
-          render(f) {
-            mesh.rotation.y = f * 0.3;
-            renderer.render(scene, camera);
-          },
-          dispose() {
-            mesh.geometry.dispose();
-            mesh.material.dispose();
-          },
-        };
-      },
-    });
-    const frameA = await host.renderFrame(work, 0);
-    const frameB = await host.renderFrame(work, 0);
-    assert.equal(frameA.length, W * H * 4);
-    const parity = compareHostFrames(frameA, frameB, { width: W, height: H });
-    assert.equal(parity.ok, true);
-    assert.equal(parity.psnrDb, Infinity);
+  if (!isChromiumInstalled()) {
+    t.skip('跳过真实 GPU 双宿主对拍（Chromium 页面宿主未安装）');
+    return;
+  }
 
-    const tampered = new Uint8Array(frameA);
-    const tamperPixels = Math.ceil(W * H * 0.002);
-    for (let i = 0; i < tamperPixels; i++) {
-      tampered[i * 4] = tampered[i * 4] <= 240 ? tampered[i * 4] + 12 : tampered[i * 4] - 12;
+  let pageSource;
+  try {
+    pageSource = await startSource();
+  } catch (e) {
+    if (/Executable doesn't exist/i.test(String(e?.message ?? e))) {
+      t.skip(`跳过真实 GPU 双宿主对拍（Chromium 可执行文件不存在：${String(e?.message ?? e).split('\n')[0]}）`);
+      return;
     }
-    const negParity = compareHostFrames(frameA, tampered, { width: W, height: H });
-    assert.equal(negParity.ok, false, '真实离屏帧注入 >0.1% 像素偏移后必须被检出失败');
+    throw e;
+  }
+
+  const offscreenSource = await openOffscreenHost();
+  const workspace = await mkdtemp(join(tmpdir(), 'beiming-s8-'));
+  try {
+    // 离屏实验宿主在 open 阶段同样拒收 mainline / exam（含通过标准 shotInput 传入的考题片）
+    await assert.rejects(
+      () => offscreenSource.open(input, { lock: null, tier: 'final', workspace, filmDir: HERE, mainline: true }),
+      isCode('contract.unsupported-mode'),
+    );
+    await assert.rejects(
+      () => offscreenSource.open(input, { lock: null, tier: 'final', workspace, filmDir: HERE, exam: true }),
+      isCode('contract.unsupported-mode'),
+    );
+    const question = JSON.parse(readFileSync(resolve(HERE, '../../kernel/contracts/question-file/examples/minimal.json'), 'utf8'));
+    const { film: examFilm } = scaffold({ id: 'review', question });
+    examFilm.shots = [{ ...FILM.shots[0], id: 's01' }];
+    await assert.rejects(
+      () => offscreenSource.open(shotInput(examFilm, 's01'), { lock: null, tier: 'final', workspace, filmDir: HERE }),
+      isCode('contract.unsupported-mode'),
+    );
+
+    const pageSession = await pageSource.open(input, { lock: null, tier: 'final', workspace, filmDir: HERE });
+    const offscreenSession = await offscreenSource.open(input, { lock: null, tier: 'final', workspace, filmDir: HERE });
+    try {
+      assert.deepEqual(offscreenSession.manifest(), pageSession.manifest());
+
+      for (const frame of [0, 4]) {
+        const pageRes = await pageSession.render(frame, {}, ['color', 'meta']);
+        assert.equal(pageRes.meta.source.host, 'page');
+        const lock = {
+          film: FILM.id,
+          seeds: { parity: 19 },
+          shots: { parity: { shutterSamples: 4 } },
+          sources: { three: { host: 'page', version: pageSource.caps().version } },
+        };
+        assert.deepEqual(
+          lockChecks.LK6({ format: 'lock-check/0.1', lock, renders: [pageRes.meta.source] }),
+          [],
+        );
+        const pageBytes = await readFile(join(workspace, pageRes.layers.color.file));
+        const pageF32 = new Float32Array(pageBytes.buffer, pageBytes.byteOffset, pageBytes.byteLength / 4);
+        const pageRgba = linearRgbaToUint8(pageF32);
+
+        const offRes = await offscreenSession.render(frame, {}, ['color', 'meta']);
+        assert.equal(offRes.meta.source.host, 'offscreen');
+        assert.equal(offRes.meta.ext['three.experimental'], true);
+
+        const parity = compareHostFrames(pageRgba, offRes.rgba, {
+          width: W,
+          height: H,
+          minPsnr: 50,
+          maxDiff5Ratio: 0.001,
+        });
+        assert.equal(
+          parity.ok,
+          true,
+          `第 ${frame} 帧双宿主对拍未达标：PSNR=${parity.psnrDb} dB，diffOver5Ratio=${parity.diffOver5Ratio}（maxDiff=${parity.maxChannelDiff}）`,
+        );
+        assert.ok(parity.psnrDb >= 50, `第 ${frame} 帧 PSNR 必须 ≥ 50 dB，实际 ${parity.psnrDb}`);
+        assert.ok(parity.diffOver5Ratio <= 0.001, `第 ${frame} 帧差 > 5 级像素比必须 ≤ 0.1%，实际 ${parity.diffOver5Ratio}`);
+
+        // 在真实离屏帧上注入 > 0.1% 像素的 +12 级局部篡改作为负对照，断言比较器必然检出失败
+        const tampered = new Uint8Array(offRes.rgba);
+        const tamperPixels = Math.ceil(W * H * 0.002);
+        for (let i = 0; i < tamperPixels; i++) {
+          tampered[i * 4] = tampered[i * 4] <= 240 ? tampered[i * 4] + 12 : tampered[i * 4] - 12;
+        }
+        const negParity = compareHostFrames(pageRgba, tampered, { width: W, height: H });
+        assert.equal(negParity.ok, false, '真实对拍帧注入 >0.1% 像素偏移后必须被检出失败');
+      }
+    } finally {
+      await pageSession.close();
+      await offscreenSession.close();
+    }
+
+    // 既有原生镜头（如 cards-probe.shot.js 调用 ctx.tracks.apply(f, sub)）在双宿主下均正常出帧对拍
+    const probeInput = {
+      film: 'f_tracks_probe',
+      shot: {
+        id: 's_probe',
+        in: 0,
+        out: 2,
+        seed: 19,
+        source: 'three',
+        host: 'any',
+        mode: 'native-code',
+        entry: 'cards-probe.shot.js',
+        colorRef: 'display',
+      },
+      output: { size: [W, H], fps: '24/1' },
+    };
+    const pageHostDir = resolve(HERE, '../../host/page');
+    const pageProbeSession = await pageSource.open(probeInput, { lock: null, tier: 'final', workspace, filmDir: pageHostDir });
+    const offProbeSession = await offscreenSource.open(probeInput, { lock: null, tier: 'final', workspace, filmDir: pageHostDir });
+    try {
+      const pageProbeRes = await pageProbeSession.render(0, {}, ['color', 'meta']);
+      const offProbeRes = await offProbeSession.render(0, {}, ['color', 'meta']);
+      assert.deepEqual(pageProbeRes.layers.color.shape, [H, W, 4]);
+      assert.equal(offProbeRes.rgba.length, W * H * 4);
+      assert.equal(offProbeRes.meta.readings?.['probe.hasTracksCamera'], 0);
+    } finally {
+      await pageProbeSession.close();
+      await offProbeSession.close();
+    }
   } finally {
-    await host.dispose();
+    await offscreenSource.stop();
+    await pageSource.stop();
+    await rm(workspace, { recursive: true, force: true });
   }
 });
 
-test('S8-5 统一离屏宿主不可用时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE（exitCode=3）', async () => {
-  await assert.rejects(
-    () => createHost({ width: 64, height: 64, probe: async () => ({ available: false, reason: 'no-adapter' }) }),
-    (err) => err?.code === 'ENV_BACKEND_UNAVAILABLE' && err?.exitCode === 3 && err?.httpStatus === 503,
+test('S8-5 严格跳过条件：仅在真实缺少 Dawn 或 Chromium 时跳过，双宿主均已安装时运行时故障（如 TMPDIR 非目录）必须失败不得假绿', async (t) => {
+  const gpuProbe = await probeOffscreenGpu();
+  if (!gpuProbe.available || !isChromiumInstalled()) {
+    t.skip('当前环境缺少 Dawn 或 Chromium，跳过双宿主就绪下的故障不静默跳过断言');
+    return;
+  }
+  const { NODE_TEST_CONTEXT: _ignored, ...baseEnv } = process.env;
+  const r = spawnSync(
+    process.execPath,
+    ['--test', '--test-reporter=tap', '--test-name-pattern=S8-4', fileURLToPath(import.meta.url)],
+    { encoding: 'utf8', env: { ...baseEnv, TMPDIR: '/dev/null' } },
   );
+  assert.notEqual(r.status, 0, '两个宿主均已安装，临时目录故障应使真实对拍失败');
+  assert.ok(!r.stdout.includes('# SKIP'), '两个宿主均已安装时，临时目录故障不得标为 # SKIP');
 });
 
 test('S8-6 正式写片与签锁链（applyFilmWrite / HTTP PUT / L1 / LK4）一致只收具体宿主 page，拒绝 any 与 offscreen', async () => {
