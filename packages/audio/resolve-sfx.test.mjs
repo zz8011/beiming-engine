@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as audio from './index.mjs';
 
 function makeTempDir(t, prefix = 'bm-audio-') {
@@ -294,7 +295,7 @@ test('resolveSfx：合规扫描跳过二进制 bytes 载荷（受限堆下大 PC
   const dir = makeTempDir(t);
   const cacheDir = path.join(dir, 'cache');
   const probe = path.join(dir, 'oom-probe.mjs');
-  const resolveSfxPath = path.join(import.meta.dirname, 'resolve-sfx.mjs');
+  const resolveSfxPath = pathToFileURL(path.join(import.meta.dirname, 'resolve-sfx.mjs')).href;
   fs.writeFileSync(probe, [
     `import { resolveSfx } from ${JSON.stringify(resolveSfxPath)};`,
     'const bytes = new Uint8Array(2 * 1024 * 1024);',
