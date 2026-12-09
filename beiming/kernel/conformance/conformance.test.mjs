@@ -87,6 +87,27 @@ test('T2 的扫描清单不进基准：__bench__ 目录和 *.bench.mjs 不扫、
   assert.deepEqual(judged(runtime), ['T2']);
 });
 
+test('按名排除只挡没人引的：渲染路径文件顺着引用链实际引到的 __bench__、*.bench、*.test 脚本拉回清单，读了墙钟照报；没人引的照旧不进', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-k8-pullback-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['core/kernel/__bench__', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page']) mkdirSync(join(root, dir), { recursive: true });
+  const perf = ['performance', 'now'].join('.'), clock = ['Date', 'now'].join('.'), born = `new ${'Date'}`;
+  // 渲染路径文件引了两份按名该排除的脚本，里面读了墙钟；evil.bench.mjs 再引一份 __bench__ 里不带后缀的 .cjs。另有两份没人引
+  writeFileSync(join(root, 'core/kernel/uses-evil.mjs'), "import './__bench__/evil.bench.mjs';\nimport './helper.test.mjs';\n");
+  writeFileSync(join(root, 'core/kernel/__bench__/evil.bench.mjs'), `import './sampler.cjs';\nconst t0 = ${perf}();\n`);
+  writeFileSync(join(root, 'core/kernel/__bench__/sampler.cjs'), `const t0 = ${born}();\n`);
+  writeFileSync(join(root, 'core/kernel/helper.test.mjs'), `const t0 = ${clock}();\n`);
+  for (const f of ['core/kernel/__bench__/standalone.bench.mjs', 'core/kernel/__bench__/sampler.js', 'core/kernel/orphan.test.js']) writeFileSync(join(root, f), `const t0 = ${perf}();\n`);
+  const files = renderSourceFiles(root), report = scanFiles(root, files);
+  const pulled = ['core/kernel/__bench__/evil.bench.mjs', 'core/kernel/__bench__/sampler.cjs', 'core/kernel/helper.test.mjs'];
+  assert.deepEqual(report.wallClock, [{ path: pulled[0], call: perf }, { path: pulled[1], call: born }, { path: pulled[2], call: clock }]);
+  assert.deepEqual(files, [...pulled, 'core/kernel/uses-evil.mjs']); // 排好序：没人引的三份不在
+  // 仓库里现在没有渲染路径文件引测试或基准：清单照旧一处不多，除白名单那一处外没有命中
+  const repo = fileURLToPath(REPO), listed = renderSourceFiles(repo);
+  assert.equal(listed.some((f) => f.includes('/__bench__/') || /\.(?:test|bench)\.m?js$/.test(f)), false);
+  assert.deepEqual(scanFiles(repo, listed, [{ path: 'beiming/host/page/clock.js', call: perf }]).wallClock, []);
+});
+
 test('静态扫描认得出墙钟和不带种子的随机，白名单只放行点名的那一处', () => {
   // 被找的调用名拆开写：这个目录也会被同样的规则搜
   const clock = ['Date', 'now'].join('.'), perf = ['performance', 'now'].join('.'), random = ['Math', 'random'].join('.');
