@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,7 @@ rl.on('line', (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
-  if (mode === 'hang' && req.op === 'render') return;
+  if (mode === 'hang' && req.op === 'render') { process.stderr.write('READY_HANG\\n'); return; }
   if (mode === 'bad-json' && req.op === 'render') { process.stdout.write('{not-json\\n'); return; }
   if (mode === 'bad-frame' && req.op === 'render') {
     send({ id: req.id, ok: true, result: { frame: 0, width: 2, height: 2, format: 'rgba8', pixels: [1, 2] } });
@@ -196,21 +197,78 @@ test('child.stdin 异步 EPIPE 不崩宿主：秒退子进程 + 大 payload 写�
   await client.close();
 });
 
-test('AbortSignal 取消挂起 render：< 500ms 内 settle 且不挂到超时', async (t) => {
+function createTrackedHangSpawn() {
+  let spawnedChild = null;
+  let resolveReady;
+  let resolveExit;
+  const readyHang = new Promise((resolve) => { resolveReady = resolve; });
+  const childExited = new Promise((resolve) => { resolveExit = resolve; });
+  const spawnFn = (command, args, options) => {
+    const child = spawn(command, args, options);
+    spawnedChild = child;
+    let buf = '';
+    child.stderr?.on('data', (chunk) => {
+      buf += String(chunk);
+      if (buf.includes('READY_HANG')) resolveReady();
+    });
+    child.once('exit', (code, signal) => resolveExit({ code, signal }));
+    return child;
+  };
+  return { spawnFn, readyHang, childExited, getChild: () => spawnedChild };
+}
+
+test('单次 AbortSignal 取消挂起 render：握手后立即以指定原因拒绝并退出子进程', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-abort-'));
   const workerPath = path.join(dir, 'worker.mjs');
   await fs.writeFile(workerPath, MOCK_IPC_WORKER_SOURCE, 'utf8');
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
-  const backend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 5000 });
+  const tracker = createTrackedHangSpawn();
+  const backend = createIpcJsonlBackend({
+    id: 'ext.mock-ipc',
+    command: process.execPath,
+    args: [workerPath, 'hang'],
+    timeoutMs: 30_000,
+    spawnFn: tracker.spawnFn,
+  });
   const session = await backend.open({ id: 's1' });
   const controller = new AbortController();
-  const started = performance.now();
   const pending = session.renderFrame(0, {}, controller.signal);
-  setTimeout(() => controller.abort(), 30);
-  await assert.rejects(pending);
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 500, `abort 后 settle 耗时 ${Math.round(elapsed)}ms，应 < 500ms`);
+  await tracker.readyHang;
+  controller.abort(new Error('cancel-now'));
+  await assert.rejects(pending, (err) => err instanceof Error && err.message === 'cancel-now');
   await session.close();
+  await tracker.childExited;
+  const child = tracker.getChild();
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+});
+
+test('open(shot, signal) 绑定 session 级 AbortSignal：挂起 renderFrame(0) 无单次 sig 也立即取消并退出子进程', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-session-abort-'));
+  const workerPath = path.join(dir, 'worker.mjs');
+  await fs.writeFile(workerPath, MOCK_IPC_WORKER_SOURCE, 'utf8');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const tracker = createTrackedHangSpawn();
+  const backend = createIpcJsonlBackend({
+    id: 'ext.mock-ipc',
+    command: process.execPath,
+    args: [workerPath, 'hang'],
+    timeoutMs: 30_000,
+    spawnFn: tracker.spawnFn,
+  });
+  const controller = new AbortController();
+  const session = await backend.open({ id: 's1' }, controller.signal);
+  const pending = session.renderFrame(0);
+  await tracker.readyHang;
+  controller.abort(new Error('session-cancel'));
+  await assert.rejects(pending, (err) => err instanceof Error && err.message === 'session-cancel');
+  await assert.rejects(() => session.renderFrame(1), (err) => err instanceof Error && err.message === 'session-cancel');
+  await assert.rejects(() => session.query({}), (err) => err instanceof Error && err.message === 'session-cancel');
+  await assert.rejects(() => session.probe({}), (err) => err instanceof Error && err.message === 'session-cancel');
+  await session.close();
+  await tracker.childExited;
+  const child = tracker.getChild();
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
 });
 

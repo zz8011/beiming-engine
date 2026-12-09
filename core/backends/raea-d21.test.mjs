@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -7,10 +8,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
-import { computeDirectorySha256, createRaeaBackend, resolveRaeaBinary, verifyRaeaD21Lock } from './raea.mjs';
+import {
+  DEFAULT_RAEA_ENV_KEYS,
+  computeDirectorySha256,
+  createRaeaBackend,
+  resolveRaeaBinary,
+  verifyRaeaD21Lock,
+} from './raea.mjs';
 
 const VERSION = '0.1.0-checkout';
-const isCoreErrorUnavailable = (err) => err instanceof CoreError && err.code === 'ENV_BACKEND_UNAVAILABLE' && err.exitCode === 3 && err.httpStatus === 503;
+const isCoreErrorUnavailable = (err) => (
+  err instanceof CoreError && err.code === 'ENV_BACKEND_UNAVAILABLE' && err.exitCode === 3 && err.httpStatus === 503
+);
 
 const bundleLibName = () => (process.platform === 'darwin'
   ? 'libbeiming_raea_bundle.dylib'
@@ -18,12 +27,84 @@ const bundleLibName = () => (process.platform === 'darwin'
 
 const sha256Of = (p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 
-// 模拟真实 beiming-raea CLI 行为：空参打印 help 直接退出、支持 --version 与 render 子命令。
+// 模拟真实 beiming-raea CLI 行为：空参打印 help 直接退出；--version 返回版本；
+// render 仅接受 .png 输出并用 zlib.deflateSync + CRC32 写出真实合法 PNG（拒绝 .json）。
 const STUB_SOURCE = `
 const fs = require('node:fs');
+const zlib = require('node:zlib');
 const args = process.argv.slice(2);
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const t = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crcBuf]);
+}
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
+}
+function encodePng(width, height, colorType, rawPixels, filterPerRow) {
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const scanlines = Buffer.alloc(height * (1 + stride));
+  for (let y = 0; y < height; y++) {
+    const f = filterPerRow ? filterPerRow(y) : 0;
+    const outOff = y * (1 + stride);
+    scanlines[outOff] = f;
+    for (let x = 0; x < stride; x++) {
+      const val = rawPixels[y * stride + x];
+      const left = x >= bpp ? rawPixels[y * stride + x - bpp] : 0;
+      const up = y > 0 ? rawPixels[(y - 1) * stride + x] : 0;
+      const upLeft = (x >= bpp && y > 0) ? rawPixels[(y - 1) * stride + x - bpp] : 0;
+      let enc = val;
+      if (f === 1) enc = (val - left) & 0xff;
+      else if (f === 2) enc = (val - up) & 0xff;
+      else if (f === 3) enc = (val - ((left + up) >> 1)) & 0xff;
+      else if (f === 4) enc = (val - paeth(left, up, upLeft)) & 0xff;
+      scanlines[outOff + 1 + x] = enc;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([
+    sig,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(scanlines)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+function flag(name) {
+  const i = args.indexOf(name);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+}
+
 if (args.length === 0) {
-  process.stdout.write('beiming-raea: renders, plays and checks beiming-raea compositions\\nusage: beiming-raea render EDIT.tsx -o OUT\\n');
+  process.stdout.write('beiming-raea: renders, plays and checks beiming-raea compositions\\nusage: beiming-raea render EDIT.tsx -o OUT.png\\n');
   process.exit(0);
 }
 if (args[0] === '--version') {
@@ -31,16 +112,42 @@ if (args[0] === '--version') {
   process.exit(0);
 }
 if (args[0] === 'render') {
-  const o = args.indexOf('-o');
-  const out = o >= 0 ? args[o + 1] : null;
-  const pixels = Array.from({ length: 16 }, () => 9);
-  fs.writeFileSync(out, JSON.stringify({ width: 2, height: 2, format: 'rgba8', pixels }));
+  const entry = args[1] || '';
+  const out = flag('-o');
+  if (!out || !out.endsWith('.png')) {
+    process.stderr.write('unsupported output extension (must be .png)\\n');
+    process.exit(2);
+  }
+  if (entry.includes('corrupt')) {
+    fs.writeFileSync(out, Buffer.from('not-a-valid-png'));
+    process.exit(0);
+  }
+  const frame = Number(flag('--frame') ?? '0');
+  const w = Number(flag('--w') ?? '2');
+  const h = Number(flag('--h') ?? '2');
+  if (entry.includes('rgb.tsx')) {
+    const rgb = Buffer.alloc(w * h * 3);
+    for (let i = 0; i < w * h; i++) {
+      rgb[i * 3] = (10 + i * 20 + frame) & 0xff;
+      rgb[i * 3 + 1] = (30 + i * 15) & 0xff;
+      rgb[i * 3 + 2] = (50 + i * 10) & 0xff;
+    }
+    fs.writeFileSync(out, encodePng(w, h, 2, rgb, (y) => y % 5));
+    process.exit(0);
+  }
+  const rgba = Buffer.alloc(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    rgba[i * 4] = (17 + i * 7 + frame) & 0xff;
+    rgba[i * 4 + 1] = (41 + i * 11) & 0xff;
+    rgba[i * 4 + 2] = (83 + i * 13) & 0xff;
+    rgba[i * 4 + 3] = (200 + (i % 50)) & 0xff;
+  }
+  fs.writeFileSync(out, encodePng(w, h, 6, rgba, (y) => y % 5));
   process.exit(0);
 }
 process.exit(1);
 `;
 
-/** 写跨平台可执行桩：POSIX 用 shebang 脚本，Windows 用 .cmd。返回可被直接 spawn 的路径。 */
 async function writeRaeaStub(binDir) {
   const stubJs = path.join(binDir, 'beiming-raea-stub.js');
   await fsp.writeFile(stubJs, STUB_SOURCE.replaceAll('__VERSION__', VERSION), 'utf8');
@@ -55,7 +162,7 @@ async function writeRaeaStub(binDir) {
   return sh;
 }
 
-/** 构造合法 D21 安装布局：packages/raea 源码 + bin/ + share/beiming_raea/VERSION + .beiming-runtime.json + engine/native/runtime.lock.json。 */
+/** 构造合法 D21 安装布局（使用参数化锁路径 locks/runtime.lock.json，与 MIT 内核边界一致）。 */
 async function makeD21Install(t) {
   const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'beiming-raea-d21-'));
   t.after(() => fsp.rm(repo, { recursive: true, force: true }));
@@ -97,83 +204,108 @@ async function makeD21Install(t) {
     binarySha256,
     bundleSha256,
   };
-  const lockPath = path.join(repo, 'engine', 'native', 'runtime.lock.json');
+  const relLockPath = 'locks/runtime.lock.json';
+  const lockPath = path.join(repo, relLockPath);
   await fsp.mkdir(path.dirname(lockPath), { recursive: true });
   await fsp.writeFile(lockPath, JSON.stringify(lock), 'utf8');
   const manifestFile = path.join(repo, '.beiming-runtime.json');
   await fsp.writeFile(manifestFile, JSON.stringify(manifest), 'utf8');
 
-  return { repo, lockPath, binPath, libFile, manifestFile, raeaSrc, binDir, dirSha };
+  return { repo, relLockPath, lockPath, binPath, libFile, manifestFile, raeaSrc, binDir, dirSha };
 }
 
-test('resolveRaeaBinary 默认按 RAEA_BIN 再 BEIMING_RAEA_BIN 解析，computeDirectorySha256 确定性一致', () => {
-  assert.equal(resolveRaeaBinary({ RAEA_BIN: '/a' }), '/a');
+test('纯 MIT 内核默认仅认 BEIMING_RAEA_BIN，支持 binaryEnvKeys 注入，未传 lockPath 必 Fail-Closed', async () => {
+  assert.deepEqual(DEFAULT_RAEA_ENV_KEYS, ['BEIMING_RAEA_BIN']);
   assert.equal(resolveRaeaBinary({ BEIMING_RAEA_BIN: '/b' }), '/b');
   assert.equal(resolveRaeaBinary({ CUSTOM_BIN: '/c' }, ['CUSTOM_BIN']), '/c');
   assert.equal(resolveRaeaBinary({}), null);
+
+  assert.throws(
+    () => verifyRaeaD21Lock({}),
+    (err) => isCoreErrorUnavailable(err) && err.path === '/raea/runtimeLock',
+  );
+  assert.throws(
+    () => verifyRaeaD21Lock({ lockPath: '   ' }),
+    (err) => isCoreErrorUnavailable(err) && err.path === '/raea/runtimeLock',
+  );
+  const noLockBackend = createRaeaBackend({});
+  await assert.rejects(
+    () => noLockBackend.open({ entry: 'demo.tsx' }),
+    (err) => isCoreErrorUnavailable(err) && err.path === '/raea/runtimeLock',
+  );
 });
 
-test('D21 完整安装校验通过，篡改二进制/清单/VERSION/源码/路径穿越均 Fail-Closed (exitCode=3, HTTP 503)', async (t) => {
+test('D21 完整安装校验、requireBinary=false 回归与篡改 Fail-Closed (exitCode=3, HTTP 503)', async (t) => {
   const inst = await makeD21Install(t);
-  const { repo, binPath, binDir, manifestFile, raeaSrc, dirSha } = inst;
+  const { repo, relLockPath, lockPath, binPath, binDir, manifestFile, raeaSrc, dirSha } = inst;
 
-  // 默认 lockPath（<repo>/engine/native/runtime.lock.json）+ 显式 binaryPath → 全绿
-  const ok = verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo });
+  // requireBinary: false 不传二进制/env 也能通过并返回 binaryPath: null
+  const lockOnly = verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, requireBinary: false });
+  assert.equal(lockOnly.ok, true);
+  assert.equal(lockOnly.binaryPath, null);
+  assert.equal(lockOnly.sourceTreeSha256, dirSha);
+
+  // 显式 lockPath + binaryPath → 全绿
+  const ok = verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath });
   assert.equal(ok.ok, true);
   assert.equal(ok.binaryPath, binPath);
   assert.equal(ok.sourceTreeSha256, dirSha);
 
-  // 缺失二进制 → Fail-Closed
-  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo }), isCoreErrorUnavailable);
+  // 缺失二进制（默认 requireBinary=true）→ Fail-Closed
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath }), isCoreErrorUnavailable);
+
+  // 非法二进制 process.execPath → Fail-Closed
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: process.execPath }), isCoreErrorUnavailable);
 
   // 源码漂移 → Fail-Closed（随后还原）
   const libRs = path.join(raeaSrc, 'src', 'lib.rs');
   await fsp.writeFile(libRs, 'pub fn tick() -> u32 { 2 }\n', 'utf8');
-  assert.throws(() => verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo }), isCoreErrorUnavailable);
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }), isCoreErrorUnavailable);
   await fsp.writeFile(libRs, 'pub fn tick() -> u32 { 1 }\n', 'utf8');
 
   // 篡改二进制字节 → Fail-Closed（随后重写还原）
   await fsp.appendFile(binPath, '\n# tampered\n', 'utf8');
-  assert.throws(() => verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo }), isCoreErrorUnavailable);
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }), isCoreErrorUnavailable);
   await writeRaeaStub(binDir);
-  assert.equal(verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo }).ok, true);
+  assert.equal(verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }).ok, true);
 
   // 篡改 manifest.sourceTree → Fail-Closed（随后还原）
   const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
   await fsp.writeFile(manifestFile, JSON.stringify({ ...manifest, sourceTree: `sha256:${'0'.repeat(64)}` }), 'utf8');
-  assert.throws(() => verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo }), isCoreErrorUnavailable);
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }), isCoreErrorUnavailable);
   await fsp.writeFile(manifestFile, JSON.stringify(manifest), 'utf8');
 
   // 篡改 VERSION → Fail-Closed（随后还原）
   const versionFile = path.join(repo, 'share', 'beiming_raea', 'VERSION');
   await fsp.writeFile(versionFile, '9.9.9\n', 'utf8');
-  assert.throws(() => verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo }), isCoreErrorUnavailable);
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }), isCoreErrorUnavailable);
   await fsp.writeFile(versionFile, `${VERSION}\n`, 'utf8');
 
   // sourceDir 路径穿越 → Fail-Closed
-  await fsp.writeFile(path.join(repo, 'engine', 'native', 'runtime.lock.json'), JSON.stringify({
+  await fsp.writeFile(lockPath, JSON.stringify({
     schemaVersion: 2,
     sourceDir: '../../etc',
     sourceTree: dirSha,
   }), 'utf8');
-  assert.throws(() => verifyRaeaD21Lock({ binaryPath: binPath, repoRoot: repo }), isCoreErrorUnavailable);
+  assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }), isCoreErrorUnavailable);
 });
 
-test('D21 硬负向：真实锁 + process.execPath 必须抛 ENV_BACKEND_UNAVAILABLE', () => {
-  assert.throws(
-    () => verifyRaeaD21Lock({ lockPath: 'engine/native/runtime.lock.json', binaryPath: process.execPath }),
-    isCoreErrorUnavailable,
-  );
-});
-
-test('RAEA 端到端：空参打印 help 的模拟 CLI + 合法 D21 安装 → open/probe/query/render/close 全流程', async (t) => {
+test('RAEA 端到端：open(shot) 保留场景与尺寸、真实 PNG（5 种滤波 + RGB/RGBA）逐字节解码、损坏 PNG 拒放与 CAPS 校准', async (t) => {
   const inst = await makeD21Install(t);
-  const backend = createRaeaBackend({ repoRoot: inst.repo, binaryPath: inst.binPath });
+  const backend = createRaeaBackend({
+    repoRoot: inst.repo,
+    lockPath: inst.relLockPath,
+    binaryPath: inst.binPath,
+  });
 
-  const session = await backend.open({ id: 's1' });
+  // open(shot) 传入场景与尺寸（4x5 覆盖全部 5 种 PNG filter 0..4），后续 renderFrame 不再重复传 entry
+  const session = await backend.open({ entry: 'demo.tsx', width: 4, height: 5 });
   assert.equal(session.caps.backendId, 'beiming-raea');
   assert.equal(session.caps.renderMode, 'realtime-native');
   assert.equal(session.caps.transport, 'ipc-jsonl');
+  assert.deepEqual(session.caps.formats, ['rgba8']);
+  assert.deepEqual(session.caps.aov, []);
+  assert.deepEqual(session.caps.sceneQuery, []);
 
   const probe = await session.probe({ frame: 1 });
   assert.equal(probe.ok, true);
@@ -182,11 +314,39 @@ test('RAEA 端到端：空参打印 help 的模拟 CLI + 合法 D21 安装 → o
   const query = await session.query({});
   assert.equal(query.version, VERSION);
 
-  // render：worker 把场景输入翻译成 render -o，stub 产出 2x2 rgba8 像素 JSON，绝不伪造、绝不打印裸文本
-  const frame = await session.renderFrame(0, { entry: path.join(inst.repo, 'scene.tsx') });
-  assert.equal(frame.width, 2);
-  assert.equal(frame.height, 2);
-  assert.equal(frame.pixels[0], 9);
+  // 不重复传 entry/width/height，自动回退 open(shot) 保存的值
+  const rgbaFrame = await session.renderFrame(3, {});
+  assert.equal(rgbaFrame.frame, 3);
+  assert.equal(rgbaFrame.width, 4);
+  assert.equal(rgbaFrame.height, 5);
+  assert.equal(rgbaFrame.format, 'rgba8');
+  assert.equal(rgbaFrame.colorSpace, 'srgb');
+  assert.ok(rgbaFrame.pixels instanceof Uint8Array);
+  assert.equal(rgbaFrame.pixels.length, 4 * 5 * 4);
+  for (let i = 0; i < 4 * 5; i++) {
+    assert.equal(rgbaFrame.pixels[i * 4], (17 + i * 7 + 3) & 0xff);
+    assert.equal(rgbaFrame.pixels[i * 4 + 1], (41 + i * 11) & 0xff);
+    assert.equal(rgbaFrame.pixels[i * 4 + 2], (83 + i * 13) & 0xff);
+    assert.equal(rgbaFrame.pixels[i * 4 + 3], (200 + (i % 50)) & 0xff);
+  }
+
+  // RGB (colorType=2) 自动补 alpha=255 转 rgba8
+  const rgbFrame = await session.renderFrame(1, { entry: 'rgb.tsx', width: 2, height: 5 });
+  assert.equal(rgbFrame.width, 2);
+  assert.equal(rgbFrame.height, 5);
+  assert.equal(rgbFrame.pixels.length, 2 * 5 * 4);
+  for (let i = 0; i < 2 * 5; i++) {
+    assert.equal(rgbFrame.pixels[i * 4], (10 + i * 20 + 1) & 0xff);
+    assert.equal(rgbFrame.pixels[i * 4 + 1], (30 + i * 15) & 0xff);
+    assert.equal(rgbFrame.pixels[i * 4 + 2], (50 + i * 10) & 0xff);
+    assert.equal(rgbFrame.pixels[i * 4 + 3], 255);
+  }
+
+  // 非法 PNG 必须返回 INVALID_VALUE，绝不伪造像素
+  await assert.rejects(
+    () => session.renderFrame(0, { entry: 'corrupt.tsx' }),
+    (err) => err instanceof CoreError && err.code === 'INVALID_VALUE',
+  );
 
   await session.close();
 });

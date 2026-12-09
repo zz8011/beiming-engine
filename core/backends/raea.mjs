@@ -13,8 +13,7 @@ import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { createIpcJsonlBackend } from './ipc-jsonl.mjs';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const DEFAULT_LOCK_FILE = 'engine/native/runtime.lock.json';
-export const DEFAULT_RAEA_ENV_KEYS = Object.freeze(['RAEA_BIN', 'BEIMING_RAEA_BIN']);
+export const DEFAULT_RAEA_ENV_KEYS = Object.freeze(['BEIMING_RAEA_BIN']);
 const INSTALL_MARK = '.beiming-runtime.json';
 const IGNORED_DIRS = new Set(['target', 'node_modules', '.git', 'dist', '.cache']);
 const SHA256_PREFIX_RE = /^sha256:([0-9a-f]{64})$/i;
@@ -27,7 +26,7 @@ function d21Unavailable(pathStr, message, received) {
     code: 'ENV_BACKEND_UNAVAILABLE',
     path: pathStr,
     received,
-    expected: '通过 D21 runtime.lock.json 校验且已配置有效 RAEA_BIN / BEIMING_RAEA_BIN 的 beiming-raea 二进制',
+    expected: '通过 D21 runtime.lock.json 校验且已配置有效 beiming-raea 二进制（如 BEIMING_RAEA_BIN 或调用方注入的环境变量）',
     message,
   });
 }
@@ -126,7 +125,7 @@ function bundleLibName(platform = process.platform) {
 }
 
 /**
- * 校验 D21 构建清单与二进制安装布局（对标 engine/native/runtime.mjs resolveRuntime）：
+ * 校验 D21 构建清单与二进制安装布局：
  * 1. 可执行文件 realpath 后必须位于 <installRoot>/bin/ 之下；
  * 2. <installRoot>/.beiming-runtime.json 存在且为合法 JSON 对象；
  * 3. manifest.sourceTree 与锁定的源码树哈希一致；
@@ -204,7 +203,7 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree) {
 
 /**
  * 执行完整 D21 锁定校验：
- * 1. 读取参数化 lockPath（默认 <repoRoot>/engine/native/runtime.lock.json）；
+ * 1. 读取调用方显式传入的 lockPath（未传时 Fail-Closed；仓内默认绑定见 beiming/sources/raea-backend.mjs）；
  * 2. 校验 sourceDir 未逃逸仓库根（含 symlink 逃逸）；
  * 3. 计算 packages/raea/ 确定性 SHA-256（并兼容既有 40 位 git tree 哈希）与锁文件逐字节比对；
  * 4. requireBinary 时进一步核验构建清单、VERSION、可执行文件与动态库 SHA-256（D21 完整安装布局）。
@@ -219,9 +218,17 @@ export function verifyRaeaD21Lock({
   binaryEnvKeys = DEFAULT_RAEA_ENV_KEYS,
   requireBinary = true,
 } = {}) {
-  const resolvedLockPath = lockPath
-    ? (path.isAbsolute(lockPath) ? lockPath : path.resolve(repoRoot, lockPath))
-    : path.join(repoRoot, DEFAULT_LOCK_FILE);
+  if (typeof lockPath !== 'string' || !lockPath.trim()) {
+    throw d21Unavailable(
+      '/raea/runtimeLock',
+      'D21 必须显式传入 runtime.lock.json 的 lockPath（仓内默认入口请使用 beiming/sources/raea-backend.mjs）',
+      lockPath ?? undefined,
+    );
+  }
+  const trimmedLockPath = lockPath.trim();
+  const resolvedLockPath = path.isAbsolute(trimmedLockPath)
+    ? trimmedLockPath
+    : path.resolve(repoRoot, trimmedLockPath);
   let lock;
   try {
     lock = JSON.parse(fs.readFileSync(resolvedLockPath, 'utf8'));
@@ -260,18 +267,18 @@ export function verifyRaeaD21Lock({
   const resolvedBin = (typeof binaryPath === 'string' && binaryPath.trim())
     ? binaryPath.trim()
     : resolveRaeaBinary(env, binaryEnvKeys);
-  if (!resolvedBin || !fs.existsSync(resolvedBin)) {
-    throw d21Unavailable('/raea/binary', 'D21 未配置有效的 beiming-raea 可执行文件', resolvedBin ?? undefined);
-  }
 
   let binaryInfo = null;
   if (requireBinary) {
+    if (!resolvedBin || !fs.existsSync(resolvedBin)) {
+      throw d21Unavailable('/raea/binary', 'D21 未配置有效的 beiming-raea 可执行文件', resolvedBin ?? undefined);
+    }
     binaryInfo = verifyBinaryInstall(resolvedBin, lock, actualSourceTree);
   }
 
   return Object.freeze({
     ok: true,
-    binaryPath: resolvedBin,
+    binaryPath: resolvedBin ?? null,
     sourceTreeSha256: actualSourceTree,
     ...(binaryInfo ? { installRoot: binaryInfo.installRoot, binarySha256: binaryInfo.binarySha256 } : {}),
     lock: Object.freeze({ ...lock }),
@@ -299,6 +306,7 @@ export function createRaeaBackend({
     args,
     env,
     timeoutMs,
+    capabilities: Object.freeze({ aov: Object.freeze([]), sceneQuery: Object.freeze([]) }),
     spawnFn,
     preflightCheck: () => {
       const verified = verifyRaeaD21Lock({ env, repoRoot, lockPath, sourceDir, binaryPath, binaryEnvKeys, requireBinary: true });

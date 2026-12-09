@@ -89,7 +89,7 @@ export function decodeIpcFramePacket(raw) {
   return packet;
 }
 
-/** 创建行分隔 JSON 子进程 IPC 客户端（Fail-Closed、单请求超时、AbortSignal 取消与异常安全销毁）。 */
+/** 创建行分隔 JSON 子进程 IPC 客户端（Fail-Closed、单请求超时、session/单次 AbortSignal 取消与异常安全销毁）。 */
 export function createIpcJsonlClient({
   backendId = 'ext.ipc',
   command,
@@ -98,9 +98,13 @@ export function createIpcJsonlClient({
   env = {},
   timeoutMs = DEFAULT_IPC_TIMEOUT_MS,
   spawnFn = spawn,
+  sessionSignal = null,
 } = {}) {
   if (typeof command !== 'string' || !command.trim()) {
     throw unavailableError(backendId, `后端 ${backendId} 未配置可执行命令路径`, command);
+  }
+  if (sessionSignal?.aborted) {
+    throw abortError(sessionSignal);
   }
   // 未注入 env（或空对象）时让子进程继承宿主环境，避免缺失 PATH 等系统键无故破坏 spawn。
   const spawnEnv = plainRecord(env) && Object.keys(env).length > 0 ? { ...env } : undefined;
@@ -114,6 +118,7 @@ export function createIpcJsonlClient({
   const pending = new Map();
   let nextId = 1;
   let closed = false;
+  let terminatePromise = null;
   let stderrTail = '';
   let cachedCaps = null;
 
@@ -122,30 +127,45 @@ export function createIpcJsonlClient({
     pending.clear();
   }
 
-  async function terminateChild() {
-    if (closed) return;
+  const onSessionAbort = () => {
+    failAllPending(abortError(sessionSignal));
+    void terminateChild();
+  };
+  if (sessionSignal) {
+    sessionSignal.addEventListener('abort', onSessionAbort, { once: true });
+  }
+  function detachSessionSignal() {
+    if (sessionSignal) sessionSignal.removeEventListener('abort', onSessionAbort);
+  }
+
+  function terminateChild() {
+    if (terminatePromise) return terminatePromise;
     closed = true;
-    try { child.stdin?.end(); } catch { /* 管道可能已关闭 */ }
-    if (child.exitCode !== null || child.killed) return;
-    await new Promise((resolve) => {
-      let settled = false;
-      let force = null;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        if (force !== null) { clearTimeout(force); force = null; }
-        resolve();
-      };
-      child.once('exit', done);
-      try { child.kill('SIGTERM'); } catch { done(); }
-      force = setTimeout(() => {
-        if (child.exitCode === null) {
-          try { child.kill('SIGKILL'); } catch { /* 忽略已退出 */ }
-        }
-        done();
-      }, KILL_GRACE_MS);
-      force.unref?.();
-    });
+    detachSessionSignal();
+    terminatePromise = (async () => {
+      try { child.stdin?.end(); } catch { /* 管道可能已关闭 */ }
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      await new Promise((resolve) => {
+        let settled = false;
+        let force = null;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          if (force !== null) { clearTimeout(force); force = null; }
+          resolve();
+        };
+        child.once('exit', done);
+        try { child.kill('SIGTERM'); } catch { done(); }
+        force = setTimeout(() => {
+          if (child.exitCode === null) {
+            try { child.kill('SIGKILL'); } catch { /* 忽略已退出 */ }
+          }
+          done();
+        }, KILL_GRACE_MS);
+        force.unref?.();
+      });
+    })();
+    return terminatePromise;
   }
 
   // 异步 EPIPE / ERR_STREAM_DESTROYED 等流错误统一走同一条失败路径，绝不抛未捕获错误崩掉宿主进程。
@@ -168,6 +188,7 @@ export function createIpcJsonlClient({
   });
 
   child.on('exit', (code, signal) => {
+    detachSessionSignal();
     if (pending.size > 0) {
       failAllPending(unavailableError(
         backendId,
@@ -206,11 +227,12 @@ export function createIpcJsonlClient({
   });
 
   function request(op, params = {}, reqOpts = {}) {
+    if (sessionSignal?.aborted) return Promise.reject(abortError(sessionSignal));
+    const signal = reqOpts.signal;
+    if (signal?.aborted) return Promise.reject(abortError(signal));
     if (closed || child.exitCode !== null) {
       return Promise.reject(unavailableError(backendId, `后端子进程 ${backendId} 已关闭`));
     }
-    const signal = reqOpts.signal;
-    if (signal?.aborted) return Promise.reject(abortError(signal));
     if (child.stdin.destroyed || !child.stdin.writable) {
       return Promise.reject(unavailableError(backendId, `后端子进程 ${backendId} 的标准输入不可写（进程可能已退出）`));
     }
@@ -238,7 +260,7 @@ export function createIpcJsonlClient({
       }, limit);
       timer.unref?.();
       entry.timer = timer;
-      if (signal) {
+      if (signal && signal !== sessionSignal) {
         onAbort = () => {
           entry.reject(abortError(signal));
           void terminateChild();
@@ -263,6 +285,7 @@ export function createIpcJsonlClient({
   }
 
   async function close() {
+    detachSessionSignal();
     if (!closed && child.exitCode === null) {
       try { await request('close', {}, { timeoutMs: Math.min(1000, timeoutMs) }); } catch { /* 尽力通知关闭 */ }
     }
@@ -315,10 +338,20 @@ export function createIpcJsonlBackend({
         else if (typeof pre?.binaryPath === 'string' && pre.binaryPath.trim()) resolvedCommand = pre.binaryPath.trim();
         if (Array.isArray(pre?.args)) resolvedArgs = pre.args;
       }
+      if (signal?.aborted) throw abortError(signal);
       if (!resolvedCommand || !commandExistsOnDisk(resolvedCommand)) {
         throw unavailableError(id, `后端 ${id} 缺少可执行文件：${String(resolvedCommand ?? '<unset>')}`, resolvedCommand);
       }
-      const client = createIpcJsonlClient({ backendId: id, command: resolvedCommand, args: resolvedArgs, cwd, env, timeoutMs, spawnFn });
+      const client = createIpcJsonlClient({
+        backendId: id,
+        command: resolvedCommand,
+        args: resolvedArgs,
+        cwd,
+        env,
+        timeoutMs,
+        spawnFn,
+        sessionSignal: signal ?? null,
+      });
       try {
         const caps = await client.handshake(signal);
         await client.request('open', { shot }, { signal });
