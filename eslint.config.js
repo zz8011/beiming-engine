@@ -9,8 +9,13 @@
 //             site/dev、examples/raea/tools、作品目录里的 tools/*.mjs、beiming/host/page、core/backends/page，以及在测试里搭页面的 *.test.*
 //   forma 包  packages/forma/ 下的 .mjs 按 Node 端检查；lib/index.mjs 另认 Deno、Bun（它自己判断运行时）；lib/edge.mjs 给边缘与浏览器用，只给浏览器端全局
 // 不检查：cases/（第三方快照与历史归档，只读）、packages/raea/（仓内源码运行时子树，走自身工具链，见 2026-12-07 决定 D21）、各类产物目录、测试夹具（里面有故意写坏的文件）、TypeScript（.ts / .tsx 由 B 路线的原生运行时自己校验）。
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import js from '@eslint/js';
 import globals from 'globals';
+import beimingV4ArchPlugin from './tools/eslint-rules/beiming-v4-arch.mjs';
+
+const REPO_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 const BROWSER = [
   'engine/**/*.{js,mjs}', 'src/**/*.js', 'lab/**/*.js', 'routes/**/template/**/*.js', 'site/**/*.js', 'films/**/*.js',
@@ -55,4 +60,26 @@ export default [
   { files: ['packages/forma/**/*.mjs'], ignores: ['packages/forma/lib/edge.mjs'], languageOptions: { globals: { ...globals.node } } },
   { files: ['packages/forma/lib/index.mjs'], languageOptions: { globals: { Deno: 'readonly', Bun: 'readonly' } } },
   { files: ['packages/forma/lib/edge.mjs'], languageOptions: { globals: { ...globals.browser } } },
+  {
+    files: ['core/**/*.{js,mjs,cjs}'],
+    ignores: ['**/*.test.{js,mjs,cjs}'],
+    plugins: { beiming: beimingV4ArchPlugin },
+    rules: {
+      'beiming/no-source-kind-switch': 'error',
+    },
+  },
+  {
+    files: ['beiming/**/*.{js,mjs,cjs}'],
+    ignores: ['**/*.test.{js,mjs,cjs}'],
+    plugins: { beiming: beimingV4ArchPlugin },
+    rules: {
+      'beiming/no-source-kind-switch': [
+        'error',
+        {
+          baselineFile: 'tools/eslint-rules/no-source-kind-switch-baseline.json',
+          repoRoot: REPO_ROOT,
+        },
+      ],
+    },
+  },
 ];
