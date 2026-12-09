@@ -1841,7 +1841,9 @@ export function checkArchitecture(repoRoot, options = {}) {
           if (inDag && targetInDag && fromComp && toComp && fromComp !== toComp) {
             const toRank = dagRankOf(toComp);
             if (fromRank !== undefined && toRank !== undefined) {
-              if (toRank > fromRank || (fromRank === 2 && toRank === 2)) {
+              // 定向放行：同级 L2 之间仅 core/backends -> core/media 这一条单向边（后端消费纯同构网格），反向与其余同级互引照常拦截。
+              const allowedL2Edge = fromComp === 'core/backends' && toComp === 'core/media';
+              if (toRank > fromRank || (fromRank === 2 && toRank === 2 && !allowedL2Edge)) {
                 addProblem('dag-layer', file, `违反 5 层 DAG 依赖方向：${fromComp}(L${fromRank}) 禁止依赖 ${toComp}(L${toRank})（${specifier}）`);
               }
             }
