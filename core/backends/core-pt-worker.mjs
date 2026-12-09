@@ -67,8 +67,10 @@ const optBool = (v) => (typeof v === 'boolean' ? v : null);
 function extractPackDir(s) {
   if (!isPlainObject(s)) return null;
   return nonEmptyStr(s.packDir) ?? nonEmptyStr(s.pack)
+    ?? nonEmptyStr(s.params?.packDir) ?? nonEmptyStr(s.params?.pack)
     ?? nonEmptyStr(s.scene?.packDir) ?? nonEmptyStr(s.scene?.pack)
-    ?? nonEmptyStr(s.entry) ?? nonEmptyStr(s.scenePath);
+    ?? nonEmptyStr(s.entry) ?? nonEmptyStr(s.scenePath)
+    ?? nonEmptyStr(s.module);
 }
 
 function extractSize(s) {

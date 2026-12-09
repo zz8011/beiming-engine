@@ -59,8 +59,9 @@ function parseFps(raw) {
 
 function extractGame(s) {
   if (!isPlainObject(s)) return null;
-  return nonEmptyStr(s.game) ?? nonEmptyStr(s.bundle) ?? nonEmptyStr(s.entry)
-    ?? nonEmptyStr(s.scenePath) ?? nonEmptyStr(s.scene?.entry) ?? nonEmptyStr(s.scene?.game);
+  return nonEmptyStr(s.game) ?? nonEmptyStr(s.bundle) ?? nonEmptyStr(s.params?.game)
+    ?? nonEmptyStr(s.entry) ?? nonEmptyStr(s.scenePath)
+    ?? nonEmptyStr(s.scene?.entry) ?? nonEmptyStr(s.scene?.game) ?? nonEmptyStr(s.module);
 }
 
 function extractSize(s) {

@@ -361,6 +361,25 @@ test('RAEA 端到端：open(shot) 保留场景与尺寸、真实 PNG（5 种滤�
   await session.close();
 });
 
+test('RAEA 支持标准 FilmIR shot.module 场景打开并完成 renderFrame(0, { aov: [] })', async (t) => {
+  const inst = await makeD21Install(t);
+  const argsFile = path.join(inst.repo, 'film-ir-args.json');
+  const backend = createRaeaBackend({ repoRoot: inst.repo, lockPath: inst.relLockPath, binaryPath: inst.binPath });
+  const mod = `record-args:${argsFile}`;
+  const session = await backend.open({
+    id: 's1', in: 0, out: 24, backend: 'beiming-raea', module: mod,
+    colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
+  });
+  const frame0 = await session.renderFrame(0, { aov: [] });
+  assert.equal(frame0.width, 2);
+  assert.equal(frame0.height, 2);
+  assert.equal(frame0.format, 'rgba8');
+  const recorded = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+  assert.equal(recorded[0], 'render');
+  assert.equal(recorded[1], mod);
+  await session.close();
+});
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function isPidAlive(pid) {

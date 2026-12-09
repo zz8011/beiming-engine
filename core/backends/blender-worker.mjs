@@ -49,7 +49,7 @@ let blenderState = null, scratchDir = null, workspaceDir = null, renderSeq = 0;
 let shuttingDown = false, shutdownPromise = null, requestQueue = Promise.resolve();
 const emptySession = () => ({
   width: 640, height: 360, fps: '24/1', frames: 1, seed: 0,
-  samples: 16, denoise: false, angleDeg: 0, position: 'start', workerOpened: false,
+  samples: 16, denoise: false, angleDeg: 0, position: 'start', tracks: [], workerOpened: false,
 });
 let sessionState = emptySession();
 
@@ -290,21 +290,46 @@ function decodeAuxBuffer(buf, type, count) {
   return Buffer.from(out.buffer, out.byteOffset, out.byteLength).toString('base64');
 }
 
-function buildWorkerOpenJob(shot, session) {
-  if (!isPlainObject(shot)) return null;
-  const entry = nonEmptyStr(shot.entry) ?? nonEmptyStr(shot.scene?.entry) ?? nonEmptyStr(shot.scenePath);
-  const mode = nonEmptyStr(shot.mode);
-  const hasCards = mode === 'cards-data' || Array.isArray(shot.cards) || Array.isArray(shot.instances);
+function extractEntry(s) {
+  if (!isPlainObject(s)) return null;
+  return nonEmptyStr(s.entry) ?? nonEmptyStr(s.params?.entry)
+    ?? nonEmptyStr(s.scene?.entry) ?? nonEmptyStr(s.scenePath) ?? nonEmptyStr(s.module);
+}
+
+function normalizeQueryPlan(params) {
+  let rawPlan = null;
+  if (isPlainObject(params?.plan)) {
+    rawPlan = params.plan;
+  } else if (isPlainObject(params) && nonEmptyStr(params.kind)) {
+    rawPlan = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (k !== 'frame' && k !== 'tracks' && k !== 'initialTracks' && k !== 'plan' && v !== undefined) rawPlan[k] = v;
+    }
+  }
+  if (!rawPlan) return null;
+  const kind = nonEmptyStr(rawPlan.kind);
+  if (!kind) return null;
+  const of = Array.isArray(rawPlan.of) ? rawPlan.of : (typeof rawPlan.of === 'string' && rawPlan.of.trim() ? [rawPlan.of.trim()] : []);
+  const tol = (typeof rawPlan.tol === 'number' && Number.isFinite(rawPlan.tol) && rawPlan.tol >= 0) ? rawPlan.tol : 0.001;
+  return { ...rawPlan, kind, of, tol };
+}
+
+function buildWorkerOpenJob(shot, session, params = null) {
+  if (!isPlainObject(shot) && !isPlainObject(params)) return null;
+  const s = isPlainObject(shot) ? shot : {};
+  const entry = extractEntry(s) ?? extractEntry(params) ?? extractEntry(params?.opts);
+  const mode = nonEmptyStr(s.mode);
+  const hasCards = mode === 'cards-data' || Array.isArray(s.cards) || Array.isArray(s.instances);
   if (!entry && !hasCards) return null;
   const common = {
     size: [session.width, session.height], fps: session.fps, frames: session.frames, seed: session.seed,
-    tokens: isPlainObject(shot.tokens) ? shot.tokens : {},
-    tier: shot.tier === 'draft' ? 'draft' : 'final', colorRef: shot.colorRef === 'display' ? 'display' : 'scene',
+    tokens: isPlainObject(s.tokens) ? s.tokens : {},
+    tier: s.tier === 'draft' ? 'draft' : 'final', colorRef: s.colorRef === 'display' ? 'display' : 'scene',
   };
   if (!hasCards) return { ...common, entry };
   const job = { ...common, mode: mode ?? 'cards-data' };
   for (const k of ['shot', 'cards', 'instances', 'assets', 'pairs', 'params', 'roles', 'events', 'tracksCamera', 'needBbox']) {
-    if (shot[k] !== undefined) job[k] = shot[k];
+    if (s[k] !== undefined) job[k] = s[k];
   }
   return job;
 }
@@ -343,6 +368,7 @@ async function handleOpen(id, params) {
     denoise: optBool(shot.denoise) ?? false,
     angleDeg: typeof shot.angleDeg === 'number' && Number.isFinite(shot.angleDeg) ? shot.angleDeg : 0,
     position: ['start', 'center', 'end'].includes(shot.position) ? shot.position : 'start',
+    tracks: Array.isArray(shot.tracks) ? shot.tracks : (Array.isArray(params?.tracks) ? params.tracks : []),
     workerOpened: false,
   };
   scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-blender-scratch-'));
@@ -352,7 +378,7 @@ async function handleOpen(id, params) {
   if (hello === null) { await stopBlenderProcess('hello 失败', { sendQuit: false }); cleanupDirs(); return; }
   if (!isPlainObject(hello)) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', 'Blender hello 响应格式非法'); await stopBlenderProcess('hello 格式非法', { sendQuit: false }); cleanupDirs(); return; }
   state.hello = hello;
-  const openJob = buildWorkerOpenJob(shot, sessionState);
+  const openJob = buildWorkerOpenJob(shot, sessionState, params);
   let openedMeta = null;
   if (openJob) {
     openedMeta = await invokeBlender(id, state, 'open', openJob, 60_000);
@@ -365,6 +391,15 @@ async function handleOpen(id, params) {
 async function handleRender(id, params) {
   if (!blenderState || !workspaceDir) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', 'Blender 会话尚未打开'); return; }
   const opts = isPlainObject(params?.opts) ? params.opts : {};
+  const renderEntry = extractEntry(params) ?? extractEntry(opts);
+  if (!sessionState.workerOpened && renderEntry) {
+    const lateOpen = buildWorkerOpenJob({ entry: renderEntry }, sessionState);
+    if (lateOpen) {
+      const opened = await invokeBlender(id, blenderState, 'open', lateOpen, 60_000);
+      if (opened === null) return;
+      sessionState.workerOpened = true;
+    }
+  }
   const frame = nonNegInt(params?.frame) ?? nonNegInt(opts.frame) ?? 0;
   const pSz = extractSize(params), oSz = extractSize(opts);
   const width = pSz.width ?? oSz.width ?? sessionState.width, height = pSz.height ?? oSz.height ?? sessionState.height;
@@ -376,7 +411,9 @@ async function handleRender(id, params) {
     position: ['start', 'center', 'end'].includes(opts.position) ? opts.position : sessionState.position,
   };
   const frameDir = `f_${frame}_${renderSeq++}`;
-  const body = { f: frame, frame, workspace: workspaceDir, dir: frameDir, plan, ...(Array.isArray(opts.tracks) ? { tracks: opts.tracks } : {}) };
+  const rawTracks = Array.isArray(params?.tracks) ? params.tracks : (Array.isArray(opts.tracks) ? opts.tracks : sessionState.tracks);
+  const tracks = Array.isArray(rawTracks) ? rawTracks : [];
+  const body = { f: frame, frame, workspace: workspaceDir, dir: frameDir, plan, tracks };
   try {
     const res = await invokeBlender(id, blenderState, 'render', body, 120_000);
     if (res === null) return;
@@ -394,12 +431,17 @@ async function handleRender(id, params) {
       auxOut[name] = decodeAuxBuffer(auxBuf, spec.type, pixelCount * spec.components);
       hasAux = true;
     }
+    const telemetry = {};
+    if (isPlainObject(res.timing)) { Object.assign(telemetry, res.timing); telemetry.timing = res.timing; }
+    if (Array.isArray(res.entities)) telemetry.entities = res.entities;
+    if (Array.isArray(res.texts)) telemetry.texts = res.texts;
+    if (isPlainObject(res.stats)) telemetry.stats = res.stats;
     send({
       id, ok: true,
       result: {
         frame, width, height, colorSpace: 'srgb', format: 'rgba8',
         pixelsBase64: Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength).toString('base64'),
-        ...(hasAux ? { aux: auxOut } : {}), ...(isPlainObject(res.timing) ? { telemetry: res.timing } : {}),
+        ...(hasAux ? { aux: auxOut } : {}), ...(Object.keys(telemetry).length > 0 ? { telemetry } : {}),
       },
     });
   } finally { removeDirQuiet(path.join(workspaceDir, frameDir)); }
@@ -417,11 +459,8 @@ async function handle(req) {
       const frame = nonNegInt(params?.frame) ?? 0;
       const tracks = { ...(Array.isArray(params?.tracks) ? { tracks: params.tracks } : {}), ...(Array.isArray(params?.initialTracks) ? { initialTracks: params.initialTracks } : {}) };
       if (op === 'probe' && !isPlainObject(params?.plan)) { send({ id, ok: true, result: { ok: true, hello: blenderState.hello, executable: blenderBin, frame } }); return; }
-      const plan = isPlainObject(params?.plan) ? params.plan : (op === 'query' && nonEmptyStr(params?.kind) ? {
-        kind: params.kind.trim(), ...(Array.isArray(params.of) ? { of: params.of } : {}),
-        ...(Array.isArray(params.against) ? { against: params.against } : {}), ...(typeof params.tol === 'number' ? { tol: params.tol } : {}),
-      } : null);
-      if (!plan) { failResult(id, 'INVALID_ARGUMENT', 'ext.blender query 需要 plan（或 kind）参数'); return; }
+      const plan = op === 'query' ? normalizeQueryPlan(params) : params.plan;
+      if (!plan) { failResult(id, 'INVALID_ARGUMENT', 'ext.blender query 需要 plan.kind（或 kind）非空字符串参数'); return; }
       const pSz = extractSize(params);
       const body = op === 'probe' ? { frame, plan, size: [pSz.width ?? sessionState.width, pSz.height ?? sessionState.height], ...tracks } : { frame, plan, ...tracks };
       const res = await invokeBlender(id, blenderState, op, body, 30_000, 'INVALID_VALUE');

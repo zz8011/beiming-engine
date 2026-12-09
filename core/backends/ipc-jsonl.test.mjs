@@ -510,6 +510,19 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
   await session.close();
   assert.equal(await waitForPidDead(servePid), true, 'session.close() 后常驻 serve 孙进程必须已回收');
 
+  // 标准 FilmIR shot.module 场景打开 + renderFrame(0, { aov: [] })
+  const filmIrPack = path.join(dir, 'film-ir-pack');
+  await fs.mkdir(filmIrPack, { recursive: true });
+  const filmIrSession = await backend.open({
+    id: 's1', in: 0, out: 24, backend: 'beiming-core-pt', module: filmIrPack,
+    colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
+  });
+  const filmIrFrame = await filmIrSession.renderFrame(0, { aov: [] });
+  assert.equal(filmIrFrame.width, 2);
+  assert.equal(filmIrFrame.height, 2);
+  assert.equal(JSON.parse(fsSync.readFileSync(path.join(filmIrPack, 'last-render-pack.json'), 'utf8')).pack, filmIrPack);
+  await filmIrSession.close();
+
   // 取消正在挂起渲染的 core-render serve --pack-only 孙进程
   const hangPackDir = path.join(dir, 'hang-pack');
   await fs.mkdir(hangPackDir, { recursive: true });

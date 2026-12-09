@@ -94,7 +94,7 @@ rl.on('line', (line) => {
     if (job.tokens && job.tokens.pidFile) {
       fs.writeFileSync(job.tokens.pidFile, String(process.pid) + '\\n', 'utf8');
     }
-    reply({ id: job.id, ok: true, result: { entities: [{ id: 1, name: 'hero', class: 'mesh' }], fps: job.fps } });
+    reply({ id: job.id, ok: true, result: { entities: [{ id: 1, name: 'hero', class: 'mesh' }], fps: job.fps, frames: job.frames, entry: job.entry } });
     return;
   }
   if (job.op === 'probe') {
@@ -102,14 +102,22 @@ rl.on('line', (line) => {
     return;
   }
   if (job.op === 'query') {
+    if (!job.plan || typeof job.plan.kind !== 'string' || !job.plan.kind || !Array.isArray(job.plan.of) || typeof job.plan.tol !== 'number') {
+      reply({ id: job.id, ok: false, code: 'contract', message: "KeyError: 'tol' or 'of'" });
+      return;
+    }
     reply({
       id: job.id,
       ok: true,
-      result: { kind: job.plan.kind, items: [{ a: 'hero', value: 1.25, unit: 'm', at: [0, 0, 0, 1, 2, 3] }] },
+      result: { kind: job.plan.kind, of: job.plan.of, tol: job.plan.tol, items: [{ a: 'hero', value: 1.25, unit: 'm', at: [0, 0, 0, 1, 2, 3] }] },
     });
     return;
   }
   if (job.op === 'render') {
+    if (!Array.isArray(job.tracks)) {
+      reply({ id: job.id, ok: false, code: 'contract', message: "KeyError: 'tracks'" });
+      return;
+    }
     const [w, h] = job.plan.size;
     if (job.plan.samples === 999) {
       if (openedJob && openedJob.tokens && openedJob.tokens.hangPidFile) {
@@ -167,7 +175,14 @@ rl.on('line', (line) => {
     reply({
       id: job.id,
       ok: true,
-      result: { layers, timing: { stateMs: 0.4, renderMs: 4.5, readbackMs: 0.6 }, f: job.f },
+      result: {
+        layers,
+        timing: { stateMs: 0.4, renderMs: 4.5, readbackMs: 0.6 },
+        entities: [{ id: 'hero', box: [0.1, 0.1, 0.8, 0.8] }],
+        texts: [{ text: 'HI', box: [0.2, 0.2, 0.4, 0.3] }],
+        stats: { samples: job.plan.samples },
+        f: job.f,
+      },
     });
     return;
   }
@@ -334,11 +349,18 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   assert.equal(planProbe.ok, true);
   assert.equal(planProbe.frame, 3);
 
-  // query 转发与缺 plan 的 Fail-Closed 校验
+  // query 转发（不传 tol 补默认 0.001 + 顶层简写）与缺 plan.kind 的 Fail-Closed 校验
   const queryRes = await session.query({ frame: 2, plan: { kind: 'bbox3d', of: ['hero'] } });
   assert.equal(queryRes.kind, 'bbox3d');
+  assert.equal(queryRes.tol, 0.001);
+  assert.deepEqual(queryRes.of, ['hero']);
   assert.equal(queryRes.items[0].a, 'hero');
+  const shortQuery = await session.query({ frame: 2, kind: 'anchor', of: ['hero'] });
+  assert.equal(shortQuery.kind, 'anchor');
+  assert.equal(shortQuery.tol, 0.001);
+  assert.deepEqual(shortQuery.of, ['hero']);
   await assert.rejects(() => session.query({}), (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT');
+  await assert.rejects(() => session.query({ frame: 2, plan: {} }), (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT');
 
   // renderFrame：逐字节验证线性 Rec.709 -> sRGB 编码与 depth / normal / objectId AOV
   const frame0 = await session.renderFrame(0, { aov: ['depth', 'normal', 'objectId'], samples: 8 });
@@ -365,11 +387,28 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   assert.ok(objectId instanceof Uint32Array);
   assert.deepEqual([...objectId], [10, 11, 12, 13]);
   assert.equal(frame0.telemetry?.renderMs, 4.5);
+  assert.equal(frame0.telemetry?.timing?.renderMs, 4.5);
+  assert.deepEqual(frame0.telemetry?.entities, [{ id: 'hero', box: [0.1, 0.1, 0.8, 0.8] }]);
+  assert.deepEqual(frame0.telemetry?.texts, [{ text: 'HI', box: [0.2, 0.2, 0.4, 0.3] }]);
+  assert.equal(frame0.telemetry?.stats?.samples, 8);
+  const frameNoTracks = await session.renderFrame(0, { aov: ['depth', 'objectId'] });
+  assert.deepEqual(frameNoTracks.telemetry?.entities, [{ id: 'hero', box: [0.1, 0.1, 0.8, 0.8] }]);
+  assert.deepEqual(frameNoTracks.telemetry?.texts, [{ text: 'HI', box: [0.2, 0.2, 0.4, 0.3] }]);
 
   const blenderPid = await waitForPidFile(pidFile);
   assert.equal(isPidAlive(blenderPid), true, '关闭前模拟 Blender 孙进程应存活');
   await session.close();
   assert.equal(await waitForPidDead(blenderPid), true, 'session.close() 后模拟 Blender 孙进程必须彻底回收');
+
+  // 1b. 标准 FilmIR shot.module + in/out 推算 frames 直接 open + renderFrame
+  const blenderFilmIr = await backend.open({
+    id: 's1', in: 0, out: 24, backend: 'ext.blender', module: entryPy,
+    colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
+  });
+  const blenderIrFrame = await blenderFilmIr.renderFrame(0, { aov: [] });
+  assert.equal(blenderIrFrame.width, 2);
+  assert.deepEqual(blenderIrFrame.telemetry?.entities, [{ id: 'hero', box: [0.1, 0.1, 0.8, 0.8] }]);
+  await blenderFilmIr.close();
 
   // 2. AbortSignal 取消挂起 render 后模拟 Blender 孙进程必须彻底死亡
   const hangPidFile = path.join(dir, 'hang-blender.pid');
@@ -462,6 +501,22 @@ test('beiming-pt 与 beiming-vork 协议桥端到端：空参 exit 2 桩经 info
     await session.close();
     assert.equal(await waitForPidDead(servePid), true, `${id} session.close() 后 serve 孙进程必须彻底回收`);
   }
+
+  // 标准 FilmIR shot.module 直接 open + renderFrame(0, { aov: [] })
+  const filmIrDir = path.join(dir, 'film-ir-pt');
+  await fs.mkdir(filmIrDir, { recursive: true });
+  const filmIrModule = path.join(filmIrDir, 'scene.bundle.js');
+  await fs.writeFile(filmIrModule, '// film-ir bundle\n', 'utf8');
+  const filmIrBackend = createPathtraceBackend({ id: 'beiming-pt', env: { BEIMING_PT_BIN: mockBin }, timeoutMs: 15_000 });
+  const filmIrSession = await filmIrBackend.open({
+    id: 's1', in: 0, out: 24, backend: 'beiming-pt', module: filmIrModule,
+    colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
+  });
+  const filmIrFrame = await filmIrSession.renderFrame(0, { aov: [] });
+  assert.equal(filmIrFrame.width, 2);
+  assert.equal(filmIrFrame.height, 2);
+  assert.equal(JSON.parse(fsSync.readFileSync(path.join(filmIrDir, 'last-job.json'), 'utf8')).game, filmIrModule);
+  await filmIrSession.close();
 
   // AbortSignal 取消挂起 serve 孙进程
   const hangDir = path.join(dir, 'hang-scene');

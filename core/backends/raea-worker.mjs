@@ -77,9 +77,11 @@ function parseFps(raw) {
 function extractEntry(source) {
   if (!source || typeof source !== 'object') return null;
   return normalizeNonEmptyString(source.entry)
+    ?? normalizeNonEmptyString(source.params?.entry)
     ?? normalizeNonEmptyString(source.scenePath)
     ?? normalizeNonEmptyString(source.scene?.entry)
-    ?? normalizeNonEmptyString(source.scene?.scenePath);
+    ?? normalizeNonEmptyString(source.scene?.scenePath)
+    ?? normalizeNonEmptyString(source.module);
 }
 
 function extractSize(source) {
