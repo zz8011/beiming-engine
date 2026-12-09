@@ -440,3 +440,35 @@ test('PR86 P1-2 regression: spec.type is validated before range/enum -> INVALID_
   assert.equal(rNoType.ok, false);
   assert.equal(rNoType.error.code, 'INVALID_VALUE');
 });
+
+// ---- Wave 3-B 硬前置 EXP-PR86-P2 回归：修复前为红、修复后为绿 ----
+
+test('PR86 P2-1 regression: asset:-prefixed ref bidirectionally matches bare-ID assetMeta and availableAssets', () => {
+  const candidate = structuredClone(makeBaseDoc());
+  candidate.shots = [{ ...candidate.shots[0], assets: { hero: 'asset:tex-hero' } }];
+  const base = { cards: CARDS, capabilities: CAPABILITIES };
+  // availableAssets 以裸 ID 建键：存在性检查必须双向命中，不得误报未知资产；assetMeta 以裸 ID 建键必须拦截 uvOk:false。
+  const uv = runPatchGuards(makeBaseDoc(), candidate, [], { ...base, availableAssets: ['tex-hero'], assetMeta: { 'tex-hero': { uvOk: false } } });
+  assert.equal(uv.ok, false);
+  assert.equal(uv.guard, 'asset-and-fab-ready');
+  assert.equal(uv.error.code, 'INVALID_UNKNOWN_ASSET_REF');
+  assert.equal(uv.error.path, '/shots/0/assets/hero');
+  // 摘要不一致优先于就绪预检。
+  const digest = runPatchGuards(makeBaseDoc(), candidate, [], { ...base, availableAssets: ['tex-hero'], assetMeta: { 'tex-hero': { digestMismatch: true } } });
+  assert.equal(digest.ok, false);
+  assert.equal(digest.error.code, 'VERIFY_ASSET_DIGEST_MISMATCH');
+  // 存在性通过且无 meta 时放行。
+  assert.equal(runPatchGuards(makeBaseDoc(), candidate, [], { ...base, availableAssets: ['asset:tex-hero'] }).ok, true);
+});
+
+test('PR86 P2-2 regression: min-only bounds suggest a fix value within range (>= min)', () => {
+  const cards = { 'camera.orbit@1': { params: { radius: { min: 0.5 } } } };
+  const outOfRange = structuredClone(makeBaseDoc());
+  outOfRange.shots[0].cards[0].params = { radius: 0.1 };
+  const r = runPatchGuards(makeBaseDoc(), outOfRange, [], { cards });
+  assert.equal(r.ok, false);
+  assert.equal(r.guard, 'honest-card-params');
+  assert.equal(r.error.code, 'INVALID_VALUE');
+  assert.deepEqual(r.error.fix, [{ op: 'replace', path: '/shots/s01/cards/cam/params/radius', value: 0.5 }]);
+  assert.ok(r.error.fix[0].value >= 0.5);
+});

@@ -1,9 +1,10 @@
 // 信封 envelope/0.1 的拼装：错误码只认 errors.json 里登记过的，退出码按前缀表取（EN3），ok 跟着退出码走（EN1、EN2）。
 // 诊断补齐 layer、severity；没登记的码换成登记过的近义码，原码记进 evidence（EN4）。
 // token 估算口径：UTF-8 字节数 ÷ 3.5 向上取整（和 observe/query.mjs 的 estimateTokens 同一口径）。
-import { readFileSync, writeSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
 import { createLogger, redactSecrets } from '../../core/foundation/logger.mjs';
 import { writeReproBundle } from '../../core/foundation/repro.mjs';
 
@@ -124,17 +125,74 @@ export class ApiError extends Error {
   }
 }
 
+const REFUSAL_KEEP_MAX_TOKENS = 160;
+
+function trimRefusalKeep(value, maxTokens = REFUSAL_KEEP_MAX_TOKENS) {
+  if (estimateTokens(value) <= maxTokens) return structuredClone(value);
+  if (typeof value === 'string') {
+    const chars = Array.from(value);
+    let lo = 0;
+    let hi = chars.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const candidate = `${chars.slice(0, mid).join('')}…`;
+      if (estimateTokens(candidate) <= maxTokens) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${chars.slice(0, lo).join('')}…` : '';
+  }
+  if (Array.isArray(value)) {
+    const kept = [];
+    for (const item of value) {
+      const next = [...kept, structuredClone(item)];
+      if (estimateTokens(next) <= maxTokens) kept.push(next.at(-1));
+      else break;
+    }
+    return kept;
+  }
+  if (value !== null && typeof value === 'object') {
+    const kept = {};
+    for (const [k, v] of Object.entries(value)) {
+      const candidate = { ...kept, [k]: structuredClone(v) };
+      if (estimateTokens(candidate) <= maxTokens) {
+        kept[k] = candidate[k];
+      } else if (typeof v === 'string') {
+        const budget = maxTokens - estimateTokens(kept) - estimateTokens(k) - 4;
+        if (budget > 2) {
+          const shortened = trimRefusalKeep(v, budget);
+          if (shortened && estimateTokens({ ...kept, [k]: shortened }) <= maxTokens) kept[k] = shortened;
+        }
+      }
+    }
+    return kept;
+  }
+  return null;
+}
+
 /**
  * 把信封压进 token 上限：先从尾部丢诊断（先丢 warning），再把 data 里最长的数组截短并记 truncated，
- * 还超就只留 data 的标量字段。spill(env) 给了的话，被截的全文先交给它落盘，返回的输出项挂进 outputs。
+ * 还超就只留 data 的标量字段。白名单保留 data.refusalKeep（硬上限 ≤ 160 tok），压至 400 tok 仍不裁减。
+ * spill(env) 给了的话，被截的全文先交给它落盘，返回的输出项挂进 outputs。
  */
 export function fitEnvelope(env, limit, spill) {
-  if (!Number.isFinite(limit) || estimateTokens(env) <= limit) return env;
+  const hasRefusalKeep = Boolean(
+    env?.data && typeof env.data === 'object' && !Array.isArray(env.data)
+    && Object.hasOwn(env.data, 'refusalKeep') && env.data.refusalKeep !== undefined,
+  );
+  if (!Number.isFinite(limit) || estimateTokens(env) <= limit) {
+    if (!hasRefusalKeep || estimateTokens(env.data.refusalKeep) <= REFUSAL_KEEP_MAX_TOKENS) return env;
+    const bounded = structuredClone(env);
+    bounded.data.refusalKeep = trimRefusalKeep(bounded.data.refusalKeep, REFUSAL_KEEP_MAX_TOKENS);
+    return bounded;
+  }
   const full = structuredClone(env);
   const out = structuredClone(env);
+  const keptRefusal = hasRefusalKeep ? trimRefusalKeep(out.data.refusalKeep, REFUSAL_KEEP_MAX_TOKENS) : undefined;
+  if (hasRefusalKeep) out.data.refusalKeep = keptRefusal;
   const extra = spill ? spill(full) : null;
   if (extra) out.outputs = [...out.outputs, ...outputsOf([extra])];
   out.data = { ...out.data, truncated: true };
+  if (hasRefusalKeep) out.data.refusalKeep = keptRefusal;
   const total = out.diagnostics.length;
   const order = out.diagnostics.map((d, i) => [d, i]).sort((a, b) => (a[0].severity === b[0].severity ? b[1] - a[1] : a[0].severity === 'warning' ? -1 : 1));
   while (estimateTokens(out) > limit && out.diagnostics.length > 1) {
@@ -143,7 +201,9 @@ export function fitEnvelope(env, limit, spill) {
     out.data.diagnosticsTotal = total;
   }
   for (let guard = 0; estimateTokens(out) > limit && guard < 200; guard++) {
-    const arrays = Object.entries(out.data).filter(([, v]) => Array.isArray(v) && v.length > 0).sort((a, b) => JSON.stringify(b[1]).length - JSON.stringify(a[1]).length);
+    const arrays = Object.entries(out.data)
+      .filter(([k, v]) => k !== 'refusalKeep' && Array.isArray(v) && v.length > 0)
+      .sort((a, b) => JSON.stringify(b[1]).length - JSON.stringify(a[1]).length);
     if (!arrays.length) break;
     const [key, arr] = arrays[0];
     out.data[`${key}Total`] ??= arr.length;
@@ -156,10 +216,22 @@ export function fitEnvelope(env, limit, spill) {
     if (returned && returned in out.data) out.data[returned] = n;
   }
   if (estimateTokens(out) > limit) {
-    out.data = Object.fromEntries(Object.entries(out.data).filter(([, v]) => v === null || typeof v !== 'object').map(([k, v]) => [k, typeof v === 'string' && v.length > 200 ? `${v.slice(0, 200)}…` : v]));
+    out.data = Object.fromEntries(
+      Object.entries(out.data)
+        .filter(([k, v]) => k !== 'refusalKeep' && (v === null || typeof v !== 'object'))
+        .map(([k, v]) => [k, typeof v === 'string' && v.length > 200 ? `${v.slice(0, 200)}…` : v]),
+    );
     if ('actualCount' in out.data) out.data.actualCount = 0;
     for (const key of ['returnedEntities', 'returnedTexts', 'returnedFrames']) if (key in out.data) out.data[key] = 0;
     out.data.truncated = true;
+    if (hasRefusalKeep) out.data.refusalKeep = keptRefusal;
+  }
+  if (hasRefusalKeep && estimateTokens(out) > limit) {
+    for (const key of Object.keys(out.data)) {
+      if (key === 'refusalKeep' || key === 'truncated') continue;
+      delete out.data[key];
+      if (estimateTokens(out) <= limit) break;
+    }
   }
   if (estimateTokens(out) > limit) {
     out.diagnostics = out.diagnostics.slice(0, 1).map((d) => ({ code: d.code, layer: d.layer, severity: d.severity, message: d.message.slice(0, 120) }));
@@ -210,4 +282,31 @@ export function createErrorReporter(dataDir, { logger, logStream, onLog }) {
     } catch (cause) { record(cause, { ...fields, code: 'REPRO_WRITE_FAILED' }); }
     return runId;
   };
+}
+
+/** 内容寻址全文已落盘且摘要一致时直接复用（避免 Windows NTFS 覆盖刚读完句柄触发 rename 冲突），否则异步原子写。 */
+export async function persistSpillFile({ file, bytes, digest }) {
+  const existing = statSync(file, { throwIfNoEntry: false });
+  if (existing?.isFile() && existing.size === Buffer.byteLength(bytes)) {
+    try {
+      if (createHash('sha256').update(readFileSync(file)).digest('hex') === digest) return;
+    } catch { /* fall through to atomic write */ }
+  }
+  await atomicWriteFile(file, bytes, { mkdir: true });
+}
+
+/** 后置阶段（spill 落盘、序列化等）抛错兜底收口，绝不退化成 unhandledRejection 拖挂连接直至 headersTimeout。 */
+export function sendFallbackError(res, { runId, wallMs, limit, shuttingDown, err }) {
+  if (!res.headersSent && !res.destroyed) {
+    let fallback = fail('INTERNAL_BUG', '服务端处理失败', { ...(runId ? { data: { runId } } : {}), cost: { wallMs } });
+    fallback.cost.tokens = limit;
+    fallback = fitEnvelope(fallback, limit);
+    fallback.cost.tokens = estimateTokens(fallback);
+    fallback.cost.tokens = estimateTokens(fallback);
+    if (shuttingDown) res.setHeader('connection', 'close');
+    res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });
+    res.end(JSON.stringify(fallback));
+  } else if (!res.writableEnded && !res.destroyed) {
+    res.destroy(err);
+  }
 }
