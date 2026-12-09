@@ -189,10 +189,11 @@ export function fitEnvelope(env, limit, spill) {
       .map((d, i) => [d, i])
       .sort((a, b) => (a[0]?.severity === b[0]?.severity ? b[1] - a[1] : a[0]?.severity === 'warning' ? -1 : 1));
     const removed = new Set();
+    const originalDiagnostics = out.diagnostics;
     while (estimateTokens(out) > limit && removed.size < total - 1) {
       const [, index] = order.shift();
       removed.add(index);
-      out.diagnostics = out.diagnostics.filter((_, i) => !removed.has(i));
+      out.diagnostics = originalDiagnostics.filter((_, i) => !removed.has(i));
       out.data.diagnosticsTotal = total;
     }
   }
@@ -255,8 +256,7 @@ export function fitEnvelope(env, limit, spill) {
     }
   }
   if (out.error && typeof out.error.message === 'string' && estimateTokens(out) > limit) {
-    const original = out.error.message;
-    const chars = Array.from(original.replace(/…$/, ''));
+    const chars = Array.from(out.error.message.replace(/…$/, ''));
     out.error.message = '';
     if (estimateTokens(out) <= limit) {
       let lo = 0;
@@ -268,8 +268,6 @@ export function fitEnvelope(env, limit, spill) {
         else hi = mid - 1;
       }
       out.error.message = lo > 0 ? `${chars.slice(0, lo).join('')}…` : '';
-    } else {
-      out.error.message = original;
     }
   }
   return out;

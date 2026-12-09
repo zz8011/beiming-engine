@@ -125,3 +125,25 @@ test('fitEnvelope removes diagnostics by index so duplicated references are not 
   assert.equal(out.data.diagnosticsTotal, 2);
   assert.deepEqual(out.diagnostics[0], dup);
 });
+
+test('fitEnvelope filters diagnostics against the original index snapshot (no double-shift)', () => {
+  const w0 = { code: 'warning0', layer: 'L1', severity: 'warning', message: 'w'.repeat(400) };
+  const w1 = { code: 'warning1', layer: 'L1', severity: 'warning', message: 'w'.repeat(400) };
+  const e1 = { code: 'error1', layer: 'L1', severity: 'error', message: 'e'.repeat(400) };
+  const env = minimalEnvelope({}, [w0, w1, e1]);
+  const afterTwo = structuredClone(env);
+  afterTwo.diagnostics = [afterTwo.diagnostics[2]];
+  afterTwo.data = { truncated: true, diagnosticsTotal: 3 };
+  const limit = estimateTokens(afterTwo);
+  assert.ok(estimateTokens(env) > limit, 'three diagnostics must exceed the one-diagnostic budget');
+
+  const out = fitEnvelope(env, limit);
+  assert.equal(out.diagnostics.length, 1, 'exactly one diagnostic should remain');
+  assert.equal(out.diagnostics[0].code, 'error1', 'the non-warning error must survive index-stable removal');
+  assert.equal(out.data.diagnosticsTotal, 3);
+});
+
+test('fitEnvelope keeps an empty message instead of backfilling when the budget is tiny', () => {
+  const out = fitEnvelope(formatToolErrorEnvelope('run_1', new Error('x'.repeat(10000))), 10);
+  assert.equal(out.error.message, '', 'tiny budgets must not restore the 10000-char original message');
+});
