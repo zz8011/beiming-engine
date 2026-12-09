@@ -296,6 +296,7 @@ test('resolveSfx：合规扫描跳过二进制 bytes 载荷（受限堆下大 PC
   const cacheDir = path.join(dir, 'cache');
   const probe = path.join(dir, 'oom-probe.mjs');
   const resolveSfxPath = pathToFileURL(path.join(import.meta.dirname, 'resolve-sfx.mjs')).href;
+  assert.ok(resolveSfxPath.startsWith('file://'), 'ESM 动态导入须使用 file:// URL 以兼容 Windows 盘符路径');
   fs.writeFileSync(probe, [
     `import { resolveSfx } from ${JSON.stringify(resolveSfxPath)};`,
     'const bytes = new Uint8Array(2 * 1024 * 1024);',
@@ -306,7 +307,7 @@ test('resolveSfx：合规扫描跳过二进制 bytes 载荷（受限堆下大 PC
     'if (res.tier !== "tier1_byo") process.exit(3);',
   ].join('\n'), 'utf8');
   // 64MB 旧生代上限：修复前 Object.entries(2MB) 会 OOM 退出非 0；修复后应快速成功。
-  execFileSync(process.execPath, ['--max-old-space-size=64', probe, cacheDir], { stdio: 'pipe' });
+  execFileSync(process.execPath, ['--max-old-space-size=64', probe, cacheDir], { stdio: 'pipe', timeout: 30_000 });
 });
 
 // 回归 Codex #4862349983：同时传 lock 与 lockPath 时逐条向后合并已落盘 entries，防止下一条覆盖上一条。
@@ -374,4 +375,85 @@ test('resolveSfxBatch：全量命中 tier0_lock 缓存重放时缺 coreBneDir �
     { lock: lockDoc, cacheDir, coreBneDir: path.join(dir, 'missing-core-bne') },
   );
   assert.deepEqual(results.map(r => r.tier), ['tier0_lock', 'tier0_lock']);
+});
+
+// 回归 PR #91 R1 P1-1：无 cueId 时 tags 须折入确定性 cueKey，防止共用锁文件串音，且等价 tags 命中 tier0_lock。
+test('resolveSfx：无 cueId 且仅 tags 不同共用锁不串音，等价规范化 tags 命中 tier0_lock', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+
+  const metalBytes = makeFakeWavBytes('hit-metal');
+  const woodBytes = makeFakeWavBytes('hit-wood');
+  const comboBytes = makeFakeWavBytes('hit-metal-wood');
+  const plainBytes = makeFakeWavBytes('hit-plain');
+
+  const byoAdapter = async ({ tags }) => {
+    const key = [...new Set(tags.map(x => String(x).trim().toLowerCase()).filter(Boolean))].sort().join(',');
+    if (key === 'metal') return { bytes: metalBytes, sourceId: 'byo_metal', license: 'cc0', durationS: 0.5 };
+    if (key === 'wood') return { bytes: woodBytes, sourceId: 'byo_wood', license: 'cc0', durationS: 0.5 };
+    if (key === 'metal,wood') return { bytes: comboBytes, sourceId: 'byo_combo', license: 'cc0', durationS: 0.5 };
+    return { bytes: plainBytes, sourceId: 'byo_plain', license: 'cc0', durationS: 0.5 };
+  };
+
+  // 1. 相同 query、不同 tags 共用同一锁文件：绝不可串音命中前一条的 tier0_lock
+  const metal = await audio.resolveSfx(
+    { query: 'hit', tags: ['metal'] },
+    { lockPath, cacheDir, byoAdapter },
+  );
+  const wood = await audio.resolveSfx(
+    { query: 'hit', tags: ['wood'] },
+    { lockPath, cacheDir, byoAdapter },
+  );
+  assert.equal(metal.tier, 'tier1_byo');
+  assert.equal(wood.tier, 'tier1_byo');
+  assert.equal(wood.cacheHit, false);
+  assert.notEqual(metal.cueKey, wood.cueKey);
+  assert.equal(metal.sourceId, 'byo_metal');
+  assert.equal(wood.sourceId, 'byo_wood');
+  assert.notEqual(metal.sha256, wood.sha256);
+
+  // 2. 顺序、大小写、空白、重复不同的等价 tags 产出相同 cueKey 并命中 tier0_lock
+  const comboFirst = await audio.resolveSfx(
+    { query: 'hit', tags: ['Metal', ' wood ', 'metal'] },
+    { lockPath, cacheDir, byoAdapter },
+  );
+  const comboReplay = await audio.resolveSfx(
+    { query: 'hit', tags: ['wood', 'metal'] },
+    { lockPath, cacheDir },
+  );
+  assert.equal(comboReplay.tier, 'tier0_lock');
+  assert.equal(comboReplay.cacheHit, true);
+  assert.equal(comboReplay.cueKey, comboFirst.cueKey);
+  assert.equal(comboReplay.sha256, comboFirst.sha256);
+
+  // 3. 空/空白 tags 复用既有无 tags 锁键，不破坏兼容性
+  const plainFirst = await audio.resolveSfx(
+    { query: 'hit' },
+    { lockPath, cacheDir, byoAdapter },
+  );
+  const plainEmptyTags = await audio.resolveSfx(
+    { query: 'hit', tags: ['  '] },
+    { lockPath, cacheDir },
+  );
+  assert.equal(plainEmptyTags.tier, 'tier0_lock');
+  assert.equal(plainEmptyTags.cueKey, plainFirst.cueKey);
+  assert.equal(plainEmptyTags.sha256, plainFirst.sha256);
+
+  // 4. 显式 cueId 存在时仍以 cueId 为准
+  const explicitFirst = await audio.resolveSfx(
+    { query: 'hit', cueId: 'cue_explicit', tags: ['metal'] },
+    { lockPath, cacheDir, byoAdapter },
+  );
+  const explicitSecond = await audio.resolveSfx(
+    { query: 'hit', cueId: 'cue_explicit', tags: ['wood'] },
+    { lockPath, cacheDir },
+  );
+  assert.equal(explicitFirst.cueKey, 'cue_explicit');
+  assert.equal(explicitSecond.tier, 'tier0_lock');
+  assert.equal(explicitSecond.cueKey, 'cue_explicit');
+  assert.equal(explicitSecond.sha256, explicitFirst.sha256);
+
+  const loaded = audio.loadAudioLock(lockPath);
+  assert.equal(Object.keys(loaded.entries).length, 5);
 });

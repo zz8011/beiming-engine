@@ -158,7 +158,7 @@ export async function resolveSfx(spec, options = {}) {
     : lockPath
       ? path.join(path.dirname(lockPath), 'audio_cache')
       : null;
-  const cueKey = computeCueKey({ query, cueId, category, seed, durationS, sampleRate });
+  const cueKey = computeCueKey({ query, cueId, category, tags, seed, durationS, sampleRate });
 
   const attemptedTiers = ['tier0_lock'];
   const reasons = [];

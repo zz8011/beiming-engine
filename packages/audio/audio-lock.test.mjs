@@ -150,6 +150,57 @@ test('computeCueKey：与 Python _cue_key 跨语言 golden key 逐字节对齐�
   }
 });
 
+test('computeCueKey：无 cueId 时折入规范化 tags 防碰撞，空 tags 与显式 cueId 保持兼容', () => {
+  // 空/无效 tags 必须与原 Python _cue_key golden 逐字节一致
+  for (const tags of [undefined, null, [], ['  ', ''], 'metal']) {
+    assert.equal(computeCueKey({ query: 'click', seed: 1, tags }), 'cue_8ba151ab2f5c5b22', String(tags));
+    assert.equal(computeCueKey({ query: 'a|b', seed: 0, tags }), 'cue_fb327f049155a134', String(tags));
+  }
+
+  // 无 cueId、仅 tags 不同必须产生不同键，且不同于无 tags
+  const metalKey = computeCueKey({ query: 'hit', tags: ['metal'] });
+  const woodKey = computeCueKey({ query: 'hit', tags: ['wood'] });
+  const plainKey = computeCueKey({ query: 'hit' });
+  assert.notEqual(metalKey, woodKey);
+  assert.notEqual(metalKey, plainKey);
+  assert.notEqual(woodKey, plainKey);
+
+  // tags 顺序、大小写、空白、重复规范化后必须产出完全一致的键
+  assert.equal(
+    computeCueKey({ query: 'hit', tags: ['Metal', ' wood ', 'metal', '  '] }),
+    computeCueKey({ query: 'hit', tags: ['wood', 'metal'] }),
+  );
+
+  // 含分隔符（',' / '|'）与特殊前缀走 JSON 数组序列化，严禁与多 tag 或 query 发生拼接碰撞
+  assert.notEqual(
+    computeCueKey({ query: 'hit', tags: ['a,b'] }),
+    computeCueKey({ query: 'hit', tags: ['a', 'b'] }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: 'hit', tags: ['a|b'] }),
+    computeCueKey({ query: 'hit', tags: ['a', 'b'] }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: 'hit|tags=metal' }),
+    computeCueKey({ query: 'hit', tags: ['metal'] }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: 'a|b', tags: ['metal'] }),
+    computeCueKey({ query: 'a|b' }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: '[hit', tags: ['metal'] }),
+    computeCueKey({ query: 'hit', tags: ['metal'] }),
+  );
+
+  // 显式 cueId 存在时仍以 cueId 为准，不受 tags 影响
+  assert.equal(computeCueKey({ cueId: 'explicit-cue', query: 'hit', tags: ['metal'] }), 'explicit-cue');
+  assert.equal(
+    computeCueKey({ cueId: 'explicit-cue', query: 'hit', tags: ['metal'] }),
+    computeCueKey({ cueId: 'explicit-cue', query: 'hit', tags: ['wood'] }),
+  );
+});
+
 test('safeUnderDir：拒绝经符号链接逃逸目录', () => {
   withTmp(dir => {
     const inside = path.join(dir, 'pack');
