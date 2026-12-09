@@ -1,9 +1,96 @@
 // WebGPU RenderBackend 适配层：把离屏宿主会话收成统一 FramePacket，不经过字符串或中间文件。
-import { createFramePacket, rgba16fFromFloat32 } from '../frame-packet.mjs';
+import { createFramePacket, float32ToFloat16, rgba16fFromFloat32 } from '../frame-packet.mjs';
 
 const AOV = ['depth', 'normal', 'objectId'];
 const QUERIES = ['bbox3d', 'anchor', 'belowGround'];
+const REQUESTED_FORMATS = ['rgba8', 'rgba16f'];
 const RATIONAL_FPS_RE = /^[1-9]\d*\/[1-9]\d*$/;
+
+function validateFormat(format) {
+  if (format !== undefined && !REQUESTED_FORMATS.includes(format)) {
+    throw new TypeError(`format 只能是 ${REQUESTED_FORMATS.join(' 或 ')}，给的是 ${String(format)}`);
+  }
+}
+
+function linearToSrgb8(value) {
+  const c = Number.isFinite(value) ? (value < 0 ? 0 : value > 1 ? 1 : value) : 0;
+  const srgb = c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055;
+  return Math.round(srgb * 255);
+}
+
+function linearAlphaToU8(value) {
+  const a = Number.isFinite(value) ? (value < 0 ? 0 : value > 1 ? 1 : value) : 0;
+  return Math.round(a * 255);
+}
+
+function srgb8ToLinear(byte) {
+  const s = byte / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function float16ToFloat32(bits) {
+  const sign = (bits & 0x8000) ? -1 : 1;
+  const exp = (bits >>> 10) & 0x1f;
+  const mant = bits & 0x03ff;
+  if (exp === 0) return mant === 0 ? (sign < 0 ? -0 : 0) : sign * (2 ** -14) * (mant / 1024);
+  if (exp === 0x1f) return mant === 0 ? sign * Infinity : NaN;
+  return sign * (2 ** (exp - 15)) * (1 + mant / 1024);
+}
+
+function rgba8FromLinearFloat32(colorF32) {
+  if (!(colorF32 instanceof Float32Array) || colorF32.length % 4 !== 0) {
+    throw new TypeError('rgba8FromLinearFloat32 需要长度为 4 的倍数的 Float32Array');
+  }
+  const out = new Uint8Array(colorF32.length);
+  for (let i = 0; i < colorF32.length; i += 4) {
+    out[i] = linearToSrgb8(colorF32[i]);
+    out[i + 1] = linearToSrgb8(colorF32[i + 1]);
+    out[i + 2] = linearToSrgb8(colorF32[i + 2]);
+    out[i + 3] = linearAlphaToU8(colorF32[i + 3]);
+  }
+  return out;
+}
+
+function rgba8FromRgba16f(pixels) {
+  if (!(pixels instanceof Uint16Array) || pixels.length % 4 !== 0) {
+    throw new TypeError('rgba8FromRgba16f 需要长度为 4 的倍数的 Uint16Array');
+  }
+  const out = new Uint8Array(pixels.length);
+  for (let i = 0; i < pixels.length; i += 4) {
+    out[i] = linearToSrgb8(float16ToFloat32(pixels[i]));
+    out[i + 1] = linearToSrgb8(float16ToFloat32(pixels[i + 1]));
+    out[i + 2] = linearToSrgb8(float16ToFloat32(pixels[i + 2]));
+    out[i + 3] = linearAlphaToU8(float16ToFloat32(pixels[i + 3]));
+  }
+  return out;
+}
+
+function rgba8FromGbrpf32le(pixels, width, height) {
+  const count = width * height;
+  if (!(pixels instanceof Float32Array) || pixels.length !== count * 3) {
+    throw new TypeError('rgba8FromGbrpf32le 需要长度为 3*W*H 的 Float32Array');
+  }
+  const out = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const j = i * 4;
+    out[j] = linearToSrgb8(pixels[count * 2 + i]);
+    out[j + 1] = linearToSrgb8(pixels[i]);
+    out[j + 2] = linearToSrgb8(pixels[count + i]);
+    out[j + 3] = 255;
+  }
+  return out;
+}
+
+function rgba16fFromSrgb8(pixels) {
+  const out = new Uint16Array(pixels.length);
+  for (let i = 0; i < pixels.length; i += 4) {
+    out[i] = float32ToFloat16(srgb8ToLinear(pixels[i]));
+    out[i + 1] = float32ToFloat16(srgb8ToLinear(pixels[i + 1]));
+    out[i + 2] = float32ToFloat16(srgb8ToLinear(pixels[i + 2]));
+    out[i + 3] = float32ToFloat16(pixels[i + 3] / 255);
+  }
+  return out;
+}
 
 export function parseFpsNumber(fps) {
   if (typeof fps === 'number') {
@@ -90,6 +177,7 @@ function wrapLegacySession(session, { run, close }) {
     async renderFrame(frame, opts = {}) {
       const aov = opts.aov ?? [];
       validateAov(aov);
+      validateFormat(opts.format);
       const result = await run(() => session.render(frame, {}, ['color', 'meta', ...aov]));
       const aux = new Map();
       for (const name of aov) {
@@ -97,13 +185,14 @@ function wrapLegacySession(session, { run, close }) {
         if (!layer) throw new Error(`WebGPU 后端没有交出 ${name} 辅助层`);
         aux.set(name, layer.data);
       }
+      const wantRgba8 = opts.format === 'rgba8';
       return createFramePacket({
         frame: result.meta.frame,
         width: result.width,
         height: result.height,
-        colorSpace: 'linear-rec709',
-        format: 'rgba16f',
-        pixels: rgba16fFromFloat32(result.colorF32),
+        colorSpace: wantRgba8 ? 'srgb' : 'linear-rec709',
+        format: wantRgba8 ? 'rgba8' : 'rgba16f',
+        pixels: wantRgba8 ? rgba8FromLinearFloat32(result.colorF32) : rgba16fFromFloat32(result.colorF32),
         ...(aux.size ? { aux } : {}),
         telemetry: { entities: result.meta.entities, texts: result.meta.texts, luma: result.meta.stats?.luma ?? null },
       });
@@ -123,9 +212,20 @@ function wrapOffscreenSession(host, work, { width, height, run, close }) {
     async renderFrame(frame, opts = {}) {
       const aov = opts.aov ?? [];
       validateAov(aov);
+      validateFormat(opts.format);
       const raw = await run(() => host.renderFrame(work, frame, opts));
       if (raw instanceof Uint8Array) {
         if (aov.length > 0) throw new Error(`WebGPU 后端没有交出 ${aov[0]} 辅助层`);
+        if (opts.format === 'rgba16f') {
+          return createFramePacket({
+            frame,
+            width,
+            height,
+            colorSpace: 'linear-rec709',
+            format: 'rgba16f',
+            pixels: rgba16fFromSrgb8(raw),
+          });
+        }
         return createFramePacket({
           frame,
           width,
@@ -145,6 +245,8 @@ function wrapOffscreenSession(host, work, { width, height, run, close }) {
         if (!data) throw new Error(`WebGPU 后端没有交出 ${name} 辅助层`);
         aux.set(name, data);
       }
+      const outWidth = raw.width ?? width;
+      const outHeight = raw.height ?? height;
       const hasColorF32 = raw.colorF32 !== undefined;
       const telemetry = raw.meta && typeof raw.meta === 'object'
         ? {
@@ -153,13 +255,35 @@ function wrapOffscreenSession(host, work, { width, height, run, close }) {
           luma: raw.meta.stats?.luma ?? raw.meta.luma ?? null,
         }
         : undefined;
+      let colorSpace = raw.colorSpace ?? (hasColorF32 ? 'linear-rec709' : 'srgb');
+      let format = hasColorF32 ? 'rgba16f' : (raw.format ?? 'rgba8');
+      let pixels = hasColorF32 ? rgba16fFromFloat32(raw.colorF32) : raw.pixels;
+
+      if (opts.format === 'rgba8') {
+        if (hasColorF32) {
+          pixels = rgba8FromLinearFloat32(raw.colorF32);
+        } else if (format === 'rgba16f' && raw.pixels instanceof Uint16Array) {
+          pixels = rgba8FromRgba16f(raw.pixels);
+        } else if (format === 'gbrpf32le' && raw.pixels instanceof Float32Array) {
+          pixels = rgba8FromGbrpf32le(raw.pixels, outWidth, outHeight);
+        }
+        colorSpace = 'srgb';
+        format = 'rgba8';
+      } else if (opts.format === 'rgba16f') {
+        if (!hasColorF32 && format === 'rgba8' && raw.pixels instanceof Uint8Array) {
+          pixels = rgba16fFromSrgb8(raw.pixels);
+        }
+        colorSpace = 'linear-rec709';
+        format = 'rgba16f';
+      }
+
       return createFramePacket({
         frame: raw.meta?.frame ?? raw.frame ?? frame,
-        width: raw.width ?? width,
-        height: raw.height ?? height,
-        colorSpace: raw.colorSpace ?? (hasColorF32 ? 'linear-rec709' : 'srgb'),
-        format: hasColorF32 ? 'rgba16f' : (raw.format ?? 'rgba8'),
-        pixels: hasColorF32 ? rgba16fFromFloat32(raw.colorF32) : raw.pixels,
+        width: outWidth,
+        height: outHeight,
+        colorSpace,
+        format,
+        pixels,
         ...(aux.size ? { aux } : {}),
         ...(telemetry ? { telemetry } : {}),
       });
