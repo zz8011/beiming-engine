@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
-import { validateCapsDescriptor } from './caps.mjs';
+import { BACKEND_ID_RE, validateCapsDescriptor } from './caps.mjs';
 
 export const PLUGIN_MANIFEST_FORMAT = 'plugin-manifest/1.0';
 export const PLUGIN_KINDS = Object.freeze(['render-backend', 'card-pack', 'audio-provider', 'qa-probe']);
@@ -37,8 +37,11 @@ function freezeNonEmptyStringArray(value, path) {
   if (!Array.isArray(value) || value.length === 0) fail(path, '非空字符串数组', value);
   const out = [];
   for (let i = 0; i < value.length; i++) {
-    if (typeof value[i] !== 'string' || !value[i].trim() || unsafeKey(value[i])) fail(`${path}/${i}`, '非空安全字符串', value[i]);
-    out.push(value[i].trim());
+    if (typeof value[i] !== 'string') fail(`${path}/${i}`, '非空安全字符串', value[i]);
+    // normalize-before-validate（EXP-PR56-R1-P2-1）：先 trim，再对规范化结果做 unsafeKey 校验并返回它。
+    const item = value[i].trim();
+    if (!item || unsafeKey(item)) fail(`${path}/${i}`, '非空安全字符串', value[i]);
+    out.push(item);
   }
   return Object.freeze(out);
 }
@@ -51,7 +54,8 @@ const KIND_VALIDATORS = Object.freeze({
       fail('/manifest/caps/backendId', `与 /manifest/backendId 一致（${rawBackendId}）`, capsBackendId);
     }
     const backendId = rawBackendId ?? capsBackendId;
-    if (typeof backendId !== 'string' || !/^(?:beiming-|ext\.)[a-z][a-z0-9._-]{0,59}$/.test(backendId)) {
+    // 与 caps/1.0 同源的 BackendId Canonical Regex（EXP-PR56-R1-P2-3）：清单里的 backendId 必须能直接喂给后端工厂。
+    if (typeof backendId !== 'string' || !BACKEND_ID_RE.test(backendId)) {
       fail('/manifest/backendId', 'beiming-* 或 ext.* 规范后端标识', backendId);
     }
     const caps = raw.caps !== undefined ? validateCapsDescriptor({ backendId, ...raw.caps }) : undefined;
