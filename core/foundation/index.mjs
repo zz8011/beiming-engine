@@ -9,5 +9,6 @@ export { YamlError, isMap, isPair, isScalar, isSeq, parse, parseDocument } from 
 export { REPRO_DIR_NAME, REPRO_FILES, ReproPayloadError, renderReproScript, shellQuote, writeReproBundle } from './repro.mjs';
 export { DEFAULT_GRACE_MS, DEFAULT_MAX_BUFFER, DEFAULT_TIMEOUT_MS, SubprocessError, killProcessTree, runSubprocess } from './proc.mjs';
 export {
-  BUSY_TIMEOUT_MS, TX_RETRIES, SqliteRuntimeError, importSqlite, isSqliteBusy, openSqliteWal, openSqliteWalSync, withSqliteTx,
+  BUSY_TIMEOUT_MS, SYNC_TX_TIMEOUT_MS, TX_RETRIES, SqliteRuntimeError, importSqlite, isSqliteBusy,
+  openSqliteWal, openSqliteWalSync, withSqliteBusyRetrySync, withSqliteTx, withSqliteTxSync,
 } from './sqlite-runtime.mjs';

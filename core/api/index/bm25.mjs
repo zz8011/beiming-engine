@@ -19,7 +19,9 @@ export const FIELD_WEIGHTS = Object.freeze({
   body: 1.0,
 });
 
-const BACKEND_ALIAS_NORM = Object.freeze({
+// null-prototype + Object.hasOwn 查表，杜绝 'constructor'/'__proto__'/'toString' 经原型链命中
+// Object.prototype 上的函数或对象（与 core/api/capabilities.mjs 的 BACKEND_ALIAS_NORM 同源）。
+const BACKEND_ALIAS_NORM = Object.freeze(Object.assign(Object.create(null), {
   webgpu: 'beiming-webgpu',
   three: 'beiming-webgpu',
   'raster-tsl': 'beiming-webgpu',
@@ -33,7 +35,7 @@ const BACKEND_ALIAS_NORM = Object.freeze({
   'ext.vork': 'beiming-vork',
   vork: 'beiming-vork',
   blender: 'ext.blender',
-});
+}));
 
 function toStringList(value) {
   if (value === undefined || value === null || value === '') return [];
@@ -42,7 +44,10 @@ function toStringList(value) {
 }
 
 function normalizeBackendFilter(values) {
-  return toStringList(values).map((v) => BACKEND_ALIAS_NORM[v.toLowerCase()] ?? v);
+  return toStringList(values).map((v) => {
+    const key = v.toLowerCase();
+    return Object.hasOwn(BACKEND_ALIAS_NORM, key) ? BACKEND_ALIAS_NORM[key] : v;
+  });
 }
 
 function addFieldTokens(termMap, text, fieldWeight) {
@@ -85,7 +90,7 @@ function matchesFacets(compiled, facets) {
   if (backendList && backendList.length > 0 && backendSet.size > 0) {
     let ok = false;
     for (const b of backendList) {
-      if (backendSet.has(b) || (b.startsWith('ext.') && backendSet.has('ext.<id>'))) {
+      if (backendSet.has(b) || (typeof b === 'string' && b.startsWith('ext.') && backendSet.has('ext.<id>'))) {
         ok = true;
         break;
       }
@@ -96,7 +101,8 @@ function matchesFacets(compiled, facets) {
 }
 
 function normalizeFacets(filters = {}) {
-  const nsList = toStringList(filters.ns);
+  // EXP-PR53-P2-2：先对 ns 去重，重复 ns 不得让空查询 totalMatches 虚高或产生重复命中。
+  const nsList = [...new Set(toStringList(filters.ns))];
   const backendList = normalizeBackendFilter(filters.backends ?? filters.backend);
   const costList = toStringList(filters.costBand);
   const minGrade = filters.minGrade ? String(filters.minGrade).toUpperCase() : 'L1';

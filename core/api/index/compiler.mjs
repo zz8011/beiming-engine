@@ -41,7 +41,7 @@ export const BUILTIN_RECIPES = Object.freeze([
     ['快速验证短片管线、片头字幕或品牌标版 10-15s 成片'],
     {
       params: { durationSec: 10, fps: 24, size: [1280, 720], targetLufs: -14, cards: ['overlay.title', 'time.cut-grid', 'post.bloom', 'audio.master'] },
-      blueprint: { format: 'film-ir/1.0', output: { fps: 24, frames: 240, size: [1280, 720] }, shots: [{ id: 's1', frames: [0, 240], backend: 'beiming-webgpu', cards: ['overlay.title@1', 'post.bloom@1', 'comp.display@1'] }], audioPlan: { mode: 'procedural', targetLufs: -14, truePeakDbtp: -1 } },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1280, 720], fps: '24/1', frames: 240 }, shots: [{ id: 's1', in: 0, out: 240, backend: 'webgpu', module: 'overlay.title.mjs', colorRef: 'srgb' }], audio: { mode: 'auto', loudness: -14, truePeak: -1 } },
       pitfalls: ['片名像素框须校验边界留白 >= 6%', '音频母带真峰值不可超过 -1 dBTP'],
       examples: ['compile -> preview(frames=4) -> render(out="title-10s.mp4") -> inspect'],
     },
@@ -56,7 +56,7 @@ export const BUILTIN_RECIPES = Object.freeze([
     ['展示参数化 CAD 机械件、装备道具或工业设计多视角转台'],
     {
       params: { durationSec: 12, fps: 24, orbitTurns: 1, keyLightIntensity: 1.4, cards: ['asset.forma', 'asset.glb-bridge', 'camera.orbit', 'light.studio', 'overlay.anchored'] },
-      blueprint: { format: 'film-ir/1.0', output: { fps: 24, frames: 288, size: [1920, 1080] }, shots: [{ id: 'turntable', frames: [0, 288], backend: 'beiming-webgpu', cards: ['asset.forma@1', 'camera.orbit@1', 'light.studio@1'] }] },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 288 }, shots: [{ id: 'turntable', in: 0, out: 288, backend: 'webgpu', module: 'asset.forma.mjs', colorRef: 'srgb' }] },
       pitfalls: ['循环转台切勿重复首尾同一角度帧', '缺失零件需先通过 asset.bbox-proxy 核验包围盒让位'],
       examples: ['forma.build -> hullyeah.prep -> compile -> preview -> render'],
     },
@@ -71,7 +71,7 @@ export const BUILTIN_RECIPES = Object.freeze([
     ['制作国风/赛璐珞/概念短片、需要清晰墨线轮廓与层次雾气'],
     {
       params: { durationSec: 15, fps: 24, fogDensity: 0.035, minLinePx: 1.25, cards: ['atmo.height-fog', 'mat.ao-ink', 'shade.thin-line', 'camera.spline', 'post.grade-cl'] },
-      blueprint: { format: 'film-ir/1.0', output: { fps: 24, frames: 360, size: [1920, 1080] }, shots: [{ id: 'establish', frames: [0, 120], backend: 'beiming-webgpu', cards: ['atmo.height-fog@1', 'mat.ao-ink@1', 'camera.spline@1'] }, { id: 'glide', frames: [120, 264], backend: 'beiming-webgpu', cards: ['shade.thin-line@1', 'post.grade-cl@1'] }, { id: 'resolve', frames: [264, 360], backend: 'beiming-webgpu', cards: ['overlay.title@1', 'post.grade-cl@1'] }] },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 360 }, shots: [{ id: 'establish', in: 0, out: 120, backend: 'webgpu', module: 'atmo.height-fog.mjs', colorRef: 'srgb' }, { id: 'glide', in: 120, out: 264, backend: 'webgpu', module: 'shade.thin-line.mjs', colorRef: 'srgb' }, { id: 'resolve', in: 264, out: 360, backend: 'webgpu', module: 'overlay.title.mjs', colorRef: 'srgb' }] },
       pitfalls: ['远景细线必须启用 shade.thin-line 防止亚像素闪烁', '高度雾在水平视线角必须使用解析积分而非固定步长'],
       examples: ['index.search("墨线 高度雾") -> compile -> preview -> patch -> render'],
     },
@@ -86,7 +86,7 @@ export const BUILTIN_RECIPES = Object.freeze([
     ['需要物理反射、软阴影、着色倒角与高质量金属电镀质感'],
     {
       params: { durationSec: 12, fps: 24, samples: 64, denoise: 'oidn', cards: ['light.studio', 'mat.bevel-node', 'camera.drift', 'post.grade-cl'] },
-      blueprint: { format: 'film-ir/1.0', output: { fps: 24, frames: 288, size: [1920, 1080] }, shots: [{ id: 'reveal', frames: [0, 288], backend: 'beiming-pt', cards: ['light.studio@1', 'mat.bevel-node@1', 'camera.drift@1'] }] },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 288 }, shots: [{ id: 'reveal', in: 0, out: 288, backend: 'pathtrace', module: 'light.studio.mjs', colorRef: 'srgb' }] },
       pitfalls: ['先以 beiming-webgpu 跑 4 帧 preview 锁构图，确认后再切 pathtrace 终渲', '检查 BEIMING_PT_BIN 或 ext.blender 就绪状态'],
       examples: ['preview(backend="beiming-webgpu") -> patch(backend="beiming-pt") -> render'],
     },
@@ -101,7 +101,7 @@ export const BUILTIN_RECIPES = Object.freeze([
     ['需要硬切精准踩拍、事件音效零漂移同步的 10-15s 快节奏短片'],
     {
       params: { durationSec: 15, fps: 24, bpm: 120, cards: ['audio.drums', 'audio.event-mix', 'audio.master', 'time.cut-grid', 'camera.shake'] },
-      blueprint: { format: 'film-ir/1.0', output: { fps: 24, frames: 360, size: [1280, 720] }, audioPlan: { mode: 'script', bpm: 120, targetLufs: -14 }, shots: [{ id: 'beat-a', frames: [0, 120], backend: 'beiming-webgpu' }, { id: 'beat-b', frames: [120, 240], backend: 'beiming-webgpu' }, { id: 'beat-c', frames: [240, 360], backend: 'beiming-webgpu' }] },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1280, 720], fps: '24/1', frames: 360 }, shots: [{ id: 'beat-a', in: 0, out: 120, backend: 'webgpu', module: 'audio.drums.mjs', colorRef: 'srgb' }, { id: 'beat-b', in: 120, out: 240, backend: 'webgpu', module: 'audio.event-mix.mjs', colorRef: 'srgb' }, { id: 'beat-c', in: 240, out: 360, backend: 'webgpu', module: 'time.cut-grid.mjs', colorRef: 'srgb' }], audio: { mode: 'auto', loudness: -14 } },
       pitfalls: ['音频切点使用 frameToSample 有理数精确换算，禁止浮点累加漂移', '混音后必须过 BS.1770 响度与真峰值门禁'],
       examples: ['audio-lock -> resolve_sfx -> compile -> render -> inspect(audio)'],
     },
@@ -116,7 +116,7 @@ export const BUILTIN_RECIPES = Object.freeze([
     ['制作高冲击力镜头、能量爆发、体素/体积光束与多通道合成预告'],
     {
       params: { durationSec: 12, fps: 24, bloomStrength: 0.45, shockwavePeakFrame: 144, cards: ['post.volumetric', 'post.lens-fx', 'light.emit-pool', 'fx.post-state', 'post.bloom'] },
-      blueprint: { format: 'film-ir/1.0', output: { fps: 24, frames: 288, size: [1920, 1080] }, shots: [{ id: 'impact', frames: [0, 288], backend: 'beiming-webgpu', cards: ['post.volumetric@1', 'post.lens-fx@1', 'fx.post-state@1'] }] },
+      blueprint: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 288 }, shots: [{ id: 'impact', in: 0, out: 288, backend: 'webgpu', module: 'post.volumetric.mjs', colorRef: 'srgb' }] },
       pitfalls: ['fx.post-state 须保持无状态纯函数，保证乱序抽帧逐位一致', '所有强度归零时 lens-fx 须满足严格恒等直通'],
       examples: ['compile -> preview(frames=6) -> inspect(exposure) -> render'],
     },
@@ -321,7 +321,7 @@ export function normalizeCardEntry(card) {
     sections: {
       params: compactCardParams(card.params),
       blueprint: { cardRef: `${card.id}@${major}`, kind: card.kind, livesIn: card.livesIn ?? [], ports: card.ports ?? {} },
-      pitfalls: { notWhen, appliesWhen, verify: card.verify?.selftest ?? '' },
+      pitfalls: { notWhen, appliesWhen, verify: card.verify?.selftest ?? '', ...(Array.isArray(card.pitfalls) ? { list: card.pitfalls } : {}) },
       examples: {
         cardRef: `${card.id}@${major}`,
         sampleParams: Object.fromEntries(Object.entries(card.params ?? {}).slice(0, 6).map(([k, v]) => [k, v?.default ?? null])),
@@ -452,6 +452,7 @@ export function compileIndexSources({
   }
 
   const pendingProviders = [];
+  const providerErrors = [];
   for (const provider of providerList) {
     if (!provider || typeof provider !== 'object') continue;
     const providerId = String(provider.id ?? 'pack');
@@ -459,8 +460,21 @@ export function compileIndexSources({
     try {
       if (typeof provider.exportIndexEntries === 'function') rawResult = provider.exportIndexEntries();
       else if (typeof provider.search === 'function') rawResult = provider.search({});
-    } catch (err) { void err; continue; }
-    if (isThenable(rawResult)) { pendingProviders.push({ providerId, promise: rawResult }); continue; }
+    } catch (err) {
+      providerErrors.push({ providerId, error: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+    if (isThenable(rawResult)) {
+      // P1-1：在 Promise 创建处立即挂载 rejection handler，确保调用方延迟调用（甚至不调用）
+      // ready() 时也不会触发 unhandledRejection 崩掉进程；原始 rejection 仍由 ready()
+      // 的 Promise.allSettled 按既有故障隔离契约捕获并保留诊断信息。
+      const promise = Promise.resolve(rawResult);
+      promise.catch((err) => {
+        providerErrors.push({ providerId, error: err instanceof Error ? err.message : String(err) });
+      });
+      pendingProviders.push({ providerId, promise });
+      continue;
+    }
     for (const raw of extractEntryArray(rawResult)) {
       const { entry, excludedL0 } = normalizeExternalEntry(raw, providerId);
       if (excludedL0) excludedL0Count += 1;
@@ -469,7 +483,7 @@ export function compileIndexSources({
   }
 
   return {
-    capabilities: caps, byId, excludedL0Count, pendingProviders,
+    capabilities: caps, byId, excludedL0Count, pendingProviders, providerErrors,
     providerIds: providerList.map((p) => String(p?.id ?? '')).filter(Boolean),
     ingestBatch(rawList, providerId) {
       let added = 0;

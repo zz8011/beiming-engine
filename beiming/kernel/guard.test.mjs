@@ -648,6 +648,31 @@ test('5 层真 DAG 正向通过 + 过渡期 beiming/* 向下调用 core/* 与 pa
   });
 });
 
+test('core/media (L2) 定向放行：core/backends -> core/media 单向边通过 dag-layer', () => {
+  withFixture(({ root, put }) => {
+    put('core/media/geom/raw-mesh.mjs', 'export const mesh = 1;\n');
+    put('core/backends/webgpu/three-bridge.mjs', "import { mesh } from '../../media/geom/raw-mesh.mjs';\nexport const bridge = mesh;\n");
+    assert.deepEqual(checkArchitecture(root).problems, []);
+  });
+});
+
+test('core/media (L2) 定向放行不扩散：反向与同级其余边仍被 dag-layer 拦截', () => {
+  withFixture(({ root, put }) => {
+    put('core/backends/caps.mjs', 'export const caps = 1;\n');
+    put('core/media/geom/raw-mesh.mjs', 'export const mesh = 1;\n');
+    put('core/media/geom/bad.mjs', "import { caps } from '../../backends/caps.mjs';\nexport const bad = caps;\n");
+    put('core/kernel/k.mjs', "import { mesh } from '../media/geom/raw-mesh.mjs';\nexport const k = mesh;\n");
+    put('packages/audio/a.mjs', "import { mesh } from '../../core/media/geom/raw-mesh.mjs';\nexport const a = mesh;\n");
+    put('core/media/geom/rev.mjs', "import { a } from '../../../packages/audio/a.mjs';\nexport const rev = a;\n");
+    const result = checkArchitecture(root);
+    assert.equal(result.ok, false);
+    for (const file of ['core/media/geom/bad.mjs', 'core/kernel/k.mjs', 'packages/audio/a.mjs', 'core/media/geom/rev.mjs']) {
+      assert.ok(result.problems.some((p) => p.rule === 'dag-layer' && p.file === file), `${file} 应报 dag-layer：${JSON.stringify(result.problems)}`);
+    }
+    assert.match(result.problems.find((p) => p.rule === 'dag-layer' && p.file === 'core/media/geom/bad.mjs').message, /core\/media\(L2\) 禁止依赖 core\/backends\(L2\)/);
+  });
+});
+
 test('负向变异一：注入循环依赖、跨层逆向依赖与 core/* 反向依赖 beiming/* 必返非零退出码', () => {
   // 1) core/comp <-> core/jobs 组件级环
   withFixture(({ root, put }) => {

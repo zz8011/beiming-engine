@@ -254,25 +254,47 @@ test('共享库的同镜头与异镜头旧作业均保持 queued', async (t) => 
 
 test('慢打开与慢帧均跨越 TTL，定时和逐帧续租共用一次在途心跳', async (t) => {
   const outDir = await tmp(t);
-  const store = await createSqliteJobStore(':memory:');
+  let clock = 0; // 虚拟墙钟：租约判定与续租重排共用，只由 advance() 推进，杜绝真墙钟抖动断租
+  const store = await createSqliteJobStore(':memory:', { now: () => clock });
   closeBeforeRm(t, () => store.close());
   const heartbeat = store.heartbeat.bind(store);
   let pending = 0, peak = 0, count = 0;
   t.mock.method(store, 'heartbeat', async (...args) => {
     peak = Math.max(peak, ++pending);
-    try { await delay(48); count++; await heartbeat(...args); } finally { pending--; }
+    try { await new Promise((resolve) => setTimeout(resolve, 48)); count++; await heartbeat(...args); } finally { pending--; } // 慢心跳 48ms ≥ interval（40ms），走虚拟时钟
   });
+  const openGate = Promise.withResolvers(), frameGate = Promise.withResolvers();
   const backend = { deviceClass: 'cpu', async open() {
-    await delay(240);
-    return { async renderFrame(frame) { await delay(240); return packet(frame); }, async close() {} };
+    await openGate.promise; // 慢 open 与慢帧改由门控 + 虚拟时钟推进，各跨越 2×TTL
+    return { async renderFrame(frame) { await frameGate.promise; return packet(frame); }, async close() {} };
   } };
-  const executor = createLocalExecutor({ backends: new Map([['mock-a', backend]]), leaseTtlMs: 120, heartbeatEvery: 1, jobStore: store });
-  const result = await executor.execute(plan({ shots: [{ ...oneShot().shots[0], out: 1 }] }), { outDir });
-  assert.equal(result.frames.length, 1);
-  assert.ok(count >= 4);
-  assert.equal(peak, 1);
-  assert.equal(pending, 0);
-  assert.equal((await store.listShards(result.jobId))[0].epoch, 1);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const executor = createLocalExecutor({ backends: new Map([['mock-a', backend]]), leaseTtlMs: 120, heartbeatEvery: 1, jobStore: store, now: () => clock });
+    const run = executor.execute(plan({ shots: [{ ...oneShot().shots[0], out: 1 }] }), { outDir });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const advance = async (ms) => { clock += ms; t.mock.timers.tick(ms); await flush(); };
+    await flush(); // claim → runShard → scheduleRenew(40)，停在慢 open
+    await advance(40); // 首拍按 interval 触发，慢心跳在途
+    for (let i = 0; i < 5; i += 1) await advance(48); // 慢 open 跨越 2×TTL（280ms）：每拍心跳完成即立即自重排，不断租
+    assert.deepEqual([count, pending, peak], [3, 0, 1], '慢 open 期间定时续租逐拍续命，全程单在途');
+    openGate.resolve();
+    await flush(); // 慢 open 返回，帧循环停在慢帧
+    for (let i = 0; i < 5; i += 1) await advance(48); // 慢帧跨越 2×TTL（240ms）
+    assert.deepEqual([count, pending, peak], [5, 1, 1], '慢帧期间定时续租不断，此刻恰有一拍心跳在途');
+    frameGate.resolve();
+    await flush(); // 帧循环逐帧续租：复用在途心跳，不另起第二拍
+    assert.deepEqual([count, pending, peak], [5, 1, 1], '逐帧续租与定时续租共用一次在途心跳');
+    await advance(48); // 在途心跳落定，定时器与帧循环共用这一拍后收尾
+    const result = await run;
+    assert.equal(result.frames.length, 1);
+    assert.ok(count >= 4);
+    assert.equal(peak, 1);
+    assert.equal(pending, 0);
+    assert.equal((await store.listShards(result.jobId))[0].epoch, 1);
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test('慢心跳跨越 TTL/3 后立即自重排续租：不丢 tick、不断租、单在途 peak === 1（确定性）', async (t) => {
