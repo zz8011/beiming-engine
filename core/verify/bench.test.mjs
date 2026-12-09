@@ -3,6 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   buildProxiedFilmDocument,
   runPatchAndEvalBench,
@@ -72,4 +73,22 @@ test('Adversarial self-check: Proxy instrumentation genuinely catches O(N) full 
   assert.equal(touched, 200);
   assert.ok(iHarness.counters.fullEnumerations >= 1, 'Proxy must detect linear full scan');
   assert.ok(iHarness.counters.sectionsTouchedDuringSearch >= 200, 'Proxy must detect L2 section reads during search');
+});
+
+test('Guard Clause #3 regression: throwing inside try must not leak the 1ms event-loop lag sampler (subprocess exits fast & non-zero)', () => {
+  // 先红后绿回归：修前 try 内抛错会跳过 sampler.stop()，1ms setInterval 永久挂死 node --test；
+  // 修后 stop() 移入 finally，异常路径也会清掉定时器，子进程应迅速以非零码退出而非挂起。
+  const kernelUrl = new URL('../kernel/__bench__/patch-and-eval.bench.mjs', import.meta.url).href;
+  const indexUrl = new URL('../api/index/__bench__/index-search.bench.mjs', import.meta.url).href;
+  const cases = [
+    { name: 'kernel patch-and-eval', moduleUrl: kernelUrl, fn: 'runPatchAndEvalBench', args: { shotCount: 10, eventCount: 100, iterations: 1 } },
+    { name: 'api index-search', moduleUrl: indexUrl, fn: 'runIndexSearchBench', args: { sliceCount: 0, iterations: 1 } },
+  ];
+
+  for (const { name, moduleUrl, fn, args } of cases) {
+    const script = `import { ${fn} } from ${JSON.stringify(moduleUrl)};\nawait ${fn}(${JSON.stringify(args)});\n`;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000, encoding: 'utf8' });
+    assert.equal(res.error?.code, undefined, `${name}: subprocess must not hang on a leaked 1ms setInterval (${res.error?.message ?? 'spawn error'})`);
+    assert.ok(res.status !== 0 && res.signal === null, `${name}: subprocess must exit non-zero on its own, got status=${res.status} signal=${res.signal}`);
+  }
 });
