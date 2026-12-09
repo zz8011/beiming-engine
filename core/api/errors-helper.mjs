@@ -159,8 +159,9 @@ export function trimRefusalKeep(value, maxTokens = REFUSAL_KEEP_MAX_TOKENS) {
 }
 
 /**
- * 把 envelope/0.1（或 core 错误信封）压进 token 上限，显式白名单保留 data.refusalKeep（≤ 160 tok），
- * 压至 400 tok 仍不裁减 refusalKeep。
+ * 把 envelope/0.1（或 core 错误信封）压进调用方传入的 token 上限（示例预算值 400 tok，非硬编码常量）。
+ * data.refusalKeep 为显式白名单字段：只要其自身估算 ≤ REFUSAL_KEEP_MAX_TOKENS（160 tok）就原样保留，
+ * 超出时先经 trimRefusalKeep 截到该上限；之后即便整体仍超限，也优先保全 refusalKeep，不随其余 data 一起裁减。
  */
 export function fitEnvelope(env, limit, spill) {
   const hasRefusalKeep = Boolean(
@@ -187,9 +188,11 @@ export function fitEnvelope(env, limit, spill) {
     const order = out.diagnostics
       .map((d, i) => [d, i])
       .sort((a, b) => (a[0]?.severity === b[0]?.severity ? b[1] - a[1] : a[0]?.severity === 'warning' ? -1 : 1));
-    while (estimateTokens(out) > limit && out.diagnostics.length > 1) {
-      const [drop] = order.shift();
-      out.diagnostics = out.diagnostics.filter((d) => d !== drop);
+    const removed = new Set();
+    while (estimateTokens(out) > limit && removed.size < total - 1) {
+      const [, index] = order.shift();
+      removed.add(index);
+      out.diagnostics = out.diagnostics.filter((_, i) => !removed.has(i));
       out.data.diagnosticsTotal = total;
     }
   }
@@ -202,6 +205,12 @@ export function fitEnvelope(env, limit, spill) {
     const [key, arr] = arrays[0];
     out.data[`${key}Total`] ??= arr.length;
     out.data[key] = arr.slice(0, Math.max(0, Math.floor(arr.length / 2)));
+    const n = out.data[key].length;
+    if (key === 'events' && out.data.eventCounts) out.data.eventCounts.actualCount = n;
+    const collection = ['items', 'entities', 'texts', 'frames', 'verbs', 'fields', 'events'].find((k) => Array.isArray(out.data[k]));
+    if (key === collection && 'actualCount' in out.data) out.data.actualCount = n;
+    const returned = { entities: 'returnedEntities', texts: 'returnedTexts', frames: 'returnedFrames' }[key];
+    if (returned && returned in out.data) out.data[returned] = n;
   }
 
   if (estimateTokens(out) > limit) {
@@ -210,6 +219,10 @@ export function fitEnvelope(env, limit, spill) {
         .filter(([k, v]) => k !== 'refusalKeep' && (v === null || typeof v !== 'object'))
         .map(([k, v]) => [k, typeof v === 'string' && v.length > 200 ? `${v.slice(0, 200)}…` : v]),
     );
+    if ('actualCount' in out.data) out.data.actualCount = 0;
+    for (const key of ['returnedEntities', 'returnedTexts', 'returnedFrames']) {
+      if (key in out.data) out.data[key] = 0;
+    }
     out.data.truncated = true;
     if (hasRefusalKeep) out.data.refusalKeep = keptRefusal;
   }
@@ -241,8 +254,23 @@ export function fitEnvelope(env, limit, spill) {
       });
     }
   }
-  for (let guard = 0; out.error?.message && estimateTokens(out) > limit && out.error.message.length > 16 && guard < 40; guard++) {
-    out.error.message = `${Array.from(out.error.message.replace(/…$/, '')).slice(0, -8).join('')}…`;
+  if (out.error && typeof out.error.message === 'string' && estimateTokens(out) > limit) {
+    const original = out.error.message;
+    const chars = Array.from(original.replace(/…$/, ''));
+    out.error.message = '';
+    if (estimateTokens(out) <= limit) {
+      let lo = 0;
+      let hi = chars.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        out.error.message = `${chars.slice(0, mid).join('')}…`;
+        if (estimateTokens(out) <= limit) lo = mid;
+        else hi = mid - 1;
+      }
+      out.error.message = lo > 0 ? `${chars.slice(0, lo).join('')}…` : '';
+    } else {
+      out.error.message = original;
+    }
   }
   return out;
 }

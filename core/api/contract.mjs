@@ -54,7 +54,7 @@ export const FORBIDDEN_APPROVAL_VERBS = Object.freeze([
   'spend-approve',
 ]);
 
-const FORBIDDEN_APPROVAL_SET = new Set(FORBIDDEN_APPROVAL_VERBS);
+const FORBIDDEN_APPROVAL_SET = new Set(FORBIDDEN_APPROVAL_VERBS.map((verb) => verb.toLowerCase()));
 
 const objSchema = (properties, required = [], extra = {}) => ({
   type: 'object',
@@ -421,7 +421,7 @@ export function buildToolDefinitions() {
 
 export function resolveRetiredRoute(rawName) {
   if (typeof rawName !== 'string' || !rawName.trim()) return null;
-  const trimmed = rawName.trim();
+  const trimmed = rawName.trim().toLowerCase();
   const hyphen = trimmed.replaceAll('_', '-');
   const underscore = trimmed.replaceAll('-', '_');
   if (FORBIDDEN_APPROVAL_SET.has(trimmed) || FORBIDDEN_APPROVAL_SET.has(hyphen) || FORBIDDEN_APPROVAL_SET.has(underscore)) {

@@ -100,6 +100,24 @@ test('RETIRED_ROUTES covers all 32 legacy verbs, never enters buildToolDefinitio
   assert.equal(resolveRetiredRoute('compile'), null);
 });
 
+test('resolveRetiredRoute fail-closes approval verbs across case, separator, and whitespace variants', () => {
+  const variants = [
+    'PAINT-APPROVE',
+    'Film-Approval',
+    'Film_Approval',
+    'APPROVE-SPEND',
+    'Approve_Spend',
+    '  PAINT_APPROVE  ',
+    'SPEND_APPROVE',
+    'Film_Paint_Approve',
+  ];
+  for (const variant of variants) {
+    const resolved = resolveRetiredRoute(variant);
+    assert.equal(resolved?.forbiddenApproval, true, `variant ${JSON.stringify(variant)} must be intercepted`);
+    assert.equal(resolved?.code, 'AUTH_SPEND_APPROVAL_REQUIRED', `variant ${JSON.stringify(variant)} must fail closed`);
+  }
+});
+
 test('untuple normalizes homogeneous and heterogeneous prefixItems without mutating input', () => {
   const input = {
     type: 'object',
