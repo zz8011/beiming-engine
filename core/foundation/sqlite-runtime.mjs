@@ -1,18 +1,23 @@
 // 北冥引擎 · node:sqlite 运行时封装（仅 Node 标准库）。
 // 全仓要用 SQLite 的地方只从这里拿 `node:sqlite`，不直接 `import('node:sqlite')`：
-//   · openSqliteWal(file)：打开数据库并统一设置 WAL 日志、busy_timeout、synchronous = NORMAL；
-//   · withSqliteTx(db, fn)：带重试的事务助手，写入锁冲突时等待重试，失败必回滚；
+//   · openSqliteWal(file) / openSqliteWalSync(file)：打开数据库并统一设置 WAL 日志、busy_timeout、synchronous = NORMAL；
+//   · withSqliteTx(db, fn) / withSqliteTxSync(db, fn)：带忙锁退避重试的事务助手，写入锁冲突时等待重试，失败必回滚；
+//   · withSqliteBusyRetrySync(db, fn)：带抖动短切片 busy_timeout 的同步只读/语句忙锁重试助手；
 //   · importSqlite()：加载 node:sqlite，并屏蔽它那条已知的实验特性警告。
 // Node 22 / 24 上 node:sqlite 在第一次加载时会向 stderr 打一条 ExperimentalWarning，污染 CLI 与 stdio MCP 的输出。
 // 这里只在加载的那一刻拦下这一条已知的警告（SQLite is an experimental feature），其他警告照常发出，加载完就恢复。
-// 等锁交给 SQLite 自己的 busy_timeout，异步事务的重试用退避。
+// 同步路径复用 SQLite 原生短切片 busy_timeout（OS 级睡眠，不阻塞 JS 自旋、避免跌入 100ms 饥饿长尾），异步事务用定时退避。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 
 export const BUSY_TIMEOUT_MS = 5_000;
+export const SYNC_TX_TIMEOUT_MS = 30_000;
 export const TX_RETRIES = 5;
+const SYNC_SLICE_BASE_MS = 4;
+const SYNC_SLICE_MAX_MS = 18;
+const OPEN_FAST_RETRIES = TX_RETRIES * 4;
 const SQLITE_WARNING = /SQLite is an experimental feature/;
 const BUSY_CODES = new Set([5, 6]); // SQLITE_BUSY、SQLITE_LOCKED
 
@@ -35,6 +40,48 @@ function filterSqliteWarning(original) {
   };
 }
 
+function nextSyncBusySliceMs(attempt, remainingMs) {
+  if (remainingMs <= 15) return 1;
+  // SQLite 默认 busy handler 延迟表为 {1, 2, 5, 10, 15, 20, 25, ..., 100}ms（前 4 项之和 18ms）。
+  // 把单次切片控制在 [4, 18]ms 并带抖动，既始终使用 SQLite 内部 OS 睡眠，又绝不跌入 25/50/100ms 饥饿长尾。
+  const cap = Math.min(SYNC_SLICE_BASE_MS * 2 ** Math.min(attempt, 3), SYNC_SLICE_MAX_MS);
+  const min = Math.min(SYNC_SLICE_BASE_MS, cap);
+  const jittered = min + Math.floor(Math.random() * (cap - min + 1));
+  return Math.max(1, Math.min(Math.floor(remainingMs), jittered));
+}
+
+function readBusyTimeout(db) {
+  if (typeof db.prepare !== 'function') return null;
+  const row = db.prepare('PRAGMA busy_timeout').get();
+  if (!row || typeof row !== 'object') return null;
+  const value = Object.values(row)[0];
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function restoreBusyTimeout(db, savedTimeout, suppressError) {
+  if (savedTimeout === null) return;
+  try {
+    db.exec(`PRAGMA busy_timeout = ${savedTimeout}`);
+  } catch (err) {
+    if (!suppressError) throw err;
+  }
+}
+
+// ROLLBACK 失败不得盖掉原始错误：只吞「已无活动事务」（SQLite 已自动回滚），其余照常上抛。
+function rollbackQuietly(db) {
+  try {
+    db.exec('ROLLBACK');
+  } catch (rollbackError) {
+    if (!/no transaction is active/i.test(String(rollbackError?.message ?? ''))) throw rollbackError;
+  }
+}
+
+function attachRollbackError(err, rollbackErr) {
+  if (err && (typeof err === 'object' || typeof err === 'function') && Object.isExtensible(err)) {
+    err.rollbackError = rollbackErr;
+  }
+}
+
 export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS, readOnly = false } = {}) {
   if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) throw new RangeError('invalid busyTimeoutMs');
   const original = process.emitWarning;
@@ -45,22 +92,43 @@ export function openSqliteWalSync(file, { busyTimeoutMs = BUSY_TIMEOUT_MS, readO
   } finally { process.emitWarning = original; }
   if (!sqlite) throw new SqliteRuntimeError('ENV_NODE_VERSION', '需要 Node 22.5 或更高版本');
   const deadline = performance.now() + busyTimeoutMs;
+  let fastRetries = 0;
   for (let attempt = 0; ; attempt++) {
-    const db = new sqlite.DatabaseSync(file, { readOnly });
+    const attemptStart = performance.now();
+    let db = null;
     try {
-      db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
-      if (Object.values(db.prepare('PRAGMA busy_timeout').get())[0] !== busyTimeoutMs) throw new SqliteRuntimeError('SQLITE_BUSY_TIMEOUT', 'busy_timeout 没有生效');
-      if (attempt > 0 && !readOnly) db.exec('BEGIN EXCLUSIVE; COMMIT');
+      db = new sqlite.DatabaseSync(file, { readOnly });
+      const remaining = deadline - performance.now();
+      const probeTimeout = busyTimeoutMs === 0 ? 0 : nextSyncBusySliceMs(attempt, remaining);
+      db.exec(`PRAGMA busy_timeout = ${probeTimeout}`);
+      if (attempt > 0) {
+        if (!readOnly) db.exec('BEGIN EXCLUSIVE; COMMIT');
+        else db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get();
+      }
       if (!readOnly && file !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode.toLowerCase() !== 'wal') {
         if (db.prepare('PRAGMA journal_mode = WAL').get().journal_mode.toLowerCase() !== 'wal') {
           throw new SqliteRuntimeError('SQLITE_WAL_UNAVAILABLE', '无法启用 WAL');
         }
       }
       if (!readOnly) db.exec('PRAGMA synchronous = NORMAL');
+      db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+      if (Object.values(db.prepare('PRAGMA busy_timeout').get())[0] !== busyTimeoutMs) {
+        throw new SqliteRuntimeError('SQLITE_BUSY_TIMEOUT', 'busy_timeout 没有生效');
+      }
       return { db, close: () => db.close() };
     } catch (err) {
-      db.close();
-      if (attempt >= TX_RETRIES || !isSqliteBusy(err) || performance.now() >= deadline) throw err;
+      if (db) {
+        try { db.close(); } catch (closeErr) { attachRollbackError(err, closeErr); }
+      }
+      if (!isSqliteBusy(err) || busyTimeoutMs === 0) throw err;
+      const now = performance.now();
+      if (now >= deadline) throw err;
+      if (now - attemptStart < 1) {
+        fastRetries += 1;
+        if (fastRetries > OPEN_FAST_RETRIES) throw err;
+      } else {
+        fastRetries = 0;
+      }
     }
   }
 }
@@ -218,5 +286,163 @@ async function runWithRetry(db, fn, retries) {
       if (attempt >= retries || !isSqliteBusy(err)) throw err;
       await new Promise((resolve) => setTimeout(resolve, backoffMs(attempt)));
     }
+  }
+}
+
+const syncTxActive = new WeakSet();
+
+function validateSyncRetryOpts(caller, opts) {
+  const { timeoutMs, retries = TX_RETRIES, onRollback } = opts;
+  if (!Number.isSafeInteger(retries) || retries < 0) throw new RangeError(`${caller}: retries 必须是非负安全整数，收到 ${retries}`);
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) {
+    throw new RangeError(`${caller}: timeoutMs 必须是非负安全整数，收到 ${timeoutMs}`);
+  }
+  if (onRollback !== undefined && typeof onRollback !== 'function') {
+    throw new TypeError(`${caller}: onRollback 必须是函数`);
+  }
+  return { timeoutMs, retries, onRollback };
+}
+
+function isThenable(value) {
+  return value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function';
+}
+
+/**
+ * 在同步 SQLite 读取/查询外层套用抖动短切片 `PRAGMA busy_timeout` 重试（仅针对 SQLITE_BUSY / SQLITE_LOCKED）。
+ * 非锁错误立即原样上抛；退出前恢复连接原有的 `PRAGMA busy_timeout`。
+ * @template T
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {(db: import('node:sqlite').DatabaseSync) => T} fn
+ * @param {{ timeoutMs?: number, retries?: number }} [opts]
+ * @returns {T}
+ */
+export function withSqliteBusyRetrySync(db, fn, opts = {}) {
+  if (!db || typeof db.exec !== 'function') throw new TypeError('withSqliteBusyRetrySync: 第一个参数必须是 node:sqlite 的 DatabaseSync');
+  if (typeof fn !== 'function') throw new TypeError('withSqliteBusyRetrySync: 第二个参数必须是函数');
+  const { timeoutMs, retries } = validateSyncRetryOpts('withSqliteBusyRetrySync', opts);
+  const savedTimeout = readBusyTimeout(db);
+  const budgetMs = timeoutMs ?? (savedTimeout && savedTimeout > 0 ? savedTimeout : BUSY_TIMEOUT_MS);
+  const deadline = performance.now() + budgetMs;
+  let fastRetries = 0;
+  let timeoutChanged = false;
+  for (let attempt = 0; ; attempt++) {
+    const attemptStart = performance.now();
+    if (savedTimeout !== null) {
+      const remaining = deadline - attemptStart;
+      const slice = (budgetMs === 0 || retries === 0) ? budgetMs : nextSyncBusySliceMs(attempt, remaining);
+      db.exec(`PRAGMA busy_timeout = ${slice}`);
+      timeoutChanged = true;
+    }
+    try {
+      const value = fn(db);
+      if (isThenable(value)) throw new TypeError('withSqliteBusyRetrySync: 回调必须是同步函数，不能返回 Promise');
+      if (timeoutChanged) {
+        restoreBusyTimeout(db, savedTimeout, false);
+        timeoutChanged = false;
+      }
+      return value;
+    } catch (err) {
+      const now = performance.now();
+      const canRetry = isSqliteBusy(err) && retries > 0 && budgetMs > 0 && now < deadline;
+      if (canRetry) {
+        if (savedTimeout === null || now - attemptStart < 1) {
+          fastRetries += 1;
+          if (fastRetries <= retries) continue;
+        } else {
+          fastRetries = 0;
+          continue;
+        }
+      }
+      if (timeoutChanged) restoreBusyTimeout(db, savedTimeout, true);
+      throw err;
+    }
+  }
+}
+
+/**
+ * 在同步 `BEGIN IMMEDIATE` 事务内运行 `fn(db)`：成功提交，出错必回滚并原样抛出；
+ * 仅对 `SQLITE_BUSY` / `SQLITE_LOCKED` 按抖动短切片 `PRAGMA busy_timeout` 重试至时间预算耗尽（复用 SQLite 原生 OS 睡眠）。
+ * 同一连接上禁止嵌套调用（立即抛 `SQLITE_TX_NESTED`）；可选 `onRollback(err)` 在 SQLite 回滚前补偿外部镜像文件。
+ * @template T
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {(db: import('node:sqlite').DatabaseSync) => T} fn
+ * @param {{ timeoutMs?: number, retries?: number, onRollback?: (err: unknown) => void }} [opts]
+ * @returns {T}
+ */
+export function withSqliteTxSync(db, fn, opts = {}) {
+  if (!db || typeof db.exec !== 'function') throw new TypeError('withSqliteTxSync: 第一个参数必须是 node:sqlite 的 DatabaseSync');
+  if (typeof fn !== 'function') throw new TypeError('withSqliteTxSync: 第二个参数必须是函数');
+  if (syncTxActive.has(db)) throw new SqliteRuntimeError('SQLITE_TX_NESTED', '不能在同一个数据库连接的事务里再嵌套 withSqliteTxSync');
+  const { timeoutMs, retries, onRollback } = validateSyncRetryOpts('withSqliteTxSync', opts);
+  const savedTimeout = readBusyTimeout(db);
+  const budgetMs = timeoutMs ?? (savedTimeout && savedTimeout > 0 ? savedTimeout : BUSY_TIMEOUT_MS);
+  const deadline = performance.now() + budgetMs;
+  let fastRetries = 0;
+  let txBodyRetries = 0;
+  let timeoutChanged = false;
+  syncTxActive.add(db);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const attemptStart = performance.now();
+      if (savedTimeout !== null) {
+        const remaining = deadline - attemptStart;
+        const slice = (budgetMs === 0 || retries === 0) ? budgetMs : nextSyncBusySliceMs(attempt, remaining);
+        db.exec(`PRAGMA busy_timeout = ${slice}`);
+        timeoutChanged = true;
+      }
+      let inTransaction = false;
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        inTransaction = true;
+      } catch (err) {
+        const now = performance.now();
+        const canRetry = isSqliteBusy(err) && retries > 0 && budgetMs > 0 && now < deadline;
+        if (canRetry) {
+          if (savedTimeout === null || now - attemptStart < 1) {
+            fastRetries += 1;
+            if (fastRetries <= retries) continue;
+          } else {
+            fastRetries = 0;
+            continue;
+          }
+        }
+        if (timeoutChanged) {
+          restoreBusyTimeout(db, savedTimeout, true);
+          timeoutChanged = false;
+        }
+        throw err;
+      }
+      try {
+        if (timeoutChanged) {
+          restoreBusyTimeout(db, savedTimeout, false);
+          timeoutChanged = false;
+        }
+        const value = fn(db);
+        if (isThenable(value)) throw new TypeError('withSqliteTxSync: 事务回调必须是同步函数，不能返回 Promise');
+        db.exec('COMMIT');
+        inTransaction = false;
+        return value;
+      } catch (err) {
+        let rollbackErr;
+        if (onRollback) {
+          try { onRollback(err); } catch (hookErr) { rollbackErr = hookErr; }
+        }
+        if (inTransaction) {
+          try { rollbackQuietly(db); } catch (sqlRollbackErr) { rollbackErr ??= sqlRollbackErr; }
+        }
+        if (rollbackErr !== undefined) {
+          attachRollbackError(err, rollbackErr);
+          throw err;
+        }
+        const now = performance.now();
+        txBodyRetries += 1;
+        const canRetry = isSqliteBusy(err) && retries > 0 && txBodyRetries <= retries && budgetMs > 0 && now < deadline;
+        if (canRetry) continue;
+        throw err;
+      }
+    }
+  } finally {
+    if (timeoutChanged) restoreBusyTimeout(db, savedTimeout, true);
+    syncTxActive.delete(db);
   }
 }
