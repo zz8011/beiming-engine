@@ -195,7 +195,7 @@ function guardHonestCardParams(_prevDoc, candidateDoc, _ops, ctx) {
           const bounds = Array.isArray(spec.range) && spec.range.length === 2 ? spec.range : [spec.min, spec.max];
           const [min, max] = bounds.map((n) => (Number.isFinite(n) ? n : null));
           if (typeof v === 'number' && (!Number.isFinite(v) || (min !== null && v < min) || (max !== null && v > max))) {
-            const suggested = Number.isFinite(v) ? Math.min(max ?? v, Math.max(min ?? v, v)) : (spec.default ?? min ?? max ?? 0);
+            const suggested = Number.isFinite(v) ? Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v)) : (spec.default ?? min ?? max ?? 0);
             return refuse('INVALID_VALUE', 'honest-card-params', at, `参数 ${k}=${v} 越出区间 [${min ?? '-∞'}, ${max ?? '+∞'}]，拒绝静默钳制`, {
               received: v, expected: `[${min ?? '-∞'}, ${max ?? '+∞'}]`, readings: { param: k, received: v, min, max }, alternatives: [`显式调整为合法值 ${suggested}`], fix: [{ op: 'replace', path: `/${at}`, value: suggested }],
             });
@@ -349,13 +349,15 @@ function guardAssetAndFabReady(_prevDoc, candidateDoc, _ops, ctx) {
   const knownList = Array.from(known);
 
   for (const { ref, path } of refs) {
-    if (enforceUnknown && !known.has(ref) && !known.has(`asset:${ref}`)) {
+    // 双向查表：统一剥离 asset: 前缀后，对 ref / 裸 ID / asset: 前缀键三向命中 availableAssets 与 assetMeta。
+    const bare = ref.replace(/^asset:/, '');
+    if (enforceUnknown && !known.has(ref) && !known.has(bare) && !known.has(`asset:${bare}`)) {
       const didYouMean = suggestField(ref, knownList);
       return refuse('INVALID_UNKNOWN_ASSET_REF', 'asset-and-fab-ready', path.replace(/^\/+/, ''), `引用了未就绪或不存在的资产 "${ref}"${didYouMean ? `，是否指 "${didYouMean}"` : ''}`, {
         received: ref, expected: '已登记或已完成智造的 asset:* 引用', readings: { assetRef: ref, knownCount: knownList.length }, alternatives: [didYouMean ? `改用已就绪资产 ${didYouMean}` : '先通过 run(action:"fabricate") 生成资产'], didYouMean, fix: didYouMean ? [{ op: 'replace', path, value: didYouMean }] : [],
       });
     }
-    const meta = plainRecord(ctx.assetMeta) ? (ctx.assetMeta[ref] ?? ctx.assetMeta[`asset:${ref}`]) : null;
+    const meta = plainRecord(ctx.assetMeta) ? (ctx.assetMeta[ref] ?? ctx.assetMeta[bare] ?? ctx.assetMeta[`asset:${bare}`]) : null;
     if (plainRecord(meta)) {
       if (meta.digestMismatch === true) return refuse('VERIFY_ASSET_DIGEST_MISMATCH', 'asset-and-fab-ready', path.replace(/^\/+/, ''), `资产 "${ref}" 内容摘要与锁清单不一致`, { received: ref, readings: { assetRef: ref, digestMismatch: true }, alternatives: ['重新执行 fabricate 更新摘要'] });
       if (meta.manifoldOk === false || meta.uvOk === false || meta.ktx2Valid === false || meta.exrValid === false) {
