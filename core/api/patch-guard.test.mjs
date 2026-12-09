@@ -248,3 +248,135 @@ test('S3-D01 regression: PatchGuard enforces real buildCapabilities({ env: {} })
   assert.equal(r3.error.code, 'CAPABILITY_UNSUPPORTED');
   assert.equal(r3.error.httpStatus, 422);
 });
+
+// ---- PR #86 Codex 预清零回归：以下 6 组断言在修复前为红、修复后为绿 ----
+// 参数声明与仓库 camera.orbit 卡的 card.json 一致：livesIn: ["data"]，distance: range [0.000001, 1000000]。
+const ORBIT_CARD = {
+  livesIn: ['data'],
+  writes: ['camera.rig'],
+  params: {
+    distance: { type: 'number', unit: 'm', range: [0.000001, 1000000], default: 4 },
+    elevationDeg: { type: 'number', unit: 'deg', range: [-90, 90], default: 0 },
+  },
+};
+
+function orbitDoc(params) {
+  const doc = makeBaseDoc();
+  doc.shots = [{ ...doc.shots[0], cards: [{ as: 'orbit', use: 'camera.orbit@1', params }] }];
+  return doc;
+}
+
+test('PR86 regression 1/2: livesIn domain tags map to canonical backends and shot backend aliases are normalized (#4861589684 P1, #4861589701)', () => {
+  const realCaps = buildCapabilities({ env: {} });
+  // 1. livesIn: ["data"] 的 camera.orbit 装入 beiming-webgpu 不得误拒
+  const rOk = runPatchGuards(makeBaseDoc(), orbitDoc({ distance: 4, elevationDeg: 30 }), [], { cards: { 'camera.orbit@1': ORBIT_CARD }, capabilities: realCaps, availableAssets: ['asset:hero-core@1'] });
+  assert.equal(rOk.ok, true);
+
+  // 2. source:three 翻译为 [beiming-webgpu, beiming-page]，装入 beiming-pt 才拒绝
+  const ptDoc = makeBaseDoc();
+  ptDoc.shots[1].cards.push({ as: 'fx', use: 'fx.three-only@1', params: {} });
+  const rPt = runPatchGuards(makeBaseDoc(), ptDoc, [], { cards: { ...CARDS, 'fx.three-only@1': { livesIn: ['source:three'], params: {} } }, capabilities: CAPABILITIES, availableAssets: ['asset:hero-core@1'] });
+  assert.equal(rPt.ok, false);
+  assert.equal(rPt.error.code, 'CAPABILITY_UNSUPPORTED');
+  assert.deepEqual(rPt.envelope.data.refusalKeep.readings.cardSupported, ['beiming-webgpu', 'beiming-page']);
+
+  // 3. 短名 blender 先归一化为 ext.blender -> 不可用必须拦截；webgpu 归一化后与卡声明兼容
+  const blender = structuredClone(makeBaseDoc());
+  blender.shots[0].backend = 'blender';
+  const rAlias = runPatchGuards(makeBaseDoc(), blender, [], { cards: CARDS, capabilities: realCaps, availableAssets: ['asset:hero-core@1'] });
+  assert.equal(rAlias.ok, false);
+  assert.equal(rAlias.error.code, 'ENV_BACKEND_UNAVAILABLE');
+  assert.equal(rAlias.error.httpStatus, 503);
+  const webgpu = structuredClone(makeBaseDoc());
+  webgpu.shots[1].backend = 'webgpu';
+  assert.equal(runPatchGuards(makeBaseDoc(), webgpu, [], { cards: CARDS, capabilities: realCaps, availableAssets: ['asset:hero-core@1'] }).ok, true);
+});
+
+test('PR86 regression 3: card range [min, max] is enforced with a correct suggested fix (#4861589717)', () => {
+  const cards = { 'camera.orbit@1': ORBIT_CARD };
+  const at = '/shots/s01/cards/orbit/params/distance';
+  const low = runPatchGuards(makeBaseDoc(), orbitDoc({ distance: -1 }), [], { cards });
+  assert.equal(low.ok, false);
+  assert.equal(low.guard, 'honest-card-params');
+  assert.equal(low.error.code, 'INVALID_VALUE');
+  assert.deepEqual(low.error.fix, [{ op: 'replace', path: at, value: 0.000001 }]);
+  assert.deepEqual(low.envelope.data.refusalKeep.readings, { param: 'distance', received: -1, min: 0.000001, max: 1000000 });
+  const high = runPatchGuards(makeBaseDoc(), orbitDoc({ distance: 2000000 }), [], { cards });
+  assert.deepEqual(high.error.fix, [{ op: 'replace', path: at, value: 1000000 }]);
+  assert.equal(runPatchGuards(makeBaseDoc(), orbitDoc({ distance: 0.000001, elevationDeg: 90 }), [], { cards }).ok, true);
+  // 仍兼容 min/max 声明
+  const compat = structuredClone(makeBaseDoc());
+  compat.shots[0].cards[0].params = { radius: 0.25 };
+  assert.equal(runPatchGuards(makeBaseDoc(), compat, [], { cards: CARDS }).error.code, 'INVALID_VALUE');
+});
+
+test('PR86 regression 4: move source is guarded and non-server candidates must keep predicates.base (#4861589728)', () => {
+  const doc = makeBaseDoc();
+  doc.predicates = { base: { minFps: 24 } };
+  const moved = structuredClone(doc);
+  moved.archive = { base: moved.predicates.base };
+  delete moved.predicates.base;
+  const moveOp = [{ op: 'move', from: '/predicates/base', path: '/archive/base' }];
+  const r1 = runPatchGuards(doc, moved, moveOp, { server: false });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.guard, 'immutable-and-exam');
+  assert.equal(r1.error.code, 'AUTH_SCOPE_DENIED');
+  assert.equal(r1.error.path, '/predicates/base');
+  // ops 不透明（未声明 move）时，候选文档基线被改同样兜底拒绝
+  const r2 = runPatchGuards(doc, moved, [], { server: false });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error.code, 'AUTH_SCOPE_DENIED');
+  // 服务端特权上下文放行；基线未变的普通补丁不误拒
+  assert.equal(runPatchGuards(doc, moved, moveOp, { server: true }).ok, true);
+  const kept = structuredClone(doc);
+  kept.draft = { note: 1 };
+  assert.equal(runPatchGuards(doc, kept, [], { server: false }).ok, true);
+});
+
+test('PR86 regression 5: refusalKeep readings are deeply redacted before trimming and envelope compression (#4861589738)', () => {
+  const leaky = structuredClone(makeBaseDoc());
+  leaky.shots[0].camera = { fovDeg: 'token=opaque-private-value' };
+  const r = runPatchGuards(makeBaseDoc(), leaky, [], { cards: CARDS });
+  assert.equal(r.ok, false);
+  assert.equal(r.envelope.data.refusalKeep.readings.fovDeg, 'token=[已脱敏]');
+  assert.ok(!JSON.stringify(r.envelope).includes('opaque-private-value'));
+  const bloated = buildRefusalEnvelope('run_leak_test', r.error);
+  bloated.data.extraNoise = Array.from({ length: 80 }, (_, i) => `padding-entry-${i}-xxxxxxxxxxxx`);
+  const fitted = fitEnvelope(bloated, 400);
+  assert.ok(fitted.data.refusalKeep.readings.fovDeg.includes('已脱敏'));
+  assert.ok(!JSON.stringify(fitted).includes('opaque-private-value'));
+  // 自定义 Layer-A 预检回传的 readings / alternatives 同样零明文
+  const custom = runPatchGuards(makeBaseDoc(), structuredClone(makeBaseDoc()), [], {
+    layerALint: () => ({ ok: false, path: 'shots/s01', message: 'x', readings: { url: 'https://host/path?token=opaque-query-value', apiKey: 'opaque-key-value', note: 'Bearer opaqueBearerValue' }, alternatives: ['改用 Authorization: Bearer opaqueAuthValue'] }),
+  });
+  assert.equal(custom.ok, false);
+  assert.ok(!/opaque-query-value|opaque-key-value|opaqueBearerValue|opaqueAuthValue/.test(JSON.stringify(fitEnvelope(custom.envelope, 400))));
+});
+
+test('PR86 regression 6: REF_MANIFEST bare-ID asset links get the same existence and readiness checks (#4861589756)', () => {
+  const bare = structuredClone(makeBaseDoc());
+  bare.shots[0].assetRef = 'tex-hero';
+  const base = { cards: CARDS, capabilities: CAPABILITIES };
+  const r1 = runPatchGuards(makeBaseDoc(), bare, [], { ...base, availableAssets: ['asset:hero-core@1'], requireKnownAssets: true });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.guard, 'asset-and-fab-ready');
+  assert.equal(r1.error.code, 'INVALID_UNKNOWN_ASSET_REF');
+  assert.equal(r1.error.path, '/shots/0/assetRef');
+  const r2 = runPatchGuards(makeBaseDoc(), bare, [], { ...base, availableAssets: ['asset:hero-core@1', 'tex-hero'], assetMeta: { 'tex-hero': { manifoldOk: false } } });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error.code, 'INVALID_UNKNOWN_ASSET_REF');
+  assert.equal(runPatchGuards(makeBaseDoc(), bare, [], { ...base, availableAssets: ['asset:hero-core@1', 'tex-hero'] }).ok, true);
+});
+
+test('PR86 regression 7: shadowing follows shot contract S9 (runtime keys vs card params), not shot-level params (#4861589747)', () => {
+  const sameName = structuredClone(makeBaseDoc());
+  sameName.shots[0].params = { radius: 9 };
+  assert.equal(runPatchGuards(makeBaseDoc(), sameName, [], { cards: CARDS }).ok, true);
+  const runtime = structuredClone(makeBaseDoc());
+  runtime.shots[0].cards[0].runtime = { radius: 1 };
+  const r = runPatchGuards(makeBaseDoc(), runtime, [], { cards: CARDS });
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'INVALID_SHADOWED_PARAM');
+  assert.equal(r.error.httpStatus, 422);
+  assert.equal(r.error.path, '/shots/s01/cards/cam/runtime/radius');
+});

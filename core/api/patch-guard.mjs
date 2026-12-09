@@ -6,7 +6,7 @@
 // 做法参考 pascalorg/editor@470a4857:packages/core/src/agent-tools/refusal.ts
 import { CoreError, plainRecord, pointer, suggestField } from '../kernel/errors.mjs';
 import { parseRationalFps } from '../kernel/time.mjs';
-import { validateParentCycles } from '../kernel/ref-manifest.mjs';
+import { discoverReferences, validateParentCycles } from '../kernel/ref-manifest.mjs';
 import { COMPILER_DERIVED_FIELDS } from '../kernel/patch-apply.mjs';
 import {
   REFUSAL_KEEP_MAX_TOKENS,
@@ -16,9 +16,18 @@ import {
   newRunId,
   trimRefusalKeep,
 } from './errors-helper.mjs';
+import { canonicalBackendId } from './capabilities.mjs';
 
 const COMPILER_DERIVED_SET = new Set(COMPILER_DERIVED_FIELDS);
 const ASSET_REF_RE = /^asset:[a-z0-9][a-z0-9._-]*(?:@[1-9]\d*)?$/i;
+// livesIn 执行域标签 -> canonical backend IDs，与 core/api/index/compiler.mjs 的 LIVES_IN_BACKEND_MAP 同源。
+const LIVES_IN_BACKEND_MAP = new Map([
+  ['data', ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'beiming-pt', 'beiming-vork', 'beiming-core-pt', 'ext.blender']],
+  ['comp', ['beiming-webgpu', 'beiming-page', 'beiming-raea', 'ext.blender']],
+  ['bake', ['ext.blender', 'beiming-webgpu']],
+  ['source:three', ['beiming-webgpu', 'beiming-page']],
+  ['source:blender', ['ext.blender']],
+]);
 
 function deepEqual(a, b) {
   if (a === b) return true;
@@ -38,14 +47,16 @@ function refuse(code, guard, offendingPath, message, { capabilityId = null, expe
     didYouMean,
     fix,
   }));
-  err.refusalKeep = trimRefusalKeep({
+  // refusalKeep 复用 CoreError 的深度凭据脱敏（与 errors[] / received 同一策略）后再裁剪，杜绝 token= / Bearer 明文外泄。
+  const keep = {
     guard,
     ...(capabilityId ? { capabilityId } : {}),
     offendingPath: offendingPath.replace(/^\/+/, ''),
     readings,
     alternatives,
     ...(didYouMean ? { didYouMean } : {}),
-  }, REFUSAL_KEEP_MAX_TOKENS);
+  };
+  err.refusalKeep = trimRefusalKeep(new CoreError({ code, received: keep }).received, REFUSAL_KEEP_MAX_TOKENS);
   return err;
 }
 
@@ -57,7 +68,8 @@ function resolveCardDef(cardsCtx, ref) {
 
 const shotBackendId = (shot) => {
   const raw = plainRecord(shot) ? (shot.canonicalBackend ?? shot.backend ?? shot.source) : null;
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  // 先归一化 SPI 短名别名（blender -> ext.blender、webgpu -> beiming-webgpu），与 buildCapabilities 的 canonical 索引对齐。
+  return typeof raw === 'string' ? canonicalBackendId(raw) : null;
 };
 
 function cardDeclaredBackends(cardDef) {
@@ -72,7 +84,10 @@ function cardDeclaredBackends(cardDef) {
       const idx = token.indexOf(':');
       const scope = idx > 0 ? token.slice(0, idx) : '';
       const val = idx > 0 ? token.slice(idx + 1) : token;
-      if (!scope || scope === 'backend' || scope === 'renderMode' || scope === 'source') out.push(val.trim());
+      // 执行域标签（data / comp / bake / source:*）翻译为 canonical backend IDs，不当作字面后端名比较。
+      const domain = LIVES_IN_BACKEND_MAP.get(token.trim());
+      if (domain) out.push(...domain);
+      else if (!scope || scope === 'backend' || scope === 'renderMode') out.push(val.trim());
     }
   }
   return out;
@@ -84,22 +99,35 @@ function hasValidHumanSpendApproval(approval) {
   return typeof approval.quote === 'string' && approval.quote.trim().length > 0 && typeof approval.reviewer === 'string' && approval.reviewer.trim().length > 0;
 }
 
+// 只读主标识 / 考题基线谓词 / 编译派生字段：补丁目标 path 与 move 源 from 同权检查。
+function refuseProtectedWrite(raw, received, server) {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.replace(/^\/+/, '');
+  const seg0 = clean.split('/')[0];
+  if (seg0 === 'id' || seg0 === 'exam') {
+    return refuse('INVALID_ARGUMENT', 'immutable-and-exam', clean, `只读契约字段 "${seg0}" 不可被补丁改写`, { received, readings: { immutableKey: seg0 }, alternatives: ['移除对只读键的修改操作'] });
+  }
+  if (!server && (clean === 'predicates' || clean === 'predicates/base' || clean.startsWith('predicates/base/'))) {
+    return refuse('AUTH_SCOPE_DENIED', 'immutable-and-exam', clean, 'predicates.base 为考题基线谓词，仅服务端特权上下文可修改', { readings: { protectedPath: clean }, alternatives: ['保留 predicates.base 不变'] });
+  }
+  const lastSeg = clean.split('/').at(-1);
+  if (COMPILER_DERIVED_SET.has(lastSeg)) {
+    return refuse('INVALID_ARGUMENT', 'immutable-and-exam', clean, `编译派生字段 "${lastSeg}" 禁止通过外部补丁改写`, { readings: { derivedField: lastSeg }, alternatives: ['移除对派生字段的写入'] });
+  }
+  return null;
+}
+
 // Order 10: 考题、基线谓词、只读主标识、锁定规格与编译派生字段保护
 function guardImmutableAndExam(prevDoc, candidateDoc, ops, ctx) {
   for (const op of Array.isArray(ops) ? ops : []) {
     if (!plainRecord(op) || typeof op.path !== 'string') continue;
-    const clean = op.path.replace(/^\/+/, '');
-    const seg0 = clean.split('/')[0];
-    if (seg0 === 'id' || seg0 === 'exam') {
-      return refuse('INVALID_ARGUMENT', 'immutable-and-exam', clean, `只读契约字段 "${seg0}" 不可被补丁改写`, { received: op.value, readings: { immutableKey: seg0 }, alternatives: ['移除对只读键的修改操作'] });
-    }
-    if (!ctx.server && (clean === 'predicates' || clean === 'predicates/base' || clean.startsWith('predicates/base/'))) {
-      return refuse('AUTH_SCOPE_DENIED', 'immutable-and-exam', clean, 'predicates.base 为考题基线谓词，仅服务端特权上下文可修改', { readings: { protectedPath: clean }, alternatives: ['保留 predicates.base 不变'] });
-    }
-    const lastSeg = clean.split('/').at(-1);
-    if (COMPILER_DERIVED_SET.has(lastSeg)) {
-      return refuse('INVALID_ARGUMENT', 'immutable-and-exam', clean, `编译派生字段 "${lastSeg}" 禁止通过外部补丁改写`, { readings: { derivedField: lastSeg }, alternatives: ['移除对派生字段的写入'] });
-    }
+    // move 会移走 op.from 的值：源路径必须与目标 op.path 同权检查，阻断把 predicates.base 搬到无保护位置的绕过。
+    const hit = refuseProtectedWrite(op.path, op.value, ctx.server) ?? (op.op === 'move' ? refuseProtectedWrite(op.from, undefined, ctx.server) : null);
+    if (hit) return hit;
+  }
+  // 非 server 调用方：候选文档的考题基线谓词必须与原文档逐位一致（ops 缺省或不透明时同样兜底）。
+  if (!ctx.server && plainRecord(prevDoc) && plainRecord(candidateDoc) && !deepEqual(prevDoc.predicates?.base, candidateDoc.predicates?.base)) {
+    return refuse('AUTH_SCOPE_DENIED', 'immutable-and-exam', 'predicates/base', 'predicates.base 为考题基线谓词，非服务端补丁必须与原文档基线保持一致', { readings: { protectedPath: 'predicates/base' }, alternatives: ['保留 predicates.base 不变'] });
   }
   if (plainRecord(prevDoc) && plainRecord(candidateDoc)) {
     if (prevDoc.id !== undefined && candidateDoc.id !== prevDoc.id) {
@@ -150,10 +178,13 @@ function guardHonestCardParams(_prevDoc, candidateDoc, _ops, ctx) {
           }
           const spec = paramSpecs[k];
           if (!plainRecord(spec)) continue;
-          if (typeof v === 'number' && (!Number.isFinite(v) || (Number.isFinite(spec.min) && v < spec.min) || (Number.isFinite(spec.max) && v > spec.max))) {
-            const suggested = Number.isFinite(v) ? Math.min(spec.max ?? v, Math.max(spec.min ?? v, v)) : (spec.default ?? spec.min ?? 0);
-            return refuse('INVALID_VALUE', 'honest-card-params', at, `参数 ${k}=${v} 越出区间 [${spec.min ?? '-∞'}, ${spec.max ?? '+∞'}]，拒绝静默钳制`, {
-              received: v, expected: `[${spec.min ?? '-∞'}, ${spec.max ?? '+∞'}]`, readings: { param: k, received: v, min: spec.min ?? null, max: spec.max ?? null }, alternatives: [`显式调整为合法值 ${suggested}`], fix: [{ op: 'replace', path: `/${at}`, value: suggested }],
+          // 兼容 min/max，并读取仓库 card.json 的 range: [min, max] 数组声明。
+          const bounds = Array.isArray(spec.range) && spec.range.length === 2 ? spec.range : [spec.min, spec.max];
+          const [min, max] = bounds.map((n) => (Number.isFinite(n) ? n : null));
+          if (typeof v === 'number' && (!Number.isFinite(v) || (min !== null && v < min) || (max !== null && v > max))) {
+            const suggested = Number.isFinite(v) ? Math.min(max ?? v, Math.max(min ?? v, v)) : (spec.default ?? min ?? max ?? 0);
+            return refuse('INVALID_VALUE', 'honest-card-params', at, `参数 ${k}=${v} 越出区间 [${min ?? '-∞'}, ${max ?? '+∞'}]，拒绝静默钳制`, {
+              received: v, expected: `[${min ?? '-∞'}, ${max ?? '+∞'}]`, readings: { param: k, received: v, min, max }, alternatives: [`显式调整为合法值 ${suggested}`], fix: [{ op: 'replace', path: `/${at}`, value: suggested }],
             });
           }
           if (Array.isArray(spec.enum) && !spec.enum.includes(v)) {
@@ -176,12 +207,13 @@ function guardHonestCardParams(_prevDoc, candidateDoc, _ops, ctx) {
         }
         writtenTargets.set(target, { cardKey, cardRef });
       }
-      if (plainRecord(shot.params)) {
-        for (const key of Object.keys(params)) {
-          if (Object.hasOwn(shot.params, key)) {
-            const at = `shots/${shotKey}/cards/${cardKey}/params/${key}`;
-            return refuse('INVALID_SHADOWED_PARAM', 'honest-card-params', at, `卡参数 "${key}" 被镜头顶层 shots/${shotKey}/params/${key} 遮蔽`, {
-              received: params[key], readings: { param: key, shadowedBy: `shots/${shotKey}/params/${key}` }, alternatives: [`删除镜头顶层重复字段 params/${key}`], fix: [{ op: 'remove', path: `/${at}` }],
+      // 遮蔽以 shot 契约 S9 为准：卡调用处的 runtime 键与该卡声明参数同名才是真遮蔽；镜头顶层 params 与卡参数是独立命名空间。
+      if (paramSpecs && plainRecord(card.runtime)) {
+        for (const key of Object.keys(card.runtime)) {
+          if (Object.hasOwn(paramSpecs, key)) {
+            const at = `shots/${shotKey}/cards/${cardKey}/runtime/${key}`;
+            return refuse('INVALID_SHADOWED_PARAM', 'honest-card-params', at, `卡 ${cardRef} 的 runtime 键 "${key}" 与该卡声明的参数同名`, {
+              received: card.runtime[key], readings: { param: key, shadowedBy: at }, alternatives: [`删除 runtime 中的同名键 ${key}`], fix: [{ op: 'remove', path: `/${at}` }],
             });
           }
         }
@@ -290,6 +322,10 @@ function guardAssetAndFabReady(_prevDoc, candidateDoc, _ops, ctx) {
     if (plainRecord(node)) for (const [k, v] of Object.entries(node)) if (!(path === '' && k === 'assets')) collect(v, pointer(path, k), depth + 1);
   };
   collect(candidateDoc, '');
+  // 联动 REF_MANIFEST 声明的资产引用字段（如 shots[*].assetRef 的裸 ID "tex-hero"），与 asset:* 引用同等校验。
+  for (const link of discoverReferences(candidateDoc)) {
+    if (link.targetNamespace === 'asset' && !refs.some((r) => r.path === link.path)) refs.push({ ref: link.value.trim(), path: link.path });
+  }
   if (!refs.length) return null;
 
   const known = new Set(Array.isArray(ctx.availableAssets) || ctx.availableAssets instanceof Set ? ctx.availableAssets : []);
@@ -300,13 +336,13 @@ function guardAssetAndFabReady(_prevDoc, candidateDoc, _ops, ctx) {
   const knownList = Array.from(known);
 
   for (const { ref, path } of refs) {
-    if (enforceUnknown && !known.has(ref)) {
+    if (enforceUnknown && !known.has(ref) && !known.has(`asset:${ref}`)) {
       const didYouMean = suggestField(ref, knownList);
       return refuse('INVALID_UNKNOWN_ASSET_REF', 'asset-and-fab-ready', path.replace(/^\/+/, ''), `引用了未就绪或不存在的资产 "${ref}"${didYouMean ? `，是否指 "${didYouMean}"` : ''}`, {
         received: ref, expected: '已登记或已完成智造的 asset:* 引用', readings: { assetRef: ref, knownCount: knownList.length }, alternatives: [didYouMean ? `改用已就绪资产 ${didYouMean}` : '先通过 run(action:"fabricate") 生成资产'], didYouMean, fix: didYouMean ? [{ op: 'replace', path, value: didYouMean }] : [],
       });
     }
-    const meta = plainRecord(ctx.assetMeta) ? ctx.assetMeta[ref] : null;
+    const meta = plainRecord(ctx.assetMeta) ? (ctx.assetMeta[ref] ?? ctx.assetMeta[`asset:${ref}`]) : null;
     if (plainRecord(meta)) {
       if (meta.digestMismatch === true) return refuse('VERIFY_ASSET_DIGEST_MISMATCH', 'asset-and-fab-ready', path.replace(/^\/+/, ''), `资产 "${ref}" 内容摘要与锁清单不一致`, { received: ref, readings: { assetRef: ref, digestMismatch: true }, alternatives: ['重新执行 fabricate 更新摘要'] });
       if (meta.manifoldOk === false || meta.uvOk === false || meta.ktx2Valid === false || meta.exrValid === false) {
