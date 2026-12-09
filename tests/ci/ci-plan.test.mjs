@@ -60,9 +60,9 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
   // push main / workflow_call / CI_FULL_ONLY=true 走 --full（workflows.test.mjs 守卫）
   for (const r of [classifyCiPaths(['audio/x.mjs', 'newdir/y.mjs']), classifyCiPaths([]), classifyCiPaths(['audio/x.mjs'], { treeError: true }), classifyCiPaths(['audio/x.mjs'], { gitNull: true, treePaths: ['audio/X.mjs', 'audio/x.mjs'] })]) assert.deepEqual(r.plan, FULL);
   assert.deepEqual(MATRICES.map(m => partsOf(FULL, m)), [
-    'tests-beiming tests-media tests-ci tests-rest',
-    'golden smoke tests-beiming-a tests-engine-a tests-engine-b tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api',
-    'core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod',
+    'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b',
+    'golden smoke tests-beiming-a tests-engine-a tests-engine-b tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api',
+    'core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod',
   ]);
   // 命中 windows_blocking 但不在 blocking 内的路径（如 site/dev/stage/check.mjs）混入可分流路径时，windows 矩阵强制回退全量兜底
   const winFallback = classifyCiPaths(['beiming/infer/x.mjs', 'site/dev/stage/check.mjs']);
@@ -80,30 +80,30 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
 test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只改测试文件」只跑受影响的分片（unit | render | windows）', () => {
   const x = area => `${area}x.mjs`;
   for (const [p, want] of [
-    [x('audio/'), 'tests-beiming tests-media tests-rest | golden smoke tests-render-env tests-rest tests-audio-a tests-audio-b | core tests-core-media tests-audio-py-a tests-audio-py-b tests-api-prod'],
-    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
-    [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | tests-beiming-a tests-beiming-b | core tests-beiming tests-rest tests-bench'],
+    [x('audio/'), 'tests-beiming tests-media tests-rest-b | golden smoke tests-render-env tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-core-media tests-audio-py-a tests-audio-py-b tests-api-prod'],
+    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-beiming-api | core tests-beiming tests-rest-a tests-core-media tests-api-prod'],
+    [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | tests-beiming-a tests-beiming-b | core tests-beiming tests-rest-a tests-bench'],
     [x('beiming/infer/'), 'tests-beiming | tests-beiming-b | core tests-beiming'],
-    [x('tools/offscreen/'), 'tests-ci tests-rest | tests-rest | core tests-rest tests-offscreen'],
-    [x('tools/policy/'), 'tests-rest | tests-engine-a tests-engine-b tests-rest | core tests-rest tests-core-media'],
-    [x('tools/release/'), 'tests-ci tests-rest | tests-rest | core tests-rest'],
-    [x('beiming/bench/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('beiming/cards/'), 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('routes/a-webgl/'), 'tests-beiming tests-media tests-ci tests-rest | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
-    [x('routes/b-native/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
-    [x('routes/d-pathtrace/'), 'tests-beiming tests-media tests-ci tests-rest | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
-    ['.claude/skills/demo/SKILL.md', 'tests-rest | smoke | core tests-bench'],
-    ['tools/repo-check/rules/agent/x.mjs', 'tests-media tests-rest | tests-render-env tests-rest | core tests-rest tests-core-media tests-bench tests-api-prod'],
+    [x('tools/offscreen/'), 'tests-ci tests-rest-a | tests-rest-a | core tests-rest-a tests-offscreen'],
+    [x('tools/policy/'), 'tests-rest-a tests-rest-b | tests-engine-a tests-engine-b tests-rest-b | core tests-rest-b tests-core-media'],
+    [x('tools/release/'), 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
+    [x('beiming/bench/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    [x('beiming/cards/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
+    [x('routes/a-webgl/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
+    [x('routes/b-native/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-beiming tests-rest-a tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
+    [x('routes/d-pathtrace/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
+    ['.claude/skills/demo/SKILL.md', 'tests-rest-b | smoke | core tests-bench'],
+    ['tools/repo-check/rules/agent/x.mjs', 'tests-media tests-rest-b | tests-render-env tests-rest-a tests-rest-b | core tests-rest-b tests-core-media tests-bench tests-api-prod'],
     [x('beiming/api/') + ' docs/a.md', textOf(planCi({ ...ROUTABLE['beiming/api/'], needGolden: false, needSmoke: false }))],
     ['beiming/jobs/x.test.mjs', 'tests-beiming | tests-beiming-b | core tests-beiming'],
     ['beiming/cards/x.test.mjs', 'tests-beiming | tests-beiming-a | core tests-beiming'],
     ['engine/audio/x.test.mjs', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-api-prod'],
     ['tests/audio/test_x.py', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-api-prod'],
-    ['tests/offscreen/x.test.mjs', 'tests-rest | tests-rest | core tests-offscreen'],
-    ['tests/render/x.test.mjs', 'tests-rest | tests-render-env | core tests-core-media'],
-    ['tests/qa/x.test.mjs', 'tests-rest | tests-beiming-a | core tests-api-prod'],   // qa 全域由 render tests-beiming-a 捎带
-    ['tests/engine/x.test.mjs', 'tests-rest | tests-engine-a tests-engine-b | core tests-core-media'],
+    ['tests/offscreen/x.test.mjs', 'tests-rest-a | tests-rest-a | core tests-offscreen'],
+    ['tests/render/x.test.mjs', 'tests-rest-b | tests-render-env | core tests-core-media'],
+    ['tests/qa/x.test.mjs', 'tests-rest-b | tests-beiming-a | core tests-api-prod'],   // qa 全域由 render tests-beiming-a 捎带
+    ['tests/engine/x.test.mjs', 'tests-rest-a | tests-engine-a tests-engine-b | core tests-core-media'],
     ['tests/ci/x.test.mjs', textOf(FULL)],   // 纯单测域（render 矩阵里每片都跳过它）：render 没有可跑的片，退回全量
   ]) {
     const r = classifyCiPaths(p.split(' '));
@@ -129,17 +129,17 @@ test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只
 
 test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core/* 与 packages/audio 零漏域、跳过 golden/smoke、run_rust=false，并打印真实矩阵路数', () => {
   const cases = [
-    ['core/api/index/', 'tests-ci tests-rest | tests-rest | core tests-rest'],
-    ['core/api/infer/', 'tests-ci tests-rest | tests-rest | core tests-rest'],
-    ['core/api/', 'tests-beiming tests-ci tests-rest | tests-beiming-b tests-rest | core tests-beiming tests-rest'],
-    ['core/backends/webgpu/tsl/', 'tests-ci tests-rest | tests-rest | core tests-rest'],
-    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-api-prod'],
-    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest | tests-render-env tests-beiming-b tests-rest | core tests-beiming tests-rest tests-core-media tests-api-prod'],
-    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['core/media/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-offscreen tests-api-prod'],
-    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest | tests-beiming-a tests-render-env tests-beiming-b tests-rest tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
+    ['core/api/index/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
+    ['core/api/infer/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
+    ['core/api/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b'],
+    ['core/backends/webgpu/tsl/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
+    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-api-prod'],
+    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
+    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
+    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest-b | tests-render-env tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-api-prod'],
+    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
+    ['core/media/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
+    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
   ];
   for (const [area, want] of cases) {
     const r = classifyCiPaths([`${area}x.mjs`]);
@@ -242,7 +242,7 @@ test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 与 core/jobs/ 不得�
     const r = classifyCiPaths([f], { gitNull: true });
     assert.equal(r.pure_backend_only, false, f);
     assert.equal(r.run_render, true, f);
-    assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${f} 必须跑含 FFmpeg 的 render (tests-rest)`);
+    assert.ok(r.plan.render.some(l => l.part === 'tests-rest-b'), `${f} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
   }
   const jobsFiles = [...ORACLE.tracked].filter(f => f.startsWith('core/jobs/') && /\.(?:mjs|js|cjs)$/i.test(f));
   assert.ok(jobsFiles.length >= 2, `core/jobs/ 下被跟踪的代码文件只有 ${jobsFiles.length} 个，守卫可能空转`);
@@ -252,7 +252,7 @@ test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 与 core/jobs/ 不得�
     const r = classifyCiPaths([f], { gitNull: true });
     assert.equal(r.pure_backend_only, false, f);
     assert.equal(r.run_render, true, f);
-    assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${f} 必须跑含 FFmpeg 的 render (tests-rest)`);
+    assert.ok(r.plan.render.some(l => l.part === 'tests-rest-b'), `${f} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
     if (!DISCOVERED_TEST_RE.test(f)) {
       assert.ok(r.plan.render.some(l => l.part === 'tests-render-env'), `${f} 必须跑受影响的 render (tests-render-env)`);
     }
