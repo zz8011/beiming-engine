@@ -45,7 +45,7 @@ const lockedEvalFieldDebt = [];
 const MAX_FILE_LINES = 600;
 
 // 5 层严格有向无环图（DAG）：core/foundation -> core/kernel -> core/backends / packages/audio -> core/comp / core/jobs -> core/api
-const CORE_LAYER_DIRS = new Set(['foundation', 'kernel', 'media', 'backends', 'comp', 'jobs', 'api']);
+const CORE_LAYER_DIRS = new Set(['foundation', 'kernel', 'media', 'backends', 'comp', 'jobs', 'verify', 'api']);
 const DAG_LAYER_RANK = new Map([
   ['core/foundation', 0],
   ['core/kernel', 1],
@@ -54,6 +54,7 @@ const DAG_LAYER_RANK = new Map([
   ['packages/audio', 2],
   ['core/comp', 3],
   ['core/jobs', 3],
+  ['core/verify', 3.5],
   ['core/api', 4],
 ]);
 
