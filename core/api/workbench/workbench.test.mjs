@@ -526,7 +526,8 @@ test('EXP-PR110-P2-2: 十字准星只写相机卡已声明参数（drift 的二�
   const driftDef = { params: { yawDeg: { range: [-180, 180] }, pitchDeg: { range: [-90, 90] }, pan: { type: 'data' } } }; // 同源 beiming/cards/camera/drift/card.json
   const mk = (cards) => createProbeController({ filmId: 'f1', shotId: 's01', baseRev: 1, cards, fetchImpl: async () => okJson({ ok: true, rev: 2 }) });
   const drag = { dx: 96, dy: -54, width: 960, height: 540, fovDeg: 45, dist: 3.0 };
-  const names = (ctl) => ctl.overlay.ops.map((op) => op.path.slice('shots/s01/cards/cam/params/'.length));
+  const pairsOf = (ctl) => ctl.overlay.ops.map((op) => [op.path.slice('shots/s01/cards/cam/params/'.length), op.value]);
+  const names = (ctl) => pairsOf(ctl).map(([name]) => name);
 
   const driftCtl = mk([{ as: 'cam', use: 'camera.drift@1', params: { yawDeg: 0, pitchDeg: 0, pan: [0, 0] } }]);
   try {
@@ -541,8 +542,9 @@ test('EXP-PR110-P2-2: 十字准星只写相机卡已声明参数（drift 的二�
   }
 
   const orbitCtl = mk([{ as: 'cam', use: 'camera.orbit@1', params: { startAzimuthDeg: 0, elevationDeg: 0 } }]);
-  orbitCtl.applyCrosshairDrag(drag);
-  assert.deepEqual(names(orbitCtl), ['startAzimuthDeg', 'elevationDeg']);
+  const { delta } = orbitCtl.applyCrosshairDrag(drag);
+  // camera.orbit 的 elevation 轴与 drift 的 pitch 反向（求值里绕本地 X 转 −e）。
+  assert.deepEqual(pairsOf(orbitCtl), [['startAzimuthDeg', delta.yawDeg], ['elevationDeg', -delta.pitchDeg]]);
   orbitCtl.dispose();
 
   const splineCtl = mk([{ as: 'cam', use: 'camera.spline@1', params: { keys: [] } }]);

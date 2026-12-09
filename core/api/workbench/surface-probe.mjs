@@ -93,7 +93,7 @@ export function computeCrosshairCameraDelta({
 // EXP-PR110-P2-2：十字准星手势 -> 相机卡「已声明」参数（同源 beiming/cards/camera 各卡的 card.json）；未登记的相机卡返回 []，准星不写任何 op。
 export const CROSSHAIR_CAMERA_PARAMS = Object.freeze({
   'camera.drift': Object.freeze({ yaw: 'yawDeg', pitch: 'pitchDeg', pan: 'pan' }),
-  'camera.orbit': Object.freeze({ yaw: 'startAzimuthDeg', pitch: 'elevationDeg' }),
+  'camera.orbit': Object.freeze({ yaw: 'startAzimuthDeg', pitch: '-elevationDeg' }),
 });
 
 export function mapCrosshairDeltaToCameraParams(delta, cameraCard) {
@@ -101,7 +101,8 @@ export function mapCrosshairDeltaToCameraParams(delta, cameraCard) {
   if (!names || typeof cameraCard.as !== 'string' || !cameraCard.as) return [];
   const pairs = [[names.yaw, delta.yawDeg], [names.pitch, delta.pitchDeg]];
   if (names.pan) pairs.push([names.pan, [delta.panX, delta.panY]]);
-  return pairs;
+  // 参数名前缀 "-" 表示该卡的角度轴与 drift 的 pitch 反向（camera.orbit 的 elevation 在求值里绕本地 X 转 −e）。
+  return pairs.map(([name, value]) => (name[0] === '-' ? [name.slice(1), -value] : [name, value]));
 }
 
 /**
