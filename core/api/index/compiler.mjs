@@ -452,6 +452,7 @@ export function compileIndexSources({
   }
 
   const pendingProviders = [];
+  const providerErrors = [];
   for (const provider of providerList) {
     if (!provider || typeof provider !== 'object') continue;
     const providerId = String(provider.id ?? 'pack');
@@ -459,8 +460,21 @@ export function compileIndexSources({
     try {
       if (typeof provider.exportIndexEntries === 'function') rawResult = provider.exportIndexEntries();
       else if (typeof provider.search === 'function') rawResult = provider.search({});
-    } catch (err) { void err; continue; }
-    if (isThenable(rawResult)) { pendingProviders.push({ providerId, promise: rawResult }); continue; }
+    } catch (err) {
+      providerErrors.push({ providerId, error: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+    if (isThenable(rawResult)) {
+      // P1-1：在 Promise 创建处立即挂载 rejection handler，确保调用方延迟调用（甚至不调用）
+      // ready() 时也不会触发 unhandledRejection 崩掉进程；原始 rejection 仍由 ready()
+      // 的 Promise.allSettled 按既有故障隔离契约捕获并保留诊断信息。
+      const promise = Promise.resolve(rawResult);
+      promise.catch((err) => {
+        providerErrors.push({ providerId, error: err instanceof Error ? err.message : String(err) });
+      });
+      pendingProviders.push({ providerId, promise });
+      continue;
+    }
     for (const raw of extractEntryArray(rawResult)) {
       const { entry, excludedL0 } = normalizeExternalEntry(raw, providerId);
       if (excludedL0) excludedL0Count += 1;
@@ -469,7 +483,7 @@ export function compileIndexSources({
   }
 
   return {
-    capabilities: caps, byId, excludedL0Count, pendingProviders,
+    capabilities: caps, byId, excludedL0Count, pendingProviders, providerErrors,
     providerIds: providerList.map((p) => String(p?.id ?? '')).filter(Boolean),
     ingestBatch(rawList, providerId) {
       let added = 0;
