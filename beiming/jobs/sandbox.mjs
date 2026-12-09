@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { resolveHostAuditPath, tryAppendProcessAudit } from './ledger.mjs';
 import { checkJobId, safePath } from './workspace.mjs';
+import { ensureWin32Reaper, reapWin32Orphans } from './win32-reaper.mjs';
 
 export const AUTHOR_MODE = 'cards-data';
 
@@ -606,64 +607,13 @@ function runWin32Taskkill(pid) {
   return result.status === 0;
 }
 
-// Windows 上主进程已先退出时 taskkill /PID 会因根进程不在而直接报错，按父进程链与创建时间补清残留后代。
-function reapWin32Orphans(rootPid, spawnedAtMs) {
-  if (!Number.isInteger(rootPid) || rootPid <= 1) return Promise.resolve();
-  const cutoffMs = Math.max(0, spawnedAtMs - 5000);
-  const script = [
-    `$root = ${rootPid};`,
-    `$self = ${process.pid};`,
-    `$cutoff = [DateTimeOffset]::FromUnixTimeMilliseconds(${cutoffMs}).UtcDateTime;`,
-    '$all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CreationDate);',
-    '$byPid = @{}; foreach ($p in $all) { $byPid[[int]$p.ProcessId] = $p };',
-    '$protect = [System.Collections.Generic.HashSet[int]]::new();',
-    '[void]$protect.Add($PID);',
-    '$cur = $self;',
-    'for ($i = 0; $i -lt 64 -and $cur -gt 0; $i++) {',
-    '  if (-not $protect.Add($cur)) { break }',
-    '  if ($byPid.ContainsKey($cur)) { $cur = [int]$byPid[$cur].ParentProcessId } else { break }',
-    '}',
-    '$seen = [System.Collections.Generic.HashSet[int]]::new(); [void]$seen.Add($root);',
-    '$targets = [System.Collections.Generic.List[int]]::new();',
-    '$grew = $true;',
-    'while ($grew) {',
-    '  $grew = $false;',
-    '  foreach ($p in $all) {',
-    '    $cid = [int]$p.ProcessId; $ppid = [int]$p.ParentProcessId;',
-    '    if ($seen.Contains($ppid) -and -not $seen.Contains($cid) -and -not $protect.Contains($cid)) {',
-    '      if ($null -eq $p.CreationDate -or $p.CreationDate.ToUniversalTime() -ge $cutoff) {',
-    '        [void]$seen.Add($cid); $targets.Add($cid); $grew = $true;',
-    '      }',
-    '    }',
-    '  }',
-    '}',
-    'foreach ($t in $targets) { try { $proc = Get-Process -Id $t -ErrorAction Stop; $proc.Kill(); [void]$proc.WaitForExit(1000) } catch {} }',
-  ].join(' ');
-  return new Promise((resolve) => {
-    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(guard);
-      resolve();
-    };
-    const guard = setTimeout(() => {
-      try { ps.kill('SIGKILL'); } catch { /* 已退出 */ }
-      done();
-    }, 8000);
-    ps.once('error', done);
-    ps.once('close', done);
-  });
-}
-
 function collect(plan, timeoutMs, { marker = null, stopContainer = null, onSpawnError = null } = {}) {
   return new Promise((resolve, reject) => {
     const isHost = plan.backend !== 'oci';
+    // Windows 宿主后端：收割器编译（仅首次）与作业并行，收尾时直接可用。
+    if (isHost && !posix) ensureWin32Reaper();
     const spawnedAtMs = Date.now();
+    let exitedAtMs = null;
     // POSIX 上用 detached: true 建立独立进程组，超时或退出收尾时可整组终止且不波及宿主进程组。
     const child = spawn(plan.file, plan.args, {
       env: plan.env,
@@ -742,9 +692,14 @@ function collect(plan, timeoutMs, { marker = null, stopContainer = null, onSpawn
           waitForExit: killRoot ? waitForExit : null,
         });
       } else {
-        const killedTree = runWin32Taskkill(child.pid);
-        if (killRoot) await waitForExit();
-        if (!killedTree) await reapWin32Orphans(child.pid, spawnedAtMs);
+        // 主进程已正常退出（killRoot: false）时不再白跑必然失败的同步 taskkill /T：根进程号已不在，
+        // 甚至可能已被无关进程复用；直接按父进程链收残留后代。
+        if (killRoot) {
+          const killedTree = runWin32Taskkill(child.pid);
+          await waitForExit();
+          if (killedTree) return;
+        }
+        await reapWin32Orphans(child.pid, spawnedAtMs, exitedAtMs);
       }
     };
 
@@ -782,6 +737,7 @@ function collect(plan, timeoutMs, { marker = null, stopContainer = null, onSpawn
     child.once('exit', (code, signal) => {
       clearTimeout(timer);
       exited = true;
+      exitedAtMs = Date.now();
       exitCode = code;
       exitSignal = signal;
       wakeExitWaiter();
@@ -802,6 +758,7 @@ function collect(plan, timeoutMs, { marker = null, stopContainer = null, onSpawn
       pipesClosed = true;
       if (!exited) {
         exited = true;
+        exitedAtMs = Date.now();
         exitCode = code;
         exitSignal = signal;
       }

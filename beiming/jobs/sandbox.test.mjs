@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import crypto from 'node:crypto';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
@@ -20,6 +20,7 @@ import {
   WarmProcessPool,
 } from './sandbox.mjs';
 import { formatRedTeamReport, runSandboxRedTeam } from './sandbox-redteam.mjs';
+import { ensureWin32Reaper, runWin32Reaper, win32CscCandidates, win32ReaperArgs, win32ReaperCachePath, WIN32_REAPER_SOURCE } from './win32-reaper.mjs';
 // 有超时与退出收尾的墙钟上界（promptLimitMs）：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '超时与退出收尾的墙钟上界（promptLimitMs）';
 
@@ -1563,4 +1564,84 @@ test('沙箱进程审计：记录真实内层渲染命令、ENOSPC 不把正常�
   }
 });
 
+test('A13-31b Windows 收割器参数与缓存：截止时刻为作业启动前 5 秒、根进程退出时刻可选、编译产物只进当前用户临时目录且随源码哈希更名', async () => {
+  assert.deepEqual(win32ReaperArgs({ rootPid: 4321, protectPid: 99, spawnedAtMs: 1_700_000_010_000 }), ['4321', '99', '1700000005000']);
+  assert.deepEqual(
+    win32ReaperArgs({ rootPid: 4321, protectPid: 99, spawnedAtMs: 1_700_000_010_000.7, rootExitedAtMs: 1_700_000_012_345.9 }),
+    ['4321', '99', '1700000005000', '1700000012345'],
+  );
+  assert.deepEqual(win32ReaperArgs({ rootPid: 7, protectPid: 1, spawnedAtMs: 1000, rootExitedAtMs: null }), ['7', '1', '0']);
+  assert.equal(win32ReaperArgs({ rootPid: 7, spawnedAtMs: 1000 })[1], String(process.pid), '默认保护宿主进程');
 
+  const cache = win32ReaperCachePath();
+  assert.ok(cache.startsWith(path.join(os.tmpdir(), 'beiming-win32-reaper')), cache);
+  assert.match(path.basename(cache), /^reaper-[0-9a-f]{16}\.exe$/);
+  assert.deepEqual(win32CscCandidates({ SystemRoot: 'SYSROOT' }), [
+    'SYSROOT\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
+    'SYSROOT\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe',
+  ]);
+  // 收割路径不得再依赖 PowerShell 与 WMI/CIM，只用 Toolhelp 快照与进程句柄。
+  assert.match(WIN32_REAPER_SOURCE, /CreateToolhelp32Snapshot/);
+  assert.match(WIN32_REAPER_SOURCE, /TerminateProcess/);
+  assert.doesNotMatch(WIN32_REAPER_SOURCE, /Win32_Process|Get-CimInstance|System\.Management/);
+  // 无效根进程号直接视为无事可做，不起任何进程。
+  assert.equal(await runWin32Reaper({ rootPid: 0, spawnedAtMs: Date.now() }), true);
+
+  if (process.platform !== 'win32') {
+    assert.equal(await ensureWin32Reaper(), null, '非 Windows 不编译收割器');
+    assert.equal(await runWin32Reaper({ rootPid: 4321, spawnedAtMs: Date.now() }), false, '非 Windows 应退回调用方原路径');
+  }
+});
+
+test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立会话孤儿后代，保护指定进程，复用根进程号的无关子进程不被误杀', async (t) => {
+  if (process.platform !== 'win32') {
+    // 非 Windows 平台收割器不可用，沙箱走 reapPosix；这里只确认不会误报可用。
+    assert.equal(await ensureWin32Reaper(), null);
+    return;
+  }
+  const exe = await ensureWin32Reaper();
+  assert.ok(exe && fs.existsSync(exe), `收割器应编译可用：${exe}`);
+  const pids = [];
+  t.after(() => { for (const pid of pids) forceKillPid(pid); });
+  const sleeper = "setTimeout(() => {}, 30000)";
+  const spawnTree = (holdRoot) => new Promise((resolve, reject) => {
+    const code = [
+      "const { spawn } = require('node:child_process');",
+      `const c = spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { detached: true, stdio: 'ignore' });`,
+      'c.unref();',
+      'console.log(c.pid);',
+      holdRoot ? `setTimeout(() => {}, 30000);` : '',
+    ].join('\n');
+    const root = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    root.stdout.setEncoding('utf8').on('data', (chunk) => {
+      out += chunk;
+      if (holdRoot && out.includes('\n')) resolve({ root, childPid: Number(out.trim()) });
+    });
+    root.once('error', reject);
+    root.once('close', () => resolve({ root, childPid: Number(out.trim()), exitedAtMs: Date.now() }));
+  });
+
+  // 1) 根进程已退出，独立会话孙进程成了孤儿：收割器应收掉它。
+  const spawnedAtMs = Date.now();
+  const orphan = await spawnTree(false);
+  pids.push(orphan.childPid);
+  assert.equal(isPidAlive(orphan.childPid), true);
+  const start = Date.now();
+  assert.equal(await runWin32Reaper({ rootPid: orphan.root.pid, spawnedAtMs, rootExitedAtMs: orphan.exitedAtMs }), true);
+  const elapsed = Date.now() - start;
+  assert.equal(isPidAlive(orphan.childPid), false, `孤儿后代 ${orphan.childPid} 应已终止`);
+  assert.ok(elapsed < 2000, `收割耗时 ${elapsed}ms 应远低于旧 PowerShell/CIM 路径`);
+  assert.equal(isPidAlive(process.pid), true);
+
+  // 2) 受保护进程与“晚于根进程退出时刻创建”的子进程都不得被收。
+  const live = await spawnTree(true);
+  pids.push(live.root.pid, live.childPid);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, protectPid: live.childPid, spawnedAtMs: Date.now() - 1000 }), true);
+  assert.equal(isPidAlive(live.childPid), true, '受保护进程不应被收割');
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: Date.now() - 60_000, rootExitedAtMs: spawnedAtMs - 1000 }), true);
+  assert.equal(isPidAlive(live.childPid), true, '晚于根进程退出时刻创建的子进程属于复用进程号的无关进程，不应被收割');
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: Date.now() - 60_000 }), true);
+  for (let i = 0; i < 50 && isPidAlive(live.childPid); i += 1) await pause(20);
+  assert.equal(isPidAlive(live.childPid), false, '真正的后代应被收割');
+});
