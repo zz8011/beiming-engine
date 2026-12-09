@@ -137,3 +137,118 @@ test('CLI --max-retries 校验范围 0-2，非法值退出 2', () => {
   const bad = spawnSync(process.execPath, [CLI, 'dummy.glb', '--max-retries', '5', '--json'], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
   assert.equal(bad.status, 2);
 });
+
+test('maxRetries=2 + maxCalls 截断后 resume 持久化 retry 进度并推进至第二轮种子（2019）', async t => {
+  const dir = makeTempDir(t);
+  const base = createProvider({ backend: 'procedural' });
+  const seed1 = (inputs.seed + 1 * 1009) % 2147483647; // 1010
+  const seed2 = (inputs.seed + 2 * 1009) % 2147483647; // 2019
+  const seenCalls = [];
+  const twoStageProvider = {
+    ...base,
+    paint(input, signal) {
+      seenCalls.push({ viewId: input.viewId, seed: input.seed, tag: input.tag });
+      // 视角 3 在首轮(seed=1)与第一轮重试(seed=1010)都给品红坏图，第二轮重试(seed=2019)恢复正常
+      const badView3 = input.viewId === 3 && input.seed !== seed2;
+      const renderSeed = input.viewId === 3 && input.seed === seed2 ? inputs.seed : input.seed;
+      const r = base.paint({ ...input, seed: renderSeed }, signal);
+      if (badView3) {
+        for (let i = 0; i < r.rgba.length; i += 4) {
+          if (r.rgba[i + 3]) r.rgba.set([255, 0, 255], i);
+        }
+      }
+      return r;
+    },
+  };
+
+  // 第 1 次运行：预算仅够画完首轮 8 个视角，进入第 1 轮重试前触及 maxCalls=8 截断
+  let session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  await assert.rejects(
+    () => runPaint({ mesh, renderScreen: cpuScreens(mesh), provider: twoStageProvider, session, maxRetries: 2, maxCalls: 8 }),
+    err => err instanceof CliError && err.code === 'contract.paint-max-calls',
+  );
+  session.release();
+
+  // 第 2 次运行（resume）：预算 maxCalls=1，完成 attempt=1 (seed=1010) 后进入 attempt=2 前触及 maxCalls=1 截断
+  session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  await assert.rejects(
+    () => runPaint({ mesh, renderScreen: cpuScreens(mesh), provider: twoStageProvider, session, maxRetries: 2, maxCalls: 1 }),
+    err => err instanceof CliError && err.code === 'contract.paint-max-calls',
+  );
+  assert.deepEqual(session.data.retry, { attempt: 1, targets: [3], done: [3] });
+  session.release();
+
+  // 第 3 次运行（resume）：必须从持久化 attempt=1 推进到 attempt=2 (seed=2019)，绝不重复 seed=1010
+  session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const events = [];
+  const res = await runPaint({
+    mesh,
+    renderScreen: cpuScreens(mesh),
+    provider: twoStageProvider,
+    session,
+    maxRetries: 2,
+    maxCalls: 1,
+    onEvent: e => events.push(e),
+  });
+  assert.equal(res.retries, 2);
+  assert.equal(res.calls, 1);
+  assert.equal(res.projection.decision, 'accept');
+  assert.equal(res.projection.verdict, 'pass');
+  const view3Calls = seenCalls.filter(c => c.viewId === 3);
+  assert.equal(view3Calls.length, 3, '视角 3 应累计调用 3 次（首轮 + retry1 + retry2），零重复');
+  assert.deepEqual(view3Calls.map(c => c.seed), [inputs.seed, seed1, seed2]);
+  assert.deepEqual(events.find(e => e.type === 'retry'), { type: 'retry', attempt: 2, views: [3] });
+  t.diagnostic(`retry-resume 样本分母=${seenCalls.length} view3调用=${view3Calls.map(c => c.seed).join('->')}`);
+});
+
+test('同一轮多视角重试中途被 maxCalls 截断后 resume，跳过已完成视角不重复付费', async t => {
+  const dir = makeTempDir(t);
+  const base = createProvider({ backend: 'procedural' });
+  const seed1 = (inputs.seed + 1 * 1009) % 2147483647; // 1010
+  const seenCalls = [];
+  const twoBadProvider = {
+    ...base,
+    paint(input, signal) {
+      seenCalls.push({ viewId: input.viewId, seed: input.seed, tag: input.tag });
+      const bad = (input.viewId === 3 || input.viewId === 5) && input.seed === inputs.seed;
+      const renderSeed = (input.viewId === 3 || input.viewId === 5) && input.seed !== inputs.seed ? inputs.seed : input.seed;
+      const r = base.paint({ ...input, seed: renderSeed }, signal);
+      if (bad) {
+        for (let i = 0; i < r.rgba.length; i += 4) {
+          if (r.rgba[i + 3]) r.rgba.set([255, 0, 255], i);
+        }
+      }
+      return r;
+    },
+  };
+
+  let session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  // 首轮 8 张 + 第 1 轮重试第 1 个坏视角（共 9 次），第 2 个坏视角触发 maxCalls=9
+  await assert.rejects(
+    () => runPaint({ mesh, renderScreen: cpuScreens(mesh), provider: twoBadProvider, session, maxRetries: 2, maxCalls: 9 }),
+    err => err instanceof CliError && err.code === 'contract.paint-max-calls',
+  );
+  assert.equal(session.data.retry.attempt, 1);
+  assert.equal(session.data.retry.targets.length, 2);
+  assert.equal(session.data.retry.done.length, 1);
+  const firstRetried = session.data.retry.done[0];
+  const secondTarget = session.data.retry.targets.find(v => v !== firstRetried);
+  session.release();
+
+  // 第 2 次运行（resume）：预算 maxCalls=1，仅补画同轮剩余的另一个坏视角
+  session = openSession(dir, { inputs, mesh: { file: 'cube.glb', bytes: 0 }, createdAt });
+  t.after(() => session.release());
+  const events = [];
+  const res = await runPaint({
+    mesh, renderScreen: cpuScreens(mesh), provider: twoBadProvider, session, maxRetries: 2, maxCalls: 1,
+    onEvent: e => events.push(e),
+  });
+  assert.equal(res.retries, 1);
+  assert.equal(res.calls, 1);
+  assert.equal(res.projection.decision, 'accept');
+  assert.deepEqual(events.find(e => e.type === 'retry'), { type: 'retry', attempt: 1, views: [secondTarget] });
+  assert.equal(seenCalls.filter(c => c.viewId === firstRetried && c.seed === seed1).length, 1, '已重画视角不得重复付费');
+  assert.equal(seenCalls.filter(c => c.viewId === secondTarget && c.seed === seed1).length, 1, '未重画视角应以同轮种子补画一次');
+  t.diagnostic(`mid-round-resume 样本分母=${seenCalls.length} targets=[${session.data.retry.targets.join(',')}]`);
+});

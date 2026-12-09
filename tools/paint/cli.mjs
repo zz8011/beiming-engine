@@ -2,9 +2,9 @@
 // → 写 atlas.png、provenance.json 与投射质检记录 projection.json（npm run qa -- projection --projection <文件> 读它）。
 // 中途断了用同一条命令重跑，画好的视角不重画；已完整做完的再跑什么都不做、不起浏览器、不联系出图服务。
 // 浏览器只做两件事（读模型、画画面几何），只放行发给本进程静态服务的请求；出图请求、读写文件、规划、投射、整合都在 Node 里。
-// 放行判定只降权、不重画：离群视角按降权后的观测整合，结论写进记录交给机器 QA 和人。
+// 放行判定默认保护主视角（protectHero: true）且 maxRetries=0 时只降权不重画；开启 maxRetries（1–2）时按确定性种子有界重试并持久化重试进度，结论写进记录交给机器 QA 和人。
 //
-//   runPaint({ mesh, renderScreen, provider, session, workflow, produceId, signal, onEvent, memoryLimit, maxCalls })
+//   runPaint({ mesh, renderScreen, provider, session, workflow, produceId, signal, onEvent, memoryLimit, maxCalls, maxRetries })
 //     → { session, views, painted, reused, calls, coverage, outputs, aigc, projection }：不碰浏览器的那部分流程
 //     calls 是这次向出图后端发出的请求数（失败的也算）；到了 maxCalls 还有视角没画 → contract.paint-max-calls
 //   estimatePaintMemory({ views, atlasSize, viewPixels }) → 投射与整合阶段的内存估计（字节）
@@ -135,28 +135,27 @@ export async function runPaint({
     frames.push(p.frame);
     images.push(p.image);
   }
-  // 放行判定状态机：maxRetries === 0 时只降权不重画；maxRetries > 0 时按确定性种子重画 retry 视角并受 maxCalls 预算守卫。
+  // 放行判定状态机：开启 protectHero 保护主视角；maxRetries === 0 时只降权不重画；maxRetries > 0 时按确定性种子重画 retry 视角，持久化进度以支持断续跑推进下一轮，并受 maxCalls 预算守卫。
   const initialPainted = painted;
-  let attempt = 0;
-  let gate = gateProjection(observations, eyes, guide, { attempt, maxRetries });
-  while (gate.decision === 'retry' && attempt < maxRetries) {
-    const retryIndices = [];
-    for (let idx = 0; idx < gate.views.length; idx++) {
-      if (gate.views[idx].decision === 'retry') retryIndices.push(idx);
-    }
-    if (!retryIndices.length) break;
-    attempt++;
-    const retryVids = retryIndices.map(idx => order[idx]);
-    onEvent({ type: 'retry', attempt, views: retryVids });
-    const retrySeed = (inp.seed + attempt * 1009) % 2147483647;
-    for (const idx of retryIndices) {
+  const orderIndex = new Map(order.map((vid, idx) => [vid, idx]));
+  async function paintRetryViews(round, targetVids, alreadyDone = []) {
+    const doneSet = new Set(alreadyDone.filter(v => Object.hasOwn(session.data.views, v)));
+    const remaining = targetVids.filter(vid => !doneSet.has(vid));
+    if (!remaining.length) return;
+    onEvent({ type: 'retry', attempt: round, views: remaining });
+    const retrySeed = (inp.seed + round * 1009) % 2147483647;
+    for (const vid of remaining) {
       signal?.throwIfAborted();
+      const idx = orderIndex.get(vid);
+      if (idx === undefined) {
+        throw new CliError('contract.paint-session', `会话记录里的重试视角 ${vid} 不在当前计划中`, { hint: '删掉这个输出目录重跑' });
+      }
       if (calls >= maxCalls) {
         throw new CliError('contract.paint-max-calls', `重试阶段还有离群视角待重画，但已达最大调用次数 ${maxCalls}`, {
           hint: '已画的都留着；要允许重试，调大或去掉 --max-calls 重跑同一条命令',
         });
       }
-      const vid = order[idx], view = plan.views[vid], h = height(view), screen = screens[idx];
+      const view = plan.views[vid], h = height(view), screen = screens[idx];
       const p = plan.parent[vid];
       let ref = null;
       if (p >= 0 && Object.hasOwn(session.data.views, p)) {
@@ -166,16 +165,38 @@ export async function runPaint({
       calls++;
       countCall(session);
       const r = await provider.paint({
-        tag: `bp-${id}-v${vid}-r${attempt}`, viewId: vid, screen, ref, prompt: inp.prompt, negative: inp.negative, seed: retrySeed, cell,
+        tag: `bp-${id}-v${vid}-r${round}`, viewId: vid, screen, ref, prompt: inp.prompt, negative: inp.negative, seed: retrySeed, cell,
       }, signal);
-      recordView(session, vid, encodePng({ width: w, height: h, data: r.rgba, channels: 4 }), { requestId: r.requestId, backend: provider.backend });
+      doneSet.add(vid);
+      recordView(session, vid, encodePng({ width: w, height: h, data: r.rgba, channels: 4 }), {
+        requestId: r.requestId, backend: provider.backend,
+        retry: { attempt: round, targets: targetVids, done: targetVids.filter(v => doneSet.has(v)) },
+      });
       painted++;
       const updated = projectStoredView(vid, screen);
       observations[idx] = updated.observation;
       frames[idx] = updated.frame;
       images[idx] = updated.image;
     }
-    gate = gateProjection(observations, eyes, guide, { attempt, maxRetries });
+  }
+  const savedRetry = session.data.retry;
+  let attempt = 0;
+  if (savedRetry && savedRetry.attempt > 0) {
+    attempt = savedRetry.attempt;
+    if (attempt <= maxRetries) {
+      await paintRetryViews(attempt, savedRetry.targets, savedRetry.done);
+    }
+  }
+  let gate = gateProjection(observations, eyes, guide, { attempt, maxRetries, protectHero: true });
+  while (gate.decision === 'retry' && attempt < maxRetries) {
+    const retryVids = [];
+    for (let idx = 0; idx < gate.views.length; idx++) {
+      if (gate.views[idx].decision === 'retry') retryVids.push(order[idx]);
+    }
+    if (!retryVids.length) break;
+    attempt++;
+    await paintRetryViews(attempt, retryVids);
+    gate = gateProjection(observations, eyes, guide, { attempt, maxRetries, protectHero: true });
   }
   const result = consolidateAtlasViews(gate.weighted, guide, { protectHero: true });
   const refined = refineAtlas(result.rgba, guide);
@@ -452,7 +473,7 @@ export const command = defineCommand({
   description: [
     '给一个带贴图坐标的模型，逐视角出图、投到贴图图集上并整合接缝，写出 atlas.png、provenance.json 和投射质检记录 projection.json。',
     '中途断了用同一条命令重跑会接着画；已完成的再跑直接返回，不要求出图服务开着。',
-    '画坏的视角会被判为离群并降权（不重画），结论写进 projection.json；用 npm run qa -- projection --projection <文件> 看逐项结论。',
+    '画坏的视角默认降权处理，开启 --max-retries（1–2）时按确定性种子有界重试并在断续跑间保留重试进度；结论写进 projection.json，用 npm run qa -- projection --projection <文件> 看逐项结论。',
     '投射阶段要用的内存按视角数、贴图边长和画面宽估算，超过本机内存的七成就不开画（退出码 2），调小这三个参数再跑。',
     '模型里写的外链贴图不会被请求：页面只读本进程提供的仓库文件。',
   ],

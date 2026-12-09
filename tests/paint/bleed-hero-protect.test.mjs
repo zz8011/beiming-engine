@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gateProjection } from '../../engine/look/proj-gate.js';
 import { carveSilhouetteBleed, consolidateAtlasViews } from '../../engine/paint/consolidate.js';
 
 function makePlaneGuide(width, height) {
@@ -66,4 +67,38 @@ test('consolidateAtlasViews 透传 protectHero=true，不会把主视角整片�
   const clean2 = makeView(guide, [0.2, 0.2, 0.2], 1.0);
   const res = consolidateAtlasViews([hero, clean1, clean2], guide, { protectHero: true });
   assert.equal(res.bleed.observations, 0, '启用 protectHero 时不得清除主视角 idx=0');
+});
+
+test('端到端 CLI 链路：gateProjection(protectHero=true) -> consolidateAtlasViews(protectHero=true) 保留主视角且不误触发 retry/escalate', () => {
+  const guide = makePlaneGuide(8, 8);
+  const eyes = [[0.2, 0.2, 1.0], [0.6, 0.2, 0.8], [-0.2, 0.2, 0.8]];
+  // 主视角在轮廓边缘（x === 0，含 p=0）interior=0.4 且颜色偏离 clean 副视角（色差 > offFloor=42）；内部与副视角一致
+  const hero = makeView(guide, [0.2, 0.2, 0.2], 1.0);
+  for (let y = 0; y < 8; y++) {
+    const p = y * 8;
+    hero.rgba[4 * p] = 0.45;
+    hero.rgba[4 * p + 1] = 0.2;
+    hero.rgba[4 * p + 2] = 0.2;
+    hero.interior[p] = 0.4;
+  }
+  const clean1 = makeView(guide, [0.2, 0.2, 0.2], 1.0);
+  const clean2 = makeView(guide, [0.2, 0.2, 0.2], 1.0);
+  const views = [hero, clean1, clean2];
+
+  // 正向：protectHero=true 串联 gateProjection -> consolidateAtlasViews
+  const gate = gateProjection(views, eyes, guide, { attempt: 0, maxRetries: 1, protectHero: true });
+  const consolidated = consolidateAtlasViews(gate.weighted, guide, { protectHero: true });
+  assert.equal(gate.bleed.observations, 0, 'protectHero=true 时 gateProjection 不应清除主视角轮廓溢色');
+  assert.ok(gate.weighted[0].trust[0] > 0, `gate.weighted[0].trust[0] 必须 > 0，实测 ${gate.weighted[0].trust[0]}`);
+  assert.equal(gate.views[0].decision, 'accept', 'protectHero=true 时主视角不应被误判 retry/escalate');
+  assert.equal(gate.decision, 'accept');
+  assert.equal(consolidated.chosen[0], 0, '端到端整合必须保留主视角 chosen[0] === 0');
+
+  // 负向对照：protectHero=false 仍按原逻辑清除降权并切至副视角
+  const gateNoProtect = gateProjection(views, eyes, guide, { attempt: 0, maxRetries: 1, protectHero: false });
+  const consolidatedNoProtect = consolidateAtlasViews(gateNoProtect.weighted, guide, { protectHero: false });
+  assert.equal(gateNoProtect.bleed.observations, 8, 'protectHero=false 应照常清除 8 个主视角轮廓带纹素');
+  assert.equal(gateNoProtect.weighted[0].trust[0], 0, 'protectHero=false 时主视角轮廓纹素可信度应归零');
+  assert.equal(gateNoProtect.views[0].carved, 8);
+  assert.notEqual(consolidatedNoProtect.chosen[0], 0, 'protectHero=false 时应切至副视角');
 });
