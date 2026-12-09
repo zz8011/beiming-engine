@@ -119,9 +119,29 @@ export function flipNegativeDeterminantWinding(geometry, matrix) {
   const pos = geometry.attributes?.position;
   if (!pos?.array) throw new TypeError('非索引几何体必须提供 attributes.position');
   for (const attr of Object.values(geometry.attributes)) {
-    const arr = attr?.array;
     const itemSize = attr?.itemSize;
-    if (!arr || !itemSize) continue;
+    if (!itemSize) continue;
+    if (attr.isInterleavedBufferAttribute === true) {
+      // 交错属性只在自己 offset 的切片内按整顶点 stride 对调第 1、3 顶点（i <-> i+2），不绞乱共享缓冲
+      const arr = attr.data?.array;
+      const stride = attr.data?.stride;
+      const count = attr.count ?? 0;
+      if (!arr || !stride || count < 3) continue;
+      const offset = attr.offset ?? 0;
+      for (let t = 0; t + 2 < count; t += 3) {
+        const a = t * stride + offset;
+        const c = (t + 2) * stride + offset;
+        for (let k = 0; k < itemSize; k++) {
+          const tmp = arr[a + k];
+          arr[a + k] = arr[c + k];
+          arr[c + k] = tmp;
+        }
+      }
+      attr.needsUpdate = true;
+      continue;
+    }
+    const arr = attr?.array;
+    if (!arr) continue;
     const stride = itemSize * 3;
     for (let base = 0; base + stride <= arr.length; base += stride) {
       for (let k = 0; k < itemSize; k++) {
@@ -137,14 +157,26 @@ export function flipNegativeDeterminantWinding(geometry, matrix) {
   return true;
 }
 
+/** 在源几何里找能保持目标 TypedArray 类型的标准 BufferAttribute 构造器（交错属性不得作为候选）。 */
+function findStandardBufferAttributeCtor(source, targetArray) {
+  const seeds = [source.index?.constructor, ...Object.values(source.attributes ?? {}).map((a) => (a?.isInterleavedBufferAttribute === true ? null : a?.constructor))].filter(Boolean);
+  for (const seed of new Set(seeds)) {
+    let Ctor = seed;
+    while (typeof Ctor === 'function' && Ctor !== Function.prototype) {
+      try {
+        const inst = new Ctor(targetArray, 1);
+        if (inst?.isBufferAttribute === true && inst.array?.constructor === targetArray.constructor) return Ctor;
+      } catch { /* 这个候选不能当属性构造器用，换下一个 */ }
+      Ctor = Object.getPrototypeOf(Ctor);
+    }
+  }
+  return null;
+}
+
 /** 能保持索引数组类型的属性构造器：Float32BufferAttribute 之类会把 Uint16 / Uint32 索引转成浮点数组。 */
 function indexAttributeCtor(source, indexArray) {
-  const { constructor: positionCtor } = source.attributes.position;
-  for (const Ctor of new Set([source.index?.constructor, positionCtor, Object.getPrototypeOf(positionCtor)])) {
-    try {
-      if (new Ctor(indexArray, 1).array?.constructor === indexArray.constructor) return Ctor;
-    } catch { /* 这个候选不能当属性构造器用，换下一个 */ }
-  }
+  const Ctor = findStandardBufferAttributeCtor(source, indexArray);
+  if (Ctor) return Ctor;
   throw new TypeError('splitGroupedGeometry 找不到能保持无符号整数索引类型的 BufferAttribute 构造器');
 }
 
@@ -152,7 +184,13 @@ function makeSubGeometry(source, attributes, indexArray, materialIndex) {
   if (typeof source.constructor === 'function' && source.isBufferGeometry) {
     const sub = new source.constructor();
     for (const [name, { array, itemSize, normalized }] of Object.entries(attributes)) {
-      const AttrCtor = source.attributes[name].constructor;
+      const srcAttr = source.attributes[name];
+      const AttrCtor = srcAttr?.isInterleavedBufferAttribute === true
+        ? findStandardBufferAttributeCtor(source, array)
+        : srcAttr?.constructor;
+      if (!AttrCtor) {
+        throw new TypeError('splitGroupedGeometry 找不到能构造标准 BufferAttribute 的构造器');
+      }
       sub.setAttribute(name, new AttrCtor(array, itemSize, normalized));
     }
     if (indexArray) {
@@ -211,9 +249,12 @@ export function splitGroupedGeometry(source) {
       const itemSize = attr.itemSize;
       const TypedCtor = attr.array.constructor;
       const out = new TypedCtor(vertCount * itemSize);
+      const interleaved = attr.isInterleavedBufferAttribute === true;
+      const stride = interleaved ? attr.data.stride : itemSize;
+      const offset = interleaved ? attr.offset : 0;
       for (let nv = 0; nv < vertCount; nv++) {
         const ov = oldVerts[nv];
-        const srcOff = ov * itemSize;
+        const srcOff = ov * stride + offset;
         const dstOff = nv * itemSize;
         for (let k = 0; k < itemSize; k++) out[dstOff + k] = attr.array[srcOff + k];
       }

@@ -84,3 +84,40 @@ test('T0.2 renderFrame({ format: rgba8|rgba16f, aov }) 确定性线性转 sRGB8 
   assert.deepEqual([...legPkt.aux.get('depth')], [9]);
   await legSession.close();
 });
+
+test('PR #77 R2 P1-4: wrapOffscreenSession 按 (srcFormat, srcColorSpace) 完整分派并拒收错配帧', async () => {
+  const rgba8 = (colorSpace) => ({ width: 1, height: 1, colorSpace, format: 'rgba8', pixels: new Uint8Array([128, 0, 255, 255]) });
+  const backend = createWebGpuRenderBackend({
+    openOffscreenHost: async () => ({
+      async load() { return {}; },
+      async renderFrame(_work, frame) {
+        if (frame === 0) return { width: 1, height: 1, colorSpace: 'srgb', format: 'rgba8', pixels: new Uint8Array([188, 0, 255, 255]) };
+        if (frame === 1) return rgba8('linear-rec709');
+        if (frame === 2) return rgba8('linear-rec709');
+        if (frame === 3) return { width: 1, height: 1, colorSpace: 'srgb', format: 'rgba16f', pixels: new Uint16Array([0, 0, 0, 0]) };
+        return { width: 1, height: 1, colorSpace: 'linear-rec709', format: 'rgba16f', pixels: new Uint8Array([1, 2, 3, 4]) };
+      },
+      async dispose() {},
+    }),
+  });
+  const session = await backend.open({ output: { size: [1, 1], fps: 24 }, module: 'm.mjs' });
+
+  // rgba8(srgb) → rgba16f：施 sRGB EOTF（188 → 0.5029 → 0x3806）
+  const f0 = await session.renderFrame(0, { format: 'rgba16f' });
+  assert.equal(f0.colorSpace, 'linear-rec709');
+  assert.deepEqual([...f0.pixels], [0x3806, 0x0000, 0x3c00, 0x3c00]);
+
+  // rgba8(linear-rec709) → rgba16f：不施 sRGB EOTF（128/255 → 0x3804）
+  assert.deepEqual([...(await session.renderFrame(1, { format: 'rgba16f' })).pixels], [0x3804, 0x0000, 0x3c00, 0x3c00]);
+
+  // rgba8(linear-rec709) → rgba8：先线性→sRGB 编码，不再把线性字节直接强标 srgb
+  const f2 = await session.renderFrame(2, { format: 'rgba8' });
+  assert.equal(f2.colorSpace, 'srgb');
+  assert.deepEqual([...f2.pixels], [188, 0, 255, 255]);
+
+  // 矛盾组合（srgb+rgba16f）与视图错配帧必须 Fail-Closed 拒收
+  await assert.rejects(() => session.renderFrame(3, { format: 'rgba16f' }), TypeError);
+  await assert.rejects(() => session.renderFrame(4, { format: 'rgba16f' }), TypeError);
+
+  await session.close();
+});

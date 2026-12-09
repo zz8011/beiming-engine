@@ -6,17 +6,18 @@
 
 import { createRawMesh, validateRawMesh } from '../../media/geom/raw-mesh.mjs';
 
-function copyToFloat64(array, expectedLen, label) {
+// normalized 整数属性按 GPU 规范解码：无符号 c/(2^b-1)，有符号 clamp(c/(2^(b-1)-1), -1, 1)
+const NORMALIZED_DENOM = { Int8Array: 127, Uint8Array: 255, Uint8ClampedArray: 255, Int16Array: 32767, Uint16Array: 65535, Int32Array: 2147483647, Uint32Array: 4294967295 };
+
+function copyToFloat64(array, expectedLen, label, normalized = false) {
   if (!ArrayBuffer.isView(array) || array.length !== expectedLen) {
     throw new RangeError(`${label} 缓冲长度不合法（预期 ${expectedLen}，收到 ${array?.length}）`);
   }
   const out = new Float64Array(expectedLen);
-  for (let i = 0; i < expectedLen; i++) out[i] = array[i];
+  const denom = normalized ? NORMALIZED_DENOM[array.constructor.name] : 0;
+  for (let i = 0; i < expectedLen; i++) out[i] = denom ? Math.max(-1, array[i] / denom) : array[i];
   return out;
 }
-
-// normalized 整数属性按 GPU 规范解码：无符号 c/(2^b-1)，有符号 clamp(c/(2^(b-1)-1), -1, 1)
-const NORMALIZED_DENOM = { Int8Array: 127, Uint8Array: 255, Int16Array: 32767, Uint16Array: 65535, Int32Array: 2147483647, Uint32Array: 4294967295 };
 
 function copyToFloat32(array, expectedLen, label, normalized = false) {
   if (!ArrayBuffer.isView(array) || array.length !== expectedLen) {
@@ -44,7 +45,7 @@ export function fromBufferGeometry(geometry, extras = {}) {
   if (!Number.isInteger(vertCount) || vertCount < 0) {
     throw new RangeError(`无效的顶点数量：${vertCount}`);
   }
-  const verts = copyToFloat64(pos.array, vertCount * 3, 'position');
+  const verts = copyToFloat64(pos.array, vertCount * 3, 'position', pos.normalized);
 
   let tris;
   const idx = geometry.index ?? geometry.getIndex?.();

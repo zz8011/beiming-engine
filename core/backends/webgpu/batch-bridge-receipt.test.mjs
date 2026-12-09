@@ -215,3 +215,73 @@ test('E4-8 ShotRenderReceipt: spansFrom 钳位倒退时间戳、摘要计算与 
   assert.equal(lines[1].frame, 5);
   assert.equal(lines[1].format, 'shot-render-receipt/1.0');
 });
+
+test('PR #77 R2 P1-1: 标准与交错非索引几何翻面只调换各属性自己的顶点，不绞乱共享缓冲', () => {
+  const std = new THREE.BufferGeometry();
+  std.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+  assert.equal(flipNegativeDeterminantWinding(std, new THREE.Matrix4().makeScale(-1, 1, 1)), true);
+  assert.deepEqual([...std.attributes.position.array], [0, 1, 0, 1, 0, 0, 0, 0, 0]);
+  std.dispose();
+
+  const ib = new THREE.InterleavedBuffer(new Float32Array([
+    0, 0, 0, 0, 0,
+    1, 0, 0, 1, 0,
+    0, 1, 0, 0, 1,
+  ]), 5);
+  const ig = new THREE.BufferGeometry();
+  ig.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0));
+  ig.setAttribute('uv', new THREE.InterleavedBufferAttribute(ib, 2, 3));
+  assert.equal(flipNegativeDeterminantWinding(ig, new THREE.Matrix4().makeScale(-1, 1, 1)), true);
+  assert.deepEqual([...ib.array], [0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+  assert.equal(ig.attributes.position.getY(0), 1);
+  assert.equal(ig.attributes.uv.getY(0), 1);
+  ig.dispose();
+});
+
+test('PR #77 R2 P1-2: splitGroupedGeometry 对含 InterleavedBufferAttribute 的真实几何反交错拆分', () => {
+  const ib = new THREE.InterleavedBuffer(new Float32Array([
+    0, 0, 0, 0, 0,
+    1, 0, 0, 1, 0,
+    0, 1, 0, 0, 1,
+    2, 0, 0, 0.5, 0.5,
+    3, 0, 0, 0.75, 0.25,
+    2, 1, 0, 1, 1,
+  ]), 5);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0));
+  geo.setAttribute('uv', new THREE.InterleavedBufferAttribute(ib, 2, 3));
+  geo.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2, 3, 4, 5]), 1));
+  geo.addGroup(0, 3, 0);
+  geo.addGroup(3, 3, 1);
+  const parts = splitGroupedGeometry(geo);
+  geo.dispose();
+  assert.equal(parts.length, 2);
+  const p0 = parts[0].geometry;
+  assert.equal(p0.attributes.position.isBufferAttribute, true);
+  assert.deepEqual([...p0.attributes.position.array], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  assert.deepEqual([...p0.attributes.uv.array], [0, 0, 1, 0, 0, 1]);
+  assert.deepEqual([...p0.index.array], [0, 1, 2]);
+  const p1 = parts[1].geometry;
+  assert.deepEqual([...p1.attributes.position.array], [2, 0, 0, 3, 0, 0, 2, 1, 0]);
+  assert.deepEqual([...p1.attributes.uv.array], [0.5, 0.5, 0.75, 0.25, 1, 1]);
+  for (const p of parts) p.geometry.dispose();
+});
+
+test('PR #77 R2 P1-3: fromBufferGeometry 归一化整数 position 按 GPU 语义解码（含 Uint8ClampedArray）', () => {
+  for (const [Ctor, max] of [[Uint16Array, 65535], [Uint8ClampedArray, 255]]) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Ctor([0, 0, 0, max, 0, 0, 0, max, 0]), 3, true));
+    assert.deepEqual([...fromBufferGeometry(g).verts], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    g.dispose();
+  }
+});
+
+test('PR #77 R2 P1-5: appendShotRenderReceipt 拒绝仅凭 format 字段冒充的畸形回执', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-receipt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'receipts.jsonl');
+  await assert.rejects(
+    () => appendShotRenderReceipt(path, { format: SHOT_RENDER_RECEIPT_FORMAT, frame: 1 }),
+    TypeError,
+  );
+});

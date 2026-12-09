@@ -11,6 +11,9 @@ import { dirname } from 'node:path';
 
 export const SHOT_RENDER_RECEIPT_FORMAT = 'shot-render-receipt/1.0';
 
+/** 仅登记经 createShotRenderReceipt 产出的冻结回执，防止外部对象仅凭 format 字段绕过 schema 校验。 */
+const RECEIPT_REGISTRY = new WeakSet();
+
 /** 与 engine/offscreen/gputimer.mjs 同口径：将 BigInt 纳秒时间戳序列折算为各段毫秒数并钳位倒退时间戳。 */
 export function spansFrom(labels, ticks) {
   if (!Array.isArray(labels) || !Array.isArray(ticks) || labels.length !== ticks.length) {
@@ -148,7 +151,7 @@ export function createShotRenderReceipt(input = {}) {
 
   const frameSha256 = computeFrameDigest(pixels, determinism.frameSha256);
 
-  return Object.freeze({
+  const receipt = Object.freeze({
     format: SHOT_RENDER_RECEIPT_FORMAT,
     jobId,
     shotId,
@@ -162,6 +165,8 @@ export function createShotRenderReceipt(input = {}) {
     cache: cacheInfo,
     determinism: Object.freeze({ frameSha256 }),
   });
+  RECEIPT_REGISTRY.add(receipt);
+  return receipt;
 }
 
 /** 将一条回执以单行 NDJSON 追加落盘到指定路径（如 jobs/<jobId>/receipts.jsonl）。 */
@@ -169,7 +174,7 @@ export async function appendShotRenderReceipt(receiptPath, receiptInput) {
   if (typeof receiptPath !== 'string' || !receiptPath.trim() || receiptPath.includes('\0')) {
     throw new TypeError('receiptPath 必须是不含空字节的非空路径');
   }
-  const receipt = receiptInput?.format === SHOT_RENDER_RECEIPT_FORMAT
+  const receipt = RECEIPT_REGISTRY.has(receiptInput)
     ? receiptInput
     : createShotRenderReceipt(receiptInput);
   await mkdir(dirname(receiptPath), { recursive: true });
