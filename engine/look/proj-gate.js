@@ -4,7 +4,7 @@
 //   detectViewPartConsensusOutliers(views, guide, { outlierRatio, minRmse, minTexels }?)
 //       → { dropViewParts, dropViews, partConsistency }，按纹素重叠观测计算部件误差。
 //   applyGateWeights(views, { dropViews, dropViewParts }, guide) → 降权后的观测数组。
-//   gateProjection(views, eyes, guide, { attempt, maxRetries }?) → 整批与逐视角判定、
+//   gateProjection(views, eyes, guide, { attempt, maxRetries, protectHero }?) → 整批与逐视角判定、
 //       离群视角与部件、溢色统计、两项检测结果及降权观测 weighted。
 //   guide 提供宽高、位置、法线和部件标签，views 提供显示编码 RGBA、可信度和轮廓内部度。
 //   retry 的视角换种子重画一次，将 attempt 加 1 后再判。escalate 时停止重画，按 weighted
@@ -304,11 +304,11 @@ export function applyGateWeights(views, { dropViews = [], dropViewParts = [] }, 
   return weighted;
 }
 
-export function gateProjection(views, eyes, guide, { attempt = 0, maxRetries = 1 } = {}) {
+export function gateProjection(views, eyes, guide, { attempt = 0, maxRetries = 1, protectHero = false } = {}) {
   checkInputs(views, guide);
   if (!Number.isInteger(attempt) || attempt < 0) throw new RangeError('attempt 必须是非负整数');
   if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new RangeError('maxRetries 必须是非负整数');
-  const { views: clean, mask, texels, observations } = carveSilhouetteBleed(views, guide);
+  const { views: clean, mask, texels, observations } = carveSilhouetteBleed(views, guide, { protectHero });
   const sh = fitSurfelShConsistency(clean, eyes, guide, { stride: Math.max(2, Math.round(guide.width / 64)) });
   const consensus = detectViewPartConsensusOutliers(clean, guide);
   const { dropViewParts } = consensus;
