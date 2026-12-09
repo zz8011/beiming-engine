@@ -1,0 +1,175 @@
+// 北冥引擎 · core/api 服务器纯工具：路径/principal 规整、不相交变基、jailed-path 沙箱、鉴权与安全解码，供 server.mjs 复用。
+// SPDX-License-Identifier: MIT
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { attachEnvelope, invalid, notFound, trimRefusalKeep } from './errors-helper.mjs';
+
+export const MIME_BY_EXT = Object.freeze({
+  '.html': 'text/html; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.webp': 'image/webp', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav',
+  '.exr': 'application/octet-stream',
+});
+
+export const normPath = (p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+export const pathsOverlap = (a, b) => {
+  const x = normPath(a), y = normPath(b);
+  return !x || !y || x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+};
+// 数组下标 -> 实体 ID 映射（patch 同时接受 /shots/0/module 与 /shots/s01/module，重叠判定前先规整）。
+export const shotIndexMap = (doc) => {
+  const m = new Map();
+  for (const [i, s] of (Array.isArray(doc?.shots) ? doc.shots : []).entries()) if (plainRecord(s) && s.id != null) m.set(String(i), String(s.id));
+  return m;
+};
+export const normalizeShotPath = (p, idx) => {
+  const seg = normPath(p).split('/');
+  if (seg[0] !== 'shots' || seg.length < 2) return normPath(p);
+  const id = idx?.get(seg[1]);
+  return id && id !== seg[1] ? `shots/${id}${seg.length > 2 ? `/${seg.slice(2).join('/')}` : ''}` : normPath(p);
+};
+// op 触及的全部路径：move 等带 from 的 op 纳入源路径、rename 纳入同父新键目标（均与 op.path 同做数字下标->实体 ID 规整），供不相交变基双向冲突检测。
+export const opPaths = (o, idx) => {
+  const p = normalizeShotPath(o?.path, idx);
+  if (typeof o?.from === 'string' && o.from) return [p, normalizeShotPath(o.from, idx)];
+  if (o?.op === 'rename' && typeof o.to === 'string' && o.to && !o.to.includes('/')) {
+    const cut = p.lastIndexOf('/');
+    return [p, normalizeShotPath(cut > 0 ? `${p.slice(0, cut)}/${o.to}` : o.to, idx)];
+  }
+  return [p];
+};
+
+// 调用方主体（principal）：authHook 决策中透传的归一化身份，仅接受普通对象 + 非空安全字符串 id，杜绝伪造与原型污染。
+export const PRINCIPAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+export function normalizePrincipal(value) {
+  if (!plainRecord(value)) return null;
+  const id = typeof value.id === 'string' ? value.id.trim() : '';
+  if (!PRINCIPAL_ID_RE.test(id)) return null;
+  const actor = typeof value.actor === 'string' && value.actor.trim() ? value.actor.trim() : 'principal';
+  const role = typeof value.role === 'string' && value.role.trim() ? value.role.trim() : null;
+  const principal = { id, actor };
+  if (role) principal.role = role;
+  return Object.freeze(principal);
+}
+
+function principalError(code, httpStatus, legacyCode, expected) {
+  const err = new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/principal', expected });
+  err.code = code;
+  err.httpStatus = httpStatus;
+  err.exitCode = 4;
+  err.legacyCode = legacyCode;
+  return attachEnvelope(err);
+}
+
+export const AUTOMATED_ACTOR_RE = /(^|[-_:])(agent|bot|automation|machine|worker|ci|service)([-_:]|$)/;
+export const isAutomatedActor = (actor) => AUTOMATED_ACTOR_RE.test(String(actor ?? '').trim().toLowerCase());
+
+export function revConflict(baseRev, latestRev, changed, shotDeleted = false) {
+  const err = attachEnvelope(new CoreError({ code: 'CONFLICT_REV', path: '/rev', received: baseRev, expected: `与当前 rev=${latestRev} 一致或路径前缀不相交`, message: `修订冲突（baseRev=${baseRev}, latestRev=${latestRev}），重叠路径：${changed.join(', ')}` }));
+  err.refusalKeep = trimRefusalKeep({ guard: 'disjoint-rebase', offendingPath: changed[0] ?? 'rev', readings: { baseRev, latestRev, changed, shotDeleted }, alternatives: ['拉取最新 film 状态后重试变更'] });
+  return err;
+}
+
+// 确定性不相交路径前缀变基（零 Proxy DependencyRecorder）：move 含 from 双向冲突；水合起点外或历史缺版一律 409 Fail-Closed。
+export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = null, ops = [], history = [], doc = null, historyBaseRev = 0 } = {}) {
+  const incoming = Array.isArray(ops) ? ops : [];
+  if (latestRev <= baseRev) return { ok: true, rebased: false, baseRev, targetRev: baseRev, ops: incoming };
+  const idx = shotIndexMap(doc);
+  const inc = incoming.flatMap((o) => opPaths(o, idx));
+  const shotScope = shotId ? `shots/${normPath(shotId)}` : null;
+  const changed = new Set();
+  const seen = new Set(history.filter((e) => typeof e?.rev === 'number' && e.rev > baseRev && e.rev <= latestRev).map((e) => e.rev));
+  let shotDeleted = false;
+  for (const revEntry of history) {
+    if (!revEntry || (typeof revEntry.rev === 'number' && (revEntry.rev <= baseRev || revEntry.rev > latestRev))) continue;
+    for (const hOp of Array.isArray(revEntry.ops) ? revEntry.ops : []) {
+      for (const sp of opPaths(hOp, idx)) {
+        if (shotScope && (!sp || sp === 'shots' || (sp === shotScope && (hOp?.op === 'remove' || hOp?.value == null)))) {
+          shotDeleted = true; changed.add(sp || 'shots');
+        } else if ((shotScope && pathsOverlap(shotScope, sp)) || inc.some((p) => pathsOverlap(p, sp))) {
+          changed.add(sp || '/');
+        }
+      }
+    }
+  }
+  if (baseRev < historyBaseRev || seen.size < latestRev - baseRev || shotDeleted || changed.size > 0) {
+    return { ok: false, status: 409, code: 'CONFLICT_REV', legacyCode: 'busy.rev-conflict', baseRev, latestRev, shotDeleted, changed: [...changed].sort() };
+  }
+  return { ok: true, rebased: true, baseRev, targetRev: latestRev, ops: incoming };
+}
+
+export function tokenMatches(actual, expected) {
+  const a = Buffer.from(actual), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const LOOPBACK_ADDRS = Object.freeze(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+export async function authorizeRequest(req, route, opts) {
+  if (typeof opts.authHook === 'function') {
+    const decision = await opts.authHook(req, route);
+    if (decision === false) throw attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/headers/authorization', expected: 'authHook 授权通过' }));
+    const record = plainRecord(decision) ? decision : { ok: true };
+    if (record.ok === false || record.allowed === false) throw attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/headers/authorization', expected: 'authHook 授权通过' }));
+    const principal = normalizePrincipal(record.principal);
+    if (!principal) {
+      throw Object.hasOwn(record, 'principal')
+        ? principalError('AUTH_PRINCIPAL_INVALID', 403, 'auth.principal-invalid', 'authHook 返回合法 principal（{id: 非空安全字符串, actor?}）')
+        : principalError('AUTH_PRINCIPAL_MISSING', 401, 'auth.principal-missing', 'authHook 返回包含 principal 的授权决策');
+    }
+    return { ...record, principal };
+  }
+  if (route.auth === 'loopback') {
+    if (LOOPBACK_ADDRS.includes(req.socket?.remoteAddress)) {
+      return { ok: true, actor: 'loopback', principal: Object.freeze({ id: 'loopback', actor: 'loopback' }) };
+    }
+    if (!opts.authToken) throw attachEnvelope(new CoreError({ code: 'AUTH_MISSING', path: '/headers/authorization', expected: '回环地址或 Authorization: Bearer <token>' }));
+  } else if (!opts.authToken) {
+    return { ok: true, actor: 'public', principal: Object.freeze({ id: 'public', actor: 'public' }) };
+  }
+  const match = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
+  if (!match) throw attachEnvelope(new CoreError({ code: 'AUTH_MISSING', path: '/headers/authorization', expected: 'Authorization: Bearer <token>' }));
+  if (!tokenMatches(match[1], opts.authToken)) throw attachEnvelope(new CoreError({ code: 'AUTH_INVALID_TOKEN', path: '/headers/authorization', expected: '有效 Bearer token' }));
+  return { ok: true, actor: 'token', principal: Object.freeze({ id: 'token', actor: 'token' }) };
+}
+
+export function safeDecodeURIComponent(seg) {
+  try { return decodeURIComponent(seg); } catch {
+    throw invalid('合法百分号编码路径段', '/path', seg);
+  }
+}
+
+export async function resolveJailedPath(rootDir, relSegments) {
+  const rootAbs = await fs.realpath(rootDir).catch(() => path.resolve(rootDir));
+  for (const seg of relSegments) {
+    // 解码后的单段不得再含分隔符：否则 "..%2F..%2Fetc" 这类编码穿越会绕过逐段检查。
+    if (!seg || seg === '.' || seg === '..' || seg.includes('\0') || seg.includes('\\') || seg.includes('/')) {
+      throw attachEnvelope(new CoreError({ code: 'INVALID_VALUE', path: '/path', received: seg, expected: '安全相对路径段（禁止目录穿越）' }));
+    }
+  }
+  const candidate = path.resolve(rootAbs, ...relSegments);
+  if (candidate !== rootAbs && !candidate.startsWith(`${rootAbs}${path.sep}`)) throw attachEnvelope(new CoreError({ code: 'INVALID_VALUE', path: '/path', expected: '位于受控目录内的安全路径' }));
+  const realCandidate = await fs.realpath(candidate).catch((err) => {
+    if (err?.code === 'ENOENT') throw notFound('目标静态资源或产物不存在', '/path', relSegments.join('/'));
+    throw err;
+  });
+  if (realCandidate !== rootAbs && !realCandidate.startsWith(`${rootAbs}${path.sep}`)) throw attachEnvelope(new CoreError({ code: 'INVALID_VALUE', path: '/path', expected: '禁止符号链接越界读取' }));
+  return realCandidate;
+}
+
+export async function serveJailedFile(res, rootDir, relSegments) {
+  const filePath = await resolveJailedPath(rootDir, relSegments);
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile()) throw notFound('目标不是可读文件', '/path', relSegments.join('/'));
+  const body = await fs.readFile(filePath);
+  res.writeHead(200, {
+    'content-type': MIME_BY_EXT[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
+    'content-length': body.byteLength,
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-cache',
+  });
+  res.end(body);
+}

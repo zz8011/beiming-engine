@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createV4HttpServer, rebaseDisjointOps } from './server.mjs';
+import { createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
 import { estimateTokens } from './errors-helper.mjs';
 
 async function startServer(opts = {}) {
@@ -608,4 +608,400 @@ test('P1-9: 数字下标 patch 在变基重叠判定前规整为实体 ID，防�
   const read = await reqJson(baseUrl, 'GET', '/v1/films/f_idx');
   assert.equal(read.body.doc.shots[0].module, 's01_v2.mjs');
   assert.equal(read.body.doc.shots[1].module, 's02_v2.mjs');
+});
+
+// ── S 审 R1 并单回归：P0-1、P1-3..P1-6、Codex P1/P2、P2-6/P2-7、M1-M5 变异盲区（先红后绿）────
+// 编号沿用 R1 评审单口径，与上方历史轮次的 P1-x 不是同一批。断言只走公共 HTTP 面与 server.controlPlane。
+
+const QUIET = { logSink: { write() {} } }; // 预期被拒的用例不刷错误日志
+const SECRET = 'TOP-SECRET-CONTENT';
+const mkShot = (id, inFile, outFile, extra = {}) => ({ id, in: inFile, out: outFile, backend: 'beiming-webgpu', module: `${id}.mjs`, colorRef: 'srgb', cards: [], ...extra });
+const mkSpec = (extra = {}) => ({ irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [mkShot('s01', 0, 24)], ...extra });
+const mkTwoShotSpec = () => ({ irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 48 }, shots: [mkShot('s01', 0, 24), mkShot('s02', 24, 48)] });
+
+async function tmpDir(t, prefix) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function plant(dir, segments, content) {
+  const file = path.join(dir, ...segments);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, content);
+  return file;
+}
+
+async function rawRequest(baseUrl, method, urlPath, body, headers = {}) {
+  const res = await fetch(`${baseUrl}${urlPath}`, { method, headers, ...(body === undefined ? {} : { body }) });
+  return { status: res.status, text: await res.text() };
+}
+
+test('R1-P0-1: /artifacts 强校验 filmId 并核验工作区存在，..%2F、%2F绝对路径、跨工作区一律 400 且绝不 200 泄漏', async (t) => {
+  const root = await tmpDir(t, 'beiming-v4-p0-');
+  const dataDir = path.join(root, 'data');
+  const artDir = path.join(root, 'arts');
+  await plant(root, ['secret', 'leak.txt'], SECRET); // artifactsDir 的上一级
+  await plant(root, ['other', 'artifacts', 'hidden.webp'], SECRET); // films 根的上一级（另一工作区）
+
+  // 模式 A：显式 artifactsDir（受控根 = artifactsDir/<filmId>）
+  const a = await startServer({ dataDir, artifactsDir: artDir, ...QUIET });
+  t.after(a.close);
+  assert.equal((await reqJson(a.baseUrl, 'POST', '/v1/films', { id: 'f_p0' })).status, 201);
+  await plant(artDir, ['f_p0', 'preview.webp'], 'RIFFdemo');
+  for (const attack of ['/v1/films/..%2Fsecret/artifacts/leak.txt', `/v1/films/${encodeURIComponent(root)}/artifacts/secret/leak.txt`]) {
+    const res = await rawRequest(a.baseUrl, 'GET', attack);
+    assert.equal(res.status, 400, `${attack} -> ${res.status} ${res.text}`);
+    assert.equal(res.text.includes(SECRET), false, attack);
+  }
+  const missing = await rawRequest(a.baseUrl, 'GET', '/v1/films/no_such_film/artifacts/preview.webp');
+  assert.equal(missing.status, 404);
+  const legit = await rawRequest(a.baseUrl, 'GET', '/v1/films/f_p0/artifacts/preview.webp');
+  assert.equal(legit.status, 200);
+  assert.equal(legit.text, 'RIFFdemo');
+
+  // 模式 B：仅 dataDir（受控根 = <dataDir>/films/<filmId>/artifacts）
+  const b = await startServer({ dataDir, ...QUIET });
+  t.after(b.close);
+  await plant(dataDir, ['films', 'f_p0d', 'artifacts', 'preview.webp'], 'RIFFdemo2');
+  assert.equal((await reqJson(b.baseUrl, 'POST', '/v1/films', { id: 'f_p0d' })).status, 201);
+  for (const attack of ['/v1/films/..%2F..%2Fother/artifacts/hidden.webp', '/v1/films/f_p0d/artifacts/..%2F..%2F..%2F..%2Fother%2Fartifacts%2Fhidden.webp']) {
+    const res = await rawRequest(b.baseUrl, 'GET', attack);
+    assert.equal(res.status, 400, `${attack} -> ${res.status} ${res.text}`);
+    assert.equal(res.text.includes(SECRET), false, attack);
+  }
+  const legitB = await rawRequest(b.baseUrl, 'GET', '/v1/films/f_p0d/artifacts/preview.webp');
+  assert.equal(legitB.status, 200);
+  assert.equal(legitB.text, 'RIFFdemo2');
+});
+
+test('Codex P1 #4863419408: 重启水合即记录 historyBaseRev，早于水合点的旧 baseRev 一律 409 Fail-Closed', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-hbase-');
+  const first = await startServer({ dataDir, ...QUIET });
+  await reqJson(first.baseUrl, 'POST', '/v1/films', { id: 'f_hb', spec: mkTwoShotSpec() });
+  const c1 = await reqJson(first.baseUrl, 'PUT', '/v1/films/f_hb/film', { baseRev: 1, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'v2.mjs' }] });
+  const c2 = await reqJson(first.baseUrl, 'PUT', '/v1/films/f_hb/film', { baseRev: 2, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'v3.mjs' }] });
+  assert.deepEqual([c1.body.rev, c2.body.rev], [2, 3]);
+  await first.close();
+
+  const second = await startServer({ dataDir, ...QUIET });
+  t.after(second.close);
+  const hydrated = await reqJson(second.baseUrl, 'GET', '/v1/films/f_hb');
+  // 重启水合：rev=3 而内存历史为空。baseRev=1 早于水合点，(1,3] 的历史无从比对，"不相交"不得被误判可变基
+  const stale = await reqJson(second.baseUrl, 'PUT', '/v1/films/f_hb/film', { baseRev: 1, shotId: 's02', ops: [{ op: 'set', path: 'shots/s02/module', value: 'stale.mjs' }] });
+  const afterStale = await reqJson(second.baseUrl, 'GET', '/v1/films/f_hb');
+  // 以当前 rev 提交正常；水合点之后历史完整时，不相交的旧 baseRev 仍可无损变基
+  const fresh = await reqJson(second.baseUrl, 'PUT', '/v1/films/f_hb/film', { baseRev: 3, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'v4.mjs' }] });
+  const disjoint = await reqJson(second.baseUrl, 'PUT', '/v1/films/f_hb/film', { baseRev: 3, shotId: 's02', ops: [{ op: 'set', path: 'shots/s02/module', value: 's02_v2.mjs' }] });
+  const afterDisjoint = await reqJson(second.baseUrl, 'GET', '/v1/films/f_hb');
+
+  assert.equal(hydrated.body.rev, 3);
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.error?.code, 'CONFLICT_REV');
+  assert.equal(afterStale.body.rev, 3);
+  assert.equal(afterStale.body.doc.shots[1].module, 's02.mjs');
+  assert.equal(fresh.status, 200);
+  assert.equal(fresh.body.rev, 4);
+  assert.equal(disjoint.status, 200, JSON.stringify(disjoint.body));
+  assert.equal(disjoint.body.rebased, true);
+  assert.equal(disjoint.body.rev, 5);
+  assert.equal(afterDisjoint.body.doc.shots[0].module, 'v4.mjs');
+  assert.equal(afterDisjoint.body.doc.shots[1].module, 's02_v2.mjs');
+});
+
+test('Codex P1 #4863419408: (baseRev, rev] 历史缺版时路径不相交也 409，不拿残缺历史当变基依据', async (t) => {
+  const { baseUrl, close, server } = await startServer({ ...QUIET });
+  t.after(close);
+  assert.equal((await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_gap', spec: mkTwoShotSpec() })).status, 201);
+  for (const baseRev of [1, 2]) {
+    const c = await reqJson(baseUrl, 'PUT', '/v1/films/f_gap/film', { baseRev, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: `v${baseRev + 1}.mjs` }] });
+    assert.equal(c.body.rev, baseRev + 1);
+  }
+  // 抽走 rev 2 的历史：陈旧 baseRev=1 的写即使路径不相交，也无法证明 (1,3] 期间没人碰过 s02
+  const film = server.controlPlane.films.get('f_gap');
+  assert.equal(film.history.length, 2);
+  film.history.shift();
+  const stale = await reqJson(baseUrl, 'PUT', '/v1/films/f_gap/film', { baseRev: 1, shotId: 's02', ops: [{ op: 'set', path: 'shots/s02/module', value: 'stale.mjs' }] });
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_gap');
+  // 对照：以当前 rev 提交同一补丁正常通过（缺版检测不误伤）
+  const fresh = await reqJson(baseUrl, 'PUT', '/v1/films/f_gap/film', { baseRev: 3, shotId: 's02', ops: [{ op: 'set', path: 'shots/s02/module', value: 's02_v2.mjs' }] });
+
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.error?.code, 'CONFLICT_REV');
+  assert.equal(read.body.rev, 3);
+  assert.equal(read.body.doc.shots[1].module, 's02.mjs');
+  assert.equal(fresh.status, 200);
+  assert.equal(fresh.body.rev, 4);
+});
+
+test('R1-P1-3 / Codex P2 #4863419424: move 源 from 与 rename 新键参与双向冲突检测，旧 baseRev 不得复活被搬走的值', async (t) => {
+  const doc = { shots: [{ id: 's01' }, { id: 's02' }, { id: 's03' }] };
+  const history = (op) => [{ rev: 2, ops: [op] }];
+  const rebased = (ops, hist) => rebaseDisjointOps({ baseRev: 1, latestRev: 2, ops, history: hist, doc });
+  const fromHistory = rebased([{ op: 'set', path: 'shots/s01/module', value: 'x' }], history({ op: 'move', from: 'shots/0/module', path: 'shots/s02/spare' }));
+  const renameHistory = rebased([{ op: 'set', path: 'shots/s01/tags/b/k', value: 1 }], history({ op: 'rename', path: 'shots/s01/tags/a', to: 'b' }));
+  const fromIncoming = rebased([{ op: 'move', from: 'shots/s01/module', path: 'shots/s09/x' }], history({ op: 'set', path: 'shots/s01/module', value: 'x' }));
+  const untouched = rebased([{ op: 'set', path: 'shots/s03/module', value: 'y' }], history({ op: 'move', from: 'shots/s01/module', path: 'shots/s02/spare' }));
+  // 历史里的 move：源 from 与目标 path 同为被触及路径（数字下标同样规整为实体 ID）
+  assert.equal(fromHistory.ok, false);
+  // 历史里的 rename：同父新键 to 同为被触及路径
+  assert.equal(renameHistory.ok, false);
+  // 入站 move：源 from 与历史写重叠同样 409
+  assert.equal(fromIncoming.ok, false);
+  // 不误伤：与源、目标都不相交的写仍可无损变基
+  assert.equal(untouched.ok, true);
+  assert.equal(untouched.rebased, true);
+
+  // HTTP 面：rev 2 把 s01 的 module 搬到 s02/spare，陈旧 baseRev=1 的写不得把被搬走的值写回
+  const { baseUrl, close } = await startServer({ ...QUIET });
+  t.after(close);
+  const open = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_mv', spec: mkTwoShotSpec() });
+  const move = await reqJson(baseUrl, 'PUT', '/v1/films/f_mv/film', { baseRev: 1, ops: [{ op: 'move', from: 'shots/s01/module', path: 'shots/s02/spare' }] });
+  const staleSet = await reqJson(baseUrl, 'PUT', '/v1/films/f_mv/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/s01/module', value: 'resurrect.mjs' }] });
+  // 反向：陈旧 baseRev=1 的入站 move 不得搬走历史 rev 2 才出现的值
+  const staleMove = await reqJson(baseUrl, 'PUT', '/v1/films/f_mv/film', { baseRev: 1, ops: [{ op: 'move', from: 'shots/s02/spare', path: 'shots/s02/moved' }] });
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_mv');
+
+  assert.equal(open.status, 201);
+  assert.equal(move.status, 200, JSON.stringify(move.body));
+  assert.equal(move.body.rev, 2);
+  assert.equal(staleSet.status, 409, JSON.stringify(staleSet.body));
+  assert.equal(staleSet.body.error?.code, 'CONFLICT_REV');
+  assert.equal(staleMove.status, 409, JSON.stringify(staleMove.body));
+  assert.equal(staleMove.body.error?.code, 'CONFLICT_REV');
+  assert.equal(read.body.rev, 2);
+  assert.equal(read.body.doc.shots[0].module, undefined);
+  assert.equal(read.body.doc.shots[1].spare, 's01.mjs');
+  assert.equal(read.body.doc.shots[1].moved, undefined);
+});
+
+test('R1-P1-4: compileOpen 先落盘后发布，落盘失败不留幽灵工作区；in-flight 登记在 finally 释放，同名并发 open 恰好一个 201', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-open-');
+  // films/<id> 建为悬空符号链接：存在性探测 ENOENT 放行，随后 mkdir/写入必然失败（确定性模拟落盘失败）
+  const ghostPath = path.join(dataDir, 'films', 'f_ghostopen');
+  await fs.mkdir(path.join(dataDir, 'films'), { recursive: true });
+  await fs.symlink(path.join(dataDir, 'nope', 'gone'), ghostPath);
+  const { baseUrl, close, server } = await startServer({ dataDir, ...QUIET });
+  t.after(close);
+
+  const failed = await Promise.all([1, 2].map(() => reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_ghostopen' })));
+  const ghostInMemory = server.controlPlane.films.has('f_ghostopen');
+  const ghostRead = await reqJson(baseUrl, 'GET', '/v1/films/f_ghostopen');
+  const ghostOnDisk = await fs.lstat(ghostPath);
+  // 故障排除后同名 open 可重试成功：失败的 in-flight 登记不残留
+  await fs.unlink(ghostPath);
+  const retry = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_ghostopen' });
+  // 落盘进行中的同名 open 视为已存在：恰好一个 201 + 一个 409，不产生双写
+  const [a, b] = await Promise.all([1, 2].map(() => reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_race' })));
+  const raceRead = await reqJson(baseUrl, 'GET', '/v1/films/f_race');
+  const raceOnDisk = JSON.parse(await fs.readFile(path.join(dataDir, 'films', 'f_race', 'film.json'), 'utf8'));
+
+  for (const r of failed) assert.ok(r.status >= 400, JSON.stringify(r.body));
+  assert.equal(ghostInMemory, false, '落盘失败的工作区不得残留在内存');
+  assert.equal(ghostRead.status, 404);
+  assert.equal(ghostOnDisk.isSymbolicLink(), true);
+  assert.equal(retry.status, 201, JSON.stringify(retry.body));
+  assert.equal(retry.body.rev, 1);
+  assert.deepEqual([a.status, b.status].sort(), [201, 409]);
+  assert.equal(raceOnDisk.rev, 1);
+  assert.equal(raceRead.body.rev, 1);
+});
+
+test('R1-P1-5: policyHook 返回 {ok:false} / {allowed:false} 一律 403 AUTH_SCOPE_DENIED，且不留任何状态变更', async (t) => {
+  for (const refusal of [{ ok: false }, { allowed: false }]) {
+    const dataDir = await tmpDir(t, 'beiming-v4-policy-');
+    await plant(dataDir, ['films', 'f_pre', 'film.json'], JSON.stringify({ rev: 1, doc: mkSpec({ id: 'f_pre' }) }));
+    const { baseUrl, close, server } = await startServer({ dataDir, policyHook: async () => refusal, ...QUIET });
+    t.after(close);
+    const open = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_pol' });
+    const commit = await reqJson(baseUrl, 'PUT', '/v1/films/f_pre/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/s01/module', value: 'x.mjs' }] });
+    const run = await reqJson(baseUrl, 'POST', '/v1/films/f_pre/run', { action: 'render' });
+    const read = await reqJson(baseUrl, 'GET', '/v1/films/f_pre');
+    const ghost = server.controlPlane.films.has('f_pol');
+    const label = `${JSON.stringify(refusal)}`;
+
+    for (const [r, verb] of [[open, 'compile'], [commit, 'diff'], [run, 'run']]) {
+      assert.equal(r.status, 403, `${label} ${verb}: ${JSON.stringify(r.body)}`);
+      assert.equal(r.body.error?.code, 'AUTH_SCOPE_DENIED', `${label} ${verb}`);
+      assert.equal(r.body.error?.path, `/policy/${verb}`, `${label} ${verb}`);
+    }
+    assert.equal(ghost, false, label);
+    assert.equal(read.body.rev, 1, label);
+  }
+});
+
+test('R1-P1-6: compileOpen 过 5 阶 PatchGuard，付费云审批门与 Layer-A 在开工作区即拦截，显式 spec 非法不静默 201', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-openguard-');
+  const { baseUrl, close, server } = await startServer({ dataDir, cards: { 'paint.cloud-hero@1': { costBand: 'paid-approval', params: {} } }, ...QUIET });
+  t.after(close);
+  const cases = [
+    ['f_paid', { spec: mkSpec({ paidCloud: true }) }, 403, 'AUTH_SPEND_APPROVAL_REQUIRED'],
+    ['f_cloudcard', { spec: mkSpec({ shots: [mkShot('s01', 0, 24, { cards: [{ as: 'cloud', use: 'paint.cloud-hero@1', params: {} }] })] }) }, 403, 'AUTH_SPEND_APPROVAL_REQUIRED'],
+    ['f_odd', { spec: mkSpec({ output: { size: [1919, 1080], fps: '24/1', frames: 24 } }) }, 422, 'VERIFY_LAYER_A_LINT_FAILED'],
+    ['f_str', { spec: 'not-an-object' }, 400, 'INVALID_ARGUMENT'],
+    ['f_arr', { spec: ['array'] }, 400, 'INVALID_ARGUMENT'],
+    ['f_film', { film: 'not-an-object' }, 400, 'INVALID_ARGUMENT'],
+  ];
+  const responses = [];
+  for (const [id, body] of cases) responses.push(await reqJson(baseUrl, 'POST', '/v1/films', { id, ...body }));
+  const onDisk = await fs.readdir(path.join(dataDir, 'films')).catch(() => []);
+  // 显式 spec 编译失败不作硬门（在建影片允许先开工作区），但必须结构化回传，绝不静默 catch 成 201 黑洞
+  const wip = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_wip', spec: mkSpec({ shots: [] }) });
+  // 结构残缺的显式 spec 同样实编并回传精确诊断：缺 module / 缺 irVersion
+  const noModule = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_nomod', spec: mkSpec({ shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', colorRef: 'srgb' }] }) });
+  const bare = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_bare', spec: {} });
+  // 可编译的显式 spec：回传 lockHash、无 compile 诊断
+  const ready = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_ready', spec: mkSpec({ shots: [{ id: 's01', in: 0, out: 24, backend: 'page', module: 's01.mjs', colorRef: 'srgb' }] }) });
+  // 合法最小 spec 与空 body（服务端默认影片）仍 201，默认影片不带编译诊断
+  const okSpec = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_ok', spec: mkSpec() });
+  const empty = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_empty' });
+
+  cases.forEach(([id, , status, code], i) => {
+    const r = responses[i];
+    assert.equal(r.status, status, `${id}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.error?.code, code, id);
+    assert.equal(server.controlPlane.films.has(id), false, id);
+  });
+  assert.deepEqual(onDisk, []);
+  const diagnostic = (r, at) => {
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.compile?.ok, false, at);
+    assert.equal(r.body.compile?.error?.code, 'INVALID_VALUE', at);
+    assert.equal(r.body.compile?.error?.path, at);
+    assert.equal('lockHash' in r.body, false, at);
+  };
+  diagnostic(wip, '/shots');
+  diagnostic(noModule, '/shots/0/module');
+  diagnostic(bare, '/irVersion');
+  assert.equal(ready.status, 201, JSON.stringify(ready.body));
+  assert.match(ready.body.lockHash, /^sha256:[0-9a-f]{64}$/);
+  assert.equal('compile' in ready.body, false);
+  for (const r of [okSpec, empty]) {
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.rev, 1);
+  }
+  assert.equal('compile' in empty.body, false);
+});
+
+test('P2-6 / P2-7: 畸形百分号编码 400；非回环来源访问 loopback 路由必须出示 token', async (t) => {
+  const dir = await tmpDir(t, 'beiming-v4-loop-');
+  const wbDir = path.join(dir, 'wb');
+  await plant(wbDir, ['index.html'], '<!doctype html><h1>workbench</h1>');
+  const { baseUrl, close } = await startServer({ workbenchDir: wbDir, ...QUIET });
+  t.after(close);
+  const bad = await rawRequest(baseUrl, 'GET', '/workbench/%E0%A4%A');
+  const badCode = JSON.parse(bad.text).error?.code;
+
+  // 真实监听 socket 恒为回环，测试进程外造不出非回环来源：直接驱动 handler 注入 remoteAddress
+  const drive = async (handler, remoteAddress, headers = {}) => {
+    const res = { status: 0, text: '', writeHead(status) { this.status = status; }, end(chunk) { this.text += chunk ?? ''; } };
+    await handler({ method: 'GET', url: '/workbench/index.html', headers, socket: { remoteAddress }, on() {} }, res);
+    return res;
+  };
+  const guarded = createV4HttpHandler({ workbenchDir: wbDir, authToken: 'tok_loop', ...QUIET });
+  const bare = createV4HttpHandler({ workbenchDir: wbDir, ...QUIET });
+  const offboxAnon = await drive(guarded, '203.0.113.9');
+  const offboxWrong = await drive(guarded, '203.0.113.9', { authorization: 'Bearer nope' });
+  const offboxShown = await drive(guarded, '203.0.113.9', { authorization: 'Bearer tok_loop' });
+  const locals = [];
+  for (const local of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) locals.push(await drive(guarded, local));
+  // 未配置 token 时非回环来源同样 401，绝不退化为匿名放行；回环来源照旧免 token
+  const bareOffbox = await drive(bare, '203.0.113.9');
+  const bareLocal = await drive(bare, '::1');
+
+  assert.equal(bad.status, 400);
+  assert.equal(badCode, 'INVALID_ARGUMENT');
+  assert.equal(offboxAnon.status, 401, offboxAnon.text);
+  assert.equal(offboxWrong.status, 401, offboxWrong.text);
+  assert.equal(offboxShown.status, 200, offboxShown.text);
+  assert.match(offboxShown.text, /workbench/);
+  for (const res of locals) {
+    assert.equal(res.status, 200, res.text);
+    assert.match(res.text, /workbench/);
+  }
+  assert.equal(bareOffbox.status, 401, bareOffbox.text);
+  assert.equal(bareLocal.status, 200, bareLocal.text);
+});
+
+test('M1-M5 变异盲区：symlink 越界 400、NUL/反斜杠段 400、非法 principal.id 403、超限/非对象 JSON 体 400、并发 probe 中止前序 signal', async (t) => {
+  const root = await tmpDir(t, 'beiming-v4-mut-');
+  const wbDir = path.join(root, 'wb');
+  const artDir = path.join(root, 'arts');
+  const dataDir = path.join(root, 'data');
+  const outside = await plant(root, ['outside', 'secret.txt'], SECRET);
+  await plant(wbDir, ['index.html'], '<!doctype html><h1>workbench</h1>');
+  await fs.symlink(path.join(root, 'outside'), path.join(wbDir, 'alias'));
+  await plant(artDir, ['f_m', 'real.webp'], 'RIFFreal');
+  await fs.symlink(outside, path.join(artDir, 'f_m', 'link.webp'));
+
+  const signals = [];
+  let notifyEntered = () => {};
+  const probeRenderer = ({ signal }) => new Promise((resolve) => {
+    signals.push(signal);
+    if (signals.length > 1) { resolve({ aborted: false }); return; }
+    notifyEntered();
+    signal.addEventListener('abort', () => resolve({ aborted: true }), { once: true });
+  });
+  const { baseUrl, close, server } = await startServer({ dataDir, workbenchDir: wbDir, artifactsDir: artDir, authToken: 'tok_m', bodyLimit: 256, probeRenderer, ...QUIET });
+  t.after(close);
+  const auth = { authorization: 'Bearer tok_m', 'content-type': 'application/json' };
+  assert.equal((await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_m' }, { authorization: auth.authorization })).status, 201);
+
+  // M1：目录/文件符号链接指向受控根之外一律 400，根内合法文件不受影响
+  for (const [attack, headers] of [['/workbench/alias/secret.txt', {}], ['/v1/films/f_m/artifacts/link.webp', auth]]) {
+    const res = await rawRequest(baseUrl, 'GET', attack, undefined, headers);
+    assert.equal(res.status, 400, attack);
+    assert.equal(res.text.includes(SECRET), false, attack);
+  }
+  assert.equal((await rawRequest(baseUrl, 'GET', '/v1/films/f_m/artifacts/real.webp', undefined, auth)).status, 200);
+
+  // M2：段含 NUL / 反斜杠一律 400
+  for (const attack of ['/workbench/a%00b', '/workbench/a%5Cb', '/v1/films/f_m/artifacts/a%00b', '/v1/films/f_m/artifacts/a%5Cb']) {
+    const res = await rawRequest(baseUrl, 'GET', attack, undefined, auth);
+    assert.equal(res.status, 400, attack);
+  }
+
+  // M3：principal.id 超长 / 非法 403，恰 64 字符合法
+  for (const [id, status, code] of [['a'.repeat(65), 403, 'AUTH_PRINCIPAL_INVALID'], ['-leading', 403, 'AUTH_PRINCIPAL_INVALID'], ['has space', 403, 'AUTH_PRINCIPAL_INVALID'], ['a'.repeat(64), 200, null]]) {
+    const s = await startServer({ authHook: async () => ({ ok: true, principal: { id } }), ...QUIET });
+    t.after(s.close);
+    const r = await reqJson(s.baseUrl, 'GET', '/v1/capabilities');
+    assert.equal(r.status, status, id);
+    assert.equal(r.body.error?.code ?? null, code, id);
+  }
+
+  // M4：声明超限 / 流式超限 / 非对象 / 非法 JSON 体一律 400，且不建工作区
+  const json = { ...auth };
+  const oversize = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_big', pad: 'a'.repeat(600) }, { authorization: auth.authorization });
+  assert.equal(oversize.status, 400);
+  assert.equal(oversize.body.error.code, 'INVALID_ARGUMENT');
+  for (const raw of ['[1,2]', '"text"', '{bad', '{"id":"f_chunk","pad":"' + 'a'.repeat(600) + '"}']) {
+    const res = await rawRequest(baseUrl, 'POST', '/v1/films', raw, json);
+    assert.equal(res.status, 400, raw.slice(0, 40));
+  }
+  // 流式上传（无 content-length）：累计字节越过上限即拒
+  const streamBody = new ReadableStream({
+    start(controller) {
+      const encode = new TextEncoder();
+      controller.enqueue(encode.encode('{"id":"f_stream","pad":"'));
+      for (let i = 0; i < 6; i++) controller.enqueue(encode.encode('a'.repeat(100)));
+      controller.enqueue(encode.encode('"}'));
+      controller.close();
+    },
+  });
+  const streamed = await fetch(`${baseUrl}/v1/films`, { method: 'POST', headers: json, body: streamBody, duplex: 'half' }).then((r) => r.status, (error) => `fetch failed: ${error.message}`);
+  assert.equal(streamed, 400);
+  for (const id of ['f_big', 'f_chunk', 'f_stream']) assert.equal(server.controlPlane.films.has(id), false, id);
+
+  // M5：同镜头并发 probe 中止前序，前序 signal.aborted === true，后序不受影响
+  const firstEntered = new Promise((resolve) => { notifyEntered = resolve; });
+  const p1 = reqJson(baseUrl, 'POST', '/v1/films/f_m/probe', { shotId: 's01' }, { authorization: auth.authorization });
+  await Promise.race([firstEntered, p1.then((r) => { throw new Error(`前序 probe 未进入渲染即返回 ${r.status}`); })]);
+  const p2 = reqJson(baseUrl, 'POST', '/v1/films/f_m/probe', { shotId: 's01' }, { authorization: auth.authorization });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
 });
