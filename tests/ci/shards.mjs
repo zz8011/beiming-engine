@@ -199,7 +199,7 @@ export const ROUTABLE = {
   'core/api/': { domains: ['beiming', 'ci', 'core'], golden: false },
   'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false },
   'core/comp/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
-  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
+  'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'invariants'], golden: false },
   'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
   'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
