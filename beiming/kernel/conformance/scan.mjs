@@ -224,10 +224,21 @@ export function scanText(source, options) {
 // 基准目录 __bench__ 整个不进，里面读墙钟的辅助文件不一定带后缀
 const BENCH_DIR = '__bench__';
 const NOT_RENDER_SOURCE = /\.(?:test|bench)\.m?js$/;
+// 按名排除只对没人引的成立：渲染路径文件顺着相对路径引用链实际引到的测试、基准脚本是渲染路径的一部分，拉回清单照扫
+const exemptByName = (path) => NOT_RENDER_SOURCE.test(path) || path.split('/').includes(BENCH_DIR);
 
-/** 目录下（含子目录）的 .js、.mjs，不含测试与基准；返回相对 root 的路径，正斜杠，排好序 */
+/** 目录下（含子目录）的 .js、.mjs，不含没人引的测试与基准；返回相对 root 的路径，正斜杠，排好序 */
 export function renderSourceFiles(root, extraDirs = []) {
-  return sourceFiles(root, ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs]);
+  const out = new Set(sourceFiles(root, ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs]));
+  const seen = new Set(out); // 追到的脚本：从清单里的文件接着追，追到谁就从谁再往下追
+  for (const f of seen) {
+    for (const dep of importTargets(root, f)) {
+      if (!/\.[mc]?js$/.test(dep) || !existsSync(join(root, dep))) continue;
+      seen.add(dep);
+      if (exemptByName(dep)) out.add(dep);
+    }
+  }
+  return [...out].sort();
 }
 
 export function sourceFiles(root, dirs) {
@@ -263,13 +274,17 @@ export function importSpecifiers(text) {
   return out;
 }
 
+/** path（相对 root）里写死成字符串的相对路径引用，换成相对 root 的路径（正斜杠）；引到的文件在不在由调用方看 */
+function importTargets(root, path) {
+  return importSpecifiers(readFileSync(join(root, path), 'utf8')).map((spec) => relative(root, resolve(root, dirname(path), spec)).split(sep).join('/'));
+}
+
 /** 入口文件加从它出发顺着相对路径引用一直追到的全部文件，去重，入口在前，其余按追到的先后 */
 export function withImports(root, entry) {
   const seen = [entry];
   for (let i = 0; i < seen.length; i++) {
     if (!/\.[mc]?js$/.test(seen[i])) continue;
-    for (const spec of importSpecifiers(readFileSync(join(root, seen[i]), 'utf8'))) {
-      const dep = relative(root, resolve(root, dirname(seen[i]), spec)).split(sep).join('/');
+    for (const dep of importTargets(root, seen[i])) {
       if (!seen.includes(dep) && existsSync(join(root, dep))) seen.push(dep);
     }
   }

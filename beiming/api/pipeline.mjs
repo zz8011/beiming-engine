@@ -42,7 +42,7 @@ import {
   checkL1, DEFAULT_MAX_ALIAS_EDGE, DEFAULT_MAX_NOISE_RESIDUAL, evaluateAssertion, evaluateFloor, guardPredicates, IOU_MIN, parseAssertion, runPureFunctionGate, scopeRange, toVerdict, verifySampledBboxes,
 } from '../verify/index.mjs';
 import { diagnostic } from './envelope.mjs';
-import { BEIMING, engineCodeDigest, liveCardsDigest, monotonicMs, threeCardDirs, VIEW_SHAPER } from './runtime.mjs';
+import { BEIMING, engineCodeDigest, liveCardsDigest, monotonicMs, sourceCardDirs, sourceRuntimeProfile, VIEW_SHAPER } from './runtime.mjs';
 const logger = createLogger({ stage: 'pipeline' }), pad = (n, w = 4) => String(n).padStart(w, '0');
 const r3 = (v) => (Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null);
 const jsonBytes = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
@@ -76,7 +76,7 @@ const fnSourceOf = (fn) => {
 };
 /** 判定驱动是否为内建 three / blender 驱动（按内建驱动对象身份与实现成员核对，而非仅看帧源名字符串；DI 注入的同名替身驱动一律返回 false） */
 function isBuiltinLegacyDriver(source, driver, caps) {
-  if (source !== 'three' && source !== 'blender') return false;
+  if (!sourceRuntimeProfile(source)?.builtinLegacy) return false;
   const ref = defaultRegistry().get(source);
   if (driver === ref) return caps?.executorDigest === undefined;
   return Boolean(driver)
@@ -189,22 +189,18 @@ export function sourcePool({ library, blenderBin, workspace, budget, signal, sto
     settled.finally(() => inFlight.delete(settled));
     return wrapped;
   };
-  // 照帧源的类型给驱动的 start 传它要的：内建的三个在这里组参数，外部帧源插件的驱动自己管怎么起
-  const launch = (source, driver, device) => {
-    if (source === 'blender') {
+  // 照帧源能力声明给驱动的 start 传它要的：内建驱动按 launchMode 表分发，外部帧源插件的驱动自己管怎么起
+  const libOf = () => (typeof library === 'function' ? library() : library);
+  const launchModes = {
+    blender: (s, d, device) => {
       if (!blenderBin) throw coded('env.missing-tool', '这台服务器上没有 Blender：blender 镜头渲不了');
-      const lib = typeof library === 'function' ? library() : library;
-      const cards = Object.values(lib).filter(({ card }) => card.id === 'camera.spline' || card.livesIn.includes('source:blender')).map(c => c.dir);
-      return driver.start({ blenderBin, assets: assetPaths(workspace), cards, device });
-    }
-    if (source === 'three') {
-      const lib = typeof library === 'function' ? library() : library;
-      return Promise.resolve().then(() => driver.start({ cards: threeCardDirs(lib), handleSignals: false, signal, stopTimeoutMs: stopLimit, onCleanupStatus }));
-    }
+      return d.start({ blenderBin, assets: assetPaths(workspace), cards: sourceCardDirs(libOf(), s), device });
+    },
+    page: (s, d) => Promise.resolve().then(() => d.start({ cards: sourceCardDirs(libOf(), s), handleSignals: false, signal, stopTimeoutMs: stopLimit, onCleanupStatus })),
     // 核心帧源只用编好的渲染程序，没有报 env.missing-tool，不在作业里现编；终渲档在 open 时由帧源拒
-    if (source === 'core') return driver.start({ maxWallMs: budget?.maxWallMs });
-    return driver.start();
+    core: (_s, d) => d.start({ maxWallMs: budget?.maxWallMs }),
   };
+  const launch = (source, driver, device) => launchModes[sourceRuntimeProfile(source)?.launchMode]?.(source, driver, device) ?? driver.start();
   const onCleanupStatus = (info) => {
     if (!info?.incomplete) return;
     launchCleanupIncomplete = true;
@@ -214,7 +210,8 @@ export function sourcePool({ library, blenderBin, workspace, budget, signal, sto
   async function start(source, device) {
     if (stopped || signal?.aborted) throw signal?.reason ?? coded('signal.sigterm', '帧源池已停止');
     const { driver } = registry.resolveForShot({ source }); // 没登记的帧源名：contract.unknown-source；不服务 batch-spot 通道：contract.unsupported-mode
-    const slot = source === 'blender' ? `blender:${device}` : source;
+    const profile = sourceRuntimeProfile(source);
+    const slot = profile?.slotByDevice ? `${source}:${device}` : source;
     if (slots.has(slot)) return slots.get(slot);
     if (!starting.has(slot)) {
       const p = trackLaunch(Promise.resolve().then(() => launch(source, driver, device)), slot)
@@ -222,7 +219,7 @@ export function sourcePool({ library, blenderBin, workspace, budget, signal, sto
           (src) => { slots.set(slot, src); return src; },
           (e) => {
             if (stopped || signal?.aborted) throw signal?.reason ?? e;
-            if (source === 'three') throw coded('env.missing-tool', `起不了无头浏览器：${String(e.message).split('\n')[0]}`);
+            if (profile?.browserLaunchError) throw coded('env.missing-tool', `起不了无头浏览器：${String(e.message).split('\n')[0]}`);
             throw e;
           },
         )
@@ -288,7 +285,7 @@ export function sourcePool({ library, blenderBin, workspace, budget, signal, sto
   };
 }
 
-const filmDirOf = (shot, filmDir) => (renderingOf(shot).source === 'three' ? PAGE_FILM_DIR : filmDir);
+const filmDirOf = (shot, filmDir) => (sourceRuntimeProfile(renderingOf(shot).source)?.usePageFilmDir ? PAGE_FILM_DIR : filmDir);
 
 const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 function parseHexLinear(hex) {
@@ -644,8 +641,8 @@ export function buildShotCacheInputs({ film, lock, shot, filmDir, tier, events =
     runtimeEnv: {
       source: `${source}:${locked.host ?? 'none'}`,
       runtimeVersion: `${locked.version ?? 'none'} ${locked.image ?? 'none'} engine:${codeDigest} cards:${liveCards}`,
-      browserBuild: source === 'three' ? browserBuild() : 'none',
-      gpuBackend: `${source === 'three' ? chromeArgs().join(' ') : 'auto'} ${device?.backend ?? 'unprobed'}`,
+      browserBuild: sourceRuntimeProfile(source)?.hasBrowserBuild ? browserBuild() : 'none',
+      gpuBackend: `${sourceRuntimeProfile(source)?.hasBrowserBuild ? chromeArgs().join(' ') : 'auto'} ${device?.backend ?? 'unprobed'}`,
       driver: `${process.platform} ${process.arch} ${release()} ${canonicalJson(lock.machine ?? null)} ${device?.gpu ?? 'unprobed'}`,
       // 执行器摘要：能力声明里带它的帧源（核心帧源、full 档的外部帧源插件）或者驱动自己写了静态摘要的才进键，换了执行器的帧不得命中旧缓存
       ...(executorDigest !== undefined && { executorDigest }),
@@ -752,11 +749,12 @@ export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool
   for (const { shot, frames, ...context } of plan) {
     signal?.throwIfAborted();
     const source = renderingOf(shot).source;
+    const sourceProfile = sourceRuntimeProfile(source);
     const keyedContext = { inferLocks: context.inferLocks ?? inferLocks, payloadDigest: context.payloadDigest ?? payloadDigest };
     const dir = join(outDir, shot.id);
     mkdirSync(dir, { recursive: true });
     const live = new Map(); // 这一轮真渲的帧：全片帧号 → 记录
-    const native = source === 'three' && shot.colorRef === 'scene';
+    const native = Boolean(sourceProfile?.nativeSceneExr) && shot.colorRef === 'scene';
     const size = cache ? renderSize({ film, lock, shot, tier, want, registry }) : null;
     const seams = new Map(); // 全片帧号 → { runId, colorFloats }，查接缝用
     let mine, session, keyed = null, device = cache ? readDevices(cache)[source] : undefined, seam;
@@ -799,17 +797,17 @@ export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool
     };
     const render = async (frame) => {
       signal?.throwIfAborted();
-      const threeSig = source === 'three' && signal ? [{ signal }] : [];
-      session ??= await (await pool.get(source)).open(shotInput(film, shot.id, events), { lock, tier, workspace: join(dir, 'layers'), filmDir: filmDirOf(shot, filmDir) }, ...threeSig);
+      const abortOpts = sourceProfile?.supportsAbortSignal && signal ? [{ signal }] : [];
+      session ??= await (await pool.get(source)).open(shotInput(film, shot.id, events), { lock, tier, workspace: join(dir, 'layers'), filmDir: filmDirOf(shot, filmDir) }, ...abortOpts);
       signal?.throwIfAborted();
       const t0 = monotonicMs();
       let r;
       try {
-        r = await session.render(frame - shot.in, frameOpts(shot, frame - shot.in), [...want, 'meta'], ...threeSig);
+        r = await session.render(frame - shot.in, frameOpts(shot, frame - shot.in), [...want, 'meta'], ...abortOpts);
       } catch (e) {
         const elapsed = Math.max(0, monotonicMs() - t0);
         if (signal?.aborted) {
-          if (source === 'three') {
+          if (sourceProfile?.metersInFlightGpu) {
             gpuMs += elapsed;
             onInFlightGpu?.(elapsed / 1000, { source });
           } else {
@@ -819,7 +817,7 @@ export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool
           // 帧源中途抛错：非参数预检拒绝的错误一律保留已耗显卡秒并传递缺口，防止漏计失败帧或误报完整
           const preflightReject = e?.code === 'usage.bad-argument' || e?.code === 'contract.unsupported-output' || e?.code === 'contract.unsupported-option' || e?.code === 'contract.shutter-conflict';
           if (!preflightReject) {
-            if (source === 'three') {
+            if (sourceProfile?.metersInFlightGpu) {
               gpuMs += elapsed;
               onInFlightGpu?.(elapsed / 1000, { source, unmetered: 'source-error-inflight' });
             } else {
@@ -926,7 +924,7 @@ export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool
       } catch { /* 页面关闭失败不掩盖主异常或取消，交由 pool.stop() 统一清理浏览器 */ }
     }
     signal?.throwIfAborted();
-    const paperLinear = source === 'three' && shot.colorRef === 'display' ? parseHexLinear(film.style?.tokens?.paper) : null;
+    const paperLinear = sourceProfile?.compositesDisplayPaper && shot.colorRef === 'display' ? parseHexLinear(film.style?.tokens?.paper) : null;
     await convert(mine, shot, { dir, fps: film.output.fps, lutPath, viewChain, paperLinear, embed, signal });
     records.push(...mine);
     if (keyed && frames.length) versions[shot.id] = { entry: entryOf(frames[0]), hit: live.size === 0 };
