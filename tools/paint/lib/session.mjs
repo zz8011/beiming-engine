@@ -123,6 +123,14 @@ function loadRecord(file, inputs, mesh, createdAt) {
   if (stableJson(data.inputs) !== stableJson(inputs)) {
     throw new CliError('usage.paint-session-mismatch', '这个输出目录里是另一次绘制（输入不同）', { hint: '换一个 --out，或删掉旧目录' });
   }
+  if (data.retry !== undefined && data.retry !== null) {
+    const r = data.retry;
+    const validIds = list => Array.isArray(list) && list.every(v => Number.isSafeInteger(v) && v >= 0);
+    if (!r || typeof r !== 'object' || Array.isArray(r) || !Number.isSafeInteger(r.attempt) || r.attempt < 0
+      || !validIds(r.targets) || !validIds(r.done)) {
+      throw recordError('会话记录里的重试状态格式不对');
+    }
+  }
   return data;
 }
 
@@ -149,12 +157,15 @@ export function openSession(dir, { inputs, mesh, createdAt }) {
     }
     const data = loadRecord(file, inputs, mesh, createdAt);
     const warnings = [];
+    let dropped = false;
     for (const id of Object.keys(data.views).sort((a, b) => Number(a) - Number(b))) {
       if (matches(root, viewFile(id), data.views[id]?.sha256)) continue;
       delete data.views[id];
       data.partial = true;
+      dropped = true;
       warnings.push({ code: 'paint.view-dropped', message: `视角 ${id} 的图缺失或校验不符，会重画`, hint: null });
     }
+    if (dropped && data.retry !== undefined) delete data.retry;
     const session = { dir: root, data, warnings, release };
     save(session, {});
     mkdir(inside(root, 'views'));
@@ -199,12 +210,14 @@ export function intactViews(dir, record) {
   return n;
 }
 
-export function recordView(s, id, png, { requestId, backend }) {
+export function recordView(s, id, png, { requestId, backend, retry } = {}) {
   const file = viewFile(id);
   // 视角图是会话自定的固定名：没登记的同名图只会是上次写完图、没来得及记账的残留，允许替换；产物不享受这个例外。
   const output = put(s, file, png, true);
   const view = { file, sha256: output.sha256, requestId, backend };
-  save(s, { views: { ...s.data.views, [id]: view }, partial: true });
+  const changes = { views: { ...s.data.views, [id]: view }, partial: true };
+  if (retry !== undefined) changes.retry = retry;
+  save(s, changes);
 }
 
 export function readView(s, id) {
