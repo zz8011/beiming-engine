@@ -6,8 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBuiltinMitPackProvider, createPackProviderRegistry } from '../../kernel/spi.mjs';
+import { compileFilmIR } from '../../kernel/film-ir.mjs';
 import { buildCapabilities } from '../capabilities.mjs';
+import { loadCardsFromRoot, normalizeCardEntry } from './compiler.mjs';
 import {
+  BUILTIN_RECIPES,
   createCompiledIndex,
   createCompiledIndexAsync,
   estimateTokens,
@@ -248,4 +251,72 @@ test('CNV-BEIMING-EXP-59: doc 侧 backends 经 canonical 规范化对齐 ext.*',
   const index = createCompiledIndex({ root: REPO_ROOT, packProviders: [{ id: 'alias-probe', exportIndexEntries() { return [{ id: 'ext/alias-blender@1', ns: 'asset', title: '别名后端探针', summary: 'blender 短名归一化为 ext.blender', backends: ['blender'], grade: 'L1', costBand: 'low' }]; } }] });
   assert.deepEqual(index.get('ext/alias-blender@1').backends, ['ext.blender']);
   assert.ok(index.search('别名后端', { backends: ['ext.blender'] }).items.some((i) => i.id === 'ext/alias-blender@1'));
+});
+
+test('EXP-PR64-P2-2: 6 份内置配方蓝图直通 compileFilmIR() 零 UNKNOWN_FIELD', () => {
+  assert.equal(BUILTIN_RECIPES.length, 6);
+  for (const recipe of BUILTIN_RECIPES) {
+    const ir = compileFilmIR(recipe.sections.blueprint);
+    assert.equal(ir.irVersion, '1.0');
+    assert.equal(ir.output.fps, '24/1');
+    assert.ok(Array.isArray(ir.shots) && ir.shots.length > 0);
+    for (const shot of ir.shots) {
+      assert.ok(Number.isInteger(shot.in) && Number.isInteger(shot.out) && shot.out > shot.in);
+      assert.ok(typeof shot.module === 'string' && shot.module.trim());
+      assert.ok(['linear', 'srgb'].includes(shot.colorRef));
+    }
+  }
+});
+
+test('EXP-PR64-P2-3: 大量引号/反斜杠超长字符串按 JSON 序列化预算截断到 <= 1,500 tok', () => {
+  const quoteHeavy = '"\\'.repeat(1500);
+  // 回归守卫：原始串序列化后确实超预算，但裸字符串 token 估算不超（正是旧逻辑漏判的场景）。
+  assert.ok(estimateTokens(JSON.stringify(quoteHeavy)) > L2_SLICE_TOKEN_LIMIT - 40);
+  assert.ok(estimateTokens(quoteHeavy) <= L2_SLICE_TOKEN_LIMIT - 40);
+
+  const index = createCompiledIndex({
+    root: REPO_ROOT,
+    assets: [{
+      id: 'asset:quote-heavy-probe', ns: 'asset', title: '转义重串探针', summary: '引号反斜杠超长字符串',
+      backends: ['beiming-webgpu'], grade: 'L2', costBand: 'low',
+      sections: { examples: quoteHeavy },
+    }],
+  });
+  const slice = index.get('asset:quote-heavy-probe', { sections: ['examples'] });
+  assert.ok(slice);
+  const tok = estimateTokens(JSON.stringify(slice.sections.examples));
+  assert.ok(tok <= L2_SLICE_TOKEN_LIMIT - 40, `转义重串切片超预算: ${tok}`);
+  assert.ok(tok < L2_SLICE_TOKEN_LIMIT);
+});
+
+test('EXP-PR64-P2-1: 同步创建 + 延迟 reject 不触发 unhandledRejection', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const rejectingProvider = {
+      id: 'rejecting-probe',
+      exportIndexEntries() {
+        return new Promise((resolve, reject) => {
+          setTimeout(() => reject(new Error('provider-down-rejection')), 10);
+        });
+      },
+    };
+    const index = createCompiledIndex({ root: REPO_ROOT, packProviders: [rejectingProvider] });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(unhandled.some((r) => r?.message === 'provider-down-rejection'), false, '未调用 ready() 时不得触发 unhandledRejection');
+    await index.ready();
+    assert.ok(index.get('recipe:kinetic-title-10s'), 'ready() 吞掉 reject 后索引仍可用');
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
+test('EXP-PR64-P2-4: normalizeCardEntry 原样保留 card.pitfalls 数组', () => {
+  const cards = loadCardsFromRoot(REPO_ROOT);
+  const studio = cards.find((c) => c.id === 'light.studio');
+  assert.ok(studio && Array.isArray(studio.pitfalls) && studio.pitfalls.length > 0);
+  const entry = normalizeCardEntry(studio);
+  assert.ok(entry);
+  assert.deepEqual(entry.sections.pitfalls.list, studio.pitfalls);
 });

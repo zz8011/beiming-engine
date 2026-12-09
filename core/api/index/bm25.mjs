@@ -42,7 +42,10 @@ function toStringList(value) {
 }
 
 function normalizeBackendFilter(values) {
-  return toStringList(values).map((v) => BACKEND_ALIAS_NORM[v.toLowerCase()] ?? v);
+  return toStringList(values).map((v) => {
+    const key = v.toLowerCase();
+    return Object.hasOwn(BACKEND_ALIAS_NORM, key) ? BACKEND_ALIAS_NORM[key] : v;
+  });
 }
 
 function addFieldTokens(termMap, text, fieldWeight) {
@@ -96,7 +99,7 @@ function matchesFacets(compiled, facets) {
 }
 
 function normalizeFacets(filters = {}) {
-  const nsList = toStringList(filters.ns);
+  const nsList = [...new Set(toStringList(filters.ns))];
   const backendList = normalizeBackendFilter(filters.backends ?? filters.backend);
   const costList = toStringList(filters.costBand);
   const minGrade = filters.minGrade ? String(filters.minGrade).toUpperCase() : 'L1';

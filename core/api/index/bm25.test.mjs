@@ -159,3 +159,24 @@ test('非法入参 Fail-Closed：未知分面、非法 limit、空索引均安�
   assert.deepEqual(miss.hits, []);
   assert.ok(miss.relaxedHints.length > 0);
 });
+
+test('EXP-PR53-P2-1: backend 过滤器对 constructor/__proto__/prototype 原型安全不抛 TypeError', () => {
+  const index = createBm25Index(DOCS);
+  for (const evil of ['constructor', '__proto__', 'prototype']) {
+    assert.doesNotThrow(() => index.search('', { backends: [evil] }));
+    const result = index.search('', { backends: [evil] });
+    assert.equal(result.totalMatches, 0, `${evil} 必须被当作普通后端名命中 0 条`);
+    assert.deepEqual(result.hits, []);
+  }
+});
+
+test('EXP-PR53-P2-2: 空查询对重复 ns 先去重，避免虚高 totalMatches', () => {
+  const index = createBm25Index(DOCS);
+  const single = index.search('', { ns: ['card'] });
+  const dup = index.search('', { ns: ['card', 'card'] });
+  assert.equal(single.totalMatches, 2);
+  assert.equal(dup.totalMatches, single.totalMatches);
+  assert.equal(dup.hits.length, 2);
+  const ids = dup.hits.map((h) => h.doc.id);
+  assert.equal(new Set(ids).size, ids.length, '重复 ns 不得产生重复命中');
+});

@@ -432,7 +432,8 @@ export function resolveRetiredRoute(rawName) {
       migrationHint: '花费与审片批准仅允许人类导演通过 POST /v1/films/:id/approvals/:aid 签署 approvals/spend-*.json，禁止自动化调用。',
     });
   }
-  const hit = RETIRED_ROUTES[trimmed] ?? RETIRED_ROUTES[hyphen] ?? RETIRED_ROUTES[underscore];
+  const hitKey = [trimmed, hyphen, underscore].find((candidate) => Object.hasOwn(RETIRED_ROUTES, candidate));
+  const hit = hitKey ? RETIRED_ROUTES[hitKey] : null;
   return hit ? Object.freeze({ retired: true, ...hit }) : null;
 }
 

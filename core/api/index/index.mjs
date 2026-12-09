@@ -30,32 +30,60 @@ function formatL1Item(doc) {
   };
 }
 
+const serializedTokens = (value) => estimateTokens(JSON.stringify(value));
+
+/** 按 JSON 序列化后的 UTF-8 预算二分截断字符串，计入引号与反斜杠转义开销。 */
+function truncateStringForJsonBudget(value, maxTokens) {
+  const text = String(value ?? '');
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0) return '';
+  if (serializedTokens(text) <= maxTokens) return text;
+  const suffix = '…';
+  if (serializedTokens(suffix) >= maxTokens) return '';
+  const chars = Array.from(text);
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (serializedTokens(`${chars.slice(0, mid).join('')}${suffix}`) <= maxTokens) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? `${chars.slice(0, lo).join('')}${suffix}` : '';
+}
+
 function fitSliceToTokens(value, maxTokens = L2_SLICE_TOKEN_LIMIT - 40) {
-  if (estimateTokens(JSON.stringify(value)) <= maxTokens) return value;
-  if (typeof value === 'string') return truncateToTokens(value, maxTokens);
+  if (serializedTokens(value) <= maxTokens) return value;
+  if (typeof value === 'string') return truncateStringForJsonBudget(value, maxTokens);
   if (Array.isArray(value)) {
     const kept = [];
     for (const item of value) {
       const next = [...kept, item];
-      if (estimateTokens(JSON.stringify(next)) <= maxTokens - 12) kept.push(item);
+      if (serializedTokens(next) <= maxTokens - 12) kept.push(item);
       else break;
     }
-    if (kept.length < value.length) kept.push({ _truncated: true, omitted: value.length - kept.length });
-    return kept;
+    const omitted = value.length - kept.length;
+    if (omitted === 0) return kept;
+    let out = [...kept, { _truncated: true, omitted }];
+    if (serializedTokens(out) > maxTokens) out = [...kept, { _truncated: true }];
+    while (serializedTokens(out) > maxTokens && kept.length > 0) {
+      kept.pop();
+      out = [...kept, { _truncated: true, omitted: value.length - kept.length }];
+      if (serializedTokens(out) > maxTokens) out = [...kept, { _truncated: true }];
+    }
+    return serializedTokens(out) <= maxTokens ? out : { _truncated: true, omitted: value.length };
   }
   if (value && typeof value === 'object') {
     const kept = {};
     let omitted = 0;
     for (const [k, v] of Object.entries(value)) {
       const candidate = { ...kept, [k]: v };
-      if (estimateTokens(JSON.stringify(candidate)) <= maxTokens - 20) {
+      if (serializedTokens(candidate) <= maxTokens - 20) {
         kept[k] = v;
       } else if (typeof v === 'string') {
-        const room = maxTokens - estimateTokens(JSON.stringify(kept)) - estimateTokens(k) - 24;
-        if (room > 8) kept[k] = truncateToTokens(v, room);
+        const room = maxTokens - serializedTokens(kept) - estimateTokens(JSON.stringify(k)) - 24;
+        if (room > 8) kept[k] = truncateStringForJsonBudget(v, room);
         else omitted += 1;
       } else if (Array.isArray(v)) {
-        const room = maxTokens - estimateTokens(JSON.stringify(kept)) - estimateTokens(k) - 24;
+        const room = maxTokens - serializedTokens(kept) - estimateTokens(JSON.stringify(k)) - 24;
         if (room > 16) kept[k] = fitSliceToTokens(v, room);
         else omitted += 1;
       } else {
@@ -63,7 +91,15 @@ function fitSliceToTokens(value, maxTokens = L2_SLICE_TOKEN_LIMIT - 40) {
       }
     }
     if (omitted > 0) kept._truncated = omitted;
-    return kept;
+    // 硬校验：序列化后仍超预算时逐键回退到最小安全表示。
+    while (serializedTokens(kept) > maxTokens && Object.keys(kept).length > 1) {
+      const keys = Object.keys(kept);
+      if (keys[keys.length - 1] === '_truncated') delete kept._truncated;
+      else delete kept[keys[keys.length - 1]];
+      omitted += 1;
+      kept._truncated = omitted;
+    }
+    return serializedTokens(kept) <= maxTokens ? kept : { _truncated: true, omitted: omitted + 1 };
   }
   return value;
 }

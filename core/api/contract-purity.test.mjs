@@ -152,3 +152,11 @@ test('untuple normalizes homogeneous and heterogeneous prefixItems without mutat
   // buildToolDefinitions 产物中不应残留任何 prefixItems
   assert.equal(JSON.stringify(buildToolDefinitions()).includes('prefixItems'), false);
 });
+
+test('EXP-PR55-R2-P2-1: resolveRetiredRoute 对 constructor/__proto__ 原型安全查表返回 null', () => {
+  assert.equal(resolveRetiredRoute('constructor'), null);
+  assert.equal(resolveRetiredRoute('__proto__'), null);
+  assert.equal(resolveRetiredRoute('prototype'), null);
+  assert.equal(Object.hasOwn(RETIRED_ROUTES, 'constructor'), false);
+  assert.equal(Object.hasOwn(RETIRED_ROUTES, '__proto__'), false);
+});
