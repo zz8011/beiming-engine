@@ -168,6 +168,17 @@ export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
 export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
 
+// 目录扫描根（readdirSync directory scan）：beiming/kernel/conformance/scan.mjs 的 renderSourceFiles() 按目录遍历这 4 个根（含子目录）下的 .js / .mjs，
+// beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里没有从这两个
+// 测试指向根下新文件的边，--tia 文件级收窄看不见（PR #98 逃逸根因）。所以根下任何受控代码文件改动，收窄后仍强制保留 alwaysDomains 的域与 beiming 两片
+// （基准文件与 .cjs 扫描器其实不读，这里一并保留，宁多勿漏）。ci-plan.test.mjs 按真实扫描清单核对。
+export const DIR_SCAN_ALWAYS_DOMAINS = Object.freeze({
+  'core/kernel/': ['beiming'],
+  'beiming/kernel/eval/': ['beiming'],
+  'beiming/sources/three/': ['beiming'],
+  'beiming/host/page/': ['beiming'],
+});
+
 // 金标准像素路径（单源读取 tools/baseline/lib/git.mjs 的 PIXEL_PATHS + tools/baseline/sets.json 全部页面与冻结页面路径）
 const SETS_FILE = fileURLToPath(new URL('../../tools/baseline/sets.json', import.meta.url));
 function loadGoldenPixelPaths() {

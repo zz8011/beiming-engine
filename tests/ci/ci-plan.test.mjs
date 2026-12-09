@@ -11,6 +11,7 @@ import path from 'node:path';
 import { classifyCiPaths, isPureDocOrSitePath, isPureBackendNodePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
 import { GOLDEN_PIXEL_PATHS, SMOKE_PATHS, RENDER_HYBRID_ISOLATED_PARTS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
+import { renderSourceFiles } from '../../beiming/kernel/conformance/scan.mjs';
 import { discover, OPT_IN_DOMAINS } from '../../tools/run-tests.mjs';
 import { REPO } from './helpers.mjs';
 
@@ -187,7 +188,8 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
   }
   assert.ok(narrowedCount >= 40, `命中文件级 TIA 的 core/* 文件偏少：${narrowedCount}`);
   assert.ok(zeroVmaxCount >= 20, `0 占用自托管槽位的 core/* 文件偏少：${zeroVmaxCount}`);
-  // 代表性 v4 独立模块：hybrid 下 0 占用自托管槽位（仅跑免费托管 render (tests-rest) 等）
+  // 代表性 v4 独立模块：hybrid 下 0 占用自托管槽位（仅跑免费托管 render (tests-rest) 等）；
+  // core/kernel/** 不在此列：整目录是 renderSourceFiles() 的扫描根，必须保留 render (tests-beiming-a)（见下方目录扫描根保域用例）
   for (const f of [
     'core/api/index/bm25.mjs',
     'core/api/infer/cas.mjs',
@@ -196,7 +198,6 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
     'core/backends/caps.mjs',
     'core/backends/webgpu/host.mjs',
     'core/backends/webgpu/tsl/mrt-pass.mjs',
-    'core/kernel/patch-incremental.mjs',
     'core/jobs/local-executor.mjs',
     'core/media/geom/hash.mjs',
     'core/media/geom/raw-mesh.mjs',
@@ -229,6 +230,40 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
     assert.deepEqual(withGraph.plan, withoutGraph.plan, `${f} 回落结果必须与目录级保守上界一致`);
   }
   console.log(`SYNAPSE_TIA_CORE files=${coreSrcFiles.length} unregistered=${unregisteredCoreSrcFiles.length} file_tia_narrowed=${narrowedCount} zero_vmax=${zeroVmaxCount} missed=0`);
+});
+
+// ── 目录扫描根保域（PR #98 逃逸根因）──────────────────────────────────────────────────────────────────
+// renderSourceFiles() 用 readdirSync 按目录遍历 core/kernel/、beiming/kernel/eval/、beiming/sources/three/、beiming/host/page/ 下的 .js / .mjs，
+// beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里
+// 没有从这两个测试指向根下新文件的边，--tia 把根下文件收窄到静态受影响域时会剪掉整个 beiming 域。下面两个用例守：收窄后读它的分片必跑。
+const SCAN_TIA = { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE };
+const SCAN_LEGS = [['unit', 'tests-beiming'], ['render', 'tests-beiming-a'], ['render', 'tests-beiming-b'], ['windows', 'tests-beiming']];
+function assertScanLegs(f, r) {
+  for (const [m, leg] of SCAN_LEGS) assert.ok(r.plan[m].some(l => l.part === leg), `${f} 被 renderSourceFiles() 按目录扫描，${m} (${leg}) 会读到它，--tia 计划 ${partsOf(r.plan, m)} 却没有它`);
+}
+
+test('目录扫描根保域（合成）：core/kernel/** 新增文件仅被 core/verify/bench.test.mjs 静态引用时，--tia 计划仍必含 beiming 域', () => {
+  const added = 'core/kernel/__tia_added__.mjs';
+  // 只被 core/verify/ 下的默认测试（bench.test.mjs）静态引用；这里不写测试文件的路径字面量，否则静态图会把本文件算成它的读者
+  const only = ORACLE.tests.filter(t => t.startsWith('core/verify/'));
+  assert.ok(only.length >= 1, '默认测试清单里没有 core/verify/ 下的测试，合成用例会空转');
+  assert.deepEqual([...new Set(only.map(domainOf))], ['core']);
+  const r = classifyCiPaths([added], { ...SCAN_TIA, tiaGraph: { ...ORACLE, code: new Set([...ORACLE.code, added]), affectedTests: p => (p === added ? new Set(only) : ORACLE.affectedTests(p)) } });
+  assert.equal(r.plan.full, false, `${added} 不应退回全量`);
+  assert.equal(r.route.fileTia, true, `${added} 应命中文件级 TIA 收窄`);
+  assertScanLegs(added, r);
+});
+
+test('目录扫描根保域（真实引用图）：renderSourceFiles() 扫描清单里的每个 .js / .mjs 在 --tia 下都必跑 unit (tests-beiming) + render (tests-beiming-a/b) + windows (tests-beiming)', () => {
+  const scanned = renderSourceFiles(REPO);
+  assert.ok(scanned.length >= 40, `renderSourceFiles() 只扫到 ${scanned.length} 个文件，用例会空转`);
+  let narrowed = 0;
+  for (const f of scanned) {
+    const r = classifyCiPaths([f], SCAN_TIA);
+    if (r.route?.fileTia) narrowed++;
+    assertScanLegs(f, r);   // 未登记进 ROUTABLE 的根（beiming/kernel/eval/、beiming/host/page/）本来就是全量，同样必含
+  }
+  assert.ok(narrowed >= 10, `扫描清单里被 --tia 收窄的文件只有 ${narrowed} 个，用例会空转`);
 });
 
 // 静态守卫：core/api/ 承载 FFmpeg 媒体链路，core/jobs/ 被 core/api/ 与 render (tests-render-env) 域测试直接导入，
