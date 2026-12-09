@@ -464,6 +464,7 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
     maxGlossyBounces: 2,
     denoise: false,
     preset: 'studio',
+    shutter: { angleDeg: 180, samples: 8, position: 'center' },
   });
   assert.equal(session.caps.backendId, 'beiming-core-pt');
   assert.equal(session.caps.renderMode, 'pathtrace');
@@ -504,6 +505,9 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
   assert.equal(recorded.maxGlossyBounces, 2);
   assert.equal(recorded.denoise, false);
   assert.equal(recorded.preset, 'studio');
+  assert.equal(recorded.shutterAngle, 180);
+  assert.equal(recorded.shutterSamples, 8);
+  assert.equal(recorded.shutterPosition, 'center');
 
   const servePid = await waitForPidFile(path.join(packDir, 'serve.pid'));
   assert.equal(isPidAlive(servePid), true, '关闭前常驻 serve 孙进程应存活');
@@ -517,10 +521,12 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
     id: 's1', in: 0, out: 24, backend: 'beiming-core-pt', module: filmIrPack,
     colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
   });
-  const filmIrFrame = await filmIrSession.renderFrame(0, { aov: [] });
+  const filmIrFrame = await filmIrSession.renderFrame(0, { aov: [], shutter: { angleDeg: 90, samples: 4, position: 'end' } });
   assert.equal(filmIrFrame.width, 2);
   assert.equal(filmIrFrame.height, 2);
-  assert.equal(JSON.parse(fsSync.readFileSync(path.join(filmIrPack, 'last-render-pack.json'), 'utf8')).pack, filmIrPack);
+  const filmIrRec = JSON.parse(fsSync.readFileSync(path.join(filmIrPack, 'last-render-pack.json'), 'utf8'));
+  assert.equal(filmIrRec.pack, filmIrPack);
+  assert.deepEqual([filmIrRec.shutterAngle, filmIrRec.shutterSamples, filmIrRec.shutterPosition], [90, 4, 'end']);
   await filmIrSession.close();
 
   // 取消正在挂起渲染的 core-render serve --pack-only 孙进程

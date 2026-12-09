@@ -132,17 +132,30 @@ async function killAndReapChild(child) {
       resolve();
     };
     child.once('exit', done); child.once('close', done); child.once('error', done);
-    signalProcessTree(child, 'SIGTERM');
-    if (process.platform === 'win32' && child.pid) void runWin32Taskkill(child.pid).then(() => { if (child.exitCode !== null || child.signalCode !== null) done(); });
-    graceTimer = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
-        signalProcessTree(child, 'SIGKILL');
-        if (process.platform === 'win32' && child.pid) void runWin32Taskkill(child.pid);
-      }
-      hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-      hardTimer.unref?.();
-    }, CHILD_KILL_GRACE_MS);
-    graceTimer.unref?.();
+    if (process.platform === 'win32' && child.pid) {
+      // Windows 上严禁在 taskkill /T 之前调用 child.kill，否则父进程 cmd.exe 被 TerminateProcess 秒杀后
+      // 会断掉进程树链路导致原生孙进程逃逸成为孤儿；须等待 taskkill /T /F 整树清理完成后再做兜底。
+      void runWin32Taskkill(child.pid).then(() => {
+        if (settled) return;
+        if (child.exitCode !== null || child.signalCode !== null) {
+          done();
+          return;
+        }
+        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
+        hardTimer.unref?.();
+      });
+    } else {
+      signalProcessTree(child, 'SIGTERM');
+      graceTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          signalProcessTree(child, 'SIGKILL');
+        }
+        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
+        hardTimer.unref?.();
+      }, CHILD_KILL_GRACE_MS);
+      graceTimer.unref?.();
+    }
   });
 }
 

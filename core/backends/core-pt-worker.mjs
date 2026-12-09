@@ -55,6 +55,9 @@ const emptySession = () => ({
   denoise: null,
   denoiseDevice: null,
   preset: null,
+  shutterAngle: null,
+  shutterSamples: null,
+  shutterPosition: null,
 });
 let sessionState = emptySession();
 
@@ -62,7 +65,12 @@ const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArr
 const nonEmptyStr = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const posInt = (v) => (Number.isSafeInteger(v) && v > 0 ? v : null);
 const nonNegInt = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+const nonNegFinite = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 const optBool = (v) => (typeof v === 'boolean' ? v : null);
+const shutterPos = (v) => {
+  const s = nonEmptyStr(v);
+  return s === 'start' || s === 'center' || s === 'end' ? s : null;
+};
 
 function extractPackDir(s) {
   if (!isPlainObject(s)) return null;
@@ -85,6 +93,7 @@ function extractSize(s) {
 
 function extractRenderOptions(s) {
   if (!isPlainObject(s)) return {};
+  const sh = isPlainObject(s.shutter) ? s.shutter : null;
   return {
     presetsDir: nonEmptyStr(s.presetsDir) ?? nonEmptyStr(s.presets),
     spp: posInt(s.spp) ?? posInt(s.render?.spp),
@@ -94,6 +103,9 @@ function extractRenderOptions(s) {
     denoise: optBool(s.denoise),
     denoiseDevice: nonEmptyStr(s.denoiseDevice) ?? nonEmptyStr(s.denoise_device),
     preset: nonEmptyStr(s.preset),
+    shutterAngle: nonNegFinite(sh?.angleDeg) ?? nonNegFinite(s.shutterAngle) ?? nonNegFinite(s.shutter_angle),
+    shutterSamples: posInt(sh?.samples) ?? posInt(s.shutterSamples) ?? posInt(s.shutter_samples),
+    shutterPosition: shutterPos(sh?.position) ?? shutterPos(s.shutterPosition) ?? shutterPos(s.shutter_position),
   };
 }
 
@@ -185,21 +197,30 @@ async function killAndReapChild(child) {
     child.once('exit', done);
     child.once('close', done);
     child.once('error', done);
-    signalProcessTree(child, 'SIGTERM');
     if (process.platform === 'win32' && child.pid) {
+      // Windows 上严禁在 taskkill /T 之前调用 child.kill，否则父进程 cmd.exe 被 TerminateProcess 秒杀后
+      // 会断掉进程树链路导致原生孙进程逃逸成为孤儿；须等待 taskkill /T /F 整树清理完成后再做兜底。
       void runWin32Taskkill(child.pid).then(() => {
-        if (child.exitCode !== null || child.signalCode !== null) done();
+        if (settled) return;
+        if (child.exitCode !== null || child.signalCode !== null) {
+          done();
+          return;
+        }
+        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
+        hardTimer.unref?.();
       });
+    } else {
+      signalProcessTree(child, 'SIGTERM');
+      graceTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          signalProcessTree(child, 'SIGKILL');
+        }
+        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
+        hardTimer.unref?.();
+      }, CHILD_KILL_GRACE_MS);
+      graceTimer.unref?.();
     }
-    graceTimer = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
-        signalProcessTree(child, 'SIGKILL');
-        if (process.platform === 'win32' && child.pid) void runWin32Taskkill(child.pid);
-      }
-      hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-      hardTimer.unref?.();
-    }, CHILD_KILL_GRACE_MS);
-    graceTimer.unref?.();
   });
 }
 
@@ -399,6 +420,9 @@ async function handle(req) {
         denoise: sOpt.denoise ?? pOpt.denoise ?? null,
         denoiseDevice: sOpt.denoiseDevice ?? pOpt.denoiseDevice ?? null,
         preset: sOpt.preset ?? pOpt.preset ?? null,
+        shutterAngle: sOpt.shutterAngle ?? pOpt.shutterAngle ?? null,
+        shutterSamples: sOpt.shutterSamples ?? pOpt.shutterSamples ?? null,
+        shutterPosition: sOpt.shutterPosition ?? pOpt.shutterPosition ?? null,
       };
       if (serveState && serveState.presetsDir !== sessionState.presetsDir) {
         await resetServeProcess('presets 变更重建');
@@ -447,6 +471,8 @@ async function handle(req) {
       const oSz = extractSize(opts);
       const pOpt = extractRenderOptions(params);
       const oOpt = extractRenderOptions(opts);
+      const shutterAngle = pOpt.shutterAngle ?? oOpt.shutterAngle ?? sessionState.shutterAngle;
+      const perFrameShutterSamples = pOpt.shutterSamples ?? oOpt.shutterSamples;
       const optFields = {
         width: pSz.width ?? oSz.width ?? sessionState.width,
         height: pSz.height ?? oSz.height ?? sessionState.height,
@@ -457,6 +483,9 @@ async function handle(req) {
         denoise: pOpt.denoise ?? oOpt.denoise ?? sessionState.denoise,
         denoiseDevice: pOpt.denoiseDevice ?? oOpt.denoiseDevice ?? sessionState.denoiseDevice,
         preset: pOpt.preset ?? oOpt.preset ?? sessionState.preset,
+        shutterAngle,
+        shutterSamples: perFrameShutterSamples ?? (shutterAngle === 0 ? null : sessionState.shutterSamples),
+        shutterPosition: pOpt.shutterPosition ?? oOpt.shutterPosition ?? sessionState.shutterPosition,
       };
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-core-pt-render-'));
       tmpDirs.push(tmpDir);
