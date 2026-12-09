@@ -1,19 +1,16 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
-import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
+import {
+  SYNC_TX_TIMEOUT_MS, atomicWriteFileSync, openSqliteWalSync, withSqliteBusyRetrySync, withSqliteTxSync,
+} from '../../core/foundation/index.mjs';
 
 const digest = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 const TOKEN_RE = /^bm(a|w)_[0-9a-f]{48}$/;
 export const authFile = (dataDir) => join(dataDir, 'auth.json');
 const empty = () => ({ format: 'api-auth/0.1', accounts: [], workspaces: {} });
-// ROLLBACK 失败不得盖掉原始错误：只吞「已无活动事务」（SQLite 已自动回滚），其余照常上抛。
-const rollbackQuietly = (db) => {
-  try { db.exec('ROLLBACK'); } catch (rollbackError) {
-    if (!/no transaction is active/i.test(String(rollbackError?.message ?? ''))) throw rollbackError;
-  }
-};
 
 function parse(text) {
   const data = JSON.parse(text);
@@ -26,39 +23,50 @@ function withTokens(dir, edit) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = authFile(dir);
   const dbFile = join(dir, 'auth.sqlite');
-  try { closeSync(openSync(dbFile, 'wx', 0o600)); }
-  catch (err) {
-    if (err.code !== 'EEXIST') throw err;
-    if (process.platform !== 'win32' && (statSync(dbFile).mode & 0o777) !== 0o600) chmodSync(dbFile, 0o600);
-  }
-  const { db, close } = openSqliteWalSync(dbFile);
-  let mirror, replaced = false, inTransaction = false;
-  try {
-    db.exec('BEGIN IMMEDIATE');
-    inTransaction = true;
-    db.exec('CREATE TABLE IF NOT EXISTS auth (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, mirrorHash TEXT)');
-    const stat = statSync(file, { throwIfNoEntry: false });
-    if (process.platform !== 'win32' && stat && (stat.mode & 0o777) !== 0o600) chmodSync(file, 0o600);
-    mirror = stat ? readFileSync(file, 'utf8') : null;
-    const previous = mirror ?? db.prepare('SELECT snapshot FROM auth WHERE id=1').get()?.snapshot;
-    const data = previous === undefined ? empty() : parse(previous);
-    const result = edit(data);
-    const snapshot = `${JSON.stringify(data, null, 2)}\n`;
-    db.prepare('INSERT OR REPLACE INTO auth VALUES (1, ?, ?)').run(snapshot, digest(snapshot));
-    if (mirror !== snapshot) {
-      atomicWriteFileSync(file, snapshot, { mode: 0o600 });
-      replaced = true;
+  const existingDb = statSync(dbFile, { throwIfNoEntry: false });
+  if (!existingDb) {
+    try { closeSync(openSync(dbFile, 'wx', 0o600)); }
+    catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      if (process.platform !== 'win32' && (statSync(dbFile).mode & 0o777) !== 0o600) chmodSync(dbFile, 0o600);
     }
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    try {
-      if (replaced || err?.stage === 'fsyncDir') {
-        if (mirror === null) unlinkSync(file);
-        else atomicWriteFileSync(file, mirror, { mode: 0o600 });
+  } else if (process.platform !== 'win32' && (existingDb.mode & 0o777) !== 0o600) {
+    chmodSync(dbFile, 0o600);
+  }
+  const { db, close } = openSqliteWalSync(dbFile, { busyTimeoutMs: SYNC_TX_TIMEOUT_MS });
+  let mirror = null;
+  let replaced = false;
+  try {
+    return withSqliteTxSync(db, () => {
+      mirror = null;
+      replaced = false;
+      db.exec('CREATE TABLE IF NOT EXISTS auth (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, mirrorHash TEXT)');
+      const stat = statSync(file, { throwIfNoEntry: false });
+      if (process.platform !== 'win32' && stat && (stat.mode & 0o777) !== 0o600) chmodSync(file, 0o600);
+      mirror = stat ? readFileSync(file, 'utf8') : null;
+      const previous = mirror ?? db.prepare('SELECT snapshot FROM auth WHERE id=1').get()?.snapshot;
+      const data = previous === undefined ? empty() : parse(previous);
+      const result = edit(data);
+      const snapshot = `${JSON.stringify(data, null, 2)}\n`;
+      db.prepare('INSERT OR REPLACE INTO auth VALUES (1, ?, ?)').run(snapshot, digest(snapshot));
+      if (mirror !== snapshot) {
+        atomicWriteFileSync(file, snapshot, { mode: 0o600 });
+        replaced = true;
       }
-    } finally { if (inTransaction) rollbackQuietly(db); }
-    throw err;
+      return result;
+    }, {
+      timeoutMs: SYNC_TX_TIMEOUT_MS,
+      onRollback: (err) => {
+        if (replaced || err?.stage === 'fsyncDir') {
+          if (mirror === null) {
+            try { unlinkSync(file); } catch (unlinkErr) { if (unlinkErr.code !== 'ENOENT') throw unlinkErr; }
+          } else {
+            atomicWriteFileSync(file, mirror, { mode: 0o600 });
+          }
+          replaced = false;
+        }
+      },
+    });
   } finally { close(); }
 }
 
@@ -67,11 +75,13 @@ function readTokens(dir) {
   catch (err) { if (err.code !== 'ENOENT') throw err; }
   const dbFile = join(dir, 'auth.sqlite');
   if (!statSync(dbFile, { throwIfNoEntry: false })) return empty();
-  const { db, close } = openSqliteWalSync(dbFile, { readOnly: true });
+  const { db, close } = openSqliteWalSync(dbFile, { busyTimeoutMs: SYNC_TX_TIMEOUT_MS, readOnly: true });
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth'").get()) return empty();
-    const row = db.prepare('SELECT snapshot FROM auth WHERE id=1').get();
-    return row ? parse(row.snapshot) : empty();
+    return withSqliteBusyRetrySync(db, () => {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth'").get()) return empty();
+      const row = db.prepare('SELECT snapshot FROM auth WHERE id=1').get();
+      return row ? parse(row.snapshot) : empty();
+    }, { timeoutMs: SYNC_TX_TIMEOUT_MS });
   } finally { close(); }
 }
 
