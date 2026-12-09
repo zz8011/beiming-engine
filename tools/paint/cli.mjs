@@ -50,7 +50,11 @@ const gib = bytes => (bytes / 2 ** 30).toFixed(1);
 
 export async function runPaint({
   mesh, renderScreen, provider, session, workflow = null, produceId, signal, onEvent = () => {}, memoryLimit = Infinity, maxCalls = Infinity,
+  maxRetries = 0,
 }) {
+  if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 2) {
+    throw new CliError('usage.paint-range', `maxRetries 要是 0–2 的整数（收到 ${maxRetries}）`, { hint: null });
+  }
   const inp = session.data.inputs, id = session.data.id;
   // 贴图坐标先查：缺了或不能用时不必花时间规划视角。
   if (!mesh.uvs) throw new CliError('contract.paint-uv', '模型没有贴图坐标', { hint: '先给模型展好一套落在单位方格里、互不重叠的贴图坐标' });
@@ -102,25 +106,78 @@ export async function runPaint({
   }
 
   // 画面几何不存盘：重画比存盘便宜，也不会留下和模型不一致的旧几何。
-  const observations = [], eyes = [], cams = [], frames = [], images = [];
-  for (const vid of viewOrder(session)) {
-    signal?.throwIfAborted();
+  const order = viewOrder(session);
+  const screens = [], observations = [], eyes = [], cams = [], frames = [], images = [];
+  function projectStoredView(vid, screen) {
     const view = plan.views[vid], h = height(view);
-    const screen = await renderScreen(view, w, h);
     const img = readView(session, vid);
     const rgba = new Float32Array(img.data.length);
     for (let i = 0; i < rgba.length; i++) rgba[i] = img.data[i] / 255;
     const o = projectView(guide, screen, { width: w, height: h, rgba }, view);
-    observations.push({ rgba: o.rgba, trust: o.trust, interior: o.interior });
     const { eye, dir, tanHalf, viewProj } = viewCamera(view);
-    eyes.push(eye);
-    cams.push({ position: eye, dir, tanHalf, height: h });
-    frames.push({ width: w, height: h, color: rgba, pos: screen.pos, dist: screen.dist, nrm: screen.nrm, label: screen.label, viewProj, eye });
-    images.push({ width: img.width, height: img.height, data: img.data });
+    return {
+      observation: { rgba: o.rgba, trust: o.trust, interior: o.interior },
+      eye,
+      cam: { position: eye, dir, tanHalf, height: h },
+      frame: { width: w, height: h, color: rgba, pos: screen.pos, dist: screen.dist, nrm: screen.nrm, label: screen.label, viewProj, eye },
+      image: { width: img.width, height: img.height, data: img.data },
+    };
   }
-  // 放行判定只降权、不重画（maxRetries 0：离群直接判 escalate），整合用降权后的观测。
-  const gate = gateProjection(observations, eyes, guide, { maxRetries: 0 });
-  const result = consolidateAtlasViews(gate.weighted, guide);
+  for (const vid of order) {
+    signal?.throwIfAborted();
+    const view = plan.views[vid], h = height(view);
+    const screen = await renderScreen(view, w, h);
+    screens.push(screen);
+    const p = projectStoredView(vid, screen);
+    observations.push(p.observation);
+    eyes.push(p.eye);
+    cams.push(p.cam);
+    frames.push(p.frame);
+    images.push(p.image);
+  }
+  // 放行判定状态机：maxRetries === 0 时只降权不重画；maxRetries > 0 时按确定性种子重画 retry 视角并受 maxCalls 预算守卫。
+  const initialPainted = painted;
+  let attempt = 0;
+  let gate = gateProjection(observations, eyes, guide, { attempt, maxRetries });
+  while (gate.decision === 'retry' && attempt < maxRetries) {
+    const retryIndices = [];
+    for (let idx = 0; idx < gate.views.length; idx++) {
+      if (gate.views[idx].decision === 'retry') retryIndices.push(idx);
+    }
+    if (!retryIndices.length) break;
+    attempt++;
+    const retryVids = retryIndices.map(idx => order[idx]);
+    onEvent({ type: 'retry', attempt, views: retryVids });
+    const retrySeed = (inp.seed + attempt * 1009) % 2147483647;
+    for (const idx of retryIndices) {
+      signal?.throwIfAborted();
+      if (calls >= maxCalls) {
+        throw new CliError('contract.paint-max-calls', `重试阶段还有离群视角待重画，但已达最大调用次数 ${maxCalls}`, {
+          hint: '已画的都留着；要允许重试，调大或去掉 --max-calls 重跑同一条命令',
+        });
+      }
+      const vid = order[idx], view = plan.views[vid], h = height(view), screen = screens[idx];
+      const p = plan.parent[vid];
+      let ref = null;
+      if (p >= 0 && Object.hasOwn(session.data.views, p)) {
+        const img = readView(session, p);
+        ref = { width: img.width, height: img.height, rgba: img.data };
+      }
+      calls++;
+      countCall(session);
+      const r = await provider.paint({
+        tag: `bp-${id}-v${vid}-r${attempt}`, viewId: vid, screen, ref, prompt: inp.prompt, negative: inp.negative, seed: retrySeed, cell,
+      }, signal);
+      recordView(session, vid, encodePng({ width: w, height: h, data: r.rgba, channels: 4 }), { requestId: r.requestId, backend: provider.backend });
+      painted++;
+      const updated = projectStoredView(vid, screen);
+      observations[idx] = updated.observation;
+      frames[idx] = updated.frame;
+      images[idx] = updated.image;
+    }
+    gate = gateProjection(observations, eyes, guide, { attempt, maxRetries });
+  }
+  const result = consolidateAtlasViews(gate.weighted, guide, { protectHero: true });
   const refined = refineAtlas(result.rgba, guide);
   const { color } = consolidationWriteback({ ...result, rgba: refined.rgba }, guide);
 
@@ -149,7 +206,7 @@ export async function runPaint({
   const outputs = [atlas, record, quality];
   finishSession(session, outputs);
   return {
-    session: id, views: total, painted, reused: total - painted, calls, coverage: surface ? seen / surface : 0, outputs, aigc: prov.aigc.contains,
+    session: id, views: total, painted, reused: total - initialPainted, calls, retries: attempt, coverage: surface ? seen / surface : 0, outputs, aigc: prov.aigc.contains,
     projection: { decision: gate.decision, score: critic.score, verdict: critic.verdict },
   };
 }
@@ -203,7 +260,7 @@ function unpack(obj) {
 async function run(ctx) {
   const { opts, env } = ctx;
   // ── 1. 选项、环境变量与范围（不碰外部环境）
-  for (const [flag, min, max] of [['seed', 0, 2147483647], ['views', 1, 64], ['view-size', 64, 2048], ['atlas-size', 64, 4096], ['max-calls', 0, 64]]) {
+  for (const [flag, min, max] of [['seed', 0, 2147483647], ['views', 1, 64], ['view-size', 64, 2048], ['atlas-size', 64, 4096], ['max-calls', 0, 64], ['max-retries', 0, 2]]) {
     if (opts[flag] !== null) inRange(opts[flag], '--' + flag, min, max);
   }
   const seed = opts.seed ?? 0, views = opts.views ?? 12, viewSize = opts['view-size'] ?? 1024, atlasSize = opts['atlas-size'] ?? 1024;
@@ -361,7 +418,11 @@ async function run(ctx) {
     const r = await runPaint({
       mesh, renderScreen, provider, session, workflow, signal: ctx.signal, memoryLimit: Math.floor(os.totalmem() * MEMORY_SHARE),
       maxCalls: opts['max-calls'] ?? Infinity,
-      onEvent: e => ctx.log.info(`视角 ${e.id} 画好（${e.done}/${e.total}）`),
+      maxRetries: opts['max-retries'] ?? 0,
+      onEvent: e => {
+        if (e.type === 'retry') ctx.log.info(`第 ${e.attempt} 轮重试离群视角：${e.views.join(', ')}`);
+        else ctx.log.info(`视角 ${e.id} 画好（${e.done}/${e.total}）`);
+      },
     });
     if (r.projection.verdict !== 'pass') {
       ctx.warn({
@@ -409,6 +470,7 @@ export const command = defineCommand({
     'view-size': { type: 'integer', arg: '<像素>', describe: '每视角画面宽度 64–2048（默认 1024）' },
     'atlas-size': { type: 'integer', arg: '<像素>', describe: '贴图边长 64–4096（默认 1024）' },
     'max-calls': { type: 'integer', arg: '<张数>', describe: '这次最多向出图后端要几张图 0–64（默认不限）；到了上限还有视角没画就停（退出码 4），已画的留着' },
+    'max-retries': { type: 'integer', arg: '<轮数>', describe: '离群视角自动换种子重画上限 0–2（默认 0，只降权不重画；受 --max-calls 预算约束）' },
     gpu: { type: 'string', arg: '<策略>', describe: 'required | any | software-ok（同渲染器，默认读 BEIMING_GPU）' },
     'dry-run': { type: 'boolean', describe: '只解析和检查：不联系出图服务、不起浏览器、不写盘' },
   },
