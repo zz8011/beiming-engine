@@ -120,14 +120,17 @@ export function tokenizeRust(source) {
     if (ch === "'") {
       const startLine = line;
       if (source[i + 1] === '\\') {
-        i += 2;
+        // 与上方 b'\'' 对齐：整体跳过 '、\ 与被转义字符三码元，避免把被转义的 ' 当作闭合符而遗留孤立 '。
+        i = Math.min(n, i + 3);
         while (i < n && source[i] !== "'" && source[i] !== '\n') i += 1;
         if (source[i] === "'") i += 1;
         tokens.push({ kind: 'char', value: "''", line: startLine });
         continue;
       }
-      if (i + 2 < n && source[i + 2] === "'" && source[i + 1] !== '\n') {
-        i += 3;
+      // 非 BMP 字符（如 '😀'）占 2 个 UTF-16 码元：按码点长度定位闭合 '
+      const cpLen = (source.codePointAt(i + 1) ?? 0) > 0xffff ? 2 : 1;
+      if (i + 1 + cpLen < n && source[i + 1 + cpLen] === "'" && source[i + 1] !== '\n') {
+        i += 2 + cpLen;
         tokens.push({ kind: 'char', value: "''", line: startLine });
         continue;
       }
@@ -319,6 +322,9 @@ export function findProductionUnwrapsInSource(source) {
         let sawBrace = false;
         while (i < tokens.length) {
           const val = tokens[i].value;
+          // 深度为 0 时遇到的闭合符属于外层结构（如无尾随逗号的 #[cfg(test)] 末项后面的 } ) ]）：
+          // 不消耗、原样交还主循环，否则深度被减成负数且永不满足退出条件，会吞噬后续全部生产 .unwrap()。
+          if ((val === '}' && braceDepth === 0) || (val === ')' && parenDepth === 0) || (val === ']' && bracketDepth === 0)) break;
           if (val === '{') {
             braceDepth += 1;
             sawBrace = true;

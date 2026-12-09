@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   findProductionUnwrapsInSource,
   scanRustUnwraps,
+  tokenizeRust,
 } from '../../tools/check-rust-unwraps.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -111,6 +112,82 @@ pub fn choose(x: Option<u32>) -> u32 {
   const hits = findProductionUnwrapsInSource(sample);
   assert.equal(hits.length, 1, JSON.stringify(hits));
   assert.deepEqual(hits.map(h => h.line), [18]);
+});
+
+test('P1-1 无尾随逗号末项：#[cfg(test)] 末项遇到外层 } ) ] 时不消耗、深度不变负，后续生产 .unwrap() 100% 检出', () => {
+  const tail = `
+pub fn after(x: Option<i32>) -> i32 {
+    Some(42).unwrap()
+}
+`;
+  // [源码, 其后生产 .unwrap() 的行号]：末项均无尾随逗号，test-only item 以外层闭合符收尾。
+  const cases = [
+    // 结构字面量末字段（真仓 gpu.rs:2123 的形态，外层 }）
+    [`pub fn build() -> Result<Gpu, E> {
+    Ok(Gpu { a: 1, b: 2, #[cfg(test)] keep_blases: false })
+}
+`, 6],
+    // struct 末字段（外层 }）
+    [`pub struct S {
+    a: u32,
+    #[cfg(test)] last: u32
+}
+`, 7],
+    // match 末分支（外层 }）
+    [`pub fn choose(x: Option<u32>) -> u32 {
+    match x {
+        Some(v) => v,
+        #[cfg(test)] None => 0
+    }
+}
+`, 9],
+    // 数组末元素（外层 ]）
+    [`pub const A: [u32; 2] = [1, #[cfg(test)] 2];
+`, 4],
+    // 元组 struct 末字段（外层 )）
+    [`pub struct T(u32, #[cfg(test)] u32);
+`, 4],
+  ];
+  let detected = 0;
+  for (const [src, line] of cases) {
+    const hits = findProductionUnwrapsInSource(src + tail);
+    // 只命中 tail 里的那 1 处生产 .unwrap()：test-only 末项自身被跳过，其后的生产代码不再被吞。
+    assert.deepEqual(hits.map(h => h.line), [line], src);
+    detected += hits.length;
+  }
+  assert.equal(detected, cases.length);
+});
+
+test("P1-2 字符字面量：'\\'' 与非 BMP '😀' 不再遗留孤立 '，后续生产 .unwrap() 100% 检出", () => {
+  // 词法层：'\'' 整体归为一个 char token，不产生孤立 sym '
+  const tokens = tokenizeRust("let ch = '\\'';");
+  assert.equal(tokens.filter(t => t.kind === 'sym' && t.value === "'").length, 0);
+  assert.deepEqual(tokens.map(t => `${t.kind}:${t.value}`), ['ident:let', 'ident:ch', 'sym:=', "char:''", 'sym:;']);
+  assert.equal(tokenizeRust("let e = '😀';").some(t => t.kind === 'sym' && t.value === "'"), false);
+  // 生命周期不受影响：'a 仍是 lifetime，不会被当成字符字面量
+  assert.deepEqual(tokenizeRust("fn f<'a>(s: &'a str) {}").filter(t => t.kind === 'lifetime' || t.kind === 'char').map(t => t.value), ["'a", "'a"]);
+
+  const tail = `
+pub fn after(x: Option<i32>) -> i32 {
+    x.unwrap()
+}
+`;
+  // [源码, 其后生产 .unwrap() 的行号]：孤立 ' 会与下一个 ' 错配，把 " 当成未闭合字符串起点而吞掉后续全部 .unwrap()
+  const cases = [
+    [`const Q: [char; 2] = ['\\'','"'];\n`, 4],
+    [`pub fn is_quote(c: char) -> bool {
+    matches!(c, '\\''|'"')
+}
+`, 6],
+    [`const E: [char; 2] = ['😀','"'];\n`, 4],
+  ];
+  let detected = 0;
+  for (const [src, line] of cases) {
+    const hits = findProductionUnwrapsInSource(src + tail);
+    assert.deepEqual(hits.map(h => h.line), [line], src);
+    detected += hits.length;
+  }
+  assert.equal(detected, cases.length);
 });
 
 test('P2-3 Fail-Closed：--root / --roots 指向不存在或非目录路径时显式报错且非零退出', t => {
