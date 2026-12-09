@@ -48,6 +48,7 @@ static class BeimingWin32Reaper {
   [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+  [DllImport("kernel32.dll")] static extern void GetSystemTimeAsFileTime(out long now);
 
   static Dictionary<uint, uint> Snapshot() {
     IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -94,10 +95,20 @@ static class BeimingWin32Reaper {
     long rootExit = ToFileTime(rootExitMs);
     Dictionary<uint, bool> seen = new Dictionary<uint, bool>();
     seen[root] = true;
+    // created：已认定后代的创建时间；deadline：已认定进程的退出时刻上界（根进程退出时刻、本程序确认收割完成的时刻）。
+    // 进程号退出后可被复用：晚于上界创建的“子进程”、或创建时间与登记不符的同号进程，都不再当作本作业的进程。
     Dictionary<uint, long> created = new Dictionary<uint, long>();
+    Dictionary<uint, long> deadline = new Dictionary<uint, long>();
+    if (rootExit >= 0) deadline[root] = rootExit;
     for (int pass = 0; pass < 4; pass++) {
       Dictionary<uint, uint> parents = Snapshot();
       if (parents == null) return 3;
+      Dictionary<uint, bool> stale = new Dictionary<uint, bool>();
+      foreach (KeyValuePair<uint, long> item in created) {
+        if (item.Value < 0 || !parents.ContainsKey(item.Key)) continue;
+        long now = CreationOf(item.Key);
+        if (now >= 0 && now != item.Value) stale[item.Key] = true;
+      }
       // 保护本程序、宿主进程及其祖先链，任何情况下都不收。
       Dictionary<uint, bool> protect = new Dictionary<uint, bool>();
       protect[0] = true;
@@ -116,13 +127,14 @@ static class BeimingWin32Reaper {
         grew = false;
         foreach (KeyValuePair<uint, uint> item in parents) {
           uint pid = item.Key, ppid = item.Value;
-          if (!seen.ContainsKey(ppid) || seen.ContainsKey(pid) || protect.ContainsKey(pid)) continue;
+          if (!seen.ContainsKey(ppid) || stale.ContainsKey(ppid) || seen.ContainsKey(pid) || protect.ContainsKey(pid)) continue;
           long creation = CreationOf(pid);
           if (creation >= 0) {
             // 早于作业启动的进程不是本作业后代（父进程号被复用）。
             if (cutoff >= 0 && creation < cutoff) continue;
-            // 根进程已退出：晚于根进程退出时刻创建的“子进程”只能属于复用了根进程号的无关进程。
-            if (ppid == root && rootExit >= 0 && creation > rootExit) continue;
+            // 父进程已退出：晚于其退出时刻创建的“子进程”只能属于复用了该进程号的无关进程。
+            long parentDeadline;
+            if (deadline.TryGetValue(ppid, out parentDeadline) && creation > parentDeadline) continue;
             // 子进程不可能早于父进程创建。
             long parentCreation;
             if (created.TryGetValue(ppid, out parentCreation) && parentCreation >= 0 && creation < parentCreation) continue;
@@ -135,16 +147,23 @@ static class BeimingWin32Reaper {
       }
       if (fresh.Count == 0) break;
       List<IntPtr> handles = new List<IntPtr>();
+      List<uint> handlePids = new List<uint>();
       foreach (uint pid in fresh) {
         IntPtr handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, false, pid);
         if (handle == IntPtr.Zero) continue;
         TerminateProcess(handle, 1);
         handles.Add(handle);
+        handlePids.Add(pid);
       }
-      // 等这一批真正退出再拍下一轮，接住它们在被收割前刚派生的后代。
-      foreach (IntPtr handle in handles) {
-        WaitForSingleObject(handle, 1000);
-        CloseHandle(handle);
+      // 等这一批真正退出再拍下一轮，接住它们在被收割前刚派生的后代；确认已退出的记下退出时刻上界。
+      for (int i = 0; i < handles.Count; i++) {
+        uint waited = WaitForSingleObject(handles[i], 1000);
+        if (waited == 0) {
+          long now;
+          GetSystemTimeAsFileTime(out now);
+          deadline[handlePids[i]] = now;
+        }
+        CloseHandle(handles[i]);
       }
     }
     return 0;
