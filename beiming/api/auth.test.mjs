@@ -1,11 +1,15 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import fs, { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { openSqliteWalSync } from '../../core/foundation/sqlite-runtime.mjs';
+import { MessageChannel, Worker } from 'node:worker_threads';
+import { openSqliteWalSync } from '../../core/foundation/index.mjs';
 import { authFile, authorize, identify, issueAccountToken, issueWorkspaceToken, listTokens, revokeToken, verifyToken } from './auth.mjs';
 
 const authModuleHref = new URL('./auth.mjs', import.meta.url).href;
@@ -234,4 +238,106 @@ test('令牌读取保留不存在目录和只读 JSON，写路径按需重建镜
   assert.equal(existsSync(authFile(dir)), false);
   assert.equal(revokeToken(dir, token), true);
   assert.ok(existsSync(authFile(dir)));
+});
+
+test('12 路 worker_threads 冷启动高并发签发与吊销零 SQLITE_BUSY、令牌零丢失且无残留文件', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-threads-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workerCount = 12;
+  const workerScript = `
+    import { once } from 'node:events';
+    import { workerData } from 'node:worker_threads';
+    import { issueAccountToken, issueWorkspaceToken, revokeToken } from ${JSON.stringify(authModuleHref)};
+    const { dir, id, port } = workerData;
+    port.postMessage('ready');
+    await once(port, 'message');
+    const kept = issueAccountToken(dir, { name: 'acct-' + id });
+    const temp = issueAccountToken(dir, { name: 'ephemeral-' + id });
+    if (!revokeToken(dir, temp)) throw new Error('revoke failed for worker ' + id);
+    const ws = issueWorkspaceToken(dir, 'f_' + String(id).padStart(3, '0'), { account: 'acct-' + id });
+    port.postMessage({ id, kept, temp, ws });
+    port.close();
+  `;
+  const workers = Array.from({ length: workerCount }, (_, id) => {
+    const { port1: port, port2 } = new MessageChannel();
+    const worker = new Worker(workerScript, { eval: true, workerData: { dir, id, port: port2 }, transferList: [port2] });
+    const failure = once(worker, 'error').then(([err]) => { throw err; });
+    return { port, worker, receive: () => Promise.race([once(port, 'message'), failure]) };
+  });
+  let results;
+  try {
+    const ready = await Promise.all(workers.map((w) => w.receive()));
+    assert.ok(ready.every(([m]) => m === 'ready'));
+    const done = workers.map((w) => w.receive().then(([r]) => r));
+    for (const { port } of workers) port.postMessage('go');
+    results = await Promise.all(done);
+  } finally {
+    await Promise.all(workers.map(({ worker, port }) => { port.close(); return worker.terminate(); }));
+  }
+
+  assert.deepEqual(readdirSync(dir).sort(), ['auth.json', 'auth.sqlite']);
+  for (const { id, kept, temp, ws } of results) {
+    assert.deepEqual(verifyToken(dir, kept), { kind: 'account', name: `acct-${id}` });
+    assert.equal(verifyToken(dir, temp), null);
+    assert.deepEqual(verifyToken(dir, ws), { kind: 'workspace', filmId: `f_${String(id).padStart(3, '0')}` });
+  }
+  assert.equal(listTokens(dir).length, workerCount * 2);
+
+  const mirror = readFileSync(authFile(dir), 'utf8');
+  const probe = openSqliteWalSync(join(dir, 'auth.sqlite'), { readOnly: true });
+  try {
+    const row = probe.db.prepare('SELECT snapshot, mirrorHash FROM auth WHERE id=1').get();
+    assert.equal(row.snapshot, mirror);
+    assert.equal(row.mirrorHash, digest(mirror));
+  } finally { probe.close(); }
+});
+
+test('外部连接短时持有 auth.sqlite 写锁时，并发签发自动退避通过且无残留 WAL 文件', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'auth-busy-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const seed = issueAccountToken(dir, { name: 'seed' });
+
+  const workerScript = `
+    import { once } from 'node:events';
+    import { workerData } from 'node:worker_threads';
+    import { issueAccountToken } from ${JSON.stringify(authModuleHref)};
+    const { dir, port } = workerData;
+    port.postMessage('ready');
+    await once(port, 'message');
+    port.postMessage('engaging');
+    const token = issueAccountToken(dir, { name: 'after-busy-lock' });
+    port.postMessage({ token });
+    port.close();
+  `;
+  const { port1: port, port2 } = new MessageChannel();
+  const worker = new Worker(workerScript, { eval: true, workerData: { dir, port: port2 }, transferList: [port2] });
+  const failure = once(worker, 'error').then(([err]) => { throw err; });
+  const receive = () => Promise.race([once(port, 'message'), failure]);
+  const holder = openSqliteWalSync(join(dir, 'auth.sqlite'), { busyTimeoutMs: 500 });
+  let holding = false;
+  let holderClosed = false;
+  let issued;
+  try {
+    assert.equal((await receive())[0], 'ready');
+    holder.db.exec('BEGIN IMMEDIATE');
+    holding = true;
+    port.postMessage('go');
+    assert.equal((await receive())[0], 'engaging');
+    const done = receive();
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    holder.db.exec('COMMIT');
+    holding = false;
+    holder.close();
+    holderClosed = true;
+    issued = (await done)[0].token;
+  } finally {
+    if (holding) holder.db.exec('ROLLBACK');
+    if (!holderClosed) holder.close();
+    port.close();
+    await worker.terminate();
+  }
+
+  assert.deepEqual(readdirSync(dir).sort(), ['auth.json', 'auth.sqlite']);
+  assert.deepEqual(verifyToken(dir, seed), { kind: 'account', name: 'seed' });
+  assert.deepEqual(verifyToken(dir, issued), { kind: 'account', name: 'after-busy-lock' });
 });

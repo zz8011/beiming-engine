@@ -253,6 +253,21 @@ function safeId(value) {
   return /^[a-z0-9][a-z0-9._<>-]{0,63}$/i.test(s) ? s : null;
 }
 
+// SPI 短名别名 → 规范 backendId 归一化表（与 core/api/index/bm25.mjs 的 BACKEND_ALIAS_NORM 同源，对齐 CNV-BEIMING-EXP-59）。
+const BACKEND_ALIAS_NORM = Object.freeze({
+  webgpu: 'beiming-webgpu', three: 'beiming-webgpu', 'raster-tsl': 'beiming-webgpu',
+  page: 'beiming-page', 'legacy-page': 'beiming-page', raea: 'beiming-raea', 'ext.raea': 'beiming-raea',
+  pathtrace: 'beiming-pt', 'ext.pt': 'beiming-pt', core: 'beiming-core-pt', vork: 'beiming-vork', 'ext.vork': 'beiming-vork',
+  blender: 'ext.blender',
+});
+
+/** 将 SPI 短名别名归一化为规范 backendId（如 blender → ext.blender、pathtrace → beiming-pt）。 */
+export function canonicalBackendId(value) {
+  const clean = safeId(value);
+  if (!clean) return null;
+  return BACKEND_ALIAS_NORM[clean.toLowerCase()] ?? clean;
+}
+
 function collectRegisteredIds(collection) {
   const ids = new Set();
   if (!collection) return ids;
@@ -277,7 +292,7 @@ function hasEnvSignal(env, keys) {
  * 绝不直读 process.env，绝不回传宿主绝对路径或凭据值。
  */
 export function buildCapabilities({ root = null, env = {}, backends = null, packs = null } = {}) {
-  const registeredBackends = collectRegisteredIds(backends);
+  const registeredBackends = new Set([...collectRegisteredIds(backends)].map(canonicalBackendId).filter(Boolean));
   const registeredPacks = [...collectRegisteredIds(packs)].sort();
   const safeEnv = env && typeof env === 'object' ? env : {};
 
