@@ -67,7 +67,8 @@ function resolveCardDef(cardsCtx, ref) {
 }
 
 const shotBackendId = (shot) => {
-  const raw = plainRecord(shot) ? (shot.canonicalBackend ?? shot.backend ?? shot.source) : null;
+  // 已编译镜头带不可变派生字段 canonicalBackend：补丁改写的 shot.backend 才是权威意图，须优先读取，否则会忽略改写导致能力边界绕过与合法切回死锁。
+  const raw = plainRecord(shot) ? (shot.backend ?? shot.source ?? shot.canonicalBackend) : null;
   // 先归一化 SPI 短名别名（blender -> ext.blender、webgpu -> beiming-webgpu），与 buildCapabilities 的 canonical 索引对齐。
   return typeof raw === 'string' ? canonicalBackendId(raw) : null;
 };
@@ -178,6 +179,18 @@ function guardHonestCardParams(_prevDoc, candidateDoc, _ops, ctx) {
           }
           const spec = paramSpecs[k];
           if (!plainRecord(spec)) continue;
+          // 与 beiming/cards/runtime.mjs:75 同源的类型校验：number/integer/boolean/文本类，以及无 type 但声明了数值范围时同样要求有限数值。
+          const typeOk = spec.type === 'number' ? Number.isFinite(v)
+            : spec.type === 'integer' ? Number.isInteger(v)
+              : spec.type === 'boolean' ? typeof v === 'boolean'
+                : (spec.type === 'string' || spec.type === 'text' || spec.type === 'color' || spec.type === 'asset') ? typeof v === 'string'
+                  : !spec.type && (spec.min !== undefined || spec.max !== undefined || spec.range !== undefined) ? Number.isFinite(v)
+                    : true;
+          if (!typeOk) {
+            return refuse('INVALID_VALUE', 'honest-card-params', at, `参数 ${k}=${JSON.stringify(v)} 不符合类型约束 ${spec.type ?? 'number'}`, {
+              received: v, expected: `类型 ${spec.type ?? 'number'} 的合法取值`, readings: { param: k, received: v, type: spec.type ?? null }, alternatives: [`按 ${spec.type ?? '数值'} 类型修正参数值`],
+            });
+          }
           // 兼容 min/max，并读取仓库 card.json 的 range: [min, max] 数组声明。
           const bounds = Array.isArray(spec.range) && spec.range.length === 2 ? spec.range : [spec.min, spec.max];
           const [min, max] = bounds.map((n) => (Number.isFinite(n) ? n : null));

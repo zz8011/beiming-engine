@@ -380,3 +380,63 @@ test('PR86 regression 7: shadowing follows shot contract S9 (runtime keys vs car
   assert.equal(r.error.httpStatus, 422);
   assert.equal(r.error.path, '/shots/s01/cards/cam/runtime/radius');
 });
+
+// ---- PR #86 复核 P1 双向回归：修复前为红、修复后为绿 ----
+
+test('PR86 P1-1 regression: compiled-shot backend rewrite is honored (canonicalBackend must not mask shot.backend)', () => {
+  // 已编译镜头 backend 与不可变派生 canonicalBackend 都写 beiming-webgpu，补丁改写的 backend 才是权威意图。
+  const compiledWebgpu = structuredClone(makeBaseDoc());
+  compiledWebgpu.shots[0].canonicalBackend = 'beiming-webgpu';
+  // ① 改写为不可用 ext.blender -> ENV_BACKEND_UNAVAILABLE
+  const toUnavailable = structuredClone(compiledWebgpu);
+  toUnavailable.shots[0].backend = 'ext.blender';
+  const r1 = runPatchGuards(compiledWebgpu, toUnavailable, [], { cards: CARDS, capabilities: CAPABILITIES });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error.code, 'ENV_BACKEND_UNAVAILABLE');
+  // ① 改写为不兼容 beiming-pt（post.ink-outline@1 仅支持 beiming-webgpu）-> CAPABILITY_UNSUPPORTED
+  const toIncompatible = structuredClone(compiledWebgpu);
+  toIncompatible.shots[0].backend = 'beiming-pt';
+  toIncompatible.shots[0].cards.push({ as: 'ink', use: 'post.ink-outline@1', params: { inkWeight: 1.2 } });
+  const r2 = runPatchGuards(compiledWebgpu, toIncompatible, [], { cards: CARDS, capabilities: CAPABILITIES });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error.code, 'CAPABILITY_UNSUPPORTED');
+  // ② 已编译 ext.blender 镜头补丁改回可用 beiming-webgpu -> 必放行
+  const compiledBlender = structuredClone(makeBaseDoc());
+  compiledBlender.shots[0].backend = 'ext.blender';
+  compiledBlender.shots[0].canonicalBackend = 'ext.blender';
+  const backToWebgpu = structuredClone(compiledBlender);
+  backToWebgpu.shots[0].backend = 'beiming-webgpu';
+  const r3 = runPatchGuards(compiledBlender, backToWebgpu, [], { cards: CARDS, capabilities: CAPABILITIES, availableAssets: ['asset:hero-core@1'] });
+  assert.equal(r3.ok, true);
+});
+
+const TYPED_CARD = {
+  backends: ['beiming-webgpu', 'beiming-pt'],
+  params: {
+    distance: { type: 'number', default: 4 },
+    samples: { type: 'integer', default: 64 },
+    enableToneMap: { type: 'boolean', default: true },
+    label: { type: 'string', default: 'x' },
+  },
+};
+
+test('PR86 P1-2 regression: spec.type is validated before range/enum -> INVALID_VALUE on type mismatch', () => {
+  const cards = { 'camera.orbit@1': TYPED_CARD };
+  const cases = [
+    { distance: 'not-a-number' },
+    { distance: null },
+    { samples: 1.5 },
+    { enableToneMap: 'false' },
+  ];
+  for (const params of cases) {
+    const r = runPatchGuards(makeBaseDoc(), orbitDoc(params), [], { cards });
+    assert.equal(r.ok, false, `应拒绝 ${JSON.stringify(params)}`);
+    assert.equal(r.guard, 'honest-card-params');
+    assert.equal(r.error.code, 'INVALID_VALUE', `应拒绝 ${JSON.stringify(params)}`);
+  }
+  // 无 spec.type 但声明了 min/max/range 时同样要求有限数值
+  const noTypeCards = { 'camera.orbit@1': { params: { distance: { min: 0, max: 10 } } } };
+  const rNoType = runPatchGuards(makeBaseDoc(), orbitDoc({ distance: 'NaN' }), [], { cards: noTypeCards });
+  assert.equal(rNoType.ok, false);
+  assert.equal(rNoType.error.code, 'INVALID_VALUE');
+});
