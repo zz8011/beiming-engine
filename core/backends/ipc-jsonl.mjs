@@ -1,5 +1,6 @@
 // 北冥引擎 · Fail-Closed 行分隔 JSON 子进程渲染驱动（ipc-jsonl）。
-// 支持 caps/1.0 握手 + open / render / query / probe / close、有界超时、子进程干净回收与 FramePacket 严检。
+// 支持 caps/1.0 握手 + open / render / query / probe / close、有界超时、AbortSignal 取消、
+// stdin EPIPE 等异步流错误兜底、子进程干净回收与 FramePacket 严检。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawn } from 'node:child_process';
@@ -20,6 +21,18 @@ function unavailableError(backendId, message, received = backendId) {
     received,
     expected: `可用的外部渲染后端可执行程序（${backendId}）`,
     message,
+  });
+}
+
+function abortError(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  return new CoreError({
+    code: 'INVALID_ARGUMENT',
+    path: '/ipc/abort',
+    received: 'AbortSignal',
+    expected: '未被中止的后端请求',
+    message: reason === undefined ? '后端请求被 AbortSignal 中止' : String(reason),
   });
 }
 
@@ -76,7 +89,7 @@ export function decodeIpcFramePacket(raw) {
   return packet;
 }
 
-/** 创建行分隔 JSON 子进程 IPC 客户端（Fail-Closed、单请求超时与异常安全销毁）。 */
+/** 创建行分隔 JSON 子进程 IPC 客户端（Fail-Closed、单请求超时、AbortSignal 取消与异常安全销毁）。 */
 export function createIpcJsonlClient({
   backendId = 'ext.ipc',
   command,
@@ -89,9 +102,11 @@ export function createIpcJsonlClient({
   if (typeof command !== 'string' || !command.trim()) {
     throw unavailableError(backendId, `后端 ${backendId} 未配置可执行命令路径`, command);
   }
+  // 未注入 env（或空对象）时让子进程继承宿主环境，避免缺失 PATH 等系统键无故破坏 spawn。
+  const spawnEnv = plainRecord(env) && Object.keys(env).length > 0 ? { ...env } : undefined;
   const child = spawnFn(command, Array.isArray(args) ? args : [], {
     cwd,
-    env: plainRecord(env) ? { ...env } : {},
+    env: spawnEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -103,10 +118,7 @@ export function createIpcJsonlClient({
   let cachedCaps = null;
 
   function failAllPending(error) {
-    for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(error);
-    }
+    for (const entry of [...pending.values()]) entry.reject(error);
     pending.clear();
   }
 
@@ -117,10 +129,16 @@ export function createIpcJsonlClient({
     if (child.exitCode !== null || child.killed) return;
     await new Promise((resolve) => {
       let settled = false;
-      const done = () => { if (!settled) { settled = true; resolve(); } };
+      let force = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (force !== null) { clearTimeout(force); force = null; }
+        resolve();
+      };
       child.once('exit', done);
       try { child.kill('SIGTERM'); } catch { done(); }
-      const force = setTimeout(() => {
+      force = setTimeout(() => {
         if (child.exitCode === null) {
           try { child.kill('SIGKILL'); } catch { /* 忽略已退出 */ }
         }
@@ -130,9 +148,20 @@ export function createIpcJsonlClient({
     });
   }
 
+  // 异步 EPIPE / ERR_STREAM_DESTROYED 等流错误统一走同一条失败路径，绝不抛未捕获错误崩掉宿主进程。
+  function failTransport(err) {
+    if (closed) return;
+    const message = err?.message ?? String(err);
+    failAllPending(unavailableError(backendId, `后端子进程 ${backendId} 传输失败：${message}`));
+    void terminateChild();
+  }
+
+  child.stdin?.on('error', failTransport);
+  child.stdout?.on('error', failTransport);
   child.stderr?.on('data', (chunk) => {
     stderrTail = (stderrTail + String(chunk)).slice(-2048);
   });
+  child.stderr?.on('error', failTransport);
 
   child.on('error', (err) => {
     failAllPending(unavailableError(backendId, `无法启动后端子进程 ${backendId}：${err.message}`, command));
@@ -162,8 +191,6 @@ export function createIpcJsonlClient({
     }
     if (!plainRecord(msg) || !pending.has(msg.id)) return;
     const entry = pending.get(msg.id);
-    pending.delete(msg.id);
-    clearTimeout(entry.timer);
     if (msg.ok === true) {
       entry.resolve(msg.result);
     } else {
@@ -182,35 +209,55 @@ export function createIpcJsonlClient({
     if (closed || child.exitCode !== null) {
       return Promise.reject(unavailableError(backendId, `后端子进程 ${backendId} 已关闭`));
     }
+    const signal = reqOpts.signal;
+    if (signal?.aborted) return Promise.reject(abortError(signal));
+    if (child.stdin.destroyed || !child.stdin.writable) {
+      return Promise.reject(unavailableError(backendId, `后端子进程 ${backendId} 的标准输入不可写（进程可能已退出）`));
+    }
     const id = nextId++;
     const limit = Number.isFinite(reqOpts.timeoutMs) ? reqOpts.timeoutMs : timeoutMs;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let timer = null;
+      let onAbort = null;
+      const cleanup = () => {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        if (onAbort !== null && signal) signal.removeEventListener('abort', onAbort);
         pending.delete(id);
-        const err = new CoreError({
+      };
+      const entry = { op, timer: null, onAbort: null, resolve: null, reject: null };
+      entry.resolve = (value) => { cleanup(); resolve(value); };
+      entry.reject = (err) => { cleanup(); reject(err); };
+      timer = setTimeout(() => {
+        entry.reject(new CoreError({
           code: 'TIMEOUT_RENDER',
           path: `/ipc/${op}`,
           received: limit,
           expected: `子进程 ${backendId} 在 ${limit}ms 内响应 ${op}`,
-        });
-        reject(err);
+        }));
         void terminateChild();
       }, limit);
       timer.unref?.();
-      pending.set(id, { op, resolve, reject, timer });
+      entry.timer = timer;
+      if (signal) {
+        onAbort = () => {
+          entry.reject(abortError(signal));
+          void terminateChild();
+        };
+        entry.onAbort = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      pending.set(id, entry);
       try {
         child.stdin.write(`${JSON.stringify({ id, op, params })}\n`);
       } catch (writeErr) {
-        clearTimeout(timer);
-        pending.delete(id);
-        reject(unavailableError(backendId, `写入子进程 ${backendId} 失败：${writeErr.message}`));
+        entry.reject(unavailableError(backendId, `写入子进程 ${backendId} 失败：${writeErr.message}`));
       }
     });
   }
 
-  async function handshake() {
+  async function handshake(signal) {
     if (cachedCaps) return cachedCaps;
-    const rawCaps = await request('caps', { expectedFormat: 'caps/1.0' });
+    const rawCaps = await request('caps', { expectedFormat: 'caps/1.0' }, { signal });
     cachedCaps = validateCapsDescriptor(rawCaps);
     return cachedCaps;
   }
@@ -258,31 +305,35 @@ export function createIpcJsonlBackend({
     deviceClass: deviceClass ?? defaultCaps?.deviceClass ?? 'gpu',
     capabilities: resolvedCapabilities,
     ...(executorDigest ? { executorDigest } : {}),
-    async open(shot) {
+    async open(shot, signal) {
+      if (signal?.aborted) throw abortError(signal);
       let resolvedCommand = command;
+      let resolvedArgs = args;
       if (typeof preflightCheck === 'function') {
         const pre = await preflightCheck({ id, shot, command, env });
-        if (typeof pre?.binaryPath === 'string' && pre.binaryPath.trim()) resolvedCommand = pre.binaryPath.trim();
+        if (typeof pre?.command === 'string' && pre.command.trim()) resolvedCommand = pre.command.trim();
+        else if (typeof pre?.binaryPath === 'string' && pre.binaryPath.trim()) resolvedCommand = pre.binaryPath.trim();
+        if (Array.isArray(pre?.args)) resolvedArgs = pre.args;
       }
       if (!resolvedCommand || !commandExistsOnDisk(resolvedCommand)) {
         throw unavailableError(id, `后端 ${id} 缺少可执行文件：${String(resolvedCommand ?? '<unset>')}`, resolvedCommand);
       }
-      const client = createIpcJsonlClient({ backendId: id, command: resolvedCommand, args, cwd, env, timeoutMs, spawnFn });
+      const client = createIpcJsonlClient({ backendId: id, command: resolvedCommand, args: resolvedArgs, cwd, env, timeoutMs, spawnFn });
       try {
-        const caps = await client.handshake();
-        await client.request('open', { shot });
+        const caps = await client.handshake(signal);
+        await client.request('open', { shot }, { signal });
         return Object.freeze({
           caps,
           executorDigest: caps.executorDigest ?? executorDigest ?? null,
-          async renderFrame(frame, opts = {}) {
-            const wire = await client.request('render', { frame, opts });
+          async renderFrame(frame, opts = {}, sig) {
+            const wire = await client.request('render', { frame, opts }, { signal: sig });
             return decodeIpcFramePacket(wire);
           },
-          async query(q = {}) {
-            return client.request('query', q);
+          async query(q = {}, sig) {
+            return client.request('query', q, { signal: sig });
           },
-          async probe(overlay = {}) {
-            return client.request('probe', overlay);
+          async probe(overlay = {}, sig) {
+            return client.request('probe', overlay, { signal: sig });
           },
           async close() {
             await client.close();

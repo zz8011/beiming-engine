@@ -14,7 +14,7 @@ import {
   validateCapsDescriptor,
 } from './caps.mjs';
 import { PLUGIN_KINDS, PLUGIN_MANIFEST_FORMAT, validatePluginManifest } from './plugin-manifest.mjs';
-import { createIpcJsonlBackend, decodeIpcFramePacket } from './ipc-jsonl.mjs';
+import { createIpcJsonlBackend, createIpcJsonlClient, decodeIpcFramePacket } from './ipc-jsonl.mjs';
 import { createPathtraceBackend } from './pathtrace.mjs';
 import { createBlenderBackend } from './blender.mjs';
 
@@ -180,3 +180,37 @@ test('pathtrace and blender adapters Fail-Closed with ENV_BACKEND_UNAVAILABLE (e
     (err) => err instanceof CoreError && err.code === 'ENV_BACKEND_UNAVAILABLE' && err.exitCode === 3 && err.httpStatus === 503,
   );
 });
+
+test('child.stdin 异步 EPIPE 不崩宿主：秒退子进程 + 大 payload 写入以 CoreError 拒绝', async () => {
+  const client = createIpcJsonlClient({
+    backendId: 'ext.epipe',
+    command: process.execPath,
+    args: ['-e', 'process.exit(0)'],
+    timeoutMs: 2000,
+  });
+  // 子进程秒退，紧随其后写入大 payload，触发异步 EPIPE / ERR_STREAM_DESTROYED；宿主进程不得抛未捕获错误。
+  await assert.rejects(
+    () => client.request('render', { blob: 'x'.repeat(8 * 1024 * 1024) }),
+    (err) => err instanceof CoreError,
+  );
+  await client.close();
+});
+
+test('AbortSignal 取消挂起 render：< 500ms 内 settle 且不挂到超时', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-abort-'));
+  const workerPath = path.join(dir, 'worker.mjs');
+  await fs.writeFile(workerPath, MOCK_IPC_WORKER_SOURCE, 'utf8');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const backend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 5000 });
+  const session = await backend.open({ id: 's1' });
+  const controller = new AbortController();
+  const started = performance.now();
+  const pending = session.renderFrame(0, {}, controller.signal);
+  setTimeout(() => controller.abort(), 30);
+  await assert.rejects(pending);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 500, `abort 后 settle 耗时 ${Math.round(elapsed)}ms，应 < 500ms`);
+  await session.close();
+});
+
