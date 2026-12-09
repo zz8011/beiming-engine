@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   analyzeModuleAst,
   checkEditorBoundaries,
   DEFAULT_POLICIES,
+  relativizeWithinRoot,
 } from '../../tools/check-editor-boundaries.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -178,10 +179,12 @@ test('负向测试：绝对路径与 file: URL 导入转为文件系统路径并
   const outsideAbs = path.join(outsideDir, 'outside.mjs');
   fs.writeFileSync(outsideAbs, 'export const z = 1;\n', 'utf8');
 
+  // 绝对路径用 JSON.stringify 转义反斜杠（Windows 盘符路径直接拼进单引号字符串会触发 `\x` / `\b` 等转义导致源码语法错误）；
+  // file: URL 用 pathToFileURL 生成（Windows 上手拼 `file://D:\...` 会得到非法 host `D:` URL）。
   const entrySource = [
-    `import { x } from '${forbiddenAbs}';`,
-    `import { y } from 'file://${forbiddenAbs}';`,
-    `import { z } from '${outsideAbs}';`,
+    `import { x } from ${JSON.stringify(forbiddenAbs)};`,
+    `import { y } from ${JSON.stringify(pathToFileURL(forbiddenAbs).href)};`,
+    `import { z } from ${JSON.stringify(outsideAbs)};`,
     "import { w } from 'file://host/path.mjs';",
     'export const r = [x, y, z, w];',
   ].join('\n');
@@ -191,6 +194,10 @@ test('负向测试：绝对路径与 file: URL 导入转为文件系统路径并
   assert.equal(res.ok, false);
   const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
   assert.equal(geomLeaks.filter(l => l.kind === 'forbidden-path').length, 2);
+  assert.deepEqual(
+    geomLeaks.filter(l => l.kind === 'forbidden-path').map(l => l.target),
+    ['core/backends/x.mjs', 'core/backends/x.mjs'],
+  );
   assert.ok(geomLeaks.some(l => l.kind === 'outside-repo'));
   assert.ok(geomLeaks.some(l => l.kind === 'invalid-file-url'));
 });
@@ -209,11 +216,43 @@ test('负向测试：file: URL 导入进入传递闭包并命中被引文件的�
   const helperAbs = path.join(dir, 'core', 'media', 'geom', 'helper.mjs');
   fs.writeFileSync(helperAbs, "import { b } from '../../backends/x.mjs';\nexport const h = b;\n", 'utf8');
 
-  const entrySource = `import { h } from 'file://${helperAbs}';\nexport const r = h;\n`;
+  const entrySource = `import { h } from ${JSON.stringify(pathToFileURL(helperAbs).href)};\nexport const r = h;\n`;
   fs.writeFileSync(path.join(dir, 'core', 'media', 'geom', 'index.mjs'), entrySource, 'utf8');
 
   const res = checkEditorBoundaries({ root: dir });
   assert.equal(res.ok, false);
   const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
   assert.ok(geomLeaks.some(l => l.kind === 'forbidden-path' && l.file === 'core/media/geom/helper.mjs'));
+});
+
+test('跨平台纯字符串：Windows 盘符/UNC 绝对路径归一化为 POSIX 相对路径，POSIX 根下保持 Fail-Closed', () => {
+  // Windows 根 + 反斜杠盘符路径（盘符大小写不同）→ 落在仓库内且统一为 POSIX `/`。
+  assert.deepEqual(
+    relativizeWithinRoot('C:\\a\\repo', 'c:\\a\\repo\\core\\backends\\x.mjs'),
+    { outsideRepo: false, rel: 'core/backends/x.mjs' },
+  );
+  // 正斜杠 + 各级目录大小写不同 → 仍判定在仓库内（Windows 路径大小写不敏感）。
+  assert.deepEqual(
+    relativizeWithinRoot('C:\\a\\repo', 'C:/A/REPO/Core/Backends/x.mjs'),
+    { outsideRepo: false, rel: 'Core/Backends/x.mjs' },
+  );
+  // 同盘不同目录 → 越出仓库。
+  assert.equal(relativizeWithinRoot('C:\\a\\repo', 'C:\\a\\other\\x.mjs').outsideRepo, true);
+  // 不同盘 → 越出仓库（win32.relative 返回绝对路径）。
+  assert.equal(relativizeWithinRoot('C:\\a\\repo', 'D:\\a\\repo\\core\\backends\\x.mjs').outsideRepo, true);
+  // UNC 根 + scheme-relative 绝对路径 → 落在仓库内。
+  assert.deepEqual(
+    relativizeWithinRoot('\\\\server\\share\\repo', '//server/share/repo/core/backends/x.mjs'),
+    { outsideRepo: false, rel: 'core/backends/x.mjs' },
+  );
+  // POSIX 根 + Windows 盘符路径 → 不可能落在其内，Fail-Closed。
+  assert.deepEqual(
+    relativizeWithinRoot('/home/<you>/repo', 'D:\\a\\repo\\core\\backends\\x.mjs'),
+    { outsideRepo: true, rel: 'D:/a/repo/core/backends/x.mjs' },
+  );
+  // POSIX 根 + POSIX 绝对路径 → 行为与历史一致。
+  assert.deepEqual(
+    relativizeWithinRoot('/home/<you>/repo', '/home/<you>/repo/core/backends/x.mjs'),
+    { outsideRepo: false, rel: 'core/backends/x.mjs' },
+  );
 });

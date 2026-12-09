@@ -73,6 +73,35 @@ function toPosix(rel) {
   return rel.split(path.sep).join('/');
 }
 
+// 跨平台字符串归一化：Windows 反斜杠与正斜杠都统一为 POSIX `/`（盘符 / UNC 字符串转相对路径用）。
+function toPosixPath(p) {
+  return p.replace(/\\/g, '/');
+}
+
+// Windows 盘符绝对路径（`C:\` / `C:/`）或 UNC / scheme-relative 绝对路径（`\\` / `//`）。
+const WINDOWS_ABS_PATH_RE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2})/;
+function isWindowsAbsPath(p) {
+  return WINDOWS_ABS_PATH_RE.test(p);
+}
+
+/**
+ * 纯函数（不触盘）：把「文件系统绝对路径」归一化为相对仓库根的 POSIX 相对路径。
+ * - 仓库根为 Windows 路径（盘符 / UNC）时按 path.win32 语义比较：盘符与各级目录大小写不敏感，反斜杠与正斜杠等价；
+ * - 仓库根为 POSIX 路径时，任何 Windows 盘符 / UNC 路径都不可能落在其内 → outsideRepo（Fail-Closed）。
+ */
+export function relativizeWithinRoot(root, abs) {
+  const win32Root = isWindowsAbsPath(root);
+  const sameFlavor = win32Root ? isWindowsAbsPath(abs) : path.posix.isAbsolute(abs);
+  if (!sameFlavor) {
+    return { outsideRepo: true, rel: toPosixPath(abs) };
+  }
+  const rel = (win32Root ? path.win32 : path.posix).relative(root, abs);
+  const relPosix = toPosixPath(rel);
+  const outside = relPosix.startsWith('..')
+    || (win32Root ? path.win32.isAbsolute(relPosix) : path.posix.isAbsolute(relPosix));
+  return outside ? { outsideRepo: true, rel: relPosix } : { outsideRepo: false, rel: relPosix };
+}
+
 function isWithin(relPath, prefix) {
   return relPath === prefix || relPath.startsWith(`${prefix}/`);
 }
@@ -106,8 +135,7 @@ function isFsPathSpecifier(specifier) {
     || specifier.startsWith('../')
     || /^file:/i.test(specifier)
     || path.isAbsolute(specifier)
-    || /^[a-zA-Z]:[\\/]/.test(specifier)
-    || /^[\\/]{2}/.test(specifier);
+    || isWindowsAbsPath(specifier);
 }
 
 function resolveFsPathSpecifier(root, fromRel, specifier) {
@@ -115,16 +143,25 @@ function resolveFsPathSpecifier(root, fromRel, specifier) {
     return resolveLocalModule(root, fromRel, specifier);
   }
 
-  // Windows 盘符 / UNC 路径不可能落在 POSIX 仓库根内，直接判定为越出仓库（Fail-Closed）。
-  if (/^[a-zA-Z]:[\\/]/.test(specifier) || /^[\\/]{2}/.test(specifier)) {
+  // UNC / scheme-relative 绝对路径（`\\` / `//`）保守 Fail-Closed（保持 Linux 行为不变）。
+  if (/^[\\/]{2}/.test(specifier)) {
     return { outsideRepo: true, rel: specifier.replace(/\\/g, '/') };
   }
 
   let abs;
-  try {
-    abs = /^file:/i.test(specifier) ? fileURLToPath(specifier) : path.resolve(specifier);
-  } catch (err) {
-    return { error: `无法解析的文件系统导入 ${specifier}：${err.message}` };
+  if (/^[a-zA-Z]:[\\/]/.test(specifier)) {
+    // Windows 盘符绝对路径：仅当仓库根同为 Windows 路径（Windows 主机）时才可能落在其内；
+    // 否则（POSIX 主机）Fail-Closed 判定为越出仓库，与历史行为一致。
+    if (!isWindowsAbsPath(root)) {
+      return { outsideRepo: true, rel: specifier.replace(/\\/g, '/') };
+    }
+    abs = specifier;
+  } else {
+    try {
+      abs = /^file:/i.test(specifier) ? fileURLToPath(specifier) : path.resolve(specifier);
+    } catch (err) {
+      return { error: `无法解析的文件系统导入 ${specifier}：${err.message}` };
+    }
   }
 
   let isFile = false;
@@ -135,11 +172,7 @@ function resolveFsPathSpecifier(root, fromRel, specifier) {
   }
   if (!isFile) return null;
 
-  const rel = toPosix(path.relative(root, abs));
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    return { outsideRepo: true, rel };
-  }
-  return { outsideRepo: false, rel };
+  return relativizeWithinRoot(root, abs);
 }
 
 function walkAst(node, visitor) {
