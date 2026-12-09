@@ -942,7 +942,7 @@ test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断�
   }
   assert.ok(reused >= 1, '应实际命中同摘要全文复用分支并验证未重复覆盖');
 
-  // ② 模拟 deliver 路径不可写导致 spill 落盘真实失败：服务端必须在极短时间内返回 500 INTERNAL_BUG，不得 unhandledRejection 或拖挂连接。
+  // ② 模拟 deliver 路径不可写导致 spill 落盘真实失败：服务端必须自己收口返回 500 INTERNAL_BUG，不得 unhandledRejection 或拖挂连接。
   const badDir = mkdtempSync(join(tmpdir(), 'beiming-spill-fail-'));
   t.after(() => rmSync(badDir, { recursive: true, force: true }));
   const badAccount = issueAccountToken(badDir);
@@ -959,19 +959,21 @@ test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断�
   const onReject = (reason) => rejections.push(reason);
   process.on('unhandledRejection', onReject);
   try {
-    const t0 = Date.now();
+    // 不量墙钟：机器快慢与并发抢核都会让耗时抖动。4 秒只是防卡死的上限（服务端默认要 300 秒才放弃一个没人响应的请求），到点还没有响应就是拖挂，直接失败；
+    // 响应到了以后判的都是与快慢无关的事实：信封出自外层 catch 的兜底，runId 与服务端记下的 INTERNAL_BUG 日志是同一个
+    const hangGuardMs = 4000;
     const res = await fetch(`${badApi.url}/v1/films/${badFilm.film}/film`, {
       headers: { authorization: `Bearer ${badFilm.token}` },
-      signal: AbortSignal.timeout(5000),
-    });
-    const elapsed = Date.now() - t0;
+      signal: AbortSignal.timeout(hangGuardMs),
+    }).catch((err) => assert.fail(`拖挂连接：${hangGuardMs}ms 内没有回响应（${err.name}），unhandledRejection ${rejections.length} 个`));
     assert.equal(res.status, 500, 'spill 落盘失败必须收口返回 HTTP 500');
     const env = await res.json();
     assert.equal(env.ok, false);
     assert.equal(env.error.code, 'INTERNAL_BUG');
-    assert.ok(elapsed < 4000, `不得拖挂连接直至 headersTimeout，实测 ${elapsed}ms`);
     assert.equal(rejections.length, 0, '服务端后置阶段抛错不得产生 unhandledRejection');
-    assert.ok(logs.some((e) => e.code === 'INTERNAL_BUG'), '应记录脱敏 INTERNAL_BUG 日志');
+    const entry = logs.find((e) => e.code === 'INTERNAL_BUG');
+    assert.ok(entry, '应记录脱敏 INTERNAL_BUG 日志');
+    assert.equal(env.data.runId, entry.runId, '500 信封必须是外层 catch 兜底写回的：runId 与同一次失败的 INTERNAL_BUG 日志对得上');
   } finally {
     process.off('unhandledRejection', onReject);
   }
