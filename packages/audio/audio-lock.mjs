@@ -219,7 +219,8 @@ export function validateAudioLock(doc) {
   if (!doc.entries || typeof doc.entries !== 'object' || Array.isArray(doc.entries)) {
     throw new AudioLockError('audio.lock.json entries 须为对象');
   }
-  const entries = {};
+  // null 原型累加器：杜绝 cue_id === '__proto__' 触发原型 setter 吞键/污染原型，保证 saveAudioLock 不丢条目。
+  const entries = Object.create(null);
   for (const cid of Object.keys(doc.entries).sort()) {
     if (!cid.trim() || hasSensitiveText(cid)) {
       throw new AudioLockError(`audio.lock.json cue_id 非法或含敏感信息：${cid}`);
@@ -274,7 +275,17 @@ export function verifyLockEntry(entry, baseDir) {
   return { fullPath, entry: clean };
 }
 
-export function computeCueKey({ query = '', cueId = null, category = '', seed = 0, durationS = 1.0, sampleRate = 48000 } = {}) {
+function normalizeCueTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set();
+  for (const tag of tags) {
+    const clean = String(tag).trim().toLowerCase();
+    if (clean) seen.add(clean);
+  }
+  return [...seen].sort();
+}
+
+export function computeCueKey({ query = '', cueId = null, category = '', tags = [], seed = 0, durationS = 1.0, sampleRate = 48000 } = {}) {
   if (!Number.isSafeInteger(seed)) throw new RangeError(`seed 须为安全整数：${String(seed)}`);
   if (cueId !== null && cueId !== undefined) {
     if (typeof cueId !== 'string' || !cueId.trim()) throw new RangeError('cueId 须为非空字符串');
@@ -291,8 +302,22 @@ export function computeCueKey({ query = '', cueId = null, category = '', seed = 
     formatDuration(durationS),
     String(sampleRate),
   ];
-  // 序列化对齐 Python resolve_sfx.py::_cue_key：整数时长保留 .0；含分隔符时用 json.dumps(ensure_ascii=False) 的 ", " 分隔数组。
-  const raw = fields.slice(0, 2).some(v => v.includes('|')) ? `[${fields.map(v => JSON.stringify(v)).join(', ')}]` : fields.join('|');
+  const normalizedTags = normalizeCueTags(tags);
+  // 序列化对齐 Python resolve_sfx.py::_cue_key：无 tags 时整数时长保留 .0、含 '|' 走 json.dumps(ensure_ascii=False) 的 ", " 分隔数组；
+  // 有 tags 时沿用「含分隔符即走 JSON 数组序列化」规则，兼顾既有无 tags 锁键兼容与零拼接碰撞。
+  let raw;
+  if (normalizedTags.length === 0) {
+    raw = fields.slice(0, 2).some(v => v.includes('|'))
+      ? `[${fields.map(v => JSON.stringify(v)).join(', ')}]`
+      : fields.join('|');
+  } else {
+    const useJson = fields.some(v => v.includes('|'))
+      || fields[0].startsWith('[')
+      || normalizedTags.some(t => t.includes('|') || t.includes(','));
+    raw = useJson
+      ? `[${fields.map(v => JSON.stringify(v)).join(', ')}, [${normalizedTags.map(v => JSON.stringify(v)).join(', ')}]]`
+      : `${fields.join('|')}|tags=${normalizedTags.join(',')}`;
+  }
   return 'cue_' + createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
 }
 

@@ -17,3 +17,4 @@ export {
   BNE_MAGIC, BNE_MAGIC_BYTES, BNE_MAX_PACK_BYTES, BNE_MIN_VALID_BYTES,
   CORE_BNE_MANIFEST_SCHEMA, CoreBneError, inspectBneHeader, loadCoreBneManifest, matchCoreBneAsset,
 } from './core-bne.mjs';
+export { SfxResolveError, resolveSfx, resolveSfxBatch } from './resolve-sfx.mjs';
