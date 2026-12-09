@@ -7,6 +7,7 @@ import {
   buildCapabilities,
   buildCapabilitiesRouter,
   CANONICAL_BACKEND_IDS,
+  canonicalBackendId,
   CAPABILITIES_FORMAT,
   RENDER_MODES,
   ROUTER_TOKEN_LIMIT,
@@ -88,6 +89,23 @@ test('buildCapabilitiesRouter 严守 < 1,500 tok 硬预算并保留关键边界�
   ]);
   assert.equal(router.spendApprovalRequired.mcpExposed, false);
   assert.ok(router.renderModes.external.includes('ext.custom-gpu'));
+});
+
+test('P1-2 原型链注入防护：canonicalBackendId 拒绝危险属性名且 buildCapabilities 不泄漏函数', () => {
+  for (const id of ['constructor', '__proto__', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']) {
+    let out = null;
+    assert.doesNotThrow(() => { out = canonicalBackendId(id); }, `canonicalBackendId(${id}) 不得抛错`);
+    assert.notEqual(typeof out, 'function', `canonicalBackendId(${id}) 不得返回函数`);
+    assert.ok(out === null || typeof out === 'string', `canonicalBackendId(${id}) 只能返回字符串或 null`);
+  }
+  assert.equal(canonicalBackendId('constructor'), null);
+  assert.equal(canonicalBackendId('blender'), 'ext.blender');
+  assert.equal(canonicalBackendId('pathtrace'), 'beiming-pt');
+
+  const caps = buildCapabilities({ backends: ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'] });
+  assert.ok(caps.backends.every((b) => typeof b.id === 'string'));
+  assert.ok(!caps.backends.some((b) => b.id === 'constructor' || b.id === '__proto__' || b.id === 'toString'));
+  assert.equal(JSON.stringify(caps).includes('[Function'), false, '不得序列化出函数');
 });
 
 test('零宿主路径与密钥泄漏：传入敏感 root 与 env 绝不出现在输出中', () => {

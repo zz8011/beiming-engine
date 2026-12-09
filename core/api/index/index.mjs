@@ -30,39 +30,97 @@ function formatL1Item(doc) {
   };
 }
 
-function fitSliceToTokens(value, maxTokens = L2_SLICE_TOKEN_LIMIT - 40) {
-  if (estimateTokens(JSON.stringify(value)) <= maxTokens) return value;
-  if (typeof value === 'string') return truncateToTokens(value, maxTokens);
+/** 按 JSON.stringify 后的表示度量 token：key 与字符串值都必须计入引号与转义字符。 */
+function jsonTokens(value) {
+  return estimateTokens(JSON.stringify(value));
+}
+
+/**
+ * 按 JSON 转义后的表示二分截断字符串，保证 estimateTokens(JSON.stringify(out)) <= maxTokens。
+ * 通过 Array.from 按码点切片，绝不劈裂 UTF-16 代理对。
+ */
+function fitStringToJsonTokens(value, maxTokens) {
+  const text = String(value ?? '');
+  if (jsonTokens(text) <= maxTokens) return text;
+  const suffix = '…';
+  const chars = Array.from(text);
+  if (estimateTokens(JSON.stringify(suffix)) >= maxTokens) return '';
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = chars.slice(0, mid).join('') + suffix;
+    if (jsonTokens(candidate) <= maxTokens) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? chars.slice(0, lo).join('') + suffix : '';
+}
+
+/** 将字符串值截断到能装入 { ...kept, [key]: fitted } 的 JSON 预算内；放不下返回 null。 */
+function fitStringIntoObject(kept, key, value, maxTokens) {
+  const text = String(value ?? '');
+  if (jsonTokens({ ...kept, [key]: text }) <= maxTokens) return text;
+  const suffix = '…';
+  const chars = Array.from(text);
+  if (jsonTokens({ ...kept, [key]: suffix }) > maxTokens) return null;
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = { ...kept, [key]: chars.slice(0, mid).join('') + suffix };
+    if (jsonTokens(candidate) <= maxTokens) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? chars.slice(0, lo).join('') + suffix : null;
+}
+
+export function fitSliceToTokens(value, maxTokens = L2_SLICE_TOKEN_LIMIT - 40) {
+  if (jsonTokens(value) <= maxTokens) return value;
+  if (typeof value === 'string') return fitStringToJsonTokens(value, maxTokens);
+  // 预留给 `_truncated` 标记的 token 余量，保证即使追加截断标记也不超硬预算。
+  const MARKER_TOKEN_MARGIN = 24;
   if (Array.isArray(value)) {
     const kept = [];
+    const budget = Math.max(0, maxTokens - MARKER_TOKEN_MARGIN);
     for (const item of value) {
-      const next = [...kept, item];
-      if (estimateTokens(JSON.stringify(next)) <= maxTokens - 12) kept.push(item);
-      else break;
+      if (jsonTokens([...kept, item]) <= budget) {
+        kept.push(item);
+        continue;
+      }
+      // 尝试截断当前项后纳入；仍放不下则停止继续收集。
+      const room = Math.max(0, budget - jsonTokens(kept) - estimateTokens(JSON.stringify(null)));
+      const fitted = fitSliceToTokens(item, room);
+      if (jsonTokens([...kept, fitted]) <= budget) kept.push(fitted);
+      break;
     }
     if (kept.length < value.length) kept.push({ _truncated: true, omitted: value.length - kept.length });
     return kept;
   }
   if (value && typeof value === 'object') {
     const kept = {};
+    const budget = Math.max(0, maxTokens - MARKER_TOKEN_MARGIN);
     let omitted = 0;
     for (const [k, v] of Object.entries(value)) {
       const candidate = { ...kept, [k]: v };
-      if (estimateTokens(JSON.stringify(candidate)) <= maxTokens - 20) {
+      if (jsonTokens(candidate) <= budget) {
         kept[k] = v;
-      } else if (typeof v === 'string') {
-        const room = maxTokens - estimateTokens(JSON.stringify(kept)) - estimateTokens(k) - 24;
-        if (room > 8) kept[k] = truncateToTokens(v, room);
-        else omitted += 1;
-      } else if (Array.isArray(v)) {
-        const room = maxTokens - estimateTokens(JSON.stringify(kept)) - estimateTokens(k) - 24;
-        if (room > 16) kept[k] = fitSliceToTokens(v, room);
-        else omitted += 1;
+        continue;
+      }
+      let fitted = null;
+      if (typeof v === 'string') {
+        fitted = fitStringIntoObject(kept, k, v, budget);
+      } else if (Array.isArray(v) || (v && typeof v === 'object')) {
+        const room = Math.max(0, budget - jsonTokens({ ...kept, [k]: null }));
+        const trimmed = fitSliceToTokens(v, room);
+        fitted = jsonTokens({ ...kept, [k]: trimmed }) <= budget ? trimmed : null;
+      }
+      if (fitted !== null && jsonTokens({ ...kept, [k]: fitted }) <= budget) {
+        kept[k] = fitted;
       } else {
         omitted += 1;
       }
     }
-    if (omitted > 0) kept._truncated = omitted;
+    if (omitted > 0 && jsonTokens({ ...kept, _truncated: omitted }) <= maxTokens) kept._truncated = omitted;
     return kept;
   }
   return value;
@@ -222,6 +280,7 @@ export function createCompiledIndex(options = {}) {
       byNamespace: countsByNamespace(),
       excludedL0Count,
       packProviders: [...compiled.providerIds],
+      providerErrors: compiled.providerErrors.map((e) => ({ providerId: e.providerId, error: e.error })),
     };
   }
 
