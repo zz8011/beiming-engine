@@ -247,25 +247,35 @@ const STANDARD_RECIPES = Object.freeze([
   'recipe:multi-pass-vfx-teaser-12s',
 ]);
 
+// 原型链危险属性名：即便通过首字符校验，也绝不作为 backendId 放行，防止经普通对象原型链查表
+// 命中 Object.prototype 上的 constructor/toString 等函数或对象，污染后端清册或后续 startsWith 抛错。
+const PROTOTYPE_DANGER_IDS = new Set([
+  'constructor', '__proto__', 'prototype', 'tostring', 'tolocalestring', 'valueof',
+  'hasownproperty', 'isprototypeof', 'propertyisenumerable',
+]);
+
 function safeId(value) {
   const s = String(value ?? '').trim();
   if (!s || s.includes('/') || s.includes('\\')) return null;
+  if (PROTOTYPE_DANGER_IDS.has(s.toLowerCase())) return null;
   return /^[a-z0-9][a-z0-9._<>-]{0,63}$/i.test(s) ? s : null;
 }
 
 // SPI 短名别名 → 规范 backendId 归一化表（与 core/api/index/bm25.mjs 的 BACKEND_ALIAS_NORM 同源，对齐 CNV-BEIMING-EXP-59）。
-const BACKEND_ALIAS_NORM = Object.freeze({
+// null-prototype + Object.hasOwn 查表，杜绝 'constructor'/'toString' 经原型链命中。
+const BACKEND_ALIAS_NORM = Object.freeze(Object.assign(Object.create(null), {
   webgpu: 'beiming-webgpu', three: 'beiming-webgpu', 'raster-tsl': 'beiming-webgpu',
   page: 'beiming-page', 'legacy-page': 'beiming-page', raea: 'beiming-raea', 'ext.raea': 'beiming-raea',
   pathtrace: 'beiming-pt', 'ext.pt': 'beiming-pt', core: 'beiming-core-pt', vork: 'beiming-vork', 'ext.vork': 'beiming-vork',
   blender: 'ext.blender',
-});
+}));
 
 /** 将 SPI 短名别名归一化为规范 backendId（如 blender → ext.blender、pathtrace → beiming-pt）。 */
 export function canonicalBackendId(value) {
   const clean = safeId(value);
   if (!clean) return null;
-  return BACKEND_ALIAS_NORM[clean.toLowerCase()] ?? clean;
+  const key = clean.toLowerCase();
+  return Object.hasOwn(BACKEND_ALIAS_NORM, key) ? BACKEND_ALIAS_NORM[key] : clean;
 }
 
 function collectRegisteredIds(collection) {

@@ -159,3 +159,33 @@ test('非法入参 Fail-Closed：未知分面、非法 limit、空索引均安�
   assert.deepEqual(miss.hits, []);
   assert.ok(miss.relaxedHints.length > 0);
 });
+
+test('P1-2 原型链注入防护：危险属性名索引/检索零异常且不污染原型', () => {
+  const dangerous = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'];
+  const index = createBm25Index([{
+    id: 'evil-proto-probe',
+    ns: 'card',
+    grade: 'L1',
+    costBand: 'low',
+    title: 'constructor __proto__ toString hasOwnProperty valueOf',
+    summary: '原型链危险名探针',
+    tags: dangerous,
+    backends: dangerous,
+  }]);
+
+  for (const q of dangerous) {
+    assert.doesNotThrow(() => index.search(q), `search(${q}) 不得抛错`);
+    assert.doesNotThrow(() => index.search('', { backends: [q] }), `backend 过滤 ${q} 不得抛错`);
+  }
+
+  const hits = index.search('', {});
+  for (const hit of hits.hits) {
+    assert.ok(hit.doc.backends.every((b) => typeof b === 'string'), 'doc.backends 不得泄漏函数');
+    assert.ok(JSON.stringify(hit.doc).includes('[Function') === false);
+  }
+
+  // 原型未被污染，Object.prototype 保持原状
+  assert.equal({}.constructor, Object);
+  assert.equal(Object.prototype.constructor, Object);
+  assert.equal({}.polluted, undefined);
+});

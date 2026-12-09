@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBuiltinMitPackProvider, createPackProviderRegistry } from '../../kernel/spi.mjs';
-import { buildCapabilities } from '../capabilities.mjs';
+import { buildCapabilities, canonicalBackendId } from '../capabilities.mjs';
 import {
   createCompiledIndex,
   createCompiledIndexAsync,
   estimateTokens,
+  fitSliceToTokens,
   L0_ROUTER_TOKEN_LIMIT,
   L1_ITEM_SUMMARY_TOKEN_LIMIT,
   L1_SEARCH_TOKEN_LIMIT,
@@ -18,6 +20,20 @@ import {
 } from './index.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+
+function hasLoneSurrogate(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
 
 test('estimateTokens 统一遵循 Math.ceil(utf8Bytes / 3.5)', () => {
   assert.equal(estimateTokens(''), 0);
@@ -248,4 +264,100 @@ test('CNV-BEIMING-EXP-59: doc 侧 backends 经 canonical 规范化对齐 ext.*',
   const index = createCompiledIndex({ root: REPO_ROOT, packProviders: [{ id: 'alias-probe', exportIndexEntries() { return [{ id: 'ext/alias-blender@1', ns: 'asset', title: '别名后端探针', summary: 'blender 短名归一化为 ext.blender', backends: ['blender'], grade: 'L1', costBand: 'low' }]; } }] });
   assert.deepEqual(index.get('ext/alias-blender@1').backends, ['ext.blender']);
   assert.ok(index.search('别名后端', { backends: ['ext.blender'] }).items.some((i) => i.id === 'ext/alias-blender@1'));
+});
+
+test('P1-1 异步 provider reject 被故障隔离且保留诊断信息，ready() 不抛错', async () => {
+  const index = createCompiledIndex({
+    packProviders: [
+      { id: 'ok-provider', async exportIndexEntries() { return [{ id: 'ok-entry', ns: 'asset', title: 'ok', summary: 'ok', backends: ['beiming-webgpu'], grade: 'L1' }]; } },
+      { id: 'boom-provider', async search() { await new Promise((r) => setTimeout(r, 1)); throw new Error('search-boom'); } },
+    ],
+  });
+  await assert.doesNotReject(() => index.ready());
+  assert.ok(index.get('ok-entry'), '成功 provider 的条目必须照常加载');
+  const errors = index.stats().providerErrors;
+  assert.ok(Array.isArray(errors));
+  assert.ok(errors.some((e) => e.providerId === 'boom-provider' && e.error === 'search-boom'), '应保留 provider reject 诊断信息');
+});
+
+test('P1-1 子进程硬断言：延迟调用/不调用 ready() 均触发 0 次 unhandledRejection', () => {
+  const moduleUrl = new URL('./index.mjs', import.meta.url).href;
+  const script = `
+import { createCompiledIndex } from ${JSON.stringify(moduleUrl)};
+let unhandled = 0;
+process.on('unhandledRejection', () => { unhandled += 1; });
+const scenario = process.env.SCENARIO;
+const provider = {
+  id: 'boom',
+  async exportIndexEntries() {
+    await new Promise((r) => setTimeout(r, 5));
+    throw new Error('provider-boom');
+  },
+};
+const idx = createCompiledIndex({ packProviders: [provider] });
+setTimeout(async () => {
+  if (scenario === 'ready-late') await idx.ready();
+  if (unhandled !== 0) {
+    console.error('UNHANDLED_REJECTIONS=' + unhandled);
+    process.exit(1);
+  }
+  process.exit(0);
+}, 40);
+`;
+  for (const scenario of ['never-ready', 'ready-late']) {
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, SCENARIO: scenario },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(res.status, 0, `scenario=${scenario} 必须 0 次 unhandledRejection：\n${res.stderr}\n${res.stdout}`);
+  }
+});
+
+test('P1-2 原型链注入防护：doc.backends 不泄漏 null/函数且 canonical 拒绝危险名', () => {
+  assert.equal(canonicalBackendId('constructor'), null);
+  const index = createCompiledIndex({
+    packProviders: [{
+      id: 'proto-probe',
+      exportIndexEntries() {
+        return [{
+          id: 'evil-proto-probe',
+          ns: 'asset',
+          title: '原型链注入探针',
+          summary: 'constructor __proto__ toString hasOwnProperty valueOf',
+          backends: ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'],
+          grade: 'L1',
+          costBand: 'low',
+        }];
+      },
+    }],
+  });
+  const doc = index.get('evil-proto-probe');
+  assert.ok(doc);
+  assert.ok(doc.backends.every((b) => typeof b === 'string'), 'doc.backends 不得泄漏函数');
+  assert.equal(JSON.stringify(doc.backends).includes('null'), false, 'doc.backends 不得序列化为 null');
+  assert.ok(!doc.backends.includes('constructor'));
+  assert.ok(!doc.backends.includes('__proto__'));
+});
+
+test('P1-3 fitSliceToTokens 按 JSON.stringify 度量：控制字符/转义字符不超预算且不劈裂代理对', () => {
+  const controlHeavy = '\u001b'.repeat(5500);
+  const escapeHeavy = 'a\n"b\\c\td\u0000\u001f'.repeat(200);
+  const evilKey = controlHeavy.slice(0, 20);
+
+  for (const budget of [1500, 400, 120, 40]) {
+    const fitted = fitSliceToTokens({ ctrl: controlHeavy, mixed: escapeHeavy, [evilKey]: controlHeavy }, budget);
+    const tokens = estimateTokens(JSON.stringify(fitted));
+    assert.ok(tokens <= budget, `预算 ${budget} 超限: ${tokens}`);
+  }
+
+  // 直接以默认 L2 预算跑大 value，硬断言 <= L2_SLICE_TOKEN_LIMIT
+  const fittedDefault = fitSliceToTokens({ ctrl: controlHeavy }, L2_SLICE_TOKEN_LIMIT - 40);
+  assert.ok(estimateTokens(JSON.stringify(fittedDefault)) <= L2_SLICE_TOKEN_LIMIT);
+
+  // 截断边界必须保持 UTF-16 代理对完整
+  const emojiHeavy = '🎨'.repeat(400) + '尾';
+  const clipped = fitSliceToTokens({ emoji: emojiHeavy }, 100);
+  assert.ok(estimateTokens(JSON.stringify(clipped)) <= 100);
+  assert.equal(hasLoneSurrogate(clipped.emoji ?? ''), false, '字符串截断不得产生孤立代理项');
 });
