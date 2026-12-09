@@ -48,8 +48,8 @@ const activeChildren = new Set();
 let blenderState = null, scratchDir = null, workspaceDir = null, renderSeq = 0;
 let shuttingDown = false, shutdownPromise = null, requestQueue = Promise.resolve();
 const emptySession = () => ({
-  width: 640, height: 360, fps: '24/1', frames: 1, seed: 0,
-  samples: 16, denoise: false, angleDeg: 0, position: 'start', tracks: [], workerOpened: false,
+  width: 640, height: 360, fps: '24/1', frames: 1, shotIn: 0, seed: 0,
+  samples: 16, denoise: false, angleDeg: 0, position: 'start', shutterSamples: null, tracks: [], workerOpened: false,
 });
 let sessionState = emptySession();
 
@@ -127,8 +127,11 @@ async function killAndReapChild(child) {
       activeChildren.delete(child); resolve();
     };
     child.once('exit', done); child.once('close', done); child.once('error', done);
-    signalProcessTree(child, 'SIGTERM');
-    if (process.platform === 'win32' && child.pid) void runWin32Taskkill(child.pid).then(() => { if (child.exitCode !== null || child.signalCode !== null) done(); });
+    if (process.platform === 'win32' && child.pid) {
+      void runWin32Taskkill(child.pid).then(() => { if (!settled) { if (child.exitCode !== null || child.signalCode !== null) done(); else signalProcessTree(child, 'SIGKILL'); } });
+    } else {
+      signalProcessTree(child, 'SIGTERM');
+    }
     graceTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
         signalProcessTree(child, 'SIGKILL');
@@ -275,10 +278,13 @@ function decodeLinearRgbaF32ToSrgb8(buf, pixelCount) {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength), out = new Uint8Array(pixelCount * 4);
   for (let i = 0; i < pixelCount; i++) {
     const b = i * 16, a = view.getFloat32(b + 12, true);
-    out[i * 4] = linearToSrgbByte(view.getFloat32(b, true));
-    out[i * 4 + 1] = linearToSrgbByte(view.getFloat32(b + 4, true));
-    out[i * 4 + 2] = linearToSrgbByte(view.getFloat32(b + 8, true));
-    out[i * 4 + 3] = (!Number.isFinite(a) || a <= 0) ? 0 : Math.round(Math.min(1, a) * 255);
+    const alpha = Number.isFinite(a) ? Math.min(1, Math.max(0, a)) : 0;
+    let r = view.getFloat32(b, true), g = view.getFloat32(b + 4, true), bl = view.getFloat32(b + 8, true);
+    if (alpha > 1e-6) { r /= alpha; g /= alpha; bl /= alpha; } else { r = 0; g = 0; bl = 0; }
+    out[i * 4] = linearToSrgbByte(r);
+    out[i * 4 + 1] = linearToSrgbByte(g);
+    out[i * 4 + 2] = linearToSrgbByte(bl);
+    out[i * 4 + 3] = Math.round(alpha * 255);
   }
   return out;
 }
@@ -359,15 +365,19 @@ async function handleOpen(id, params) {
   await stopBlenderProcess('重建 Blender 会话', { sendQuit: true });
   cleanupDirs();
   const shot = isPlainObject(params?.shot) ? params.shot : {}, sz = extractSize(shot), pSz = extractSize(params);
+  const shutter = isPlainObject(shot.shutter) ? shot.shutter : {};
+  const rawAngle = shutter.angleDeg ?? shot.angleDeg, rawPos = shutter.position ?? shot.position;
   sessionState = {
     width: sz.width ?? pSz.width ?? 640, height: sz.height ?? pSz.height ?? 360,
     fps: formatRationalFps(shot.output?.fps ?? shot.fps ?? params?.fps),
     frames: posInt(shot.frames) ?? (Number.isSafeInteger(shot.out) && Number.isSafeInteger(shot.in) && shot.out > shot.in ? shot.out - shot.in : 1),
+    shotIn: Number.isInteger(shot.in) && shot.in >= 0 ? shot.in : 0,
     seed: nonNegInt(shot.seed) ?? nonNegInt(params?.seed) ?? 0,
     samples: posInt(shot.samples) ?? posInt(shot.render?.samples) ?? 16,
     denoise: optBool(shot.denoise) ?? false,
-    angleDeg: typeof shot.angleDeg === 'number' && Number.isFinite(shot.angleDeg) ? shot.angleDeg : 0,
-    position: ['start', 'center', 'end'].includes(shot.position) ? shot.position : 'start',
+    angleDeg: typeof rawAngle === 'number' && Number.isFinite(rawAngle) && rawAngle >= 0 ? rawAngle : 0,
+    position: ['start', 'center', 'end'].includes(rawPos) ? rawPos : 'start',
+    shutterSamples: posInt(shutter.samples ?? shot.shutterSamples),
     tracks: Array.isArray(shot.tracks) ? shot.tracks : (Array.isArray(params?.tracks) ? params.tracks : []),
     workerOpened: false,
   };
@@ -400,20 +410,26 @@ async function handleRender(id, params) {
       sessionState.workerOpened = true;
     }
   }
-  const frame = nonNegInt(params?.frame) ?? nonNegInt(opts.frame) ?? 0;
+  const globalFrame = nonNegInt(params?.frame) ?? nonNegInt(opts.frame) ?? 0;
+  const localFrame = Math.max(0, globalFrame - sessionState.shotIn);
   const pSz = extractSize(params), oSz = extractSize(opts);
   const width = pSz.width ?? oSz.width ?? sessionState.width, height = pSz.height ?? oSz.height ?? sessionState.height;
   const reqAov = Array.isArray(opts.aov) ? opts.aov.filter((n) => Object.hasOwn(AUX_SPEC, n)) : [];
+  const oSh = isPlainObject(opts.shutter) ? opts.shutter : {}, pSh = isPlainObject(params?.shutter) ? params.shutter : {};
+  const rawAngle = opts.angleDeg ?? oSh.angleDeg ?? params?.angleDeg ?? pSh.angleDeg;
+  const rawPos = opts.position ?? oSh.position ?? params?.position ?? pSh.position;
+  const shutterSamples = posInt(oSh.samples ?? opts.shutterSamples ?? pSh.samples ?? params?.shutterSamples) ?? sessionState.shutterSamples;
   const plan = {
     size: [width, height], samples: posInt(opts.samples) ?? posInt(params?.samples) ?? sessionState.samples,
     denoise: optBool(opts.denoise) ?? optBool(params?.denoise) ?? sessionState.denoise, layers: ['color', ...new Set(reqAov)],
-    angleDeg: typeof opts.angleDeg === 'number' && Number.isFinite(opts.angleDeg) ? opts.angleDeg : sessionState.angleDeg,
-    position: ['start', 'center', 'end'].includes(opts.position) ? opts.position : sessionState.position,
+    angleDeg: typeof rawAngle === 'number' && Number.isFinite(rawAngle) && rawAngle >= 0 ? rawAngle : sessionState.angleDeg,
+    position: ['start', 'center', 'end'].includes(rawPos) ? rawPos : sessionState.position,
+    ...(shutterSamples !== null ? { shutterSamples } : {}),
   };
-  const frameDir = `f_${frame}_${renderSeq++}`;
+  const frameDir = `f_${localFrame}_${renderSeq++}`;
   const rawTracks = Array.isArray(params?.tracks) ? params.tracks : (Array.isArray(opts.tracks) ? opts.tracks : sessionState.tracks);
   const tracks = Array.isArray(rawTracks) ? rawTracks : [];
-  const body = { f: frame, frame, workspace: workspaceDir, dir: frameDir, plan, tracks };
+  const body = { f: localFrame, frame: localFrame, workspace: workspaceDir, dir: frameDir, plan, tracks };
   try {
     const res = await invokeBlender(id, blenderState, 'render', body, 120_000);
     if (res === null) return;
@@ -439,7 +455,7 @@ async function handleRender(id, params) {
     send({
       id, ok: true,
       result: {
-        frame, width, height, colorSpace: 'srgb', format: 'rgba8',
+        frame: globalFrame, width, height, colorSpace: 'srgb', format: 'rgba8',
         pixelsBase64: Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength).toString('base64'),
         ...(hasAux ? { aux: auxOut } : {}), ...(Object.keys(telemetry).length > 0 ? { telemetry } : {}),
       },
@@ -456,13 +472,13 @@ async function handle(req) {
     if (op === 'render') { await handleRender(id, params); return; }
     if (op === 'probe' || op === 'query') {
       if (!blenderState) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', 'Blender 会话尚未打开'); return; }
-      const frame = nonNegInt(params?.frame) ?? 0;
+      const globalFrame = nonNegInt(params?.frame) ?? 0, localFrame = Math.max(0, globalFrame - sessionState.shotIn);
       const tracks = { ...(Array.isArray(params?.tracks) ? { tracks: params.tracks } : {}), ...(Array.isArray(params?.initialTracks) ? { initialTracks: params.initialTracks } : {}) };
-      if (op === 'probe' && !isPlainObject(params?.plan)) { send({ id, ok: true, result: { ok: true, hello: blenderState.hello, executable: blenderBin, frame } }); return; }
+      if (op === 'probe' && !isPlainObject(params?.plan)) { send({ id, ok: true, result: { ok: true, hello: blenderState.hello, executable: blenderBin, frame: globalFrame } }); return; }
       const plan = op === 'query' ? normalizeQueryPlan(params) : params.plan;
       if (!plan) { failResult(id, 'INVALID_ARGUMENT', 'ext.blender query 需要 plan.kind（或 kind）非空字符串参数'); return; }
       const pSz = extractSize(params);
-      const body = op === 'probe' ? { frame, plan, size: [pSz.width ?? sessionState.width, pSz.height ?? sessionState.height], ...tracks } : { frame, plan, ...tracks };
+      const body = op === 'probe' ? { frame: localFrame, plan, size: [pSz.width ?? sessionState.width, pSz.height ?? sessionState.height], ...tracks } : { frame: localFrame, plan, ...tracks };
       const res = await invokeBlender(id, blenderState, op, body, 30_000, 'INVALID_VALUE');
       if (res !== null) send({ id, ok: true, result: res });
       return;

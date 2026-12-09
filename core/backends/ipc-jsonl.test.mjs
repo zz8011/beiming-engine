@@ -537,3 +537,50 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
   assert.equal(await waitForPidDead(hangServePid), true, 'AbortSignal 取消后挂起 serve 孙进程必须已回收');
 });
 
+test('createIpcJsonlClient 仅在 Windows .cmd/.bat 附带 shell: true，且 abort 关闭 stdin 触发子进程退出', async (t) => {
+  const seen = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    seen.push({ cmd, opts });
+    return spawn(process.execPath, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  };
+  const c1 = createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: 'mock-tool.cmd', spawnFn: fakeSpawn, timeoutMs: 2000 });
+  const c2 = createIpcJsonlClient({ backendId: 'ext.shell-exe', command: 'mock-tool', spawnFn: fakeSpawn, timeoutMs: 2000 });
+  assert.equal(Boolean(seen[0].opts.shell), process.platform === 'win32');
+  assert.equal(seen[1].opts.shell, undefined);
+  await c1.close();
+  await c2.close();
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-stdin-reap-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, 'stdin-closed.txt');
+  const script = path.join(dir, 'reap-worker.mjs');
+  await fs.writeFile(script, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const finish = () => { fs.writeFileSync(${JSON.stringify(marker)}, 'closed'); process.exit(0); };
+process.stdin.once('end', finish);
+process.stdin.once('close', finish);
+process.once('SIGTERM', finish);
+rl.on('line', (l) => {
+  const r = JSON.parse(l);
+  if (r.op === 'caps') process.stdout.write(JSON.stringify({ id: r.id, ok: true, result: { format: 'caps/1.0', backendId: 'ext.stdin-reap', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl', formats: ['rgba8'], aov: [], sceneQuery: [] } }) + '\\n');
+  else if (r.op === 'open') process.stdout.write(JSON.stringify({ id: r.id, ok: true, result: { opened: true } }) + '\\n');
+  else if (r.op === 'render') process.stderr.write('READY_HANG\\n');
+});
+`, 'utf8');
+  const tracker = createTrackedHangSpawn();
+  const controller = new AbortController();
+  const backend = createIpcJsonlBackend({ id: 'ext.stdin-reap', command: process.execPath, args: [script], timeoutMs: 10_000, spawnFn: tracker.spawnFn });
+  const session = await backend.open({ id: 's1' }, controller.signal);
+  const pending = session.renderFrame(0);
+  await tracker.readyHang;
+  controller.abort(new Error('abort-stdin-close'));
+  await assert.rejects(pending, /abort-stdin-close/);
+  await session.close();
+  await tracker.childExited;
+  const child = tracker.getChild();
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+  if (child.exitCode === 0) assert.equal(fsSync.readFileSync(marker, 'utf8'), 'closed');
+});
+

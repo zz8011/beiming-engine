@@ -13,6 +13,35 @@ import { assertFramePacket } from './frame-packet.mjs';
 
 export const DEFAULT_IPC_TIMEOUT_MS = 15_000;
 const KILL_GRACE_MS = 300;
+const WIN32_TASKKILL_TIMEOUT_MS = 2_000;
+
+function runWin32Taskkill(pid) {
+  if (process.platform !== 'win32' || !pid) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      resolve();
+    };
+    let killer;
+    try {
+      killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } catch {
+      finish();
+      return;
+    }
+    timer = setTimeout(() => {
+      try { killer.kill('SIGKILL'); } catch { /* 忽略 */ }
+      finish();
+    }, WIN32_TASKKILL_TIMEOUT_MS);
+    timer.unref?.();
+    killer.once('close', finish);
+    killer.once('error', finish);
+  });
+}
 
 function unavailableError(backendId, message, received = backendId) {
   return new CoreError({
@@ -108,11 +137,13 @@ export function createIpcJsonlClient({
   }
   // 未注入 env（或空对象）时让子进程继承宿主环境，避免缺失 PATH 等系统键无故破坏 spawn。
   const spawnEnv = plainRecord(env) && Object.keys(env).length > 0 ? { ...env } : undefined;
+  const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
   const child = spawnFn(command, Array.isArray(args) ? args : [], {
     cwd,
     env: spawnEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
+    ...(useShell ? { shell: true } : {}),
   });
 
   const pending = new Map();
@@ -143,24 +174,53 @@ export function createIpcJsonlClient({
     closed = true;
     detachSessionSignal();
     terminatePromise = (async () => {
-      try { child.stdin?.end(); } catch { /* 管道可能已关闭 */ }
+      try { child.stdin?.end?.(); } catch { /* 管道可能已关闭 */ }
+      try { child.stdin?.destroy?.(); } catch { /* 管道可能已关闭 */ }
       if (child.exitCode !== null || child.signalCode !== null) return;
       await new Promise((resolve) => {
         let settled = false;
         let force = null;
+        let hard = null;
         const done = () => {
           if (settled) return;
           settled = true;
           if (force !== null) { clearTimeout(force); force = null; }
+          if (hard !== null) { clearTimeout(hard); hard = null; }
+          child.off?.('exit', done);
+          child.off?.('close', done);
           resolve();
         };
         child.once('exit', done);
-        try { child.kill('SIGTERM'); } catch { done(); }
+        child.once('close', done);
+        if (process.platform === 'win32') {
+          // Windows 上 child.kill('SIGTERM') 直接 TerminateProcess 会留下孙进程孤儿；
+          // 先靠关闭 stdin 触发 worker 优雅回收孙进程树，宽限期满再用 taskkill /T /F 强清整棵树。
+          force = setTimeout(() => {
+            force = null;
+            if (settled || child.exitCode !== null || child.signalCode !== null) { done(); return; }
+            void runWin32Taskkill(child.pid).then(() => {
+              if (settled) return;
+              if (child.exitCode === null && child.signalCode === null) {
+                try { child.kill('SIGKILL'); } catch { /* 忽略已退出 */ }
+              }
+              if (child.exitCode !== null || child.signalCode !== null) { done(); return; }
+              hard = setTimeout(done, KILL_GRACE_MS);
+              hard.unref?.();
+            });
+          }, KILL_GRACE_MS);
+          force.unref?.();
+          return;
+        }
+        try { child.kill('SIGTERM'); } catch { done(); return; }
         force = setTimeout(() => {
-          if (child.exitCode === null) {
+          force = null;
+          if (settled) return;
+          if (child.exitCode === null && child.signalCode === null) {
             try { child.kill('SIGKILL'); } catch { /* 忽略已退出 */ }
           }
-          done();
+          if (child.exitCode !== null || child.signalCode !== null) { done(); return; }
+          hard = setTimeout(done, KILL_GRACE_MS);
+          hard.unref?.();
         }, KILL_GRACE_MS);
         force.unref?.();
       });
@@ -230,7 +290,7 @@ export function createIpcJsonlClient({
     if (sessionSignal?.aborted) return Promise.reject(abortError(sessionSignal));
     const signal = reqOpts.signal;
     if (signal?.aborted) return Promise.reject(abortError(signal));
-    if (closed || child.exitCode !== null) {
+    if (closed || child.exitCode !== null || child.signalCode !== null) {
       return Promise.reject(unavailableError(backendId, `后端子进程 ${backendId} 已关闭`));
     }
     if (child.stdin.destroyed || !child.stdin.writable) {
@@ -286,7 +346,7 @@ export function createIpcJsonlClient({
 
   async function close() {
     detachSessionSignal();
-    if (!closed && child.exitCode === null) {
+    if (!closed && child.exitCode === null && child.signalCode === null) {
       try { await request('close', {}, { timeoutMs: Math.min(1000, timeoutMs) }); } catch { /* 尽力通知关闭 */ }
     }
     rl.close();

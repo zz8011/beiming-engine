@@ -107,9 +107,8 @@ rl.on('line', (line) => {
       return;
     }
     reply({
-      id: job.id,
-      ok: true,
-      result: { kind: job.plan.kind, of: job.plan.of, tol: job.plan.tol, items: [{ a: 'hero', value: 1.25, unit: 'm', at: [0, 0, 0, 1, 2, 3] }] },
+      id: job.id, ok: true,
+      result: { kind: job.plan.kind, frame: job.frame, of: job.plan.of, tol: job.plan.tol, items: [{ a: 'hero', value: 1.25, unit: 'm', at: [0, 0, 0, 1, 2, 3] }] },
     });
     return;
   }
@@ -127,20 +126,17 @@ rl.on('line', (line) => {
     }
     const outDir = path.join(job.workspace, job.dir);
     fs.mkdirSync(outDir, { recursive: true });
-    // 4 个像素（2x2），覆盖线性段、伽马段、越界截断与透明通道
+    // 4 个像素（2x2），覆盖线性段、预乘反预乘截断、全透明归零与半透明预乘白
     const lin = [
       [0.0, 0.002, 0.21404114, 1.0],
       [1.5, -0.2, 0.5, 0.5],
       [0.1, 0.2, 0.3, 0.0],
-      [1.0, 1.0, 1.0, 1.0],
+      job.plan.angleDeg === 180 ? [0.5, 0.5, 0.5, 0.5] : [1.0, 1.0, 1.0, 1.0],
     ];
     const colorBuf = Buffer.alloc(w * h * 4 * 4);
     for (let i = 0; i < w * h; i++) {
       const px = lin[i % lin.length];
-      colorBuf.writeFloatLE(px[0], i * 16);
-      colorBuf.writeFloatLE(px[1], i * 16 + 4);
-      colorBuf.writeFloatLE(px[2], i * 16 + 8);
-      colorBuf.writeFloatLE(px[3], i * 16 + 12);
+      for (let c = 0; c < 4; c++) colorBuf.writeFloatLE(px[c], i * 16 + c * 4);
     }
     const colorRel = job.dir + '/color.f32';
     fs.writeFileSync(path.join(job.workspace, colorRel), colorBuf);
@@ -173,14 +169,12 @@ rl.on('line', (line) => {
       layers.objectId = { file: rel, shape: [h, w, 1], components: ['id'], hash: sha256(idBuf) };
     }
     reply({
-      id: job.id,
-      ok: true,
+      id: job.id, ok: true,
       result: {
-        layers,
-        timing: { stateMs: 0.4, renderMs: 4.5, readbackMs: 0.6 },
+        layers, timing: { stateMs: 0.4, renderMs: 4.5, readbackMs: 0.6 },
         entities: [{ id: 'hero', box: [0.1, 0.1, 0.8, 0.8] }],
         texts: [{ text: 'HI', box: [0.2, 0.2, 0.4, 0.3] }],
-        stats: { samples: job.plan.samples },
+        stats: { samples: job.plan.samples, frame: job.frame, f: job.f, angleDeg: job.plan.angleDeg, position: job.plan.position, shutterSamples: job.plan.shutterSamples ?? null },
         f: job.f,
       },
     });
@@ -372,10 +366,10 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   assert.ok(frame0.pixels instanceof Uint8Array);
   // 像素 0: linear [0.0, 0.002, 0.21404114, 1.0] -> sRGB [0, 7, 128, 255]
   assert.deepEqual([...frame0.pixels.slice(0, 4)], [0, 7, 128, 255]);
-  // 像素 1: linear [1.5, -0.2, 0.5, 0.5] -> clamp + sRGB [255, 0, 188, 128]
-  assert.deepEqual([...frame0.pixels.slice(4, 8)], [255, 0, 188, 128]);
-  // 像素 3: linear [1.0, 1.0, 1.0, 1.0] -> sRGB [255, 255, 255, 255]
-  assert.deepEqual([...frame0.pixels.slice(12, 16)], [255, 255, 255, 255]);
+  // 像素 1: premul linear [1.5, -0.2, 0.5, 0.5] -> unpremul [3.0, -0.4, 1.0] -> sRGB [255, 0, 255, 128]
+  assert.deepEqual([...frame0.pixels.slice(4, 8)], [255, 0, 255, 128]);
+  // 像素 2: alpha=0 归零；像素 3: [1, 1, 1, 1] -> [255, 255, 255, 255]
+  assert.deepEqual([...frame0.pixels.slice(8, 16)], [0, 0, 0, 0, 255, 255, 255, 255]);
 
   const depth = frame0.aux.get('depth');
   assert.ok(depth instanceof Float32Array);
@@ -400,14 +394,24 @@ test('ext.blender 协议桥端到端：强校验 --python 启动、hello/open/pr
   await session.close();
   assert.equal(await waitForPidDead(blenderPid), true, 'session.close() 后模拟 Blender 孙进程必须彻底回收');
 
-  // 1b. 标准 FilmIR shot.module + in/out 推算 frames 直接 open + renderFrame
+  // 1b. FilmIR shot.module + in=24 局部帧号换算 + 嵌套 shutter 透传 + 半透明预乘白反预乘校验
   const blenderFilmIr = await backend.open({
-    id: 's1', in: 0, out: 24, backend: 'ext.blender', module: entryPy,
+    id: 's2', in: 24, out: 48, backend: 'ext.blender', module: entryPy,
+    shutter: { angleDeg: 180, samples: 8, position: 'center' },
     colorRef: 'srgb', output: { size: [2, 2], fps: '24/1' },
   });
-  const blenderIrFrame = await blenderFilmIr.renderFrame(0, { aov: [] });
-  assert.equal(blenderIrFrame.width, 2);
-  assert.deepEqual(blenderIrFrame.telemetry?.entities, [{ id: 'hero', box: [0.1, 0.1, 0.8, 0.8] }]);
+  const s2Probe = await blenderFilmIr.probe({ frame: 27, plan: { kind: 'probe.bounds', of: ['hero'] } });
+  const s2Query = await blenderFilmIr.query({ frame: 26, kind: 'bbox3d', of: ['hero'] });
+  assert.equal(s2Probe.frame, 3);
+  assert.equal(s2Query.frame, 2);
+  const blenderIrFrame = await blenderFilmIr.renderFrame(24, { aov: [] });
+  assert.equal(blenderIrFrame.frame, 24);
+  assert.equal(blenderIrFrame.telemetry?.stats?.frame, 0);
+  assert.equal(blenderIrFrame.telemetry?.stats?.f, 0);
+  assert.equal(blenderIrFrame.telemetry?.stats?.angleDeg, 180);
+  assert.equal(blenderIrFrame.telemetry?.stats?.position, 'center');
+  assert.equal(blenderIrFrame.telemetry?.stats?.shutterSamples, 8);
+  assert.deepEqual([...blenderIrFrame.pixels.slice(12, 16)], [255, 255, 255, 128]);
   await blenderFilmIr.close();
 
   // 2. AbortSignal 取消挂起 render 后模拟 Blender 孙进程必须彻底死亡
