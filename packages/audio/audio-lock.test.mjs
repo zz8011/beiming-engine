@@ -1,14 +1,14 @@
 // packages/audio 单元测试：确定性音频资产锁（audio.lock.json）与 core .bne 清单容器校验、匹配的 Fail-Closed 边界。
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
   ALLOWED_LICENSES, AUDIO_LOCK_SCHEMA, AudioLockError, BLOCKED_NON_COMMERCIAL_MODELS, POLICY_GPU_BNE_FIRST,
   POLICY_REAL_FIRST, VALID_POLICIES, VALID_TIERS, assertCommercialSafeProvenance, computeCueKey, loadAudioLock,
-  safeUnderDir, saveAudioLock, validateLockEntry, validateRelPath, verifyLockEntry,
+  safeUnderDir, saveAudioLock, validateAudioLock, validateLockEntry, validateRelPath, verifyLockEntry,
 } from './audio-lock.mjs';
 import {
   BNE_MAGIC, BNE_MAGIC_BYTES, CORE_BNE_MANIFEST_SCHEMA, CoreBneError,
@@ -17,7 +17,7 @@ import {
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 const withTmp = fn => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'audio-lock-'));
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'audio-lock-')));
   try { return fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 const bne = (fill, len = 8) => Uint8Array.from({ length: len }, (_, i) => (i < 4 ? BNE_MAGIC_BYTES[i] : fill));
@@ -88,6 +88,28 @@ test('saveAudioLock 原子写回（建目录、无临时残留）并原样 loadA
   });
 });
 
+// 回归 EXP-PR83-P2-1：cue_id === '__proto__' 经 validateAudioLock + saveAudioLock + loadAudioLock 往返不丢键且不污染原型。
+test('validateAudioLock/saveAudioLock/loadAudioLock：cue_id === "__proto__" 往返不丢键且不污染原型', () => {
+  // 对象字面量 { __proto__: x } 会改原型而非建键，故用 Object.create(null) 构造真正拥有 __proto__ 自有键的 entries。
+  const entries = Object.create(null);
+  entries.__proto__ = entry({ cache_path: 'sfx/proto.wav', source_id: 'cue:proto' });
+  const doc = lockDoc(entries);
+
+  const validated = validateAudioLock(doc);
+  assert.ok(Object.prototype.hasOwnProperty.call(validated.entries, '__proto__'), 'validateAudioLock 不得吞掉 __proto__ 键');
+  assert.equal(Object.getPrototypeOf(validated.entries), null, 'entries 不得被污染成普通原型链');
+
+  withTmp(dir => {
+    const lockPath = path.join(dir, 'audio.lock.json');
+    saveAudioLock(lockPath, doc);
+    const loaded = loadAudioLock(lockPath);
+    assert.ok(Object.prototype.hasOwnProperty.call(loaded.entries, '__proto__'), 'loadAudioLock 读回后不得丢 __proto__ 键');
+    assert.deepEqual(loaded.entries.__proto__.source_id, 'cue:proto');
+    assert.equal(Object.getPrototypeOf(loaded.entries), null, '读回 entries 不得污染原型');
+    assert.deepEqual(Object.keys(Object.prototype), [], 'Object.prototype 不得被新增可枚举键污染');
+  });
+});
+
 test('verifyLockEntry：缓存文件缺失、非空与 sha256 一致性', () => {
   withTmp(dir => {
     const data = Buffer.from('click-audio-bytes');
@@ -126,6 +148,57 @@ test('computeCueKey：与 Python _cue_key 跨语言 golden key 逐字节对齐�
   for (const durationS of [NaN, Infinity, -Infinity, '1']) {
     assert.throws(() => computeCueKey({ durationS }), RangeError, String(durationS));
   }
+});
+
+test('computeCueKey：无 cueId 时折入规范化 tags 防碰撞，空 tags 与显式 cueId 保持兼容', () => {
+  // 空/无效 tags 必须与原 Python _cue_key golden 逐字节一致
+  for (const tags of [undefined, null, [], ['  ', ''], 'metal']) {
+    assert.equal(computeCueKey({ query: 'click', seed: 1, tags }), 'cue_8ba151ab2f5c5b22', String(tags));
+    assert.equal(computeCueKey({ query: 'a|b', seed: 0, tags }), 'cue_fb327f049155a134', String(tags));
+  }
+
+  // 无 cueId、仅 tags 不同必须产生不同键，且不同于无 tags
+  const metalKey = computeCueKey({ query: 'hit', tags: ['metal'] });
+  const woodKey = computeCueKey({ query: 'hit', tags: ['wood'] });
+  const plainKey = computeCueKey({ query: 'hit' });
+  assert.notEqual(metalKey, woodKey);
+  assert.notEqual(metalKey, plainKey);
+  assert.notEqual(woodKey, plainKey);
+
+  // tags 顺序、大小写、空白、重复规范化后必须产出完全一致的键
+  assert.equal(
+    computeCueKey({ query: 'hit', tags: ['Metal', ' wood ', 'metal', '  '] }),
+    computeCueKey({ query: 'hit', tags: ['wood', 'metal'] }),
+  );
+
+  // 含分隔符（',' / '|'）与特殊前缀走 JSON 数组序列化，严禁与多 tag 或 query 发生拼接碰撞
+  assert.notEqual(
+    computeCueKey({ query: 'hit', tags: ['a,b'] }),
+    computeCueKey({ query: 'hit', tags: ['a', 'b'] }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: 'hit', tags: ['a|b'] }),
+    computeCueKey({ query: 'hit', tags: ['a', 'b'] }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: 'hit|tags=metal' }),
+    computeCueKey({ query: 'hit', tags: ['metal'] }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: 'a|b', tags: ['metal'] }),
+    computeCueKey({ query: 'a|b' }),
+  );
+  assert.notEqual(
+    computeCueKey({ query: '[hit', tags: ['metal'] }),
+    computeCueKey({ query: 'hit', tags: ['metal'] }),
+  );
+
+  // 显式 cueId 存在时仍以 cueId 为准，不受 tags 影响
+  assert.equal(computeCueKey({ cueId: 'explicit-cue', query: 'hit', tags: ['metal'] }), 'explicit-cue');
+  assert.equal(
+    computeCueKey({ cueId: 'explicit-cue', query: 'hit', tags: ['metal'] }),
+    computeCueKey({ cueId: 'explicit-cue', query: 'hit', tags: ['wood'] }),
+  );
 });
 
 test('safeUnderDir：拒绝经符号链接逃逸目录', () => {
