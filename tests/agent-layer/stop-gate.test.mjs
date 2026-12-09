@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePython } from '../../tools/env/lib/python.mjs';
 
@@ -81,13 +81,66 @@ function runGate(cwd, payload, { env = {}, timeout = 35000 } = {}) {
   return { out: JSON.parse(lines[0]), rawStdout: r.stdout, stderr: r.stderr };
 }
 
+function runGateAsync(cwd, payload, { env = {}, timeout = 35000 } = {}) {
+  assert.ok(PY?.ok, `找不到可用 Python 解释器：${PY?.error ?? ''}`);
+  const input = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.ORCA_READ_ONLY;
+  return new Promise((resolve, reject) => {
+    const child = spawn(PY.cmd, [...(PY.args ?? []), STOP_GATE], {
+      cwd,
+      windowsHide: true,
+      env: { ...cleanEnv, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`stop-gate.py 超时（>${timeout}ms）`));
+    }, timeout);
+    child.on('error', err => { clearTimeout(timer); reject(err); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      assert.equal(code, 0, `stop-gate.py 必须始终 exit 0，实际 ${code}，stderr=${stderr}`);
+      const lines = stdout.trim().split(/\r?\n/);
+      assert.equal(lines.length, 1, `stdout 必须是单行 JSON，实际：${JSON.stringify(stdout)}`);
+      resolve({ out: JSON.parse(lines[0]), rawStdout: stdout, stderr });
+    });
+    child.stdin.end(input);
+  });
+}
+
+function isZombie(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rparen = stat.lastIndexOf(')');
+    if (rparen >= 0) {
+      const state = stat.slice(rparen + 2).trim()[0];
+      return state === 'Z' || state === 'X';
+    }
+  } catch { /* non-Linux or already reaped */ }
+  if (process.platform !== 'win32') {
+    const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', windowsHide: true });
+    if (ps.status === 0) {
+      const st = ps.stdout.trim();
+      return !st || st.startsWith('Z');
+    }
+  }
+  return false;
+}
+
 function alive(pid) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
     return e.code === 'EPERM';
   }
+  return !isZombie(pid);
 }
 
 test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', () => {
@@ -388,4 +441,45 @@ test('护栏 3 超时：20s 子进程硬超时并用 killpg 连同子进程一�
   const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   assert.ok(Number.isInteger(childPid) && childPid > 0);
   assert.equal(alive(childPid), false, '超时后 os.killpg 必须连同孙进程一起杀掉');
+});
+
+test('并发状态同步：一会话通过清理不删掉另一会话的失败计数，两会话并发失败互不覆盖', async () => {
+  const { dir, gitDir } = makeTempRepo({
+    files: {
+      [MOCK_CHECK]: [
+        'const mode = process.env.CONC_MODE || "fail-fast";',
+        'const delay = mode === "pass-slow" ? 450 : mode === "fail-slow" ? 400 : 50;',
+        'setTimeout(() => {',
+        '  if (mode === "pass-slow") process.exit(0);',
+        '  console.error(`CONC_${mode}`);',
+        '  process.exit(4);',
+        '}, delay);',
+      ].join('\n'),
+    },
+    dirty: { 'app.mjs': 'export const x = 1;\n' },
+  });
+  const statePath = path.join(gitDir, 'agy-stop-gate-state.json');
+
+  // 场景 A：conv-pass 与 conv-fail 同时启动（都看到空状态），conv-fail 先失败写状态，conv-pass 后通过清理只删自己
+  const [failFastRes, passSlowRes] = await Promise.all([
+    runGateAsync(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'conv-fail' }, { env: { CONC_MODE: 'fail-fast' } }),
+    runGateAsync(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'conv-pass' }, { env: { CONC_MODE: 'pass-slow' } }),
+  ]);
+  assert.equal(failFastRes.out.decision, 'continue');
+  assert.deepEqual(passSlowRes.out, { decision: '' });
+  const afterPass = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  assert.equal(afterPass['conv-fail']?.count, 1, '另一会话通过不能清掉 conv-fail 状态');
+  assert.equal('conv-pass' in afterPass, false);
+
+  // 场景 B：两个会话并发失败，写状态互不覆盖
+  const [f1, f2] = await Promise.all([
+    runGateAsync(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'conv-c1' }, { env: { CONC_MODE: 'fail-fast' } }),
+    runGateAsync(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'conv-c2' }, { env: { CONC_MODE: 'fail-slow' } }),
+  ]);
+  assert.equal(f1.out.decision, 'continue');
+  assert.equal(f2.out.decision, 'continue');
+  const afterBoth = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  assert.equal(afterBoth['conv-fail']?.count, 1);
+  assert.equal(afterBoth['conv-c1']?.count, 1);
+  assert.equal(afterBoth['conv-c2']?.count, 1);
 });

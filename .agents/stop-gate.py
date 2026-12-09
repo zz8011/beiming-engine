@@ -2,6 +2,7 @@
 """Antigravity Stop mechanical gate for beiming-engine (Item #726)."""
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import json
@@ -14,7 +15,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 TTL_SECONDS = 6 * 3600
 MAX_ROUNDS = 2
@@ -122,19 +128,54 @@ def write_state_atomic(state_path: str, state: dict[str, dict[str, Any]]) -> Non
         raise
 
 
-def clear_conv_state(
-    state_path: str, state: dict[str, dict[str, Any]], conv_id: str
-) -> None:
-    remaining = {k: v for k, v in state.items() if k != conv_id}
-    if not remaining:
+@contextlib.contextmanager
+def state_lock(state_path: str) -> Iterator[None]:
+    parent = os.path.dirname(state_path)
+    os.makedirs(parent, exist_ok=True)
+    lock_path = f"{state_path}.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
         try:
-            os.unlink(state_path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
-    else:
-        write_state_atomic(state_path, remaining)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def read_conv_snapshot(state_path: str, conv_id: str, now: float) -> dict[str, Any]:
+    with state_lock(state_path):
+        state = load_state(state_path, now)
+        entry = state.get(conv_id)
+        return dict(entry) if isinstance(entry, dict) else {}
+
+
+def clear_conv_state(state_path: str, conv_id: str, now: float) -> None:
+    with state_lock(state_path):
+        latest = load_state(state_path, now)
+        remaining = {k: v for k, v in latest.items() if k != conv_id}
+        if not remaining:
+            try:
+                os.unlink(state_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+        else:
+            write_state_atomic(state_path, remaining)
+
+
+def save_conv_state(
+    state_path: str, conv_id: str, entry: dict[str, Any], now: float
+) -> None:
+    with state_lock(state_path):
+        latest = load_state(state_path, now)
+        latest[conv_id] = entry
+        write_state_atomic(state_path, latest)
 
 
 def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -344,13 +385,12 @@ def run_gate() -> int:
     # 护栏 4：2 轮硬封顶（不依赖实测失灵的 continuationActive）
     now = time.time()
     state_path = os.path.join(git_dir, STATE_FILENAME)
-    state = load_state(state_path, now)
     conv_id = str(data.get("conversationId") or "default")
-    conv_state = state.get(conv_id, {})
+    conv_state = read_conv_snapshot(state_path, conv_id, now)
     prev_count = safe_int(conv_state.get("count"), 0)
     exec_num = safe_int(data.get("executionNum"), 0)
     if exec_num >= MAX_ROUNDS or prev_count >= MAX_ROUNDS:
-        clear_conv_state(state_path, state, conv_id)
+        clear_conv_state(state_path, conv_id, now)
         return allow()
 
     # 护栏 3：秒级快检（tools/pre-push-check.mjs）
@@ -359,7 +399,7 @@ def run_gate() -> int:
         return allow()
     rc, combined, timed_out = check_res
     if rc == 0 and not timed_out:
-        clear_conv_state(state_path, state, conv_id)
+        clear_conv_state(state_path, conv_id, now)
         return allow()
 
     # 护栏 5：Same-SAW 同错指纹熔断
@@ -371,7 +411,7 @@ def run_gate() -> int:
     prev_streak = safe_int(conv_state.get("same_err_streak"), 0)
     streak = max(prev_streak, 1) + 1 if prev_fp == fp else 1
     if streak >= 2:
-        clear_conv_state(state_path, state, conv_id)
+        clear_conv_state(state_path, conv_id, now)
         print(
             f"[beiming-stop-gate] SAME_ERROR_BREAKER fingerprint={fp} streak={streak}: "
             "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。",
@@ -381,13 +421,17 @@ def run_gate() -> int:
 
     # 护栏 6：拦停续跑，单行 JSON 输出
     new_count = prev_count + 1
-    state[conv_id] = {
-        "count": new_count,
-        "last_fingerprint": fp,
-        "same_err_streak": streak,
-        "updated_at": now,
-    }
-    write_state_atomic(state_path, state)
+    save_conv_state(
+        state_path,
+        conv_id,
+        {
+            "count": new_count,
+            "last_fingerprint": fp,
+            "same_err_streak": streak,
+            "updated_at": time.time(),
+        },
+        now,
+    )
 
     tail25 = "\n".join(all_lines[-25:])
     reason = (
