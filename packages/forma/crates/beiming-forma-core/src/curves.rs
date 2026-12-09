@@ -239,14 +239,11 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
         .iter()
         .enumerate()
         .filter(|(_, (pts, idx))| pts.len() >= 3 && pts.len() == idx.len())
-        .map(|(hi, (pts, _))| {
-            let (best_j, best_x) = pts
-                .iter()
+        .filter_map(|(hi, (pts, _))| {
+            pts.iter()
                 .enumerate()
                 .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
-                .map(|(j, p)| (j, p.0))
-                .unwrap();
-            (hi, best_j, best_x)
+                .map(|(best_j, p)| (hi, best_j, p.0))
         })
         .collect();
     hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));
@@ -391,14 +388,11 @@ pub fn make_extrude_2d_with_holes(
     let mut hole_order: Vec<(usize, usize, f64)> = holes
         .iter()
         .enumerate()
-        .map(|(hi, h)| {
-            let (best_j, best_x) = h
-                .iter()
+        .filter_map(|(hi, h)| {
+            h.iter()
                 .enumerate()
                 .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
-                .map(|(j, p)| (j, p.0))
-                .unwrap();
-            (hi, best_j, best_x)
+                .map(|(best_j, p)| (hi, best_j, p.0))
         })
         .collect();
     hole_order.sort_by(|a, b| b.2.total_cmp(&a.2));

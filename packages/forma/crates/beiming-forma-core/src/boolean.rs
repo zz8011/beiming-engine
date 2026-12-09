@@ -874,7 +874,10 @@ fn emit_poly_tris(poly: &PolyVerts, normal: Vec3, flip: bool, tag_idx: u32, line
             pts.push(v);
         }
     }
-    while pts.len() > 1 && (*pts.first().unwrap() - *pts.last().unwrap()).len_sq() <= 1e-14 {
+    while let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
+        if pts.len() <= 1 || (first - last).len_sq() > 1e-14 {
+            break;
+        }
         pts.pop();
     }
     let mut changed = true;
@@ -955,15 +958,14 @@ fn intern_tags(
     tag_table: &mut Vec<SmallVec<[String; 2]>>,
 ) -> u32 {
     // Fast-path lookup against existing unique tag sets (typically only 4-10 per mesh!)
-    if extra_tag.is_none() {
+    let Some(et) = extra_tag else {
         if let Some(pos) = tag_table.iter().position(|existing| existing.as_slice() == tags.as_slice()) {
             return pos as u32;
         }
         let id = tag_table.len() as u32;
         tag_table.push(tags.clone());
         return id;
-    }
-    let et = extra_tag.unwrap();
+    };
     let has_et = tags.iter().any(|x| x == et);
     if has_et {
         if let Some(pos) = tag_table.iter().position(|existing| existing.as_slice() == tags.as_slice()) {
@@ -1737,7 +1739,9 @@ fn cancel_opposing_and_dup_tris(mesh: &mut PolyMesh) {
     // Pack ([a, b, c]: [u32; 3], idx_sign: u32) = 16 bytes (half the size of ([usize; 3], u32, i32))
     let mut entries: Vec<([u32; 3], u32)> = Vec::with_capacity(old_faces.len());
     for (idx, opt_f) in old_faces.iter().enumerate() {
-        let f = opt_f.as_ref().unwrap();
+        let Some(f) = opt_f.as_ref() else {
+            continue;
+        };
         if f.verts.len() != 3 {
             continue;
         }
@@ -2057,8 +2061,12 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                 }
             };
             let verts_slice: &[usize] = if !bad_edges_only && !is_new {
-                bvh_new.as_ref().unwrap().query_aabb(&query_bb, pad, &mut cand_verts);
-                &cand_verts
+                if let Some(ref bvh) = bvh_new {
+                    bvh.query_aabb(&query_bb, pad, &mut cand_verts);
+                    &cand_verts
+                } else {
+                    &[]
+                }
             } else if let Some(ref bvh) = bvh_all {
                 bvh.query_aabb(&query_bb, pad, &mut cand_verts);
                 &cand_verts

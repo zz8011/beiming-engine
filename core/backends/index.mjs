@@ -5,9 +5,25 @@
 import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
 import { validateRenderBackend } from '../kernel/spi.mjs';
 import { createWebGpuRenderBackend } from './webgpu/backend.mjs';
+import { openDefaultWebGpuHost } from './webgpu/host.mjs';
 
 export { assertFramePacket, createFramePacket, float32ToFloat16, rgba16fFromFloat32, framePacketByteLength } from './frame-packet.mjs';
 export { createWebGpuRenderBackend, isCompiledShotPlan, parseFpsNumber } from './webgpu/backend.mjs';
+export {
+  DEVICE_REQUEST_TIMEOUT_MS,
+  compareHostFrames,
+  createFrameClock,
+  createHost,
+  createRgbaReader,
+  installEngineEmptyDrawGuard,
+  installTextureNodeNullGuard,
+  linearRgbaToUint8,
+  openDefaultWebGpuHost,
+  openOffscreenHost,
+  probeOffscreenGpu,
+  releaseDevice,
+  requestDeviceWithTimeout,
+} from './webgpu/host.mjs';
 export { NO_HIT_DEPTH, createAuxPass } from './webgpu/aov.mjs';
 export { createBinaryFrameChannel, MAX_MESSAGE } from './page/binary-channel.mjs';
 
@@ -71,18 +87,17 @@ function missingHostBackend(canonicalId) {
         code: 'ENV_BACKEND_UNAVAILABLE',
         path: '/backend',
         received: canonicalId,
-        expected: canonicalId === 'beiming-webgpu'
-          ? '由运行时注入 beiming-webgpu 离屏宿主实现（默认宿主将在 T2.4 接入，当前缺宿主 Fail-Closed）'
-          : '由运行时注入该后端的宿主实现',
+        expected: '由运行时注入该后端的宿主实现',
       });
     },
   }));
 }
 
 /**
- * 创建标准 RenderBackend。canonicalId 为 beiming-webgpu 且注入宿主时委托给 WebGPU 适配层
- * （beiming-webgpu 默认宿主将在 T2.4 接入，当前缺宿主 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE）；
- * 其余规范后端返回冻结描述符，open() 在缺宿主时同样 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE。
+ * 创建标准 RenderBackend：
+ * - canonicalId 为 beiming-webgpu 时，默认绑定 core/backends/webgpu/host.mjs 统一离屏宿主
+ *   （支持外部注入 openHost / openOffscreenHost；缺 WebGPU 硬件或依赖时在 open() 中 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE）；
+ * - 其余规范后端返回冻结描述符，open() 在缺宿主时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE。
  */
 export function createRenderBackend(options = {}) {
   if (!plainRecord(options)) {
@@ -100,9 +115,19 @@ export function createRenderBackend(options = {}) {
     }
   }
 
-  const { openHost, openOffscreenHost, resolveModulePath } = options;
-  if (canonicalId === 'beiming-webgpu' && (openHost !== undefined || openOffscreenHost !== undefined)) {
-    const backend = createWebGpuRenderBackend({ id: canonicalId, openHost, openOffscreenHost, resolveModulePath });
+  const { openHost, openOffscreenHost, resolveModulePath, probe, loadModule } = options;
+  if (canonicalId === 'beiming-webgpu') {
+    const resolvedOffscreen = openOffscreenHost !== undefined
+      ? openOffscreenHost
+      : (openHost !== undefined
+        ? undefined
+        : (hostOpts) => openDefaultWebGpuHost({ ...hostOpts, ...(probe ? { probe } : {}), ...(loadModule ? { loadModule } : {}) }));
+    const backend = createWebGpuRenderBackend({
+      id: canonicalId,
+      openHost,
+      openOffscreenHost: resolvedOffscreen,
+      resolveModulePath,
+    });
     return validateRenderBackend(Object.freeze({
       ...backend,
       canonicalId,

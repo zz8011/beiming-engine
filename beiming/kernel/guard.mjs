@@ -77,7 +77,6 @@ const STATIC_REPO_PATH_IMPORT_FILES = new Set(['tools/nightly/rebuild.mjs']);
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
 const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
   'beiming/cards/sweep.mjs',
-  'beiming/host/offscreen/host.mjs',
   'beiming/host/page/runtime.js',
   'beiming/kernel/contracts/validate.mjs',
   'beiming/sources/blender/host.mjs',
@@ -98,11 +97,8 @@ const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
   'beiming/kernel/conformance->beiming/sources/blender',
 ]);
 
-// 硬编码 .tmp 拼接的极小显式 ratchet 债务表（待 P1-S7 切到 core/foundation/atomic-fs.mjs 后清零）。
-const FIXED_TMP_DEBT = Object.freeze({
-  'beiming/sources/core/chassis/build.mjs': 1,
-  'beiming/sources/core/fncheck/cycles/build.mjs': 1,
-});
+// 硬编码 .tmp 拼接债务表已全面清零（全仓统一经 core/foundation/atomic-fs.mjs 生成唯一随机后缀临时路径）。
+const FIXED_TMP_DEBT = Object.freeze({});
 
 // 单文件 ≤ 600 行 ratchet：既有超限老文件只减不增，新文件与 core/* / packages/* 严控 ≤ 600 行。
 const LEGACY_FILE_LINE_LIMITS = Object.freeze({

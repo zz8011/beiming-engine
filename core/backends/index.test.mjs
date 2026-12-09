@@ -51,21 +51,35 @@ test('createRenderBackend 设备类冲突 Fail-Closed 拒收', () => {
   assert.equal(createRenderBackend({ id: 'webgpu', deviceClass: 'gpu' }).deviceClass, 'gpu');
 });
 
-test('createRenderBackend 缺宿主时返回冻结描述符且 open() Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE', async () => {
-  const webgpu = createRenderBackend({ id: 'webgpu' });
+test('createRenderBackend 默认绑定 beiming-webgpu 宿主并在缺 WebGPU 时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE', async () => {
+  let probeCalls = 0;
+  const webgpu = createRenderBackend({
+    id: 'webgpu',
+    probe: async () => {
+      probeCalls++;
+      return { available: false, reason: 'simulated-no-webgpu' };
+    },
+  });
   assert.equal(webgpu.id, 'beiming-webgpu');
   assert.equal(webgpu.canonicalId, 'beiming-webgpu');
   assert.equal(webgpu.deviceClass, 'gpu');
   assert.deepEqual(webgpu.capabilities, { aov: ['depth', 'normal', 'objectId'], sceneQuery: ['bbox3d', 'anchor', 'belowGround'] });
   assert.ok(Object.isFrozen(webgpu));
   assert.equal(validateRenderBackend(webgpu), webgpu);
+
   await assert.rejects(
-    () => webgpu.open({}),
+    () => webgpu.open({ output: { size: [16, 16], fps: '24/1' }, module: 'plan.mjs' }),
     (error) => error.code === 'ENV_BACKEND_UNAVAILABLE'
       && error.exitCode === 3
       && error.httpStatus === 503
       && error.legacyCode === 'env.backend-unavailable',
   );
+  assert.equal(probeCalls, 1, '未手动注入宿主时必须经由默认 core/backends/webgpu/host.mjs 路径探测');
+
+  // 无手动宿主参数直接构造 beiming-webgpu 同样绑定到真实 WebGPU 适配层（空计划触发参数校验而非 missingHostBackend）
+  const bareWebgpu = createRenderBackend({ id: 'beiming-webgpu' });
+  assert.equal(validateRenderBackend(bareWebgpu), bareWebgpu);
+  await assert.rejects(() => bareWebgpu.open({}), TypeError);
 
   const page = createRenderBackend({ id: 'page' });
   assert.equal(page.id, 'beiming-page');

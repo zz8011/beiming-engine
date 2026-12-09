@@ -1,0 +1,236 @@
+// Blender 外部贴图解码前纯 Python 容器预检与安全材质回填测试（零 bpy 进程内依赖，覆盖 #385 P1）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PYTHON = process.env.BEIMING_PYTHON || process.env.PYTHON || 'python3';
+
+function runPy(code, args = []) {
+  const res = spawnSync(PYTHON, ['-c', code, ...args], {
+    cwd: HERE,
+    encoding: 'utf8',
+    timeout: 30_000,
+    windowsHide: true,
+  });
+  assert.equal(res.status, 0, `Python 失败:\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`);
+  return JSON.parse(res.stdout.trim());
+}
+
+test('纯 Python 导入 preflight_image 与 backfill 零 bpy 依赖', () => {
+  const out = runPy(`
+import json, sys
+sys.modules['bpy'] = None
+import preflight_image, backfill
+print(json.dumps({
+    'has_preflight': callable(preflight_image.preflight_image_bytes),
+    'has_backfill': callable(backfill.validate_texture_maps),
+    'max_bytes': preflight_image.MAX_BYTES,
+    'max_pixels': preflight_image.MAX_PIXELS,
+    'max_map_bytes': backfill.MAX_MAP_BYTES,
+}))
+`);
+  assert.equal(out.has_preflight, true);
+  assert.equal(out.has_backfill, true);
+  assert.equal(out.max_bytes, 128 * 1024 * 1024);
+  assert.equal(out.max_pixels, 32_000_000);
+  assert.equal(out.max_map_bytes, 256 * 1024 * 1024);
+});
+
+test('preflight_image：PNG 合法通过、坏 CRC 拒收、禁用块 acTL/cICP/mDCV/cLLI 拒收、超 32M 像素拒收', () => {
+  const out = runPy(`
+import json, struct, zlib
+import preflight_image as pf
+
+def make_chunk(ctype, data):
+    crc = zlib.crc32(ctype + data) & 0xffffffff
+    return struct.pack('>I', len(data)) + ctype + data + struct.pack('>I', crc)
+
+def make_png(w, h, extra_chunks=()):
+    ihdr = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b'\\x00' + b'\\x00\\x00\\x00' * w)
+    out = b'\\x89PNG\\r\\n\\x1a\\n' + make_chunk(b'IHDR', ihdr)
+    for ctype, data in extra_chunks:
+        out += make_chunk(ctype, data)
+    out += make_chunk(b'IDAT', idat) + make_chunk(b'IEND', b'')
+    return out
+
+valid = pf.preflight_image_bytes(make_png(4, 2))
+
+bad_crc_bytes = bytearray(make_png(2, 2))
+bad_crc_bytes[20] ^= 0xff
+bad_crc_err = None
+try:
+    pf.preflight_image_bytes(bytes(bad_crc_bytes))
+except pf.ImagePreflightError as e:
+    bad_crc_err = str(e)
+
+forbidden_errs = {}
+for tag in (b'acTL', b'cICP', b'mDCV', b'cLLI'):
+    try:
+        pf.preflight_image_bytes(make_png(2, 2, extra_chunks=[(tag, b'\\x00\\x00\\x00\\x00')]))
+    except pf.ImagePreflightError as e:
+        forbidden_errs[tag.decode('ascii')] = str(e)
+
+bomb_err = None
+try:
+    pf.preflight_image_bytes(make_png(10000, 10000))
+except pf.ImagePreflightError as e:
+    bomb_err = str(e)
+
+print(json.dumps({'valid': valid, 'bad_crc_err': bad_crc_err, 'forbidden_errs': forbidden_errs, 'bomb_err': bomb_err}))
+`);
+  assert.equal(out.valid.format, 'png');
+  assert.equal(out.valid.width, 4);
+  assert.equal(out.valid.height, 2);
+  assert.match(out.bad_crc_err, /CRC/i);
+  for (const tag of ['acTL', 'cICP', 'mDCV', 'cLLI']) {
+    assert.ok(out.forbidden_errs[tag], `应拒绝 PNG 块 ${tag}`);
+  }
+  assert.match(out.bomb_err, /像素|pixel/i);
+});
+
+test('preflight_image：JPEG 合法通过并读 EXIF 方向，截断缺 EOI 拒收', () => {
+  const out = runPy(`
+import json, struct
+import preflight_image as pf
+
+# 构造最小合法 JPEG（SOI + APP1 EXIF Orientation=6 + SOF0 16x8 + SOS + EOI）
+tiff = (
+    b'II' + struct.pack('<HI', 42, 8)
+    + struct.pack('<H', 1)
+    + struct.pack('<HHII', 0x0112, 3, 1, 6)
+    + struct.pack('<I', 0)
+)
+exif_payload = b'Exif\\x00\\x00' + tiff
+app1 = b'\\xff\\xe1' + struct.pack('>H', len(exif_payload) + 2) + exif_payload
+sof0_body = struct.pack('>BHHB', 8, 8, 16, 3) + b'\\x01\\x11\\x00\\x02\\x11\\x00\\x03\\x11\\x00'
+sof0 = b'\\xff\\xc0' + struct.pack('>H', len(sof0_body) + 2) + sof0_body
+sos_body = b'\\x01\\x01\\x00\\x00\\x3f\\x00'
+sos = b'\\xff\\xda' + struct.pack('>H', len(sos_body) + 2) + sos_body + b'\\x00\\x01'
+good_jpg = b'\\xff\\xd8' + app1 + sof0 + sos + b'\\xff\\xd9'
+truncated_jpg = b'\\xff\\xd8' + sof0 + sos
+
+valid = pf.preflight_image_bytes(good_jpg)
+trunc_err = None
+try:
+    pf.preflight_image_bytes(truncated_jpg)
+except pf.ImagePreflightError as e:
+    trunc_err = str(e)
+
+print(json.dumps({'valid': valid, 'trunc_err': trunc_err}))
+`);
+  assert.equal(out.valid.format, 'jpeg');
+  assert.equal(out.valid.width, 16);
+  assert.equal(out.valid.height, 8);
+  assert.equal(out.valid.orientation, 6);
+  assert.match(out.trunc_err, /EOI|截断/i);
+});
+
+test('preflight_image：OpenEXR 单部件扫描线通过，deep/tiled/multipart 及乱序偏移表拒收', () => {
+  const out = runPy(`
+import json, struct
+import preflight_image as pf
+
+def attr(name, typ, value):
+    return name.encode('ascii') + b'\\x00' + typ.encode('ascii') + b'\\x00' + struct.pack('<I', len(value)) + value
+
+def make_exr(w=4, h=2, flags=2, bad_offsets=False):
+    # OpenEXR magic + version(2) + flags
+    hdr = b'\\x76\\x2f\\x31\\x01' + struct.pack('<I', flags)
+    ch = b'R\\x00' + struct.pack('<iB3xii', 1, 0, 1, 1) + b'\\x00'
+    hdr += attr('channels', 'chlist', ch)
+    hdr += attr('compression', 'compression', b'\\x00')  # NO_COMPRESSION (1 scanline per block)
+    hdr += attr('dataWindow', 'box2i', struct.pack('<iiii', 0, 0, w - 1, h - 1))
+    hdr += attr('displayWindow', 'box2i', struct.pack('<iiii', 0, 0, w - 1, h - 1))
+    hdr += attr('lineOrder', 'lineOrder', b'\\x00')
+    hdr += b'\\x00'
+    table_off = len(hdr)
+    data_start = table_off + h * 8
+    row_bytes = 8 + w * 2  # y(4) + size(4) + half pixels
+    offsets = [data_start + i * row_bytes for i in range(h)]
+    if bad_offsets:
+        offsets = list(reversed(offsets))
+    table = b''.join(struct.pack('<Q', o) for o in offsets)
+    body = b''.join(struct.pack('<ii', i, w * 2) + b'\\x00' * (w * 2) for i in range(h))
+    return hdr + table + body
+
+valid = pf.preflight_image_bytes(make_exr(4, 2, flags=2))
+errs = {}
+for name, fl in (('tiled', 2 | 0x200), ('deep', 2 | 0x800), ('multipart', 2 | 0x1000)):
+    try:
+        pf.preflight_image_bytes(make_exr(4, 2, flags=fl))
+    except pf.ImagePreflightError as e:
+        errs[name] = str(e)
+order_err = None
+try:
+    pf.preflight_image_bytes(make_exr(4, 2, flags=2, bad_offsets=True))
+except pf.ImagePreflightError as e:
+    order_err = str(e)
+
+print(json.dumps({'valid': valid, 'errs': errs, 'order_err': order_err}))
+`);
+  assert.equal(out.valid.format, 'exr');
+  assert.equal(out.valid.width, 4);
+  assert.equal(out.valid.height, 2);
+  assert.ok(out.errs.tiled);
+  assert.ok(out.errs.deep);
+  assert.ok(out.errs.multipart);
+  assert.match(out.order_err, /偏移|offset|有序/i);
+});
+
+test('backfill：显式角色映射（禁靠文件名猜）、256 MiB 预算与 metres_per_uv / 无 UV Box 退化', t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-backfill-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const out = runPy(`
+import json, os, struct, sys, zlib
+import backfill
+
+tmp = sys.argv[1]
+def make_chunk(ctype, data):
+    return struct.pack('>I', len(data)) + ctype + data + struct.pack('>I', zlib.crc32(ctype + data) & 0xffffffff)
+ihdr = struct.pack('>IIBBBBB', 4, 4, 8, 2, 0, 0, 0)
+idat = zlib.compress(b''.join(b'\\x00' + b'\\x80\\x80\\x80' * 4 for _ in range(4)))
+png = b'\\x89PNG\\r\\n\\x1a\\n' + make_chunk(b'IHDR', ihdr) + make_chunk(b'IDAT', idat) + make_chunk(b'IEND', b'')
+
+p_alb = os.path.join(tmp, 'a.png')
+p_sm = os.path.join(tmp, 'b.png')
+with open(p_alb, 'wb') as f: f.write(png)
+with open(p_sm, 'wb') as f: f.write(png)
+
+plan = backfill.validate_texture_maps({'albedo': p_alb, 'smoothness': p_sm})
+bad_role = None
+try:
+    backfill.validate_texture_maps({'mystery_channel': p_alb})
+except ValueError as e:
+    bad_role = str(e)
+
+# 2m x 2m 正方形配 0..1 UV -> metres_per_uv 应为 2.0
+verts = [(0,0,0), (2,0,0), (2,2,0), (0,2,0)]
+faces = [(0,1,2), (0,2,3)]
+uvs = [(0,0), (1,0), (1,1), (0,1)]
+uv_scale = backfill.compute_metres_per_uv(verts, faces, uvs)
+box_fallback = backfill.compute_metres_per_uv(verts, faces, None)
+
+print(json.dumps({
+    'plan_roles': sorted(plan['maps'].keys()),
+    'smoothness_invert': plan['maps']['smoothness']['invert_to_roughness'],
+    'bad_role': bad_role,
+    'uv_scale': uv_scale,
+    'box_fallback': box_fallback,
+}))
+`, [tmp]);
+  assert.deepEqual(out.plan_roles, ['albedo', 'smoothness']);
+  assert.equal(out.smoothness_invert, true);
+  assert.match(out.bad_role, /角色|role/i);
+  assert.equal(out.uv_scale.projection, 'uv');
+  assert.ok(Math.abs(out.uv_scale.metres_per_uv - 2.0) < 1e-6);
+  assert.equal(out.box_fallback.projection, 'box');
+  assert.equal(out.box_fallback.blend, 0.1);
+});

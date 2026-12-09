@@ -365,7 +365,11 @@ fn simplify_collinear_2d(pts: &[(f64, f64)], rel_eps: f64) -> Vec<(f64, f64)> {
             cur.push(p);
         }
     }
-    if cur.len() > 1 && (cur[0].0 - cur.last().unwrap().0).hypot(cur[0].1 - cur.last().unwrap().1) <= 1e-12 {
+    if cur.len() > 1
+        && cur
+            .last()
+            .is_some_and(|&last| (cur[0].0 - last.0).hypot(cur[0].1 - last.1) <= 1e-12)
+    {
         cur.pop();
     }
     let mut changed = true;
@@ -1167,7 +1171,7 @@ fn try_bevel_z_rims(
         }
     }
     // Top cap
-    let top_f: SmallVec<[usize; 4]> = rings.last().unwrap().iter().copied().collect();
+    let top_f: SmallVec<[usize; 4]> = rings.last()?.iter().copied().collect();
     m.add_face(top_f, op_id, Some("top"));
     if let Some(mid) = uniform_mat {
         for f in &mut m.faces {

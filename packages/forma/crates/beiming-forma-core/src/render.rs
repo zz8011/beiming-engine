@@ -1005,13 +1005,20 @@ const FIXED_LEN_LUT: [(u16, u8, u8); 259] = {
 };
 
 #[inline(always)]
+fn read_u64_ne(slice: &[u8], off: usize) -> Option<u64> {
+    let bytes: [u8; 8] = slice.get(off..off + 8)?.try_into().ok()?;
+    Some(u64::from_ne_bytes(bytes))
+}
+
+#[inline(always)]
 fn match_len_word(raw: &[u8], i: usize, dist: usize, max_len: usize) -> usize {
     let src = i - dist;
     let mut l = 3usize;
     if dist >= 8 {
         while l + 8 <= max_len {
-            let a = u64::from_ne_bytes(raw[i + l..i + l + 8].try_into().unwrap());
-            let b = u64::from_ne_bytes(raw[src + l..src + l + 8].try_into().unwrap());
+            let (Some(a), Some(b)) = (read_u64_ne(raw, i + l), read_u64_ne(raw, src + l)) else {
+                break;
+            };
             if a != b {
                 let diff = a ^ b;
                 #[cfg(target_endian = "little")]
@@ -1026,7 +1033,9 @@ fn match_len_word(raw: &[u8], i: usize, dist: usize, max_len: usize) -> usize {
         let b0 = raw[i];
         let pat = u64::from_ne_bytes([b0; 8]);
         while l + 8 <= max_len {
-            let a = u64::from_ne_bytes(raw[i + l..i + l + 8].try_into().unwrap());
+            let Some(a) = read_u64_ne(raw, i + l) else {
+                break;
+            };
             if a != pat {
                 let diff = a ^ pat;
                 #[cfg(target_endian = "little")]
@@ -1187,7 +1196,7 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
             let b0 = cur_row[i];
             if b0 == 0 && i >= 1 && cur_row[i - 1] == 0 && i + 3 <= stride && cur_row[i + 1] == 0 && cur_row[i + 2] == 0 {
                 let mut end = i + 3;
-                while end + 8 <= stride && u64::from_ne_bytes(cur_row[end..end + 8].try_into().unwrap()) == 0 {
+                while end + 8 <= stride && read_u64_ne(&cur_row, end) == Some(0) {
                     end += 8;
                 }
                 while end < stride && cur_row[end] == 0 {
@@ -1221,8 +1230,9 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
                 if has_prev && prev_row[i] == b0 && prev_row[i + 1] == b1 && prev_row[i + 2] == b2 {
                     let mut l = 3usize;
                     while l + 8 <= max_len {
-                        let a = u64::from_ne_bytes(cur_row[i + l..i + l + 8].try_into().unwrap());
-                        let b = u64::from_ne_bytes(prev_row[i + l..i + l + 8].try_into().unwrap());
+                        let (Some(a), Some(b)) = (read_u64_ne(&cur_row, i + l), read_u64_ne(&prev_row, i + l)) else {
+                            break;
+                        };
                         if a != b {
                             let diff = a ^ b;
                             #[cfg(target_endian = "little")]

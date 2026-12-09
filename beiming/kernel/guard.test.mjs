@@ -1250,3 +1250,11 @@ test('v4 增量扩位：core/media (L2) 与 core/verify (L3.5) 单向依赖及 F
     assert.deepEqual(problems.map((p) => p.file).sort(), ['beiming/api/bad.mjs', 'core/media/bad.mjs']);
   });
 });
+
+test('T2.5a：FIXED_TMP_DEBT 已彻底清零，chassis/fncheck 重新引入固定 .tmp 必报 no-fixed-tmp', () => {
+  const files = ['beiming/sources/core/chassis/build.mjs', 'beiming/sources/core/fncheck/cycles/build.mjs'];
+  withFixture(({ root, put }) => {
+    for (const file of files) put(file, 'export const tmp = (bin) => `${bin}.${process.pid}.tmp`;\n');
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file).sort(), [...files].sort());
+  });
+});

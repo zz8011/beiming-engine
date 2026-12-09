@@ -46,13 +46,18 @@ fn test_helper() {
     let _ = Some(3).unwrap();
 }
 
+#[test]
+fn standalone_unit_test() {
+    let _ = Some(4).unwrap();
+}
+
 pub fn after_tests(x: Option<i32>) -> i32 {
     x.unwrap()
 }
 `;
   const hits = findProductionUnwrapsInSource(sample);
   assert.equal(hits.length, 3, JSON.stringify(hits));
-  assert.deepEqual(hits.map(h => h.line), [10, 12, 34]);
+  assert.deepEqual(hits.map(h => h.line), [10, 12, 39]);
 });
 
 test('目录过滤、--zero 与 --baseline 只减不增门禁（含过期基线报错）', t => {
@@ -99,17 +104,17 @@ test('目录过滤、--zero 与 --baseline 只减不增门禁（含过期基线�
   assert.equal(stale.violations[0].kind, 'stale-baseline');
 });
 
-test('CLI 契约与真实仓库基线输出（--help / --json）', () => {
+test('CLI 契约与真实仓库零 unwrap 门禁（--help / --zero --json）', () => {
   const help = spawnSync(process.execPath, [CLI, '--help'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /用法/);
   assert.match(help.stdout, /退出码/);
 
-  const run = spawnSync(process.execPath, [CLI, '--json'], { cwd: ROOT, encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [CLI, '--zero', '--json'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const env = JSON.parse(run.stdout);
   assert.equal(env.schemaVersion, 1);
   assert.equal(env.ok, true);
   assert.ok(env.data.totalFiles > 0);
-  assert.equal(typeof env.data.totalUnwraps, 'number');
+  assert.equal(env.data.totalUnwraps, 0);
 });

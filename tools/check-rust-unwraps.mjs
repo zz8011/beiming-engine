@@ -181,7 +181,7 @@ export function tokenizeRust(source) {
 }
 
 function isTestCfgAttr(tokens, hashIndex) {
-  // 匹配 #[cfg(test)]、#[cfg(all(..., test, ...))]、#[cfg(any(..., test, ...))]；排除 #[cfg(not(test))]
+  // 匹配 #[cfg(test)]、#[cfg(all(..., test, ...))]、#[cfg(any(..., test, ...))] 以及独立 #[test] / #[*::test]；排除 #[cfg(not(test))]
   let idx = hashIndex + 1;
   if (tokens[idx]?.value === '!') return { isAttr: true, isTest: false, end: findBalanced(tokens, idx + 1, '[', ']') };
   if (tokens[idx]?.value !== '[') return { isAttr: false, isTest: false, end: hashIndex };
@@ -189,6 +189,13 @@ function isTestCfgAttr(tokens, hashIndex) {
   if (closeBracket === -1) return { isAttr: true, isTest: false, end: hashIndex };
 
   const inner = tokens.slice(idx + 1, closeBracket);
+  if (inner.length === 1 && inner[0]?.kind === 'ident' && inner[0].value === 'test') {
+    return { isAttr: true, isTest: true, end: closeBracket };
+  }
+  if (inner.length >= 3 && inner[inner.length - 1]?.kind === 'ident' && inner[inner.length - 1].value === 'test'
+    && inner[inner.length - 2]?.value === ':' && inner[inner.length - 3]?.value === ':') {
+    return { isAttr: true, isTest: true, end: closeBracket };
+  }
   if (inner[0]?.kind === 'ident' && inner[0].value === 'cfg' && inner[1]?.value === '(') {
     const parenClose = findBalanced(inner, 1, '(', ')');
     const expr = inner.slice(2, parenClose === -1 ? inner.length : parenClose);

@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as THREE from 'three-webgpu/webgpu';
+import * as TSL from 'three-webgpu/tsl';
+import { createRawMesh, geometryHash } from '../../media/geom/index.mjs';
+import {
+  flipNegativeDeterminantWinding,
+  guardBatchUpload,
+  sortByGeometryThenDepth,
+  splitGroupedGeometry,
+} from './batch-helpers.mjs';
+import {
+  SHOT_RENDER_RECEIPT_FORMAT,
+  appendShotRenderReceipt,
+  createShotRenderReceipt,
+  spansFrom,
+} from './receipt.mjs';
+import { fromBufferGeometry, toBufferGeometry } from './three-bridge.mjs';
+import { createBatchedIndirectIdNode, createScenePassMrt } from './tsl/mrt-pass.mjs';
+
+test('E4-5 batch-helpers: 排序、WeakMap 零冗余上传、负行列式翻面与多材质拆分', () => {
+  // 1. sortByGeometryThenDepth
+  const draws = [
+    { start: 64, z: 5 },
+    { start: 0, z: 10 },
+    { start: 0, z: 2 },
+    { start: 64, z: 1 },
+  ];
+  sortByGeometryThenDepth(draws);
+  assert.deepEqual(draws, [
+    { start: 0, z: 2 },
+    { start: 0, z: 10 },
+    { start: 64, z: 1 },
+    { start: 64, z: 5 },
+  ]);
+
+  // 2. guardBatchUpload: 静帧零上传，数据变化才上传
+  const indirectTex = { image: { data: new Uint32Array([0, 1, 2, 3]) } };
+  const otherTex = { image: { data: new Uint32Array([9]) } };
+  const batched = { _indirectTexture: indirectTex };
+  const uploaded = [];
+  const backend = { updateTexture(tex) { uploaded.push(tex); } };
+  const guard = guardBatchUpload(batched, backend);
+
+  backend.updateTexture(indirectTex); // 首次：上传
+  backend.updateTexture(indirectTex); // 静帧未变：跳过
+  backend.updateTexture(otherTex);    // 其他纹理：透传
+  indirectTex.image.data[2] = 7;
+  backend.updateTexture(indirectTex); // 内容变化：上传
+
+  assert.equal(uploaded.length, 3);
+  assert.deepEqual(guard.stats(), { uploadedCount: 2, skippedCount: 1 });
+  guard.unwrap();
+
+  // 3. flipNegativeDeterminantWinding: 正行列式不动，负行列式翻转绕序
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+  geo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+  assert.equal(flipNegativeDeterminantWinding(geo, new THREE.Matrix4().makeScale(2, 2, 2)), false);
+  assert.deepEqual([...geo.index.array], [0, 1, 2]);
+  assert.equal(flipNegativeDeterminantWinding(geo, new THREE.Matrix4().makeScale(-1, 1, 1)), true);
+  assert.deepEqual([...geo.index.array], [2, 1, 0]);
+  geo.dispose();
+
+  // 4. splitGroupedGeometry: 多材质组拆分与 Uint16 / Uint32 自动选择
+  const multi = new THREE.BufferGeometry();
+  multi.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    0, 0, 0, 1, 0, 0, 0, 1, 0,
+    2, 0, 0, 3, 0, 0, 2, 1, 0,
+  ]), 3));
+  multi.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2, 3, 4, 5]), 1));
+  multi.addGroup(0, 3, 0);
+  multi.addGroup(3, 3, 1);
+  const parts = splitGroupedGeometry(multi);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].materialIndex, 0);
+  assert.equal(parts[1].materialIndex, 1);
+  assert.ok(parts[0].indexArray instanceof Uint16Array);
+  assert.deepEqual([...parts[1].indexArray], [0, 1, 2]);
+  for (const p of parts) p.geometry.dispose();
+  multi.dispose();
+
+  // 超过 65535 顶点的单组自动选用 Uint32Array
+  const bigVerts = 65538;
+  const bigGeo = {
+    attributes: { position: { array: new Float32Array(bigVerts * 3), itemSize: 3, count: bigVerts } },
+    index: null,
+    groups: [{ start: 0, count: bigVerts, materialIndex: 0 }],
+  };
+  const bigParts = splitGroupedGeometry(bigGeo);
+  assert.ok(bigParts[0].indexArray instanceof Uint32Array);
+});
+
+test('E4-5 BatchedMesh indirectId TSL 节点: 通过 _indirectTexture 与 drawIndex/instanceIndex 构造逐实例 ID', async () => {
+  const boxGeo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const batch = new THREE.BatchedMesh(4, 256, 512, mat);
+  const gId = batch.addGeometry(boxGeo);
+  batch.addInstance(gId);
+  batch.addInstance(gId);
+  batch.addInstance(gId);
+  try {
+    const indirectNode = createBatchedIndirectIdNode(TSL, batch);
+    assert.ok(indirectNode, '应成功构造 BatchedMesh indirectId varying 节点');
+    const mrtNode = createScenePassMrt(
+      { THREE, TSL },
+      (o) => (o === batch ? { baseId: 10, perInstance: 1, widthMul: 1.5, alpha: 1 } : null),
+      { resolveInstanceId: () => indirectNode },
+    );
+    assert.equal(mrtNode.getBlendMode('inkId')?.blending, THREE.MaterialBlending);
+    assert.throws(() => createBatchedIndirectIdNode(TSL, {}), TypeError);
+  } finally {
+    boxGeo.dispose();
+    mat.dispose();
+    batch.dispose();
+  }
+});
+
+test('three-bridge: RawMesh <-> THREE.BufferGeometry 无损往返与 DAG 方向校验', () => {
+  const raw = createRawMesh({
+    verts: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    tris: new Uint32Array([0, 1, 2]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+    triMat: new Uint16Array([2]),
+    triPart: new Uint32Array([5]),
+  });
+  const bg = toBufferGeometry(raw, THREE);
+  try {
+    assert.ok(bg.index.array instanceof Uint16Array);
+    const back = fromBufferGeometry(bg);
+    assert.equal(geometryHash(back), geometryHash(raw));
+    assert.deepEqual([...back.triMat], [2]);
+    assert.deepEqual([...back.triPart], [5]);
+  } finally {
+    bg.dispose();
+  }
+  assert.throws(() => fromBufferGeometry({}), TypeError);
+});
+
+test('E4-8 ShotRenderReceipt: spansFrom 钳位倒退时间戳、摘要计算与 NDJSON 落盘', async (t) => {
+  // 模拟一次倒退时间戳（2000n -> 1500n），必须钳位为 0 并记录 clamped=1
+  const gpuTiming = spansFrom(
+    ['scene', 'ink:edge', 'ink:stroke', 'bloom', 'grade', null],
+    [1_000_000n, 3_500_000n, 3_000_000n, 4_200_000n, 5_200_000n, 6_200_000n],
+  );
+  assert.equal(gpuTiming.clamped, 1);
+
+  const pixels = new Uint8Array([10, 20, 30, 255]);
+  const receipt = createShotRenderReceipt({
+    jobId: 'job_001',
+    shotId: 's01',
+    frame: 4,
+    gpuTiming,
+    timingMs: { queueWaitMs: 0.5, assetPrepMs: 1.2, shaderCompileMs: 0, readbackEncodeMs: 0.8, wallTotalMs: 7.7 },
+    gpuCounters: { pipelinesCompiled: 1, bytesUploaded: 4096, vramPeakMB: 128 },
+    cache: { stateKeyHit: false, shaderBlobCacheHit: true, assetCacheHit: true },
+    pixels,
+  });
+
+  assert.equal(receipt.format, SHOT_RENDER_RECEIPT_FORMAT);
+  assert.equal(receipt.gpuPassesMs.geometry, 2.5);
+  assert.equal(receipt.gpuPassesMs.inkOutline, 1.2);
+  assert.equal(receipt.gpuPassesMs.postGrade, 2.0);
+  assert.equal(receipt.gpuCounters.clampedTimestamps, 1);
+  assert.equal(receipt.gpuCounters.timestampSource, 'webgpu-timestamp-query');
+  assert.match(receipt.determinism.frameSha256, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(receipt.cache.shaderBlobCacheHit, true);
+
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-receipt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const jsonlPath = join(dir, 'jobs', 'job_001', 'receipts.jsonl');
+  await appendShotRenderReceipt(jsonlPath, receipt);
+  await appendShotRenderReceipt(jsonlPath, { jobId: 'job_001', shotId: 's01', frame: 5 });
+  const lines = (await readFile(jsonlPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].frame, 4);
+  assert.equal(lines[1].frame, 5);
+  assert.equal(lines[1].format, 'shot-render-receipt/1.0');
+});
