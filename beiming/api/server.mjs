@@ -9,7 +9,6 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { URL } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
 import { SchemaRegistry } from '../../core/kernel/schema.mjs';
-import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import { createCardRegistry } from '../cards/index.mjs';
 import { explainParam } from '../kernel/explain.mjs';
 import { applyFilmWrite, parseRequestText } from '../kernel/patch-apply.mjs';
@@ -21,7 +20,7 @@ import { searchAssets, uploadRef } from './assets.mjs';
 import { identify, authorize, issueWorkspaceToken } from './auth.mjs';
 import { artifactUrl } from './client.mjs';
 import { matchRoute, ROUTES } from './contract.mjs';
-import { ApiError, createErrorReporter, estimateTokens, fail, fitEnvelope, httpStatusOf, isRegistered, ok } from './envelope.mjs';
+import { ApiError, createErrorReporter, estimateTokens, fail, fitEnvelope, httpStatusOf, isRegistered, ok, persistSpillFile, sendFallbackError } from './envelope.mjs';
 import { candidate, fixesIntoOps, hasStoredPath, scaffold, unknownKeyFixes, wholeFilmPatch } from './films.mjs';
 import { guideData } from './guide.mjs';
 import { DEFAULT_STOP_TIMEOUT_MS } from '../host/page/host.mjs';
@@ -738,18 +737,15 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
       const opts = { ...result, cost: { ...result.cost, wallMs } };
       let env = result.ok === false ? fail(result.code, result.message, opts) : ok(opts);
       const limit = route?.tokens ?? 600;
+      let pendingSpill = null;
       const spill = id ? full => {
-        const bytes = JSON.stringify(full);
-        const name = `response-${sha256(bytes)}.json`;
-        const file = store.workspace(id).resolve(`deliver/${name}`);
-        atomicWriteFileSync(file, bytes);
+        const bytes = JSON.stringify(full), digest = sha256(bytes), name = `response-${digest}.json`;
+        pendingSpill = { file: store.workspace(id).resolve(`deliver/${name}`), bytes, digest };
         return { kind: 'response', url: artifactUrl(ROUTES, id, name) };
       } : undefined;
-      // 留足 cost.tokens 的位数，再用最终序列化字节数回填。
       env.cost.tokens = limit;
       env = fitEnvelope(env, limit, spill);
       if (estimateTokens(env) > limit) {
-        // 长错误文字或多件输出仍可能溢出，留下全文引用与可继续轮询的作业号。
         const full = env.outputs.find(o => o.kind === 'response');
         const summary = {
           cost: env.cost, outputs: full ? [full] : [],
@@ -758,6 +754,7 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
         env = env.ok ? ok(summary) : fail(env.error.code, env.error.code, summary);
         if (estimateTokens(env) > limit) env.outputs = [];
       }
+      if (pendingSpill && env.outputs.some(o => o.kind === 'response')) await persistSpillFile(pendingSpill);
       env.cost.tokens = estimateTokens(env);
       env.cost.tokens = estimateTokens(env);
       if (id) {
@@ -776,6 +773,9 @@ export async function startServer({ dataDir = '.beiming-api', host = '127.0.0.1'
       if (shuttingDown && !res.headersSent) res.setHeader('connection', 'close');
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });
       res.end(JSON.stringify(env));
+    } catch (err) {
+      const runId = await reportError(err, route, id).catch(() => undefined);
+      sendFallbackError(res, { runId, wallMs: Math.round(monotonicMs() - start), limit: route?.tokens ?? 600, shuttingDown, err });
     } finally {
       releaseBudgetLease?.();
     }

@@ -220,7 +220,12 @@ export function scanText(source, options) {
     () => ({ kind: 'unseededRandom', call: 'random()' })));
 }
 
-/** 目录下（含子目录）的 .js、.mjs，不含测试；返回相对 root 的路径，正斜杠，排好序 */
+// 清单不进测试和基准：两者都要读墙钟，不是渲染路径的代码。测试与基准按文件名后缀认（.test.mjs、.bench.mjs，.js 同）；
+// 基准目录 __bench__ 整个不进，里面读墙钟的辅助文件不一定带后缀
+const BENCH_DIR = '__bench__';
+const NOT_RENDER_SOURCE = /\.(?:test|bench)\.m?js$/;
+
+/** 目录下（含子目录）的 .js、.mjs，不含测试与基准；返回相对 root 的路径，正斜杠，排好序 */
 export function renderSourceFiles(root, extraDirs = []) {
   return sourceFiles(root, ['core/kernel', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page', ...extraDirs]);
 }
@@ -230,8 +235,8 @@ export function sourceFiles(root, dirs) {
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (/\.m?js$/.test(e.name) && !/\.test\.m?js$/.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
+      if (e.isDirectory()) { if (e.name !== BENCH_DIR) walk(p); }
+      else if (/\.m?js$/.test(e.name) && !NOT_RENDER_SOURCE.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
     }
   };
   for (const d of dirs) walk(join(root, d));
