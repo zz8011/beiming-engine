@@ -1,0 +1,169 @@
+// 归档清单生成器与 --check 漂移校验单测（Stage 4 / T4.2c）。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  ARCHIVE_MANIFEST_FORMAT,
+  buildArchiveManifest,
+  checkArchiveManifest,
+  DEFAULT_MANIFEST_REL,
+  serializeManifest,
+} from '../../tools/generate-archive-manifest.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const CLI = path.join(ROOT, 'tools/generate-archive-manifest.mjs');
+const IS_WIN = process.platform === 'win32';
+// 清单路径一律正斜杠：Windows 上 path.sep / path.relative 给的是反斜杠，不得漏进清单。
+const NO_BACKSLASH = /\\/;
+
+function runTool(args) {
+  return spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+}
+
+/** 往 root 下落一个文件；rel 一律写正斜杠，跨平台由 path.join 归一。 */
+function put(root, rel, text) {
+  const abs = path.join(root, rel);
+  mkdirSync(path.dirname(abs), { recursive: true });
+  writeFileSync(abs, text, 'utf8');
+}
+
+test('CLI 契约：--help 退出 0；未知选项退出 2 并返回合法 C2 JSON 信封', () => {
+  const help = runTool(['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /用法/);
+  assert.match(help.stdout, /退出码/);
+
+  const bad = runTool(['--no-such-flag', '--json']);
+  assert.equal(bad.status, 2, bad.stderr);
+  const env = JSON.parse(bad.stdout);
+  assert.equal(env.schemaVersion, 1);
+  assert.equal(env.ok, false);
+  assert.equal(env.exitCode, 2);
+  assert.equal(env.error.code, 'usage.unknown-option');
+});
+
+test('隔离夹具：生成确定性清单、忽略 films/*/out、并在字节变化后 --check 精准报漂移（退出码 4）', (t) => {
+  const fixture = mkdtempSync(path.join(tmpdir(), 'bm-archive-manifest-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+
+  put(fixture, 'cases/a.txt', 'case-a\n');
+  put(fixture, 'site/index.html', '<html></html>\n');
+  put(fixture, 'audio/click.wav', 'RIFF');
+  put(fixture, 'films/beiming-10s/film.json', '{"id":"beiming-10s"}\n');
+  put(fixture, 'films/calibration-ring/film.json', '{"id":"calibration-ring"}\n');
+  put(fixture, 'films/demo-archive/film.json', '{"id":"demo"}\n');
+  put(fixture, 'films/demo-archive/out/ignored.mp4', 'ephemeral-build');
+
+  const first = serializeManifest(buildArchiveManifest(fixture));
+  const second = serializeManifest(buildArchiveManifest(fixture));
+  assert.equal(first, second, '连续两次生成必须逐字节确定性一致');
+  for (const entry of JSON.parse(first).entries) {
+    assert.ok(!NO_BACKSLASH.test(entry.path), `清单路径必须一律正斜杠，实际 ${entry.path}`);
+  }
+
+  const outFile = path.join(fixture, DEFAULT_MANIFEST_REL);
+  const writeRun = runTool(['--root', fixture, '--out', outFile, '--json']);
+  assert.equal(writeRun.status, 0, writeRun.stderr);
+  assert.ok(existsSync(outFile));
+
+  const checkOk = runTool(['--check', '--root', fixture, '--out', outFile, '--json']);
+  assert.equal(checkOk.status, 0, checkOk.stderr);
+  const okEnv = JSON.parse(checkOk.stdout);
+  assert.equal(okEnv.ok, true);
+  assert.equal(okEnv.data.matched, true);
+  assert.equal(okEnv.data.summary.archiveCandidates.entryCount, 3);
+  assert.equal(okEnv.data.summary.retainedInMain.entryCount, 3);
+
+  // 写入被忽略的 films/*/out/ 不应导致漂移
+  put(fixture, 'films/demo-archive/out/another.mp4', 'ignored-2');
+  assert.equal(checkArchiveManifest({ root: fixture, outPath: outFile }).ok, true);
+
+  // 改动真实归档候选字节 -> 必须判漂移退出 4
+  put(fixture, 'films/demo-archive/film.json', '{"id":"demo","v":2}\n');
+  const driftRun = runTool(['--check', '--root', fixture, '--out', outFile, '--json']);
+  assert.equal(driftRun.status, 4, driftRun.stdout);
+  const driftEnv = JSON.parse(driftRun.stdout);
+  assert.equal(driftEnv.ok, false);
+  assert.equal(driftEnv.error.code, 'contract.manifest-drift');
+  assert.match(driftEnv.error.message, /films\/demo-archive/);
+});
+
+test('越界链接 Fail-Closed：指向根目录外的目录链接（Windows 为 junction）不跟随、不计入清单，目标内容变化不影响摘要', (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'bm-archive-link-'));
+  const repo = path.join(base, 'repo');
+  const outside = path.join(base, 'outside');
+  put(repo, 'cases/real.txt', 'real\n');
+  put(outside, 'secret/leak.bin', 'outside-root\n');
+  // 嵌套一层（cases/escape）与顶层目录本身（site）各放一个通往根目录外的链接
+  const links = [path.join(repo, 'cases', 'escape'), path.join(repo, 'site')];
+  for (const link of links) symlinkSync(outside, link, IS_WIN ? 'junction' : 'dir');
+  t.after(() => {
+    for (const link of links) (IS_WIN ? rmdirSync : unlinkSync)(link);
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  const manifest = buildArchiveManifest(repo);
+  const byPath = new Map(manifest.entries.map((e) => [e.path, e]));
+  assert.equal(byPath.get('cases').exists, true);
+  assert.equal(byPath.get('cases').fileCount, 1, '指向根目录外的目录链接不得被跟随或计入');
+  assert.equal(byPath.get('site').exists, false, '顶层目录本身是链接时必须按不存在处理');
+  assert.equal(byPath.get('site').fileCount, 0);
+  assert.equal(byPath.get('site').totalBytes, 0);
+
+  const before = serializeManifest(manifest);
+  put(outside, 'secret/leak.bin', 'outside-root-grown\n');
+  put(outside, 'secret/more.bin', 'more\n');
+  assert.equal(serializeManifest(buildArchiveManifest(repo)), before, '根目录外目标的内容变化不得影响清单摘要');
+});
+
+// PR#52 把清单落盘在 docs/archive-manifest.json；该文件的落盘与 package.json / CI 接线属后续切片。
+// 这里把真实仓库树的清单生成到仓库外的临时文件再 --check，除「清单文件来源」外断言口径与上游一致。
+test('真实仓库核验：对真实工作树生成的清单 --check 零漂移、零删除、显式标记主仓保留项且零宿主机路径', (t) => {
+  const outDir = mkdtempSync(path.join(tmpdir(), 'bm-archive-manifest-real-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  const manifestPath = path.join(outDir, 'archive-manifest.json');
+
+  const writeRun = runTool(['--root', ROOT, '--out', manifestPath, '--json']);
+  assert.equal(writeRun.status, 0, `${writeRun.stderr}\n${writeRun.stdout}`);
+  assert.ok(existsSync(manifestPath), '对真实仓库树的生成必须落盘');
+  const raw = readFileSync(manifestPath, 'utf8');
+  assert.doesNotMatch(raw, /\/(?:Users|home)\/[A-Za-z0-9._-]+\//, '清单不得含宿主机路径');
+
+  const checkRun = runTool(['--check', '--root', ROOT, '--out', manifestPath, '--json']);
+  assert.equal(checkRun.status, 0, `${checkRun.stderr}\n${checkRun.stdout}`);
+  const env = JSON.parse(checkRun.stdout);
+  assert.equal(env.ok, true);
+  assert.equal(env.data.matched, true);
+
+  const manifest = JSON.parse(raw);
+  assert.equal(manifest.format, ARCHIVE_MANIFEST_FORMAT);
+  assert.equal(manifest.policy.destructiveDeleteApplied, false);
+
+  const byPath = new Map(manifest.entries.map((e) => [e.path, e]));
+  for (const retainedPath of ['audio', 'films/beiming-10s', 'films/calibration-ring']) {
+    const entry = byPath.get(retainedPath);
+    assert.ok(entry, `缺少保留目录 ${retainedPath}`);
+    assert.equal(entry.retainedInMain, true);
+    assert.equal(entry.exists, true);
+    assert.ok(entry.fileCount > 0);
+  }
+  const archiveFilms = manifest.entries.filter((e) => e.category === 'film-archive');
+  assert.equal(archiveFilms.length, 9, `应精确登记 9 个非基线 films/ 目录，实际 ${archiveFilms.length}`);
+  for (const entry of [byPath.get('cases'), byPath.get('site'), ...archiveFilms]) {
+    assert.ok(entry);
+    assert.equal(entry.retainedInMain, false);
+    assert.equal(entry.exists, true, `归档候选目录 ${entry.path} 在主仓中必须保持存在（未删除）`);
+    assert.ok(entry.fileCount > 0 && entry.totalBytes > 0);
+    assert.match(entry.treeSha256, /^sha256:[a-f0-9]{64}$/);
+    assert.ok(!NO_BACKSLASH.test(entry.path), `清单路径必须一律正斜杠，实际 ${entry.path}`);
+  }
+  const overall = manifest.summary.overall;
+  console.log(`ARCHIVE_MANIFEST_REAL entries=${manifest.entries.length} files=${overall.fileCount} bytes=${overall.totalBytes} archive_films=${archiveFilms.length} retained=${manifest.summary.retainedInMain.entryCount}`);
+});
