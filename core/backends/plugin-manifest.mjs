@@ -9,7 +9,8 @@ export const PLUGIN_KINDS = Object.freeze(['render-backend', 'card-pack', 'audio
 export const VALID_ISOLATION = Object.freeze(['in-process', 'subprocess']);
 
 const PLUGIN_ID_RE = /^[a-z][a-z0-9._-]{1,63}$/;
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
+// 标准 SemVer 2.0.0：拒绝非法 prerelease（如 1.2.3- / 1.2.3-01），支持可选 +build.metadata。
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 const COPYLEFT_RE = /\b(?:GPL|AGPL|LGPL)\b/i;
 
@@ -18,15 +19,18 @@ const fail = (path, expected, received) => {
 };
 
 function assertSafeEntryPath(entry) {
-  if (typeof entry !== 'string' || !entry.trim()) fail('/manifest/entry', '非空相对入口路径', entry);
-  if (entry.startsWith('/') || entry.startsWith('\\') || /^[A-Za-z]:/.test(entry) || entry.includes('\0')) {
+  if (typeof entry !== 'string') fail('/manifest/entry', '非空相对入口路径', entry);
+  // normalize-before-validate：先 trim，再对规范化结果做全部守卫并返回它。
+  const e = entry.trim();
+  if (!e) fail('/manifest/entry', '非空相对入口路径', entry);
+  if (e.startsWith('/') || e.startsWith('\\') || /^[A-Za-z]:/.test(e) || e.includes('\0')) {
     fail('/manifest/entry', '禁止绝对路径与空字节', entry);
   }
-  const parts = entry.replaceAll('\\', '/').split('/');
+  const parts = e.replaceAll('\\', '/').split('/');
   if (parts.some((p) => p === '..' || unsafeKey(p))) {
     fail('/manifest/entry', '禁止目录穿越与危险路径段', entry);
   }
-  return entry.trim();
+  return e;
 }
 
 function freezeNonEmptyStringArray(value, path) {
@@ -41,7 +45,12 @@ function freezeNonEmptyStringArray(value, path) {
 
 const KIND_VALIDATORS = Object.freeze({
   'render-backend': (raw) => {
-    const backendId = raw.backendId ?? raw.caps?.backendId;
+    const rawBackendId = typeof raw.backendId === 'string' ? raw.backendId.trim() : undefined;
+    const capsBackendId = typeof raw.caps?.backendId === 'string' ? raw.caps.backendId.trim() : undefined;
+    if (rawBackendId !== undefined && capsBackendId !== undefined && rawBackendId !== capsBackendId) {
+      fail('/manifest/caps/backendId', `与 /manifest/backendId 一致（${rawBackendId}）`, capsBackendId);
+    }
+    const backendId = rawBackendId ?? capsBackendId;
     if (typeof backendId !== 'string' || !/^(?:beiming-|ext\.)[a-z][a-z0-9._-]{0,59}$/.test(backendId)) {
       fail('/manifest/backendId', 'beiming-* 或 ext.* 规范后端标识', backendId);
     }

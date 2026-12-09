@@ -31,11 +31,13 @@ function freezeStringList(value, path, allowed = null) {
   const seen = new Set();
   for (let i = 0; i < value.length; i++) {
     const item = value[i];
-    if (typeof item !== 'string' || !item.trim() || unsafeKey(item)) fail(`${path}/${i}`, '非空安全字符串', item);
-    if (allowed && !allowed.includes(item)) fail(`${path}/${i}`, allowed.join(' | '), item);
-    if (!seen.has(item)) {
-      seen.add(item);
-      out.push(item);
+    if (typeof item !== 'string') fail(`${path}/${i}`, '非空安全字符串', item);
+    const trimmed = item.trim();
+    if (!trimmed || unsafeKey(trimmed)) fail(`${path}/${i}`, '非空安全字符串', item);
+    if (allowed && !allowed.includes(trimmed)) fail(`${path}/${i}`, allowed.join(' | '), item);
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
     }
   }
   return Object.freeze(out);

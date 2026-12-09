@@ -163,3 +163,38 @@ test('caps/1.0 与 plugin-manifest/1.0 剥离未知字段并对 __proto__ 防污
   assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, kind: 'card-pack', cards: ['constructor'] }), CoreError);
   assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, entry: 'prototype' }), CoreError);
 });
+
+test('plugin-manifest/1.0 入口路径：前导/尾随空白绝对路径、盘符与穿越在 trim 后仍被拒绝', () => {
+  for (const entry of [' /etc/passwd', ' /abs/index.mjs', ' C:\\x\\index.mjs', ' \\\\server\\share\\x.mjs', ' ../escape.mjs']) {
+    assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, entry }), CoreError, `entry ${JSON.stringify(entry)} 应拒绝`);
+  }
+});
+
+test('plugin-manifest/1.0 render-backend：backendId 与 caps.backendId 冲突拒绝、一致通过', () => {
+  assert.throws(
+    () => validatePluginManifest({ ...MANIFEST_BASE, caps: { format: CAPS_FORMAT, backendId: 'ext.other' } }),
+    CoreError,
+    'backendId 与 caps.backendId 不一致应拒绝',
+  );
+  const consistent = validatePluginManifest({
+    ...MANIFEST_BASE,
+    caps: { format: CAPS_FORMAT, backendId: 'ext.rb', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl' },
+  });
+  assert.equal(consistent.backendId, 'ext.rb');
+  assert.equal(consistent.caps.backendId, 'ext.rb');
+});
+
+test('plugin-manifest/1.0 版本：SemVer 2.0.0 build metadata 通过、非法 prerelease 拒绝', () => {
+  for (const version of ['1.2.3+build.7', '1.2.3-rc.1+build.7']) {
+    assert.equal(validatePluginManifest({ ...MANIFEST_BASE, version }).version, version);
+  }
+  for (const version of ['1.2.3-', '1.2.3-01']) {
+    assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, version }), CoreError, `version ${version} 应拒绝`);
+  }
+});
+
+test('caps/1.0 freezeStringList 对每个元素先 trim 再判空并输出去空白结果', () => {
+  const desc = validateCapsDescriptor({ ...CAPS_BASE, aov: [' depth ', 'normal'], sceneQuery: [' bbox3d '] });
+  assert.deepEqual([...desc.aov], ['depth', 'normal']);
+  assert.deepEqual([...desc.sceneQuery], ['bbox3d']);
+});
