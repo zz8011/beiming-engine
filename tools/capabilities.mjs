@@ -5,6 +5,7 @@
 // 也不在模块顶层同步读取 beiming/ 或 packages/（兼容 tests/cli/contract.test.mjs 的沙盒目录结构）。
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as C from './env/lib/checks.mjs';
@@ -137,26 +138,45 @@ export function parseLoopbackUrl(raw, fallbackUrl) {
 
 function defaultHttpProbe(parsed, pathname, timeoutMs) {
   return new Promise(resolve => {
-    const req = http.request(
+    // 探测专用连接池（一次一个，用完即销毁）。回环探测绝不许被转发给代理，三道保险：不用全局 agent（Node 22.21+ / 24+
+    // 在 NODE_USE_ENV_PROXY=1 时只给全局 agent 配 HTTP_PROXY）、proxyEnv 给空环境、createConnection 钉死直连 parseLoopbackUrl 的目标
+    const agent = new http.Agent({ keepAlive: false, proxyEnv: {} });
+    agent.createConnection = () => net.connect({ host: parsed.hostname, port: parsed.port });
+    let req = null;
+    let timer = null;
+    let settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+      // 只取状态码：拿到响应头或协议切换就立刻拆连接，流式 / SSE 响应体不许占住 socket 与事件循环
+      req?.destroy();
+      agent.destroy();
+    };
+    req = http.request(
       {
         hostname: parsed.hostname,
         port: parsed.port,
         path: `${parsed.basePath}${pathname}`,
         method: 'GET',
-        timeout: timeoutMs,
+        agent,
         headers: { accept: 'application/json' },
       },
-      res => {
-        res.resume();
-        resolve({ reachable: true, statusCode: res.statusCode ?? null, error: null });
-      },
+      res => finish({ reachable: true, statusCode: res.statusCode ?? null, error: null }),
     );
-    req.on('timeout', () => {
-      req.destroy(new Error('timeout'));
+    // 总时限：DNS、连接、响应头到响应体全阶段共用一份（socket 空闲超时挡不住每隔一阵来一块数据的流）
+    timer = setTimeout(() => req.destroy(Object.assign(new Error('timeout'), { code: 'timeout' })), timeoutMs);
+    // 101 Switching Protocols 不走 response 回调：不接 upgrade 的话 Promise 永远 settle 不了
+    req.on('upgrade', (res, socket) => {
+      socket.destroy();
+      finish({ reachable: true, statusCode: res.statusCode ?? null, error: null });
     });
     req.on('error', err => {
-      resolve({ reachable: false, statusCode: null, error: err?.code || err?.message || 'connect-failed' });
+      finish({ reachable: false, statusCode: null, error: err?.code || err?.message || 'connect-failed' });
     });
+    // 兜底：连接没了却既没有响应头，也没有 upgrade / error，同样不能悬空
+    req.on('close', () => finish({ reachable: false, statusCode: null, error: 'closed' }));
     req.end();
   });
 }
@@ -195,6 +215,7 @@ async function runLightweightChecks(root, env) {
       offscreenDeps: { status: 'info', found: 'spec-missing' },
       ffmpeg: { status: 'fail', found: 'spec-missing' },
       ffprobe: { status: 'fail', found: 'spec-missing' },
+      ffmpegComponents: { status: 'fail', found: 'spec-missing' },
       python: { status: 'fail', found: 'spec-missing' },
       raea: { status: 'info', found: 'spec-missing' },
       pathtrace: { status: 'info', found: 'spec-missing' },
@@ -215,6 +236,7 @@ async function runLightweightChecks(root, env) {
   ]);
   const ffChecks = ffRes?.checks ?? [];
   const pyChecks = pyRes?.checks ?? [];
+  const ffmpegVersion = ffChecks.find(c => c.id === 'ffmpeg.version') ?? { status: 'fail', found: null };
   return {
     specLoaded: true,
     node: nodeC,
@@ -222,8 +244,11 @@ async function runLightweightChecks(root, env) {
     playwright: pwC,
     headlessShell: hsC,
     offscreenDeps: offC,
-    ffmpeg: ffChecks.find(c => c.id === 'ffmpeg.version') ?? { status: 'fail', found: null },
+    ffmpeg: ffmpegVersion,
     ffprobe: ffChecks.find(c => c.id === 'ffprobe.version') ?? { status: 'fail', found: null },
+    // 快速模式（full: false）只在构建参数缺 --enable-libx264 时才产出 ffmpeg.components：版本项没挂而没有组件项，即 libx264 在
+    ffmpegComponents: ffChecks.find(c => c.id === 'ffmpeg.components')
+      ?? (ffmpegVersion.status === 'pass' ? { status: 'pass', found: 'libx264' } : { status: 'fail', found: null }),
     python: pyChecks.find(c => c.id === 'python.interpreter') ?? { status: 'fail', found: null },
     raea: raeaC,
     pathtrace: ptC,
@@ -246,6 +271,13 @@ function classifyStatus(requiredReady, optionalOrPartialReady) {
   if (requiredReady) return 'ready';
   if (optionalOrPartialReady) return 'partial';
   return 'unavailable';
+}
+
+// 与 tools/dcc/sync.mjs 的 blenderBin() 同一条校验：--live 只认 BEIMING_DCC_BLENDER_BIN 指向的、存在的绝对路径 Blender 程序本身
+// （PATH 或 BEIMING_BLENDER 上的 Blender 不算；相对路径、不存在的路径、basename 不是 blender* 的一律不就绪）
+function isDccBlenderBin(bin) {
+  if (!isNonEmptyString(bin) || !path.isAbsolute(bin) || !fileExists(bin)) return false;
+  return path.basename(bin).replace(/\.exe$/i, '').toLowerCase().startsWith('blender');
 }
 
 function normalizeOnlyDomains(only) {
@@ -286,7 +318,8 @@ export async function collectCapabilities({
   const pwOk = ok(envChecks.playwright);
   const browserOk = ok(envChecks.headlessShell);
   const offscreenDepsOk = ok(envChecks.offscreenDeps);
-  const ffmpegOk = ok(envChecks.ffmpeg) && ok(envChecks.ffprobe);
+  // FFmpeg 三项都要过：ffmpeg.version、ffprobe.version、ffmpeg.components（快速模式下即 libx264）
+  const ffmpegOk = ok(envChecks.ffmpeg) && ok(envChecks.ffprobe) && ok(envChecks.ffmpegComponents);
   const pythonOk = ok(envChecks.python);
   const raeaOk = ok(envChecks.raea);
   const pathtraceOk = ok(envChecks.pathtrace);
@@ -408,7 +441,7 @@ export async function collectCapabilities({
   if (!browserOk) { paintMissing.push('browser.headless-shell'); paintFixes.push('npm run setup'); }
   const paintStatus = classifyStatus(paintProceduralReady, paintCliPresent);
 
-  const dccLiveReady = dccSyncPresent && (dccBlenderConfigured || blenderOk);
+  const dccLiveReady = dccSyncPresent && isDccBlenderBin(env.BEIMING_DCC_BLENDER_BIN);
   const dccStatus = classifyStatus(dccSyncPresent, false);
 
   const audioMissing = [];
@@ -559,7 +592,7 @@ export async function collectCapabilities({
       },
       entrypoints: ['npm run dcc:sync -- --help'],
       doc: 'tools/dcc/README.md',
-      fix: dccLiveReady ? [] : ['安装 Blender 5.2.3 或设置 BEIMING_DCC_BLENDER_BIN（仅 --live blender 需要）'],
+      fix: dccLiveReady ? [] : ['设置 BEIMING_DCC_BLENDER_BIN 为 Blender 程序本身的完整路径（仅 --live blender 需要）'],
     },
     {
       id: 'audio.deterministic-stack',
@@ -695,10 +728,10 @@ const command = defineCommand({
   name: 'capabilities',
   summary: '只读速查北冥仓库的能力边界、本机运行时可用状态与统一入口（默认离线秒出）',
   usage: [
-    'npm run capabilities',
-    'npm run capabilities -- --json',
-    'npm run capabilities -- --only render,geometry3d --json',
-    'npm run capabilities -- --probe-loopback --json',
+    'node tools/capabilities.mjs',
+    'node tools/capabilities.mjs --json',
+    'node tools/capabilities.mjs --only render,geometry3d --json',
+    'node tools/capabilities.mjs --probe-loopback --json',
   ],
   options: {
     only: {
@@ -713,10 +746,10 @@ const command = defineCommand({
     },
   },
   examples: [
-    'npm run capabilities',
-    'npm run capabilities -- --json',
-    'npm run capabilities -- --only render,audio --json',
-    'npm run capabilities -- --probe-loopback',
+    'node tools/capabilities.mjs',
+    'node tools/capabilities.mjs --json',
+    'node tools/capabilities.mjs --only render,audio --json',
+    'node tools/capabilities.mjs --probe-loopback',
   ],
   async run(ctx) {
     const data = await collectCapabilities({

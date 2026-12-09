@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -13,6 +14,7 @@ import {
   parseLoopbackUrl,
   probeLoopbackEndpoint,
 } from '../../tools/capabilities.mjs';
+import { checkFfmpeg } from '../../tools/env/lib/checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools', 'capabilities.mjs');
@@ -138,6 +140,7 @@ test('注入桩验证 ready / partial / unavailable 状态分类', async () => {
     offscreenDeps: { status: 'info', found: 'missing' },
     ffmpeg: { status: 'pass', found: '8.0.1' },
     ffprobe: { status: 'pass', found: '8.0.1' },
+    ffmpegComponents: { status: 'pass', found: 'ok' },
     python: { status: 'fail', found: 'missing' },
     raea: { status: 'info', found: 'missing' },
     pathtrace: { status: 'info', found: 'missing' },
@@ -188,12 +191,14 @@ test('非回环地址与非 http 协议严格拒探（绝不发起网络请求�
   assert.equal(called, 0);
 });
 
-function runCapabilitiesCliAsync(args, env = process.env) {
+// timeoutMs 是看门狗：到点还没自己退出就用 SIGTERM 结束，结果里的 signal 会记下这一点
+function runCapabilitiesCliAsync(args, env = process.env, { timeoutMs = 30_000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], {
       cwd: ROOT,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: timeoutMs,
       windowsHide: true,
     });
     const out = [];
@@ -201,15 +206,196 @@ function runCapabilitiesCliAsync(args, env = process.env) {
     child.stdout.on('data', chunk => out.push(chunk));
     child.stderr.on('data', chunk => err.push(chunk));
     child.once('error', reject);
-    child.once('close', status => {
+    child.once('close', (status, signal) => {
       resolve({
         status,
+        signal,
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8'),
       });
     });
   });
 }
+
+// ── 回环探测用的小工具 ──
+// 起在随机回环端口上，并登记「测试结束即关闭」；open 是服务端还没断开的连接
+async function serve(t, server) {
+  const open = new Set();
+  const port = await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+  server.on('connection', socket => {
+    open.add(socket);
+    socket.on('close', () => open.delete(socket));
+  });
+  t.after(() => new Promise(resolve => {
+    for (const socket of open) socket.destroy();
+    server.close(resolve);
+  }));
+  return { port, open };
+}
+// 对端一直往外写、直到客户端断开才停的流式（SSE）服务
+const endlessStreamServer = () => http.createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const ticker = setInterval(() => { if (!res.destroyed) res.write('data: tick\n\n'); }, 50);
+  res.on('close', () => clearInterval(ticker));
+});
+// timeoutMs 内等到条件成立返回 true
+const waitFor = async (condition, timeoutMs = 3000) => {
+  for (const end = Date.now() + timeoutMs; !condition() && Date.now() < end; ) await new Promise(resolve => setTimeout(resolve, 10));
+  return condition();
+};
+// 悬空看门狗：到点还没结果就让哨兵值胜出；不 ref，等不到也不会拖住本进程退出
+const unsettledAfter = ms => new Promise(resolve => { setTimeout(resolve, ms, 'unsettled').unref(); });
+// 本进程还活着的 TCP socket 数：探测结束后必须回到探测前，不许残留客户端连接
+const liveTcpSockets = () => process.getActiveResourcesInfo().filter(name => name === 'TCPSocketWrap').length;
+
+// 全部通过的轻量检查桩；把其中一项换成 fail 即可模拟「只缺那一样」
+const readyChecks = () => Object.fromEntries([
+  'node', 'npm', 'playwright', 'headlessShell', 'offscreenDeps', 'ffmpeg', 'ffprobe', 'ffmpegComponents', 'python', 'raea', 'pathtrace', 'blender',
+].map(key => [key, { status: 'pass', found: 'ok' }]));
+const collectById = async opts => new Map(
+  (await collectCapabilities({ root: ROOT, probeLoopback: false, ...opts })).canDo.map(item => [item.id, item]),
+);
+
+test('CLI 入口契约：--help 的用法与示例只写 node tools/capabilities.mjs，不引用没在 package.json 注册的 npm run capabilities', () => {
+  const help = runCapabilitiesCli(['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.doesNotMatch(help.stdout, /npm run capabilities/);
+  assert.match(help.stdout, /用法：node tools\/capabilities\.mjs\n/);
+  assert.match(help.stdout, /示例：\n {2}node tools\/capabilities\.mjs\n/);
+});
+
+test('FFmpeg 版本、ffprobe 版本、FFmpeg 组件（libx264）缺任何一项都不算就绪，各渲染路线缺项报 ffmpeg', async () => {
+  const baseline = await collectById({ env: {}, checks: readyChecks() });
+  assert.equal(baseline.get('route.b-native').status, 'ready', '基线：三项都在才算就绪');
+
+  for (const missing of ['ffmpeg', 'ffprobe', 'ffmpegComponents']) {
+    const byId = await collectById({ env: {}, checks: { ...readyChecks(), [missing]: { status: 'fail', found: 'missing' } } });
+    const routes = ['route.a-webgl', 'route.b-native', 'route.c-style', 'route.d-pathtrace'].map(id => byId.get(id));
+    assert.ok(routes.every(cap => !cap.available && cap.missing.includes('ffmpeg')), `只缺 ${missing}：四条渲染路线都要报缺 ffmpeg，且不得标成可用`);
+    assert.equal(byId.get('render.offscreen-webgpu').details.ffmpegReady, false, `只缺 ${missing} 时 ffmpegReady 要为 false`);
+    assert.ok(byId.get('audio.deterministic-stack').missing.includes('ffmpeg'), `只缺 ${missing} 时音频管线的缺项里要报 ffmpeg`);
+  }
+});
+
+test('dcc.sync 的 blenderLiveReady 只认 BEIMING_DCC_BLENDER_BIN 指向的、存在的绝对路径 Blender 程序本身', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-cap-dcc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = name => path.join(dir, name);
+  for (const name of ['blender', 'notblender', 'Blender.exe']) fs.writeFileSync(file(name), '');
+  fs.mkdirSync(file('blender-dir'));
+  const dcc = async env => (await collectById({ env, checks: readyChecks() })).get('dcc.sync');
+
+  // PATH / BEIMING_BLENDER 上有 Blender 不算：sync --live 只读 BEIMING_DCC_BLENDER_BIN
+  const viaPath = await dcc({ BEIMING_BLENDER: file('blender') });
+  assert.equal(viaPath.details.blenderLiveReady, false, '只有 PATH / BEIMING_BLENDER 时不得报 live 就绪');
+  assert.equal(viaPath.details.dccBlenderEnvConfigured, false);
+  assert.match(viaPath.fix.join(' ; '), /BEIMING_DCC_BLENDER_BIN.*完整路径/, '修复提示要与 sync 的真实校验一致：设置 BEIMING_DCC_BLENDER_BIN 为程序本身的完整路径');
+
+  // 相对路径、不存在的路径、不是 Blender 的程序、不是文件：一律不就绪
+  for (const bin of ['blender', file('missing', 'blender'), file('notblender'), file('blender-dir')]) {
+    const cap = await dcc({ BEIMING_DCC_BLENDER_BIN: bin });
+    assert.equal(cap.details.blenderLiveReady, false, `${bin} 不该算就绪`);
+    assert.equal(cap.details.dccBlenderEnvConfigured, true);
+    assert.match(cap.fix.join(' ; '), /完整路径/, `${bin} 不合法时要给出修复提示`);
+  }
+
+  // 存在的绝对路径且 basename 是 blender*（Windows 的 .exe 也认）才算就绪，且不再给修复提示
+  for (const bin of [file('blender'), file('Blender.exe')]) {
+    const cap = await dcc({ BEIMING_DCC_BLENDER_BIN: bin });
+    assert.equal(cap.details.blenderLiveReady, true, `${bin} 该算就绪`);
+    assert.deepEqual(cap.fix, []);
+  }
+});
+
+test('回环探测：流式 / SSE 响应体拿到响应头即断开，探测后不残留 socket', async t => {
+  const { port, open } = await serve(t, endlessStreamServer());
+  const socketsBefore = liveTcpSockets();
+
+  const probed = await probeLoopbackEndpoint(`http://127.0.0.1:${port}`, {});
+  assert.deepEqual([probed.reachable, probed.statusCode], [true, 200]);
+  assert.ok(
+    await waitFor(() => liveTcpSockets() <= socketsBefore && open.size === 0),
+    `探测结束后残留 TCP socket：本进程多出 ${liveTcpSockets() - socketsBefore} 条，服务端未断开 ${open.size} 条`,
+  );
+});
+
+test('回环探测：对端是流式 / SSE 响应时 CLI 子进程自己退出，不被响应体拖住', async t => {
+  const { port, open } = await serve(t, endlessStreamServer());
+  const stream = `http://127.0.0.1:${port}`;
+  const r = await runCapabilitiesCliAsync(['--probe-loopback', '--json'], { ...process.env, BEIMING_API_URL: stream, BEIMING_PAINT_LOCAL_URL: stream }, { timeoutMs: 20_000 });
+
+  assert.equal(r.signal, null, 'CLI 子进程没能自己退出（被看门狗 SIGTERM 结束）：流式响应体占住了事件循环');
+  assert.equal(r.status, 0, r.stderr);
+  const api = JSON.parse(r.stdout).data.canDo.find(c => c.id === 'control.beiming-api');
+  assert.equal(api.details.loopbackProbe.statusCode, 200);
+  assert.ok(await waitFor(() => open.size === 0), `CLI 退出后服务端还有 ${open.size} 条连接没断`);
+});
+
+test('回环探测：对端回 101 Switching Protocols 并保持长连接时立即 settle，不悬空', async t => {
+  const { port, open } = await serve(t, net.createServer(socket => {
+    socket.on('error', () => {});
+    // 读掉对端的请求：缓冲里有数据没消费时，对端断开也不会走到 end / close
+    socket.resume();
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  }));
+  const socketsBefore = liveTcpSockets();
+
+  const outcome = await Promise.race([probeLoopbackEndpoint(`http://127.0.0.1:${port}`, {}), unsettledAfter(2000)]);
+  assert.notEqual(outcome, 'unsettled', '101 Switching Protocols 之后探测的 Promise 一直不 settle');
+  assert.deepEqual([outcome.reachable, outcome.statusCode], [true, 101]);
+  assert.ok(
+    await waitFor(() => liveTcpSockets() <= socketsBefore && open.size === 0),
+    `协议切换后的连接没拆掉：本进程多出 ${liveTcpSockets() - socketsBefore} 条 TCP socket，服务端未断开 ${open.size} 条`,
+  );
+});
+
+test('回环探测：NODE_USE_ENV_PROXY=1 且设了 HTTP_PROXY 时仍直连回环目标，绝不经代理', async t => {
+  const originPaths = [];
+  const { port: originPort } = await serve(t, http.createServer((req, res) => {
+    originPaths.push(req.url);
+    res.end('{"ok":true}');
+  }));
+  // 假代理：只要被连上就计数；真被当代理用时会替「上游」应答 502
+  const proxy = http.createServer((req, res) => res.writeHead(502).end());
+  let proxyConnections = 0;
+  proxy.on('connection', () => { proxyConnections += 1; });
+  const { port: proxyPort } = await serve(t, proxy);
+  // 没人监听的端口：请求要是被转发给代理，代理的 502 会把它包装成「可达」
+  const holder = net.createServer();
+  const unusedPort = await new Promise(resolve => holder.listen(0, '127.0.0.1', () => resolve(holder.address().port)));
+  await new Promise(resolve => holder.close(resolve));
+
+  const r = await runCapabilitiesCliAsync(['--probe-loopback', '--json'], {
+    ...process.env,
+    NODE_USE_ENV_PROXY: '1',
+    HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+    http_proxy: `http://127.0.0.1:${proxyPort}`,
+    NO_PROXY: '',
+    no_proxy: '',
+    BEIMING_API_URL: `http://127.0.0.1:${originPort}`,
+    BEIMING_PAINT_LOCAL_URL: `http://127.0.0.1:${unusedPort}`,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(proxyConnections, 0, `回环探测被转发给了 HTTP_PROXY：代理收到 ${proxyConnections} 条连接`);
+  assert.deepEqual(originPaths, ['/'], '真实服务要直接收到源站形式（相对路径）的请求');
+  const byId = new Map(JSON.parse(r.stdout).data.canDo.map(c => [c.id, c]));
+  assert.deepEqual(
+    [byId.get('control.beiming-api').details.loopbackProbe, byId.get('paint.multiview').details.loopbackProbe],
+    [
+      { probed: true, reachable: true, skipped: null, endpoint: `http://127.0.0.1:${originPort}`, statusCode: 200 },
+      { probed: true, reachable: false, skipped: null, endpoint: `http://127.0.0.1:${unusedPort}`, statusCode: null },
+    ],
+  );
+});
+
+test('真实环境：FFmpeg 是否就绪与 checkFfmpeg 快速模式三项的结论一致（没报 ffmpeg.components 即 libx264 在）', async () => {
+  const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools', 'env', 'spec.json'), 'utf8'));
+  const statuses = new Map((await checkFfmpeg(spec, process.env, { full: false })).checks.map(c => [c.id, c.status]));
+  const expected = ['ffmpeg.version', 'ffprobe.version', 'ffmpeg.components'].every(id => statuses.get(id) !== 'fail');
+  const r = runCapabilitiesCli(['--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).data.canDo.find(c => c.id === 'render.offscreen-webgpu').details.ffmpegReady, expected);
+});
 
 test('密钥零泄漏 + 真实本机回环服务 --probe-loopback 探测不发送令牌', async t => {
   const receivedAuthHeaders = [];
