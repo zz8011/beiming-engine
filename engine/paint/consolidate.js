@@ -634,7 +634,7 @@ function length3(x, y, z) {
   return Math.sqrt(x * x + y * y + z * z);
 }
 
-export function carveSilhouetteBleed(views, guide) {
+export function carveSilhouetteBleed(views, guide, { protectHero = false } = {}) {
   estimatePlaneTolerance(guide);
   const { label } = guide, n = label.length, mask = new Uint8Array(n), result = views.slice();
   for (let k = 0; k < views.length; k++) {
@@ -648,15 +648,15 @@ export function carveSilhouetteBleed(views, guide) {
     if (!label[p]) continue;
     const i = 4 * p;
     let clean = 0, rim = false, total = 0, r = 0, g = 0, b = 0;
-    for (const v of views) {
-      const w = v.trust[p], interior = v.interior[p];
+    for (let k = 0; k < views.length; k++) {
+      const v = views[k], w = v.trust[p], interior = v.interior[p];
       if (!(w > 0)) continue;
       if (interior >= params.clean) {
         clean++; total += w;
         r += w * (v.rgba[i] * params.byte);
         g += w * (v.rgba[i + 1] * params.byte);
         b += w * (v.rgba[i + 2] * params.byte);
-      } else if (interior < params.rim) rim = true;
+      } else if (interior < params.rim && !(protectHero && k === 0)) rim = true;
     }
     if (!clean || !rim) continue;
     r /= total; g /= total; b /= total;
@@ -669,6 +669,7 @@ export function carveSilhouetteBleed(views, guide) {
     const limit = Math.max(params.offFloor, params.spreadGain * spread);
     const hueLimit = Math.max(params.hueFloor, params.hueGain * spread);
     for (let k = 0; k < views.length; k++) {
+      if (protectHero && k === 0) continue;
       const v = views[k];
       if (!(v.trust[p] > 0) || !(v.interior[p] < params.rim)) continue;
       const vr = v.rgba[i] * params.byte, vg = v.rgba[i + 1] * params.byte, vb = v.rgba[i + 2] * params.byte;
@@ -1117,7 +1118,7 @@ function blendSources(views, chosen, adjacency, guide) {
   return solvePoisson(target, targetTrust, diffX, diffY, adjacency, guide, atlasParams.screen);
 }
 
-export function consolidateAtlasViews(views, guide, { keepRatio = atlasParams.keepRatio } = {}) {
+export function consolidateAtlasViews(views, guide, { keepRatio = atlasParams.keepRatio, protectHero = false } = {}) {
   const adjacency = atlasAdjacency(guide), { width, height } = guide, n = width * height;
   const winner = new Int16Array(n).fill(-1), best = new Float64Array(n);
   for (let v = 0; v < views.length; v++) {
@@ -1129,7 +1130,7 @@ export function consolidateAtlasViews(views, guide, { keepRatio = atlasParams.ke
     }
   }
   const hard = measureSeams(sourceColors(views, winner), winner, adjacency, width, height);
-  const { views: clean, mask, texels, observations } = carveSilhouetteBleed(views, guide);
+  const { views: clean, mask, texels, observations } = carveSilhouetteBleed(views, guide, { protectHero });
   const { aligned, flowViews } = alignInOrder(clean, adjacency, guide);
   const { chosen, rounds } = chooseLabels(aligned, adjacency, guide);
   const labeled = measureSeams(sourceColors(aligned, chosen), chosen, adjacency, width, height);

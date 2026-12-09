@@ -1,0 +1,11 @@
+{
+  "beiming-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./stop-gate.py",
+        "timeout": 25
+      }
+    ]
+  }
+}

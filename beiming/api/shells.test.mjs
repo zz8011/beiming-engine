@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -903,5 +903,78 @@ test('A9-21 带令牌的请求不跟重定向：动词调用、全文、自动�
   } finally {
     await new Promise((done) => server.close(done));
     await evil.close();
+  }
+});
+
+test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断复用同摘要全文不覆盖 rename，落盘失败立即 500 不挂死、零 unhandledRejection', async (t) => {
+  const call = callVia(createMcpSession({ baseUrl: api.url, token: account }));
+  const { film } = textOf(await call('films-create', { body: {} })).data;
+  const title = 'SPILL'.repeat(3000);
+  assert.equal((await call('film-put', { id: film, body: { format: 'patch/0.1', rev: 1, ops: [{ op: 'set', path: 'title', value: title }] } })).isError, false);
+
+  // ① 重复截断期间持有全部已见全文文件的只读句柄（模拟 Windows 上前一次 GET 流句柄未释放），命中同摘要全文时直接复用、绝不触发 rename 覆盖。
+  const seen = new Map();
+  const heldFds = [];
+  let reused = 0;
+  try {
+    await withArtifactsPath(SUFFIXED, async () => {
+      for (let i = 0; i < 6 && reused === 0; i++) {
+        const res = await call('film-get', { id: film });
+        assert.equal(res.isError, false);
+        const ref = textOf(res).outputs.find((o) => o.kind === 'response')?.url;
+        assert.match(ref, new RegExp(`^/r4/archive/${film}/media/response-[0-9a-f]{64}\\.json/download$`));
+        const name = ref.split('/').at(-2);
+        const filePath = join(root, 'films', film, 'deliver', name);
+        const curStat = statSync(filePath);
+        if (seen.has(name)) {
+          const prev = seen.get(name);
+          assert.equal(curStat.ino, prev.ino, '同摘要全文文件已存在时不得重复 rename 覆盖');
+          assert.equal(curStat.mtimeMs, prev.mtimeMs, '同摘要全文文件已存在时不得重写');
+          reused++;
+        } else {
+          seen.set(name, curStat);
+          heldFds.push(openSync(filePath, 'r'));
+        }
+      }
+    });
+  } finally {
+    for (const fd of heldFds) closeSync(fd);
+  }
+  assert.ok(reused >= 1, '应实际命中同摘要全文复用分支并验证未重复覆盖');
+
+  // ② 模拟 deliver 路径不可写导致 spill 落盘真实失败：服务端必须自己收口返回 500 INTERNAL_BUG，不得 unhandledRejection 或拖挂连接。
+  const badDir = mkdtempSync(join(tmpdir(), 'beiming-spill-fail-'));
+  t.after(() => rmSync(badDir, { recursive: true, force: true }));
+  const badAccount = issueAccountToken(badDir);
+  const logs = [];
+  const badApi = await startServer({ dataDir: badDir, port: 0, reviewer: null, onLog: (entry) => logs.push(entry) });
+  t.after(() => badApi.close());
+  const badCall = callVia(createMcpSession({ baseUrl: badApi.url, token: badAccount }));
+  const badFilm = textOf(await badCall('films-create', { body: {} })).data;
+  assert.equal((await badCall('film-put', { id: badFilm.film, body: { format: 'patch/0.1', rev: 1, ops: [{ op: 'set', path: 'title', value: title }] } })).isError, false);
+  const deliverDir = join(badDir, 'films', badFilm.film, 'deliver');
+  rmSync(deliverDir, { recursive: true, force: true });
+  writeFileSync(deliverDir, 'block-deliver-dir');
+  const rejections = [];
+  const onReject = (reason) => rejections.push(reason);
+  process.on('unhandledRejection', onReject);
+  try {
+    // 不量墙钟：机器快慢与并发抢核都会让耗时抖动。4 秒只是防卡死的上限（服务端默认要 300 秒才放弃一个没人响应的请求），到点还没有响应就是拖挂，直接失败；
+    // 响应到了以后判的都是与快慢无关的事实：信封出自外层 catch 的兜底，runId 与服务端记下的 INTERNAL_BUG 日志是同一个
+    const hangGuardMs = 4000;
+    const res = await fetch(`${badApi.url}/v1/films/${badFilm.film}/film`, {
+      headers: { authorization: `Bearer ${badFilm.token}` },
+      signal: AbortSignal.timeout(hangGuardMs),
+    }).catch((err) => assert.fail(`拖挂连接：${hangGuardMs}ms 内没有回响应（${err.name}），unhandledRejection ${rejections.length} 个`));
+    assert.equal(res.status, 500, 'spill 落盘失败必须收口返回 HTTP 500');
+    const env = await res.json();
+    assert.equal(env.ok, false);
+    assert.equal(env.error.code, 'INTERNAL_BUG');
+    assert.equal(rejections.length, 0, '服务端后置阶段抛错不得产生 unhandledRejection');
+    const entry = logs.find((e) => e.code === 'INTERNAL_BUG');
+    assert.ok(entry, '应记录脱敏 INTERNAL_BUG 日志');
+    assert.equal(env.data.runId, entry.runId, '500 信封必须是外层 catch 兜底写回的：runId 与同一次失败的 INTERNAL_BUG 日志对得上');
+  } finally {
+    process.off('unhandledRejection', onReject);
   }
 });

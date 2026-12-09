@@ -63,6 +63,30 @@ test('K8 scans wall clock and unseeded random in the shared kernel', (t) => {
   assert.deepEqual(report.unseededRandom, [{ path, call: calls[1] }]);
 });
 
+test('T2 的扫描清单不进基准：__bench__ 目录和 *.bench.mjs 不扫、不报 T2；同一处的运行时代码读了墙钟照报', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-k8-bench-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['core/kernel/__bench__/nested', 'beiming/kernel/eval/__bench__', 'beiming/sources/three', 'beiming/host/page']) mkdirSync(join(root, dir), { recursive: true });
+  const perf = ['performance', 'now'].join('.');
+  // 基准读墙钟是本职：目录叫 __bench__ 的（里面不带后缀的辅助文件一起算），和文件名以 .bench.mjs、.bench.js 结尾的
+  for (const f of ['core/kernel/__bench__/patch-and-eval.bench.mjs', 'core/kernel/__bench__/sampler.mjs', 'core/kernel/__bench__/nested/timer.js', 'core/kernel/latency.bench.mjs', 'core/kernel/latency.bench.js', 'beiming/kernel/eval/__bench__/x.mjs']) {
+    writeFileSync(join(root, f), `const t0 = ${perf}();\n`);
+  }
+  // 一份合法的时间核对记录，scan 段换成这次扫描的结果
+  const judged = (report) => violations({ format: 'time-check/0.1', fps: '24/1', shots: [{ id: 's01', start: 0, frames: 48, seed: 1, shutterAngleDeg: 180 }], holds: [{ f: 5, n: 2, result: 4 }],
+    scan: { wallClock: report.wallClock, unseededRandom: report.unseededRandom } });
+  assert.deepEqual(renderSourceFiles(root), []);
+  assert.deepEqual(judged(scanFiles(root, renderSourceFiles(root))), []);
+  // 仓库里现放的基准同样不在清单里
+  assert.equal(renderSourceFiles(fileURLToPath(REPO)).some((f) => f.includes('/__bench__/') || /\.bench\.m?js$/.test(f)), false);
+
+  // 运行时代码：不在基准目录、也不叫基准的文件读了墙钟，照报 T2，路径和调用名原样
+  writeFileSync(join(root, 'core/kernel/patch-apply.mjs'), `const t0 = ${perf}();\n`);
+  const runtime = scanFiles(root, renderSourceFiles(root));
+  assert.deepEqual([runtime.files, runtime.wallClock, runtime.unseededRandom], [['core/kernel/patch-apply.mjs'], [{ path: 'core/kernel/patch-apply.mjs', call: perf }], []]);
+  assert.deepEqual(judged(runtime), ['T2']);
+});
+
 test('静态扫描认得出墙钟和不带种子的随机，白名单只放行点名的那一处', () => {
   // 被找的调用名拆开写：这个目录也会被同样的规则搜
   const clock = ['Date', 'now'].join('.'), perf = ['performance', 'now'].join('.'), random = ['Math', 'random'].join('.');

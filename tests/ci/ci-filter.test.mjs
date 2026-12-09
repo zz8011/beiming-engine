@@ -7,8 +7,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
 import { classifyCiPaths, findCaseCollisions, isEnvSmokeSensitivePath, isPureBackendNodePath, isPureDocOrSitePath, isRustSkippablePath, isWindowsSkippablePath } from './ci-filter.mjs';
 import { makeRepo, REPO } from './helpers.mjs';
 
@@ -566,15 +568,15 @@ test('include_str!/include_bytes!/include! 传递 Rust 输入守卫与 .cargo/co
   assert.equal(classifyCiPaths(['beiming/sources/core/.cargo/config.toml'], { gitNull: true }).run_rust, true, '任意层级的 .cargo/ 配置必须触发 Rust CI');
 });
 
-test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 11 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
-  // 1) core/api/ 承载 FFmpeg 媒体链路（mux-codec 等），已从纯 Node 非渲染后端白名单移出：必须跑含 FFmpeg 的 render (tests-rest)，不得跳过
+test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 12 路 render 并保 check/unit/unit-node24/windows；触及渲染/共享/构建路径一律 fail-closed', () => {
+  // 1) core/api/ 承载 FFmpeg 媒体链路（mux-codec 等），已从纯 Node 非渲染后端白名单移出：必须跑含 FFmpeg 的 render (tests-rest-b)，不得跳过
   for (const p of ['core/api/mux-codec.mjs', 'core/api/sample-r3.test.mjs']) {
     const r = classifyCiPaths([p], { gitNull: true });
     assert.equal(r.docs_or_site_only, false, p);
     assert.equal(r.pure_backend_only, false, `${p} 不是纯 Node 非渲染后端路径`);
     assert.equal(r.run_render, true, `${p} 必须保留 render`);
     assert.equal(r.run_windows, true, p);
-    assert.ok(r.plan.render.some(l => l.part === 'tests-rest'), `${p} 必须跑含 FFmpeg 的 render (tests-rest)`);
+    assert.ok(r.plan.render.some(l => l.part === 'tests-rest-b'), `${p} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
   }
   // 只改 core/api/ 源码：精准分流到受影响的分片，不跑 golden / smoke，且 halves=['b'] 不占用 tests-beiming-a
   const rApiCode = classifyCiPaths(['core/api/mux-codec.mjs'], { gitNull: true, renderRunner: 'hybrid' });
@@ -585,7 +587,7 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   const rApiTest = classifyCiPaths(['core/api/sample-r3.test.mjs'], { gitNull: true });
   assert.equal(rApiTest.route.testOnly, true);
   assert.equal(rApiTest.plan.full, false);
-  assert.deepEqual(rApiTest.plan.render.map(l => l.part), ['tests-rest']);
+  assert.deepEqual(rApiTest.plan.render.map(l => l.part), ['tests-rest-b']);
 
   // 被其他域读取的测试文件（已登记进 TESTS_READ_BY_OTHERS）：改它一律 fail-closed 全量
   const rSharedTest = classifyCiPaths(['beiming/api/api.test.mjs'], { gitNull: true });
@@ -606,7 +608,7 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
     assert.equal(rJobs.run_windows, true, paths.join(', '));
     assert.equal(rJobs.run_env_smoke, false, paths.join(', '));
     assert.equal(rJobs.run_rust, false, paths.join(', '));
-    assert.ok(rJobs.plan.render.some(l => l.part === 'tests-rest'), `${paths.join(', ')} 必须跑含 FFmpeg 的 render (tests-rest)`);
+    assert.ok(rJobs.plan.render.some(l => l.part === 'tests-rest-b'), `${paths.join(', ')} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
     assert.ok(rJobs.plan.render.some(l => l.part === 'tests-render-env'), `${paths.join(', ')} 必须跑受影响的 render (tests-render-env)`);
   }
 
@@ -616,15 +618,15 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.equal(rChaos.pure_backend_only, true);
   assert.equal(rChaos.run_render, false);
   assert.equal(rChaos.run_windows, true);
-  assert.deepEqual(rChaos.plan.unit.map(l => l.part), ['tests-rest']);
-  assert.deepEqual(rChaos.plan.windows.map(l => l.part), ['core', 'tests-rest']);
+  assert.deepEqual(rChaos.plan.unit.map(l => l.part), ['tests-rest-b']);
+  assert.deepEqual(rChaos.plan.windows.map(l => l.part), ['core', 'tests-rest-b']);
 
   const rInv = classifyCiPaths(['tests/invariants/inv-x.test.mjs'], { gitNull: true });
   assert.equal(rInv.docs_or_site_only, false);
   assert.equal(rInv.pure_backend_only, true);
   assert.equal(rInv.run_render, false);
   assert.equal(rInv.run_windows, true);
-  assert.deepEqual(rInv.plan.unit.map(l => l.part), ['tests-rest']);
+  assert.deepEqual(rInv.plan.unit.map(l => l.part), ['tests-rest-b']);
   assert.deepEqual(rInv.plan.windows.map(l => l.part), ['core', 'tests-api-prod']);
 
   // 4) 任意越界路径（单独或与验证通过白名单的 PURE_BASE 混改）一律 fail-closed 强制 run_render=true（EXP-PR26-P2-5）
@@ -697,13 +699,17 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.match(fullHybrid.stdout, /^run_windows=true$/m);
   const fullPlan = JSON.parse(/^plan=(.+)$/m.exec(fullHybrid.stdout)[1]);
   assert.equal(fullPlan.full, true);
-  assert.equal(fullPlan.render.length, 11);
+  assert.equal(fullPlan.render.length, 12);
   const isolatedParts = fullPlan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part).sort();
   assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
   for (const l of fullPlan.render) {
     if (isolatedParts.includes(l.part)) assert.deepEqual(l.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
     else assert.equal(l.runs_on, 'ubuntu-24.04');
   }
+  // 确认拆分后的 render (tests-rest-a) / (tests-rest-b) 均留在托管 ubuntu-24.04，且全量 plan 绝不含 ci-light-cpu
+  assert.equal(fullPlan.render.find(l => l.part === 'tests-rest-a')?.runs_on, 'ubuntu-24.04');
+  assert.equal(fullPlan.render.find(l => l.part === 'tests-rest-b')?.runs_on, 'ubuntu-24.04');
+  assert.doesNotMatch(JSON.stringify(fullPlan), /ci-light-cpu/, '矩阵计划（unit/render/windows）绝不得路由到 ci-light-cpu');
 });
 
 // 前六行是 GITHUB_OUTPUT 键值，第七行 plan=<JSON>（分片计划，由 ci-plan.test.mjs 核对）
@@ -745,7 +751,7 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.equal(tiaRun.status, 0, tiaRun.stderr);
   assert.match(tiaRun.stdout, /^is_draft=false$/m);
   const tiaPlan = JSON.parse(/^plan=(.+)$/m.exec(tiaRun.stdout)[1]);
-  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-rest']);
+  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-rest-b']);
   assert.equal(tiaPlan.render[0].runs_on, 'ubuntu-24.04', '独立 v4 core 模块经 --tia 收窄后应 0 占用自托管槽位');
 });
 
@@ -844,4 +850,70 @@ test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行
   const r4 = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--render-runner', 'hybrid'], { cwd: root, input: diffBuf4, encoding: 'utf8' });
   assert.equal(r4.status, 0, r4.stderr);
   assert.equal(kvLines(r4), 'docs_or_site_only=false\nrun_render=false\nrun_windows=true\nrun_env_smoke=false\nrun_rust=false\nis_draft=false\n');
+});
+
+test('ENABLE_LIGHT_CI_RUNNER fail-closed 回归：fork PR / 变量未开 / 变量非精确 true 一律回落 ["ubuntu-24.04"]，仅可信来源且精确 true 才路由至 ci-light-cpu', () => {
+  const ci = parseYaml(fs.readFileSync(path.join(REPO, '.github/workflows/ci.yml'), 'utf8'), { strict: true, uniqueKeys: true });
+  const runnerStep = ci.jobs.filter.steps.find(s => s.id === 'runner');
+  assert.ok(runnerStep, 'filter 缺少 id: runner 零检出判定步骤');
+  assert.equal(runnerStep.env?.ENABLE_LIGHT_CI_RUNNER, '${{ vars.ENABLE_LIGHT_CI_RUNNER }}');
+  assert.equal(ci.jobs.filter.outputs?.light_runs_on, '${{ steps.runner.outputs.light_runs_on }}');
+
+  // ci-filter.mjs 的计划绝不给任何 render / unit / windows 矩阵注入 ci-light-cpu
+  for (const mode of ['false', 'true', 'hybrid']) {
+    const res = classifyCiPaths(['engine/render/video.mjs'], { gitNull: true, renderRunner: mode });
+    assert.doesNotMatch(JSON.stringify(res.plan), /ci-light-cpu/, `renderRunner=${mode} 不得把重型矩阵路由到 ci-light-cpu`);
+  }
+
+  if (process.platform === 'win32') return;
+  const HOSTED = '["ubuntu-24.04"]';
+  const LIGHT = '["self-hosted","linux","x64","ci-light-cpu"]';
+  const baseEnv = {
+    ENABLE_ISOLATED_CI_RUNNERS: 'false',
+    ENABLE_ISOLATED_WIN_CI_RUNNERS: 'false',
+    ENABLE_LIGHT_CI_RUNNER: 'true',
+    EVENT_NAME: 'pull_request',
+    FROM_CALL: '',
+    REPO_FULL_NAME: 'zz8011/beiming-engine',
+    GIT_REF: 'refs/pull/99/merge',
+    PR_HEAD_REPO: 'zz8011/beiming-engine',
+    PR_AUTHOR_ASSOC: 'OWNER',
+    PR_USER_TYPE: 'User',
+  };
+  const cases = [
+    ['变量未设', { ENABLE_LIGHT_CI_RUNNER: '' }, HOSTED],
+    ['变量为 false', { ENABLE_LIGHT_CI_RUNNER: 'false' }, HOSTED],
+    ['变量非精确 true（TRUE）', { ENABLE_LIGHT_CI_RUNNER: 'TRUE' }, HOSTED],
+    ['变量非精确 true（True）', { ENABLE_LIGHT_CI_RUNNER: 'True' }, HOSTED],
+    ['变量非精确 true（1）', { ENABLE_LIGHT_CI_RUNNER: '1' }, HOSTED],
+    ['变量带空白（" true"）', { ENABLE_LIGHT_CI_RUNNER: ' true' }, HOSTED],
+    ['变量为其他字符串（light）', { ENABLE_LIGHT_CI_RUNNER: 'light' }, HOSTED],
+    ['fork PR + OWNER', { PR_HEAD_REPO: 'external/beiming-engine', PR_AUTHOR_ASSOC: 'OWNER' }, HOSTED],
+    ['fork PR + CONTRIBUTOR', { PR_HEAD_REPO: 'external/beiming-engine', PR_AUTHOR_ASSOC: 'CONTRIBUTOR' }, HOSTED],
+    ['Bot PR + OWNER', { PR_USER_TYPE: 'Bot', PR_AUTHOR_ASSOC: 'OWNER' }, HOSTED],
+    ['同仓 PR + CONTRIBUTOR', { PR_AUTHOR_ASSOC: 'CONTRIBUTOR' }, HOSTED],
+    ['workflow_call 复用（FROM_CALL=true）', { FROM_CALL: 'true' }, HOSTED],
+    ['workflow_call 复用（FROM_CALL=false）', { FROM_CALL: 'false' }, HOSTED],
+    ['push 非 main 分支', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/feat/x' }, HOSTED],
+    ['同仓 OWNER PR + 精确 true', {}, LIGHT],
+    ['同仓 MEMBER PR + 精确 true', { PR_AUTHOR_ASSOC: 'MEMBER' }, LIGHT],
+    ['同仓 COLLABORATOR PR + 精确 true', { PR_AUTHOR_ASSOC: 'COLLABORATOR' }, LIGHT],
+    ['push main + 精确 true', { EVENT_NAME: 'push', GIT_REF: 'refs/heads/main' }, LIGHT],
+    ['workflow_dispatch + 精确 true', { EVENT_NAME: 'workflow_dispatch', GIT_REF: 'refs/heads/main' }, LIGHT],
+  ];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-light-filter-'));
+  try {
+    const outFile = path.join(tmp, 'github_output.txt');
+    for (const [label, overrides, want] of cases) {
+      fs.writeFileSync(outFile, '');
+      const env = { GITHUB_OUTPUT: outFile, ...baseEnv, ...overrides };
+      const r = spawnSync('bash', ['-c', runnerStep.run], { cwd: tmp, env, encoding: 'utf8' });
+      assert.equal(r.status, 0, `[${label}] 执行失败：${r.stderr}`);
+      const m = /^light_runs_on=(.+)$/m.exec(fs.readFileSync(outFile, 'utf8'));
+      assert.ok(m, `[${label}] 缺少 light_runs_on 输出`);
+      assert.equal(m[1], want, `[${label}] light_runs_on 应为 ${want}，实际为 ${m[1]}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
