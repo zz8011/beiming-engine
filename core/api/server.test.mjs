@@ -365,3 +365,155 @@ test('principal 缺失或伪造时 Fail-Closed', async (t) => {
   assert.equal(f2.status, 403);
   assert.equal(f2.body.error.code, 'AUTH_PRINCIPAL_INVALID');
 });
+
+// ── P1 六项回归（先红后绿：修复前必红、修复后必绿）────────────────────────────
+
+test('P1-1: authHook 显式 ok:false / allowed:false 必须在 principal 归一化前 Fail-Closed', async (t) => {
+  const okFalse = await startServer({
+    authHook: async (_req, _route) => ({ ok: false, principal: { id: 'u1', actor: 'human' } }),
+  });
+  t.after(okFalse.close);
+  const r1 = await reqJson(okFalse.baseUrl, 'GET', '/v1/capabilities');
+  assert.equal(r1.status, 403);
+  assert.equal(r1.body.error.code, 'AUTH_SCOPE_DENIED');
+
+  const allowedFalse = await startServer({
+    authHook: async (_req, _route) => ({ allowed: false, principal: { id: 'u1' } }),
+  });
+  t.after(allowedFalse.close);
+  const r2 = await reqJson(allowedFalse.baseUrl, 'GET', '/v1/capabilities');
+  assert.equal(r2.status, 403);
+  assert.equal(r2.body.error.code, 'AUTH_SCOPE_DENIED');
+});
+
+test('P1-2: HTTP commit 的 server 特权位绝不来自请求体 body._server', async (t) => {
+  const { baseUrl, close } = await startServer();
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', {
+    id: 'f_srv',
+    spec: {
+      irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 },
+      predicates: { base: { exam: 'baseline-v1' } },
+      shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }],
+    },
+  });
+  const r = await reqJson(baseUrl, 'PUT', '/v1/films/f_srv/film', {
+    baseRev: 1, _server: true,
+    ops: [{ op: 'set', path: 'predicates/base', value: { exam: 'evil-v2' } }],
+  });
+  assert.equal(r.status, 403);
+  assert.equal(r.body.error.code, 'AUTH_SCOPE_DENIED');
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_srv');
+  assert.equal(read.body.rev, 1);
+  assert.deepEqual(read.body.doc.predicates.base, { exam: 'baseline-v1' });
+});
+
+test('P1-3: agent principal 即便 body.signedBy="human" 也必须在审批闸门前 Fail-Closed', async (t) => {
+  const { baseUrl, close } = await startServer({
+    authHook: async (_req, _route) => ({ ok: true, principal: { id: 'agent-7', actor: 'agent' } }),
+  });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_agent' });
+  const r = await reqJson(baseUrl, 'POST', '/v1/films/f_agent/approvals/a1', {
+    decision: 'approve', kind: 'spend', signedBy: 'human', reason: '伪人类签名', estCostUsd: 0.5,
+  });
+  assert.equal(r.status, 403);
+  assert.equal(r.body.error.code, 'AUTH_SPEND_APPROVAL_REQUIRED');
+});
+
+test('P1-4: 根级全量写（无 ops/shotId）在旧 baseRev 下 409 冲突，成功后记录根写 op 并阻断后续旧 rev 写', async (t) => {
+  const { baseUrl, close } = await startServer();
+  t.after(close);
+  const shots = (module) => [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module, colorRef: 'srgb', cards: [] }];
+  await reqJson(baseUrl, 'POST', '/v1/films', {
+    id: 'f_root',
+    spec: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: shots('orig.mjs') },
+  });
+
+  // 普通 shot 写 rev 1 -> 2
+  const c1 = await reqJson(baseUrl, 'PUT', '/v1/films/f_root/film', {
+    baseRev: 1, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'a.mjs' }],
+  });
+  assert.equal(c1.status, 200);
+  assert.equal(c1.body.rev, 2);
+
+  // 全量写带旧 baseRev=1 -> 409（不得静默覆盖）
+  const stale = await reqJson(baseUrl, 'PUT', '/v1/films/f_root/film', {
+    baseRev: 1,
+    film: { irVersion: '1.0', id: 'f_root', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: shots('stale.mjs') },
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'CONFLICT_REV');
+
+  // 全量写带当前 baseRev=2 -> 200 rev 3
+  const fresh = await reqJson(baseUrl, 'PUT', '/v1/films/f_root/film', {
+    baseRev: 2,
+    film: { irVersion: '1.0', id: 'f_root', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: shots('fresh.mjs') },
+  });
+  assert.equal(fresh.status, 200);
+  assert.equal(fresh.body.rev, 3);
+  const readFresh = await reqJson(baseUrl, 'GET', '/v1/films/f_root');
+  assert.equal(readFresh.body.doc.shots[0].module, 'fresh.mjs');
+
+  // 全量写历史记录根写 op：后续旧 baseRev=2 的 shot 写重叠 -> 409（证明根 op 已入 history）
+  const after = await reqJson(baseUrl, 'PUT', '/v1/films/f_root/film', {
+    baseRev: 2, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'x.mjs' }],
+  });
+  assert.equal(after.status, 409);
+  assert.equal(after.body.error.code, 'CONFLICT_REV');
+});
+
+test('P1-5: POST /v1/films 重复 id（内存或 dataDir 均命中）在触碰任何状态前 409', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-dup-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+
+  const open = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_dup' });
+  assert.equal(open.status, 201);
+  assert.equal(open.body.rev, 1);
+
+  // 内存命中
+  const dupMem = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_dup' });
+  assert.equal(dupMem.status, 409);
+  assert.equal(dupMem.body.error.code, 'CONFLICT_FILM_EXISTS');
+
+  // dataDir 命中：预置另一个 id 的 film.json，但内存中并不存在
+  const ghost = { irVersion: '1.0', id: 'f_ghost', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [] };
+  await fs.mkdir(path.join(dataDir, 'films', 'f_ghost'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'films', 'f_ghost', 'film.json'), JSON.stringify({ rev: 7, doc: ghost }));
+  const dupDisk = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_ghost' });
+  assert.equal(dupDisk.status, 409);
+  assert.equal(dupDisk.body.error.code, 'CONFLICT_FILM_EXISTS');
+
+  // 重复打开不得重置原 rev
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_dup');
+  assert.equal(read.body.rev, 1);
+});
+
+test('P1-6: dataDir 落盘失败时先落盘后发布，失败后内存不得出现脏版本', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-persist-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+
+  await reqJson(baseUrl, 'POST', '/v1/films', {
+    id: 'f_persist',
+    spec: { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }] },
+  });
+
+  // 把 film.json 换成非空目录 -> atomic rename 必然失败
+  const filmJson = path.join(dataDir, 'films', 'f_persist', 'film.json');
+  await fs.rm(filmJson, { force: true });
+  await fs.mkdir(filmJson);
+  await fs.writeFile(path.join(filmJson, 'block'), 'x');
+
+  const commit = await reqJson(baseUrl, 'PUT', '/v1/films/f_persist/film', {
+    baseRev: 1, ops: [{ op: 'set', path: 'shots/s01/module', value: 'dirty.mjs' }],
+  });
+  assert.equal(commit.status, 500);
+
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_persist');
+  assert.equal(read.body.rev, 1);
+  assert.equal(read.body.doc.shots[0].module, 's01.mjs');
+});

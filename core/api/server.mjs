@@ -55,6 +55,15 @@ function principalError(code, httpStatus, legacyCode, expected) {
   return attachEnvelope(err);
 }
 
+const AUTOMATED_ACTOR_RE = /(^|[-_:])(agent|bot|automation|machine|worker|ci|service)([-_:]|$)/;
+const isAutomatedActor = (actor) => AUTOMATED_ACTOR_RE.test(String(actor ?? '').trim().toLowerCase());
+
+function revConflict(baseRev, latestRev, changed, shotDeleted = false) {
+  const err = attachEnvelope(new CoreError({ code: 'CONFLICT_REV', path: '/rev', received: baseRev, expected: `与当前 rev=${latestRev} 一致或路径前缀不相交`, message: `修订冲突（baseRev=${baseRev}, latestRev=${latestRev}），重叠路径：${changed.join(', ')}` }));
+  err.refusalKeep = trimRefusalKeep({ guard: 'disjoint-rebase', offendingPath: changed[0] ?? 'rev', readings: { baseRev, latestRev, changed, shotDeleted }, alternatives: ['拉取最新 film 状态后重试变更'] });
+  return err;
+}
+
 // ~25 行 shots/<shotId>/* 确定性不相交路径前缀变基（零 Proxy DependencyRecorder）。
 export function rebaseDisjointOps({ baseRev = 0, latestRev = baseRev, shotId = null, ops = [], history = [] } = {}) {
   const incoming = Array.isArray(ops) ? ops : [];
@@ -89,6 +98,7 @@ async function authorizeRequest(req, route, opts) {
     const decision = await opts.authHook(req, route);
     if (decision === false) throw attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/headers/authorization', expected: 'authHook 授权通过' }));
     const record = plainRecord(decision) ? decision : { ok: true };
+    if (record.ok === false || record.allowed === false) throw attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/headers/authorization', expected: 'authHook 授权通过' }));
     const principal = normalizePrincipal(record.principal);
     if (!principal) {
       throw Object.hasOwn(record, 'principal')
@@ -255,6 +265,15 @@ export function createV4ControlPlane(opts = {}) {
   async function compileOpen(body = {}, principal = null) {
     await runPolicyHook({ verb: 'compile', op: 'open', body }, principal);
     const id = typeof body.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.id) ? body.id : `f_${randomBytes(4).toString('hex')}`;
+    let existsOnDisk = false;
+    if (dataDir) {
+      try { await fs.access(path.join(dataDir, 'films', id, 'film.json')); existsOnDisk = true; } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+    }
+    if (films.has(id) || existsOnDisk) {
+      const err = attachEnvelope(new CoreError({ code: 'CONFLICT_REV', path: `/films/${id}`, received: id, expected: '影片工作区尚不存在', message: `影片工作区已存在: ${id}` }));
+      err.code = 'CONFLICT_FILM_EXISTS'; err.httpStatus = 409; err.exitCode = 5; err.legacyCode = 'busy.film-exists';
+      throw err;
+    }
     const doc = plainRecord(body.spec) ? structuredClone(body.spec) : (plainRecord(body.film) ? structuredClone(body.film) : {
       irVersion: '1.0', id, seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 },
       shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }],
@@ -317,34 +336,34 @@ export function createV4ControlPlane(opts = {}) {
     }
   }
 
-  // PUT /v1/films/:id/film — 5 阶 PatchGuard + ~25L shots/<shotId>/* 不相交变基 + 原子递增 rev
+  // PUT /v1/films/:id/film — 5 阶 PatchGuard + shots/<shotId>/* 不相交变基 + 根级全量写冲突 + 先落盘后发布
   async function commitFilm(filmId, body = {}, principal = null) {
     await runPolicyHook({ verb: 'diff', op: 'commit', filmId, body }, principal);
     const film = requireFilm(filmId);
     const ops = Array.isArray(body.ops) ? body.ops : [];
+    const fullReplace = ops.length === 0 && plainRecord(body.film);
     const baseRev = Number.isSafeInteger(body.baseRev) ? body.baseRev : (Number.isSafeInteger(body.rev) ? body.rev : film.rev);
     let rebased = false;
     if (baseRev < film.rev) {
+      if (fullReplace) throw revConflict(baseRev, film.rev, ['/']);
       const rebase = rebaseDisjointOps({ baseRev, latestRev: film.rev, shotId: body.shotId ?? null, ops, history: film.history });
-      if (!rebase.ok) {
-        const conflict = attachEnvelope(new CoreError({ code: 'CONFLICT_REV', path: '/rev', received: baseRev, expected: `与当前 rev=${film.rev} 一致或路径前缀不相交`, message: `修订冲突（baseRev=${baseRev}, latestRev=${film.rev}），重叠路径：${rebase.changed.join(', ')}` }));
-        conflict.refusalKeep = trimRefusalKeep({ guard: 'disjoint-rebase', offendingPath: rebase.changed[0] ?? 'rev', readings: { baseRev, latestRev: film.rev, changed: rebase.changed, shotDeleted: rebase.shotDeleted }, alternatives: ['拉取最新 film 状态后重试变更'] });
-        throw conflict;
-      }
+      if (!rebase.ok) throw revConflict(baseRev, film.rev, rebase.changed, rebase.shotDeleted);
       rebased = rebase.rebased;
     }
-    const applied = ops.length ? applyPatchTransaction(film.doc, ops) : { doc: plainRecord(body.film) ? structuredClone(body.film) : film.doc, dirty: { shotIds: [], trackIds: [], global: false } };
-    const guardRes = runPatchGuards(film.doc, applied.doc, ops, { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend'), server: body._server === true, tokenLimit: opts.envelopeTokenLimit });
+    const applied = ops.length ? applyPatchTransaction(film.doc, ops) : { doc: fullReplace ? structuredClone(body.film) : film.doc, dirty: { shotIds: [], trackIds: [], global: fullReplace } };
+    const guardRes = runPatchGuards(film.doc, applied.doc, ops, { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend'), server: false, tokenLimit: opts.envelopeTokenLimit });
     if (!guardRes.ok) throw guardRes.error;
 
     const prevRev = film.rev;
-    film.rev += 1;
+    const nextRev = prevRev + 1;
+    const historyOps = fullReplace ? [{ op: 'set', path: '' }] : ops;
+    if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', filmId, 'film.json'), { rev: nextRev, doc: applied.doc }, { mkdir: true });
+    film.rev = nextRev;
     film.doc = applied.doc;
-    film.history.push({ rev: film.rev, ops: structuredClone(ops) });
+    film.history.push({ rev: nextRev, ops: structuredClone(historyOps) });
     film.ledger.commits += 1;
-    if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', filmId, 'film.json'), { rev: film.rev, doc: film.doc }, { mkdir: true });
-    await emitEvent(filmId, 'film.rev.bumped', { prevRev, rev: film.rev, ops, touchedShots: applied.dirty.shotIds, rebased, actor: body.actor ?? 'client' });
-    return { ok: true, filmId, prevRev, rev: film.rev, rebased, dirty: applied.dirty, doc: film.doc };
+    await emitEvent(filmId, 'film.rev.bumped', { prevRev, rev: nextRev, ops, touchedShots: applied.dirty.shotIds, rebased, actor: body.actor ?? 'client' });
+    return { ok: true, filmId, prevRev, rev: nextRev, rebased, dirty: applied.dirty, doc: film.doc };
   }
 
   async function diffFilms(filmId, body = {}) {
@@ -417,6 +436,7 @@ export function createV4ControlPlane(opts = {}) {
   async function recordApproval(filmId, aid, body = {}, { actorHeader = '', principal = null } = {}) {
     const film = requireFilm(filmId);
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(aid)) throw invalid('合法审批 ID', '/aid', aid);
+    if (isAutomatedActor(principal?.actor)) throw makeApprovalRefusal('禁止自动化代理自签审批，请由人类导演签署', `/films/${filmId}/approvals/${aid}`);
     const signedByRaw = typeof body.signedBy === 'string' ? body.signedBy.trim() : '';
     const reviewerRaw = typeof body.reviewer === 'string' ? body.reviewer.trim() : '';
     if ([actorHeader, signedByRaw, reviewerRaw, String(body.actor ?? '')].some((v) => v.toLowerCase() === 'agent')) {
