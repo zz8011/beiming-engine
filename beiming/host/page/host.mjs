@@ -13,7 +13,7 @@ import { caps } from '../../sources/three/caps.mjs';
 import { planFrame, planOpen, planQuery, planRender, SourceError } from '../../sources/three/plan.mjs';
 import { coverage2x, HALF_FLOATS } from '../../sources/three/source.js';
 import { writeExr } from '../../verify/exr/exr.mjs';
-import { planProbe, planProbes, withProbeCaps } from '../../sources/scene-probe-plan.mjs';
+import { planProbe, planProbes, withProbeCaps } from './scene-probe-plan.mjs';
 import { createBinaryFrameChannel } from '../../../core/backends/page/binary-channel.mjs';
 import { startFrameHttpServer } from '../../../core/backends/page/http-server.mjs';
 

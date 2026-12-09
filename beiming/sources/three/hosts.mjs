@@ -31,6 +31,7 @@ export const THREE_HOSTS = Object.freeze({
   }),
 });
 
+const SUPPORTED_THREE_SOURCES = new Set(['three']);
 const HOST_OPTS_KEYS = ['allowExperimental', 'mainline', 'mainlineAcceptance', 'exam'];
 const bad = (message) => new SourceError('usage.bad-argument', message);
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -78,7 +79,7 @@ export function resolveThreeHost(shot, opts = {}) {
   if (rawShot.renderer !== undefined && !isPlainObj(rawShot.renderer)) throw bad('shot.renderer 必须是普通对象');
   const target = renderingOf(rawShot);
   if (!isPlainObj(target)) throw bad('镜头渲染配置必须是普通对象');
-  if (target.source !== undefined && target.source !== 'three') {
+  if (target.source !== undefined && !SUPPORTED_THREE_SOURCES.has(target.source)) {
     throw bad(`resolveThreeHost 只解析 three 帧源的镜头，给的是 ${String(target.source)}`);
   }
   const host = target.host;

@@ -7,11 +7,9 @@
     "beiming/api/runtime.mjs": 0,
     "beiming/api/work.mjs": 0,
     "beiming/cards/registry.mjs": 1,
-    "beiming/host/page/runtime.js": 3,
     "beiming/kernel/conformance/probe-observations.mjs": 3,
     "beiming/kernel/conformance/suite.mjs": 8,
     "beiming/kernel/contracts/card-file/check.mjs": 2,
-    "beiming/kernel/lock-gen.mjs": 5,
-    "beiming/sources/three/hosts.mjs": 1
+    "beiming/kernel/lock-gen.mjs": 5
   }
 }
