@@ -34,7 +34,7 @@ export const FORBIDDEN_PACK_PREFIXES = Object.freeze([
   '.claude/',
   '.orca/',
   'packages/raea/',
-  'packages/forma/research/',
+  'packages/forma/',
   'node_modules/',
   'tests/',
   'evals/',
@@ -203,6 +203,20 @@ function listRootTarballs(rootDir) {
 }
 
 /**
+ * 沿给定目录的完整祖先链（含自身）向上核验 node_modules，返回命中 node_modules 的目录，未命中返回 null。
+ * 目的：TMPDIR 若落在含 node_modules 的祖先目录树下，隔离冒烟会被隐式依赖掩盖，必须 Fail-Closed。
+ */
+export function findNodeModulesInAncestors(startDir, { exists = existsSync } = {}) {
+  let dir = path.resolve(startDir);
+  for (;;) {
+    if (exists(path.join(dir, 'node_modules'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
  * 解析 npm CLI 入口（npm-cli.js）。Windows 上直接启动 npm 批处理入口会在 Node 22+ 抛 EINVAL，
  * 经 shell 启动又有注入面与引号转义问题，因此统一经 process.execPath 直接运行 npm-cli.js。
  * 查找顺序：npm_execpath（npm 脚本环境）→ 随 Node 捆绑的标准布局；找不到返回 null。
@@ -299,8 +313,13 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = DEFAUL
     if (!existsSync(extractPackageDir)) {
       throw new CliError('contract.tar-layout', '解包目录缺少标准 package/ 根目录');
     }
-    if (existsSync(path.join(extractDir, 'node_modules')) || existsSync(path.join(extractPackageDir, 'node_modules'))) {
-      throw new CliError('contract.isolation-broken', '隔离解包目录意外包含 node_modules');
+    const nodeModulesAncestor = findNodeModulesInAncestors(extractPackageDir);
+    if (nodeModulesAncestor) {
+      throw new CliError(
+        'contract.isolation-broken',
+        `隔离解包目录的祖先链包含 node_modules：${nodeModulesAncestor}`,
+        '确保 TMPDIR 不落在含 node_modules 的祖先目录树下，否则隐式依赖会掩盖幻影依赖判定',
+      );
     }
 
     const declaredPaths = meta.files.map((item) => item.path);
@@ -314,17 +333,16 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = DEFAUL
       );
     }
 
-    const existingSmokeModules = smokeModules.filter((rel) => existsSync(path.join(extractPackageDir, rel)));
-    const requiredModules = [MCP_ENTRY];
-    for (const req of requiredModules) {
-      if (!existingSmokeModules.includes(req)) {
-        throw new CliError('contract.pack-missing-entry', `发行包缺少必需入口：${req}`, '确保 package.json 的 files 包含 core/**/*.mjs');
-      }
+    const mcpEntryAbs = path.join(extractPackageDir, MCP_ENTRY);
+    if (!existsSync(mcpEntryAbs) || !lstatSync(mcpEntryAbs).isFile()) {
+      throw new CliError('contract.pack-missing-entry', `发行包缺少必需入口：${MCP_ENTRY}`, '确保 package.json 的 files 包含 core/**/*.mjs');
     }
+    const existingSmokeModules = smokeModules.filter((rel) => existsSync(path.join(extractPackageDir, rel)));
+    const smokeImportModules = [...new Set([...existingSmokeModules, MCP_ENTRY])];
 
     const child = spawnSync(
       process.execPath,
-      ['--input-type=module', '-e', buildIsolatedSmokeScript(), JSON.stringify(EXPECTED_MCP_VERBS), JSON.stringify(existingSmokeModules), MCP_ENTRY],
+      ['--input-type=module', '-e', buildIsolatedSmokeScript(), JSON.stringify(EXPECTED_MCP_VERBS), JSON.stringify(smokeImportModules), MCP_ENTRY],
       {
         cwd: extractPackageDir,
         encoding: 'utf8',

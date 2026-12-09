@@ -11,7 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { EXPECTED_MCP_VERBS, resolveNpmCliJs, smokePackedPackages, validatePackedFiles } from '../../tools/smoke-packed-packages.mjs';
+import { EXPECTED_MCP_VERBS, findNodeModulesInAncestors, resolveNpmCliJs, smokePackedPackages, validatePackedFiles } from '../../tools/smoke-packed-packages.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools/smoke-packed-packages.mjs');
@@ -20,6 +20,34 @@ const MCP_ENTRY = path.posix.join('core', 'api', 'mcp.mjs');
 
 function runTool(args) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 120_000 });
+}
+
+/** 落盘一个只含 core/api/mcp.mjs 的洁净微包（5 动词 MCP 可引导），返回仓库目录。 */
+function writeCleanMcpRepo(parentDir, name) {
+  const repo = path.join(parentDir, name);
+  mkdirSync(path.join(repo, 'core', 'api'), { recursive: true });
+  writeFileSync(path.join(repo, 'package.json'), JSON.stringify({
+    name: `beiming-${name}-test`,
+    version: '0.0.1',
+    type: 'module',
+    files: ['core/**/*.mjs'],
+  }, null, 2));
+  const fakeTools = EXPECTED_MCP_VERBS.map((verb) => ({ name: verb }));
+  writeFileSync(path.join(repo, MCP_ENTRY), [
+    `const TOOLS = ${JSON.stringify(fakeTools)};`,
+    'export function createMcpServer() {',
+    '  return {',
+    '    tools: TOOLS,',
+    '    handleMessage: async (msg) => {',
+    "      if (msg.method === 'initialize') return { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05' } };",
+    "      if (msg.method === 'tools/list') return { jsonrpc: '2.0', id: msg.id, result: { tools: TOOLS } };",
+    "      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Unknown tool: ' + String(msg.params && msg.params.name) } };",
+    '    },',
+    '  };',
+    '}',
+    '',
+  ].join('\n'));
+  return repo;
 }
 
 test('CLI 契约：--help 退出 0；未知选项退出 2 并返回合法 C2 JSON 信封', () => {
@@ -66,6 +94,27 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非MIT/测
   assert.ok(leakRes.violations.some((v) => v.rule === 'non-mit-license'), JSON.stringify(leakRes.violations));
 });
 
+test('validatePackedFiles 拒绝非 MIT 的 packages/forma/ 子树进入 MIT 打包审计', () => {
+  const res = validatePackedFiles(['package.json', MCP_ENTRY, 'packages/forma/package.json', 'packages/forma/LICENSE']);
+  assert.equal(res.ok, false);
+  assert.ok(res.violations.length > 0, JSON.stringify(res.violations, null, 2));
+  for (const v of res.violations) {
+    assert.equal(v.rule, 'forbidden-prefix', JSON.stringify(v));
+    assert.match(v.file, /^packages\/forma\//, JSON.stringify(v));
+  }
+});
+
+test('findNodeModulesInAncestors 沿完整祖先链 Fail-Closed 识别 node_modules', () => {
+  const base = path.join(tmpdir(), 'bm-ancestor-probe');
+  const start = path.join(base, 'a', 'b', 'c');
+  const hitAt = path.join(base, 'a');
+  const hit = findNodeModulesInAncestors(start, {
+    exists: (p) => p === path.join(hitAt, 'node_modules'),
+  });
+  assert.equal(hit, hitAt);
+  assert.equal(findNodeModulesInAncestors(start, { exists: () => false }), null);
+});
+
 test('负例：微型包引入幻影依赖或打包 cases/ 时 Fail-Closed 拦截并彻底清理临时目录', (t) => {
   const base = mkdtempSync(path.join(tmpdir(), 'bm-pack-neg-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -107,32 +156,10 @@ test('负例：微型包引入幻影依赖或打包 cases/ 时 Fail-Closed 拦�
   assert.ok(seenTmpB && !existsSync(seenTmpB), '白名单拦截失败后也必须清理 /tmp/bm-smoke-* 目录');
 });
 
-test('正例：pack-clean 微型仓库端到端全绿（零幻影依赖、5 动词 MCP 可引导、临时目录清理）', (t) => {
+test('正例：pack-clean 微型仓库端到端全绿（显式 smokeModules，零幻影依赖、5 动词 MCP 可引导、临时目录清理）', (t) => {
   const base = mkdtempSync(path.join(tmpdir(), 'bm-pack-pos-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const repo = path.join(base, 'repo');
-  mkdirSync(path.join(repo, 'core', 'api'), { recursive: true });
-  writeFileSync(path.join(repo, 'package.json'), JSON.stringify({
-    name: 'beiming-e2e-clean-test',
-    version: '0.0.1',
-    type: 'module',
-    files: ['core/**/*.mjs'],
-  }, null, 2));
-  const fakeTools = EXPECTED_MCP_VERBS.map((name) => ({ name }));
-  writeFileSync(path.join(repo, MCP_ENTRY), [
-    `const TOOLS = ${JSON.stringify(fakeTools)};`,
-    'export function createMcpServer() {',
-    '  return {',
-    '    tools: TOOLS,',
-    '    handleMessage: async (msg) => {',
-    "      if (msg.method === 'initialize') return { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05' } };",
-    "      if (msg.method === 'tools/list') return { jsonrpc: '2.0', id: msg.id, result: { tools: TOOLS } };",
-    "      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Unknown tool: ' + String(msg.params && msg.params.name) } };",
-    '    },',
-    '  };',
-    '}',
-    '',
-  ].join('\n'));
+  const repo = writeCleanMcpRepo(base, 'explicit');
 
   let seenTmp = null;
   const res = smokePackedPackages({ root: repo, smokeModules: [MCP_ENTRY], onTempDir: (d) => { seenTmp = d; } });
@@ -140,6 +167,21 @@ test('正例：pack-clean 微型仓库端到端全绿（零幻影依赖、5 动�
   assert.equal(res.zeroPhantomDeps, true);
   assert.equal(res.unknownToolRejected, true);
   assert.deepEqual(res.verifiedVerbs, [...EXPECTED_MCP_VERBS]);
+  assert.equal(res.tempDirCleaned, true);
+  assert.ok(seenTmp && !existsSync(seenTmp), '成功后也必须清理 /tmp/bm-smoke-* 目录');
+});
+
+test('正例：默认 smokeModules（不显式传）下洁净微包含 core/api/mcp.mjs 即通过，不误报 contract.pack-missing-entry', (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'bm-pack-def-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = writeCleanMcpRepo(base, 'defaults');
+
+  let seenTmp = null;
+  const res = smokePackedPackages({ root: repo, onTempDir: (d) => { seenTmp = d; } });
+  assert.equal(res.forbiddenCount, 0);
+  assert.equal(res.zeroPhantomDeps, true);
+  assert.deepEqual(res.verifiedVerbs, [...EXPECTED_MCP_VERBS]);
+  assert.ok(res.loadedModules.includes(MCP_ENTRY), JSON.stringify(res.loadedModules));
   assert.equal(res.tempDirCleaned, true);
   assert.ok(seenTmp && !existsSync(seenTmp), '成功后也必须清理 /tmp/bm-smoke-* 目录');
 });
