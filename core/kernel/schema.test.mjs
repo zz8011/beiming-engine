@@ -310,3 +310,87 @@ test('ReDoS bypass patterns hit 100ms VM timeout and fail closed directly and un
     }
   }
 });
+
+test('recursive metadata schemas are explicitly forbidden at compile time while flat metadata and non-metadata recursion remain allowed', () => {
+  // 1. 直接自引用 metadata
+  assert.throws(
+    () => compile({
+      type: 'object',
+      properties: {
+        metadata: {
+          type: 'object',
+          additionalProperties: { $ref: '#/properties/metadata' },
+        },
+      },
+    }),
+    /recursive metadata schema is forbidden/,
+  );
+
+  // 2. $defs 先于 properties 声明的间接递归 metadata（防止 cache 命中漏检）
+  assert.throws(
+    () => compile({
+      $defs: {
+        MetaValue: {
+          anyOf: [
+            { type: 'string' },
+            { type: 'object', additionalProperties: { $ref: '#/$defs/MetaValue' } },
+          ],
+        },
+      },
+      type: 'object',
+      properties: {
+        metadata: { $ref: '#/$defs/MetaValue' },
+      },
+    }),
+    /recursive metadata schema is forbidden/,
+  );
+
+  // 3. 互递归 metadata（MetaObj <-> MetaArr）与回指根对象 #
+  assert.throws(
+    () => compile({
+      $defs: {
+        MetaObj: { type: 'object', additionalProperties: { $ref: '#/$defs/MetaArr' } },
+        MetaArr: { type: 'array', items: { $ref: '#/$defs/MetaObj' } },
+      },
+      type: 'object',
+      properties: { metadata: { $ref: '#/$defs/MetaObj' } },
+    }),
+    /recursive metadata schema is forbidden/,
+  );
+  assert.throws(
+    () => compile({
+      type: 'object',
+      properties: { metadata: { $ref: '#' } },
+    }),
+    /recursive metadata schema is forbidden/,
+  );
+
+  // 4. 扁平 metadata、菱形无环 DAG $ref、以及非 metadata 的递归 tree 节点均继续允许
+  const validWithFlatMeta = compile({
+    $defs: {
+      Scalar: { type: ['string', 'number', 'boolean', 'null'] },
+      TreeNode: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          children: { type: 'array', items: { $ref: '#/$defs/TreeNode' } },
+          metadata: {
+            type: 'object',
+            properties: {
+              author: { $ref: '#/$defs/Scalar' },
+              source: { $ref: '#/$defs/Scalar' },
+            },
+            additionalProperties: { $ref: '#/$defs/Scalar' },
+          },
+        },
+      },
+    },
+    $ref: '#/$defs/TreeNode',
+  });
+  assert.equal(validWithFlatMeta({
+    id: 'root',
+    metadata: { author: 'beiming', source: 'v4', rev: 2 },
+    children: [{ id: 'child', metadata: { author: 'ok' }, children: [] }],
+  }), true);
+  assert.equal(validWithFlatMeta({ id: 'root', metadata: { nested: { disallowed: true } } }), false);
+});
