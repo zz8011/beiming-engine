@@ -26,7 +26,7 @@ import {
   deliverBundle, entitiesOf, frameSummary, layerL1, layerL2, layerL3, layerL5, measureMaster, readIndex, renderPlan, reviewKeyframeNumbers, reviewMaterials,
   sourcePool, writeIndex, writeVerification,
 } from './pipeline.mjs';
-import { blenderImage, blenderInfo, ensureLut, ensureViewChain, monotonicMs, threeImage } from './runtime.mjs';
+import { blenderInfo, ensureLut, ensureViewChain, liveSourceImage, monotonicMs, sourceRuntimeProfile } from './runtime.mjs';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'canceled', 'stopped']);
 // 交付六件套进产物库时的 MIME：film.lock 与两份 json 同属 application/json
@@ -538,7 +538,7 @@ export function createWork({
       const { lutPath, viewChain } = await viewFor(lock, film.shots);
       // Blender 的脚本加载器可能写 __pycache__。让它读取本次作业的副本，保留修订快照的字节清单。
       let inputSnapshot = cx.snapshot;
-      if (film.shots.some((shot) => renderingOf(shot).source === 'blender')) {
+      if (film.shots.some((shot) => sourceRuntimeProfile(renderingOf(shot).source)?.isolateInputSnapshot)) {
         const input = join(cx.intermediateDir, 'input');
         cpSync(inputSnapshot.dir, input, { recursive: true });
         inputSnapshot = { ...inputSnapshot, dir: input };
@@ -785,15 +785,9 @@ export function createWork({
       const { job, step, film, lock, lockFile, snapshot, pool, makePool, signal, id, rev, dir, lutPath, viewChain, meta, intermediateDir, acc } = cx;
       for (const source of new Set((film.shots ?? []).map((s) => renderingOf(s).source))) {
         const lockedSource = lock.sources?.[source];
-        if (source === 'three') {
-          if (lockedSource?.image !== threeImage({ effective: true })) {
-            throw new ApiError('env.lock-required', '当前帧源运行代码或字体版本与修订锁不一致，请重新提交片子签发正式锁后再交付');
-          }
-        } else if (source === 'blender') {
-          const ver = blenderInfo()?.version ?? lockedSource?.version;
-          if (!ver || lockedSource?.image !== blenderImage(ver, { effective: true })) {
-            throw new ApiError('env.lock-required', '当前帧源运行代码或字体版本与修订锁不一致，请重新提交片子签发正式锁后再交付');
-          }
+        const liveImage = liveSourceImage(source, lockedSource);
+        if (liveImage !== undefined && (!liveImage || lockedSource?.image !== liveImage)) {
+          throw new ApiError('env.lock-required', '当前帧源运行代码或字体版本与修订锁不一致，请重新提交片子签发正式锁后再交付');
         }
       }
       const plan = film.shots.map((s) => ({ shot: s.id, frames: span(s.in, s.out) }));
@@ -921,7 +915,7 @@ export function createWork({
     }
     const film = store.readFilm(id);
     // 写了 renderer 时出帧的是它那一套（片子描述契约 3.3）：和签锁、出片链同一口径
-    const isCore = (shot) => Boolean(shot) && renderingOf(shot).source === 'core';
+    const isCore = (shot) => Boolean(shot && sourceRuntimeProfile(renderingOf(shot).source)?.usesCoreLane);
     // 终渲档的核验作业要补渲、核对核心镜头，核心帧源在终渲档不出帧：入队之前就拒，不占 core 道（那一道不被抢占，终渲档又没有墙钟上限）
     if (kind === 'verify' && tier === 'final') {
       const shot = film.shots.find(isCore);
@@ -1554,7 +1548,7 @@ export function createWork({
           let snapCopyDir = null;
           let pool = null;
           try {
-            if (planShots.some((shot) => renderingOf(shot).source === 'blender')) {
+            if (planShots.some((shot) => sourceRuntimeProfile(renderingOf(shot).source)?.isolateInputSnapshot)) {
               snapCopyDir = join(kfDir, '.input');
               rmSync(snapCopyDir, { recursive: true, force: true });
               cpSync(snapshot.dir, snapCopyDir, { recursive: true });

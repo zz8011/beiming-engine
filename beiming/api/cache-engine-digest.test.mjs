@@ -45,7 +45,7 @@ test('digest manifest covers every runtime directory, file, and exclusion by sou
   const probe = ['beiming/sources/scene-probe-plan.mjs', 'beiming/sources/scene-probe-measure.mjs'];
   const cases = [
     ['three', ['beiming/sources/three', 'beiming/host/page'], probe],
-    ['blender', ['beiming/sources/blender'], [...probe, 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
+    ['blender', ['beiming/sources/blender'], [...probe, 'beiming/host/page/scene-probe-plan.mjs', 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
     ['custom', ['beiming/sources/custom'], []],
     ['../invalid', [], []],
   ];
@@ -79,6 +79,7 @@ test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => 
   for (const file of [
     'beiming/sources/scene-probe-plan.mjs',
     'beiming/sources/scene-probe-measure.mjs',
+    'beiming/host/page/scene-probe-plan.mjs',
     'beiming/host/page/measure.js',
     'beiming/sources/three/hosts.mjs',
   ]) {
