@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, ROUTABLE, isGoldenPixelPath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, SMOKE_PATHS, ROUTABLE, isGoldenPixelPath, isSmokePath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -113,15 +113,21 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
     [['tests-beiming', 'tests-rest'], ['tests-beiming-a', 'tests-beiming-b'], ['core', 'tests-beiming', 'tests-api-prod']],
   ]);
   // 不属于任何分片的域：unit 与 windows 由兜底片接住，render 没有可跑的路就退回全量
-  assert.deepEqual(shape(planCi({ domains: ['tools'] })), [['tests-rest'], ['golden', 'smoke', 'tests-rest'], ['core', 'tests-rest']], '改了代码默认（needGolden=true）照跑金标准与冒烟');
-  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false })), [['tests-beiming'], ['smoke', 'tests-beiming-b'], ['core', 'tests-beiming']], 'needGolden=false 仅跳过 golden、保留 smoke');
+  assert.deepEqual(shape(planCi({ domains: ['tools'] })), [['tests-rest'], ['golden', 'smoke', 'tests-rest'], ['core', 'tests-rest']], '改了代码默认（needGolden=true, needSmoke=true）照跑金标准与冒烟');
+  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false })), [['tests-beiming'], ['smoke', 'tests-beiming-b'], ['core', 'tests-beiming']], 'needGolden=false 且 needSmoke 默认 true 时仅跳过 golden、保留 smoke');
+  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false, needSmoke: false })), [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming']], 'needGolden=false 且 needSmoke=false 时跳过 golden 与 smoke，保留受影响分片');
   assert.deepEqual(shape(planCi({ domains: ['agent-layer'], needGolden: false })), [['tests-rest'], ['smoke'], ['core', 'tests-bench']], '纯单测域非 testOnly + needGolden=false 保留 smoke 不退回全量');
-  assert.deepEqual(planCi({ full: true, needGolden: false }), full, 'full=true 时忽略 needGolden=false，强制保留 golden');
+  assert.deepEqual(planCi({ full: true, needGolden: false, needSmoke: false }), full, 'full=true 时忽略 needGolden=false 与 needSmoke=false，强制保留 golden 与 smoke');
   assert.equal(planCi({ domains: ['ci'], testOnly: true }).full, true, 'render 矩阵为空（只改了纯单测域的测试）时退回全量');
   assert.deepEqual(planCi({ domains: ['ci'], testOnly: true }), full);
   assert.ok(GOLDEN_PIXEL_PATHS.includes('routes/a-webgl/template') && GOLDEN_PIXEL_PATHS.includes('tools/baseline/sets.json'));
   assert.equal(isGoldenPixelPath('routes/a-webgl/template/x.js'), true);
   assert.equal(isGoldenPixelPath('beiming/api/x.mjs'), false);
+  assert.ok(SMOKE_PATHS.includes('tests/ci/smoke-render.mjs') && SMOKE_PATHS.includes('engine') && SMOKE_PATHS.includes('tools/film'));
+  assert.equal(isSmokePath('engine/render/still.mjs'), true);
+  assert.equal(isSmokePath('routes/b-native/template/layout.js'), true);
+  assert.equal(isSmokePath('core/api/index/bm25.mjs'), false);
+  assert.equal(isSmokePath('beiming/infer/x.mjs'), false);
   for (const p of [planCi({ domains: ['beiming', 'audio', 'tools'], testOnly: true }), planCi({ domains: ['render', 'env'] })]) {
     assert.deepEqual(p.windows.map(l => l.part), ['core', ...p.windows.map(l => l.part).slice(1)], 'core 始终排在 windows 计划里');
     for (const m of ['unit', 'render', 'windows']) assert.ok(parts(p, m).every(part => parts(full, m).includes(part)), `${m} 的分流计划必须是全量的子集`);
@@ -129,24 +135,33 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   }
 });
 
-test('planCi：五个新架构稳定目录保留全部静态波及分片，golden=false 仅跳金标准且不缩 smoke', () => {
+test('planCi：新架构稳定目录与子域保留全部静态波及分片，golden=false/smoke=false 跳过金标准与传统冒烟（0 漏检由 ci-plan 守卫）', () => {
   const expected = {
-    'core/backends/': [4, 6, 5],
-    'core/comp/': [4, 8, 9],
-    'core/foundation/': [4, 6, 6],
-    'core/jobs/': [4, 5, 5],
-    'core/kernel/': [4, 8, 9],
-    'packages/audio/': [4, 8, 9],
+    'core/api/index/': [2, 1, 2],
+    'core/api/infer/': [2, 1, 2],
+    'core/api/': [3, 2, 3],
+    'core/backends/webgpu/tsl/': [2, 1, 2],
+    'core/backends/': [4, 5, 5],
+    'core/comp/': [4, 5, 6],
+    'core/foundation/': [4, 5, 6],
+    'core/jobs/': [4, 3, 5],
+    'core/kernel/': [4, 5, 6],
+    'core/media/': [3, 2, 3],
+    'packages/audio/': [4, 7, 8],
+    'tools/policy/': [1, 3, 3],
+    'tools/release/': [2, 1, 2],
   };
   for (const [area, counts] of Object.entries(expected)) {
     const spec = ROUTABLE[area];
     assert.ok(spec, `${area} 必须登记进 ROUTABLE`);
     assert.equal(spec.golden, false, `${area} 已经由 ci-plan 的 pixelClosure 守卫证明不触及像素基线`);
-    const plan = planCi({ domains: spec.domains, halves: spec.halves, needGolden: spec.golden });
+    assert.equal(spec.smoke, false, `${area} 已经由 ci-plan 的 smokeClosure 与 guard.mjs 守卫证明不触及传统出片冒烟`);
+    const plan = planCi({ domains: spec.domains, halves: spec.halves, needGolden: spec.golden, needSmoke: spec.smoke });
     assert.deepEqual(['unit', 'render', 'windows'].map(m => plan[m].length), counts, area);
-    assert.ok(plan.render.some(l => l.part === 'smoke') && !plan.render.some(l => l.part === 'golden'), `${area} 只跳 golden，不得跳 smoke`);
+    assert.ok(!plan.render.some(l => l.part === 'smoke' || l.part === 'golden'), `${area} 零触及 pixelClosure/smokeClosure，不跑 golden 与 smoke`);
     assert.equal(plan.full, false, area);
     assert.equal(plan.need_golden, false, area);
+    assert.equal(plan.need_smoke, false, area);
   }
 });
 
