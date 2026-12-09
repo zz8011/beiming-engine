@@ -4,11 +4,12 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ffmpegPath } from '../../foundation/config.mjs';
 import {
   AGX_INSET_MATRIX,
   AGX_OUTSET_MATRIX,
@@ -33,6 +34,7 @@ import {
   srgbToLinearChannel,
 } from './agx.mjs';
 import { bakeAgxLut } from './bake-agx.mjs';
+import { chainFilter, ColorError, ffmpegPixels, readChainLock, verifyViewChain } from './view-chain.mjs';
 
 test('sRGB EOTF / OETF 往返精度与边界钳位', () => {
   assert.equal(linearToSrgbChannel(-0.5), 0);
@@ -171,8 +173,43 @@ test('lookup / ffmpegFilter / lfBytes / opsJson / opsFilter 回归检查', () =>
   assert.equal(opsFilter([]), 'null');
 });
 
+test('ffmpegPixels 直接调用（未传 ffmpegBin）默认使用 core/foundation/config.mjs 的字符串 ffmpegPath', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-agx-ffmpeg-pixels-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const seen = [];
+  const pixels = [[0.25, 0.5, 0.75], [1, 0, 2]];
+  const out = ffmpegPixels(pixels, 'null', dir, {
+    runTool(bin, args) {
+      seen.push({ bin, args });
+      const inPath = args[args.indexOf('-i') + 1];
+      const outPath = args[args.length - 1];
+      copyFileSync(inPath, outPath);
+    },
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].bin, ffmpegPath);
+  assert.equal(typeof seen[0].bin, 'string');
+  assert.deepEqual(out, pixels);
+});
+
+test('view-chain 边界校验: readChainLock / verifyViewChain 拒收非法入参，chainFilter 阻断跨平台路径穿越', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-agx-view-chain-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  assert.throws(() => readChainLock(''), (e) => e instanceof ColorError && e.code === 'usage.bad-argument');
+  assert.throws(() => verifyViewChain(dir, null), (e) => e instanceof ColorError && e.code === 'usage.bad-argument');
+  for (const file of ['../evil.cube', '..\\evil.cube', '/etc/passwd', 'sub/a.json', 'a\0b.json', '.', '..']) {
+    assert.throws(
+      () => chainFilter({ dir, chain: [{ file, sha256: '0'.repeat(64) }] }),
+      (e) => e instanceof ColorError && e.code === 'usage.bad-argument',
+      `应拒收非法算子文件名：${file}`,
+    );
+  }
+});
+
 test('模块边界守卫: core/media/color 源码零 three、零 beiming/ 反向依赖、零直读 process.env', () => {
-  for (const file of ['agx.mjs', 'bake-agx.mjs']) {
+  for (const file of ['agx.mjs', 'bake-agx.mjs', 'view-chain.mjs']) {
     const src = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /from\s+['"](?:three|three-webgpu)/, `${file} 不得导入 three`);
     assert.doesNotMatch(src, /from\s+['"][^'"]*beiming\//, `${file} 不得反向依赖 beiming/*`);
