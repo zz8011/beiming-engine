@@ -132,18 +132,42 @@ test('回归：出完片后调度多留两个轮询周期再返回，空等着�
 test('pull-lease 心跳续租：渲染耗时超过 leaseMs 时心跳自动延寿，一次完成不重派', async (t) => {
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 350, maxAttempts: 2 });
+  let now = 1_000_000;
+  const reaped = [];
+  const server = await createPullLeaseFarmServer({
+    queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+    clock: () => now, defaultLeaseMs: 350, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
+  });
   t.after(() => server.close());
-  let heartbeats = 0;
+  let heartbeats = 0, releaseRender = null;
+  const renderDoneP = new Promise((r) => { releaseRender = r; });
   const wp = runPullLeaseWorker({
     baseUrl: server.url, authToken: server.authToken, workerId: 'node-hb', leaseMs: 350, heartbeatMs: 90, pollMs: 20, idleExitMs: 2000,
-    executor: fakeExecutor({ delayMs: 750 }), onEvent: (ev) => { if (ev.type === 'heartbeat') heartbeats++; },
+    executor: async (payload, ctx) => {
+      await new Promise((res, rej) => {
+        if (ctx.signal?.aborted) return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
+        const onAbort = () => rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
+        ctx.signal?.addEventListener('abort', onAbort, { once: true });
+        renderDoneP.then(() => { ctx.signal?.removeEventListener('abort', onAbort); res(); });
+      });
+      return fakeExecutor()(payload, ctx);
+    },
+    onEvent: (ev) => {
+      if (ev.type === 'claimed') now += 200;
+      if (ev.type === 'heartbeat') {
+        heartbeats++;
+        now += 250; // 每次真实 HTTP 心跳续租后推进逻辑时钟 250ms（< leaseMs），累计跨越 2.7× leaseMs
+        if (heartbeats >= 3) releaseRender();
+      }
+    },
   });
   const results = await schedulePullLeaseShards({ server, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: 350, retries: 1, pollMs: 40, farmTimeoutMs: 15_000 });
   await wp;
   assert.equal(results[0].ok, true);
   assert.equal(results[0].attempts, 1);
+  assert.equal(reaped.length, 0);
   assert.ok(heartbeats >= 3, `应至少续租 3 次，实测 ${heartbeats}`);
+  assert.ok(now - 1_000_000 >= 950, `逻辑时钟应远超单次 leaseMs（350ms），实测 ${now - 1_000_000}ms`);
 });
 
 test('pull-lease 租约过期自动回收重派：假死节点超时被回收，健康节点接管完成且迟到提交被拒', async (t) => {
@@ -664,4 +688,87 @@ test('P2 回归（complete 在途预算触顶）：maxWallMs 在 client.complete
   assert.equal(sum.lastError?.code, 'timeout.budget');
   assert.ok(failedCodes.includes('timeout.budget'));
   assert.equal(jobSnap.lastError?.code, 'timeout.budget', '协调器侧应记录 timeout.budget');
+});
+
+test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs 时立即自重排续租不丢 tick，维持单在途、一次完成且零残留 timer', async (t) => {
+  const dir = mkTmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let now = 2_000_000;
+  const reaped = [];
+  const farmSrv = await createPullLeaseFarmServer({
+    queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+    clock: () => now, defaultLeaseMs: 500, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
+  });
+  t.after(() => farmSrv.close());
+  // 注入 210ms 心跳延迟（> heartbeatMs=150，旧 setInterval 丢 tick 后 150+300+210=660 > leaseMs=500 必断租；自重排 setTimeout 在 360+210=570 < 650 稳定续租）
+  let inFlight = 0, peakInFlight = 0;
+  const pendingProxyReqs = new Set();
+  const proxy = http.createServer(async (req, res) => {
+    const done = Promise.withResolvers();
+    pendingProxyReqs.add(done.promise);
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? Buffer.concat(chunks) : undefined;
+    const isHb = req.method === 'POST' && /\/leases\/[^/]+\/heartbeat$/.test(req.url || '');
+    if (isHb) {
+      peakInFlight = Math.max(peakInFlight, ++inFlight);
+      await new Promise((r) => { const timer = setTimeout(r, 210); timer.unref?.(); });
+    }
+    try {
+      const headers = {};
+      for (const k of ['authorization', 'content-type', 'accept', 'x-lease-id', 'x-shard-sha256']) {
+        if (req.headers[k]) headers[k] = req.headers[k];
+      }
+      const up = await fetch(`${farmSrv.url}${req.url}`, { method: req.method, headers, body });
+      const text = await up.text();
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json', 'content-length': Buffer.byteLength(text) });
+        res.end(text);
+      }
+    } catch {
+      if (!res.writableEnded && !res.destroyed) res.destroy();
+    } finally {
+      if (isHb) inFlight--;
+      done.resolve();
+      pendingProxyReqs.delete(done.promise);
+    }
+  });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => { proxy.closeIdleConnections?.(); proxy.close(r); proxy.closeAllConnections?.(); }));
+  let heartbeats = 0, releaseRender = null;
+  const renderDoneP = new Promise((r) => { releaseRender = r; });
+  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  const wp = runPullLeaseWorker({
+    baseUrl: `http://127.0.0.1:${proxy.address().port}`, authToken: farmSrv.authToken, workerId: 'node-slow-hb',
+    leaseMs: 500, heartbeatMs: 150, pollMs: 20, idleExitMs: 2000,
+    executor: async (payload, ctx) => {
+      await new Promise((res, rej) => {
+        if (ctx.signal?.aborted) return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
+        const onAbort = () => rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
+        ctx.signal?.addEventListener('abort', onAbort, { once: true });
+        renderDoneP.then(() => { ctx.signal?.removeEventListener('abort', onAbort); res(); });
+      });
+      return fakeExecutor()(payload, ctx);
+    },
+    onEvent: (ev) => {
+      if (ev.type === 'claimed') now += 250;
+      if (ev.type === 'heartbeat') {
+        heartbeats++;
+        now += 300;
+        if (heartbeats >= 3) releaseRender();
+      }
+    },
+  });
+  const results = await schedulePullLeaseShards({ server: farmSrv, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: 500, retries: 1, pollMs: 40, farmTimeoutMs: 15_000 });
+  await wp;
+  await Promise.all([...pendingProxyReqs]);
+  await new Promise((r) => setImmediate(r));
+  const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].attempts, 1, '慢心跳自重排不得丢 tick 导致租约过期重派');
+  assert.equal(reaped.length, 0);
+  assert.equal(peakInFlight, 1, '全程只允许单在途心跳');
+  assert.equal(inFlight, 0);
+  assert.ok(heartbeats >= 3, `应至少续租 3 次，实测 ${heartbeats}`);
+  assert.ok(timeoutsAfter <= timeoutsBefore, `结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
 });
