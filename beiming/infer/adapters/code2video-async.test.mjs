@@ -113,14 +113,56 @@ test('端到端闭环：Submit → Poll(queued→running→succeeded) → Materi
   assert.deepEqual([second.detail.idempotencyKey, server.requests[4].headers['idempotency-key'], JSON.parse(server.requests[4].body.toString('utf8')).idempotencyKey], ['custom-key-01', 'custom-key-01', 'custom-key-01']);
 });
 
-test('异常 Fail-Closed：预算超时与 maxPollMs 封顶触发 timeout.budget + 自动 /cancel；cancel 失败不覆盖原错', async (t) => {
-  const server = await listen((req, res) => (req.url.endsWith('/cancel') ? sendJson(res, 202, { jobId: 'c2v-slow', status: 'canceled' }) : sendJson(res, 200, { jobId: 'c2v-slow', status: 'running' })));
-  const brokenCancel = await listen((req, res) => (req.url.endsWith('/cancel') ? sendJson(res, 500, {}) : sendJson(res, 200, { jobId: 'c2v-bc', status: 'running' })));
-  t.after(() => Promise.all([server.close(), brokenCancel.close()]));
-  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: server.baseUrl, pollIntervalMs: 8 }).run(videoJob({}, { budget: { maxWallMs: 30 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel?.ok === true && e.cancel.status === 202);
-  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: server.baseUrl, pollIntervalMs: 8, maxPollMs: 30 }).run(videoJob({}, { budget: { maxWallMs: 60000 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel?.ok === true);
-  assert.equal(server.requests.filter((r) => r.method === 'POST' && r.url === '/v1/code2video/jobs/c2v-slow/cancel').length, 2);
-  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: brokenCancel.baseUrl, pollIntervalMs: 8 }).run(videoJob({}, { budget: { maxWallMs: 30 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel?.ok === false);
+const waitForAbort = (signal) => (signal?.aborted
+  ? Promise.reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }))
+  : new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })));
+
+const mockJsonResponse = (status, value) => {
+  const body = Buffer.from(JSON.stringify(value));
+  const headers = new Map([['content-type', 'application/json'], ['content-length', String(body.length)]]);
+  return { ok: status >= 200 && status < 300, status, headers: { get: (k) => headers.get(k.toLowerCase()) ?? null }, body: [body] };
+};
+
+test('异常 Fail-Closed：预算超时与 maxPollMs 封顶触发 timeout.budget + 自动 /cancel；cancel 失败不覆盖原错', async () => {
+  const makePollTimeoutFetch = (jobId, cancelStatus) => {
+    const requests = [];
+    const fetchImpl = async (url, init = {}) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      const { pathname } = new URL(url);
+      if (init.signal?.aborted) return waitForAbort(init.signal);
+      requests.push({ method, url: pathname });
+      if (method === 'POST' && pathname === '/v1/code2video/jobs') return mockJsonResponse(200, { jobId, status: 'running' });
+      if (method === 'GET' && pathname === `/v1/code2video/jobs/${jobId}`) return waitForAbort(init.signal);
+      if (method === 'POST' && pathname === `/v1/code2video/jobs/${jobId}/cancel`) {
+        return mockJsonResponse(cancelStatus, cancelStatus === 202 ? { jobId, status: 'canceled' } : {});
+      }
+      return mockJsonResponse(404, {});
+    };
+    return { fetchImpl, requests };
+  };
+
+  const slow = makePollTimeoutFetch('c2v-slow', 202);
+  const brokenCancel = makePollTimeoutFetch('c2v-bc', 500);
+  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: 'http://code2video.test', pollIntervalMs: 8, fetchImpl: slow.fetchImpl }).run(videoJob({}, { budget: { maxWallMs: 30 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel?.ok === true && e.cancel.status === 202);
+  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: 'http://code2video.test', pollIntervalMs: 8, maxPollMs: 30, fetchImpl: slow.fetchImpl }).run(videoJob({}, { budget: { maxWallMs: 60000 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel?.ok === true && e.cancel.status === 202);
+  assert.equal(slow.requests.filter((r) => r.method === 'POST' && r.url === '/v1/code2video/jobs').length, 2);
+  assert.equal(slow.requests.filter((r) => r.method === 'POST' && r.url === '/v1/code2video/jobs/c2v-slow/cancel').length, 2);
+  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: 'http://code2video.test', pollIntervalMs: 8, fetchImpl: brokenCancel.fetchImpl }).run(videoJob({}, { budget: { maxWallMs: 30 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel?.ok === false);
+  assert.equal(brokenCancel.requests.filter((r) => r.method === 'POST' && r.url === '/v1/code2video/jobs/c2v-bc/cancel').length, 1);
+});
+
+test('异常 Fail-Closed：POST submit 未拿到 jobId 前墙钟预算耗尽抛 timeout.budget 且不发 /cancel', async () => {
+  const requests = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method ?? 'GET').toUpperCase();
+    const { pathname } = new URL(url);
+    requests.push({ method, url: pathname });
+    if (method === 'POST' && pathname === '/v1/code2video/jobs') return waitForAbort(init.signal);
+    throw new Error(`unexpected request: ${method} ${pathname}`);
+  };
+  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: 'http://code2video.test', pollIntervalMs: 8, fetchImpl }).run(videoJob({}, { budget: { maxWallMs: 30 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel === undefined);
+  await assert.rejects(createCode2VideoAsyncAdapter({ baseUrl: 'http://code2video.test', pollIntervalMs: 8, maxPollMs: 30, fetchImpl }).run(videoJob({}, { budget: { maxWallMs: 60000 } }), {}), (e) => e.code === 'timeout.budget' && e.cancel === undefined);
+  assert.deepEqual(requests, [{ method: 'POST', url: '/v1/code2video/jobs' }, { method: 'POST', url: '/v1/code2video/jobs' }]);
 });
 
 test('异常 Fail-Closed：外部 AbortSignal 取消触发 AbortError(infer.canceled) + 自动 /cancel；预中止零请求', async (t) => {
