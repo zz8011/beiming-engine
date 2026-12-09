@@ -225,6 +225,39 @@ test('负向测试：file: URL 导入进入传递闭包并命中被引文件的�
   assert.ok(geomLeaks.some(l => l.kind === 'forbidden-path' && l.file === 'core/media/geom/helper.mjs'));
 });
 
+test('跨平台 Fail-Closed：非本机 file:// 主机名直接判泄漏且绝不触达 fs.statSync，localhost 本机 URL 照常解析', t => {
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': 'export const ok = 1;\n',
+  });
+  const forbiddenAbs = path.join(dir, 'core', 'backends', 'x.mjs');
+  fs.mkdirSync(path.dirname(forbiddenAbs), { recursive: true });
+  fs.writeFileSync(forbiddenAbs, 'export const x = 1;\n', 'utf8');
+  // Windows 上 fileURLToPath('file://host/...') 返回 UNC 路径（Linux 抛 ERR_INVALID_FILE_URL_HOST），两平台必须同为泄漏。
+  fs.writeFileSync(path.join(dir, 'core', 'media', 'geom', 'index.mjs'), [
+    "import { w } from 'file://host/path.mjs';",
+    "import { v } from 'file://HOST/path.mjs';",
+    // localhost 主机名等价本机（Windows 上给出盘符路径而非 UNC），必须照常解析并命中 forbidPaths。
+    `import { x } from ${JSON.stringify(pathToFileURL(forbiddenAbs).href.replace('file://', 'file://localhost'))};`,
+    'export const r = [w, v, x];',
+  ].join('\n'), 'utf8');
+
+  const statTargets = [];
+  const realStatSync = fs.statSync;
+  fs.statSync = (...args) => { statTargets.push(String(args[0])); return realStatSync(...args); };
+  t.after(() => { fs.statSync = realStatSync; });
+  const res = checkEditorBoundaries({ root: dir });
+
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  const invalid = geomLeaks.filter(l => l.kind === 'invalid-file-url');
+  assert.deepEqual(invalid.map(l => l.specifier), ['file://host/path.mjs', 'file://HOST/path.mjs']);
+  assert.ok(invalid.every(l => l.message.endsWith('禁止非本机 file:// 主机名 host')), JSON.stringify(invalid));
+  assert.deepEqual(geomLeaks.filter(l => l.kind === 'forbidden-path').map(l => l.target), ['core/backends/x.mjs']);
+  // 任何平台都不得对 UNC 路径（`\\` / `//` 开头）执行 stat（Windows 上会触发 SMB 网络探测并抛 UNKNOWN）。
+  assert.ok(statTargets.length > 0 && statTargets.every(p => !/^[\\/]{2}/.test(p)), JSON.stringify(statTargets));
+});
+
 test('跨平台纯字符串：Windows 盘符/UNC 绝对路径归一化为 POSIX 相对路径，POSIX 根下保持 Fail-Closed', () => {
   // Windows 根 + 反斜杠盘符路径（盘符大小写不同）→ 落在仓库内且统一为 POSIX `/`。
   assert.deepEqual(

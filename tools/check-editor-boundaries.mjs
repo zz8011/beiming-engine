@@ -158,11 +158,23 @@ function resolveFsPathSpecifier(root, fromRel, specifier) {
     abs = specifier;
   } else {
     try {
-      abs = /^file:/i.test(specifier) ? fileURLToPath(specifier) : path.resolve(specifier);
+      if (/^file:/i.test(specifier)) {
+        // 非本机 file:// 主机名：Windows 的 fileURLToPath 会返回 UNC 路径（随后 stat 触发 SMB 探测并抛 UNKNOWN），与 Linux 一致 Fail-Closed。
+        const parsed = new URL(specifier);
+        if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+          return { error: `无法解析的文件系统导入 ${specifier}：禁止非本机 file:// 主机名 ${parsed.hostname}` };
+        }
+        abs = fileURLToPath(parsed);
+      } else {
+        abs = path.resolve(specifier);
+      }
     } catch (err) {
       return { error: `无法解析的文件系统导入 ${specifier}：${err.message}` };
     }
   }
+
+  // 纵深防线：UNC 路径一律判定越出仓库，绝不对其 stat（避免 SMB 网络探测与非 ENOENT/ENOTDIR 崩溃）。
+  if (/^[\\/]{2}/.test(abs)) return { outsideRepo: true, rel: toPosixPath(abs) };
 
   let isFile = false;
   try {
