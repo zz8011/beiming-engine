@@ -107,12 +107,13 @@ const compact = v => typeof v === 'number' && !Number.isInteger(v) ? Number(v.to
 function table(card, columns, rows, artifacts) {
   const result = { ok: true, card, columns, rows: [], totalCells: rows.length, truncated: false };
   if (artifacts) result.artifacts = artifacts;
-  let bytes = estimateTokens(result);
   for (const row of rows) {
     const next = row.map(compact);
-    bytes += estimateTokens(next) + Number(result.rows.length > 0);
-    if (bytes > SWEEP_TOKEN_LIMIT) break;
     result.rows.push(next);
+    if (estimateTokens(result) > SWEEP_TOKEN_LIMIT) {
+      result.rows.pop();
+      break;
+    }
   }
   if (result.rows.length < rows.length) {
     result.truncated = true;
@@ -123,7 +124,7 @@ function table(card, columns, rows, artifacts) {
     }
   }
   if (estimateTokens(result) > SWEEP_TOKEN_LIMIT) {
-    throw badValue('列名与固定字段已超过 800 字节');
+    throw badValue('列名与固定字段已超过 800 token');
   }
   return result;
 }

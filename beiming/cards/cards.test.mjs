@@ -342,7 +342,7 @@ test('摘要限制为 300 token，处理多字节、引号与控制字符', () =
   const [summary] = registry.searchCards({ q: 'long-summary' });
   assert.deepEqual(Object.keys(summary), ['id', 'version', 'kind', 'title', 'intent', 'lives_in', 'statusLevel', 'recentUsesInLast10Films']);
   const serialized = JSON.stringify(summary);
-  assert.equal(estimateTokens(summary), Buffer.byteLength(serialized, 'utf8'));
+  assert.equal(estimateTokens(summary), Math.ceil(Buffer.byteLength(serialized, 'utf8') / 3.5));
   assert.equal(estimateTokens(serialized), estimateTokens(summary));
   assert.ok(estimateTokens(summary) <= 300);
   assert.ok(estimateTokens(summary) >= 290);
@@ -353,7 +353,7 @@ test('摘要限制为 300 token，处理多字节、引号与控制字符', () =
 });
 
 test('不可缩短的字段超预算时，从后续候选继续填充', () => {
-  const oversized = fixture(`oversized-${'x'.repeat(300)}`, 3, [100, 100], 1);
+  const oversized = fixture(`oversized-${'x'.repeat(1050)}`, 3, [100, 100], 1);
   assert.ok(validateCard(oversized).ok);
   const hits = createCardRegistry([oversized, ...cards]).searchCards({ q: '合成夹具检索' });
   assert.equal(hits.length, 5);
@@ -541,12 +541,12 @@ test('S1 每个主版本只推荐可按同一引用取回的生效版', () => {
   assert.deepEqual(historical.searchCards({ q: '仅旧版' }), []);
 });
 
-test('S2 固定字段占 299、300、301 字节时可区分缺字、超额与无匹配', () => {
+test('S2 固定字段占 299、300、301 token 时可区分缺字、超额与无匹配', () => {
   const base = fixture('budget', 2, [1, 1], 1, { intent: 'a' });
   const [summary] = createCardRegistry([base]).searchCards();
-  const minimum = estimateTokens({ ...summary, title: '', intent: '' });
-  for (const fixedBytes of [299, 300, 301]) {
-    const card = { ...base, id: base.id + 'x'.repeat(fixedBytes - minimum) };
+  const minimumBytes = Buffer.byteLength(JSON.stringify({ ...summary, title: '', intent: '' }), 'utf8');
+  for (const [fixedBytes, targetUtf8Bytes] of [[299, 1046], [300, 1050], [301, 1051]]) {
+    const card = { ...base, id: base.id + 'x'.repeat(targetUtf8Bytes - minimumBytes) };
     assert.ok(validateCard(card).ok);
     const sample = createCardRegistry([card]);
     const diagnostics = [];

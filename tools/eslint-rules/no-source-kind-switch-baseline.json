@@ -6,7 +6,6 @@
     "beiming/api/pipeline.mjs": 16,
     "beiming/api/runtime.mjs": 9,
     "beiming/api/work.mjs": 5,
-    "beiming/cards/registry.mjs": 1,
     "beiming/host/page/runtime.js": 3,
     "beiming/kernel/conformance/probe-observations.mjs": 3,
     "beiming/kernel/conformance/suite.mjs": 8,
