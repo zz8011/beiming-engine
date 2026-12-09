@@ -230,14 +230,14 @@ export function isSmokePath(p) {
 const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'invariants', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
-  'core/api/index/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
+  'core/api/index/': { domains: ['ci', 'core', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
-  'core/api/': { domains: ['beiming', 'ci', 'core'], halves: ['b'], golden: false, smoke: false, fileTia: true },
+  'core/api/': { domains: ['beiming', 'ci', 'core', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/backends/webgpu/tsl/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
   'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'invariants', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/comp/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/foundation/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
-  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'invariants'], halves: ['b'], golden: false, smoke: false, fileTia: true },
+  'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'invariants', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/kernel/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'core/media/': { domains: ['beiming', 'ci', 'core', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'chaos', 'ci', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
