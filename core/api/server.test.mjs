@@ -517,3 +517,95 @@ test('P1-6: dataDir 落盘失败时先落盘后发布，失败后内存不得出
   assert.equal(read.body.rev, 1);
   assert.equal(read.body.doc.shots[0].module, 's01.mjs');
 });
+
+// ── 第二轮 P1 三项回归（先红后绿）─────────────────────────────────────────────
+
+test('P1-7: per-film 串行事务 — 并发同 baseRev 提交不丢编辑、rev 严格递增', async (t) => {
+  const { baseUrl, close } = await startServer();
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', {
+    id: 'f_tx',
+    spec: {
+      irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 48 },
+      shots: [
+        { id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] },
+        { id: 's02', in: 24, out: 48, backend: 'beiming-webgpu', module: 's02.mjs', colorRef: 'srgb', cards: [] },
+      ],
+    },
+  });
+  const [a, b] = await Promise.all([
+    reqJson(baseUrl, 'PUT', '/v1/films/f_tx/film', { baseRev: 1, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'a.mjs' }] }),
+    reqJson(baseUrl, 'PUT', '/v1/films/f_tx/film', { baseRev: 1, shotId: 's02', ops: [{ op: 'set', path: 'shots/s02/module', value: 'b.mjs' }] }),
+  ]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.deepEqual([a.body.rev, b.body.rev].sort((x, y) => x - y), [2, 3]);
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_tx');
+  assert.equal(read.body.rev, 3);
+  assert.equal(read.body.doc.shots[0].module, 'a.mjs');
+  assert.equal(read.body.doc.shots[1].module, 'b.mjs');
+  const ledger = await reqJson(baseUrl, 'GET', '/v1/films/f_tx/ledger');
+  assert.equal(ledger.body.ledger.commits, 2);
+});
+
+test('P1-8: dataDir 重启后按安全路径水合恢复既有 workspace，重复 open 仍 409', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-hydr-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const spec = { irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 'v1.mjs', colorRef: 'srgb', cards: [] }] };
+
+  const first = await startServer({ dataDir });
+  await reqJson(first.baseUrl, 'POST', '/v1/films', { id: 'f_hyd', spec });
+  const c1 = await reqJson(first.baseUrl, 'PUT', '/v1/films/f_hyd/film', { baseRev: 1, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'v2.mjs' }] });
+  assert.equal(c1.status, 200);
+  assert.equal(c1.body.rev, 2);
+  await first.close();
+
+  const second = await startServer({ dataDir });
+  t.after(second.close);
+  // 直接读 -> 从 film.json 水合（不再既 NOT_FOUND 又 CONFLICT_FILM_EXISTS 悬空）
+  const read = await reqJson(second.baseUrl, 'GET', '/v1/films/f_hyd');
+  assert.equal(read.status, 200);
+  assert.equal(read.body.rev, 2);
+  assert.equal(read.body.doc.shots[0].module, 'v2.mjs');
+  // 水合后可提交
+  const c2 = await reqJson(second.baseUrl, 'PUT', '/v1/films/f_hyd/film', { baseRev: 2, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 'v3.mjs' }] });
+  assert.equal(c2.status, 200);
+  assert.equal(c2.body.rev, 3);
+  // 已存在 id 仍 409
+  const dup = await reqJson(second.baseUrl, 'POST', '/v1/films', { id: 'f_hyd' });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.error.code, 'CONFLICT_FILM_EXISTS');
+  // 安全路径：目录穿越 id 一律 404，绝不逃出 dataDir
+  assert.equal((await reqJson(second.baseUrl, 'GET', '/v1/films/%2e%2e')).status, 404);
+  assert.equal((await reqJson(second.baseUrl, 'GET', '/v1/films/%2e%2e%2f%2e%2e%2fetc')).status, 404);
+});
+
+test('P1-9: 数字下标 patch 在变基重叠判定前规整为实体 ID，防绕过覆写', async (t) => {
+  const { baseUrl, close } = await startServer();
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', {
+    id: 'f_idx',
+    spec: {
+      irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 48 },
+      shots: [
+        { id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] },
+        { id: 's02', in: 24, out: 48, backend: 'beiming-webgpu', module: 's02.mjs', colorRef: 'srgb', cards: [] },
+      ],
+    },
+  });
+  // 实体 ID 提交 s01 -> rev 2
+  const c1 = await reqJson(baseUrl, 'PUT', '/v1/films/f_idx/film', { baseRev: 1, shotId: 's01', ops: [{ op: 'set', path: 'shots/s01/module', value: 's01_v2.mjs' }] });
+  assert.equal(c1.body.rev, 2);
+  // 过期数字下标 shots/0 指向已提交的 s01 -> 必须 409，不得覆写
+  const stale = await reqJson(baseUrl, 'PUT', '/v1/films/f_idx/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/0/module', value: 'evil.mjs' }] });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'CONFLICT_REV');
+  // 不相交的数字下标 shots/1（s02）仍可无损变基 -> rev 3
+  const ok = await reqJson(baseUrl, 'PUT', '/v1/films/f_idx/film', { baseRev: 1, ops: [{ op: 'set', path: 'shots/1/module', value: 's02_v2.mjs' }] });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.rev, 3);
+  assert.equal(ok.body.rebased, true);
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_idx');
+  assert.equal(read.body.doc.shots[0].module, 's01_v2.mjs');
+  assert.equal(read.body.doc.shots[1].module, 's02_v2.mjs');
+});
