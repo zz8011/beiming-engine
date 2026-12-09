@@ -101,6 +101,47 @@ function resolveLocalModule(root, fromRel, specifier) {
   return null;
 }
 
+function isFsPathSpecifier(specifier) {
+  return specifier.startsWith('./')
+    || specifier.startsWith('../')
+    || /^file:/i.test(specifier)
+    || path.isAbsolute(specifier)
+    || /^[a-zA-Z]:[\\/]/.test(specifier)
+    || /^[\\/]{2}/.test(specifier);
+}
+
+function resolveFsPathSpecifier(root, fromRel, specifier) {
+  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    return resolveLocalModule(root, fromRel, specifier);
+  }
+
+  // Windows 盘符 / UNC 路径不可能落在 POSIX 仓库根内，直接判定为越出仓库（Fail-Closed）。
+  if (/^[a-zA-Z]:[\\/]/.test(specifier) || /^[\\/]{2}/.test(specifier)) {
+    return { outsideRepo: true, rel: specifier.replace(/\\/g, '/') };
+  }
+
+  let abs;
+  try {
+    abs = /^file:/i.test(specifier) ? fileURLToPath(specifier) : path.resolve(specifier);
+  } catch (err) {
+    return { error: `无法解析的文件系统导入 ${specifier}：${err.message}` };
+  }
+
+  let isFile = false;
+  try {
+    isFile = fs.statSync(abs).isFile();
+  } catch (err) {
+    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+  }
+  if (!isFile) return null;
+
+  const rel = toPosix(path.relative(root, abs));
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { outsideRepo: true, rel };
+  }
+  return { outsideRepo: false, rel };
+}
+
 function walkAst(node, visitor) {
   if (!node || typeof node !== 'object') return;
   visitor(node);
@@ -115,6 +156,23 @@ function walkAst(node, visitor) {
       walkAst(value, visitor);
     }
   }
+}
+
+function staticMemberProperty(member) {
+  if (!member.computed && member.property?.type === 'Identifier') {
+    return member.property.name;
+  }
+  if (member.computed) {
+    if (member.property?.type === 'Literal' && typeof member.property.value === 'string') {
+      return member.property.value;
+    }
+    if (member.property?.type === 'TemplateLiteral'
+      && member.property.expressions.length === 0
+      && member.property.quasis.length === 1) {
+      return member.property.quasis[0].value.cooked ?? member.property.quasis[0].value.raw;
+    }
+  }
+  return null;
 }
 
 export function analyzeModuleAst(source, relPath) {
@@ -179,8 +237,9 @@ export function analyzeModuleAst(source, relPath) {
         });
         return;
       }
-      if (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier') {
-        if (callee.property.name === 'require'
+      if (callee?.type === 'MemberExpression') {
+        const prop = staticMemberProperty(callee);
+        if (prop === 'require'
           && callee.object?.type === 'Identifier' && callee.object.name === 'module') {
           bypasses.push({
             kind: 'require-call',
@@ -190,7 +249,7 @@ export function analyzeModuleAst(source, relPath) {
           });
           return;
         }
-        if ((callee.property.name === 'glob' || callee.property.name === 'globEager')
+        if ((prop === 'glob' || prop === 'globEager')
           && callee.object?.type === 'MetaProperty'
           && callee.object.meta?.name === 'import'
           && callee.object.property?.name === 'meta') {
@@ -198,7 +257,7 @@ export function analyzeModuleAst(source, relPath) {
             kind: 'import-meta-glob',
             file: relPath,
             line,
-            message: `禁止调用 import.meta.${callee.property.name}(...)，静态边界闭包禁止通配动态装载`,
+            message: `禁止调用 import.meta.${prop}(...)，静态边界闭包禁止通配动态装载`,
           });
         }
       }
@@ -287,51 +346,7 @@ export function checkEditorBoundaries({ root = ROOT, policies = DEFAULT_POLICIES
       }
 
       for (const { specifier, line } of specifiers) {
-        const isRelative = specifier.startsWith('./') || specifier.startsWith('../');
-        if (isRelative) {
-          const resolved = resolveLocalModule(absRoot, relFile, specifier);
-          if (!resolved) {
-            policyLeaks.push({
-              policy: policy.id,
-              kind: 'unresolved-import',
-              file: relFile,
-              line,
-              specifier,
-              chain: [...chain, specifier],
-              message: `边界 ${policy.id} 存在无法解析的相对导入 ${specifier}`,
-            });
-            continue;
-          }
-          if (resolved.outsideRepo) {
-            policyLeaks.push({
-              policy: policy.id,
-              kind: 'outside-repo',
-              file: relFile,
-              line,
-              specifier,
-              chain: [...chain, resolved.rel],
-              message: `边界 ${policy.id} 禁止越出仓库根导入 ${specifier}`,
-            });
-            continue;
-          }
-          const violation = checkSpecifierAgainstPolicy(specifier, resolved.rel, policy);
-          if (violation) {
-            policyLeaks.push({
-              policy: policy.id,
-              kind: violation.kind,
-              file: relFile,
-              line,
-              specifier,
-              target: resolved.rel,
-              chain: [...chain, resolved.rel],
-              message: violation.reason,
-            });
-            continue;
-          }
-          if (JS_EXTENSIONS.includes(path.extname(resolved.rel))) {
-            visit(resolved.rel, [...chain, resolved.rel]);
-          }
-        } else {
+        if (!isFsPathSpecifier(specifier)) {
           const violation = checkSpecifierAgainstPolicy(specifier, null, policy);
           if (violation) {
             policyLeaks.push({
@@ -344,6 +359,62 @@ export function checkEditorBoundaries({ root = ROOT, policies = DEFAULT_POLICIES
               message: violation.reason,
             });
           }
+          continue;
+        }
+
+        const resolved = resolveFsPathSpecifier(absRoot, relFile, specifier);
+        if (resolved?.error) {
+          policyLeaks.push({
+            policy: policy.id,
+            kind: 'invalid-file-url',
+            file: relFile,
+            line,
+            specifier,
+            chain: [...chain, specifier],
+            message: resolved.error,
+          });
+          continue;
+        }
+        if (!resolved) {
+          policyLeaks.push({
+            policy: policy.id,
+            kind: 'unresolved-import',
+            file: relFile,
+            line,
+            specifier,
+            chain: [...chain, specifier],
+            message: `边界 ${policy.id} 存在无法解析的文件系统导入 ${specifier}`,
+          });
+          continue;
+        }
+        if (resolved.outsideRepo) {
+          policyLeaks.push({
+            policy: policy.id,
+            kind: 'outside-repo',
+            file: relFile,
+            line,
+            specifier,
+            chain: [...chain, resolved.rel],
+            message: `边界 ${policy.id} 禁止越出仓库根导入 ${specifier}`,
+          });
+          continue;
+        }
+        const violation = checkSpecifierAgainstPolicy(specifier, resolved.rel, policy);
+        if (violation) {
+          policyLeaks.push({
+            policy: policy.id,
+            kind: violation.kind,
+            file: relFile,
+            line,
+            specifier,
+            target: resolved.rel,
+            chain: [...chain, resolved.rel],
+            message: violation.reason,
+          });
+          continue;
+        }
+        if (JS_EXTENSIONS.includes(path.extname(resolved.rel))) {
+          visit(resolved.rel, [...chain, resolved.rel]);
         }
       }
     };

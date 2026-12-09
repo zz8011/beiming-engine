@@ -135,3 +135,85 @@ test('负向测试：拦截非字面量动态 import(expr)、require()、module.
   assert.ok(geomLeaks.some(l => l.kind === 'require-call'));
   assert.ok(geomLeaks.some(l => l.kind === 'import-meta-glob'));
 });
+
+test('负向测试：拦截计算属性调用 module["require"]、import.meta["glob"] 与静态模板字面量键', t => {
+  const bypassSource = [
+    'export async function load(name) {',
+    "  const a = module['require']('node:fs');",
+    "  const b = import.meta['glob']('./*.mjs');",
+    "  const c = import.meta[`globEager`]('./*.mjs');",
+    '  return [a, b, c];',
+    '}',
+  ].join('\n');
+
+  const astResult = analyzeModuleAst(bypassSource, 'core/media/geom/bad.mjs');
+  const kinds = astResult.bypasses.map(b => b.kind);
+  assert.deepEqual(kinds, ['require-call', 'import-meta-glob', 'import-meta-glob']);
+
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': bypassSource,
+  });
+  const res = checkEditorBoundaries({ root: dir });
+  assert.equal(res.ok, false);
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.equal(geomLeaks.filter(l => l.kind === 'require-call').length, 1);
+  assert.equal(geomLeaks.filter(l => l.kind === 'import-meta-glob').length, 2);
+});
+
+test('负向测试：绝对路径与 file: URL 导入转为文件系统路径并命中 forbidPaths / outside-repo / Fail-Closed', t => {
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': 'export const ok = 1;\n',
+  });
+
+  const forbiddenAbs = path.join(dir, 'core', 'backends', 'x.mjs');
+  fs.mkdirSync(path.dirname(forbiddenAbs), { recursive: true });
+  fs.writeFileSync(forbiddenAbs, 'export const x = 1;\n', 'utf8');
+
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-outside-'));
+  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
+  const outsideAbs = path.join(outsideDir, 'outside.mjs');
+  fs.writeFileSync(outsideAbs, 'export const z = 1;\n', 'utf8');
+
+  const entrySource = [
+    `import { x } from '${forbiddenAbs}';`,
+    `import { y } from 'file://${forbiddenAbs}';`,
+    `import { z } from '${outsideAbs}';`,
+    "import { w } from 'file://host/path.mjs';",
+    'export const r = [x, y, z, w];',
+  ].join('\n');
+  fs.writeFileSync(path.join(dir, 'core', 'media', 'geom', 'index.mjs'), entrySource, 'utf8');
+
+  const res = checkEditorBoundaries({ root: dir });
+  assert.equal(res.ok, false);
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.equal(geomLeaks.filter(l => l.kind === 'forbidden-path').length, 2);
+  assert.ok(geomLeaks.some(l => l.kind === 'outside-repo'));
+  assert.ok(geomLeaks.some(l => l.kind === 'invalid-file-url'));
+});
+
+test('负向测试：file: URL 导入进入传递闭包并命中被引文件的越界导入', t => {
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': 'export const ok = 1;\n',
+  });
+
+  const backendsAbs = path.join(dir, 'core', 'backends', 'x.mjs');
+  fs.mkdirSync(path.dirname(backendsAbs), { recursive: true });
+  fs.writeFileSync(backendsAbs, 'export const b = 1;\n', 'utf8');
+
+  const helperAbs = path.join(dir, 'core', 'media', 'geom', 'helper.mjs');
+  fs.writeFileSync(helperAbs, "import { b } from '../../backends/x.mjs';\nexport const h = b;\n", 'utf8');
+
+  const entrySource = `import { h } from 'file://${helperAbs}';\nexport const r = h;\n`;
+  fs.writeFileSync(path.join(dir, 'core', 'media', 'geom', 'index.mjs'), entrySource, 'utf8');
+
+  const res = checkEditorBoundaries({ root: dir });
+  assert.equal(res.ok, false);
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.ok(geomLeaks.some(l => l.kind === 'forbidden-path' && l.file === 'core/media/geom/helper.mjs'));
+});
