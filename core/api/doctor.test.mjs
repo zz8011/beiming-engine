@@ -69,3 +69,45 @@ test('doctor validates D21 runtime.lock.json hash mismatch and emits host-path-f
   const text = formatDoctorReport({ format: 'doctor/1.0', ok: true, checks: [], errors: [], warnings: [], mcpConfig: cfg }, { json: true });
   assert.equal(JSON.parse(text).mcpConfig.mcpServers.beiming.command, 'node');
 });
+
+test('doctor fails closed (ENV_BACKEND_UNAVAILABLE) when expectedSourceTree is required but the lock is missing', async (t) => {
+  const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-d21-missing-'));
+  t.after(() => fs.rm(repo, { recursive: true, force: true }));
+
+  // 显式要求 expectedSourceTree 且锁文件缺失：不得 Fail-Open 为 optional-absent。
+  const missing = await checkRuntimeLock(repo, { expectedSourceTree: 'sha256:abc123' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'ENV_BACKEND_UNAVAILABLE');
+  assert.equal(missing.exitCode, 3);
+
+  // repoRoot 为空且 lockPath 非绝对路径、显式要求 expectedSourceTree：不得 Fail-Open 为 skipped。
+  const noRoot = await checkRuntimeLock(null, { expectedSourceTree: 'sha256:abc123' });
+  assert.equal(noRoot.ok, false);
+  assert.equal(noRoot.code, 'ENV_BACKEND_UNAVAILABLE');
+  assert.equal(noRoot.exitCode, 3);
+});
+
+test('doctor fails closed on symlinked credential paths (dangling and valid external target)', async (t) => {
+  if (process.platform === 'win32') return;
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-doctor-symlink-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+
+  // 悬空 symlink：指向不存在目标，fs.stat 跟随会 ENOENT 绕过。
+  const dangling = path.join(base, 'dangling');
+  await fs.symlink(path.join(base, 'does-not-exist'), dangling);
+  const danglingCheck = await checkPosixPermissions(dangling, { expectedMode: 0o700, label: 'home' });
+  assert.equal(danglingCheck.ok, false);
+  assert.equal(danglingCheck.code, 'INSECURE_PERMISSIONS');
+  assert.equal(danglingCheck.status, 'symlink');
+
+  // 有效目标 symlink：指向外部 0600 文件，fs.stat 跟随会误判为安全。
+  const external = path.join(base, 'external-secret');
+  await fs.writeFile(external, 'secret', { mode: 0o600 });
+  await fs.chmod(external, 0o600);
+  const tokenLink = path.join(base, 'token-link');
+  await fs.symlink(external, tokenLink);
+  const tokenLinkCheck = await checkPosixPermissions(tokenLink, { expectedMode: 0o600, label: 'token' });
+  assert.equal(tokenLinkCheck.ok, false);
+  assert.equal(tokenLinkCheck.code, 'INSECURE_PERMISSIONS');
+  assert.equal(tokenLinkCheck.status, 'symlink');
+});

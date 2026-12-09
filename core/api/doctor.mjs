@@ -30,10 +30,19 @@ function safeLoadConfig(env) {
 }
 
 export async function checkPosixPermissions(targetPath, { expectedMode = 0o700, label = 'home' } = {}) {
+  if (process.platform === 'win32') {
+    return { id: `perm.${label}`, ok: true, status: 'windows-skip', mode: null };
+  }
   try {
-    const stat = await fs.stat(targetPath);
-    if (process.platform === 'win32') {
-      return { id: `perm.${label}`, ok: true, status: 'windows-skip', mode: null };
+    const stat = await fs.lstat(targetPath);
+    if (stat.isSymbolicLink()) {
+      return {
+        id: `perm.${label}`,
+        ok: false,
+        code: 'INSECURE_PERMISSIONS',
+        status: 'symlink',
+        message: `${label} 是符号链接，凭据路径禁止 symlink（存在悬空/外链绕过风险）`,
+      };
     }
     const modeBits = stat.mode & 0o777;
     const modeOctal = modeBits.toString(8).padStart(4, '0');
@@ -60,14 +69,23 @@ export async function checkPosixPermissions(targetPath, { expectedMode = 0o700, 
 }
 
 export async function checkRuntimeLock(repoRoot, { expectedSourceTree = null, lockPath = null, lockFile = 'runtime.lock.json' } = {}) {
+  const requireLock = typeof expectedSourceTree === 'string' && expectedSourceTree.length > 0;
   const lockRel = typeof lockPath === 'string' && lockPath.trim() ? lockPath.trim() : lockFile;
-  if (!repoRoot && !path.isAbsolute(lockRel)) return { id: 'd21.runtime-lock', ok: true, status: 'skipped' };
+  if (!repoRoot && !path.isAbsolute(lockRel)) {
+    if (requireLock) {
+      return { id: 'd21.runtime-lock', ok: false, code: 'ENV_BACKEND_UNAVAILABLE', exitCode: 3, message: 'D21 运行时锁缺失：未提供 repoRoot 且 lockPath 非绝对路径' };
+    }
+    return { id: 'd21.runtime-lock', ok: true, status: 'skipped' };
+  }
   const lockAbs = path.isAbsolute(lockRel) ? lockRel : path.join(repoRoot, lockRel);
   let raw;
   try {
     raw = await fs.readFile(lockAbs, 'utf8');
   } catch (error) {
     if (error?.code === 'ENOENT') {
+      if (requireLock) {
+        return { id: 'd21.runtime-lock', ok: false, code: 'ENV_BACKEND_UNAVAILABLE', exitCode: 3, lockFile: lockRel, message: `D21 运行时锁缺失：${lockRel} 不存在` };
+      }
       return { id: 'd21.runtime-lock', ok: true, status: 'optional-absent', lockFile: lockRel };
     }
     return { id: 'd21.runtime-lock', ok: false, code: 'ENV_BACKEND_UNAVAILABLE', exitCode: 3, message: error.message };
