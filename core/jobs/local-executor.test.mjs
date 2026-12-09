@@ -275,6 +275,61 @@ test('慢打开与慢帧均跨越 TTL，定时和逐帧续租共用一次在途�
   assert.equal((await store.listShards(result.jobId))[0].epoch, 1);
 });
 
+test('慢心跳跨越 TTL/3 后立即自重排续租：不丢 tick、不断租、单在途 peak === 1（确定性）', async (t) => {
+  const outDir = await tmp(t);
+  let clock = 0;
+  const store = await createSqliteJobStore(':memory:', { now: () => clock });
+  closeBeforeRm(t, () => store.close());
+  const heartbeat = store.heartbeat.bind(store);
+  let inFlight = 0, peak = 0, count = 0;
+  t.mock.method(store, 'heartbeat', async (...args) => {
+    peak = Math.max(peak, ++inFlight);
+    try {
+      count += 1;
+      await heartbeat(...args);
+      clock += 50; // 心跳耗时 50ms ≥ interval（120/3 = 40ms），跨越一个续租周期
+    } finally { inFlight -= 1; }
+  });
+  let releaseFrame;
+  const frameGate = new Promise((resolve) => { releaseFrame = resolve; });
+  const backend = { deviceClass: 'cpu', async open() {
+    return { async renderFrame() { await frameGate; return packet(0); }, async close() {} };
+  } };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const executor = createLocalExecutor({
+      backends: new Map([['mock-a', backend]]), jobStore: store,
+      leaseTtlMs: 120, heartbeatEvery: 1000, now: () => clock,
+    });
+    const run = executor.execute(plan({ shots: [{ ...oneShot().shots[0], out: 1 }] }), { outDir });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    await flush(); // claim → runShard → 初始 scheduleRenew(40) 落定，帧循环停在首帧。
+    assert.equal(count, 0, '尚未到第一个续租周期');
+
+    t.mock.timers.tick(40);
+    await flush();
+    assert.equal(count, 1, '第一次心跳按 interval 触发');
+    assert.equal(peak, 1);
+
+    t.mock.timers.tick(1); // 慢心跳完成后按最小余量立即重排，下一拍即触发，绝不丢 tick
+    await flush();
+    assert.equal(count, 2, '慢心跳后立即续租');
+
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(count, 3, '再次立即续租');
+    assert.equal(peak, 1, '全程单在途心跳');
+    assert.equal(inFlight, 0, '无未决心跳');
+
+    releaseFrame();
+    const result = await run;
+    assert.equal(result.frames.length, 1);
+    assert.equal((await store.listShards(result.jobId))[0].epoch, 1, '从未断租被重领');
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
 for (const stage of ['heartbeat', 'finish']) test(`${stage} 遭遇真实过期时立即停领`, async (t) => {
   const outDir = await tmp(t);
   let clock = 0;
