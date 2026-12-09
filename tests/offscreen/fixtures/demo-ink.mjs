@@ -1,7 +1,6 @@
-// 离屏出片 · 演示作品：北冥 A 风格的最小代表（三档卡通着色 + 反向外壳墨线 + 纸纹与暗角后期），全部按帧号确定。
+// 离屏出片 · 测试夹具演示作品：三档卡通着色 + 反向外壳墨线 + 纸纹与暗角后期，全部按帧号确定。
+// SPDX-License-Identifier: MIT
 // 作品模块契约（docs/offscreen/README.md 2.1）：build({ THREE, TSL, renderer, width, height, fps, pipeline }) → { render(f), dispose() }
-// 不 import three：THREE、TSL 由宿主注入（仓库里的 three 是 r170，作品要 r187）。出片：npm run offscreen -- render lab/offscreen/ink.mjs --out <文件.mp4>
-// 预览：lab/offscreen/index.html?work=/lab/offscreen/ink.mjs
 export function build({ THREE, TSL, width: W, height: H, fps = 24, pipeline }) {
   const { pass, uniform, vec2, vec4, float, mix, smoothstep, hash, screenUV, screenCoordinate, length, floor, Fn, positionLocal, normalLocal } = TSL;
   const scene = new THREE.Scene();
@@ -44,7 +43,7 @@ export function build({ THREE, TSL, width: W, height: H, fps = 24, pipeline }) {
     render(f) {
       body.rotation.set(0.3, (f / fps) * 0.6, 0);
       ink.rotation.copy(body.rotation);
-      boil.value = Math.floor(f / 2);   // 一拍二
+      boil.value = Math.floor(f / 2); // 一拍二
       post.render();
     },
     dispose() {

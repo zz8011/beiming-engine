@@ -26,7 +26,7 @@ function mulberry32(seed) {
 const randInt = (rng, lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
 
 const stubPayload = (extra = {}) => ({
-  work: 'lab/offscreen/ink.mjs', size: '160x96', width: 160, height: 96, fps: 24, inflight: 2,
+  work: 'tests/offscreen/fixtures/demo-ink.mjs', size: '160x96', width: 160, height: 96, fps: 24, inflight: 2,
   mode: 'pro', encoder: 'x264', pixFmt: 'yuv420p', crf: 14, cq: 7, qp: 12, preset: 'ultrafast',
   query: '', gop: 24, timescale: 12288, stitchable: false, daemon: 'off', socket: null, ...extra,
 });
@@ -261,11 +261,11 @@ test('CLI 参数契约与回归：非法参数/daemon/ready-file 重合退出 2�
     [['worker', '--coordinator', 'not-a-url', '--json'], 'usage.bad-argument'],
     [['worker', '--coordinator', 'http://127.0.0.1:1', '--daemon', 'on', '--json'], 'usage.bad-value'],
     [['worker', '--coordinator', 'http://127.0.0.1:1', '--socket', '/tmp/s.sock', '--json'], 'usage.bad-value'],
-    [['render', 'lab/offscreen/ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'ssh', '--json'], 'usage.bad-value'],
-    [['render', 'lab/offscreen/ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--listen', 'bad', '--json'], 'usage.bad-value'],
-    [['render', 'lab/offscreen/ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--daemon', 'auto', '--json'], 'usage.bad-value'],
-    [['render', 'lab/offscreen/ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--socket', '/tmp/s.sock', '--json'], 'usage.bad-value'],
-    [['render', 'lab/offscreen/ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--ready-file', 'o.mp4', '--json'], 'usage.bad-value'],
+    [['render', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'ssh', '--json'], 'usage.bad-value'],
+    [['render', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--listen', 'bad', '--json'], 'usage.bad-value'],
+    [['render', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--daemon', 'auto', '--json'], 'usage.bad-value'],
+    [['render', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--socket', '/tmp/s.sock', '--json'], 'usage.bad-value'],
+    [['render', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', 'o.mp4', '--frames', '0:4', '--transport', 'pull-lease', '--ready-file', 'o.mp4', '--json'], 'usage.bad-value'],
   ]) {
     const r = spawnSync(process.execPath, [FARM, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     assert.equal(r.status, 2, `${args.join(' ')}\n${r.stderr}`);
@@ -288,7 +288,7 @@ test('CLI 参数契约与回归：非法参数/daemon/ready-file 重合退出 2�
   assert.equal(idleEnv.ok, true);
   assert.equal(idleEnv.data.completed, 0);
   const missing = path.join(dir, 'no-ffmpeg');
-  const envFail = await new Promise((res) => execFile(process.execPath, [FARM, 'render', 'lab/offscreen/ink.mjs', '--out', path.join(dir, 'o.mp4'), '--frames', '0:2', '--size', '64x64', '--slots', '1', '--transport', 'pull-lease', '--poll-ms', '50', '--work-dir', dir, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 15_000, env: { ...process.env, FFMPEG: missing, FFPROBE: missing } }, (err, stdout, stderr) => res({ status: err?.code ?? 0, stdout, stderr })));
+  const envFail = await new Promise((res) => execFile(process.execPath, [FARM, 'render', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', path.join(dir, 'o.mp4'), '--frames', '0:2', '--size', '64x64', '--slots', '1', '--transport', 'pull-lease', '--poll-ms', '50', '--work-dir', dir, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 15_000, env: { ...process.env, FFMPEG: missing, FFPROBE: missing } }, (err, stdout, stderr) => res({ status: err?.code ?? 0, stdout, stderr })));
   assert.equal(envFail.status, 3, envFail.stderr);
   assert.match(JSON.parse(envFail.stdout).error.code, /^env\./);
 });

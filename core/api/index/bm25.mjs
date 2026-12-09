@@ -1,0 +1,257 @@
+// 北冥引擎 · 确定性双语 BM25 检索引擎与硬约束分面过滤 + 零命中放宽提示。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { tokenizeWithWeights } from './tokenizer.mjs';
+
+export const VALID_NAMESPACES = Object.freeze(['card', 'recipe', 'asset', 'capability', 'prior']);
+export const VALID_COST_BANDS = Object.freeze(['low', 'mid', 'high']);
+export const VALID_GRADES = Object.freeze(['L1', 'L2']);
+
+const GRADE_RANK = Object.freeze({ L1: 1, L2: 2 });
+const NS_ORDER = Object.freeze({ capability: 0, recipe: 1, card: 2, asset: 3, prior: 4 });
+
+export const FIELD_WEIGHTS = Object.freeze({
+  id: 3.2,
+  tags: 2.6,
+  title: 2.4,
+  intent: 1.9,
+  appliesWhen: 1.4,
+  body: 1.0,
+});
+
+const BACKEND_ALIAS_NORM = Object.freeze({
+  webgpu: 'beiming-webgpu',
+  three: 'beiming-webgpu',
+  'raster-tsl': 'beiming-webgpu',
+  page: 'beiming-page',
+  'legacy-page': 'beiming-page',
+  raea: 'beiming-raea',
+  'ext.raea': 'beiming-raea',
+  pathtrace: 'beiming-pt',
+  'ext.pt': 'beiming-pt',
+  core: 'beiming-core-pt',
+  'ext.vork': 'beiming-vork',
+  vork: 'beiming-vork',
+  blender: 'ext.blender',
+});
+
+function toStringList(value) {
+  if (value === undefined || value === null || value === '') return [];
+  const raw = Array.isArray(value) ? value : [value];
+  return raw.map((v) => String(v).trim()).filter(Boolean);
+}
+
+function normalizeBackendFilter(values) {
+  return toStringList(values).map((v) => BACKEND_ALIAS_NORM[v.toLowerCase()] ?? v);
+}
+
+function addFieldTokens(termMap, text, fieldWeight) {
+  if (!text) return;
+  const weighted = tokenizeWithWeights(text, { expandSynonyms: false });
+  for (const [term, w] of weighted.entries()) {
+    termMap.set(term, (termMap.get(term) ?? 0) + w * fieldWeight);
+  }
+}
+
+function compileDocument(doc) {
+  const tf = new Map();
+  addFieldTokens(tf, doc.id, FIELD_WEIGHTS.id);
+  addFieldTokens(tf, (doc.tags ?? []).join(' '), FIELD_WEIGHTS.tags);
+  addFieldTokens(tf, doc.title, FIELD_WEIGHTS.title);
+  addFieldTokens(tf, doc.summary ?? doc.intent ?? '', FIELD_WEIGHTS.intent);
+  addFieldTokens(tf, (doc.appliesWhen ?? []).join(' '), FIELD_WEIGHTS.appliesWhen);
+  addFieldTokens(tf, doc.body ?? '', FIELD_WEIGHTS.body);
+
+  let length = 0;
+  for (const v of tf.values()) length += v;
+
+  return Object.freeze({
+    doc,
+    tf,
+    length: Math.max(1, length),
+    idLower: String(doc.id ?? '').toLowerCase(),
+    titleLower: String(doc.title ?? '').toLowerCase(),
+    backendSet: new Set(doc.backends ?? []),
+    gradeRank: GRADE_RANK[doc.grade] ?? 1,
+  });
+}
+
+function matchesFacets(compiled, facets) {
+  const { nsSet, backendList, costSet, minGradeRank } = facets;
+  const { doc, backendSet, gradeRank } = compiled;
+  if (nsSet && !nsSet.has(doc.ns)) return false;
+  if (costSet && !costSet.has(doc.costBand)) return false;
+  if (minGradeRank > 1 && gradeRank < minGradeRank) return false;
+  if (backendList && backendList.length > 0 && backendSet.size > 0) {
+    let ok = false;
+    for (const b of backendList) {
+      if (backendSet.has(b) || (b.startsWith('ext.') && backendSet.has('ext.<id>'))) {
+        ok = true;
+        break;
+      }
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function normalizeFacets(filters = {}) {
+  const nsList = toStringList(filters.ns);
+  const backendList = normalizeBackendFilter(filters.backends ?? filters.backend);
+  const costList = toStringList(filters.costBand);
+  const minGrade = filters.minGrade ? String(filters.minGrade).toUpperCase() : 'L1';
+  return {
+    nsList,
+    nsSet: nsList.length > 0 ? new Set(nsList) : null,
+    backendList: backendList.length > 0 ? backendList : null,
+    costList,
+    costSet: costList.length > 0 ? new Set(costList) : null,
+    minGrade,
+    minGradeRank: GRADE_RANK[minGrade] ?? 1,
+  };
+}
+
+/**
+ * 构建确定性 BM25 索引。
+ */
+export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
+  const rows = documents.map(compileDocument);
+  const totalDocs = rows.length;
+  const df = new Map();
+  let sumLength = 0;
+
+  for (const row of rows) {
+    sumLength += row.length;
+    for (const term of row.tf.keys()) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+  }
+  const avgLen = totalDocs > 0 ? sumLength / totalDocs : 1;
+
+  function idf(term) {
+    const freq = df.get(term) ?? 0;
+    if (freq === 0) return 0;
+    return Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5));
+  }
+
+  function scoreRow(row, queryWeights, rawLower) {
+    let score = 0;
+    for (const [term, qWeight] of queryWeights.entries()) {
+      const freq = row.tf.get(term);
+      if (!freq) continue;
+      const termIdf = idf(term);
+      const norm = freq + k1 * (1 - b + (b * row.length) / avgLen);
+      score += qWeight * termIdf * ((freq * (k1 + 1)) / norm);
+    }
+    if (rawLower.length >= 2) {
+      if (row.idLower === rawLower) score += 12.0;
+      else if (row.idLower.includes(rawLower)) score += 6.0;
+      if (row.titleLower.includes(rawLower)) score += 3.5;
+    }
+    return score;
+  }
+
+  function runQuery(rawQuery, facets) {
+    const trimmed = String(rawQuery ?? '').trim();
+    const rawLower = trimmed.toLowerCase();
+    const queryWeights = trimmed ? tokenizeWithWeights(trimmed, { expandSynonyms: true }) : null;
+    const hits = [];
+
+    for (const row of rows) {
+      if (!matchesFacets(row, facets)) continue;
+      if (!queryWeights || queryWeights.size === 0) {
+        hits.push({ doc: row.doc, score: 0, gradeRank: row.gradeRank });
+        continue;
+      }
+      const score = scoreRow(row, queryWeights, rawLower);
+      if (score > 0) hits.push({ doc: row.doc, score, gradeRank: row.gradeRank });
+    }
+
+    hits.sort((a, z) => {
+      if (z.score !== a.score) return z.score - a.score;
+      if (z.gradeRank !== a.gradeRank) return z.gradeRank - a.gradeRank;
+      const nsDiff = (NS_ORDER[a.doc.ns] ?? 9) - (NS_ORDER[z.doc.ns] ?? 9);
+      if (nsDiff !== 0) return nsDiff;
+      return a.doc.id < z.doc.id ? -1 : Number(a.doc.id > z.doc.id);
+    });
+    return hits;
+  }
+
+  function buildRelaxedHints(rawQuery, facets) {
+    const hints = [];
+    const checks = [
+      { key: 'ns', active: facets.nsList.length > 0, value: facets.nsList.join(','), relaxed: { ...facets, nsList: [], nsSet: null } },
+      { key: 'backends', active: Boolean(facets.backendList), value: (facets.backendList ?? []).join(','), relaxed: { ...facets, backendList: null } },
+      { key: 'costBand', active: facets.costList.length > 0, value: facets.costList.join(','), relaxed: { ...facets, costList: [], costSet: null } },
+      { key: 'minGrade', active: facets.minGradeRank > 1, value: facets.minGrade, relaxed: { ...facets, minGrade: 'L1', minGradeRank: 1 } },
+    ];
+
+    for (const item of checks) {
+      if (!item.active) continue;
+      const count = runQuery(rawQuery, item.relaxed).length;
+      if (count > 0) {
+        hints.push({
+          filter: item.key,
+          removedValue: item.value,
+          wouldMatch: count,
+          suggestion: `放宽 ${item.key}=${item.value} 后可命中 ${count} 条`,
+        });
+      }
+    }
+
+    const noFacets = { nsList: [], nsSet: null, backendList: null, costList: [], costSet: null, minGrade: 'L1', minGradeRank: 1 };
+    const hasAnyFacet = checks.some((c) => c.active);
+    if (hints.length === 0 && hasAnyFacet) {
+      const noFacetHits = runQuery(rawQuery, noFacets).length;
+      if (noFacetHits > 0) {
+        hints.push({
+          filter: 'facets',
+          removedValue: 'all',
+          wouldMatch: noFacetHits,
+          suggestion: `清空全部分面过滤条件后可命中 ${noFacetHits} 条`,
+        });
+      }
+    }
+
+    const trimmed = String(rawQuery ?? '').trim();
+    if (hints.length === 0 && trimmed) {
+      const facetsOnlyCount = runQuery('', facets).length;
+      hints.push({
+        filter: 'query',
+        removedValue: trimmed,
+        wouldMatch: facetsOnlyCount > 0 ? facetsOnlyCount : totalDocs,
+        suggestion: facetsOnlyCount > 0
+          ? `未找到与 "${trimmed}" 匹配的词项；可改用领域词（如 fog/ink/camera/audio/forma/recipe）或浏览当前分面下 ${facetsOnlyCount} 条候选`
+          : `未找到与 "${trimmed}" 匹配的条目；可清空筛选后在 ${totalDocs} 条能力/配方/卡项中检索`,
+      });
+    }
+
+    if (hints.length === 0) {
+      hints.push({
+        filter: 'facets',
+        removedValue: 'all',
+        wouldMatch: totalDocs,
+        suggestion: `当前条件无命中，可清空条件查看全部 ${totalDocs} 条索引项`,
+      });
+    }
+
+    return hints.slice(0, 4);
+  }
+
+  function search(query = '', filters = {}) {
+    const facets = normalizeFacets(filters);
+    const limit = Number.isInteger(filters.limit) && filters.limit > 0 ? Math.min(filters.limit, 24) : 8;
+    const matched = runQuery(query, facets);
+    const relaxedHints = matched.length === 0 ? buildRelaxedHints(query, facets) : [];
+    return {
+      totalMatches: matched.length,
+      hits: matched.slice(0, limit),
+      relaxedHints,
+    };
+  }
+
+  return Object.freeze({
+    size: totalDocs,
+    search,
+  });
+}

@@ -3,7 +3,7 @@
 // 读数只能是数，字符串按字符码摊开：<键>.n 是项数，<键>.<i>.n 是第 i 项的长度，<键>.<i>.<j> 是第 j 个字符码。
 // params：uses 是要装的实例名（数组）；misuse 是故意做错的一件事：undeclared 装一个没声明过的实例，shadow 给 runtime 传一个和卡参数同名的键。
 // 场景：一个边长 0.5 米的灰方块在相机前 4 米处绕 Y 轴转；实体类卡的 object 挂在相机下面。米，右手系，Y 向上。
-import { observed } from '../../kernel/conformance/fixtures/observe.js';
+import { observed } from './observe.js';
 
 const putList = (out, key, list) => {
   out[`${key}.n`] = list.length;

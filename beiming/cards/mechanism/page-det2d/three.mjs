@@ -1,6 +1,6 @@
 // 页面宿主会给每个镜头一个新页面。字体预检放在模块装载屏障里（运行时的 create 不可异步）。
-/* global URL, location, fetch, crypto, btoa, FontFace, document, window, Element, devicePixelRatio */
-import { createTwoDStage } from '../../../sources/three/two-d.js';
+/* global location, FontFace, document, window, Element, devicePixelRatio */
+import { createTwoDStage } from '../../two-d/stage.js';
 import { bad, FONT, hostField, pageConfig, requireValue, stagePlan } from './config.mjs';
 
 async function prepare() {

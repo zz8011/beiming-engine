@@ -58,7 +58,6 @@ test('同源模块树顶层不含任何静态 node:* 或 @napi-rs/canvas 导入'
     'engine/offscreen/film.mjs',
     'engine/offscreen/c2d.mjs',
     'engine/offscreen/paper.mjs',
-    'engine/offscreen/preview.js',
     'engine/offscreen/bridge.mjs',
     'engine/offscreen/gputimer.mjs',
     'films/chendu/offscreen.mjs',

@@ -9,12 +9,12 @@ import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { planShards, runShards, shotSeams, checkPts, mergeAndVerify } from '../../tools/offscreen/farm.mjs';
-import { FFMPEG, FFPROBE, probe } from '../../engine/render/lib/ffmpeg.mjs';
+import { FFMPEG, probe } from '../../engine/render/lib/ffmpeg.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FARM = join(ROOT, 'tools/offscreen/farm.mjs');
 const OFFSCREEN = join(ROOT, 'engine/offscreen/cli.mjs');
-const WORK = 'lab/offscreen/ink.mjs';
+const WORK = 'tests/offscreen/fixtures/demo-ink.mjs';
 const run = (args, opts = {}) => spawnSync(process.execPath, [FARM, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 300000, ...opts });
 const envelope = r => JSON.parse(r.stdout);
 const tmp = () => mkdtempSync(join(tmpdir(), 'beiming-offscreen-farm-'));
@@ -123,7 +123,7 @@ test('runShards：单块失败只重试该块，已完成的不重跑', async ()
   });
   assert.equal(calls.filter(c => c === 'a').length, 1);
   assert.equal(calls.filter(c => c === 'c').length, 1);
-  assert.equal(calls.filter(c => 'b' && c === 'b').length, 2);
+  assert.equal(calls.filter(c => c === 'b').length, 2);
   assert.deepEqual(results.map(r => r.ok), [true, true, true]);
   assert.equal(results[0].attempts, 1);
   assert.equal(results[1].attempts, 2);

@@ -1,4 +1,4 @@
-// 离屏出片 · 出片宿主与流水线读回（engine/offscreen/{load,host,frames}.mjs）：真的在 Node + Dawn 里渲演示作品 lab/offscreen/ink.mjs。
+// 离屏出片 · 出片宿主与流水线读回（engine/offscreen/{load,host,frames}.mjs）：真的在 Node + Dawn 里渲演示作品 fixtures/demo-ink.mjs。
 // 没装可选依赖（webgpu、three-webgpu）或拿不到 GPU 适配器时整组跳过，跳过原因写在用例名后面。
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import { loadGpu } from '../../engine/offscreen/load.mjs';
 import { createHost } from '../../engine/offscreen/host.mjs';
 import { renderFrames } from '../../engine/offscreen/frames.mjs';
 
-const W = 320, H = 180, WORK = fileURLToPath(new URL('../../lab/offscreen/ink.mjs', import.meta.url));
+const W = 320, H = 180, WORK = fileURLToPath(new URL('./fixtures/demo-ink.mjs', import.meta.url));
 const sha = b => createHash('sha256').update(b).digest('hex').slice(0, 16);
 let gpu = null, why = null;
 before(async () => {
@@ -226,83 +226,6 @@ test('createHost：renderer.dispose() 返回异步拒绝 Promise 时等待其落
       'renderer.dispose:reject',
       'ownDevice.destroy',
     ]);
-  } finally {
-    if (hadNav && prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
-    else delete globalThis.navigator;
-  }
-});
-
-test('createPreviewHost：初始化失败释放 renderer；load 校验 render；dispose 异常不跳过其余清理', async () => {
-  const { createPreviewHost } = await import('../../engine/offscreen/preview.js');
-  const hadNav = Object.prototype.hasOwnProperty.call(globalThis, 'navigator');
-  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { value: { gpu: {} }, configurable: true });
-  try {
-    // 1. 初始化后落回 WebGL 时须释放 renderer
-    let disposedOnFail = false;
-    await assert.rejects(() => createPreviewHost({
-      THREE: {
-        SRGBColorSpace: 'srgb',
-        WebGPURenderer: class {
-          constructor() { this.backend = { isWebGPUBackend: false }; }
-          async init() {}
-          dispose() { disposedOnFail = true; }
-        },
-        RenderTarget: class { dispose() {} },
-        RenderPipeline: class { dispose() {} },
-      },
-      TSL: {},
-      canvas: {},
-      width: 32,
-      height: 32,
-    }), /WebGL/);
-    assert.equal(disposedOnFail, true, 'WebGPURenderer 落回 WebGL 时应释放 renderer');
-
-    // 2. dispose 中某个 work.dispose 抛错时仍须释放 pipeline / target / renderer
-    const log = [];
-    const host = await createPreviewHost({
-      THREE: {
-        SRGBColorSpace: 'srgb',
-        WebGPURenderer: class {
-          constructor() { this.backend = { isWebGPUBackend: true }; }
-          async init() {}
-          setSize() {}
-          dispose() { log.push('renderer'); }
-        },
-        RenderTarget: class { dispose() { log.push('target'); } },
-        RenderPipeline: class { dispose() { log.push('pipeline'); } },
-      },
-      TSL: {},
-      canvas: {},
-      width: 32,
-      height: 32,
-    });
-    host.pipeline({});
-    // 借由临时文件测试 load 校验与 dispose 隔离
-    const fs = await import('node:fs');
-    const os = await import('node:os');
-    const path = await import('node:path');
-    const { pathToFileURL } = await import('node:url');
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-prev-host-'));
-    const badRenderFile = path.join(tmpDir, 'no-render.mjs');
-    const badDisposeFile = path.join(tmpDir, 'bad-dispose.mjs');
-    fs.writeFileSync(badRenderFile, 'export function build() { return {}; }\n');
-    fs.writeFileSync(badDisposeFile, 'export function build() { return { render() {}, dispose() { throw new Error("preview work boom"); } }; }\n');
-    const hadLoc = Object.prototype.hasOwnProperty.call(globalThis, 'location');
-    const prevLocDesc = Object.getOwnPropertyDescriptor(globalThis, 'location');
-    Object.defineProperty(globalThis, 'location', { value: { href: pathToFileURL(path.join(tmpDir, 'index.html')).href }, configurable: true });
-    try {
-      const urlBadRender = new URL(pathToFileURL(badRenderFile).href).pathname;
-      const urlBadDispose = new URL(pathToFileURL(badDisposeFile).href).pathname;
-      await assert.rejects(() => host.load(urlBadRender), TypeError);
-      await host.load(urlBadDispose);
-      assert.throws(() => host.dispose(), /preview work boom/);
-      assert.deepEqual(log, ['pipeline', 'target', 'renderer']);
-    } finally {
-      if (hadLoc && prevLocDesc) Object.defineProperty(globalThis, 'location', prevLocDesc);
-      else delete globalThis.location;
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
   } finally {
     if (hadNav && prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
     else delete globalThis.navigator;

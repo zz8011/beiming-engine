@@ -1,17 +1,6 @@
 {
   "schemaVersion": 1,
   "rule": "beiming/no-source-kind-switch",
-  "about": "过渡期 beiming/** 存量源码分支判别只减不增冻结基线（core/** 零容忍）。缩减或清零后须同步更新本表。",
-  "files": {
-    "beiming/api/pipeline.mjs": 16,
-    "beiming/api/runtime.mjs": 9,
-    "beiming/api/work.mjs": 5,
-    "beiming/cards/registry.mjs": 1,
-    "beiming/host/page/runtime.js": 3,
-    "beiming/kernel/conformance/probe-observations.mjs": 3,
-    "beiming/kernel/conformance/suite.mjs": 8,
-    "beiming/kernel/contracts/card-file/check.mjs": 2,
-    "beiming/kernel/lock-gen.mjs": 5,
-    "beiming/sources/three/hosts.mjs": 1
-  }
+  "about": "过渡期 beiming/** 存量源码分支判别基线已全面清零（core/** 与 beiming/** 均零豁免）。",
+  "files": {}
 }

@@ -6,7 +6,7 @@ import {
   KERNEL_EVAL_VERSION,
   loadCardLibrary,
   THREE_VERSION,
-} from '../../../api/runtime.mjs';
+} from '../../../cards/library-snapshot.mjs';
 import { generateLock } from '../../../kernel/lock-gen.mjs';
 
 export function resolveFilmLock(film, library = loadCardLibrary()) {

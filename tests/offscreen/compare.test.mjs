@@ -19,7 +19,7 @@ test('WEBGPU_ARGS：Linux 带 --disable-vulkan-surface（否则无头容器里 C
 });
 
 test('演示作品：预览与出片同帧过质量门（PSNR ≥ 50 dB，大差像素 ≤ 0.1%）', { timeout: 200000 }, t => {
-  const r = run(['lab/offscreen/ink.mjs', '--frames', '0,5', '--size', '320x180']);
+  const r = run(['tests/offscreen/fixtures/demo-ink.mjs', '--frames', '0,5', '--size', '320x180']);
   const e = JSON.parse(r.stdout);
   if (r.status === 3) return t.skip(`离屏对拍不可用：${e.error.message}`);
   assert.equal(r.status, 0, r.stderr);
@@ -32,7 +32,7 @@ test('演示作品：预览与出片同帧过质量门（PSNR ≥ 50 dB，大差
 });
 
 test('门槛收紧到做不到（--min-psnr 200）：退出 4、contract.offscreen-gate，逐帧写明原因', { timeout: 200000 }, t => {
-  const r = run(['lab/offscreen/ink.mjs', '--frames', '3', '--size', '320x180', '--min-psnr', '200']);
+  const r = run(['tests/offscreen/fixtures/demo-ink.mjs', '--frames', '3', '--size', '320x180', '--min-psnr', '200']);
   const e = JSON.parse(r.stdout);
   if (r.status === 3) return t.skip(`离屏对拍不可用：${e.error.message}`);
   // 预览与出片恰好逐字节相同时 PSNR 是无穷，任何门槛都过：那就没法验证这条，跳过
@@ -44,7 +44,7 @@ test('门槛收紧到做不到（--min-psnr 200）：退出 4、contract.offscre
 
 test('用法错误：--frames 不是帧号列表、作品不在仓库里 → 退出 2（不需要 GPU）', () => {
   for (const [args, code] of [
-    [['lab/offscreen/ink.mjs', '--frames', '0,x'], 'usage.bad-value'],
+    [['tests/offscreen/fixtures/demo-ink.mjs', '--frames', '0,x'], 'usage.bad-value'],
     // 要「存在、又在仓库外」的文件，各平台都有的只有 node 自己（/etc/hostname 在 Windows 上不存在，会先报 work-not-found）
     [[process.execPath, '--frames', '0'], 'usage.work-outside-repo'],
   ]) {

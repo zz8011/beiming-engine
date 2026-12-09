@@ -82,20 +82,8 @@ const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
   'beiming/sources/blender/host.mjs',
 ]);
 
-// 冻结的既有 beiming/* 环边债务（待 Phase 2 清理；core/* 与 packages/* 零豁免，任何新增环一律阻断）。
-const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
-  'beiming/sources/three->beiming/api',
-  'beiming/cards->beiming/sources/blender',
-  'beiming/cards->beiming/sources/three',
-  'beiming/host->beiming/cards',
-  'beiming/host->beiming/sources',
-  'beiming/host->beiming/sources/three',
-  'beiming/sources/blender->beiming/comp',
-  'beiming/sources/blender->beiming/sources',
-  'beiming/sources/core->beiming/comp',
-  'beiming/kernel/conformance->beiming/host',
-  'beiming/kernel/conformance->beiming/sources/blender',
-]);
+// beiming/* 组件环边债务已全面清零（全仓所有层级与组件严格 DAG，任何环一律阻断）。
+export const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set();
 
 // 硬编码 .tmp 拼接债务表已全面清零（全仓统一经 core/foundation/atomic-fs.mjs 生成唯一随机后缀临时路径）。
 const FIXED_TMP_DEBT = Object.freeze({});

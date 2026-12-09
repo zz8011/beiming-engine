@@ -86,9 +86,9 @@ test('真实 GPU：指定 BEIMING_SHADER_CACHE_DIR 连续两轮出静帧，像�
     delete cleanEnv.__GL_SHADER_DISK_CACHE;
     delete cleanEnv.__GL_SHADER_DISK_CACHE_PATH;
     delete cleanEnv.MESA_SHADER_CACHE_DIR;
-    const r1 = spawnSync(process.execPath, [CLI, 'stills', 'lab/offscreen/ink.mjs', '--out', out1, '--frames', '0,3', '--size', '320x180', '--json'], { cwd: ROOT, env: cleanEnv, encoding: 'utf8', timeout: 120000 });
+    const r1 = spawnSync(process.execPath, [CLI, 'stills', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', out1, '--frames', '0,3', '--size', '320x180', '--json'], { cwd: ROOT, env: cleanEnv, encoding: 'utf8', timeout: 120000 });
     assert.equal(r1.status, 0, r1.stderr);
-    const r2 = spawnSync(process.execPath, [CLI, 'stills', 'lab/offscreen/ink.mjs', '--out', out2, '--frames', '0,3', '--size', '320x180', '--json'], { cwd: ROOT, env: cleanEnv, encoding: 'utf8', timeout: 120000 });
+    const r2 = spawnSync(process.execPath, [CLI, 'stills', 'tests/offscreen/fixtures/demo-ink.mjs', '--out', out2, '--frames', '0,3', '--size', '320x180', '--json'], { cwd: ROOT, env: cleanEnv, encoding: 'utf8', timeout: 120000 });
     assert.equal(r2.status, 0, r2.stderr);
     assert.deepEqual(JSON.parse(r2.stdout).data.frameHashes, JSON.parse(r1.stdout).data.frameHashes);
     assert.equal(existsSync(join(cacheDir, 'nvidia')), true);

@@ -18,7 +18,6 @@
     "env:lock": "node tools/env/lock.mjs",
     "env:large-files": "node tools/env/large-files.mjs",
     "remote": "node tools/remote/cli.mjs",
-    "serve": "node engine/render/serve.mjs",
     "standalone:build": "node tools/standalone/build.mjs",
     "new": "node tools/new-film.mjs",
     "film": "node tools/film/cli.mjs",
@@ -123,7 +122,6 @@
     "cases:rights": "node tools/env/py.mjs tools/casebook.py rights --check",
     "site:build": "node tools/env/py.mjs tools/build-showcase.py",
     "site:deps": "npm ci --prefix site",
-    "site:serve": "node engine/render/serve.mjs --root out/site --port 8090",
     "site:qa": "node tools/site-qa.mjs"
   },
   "dependencies": {

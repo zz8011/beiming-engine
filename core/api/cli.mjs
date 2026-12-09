@@ -1,4 +1,4 @@
-// 北冥引擎 · 5 动词 CLI；stdout 只承载结果或 JSON 错误信封。
+// 北冥引擎 · 统一 CLI（保留 5 动词直调 + 新增 mcp connect / mcp v4 / doctor / capabilities）；stdout 只承载结果或 JSON 错误信封。
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -7,12 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { CoreError, formatErrorEnvelope } from '../kernel/errors.mjs';
 import { assertPlainObject, exitCodeFor, invalid, newRunId, notFound, wrapCoreError } from './errors-helper.mjs';
+import { buildCapabilities, buildCapabilitiesRouter } from './capabilities.mjs';
+import { formatDoctorReport, runDoctor } from './doctor.mjs';
+import { createV4McpServer, runStdioMcp } from './mcp.mjs';
+import { runMcpConnect } from './mcp-connect.mjs';
 import { wireValue } from './transport.mjs';
 
-const HELP = 'beiming <compile|preview|render|inspect|diff|mcp>\n  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
+const HELP = 'beiming <compile|preview|render|inspect|diff|mcp|doctor|capabilities>\n  mcp [connect|v4]  --data-dir <dir>  --input <file|->  --json  --router  --frames <n>  --scale <n>  --out <file>  --help';
 const verbs = { compile, preview, render, inspect, diff };
-const BOOL_FLAGS = new Set(['json', 'help']);
-const VALUE_FLAGS = new Set(['input', 'frames', 'scale', 'out']);
+const BOOL_FLAGS = new Set(['json', 'help', 'router']);
+const VALUE_FLAGS = new Set(['input', 'frames', 'scale', 'out', 'data-dir']);
 const MEDIA_EXTS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.wav']);
 const CLI_MAX_INLINE_PIXEL_BYTES = 16384;
 
@@ -66,7 +70,7 @@ function options(args) {
         out[key] = args[++i];
       }
     } else {
-      throw invalid(`未知选项 --${key}（允许 --input/--json/--frames/--scale/--out/--help）`, `/argv/--${key}`, arg);
+      throw invalid(`未知选项 --${key}（允许 --input/--json/--router/--data-dir/--frames/--scale/--out/--help）`, `/argv/--${key}`, arg);
     }
   }
   return out;
@@ -109,9 +113,7 @@ async function invoke(verb, args, input, io = {}) {
     ...(io.runDir ? { runDir: io.runDir } : {}),
     ...(io.muxFn ? { muxFn: io.muxFn } : {}),
   };
-  if (verb === 'inspect' && args.input && args.input !== '-') {
-    return inspectFileOrJson(args.input, ioOpts);
-  }
+  if (verb === 'inspect' && args.input && args.input !== '-') return inspectFileOrJson(args.input, ioOpts);
   const body = parseJsonBody(await readInput(args.input, input));
   const opts = {
     ...ioOpts,
@@ -134,22 +136,44 @@ export async function runCli(argv, io = {}) {
     args = options(argv);
     const verb = args._[0];
     if (args.help) {
-      output.write(args.json ? `${JSON.stringify({ ok: true, help: HELP, verbs: [...Object.keys(verbs), 'mcp'] })}\n` : `${HELP}\n`);
+      output.write(args.json ? `${JSON.stringify({ ok: true, help: HELP, verbs: [...Object.keys(verbs), 'mcp', 'doctor', 'capabilities'] })}\n` : `${HELP}\n`);
       return 0;
     }
     if (!verb) {
-      if (args.json) throw invalid('缺少子命令（compile|preview|render|inspect|diff|mcp）', '/verb', null);
+      if (args.json) throw invalid('缺少子命令（compile|preview|render|inspect|diff|mcp|doctor|capabilities）', '/verb', null);
       output.write(`${HELP}\n`);
       return 2;
     }
+    if (verb === 'doctor') {
+      const report = await runDoctor({
+        dataDir: args['data-dir'] ?? io.dataDir,
+        repoRoot: io.repoRoot ?? fileURLToPath(new URL('../..', import.meta.url)),
+        ...(io.doctor ?? {}),
+      });
+      output.write(formatDoctorReport(report, { json: Boolean(args.json) }));
+      return report.ok ? 0 : 1;
+    }
+    if (verb === 'capabilities') {
+      const caps = buildCapabilities({ root: io.repoRoot ?? null, backends: io.backendRegistry ?? null });
+      const out = args.router ? buildCapabilitiesRouter(caps) : caps;
+      output.write(`${JSON.stringify(out)}\n`);
+      return 0;
+    }
     if (verb === 'mcp') {
-      const { runStdioMcp } = await import('./mcp.mjs');
+      const sub = args._[1];
+      if (sub === 'connect') {
+        await runMcpConnect({ input, output, dataDir: args['data-dir'] ?? io.dataDir, ...(io.mcpConnect ?? {}) });
+        return 0;
+      }
+      if (sub === 'v4') {
+        const server = createV4McpServer({ dataDir: args['data-dir'] ?? io.dataDir, ...(io.mcp ?? {}) });
+        await runStdioMcp({ input, output, server });
+        return 0;
+      }
       await runStdioMcp({ input, output, ...(io.backendRegistry ? { backendRegistry: io.backendRegistry } : {}), ...io.mcp });
       return 0;
     }
-    if (!Object.hasOwn(verbs, verb)) {
-      throw invalid(Object.keys(verbs).join(', '), '/verb', verb);
-    }
+    if (!Object.hasOwn(verbs, verb)) throw invalid([...Object.keys(verbs), 'mcp', 'doctor', 'capabilities'].join(', '), '/verb', verb);
     const result = await invoke(verb, args, input, io);
     const payload = wireValue(result, { maxInlinePixelBytes: CLI_MAX_INLINE_PIXEL_BYTES });
     output.write(`${JSON.stringify(payload)}\n`);

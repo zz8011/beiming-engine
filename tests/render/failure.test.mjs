@@ -248,7 +248,7 @@ test('输出锁：同一个 --out 并发第二个渲染退出码 5，第一个�
 });
 
 test('--help 输出用法、退出码 0、不启动浏览器也不写任何文件', { timeout: 60000 }, async () => {
-  for (const script of ['engine/render/video.mjs', 'engine/render/still.mjs', 'engine/render/shots.mjs', 'engine/render/serve.mjs', 'engine/render/lib/mux.mjs', 'tools/rtx/gpucheck.mjs']) {
+  for (const script of ['engine/render/video.mjs', 'engine/render/still.mjs', 'engine/render/shots.mjs', 'engine/render/lib/mux.mjs', 'tools/rtx/gpucheck.mjs']) {
     const dir = tmp();
     try {
       const r = await run(script, ['--help', '--out', join(dir, 'x', 'v.mp4')], { timeout: 15000 });

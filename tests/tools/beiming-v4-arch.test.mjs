@@ -87,13 +87,10 @@ test('基线只减不增 ratchet：超基线报错、基线过期（登记 > 实
   assert.match(stale[0].message, /冻结基线.*缩减基线/);
 });
 
-test('真实仓库核验：core/** 零容忍全绿，且 beiming/** 基线表无过期、无新增', async () => {
+test('真实仓库核验：core/** 与 beiming/** 均零豁免全绿，且基线表已清零', async () => {
   const baseline = JSON.parse(fs.readFileSync(BASELINE_ABS, 'utf8'));
   assert.ok(baseline && typeof baseline.files === 'object');
-  for (const [rel, count] of Object.entries(baseline.files)) {
-    assert.ok(Number.isInteger(count) && count > 0, `基线条目 ${rel} 须为正整数`);
-    assert.ok(fs.existsSync(path.join(ROOT, rel)), `基线条目指向的文件不存在（已过期）：${rel}`);
-  }
+  assert.deepEqual(baseline.files, {}, 'Stage 3 已清零 no-source-kind-switch 基线，不得新增豁免');
 
   const eslint = new ESLint({ cwd: ROOT });
   const coreResults = await eslint.lintFiles(['core/**/*.{js,mjs,cjs}']);

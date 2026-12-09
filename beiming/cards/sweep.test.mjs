@@ -208,8 +208,8 @@ test('384 行保留完整确定性产物，响应含产物引用仍不超过 800
   assert.deepEqual(await cards.sweepCard(TITLE_CARD, req, options), res);
 });
 
-test('超长 Unicode 值按字节截断，列名超预算返回短错误', async () => {
-  const value = '片'.repeat(500);
+test('超长 Unicode 值按 token 截断，列名超预算返回短错误', async () => {
+  const value = '片'.repeat(1000);
   const res = await cards.sweepCard(TITLE_CARD, { params: { text: [value] }, metrics: ['value'] }, evaluate);
   assert.equal(res.omittedRows, 1);
   assert.ok(cards.estimateTokens(res) <= 800);
@@ -218,10 +218,10 @@ test('超长 Unicode 值按字节截断，列名超预算返回短错误', async
   assert.ok(cards.estimateTokens(failed) <= 800);
 });
 
-test('完整表恰好 800 字节时保留最后一行，801 字节时省略', async () => {
+test('完整表恰好 800 token 时保留最后一行，801 token 时省略', async () => {
   const run = text => cards.sweepCard(TITLE_CARD, { ...request, params: { text: [text] } }, evaluate);
-  const size = cards.estimateTokens(await run(''));
-  const exact = 'x'.repeat(800 - size);
+  const baseBytes = Buffer.byteLength(JSON.stringify(await run('')), 'utf8');
+  const exact = 'x'.repeat(2800 - baseBytes);
   const fits = await run(exact);
   assert.deepEqual(fits.rows, [[exact, 1]]);
   assert.equal(cards.estimateTokens(fits), 800);
@@ -334,7 +334,7 @@ test('C6-R2-Red: outDir 前置校验（非法 outDir 求值 0 次，未 realpath
   const missingMetric = await cards.sweepCard(TITLE_CARD, { params: { settleFrames: [0] }, metrics: ['missing'] }, { evaluateCell: () => ({ a: 1 }) });
   assert.equal(missingMetric.ok, false);
   assert.ok(ERRORS.has(missingMetric.error.code), `unregistered code: ${missingMetric.error.code}`);
-  const hugeCol = '片'.repeat(500);
+  const hugeCol = '片'.repeat(1000);
   const budgetErr = await cards.sweepCard(TITLE_CARD, { params: { settleFrames: [0] }, metrics: [hugeCol] }, { evaluateCell: () => ({ [hugeCol]: 1 }) });
   assert.equal(budgetErr.ok, false);
   assert.ok(ERRORS.has(budgetErr.error.code), `unregistered code: ${budgetErr.error.code}`);

@@ -7,10 +7,9 @@
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -18,10 +17,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
 import { hashCardContents, validateCard } from '../../cards/index.mjs';
 import { checkInstanceNames, expandOverlays, implFor, orderPairs, parseCardRef, resolveParams, unfitReason } from '../../cards/runtime.mjs';
+import { findBlender } from '../../kernel/find-blender.mjs';
+import { planProbe, planProbes, withProbeCaps } from '../../host/page/scene-probe-plan.mjs';
+import { measureProbe, probeFrames, withProbeMeta } from '../../host/page/measure.js';
 import { caps, DRAFT_MAX_SIZE } from './caps.mjs';
 import { validateKit } from './kit.mjs';
-import { planProbe, planProbes, withProbeCaps } from '../scene-probe-plan.mjs';
-import { measureProbe, probeFrames, withProbeMeta } from '../scene-probe-measure.mjs';
 
 const { structuredClone } = globalThis;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,7 +35,6 @@ const ASSET_REF = /^asset:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$/;
 const ASSET_KINDS = { '.json': 'kit', '.glb': 'glb', '.gltf': 'glb', '.stl': 'stl', '.blend': 'blend' };
 /** 帧源自带的资产：资产引用 → 文件。起帧源时 assets 里写了同一个引用的，用写的那份 */
 export const BUILTIN_ASSETS = Object.freeze({ 'asset:rtx-card@1': join(HERE, 'rtx-card.json') });
-const MAC_APP = '/Applications/Blender.app/Contents/MacOS/Blender';
 const CYCLES_MAX_SAMPLES = 2 ** 24; // CyclesRenderSettings.samples 的 RNA 上界
 const ENV_KEYS = ['lock', 'tier', 'workspace', 'filmDir'];
 
@@ -66,16 +65,8 @@ const assetsOf = (input) => [
   ...Object.entries(record(own(input, 'assets')) ? input.assets : {}).map(([alias, ref]) => ({ alias, ref, shot: false })),
 ];
 
-/** 找 Blender：环境变量 BEIMING_BLENDER 写了就只认它；没写就依次看 macOS 的应用目录和 PATH 里的 blender（Windows 查 blender.exe、blender）。找不到返回 null。 */
-export function findBlender(env = process.env) {
-  if (env.BEIMING_BLENDER) return existsSync(env.BEIMING_BLENDER) ? env.BEIMING_BLENDER : null;
-  const isWin = process.platform === 'win32';
-  const names = isWin ? ['blender.exe', 'blender'] : ['blender'];
-  const pathVal = env.PATH ?? (isWin ? env.Path : undefined) ?? '';
-  const onPath = pathVal.split(isWin ? ';' : delimiter).filter(Boolean).flatMap((dir) => names.map((name) => join(dir, name)));
-  const candidates = process.platform === 'darwin' ? [MAC_APP, ...onPath] : onPath;
-  return candidates.find((p) => existsSync(p)) ?? null;
-}
+/** 找 Blender：环境变量 BEIMING_BLENDER 写了就只认它；实现位于 kernel/find-blender.mjs，保持既有导出兼容。 */
+export { findBlender };
 
 /** 声明过的输出：outputs 里出现并且取值不是 false；lightgroup:<名> 看 lightgroup:* 这个键 */
 export const declared = (c, name) => {

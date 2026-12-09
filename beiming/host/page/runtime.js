@@ -11,8 +11,15 @@ import { planOpen } from '../../sources/three/plan.mjs';
 import { createThreeSource } from '../../sources/three/source.js';
 import { monotonicMs } from './clock.js';
 import { querySceneProbe } from './scene-probes.js';
-import { withProbeMeta } from '../../sources/scene-probe-measure.mjs';
-import { answerQuery, clipStats, lumaStats, measureEntity, pickAnchors, placeAnchors } from './measure.js';
+import { answerQuery, clipStats, lumaStats, measureEntity, pickAnchors, placeAnchors, withProbeMeta } from './measure.js';
+
+const CARD_MOUNT_POLICY = Object.freeze({
+  camera: Object.freeze({ providesCamera: true, mount: 'scene' }),
+  post: Object.freeze({ providesCamera: false, mount: 'post' }),
+  'two-d': Object.freeze({ providesCamera: false, mount: 'camera' }),
+});
+const DEFAULT_CARD_MOUNT = Object.freeze({ providesCamera: false, mount: 'scene' });
+const cardMountPolicy = (card) => (Object.hasOwn(CARD_MOUNT_POLICY, card?.kind) ? CARD_MOUNT_POLICY[card.kind] : DEFAULT_CARD_MOUNT);
 
 const META_KEYS = ['texts', 'anchors', 'readings'];
 const CARD_ENTRIES = ['create', 'evaluate'];
@@ -167,7 +174,7 @@ export async function openSession({ input, env, filmBase, cards = {} }) {
     steps.push('create');
 
     const made = order.map((as) => instances.find((i) => i.as === as)).filter((i) => i.handle);
-    const cameraCards = made.filter((i) => i.card.kind === 'camera' && i.handle.object?.isCamera);
+    const cameraCards = made.filter((i) => cardMountPolicy(i.card).providesCamera && i.handle.object?.isCamera);
     if (!tracks.camera && cameraCards.length > 1) throw new Error(`镜头 ${entry.id} 有 ${cameraCards.length} 张相机类卡，取哪一张契约还没定`);
     const camera = tracks.camera ?? cameraCards[0]?.handle.object ?? new THREE.PerspectiveCamera(HOST_CAMERA.fovYDeg, output.size[0] / output.size[1], HOST_CAMERA.nearM, HOST_CAMERA.farM);
     if (tracks.camera || cameraCards.length) account.camera = { tracksHasCamera: Boolean(tracks.camera), from: tracks.camera ? 'tracks' : 'card' };
@@ -176,8 +183,9 @@ export async function openSession({ input, env, filmBase, cards = {} }) {
     for (const inst of made) {
       const { object } = inst.handle;
       if (object && object !== camera) {
-        if (inst.card.kind === 'post') post.push(object);
-        else (inst.card.kind === 'two-d' ? camera : scene).add(object);
+        const { mount } = cardMountPolicy(inst.card);
+        if (mount === 'post') post.push(object);
+        else (mount === 'camera' ? camera : scene).add(object);
       }
       for (const m of inst.merged) {
         if (entities[m.name]) throw new Error(`实体名 ${m.name} 重复`);

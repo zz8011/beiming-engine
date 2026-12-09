@@ -1056,22 +1056,23 @@ test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符
     }
   });
 
-  // P2-6：环样本边必须跳过冻结债务边（beiming/cards->beiming/sources/blender 是冻结债务，不应被当成新环样本）
+  // P2-6（Stage 3 清零锁定）：LEGACY_BEIMING_CYCLE_EDGE_DEBT 必须为空，任何 beiming/* 组件环（包括旧 debt 边 cards <-> sources/blender）均须被 dag-cycle 拦截
   withFixture(({ root, put, setOwnership, setSizeBudget }) => {
     const entries = [...registered, 'cards', 'sources/blender'];
     setOwnership(entries);
     setSizeBudget(defaultBudgetFor(entries));
-    // 既有冻结债务边：cards -> sources/blender
     put('beiming/cards/debt.mjs', "import '../sources/blender/b.mjs';\nexport const d = 1;\n");
-    // 新增的真正成环边：cards -> api -> sources/blender -> cards
-    put('beiming/cards/new-edge.mjs', "import '../api/public.mjs';\nexport const n = 1;\n");
-    put('beiming/api/public.mjs', "import '../sources/blender/b.mjs';\nexport const p = 1;\n");
-    put('beiming/sources/blender/b.mjs', "import '../../cards/new-edge.mjs';\nexport const b = 1;\n");
+    put('beiming/sources/blender/b.mjs', "import '../../cards/debt.mjs';\nexport const b = 1;\n");
     const result = checkArchitecture(root);
     const cycles = result.problems.filter((p) => p.rule === 'dag-cycle');
     assert.equal(cycles.length, 1, JSON.stringify(result.problems));
-    assert.notEqual(cycles[0].file, 'beiming/cards/debt.mjs', '环样本边不得取冻结债务边文件');
+    assert.match(cycles[0].message, /beiming\/cards <-> beiming\/sources\/blender/);
   });
+});
+
+test('Stage 3 锁定：LEGACY_BEIMING_CYCLE_EDGE_DEBT 环边债务表已清零（size === 0）', async () => {
+  const { LEGACY_BEIMING_CYCLE_EDGE_DEBT } = await import('./guard.mjs');
+  assert.equal(LEGACY_BEIMING_CYCLE_EDGE_DEBT.size, 0, '环边债务表必须保持清零，不得回填豁免边');
 });
 
 test('已提交的两个同目录文件在祖先变为仓外软链后均不参与扫描', () => {

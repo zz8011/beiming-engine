@@ -1,0 +1,488 @@
+// 北冥引擎 · Workbench v4 无头三面导演工作台单测（/probe 零污染、变基冲突、SSE 10 类事件、6 轨音频与人类审批）。
+// SPDX-License-Identifier: MIT
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { dedupeOverlayOps, pathsOverlap, rebaseOverlay } from './rebase.mjs';
+import {
+  APPROVAL_KINDS,
+  DEBUG_CHANNELS,
+  FRAME_LANES,
+  TURNTABLE_VIEWS,
+  buildApprovalRequest,
+  buildBboxSvgMarkup,
+  createFramesState,
+  ingestAssetTurntable,
+  ingestFrameReady,
+  isValidChannel,
+  resolveFrameUrl,
+  submitHumanApproval,
+} from './surface-frames.mjs';
+import {
+  AUDIO_STEM_TRACKS,
+  WORKBENCH_EVENT_TYPES,
+  buildEventsUrl,
+  connectEventsStream,
+  createEventsState,
+  createStemAudioMixer,
+  formatReceiptBreakdown,
+  reduceWorkbenchEvent,
+} from './surface-events.mjs';
+import {
+  PROBE_DEBOUNCE_MS,
+  computeCrosshairCameraDelta,
+  createProbeController,
+} from './surface-probe.mjs';
+import { createWorkbenchApp } from './app.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+test('Surface 3: 20 consecutive /probe dispatches keep rev delta === 0, single Commit bumps rev + 1', async () => {
+  let serverRev = 3;
+  const probeCalls = [];
+  const putCalls = [];
+
+  const mockFetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (init.method === 'POST' && url.endsWith('/v1/films/f_42/probe')) {
+      probeCalls.push({ url, body });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            rev: serverRev,
+            frameUrl: `/v1/films/f_42/artifacts/probe_${probeCalls.length}.webp`,
+            receipt: { wallTotalMs: 42 },
+          };
+        },
+      };
+    }
+    if (init.method === 'PUT' && url.endsWith('/v1/films/f_42/film')) {
+      putCalls.push({ url, body });
+      assert.equal(body.rev, serverRev);
+      serverRev += 1;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, rev: serverRev };
+        },
+      };
+    }
+    throw new Error(`Unexpected request: ${init.method} ${url}`);
+  };
+
+  const ctrl = createProbeController({
+    filmId: 'f_42',
+    shotId: 's02',
+    baseRev: serverRev,
+    frame: 180,
+    fetchImpl: mockFetch,
+  });
+
+  const revBefore = serverRev;
+  for (let i = 1; i <= 20; i++) {
+    const res = await ctrl.setCardParam('grade', 'exposure', Number((i * 0.05).toFixed(2)), { immediate: true });
+    assert.equal(res.ok, true);
+    assert.equal(serverRev - revBefore, 0, `rev must remain unchanged on probe #${i}`);
+    assert.equal(ctrl.overlay.baseRev, revBefore);
+  }
+  assert.equal(probeCalls.length, 20);
+  assert.equal(putCalls.length, 0);
+  assert.equal(ctrl.overlay.ops.length, 1, 'last-write-wins dedupe keeps 1 op for repeated param');
+  assert.equal(ctrl.overlay.ops[0].value, 1.0);
+
+  // Add a second distinct parameter before atomic Commit
+  await ctrl.setCardParam('cam', 'toDist', 1.32, { immediate: true });
+  assert.equal(serverRev, 3);
+
+  const commitRes = await ctrl.commit({ latestRev: serverRev, historyRevs: [] });
+  assert.equal(commitRes.ok, true);
+  assert.equal(putCalls.length, 1, 'exactly one atomic PUT on commit');
+  assert.equal(serverRev, revBefore + 1, 'single Commit increments rev by +1');
+  assert.equal(commitRes.rev, 4);
+  assert.equal(ctrl.overlay.baseRev, 4);
+  assert.equal(ctrl.overlay.ops.length, 0);
+  assert.deepEqual(
+    putCalls[0].body.ops.map((o) => o.path),
+    ['shots/s02/cards/grade/params/exposure', 'shots/s02/cards/cam/params/toDist'],
+  );
+  ctrl.dispose();
+});
+
+test('Surface 3: 150ms debounce cancellation and AbortController single-flight abort stale probes', async () => {
+  assert.equal(PROBE_DEBOUNCE_MS, 150);
+
+  // 1. Deterministic debounce cancellation using synthetic timers
+  const timers = new Map();
+  let nextTid = 1;
+  let cleared = 0;
+  let dispatched = 0;
+  const ctrlDeb = createProbeController({
+    filmId: 'f_deb',
+    shotId: 's01',
+    baseRev: 1,
+    setTimeoutImpl: (fn, ms) => {
+      assert.equal(ms, 150);
+      const id = nextTid++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeoutImpl: (id) => {
+      if (timers.delete(id)) cleared += 1;
+    },
+    fetchImpl: async () => {
+      dispatched += 1;
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    },
+  });
+
+  ctrlDeb.setCardParam('ink', 'weight', 1.1);
+  ctrlDeb.setCardParam('ink', 'weight', 1.2);
+  const finalPromise = ctrlDeb.setCardParam('ink', 'weight', 1.3);
+  assert.equal(cleared, 2, 'two earlier debounced timers must be cancelled');
+  assert.equal(timers.size, 1);
+  const [onlyFn] = timers.values();
+  timers.clear();
+  onlyFn();
+  await finalPromise;
+  assert.equal(dispatched, 1, 'burst collapses to single /probe dispatch');
+  ctrlDeb.dispose();
+
+  // 2. Single-flight AbortController aborts in-flight probe when a newer one fires
+  const signals = [];
+  let resolveSecond;
+  const ctrlFlight = createProbeController({
+    filmId: 'f_sf',
+    shotId: 's01',
+    baseRev: 2,
+    fetchImpl: (_url, init) => new Promise((resolve, reject) => {
+      signals.push(init.signal);
+      if (signals.length === 1) {
+        init.signal.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      } else {
+        resolveSecond = () => resolve({ ok: true, status: 200, async json() { return { ok: true, seq: 2 }; } });
+      }
+    }),
+  });
+
+  const p1 = ctrlFlight.setCardParam('cam', 'fov', 40, { immediate: true });
+  const p2 = ctrlFlight.setCardParam('cam', 'fov', 55, { immediate: true });
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, true, 'first in-flight probe must be aborted');
+  assert.equal(signals[1].aborted, false);
+  assert.equal(ctrlFlight.stats.probeAbortedCount, 1);
+  resolveSecond();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.aborted, true);
+  assert.equal(r2.ok, true);
+
+  // 3. Crosshair 2D drag produces deterministic camera deltas with zero R3F/Three
+  const delta = computeCrosshairCameraDelta({ dx: 96, dy: -54, width: 960, height: 540, fovDeg: 45, dist: 3.0 });
+  assert.equal(delta.yawDeg, -4.5);
+  assert.ok(delta.pitchDeg > 0);
+  assert.ok(delta.panX > 0);
+  assert.ok(delta.panY > 0);
+  ctrlFlight.dispose();
+});
+
+test('rebaseOverlay: disjoint shots/s1/* vs shots/s2/* auto-rebases; overlapping shots/s1/cards/0 returns 409 CONFLICT_REV', () => {
+  assert.equal(pathsOverlap('shots/s1/cards/0/params/exposure', 'shots/s1/cards/0'), true);
+  assert.equal(pathsOverlap('shots/s1/cards/0', 'shots/s2/cards/0'), false);
+  assert.deepEqual(
+    dedupeOverlayOps([
+      { op: 'set', path: '/shots/s1/cards/0/params/exposure', value: 0.1 },
+      { op: 'set', path: 'shots/s1/cards/0/params/exposure', value: 0.4 },
+    ]),
+    [{ op: 'set', path: 'shots/s1/cards/0/params/exposure', value: 0.4 }],
+  );
+
+  // Disjoint concurrent edits in shots/s2/* -> auto-rebase cleanly
+  const okRebase = rebaseOverlay({
+    baseRev: 2,
+    latestRev: 4,
+    shotId: 's1',
+    overlayOps: [{ op: 'set', path: 'shots/s1/cards/0/params/exposure', value: 0.25 }],
+    historyRevs: [
+      { rev: 3, ops: [{ op: 'set', path: 'shots/s2/cards/0/params/fov', value: 35 }] },
+      { rev: 4, ops: [{ op: 'set', path: 'audio/cues/0/gain', value: 0.9 }] },
+    ],
+  });
+  assert.equal(okRebase.ok, true);
+  assert.equal(okRebase.rebased, true);
+  assert.equal(okRebase.targetRev, 4);
+  assert.equal(okRebase.ops.length, 1);
+
+  // Overlapping edit on shots/s1/cards/0 -> exact 409 CONFLICT_REV
+  const conflict = rebaseOverlay({
+    baseRev: 2,
+    latestRev: 3,
+    shotId: 's1',
+    overlayOps: [{ op: 'set', path: 'shots/s1/cards/0/params/exposure', value: 0.25 }],
+    historyRevs: [
+      { rev: 3, ops: [{ op: 'set', path: 'shots/s1/cards/0', value: { use: 'post.grade@1' } }] },
+    ],
+  });
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.code, 'CONFLICT_REV');
+  assert.equal(conflict.legacyCode, 'busy.rev-conflict');
+  assert.deepEqual(conflict.changed, ['shots/s1/cards/0']);
+
+  // Host shot deleted -> exact 409 CONFLICT_REV with shotDeleted: true
+  const deleted = rebaseOverlay({
+    baseRev: 2,
+    latestRev: 3,
+    shotId: 's1',
+    overlayOps: [{ op: 'set', path: 'shots/s1/cards/0/params/exposure', value: 0.25 }],
+    historyRevs: [
+      { rev: 3, ops: [{ op: 'remove', path: 'shots/s1' }] },
+    ],
+  });
+  assert.equal(deleted.ok, false);
+  assert.equal(deleted.status, 409);
+  assert.equal(deleted.code, 'CONFLICT_REV');
+  assert.equal(deleted.shotDeleted, true);
+  assert.deepEqual(deleted.changed, ['shots/s1']);
+});
+
+test('Surface 2: SSE reducer handles all 10 event families, Last-Event-ID resume, 5-dim Critic QA jump, and 6-track stem mixer', () => {
+  assert.equal(WORKBENCH_EVENT_TYPES.length, 12);
+  assert.equal(buildEventsUrl({ baseUrl: 'http://127.0.0.1:8787', filmId: 'f_42', since: 19 }), 'http://127.0.0.1:8787/v1/films/f_42/events?since=19');
+
+  const state = createEventsState({ filmId: 'f_42', rev: 1 });
+  const events = [
+    { seq: 1, type: 'agent.tool.start', payload: { verb: 'compile', requestId: 'req_1' } },
+    { seq: 2, type: 'agent.tool.end', payload: { verb: 'compile', requestId: 'req_1', ok: false, errorCode: 'CAPABILITY_UNSUPPORTED', refusalKeep: { guard: 'capability-boundary' }, tokens: 140, wallMs: 12 } },
+    { seq: 3, type: 'film.rev.bumped', payload: { prevRev: 1, rev: 2, ops: [{ op: 'set', path: 'shots/s02/cards/cam/params/fov', value: 42 }], touchedShots: ['s02'], actor: 'agent' } },
+    { seq: 4, type: 'job.state', payload: { jobId: 'j_109', status: 'running', stage: 'render', pool: 'gpu', stateKeyHits: 5, vramMB: 3840 } },
+    { seq: 5, type: 'farm.slice.progress', payload: { jobId: 'j_109', sliceId: 'sl_1', workerNode: 'gpu-01', progress: 0.5 } },
+    { seq: 6, type: 'frame.ready', payload: { jobId: 'j_109', shotId: 's02', frame: 144, anchorKinds: ['cut-seam'], deltaE00: 7.4 } },
+    {
+      seq: 7,
+      type: 'receipt.recorded',
+      payload: {
+        receiptId: 'rcpt_144',
+        shotId: 's02',
+        frameRange: [144, 144],
+        backend: 'beiming-pt',
+        outcome: 'settled',
+        timingMs: { gpuTotalMs: 142.8, wallTotalMs: 183.5 },
+        gpuPassesMs: { geometry: 11.4, bvhTrace: 96.2, shading: 22.8, postGrade: 12.4 },
+        gpuCounters: { vramPeakMB: 3840 },
+        cache: { stateKeyHit: false },
+      },
+    },
+    { seq: 8, type: 'asset.fab.ready', payload: { assetRef: 'asset:fab-core@1', geometryHash: '64b:abcd', manifoldOk: true, projQaScore: 0.98 } },
+    {
+      seq: 9,
+      type: 'qa.verdict',
+      payload: {
+        layer: 'critic-5d',
+        gate: 'framing-and-continuity',
+        ok: false,
+        shotId: 's02',
+        diagnostics: [{ code: 'cut.seam-jump', atFrames: [144], severity: 'error', message: 'deltaE00 spike' }],
+        dimensions: [
+          { dimension: 'composition', score: 0.92, ok: true },
+          { dimension: 'lighting', score: 0.88, ok: true },
+          { dimension: 'continuity', score: 0.45, ok: false, frame: 145, message: 'silhouette drift' },
+          { dimension: 'motion', score: 0.91, ok: true },
+          { dimension: 'audio-sync', score: 0.95, ok: true },
+        ],
+      },
+    },
+    { seq: 10, type: 'audio.stems.ready', payload: { rev: 2, durationFrames: 288, stems: { vo: '/a/vo.wav', music: '/a/music.wav' }, lufs: -14.0, truePeakDb: -1.1 } },
+    { seq: 11, type: 'approval.requested', payload: { approvalId: 'apr_d08', kind: 'spend', estCostUsd: 1.75, status: 'pending' } },
+    { seq: 12, type: 'approval.resolved', payload: { approvalId: 'apr_d08', kind: 'spend', estCostUsd: 1.75, status: 'approved', signedBy: 'director-lin' } },
+  ];
+
+  for (const ev of events) {
+    const res = reduceWorkbenchEvent(state, ev);
+    assert.equal(res.handled, true, `event ${ev.type} must be handled`);
+  }
+
+  assert.equal(state.lastEventId, 12);
+  assert.equal(state.rev, 2);
+  assert.equal(state.toolCalls.length, 2);
+  assert.equal(state.toolCalls[1].refusalKeep.guard, 'capability-boundary');
+  assert.equal(state.jobs.get('j_109').vramMB, 3840);
+  assert.equal(state.farmSlices.size, 1);
+  assert.equal(state.framesReadyCount, 1);
+  assert.equal(state.receipts.length, 1);
+  assert.equal(state.receipts[0].passes.length, 4);
+  assert.equal(formatReceiptBreakdown(events[6].payload).passes[1].name, 'bvhTrace');
+  assert.equal(state.assetsReady.length, 1);
+  assert.equal(state.qaJumpTargets.length, 2);
+  assert.deepEqual(state.qaJumpTargets.map((t) => t.frame), [144, 145]);
+  assert.equal(state.qaJumpTargets[1].dimension, 'continuity');
+  assert.equal(state.audioMix.durationFrames, 288);
+  assert.equal(state.approvals.get('apr_d08').signedBy, 'director-lin');
+
+  // Verify Last-Event-ID resume via mock EventSource
+  const captured = [];
+  class FakeEventSource {
+    constructor(url, init) {
+      this.url = url;
+      this.init = init;
+      this.listeners = new Map();
+      captured.push(this);
+    }
+    addEventListener(type, fn) { this.listeners.set(type, fn); }
+    emit(type, ev) { this.listeners.get(type)?.(ev); }
+    close() { this.closed = true; }
+  }
+  const received = [];
+  const conn = connectEventsStream({
+    baseUrl: 'http://127.0.0.1:9000',
+    filmId: 'f_42',
+    lastEventId: 12,
+    EventSourceImpl: FakeEventSource,
+    onEvent: (e) => received.push(e),
+  });
+  assert.equal(captured[0].url, 'http://127.0.0.1:9000/v1/films/f_42/events?since=12');
+  assert.equal(captured[0].init.headers['Last-Event-ID'], '12');
+  captured[0].emit('frame.ready', { lastEventId: '13', data: JSON.stringify({ shotId: 's01', frame: 24 }) });
+  assert.equal(conn.getLastEventId(), 13);
+  assert.equal(received[0].type, 'frame.ready');
+  conn.close();
+
+  // Verify 6-track integer-frame-locked WebAudio stem mixer
+  assert.deepEqual([...AUDIO_STEM_TRACKS], ['vo', 'music', 'amb', 'fx', 'foley', 'ui']);
+  const mixer = createStemAudioMixer({ fps: 24, AudioContextImpl: null });
+  const seeked = mixer.seekFrame(48.9);
+  assert.deepEqual(seeked, { frame: 48, seconds: 2 });
+  mixer.setMuted('fx', true);
+  assert.equal(mixer.effectiveGain('fx'), 0);
+  assert.equal(mixer.effectiveGain('vo'), 1);
+  mixer.setSolo('vo', true);
+  assert.equal(mixer.effectiveGain('vo'), 1);
+  assert.equal(mixer.effectiveGain('music'), 0);
+  mixer.dispose();
+});
+
+test('Surface 1: 4-lane filmstrip, channels, 6-view turntable, and Human-Only D08/D11 approval payload', async () => {
+  assert.equal(FRAME_LANES.length, 4);
+  assert.equal(DEBUG_CHANNELS.length, 16);
+  assert.equal(TURNTABLE_VIEWS.length, 6);
+  assert.deepEqual([...APPROVAL_KINDS], ['spend', 'look', 'animatic', 'final']);
+
+  for (const ch of ['beauty', 'ink', 'normal', 'id', 'depth', 'luma', 'bbox2d', 'debug:0', 'debug:15', 'aov:specular']) {
+    assert.equal(isValidChannel(ch), true, `channel ${ch} must be valid`);
+  }
+  assert.equal(isValidChannel('debug:16'), false);
+
+  const fsState = createFramesState({ filmId: 'f_42', rev: 2 });
+  ingestFrameReady(fsState, { shotId: 's01', frame: 0, anchorKinds: ['shot-head'], passes: { beauty: '/f0.webp', 'aov:albedo': '/f0_alb.webp' }, bboxes: [{ id: 'hero', bbox: [10, 20, 100, 120] }] });
+  ingestFrameReady(fsState, { shotId: 's01', frame: 144, anchorKinds: ['cut-seam', 'beat', 'energy'], deltaE00: 6.2, passes: { beauty: '/f144.webp', ink: '/f144_ink.webp' } });
+  assert.equal(fsState.lanes.shot.length, 1);
+  assert.equal(fsState.lanes.cut.length, 1);
+  assert.equal(fsState.lanes.beat.length, 1);
+  assert.equal(fsState.lanes.energy.length, 1);
+  assert.equal(resolveFrameUrl(fsState.framesByKey.get('s01:0'), 'aov:albedo'), '/f0_alb.webp');
+  assert.match(buildBboxSvgMarkup([{ id: 'hero', bbox: [10, 20, 100, 120] }]), /<rect x="10" y="20"/);
+
+  const tt = ingestAssetTurntable(fsState, { assetRef: 'asset:core@1', turntableUrl: '/tt/core.webp', manifoldOk: true, projQaScore: 0.99 });
+  assert.equal(Object.keys(tt.views).length, 6);
+
+  // Human-Only D08/D11 approval request validation + HTTP dispatch
+  assert.throws(() => buildApprovalRequest({ filmId: 'f_42', approvalId: 'apr_1', decision: 'approve', signedBy: '' }), /signedBy/);
+  assert.throws(() => buildApprovalRequest({ filmId: 'f_42', approvalId: 'apr_1', decision: 'auto', signedBy: 'human' }), /decision/);
+
+  const reqs = [];
+  const apRes = await submitHumanApproval({
+    baseUrl: 'http://127.0.0.1:8787',
+    token: 'tok_human',
+    filmId: 'f_42',
+    approvalId: 'apr_d08_spend',
+    decision: 'approve',
+    kind: 'spend',
+    signedBy: 'director-lin',
+    reason: 'Approved cloud texture pass',
+    estCostUsd: 2.5,
+    fetchImpl: async (url, init) => {
+      reqs.push({ url, init });
+      return { ok: true, status: 200, async json() { return { ok: true, status: 'approved' }; } };
+    },
+  });
+  assert.equal(apRes.ok, true);
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0].url, 'http://127.0.0.1:8787/v1/films/f_42/approvals/apr_d08_spend');
+  assert.equal(reqs[0].init.method, 'POST');
+  assert.equal(reqs[0].init.headers['x-beiming-human-approval'], '1');
+  assert.equal(reqs[0].init.headers.authorization, 'Bearer tok_human');
+  const parsedBody = JSON.parse(reqs[0].init.body);
+  assert.equal(parsedBody.humanConfirmed, true);
+  assert.equal(parsedBody.signedBy, 'director-lin');
+  assert.equal(parsedBody.reviewer, 'director-lin');
+  assert.equal(parsedBody.quote, 'Approved cloud texture pass');
+  assert.equal(parsedBody.kind, 'spend');
+  assert.equal(parsedBody.estCostUsd, 2.5);
+
+  // Default quote fallback when reason/quote omitted (required by createV4HttpServer)
+  const fallbackReq = buildApprovalRequest({
+    filmId: 'f_42',
+    approvalId: 'apr_d08_reject',
+    decision: 'reject',
+    kind: 'spend',
+    signedBy: 'director-lin',
+  });
+  assert.equal(fallbackReq.body.reviewer, 'director-lin');
+  assert.equal(fallbackReq.body.quote, 'reject spend by director-lin');
+  assert.equal(fallbackReq.body.decision, 'reject');
+});
+
+test('App orchestrator wires S1/S2/S3 cross-surface jumps, rebased commit, and zero-framework closure', async () => {
+  const puts = [];
+  const app = createWorkbenchApp({
+    filmId: 'f_orch',
+    initialRev: 1,
+    initialShotId: 's01',
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (init.method === 'PUT') {
+        puts.push({ url, body });
+        return { ok: true, status: 200, async json() { return { ok: true, rev: body.rev + 1 }; } };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    },
+  });
+
+  app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's01', frame: 12, anchorKinds: ['shot-mid'], passes: { beauty: '/b.webp' } } });
+  app.handleEvent({ seq: 2, type: 'qa.verdict', payload: { layer: 'critic-5d', gate: 'look', ok: false, shotId: 's01', dimensions: [{ dimension: 'lighting', frame: 36, ok: false }] } });
+  app.jumpToQaTarget(app.eventsState.qaJumpTargets[0]);
+  assert.equal(app.framesState.selectedFrame, 36);
+  assert.equal(app.probeController.overlay.frame, 36);
+  assert.equal(app.audioMixer.getSnapshot().frame, 36);
+
+  // User edits s01 in memory while Agent bumps rev 1 -> 2 on disjoint shot s02
+  await app.probeController.setCardParam('ink', 'weight', 1.25, { immediate: true });
+  app.handleEvent({
+    seq: 3,
+    type: 'film.rev.bumped',
+    payload: { prevRev: 1, rev: 2, ops: [{ op: 'set', path: 'shots/s02/cards/cam/params/fov', value: 50 }] },
+  });
+  const committed = await app.commitProbe();
+  assert.equal(committed.ok, true);
+  assert.equal(committed.rebased, true);
+  assert.equal(committed.rev, 3);
+  assert.equal(puts[0].body.rev, 2);
+  app.dispose();
+
+  // Verify zero node:* or forbidden framework imports across all workbench production files
+  const forbiddenRe = /from\s+['"](?:node:|react|@react-three|zustand|next|web-ifc|three)/i;
+  for (const file of ['app.mjs', 'rebase.mjs', 'surface-frames.mjs', 'surface-events.mjs', 'surface-probe.mjs']) {
+    const src = fs.readFileSync(path.join(HERE, file), 'utf8');
+    assert.equal(forbiddenRe.test(src), false, `${file} must contain zero node:* or framework imports`);
+  }
+});

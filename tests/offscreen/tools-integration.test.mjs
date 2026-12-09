@@ -41,7 +41,7 @@ test('determinism.mjs：纯 webgpu 作品自动走离屏四路比对通过；故
     fs.rmSync(repDir, { recursive: true, force: true });
   });
 
-  const inkUrl = pathToFileURL(path.join(ROOT, 'lab/offscreen/ink.mjs')).href;
+  const inkUrl = pathToFileURL(path.join(ROOT, 'tests/offscreen/fixtures/demo-ink.mjs')).href;
   fs.writeFileSync(path.join(goodDir, 'offscreen.mjs'), `import { build as ink } from ${JSON.stringify(inkUrl)};\nexport const DUR = 1;\nexport function build(ctx) { return { dur: 1, ...ink(ctx) }; }\n`);
   fs.writeFileSync(path.join(goodDir, 'film.json'), JSON.stringify({
     schemaVersion: 2, id: 'det-good', title: '确定性合格', route: 'c', backend: 'webgpu',
