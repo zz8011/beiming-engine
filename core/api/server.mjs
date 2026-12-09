@@ -59,10 +59,40 @@ function makeApprovalRefusal(message, pathStr = '/approvals') {
   return err;
 }
 
+// 重启水合的旁路回填：approvals/spend-*.json 与 events.ndjson 只收普通文件（symlink 一律跳过），
+// 审批结构须等价于人类有效签署，否则不授予任何权限（Fail-Closed）。
+async function hydrateSidecars(filmDir, filmId) {
+  const approvals = new Map();
+  const events = [];
+  const missing = (err) => { if (err?.code === 'ENOENT') return null; throw err; };
+  const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
+  const dir = path.join(filmDir, 'approvals');
+  const dirStat = await fs.lstat(dir).catch(missing);
+  if (dirStat?.isDirectory()) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^spend-.+\.json$/.test(entry.name)) continue;
+      const rec = await fs.readFile(path.join(dir, entry.name), 'utf8').then(parseJson, () => null);
+      if (!plainRecord(rec) || rec.filmId !== filmId || typeof rec.approvalId !== 'string' || !rec.approvalId || typeof rec.kind !== 'string' || !rec.kind || rec.decision !== 'approve' || rec.status !== 'approved' || rec.signedBy !== 'human' || rec.actor === 'agent' || typeof rec.quote !== 'string' || !rec.quote.trim() || typeof rec.reviewer !== 'string' || !rec.reviewer.trim()) continue;
+      const prev = approvals.get(rec.kind);
+      if (!prev || String(rec.signedAt) >= String(prev.signedAt)) approvals.set(rec.kind, rec);
+    }
+  }
+  const logPath = path.join(filmDir, 'events.ndjson');
+  const logStat = await fs.lstat(logPath).catch(missing);
+  if (logStat?.isFile()) {
+    for (const line of (await fs.readFile(logPath, 'utf8')).split('\n')) {
+      const evt = parseJson(line);
+      if (plainRecord(evt) && evt.format === 'workbench/events/1.0' && evt.filmId === filmId && Number.isSafeInteger(evt.seq) && evt.seq > (events.at(-1)?.seq ?? 0)) events.push(evt);
+    }
+  }
+  return { approvals, events };
+}
+
 export function createV4ControlPlane(opts = {}) {
   const films = new Map();
   const jobs = new Map();
   const openingIds = new Set();
+  const hydrating = new Map();
   const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim() ? path.resolve(opts.dataDir) : null;
   const workbenchDir = opts.workbenchDir ? path.resolve(opts.workbenchDir) : DEFAULT_WORKBENCH_DIR;
   let cachedCaps = null;
@@ -87,13 +117,22 @@ export function createV4ControlPlane(opts = {}) {
   const requireFilm = async (filmId) => {
     if (films.has(filmId)) return films.get(filmId);
     if (dataDir && /^[A-Za-z0-9_-]{1,64}$/.test(filmId)) {
-      let payload = null;
-      try { payload = JSON.parse(await fs.readFile(path.join(dataDir, 'films', filmId, 'film.json'), 'utf8')); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
-      if (plainRecord(payload) && Number.isSafeInteger(payload.rev) && plainRecord(payload.doc)) {
-        const record = { id: filmId, rev: payload.rev, doc: payload.doc, plan: null, history: [], historyBaseRev: payload.rev, approvals: new Map(), events: [], sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 } };
-        films.set(filmId, record);
-        return record;
+      // 冷启动并发水合去重：同一影片复用 in-flight Promise，并发 PUT 共享同一个 record 与同一条 _tx 串行队列，绝不各建一份。
+      if (!hydrating.has(filmId)) {
+        const pending = (async () => {
+          const filmDir = path.join(dataDir, 'films', filmId);
+          let payload = null;
+          try { payload = JSON.parse(await fs.readFile(path.join(filmDir, 'film.json'), 'utf8')); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+          if (!plainRecord(payload) || !Number.isSafeInteger(payload.rev) || !plainRecord(payload.doc)) return null;
+          const { approvals, events } = await hydrateSidecars(filmDir, filmId);
+          const record = { id: filmId, rev: payload.rev, doc: payload.doc, plan: null, history: [], historyBaseRev: payload.rev, approvals, events, sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 } };
+          films.set(filmId, record);
+          return record;
+        })().finally(() => hydrating.delete(filmId));
+        hydrating.set(filmId, pending);
       }
+      const record = await hydrating.get(filmId);
+      if (record) return record;
     }
     throw notFound(`影片工作区不存在: ${filmId}`, `/films/${filmId}`, filmId);
   };
@@ -101,7 +140,8 @@ export function createV4ControlPlane(opts = {}) {
   async function emitEvent(filmId, type, payload = {}) {
     const film = films.get(filmId);
     if (!film) return null;
-    const seq = film.events.length + 1;
+    // 水合回填的事件序列可能有缺号：取 length 与末条 seq 的较大者续号，新 seq 绝不复用落盘旧 ID。
+    const seq = Math.max(film.events.length, film.events.at(-1)?.seq ?? 0) + 1;
     const evt = { format: 'workbench/events/1.0', seq, type, filmId, timestamp: new Date().toISOString(), payload };
     film.events.push(evt);
     if (dataDir) {
@@ -437,10 +477,14 @@ export function createV4HttpHandler(opts = {}) {
         const filmId = safeDecodeURIComponent(m[1]);
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(filmId)) throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）', '/films/:id/artifacts/:name', filmId);
         await plane.requireFilm(filmId);
-        const artRoot = opts.artifactsDir ? path.resolve(opts.artifactsDir) : (plane.dataDir ? path.join(plane.dataDir, 'films') : null);
+        // per-film artRoot：jail 只到本影片产物目录，film_a 内 symlink 指向 ../film_b 时 realpath 必然越出 artRoot -> 400。
+        const artRoot = opts.artifactsDir ? path.resolve(opts.artifactsDir, filmId) : (plane.dataDir ? path.join(plane.dataDir, 'films', filmId, 'artifacts') : null);
         if (!artRoot) throw notFound('未配置产物存储目录', pathname, filmId);
-        const rel = [filmId, ...(opts.artifactsDir ? [] : ['artifacts']), ...m[2].split('/').map(safeDecodeURIComponent)];
-        return await serveJailedFile(res, artRoot, rel);
+        // 影片目录 / artifacts 目录自身不得是 symlink：否则 realpath 会把整个 jail 挪到别的目录（含兄弟工作区）。
+        const artBase = opts.artifactsDir ? path.resolve(opts.artifactsDir) : path.join(plane.dataDir, 'films');
+        const [baseReal, rootReal] = await Promise.all([artBase, artRoot].map((dir) => fs.realpath(dir).catch(() => null)));
+        if (rootReal !== null && (baseReal === null || rootReal !== path.join(baseReal, filmId, ...(opts.artifactsDir ? [] : ['artifacts'])))) throw invalid('影片产物目录不得为符号链接', '/path', filmId);
+        return await serveJailedFile(res, artRoot, m[2].split('/').map(safeDecodeURIComponent));
       }
       if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)\/events$/.exec(pathname))) {
         await auth('film-events', 'workspace');

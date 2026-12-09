@@ -520,8 +520,11 @@ test('P1-6: dataDir 落盘失败时先落盘后发布，失败后内存不得出
 
 // ── 第二轮 P1 三项回归（先红后绿）─────────────────────────────────────────────
 
-test('P1-7: per-film 串行事务 — 并发同 baseRev 提交不丢编辑、rev 严格递增', async (t) => {
-  const { baseUrl, close } = await startServer();
+// dataDir 必须真实传入：落盘 await 才会让出事件循环，否则 tx 全程同步执行，串行队列被删掉也测不出丢更新（假绿）。
+test('P1-7: per-film 串行事务 — dataDir 落盘并发同 baseRev 提交不丢编辑、rev 严格递增', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-tx-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
   t.after(close);
   await reqJson(baseUrl, 'POST', '/v1/films', {
     id: 'f_tx',
@@ -546,6 +549,10 @@ test('P1-7: per-film 串行事务 — 并发同 baseRev 提交不丢编辑、rev
   assert.equal(read.body.doc.shots[1].module, 'b.mjs');
   const ledger = await reqJson(baseUrl, 'GET', '/v1/films/f_tx/ledger');
   assert.equal(ledger.body.ledger.commits, 2);
+  // 磁盘同样串行：末态 rev=3 且两处编辑都在，绝不出现两份 rev=2 互相覆盖
+  const onDisk = JSON.parse(await fs.readFile(path.join(dataDir, 'films', 'f_tx', 'film.json'), 'utf8'));
+  assert.equal(onDisk.rev, 3);
+  assert.deepEqual(onDisk.doc.shots.map((s) => s.module), ['a.mjs', 'b.mjs']);
 });
 
 test('P1-8: dataDir 重启后按安全路径水合恢复既有 workspace，重复 open 仍 409', async (t) => {
@@ -1004,4 +1011,127 @@ test('M1-M5 变异盲区：symlink 越界 400、NUL/反斜杠段 400、非法 pr
   assert.equal(signals.length, 2);
   assert.equal(signals[0].aborted, true);
   assert.equal(signals[1].aborted, false);
+});
+
+// ── S 审 R2 四条阻塞 P1 回归（R3 精准收口，先红后绿）───────────────────────────
+
+test('R3-P1-1: per-film artRoot 封死 symlink 跨工作区读 — film_a 内 symlink 指向 ../film_b、影片产物目录自身为 symlink 一律 400 绝不泄漏，根内合法文件仍 200', async (t) => {
+  const root = await tmpDir(t, 'beiming-v4-r3p11-');
+  const dataDir = path.join(root, 'data');
+  const artDir = path.join(root, 'arts');
+  // 模式 A（artifactsDir/<filmId>）与模式 B（<dataDir>/films/<filmId>/artifacts）各布：兄弟工作区密文、本工作区合法文件、跨工作区文件 symlink、目录 symlink
+  await plant(artDir, ['film_b', 'secret.txt'], SECRET);
+  await plant(artDir, ['film_a', 'real.txt'], 'OK-A');
+  await fs.symlink(path.join('..', 'film_b', 'secret.txt'), path.join(artDir, 'film_a', 'leak.txt'));
+  await fs.symlink('film_b', path.join(artDir, 'film_c'));
+  await plant(dataDir, ['films', 'film_b', 'artifacts', 'secret.txt'], SECRET);
+  await plant(dataDir, ['films', 'film_a', 'artifacts', 'real.txt'], 'OK-B');
+  await fs.symlink(path.join('..', '..', 'film_b', 'artifacts', 'secret.txt'), path.join(dataDir, 'films', 'film_a', 'artifacts', 'leak.txt'));
+  await fs.mkdir(path.join(dataDir, 'films', 'film_c'), { recursive: true });
+  await fs.symlink(path.join('..', 'film_b', 'artifacts'), path.join(dataDir, 'films', 'film_c', 'artifacts'));
+
+  const targets = ['film_a/artifacts/leak.txt', 'film_a/artifacts/real.txt', 'film_c/artifacts/secret.txt'];
+  const a = await startServer({ dataDir, artifactsDir: artDir, ...QUIET });
+  t.after(a.close);
+  await Promise.all(['film_a', 'film_c'].map((id) => reqJson(a.baseUrl, 'POST', '/v1/films', { id })));
+  const b = await startServer({ dataDir, ...QUIET });
+  t.after(b.close);
+  const served = [];
+  for (const s of [a, b]) served.push(await Promise.all(targets.map((p) => rawRequest(s.baseUrl, 'GET', `/v1/films/${p}`))));
+
+  for (const [mode, [leak, real, dirLink]] of [['artifactsDir', served[0]], ['dataDir', served[1]]]) {
+    assert.equal(leak.status, 400, `${mode} 跨工作区 symlink: ${leak.status} ${leak.text}`);
+    assert.equal(leak.text.includes(SECRET), false, `${mode} 跨工作区 symlink 泄漏密文`);
+    assert.equal(real.status, 200, `${mode} 根内合法文件: ${real.status} ${real.text}`);
+    assert.match(real.text, /^OK-/);
+    assert.equal(dirLink.status, 400, `${mode} 影片产物目录自身 symlink: ${dirLink.status} ${dirLink.text}`);
+    assert.equal(dirLink.text.includes(SECRET), false, `${mode} 影片产物目录自身 symlink 泄漏密文`);
+  }
+});
+
+test('R3-P1-2/P1-3: 冷启动并发水合去重 — 重启后不预热、两个同 baseRev PUT 同时放行：改不同镜头得有序 rev 2/3 零丢失，改同一路径恰一个 409', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-r3cold-');
+  const first = await startServer({ dataDir, ...QUIET });
+  await Promise.all(['f_cold_a', 'f_cold_b'].map((id) => reqJson(first.baseUrl, 'POST', '/v1/films', { id, spec: mkTwoShotSpec() })));
+  await first.close();
+
+  const results = [];
+  for (const [id, targets] of [['f_cold_a', [['s01', 'a.mjs'], ['s02', 'b.mjs']]], ['f_cold_b', [['s01', 'a.mjs'], ['s01', 'b.mjs']]]]) {
+    // authHook 闸门：两个 PUT 都已进入处理器才同时放行，保证冷启动水合真并发（而非先后到达的假并发）；2s 兜底放行防挂死。
+    let arrived = 0;
+    let release = () => {};
+    const gate = new Promise((resolve) => { release = resolve; });
+    const authHook = async () => {
+      if (++arrived === 2) release();
+      await Promise.race([gate, new Promise((resolve) => setTimeout(resolve, 2000))]);
+      return { ok: true, principal: { id: 'director', actor: 'human' } };
+    };
+    const second = await startServer({ dataDir, authHook, ...QUIET });
+    t.after(second.close);
+    const pair = await Promise.all(targets.map(([shot, value]) => reqJson(second.baseUrl, 'PUT', `/v1/films/${id}/film`, { baseRev: 1, shotId: shot, ops: [{ op: 'set', path: `shots/${shot}/module`, value }] })));
+    const read = await reqJson(second.baseUrl, 'GET', `/v1/films/${id}`);
+    const onDisk = JSON.parse(await fs.readFile(path.join(dataDir, 'films', id, 'film.json'), 'utf8'));
+    results.push({ pair, read, onDisk });
+  }
+  const [disjoint, overlap] = results;
+  const brief = (r) => `${r.status} ${JSON.stringify(r.body)}`;
+
+  assert.deepEqual(disjoint.pair.map((r) => r.status), [200, 200], disjoint.pair.map(brief).join(' | '));
+  // 有序 rev 2/3：绝不两个请求各持一份 record 而双双返回 rev 2（重复 rev + 静默丢更新）
+  assert.deepEqual(disjoint.pair.map((r) => r.body.rev).sort((x, y) => x - y), [2, 3]);
+  assert.equal(disjoint.read.body.rev, 3);
+  assert.deepEqual(disjoint.read.body.doc.shots.map((s) => s.module), ['a.mjs', 'b.mjs']);
+  assert.equal(disjoint.onDisk.rev, 3);
+  assert.deepEqual(disjoint.onDisk.doc.shots.map((s) => s.module), ['a.mjs', 'b.mjs']);
+  // 同一路径：共用同一条串行队列与同一份 history，后者必须 409，不得双双 200 各写 rev 2
+  assert.deepEqual(overlap.pair.map((r) => r.status).sort(), [200, 409], overlap.pair.map(brief).join(' | '));
+  assert.equal(overlap.pair.find((r) => r.status === 409)?.body.error?.code, 'CONFLICT_REV');
+  assert.equal(overlap.read.body.rev, 2);
+  assert.equal(overlap.onDisk.rev, 2);
+});
+
+test('R3-P1-4: 重启水合回填 approvals/spend-*.json 与 events.ndjson — 已审批影片重启后仍可编辑提交而非误拒 403，事件 seq 续号不复用；symlink / 非人类签署的审批不授予', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-r3hydr-');
+  const first = await startServer({ dataDir, ...QUIET });
+  const sign = { quote: '导演批准云绘制', reviewer: 'director' };
+  const ids = ['f_ok', 'f_symlink', 'f_agent', 'f_dirlink'];
+  await Promise.all(ids.map((id) => reqJson(first.baseUrl, 'POST', '/v1/films', { id, spec: mkSpec() })));
+  for (const id of ids) {
+    await reqJson(first.baseUrl, 'POST', `/v1/films/${id}/approvals/a1`, sign);
+    await reqJson(first.baseUrl, 'PUT', `/v1/films/${id}/film`, { baseRev: 1, ops: [{ op: 'set', path: 'paidCloud', value: true }] });
+  }
+  await first.close();
+  // 落盘后篡改旁路文件：审批文件换成指向工作区外的 symlink / 改成 agent 自签；approvals 目录自身换成 symlink
+  const approvalPath = (id) => path.join(dataDir, 'films', id, 'approvals', 'spend-a1.json');
+  const forged = await plant(dataDir, ['outside', 'forged.json'], await fs.readFile(approvalPath('f_symlink'), 'utf8'));
+  await fs.rm(approvalPath('f_symlink'));
+  await fs.symlink(forged, approvalPath('f_symlink'));
+  const agentSigned = JSON.parse(await fs.readFile(approvalPath('f_agent'), 'utf8'));
+  await fs.writeFile(approvalPath('f_agent'), JSON.stringify({ ...agentSigned, signedBy: 'agent' }));
+  const approvalsDir = path.join(dataDir, 'films', 'f_dirlink', 'approvals');
+  await fs.rename(approvalsDir, `${approvalsDir}.real`);
+  await fs.symlink('approvals.real', approvalsDir);
+
+  const second = await startServer({ dataDir, ...QUIET });
+  t.after(second.close);
+  const commits = [];
+  for (const id of ids) commits.push(await reqJson(second.baseUrl, 'PUT', `/v1/films/${id}/film`, { baseRev: 2, ops: [{ op: 'set', path: 'seed', value: 7 }] }));
+  const replay = await rawRequest(second.baseUrl, 'GET', '/v1/films/f_ok/events?once=true&since=0');
+  const seqs = (await fs.readFile(path.join(dataDir, 'films', 'f_ok', 'events.ndjson'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line).seq);
+  const brief = (r) => `${r.status} ${JSON.stringify(r.body)}`;
+
+  // 已审批的 paidCloud 影片重启后仍可编辑提交（内存 approvals 由磁盘回填）
+  assert.equal(commits[0].status, 200, `f_ok: ${brief(commits[0])}`);
+  assert.equal(commits[0].body.rev, 3);
+  // 旁路文件不是普通文件、或不是人类有效签署：一律不回填，付费云审批门照旧 Fail-Closed
+  for (const [id, r] of [['f_symlink', commits[1]], ['f_agent', commits[2]], ['f_dirlink', commits[3]]]) {
+    assert.equal(r.status, 403, `${id}: ${brief(r)}`);
+    assert.equal(r.body.error?.code, 'AUTH_SPEND_APPROVAL_REQUIRED', id);
+  }
+  // 事件序列续号：open(1) approval(2) paidCloud(3) seed(4)，重启后的新事件不得复用旧 seq
+  assert.deepEqual(seqs, [1, 2, 3, 4]);
+  // SSE 重放含重启前的全部事件（seq 与落盘一致）
+  assert.equal(replay.status, 200, replay.text);
+  assert.deepEqual([...replay.text.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1])), [1, 2, 3, 4]);
+  assert.match(replay.text, /event: approval\.resolved/);
 });
