@@ -1,10 +1,15 @@
 // 北冥引擎 · 路径追踪族薄 ipc-jsonl 适配器（beiming-pt / beiming-vork / beiming-core-pt）。
 // 严禁直读 process.env；缺可执行文件一律 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE (exitCode=3, HTTP 503)。
+// beiming-core-pt 默认经 core-pt-worker.mjs 桥接到真实 core-render serve --pack-only / info CLI。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { createIpcJsonlBackend } from './ipc-jsonl.mjs';
+
+const CORE_PT_WORKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'core-pt-worker.mjs');
 
 export const PATHTRACE_BACKEND_ENV_KEYS = Object.freeze({
   'beiming-pt': Object.freeze(['BEIMING_PT_BIN']),
@@ -22,10 +27,33 @@ export function resolvePathtraceBinary(backendId, env = {}) {
   return null;
 }
 
+function resolveWorkerPath(id, workerPath) {
+  if (id !== 'beiming-core-pt') return null;
+  if (workerPath === undefined) return CORE_PT_WORKER_PATH;
+  if (workerPath === null) return null;
+  if (typeof workerPath === 'string' && workerPath.trim()) return workerPath.trim();
+  throw new CoreError({
+    code: 'INVALID_VALUE',
+    path: '/workerPath',
+    received: workerPath,
+    expected: '非空 worker 脚本路径、null 或 undefined',
+  });
+}
+
+function buildWorkerEnv(env, stripKeys) {
+  if (!plainRecord(env)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (!stripKeys.includes(k)) out[k] = v;
+  }
+  return out;
+}
+
 export function createPathtraceBackend({
   id = 'beiming-pt',
   env = {},
   binaryPath = null,
+  workerPath = undefined,
   args = [],
   timeoutMs,
   spawnFn,
@@ -39,12 +67,18 @@ export function createPathtraceBackend({
     });
   }
   const resolvedBin = (typeof binaryPath === 'string' && binaryPath.trim()) ? binaryPath.trim() : resolvePathtraceBinary(id, env);
+  const resolvedWorkerPath = resolveWorkerPath(id, workerPath);
+  const extraArgs = Array.isArray(args) ? args : [];
+  // 桥接模式仅将非定位键透传给子进程，避免只传 BEIMING_CORE_RENDER 时意外清空宿主 PATH/SystemRoot。
+  const backendEnv = resolvedWorkerPath ? buildWorkerEnv(env, PATHTRACE_BACKEND_ENV_KEYS[id]) : env;
+
   return createIpcJsonlBackend({
     id,
-    command: resolvedBin,
-    args,
-    env,
+    command: resolvedWorkerPath ? process.execPath : resolvedBin,
+    args: extraArgs,
+    env: backendEnv,
     timeoutMs,
+    ...(resolvedWorkerPath ? { capabilities: Object.freeze({ aov: Object.freeze([]), sceneQuery: Object.freeze([]) }) } : {}),
     spawnFn,
     preflightCheck: () => {
       if (!resolvedBin || ((resolvedBin.includes('/') || resolvedBin.includes('\\')) && !fs.existsSync(resolvedBin))) {
@@ -55,6 +89,13 @@ export function createPathtraceBackend({
           expected: `配置 ${PATHTRACE_BACKEND_ENV_KEYS[id].join(' / ')} 指向可用的 ${id} 可执行程序`,
           message: `路径追踪后端 ${id} 不可用：未配置有效可执行文件路径`,
         });
+      }
+      if (resolvedWorkerPath) {
+        return {
+          binaryPath: resolvedBin,
+          command: process.execPath,
+          args: [resolvedWorkerPath, '--core-render-bin', resolvedBin, ...extraArgs],
+        };
       }
       return { binaryPath: resolvedBin };
     },

@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // 北冥引擎 · beiming-raea IPC-JSONL 桥接 worker：把 caps/open/query/probe/render/close NDJSON 请求翻译到真实 D21 beiming-raea CLI 子命令。
-// 绝不向 stdout 打印裸文本（否则破坏 JSONL 帧），诊断信息一律走 stderr；open 不空参 spawn beiming-raea（空参会打印 help 直接退出）。
+// 全程异步 spawn 并追踪原生孙进程，确保取消/超时/SIGTERM/stdin 关闭时干净回收进程树，不留 GPU 孤儿进程。
+// 绝不向 stdout 打印裸文本（否则破坏 JSONL 帧），诊断信息一律走 stderr；open 不空参 spawn beiming-raea。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { inflateSync } from 'node:zlib';
+import { decodePngToRgba8 } from './png-rgba8.mjs';
 
 const RAW = process.argv.slice(2);
 function flagValue(name) {
@@ -32,155 +33,15 @@ const CAPS = Object.freeze({
   supportsProbe: true,
 });
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const MAX_PNG_DIM = 16384;
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf, start, end) {
-  let c = 0xffffffff;
-  for (let i = start; i < end; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function paethPredictor(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-/** 零依赖纯 Node PNG 解码器：校验签名、CRC32、IHDR、IDAT 解压、5 种 PNG filter 还原并输出 rgba8 Buffer。 */
-function decodePngToRgba8(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new Error('缺少合法 PNG 文件签名');
-  }
-  let offset = 8;
-  let ihdr = null;
-  let sawIend = false;
-  const idatChunks = [];
-
-  while (offset + 12 <= buf.length) {
-    const length = buf.readUInt32BE(offset);
-    const type = buf.toString('ascii', offset + 4, offset + 8);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    if (dataEnd + 4 > buf.length) throw new Error(`PNG 块 ${type} 长度越界`);
-    const expectedCrc = buf.readUInt32BE(dataEnd);
-    const actualCrc = crc32(buf, offset + 4, dataEnd);
-    if (actualCrc !== expectedCrc) throw new Error(`PNG 块 ${type} CRC32 校验失败`);
-
-    if (ihdr === null) {
-      if (type !== 'IHDR' || length !== 13) throw new Error('PNG 首个块必须是 13 字节 IHDR');
-      const width = buf.readUInt32BE(dataStart);
-      const height = buf.readUInt32BE(dataStart + 4);
-      const bitDepth = buf[dataStart + 8];
-      const colorType = buf[dataStart + 9];
-      const compression = buf[dataStart + 10];
-      const filterMethod = buf[dataStart + 11];
-      const interlace = buf[dataStart + 12];
-      if (width === 0 || height === 0 || width > MAX_PNG_DIM || height > MAX_PNG_DIM) {
-        throw new Error(`PNG 尺寸非法：${width}x${height}`);
-      }
-      if (bitDepth !== 8) throw new Error(`不支持的 PNG 位深：${bitDepth}（仅支持 8-bit）`);
-      if (colorType !== 2 && colorType !== 6) {
-        throw new Error(`不支持的 PNG 颜色类型：${colorType}（仅支持 RGB=2 与 RGBA=6）`);
-      }
-      if (compression !== 0 || filterMethod !== 0) {
-        throw new Error(`不支持的 PNG 压缩/滤波方法：compression=${compression}, filter=${filterMethod}`);
-      }
-      if (interlace !== 0) throw new Error(`不支持隔行扫描 PNG（interlace=${interlace}）`);
-      ihdr = { width, height, colorType };
-    } else if (type === 'IDAT') {
-      idatChunks.push(buf.subarray(dataStart, dataEnd));
-    } else if (type === 'IEND') {
-      sawIend = true;
-      break;
-    }
-    offset = dataEnd + 4;
-  }
-
-  if (!ihdr || idatChunks.length === 0 || !sawIend) {
-    throw new Error('PNG 结构不完整（缺少 IHDR、IDAT 或 IEND）');
-  }
-
-  const inflated = inflateSync(Buffer.concat(idatChunks));
-  const { width, height, colorType } = ihdr;
-  const bpp = colorType === 6 ? 4 : 3;
-  const stride = width * bpp;
-  const expectedBytes = height * (1 + stride);
-  if (inflated.length !== expectedBytes) {
-    throw new Error(`PNG 解压长度不符：实际 ${inflated.length}，期望 ${expectedBytes}`);
-  }
-
-  const rgba = Buffer.allocUnsafe(width * height * 4);
-  let prev = new Uint8Array(stride);
-  let cur = new Uint8Array(stride);
-  let inPos = 0;
-
-  for (let y = 0; y < height; y++) {
-    const filterType = inflated[inPos++];
-    if (filterType === 0) {
-      for (let x = 0; x < stride; x++) cur[x] = inflated[inPos++];
-    } else if (filterType === 1) {
-      for (let x = 0; x < stride; x++) {
-        const left = x >= bpp ? cur[x - bpp] : 0;
-        cur[x] = (inflated[inPos++] + left) & 0xff;
-      }
-    } else if (filterType === 2) {
-      for (let x = 0; x < stride; x++) {
-        cur[x] = (inflated[inPos++] + prev[x]) & 0xff;
-      }
-    } else if (filterType === 3) {
-      for (let x = 0; x < stride; x++) {
-        const left = x >= bpp ? cur[x - bpp] : 0;
-        cur[x] = (inflated[inPos++] + ((left + prev[x]) >> 1)) & 0xff;
-      }
-    } else if (filterType === 4) {
-      for (let x = 0; x < stride; x++) {
-        const left = x >= bpp ? cur[x - bpp] : 0;
-        const up = prev[x];
-        const upLeft = x >= bpp ? prev[x - bpp] : 0;
-        cur[x] = (inflated[inPos++] + paethPredictor(left, up, upLeft)) & 0xff;
-      }
-    } else {
-      throw new Error(`非法 PNG 滤波类型：${filterType}`);
-    }
-
-    const rowOut = y * width * 4;
-    if (colorType === 6) {
-      rgba.set(cur, rowOut);
-    } else {
-      for (let px = 0; px < width; px++) {
-        const src = px * 3;
-        const dst = rowOut + px * 4;
-        rgba[dst] = cur[src];
-        rgba[dst + 1] = cur[src + 1];
-        rgba[dst + 2] = cur[src + 2];
-        rgba[dst + 3] = 255;
-      }
-    }
-    const swap = prev;
-    prev = cur;
-    cur = swap;
-  }
-
-  return { width, height, rgba };
-}
+const CHILD_KILL_GRACE_MS = 100;
+const MAX_CAPTURE_BYTES = 64 * 1024;
 
 let tmpDirs = [];
-let sessionState = { entry: null, width: null, height: null };
+let sessionState = { entry: null, width: null, height: null, fps: null };
+const activeChildren = new Set();
+let shuttingDown = false;
+let shutdownPromise = null;
+let requestQueue = Promise.resolve();
 
 function normalizeNonEmptyString(val) {
   return typeof val === 'string' && val.trim() ? val.trim() : null;
@@ -188,6 +49,29 @@ function normalizeNonEmptyString(val) {
 
 function normalizePositiveInt(val) {
   return Number.isSafeInteger(val) && val > 0 ? val : null;
+}
+
+/** 解析帧率：支持有限正数、有理数字符串（如 '24/1'、'30000/1001'）或正数字符串；非法值返回 null。 */
+function parseFps(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const slash = trimmed.indexOf('/');
+    if (slash >= 0) {
+      if (trimmed.indexOf('/', slash + 1) >= 0) return null;
+      const num = Number(trimmed.slice(0, slash).trim());
+      const den = Number(trimmed.slice(slash + 1).trim());
+      if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) return null;
+      const value = num / den;
+      return Number.isFinite(value) && value > 0 ? value : null;
+    }
+    const value = Number(trimmed);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  return null;
 }
 
 function extractEntry(source) {
@@ -209,8 +93,19 @@ function extractSize(source) {
   };
 }
 
-function send(obj) {
-  process.stdout.write(`${JSON.stringify(obj)}\n`);
+function send(obj, onFlush) {
+  const line = `${JSON.stringify(obj)}\n`;
+  if (typeof onFlush === 'function') {
+    try {
+      process.stdout.write(line, onFlush);
+    } catch {
+      onFlush();
+    }
+    return;
+  }
+  try {
+    process.stdout.write(line);
+  } catch { /* 管道已关闭 */ }
 }
 
 function failResult(id, code, message) {
@@ -224,13 +119,144 @@ function runtimeEnv() {
   return env;
 }
 
-/** 有界调用真实 beiming-raea 二进制（Windows 的 .cmd/.bat 经 shell 执行，其余直接 spawn）。 */
-function execRaea(args, { timeoutMs = 30_000 } = {}) {
-  const base = { env: runtimeEnv(), timeout: timeoutMs, windowsHide: true, encoding: 'utf8' };
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(raeaBin ?? '')) {
-    return spawnSync(raeaBin, args, { ...base, shell: true });
+function signalProcessTree(child, signal) {
+  if (!child) return;
+  if (process.platform !== 'win32' && child.pid) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch { /* 回退到单进程信号 */ }
   }
-  return spawnSync(raeaBin, args, base);
+  try { child.kill(signal); } catch { /* 忽略已退出 */ }
+}
+
+function runWin32Taskkill(pid) {
+  if (process.platform !== 'win32' || !pid) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      resolve();
+    };
+    let killer;
+    try {
+      killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } catch {
+      finish();
+      return;
+    }
+    timer = setTimeout(() => {
+      try { killer.kill('SIGKILL'); } catch { /* 忽略 */ }
+      finish();
+    }, 2000);
+    timer.unref?.();
+    killer.once('close', finish);
+    killer.once('error', finish);
+  });
+}
+
+/** 终止并回收原生孙进程树（POSIX 进程组 SIGTERM→SIGKILL；Windows SIGTERM + taskkill /T /F）。 */
+async function killAndReapChild(child) {
+  if (!child) return;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    if (process.platform !== 'win32' && child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 进程组已空 */ }
+    }
+    activeChildren.delete(child);
+    return;
+  }
+  await new Promise((resolve) => {
+    let settled = false;
+    let graceTimer = null;
+    let hardTimer = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (graceTimer !== null) { clearTimeout(graceTimer); graceTimer = null; }
+      if (hardTimer !== null) { clearTimeout(hardTimer); hardTimer = null; }
+      activeChildren.delete(child);
+      resolve();
+    };
+    child.once('exit', done);
+    child.once('close', done);
+    child.once('error', done);
+    signalProcessTree(child, 'SIGTERM');
+    if (process.platform === 'win32' && child.pid) {
+      void runWin32Taskkill(child.pid).then(() => {
+        if (child.exitCode !== null || child.signalCode !== null) done();
+      });
+    }
+    graceTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        signalProcessTree(child, 'SIGKILL');
+        if (process.platform === 'win32' && child.pid) void runWin32Taskkill(child.pid);
+      }
+      hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
+      hardTimer.unref?.();
+    }, CHILD_KILL_GRACE_MS);
+    graceTimer.unref?.();
+  });
+}
+
+/** 异步有界调用真实 beiming-raea 二进制：保持事件循环活跃以便随时响应取消/SIGTERM 并回收孙进程。 */
+function execRaeaAsync(args, { timeoutMs = 30_000 } = {}) {
+  if (shuttingDown) {
+    return Promise.resolve({ status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: new Error('worker 正在关闭'), timedOut: false });
+  }
+  const isWin = process.platform === 'win32';
+  const useShell = isWin && /\.(cmd|bat)$/i.test(raeaBin ?? '');
+  const spawnOpts = isWin
+    ? { env: runtimeEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...(useShell ? { shell: true } : {}) }
+    : { env: runtimeEnv(), stdio: ['ignore', 'pipe', 'pipe'], detached: true };
+
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(raeaBin, args, spawnOpts);
+    } catch (err) {
+      resolve({ status: null, signal: null, stdout: '', stderr: '', error: err, timedOut: false });
+      return;
+    }
+    activeChildren.add(child);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      activeChildren.delete(child);
+      resolve(result);
+    };
+
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < MAX_CAPTURE_BYTES) stdout += String(chunk).slice(0, MAX_CAPTURE_BYTES - stdout.length);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr = (stderr + String(chunk)).slice(-4096);
+    });
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      void killAndReapChild(child).then(() => {
+        finish({ status: null, signal: 'SIGKILL', stdout, stderr, error: new Error(`beiming-raea 执行超时（${timeoutMs}ms）`), timedOut: true });
+      });
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.once('error', (err) => {
+      finish({ status: null, signal: null, stdout, stderr, error: err, timedOut });
+    });
+    child.once('close', (code, signal) => {
+      finish({ status: code, signal, stdout, stderr, error: timedOut ? new Error(`beiming-raea 执行超时（${timeoutMs}ms）`) : null, timedOut });
+    });
+  });
 }
 
 function sha256FileSync(p) {
@@ -247,9 +273,9 @@ function isExecutableFile(p) {
   }
 }
 
-/** 有界探针：读 --version 首行作为运行时版本元数据。 */
-function probeVersion() {
-  const r = execRaea(['--version'], { timeoutMs: 5000 });
+/** 异步有界探针：读 --version 首行作为运行时版本元数据。 */
+async function probeVersion() {
+  const r = await execRaeaAsync(['--version'], { timeoutMs: 5000 });
   const first = String(r.stdout ?? '').trim().split(/\r?\n/)[0]?.trim();
   if (r.error) return { ok: false, reason: r.error.message };
   if (r.status !== 0 || !first) return { ok: false, reason: `--version 失败（code=${String(r.status)}）` };
@@ -265,7 +291,34 @@ function cleanupTmp() {
   tmpDirs = [];
 }
 
-function handle(req) {
+/** 幂等停机：并发回收所有活跃原生孙进程树，清理临时目录，关闭 readline 后退出。 */
+function shutdownAndExit(code = 0, replyId = null) {
+  if (shutdownPromise) return shutdownPromise;
+  shuttingDown = true;
+  sessionState = { entry: null, width: null, height: null, fps: null };
+  shutdownPromise = (async () => {
+    await Promise.all([...activeChildren].map((child) => killAndReapChild(child)));
+    cleanupTmp();
+    rl.close();
+    if (replyId !== null) {
+      let exited = false;
+      const exitNow = () => {
+        if (exited) return;
+        exited = true;
+        process.exit(code);
+      };
+      const fallback = setTimeout(exitNow, 50);
+      fallback.unref?.();
+      send({ id: replyId, ok: true, result: { closed: true } }, exitNow);
+      return;
+    }
+    process.exit(code);
+  })();
+  return shutdownPromise;
+}
+
+async function handle(req) {
+  if (shuttingDown) return;
   const { id, op, params } = req;
   try {
     if (op === 'caps') {
@@ -282,18 +335,21 @@ function handle(req) {
         entry: extractEntry(shot) ?? extractEntry(params),
         width: fromShot.width ?? fromParams.width,
         height: fromShot.height ?? fromParams.height,
+        fps: parseFps(shot?.output?.fps) ?? parseFps(shot?.fps) ?? parseFps(params?.fps),
       };
       send({ id, ok: true, result: { opened: true, sessionId: `raea-${process.pid}-${Date.now().toString(36)}`, binarySha256: sha256FileSync(raeaBin) } });
       return;
     }
     if (op === 'probe') {
-      const v = probeVersion();
+      const v = await probeVersion();
+      if (shuttingDown) return;
       if (!v.ok) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', `probe 失败：${v.reason}`); return; }
       send({ id, ok: true, result: { ok: true, version: v.version, executable: raeaBin, frame: params?.frame ?? 0 } });
       return;
     }
     if (op === 'query') {
-      const v = probeVersion();
+      const v = await probeVersion();
+      if (shuttingDown) return;
       if (!v.ok) { failResult(id, 'ENV_BACKEND_UNAVAILABLE', `query 失败：${v.reason}`); return; }
       send({ id, ok: true, result: { version: v.version } });
       return;
@@ -311,6 +367,7 @@ function handle(req) {
       const fromOpts = extractSize(opts);
       const width = fromParams.width ?? fromOpts.width ?? sessionState.width;
       const height = fromParams.height ?? fromOpts.height ?? sessionState.height;
+      const fps = parseFps(opts?.fps) ?? parseFps(params?.fps) ?? sessionState.fps;
 
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-raea-render-'));
       tmpDirs.push(tmpDir);
@@ -318,11 +375,13 @@ function handle(req) {
       const cliArgs = ['render', entry, '-o', outFile, '--frame', String(frame)];
       if (width !== null) cliArgs.push('--w', String(width));
       if (height !== null) cliArgs.push('--h', String(height));
+      if (fps !== null) cliArgs.push('--fps', String(fps));
 
       try {
-        const r = execRaea(cliArgs, { timeoutMs: 120_000 });
+        const r = await execRaeaAsync(cliArgs, { timeoutMs: 120_000 });
+        if (shuttingDown) return;
         if (r.error || r.status !== 0) {
-          failResult(id, 'ENV_BACKEND_UNAVAILABLE', `beiming-raea render 失败（code=${String(r.status ?? r.error?.code ?? 'spawn')}）：${String(r.stderr ?? r.error?.message ?? '').trim().slice(0, 300)}`);
+          failResult(id, 'ENV_BACKEND_UNAVAILABLE', `beiming-raea render 失败（code=${String(r.status ?? r.error?.code ?? 'spawn')}）：${String(r.stderr || r.error?.message || '').trim().slice(0, 300)}`);
           return;
         }
         let rawPng;
@@ -357,22 +416,15 @@ function handle(req) {
       }
       return;
     }
-    if (op === 'close') {
-      sessionState = { entry: null, width: null, height: null };
-      cleanupTmp();
-      send({ id, ok: true, result: { closed: true } });
-      rl.close();
-      process.exit(0);
-      return;
-    }
     failResult(id, 'INVALID_ARGUMENT', `未知 op：${String(op)}`);
   } catch (err) {
-    failResult(id, 'INTERNAL_BUG', err?.message ?? String(err));
+    if (!shuttingDown) failResult(id, 'INTERNAL_BUG', err?.message ?? String(err));
   }
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
+  if (shuttingDown) return;
   const trimmed = line.trim();
   if (!trimmed) return;
   let req;
@@ -386,10 +438,20 @@ rl.on('line', (line) => {
     send({ id: null, ok: false, error: { code: 'INVALID_VALUE', message: '请求必须是带数字 id 的对象' } });
     return;
   }
-  handle(req);
+  // close 立即抢占停机，绕过串行队列以立刻回收在途原生孙进程。
+  if (req.op === 'close') {
+    void shutdownAndExit(0, req.id);
+    return;
+  }
+  requestQueue = requestQueue.then(() => handle(req)).catch((err) => {
+    if (!shuttingDown) failResult(req.id, 'INTERNAL_BUG', err?.message ?? String(err));
+  });
 });
 
-// 宿主关闭 stdin（EPIPE/abort）时干净退出，绝不抛未捕获错误。
-process.stdin.on('error', () => { cleanupTmp(); process.exit(0); });
-process.on('SIGTERM', () => { cleanupTmp(); process.exit(0); });
-process.on('SIGINT', () => { cleanupTmp(); process.exit(0); });
+// 宿主关闭 stdin（EPIPE/abort/close）或发送 SIGTERM/SIGINT 时立即异步回收所有活跃原生孙进程并退出。
+rl.on('close', () => { void shutdownAndExit(0); });
+process.stdin.on('close', () => { void shutdownAndExit(0); });
+process.stdin.on('end', () => { void shutdownAndExit(0); });
+process.stdin.on('error', () => { void shutdownAndExit(0); });
+process.on('SIGTERM', () => { void shutdownAndExit(0); });
+process.on('SIGINT', () => { void shutdownAndExit(0); });

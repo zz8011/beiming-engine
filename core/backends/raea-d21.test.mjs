@@ -113,10 +113,20 @@ if (args[0] === '--version') {
 }
 if (args[0] === 'render') {
   const entry = args[1] || '';
+  if (entry.startsWith('hang:')) {
+    const pidFile = entry.slice('hang:'.length);
+    fs.writeFileSync(pidFile, String(process.pid) + '\\n', 'utf8');
+    setInterval(() => {}, 60_000);
+    return;
+  }
   const out = flag('-o');
   if (!out || !out.endsWith('.png')) {
     process.stderr.write('unsupported output extension (must be .png)\\n');
     process.exit(2);
+  }
+  if (entry.startsWith('record-args:')) {
+    const recordFile = entry.slice('record-args:'.length);
+    fs.writeFileSync(recordFile, JSON.stringify(args), 'utf8');
   }
   if (entry.includes('corrupt')) {
     fs.writeFileSync(out, Buffer.from('not-a-valid-png'));
@@ -153,7 +163,7 @@ async function writeRaeaStub(binDir) {
   await fsp.writeFile(stubJs, STUB_SOURCE.replaceAll('__VERSION__', VERSION), 'utf8');
   if (process.platform === 'win32') {
     const cmd = path.join(binDir, 'beiming-raea.cmd');
-    await fsp.writeFile(cmd, `@node "${stubJs}" %*\r\n`, 'utf8');
+    await fsp.writeFile(cmd, `@"${process.execPath}" "${stubJs}" %*\r\n`, 'utf8');
     return cmd;
   }
   const sh = path.join(binDir, 'beiming-raea');
@@ -349,4 +359,116 @@ test('RAEA 端到端：open(shot) 保留场景与尺寸、真实 PNG（5 种滤�
   );
 
   await session.close();
+});
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForPidFile(pidFile, maxAttempts = 200) {
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const raw = fs.readFileSync(pidFile, 'utf8').trim();
+      const pid = Number(raw);
+      if (Number.isSafeInteger(pid) && pid > 0) return pid;
+    } catch { /* 尚未写出 */ }
+    await sleep(25);
+  }
+  throw new Error(`等待孙进程 PID 文件超时：${pidFile}`);
+}
+
+async function waitForPidExit(pid, maxAttempts = 200) {
+  for (let i = 0; i < maxAttempts; i++) {
+    if (!isPidAlive(pid)) return true;
+    await sleep(25);
+  }
+  return !isPidAlive(pid);
+}
+
+test('RAEA 透传 shot.output.fps（含 24/1 与 30000/1001 有理数）并过滤非法 fps', async (t) => {
+  const inst = await makeD21Install(t);
+  const backend = createRaeaBackend({
+    repoRoot: inst.repo,
+    lockPath: inst.relLockPath,
+    binaryPath: inst.binPath,
+  });
+  const argsFile = path.join(inst.repo, 'recorded-args.json');
+
+  const session = await backend.open({
+    entry: `record-args:${argsFile}`,
+    output: { size: [2, 2], fps: '24/1' },
+  });
+  await session.renderFrame(0, {});
+  const cliArgs1 = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+  const fpsIdx1 = cliArgs1.indexOf('--fps');
+  assert.ok(fpsIdx1 >= 0, 'render 必须透传 --fps');
+  assert.equal(cliArgs1[fpsIdx1 + 1], '24');
+
+  // 单次 opts 覆盖有理数帧率 30000/1001
+  await session.renderFrame(1, { fps: '30000/1001' });
+  const cliArgs2 = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+  const fpsIdx2 = cliArgs2.indexOf('--fps');
+  assert.ok(fpsIdx2 >= 0);
+  assert.equal(Number(cliArgs2[fpsIdx2 + 1]), 30000 / 1001);
+
+  // 单次非法 fps 回退 session 合法 fps
+  await session.renderFrame(2, { fps: '0/1' });
+  const cliArgs3 = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+  assert.equal(cliArgs3[cliArgs3.indexOf('--fps') + 1], '24');
+  await session.close();
+
+  // session 本身 fps 非法时，不向 CLI 透传坏 --fps
+  const badFpsSession = await backend.open({
+    entry: `record-args:${argsFile}`,
+    output: { size: [2, 2], fps: '0/1' },
+  });
+  await badFpsSession.renderFrame(0, {});
+  const cliArgsBad = JSON.parse(fs.readFileSync(argsFile, 'utf8'));
+  assert.equal(cliArgsBad.includes('--fps'), false);
+  await badFpsSession.close();
+});
+
+test('RAEA 取消（AbortSignal）与 close() 均彻底回收挂起中的原生孙进程，不留孤儿', async (t) => {
+  const inst = await makeD21Install(t);
+  const backend = createRaeaBackend({
+    repoRoot: inst.repo,
+    lockPath: inst.relLockPath,
+    binaryPath: inst.binPath,
+    timeoutMs: 30_000,
+  });
+
+  // 1. AbortSignal 取消：确认原生孙进程已启动后触发 abort，校验孙进程退出（ESRCH）
+  const pidFileAbort = path.join(inst.repo, 'raea-grandchild-abort.pid');
+  const controller = new AbortController();
+  const sessionAbort = await backend.open(
+    { entry: `hang:${pidFileAbort}`, output: { size: [2, 2], fps: '24/1' } },
+    controller.signal,
+  );
+  const pendingAbort = sessionAbort.renderFrame(0);
+  const grandchildPidAbort = await waitForPidFile(pidFileAbort);
+  assert.equal(isPidAlive(grandchildPidAbort), true, '取消前原生孙进程应存活');
+
+  controller.abort(new Error('cancel-raea-grandchild'));
+  await assert.rejects(pendingAbort, (err) => err instanceof Error && err.message === 'cancel-raea-grandchild');
+  await sessionAbort.close();
+  assert.equal(await waitForPidExit(grandchildPidAbort), true, 'AbortSignal 取消后原生孙进程必须已死亡');
+
+  // 2. session.close() 抢占停机：确认原生孙进程在 close 后被彻底回收
+  const pidFileClose = path.join(inst.repo, 'raea-grandchild-close.pid');
+  const sessionClose = await backend.open({ entry: `hang:${pidFileClose}` });
+  const pendingClose = sessionClose.renderFrame(0);
+  pendingClose.catch(() => {});
+  const grandchildPidClose = await waitForPidFile(pidFileClose);
+  assert.equal(isPidAlive(grandchildPidClose), true, 'close 前原生孙进程应存活');
+
+  await sessionClose.close();
+  await assert.rejects(pendingClose);
+  assert.equal(await waitForPidExit(grandchildPidClose), true, 'session.close() 后原生孙进程必须已死亡');
 });

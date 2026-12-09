@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -270,5 +271,256 @@ test('open(shot, signal) 绑定 session 级 AbortSignal：挂起 renderFrame(0) 
   await tracker.childExited;
   const child = tracker.getChild();
   assert.ok(child.exitCode !== null || child.signalCode !== null);
+});
+
+const CORE_RENDER_STUB_SOURCE = `
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const zlib = require('node:zlib');
+
+const args = process.argv.slice(2);
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const t = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crcBuf]);
+}
+function encodeRgbaPng(w, h, rgba) {
+  const stride = w * 4;
+  const scan = Buffer.alloc(h * (1 + stride));
+  for (let y = 0; y < h; y++) {
+    scan[y * (1 + stride)] = 0;
+    rgba.copy(scan, y * (1 + stride) + 1, y * stride, (y + 1) * stride);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(scan)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+if (args.length === 0) {
+  process.stderr.write('usage: core-render serve [--pack-only] | info | pack-info | render-pack\\n');
+  process.exit(2);
+}
+if (args[0] === 'info') {
+  process.stdout.write(JSON.stringify({
+    adapter: 'Mock Vulkan GPU',
+    hwrt: true,
+    backend: 'Vulkan',
+    device_type: 'DiscreteGpu',
+    driver: 'mock-1.0',
+  }) + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'serve') {
+  if (!args.includes('--pack-only')) {
+    process.stderr.write('expected --pack-only\\n');
+    process.exit(2);
+  }
+  process.stdout.write(JSON.stringify({
+    ready: true,
+    adapter: 'Mock Vulkan GPU',
+    init_ms: 1.5,
+    pack_only: true,
+    script_runtime: false,
+  }) + '\\n');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const req = JSON.parse(trimmed);
+    const reply = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    if (req.op === 'pack-info') {
+      if (req.pack && fs.existsSync(req.pack)) {
+        fs.writeFileSync(path.join(req.pack, 'serve.pid'), String(process.pid) + '\\n', 'utf8');
+      }
+      const frames = Array.isArray(req.frames) ? req.frames : [0];
+      reply({ id: req.id, ok: true, info: frames.map((f) => ({ frame: f, pack: req.pack, meshes: 2 })) });
+      return;
+    }
+    if (req.op === 'render-pack') {
+      if (req.pack && fs.existsSync(req.pack)) {
+        fs.writeFileSync(path.join(req.pack, 'serve.pid'), String(process.pid) + '\\n', 'utf8');
+        fs.writeFileSync(path.join(req.pack, 'last-render-pack.json'), JSON.stringify(req), 'utf8');
+      }
+      if (String(req.pack || '').includes('hang')) {
+        fs.writeFileSync(path.join(req.pack, 'hang-serve.pid'), String(process.pid) + '\\n', 'utf8');
+        return;
+      }
+      const w = Number(req.width || 2);
+      const h = Number(req.height || 2);
+      const frame = Number(req.frame || 0);
+      const rgba = Buffer.alloc(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        rgba[i * 4] = (20 + i * 9 + frame) & 0xff;
+        rgba[i * 4 + 1] = (40 + i * 7) & 0xff;
+        rgba[i * 4 + 2] = (60 + i * 5) & 0xff;
+        rgba[i * 4 + 3] = (210 + i) & 0xff;
+      }
+      fs.writeFileSync(req.out, encodeRgbaPng(w, h, rgba));
+      reply({ id: req.id, ok: true, stats: { spp: req.spp || 1, width: w, height: h } });
+      return;
+    }
+    reply({ id: req.id, ok: false, error: '不认识的作业 op：' + String(req.op) });
+  });
+  return;
+}
+process.stderr.write('unknown command\\n');
+process.exit(2);
+`;
+
+async function writeCoreRenderStub(dir) {
+  const stubJs = path.join(dir, 'core-render-stub.js');
+  await fs.writeFile(stubJs, CORE_RENDER_STUB_SOURCE, 'utf8');
+  if (process.platform === 'win32') {
+    const cmd = path.join(dir, 'core-render.cmd');
+    await fs.writeFile(cmd, `@"${process.execPath}" "${stubJs}" %*\r\n`, 'utf8');
+    return cmd;
+  }
+  const sh = path.join(dir, 'core-render');
+  await fs.writeFile(sh, `#!/bin/sh\nexec "${process.execPath}" "${stubJs}" "$@"\n`, 'utf8');
+  await fs.chmod(sh, 0o755);
+  return sh;
+}
+
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForPidFile(pidFile, maxAttempts = 200) {
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isSafeInteger(pid) && pid > 0) return pid;
+    } catch { /* 等待写出 */ }
+    await waitMs(25);
+  }
+  throw new Error(`等待 PID 文件超时：${pidFile}`);
+}
+
+async function waitForPidDead(pid, maxAttempts = 200) {
+  for (let i = 0; i < maxAttempts; i++) {
+    if (!isPidAlive(pid)) return true;
+    await waitMs(25);
+  }
+  return !isPidAlive(pid);
+}
+
+test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --pack-only 完成 probe/query/renderFrame 真 PNG 解码与关闭/取消回收', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-e2e-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+
+  // 验证真实 core-render 契约：空参直接执行必须打 usage 并 exit 2
+  const bareRun = spawnSync(mockBin, [], {
+    encoding: 'utf8',
+    windowsHide: true,
+    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(mockBin),
+  });
+  assert.equal(bareRun.status, 2);
+
+  const packDir = path.join(dir, 'scene-pack');
+  await fs.mkdir(packDir, { recursive: true });
+
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+
+  const session = await backend.open({
+    packDir,
+    output: { size: [2, 2] },
+    spp: 16,
+    seed: 7,
+    maxBounces: 4,
+    maxGlossyBounces: 2,
+    denoise: false,
+    preset: 'studio',
+  });
+  assert.equal(session.caps.backendId, 'beiming-core-pt');
+  assert.equal(session.caps.renderMode, 'pathtrace');
+  assert.equal(session.caps.transport, 'ipc-jsonl');
+  assert.deepEqual(session.caps.formats, ['rgba8']);
+
+  const probe = await session.probe({ frame: 0 });
+  assert.equal(probe.ok, true);
+  assert.equal(probe.info.adapter, 'Mock Vulkan GPU');
+  assert.equal(probe.info.hwrt, true);
+
+  const query = await session.query({ frame: 0 });
+  assert.equal(Array.isArray(query.info), true);
+  assert.equal(query.info[0].frame, 0);
+  assert.equal(query.info[0].pack, packDir);
+
+  const frame0 = await session.renderFrame(0);
+  assert.equal(frame0.frame, 0);
+  assert.equal(frame0.width, 2);
+  assert.equal(frame0.height, 2);
+  assert.equal(frame0.format, 'rgba8');
+  assert.equal(frame0.colorSpace, 'srgb');
+  assert.ok(frame0.pixels instanceof Uint8Array);
+  assert.equal(frame0.pixels.length, 2 * 2 * 4);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(frame0.pixels[i * 4], (20 + i * 9) & 0xff);
+    assert.equal(frame0.pixels[i * 4 + 1], (40 + i * 7) & 0xff);
+    assert.equal(frame0.pixels[i * 4 + 2], (60 + i * 5) & 0xff);
+    assert.equal(frame0.pixels[i * 4 + 3], (210 + i) & 0xff);
+  }
+  assert.equal(frame0.telemetry?.spp, 16);
+
+  const recorded = JSON.parse(fsSync.readFileSync(path.join(packDir, 'last-render-pack.json'), 'utf8'));
+  assert.equal(recorded.op, 'render-pack');
+  assert.equal(recorded.spp, 16);
+  assert.equal(recorded.seed, 7);
+  assert.equal(recorded.maxBounces, 4);
+  assert.equal(recorded.maxGlossyBounces, 2);
+  assert.equal(recorded.denoise, false);
+  assert.equal(recorded.preset, 'studio');
+
+  const servePid = await waitForPidFile(path.join(packDir, 'serve.pid'));
+  assert.equal(isPidAlive(servePid), true, '关闭前常驻 serve 孙进程应存活');
+  await session.close();
+  assert.equal(await waitForPidDead(servePid), true, 'session.close() 后常驻 serve 孙进程必须已回收');
+
+  // 取消正在挂起渲染的 core-render serve --pack-only 孙进程
+  const hangPackDir = path.join(dir, 'hang-pack');
+  await fs.mkdir(hangPackDir, { recursive: true });
+  const controller = new AbortController();
+  const hangSession = await backend.open({ packDir: hangPackDir, output: { size: [2, 2] } }, controller.signal);
+  const pendingRender = hangSession.renderFrame(0);
+  const hangServePid = await waitForPidFile(path.join(hangPackDir, 'hang-serve.pid'));
+  assert.equal(isPidAlive(hangServePid), true, '取消前挂起 serve 孙进程应存活');
+  controller.abort(new Error('cancel-core-pt-serve'));
+  await assert.rejects(pendingRender, (err) => err instanceof Error && err.message === 'cancel-core-pt-serve');
+  await hangSession.close();
+  assert.equal(await waitForPidDead(hangServePid), true, 'AbortSignal 取消后挂起 serve 孙进程必须已回收');
 });
 
