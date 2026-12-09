@@ -6,11 +6,139 @@ import os from 'node:os';
 import path from 'node:path';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { createRenderBackendRegistry, validateFramePacket } from '../kernel/spi.mjs';
+import { openRawVideoMux } from '../comp/stream-mux.mjs';
+import { topLevelBoxesFile } from '../comp/faststart.mjs';
 import { createSqliteJobStore, createLocalExecutor } from '../jobs/index.mjs';
 import { createLogger } from '../foundation/index.mjs';
+import { renameWithRetry } from '../foundation/atomic-fs.mjs';
+import { ffmpegPath } from '../foundation/config.mjs';
 import { attachEnvelope, envMissing, invalid, newRunId, notFound, validateRunId } from './errors-helper.mjs';
 import { pixelHash, spatialMeta, wavInfo } from './media-inspect.mjs';
+import { containerCodecArgs, packetToMuxBytes, probeFfmpegEncoders } from './mux-codec.mjs';
+import { copyChunkBytes, writeAll } from './stream-sink.mjs';
 import { resolveSandboxPath } from './transport.mjs';
+
+const STREAM_RAW_EXTS = new Set(['.rgba', '.raw']);
+const STREAM_CONTAINER_EXTS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm']);
+
+async function unlinkPartFile(filePath) {
+  if (!filePath) return;
+  try { await fs.rm(filePath, { force: true, maxRetries: 5, retryDelay: 25 }); } catch (err) { void err; }
+}
+
+/** 流式模式直写原子汇：写入 `<out>.part.<pid>.<rand>`，全部 expectedFrames 写完且 mux 退出 0 才原子 rename；任何异常立刻杀 mux 并删临时文件。 */
+function createStreamingPartWriter(plan, opts) {
+  const { out, muxFn, signal } = opts;
+  if (muxFn !== undefined && typeof muxFn !== 'function') throw invalid('muxFn 必须是函数', '/muxFn', typeof muxFn);
+  if (typeof out !== 'string' || !out.trim()) throw invalid('out 必须是非空文件路径', '/out', out);
+  const targetOut = path.resolve(out);
+  const ext = path.extname(targetOut).toLowerCase();
+  const useFfmpeg = Boolean(!muxFn && STREAM_CONTAINER_EXTS.has(ext));
+  const useRawFile = Boolean(!muxFn && STREAM_RAW_EXTS.has(ext));
+  if (!muxFn && !useFfmpeg && !useRawFile) throw invalid('流式输出未提供 muxFn 时仅允许容器扩展名或 .rgba/.raw', '/out', out);
+  let ffmpegBin = null, encoders = null;
+  if (useFfmpeg) {
+    ffmpegBin = opts.ffmpeg ?? ffmpegPath;
+    encoders = probeFfmpegEncoders(ffmpegBin);
+    if (!encoders.available) throw envMissing('ENV_FFMPEG_MISSING', '需要可用的 ffmpeg 可执行文件（或显式提供 muxFn）', '/out', ffmpegBin);
+    containerCodecArgs(ext, 'probe', encoders, null, 48000);
+  }
+  const partPath = `${targetOut}.part.${process.pid}.${randomBytes(4).toString('hex')}`;
+  let handle = null, mux = null, muxPixFmt = null, bytesWritten = 0, partCreated = false, closed = false;
+
+  const cleanupPart = async () => { if (partCreated) { partCreated = false; await unlinkPartFile(partPath); } };
+  async function ensureHandle() {
+    if (handle || closed) return handle;
+    await fs.mkdir(path.dirname(targetOut), { recursive: true });
+    if (closed) return null;
+    const opened = await fs.open(partPath, 'wx', 0o666);
+    partCreated = true;
+    if (closed) {
+      try { await opened.close(); } catch (err) { void err; }
+      await cleanupPart();
+      return null;
+    }
+    handle = opened;
+    return handle;
+  }
+
+  return {
+    partPath,
+    async writePacket(packet, context) {
+      if (closed) return;
+      if (muxFn || useRawFile) {
+        const raw = muxFn ? await muxFn(packet, context) : packet.pixels;
+        if (closed || raw === undefined || raw === null) return;
+        const copy = copyChunkBytes(raw);
+        if (copy.byteLength === 0) return;
+        const fh = await ensureHandle();
+        if (!fh || closed) return;
+        bytesWritten += await writeAll(fh, copy);
+        return;
+      }
+      if (!mux) {
+        await fs.mkdir(path.dirname(targetOut), { recursive: true });
+        if (closed) return;
+        partCreated = true;
+        const hasLinear = Array.isArray(plan.shots) && plan.shots.some((s) => s.colorRef === 'linear');
+        muxPixFmt = (hasLinear || packet.format !== 'rgba8') ? 'gbrpf32le' : 'rgba';
+        const args = containerCodecArgs(ext, partPath, encoders, null, 48000);
+        mux = openRawVideoMux({ ffmpeg: ffmpegBin, width: packet.width, height: packet.height, fps: plan.output.fps, pixFmt: muxPixFmt, args });
+      }
+      if (closed || !mux) return;
+      const bytes = packetToMuxBytes(packet, muxPixFmt);
+      await mux.write(bytes);
+      bytesWritten += bytes.byteLength;
+    },
+    async finish() {
+      if (closed) return null;
+      try {
+        if (useFfmpeg) {
+          if (!mux) throw invalid('未收到任何渲染帧，无法生成容器文件', '/out', out);
+          await mux.finish();
+          mux = null;
+          if ((ext === '.mp4' || ext === '.m4v' || ext === '.mov') && !topLevelBoxesFile(partPath).includes('ftyp')) {
+            throw invalid('封装产物缺少有效 MP4 ftyp 盒', '/out', targetOut);
+          }
+        } else {
+          if (!handle || bytesWritten === 0) { await this.abort(); throw invalid('流式落盘未产生任何媒体字节', '/out', out); }
+          await handle.sync();
+          await handle.close();
+          handle = null;
+        }
+        await renameWithRetry(partPath, targetOut, signal);
+        partCreated = false;
+        return targetOut;
+      } finally {
+        await cleanupPart();
+      }
+    },
+    async abort(reason) {
+      if (closed) return;
+      closed = true;
+      if (mux) { const m = mux; mux = null; try { await m.abort(reason); } catch (err) { void err; } }
+      if (handle) { const h = handle; handle = null; try { await h.close(); } catch (err) { void err; } }
+      await cleanupPart();
+    },
+  };
+}
+
+function duplicateFrameError(frame) {
+  return attachEnvelope(new CoreError({
+    code: 'VERIFY_DUPLICATE_FRAME', path: '/frames', received: frame,
+    expected: '每个帧号在流式模式中仅允许到达一次', message: `流式模式收到重复帧 ${frame}`,
+  }));
+}
+
+function extractShardPackets(shard) {
+  if (Array.isArray(shard)) return shard;
+  if (plainRecord(shard)) {
+    if (Array.isArray(shard.frames)) return shard.frames;
+    if (Array.isArray(shard.packets)) return shard.packets;
+    if (Number.isSafeInteger(shard.frame)) return [shard];
+  }
+  throw invalid('onShardReady 分片载荷必须是 FramePacket、数组或含 frames/packets 的对象', '/shard', shard);
+}
 
 export const DEFAULT_BACKEND_REGISTRY = createRenderBackendRegistry();
 
@@ -147,12 +275,33 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   const expectedFrames = selected
     ? [...selected].sort((a, b) => a - b)
     : Array.from({ length: plan.output.frames }, (_, i) => i);
-  const pending = new Map();
+  const expectedSet = new Set(expectedFrames);
+  const isStreaming = opts.streaming === true;
+  const streamingWriter = (isStreaming && opts.out && !onOrderedPacket)
+    ? createStreamingPartWriter(plan, opts)
+    : null;
+  const pendingByFrame = new Map();
+  const seenFrames = new Set();
   const summaries = new Map();
   const sourceShots = new Map();
-  let nextIdx = 0;
+  let nextCursor = 0;
   let deliveryChain = Promise.resolve();
   let closed = false;
+  let abortedDownstream = false;
+  let streamError = null;
+
+  const abortDownstream = async (reason) => {
+    if (abortedDownstream) return;
+    abortedDownstream = true;
+    closed = true;
+    pendingByFrame.clear();
+    if (streamingWriter) {
+      try { await streamingWriter.abort(reason); } catch (abortErr) { void abortErr; }
+    }
+    if (typeof onAbort === 'function') {
+      try { await onAbort(reason); } catch (abortErr) { void abortErr; }
+    }
+  };
 
   let shots = plan.shots;
   if (selected) {
@@ -166,7 +315,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
 
   const sessions = new Map();
 
-  // 帧尺寸统一校验：renderFrame 直送与外部执行器批量带回两条路径共用，
+  // 帧尺寸统一校验：renderFrame 直送、流式分片与外部执行器批量带回共用，
   // 任一帧尺寸与 plan.output.size 不一致都在入队/投递/落盘前整批拒收。
   const validatePacketDimensions = (packet) => {
     const expectedSize = plan?.output?.size;
@@ -177,10 +326,19 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     }
   };
 
-  // 单帧入队 + 按序刷新投递链：renderFrame 与外部执行器直返帧共用同一路径。
-  const enqueuePacket = (packet) => {
+  const assertStreamFrame = (frame, extraSeen = null) => {
+    if (!expectedSet.has(frame)) throw invalid('流式分片帧号必须在 expectedFrames 范围内', '/frames', frame);
+    if (seenFrames.has(frame) || summaries.has(frame) || pendingByFrame.has(frame) || extraSeen?.has(frame)) {
+      throw duplicateFrameError(frame);
+    }
+  };
+
+  // 单帧入队 + 按连续帧游标 nextCursor 滑动窗口有序投递：renderFrame、onShardReady 与外部执行器直返帧共用。
+  const enqueuePacket = (packet, { rejectDuplicate = false } = {}) => {
     if (closed) return;
     validatePacketDimensions(packet);
+    if (rejectDuplicate) assertStreamFrame(packet.frame);
+    seenFrames.add(packet.frame);
     const meta = spatialMeta(packet);
     const sha256 = pixelHash(packet);
     const ownedPixels = cloneTypedPixels(packet.pixels);
@@ -188,25 +346,47 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     summaries.set(packet.frame, keepPixels
       ? { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, pixels: cloneTypedPixels(ownedPixels), sha256, meta }
       : { frame: packet.frame, width: packet.width, height: packet.height, colorSpace: packet.colorSpace, format: packet.format, sha256, meta });
-    pending.set(packet.frame, ownedPacket);
+    pendingByFrame.set(packet.frame, ownedPacket);
     deliveryChain = deliveryChain.then(async () => {
       if (closed) return;
-      while (!closed && nextIdx < expectedFrames.length && pending.has(expectedFrames[nextIdx])) {
+      while (!closed && nextCursor < expectedFrames.length && pendingByFrame.has(expectedFrames[nextCursor])) {
         opts.signal?.throwIfAborted();
-        const targetFrame = expectedFrames[nextIdx++];
-        const ready = pending.get(targetFrame);
-        pending.delete(targetFrame);
+        const targetFrame = expectedFrames[nextCursor++];
+        const ready = pendingByFrame.get(targetFrame);
+        pendingByFrame.delete(targetFrame);
+        if (streamingWriter) await streamingWriter.writePacket(ready, { plan, frame: targetFrame });
         if (onOrderedPacket) await onOrderedPacket(ready, { plan, frame: targetFrame });
-        if (closed) {
-          ready.pixels = null;
-          return;
-        }
+        if (closed) { ready.pixels = null; return; }
         opts.signal?.throwIfAborted();
         if (opts.onPacket) await opts.onPacket(ready, { plan, frame: targetFrame });
         ready.pixels = null;
       }
     });
     return deliveryChain;
+  };
+
+  const handleShardReady = async (shard) => {
+    if (streamError) throw streamError;
+    try {
+      opts.signal?.throwIfAborted();
+      if (closed) throw invalid('流式运行已关闭，拒绝继续接收分片', '/shard');
+      const batchSeen = new Set();
+      const validated = extractShardPackets(shard).map((entry) => {
+        const packet = validateFramePacket(entry);
+        validatePacketDimensions(packet);
+        assertStreamFrame(packet.frame, batchSeen);
+        batchSeen.add(packet.frame);
+        return packet;
+      });
+      for (const packet of validated) {
+        opts.signal?.throwIfAborted();
+        await enqueuePacket(packet, { rejectDuplicate: true });
+      }
+    } catch (err) {
+      streamError ??= err;
+      await abortDownstream(err);
+      throw err;
+    }
   };
 
   const backends = {
@@ -295,7 +475,18 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     if (!executor || typeof executor !== 'object' || typeof executor.execute !== 'function') {
       throw invalid('executor 必须是非空对象且具备可调用的 execute 方法', '/options/executor', executor === null ? null : typeof executor);
     }
-    const job = await executor.execute({ ...plan, shots }, { outDir: execScratch, jobId: id, signal: opts.signal, backends });
+    const job = await executor.execute(
+      { ...plan, jobId: id, shots },
+      {
+        outDir: execScratch,
+        jobId: id,
+        signal: opts.signal,
+        backends,
+        selectedFrames: selected ?? null,
+        onShardReady: isStreaming ? handleShardReady : undefined,
+      },
+    );
+    if (streamError) throw streamError;
     opts.signal?.throwIfAborted();
     // 方式 B：外部执行器（如远程集群）自己调度 worker 并把未经过 renderFrame 的帧直接带回 job.frames / job.packets。
     // 非对象条目（如 LocalExecutor 的帧号数组）与已进入 summaries 的帧一律跳过，其余按 expectedFrames 顺序走同一入队/投递路径。
@@ -337,27 +528,24 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     await deliveryChain;
     opts.signal?.throwIfAborted();
     // 投递链排空后复核 expectedFrames 完整性，残缺或空帧集一律抛 VERIFY_INCOMPLETE_FRAMES 拒收。
-    if (nextIdx !== expectedFrames.length || summaries.size !== expectedFrames.length) {
+    if (nextCursor !== expectedFrames.length || summaries.size !== expectedFrames.length) {
       const missing = expectedFrames.filter((frameNum) => !summaries.has(frameNum));
       throw incompleteFramesError(missing, summaries.size);
     }
+    const writtenPath = streamingWriter ? await streamingWriter.finish() : null;
     const frames = expectedFrames.map((frameNum) => summaries.get(frameNum)).filter(Boolean);
-    return { id, job, frames };
+    return writtenPath ? { id, job, frames, out: writtenPath } : { id, job, frames };
   } catch (err) {
     failed = true;
     failReason = err;
     throw err;
   } finally {
     closed = true;
-    pending.clear();
-    if ((failed || opts.signal?.aborted) && typeof onAbort === 'function') {
-      try {
-        await onAbort(failReason ?? opts.signal?.reason);
-      } catch (abortErr) {
-        void abortErr;
-      }
+    pendingByFrame.clear();
+    if (failed || opts.signal?.aborted) {
+      await abortDownstream(failReason ?? opts.signal?.reason);
     }
-    // 先置关闭标记并（失败/取消时）先行触发 onAbort 解除下游背压，再循环排空在途投递链，杜绝死等与失败后的残档与回调。
+    // 先置关闭标记并（失败/取消时）先行触发 onAbort / streamingWriter.abort 解除下游背压，再循环排空在途投递链，杜绝死等与失败后的残档与回调。
     let drained = null;
     while (drained !== deliveryChain) {
       drained = deliveryChain;
