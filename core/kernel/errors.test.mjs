@@ -8,11 +8,20 @@ export const BEIMING_TEST_SERIAL = 'ReDoS linear-time assertion';
 const mappings = [
   ['INVALID_FPS', 'contract.bad-value', 400, 2, 'INVALID_ARGUMENT'],
   ['UNKNOWN_FIELD', 'usage.bad-argument', 400, 2],
+  ['INVALID_SHADOWED_PARAM', 'contract.shadowed-param', 422, 4],
+  ['INVALID_UNKNOWN_ASSET_REF', 'contract.unknown-asset-ref', 422, 4],
   ['AUTH_MISSING', 'auth.policy-denied', 401, 4, 'AUTH_SCOPE_DENIED'],
   ['AUTH_INVALID_TOKEN', 'auth.policy-denied', 401, 4, 'AUTH_SCOPE_DENIED'],
   ['AUTH_SCOPE_DENIED', 'auth.policy-denied', 403, 4],
+  ['AUTH_SPEND_APPROVAL_REQUIRED', 'auth.spend-approval-required', 403, 4],
+  ['CAPABILITY_UNSUPPORTED', 'contract.capability-unsupported', 422, 4],
+  ['ENV_BACKEND_MISSING', 'env.backend-missing', 503, 3],
+  ['ENV_BACKEND_UNAVAILABLE', 'env.backend-unavailable', 503, 3],
+  ['ENV_HARDWARE_INSUFFICIENT', 'env.hardware-insufficient', 503, 3],
   ['ENV_FFMPEG_MISSING', 'env.ffmpeg-missing', 503, 3],
   ['VERIFY_DIGEST_MISMATCH', 'contract.asset-digest-mismatch', 422, 4],
+  ['VERIFY_ASSET_DIGEST_MISMATCH', 'contract.asset-digest-mismatch', 422, 4, 'VERIFY_DIGEST_MISMATCH'],
+  ['VERIFY_LAYER_A_LINT_FAILED', 'contract.layer-a-lint-failed', 422, 4],
   ['VERIFY_FRAME_COUNT', 'verify.frame-count', 422, 4],
   ['CONFLICT_REV', 'contract.asset-conflict', 409, 5],
   ['CONFLICT_LEASE_STALE', 'busy.lease-fenced', 409, 5],
@@ -26,6 +35,23 @@ for (const [code, legacyCode, httpStatus, exitCode, representative = code] of ma
     assert.equal(mapLegacyErrorCode(legacyCode).code, representative);
   });
 }
+
+test('T1.2 精确边界码覆盖通配族且非前缀族码绝不落入 INTERNAL_BUG', () => {
+  for (const code of ['INVALID_SHADOWED_PARAM', 'INVALID_UNKNOWN_ASSET_REF']) {
+    const mapped = mapCanonicalErrorCode(code);
+    assert.equal(mapped.httpStatus, 422, `${code} 不得被 INVALID_* 降格为 400`);
+    assert.equal(mapped.exitCode, 4, `${code} 不得被 INVALID_* 降格为 exit 2`);
+  }
+  for (const code of ['CAPABILITY_UNSUPPORTED', 'AUTH_SPEND_APPROVAL_REQUIRED']) {
+    const mapped = mapCanonicalErrorCode(code);
+    assert.notEqual(mapped.code, 'INTERNAL_BUG', `${code} 绝不得回落到 INTERNAL_BUG`);
+    assert.notEqual(mapped.httpStatus, 500);
+  }
+  assert.equal(mapCanonicalErrorCode('VERIFY_LAYER_A_LINT_FAILED').legacyCode, 'contract.layer-a-lint-failed');
+  assert.equal(mapCanonicalErrorCode('VERIFY_ASSET_DIGEST_MISMATCH').legacyCode, 'contract.asset-digest-mismatch');
+  assert.equal(mapCanonicalErrorCode('ENV_BACKEND_UNAVAILABLE').legacyCode, 'env.backend-unavailable');
+  assert.equal(mapCanonicalErrorCode('ENV_HARDWARE_INSUFFICIENT').legacyCode, 'env.hardware-insufficient');
+});
 
 test('映射表不可修改，未知码和继承键均归为内部异常', () => {
   assert.ok(Object.isFrozen(CANONICAL_ERROR_TABLE.AUTH_MISSING));

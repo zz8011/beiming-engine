@@ -73,6 +73,13 @@ export function validatePackProvider(provider) {
   contract(provider, ['search', 'resolve', 'lockDigest']);
   const providerId = serviceField(provider, 'id');
   requireValue(id(providerId), '/id', providerId, '非空、安全的供应方标识');
+  const exportIndexEntries = serviceField(provider, 'exportIndexEntries');
+  requireValue(
+    exportIndexEntries === undefined || typeof exportIndexEntries === 'function',
+    '/exportIndexEntries',
+    typeof exportIndexEntries,
+    '函数或 undefined',
+  );
   return provider;
 }
 
@@ -94,16 +101,56 @@ export function validateRenderBackend(backend) {
 }
 
 function registry(validate, initial, placeholders = []) {
+  const placeholderSet = new Set(placeholders);
   const entries = new Map(placeholders.map(plugin => [plugin.id, plugin]));
-  function register(plugin) {
+  function validateRegistration(plugin, targetMap) {
     validate(plugin);
     const key = serviceField(plugin, 'id');
-    requireValue(id(key) && (!entries.has(key) || placeholders.includes(entries.get(key))), '/id', key, '可注册的唯一标识');
+    requireValue(id(key) && (!targetMap.has(key) || placeholderSet.has(targetMap.get(key))), '/id', key, '可注册的唯一标识');
+    return key;
+  }
+  function register(plugin) {
+    const key = validateRegistration(plugin, entries);
     entries.set(key, plugin);
     return plugin;
   }
-  for (const plugin of initial) register(plugin);
-  return Object.freeze({ register, unregister: key => entries.delete(key), has: key => entries.has(key), get: key => entries.get(key), list: () => [...entries.values()] });
+  // 初始批量装载先在暂存表全量校验，失败零污染。
+  const staged = new Map(entries);
+  for (const plugin of initial) {
+    const key = validateRegistration(plugin, staged);
+    staged.set(key, plugin);
+  }
+  entries.clear();
+  for (const [k, v] of staged) entries.set(k, v);
+
+  function _snapshot() {
+    return Object.freeze({ entries: Object.freeze([...entries.entries()]) });
+  }
+  function restore(snap) {
+    requireValue(plainRecord(snap) && Array.isArray(snap.entries), '/snapshot', snap, '由 _snapshot() 生成的注册表快照');
+    const next = new Map();
+    for (let i = 0; i < snap.entries.length; i++) {
+      const pair = snap.entries[i];
+      requireValue(Array.isArray(pair) && pair.length === 2, `/snapshot/entries/${i}`, pair, '[id, plugin] 二元组');
+      const [key, plugin] = pair;
+      requireValue(id(key), `/snapshot/entries/${i}/0`, key, '非空、安全的标识');
+      validate(plugin);
+      requireValue(serviceField(plugin, 'id') === key, `/snapshot/entries/${i}/1`, serviceField(plugin, 'id'), key);
+      requireValue(!next.has(key), `/snapshot/entries/${i}/0`, key, '不重复的标识');
+      next.set(key, plugin);
+    }
+    entries.clear();
+    for (const [k, v] of next) entries.set(k, v);
+  }
+  return Object.freeze({
+    register,
+    unregister: key => entries.delete(key),
+    has: key => entries.has(key),
+    get: key => entries.get(key),
+    list: () => [...entries.values()],
+    _snapshot,
+    restore,
+  });
 }
 
 const descriptors = builtinIds.map(backend => Object.freeze({
