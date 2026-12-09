@@ -204,7 +204,7 @@ export const ROUTABLE = {
   'core/kernel/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'style', 'tools'], golden: false },
   'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'core', 'env', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false },
   'audio/': { domains: ['audio', 'env', 'film', 'production', 'render'], golden: true },
-  'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style'], golden: false },
+  'beiming/api/': { domains: ['beiming', 'beiming-api', 'ci', 'env', 'invariants', 'style', 'tools'], golden: false },
   'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false },
   'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false },
   'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false },
