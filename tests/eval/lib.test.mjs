@@ -479,7 +479,7 @@ describe('exec 与 media 二进制解码超时与进程清理', () => {
     const timed = await runTool(
       process.execPath,
       ['-e', 'setInterval(() => {}, 1000);'],
-      { binary: true, timeoutMs: 120 },
+      { binary: true, timeoutMs: 120 }, // wall-clock: expect-timeout：子进程常驻不退，必超时，冷启动再慢也是同一结局
     );
     assert.equal(timed.timedOut, true);
     assert.equal(Buffer.isBuffer(timed.stdout), true);

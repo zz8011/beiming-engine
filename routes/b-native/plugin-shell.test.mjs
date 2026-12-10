@@ -299,8 +299,7 @@ test('session.close() 终止在途子进程，等实际回收后才 resolve；�
 test('超时：TIMEOUT_RENDER（504 / 124 / busy.lease-expired），子进程被回收', { timeout: 30000 }, async (t) => {
   const { file } = fixture(t);
   const spawnImpl = realSpawn();
-  // 与 #843 不同类：timeoutMs 只约束 renderFrame（计时器在 spawn 之后才起，见 plugin-shell.mjs:404），open() 不起子进程也不受它约束；
-  // 挂起夹具永不应答，超时是这个用例唯一可能的结局，子进程冷启动再慢也不会判成别的结果
+  // 挂起夹具永不应答，超时是这个用例唯一可能的结局：timeoutMs 只约束 renderFrame（计时器在 spawn 之后才起），冷启动再慢也不改判
   const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, timeoutMs: 300, killGraceMs: 200 }).open(); // wall-clock: expect-timeout
   await assert.rejects(session.renderFrame(0), (e) => e.name === 'TimeoutError' && e.code === 'TIMEOUT_RENDER' && e.httpStatus === 504 && e.exitCode === 124 && e.legacyCode === 'busy.lease-expired');
   assert.equal(await dead(spawnImpl.children[0].child.pid), true);

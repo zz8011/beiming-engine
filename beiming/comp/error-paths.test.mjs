@@ -97,7 +97,7 @@ describe('1. 外部程序出错路径（spawn 失败 / ENOENT / 超时 / 非零�
 
   test('runTool：超时抛 timeout.ffmpeg，非零退出与信号终止抛 failure.ffmpeg', () => {
     assert.throws(
-      () => runTool(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { timeoutMs: 40 }),
+      () => runTool(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { timeoutMs: 40 }), // wall-clock: expect-timeout：子进程常驻 5 秒，必超时，冷启动再慢也是同一结局
       isCompError('timeout.ffmpeg'),
     );
     assert.throws(
@@ -180,7 +180,7 @@ describe('2. 超长滤镜图（> 8192 字符）落盘与临时文件清理', () 
     );
     // 3. 超时
     assert.throws(
-      () => runTool(process.execPath, ['-e', 'setTimeout(() => {}, 5000)', '--', '-filter_complex', longFilter], { timeoutMs: 40 }),
+      () => runTool(process.execPath, ['-e', 'setTimeout(() => {}, 5000)', '--', '-filter_complex', longFilter], { timeoutMs: 40 }), // wall-clock: expect-timeout：子进程常驻 5 秒，必超时，冷启动再慢也是同一结局
       isCompError('timeout.ffmpeg'),
     );
     // 4. 非零退出
@@ -215,7 +215,7 @@ describe('2. 超长滤镜图（> 8192 字符）落盘与临时文件清理', () 
     const s2 = openEncoderSink({
       path: join(dir, 'b.mp4'), bin: process.execPath,
       args: ['-e', 'process.stdin.resume(); setTimeout(() => {}, 5000)', '--', '-filter_complex', longFilter],
-      timeoutMs: 50,
+      timeoutMs: 50, // wall-clock: expect-timeout：子进程常驻 5 秒，必超时，冷启动再慢也是同一结局
     });
     await assert.rejects(s2.finish(), isCompError('timeout.ffmpeg'));
 
