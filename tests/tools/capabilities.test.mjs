@@ -493,13 +493,10 @@ test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环�
     assert.equal(apiServer.loopbackProbe.identified, null);
   }
 
-  const invalidData = await collectCapabilities({
-    root: ROOT,
-    probeLoopback: true,
-    env: { BEIMING_API_URL: 'http://user:pass@127.0.0.1:8080', BEIMING_API_TOKEN: 'bma_test_token' },
-    checks: readyChecks(),
-  });
-  assert.equal(invalidData.mcp.servers.find(s => s.name === 'beiming-api').available, false);
+  for (const badUrl of ['http://user:pass@127.0.0.1:8080', 'ftp://evil.example/api', 'file:///etc/passwd', 'javascript:alert(1)', 'https://user:pass@127.0.0.1:8080', 'https://api.example.com?q=1', 'https://api.example.com#f']) {
+    const invalidData = await collectCapabilities({ root: ROOT, probeLoopback: true, env: { BEIMING_API_URL: badUrl, BEIMING_API_TOKEN: 'bma_test_token' }, checks: readyChecks() });
+    assert.equal(invalidData.mcp.servers.find(s => s.name === 'beiming-api').available, false, badUrl);
+  }
 
   // 通用 404 / 非北冥服务：虽可达但缺少身份信号，不得标为 available
   const { port: alienPort } = await serve(t, http.createServer((req, res) => {

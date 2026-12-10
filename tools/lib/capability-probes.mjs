@@ -81,11 +81,11 @@ export function parseLoopbackUrl(raw, fallbackUrl) {
   } catch {
     return { ok: false, reason: 'invalid-url', endpoint: null };
   }
-  if (parsed.protocol !== 'http:') {
-    return { ok: false, reason: 'unsupported-protocol', endpoint: null };
-  }
   if (parsed.username || parsed.password || /[?#]/.test(parsed.href)) {
     return { ok: false, reason: 'invalid-url', endpoint: null };
+  }
+  if (parsed.protocol !== 'http:') {
+    return { ok: false, reason: 'unsupported-protocol', endpoint: null };
   }
   const host = parsed.hostname.toLowerCase();
   if (!LOOPBACK_HOSTS.has(host)) {
@@ -103,6 +103,19 @@ export function parseLoopbackUrl(raw, fallbackUrl) {
     port: parsed.port ? Number(parsed.port) : 80,
     basePath: parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, ''),
   };
+}
+
+/** 校验远程/本机 API 地址仅接受合法无凭据 http:/https: URL（拒绝查询串与片段）。 */
+export function isValidHttpApiUrl(raw, fallbackUrl) {
+  const candidate = isNonEmptyString(raw) ? raw.trim() : fallbackUrl;
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  return Boolean(parsed.hostname) && !parsed.username && !parsed.password && !/[?#]/.test(parsed.href);
 }
 
 function defaultHttpProbe(parsed, pathname, timeoutMs, { readJson = false, maxBodyBytes = MAX_PROBE_JSON_BYTES } = {}) {

@@ -16,14 +16,14 @@ const IMPORT_RE = new RegExp(
     `(?:^|[^\\w$.])(?:import|export)(?:\\s+|(?=[{*]))${IMPORT_CLAUSE}\\s*from\\s*["']([^"'\\n]+)["']`,
     `(?:^|[\\n;])[ \\t]*import[ \\t]*["']([^"'\\n]+)["']`,
     `(?:^|[^\\w$.])import\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
-    `(?:^|[^\\w$.])require\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
+    `(?:^|[^\\w$])require\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
     `\\bnew\\s+URL\\(\\s*["']([^"'\\n]+)["']\\s*,\\s*import\\.meta\\.url\\b`,
   ].join('|'),
   'g',
 );
 const PY_FROM_PAREN_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]*\(([^)]*)\)/gm;
-const PY_FROM_LINE_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]+([^(\n#\\]+(?:\\\r?\n[^#\n\\]+)*)/gm;
-const PY_IMPORT_LINE_RE = /^[ \t]*import[ \t]+([^\n#\\]+(?:\\\r?\n[^#\n\\]+)*)/gm;
+const PY_FROM_LINE_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]+([^(\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
+const PY_IMPORT_LINE_RE = /^[ \t]*import[ \t]+([^\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
 const STRING_LITERAL_RE = /["'`]([^"'\n]{3,200})["'`]/g;
 const PY_DOTTED_RE = /^[a-z]\w*(?:\.\w+)+$/;
 const JS_EXTS = ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'];

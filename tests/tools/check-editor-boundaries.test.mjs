@@ -292,37 +292,49 @@ test('跨平台纯字符串：Windows 盘符/UNC 绝对路径归一化为 POSIX 
   );
 });
 
-test('符号链接规范化：软链指向禁止目录、仓库外或跨目录传递相对导入均按真实路径校验', t => {
-  const dir = makeTempRepo(t, {
+test('符号链接规范化：目录链接指向禁止目录、仓库外或跨目录传递相对导入均按真实路径校验', t => {
+  const isWin = process.platform === 'win32';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-boundaries-'));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-symlink-out-'));
+  const links = [
+    [path.join(dir, 'core/backends'), path.join(dir, 'core/media/geom/alias-dir')],
+    [outsideDir, path.join(dir, 'core/media/geom/ext-dir')],
+    [path.join(dir, 'core/other'), path.join(dir, 'core/media/geom/hop-dir')],
+  ];
+  t.after(() => {
+    for (const [, link] of links) {
+      try {
+        (isWin ? fs.rmdirSync : fs.unlinkSync)(link);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  });
+  const files = {
     'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
     'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
-    'core/media/geom/index.mjs': "import { a } from './alias.mjs';\nimport { b } from './ext.mjs';\nimport { c } from './hop.mjs';\nexport const out = [a, b, c];\n",
+    'core/media/geom/index.mjs': "import { a } from './alias-dir/secret.mjs';\nimport { b } from './ext-dir/leak.mjs';\nimport { c } from './hop-dir/real.mjs';\nexport const out = [a, b, c];\n",
     'core/backends/secret.mjs': 'export const a = 1;\n',
     'core/other/real.mjs': "import { s } from './sibling.mjs';\nexport const c = s;\n",
     'core/other/sibling.mjs': "import fs from 'node:fs';\nexport const s = fs;\n",
-  });
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-symlink-out-'));
-  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
-  const outsideFile = path.join(outsideDir, 'leak.mjs');
-  fs.writeFileSync(outsideFile, 'export const b = 2;\n', 'utf8');
-
-  try {
-    fs.symlinkSync(path.join(dir, 'core/backends/secret.mjs'), path.join(dir, 'core/media/geom/alias.mjs'));
-    fs.symlinkSync(outsideFile, path.join(dir, 'core/media/geom/ext.mjs'));
-    fs.symlinkSync(path.join(dir, 'core/other/real.mjs'), path.join(dir, 'core/media/geom/hop.mjs'));
-  } catch (err) {
-    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
-      t.skip('Windows 无符号链接权限');
-      return;
-    }
-    throw err;
+  };
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
   }
+  fs.writeFileSync(path.join(outsideDir, 'leak.mjs'), 'export const b = 2;\n', 'utf8');
+
+  const linkType = isWin ? 'junction' : 'dir';
+  for (const [target, link] of links) fs.symlinkSync(target, link, linkType);
 
   const res = checkEditorBoundaries({ root: dir });
   assert.equal(res.ok, false);
   const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
   assert.ok(geomLeaks.some(l => l.kind === 'forbidden-path' && l.target === 'core/backends/secret.mjs'), JSON.stringify(geomLeaks));
-  assert.ok(geomLeaks.some(l => l.kind === 'outside-repo' && l.specifier === './ext.mjs'), JSON.stringify(geomLeaks));
+  assert.ok(geomLeaks.some(l => l.kind === 'outside-repo' && l.specifier === './ext-dir/leak.mjs'), JSON.stringify(geomLeaks));
   assert.ok(geomLeaks.some(l => l.kind === 'forbidden-node-builtin' && l.file === 'core/other/sibling.mjs'), JSON.stringify(geomLeaks));
 });
 

@@ -46,15 +46,26 @@ function canonicalizePath(targetAbs) {
   }
 }
 
-/** 校验清单输出路径不得落入任何被扫描的归档/基线根目录内，防止自指漂移。 */
-export function findScannedDirForOutPath(rootAbs, outAbs) {
-  const canonRoot = canonicalizePath(rootAbs);
-  const canonOut = canonicalizePath(outAbs);
-  const rel = toPosix(path.relative(canonRoot, canonOut));
+function canonicalizeEntryPath(targetAbs) {
+  const resolved = path.resolve(targetAbs);
+  const parent = path.dirname(resolved);
+  if (parent === resolved) return resolved;
+  return path.join(canonicalizePath(parent), path.basename(resolved));
+}
+
+function matchScannedTopDir(canonRoot, candidateAbs) {
+  const rel = toPosix(path.relative(canonRoot, candidateAbs));
   if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
   const firstSeg = rel.split('/')[0];
   const compare = process.platform === 'win32' ? firstSeg.toLowerCase() : firstSeg;
   return SCANNED_TOP_DIRS.find((dir) => dir === compare) ?? null;
+}
+
+/** 校验清单输出路径不得落入任何被扫描的归档/基线根目录内，防止自指漂移。 */
+export function findScannedDirForOutPath(rootAbs, outAbs) {
+  const canonRoot = canonicalizePath(rootAbs);
+  return matchScannedTopDir(canonRoot, canonicalizeEntryPath(outAbs))
+    ?? matchScannedTopDir(canonRoot, canonicalizePath(outAbs));
 }
 
 function collectTreeFiles(dirAbs, baseRel = '', { skipTopLevelDirs = new Set() } = {}) {

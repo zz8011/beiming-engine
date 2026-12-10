@@ -6,8 +6,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString, parseLoopbackUrl,
-  probeLoopbackEndpoint, runLightweightChecks, tryReadJson,
+  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString, isValidHttpApiUrl,
+  parseLoopbackUrl, probeLoopbackEndpoint, runLightweightChecks, tryReadJson,
 } from './lib/capability-probes.mjs';
 export { parseLoopbackUrl, probeLoopbackEndpoint };
 import { defineCommand, isMain, runCli, usageError } from './lib/cli.mjs';
@@ -458,10 +458,11 @@ export async function collectCapabilities({
     total: canDo.length,
   };
 
-  const apiProbeOk = !probeLoopback
+  const apiUrlValid = isValidHttpApiUrl(apiUrlRaw, DEFAULT_API_URL);
+  const apiProbeOk = apiUrlValid && (!probeLoopback
     || (apiProbe?.probed
       ? Boolean(apiProbe.reachable && apiProbe.identified)
-      : (apiProbe?.skipped === 'non-loopback' || apiProbe?.skipped === 'unsupported-protocol'));
+      : (apiProbe?.skipped === 'non-loopback' || apiProbe?.skipped === 'unsupported-protocol')));
 
   const mcp = {
     recommended: 'node tools/mcp/hub.mjs',

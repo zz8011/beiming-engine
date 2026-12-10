@@ -520,23 +520,29 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
     'src/decoy.mjs': 'export const d = 0;\n',
     'src/real.mjs': 'export const r = 1;\n',
     'src/entry.test.mjs': 'export default function h() {\n  return "from \'./decoy.mjs\'";\n}\nimport { r } from \'./real.mjs\';\nexport const ok = r;\n',
-    'pkg/__init__.py': '',
-    'pkg/parent_mod.py': 'P = 1\n',
-    'pkg/sub/__init__.py': '',
-    'pkg/sub/a.py': 'A = 1\n',
-    'pkg/sub/b.py': 'B = 2\n',
-    'pkg/sub/nested/__init__.py': '',
-    'pkg/sub/nested/leaf_one.py': 'L1 = 1\n',
-    'pkg/sub/nested/leaf_two.py': 'L2 = 2\n',
+    'pkg/__init__.py': '', 'pkg/parent_mod.py': 'P = 1\n', 'pkg/b.py': 'B2 = 2\n',
+    'pkg/sub/__init__.py': '', 'pkg/sub/a.py': 'A = 1\n', 'pkg/sub/b.py': 'B = 2\n',
+    'pkg/sub/nested/__init__.py': '', 'pkg/sub/nested/leaf_one.py': 'L1 = 1\n', 'pkg/sub/nested/leaf_two.py': 'L2 = 2\n',
     'pkg/sub/test_rel.py': 'from . import a, b as b_alias\nfrom .. import parent_mod\nfrom .nested import (\n    leaf_one,\n    leaf_two as lt,  # inline comment\n)\n',
+    'core/api/shared.mjs': 'export const s = 1;\n',
+    'tests/core/base.test.mjs': "import { s } from '../../core/api/shared.mjs';\nexport const b = s;\n",
+    'tests/offscreen/mod-req.test.mjs': "const s = module.require('../../core/api/shared');\nexport const m = s;\n",
+    'tests/audio/test_semi.py': 'import pkg.b; y = 2\n',
+    'pkg/sub/test_semi.py': 'from . import a; x = 1\n',
   };
   for (const [rel, body] of Object.entries(files)) {
     const abs = path.join(dir, rel);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, body, 'utf8');
   }
-  const g = buildTiaGraph(dir, { trackedFiles: Object.keys(files), suites: [{ domain: 'demo', kind: 'node', files: ['src/entry.test.mjs', 'pkg/sub/test_rel.py'] }] });
+  const g = buildTiaGraph(dir, {
+    trackedFiles: Object.keys(files),
+    suites: [{ domain: 'demo', kind: 'node', files: ['src/entry.test.mjs', 'pkg/sub/test_rel.py', 'pkg/sub/test_semi.py'] }, { domain: 'core', kind: 'node', files: ['tests/core/base.test.mjs'] }, { domain: 'offscreen', kind: 'node', files: ['tests/offscreen/mod-req.test.mjs'] }, { domain: 'audio', kind: 'python', files: ['tests/audio/test_semi.py'] }],
+  });
   assert.ok(g.affectedTests('src/real.mjs').has('src/entry.test.mjs'), 'export default 不得跨行吞噬后续真实 import');
+  assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/offscreen/mod-req.test.mjs'), '无后缀 module.require 不得漏检');
+  assert.ok(classifyCiPaths(['core/api/shared.mjs'], { gitNull: true, tiaGraph: g }).route.domains.includes('offscreen'), 'module.require 跨测试域不得丢失受影响域');
+  assert.ok([...g.affectedTests('pkg/b.py')].map(domainOf).includes('audio') && g.affectedTests('pkg/sub/a.py').has('pkg/sub/test_semi.py'), 'Python 分号同行语句不得丢失受影响域');
   for (const pyDep of ['pkg/sub/a.py', 'pkg/sub/b.py', 'pkg/parent_mod.py', 'pkg/sub/nested/leaf_one.py', 'pkg/sub/nested/leaf_two.py']) {
     assert.ok(g.affectedTests(pyDep).has('pkg/sub/test_rel.py'), `Python 相对导入遗漏子模块 ${pyDep}`);
   }
