@@ -61,8 +61,8 @@ export const BACKEND_ALIAS_MAP = Object.freeze({
 
 /**
  * 把别名或规范 ID 解析成规范后端 ID；非法类型、不安全键、未知非规范 ID 一律 Fail-Closed。
- * 自定义后缀走 PR #50 Custom Suffix Guard：只放行语法完整的 beiming-<label> / ext.<label>[.<label>]*，
- * 不做前缀直通；语法与 caps/1.0 BackendId Canonical Regex 同源（EXP-PR56-R1-P2-3）。
+ * 自定义后缀只放行语法完整的 beiming-<label> / ext.<label>[.<label>]*，不做前缀直通；
+ * 语法与 caps/1.0 的 isCanonicalBackendId 同源。
  */
 export function resolveBackendAlias(id) {
   if (typeof id !== 'string' || !ID_RE.test(id) || unsafeKey(id)) {
@@ -85,16 +85,14 @@ function frozenCapabilities(canonicalId) {
 }
 
 /**
- * 默认宿主缺少 loadModule 时的 Fail-Fast 契约（PR95-default-webgpu-module-loader）：
- * core/* 零动态 import（beiming/kernel/guard.mjs 的 no-dynamic-bypass 红线，core 一律不白名单），统一后端工厂
- * 不能自带按运行期路径 import 的作品模块加载器；标准编译镜头的字符串 shot.module 必须由调用方
- * （非严格根的宿主/路线运行时）显式注入 loadModule，或直接传入 { build } 模块对象。
+ * 默认宿主缺少 loadModule 时的 Fail-Fast 契约桩：统一后端工厂不做动态 import，不自带按运行期路径
+ * import 作品模块的加载器；标准编译镜头的字符串 shot.module 必须由调用方经 createRenderBackend({ loadModule }) 显式注入加载器。
  */
 export function requireInjectedLoadModule(modulePath) {
   throw new CoreError({
     code: 'INVALID_VALUE',
     path: '/module',
-    expected: '调用方显式注入 loadModule 作品模块加载器（或传入 { build } 模块对象）；core/* 禁止动态 import，统一后端工厂不自带加载器',
+    expected: '调用方经 createRenderBackend({ id, loadModule }) 显式注入作品模块加载器',
     received: modulePath,
   });
 }
@@ -113,16 +111,15 @@ function missingHostBackend(canonicalId, expected = MISSING_HOST) {
 }
 
 /**
- * 默认宿主的真实能力（PR95-default-webgpu-capabilities-match）：core/backends/webgpu/host.mjs 的 createHost() 只交 color pixels
- * （renderFrame 返回 Uint8Array）且不实现 queryScene，故默认路径的 aov / sceneQuery 均为空，绝不虚报。
+ * 默认宿主的真实能力：core/backends/webgpu/host.mjs 的 createHost() 只交 color pixels（renderFrame 返回 Uint8Array）
+ * 且不实现 queryScene，故默认路径的 aov / sceneQuery 均为空。
  */
 const DEFAULT_HOST_CAPABILITIES = Object.freeze({ aov: Object.freeze([]), sceneQuery: Object.freeze([]) });
 
 function createDefaultWebGpu(canonicalId, options) {
   const { openHost, openOffscreenHost, resolveModulePath, probe, loadModule } = options;
   const usesDefaultHost = openHost === undefined && openOffscreenHost === undefined;
-  // 默认宿主的 loadModule 契约（PR95-default-webgpu-module-loader）：只用调用方显式注入的加载器；
-  // 缺省时字符串 module 在装载前即由契约桩 Fail-Fast，统一后端工厂绝不动态 import。
+  // 默认宿主只认调用方显式注入的加载器；缺省时字符串 module 在装载前由契约桩拒绝。
   const hostLoadModule = typeof loadModule === 'function' ? loadModule : requireInjectedLoadModule;
   const resolvedOffscreen = openOffscreenHost !== undefined
     ? openOffscreenHost
@@ -153,9 +150,9 @@ const ADAPTER_FACTORIES = Object.freeze({
  * 创建标准 RenderBackend（覆盖全部 8 类规范后端：7 内置 + ext.<id>）：
  * - beiming-webgpu 默认绑定统一 WebGPU/TSL 离屏宿主，缺 WebGPU 时 Fail-Closed 抛 ENV_BACKEND_UNAVAILABLE；
  *   默认宿主 capabilities 按其真实实现收窄（仅 color pixels，无 aov / sceneQuery）；字符串 module 必须由调用方
- *   显式注入 loadModule（core/* 禁止动态 import），缺省即 Fail-Fast（requireInjectedLoadModule）；
+ *   显式注入 loadModule，缺省即 Fail-Fast（requireInjectedLoadModule）；
  * - beiming-raea / beiming-pt / beiming-vork / beiming-core-pt / ext.blender 经薄 ipc-jsonl 适配器接入，缺二进制或 D21 锁失配 Fail-Closed；
- * - 自定义后缀后端（PR #50 Guard 放行的 beiming-* / ext.*）提供 command 时返回 ipc-jsonl 适配器；
+ * - 自定义后缀后端（beiming-* / ext.*）提供 command 时返回 ipc-jsonl 适配器；
  * - 其余（beiming-page、未提供 command 的自定义后缀）返回缺宿主占位描述符，open() 抛 ENV_BACKEND_MISSING。
  */
 export function createRenderBackend(options = {}) {

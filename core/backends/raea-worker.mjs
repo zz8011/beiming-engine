@@ -39,6 +39,9 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 let tmpDirs = [];
 let sessionState = { entry: null, width: null, height: null, fps: null };
 const activeChildren = new Set();
+// 在途回收链（child → Promise）与已回收集合：同一 child 只回收一次，停机须等在途链全部落定。
+const reapsInFlight = new Map();
+const reapedChildren = new WeakSet();
 let shuttingDown = false;
 let shutdownPromise = null;
 let requestQueue = Promise.resolve();
@@ -121,10 +124,7 @@ function runtimeEnv() {
   return env;
 }
 
-/**
- * 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false，绝不盲发。
- * signal=0 即存活探测（processGroupAlive）：组内还有成员才有可收尾的对象。
- */
+/** 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false。signal=0 即存活探测。 */
 function signalProcessGroup(pid, signal) {
   if (process.platform === 'win32' || !pid) return false;
   try { process.kill(-pid, signal); return true; } catch { return false; }
@@ -164,18 +164,26 @@ function runWin32Taskkill(pid) {
   });
 }
 
+/** 同一 child 只跑一条回收链：在途的复用同一 Promise；已落定的 child 不发信号（leader 早已退出，其组号可能已被别的进程组占用）。 */
+function killAndReapChild(child) {
+  if (!child || reapedChildren.has(child)) return Promise.resolve();
+  if (!reapsInFlight.has(child)) {
+    reapsInFlight.set(child, reapChildOnce(child).finally(() => { reapsInFlight.delete(child); reapedChildren.add(child); }));
+  }
+  return reapsInFlight.get(child);
+}
+
 /**
  * 终止并回收原生孙进程树（POSIX 进程组 SIGTERM → 宽限 → 组仍在才 SIGKILL；Windows 先 taskkill /T /F 整树清理再兜底 SIGKILL）。
- * 组级收尾独立于 leader 存活（PR62-RAEA-LEADER-EXIT-GROUPSIG，与 core-pt-worker.mjs 同一修法）：leader 先退出不清组级升级定时器，
- * 免疫 SIGTERM 的同组孙进程在宽限期满后被 SIGKILL 补收；leader 已退出时不再对 -pgid 盲发信号（防误杀收尾中的组与 pgid 复用）。
+ * 组级收尾独立于 leader 存活：leader 先退出不清组级升级定时器，免疫 SIGTERM 的同组孙进程在宽限期满后被 SIGKILL 补收；
+ * leader 退出后只在组内仍有成员时才向整组发信号。
  */
-async function killAndReapChild(child) {
-  if (!child) return;
+async function reapChildOnce(child) {
   if (child.exitCode !== null || child.signalCode !== null) {
-    // leader 已退出但同组仍有成员：宽限后才升级 SIGKILL；定时器必须 ref（事件循环可能已无 ref 句柄，unref 会在升级前自然退出）。
+    // 调用时 leader 已退出：组内仍有成员才先 SIGTERM、宽限后 SIGKILL；定时器必须 ref（事件循环可能已无 ref 句柄）。
     if (signalProcessGroup(child.pid, 'SIGTERM')) {
       await new Promise((resolve) => setTimeout(resolve, CHILD_KILL_GRACE_MS));
-      signalProcessGroup(child.pid, 'SIGKILL');
+      if (processGroupAlive(child.pid)) signalProcessGroup(child.pid, 'SIGKILL');
     }
     activeChildren.delete(child);
     return;
@@ -324,13 +332,15 @@ function cleanupTmp() {
   tmpDirs = [];
 }
 
-/** 幂等停机：并发回收所有活跃原生孙进程树，清理临时目录，关闭 readline 后退出。 */
+/** 幂等停机：回收所有活跃原生孙进程树并等在途回收链落定，清理临时目录，关闭 readline 后退出。 */
 function shutdownAndExit(code = 0, replyId = null) {
   if (shutdownPromise) return shutdownPromise;
   shuttingDown = true;
   sessionState = { entry: null, width: null, height: null, fps: null };
   shutdownPromise = (async () => {
     await Promise.all([...activeChildren].map((child) => killAndReapChild(child)));
+    // 在途回收链（含 leader 已退后的组级升级定时器）全部落定后才退出，否则 process.exit 会掐掉尚未发出的 SIGKILL。
+    for (let pending = [...reapsInFlight.values()]; pending.length > 0; pending = [...reapsInFlight.values()]) await Promise.allSettled(pending);
     cleanupTmp();
     rl.close();
     if (replyId !== null) {

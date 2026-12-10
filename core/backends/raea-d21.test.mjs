@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -120,7 +121,7 @@ if (args[0] === 'render') {
     return;
   }
   if (entry.startsWith('hang-tree:')) {
-    // PR62-RAEA-LEADER-EXIT-GROUPSIG 复现：leader（本进程）收 SIGTERM 即退，同进程组的孙进程免疫 SIGTERM。
+    // 组级回收夹具：leader（本进程）收 SIGTERM 即退，同进程组的孙进程免疫 SIGTERM。
     const treePidFile = entry.slice('hang-tree:'.length);
     require('node:child_process').spawn(
       process.execPath,
@@ -403,13 +404,20 @@ test('RAEA 支持标准 FilmIR shot.module 场景打开并完成 renderFrame(0, 
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function isPidAlive(pid) {
+/** /proc/<pid>/stat 的状态位；comm 可含空格与括号，故取最后一个 ')' 之后隔一位的字符。 */
+const statState = (stat) => stat[stat.lastIndexOf(')') + 2] ?? null;
+const procStateOf = (pid) => {
+  try { return statState(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return null; }
+};
+
+/** 存活判定：kill(pid, 0) 报 ESRCH 即已退出；僵尸（状态 Z）只剩待收尸的表项，同样视为已终止。 */
+function isPidAlive(pid, stateOf = procStateOf) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (err) {
     return err?.code === 'EPERM';
   }
+  return stateOf(pid) !== 'Z';
 }
 
 async function waitForPidFile(pidFile, maxAttempts = 200) {
@@ -431,6 +439,25 @@ async function waitForPidExit(pid, maxAttempts = 200) {
   }
   return !isPidAlive(pid);
 }
+
+test('waitForPidExit 把僵尸态视为已终止：注入 /proc 状态位全平台断言，Linux 上另用同步阻塞期间的真实僵尸验证', async () => {
+  // 注入断言：只有状态位 Z 判死；其余状态与读不到（非 Linux）仍按 kill(pid, 0) 的结果。
+  for (const [state, expected] of [['Z', false], ['R', true], ['S', true], ['D', true], [null, true]]) {
+    assert.equal(isPidAlive(process.pid, () => state), expected, `state=${String(state)}`);
+  }
+  assert.equal(isPidAlive(2147483647), false, '不存在的 pid 仍判已终止');
+  assert.equal(statState('7 (Web Content) Z 1 7'), 'Z', 'comm 含空格');
+  assert.equal(statState('7 (a) b) R 1 7'), 'R', 'comm 含括号时取最后一个 ) 之后');
+  if (process.platform !== 'linux') return; // 非 Linux 无 /proc，真实僵尸无从构造：上面的注入断言就是本用例的全部分母
+  // 真实僵尸：主线程同步阻塞期间事件循环不处理 SIGCHLD，已退出的子进程停在 Z 态——PID 1 不收尸的容器里孙进程即此状态。
+  const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  let state = null;
+  for (let i = 0; i < 5000 && state !== 'Z'; i++) { state = procStateOf(child.pid); if (state !== 'Z') Atomics.wait(sleeper, 0, 0, 2); }
+  assert.equal(state, 'Z', '已退出的子进程在同步阻塞期间应停在僵尸态');
+  assert.equal(isPidAlive(child.pid), false, '僵尸应判为已终止');
+  assert.equal(await waitForPidExit(child.pid, 1), true);
+});
 
 test('RAEA 透传 shot.output.fps（含 24/1 与 30000/1001 有理数）并过滤非法 fps', async (t) => {
   const inst = await makeD21Install(t);
@@ -526,7 +553,7 @@ test(
     });
 
     // 1. AbortSignal 取消：leader 收 SIGTERM 即退而孙进程免疫 SIGTERM——
-    //    修复前 leader 的 exit 事件会清掉组级 SIGKILL 定时器，孙进程成为孤儿继续占用 GPU。
+    //    leader 的 exit 事件不得清掉组级 SIGKILL 定时器，否则孙进程成为孤儿继续占用 GPU。
     const pidFileAbort = path.join(inst.repo, 'raea-tree-grandchild-abort.pid');
     const controller = new AbortController();
     const sessionAbort = await backend.open(

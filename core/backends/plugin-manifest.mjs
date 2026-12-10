@@ -13,7 +13,7 @@ const PLUGIN_ID_RE = /^[a-z][a-z0-9._-]{1,63}$/;
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 /**
- * 强 copyleft 许可族（EXP-PR56-P2-3）：license 命中任一族名即视为 copyleft，禁止 in-process 装载、强制 subprocess 隔离。
+ * 强 copyleft 许可族：license 命中任一族名即视为 copyleft，禁止 in-process 装载、强制 subprocess 隔离。
  * 按族名整词匹配以覆盖其全部版本与后缀：GPL/AGPL/LGPL 之外补齐 EPL（EPL-2.0）、OSL（OSL-3.0）、EUPL（EUPL-1.2）、SSPL。
  */
 const COPYLEFT_RE = /\b(?:GPL|AGPL|LGPL|EPL|OSL|EUPL|SSPL)\b/i;
@@ -42,10 +42,10 @@ function freezeNonEmptyStringArray(value, path) {
   const out = [];
   for (let i = 0; i < value.length; i++) {
     if (typeof value[i] !== 'string') fail(`${path}/${i}`, '非空安全字符串', value[i]);
-    // normalize-before-validate（EXP-PR56-R1-P2-1）：先 trim，再对规范化结果做 unsafeKey 校验并返回它。
-    const item = value[i].trim();
-    if (!item || unsafeKey(item)) fail(`${path}/${i}`, '非空安全字符串', value[i]);
-    out.push(item);
+    // 先 trim，再对去空白后的值做 unsafeKey 校验，并返回去空白后的值。
+    const trimmed = value[i].trim();
+    if (!trimmed || unsafeKey(trimmed)) fail(`${path}/${i}`, '非空安全字符串', value[i]);
+    out.push(trimmed);
   }
   return Object.freeze(out);
 }
@@ -58,7 +58,7 @@ const KIND_VALIDATORS = Object.freeze({
       fail('/manifest/caps/backendId', `与 /manifest/backendId 一致（${rawBackendId}）`, capsBackendId);
     }
     const backendId = rawBackendId ?? capsBackendId;
-    // 与 caps/1.0、resolveBackendAlias 同一个单源谓词（EXP-PR56-R1-P2-3）：清单里的 backendId 必须能直接喂给后端工厂。
+    // 与 caps/1.0、resolveBackendAlias 同一个单源谓词：清单里的 backendId 必须能直接喂给后端工厂。
     if (!isCanonicalBackendId(backendId)) {
       fail('/manifest/backendId', 'beiming-* 或 ext.* 规范后端标识', backendId);
     }
