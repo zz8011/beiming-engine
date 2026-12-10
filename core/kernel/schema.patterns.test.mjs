@@ -93,7 +93,7 @@ const REWRITES = [
 const SCHEMA_FILE = file => /(^|\/)[^/]*schema[^/]*\.json$/i.test(file) || /(^|\/)[^/]*schema[^/]*\//i.test(file);
 const NOT_PRODUCT_SOURCE = /(?:^|\/)(?:tests?|cases|vendor|fixtures|node_modules|\.venv)(?:\/|$)|\.test\.[cm]?[jt]s$/;
 const INLINE_TRIGGER = "pattern(Properties)?[[:space:]]*:[[:space:]]*['\"]";
-const INLINE_LITERAL = /\bpattern(Properties)?\s*:\s*(['"])((?:\\.|(?!\2)[^\\\n])*)\2/g;
+const INLINE_LITERAL = /\bpattern(?:Properties)?\s*:\s*(['"])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 
 function git(args) {
   const run = spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -147,7 +147,8 @@ test('inline pattern literals in non-test sources take the linear fast path', t 
   const hits = [];
   for (const file of run.stdout.split('\0').filter(Boolean)) {
     if (NOT_PRODUCT_SOURCE.test(file)) continue;
-    for (const match of readFileSync(join(repoRoot, file), 'utf8').matchAll(INLINE_LITERAL)) hits.push({ file, source: runInNewContext(match[0].slice(match[0].indexOf(match[2]) - 1)) });
+    // 只求值引号字面量本身（正则保证体内没有未转义的同名引号），拿到与 JS 引擎一致的解码结果。
+    for (const match of readFileSync(join(repoRoot, file), 'utf8').matchAll(INLINE_LITERAL)) hits.push({ file, source: runInNewContext(match[1] + match[2] + match[1]) });
   }
   assert.ok(hits.length > 0, '枚举不到内联 pattern 字面量');
   assert.ok(hits.some(hit => hit.source === '^[A-Za-z0-9_-]+\\.(glb|stl)$'), 'API 契约的资产文件名 pattern 应在枚举范围内');
