@@ -109,6 +109,7 @@ def _kernel_lock(stream, deadline, timeout_message, max_timeout):
             time.sleep(min(remaining, random.uniform(delay / 2, delay)))
             delay = min(0.2, delay * 2)
 
+    owner_pid = None if windows else os.getpid()
     try:
         yield
     finally:
@@ -116,7 +117,7 @@ def _kernel_lock(stream, deadline, timeout_message, max_timeout):
             if windows:
                 stream.seek(0)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
+            elif os.getpid() == owner_pid:
                 fcntl.flock(fd, fcntl.LOCK_UN)
 
 

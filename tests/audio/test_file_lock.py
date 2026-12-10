@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import errno
+import multiprocessing
 import os
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ProcessPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path, PureWindowsPath
 from unittest import mock
 
@@ -326,7 +328,34 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
                         pass
 
 
+def _acquire_without_waiting(target):
+    with _file_lock._lock_file(target, timeout=0.0):
+        return True
+
+
 class FileLockContentionTest(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'POSIX flock fork semantics')
+    def test_fork_child_exiting_context_preserves_parent_lock(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context('spawn')) as contender,
+        ):
+            target = Path(td) / 'index'
+            with ExitStack() as owner:
+                owner.enter_context(_file_lock._lock_file(target))
+                child_pid = os.fork()
+                if child_pid == 0:
+                    try:
+                        owner.close()
+                    except BaseException:
+                        os._exit(1)
+                    os._exit(0)
+
+                self.assertEqual(os.waitpid(child_pid, 0), (child_pid, 0))
+                with self.assertRaises(TimeoutError):
+                    contender.submit(_acquire_without_waiting, target).result()
+            self.assertTrue(contender.submit(_acquire_without_waiting, target).result())
+
     def test_reverse_alias_order_serializes_threads(self):
         with tempfile.TemporaryDirectory() as td:
             a, b = Path(td) / 'a', Path(td) / 'b'
