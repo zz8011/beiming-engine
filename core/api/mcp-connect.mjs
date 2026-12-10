@@ -75,9 +75,10 @@ async function createLockAtomically(lockPath, payloadText) {
   const tmpPath = `${lockPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await fs.writeFile(tmpPath, payloadText, { mode: 0o600, flag: 'wx' });
+    const tmpStat = await fs.lstat(tmpPath);
     try {
       await fs.link(tmpPath, lockPath);
-      return await fs.lstat(lockPath).catch(missing);
+      return tmpStat;
     } catch (err) {
       if (err?.code === 'EEXIST') return null;
       if (!['EPERM', 'EXDEV', 'ENOTSUP', 'ENOSYS'].includes(err?.code)) throw err;
@@ -91,26 +92,41 @@ async function createLockAtomically(lockPath, payloadText) {
   try { await handle.writeFile(payloadText, 'utf8'); return await handle.stat(); } finally { await handle.close(); }
 }
 
-/** 在次级回收锁内按 inode 二次校验后摘除陈旧锁，防止并发竞争误删活锁。 */
+/** 在次级回收锁内按 inode 二次校验后摘除陈旧锁，防止并发竞争误删活锁与活 .reclaim。 */
 async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs, now = Date.now) {
   const reclaimPath = `${lockPath}.reclaim`;
-  let handle;
-  try { handle = await fs.open(reclaimPath, 'wx', 0o600); } catch (err) {
-    if (err?.code !== 'EEXIST') throw err;
-    const rStat = await fs.lstat(reclaimPath).catch(missing);
-    if (rStat && now() - rStat.mtimeMs >= emptyGraceMs) await fs.unlink(reclaimPath).catch(gone);
-    return;
+  const reclaimPayload = JSON.stringify({ pid: process.pid, at: now(), nonce: randomBytes(8).toString('hex') });
+  const myReclaimStat = await createLockAtomically(reclaimPath, reclaimPayload);
+  if (!myReclaimStat) {
+    const rHeld = await inspectLock(reclaimPath);
+    const reclaimStale = rHeld.kind === 'foreign'
+      || (rHeld.kind === 'file' && Number.isSafeInteger(rHeld.owner) && !isPidAlive(rHeld.owner))
+      || (rHeld.kind === 'file' && rHeld.owner === null && now() - rHeld.stat.mtimeMs >= emptyGraceMs);
+    if (reclaimStale) {
+      const curReclaim = await fs.lstat(reclaimPath).catch(missing);
+      if (sameInode(curReclaim, rHeld.stat)) await fs.unlink(reclaimPath).catch(gone);
+    }
+    return false;
   }
   try {
     const fresh = await inspectLock(lockPath);
-    if (fresh.kind === 'missing' || !sameInode(fresh.stat, expectedStat)) return;
+    if (fresh.kind === 'missing') return true;
+    if (!sameInode(fresh.stat, expectedStat)) return false;
     const canDrop = fresh.kind === 'foreign'
       || (Number.isSafeInteger(fresh.owner) && !isPidAlive(fresh.owner))
       || (fresh.owner === null && now() - fresh.stat.mtimeMs >= emptyGraceMs);
-    if (canDrop) await fs.unlink(lockPath).catch(gone);
+    if (canDrop) {
+      const curReclaim = await fs.lstat(reclaimPath).catch(missing);
+      const curLock = await fs.lstat(lockPath).catch(missing);
+      if (sameInode(curReclaim, myReclaimStat) && sameInode(curLock, expectedStat)) {
+        await fs.unlink(lockPath).catch(gone);
+        return true;
+      }
+    }
+    return false;
   } finally {
-    await handle.close().catch(() => {});
-    await fs.unlink(reclaimPath).catch(gone);
+    const curReclaim = await fs.lstat(reclaimPath).catch(missing);
+    if (sameInode(curReclaim, myReclaimStat)) await fs.unlink(reclaimPath).catch(gone);
   }
 }
 
@@ -127,12 +143,15 @@ export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs
       };
     }
     const held = await inspectLock(lockPath);
-    if (held.kind === 'missing') continue;
-    const staleEmpty = held.kind === 'file' && held.owner === null && now() - held.stat.mtimeMs >= emptyGraceMs;
-    const deadOwner = held.kind === 'file' && Number.isSafeInteger(held.owner) && !isPidAlive(held.owner);
-    if (held.kind === 'foreign' || deadOwner || staleEmpty) {
-      await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now);
-      continue;
+    if (held.kind === 'missing') {
+      if (now() < deadline) continue;
+    } else {
+      const staleEmpty = held.kind === 'file' && held.owner === null && now() - held.stat.mtimeMs >= emptyGraceMs;
+      const deadOwner = held.kind === 'file' && Number.isSafeInteger(held.owner) && !isPidAlive(held.owner);
+      if (held.kind === 'foreign' || deadOwner || staleEmpty) {
+        const reclaimed = await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now);
+        if (reclaimed && now() < deadline) continue;
+      }
     }
     if (now() >= deadline) {
       throw attachEnvelope(new CoreError({
@@ -142,7 +161,7 @@ export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs
         received: lockPath,
       }));
     }
-    await sleepImpl(20);
+    await sleepImpl(Math.min(20, Math.max(0, deadline - now())));
   }
 }
 

@@ -33,6 +33,8 @@ const FRAMES_RENDER_EVENTS = new Set([
   'film.rev.bumped',
 ]);
 
+const DEFAULT_MAX_IMAGE_CACHE_ENTRIES = 64;
+
 /**
  * Fetch protected same-origin `/v1/*` images with Bearer auth into revocable Object URLs.
  * Foreign origins never receive the Bearer token.
@@ -40,33 +42,81 @@ const FRAMES_RENDER_EVENTS = new Set([
 export function createAuthImageLoader({
   token = '', baseUrl = '', fetchImpl = globalThis.fetch,
   URLImpl = globalThis.URL, AbortControllerImpl = globalThis.AbortController,
+  maxCacheEntries = DEFAULT_MAX_IMAGE_CACHE_ENTRIES,
 } = {}) {
   const cleanToken = String(token ?? '').trim();
+  const normalizedBaseUrl = String(baseUrl ?? '').trim().replace(/\/+$/, '');
+  const cacheLimit = Number.isInteger(maxCacheEntries) && maxCacheEntries > 0
+    ? maxCacheEntries
+    : DEFAULT_MAX_IMAGE_CACHE_ENTRIES;
   const cache = new Map(), inFlight = new Map(), controllers = new Set();
   let disposed = false;
 
-  function isProtectedUrl(rawUrl) {
-    if (!cleanToken || typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  function resolveProtectedUrl(rawUrl) {
+    if (!cleanToken || typeof rawUrl !== 'string') return null;
     const trimmed = rawUrl.trim();
-    if (trimmed.startsWith('/v1/') || (baseUrl && trimmed.startsWith(`${baseUrl}/v1/`))) return true;
-    try {
-      const origin = baseUrl ? new URLImpl(baseUrl).origin : (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : null);
-      if (!origin) return false;
-      const parsed = new URLImpl(trimmed, origin);
-      return parsed.origin === origin && parsed.pathname.startsWith('/v1/');
-    } catch { return false; }
+    if (!trimmed) return null;
+    const baseCandidate = normalizedBaseUrl
+      || (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : '');
+    let apiOrigin = null;
+    let resolveBase = null;
+    if (baseCandidate && typeof URLImpl === 'function') {
+      try {
+        const parsedBase = new URLImpl(baseCandidate);
+        if (parsedBase.origin && parsedBase.origin !== 'null') {
+          apiOrigin = parsedBase.origin;
+          resolveBase = `${baseCandidate.replace(/\/+$/, '')}/`;
+        }
+      } catch { /* fall back to strict /v1/ path handling below */ }
+    }
+    if (apiOrigin && resolveBase) {
+      try {
+        const parsed = new URLImpl(trimmed, resolveBase);
+        return parsed.origin === apiOrigin && parsed.pathname.startsWith('/v1/') ? parsed.href : null;
+      } catch {
+        return null;
+      }
+    }
+    if (trimmed.startsWith('/v1/')) {
+      return normalizedBaseUrl ? `${normalizedBaseUrl}${trimmed}` : trimmed;
+    }
+    return null;
+  }
+
+  function revokeUrl(objUrl) {
+    if (objUrl && typeof URLImpl?.revokeObjectURL === 'function') URLImpl.revokeObjectURL(objUrl);
+  }
+
+  function setCacheEntry(key, objUrl) {
+    if (cache.has(key)) {
+      const prev = cache.get(key);
+      cache.delete(key);
+      if (prev && prev !== objUrl) revokeUrl(prev);
+    }
+    cache.set(key, objUrl);
+    while (cache.size > cacheLimit) {
+      const oldestKey = cache.keys().next().value;
+      const evictedUrl = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      revokeUrl(evictedUrl);
+    }
   }
 
   function bindImage(img, rawUrl) {
     if (!img || !rawUrl) return Promise.resolve(null);
-    if (!isProtectedUrl(rawUrl) || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
+    const targetUrl = resolveProtectedUrl(rawUrl);
+    if (!targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
       img.src = rawUrl;
       return Promise.resolve(rawUrl);
     }
-    const cached = cache.get(rawUrl);
-    if (cached) { img.src = cached; return Promise.resolve(cached); }
-    const targetUrl = rawUrl.startsWith('/') && baseUrl ? `${baseUrl}${rawUrl}` : rawUrl;
-    let pending = inFlight.get(rawUrl);
+    const cached = cache.get(targetUrl);
+    if (cached) {
+      cache.delete(targetUrl);
+      cache.set(targetUrl, cached);
+      img.src = cached;
+      return Promise.resolve(cached);
+    }
+    let pending = inFlight.get(targetUrl);
     if (!pending) {
       const ac = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
       if (ac) controllers.add(ac);
@@ -76,14 +126,14 @@ export function createAuthImageLoader({
           const blob = res?.ok && !disposed && typeof res.blob === 'function' ? await res.blob() : null;
           if (!blob || disposed) return null;
           const objUrl = URLImpl.createObjectURL(blob);
-          cache.set(rawUrl, objUrl);
+          setCacheEntry(targetUrl, objUrl);
           return objUrl;
         })
         .catch(() => null)
-        .finally(() => { inFlight.delete(rawUrl); if (ac) controllers.delete(ac); });
-      inFlight.set(rawUrl, pending);
+        .finally(() => { inFlight.delete(targetUrl); if (ac) controllers.delete(ac); });
+      inFlight.set(targetUrl, pending);
     }
-    if (img.dataset) img.dataset.authSrc = rawUrl;
+    if (img.dataset) img.dataset.authSrc = targetUrl;
     return pending.then((objUrl) => { if (objUrl && !disposed) img.src = objUrl; return objUrl; });
   }
 
@@ -92,7 +142,7 @@ export function createAuthImageLoader({
     for (const ac of controllers) ac.abort();
     controllers.clear();
     inFlight.clear();
-    if (typeof URLImpl?.revokeObjectURL === 'function') for (const objUrl of cache.values()) URLImpl.revokeObjectURL(objUrl);
+    for (const objUrl of cache.values()) revokeUrl(objUrl);
     cache.clear();
   }
 
@@ -145,6 +195,7 @@ export function createWorkbenchApp({
   AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext || null,
   AbortControllerImpl = globalThis.AbortController,
   URLImpl = globalThis.URL,
+  maxCacheEntries = DEFAULT_MAX_IMAGE_CACHE_ENTRIES,
   setTimeoutImpl = globalThis.setTimeout,
   clearTimeoutImpl = globalThis.clearTimeout,
 } = {}) {
@@ -157,7 +208,7 @@ export function createWorkbenchApp({
   // 显式指定初始镜头时锁定 Surface 1 选中目标，缺省时由首帧 frame.ready 自动选镜。
   if (pinnedShotId) framesState.selectedShotId = pinnedShotId;
   const audioMixer = createStemAudioMixer({ fps, AudioContextImpl });
-  const imageLoader = createAuthImageLoader({ token, baseUrl, fetchImpl, URLImpl, AbortControllerImpl });
+  const imageLoader = createAuthImageLoader({ token, baseUrl, fetchImpl, URLImpl, AbortControllerImpl, maxCacheEntries });
 
   // 按镜头索引卡片表：传入 cardsByShot 时严格隔离未知镜头；仅传共享 cards 时保留初始副本作兜底，按 shotId 缓存提交结果。
   const fallbackCards = Array.isArray(cards) ? cards : [];

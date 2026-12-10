@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -506,4 +507,97 @@ test('acquireFileLock recovers stale empty/dead locks quickly and preserves live
     await rel();
   }));
   assert.equal(maxConcurrent, 1, '并发陈旧锁回收后临界区必须严格互斥');
+});
+
+test('PR136-P1-5: 宽限期内 .reclaim 竞争按 deadline 休眠并及时抛出 TIMEOUT_LEASE_EXPIRED，且暂停恢复不得误删活主锁与活 .reclaim', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-lock-p1-5-');
+
+  // 1) 确定性时钟下 timeoutMs < emptyGraceMs：陈旧主锁 + 宽限期内 .reclaim 必须调用 sleepImpl 并在 deadline 内超时（无忙自旋）
+  const lock1 = path.join(base, 'case1.lock');
+  const reclaim1 = `${lock1}.reclaim`;
+  await fs.writeFile(lock1, JSON.stringify({ pid: 999999, at: 1 }), { mode: 0o600 });
+  await fs.writeFile(reclaim1, '', { mode: 0o600 });
+  const r1Mtime = (await fs.lstat(reclaim1)).mtimeMs;
+  let now1 = r1Mtime;
+  const slept1 = [];
+  await assert.rejects(
+    () => acquireFileLock(lock1, {
+      timeoutMs: 35,
+      emptyGraceMs: 250,
+      now: () => now1,
+      sleepImpl: async (ms) => { slept1.push(ms); now1 += ms; },
+    }),
+    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
+  );
+  assert.deepEqual(slept1, [20, 15], '回收竞争退让必须经过 sleepImpl 并在 deadline 内精确超时，禁止忙自旋或拖满宽限期');
+
+  // 2) 持有活 PID 的 .reclaim 即使 mtime 超过 emptyGraceMs 也不得被误删
+  const lock2 = path.join(base, 'case2.lock');
+  const reclaim2 = `${lock2}.reclaim`;
+  await fs.writeFile(lock2, JSON.stringify({ pid: 999999, at: 1 }), { mode: 0o600 });
+  await fs.writeFile(reclaim2, JSON.stringify({ pid: process.pid, at: 1, nonce: 'live-reclaim' }), { mode: 0o600 });
+  const r2Stat = await fs.lstat(reclaim2);
+  let now2 = r2Stat.mtimeMs + 10_000;
+  const slept2 = [];
+  await assert.rejects(
+    () => acquireFileLock(lock2, {
+      timeoutMs: 30,
+      emptyGraceMs: 40,
+      now: () => now2,
+      sleepImpl: async (ms) => { slept2.push(ms); now2 += ms; },
+    }),
+    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
+  );
+  assert.ok(slept2.length > 0);
+  const r2After = await fs.lstat(reclaim2);
+  assert.equal(r2After.ino, r2Stat.ino, '活进程持有的 .reclaim 不得被误删');
+  assert.equal(JSON.parse(await fs.readFile(reclaim2, 'utf8')).nonce, 'live-reclaim');
+
+  // 3) 模拟 .reclaim 竞争：A 获取 .reclaim 并在检验陈旧主锁后暂停，B 接管为新活主锁与新活 .reclaim；A 恢复后不得误删 B 的活锁或活 .reclaim
+  const lock3 = path.join(base, 'case3.lock');
+  const reclaim3 = `${lock3}.reclaim`;
+  await fs.writeFile(lock3, '', { mode: 0o600 });
+  const l3Mtime = (await fs.lstat(lock3)).mtimeMs;
+  let now3 = l3Mtime + 100;
+  let takeoverDone = false;
+  let bLockStat = null;
+  let bReclaimStat = null;
+  const slept3 = [];
+
+  await assert.rejects(
+    () => acquireFileLock(lock3, {
+      timeoutMs: 25,
+      emptyGraceMs: 40,
+      now: () => {
+        // 当 A 已创建 .reclaim 且正处于 reclaimStaleLock 判定 canDrop 时刻，模拟 B 原子替换为新活主锁与新活 .reclaim
+        if (!takeoverDone && fsSync.existsSync(reclaim3)) {
+          const curReclaim = JSON.parse(fsSync.readFileSync(reclaim3, 'utf8'));
+          if (curReclaim.nonce !== 'b-reclaim') {
+            takeoverDone = true;
+            const bLockTmp = `${lock3}.b.tmp`;
+            fsSync.writeFileSync(bLockTmp, JSON.stringify({ pid: process.pid, at: now3, nonce: 'b-live-lock' }), { mode: 0o600 });
+            bLockStat = fsSync.lstatSync(bLockTmp);
+            fsSync.renameSync(bLockTmp, lock3);
+
+            const bReclaimTmp = `${reclaim3}.b.tmp`;
+            fsSync.writeFileSync(bReclaimTmp, JSON.stringify({ pid: process.pid, at: now3, nonce: 'b-reclaim' }), { mode: 0o600 });
+            bReclaimStat = fsSync.lstatSync(bReclaimTmp);
+            fsSync.renameSync(bReclaimTmp, reclaim3);
+          }
+        }
+        return now3;
+      },
+      sleepImpl: async (ms) => { slept3.push(ms); now3 += ms; },
+    }),
+    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
+  );
+
+  assert.equal(takeoverDone, true, '必须真实触发 A 暂停期间 B 接管场景');
+  assert.ok(slept3.length > 0);
+  const finalLockStat = await fs.lstat(lock3);
+  const finalReclaimStat = await fs.lstat(reclaim3);
+  assert.equal(finalLockStat.ino, bLockStat.ino, 'A 恢复后不得误删 B 的活主锁');
+  assert.equal(JSON.parse(await fs.readFile(lock3, 'utf8')).nonce, 'b-live-lock');
+  assert.equal(finalReclaimStat.ino, bReclaimStat.ino, 'A 的 finally 不得误删 B 的活 .reclaim');
+  assert.equal(JSON.parse(await fs.readFile(reclaim3, 'utf8')).nonce, 'b-reclaim');
 });

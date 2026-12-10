@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createV4HttpServer } from '../server.mjs';
-import { bootstrapBrowserWorkbench, createWorkbenchApp, hydrateFromExplain } from './app.mjs';
+import { bootstrapBrowserWorkbench, createAuthImageLoader, createWorkbenchApp, hydrateFromExplain } from './app.mjs';
 import { buildBboxSvgMarkup, createFramesState, ingestFrameReady, mountFramesSurface } from './surface-frames.mjs';
 import { computeCrosshairCameraDelta, createProbeController, mountProbeSurface } from './surface-probe.mjs';
 
@@ -245,10 +245,13 @@ test('authToken frame image loader authenticates /v1 artifacts via Bearer + Obje
   assert.equal((await fetch(`${baseUrl}/v1/films/f_img/artifacts/f0.png`)).status, 401);
 
   const fetchedUrls = [], revoked = [];
-  const URLImpl = { createObjectURL: (b) => `blob:test/${b.size}`, revokeObjectURL: (u) => revoked.push(u) };
+  class FakeURL extends URL {
+    static createObjectURL(b) { return `blob:test/${b.size}`; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
   const dom = makeRoot({ mountAll: true });
   const app = createWorkbenchApp({
-    rootEl: dom.root, filmId: 'f_img', baseUrl, token: 'img-secret', URLImpl,
+    rootEl: dom.root, filmId: 'f_img', baseUrl, token: 'img-secret', URLImpl: FakeURL,
     fetchImpl: (url, init) => { fetchedUrls.push([String(url), init?.headers]); return fetch(url, init); },
   });
   t.after(() => app.dispose());
@@ -431,4 +434,102 @@ test('same-shot frame switch preserves baseRev for conflict detection; shared ca
   assert.equal(paramInput(dom.probe, 'distance')?.value, '4', '提交 s01 后切到 s02 必须保持共享初始值 4');
   app.selectFrame({ shotId: 's01', frame: 18 });
   assert.equal(paramInput(dom.probe, 'distance')?.value, '7', '切回 s01 后保留已提交值 7');
+});
+
+test('PR136-P1-4: resolveProtectedUrl 同源统一解析相对/带空白/绝对路径并阻断外域与协议相对 URL Bearer 泄漏', async (t) => {
+  const apiBase = 'http://127.0.0.1:4321';
+  const fetched = [];
+  let seq = 0;
+  const revoked = [];
+  class FakeURL extends URL {
+    static createObjectURL() { seq += 1; return `blob:p1-4/${seq}`; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const loader = createAuthImageLoader({
+    token: 'tok-p1-4',
+    baseUrl: `${apiBase}/`,
+    URLImpl: FakeURL,
+    fetchImpl: async (url, init = {}) => {
+      fetched.push([String(url), init.headers?.authorization]);
+      return { ok: true, blob: async () => new Blob([url]) };
+    },
+  });
+  t.after(() => loader.dispose());
+
+  // 1) 绝对同源 URL 带 Bearer 请求规范化 parsed.href
+  const imgAbs = { src: '', dataset: {} };
+  await loader.bindImage(imgAbs, `${apiBase}/v1/films/f1/artifacts/abs.png`);
+  assert.equal(imgAbs.src, 'blob:p1-4/1');
+  assert.deepEqual(fetched[0], [`${apiBase}/v1/films/f1/artifacts/abs.png`, 'Bearer tok-p1-4']);
+
+  // 2) 无前导斜杠相对路径、./ 相对路径、带前导空白路径均解析为 apiBase 绝对同源 URL，绝不传未拼接相对串
+  for (const [raw, expectedUrl] of [
+    ['v1/films/f1/artifacts/rel1.png', `${apiBase}/v1/films/f1/artifacts/rel1.png`],
+    ['./v1/films/f1/artifacts/rel2.png', `${apiBase}/v1/films/f1/artifacts/rel2.png`],
+    [' /v1/films/f1/artifacts/rel3.png ', `${apiBase}/v1/films/f1/artifacts/rel3.png`],
+  ]) {
+    const img = { src: '', dataset: {} };
+    await loader.bindImage(img, raw);
+    assert.ok(img.src.startsWith('blob:p1-4/'), `${raw} 必须通过受保护加载生成 ObjectURL`);
+    assert.deepEqual(fetched.at(-1), [expectedUrl, 'Bearer tok-p1-4'], `${raw} 必须解析并请求同源绝对 URL`);
+  }
+  const countAfterProtected = fetched.length;
+  assert.equal(countAfterProtected, 4);
+
+  // 3) 跨源/外域及协议相对 URL 绝不触发带 Bearer 的 fetchImpl（删除 parsed.origin === apiOrigin 检查必红）
+  for (const evil of [
+    'https://evil.example/v1/films/f1/artifacts/f0.png',
+    '//evil.example/v1/films/f1/artifacts/f0.png',
+  ]) {
+    const img = { src: '', dataset: {} };
+    await loader.bindImage(img, evil);
+    assert.equal(img.src, evil);
+  }
+  assert.equal(fetched.length, countAfterProtected, '外域与协议相对 URL 不得触发带 Bearer 的 fetchImpl');
+});
+
+test('PR136-P1-6: createAuthImageLoader 按 maxCacheEntries 执行 LRU 淘汰并调用 revokeObjectURL', async (t) => {
+  const apiBase = 'http://127.0.0.1:4321';
+  let created = 0;
+  const createdUrls = [];
+  const revokedUrls = [];
+  class FakeURL extends URL {
+    static createObjectURL() {
+      created += 1;
+      const u = `blob:lru/${created}`;
+      createdUrls.push(u);
+      return u;
+    }
+    static revokeObjectURL(u) { revokedUrls.push(u); }
+  }
+  const loader = createAuthImageLoader({
+    token: 'tok-lru',
+    baseUrl: apiBase,
+    URLImpl: FakeURL,
+    maxCacheEntries: 3,
+    fetchImpl: async (url) => ({ ok: true, blob: async () => new Blob([url]) }),
+  });
+  t.after(() => loader.dispose());
+
+  // 绑定 3 张图：f1(blob:lru/1), f2(blob:lru/2), f3(blob:lru/3)
+  for (const name of ['f1.png', 'f2.png', 'f3.png']) {
+    await loader.bindImage({ src: '', dataset: {} }, `/v1/films/f1/artifacts/${name}`);
+  }
+  assert.equal(loader.cache.size, 3);
+  assert.equal(created, 3);
+  assert.deepEqual(revokedUrls, []);
+
+  // 命中 f1 刷新其 LRU 顺序 -> 当前最久未使用顺序变为 f2, f3, f1
+  const hitImg = { src: '', dataset: {} };
+  await loader.bindImage(hitImg, '/v1/films/f1/artifacts/f1.png');
+  assert.equal(hitImg.src, 'blob:lru/1');
+  assert.equal(created, 3, '缓存命中不得重复创建 ObjectURL');
+
+  // 继续绑定 f4、f5 -> 精确淘汰最久未使用的 f2(blob:lru/2) 与 f3(blob:lru/3)，保留 f1/f4/f5
+  await loader.bindImage({ src: '', dataset: {} }, '/v1/films/f1/artifacts/f4.png');
+  await loader.bindImage({ src: '', dataset: {} }, '/v1/films/f1/artifacts/f5.png');
+  assert.equal(loader.cache.size, 3);
+  assert.equal(created, 5);
+  assert.deepEqual(revokedUrls, ['blob:lru/2', 'blob:lru/3'], '超出上限必须按 LRU 顺序精确回收最早的 2 个 ObjectURL');
+  assert.equal(loader.cache.has(`${apiBase}/v1/films/f1/artifacts/f1.png`), true, '命中刷新 LRU 的 f1 必须保留');
 });
