@@ -10,7 +10,7 @@ import weakref
 from pathlib import Path
 
 
-_PATH_LOCKS = weakref.WeakValueDictionary()
+_MUTEXES = weakref.WeakValueDictionary()
 _GUARD = threading.Lock()
 _HELD = threading.local()
 
@@ -72,6 +72,50 @@ def _is_win_lock_busy(exc: OSError) -> bool:
 
 
 @contextlib.contextmanager
+def _kernel_lock(stream, deadline, timeout_message):
+    windows = os.name == 'nt'
+    if windows:
+        import msvcrt
+    else:
+        import fcntl
+
+    fd = stream.fileno()
+    delay = 0.01
+    while True:
+        if windows:
+            stream.seek(0)
+        try:
+            if windows:
+                # 字节锁可跨过 EOF，写入占位字节会与其他进程的锁冲突。
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError as exc:
+            if windows:
+                busy = _is_win_lock_busy(exc)
+            else:
+                busy = isinstance(exc, BlockingIOError) or exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
+            if not busy:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(timeout_message) from exc
+            time.sleep(min(remaining, random.uniform(delay / 2, delay)))
+            delay = min(0.2, delay * 2)
+
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            if windows:
+                stream.seek(0)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
 def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
     if (
         isinstance(timeout, bool)
@@ -80,6 +124,7 @@ def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
         or timeout < 0
     ):
         raise ValueError(f'锁超时须为非负有限数：{timeout!r}')
+    deadline = time.monotonic() + timeout
     target = Path(path).expanduser().absolute()
     sidecar = target.with_name(target.name + '.lock')
     if _is_link_or_junction(target) or _is_link_or_junction(sidecar):
@@ -90,49 +135,32 @@ def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
     if key in held_paths:
         yield
         return
-    with _GUARD:
-        mutex = _PATH_LOCKS.setdefault(key, threading.Lock())
-    with mutex:
-        sidecar.parent.mkdir(parents=True, exist_ok=True)
-        with sidecar.open('a+b') as stream:
-            file_id = _file_identity(stream)
-            if file_id is not None and file_id in held_ids:
-                yield
-                return
-            locked = False
-            if os.name == 'nt':
-                import msvcrt
-                # 字节锁可跨过 EOF，写入占位字节会与其他进程的锁冲突。
-                deadline = time.monotonic() + float(timeout)
-                delay = 0.01
-                while True:
-                    stream.seek(0)
-                    try:
-                        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                        locked = True
-                        break
-                    except OSError as exc:
-                        if not _is_win_lock_busy(exc):
-                            raise
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise TimeoutError(f'等待文件锁超时（{timeout:g}s）：{sidecar}') from exc
-                        time.sleep(min(remaining, random.uniform(delay / 2, delay)))
-                        delay = min(0.2, delay * 2)
-            else:
-                import fcntl
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-                locked = True
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as cleanup, sidecar.open('a+b') as stream:
+        file_id = _file_identity(stream)
+        if file_id is not None and file_id in held_ids:
+            stream.close()
             held_paths.add(key)
+            cleanup.callback(held_paths.remove, key)
+            yield
+            return
+
+        lock_key = ('id', file_id) if file_id is not None else ('path', key)
+        with _GUARD:
+            mutex = _MUTEXES.setdefault(lock_key, threading.Lock())
+        timeout_message = f'等待文件锁超时（{timeout:g}s）：{sidecar}'
+        while True:
+            remaining = max(0.0, deadline - time.monotonic())
+            if mutex.acquire(timeout=min(remaining, threading.TIMEOUT_MAX)):
+                break
+            if remaining <= threading.TIMEOUT_MAX:
+                raise TimeoutError(timeout_message)
+        cleanup.callback(mutex.release)
+
+        with _kernel_lock(stream, deadline, timeout_message):
+            held_paths.add(key)
+            cleanup.callback(held_paths.remove, key)
             if file_id is not None:
                 held_ids.add(file_id)
-            try:
-                yield
-            finally:
-                held_paths.discard(key)
-                if file_id is not None:
-                    held_ids.discard(file_id)
-                if locked and os.name == 'nt':
-                    with contextlib.suppress(OSError):
-                        stream.seek(0)
-                        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                cleanup.callback(held_ids.remove, file_id)
+            yield

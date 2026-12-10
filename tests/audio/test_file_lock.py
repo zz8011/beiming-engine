@@ -6,14 +6,31 @@ import errno
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
-from pathlib import Path
+from concurrent.futures import Future
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 if str(REPO_ROOT := Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.audio import _file_lock  # noqa: E402
+
+
+def _start_thread(fn):
+    """把断言和异常传回测试线程，死锁回归由 result(timeout=...) 限时判定。"""
+    result = Future()
+
+    def run():
+        try:
+            result.set_result(fn())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    return result
 
 
 class _FakeNtOs:
@@ -26,6 +43,22 @@ class _FakeNtOs:
 
 
 class FileLockWindowsSemanticsTest(unittest.TestCase):
+    def test_windows_canonical_lock_key_strips_extended_prefixes(self):
+        sidecar = Path('a.lock')
+        drive_path = PureWindowsPath('C:/', 'foo', 'bar.lock')
+        for extended, plain in (
+            (rf'\\?\{drive_path}', str(drive_path).swapcase()),
+            (r'\\?\UNC\srv\share\a.lock', r'\\SRV\Share\a.lock'),
+        ):
+            with (
+                self.subTest(extended=extended),
+                mock.patch.object(_file_lock, 'os', _FakeNtOs()),
+                mock.patch.object(Path, 'resolve', side_effect=[extended, plain]),
+            ):
+                extended_key = _file_lock._canonical_lock_key(sidecar)
+                plain_key = _file_lock._canonical_lock_key(sidecar)
+                self.assertEqual(extended_key, plain_key)
+
     def test_windows_retries_permission_error_eacces_then_succeeds_and_pairs_seek_unlock(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -83,9 +116,17 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
                 return now[0]
 
             def fake_sleep(dt):
-                now[0] += max(dt, 0.05)
+                now[0] += dt
 
+            def wait_for_mutex(*, timeout):
+                self.assertAlmostEqual(timeout, 0.2)
+                now[0] += 0.15
+                return True
+
+            mutex = mock.Mock()
+            mutex.acquire.side_effect = wait_for_mutex
             with (
+                mock.patch.object(_file_lock, '_MUTEXES', **{'setdefault.return_value': mutex}),
                 mock.patch.object(_file_lock, 'os', _FakeNtOs()),
                 mock.patch.dict(sys.modules, {'msvcrt': crt}),
                 mock.patch.object(_file_lock.time, 'monotonic', side_effect=fake_monotonic),
@@ -95,6 +136,8 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
                     with _file_lock._lock_file(root / 'index.sqlite', timeout=0.2):
                         self.fail('超时后绝不能进入临界区')
 
+            self.assertAlmostEqual(now[0], 100.2)
+            mutex.release.assert_called_once()
             self.assertIsInstance(ctx.exception.__cause__, PermissionError)
             self.assertEqual(ctx.exception.__cause__.errno, errno.EACCES)
             self.assertGreaterEqual(len(ops), 2)
@@ -149,7 +192,7 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
             sleep_mock.assert_not_called()
 
     def test_windows_reentrant_extended_prefix_race_does_not_self_deadlock(self):
-        """复现 CI #840 根因：并发 mkdir 使首次 resolve 保留 \\\\?\\ 前缀而重入 resolve 去掉前缀时绝不自死锁。"""
+        """并发 mkdir 后，带扩展前缀和普通拼写的路径共用重入快路径。"""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             target = root / 'byo_index_deadbeef' / 'index.sqlite'
@@ -181,17 +224,21 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
                 mock.patch.object(_file_lock, 'os', _FakeNtOs()),
                 mock.patch.dict(sys.modules, {'msvcrt': crt}),
                 mock.patch.object(Path, 'resolve', side_effect=resolved_seq),
+                mock.patch.object(Path, 'open', autospec=True, side_effect=Path.open) as opened,
             ):
                 with _file_lock._lock_file(target, timeout=0.05):
                     with _file_lock._lock_file(target, timeout=0.05):
                         self.assertTrue(held_flag[0])
                 self.assertFalse(held_flag[0])
 
+                opened.assert_called_once()
+                opened.reset_mock()
                 # UNC \\?\UNC\ 与 \\ 同样归并为同一锁键
                 with _file_lock._lock_file(target, timeout=0.05):
                     with _file_lock._lock_file(target, timeout=0.05):
                         self.assertTrue(held_flag[0])
                 self.assertFalse(held_flag[0])
+                opened.assert_called_once()
 
             self.assertEqual(ops, [crt.LK_NBLCK, crt.LK_UNLCK, crt.LK_NBLCK, crt.LK_UNLCK])
 
@@ -218,17 +265,24 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
                 elif operation == crt.LK_UNLCK:
                     held_flag[0] = False
 
+            def enter_aliases():
+                with _file_lock._lock_file(a_target, timeout=0.05):
+                    with _file_lock._lock_file(b_target, timeout=0.05):
+                        with _file_lock._lock_file(b_target, timeout=0.05):
+                            self.assertTrue(held_flag[0])
+                    self.assertTrue(held_flag[0])
+
             crt.locking.side_effect = strict_locking
             with (
                 mock.patch.object(_file_lock, 'os', _FakeNtOs()),
                 mock.patch.dict(sys.modules, {'msvcrt': crt}),
             ):
-                with _file_lock._lock_file(a_target, timeout=0.05):
-                    with _file_lock._lock_file(b_target, timeout=0.05):
-                        self.assertTrue(held_flag[0])
+                _start_thread(enter_aliases).result(timeout=2)
                 self.assertFalse(held_flag[0])
+                with _file_lock._lock_file(b_target, timeout=0):
+                    self.assertTrue(held_flag[0])
 
-            self.assertEqual(ops, [crt.LK_NBLCK, crt.LK_UNLCK])
+            self.assertEqual(ops, [crt.LK_NBLCK, crt.LK_UNLCK] * 2)
 
     def test_unlock_error_does_not_mask_body_exception_and_cleans_held_state(self):
         with tempfile.TemporaryDirectory() as td:
@@ -270,6 +324,117 @@ class FileLockWindowsSemanticsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     with _file_lock._lock_file(root / 'other.sqlite', timeout=bad):
                         pass
+
+
+class FileLockContentionTest(unittest.TestCase):
+    def test_reverse_alias_order_serializes_threads(self):
+        with tempfile.TemporaryDirectory() as td:
+            a, b = Path(td) / 'a', Path(td) / 'b'
+            a.with_suffix('.lock').touch()
+            os.link(a.with_suffix('.lock'), b.with_suffix('.lock'))
+            attempting_b = threading.Event()
+            entered_b = threading.Event()
+            order = []
+            identity = _file_lock._file_identity
+
+            def observe_open(stream):
+                if Path(stream.name) == b.with_suffix('.lock'):
+                    attempting_b.set()
+                return identity(stream)
+
+            def reverse_order():
+                with _file_lock._lock_file(b, timeout=1):
+                    entered_b.set()
+                    order.append('B')
+                    with _file_lock._lock_file(a, timeout=0):
+                        order.append('BA')
+
+            def forward_order():
+                with _file_lock._lock_file(a, timeout=1):
+                    order.append('A')
+                    other = _start_thread(reverse_order)
+                    self.assertTrue(attempting_b.wait(1))
+                    self.assertFalse(entered_b.wait(0.05))
+                    with _file_lock._lock_file(b, timeout=0):
+                        order.append('AB')
+                    order.append('退出 A')
+                other.result(timeout=2)
+
+            # 内核锁始终成功，只有进程内物理身份互斥才能阻止重叠。
+            with (
+                mock.patch.object(_file_lock, 'os', _FakeNtOs()),
+                mock.patch.dict(sys.modules, {'msvcrt': mock.Mock()}),
+                mock.patch.object(_file_lock, '_file_identity', side_effect=observe_open),
+            ):
+                _start_thread(forward_order).result(timeout=4)
+            self.assertEqual(order, ['A', 'AB', '退出 A', 'B', 'BA'])
+
+    def test_contended_thread_timeout(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'index'
+            for timeout in (0, 0.05):
+                with self.subTest(timeout=timeout):
+                    held = threading.Event()
+
+                    def hold():
+                        with _file_lock._lock_file(target):
+                            held.set()
+                            time.sleep(0.25)
+
+                    owner = _start_thread(hold)
+                    self.assertTrue(held.wait(1))
+                    start = time.monotonic()
+                    with self.assertRaises(TimeoutError), _file_lock._lock_file(target, timeout=timeout):
+                        self.fail('竞争线程进入了临界区')
+                    elapsed = time.monotonic() - start
+                    self.assertGreaterEqual(elapsed, timeout * 0.9)
+                    self.assertLess(elapsed, timeout + 0.1)
+                    owner.result(timeout=1)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX flock 语义')
+    def test_posix_kernel_contention_respects_deadline_and_propagates_ebadf(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'index'
+            with target.with_suffix('.lock').open('a+b') as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX)
+                flock = fcntl.flock
+
+                def nonblocking_flock(fd, flags):
+                    self.assertEqual(flags, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    flock(fd, flags)
+
+                for timeout in (0, 0.05):
+                    with (
+                        self.subTest(timeout=timeout),
+                        mock.patch.object(fcntl, 'flock', side_effect=nonblocking_flock) as acquire,
+                        mock.patch.object(time, 'sleep', wraps=time.sleep) as sleep,
+                    ):
+                        start = time.monotonic()
+                        with self.assertRaises(TimeoutError) as ctx, _file_lock._lock_file(target, timeout=timeout):
+                            self.fail('内核仍持有互斥锁')
+                        elapsed = time.monotonic() - start
+                        self.assertIsInstance(ctx.exception.__cause__, OSError)
+                        self.assertGreaterEqual(elapsed, timeout * 0.9)
+                        self.assertLess(elapsed, timeout + 0.1)
+                        if timeout == 0:
+                            acquire.assert_called_once()
+                            sleep.assert_not_called()
+                        else:
+                            self.assertTrue(sleep.called)
+
+            bad_fd = OSError(errno.EBADF, 'Bad file descriptor')
+            with (
+                mock.patch.object(fcntl, 'flock', side_effect=bad_fd) as acquire,
+                mock.patch.object(time, 'sleep') as sleep,
+                self.assertRaises(OSError) as ctx,
+                _file_lock._lock_file(target),
+            ):
+                self.fail('EBADF 后进入了临界区')
+            self.assertIs(ctx.exception, bad_fd)
+            acquire.assert_called_once()
+            sleep.assert_not_called()
 
 
 if __name__ == '__main__':
