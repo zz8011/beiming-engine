@@ -79,6 +79,19 @@ class Equivalence(unittest.TestCase):
             S.limit(y, -1.0, look=0.004, rel=0.10, chunk_s=chunk_s)
             self.assertLess(float(np.abs(y - ref).max()), 1e-10, f'块长 {chunk_s}')
 
+    def test_release_from_resumes_on_exact_unit_plateaus(self):
+        """_release_from 直调：瞬时增益恰为 1.0 的平台段（不经均值滤波，没有 ±1 ULP 舍入）从传入的释放状态继续释放，
+        闭式解 1 − a^(j+1)·(1 − v)；下陷把状态压到 0.4 之后的尾段平台、开头的前导平台、全程平台各接各的状态"""
+        a = float(np.exp(-1.0 / (0.10 * H.SR)))
+        j = np.arange(1500)
+        y, v = S._release_from(np.concatenate([np.ones(700), [0.5, 0.4], np.ones(1500)]), a, 0.9)
+        self.assertLess(float(np.abs(y[:700] - (1.0 - 0.1 * a ** (j[:700] + 1))).max()), 1e-12, '前导平台')
+        self.assertEqual(y[700:702].tolist(), [0.5, 0.4])
+        self.assertLess(float(np.abs(y[702:] - (1.0 - 0.6 * a ** (j + 1))).max()), 1e-12, '下陷后的尾段平台')
+        self.assertLess(abs(v - (1.0 - 0.6 * a ** 1500)), 1e-12, '尾段末尾交回的状态')
+        y, _ = S._release_from(np.ones(300), a, 0.9)
+        self.assertLess(float(np.abs(y - (1.0 - 0.1 * a ** (j[:300] + 1))).max()), 1e-12, '全程平台')
+
     def test_bus_glue_nan_sidechain_matches_whole_segment(self):
         """侧链混进 NaN：流式粘合压缩与整段算法同解——自第一个坏样本起衰减量是 NaN、一路传到结尾，
         不被向量化快路当成零衰减放行成"没压缩"；坏样本之前照常，块长不影响结果"""
@@ -94,6 +107,61 @@ class Equivalence(unittest.TestCase):
             self.assertTrue(np.array_equal(np.isnan(y), np.isnan(ref)), f'块长 {chunk_s}：样本的 NaN 位置')
             self.assertLess(float(np.abs(gr[:k] - gr_ref[:k]).max()), 1e-9, f'块长 {chunk_s}：坏样本之前的衰减量')
             self.assertLess(float(np.abs(y[:k] - ref[:k]).max()), 1e-9, f'块长 {chunk_s}：坏样本之前的样本')
+
+    def test_knee_raw_propagates_nonfinite(self):
+        """瞬时增益缩减对 NaN / ±Inf 按 IEEE-754 传播：硬膝与整段算法同一写法，NaN 不被比较静默归零"""
+        over = np.array([-30.0, -1.0, 0.0, 1.0, 30.0, np.nan, np.inf, -np.inf])
+        for knee, want in ((0.0, [0.0, 0.0, 0.0, 0.5, 15.0]), (6.0, [0.0, 1.0 / 6.0, 0.375, 2.0 / 3.0, 15.0])):
+            raw = S._knee_raw(over, 0.5, knee, 0.5 * knee, 1.0 / (2.0 * knee) if knee > 1e-6 else 0.0)
+            np.testing.assert_allclose(raw, want + [np.nan, np.inf, 0.0], rtol=1e-15, atol=0.0, equal_nan=True)
+
+    def test_det_pow_chunk_nonfinite_in_any_chunking(self):
+        """检测器功率平滑的逐项递推在 ±Inf / NaN 上同样块长无关：Inf 之后仍是 Inf（不当成 NaN），NaN 之后恒为 NaN"""
+        a_det = float(np.exp(-1.0 / (0.004 * H.SR)))
+        sc = 0.01 * np.random.default_rng(5).uniform(0.2, 1.0, 600)
+
+        def kind(z):                    # 非有限值的种类：NaN / +Inf / −Inf，有限值记 0
+            return np.where(np.isnan(z), 1, np.where(z == np.inf, 2, np.where(z == -np.inf, 3, 0)))
+
+        for bad in (np.inf, -np.inf, np.nan):
+            for k in (63, 127, 300):
+                s = sc.copy()
+                s[k] = bad
+                st, ref = 0.0, []
+                for v in s:
+                    st = a_det * st + (1 - a_det) * float(v)
+                    ref.append(st)
+                ref = np.asarray(ref)
+                for size in (64, 128, 600):
+                    st, parts = 0.0, []
+                    for a in range(0, len(s), size):
+                        y, st = S._det_pow_chunk(s[a:a + size], a_det, st)
+                        parts.append(y)
+                    y = np.concatenate(parts)
+                    self.assertTrue(np.array_equal(kind(y), kind(ref)), f'{bad} @ {k} 块 {size}：非有限值的种类或位置')
+                    self.assertEqual(kind(st), kind(ref[-1]), f'{bad} @ {k} 块 {size}：交回的状态')
+                    fin = np.isfinite(ref)
+                    self.assertLess(float(np.abs(y[fin] - ref[fin]).max()), 1e-15, f'{bad} @ {k} 块 {size}：坏样本之前')
+
+    def test_bus_glue_nonfinite_without_hpf_matches_whole_segment(self):
+        """不带侧链高通、块长以样本计：混进 NaN 或 ±Inf 时各块长都与整段算法同解——自坏样本起衰减量是 Inf（其后静音）
+        或 NaN，不因坏样本落在块内还是块尾而变"""
+        kw = dict(threshold_db=-18.0, ratio=2.0, sc_hpf_hz=0)
+        base = (H.music_like(0.9, seed=31) * 0.3).astype(np.float32)
+        for knee in (6.0, 0.0):
+            for bad in (np.nan, np.inf, -np.inf):
+                k = 63                                   # 64 样本块的块尾、128 样本块的块内
+                x = base.copy()
+                x[k, 0] = bad
+                ref, gr_ref = mixing.bus_glue_compress(x.copy(), knee_db=knee, **kw)
+                self.assertTrue(((gr_ref[k:] == np.inf) | np.isnan(gr_ref[k:])).all(), f'整段参考 knee={knee} {bad}：坏样本起的衰减量')
+                for block in (64, 128, 257, H.N(10.0)):
+                    y, gr = S.bus_glue_compress(x.copy(), knee_db=knee, chunk_s=block / H.SR, **kw)
+                    for tag, got, want in (('样本', y, ref), ('衰减量', gr, gr_ref)):
+                        same = np.array_equal(np.isnan(got), np.isnan(want)) and np.array_equal(got == np.inf, want == np.inf)
+                        self.assertTrue(same, f'knee={knee} {bad} 块 {block}：{tag}的非有限值位置')
+                        fin = np.isfinite(want)
+                        self.assertLess(float(np.abs(got[fin] - want[fin]).max()), 1e-9, f'knee={knee} {bad} 块 {block}：坏样本之前的{tag}')
 
     def test_loudness_to_matches_mixing(self):
         ref, g_ref, _ = mixing.loudness_to(self.x.copy(), -14.0, -1.0)

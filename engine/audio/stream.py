@@ -474,21 +474,40 @@ def _shelf_ba(f_hz: float, g_db: float, kind: str = 'low', s: float = 0.8):
 
 def _det_pow_chunk(sc_sq, a_det, det_state):
     """4 ms 检测器功率单极点平滑：det ← a_det·det + (1−a_det)·sc_sq，是一阶 IIR，用 lfilter 带初态向量化；
-    逐项乘加与原 numba 循环相同（加法交换律下逐位一致），跨块状态由 zi 延续。"""
+    逐项乘加与原 numba 循环相同（加法交换律下逐位一致），跨块状态由 zi 延续。
+    状态或块内含 ±Inf / NaN 时不走 lfilter：lfilter 把同一次调用里 Inf 之后的样本算成 NaN，Inf 落在块尾时下一块却仍是 Inf，
+    结果随块长变；非有限段按逐项乘加的 IEEE-754 语义补——沿用该 Inf，遇异号 Inf 或 NaN 起恒为 NaN，与整段递推同解。"""
     n = sc_sq.shape[0]
     if n == 0:
         return np.empty(0, dtype=np.float64), det_state
-    y, _ = lfilter([1.0 - a_det], [1.0, -a_det], sc_sq, zi=[a_det * det_state])
+    if math.isfinite(det_state) and np.isfinite(sc_sq).all():
+        y, _ = lfilter([1.0 - a_det], [1.0, -a_det], sc_sq, zi=[a_det * det_state])
+        return y, float(y[-1])
+    m = int(np.argmax(~np.isfinite(sc_sq))) if math.isfinite(det_state) else 0    # 有限前缀的长度
+    y = np.empty(n, dtype=np.float64)
+    st = det_state
+    if m:
+        y[:m], _ = lfilter([1.0 - a_det], [1.0, -a_det], sc_sq[:m], zi=[a_det * det_state])
+        st = float(y[m - 1])
+    tail = sc_sq[m:]
+    cls = np.concatenate(([np.sign(st) * np.isinf(st)], np.sign(tail) * np.isinf(tail)))   # 0 有限 / ±1 ±Inf / NaN
+    nz = np.flatnonzero(cls != 0)
+    later = nz[(nz > nz[0]) & (cls[nz] != cls[nz[0]])]        # 首个异号 Inf 或 NaN
+    end = int(later[0]) if len(later) else len(cls)
+    o = m - 1                                                 # cls[i] 对应 y[m − 1 + i]（i = 0 是上一项的状态）
+    y[max(o + int(nz[0]), 0):o + end] = cls[nz[0]] * np.inf    # 首个非有限项是 NaN 时 NaN·Inf 仍是 NaN
+    y[o + end:] = np.nan
     return y, float(y[-1])
 
 
 def _knee_raw(over, slope, knee_db, half_k, inv_2k):
-    """软膝瞬时增益缩减（无状态，整段向量化）：逐项运算顺序与标量版一致"""
+    """软膝瞬时增益缩减（无状态，整段向量化）：逐项运算顺序与标量版一致；硬膝与 mixing 的整段算法同一写法，
+    NaN / ±Inf 按 IEEE-754 传播（NaN 不被比较静默归零）"""
     if knee_db > 1e-6:
         d = over + half_k
         return np.where(over <= -half_k, 0.0,
                         np.where(over >= half_k, slope * over, slope * d * d * inv_2k))
-    return np.where(over > 0.0, slope * over, 0.0)
+    return np.maximum(0.0, slope * over)
 
 
 def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a_rel, det_state, env_state):
