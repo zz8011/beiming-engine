@@ -137,3 +137,25 @@ test('tryComputeLocalizedDirtyScopes 局部命中返回脏域，结构性变更�
   assert.equal(tryComputeLocalizedDirtyScopes(prev, next, [{ op: 'set', path: '/shots/s1/label', value: 'x' }]), null);
   assert.equal(tryComputeLocalizedDirtyScopes(prev, next, [{ op: 'set', path: '/events/0/note', value: 'x' }]), null);
 });
+
+test('暂存图只拒绝最终回环，允许依赖重复、菱形汇合和同批换边', () => {
+  const store = createIndexedFilmStore({ events: ['a', 'b', 'c', 'd'].map(id => ({ id, at: 0 })) });
+  const set = (id, field, value) => ({ op: 'set', path: `/events/${id}/${field}`, value });
+  throwsCode(() => store.applyLocalizedPatch([set('a', 'at', 'event(b)'), set('b', 'at', 'event(a)')]), 'INVALID_REFERENCE_CYCLE');
+  assert.equal(store.rev, 1);
+  assert.equal(store.getEvent('a').at, 0);
+  store.applyLocalizedPatch([set('b', 'at', 'event(a)'), set('b', 'parentId', 'a'), set('c', 'at', 'event(a)'),
+    set('d', 'at', 'event(b)'), set('d', 'parentId', 'c')]);
+  store.applyLocalizedPatch([set('a', 'at', 'event(c)'), set('c', 'at', 0)]);
+  assert.equal(store.getEvent('a').at, 'event(c)');
+});
+
+test('无镜头绑定的表达式事件使变更前后及依赖事件完整失效', () => {
+  const doc = twoShotDoc();
+  doc.events = [{ id: 'root', at: 1 }, { id: 'child', at: 'event(root) + 10' }];
+  const store = createIndexedFilmStore(doc);
+  const change = (id, value) => store.applyLocalizedPatch([{ op: 'set', path: `/events/${id}/at`, value }]).dirty;
+  assert.equal(change('root', 2).global, true);
+  assert.equal(change('child', 12).global, true);
+  assert.equal(change('child', 'cut(1)').global, true);
+});

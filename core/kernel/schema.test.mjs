@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { Script } from 'node:vm';
 import { createNamedRng } from './rng.mjs';
 import { defineSchema, schema, SchemaRegistry } from './schema.mjs';
@@ -269,19 +270,22 @@ test('film contract linear patterns take the linear fast path and never enter th
   const calls = t.mock.method(Script.prototype, 'runInContext', () => {
     throw new Error('audited linear pattern should not enter bounded VM');
   });
-  // 前六条逐字取自 film 契约的 color / freeKey / ext 键 / 卡基址 / 锚点 / 时刻，曾经漏在白名单外而每次进 vm
+  const contract = path => JSON.parse(readFileSync(new URL(`../../beiming/kernel/contracts/${path}`, import.meta.url), 'utf8'));
+  const film = contract('film/schema/film.schema.json');
+  const check = contract('film/schema/film-check.schema.json');
+  const lock = contract('lock/schema/lock.schema.json');
   const cases = [
-    ['^#[0-9A-F]{6}$', ['#1A2B3C'], ['#1a2b3c', '#FFF', '1A2B3C', '#GGGGGG']],
-    ['^[^/#\\s]+$', ['hero.title', 'a-b_c'], ['a/b', 'a#b', 'a b', 'a\nb', '']],
-    ['^[a-z][a-z0-9-]*\\.[A-Za-z0-9_.-]+$', ['vendor.plugin_1.v2', 'a.B', 'a..b'], ['a', '.a.b', 'A.b', 'a/b', 'a b', '']],
-    ['^(floor|template:[a-z][a-z0-9-]*)@[1-9][0-9]*$', ['floor@1', 'template:title@12'], ['floor@0', 'template:@1', 'x@1', 'floor@1 ', 'Floor@1']],
-    ['^(screen|[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*#[A-Za-z0-9_]+)$', ['screen', 'hero.arm_01#Hand_L', 'hero#a'], ['hero#', '#a', 'hero.arm#a#b', 'hero.arm#', 'hero..arm#a']],
-    ['^(cut\\((0|[1-9][0-9]*)\\)|event\\([a-z][a-z0-9-]*\\))( [+-] [1-9][0-9]*)?$', ['cut(0)', 'cut(12) + 3', 'event(onset) - 2'], ['cut(00)', 'cut(1) + 0', 'event(A)', 'cut(1) ', 'cut(01)']],
-    ['^sha256:[0-9a-f]{64}$', [`sha256:${'a'.repeat(64)}`], [`sha256:${'a'.repeat(63)}`, `sha256:${'g'.repeat(64)}`]],
-    ['^[a-z][a-z0-9-]*$', ['f-001', 'a'], ['A', '', 'a_b']],
-    ['^[a-z0-9][a-z0-9-]*$', ['title', '0a-1'], ['', '.a', 'a_b']],
-    ['^[a-z][a-z0-9]*$', ['tracks0', 'a'], ['a-b', 'A', '']],
-    ['^[a-z][a-z0-9_-]*$', ['f_001-a', 'a'], ['-a', 'A', 'a.b']],
+    [film.$defs.color.pattern, ['#1A2B3C'], ['#1a2b3c', '#FFF', '1A2B3C', '#GGGGGG']],
+    [film.$defs.freeKey.pattern, ['hero.title', 'a-b_c'], ['a/b', 'a#b', 'a b', 'a\nb', '']],
+    [check.properties.ext.propertyNames.pattern, ['vendor.plugin_1.v2', 'a.B', 'a..b'], ['a', '.a.b', 'A.b', 'a/b', 'a b', '']],
+    [film.properties.predicates.properties.base.items.pattern, ['floor@1', 'template:title@12'], ['floor@0', 'template:@1', 'x@1', 'floor@1 ', 'Floor@1']],
+    [film.properties.overlays.items.properties.anchor.pattern, ['screen', 'hero.arm_01#Hand_L', 'hero#a'], ['hero#', '#a', 'hero.arm#a#b', 'hero.arm#', 'hero..arm#a']],
+    [film.$defs.moment.anyOf[1].pattern, ['cut(0)', 'cut(12) + 3', 'event(onset) - 2'], ['cut(00)', 'cut(1) + 0', 'event(A)', 'cut(1) ', 'cut(01)']],
+    [lock.$defs.hash.pattern, [`sha256:${'a'.repeat(64)}`], [`sha256:${'a'.repeat(63)}`, `sha256:${'g'.repeat(64)}`]],
+    [film.$defs.id.pattern, ['f-001', 'a'], ['A', '', 'a_b']],
+    [film.properties.delivery.properties.master.pattern, ['title', '0a-1'], ['', '.a', 'a_b']],
+    [film.properties.overlays.items.properties.id.pattern, ['tracks0', 'a'], ['a-b', 'A', '']],
+    [film.properties.id.pattern, ['f_001-a', 'a'], ['-a', 'A', 'a.b']],
   ];
   let samples = 0;
   for (const [pattern, valid, invalid] of cases) {
@@ -304,8 +308,7 @@ test('lookahead and ambiguous nested-quantifier patterns stay behind the 100ms b
     assert.equal(options.timeout, 100);
     throw Object.assign(new Error('timed out'), { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' });
   });
-  // 前两条是契约在 2026-12-10 之前的写法（schema 里已等价改写成线性形式并登记名单）；这里作为合成的 lookahead 样本保留，
-  // 守住「带回溯风险的 lookahead 一律进 100ms vm」的兜底覆盖。
+  // 未登记的路径前瞻和歧义嵌套量词均须经过有界 VM。
   const guarded = [
     '^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\\\:]+$',
     '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\\\]+$',

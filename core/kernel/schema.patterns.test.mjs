@@ -3,15 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Script, runInNewContext } from 'node:vm';
+import { Script } from 'node:vm';
+import { parseExpressionAt, tokenizer } from 'acorn';
 import { test } from 'node:test';
 import { createNamedRng } from './rng.mjs';
 import { SchemaRegistry, patternRoute } from './schema.mjs';
 
-// 全仓 pattern 审计：仓内 schema JSON 与内联字面量里的 pattern 一律走线性快路径，不进 100ms 有界 vm。
-// Windows runner 抢 CPU 时 100ms 墙钟会把线性 pattern 误判成超时（card.json 的 schemaErrors 出现
-// 「Script execution timed out after 100ms」），所以这里断言的是路由而不是耗时：任何新 pattern 要么写成
-// 线性形式并登记进 AUDITED_LINEAR_PATTERNS，要么被本文件拦下。
+// 枚举生产契约的静态正则，并验证它们走线性路由。
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const compile = pattern => new SchemaRegistry().compile({ type: 'string', pattern });
 const LINE_ENDS = ['\n', '\r', String.fromCharCode(0x2028), String.fromCharCode(0x2029)];
@@ -92,8 +90,43 @@ const REWRITES = [
 // Git 不可用即失败，不回退为目录遍历（同 beiming/kernel/guard.mjs）。
 const SCHEMA_FILE = file => /(^|\/)[^/]*schema[^/]*\.json$/i.test(file) || /(^|\/)[^/]*schema[^/]*\//i.test(file);
 const NOT_PRODUCT_SOURCE = /(?:^|\/)(?:tests?|cases|vendor|fixtures|node_modules|\.venv)(?:\/|$)|\.test\.[cm]?[jt]s$/;
-const INLINE_TRIGGER = "pattern(Properties)?[[:space:]]*:[[:space:]]*['\"]";
-const INLINE_LITERAL = /\bpattern(?:Properties)?\s*:\s*(['"])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+const INLINE_TRIGGER = 'pattern(Properties)?';
+const INLINE_LITERAL = /(?:\b(pattern(?:Properties)?)|["'](pattern(?:Properties)?)["'])\s*:\s*(?=["'`{])/g;
+
+function staticString(node) {
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked;
+}
+
+function* inlinePatterns(text) {
+  for (const match of text.matchAll(INLINE_LITERAL)) {
+    const key = match[1] ?? match[2];
+    const fragment = text.slice(match.index + match[0].length);
+    const tokens = tokenizer(fragment, { ecmaVersion: 'latest' });
+    const first = tokens.getToken();
+    if (key === 'pattern') {
+      if (first.type.label === 'string') yield first.value;
+      if (first.type.label === '`') {
+        const content = tokens.getToken();
+        if (tokens.getToken().type.label === '`') yield content.value;
+      }
+    } else if (first.type.label === '{') {
+      let depth = 1, token;
+      do {
+        token = tokens.getToken();
+        if (token.type.label === '{' || token.type.label === '${') depth++;
+        if (token.type.label === '}') depth--;
+        assert.notEqual(token.type.label, 'eof', 'patternProperties 对象未闭合');
+      } while (depth);
+      const node = parseExpressionAt(fragment.slice(0, token.end), 0, { ecmaVersion: 'latest' });
+      for (const prop of node.properties) {
+        if (prop.type !== 'Property') continue;
+        const source = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : staticString(prop.key);
+        if (source !== undefined) yield source;
+      }
+    }
+  }
+}
 
 function git(args) {
   const run = spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -110,7 +143,10 @@ function* jsonPatterns(node) {
   for (const [key, value] of Object.entries(node)) {
     if (key === 'pattern' && typeof value === 'string') yield { kind: key, source: value };
     else if (key === 'patternProperties' && value && typeof value === 'object' && !Array.isArray(value)) {
-      for (const source of Object.keys(value)) yield { kind: key, source };
+      for (const [source, child] of Object.entries(value)) {
+        yield { kind: key, source };
+        yield* jsonPatterns(child);
+      }
     } else yield* jsonPatterns(value);
   }
 }
@@ -147,14 +183,24 @@ test('inline pattern literals in non-test sources take the linear fast path', t 
   const hits = [];
   for (const file of run.stdout.split('\0').filter(Boolean)) {
     if (NOT_PRODUCT_SOURCE.test(file)) continue;
-    // 只求值引号字面量本身（正则保证体内没有未转义的同名引号），拿到与 JS 引擎一致的解码结果。
-    for (const match of readFileSync(join(repoRoot, file), 'utf8').matchAll(INLINE_LITERAL)) hits.push({ file, source: runInNewContext(match[1] + match[2] + match[1]) });
+    for (const source of inlinePatterns(readFileSync(join(repoRoot, file), 'utf8'))) hits.push({ file, source });
   }
   assert.ok(hits.length > 0, '枚举不到内联 pattern 字面量');
   assert.ok(hits.some(hit => hit.source === '^[A-Za-z0-9_-]+\\.(glb|stl)$'), 'API 契约的资产文件名 pattern 应在枚举范围内');
   const bounded = hits.filter(hit => patternRoute(hit.source) !== 'linear');
   assert.deepEqual(bounded, [], `以下内联 pattern 仍会进 100ms vm：\n${bounded.map(hit => `  ${hit.file} ${hit.source}`).join('\n')}`);
+  const calls = t.mock.method(Script.prototype, 'runInContext');
+  for (const source of new Set(hits.map(hit => hit.source))) compile(source)('x');
+  assert.equal(calls.mock.callCount(), 0);
   t.diagnostic(`inline literals: ${new Set(hits.map(hit => hit.file)).size} files, ${hits.length} patterns, bounded VM entries 0`);
+});
+
+test('审计覆盖引号键、静态模板、对象键和嵌套子契约', () => {
+  const source = '{"pattern": `^a$`, "patternProperties": {"^b$": {pattern: "^c$"}, [`^d$`]: {}}}';
+  assert.deepEqual([...inlinePatterns(source)], ['^a$', '^b$', '^d$', '^c$']);
+  const schema = { patternProperties: { '^a$': { patternProperties: { '^b$': { pattern: '^c$' } } } } };
+  assert.deepEqual([...jsonPatterns(schema)].map(hit => hit.source), ['^a$', '^b$', '^c$']);
+  for (const invalid of [12, null, [], 'a'.repeat(2049)]) assert.throws(() => patternRoute(invalid), TypeError);
 });
 
 test('the audit classifier still sends unaudited patterns to the bounded VM', () => {

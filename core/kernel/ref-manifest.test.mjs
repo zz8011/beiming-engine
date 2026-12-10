@@ -215,3 +215,16 @@ test('withIdAllocator guarantees deterministic IDs, nesting, and try/finally res
   assert.throws(() => withIdAllocator(-1, () => {}), CoreError);
   assert.throws(() => withIdAllocator(1, 'not-a-fn'), CoreError);
 });
+
+test('级联删除的图层与同名镜头局部图层隔离', () => {
+  const local = [{ id: 'parent' }, { id: 'child', parentId: 'parent' }];
+  const doc = { shots: [{ id: 'a' }, { id: 'b', layers: local }],
+    layers: [{ id: 'parent', shotId: 'a' }, { id: 'child', parentId: 'parent' }] };
+  validateParentCycles(doc, REF_MANIFEST, { strictParentExists: true });
+  const result = applyDeletePolicy(doc, 'shot', 'a');
+  assert.deepEqual(result.doc.layers, [{ id: 'child' }]);
+  assert.deepEqual(result.doc.shots[1].layers, local);
+  const nested = applyDeletePolicy(doc, 'layer', 'parent', REF_MANIFEST, { scopeKey: '/shots/1/layers' });
+  assert.deepEqual(nested.doc.layers, doc.layers);
+  assert.deepEqual(nested.doc.shots[1].layers[1], { id: 'child' });
+});

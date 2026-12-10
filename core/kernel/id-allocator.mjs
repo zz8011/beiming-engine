@@ -85,7 +85,7 @@ export function hasActiveIdAllocator() {
 }
 
 export function withIdAllocator(seedOrCounter, fn) {
-  if (typeof fn !== 'function') {
+  if (typeof fn !== 'function' || Object.prototype.toString.call(fn) === '[object AsyncFunction]') {
     throw new CoreError({
       code: 'INVALID_ARGUMENT',
       path: '/idAllocator/fn',
@@ -97,7 +97,12 @@ export function withIdAllocator(seedOrCounter, fn) {
   const previousAllocator = activeAllocator;
   activeAllocator = nextAllocator;
   try {
-    return fn();
+    const result = fn();
+    if (typeof result?.then === 'function') {
+      Promise.resolve(result).catch(() => {});
+      throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/idAllocator/fn', expected: '同步回调返回值' });
+    }
+    return result;
   } finally {
     activeAllocator = previousAllocator;
   }
