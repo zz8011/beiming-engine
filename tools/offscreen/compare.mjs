@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥仓库 · 离屏出片 · 预览对拍（质量门）：同一个作品模块，在 Chrome 的 WebGPU 里（预览，lab/offscreen/index.html）与 Node + Dawn 里（出片）
+// 北冥仓库 · 离屏出片 · 预览对拍（质量门）：同一个作品模块，在 Chrome 的 WebGPU 里（内联无头对拍页）与 Node + Dawn 里（出片）
 // 各渲同几帧，逐帧比像素，按 docs/offscreen/README.md 第 4 节的门槛判定：PSNR ≥ 50 dB，且差 5 级以上的像素 ≤ 0.1%。
 //   node tools/offscreen/compare.mjs <作品.mjs> [--frames 0,14,40] [--size 960x540] [--fps 24] [--min-psnr 50] [--max-big 0.001] [--json]
 // 预览用页面渲染器同一个无头浏览器与同一份启动参数，只在后面追加 WebGPU 开关（WEBGPU_ARGS），不改页面渲染器的参数。
@@ -30,9 +30,88 @@ export function parseFrames(s) {
   return parts.map(Number);
 }
 
-/** 在预览页里渲这些帧，返回每帧的 RGBA Buffer */
+const COMPARE_HARNESS_PATH = '/__offscreen_compare__.html';
+
+function buildCompareHarnessHtml() {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Beiming Offscreen WebGPU Compare Harness</title>
+<script type="importmap">{"imports":{
+  "three":"/node_modules/three/build/three.module.js",
+  "three/addons/":"/node_modules/three/examples/jsm/",
+  "three-webgpu/webgpu":"/node_modules/three-webgpu/build/three.webgpu.js",
+  "three-webgpu/tsl":"/node_modules/three-webgpu/build/three.tsl.js"
+}}</script></head><body>
+<script type="module">
+import * as THREE from 'three-webgpu/webgpu';
+import * as TSL from 'three-webgpu/tsl';
+
+const params = new URLSearchParams(location.search);
+const workParam = params.get('work') || '';
+const [width, height] = (params.get('size') || '960x540').split('x').map(Number);
+const fps = Number(params.get('fps') || 24);
+const query = new URLSearchParams(params.get('q') || '');
+
+try {
+  const workUrl = new URL(workParam, location.href);
+  if (!workParam.startsWith('/') || workUrl.origin !== location.origin) {
+    throw new Error('作品模块必须是同源仓库路径');
+  }
+  if (!navigator.gpu) throw new Error('浏览器没有 WebGPU（navigator.gpu 不存在）');
+  const renderer = new THREE.WebGPURenderer({
+    canvas: document.createElement('canvas'),
+    antialias: false,
+    powerPreference: 'high-performance',
+  });
+  await renderer.init();
+  if (!renderer.backend?.isWebGPUBackend) {
+    try { renderer.dispose?.(); } catch { /* ignore cleanup */ }
+    throw new Error('WebGPURenderer 落到了 WebGL 后端：浏览器拿不到 WebGPU 适配器');
+  }
+  renderer.setSize(width, height, false);
+  const target = new THREE.RenderTarget(width, height, { colorSpace: THREE.SRGBColorSpace });
+  const pipeline = node => {
+    const p = new THREE.RenderPipeline(renderer, node);
+    p.outputColorTransform = false;
+    return p;
+  };
+  const nextFrame = () => new Promise(r => requestAnimationFrame(r));
+  const mod = await import(workUrl.href);
+  if (typeof mod.build !== 'function') throw new TypeError(workParam + ' 没有导出 build(ctx)');
+  const work = await mod.build({ THREE, TSL, renderer, width, height, fps, pipeline, query });
+  if (typeof work?.render !== 'function') throw new TypeError(workParam + ' 的 build() 要返回 { render(f) }');
+  window.offscreen = {
+    work,
+    host: {
+      async renderFrame(w, f) {
+        await nextFrame();
+        renderer.setRenderTarget(target);
+        w.render(f);
+        return renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+      },
+    },
+  };
+} catch (err) {
+  window.PREVIEW_ERROR = String(err?.message ?? err);
+} finally {
+  window.READY = true;
+}
+</script></body></html>`;
+}
+
+/** 在内联无头 WebGPU 对拍页里渲这些帧，返回每帧的 RGBA Buffer */
 async function previewFrames({ rel, width, height, fps, frames, query, ctx }) {
-  const srv = createServer({ root: ROOT });
+  const harnessHtml = buildCompareHarnessHtml();
+  const srv = createServer({
+    root: ROOT,
+    middleware(req, _res, { done }) {
+      const pathname = String(req.url || '/').split('?')[0];
+      if (pathname === COMPARE_HARNESS_PATH) {
+        done(200, { 'Content-Type': 'text/html; charset=utf-8' }, harnessHtml);
+        return true;
+      }
+      return false;
+    },
+  });
   const { url } = await srv.listen(0);
   let browser = null;
   const close = async () => { await browser?.close().catch(() => {}); await srv.close(); };
@@ -52,12 +131,12 @@ async function previewFrames({ rel, width, height, fps, frames, query, ctx }) {
     const pageErrors = [];
     page.on('pageerror', e => pageErrors.push(String(e?.message ?? e)));
     const qSuffix = query ? `&q=${encodeURIComponent(query)}` : '';
-    await page.goto(`${url}lab/offscreen/index.html?work=/${encodeURI(rel)}&size=${width}x${height}&fps=${fps}&api=1${qSuffix}`);
+    await page.goto(`${url}${COMPARE_HARNESS_PATH.slice(1)}?work=/${encodeURI(rel)}&size=${width}x${height}&fps=${fps}${qSuffix}`);
     await page.waitForFunction(() => window.READY === true, null, { timeout: 60000 });
     const err = (await page.evaluate(() => window.PREVIEW_ERROR ?? null)) ?? pageErrors[0] ?? null;
     if (err) {
       if (/WebGPU|adapter/i.test(err)) throw new CliError('env.webgpu-unavailable', `预览页拿不到 WebGPU：${err}`, { hint: `无头浏览器要带 ${WEBGPU_ARGS.join(' ')}；node tools/rtx/gpucheck.mjs 看浏览器落在哪块 GPU` });
-      throw new CliError('failure.preview', `预览页出错：${err}`, { hint: '在浏览器里打开 lab/offscreen/index.html?work=… 看控制台' });
+      throw new CliError('failure.preview', `预览页出错：${err}`, { hint: '检查作品模块 build({ THREE, TSL, ... }) 是否依赖浏览器端未注入的全局对象' });
     }
     const out = [];
     for (const f of frames) {
@@ -85,7 +164,7 @@ export const command = defineCommand({
     'max-big': { type: 'number', default: 0.001, arg: '<比例>', describe: '差 5 级以上的像素占比上限（默认 0.001 = 0.1%）' },
   },
   exitCodes: { 0: '全部帧过门槛', 1: '渲染失败', 2: '用法错误', 3: '缺依赖或拿不到 WebGPU 适配器', 4: '有帧没过门槛' },
-  examples: ['node tools/offscreen/compare.mjs lab/offscreen/ink.mjs', 'node tools/offscreen/compare.mjs films/chendu/offscreen.mjs --frames 0,48,72 --query msaa=0&notext=1'],
+  examples: ['node tools/offscreen/compare.mjs films/chendu/offscreen.mjs --frames 0,48,72 --query msaa=0&notext=1'],
   async run(ctx) {
     const file = resolveWork(ctx.args.work);
     const [width, height] = parseSize(ctx.opts.size);

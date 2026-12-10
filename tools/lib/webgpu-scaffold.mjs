@@ -149,7 +149,6 @@ const A_README_MD = `# {{TITLE}}（A 路线 · WebGPU 同源离屏）
 
 \`\`\`sh
 node tools/fonts/subset.mjs films/{{NAME}}                     # 生成本片字体子集（改了 film.json 的 texts 后重跑）
-npm run serve                                                  # 本地预览：打开 http://127.0.0.1:8080/lab/offscreen/index.html?work=/films/{{NAME}}/offscreen.mjs
 npm run film -- check    films/{{NAME}}                        # 只读契约与作品描述检查
 npm run film -- stills   films/{{NAME}}                        # 风格关键帧（look 闸）
 npm run film -- animatic films/{{NAME}}                        # 半分辨率动态预演（animatic 闸）
@@ -166,7 +165,6 @@ const C_README_MD = `# {{TITLE}}（C 路线 · WebGPU 同源离屏）
 ## 常用命令（在仓库根目录执行）
 
 \`\`\`sh
-npm run serve                                                  # 本地预览：打开 http://127.0.0.1:8080/lab/offscreen/index.html?work=/films/{{NAME}}/offscreen.mjs
 npm run film -- check    films/{{NAME}}                        # 只读契约与作品描述检查
 npm run film -- stills   films/{{NAME}}                        # 风格关键帧（look 闸）
 npm run film -- animatic films/{{NAME}}                        # 半分辨率动态预演（animatic 闸）
