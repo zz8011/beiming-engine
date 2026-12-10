@@ -215,7 +215,7 @@ export function createProbeController({
       if (seq !== inFlightSeq || controller?.signal?.aborted) return { aborted: true, seq };
       inFlightAbort = null;
       stats.probeCompletedCount += 1;
-      const result = { ok: Boolean(res.ok), status: res.status, seq, rev: overlay.baseRev, data: body };
+      const result = { ok: Boolean(res.ok), status: res.status, seq, rev: payload.baseRev, shotId: payload.shotId, frame: payload.frame, data: body };
       stats.lastProbe = result;
       onProbeResult?.(result);
       return result;
@@ -356,14 +356,22 @@ export function createProbeController({
       cancelPendingDebounce();
       abortInFlight();
       const shotChanged = nextShotId != null && String(nextShotId) !== overlay.shotId;
+      const cleanFrame = nextFrame != null ? Math.max(0, Math.trunc(Number(nextFrame) || 0)) : overlay.frame;
+      const frameChanged = cleanFrame !== overlay.frame;
       if (nextShotId != null) overlay.shotId = String(nextShotId);
-      if (nextFrame != null) overlay.frame = Math.max(0, Math.trunc(Number(nextFrame) || 0));
-      if (nextBaseRev != null) overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+      if (nextFrame != null) overlay.frame = cleanFrame;
       if (nextCards !== undefined) cardList = normalizeCards(nextCards);
       if (shotChanged) {
         overlay.ops = [];
         stats.lastConflict = null;
         stats.lastProbe = null;
+        if (nextBaseRev != null) overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+      } else {
+        if (frameChanged) stats.lastProbe = null;
+        // 同镜保留脏编辑时不推进 baseRev，确保提交仍校验并发 rev 冲突与变基。
+        if (nextBaseRev != null && overlay.ops.length === 0) {
+          overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+        }
       }
     },
     setParam,
@@ -458,11 +466,14 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
 
     const probeData = stats.lastProbe?.data;
     const probeImgUrl = probeData?.frameUrl ?? probeData?.preview?.frameUrl ?? probeData?.preview?.url ?? probeData?.preview?.dataUrl ?? null;
-    if (stats.lastProbe?.ok && probeImgUrl) {
+    const probeMatchesOverlay = Boolean(stats.lastProbe?.ok && probeImgUrl)
+      && (stats.lastProbe.shotId == null || stats.lastProbe.shotId === overlay.shotId)
+      && (stats.lastProbe.frame == null || stats.lastProbe.frame === overlay.frame);
+    if (probeMatchesOverlay) {
       const preview = el('div', 'wb-probe-preview');
       const img = doc.createElement('img');
       img.className = 'wb-probe-img';
-      img.alt = `probe ${overlay.shotId} f${overlay.frame} rev=${stats.lastProbe.rev}`;
+      img.alt = `probe ${stats.lastProbe.shotId ?? overlay.shotId} f${stats.lastProbe.frame ?? overlay.frame} rev=${stats.lastProbe.rev}`;
       bindImg(img, probeImgUrl);
       preview.append(img);
       rootEl.append(preview);

@@ -371,10 +371,64 @@ test('Surface 1 & 3 interactive invariants: bbox2d SVG, A/B wipe, 6-view turntab
     await ctl.dispatchProbe();
     mountProbeSurface(dom.probe, ctl);
     assert.equal(dom.probe.querySelectorAll('.wb-probe-img')[0]?.src, '/probe_ok.webp');
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img')[0]?.alt, 'probe s01 f24 rev=1');
+    // 同镜切到其他帧时，旧帧 probe 预览不得错标为新帧渲染
+    ctl.selectShot({ shotId: 's01', frame: 36 });
+    mountProbeSurface(dom.probe, ctl);
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img').length, 0, '同镜切帧后过期 probe 预览不得继续展示');
+    // 即使外部残留不同帧的 lastProbe，渲染层同样校验 shotId/frame 一致性
+    ctl.stats.lastProbe = { ok: true, status: 200, seq: 9, rev: 1, shotId: 's01', frame: 24, data: { frameUrl: '/stale.webp' } };
+    mountProbeSurface(dom.probe, ctl);
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img').length, 0, 'frame 不匹配的 lastProbe 不得渲染');
     failProbe = true;
     dom.probe.querySelectorAll('.wb-crosshair')[0].dispatch('click', { clientX: 200, clientY: 100 });
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(unhandled, 0, 'crosshair probe 失败不得触发 unhandledRejection');
     ctl.dispose();
   } finally { process.off('unhandledRejection', onUnhandled); }
+});
+
+test('same-shot frame switch preserves baseRev for conflict detection; shared cards commit isolates per shot', async (t) => {
+  const dom = makeRoot({ mountAll: true });
+  const puts = [];
+  const app = createWorkbenchApp({
+    rootEl: dom.root, filmId: 'f_iso', initialRev: 1, initialShotId: 's01',
+    cards: [camCard(4)],
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(init.body ?? '{}');
+      if (init.method === 'PUT') {
+        puts.push(body);
+        return { ok: true, status: 200, json: async () => ({ ok: true, rev: body.rev + 1 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  t.after(() => app.dispose());
+
+  // 同镜有脏编辑时并发 rev 递增 + 同镜切帧：保留原 baseRev=1，触发 409 重叠冲突检测
+  editParam(dom.probe, 'distance', '9');
+  assert.equal(app.probeController.overlay.baseRev, 1);
+  app.handleEvent({
+    seq: 1, type: 'film.rev.bumped',
+    payload: { prevRev: 1, rev: 2, ops: [{ op: 'set', path: 'shots/s01/cards/cam/params/distance', value: 8 }] },
+  });
+  app.selectFrame({ shotId: 's01', frame: 12 });
+  assert.deepEqual([app.probeController.overlay.frame, app.probeController.overlay.baseRev, app.probeController.overlay.ops.length], [12, 1, 1]);
+  const conflict = await app.commitProbe();
+  assert.equal(conflict.ok, false, '保留原 baseRev=1 后必须检出与 rev=2 的重叠冲突');
+  assert.equal(conflict.code, 'CONFLICT_REV');
+  assert.equal(puts.length, 0);
+
+  // 丢弃脏编辑后同镜切帧，baseRev 同步推进到最新 rev=2
+  app.probeController.resetOverlay();
+  app.selectFrame({ shotId: 's01', frame: 18 });
+  assert.equal(app.probeController.overlay.baseRev, 2);
+
+  // 共享 cards 模式下提交 s01 更改不得污染 s02 初始值，切回 s01 保留已提交值
+  editParam(dom.probe, 'distance', '7');
+  assert.equal((await app.commitProbe()).ok, true);
+  app.selectFrame({ shotId: 's02', frame: 0 });
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '4', '提交 s01 后切到 s02 必须保持共享初始值 4');
+  app.selectFrame({ shotId: 's01', frame: 18 });
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '7', '切回 s01 后保留已提交值 7');
 });

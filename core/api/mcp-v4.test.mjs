@@ -478,11 +478,19 @@ test('acquireFileLock recovers stale empty/dead locks quickly and preserves live
   const { dir: base } = await tmpDir(t, 'beiming-lock-recover-');
   const lockPath = path.join(base, 'daemon.lock');
 
-  // 崩溃遗留空锁文件：在短宽限期后安全回收，不拖满长超时。
+  // 崩溃遗留空锁文件：通过注入确定性时钟校验宽限期届满即回收，避免等待长超时或受墙钟抖动影响。
   await fs.writeFile(lockPath, '', { mode: 0o600 });
-  const t0 = Date.now();
-  const relEmpty = await acquireFileLock(lockPath, { timeoutMs: 2000, emptyGraceMs: 40 });
-  assert.ok(Date.now() - t0 < 1200, '空锁文件应在宽限期后快速回收');
+  const emptyMtime = (await fs.lstat(lockPath)).mtimeMs;
+  let fakeNow = emptyMtime;
+  const sleptMs = [];
+  const relEmpty = await acquireFileLock(lockPath, {
+    timeoutMs: 2000,
+    emptyGraceMs: 40,
+    now: () => fakeNow,
+    sleepImpl: async (ms) => { sleptMs.push(ms); fakeNow += ms; },
+  });
+  assert.deepEqual(sleptMs, [20, 20], '空锁应在宽限期 40ms 到达时立即回收，既不提前误删也不拖满长超时');
+  assert.equal(JSON.parse(await fs.readFile(lockPath, 'utf8')).pid, process.pid);
   await relEmpty();
 
   // 并发竞争回收死锁：始终互斥且不误删获胜方新建的活锁。

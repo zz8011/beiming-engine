@@ -92,13 +92,13 @@ async function createLockAtomically(lockPath, payloadText) {
 }
 
 /** 在次级回收锁内按 inode 二次校验后摘除陈旧锁，防止并发竞争误删活锁。 */
-async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs) {
+async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs, now = Date.now) {
   const reclaimPath = `${lockPath}.reclaim`;
   let handle;
   try { handle = await fs.open(reclaimPath, 'wx', 0o600); } catch (err) {
     if (err?.code !== 'EEXIST') throw err;
     const rStat = await fs.lstat(reclaimPath).catch(missing);
-    if (rStat && Date.now() - rStat.mtimeMs >= emptyGraceMs) await fs.unlink(reclaimPath).catch(gone);
+    if (rStat && now() - rStat.mtimeMs >= emptyGraceMs) await fs.unlink(reclaimPath).catch(gone);
     return;
   }
   try {
@@ -106,7 +106,7 @@ async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs) {
     if (fresh.kind === 'missing' || !sameInode(fresh.stat, expectedStat)) return;
     const canDrop = fresh.kind === 'foreign'
       || (Number.isSafeInteger(fresh.owner) && !isPidAlive(fresh.owner))
-      || (fresh.owner === null && Date.now() - fresh.stat.mtimeMs >= emptyGraceMs);
+      || (fresh.owner === null && now() - fresh.stat.mtimeMs >= emptyGraceMs);
     if (canDrop) await fs.unlink(lockPath).catch(gone);
   } finally {
     await handle.close().catch(() => {});
@@ -114,11 +114,11 @@ async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs) {
   }
 }
 
-export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs = EMPTY_LOCK_GRACE_MS } = {}) {
-  const deadline = Date.now() + timeoutMs;
+export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs = EMPTY_LOCK_GRACE_MS, now = Date.now, sleepImpl = sleep } = {}) {
+  const deadline = now() + timeoutMs;
   const nonce = randomBytes(8).toString('hex');
   for (;;) {
-    const payload = JSON.stringify({ pid: process.pid, at: Date.now(), nonce });
+    const payload = JSON.stringify({ pid: process.pid, at: now(), nonce });
     const ownedStat = await createLockAtomically(lockPath, payload);
     if (ownedStat) {
       return async () => {
@@ -128,13 +128,13 @@ export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs
     }
     const held = await inspectLock(lockPath);
     if (held.kind === 'missing') continue;
-    const staleEmpty = held.kind === 'file' && held.owner === null && Date.now() - held.stat.mtimeMs >= emptyGraceMs;
+    const staleEmpty = held.kind === 'file' && held.owner === null && now() - held.stat.mtimeMs >= emptyGraceMs;
     const deadOwner = held.kind === 'file' && Number.isSafeInteger(held.owner) && !isPidAlive(held.owner);
     if (held.kind === 'foreign' || deadOwner || staleEmpty) {
-      await reclaimStaleLock(lockPath, held.stat, emptyGraceMs);
+      await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now);
       continue;
     }
-    if (Date.now() >= deadline) {
+    if (now() >= deadline) {
       throw attachEnvelope(new CoreError({
         code: 'TIMEOUT_LEASE_EXPIRED',
         path: '/mcp/connect/lock',
@@ -142,7 +142,7 @@ export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs
         received: lockPath,
       }));
     }
-    await sleep(20);
+    await sleepImpl(20);
   }
 }
 

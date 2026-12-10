@@ -159,12 +159,13 @@ export function createWorkbenchApp({
   const audioMixer = createStemAudioMixer({ fps, AudioContextImpl });
   const imageLoader = createAuthImageLoader({ token, baseUrl, fetchImpl, URLImpl, AbortControllerImpl });
 
-  // 按镜头索引的卡片表（Map）；未提供时共用传入的 cards。
-  let sharedCards = Array.isArray(cards) ? cards : [];
+  // 按镜头索引卡片表：传入 cardsByShot 时严格隔离未知镜头；仅传共享 cards 时保留初始副本作兜底，按 shotId 缓存提交结果。
+  const fallbackCards = Array.isArray(cards) ? cards : [];
+  const hasExplicitShotCards = cardsByShot instanceof Map || isRecord(cardsByShot);
   const shotCards = cardsByShot instanceof Map
     ? new Map(cardsByShot)
-    : (isRecord(cardsByShot) ? new Map(Object.entries(cardsByShot)) : null);
-  const cardsForShot = (shotId) => (shotCards ? (shotCards.get(shotId) ?? []) : sharedCards);
+    : (isRecord(cardsByShot) ? new Map(Object.entries(cardsByShot)) : new Map());
+  const cardsForShot = (shotId) => (shotCards.has(shotId) ? shotCards.get(shotId) : (hasExplicitShotCards ? [] : fallbackCards));
 
   let framesView = null;
   let eventsView = null;
@@ -197,8 +198,7 @@ export function createWorkbenchApp({
         eventsState.rev = Math.max(eventsState.rev, res.rev);
         if (res.shotId && Array.isArray(res.committedOps) && res.committedOps.length > 0) {
           const updated = applyCommittedOpsToCards(cardsForShot(res.shotId), res.shotId, res.committedOps);
-          if (shotCards) shotCards.set(res.shotId, updated);
-          else sharedCards = updated;
+          shotCards.set(res.shotId, updated);
           if (probeController.overlay.shotId === res.shotId) probeController.setCards(updated);
         }
       }
