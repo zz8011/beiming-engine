@@ -32,26 +32,31 @@ export class SubprocessError extends Error {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function readProcStatPath(statPath, readFile = readFileSync) {
+function readProcStatDetailed(statPath, readFile = readFileSync) {
+  let stat;
   try {
-    const stat = readFile(statPath, 'utf8');
-    if (typeof stat !== 'string') return null;
-    const close = stat.lastIndexOf(')');
-    if (close < 0) return null;
-    const fields = stat.slice(close + 1).trim().split(/\s+/);
-    const state = fields[0];
-    const pgrp = Number(fields[2]);
-    if (!state || !Number.isInteger(pgrp)) return null;
-    return { state, pgrp };
-  } catch {
-    return null;
+    stat = readFile(statPath, 'utf8');
+  } catch (err) {
+    const code = err?.code;
+    if (code === 'ENOENT' || code === 'ESRCH') return { kind: 'missing' };
+    if (code === 'EACCES' || code === 'EPERM') return { kind: 'denied' };
+    return { kind: 'error' };
   }
+  if (typeof stat !== 'string') return { kind: 'error' };
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return { kind: 'error' };
+  const fields = stat.slice(close + 1).trim().split(/\s+/);
+  const state = fields[0];
+  const pgrp = Number(fields[2]);
+  if (!state || !Number.isInteger(pgrp)) return { kind: 'error' };
+  return { kind: 'ok', state, pgrp };
 }
 
 /** 解析 Linux `/proc/<pid>/stat` 中的状态字符与进程组号；进程名可含空格与括号，按最后一个 `)` 定位字段。 */
 export function readProcStat(pid, readFile = readFileSync) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  return readProcStatPath(`/proc/${pid}/stat`, readFile);
+  const res = readProcStatDetailed(`/proc/${pid}/stat`, readFile);
+  return res.kind === 'ok' ? { state: res.state, pgrp: res.pgrp } : null;
 }
 
 const isTerminatedProcState = (state) => state === 'Z' || state === 'X';
@@ -66,8 +71,9 @@ function hasLiveProcTask(pid, readdir = readdirSync, readFile = readFileSync) {
   if (!Array.isArray(tids)) return true;
   for (const tid of tids) {
     if (!/^\d+$/.test(String(tid))) continue;
-    const taskStat = readProcStatPath(`/proc/${pid}/task/${tid}/stat`, readFile);
-    if (taskStat && !isTerminatedProcState(taskStat.state)) return true;
+    const res = readProcStatDetailed(`/proc/${pid}/task/${tid}/stat`, readFile);
+    if (res.kind === 'missing') continue;
+    if (res.kind !== 'ok' || !isTerminatedProcState(res.state)) return true;
   }
   return false;
 }
@@ -80,9 +86,10 @@ export function groupAlive(
   if (!Number.isInteger(pgid) || pgid <= 0) return false;
   try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
   if (platform !== 'linux') return true;
-  const leader = readProcStat(pgid, readFile);
-  if (leader && leader.pgrp === pgid) {
-    if (!isTerminatedProcState(leader.state) || hasLiveProcTask(pgid, readdir, readFile)) return true;
+  const leader = readProcStatDetailed(`/proc/${pgid}/stat`, readFile);
+  if (leader.kind === 'error') return true;
+  if (leader.kind === 'ok' && leader.pgrp === pgid && (!isTerminatedProcState(leader.state) || hasLiveProcTask(pgid, readdir, readFile))) {
+    return true;
   }
   let names;
   try { names = readdir('/proc'); } catch { return true; }
@@ -91,10 +98,12 @@ export function groupAlive(
   for (const name of names) {
     if (!/^\d+$/.test(String(name))) continue;
     const pid = Number(name);
-    const stat = readProcStat(pid, readFile);
-    if (!stat || stat.pgrp !== pgid) continue;
+    const res = readProcStatDetailed(`/proc/${pid}/stat`, readFile);
+    if (res.kind === 'missing' || res.kind === 'denied') continue;
+    if (res.kind === 'error') return true;
+    if (res.pgrp !== pgid) continue;
     sawMember = true;
-    if (!isTerminatedProcState(stat.state) || hasLiveProcTask(pid, readdir, readFile)) return true;
+    if (!isTerminatedProcState(res.state) || hasLiveProcTask(pid, readdir, readFile)) return true;
   }
   if (sawMember) return false;
   try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }

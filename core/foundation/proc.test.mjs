@@ -82,7 +82,7 @@ test('非法 input 在 spawn 前拒绝；监听器装配抛错也会回收进程
   const controller = new AbortController();
   t.mock.method(controller.signal, 'addEventListener', () => { throw reason; });
   await assert.rejects(runSubprocess(NODE, args, { signal: controller.signal }), (err) => err === reason);
-  if (POSIX) assert.equal(await untilGone(spawn.mock.calls[0].result.pid, 1000), true);
+  if (POSIX) assert.equal(groupAlive(spawn.mock.calls[0].result.pid), false);
   await sleep(150);
   await assert.rejects(fs.access(marker), { code: 'ENOENT' });
 });
@@ -444,20 +444,23 @@ test('readProcStat、groupAlive 与 untilGone：Linux 排除 Z 态僵尸，保�
         const pid = Number(taskMatch[1]);
         const tid = Number(taskMatch[2]);
         const state = tasks[pid]?.[tid];
+        if (typeof state === 'function') return state();
         if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         const pgrp = pid in members ? 42 : pid;
         return `${tid} (worker (1)) ${state} 1 ${pgrp} ${pgrp} 0 -1\n`;
       }
       const pid = Number(String(p).split('/')[2]);
       const state = members[pid] ?? others[pid];
+      if (typeof state === 'function') return state();
       if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       const pgrp = pid in members ? 42 : pid;
       return `${pid} (worker (1)) ${state} 1 ${pgrp} ${pgrp} 0 -1\n`;
     },
   });
   const okProbe = () => {};
-  const esrch = () => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); };
-  const eperm = () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); };
+  const errCode = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  const esrch = errCode('ESRCH');
+  const eperm = errCode('EPERM');
 
   // 整组仅剩 Z 态僵尸（含组长已回收、仅余僵尸孙进程）：Linux 判为已终止
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z', 43: 'Z' }) }), false);
@@ -466,22 +469,16 @@ test('readProcStat、groupAlive 与 untilGone：Linux 排除 Z 态僵尸，保�
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z', 43: 'S' }) }), true);
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'S' }) }), true);
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'R' }) }), true);
-  // 主线程 Z 态但同进程仍有存活工作线程：leader 快路径与 /proc 遍历均须判活；全员 Z/X 判终止；task 不可读保守判活
+  // 主线程 Z 态但同进程仍有存活/不可读/畸形 task 线程、或 /proc 遇到非权限错误均保守判活；无关进程 EACCES 不误判活
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: 'S' } }) }), true);
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'Z' }, {}, { 43: { 43: 'Z', 45: 'S' } }) }), true);
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: 'X' } }) }), false);
-  assert.equal(
-    groupAlive(42, {
-      platform: 'linux',
-      probe: okProbe,
-      ...fakeProc({ 42: 'Z' }, {}, { 42: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } }),
-    }),
-    true,
-  );
-  assert.equal(
-    groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: () => 'not-an-array' }) }),
-    true,
-  );
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: errCode('EACCES') }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: () => 'not-an-array' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: errCode('EACCES') } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: () => '44 (worker' } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, { 7: errCode('EMFILE') }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, { 7: errCode('EACCES') }, { 42: { 42: 'Z' } }) }), false);
   // ESRCH 判终止、EPERM 保守判活、非 Linux 不读 /proc、/proc 不可读或无成员时保守判活
   assert.equal(groupAlive(42, { platform: 'linux', probe: esrch, ...fakeProc({ 42: 'S' }) }), false);
   assert.equal(groupAlive(42, { platform: 'linux', probe: eperm, ...fakeProc({ 42: 'Z' }) }), true);
