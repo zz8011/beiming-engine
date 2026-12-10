@@ -71,6 +71,9 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
   const badYaml = 'core/backends/leak.yaml';
   const badYamlComma = 'core/backends/leak-comma.yaml';
   const badYamlColon = 'core/backends/leak-colon.yaml';
+  const compactFlow = 'core/backends/compact.yaml';
+  const bareComma = 'core/backends/comma.yaml';
+  const safeYaml = 'core/backends/siblings.yaml';
   const safeSibling = 'core/backends/raea-tools-ref.mjs';
   const cleanCore = 'core/kernel/clean.mjs';
   const raeaPath = ['packages', 'raea'].join('/');
@@ -82,6 +85,9 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
     [badWin]: `export const win = '${raeaPath}\\\\x.mjs';\n`,
     [badYaml]: `sources: [${raeaPath}]\n`,
     [badYamlComma]: `sources: [${raeaPath}, packages/audio]\n`,
+    [compactFlow]: `sources: [${raeaPath},packages/audio]\n`,
+    [bareComma]: `sources: ${raeaPath},\n`,
+    [safeYaml]: ['模型/file', '+tools/file', ',tools/file'].map((suffix) => `- "${raeaPath}${suffix}"`).join('\n'),
     [badYamlColon]: `${raeaPath}: enabled\n`,
     [safeSibling]: `export const tools = '${raeaPath}-tools';\nexport const toolFile = '${raeaPath}-tools/x.mjs';\nexport const v2 = '${raeaPath}_v2';\nexport const n2 = '${raeaPath}2';\n`,
     'packages/raea/internal.mjs': `export const selfDir = '${raeaPath}';\n`,
@@ -94,6 +100,8 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
   assert.ok(result.problems.some((p) => p.file === badYaml && p.rule === 'oss-fsl-boundary'));
   assert.ok(result.problems.some((p) => p.file === badYamlComma && p.rule === 'oss-fsl-boundary'));
   assert.ok(result.problems.some((p) => p.file === badYamlColon && p.rule === 'oss-fsl-boundary'));
+  for (const file of [compactFlow, bareComma]) assert.ok(result.problems.some((p) => p.file === file && p.rule === 'oss-fsl-boundary'), file);
+  assert.ok(!result.problems.some((p) => p.file === safeYaml));
   assert.ok(!result.problems.some((p) => p.file === safeSibling));
   assert.ok(!result.problems.some((p) => p.file === cleanCore));
   assert.ok(!result.problems.some((p) => p.file === 'packages/raea/internal.mjs'));

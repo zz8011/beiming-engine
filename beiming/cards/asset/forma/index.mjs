@@ -53,11 +53,14 @@ function hasInstalledFormaPackage() {
     }
   };
   if (walk(start)) return true;
+  if (process.execArgv.includes('--preserve-symlinks')) return false;
+  let real;
   try {
-    const real = realpathSync(start);
-    if (real !== start) return walk(real);
-  } catch { /* 真实路径不可用时以字面祖先链结果为准 */ }
-  return false;
+    real = realpathSync(start);
+  } catch {
+    return false;
+  }
+  return real !== start && walk(real);
 }
 
 /**

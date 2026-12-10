@@ -45,7 +45,7 @@ export function readRegisteredEnv(env = process.env) {
 
 /**
  * 合并 base 与 overrides 构造子进程环境变量：
- * POSIX 默认按精确键名合并，Windows 默认按小写折叠去重（含 base 与 overrides 自身）。
+ * POSIX 默认按精确键名合并，Windows 默认按小写折叠去重（含 base 与 overrides 自身）。overrides 中显式 undefined 会删除匹配键。
  * @param {Record<string, string|undefined>} [overrides={}]
  * @param {Record<string, string|undefined>} [base=process.env]
  * @param {{ caseInsensitive?: boolean }} [options]
@@ -53,32 +53,17 @@ export function readRegisteredEnv(env = process.env) {
  */
 export function buildChildEnv(overrides = {}, base = process.env, { caseInsensitive = process.platform === 'win32' } = {}) {
   const out = {};
-  if (!caseInsensitive) {
-    if (base && typeof base === 'object') {
-      for (const [key, value] of Object.entries(base)) {
-        if (typeof value === 'string') out[key] = value;
-      }
-    }
-    if (overrides && typeof overrides === 'object') {
-      for (const [key, value] of Object.entries(overrides)) {
-        if (typeof value === 'string') out[key] = value;
-        else if (value === undefined) delete out[key];
-      }
-    }
-    return out;
-  }
-  const keyByLower = new Map();
+  const keyByLower = caseInsensitive ? new Map() : null;
   const put = (key, value) => {
-    const lower = key.toLowerCase();
-    const prev = keyByLower.get(lower);
-    if (prev !== undefined && prev !== key) delete out[prev];
-    if (typeof value === 'string') {
-      keyByLower.set(lower, key);
-      out[key] = value;
-    } else if (value === undefined) {
-      if (prev !== undefined) delete out[prev];
-      keyByLower.delete(lower);
+    const lower = caseInsensitive ? key.toLowerCase() : key;
+    const prev = keyByLower?.get(lower) ?? key;
+    if (value === undefined || prev !== key) delete out[prev];
+    if (value === undefined) {
+      keyByLower?.delete(lower);
+      return;
     }
+    keyByLower?.set(lower, key);
+    Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
   };
   if (base && typeof base === 'object') {
     for (const [key, value] of Object.entries(base)) {
