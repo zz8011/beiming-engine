@@ -72,6 +72,22 @@ def allow() -> int:
     return emit({"decision": ""})
 
 
+def write_stderr(msg: str) -> None:
+    """诊断告警只走 stderr，写不出去就地丢弃：stderr 缺失或管道断开都不能污染 stdout、拖垮 fail-open。
+
+    print(..., file=sys.stderr) 在 sys.stderr is None 时（如 `python3 stop-gate.py 2>&-`）会回落到 stdout，
+    读者已退出时 write / flush 抛 BrokenPipeError；两者都会破坏 stdout 恒为单行 JSON、exit 恒为 0 的契约。
+    """
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.write(msg + "\n")
+        sys.stderr.flush()
+    except OSError:
+        # 这条 stderr 已断：一并摘掉。解释器收尾时还会对它 flush 一次，失败会把 exit 0 改成 120
+        sys.stderr = None
+
+
 def safe_int(value: Any, default: int = 0) -> int:
     if value is None or isinstance(value, bool):
         return default
@@ -178,10 +194,7 @@ def acquire_state_lock(fd: int, state_path: str) -> None:
         locked = try_lock_exclusive(fd)
         if locked is not False:
             if locked is None:
-                print(
-                    "[beiming-stop-gate] 当前平台没有 flock / msvcrt 锁原语，状态读改写退化为无锁",
-                    file=sys.stderr,
-                )
+                write_stderr("[beiming-stop-gate] 当前平台没有 flock / msvcrt 锁原语，状态读改写退化为无锁")
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -486,10 +499,9 @@ def run_gate() -> int:
     streak = max(prev_streak, 1) + 1 if prev_fp == fp else 1
     if streak >= 2:
         clear_conv_state(state_path, conv_id, now)
-        print(
+        write_stderr(
             f"[beiming-stop-gate] SAME_ERROR_BREAKER fingerprint={fp} streak={streak}: "
-            "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。",
-            file=sys.stderr,
+            "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。"
         )
         return allow()
 
@@ -526,7 +538,7 @@ def main() -> int:
         return run_gate()
     except Exception as exc:
         # fail-open 是约定，但内部异常（锁超时、落盘失败等）不能静默：留一行 stderr 便于定位
-        print(f"[beiming-stop-gate] 内部异常，fail-open 放行：{type(exc).__name__}: {exc}", file=sys.stderr)
+        write_stderr(f"[beiming-stop-gate] 内部异常，fail-open 放行：{type(exc).__name__}: {exc}")
         return allow()
 
 

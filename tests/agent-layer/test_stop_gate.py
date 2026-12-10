@@ -1,5 +1,6 @@
 """覆盖停止门禁的跨平台分支：Windows 上的超时回收（taskkill 路径的回落、回收后的二次等待有界），
-以及 Windows 形态下的跨会话状态锁——没有 fcntl 时读改写仍必须互斥，两会话并发失败互不覆盖、不丢键。"""
+以及 Windows 形态下的跨会话状态锁——没有 fcntl 时读改写仍必须互斥，两会话并发失败互不覆盖、不丢键；
+另有 stderr 缺失或写不出去时的受保护告警：stdout 恒为单行 JSON、exit 恒为 0。"""
 import contextlib
 import importlib.util
 import io
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -211,6 +213,129 @@ class StateLockConcurrencyTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), '{"decision":""}\n')
         self.assertIn("fail-open", err.getvalue())
         self.assertIn("replace denied", err.getvalue())
+
+
+class _BrokenPipeStderr:
+    """stderr 的读者已经退出：写入与刷新都抛 BrokenPipeError（管道写端遇 EPIPE 的如实写照）。"""
+
+    def write(self, _text):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    def flush(self):
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+class ProtectedStderrTest(unittest.TestCase):
+    """stderr 缺失或写不出去时，诊断告警只能丢弃：不得混进 stdout、不得抛出未捕获异常，
+    门禁恒 exit 0 且 stdout 严格等于单行 {"decision":""}。三处告警（内部异常、无锁原语降级、同错熔断）一并覆盖。"""
+    ALLOW = '{"decision":""}\n'
+    BROKEN_JSON = "{broken"
+    GATE = spec.origin
+    NO_STDERR = (None, _BrokenPipeStderr())
+
+    def main_with(self, stderr, payload):
+        out = io.StringIO()
+        with (patch("sys.stdin", io.StringIO(payload)),
+              patch("sys.stdout", out),
+              patch("sys.stderr", stderr)):
+            rc = gate.main()
+        return rc, out.getvalue()
+
+    def run_child(self, proc):
+        """给已拉起的门禁子进程喂坏 JSON、等它退出，返回 (rc, stdout 文本)；卡住就强杀，不让用例挂死。"""
+        watchdog = threading.Timer(60, proc.kill)
+        watchdog.start()
+        try:
+            with contextlib.suppress(BrokenPipeError):  # 子进程启动即死时管道已断：留给 rc 断言报真相
+                proc.stdin.write(self.BROKEN_JSON.encode())
+                proc.stdin.close()
+            out = proc.stdout.read()
+            rc = proc.wait(timeout=90)
+        finally:
+            watchdog.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:  # 没接管道的一路（如 fd 2 已关闭）是 None
+                    with contextlib.suppress(OSError):
+                        stream.close()
+        return rc, out.decode()
+
+    def test_missing_stderr_keeps_stdout_single_line_json(self):
+        """sys.stderr is None 时 print(file=None) 会回落到 stdout：内部异常告警不得借道泄漏。"""
+        rc, stdout = self.main_with(None, self.BROKEN_JSON)
+        self.assertEqual((rc, stdout), (0, self.ALLOW), "无 stderr 时内部异常告警泄漏到了 stdout")
+
+    def test_broken_stderr_pipe_keeps_stdout_single_line_json(self):
+        """stderr 读者已退出：内部异常告警写不出去，fail-open 仍输出单行 JSON 且 exit 0，不以异常崩溃。"""
+        rc, stdout = self.main_with(_BrokenPipeStderr(), self.BROKEN_JSON)
+        self.assertEqual((rc, stdout), (0, self.ALLOW), "stderr 管道断开时 fail-open 崩溃或 stdout 被污染")
+
+    def test_child_with_closed_stderr_reader_exits_zero(self):
+        """真子进程：stderr 管道的读端在门禁写之前就已关闭，往 stderr 写即 EPIPE。"""
+        proc = subprocess.Popen(
+            [sys.executable, self.GATE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        proc.stderr.close()  # 读者先走；门禁读完 stdin 才会写 stderr，先后次序是确定的
+        self.assertEqual(self.run_child(proc), (0, self.ALLOW))
+
+    def test_child_started_with_fd2_closed_exits_zero(self):
+        """真子进程 `python3 stop-gate.py 2>&-`：fd 2 在解释器启动前就已关闭，sys.stderr 是 None。"""
+        if os.name != "posix":
+            self.skipTest("启动前关闭 fd 2（2>&-）只有 POSIX 有等价写法；Windows 由进程内 sys.stderr=None 用例覆盖")
+        proc = subprocess.Popen(
+            [sys.executable, self.GATE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            preexec_fn=lambda: os.close(2),
+        )
+        self.assertEqual(self.run_child(proc), (0, self.ALLOW))
+
+    def test_lock_fallback_warning_stays_off_stdout(self):
+        """无锁原语降级告警：平台既无 flock 也无 msvcrt 时，告警写不出去也照常读完状态。"""
+        with tempfile.TemporaryDirectory(prefix="beiming-stop-gate-nolock-") as tmp:
+            state_path = os.path.join(tmp, gate.STATE_FILENAME)
+            for stderr in self.NO_STDERR:
+                out = io.StringIO()
+                with (patch.object(gate, "fcntl", None),
+                      patch.object(gate, "msvcrt", None),
+                      patch("sys.stdout", out),
+                      patch("sys.stderr", stderr)):
+                    snapshot = gate.read_conv_snapshot(state_path, "conv", time.time())
+                self.assertEqual(snapshot, {}, f"stderr={stderr!r} 时无锁读状态失败")
+                self.assertEqual(out.getvalue(), "", f"stderr={stderr!r} 时无锁降级告警泄漏到了 stdout")
+
+    def test_same_error_breaker_warning_stays_off_stdout(self):
+        """同错熔断：同一失败指纹连中两次，第二次先告警再放行，stdout 只有两次各自的 JSON。"""
+        dirty = subprocess.CompletedProcess(("git", "status"), 0, stdout=" M app.mjs\n")
+        for stderr in self.NO_STDERR:
+            with tempfile.TemporaryDirectory(prefix="beiming-stop-gate-breaker-") as tmp:
+                payload = json.dumps({
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": True,
+                    "cwd": tmp,
+                    "conversationId": "conv-stderr",
+                })
+                out = io.StringIO()
+                with (patch.object(gate, "resolve_git_context", return_value=(tmp, tmp, "main")),
+                      patch.object(gate, "run_git", return_value=dirty),
+                      patch.object(gate, "run_pre_push_check", return_value=(4, "CHECK_FAIL", False)),
+                      patch("sys.stdout", out),
+                      patch("sys.stderr", stderr)):
+                    for _ in range(2):
+                        with patch("sys.stdin", io.StringIO(payload)):
+                            rc = gate.main()
+                self.assertEqual(rc, 0, f"stderr={stderr!r} 时同错熔断没有放行")
+                lines = out.getvalue().splitlines()
+                self.assertEqual(
+                    [json.loads(line)["decision"] for line in lines],
+                    ["continue", ""],
+                    f"stderr={stderr!r} 时 stdout 不是两次决策各一行：{out.getvalue()!r}",
+                )
 
 
 if __name__ == "__main__":
