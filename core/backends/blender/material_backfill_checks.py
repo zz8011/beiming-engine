@@ -180,13 +180,17 @@ class MaterialBackfillTests(unittest.TestCase):
             def __getitem__(self, index):
                 return ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))[index]
 
-        def folded_obj(coords, triangles):
+        def folded_obj(coords, triangles, uvs=unit_uv, loops=range(4), tri_loops=None):
+            """单面网格替身：loops 是该面各顶点的 loop 下标，tri_loops 是各三角形的 loop 下标（缺省与顶点下标同号）。"""
             mesh = NS(
                 vertices=[NS(co=Vec(*c)) for c in coords],
-                polygons=[NS(vertices=(0, 1, 2, 3), loop_indices=range(4))],
-                uv_layers=NS(active=NS(data=[NS(uv=uv) for uv in unit_uv])),
+                polygons=[NS(vertices=(0, 1, 2, 3), loop_indices=loops)],
+                uv_layers=NS(active=NS(data=[NS(uv=uv) for uv in uvs])),
                 materials=['shared'],
-                loop_triangles=[NS(vertices=tri, polygon_index=0) for tri in triangles],
+                loop_triangles=[
+                    NS(vertices=tri, loops=tloops, polygon_index=0)
+                    for tri, tloops in zip(triangles, tri_loops or triangles)
+                ],
                 calc_loop_triangles=lambda: None,
             )
             return NS(data=mesh, material_slots=[NS(link='OBJECT', material=None)], matrix_world=Identity())
@@ -202,6 +206,39 @@ class MaterialBackfillTests(unittest.TestCase):
             with self.subTest(triangles=triangles):
                 scale = backfill.apply_material_backfill(folded_obj(sym, triangles), '材质', {})['scale']
                 self.assertAlmostEqual(scale['metres_per_uv'], 163 ** 0.25, delta=1e-9)
+
+        # UV 对折（蝴蝶结）：UV 按三角化的 loop 下标逐个三角形取绝对面积，不再被鞋带面积抵消成 0 而退化成 Box；
+        # 部分抵消的也不按抵消后的有向面积算（会把比例虚高到 1.0）
+        square = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        split = ((0, 1, 2), (0, 2, 3))
+        bowtie = [(0, 0), (1, 1), (1, 0), (0, 1)]
+        partial = [(0, 0), (2, 2), (2, 0), (0, 1)]
+        # UV 缝拆分：该面的 loop 是 4..7，前 4 个 UV 属于别的面，拿顶点下标去查 UV 会算出别的面积
+        other_face_uv = [(0, 0), (4, 0), (4, 4), (0, 4)]
+        for label, uvs, loops, tri_loops, expected in (
+            ('loop 与顶点同号', bowtie, range(4), None, 1.0),
+            ('loop 与顶点同号 · 部分抵消', partial, range(4), None, math.sqrt(1 / 3)),
+            ('UV 缝 loop 错开', other_face_uv + bowtie, range(4, 8), ((4, 5, 6), (4, 6, 7)), 1.0),
+            ('UV 缝 loop 错开 · 部分抵消', other_face_uv + partial, range(4, 8), ((4, 5, 6), (4, 6, 7)), math.sqrt(1 / 3)),
+        ):
+            with self.subTest(label):
+                obj = folded_obj(square, split, uvs, loops, tri_loops)
+                scale = backfill.apply_material_backfill(obj, '材质', {})['scale']
+                self.assertEqual(scale['projection'], 'uv')
+                self.assertEqual(scale['sampled_faces'], 1)
+                self.assertAlmostEqual(scale['metres_per_uv'], expected, delta=1e-9)
+        # 只给顶点三元组（不传 tri_loops）向后兼容：按面内「顶点 → loop」映过去再取 UV
+        quad = [(0, 1, 2, 3)]
+        for label, uvs, uv_face, expected in (
+            ('顶点三元组', bowtie, None, 1.0),
+            ('顶点三元组 · 部分抵消', partial, None, math.sqrt(1 / 3)),
+            ('顶点三元组 + UV 缝', other_face_uv + bowtie, [(4, 5, 6, 7)], 1.0),
+        ):
+            with self.subTest(label):
+                result = backfill.compute_metres_per_uv(square, quad, uvs, uv_faces=uv_face, tri_faces=[split])
+                self.assertEqual(result['projection'], 'uv')
+                self.assertEqual(result['sampled_faces'], 1)
+                self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-9)
 
     def test_box_scale_without_active_uv(self):
         self.mesh.uv_layers.active = None
@@ -267,6 +304,19 @@ class MaterialBackfillTests(unittest.TestCase):
                 self.assertEqual(result['projection'], 'uv')
                 self.assertEqual(result['sampled_faces'], 1)
                 self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-6)
+        # UV 对折 / 自交（纯多边形路径，没有三角化）：鞋带面积正负抵消，全抵消时面被整段跳过退化成 Box，
+        # 部分抵消时比例虚高到 1.0，改按扇形三角化的绝对面积算；U 形这类简单凹多边形仍走鞋带精确值（见上）
+        for label, folded_uv, expected in (
+            ('UV 对折', [(0, 0), (1, 1), (1, 0), (0, 1)], 1.0),
+            ('UV 部分抵消', [(0, 0), (2, 2), (2, 0), (0, 1)], math.sqrt(1 / 3)),
+        ):
+            with self.subTest(label):
+                result = backfill.compute_metres_per_uv(
+                    [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], quad, folded_uv, uv_faces=quad
+                )
+                self.assertEqual(result['projection'], 'uv')
+                self.assertEqual(result['sampled_faces'], 1)
+                self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-9)
 
     def test_linear_part_transforms_edge_vectors(self):
         # 物体局部坐标 + 世界矩阵线性部分，必须等价于先把顶点变换到世界坐标再算面积（平移不参与）
@@ -319,6 +369,21 @@ class MaterialBackfillTests(unittest.TestCase):
             with self.subTest(tri_faces=tri_faces):
                 with self.assertRaisesRegex(ValueError, pattern):
                     backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, tri_faces=tri_faces)
+        # tri_loops 同样不许带病：缺 tri_faces、面数不符、三角形数不符、不是三元组、负下标、越界都抛 ValueError
+        for kwargs, pattern in (
+            ({'tri_loops': [[(0, 1, 2)]]}, 'tri_faces 一起'),
+            ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1, 2)], [(0, 1, 2)]]}, 'tri_loops 与 faces'),
+            ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[]]}, '三角形数'),
+            ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1)]]}, '三元组'),
+            ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(-1, 1, 2)]]}, '负'),
+            ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1, 5)]]}, '越界'),
+        ):
+            with self.subTest(**kwargs):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, **kwargs)
+        # 只给顶点三元组时，三角化的顶点必须在该面内（否则对不上 UV 的 loop）
+        with self.assertRaisesRegex(ValueError, '不在该面内'):
+            backfill.compute_metres_per_uv(verts + [(1, 1, 0)], [(0, 1, 2)], uvs + [(9, 9)], tri_faces=[[(0, 1, 3)]])
 
     def test_bool_slot_index_rejected(self):
         # bool 是 int 的子类：True 不能被当成 1 号材质槽
