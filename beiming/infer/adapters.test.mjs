@@ -12,6 +12,13 @@ const chatReply = (content = '{"shots":[]}', total = 42) => ({ id: 'cmpl-1', cho
 const ttsJob = (params = {}, extra = {}) => makeJob({ task: 'audio-tts', params: { input: '北冥有鱼', voice: 'narrator', ...params }, ...extra });
 const mediaJob = (params = { prompt: '水墨' }, extra = {}) => makeJob({ task: 'image-gen', params, ...extra });
 const record = (overrides = {}) => ({ jobId: 'job-1', status: 'succeeded', outputs: [{ role: 'image', data: Buffer.from('png bytes').toString('base64'), mime: 'image/png' }], usage: { unit: 'image', quantity: 1 }, ...overrides });
+// 只管失败路径的看门狗：被测行为坏了（请求永远到不了端点、预算从不触发）时把挂死变成一句明确的红，通过路径不等它。
+// set / clear 传调用当时（假时钟冻结 setTimeout 之前）的全局定时器
+const watchdogWith = (set, clear) => (promise, ms, message) => {
+  let timer = null;
+  const expired = new Promise((_, reject) => { timer = set(() => reject(new Error(message)), ms); });
+  return Promise.race([promise, expired]).finally(() => clear(timer));
+};
 
 test('openai 适配器：chat/completions 定死 model 与 stream:false、带 seed 与认证头，正文落成 text 输出，用量取 total_tokens', async (t) => {
   const server = await listen((req, res) => sendJson(res, 200, chatReply('计划好了', 77)));
@@ -82,16 +89,50 @@ test('openai 适配器：非 2xx、响应不合协议、超过字节上限、连
 });
 
 test('openai 适配器：墙钟预算先到报 timeout.budget，调用方中止抛 AbortError（infer.canceled）', async (t) => {
-  const server = await listen((req, res) => { setTimeout(() => sendJson(res, 200, chatReply('late')), 300).unref(); });
-  t.after(server.close);
-  const adapter = createOpenAiAdapter({ baseUrl: server.baseUrl });
-  await assert.rejects(adapter.run(chatJob({}, { budget: { maxWallMs: 60 } }), {}), (error) => error.code === 'timeout.budget' && error.name === 'InferError');
+  const withRealWatchdog = watchdogWith(globalThis.setTimeout, globalThis.clearTimeout); // 趁假时钟还没冻结，先取真定时器
+  // 同一个端点按请求体里的 model 分流，三段各记各的到达数（独立可观测计数器），不共用一个请求总数
+  const seen = { budget: 0, abort: 0, 'pre-aborted': 0 };
   const controller = new AbortController();
-  const pending = adapter.run(chatJob(), { signal: controller.signal });
-  setTimeout(() => controller.abort(new Error('用户点了停')), 30);
-  await assert.rejects(pending, (error) => error.name === 'AbortError' && error.code === 'infer.canceled' && error.cause?.message === '用户点了停');
-  await assert.rejects(adapter.run(chatJob(), { signal: AbortSignal.abort() }), (error) => error.name === 'AbortError' && error.code === 'infer.canceled');
-  assert.equal(server.requests.length, 2, '已中止的调用不发请求');
+  let markArrived;
+  const arrived = new Promise((resolve) => { markArrived = resolve; });
+  const held = new Set();
+  const server = await listen((req, res) => {
+    const { model } = JSON.parse(req.body.toString('utf8'));
+    seen[model] = (seen[model] ?? 0) + 1;
+    if (model !== 'budget') return controller.abort(new Error('用户点了停'));
+    held.add(res); // 预算段：收到请求后一直挂着不回包，连接关了再撤掉
+    res.on('close', () => held.delete(res));
+    markArrived();
+  });
+  t.after(async () => { for (const res of held) res.destroy(); await server.close(); });
+  // fetchImpl 只记一次调用、其余照旧走真 fetch：已中止的调用连 fetch 都不该发起。真 fetch 遇到已中止的 signal 自己也不发请求，
+  // 只数 server 收到的请求抓不到「适配器没在入口拦住」这种回归
+  const fetchCalls = [];
+  const adapter = createOpenAiAdapter({ baseUrl: server.baseUrl, fetchImpl: (url, init) => { fetchCalls.push(url); return fetch(url, init); } });
+
+  // 第 1 段：墙钟预算先到。预算计时器走假时钟，等请求真的到了 server、确在途，再推进 maxWallMs：预算必然落在这笔挂起的请求上，
+  // 与 loopback 建连快慢无关（原先 60ms 预算与 300ms 迟到回包赛跑，慢机上请求可能压根没到 server）
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const budgeting = adapter.run(withModel(chatJob({}, { budget: { maxWallMs: 60 } }), 'budget'), {});
+    budgeting.catch(() => {}); // 请求没到就红的那条路上走不到断言：收尾拆连接引发的拒绝别变成未处理拒绝
+    await withRealWatchdog(arrived, 10_000, '预算段的请求没有抵达 server');
+    t.mock.timers.tick(60);
+    await assert.rejects(withRealWatchdog(budgeting, 10_000, '预算到点后 run() 仍未结束'), (error) => error.code === 'timeout.budget' && error.name === 'InferError');
+  } finally {
+    t.mock.timers.reset();
+  }
+  assert.equal(seen.budget, 1, '预算是在请求抵达 server 之后到点的');
+
+  // 第 2 段：在途请求被调用方中止。中止发生在 server 的 handler 里（请求已抵达、正等回包），不再用定时器抢在 fetch 前面
+  await assert.rejects(adapter.run(withModel(chatJob(), 'abort'), { signal: controller.signal }),
+    (error) => error.name === 'AbortError' && error.code === 'infer.canceled' && error.cause?.message === '用户点了停');
+  assert.equal(seen.abort, 1, '中止由抵达 server 的请求触发，发生在它在途期间');
+
+  // 第 3 段：已中止的调用绝不发请求——fetch 不发起、server 收不到，两处计数的增量都是 0
+  const fetchesBefore = fetchCalls.length;
+  await assert.rejects(adapter.run(withModel(chatJob(), 'pre-aborted'), { signal: AbortSignal.abort() }), (error) => error.name === 'AbortError' && error.code === 'infer.canceled');
+  assert.deepEqual([fetchCalls.length - fetchesBefore, seen['pre-aborted']], [0, 0], '已中止的调用不发请求');
 });
 
 test('openai 适配器：audio/speech 只收 wav，时长按 WAV 头量成 audio-sec', async (t) => {
@@ -172,6 +213,7 @@ test('async-media 适配器：queued → running → succeeded 按 pollIntervalM
 });
 
 test('async-media 适配器：调用方中止或预算用完时先向端点发 cancel，再抛 AbortError 或 timeout.budget；cancel 失败只记不盖', async (t) => {
+  const withRealWatchdog = watchdogWith(globalThis.setTimeout, globalThis.clearTimeout); // 趁假时钟还没冻结，先取真定时器
   // 调用方中止分支：真实 HTTP 端点，收到首次 GET 轮询后经因果握手立即中止，消除盲等定时器竞态
   let markFirstPoll;
   const firstPollSeen = new Promise((resolve) => { markFirstPoll = resolve; });
@@ -204,24 +246,46 @@ test('async-media 适配器：调用方中止或预算用完时先向端点发 c
   };
   const makeBudgetFetch = (jobId, cancelStatus, cancelBody) => {
     const requests = [];
+    let markFirstPoll;
+    const firstPoll = new Promise((resolve) => { markFirstPoll = resolve; });
     const fetchImpl = async (url, init = {}) => {
       const method = (init.method ?? 'GET').toUpperCase();
       const { pathname } = new URL(url);
       if (init.signal?.aborted) throw init.signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' });
       requests.push({ method, url: pathname });
       if (method === 'POST' && pathname === '/v1/infer/jobs') return jsonResponse(200, { jobId, status: 'running' });
-      if (method === 'GET' && pathname === `/v1/infer/jobs/${jobId}`) return jsonResponse(200, { jobId, status: 'running' });
+      if (method === 'GET' && pathname === `/v1/infer/jobs/${jobId}`) {
+        markFirstPoll();
+        return jsonResponse(200, { jobId, status: 'running' });
+      }
       if (method === 'POST' && pathname === `/v1/infer/jobs/${jobId}/cancel`) return jsonResponse(cancelStatus, cancelBody);
       return jsonResponse(404, {});
     };
-    return { fetchImpl, requests };
+    return { fetchImpl, requests, firstPoll };
+  };
+  // 预算计时器走假时钟：等端点确实答复过首次轮询再推进 maxWallMs，「预算耗尽前至少轮询过一次」由因果顺序保证，
+  // 不再押「5ms 轮询定时器先于预算定时器」这条真时钟先后。轮询间隔 wait() 走 node:timers/promises，不受假时钟影响，照常真跑。
+  // 交回 run() 拒绝的原因（预算从不触发时是看门狗那句红），由调用方断言
+  const exhaustBudget = async (budgetFetch, maxWallMs) => {
+    // 只给失败路径收尾用：预算从不触发（看门狗已红）时停掉还在轮询的 run()，红完进程照常退出；预算正常触发时 run() 早已结束，这一下是空操作
+    const controller = new AbortController();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const pending = createAsyncMediaAdapter({ baseUrl: 'http://async-media.test', pollIntervalMs: 5, fetchImpl: budgetFetch.fetchImpl })
+        .run(mediaJob({ prompt: 'x' }, { budget: { maxWallMs } }), { signal: controller.signal });
+      const settled = pending.then(() => null, (error) => error);
+      await withRealWatchdog(budgetFetch.firstPoll, 10_000, '预算耗尽前端点没有收到过轮询');
+      t.mock.timers.tick(maxWallMs);
+      return await withRealWatchdog(settled, 10_000, '预算到点后 run() 仍未结束');
+    } finally {
+      t.mock.timers.reset();
+      controller.abort();
+    }
   };
 
   const budgetOk = makeBudgetFetch('job-7', 202, { jobId: 'job-7', status: 'canceled' });
-  await assert.rejects(
-    createAsyncMediaAdapter({ baseUrl: 'http://async-media.test', pollIntervalMs: 5, fetchImpl: budgetOk.fetchImpl }).run(mediaJob({ prompt: 'x' }, { budget: { maxWallMs: 40 } }), {}),
-    (error) => error.code === 'timeout.budget' && error.cancel?.ok === true && error.cancel.status === 202,
-  );
+  const budgetError = await exhaustBudget(budgetOk, 40);
+  assert.ok(budgetError?.code === 'timeout.budget' && budgetError.cancel?.ok === true && budgetError.cancel.status === 202, '预算耗尽先向端点发 cancel（202），再抛 timeout.budget');
   const budgetCancels = budgetOk.requests.filter((req) => req.url === '/v1/infer/jobs/job-7/cancel');
   assert.equal(budgetCancels.length, 1);
   assert.equal(budgetCancels[0].method, 'POST');
@@ -229,10 +293,8 @@ test('async-media 适配器：调用方中止或预算用完时先向端点发 c
 
   // cancel 自己失败：原错误照抛，cancel.ok 为 false
   const budgetBroken = makeBudgetFetch('job-8', 500, {});
-  await assert.rejects(
-    createAsyncMediaAdapter({ baseUrl: 'http://async-media.test', pollIntervalMs: 5, fetchImpl: budgetBroken.fetchImpl }).run(mediaJob({ prompt: 'y' }, { budget: { maxWallMs: 30 } }), {}),
-    (error) => error.code === 'timeout.budget' && error.cancel?.ok === false && /HTTP 500/.test(error.cancel.message),
-  );
+  const brokenError = await exhaustBudget(budgetBroken, 30);
+  assert.ok(brokenError?.code === 'timeout.budget' && brokenError.cancel?.ok === false && /HTTP 500/.test(brokenError.cancel.message), 'cancel 失败只记不盖：照抛 timeout.budget，cancel.ok 为 false');
   const brokenCancels = budgetBroken.requests.filter((req) => req.url === '/v1/infer/jobs/job-8/cancel');
   assert.equal(brokenCancels.length, 1);
   assert.equal(brokenCancels[0].method, 'POST');
@@ -293,8 +355,8 @@ test('async-media 适配器：连不上、提交回的不是 JSON、产出超过
 test('transport：流式读体中途断连与 302 跨源重定向均映射为 env.infer-backend-unreachable', async (t) => {
   const broken = await listen((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1024' });
-    res.write('{"partial":');
-    setTimeout(() => res.socket.destroy(), 10);
+    // 响应头与首块真正刷到连接上之后再拆 socket：断连一定落在「读体中途」，不靠 10ms 定时器与刷出赛跑
+    res.write('{"partial":', () => res.socket.destroy());
   });
   const other = await listen((req, res) => sendJson(res, 200, { ok: true }));
   const redirector = await listen((req, res) => {
