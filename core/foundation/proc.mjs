@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { redactedStderrTail } from './logger.mjs';
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -31,8 +32,49 @@ export class SubprocessError extends Error {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function groupAlive(pgid) {
-  try { process.kill(-pgid, 0); return true; } catch (err) { return err.code !== 'ESRCH'; }
+/** 解析 Linux `/proc/<pid>/stat` 中的状态字符与进程组号；进程名可含空格与括号，按最后一个 `)` 定位字段。 */
+export function readProcStat(pid, readFile = readFileSync) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const stat = readFile(`/proc/${pid}/stat`, 'utf8');
+    if (typeof stat !== 'string') return null;
+    const close = stat.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = stat.slice(close + 1).trim().split(/\s+/);
+    const state = fields[0];
+    const pgrp = Number(fields[2]);
+    if (!state || !Number.isInteger(pgrp)) return null;
+    return { state, pgrp };
+  } catch {
+    return null;
+  }
+}
+
+const isTerminatedProcState = (state) => state === 'Z' || state === 'X';
+
+/** 判定 POSIX 进程组是否仍有非僵尸存活成员；Linux 下读取 `/proc/<pid>/stat` 排除 `Z`/`X` 态，其余平台与错误码保持原有语义。 */
+export function groupAlive(
+  pgid,
+  { platform = process.platform, probe = (id) => process.kill(-id, 0), readdir = readdirSync, readFile = readFileSync } = {},
+) {
+  if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
+  if (platform !== 'linux') return true;
+  const leader = readProcStat(pgid, readFile);
+  if (leader && leader.pgrp === pgid && !isTerminatedProcState(leader.state)) return true;
+  let names;
+  try { names = readdir('/proc'); } catch { return true; }
+  if (!Array.isArray(names)) return true;
+  let sawMember = false;
+  for (const name of names) {
+    if (!/^\d+$/.test(String(name))) continue;
+    const stat = readProcStat(Number(name), readFile);
+    if (!stat || stat.pgrp !== pgid) continue;
+    sawMember = true;
+    if (!isTerminatedProcState(stat.state)) return true;
+  }
+  if (sawMember) return false;
+  try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }
 }
 
 /**

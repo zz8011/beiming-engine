@@ -147,8 +147,8 @@ def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
         file_id = _file_identity(stream)
         if file_id is not None and file_id in held_ids:
             stream.close()
+            cleanup.callback(held_paths.discard, key)
             held_paths.add(key)
-            cleanup.callback(held_paths.remove, key)
             yield
             return
 
@@ -165,9 +165,9 @@ def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
         cleanup.callback(mutex.release)
 
         with _kernel_lock(stream, deadline, timeout_message, timeout):
+            cleanup.callback(held_paths.discard, key)
             held_paths.add(key)
-            cleanup.callback(held_paths.remove, key)
             if file_id is not None:
+                cleanup.callback(held_ids.discard, file_id)
                 held_ids.add(file_id)
-                cleanup.callback(held_ids.remove, file_id)
             yield
