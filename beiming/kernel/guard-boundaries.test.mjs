@@ -61,22 +61,31 @@ test('Python 扫描前置跳过非发版包，同时保留独立包 Python 架�
   assert.ok(!result.problems.some((p) => p.file === raeaPy));
 });
 
-test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字面量引用', (t) => {
+test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字面量引用，放行同前缀目录', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-raea-boundary-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const badCore = 'core/backends/leak.mjs';
   const badAudio = 'packages/audio/leak.mjs';
+  const badFile = 'core/backends/leak-file.mjs';
+  const badWin = 'core/backends/leak-win.mjs';
+  const safeSibling = 'core/backends/raea-tools-ref.mjs';
   const cleanCore = 'core/kernel/clean.mjs';
   const raeaPath = ['packages', 'raea'].join('/');
   writeFixtures(root, {
     [cleanCore]: 'export const ok = 1;\n',
     [badCore]: `export const dir = '${raeaPath}';\n`,
     [badAudio]: `export const src = '${raeaPath}/src';\n`,
+    [badFile]: `export const mod = '${raeaPath}/x.mjs';\n`,
+    [badWin]: `export const win = '${raeaPath}\\\\x.mjs';\n`,
+    [safeSibling]: `export const tools = '${raeaPath}-tools';\nexport const toolFile = '${raeaPath}-tools/x.mjs';\n`,
     'packages/raea/internal.mjs': `export const selfDir = '${raeaPath}';\n`,
   });
   const result = checkArchitecture(root, { releaseOss: true, python: false });
   assert.ok(result.problems.some((p) => p.file === badCore && p.rule === 'oss-fsl-boundary'));
   assert.ok(result.problems.some((p) => p.file === badAudio && p.rule === 'oss-fsl-boundary'));
+  assert.ok(result.problems.some((p) => p.file === badFile && p.rule === 'oss-fsl-boundary'));
+  assert.ok(result.problems.some((p) => p.file === badWin && p.rule === 'oss-fsl-boundary'));
+  assert.ok(!result.problems.some((p) => p.file === safeSibling));
   assert.ok(!result.problems.some((p) => p.file === cleanCore));
   assert.ok(!result.problems.some((p) => p.file === 'packages/raea/internal.mjs'));
 });

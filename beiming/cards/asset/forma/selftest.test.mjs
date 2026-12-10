@@ -8,7 +8,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { cp, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -93,12 +93,21 @@ test('反例：非法格式、空源码、多余字段、坏语法都报错', as
 const FORMA_SRC = new URL('../../../../packages/forma/', import.meta.url);
 const INSTALLED_PKG = join('node_modules', 'beiming-forma-3d');
 
-/** 自 dir 起沿祖先链找 node_modules，命中则返回该目录，否则 null。 */
-function ancestorWithNodeModules(dir) {
-  for (let cur = dir; ; cur = dirname(cur)) {
-    if (existsSync(join(cur, 'node_modules'))) return cur;
-    if (dirname(cur) === cur) return null;
-  }
+/** 自 dir 起沿祖先链（含 realpath）找实际包含 beiming-forma-3d 的 node_modules，命中则返回该祖先目录，否则 null。 */
+function ancestorWithInstalledForma(dir) {
+  const walk = (start) => {
+    for (let cur = start; ; cur = dirname(cur)) {
+      if (existsSync(join(cur, INSTALLED_PKG))) return cur;
+      if (dirname(cur) === cur) return null;
+    }
+  };
+  const direct = walk(dir);
+  if (direct) return direct;
+  try {
+    const real = realpathSync(dir);
+    if (real !== dir) return walk(real);
+  } catch { /* 路径不存在时按未命中处理 */ }
+  return null;
 }
 
 /** 铺出源码仓 `npm ci --omit=dev` 之后的布局：资产卡 + 随源码交付的 packages/forma；node_modules 在，但没有该包。 */
@@ -131,13 +140,28 @@ test('P1-2：node_modules 里没有 beiming-forma-3d（npm ci --omit=dev）时�
   const root = await mkdtemp(join(tmpdir(), 'forma-omit-dev-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { cardDir } = await materializeOmitDev(root);
-  assert.equal(ancestorWithNodeModules(dirname(root)), null, '隔离目录的祖先链不得含 node_modules，否则隐式依赖会掩盖缺包');
+  assert.equal(ancestorWithInstalledForma(dirname(root)), null, '隔离目录的祖先链不得含 node_modules/beiming-forma-3d，否则隐式依赖会掩盖缺包');
   assert.equal(existsSync(join(root, INSTALLED_PKG)), false, '隔离布局里不该有已安装的包');
   const obs = evaluateInIsolation(root, cardDir);
   assert.equal(obs.ok, true, JSON.stringify(obs));
   assert.match(obs.text, /WT=ok/, `零件应水密：${obs.text}`);
   assert.match(obs.text, /NM=0/, `不应有非流形边：${obs.text}`);
   t.diagnostic(`P1-2 隔离样本 1 例：缺包环境求值通过，观测文本 ${JSON.stringify(obs.text)}`);
+});
+
+test('祖先目录含不含 Forma 的普通 node_modules 时不误拒，仅拦截实际含 beiming-forma-3d 的祖先', async (t) => {
+  const outer = await mkdtemp(join(tmpdir(), 'forma-ancestor-nm-'));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  await mkdir(join(outer, 'node_modules', 'unrelated-pkg'), { recursive: true });
+  const nested = join(outer, 'workspace');
+  const { cardDir } = await materializeOmitDev(nested);
+  assert.equal(ancestorWithInstalledForma(dirname(nested)), null, '不含 beiming-forma-3d 的祖先 node_modules 不应被误拒');
+  const obs = evaluateInIsolation(nested, cardDir);
+  assert.equal(obs.ok, true, JSON.stringify(obs));
+  assert.match(obs.text, /WT=ok/);
+
+  await mkdir(join(outer, INSTALLED_PKG), { recursive: true });
+  assert.equal(ancestorWithInstalledForma(dirname(nested)), outer, '祖先含 node_modules/beiming-forma-3d 时必须命中');
 });
 
 test('P1-2：Forma 模块内部的错误原样抛出，不被「包缺失才回退」吞掉', async (t) => {
@@ -148,8 +172,10 @@ test('P1-2：Forma 模块内部的错误原样抛出，不被「包缺失才回�
     ['已安装的包求值时抛错', true, { 'lib/index.mjs': 'throw new Error("installed-forma-boom");' }, { message: /installed-forma-boom/ }],
     ['已安装的包缺内部文件', true, { 'lib/index.mjs': 'import "./missing-relative.mjs";' }, { code: 'ERR_MODULE_NOT_FOUND' }],
     ['已安装的包 package.json 损坏', true, { 'package.json': '{ not json' }, { code: 'ERR_INVALID_PACKAGE_CONFIG' }],
+    ['已安装的旧式包 main 指向缺失文件', true, { 'package.json': '{"name":"beiming-forma-3d","main":"./lib/missing.mjs"}' }, { code: 'ERR_MODULE_NOT_FOUND' }],
+    ['已安装的旧式包无 exports 且缺默认入口', true, { 'package.json': '{"name":"beiming-forma-3d"}' }, { code: 'ERR_MODULE_NOT_FOUND' }],
   ];
-  assert.equal(cases.length, 5, '样本数不足时判失败');
+  assert.equal(cases.length, 7, '样本数不足时判失败');
   for (const [label, installed, files, expected] of cases) {
     const root = await mkdtemp(join(tmpdir(), 'forma-broken-'));
     t.after(() => rm(root, { recursive: true, force: true }));

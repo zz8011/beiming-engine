@@ -66,9 +66,10 @@ export async function bakeAssembly({ recipe, meshes, outPath, engine = 'auto', b
     const args = blender
       ? ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '1', '-P', driver, '--']
       : ['-B', '-X', 'utf8', driver];
-    const execOpts = env !== undefined
-      ? { env: { ...rawEnv, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' }, windowsHide: true }
-      : { windowsHide: true };
+    const execOpts = {
+      env: { ...rawEnv, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' },
+      windowsHide: true,
+    };
     try {
       await run(bin, [...args, input, output], execOpts);
     } catch (error) {
