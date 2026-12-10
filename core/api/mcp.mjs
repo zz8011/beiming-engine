@@ -13,7 +13,7 @@ import { resolveSandboxPath, sanitizeTransportCall, wireValue } from './transpor
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const json = { description: 'JSON 对象或受控沙箱内路径' };
 const spec = { type: 'object', description: 'FilmIR v1 或已编译 plan' };
-// EXP-PR47-R2-P2-2：transport 放行、verbs 消费（audioPlan.mode=script 必须传入）的 PCM 覆盖字段，必须在 tools/list 同步声明。
+// 与 transport 白名单同步声明 render 的可选 PCM 覆盖字段。
 const audio = { type: 'object', description: '可选 PCM 音频覆盖：等长 left/right 采样数组与 sampleRate，对应 render 的 audio 选项' };
 const TOOLS = Object.freeze([
   { name: 'compile', description: '校验 FilmIR，展开确定性计划并返回内容哈希锁', inputSchema: schema({ spec, plan: spec }) },
@@ -27,7 +27,7 @@ const VERBS = { compile, preview, render, inspect, diff };
 const V4_TOOL_SET = new Set(CONTRACT_VERB_NAMES);
 const FILM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REMOTE_TIMEOUT_MS = 30_000;
-// EXP-PR117-P2-4：run 长轮询的服务端等待上限（同源 contract.mjs run.wait 的 maximum: 120 秒）。
+// run 长轮询服务端等待上限（与 contract.mjs run.wait.maximum 同源）。
 const REMOTE_LONG_POLL_MAX_WAIT_S = 120;
 
 /** 远程单请求超时：基线 30s；携带 wait 的 run 长轮询按声明等待时限等量放宽，绝不放宽其余请求。 */
@@ -181,8 +181,7 @@ async function dispatchRemoteHttp(apiUrl, apiToken, baseTimeoutMs, name, args, p
   if (name === 'probe') return req('POST', `/v1/films/${enc(filmId ?? '')}/probe`, args);
   if (name === 'run') return req('POST', `/v1/films/${enc(filmId ?? '')}/run`, args);
   if (name === 'inspect') {
-    // EXP-PR117-P2-1：远程只有影片级 /observe 与 /ledger 路由，尚无目标级路由；缺合法 filmId 时在客户端 Fail-Closed，
-    // 绝不拼出 /v1/films//observe 这种空 ID 的畸形 URL 发往服务端。
+    // 远程 inspect 仅支持影片级路由，缺合法 filmId 时在客户端 Fail-Closed。
     if (filmId === undefined) throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）；远程 inspect 必须提供 filmId', '/arguments/filmId', args.filmId ?? null);
     if (args.kind === 'ledger') return req('GET', `/v1/films/${enc(filmId)}/ledger`);
     return req('POST', `/v1/films/${enc(filmId)}/observe`, args);

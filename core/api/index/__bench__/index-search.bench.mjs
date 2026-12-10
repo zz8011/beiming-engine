@@ -113,7 +113,7 @@ export function buildProxiedIndexSlices(sliceCount = 1000) {
   }
 
   const rawEntries = [];
-  const proxiedBm25Docs = [];
+  const rawProxiedBm25Docs = [];
 
   for (let i = 0; i < sliceCount; i += 1) {
     const cluster = CLUSTERS[i % CLUSTERS.length];
@@ -142,7 +142,7 @@ export function buildProxiedIndexSlices(sliceCount = 1000) {
     };
     rawEntries.push(entry);
 
-    proxiedBm25Docs.push(new Proxy(entry, {
+    rawProxiedBm25Docs.push(new Proxy(entry, {
       get(target, prop, receiver) {
         if (armed) {
           opDocsTouched.add(i);
@@ -156,6 +156,23 @@ export function buildProxiedIndexSlices(sliceCount = 1000) {
       },
     }));
   }
+
+  // 集合数组本身包裹 Proxy，拦截 slice/map/展开/枚举等 O(N) 全表拷贝盲区。
+  const proxiedBm25Docs = new Proxy(rawProxiedBm25Docs, {
+    get(target, prop, receiver) {
+      if (armed && typeof prop === 'string' && /^\d+$/.test(prop)) {
+        opDocsTouched.add(Number(prop));
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    ownKeys(target) {
+      if (armed) {
+        counters.fullEnumerations += 1;
+        counters.fullCopies += 1;
+      }
+      return Reflect.ownKeys(target);
+    },
+  });
 
   function beginOp(nextPhase) {
     phase = nextPhase;

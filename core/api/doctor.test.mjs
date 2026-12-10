@@ -111,3 +111,24 @@ test('doctor fails closed on symlinked credential paths (dangling and valid exte
   assert.equal(tokenLinkCheck.code, 'INSECURE_PERMISSIONS');
   assert.equal(tokenLinkCheck.status, 'symlink');
 });
+
+test('doctor reports ENV_RUNTIME_UNSUPPORTED for Node < 22, ENV_INVALID for bad config, and fails on malformed/non-object runtime.lock.json', async (t) => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-doctor-neg-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const probeBinary = () => ({ available: true, version: 'mock 7.0' });
+
+  const oldNode = await runDoctor({ homeDir: path.join(base, 'home'), env: {}, nodeVersion: '20.11.0', probeBinary });
+  assert.equal(oldNode.ok, false);
+  assert.equal(oldNode.errors.find((e) => e.id === 'env.node')?.code, 'ENV_RUNTIME_UNSUPPORTED');
+
+  const badEnv = await runDoctor({ homeDir: path.join(base, 'home'), env: { BEIMING_GPU: 'invalid-gpu-mode' }, probeBinary });
+  assert.equal(badEnv.ok, false);
+  assert.equal(badEnv.errors.find((e) => e.id === 'env.config')?.code, 'ENV_INVALID');
+
+  for (const [name, raw] of [['bad.json', '{not-json'], ['arr.json', '[]'], ['str.json', '"s"'], ['null.json', 'null'], ['num.json', '42']]) {
+    const lockPath = path.join(base, name);
+    await fs.writeFile(lockPath, raw, 'utf8');
+    const res = await checkRuntimeLock(base, { lockPath });
+    assert.deepEqual([res.ok, res.code, res.exitCode], [false, 'ENV_BACKEND_UNAVAILABLE', 3], `lock ${name} must fail`);
+  }
+});

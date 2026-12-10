@@ -297,7 +297,7 @@ function hasEnvSignal(env, keys) {
   return keys.some((k) => Boolean(env[k] && String(env[k]).trim()));
 }
 
-/** EXP-PR59-P2-2：复制并递归冻结共享元数据——对外清册与模块级常量不再共享可变容器，调用方就地变异只会抛 TypeError。 */
+/** 复制并递归冻结共享元数据，防止对外清册与模块级常量共享可变容器。 */
 function frozenCopy(value) {
   if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy));
   if (value && typeof value === 'object') {
@@ -410,7 +410,7 @@ export function buildCapabilitiesRouter(capsInput = null) {
     },
     verbs: caps.verbs,
     recipes: STANDARD_RECIPES,
-    packProviders: caps.packProviders,
+    packProviders: [...caps.packProviders],
     nextStep: 'index.search(query, { ns, backends, costBand }) -> index.get(id, { sections }) -> compile -> probe -> run -> inspect',
   };
 
@@ -419,8 +419,7 @@ export function buildCapabilitiesRouter(capsInput = null) {
     delete router.nextStep;
   }
   if (tokensOf() >= ROUTER_TOKEN_LIMIT) {
-    // EXP-PR59-P2-3：硬预算兜底——运行时注入后端可达数百个，单步删 nextStep 不够时收起注入后端在 renderModes 里的
-    // 逐项枚举（规范后端保留）并复检，直到回到 < 1,500 tok；完整清册仍由 capabilities 视图（?view=capabilities）提供。
+    // 硬预算兜底：优先收起注入后端枚举（保留规范后端），再按需裁剪 packProviders，严守 < 1,500 tok。
     const isInjected = (entry) => !CANONICAL_BACKEND_IDS.includes(entry.replace(/\(spi\)$/, ''));
     let omitted = 0;
     for (const entries of Object.values(modeMap)) {
@@ -428,10 +427,17 @@ export function buildCapabilitiesRouter(capsInput = null) {
         if (tokensOf() < ROUTER_TOKEN_LIMIT) break;
         if (!isInjected(entries[i])) continue;
         entries.splice(i, 1);
-        // 计数标记自身也计入 token：先落标记再复检，避免「裁完才加标记」又顶破硬预算。
         router.renderModesOmitted = omitted += 1;
       }
     }
   }
+  if (tokensOf() >= ROUTER_TOKEN_LIMIT && router.packProviders.length > 0) {
+    let packOmitted = 0;
+    while (router.packProviders.length > 0 && tokensOf() >= ROUTER_TOKEN_LIMIT) {
+      router.packProviders.pop();
+      router.packProvidersOmitted = packOmitted += 1;
+    }
+  }
+  Object.freeze(router.packProviders);
   return Object.freeze(router);
 }

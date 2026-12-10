@@ -25,6 +25,105 @@ import {
 
 export { rebaseOverlay, dedupeOverlayOps, PROBE_DEBOUNCE_MS };
 
+const FRAMES_RENDER_EVENTS = new Set([
+  'frame.ready',
+  'asset.fab.ready',
+  'approval.requested',
+  'approval.resolved',
+  'film.rev.bumped',
+]);
+
+/**
+ * Fetch protected same-origin `/v1/*` images with Bearer auth into revocable Object URLs.
+ * Foreign origins never receive the Bearer token.
+ */
+export function createAuthImageLoader({
+  token = '', baseUrl = '', fetchImpl = globalThis.fetch,
+  URLImpl = globalThis.URL, AbortControllerImpl = globalThis.AbortController,
+} = {}) {
+  const cleanToken = String(token ?? '').trim();
+  const cache = new Map(), inFlight = new Map(), controllers = new Set();
+  let disposed = false;
+
+  function isProtectedUrl(rawUrl) {
+    if (!cleanToken || typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+    const trimmed = rawUrl.trim();
+    if (trimmed.startsWith('/v1/') || (baseUrl && trimmed.startsWith(`${baseUrl}/v1/`))) return true;
+    try {
+      const origin = baseUrl ? new URLImpl(baseUrl).origin : (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : null);
+      if (!origin) return false;
+      const parsed = new URLImpl(trimmed, origin);
+      return parsed.origin === origin && parsed.pathname.startsWith('/v1/');
+    } catch { return false; }
+  }
+
+  function bindImage(img, rawUrl) {
+    if (!img || !rawUrl) return Promise.resolve(null);
+    if (!isProtectedUrl(rawUrl) || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
+      img.src = rawUrl;
+      return Promise.resolve(rawUrl);
+    }
+    const cached = cache.get(rawUrl);
+    if (cached) { img.src = cached; return Promise.resolve(cached); }
+    const targetUrl = rawUrl.startsWith('/') && baseUrl ? `${baseUrl}${rawUrl}` : rawUrl;
+    let pending = inFlight.get(rawUrl);
+    if (!pending) {
+      const ac = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
+      if (ac) controllers.add(ac);
+      pending = Promise.resolve()
+        .then(() => fetchImpl(targetUrl, { headers: { authorization: `Bearer ${cleanToken}` }, ...(ac ? { signal: ac.signal } : {}) }))
+        .then(async (res) => {
+          const blob = res?.ok && !disposed && typeof res.blob === 'function' ? await res.blob() : null;
+          if (!blob || disposed) return null;
+          const objUrl = URLImpl.createObjectURL(blob);
+          cache.set(rawUrl, objUrl);
+          return objUrl;
+        })
+        .catch(() => null)
+        .finally(() => { inFlight.delete(rawUrl); if (ac) controllers.delete(ac); });
+      inFlight.set(rawUrl, pending);
+    }
+    if (img.dataset) img.dataset.authSrc = rawUrl;
+    return pending.then((objUrl) => { if (objUrl && !disposed) img.src = objUrl; return objUrl; });
+  }
+
+  function dispose() {
+    disposed = true;
+    for (const ac of controllers) ac.abort();
+    controllers.clear();
+    inFlight.clear();
+    if (typeof URLImpl?.revokeObjectURL === 'function') for (const objUrl of cache.values()) URLImpl.revokeObjectURL(objUrl);
+    cache.clear();
+  }
+
+  return { bindImage, dispose, cache };
+}
+
+function applyCommittedOpsToCards(cardList, shotId, ops) {
+  if (!Array.isArray(cardList) || !Array.isArray(ops) || ops.length === 0) return cardList;
+  const prefix = `shots/${shotId}/cards/`;
+  const edits = new Map();
+  for (const op of ops) {
+    if (!op || (op.op && op.op !== 'set')) continue;
+    const clean = String(op.path ?? '').replace(/^\/+/, '');
+    if (!clean.startsWith(prefix)) continue;
+    const rest = clean.slice(prefix.length).split('/');
+    if (rest.length !== 3 || rest[1] !== 'params') continue;
+    const [cardAs, , paramKey] = rest;
+    let map = edits.get(cardAs);
+    if (!map) { map = new Map(); edits.set(cardAs, map); }
+    map.set(paramKey, op.value);
+  }
+  if (edits.size === 0) return cardList;
+  return cardList.map((card) => {
+    const cardEdits = edits.get(card?.as);
+    if (!cardEdits) return card;
+    const nextParams = { ...(card.params ?? {}) };
+    for (const [k, v] of cardEdits.entries()) nextParams[k] = v;
+    return { ...card, params: nextParams };
+  });
+}
+
 /**
  * Create the headless 3-Surface Director Workbench SPA orchestrator.
  * Strictly zero framework dependencies and zero `node:*` imports.
@@ -36,7 +135,7 @@ export function createWorkbenchApp({
   token = '',
   fps = 24,
   initialRev = 1,
-  initialShotId = 's01',
+  initialShotId = null,
   cards = [],
   cardsByShot = null,
   initialSelectedShotId = null,
@@ -45,22 +144,27 @@ export function createWorkbenchApp({
   EventSourceImpl = globalThis.EventSource,
   AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext || null,
   AbortControllerImpl = globalThis.AbortController,
+  URLImpl = globalThis.URL,
   setTimeoutImpl = globalThis.setTimeout,
   clearTimeoutImpl = globalThis.clearTimeout,
 } = {}) {
+  const pinnedShotId = initialSelectedShotId != null && String(initialSelectedShotId) ? String(initialSelectedShotId) : null;
+  const resolvedInitialShotId = (initialShotId != null && String(initialShotId))
+    ? String(initialShotId)
+    : (pinnedShotId ?? 's01');
   const framesState = createFramesState({ filmId, rev: initialRev });
   const eventsState = createEventsState({ filmId, rev: initialRev });
-  // 显式初始选中镜头（如 ?shot=）：Surface 1 选中与水合目标对齐，首个无关镜头的 frame.ready 不再劫持目标；
-  // 缺省（null）保留「首帧 frame.ready 自动选镜」的既有行为。
-  if (initialSelectedShotId != null && String(initialSelectedShotId)) framesState.selectedShotId = String(initialSelectedShotId);
+  // 显式指定初始镜头时锁定 Surface 1 选中目标，缺省时由首帧 frame.ready 自动选镜。
+  if (pinnedShotId) framesState.selectedShotId = pinnedShotId;
   const audioMixer = createStemAudioMixer({ fps, AudioContextImpl });
+  const imageLoader = createAuthImageLoader({ token, baseUrl, fetchImpl, URLImpl, AbortControllerImpl });
 
-  // P1-1：按镜头索引的卡片表（Map / 普通对象）。未提供时沿用旧语义——同一份 cards 对所有镜头生效；
-  // 提供后切镜即换本镜头卡片，未知镜头回落空表单，绝不拿 A 镜头卡片往 B 镜头写补丁。
+  // 按镜头索引的卡片表（Map）；未提供时共用传入的 cards。
+  let sharedCards = Array.isArray(cards) ? cards : [];
   const shotCards = cardsByShot instanceof Map
     ? new Map(cardsByShot)
     : (isRecord(cardsByShot) ? new Map(Object.entries(cardsByShot)) : null);
-  const cardsForShot = (shotId) => (shotCards ? (shotCards.get(shotId) ?? []) : cards);
+  const cardsForShot = (shotId) => (shotCards ? (shotCards.get(shotId) ?? []) : sharedCards);
 
   let framesView = null;
   let eventsView = null;
@@ -75,10 +179,10 @@ export function createWorkbenchApp({
 
   const probeController = createProbeController({
     filmId,
-    shotId: initialShotId,
+    shotId: resolvedInitialShotId,
     baseRev: initialRev,
     frame: 0,
-    cards: cardsForShot(initialShotId),
+    cards: cardsForShot(resolvedInitialShotId),
     baseUrl,
     token,
     debounceMs,
@@ -91,6 +195,12 @@ export function createWorkbenchApp({
       if (res?.ok && Number.isInteger(res.rev)) {
         framesState.rev = Math.max(framesState.rev, res.rev);
         eventsState.rev = Math.max(eventsState.rev, res.rev);
+        if (res.shotId && Array.isArray(res.committedOps) && res.committedOps.length > 0) {
+          const updated = applyCommittedOpsToCards(cardsForShot(res.shotId), res.shotId, res.committedOps);
+          if (shotCards) shotCards.set(res.shotId, updated);
+          else sharedCards = updated;
+          if (probeController.overlay.shotId === res.shotId) probeController.setCards(updated);
+        }
       }
       renderAll();
     },
@@ -100,13 +210,13 @@ export function createWorkbenchApp({
     const cleanFrame = Math.max(0, Math.trunc(Number(frame) || 0));
     if (shotId != null) framesState.selectedShotId = String(shotId);
     framesState.selectedFrame = cleanFrame;
+    framesState.hasSelectedFrame = true;
     audioMixer.seekFrame(cleanFrame);
-    const targetShotId = framesState.selectedShotId ?? initialShotId;
+    const targetShotId = framesState.selectedShotId ?? resolvedInitialShotId;
     probeController.selectShot({
       shotId: targetShotId,
       frame: cleanFrame,
       baseRev: Math.max(framesState.rev, eventsState.rev),
-      // 切镜同步换卡片：表单控件、准星相机卡与提交目标 shotId 严格同源。
       cards: cardsForShot(targetShotId),
     });
     renderAll();
@@ -115,7 +225,7 @@ export function createWorkbenchApp({
   function jumpToQaTarget(target) {
     if (!target || typeof target !== 'object') return;
     selectFrame({
-      shotId: target.shotId ?? framesState.selectedShotId ?? initialShotId,
+      shotId: target.shotId ?? framesState.selectedShotId ?? resolvedInitialShotId,
       frame: target.frame ?? 0,
     });
   }
@@ -124,10 +234,9 @@ export function createWorkbenchApp({
     const res = reduceWorkbenchEvent(eventsState, rawEvent);
     const { type } = res;
     const payload = rawEvent?.payload ?? {};
+    let selectedByEvent = false;
     if (type === 'frame.ready') {
-      // Codex P1 #4865501487：仅当本次 ingest 真的移动了 Surface 1 的选中（首帧自动建立初始选中）
-      // 才沿用手动选帧的同一条安全同步路径更新 probe 目标与 audio cursor；之后（或先于首帧前已有 dirty）的
-      // frame.ready 绝不触碰 probe overlay，在编未提交 ops 不会被重置或丢失。
+      // 仅当本次 ingest 移动了 Surface 1 选中且 probe 无脏编辑时同步三面目标，保护在编 ops。
       const selectionBefore = framesState.selectedShotId == null
         ? null
         : `${framesState.selectedShotId}:${framesState.selectedFrame}`;
@@ -137,6 +246,7 @@ export function createWorkbenchApp({
         : `${framesState.selectedShotId}:${framesState.selectedFrame}`;
       if (selectionBefore !== selectionAfter && probeController.overlay.ops.length === 0) {
         selectFrame({ shotId: framesState.selectedShotId, frame: framesState.selectedFrame });
+        selectedByEvent = true;
       }
     } else if (type === 'asset.fab.ready') {
       ingestAssetTurntable(framesState, payload);
@@ -147,7 +257,10 @@ export function createWorkbenchApp({
     } else if (type === 'audio.stems.ready' && payload.stems) {
       audioMixer.loadStems(payload.stems);
     }
-    renderAll();
+    if (!selectedByEvent) {
+      eventsView?.render();
+      if (FRAMES_RENDER_EVENTS.has(type)) framesView?.render();
+    }
     return res;
   }
 
@@ -184,6 +297,7 @@ export function createWorkbenchApp({
     const s3 = rootEl.querySelector?.('#surface-probe') ?? null;
     if (s1) {
       framesView = mountFramesSurface(s1, framesState, {
+        bindImage: imageLoader.bindImage,
         onSelectFrame: selectFrame,
         onSubmitApproval: (p) => {
           submitApproval(p).catch(() => { /* surfaced via caller or UI state */ });
@@ -196,8 +310,8 @@ export function createWorkbenchApp({
       });
     }
     if (s3) {
-      // 表单卡片直接读 probeController.cards（见 mountProbeSurface），与提交目标同源，不再另存一份静态数组。
       probeView = mountProbeSurface(s3, probeController, {
+        bindImage: imageLoader.bindImage,
         onCommitClick: () => {
           commitProbe().catch(() => { /* surfaced via lastConflict/state */ });
         },
@@ -210,7 +324,7 @@ export function createWorkbenchApp({
     eventsState,
     audioMixer,
     probeController,
-    // 当前镜头的卡片：与 probeController / Surface 3 表单严格同源，随切镜同步更换。
+    imageLoader,
     get cards() {
       return probeController.cards;
     },
@@ -249,6 +363,7 @@ export function createWorkbenchApp({
       sseHandle = null;
       probeController.dispose();
       audioMixer.dispose();
+      imageLoader.dispose();
     },
   };
 }
@@ -257,9 +372,8 @@ const HYDRATE_TIMEOUT_MS = 8000;
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
- * EXP-PR116-P2-1：从 `GET /v1/films/:id?view=explain` 的响应提取首个（或指定）镜头的 cards 与当前 rev，
- * 并带上按镜头索引的卡片表 cardsByShot（Map，镜头 ID 不经原型链查表）供切镜同步换卡片。
- * 响应不合规一律返回 null（调用方回落空 cards 冷启动）；非法卡片条目绝不进入工作台。
+ * 从 `GET /v1/films/:id?view=explain` 提取首个（或指定）镜头的 cards、当前 rev 与按镜头索引的 cardsByShot（Map）。
+ * 响应不合规一律返回 null，非法卡片条目直接过滤。
  */
 export function hydrateFromExplain(body, { shotId = null } = {}) {
   if (!isRecord(body) || body.ok === false || !Array.isArray(body.shots)) return null;
@@ -273,12 +387,11 @@ export function hydrateFromExplain(body, { shotId = null } = {}) {
   const rev = Number.isInteger(body.rev) && body.rev > 0 ? body.rev : 1;
   const hasId = typeof shot.id === 'string' && Boolean(shot.id);
   const cardsByShot = new Map(shots.flatMap((entry) => (typeof entry.id === 'string' && entry.id ? [[entry.id, validCards(entry.cards)]] : [])));
-  // 无合法 ID 的镜头无法按镜头索引：沿用旧归并口径，把水合出的卡片记在 s01 下。
   if (!hasId) cardsByShot.set('s01', cards);
   return { rev, shotId: hasId ? shot.id : 's01', cards, cardsByShot };
 }
 
-/** 带令牌（如提供）拉取 explain 并限时：水合失败一律返回 null，绝不阻断工作台挂载。 */
+/** 带令牌（如提供）拉取 explain 并限时；失败返回 null，不阻断工作台挂载。 */
 async function fetchFilmExplain({ fetchImpl, filmId, token, shotId, timeoutMs }) {
   if (typeof fetchImpl !== 'function') return null;
   const controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
@@ -292,7 +405,6 @@ async function fetchFilmExplain({ fetchImpl, filmId, token, shotId, timeoutMs })
     if (!res?.ok) return null;
     return hydrateFromExplain(await res.json(), { shotId });
   } catch {
-    // 网络 / 超时 / 解析失败：Fail-Open 回落到空 cards 冷启动，错误由后续 SSE 与提交路径自行上报。
     return null;
   } finally {
     if (timer != null) clearTimeout(timer);
@@ -306,16 +418,16 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
   const search = globalThis.location?.search ?? '';
   const params = new URLSearchParams(search);
   const filmId = params.get('film') ?? 'demo';
-  const token = params.get('token') ?? '';
+  const hasTokenParam = params.has('token');
+  const token = params.getAll('token').map((v) => v.trim()).find(Boolean) ?? '';
   const requestedShotId = params.get('shot');
-  // ?token= 只读一次即从地址栏清洗：不留在历史记录、截图与分享出去的链接里；内存中的 token 继续用于 API 鉴权。
-  if (token && params.has('token') && typeof globalThis.history?.replaceState === 'function') {
+  // 存在 ?token= 即从地址栏彻底清除（含重复/空值项），内存中的 token 继续用于 API 鉴权。
+  if (hasTokenParam && typeof globalThis.history?.replaceState === 'function') {
     params.delete('token');
     const query = params.toString();
     const { pathname = '', hash = '' } = globalThis.location ?? {};
     globalThis.history.replaceState(null, '', `${pathname}${query ? `?${query}` : ''}${hash}`);
   }
-  // EXP-PR116-P2-1：先水合再挂载——浏览器直开 /workbench/?film= 不再恒以 cards=[] / rev=1 冷启动。
   const hydrated = filmId
     ? await fetchFilmExplain({ fetchImpl, filmId, token, shotId: requestedShotId, timeoutMs: hydrateTimeoutMs })
     : null;
@@ -329,7 +441,7 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
       initialShotId: hydrated.shotId,
       cards: hydrated.cards,
       cardsByShot: hydrated.cardsByShot,
-      // 只有 ?shot= 确实命中水合镜头才固定初始选中，首个无关镜头的 frame.ready 不得劫持它；否则保留首帧自动选镜。
+      // 仅当 ?shot= 命中水合镜头时锁定初始选中，否则由首帧自动选镜。
       initialSelectedShotId: requestedShotId === hydrated.shotId ? requestedShotId : null,
     } : {}),
   });

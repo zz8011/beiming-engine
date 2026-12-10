@@ -147,6 +147,34 @@ body {
   border-radius: 4px;
 }
 
+.wb-stage-compare {
+  position: relative;
+}
+
+.wb-stage-img-wipe {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wb-bbox-svg,
+.wb-tt-img,
+.wb-probe-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+  margin-top: 6px;
+}
+
+.wb-tt-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
 .wb-lane-title {
   margin: 0 0 6px 0;
   font-size: 11px;
