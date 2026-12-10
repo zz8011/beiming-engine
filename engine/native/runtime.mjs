@@ -19,10 +19,11 @@
 //   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, manifestFile, sourceTree, platform, binarySha256, bundleSha256, lock, verified, problems }
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
 // 退出码：0 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
-import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createHash } from 'node:crypto';
+import { hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
+export { hashSdkTree };
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File, spawnStream, warn } from './cli.mjs';
@@ -82,35 +83,6 @@ function isSameOrInside(child, parent, platform = process.platform) {
   const norm = s => (platform === 'win32' ? s.toLowerCase() : s);
   const rel = relative(norm(parent), norm(child));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
-}
-
-export function hashSdkTree(sdkDir) {
-  const st = lstatSync(sdkDir);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new Error(`SDK 目录非法：${sdkDir}`);
-  }
-  const h = createHash('sha256');
-  const walk = (dir, rel) => {
-    const entries = readdirSync(dir, { withFileTypes: true })
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const e of entries) {
-      if (e.name === 'node_modules' || e.name === 'bench') continue;
-      const full = join(dir, e.name);
-      const p = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isSymbolicLink()) {
-        h.update(`L\0${p}\0${readlinkSync(full)}\0`);
-      } else if (e.isDirectory()) {
-        h.update(`D\0${p}\0`);
-        walk(full, p);
-      } else if (e.isFile()) {
-        const buf = readFileSync(full);
-        h.update(`F\0${p}\0${buf.length}\0`);
-        h.update(buf);
-      }
-    }
-  };
-  walk(sdkDir, '');
-  return h.digest('hex');
 }
 
 export function platformKey(platform = process.platform, arch = process.arch) {
@@ -297,29 +269,6 @@ export async function assertReplaceable(dest) {
   }
 }
 
-// 复制 packages/raea/sdk/ 到暂存目录 share/beiming_raea/sdk/：跳过 node_modules 与 bench/（后者含示例符号链接，运行时不读取），
-// 遇到其它符号链接时不跟随解引用，避免失效链接触发 ENOENT，也不在仓库内执行 bun install。
-async function copySdkTree(srcDir, dstDir) {
-  await mkdir(dstDir, { recursive: true });
-  const entries = await readdir(srcDir, { withFileTypes: true });
-  for (const e of entries) {
-    if (e.name === 'node_modules' || e.name === 'bench') continue;
-    const src = join(srcDir, e.name);
-    const dst = join(dstDir, e.name);
-    if (e.isSymbolicLink()) {
-      const target = await readlink(src);
-      const resolvedTarget = resolve(dirname(src), target);
-      if (!existsSync(resolvedTarget)) continue;
-      if (process.platform === 'win32') continue;
-      await symlink(target, dst);
-    } else if (e.isDirectory()) {
-      await copySdkTree(src, dst);
-    } else if (e.isFile()) {
-      await copyFile(src, dst);
-    }
-  }
-}
-
 export async function buildRuntime({
   root = REPO_ROOT,
   dest = null,
@@ -428,7 +377,7 @@ export async function buildRuntime({
     if (platform !== 'win32') await chmod(stagedLib, 0o755);
 
     log('暂存 SDK 并安装依赖到仓外缓存……');
-    await copySdkTree(srcSdkDir, stageSdkDir);
+    await stageRuntimeAssets(sourceRoot, stageShareDir);
     for (const sub of SDK_BUN_DIRS) {
       const pkgDir = join(stageSdkDir, sub);
       if (!existsSync(join(pkgDir, 'package.json'))) continue;

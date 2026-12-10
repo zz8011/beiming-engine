@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import struct
 import zlib
 from typing import Any
@@ -28,7 +29,7 @@ _JPEG_MAGIC = b'\xff\xd8'
 _EXR_MAGIC = b'\x76\x2f\x31\x01'
 _FORBIDDEN_PNG_CHUNKS = frozenset({b'acTL', b'cICP', b'mDCV', b'cLLI'})
 # EXR compression id -> scanlines per chunk (OpenEXR spec)
-_EXR_LINES_PER_BLOCK = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 5: 16, 6: 16, 7: 16, 8: 32, 9: 256}
+_EXR_LINES_PER_BLOCK = {0: 1, 1: 1, 2: 1, 3: 16, 4: 32, 5: 16, 6: 32, 7: 32, 8: 32, 9: 256}
 _JPEG_SOF_MARKERS = frozenset({0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf})
 
 
@@ -188,6 +189,8 @@ def _preflight_jpeg(data: bytes, max_pixels: int, max_dim: int) -> dict[str, Any
 
     if not saw_eoi:
         raise ImagePreflightError('JPEG 文件截断，缺少 EOI（0xFFD9）结束标记')
+    if not scans:
+        raise ImagePreflightError('JPEG 缺少 SOS 扫描段')
     if width <= 0 or height <= 0:
         raise ImagePreflightError('JPEG 缺少合法的 SOF 尺寸帧头')
     return {
@@ -258,12 +261,15 @@ def _preflight_exr(data: bytes, max_pixels: int, max_dim: int) -> dict[str, Any]
     if table_end > total:
         raise ImagePreflightError('OpenEXR 扫描线偏移表截断')
 
-    prev_off = table_end - 1
+    previous_end = table_end
     for i in range(block_count):
         off = struct.unpack('<Q', data[pos + i * 8:pos + (i + 1) * 8])[0]
-        if off <= prev_off or off + 8 > total:
+        if off < previous_end or off + 8 > total:
             raise ImagePreflightError(f'OpenEXR 扫描线偏移表第 {i} 项乱序或越界（offset={off}）')
-        prev_off = off
+        payload_size = struct.unpack_from('<i', data, off + 4)[0]
+        previous_end = off + 8 + payload_size
+        if payload_size < 0 or previous_end > total:
+            raise ImagePreflightError(f'OpenEXR 扫描线块第 {i} 项像素载荷长度非法或截断')
 
     return {
         'format': 'exr', 'width': width, 'height': height,
@@ -304,12 +310,20 @@ def preflight_image_file(
 ) -> dict[str, Any]:
     """读取并预检磁盘上的外部图像文件（先核大小上限再读入内存）。"""
     path_str = os.fspath(file_path)
-    if not os.path.isfile(path_str):
-        raise ImagePreflightError(f'图像文件不存在：{os.path.basename(path_str)}')
-    size = os.path.getsize(path_str)
-    if size <= 0:
-        raise ImagePreflightError(f'图像文件为空：{os.path.basename(path_str)}')
-    if size > max_bytes:
-        raise ImagePreflightError(f'图像文件 {os.path.basename(path_str)} 字节数 {size} 超过上限 {max_bytes}')
-    with open(path_str, 'rb') as fh:
-        return preflight_image_bytes(fh.read(), max_bytes=max_bytes, max_pixels=max_pixels, max_dim=max_dim)
+    try:
+        fd = os.open(path_str, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    except OSError as exc:
+        raise ImagePreflightError(f'无法打开图像文件：{os.path.basename(path_str)}') from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ImagePreflightError('图像必须为普通文件')
+        if info.st_size > max_bytes:
+            raise ImagePreflightError(f'图像文件字节数 {info.st_size} 超过上限 {max_bytes}')
+        with os.fdopen(fd, 'rb', closefd=False) as fh:
+            raw = fh.read(info.st_size + 1)
+        if len(raw) != info.st_size:
+            raise ImagePreflightError('图像文件读取期间大小发生变化')
+    finally:
+        os.close(fd)
+    return preflight_image_bytes(raw, max_bytes=max_bytes, max_pixels=max_pixels, max_dim=max_dim)

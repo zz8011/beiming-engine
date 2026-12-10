@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
 import os
 import statistics
@@ -87,6 +88,7 @@ def compute_metres_per_uv(
     uvs: Sequence[Sequence[float]] | None,
     *,
     max_faces: int = UV_SAMPLE_FACES,
+    uv_faces: Sequence[Sequence[int]] | None = None,
 ) -> dict[str, Any]:
     """抽样至多 max_faces 个面求真实物理米数/UV 单位比；无可用 UV 时返回物体空间 Box 投影退化参数。"""
     if not uvs or not faces or not verts:
@@ -101,11 +103,11 @@ def compute_metres_per_uv(
         face = faces[idx]
         if len(face) < 3:
             continue
-        i0, i1, i2 = face[0], face[1], face[2]
-        if max(i0, i1, i2) >= len(verts) or max(i0, i1, i2) >= len(uvs):
+        uv_face = uv_faces[idx] if uv_faces is not None else face
+        if len(uv_face) != len(face) or max(face) >= len(verts) or max(uv_face) >= len(uvs):
             continue
-        a3 = _tri_area_3d(verts[i0], verts[i1], verts[i2])
-        a2 = _tri_area_2d(uvs[i0], uvs[i1], uvs[i2])
+        a3 = sum(_tri_area_3d(verts[face[0]], verts[face[i]], verts[face[i+1]]) for i in range(1, len(face)-1))
+        a2 = sum(_tri_area_2d(uvs[uv_face[0]], uvs[uv_face[i]], uvs[uv_face[i+1]]) for i in range(1, len(face)-1))
         if a3 > 1e-12 and a2 > 1e-12:
             ratios.append(math.sqrt(a3 / a2))
 
@@ -130,70 +132,77 @@ def apply_material_backfill(
     """在 Blender 子进程内按显式角色新建独立 Principled BSDF 并安全绑定材质槽，绝不覆盖原材质数据块。"""
     if not math.isfinite(tile_metres) or tile_metres <= 0:
         raise ValueError('tile_metres 必须为有限正数')
+    mesh = getattr(obj, 'data', None)
+    if mesh is None or not hasattr(mesh, 'materials') or not hasattr(mesh, 'polygons'):
+        raise ValueError('材质回填需要网格物体')
+    if not isinstance(slot_index, int) or slot_index < 0:
+        raise ValueError('材质槽索引必须是非负整数')
     plan = validate_texture_maps(role_paths)
 
-    import bpy  # noqa: PLC0415 — 仅在 Blender 子进程调用时懒导入，保持模块可纯 Python 测试
+    import bpy  # noqa: PLC0415 — 仅在 Blender 子进程调用时懒导入
 
-    mesh = getattr(obj, 'data', None)
-    has_uv = bool(mesh is not None and getattr(mesh, 'uv_layers', None) and len(mesh.uv_layers) > 0)
-    if has_uv:
-        uv_layer = mesh.uv_layers.active.data
-        verts = [(v.co.x, v.co.y, v.co.z) for v in mesh.vertices]
-        faces = [tuple(p.vertices) for p in mesh.polygons]
-        uv_by_vert: list[tuple[float, float]] = [(0.0, 0.0)] * len(verts)
-        for poly in mesh.polygons:
-            for loop_idx in poly.loop_indices:
-                v_idx = mesh.loops[loop_idx].vertex_index
-                uv = uv_layer[loop_idx].uv
-                uv_by_vert[v_idx] = (float(uv.x), float(uv.y))
-        scale_info = compute_metres_per_uv(verts, faces, uv_by_vert)
+    layer = getattr(getattr(mesh, 'uv_layers', None), 'active', None)
+    if layer is None:
+        scale_info = compute_metres_per_uv([], [], None)
     else:
-        scale_info = {'projection': 'box', 'blend': BOX_BLEND_DEFAULT, 'metres_per_uv': None, 'sampled_faces': 0}
+        verts = [obj.matrix_world @ v.co for v in mesh.vertices]
+        faces = [p.vertices for p in mesh.polygons]
+        uv_faces = [p.loop_indices for p in mesh.polygons]
+        scale_info = compute_metres_per_uv(verts, faces, [entry.uv for entry in layer.data], uv_faces=uv_faces)
 
-    mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
-    nt = mat.node_tree
-    bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
-    tex_coord = nt.nodes.new('ShaderNodeTexCoord')
-    mapping = nt.nodes.new('ShaderNodeMapping')
-    if scale_info['projection'] == 'uv' and scale_info['metres_per_uv']:
-        uv_scale = scale_info['metres_per_uv'] / tile_metres
-        mapping.inputs['Scale'].default_value = (uv_scale, uv_scale, 1.0)
-        nt.links.new(tex_coord.outputs['UV'], mapping.inputs['Vector'])
-    else:
-        inv = 1.0 / tile_metres
-        mapping.inputs['Scale'].default_value = (inv, inv, inv)
-        nt.links.new(tex_coord.outputs['Object'], mapping.inputs['Vector'])
+    with ExitStack() as rollback:
+        mat = bpy.data.materials.new(name)
+        rollback.callback(bpy.data.materials.remove, mat)
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
+        tex_coord = nt.nodes.new('ShaderNodeTexCoord')
+        mapping = nt.nodes.new('ShaderNodeMapping')
+        if scale_info['projection'] == 'uv' and scale_info['metres_per_uv']:
+            uv_scale = scale_info['metres_per_uv'] / tile_metres
+            mapping.inputs['Scale'].default_value = (uv_scale, uv_scale, 1.0)
+            nt.links.new(tex_coord.outputs['UV'], mapping.inputs['Vector'])
+        else:
+            inv = 1.0 / tile_metres
+            mapping.inputs['Scale'].default_value = tuple(abs(scale) * inv for scale in obj.matrix_world.to_scale())
+            nt.links.new(tex_coord.outputs['Object'], mapping.inputs['Vector'])
 
-    for role, entry in plan['maps'].items():
-        tex = nt.nodes.new('ShaderNodeTexImage')
-        img = bpy.data.images.load(entry['path'], check_existing=False)
-        img.colorspace_settings.name = entry['colorspace']
-        tex.image = img
-        if scale_info['projection'] == 'box':
-            tex.projection = 'BOX'
-            tex.projection_blend = BOX_BLEND_DEFAULT
-        nt.links.new(mapping.outputs['Vector'], tex.inputs['Vector'])
-        if role in ('albedo', 'base'):
-            nt.links.new(tex.outputs['Color'], bsdf.inputs['Base Color'])
-        elif role == 'metallic':
-            nt.links.new(tex.outputs['Color'], bsdf.inputs['Metallic'])
-        elif role == 'roughness':
-            nt.links.new(tex.outputs['Color'], bsdf.inputs['Roughness'])
-        elif role == 'smoothness':
-            inv_node = nt.nodes.new('ShaderNodeInvert')
-            nt.links.new(tex.outputs['Color'], inv_node.inputs['Color'])
-            nt.links.new(inv_node.outputs['Color'], bsdf.inputs['Roughness'])
-        elif role == 'normal':
-            nrm_node = nt.nodes.new('ShaderNodeNormalMap')
-            nt.links.new(tex.outputs['Color'], nrm_node.inputs['Color'])
-            nt.links.new(nrm_node.outputs['Normal'], bsdf.inputs['Normal'])
-        elif role == 'height':
-            bump = nt.nodes.new('ShaderNodeBump')
-            nt.links.new(tex.outputs['Color'], bump.inputs['Height'])
+        normal_map = None
+        bump = None
+        for role, entry in plan['maps'].items():
+            tex = nt.nodes.new('ShaderNodeTexImage')
+            img = bpy.data.images.load(entry['path'], check_existing=False)
+            rollback.callback(bpy.data.images.remove, img)
+            img.colorspace_settings.name = entry['colorspace']
+            tex.image = img
+            if scale_info['projection'] == 'box':
+                tex.projection = 'BOX'
+                tex.projection_blend = BOX_BLEND_DEFAULT
+            nt.links.new(mapping.outputs['Vector'], tex.inputs['Vector'])
+            if role in ('albedo', 'base'):
+                nt.links.new(tex.outputs['Color'], bsdf.inputs['Base Color'])
+            elif role == 'metallic':
+                nt.links.new(tex.outputs['Color'], bsdf.inputs['Metallic'])
+            elif role == 'roughness':
+                nt.links.new(tex.outputs['Color'], bsdf.inputs['Roughness'])
+            elif role == 'smoothness':
+                inv_node = nt.nodes.new('ShaderNodeInvert')
+                nt.links.new(tex.outputs['Color'], inv_node.inputs['Color'])
+                nt.links.new(inv_node.outputs['Color'], bsdf.inputs['Roughness'])
+            elif role == 'normal':
+                normal_map = nt.nodes.new('ShaderNodeNormalMap')
+                nt.links.new(tex.outputs['Color'], normal_map.inputs['Color'])
+            elif role == 'height':
+                bump = nt.nodes.new('ShaderNodeBump')
+                nt.links.new(tex.outputs['Color'], bump.inputs['Height'])
+        if normal_map is not None:
+            nt.links.new(normal_map.outputs['Normal'], (bump or bsdf).inputs['Normal'])
+        if bump is not None:
             nt.links.new(bump.outputs['Normal'], bsdf.inputs['Normal'])
 
-    while len(mesh.materials) <= slot_index:
-        mesh.materials.append(None)
-    mesh.materials[slot_index] = mat
-    return {'material': mat.name, 'slot_index': slot_index, 'scale': scale_info, 'total_bytes': plan['total_bytes']}
+        while len(mesh.materials) <= slot_index:
+            mesh.materials.append(None)
+            rollback.callback(mesh.materials.pop, index=len(mesh.materials) - 1)
+        obj.material_slots[slot_index].material = mat
+        rollback.pop_all()
+        return {'material': mat.name, 'slot_index': slot_index, 'scale': scale_info, 'total_bytes': plan['total_bytes']}

@@ -124,6 +124,13 @@ try:
 except pf.ImagePreflightError as e:
     trunc_err = str(e)
 
+try:
+    pf.preflight_image_bytes(good_jpg.replace(sos, b''))
+except pf.ImagePreflightError as e:
+    assert 'SOS' in str(e)
+else:
+    raise AssertionError('JPEG 必须包含扫描段')
+
 print(json.dumps({'valid': valid, 'trunc_err': trunc_err}))
 `);
   assert.equal(out.valid.format, 'jpeg');
@@ -141,24 +148,26 @@ import preflight_image as pf
 def attr(name, typ, value):
     return name.encode('ascii') + b'\\x00' + typ.encode('ascii') + b'\\x00' + struct.pack('<I', len(value)) + value
 
-def make_exr(w=4, h=2, flags=2, bad_offsets=False):
+def make_exr(w=4, h=2, flags=2, bad_offsets=False, compression=0):
     # OpenEXR magic + version(2) + flags
     hdr = b'\\x76\\x2f\\x31\\x01' + struct.pack('<I', flags)
     ch = b'R\\x00' + struct.pack('<iB3xii', 1, 0, 1, 1) + b'\\x00'
     hdr += attr('channels', 'chlist', ch)
-    hdr += attr('compression', 'compression', b'\\x00')  # NO_COMPRESSION (1 scanline per block)
+    hdr += attr('compression', 'compression', bytes([compression]))
     hdr += attr('dataWindow', 'box2i', struct.pack('<iiii', 0, 0, w - 1, h - 1))
     hdr += attr('displayWindow', 'box2i', struct.pack('<iiii', 0, 0, w - 1, h - 1))
     hdr += attr('lineOrder', 'lineOrder', b'\\x00')
     hdr += b'\\x00'
     table_off = len(hdr)
-    data_start = table_off + h * 8
-    row_bytes = 8 + w * 2  # y(4) + size(4) + half pixels
-    offsets = [data_start + i * row_bytes for i in range(h)]
+    block_height = 32 if compression in (6, 7) else 1
+    blocks = (h + block_height - 1) // block_height
+    data_start = table_off + blocks * 8
+    row_bytes = 8 + block_height * w * 2  # y(4) + size(4) + half pixels
+    offsets = [data_start + i * row_bytes for i in range(blocks)]
     if bad_offsets:
         offsets = list(reversed(offsets))
     table = b''.join(struct.pack('<Q', o) for o in offsets)
-    body = b''.join(struct.pack('<ii', i, w * 2) + b'\\x00' * (w * 2) for i in range(h))
+    body = b''.join(struct.pack('<ii', i * block_height, row_bytes - 8) + bytes(row_bytes - 8) for i in range(blocks))
     return hdr + table + body
 
 valid = pf.preflight_image_bytes(make_exr(4, 2, flags=2))
@@ -174,6 +183,17 @@ try:
 except pf.ImagePreflightError as e:
     order_err = str(e)
 
+for compression in (6, 7):
+    assert pf.preflight_image_bytes(make_exr(h=32, compression=compression))['scanline_blocks'] == 1
+
+sample = make_exr()
+for invalid in (sample[:-1], sample[:-28] + struct.pack('<i', 9) + sample[-24:],
+                sample[:-12] + struct.pack('<i', -1) + sample[-8:]):
+    try:
+        pf.preflight_image_bytes(invalid)
+    except pf.ImagePreflightError:
+        continue
+    raise AssertionError('必须核验每个扫描线块的像素载荷边界')
 print(json.dumps({'valid': valid, 'errs': errs, 'order_err': order_err}))
 `);
   assert.equal(out.valid.format, 'exr');
@@ -205,6 +225,12 @@ with open(p_alb, 'wb') as f: f.write(png)
 with open(p_sm, 'wb') as f: f.write(png)
 
 plan = backfill.validate_texture_maps({'albedo': p_alb, 'smoothness': p_sm})
+try:
+    backfill.validate_texture_maps({'albedo': p_alb, 'smoothness': p_sm}, max_total_bytes=2 * len(png) - 1)
+except backfill.ImagePreflightError as e:
+    assert '总字节' in str(e)
+else:
+    raise AssertionError('必须拒收超出集合预算的贴图')
 bad_role = None
 try:
     backfill.validate_texture_maps({'mystery_channel': p_alb})
@@ -233,4 +259,11 @@ print(json.dumps({
   assert.ok(Math.abs(out.uv_scale.metres_per_uv - 2.0) < 1e-6);
   assert.equal(out.box_fallback.projection, 'box');
   assert.equal(out.box_fallback.blend, 0.1);
+});
+
+test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => {
+  const res = spawnSync(PYTHON, ['-m', 'unittest', 'test_material_backfill'], {
+    cwd: HERE, encoding: 'utf8', timeout: 30_000, windowsHide: true,
+  });
+  assert.equal(res.status, 0, res.stderr);
 });
