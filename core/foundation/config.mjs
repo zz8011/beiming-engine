@@ -65,7 +65,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_PAINT_BACKEND', 'render', { enum: ['comfyui', 'procedural'] }),
   str('BEIMING_PAINT_LOCAL_URL', 'render'),
   int('BEIMING_PAINT_TIMEOUT_MS', 'render', { min: 1000, max: 3600000 }),
-  bool('BEIMING_RAEA_AUDIO_MUTE', 'render'), bool('BEIMING_RAEA_GOAL_RENDER', 'render'),
+  bool('BEIMING_RAEA_AUDIO_MUTE', 'render', { default: true }), bool('BEIMING_RAEA_GOAL_RENDER', 'render'),
   str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_MIX_READY_FILE', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
   str('BEIMING_DIALOGUE_DIR', 'audio'), str('BEIMING_KINEMATICS', 'audio'), str('BEIMING_ACESTEP_URL', 'audio'),
   str('BEIMING_SUNO_MCP_URL', 'audio'), str('BEIMING_NVCC', 'audio'), str('BEIMING_ERB_CACHE', 'audio'),
