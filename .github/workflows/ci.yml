@@ -692,6 +692,11 @@ jobs:
           node tools/fonts/subset.mjs films/wonderx
       - name: 检查新旧目录依赖
         run: node beiming/kernel/guard.mjs
+      - name: 检查 OSS 发版边界、ESM 静态边界与 Rust 生产零 unwrap
+        run: |
+          node beiming/kernel/guard.mjs --release-oss
+          node tools/check-editor-boundaries.mjs
+          node tools/check-rust-unwraps.mjs --zero
       - name: 检查（= npm run check -- --skip tests）
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}

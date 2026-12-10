@@ -465,21 +465,50 @@ fn main() {
                 None
             };
             if is_lint_cmd {
-                let rep = lint_report.unwrap();
+                let Some(rep) = lint_report else {
+                    eprintln!("ERR: lint report unavailable");
+                    process::exit(1);
+                };
                 if as_json {
-                    println!("{}", serde_json::to_string(&rep).unwrap());
+                    match serde_json::to_string(&rep) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => {
+                            eprintln!("ERR: json serialization failed: {e}");
+                            process::exit(1);
+                        }
+                    }
                 } else {
                     println!("{}", rep.full_text());
                 }
             } else if as_json {
                 if let Some(rep) = lint_report {
-                    let mut val = serde_json::to_value(&obs).unwrap();
+                    let mut val = match serde_json::to_value(&obs) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("ERR: json serialization failed: {e}");
+                            process::exit(1);
+                        }
+                    };
                     if let Some(obj) = val.as_object_mut() {
-                        obj.insert("lint".into(), serde_json::to_value(&rep).unwrap());
+                        match serde_json::to_value(&rep) {
+                            Ok(v) => {
+                                obj.insert("lint".into(), v);
+                            }
+                            Err(e) => {
+                                eprintln!("ERR: json serialization failed: {e}");
+                                process::exit(1);
+                            }
+                        }
                     }
                     println!("{}", val);
                 } else {
-                    println!("{}", serde_json::to_string(&obs).unwrap());
+                    match serde_json::to_string(&obs) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => {
+                            eprintln!("ERR: json serialization failed: {e}");
+                            process::exit(1);
+                        }
+                    }
                 }
             } else {
                 println!("{}", obs.text);

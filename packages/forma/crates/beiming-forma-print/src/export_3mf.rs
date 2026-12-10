@@ -212,8 +212,9 @@ fn build_huffman_lengths(freqs: &[u32], max_bits: usize) -> Vec<u8> {
         }
 
         while heap.len() > 1 {
-            let Reverse((f1, i1)) = heap.pop().unwrap();
-            let Reverse((f2, i2)) = heap.pop().unwrap();
+            let (Some(Reverse((f1, i1))), Some(Reverse((f2, i2)))) = (heap.pop(), heap.pop()) else {
+                break;
+            };
             let idx = nodes.len();
             nodes.push(Node {
                 sym: None,
@@ -223,7 +224,9 @@ fn build_huffman_lengths(freqs: &[u32], max_bits: usize) -> Vec<u8> {
             heap.push(Reverse((f1 + f2, idx)));
         }
 
-        let root = heap.pop().unwrap().0 .1;
+        let Some(Reverse((_, root))) = heap.pop() else {
+            break;
+        };
         let mut lens = vec![0u8; n];
         let mut stack = vec![(root, 0usize)];
         let mut max_depth = 0usize;

@@ -224,16 +224,19 @@ pub fn make_revolve(profile: &[(f64, f64)], segs: usize, op_id: u32) -> Result<P
     if pts.len() < 2 {
         return Err("revolve profile collapsed to fewer than 2 distinct points".into());
     }
-    let closed_loop = (pts[0].0 - pts.last().unwrap().0).hypot(pts[0].1 - pts.last().unwrap().1) < 1e-7;
+    let closed_loop = pts
+        .last()
+        .is_some_and(|&last| (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7);
     if closed_loop {
         pts.pop();
     } else {
         if pts[0].0 > 1e-7 {
             pts.insert(0, (0.0, pts[0].1));
         }
-        if pts.last().unwrap().0 > 1e-7 {
-            let lz = pts.last().unwrap().1;
-            pts.push((0.0, lz));
+        if let Some(&last) = pts.last() {
+            if last.0 > 1e-7 {
+                pts.push((0.0, last.1));
+            }
         }
     }
 
@@ -507,9 +510,10 @@ fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)
     for i in 0..m {
         let a = pts[i];
         let b = pts[(i + 1) % m];
-        cum.push(cum.last().unwrap() + (b.0 - a.0).hypot(b.1 - a.1));
+        let prev = cum.last().copied().unwrap_or(0.0);
+        cum.push(prev + (b.0 - a.0).hypot(b.1 - a.1));
     }
-    let total = *cum.last().unwrap();
+    let total = cum.last().copied().unwrap_or(0.0);
     if total < 1e-9 {
         return Err("loft profile has zero perimeter".into());
     }
@@ -722,7 +726,10 @@ pub fn make_loft_ext(
     }
     let bot_rev: smallvec::SmallVec<[usize; 4]> = rings[0].iter().rev().copied().collect();
     m.add_face(bot_rev, op_id, Some("bottom"));
-    let top_f: smallvec::SmallVec<[usize; 4]> = rings.last().unwrap().iter().copied().collect();
+    let Some(last_ring) = rings.last() else {
+        return Err("loft produced no rings".into());
+    };
+    let top_f: smallvec::SmallVec<[usize; 4]> = last_ring.iter().copied().collect();
     m.add_face(top_f, op_id, Some("top"));
     m.ensure_outward_winding();
     Ok(m)
@@ -943,7 +950,10 @@ pub fn make_thread(
     }
     let bot_rev: smallvec::SmallVec<[usize; 4]> = rings[0].iter().rev().copied().collect();
     m.add_face(bot_rev, op_id, Some("bottom"));
-    let top_f: smallvec::SmallVec<[usize; 4]> = rings.last().unwrap().iter().copied().collect();
+    let Some(last_ring) = rings.last() else {
+        return Err("thread produced no rings".into());
+    };
+    let top_f: smallvec::SmallVec<[usize; 4]> = last_ring.iter().copied().collect();
     m.add_face(top_f, op_id, Some("top"));
     m.ensure_outward_winding();
     Ok(m)

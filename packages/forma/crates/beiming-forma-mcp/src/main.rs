@@ -606,10 +606,9 @@ fn main() {
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
 
         // Notifications have no id -> no response
-        if id.is_none() {
+        let Some(id) = id else {
             continue;
-        }
-        let id = id.unwrap();
+        };
 
         let resp = match method {
             "initialize" => json!({

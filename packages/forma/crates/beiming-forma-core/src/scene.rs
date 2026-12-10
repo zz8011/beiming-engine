@@ -1239,8 +1239,8 @@ impl Scene {
         if let Some(p) = part_opt {
             return Ok((**self.get_part(p)?).clone());
         }
-        if let Some(last) = self.last_part_name() {
-            return Ok((*self.parts.get(last).unwrap().mesh).clone());
+        if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
+            return Ok((*entry.mesh).clone());
         }
         self.merged_scene_mesh()
     }
@@ -1254,8 +1254,7 @@ impl Scene {
             export_mesh_with_unit(&entry.mesh, path, self.unit).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
-        if let Some(last) = self.last_part_name() {
-            let entry = self.parts.get(last).unwrap();
+        if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
             export_mesh_with_unit(&entry.mesh, path, self.unit).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
