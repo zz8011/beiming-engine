@@ -322,7 +322,7 @@ class AudioSpottingTests(unittest.TestCase):
         )
         gen = _env.run([
             _env.ffmpeg(), '-y', '-v', 'error',
-            '-f', 'lavfi', '-i', f'color=c=black:s={w + 8}x1:r=24:d=1.0',
+            '-f', 'lavfi', '-i', f'color=c=black:s={w + 8}x2:r=24:d=1.0',
             '-vf', vf,
             '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16', mp4,
         ], capture_output=True, timeout=60)
