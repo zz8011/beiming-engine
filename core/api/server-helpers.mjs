@@ -1,6 +1,7 @@
 // 北冥引擎 · core/api 服务器纯工具：路径/principal 规整、不相交变基、jailed-path 沙箱、鉴权与安全解码，供 server.mjs 复用。
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
@@ -173,9 +174,15 @@ export async function resolveJailedPath(rootDir, relSegments) {
 
 export async function serveJailedFile(res, rootDir, relSegments) {
   const filePath = await resolveJailedPath(rootDir, relSegments);
-  const stat = await fs.stat(filePath);
-  if (!stat.isFile()) throw notFound('目标不是可读文件', '/path', relSegments.join('/'));
-  const body = await fs.readFile(filePath);
+  const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch((err) => {
+    if (err.code === 'ELOOP') throw invalid('目标文件不得为符号链接', '/path', relSegments.join('/'));
+    throw err;
+  });
+  let body;
+  try {
+    if (!(await handle.stat()).isFile()) throw notFound('目标不是可读文件', '/path', relSegments.join('/'));
+    body = await handle.readFile();
+  } finally { await handle.close(); }
   res.writeHead(200, {
     'content-type': MIME_BY_EXT[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
     'content-length': body.byteLength,

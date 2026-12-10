@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, createLogger } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { applyPatchTransaction } from '../kernel/patch-apply.mjs';
-import { buildCapabilities, buildCapabilitiesRouter } from './capabilities.mjs';
+import { buildCapabilities, buildCapabilitiesRouter, canonicalBackendId } from './capabilities.mjs';
 import { CONTRACT_VERB_NAMES, HTTP_ONLY_NAMES, RUN_ACTIONS, resolveRetiredRoute } from './contract.mjs';
 import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, httpStatusFor, invalid, newRunId, notFound, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
-import { createCompiledIndex } from './index/index.mjs';
+import { createCompiledIndex, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
@@ -24,14 +24,19 @@ export { rebaseDisjointOps } from './server-helpers.mjs';
 const DEFAULT_BODY_LIMIT = 4 * 1024 * 1024;
 const DEFAULT_WORKBENCH_DIR = fileURLToPath(new URL('./workbench', import.meta.url));
 
-async function readJsonBody(req, limit = DEFAULT_BODY_LIMIT) {
+async function readJsonBody(req, res, limit) {
+  const tooLarge = (size) => {
+    req.pause();
+    res.setHeader('connection', 'close');
+    return invalid(`请求体不超过 ${limit} 字节`, '/body', size);
+  };
   const declared = Number(req.headers['content-length']);
-  if (Number.isFinite(declared) && declared > limit) { req.pause(); throw invalid(`请求体不超过 ${limit} 字节`, '/body', declared); }
+  if (Number.isFinite(declared) && declared > limit) throw tooLarge(declared);
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > limit) { req.pause(); throw invalid(`请求体不超过 ${limit} 字节`, '/body', size); }
+    if (size > limit) throw tooLarge(size);
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
@@ -91,6 +96,7 @@ async function hydrateSidecars(filmDir, filmId) {
 export function createV4ControlPlane(opts = {}) {
   const films = new Map();
   const jobs = new Map();
+  const runControllers = new Map();
   const openingIds = new Set();
   const hydrating = new Map();
   const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim() ? path.resolve(opts.dataDir) : null;
@@ -114,6 +120,11 @@ export function createV4ControlPlane(opts = {}) {
     return cachedIndex;
   }
 
+  function compileWorkspace(doc) {
+    try { return { plan: compileVerb(doc, { backendRegistry: opts.backends }) }; }
+    catch (error) { return { plan: null, error: wrapCoreError(error, '/spec', '合法可编译的影片 spec').toJSON() }; }
+  }
+
   const requireFilm = async (filmId) => {
     if (films.has(filmId)) return films.get(filmId);
     if (dataDir && /^[A-Za-z0-9_-]{1,64}$/.test(filmId)) {
@@ -125,7 +136,7 @@ export function createV4ControlPlane(opts = {}) {
           try { payload = JSON.parse(await fs.readFile(path.join(filmDir, 'film.json'), 'utf8')); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
           if (!plainRecord(payload) || !Number.isSafeInteger(payload.rev) || !plainRecord(payload.doc)) return null;
           const { approvals, events } = await hydrateSidecars(filmDir, filmId);
-          const record = { id: filmId, rev: payload.rev, doc: payload.doc, plan: null, history: [], historyBaseRev: payload.rev, approvals, events, sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 } };
+          const record = { id: filmId, rev: payload.rev, doc: payload.doc, plan: compileWorkspace(payload.doc).plan, history: [], historyBaseRev: payload.rev, approvals, events, sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 } };
           films.set(filmId, record);
           return record;
         })().finally(() => hydrating.delete(filmId));
@@ -150,7 +161,7 @@ export function createV4ControlPlane(opts = {}) {
       await fs.appendFile(logPath, `${JSON.stringify(evt)}\n`, 'utf8');
     }
     const frame = `id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify(evt)}\n\n`;
-    for (const client of film.sseClients) if (!client.writableEnded) client.write(frame);
+    for (const client of film.sseClients) if (client.headersSent && !client.destroyed && !client.writableEnded) client.write(frame);
     return evt;
   }
 
@@ -170,10 +181,21 @@ export function createV4ControlPlane(opts = {}) {
     const idx = getCompiledIndex();
     if (typeof idx.ready === 'function') await idx.ready();
     const constraints = plainRecord(body.constraints) ? body.constraints : {};
+    let backends = Array.isArray(constraints.backends) ? constraints.backends : undefined;
+    if (constraints.renderMode !== undefined) {
+      const requested = backends?.length ? new Set(backends.map(canonicalBackendId)) : null;
+      backends = getCapabilities().backends.filter((b) => b.renderMode === constraints.renderMode && (!requested || requested.has(b.id))).map((b) => b.id);
+      // 空数组在 BM25 中表示无筛选；交集为空时直接返回零命中。
+      if (!backends.length) {
+        const empty = { totalMatches: 0, items: [], relaxedHints: [], tokenEstimate: 0 };
+        empty.tokenEstimate = estimateTokens(empty);
+        return empty;
+      }
+    }
     return idx.search(body.q ?? body.query ?? '', {
       ...(Array.isArray(body.namespaces) ? { ns: body.namespaces } : {}),
       ...(body.ns !== undefined ? { ns: body.ns } : {}),
-      ...(Array.isArray(constraints.backends) ? { backends: constraints.backends } : {}),
+      ...(backends ? { backends } : {}),
       ...(constraints.costBand ? { costBand: constraints.costBand } : {}),
       ...(Number.isSafeInteger(body.limit) ? { limit: body.limit } : {}),
     });
@@ -213,11 +235,7 @@ export function createV4ControlPlane(opts = {}) {
     if (!guardRes.ok) throw guardRes.error;
     // 编译就绪 ≠ 文档合法（在建影片、cards/predicates 等非 FilmIR 字段、canonical 后端未入编译注册表均可编译失败），
     // 故编译不作硬门；但显式 spec 一律实编，失败绝不静默丢弃，结构化回传 compile.ok=false + error。
-    let plan = null;
-    let compileFault = null;
-    if (specKey) {
-      try { plan = compileVerb(doc, { backendRegistry: opts.backends }); } catch (error) { compileFault = wrapCoreError(error, '/spec', '合法可编译的影片 spec').toJSON(); }
-    }
+    const { plan, error: compileFault } = specKey ? compileWorkspace(doc) : { plan: null };
     const record = {
       id, rev: 1, doc, plan, history: [], historyBaseRev: 0, approvals: new Map(), events: [],
       sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 },
@@ -245,7 +263,7 @@ export function createV4ControlPlane(opts = {}) {
     const film = await requireFilm(filmId);
     const ops = Array.isArray(body.ops) ? body.ops : [];
     const applied = ops.length ? applyPatchTransaction(film.doc, ops) : { doc: structuredClone(body.film ?? film.doc), dirty: { shotIds: [], trackIds: [], global: false } };
-    const guardRes = runPatchGuards(film.doc, applied.doc, ops, { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, spendApproval: film.approvals.get('spend'), tokenLimit: opts.envelopeTokenLimit });
+    const guardRes = runPatchGuards(film.doc, applied.doc, ops, { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend'), tokenLimit: opts.envelopeTokenLimit });
     if (!guardRes.ok) throw guardRes.error;
     return { ok: true, dryRun: true, filmId, rev: film.rev, dirty: applied.dirty, doc: applied.doc };
   }
@@ -260,16 +278,17 @@ export function createV4ControlPlane(opts = {}) {
     const started = performance.now();
     try {
       const ops = Array.isArray(body.ops) ? body.ops : [];
+      const rev = film.rev;
       const previewDoc = ops.length ? applyPatchTransaction(film.doc, ops).doc : film.doc;
       const rendered = typeof opts.probeRenderer === 'function'
-        ? await opts.probeRenderer({ filmId, shotId, frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal })
+        ? await opts.probeRenderer({ filmId, shotId, channel: body.channel ?? 'beauty', frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal })
         : { width: Math.min(body.maxWidth ?? 960, previewDoc.output?.size?.[0] ?? 960), height: 540, channel: body.channel ?? 'beauty', pixelsSummary: { ok: true } };
       film.ledger.probes += 1;
       return {
         format: 'probe/0.1', ok: true, overlayId: body.overlayId ?? `ovl_${randomBytes(3).toString('hex')}`,
-        filmId, baseRev: body.baseRev ?? film.rev, rev: film.rev, shotId, frame: body.frame ?? 0, tier: body.tier ?? 'proxy',
-        meta: { format: 'meta/0.1', rev: film.rev, transient: true, diskWrites: 0 },
-        receipt: { format: 'shot-render-receipt/1.0', shotId, rev: film.rev, timingMs: { wallTotalMs: Number((performance.now() - started).toFixed(2)) } },
+        filmId, baseRev: body.baseRev ?? rev, rev, shotId, frame: body.frame ?? 0, tier: body.tier ?? 'proxy',
+        meta: { format: 'meta/0.1', rev, transient: true, diskWrites: 0 },
+        receipt: { format: 'shot-render-receipt/1.0', shotId, rev, timingMs: { wallTotalMs: Number((performance.now() - started).toFixed(2)) } },
         preview: rendered,
       };
     } finally {
@@ -299,12 +318,14 @@ export function createV4ControlPlane(opts = {}) {
       const nextRev = prevRev + 1;
       const historyOps = fullReplace ? [{ op: 'set', path: '' }] : ops;
       if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', filmId, 'film.json'), { rev: nextRev, doc: applied.doc }, { mkdir: true });
+      const compiled = compileWorkspace(applied.doc);
+      film.plan = compiled.plan;
       film.rev = nextRev;
       film.doc = applied.doc;
       film.history.push({ rev: nextRev, ops: structuredClone(historyOps) });
       film.ledger.commits += 1;
       await emitEvent(filmId, 'film.rev.bumped', { prevRev, rev: nextRev, ops, touchedShots: applied.dirty.shotIds, rebased, actor: body.actor ?? 'client' });
-      return { ok: true, filmId, prevRev, rev: nextRev, rebased, dirty: applied.dirty, doc: film.doc };
+      return { ok: true, filmId, prevRev, rev: nextRev, rebased, dirty: applied.dirty, doc: film.doc, ...(compiled.error ? { compile: { ok: false, error: compiled.error } } : {}) };
     };
     film._tx = (film._tx ?? Promise.resolve()).then(tx, tx);
     return film._tx;
@@ -325,25 +346,39 @@ export function createV4ControlPlane(opts = {}) {
     const film = await requireFilm(filmId);
     const jobId = `j_${randomBytes(4).toString('hex')}`;
     const job = { id: jobId, filmId, action, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
+    const controller = new AbortController();
+    runControllers.set(jobId, controller);
     jobs.set(jobId, job);
     film.ledger.runs += 1;
-    await emitEvent(filmId, 'job.state', { jobId, action, status: 'running' });
-    try {
-      const output = typeof opts.runHandler === 'function' ? await opts.runHandler({ filmId, film, jobId, action, body }) : { ok: true, filmId, rev: film.rev, action, tier: job.tier };
-      job.status = 'succeeded';
-      job.result = output;
-      await emitEvent(filmId, 'job.state', { jobId, action, status: 'succeeded' });
-      if ((action === 'verify' || action === 'review') && typeof opts.criticHook === 'function') {
-        const verdict = await opts.criticHook(output, { filmId, jobId, action, film });
-        if (verdict) await emitEvent(filmId, 'qa.verdict', verdict);
-      }
-      return { ok: true, jobId, status: job.status, action, result: output };
-    } catch (error) {
-      job.status = 'failed';
-      job.error = error?.message ?? String(error);
-      await emitEvent(filmId, 'job.state', { jobId, action, status: 'failed', error: job.error });
-      throw error;
-    }
+    const response = () => ({ ok: true, jobId, status: job.status, action, ...(job.status === 'succeeded' ? { result: job.result } : {}) });
+    const execute = async () => {
+      try {
+        await emitEvent(filmId, 'job.state', { jobId, action, status: 'running' });
+        if (controller.signal.aborted) return response();
+        const output = typeof opts.runHandler === 'function'
+          ? await opts.runHandler({ filmId, film, jobId, action, body, signal: controller.signal })
+          : { ok: true, filmId, rev: film.rev, action, tier: job.tier };
+        if (controller.signal.aborted) return response();
+        job.status = 'succeeded';
+        job.result = output;
+        await emitEvent(filmId, 'job.state', { jobId, action, status: 'succeeded' });
+        if ((action === 'verify' || action === 'review') && typeof opts.criticHook === 'function') {
+          const verdict = await opts.criticHook(output, { filmId, jobId, action, film });
+          if (verdict) await emitEvent(filmId, 'qa.verdict', verdict);
+        }
+        return response();
+      } catch (error) {
+        if (controller.signal.aborted) return response();
+        job.status = 'failed';
+        job.error = error?.message ?? String(error);
+        await emitEvent(filmId, 'job.state', { jobId, action, status: 'failed', error: job.error });
+        throw error;
+      } finally { runControllers.delete(jobId); }
+    };
+    const completion = execute();
+    if (body.wait !== 0) return completion;
+    void completion.catch((error) => (opts.logger ?? createLogger({ stage: 'v4-run', sink: opts.logSink })).error(error, { jobId }));
+    return response();
   }
 
   async function inspectFilm(filmId, body = {}) {
@@ -353,7 +388,7 @@ export function createV4ControlPlane(opts = {}) {
     const report = kind === 'ledger'
       ? { ok: true, kind, filmId, rev: film.rev, ledger: { ...film.ledger } }
       : (kind === 'layer-a'
-        ? (() => { const g = runPatchGuards(film.doc, film.doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets }); return { ok: g.ok, kind, filmId, rev: film.rev, diagnostics: g.ok ? [] : [g.error.toJSON()] }; })()
+        ? (() => { const g = runPatchGuards(film.doc, film.doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend') }); return { ok: g.ok, kind, filmId, rev: film.rev, diagnostics: g.ok ? [] : [g.error.toJSON()] }; })()
         : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0 });
     if (typeof opts.criticHook === 'function') {
       const verdict = await opts.criticHook(report, { filmId, kind, film });
@@ -371,7 +406,9 @@ export function createV4ControlPlane(opts = {}) {
   async function cancelJob(jobId) {
     const job = jobs.get(jobId);
     if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
+    if (job.status === 'cancelled') return { ok: true, jobId, status: job.status };
     job.status = 'cancelled';
+    runControllers.get(jobId)?.abort();
     await emitEvent(job.filmId, 'job.state', { jobId, action: job.action, status: 'cancelled' });
     return { ok: true, jobId, status: 'cancelled' };
   }
@@ -438,8 +475,8 @@ export function createV4HttpHandler(opts = {}) {
         return await serveJailedFile(res, plane.workbenchDir, rel);
       }
       if (method === 'GET' && pathname === '/v1/capabilities') { await auth('capabilities', 'account'); return sendJson(res, 200, await plane.capabilities({ view: url.searchParams.get('view') ?? 'full' })); }
-      if (method === 'POST' && pathname === '/v1/index/search') { await auth('index', 'account'); return sendJson(res, 200, await plane.indexSearch(await readJsonBody(req, bodyLimit))); }
-      if (method === 'POST' && pathname === '/v1/films') { const principal = await auth('compile', 'workspace'); return sendJson(res, 201, await plane.compileOpen(await readJsonBody(req, bodyLimit), principal)); }
+      if (method === 'POST' && pathname === '/v1/index/search') { await auth('index', 'account'); return sendJson(res, 200, await plane.indexSearch(await readJsonBody(req, res, bodyLimit))); }
+      if (method === 'POST' && pathname === '/v1/films') { const principal = await auth('compile', 'workspace'); return sendJson(res, 201, await plane.compileOpen(await readJsonBody(req, res, bodyLimit), principal)); }
 
       let m;
       if (method === 'GET' && (m = /^\/v1\/index\/item\/([^/]+)$/.exec(pathname))) {
@@ -453,14 +490,14 @@ export function createV4HttpHandler(opts = {}) {
       }
       if (method === 'PUT' && (m = /^\/v1\/films\/([^/]+)\/film$/.exec(pathname))) {
         const principal = await auth('diff', 'workspace');
-        const filmId = safeDecodeURIComponent(m[1]), body = await readJsonBody(req, bodyLimit);
+        const filmId = safeDecodeURIComponent(m[1]), body = await readJsonBody(req, res, bodyLimit);
         return sendJson(res, 200, url.searchParams.get('dryRun') === 'true' ? await plane.compileDryRun(filmId, body) : await plane.commitFilm(filmId, body, principal));
       }
       if (method === 'POST' && (m = /^\/v1\/films\/([^/]+)\/(probe|run|observe|diff)$/.exec(pathname))) {
         const [, rawId, sub] = m;
         const filmId = safeDecodeURIComponent(rawId);
         const principal = await auth(sub === 'observe' ? 'inspect' : sub, 'workspace');
-        const body = await readJsonBody(req, bodyLimit);
+        const body = await readJsonBody(req, res, bodyLimit);
         const out = sub === 'probe' ? await plane.probe(filmId, body) : (sub === 'run' ? await plane.runAction(filmId, body, principal) : (sub === 'observe' ? await plane.inspectFilm(filmId, body) : await plane.diffFilms(filmId, body)));
         return sendJson(res, 200, out);
       }
@@ -470,7 +507,7 @@ export function createV4HttpHandler(opts = {}) {
       }
       if (method === 'POST' && (m = /^\/v1\/films\/([^/]+)\/approvals\/([^/]+)$/.exec(pathname))) {
         const principal = await auth('film-approval', 'workspace');
-        return sendJson(res, 200, await plane.recordApproval(safeDecodeURIComponent(m[1]), safeDecodeURIComponent(m[2]), await readJsonBody(req, bodyLimit), { actorHeader: String(req.headers['x-beiming-actor'] ?? ''), principal }));
+        return sendJson(res, 200, await plane.recordApproval(safeDecodeURIComponent(m[1]), safeDecodeURIComponent(m[2]), await readJsonBody(req, res, bodyLimit), { actorHeader: String(req.headers['x-beiming-actor'] ?? ''), principal }));
       }
       if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)\/artifacts\/(.+)$/.exec(pathname))) {
         await auth('film-artifacts', 'workspace');
@@ -489,8 +526,7 @@ export function createV4HttpHandler(opts = {}) {
       if (method === 'GET' && (m = /^\/v1\/films\/([^/]+)\/events$/.exec(pathname))) {
         await auth('film-events', 'workspace');
         const filmId = safeDecodeURIComponent(m[1]);
-        const film = plane.films.get(filmId);
-        if (!film) throw notFound(`影片工作区不存在: ${filmId}`, pathname, filmId);
+        const film = await plane.requireFilm(filmId);
         const since = Math.max(0, Number(req.headers['last-event-id'] ?? url.searchParams.get('since') ?? 0) || 0);
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
         for (const evt of film.events) if (evt.seq > since) res.write(`id: ${evt.seq}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
@@ -508,6 +544,7 @@ export function createV4HttpHandler(opts = {}) {
     } catch (error) {
       const core = wrapCoreError(error, '/http', '请求成功完成');
       logger.error(core, { runId, code: core.code });
+      if (res.headersSent) { res.end(); return; }
       let envelope = formatToolErrorEnvelope(runId, core);
       if (Number.isFinite(opts.envelopeTokenLimit)) envelope = fitEnvelope(envelope, opts.envelopeTokenLimit);
       return sendJson(res, httpStatusFor(core), envelope);

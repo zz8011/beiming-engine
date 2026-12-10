@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 import fs from 'node:fs/promises';
 import { compileFilmIR, computeIrLockHash, MINIMAL_FILM_IR_EXAMPLE } from '../kernel/film-ir.mjs';
+import { frameToSampleIndex } from '../kernel/time.mjs';
 import { CoreError, createCoreError, formatErrorEnvelope, mapCanonicalErrorCode, mapLegacyErrorCode, CANONICAL_ERROR_TABLE, plainRecord } from '../kernel/errors.mjs';
 import { isFaststartFile, topLevelBoxesFile } from '../comp/faststart.mjs';
 import { master, frameToSample, parseRational } from '../../packages/audio/index.mjs';
@@ -117,7 +118,21 @@ export async function render(planOrSpec, opts = {}) {
     }
     opts.signal?.throwIfAborted();
     let audio = audioChannels(opts.audio);
-    if (!audio) audio = await loadDeclaredTracks(plan, opts);
+    if (audio) {
+      // 显式 PCM 保持自身采样率；短音轨补静音至末帧，避免封装器提前结束视频。
+      let samples;
+      try { samples = frameToSampleIndex(plan.output.frames, plan.output.fps, Math.max(1, Math.round(audio.sampleRate))); }
+      catch (error) { throw invalid('可表示的 PCM 音轨长度', '/audio', error.message); }
+      if (samples > 0xffffffff) throw invalid('音轨长度超出 PCM 数组范围', '/audio', samples);
+      if (audio.left.length < samples) {
+        const pad = (channel) => {
+          const padded = new Float32Array(samples);
+          padded.set(channel);
+          return padded;
+        };
+        audio = { ...audio, left: pad(audio.left), right: pad(audio.right) };
+      }
+    } else audio = await loadDeclaredTracks(plan, opts);
     // audioPlan.mode=script 声明了脚本配音：调用方必须先合成 PCM 再经 opts.audio 或 audioPlan.tracks 传入。
     // 两者都没有时 Fail-Closed，绝不静默返回 ok:true, audio:null, channels:0。
     if (!audio && plan.audioPlan?.mode === 'script') {
