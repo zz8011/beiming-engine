@@ -279,7 +279,7 @@ export const command = defineCommand({
   },
   exitCodes: { 0: '成功', 1: '切片渲染或合并失败', 2: '用法错误', 3: '缺 FFmpeg 等环境', 4: '拼接契约或核验不符' },
   examples: [
-    'node tools/offscreen/farm.mjs render lab/offscreen/ink.mjs --out out/offscreen/ink-farm.mp4 --frames 0:192 --slots 2',
+    'node tools/offscreen/farm.mjs render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink-farm.mp4 --frames 0:192 --slots 2',
     'node tools/offscreen/farm.mjs render films/chendu/offscreen.mjs --out out/offscreen/chendu-farm.mp4 --frames 0:192 --slots 2 --size 3840x2160 --keep --json',
   ],
   async run(ctx) {
@@ -328,7 +328,7 @@ export const command = defineCommand({
       return { data: summary };
     }
     if (ctx.args.sub !== 'render') throw usageError('bad-subcommand', `未知子命令 ${ctx.args.sub}`, '可用：render、worker');
-    if (!ctx.args.work) throw usageError('missing-work', 'render 需要 <作品.mjs>', '例如 node tools/offscreen/farm.mjs render lab/offscreen/ink.mjs --out out.mp4 --frames 0:48');
+    if (!ctx.args.work) throw usageError('missing-work', 'render 需要 <作品.mjs>', '例如 node tools/offscreen/farm.mjs render tests/offscreen/fixtures/demo-ink.mjs --out out.mp4 --frames 0:48');
     if (!o.out) throw usageError('missing-out', 'render 需要 --out <成片.mp4>', null);
     if (!o.frames) throw usageError('missing-frames', 'render 需要 --frames a:b（含 a 不含 b 的整数帧号）', '例如 --frames 0:192');
     const fm = /^(\d+):(\d+)$/.exec(o.frames);

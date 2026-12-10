@@ -73,7 +73,7 @@ test('rgbaToYuv420pCpu：黑、白、中性灰、红绿蓝主色精确落在 BT.
 });
 
 test('GPU createYuvPacker：常规画幅（64×36）与非 16 整除画幅（18×18）均与 CPU 参考逐字节一致，对 FFmpeg 亮度最大差 ≤ 1、整体 PSNR ≥ 54 dB', { skip: skipReason || false }, async () => {
-  const workPath = path.resolve('lab/offscreen/ink.mjs');
+  const workPath = path.resolve('tests/offscreen/fixtures/demo-ink.mjs');
   for (const [W, H] of [[64, 36], [18, 18]]) {
     const host = await createHost({ gpu, width: W, height: H, fps: 24 });
     try {
@@ -99,7 +99,7 @@ test('GPU createYuvPacker：常规画幅（64×36）与非 16 整除画幅（18�
 });
 
 test('renderFrames format=yuv420p：inflight=1 与 inflight=4 流水线读回逐字节一致', { skip: skipReason || false }, async () => {
-  const workPath = path.resolve('lab/offscreen/ink.mjs');
+  const workPath = path.resolve('tests/offscreen/fixtures/demo-ink.mjs');
   const run = async inflight => {
     const host = await createHost({ gpu, width: 64, height: 36, fps: 24 });
     try {
@@ -130,7 +130,7 @@ test('encode.mjs pixFmt=yuv420p：参数免除 swscale 缩放、写出完整 BT.
   const mp4Yuv = path.join(tmp, 'yuv.mp4');
   const host = await createHost({ gpu, width: 96, height: 64, fps: 24 });
   try {
-    const work = await host.load(path.resolve('lab/offscreen/ink.mjs'));
+    const work = await host.load(path.resolve('tests/offscreen/fixtures/demo-ink.mjs'));
     const encR = startEncoder({ width: 96, height: 64, fps: 24, out: mp4Rgba, pixFmt: 'rgba', crf: 10 });
     const encY = startEncoder({ width: 96, height: 64, fps: 24, out: mp4Yuv, pixFmt: 'yuv420p', crf: 10 });
     await renderFrames({ host, work, from: 0, to: 12, inflight: 3, format: 'rgba', onFrame: (_f, px) => encR.write(px) });

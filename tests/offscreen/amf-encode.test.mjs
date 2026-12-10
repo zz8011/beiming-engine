@@ -32,7 +32,7 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = join(ROOT, 'engine/offscreen/cli.mjs');
 const FARM = join(ROOT, 'tools/offscreen/farm.mjs');
 const BENCH = join(ROOT, 'tools/offscreen/bench.mjs');
-const WORK = 'lab/offscreen/ink.mjs';
+const WORK = 'tests/offscreen/fixtures/demo-ink.mjs';
 const yes = () => true;
 const no = () => false;
 

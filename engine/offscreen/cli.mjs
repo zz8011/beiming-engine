@@ -127,7 +127,7 @@ export function resolveArgs({ sub, work, extra = [] }, opts, cwd = process.cwd()
     return { sub: 'batch', jobs: parseBatchJobs(specs, { cwd, defaults }) };
   }
   if (extra.length) throw usageError('extra-argument', `多余的参数：${extra.map(x => `「${x}」`).join(' ')}`, `用法：node engine/offscreen/cli.mjs ${sub} <作品.mjs> [选项]`);
-  if (!work) throw usageError('missing-work', `${sub} 需要 <作品.mjs>`, '例如 lab/offscreen/ink.mjs');
+  if (!work) throw usageError('missing-work', `${sub} 需要 <作品.mjs>`, '例如 tests/offscreen/fixtures/demo-ink.mjs');
   const [width, height] = parseSize(opts.size);
   if (!(opts.fps >= 1)) throw usageError('bad-value', `--fps 要 ≥ 1，收到 ${opts.fps}`, null);
   if (!(opts.inflight >= 1)) throw usageError('bad-value', `--inflight 要 ≥ 1，收到 ${opts.inflight}`, null);
@@ -205,11 +205,11 @@ export const command = defineCommand({
   },
   exitCodes: { 0: '成功', 1: '渲染或编码失败', 2: '用法错误', 3: '缺可选依赖或守护进程不可用', 4: '契约或成片帧数不符', 5: '资源忙' },
   examples: [
-    'node engine/offscreen/cli.mjs render lab/offscreen/ink.mjs --out out/offscreen/ink.mp4 --frames 0:96',
-    'node engine/offscreen/cli.mjs stills lab/offscreen/ink.mjs --out out/offscreen/stills --frames 0,48,95',
-    'node engine/offscreen/cli.mjs probe  lab/offscreen/ink.mjs',
+    'node engine/offscreen/cli.mjs render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink.mp4 --frames 0:96',
+    'node engine/offscreen/cli.mjs stills tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/stills --frames 0,48,95',
+    'node engine/offscreen/cli.mjs probe  tests/offscreen/fixtures/demo-ink.mjs',
     'node engine/offscreen/cli.mjs profile films/chendu/offscreen.mjs --frames 0,48,96 --size 3840x2160',
-    'node engine/offscreen/cli.mjs batch  films/chendu/offscreen.mjs lab/offscreen/ink.mjs --out-dir out/batch --frames 0:48 --mode fast',
+    'node engine/offscreen/cli.mjs batch  films/chendu/offscreen.mjs tests/offscreen/fixtures/demo-ink.mjs --out-dir out/batch --frames 0:48 --mode fast',
     'node engine/offscreen/cli.mjs daemon --idle-timeout 600 --max-cached-works 4',
   ],
   async run(ctx) {

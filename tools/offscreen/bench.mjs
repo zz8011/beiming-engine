@@ -80,7 +80,7 @@ export const command = defineCommand({
     qp: { type: 'integer', default: AMF_MASTER_QP, min: 0, max: 51, arg: '<n>', describe: `amf cqp 量化值（默认 ${AMF_MASTER_QP}，范围 0..51）` },
   },
   exitCodes: { 0: '成功', 1: '渲染失败', 2: '用法错误', 3: '缺可选依赖或拿不到 GPU' },
-  examples: ['node tools/offscreen/bench.mjs lab/offscreen/ink.mjs --films 1,2,4,8 --frames 96'],
+  examples: ['node tools/offscreen/bench.mjs tests/offscreen/fixtures/demo-ink.mjs --films 1,2,4,8 --frames 96'],
   async run(ctx) {
     const file = resolveWork(ctx.args.work);
     const [width, height] = parseSize(ctx.opts.size);

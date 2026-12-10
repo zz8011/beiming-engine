@@ -397,7 +397,7 @@ test('存量离屏作品诚实归档守卫：chendu / du / lab ink 因连续驱�
     const { createHost } = await import('../../engine/offscreen/host.mjs');
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     const gpu = await loadGpu();
-    for (const rel of ['films/chendu/offscreen.mjs', 'films/du/offscreen.mjs', 'lab/offscreen/ink.mjs']) {
+    for (const rel of ['films/chendu/offscreen.mjs', 'films/du/offscreen.mjs', 'tests/offscreen/fixtures/demo-ink.mjs']) {
       const host = await createHost({ gpu, width: 320, height: 180, fps: 24 });
       try {
         const work = await host.load(path.join(ROOT, rel));
