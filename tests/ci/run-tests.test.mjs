@@ -800,6 +800,61 @@ test('小阈值活进程超时守卫：仓库里凡给真子进程配 1..999 毫
     + `或在这个文件顶层加一行 export const BEIMING_TEST_SERIAL = '<为什么要独占处理器>';`).join('\n'));
 });
 
+test('小阈值活进程超时守卫（磁盘发现入口 smallLiveTimeoutTests）：属性名与数值分行、带引号的键照样算，报属性名所在的行；带标注放行，字符串值不误报', t => {
+  // 夹具是落盘的测试文件，走和全仓守卫一样的发现入口；行号从各文件第 1 行数起，属性写法都从第 4 行开始
+  const file = (title, ...props) => [
+    "import { spawn } from 'node:child_process';",                                                   // 1
+    `test('${title}', async () => {`,                                                                 // 2
+    "  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {",              // 3
+    ...props,                                                                                         // 4 起是属性的写法
+    '  });',
+    '  child.kill();',
+    '});',
+  ].join('\n');
+  const { root, cleanup } = makeRepo({
+    'tests/alpha/colon-newline.test.mjs': file('冒号后换行', '    timeoutMs:', '      120,'),
+    'tests/alpha/colon-next-line.test.mjs': file('冒号在下一行', '    timeoutMs', '    : 120,'),
+    'tests/alpha/double-quote-key.test.mjs': file('双引号键', '    "maxWallMs":', '      250,'),
+    'tests/alpha/single-quote-key.test.mjs': file('单引号键', "    'timeoutMs': 120,"),
+    // 同样三种写法带了标注：数值所在行、属性名所在行、紧邻属性名上一行的注释
+    'tests/alpha/marked.test.mjs': [
+      "import { spawn } from 'node:child_process';",
+      "test('带标注', async () => {",
+      '  const a = spawn(process.execPath, [], {',
+      '    timeoutMs:',
+      '      120, // wall-clock: expect-timeout：子进程常驻，必超时',
+      '  });',
+      "  const b = spawn(process.execPath, [], { 'timeoutMs': 120 }); // wall-clock: expect-timeout：同上",
+      '  const c = spawn(process.execPath, [], {',
+      '    // wall-clock: expect-timeout：同上',
+      '    "leaseMs":',
+      '      300,',
+      '  });',
+      '  for (const p of [a, b, c]) p.kill();',
+      '});',
+    ].join('\n'),
+    // 字符串值不是属性键：const msg = 'timeoutMs: 120'、起进程的语句里 msg: 'timeoutMs: 120'、引号键配字符串数值的、三元表达式里的字符串
+    'tests/alpha/string-value.test.mjs': [
+      "import { spawn } from 'node:child_process';",
+      "test('字符串值不是属性键', async () => {",
+      "  const slow = process.env.SLOW === '1';",
+      "  const msg = 'timeoutMs: 120';",
+      "  const a = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: { msg: 'timeoutMs: 120' } });",
+      "  const b = spawn(process.execPath, [], { 'timeoutMs': '120' });",
+      "  const c = spawn(process.execPath, [slow ? 'timeoutMs' : 120], { timeoutMs: 3000 });",
+      '  for (const p of [a, b, c]) p.kill();',
+      '});',
+    ].join('\n'),
+  });
+  t.after(cleanup);
+  assert.deepEqual(smallLiveTimeoutTests(root), [
+    { file: 'tests/alpha/colon-newline.test.mjs', kind: 'node', lines: [4] },
+    { file: 'tests/alpha/colon-next-line.test.mjs', kind: 'node', lines: [4] },
+    { file: 'tests/alpha/double-quote-key.test.mjs', kind: 'node', lines: [4] },
+    { file: 'tests/alpha/single-quote-key.test.mjs', kind: 'node', lines: [4] },
+  ]);
+});
+
 test('串行阶段（Node 与全局）：带标记的 Node 测试文件不进并发，等两条流水线的并发部分全部结束后用 --test-concurrency=1 依次跑；结果照常计入所在的域', { skip: !python() && '没有 Python' }, async t => {
   const node = (name, { serial = false, fail = false } = {}) => [
     "import test from 'node:test';",
