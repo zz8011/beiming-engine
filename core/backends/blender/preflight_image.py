@@ -308,10 +308,17 @@ def preflight_image_file(
     max_pixels: int = MAX_PIXELS,
     max_dim: int = MAX_DIM,
 ) -> dict[str, Any]:
-    """读取并预检磁盘上的外部图像文件（先核大小上限再读入内存）。"""
+    """读取并预检磁盘上的外部图像文件（先核大小上限再读入内存）。
+
+    全程只用一个 fd：以 O_NONBLOCK 打开（管道 / 设备不会卡在 open），末级符号链接一律拒收（显式 lstat 判定，
+    支持的平台再叠加 O_NOFOLLOW 原子兜底），随后对同一个 fd 做 fstat，只接受普通文件。
+    """
     path_str = os.fspath(file_path)
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
     try:
-        fd = os.open(path_str, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+        if stat.S_ISLNK(os.lstat(path_str).st_mode):
+            raise ImagePreflightError(f'图像文件不能是符号链接：{os.path.basename(path_str)}')
+        fd = os.open(path_str, flags)
     except OSError as exc:
         raise ImagePreflightError(f'无法打开图像文件：{os.path.basename(path_str)}') from exc
     try:

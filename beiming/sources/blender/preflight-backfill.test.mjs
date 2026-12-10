@@ -271,10 +271,11 @@ print(json.dumps({
   assert.equal(out.box_fallback.blend, 0.1);
 });
 
-test('旧路径只剩薄转发：beiming/sources/blender/ 不含任何实现，公开符号与 core/backends/blender/ 的实现是同一对象', () => {
+test('旧路径只剩薄转发：旧路径模块就是 core 实现模块本身（同一对象），对任一边 patch.object 都同源生效', () => {
   const files = [IMPL_PREFLIGHT, IMPL_BACKFILL, SHIM_PREFLIGHT, SHIM_BACKFILL].map(rel => path.join(REPO_ROOT, rel));
   const out = runPy(`
 import ast, importlib, json, pathlib, sys
+from unittest.mock import patch
 impl_pf, impl_bf, shim_pf, shim_bf = (pathlib.Path(p) for p in sys.argv[1:5])
 
 def tree_of(path):
@@ -299,19 +300,33 @@ def def_count(path):
 import preflight_image, backfill
 core_pf = importlib.import_module('core.backends.blender.preflight_image')
 core_bf = importlib.import_module('core.backends.blender.backfill')
+
+# 补丁打在旧路径上要能从包导出那边看到，反过来也一样：只有两边是同一个模块对象才会这样
+real_validate = backfill.validate_texture_maps
+with patch.object(backfill, 'validate_texture_maps', return_value={'maps': {}, 'total_bytes': 0}) as via_old:
+    seen_from_package = core_bf.validate_texture_maps
+with patch.object(core_bf, 'preflight_image_file', return_value={}) as via_package:
+    seen_from_old = backfill.preflight_image_file
+
 print(json.dumps({
     'shim_defs': [def_count(shim_pf), def_count(shim_bf)],
-    'missing': [sorted(own_api(impl_pf) - own_api(shim_pf)), sorted(own_api(impl_bf) - own_api(shim_bf))],
-    'same_pf': all(getattr(preflight_image, n) is getattr(core_pf, n) for n in own_api(impl_pf)),
-    'same_bf': all(getattr(backfill, n) is getattr(core_bf, n) for n in own_api(impl_bf)),
+    'same_module': [backfill is core_bf, preflight_image is core_pf],
+    'registered': [sys.modules['backfill'] is core_bf, sys.modules['preflight_image'] is core_pf],
+    'forwarded': all(getattr(backfill, n) is getattr(core_bf, n) for n in own_api(impl_bf)),
+    'patch_old_seen_from_package': seen_from_package is via_old,
+    'patch_package_seen_from_old': seen_from_old is via_package,
+    'patch_restored': backfill.validate_texture_maps is real_validate,
     'shared_error': backfill.ImagePreflightError is preflight_image.ImagePreflightError,
     'shared_preflight': backfill.preflight_image_file is preflight_image.preflight_image_file,
 }))
 `, files);
   assert.deepEqual(out.shim_defs, [0, 0], '薄转发层里不得有任何函数或类定义');
-  assert.deepEqual(out.missing, [[], []], '实现的每个公开符号都要经旧路径原样转发');
-  assert.equal(out.same_pf, true, '旧路径 preflight_image 的公开符号必须就是 core 实现的同一对象');
-  assert.equal(out.same_bf, true, '旧路径 backfill 的公开符号必须就是 core 实现的同一对象');
+  assert.deepEqual(out.same_module, [true, true], '旧路径模块必须就是 core 实现模块本身，不是逐符号 re-export 出来的第二个模块');
+  assert.deepEqual(out.registered, [true, true], 'sys.modules 里旧模块名登记的也必须是 core 实现模块');
+  assert.equal(out.forwarded, true, '实现的每个公开符号都要能经旧路径取到同一对象');
+  assert.equal(out.patch_old_seen_from_package, true, 'patch.object 打在旧路径 backfill 上，经包名导入的那边必须看到同一个补丁');
+  assert.equal(out.patch_package_seen_from_old, true, 'patch.object 打在包导出的模块上，旧路径那边必须看到同一个补丁');
+  assert.equal(out.patch_restored, true, '补丁退出后旧路径取到的必须还是原函数');
   assert.equal(out.shared_error, true, 'backfill.ImagePreflightError 必须就是 preflight_image.ImagePreflightError，except 才接得住');
   assert.equal(out.shared_preflight, true);
 });
@@ -349,10 +364,11 @@ print(json.dumps({
   assert.equal(bare.shared, true);
   assert.equal(bare.bpy_free, true);
 
-  // 3) 按路径直接执行实现与薄转发层：都只定义符号、exit 0
-  for (const rel of [IMPL_BACKFILL, SHIM_BACKFILL]) {
-    const res = spawnSync(PYTHON, [path.join(REPO_ROOT, rel)], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  // 3) 按路径直接执行实现与薄转发层：都只定义符号、exit 0；薄转发层不得把实现模块再执行一遍（RuntimeWarning 视为失败）
+  for (const rel of [IMPL_BACKFILL, SHIM_BACKFILL, SHIM_PREFLIGHT]) {
+    const res = spawnSync(PYTHON, ['-W', 'error::RuntimeWarning', path.join(REPO_ROOT, rel)], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
     assert.equal(res.status, 0, `${rel}:\n${res.stderr}`);
+    assert.doesNotMatch(res.stderr, /RuntimeWarning/, `${rel} 重复执行了实现模块`);
   }
 });
 
@@ -362,6 +378,6 @@ test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => 
     cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stderr, /Ran 5 tests/, res.stderr);
+  assert.match(res.stderr, /Ran 17 tests/, res.stderr);
   assert.match(res.stderr, /^OK$/m, res.stderr);
 });
