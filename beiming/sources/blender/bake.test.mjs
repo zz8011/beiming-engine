@@ -392,3 +392,58 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
     for (const [key, value] of Object.entries(savedBlenderBins)) process.env[key] = value;
   }
 });
+
+test('省略 env 时在 POSIX 宿主上共存 PYTHON 与小写 python 及 pythonioencoding，子进程不误删小写宿主变量', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'core-bake-posix-case-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+
+  if (process.platform === 'win32') {
+    const baked = await withHostEnv({ BEIMING_PYTHON: pyAbs }, () =>
+      bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
+    assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+    return;
+  }
+
+  const envDump = join(dir, 'posix-case-env.json');
+  const shimPy = join(dir, 'posix-case-shim.py');
+  const fakeBlender = join(dir, 'blender');
+  await writeFile(shimPy, `
+import json, os, subprocess, sys
+with open(${JSON.stringify(envDump)}, 'w', encoding='utf-8') as f:
+    json.dump({
+        'PYTHON': os.environ.get('PYTHON'),
+        'python': os.environ.get('python'),
+        'PYTHONIOENCODING': os.environ.get('PYTHONIOENCODING'),
+        'pythonioencoding': os.environ.get('pythonioencoding'),
+        'PYTHONDONTWRITEBYTECODE': os.environ.get('PYTHONDONTWRITEBYTECODE'),
+    }, f)
+args = sys.argv[1:]
+driver = args[args.index('-P') + 1]
+rest = args[args.index('--') + 1:]
+sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
+`, 'utf8');
+  await writeFile(fakeBlender, `#!/bin/sh\nexec ${JSON.stringify(pyAbs)} ${JSON.stringify(shimPy)} "$@"\n`, { mode: 0o700 });
+
+  const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  try {
+    await withHostEnv(
+      { PATH: dir, PYTHON: pyAbs, python: 'keep-lower-python', pythonioencoding: 'keep-lower-encoding' },
+      async () => {
+        const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' });
+        assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+      },
+    );
+    const seen = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seen.PYTHON, pyAbs);
+    assert.equal(seen.python, 'keep-lower-python');
+    assert.equal(seen.PYTHONIOENCODING, 'utf-8');
+    assert.equal(seen.pythonioencoding, 'keep-lower-encoding');
+    assert.equal(seen.PYTHONDONTWRITEBYTECODE, '1');
+  } finally {
+    if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
+  }
+});

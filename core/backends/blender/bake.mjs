@@ -70,7 +70,7 @@ export async function bakeAssembly({ recipe, meshes, outPath, engine = 'auto', b
     const execOpts = {
       env: env !== undefined
         ? buildChildEnv(childOverrides, rawEnv)
-        : buildChildEnv({ ...rawEnv, ...childOverrides }),
+        : buildChildEnv(childOverrides),
       windowsHide: true,
     };
     try {

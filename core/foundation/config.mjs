@@ -44,29 +44,50 @@ export function readRegisteredEnv(env = process.env) {
 }
 
 /**
- * 基于宿主环境（或显式传入的 base）构造子进程环境变量并叠加 overrides：
- * - 保留 base 中全部未冲突的运行期变量（如 LD_LIBRARY_PATH / PYTHONHOME / HOME 等）；
- * - 覆写键按大小写无关去重，避免 Windows 上产生混合大小写重复键。
+ * 合并 base 与 overrides 构造子进程环境变量：
+ * POSIX 默认按精确键名合并，Windows 默认按小写折叠去重（含 base 与 overrides 自身）。
  * @param {Record<string, string|undefined>} [overrides={}]
  * @param {Record<string, string|undefined>} [base=process.env]
+ * @param {{ caseInsensitive?: boolean }} [options]
  * @returns {Record<string, string>}
  */
-export function buildChildEnv(overrides = {}, base = process.env) {
+export function buildChildEnv(overrides = {}, base = process.env, { caseInsensitive = process.platform === 'win32' } = {}) {
   const out = {};
-  const overrideLower = new Set();
-  if (overrides && typeof overrides === 'object') {
-    for (const [key, value] of Object.entries(overrides)) {
-      if (typeof value === 'string') overrideLower.add(key.toLowerCase());
+  if (!caseInsensitive) {
+    if (base && typeof base === 'object') {
+      for (const [key, value] of Object.entries(base)) {
+        if (typeof value === 'string') out[key] = value;
+      }
     }
+    if (overrides && typeof overrides === 'object') {
+      for (const [key, value] of Object.entries(overrides)) {
+        if (typeof value === 'string') out[key] = value;
+        else if (value === undefined) delete out[key];
+      }
+    }
+    return out;
   }
+  const keyByLower = new Map();
+  const put = (key, value) => {
+    const lower = key.toLowerCase();
+    const prev = keyByLower.get(lower);
+    if (prev !== undefined && prev !== key) delete out[prev];
+    if (typeof value === 'string') {
+      keyByLower.set(lower, key);
+      out[key] = value;
+    } else if (value === undefined) {
+      if (prev !== undefined) delete out[prev];
+      keyByLower.delete(lower);
+    }
+  };
   if (base && typeof base === 'object') {
     for (const [key, value] of Object.entries(base)) {
-      if (typeof value === 'string' && !overrideLower.has(key.toLowerCase())) out[key] = value;
+      if (typeof value === 'string') put(key, value);
     }
   }
   if (overrides && typeof overrides === 'object') {
     for (const [key, value] of Object.entries(overrides)) {
-      if (typeof value === 'string') out[key] = value;
+      if (typeof value === 'string' || value === undefined) put(key, value);
     }
   }
   return out;
