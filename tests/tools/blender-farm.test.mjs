@@ -255,7 +255,7 @@ test('runNodeGuard：退出码 0 判 idle，非零判 busy，超时判忙并杀�
   assert.equal(busy.status, 'busy');
   assert.equal(busy.reason, 'guard-exit');
   assert.equal(busy.exitCode, 3);
-  const slow = await runNodeGuard(node([process.execPath, '-e', 'setTimeout(() => {}, 5000)']), { timeoutMs: 300 });
+  const slow = await runNodeGuard(node([process.execPath, '-e', 'setTimeout(() => {}, 5000)']), { timeoutMs: 300 }); // wall-clock: expect-timeout：子进程常驻 5 秒，必超时，冷启动再慢也是同一结局
   assert.equal(slow.status, 'busy');
   assert.equal(slow.reason, 'guard-timeout');
   assert.ok(slow.ms < 4000, '超时后杀掉，不等子进程自然结束');
@@ -301,7 +301,7 @@ test('runNodeGuard：超时杀掉整个进程组（含占住 stdout/stderr 的�
   const marker = path.join(dir, 'grandchild-ran.txt');
   const grandchildCode = `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidTmp)}, String(process.pid)); fs.renameSync(${JSON.stringify(pidTmp)}, ${JSON.stringify(pidFile)}); setTimeout(() => { fs.writeFileSync(${JSON.stringify(marker)}, 'alive'); }, 2000);`;
   const parentCode = `const { spawn } = require('node:child_process'); spawn(process.execPath, ['-e', ${JSON.stringify(grandchildCode)}], { stdio: 'inherit' }); setTimeout(() => {}, 5000);`;
-  const r = await runNodeGuard({ id: 'g', guard: [process.execPath, '-e', parentCode] }, { timeoutMs: 600 });
+  const r = await runNodeGuard({ id: 'g', guard: [process.execPath, '-e', parentCode] }, { timeoutMs: 600 }); // wall-clock: expect-timeout：父子进程常驻，必超时；孙进程没起来就跳过 pid 断言，冷启动再慢也是同一结局
   assert.equal(r.status, 'busy');
   assert.equal(r.reason, 'guard-timeout');
   if (fs.existsSync(pidFile)) {

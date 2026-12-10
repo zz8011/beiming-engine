@@ -817,17 +817,151 @@ export function timingBoundLines(text, kind = 'python') {
   return [...new Set(hits)];
 }
 
-// 仓库里有计时上界断言却没进串行名单的测试 → [{ file, kind, lines }]
-export function unmarkedTimingTests(root = ROOT) {
+// 仓库里每个测试文件里 pick 认出的行不为空的 → [{ file, kind, lines }]
+function testsWithLines(root, pick) {
   const out = [];
   for (const s of discover(root)) {
     for (const f of s.files) {
-      const text = fs.readFileSync(path.join(root, f), 'utf8');
-      const lines = timingBoundLines(text, s.kind);
-      if (lines.length && !isSerialTest(text, s.kind)) out.push({ file: f, kind: s.kind, lines });
+      const lines = pick(fs.readFileSync(path.join(root, f), 'utf8'), s.kind);
+      if (lines.length) out.push({ file: f, kind: s.kind, lines });
     }
   }
   return out;
+}
+
+// 仓库里有计时上界断言却没进串行名单的测试 → [{ file, kind, lines }]
+export function unmarkedTimingTests(root = ROOT) {
+  return testsWithLines(root, (text, kind) => (isSerialTest(text, kind) ? [] : timingBoundLines(text, kind)));
+}
+
+// ───────────────────────── 小阈值活进程超时守卫 ─────────────────────────
+// #843（PR #149）：给真子进程配 timeoutMs: 120 这样的小阈值，握手与被测请求共用同一个静态超时，慢机上子进程冷启动就先于被测请求
+// 超时，并发分片下抖红；上面的串行名单守卫只认 assert 里的上界，看不到这种写法。smallLiveTimeoutLines 查「所在语句起了真进程、
+// 又配了 1..999 毫秒字面量小阈值」却没交代用途的行，交代方式二选一：
+//   ① 这一行（或所在语句、紧邻其上的注释）带 `// wall-clock: expect-timeout`：只用于超时是这个用例唯一可能的结局、子进程冷启动
+//      再慢也不会判成别的结果的写法（更好的做法见 PR #149：经 spawnFn 注入进程内假子进程，或就绪握手之后再计时）；
+//   ② 文件进了串行名单（独占跑，不和别的测试抢处理器）。
+// 只扫 Node 测试：Python 的子进程超时按秒计，实测仓里没有毫秒小阈值的写法。认不出来的写法靠评审：选项对象单独定义再传给
+// 起进程的调用、数值经变量转手、封装在别的文件里的起进程函数、运算符在行尾的跨行链式调用。
+const EXPECT_TIMEOUT_MARK = /wall-clock:\s*expect-timeout\b/;
+// 真进程启动的痕迹：所在语句里出现才算；纯内存 mock 不算（spawnFn / spawnImpl / fakeSpawn 是参数名，不匹配）
+const LIVE_PROCESS = /\bprocess\.execPath\b|\b(?:spawn|spawnSync|execFile|execFileSync|execSync|fork)\s*\(/;
+// 与冷启动赛跑的小阈值字段：1..999 毫秒的整数字面量。0 是禁用、立即返回或出值域被拒，不和冷启动赛跑，不算；
+// 数值后面还跟着标识符、小数点或星号的（1000、12_000、1.5、2**31）不是三位以内的整数。对象字面量里的属性名可以不带引号，
+// 也可以带单引号或双引号；属性名、冒号、数值在整个语句上匹配，三者之间都可以换行（注释已挪走，中间只剩空白），
+// 只看单个物理行会漏掉 `timeoutMs:` 换行再写数值、引号键这类写法
+const TIMEOUT_KEYS = 'timeoutMs|maxWallMs|leaseMs|heartbeatMs|probeTimeoutMs|lockTimeoutMs|stopDeadlineMs';
+const SMALL_TIMEOUT_PROP = new RegExp(`(?<![\\w$])(?:'(?<single>${TIMEOUT_KEYS})'|"(?<double>${TIMEOUT_KEYS})"|(?<bare>${TIMEOUT_KEYS}))\\s*:\\s*([1-9]\\d{0,2})(?![\\w.*])`, 'g');
+// 引号里恰好写着一个超时字段名的字符串：可能是对象字面量的引号键，掩码时留在代码里，是不是键再看它前面的符号
+const TIMEOUT_KEY = new RegExp(`^(?:${TIMEOUT_KEYS})$`);
+
+// 把源码按行拆成代码与注释两份：注释挪进 comment，字符串、模板字面量与正则字面量的内容清空（只留一对引号；${} 里的表达式仍是代码）；
+// 引号里恰好是超时字段名的例外，原样留回代码。块注释与模板字面量跨行时把状态带到下一行。只在引号里出现的写法（夹具源码、
+// 报错消息）不算代码
+function maskLines(text) {
+  const KEYWORD_BEFORE_REGEX = new Set(['return', 'case', 'typeof', 'instanceof', 'new', 'delete', 'void', 'do', 'else', 'yield', 'await']);
+  const out = [], tpl = [];   // tpl：模板字面量的栈，'text' 在模板文本里，数字是 ${} 表达式里没闭合的花括号层数
+  let code = '', comment = '', block = false, quote = null, last = '', word = '', prevWord = '', str = '';
+  // last 是上一个非空白代码字符，word 是正在拼的标识符，prevWord 是它前面那个完整的词（关键字后可以紧跟正则；c.in 的 in 不算）
+  const push = c => {
+    code += c;
+    if (/\s/.test(c)) { if (word) { prevWord = word; word = ''; } return; }
+    last = c;
+    if (/[\w$]/.test(c)) word += c; else { prevWord = word || c; word = ''; }
+  };
+  for (const line of text.split(/\r?\n/)) {
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i], d = line[i + 1];
+      if (block) { comment += c; if (c === '*' && d === '/') { block = false; comment += d; i++; } continue; }
+      if (quote) {   // 引号里的内容先攒着，到闭引号再定：恰好是超时字段名的原样留回代码，其余清空
+        if (c === '\\') i++;
+        else if (c === quote) { quote = null; if (TIMEOUT_KEY.test(str)) code += str; str = ''; push(c); }
+        else str += c;
+        continue;
+      }
+      if (tpl.at(-1) === 'text') {   // 模板文本：到反引号或 ${ 之前都丢掉
+        if (c === '\\') i++;
+        else if (c === '`') { tpl.pop(); push(c); }
+        else if (c === '$' && d === '{') { tpl.push(0); i++; last = '('; word = ''; }
+        continue;
+      }
+      if (c === '/' && d === '/') { comment = line.slice(i + 2); break; }
+      if (c === '/' && d === '*') { block = true; comment += '/*'; i++; continue; }
+      if (c === "'" || c === '"') { quote = c; str = ''; push(c); continue; }
+      if (c === '`') { tpl.push('text'); push(c); continue; }
+      if (tpl.length && c === '}') {   // ${} 表达式里配到自己的右花括号：回到模板文本
+        if (tpl.at(-1) === 0) { tpl.pop(); last = ')'; word = ''; continue; }
+        tpl[tpl.length - 1]--;
+      } else if (tpl.length && c === '{') tpl[tpl.length - 1]++;
+      if (c === '/' && (!last || '(,=:[!&|?;+-*%~^<>'.includes(last) || (KEYWORD_BEFORE_REGEX.has(prevWord) && !word))) {
+        // 正则字面量：跳到没转义的结束斜杠（字符类里的斜杠不算）和后面的旗标
+        let cls = false;
+        for (i++; i < line.length && !(line[i] === '/' && !cls); i++) {
+          if (line[i] === '\\') i++; else if (line[i] === '[') cls = true; else if (line[i] === ']') cls = false;
+        }
+        while (/[\w$]/.test(line[i + 1] || '')) i++;
+        push('/'); last = ')'; word = '';
+        continue;
+      }
+      push(c);
+    }
+    out.push({ code, comment });
+    code = ''; comment = ''; quote = null; str = '';   // 单行字符串不能跨行：到行尾还没闭合就到此为止
+  }
+  return out;
+}
+
+// 每一行所属语句的头一行。括号跨行没闭合的行接上一行；行尾最里层没闭合的是花括号块（函数体、if / for 的体）或括号全闭合了，
+// 下一行另起一条语句
+function statementHeads(lines) {
+  const BLOCK_HEAD = new Set(['else', 'try', 'catch', 'finally', 'do']), CLOSER = { ')': '(', ']': '[', '}': '{' };
+  const start = [], open = [];
+  let head = 0, prev = '', last = '', word = '';
+  lines.forEach((l, i) => {
+    start[i] = head;
+    for (const c of l.code) {
+      if (/\s/.test(c)) continue;
+      if (c === '{') open.push({ ch: c, block: !prev || last === ')' || (last === '>' && prev === '=') || BLOCK_HEAD.has(word) });
+      else if (c === '(' || c === '[') open.push({ ch: c, block: false });
+      else if (c in CLOSER && open.at(-1)?.ch === CLOSER[c]) open.pop();
+      if (/[\w$]/.test(c)) word += c; else word = '';
+      prev = last; last = c;
+    }
+    if (!open.length || open.at(-1).block) head = i + 1;
+  });
+  return start;
+}
+
+// 一段 Node 测试源码里「所在语句起了真进程、又配了 1..999 毫秒字面量小阈值超时」却没交代用途的行号（1 起，报属性名所在的行）；
+// 已进串行名单的文件交回空
+export function smallLiveTimeoutLines(text, kind = 'node') {
+  if (kind !== 'node' || isSerialTest(text, kind)) return [];
+  const lines = maskLines(text), start = statementHeads(lines);
+  const end = lines.map((_, i) => i);
+  for (let i = lines.length - 2; i >= 0; i--) if (start[i + 1] === start[i]) end[i] = end[i + 1];
+  const hits = [];
+  // 一条语句查一次：属性名与数值可能不在同一行
+  start.forEach((head, i) => {
+    if (head !== i) return;
+    const stmt = lines.slice(i, end[i] + 1), code = stmt.map(s => s.code).join('\n');
+    if (!LIVE_PROCESS.test(code)) return;
+    // 标注写在所在语句的任意一行（属性名所在行、数值所在行都在内）或紧邻其上的注释里都算
+    let annotated = stmt.some(s => EXPECT_TIMEOUT_MARK.test(s.comment));
+    for (let j = i - 1; !annotated && j >= 0 && !lines[j].code.trim(); j--) annotated = EXPECT_TIMEOUT_MARK.test(lines[j].comment);
+    if (annotated) return;
+    for (const m of code.matchAll(SMALL_TIMEOUT_PROP)) {
+      // 带引号的键要处在对象字面量的属性位置（前面是 { 或 ,）才算键；三元表达式里的字符串值（cond ? 'timeoutMs' : 120）不算
+      if (m.groups.bare === undefined && !/[{,]\s*$/.test(code.slice(0, m.index))) continue;
+      const line = i + code.slice(0, m.index).split('\n').length;
+      if (hits.at(-1) !== line) hits.push(line);
+    }
+  });
+  return hits;
+}
+
+// 仓库里给真子进程配了小阈值超时却没交代用途的 Node 测试 → [{ file, kind, lines }]
+export function smallLiveTimeoutTests(root = ROOT) {
+  return testsWithLines(root, smallLiveTimeoutLines);
 }
 
 async function runPythonSuite(s, ctx) {

@@ -754,7 +754,7 @@ describe('独立复核回归', () => {
     for (const timeoutMs of [0, -1, NaN, Infinity, 1.5]) {
       assert.throws(() => runTool('missing-comp-tool', [], { timeoutMs }), code('usage.bad-argument'));
     }
-    assert.throws(() => runTool(process.execPath, ['-e', 'setTimeout(()=>{},1000)'], { timeoutMs: 20 }), code('timeout.ffmpeg'));
+    assert.throws(() => runTool(process.execPath, ['-e', 'setTimeout(()=>{},1000)'], { timeoutMs: 20 }), code('timeout.ffmpeg')); // wall-clock: expect-timeout：子进程常驻 1 秒，必超时，冷启动再慢也是同一结局
   });
 
   test('S01 四个交付错误码的错误信封符合冻结登记和退出码', () => {

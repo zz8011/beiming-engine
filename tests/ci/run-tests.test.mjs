@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, run } from '../../tools/run-tests.mjs';
+import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, RUN_TESTS, REPO, python, alive, waitFor, WIN } from './helpers.mjs';
 
 const PASS_NODE = `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('一加一', () => assert.equal(1 + 1, 2));\ntest('字符串', () => assert.equal('北' + '冥', '北冥'));\n`;
@@ -713,6 +713,148 @@ test('串行名单守卫：仓库里凡是对墙钟耗时做上界断言的 Pyth
     + `${mark[b.kind]}，它会在所有并发测试跑完之后单独跑；更好的是改成与机器快慢无关的判法（同次运行里的对照比值、事件握手）；断言和门槛不要放宽`).join('\n'));
 });
 
+test('smallLiveTimeoutLines：#843 改前的写法（真子进程 + timeoutMs: 120、无标注、不在串行名单）必须被抓住并报出行号', () => {
+  // 第 6 行照抄 PR #149 修 core/backends/ipc-jsonl.test.mjs 之前的写法：握手与被测的挂起请求共用同一个静态 timeoutMs
+  const pre843 = [
+    "import assert from 'node:assert/strict';",
+    "import { spawn } from 'node:child_process';",
+    "const VALID_DIGEST = `sha256:${'a'.repeat(64)}`;",
+    "test('live subprocess handshake/open/render', async () => {",
+    "  const backend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'ok'], timeoutMs: 3000 });",
+    "  const hangBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 120 });",
+    "  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 120 });",
+    "  await assert.rejects(() => hangSession.renderFrame(0), (err) => err instanceof CoreError && err.code === 'TIMEOUT_RENDER');",
+    '});',
+  ].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(pre843), [6, 7]);
+});
+
+test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都拦；1000 及以上、0、非整数字面量、纯内存 mock、带标注、串行名单、注释与引号里的都不拦', () => {
+  const live = opts => `spawn(process.execPath, ['-e', 'hang'], { ${opts} });`;
+  const fields = 'timeoutMs|maxWallMs|leaseMs|heartbeatMs|probeTimeoutMs|lockTimeoutMs|stopDeadlineMs'.split('|');
+  for (const value of [1, 999]) assert.deepEqual(smallLiveTimeoutLines(fields.map(k => live(`${k}: ${value}`)).join('\n')), fields.map((_, i) => i + 1), `${value} 毫秒`);
+  for (const value of ['1000', '2000', '10000', '12_000', '2**31', '1.5', '0', '1e2', 'SMALL', '-1']) {
+    assert.deepEqual(smallLiveTimeoutLines(live(`timeoutMs: ${value}`)), [], `timeoutMs: ${value} 不是 1..999 的整数字面量`);
+  }
+
+  // 进程在跨行语句的别的行上给出，也算给真进程配了小阈值
+  const multi = [
+    'const r = await run(',                // 1
+    '  process.execPath,',                 // 2
+    "  ['-e', leader],",                   // 3
+    '  { env: { a: 1 },',                  // 4
+    '    timeoutMs: 250, stdout: 0 },',    // 5
+    ');',
+  ].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(multi), [5]);
+
+  // 纯内存 mock：语句里没有真进程的痕迹就不拦，哪怕同一个文件里别处起了真进程
+  const mock = [
+    "import { spawnSync } from 'node:child_process';",
+    "const nodeOk = spawnSync(process.execPath, ['--version']).status === 0;",
+    "const fake = createIpcJsonlBackend({ command: 'mock-ipc-fake', timeoutMs: 120, spawnFn: () => fakeChild });",
+    'const handle = openShotCache(dir, { lockTimeoutMs: 40 });',
+    'assert.deepEqual(await pool.stop({ timeoutMs: 50 }), { timedOut: true });',
+    '// spawn(process.execPath, [], { timeoutMs: 120 });',
+    '/* fork(node, [], { timeoutMs: 120 }); */',
+    "console.log('spawn(node, { timeoutMs: 120 })');",
+    'assert.rejects(fn(), /timeoutMs: 120/);',
+  ].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(mock), []);
+
+  // 正则字面量里的引号、除号、模板字面量都不串扰同一行后面的真进程
+  const tricky = [
+    "assert.ok(/['\"`]/.test(s)); spawn(process.execPath, [], { timeoutMs: 120 });",
+    'const n = a / 2; fork(node, { timeoutMs: 120 });',
+    'const s = `x${y}z`; const c = execFile(cmd, [], { timeoutMs: 120 });',
+  ].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(tricky), [1, 2, 3]);
+
+  // 夹具源码写在模板字面量里：引号里的不算；标注写在引号里也不算标注
+  const fixture = [
+    'const leader = `const { spawn } = require(\'node:child_process\');',
+    'spawn(process.execPath, [\'-e\', "setInterval(() => {}, 1000)"], { timeoutMs: 120 });',
+    'setInterval(() => {}, 1000);`;',
+    "const r = run(process.execPath, ['-e', '// wall-clock: expect-timeout'], { timeoutMs: 120 });",
+    "const hung = run(process.execPath, [leader], { timeoutMs: 250 }); // wall-clock: expect-timeout",
+  ].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(fixture), [4]);
+
+  // 标注：写在所在语句的任意一行，或紧邻语句上方的注释里；文件进了串行名单
+  const marked = [
+    'spawn(process.execPath, [], { timeoutMs: 300 }); // wall-clock: expect-timeout',
+    '// wall-clock: expect-timeout：挂起夹具永不应答，超时是唯一可能的结局\nspawn(process.execPath, [], { timeoutMs: 300 });',
+    'const r = await run( // wall-clock: expect-timeout：写在语句头一行也算\n  process.execPath, [],\n  { timeoutMs: 250 },\n);',
+    "export const BEIMING_TEST_SERIAL = '原因';\nspawn(process.execPath, [], { timeoutMs: 120 });",
+  ];
+  for (const src of marked) assert.deepEqual(smallLiveTimeoutLines(src), [], src.split('\n')[0]);
+  // Python 测试不扫：子进程超时按秒计
+  assert.deepEqual(smallLiveTimeoutLines("subprocess.run(['x'], timeout=0.12)", 'python'), []);
+});
+
+test('小阈值活进程超时守卫：仓库里凡给真子进程配 1..999 毫秒小阈值超时的 Node 测试都交代了用途（行内标注或串行名单）', () => {
+  const bad = smallLiveTimeoutTests(REPO);
+  assert.deepEqual(bad, [], bad.map(b => `${b.file} 第 ${b.lines.join('、')} 行给真子进程配了 999 毫秒及以下的小阈值超时，却没交代用途：`
+    + '超时是这个用例唯一可能的结局、子进程冷启动再慢也不会判成别的结果的，在这一行末尾加 // wall-clock: expect-timeout（可附一句说明）；'
+    + '否则改成与机器快慢无关的判法（经 spawnFn 注入进程内假子进程、就绪握手之后再计时，见 PR #149），'
+    + `或在这个文件顶层加一行 export const BEIMING_TEST_SERIAL = '<为什么要独占处理器>';`).join('\n'));
+});
+
+test('小阈值活进程超时守卫（磁盘发现入口 smallLiveTimeoutTests）：属性名与数值分行、带引号的键照样算，报属性名所在的行；带标注放行，字符串值不误报', t => {
+  // 夹具是落盘的测试文件，走和全仓守卫一样的发现入口；行号从各文件第 1 行数起，属性写法都从第 4 行开始
+  const file = (title, ...props) => [
+    "import { spawn } from 'node:child_process';",                                                   // 1
+    `test('${title}', async () => {`,                                                                 // 2
+    "  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {",              // 3
+    ...props,                                                                                         // 4 起是属性的写法
+    '  });',
+    '  child.kill();',
+    '});',
+  ].join('\n');
+  const { root, cleanup } = makeRepo({
+    'tests/alpha/colon-newline.test.mjs': file('冒号后换行', '    timeoutMs:', '      120,'),
+    'tests/alpha/colon-next-line.test.mjs': file('冒号在下一行', '    timeoutMs', '    : 120,'),
+    'tests/alpha/double-quote-key.test.mjs': file('双引号键', '    "maxWallMs":', '      250,'),
+    'tests/alpha/single-quote-key.test.mjs': file('单引号键', "    'timeoutMs': 120,"),
+    // 同样三种写法带了标注：数值所在行、属性名所在行、紧邻属性名上一行的注释
+    'tests/alpha/marked.test.mjs': [
+      "import { spawn } from 'node:child_process';",
+      "test('带标注', async () => {",
+      '  const a = spawn(process.execPath, [], {',
+      '    timeoutMs:',
+      '      120, // wall-clock: expect-timeout：子进程常驻，必超时',
+      '  });',
+      "  const b = spawn(process.execPath, [], { 'timeoutMs': 120 }); // wall-clock: expect-timeout：同上",
+      '  const c = spawn(process.execPath, [], {',
+      '    // wall-clock: expect-timeout：同上',
+      '    "leaseMs":',
+      '      300,',
+      '  });',
+      '  for (const p of [a, b, c]) p.kill();',
+      '});',
+    ].join('\n'),
+    // 字符串值不是属性键：const msg = 'timeoutMs: 120'、起进程的语句里 msg: 'timeoutMs: 120'、引号键配字符串数值的、三元表达式里的字符串
+    'tests/alpha/string-value.test.mjs': [
+      "import { spawn } from 'node:child_process';",
+      "test('字符串值不是属性键', async () => {",
+      "  const slow = process.env.SLOW === '1';",
+      "  const msg = 'timeoutMs: 120';",
+      "  const a = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: { msg: 'timeoutMs: 120' } });",
+      "  const b = spawn(process.execPath, [], { 'timeoutMs': '120' });",
+      "  const c = spawn(process.execPath, [slow ? 'timeoutMs' : 120], { timeoutMs: 3000 });",
+      '  for (const p of [a, b, c]) p.kill();',
+      '});',
+    ].join('\n'),
+  });
+  t.after(cleanup);
+  assert.deepEqual(smallLiveTimeoutTests(root), [
+    { file: 'tests/alpha/colon-newline.test.mjs', kind: 'node', lines: [4] },
+    { file: 'tests/alpha/colon-next-line.test.mjs', kind: 'node', lines: [4] },
+    { file: 'tests/alpha/double-quote-key.test.mjs', kind: 'node', lines: [4] },
+    { file: 'tests/alpha/single-quote-key.test.mjs', kind: 'node', lines: [4] },
+  ]);
+});
+
 test('串行阶段（Node 与全局）：带标记的 Node 测试文件不进并发，等两条流水线的并发部分全部结束后用 --test-concurrency=1 依次跑；结果照常计入所在的域', { skip: !python() && '没有 Python' }, async t => {
   const node = (name, { serial = false, fail = false } = {}) => [
     "import test from 'node:test';",
@@ -830,7 +972,7 @@ setInterval(() => {}, 1000);`;
   let settled = false;
   const runPromise = run(process.execPath, ['-e', leader], {
     env: { ...process.env, BM_LEADER_PIDFILE: leaderPidFile, BM_PIDFILE: pidFile },
-    timeoutMs: 250, stdout: 'capture', stderr: 'capture',
+    timeoutMs: 250, stdout: 'capture', stderr: 'capture', // wall-clock: expect-timeout：超时计时器走假时钟，确定性推进（见下），不与冷启动赛跑
   }).then((res) => { settled = true; return res; });
 
   // 1) 等待首领与 detached 孙进程全部完成冷启动并写出 pidFile，绝不与 250ms 赛跑
