@@ -26,8 +26,8 @@ function buildMask(width, height) {
   return mask;
 }
 
-// 掩码探针夹具：帧内像素全黑，objectId 层按 buildMask 产出；withObjectId=false 时不带该层。
-function createProbe({ width, height, frames, withObjectId = true, beforeRender }) {
+// 掩码探针夹具：帧内像素全黑，objectId 层按 buildMask 产出；withObjectId=false 时不带该层，withDepth=true 时附带 depth 层。
+function createProbe({ width, height, frames, withObjectId = true, withDepth = false, beforeRender }) {
   const renders = [];
   const backend = validateRenderBackend({
     id: BACKEND,
@@ -42,6 +42,7 @@ function createProbe({ width, height, frames, withObjectId = true, beforeRender 
           const pixels = new Uint8Array(width * height * 4);
           const aux = new Map();
           if (withObjectId) aux.set('objectId', buildMask(width, height));
+          if (withDepth) aux.set('depth', new Float32Array(width * height).fill(1));
           await beforeRender?.(frame);
           return createFramePacket({ frame, width, height, colorSpace: 'srgb', format: 'rgba8', pixels, aux });
         },
@@ -303,4 +304,36 @@ test('外部共享 cache 暖命中且不计算 IoU 时，同样执行 maxMaskByt
   assert.equal(warm.frames[0].iou, null);
   assert.equal(retainedMasks(cache, warm).total, 0, '共享缓存保留的掩码总字节必须被裁至 0');
   assert.deepEqual(retainedMasks(cache, warm).held, []);
+});
+
+// 不变量：是否保留并复算掩码仅取决于 expectedObjectMask 是否提供，不随请求 aov 省略 objectId 而冷暖分歧。
+test('aov 未显式含 objectId 时：有 objectId 层冷暖均返 IoU=1，无 objectId 层冷暖均返 null 且零重渲', async () => {
+  const size = 16;
+  const frames = 3;
+  const expectedObjectMask = buildMask(size, size);
+
+  const withMask = createProbe({ width: size, height: size, frames, withObjectId: true, withDepth: true });
+  const maskCache = createExecutorDigestCache();
+  const maskOpts = { cache: maskCache, expectedObjectMask, targetObjectId: 1, aov: ['depth'] };
+  const cold = await withMask.probe(maskOpts);
+  const warm = await withMask.probe(maskOpts);
+  assert.equal(cold.cacheMisses, frames);
+  assert.ok(warm.cacheHits > 0);
+  assert.equal(warm.cacheHits, frames);
+  assert.equal(warm.cacheMisses, 0);
+  assert.equal(withMask.renders.length, frames);
+  assert.ok(cold.frames.every(result => result.iou === 1));
+  assert.ok(warm.frames.every((result, i) => result.iou === cold.frames[i].iou && result.iou === 1));
+
+  const withoutMask = createProbe({ width: size, height: size, frames, withObjectId: false, withDepth: true });
+  const noMaskCache = createExecutorDigestCache();
+  const noMaskOpts = { cache: noMaskCache, expectedObjectMask, targetObjectId: 1, aov: ['depth'] };
+  const coldNull = await withoutMask.probe(noMaskOpts);
+  const warmNull = await withoutMask.probe(noMaskOpts);
+  assert.equal(coldNull.cacheMisses, frames);
+  assert.equal(warmNull.cacheHits, frames);
+  assert.equal(warmNull.cacheMisses, 0);
+  assert.equal(withoutMask.renders.length, frames);
+  assert.ok(coldNull.frames.every(result => result.iou === null));
+  assert.ok(warmNull.frames.every(result => result.iou === null));
 });

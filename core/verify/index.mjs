@@ -201,7 +201,7 @@ export async function runConformanceProbe({
   // 外部缓存只在确需按命中复算掩码（给了期望掩码）或显式给了字节预算时按预算保留掩码，其余情况一律不留存整张掩码。
   const shared = cache ?? null;
   const store = shared ?? createExecutorDigestCache();
-  const observesMask = expectedObjectMask !== null && requestedAov.includes('objectId');
+  const observesMask = expectedObjectMask !== null;
   const maskBudget = maxMaskBytes ?? DEFAULT_MAX_MASK_BYTES;
   const retainMask = shared !== null && (observesMask || maxMaskBytes !== undefined);
 
