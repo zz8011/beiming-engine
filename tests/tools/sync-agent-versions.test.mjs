@@ -12,12 +12,8 @@ import { checkAgentVersions, parseSkillFrontmatter } from '../../tools/sync-agen
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const CLI_PATH = path.join(REPO_ROOT, 'tools/sync-agent-versions.mjs');
-// PR#52 尚未接线、留待后续切片落地的部分：每个技能目录的 SKILL.md metadata 与 trigger-evals.json（core/api/mcp.mjs 的
-// v4 serverInfo 已随 W3-C1 接线，不再计入漂移）。实仓基线因此是「恰好这些漂移」而不是上游的零漂移。接线切片落地后须把基线清零，
-// 并把实仓用例的退出码 / drifts / triggerEvals 断言翻回上游口径（0 / 空 / 每个技能正负例各 >= 3）。
-const PENDING_WIRING_SKILL_FIELDS = ['metadata.internal', 'metadata.packageVersion', 'metadata.contractVersion', 'metadata.capabilitiesFormat'];
-const PUBLIC_SKILL_ROOT = 'skills/';
-const INTERNAL_SKILL_ROOT = '.claude/skills/';
+// 实仓基线是零漂移：每个技能目录的 SKILL.md metadata 与 trigger-evals.json 已全部接线（PR#52 待接线清单已清零）。
+// 之后实仓再出现任何漂移都是真实回归，不要往实仓用例里加「待接线」豁免。
 
 function runTool(args) {
   return spawnSync(process.execPath, [CLI_PATH, ...args], { encoding: 'utf8' });
@@ -120,41 +116,29 @@ test('parseSkillFrontmatter 正确解析 metadata.internal 与版本标量', () 
   assert.equal(fm.metadata.contractVersion, 'contract/4.0');
 });
 
-test('实仓 --help 退出 0；--check 的漂移恰好等于尚未接线的 PR#52 清单（严格集合相等，多一处少一处都红），版本锚点与公私技能名单正确', () => {
+test('实仓 --help 与 --check --json 均退出 0 且验证公私技能分离', () => {
   const help = runTool(['--help']);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /sync-agent-versions/);
 
   const res = runTool(['--check', '--json']);
-  assert.equal(res.status, 4, `待接线基线下实仓核对应退出 4，实际 ${res.status}；若已是 0 说明接线已落地，须按文件头注释清零基线并翻回上游口径。输出：${res.stdout}${res.stderr}`);
+  assert.equal(res.status, 0, `实仓校验失败: ${res.stdout}${res.stderr}`);
   const env = JSON.parse(res.stdout);
-  assert.equal(env.ok, false);
-  assert.equal(env.error.code, 'contract.version-drift');
+  assert.equal(env.ok, true);
+  assert.deepEqual(env.data.drifts, []);
   assert.equal(env.data.anchors.packageVersion, '1.0.0');
   assert.equal(env.data.anchors.contractVersion, 'contract/4.0');
   assert.equal(env.data.anchors.capabilitiesFormat, 'capabilities/1.0');
 
-  // 接线前 metadata.internal 尚未声明（已列入下面的待接线集合），公私名单先按所在根目录划分
-  const publicSkills = env.data.skills.filter((s) => s.path.startsWith(PUBLIC_SKILL_ROOT));
-  const internalSkills = env.data.skills.filter((s) => s.path.startsWith(INTERNAL_SKILL_ROOT));
+  const publicSkills = env.data.skills.filter((s) => s.internal === false);
+  const internalSkills = env.data.skills.filter((s) => s.internal === true);
   assert.deepEqual(publicSkills.map((s) => s.name), ['beiming-tsl']);
   assert.deepEqual(internalSkills.map((s) => s.name), ['beiming-film', 'beiming-review', 'sound-design']);
-
-  const pending = new Set([
-    ...env.data.skills.flatMap((s) => {
-      const skillDir = s.path.slice(0, s.path.lastIndexOf('/'));
-      return [...PENDING_WIRING_SKILL_FIELDS.map((field) => `${s.path}#${field}`), `${skillDir}/trigger-evals.json#file`];
-    }),
-  ]);
-  const actual = new Set(env.data.drifts.map((d) => `${d.file}#${d.field}`));
-  assert.deepEqual([...actual].sort(), [...pending].sort(), '实仓漂移必须恰好是待接线清单：多一处是新漂移，少一处是已接线须更新基线');
-  for (const d of env.data.drifts) {
-    assert.equal(d.actual, null, `${d.file}#${d.field} 应是尚未接线（缺字段），实际 ${JSON.stringify(d.actual)}`);
-    assert.ok(!d.file.includes('\\'), `漂移路径必须一律正斜杠，实际 ${d.file}`);
+  assert.equal(env.data.triggerEvals.length, 4);
+  for (const te of env.data.triggerEvals) {
+    assert.ok(te.positiveCount >= 3 && te.negativeCount >= 3, `${te.path} 正负例不足`);
   }
-  // trigger-evals.json 尚未接线，实仓正负例样本为 0；正负例口径由下面两条夹具用例覆盖
-  assert.deepEqual(env.data.triggerEvals, []);
-  console.log(`SYNC_AGENT_VERSIONS_REAL drifts=${actual.size} pending=${pending.size} skills=${env.data.skills.length}（公开 ${publicSkills.length} / 内部 ${internalSkills.length}） trigger_evals=${env.data.triggerEvals.length}`);
+  console.log(`SYNC_AGENT_VERSIONS_REAL drifts=${env.data.drifts.length} skills=${env.data.skills.length}（公开 ${publicSkills.length} / 内部 ${internalSkills.length}） trigger_evals=${env.data.triggerEvals.length} ${env.data.triggerEvals.map((te) => `${te.path}=${te.positiveCount}正/${te.negativeCount}负`).join(' ')}`);
 });
 
 test('临时夹具同步时通过；篡改 mcp.mjs 版本时退出 4 并精确定位漂移路径', (t) => {

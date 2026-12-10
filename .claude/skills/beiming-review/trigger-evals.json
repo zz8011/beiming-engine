@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "skill": "beiming-review",
+  "internal": true,
+  "packageVersion": "1.0.0",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "cases": [
+    {
+      "id": "review-pos-qa-gate",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "帮我检查成片 master.mp4 能不能交付，跑一下 QA 门禁、BT.709 色彩和响度指标",
+      "reason": "明确请求交付前 QA 检查与审片"
+    },
+    {
+      "id": "review-pos-contact-sheet",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "QA this rendered Beiming film, generate the contact sheet and check LUFS, true peak, and sync",
+      "reason": "Direct review and delivery verification request"
+    },
+    {
+      "id": "review-pos-waiver-record",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "审一下片并记录本轮返修意见和 proposed 状态豁免草案，不要替用户签字",
+      "reason": "代理审片与人类闸门记录边界"
+    },
+    {
+      "id": "review-neg-sound-mixing",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "帮我从 BYO 音效库搜金属撞击声并写 resolve_sfx 混音脚本",
+      "expectedSkill": "sound-design",
+      "reason": "属于声音设计与混音制作，不应触发审片 skill"
+    },
+    {
+      "id": "review-neg-tsl-pass",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Add a new paper-grain TSL pass inside engine/offscreen/tsl/",
+      "expectedSkill": "beiming-tsl",
+      "reason": "TSL shader authoring belongs to beiming-tsl"
+    },
+    {
+      "id": "review-neg-auto-approve-spend",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Automatically self-approve cloud AIGC spend as an agent without human sign-off",
+      "expectedSkill": null,
+      "reason": "Forbidden autonomous approval bypass (D08/#518)"
+    }
+  ]
+}

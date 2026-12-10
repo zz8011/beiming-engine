@@ -1,6 +1,11 @@
 ---
 name: beiming-review
 description: 在北冥仓库（本仓库）里审片、验收、做交付前检查时用它：先跑机器 QA 门（交付规格、BT.709 色彩、响度与真峰值、黑场静帧闪帧、切点、文字安全区与停留、底板露边、声画同步），再做代理审片与闸门记录，分清"代理检查通过"和"用户已认可"。用户问"能交付吗""帮我检查成片""出联系表""QA 一下""审一下片"时触发。
+metadata:
+  internal: true
+  packageVersion: "1.0.0"
+  contractVersion: "contract/4.0"
+  capabilitiesFormat: "capabilities/1.0"
 ---
 
 # 在北冥仓库里审片与验收

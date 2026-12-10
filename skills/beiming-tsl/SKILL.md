@@ -1,6 +1,11 @@
 ---
 name: beiming-tsl
 description: 在北冥仓库里改 Three.js TSL / WebGPU 离屏渲染管线（engine/offscreen/tsl/）或为它调参、加 pass、扩展节点时用它：墨线、Kuwahara 笔触、三档卡通、纸纹颗粒、雾、bloom、调色、底板合成、ID 通道、分层风格化与调试视图的模块路由、参数表与确定性/风格基线约束。做整部片先走 beiming-film；纯 Canvas 2D 页面、音频、普通脚本、Shadertoy/GLSL 片段不触发本 skill。
+metadata:
+  internal: false
+  packageVersion: "1.0.0"
+  contractVersion: "contract/4.0"
+  capabilitiesFormat: "capabilities/1.0"
 ---
 
 # 北冥 TSL 离屏管线：模块路由与调参

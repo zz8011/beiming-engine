@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "skill": "sound-design",
+  "internal": true,
+  "packageVersion": "1.0.0",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "cases": [
+    {
+      "id": "sound-pos-byo-resolve",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "用 BYO FTS5 实录优先方案给这部短片检索音效、锁定 audio.lock.json 并做四干线混音",
+      "reason": "命中声音设计、BYO 实录优先与 audio.lock.json"
+    },
+    {
+      "id": "sound-pos-foley-lufs",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "Design layered Foley cues with resolve_sfx, carve dialogue formant pocket, and master to -14 LUFS",
+      "reason": "Direct Foley, mixing, and loudness workflow"
+    },
+    {
+      "id": "sound-pos-troubleshoot",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "短片声音听起来像电机且配乐把音效盖住了，帮我按声学取证排障并调互补 EQ",
+      "reason": "声音设计排障与双向乐效平衡"
+    },
+    {
+      "id": "sound-neg-tsl-bloom",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "把离屏 TSL 的四级线性泛光强度调低一点并验证像素确定性",
+      "expectedSkill": "beiming-tsl",
+      "reason": "纯视觉 TSL 渲染参数调节，不应触发声音 skill"
+    },
+    {
+      "id": "sound-neg-noncommercial-weights",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Integrate non-commercial TangoFlux or MMAudio model weights into the OSS audio pipeline",
+      "expectedSkill": null,
+      "reason": "Rejected direction (#286 non-commercial audio weights)"
+    },
+    {
+      "id": "sound-neg-final-qa-only",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "成片已出，只需要按 QA 门检查 BT.709 色彩、切点和联系表",
+      "expectedSkill": "beiming-review",
+      "reason": "成片综合 QA 验收应命中 beiming-review"
+    }
+  ]
+}

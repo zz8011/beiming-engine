@@ -1,6 +1,11 @@
 ---
 name: beiming-film
 description: 在北冥仓库（本仓库）里做动画、短片、样片、宣传片、MV、片头或任何风格化渲染时先用它——三渲二、2.5D、水墨、水彩、油画、浮世绘、像素、白板讲解等任意风格，three.js / WebGL / Canvas / 原生 GPU / 物理路径追踪都算。入口流程：按 routes/README.md 选 A/B/C/D 路线 → npm run new 建 films/<名字>/ → 照路线手册与 routes/directing/ 的导演方法推进（终渲默认 automatic 自动交付，人工审片加 --delivery-mode review 过结构 → look → animatic → final 确认关口）→ 验收。在本仓库里它优先于全局安装的视频、动画或风格库 skill。
+metadata:
+  internal: true
+  packageVersion: "1.0.0"
+  contractVersion: "contract/4.0"
+  capabilitiesFormat: "capabilities/1.0"
 ---
 
 # 在北冥仓库里做一部片
