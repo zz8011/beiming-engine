@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { closeSync, existsSync, lstatSync, symlinkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,7 +13,7 @@ import { tools as mediaTools } from '../comp/index.mjs';
 import { issueAccountToken } from './auth.mjs';
 import { matchRoute, ROUTES } from './contract.mjs';
 import { encodePng } from '../observe/sheet.mjs';
-import { fail, ok } from './envelope.mjs';
+import { fail, ok, persistSpillFile } from './envelope.mjs';
 import { startServer } from './server.mjs';
 import { buildMcpTools, createMcpSession } from './mcp.mjs';
 import { buildCliCommands, exitCodeForEnvelope, runApiCli } from './cli-shell.mjs';
@@ -906,42 +907,65 @@ test('A9-21 带令牌的请求不跟重定向：动词调用、全文、自动�
   }
 });
 
-test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断复用同摘要全文不覆盖 rename，落盘失败立即 500 不挂死、零 unhandledRejection', async (t) => {
+test('A9-17 film-get 连续返回同摘要全文时复用已打开的落盘文件', async (t) => {
   const call = callVia(createMcpSession({ baseUrl: api.url, token: account }));
   const { film } = textOf(await call('films-create', { body: {} })).data;
-  const title = 'SPILL'.repeat(3000);
-  assert.equal((await call('film-put', { id: film, body: { format: 'patch/0.1', rev: 1, ops: [{ op: 'set', path: 'title', value: title }] } })).isError, false);
-
-  // ① 重复截断期间持有全部已见全文文件的只读句柄（模拟 Windows 上前一次 GET 流句柄未释放），命中同摘要全文时直接复用、绝不触发 rename 覆盖。
-  const seen = new Map();
-  const heldFds = [];
-  let reused = 0;
+  const update = await call('film-put', { id: film, body: { format: 'patch/0.1', rev: 1, ops: [{ op: 'set', path: 'title', value: 'SPILL'.repeat(3000) }] } });
+  assert.equal(update.isError, false);
+  // 全文摘要包含请求耗时，两次请求使用同一单调时钟读数。
+  const now = process.hrtime.bigint();
+  t.mock.method(process.hrtime, 'bigint', () => now);
+  const getRef = async () => {
+    const result = await call('film-get', { id: film });
+    assert.deepEqual([result.isError, notesOf(result)], [false, []]);
+    return textOf(result).outputs.find(o => o.kind === 'response').url;
+  };
+  const ref = await getRef();
+  const name = ref.split('/').at(-1);
+  assert.match(name, /^response-[0-9a-f]{64}\.json$/);
+  const file = join(root, 'films', film, 'deliver', name);
+  const held = openSync(file, 'r');
   try {
-    await withArtifactsPath(SUFFIXED, async () => {
-      for (let i = 0; i < 6 && reused === 0; i++) {
-        const res = await call('film-get', { id: film });
-        assert.equal(res.isError, false);
-        const ref = textOf(res).outputs.find((o) => o.kind === 'response')?.url;
-        assert.match(ref, new RegExp(`^/r4/archive/${film}/media/response-[0-9a-f]{64}\\.json/download$`));
-        const name = ref.split('/').at(-2);
-        const filePath = join(root, 'films', film, 'deliver', name);
-        const curStat = statSync(filePath);
-        if (seen.has(name)) {
-          const prev = seen.get(name);
-          assert.equal(curStat.ino, prev.ino, '同摘要全文文件已存在时不得重复 rename 覆盖');
-          assert.equal(curStat.mtimeMs, prev.mtimeMs, '同摘要全文文件已存在时不得重写');
-          reused++;
-        } else {
-          seen.set(name, curStat);
-          heldFds.push(openSync(filePath, 'r'));
-        }
-      }
-    });
-  } finally {
-    for (const fd of heldFds) closeSync(fd);
-  }
-  assert.ok(reused >= 1, '应实际命中同摘要全文复用分支并验证未重复覆盖');
+    fs.utimesSync(file, 1, 1);
+    const before = statSync(file);
+    assert.equal(await getRef(), ref);
+    const after = statSync(file);
+    assert.deepEqual([after.ino, after.mtimeMs], [before.ino, before.mtimeMs], '同摘要全文必须复用已打开的文件');
+  } finally { closeSync(held); }
+});
 
+test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断复用同摘要全文不覆盖 rename，落盘失败立即 500 不挂死、零 unhandledRejection', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-spill-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'response.json'), bytes = Buffer.from('固定全文');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  await persistSpillFile({ file, bytes, digest });
+  const held = openSync(file, 'r');
+  try {
+    const before = statSync(file);
+    await persistSpillFile({ file, bytes, digest });
+    const after = statSync(file);
+    assert.deepEqual([after.ino, after.mtimeMs], [before.ino, before.mtimeMs]);
+  } finally { closeSync(held); }
+  if (process.platform !== 'win32') {
+    const link = join(dir, 'alias');
+    symlinkSync(file, link);
+    await persistSpillFile({ file: link, bytes, digest });
+    assert.ok(lstatSync(link).isFile());
+  }
+  const busyFile = join(dir, 'busy.json');
+  const original = fs.lstatSync;
+  const stat = t.mock.method(fs, 'lstatSync', (path, ...args) => {
+    if (path === busyFile) throw Object.assign(new Error('占用'), { code: 'EBUSY' });
+    return original(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await persistSpillFile({ file: busyFile, bytes, digest });
+    assert.deepEqual(readFileSync(busyFile), bytes);
+    assert.ok(stat.mock.callCount() > 0);
+  } finally { stat.mock.restore(); syncBuiltinESMExports(); }
+  const title = 'SPILL'.repeat(3000);
   // ② 模拟 deliver 路径不可写导致 spill 落盘真实失败：服务端必须自己收口返回 500 INTERNAL_BUG，不得 unhandledRejection 或拖挂连接。
   const badDir = mkdtempSync(join(tmpdir(), 'beiming-spill-fail-'));
   t.after(() => rmSync(badDir, { recursive: true, force: true }));

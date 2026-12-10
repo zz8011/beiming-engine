@@ -265,10 +265,10 @@ function noFfmpeg() {
 }
 const leftovers = (dir) => ({ seq: existsSync(join(dir, 'seq')), exr: exrFiles(dir) });
 
-test('convertShot 端到端接线（无条件真跑，不要 FFmpeg）：5 帧与 1 帧都写 RAW EXR、叠纸底与辅助层逐位一致，发布后 seq/ 清空、零 .tmp', { timeout: 120000 }, async () => {
+test('convertShot 端到端接线（无条件真跑，不要 FFmpeg）：5 帧与 1 帧可写 RAW 或 ZIPS EXR、叠纸底与辅助层逐位一致，发布后 seq/ 清空、零 .tmp', { timeout: 120000 }, async () => {
   const n = SIZE[0] * SIZE[1];
-  for (const count of [5, 1]) {
-    const { dir, records, frames } = convertFixture(`convert-e2e-${count}`, count), seq = join(dir, 'seq'), seen = [];
+  for (const [count, compression] of [[5, undefined], [1, undefined], [5, 2], [1, 2]]) {
+    const { dir, records, frames } = convertFixture(`convert-e2e-${count}-${compression}`, count), seq = join(dir, 'seq'), seen = [];
     const runFfmpeg = async (bin, args, opts) => {
       seen.push(bin);
       assert.equal(bin, 'stub-ffmpeg', '用注入的 FFmpeg 路径');
@@ -280,14 +280,14 @@ test('convertShot 端到端接线（无条件真跑，不要 FFmpeg）：5 帧�
       assert.deepEqual(readdirSync(seq).sort(), records.map((_, i) => `${pad4(i)}.exr`), 'seq/ 里只有发布好的帧，零 .tmp');
       records.forEach((_, i) => {
         const decoded = readExr(readFileSync(join(seq, `${pad4(i)}.exr`))), want = expectedChannels(frames[i].color, frames[i].layers, n, PAPER);
-        assert.equal(decoded.compression, 0, '转换写的是 RAW');
+        assert.equal(decoded.compression, compression ?? 0);
         assert.deepEqual([decoded.width, decoded.height], SIZE);
         assert.deepEqual(Object.keys(decoded.channels).sort(), Object.keys(want).sort());
         for (const [ch, plane] of Object.entries(want)) sameBits(decoded.channels[ch], plane, `${count} 帧中第 ${i} 帧 ${ch}`);
         writeFileSync(join(seq, `${pad4(i)}.png`), PNG_SIG);
       });
     };
-    await pipeline.convertShot(records, CONVERT_SHOT, { dir, fps: '24/1', lutPath: undefined, paperLinear: PAPER, embed: ['depth', 'motion'], ffmpegBin: 'stub-ffmpeg', runFfmpeg });
+    await pipeline.convertShot(records, CONVERT_SHOT, { dir, fps: '24/1', exrCompression: compression, lutPath: undefined, paperLinear: PAPER, embed: ['depth', 'motion'], ffmpegBin: 'stub-ffmpeg', runFfmpeg });
     assert.deepEqual(seen, ['stub-ffmpeg'], 'FFmpeg 只调一次');
     records.forEach((r, i) => {
       assert.equal(r.exr, join(dir, 'exr', `l${pad4(r.frame - CONVERT_SHOT.in)}.exr`));

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -63,6 +63,25 @@ test('K8 scans wall clock and unseeded random in the shared kernel', (t) => {
   assert.deepEqual(report.unseededRandom, [{ path, call: calls[1] }]);
 });
 
+for (const inside of [true, false]) {
+  test(`渲染清单${inside ? '扫描仓内' : '排除仓外'}普通文件软链`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'beiming-k8-link-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const root = join(dir, 'repo');
+    for (const sub of ['core/kernel', 'beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three']) mkdirSync(join(root, sub), { recursive: true });
+    const target = join(inside ? root : dir, 'shared.mjs');
+    const path = 'core/kernel/linked.mjs';
+    const clock = ['Date', 'now'].join('.'), random = ['Math', 'random'].join('.');
+    writeFileSync(target, `${clock}(); ${random}();`);
+    symlinkSync(target, join(root, path), 'file');
+    writeFileSync(join(root, 'core/kernel/entry.mjs'), "import './linked.mjs';");
+    const report = scanFiles(root, renderSourceFiles(root));
+    assert.equal(report.files.includes(path), inside);
+    assert.deepEqual(report.wallClock, inside ? [{ path, call: clock }] : []);
+    assert.deepEqual(report.unseededRandom, inside ? [{ path, call: random }] : []);
+  });
+}
+
 test('T2 的扫描清单不进基准：__bench__ 目录和 *.bench.mjs 不扫、不报 T2；同一处的运行时代码读了墙钟照报', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-k8-bench-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -93,19 +112,30 @@ test('按名排除只挡没人引的：渲染路径文件顺着引用链实际�
   for (const dir of ['core/kernel/__bench__', 'beiming/kernel/eval', 'beiming/sources/three', 'beiming/host/page']) mkdirSync(join(root, dir), { recursive: true });
   const perf = ['performance', 'now'].join('.'), clock = ['Date', 'now'].join('.'), born = `new ${'Date'}`;
   // 渲染路径文件引了两份按名该排除的脚本，里面读了墙钟；evil.bench.mjs 再引一份 __bench__ 里不带后缀的 .cjs。另有两份没人引
-  writeFileSync(join(root, 'core/kernel/uses-evil.mjs'), "import './__bench__/evil.bench.mjs';\nimport './helper.test.mjs';\n");
+  writeFileSync(join(root, 'core/kernel/uses-evil.mjs'), "import './__bench__/evil.bench.mjs';\nimport './helper.test.cjs';\n");
   writeFileSync(join(root, 'core/kernel/__bench__/evil.bench.mjs'), `import './sampler.cjs';\nconst t0 = ${perf}();\n`);
   writeFileSync(join(root, 'core/kernel/__bench__/sampler.cjs'), `const t0 = ${born}();\n`);
-  writeFileSync(join(root, 'core/kernel/helper.test.mjs'), `const t0 = ${clock}();\n`);
+  writeFileSync(join(root, 'core/kernel/helper.test.cjs'), `const t0 = ${clock}();\n`);
   for (const f of ['core/kernel/__bench__/standalone.bench.mjs', 'core/kernel/__bench__/sampler.js', 'core/kernel/orphan.test.js']) writeFileSync(join(root, f), `const t0 = ${perf}();\n`);
   const files = renderSourceFiles(root), report = scanFiles(root, files);
-  const pulled = ['core/kernel/__bench__/evil.bench.mjs', 'core/kernel/__bench__/sampler.cjs', 'core/kernel/helper.test.mjs'];
+  const pulled = ['core/kernel/__bench__/evil.bench.mjs', 'core/kernel/__bench__/sampler.cjs', 'core/kernel/helper.test.cjs'];
   assert.deepEqual(report.wallClock, [{ path: pulled[0], call: perf }, { path: pulled[1], call: born }, { path: pulled[2], call: clock }]);
   assert.deepEqual(files, [...pulled, 'core/kernel/uses-evil.mjs']); // 排好序：没人引的三份不在
   // 仓库里现在没有渲染路径文件引测试或基准：清单照旧一处不多，除白名单那一处外没有命中
   const repo = fileURLToPath(REPO), listed = renderSourceFiles(repo);
   assert.equal(listed.some((f) => f.includes('/__bench__/') || /\.(?:test|bench)\.m?js$/.test(f)), false);
   assert.deepEqual(scanFiles(repo, listed, [{ path: 'beiming/host/page/clock.js', call: perf }]).wallClock, []);
+});
+
+test('引用闭包只收根目录内的普通文件', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-imports-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'repo');
+  mkdirSync(join(root, 'folder.js'), { recursive: true });
+  writeFileSync(join(dir, 'outside.js'), '');
+  writeFileSync(join(root, 'entry.js'), "import '../outside.js'; import './folder.js'; import './data.json';");
+  writeFileSync(join(root, 'data.json'), '{}');
+  assert.deepEqual(withImports(root, 'entry.js'), ['entry.js', 'data.json']);
 });
 
 test('静态扫描认得出墙钟和不带种子的随机，白名单只放行点名的那一处', () => {

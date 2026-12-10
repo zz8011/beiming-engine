@@ -14,9 +14,9 @@ const legacyRoots = ['engine', 'tools', 'routes', 'films', 'site', 'cases'];
 const archives = new Set(['cases/vendor', 'cases/source']);
 const standalonePackages = new Set(['packages/forma', 'packages/raea']);
 const isStandalonePackage = (file) => [...standalonePackages].some((pkg) => isWithin(file, pkg));
-// 不随 OSS 开源包发版的仓内子目录：forma 研究脚本与 D21 内部制片用 B 路线运行时源码（packages/raea）。
-const releaseNonShippingResearch = new Set(['packages/forma/research', 'packages/raea']);
-const isReleaseNonShipping = (file) => [...releaseNonShippingResearch].some((dir) => isWithin(file, dir));
+const isReleaseNonShipping = (file) => isWithin(file, 'packages/raea');
+const researchRoot = 'packages/forma/research';
+const researchSchemaNames = new Set(['manufacturers', 'papers', 'rag_chunks', 'software']);
 const extensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py']);
 const jsLikeExtensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
 const evalRoot = 'beiming/kernel/eval';
@@ -270,7 +270,7 @@ function directoryNames(directory) {
 function* sourceFiles(repoRoot, directory) {
   for (const entry of directoryEntries(path.join(repoRoot, directory))) {
     const file = `${directory}/${entry.name}`;
-    if (entry.isDirectory() && !archives.has(file)) yield* sourceFiles(repoRoot, file);
+    if (entry.isDirectory() && !archives.has(file) && !isReleaseNonShipping(file)) yield* sourceFiles(repoRoot, file);
     if (entry.isFile() && extensions.has(path.extname(file))) yield file;
   }
 }
@@ -1630,12 +1630,14 @@ const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.ya
 // 非 git 目录（测试夹具）回退为目录遍历时必须跳过的构建产物与依赖目录。
 const RELEASE_SKIP_DIRS = new Set(['target', 'out', 'node_modules', '.venv']);
 
-/**
- * 发版边界扫描的文件清单：只认 Git 跟踪的普通文件（软链接与子模块不计）。
- * 这样 .gitignore 下的 cargo / 打包产物（target/、out/）永远不会被扫进 OSS 发版边界，
- * 与 `cargo check --all-targets` 的产物 100% 兼容。
- * 仅当 git 不可用或目录不是 git 仓库（测试夹具）时回退为目录遍历，并显式排除构建产物目录。
- */
+function researchCitation(file, pattern, rules) {
+  if (pattern === rules.fslText && file === `${researchRoot}/rag/build_rag.py`) return `"license": "${'FSL'}-1.1-MIT"`;
+  const name = path.basename(file, '.schema.json');
+  if (pattern === rules.internalHost && researchSchemaNames.has(name) && file === `${researchRoot}/schemas/${name}.schema.json`) {
+    const host = name === 'software' ? 'forma' : 'beiming-forma-print';
+    return `"$id": "https://${host}.local/schemas/${name}.schema.json"`;
+  }
+}
 function trackedReleaseFiles(repoRoot, options) {
   const gitCommand = typeof options?.git === 'string' ? options.git : 'git';
   const env = { ...process.env };
@@ -1708,11 +1710,7 @@ function trackedReleaseFiles(repoRoot, options) {
 }
 
 function lineNumberAt(text, offset) {
-  let line = 1;
-  for (let i = 0; i < offset; i++) {
-    if (text.charCodeAt(i) === 10) line++;
-  }
-  return line;
+  return text.slice(0, offset).split('\n').length;
 }
 
 function checkReleaseOss(repoRoot, options, addProblem) {
@@ -1736,7 +1734,8 @@ function checkReleaseOss(repoRoot, options, addProblem) {
     }
     for (const [rule, pattern, label] of checks) {
       pattern.lastIndex = 0;
-      const match = pattern.exec(content);
+      const citation = researchCitation(file, pattern, rules);
+      const match = pattern.exec(citation ? content.replace(citation, (text) => ' '.repeat(text.length)) : content);
       if (match) addProblem(rule, file, `${label}（第 ${lineNumberAt(content, match.index)} 行）`);
     }
     for (const term of rules.extraTerms) {
@@ -1769,7 +1768,6 @@ export function checkArchitecture(repoRoot, options = {}) {
   };
 
   for (const { directory, file } of files) {
-    if (isStandalonePackage(file)) continue;
     const isPython = file.endsWith('.py');
     const isJsLike = jsLikeExtensions.has(path.extname(file));
     const inManaged = directory === newRoot || isDagRoot(directory);

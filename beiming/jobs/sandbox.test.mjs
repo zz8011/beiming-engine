@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import crypto from 'node:crypto';
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFile, spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import timers from 'node:timers';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
@@ -1576,15 +1578,16 @@ test('A13-31b Windows 收割器参数与缓存：截止时刻为作业启动前 
   const cache = win32ReaperCachePath();
   assert.ok(cache.startsWith(path.join(os.tmpdir(), 'beiming-win32-reaper')), cache);
   assert.match(path.basename(cache), /^reaper-[0-9a-f]{16}\.exe$/);
+  const peer = spawnSync(process.execPath, ['--input-type=module', '-e', `import { win32ReaperCachePath } from ${JSON.stringify(new URL('./win32-reaper.mjs', import.meta.url).href)}; console.log(win32ReaperCachePath())`], { encoding: 'utf8' });
+  assert.equal(peer.status, 0, peer.stderr);
+  assert.notEqual(peer.stdout.trim(), cache);
   assert.deepEqual(win32CscCandidates({ SystemRoot: 'SYSROOT' }), [
     'SYSROOT\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
     'SYSROOT\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe',
   ]);
-  // 收割路径不得再依赖 PowerShell 与 WMI/CIM，只用 Toolhelp 快照与进程句柄。
   assert.match(WIN32_REAPER_SOURCE, /CreateToolhelp32Snapshot/);
   assert.match(WIN32_REAPER_SOURCE, /TerminateProcess/);
   assert.doesNotMatch(WIN32_REAPER_SOURCE, /Win32_Process|Get-CimInstance|System\.Management/);
-  // 无效根进程号直接视为无事可做，不起任何进程。
   assert.equal(await runWin32Reaper({ rootPid: 0, spawnedAtMs: Date.now() }), true);
 
   if (process.platform !== 'win32') {
@@ -1593,14 +1596,101 @@ test('A13-31b Windows 收割器参数与缓存：截止时刻为作业启动前 
   }
 });
 
+test('A13-31 冷编译预算、失败退避与缓存目录回收', async (t) => {
+  const { base } = fixture(t);
+  const tmp = path.join(base, 'nested', 'tmp');
+  const reaper = await import('./win32-reaper.mjs?cold-cache');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const exists = fs.existsSync, schedule = timers.setTimeout;
+  let clock = Date.now(), builds = 0, runs = 0, compileCode = 0, damage = false;
+  const budgets = [], scripts = [];
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.mock.method(os, 'tmpdir', () => tmp);
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(fs, 'existsSync', file => file === win32CscCandidates()[0] || exists(file));
+  t.mock.method(timers, 'setTimeout', (fn, ms, ...args) => {
+    if (args[0] === null) budgets.push(ms);
+    return schedule(fn, ms, ...args);
+  });
+  t.mock.method(childProcess, 'spawn', (file, args) => {
+    const child = new EventEmitter();
+    let code = 0;
+    if (file === win32CscCandidates()[0]) {
+      builds++;
+      fs.writeFileSync(args.find(arg => arg.startsWith('/out:')).slice(5), 'compiled');
+      code = compileCode;
+    } else if (file === 'powershell.exe') {
+      scripts.push(args.at(-1));
+    } else if (!args.length) code = 2;
+    else {
+      runs++;
+      if (damage) fs.writeFileSync(file, 'damaged');
+      code = 3;
+    }
+    queueMicrotask(() => child.emit('close', code));
+    return child;
+  });
+  syncBuiltinESMExports();
+  assert.equal(exists(tmp), false);
+  await reaper.reapWin32Orphans(123, 10000, 12345.9);
+  assert.equal(builds, 1);
+  assert.equal(runs, 1);
+  assert.ok(budgets[0] >= 3000 && budgets[0] < 3900, `冷编译等待预算 ${budgets[0]}ms`);
+  assert.equal(fs.readdirSync(tmp).length, 1);
+  assert.match(scripts[0], /\$cutoff = \[DateTimeOffset\]::FromUnixTimeMilliseconds\(10000\)/);
+  assert.match(scripts[0], /\$rootExit = \[DateTimeOffset\]::FromUnixTimeMilliseconds\(12345\)\.UtcDateTime\.AddTicks\(9999\)/);
+  assert.match(scripts[0], /if \(\$null -eq \$p\.CreationDate\) \{ continue \}\s+\$created = \$p\.CreationDate\.ToUniversalTime\(\);/);
+  assert.ok(scripts[0].includes('if ($ppid -eq $root -and $null -ne $rootExit -and $created -gt $rootExit) { continue }'));
+  assert.ok(scripts[0].includes('if ($createdByPid.ContainsKey($ppid) -and $created -lt $createdByPid[$ppid]) { continue }'));
+  assert.match(scripts[0], /if \(\$created -ge \$cutoff\) \{\s+\$createdByPid\[\$cid\] = \$created;\s+\[void\]\$seen\.Add\(\$cid\); \$targets\.Add\(\$cid\)/);
+  if (platform.value === 'win32') {
+    const rows = [
+      [1000000001, 123, 10000],
+      [1000000002, 123, 12345],
+      [1000000003, 123, 12346],
+      [1000000004, 1000000002, 12346], // 根退出后出生的孙进程仍应收割。
+      [1000000005, 1000000002, 12344], // 早于父进程创建的记录应排除。
+    ];
+    const fixtureRows = '$all = @(' + rows.map(([pid, ppid, ms]) =>
+      `[pscustomobject]@{ ProcessId = ${pid}; ParentProcessId = ${ppid}; CreationDate = [DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).UtcDateTime.AddTicks(9999) }`,
+    ).join('; ') + ');';
+    const filter = scripts[0].replace(/\$all = @\(Get-CimInstance[^;]+;/, fixtureRows).split('foreach ($t in $targets)')[0];
+    const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', filter + ' $targets -join ","'], { encoding: 'utf8' });
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(probe.stdout.trim(), '1000000001,1000000002,1000000004');
+  }
+  await reaper.reapWin32Orphans(123, 10000);
+  assert.match(scripts[1], /\$rootExit = \$null;/);
+  assert.equal(runs, 1, '退避期间直接进入后备路径');
+  clock += 60000;
+  damage = true;
+  assert.equal(await reaper.runWin32Reaper({ rootPid: 123, spawnedAtMs: 10000 }), false);
+  assert.deepEqual([builds, runs], [1, 2], '完整产物在退避结束后复用');
+  assert.deepEqual(fs.readdirSync(tmp), [], '损坏产物连同目录一并清理');
+  compileCode = 1;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    clock += 60000;
+    assert.equal(await reaper.ensureWin32Reaper(), null);
+    assert.equal(await reaper.ensureWin32Reaper(), null);
+    assert.equal(builds, 2 + attempt);
+    assert.deepEqual(fs.readdirSync(tmp), []);
+  }
+});
+
 test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立会话孤儿后代，保护指定进程，复用根进程号的无关子进程不被误杀', async (t) => {
   if (process.platform !== 'win32') {
-    // 非 Windows 平台收割器不可用，沙箱走 reapPosix；这里只确认不会误报可用。
     assert.equal(await ensureWin32Reaper(), null);
     return;
   }
   const exe = await ensureWin32Reaper();
   assert.ok(exe && fs.existsSync(exe), `收割器应编译可用：${exe}`);
+  fs.unlinkSync(exe);
+  assert.ok(fs.existsSync(await ensureWin32Reaper()), '删除缓存后应重新编译');
   const pids = [];
   t.after(() => { for (const pid of pids) forceKillPid(pid); });
   const sleeper = "setTimeout(() => {}, 30000)";
@@ -1622,7 +1712,6 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
     root.once('close', () => resolve({ root, childPid: Number(out.trim()), exitedAtMs: Date.now() }));
   });
 
-  // 1) 根进程已退出，独立会话孙进程成了孤儿：收割器应收掉它。
   const spawnedAtMs = Date.now();
   const orphan = await spawnTree(false);
   pids.push(orphan.childPid);
@@ -1634,7 +1723,6 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
   assert.ok(elapsed < 2000, `收割耗时 ${elapsed}ms 应远低于旧 PowerShell/CIM 路径`);
   assert.equal(isPidAlive(process.pid), true);
 
-  // 2) 受保护进程与“晚于根进程退出时刻创建”的子进程都不得被收。
   const live = await spawnTree(true);
   pids.push(live.root.pid, live.childPid);
   assert.equal(await runWin32Reaper({ rootPid: live.root.pid, protectPid: live.childPid, spawnedAtMs: Date.now() - 1000 }), true);
