@@ -1199,6 +1199,36 @@ test('approvalHook 扩写审批超限时返回 400，且不落盘、不更新内
   await assert.rejects(fs.access(path.join(dataDir, 'films', 'film_hook', 'approvals', 'spend-a1.json')), { code: 'ENOENT' });
 });
 
+test('approvalHook 令审批 toJSON 为 undefined / null / 数组 / 标量时返回 500，同 aid 已落盘审批与内存、事件原样保留', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-approval-hook-');
+  let poison = null;
+  const { server, baseUrl, close } = await startServer({
+    dataDir, ...QUIET, approvalHook: ({ record }) => { if (poison) record.toJSON = poison; },
+  });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'film_hook' });
+  const sign = { reviewer: 'director', quote: '批准云绘制', maxCostUsd: 2 };
+  const approvalPath = path.join(dataDir, 'films', 'film_hook', 'approvals', 'spend-a1.json');
+  // 基线：同一 aid 先合法签署并落盘，后续每个失败请求都必须原样保留它
+  const first = await reqJson(baseUrl, 'POST', '/v1/films/film_hook/approvals/a1', sign);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const onDisk = await fs.readFile(approvalPath, 'utf8');
+  const film = server.controlPlane.films.get('film_hook');
+  const resolved = () => film.events.filter((evt) => evt.type === 'approval.resolved').length;
+  const resolvedBefore = resolved();
+  const poisons = [['undefined', () => undefined], ['null', () => null], ['array', () => []], ['number', () => 7], ['string', () => 'approved']];
+  for (const [label, toJSON] of poisons) {
+    poison = toJSON;
+    const res = await reqJson(baseUrl, 'POST', '/v1/films/film_hook/approvals/a1', sign);
+    assert.equal(res.status, 500, `${label}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.error.code, 'INTERNAL_BUG', label);
+    // 落盘内容逐字节不变（未被覆写成 "undefined\n" / "null\n" 等），内存审批与事件数不变
+    assert.equal(await fs.readFile(approvalPath, 'utf8'), onDisk, label);
+    assert.equal(film.approvals.get('spend')?.maxCostUsd, 2, label);
+    assert.equal(resolved(), resolvedBefore, label);
+  }
+});
+
 test('Codex P1 #4862946993: 审批闸门先校验已认证 principal（actor 与 role）— agent / role:agent / bot.1 / 带空白 actor 一律 403 且零签发零落盘，合法人类仍 200', async (t) => {
   const dataDir = await tmpDir(t, 'beiming-v4-apr-');
   const sign = { quote: '导演批准云绘制', reviewer: 'director' };

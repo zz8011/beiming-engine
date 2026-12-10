@@ -439,13 +439,17 @@ export function createV4ControlPlane(opts = {}) {
       throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, serializedBytes);
     }
     const hookResult = typeof opts.approvalHook === 'function' ? await opts.approvalHook({ filmId, aid, record, film, principal }) : null;
-    const finalSerialized = `${JSON.stringify(record, null, 2)}\n`;
+    const finalJson = JSON.stringify(record, null, 2);
+    if (typeof finalJson !== 'string') throw new TypeError('审批记录必须能序列化成 JSON 值');
+    const finalSerialized = `${finalJson}\n`;
     const finalBytes = Buffer.byteLength(finalSerialized, 'utf8');
     if (finalBytes > MAX_APPROVAL_FILE_BYTES) {
       throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, finalBytes);
     }
-    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), finalSerialized, { mkdir: true });
+    // 钩子可给 record 挂 toJSON：序列化产物先验后写，undefined / 非对象一律落盘前 Fail-Closed，不覆盖同 aid 已有审批文件
     const approval = JSON.parse(finalSerialized);
+    if (!plainRecord(approval)) throw new TypeError('审批记录必须序列化为 JSON 对象');
+    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), finalSerialized, { mkdir: true });
     if (approval.decision === 'reject') film.approvals.delete(approval.kind);
     else film.approvals.set(approval.kind, approval);
     await emitEvent(filmId, 'approval.resolved', {
