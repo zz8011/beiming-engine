@@ -22,11 +22,19 @@ try:
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX 无 msvcrt
+    msvcrt = None  # type: ignore[assignment]
+
 TTL_SECONDS = 6 * 3600
 MAX_ROUNDS = 2
 CHECK_TIMEOUT_SECONDS = 20
 REAP_TIMEOUT_SECONDS = 2
 GIT_TIMEOUT_SECONDS = 5
+# 状态锁只包住毫秒级的读改写（不含 20s 快检）；被别的会话占着时有界等待，超时抛错走 fail-open
+LOCK_WAIT_SECONDS = 5
+LOCK_POLL_MAX_SECONDS = 0.05
 STATE_FILENAME = "agy-stop-gate-state.json"
 READONLY_PROFILE_FILENAME = "readonly-review-profile.json"
 WORKER_STOPLOSS_FILENAME = "worker-stoploss.json"
@@ -62,6 +70,22 @@ def emit(obj: dict[str, Any]) -> int:
 
 def allow() -> int:
     return emit({"decision": ""})
+
+
+def write_stderr(msg: str) -> None:
+    """诊断告警只走 stderr，写不出去就地丢弃：stderr 缺失或管道断开都不能污染 stdout、拖垮 fail-open。
+
+    print(..., file=sys.stderr) 在 sys.stderr is None 时（如 `python3 stop-gate.py 2>&-`）会回落到 stdout，
+    读者已退出时 write / flush 抛 BrokenPipeError；两者都会破坏 stdout 恒为单行 JSON、exit 恒为 0 的契约。
+    """
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.write(msg + "\n")
+        sys.stderr.flush()
+    except OSError:
+        # 这条 stderr 已断：一并摘掉。解释器收尾时还会对它 flush 一次，失败会把 exit 0 改成 120
+        sys.stderr = None
 
 
 def safe_int(value: Any, default: int = 0) -> int:
@@ -129,6 +153,56 @@ def write_state_atomic(state_path: str, state: dict[str, dict[str, Any]]) -> Non
         raise
 
 
+class StateLockTimeout(RuntimeError):
+    """状态锁等了 LOCK_WAIT_SECONDS 还没拿到：不带着旧快照落盘，交给 fail-open。"""
+
+
+def try_lock_exclusive(fd: int) -> bool | None:
+    """非阻塞给锁文件加排它锁：拿到 True、被别的进程占着 False、本平台没有锁原语 None。
+
+    POSIX 用 flock；Windows 没有 fcntl，改用 msvcrt 字节锁。两者都随进程退出自动释放，不会留死锁。
+    """
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+    if msvcrt is not None:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    return None
+
+
+def release_lock_exclusive(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
+def acquire_state_lock(fd: int, state_path: str) -> None:
+    """有界等待拿锁。互斥由锁本身保证；这里的等待只决定何时重新尝试加锁，不靠时长凑巧避让。"""
+    wait = 0.001
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        locked = try_lock_exclusive(fd)
+        if locked is not False:
+            if locked is None:
+                write_stderr("[beiming-stop-gate] 当前平台没有 flock / msvcrt 锁原语，状态读改写退化为无锁")
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise StateLockTimeout(f"state lock busy for >{LOCK_WAIT_SECONDS}s: {state_path}.lock")
+        time.sleep(min(wait, remaining))
+        wait = min(wait * 2, LOCK_POLL_MAX_SECONDS)
+
+
 @contextlib.contextmanager
 def state_lock(state_path: str) -> Iterator[None]:
     parent = os.path.dirname(state_path)
@@ -137,15 +211,14 @@ def state_lock(state_path: str) -> Iterator[None]:
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock_path, flags, 0o600)
     try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
+        acquire_state_lock(fd, state_path)
         try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            yield
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                release_lock_exclusive(fd)
+    finally:
+        os.close(fd)
 
 
 def read_conv_snapshot(state_path: str, conv_id: str, now: float) -> dict[str, Any]:
@@ -426,10 +499,9 @@ def run_gate() -> int:
     streak = max(prev_streak, 1) + 1 if prev_fp == fp else 1
     if streak >= 2:
         clear_conv_state(state_path, conv_id, now)
-        print(
+        write_stderr(
             f"[beiming-stop-gate] SAME_ERROR_BREAKER fingerprint={fp} streak={streak}: "
-            "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。",
-            file=sys.stderr,
+            "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。"
         )
         return allow()
 
@@ -464,7 +536,9 @@ def main() -> int:
         sys.stderr.reconfigure(encoding="utf-8")
     try:
         return run_gate()
-    except Exception:
+    except Exception as exc:
+        # fail-open 是约定，但内部异常（锁超时、落盘失败等）不能静默：留一行 stderr 便于定位
+        write_stderr(f"[beiming-stop-gate] 内部异常，fail-open 放行：{type(exc).__name__}: {exc}")
         return allow()
 
 
