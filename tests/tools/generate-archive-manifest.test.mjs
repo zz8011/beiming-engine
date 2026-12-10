@@ -102,8 +102,9 @@ test('越界链接 Fail-Closed：指向根目录外的目录链接（Windows 为
   const outside = path.join(base, 'outside');
   put(repo, 'cases/real.txt', 'real\n');
   put(outside, 'secret/leak.bin', 'outside-root\n');
+  put(outside, 'beiming-10s/frame.bin', 'frame');
   // 嵌套一层（cases/escape）与顶层目录本身（site）各放一个通往根目录外的链接
-  const links = [path.join(repo, 'cases', 'escape'), path.join(repo, 'site')];
+  const links = [path.join(repo, 'cases', 'escape'), path.join(repo, 'site'), path.join(repo, 'films')];
   for (const link of links) symlinkSync(outside, link, IS_WIN ? 'junction' : 'dir');
   t.after(() => {
     for (const link of links) (IS_WIN ? rmdirSync : unlinkSync)(link);
@@ -117,6 +118,10 @@ test('越界链接 Fail-Closed：指向根目录外的目录链接（Windows 为
   assert.equal(byPath.get('site').exists, false, '顶层目录本身是链接时必须按不存在处理');
   assert.equal(byPath.get('site').fileCount, 0);
   assert.equal(byPath.get('site').totalBytes, 0);
+  assert.equal(byPath.has('films/secret'), false);
+  assert.equal(byPath.get('films/beiming-10s').exists, false);
+  assert.equal(byPath.get('films/beiming-10s').fileCount, 0);
+  assert.equal(findScannedDirForOutPath(repo, path.join(repo, 'films', 'out.json')), 'films');
 
   const before = serializeManifest(manifest);
   put(outside, 'secret/leak.bin', 'outside-root-grown\n');
@@ -124,7 +129,6 @@ test('越界链接 Fail-Closed：指向根目录外的目录链接（Windows 为
   assert.equal(serializeManifest(buildArchiveManifest(repo)), before, '根目录外目标的内容变化不得影响清单摘要');
 });
 
-// PR#52 把清单落盘在 docs/archive-manifest.json；该文件的落盘与 package.json / CI 接线属后续切片。
 // 这里把真实仓库树的清单生成到仓库外的临时文件再 --check，除「清单文件来源」外断言口径与上游一致。
 test('真实仓库核验：对真实工作树生成的清单 --check 零漂移、零删除、显式标记主仓保留项且零宿主机路径', (t) => {
   const outDir = mkdtempSync(path.join(tmpdir(), 'bm-archive-manifest-real-'));
@@ -235,4 +239,49 @@ test('自指防护：扫描目录内符号链接指向外部文件执行 --out �
   const readThroughLink = path.join(toSiteLink, 'index.html');
   assert.equal(findScannedDirForOutPath(fixture, readThroughLink), 'site');
   assert.equal(checkArchiveManifest({ root: fixture, outPath: readThroughLink }).reason, 'invalid-out');
+});
+
+test('悬空目录链接指向扫描目录的未建子目录，写入与校验均返回用法错误', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bm-archive-dangling-'));
+  const link = path.join(root, 'alias');
+  const target = path.join(root, 'films', 'missing');
+  mkdirSync(path.dirname(target));
+  symlinkSync(target, link, IS_WIN ? 'junction' : 'dir');
+  t.after(() => {
+    (IS_WIN ? rmdirSync : unlinkSync)(link);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const out = path.join(link, 'nested', 'out.json');
+  for (const mode of [[], ['--check']]) {
+    const run = runTool([...mode, '--root', root, '--out', out, '--json']);
+    assert.equal(run.status, 2, run.stdout);
+    assert.equal(JSON.parse(run.stdout).error.code, 'usage.out-inside-scanned-dir');
+  }
+  assert.equal(existsSync(target), false);
+  assert.ok(lstatSync(link).isSymbolicLink());
+});
+
+test('归档路径守卫沿真实父目录解析链接并识别同一链接的别名', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bm-archive-chain-'));
+  const links = [];
+  t.after(() => {
+    for (const link of links.reverse()) (IS_WIN ? rmdirSync : unlinkSync)(link);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const linkDir = (rel, target) => {
+    const link = path.join(root, rel);
+    symlinkSync(IS_WIN ? path.resolve(path.dirname(link), target) : target, link, IS_WIN ? 'junction' : 'dir');
+    links.push(link);
+  };
+  mkdirSync(path.join(root, 'x/y'), { recursive: true });
+  mkdirSync(path.join(root, 'films/existing'), { recursive: true });
+  linkDir('a', 'x/y');
+  linkDir('x/y/b', '../../films/existing');
+  assert.equal(findScannedDirForOutPath(root, path.join(root, 'a/b/newdir/out.json')), 'films');
+  linkDir('sub', '.');
+  linkDir('loop', 'sub/loop');
+  const out = path.join(root, 'loop/newdir/out.json');
+  const result = runTool(['--check', '--root', root, '--out', out, '--json']);
+  assert.equal(result.status, 2, result.stdout);
+  assert.equal(JSON.parse(result.stdout).error.code, 'usage.invalid-path');
 });

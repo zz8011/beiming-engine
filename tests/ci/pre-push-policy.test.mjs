@@ -1281,6 +1281,12 @@ test('preparePushRangeShared 清除外部继承 GIT_* 环境变量，并发 work
     if (prevGitIndex === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = prevGitIndex;
   });
 
+  const single = pushRangeGitdir(f.base, repo.root);
+  try {
+    assert.equal(execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo.root, env: single.env, encoding: 'utf8' }).trim(), 'a.mjs');
+  } finally {
+    fs.rmSync(single.dir, { recursive: true, force: true });
+  }
   const shared = preparePushRangeShared(f.base, repo.root);
   try {
     assert.ok(fs.existsSync(shared.baseIndexPath), '外部 GIT_* 污染存在时仍应正常构建共享基准 index');

@@ -268,7 +268,8 @@ export function preparePushRangeShared(base, root = REPO) {
 //   既保留 cases/vendor/ 供来源检查，又能扫到中间提交引入后被后续提交删除或还原的违规内容。
 //   工作区与真正的暂存区都不碰；返回 { dir, env }，调用方用完删掉 dir。
 export function pushRangeGitdir(base, root = REPO, entries = null, shared = null) {
-  const git = (args, opts = {}) => spawnSync('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true, ...opts });
+  const baseEnv = stripGitEnv();
+  const git = (args, opts = {}) => spawnSync('git', args, { cwd: root, env: baseEnv, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true, ...opts });
   let headSha, commonObjectsDir, baseSha;
   if (shared) {
     ({ headSha, commonObjectsDir, baseSha } = shared);

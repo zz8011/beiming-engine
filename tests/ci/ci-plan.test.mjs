@@ -1,9 +1,4 @@
 // tests/ci/shards.mjs 的 ROUTABLE（可分流区域）与 ci-filter.mjs 的分流计划。全部离线：只读仓库文件，不跑任何渲染测试。
-// 1) Fail-Closed：根配置、工作流与共享脚本、未知目录与文件、engine、tests 下的非测试文件、区域里的非代码文件、自检文件、空输入、读不到目标树一律全量；
-//    五个可分流区域与「只改测试文件」精确命中对应的分片；
-// 2) 跨模块依赖：按仓库真实的引用图核对 ROUTABLE 是保守上界（波及到的测试域与 beiming 分片都在表里，0 漏检），每个区域都有测试盯着；
-//    被别的域的测试当数据读的测试文件，必须在「改到一律全量」的清单里（否则只跑它自己的分片会漏掉读它的测试）；
-// 3) Property-Based Test：固定种子生成 160 组改动（单域 / 跨域 / 未知目录 / 根配置 / 嵌套路径），逐组断言 0 漏检、0 误降级，末尾打印真实组数。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -233,7 +228,6 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
   console.log(`SYNAPSE_TIA_CORE files=${coreSrcFiles.length} unregistered=${unregisteredCoreSrcFiles.length} file_tia_narrowed=${narrowedCount} zero_vmax=${zeroVmaxCount} missed=0`);
 });
 
-// ── 目录扫描根保域（PR #98 逃逸根因）──────────────────────────────────────────────────────────────────
 // renderSourceFiles() 用 readdirSync 按目录遍历 core/kernel/、beiming/kernel/eval/、beiming/sources/three/、beiming/host/page/ 下的 .js / .mjs，
 // beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里
 // 没有从这两个测试指向根下新文件的边，--tia 把根下文件收窄到静态受影响域时会剪掉整个 beiming 域。下面两个用例守：收窄后读它的分片必跑。
@@ -513,35 +507,75 @@ test('PURE_BACKEND_NODE_PREFIXES 静态反向引用守卫与 unit-node24 全覆�
   console.log(`PURE_BACKEND_GUARD prefixes=${PURE_BACKEND_NODE_PREFIXES.length} files=${checkedFiles} affected_tests=${allAffected.size} render_missed=${renderMissed} unit_node24_coverage=${coveragePct}% (${node24Covered}/${allAffected.size})`);
 });
 
+test('CommonJS require 的接收者决定无扩展名依赖边和受影响测试域', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-tia-require-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = 'core/api/shared.mjs';
+  const base = 'tests/core/base.test.mjs';
+  const candidate = 'tests/offscreen/candidate.test.mjs';
+  const files = [target, base, candidate];
+  for (const file of files) fs.mkdirSync(path.join(dir, path.dirname(file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, target), '');
+  const arg = "'../../core/api/shared'";
+  fs.writeFileSync(path.join(dir, base), `require(${arg})`);
+  const positive = [
+    `require(${arg})`, `[...require(${arg})]`, `fn(...require(${arg}))`,
+    `module.require(${arg})`, `module?.require(${arg})`, `module?.require?.(${arg})`,
+    `(module).require(${arg})`, `( module )?.require(${arg})`, `((module)).require(${arg})`,
+    `function load() { return (module).require(${arg}) }`,
+  ];
+  const negative = [
+    'obj.require', 'obj?.require', 'foo.module.require', 'foo?.module?.require', '(obj).require',
+    'foo(module).require', 'foo (module)?.require', 'foo((module)).require', 'foo()(module).require',
+    'foo[0](module).require', '$foo(module).require', 'foo.return(module).require', 'my_require', 'xmodule.require',
+  ].map(callee => `${callee}(${arg})`);
+  for (const source of [...positive, ...negative]) {
+    fs.writeFileSync(path.join(dir, candidate), source);
+    const graph = buildTiaGraph(dir, { trackedFiles: files, suites: [{ files: [base, candidate] }] });
+    const expected = positive.includes(source);
+    assert.equal(graph.affectedTests(target).has(candidate), expected, source);
+    const { route } = classifyCiPaths([target], { gitNull: true, tiaGraph: graph });
+    assert.equal(route.domains.includes('offscreen'), expected, source);
+  }
+});
+
 test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及 Acorn 独立 AST 对照 0 漏检', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-tia-graph-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const link = path.join(dir, 'alias.mjs');
+  const win = process.platform === 'win32';
   const files = {
     'src/decoy.mjs': 'export const d = 0;\n',
     'src/real.mjs': 'export const r = 1;\n',
-    'src/entry.test.mjs': 'export default function h() {\n  return "from \'./decoy.mjs\'";\n}\nimport { r } from \'./real.mjs\';\nexport const ok = r;\n',
+    'src/entry.test.mjs': 'export default function h() {\n  obj.require(\'./decoy\'); return "from \'./decoy\'";\n}\nimport { r } from \'./real\';\nexport const ok = r;\n',
     'pkg/__init__.py': '', 'pkg/parent_mod.py': 'P = 1\n', 'pkg/b.py': 'B2 = 2\n',
     'pkg/sub/__init__.py': '', 'pkg/sub/a.py': 'A = 1\n', 'pkg/sub/b.py': 'B = 2\n',
     'pkg/sub/nested/__init__.py': '', 'pkg/sub/nested/leaf_one.py': 'L1 = 1\n', 'pkg/sub/nested/leaf_two.py': 'L2 = 2\n',
     'pkg/sub/test_rel.py': 'from . import a, b as b_alias\nfrom .. import parent_mod\nfrom .nested import (\n    leaf_one,\n    leaf_two as lt,  # inline comment\n)\n',
     'core/api/shared.mjs': 'export const s = 1;\n',
-    'tests/core/base.test.mjs': "import { s } from '../../core/api/shared.mjs';\nexport const b = s;\n",
+    'tests/core/base.test.mjs': "export const b = [...require('../../core/api/shared')];\n",
     'tests/offscreen/mod-req.test.mjs': "const s = module.require('../../core/api/shared');\nexport const m = s;\n",
-    'tests/audio/test_semi.py': 'import pkg.b; y = 2\n',
-    'pkg/sub/test_semi.py': 'from . import a; x = 1\n',
+    'tests/audio/test_semi.py': "x = '; import pkg.parent_mod;'; import pkg.b; y = 2 # ; import pkg.parent_mod\n",
+    'pkg/sub/test_semi.py': 'x = 1; from . import a; x = 2\n',
   };
   for (const [rel, body] of Object.entries(files)) {
     const abs = path.join(dir, rel);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, body, 'utf8');
   }
-  const g = buildTiaGraph(dir, {
-    trackedFiles: Object.keys(files),
-    suites: [{ domain: 'demo', kind: 'node', files: ['src/entry.test.mjs', 'pkg/sub/test_rel.py', 'pkg/sub/test_semi.py'] }, { domain: 'core', kind: 'node', files: ['tests/core/base.test.mjs'] }, { domain: 'offscreen', kind: 'node', files: ['tests/offscreen/mod-req.test.mjs'] }, { domain: 'audio', kind: 'python', files: ['tests/audio/test_semi.py'] }],
+  fs.symlinkSync(path.join(dir, win ? 'src' : 'src/real.mjs'), link, win ? 'junction' : 'file');
+  t.after(() => {
+    (win ? fs.rmdirSync : fs.unlinkSync)(link);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
+  const testFiles = Object.keys(files).filter(f => f.endsWith('.test.mjs') || path.basename(f).startsWith('test_'));
+  const g = buildTiaGraph(dir, { trackedFiles: [...Object.keys(files), 'alias.mjs'], suites: [{ files: testFiles }] });
+  assert.equal(g.code.has('alias.mjs'), false);
+  assert.equal(g.affectedTests('src/decoy.mjs').has('src/entry.test.mjs'), false);
   assert.ok(g.affectedTests('src/real.mjs').has('src/entry.test.mjs'), 'export default 不得跨行吞噬后续真实 import');
+  assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/core/base.test.mjs'), '展开运算符后的 require 应产生依赖边');
   assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/offscreen/mod-req.test.mjs'), '无后缀 module.require 不得漏检');
   assert.ok(classifyCiPaths(['core/api/shared.mjs'], { gitNull: true, tiaGraph: g }).route.domains.includes('offscreen'), 'module.require 跨测试域不得丢失受影响域');
+  assert.equal(g.affectedTests('pkg/parent_mod.py').has('tests/audio/test_semi.py'), false);
   assert.ok([...g.affectedTests('pkg/b.py')].map(domainOf).includes('audio') && g.affectedTests('pkg/sub/a.py').has('pkg/sub/test_semi.py'), 'Python 分号同行语句不得丢失受影响域');
   for (const pyDep of ['pkg/sub/a.py', 'pkg/sub/b.py', 'pkg/parent_mod.py', 'pkg/sub/nested/leaf_one.py', 'pkg/sub/nested/leaf_two.py']) {
     assert.ok(g.affectedTests(pyDep).has('pkg/sub/test_rel.py'), `Python 相对导入遗漏子模块 ${pyDep}`);
@@ -553,8 +587,7 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
   const walk = (node, fn) => {
     if (!node || typeof node !== 'object') return;
     fn(node);
-    for (const [k, v] of Object.entries(node)) {
-      if (k === 'start' || k === 'end' || k === 'loc') continue;
+    for (const v of Object.values(node)) {
       if (Array.isArray(v)) for (const x of v) walk(x, fn);
       else if (v && typeof v.type === 'string') walk(v, fn);
     }
@@ -574,6 +607,7 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
       if ((n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration' || n.type === 'ExportAllDeclaration') && typeof n.source?.value === 'string') spec = n.source.value;
       else if (n.type === 'ImportExpression' && n.source?.type === 'Literal' && typeof n.source.value === 'string') spec = n.source.value;
       else if (n.type === 'CallExpression' && n.callee?.type === 'Identifier' && n.callee.name === 'require' && n.arguments[0]?.type === 'Literal' && typeof n.arguments[0].value === 'string') spec = n.arguments[0].value;
+      else if (n.type === 'CallExpression' && n.callee?.type === 'MemberExpression' && !n.callee.computed && n.callee.object.type === 'Identifier' && n.callee.object.name === 'module' && n.callee.property.name === 'require' && typeof n.arguments[0]?.value === 'string') spec = n.arguments[0].value;
       else if (n.type === 'NewExpression' && n.callee?.type === 'Identifier' && n.callee.name === 'URL' && n.arguments[0]?.type === 'Literal' && typeof n.arguments[0].value === 'string' && n.arguments[1]?.type === 'MemberExpression' && n.arguments[1].property?.name === 'url') spec = n.arguments[0].value;
       if (!spec || !spec.startsWith('.')) return;
       const base = path.posix.normalize(path.posix.join(path.posix.dirname(f), spec));

@@ -33,6 +33,7 @@ function isIdentPart(ch) {
 export function tokenizeRust(source) {
   const tokens = [];
   const n = source.length;
+  const identifier = /(?:r#)?[_\p{XID_Start}]\p{XID_Continue}*/uy;
   let i = 0;
   let line = 1;
 
@@ -136,10 +137,11 @@ export function tokenizeRust(source) {
       }
       // 否则视为生命周期前缀 'ident
       i += 1;
-      if (i < n && isIdentStart(source[i])) {
-        const start = i;
-        while (i < n && isIdentPart(source[i])) i += 1;
-        tokens.push({ kind: 'lifetime', value: `'${source.slice(start, i)}`, line: startLine });
+      identifier.lastIndex = i;
+      const lifetime = identifier.exec(source);
+      if (lifetime) {
+        i = identifier.lastIndex;
+        tokens.push({ kind: 'lifetime', value: `'${lifetime[0]}`, line: startLine });
       } else {
         tokens.push({ kind: 'sym', value: "'", line: startLine });
       }
@@ -147,20 +149,12 @@ export function tokenizeRust(source) {
     }
 
     // 标识符 / 原始标识符 r#ident
-    if (ch === 'r' && source[i + 1] === '#' && isIdentStart(source[i + 2] ?? '')) {
-      const startLine = line;
-      i += 2;
-      const start = i;
-      while (i < n && isIdentPart(source[i])) i += 1;
-      tokens.push({ kind: 'ident', value: source.slice(start, i), line: startLine });
-      continue;
-    }
-
-    if (isIdentStart(ch)) {
-      const startLine = line;
-      const start = i;
-      while (i < n && isIdentPart(source[i])) i += 1;
-      tokens.push({ kind: 'ident', value: source.slice(start, i), line: startLine });
+    identifier.lastIndex = i;
+    const ident = identifier.exec(source);
+    if (ident) {
+      i = identifier.lastIndex;
+      const name = ident[0];
+      tokens.push(name.startsWith('r#') ? { kind: 'ident', value: name.slice(2), raw: true, line } : { kind: 'ident', value: name, line });
       continue;
     }
 
@@ -187,16 +181,17 @@ function isTestCfgAttr(tokens, hashIndex) {
   // 匹配「可证为 test-only」的 #[cfg(...)]（如 #[cfg(test)]、#[cfg(all(..., test, ...))]）以及独立 #[test] / #[*::test]；
   // #[cfg(any(test, ...))]、#[cfg(not(test))] 等并非 test-only，绝不跳过。
   let idx = hashIndex + 1;
-  if (tokens[idx]?.value === '!') return { isAttr: true, isTest: false, end: findBalanced(tokens, idx + 1, '[', ']') };
+  const isInner = tokens[idx]?.value === '!';
+  if (isInner) idx += 1;
   if (tokens[idx]?.value !== '[') return { isAttr: false, isTest: false, end: hashIndex };
   const closeBracket = findBalanced(tokens, idx, '[', ']');
   if (closeBracket === -1) return { isAttr: true, isTest: false, end: hashIndex };
 
   const inner = tokens.slice(idx + 1, closeBracket);
-  if (inner.length === 1 && inner[0]?.kind === 'ident' && inner[0].value === 'test') {
+  if (!isInner && inner.length === 1 && inner[0]?.kind === 'ident' && inner[0].value === 'test') {
     return { isAttr: true, isTest: true, end: closeBracket };
   }
-  if (inner.length >= 3 && inner[inner.length - 1]?.kind === 'ident' && inner[inner.length - 1].value === 'test'
+  if (!isInner && inner.length >= 3 && inner[inner.length - 1]?.kind === 'ident' && inner[inner.length - 1].value === 'test'
     && inner[inner.length - 2]?.value === ':' && inner[inner.length - 3]?.value === ':') {
     return { isAttr: true, isTest: true, end: closeBracket };
   }
@@ -290,80 +285,124 @@ function findBalanced(tokens, openIndex, openSym, closeSym) {
   return -1;
 }
 
-/**
- * 统计单个 Rust 文件中非 #[cfg(test)] 区域内的生产 .unwrap() 出现位置（行号数组）。
- */
+const ITEM_START = new Set(['unsafe', 'extern', 'const', 'static', 'fn', 'mod', 'struct', 'enum', 'trait', 'type', 'impl', 'use']);
+const BLOCK_EXPR_START = new Set(['if', 'match', 'while', 'for', 'loop', 'unsafe', 'async', 'const']);
+const GROUP_END = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
+
+function keywordOf(token) {
+  return token?.kind === 'ident' && !token.raw ? token.value : undefined;
+}
+
+// 在当前分支的顶层分隔符之前查找 =>，忽略嵌套组。
+function hasArmArrow(tokens, i) {
+  for (; i < tokens.length; i += 1) {
+    const val = tokens[i].value;
+    if (val === '=' && tokens[i + 1]?.value === '>') return true;
+    if ([';', ',', '}', ')', ']'].includes(val)) break;
+    if (GROUP_END.has(val)) {
+      i = findBalanced(tokens, i, val, GROUP_END.get(val));
+      if (i < 0) break;
+    }
+  }
+  return false;
+}
+
+function startsItem(tokens, head) {
+  const first = keywordOf(tokens[head]);
+  if (first !== 'async') return ITEM_START.has(first) && tokens[head + 1]?.value !== '{';
+  let next = head + 1;
+  if (keywordOf(tokens[next]) === 'unsafe') next += 1;
+  if (keywordOf(tokens[next]) === 'extern') {
+    next += 1;
+    if (tokens[next]?.kind === 'str') next += 1;
+  }
+  return keywordOf(tokens[next]) === 'fn';
+}
+
+function skipTestItem(tokens, start) {
+  let head = start;
+  if (keywordOf(tokens[head]) === 'pub') {
+    head += 1;
+    if (tokens[head]?.value === '(') head = findBalanced(tokens, head, '(', ')') + 1;
+  }
+  const item = startsItem(tokens, head);
+  let angleDepth = 0;
+  let pattern = !item && tokens[start]?.value !== '{' && !BLOCK_EXPR_START.has(keywordOf(tokens[start]));
+  for (let i = start; i < tokens.length; i += 1) {
+    const val = tokens[i].value;
+    if (['}', ')', ']'].includes(val)) return i;
+    if (val === ';' || (val === ',' && !item && !angleDepth)) return i + 1;
+    if (val === '=' && tokens[i + 1]?.value === '>') pattern = false;
+    if (GROUP_END.has(val)) {
+      const close = findBalanced(tokens, i, val, GROUP_END.get(val));
+      if (close < 0) return i + 1;
+      const next = tokens[close + 1]?.value;
+      if (val === '{' && !angleDepth) {
+        const structPattern = pattern && i > start && (tokens[i - 1].kind === 'ident' || tokens[i - 1].value === '>');
+        const continues = structPattern && (next === '=' || next === '|' || keywordOf(tokens[close + 1]) === 'if') && hasArmArrow(tokens, close + 1);
+        if (!continues) return close + 1;
+      }
+      i = close;
+    } else if (val === '<') {
+      if (tokens[i + 1]?.value === '=' || (tokens[i + 1]?.value === '<' && tokens[i - 1]?.kind === 'num')) i += 1;
+      else if (item || angleDepth || tokens[i - 1]?.value === ':') angleDepth += 1;
+    } else if (val === '>' && angleDepth && tokens[i - 1]?.value !== '-') angleDepth -= 1;
+  }
+  return tokens.length;
+}
+
+const BEFORE_NEGATION = new Set(['if', 'while', 'match', 'return', 'yield', 'in', 'break', 'as']);
+
+function startsMacroGroup(tokens, open) {
+  if (tokens[open - 1]?.value === '!') {
+    const name = tokens[open - 2];
+    return name?.kind === 'ident' && !BEFORE_NEGATION.has(keywordOf(name));
+  }
+  return tokens[open - 1]?.kind === 'ident' && tokens[open - 2]?.value === '!' && keywordOf(tokens[open - 3]) === 'macro_rules';
+}
+
+/** 统计单个 Rust 文件中位于生产作用域的 .unwrap() 行号。 */
 export function findProductionUnwrapsInSource(source) {
   const tokens = tokenizeRust(source);
   const hits = [];
-  let i = 0;
-
-  while (i < tokens.length) {
-    // 识别 #[cfg(test)] 修饰的整个 item（跳过后续附加属性，直到对应 { ... } 闭合或 ; 结束）
-    if (tokens[i].kind === 'sym' && tokens[i].value === '#') {
+  const scopes = [{ open: -1, close: null, inMacro: false, acceptsInner: true }];
+  for (let i = 0; i < tokens.length;) {
+    const val = tokens[i].value;
+    const scope = scopes.at(-1);
+    if (val === '#') {
       const attr = isTestCfgAttr(tokens, i);
       if (attr.isAttr) {
-        if (!attr.isTest) {
-          i = Math.max(i + 1, attr.end + 1);
-          continue;
-        }
+        const isInner = tokens[i + 1]?.value === '!';
+        const active = attr.isTest && (!isInner || scope.acceptsInner);
+        if (!isInner) scope.acceptsInner = false;
         i = Math.max(i + 1, attr.end + 1);
-        // 跳过同个 item 上的其余 #[...] 属性
-        while (i < tokens.length && tokens[i].kind === 'sym' && tokens[i].value === '#' && tokens[i + 1]?.value === '[') {
-          const nextEnd = findBalanced(tokens, i + 1, '[', ']');
-          if (nextEnd === -1) break;
-          i = nextEnd + 1;
-        }
-        // 前进到该 item 的闭合 }、终止 ; 或顶层 ,（struct 字段 / enum variant / match arm 以逗号结尾）。
-        // 只有花括号、圆括号、方括号深度都为 0 的逗号/分号才是 item 边界，严禁误吞后续生产代码。
-        let braceDepth = 0;
-        let parenDepth = 0;
-        let bracketDepth = 0;
-        let sawBrace = false;
-        while (i < tokens.length) {
-          const val = tokens[i].value;
-          // 深度为 0 时遇到的闭合符属于外层结构（如无尾随逗号的 #[cfg(test)] 末项后面的 } ) ]）：
-          // 不消耗、原样交还主循环，否则深度被减成负数且永不满足退出条件，会吞噬后续全部生产 .unwrap()。
-          if ((val === '}' && braceDepth === 0) || (val === ')' && parenDepth === 0) || (val === ']' && bracketDepth === 0)) break;
-          if (val === '{') {
-            braceDepth += 1;
-            sawBrace = true;
-          } else if (val === '}') {
-            braceDepth -= 1;
-            if (sawBrace && braceDepth === 0) {
-              i += 1;
-              break;
-            }
-          } else if (val === '(') {
-            parenDepth += 1;
-          } else if (val === ')') {
-            parenDepth -= 1;
-          } else if (val === '[') {
-            bracketDepth += 1;
-          } else if (val === ']') {
-            bracketDepth -= 1;
-          } else if ((val === ';' || val === ',') && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-            i += 1;
-            break;
+        if (!active) continue;
+        if (isInner) {
+          // 连续内属性仅在文件或非宏花括号的开头生效，作用域止于配对的闭括号。
+          if (scope.open < 0) break;
+          const close = findBalanced(tokens, scope.open, '{', '}');
+          if (close < 0) break;
+          scopes.pop();
+          i = close + 1;
+        } else {
+          while (tokens[i]?.value === '#' && tokens[i + 1]?.value === '[') {
+            const close = findBalanced(tokens, i + 1, '[', ']');
+            if (close < 0) break;
+            i = close + 1;
           }
-          i += 1;
+          i = skipTestItem(tokens, i);
         }
         continue;
       }
     }
-
-    // 匹配生产 .unwrap(
-    if (tokens[i].kind === 'sym' && tokens[i].value === '.'
-      && tokens[i + 1]?.kind === 'ident' && tokens[i + 1].value === 'unwrap'
-      && tokens[i + 2]?.kind === 'sym' && tokens[i + 2].value === '(') {
-      hits.push({ line: tokens[i + 1].line });
-      i += 3;
-      continue;
-    }
-
+    scope.acceptsInner = false;
+    if (GROUP_END.has(val)) {
+      const inMacro = scope.inMacro || startsMacroGroup(tokens, i);
+      scopes.push({ open: i, close: GROUP_END.get(val), inMacro, acceptsInner: val === '{' && !inMacro });
+    } else if (val === scope.close) scopes.pop();
+    if (val === '.' && tokens[i + 1]?.value === 'unwrap' && tokens[i + 2]?.value === '(') hits.push({ line: tokens[i + 1].line });
     i += 1;
   }
-
   return hits;
 }
 
