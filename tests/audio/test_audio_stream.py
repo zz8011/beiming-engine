@@ -116,32 +116,39 @@ class Equivalence(unittest.TestCase):
             np.testing.assert_allclose(raw, want + [np.nan, np.inf, 0.0], rtol=1e-15, atol=0.0, equal_nan=True)
 
     def test_det_pow_chunk_nonfinite_in_any_chunking(self):
-        """检测器功率平滑的逐项递推在 ±Inf / NaN 上同样块长无关：Inf 之后仍是 Inf（不当成 NaN），NaN 之后恒为 NaN"""
+        """检测器功率平滑的逐项递推在 ±Inf / NaN 上同样块长无关：Inf 之后仍是 Inf（不当成 NaN），NaN 之后恒为 NaN；
+        同流再遇异号 Inf 或 NaN 时自相遇那项起恒为 NaN，相遇处落在块内、块尾或隔着块边界都一样"""
         a_det = float(np.exp(-1.0 / (0.004 * H.SR)))
         sc = 0.01 * np.random.default_rng(5).uniform(0.2, 1.0, 600)
 
         def kind(z):                    # 非有限值的种类：NaN / +Inf / −Inf，有限值记 0
             return np.where(np.isnan(z), 1, np.where(z == np.inf, 2, np.where(z == -np.inf, 3, 0)))
 
-        for bad in (np.inf, -np.inf, np.nan):
-            for k in (63, 127, 300):
-                s = sc.copy()
+        # 坏样本序列：单个坏样本各取块内 / 块尾 / 第二块；同流两个坏样本——异号 Inf 相遇（块内、块尾与下一块相接、隔块）、
+        # Inf 后接 NaN（含 Inf 落在块尾、NaN 开下一块）、NaN 之后再遇 Inf 仍是 NaN
+        seqs = [[(k, bad)] for bad in (np.inf, -np.inf, np.nan) for k in (63, 127, 300)]
+        seqs += [[(63, np.inf), (127, -np.inf)], [(63, -np.inf), (127, np.inf)], [(63, np.inf), (300, -np.inf)],
+                 [(63, np.inf), (64, np.nan)], [(127, np.nan), (200, np.inf)]]
+        for seq in seqs:
+            s = sc.copy()
+            for k, bad in seq:
                 s[k] = bad
-                st, ref = 0.0, []
-                for v in s:
-                    st = a_det * st + (1 - a_det) * float(v)
-                    ref.append(st)
-                ref = np.asarray(ref)
-                for size in (64, 128, 600):
-                    st, parts = 0.0, []
-                    for a in range(0, len(s), size):
-                        y, st = S._det_pow_chunk(s[a:a + size], a_det, st)
-                        parts.append(y)
-                    y = np.concatenate(parts)
-                    self.assertTrue(np.array_equal(kind(y), kind(ref)), f'{bad} @ {k} 块 {size}：非有限值的种类或位置')
-                    self.assertEqual(kind(st), kind(ref[-1]), f'{bad} @ {k} 块 {size}：交回的状态')
-                    fin = np.isfinite(ref)
-                    self.assertLess(float(np.abs(y[fin] - ref[fin]).max()), 1e-15, f'{bad} @ {k} 块 {size}：坏样本之前')
+            st, ref = 0.0, []
+            for v in s:
+                st = a_det * st + (1 - a_det) * float(v)
+                ref.append(st)
+            ref = np.asarray(ref)
+            tag = ' '.join(f'{bad} @ {k}' for k, bad in seq)
+            for size in (64, 128, 600):
+                st, parts = 0.0, []
+                for a in range(0, len(s), size):
+                    y, st = S._det_pow_chunk(s[a:a + size], a_det, st)
+                    parts.append(y)
+                y = np.concatenate(parts)
+                self.assertTrue(np.array_equal(kind(y), kind(ref)), f'{tag} 块 {size}：非有限值的种类或位置')
+                self.assertEqual(kind(st), kind(ref[-1]), f'{tag} 块 {size}：交回的状态')
+                fin = np.isfinite(ref)
+                self.assertLess(float(np.abs(y[fin] - ref[fin]).max()), 1e-15, f'{tag} 块 {size}：坏样本之前')
 
     def test_bus_glue_nonfinite_without_hpf_matches_whole_segment(self):
         """不带侧链高通、块长以样本计：混进 NaN 或 ±Inf 时各块长都与整段算法同解——自坏样本起衰减量是 Inf（其后静音）
