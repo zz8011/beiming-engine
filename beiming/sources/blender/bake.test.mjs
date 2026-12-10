@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -169,19 +169,19 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
 const HOST_KEYS = ['BEIMING_RAEA_BIN', 'BEIMING_PYTHON', 'BLENDER_BIN', 'BEIMING_BLENDER'];
 const isHostKey = (key) => HOST_KEYS.includes(key) || key.toLowerCase() === 'path';
 
-/** 进程内改写宿主环境里与本组用例相关的键（path 类键大小写无关地先清后写），fn 结束后原样恢复。 */
+/** 进程内改写宿主环境里与本组用例相关的键：fn 执行期间只留 overrides（宿主预设的显式路径不漏进来），fn 结束后原样恢复。 */
 async function withHostEnv(overrides, fn) {
   const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => isHostKey(key)));
-  const reset = () => {
+  const clear = () => {
     for (const key of Object.keys(process.env)) if (isHostKey(key)) delete process.env[key];
-    for (const [key, value] of Object.entries(saved)) process.env[key] = value;
   };
-  reset();
+  clear();
   try {
     for (const [key, value] of Object.entries(overrides)) process.env[key] = value;
     return await fn();
   } finally {
-    reset();
+    clear();
+    for (const [key, value] of Object.entries(saved)) process.env[key] = value;
   }
 }
 
@@ -222,7 +222,12 @@ test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发
   t.after(() => rm(dir, { recursive: true, force: true }));
   // PATH 上放一个必然失败的假 Blender：报 Assembly bake failed（找到并调用了）才算保留了 PATH 发现。
   const fake = join(dir, process.platform === 'win32' ? 'blender.exe' : 'blender');
-  await writeFile(fake, process.platform === 'win32' ? 'not-a-pe-binary' : '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+  if (process.platform === 'win32') {
+    // Windows 上要放真的 PE：node.exe 不认 -b，被调用就必定非零退出并带 cause.cmd；非 PE 文件在 spawn 阶段就失败、不带 cmd。
+    await link(process.execPath, fake).catch(() => copyFile(process.execPath, fake));
+  } else {
+    await writeFile(fake, '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+  }
   // macOS 上 findBlender 先看 /Applications/Blender.app：本用例只验证 PATH 发现，与上一条用例一样把平台按 linux 处理。
   const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
@@ -232,7 +237,9 @@ test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发
         () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
         (error) => {
           assert.match(error.message, /Assembly bake failed/);
-          assert.ok(String(error.cause?.cmd).startsWith(`${fake} `), `被调用的应是 PATH 上的 ${fake}，实得 ${error.cause?.cmd}`);
+          const invoked = String(error.cause?.cmd ?? error.cause?.path ?? '');
+          assert.ok(invoked === fake || invoked.startsWith(`${fake} `) || invoked.startsWith(`"${fake}" `),
+            `被调用的应是 PATH 上的 ${fake}，实得 ${invoked}`);
           return true;
         },
       );
