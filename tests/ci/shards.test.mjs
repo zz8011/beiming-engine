@@ -144,7 +144,7 @@ test('planCi：新架构稳定目录与子域保留全部静态波及分片，go
     'core/api/index/': [2, 1, 3],
     'core/api/infer/': [2, 1, 3],
     'core/api/': [3, 2, 4],
-    'core/backends/webgpu/tsl/': [2, 1, 3],
+    'core/backends/webgpu/tsl/': [3, 3, 4],
     'core/backends/': [5, 6, 6],
     'core/comp/': [5, 6, 7],
     'core/foundation/': [5, 6, 7],

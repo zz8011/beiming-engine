@@ -76,7 +76,6 @@ const STATIC_REPO_PATH_IMPORT_FILES = new Set(['tools/nightly/rebuild.mjs']);
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
 const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
   'beiming/cards/sweep.mjs',
-  'beiming/host/offscreen/host.mjs',
   'beiming/host/page/runtime.js',
   'beiming/kernel/contracts/validate.mjs',
   'beiming/sources/blender/host.mjs',
