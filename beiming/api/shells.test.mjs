@@ -907,6 +907,33 @@ test('A9-21 带令牌的请求不跟重定向：动词调用、全文、自动�
   }
 });
 
+test('A9-17 film-get 连续返回同摘要全文时复用已打开的落盘文件', async (t) => {
+  const call = callVia(createMcpSession({ baseUrl: api.url, token: account }));
+  const { film } = textOf(await call('films-create', { body: {} })).data;
+  const update = await call('film-put', { id: film, body: { format: 'patch/0.1', rev: 1, ops: [{ op: 'set', path: 'title', value: 'SPILL'.repeat(3000) }] } });
+  assert.equal(update.isError, false);
+  // 全文摘要包含请求耗时，两次请求使用同一单调时钟读数。
+  const now = process.hrtime.bigint();
+  t.mock.method(process.hrtime, 'bigint', () => now);
+  const getRef = async () => {
+    const result = await call('film-get', { id: film });
+    assert.deepEqual([result.isError, notesOf(result)], [false, []]);
+    return textOf(result).outputs.find(o => o.kind === 'response').url;
+  };
+  const ref = await getRef();
+  const name = ref.split('/').at(-1);
+  assert.match(name, /^response-[0-9a-f]{64}\.json$/);
+  const file = join(root, 'films', film, 'deliver', name);
+  const held = openSync(file, 'r');
+  try {
+    fs.utimesSync(file, 1, 1);
+    const before = statSync(file);
+    assert.equal(await getRef(), ref);
+    const after = statSync(file);
+    assert.deepEqual([after.ino, after.mtimeMs], [before.ino, before.mtimeMs], '同摘要全文必须复用已打开的文件');
+  } finally { closeSync(held); }
+});
+
 test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断复用同摘要全文不覆盖 rename，落盘失败立即 500 不挂死、零 unhandledRejection', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'beiming-spill-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

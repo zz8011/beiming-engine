@@ -242,16 +242,24 @@ export function renderSourceFiles(root, extraDirs = []) {
 }
 
 export function sourceFiles(root, dirs) {
-  const out = [];
+  const realRoot = realpathSync(root);
+  const out = new Map();
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
       if (e.isDirectory()) { if (e.name !== BENCH_DIR) walk(p); }
-      else if (e.isFile() && /\.m?js$/.test(e.name) && !NOT_RENDER_SOURCE.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
+      else if (/\.m?js$/.test(e.name) && !NOT_RENDER_SOURCE.test(e.name)) {
+        const rel = relative(root, p);
+        const target = e.isFile() ? join(realRoot, rel) : e.isSymbolicLink() && repoFile(realRoot, p);
+        if (target && (e.isFile() || !out.has(target))) out.set(target, rel.split(sep).join('/'));
+      }
     }
   };
-  for (const d of dirs) walk(join(root, d));
-  return out.sort();
+  for (const d of dirs) {
+    const dir = resolve(realRoot, d);
+    if (withinRoot(relative(realRoot, dir)) && !relative(dir, realpathSync(dir))) walk(join(root, d));
+  }
+  return [...out.values()].sort();
 }
 
 // 引用路径是紧跟在这几种写法后面、写死成字符串的那一个：静态 from（含 export … from）、只引不取的 import、import()、require()；拼出来的路径不追
@@ -276,12 +284,22 @@ export function importSpecifiers(text) {
 
 const withinRoot = (dep) => dep !== '..' && !dep.startsWith(`..${sep}`) && !isAbsolute(dep);
 
+function repoFile(realRoot, file) {
+  try {
+    const target = realpathSync(file);
+    if (withinRoot(relative(realRoot, target)) && statSync(target).isFile()) return target;
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
+  }
+  return null;
+}
+
 function importTargets(root, path) {
   const deps = [];
-  for (const spec of importSpecifiers(readFileSync(join(root, path), 'utf8'))) {
-    const target = resolve(root, dirname(path), spec), dep = relative(root, target);
-    if (!withinRoot(dep) || !statSync(target, { throwIfNoEntry: false })?.isFile()) continue;
-    if (withinRoot(relative(realpathSync(root), realpathSync(target)))) deps.push(dep.split(sep).join('/'));
+  const realRoot = realpathSync(root), file = realpathSync(join(root, path));
+  for (const spec of importSpecifiers(readFileSync(file, 'utf8'))) {
+    const target = resolve(dirname(file), spec), dep = relative(realRoot, target);
+    if (withinRoot(dep) && repoFile(realRoot, target)) deps.push(dep.split(sep).join('/'));
   }
   return deps;
 }

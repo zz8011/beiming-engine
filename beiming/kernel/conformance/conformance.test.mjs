@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -62,6 +62,25 @@ test('K8 scans wall clock and unseeded random in the shared kernel', (t) => {
   assert.deepEqual(report.wallClock, [{ path, call: calls[0] }]);
   assert.deepEqual(report.unseededRandom, [{ path, call: calls[1] }]);
 });
+
+for (const inside of [true, false]) {
+  test(`渲染清单${inside ? '扫描仓内' : '排除仓外'}普通文件软链`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'beiming-k8-link-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const root = join(dir, 'repo');
+    for (const sub of ['core/kernel', 'beiming/kernel/eval', 'beiming/host/page', 'beiming/sources/three']) mkdirSync(join(root, sub), { recursive: true });
+    const target = join(inside ? root : dir, 'shared.mjs');
+    const path = 'core/kernel/linked.mjs';
+    const clock = ['Date', 'now'].join('.'), random = ['Math', 'random'].join('.');
+    writeFileSync(target, `${clock}(); ${random}();`);
+    symlinkSync(target, join(root, path), 'file');
+    writeFileSync(join(root, 'core/kernel/entry.mjs'), "import './linked.mjs';");
+    const report = scanFiles(root, renderSourceFiles(root));
+    assert.equal(report.files.includes(path), inside);
+    assert.deepEqual(report.wallClock, inside ? [{ path, call: clock }] : []);
+    assert.deepEqual(report.unseededRandom, inside ? [{ path, call: random }] : []);
+  });
+}
 
 test('T2 的扫描清单不进基准：__bench__ 目录和 *.bench.mjs 不扫、不报 T2；同一处的运行时代码读了墙钟照报', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-k8-bench-'));

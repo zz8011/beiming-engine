@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import crypto from 'node:crypto';
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFile, spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import timers from 'node:timers';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
@@ -1248,7 +1250,6 @@ test('A13-31 退出后管道收尾：主进程正常退出而子进程仍占用�
     'console.log(JSON.stringify({ ok: true, pid: child.pid }));',
   ].join('\n'));
 
-  if (process.platform === 'win32') assert.ok(await ensureWin32Reaper());
   const start = Date.now();
   const result = await runInWorkspaceSandbox({
     ...options,
@@ -1592,6 +1593,80 @@ test('A13-31b Windows 收割器参数与缓存：截止时刻为作业启动前 
   if (process.platform !== 'win32') {
     assert.equal(await ensureWin32Reaper(), null, '非 Windows 不编译收割器');
     assert.equal(await runWin32Reaper({ rootPid: 4321, spawnedAtMs: Date.now() }), false, '非 Windows 应退回调用方原路径');
+  }
+});
+
+test('A13-31 冷编译预算、失败退避与缓存目录回收', async (t) => {
+  const { base } = fixture(t);
+  const tmp = path.join(base, 'nested', 'tmp');
+  const reaper = await import('./win32-reaper.mjs?cold-cache');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const exists = fs.existsSync, schedule = timers.setTimeout;
+  let clock = Date.now(), builds = 0, runs = 0, compileCode = 0, damage = false;
+  const budgets = [], scripts = [];
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.mock.method(os, 'tmpdir', () => tmp);
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(fs, 'existsSync', file => file === win32CscCandidates()[0] || exists(file));
+  t.mock.method(timers, 'setTimeout', (fn, ms, ...args) => {
+    if (args[0] === null) budgets.push(ms);
+    return schedule(fn, ms, ...args);
+  });
+  t.mock.method(childProcess, 'spawn', (file, args) => {
+    const child = new EventEmitter();
+    let code = 0;
+    if (file === win32CscCandidates()[0]) {
+      builds++;
+      fs.writeFileSync(args.find(arg => arg.startsWith('/out:')).slice(5), 'compiled');
+      code = compileCode;
+    } else if (file === 'powershell.exe') {
+      scripts.push(args.at(-1));
+    } else if (!args.length) code = 2;
+    else {
+      runs++;
+      if (damage) fs.writeFileSync(file, 'damaged');
+      code = 3;
+    }
+    queueMicrotask(() => child.emit('close', code));
+    return child;
+  });
+  syncBuiltinESMExports();
+  assert.equal(exists(tmp), false);
+  await reaper.reapWin32Orphans(123, 10000, 12345.9);
+  assert.equal(builds, 1);
+  assert.equal(runs, 1);
+  assert.ok(budgets[0] >= 3000 && budgets[0] < 3900, `冷编译等待预算 ${budgets[0]}ms`);
+  assert.equal(fs.readdirSync(tmp).length, 1);
+  assert.match(scripts[0], /\$cutoff = \[DateTimeOffset\]::FromUnixTimeMilliseconds\(10000\)/);
+  assert.match(scripts[0], /\$rootExit = \[DateTimeOffset\]::FromUnixTimeMilliseconds\(12345\)\.UtcDateTime\.AddTicks\(9999\)/);
+  assert.match(scripts[0], /if \(\$null -eq \$p\.CreationDate\) \{ continue \}.*\$created = \$p\.CreationDate\.ToUniversalTime\(\);\s+if \(\$created -ge \$cutoff -and \(\$null -eq \$rootExit -or \$created -le \$rootExit\)\) \{\s+\[void\]\$seen\.Add\(\$cid\); \$targets\.Add\(\$cid\)/);
+  if (platform.value === 'win32') {
+    const fixtureRows = '$all = @(10000,12345,12346 | ForEach-Object { [pscustomobject]@{ ProcessId = $_ + 1000000000; ParentProcessId = 123; CreationDate = [DateTimeOffset]::FromUnixTimeMilliseconds($_).UtcDateTime.AddTicks(9999) } });';
+    const filter = scripts[0].replace(/\$all = @\(Get-CimInstance[^;]+;/, fixtureRows).split('foreach ($t in $targets)')[0];
+    const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', filter + ' $targets -join ","'], { encoding: 'utf8' });
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(probe.stdout.trim(), '1000010000,1000012345');
+  }
+  await reaper.reapWin32Orphans(123, 10000);
+  assert.match(scripts[1], /\$rootExit = \$null;/);
+  assert.equal(runs, 1, '退避期间直接进入后备路径');
+  clock += 60000;
+  damage = true;
+  assert.equal(await reaper.runWin32Reaper({ rootPid: 123, spawnedAtMs: 10000 }), false);
+  assert.deepEqual([builds, runs], [1, 2], '完整产物在退避结束后复用');
+  assert.deepEqual(fs.readdirSync(tmp), [], '损坏产物连同目录一并清理');
+  compileCode = 1;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    clock += 60000;
+    assert.equal(await reaper.ensureWin32Reaper(), null);
+    assert.equal(await reaper.ensureWin32Reaper(), null);
+    assert.equal(builds, 2 + attempt);
+    assert.deepEqual(fs.readdirSync(tmp), []);
   }
 });
 

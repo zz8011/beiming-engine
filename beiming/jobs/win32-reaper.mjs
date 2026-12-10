@@ -142,6 +142,8 @@ static class BeimingWin32Reaper {
 const sourceHash = createHash('sha256').update(WIN32_REAPER_SOURCE).digest('hex').slice(0, 16);
 const compileTimeoutMs = 30_000;
 const runTimeoutMs = 5_000;
+const coldWaitMs = 3_000;
+const retryDelayMs = 5_000;
 
 let cacheName = `beiming-win32-reaper-${randomUUID()}`;
 
@@ -211,21 +213,26 @@ function discardFile(file) {
 
 const compiled = new Set();
 function discardBuild(target) {
+  const dir = path.dirname(target);
   try {
-    if (!fs.lstatSync(path.dirname(target)).isDirectory()) return;
-  } catch { return; }
-  discardFile(`${target}.cs`);
-  discardFile(target);
-  try { fs.rmdirSync(path.dirname(target)); compiled.delete(target); } catch { /* 退出时再清理。 */ }
+    if (fs.lstatSync(dir).isDirectory()) {
+      discardFile(`${target}.cs`);
+      discardFile(target);
+      fs.rmdirSync(dir);
+    }
+    compiled.delete(target);
+  } catch (error) {
+    if (error.code === 'ENOENT') compiled.delete(target);
+  }
 }
 
-let cache = null, building = null;
+let cache = null, building = null, retryAt = 0;
 async function buildWin32Reaper() {
   const csc = win32CscCandidates().find((file) => fs.existsSync(file));
   if (!csc) return null;
   cacheName = `beiming-win32-reaper-${randomUUID()}`;
   const target = win32ReaperCachePath(), src = `${target}.cs`;
-  fs.mkdirSync(path.dirname(target), { mode: 0o700 });
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   compiled.add(target);
   try {
     fs.writeFileSync(src, WIN32_REAPER_SOURCE, { flag: 'wx' });
@@ -245,9 +252,19 @@ if (process.platform === 'win32') process.once('exit', () => { for (const target
 /** 并发作业共享一次编译，成功的产物按本进程记录的摘要复用。 */
 export function ensureWin32Reaper() {
   if (process.platform !== 'win32') return Promise.resolve(null);
+  if (building) return building;
+  if (Date.now() < retryAt) return Promise.resolve(null);
   if (cache && exeDigest(cache.target) === cache.digest) return Promise.resolve(cache.target);
+  for (const target of compiled) discardBuild(target);
   cache = null;
-  building ??= buildWin32Reaper().catch(() => null).finally(() => { building = null; });
+  if (compiled.size) {
+    retryAt = Date.now() + retryDelayMs;
+    return Promise.resolve(null);
+  }
+  building = buildWin32Reaper().catch(() => null).then(exe => {
+    if (!exe) retryAt = Date.now() + retryDelayMs;
+    return exe;
+  }).finally(() => { building = null; });
   return building;
 }
 
@@ -256,21 +273,30 @@ export async function runWin32Reaper(options) {
   if (!Number.isInteger(options?.rootPid) || options.rootPid <= 4) return true;
   let timer;
   try {
-    const exe = await Promise.race([ensureWin32Reaper(), new Promise(resolve => { timer = setTimeout(resolve, 250, null); })]);
+    const exe = await Promise.race([ensureWin32Reaper(), new Promise(resolve => { timer = setTimeout(resolve, coldWaitMs, null); })]);
     if (!exe) return false;
     const ok = (await runProcess(exe, win32ReaperArgs(options), runTimeoutMs)) === 0;
-    if (!ok && cache?.target === exe) cache = null;
+    if (!ok && cache?.target === exe) {
+      retryAt = Date.now() + retryDelayMs;
+      if (exeDigest(exe) !== cache.digest) {
+        discardBuild(exe);
+        cache = null;
+      }
+    }
     return ok;
   } finally { clearTimeout(timer); }
 }
 
 // 旧路径：冷启 PowerShell 用 Get-CimInstance 按父进程链与创建时间收残留后代。只在收割器不可用时兜底。
-function reapWin32OrphansPowerShell(rootPid, spawnedAtMs) {
-  const cutoffMs = Math.max(0, spawnedAtMs - 5000);
+function reapWin32OrphansPowerShell(rootPid, spawnedAtMs, rootExitedAtMs) {
+  const cutoffMs = Math.max(0, Math.trunc(spawnedAtMs));
+  const rootExit = Number.isFinite(rootExitedAtMs) && rootExitedAtMs > 0
+    ? `[DateTimeOffset]::FromUnixTimeMilliseconds(${Math.trunc(rootExitedAtMs)}).UtcDateTime.AddTicks(9999)` : '$null';
   const script = [
     `$root = ${rootPid};`,
     `$self = ${process.pid};`,
     `$cutoff = [DateTimeOffset]::FromUnixTimeMilliseconds(${cutoffMs}).UtcDateTime;`,
+    `$rootExit = ${rootExit};`,
     '$all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CreationDate);',
     '$byPid = @{}; foreach ($p in $all) { $byPid[[int]$p.ProcessId] = $p };',
     '$protect = [System.Collections.Generic.HashSet[int]]::new();',
@@ -288,13 +314,20 @@ function reapWin32OrphansPowerShell(rootPid, spawnedAtMs) {
     '  foreach ($p in $all) {',
     '    $cid = [int]$p.ProcessId; $ppid = [int]$p.ParentProcessId;',
     '    if ($seen.Contains($ppid) -and -not $seen.Contains($cid) -and -not $protect.Contains($cid)) {',
-    '      if ($null -eq $p.CreationDate -or $p.CreationDate.ToUniversalTime() -ge $cutoff) {',
+    '      if ($null -eq $p.CreationDate) { continue }',
+    '      $created = $p.CreationDate.ToUniversalTime();',
+    '      if ($created -ge $cutoff -and ($null -eq $rootExit -or $created -le $rootExit)) {',
     '        [void]$seen.Add($cid); $targets.Add($cid); $grew = $true;',
     '      }',
     '    }',
     '  }',
     '}',
-    'foreach ($t in $targets) { try { $proc = Get-Process -Id $t -ErrorAction Stop; $proc.Kill(); [void]$proc.WaitForExit(1000) } catch {} }',
+    'foreach ($t in $targets) { try {',
+    '  $proc = Get-Process -Id $t -ErrorAction Stop;',
+    '  try { [void]$proc.Handle; $delta = $proc.StartTime.ToUniversalTime().Ticks - $byPid[$t].CreationDate.ToUniversalTime().Ticks;',
+    '    if ($delta -ge 0 -and $delta -lt 10) { $proc.Kill(); [void]$proc.WaitForExit(1000) }',
+    '  } finally { $proc.Dispose() }',
+    '} catch {} }',
   ].join(' ');
   return new Promise((resolve) => {
     const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -324,5 +357,5 @@ function reapWin32OrphansPowerShell(rootPid, spawnedAtMs) {
 export async function reapWin32Orphans(rootPid, spawnedAtMs, rootExitedAtMs = null) {
   if (!Number.isInteger(rootPid) || rootPid <= 1) return;
   if (await runWin32Reaper({ rootPid, spawnedAtMs, rootExitedAtMs })) return;
-  await reapWin32OrphansPowerShell(rootPid, spawnedAtMs);
+  await reapWin32OrphansPowerShell(rootPid, spawnedAtMs, rootExitedAtMs);
 }
