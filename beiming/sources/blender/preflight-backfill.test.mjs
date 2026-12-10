@@ -1,4 +1,6 @@
 // Blender 外部贴图解码前纯 Python 容器预检与安全材质回填测试（零 bpy 进程内依赖，覆盖 #385 P1）。
+// 实现在 core/backends/blender/（preflight_image.py、backfill.py、material_backfill_checks.py），beiming/sources/blender/ 只留薄转发：
+// 旧路径与 core 路径两种用法在这里都有覆盖。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
@@ -11,10 +13,18 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PYTHON = process.env.BEIMING_PYTHON || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const REPO_ROOT = path.resolve(HERE, '../../..');
+const CORE_DIR = path.join(REPO_ROOT, 'core/backends/blender');
+// 实现与薄转发层的仓库相对路径（同时作为静态依赖图的读取边）
+const IMPL_PREFLIGHT = 'core/backends/blender/preflight_image.py';
+const IMPL_BACKFILL = 'core/backends/blender/backfill.py';
+const IMPL_CHECKS = 'core/backends/blender/material_backfill_checks.py';
+const SHIM_PREFLIGHT = 'beiming/sources/blender/preflight_image.py';
+const SHIM_BACKFILL = 'beiming/sources/blender/backfill.py';
 
-function runPy(code, args = []) {
+function runPy(code, args = [], cwd = HERE) {
   const res = spawnSync(PYTHON, ['-c', code, ...args], {
-    cwd: HERE,
+    cwd,
     encoding: 'utf8',
     timeout: 30_000,
     windowsHide: true,
@@ -261,9 +271,97 @@ print(json.dumps({
   assert.equal(out.box_fallback.blend, 0.1);
 });
 
+test('旧路径只剩薄转发：beiming/sources/blender/ 不含任何实现，公开符号与 core/backends/blender/ 的实现是同一对象', () => {
+  const files = [IMPL_PREFLIGHT, IMPL_BACKFILL, SHIM_PREFLIGHT, SHIM_BACKFILL].map(rel => path.join(REPO_ROOT, rel));
+  const out = runPy(`
+import ast, importlib, json, pathlib, sys
+impl_pf, impl_bf, shim_pf, shim_bf = (pathlib.Path(p) for p in sys.argv[1:5])
+
+def tree_of(path):
+    return ast.parse(path.read_text(encoding='utf-8'))
+
+def own_api(path):
+    # 模块顶层自己定义的公开符号（函数、类、赋值），不含 import 进来的名字
+    names = set()
+    for node in tree_of(path).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return {n for n in names if not n.startswith('_')}
+
+def def_count(path):
+    return sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for n in ast.walk(tree_of(path)))
+
+# 旧调用方式原样保留：只把脚本目录放进 sys.path，按顶层模块名导入
+import preflight_image, backfill
+core_pf = importlib.import_module('core.backends.blender.preflight_image')
+core_bf = importlib.import_module('core.backends.blender.backfill')
+print(json.dumps({
+    'shim_defs': [def_count(shim_pf), def_count(shim_bf)],
+    'missing': [sorted(own_api(impl_pf) - own_api(shim_pf)), sorted(own_api(impl_bf) - own_api(shim_bf))],
+    'same_pf': all(getattr(preflight_image, n) is getattr(core_pf, n) for n in own_api(impl_pf)),
+    'same_bf': all(getattr(backfill, n) is getattr(core_bf, n) for n in own_api(impl_bf)),
+    'shared_error': backfill.ImagePreflightError is preflight_image.ImagePreflightError,
+    'shared_preflight': backfill.preflight_image_file is preflight_image.preflight_image_file,
+}))
+`, files);
+  assert.deepEqual(out.shim_defs, [0, 0], '薄转发层里不得有任何函数或类定义');
+  assert.deepEqual(out.missing, [[], []], '实现的每个公开符号都要经旧路径原样转发');
+  assert.equal(out.same_pf, true, '旧路径 preflight_image 的公开符号必须就是 core 实现的同一对象');
+  assert.equal(out.same_bf, true, '旧路径 backfill 的公开符号必须就是 core 实现的同一对象');
+  assert.equal(out.shared_error, true, 'backfill.ImagePreflightError 必须就是 preflight_image.ImagePreflightError，except 才接得住');
+  assert.equal(out.shared_preflight, true);
+});
+
+test('core/backends/blender/ 可从仓库根按包导入、可在脚本目录按顶层模块名导入，也可按路径直接执行', () => {
+  // 1) 仓库根、包方式（python -m unittest core/backends/blender/material_backfill_checks.py 走的就是这条路）
+  const packed = runPy(`
+import json, sys
+sys.modules['bpy'] = None
+import core.backends.blender.preflight_image as pf
+import core.backends.blender.backfill as bf
+print(json.dumps({
+    'package': bf.__package__,
+    'shared': bf.preflight_image_file is pf.preflight_image_file,
+    'bpy_free': sys.modules['bpy'] is None,
+}))
+`, [], REPO_ROOT);
+  assert.equal(packed.package, 'core.backends.blender');
+  assert.equal(packed.shared, true);
+  assert.equal(packed.bpy_free, true, '导入 core 实现不得触碰 bpy');
+
+  // 2) 只把 core/backends/blender 放进 sys.path、按顶层模块名导入（Blender 脚本的常见接法）
+  const bare = runPy(`
+import json, sys
+sys.modules['bpy'] = None
+import preflight_image as pf
+import backfill as bf
+print(json.dumps({
+    'package': bf.__package__,
+    'shared': bf.preflight_image_file is pf.preflight_image_file,
+    'bpy_free': sys.modules['bpy'] is None,
+}))
+`, [], CORE_DIR);
+  assert.equal(bare.package, '');
+  assert.equal(bare.shared, true);
+  assert.equal(bare.bpy_free, true);
+
+  // 3) 按路径直接执行实现与薄转发层：都只定义符号、exit 0
+  for (const rel of [IMPL_BACKFILL, SHIM_BACKFILL]) {
+    const res = spawnSync(PYTHON, [path.join(REPO_ROOT, rel)], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    assert.equal(res.status, 0, `${rel}:\n${res.stderr}`);
+  }
+});
+
 test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => {
-  const res = spawnSync(PYTHON, ['-m', 'unittest', 'material_backfill_checks.py'], {
-    cwd: HERE, encoding: 'utf8', timeout: 30_000, windowsHide: true,
+  // 从仓库根按路径交给 unittest（导入名 core.backends.blender.material_backfill_checks）；文件名不是 test_*.py，Python 分片的自动发现不会跑到它
+  const res = spawnSync(PYTHON, ['-m', 'unittest', IMPL_CHECKS], {
+    cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /Ran 5 tests/, res.stderr);
+  assert.match(res.stderr, /^OK$/m, res.stderr);
 });

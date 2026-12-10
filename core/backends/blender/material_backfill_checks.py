@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 """测试回填使用的 Blender 数据块、材质槽和节点连接协议。"""
+import os
 import sys
 import unittest
 from collections import namedtuple
 from types import SimpleNamespace as NS
 from unittest.mock import patch
+
+# 被测的回填实现是同目录的 backfill.py：从仓库根按 unittest 路径方式运行本文件时脚本目录不在 sys.path 上，这里显式接上
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import backfill
 
