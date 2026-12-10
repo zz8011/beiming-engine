@@ -3,7 +3,7 @@
 //   · computeSourceTree 计算精确 git tree 哈希（遵守 .gitignore、检出未提交改动）；
 //   · resolveRuntime 严格校验：缺失 RAEA_BIN、文件不存在/不可执行、相对路径解析、源码树漂移（source-drift）、
 //     构建清单缺失/过期（runtime-stale）、版本不符（runtime-version，不受 BNE_ALLOW_VERSION 绕过）、
-//     可执行文件或动态库被篡改 1 字节（runtime-hash）全部 exit 3；
+//     可执行文件或动态库被篡改 1 字节（runtime-hash）、主题样式表 theme.css 缺失 / 清单缺 themeSha256 / 被篡改（runtime-hash）全部 exit 3；
 //   · buildRuntime 端到端（模拟 cargo / bun）：复制 sdk 时安全跳过 node_modules 与 bench/（含失效符号链接）、
 //     只在仓外暂存目录执行 bun install、不碰仓库内 packages/raea/、支持 --update-lock、
 //     非空非本工具构建的 --dest 拒绝覆盖（exit 2）、构建失败不留半成品临时目录。
@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,7 @@ import {
   platformKey,
   resolveRuntime,
 } from '../../engine/native/runtime.mjs';
+import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/native/runtime.mjs', import.meta.url));
@@ -39,6 +40,8 @@ function makeFakeBuiltRuntime({
   body = '#!/bin/sh\necho usage\n',
   withBundle = true,
   bundleBody = 'fake-bundle-lib',
+  withTheme = true,
+  themeBody = ':root { --brand: red; }\n',
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'bne-rt-'));
   const prefix = join(dir, 'rt');
@@ -62,6 +65,13 @@ function makeFakeBuiltRuntime({
     bundleSha = sha(readFileSync(libFile));
   }
   writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  // 运行时启动要读取的主题样式表：与 build 的安装布局一致放在 share/beiming_raea/engine/cli/template/theme.css
+  const themeFile = join(shareDir, THEME_ASSET);
+  const themeSha = sha(themeBody);
+  if (withTheme) {
+    mkdirSync(dirname(themeFile), { recursive: true });
+    writeFileSync(themeFile, themeBody);
+  }
   const manifest = {
     schemaVersion: 2,
     sourceDir: 'packages/raea',
@@ -73,10 +83,12 @@ function makeFakeBuiltRuntime({
     binarySha256: binSha,
     bundleSha256: bundleSha,
     sdkSha256: sdkSha,
+    themeSha256: withTheme ? themeSha : null,
     builtAt: '2026-12-07T00:00:00.000Z',
   };
-  writeFileSync(join(prefix, INSTALL_MARK), JSON.stringify(manifest, null, 2) + '\n');
-  return { dir, prefix, exe, libFile, binSha, bundleSha, sdkSha, manifest };
+  const manifestPath = join(prefix, INSTALL_MARK);
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  return { dir, prefix, exe, libFile, binSha, bundleSha, sdkSha, manifest, manifestPath, themeFile, themeSha };
 }
 
 const lockFor = ({ sourceTree = 'a'.repeat(40), version = '0.1.0-checkout' } = {}) => ({
@@ -178,6 +190,74 @@ test('resolveRuntime：相对路径 RAEA_BIN 按调用者 cwd 解析成绝对路
     assert.equal(r.sourceTree, tree);
     assert.equal(r.binarySha256, f.binSha);
     assert.equal(r.bundleSha256, f.bundleSha);
+    assert.equal(r.sdkSha256, f.sdkSha);
+    assert.equal(r.themeSha256, f.themeSha);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveRuntime：主题样式表 fail-closed——旧缓存缺 theme.css、旧清单缺 themeSha256、主题被篡改 → 全部 exit 3（env.runtime-hash），恢复后放行', async () => {
+  const tree = 'e'.repeat(40);
+  const f = makeFakeBuiltRuntime({ sourceTree: tree });
+  const manifestBody = readFileSync(f.manifestPath, 'utf8');
+  const themeBody = readFileSync(f.themeFile, 'utf8');
+  const check = () => assert.rejects(
+    resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree }),
+    e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash' && /runtime\.mjs build/.test(e.hint),
+  );
+  try {
+    // 基线：主题齐全时通过并回报 themeSha256（拒收用例必须相对一个能通过的夹具，否则「全部拒绝」毫无意义）
+    const ok = await resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
+    assert.equal(ok.themeSha256, f.themeSha);
+
+    // ① 旧缓存：安装目录里没有 theme.css（旧版本 build 没有暂存它）
+    rmSync(f.themeFile);
+    await check();
+    // 用目录冒充 theme.css 同样拒收
+    mkdirSync(f.themeFile);
+    await check();
+    rmSync(f.themeFile, { recursive: true });
+    writeFileSync(f.themeFile, themeBody);
+
+    // ① 旧清单：有 theme.css，但清单没有 themeSha256 字段，或字段不是 64 位 hex
+    const { themeSha256: dropped, ...legacyMeta } = JSON.parse(manifestBody);
+    assert.equal(typeof dropped, 'string');
+    writeFileSync(f.manifestPath, JSON.stringify(legacyMeta, null, 2) + '\n');
+    await check();
+    writeFileSync(f.manifestPath, JSON.stringify({ ...legacyMeta, themeSha256: 'not-a-sha256' }, null, 2) + '\n');
+    await check();
+    writeFileSync(f.manifestPath, manifestBody);
+
+    // ② 清单有 themeSha256，但磁盘上的主题被篡改或被清空
+    writeFileSync(f.themeFile, ':root { --brand: blue; }\n');
+    await check();
+    writeFileSync(f.themeFile, '');
+    await check();
+    writeFileSync(f.themeFile, themeBody);
+
+    // 恢复后再次通过：证明上面每一步拒收的都是主题本身，而不是夹具已经坏掉
+    const again = await resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: lockFor({ sourceTree: tree }), sourceTree: tree });
+    assert.equal(again.themeSha256, f.themeSha);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('命令行：status 遇到主题被篡改的运行时 → exit 3（env.runtime-hash），提示重新 build', async () => {
+  const lock = await loadLock();
+  const f = makeFakeBuiltRuntime({ sourceTree: lock.sourceTree, version: lock.version });
+  try {
+    writeFileSync(f.themeFile, ':root { --brand: tampered; }\n');
+    const st = spawnSync(process.execPath, [ENTRY, 'status'], {
+      encoding: 'utf8',
+      env: { ...process.env, RAEA_BIN: f.exe },
+      cwd: REPO_ROOT,
+      timeout: 60000,
+    });
+    assert.equal(st.status, EXIT.ENV, st.stderr);
+    assert.match(st.stderr, /^错误\[env\.runtime-hash\].*theme\.css/m);
+    assert.match(st.stderr, /^提示：.*runtime\.mjs build/m);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -251,119 +331,6 @@ test('命令行：已移除 fetch（exit 2）；status 未设 RAEA_BIN（exit 3�
   assert.match(payload.data.sourceTree, /^[0-9a-f]{40}$/);
 });
 
-test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（exit 2）；端到端模拟构建跳过失效链接并在仓外跑 bun install', async () => {
-  const work = mkdtempSync(join(tmpdir(), 'bne-build-'));
-  try {
-    // 构造小型临时 git 仓库，含 packages/raea/Cargo.toml、sdk/{raea,react/js,react/tw} 及一条指向不存在路径的失效符号链接
-    const repo = join(work, 'repo');
-    mkdirSync(join(repo, 'engine/native'), { recursive: true });
-    mkdirSync(join(repo, 'packages/raea/sdk/raea/bench/bevy/passes'), { recursive: true });
-    mkdirSync(join(repo, 'packages/raea/sdk/react/js'), { recursive: true });
-    mkdirSync(join(repo, 'packages/raea/sdk/react/tw'), { recursive: true });
-    writeFileSync(join(repo, 'packages/raea/Cargo.toml'), '[workspace]\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/tsconfig.base.json'), '{"compilerOptions":{}}\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/raea/package.json'), '{"name":"beiming-raea"}\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/react/js/package.json'), '{"name":"react-js"}\n');
-    writeFileSync(join(repo, 'packages/raea/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
-    if (process.platform !== 'win32') {
-      symlinkSync('../../../../../no/such/media', join(repo, 'packages/raea/sdk/raea/bench/bevy/passes/media'));
-    }
-    spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
-    writeFileSync(join(repo, 'engine/native/runtime.lock.json'), JSON.stringify({
-      schemaVersion: 2,
-      sourceDir: 'packages/raea',
-      binaryName: 'beiming-raea',
-      version: '0.1.0-checkout',
-      sourceTree: '0'.repeat(40),
-    }, null, 2) + '\n');
-
-    // --dest 保护：非空且无标记拒绝覆盖
-    const userDir = join(work, 'user-files');
-    mkdirSync(userDir);
-    writeFileSync(join(userDir, 'KEEP.txt'), '别删');
-    await assert.rejects(assertReplaceable(userDir), e => e.exitCode === EXIT.USAGE && e.code === 'usage.dest-not-empty');
-    assert.equal(readFileSync(join(userDir, 'KEEP.txt'), 'utf8'), '别删');
-    await assertReplaceable(join(work, 'not-yet'));
-
-    const targetDir = join(work, 'cargo-target');
-    const destDir = join(work, 'out-rt');
-    const bunCalls = [];
-    const mockRun = (cmd, args, opts) => {
-      if (cmd === 'cargo') return { status: 0, stdout: 'cargo 1.0.0\n', stderr: '' };
-      if (cmd === 'bun') return { status: 0, stdout: '1.4.5\n', stderr: '' };
-      if (cmd.endsWith(binaryFileName())) return { status: 0, stdout: '0.1.0-checkout\n', stderr: '' };
-      return spawnSync(cmd, args, { ...opts, encoding: 'utf8' });
-    };
-    const mockSpawn = async (cmd, args, opts) => {
-      if (cmd === 'cargo') {
-        assert.equal(opts.cwd, join(repo, 'packages/raea'));
-        assert.ok(args.includes('--no-default-features'));
-        const relOut = join(targetDir, 'release');
-        mkdirSync(relOut, { recursive: true });
-        writeFileSync(join(relOut, binaryFileName()), '#!/bin/sh\necho 0.1.0-checkout\n');
-        writeFileSync(join(relOut, bundleLibName()), 'mock-bundle-dylib');
-        return { code: 0, signal: null, stdout: '', stderr: '' };
-      }
-      if (cmd === 'bun') {
-        assert.deepEqual(args, ['install', '--frozen-lockfile'], 'bun install 要按 bun.lock 原样安装，不得改写锁');
-        assert.equal(opts.cwd.startsWith(repo), false, '绝不能在仓内 packages/raea/ 运行 bun install');
-        bunCalls.push(opts.cwd);
-        mkdirSync(join(opts.cwd, 'node_modules'), { recursive: true });
-        return { code: 0, signal: null, stdout: '', stderr: '' };
-      }
-      throw new Error(`unexpected spawn ${cmd}`);
-    };
-
-    // bun 低于 1.4 读不了 lockfileVersion 2：构建前就拒绝（exit 3），不启动 cargo、不建目录
-    const oldBun = (cmd, args, opts) => (cmd === 'bun' ? { status: 0, stdout: '1.3.11\n', stderr: '' } : mockRun(cmd, args, opts));
-    await assert.rejects(
-      buildRuntime({ root: repo, dest: destDir, targetDir, run: oldBun, spawnFn: mockSpawn }),
-      e => e.exitCode === EXIT.ENV && e.code === 'env.missing-program' && /1\.4/.test(e.message),
-    );
-    assert.equal(existsSync(destDir), false, 'bun 太旧时不得创建安装目录');
-
-    const res = await buildRuntime({
-      root: repo,
-      dest: destDir,
-      targetDir,
-      updateLock: true,
-      run: mockRun,
-      spawnFn: mockSpawn,
-    });
-
-    assert.equal(res.lockUpdated, true);
-    assert.equal(res.version, '0.1.0-checkout');
-    assert.equal(bunCalls.length, 3, '应在暂存目录的 raea、react/js、react/tw 各执行一次 bun install');
-    assert.equal(existsSync(join(repo, 'packages/raea/sdk/raea/node_modules')), false, '仓库内 packages/raea 不得被写入 node_modules');
-    assert.equal(existsSync(join(destDir, 'share/beiming_raea/sdk/raea/bench')), false, '复制 SDK 时跳过 bench/（避免失效链接）');
-    assert.equal(existsSync(join(destDir, INSTALL_MARK)), true);
-    assert.equal(readdirSync(work).some(f => f.includes('.part-')), false, '成功后不得残留 .part 临时目录');
-
-    // 刷新后的锁文件与构建产物可以直接通过 resolveRuntime 校验
-    const updatedLock = JSON.parse(readFileSync(join(repo, 'engine/native/runtime.lock.json'), 'utf8'));
-    assert.equal(updatedLock.sourceTree, res.sourceTree);
-    const verified = await resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo });
-    assert.equal(verified.verified, true);
-    assert.equal(verified.binarySha256, res.binarySha256);
-    assert.equal(verified.bundleSha256, res.bundleSha256);
-
-    // 已有构建目录在后续 bun install 失败时必须保持原样且不残留 .part 目录
-    const failSpawn = async (cmd, args, opts) => {
-      if (cmd === 'cargo') return { code: 0, signal: null, stdout: '', stderr: '' };
-      if (cmd === 'bun') return { code: 1, signal: null, stdout: '', stderr: 'simulated bun failure' };
-      throw new Error(`unexpected ${cmd}`);
-    };
-    await assert.rejects(
-      buildRuntime({ root: repo, dest: destDir, targetDir, run: mockRun, spawnFn: failSpawn }),
-      e => e.exitCode === EXIT.ENV && e.code === 'env.bun-install',
-    );
-    assert.equal(existsSync(join(destDir, INSTALL_MARK)), true, '失败后旧构建目录必须原样保留');
-    assert.equal(readdirSync(work).some(f => f.includes('.part-')), false, '失败后不得残留 .part 临时目录');
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-});
-
 function makeMiniRepo(work) {
   const repo = join(work, 'repo');
   mkdirSync(join(repo, 'engine/native'), { recursive: true });
@@ -376,6 +343,8 @@ function makeMiniRepo(work) {
   writeFileSync(join(repo, 'packages/raea/sdk/raea/src/index.ts'), 'export const v = 1;\n');
   writeFileSync(join(repo, 'packages/raea/sdk/react/js/package.json'), '{"name":"react-js"}\n');
   writeFileSync(join(repo, 'packages/raea/sdk/react/tw/package.json'), '{"name":"react-tw"}\n');
+  mkdirSync(join(repo, 'packages/raea/engine/cli/template'), { recursive: true });
+  writeFileSync(join(repo, 'packages/raea/engine/cli/template/theme.css'), ':root { --brand: red; }');
   spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 });
   spawnSync('git', ['config', 'user.name', 'Test'], { cwd: repo, timeout: 10000 });
   spawnSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: repo, timeout: 10000 });

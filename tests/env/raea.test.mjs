@@ -28,6 +28,9 @@ function fakeRuntime({ version = LOCK.version, sourceTree = LOCK.sourceTree, bod
   fs.mkdirSync(sdkDir, { recursive: true });
   fs.writeFileSync(path.join(sdkDir, 'index.ts'), 'export const ok = true;\n');
   const sdkSha = hashSdkTree(path.join(dir, 'share', 'beiming_raea', 'sdk'));
+  const themeBody = ':root { --brand: red; }\n';
+  fs.mkdirSync(path.join(dir, 'share', 'beiming_raea', 'engine', 'cli', 'template'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'share', 'beiming_raea', 'engine', 'cli', 'template', 'theme.css'), themeBody);
   if (version !== null) {
     fs.writeFileSync(path.join(dir, 'share', 'beiming_raea', 'VERSION'), version + '\n');
   }
@@ -43,6 +46,7 @@ function fakeRuntime({ version = LOCK.version, sourceTree = LOCK.sourceTree, bod
       binarySha256: manifestSha ?? sha,
       bundleSha256: bundleSha,
       sdkSha256: sdkSha,
+      themeSha256: createHash('sha256').update(themeBody).digest('hex'),
       builtAt: '2026-12-07T00:00:00.000Z',
     }, null, 2) + '\n');
   }

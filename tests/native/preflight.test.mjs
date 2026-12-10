@@ -28,6 +28,9 @@ function setup({ git = true } = {}) {
   mkdirSync(join(rt, 'bin'), { recursive: true });
   mkdirSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
   writeFileSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  const themeBody = ':root { --brand: red; }\n';
+  mkdirSync(join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template'), { recursive: true });
+  writeFileSync(join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template', 'theme.css'), themeBody);
   const exe = join(rt, 'bin', process.platform === 'win32' ? 'beiming-raea.cmd' : 'beiming-raea');
   // 假运行时：render 子命令睡 30 秒（模拟长渲染，供中断测试），其余打印 usage
   writeFileSync(exe, process.platform === 'win32' ? '@echo usage\r\n' : '#!/bin/sh\nif [ "$1" = render ]; then echo "$$" > "$BNE_TEST_PIDFILE"; exec sleep 30; fi\necho usage\n');
@@ -47,6 +50,7 @@ function setup({ git = true } = {}) {
     binarySha256: sha(readFileSync(exe)),
     bundleSha256: sha(readFileSync(libFile)),
     sdkSha256: hashSdkTree(join(rt, 'share', 'beiming_raea', 'sdk')),
+    themeSha256: sha(themeBody),
     builtAt: '2026-12-07T00:00:00.000Z',
   }, null, 2) + '\n');
   const film = join(root, 'films', 'demo');

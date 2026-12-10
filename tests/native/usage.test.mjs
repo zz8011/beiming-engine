@@ -76,6 +76,9 @@ function setup() {
   mkdirSync(join(rt, 'bin'), { recursive: true });
   mkdirSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
   writeFileSync(join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  const themeBody = ':root { --brand: red; }\n';
+  mkdirSync(join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template'), { recursive: true });
+  writeFileSync(join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template', 'theme.css'), themeBody);
   const exe = join(rt, 'bin', 'beiming-raea');
   writeFileSync(exe, FAKE);
   chmodSync(exe, 0o755);
@@ -94,6 +97,7 @@ function setup() {
     binarySha256: sha(readFileSync(exe)),
     bundleSha256: sha(readFileSync(libFile)),
     sdkSha256: hashSdkTree(join(rt, 'share', 'beiming_raea', 'sdk')),
+    themeSha256: sha(themeBody),
     builtAt: '2026-12-07T00:00:00.000Z',
   }, null, 2) + '\n');
   const film = join(root, 'films', 'demo');
