@@ -1081,22 +1081,46 @@ test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符
     }
   });
 
-  // P2-6：环样本边必须跳过冻结债务边（beiming/cards->beiming/sources/blender 是冻结债务，不应被当成新环样本）
+  // P2-6（Stage 3 清零锁定）：LEGACY_BEIMING_CYCLE_EDGE_DEBT 必须为空，任何 beiming/* 组件环（包括旧 debt 边 cards <-> sources/blender）均须被 dag-cycle 拦截
   withFixture(({ root, put, setOwnership, setSizeBudget }) => {
     const entries = [...registered, 'cards', 'sources/blender'];
     setOwnership(entries);
     setSizeBudget(defaultBudgetFor(entries));
-    // 既有冻结债务边：cards -> sources/blender
     put('beiming/cards/debt.mjs', "import '../sources/blender/b.mjs';\nexport const d = 1;\n");
-    // 新增的真正成环边：cards -> api -> sources/blender -> cards
-    put('beiming/cards/new-edge.mjs', "import '../api/public.mjs';\nexport const n = 1;\n");
-    put('beiming/api/public.mjs', "import '../sources/blender/b.mjs';\nexport const p = 1;\n");
-    put('beiming/sources/blender/b.mjs', "import '../../cards/new-edge.mjs';\nexport const b = 1;\n");
+    put('beiming/sources/blender/b.mjs', "import '../../cards/debt.mjs';\nexport const b = 1;\n");
     const result = checkArchitecture(root);
     const cycles = result.problems.filter((p) => p.rule === 'dag-cycle');
     assert.equal(cycles.length, 1, JSON.stringify(result.problems));
-    assert.notEqual(cycles[0].file, 'beiming/cards/debt.mjs', '环样本边不得取冻结债务边文件');
+    assert.match(cycles[0].message, /beiming\/cards <-> beiming\/sources\/blender/);
   });
+});
+
+test('Stage 3 锁定：LEGACY_BEIMING_CYCLE_EDGE_DEBT 已随 W4-R2 退役 host/offscreen 彻底归零（size === 0），原 11 条历史债边绝不再现', async () => {
+  const { LEGACY_BEIMING_CYCLE_EDGE_DEBT } = await import('./guard.mjs');
+  // 严格锁定空集合：W4-R2 退役 host/offscreen 后，最后的 cards -> host 兜底边（cards/_raster -> host/offscreen）
+  // 已一并清除，连同 W2 各波清零的历史环边债，LEGACY_BEIMING_CYCLE_EDGE_DEBT 不得再保留任何边。
+  assert.equal(
+    LEGACY_BEIMING_CYCLE_EDGE_DEBT.size,
+    0,
+    '环边债务表必须彻底归零（W4-R2 退役 host/offscreen 后不得再保留任何 cards -> host 兜底边）',
+  );
+  // 原 11 条历史环边债已随 W2 各波（blender/assembly/chassis/fire-breath/api 等）清零，绝不再现，防止退化回填
+  const clearedHistorically = [
+    'beiming/sources/three->beiming/api',
+    'beiming/cards->beiming/sources/blender',
+    'beiming/cards->beiming/sources/three',
+    'beiming/host->beiming/cards',
+    'beiming/host->beiming/sources',
+    'beiming/host->beiming/sources/three',
+    'beiming/sources/blender->beiming/comp',
+    'beiming/sources/blender->beiming/sources',
+    'beiming/sources/core->beiming/comp',
+    'beiming/kernel/conformance->beiming/host',
+    'beiming/kernel/conformance->beiming/sources/blender',
+  ];
+  for (const cleared of clearedHistorically) {
+    assert.ok(!LEGACY_BEIMING_CYCLE_EDGE_DEBT.has(cleared), `已清零的历史债边 ${cleared} 不得回填`);
+  }
 });
 
 test('已提交的两个同目录文件在祖先变为仓外软链后均不参与扫描', () => {
@@ -1235,4 +1259,12 @@ test('EXP-PR13-P2-1：无空格二元续行回归矩阵——`seq+` 换行不是
       assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file), [`core/foundation/${name}.mjs`]);
     });
   }
+});
+
+test('T2.5a：FIXED_TMP_DEBT 已彻底清零，chassis/fncheck 重新引入固定 .tmp 必报 no-fixed-tmp', () => {
+  const files = ['beiming/sources/core/chassis/build.mjs', 'beiming/sources/core/fncheck/cycles/build.mjs'];
+  withFixture(({ root, put }) => {
+    for (const file of files) put(file, 'export const tmp = (bin) => `${bin}.${process.pid}.tmp`;\n');
+    assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file).sort(), [...files].sort());
+  });
 });

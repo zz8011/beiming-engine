@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { probeOffscreenGpu } from '../../../../host/offscreen/host.mjs';
+import { probeOffscreenGpu } from '../../../../../core/backends/webgpu/host.mjs';
 import * as original from '../../../particle/premult/three.js';
 import { blendPremultStep, composePremultFragment, create } from './raster.mjs';
 

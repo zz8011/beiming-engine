@@ -6,7 +6,7 @@
 // 统一 WebGPU/TSL 无头离屏宿主（Node + Dawn WebGPU）：
 // 1. 吸收 engine/offscreen/host.mjs 帧时钟、对齐读回池与 RenderTarget 生命周期管理；
 // 2. 内置三重稳定性防护：installEngineEmptyDrawGuard、installTextureNodeNullGuard、15s 超时 + 强制 releaseDevice；
-// 3. 承载 probeOffscreenGpu / compareHostFrames / linearRgbaToUint8，彻底替代旧实验桩 beiming/host/offscreen/host.mjs。
+// 3. 承载 probeOffscreenGpu / compareHostFrames / linearRgbaToUint8，作为统一离屏实验宿主的唯一实现。
 
 import { clearTimeout, setTimeout } from 'node:timers';
 import { CoreError } from '../../kernel/errors.mjs';

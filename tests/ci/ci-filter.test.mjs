@@ -742,7 +742,7 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.match(fullDraft.stdout, /^is_draft=false$/m);
   assert.match(fullDraft.stdout, /^run_render=true$/m);
 
-  // CLI：真实仓库下 --tia 精准收窄 core/backends/webgpu/host.mjs 至 0 自托管槽位
+  // CLI：真实仓库下 --tia 精准收窄 core/backends/webgpu/host.mjs 至 1 个自托管隔离槽位（tests-beiming-a）+ 2 个托管 ubuntu 槽位
   const tiaRun = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--tia', '--render-runner', 'hybrid'], {
     cwd: REPO,
     input: Buffer.from('core/backends/webgpu/host.mjs\0'),
@@ -751,8 +751,10 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.equal(tiaRun.status, 0, tiaRun.stderr);
   assert.match(tiaRun.stdout, /^is_draft=false$/m);
   const tiaPlan = JSON.parse(/^plan=(.+)$/m.exec(tiaRun.stdout)[1]);
-  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-rest-b']);
-  assert.equal(tiaPlan.render[0].runs_on, 'ubuntu-24.04', '独立 v4 core 模块经 --tia 收窄后应 0 占用自托管槽位');
+  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-beiming-a', 'tests-beiming-b', 'tests-rest-b']);
+  assert.deepEqual(tiaPlan.render[0].runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu'], '经 --tia 收窄后应仅占 1 个自托管隔离槽位（tests-beiming-a）');
+  assert.equal(tiaPlan.render[1].runs_on, 'ubuntu-24.04');
+  assert.equal(tiaPlan.render[2].runs_on, 'ubuntu-24.04');
 });
 
 test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行 GITHUB_OUTPUT 键值与一行 plan=', t => {
