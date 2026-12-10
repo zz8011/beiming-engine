@@ -329,10 +329,12 @@ export function resolveNpmCliJs({
   return null;
 }
 
-/** 隔离冒烟子进程的环境：清空 NODE_PATH，并摘掉 NODE_OPTIONS（--import / --require 预加载会穿透隔离）。 */
+/** 隔离冒烟与 npm pack 子进程的环境：清空 NODE_PATH，并大小写无关摘掉 NODE_OPTIONS（--import / --require 预加载会穿透隔离）。 */
 function buildIsolatedEnv() {
   const childEnv = { ...process.env, NODE_PATH: '' };
-  delete childEnv.NODE_OPTIONS;
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === 'NODE_OPTIONS') delete childEnv[key];
+  }
   return childEnv;
 }
 
@@ -366,7 +368,7 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
     const packRun = spawnSync(
       process.execPath,
       [npmCliJs, 'pack', '--json', '--ignore-scripts', '--pack-destination', packDir],
-      { cwd: absRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 },
+      { cwd: absRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: buildIsolatedEnv() },
     );
     const leakedRootTarballs = [...listRootTarballs(absRoot)].filter((name) => !beforeTarballs.has(name));
     // 无论 pack 成败，先清掉 npm pack 落在仓库根目录的压缩包

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { licenseIds, parseReuseToml } from '../../tools/compliance/lib/reuse.mjs';
 import { EXPECTED_MCP_VERBS, findNodeModulesInAncestors, resolveNpmCliJs, smokePackedPackages, validatePackedFiles } from '../../tools/smoke-packed-packages.mjs';
 
@@ -205,7 +205,7 @@ test('findNodeModulesInAncestors 沿完整祖先链 Fail-Closed 识别 node_modu
   const realBase = path.join(base, 'realbase');
   mkdirSync(path.join(realBase, 'deep', 'real', 'a', 'b'), { recursive: true });
   mkdirSync(path.join(realBase, 'deep', 'node_modules'));
-  symlinkSync(path.join(realBase, 'deep', 'real'), path.join(base, 'link'), 'dir');
+  symlinkSync(path.join(realBase, 'deep', 'real'), path.join(base, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
   const viaLink = findNodeModulesInAncestors(path.join(base, 'link', 'a', 'b'));
   assert.equal(viaLink, realpathSync(path.join(realBase, 'deep')), '字面路径没有 node_modules 时仍应沿 realpath 链命中');
 });
@@ -302,7 +302,8 @@ test('冒烟结果只认带 nonce 的结果帧：被测模块打印 {"ok":true} 
 
 test('负例：宿主 NODE_OPTIONS --import 预加载不得穿透隔离冒烟（幻影依赖仍被识破）', (t) => {
   const base = tempBase(t, 'bm-pack-node-options-');
-  writeFileSync(path.join(base, 'preload.mjs'), "import { register } from 'node:module';\nregister('./hooks.mjs', import.meta.url);\n");
+  const preloadPath = path.join(base, 'preload.mjs');
+  writeFileSync(preloadPath, "import { register } from 'node:module';\nregister('./hooks.mjs', import.meta.url);\n");
   writeFileSync(path.join(base, 'hooks.mjs'), [
     'export const resolve = (specifier, context, next) => (',
     "  specifier === 'nonexistent-phantom-dep-xyz' ? { url: 'data:text/javascript,export default 0', shortCircuit: true } : next(specifier, context)",
@@ -311,7 +312,7 @@ test('负例：宿主 NODE_OPTIONS --import 预加载不得穿透隔离冒烟（
   ].join('\n'));
   const repo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createMcpServer = () => null;\n" });
   const saved = process.env.NODE_OPTIONS;
-  process.env.NODE_OPTIONS = `--import=${path.join(base, 'preload.mjs')}`;
+  process.env.NODE_OPTIONS = `--import=${pathToFileURL(preloadPath).href}`;
   try {
     const { error } = runSmoke(repo);
     assert.equal(error?.code, 'contract.phantom-dependency', error?.message);
