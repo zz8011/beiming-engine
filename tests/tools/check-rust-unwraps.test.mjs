@@ -114,6 +114,27 @@ pub fn choose(x: Option<u32>) -> u32 {
   assert.deepEqual(hits.map(h => h.line), [18]);
 });
 
+test('泛型函数头中的逗号属于测试函数，生产泛型函数照常检查', () => {
+  const source = `#[cfg(test)] fn helper<T: Into<Result<U, V>>, U, V>(x: Option<T>) { x.unwrap(); }
+fn prod<T, U>(x: Option<T>) { x.unwrap(); }`;
+  assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }]);
+});
+
+test('结构体解构后的分支体仍在测试属性范围内，下一条生产分支可见', () => {
+  const source = `fn f(s: S) { match s {
+    #[cfg(test)] S { v } => v.unwrap(),
+    S { v } => v.unwrap(),
+  } }`;
+  assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 3 }]);
+});
+
+test('内部 cfg 属性作用于整文件或当前模块，包括其中的嵌套项', () => {
+  const body = 'mod sub { fn a() { Some(1).unwrap(); } } fn b() { Some(2).unwrap(); }';
+  assert.deepEqual(findProductionUnwrapsInSource(`#![cfg(test)] ${body}`), []);
+  const source = `mod tests { #![cfg(test)] ${body} }\nmod prod { #![cfg(not(test))] ${body} }`;
+  assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }, { line: 2 }]);
+});
+
 test('P1-1 无尾随逗号末项：#[cfg(test)] 末项遇到外层 } ) ] 时不消耗、深度不变负，后续生产 .unwrap() 100% 检出', () => {
   const tail = `
 pub fn after(x: Option<i32>) -> i32 {

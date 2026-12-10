@@ -6,7 +6,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -29,21 +29,24 @@ const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const toPosix = (rel) => String(rel).split(path.sep).join('/');
 const sha256Bytes = (buf) => createHash('sha256').update(buf).digest('hex');
 
-function canonicalizePath(targetAbs) {
+function canonicalizePath(targetAbs, links = new Set()) {
   const resolved = path.resolve(targetAbs);
   const tail = [];
   let cursor = resolved;
-  while (!existsSync(cursor)) {
+  let stat;
+  while (!(stat = lstatSync(cursor, { throwIfNoEntry: false }))) {
     const parent = path.dirname(cursor);
     if (parent === cursor) return resolved;
     tail.unshift(path.basename(cursor));
     cursor = parent;
   }
-  try {
-    return path.join(realpathSync(cursor), ...tail);
-  } catch {
-    return resolved;
+  if (stat.isSymbolicLink()) {
+    if (links.has(cursor)) throw new CliError('usage.invalid-path', `输出路径包含循环链接：${cursor}`);
+    links.add(cursor);
+    const target = path.resolve(path.dirname(cursor), readlinkSync(cursor));
+    return path.join(canonicalizePath(target, links), ...tail);
   }
+  return path.join(realpathSync(cursor), ...tail);
 }
 
 function canonicalizeEntryPath(targetAbs) {
@@ -64,7 +67,8 @@ function matchScannedTopDir(canonRoot, candidateAbs) {
 /** 校验清单输出路径不得落入任何被扫描的归档/基线根目录内，防止自指漂移。 */
 export function findScannedDirForOutPath(rootAbs, outAbs) {
   const canonRoot = canonicalizePath(rootAbs);
-  return matchScannedTopDir(canonRoot, canonicalizeEntryPath(outAbs))
+  return matchScannedTopDir(path.resolve(rootAbs), path.resolve(outAbs))
+    ?? matchScannedTopDir(canonRoot, canonicalizeEntryPath(outAbs))
     ?? matchScannedTopDir(canonRoot, canonicalizePath(outAbs));
 }
 
@@ -89,9 +93,9 @@ function collectTreeFiles(dirAbs, baseRel = '', { skipTopLevelDirs = new Set() }
   return out;
 }
 
-function summarizeDirectory(rootAbs, relPath, { category, retainedInMain, reason, skipTopLevelDirs = new Set() }) {
+function summarizeDirectory(rootAbs, relPath, { category, retainedInMain, reason, parentExists = true, skipTopLevelDirs = new Set() }) {
   const dirAbs = path.join(rootAbs, relPath);
-  const exists = existsSync(dirAbs) && lstatSync(dirAbs).isDirectory();
+  const exists = parentExists && Boolean(lstatSync(dirAbs, { throwIfNoEntry: false })?.isDirectory());
   const files = exists ? collectTreeFiles(dirAbs, '', { skipTopLevelDirs }) : [];
   files.sort((a, b) => byCodePoint(a.rel, b.rel));
 
@@ -119,7 +123,8 @@ function summarizeDirectory(rootAbs, relPath, { category, retainedInMain, reason
 
 function discoverFilmEntries(rootAbs) {
   const filmsRoot = path.join(rootAbs, 'films');
-  const names = existsSync(filmsRoot)
+  const parentExists = Boolean(lstatSync(filmsRoot, { throwIfNoEntry: false })?.isDirectory());
+  const names = parentExists
     ? readdirSync(filmsRoot, { withFileTypes: true })
       .filter((e) => e.isDirectory() && !SKIP_DIR_NAMES.has(e.name) && !e.name.startsWith('.'))
       .map((e) => e.name)
@@ -137,6 +142,7 @@ function discoverFilmEntries(rootAbs) {
     return summarizeDirectory(rootAbs, `films/${name}`, {
       category: retained ? 'film-baseline' : 'film-archive',
       retainedInMain: retained,
+      parentExists,
       skipTopLevelDirs: new Set(['out', 'audio_cache', 'frames', 'stills']),
       reason: retained
         ? (name === 'beiming-10s'

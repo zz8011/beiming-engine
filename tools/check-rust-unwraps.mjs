@@ -187,16 +187,17 @@ function isTestCfgAttr(tokens, hashIndex) {
   // 匹配「可证为 test-only」的 #[cfg(...)]（如 #[cfg(test)]、#[cfg(all(..., test, ...))]）以及独立 #[test] / #[*::test]；
   // #[cfg(any(test, ...))]、#[cfg(not(test))] 等并非 test-only，绝不跳过。
   let idx = hashIndex + 1;
-  if (tokens[idx]?.value === '!') return { isAttr: true, isTest: false, end: findBalanced(tokens, idx + 1, '[', ']') };
+  const isInner = tokens[idx]?.value === '!';
+  if (isInner) idx += 1;
   if (tokens[idx]?.value !== '[') return { isAttr: false, isTest: false, end: hashIndex };
   const closeBracket = findBalanced(tokens, idx, '[', ']');
   if (closeBracket === -1) return { isAttr: true, isTest: false, end: hashIndex };
 
   const inner = tokens.slice(idx + 1, closeBracket);
-  if (inner.length === 1 && inner[0]?.kind === 'ident' && inner[0].value === 'test') {
+  if (!isInner && inner.length === 1 && inner[0]?.kind === 'ident' && inner[0].value === 'test') {
     return { isAttr: true, isTest: true, end: closeBracket };
   }
-  if (inner.length >= 3 && inner[inner.length - 1]?.kind === 'ident' && inner[inner.length - 1].value === 'test'
+  if (!isInner && inner.length >= 3 && inner[inner.length - 1]?.kind === 'ident' && inner[inner.length - 1].value === 'test'
     && inner[inner.length - 2]?.value === ':' && inner[inner.length - 3]?.value === ':') {
     return { isAttr: true, isTest: true, end: closeBracket };
   }
@@ -204,7 +205,7 @@ function isTestCfgAttr(tokens, hashIndex) {
     const parenClose = findBalanced(inner, 1, '(', ')');
     const expr = inner.slice(2, parenClose === -1 ? inner.length : parenClose);
     if (isProvablyTestOnly(expr)) {
-      return { isAttr: true, isTest: true, end: closeBracket };
+      return { isAttr: true, isTest: true, isInner, end: closeBracket };
     }
   }
   return { isAttr: true, isTest: false, end: closeBracket };
@@ -308,6 +309,16 @@ export function findProductionUnwrapsInSource(source) {
           continue;
         }
         i = Math.max(i + 1, attr.end + 1);
+        if (attr.isInner) {
+          // 内部属性覆盖所在块的余部。文件级作用域自然延伸到输入末尾。
+          let depth = 1;
+          while (depth && i < tokens.length) {
+            if (tokens[i].value === '{') depth += 1;
+            if (tokens[i].value === '}') depth -= 1;
+            i += 1;
+          }
+          continue;
+        }
         // 跳过同个 item 上的其余 #[...] 属性
         while (i < tokens.length && tokens[i].kind === 'sym' && tokens[i].value === '#' && tokens[i + 1]?.value === '[') {
           const nextEnd = findBalanced(tokens, i + 1, '[', ']');
@@ -315,11 +326,11 @@ export function findProductionUnwrapsInSource(source) {
           i = nextEnd + 1;
         }
         // 前进到该 item 的闭合 }、终止 ; 或顶层 ,（struct 字段 / enum variant / match arm 以逗号结尾）。
-        // 只有花括号、圆括号、方括号深度都为 0 的逗号/分号才是 item 边界，严禁误吞后续生产代码。
+        // 只有泛型参数与各括号深度都为 0 的逗号/分号才是 item 边界，严禁误吞后续生产代码。
         let braceDepth = 0;
         let parenDepth = 0;
         let bracketDepth = 0;
-        let sawBrace = false;
+        let angleDepth = 0;
         while (i < tokens.length) {
           const val = tokens[i].value;
           // 深度为 0 时遇到的闭合符属于外层结构（如无尾随逗号的 #[cfg(test)] 末项后面的 } ) ]）：
@@ -327,10 +338,11 @@ export function findProductionUnwrapsInSource(source) {
           if ((val === '}' && braceDepth === 0) || (val === ')' && parenDepth === 0) || (val === ']' && bracketDepth === 0)) break;
           if (val === '{') {
             braceDepth += 1;
-            sawBrace = true;
           } else if (val === '}') {
             braceDepth -= 1;
-            if (sawBrace && braceDepth === 0) {
+            const next = tokens[i + 1]?.value;
+            const patternContinues = (next === '=' && tokens[i + 2]?.value === '>') || next === 'if' || next === '|';
+            if (!braceDepth && !parenDepth && !bracketDepth && !angleDepth && !patternContinues) {
               i += 1;
               break;
             }
@@ -342,7 +354,12 @@ export function findProductionUnwrapsInSource(source) {
             bracketDepth += 1;
           } else if (val === ']') {
             bracketDepth -= 1;
-          } else if ((val === ';' || val === ',') && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+          } else if (val === '<' && !braceDepth && !parenDepth && !bracketDepth
+            && (angleDepth || tokens[i - 2]?.value === 'fn' || tokens[i - 1]?.value === ':')) {
+            angleDepth += 1;
+          } else if (val === '>' && angleDepth && !braceDepth && !parenDepth && !bracketDepth && tokens[i - 1]?.value !== '-') {
+            angleDepth -= 1;
+          } else if ((val === ';' || val === ',') && !braceDepth && !parenDepth && !bracketDepth && !angleDepth) {
             i += 1;
             break;
           }

@@ -16,14 +16,14 @@ const IMPORT_RE = new RegExp(
     `(?:^|[^\\w$.])(?:import|export)(?:\\s+|(?=[{*]))${IMPORT_CLAUSE}\\s*from\\s*["']([^"'\\n]+)["']`,
     `(?:^|[\\n;])[ \\t]*import[ \\t]*["']([^"'\\n]+)["']`,
     `(?:^|[^\\w$.])import\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
-    `(?:^|[^\\w$])require\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
+    `(?<![\\w$.])(?<!\\.\\s*)(?:module\\s*\\.\\s*)?require\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
     `\\bnew\\s+URL\\(\\s*["']([^"'\\n]+)["']\\s*,\\s*import\\.meta\\.url\\b`,
   ].join('|'),
   'g',
 );
-const PY_FROM_PAREN_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]*\(([^)]*)\)/gm;
-const PY_FROM_LINE_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]+([^(\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
-const PY_IMPORT_LINE_RE = /^[ \t]*import[ \t]+([^\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
+const PY_FROM_PAREN_RE = /(?:^|;)[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]*\(([^)]*)\)/gm;
+const PY_FROM_LINE_RE = /(?:^|;)[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]+([^(\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
+const PY_IMPORT_LINE_RE = /(?:^|;)[ \t]*import[ \t]+([^\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
 const STRING_LITERAL_RE = /["'`]([^"'\n]{3,200})["'`]/g;
 const PY_DOTTED_RE = /^[a-z]\w*(?:\.\w+)+$/;
 const JS_EXTS = ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'];
@@ -32,7 +32,9 @@ function isPy(file) {
   return file.endsWith('.py');
 }
 
-function extractPySpecs(src) {
+function extractPySpecs(source) {
+  // 字符串和注释中的分号不能开始导入语句；保留真正语句之间的换行。
+  const src = source.replace(/"""(?:\\[\s\S]|(?!""")[^\\])*"""|'''(?:\\[\s\S]|(?!''')[^\\])*'''|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|#[^\n]*/g, ' ');
   const specs = [];
   const addFrom = (baseMod, rawNames) => {
     specs.push(baseMod);
@@ -110,7 +112,7 @@ export function buildTiaGraph(repoRoot, { trackedFiles = null, suites = null } =
   for (const f of tracked) {
     if (!CODE_EXT_RE.test(f) || IGNORED_CODE_PREFIX_RE.test(f)) continue;
     const abs = path.join(repoRoot, f);
-    if (!fs.existsSync(abs)) continue;
+    if (!fs.lstatSync(abs, { throwIfNoEntry: false })?.isFile()) continue;
     code.set(f, fs.readFileSync(abs, 'utf8'));
   }
 
