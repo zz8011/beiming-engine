@@ -262,7 +262,7 @@ print(json.dumps({
 });
 
 test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => {
-  const res = spawnSync(PYTHON, ['-m', 'unittest', 'test_material_backfill'], {
+  const res = spawnSync(PYTHON, ['-m', 'unittest', 'material_backfill_checks.py'], {
     cwd: HERE, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   assert.equal(res.status, 0, res.stderr);
