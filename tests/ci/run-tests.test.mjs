@@ -1046,7 +1046,10 @@ test('#863：tests/native/suite.json 声明的文件级超时被总入口读到�
   t.after(cleanup);
   fs.writeFileSync(path.join(root, hook), SPAWN_LOG_HOOK);
   const log = path.join(root, 'node-test-args.log');
-  const r = await runNode(RUN_TESTS, ['--root', root, '--only', 'native', '--json'], { env: { NODE_OPTIONS: `--import=${path.join(root, hook)}`, BM_TEST_ARGS_LOG: log } });
+  // --import 收的是 ES module 说明符：Windows 上直接给 C:\… 会被当成 c: 协议，node 启动时就报 ERR_UNSUPPORTED_ESM_URL_SCHEME。
+  // 文件 URL 在盘符路径与带空格的临时目录下都能用
+  const preload = pathToFileURL(path.join(root, hook)).href;
+  const r = await runNode(RUN_TESTS, ['--root', root, '--only', 'native', '--json'], { env: { NODE_OPTIONS: `--import=${preload}`, BM_TEST_ARGS_LOG: log } });
   assert.equal(r.code, 0, r.stderr);
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.equal(calls.length, 1, `应恰好起一个 node --test：${JSON.stringify(calls)}`);
@@ -1054,9 +1057,15 @@ test('#863：tests/native/suite.json 声明的文件级超时被总入口读到�
   assert.ok(!calls[0].some(a => a.includes('force-exit')), `不得加 --test-force-exit（会掩盖没关的句柄）：${calls[0].join(' ')}`);
 });
 
+// 文件级时限（--test-timeout）用的不收尾夹具，与上面的 HANG 不同：挂起的测试体里那个 setInterval 在 t.signal 上被清理。
+// 没有时限时它同样永远不收尾（ref 着的计时器让进程一直活着）；有时限时测试被取消，abort 一到就放掉句柄，文件进程退出 1。
+// 不能照搬 HANG：Node 24 的 --test-timeout 只取消挂起的测试，文件进程里还握着 ref 的 setInterval 时不会退出（Node 22 会退出 1），
+// 那样这个用例自己会挂到 60 秒看门狗。真有文件握着句柄不退，由整组 run() 的时限与发信号之前的快照兜底，不加 --test-force-exit
+const STALL = `import test from 'node:test';\nimport fs from 'node:fs';\ntest('不收尾', async t => {\n  fs.writeFileSync(process.env.BM_PIDFILE, String(process.pid));\n  const timer = setInterval(() => {}, 1000);\n  t.signal.addEventListener('abort', () => clearInterval(timer));\n  await new Promise(resolve => t.signal.addEventListener('abort', resolve));\n});\n`;
+
 test('#863：并发阶段里一个文件不收尾时，文件级时限让它按文件名报红、排在后面的文件照常跑完，不再拖到整组超时', async t => {
   // 临时仓库沿用 native 域的形状，只把时限缩到 2 秒，这个用例才跑得快
-  const files = { 'tests/native/suite.json': JSON.stringify({ testTimeoutSec: 2 }), 'tests/native/00-hang.test.mjs': HANG };
+  const files = { 'tests/native/suite.json': JSON.stringify({ testTimeoutSec: 2 }), 'tests/native/00-hang.test.mjs': STALL };
   for (let i = 1; i <= 8; i++) files[`tests/native/${String(i).padStart(2, '0')}-pass.test.mjs`] = PASS_NODE;
   const { root, cleanup } = makeRepo(files);
   t.after(cleanup);
@@ -1067,7 +1076,8 @@ test('#863：并发阶段里一个文件不收尾时，文件级时限让它按�
   const s = r.json.suites[0];
   assert.equal(s.status, 'fail');
   assert.equal(s.counts.pass, 16, `排在后面的 8 个文件要照常跑完：${JSON.stringify(s.counts)}`);
-  assert.ok(s.failures.some(f => f.name.endsWith('00-hang.test.mjs') && /timed out after 2000ms/.test(f.message)), `卡住的文件要按文件名点名：${JSON.stringify(s.failures)}`);
+  // Node 22 报的是文件级条目（名字就是文件路径），Node 24 报的是挂起的那条测试（文件在 location 里）：两代都要点到 00-hang.test.mjs
+  assert.ok(s.failures.some(f => /timed out after 2000ms/.test(f.message) && /00-hang\.test\.mjs/.test(`${f.name} ${f.location ?? ''}`)), `卡住的文件要点名到：${JSON.stringify(s.failures)}`);
   const pid = +fs.readFileSync(pidFile, 'utf8');
   assert.ok(await waitFor(() => !alive(pid), 10000), `卡住的测试进程 ${pid} 仍在`);
 });
