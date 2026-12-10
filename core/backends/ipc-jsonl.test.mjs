@@ -23,7 +23,8 @@ import { createPathtraceBackend } from './pathtrace.mjs';
 import { createBlenderBackend } from './blender.mjs';
 
 const VALID_DIGEST = `sha256:${'a'.repeat(64)}`;
-// 上帝 #843：被测的挂起请求超时阈值。看门狗只在超时逻辑坏掉（请求永无结果）时把「挂死」变成「必红」，通过路径不经过它。
+// 被测的挂起请求超时阈值。看门狗只在超时逻辑坏掉（请求永无结果）时把「挂死」变成「必红」；
+// 等待期间它的 ref 定时器保活纯内存假子进程的事件循环，被测的 unref 请求超时定时器才得以触发。
 const REQUEST_TIMEOUT_MS = 120;
 const WATCHDOG_MS = 15_000;
 
@@ -151,9 +152,7 @@ test('ipc-jsonl runs live subprocess handshake/open/render/query/probe/close and
   await session.close();
 
   // 2. 超时必须 Fail-Closed 抛 TIMEOUT_RENDER 并清理子进程。
-  //    上帝 #843：握手（caps/open）与被测的挂起 render 共用同一个静态 timeoutMs，而真子进程冷启动是真实墙钟，
-  //    阈值一小，慢机上 open() 就先于被测请求超时。这里经 spawnFn 注入进程内假子进程：握手应答在同一事件循环回合内
-  //    回包，不与 120ms 赛跑；被测的超时只作用于随后挂起的 render。真子进程全链路由本用例其余段覆盖。
+  //    握手与被测的挂起 render 共用同一 timeoutMs：经 spawnFn 注入进程内假子进程，握手在同一事件循环回合内回包，超时只落在挂起的 render 上。
   const fakeChild = createFakeIpcChild({ hangOps: ['render'] });
   const hangBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: 'mock-ipc-fake', timeoutMs: REQUEST_TIMEOUT_MS, spawnFn: () => fakeChild });
   const hangSession = await withWatchdog(() => hangBackend.open({ id: 's1' }), WATCHDOG_MS, `假子进程握手 ${WATCHDOG_MS}ms 内未完成`);
@@ -240,7 +239,7 @@ function withWatchdog(start, ms, message) {
 }
 
 /**
- * 进程内假子进程（上帝 #843）：经 spawnFn 注入 ipc-jsonl，握手应答在同一事件循环回合内回包，不依赖子进程冷启动墙钟。
+ * 进程内假子进程：经 spawnFn 注入 ipc-jsonl，握手应答在同一事件循环回合内回包，不依赖子进程冷启动墙钟。
  * hangOps 里的请求不回包（模拟挂起）；关闭 stdin 或 kill 都视作子进程退出。
  */
 function createFakeIpcChild({ hangOps = [] } = {}) {
@@ -516,10 +515,14 @@ async function waitForPidDead(pid, maxAttempts = 200) {
   return !isPidAlive(pid);
 }
 
-/** 等到 pid 的 /proc 表项消失（已被父进程收尸）；非 Linux 没有 /proc，恒为 false。 */
+/** 等到 pid 被父进程收尸：POSIX 下僵尸收尸前仍占 PID，kill(pid, 0) 报 ESRCH 才算已收尸；次数用尽仍未收尸返回 false。 */
 async function waitForPidReaped(pid, maxAttempts = 400) {
   for (let i = 0; i < maxAttempts; i++) {
-    if (procStateOf(pid) === null) return true;
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err?.code === 'ESRCH') return true;
+    }
     await waitMs(2);
   }
   return false;
