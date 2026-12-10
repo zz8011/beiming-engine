@@ -424,25 +424,33 @@ class MaterialBackfillTests(unittest.TestCase):
             backfill.compute_metres_per_uv(verts, [Seq([])], uvs, uv_faces=[Seq([])]),
             {'projection': 'box', 'blend': backfill.BOX_BLEND_DEFAULT, 'metres_per_uv': None, 'sampled_faces': 0},
         )
-        # _check_index_seq 本体：空与非空都不求真值，负数 / 越界索引照常拒收
-        self.assertIsNone(backfill._check_index_seq(0, '顶点', Seq([]), len(verts)))
-        self.assertIsNone(backfill._check_index_seq(0, '顶点', Seq(face), len(verts)))
+        # _check_index_seq 本体：空与非空都不求真值，返回纯 int 元组快照；负数 / 越界索引照常拒收
+        self.assertEqual(backfill._check_index_seq(0, '顶点', Seq([]), len(verts)), ())
+        self.assertEqual(backfill._check_index_seq(0, '顶点', Seq(face), len(verts)), face)
         for pattern, indices in (('负', [-1, 1, 2]), ('越界', [0, 1, 3])):
             with self.subTest(pattern), self.assertRaisesRegex(ValueError, pattern):
                 backfill._check_index_seq(0, '顶点', Seq(indices), len(verts))
 
     def test_non_integer_and_bool_indices_rejected(self):
-        class IndexLike:
-            def __init__(self, val): self.val = val
-            def __index__(self): return self.val
+        class MutatingIndex:
+            def __init__(self, val): self.val, self.calls = val, 0
+            def __index__(self):
+                self.calls += 1
+                return self.val if self.calls == 1 else 999
 
         verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
         uvs = [(0, 0), (1, 0), (0, 1), (1, 1)]
         base = [(0, 1, 2)] * 6
-        # 实现 __index__ 的整型包装器允许通过
-        wrapped = [(IndexLike(0), IndexLike(1), IndexLike(2))]
-        ok = backfill.compute_metres_per_uv(verts, wrapped, uvs, uv_faces=wrapped, tri_faces=[wrapped], tri_loops=[wrapped])
-        self.assertEqual((ok['projection'], ok['sampled_faces']), ('uv', 1))
+        expected = backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs)
+        # 可变 __index__ 包装器在纯多边形与 tri_faces+tri_loops 两条路径下均严格仅求值 1 次，不受二次突变污染
+        with self.subTest('纯多边形与三角化单次物化'):
+            poly_f = tuple(MutatingIndex(i) for i in (0, 1, 2))
+            self.assertEqual(backfill.compute_metres_per_uv(verts, [poly_f], uvs), expected)
+            self.assertEqual([w.calls for w in poly_f], [1, 1, 1])
+            f_w, u_w, tf_w, tl_w = (tuple(MutatingIndex(i) for i in (0, 1, 2)) for _ in range(4))
+            tri_res = backfill.compute_metres_per_uv(verts, [f_w], uvs, uv_faces=[u_w], tri_faces=[[tf_w]], tri_loops=[[tl_w]])
+            self.assertEqual(tri_res, expected)
+            self.assertEqual([w.calls for seq in (f_w, u_w, tf_w, tl_w) for w in seq], [1] * 12)
         # bool / float / str 无论位于抽样面还是未抽样面，均按 TypeError 拒收
         for label, kwargs in (
             ('未抽样面顶点含 bool', {'faces': [*base[:4], (True, 1, 2), base[5]]}),
@@ -453,11 +461,9 @@ class MaterialBackfillTests(unittest.TestCase):
             ('未抽样面 tri_loops 含 bool', {'tri_faces': [[(0, 1, 2)]] * 6, 'tri_loops': [[(0, 1, 2)]] * 2 + [[(0, True, 2)]] + [[(0, 1, 2)]] * 3}),
             ('抽样面顶点含 str', {'faces': [('0', 1, 2), *base[1:]]}),
         ):
-            with self.subTest(label):
+            with self.subTest(label), self.assertRaises(TypeError):
                 call_kwargs = dict(kwargs)
-                faces_arg = call_kwargs.pop('faces', base)
-                with self.assertRaises(TypeError):
-                    backfill.compute_metres_per_uv(verts, faces_arg, uvs, max_faces=2, **call_kwargs)
+                backfill.compute_metres_per_uv(verts, call_kwargs.pop('faces', base), uvs, max_faces=2, **call_kwargs)
 
     def test_tri_faces_and_tri_loops_cross_face_refs_rejected(self):
         verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
