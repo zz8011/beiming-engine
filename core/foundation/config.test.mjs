@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey, readRegisteredEnv, readSystemPathEnv } from './config.mjs';
+import { ConfigError, ENV_KEYS, ENV_SCHEMA, buildChildEnv, loadConfig, nearestEnvKey, readRegisteredEnv, readSystemPathEnv } from './config.mjs';
 import { redactForExternal, redactSecrets, redactedStderrTail } from './logger.mjs';
 import { writeReproBundle } from './repro.mjs';
 
@@ -198,6 +198,20 @@ test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量�
   };
   for (const dir of ['beiming', 'engine', 'tools', 'core']) if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
   assert.deepEqual([...missing].sort(), []);
+});
+
+test('buildChildEnv 保留宿主运行期变量并对覆写键执行大小写无关去重', () => {
+  const merged = buildChildEnv(
+    { PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', PATH: '/override/bin' },
+    { LD_LIBRARY_PATH: '/opt/lib', HOME: '/home/demo', Path: '/old/bin', pythonioencoding: 'gbk' },
+  );
+  assert.deepEqual(merged, {
+    LD_LIBRARY_PATH: '/opt/lib',
+    HOME: '/home/demo',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONDONTWRITEBYTECODE: '1',
+    PATH: '/override/bin',
+  });
 });
 
 test('readSystemPathEnv 仅提取大小写无关的 PATH/Path 键，不泄漏其它环境变量', () => {

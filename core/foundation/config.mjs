@@ -43,6 +43,35 @@ export function readRegisteredEnv(env = process.env) {
   return Object.freeze(raw);
 }
 
+/**
+ * 基于宿主环境（或显式传入的 base）构造子进程环境变量并叠加 overrides：
+ * - 保留 base 中全部未冲突的运行期变量（如 LD_LIBRARY_PATH / PYTHONHOME / HOME 等）；
+ * - 覆写键按大小写无关去重，避免 Windows 上产生混合大小写重复键。
+ * @param {Record<string, string|undefined>} [overrides={}]
+ * @param {Record<string, string|undefined>} [base=process.env]
+ * @returns {Record<string, string>}
+ */
+export function buildChildEnv(overrides = {}, base = process.env) {
+  const out = {};
+  const overrideLower = new Set();
+  if (overrides && typeof overrides === 'object') {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (typeof value === 'string') overrideLower.add(key.toLowerCase());
+    }
+  }
+  if (base && typeof base === 'object') {
+    for (const [key, value] of Object.entries(base)) {
+      if (typeof value === 'string' && !overrideLower.has(key.toLowerCase())) out[key] = value;
+    }
+  }
+  if (overrides && typeof overrides === 'object') {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (typeof value === 'string') out[key] = value;
+    }
+  }
+  return out;
+}
+
 /** 环境变量不合法。`errors` 是全部问题的列表（一次报全，不逐个挤牙膏），每项带 code / key / received / expected / didYouMean / fix。 */
 export class ConfigError extends Error {
   constructor(errors) {

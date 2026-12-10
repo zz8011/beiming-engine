@@ -179,9 +179,11 @@ const isHostKey = (key) => HOST_KEYS_LOWER.has(key.toLowerCase());
 
 /** 进程内改写宿主环境里与本组用例相关的键：fn 执行期间只留 overrides（宿主预设的显式路径不漏进来），fn 结束后原样恢复。 */
 async function withHostEnv(overrides, fn) {
-  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => isHostKey(key)));
+  const overrideLower = new Set(Object.keys(overrides).map((key) => key.toLowerCase()));
+  const managed = (key) => isHostKey(key) || overrideLower.has(key.toLowerCase());
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => managed(key)));
   const clear = () => {
-    for (const key of Object.keys(process.env)) if (isHostKey(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (managed(key)) delete process.env[key];
   };
   clear();
   try {
@@ -285,18 +287,19 @@ test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样�
   try {
     clearTargetKeys();
     process.env.BLENDER_BIN = '/preset/host/blender';
-    await withHostEnv({ BEIMING_RAEA_BIN: '/nonexistent/raea' }, async () => {
+    await withHostEnv({ FAKE_BLENDER_MARKER_VAR: '/override/marker' }, async () => {
       for (const key of Object.keys(process.env)) {
         assert.notEqual(key.toLowerCase(), 'blender_bin', `隔离期内不应残留 ${key}`);
       }
-      assert.equal(process.env.BEIMING_RAEA_BIN, '/nonexistent/raea');
+      assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, '/override/marker');
     });
+    assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, undefined);
     assert.equal(process.env.BLENDER_BIN, '/preset/host/blender');
 
     clearTargetKeys();
     process.env.Blender_Bin = '/preset/mixed/blender';
     process.env.Beiming_Blender = '/preset/mixed/beiming-blender';
-    await withHostEnv({ BEIMING_RAEA_BIN: '/nonexistent/raea' }, async () => {
+    await withHostEnv({ FAKE_BLENDER_MARKER_VAR: '/override/marker' }, async () => {
       for (const key of Object.keys(process.env)) {
         const lower = key.toLowerCase();
         assert.notEqual(lower, 'blender_bin', `隔离期内不应残留 ${key}`);
@@ -311,7 +314,7 @@ test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样�
   }
 });
 
-test('省略 env 时子进程注入 PYTHONIOENCODING=utf-8 与 PYTHONDONTWRITEBYTECODE=1，且预置 BLENDER_BIN 下隔离稳定', async (t) => {
+test('省略 env 时保留宿主运行期变量并注入 PYTHONIOENCODING=utf-8 与 PYTHONDONTWRITEBYTECODE=1，且预置 BLENDER_BIN 下隔离稳定', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-default-env-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
@@ -346,6 +349,9 @@ with open(${JSON.stringify(envDump)}, 'w', encoding='utf-8') as f:
     json.dump({
         'PYTHONIOENCODING': os.environ.get('PYTHONIOENCODING'),
         'PYTHONDONTWRITEBYTECODE': os.environ.get('PYTHONDONTWRITEBYTECODE'),
+        'FAKE_HOST_RUNTIME_VAR': os.environ.get('FAKE_HOST_RUNTIME_VAR'),
+        'LD_LIBRARY_PATH': os.environ.get('LD_LIBRARY_PATH'),
+        'FAKE_EXPLICIT_ONLY': os.environ.get('FAKE_EXPLICIT_ONLY'),
     }, f)
 args = sys.argv[1:]
 driver = args[args.index('-P') + 1]
@@ -355,13 +361,31 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
     await writeFile(fakeBlender, `#!/bin/sh\nexec ${JSON.stringify(pyAbs)} ${JSON.stringify(shimPy)} "$@"\n`, { mode: 0o700 });
 
     if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    await withHostEnv({ PATH: dir }, async () => {
+    const inheritedLd = [process.env.LD_LIBRARY_PATH, join(dir, 'fake-lib')].filter(Boolean).join(':');
+    await withHostEnv({ PATH: dir, FAKE_HOST_RUNTIME_VAR: 'keep-host-env', LD_LIBRARY_PATH: inheritedLd }, async () => {
       const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' });
       assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
     });
-    const seen = JSON.parse(await readFile(envDump, 'utf8'));
-    assert.equal(seen.PYTHONIOENCODING, 'utf-8');
-    assert.equal(seen.PYTHONDONTWRITEBYTECODE, '1');
+    const seenDefault = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seenDefault.PYTHONIOENCODING, 'utf-8');
+    assert.equal(seenDefault.PYTHONDONTWRITEBYTECODE, '1');
+    assert.equal(seenDefault.FAKE_HOST_RUNTIME_VAR, 'keep-host-env');
+    assert.equal(seenDefault.LD_LIBRARY_PATH, inheritedLd);
+
+    await withHostEnv({ PATH: dir, FAKE_HOST_RUNTIME_VAR: 'must-not-leak' }, async () => {
+      const baked = await bakeAssembly({
+        recipe: sampleRecipe,
+        meshes: sampleMeshes,
+        engine: 'blender',
+        env: { PATH: dir, FAKE_EXPLICIT_ONLY: 'explicit-value' },
+      });
+      assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+    });
+    const seenExplicit = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seenExplicit.PYTHONIOENCODING, 'utf-8');
+    assert.equal(seenExplicit.PYTHONDONTWRITEBYTECODE, '1');
+    assert.equal(seenExplicit.FAKE_EXPLICIT_ONLY, 'explicit-value');
+    assert.equal(seenExplicit.FAKE_HOST_RUNTIME_VAR, null);
   } finally {
     if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
     clearBlenderBins();
