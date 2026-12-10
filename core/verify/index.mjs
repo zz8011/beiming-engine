@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { compileFilmIR } from '../kernel/film-ir.mjs';
 import { assertFramePacket } from '../backends/frame-packet.mjs';
+import { srgbDecode } from '../media/color/agx.mjs';
 import { createCompositor } from '../comp/index.mjs';
 
 /** 计算两张 Uint32Array objectId 掩码中目标 ID 的像素级交并比（IoU）。 */
@@ -51,7 +52,8 @@ export function computeFrameDigest(packet) {
  */
 export function createExecutorDigestCache() {
   const store = new Map();
-  const keyOf = ({ lockHash, shotId, frame, executorDigest }) => `${lockHash}|${shotId}|${frame}|${executorDigest ?? 'none'}`;
+  const keyOf = ({ lockHash, shotId, frame, executorDigest, aov }) =>
+    JSON.stringify([lockHash, shotId, frame, executorDigest ?? 'none', aov]);
   return Object.freeze({
     keyOf,
     get(coords) { return store.get(keyOf(coords)) ?? null; },
@@ -83,6 +85,29 @@ async function resolvePackFromRegistry(packRegistry, ref, ctx) {
   }
   return null;
 }
+// 按帧协议读取首像素，交错 RGBA 与平面 GBR 共用线性光合成入口。
+function decodeHalf(bits) {
+  const sign = bits & 0x8000 ? -1 : 1;
+  const exponent = (bits >>> 10) & 31;
+  const fraction = bits & 1023;
+  if (exponent === 31) return fraction ? NaN : sign * Infinity;
+  if (exponent === 0) return sign * fraction * 2 ** -24;
+  return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
+}
+
+function firstLinearPixel({ pixels, format, colorSpace, width, height }) {
+  let rgb, alpha = 1;
+  if (format === 'gbrpf32le') {
+    const plane = width * height;
+    rgb = [pixels[2 * plane], pixels[0], pixels[plane]];
+  } else {
+    const decode = format === 'rgba8' ? v => v / 255 : decodeHalf;
+    rgb = [pixels[0], pixels[1], pixels[2]].map(decode);
+    alpha = decode(pixels[3]);
+  }
+  return [...(colorSpace === 'srgb' ? srgbDecode(rgb) : rgb), alpha];
+}
+
 export async function runConformanceProbe({
   spec,
   backendRegistry,
@@ -97,6 +122,7 @@ export async function runConformanceProbe({
   }
   const plan = compileFilmIR(spec, { backends: backendRegistry });
   const [width, height] = plan.output.size;
+  const requestedAov = Object.freeze([...aov]);
   const compositor = createCompositor({ width, height, simd: true });
 
   let cacheHits = 0;
@@ -127,39 +153,37 @@ export async function runConformanceProbe({
 
       try {
         for (let f = shot.in; f < shot.out; f++) {
-          const coords = { lockHash: plan.lockHash, shotId: shot.id, frame: f, executorDigest: activeDigest };
+          const coords = { lockHash: plan.lockHash, shotId: shot.id, frame: f, executorDigest: activeDigest, aov: requestedAov };
           let cached = cache.get(coords);
           if (cached) {
             cacheHits++;
           } else {
             cacheMisses++;
-            const packet = await session.renderFrame(f, { aov });
+            const packet = await session.renderFrame(f, { aov: requestedAov });
             assertFramePacket(packet);
-            const digest = computeFrameDigest(packet);
-            const iou = expectedObjectMask && packet.aux?.has('objectId')
-              ? computeMaskIoU(packet.aux.get('objectId'), expectedObjectMask, targetObjectId)
-              : null;
-
-            // 将渲染输出经 core/comp 合成器编码成 sRGB8 成品帧（验证线性光与 SIMD128 合成链路）
-            const firstR = packet.pixels[0] / 255;
-            const firstG = packet.pixels[1] / 255;
-            const firstB = packet.pixels[2] / 255;
+            if (packet.frame !== f || packet.width !== width || packet.height !== height) {
+              throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/packet',
+                expected: { frame: f, width, height },
+                received: { frame: packet.frame, width: packet.width, height: packet.height } });
+            }
             const compFrame = compositor.composite({
               width,
               height,
               background: [0, 0, 0, 1],
-              layers: [{ rect: [0, 0, width, height], rgba: [firstR, firstG, firstB, 1] }],
+              layers: [{ rect: [0, 0, width, height], rgba: firstLinearPixel(packet) }],
             });
             cached = cache.set(coords, Object.freeze({
               frame: f,
               shotId: shot.id,
               executorDigest: activeDigest,
-              frameDigest: digest,
-              iou,
-              compFirstPixel: [compFrame[0], compFrame[1], compFrame[2], compFrame[3]],
+              frameDigest: computeFrameDigest(packet),
+              objectMask: packet.aux?.get('objectId')?.slice(),
+              compFirstPixel: Object.freeze(Array.from(compFrame.subarray(0, 4))),
             }));
           }
-          frameResults.push(cached);
+          const { objectMask, ...result } = cached;
+          const iou = expectedObjectMask && objectMask ? computeMaskIoU(objectMask, expectedObjectMask, targetObjectId) : null;
+          frameResults.push(Object.freeze({ ...result, iou }));
         }
       } finally {
         await session.close();

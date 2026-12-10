@@ -166,22 +166,21 @@ test('createCompositor 复用预乘与编码原语', () => {
   assert.equal(out[0], 188);
 });
 
-test('createCompositor 扁平矩形图层与 rect 元组等价', () => {
-  const compositor = createCompositor({ width: 2, height: 2 });
-  const viaRect = compositor.composite({
-    width: 2,
-    height: 2,
-    background: [0, 0, 0, 1],
-    layers: [{ rgba: [1, 1, 1, 1], rect: [0, 0, 2, 2] }],
-  });
-  const viaFlat = compositor.composite({
-    width: 2,
-    height: 2,
-    background: [0, 0, 0, 1],
-    layers: [{ rgba: [1, 1, 1, 1], x0: 0, y0: 0, x1: 2, y1: 2 }],
-  });
-  assert.deepEqual([...viaFlat], [...viaRect]);
-  assert.deepEqual([...viaFlat.subarray(0, 4)], [255, 255, 255, 255]);
+test('扁平非对称矩形保留 HDR，透明背景清除前一帧', () => {
+  const width = 4, height = 2;
+  const compositor = createCompositor({ width, height });
+  try {
+    const rgba = [2.5, 1.5, 0.5, 0.5];
+    const spec = { width, height, background: [0, 0, 0, 1] };
+    const viaRect = compositor.composite({ ...spec, layers: [{ rgba, rect: [2, 1, 4, 2] }] });
+    const viaFlat = compositor.composite({ ...spec, layers: [{ rgba, x0: 2, y0: 1, x1: 4, y1: 2 }] });
+    assert.deepEqual(viaFlat, viaRect);
+    assert.deepEqual(Array.from(viaFlat.subarray(20, 28)), [0, 0, 0, 255, 255, 225, 137, 255]);
+    const clear = compositor.composite({ width, height, background: [0, 0, 0, 0] });
+    assert.deepEqual(clear, new Uint8Array(width * height * 4));
+  } finally {
+    compositor.dispose();
+  }
 });
 
 test('createCompositor 扁平矩形与 rect 冲突或缺字段 Fail-Closed', () => {

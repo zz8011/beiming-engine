@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import {
   assertUndetachedBuffers,
   collectRawMeshTransferables,
@@ -202,4 +203,37 @@ test('同构纯度守卫: core/media/geom 源码零 three、零 node: 内置导�
     assert.doesNotMatch(src, /\bprocess\./, `${file} 不得访问 process`);
     assert.doesNotMatch(src, /\bBuffer\./, `${file} 不得依赖 Node Buffer`);
   }
+});
+
+test('网格校验与哈希每个字段读取一次', () => {
+  for (const fn of [validateRawMesh, createRawMesh, geometryHash, collectRawMeshTransferables]) {
+    const mesh = makeTriangle({ normals: new Float32Array(9) });
+    const reads = {};
+    const observed = Object.fromEntries(Object.entries(mesh));
+    for (const field of Object.keys(mesh)) Object.defineProperty(observed, field, { get() {
+      reads[field] = (reads[field] ?? 0) + 1;
+      assert.equal(reads[field], 1, field);
+      return mesh[field];
+    } });
+    const result = fn(observed);
+    if (fn === geometryHash) assert.equal(result, geometryHash(mesh));
+  }
+});
+
+test('接受其它 realm 的普通网格与缓冲区，拒绝类实例和伪造视图类型', () => {
+  const mesh = runInNewContext('({ verts: new Float64Array(9), tris: Uint32Array.of(0, 1, 2) })');
+  assert.equal(geometryHash(mesh), geometryHash({ verts: new Float64Array(9), tris: Uint32Array.of(0, 1, 2) }));
+  assert.deepEqual(collectRawMeshTransferables(mesh), [mesh.verts.buffer, mesh.tris.buffer]);
+  assert.throws(() => createRawMesh(Object.assign(new (class Mesh {})(), mesh)), TypeError);
+  const fake = new Uint8Array(9);
+  Object.defineProperty(fake, Symbol.toStringTag, { value: 'Float64Array' });
+  assert.throws(() => validateRawMesh({ ...mesh, verts: fake }), TypeError);
+});
+
+test('transfer 前验证类型、索引及完整底层缓冲区的归属契约', () => {
+  assert.throws(() => collectRawMeshTransferables(makeTriangle({ tris: new Uint8Array(3) })), TypeError);
+  assert.throws(() => collectRawMeshTransferables(makeTriangle({ tris: Uint32Array.of(0, 1, 9) })), RangeError);
+  const buffer = new ArrayBuffer(96);
+  const mesh = makeTriangle({ verts: new Float64Array(buffer, 8, 9) });
+  assert.ok(collectRawMeshTransferables(mesh).includes(buffer));
 });

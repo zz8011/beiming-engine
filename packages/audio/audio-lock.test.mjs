@@ -275,6 +275,7 @@ test('loadCoreBneManifest：解析清单、校验 sha256 与总预算、排序�
     const m = loadCoreBneManifest(dir);
     assert.deepEqual(m.assets.map(x => x.id), ['boom', 'click']);
     assert.equal(m.totalBytes, a.length + b.length);
+    assert.throws(() => loadCoreBneManifest(dir, { maxPackBytes: 16 }), /总大小 20 B 超过上限 16 B/);
     assert.equal(m.assets[0].sampleRate, 44100);
     assert.equal(m.assets[1].sampleRate, 48000);
     assert.ok(m.assets[0].tags.includes('boom'));
@@ -312,4 +313,9 @@ test('matchCoreBneAsset：按 id 精确、分类与标签命中择优，负向�
   assert.equal(matchCoreBneAsset(manifest, { query: '不存在' }), null);
   assert.equal(matchCoreBneAsset(manifest, {}), null);
   assert.equal(matchCoreBneAsset({ assets: [] }), null);
+});
+
+test('锁元数据 tags 保留安全字符串并逐项过滤敏感值', () => {
+  const clean = validateLockEntry(entry({ meta: { tags: ['safe', 'secret', 1, 'impact'] } }));
+  assert.deepEqual(clean.meta.tags, ['safe', 'impact']);
 });

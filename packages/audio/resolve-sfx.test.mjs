@@ -3,11 +3,12 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import * as audio from './index.mjs';
 
@@ -456,4 +457,90 @@ test('resolveSfx：无 cueId 且仅 tags 不同共用锁不串音，等价规范
 
   const loaded = audio.loadAudioLock(lockPath);
   assert.equal(Object.keys(loaded.entries).length, 5);
+});
+
+const synth = ({ cueKey }) => ({ bytes: makeFakeWavBytes(cueKey) });
+
+test('旧 BNE 原包锁须回落重建，缺 renderer 时不得再缓存原包', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const coreBneDir = writeCoreBnePack(path.join(dir, 'pack'), [{ id: 'hit' }]);
+  const bytes = makeFakeBneBytes('hit');
+  const cacheDir = path.join(dir, 'audio_cache');
+  fs.mkdirSync(cacheDir);
+  fs.writeFileSync(path.join(cacheDir, 'hit.bne'), bytes);
+  const legacy = { cache_path: 'hit.bne', tier: 'tier1_bne', source_id: 'hit', policy: 'real_first', license: 'cc0',
+    sha256: createHash('sha256').update(bytes).digest('hex') };
+  audio.saveAudioLock(lockPath, { schema: audio.AUDIO_LOCK_SCHEMA, entries: { legacy } });
+  const options = { lockPath, coreBneDir, proceduralSynth: synth };
+  for (const cueId of ['legacy', 'fresh']) {
+    const spec = { cueId, query: 'hit', category: 'impact' };
+    assert.equal((await audio.resolveSfx(spec, options)).tier, 'tier3_procedural');
+    assert.equal((await audio.resolveSfx(spec, options)).tier, 'tier0_lock');
+  }
+  assert.equal(fs.existsSync(path.join(cacheDir, 'tier1_bne')), false);
+});
+
+test('单条和批量并发写入以磁盘为准合并陈旧内存快照', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const lock = { schema: audio.AUDIO_LOCK_SCHEMA, entries: {} };
+  const options = { lock, lockPath, proceduralSynth: synth };
+  await audio.resolveSfx({ cueId: 'existing' }, options);
+  await Promise.all(['a', 'b', 'c', 'd'].map(cueId => audio.resolveSfx({ cueId }, options)));
+  await audio.resolveSfxBatch([{ cueId: 'e' }], options);
+  assert.deepEqual(Object.keys(audio.loadAudioLock(lockPath).entries), ['a', 'b', 'c', 'd', 'e', 'existing']);
+  assert.equal((await audio.resolveSfx({ cueId: 'existing' }, { lockPath, lock })).tier, 'tier0_lock');
+});
+
+test('多个 Node 进程并发向同一锁发布各自条目', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const script = `import { resolveSfx } from ${JSON.stringify(new URL('./resolve-sfx.mjs', import.meta.url).href)};
+    const [lockPath, prefix] = process.argv.slice(1);
+    for (let i = 0; i < 8; i++) await resolveSfx({ cueId: prefix + i }, { lockPath,
+      proceduralSynth: () => ({ bytes: Uint8Array.of(1) }) });`;
+  await Promise.all(['a', 'b', 'c', 'd'].map(prefix => promisify(execFile)(process.execPath,
+    ['--input-type=module', '-e', script, lockPath, prefix])));
+  assert.equal(Object.keys(audio.loadAudioLock(lockPath).entries).length, 32);
+});
+
+test('惰性清单可使用冻结的 options', async t => {
+  const dir = makeTempDir(t);
+  const coreBneDir = writeCoreBnePack(path.join(dir, 'pack'), [{ id: 'hit' }]);
+  const result = await audio.resolveSfx({ query: 'hit', category: 'impact' }, Object.freeze({
+    cacheDir: dir, coreBneDir, bneRenderer: () => ({ bytes: makeFakeWavBytes() }),
+  }));
+  assert.equal(result.tier, 'tier1_bne');
+});
+
+test('候选敏感信息落盘前回落，磁盘无该候选载荷', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  for (const [i, bad] of [{ sourceId: 'secret' }, { meta: { title: 'secret' } }].entries()) {
+    const result = await audio.resolveSfx({ cueId: `safe_${i}` }, { lockPath, proceduralSynth: synth,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes(), license: 'cc0', ...bad }) });
+    assert.equal(result.tier, 'tier3_procedural');
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'audio_cache', 'tier1_byo')), false);
+});
+
+test('无缓存时 path + bytes 以实际可读文件验签', async t => {
+  const dir = makeTempDir(t), file = path.join(dir, 'sound.wav');
+  const options = { byoAdapter: () => ({ path: file, bytes: makeFakeWavBytes('different'), license: 'cc0' }) };
+  await assert.rejects(audio.resolveSfx('missing', options), audio.SfxResolveError);
+  fs.writeFileSync(file, makeFakeWavBytes());
+  const result = await audio.resolveSfx('found', options);
+  assert.equal(result.sha256, audio.sha256File(result.path));
+});
+
+test('路由入口执行许可、非商用来源和 tier0 文件验签', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  for (const [query, candidate, code] of [
+    ['hit', { license: 'unknown' }, 'AUDIO_LICENSE_REJECTED'],
+    ['tangoflux', {}, 'AUDIO_LICENSE_REJECTED'],
+    ['hit', { nested: [{ model: 'tangoflux' }] }, 'AUDIO_LICENSE_REJECTED'],
+  ]) {
+    await assert.rejects(audio.resolveSfx(query, { cacheDir: dir,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes(), license: 'cc0', ...candidate }) }), { code });
+  }
+  const first = await audio.resolveSfx('hit', { lockPath, proceduralSynth: synth });
+  fs.writeFileSync(first.path, makeFakeWavBytes('changed'));
+  await assert.rejects(audio.resolveSfx('hit', { lockPath }), { code: 'AUDIO_LOCK_DIGEST_MISMATCH' });
 });
