@@ -485,6 +485,61 @@ class FileLockContentionTest(unittest.TestCase):
             acquire.assert_called_once()
             sleep.assert_not_called()
 
+    def test_same_tick_monotonic_ulp_overshoot_is_clamped_to_timeout(self):
+        """Windows 低分辨率 monotonic() 同刻度返回时，remaining 不得因 IEEE-754 1 ULP 舍入上溢超过 timeout。"""
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'index'
+            for t0, timeout in ((200.0, 0.05), (100.0, 0.2), (100.0, 0.001)):
+                with self.subTest(stage='mutex', t0=t0, timeout=timeout):
+                    self.assertGreater((t0 + timeout) - t0, timeout)
+                    acquire_timeouts: list[float] = []
+                    mutex = mock.Mock()
+
+                    def fail_acquire(*, timeout):
+                        acquire_timeouts.append(timeout)
+                        return False
+
+                    mutex.acquire.side_effect = fail_acquire
+                    with (
+                        mock.patch.object(_file_lock, '_MUTEXES', **{'setdefault.return_value': mutex}),
+                        mock.patch.object(_file_lock.time, 'monotonic', return_value=t0),
+                    ):
+                        with self.assertRaises(TimeoutError), _file_lock._lock_file(target, timeout=timeout):
+                            self.fail('同刻度互斥超时后不应进入临界区')
+
+                    self.assertEqual(len(acquire_timeouts), 1)
+                    self.assertGreaterEqual(acquire_timeouts[0], 0.0)
+                    self.assertLessEqual(acquire_timeouts[0], timeout)
+                    self.assertEqual(acquire_timeouts[0], timeout)
+                    mutex.release.assert_not_called()
+
+            # 内核锁重试分支在同刻度返回且 timeout < delay/2 时，sleep 时长同样严格满足 0 < dt <= timeout。
+            t0, timeout = 100.0, 0.001
+            with self.subTest(stage='kernel_sleep', t0=t0, timeout=timeout):
+                self.assertGreater((t0 + timeout) - t0, timeout)
+                crt = mock.Mock(LK_NBLCK=2, LK_UNLCK=0)
+                crt.locking.side_effect = PermissionError(errno.EACCES, 'Permission denied')
+                now = [t0]
+                sleeps: list[float] = []
+
+                def fake_sleep(dt):
+                    sleeps.append(dt)
+                    now[0] += dt
+
+                with (
+                    mock.patch.object(_file_lock, 'os', _FakeNtOs()),
+                    mock.patch.dict(sys.modules, {'msvcrt': crt}),
+                    mock.patch.object(_file_lock.time, 'monotonic', side_effect=lambda: now[0]),
+                    mock.patch.object(_file_lock.time, 'sleep', side_effect=fake_sleep),
+                ):
+                    with self.assertRaises(TimeoutError), _file_lock._lock_file(target, timeout=timeout):
+                        self.fail('内核锁超时后不应进入临界区')
+
+                self.assertEqual(len(sleeps), 1)
+                self.assertGreater(sleeps[0], 0.0)
+                self.assertLessEqual(sleeps[0], timeout)
+                self.assertEqual(sleeps[0], timeout)
+
 
 if __name__ == '__main__':
     unittest.main()

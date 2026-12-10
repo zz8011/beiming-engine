@@ -71,8 +71,13 @@ def _is_win_lock_busy(exc: OSError) -> bool:
     )
 
 
+def _remaining_timeout(deadline: float, max_timeout: float) -> float:
+    """计算剩余等待时长并严格钳位到 [0.0, max_timeout]，防止同刻度 IEEE-754 ULP 上溢。"""
+    return min(max_timeout, max(0.0, deadline - time.monotonic()))
+
+
 @contextlib.contextmanager
-def _kernel_lock(stream, deadline, timeout_message):
+def _kernel_lock(stream, deadline, timeout_message, max_timeout):
     windows = os.name == 'nt'
     if windows:
         import msvcrt
@@ -98,7 +103,7 @@ def _kernel_lock(stream, deadline, timeout_message):
                 busy = isinstance(exc, BlockingIOError) or exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
             if not busy:
                 raise
-            remaining = deadline - time.monotonic()
+            remaining = _remaining_timeout(deadline, max_timeout)
             if remaining <= 0:
                 raise TimeoutError(timeout_message) from exc
             time.sleep(min(remaining, random.uniform(delay / 2, delay)))
@@ -124,6 +129,7 @@ def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
         or timeout < 0
     ):
         raise ValueError(f'锁超时须为非负有限数：{timeout!r}')
+    timeout = float(timeout)
     deadline = time.monotonic() + timeout
     target = Path(path).expanduser().absolute()
     sidecar = target.with_name(target.name + '.lock')
@@ -150,14 +156,14 @@ def _lock_file(path, *, timeout: float = _DEFAULT_TIMEOUT_S):
             mutex = _MUTEXES.setdefault(lock_key, threading.Lock())
         timeout_message = f'等待文件锁超时（{timeout:g}s）：{sidecar}'
         while True:
-            remaining = max(0.0, deadline - time.monotonic())
+            remaining = _remaining_timeout(deadline, timeout)
             if mutex.acquire(timeout=min(remaining, threading.TIMEOUT_MAX)):
                 break
             if remaining <= threading.TIMEOUT_MAX:
                 raise TimeoutError(timeout_message)
         cleanup.callback(mutex.release)
 
-        with _kernel_lock(stream, deadline, timeout_message):
+        with _kernel_lock(stream, deadline, timeout_message, timeout):
             held_paths.add(key)
             cleanup.callback(held_paths.remove, key)
             if file_id is not None:
