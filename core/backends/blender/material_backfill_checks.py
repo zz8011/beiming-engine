@@ -34,28 +34,17 @@ def _f32(x):
 
 class Matrix:
     """物体世界矩阵的最小替身：行主序 4×4，下标取行；@ 做完整的仿射变换。"""
-
     rows = ((2, 0, 0, 10), (0, 3, 0, 20), (0, 0, 4, 30), (0, 0, 0, 1))
-
-    def __getitem__(self, index):
-        return self.rows[index]
-
-    def __matmul__(self, co):
-        return Vec(2 * co.x + 10, 3 * co.y + 20, 4 * co.z + 30)
-
-    def to_scale(self):
-        return (2, 3, 4)
+    def __getitem__(self, index): return self.rows[index]
+    def __matmul__(self, co): return Vec(2 * co.x + 10, 3 * co.y + 20, 4 * co.z + 30)
+    def to_scale(self): return (2, 3, 4)
 
 
 class Float32Matrix:
     """仿 Blender 单精度世界矩阵：元素与每次乘加都舍入到 float32，并带大坐标平移。"""
-
     def __init__(self, tx):
         self.rows = [[_f32(v) for v in row] for row in ((1, 0, 0, tx), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
-
-    def __getitem__(self, index):
-        return self.rows[index]
-
+    def __getitem__(self, index): return self.rows[index]
     def __matmul__(self, co):
         p = (co.x, co.y, co.z)
         out = []
@@ -69,12 +58,8 @@ class Float32Matrix:
 
 class Slots(list):
     """材质槽 / 网格材质列表：追加空位时同步多出一格，pop 接受 index 关键字（与 Blender 集合接口一致）。"""
-
-    def append(self, material=None):
-        super().append(NS(link='DATA', material=material))
-
-    def pop(self, index=-1):
-        return super().pop(index)
+    def append(self, material=None): super().append(NS(link='DATA', material=material))
+    def pop(self, index=-1): return super().pop(index)
 
 
 class Sockets(dict):
@@ -87,9 +72,7 @@ class Nodes(dict):
     def new(self, kind):
         node = self[kind] = NS(type=kind, inputs=Sockets(), outputs=Sockets())
         return node
-
-    def __iter__(self):
-        return iter(self.values())
+    def __iter__(self): return iter(self.values())
 
 
 class Materials(list):
@@ -175,22 +158,13 @@ class MaterialBackfillTests(unittest.TestCase):
         unit_uv = [(0, 0), (1, 0), (1, 1), (0, 1)]
 
         class Identity:
-            """单位世界矩阵替身（行主序 4×4，下标取行）。"""
-
-            def __getitem__(self, index):
-                return ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))[index]
+            def __getitem__(self, index): return ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))[index]
 
         def folded_obj(coords, triangles, uvs=unit_uv, loops=range(4), tri_loops=None):
-            """单面网格替身：loops 是该面各顶点的 loop 下标，tri_loops 是各三角形的 loop 下标（缺省与顶点下标同号）。"""
             mesh = NS(
-                vertices=[NS(co=Vec(*c)) for c in coords],
-                polygons=[NS(vertices=(0, 1, 2, 3), loop_indices=loops)],
-                uv_layers=NS(active=NS(data=[NS(uv=uv) for uv in uvs])),
-                materials=['shared'],
-                loop_triangles=[
-                    NS(vertices=tri, loops=tloops, polygon_index=0)
-                    for tri, tloops in zip(triangles, tri_loops or triangles)
-                ],
+                vertices=[NS(co=Vec(*c)) for c in coords], polygons=[NS(vertices=(0, 1, 2, 3), loop_indices=loops)],
+                uv_layers=NS(active=NS(data=[NS(uv=uv) for uv in uvs])), materials=['shared'],
+                loop_triangles=[NS(vertices=tri, loops=tloops, polygon_index=0) for tri, tloops in zip(triangles, tri_loops or triangles)],
                 calc_loop_triangles=lambda: None,
             )
             return NS(data=mesh, material_slots=[NS(link='OBJECT', material=None)], matrix_world=Identity())
@@ -222,12 +196,9 @@ class MaterialBackfillTests(unittest.TestCase):
             ('UV 缝 loop 错开 · 部分抵消', other_face_uv + partial, range(4, 8), ((4, 5, 6), (4, 6, 7)), math.sqrt(1 / 3)),
         ):
             with self.subTest(label):
-                obj = folded_obj(square, split, uvs, loops, tri_loops)
-                scale = backfill.apply_material_backfill(obj, '材质', {})['scale']
-                self.assertEqual(scale['projection'], 'uv')
-                self.assertEqual(scale['sampled_faces'], 1)
+                scale = backfill.apply_material_backfill(folded_obj(square, split, uvs, loops, tri_loops), '材质', {})['scale']
+                self.assertEqual((scale['projection'], scale['sampled_faces']), ('uv', 1))
                 self.assertAlmostEqual(scale['metres_per_uv'], expected, delta=1e-9)
-        # 只给顶点三元组（不传 tri_loops）向后兼容：按面内「顶点 → loop」映过去再取 UV
         quad = [(0, 1, 2, 3)]
         for label, uvs, uv_face, expected in (
             ('顶点三元组', bowtie, None, 1.0),
@@ -236,8 +207,7 @@ class MaterialBackfillTests(unittest.TestCase):
         ):
             with self.subTest(label):
                 result = backfill.compute_metres_per_uv(square, quad, uvs, uv_faces=uv_face, tri_faces=[split])
-                self.assertEqual(result['projection'], 'uv')
-                self.assertEqual(result['sampled_faces'], 1)
+                self.assertEqual((result['projection'], result['sampled_faces']), ('uv', 1))
                 self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-9)
 
     def test_box_scale_without_active_uv(self):
@@ -301,26 +271,18 @@ class MaterialBackfillTests(unittest.TestCase):
         ):
             with self.subTest(label):
                 result = backfill.compute_metres_per_uv(coords, quad, unit_uv, uv_faces=quad)
-                self.assertEqual(result['projection'], 'uv')
-                self.assertEqual(result['sampled_faces'], 1)
+                self.assertEqual((result['projection'], result['sampled_faces']), ('uv', 1))
                 self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-6)
-        # UV 对折 / 自交（纯多边形路径，没有三角化）：鞋带面积正负抵消，全抵消时面被整段跳过退化成 Box，
-        # 部分抵消时比例虚高到 1.0，改按扇形三角化的绝对面积算；U 形这类简单凹多边形仍走鞋带精确值（见上）
         for label, folded_uv, expected in (
             ('UV 对折', [(0, 0), (1, 1), (1, 0), (0, 1)], 1.0),
             ('UV 部分抵消', [(0, 0), (2, 2), (2, 0), (0, 1)], math.sqrt(1 / 3)),
         ):
             with self.subTest(label):
-                result = backfill.compute_metres_per_uv(
-                    [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], quad, folded_uv, uv_faces=quad
-                )
-                self.assertEqual(result['projection'], 'uv')
-                self.assertEqual(result['sampled_faces'], 1)
+                result = backfill.compute_metres_per_uv([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], quad, folded_uv, uv_faces=quad)
+                self.assertEqual((result['projection'], result['sampled_faces']), ('uv', 1))
                 self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-9)
-        # 多绕数的自交多边形（五角星 UV）：各转角同向却非相邻边相交，「转角同向即凸」的免检捷径会跳过相交检测，
-        # 鞋带面积 16 低于扇形绝对面积 28（比例虚高约 32%）；纯多边形路径必须按自交处理，并与显式三角化的结果一致
+        # 多绕数自交多边形（五角星 UV）：纯多边形路径按自交处理，并与显式三角化结果一致
         star = [(0, 3), (2, -3), (-3, 1), (3, 1), (-2, -3)]
-        # 面积为 3 的平面凸五边面（2×1 方块 + 底 2 高 1 的三角）
         house = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0)]
         pent, fan = [tuple(range(5))], [(0, 1, 2), (0, 2, 3), (0, 3, 4)]
         with self.subTest('五角星 UV'):
@@ -328,8 +290,7 @@ class MaterialBackfillTests(unittest.TestCase):
             self.assertEqual(backfill._poly_area_2d(star), 28.0)
             polygon = backfill.compute_metres_per_uv(house, pent, star, uv_faces=pent)
             triangulated = backfill.compute_metres_per_uv(house, pent, star, uv_faces=pent, tri_faces=[fan])
-            self.assertEqual(polygon['projection'], 'uv')
-            self.assertEqual(polygon['sampled_faces'], 1)
+            self.assertEqual((polygon['projection'], polygon['sampled_faces']), ('uv', 1))
             self.assertAlmostEqual(polygon['metres_per_uv'], math.sqrt(3 / 28), delta=1e-9)
             self.assertAlmostEqual(polygon['metres_per_uv'], triangulated['metres_per_uv'], delta=1e-12)
         # 极薄简单平面 U 形（槽宽 2**-24，真实面积 3w - 2w² ≈ 1.8e-7）：有向面积只有扇形面积的 1.8e-7，
@@ -380,26 +341,14 @@ class MaterialBackfillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'uv_faces'):
             backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, uv_faces=[(0, 1, 2), (0, 1, 2)])
         for faces, uv_faces, pattern in (
-            ([(-1, 1, 2)], None, '负'),
-            ([(0, 1, 3)], None, '越界'),
-            ([(0, 1, 2)], [(-1, 1, 2)], '负'),
-            ([(0, 1, 2)], [(0, 1, 5)], '越界'),
-            ([(0, 1, 2)], [(0, 1)], 'uv_faces'),
+            ([(-1, 1, 2)], None, '负'), ([(0, 1, 3)], None, '越界'),
+            ([(0, 1, 2)], [(-1, 1, 2)], '负'), ([(0, 1, 2)], [(0, 1, 5)], '越界'), ([(0, 1, 2)], [(0, 1)], 'uv_faces'),
         ):
-            with self.subTest(faces=faces, uv_faces=uv_faces):
-                with self.assertRaisesRegex(ValueError, pattern):
-                    backfill.compute_metres_per_uv(verts, faces, uvs, uv_faces=uv_faces)
-        # tri_faces 与 uv_faces 同样不许带病：面数不符、不是三元组、负下标、越界都抛 ValueError
-        for tri_faces, pattern in (
-            ([(0, 1, 2), (0, 1, 2)], 'tri_faces'),
-            ([[(0, 1)]], '三元组'),
-            ([[(-1, 1, 2)]], '负'),
-            ([[(0, 1, 3)]], '越界'),
-        ):
-            with self.subTest(tri_faces=tri_faces):
-                with self.assertRaisesRegex(ValueError, pattern):
-                    backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, tri_faces=tri_faces)
-        # tri_loops 同样不许带病：缺 tri_faces、面数不符、三角形数不符、不是三元组、负下标、越界都抛 ValueError
+            with self.subTest(faces=faces, uv_faces=uv_faces), self.assertRaisesRegex(ValueError, pattern):
+                backfill.compute_metres_per_uv(verts, faces, uvs, uv_faces=uv_faces)
+        for tri_faces, pattern in (([(0, 1, 2), (0, 1, 2)], 'tri_faces'), ([[(0, 1)]], '三元组'), ([[(-1, 1, 2)]], '负'), ([[(0, 1, 3)]], '越界')):
+            with self.subTest(tri_faces=tri_faces), self.assertRaisesRegex(ValueError, pattern):
+                backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, tri_faces=tri_faces)
         for kwargs, pattern in (
             ({'tri_loops': [[(0, 1, 2)]]}, 'tri_faces 一起'),
             ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1, 2)], [(0, 1, 2)]]}, 'tri_loops 与 faces'),
@@ -408,9 +357,8 @@ class MaterialBackfillTests(unittest.TestCase):
             ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(-1, 1, 2)]]}, '负'),
             ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1, 5)]]}, '越界'),
         ):
-            with self.subTest(**kwargs):
-                with self.assertRaisesRegex(ValueError, pattern):
-                    backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, **kwargs)
+            with self.subTest(**kwargs), self.assertRaisesRegex(ValueError, pattern):
+                backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, **kwargs)
         # 只给顶点三元组时，三角化的顶点必须在该面内（否则对不上 UV 的 loop）
         with self.assertRaisesRegex(ValueError, '不在该面内'):
             backfill.compute_metres_per_uv(verts + [(1, 1, 0)], [(0, 1, 2)], uvs + [(9, 9)], tri_faces=[[(0, 1, 3)]])
@@ -450,22 +398,12 @@ class MaterialBackfillTests(unittest.TestCase):
         # NumPy 1D 整型 ndarray 的真值是歧义的：bool() 对它直接抛 ValueError，下标序列只能按 len / 迭代 / 下标取用。
         # faces / uv_faces / tri_faces / tri_loops 的元素是这种序列时回填必须照常算出比例，不能在「判空」上崩掉
         class Seq:
-            """多元素 ndarray 的零依赖替身：只有 __len__ / __iter__ / __getitem__，求真值同样抛 ValueError。"""
-
-            def __init__(self, items):
-                self.items = list(items)
-
-            def __len__(self):
-                return len(self.items)
-
-            def __iter__(self):
-                return iter(self.items)
-
-            def __getitem__(self, index):
-                return self.items[index]
-
-            def __bool__(self):
-                raise ValueError('The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()')
+            """多元素 ndarray 的零依赖替身：仅提供序列协议，求真值抛 ValueError。"""
+            def __init__(self, items): self.items = list(items)
+            def __len__(self): return len(self.items)
+            def __iter__(self): return iter(self.items)
+            def __getitem__(self, index): return self.items[index]
+            def __bool__(self): raise ValueError('The truth value of an array with more than one element is ambiguous.')
 
         verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
         uvs = [(0, 0), (1, 0), (0, 1)]
@@ -492,6 +430,59 @@ class MaterialBackfillTests(unittest.TestCase):
         for pattern, indices in (('负', [-1, 1, 2]), ('越界', [0, 1, 3])):
             with self.subTest(pattern), self.assertRaisesRegex(ValueError, pattern):
                 backfill._check_index_seq(0, '顶点', Seq(indices), len(verts))
+
+    def test_non_integer_and_bool_indices_rejected(self):
+        class IndexLike:
+            def __init__(self, val): self.val = val
+            def __index__(self): return self.val
+
+        verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
+        uvs = [(0, 0), (1, 0), (0, 1), (1, 1)]
+        base = [(0, 1, 2)] * 6
+        # 实现 __index__ 的整型包装器允许通过
+        wrapped = [(IndexLike(0), IndexLike(1), IndexLike(2))]
+        ok = backfill.compute_metres_per_uv(verts, wrapped, uvs, uv_faces=wrapped, tri_faces=[wrapped], tri_loops=[wrapped])
+        self.assertEqual((ok['projection'], ok['sampled_faces']), ('uv', 1))
+        # bool / float / str 无论位于抽样面还是未抽样面，均按 TypeError 拒收
+        for label, kwargs in (
+            ('未抽样面顶点含 bool', {'faces': [*base[:4], (True, 1, 2), base[5]]}),
+            ('未抽样面顶点含 float', {'faces': [base[0], (0.0, 1, 2), *base[2:]]}),
+            ('未抽样面 UV 含 bool', {'uv_faces': [*base[:2], (False, 1, 2), *base[3:]]}),
+            ('未抽样面 UV 含 float', {'uv_faces': [*base[:4], (0, 1.0, 2), base[5]]}),
+            ('未抽样面 tri_faces 含 float', {'tri_faces': [[(0, 1, 2)]] * 4 + [[(0, 1.0, 2)]] + [[(0, 1, 2)]]}),
+            ('未抽样面 tri_loops 含 bool', {'tri_faces': [[(0, 1, 2)]] * 6, 'tri_loops': [[(0, 1, 2)]] * 2 + [[(0, True, 2)]] + [[(0, 1, 2)]] * 3}),
+            ('抽样面顶点含 str', {'faces': [('0', 1, 2), *base[1:]]}),
+        ):
+            with self.subTest(label):
+                call_kwargs = dict(kwargs)
+                faces_arg = call_kwargs.pop('faces', base)
+                with self.assertRaises(TypeError):
+                    backfill.compute_metres_per_uv(verts, faces_arg, uvs, max_faces=2, **call_kwargs)
+
+    def test_tri_faces_and_tri_loops_cross_face_refs_rejected(self):
+        verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
+        uvs = [(0, 0), (1, 0), (0, 1), (2, 0), (3, 0), (2, 1)]
+        faces = [(0, 1, 2), (1, 3, 2)]
+        uv_faces = [(0, 1, 2), (3, 4, 5)]
+        valid_tris = [[(0, 1, 2)], [(1, 3, 2)]]
+        valid_loops = [[(0, 1, 2)], [(3, 4, 5)]]
+        ok = backfill.compute_metres_per_uv(verts, faces, uvs, uv_faces=uv_faces, tri_faces=valid_tris, tri_loops=valid_loops)
+        self.assertEqual((ok['projection'], ok['sampled_faces']), ('uv', 2))
+        for label, tri_faces, tri_loops, pattern in (
+            ('tri_faces 跨面引用他面顶点', [[(0, 1, 3)], [(1, 3, 2)]], valid_loops, '不在该面内'),
+            ('tri_loops 跨面引用他面 loop', valid_tris, [[(0, 1, 4)], [(3, 4, 5)]], '不在该面内'),
+            ('同面顶点与 loop 配对错位', valid_tris, [[(1, 0, 2)], [(3, 4, 5)]], '不匹配该面循环'),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, pattern):
+                backfill.compute_metres_per_uv(verts, faces, uvs, uv_faces=uv_faces, tri_faces=tri_faces, tri_loops=tri_loops)
+        # 未抽样面同样校验归属当前面
+        many_faces = [(0, 1, 2), (1, 3, 2)] * 3
+        many_uvs = [(0, 1, 2), (3, 4, 5)] * 3
+        many_tris = [[(0, 1, 2)], [(1, 3, 2)]] * 3
+        many_loops = [[(0, 1, 2)], [(3, 4, 5)]] * 3
+        bad_unsampled_loops = [*many_loops[:4], [(0, 1, 5)], many_loops[5]]
+        with self.assertRaisesRegex(ValueError, '不在该面内'):
+            backfill.compute_metres_per_uv(verts, many_faces, uvs, max_faces=2, uv_faces=many_uvs, tri_faces=many_tris, tri_loops=bad_unsampled_loops)
 
     def test_bool_slot_index_rejected(self):
         # bool 是 int 的子类：True 不能被当成 1 号材质槽

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import math
+import operator
 import os
 import statistics
 from typing import Any, Mapping, Sequence
@@ -289,14 +290,25 @@ def _loop_triangles(
     return by_face, loops_by_face
 
 
+def _as_index(idx: int, label: str, value: Any) -> int:
+    if isinstance(value, bool):
+        raise TypeError(f'第 {idx} 个面的{label}索引不能是 bool（收到 {value!r}）')
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise TypeError(f'第 {idx} 个面的{label}索引必须是整数（收到 {type(value).__name__}）') from exc
+
+
 def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -> None:
     # 按 len 判空而不是求真值：元素可能是 NumPy 1D ndarray，bool() 对多元素数组直接抛 ValueError
     if len(indices) == 0:
         return
-    if min(indices) < 0:
-        raise ValueError(f'第 {idx} 个面含负{label}索引')
-    if max(indices) >= limit:
-        raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
+    for raw in indices:
+        val = _as_index(idx, label, raw)
+        if val < 0:
+            raise ValueError(f'第 {idx} 个面含负{label}索引')
+        if val >= limit:
+            raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
 
 
 def _validate_face_indices(
@@ -318,9 +330,17 @@ def _validate_face_indices(
         if len(tri) != 3:
             raise ValueError(f'第 {idx} 个面的三角化顶点下标不是三元组（{len(tri)}）')
         _check_index_seq(idx, '三角化', tri, n_verts)
+    if face_tri_loops is not None:
+        if len(face_tri_loops) != len(triangles):
+            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(face_tri_loops)}）与 tri_faces（{len(triangles)}）不一致')
+        for tri in face_tri_loops:
+            if len(tri) != 3:
+                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(tri)}）')
+            _check_index_seq(idx, '三角化 UV', tri, n_uvs)
     uv_triangles = _triangle_loops(idx, face, uv_face, triangles, face_tri_loops)
-    for tri in uv_triangles:
-        _check_index_seq(idx, '三角化 UV', tri, n_uvs)
+    if face_tri_loops is None:
+        for tri in uv_triangles:
+            _check_index_seq(idx, '三角化 UV', tri, n_uvs)
     return uv_triangles
 
 
@@ -331,17 +351,33 @@ def _triangle_loops(
     triangles: Sequence[Sequence[int]],
     tri_loops: Sequence[Sequence[int]] | None,
 ) -> list[Sequence[int]]:
-    """三角化的 UV（loop）下标三元组：给了 tri_loops 就核对数量后照用，没给则按面内「顶点 → loop」把顶点三元组映过去。"""
+    """三角化的 UV（loop）下标三元组：校验三角形顶点与 loop 归属当前面，缺省 tri_loops 时按面内「顶点 → loop」映射。"""
+    face_verts = [operator.index(v) for v in face]
+    face_loops = [operator.index(lp) for lp in uv_face]
     if tri_loops is not None:
         if len(tri_loops) != len(triangles):
             raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(tri_loops)}）与 tri_faces（{len(triangles)}）不一致')
-        for tri in tri_loops:
-            if len(tri) != 3:
-                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(tri)}）')
-        return list(tri_loops)
-    loop_of = dict(zip(face, uv_face))
+        face_vert_set = set(face_verts)
+        face_loop_set = set(face_loops)
+        face_pairs = set(zip(face_verts, face_loops))
+        out: list[Sequence[int]] = []
+        for tri, tloop in zip(triangles, tri_loops):
+            if len(tloop) != 3:
+                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(tloop)}）')
+            for v_raw, lp_raw in zip(tri, tloop):
+                v = operator.index(v_raw)
+                lp = operator.index(lp_raw)
+                if v not in face_vert_set:
+                    raise ValueError(f'第 {idx} 个面的三角化顶点下标 {v} 不在该面内')
+                if lp not in face_loop_set:
+                    raise ValueError(f'第 {idx} 个面的 tri_loops 下标 {lp} 不在该面内')
+                if (v, lp) not in face_pairs:
+                    raise ValueError(f'第 {idx} 个面的三角化顶点下标 {v} 与 tri_loops 下标 {lp} 不匹配该面循环')
+            out.append(tloop)
+        return out
+    loop_of = dict(zip(face_verts, face_loops))
     try:
-        return [(loop_of[a], loop_of[b], loop_of[c]) for a, b, c in triangles]
+        return [(loop_of[operator.index(a)], loop_of[operator.index(b)], loop_of[operator.index(c)]) for a, b, c in triangles]
     except KeyError as exc:
         raise ValueError(f'第 {idx} 个面的三角化顶点下标 {exc.args[0]} 不在该面内') from exc
 
