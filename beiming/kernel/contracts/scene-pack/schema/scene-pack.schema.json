@@ -393,7 +393,7 @@
     "ext": { "type": "object", "propertyNames": { "pattern": "^[a-z][a-z0-9-]*\\.[A-Za-z0-9_.-]+$" } }
   },
   "$defs": {
-    "path": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$" },
+    "path": { "type": "string", "pattern": "^(?:[^/\\n\\r\\u2028\\u2029.][^/\\n\\r\\u2028\\u2029]*|\\.[^/\\n\\r\\u2028\\u2029.][^/\\n\\r\\u2028\\u2029]*|\\.\\.[^/\\n\\r\\u2028\\u2029]+|\\.)(?:/(?:[^/\\n\\r\\u2028\\u2029.][^/\\n\\r\\u2028\\u2029]*|\\.[^/\\n\\r\\u2028\\u2029.][^/\\n\\r\\u2028\\u2029]*|\\.\\.[^/\\n\\r\\u2028\\u2029]+|\\.)?)*$" },
     "rgb": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": 0 } },
     "unitRgb": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": 0, "maximum": 1 } },
     "groupName": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
@@ -472,7 +472,7 @@
       "required": ["file", "size"],
       "additionalProperties": false,
       "properties": {
-        "file": { "$ref": "#/$defs/path", "pattern": "^(?!.*\\\\)(?!.*:)(?!.*//)[^/]+(?:/[^/]+)*\\.f32$" },
+        "file": { "$ref": "#/$defs/path", "pattern": "^[^/\\\\:]+(?:/[^/\\\\:]+)*\\.f32$" },
         "size": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 1 } },
         "strength": { "type": "number", "minimum": 0 }
       }
