@@ -388,29 +388,63 @@ test('P1-1 回归：全部 worker 连续失败被隔离退出后，调度器因�
 
 test('P1-2 回归：协调器断联停机超过 leaseMs 后，worker 本地截止守卫自动触发 signal.aborted 中止执行器', async (t) => {
   const dir = mkTmp();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 150, maxAttempts: 2 });
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const withRealWatchdog = (promise, ms, message) => {
+    let timer = null;
+    const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
+  };
+  t.after(() => {
+    t.mock.timers.reset();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const LEASE_MS = 30_000;
+  const HEARTBEAT_MS = 10_000;
+  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: LEASE_MS, maxAttempts: 2 });
   t.after(() => server.close().catch(() => {}));
   await server.queue.enqueue({
-    idempotencyKey: 'disconnect-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 30_000, maxAttempts: 2,
+    idempotencyKey: 'disconnect-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 300_000, maxAttempts: 2,
     payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
   });
-  let aborted = false, sentinelExpired = false;
+  // 用假时钟确定性推进心跳与本地 deadlineTimer，彻底消除 150ms/50ms 真时钟窗口受慢机事件循环抖动的影响
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let markExecEntered, markFirstHb;
+  const execEnteredP = new Promise((r) => { markExecEntered = r; });
+  const firstHbP = new Promise((r) => { markFirstHb = r; });
+  let heartbeats = 0, aborted = false, execSignal = null;
   const wp = runPullLeaseWorker({
-    baseUrl: server.url, authToken: server.authToken, workerId: 'node-dc', leaseMs: 150, heartbeatMs: 50, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
+    baseUrl: server.url, authToken: server.authToken, workerId: 'node-dc',
+    leaseMs: LEASE_MS, heartbeatMs: HEARTBEAT_MS, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
+    onEvent: (ev) => {
+      if (ev.type === 'heartbeat') { heartbeats++; markFirstHb(); }
+    },
     executor: async (_payload, { signal }) => {
-      await server.close();
+      execSignal = signal;
+      markExecEntered();
       return await new Promise((_res, rej) => {
-        if (signal.aborted) { aborted = true; return rej(new Error('aborted')); }
-        const sentinel = setTimeout(() => { sentinelExpired = true; rej(new Error('watchdog did not fire')); }, 2000);
-        sentinel.unref?.();
-        signal.addEventListener('abort', () => { clearTimeout(sentinel); aborted = true; rej(new Error('aborted')); }, { once: true });
+        if (signal.aborted) { aborted = true; return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }
+        signal.addEventListener('abort', () => { aborted = true; rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }, { once: true });
       });
     },
   });
-  await wp.catch(() => {});
+  await withRealWatchdog(execEnteredP, 10_000, 'worker 应在限定时间内抢单进入执行器');
+  assert.equal(execSignal.aborted, false, '协调器在线时执行器不得被提前中止');
+  // 1) 在线阶段推进一个心跳周期，验证心跳真实续租且租约未过期
+  t.mock.timers.tick(HEARTBEAT_MS);
+  await withRealWatchdog(firstHbP, 10_000, '协调器在线时心跳续租必须成功');
+  assert.ok(heartbeats >= 1, `在线阶段应至少成功续租 1 次，实测 ${heartbeats}`);
+  assert.equal(execSignal.aborted, false, '续租后执行器应保持运行');
+  // 2) 关闭协调器模拟断联：推进半个 leaseMs 仍不得误中止；越过完整 leaseMs 后本地截止守卫必须立刻触发 signal.aborted
+  await server.close();
+  t.mock.timers.tick(LEASE_MS / 2);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(aborted, false, '断联未满 leaseMs 前本地截止守卫不得提前中止');
+  t.mock.timers.tick(LEASE_MS / 2);
+  const sum = await withRealWatchdog(wp, 10_000, '断联超过 leaseMs 后本地截止守卫未触发中止');
   assert.equal(aborted, true, '执行器必须在本地截止守卫到期时被 signal.aborted 自动中止');
-  assert.equal(sentinelExpired, false, '截止守卫应在远长于 leaseMs 的哨兵定时器前触发');
+  assert.equal(sum.failed, 1);
+  assert.equal(sum.lastError?.code, 'busy.lease-expired');
 });
 
 test('P2 回归：延迟心跳在切片完成后返回不再重装 deadlineTimer，零残留活跃 timer', async (t) => {
@@ -532,18 +566,45 @@ test('P2 回归（受管 worker 空转）：本机受管 worker 启动参数固�
 
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 250, maxAttempts: 2 });
-  t.after(() => server.close());
-  const sched = schedulePullLeaseShards({ server, shards: [[0, 6], [6, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: 250, retries: 1, pollMs: 20, farmTimeoutMs: 10_000 });
-  const crashed = createPullLeaseClient({ baseUrl: server.url, authToken: server.authToken, workerId: 'node-crashed' });
-  const abandoned = await crashed.claim({ pools: ['offscreen'], lanes: ['render'], caps: ['webgpu'], localityGroup: 'local', leaseMs: 250 });
-  assert.ok(abandoned);
-  const healthy = await runPullLeaseWorker({
-    baseUrl: server.url, authToken: server.authToken, workerId: 'node-managed',
-    leaseMs: 250, heartbeatMs: 80, pollMs: 20, idleExitMs: 0, executor: fakeExecutor({ delayMs: 10 }),
+  // 使用服务端可注入 clock 控制崩溃节点租约过期时机，配合宽裕的 10s 租约，彻底消除 250ms/80ms 窄续租窗口对慢机卡顿的依赖
+  let now = 1_000_000;
+  const LEASE_MS = 10_000;
+  const reaped = [];
+  const server = await createPullLeaseFarmServer({
+    queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+    clock: () => now, defaultLeaseMs: LEASE_MS, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
   });
-  const results = await sched;
+  t.after(() => server.close());
+  const schedAbort = new AbortController();
+  const sched = schedulePullLeaseShards({
+    server, shards: [[0, 6], [6, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'),
+    leaseMs: LEASE_MS, retries: 1, pollMs: 20, farmTimeoutMs: 10_000, signal: schedAbort.signal,
+  });
+  t.after(() => { schedAbort.abort(); return sched.catch(() => {}); });
+  const crashed = createPullLeaseClient({ baseUrl: server.url, authToken: server.authToken, workerId: 'node-crashed' });
+  const abandoned = await crashed.claim({ pools: ['offscreen'], lanes: ['render'], caps: ['webgpu'], localityGroup: 'local', leaseMs: LEASE_MS });
+  assert.ok(abandoned);
+  let markFirstDone;
+  const firstDoneP = new Promise((r) => { markFirstDone = r; });
+  let healthySettled = false;
+  const healthyP = runPullLeaseWorker({
+    baseUrl: server.url, authToken: server.authToken, workerId: 'node-managed',
+    leaseMs: LEASE_MS, heartbeatMs: 3_000, pollMs: 20, idleExitMs: 0,
+    executor: fakeExecutor(),
+    onEvent: (ev) => { if (ev.type === 'completed') markFirstDone(); },
+  }).then((res) => { healthySettled = true; return res; });
+  // 1) 等待健康节点完成首片并在无活可领期间保持空转存活（idleExitMs=0 不得早退）
+  await firstDoneP;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(healthySettled, false, '崩溃节点租约尚未回收前，idleExitMs=0 的受管节点必须保持存活空转');
+  assert.equal(reaped.length, 0, '推进时钟前崩溃节点租约尚未过期');
+  // 2) 确定性推进服务端时钟越过 LEASE_MS，触发崩溃节点租约回收，健康节点接管完成第二片
+  now += LEASE_MS + 1;
+  const healthy = await healthyP;
   assert.equal(healthy.completed, 2, 'idleExitMs=0 受管节点应存活至崩溃节点租约回收并完成全部切片');
+  const results = await sched;
+  assert.equal(reaped.length, 1, '崩溃节点过期租约必须被回收一次');
+  assert.equal(reaped[0].workerId, 'node-crashed');
   assert.ok(results.every((r) => r.ok && r.workerId === 'node-managed'));
 });
 
@@ -635,14 +696,26 @@ test('P2 回归（失败阈值退出码）：独立 farm worker 耗尽 maxConsec
 
 test('P2 回归（complete 在途预算触顶）：maxWallMs 在 client.complete 在途期间到期必须取消请求并上报 timeout.budget', async (t) => {
   const dir = mkTmp();
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const farmSrv = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 10_000, maxAttempts: 1 });
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const withRealWatchdog = (promise, ms, message) => {
+    let timer = null;
+    const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
+  };
+  t.after(() => {
+    t.mock.timers.reset();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const WALL_BUDGET_MS = 350;
+  const farmSrv = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 60_000, maxAttempts: 1 });
   t.after(() => farmSrv.close());
   const enq = await farmSrv.queue.enqueue({
-    idempotencyKey: 'inflight-complete-budget', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 350, maxAttempts: 1,
+    idempotencyKey: 'inflight-complete-budget', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: WALL_BUDGET_MS, maxAttempts: 1,
     payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
   });
-  let resolveComplete, holdTimer = null, completeSeen = false, completeReleased = false;
+  let markCompleteSeen, resolveComplete, holdTimer = null, completeSeen = false, completeReleased = false;
+  const completeSeenP = new Promise((r) => { markCompleteSeen = r; });
   const releaseCompleteP = new Promise((r) => { resolveComplete = r; });
   const releaseComplete = (forward = true) => { completeReleased = true; resolveComplete(forward); };
   const proxy = http.createServer(async (req, res) => {
@@ -651,7 +724,8 @@ test('P2 回归（complete 在途预算触顶）：maxWallMs 在 client.complete
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     if (req.method === 'POST' && /\/leases\/[^/]+\/complete$/.test(req.url || '')) {
       completeSeen = true;
-      holdTimer = setTimeout(() => releaseComplete(true), 5000);
+      markCompleteSeen();
+      holdTimer = realSetTimeout(() => releaseComplete(true), 5000);
       holdTimer.unref?.();
       if (!(await releaseCompleteP)) return res.destroy();
     }
@@ -670,17 +744,23 @@ test('P2 回归（complete 在途预算触顶）：maxWallMs 在 client.complete
     } catch { if (!res.writableEnded && !res.destroyed) res.destroy(); }
   });
   await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
-  t.after(() => { clearTimeout(holdTimer); releaseComplete(false); return new Promise((r) => { proxy.closeIdleConnections?.(); proxy.close(r); proxy.closeAllConnections?.(); }); });
+  t.after(() => { realClearTimeout(holdTimer); releaseComplete(false); return new Promise((r) => { proxy.closeIdleConnections?.(); proxy.close(r); proxy.closeAllConnections?.(); }); });
+  // 用假时钟冻结 budgetTimer：保证 worker 走完渲染、摘要、上传并真正进入 /complete 在途后，再确定性触发 maxWallMs 预算边界
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const failedCodes = [];
-  const sum = await runPullLeaseWorker({
+  const wp = runPullLeaseWorker({
     baseUrl: `http://127.0.0.1:${proxy.address().port}`, authToken: farmSrv.authToken, workerId: 'node-complete-budget',
-    leaseMs: 10_000, heartbeatMs: 5000, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
+    leaseMs: 60_000, heartbeatMs: 20_000, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
     onEvent: (ev) => { if (ev.type === 'failed') failedCodes.push(ev.code); },
     executor: fakeExecutor(),
   });
+  await withRealWatchdog(completeSeenP, 10_000, 'worker 应先进入 /complete 在途阶段');
   assert.equal(completeSeen, true, '必须进入 /complete 在途阶段后再由预算触发中止');
+  assert.equal(completeReleased, false, '触发 maxWallMs 前代理尚未释放 /complete');
+  t.mock.timers.tick(WALL_BUDGET_MS);
+  const sum = await withRealWatchdog(wp, 10_000, 'maxWallMs 到期后在途 /complete 未被取消');
   assert.equal(completeReleased, false, 'maxWallMs 预算触发必须在代理释放 complete 之前就中止请求');
-  clearTimeout(holdTimer);
+  realClearTimeout(holdTimer);
   releaseComplete(false);
   const jobSnap = await farmSrv.queue.getJob(enq.jobId);
   assert.equal(sum.completed, 0);

@@ -5,6 +5,7 @@ import childProcess from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
+import timers from 'node:timers';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,15 +65,15 @@ for await (const line of lines) {
   if (op === 'caps') send({ id, ok: true, result: CAPS });
   else if (op === 'open') { writeFileSync(PIDFILE, String(process.pid)); process.stdout.write('x'.repeat(65536) + '\\n'); }
 }`);
-// 收到 open 起一个孙进程、把两个 pid 写下来，然后不回包
+// 启动后立刻起孙进程并落盘两个 pid，caps 照常应答，open 不回包（保证 driver.start() 返回时孙进程已就绪且 PIDFILE 已写出）
 const STALL = helper('stall', `
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const grandchild = spawn(process.execPath, ['--input-type=module', '-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore' });
+writeFileSync(PIDFILE, JSON.stringify([process.pid, grandchild.pid]));
 for await (const line of lines) {
   const { id, op } = JSON.parse(line);
   if (op === 'caps') send({ id, ok: true, result: CAPS });
-  else if (op === 'open') writeFileSync(PIDFILE, JSON.stringify([process.pid, grandchild.pid]));
 }`);
 // 坏协议的各种写法，按命令行第一个参数选
 const BAD = helper('bad', `
@@ -737,23 +738,129 @@ test('一行回包超过 maxLineBytes：立即判坏、进程被杀', { timeout:
   await assert.rejects(source.open(probeInput(1, 'f'), { tier: 'final', workspace: root }), (e) => e.code === 'failure.source-worker');
 });
 
+/** 看门狗：被测超时逻辑若坏掉，挂起请求永无结果；到点判红，不让 node --test 永久挂起。 */
+function withWatchdog(start, ms, message) {
+  let timer = null;
+  const watchdog = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  return Promise.race([Promise.resolve().then(start), watchdog]).finally(() => clearTimeout(timer));
+}
+
+/** 进程内假子进程：caps 在同一事件循环回合内回包，完全隔离冷启动与被测请求的 maxWallMs；hangOps 里的请求不回包。 */
+function createFakeIpcPlugin({ hangOps = [] } = {}) {
+  const child = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const seenOps = [];
+  let exited = false;
+  const exitWith = (code, signal) => {
+    if (exited) return;
+    exited = true;
+    setImmediate(() => {
+      child.exitCode = code;
+      child.signalCode = signal;
+      child.emit('exit', code, signal);
+    });
+  };
+  child.stdin = stdin;
+  child.stdout = stdout;
+  child.stderr = stderr;
+  child.pid = 0; // 恒为假值：不触发 OS 进程组/taskkill 误杀
+  child.exitCode = null;
+  child.signalCode = null;
+  child.seenOps = seenOps;
+  child.kill = (signal = 'SIGTERM') => { exitWith(null, signal); return true; };
+  stdin.on('error', () => {});
+  stdout.on('error', () => {});
+  stderr.on('error', () => {});
+  stdin.on('data', (chunk) => {
+    for (const line of String(chunk).split('\n')) {
+      if (!line.trim()) continue;
+      const req = JSON.parse(line);
+      seenOps.push(req.op);
+      if (hangOps.includes(req.op)) continue;
+      if (req.op === 'caps') stdout.write(`${JSON.stringify({ id: req.id, ok: true, result: CAPS })}\n`);
+    }
+  });
+  stdin.on('close', () => exitWith(0, null));
+  return child;
+}
+
 test('单个请求超过 maxWallMs：报 timeout.budget，整棵进程树被杀、不留孤儿', { timeout: 60000 }, async (t) => {
-  const driver = createIpcSourceDriver({ name: NAME, command: process.execPath, args: [STALL], maxWallMs: 400, caps: CAPS });
-  const source = await driver.start();
+  const WATCHDOG_MS = 15_000;
+
+  // 1) 进程内假子进程（隔离冷启动）：caps 在同回合回包，不与 maxWallMs 赛跑，严格归因到挂起的 open
+  const FAKE_WALL_MS = 120;
+  const fakeChild = createFakeIpcPlugin({ hangOps: ['open'] });
+  const origSpawn = childProcess.spawn;
+  const restoreSpawn = () => {
+    if (childProcess.spawn !== origSpawn) {
+      childProcess.spawn = origSpawn;
+      syncBuiltinESMExports();
+    }
+  };
+  t.after(restoreSpawn);
+  childProcess.spawn = (file, args, options) => (file === 'mock-ipc-stall-fake' ? fakeChild : origSpawn(file, args, options));
+  syncBuiltinESMExports();
+  let fakeSource;
+  try {
+    const fakeDriver = createIpcSourceDriver({ name: NAME, command: 'mock-ipc-stall-fake', maxWallMs: FAKE_WALL_MS, caps: CAPS });
+    fakeSource = await withWatchdog(() => fakeDriver.start(), WATCHDOG_MS, `假子进程 caps 握手 ${WATCHDOG_MS}ms 内未完成`);
+  } finally {
+    restoreSpawn();
+  }
+  t.after(() => fakeSource.stop());
+  const fakeOpened = await withWatchdog(
+    () => fakeSource.open(probeInput(1, 's'), { tier: 'final', workspace: root }).then(() => null, (e) => e),
+    WATCHDOG_MS,
+    `假子进程挂起 open ${WATCHDOG_MS}ms 内未触发 timeout.budget`,
+  );
+  assert.ok(fakeChild.seenOps.includes('open'), '必须真正发出 open 请求后才触发超时');
+  assert.equal(fakeOpened?.code, 'timeout.budget', fakeOpened?.message);
+  assert.match(fakeOpened.message, /open/);
+  assert.match(fakeOpened.message, new RegExp(`\\b${FAKE_WALL_MS}\\b`));
+  await assert.rejects(fakeSource.open(probeInput(1, 's'), { tier: 'final', workspace: root }), (e) => e.code === 'failure.source-worker');
+  const fakeStopped = await fakeSource.stop();
+  assert.equal(fakeStopped.ok, true);
+  assert.ok(fakeChild.exitCode !== null || fakeChild.signalCode !== null, '超时收尾后假子进程必须已退出');
+
+  // 2) 真实子进程 + 孙进程：仅在 driver.start() 握手期间放宽 caps 计时器以隔离慢机冷启动，
+  //    open 前恢复原生 timers.setTimeout，验证真实进程树（插件 + 孙进程）在 open 超时后被整棵清干净
+  const REAL_WALL_MS = 200;
+  const origSetTimeout = timers.setTimeout;
+  const restoreTimers = () => {
+    if (timers.setTimeout !== origSetTimeout) {
+      timers.setTimeout = origSetTimeout;
+      syncBuiltinESMExports();
+    }
+  };
+  t.after(restoreTimers);
+  timers.setTimeout = (fn, ms, ...rest) => origSetTimeout(fn, ms === REAL_WALL_MS ? 30_000 : ms, ...rest);
+  syncBuiltinESMExports();
+  let source;
+  try {
+    const driver = createIpcSourceDriver({ name: NAME, command: process.execPath, args: [STALL], maxWallMs: REAL_WALL_MS, caps: CAPS });
+    source = await withWatchdog(() => driver.start(), WATCHDOG_MS, `真实子进程 caps 握手 ${WATCHDOG_MS}ms 内未完成`);
+  } finally {
+    restoreTimers();
+  }
   t.after(() => source.stop());
-  const started = performance.now();
-  const opened = await source.open(probeInput(1, 's'), { tier: 'final', workspace: root }).then(() => null, (e) => e);
-  const elapsed = performance.now() - started;
-  assert.equal(opened?.code, 'timeout.budget', opened?.message);
-  assert.match(opened.message, /open/);
-  assert.ok(elapsed < 5000, `超时在时限附近就报，不等默认的 30 秒（${elapsed} 毫秒）`);
   const pids = readPids('stall');
   assert.equal(pids.length, 2);
+  t.after(() => { for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ } } });
+  assert.equal(alive(pids[0]), true, 'open 超时前插件进程应存活');
+  assert.equal(alive(pids[1]), true, 'open 超时前孙进程应存活');
+  const opened = await withWatchdog(
+    () => source.open(probeInput(1, 's'), { tier: 'final', workspace: root }).then(() => null, (e) => e),
+    WATCHDOG_MS,
+    `真实子进程挂起 open ${WATCHDOG_MS}ms 内未触发 timeout.budget`,
+  );
+  assert.equal(opened?.code, 'timeout.budget', opened?.message);
+  assert.match(opened.message, /open/);
   assert.deepEqual(await waitDead(pids), [], '插件和它起的孙进程都结束了');
   await assert.rejects(source.open(probeInput(1, 's'), { tier: 'final', workspace: root }), (e) => e.code === 'failure.source-worker');
   const stopped = await source.stop();
   assert.equal(stopped.ok, true);
-  t.after(() => waitDead(pids));
 });
 
 test('握手义务：full 档缺 executorDigest、outputs.meta 不是 true、randomAccess 不是 true、id 对不上、limited 档声明交元数据、和登记的声明不一致都拒收，并结束进程', { timeout: 120000 }, async (t) => {
