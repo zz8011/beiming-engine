@@ -439,11 +439,20 @@ export function createV4ControlPlane(opts = {}) {
       throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, serializedBytes);
     }
     const hookResult = typeof opts.approvalHook === 'function' ? await opts.approvalHook({ filmId, aid, record, film, principal }) : null;
-    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), serialized, { mkdir: true });
-    if (decision === 'reject') film.approvals.delete(record.kind);
-    else film.approvals.set(record.kind, record);
-    await emitEvent(filmId, 'approval.resolved', { approvalId: aid, kind: record.kind, decision, status, signedBy: 'human', reviewer: record.reviewer });
-    return { ok: true, approval: record, ...(hookResult ? { hookResult } : {}) };
+    const finalSerialized = `${JSON.stringify(record, null, 2)}\n`;
+    const finalBytes = Buffer.byteLength(finalSerialized, 'utf8');
+    if (finalBytes > MAX_APPROVAL_FILE_BYTES) {
+      throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, finalBytes);
+    }
+    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), finalSerialized, { mkdir: true });
+    const approval = JSON.parse(finalSerialized);
+    if (approval.decision === 'reject') film.approvals.delete(approval.kind);
+    else film.approvals.set(approval.kind, approval);
+    await emitEvent(filmId, 'approval.resolved', {
+      approvalId: approval.approvalId, kind: approval.kind, decision: approval.decision,
+      status: approval.status, signedBy: approval.signedBy, reviewer: approval.reviewer,
+    });
+    return { ok: true, approval, ...(hookResult ? { hookResult } : {}) };
   }
 
   return Object.freeze({

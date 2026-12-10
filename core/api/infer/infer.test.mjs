@@ -536,22 +536,39 @@ test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢
   assert.equal(growClosed, true);
 
   // 4) open 后 TOCTOU：lstat 为普通文件，open 后 fh.stat().isFile() === false 须拒收并关闭句柄
+  const approvalBytes = Buffer.from(growBase, 'utf8');
+  let readCalls = 0;
   let toctouClosed = false;
   const toctouGw = createInferGateway({
     providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => { calls += 1; return { score: 1 }; } }],
     approvalsDir,
     approvalFs: {
       lstat: fs.lstat,
-      open: async () => ({
-        stat: async () => ({ isFile: () => false, size: 0 }),
-        close: async () => { toctouClosed = true; },
-      }),
+      open: async () => {
+        let position = 0;
+        return {
+          stat: async () => ({ isFile: () => false, size: approvalBytes.length }),
+          read: async (buffer, offset, length) => {
+            readCalls += 1;
+            const bytesRead = approvalBytes.copy(buffer, offset, position, position + length);
+            position += bytesRead;
+            return { bytesRead, buffer };
+          },
+          close: async () => { toctouClosed = true; },
+        };
+      },
     },
   });
   await assert.rejects(
     () => toctouGw.infer({ kind: 'review', filmId: 'film_cap', provider: 'cloud-review', prompt: 'toctou-nonfile' }, { spendApproval: growRec }),
-    (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED',
+    (err) => {
+      assert.ok(err instanceof CoreError);
+      assert.equal(err.code, 'AUTH_SPEND_APPROVAL_REQUIRED');
+      assert.match(err.message, /未找到合法服务端审批文件/);
+      return true;
+    },
   );
+  assert.equal(readCalls, 0);
   assert.equal(toctouClosed, true);
   assert.equal(calls, 1);
 });
