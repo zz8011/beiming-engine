@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { Script } from 'node:vm';
 import { createNamedRng } from './rng.mjs';
-import { defineSchema, schema, SchemaRegistry } from './schema.mjs';
+import { defineSchema, patternRoute, schema, SchemaRegistry } from './schema.mjs';
 
 const compile = definition => new SchemaRegistry().compile(definition);
 
@@ -205,21 +205,26 @@ test('propertyNames bounds reference traversal and rejects inherited pointer tar
   assert.deepEqual(deep.errors[0].params, { propertyName: 'x', minLength: 2 });
 });
 
-test('dotted entity names validate 10000 times within 10 ms', t => {
-  const validate = compile({ type: 'string', pattern: '^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$' });
-  for (const name of ['.hero', 'hero.', 'hero..arm', 'hero/arm']) assert.equal(validate(name), false);
-  function batch() {
-    const start = performance.now();
-    let passed = 0;
-    for (let index = 0; index < 10000; index++) if (validate('hero.arm_01')) passed++;
-    const elapsed = performance.now() - start;
-    assert.equal(passed, 10000);
-    return elapsed;
-  }
-  batch();
-  const median = [batch(), batch(), batch()].sort((left, right) => left - right)[1];
-  t.diagnostic(`10000 validations, median ${median.toFixed(3)} ms`);
-  assert.ok(median < 10, `${median} ms`);
+test('dotted entity names take the linear fast path across 10000 validations without bounded VM', t => {
+  const dottedEntityPattern = '^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$';
+  assert.equal(patternRoute(dottedEntityPattern), 'linear');
+  const runInContext = t.mock.method(Script.prototype, 'runInContext');
+  const runInNewContext = t.mock.method(Script.prototype, 'runInNewContext');
+  const validate = compile({ type: 'string', pattern: dottedEntityPattern });
+  const invalidNames = ['.hero', 'hero.', 'hero..arm', 'hero/arm'];
+  for (const name of invalidNames) assert.equal(validate(name), false);
+  let passed = 0;
+  for (let index = 0; index < 10000; index++) if (validate('hero.arm_01')) passed++;
+  assert.equal(passed, 10000);
+  assert.equal(runInContext.mock.callCount(), 0);
+  assert.equal(runInNewContext.mock.callCount(), 0);
+  const boundedPattern = '^[a-z_]+(_[a-z_]+)*$';
+  assert.equal(patternRoute(boundedPattern), 'vm');
+  const validateBounded = compile({ type: 'string', pattern: boundedPattern });
+  assert.equal(validateBounded('hero_arm'), true);
+  const controlVmCalls = runInContext.mock.callCount() + runInNewContext.mock.callCount();
+  assert.ok(controlVmCalls >= 1, 'expected bounded VM control pattern to invoke vm.Script execution');
+  t.diagnostic(`dotted entity fast path: ${passed} valid + ${invalidNames.length} invalid samples, 0 bounded VM calls; control VM calls ${controlVmCalls}`);
 });
 
 test('ambiguous separators use the bounded VM and propagate timeouts through negation', t => {
