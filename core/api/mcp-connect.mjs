@@ -70,7 +70,9 @@ export async function inspectLock(lockPath, fsImpl = fs) {
     if (!fdStat.isFile()) return { kind: 'foreign', stat: fdStat };
     const text = await fh.readFile({ encoding: 'utf8' });
     if (!text.trim()) return { kind: 'file', stat: fdStat, owner: null, empty: true };
-    const parsed = JSON.parse(text);
+    let parsed;
+    // 只有 JSON.parse 的 SyntaxError 才算「损坏锁」（沿用空锁的可回收判定）。
+    try { parsed = JSON.parse(text); } catch { return { kind: 'file', stat, owner: null, empty: true }; }
     return {
       kind: 'file',
       stat: fdStat,
@@ -79,9 +81,11 @@ export async function inspectLock(lockPath, fsImpl = fs) {
       empty: false,
     };
   } catch (err) {
+    // Fail-Closed Lock Inspection：仅 ENOENT（无锁）与 ELOOP（符号链接）可归类；EACCES / EPERM / EMFILE / EIO 等
+    // OS I/O 故障一律上抛，绝不降级成「空锁」而让调用方按陈旧锁回收、误删读不到的活锁。
     if (err?.code === 'ENOENT') return { kind: 'missing' };
     if (err?.code === 'ELOOP') return { kind: 'foreign', stat };
-    return { kind: 'file', stat, owner: null, empty: true };
+    throw err;
   } finally {
     if (fh !== null) await fh.close().catch(() => {});
   }
