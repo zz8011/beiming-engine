@@ -237,3 +237,25 @@ test('bench proxiedBm25Docs array proxy catches O(N) slice/map/spread/ownKeys co
   assert.equal(benchRes.counters.fullCopies, 0);
   assert.equal(benchRes.counters.fullEnumerations, 0);
 });
+
+test('doc 与 filter 两侧对称规范化后端别名与大小写', () => {
+  const index = createBm25Index([
+    { id: 'doc.webgpu', ns: 'card', grade: 'L1', costBand: 'low', title: '雾效节点', summary: 'WebGPU fog', tags: ['fog'], backends: ['WebGPU'] },
+    { id: 'doc.pt', ns: 'card', grade: 'L2', costBand: 'high', title: '路径追踪节点', summary: 'Offline pathtrace', tags: ['fog'], backends: ['pathtrace'] },
+    { id: 'doc.blender', ns: 'asset', grade: 'L1', costBand: 'mid', title: '外部模型节点', summary: 'Blender bridge', tags: ['fog'], backends: ['  BLENDER  '] },
+  ]);
+
+  assert.deepEqual(index.search('', { backends: ['beiming-webgpu'] }).hits.map((h) => h.doc.id), ['doc.webgpu']);
+  assert.deepEqual(index.search('', { backends: ['webgpu'] }).hits.map((h) => h.doc.id), ['doc.webgpu']);
+  assert.deepEqual(index.search('', { backends: ['Three'] }).hits.map((h) => h.doc.id), ['doc.webgpu']);
+  assert.deepEqual(index.search('', { backends: ['beiming-pt'] }).hits.map((h) => h.doc.id), ['doc.pt']);
+  assert.deepEqual(index.search('', { backends: ['PATHTRACE'] }).hits.map((h) => h.doc.id), ['doc.pt']);
+  assert.deepEqual(index.search('', { backends: ['ext.pt'] }).hits.map((h) => h.doc.id), ['doc.pt']);
+  assert.deepEqual(index.search('', { backends: ['ext.blender'] }).hits.map((h) => h.doc.id), ['doc.blender']);
+  assert.deepEqual(index.search('', { backends: ['blender'] }).hits.map((h) => h.doc.id), ['doc.blender']);
+
+  const miss = index.search('fog', { backends: ['beiming-page'] });
+  assert.equal(miss.totalMatches, 0);
+  assert.deepEqual(miss.hits, []);
+  assert.equal(miss.relaxedHints.find((h) => h.filter === 'backends')?.removedValue, 'beiming-page');
+});

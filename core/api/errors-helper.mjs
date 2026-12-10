@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { CANONICAL_ERROR_TABLE, CoreError, formatErrorEnvelope, plainRecord } from '../kernel/errors.mjs';
 
 export const RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export const MAX_APPROVAL_FILE_BYTES = 64 * 1024;
 
 export function newRunId() {
   return `run_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`;

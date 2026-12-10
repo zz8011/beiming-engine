@@ -2,12 +2,14 @@
 // 强制 $0 本地回环优先路由、CAS 内容锁、D08 人类花费审批闸与 D11 AIGC 溯源元数据。
 // SPDX-License-Identifier: MIT
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import fsSync from 'node:fs';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CoreError, plainRecord } from '../../kernel/errors.mjs';
-import { abortedError, attachEnvelope, isAbortError, trimRefusalKeep } from '../errors-helper.mjs';
+import { abortedError, attachEnvelope, isAbortError, MAX_APPROVAL_FILE_BYTES, trimRefusalKeep } from '../errors-helper.mjs';
 import { createInferCas } from './cas.mjs';
+
+export { MAX_APPROVAL_FILE_BYTES };
 
 export const INFER_KINDS = Object.freeze(['paint', 'audio', 'review']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -26,6 +28,18 @@ export function isLoopbackEndpoint(rawUrl) {
 const HUMAN_SIGNER = 'human';
 const SAFE_APPROVAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+
+async function readBoundedUtf8(fh, maxBytes) {
+  const buf = Buffer.allocUnsafe(maxBytes + 1);
+  let total = 0;
+  while (total <= maxBytes) {
+    const { bytesRead } = await fh.read(buf, total, buf.length - total, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  if (total > maxBytes) return null;
+  return buf.subarray(0, total).toString('utf8');
+}
 
 export function signSpendApproval(approval, secret) {
   if (!plainRecord(approval) || typeof secret !== 'string' || !secret) {
@@ -48,30 +62,38 @@ function signatureMatches(actual, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-async function verifyApprovalFile(approvalsDir, approval, expectedFilmId) {
+async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl = fs) {
   const aid = typeof approval.approvalId === 'string' ? approval.approvalId.trim() : '';
   if (!SAFE_APPROVAL_ID_RE.test(aid)) return { ok: false, reason: '缺少合法 approvalId，无法核验服务端审批文件归属' };
   const resolvedDir = path.resolve(approvalsDir);
-  const dirStat = await fs.lstat(resolvedDir).catch(() => null);
+  const dirStat = await fsImpl.lstat(resolvedDir).catch(() => null);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: '服务端审批目录无效或为符号链接' };
   }
   const filePath = path.join(resolvedDir, `spend-${aid}.json`);
-  const stat = await fs.lstat(filePath).catch(() => null);
+  const stat = await fsImpl.lstat(filePath).catch(() => null);
   if (!stat || stat.isSymbolicLink() || !stat.isFile()) return { ok: false, reason: `未找到合法服务端审批文件 spend-${aid}.json` };
   let raw;
-  let fd = null;
+  let fh = null;
   try {
-    const flags = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW || 0);
-    fd = fsSync.openSync(filePath, flags);
-    const fdStat = fsSync.fstatSync(fd);
+    const flags = fsConstants.O_RDONLY
+      | (fsConstants.O_NONBLOCK || 0)
+      | (fsConstants.O_NOFOLLOW || 0);
+    fh = await fsImpl.open(filePath, flags);
+    const fdStat = await fh.stat();
     if (!fdStat.isFile()) return { ok: false, reason: `未找到合法服务端审批文件 spend-${aid}.json` };
-    raw = fsSync.readFileSync(fd, 'utf8');
+    if (fdStat.size > MAX_APPROVAL_FILE_BYTES) {
+      return { ok: false, reason: `服务端审批文件 spend-${aid}.json 超过大小上限` };
+    }
+    raw = await readBoundedUtf8(fh, MAX_APPROVAL_FILE_BYTES);
+    if (raw === null) {
+      return { ok: false, reason: `服务端审批文件 spend-${aid}.json 超过大小上限` };
+    }
   } catch {
     return { ok: false, reason: `无法安全读取服务端审批文件 spend-${aid}.json` };
   } finally {
-    if (fd !== null) {
-      try { fsSync.closeSync(fd); } catch { /* ignore close error */ }
+    if (fh !== null) {
+      await fh.close().catch(() => {});
     }
   }
   let disk;
@@ -93,7 +115,7 @@ async function verifyApprovalFile(approvalsDir, approval, expectedFilmId) {
   return { ok: true };
 }
 
-async function validateHumanSpendApproval(approval, estCostUsd, { expectedFilmId = null, approvalSecret = null, approvalsDir = null, verifyApproval = null } = {}) {
+async function validateHumanSpendApproval(approval, estCostUsd, { expectedFilmId = null, approvalSecret = null, approvalsDir = null, verifyApproval = null, approvalFs = fs } = {}) {
   if (!plainRecord(approval)) return { ok: false, reason: '缺少 approvals/spend-*.json 审批对象' };
   if (approval.signedBy !== HUMAN_SIGNER || (approval.actor !== undefined && approval.actor !== HUMAN_SIGNER)) {
     return { ok: false, reason: '禁止由自动化代理自签花费审批，必须由人类导演签署' };
@@ -111,7 +133,7 @@ async function validateHumanSpendApproval(approval, estCostUsd, { expectedFilmId
     return { ok: false, reason: '服务端审批签名校验失败' };
   }
   if (typeof approvalsDir === 'string' && approvalsDir.trim()) {
-    const fileRes = await verifyApprovalFile(approvalsDir, approval, expectedFilmId);
+    const fileRes = await verifyApprovalFile(approvalsDir, approval, expectedFilmId, approvalFs);
     if (!fileRes.ok) return fileRes;
   }
   if (typeof verifyApproval === 'function') {
@@ -181,7 +203,7 @@ function normalizeOptionalFilmId(value, fieldPath) {
   return value.trim() || null;
 }
 
-export function createInferGateway({ cacheDir = null, cas = null, providers = [], approvalSecret = null, approvalsDir = null, verifyApproval = null } = {}) {
+export function createInferGateway({ cacheDir = null, cas = null, providers = [], approvalSecret = null, approvalsDir = null, verifyApproval = null, approvalFs = fs } = {}) {
   const store = cas ?? createInferCas({ cacheDir });
   const registered = providers.map(normalizeProvider);
 
@@ -258,12 +280,15 @@ export function createInferGateway({ cacheDir = null, cas = null, providers = []
         approvalSecret,
         approvalsDir,
         verifyApproval,
+        approvalFs,
       });
       if (!check.ok) throw spendRefusal(provider.id, estCostUsd, check.reason);
     }
 
     const invokeRequest = resolvedFilmId !== null ? { ...request, filmId: resolvedFilmId } : request;
     const cacheKey = {
+      filmId: resolvedFilmId,
+      filmScoped: resolvedFilmId !== null,
       kind: request.kind,
       provider: provider.id,
       model: provider.model,
