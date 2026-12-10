@@ -32,11 +32,9 @@ export class SubprocessError extends Error {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 解析 Linux `/proc/<pid>/stat` 中的状态字符与进程组号；进程名可含空格与括号，按最后一个 `)` 定位字段。 */
-export function readProcStat(pid, readFile = readFileSync) {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+function readProcStatPath(statPath, readFile = readFileSync) {
   try {
-    const stat = readFile(`/proc/${pid}/stat`, 'utf8');
+    const stat = readFile(statPath, 'utf8');
     if (typeof stat !== 'string') return null;
     const close = stat.lastIndexOf(')');
     if (close < 0) return null;
@@ -50,9 +48,31 @@ export function readProcStat(pid, readFile = readFileSync) {
   }
 }
 
+/** 解析 Linux `/proc/<pid>/stat` 中的状态字符与进程组号；进程名可含空格与括号，按最后一个 `)` 定位字段。 */
+export function readProcStat(pid, readFile = readFileSync) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  return readProcStatPath(`/proc/${pid}/stat`, readFile);
+}
+
 const isTerminatedProcState = (state) => state === 'Z' || state === 'X';
 
-/** 判定 POSIX 进程组是否仍有非僵尸存活成员；Linux 下读取 `/proc/<pid>/stat` 排除 `Z`/`X` 态，其余平台与错误码保持原有语义。 */
+function hasLiveProcTask(pid, readdir = readdirSync, readFile = readFileSync) {
+  let tids;
+  try {
+    tids = readdir(`/proc/${pid}/task`);
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+  if (!Array.isArray(tids)) return true;
+  for (const tid of tids) {
+    if (!/^\d+$/.test(String(tid))) continue;
+    const taskStat = readProcStatPath(`/proc/${pid}/task/${tid}/stat`, readFile);
+    if (taskStat && !isTerminatedProcState(taskStat.state)) return true;
+  }
+  return false;
+}
+
+/** 判定 POSIX 进程组是否仍有非僵尸存活成员；Linux 下检查 `/proc/<pid>/stat` 及 `/proc/<pid>/task/*` 排除全员 `Z`/`X` 态，其余平台与错误码保持原有语义。 */
 export function groupAlive(
   pgid,
   { platform = process.platform, probe = (id) => process.kill(-id, 0), readdir = readdirSync, readFile = readFileSync } = {},
@@ -61,17 +81,20 @@ export function groupAlive(
   try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
   if (platform !== 'linux') return true;
   const leader = readProcStat(pgid, readFile);
-  if (leader && leader.pgrp === pgid && !isTerminatedProcState(leader.state)) return true;
+  if (leader && leader.pgrp === pgid) {
+    if (!isTerminatedProcState(leader.state) || hasLiveProcTask(pgid, readdir, readFile)) return true;
+  }
   let names;
   try { names = readdir('/proc'); } catch { return true; }
   if (!Array.isArray(names)) return true;
   let sawMember = false;
   for (const name of names) {
     if (!/^\d+$/.test(String(name))) continue;
-    const stat = readProcStat(Number(name), readFile);
+    const pid = Number(name);
+    const stat = readProcStat(pid, readFile);
     if (!stat || stat.pgrp !== pgid) continue;
     sawMember = true;
-    if (!isTerminatedProcState(stat.state)) return true;
+    if (!isTerminatedProcState(stat.state) || hasLiveProcTask(pid, readdir, readFile)) return true;
   }
   if (sawMember) return false;
   try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }

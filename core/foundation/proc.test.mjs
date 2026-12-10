@@ -427,10 +427,28 @@ test('readProcStat、groupAlive 与 untilGone：Linux 排除 Z 态僵尸，保�
   assert.equal(readProcStat(42, () => 'malformed'), null);
   assert.equal(readProcStat(0, () => '0 (x) S 1 1 1'), null);
 
-  const fakeProc = (members, others = {}) => ({
-    readdir: () => ['1', 'self', 'meminfo', ...Object.keys(members), ...Object.keys(others)],
+  const fakeProc = (members, others = {}, tasks = {}) => ({
+    readdir: (dir) => {
+      if (dir === '/proc') return ['1', 'self', 'meminfo', ...Object.keys(members), ...Object.keys(others)];
+      const m = /^\/proc\/(\d+)\/task$/.exec(String(dir));
+      if (m) {
+        const entry = tasks[Number(m[1])];
+        if (typeof entry === 'function') return entry();
+        if (entry) return Object.keys(entry);
+      }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
     readFile: (p) => {
-      const pid = Number(p.split('/')[2]);
+      const taskMatch = /^\/proc\/(\d+)\/task\/(\d+)\/stat$/.exec(String(p));
+      if (taskMatch) {
+        const pid = Number(taskMatch[1]);
+        const tid = Number(taskMatch[2]);
+        const state = tasks[pid]?.[tid];
+        if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        const pgrp = pid in members ? 42 : pid;
+        return `${tid} (worker (1)) ${state} 1 ${pgrp} ${pgrp} 0 -1\n`;
+      }
+      const pid = Number(String(p).split('/')[2]);
       const state = members[pid] ?? others[pid];
       if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       const pgrp = pid in members ? 42 : pid;
@@ -448,6 +466,22 @@ test('readProcStat、groupAlive 与 untilGone：Linux 排除 Z 态僵尸，保�
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z', 43: 'S' }) }), true);
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'S' }) }), true);
   assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'R' }) }), true);
+  // 主线程 Z 态但同进程仍有存活工作线程：leader 快路径与 /proc 遍历均须判活；全员 Z/X 判终止；task 不可读保守判活
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: 'S' } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'Z' }, {}, { 43: { 43: 'Z', 45: 'S' } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: 'X' } }) }), false);
+  assert.equal(
+    groupAlive(42, {
+      platform: 'linux',
+      probe: okProbe,
+      ...fakeProc({ 42: 'Z' }, {}, { 42: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } }),
+    }),
+    true,
+  );
+  assert.equal(
+    groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: () => 'not-an-array' }) }),
+    true,
+  );
   // ESRCH 判终止、EPERM 保守判活、非 Linux 不读 /proc、/proc 不可读或无成员时保守判活
   assert.equal(groupAlive(42, { platform: 'linux', probe: esrch, ...fakeProc({ 42: 'S' }) }), false);
   assert.equal(groupAlive(42, { platform: 'linux', probe: eperm, ...fakeProc({ 42: 'Z' }) }), true);
