@@ -165,6 +165,9 @@ test('诊断 MRT 懒分配：debug < 10 不分配，debug >= 10 仅一次并缓�
   assert.equal(p.diagnosticMrt, mrt);
   assert.equal(p.size, 1);
   p.dispose();
+  let callsAfterDispose = 0;
+  assert.throws(() => p.ensureDiagnosticMrt(10, () => { callsAfterDispose++; return {}; }), /已释放/);
+  assert.equal(callsAfterDispose, 0);
 });
 
 test('flatBackdropOutput 无 THREE/TSL 或缺节点时 Fail-Closed', () => {

@@ -61,6 +61,16 @@ test('E4-2: 单遍 28 B/sample MRT、MATERIAL_FLAGS 与 RT1-RT3 MaterialBlending
 
   // 真实 three-webgpu@0.187 校验 BlendMode(MaterialBlending) 与 4 附件布局
   const mrtNode = createScenePassMrt({ THREE, TSL }, () => ({ baseId: 1, perInstance: 0, widthMul: 1, alpha: 1 }));
+  const normalAlpha = mrtNode.get('normal').nodes.at(-1);
+  assert.equal(normalAlpha.op, '*');
+  assert.equal(normalAlpha.bNode, TSL.diffuseColor.a);
+  const mask = normalAlpha.aNode.node;
+  assert.equal(normalAlpha.aNode.components, 'w');
+  mask.update({ material: skipInkMat });
+  assert.equal(mask.value.w, 0);
+  mask.update({ material: solidMat });
+  assert.equal(mask.value.w, 1);
+  assert.equal(mrtNode.get('passMask').nodes.at(-1), TSL.diffuseColor.a);
   assert.equal(mrtNode.getBlendMode('inkId')?.blending, THREE.MaterialBlending);
   assert.equal(mrtNode.getBlendMode('normal')?.blending, THREE.MaterialBlending);
   assert.equal(mrtNode.getBlendMode('passMask')?.blending, THREE.MaterialBlending);

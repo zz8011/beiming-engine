@@ -9,23 +9,25 @@ import { createRawMesh, validateRawMesh } from '../../media/geom/raw-mesh.mjs';
 // normalized 整数属性按 GPU 规范解码：无符号 c/(2^b-1)，有符号 clamp(c/(2^(b-1)-1), -1, 1)
 const NORMALIZED_DENOM = { Int8Array: 127, Uint8Array: 255, Uint8ClampedArray: 255, Int16Array: 32767, Uint16Array: 65535, Int32Array: 2147483647, Uint32Array: 4294967295 };
 
-function copyToFloat64(array, expectedLen, label, normalized = false) {
-  if (!ArrayBuffer.isView(array) || array.length !== expectedLen) {
-    throw new RangeError(`${label} 缓冲长度不合法（预期 ${expectedLen}，收到 ${array?.length}）`);
+function copyAttribute(attr, vertCount, label, FloatArray) {
+  const { itemSize, normalized, isInterleavedBufferAttribute } = attr;
+  const array = isInterleavedBufferAttribute ? attr.data.array : attr.array;
+  const stride = isInterleavedBufferAttribute ? attr.data.stride : itemSize;
+  const offset = isInterleavedBufferAttribute ? attr.offset : 0;
+  if (!Number.isSafeInteger(stride) || !Number.isSafeInteger(offset) || offset < 0 || offset + itemSize > stride) {
+    throw new RangeError(`${label} 的 stride 或 offset 不合法`);
   }
-  const out = new Float64Array(expectedLen);
-  const denom = normalized ? NORMALIZED_DENOM[array.constructor.name] : 0;
-  for (let i = 0; i < expectedLen; i++) out[i] = denom ? Math.max(-1, array[i] / denom) : array[i];
-  return out;
-}
-
-function copyToFloat32(array, expectedLen, label, normalized = false) {
-  if (!ArrayBuffer.isView(array) || array.length !== expectedLen) {
-    throw new RangeError(`${label} 缓冲长度不合法（预期 ${expectedLen}，收到 ${array?.length}）`);
+  if (!ArrayBuffer.isView(array) || array.length !== vertCount * stride) {
+    throw new RangeError(`${label} 缓冲长度不合法（预期 ${vertCount * stride}，收到 ${array?.length}）`);
   }
-  const out = new Float32Array(expectedLen);
+  const out = new FloatArray(vertCount * itemSize);
   const denom = normalized ? NORMALIZED_DENOM[array.constructor.name] : 0;
-  for (let i = 0; i < expectedLen; i++) out[i] = denom ? Math.max(-1, array[i] / denom) : array[i];
+  for (let v = 0; v < vertCount; v++) {
+    for (let k = 0; k < itemSize; k++) {
+      const value = array[v * stride + offset + k];
+      out[v * itemSize + k] = denom ? Math.max(-1, value / denom) : value;
+    }
+  }
   return out;
 }
 
@@ -41,11 +43,12 @@ export function fromBufferGeometry(geometry, extras = {}) {
   if (pos.itemSize !== 3) {
     throw new RangeError(`position.itemSize 必须是 3，收到 ${pos.itemSize}`);
   }
-  const vertCount = pos.count ?? (pos.array.length / 3);
+  const vertCount = pos.count ?? (pos.isInterleavedBufferAttribute
+    ? pos.data.array.length / pos.data.stride : pos.array.length / pos.itemSize);
   if (!Number.isInteger(vertCount) || vertCount < 0) {
     throw new RangeError(`无效的顶点数量：${vertCount}`);
   }
-  const verts = copyToFloat64(pos.array, vertCount * 3, 'position', pos.normalized);
+  const verts = copyAttribute(pos, vertCount, 'position', Float64Array);
 
   let tris;
   const idx = geometry.index ?? geometry.getIndex?.();
@@ -65,14 +68,14 @@ export function fromBufferGeometry(geometry, extras = {}) {
 
   const input = { verts, tris };
   const norm = geometry.attributes.normal;
-  if (norm?.array) {
+  if (norm?.array || norm?.isInterleavedBufferAttribute) {
     if (norm.itemSize !== 3) throw new RangeError(`normal.itemSize 必须是 3，收到 ${norm.itemSize}`);
-    input.normals = copyToFloat32(norm.array, vertCount * 3, 'normal', norm.normalized);
+    input.normals = copyAttribute(norm, vertCount, 'normal', Float32Array);
   }
   const uv = geometry.attributes.uv;
-  if (uv?.array) {
+  if (uv?.array || uv?.isInterleavedBufferAttribute) {
     if (uv.itemSize !== 2) throw new RangeError(`uv.itemSize 必须是 2，收到 ${uv.itemSize}`);
-    input.uvs = copyToFloat32(uv.array, vertCount * 2, 'uv', uv.normalized);
+    input.uvs = copyAttribute(uv, vertCount, 'uv', Float32Array);
   }
 
   const triMat = extras.triMat ?? geometry.userData?.triMat;

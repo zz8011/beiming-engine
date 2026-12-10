@@ -108,6 +108,7 @@ export class PostProcessingResources {
   /** 仅在 debug >= 10 时按需创建并登记诊断 MRT；debug < 10 时返回 null 且绝不触发分配。 */
   ensureDiagnosticMrt(mode, factory) {
     if (!isDiagnosticDebugMode(mode)) return null;
+    if (this._disposed) throw new Error('PostProcessingResources 已释放，不能创建诊断 MRT');
     if (this._diagMrt) return this._diagMrt;
     if (typeof factory !== 'function') {
       throw new TypeError('ensureDiagnosticMrt 需要提供诊断 MRT 工厂函数');

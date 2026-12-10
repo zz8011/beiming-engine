@@ -18,8 +18,8 @@ export function sortByGeometryThenDepth(list) {
 function toU32View(data) {
   if (!ArrayBuffer.isView(data)) return null;
   if (data instanceof Uint32Array) return data;
-  if (data.byteLength % 4 === 0) {
-    return new Uint32Array(data.buffer, data.byteOffset, data.byteLength >>> 2);
+  if (data.byteOffset % 4 === 0 && data.byteLength % 4 === 0) {
+    return new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
   }
   return null;
 }
@@ -44,18 +44,12 @@ export function guardBatchUpload(batched, backend = null) {
   let uploadedCount = 0;
   let skippedCount = 0;
 
-  function shouldUpload(texture) {
-    if (!texture || texture !== batched._indirectTexture) return true;
-    const view = toU32View(texture.image?.data);
-    if (!view) return true;
-    const prev = uploadedByTexture.get(texture);
-    if (sameU32(prev, view)) {
-      skippedCount++;
-      return false;
-    }
-    uploadedByTexture.set(texture, new Uint32Array(view));
-    uploadedCount++;
-    return true;
+  function indirectView(texture) {
+    return texture && texture === batched._indirectTexture ? toU32View(texture.image?.data) : null;
+  }
+
+  function shouldUpload(texture, view = indirectView(texture)) {
+    return !sameU32(uploadedByTexture.get(texture), view);
   }
 
   function wrapBackend(targetBackend) {
@@ -64,8 +58,19 @@ export function guardBatchUpload(batched, backend = null) {
     }
     const origUpdateTexture = targetBackend.updateTexture;
     targetBackend.updateTexture = function guardedUpdateTexture(texture, ...rest) {
-      if (!shouldUpload(texture)) return undefined;
-      return origUpdateTexture.call(this, texture, ...rest);
+      const view = indirectView(texture);
+      if (!shouldUpload(texture, view)) {
+        skippedCount++;
+        return undefined;
+      }
+      const snapshot = view && new Uint32Array(view);
+      uploadedByTexture.delete(texture);
+      const result = origUpdateTexture.call(this, texture, ...rest);
+      if (snapshot) {
+        uploadedByTexture.set(texture, snapshot);
+        uploadedCount++;
+      }
+      return result;
     };
     return () => {
       targetBackend.updateTexture = origUpdateTexture;
@@ -183,10 +188,16 @@ function indexAttributeCtor(source, indexArray) {
 function makeSubGeometry(source, attributes, indexArray, materialIndex) {
   if (typeof source.constructor === 'function' && source.isBufferGeometry) {
     const sub = new source.constructor();
+    let ctorSource = source;
+    if (!source.index && Object.values(source.attributes).every((attr) => attr.isInterleavedBufferAttribute)) {
+      // Three 在子几何上创建临时索引，它的构造器链包含标准 BufferAttribute。
+      sub.setIndex([]);
+      ctorSource = sub;
+    }
     for (const [name, { array, itemSize, normalized }] of Object.entries(attributes)) {
       const srcAttr = source.attributes[name];
       const AttrCtor = srcAttr?.isInterleavedBufferAttribute === true
-        ? findStandardBufferAttributeCtor(source, array)
+        ? findStandardBufferAttributeCtor(ctorSource, array)
         : srcAttr?.constructor;
       if (!AttrCtor) {
         throw new TypeError('splitGroupedGeometry 找不到能构造标准 BufferAttribute 的构造器');
@@ -194,7 +205,7 @@ function makeSubGeometry(source, attributes, indexArray, materialIndex) {
       sub.setAttribute(name, new AttrCtor(array, itemSize, normalized));
     }
     if (indexArray) {
-      const IdxCtor = indexAttributeCtor(source, indexArray);
+      const IdxCtor = indexAttributeCtor(ctorSource, indexArray);
       sub.setIndex(new IdxCtor(indexArray, 1));
     }
     sub.userData = { ...(sub.userData ?? {}), materialIndex };

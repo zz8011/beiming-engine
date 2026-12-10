@@ -12,15 +12,18 @@ function validateFormat(format) {
   }
 }
 
+function clampUnit(value) {
+  return value > 0 ? Math.min(value, 1) : 0;
+}
+
 function linearToSrgb8(value) {
-  const c = Number.isFinite(value) ? (value < 0 ? 0 : value > 1 ? 1 : value) : 0;
+  const c = clampUnit(value);
   const srgb = c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055;
   return Math.round(srgb * 255);
 }
 
 function linearAlphaToU8(value) {
-  const a = Number.isFinite(value) ? (value < 0 ? 0 : value > 1 ? 1 : value) : 0;
-  return Math.round(a * 255);
+  return Math.round(clampUnit(value) * 255);
 }
 
 function srgb8ToLinear(byte) {

@@ -97,6 +97,51 @@ test('E4-5 batch-helpers: 排序、WeakMap 零冗余上传、负行列式翻面�
   assert.ok(bigParts[0].indexArray instanceof Uint32Array);
 });
 
+test('guardBatchUpload 透传未对齐的子视图，上传失败后仍允许重试', () => {
+  const texture = { image: { data: new Uint8Array(new ArrayBuffer(12), 2, 8) } };
+  let attempts = 0;
+  const backend = { updateTexture() {
+    attempts++;
+    if (attempts === 3) throw new Error('上传失败');
+    return attempts;
+  } };
+  const guard = guardBatchUpload({ _indirectTexture: texture }, backend);
+  assert.equal(backend.updateTexture(texture), 1);
+  assert.equal(backend.updateTexture(texture), 2);
+  texture.image.data = new Uint32Array([42]);
+  assert.throws(() => backend.updateTexture(texture), /上传失败/);
+  assert.equal(guard.shouldUpload(texture), true);
+  assert.deepEqual(guard.stats(), { uploadedCount: 0, skippedCount: 0 });
+  assert.equal(backend.updateTexture(texture), 4);
+  assert.equal(backend.updateTexture(texture), undefined);
+  assert.deepEqual(guard.stats(), { uploadedCount: 1, skippedCount: 1 });
+});
+
+test('无索引全交错几何按 stride、offset 拆组并桥接 position、normal、uv', () => {
+  const geo = new THREE.BufferGeometry();
+  const data = new THREE.InterleavedBuffer(new Int16Array([
+    99, 2, 3, 4, 0, 0, 32767, 0, 0,
+    99, 5, 3, 4, 0, -32768, 0, 32767, 0,
+    99, 2, 6, 4, -32767, 0, 0, 0, 32767,
+  ]), 9);
+  geo.setAttribute('position', new THREE.InterleavedBufferAttribute(data, 3, 1));
+  geo.setAttribute('normal', new THREE.InterleavedBufferAttribute(data, 3, 4, true));
+  geo.setAttribute('uv', new THREE.InterleavedBufferAttribute(data, 2, 7, true));
+  const raw = fromBufferGeometry(geo);
+  assert.deepEqual([...raw.verts], [2, 3, 4, 5, 3, 4, 2, 6, 4]);
+  assert.deepEqual([...raw.normals], [0, 0, 1, 0, -1, 0, -1, 0, 0]);
+  assert.deepEqual([...raw.uvs], [0, 0, 1, 0, 0, 1]);
+  const [{ geometry: part }] = splitGroupedGeometry(geo);
+  assert.equal(geo.index, null);
+  assert.ok(part.index.array instanceof Uint16Array);
+  assert.deepEqual([...part.index.array], [0, 1, 2]);
+  assert.equal(part.attributes.uv.isBufferAttribute, true);
+  assert.equal(part.attributes.uv.normalized, true);
+  assert.equal(geometryHash(fromBufferGeometry(part)), geometryHash(raw));
+  part.dispose();
+  geo.dispose();
+});
+
 test('PR #77 R1: 非索引几何体拆分后的索引保持 Uint16 / Uint32，不随 Float32BufferAttribute 变成浮点', () => {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(65539 * 3), 3));
@@ -274,6 +319,31 @@ test('PR #77 R2 P1-3: fromBufferGeometry 归一化整数 position 按 GPU 语义
     assert.deepEqual([...fromBufferGeometry(g).verts], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
     g.dispose();
   }
+});
+
+test('回执外部摘要只接受完整的 SHA-256，带前缀和裸摘要均可重放', () => {
+  const hex = 'aB'.repeat(32);
+  const make = (frameSha256) => createShotRenderReceipt({
+    jobId: 'job', shotId: 'shot', frame: 0, determinism: { frameSha256 },
+  });
+  for (const valid of [hex, `sha256:${hex}`]) {
+    assert.equal(make(valid).determinism.frameSha256, `sha256:${hex.toLowerCase()}`);
+  }
+  for (const value of ['', 42, hex.slice(1), `${hex}0`, `${hex}\n`, 'g'.repeat(64), `sha256:${hex} `]) {
+    assert.throws(() => make(value), /frameSha256/);
+  }
+});
+
+test('回执单次追加失败可恢复，并发大行按调用顺序完整落盘', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'beiming-receipts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'receipts.jsonl');
+  const inputs = Array.from({ length: 12 }, (_, frame) => ({ jobId: 'job', shotId: `${frame}-${'光'.repeat(4096)}`, frame }));
+  const failure = assert.rejects(appendShotRenderReceipt(dir, inputs[0]));
+  const writes = inputs.map((input) => appendShotRenderReceipt(path, input));
+  const receipts = await Promise.all(writes);
+  await failure;
+  assert.equal(await readFile(path, 'utf8'), receipts.map((r) => `${JSON.stringify(r)}\n`).join(''));
 });
 
 test('PR #77 R2 P1-5: appendShotRenderReceipt 拒绝仅凭 format 字段冒充的畸形回执', async (t) => {
