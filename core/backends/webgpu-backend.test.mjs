@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { createWebGpuRenderBackend, isCompiledShotPlan, parseFpsNumber } from './webgpu/backend.mjs';
 import { createAuxPass } from './webgpu/aov.mjs';
 import * as THREE from 'three-webgpu/webgpu';
-export const BEIMING_TEST_SERIAL = '验证挂起读回响应 AbortSignal 的墙钟上界，需独占串行避免并发抖动';
 
 test('辅助层材质替换中途抛错后已替换的网格恢复原材质', async () => {
   const scene = new THREE.Scene();
@@ -95,24 +94,60 @@ test('session.close 抛错时仍在 finally 路径恰好关闭宿主一次', asy
   assert.equal(closeCalls, 1);
 });
 
-test('挂起的读回在 abort 后立即退出并触发清理，迟到的失败已被接收', async () => {
-  const controller = new AbortController(), read = Promise.withResolvers(), close = Promise.withResolvers();
+test('挂起的读回在 abort 后立即退出并触发清理，迟到的失败已被接收', async (t) => {
+  const controller = new AbortController();
+  const abortReason = new Error('stop readback');
+  const entered = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  const close = Promise.withResolvers();
   let closing = false;
+  let hostClosed = false;
+  let renderCalls = 0;
+  t.after(() => {
+    read.resolve({});
+    close.resolve();
+  });
   const backend = createWebGpuRenderBackend({ openHost: async () => ({
-    open: async () => ({ render: () => read.promise, close: () => { closing = true; return close.promise; } }),
-    close: async () => {},
+    open: async () => ({
+      render: () => {
+        renderCalls += 1;
+        entered.resolve();
+        return read.promise;
+      },
+      close: () => {
+        closing = true;
+        return close.promise;
+      },
+    }),
+    close: async () => { hostClosed = true; },
   }) });
   const session = await backend.open({ input: {}, env: { signal: controller.signal } });
   const rendered = session.renderFrame(0);
-  await Promise.resolve();
-  const began = performance.now();
-  controller.abort(new Error('stop readback'));
-  await assert.rejects(rendered, /stop readback/);
-  assert.ok(performance.now() - began < 50);
+  await entered.promise;
+  assert.equal(renderCalls, 1);
+  controller.abort(abortReason);
+  // Promise.race([aborted, ...]) 必须在微任务队列内立即落定（先于任意宏任务，且不等待未决 read/close）
+  let settledBeforeMacrotask = false;
+  const outcome = rendered.then(
+    () => ({ status: 'fulfilled' }),
+    (reason) => {
+      settledBeforeMacrotask = true;
+      return { status: 'rejected', reason };
+    },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settledBeforeMacrotask, true, 'abort 后挂起的读回必须在当前微任务队列内退出，不得等待未决 read/close');
+  const settled = await outcome;
+  assert.equal(settled.status, 'rejected');
+  assert.equal(settled.reason, abortReason);
   assert.equal(closing, true);
+  assert.equal(hostClosed, false, 'session.close 尚未落定前不应提前关闭宿主');
+  await assert.rejects(() => session.renderFrame(1), (error) => error === abortReason);
+  assert.equal(renderCalls, 1, '已中止的会话不得再次触发宿主 render');
   read.reject(new Error('late GPU error'));
   close.resolve();
   await session.close();
+  assert.equal(hostClosed, true);
 });
 
 test('inspectFrame 与 queryScene 尊重中止信号且不调用已中止的宿主', async () => {
