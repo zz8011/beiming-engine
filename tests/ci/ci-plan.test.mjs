@@ -7,7 +7,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import * as acorn from 'acorn';
 import { classifyCiPaths, isPureDocOrSitePath, isPureBackendNodePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
 import { GOLDEN_PIXEL_PATHS, SMOKE_PATHS, RENDER_HYBRID_ISOLATED_PARTS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
@@ -509,4 +511,78 @@ test('PURE_BACKEND_NODE_PREFIXES 静态反向引用守卫与 unit-node24 全覆�
   assert.equal(node24Covered, allAffected.size);
   const coveragePct = allAffected.size ? ((node24Covered / allAffected.size) * 100).toFixed(1) : '0.0';
   console.log(`PURE_BACKEND_GUARD prefixes=${PURE_BACKEND_NODE_PREFIXES.length} files=${checkedFiles} affected_tests=${allAffected.size} render_missed=${renderMissed} unit_node24_coverage=${coveragePct}% (${node24Covered}/${allAffected.size})`);
+});
+
+test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及 Acorn 独立 AST 对照 0 漏检', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-tia-graph-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = {
+    'src/decoy.mjs': 'export const d = 0;\n',
+    'src/real.mjs': 'export const r = 1;\n',
+    'src/entry.test.mjs': 'export default function h() {\n  return "from \'./decoy.mjs\'";\n}\nimport { r } from \'./real.mjs\';\nexport const ok = r;\n',
+    'pkg/__init__.py': '',
+    'pkg/parent_mod.py': 'P = 1\n',
+    'pkg/sub/__init__.py': '',
+    'pkg/sub/a.py': 'A = 1\n',
+    'pkg/sub/b.py': 'B = 2\n',
+    'pkg/sub/nested/__init__.py': '',
+    'pkg/sub/nested/leaf_one.py': 'L1 = 1\n',
+    'pkg/sub/nested/leaf_two.py': 'L2 = 2\n',
+    'pkg/sub/test_rel.py': 'from . import a, b as b_alias\nfrom .. import parent_mod\nfrom .nested import (\n    leaf_one,\n    leaf_two as lt,  # inline comment\n)\n',
+  };
+  for (const [rel, body] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, body, 'utf8');
+  }
+  const g = buildTiaGraph(dir, { trackedFiles: Object.keys(files), suites: [{ domain: 'demo', kind: 'node', files: ['src/entry.test.mjs', 'pkg/sub/test_rel.py'] }] });
+  assert.ok(g.affectedTests('src/real.mjs').has('src/entry.test.mjs'), 'export default 不得跨行吞噬后续真实 import');
+  for (const pyDep of ['pkg/sub/a.py', 'pkg/sub/b.py', 'pkg/parent_mod.py', 'pkg/sub/nested/leaf_one.py', 'pkg/sub/nested/leaf_two.py']) {
+    assert.ok(g.affectedTests(pyDep).has('pkg/sub/test_rel.py'), `Python 相对导入遗漏子模块 ${pyDep}`);
+  }
+
+  // 全仓独立 Acorn AST 对照：校验 buildTiaGraph 对所有可解析 JS/ESM 静态/动态/new URL 相对边 0 漏检
+  const jsExts = ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'];
+  const astEdges = new Map();
+  const walk = (node, fn) => {
+    if (!node || typeof node !== 'object') return;
+    fn(node);
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'start' || k === 'end' || k === 'loc') continue;
+      if (Array.isArray(v)) for (const x of v) walk(x, fn);
+      else if (v && typeof v.type === 'string') walk(v, fn);
+    }
+  };
+  let parsedJsFiles = 0;
+  for (const [f, src] of ORACLE.code) {
+    if (!/\.(?:mjs|js|cjs)$/.test(f)) continue;
+    let ast = null;
+    for (const sourceType of ['module', 'script']) {
+      try { ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType, allowHashBang: true }); break; } catch { /* fallback */ }
+    }
+    if (!ast) continue;
+    parsedJsFiles++;
+    const deps = new Set();
+    walk(ast, n => {
+      let spec = null;
+      if ((n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration' || n.type === 'ExportAllDeclaration') && typeof n.source?.value === 'string') spec = n.source.value;
+      else if (n.type === 'ImportExpression' && n.source?.type === 'Literal' && typeof n.source.value === 'string') spec = n.source.value;
+      else if (n.type === 'CallExpression' && n.callee?.type === 'Identifier' && n.callee.name === 'require' && n.arguments[0]?.type === 'Literal' && typeof n.arguments[0].value === 'string') spec = n.arguments[0].value;
+      else if (n.type === 'NewExpression' && n.callee?.type === 'Identifier' && n.callee.name === 'URL' && n.arguments[0]?.type === 'Literal' && typeof n.arguments[0].value === 'string' && n.arguments[1]?.type === 'MemberExpression' && n.arguments[1].property?.name === 'url') spec = n.arguments[0].value;
+      if (!spec || !spec.startsWith('.')) return;
+      const base = path.posix.normalize(path.posix.join(path.posix.dirname(f), spec));
+      const target = jsExts.map(e => base + e).find(c => ORACLE.code.has(c));
+      if (target) deps.add(target);
+    });
+    astEdges.set(f, deps);
+  }
+  assert.ok(parsedJsFiles >= 200, `独立 Acorn 解析文件数异常偏小：${parsedJsFiles}`);
+  const missed = [];
+  for (const tFile of ORACLE.tests) {
+    if (!astEdges.has(tFile)) continue;
+    const seen = new Set([tFile]);
+    for (const q = [tFile]; q.length;) for (const d of astEdges.get(q.pop()) ?? []) if (!seen.has(d)) { seen.add(d); q.push(d); }
+    for (const dep of seen) if (!ORACLE.reads(tFile, dep)) missed.push(`${tFile} -> ${dep}`);
+  }
+  assert.deepEqual(missed, [], `Acorn 独立 AST 对照发现 TIA 漏检边：\n${missed.slice(0, 10).join('\n')}`);
 });

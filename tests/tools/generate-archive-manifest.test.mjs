@@ -14,6 +14,7 @@ import {
   buildArchiveManifest,
   checkArchiveManifest,
   DEFAULT_MANIFEST_REL,
+  findScannedDirForOutPath,
   serializeManifest,
 } from '../../tools/generate-archive-manifest.mjs';
 
@@ -166,4 +167,27 @@ test('真实仓库核验：对真实工作树生成的清单 --check 零漂移�
   }
   const overall = manifest.summary.overall;
   console.log(`ARCHIVE_MANIFEST_REAL entries=${manifest.entries.length} files=${overall.fileCount} bytes=${overall.totalBytes} archive_films=${archiveFilms.length} retained=${manifest.summary.retainedInMain.entryCount}`);
+});
+
+test('自指防护：--out 指向被扫描目录内时拒绝写入并返回退出码 2（绝不污染目录）', (t) => {
+  const fixture = mkdtempSync(path.join(tmpdir(), 'bm-archive-selfref-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  put(fixture, 'site/index.html', '<html></html>\n');
+  put(fixture, 'cases/a.txt', 'a\n');
+  put(fixture, 'audio/a.wav', 'RIFF');
+  put(fixture, 'films/demo/film.json', '{}\n');
+
+  for (const rel of ['site/archive-manifest.json', 'cases/m.json', 'audio/m.json', 'films/demo/m.json']) {
+    const target = path.join(fixture, rel);
+    assert.ok(findScannedDirForOutPath(fixture, target), `应识别 ${rel} 位于被扫描目录内`);
+    const writeRun = runTool(['--root', fixture, '--out', target, '--json']);
+    assert.equal(writeRun.status, 2, `${rel} 应返回用法错误退出码 2：${writeRun.stdout}`);
+    const env = JSON.parse(writeRun.stdout);
+    assert.equal(env.error.code, 'usage.out-inside-scanned-dir');
+    assert.equal(existsSync(target), false, `${rel} 被拒绝后不得在被扫描目录内落盘`);
+    const checkVerdict = checkArchiveManifest({ root: fixture, outPath: target });
+    assert.equal(checkVerdict.ok, false);
+    assert.equal(checkVerdict.reason, 'invalid-out');
+  }
+  assert.equal(findScannedDirForOutPath(fixture, path.join(fixture, DEFAULT_MANIFEST_REL)), null);
 });

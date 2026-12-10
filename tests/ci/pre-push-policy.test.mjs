@@ -1260,3 +1260,57 @@ test('coreSplitSymlinks：hasHead 仅在 status===1 且无信号/错误时按无
   assert.equal(rErr.ok, false, 'hasHead 出现进程错误时必须 Fail-Closed');
   assert.match(rErr.error ?? '', /ETIMEDOUT/);
 });
+
+test('preparePushRangeShared 清除外部继承 GIT_* 环境变量，并发 worker 清理异常通过 ctx.warn 留痕', async t => {
+  const repo = makeRepo({ '.orca/track-policy.json': JSON.stringify(policy), 'a.mjs': 'export const a = 1;\n' }, { git: true });
+  t.after(() => repo.cleanup());
+  const git = tempGit(repo.root);
+  git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  fs.writeFileSync(path.join(repo.root, 'a.mjs'), 'export const a = 2;\n');
+  git('add', '--', 'a.mjs');
+  git('commit', '-q', '-m', 'next');
+  const f = collectFiles(repo.root);
+
+  const prevGitDir = process.env.GIT_DIR;
+  const prevGitIndex = process.env.GIT_INDEX_FILE;
+  process.env.GIT_DIR = path.join(repo.root, 'nonexistent-git-dir');
+  process.env.GIT_INDEX_FILE = path.join(repo.root, 'nonexistent-index');
+  t.after(() => {
+    if (prevGitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = prevGitDir;
+    if (prevGitIndex === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = prevGitIndex;
+  });
+
+  const shared = preparePushRangeShared(f.base, repo.root);
+  try {
+    assert.ok(fs.existsSync(shared.baseIndexPath), '外部 GIT_* 污染存在时仍应正常构建共享基准 index');
+  } finally {
+    shared.cleanup();
+  }
+
+  const warnings = [];
+  const t0 = Date.now();
+  const res = await runChecks(
+    { out: () => {}, warn: (code, msg) => warnings.push({ code, msg }), onCleanup: () => () => {} },
+    {
+      budgetMs: 15000,
+      t0,
+      deadline: t0 + 15000,
+      root: repo.root,
+      files: f,
+      jobs: [{
+        label: '并发清理留痕',
+        args: ['-e', 'process.exit(0)'],
+        parallelPrepares: 2,
+        prepares: [
+          () => ({ cleanup: () => { throw new Error('boom-cleanup-layer-0'); } }),
+          () => ({ cleanup: () => {} }),
+        ],
+      }],
+    },
+  );
+  assert.equal(res.exitCode, undefined);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'pre-push.cleanup');
+  assert.match(warnings[0].msg, /boom-cleanup-layer-0/);
+});

@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
 import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 
@@ -69,10 +69,6 @@ export const DEFAULT_POLICIES = Object.freeze([
   },
 ]);
 
-function toPosix(rel) {
-  return rel.split(path.sep).join('/');
-}
-
 // 跨平台字符串归一化：Windows 反斜杠与正斜杠都统一为 POSIX `/`（盘符 / UNC 字符串转相对路径用）。
 function toPosixPath(p) {
   return p.replace(/\\/g, '/');
@@ -102,13 +98,30 @@ export function relativizeWithinRoot(root, abs) {
   return outside ? { outsideRepo: true, rel: relPosix } : { outsideRepo: false, rel: relPosix };
 }
 
-function isWithin(relPath, prefix) {
-  return relPath === prefix || relPath.startsWith(`${prefix}/`);
+function realpathOrResolve(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+export function isWithin(relPath, prefix, caseInsensitive = false) {
+  const cleanPrefix = prefix.replace(/\/+$/, '');
+  const a = caseInsensitive ? relPath.toLowerCase() : relPath;
+  const b = caseInsensitive ? cleanPrefix.toLowerCase() : cleanPrefix;
+  return a === b || a.startsWith(`${b}/`);
 }
 
 function resolveLocalModule(root, fromRel, specifier) {
-  const clean = specifier.split(/[?#]/, 1)[0];
-  const baseAbs = path.resolve(root, path.dirname(fromRel), clean);
+  const fromAbs = path.join(root, fromRel);
+  let baseAbs;
+  try {
+    const resolvedUrl = new URL(specifier, pathToFileURL(fromAbs));
+    baseAbs = fileURLToPath(resolvedUrl);
+  } catch (err) {
+    return { error: `无法解析的相对模块导入 ${specifier}：${err.message}` };
+  }
   const candidates = [
     baseAbs,
     ...JS_EXTENSIONS.map(ext => `${baseAbs}${ext}`),
@@ -117,11 +130,8 @@ function resolveLocalModule(root, fromRel, specifier) {
   for (const candidate of candidates) {
     try {
       if (fs.statSync(candidate).isFile()) {
-        const rel = toPosix(path.relative(root, candidate));
-        if (rel.startsWith('..') || path.isAbsolute(rel)) {
-          return { outsideRepo: true, rel };
-        }
-        return { outsideRepo: false, rel };
+        const realAbs = fs.realpathSync(candidate);
+        return relativizeWithinRoot(root, realAbs);
       }
     } catch (err) {
       if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
@@ -184,7 +194,8 @@ function resolveFsPathSpecifier(root, fromRel, specifier) {
   }
   if (!isFile) return null;
 
-  return relativizeWithinRoot(root, abs);
+  const realAbs = fs.realpathSync(abs);
+  return relativizeWithinRoot(root, realAbs);
 }
 
 function walkAst(node, visitor) {
@@ -312,7 +323,7 @@ export function analyzeModuleAst(source, relPath) {
   return { specifiers, bypasses };
 }
 
-function checkSpecifierAgainstPolicy(specifier, resolvedRel, policy) {
+export function checkSpecifierAgainstPolicy(specifier, resolvedRel, policy, { caseInsensitive = false } = {}) {
   const allowNode = new Set(policy.allowNodeBuiltins ?? []);
   const isNodeSpec = specifier.startsWith('node:') || NODE_BUILTINS.has(specifier);
   if (policy.forbidNode && isNodeSpec) {
@@ -328,7 +339,7 @@ function checkSpecifierAgainstPolicy(specifier, resolvedRel, policy) {
   }
   if (resolvedRel) {
     for (const forbiddenDir of policy.forbidPaths ?? []) {
-      if (isWithin(resolvedRel, forbiddenDir)) {
+      if (isWithin(resolvedRel, forbiddenDir, caseInsensitive)) {
         return { kind: 'forbidden-path', reason: `边界 ${policy.id} 禁止跨界导入 ${resolvedRel}（禁止目录 ${forbiddenDir}）` };
       }
     }
@@ -337,7 +348,8 @@ function checkSpecifierAgainstPolicy(specifier, resolvedRel, policy) {
 }
 
 export function checkEditorBoundaries({ root = ROOT, policies = DEFAULT_POLICIES, requireAll = false } = {}) {
-  const absRoot = path.resolve(root);
+  const absRoot = realpathOrResolve(path.resolve(root));
+  const caseInsensitive = isWindowsAbsPath(absRoot);
   const reports = [];
   const leaks = [];
 
@@ -444,7 +456,7 @@ export function checkEditorBoundaries({ root = ROOT, policies = DEFAULT_POLICIES
           });
           continue;
         }
-        const violation = checkSpecifierAgainstPolicy(specifier, resolved.rel, policy);
+        const violation = checkSpecifierAgainstPolicy(specifier, resolved.rel, policy, { caseInsensitive });
         if (violation) {
           policyLeaks.push({
             policy: policy.id,
@@ -458,14 +470,43 @@ export function checkEditorBoundaries({ root = ROOT, policies = DEFAULT_POLICIES
           });
           continue;
         }
-        if (JS_EXTENSIONS.includes(path.extname(resolved.rel))) {
+        const ext = path.extname(resolved.rel).toLowerCase();
+        if (ext === '' || JS_EXTENSIONS.includes(ext)) {
           visit(resolved.rel, [...chain, resolved.rel]);
         }
       }
     };
 
     for (const entry of existingEntries) {
-      visit(entry, [entry]);
+      const realEntryAbs = fs.realpathSync(path.join(absRoot, entry));
+      const canonicalEntry = relativizeWithinRoot(absRoot, realEntryAbs);
+      if (canonicalEntry.outsideRepo) {
+        policyLeaks.push({
+          policy: policy.id,
+          kind: 'outside-repo',
+          file: entry,
+          line: 1,
+          specifier: entry,
+          chain: [entry, canonicalEntry.rel],
+          message: `边界 ${policy.id} 入口解析到仓库根之外：${canonicalEntry.rel}`,
+        });
+        continue;
+      }
+      const entryViolation = checkSpecifierAgainstPolicy(entry, canonicalEntry.rel, policy, { caseInsensitive });
+      if (entryViolation) {
+        policyLeaks.push({
+          policy: policy.id,
+          kind: entryViolation.kind,
+          file: entry,
+          line: 1,
+          specifier: entry,
+          target: canonicalEntry.rel,
+          chain: [entry, canonicalEntry.rel],
+          message: entryViolation.reason,
+        });
+        continue;
+      }
+      visit(canonicalEntry.rel, [canonicalEntry.rel]);
     }
 
     leaks.push(...policyLeaks);
