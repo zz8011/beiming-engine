@@ -63,16 +63,14 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
     'core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod',
   ]);
   // 命中 windows_blocking 但不在 blocking 内的路径（如 site/dev/stage/check.mjs）混入可分流路径时，windows 矩阵强制回退全量兜底
-  const winFallback = classifyCiPaths(['beiming/infer/x.mjs', 'site/dev/stage/check.mjs']);
-  assert.equal(partsOf(winFallback.plan, 'unit'), 'tests-beiming');
-  assert.equal(partsOf(winFallback.plan, 'render'), 'tests-beiming-b');
-  assert.deepEqual(winFallback.plan.windows, FULL.windows, '存在仅命中 windows_blocking 的路径时 windows 矩阵必须全量兜底');
-  assert.equal(winFallback.plan.windows_gate, FULL.windows_gate, 'windows_gate 同步回退全量');
-  const winFallbackTestOnly = classifyCiPaths(['beiming/infer/x.test.mjs', 'site/dev/stage/check.mjs']);
-  assert.equal(winFallbackTestOnly.route.testOnly, true);
-  assert.equal(partsOf(winFallbackTestOnly.plan, 'render'), 'tests-beiming-b');
-  assert.deepEqual(winFallbackTestOnly.plan.windows, FULL.windows, '只改测试混入 site/dev 脚本时 windows 矩阵同样全量兜底');
-  assert.equal(winFallbackTestOnly.plan.windows_gate, FULL.windows_gate);
+  for (const file of ['beiming/infer/x.mjs', 'beiming/infer/x.test.mjs']) {
+    const r = classifyCiPaths([file, 'site/dev/stage/check.mjs']);
+    assert.equal(r.route.testOnly, DISCOVERED_TEST_RE.test(file));
+    assert.equal(partsOf(r.plan, 'unit'), 'tests-beiming');
+    assert.equal(partsOf(r.plan, 'render'), 'tests-beiming-b');
+    assert.deepEqual(r.plan.windows, FULL.windows);
+    assert.equal(r.plan.windows_gate, FULL.windows_gate);
+  }
 });
 
 test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只改测试文件」只跑受影响的分片（unit | render | windows）', () => {
@@ -188,15 +186,9 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
   // 代表性 v4 独立模块：hybrid 下 0 占用自托管槽位（仅跑免费托管 render (tests-rest) 等）；
   // core/kernel/** 不在此列：整目录是 renderSourceFiles() 的扫描根，必须保留 render (tests-beiming-a)（见下方目录扫描根保域用例）
   for (const f of [
-    'core/api/index/bm25.mjs',
-    'core/api/infer/cas.mjs',
-    'core/api/capabilities.mjs',
-    'core/api/run-pipeline.mjs',
-    'core/backends/caps.mjs',
-    'core/backends/webgpu/tsl/mrt-pass.mjs',
-    'core/jobs/local-executor.mjs',
-    'core/media/geom/hash.mjs',
-    'core/media/geom/raw-mesh.mjs',
+    'core/api/index/bm25.mjs', 'core/api/infer/cas.mjs', 'core/api/capabilities.mjs', 'core/api/run-pipeline.mjs',
+    'core/backends/caps.mjs', 'core/backends/webgpu/tsl/mrt-pass.mjs', 'core/jobs/local-executor.mjs',
+    'core/media/geom/hash.mjs', 'core/media/geom/raw-mesh.mjs',
   ]) {
     const r = classifyCiPaths([f], { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE });
     const vmax = r.plan.render.filter(l => isoSet.has(l.part)).map(l => l.part);
@@ -264,27 +256,17 @@ test('目录扫描根保域（真实引用图）：renderSourceFiles() 扫描清
 // 静态守卫：core/api/ 承载 FFmpeg 媒体链路，core/jobs/ 被 core/api/ 与 render (tests-render-env) 域测试直接导入，
 // 二者均影响含 FFmpeg / 渲染的测试域，不得进入纯 Node 非渲染后端白名单。
 test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 与 core/jobs/ 不得加回纯后端白名单，改它们必须跑受影响的 render 分片', () => {
-  assert.ok(!PURE_BACKEND_NODE_PREFIXES.includes('core/api/'), 'core/api/ 承载 FFmpeg 媒体链路，不得加回纯 Node 非渲染后端白名单');
-  assert.ok(!PURE_BACKEND_NODE_PREFIXES.includes('core/jobs/'), 'core/jobs/ 影响含 FFmpeg / 渲染的测试域，不得加回纯 Node 非渲染后端白名单');
-  const apiFiles = [...ORACLE.tracked].filter(f => f.startsWith('core/api/') && /\.(?:mjs|js|cjs)$/i.test(f));
-  assert.ok(apiFiles.length >= 5, `core/api/ 下被跟踪的代码文件只有 ${apiFiles.length} 个，守卫可能空转`);
-  for (const f of apiFiles) {
-    const r = classifyCiPaths([f], { gitNull: true });
-    assert.equal(r.pure_backend_only, false, f);
-    assert.equal(r.run_render, true, f);
-    assert.ok(r.plan.render.some(l => l.part === 'tests-rest-b'), `${f} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
-  }
-  const jobsFiles = [...ORACLE.tracked].filter(f => f.startsWith('core/jobs/') && /\.(?:mjs|js|cjs)$/i.test(f));
-  assert.ok(jobsFiles.length >= 2, `core/jobs/ 下被跟踪的代码文件只有 ${jobsFiles.length} 个，守卫可能空转`);
-  const jobsNonTest = jobsFiles.filter(f => !DISCOVERED_TEST_RE.test(f));
-  assert.ok(jobsNonTest.length >= 2, `core/jobs/ 下被跟踪的非测试源码文件只有 ${jobsNonTest.length} 个，守卫可能空转`);
-  for (const f of jobsFiles) {
-    const r = classifyCiPaths([f], { gitNull: true });
-    assert.equal(r.pure_backend_only, false, f);
-    assert.equal(r.run_render, true, f);
-    assert.ok(r.plan.render.some(l => l.part === 'tests-rest-b'), `${f} 必须跑含 FFmpeg 的 render (tests-rest-b)`);
-    if (!DISCOVERED_TEST_RE.test(f)) {
-      assert.ok(r.plan.render.some(l => l.part === 'tests-render-env'), `${f} 必须跑受影响的 render (tests-render-env)`);
+  for (const [prefix, min] of [['core/api/', 5], ['core/jobs/', 2]]) {
+    assert.ok(!PURE_BACKEND_NODE_PREFIXES.includes(prefix), prefix);
+    const files = [...ORACLE.tracked].filter(f => f.startsWith(prefix) && /\.(?:mjs|js|cjs)$/i.test(f));
+    assert.ok(files.length >= min, prefix);
+    if (prefix === 'core/jobs/') assert.ok(files.filter(f => !DISCOVERED_TEST_RE.test(f)).length >= min, prefix);
+    for (const f of files) {
+      const r = classifyCiPaths([f], { gitNull: true });
+      assert.equal(r.pure_backend_only, false, f);
+      assert.equal(r.run_render, true, f);
+      assert.ok(r.plan.render.some(l => l.part === 'tests-rest-b'), f);
+      if (prefix === 'core/jobs/' && !DISCOVERED_TEST_RE.test(f)) assert.ok(r.plan.render.some(l => l.part === 'tests-render-env'), f);
     }
   }
 });
@@ -292,31 +274,19 @@ test('PURE_BACKEND_NODE_PREFIXES 静态守卫：core/api/ 与 core/jobs/ 不得�
 test('golden / smoke 像素与出片路径静态不变量：任一可直达或经静态引用图传递影响 GOLDEN_PIXEL_PATHS / SMOKE_PATHS 的非测试路径绝不允许跳过 render (golden) / render (smoke)', () => {
   assert.ok(GOLDEN_PIXEL_PATHS.length >= 12 && ORACLE.pixelClosure.size >= 50, 'pixelPaths 闭包规模异常偏小');
   assert.ok(SMOKE_PATHS.length >= 20 && ORACLE.smokeClosure.size >= 200, 'smokePaths 闭包规模异常偏小');
-  const goldenViolations = [];
-  for (const p of ORACLE.pixelClosure) {
-    if (DISCOVERED_TEST_RE.test(p) || isPureDocOrSitePath(p)) continue;
-    for (const opts of [{}, { tiaGraph: ORACLE }]) {
-      const r = classifyCiPaths([p], opts);
-      if (!r.run_render || !r.plan.render.some(l => l.part === 'golden')) goldenViolations.push(p);
+  for (const [part, closure, matches] of [['golden', ORACLE.pixelClosure, isGoldenPixelPath], ['smoke', ORACLE.smokeClosure, isSmokePath]]) {
+    for (const p of closure) {
+      if (DISCOVERED_TEST_RE.test(p) || isPureDocOrSitePath(p)) continue;
+      for (const opts of [{}, { tiaGraph: ORACLE }]) {
+        const r = classifyCiPaths([p], opts);
+        assert.ok(r.run_render && r.plan.render.some(l => l.part === part), `${p} 必须保留 render (${part})`);
+      }
     }
-  }
-  assert.deepEqual(goldenViolations, [], '下列可通向 golden pixelPaths 的路径不得跳过 render (golden)');
-  const smokeViolations = [];
-  for (const p of ORACLE.smokeClosure) {
-    if (DISCOVERED_TEST_RE.test(p) || isPureDocOrSitePath(p)) continue;
-    for (const opts of [{}, { tiaGraph: ORACLE }]) {
-      const r = classifyCiPaths([p], opts);
-      if (!r.run_render || !r.plan.render.some(l => l.part === 'smoke')) smokeViolations.push(p);
+    for (const [area, spec] of Object.entries(ROUTABLE)) {
+      const re = spec.fileRe ?? /\.(?:mjs|js|cjs|py)$/i;
+      const hit = [...ORACLE.tracked].find(f => f.startsWith(area) && re.test(f) && !DISCOVERED_TEST_RE.test(f) && (matches(f) || closure.has(f)));
+      if (hit) assert.notEqual(spec[part], false, `${area} 的受控文件 ${hit} 可通向 ${part}`);
     }
-  }
-  assert.deepEqual(smokeViolations, [], '下列可通向 smokePaths 的路径不得跳过 render (smoke)');
-  // 区域级双保险：ROUTABLE 中凡受控文件触及 pixelClosure / smokeClosure，绝不能标 golden: false / smoke: false
-  for (const [area, spec] of Object.entries(ROUTABLE)) {
-    const re = spec.fileRe ?? /\.(?:mjs|js|cjs|py)$/i;
-    const pixelHits = [...ORACLE.tracked].filter(f => f.startsWith(area) && re.test(f) && !DISCOVERED_TEST_RE.test(f) && (isGoldenPixelPath(f) || ORACLE.pixelClosure.has(f)));
-    if (pixelHits.length) assert.notEqual(spec.golden, false, `${area} 的受控文件 ${pixelHits[0]} 可通向 pixelPaths，禁止设 golden: false`);
-    const smokeHits = [...ORACLE.tracked].filter(f => f.startsWith(area) && re.test(f) && !DISCOVERED_TEST_RE.test(f) && (isSmokePath(f) || ORACLE.smokeClosure.has(f)));
-    if (smokeHits.length) assert.notEqual(spec.smoke, false, `${area} 的受控文件 ${smokeHits[0]} 可通向 smokePaths，禁止设 smoke: false`);
   }
 });
 
@@ -333,7 +303,7 @@ test('跨模块依赖：按真实的 import 图，每个可分流区域波及的
 test('只改测试文件不漏掉读它的测试：被别的域（或 beiming / engine 另一片）的测试当数据读的测试文件，改到必须一律全量', () => {
   const engineHalf = f => (splitEngine(SUITES.find(s => s.id === 'engine:node')?.files ?? []).a.includes(f) ? 'a' : 'b');
   const shardOf = t => (domainOf(t) === 'beiming' ? `beiming-${beimingHalf(t)}` : domainOf(t) === 'engine' ? `engine-${engineHalf(t)}` : domainOf(t));
-  const shared = ORACLE.tests.filter(t => ORACLE.tests.some(u => u !== t && shardOf(u) !== shardOf(t) && ORACLE.reads(u, t)));
+  const shared = ORACLE.tests.filter(t => ORACLE.tests.some(u => u !== t && ORACLE.reads(u, t) && shardOf(u) !== shardOf(t)));
   const alwaysFull = [...TESTS_READ_BY_OTHERS, ...ORACLE.tests.filter(t => TEST_ALWAYS_FULL_RE.test(t))];
   assert.deepEqual(shared.filter(t => !alwaysFull.includes(t)), [], '这些测试文件被别的域读，改到却只跑它自己的分片：加进 TESTS_READ_BY_OTHERS');
   assert.deepEqual(TESTS_READ_BY_OTHERS.filter(t => !shared.includes(t)), [], '清单里这些文件已经没有别的域读了：从 TESTS_READ_BY_OTHERS 删掉');
@@ -522,10 +492,13 @@ test('CommonJS require 的接收者决定无扩展名依赖边和受影响测试
     `require(${arg})`, `[...require(${arg})]`, `fn(...require(${arg}))`,
     `module.require(${arg})`, `module?.require(${arg})`, `module?.require?.(${arg})`,
     `(module).require(${arg})`, `( module )?.require(${arg})`, `((module)).require(${arg})`,
-    `function load() { return (module).require(${arg}) }`,
+    `function load() { return (module).require(${arg}) }`, `export default (module).require(${arg})`,
+    `if (ready(")")) (module).require(${arg})`, `while (ready) ((module)).require(${arg})`,
+    `for (const x of xs) (module).require(${arg})`, `for (const x of (module).require(${arg})) {}`,
+    `module /* c */ .require(${arg})`, `const pattern = /end\\//; module.require(${arg})`,
   ];
   const negative = [
-    'obj.require', 'obj?.require', 'foo.module.require', 'foo?.module?.require', '(obj).require',
+    'obj.if(x)(module).require', 'obj /* c */ .require', 'obj?. /* c */ require', 'obj.require', 'obj?.require', 'foo.module.require', 'foo?.module?.require', '(obj).require',
     'foo(module).require', 'foo (module)?.require', 'foo((module)).require', 'foo()(module).require',
     'foo[0](module).require', '$foo(module).require', 'foo.return(module).require', 'my_require', 'xmodule.require',
   ].map(callee => `${callee}(${arg})`);
@@ -551,9 +524,6 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
     'pkg/sub/__init__.py': '', 'pkg/sub/a.py': 'A = 1\n', 'pkg/sub/b.py': 'B = 2\n',
     'pkg/sub/nested/__init__.py': '', 'pkg/sub/nested/leaf_one.py': 'L1 = 1\n', 'pkg/sub/nested/leaf_two.py': 'L2 = 2\n',
     'pkg/sub/test_rel.py': 'from . import a, b as b_alias\nfrom .. import parent_mod\nfrom .nested import (\n    leaf_one,\n    leaf_two as lt,  # inline comment\n)\n',
-    'core/api/shared.mjs': 'export const s = 1;\n',
-    'tests/core/base.test.mjs': "export const b = [...require('../../core/api/shared')];\n",
-    'tests/offscreen/mod-req.test.mjs': "const s = module.require('../../core/api/shared');\nexport const m = s;\n",
     'tests/audio/test_semi.py': "x = '; import pkg.parent_mod;'; import pkg.b; y = 2 # ; import pkg.parent_mod\n",
     'pkg/sub/test_semi.py': 'x = 1; from . import a; x = 2\n',
   };
@@ -572,9 +542,6 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
   assert.equal(g.code.has('alias.mjs'), false);
   assert.equal(g.affectedTests('src/decoy.mjs').has('src/entry.test.mjs'), false);
   assert.ok(g.affectedTests('src/real.mjs').has('src/entry.test.mjs'), 'export default 不得跨行吞噬后续真实 import');
-  assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/core/base.test.mjs'), '展开运算符后的 require 应产生依赖边');
-  assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/offscreen/mod-req.test.mjs'), '无后缀 module.require 不得漏检');
-  assert.ok(classifyCiPaths(['core/api/shared.mjs'], { gitNull: true, tiaGraph: g }).route.domains.includes('offscreen'), 'module.require 跨测试域不得丢失受影响域');
   assert.equal(g.affectedTests('pkg/parent_mod.py').has('tests/audio/test_semi.py'), false);
   assert.ok([...g.affectedTests('pkg/b.py')].map(domainOf).includes('audio') && g.affectedTests('pkg/sub/a.py').has('pkg/sub/test_semi.py'), 'Python 分号同行语句不得丢失受影响域');
   for (const pyDep of ['pkg/sub/a.py', 'pkg/sub/b.py', 'pkg/parent_mod.py', 'pkg/sub/nested/leaf_one.py', 'pkg/sub/nested/leaf_two.py']) {

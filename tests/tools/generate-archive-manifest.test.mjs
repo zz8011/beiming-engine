@@ -285,3 +285,39 @@ test('归档路径守卫沿真实父目录解析链接并识别同一链接的�
   assert.equal(result.status, 2, result.stdout);
   assert.equal(JSON.parse(result.stdout).error.code, 'usage.invalid-path');
 });
+
+test('归档输出按链接目标分量识别扫描根，允许普通目录下的同名 films', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bm-archive-segments-'));
+  const links = [];
+  t.after(() => {
+    for (const link of links.reverse()) (IS_WIN ? rmdirSync : unlinkSync)(link);
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const dir of ['escape', 'films/existing', 'ordinary/existing', 'ordinary/films']) {
+    mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  function linkDir(name, relative, windowsTarget) {
+    const link = path.join(root, 'escape', name);
+    symlinkSync(IS_WIN ? path.join(root, windowsTarget) : relative, link, IS_WIN ? 'junction' : 'dir');
+    links.push(link);
+    return link;
+  }
+  const insideHop = linkDir('d2', '../films/existing', 'films/existing');
+  const outsideHop = linkDir('ordinary-hop', '../ordinary/existing', 'ordinary/existing');
+  linkDir('films', '../films', 'films');
+  // Node 创建 junction 时会折叠目标中的 ..，另将原始分量直接交给守卫检查。
+  for (const [hop, child, expected] of [[insideHop, 'sub', 'films'], [outsideHop, 'films', null]]) {
+    const raw = [hop, '..', child, 'out.json'].join(path.sep);
+    assert.equal(findScannedDirForOutPath(root, raw), expected);
+  }
+  const inside = linkDir('link', 'd2/../sub', 'films/sub');
+  const insideOut = path.join(inside, 'out.json');
+  const rejected = runTool(['--check', '--root', root, '--out', insideOut, '--json']);
+  assert.equal(rejected.status, 2, rejected.stdout);
+  assert.equal(JSON.parse(rejected.stdout).error.code, 'usage.out-inside-scanned-dir');
+  assert.equal(existsSync(path.join(root, 'films/sub')), false);
+  const outside = linkDir('allowed', 'ordinary-hop/../films', 'ordinary/films');
+  const accepted = runTool(['--root', root, '--out', path.join(outside, 'out.json'), '--json']);
+  assert.equal(accepted.status, 0, accepted.stdout);
+  assert.ok(existsSync(path.join(root, 'ordinary/films/out.json')));
+});
