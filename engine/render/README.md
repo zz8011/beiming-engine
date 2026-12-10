@@ -162,7 +162,6 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 | `usage.no-file` | 2 | 显式指定的 QA 档位表不存在 | 检查路径，或省略自定义档位表 |
 | `usage.no-shots`、`usage.shot-unknown`、`usage.sequential-partial` | 2 | 没有镜头表、镜头 id 不存在、从 sequential 镜头中间起渲 | 按提示改 |
 | `usage.input-missing` | 2 | 封装时找不到画面或声音文件 | 先出无声视频；无声片写 `-` |
-| `usage.bad-root` | 2 | `serve --root` 不是目录 | 写仓库里的目录 |
 | `env.software-gl` | 3 | `--gpu required` 却落到软件渲染 | 换 `BEIMING_ANGLE`，或明确用 `--gpu software-ok` |
 | `env.webgl-unavailable` | 3 | 建不起 WebGL2 上下文 | 查显卡驱动，跑 gpucheck |
 | `env.gpu-not-hardware` | 3 | gpucheck：渲染器会用的后端不是硬件 GPU | 按推荐设 `BEIMING_ANGLE` |

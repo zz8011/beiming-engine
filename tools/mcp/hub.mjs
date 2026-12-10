@@ -99,13 +99,8 @@ function paintApproveForbiddenResult() {
   }, true);
 }
 
-// 能力自查模块 tools/capabilities.mjs 随独立切片合入；文件未到位时 fail-closed：tools/list 不列出调用必败的工具。
-const CAPABILITIES_MODULE = new URL('../capabilities.mjs', import.meta.url);
-const hasCapabilitiesModule = () => existsSync(CAPABILITIES_MODULE);
-
 async function defaultCollectCapabilities(opts) {
-  if (!hasCapabilitiesModule()) throw new Error('未找到能力自查模块 tools/capabilities.mjs（随独立切片合入），beiming_capabilities 暂不可用');
-  const mod = await import(CAPABILITIES_MODULE);
+  const mod = await import('../capabilities.mjs');
   return mod.collectCapabilities(opts);
 }
 
@@ -224,8 +219,8 @@ export function createHubSession({
       out.push(tool);
     };
 
-    // 注入了 collectCapabilities 时视为可用；默认收集器要求能力自查模块文件已到位。
-    if (enabledGroups.includes('capabilities') && (collectCapabilities !== defaultCollectCapabilities || hasCapabilitiesModule())) pushUnique(CAPABILITIES_TOOL);
+    // capabilities 组默认直接引入 tools/capabilities.mjs 并始终暴露。
+    if (enabledGroups.includes('capabilities')) pushUnique(CAPABILITIES_TOOL);
     if (enabledGroups.includes('film')) {
       for (const tool of listFilmTools()) pushUnique(tool);
     }
