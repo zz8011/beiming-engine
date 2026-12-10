@@ -478,7 +478,8 @@ def spot_from_video(
     vf_parts = []
     if use_fps_filter:
         vf_parts.append(f'fps={eff_fps:.6f}')
-    vf_parts.append(f'scale={sw}:{sh}:flags=fast_bilinear,format=gray')
+    # 缩略帧取块均值：抗混叠，细纹理平移不会在缩略图上翻成伪运动；整数倍缩放比下权重可精确表示，就是逐块的算术平均
+    vf_parts.append(f'scale={sw}:{sh}:flags=area,format=gray')
 
     cmd = [
         _env.ffmpeg(), '-v', 'error', '-nostdin',

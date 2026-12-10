@@ -309,6 +309,33 @@ class AudioSpottingTests(unittest.TestCase):
         self.assertLessEqual(kin_60.fps, 30.0 + 1e-3)
         self.assertEqual(len(kin_60['screen'].channels['luma']), 30)
 
+    @unittest.skipUnless(H.which_ffmpeg(), '需要 ffmpeg 与 ffprobe')
+    def test_spot_from_video_thumbnail_is_block_mean_without_aliasing(self):
+        """spot_from_video：缩略帧是原图每个 8×8 块的均值（抗混叠）。周期 8 像素的细条纹每帧平移 1 像素时，
+        每个块始终装着完整一个周期：逐帧亮度恒为真均值、帧间没有伪运动；两点抽样的缩放会让缩略图随抽样相位在黑白间翻动。"""
+        w, h = 960, 544                       # 缩到 120 宽是 8:1 的整数倍
+        mp4 = os.path.join(self.td, 'stripes_period8.mp4')
+        # 在 1 像素高的条带上画 6 白(235) + 2 黑(16) 的条纹，按帧号循环平移后最近邻放大成整帧
+        vf = (
+            "format=yuv444p,geq=lum='if(lt(mod(X\\,8)\\,6)\\,235\\,16)':cb=128:cr=128,"
+            f"crop={w}:1:x='mod(n\\,8)':y=0,scale={w}:{h}:flags=neighbor,format=yuv420p"
+        )
+        gen = _env.run([
+            _env.ffmpeg(), '-y', '-v', 'error',
+            '-f', 'lavfi', '-i', f'color=c=black:s={w + 8}x1:r=24:d=1.0',
+            '-vf', vf,
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16', mp4,
+        ], capture_output=True, timeout=60)
+        self.assertEqual(gen.returncode, 0, (gen.stderr or b'').decode('utf-8', errors='replace'))
+
+        scr = SP.spot_from_video(mp4, sample_w=120, max_fps=30.0)['screen'].channels
+        luma = np.asarray(scr['luma'], dtype=float)
+        motion = np.asarray(scr['motion'], dtype=float)
+        self.assertGreaterEqual(len(luma), 16)
+        self.assertLess(float(np.abs(luma - 0.75).max()), 0.02,
+                        f'细条纹平移时逐帧亮度应恒为真均值 0.75，实测 {luma.min():.4f}–{luma.max():.4f}')
+        self.assertLess(float(motion.max()), 0.25, f'图案每 8 帧重复一次，不应产生伪运动，实测峰值 {motion.max():.4f}')
+
     def test_spot_from_video_large_stderr_does_not_deadlock(self):
         """spot_from_video：当 ffmpeg 向 stderr 持续写出超过管道缓冲（>256 KiB）的日志时，不得发生双管道死锁，且失败时仍能带回错误日志。"""
         dummy_mp4 = os.path.join(self.td, 'dummy_pipe_test.mp4')
