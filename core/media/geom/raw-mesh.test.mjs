@@ -260,3 +260,15 @@ test('transfer 前验证类型、索引及完整底层缓冲区的归属契约',
   const mesh = makeTriangle({ verts: new Float64Array(buffer, 8, 9) });
   assert.ok(collectRawMeshTransferables(mesh).includes(buffer));
 });
+
+test('原型链上 constructor 非函数时统一抛出普通对象 TypeError', () => {
+  const base = makeTriangle();
+  for (const badCtor of [null, 123, {}, 'Object', true]) {
+    const proto = Object.create(null);
+    proto.constructor = badCtor;
+    const exotic = Object.assign(Object.create(proto), base);
+    for (const fn of [createRawMesh, validateRawMesh, assertUndetachedBuffers, collectRawMeshTransferables]) {
+      assert.throws(() => fn(exotic), { name: 'TypeError', message: /RawMesh must be a non-null plain object/ });
+    }
+  }
+});

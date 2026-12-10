@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { alphaOverToSrgb8 as alphaOverToSrgb8Buffer, encodeSrgb8 as encodeSrgb8Buffer } from './alpha-over.mjs';
+import { CompPool } from './pool.mjs';
 
 export { premultiply, unpremultiply, alphaOver, alphaOverScalar, encodeSrgb8Scalar, alphaOverToSrgb8Scalar, srgbCode8 } from './alpha-over.mjs';
 export { encodeSrgb8 as encodeSrgb8Buffer } from './alpha-over.mjs';
@@ -20,6 +21,7 @@ export { isFaststartFile, isFaststart, topLevelBoxesFile } from './faststart.mjs
 const CHANNELS = 4;
 const MAX_DIMENSION = 8192;
 const CHANNEL_NAMES = ['R', 'G', 'B', 'A'];
+const RECT_FIELDS = ['x0', 'y0', 'x1', 'y1'];
 
 function invalidArgument(path, received, expected) {
   return new CoreError({ code: 'INVALID_ARGUMENT', path, received, expected });
@@ -56,13 +58,15 @@ function readRgba4(value, path, { range = false, alphaRange = false } = {}) {
   return rgba;
 }
 
-function readRectTuple(value, path, width, height) {
+function readRectTuple(value, path, width, height, segments = null) {
   if ((!Array.isArray(value) && !ArrayBuffer.isView(value)) || value.length !== 4) {
     throw invalidArgument(path, value, '[x0, y0, x1, y1] 四元整数矩形');
   }
   const [x0, y0, x1, y1] = value;
   for (const [index, coordinate] of [x0, y0, x1, y1].entries()) {
-    if (!Number.isSafeInteger(coordinate)) throw invalidArgument(`${path}/${index}`, coordinate, '整数坐标');
+    if (!Number.isSafeInteger(coordinate)) {
+      throw invalidArgument(`${path}/${segments ? segments[index] : index}`, coordinate, '整数坐标');
+    }
   }
   if (!(x0 >= 0 && x0 < x1 && x1 <= width) || !(y0 >= 0 && y0 < y1 && y1 <= height)) {
     throw invalidArgument(path, [x0, y0, x1, y1], `0 <= x0 < x1 <= ${width} 且 0 <= y0 < y1 <= ${height}`);
@@ -91,7 +95,7 @@ function readLayerRect(layer, path, width, height) {
     if (!flat.every(value => value !== undefined)) {
       throw invalidArgument(path, flat, 'x0/y0/x1/y1 四个整数坐标全部提供');
     }
-    return readRectTuple(flat, path, width, height);
+    return readRectTuple(flat, path, width, height, RECT_FIELDS);
   }
   throw invalidArgument(path, layer, 'rect: [x0, y0, x1, y1] 或 x0/y0/x1/y1 扁平矩形字段');
 }
@@ -105,6 +109,9 @@ export function createCompositor(options = {}) {
     throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/', received: options === null ? null : typeof options, expected: '合成配置普通对象' });
   }
   const { width, height, pool = null, simd = true } = options;
+  if (pool !== null && !(pool instanceof CompPool)) {
+    throw invalidArgument('/pool', pool, 'CompPool 实例或 null');
+  }
   if (typeof simd !== 'boolean') throw invalidArgument('/simd', simd, '布尔值');
   assertDimension(width, '/width');
   assertDimension(height, '/height');

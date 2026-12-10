@@ -46,70 +46,9 @@ export function computeFrameDigest(packet) {
   return `sha256:${hash.digest('hex')}`;
 }
 
-/**
- * 以 (lockHash, shotId, frame, executorDigest) 为键的确定性帧缓存。
- * 当插件或执行器更新 executorDigest 时，旧键必然 100% 失配并触发重渲。
- */
-export function createExecutorDigestCache() {
-  const store = new Map();
-  const keyOf = ({ lockHash, shotId, frame, executorDigest, aov }) =>
-    JSON.stringify([lockHash, shotId, frame, executorDigest ?? 'none', aov]);
-  return Object.freeze({
-    keyOf,
-    get(coords) { return store.get(keyOf(coords)) ?? null; },
-    set(coords, entry) { store.set(keyOf(coords), entry); return entry; },
-    size: () => store.size,
-    clear: () => store.clear(),
-  });
-}
-
-async function resolvePackFromRegistry(packRegistry, ref, ctx) {
-  if (!packRegistry) return null;
-  if (typeof packRegistry.resolve === 'function') return packRegistry.resolve(ref, ctx);
-  const providers = typeof packRegistry.list === 'function' ? packRegistry.list() : [];
-  for (const provider of providers) {
-    try {
-      const hit = await provider.resolve(ref, ctx);
-      if (hit) {
-        if (ctx.expectedDigest && typeof provider.lockDigest === 'function') {
-          const digest = await provider.lockDigest(ref);
-          if (digest && digest !== ctx.expectedDigest) {
-            throw new CoreError({ code: 'VERIFY_DIGEST_MISMATCH', path: '/packs/digest', received: digest, expected: ctx.expectedDigest });
-          }
-        }
-        return hit;
-      }
-    } catch (err) {
-      if (err instanceof CoreError && err.code === 'VERIFY_DIGEST_MISMATCH') throw err;
-    }
-  }
-  return null;
-}
-// 按帧协议读取首像素，交错 RGBA 与平面 GBR 共用线性光合成入口。
-function decodeHalf(bits) {
-  const sign = bits & 0x8000 ? -1 : 1;
-  const exponent = (bits >>> 10) & 31;
-  const fraction = bits & 1023;
-  if (exponent === 31) return fraction ? NaN : sign * Infinity;
-  if (exponent === 0) return sign * fraction * 2 ** -24;
-  return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
-}
-
-function firstLinearPixel({ pixels, format, colorSpace, width, height }) {
-  let rgb, alpha = 1;
-  if (format === 'gbrpf32le') {
-    const plane = width * height;
-    rgb = [pixels[2 * plane], pixels[0], pixels[plane]];
-  } else {
-    const decode = format === 'rgba8' ? v => v / 255 : decodeHalf;
-    rgb = [pixels[0], pixels[1], pixels[2]].map(decode);
-    alpha = decode(pixels[3]);
-  }
-  return [...(colorSpace === 'srgb' ? srgbDecode(rgb) : rgb), alpha];
-}
-
 // 外部共享缓存可保留的 objectMask 默认字节上限：约 8 帧 1080p 或 2 帧 4K 的 Uint32 objectId 掩码。
 const DEFAULT_MAX_MASK_BYTES = 64 * 1024 * 1024;
+const PIXEL_CHANNELS = ['R', 'G', 'B', 'A'];
 
 // 按外部缓存实例记账的掩码字节账本：带掩码的条目对象按写入序登记，超预算时从最旧的开始把掩码从条目上剥离。
 const maskLedgers = new WeakMap();
@@ -125,6 +64,103 @@ function releaseMask(ledger, entry) {
   if (held === undefined) return;
   ledger.bytes -= held.bytes;
   ledger.held.delete(entry);
+}
+
+/**
+ * 以 (lockHash, shotId, frame, executorDigest) 为键的确定性帧缓存。
+ * 当插件或执行器更新 executorDigest 时，旧键必然 100% 失配并触发重渲。
+ */
+export function createExecutorDigestCache() {
+  const store = new Map();
+  const keyOf = ({ lockHash, shotId, frame, executorDigest, aov }) =>
+    JSON.stringify([lockHash, shotId, frame, executorDigest ?? 'none', aov]);
+  const cache = Object.freeze({
+    keyOf,
+    get(coords) { return store.get(keyOf(coords)) ?? null; },
+    set(coords, entry) {
+      const key = keyOf(coords);
+      const prev = store.get(key);
+      if (prev && prev !== entry) {
+        const ledger = maskLedgers.get(cache);
+        if (ledger) releaseMask(ledger, prev);
+      }
+      store.set(key, entry);
+      return entry;
+    },
+    size: () => store.size,
+    clear() {
+      store.clear();
+      maskLedgers.delete(cache);
+    },
+  });
+  return cache;
+}
+
+async function resolvePackFromRegistry(packRegistry, ref, ctx) {
+  if (!packRegistry) return null;
+  if (typeof packRegistry.resolve === 'function') return packRegistry.resolve(ref, ctx);
+  const providers = typeof packRegistry.list === 'function' ? packRegistry.list() : [];
+  for (const provider of providers) {
+    let hit;
+    try {
+      hit = await provider.resolve(ref, ctx);
+    } catch (err) {
+      // 未登记目标引用的 provider 仅表示未命中，其余运行故障必须 Fail-Closed 原样透传。
+      if (err instanceof CoreError && err.code === 'INVALID_PACK_REF') continue;
+      throw err;
+    }
+    if (hit) {
+      if (ctx.expectedDigest) {
+        const digest = typeof provider.lockDigest === 'function' ? await provider.lockDigest(ref) : null;
+        if (typeof digest !== 'string' || digest.length === 0 || digest !== ctx.expectedDigest) {
+          throw new CoreError({
+            code: 'VERIFY_DIGEST_MISMATCH',
+            path: '/packs/digest',
+            received: digest ?? null,
+            expected: ctx.expectedDigest,
+          });
+        }
+      }
+      return hit;
+    }
+  }
+  return null;
+}
+// 按帧协议读取首像素，交错 RGBA 与平面 GBR 共用线性光合成入口。
+function decodeHalf(bits) {
+  const sign = bits & 0x8000 ? -1 : 1;
+  const exponent = (bits >>> 10) & 31;
+  const fraction = bits & 1023;
+  if (exponent === 31) return fraction ? NaN : sign * Infinity;
+  if (exponent === 0) return sign * fraction * 2 ** -24;
+  return sign * (1 + fraction / 1024) * 2 ** (exponent - 15);
+}
+
+function assertFinitePixelChannel(value, channel) {
+  if (!Number.isFinite(value)) {
+    throw new CoreError({
+      code: 'VERIFY_PIXEL_NON_FINITE',
+      path: '/layers/0/rgba',
+      received: value,
+      expected: '有限数值',
+      message: `/layers/0/rgba 的 ${channel} 通道不是有限数（收到 ${value}）`,
+    });
+  }
+}
+
+function firstLinearPixel({ pixels, format, colorSpace, width, height }) {
+  let rgb, alpha = 1;
+  if (format === 'gbrpf32le') {
+    const plane = width * height;
+    rgb = [pixels[2 * plane], pixels[0], pixels[plane]];
+  } else {
+    const decode = format === 'rgba8' ? v => v / 255 : decodeHalf;
+    rgb = [pixels[0], pixels[1], pixels[2]].map(decode);
+    alpha = decode(pixels[3]);
+  }
+  for (let i = 0; i < 3; i++) assertFinitePixelChannel(rgb[i], PIXEL_CHANNELS[i]);
+  assertFinitePixelChannel(alpha, PIXEL_CHANNELS[3]);
+  return [...(colorSpace === 'srgb' ? srgbDecode(rgb) : rgb), alpha];
 }
 
 function withoutMask(entry) {
@@ -157,6 +193,11 @@ function trackMask(store, coords, entry, maxMaskBytes) {
 
 // 写入一帧条目：mask 非空且放得进预算时连同掩码一起存，否则写成不含掩码的条目（并按预算清理超限旧掩码）。返回实际存入的条目。
 function storeFrame(store, coords, entry, mask, maxMaskBytes) {
+  const prev = store.get(coords);
+  if (prev) {
+    const ledger = maskLedgers.get(store);
+    if (ledger) releaseMask(ledger, prev);
+  }
   let stored = Object.freeze(entry);
   if (mask && reserveMaskBytes(store, mask.byteLength, maxMaskBytes)) {
     stored = Object.freeze({ ...entry, objectMask: mask });
@@ -194,6 +235,14 @@ export async function runConformanceProbe({
   }
   const plan = compileFilmIR(spec, { backends: backendRegistry });
   const [width, height] = plan.output.size;
+  if (expectedObjectMask !== null && (!(expectedObjectMask instanceof Uint32Array) || expectedObjectMask.length !== width * height)) {
+    throw new CoreError({
+      code: 'INVALID_ARGUMENT',
+      path: '/expectedObjectMask',
+      expected: `长度为 ${width * height} 的 Uint32Array`,
+      received: expectedObjectMask,
+    });
+  }
   const requestedAov = Object.freeze([...aov]);
   const compositor = createCompositor({ width, height, simd: true });
 
@@ -275,7 +324,7 @@ export async function runConformanceProbe({
               layers: [{ rect: [0, 0, width, height], rgba: firstLinearPixel(packet) }],
             });
             const objectMask = packet.aux?.get('objectId');
-            iou = expectedObjectMask && objectMask ? computeMaskIoU(objectMask, expectedObjectMask, targetObjectId) : null;
+            iou = observesMask && objectMask ? computeMaskIoU(objectMask, expectedObjectMask, targetObjectId) : null;
             const frameEntry = {
               frame: f,
               shotId: shot.id,

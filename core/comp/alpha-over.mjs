@@ -5,6 +5,7 @@
 // 并保留与 SIMD128 逐字节 / 0 ULP 完全一致的标量 JS 参考实现。
 import { badArgument, pixelNonFinite } from './errors.mjs';
 import { bakeSrgbLut, srgbEncode } from './lut.mjs';
+import { CompPool } from './pool.mjs';
 import { getInvA8ScaleTable, getSingleThreadSimd } from './simd-wasm.mjs';
 import { assertCompatibleViews } from './views.mjs';
 
@@ -61,6 +62,12 @@ function assertSameLength(a, b, whatA, whatB) {
 function assertOutput(out, ...sources) {
   if (!(out instanceof Float32Array)) throw badArgument('浮点输出必须是 Float32Array');
   for (const source of sources) assertCompatibleViews(source, out);
+}
+
+function assertPool(pool) {
+  if (pool !== null && pool !== undefined && !(pool instanceof CompPool)) {
+    throw badArgument('pool 必须是 CompPool 实例或 null');
+  }
 }
 
 function checkResult(r, g, b, a, index) {
@@ -138,6 +145,7 @@ export function alphaOver(base, layer, out = base, { pool = null, simd = true } 
   assertRgba(layer, '叠加层');
   assertSameLength(base, layer, '底图', '叠加层');
   if (out.length !== base.length) throw badArgument('输出长度与底图不一致');
+  assertPool(pool);
   if (!simd) return alphaOverScalar(base, layer, out);
   const pixels = base.length >> 2;
   if (pixels === 0) return out;
@@ -223,6 +231,7 @@ export function encodeSrgb8(linear, out, { pool = null, simd = true } = {}) {
     throw badArgument(`输出必须是长度 ${linear.length} 的 Uint8Array`);
   }
   assertCompatibleViews(linear, out);
+  assertPool(pool);
   if (!simd) return encodeSrgb8Scalar(linear, out);
   const pixels = linear.length >> 2;
   if (pixels === 0) return out;
@@ -319,6 +328,7 @@ export function alphaOverToSrgb8(base, layer, out, { pool = null, simd = true } 
   }
   assertCompatibleViews(base, out);
   assertCompatibleViews(layer, out);
+  assertPool(pool);
   if (!simd) return alphaOverToSrgb8Scalar(base, layer, out);
   const pixels = base.length >> 2;
   if (pixels === 0) return out;

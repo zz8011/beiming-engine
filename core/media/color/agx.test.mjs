@@ -234,3 +234,28 @@ test('正 CDL offset 在全黑和近黑处连续', () => {
   assert.ok(black.every(v => v > 0.18));
   assert.deepEqual(black, agxEval([1e-20, 1e-20, 1e-20], options));
 });
+
+test('shaper 参数有限性与正跨度防溢出校验在所有入口保持一致', () => {
+  const lut = parseCube(generateAgxCubeText({ gridSize: 5 }));
+  const badShapers = [
+    null,
+    42,
+    [],
+    {},
+    { midGray: 0, minStops: -10, maxStops: 6 },
+    { midGray: -0.18, minStops: -10, maxStops: 6 },
+    { midGray: Number.NaN, minStops: -10, maxStops: 6 },
+    { midGray: 0.18, minStops: 0, maxStops: 0 },
+    { midGray: 0.18, minStops: 6, maxStops: -10 },
+    { midGray: 0.18, minStops: -1e308, maxStops: 1e308 },
+    { midGray: 0.18, minStops: -Infinity, maxStops: 6 },
+    { midGray: 0.18, minStops: -10, maxStops: Infinity },
+  ];
+  for (const shaper of badShapers) {
+    assert.throws(() => shaperEncode([0.18, 0.18, 0.18], shaper), RangeError);
+    assert.throws(() => shaperDecode([0.5, 0.5, 0.5], shaper), RangeError);
+    assert.throws(() => applyShaperAndLut([0.18, 0.18, 0.18], lut, shaper), RangeError);
+    assert.throws(() => generateAgxCubeText({ gridSize: 5, shaper }), RangeError);
+    assert.throws(() => ffmpegFilter('scene', 'agx.cube', shaper), RangeError);
+  }
+});

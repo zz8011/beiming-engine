@@ -15,11 +15,14 @@ export const RAW_MESH_BUFFER_FIELDS = Object.freeze([
   'instanceMatrices',
 ]);
 
+const OBJECT_CTOR_SRC = Function.prototype.toString.call(Object);
+
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object') return false;
   const proto = Object.getPrototypeOf(value);
   return proto === null || (Object.getPrototypeOf(proto) === null && Object.hasOwn(proto, 'constructor')
-    && Function.prototype.toString.call(proto.constructor) === Function.prototype.toString.call(Object));
+    && typeof proto.constructor === 'function'
+    && Function.prototype.toString.call(proto.constructor) === OBJECT_CTOR_SRC);
 }
 
 /**

@@ -73,6 +73,28 @@ function assertCandidateLicense(license, tier) {
   return lic;
 }
 
+function writeStagingTempSync(tempPath, payload) {
+  fs.mkdirSync(path.dirname(tempPath), { recursive: true });
+  let fd;
+  let created = false;
+  try {
+    fd = fs.openSync(tempPath, 'wx', 0o666);
+    created = true;
+    fs.writeFileSync(fd, payload);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+  } catch (err) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch (closeErr) { void closeErr; }
+    }
+    if (created) {
+      try { fs.rmSync(tempPath, { force: true }); } catch (rmErr) { void rmErr; }
+    }
+    throw err;
+  }
+}
+
 // 先只落调用私有的临时文件；拿到 guard 写锁并确认不是并发败者之后，才由 commit() 原子提交到最终路径。
 // 没走到提交（评审否决、并发败者、写锁或落盘抛错）时本次临时文件一律由 discard() 清掉，最终路径不留孤儿。
 function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.wav' }) {
@@ -85,7 +107,7 @@ function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.w
   const rel = `${tier}/${tier}_${safeTag(sourceId)}_${tempDigest.slice(0, 16)}${cleanExt}`;
   const fullPath = safeUnderDir(cacheDir, rel);
   const tempPath = atomicTempPath(fullPath);
-  atomicWriteFileSync(tempPath, payload, { mkdir: true });
+  writeStagingTempSync(tempPath, payload);
   let created = false;
   return {
     relPath: rel,
@@ -93,10 +115,22 @@ function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.w
     tempPath,
     sha256: tempDigest,
     commit() {
+      const targetPath = safeUnderDir(cacheDir, rel);
+      if (targetPath !== fullPath) {
+        throw new AudioLockError(`音频缓存目标路径发生偏移：${rel}`, 'AUDIO_LOCK_TRAVERSAL');
+      }
       // 提交前最终路径尚不存在才由本次调用负责回滚清理；既有同哈希内容文件可能已被其他 cue 的锁条目引用，绝不误删
       const fresh = !fs.existsSync(fullPath);
-      atomicWriteFileSync(fullPath, fs.readFileSync(tempPath), { mkdir: true });
-      created = fresh;
+      try {
+        atomicWriteFileSync(fullPath, payload, { mkdir: true });
+        created = fresh;
+      } catch (err) {
+        // rename 后若在 fsyncDir 等收尾阶段失败，锁尚未写入，必须清理本次新建的目标文件防孤儿残留
+        if (fresh) {
+          try { fs.rmSync(fullPath, { force: true }); } catch (rmErr) { void rmErr; }
+        }
+        throw err;
+      }
     },
     rollback() {
       if (!created) return;
@@ -191,12 +225,7 @@ function replay(lockedEntry, cacheDir, cueKey) {
 
 const GUARD_SIDECARS = Object.freeze(['', '-wal', '-shm', '-journal']);
 
-// guard 库只认锁文件所在真实目录里的那个路径：本体与伴生 -wal / -shm / -journal 任何一个是符号链接（含悬空）
-// 都一律拒收，否则 SQLite 会顺着链接在受控目录之外建库或改写外部库。lstatSync 对悬空链接照常返回链接自身，
-// 只有确实不存在（ENOENT）时才交给 SQLite 新建。
-function guardPathFor(lockPath) {
-  const base = path.basename(lockPath);
-  const guardBase = path.join(fs.realpathSync(path.dirname(lockPath)), `${base}.guard.sqlite`);
+function assertGuardPathsSafe(guardBase, base) {
   for (const suffix of GUARD_SIDECARS) {
     let stat;
     try {
@@ -207,6 +236,33 @@ function guardPathFor(lockPath) {
     }
     if (stat.isSymbolicLink()) {
       throw new AudioLockError(`音频锁 guard 路径不得是符号链接：${base}.guard.sqlite${suffix}`, 'AUDIO_LOCK_TRAVERSAL');
+    }
+    if (!stat.isFile()) {
+      throw new AudioLockError(`音频锁 guard 路径须为普通文件：${base}.guard.sqlite${suffix}`, 'AUDIO_LOCK_INVALID');
+    }
+  }
+}
+
+// guard 库只认锁文件所在真实目录里的那个路径：本体与伴生 -wal / -shm / -journal 任何一个是符号链接（含悬空）
+// 或非普通文件都一律拒收；POSIX 下追加 O_NOFOLLOW 打开校验以收紧检查到打开之间的窗口。
+function guardPathFor(lockPath) {
+  const base = path.basename(lockPath);
+  const guardBase = path.join(fs.realpathSync(path.dirname(lockPath)), `${base}.guard.sqlite`);
+  assertGuardPathsSafe(guardBase, base);
+  if (typeof fs.constants.O_NOFOLLOW === 'number') {
+    let fd;
+    try {
+      fd = fs.openSync(guardBase, fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
+      if (!fs.fstatSync(fd).isFile()) {
+        throw new AudioLockError(`音频锁 guard 路径须为普通文件：${base}.guard.sqlite`, 'AUDIO_LOCK_INVALID');
+      }
+    } catch (err) {
+      if (err.code === 'ELOOP') {
+        throw new AudioLockError(`音频锁 guard 路径不得是符号链接：${base}.guard.sqlite`, 'AUDIO_LOCK_TRAVERSAL');
+      }
+      throw err;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   }
   return guardBase;
@@ -230,8 +286,10 @@ function isLockPublishedAfterError(lockPath, cueKey, entry, err) {
 // SQLite 的进程级写锁只覆盖重读、并发败者判定、音频提交和原子发布，进程退出后由操作系统释放。
 function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const guard = openSqliteWalSync(guardPathFor(lockPath));
+  const guardPath = guardPathFor(lockPath);
+  const guard = openSqliteWalSync(guardPath);
   try {
+    assertGuardPathsSafe(guardPath, path.basename(lockPath));
     return withSqliteTxSync(guard.db, () => {
       const entries = currentEntries(base, lockPath);
       // 并发胜者已经发布了同一 cue：本次的临时文件不提交，由调用方 discard
@@ -245,7 +303,13 @@ function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
         // 仅在确认锁未发布生效时撤回刚提交的音频；若 rename 后才失败（如 fsyncDir 或磁盘锁已含本次条目），
         // 必须保留已引用音频以免制造悬空锁条目（后续解析报 AUDIO_LOCK_MISSING），同时仍上抛错误。
         if (!isLockPublishedAfterError(lockPath, resolved.cueKey, entry, publishErr)) {
-          staged.rollback();
+          try {
+            staged.rollback();
+          } catch (rollbackErr) {
+            if (publishErr && typeof publishErr === 'object' && Object.isExtensible(publishErr)) {
+              publishErr.rollbackError = rollbackErr;
+            }
+          }
         }
         throw publishErr;
       }

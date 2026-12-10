@@ -514,14 +514,29 @@ test('单条和批量并发写入以磁盘为准合并陈旧内存快照', async
   assert.equal((await audio.resolveSfx({ cueId: 'existing' }, { lockPath, lock })).tier, 'tier0_lock');
 });
 
+async function runConcurrentNodeWorkers(script, argLists, { timeoutMs = 30_000 } = {}) {
+  const execAsync = promisify(execFile);
+  const settled = await Promise.allSettled(
+    argLists.map(args => execAsync(
+      process.execPath,
+      ['--input-type=module', '-e', script, ...args],
+      { timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true },
+    )),
+  );
+  const failed = settled.filter(item => item.status === 'rejected');
+  if (failed.length > 0) {
+    throw failed[0].reason;
+  }
+  return settled.map(item => item.value);
+}
+
 test('多个 Node 进程并发向同一锁发布各自条目', async t => {
   const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
   const script = `import { resolveSfx } from ${JSON.stringify(new URL('./resolve-sfx.mjs', import.meta.url).href)};
     const [lockPath, prefix] = process.argv.slice(1);
     for (let i = 0; i < 8; i++) await resolveSfx({ cueId: prefix + i }, { lockPath,
       proceduralSynth: () => ({ bytes: Uint8Array.of(1) }) });`;
-  await Promise.all(['a', 'b', 'c', 'd'].map(prefix => promisify(execFile)(process.execPath,
-    ['--input-type=module', '-e', script, lockPath, prefix])));
+  await runConcurrentNodeWorkers(script, ['a', 'b', 'c', 'd'].map(prefix => [lockPath, prefix]));
   assert.equal(Object.keys(audio.loadAudioLock(lockPath).entries).length, 32);
 });
 
@@ -673,8 +688,7 @@ test('多个 Node 进程对同一 cueKey 并发发布不同字节：各进程拿
     const res = await resolveSfx({ cueId: 'race' }, { lockPath,
       proceduralSynth: () => ({ bytes: new TextEncoder().encode(tag) }) });
     process.stdout.write(res.sha256);`;
-  const outputs = await Promise.all(['a', 'b', 'c', 'd'].map(tag => promisify(execFile)(process.execPath,
-    ['--input-type=module', '-e', script, lockPath, tag])));
+  const outputs = await runConcurrentNodeWorkers(script, ['a', 'b', 'c', 'd'].map(tag => [lockPath, tag]));
   const digests = new Set(outputs.map(out => out.stdout));
   assert.equal(digests.size, 1);
   const files = listFiles(cacheDir);
@@ -888,4 +902,69 @@ test('saveAudioLock 在 rename 之后失败（fsyncDir / 落盘后异常）：�
     assert.equal(replay.cacheHit, true);
     assert.equal(fs.existsSync(replay.path), true);
   }
+});
+
+test('同目录默认 audio_cache 暂存与 commit 遇 fsyncDir/写入 EIO 时不残留 .tmp 或孤儿文件', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  const tierDir = path.join(cacheDir, 'tier1_byo');
+
+  // 1. 暂存落盘阶段 fsyncSync 抛 EIO：临时文件立即清理，不残留 .tmp。
+  const realFsync = fs.fsyncSync;
+  let trippedStage = false;
+  fs.fsyncSync = fd => {
+    if (!trippedStage) {
+      trippedStage = true;
+      throw Object.assign(new Error('simulated staging fsync EIO'), { code: 'EIO' });
+    }
+    return realFsync(fd);
+  };
+  try {
+    await assert.rejects(
+      () => audio.resolveSfx(
+        { cueId: 'stage-eio' },
+        { lockPath, byoAdapter: () => ({ bytes: makeFakeWavBytes('stage-eio'), license: 'cc0' }) },
+      ),
+      { code: 'EIO' },
+    );
+  } finally {
+    fs.fsyncSync = realFsync;
+  }
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.deepEqual(listFiles(cacheDir), []);
+
+  // 2. commit 阶段目录 fsyncDir（Windows 走 post-rename）抛 EIO：清掉本次新建目标与 .tmp，不写锁文件。
+  const realOpen = fs.openSync;
+  const realRename = fs.renameSync;
+  if (process.platform !== 'win32') {
+    fs.openSync = (target, flags, mode) => {
+      if (target === tierDir && flags === 'r') {
+        throw Object.assign(new Error('simulated cache fsyncDir EIO'), { code: 'EIO' });
+      }
+      return realOpen(target, flags, mode);
+    };
+  } else {
+    fs.renameSync = (from, to) => {
+      if (path.dirname(to) === tierDir) {
+        realRename(from, to);
+        throw Object.assign(new Error('simulated cache commit EIO'), { code: 'EIO' });
+      }
+      return realRename(from, to);
+    };
+  }
+  try {
+    await assert.rejects(
+      () => audio.resolveSfx(
+        { cueId: 'commit-eio' },
+        { lockPath, byoAdapter: () => ({ bytes: makeFakeWavBytes('commit-eio'), license: 'cc0' }) },
+      ),
+      err => err instanceof AtomicWriteError && (process.platform === 'win32' || err.stage === 'fsyncDir'),
+    );
+  } finally {
+    fs.openSync = realOpen;
+    fs.renameSync = realRename;
+  }
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.deepEqual(listFiles(cacheDir), []);
 });

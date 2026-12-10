@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  alphaOver,
   alphaOverToSrgb8Buffer,
+  createCompPool,
   createCompositor,
   encodeSrgb8,
   encodeSrgb8Buffer,
@@ -176,6 +178,10 @@ test('扁平非对称矩形保留 HDR，透明背景清除前一帧', () => {
     const viaFlat = compositor.composite({ ...spec, layers: [{ rgba, x0: 2, y0: 1, x1: 4, y1: 2 }] });
     assert.deepEqual(viaFlat, viaRect);
     assert.deepEqual(Array.from(viaFlat.subarray(20, 28)), [0, 0, 0, 255, 255, 225, 137, 255]);
+    const zeroOriginRect = compositor.composite({ ...spec, layers: [{ rgba, rect: [0, 0, 2, 1] }] });
+    const zeroOriginFlat = compositor.composite({ ...spec, layers: [{ rgba, x0: 0, y0: 0, x1: 2, y1: 1 }] });
+    assert.deepEqual(zeroOriginFlat, zeroOriginRect);
+    assert.deepEqual(Array.from(zeroOriginFlat.subarray(0, 12)), [255, 225, 137, 255, 255, 225, 137, 255, 0, 0, 0, 255]);
     const clear = compositor.composite({ width, height, background: [0, 0, 0, 0] });
     assert.deepEqual(clear, new Uint8Array(width * height * 4));
   } finally {
@@ -261,4 +267,65 @@ test('createCompositor 1080p 整帧合成耗时实测', () => {
   const ms = performance.now() - began;
   assert.equal(out.length, width * height * 4);
   console.log(`[perf] createCompositor 1080p 整帧合成：${ms.toFixed(1)} ms（${(1000 / Math.max(ms, 0.001)).toFixed(1)} fps）`);
+});
+
+test('createCompositor 与缓冲区原语对非法 pool Fail-Closed', () => {
+  for (const badPool of [{ active: true }, {}, true, false, 0, 123, 'pool', []]) {
+    assert.throws(
+      () => createCompositor({ width: 2, height: 2, pool: badPool }),
+      (error) => error.name === 'CoreError' && error.code === 'INVALID_ARGUMENT' && error.path === '/pool',
+    );
+  }
+  const f32 = new Float32Array([0, 0, 0, 1]);
+  const u8 = new Uint8Array(4);
+  for (const badPool of [{ active: true }, 123, {}]) {
+    assert.throws(() => alphaOver(f32, f32, new Float32Array(4), { pool: badPool }), (error) => error.code === 'usage.bad-argument');
+    assert.throws(() => encodeSrgb8Buffer(f32, u8, { pool: badPool }), (error) => error.code === 'usage.bad-argument');
+    assert.throws(() => alphaOverToSrgb8Buffer(f32, f32, u8, { pool: badPool }), (error) => error.code === 'usage.bad-argument');
+  }
+  const pool = createCompPool({ threads: 1, arenaBytes: 262144 });
+  const compositor = createCompositor({ width: 2, height: 2, pool });
+  try {
+    const out = compositor.composite({
+      width: 2,
+      height: 2,
+      background: [0, 0, 0, 1],
+      layers: [{ rgba: [1, 1, 1, 0.5], rect: [0, 0, 2, 2] }],
+    });
+    assert.ok(Math.abs(out[0] - 188) <= 1);
+  } finally {
+    compositor.dispose();
+    pool.close();
+  }
+});
+
+test('createCompositor 扁平矩形非整数坐标报错 path 指向具体字段', () => {
+  const compositor = createCompositor({ width: 4, height: 4 });
+  try {
+    const cases = [
+      [{ x0: 0.5, y0: 0, x1: 2, y1: 2 }, '/layers/0/x0'],
+      [{ x0: 0, y0: '0', x1: 2, y1: 2 }, '/layers/0/y0'],
+      [{ x0: 0, y0: 0, x1: Number.NaN, y1: 2 }, '/layers/0/x1'],
+      [{ x0: 0, y0: 0, x1: 2, y1: 1.5 }, '/layers/0/y1'],
+    ];
+    for (const [rectFields, expectedPath] of cases) {
+      assert.throws(
+        () => compositor.composite({ width: 4, height: 4, layers: [{ rgba: [1, 1, 1, 1], ...rectFields }] }),
+        (error) => error.name === 'CoreError' && error.code === 'INVALID_ARGUMENT' && error.path === expectedPath,
+      );
+    }
+    assert.throws(
+      () => compositor.composite({
+        width: 4,
+        height: 4,
+        layers: [
+          { rgba: [1, 0, 0, 1], x0: 0, y0: 0, x1: 2, y1: 2 },
+          { rgba: [0, 1, 0, 1], x0: 0, y0: 0, x1: 2.5, y1: 2 },
+        ],
+      }),
+      (error) => error.name === 'CoreError' && error.code === 'INVALID_ARGUMENT' && error.path === '/layers/1/x1',
+    );
+  } finally {
+    compositor.dispose();
+  }
 });
