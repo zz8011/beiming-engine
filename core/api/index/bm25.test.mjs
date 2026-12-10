@@ -178,6 +178,17 @@ test('P1-2 原型链注入防护：危险属性名索引/检索零异常且不�
     assert.doesNotThrow(() => index.search('', { backends: [q] }), `backend 过滤 ${q} 不得抛错`);
   }
 
+  // EXP-PR74-P2-2（M4b）：backends 分面必须精确命中，仅断言 doesNotThrow 会让「过滤失效」变异存活。
+  const exact = index.search('', { backends: ['constructor'] });
+  assert.equal(exact.totalMatches, 1, 'backends:["constructor"] 精确命中 1 条');
+  assert.deepEqual(exact.hits.map((h) => h.doc.id), ['evil-proto-probe']);
+  const noMatch = index.search('', { backends: ['not-a-backend'] });
+  assert.equal(noMatch.totalMatches, 0, '未声明的 backend 不得命中');
+  assert.deepEqual(noMatch.hits, []);
+  assert.equal(noMatch.relaxedHints.find((h) => h.filter === 'backends')?.removedValue, 'not-a-backend');
+  const mixed = index.search('', { backends: ['not-a-backend', 'constructor'] });
+  assert.equal(mixed.totalMatches, 1, '多值过滤按「任一命中」而非全中');
+
   const hits = index.search('', {});
   for (const hit of hits.hits) {
     assert.ok(hit.doc.backends.every((b) => typeof b === 'string'), 'doc.backends 不得泄漏函数');

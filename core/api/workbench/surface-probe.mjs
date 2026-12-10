@@ -105,6 +105,8 @@ export function mapCrosshairDeltaToCameraParams(delta, cameraCard) {
   return pairs.map(([name, value]) => (name[0] === '-' ? [name.slice(1), -value] : [name, value]));
 }
 
+const normalizeCards = (list) => (Array.isArray(list) ? list : []);
+
 /**
  * Controller for Surface 3 transient probe loop & atomic rebased commit.
  */
@@ -129,7 +131,9 @@ export function createProbeController({
   onCommitResult,
 } = {}) {
   const overlay = createTransientOverlay({ filmId, baseRev, shotId, frame, tier, maxWidth });
-  const cardList = Array.isArray(cards) ? cards : [];
+  // P1-1：卡片表属于当前 overlay.shotId，随 selectShot({ cards }) / setCards 同步更换——
+  // 表单控件、准星相机卡与提交目标严格同源，绝不拿 A 镜头卡片往 B 镜头写补丁。
+  let cardList = normalizeCards(cards);
   let pendingTimer = null;
   let pendingDebounceSettlers = [];
   let inFlightAbort = null;
@@ -337,12 +341,19 @@ export function createProbeController({
     overlay,
     stats,
     debounceMs,
-    selectShot({ shotId: nextShotId, frame: nextFrame, baseRev: nextBaseRev } = {}) {
+    get cards() {
+      return cardList;
+    },
+    setCards(nextCards) {
+      cardList = normalizeCards(nextCards);
+    },
+    selectShot({ shotId: nextShotId, frame: nextFrame, baseRev: nextBaseRev, cards: nextCards } = {}) {
       cancelPendingDebounce();
       abortInFlight();
       if (nextShotId != null) overlay.shotId = String(nextShotId);
       if (nextFrame != null) overlay.frame = Math.max(0, Math.trunc(Number(nextFrame) || 0));
       if (nextBaseRev != null) overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+      if (nextCards !== undefined) cardList = normalizeCards(nextCards);
       overlay.ops = [];
       stats.lastConflict = null;
     },
@@ -371,7 +382,12 @@ export function createProbeController({
 export function mountProbeSurface(rootEl, controller, opts = {}) {
   const doc = rootEl?.ownerDocument ?? globalThis.document;
   if (!rootEl || !doc) return { render() {} };
-  const cards = Array.isArray(opts.cards) ? opts.cards : [];
+  // P1-1：表单卡片与 controller 严格同源（切镜后随 selectShot 同步更换），控件与提交目标 shotId 绝不错配。
+  // 兼容旧调用：controller 未带卡片时把静态 opts.cards 注入为初始卡片；不暴露 cards 的桩 controller 仍回落 opts.cards。
+  if (opts.cards !== undefined && !(controller.cards?.length > 0) && typeof controller.setCards === 'function') {
+    controller.setCards(opts.cards);
+  }
+  const cardsOf = () => (Array.isArray(controller.cards) ? controller.cards : (Array.isArray(opts.cards) ? opts.cards : []));
 
   function el(tag, className, text) {
     const node = doc.createElement(tag);
@@ -391,7 +407,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     rootEl.append(head);
 
     const form = el('div', 'wb-form');
-    for (const card of cards) {
+    for (const card of cardsOf()) {
       const group = el('fieldset', 'wb-card-group');
       group.append(el('legend', '', `${card.as} (${card.use})`));
       for (const [key, val] of Object.entries(card.params ?? {})) {

@@ -13,10 +13,12 @@ import { resolveSandboxPath, sanitizeTransportCall, wireValue } from './transpor
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const json = { description: 'JSON 对象或受控沙箱内路径' };
 const spec = { type: 'object', description: 'FilmIR v1 或已编译 plan' };
+// EXP-PR47-R2-P2-2：transport 放行、verbs 消费（audioPlan.mode=script 必须传入）的 PCM 覆盖字段，必须在 tools/list 同步声明。
+const audio = { type: 'object', description: '可选 PCM 音频覆盖：等长 left/right 采样数组与 sampleRate，对应 render 的 audio 选项' };
 const TOOLS = Object.freeze([
   { name: 'compile', description: '校验 FilmIR，展开确定性计划并返回内容哈希锁', inputSchema: schema({ spec, plan: spec }) },
   { name: 'preview', description: '通过本地作业执行器抽帧，返回帧摘要、空间框与曝光元数据', inputSchema: schema({ spec, plan: spec, frames: { type: 'integer', minimum: 1 }, scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, includePixels: { type: 'boolean' } }) },
-  { name: 'render', description: '零中间帧落盘渲染，并自动返回 inspect 报告', inputSchema: schema({ spec, plan: spec, delivery: { type: 'object' }, out: { type: 'string' }, includePixels: { type: 'boolean' } }) },
+  { name: 'render', description: '零中间帧落盘渲染，并自动返回 inspect 报告', inputSchema: schema({ spec, plan: spec, delivery: { type: 'object' }, audio, out: { type: 'string' }, includePixels: { type: 'boolean' } }) },
   { name: 'inspect', description: '检查内存运行结果或沙箱内 MP4/WAV 文件的规格、响度、黑帧与哈希', inputSchema: schema({ target: json, spec, plan: spec, checks: { type: 'array', items: { type: 'string', enum: ['specs', 'audio', 'video', 'beats'] } } }) },
   { name: 'diff', description: '比较两次运行的参数、逐帧 PSNR/SSIM 与音频波形', inputSchema: schema({ runA: json, runB: json, a: json, b: json }) },
 ]);
@@ -25,6 +27,18 @@ const VERBS = { compile, preview, render, inspect, diff };
 const V4_TOOL_SET = new Set(CONTRACT_VERB_NAMES);
 const FILM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REMOTE_TIMEOUT_MS = 30_000;
+// EXP-PR117-P2-4：run 长轮询的服务端等待上限（同源 contract.mjs run.wait 的 maximum: 120 秒）。
+const REMOTE_LONG_POLL_MAX_WAIT_S = 120;
+
+/** 远程单请求超时：基线 30s；携带 wait 的 run 长轮询按声明等待时限等量放宽，绝不放宽其余请求。 */
+function remoteTimeoutMsFor(name, args, baseTimeoutMs) {
+  const waitSec = name === 'run' ? Math.min(REMOTE_LONG_POLL_MAX_WAIT_S, Math.max(0, Number(args?.wait) || 0)) : 0;
+  return baseTimeoutMs + waitSec * 1000;
+}
+
+function resolveRemoteTimeoutMs(opts) {
+  return Number.isFinite(opts.remoteTimeoutMs) && opts.remoteTimeoutMs > 0 ? opts.remoteTimeoutMs : REMOTE_TIMEOUT_MS;
+}
 // MCP stdio 没有 HTTP 鉴权层：直连控制面时恒以自动化主体透传（policyHook 与事件审计可见，recordApproval 必拒）。
 // 显式传入的 principal 不是自动化身份即 Fail-Closed，工具调用绝不能冒充人类或换取 _server 特权位。
 export const DEFAULT_MCP_PRINCIPAL = Object.freeze({ id: 'mcp-agent', actor: 'agent' });
@@ -125,12 +139,13 @@ function readFilmIdArg(name, args) {
   return filmId;
 }
 
-async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
+async function dispatchRemoteHttp(apiUrl, apiToken, baseTimeoutMs, name, args, principal) {
   const base = apiUrl.replace(/\/+$/, '');
+  const timeoutMs = remoteTimeoutMsFor(name, args, baseTimeoutMs);
   // principal propagation：actor 经 x-beiming-actor 头透传，服务端 authHook 可据此定 principal，recordApproval 见自动化身份一律拒签。
   const headers = { 'content-type': 'application/json', 'x-beiming-actor': principal.actor, ...(apiToken ? { authorization: `Bearer ${apiToken}` } : {}) };
   const req = async (method, urlPath, body) => {
-    const res = await fetch(`${base}${urlPath}`, { method, headers, signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    const res = await fetch(`${base}${urlPath}`, { method, headers, signal: AbortSignal.timeout(timeoutMs), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
     const data = await res.json();
     if (!res.ok) {
       const errObj = data?.errors?.[0] ?? data?.error ?? {};
@@ -166,8 +181,11 @@ async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
   if (name === 'probe') return req('POST', `/v1/films/${enc(filmId ?? '')}/probe`, args);
   if (name === 'run') return req('POST', `/v1/films/${enc(filmId ?? '')}/run`, args);
   if (name === 'inspect') {
-    if (args.kind === 'ledger') return req('GET', `/v1/films/${enc(filmId ?? '')}/ledger`);
-    return req('POST', `/v1/films/${enc(filmId ?? '')}/observe`, args);
+    // EXP-PR117-P2-1：远程只有影片级 /observe 与 /ledger 路由，尚无目标级路由；缺合法 filmId 时在客户端 Fail-Closed，
+    // 绝不拼出 /v1/films//observe 这种空 ID 的畸形 URL 发往服务端。
+    if (filmId === undefined) throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）；远程 inspect 必须提供 filmId', '/arguments/filmId', args.filmId ?? null);
+    if (args.kind === 'ledger') return req('GET', `/v1/films/${enc(filmId)}/ledger`);
+    return req('POST', `/v1/films/${enc(filmId)}/observe`, args);
   }
   if (name === 'diff') {
     if (args.op === 'compare' || (args.runA && args.runB)) return req('POST', `/v1/films/${enc(filmId ?? 'compare')}/diff`, args);
@@ -216,7 +234,7 @@ async function dispatchInProcess(plane, name, args, principal, opts) {
 export function createV4McpServer(opts = {}) {
   const tools = buildToolDefinitions();
   const principal = mcpPrincipal(opts);
-  const remote = opts.apiUrl ? { apiUrl: opts.apiUrl, apiToken: opts.apiToken } : null;
+  const remote = opts.apiUrl ? { apiUrl: opts.apiUrl, apiToken: opts.apiToken, timeoutMs: resolveRemoteTimeoutMs(opts) } : null;
   const plane = remote ? null : (opts.controlPlane ?? createV4ControlPlane(opts));
 
   async function handleMessage(message) {
@@ -256,7 +274,7 @@ export function createV4McpServer(opts = {}) {
 
     try {
       if (!principal) throw principalRefusal();
-      return response(id, { content: [{ type: 'text', text: JSON.stringify(wireValue(remote ? await dispatchRemoteHttp(remote.apiUrl, remote.apiToken, name, rawArgs, principal) : await dispatchInProcess(plane, name, rawArgs, principal, opts))) }] });
+      return response(id, { content: [{ type: 'text', text: JSON.stringify(wireValue(remote ? await dispatchRemoteHttp(remote.apiUrl, remote.apiToken, remote.timeoutMs, name, rawArgs, principal) : await dispatchInProcess(plane, name, rawArgs, principal, opts))) }] });
     } catch (error) {
       return toolErrorResult(id, toolErrorEnvelope(opts, error, `/tools/${name}`));
     }

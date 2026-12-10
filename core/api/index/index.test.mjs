@@ -364,6 +364,43 @@ test('P1-3 fitSliceToTokens 按 JSON.stringify 度量：控制字符/转义字�
   assert.equal(hasLoneSurrogate(clipped.emoji ?? ''), false, '字符串截断不得产生孤立代理项');
 });
 
+// EXP-PR74-P2-1 / P2-2：顶层字符串与顶层数组直接调用 fitSliceToTokens 的预算契约（此前仅经对象分支间接覆盖）。
+test('EXP-PR74-P2-1/P2-2: fitSliceToTokens 顶层字符串/数组按 JSON 转义后度量不超预算，_truncated 标记只在放得下时追加', () => {
+  const tokens = (value) => estimateTokens(JSON.stringify(value));
+  const items = Array.from({ length: 6 }, (_, i) => ({ id: `item-${i}`, note: 'x'.repeat(60) }));
+
+  // 顶层数组：预算 <= 9 时标记自身（约 10 tok）就放不下，不得无条件追加（旧实现预算 8/5/2/1 实测返回 10 tok）。
+  for (const budget of [1, 2, 5, 8, 9, 10, 24, 40, 120, 400]) {
+    const fitted = fitSliceToTokens(items, budget);
+    assert.ok(Array.isArray(fitted), `预算 ${budget} 必须仍返回数组`);
+    assert.ok(tokens(fitted) <= budget, `数组预算 ${budget} 超限: ${tokens(fitted)}`);
+  }
+  const marked = fitSliceToTokens(items, 120);
+  assert.equal(marked.at(-1)?._truncated, true, '预算充足时必须追加 _truncated 标记');
+  assert.equal(marked.at(-1).omitted, items.length - (marked.length - 1));
+  assert.ok(marked.length - 1 < items.length, '用例前提：预算 120 确实发生截断');
+  const intact = fitSliceToTokens(items, 400);
+  assert.deepEqual(intact, items, '放得下时原样返回');
+
+  // 顶层字符串：必须按 JSON 转义后的表示度量（引号/反斜杠/换行各膨胀 1 字节），按原始串度量会超预算。
+  const escapeHeavy = '"\\\n\t'.repeat(1500);
+  assert.ok(estimateTokens(escapeHeavy) < tokens(escapeHeavy) / 1.4, '用例前提：JSON 转义后显著膨胀');
+  for (const budget of [10, 40, 400, 1200]) {
+    const fitted = fitSliceToTokens(escapeHeavy, budget);
+    assert.equal(typeof fitted, 'string', `预算 ${budget} 必须仍返回字符串`);
+    assert.ok(tokens(fitted) <= budget, `字符串预算 ${budget} 超限: ${tokens(fitted)}`);
+    assert.ok(fitted.length < escapeHeavy.length, `预算 ${budget} 必须发生截断`);
+    assert.equal(hasLoneSurrogate(fitted), false);
+  }
+
+  // 对象分支 _truncated 守卫：预算 4 放不下 {"_truncated":2}（5 tok）时不得强行追加。
+  const tiny = fitSliceToTokens({ a: 'z'.repeat(500), b: 2 }, 4);
+  assert.ok(tokens(tiny) <= 4, `对象预算 4 超限: ${tokens(tiny)}`);
+  assert.equal(Object.hasOwn(tiny, '_truncated'), false, '放不下时不得强行追加 _truncated');
+  const roomy = fitSliceToTokens({ a: 'z'.repeat(500), b: 2 }, 60);
+  assert.equal(roomy._truncated, 1, '放得下时照常标记被省略的键数');
+});
+
 test('EXP-PR64-P2-2: 6 份内置配方蓝图对齐 FilmIR 1.0 schema，经 compileFilmIR 校验零 UNKNOWN_FIELD', () => {
   assert.equal(BUILTIN_RECIPES.length, 6);
   for (const recipe of BUILTIN_RECIPES) {
