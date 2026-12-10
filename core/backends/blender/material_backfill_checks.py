@@ -415,6 +415,37 @@ class MaterialBackfillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '不在该面内'):
             backfill.compute_metres_per_uv(verts + [(1, 1, 0)], [(0, 1, 2)], uvs + [(9, 9)], tri_faces=[[(0, 1, 3)]])
 
+    def test_unsampled_face_corrupt_indices_rejected(self):
+        # 6 个有效三角面配合 max_faces=2（step=3，只抽样第 0、3 面）：校验必须覆盖全部面，未抽样面含坏索引一律抛 ValueError
+        verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
+        uvs = [(0, 0), (1, 0), (0, 1), (1, 1)]
+        base_faces = [(0, 1, 2)] * 6
+        baseline = backfill.compute_metres_per_uv(verts, base_faces, uvs, max_faces=2)
+        self.assertEqual(baseline['projection'], 'uv')
+        self.assertEqual(baseline['sampled_faces'], 2)
+        self.assertAlmostEqual(baseline['metres_per_uv'], 1.0, delta=1e-9)
+
+        for label, kwargs, pattern in (
+            ('未抽样面顶点越界', {'faces': [*base_faces[:4], (0, 1, 4), base_faces[5]]}, '越界'),
+            ('未抽样面顶点为负', {'faces': [base_faces[0], (-1, 1, 2), *base_faces[2:]]}, '负'),
+            ('未抽样面 UV 越界', {'uv_faces': [*base_faces[:1], (0, 1, 9), *base_faces[2:]]}, '越界'),
+            ('未抽样面 uv_faces 长度不符', {'uv_faces': [*base_faces[:5], (0, 1)]}, 'uv_faces'),
+            ('未抽样面 tri_faces 越界', {'tri_faces': [[(0, 1, 2)]] * 4 + [[(0, 1, 7)]] + [[(0, 1, 2)]]}, '越界'),
+            ('未抽样面 tri_loops 越界', {'tri_faces': [[(0, 1, 2)]] * 6, 'tri_loops': [[(0, 1, 2)]] * 2 + [[(0, 1, 6)]] + [[(0, 1, 2)]] * 3}, '越界'),
+            ('未抽样面三角化顶点不在该面内', {'tri_faces': [[(0, 1, 2)]] * 1 + [[(0, 1, 3)]] + [[(0, 1, 2)]] * 4}, '不在该面内'),
+            ('未抽样退化面含越界顶点', {'faces': [*base_faces[:5], (0, 9)]}, '越界'),
+        ):
+            with self.subTest(label):
+                call_kwargs = dict(kwargs)
+                faces_arg = call_kwargs.pop('faces', base_faces)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    backfill.compute_metres_per_uv(verts, faces_arg, uvs, max_faces=2, **call_kwargs)
+
+        # step=1 且前两面已填满 max_faces=2 时，尾部未抽样面含越界索引同样必须 Fail-Closed 拒绝
+        tail_faces = [(0, 1, 2), (0, 1, 2), (0, 1, 5)]
+        with self.assertRaisesRegex(ValueError, '越界'):
+            backfill.compute_metres_per_uv(verts, tail_faces, uvs, max_faces=2)
+
     def test_bool_slot_index_rejected(self):
         # bool 是 int 的子类：True 不能被当成 1 号材质槽
         with self.assertRaisesRegex(ValueError, '材质槽索引'):

@@ -95,6 +95,7 @@ async function isRegularFile(p) {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
+export const MAX_TEXT_FILE_BYTES = 64 * 1024;
 // O_NONBLOCK：管道 / 设备不会卡在 open；O_NOFOLLOW：lstat 之后、open 之前被换成符号链接也打不开。两个标志 Windows 都没有，按 0 处理
 const HASH_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
 
@@ -102,7 +103,7 @@ const HASH_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (cons
 // 管道（阻塞打开会永远等写端）、目录、设备（读入无界流）与末级符号链接（内容可能在安装目录之外）一律拒收；
 // 可执行文件、配套动态库与主题样式表的哈希都走这里。
 export async function sha256RegularFile(p) {
-  const handle = await openRegularFile(p);
+  const { handle } = await openRegularFile(p);
   try {
     const hash = createHash('sha256');
     await new Promise((resolve, reject) => {
@@ -116,25 +117,47 @@ export async function sha256RegularFile(p) {
 }
 
 // 单 fd 打开安装目录里的文件并核对是普通文件：lstat 拒末级符号链接 → 非阻塞打开 → 对同一个 fd 做 fstat。
-// 返回的 handle 交给调用方关闭；拒收一律抛 Error，由调用方映射成规范的环境错误（exit 3）。
+// 返回的 { handle, st } 交给调用方关闭；拒收一律抛 Error，由调用方映射成规范的环境错误（exit 3）。
 async function openRegularFile(p) {
   let handle;
   try {
     if ((await lstat(p).catch(() => null))?.isSymbolicLink()) throw new Error(`是符号链接，不是普通文件：${p}`);
     handle = await open(p, HASH_OPEN_FLAGS);
-    if (!(await handle.stat()).isFile()) throw new Error(`不是普通文件：${p}`);
-    return handle;
+    const st = await handle.stat();
+    if (!st.isFile()) throw new Error(`不是普通文件：${p}`);
+    return { handle, st };
   } catch (e) {
     if (handle) await handle.close().catch(() => {});
     throw e;
   }
 }
 
-// 同一个受检 fd 读出小文本文件（VERSION）：一次读取同时得到文本与所读字节的 sha256，调用方不必再读第二遍。
-async function readRegularTextFile(p) {
-  const handle = await openRegularFile(p);
+// 同一个受检 fd 读出小文本文件（VERSION）：先校验 fstat 大小上限再做有界读取（最多 maxBytes + 1 字节），
+// 一次读取同时得到文本与所读字节的 sha256；超出上限即 Fail-Closed 抛错。
+export async function readRegularTextFile(p, { maxBytes = MAX_TEXT_FILE_BYTES } = {}) {
+  if (!Number.isInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError(`maxBytes 必须为非负整数：${maxBytes}`);
+  }
+  const { handle, st } = await openRegularFile(p);
   try {
-    const body = await handle.readFile();
+    if (!Number.isSafeInteger(st.size) || st.size < 0 || st.size > maxBytes) {
+      throw new Error(`文本文件超过大小上限（${st.size} > ${maxBytes} 字节）：${p}`);
+    }
+    const limit = maxBytes + 1;
+    const buf = Buffer.allocUnsafe(Math.min(limit, Math.max(st.size + 1, 4096)));
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const readLen = Math.min(limit - total, buf.length);
+      const { bytesRead } = await handle.read(buf, 0, readLen, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`文本文件读取字节超过上限（> ${maxBytes} 字节）：${p}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
     return { text: body.toString('utf8').trim(), sha256: createHash('sha256').update(body).digest('hex') };
   } finally {
     await handle.close().catch(() => {});
@@ -148,6 +171,21 @@ async function hashRuntimeFile(p, code, reason) {
   } catch {
     throw fail(EXIT.ENV, code, reason, BUILD_HINT);
   }
+}
+
+// 检查可选运行时附属文件（VERSION / 动态库 / 可执行文件）：用 lstat 区分真实缺失（ENOENT → null）与悬空/普通符号链接（Fail-Closed exit 3）。
+export async function hashOptionalRuntimeFile(p, what, { lstatFn = lstat, hashFn = hashRuntimeFile } = {}) {
+  let st;
+  try {
+    st = await lstatFn(p);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return null;
+    throw fail(EXIT.ENV, 'bad-runtime', `无法检查 RAEA_BIN 的${what}：${p}`, BUILD_HINT);
+  }
+  if (st.isSymbolicLink()) {
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 的${what}是符号链接（拒绝符号链接或悬空链接）：${p}`, BUILD_HINT);
+  }
+  return hashFn(p, 'bad-runtime', `RAEA_BIN 的${what}不是普通文件或无法读取：${p}`);
 }
 
 // 构建清单来自磁盘，字段可能是任意 JSON：进报错文案前统一安全转字符串。
@@ -264,7 +302,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   try {
     ({ text: version, sha256: versionSha256 } = await readRegularTextFile(versionFile));
   } catch {
-    throw fail(EXIT.ENV, 'bad-runtime', `找不到运行时版本声明 ${versionFile}，或它不是普通文件（管道 / 目录 / 设备 / 符号链接一律拒收）`,
+    throw fail(EXIT.ENV, 'bad-runtime', `找不到运行时版本声明 ${versionFile}，或它不是普通文件（管道 / 目录 / 设备 / 符号链接或超过 ${MAX_TEXT_FILE_BYTES} 字节上限一律拒收）`,
       `构建目录需保留 bin/、share/beiming_raea/ 与 ${INSTALL_MARK}；请重跑 node engine/native/runtime.mjs build`);
   }
   if (version !== lock.version) {
@@ -632,14 +670,13 @@ async function cmdHash() {
     const exe = resolve(process.cwd(), process.env.RAEA_BIN);
     let real = exe;
     try { real = await realpath(exe); } catch { /* 用 exe */ }
-    if (existsSync(real)) {
-      const auxHash = (p, what) => hashRuntimeFile(p, 'bad-runtime', `RAEA_BIN 的${what}不是普通文件或无法读取：${p}`);
-      const binarySha256 = await auxHash(real, '可执行文件');
+    const binarySha256 = await hashOptionalRuntimeFile(real, '可执行文件');
+    if (binarySha256 !== null) {
       const prefix = resolve(dirname(real), '..');
       const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
-      const versionSha256 = existsSync(versionFile) ? await auxHash(versionFile, '版本声明') : null;
+      const versionSha256 = await hashOptionalRuntimeFile(versionFile, '版本声明');
       const libFile = join(dirname(real), bundleLibName());
-      const bundleSha256 = existsSync(libFile) ? await auxHash(libFile, '配套动态库') : null;
+      const bundleSha256 = await hashOptionalRuntimeFile(libFile, '配套动态库');
       log(`  binarySha256  ${binarySha256}`);
       if (bundleSha256) log(`  bundleSha256  ${bundleSha256}`);
       if (versionSha256) log(`  VERSION sha256 ${versionSha256}`);
