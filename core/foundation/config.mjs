@@ -5,6 +5,7 @@
 //   · 键名以 `BEIMING_` 或 `BM_` 开头却没登记的环境变量会让启动失败（ENV_UNKNOWN_KEY，附最相近的键名），拼写错误当场暴露。
 //   · 其他键名（PATH、HOME、CI、GITHUB_* 这类操作系统或第三方工具的变量）不属于本仓，原样留在 `env` 里，不解析也不校验。
 //   · 表里登记的第三方工具变量（FFMPEG、PYTHON、RENDER_SLOTS …）只登记、可选校验，默认值仍由使用方按平台决定。
+//   · 可选配置（读不到就按平台默认值的工具路径）经 `readRegisteredEnv()` 只取表内键的原始字符串：不校验、不抛错，未登记键与坏值仍由启动期的 `loadConfig()` 去报。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { redactSecrets } from './logger.mjs';
@@ -23,6 +24,23 @@ export function readSystemPathEnv(env = process.env) {
     if (key.toLowerCase() === 'path' && typeof value === 'string') out[key] = value;
   }
   return out;
+}
+
+/**
+ * 只读取表内已登记键里「已设置且非空」的原始字符串，不校验、不抛错：未登记的 BEIMING_ / BM_ 键和其它键的坏值
+ * 都不影响表内键（仍由启动期的 `loadConfig()` 一次报全），未设置的键不出现，操作系统变量（PATH / Path）不会被覆写。
+ * 供「读不到就按平台默认值」的可选配置调用方使用（如装配烘焙挑 Python / Blender 可执行文件）：
+ * 宿主机多一个未登记变量，不该让显式配置的 BEIMING_PYTHON / BLENDER_BIN 被连带清空。
+ * @param {Record<string, string|undefined>} [env=process.env]
+ * @returns {Readonly<Record<string, string>>}
+ */
+export function readRegisteredEnv(env = process.env) {
+  const raw = {};
+  for (const r of ENV_SCHEMA) {
+    const source = env?.[r.key];
+    if (typeof source === 'string' && source) raw[r.key] = source;
+  }
+  return Object.freeze(raw);
 }
 
 /** 环境变量不合法。`errors` 是全部问题的列表（一次报全，不逐个挤牙膏），每项带 code / key / received / expected / didYouMean / fix。 */

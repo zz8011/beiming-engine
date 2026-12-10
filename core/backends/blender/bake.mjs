@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { loadConfig, readSystemPathEnv } from '../../foundation/config.mjs';
+import { readRegisteredEnv, readSystemPathEnv } from '../../foundation/config.mjs';
 import { findBlender } from './find-blender.mjs';
 
 const run = promisify(execFile);
@@ -18,12 +18,8 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 function readConfiguredEnv(env) {
   if (env !== undefined) return record(env) ? env : {};
-  const pathEnv = readSystemPathEnv();
-  try {
-    return { ...pathEnv, ...loadConfig().raw };
-  } catch {
-    return pathEnv;
-  }
+  // 只取表内键、不整表校验：宿主机多一个未登记的 BEIMING_* / BM_ 变量时，显式配置的可执行文件不能被连带清空。
+  return { ...readSystemPathEnv(), ...readRegisteredEnv() };
 }
 
 function blenderCommand(explicit, rawEnv) {

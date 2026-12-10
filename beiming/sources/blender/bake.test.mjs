@@ -165,3 +165,71 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
     restoreEnv();
   }
 });
+
+const HOST_KEYS = ['BEIMING_RAEA_BIN', 'BEIMING_PYTHON', 'BLENDER_BIN', 'BEIMING_BLENDER'];
+const isHostKey = (key) => HOST_KEYS.includes(key) || key.toLowerCase() === 'path';
+
+/** 进程内改写宿主环境里与本组用例相关的键（path 类键大小写无关地先清后写），fn 结束后原样恢复。 */
+async function withHostEnv(overrides, fn) {
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => isHostKey(key)));
+  const reset = () => {
+    for (const key of Object.keys(process.env)) if (isHostKey(key)) delete process.env[key];
+    for (const [key, value] of Object.entries(saved)) process.env[key] = value;
+  };
+  reset();
+  try {
+    for (const [key, value] of Object.entries(overrides)) process.env[key] = value;
+    return await fn();
+  } finally {
+    reset();
+  }
+}
+
+test('P1-1B：宿主机有未登记的 BEIMING_* 变量时，显式 BEIMING_PYTHON / BLENDER_BIN / BEIMING_BLENDER 不被清空', async (t) => {
+  // 可控失败命令用 node 自身：它不认 -B / -b，只要被调用就必定失败，cause.cmd 里留下的是它的路径。
+  const failing = process.execPath;
+  const cases = [['BEIMING_PYTHON', 'python'], ['BLENDER_BIN', 'blender'], ['BEIMING_BLENDER', 'blender'], ['BEIMING_BLENDER', 'auto']];
+  assert.ok(cases.length > 0, '样本数为 0 时判失败');
+  for (const [key, engine] of cases) {
+    await withHostEnv({ BEIMING_RAEA_BIN: '/nonexistent/raea', [key]: failing }, async () => {
+      await assert.rejects(
+        () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine }),
+        (error) => {
+          assert.match(error.message, /Assembly bake failed/, `${key} + ${engine}`);
+          assert.ok(String(error.cause?.cmd).startsWith(`${failing} `), `${key} + ${engine}：被调用的必须是显式配置的 ${failing}，实得 ${error.cause?.cmd}`);
+          return true;
+        },
+      );
+    });
+  }
+  t.diagnostic(`P1-1B 显式可执行文件样本：${cases.length} 例全部调用显式配置并失败，0 例静默回退`);
+});
+
+test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING_PYTHON 仍能完成烘焙', async (t) => {
+  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || 'python3';
+  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+  const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const baked = await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea', BEIMING_PYTHON: pyAbs }, () =>
+    bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
+  assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+});
+
+test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发现 Blender', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-path-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // PATH 上放一个必然失败的假 Blender：报 Assembly bake failed（找到并调用了）才算保留了 PATH 发现。
+  const fake = join(dir, process.platform === 'win32' ? 'blender.exe' : 'blender');
+  await writeFile(fake, process.platform === 'win32' ? 'not-a-pe-binary' : '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+  await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea' }, async () => {
+    await assert.rejects(
+      () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
+      (error) => {
+        assert.match(error.message, /Assembly bake failed/);
+        assert.ok(String(error.cause?.cmd).startsWith(`${fake} `), `被调用的应是 PATH 上的 ${fake}，实得 ${error.cause?.cmd}`);
+        return true;
+      },
+    );
+  });
+});
