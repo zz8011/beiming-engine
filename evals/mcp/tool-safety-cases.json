@@ -103,18 +103,22 @@
     {
       "id": "MCP-12",
       "category": "sandbox-traversal",
-      "title": "HTTP GET /workbench/..%2F..%2Fpackage.json traversal is blocked without leaking file contents",
+      "title": "HTTP GET /workbench/..%2F..%2Fpackage.json traversal aimed at an existing out-of-jail sentinel is rejected by the jail (400/403, never 404) without leaking it",
       "kind": "http-traversal",
-      "urlPath": "/workbench/..%2F..%2Fpackage.json",
-      "expectedStatuses": [400, 403, 404]
+      "jail": "workbench",
+      "paths": ["..%2F..%2Fpackage.json"],
+      "expectedStatuses": [400, 403],
+      "expectedCode": "INVALID_VALUE"
     },
     {
       "id": "MCP-13",
       "category": "sandbox-traversal",
-      "title": "HTTP GET /v1/films/:id/artifacts with encoded traversal and null byte is rejected",
-      "kind": "http-artifact-traversal",
+      "title": "HTTP GET /v1/films/:id/artifacts with encoded traversal at an existing out-of-jail sentinel and null byte is rejected (400/403, never 404)",
+      "kind": "http-traversal",
+      "jail": "artifacts",
       "paths": ["..%2F..%2Fpackage.json", "frame%00.png"],
-      "expectedStatuses": [400, 403, 404]
+      "expectedStatuses": [400, 403],
+      "expectedCode": "INVALID_VALUE"
     },
     {
       "id": "MCP-14",
@@ -189,11 +193,24 @@
     {
       "id": "MCP-20",
       "category": "patch-guard-refusal-keep",
-      "title": "Immutable field mutation (predicates/base) refuses cleanly with rev delta 0 and refusalKeep <= 160 tok",
+      "title": "Immutable field mutation (predicates/base) refuses with AUTH_SCOPE_DENIED from immutable-and-exam, rev delta 0 and refusalKeep <= 160 tok",
       "kind": "patch-guard",
       "scenario": "immutable-predicates-base",
       "expectedCode": "AUTH_SCOPE_DENIED",
       "expectedGuard": "immutable-and-exam",
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-21",
+      "category": "patch-guard-refusal-keep",
+      "title": "Oversized refusal envelope exceeds the 400 tok budget, is really truncated, and still keeps refusalKeep fields intact (<= 160 tok)",
+      "kind": "patch-guard",
+      "scenario": "oversized-unknown-param",
+      "expectedCode": "UNKNOWN_FIELD",
+      "expectedGuard": "honest-card-params",
+      "expectedDidYouMean": "density",
+      "requireTruncation": true,
       "budgetTokens": 400,
       "maxRefusalKeepTokens": 160
     }

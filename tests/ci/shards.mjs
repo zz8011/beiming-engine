@@ -53,7 +53,7 @@ export const RENDER_LEGS = [
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
   leg('tests-rest-a', { only: ['film', 'offscreen', 'style'], ...HEAVY }),
-  leg('tests-rest-b', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'dcc', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'film', 'offscreen', 'style'], ...HEAVY }),
+  leg('tests-rest-b', { skip: ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'audio', 'engine', 'qa', 'render', 'env', 'agent-layer', 'assets', 'ci', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'film', 'offscreen', 'style'], ...HEAVY }),
   leg('tests-audio-a', { only: ['audio'], shard: 'a', shard_domain: 'audio', ...HEAVY }),
   leg('tests-audio-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio', ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
