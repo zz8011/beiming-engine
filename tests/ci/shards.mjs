@@ -249,7 +249,7 @@ export function isSmokePath(p) {
 const BEIMING_CORE_DOMAINS = ['beiming', 'beiming-api', 'beiming-bench', 'chaos', 'ci', 'cli', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'];
 const ROUTE_COMMON_DOMAINS = ['assets', 'audio', 'beiming', 'c-style', 'ci', 'cli', 'env', 'film', 'governance', 'offscreen', 'production', 'qa', 'render', 'routes', 'style'];
 export const ROUTABLE = {
-  'core/api/index/': { domains: ['ci', 'core', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/api/index/': { domains: ['beiming', 'ci', 'core', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
   'core/api/': { domains: ['beiming', 'ci', 'core', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/backends/webgpu/tsl/': { domains: ['beiming', 'ci', 'core', 'tools'], golden: false, smoke: false, fileTia: true },

@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath, pathToFileURL } from 'node:url';
+import { atomicTempPath } from '../../../../core/foundation/atomic-fs.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const CORE = path.join(HERE, '..');
@@ -326,9 +327,14 @@ export function oidnKey(lib, build) {
  *  不会一个写到一半被另一个改名拿走；改名是原子的，后改名的那份留下，内容相同 */
 export function installBin(from, bin) {
   fs.mkdirSync(path.dirname(bin), { recursive: true });
-  const tmp = `${bin}.${process.pid}.tmp`;
-  fs.copyFileSync(from, tmp);
-  fs.renameSync(tmp, bin);
+  const tmp = atomicTempPath(bin);
+  try {
+    fs.copyFileSync(from, tmp);
+    fs.renameSync(tmp, bin);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* 清理尽力而为 */ }
+    throw err;
+  }
 }
 
 /**

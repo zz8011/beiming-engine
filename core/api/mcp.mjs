@@ -1,10 +1,14 @@
-// 北冥引擎 · 零依赖 stdio JSON-RPC 2.0 MCP，严格 5 个工具。
+// 北冥引擎 · 零依赖 stdio JSON-RPC 2.0 MCP。
+// 保留既有 5 动词兼容入口 createMcpServer，并新增单源 8 正交动词 v4 控制面入口 createV4McpServer。
 // SPDX-License-Identifier: MIT
 import { StringDecoder } from 'node:string_decoder';
 import { compile, preview, render, inspect, diff } from './verbs.mjs';
-import { formatErrorEnvelope, plainRecord } from '../kernel/errors.mjs';
-import { newRunId, wrapCoreError } from './errors-helper.mjs';
-import { sanitizeTransportCall, wireValue } from './transport.mjs';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, invalid, newRunId, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
+import { CONTRACT_VERB_NAMES, buildToolDefinitions, resolveRetiredRoute } from './contract.mjs';
+import { createV4ControlPlane } from './server.mjs';
+import { isAutomatedActor, normalizePrincipal } from './server-helpers.mjs';
+import { resolveSandboxPath, sanitizeTransportCall, wireValue } from './transport.mjs';
 
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const json = { description: 'JSON 对象或受控沙箱内路径' };
@@ -18,6 +22,12 @@ const TOOLS = Object.freeze([
 ]);
 
 const VERBS = { compile, preview, render, inspect, diff };
+const V4_TOOL_SET = new Set(CONTRACT_VERB_NAMES);
+const FILM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const REMOTE_TIMEOUT_MS = 30_000;
+// MCP stdio 没有 HTTP 鉴权层：直连控制面时恒以自动化主体透传（policyHook 与事件审计可见，recordApproval 必拒）。
+// 显式传入的 principal 不是自动化身份即 Fail-Closed，工具调用绝不能冒充人类或换取 _server 特权位。
+export const DEFAULT_MCP_PRINCIPAL = Object.freeze({ id: 'mcp-agent', actor: 'agent' });
 
 function response(id, result) {
   return { jsonrpc: '2.0', id, result };
@@ -25,6 +35,16 @@ function response(id, result) {
 
 function failure(id, code, message, data) {
   return { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } };
+}
+
+function toolErrorEnvelope(opts, error, at) {
+  let envelope = formatToolErrorEnvelope(opts.runId ?? newRunId(), wrapCoreError(error, at, '工具调用成功'));
+  if (Number.isFinite(opts.envelopeTokenLimit)) envelope = fitEnvelope(envelope, opts.envelopeTokenLimit);
+  return envelope;
+}
+
+function toolErrorResult(id, envelope) {
+  return response(id, { content: [{ type: 'text', text: JSON.stringify(envelope) }], isError: true });
 }
 
 export function createMcpServer(opts = {}) {
@@ -58,22 +78,191 @@ export function createMcpServer(opts = {}) {
     if (message.method === 'tools/list') return response(id, { tools: TOOLS });
     if (message.method !== 'tools/call') return failure(id, -32601, `Method not found: ${message.method}`);
 
-    if (!plainRecord(message.params)) return failure(id, -32602, 'Invalid params');
+    if (!plainRecord(message.params)) return failure(id, -32602, 'Invalid params', toolErrorEnvelope(opts, invalid('tools/call params 必须是普通对象', '/params', message.params), '/params'));
     const name = message.params.name;
-    if (!TOOLS.some((tool) => tool.name === name)) return failure(id, -32602, `Unknown tool: ${String(name)}`);
+    if (!TOOLS.some((tool) => tool.name === name)) return failure(id, -32602, `Unknown tool: ${String(name)}`, toolErrorEnvelope(opts, invalid(`已知工具（${TOOLS.map((t) => t.name).join(', ')}）`, '/params/name', name), '/params/name'));
     const rawArgs = message.params.arguments === undefined ? {} : message.params.arguments;
     try {
       const { result, includePixels } = await call(name, rawArgs);
       const encoded = wireValue(result, { stripPixels: !includePixels, compactBase64: includePixels });
       return response(id, { content: [{ type: 'text', text: JSON.stringify(encoded) }] });
     } catch (error) {
-      const core = wrapCoreError(error, `/tools/${name}`, '工具调用成功');
-      const envelope = formatErrorEnvelope(opts.runId ?? newRunId(), [core]);
-      return response(id, { content: [{ type: 'text', text: JSON.stringify(envelope) }], isError: true });
+      return toolErrorResult(id, toolErrorEnvelope(opts, error, `/tools/${name}`));
     }
   }
 
   return Object.freeze({ handleMessage, tools: TOOLS, call: async (name, args) => (await call(name, args)).result });
+}
+
+function mcpPrincipal(opts) {
+  const principal = Object.hasOwn(opts, 'principal') ? normalizePrincipal(opts.principal) : DEFAULT_MCP_PRINCIPAL;
+  return principal && isAutomatedActor(principal.actor) ? principal : null;
+}
+
+function principalRefusal() {
+  const err = attachEnvelope(new CoreError({ code: 'AUTH_SCOPE_DENIED', path: '/principal', expected: '自动化身份 principal（{ id: 非空安全字符串, actor: 自动化标识 }）' }));
+  err.code = 'AUTH_PRINCIPAL_INVALID';
+  err.httpStatus = 403;
+  err.exitCode = 4;
+  err.legacyCode = 'auth.principal-invalid';
+  return err;
+}
+
+// 影片 ID 在进入 URL 或控制面前先收口：杜绝 `..` / 分隔符经路径拼接或 URL 归一化越出 /v1/films/:id。
+function filmIdArg(args) {
+  if (args.filmId === undefined) return undefined;
+  if (typeof args.filmId !== 'string' || !FILM_ID_RE.test(args.filmId)) throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）', '/arguments/filmId', args.filmId);
+  return args.filmId;
+}
+
+// 只读 compile（read / explain / dryRun / view 读取）必须有合法非空 filmId：缺失即 INVALID_ARGUMENT，
+// 绝不穿透到 compileOpen / POST /v1/films 静默新建影片工作区。
+function readFilmIdArg(name, args) {
+  const filmId = filmIdArg(args);
+  if (name === 'compile' && (args.op === 'read' || args.op === 'explain' || args.op === 'dryRun' || args.view !== undefined) && filmId === undefined) {
+    throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）', '/arguments/filmId', args.filmId ?? null);
+  }
+  return filmId;
+}
+
+async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
+  const base = apiUrl.replace(/\/+$/, '');
+  // principal propagation：actor 经 x-beiming-actor 头透传，服务端 authHook 可据此定 principal，recordApproval 见自动化身份一律拒签。
+  const headers = { 'content-type': 'application/json', 'x-beiming-actor': principal.actor, ...(apiToken ? { authorization: `Bearer ${apiToken}` } : {}) };
+  const req = async (method, urlPath, body) => {
+    const res = await fetch(`${base}${urlPath}`, { method, headers, signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    const data = await res.json();
+    if (!res.ok) {
+      const errObj = data?.errors?.[0] ?? data?.error ?? {};
+      const code = errObj.code ?? 'INTERNAL_BUG';
+      const err = attachEnvelope(new CoreError({ code, path: errObj.path ?? urlPath, message: errObj.message ?? `HTTP ${res.status}` }));
+      // 原样保留远程错误契约：code / legacyCode / exitCode / httpStatus / refusalKeep 与直连控制面路径严格一致，
+      // 否则 NOT_FOUND、CONFLICT_FILM_EXISTS 等未登记 canonical 表的码会被抹平成 INTERNAL_BUG。
+      err.code = code;
+      err.legacyCode = errObj.legacyCode ?? err.legacyCode;
+      err.httpStatus = res.status;
+      if (Number.isInteger(data?.exitCode)) err.exitCode = data.exitCode;
+      if (data?.data?.refusalKeep) err.refusalKeep = data.data.refusalKeep;
+      throw err;
+    }
+    return data;
+  };
+  const filmId = readFilmIdArg(name, args);
+  const enc = encodeURIComponent;
+  if (name === 'capabilities') return req('GET', `/v1/capabilities?view=${enc(args.view ?? 'router')}`);
+  if (name === 'index') {
+    if (args.op === 'router') return req('GET', '/v1/capabilities?view=router');
+    if (args.op === 'get' || (args.id && !args.q && !args.query)) {
+      const qs = Array.isArray(args.sections) ? `?sections=${enc(args.sections.join(','))}` : '';
+      return req('GET', `/v1/index/item/${enc(args.id ?? '')}${qs}`);
+    }
+    return req('POST', '/v1/index/search', args);
+  }
+  if (name === 'compile') {
+    if (args.op === 'dryRun' && filmId) return req('PUT', `/v1/films/${enc(filmId)}/film?dryRun=true`, args);
+    if ((args.op === 'read' || args.op === 'explain' || args.view) && filmId) return req('GET', `/v1/films/${enc(filmId)}?view=${enc(args.view ?? (args.op === 'explain' ? 'explain' : 'film'))}`);
+    return req('POST', '/v1/films', args);
+  }
+  if (name === 'probe') return req('POST', `/v1/films/${enc(filmId ?? '')}/probe`, args);
+  if (name === 'run') return req('POST', `/v1/films/${enc(filmId ?? '')}/run`, args);
+  if (name === 'inspect') {
+    if (args.kind === 'ledger') return req('GET', `/v1/films/${enc(filmId ?? '')}/ledger`);
+    return req('POST', `/v1/films/${enc(filmId ?? '')}/observe`, args);
+  }
+  if (name === 'diff') {
+    if (args.op === 'compare' || (args.runA && args.runB)) return req('POST', `/v1/films/${enc(filmId ?? 'compare')}/diff`, args);
+    return req('PUT', `/v1/films/${enc(filmId ?? '')}/film`, { ...args, actor: principal.actor });
+  }
+  if (name === 'job') return req(args.op === 'cancel' ? 'DELETE' : 'GET', `/v1/jobs/${enc(args.jobId ?? '')}`);
+  throw invalid('已知 v4 动词', '/name', name);
+}
+
+async function dispatchInProcess(plane, name, args, principal, opts) {
+  const filmId = readFilmIdArg(name, args);
+  if (name === 'capabilities') return plane.capabilities({ view: args.view ?? 'router' });
+  if (name === 'index') {
+    if (args.op === 'router') return plane.capabilities({ view: 'router' });
+    if (args.op === 'get' || (args.id && !args.q && !args.query)) return plane.indexGet(args.id, { sections: args.sections });
+    return plane.indexSearch(args);
+  }
+  if (name === 'compile') {
+    if (args.op === 'dryRun' && filmId) return plane.compileDryRun(filmId, args);
+    if ((args.op === 'read' || args.op === 'explain' || args.view) && filmId) return plane.compileRead(filmId, { view: args.view ?? (args.op === 'explain' ? 'explain' : 'film') });
+    return plane.compileOpen(args, principal);
+  }
+  if (name === 'probe') return plane.probe(filmId, args);
+  if (name === 'run') return plane.runAction(filmId, args, principal);
+  if (name === 'inspect' && !filmId && typeof args.target === 'string') {
+    const safeTarget = await resolveSandboxPath(opts.sandboxRoot ?? opts.allowedDir ?? null, args.target, { mode: 'read', at: '/target' });
+    return plane.inspectFilm(filmId, { ...args, target: safeTarget }, { principal });
+  }
+  if (name === 'inspect') return plane.inspectFilm(filmId, args);
+  if (name === 'diff') {
+    if (args.op === 'compare' || (args.runA && args.runB)) return plane.diffFilms(filmId, args);
+    // 事件审计的 actor 取自已校验 principal，不信任工具参数自报，agent 无法把提交伪装成人类。
+    return plane.commitFilm(filmId, { ...args, actor: principal.actor }, principal);
+  }
+  if (name === 'job') return args.op === 'cancel' ? plane.cancelJob(args.jobId) : plane.getJob(args.jobId);
+  throw invalid('已知 v4 动词', '/name', name);
+}
+
+/**
+ * v4 8 正交动词 MCP 服务器：
+ * - tools/list 严格只暴露 8 动词（永不暴露 paint-approve / film-approval / RETIRED_ROUTES / HTTP-Only 端点）
+ * - tools/call 拦截 RETIRED_ROUTES 返回 1 行迁移提示，拦截审批旧名返回 AUTH_SPEND_APPROVAL_REQUIRED (403/4)
+ * - 审批签署（recordApproval）不在任何工具可达路径上；principal 恒为自动化身份，policyHook 全程可见
+ * - 全部参数与运行错误均输出结构化 envelope/0.1 + { isError: true }
+ */
+export function createV4McpServer(opts = {}) {
+  const tools = buildToolDefinitions();
+  const principal = mcpPrincipal(opts);
+  const remote = opts.apiUrl ? { apiUrl: opts.apiUrl, apiToken: opts.apiToken } : null;
+  const plane = remote ? null : (opts.controlPlane ?? createV4ControlPlane(opts));
+
+  async function handleMessage(message) {
+    if (!plainRecord(message)) return failure(null, -32600, 'Invalid Request');
+    const hasId = Object.hasOwn(message, 'id');
+    const id = hasId ? message.id : null;
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' || !message.method) return failure(id, -32600, 'Invalid Request');
+    if (hasId && id !== null && typeof id !== 'string' && typeof id !== 'number') return failure(id, -32600, 'Invalid Request');
+    if (!hasId) return null;
+
+    if (message.method === 'initialize') {
+      return response(id, { protocolVersion: '2024-11-05', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'beiming-v4', version: '4.0.0' } });
+    }
+    if (message.method === 'ping') return response(id, {});
+    if (message.method === 'tools/list') return response(id, { tools });
+    if (message.method !== 'tools/call') return failure(id, -32601, `Method not found: ${message.method}`);
+
+    if (!plainRecord(message.params)) return toolErrorResult(id, toolErrorEnvelope(opts, invalid('tools/call params 必须是普通对象', '/params', message.params), '/params'));
+    const name = message.params.name;
+    const rawArgs = message.params.arguments === undefined ? {} : message.params.arguments;
+    if (!plainRecord(rawArgs)) return toolErrorResult(id, toolErrorEnvelope(opts, invalid('tools/call arguments 必须是普通对象', '/params/arguments', rawArgs), '/params/arguments'));
+
+    const retired = resolveRetiredRoute(name);
+    if (retired?.forbiddenApproval) {
+      const err = attachEnvelope(new CoreError({ code: 'AUTH_SPEND_APPROVAL_REQUIRED', path: `/tools/${name}`, message: retired.migrationHint, expected: '由人类通过 POST /v1/films/:id/approvals/:aid 签署审批' }));
+      err.refusalKeep = trimRefusalKeep({ guard: 'human-only-approval-gate', capabilityId: 'unapproved-paid-cloud-aigc', offendingPath: `tools/${name}`, readings: { forbiddenTool: name }, alternatives: ['由人类通过工作台或 POST /v1/films/:id/approvals/:aid 签署'] });
+      return toolErrorResult(id, toolErrorEnvelope(opts, err, `/tools/${name}`));
+    }
+    if (retired?.retired) {
+      const err = attachEnvelope(new CoreError({ code: 'INVALID_ARGUMENT', path: `/tools/${name}`, message: retired.migrationHint, expected: `改用 ${retired.targetVerb}`, received: name }));
+      err.refusalKeep = trimRefusalKeep({ guard: 'retired-route-redirect', offendingPath: `tools/${name}`, readings: { legacyName: name, targetVerb: retired.targetVerb }, alternatives: [retired.migrationHint] });
+      return toolErrorResult(id, toolErrorEnvelope(opts, err, `/tools/${name}`));
+    }
+    if (!V4_TOOL_SET.has(name)) {
+      return toolErrorResult(id, toolErrorEnvelope(opts, invalid(`已知 v4 动词（${CONTRACT_VERB_NAMES.join(', ')}）`, '/params/name', name), '/params/name'));
+    }
+
+    try {
+      if (!principal) throw principalRefusal();
+      return response(id, { content: [{ type: 'text', text: JSON.stringify(wireValue(remote ? await dispatchRemoteHttp(remote.apiUrl, remote.apiToken, name, rawArgs, principal) : await dispatchInProcess(plane, name, rawArgs, principal, opts))) }] });
+    } catch (error) {
+      return toolErrorResult(id, toolErrorEnvelope(opts, error, `/tools/${name}`));
+    }
+  }
+
+  return Object.freeze({ handleMessage, tools, controlPlane: plane });
 }
 
 export async function runStdioMcp(opts = {}) {

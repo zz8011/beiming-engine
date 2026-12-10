@@ -1,0 +1,297 @@
+// 北冥引擎 · 零配置 MCP 连接器（beiming mcp connect）：
+// 文件锁单例守护进程（127.0.0.1 随机空闲端口）、$BEIMING_HOME 0o700 目录与 0o600 令牌、stdio EOF 引用计数回收。
+// 安全边界（Fail-Closed）：home / 令牌 / 锁 / 状态文件一律不认符号链接，令牌只发给回环地址上的守护进程且 0o600 原子写；
+// 守护进程常驻 error 监听，断开即关闭全部连接，异常路径不泄漏监听句柄、不留未处理拒绝。
+// SPDX-License-Identifier: MIT
+// 做法参考 pascalorg/editor@470a4857:packages/cli/src/mcp-connector.ts
+// 做法参考 pascalorg/editor@470a4857:packages/cli/src/mcp-service.ts
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { atomicWriteFile, atomicWriteJson } from '../foundation/index.mjs';
+import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { attachEnvelope, permissionDenied } from './errors-helper.mjs';
+import { createV4McpServer, runStdioMcp } from './mcp.mjs';
+import { tokenMatches } from './server-helpers.mjs';
+import { createV4ControlPlane, createV4HttpHandler } from './server.mjs';
+
+export function resolveBeimingHome(opts = {}) {
+  if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(opts.dataDir);
+  if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(opts.homeDir);
+  // 未显式注入 env 时继承进程环境：BEIMING_HOME 已在 config.mjs 的 ENV_SCHEMA 登记，
+  // 故不直读 process.env，而是按同 raea-worker.mjs 的 env 继承约定取环境副本后读取。
+  const env = opts.env ?? { ...process.env };
+  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(env.BEIMING_HOME);
+  return path.join(os.homedir(), '.beiming');
+}
+
+const POSIX = process.platform !== 'win32';
+const REAL_PATH_EXPECTED = 'BEIMING_HOME 目录及 token / daemon.lock / daemon.json 均为真实路径，不得为符号链接';
+
+const missing = (err) => { if (err?.code === 'ENOENT') return null; throw err; };
+const gone = (err) => { if (err?.code !== 'ENOENT') throw err; };
+
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/** lstat 只认普通文件：符号链接（含 Windows junction）与其它类型一律拒绝，杜绝顺着链接把读写挪出安全目录；不存在返回 null。 */
+async function lstatRealFile(file, at) {
+  const stat = await fs.lstat(file).catch(missing);
+  if (stat && !stat.isFile()) throw permissionDenied(REAL_PATH_EXPECTED, at, path.basename(file));
+  return stat;
+}
+
+/** 被占用的锁文件分类：missing（已消失，直接重试）/ foreign（符号链接等异类，直接摘除）/ 普通文件则读出持有者 pid。 */
+async function inspectLock(lockPath) {
+  const stat = await fs.lstat(lockPath).catch(missing);
+  if (!stat) return 'missing';
+  if (!stat.isFile()) return 'foreign';
+  try { return { owner: JSON.parse(await fs.readFile(lockPath, 'utf8'))?.pid }; } catch { return { owner: null }; }
+}
+
+async function acquireFileLock(lockPath, { timeoutMs = 5000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let handle = null;
+    try {
+      handle = await fs.open(lockPath, 'wx', 0o600);
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+    }
+    if (handle) {
+      try { await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8'); } finally { await handle.close(); }
+      return async () => { await fs.unlink(lockPath).catch(gone); };
+    }
+    // 只有「普通文件且持有者进程已死」才摘除重试；异类直接摘除，绝不顺着链接读取。
+    const held = await inspectLock(lockPath);
+    if (held === 'missing') continue;
+    if (held === 'foreign' || (Number.isSafeInteger(held.owner) && !isPidAlive(held.owner))) { await fs.unlink(lockPath).catch(gone); continue; }
+    if (Date.now() >= deadline) {
+      throw attachEnvelope(new CoreError({
+        code: 'TIMEOUT_LEASE_EXPIRED',
+        path: '/mcp/connect/lock',
+        expected: '单例守护进程锁在超时前释放',
+        received: lockPath,
+      }));
+    }
+    await sleep(20);
+  }
+}
+
+export async function ensureSecureHome(homeDir) {
+  // 目录已存在时只认真实目录：符号链接（mkdir recursive 会顺着落到别处，chmod 改到链接目标）与普通文件一律拒绝。
+  const before = await fs.lstat(homeDir).catch(missing);
+  if (before && !before.isDirectory()) throw permissionDenied(REAL_PATH_EXPECTED, '/mcp/connect/home', path.basename(homeDir));
+  await fs.mkdir(homeDir, { recursive: true, mode: 0o700 });
+  if (POSIX) await fs.chmod(homeDir, 0o700);
+  return { homeDir };
+}
+
+/** 令牌读取/首次生成/0o600 原子落盘：必须在 acquireFileLock 临界区内调用，否则并发冷启会各生成一份令牌。 */
+export async function readOrCreateToken(homeDir) {
+  const tokenPath = path.join(homeDir, 'token');
+  let token = (await lstatRealFile(tokenPath, '/mcp/connect/token')) ? (await fs.readFile(tokenPath, 'utf8')).trim() : '';
+  if (!token) {
+    token = `bm_${randomBytes(24).toString('hex')}`;
+    // 以 0o600 直接落临时文件再换名：令牌不存在「已换名但仍是 umask 默认权限」的可读窗口。
+    await atomicWriteFile(tokenPath, `${token}\n`, { mkdir: true, mode: 0o600 });
+  }
+  if (POSIX) await fs.chmod(tokenPath, 0o600);
+  return { tokenPath, token };
+}
+
+async function probeDaemonHealth(url) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 800);
+    timer.unref?.();
+    try {
+      const res = await fetch(`${url}/v1/health`, { signal: controller.signal });
+      return res.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+// 守护进程只监听 127.0.0.1：状态文件里的 url 不是回环 http 地址就当失效，令牌绝不会被发往别处。
+function isLoopbackDaemonUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' && parsed.username === '' && parsed.password === '';
+  } catch {
+    return false;
+  }
+}
+
+async function readDaemonState(statePath) {
+  // 非普通文件（符号链接 / 目录）一律视为状态损坏，绝不顺着链接读入被调包的 url。
+  if (!(await lstatRealFile(statePath, '/mcp/connect/state'))) return null;
+  try {
+    const parsed = JSON.parse(await fs.readFile(statePath, 'utf8'));
+    return plainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function listenLoopback(server) {
+  await new Promise((resolve, reject) => {
+    const onError = (error) => { server.off('listening', onListening); reject(error); };
+    const onListening = () => { server.off('error', onError); resolve(); };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(0, '127.0.0.1');
+  });
+  // 监听建立后仍常驻 error 监听：运行期 socket 错误不得变成无人监听的 'error' 事件击穿进程。
+  server.on('error', () => {});
+}
+
+async function closeServer(server) {
+  if (!server?.listening) return false;
+  // closeAllConnections：SSE 长连接与 keep-alive 空闲连接一并收掉，stdio EOF 后进程绝不因残留句柄挂起。
+  await new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+  return true;
+}
+
+// 回环 HTTP 服务器包装层：在 v4 handler 之前拦截 Bearer 令牌校验的内部停机端点，
+// 最后一位非所有者客户端在锁内把 refCount 减到 0 时经此路径关闭所有者监听，跨进程同样生效。
+function createLoopbackDaemonServer(opts = {}) {
+  const controlPlane = opts.controlPlane ?? createV4ControlPlane(opts);
+  const handler = createV4HttpHandler({ ...opts, controlPlane });
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && new URL(req.url ?? '/', 'http://127.0.0.1').pathname === '/__beiming_internal/shutdown') {
+      const auth = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''));
+      if (!auth || !tokenMatches(auth[1], opts.authToken)) {
+        res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
+        res.end('{"ok":false}');
+        return;
+      }
+      for await (const _chunk of req) { /* 排空请求体，避免残留 body 污染连接 */ }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"ok":true}');
+      await closeServer(server);
+      return;
+    }
+    await handler(req, res);
+  });
+  server.controlPlane = controlPlane;
+  return server;
+}
+
+export async function connectSingletonDaemon(opts = {}) {
+  const homeDir = resolveBeimingHome(opts);
+  await ensureSecureHome(homeDir);
+  const lockPath = path.join(homeDir, 'daemon.lock');
+  const statePath = path.join(homeDir, 'daemon.json');
+
+  let server = null;
+  let state;
+  let startedBySelf = false;
+  let token;
+  let tokenPath;
+  const release = await acquireFileLock(lockPath);
+  try {
+    // 令牌读取/生成在锁临界区内：并发冷启只会有一个进程生成令牌并落盘，其余进程读到同一份。
+    ({ token, tokenPath } = await readOrCreateToken(homeDir));
+    const existing = await readDaemonState(statePath);
+    if (isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url)) {
+      state = { ...existing, refCount: Math.max(1, Number(existing.refCount) || 0) + 1 };
+      await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
+    } else {
+      server = createLoopbackDaemonServer({ dataDir: homeDir, authToken: token, ...(opts.serverOpts ?? {}) });
+      await listenLoopback(server);
+      const { port } = server.address();
+      const url = `http://127.0.0.1:${port}`;
+      state = { pid: process.pid, host: '127.0.0.1', port, url, refCount: 1, startedAt: new Date().toISOString() };
+      startedBySelf = true;
+      await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
+    }
+    if (POSIX) await fs.chmod(statePath, 0o600);
+  } catch (error) {
+    // 启动途中失败（如状态写盘被拒）：先收掉本进程刚拉起的监听，再把错误原样抛出，不留孤儿句柄。
+    await closeServer(server);
+    throw error;
+  } finally {
+    await release();
+  }
+
+  let disconnected = false;
+  // 所有者：直接关本进程监听；非所有者：经带令牌的内部停机端点关掉所有者监听，0 句柄泄漏。
+  async function stopOwnerDaemon() {
+    if (server?.listening) return closeServer(server);
+    if (state && isLoopbackDaemonUrl(state.url)) {
+      try {
+        await fetch(`${state.url}/__beiming_internal/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) });
+      } catch { /* 所有者可能已退出，静默继续清理 */ }
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline && await probeDaemonHealth(state.url)) await sleep(20);
+    }
+    return true;
+  }
+
+  async function disconnect() {
+    if (disconnected) return { refCount: 0, closed: false };
+    disconnected = true;
+    let nextRef;
+    let closed = false;
+    try {
+      const rel = await acquireFileLock(lockPath);
+      try {
+        const current = await readDaemonState(statePath);
+        nextRef = Math.max(0, (Number(current?.refCount) || 1) - 1);
+        if (nextRef <= 0) {
+          closed = await stopOwnerDaemon();
+          await fs.unlink(statePath).catch(gone);
+        } else {
+          await atomicWriteJson(statePath, { ...current, refCount: nextRef }, { mkdir: true, mode: 0o600 });
+        }
+      } finally {
+        await rel();
+      }
+    } catch (error) {
+      // 引用计数没能落盘（如锁超时）也必须收掉本进程拉起的守护进程，再原样抛出。
+      await closeServer(server);
+      throw error;
+    }
+    return { refCount: nextRef, closed };
+  }
+
+  return Object.freeze({
+    homeDir,
+    tokenPath,
+    token,
+    url: state.url,
+    port: state.port,
+    refCount: state.refCount,
+    startedBySelf,
+    server,
+    disconnect,
+  });
+}
+
+export async function runMcpConnect(opts = {}) {
+  const conn = await connectSingletonDaemon(opts);
+  try {
+    // apiUrl / apiToken 恒取自本连接：mcpOpts 不得把令牌改发到别处。
+    const mcpServer = createV4McpServer({ ...(opts.mcpOpts ?? {}), apiUrl: conn.url, apiToken: conn.token });
+    await runStdioMcp({ input: opts.input ?? process.stdin, output: opts.output ?? process.stdout, server: mcpServer });
+  } catch (error) {
+    await conn.disconnect().catch(() => {});
+    throw error;
+  }
+  await conn.disconnect();
+  return conn;
+}
