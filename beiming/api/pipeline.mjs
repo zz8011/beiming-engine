@@ -405,13 +405,13 @@ function runFfmpegAsync(bin, args, { what = bin, timeoutMs = 600000, signal } = 
 
 /**
  * 一个镜头渲好的帧：颜色转 EXR（场景线性，comp 的输入）和 PNG（过 comp 同一条显示变换，给联系表）。
- * EXR 是 RAW 帧（frameExrSpec）：单帧直接原子写，多帧走 core/comp 的 worker_threads 块写器（≤ 4 线程、在飞 ≤ 4 帧，出错或中止即停派新帧）；
+ * EXR 默认 RAW，可选 ZIPS：单帧直接原子写，多帧走 core/comp 的 worker_threads 块写器（≤ 4 线程、在飞 ≤ 4 帧，出错或中止即停派新帧）；
  * 异步执行 FFmpeg 出 PNG 并响应 signal 中止；临时目录 seq/ 不论成败都在 finally 里清掉。
  */
-export async function convertShot(records, shot, { dir, fps, lutPath, viewChain, paperLinear, embed = [], signal, createWriter = createExrWriter, runFfmpeg = runFfmpegAsync, ffmpegBin } = {}) {
+export async function convertShot(records, shot, { dir, fps, lutPath, viewChain, paperLinear, embed = [], exrCompression = 0, signal, createWriter = createExrWriter, runFfmpeg = runFfmpegAsync, ffmpegBin } = {}) {
   if (!records.length) return;
   signal?.throwIfAborted();
-  const ffmpeg = ffmpegBin ?? compTools().ffmpeg, [h, w] = records[0].shape, seq = join(dir, 'seq'), spec = (r) => frameExrSpec(r, { width: w, height: h, paperLinear, embed });
+  const ffmpeg = ffmpegBin ?? compTools().ffmpeg, [h, w] = records[0].shape, seq = join(dir, 'seq'), spec = (r) => frameExrSpec(r, { width: w, height: h, paperLinear, embed, compression: exrCompression });
   rmSync(seq, { recursive: true, force: true });
   try {
     for (const d of [seq, join(dir, 'exr'), join(dir, 'png')]) mkdirSync(d, { recursive: true });
@@ -719,10 +719,10 @@ const floatsOf = (buf) => new Float32Array(buf.buffer.slice(buf.byteOffset, buf.
  *   容差档帧源（determinism 是 tolerance）出的一段连续帧里混了几轮的帧时查接缝尖峰，有尖峰就让这个镜头这一版的缓存失效、把旧帧在这一轮重渲。
  * 帧源经 pool（sourcePool）的注册表取，也可以单独给 registry（省略时是 pool.registry，再省略是内建的）；没登记的帧源名报 contract.unknown-source。
  * plan 的每一项可以带 inferLocks、payloadDigest（推理锁与负摘要，进这一镜头的缓存键），不带给作业级的，再不带就不进键。
- * convert 是把渲好的帧转 EXR、PNG 的那一步（convertShot），测试可以换掉它。
+ * convert 转换 EXR 和预览 PNG，exrCompression 可选 0（RAW）或 2（ZIPS）。
  * shortcut: 抽样帧（不连续）不查接缝，相邻帧差在抽样间隔上没有可比性；要查时改渲连续区间。
  */
-export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool, signal, lutPath, viewChain, onFrame, onInFlightGpu, cache, engineRoot, registry = pool?.registry ?? defaultRegistry(), inferLocks, payloadDigest, convert = convertShot }) {
+export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool, signal, lutPath, viewChain, onFrame, onInFlightGpu, cache, engineRoot, registry = pool?.registry ?? defaultRegistry(), inferLocks, payloadDigest, exrCompression = 0, convert = convertShot }) {
   const events = eventsTable(film);
   const records = [], shots = [], versions = {};
   const want = layersOf(film, tier), aux = want.filter((name) => name !== 'color');
@@ -925,7 +925,7 @@ export async function renderPlan({ film, lock, filmDir, tier, plan, outDir, pool
     }
     signal?.throwIfAborted();
     const paperLinear = sourceProfile?.compositesDisplayPaper && shot.colorRef === 'display' ? parseHexLinear(film.style?.tokens?.paper) : null;
-    await convert(mine, shot, { dir, fps: film.output.fps, lutPath, viewChain, paperLinear, embed, signal });
+    await convert(mine, shot, { dir, fps: film.output.fps, lutPath, viewChain, paperLinear, embed, exrCompression, signal });
     records.push(...mine);
     if (keyed && frames.length) versions[shot.id] = { entry: entryOf(frames[0]), hit: live.size === 0 };
     shots.push({ shot: shot.id, renderedFrames: live.size, cachedFrames: mine.length - live.size, ...(seam ? { seam } : {}) });

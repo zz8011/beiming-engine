@@ -15,6 +15,8 @@
     "core/**/*.css",
     "!core/**/*.test.*",
     "!core/**/__bench__/**",
+    "beiming/sources/blender/{worker,loader,assets,runtime,query,scene_probes,export_pack,node_graph}.py",
+    "beiming/sources/core/node-caps.json",
     "packages/audio/**/*.mjs",
     "!packages/audio/**/*.test.*",
     "!packages/audio/bench.mjs",

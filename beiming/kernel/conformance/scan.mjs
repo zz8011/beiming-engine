@@ -1,7 +1,7 @@
 // 静态扫描：在渲染路径的文件里找读墙钟和不带种子的随机。
 // shortcut: 追文件内静态成员与简单绑定；跨函数传参、动态属性和作用域遮蔽需要语法树及数据流分析。
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /** 取成员的一条规则：点号取（含 ?.）和方括号里写字符串取都算 */
 const member = (kind, object, prop) => ({
@@ -223,7 +223,7 @@ export function scanText(source, options) {
 // 清单不进测试和基准：两者都要读墙钟，不是渲染路径的代码。测试与基准按文件名后缀认（.test.mjs、.bench.mjs，.js 同）；
 // 基准目录 __bench__ 整个不进，里面读墙钟的辅助文件不一定带后缀
 const BENCH_DIR = '__bench__';
-const NOT_RENDER_SOURCE = /\.(?:test|bench)\.m?js$/;
+const NOT_RENDER_SOURCE = /\.(?:test|bench)\.[mc]?js$/;
 // 按名排除只对没人引的成立：渲染路径文件顺着相对路径引用链实际引到的测试、基准脚本是渲染路径的一部分，拉回清单照扫
 const exemptByName = (path) => NOT_RENDER_SOURCE.test(path) || path.split('/').includes(BENCH_DIR);
 
@@ -233,7 +233,7 @@ export function renderSourceFiles(root, extraDirs = []) {
   const seen = new Set(out); // 追到的脚本：从清单里的文件接着追，追到谁就从谁再往下追
   for (const f of seen) {
     for (const dep of importTargets(root, f)) {
-      if (!/\.[mc]?js$/.test(dep) || !existsSync(join(root, dep))) continue;
+      if (!/\.[mc]?js$/.test(dep)) continue;
       seen.add(dep);
       if (exemptByName(dep)) out.add(dep);
     }
@@ -247,7 +247,7 @@ export function sourceFiles(root, dirs) {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
       if (e.isDirectory()) { if (e.name !== BENCH_DIR) walk(p); }
-      else if (/\.m?js$/.test(e.name) && !NOT_RENDER_SOURCE.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
+      else if (e.isFile() && /\.m?js$/.test(e.name) && !NOT_RENDER_SOURCE.test(e.name)) out.push(relative(root, p).split(sep).join('/'));
     }
   };
   for (const d of dirs) walk(join(root, d));
@@ -274,9 +274,16 @@ export function importSpecifiers(text) {
   return out;
 }
 
-/** path（相对 root）里写死成字符串的相对路径引用，换成相对 root 的路径（正斜杠）；引到的文件在不在由调用方看 */
+const withinRoot = (dep) => dep !== '..' && !dep.startsWith(`..${sep}`) && !isAbsolute(dep);
+
 function importTargets(root, path) {
-  return importSpecifiers(readFileSync(join(root, path), 'utf8')).map((spec) => relative(root, resolve(root, dirname(path), spec)).split(sep).join('/'));
+  const deps = [];
+  for (const spec of importSpecifiers(readFileSync(join(root, path), 'utf8'))) {
+    const target = resolve(root, dirname(path), spec), dep = relative(root, target);
+    if (!withinRoot(dep) || !statSync(target, { throwIfNoEntry: false })?.isFile()) continue;
+    if (withinRoot(relative(realpathSync(root), realpathSync(target)))) deps.push(dep.split(sep).join('/'));
+  }
+  return deps;
 }
 
 /** 入口文件加从它出发顺着相对路径引用一直追到的全部文件，去重，入口在前，其余按追到的先后 */
@@ -285,7 +292,7 @@ export function withImports(root, entry) {
   for (let i = 0; i < seen.length; i++) {
     if (!/\.[mc]?js$/.test(seen[i])) continue;
     for (const dep of importTargets(root, seen[i])) {
-      if (!seen.includes(dep) && existsSync(join(root, dep))) seen.push(dep);
+      if (!seen.includes(dep)) seen.push(dep);
     }
   }
   return seen;

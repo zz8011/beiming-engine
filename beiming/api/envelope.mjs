@@ -2,7 +2,7 @@
 // 诊断补齐 layer、severity；没登记的码换成登记过的近义码，原码记进 evidence（EN4）。
 // token 估算口径：UTF-8 字节数 ÷ 3.5 向上取整（和 observe/query.mjs 的 estimateTokens 同一口径）。
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, statSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../../core/foundation/atomic-fs.mjs';
 import { createLogger, redactSecrets } from '../../core/foundation/logger.mjs';
@@ -286,12 +286,17 @@ export function createErrorReporter(dataDir, { logger, logStream, onLog }) {
 
 /** 内容寻址全文已落盘且摘要一致时直接复用（避免 Windows NTFS 覆盖刚读完句柄触发 rename 冲突），否则异步原子写。 */
 export async function persistSpillFile({ file, bytes, digest }) {
-  const existing = statSync(file, { throwIfNoEntry: false });
-  if (existing?.isFile() && existing.size === Buffer.byteLength(bytes)) {
-    try {
-      if (createHash('sha256').update(readFileSync(file)).digest('hex') === digest) return;
-    } catch { /* fall through to atomic write */ }
-  }
+  let fd;
+  try {
+    const existing = lstatSync(file, { throwIfNoEntry: false });
+    if (existing?.isFile() && existing.size === Buffer.byteLength(bytes)) {
+      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      const opened = fstatSync(fd);
+      if (opened.isFile() && opened.dev === existing.dev && opened.ino === existing.ino && opened.size === existing.size
+        && createHash('sha256').update(readFileSync(fd)).digest('hex') === digest) return;
+    }
+  } catch { /* 缓存未命中或被占用时走原子写。 */ }
+  finally { if (fd !== undefined) closeSync(fd); }
   await atomicWriteFile(file, bytes, { mkdir: true });
 }
 

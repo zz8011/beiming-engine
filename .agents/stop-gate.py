@@ -300,7 +300,7 @@ def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
         text=True,
         encoding="utf-8",
         errors="replace",
-        start_new_session=True,
+        start_new_session=os.name != "nt",
     )
     timed_out = False
     try:
@@ -309,12 +309,17 @@ def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
     except subprocess.TimeoutExpired:
         timed_out = True
         try:
-            if os.name != "nt" and hasattr(os, "killpg"):
+            if os.name == "nt":
+                taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+                subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
+            elif hasattr(os, "killpg"):
                 os.killpg(proc.pid, signal.SIGKILL)
             else:
                 proc.kill()
-        except OSError:
-            pass
+        except (OSError, subprocess.SubprocessError):
+            if proc.poll() is None:
+                proc.kill()
         out, err = proc.communicate()
         rc = 124
 
@@ -325,7 +330,7 @@ def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
         parts.append(err.rstrip("\n"))
     if timed_out:
         parts.append(
-            f"[beiming-stop-gate] pre-push-check timed out after {CHECK_TIMEOUT_SECONDS}s (SIGKILL process group)"
+            f"[beiming-stop-gate] pre-push-check timed out after {CHECK_TIMEOUT_SECONDS}s (process tree)"
         )
     combined = "\n".join(p for p in parts if p)
     return rc, combined, timed_out

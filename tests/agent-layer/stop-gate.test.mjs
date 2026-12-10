@@ -413,8 +413,7 @@ test('护栏 6：全路径 fail-open（坏 JSON、空 stdin、非对象、非 gi
   assert.equal(recovered.out.decision, 'continue');
 });
 
-test('护栏 3 超时：20s 子进程硬超时并用 killpg 连同子进程一起清理', () => {
-  if (process.platform === 'win32') return;
+test('护栏 3 超时：20s 子进程硬超时并连同孙进程一起清理', () => {
   const pidFile = path.join(TMP, `grandchild-${++seq}.pid`);
   const { dir } = makeTempRepo({
     files: {
@@ -440,7 +439,7 @@ test('护栏 3 超时：20s 子进程硬超时并用 killpg 连同子进程一�
 
   const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   assert.ok(Number.isInteger(childPid) && childPid > 0);
-  assert.equal(alive(childPid), false, '超时后 os.killpg 必须连同孙进程一起杀掉');
+  assert.equal(alive(childPid), false, '超时后必须连同孙进程一起终止');
 });
 
 test('并发状态同步：一会话通过清理不删掉另一会话的失败计数，两会话并发失败互不覆盖', async () => {
