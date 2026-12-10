@@ -17,13 +17,16 @@ export function stripCommittedOps(currentOps, submittedOps) {
   for (const op of submittedOps) {
     if (op && typeof op === 'object') submitted.set(normalizePath(op.path), op);
   }
+  // EXP-PR110-P2-2：相机卡的二元参数（如 camera.drift 的 pan）按逐元素比较，提交后才能被正确剥离。
+  const sameValue = (a, b) => Object.is(a, b)
+    || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
   return currentOps.filter((op) => {
     if (!op || typeof op !== 'object') return true;
     const submittedOp = submitted.get(normalizePath(op.path));
     if (!submittedOp) return true;
     const curOp = op.op || 'set';
     const subOp = submittedOp.op || 'set';
-    return curOp !== subOp || !Object.is(op.value, submittedOp.value);
+    return curOp !== subOp || !sameValue(op.value, submittedOp.value);
   });
 }
 
@@ -87,6 +90,21 @@ export function computeCrosshairCameraDelta({
   };
 }
 
+// EXP-PR110-P2-2：十字准星手势 -> 相机卡「已声明」参数（同源 beiming/cards/camera 各卡的 card.json）；未登记的相机卡返回 []，准星不写任何 op。
+export const CROSSHAIR_CAMERA_PARAMS = Object.freeze({
+  'camera.drift': Object.freeze({ yaw: 'yawDeg', pitch: 'pitchDeg', pan: 'pan' }),
+  'camera.orbit': Object.freeze({ yaw: 'startAzimuthDeg', pitch: '-elevationDeg' }),
+});
+
+export function mapCrosshairDeltaToCameraParams(delta, cameraCard) {
+  const names = CROSSHAIR_CAMERA_PARAMS[String(cameraCard?.use ?? '').split('@')[0]];
+  if (!names || typeof cameraCard.as !== 'string' || !cameraCard.as) return [];
+  const pairs = [[names.yaw, delta.yawDeg], [names.pitch, delta.pitchDeg]];
+  if (names.pan) pairs.push([names.pan, [delta.panX, delta.panY]]);
+  // 参数名前缀 "-" 表示该卡的角度轴与 drift 的 pitch 反向（camera.orbit 的 elevation 在求值里绕本地 X 转 −e）。
+  return pairs.map(([name, value]) => (name[0] === '-' ? [name.slice(1), -value] : [name, value]));
+}
+
 /**
  * Controller for Surface 3 transient probe loop & atomic rebased commit.
  */
@@ -95,6 +113,7 @@ export function createProbeController({
   shotId = 's01',
   baseRev = 1,
   frame = 0,
+  cards = [],
   tier = 'proxy',
   maxWidth = 960,
   baseUrl = '',
@@ -110,6 +129,7 @@ export function createProbeController({
   onCommitResult,
 } = {}) {
   const overlay = createTransientOverlay({ filmId, baseRev, shotId, frame, tier, maxWidth });
+  const cardList = Array.isArray(cards) ? cards : [];
   let pendingTimer = null;
   let pendingDebounceSettlers = [];
   let inFlightAbort = null;
@@ -140,8 +160,11 @@ export function createProbeController({
     if (inFlightAbort) {
       inFlightAbort.abort();
       inFlightAbort = null;
+      inFlightSeq += 1; // EXP-PR110-P2-1：无替换派发的取消同样让在途 seq 失效，旧 probe 不得回灌状态。
       stats.probeAbortedCount += 1;
+      return true;
     }
+    return false;
   }
 
   async function dispatchProbe() {
@@ -149,10 +172,10 @@ export function createProbeController({
     if (typeof fetchImpl !== 'function') {
       throw new Error('fetch implementation is required for /probe');
     }
-    abortInFlight();
+    const superseded = abortInFlight();
     const controller = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
     inFlightAbort = controller;
-    const seq = ++inFlightSeq;
+    const seq = superseded ? inFlightSeq : ++inFlightSeq;
     stats.probeDispatchCount += 1;
     const payload = {
       ...overlay,
@@ -173,14 +196,15 @@ export function createProbeController({
           signal: controller?.signal,
         },
       );
-      if (seq !== inFlightSeq) return { aborted: true, seq };
+      // EXP-PR110-P2-1：res.json() 解析前后都校验 seq 与 signal.aborted，显式中止的旧请求不得发布。
+      if (seq !== inFlightSeq || controller?.signal?.aborted) return { aborted: true, seq };
       let body;
       try {
         body = await res.json();
       } catch {
         body = { ok: res.ok, status: res.status };
       }
-      if (seq !== inFlightSeq) return { aborted: true, seq };
+      if (seq !== inFlightSeq || controller?.signal?.aborted) return { aborted: true, seq };
       inFlightAbort = null;
       stats.probeCompletedCount += 1;
       const result = { ok: Boolean(res.ok), status: res.status, seq, rev: overlay.baseRev, data: body };
@@ -221,12 +245,16 @@ export function createProbeController({
 
   function applyCrosshairDrag(dragArgs, opts) {
     const delta = computeCrosshairCameraDelta(dragArgs);
-    applyOverlayParam(overlay, `shots/${overlay.shotId}/cards/cam/params/yawDeg`, delta.yawDeg);
-    applyOverlayParam(overlay, `shots/${overlay.shotId}/cards/cam/params/pitchDeg`, delta.pitchDeg);
-    applyOverlayParam(overlay, `shots/${overlay.shotId}/cards/cam/params/panX`, delta.panX);
-    applyOverlayParam(overlay, `shots/${overlay.shotId}/cards/cam/params/panY`, delta.panY);
-    const promise = opts?.immediate ? dispatchProbe() : scheduleProbe();
-    return { delta, promise };
+    // 相机卡取自 app.mjs 同一份 cards（{ as, use, params }）：alias 不再硬编码 cam。
+    const cameraCard = cardList.find((card) => typeof card?.as === 'string' && card.as && String(card.use ?? '').startsWith('camera.'));
+    const pairs = mapCrosshairDeltaToCameraParams(delta, cameraCard);
+    for (const [name, value] of pairs) {
+      applyOverlayParam(overlay, `shots/${overlay.shotId}/cards/${cameraCard.as}/params/${name}`, value);
+    }
+    const promise = pairs.length > 0
+      ? (opts?.immediate ? dispatchProbe() : scheduleProbe())
+      : Promise.resolve({ aborted: true, unsupported: true });
+    return { delta, applied: pairs, promise };
   }
 
   async function commit({ latestRev = overlay.baseRev, historyRevs = [] } = {}) {

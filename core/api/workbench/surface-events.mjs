@@ -262,47 +262,26 @@ export function connectEventsStream({
   filmId,
   since = 0,
   lastEventId = null,
+  token = '',
+  fetchImpl = globalThis.fetch,
   EventSourceImpl = globalThis.EventSource,
+  AbortControllerImpl = globalThis.AbortController,
+  setTimeoutImpl = globalThis.setTimeout,
+  clearTimeoutImpl = globalThis.clearTimeout,
+  reconnectMs = 1000,
   onEvent,
   onOpen,
   onError,
 } = {}) {
-  let cursor = Math.max(
-    Math.trunc(Number(since) || 0),
-    Math.trunc(Number(lastEventId) || 0),
-  );
+  let cursor = Math.max(Math.trunc(Number(since) || 0), Math.trunc(Number(lastEventId) || 0));
   const url = buildEventsUrl({ baseUrl, filmId, since: cursor });
-  if (typeof EventSourceImpl !== 'function') {
-    return {
-      url,
-      headers: cursor > 0 ? { 'Last-Event-ID': String(cursor) } : {},
-      getLastEventId: () => cursor,
-      close() {},
-    };
-  }
-  const init = cursor > 0 ? { headers: { 'Last-Event-ID': String(cursor) } } : undefined;
-  const source = init ? new EventSourceImpl(url, init) : new EventSourceImpl(url);
-
-  const dispatch = (fallbackType) => (ev) => {
+  const dispatchFrame = (rawData, rawLastEventId, fallbackType = 'message') => {
     let parsed;
-    try {
-      parsed = typeof ev?.data === 'string' ? JSON.parse(ev.data) : (ev?.data ?? {});
-    } catch {
-      parsed = {};
-    }
-    const rawLastEventId = ev?.lastEventId;
-    const hasLastEventId =
-      (typeof rawLastEventId === 'string' && rawLastEventId.trim() !== '') ||
-      Number.isFinite(rawLastEventId);
-    const idCandidate = hasLastEventId ? rawLastEventId : (parsed.seq ?? parsed.id);
-    const idNum =
-      idCandidate === null ||
-      idCandidate === undefined ||
-      typeof idCandidate === 'boolean' ||
-      typeof idCandidate === 'object' ||
-      (typeof idCandidate === 'string' && idCandidate.trim() === '')
-        ? Number.NaN
-        : Number(idCandidate);
+    try { parsed = typeof rawData === 'string' ? JSON.parse(rawData) : (rawData ?? {}); } catch { parsed = {}; }
+    const hasId = (typeof rawLastEventId === 'string' && rawLastEventId.trim() !== '') || Number.isFinite(rawLastEventId);
+    const idCand = hasId ? rawLastEventId : (parsed.seq ?? parsed.id);
+    const idNum = idCand === null || idCand === undefined || typeof idCand === 'boolean' || typeof idCand === 'object'
+      || (typeof idCand === 'string' && idCand.trim() === '') ? Number.NaN : Number(idCand);
     if (Number.isFinite(idNum) && idNum > cursor) cursor = Math.trunc(idNum);
     onEvent?.({
       seq: Number.isFinite(idNum) ? Math.trunc(idNum) : cursor,
@@ -311,21 +290,97 @@ export function connectEventsStream({
     });
   };
 
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+  const cursorHeaders = () => (cursor > 0 ? { 'Last-Event-ID': String(cursor) } : {});
+  if (cleanToken) {
+    const authHeaders = () => ({ Accept: 'text/event-stream', Authorization: `Bearer ${cleanToken}`, ...cursorHeaders() });
+    if (typeof fetchImpl !== 'function') return { url, headers: authHeaders(), getLastEventId: () => cursor, close() {} };
+    let closed = false, attempt = 0, retryTimer = null, activeController = null, activeReader = null;
+    let retryMs = Math.max(50, Number(reconnectMs) || 1000);
+    const scheduleReconnect = () => {
+      if (closed || retryTimer != null) return;
+      const delay = Math.min(30000, retryMs * (2 ** Math.min(attempt, 5)));
+      attempt += 1;
+      retryTimer = setTimeoutImpl(() => { retryTimer = null; if (!closed) void startFetchStream(); }, delay);
+    };
+    const startFetchStream = async () => {
+      if (closed) return;
+      const controller = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
+      activeController = controller;
+      let reader = null;
+      try {
+        const res = await fetchImpl(buildEventsUrl({ baseUrl, filmId, since: cursor }), {
+          method: 'GET', headers: authHeaders(), ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (closed || !res?.ok || typeof res.body?.getReader !== 'function') {
+          res?.body?.cancel?.().catch(() => {});
+          if (!closed) { onError?.(new Error(`SSE HTTP ${res?.status ?? 'error'}`)); scheduleReconnect(); }
+          return;
+        }
+        attempt = 0;
+        onOpen?.();
+        reader = res.body.getReader();
+        activeReader = reader;
+        const decoder = new TextDecoder();
+        let buf = '', dataLines = [], eventType = '', frameId;
+        const processLine = (line) => {
+          if (line === '') {
+            if (dataLines.length > 0) dispatchFrame(dataLines.join('\n'), frameId, eventType || 'message');
+            dataLines = []; eventType = ''; frameId = undefined;
+            return;
+          }
+          if (line.startsWith(':')) return;
+          const colon = line.indexOf(':');
+          const field = colon === -1 ? line : line.slice(0, colon);
+          let val = colon === -1 ? '' : line.slice(colon + 1);
+          if (val.startsWith(' ')) val = val.slice(1);
+          if (field === 'data') dataLines.push(val);
+          else if (field === 'event') eventType = val;
+          else if (field === 'id' && !val.includes('\0')) frameId = val;
+          else if (field === 'retry' && /^\d+$/.test(val)) retryMs = Math.max(50, Number(val));
+        };
+        while (!closed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+          for (let nl; !closed && (nl = buf.indexOf('\n')) !== -1;) {
+            const raw = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            processLine(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
+          }
+        }
+        if (!closed) { onError?.(new Error('SSE stream ended')); scheduleReconnect(); }
+      } catch (err) {
+        if (!closed) { onError?.(err); scheduleReconnect(); }
+      } finally {
+        if (activeController === controller) activeController = null;
+        if (activeReader === reader) activeReader = null;
+      }
+    };
+    void startFetchStream();
+    return {
+      url,
+      getLastEventId: () => cursor,
+      close() {
+        closed = true;
+        if (retryTimer != null) { clearTimeoutImpl(retryTimer); retryTimer = null; }
+        activeController?.abort(); activeController = null;
+        const r = activeReader; activeReader = null;
+        r?.cancel?.().catch(() => {});
+      },
+    };
+  }
+
+  if (typeof EventSourceImpl !== 'function') return { url, headers: cursorHeaders(), getLastEventId: () => cursor, close() {} };
+  const init = cursor > 0 ? { headers: cursorHeaders() } : undefined;
+  const source = init ? new EventSourceImpl(url, init) : new EventSourceImpl(url);
+  const dispatch = (fallbackType) => (ev) => dispatchFrame(ev?.data, ev?.lastEventId, fallbackType);
+
   source.addEventListener('open', () => onOpen?.());
   source.addEventListener('error', (err) => onError?.(err));
   source.addEventListener('message', dispatch('message'));
-  for (const eventType of WORKBENCH_EVENT_TYPES) {
-    source.addEventListener(eventType, dispatch(eventType));
-  }
-
-  return {
-    url,
-    source,
-    getLastEventId: () => cursor,
-    close() {
-      source.close?.();
-    },
-  };
+  for (const eventType of WORKBENCH_EVENT_TYPES) source.addEventListener(eventType, dispatch(eventType));
+  return { url, source, getLastEventId: () => cursor, close() { source.close?.(); } };
 }
 
 /**
