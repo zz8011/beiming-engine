@@ -33,7 +33,7 @@ const sha256Of = (p) => createHash('sha256').update(fs.readFileSync(p)).digest('
 const STUB_SOURCE = `
 const fs = require('node:fs');
 const zlib = require('node:zlib');
-const args = process.argv.slice(2);
+let args = process.argv.slice(2);
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -108,6 +108,9 @@ if (args.length === 0) {
   process.stdout.write('beiming-raea: renders, plays and checks beiming-raea compositions\\nusage: beiming-raea render EDIT.tsx -o OUT.png\\n');
   process.exit(0);
 }
+// 停机排空夹具：标记文件在即让探测转入 hang-tree 分支（派生免疫 SIGTERM 的孙进程后常驻）。
+const drainPid = args[0] === '--version' ? require('node:path').join(__dirname, 'hang-version.pid') : null;
+if (drainPid && fs.existsSync(drainPid)) args = ['render', 'hang-tree:' + drainPid];
 if (args[0] === '--version') {
   process.stdout.write('__VERSION__\\n');
   process.exit(0);
@@ -218,23 +221,10 @@ async function makeD21Install(t) {
   const binarySha256 = sha256Of(binPath);
   const bundleSha256 = sha256Of(libFile);
 
-  const lock = {
-    schemaVersion: 2,
-    sourceDir: 'packages/raea',
-    binaryName: 'beiming-raea',
-    version: VERSION,
-    sourceTree: dirSha,
-  };
+  const lock = { schemaVersion: 2, sourceDir: 'packages/raea', binaryName: 'beiming-raea', version: VERSION, sourceTree: dirSha };
   const manifest = {
-    schemaVersion: 2,
-    sourceDir: 'packages/raea',
-    sourceTree: dirSha,
-    version: VERSION,
-    platform: 'linux-x64',
-    binaryName: 'beiming-raea',
-    bundleLibName: bundleLibName(),
-    binarySha256,
-    bundleSha256,
+    schemaVersion: 2, sourceDir: 'packages/raea', sourceTree: dirSha, version: VERSION, platform: 'linux-x64',
+    binaryName: 'beiming-raea', bundleLibName: bundleLibName(), binarySha256, bundleSha256,
   };
   const relLockPath = 'locks/runtime.lock.json';
   const lockPath = path.join(repo, relLockPath);
@@ -256,10 +246,7 @@ test('纯 MIT 内核默认仅认 BEIMING_RAEA_BIN，支持 binaryEnvKeys 注入�
     () => verifyRaeaD21Lock({}),
     (err) => isCoreErrorUnavailable(err) && err.path === '/raea/runtimeLock',
   );
-  assert.throws(
-    () => verifyRaeaD21Lock({ lockPath: '   ' }),
-    (err) => isCoreErrorUnavailable(err) && err.path === '/raea/runtimeLock',
-  );
+  assert.throws(() => verifyRaeaD21Lock({ lockPath: '   ' }), (err) => isCoreErrorUnavailable(err) && err.path === '/raea/runtimeLock');
   const noLockBackend = createRaeaBackend({});
   await assert.rejects(
     () => noLockBackend.open({ entry: 'demo.tsx' }),
@@ -314,11 +301,7 @@ test('D21 完整安装校验、requireBinary=false 回归与篡改 Fail-Closed (
   await fsp.writeFile(versionFile, `${VERSION}\n`, 'utf8');
 
   // sourceDir 路径穿越 → Fail-Closed
-  await fsp.writeFile(lockPath, JSON.stringify({
-    schemaVersion: 2,
-    sourceDir: '../../etc',
-    sourceTree: dirSha,
-  }), 'utf8');
+  await fsp.writeFile(lockPath, JSON.stringify({ schemaVersion: 2, sourceDir: '../../etc', sourceTree: dirSha }), 'utf8');
   assert.throws(() => verifyRaeaD21Lock({ repoRoot: repo, lockPath: relLockPath, binaryPath: binPath }), isCoreErrorUnavailable);
 });
 
@@ -403,6 +386,9 @@ test('RAEA 支持标准 FilmIR shot.module 场景打开并完成 renderFrame(0, 
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** worker 里只有超时定时器会绕开停机自身启动回收链（探测超时写死 5 s）：经 --import 预载把 ≥ 1 s 的超时提前到 1 s 触发，回收宽限等短定时器原样保留。 */
+const FAST_WORKER_TIMERS = `data:text/javascript,${encodeURIComponent('const real = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...rest) => real(fn, ms >= 1000 ? 1000 : ms, ...rest);')}`;
 
 /** /proc/<pid>/stat 的状态位；comm 可含空格与括号，故取最后一个 ')' 之后隔一位的字符。 */
 const statState = (stat) => stat[stat.lastIndexOf(')') + 2] ?? null;
@@ -504,12 +490,7 @@ test('RAEA 透传 shot.output.fps（含 24/1 与 30000/1001 有理数）并过�
 
 test('RAEA 取消（AbortSignal）与 close() 均彻底回收挂起中的原生孙进程，不留孤儿', async (t) => {
   const inst = await makeD21Install(t);
-  const backend = createRaeaBackend({
-    repoRoot: inst.repo,
-    lockPath: inst.relLockPath,
-    binaryPath: inst.binPath,
-    timeoutMs: 30_000,
-  });
+  const backend = createRaeaBackend({ repoRoot: inst.repo, lockPath: inst.relLockPath, binaryPath: inst.binPath, timeoutMs: 30_000 });
 
   // 1. AbortSignal 取消：确认原生孙进程已启动后触发 abort，校验孙进程退出（ESRCH）
   const pidFileAbort = path.join(inst.repo, 'raea-grandchild-abort.pid');
@@ -545,12 +526,7 @@ test(
   { skip: process.platform === 'win32' ? 'POSIX 进程组信号语义' : false },
   async (t) => {
     const inst = await makeD21Install(t);
-    const backend = createRaeaBackend({
-      repoRoot: inst.repo,
-      lockPath: inst.relLockPath,
-      binaryPath: inst.binPath,
-      timeoutMs: 30_000,
-    });
+    const backend = createRaeaBackend({ repoRoot: inst.repo, lockPath: inst.relLockPath, binaryPath: inst.binPath, timeoutMs: 30_000 });
 
     // 1. AbortSignal 取消：leader 收 SIGTERM 即退而孙进程免疫 SIGTERM——
     //    leader 的 exit 事件不得清掉组级 SIGKILL 定时器，否则孙进程成为孤儿继续占用 GPU。
@@ -590,3 +566,24 @@ test(
     }
   },
 );
+
+test('RAEA worker 停机排空：leader 已退、回收链仍在等组级升级时，close 必须等链发出 SIGKILL 后再退出', async (t) => {
+  if (process.platform === 'win32') return; // Windows 无 POSIX 进程组信号，本用例的前提（免疫 SIGTERM 的同组孙进程）不成立
+  const inst = await makeD21Install(t);
+  const drainPidFile = path.join(inst.binDir, 'hang-version.pid');
+  await fsp.writeFile(drainPidFile, '', 'utf8');
+  let grandchild = 0;
+  t.after(() => { if (grandchild > 0) { try { process.kill(grandchild, 'SIGKILL'); } catch { /* 已退出 */ } } }); // 断言失败也必须兜底清掉可能成为孤儿的孙进程
+  const backend = createRaeaBackend({
+    repoRoot: inst.repo, lockPath: inst.relLockPath, binaryPath: inst.binPath, timeoutMs: 30_000,
+    spawnFn: (cmd, args, opts) => spawn(cmd, ['--import', FAST_WORKER_TIMERS, ...args], opts),
+  });
+  const session = await backend.open({ entry: 'demo.tsx' });
+  // 探测超时启动一条不等待的回收链：leader 收 SIGTERM 即退（随之移出活跃集合），免疫 SIGTERM 的同组孙进程还在等组级升级。
+  const probeOutcome = session.probe({ frame: 0 }).then(() => null, (err) => err);
+  grandchild = await waitForPidFile(drainPidFile);
+  assert.equal(isPidAlive(grandchild), true, '停机前免疫 SIGTERM 的孙进程应存活');
+  assert.match(String((await probeOutcome)?.message), /probe 失败/);
+  await session.close();
+  assert.equal(await waitForPidExit(grandchild), true, 'session.close() 后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
+});

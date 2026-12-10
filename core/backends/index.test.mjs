@@ -379,6 +379,36 @@ test('EXP-PR56-R1-P2-1：plugin-manifest 字符串数组先 trim 再做 unsafeKe
   assert.throws(() => validatePluginManifest({ ...common, id: 'ext.qa', kind: 'qa-probe', metrics: [5] }), invalidValue('/manifest/metrics/0'));
 });
 
+/**
+ * 让真实 openDefaultWebGpuHost 一路走到 host.load 的最小假 GPU 栈：不碰 Dawn，读回恒交单色 RGBA。
+ * calls / disposed 记录宿主工厂探测与释放的次数，供断言装载的先后与资源不泄漏。
+ */
+function fakeGpuStack() {
+  const stats = { calls: 0, disposed: 0 };
+  const pixels = new Uint8Array(16).fill(200);
+  const device = { limits: { maxTextureDimension2D: 4096 }, addEventListener() {}, removeEventListener() {}, destroy() {} };
+  class WebGPURenderer {
+    constructor({ device: owned }) { this.backend = { isWebGPUBackend: true, device: owned }; }
+    async init() {}
+    setSize() {}
+    setRenderTarget() {}
+    async readRenderTargetPixelsAsync() { return pixels; }
+    async dispose() { stats.disposed += 1; }
+  }
+  return {
+    stats,
+    probe: async () => {
+      stats.calls += 1;
+      return {
+        available: true,
+        THREE: { WebGPURenderer, RenderTarget: class {}, SRGBColorSpace: 'srgb' },
+        TSL: {},
+        adapter: { features: [], requestDevice: async () => device },
+      };
+    },
+  };
+}
+
 test('默认 WebGPU 宿主的模块加载契约：字符串 module 只认调用方显式注入的 loadModule，缺省由契约桩以结构化错误拒绝', async () => {
   const entry = 'films/demo/out/shots/plan.mjs';
   // 契约桩：缺省加载器的全部行为就是这一条结构化错误；提示不得误导为可改传 { build } 对象（工厂入口只认字符串 module）。
@@ -403,6 +433,36 @@ test('默认 WebGPU 宿主的模块加载契约：字符串 module 只认调用�
   await assert.rejects(async () => backend.open({ ...shotPlan, module: { build() {} } }), /标准 CompiledShotPlan/);
   assert.equal(probeCalls, 1, '非法 module 不得触发宿主探测');
   assert.deepEqual(loaded, []);
+
+  // 宿主可用、未注入加载器：open() 真实走到默认宿主的 load(modulePath)，由契约桩拒绝，宿主随即被释放。
+  const noLoader = fakeGpuStack();
+  const bare = createRenderBackend({ id: 'webgpu', probe: async () => noLoader.probe() });
+  await assert.rejects(
+    () => bare.open(shotPlan),
+    (error) => error instanceof CoreError
+      && error.code === stubError.code && error.path === stubError.path
+      && error.received === stubError.received && error.expected === stubError.expected,
+  );
+  assert.equal(noLoader.stats.calls, 1, '默认宿主必须探测调用方注入的假 GPU 栈');
+  assert.equal(noLoader.stats.disposed, 1, '装载被拒后默认宿主必须已释放');
+
+  // 宿主可用、显式注入加载器：宿主就绪后以作品模块路径原样调用，装载出的作品对象就是会话渲染所用的那一个。
+  const stack = fakeGpuStack();
+  const calls = [];
+  const drawn = [];
+  const injected = createRenderBackend({
+    id: 'webgpu',
+    probe: async () => { calls.push('probe'); return stack.probe(); },
+    loadModule: async (modulePath) => { calls.push(modulePath); return { build: async () => ({ render: (f) => drawn.push(f) }) }; },
+  });
+  const session = await injected.open(shotPlan);
+  assert.deepEqual(calls, ['probe', entry], '装载必须在宿主探测之后，且传入的是作品模块路径原样');
+  const packet = await session.renderFrame(3, { format: 'rgba8' });
+  assert.equal(packet.frame, 3);
+  assert.deepEqual([...packet.pixels], new Array(16).fill(200));
+  assert.deepEqual(drawn, [3], '会话渲染必须落在注入加载器装载出的作品对象上');
+  await session.close();
+  assert.equal(stack.stats.disposed, 1, '会话关闭后默认宿主必须已释放');
 });
 
 test('PR95-default-webgpu-capabilities-match：默认宿主 capabilities 按真实实现收窄（仅 color pixels），注入宿主保留规范能力', () => {
