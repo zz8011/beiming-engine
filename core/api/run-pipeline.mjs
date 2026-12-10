@@ -109,8 +109,9 @@ function createStreamingPartWriter(plan, opts) {
         await renameWithRetry(partPath, targetOut, signal);
         partCreated = false;
         return targetOut;
-      } finally {
-        await cleanupPart();
+      } catch (error) {
+        await this.abort(error);
+        throw error;
       }
     },
     async abort(reason) {
@@ -287,12 +288,10 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   let nextCursor = 0;
   let deliveryChain = Promise.resolve();
   let closed = false;
-  let abortedDownstream = false;
+  let abortCleanup;
   let streamError = null;
 
   const abortDownstream = async (reason) => {
-    if (abortedDownstream) return;
-    abortedDownstream = true;
     closed = true;
     pendingByFrame.clear();
     if (streamingWriter) {
@@ -302,6 +301,9 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       try { await onAbort(reason); } catch (abortErr) { void abortErr; }
     }
   };
+
+  const startAbort = (reason) => (abortCleanup ??= abortDownstream(reason));
+  const onSignal = () => { void startAbort(opts.signal.reason); };
 
   let shots = plan.shots;
   if (selected) {
@@ -384,7 +386,7 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
       }
     } catch (err) {
       streamError ??= err;
-      await abortDownstream(err);
+      await startAbort(err);
       throw err;
     }
   };
@@ -451,6 +453,8 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
   let failed = false;
   let failReason = null;
   try {
+    opts.signal?.addEventListener('abort', onSignal, { once: true });
+    opts.signal?.throwIfAborted();
     // 外部执行器注入：executor 与 createExecutor 互斥；结果必须是带 execute 方法的非空对象（Fail-Closed）。
     if (opts.executor !== undefined && opts.createExecutor !== undefined) {
       throw invalid('executor 与 createExecutor 不能同时传入', '/options/executor', { executor: typeof opts.executor, createExecutor: typeof opts.createExecutor });
@@ -537,13 +541,14 @@ export async function captureRun(plan, opts, { selected = null, keepPixels = fal
     return writtenPath ? { id, job, frames, out: writtenPath } : { id, job, frames };
   } catch (err) {
     failed = true;
-    failReason = err;
-    throw err;
+    failReason = opts.signal?.aborted ? opts.signal.reason : err;
+    throw failReason;
   } finally {
+    opts.signal?.removeEventListener('abort', onSignal);
     closed = true;
     pendingByFrame.clear();
     if (failed || opts.signal?.aborted) {
-      await abortDownstream(failReason ?? opts.signal?.reason);
+      await startAbort(failReason ?? opts.signal?.reason);
     }
     // 先置关闭标记并（失败/取消时）先行触发 onAbort / streamingWriter.abort 解除下游背压，再循环排空在途投递链，杜绝死等与失败后的残档与回调。
     let drained = null;

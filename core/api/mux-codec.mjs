@@ -99,7 +99,13 @@ export function packetToMuxBytes(packet, targetPixFmt) {
   const linear = packet.colorSpace === 'linear-rec709';
   if (targetPixFmt === 'rgba') {
     if (packet.format === 'rgba8') {
-      return Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength);
+      const bytes = Buffer.from(packet.pixels.buffer, packet.pixels.byteOffset, packet.pixels.byteLength);
+      if (!linear) return bytes;
+      const encoded = Buffer.from(bytes);
+      for (let i = 0; i < encoded.length; i += 4) {
+        for (let c = 0; c < 3; c++) encoded[i + c] = toSrgbByte(bytes[i + c] / 255, true);
+      }
+      return encoded;
     }
     const out = Buffer.allocUnsafe(count * 4);
     if (packet.format === 'rgba16f') {

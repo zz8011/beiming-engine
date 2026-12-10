@@ -89,7 +89,7 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
     snapshot[next.seq] = view(next);
     const counts = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
     for (const shard of snapshot) counts[shard.state] += 1;
-    await persist(next.jobId, rollupStatus(counts), snapshot, current);
+    await persist(next.jobId, current.status === 'cancelled' ? 'cancelled' : rollupStatus(counts), snapshot, current);
     shards.set(next.shardId, next);
   }
 
@@ -102,17 +102,24 @@ export function createLegacyJobStoreAdapter(legacyStore, { now = () => Date.now(
         if (byJob.has(id) || await read(id)) throw conflict(id);
         const input = { id, filmId: job.filmId ?? null, backend: job.backend, deviceClass: job.deviceClass,
           status: 'queued', payload: job.payload ?? null };
+        const initial = initialShards(id, normalized);
         if (fsApi) {
           const filmId = job.filmId ?? id;
           Object.assign(input, { filmId: fsFilmId(filmId), kind: job.kind ?? 'render', payload: job.payload ?? {},
-            meta: { filmId, rev: 0, shards: initialShards(id, normalized) } });
+            meta: { filmId, rev: 0, shards: initial } });
+        } else {
+          input.shards = initial;
         }
         let record;
         try { record = fsApi ? await legacyStore.createJob(input) : await legacyStore.enqueueJob(input); }
         catch (err) { if (err?.code === 'busy.rev-conflict') throw conflict(id); throw err; }
         const jobId = needString(record?.id ?? record?.jobId ?? id, 'jobId');
         if (byJob.has(jobId)) throw conflict(jobId);
-        const records = fsApi && jobId === id ? input.meta.shards : initialShards(jobId, normalized);
+        const records = jobId === id ? initial : initialShards(jobId, normalized);
+        if (!fsApi && (jobId !== id || !Array.isArray(record?.shards))) {
+          // 部分旧接口仅返回 ID，或仅在 updateJob 中接受分片快照。
+          if (jobId !== id || !Array.isArray((await read(jobId))?.shards)) await legacyStore.updateJob(jobId, { shards: records });
+        }
         const shardIds = indexShards(jobId, records);
         return Object.freeze({ jobId, shardIds: Object.freeze(shardIds) });
       });

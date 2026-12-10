@@ -130,7 +130,7 @@ export function normalizeDeviceClasses(caps) {
   const classes = [];
   if (listed !== undefined) {
     if (!Array.isArray(listed) || listed.length === 0) throw invalid('caps.deviceClasses 必须是非空数组');
-    listed.forEach((value, index) => classes.push(needDeviceClass(value, `caps.deviceClasses[${index}]`)));
+    for (const [index, value] of listed.entries()) classes.push(needDeviceClass(value, `caps.deviceClasses[${index}]`));
   }
   if (single !== undefined) classes.push(needDeviceClass(single, 'caps.deviceClass'));
   return [...new Set(classes)];
@@ -273,7 +273,8 @@ export class SqliteJobStore {
     for (const row of db.prepare('SELECT state, COUNT(*) AS n FROM bm_shards WHERE job_id = ? GROUP BY state').all(jobId)) {
       if (Object.hasOwn(counts, row.state)) counts[row.state] = Number(row.n);
     }
-    db.prepare('UPDATE bm_jobs SET status = ?, rev = rev + 1, updated_at = ? WHERE job_id = ?').run(rollupStatus(counts), now, jobId);
+    db.prepare(`UPDATE bm_jobs SET status = CASE WHEN status = 'cancelled' THEN status ELSE ? END,
+      rev = rev + 1, updated_at = ? WHERE job_id = ?`).run(rollupStatus(counts), now, jobId);
   }
 
   async enqueue(job) {
