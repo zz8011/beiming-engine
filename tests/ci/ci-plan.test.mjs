@@ -82,7 +82,7 @@ test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只
   const x = area => `${area}x.mjs`;
   for (const [p, want] of [
     [x('audio/'), 'tests-beiming tests-media tests-rest-b | golden smoke tests-render-env tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-core-media tests-audio-py-a tests-audio-py-b tests-api-prod'],
-    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-beiming-api | core tests-beiming tests-rest-a tests-core-media tests-api-prod'],
+    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-api-prod'],
     [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
     [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | tests-beiming-a tests-beiming-b | core tests-beiming tests-rest-a tests-bench'],
     [x('beiming/infer/'), 'tests-beiming | tests-beiming-b | core tests-beiming'],
