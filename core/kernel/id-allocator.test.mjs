@@ -40,3 +40,15 @@ test('非法分配器入参与非法返回值按规范报错，异常后仍恢�
   assert.equal(outer, 'outer_1');
   assert.equal(hasActiveIdAllocator(), false);
 });
+
+test('异步回调在调用前拒绝，返回 Promise 时恢复外层分配器', () => {
+  const error = { name: 'CoreError', code: 'INVALID_ARGUMENT', path: '/idAllocator/fn' };
+  let entered = false;
+  withIdAllocator(3, () => {
+    assert.throws(() => withIdAllocator(8, async () => { entered = true; }), error);
+    assert.equal(entered, false);
+    assert.throws(() => withIdAllocator(8, () => Promise.resolve(1)), error);
+    assert.equal(allocateId(), 'id_3');
+  });
+  assert.equal(hasActiveIdAllocator(), false);
+});

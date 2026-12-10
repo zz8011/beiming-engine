@@ -353,3 +353,45 @@ test('applyPatchTransaction routes whole-collection removal, replacement, and mo
   assert.deepEqual(applyPatchTransaction({ shots: [{ id: 's1', in: 0, out: 24, cameraId: 'cam-a' }], cameras: [{ id: 'cam-a' }], output: { frames: 24 } }, [{ op: 'remove', path: '/cameras' }]).doc.shots, [{ id: 's1', in: 0, out: 24 }]);
   assert.deepEqual(applyPatchTransaction(makeTimelineDoc(), [{ op: 'remove', path: '/shots' }]).doc.events, []);
 });
+
+test('共享资源沿事件时间、嵌套音频和中间资源失效', () => {
+  const doc = makeTimelineDoc();
+  doc.assets.push({ id: 'tex', version: 1 });
+  doc.shaders = [{ id: 'sh', version: 1 }];
+  doc.shots[0].shaderRef = 'sh';
+  doc.shots[2].overlayRef = 'ov';
+  doc.overlays = [{ id: 'ov', assetRef: 'tex' }];
+  doc.events = [{ id: 'a', at: 2 }, { id: 'b', at: 'event(a) + 24', audio: { audioRef: 'tex' } }];
+  const edit = (path, value) => applyPatchTransaction(doc, [{ op: 'replace', path, value }]).dirty.shotIds;
+  assert.deepEqual(edit('/shaders/sh/version', 2), ['s1']);
+  assert.deepEqual(edit('/assets/tex/version', 2), ['s2', 's3']);
+  assert.deepEqual(edit('/events/a/at', 26), ['s1', 's2', 's3']);
+});
+
+test('生产 QA 区间、跨切点事件尾与镜头局部时钟随改时更新', () => {
+  const doc = makeTimelineDoc();
+  doc.events[0].end = 40;
+  doc.shots[1].actorClockOrigin = { hero: 24, other: 18 };
+  doc.qa = { holds: [{ from: 10, to: 24 }], intentional: [{ in: 24, out: 36 }], waivers: [{ frames: [24, 32] }] };
+  for (const out of [20, 28]) {
+    const rolled = retimeShot(doc, 's1', { out }, { mode: 'roll' }).doc;
+    assert.equal(rolled.events[0].end, 40);
+    assert.deepEqual(rolled.shots[1].actorClockOrigin, { hero: out, other: 18 });
+    assert.deepEqual(rolled.qa, { holds: [{ from: 10, to: out }], intentional: [{ in: out, out: 36 }], waivers: [{ frames: [out, 32] }] });
+  }
+  const ripple = retimeShot(doc, 's1', { out: 28 }).doc;
+  assert.deepEqual(ripple.shots[1].actorClockOrigin, { hero: 28, other: 22 });
+  assert.deepEqual(ripple.qa.waivers[0].frames, [28, 36]);
+  assert.deepEqual(applyPatchTransaction(doc, [{ op: 'replace', path: '/qa/intentional/0/out', value: 50 }]).dirty.shotIds, ['s2', 's3']);
+  failsWith('INVALID_RETIME_CONFLICT', doc, d => retimeShot(d, 's1', { out: 33 }, { mode: 'roll' }));
+});
+
+test('策略级联与摘除都须通过封存检查', () => {
+  const op = [{ op: 'remove', path: '/shots/s' }];
+  const doc = { shots: [{ id: 's' }], events: [{ id: 'e', shotId: 's', sampleIndex: 123 }] };
+  sealDerivedFields(doc.events[0], ['sampleIndex']);
+  failsWith('INVALID_DERIVED_FIELD_MUTATION', doc, d => applyPatchTransaction(d, op));
+  const other = { shots: [{ id: 's' }], overlays: [{ id: 'o', shotId: 's' }] };
+  sealDerivedFields(other.overlays[0], ['shotId']);
+  failsWith('INVALID_DERIVED_FIELD_MUTATION', other, d => applyPatchTransaction(d, op));
+});

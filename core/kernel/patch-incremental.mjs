@@ -10,7 +10,7 @@ const ROOT_DERIVED = new Set(['lockHash', 'compileMs', 'jobId']);
 const SHOT_DERIVED = new Set(['deviceClass', 'canonicalBackend']);
 const EVENT_DERIVED = new Set(['sampleIndex']);
 const GLOBAL_TOP_KEYS = Object.freeze(['irVersion', 'id', 'seed', 'output', 'delivery', 'drive', 'extensions', 'posterFrame', 'actorClockOrigin', 'qa']);
-const UNTOUCHED_COLLECTIONS = Object.freeze(['assets', 'overlays', 'transitions', 'layers', 'cues', 'styles', 'packs', 'cards', 'cameras', 'buses', 'colors', 'tracks', 'audio']);
+const UNTOUCHED_COLLECTIONS = Object.freeze(['assets', 'overlays', 'transitions', 'layers', 'cues', 'styles', 'packs', 'cards', 'cameras', 'buses', 'colors', 'shaders', 'tracks', 'audio']);
 
 const isUint = (v) => Number.isSafeInteger(v) && v >= 0;
 const isPosInt = (v) => Number.isSafeInteger(v) && v > 0;
@@ -86,14 +86,56 @@ export function binarySearchShotAtFrame(shots, frame) {
   return null;
 }
 
+const TIMING_EXPR = /^(?:cut\((\d+)\)|event\(([^()]+)\))(?:\s*([+-])\s*(\d+))?$/;
+
+export function shotIdsAtFrame(shots, frame) {
+  if (!Array.isArray(shots) || !isUint(frame)) return [];
+  return shots.filter(s => plainRecord(s) && typeof s.id === 'string' && isUint(s.in) && isPosInt(s.out) && frame >= s.in && frame < s.out).map(s => s.id);
+}
+
+export function eventShotLookup(doc, eventsById) {
+  const shots = doc.shots ?? [];
+  const frames = new Map();
+  function frameOf(event) {
+    const chain = [], active = new Set();
+    let frame;
+    while (event && !active.has(event)) {
+      if (frames.has(event)) { frame = frames.get(event); break; }
+      if (isUint(event.frame) || isUint(event.at)) { frame = isUint(event.frame) ? event.frame : event.at; break; }
+      const match = typeof event.at === 'string' && TIMING_EXPR.exec(event.at.trim());
+      if (!match) break;
+      active.add(event);
+      chain.push({ event, offset: Number(match[4] ?? 0) * (match[3] === '-' ? -1 : 1) });
+      if (match[1] !== undefined) {
+        const cut = Number(match[1]);
+        frame = cut === shots.length ? shots.at(-1)?.out : shots[cut]?.in;
+        break;
+      }
+      event = eventsById.get(match[2])?.item;
+    }
+    while (chain.length) {
+      const step = chain.pop();
+      frame = isUint(frame) ? frame + step.offset : undefined;
+      frames.set(step.event, frame);
+    }
+    return frame;
+  }
+  return function eventShotIdsInDoc(event) {
+    if (!event) return [];
+    const ids = new Set([event.shot, event.shotId].filter(id => typeof id === 'string' && id));
+    for (const id of shotIdsAtFrame(shots, frameOf(event))) ids.add(id);
+    const cut = typeof event.at === 'string' && TIMING_EXPR.exec(event.at.trim());
+    if (cut && cut[1] !== undefined && !Number(cut[4]) && !isUint(event.frame)) {
+      const previous = shots[Number(cut[1]) - 1];
+      if (typeof previous?.id === 'string') ids.add(previous.id);
+    }
+    return ids;
+  };
+}
+
 function eventDepsOf(ev) {
-  const deps = [];
-  if (!plainRecord(ev)) return deps;
-  if (typeof ev.parentId === 'string' && ev.parentId) deps.push(ev.parentId);
-  if (typeof ev.parentEventId === 'string' && ev.parentEventId) deps.push(ev.parentEventId);
-  const atDep = extractEventDependency(ev.at);
-  if (typeof atDep === 'string' && atDep) deps.push(atDep);
-  return deps;
+  return [...new Set([ev?.parentId, ev?.parentEventId, extractEventDependency(ev?.at)]
+    .filter(id => typeof id === 'string' && id))];
 }
 
 function resolveNumericOrIdSlot(arr, idMap, seg) {
@@ -155,18 +197,25 @@ export function createIndexedFilmStore(initialDoc) {
     return out;
   }
 
-  function assertNoEventCycle(startId, nextNode) {
-    const visited = new Set([startId]);
-    let curDeps = eventDepsOf(nextNode);
-    while (curDeps.length > 0) {
-      const nextLayer = [];
-      for (const dep of curDeps) {
-        if (visited.has(dep)) fail('INVALID_REFERENCE_CYCLE', `/events/${startId}`, '无环父事件依赖链', dep);
-        visited.add(dep);
-        const slot = eventById.get(dep);
-        if (slot !== undefined) nextLayer.push(...eventDepsOf(events[slot]));
+  function assertNoEventCycles(roots, stagedEvents) {
+    const done = new Set();
+    const active = new Set();
+    for (const root of roots) {
+      const stack = [{ id: root, leaving: false }];
+      while (stack.length) {
+        const { id, leaving } = stack.pop();
+        if (leaving) {
+          active.delete(id);
+          done.add(id);
+        } else if (!done.has(id)) {
+          if (active.has(id)) fail('INVALID_REFERENCE_CYCLE', `/events/${root}`, '无环父事件依赖链', id);
+          active.add(id);
+          stack.push({ id, leaving: true });
+          const slot = eventById.get(id);
+          const node = stagedEvents.get(slot)?.next ?? events[slot];
+          for (const dep of eventDepsOf(node)) stack.push({ id: dep, leaving: false });
+        }
       }
-      curDeps = nextLayer;
     }
   }
 
@@ -180,6 +229,7 @@ export function createIndexedFilmStore(initialDoc) {
     }
     const stagedShots = new Map();
     const stagedEvents = new Map();
+    const topologyRoots = new Set();
 
     for (const op of ops) {
       if (!plainRecord(op) || (op.op !== 'set' && op.op !== 'replace')) {
@@ -212,7 +262,7 @@ export function createIndexedFilmStore(initialDoc) {
         const base = stagedEvents.has(slot) ? stagedEvents.get(slot).next : prev;
         const next = cowSetOnNode(base, [field, ...rest], value, op.op, op.path);
         if (field === 'parentId' || field === 'parentEventId' || field === 'at') {
-          if (typeof next.id === 'string') assertNoEventCycle(next.id, next);
+          if (typeof next.id === 'string') topologyRoots.add(next.id);
         }
         stagedEvents.set(slot, { prev, next });
       } else {
@@ -220,10 +270,18 @@ export function createIndexedFilmStore(initialDoc) {
       }
     }
 
+    assertNoEventCycles(topologyRoots, stagedEvents);
+
     // All validations succeeded — commit O(|ops|) slots and compute exact before ∪ after dirty scopes.
     const dirtyShots = new Set();
     const dirtyTracks = new Set();
     const dirtyEvents = new Set();
+    let global = false;
+    function markEventShots(ev) {
+      const ids = findShotIdForEvent(ev);
+      if (!ids.length && typeof ev.at === 'string') global = true;
+      for (const id of ids) dirtyShots.add(id);
+    }
 
     for (const [slot, { prev, next }] of stagedShots.entries()) {
       shots[slot] = next;
@@ -254,8 +312,8 @@ export function createIndexedFilmStore(initialDoc) {
         dirtyEvents.add(eid);
         queue.push(eid);
       }
-      for (const sid of findShotIdForEvent(prev)) dirtyShots.add(sid);
-      for (const sid of findShotIdForEvent(next)) dirtyShots.add(sid);
+      markEventShots(prev);
+      markEventShots(next);
       if (typeof prev?.trackId === 'string') dirtyTracks.add(prev.trackId);
       if (typeof next?.trackId === 'string') dirtyTracks.add(next.trackId);
     }
@@ -269,7 +327,7 @@ export function createIndexedFilmStore(initialDoc) {
         const slot = eventById.get(depId);
         if (slot !== undefined) {
           const ev = events[slot];
-          for (const sid of findShotIdForEvent(ev)) dirtyShots.add(sid);
+          markEventShots(ev);
           if (typeof ev?.trackId === 'string') dirtyTracks.add(ev.trackId);
         }
       }
@@ -282,7 +340,7 @@ export function createIndexedFilmStore(initialDoc) {
         shotIds: Array.from(dirtyShots).sort(),
         trackIds: Array.from(dirtyTracks).sort(),
         eventIds: Array.from(dirtyEvents).sort(),
-        global: false,
+        global,
       },
       mutatedNodes: stagedShots.size + stagedEvents.size,
       normalized: true,

@@ -73,6 +73,7 @@ export const REF_MANIFEST = Object.freeze([
   rule('eventAudio.audioRef', 'event', 'events[].audio', 'audioRef', 'asset', 'ref', 'freeze', 'preserve'),
   rule('layer.assetRef', 'layer', 'layers', 'assetRef', 'asset', 'ref', 'freeze', 'preserve'),
   rule('layer.maskRef', 'layer', 'layers', 'maskRef', 'asset', 'ref', 'drop', 'preserve'),
+  rule('overlay.assetRef', 'overlay', 'overlays', 'assetRef', 'asset', 'ref', 'freeze', 'preserve'),
   rule('overlay.styleRef', 'overlay', 'overlays', 'styleRef', 'style', 'ref', 'freeze', 'preserve'),
   rule('film.styleRef', 'film', '', 'styleRef', 'style', 'ref', 'freeze', 'preserve'),
   rule('film.colorRef', 'film', '', 'colorRef', 'color', 'ref', 'freeze', 'preserve'),
@@ -265,6 +266,25 @@ export function discoverReferences(doc, manifest = REF_MANIFEST) {
   return refs;
 }
 
+// 每份文档独立回溯共享资源的消费者，避免把变更前后的边拼成不存在的链。
+export function* affectedResourceReferences(doc, manifest, changedResources) {
+  const consumers = new Map();
+  for (const ref of discoverReferences(doc, manifest)) {
+    const key = `${ref.targetNamespace}::${ref.value}`;
+    if (!consumers.has(key)) consumers.set(key, []);
+    consumers.get(key).push(ref);
+  }
+  const pending = new Set(changedResources);
+  for (const key of pending) {
+    for (const ref of consumers.get(key) ?? []) {
+      yield ref;
+      if (ref.ownerNamespace === 'shot' || ref.ownerNamespace === 'track') continue;
+      const id = ref.ownerNamespace === 'event' ? doc.events?.[ref.ownerPath.split('/')[2]]?.id : ref.ownerId;
+      if (id) pending.add(`${ref.ownerNamespace}::${id}`);
+    }
+  }
+}
+
 export function validateParentCycles(doc, manifest = REF_MANIFEST, opts = {}) {
   if (!plainRecord(doc)) return true;
   const strictParentExists = opts.strictParentExists === true;
@@ -389,23 +409,26 @@ export function applyDeletePolicy(doc, targetNamespace, deletedId, manifest = RE
   }
   const working = opts.inPlace ? doc : deepClonePlain(doc);
   const refs = discoverReferences(working, manifest);
-  const deletedKeys = new Set([`${targetNamespace}::${deletedId}`]);
-  const queue = [{ namespace: targetNamespace, id: deletedId }];
+  const rootScopes = new Map(Object.entries(COLLECTION_NAMESPACE_MAP).map(([path, ns]) => [ns, `/${path.replaceAll('.', '/')}`]));
+  const entityKey = (scope, ns, id) => JSON.stringify([scope, ns, id]);
+  const targetKey = ref => entityKey(ref.kind === 'parent' && ref.ownerNamespace === ref.targetNamespace
+    ? ref.scopeKey : rootScopes.get(ref.targetNamespace), ref.targetNamespace, ref.value);
+  const first = entityKey(opts.scopeKey ?? rootScopes.get(targetNamespace), targetNamespace, deletedId);
+  const deletedKeys = new Set([first]);
+  const queue = [first];
   const cascadedPaths = new Set();
 
-  // Phase 1: 收集完整级联删除闭包，并在任何变更前执行 freeze 阻断检查
-  while (queue.length > 0) {
-    const current = queue.shift();
+  for (const current of queue) {
     for (const ref of refs) {
-      if (ref.targetNamespace !== current.namespace || ref.value !== current.id) continue;
+      if (targetKey(ref) !== current) continue;
       if (cascadedPaths.has(ref.ownerPath)) continue;
       if (ref.onDelete === 'cascade' && ref.ownerPath) {
         cascadedPaths.add(ref.ownerPath);
         if (ref.ownerId) {
-          const nextKey = `${ref.ownerNamespace}::${ref.ownerId}`;
+          const nextKey = entityKey(ref.scopeKey, ref.ownerNamespace, ref.ownerId);
           if (!deletedKeys.has(nextKey)) {
             deletedKeys.add(nextKey);
-            queue.push({ namespace: ref.ownerNamespace, id: ref.ownerId });
+            queue.push(nextKey);
           }
         }
       }
@@ -414,7 +437,7 @@ export function applyDeletePolicy(doc, targetNamespace, deletedId, manifest = RE
 
   for (const ref of refs) {
     if (cascadedPaths.has(ref.ownerPath)) continue;
-    if (ref.onDelete === 'freeze' && deletedKeys.has(`${ref.targetNamespace}::${ref.value}`)) {
+    if (ref.onDelete === 'freeze' && deletedKeys.has(targetKey(ref))) {
       throw new CoreError({
         code: 'INVALID_REFERENCE_FROZEN',
         path: ref.path,
@@ -424,20 +447,19 @@ export function applyDeletePolicy(doc, targetNamespace, deletedId, manifest = RE
     }
   }
 
-  // Phase 2: 提交 drop 与 cascade 变更（严格单遍、无回滚残余）
   const dropped = [];
   const cascaded = [];
+  const drops = refs.filter(ref => ref.onDelete === 'drop' && !cascadedPaths.has(ref.ownerPath) && deletedKeys.has(targetKey(ref)));
+  for (const path of cascadedPaths) opts.beforeRemove?.(path);
+  for (const ref of drops) opts.beforeRemove?.(ref.path);
+  const dropPaths = new Set(drops.map(ref => ref.path));
   for (const entry of manifest) {
     if (entry.onDelete !== 'drop') continue;
-    const owners = resolveCollectionOwners(working, entry.collectionPath);
-    for (const item of owners) {
-      if (cascadedPaths.has(item.ownerPath)) continue;
-      if (!Object.hasOwn(item.owner, entry.field)) continue;
-      const val = item.owner[entry.field];
-      if (typeof val === 'string' && deletedKeys.has(`${entry.targetNamespace}::${val}`)) {
-        delete item.owner[entry.field];
-        dropped.push({ path: pointer(item.ownerPath, entry.field), targetNamespace: entry.targetNamespace, value: val });
-      }
+    for (const item of resolveCollectionOwners(working, entry.collectionPath)) {
+      const path = pointer(item.ownerPath, entry.field);
+      if (!dropPaths.delete(path)) continue;
+      dropped.push({ path, targetNamespace: entry.targetNamespace, value: item.owner[entry.field] });
+      delete item.owner[entry.field];
     }
   }
 

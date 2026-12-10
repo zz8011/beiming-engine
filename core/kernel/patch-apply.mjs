@@ -4,10 +4,10 @@
 // 做法参考 pascalorg/editor@470a4857:packages/core/src/store/history-invalidation.ts:6-63
 import { CoreError, plainRecord, pointer, unsafeKey } from './errors.mjs';
 import {
-  COLLECTION_NAMESPACE_MAP, REF_MANIFEST, applyDeletePolicy,
+  affectedResourceReferences, COLLECTION_NAMESPACE_MAP, REF_MANIFEST, applyDeletePolicy,
   discoverReferences, extractEventDependency, validateParentCycles,
 } from './ref-manifest.mjs';
-import { tryComputeLocalizedDirtyScopes } from './patch-incremental.mjs';
+import { eventShotLookup, shotIdsAtFrame, tryComputeLocalizedDirtyScopes } from './patch-incremental.mjs';
 
 // 模块私有 Symbol：防止外部伪造凭证篡改编译派生字段，且对 JSON.stringify / Object.keys 零泄漏。
 const DERIVED_WRITE_TOKEN = Symbol('beiming.kernel.derived-write-token');
@@ -25,11 +25,10 @@ const AUDIO_GLOBAL_KEYS = Object.freeze(['mode', 'loudness', 'truePeak', 'script
 const SHARED_COLLECTIONS = Object.freeze([
   ['assets', 'asset'], ['overlays', 'overlay'], ['transitions', 'transition'], ['layers', 'layer'],
   ['cues', 'cue'], ['styles', 'style'], ['packs', 'pack'], ['cards', 'card'],
-  ['audio.narration', 'narration'], ['cameras', 'camera'], ['buses', 'bus'], ['colors', 'color'],
+  ['audio.narration', 'narration'], ['cameras', 'camera'], ['buses', 'bus'], ['colors', 'color'], ['shaders', 'shader'],
 ]);
 const KEYED_COLLECTIONS = Object.freeze(['shots', 'tracks', 'events', 'assets', 'overlays', 'transitions', 'layers', 'cues', 'styles', 'packs', 'cards', 'nodes']);
 const PATCH_KINDS = Object.freeze(['set', 'replace', 'add', 'remove', 'move', 'rename']);
-const CUT_EXPR_RE = /^cut\((\d+)\)(?:\s*([+-])\s*(\d+))?$/;
 
 const isUint = v => Number.isSafeInteger(v) && v >= 0;
 const isPosInt = v => Number.isSafeInteger(v) && v > 0;
@@ -179,8 +178,14 @@ function collectQaRangeList(doc) {
     const arr = doc.qa[key];
     if (!Array.isArray(arr)) continue;
     arr.forEach((e, i) => {
-      if (Array.isArray(e) && e.length >= 2 && Number.isSafeInteger(e[0]) && Number.isSafeInteger(e[1])) list.push({ path: `/qa/${key}/${i}`, getA: () => e[0], getB: () => e[1], setA: v => { e[0] = v; }, setB: v => { e[1] = v; } });
-      else if (plainRecord(e) && Number.isSafeInteger(e.start) && Number.isSafeInteger(e.end)) list.push({ path: `/qa/${key}/${i}`, getA: () => e.start, getB: () => e.end, setA: v => { e.start = v; }, setB: v => { e.end = v; } });
+      const range = key === 'waivers' && Array.isArray(e?.frames) ? e.frames : e;
+      if (!Array.isArray(range) && !plainRecord(range)) return;
+      const [a, b] = Array.isArray(range) ? [0, 1] : 'in' in range || 'out' in range ? ['in', 'out']
+        : 'from' in range || 'to' in range ? ['from', 'to'] : ['start', 'end'];
+      if (Number.isSafeInteger(range[a]) && Number.isSafeInteger(range[b])) list.push({
+        path: `/qa/${key}/${i}`, getA: () => range[a], getB: () => range[b],
+        setA: v => { range[a] = v; }, setB: v => { range[b] = v; },
+      });
     });
   }
   return list;
@@ -221,7 +226,7 @@ function runRetimeShotInPlace(working, shotId, change, mode) {
         if (evShot === shot.id) {
           if (ev.frame >= newOut) conflicts.push(`/events/${i}: 事件帧 ${ev.frame} >= ${newOut}`);
           else if (isUint(ev.end) && ev.end === oldOut) commits.push(() => { ev.end = newOut; });
-          else if (isUint(ev.end) && ev.end > newOut) conflicts.push(`/events/${i}: 事件终点 ${ev.end} > ${newOut}`);
+          else if (isUint(ev.end) && ev.end > newOut && ev.end <= oldOut) conflicts.push(`/events/${i}: 事件终点 ${ev.end} > ${newOut}`);
         } else if (ev.frame === oldOut) {
           // 贴旧切点起播的区间事件（下镜绑定或无镜头绑定）：预检推进后不得倒置成负时长
           if (isUint(ev.end) && ev.end !== oldOut && ev.end <= newOut) conflicts.push(`/events/${i}: 事件终点 ${ev.end} <= ${newOut}`);
@@ -236,9 +241,9 @@ function runRetimeShotInPlace(working, shotId, change, mode) {
     }
     for (const r of qaRanges) {
       const a = r.getA(), b = r.getB();
-      if (b <= lo || a >= hi || (a < lo && b > hi)) continue;
       if (a === oldOut && newOut < b) commits.push(() => r.setA(newOut));
       else if (b === oldOut && a < newOut) commits.push(() => r.setB(newOut));
+      else if (a !== oldOut && b !== oldOut && (b <= lo || a >= hi || (a < lo && b > hi))) continue;
       else conflicts.push(`${r.path}: QA 区间 [${a}, ${b}] 与滚动窗口 [${lo}, ${hi}) 冲突`);
     }
     for (let i = 0; i < audioTracks.length; i++) {
@@ -251,6 +256,9 @@ function runRetimeShotInPlace(working, shotId, change, mode) {
     if (conflicts.length) fail('INVALID_RETIME_CONFLICT', `/shots/${idx}`, 'roll 窗口内无冲突事件/QA 区间/音轨', conflicts);
     shot.out = newOut;
     nextShot.in = newOut;
+    for (const [track, frame] of Object.entries(nextShot.actorClockOrigin ?? {})) {
+      if (frame === oldOut) nextShot.actorClockOrigin[track] = newOut;
+    }
     for (const fn of commits) fn();
     for (const k of plainRecord(working.actorClockOrigin) ? Object.keys(working.actorClockOrigin) : []) if (working.actorClockOrigin[k] === oldOut) working.actorClockOrigin[k] = newOut;
     return { shotId, mode, oldOut, newOut, delta, shiftedShots: [shot.id, nextShot.id] };
@@ -285,6 +293,10 @@ function runRetimeShotInPlace(working, shotId, change, mode) {
   for (let j = idx + 1; j < working.shots.length; j++) {
     working.shots[j].in += delta;
     working.shots[j].out += delta;
+    const origins = working.shots[j].actorClockOrigin;
+    for (const [track, frame] of Object.entries(origins ?? {})) {
+      if (Number.isSafeInteger(frame)) origins[track] += delta;
+    }
     if (typeof working.shots[j].id === 'string') shiftedShots.push(working.shots[j].id);
   }
   for (const k of plainRecord(working.actorClockOrigin) ? Object.keys(working.actorClockOrigin) : []) if (Number.isSafeInteger(working.actorClockOrigin[k]) && working.actorClockOrigin[k] >= oldOut) working.actorClockOrigin[k] += delta;
@@ -306,36 +318,6 @@ function getCollectionArray(doc, dotPath) {
   let cur = doc;
   for (const p of dotPath.split('.')) { if (!plainRecord(cur) || !Object.hasOwn(cur, p)) return []; cur = cur[p]; }
   return Array.isArray(cur) ? cur : [];
-}
-
-function shotIdsAtFrame(shots, frame) {
-  if (!Array.isArray(shots) || !isUint(frame)) return [];
-  return shots.filter(s => plainRecord(s) && typeof s.id === 'string' && isUint(s.in) && isPosInt(s.out) && frame >= s.in && frame < s.out).map(s => s.id);
-}
-
-function eventShotIdsInDoc(ev, doc) {
-  const ids = new Set();
-  if (!plainRecord(ev) || !plainRecord(doc)) return ids;
-  if (typeof ev.shotId === 'string' && ev.shotId) ids.add(ev.shotId);
-  if (typeof ev.shot === 'string' && ev.shot) ids.add(ev.shot);
-  const shots = Array.isArray(doc.shots) ? doc.shots : [];
-  if (isUint(ev.frame)) shotIdsAtFrame(shots, ev.frame).forEach(id => ids.add(id));
-  else if (isUint(ev.at)) shotIdsAtFrame(shots, ev.at).forEach(id => ids.add(id));
-  else if (typeof ev.at === 'string') {
-    const m = CUT_EXPR_RE.exec(ev.at.trim());
-    if (m && shots.length) {
-      const cutIdx = Number(m[1]), off = Number(m[3] ?? 0) * (m[2] === '-' ? -1 : 1);
-      const base = cutIdx === shots.length ? shots.at(-1)?.out : shots[cutIdx]?.in;
-      if (isUint(base)) {
-        shotIdsAtFrame(shots, base + off).forEach(id => ids.add(id));
-        if (off === 0) {
-          if (cutIdx > 0 && typeof shots[cutIdx - 1]?.id === 'string') ids.add(shots[cutIdx - 1].id);
-          if (cutIdx < shots.length && typeof shots[cutIdx]?.id === 'string') ids.add(shots[cutIdx].id);
-        }
-      }
-    }
-  }
-  return ids;
 }
 
 const trackKey = (t, i, prefix) => (plainRecord(t) && (typeof t.id === 'string' && t.id ? t.id : (typeof t.bus === 'string' && t.bus ? `${prefix}:${t.bus}` : (typeof t.path === 'string' && t.path ? `${prefix}:${t.path}` : null)))) ?? `${prefix}#${i}`;
@@ -379,6 +361,7 @@ export function computeDirtyScopes(prevDoc, nextDoc, ops = [], manifest = REF_MA
 
   const prevEvs = indexByKey(prev.events, (e, i) => (plainRecord(e) && typeof e.id === 'string' ? e.id : `ev#${i}`));
   const nextEvs = indexByKey(next.events, (e, i) => (plainRecord(e) && typeof e.id === 'string' ? e.id : `ev#${i}`));
+  const beforeShots = eventShotLookup(prev, prevEvs), afterShots = eventShotLookup(next, nextEvs);
   const dirtyEventIds = new Set();
   for (const eid of new Set([...prevEvs.keys(), ...nextEvs.keys()])) {
     if (!deepEqual(prevEvs.get(eid)?.item, nextEvs.get(eid)?.item)) dirtyEventIds.add(eid);
@@ -394,8 +377,8 @@ export function computeDirtyScopes(prevDoc, nextDoc, ops = [], manifest = REF_MA
   while (queue.length) for (const depId of evDeps.get(queue.shift()) ?? []) if (!dirtyEventIds.has(depId)) { dirtyEventIds.add(depId); queue.push(depId); }
   for (const eid of dirtyEventIds) {
     const a = prevEvs.get(eid)?.item, b = nextEvs.get(eid)?.item;
-    eventShotIdsInDoc(a, prev).forEach(s => shotIds.add(s));
-    eventShotIdsInDoc(b, next).forEach(s => shotIds.add(s));
+    beforeShots(a).forEach(s => shotIds.add(s));
+    afterShots(b).forEach(s => shotIds.add(s));
     if (typeof a?.trackId === 'string') trackIds.add(a.trackId);
     if (typeof b?.trackId === 'string') trackIds.add(b.trackId);
   }
@@ -416,10 +399,18 @@ export function computeDirtyScopes(prevDoc, nextDoc, ops = [], manifest = REF_MA
       }
     }
   }
-  for (const ref of changedResources.size ? [...discoverReferences(prev, manifest), ...discoverReferences(next, manifest)] : []) {
-    if (!changedResources.has(`${ref.targetNamespace}::${ref.value}`)) continue;
-    if (ref.ownerShotId) shotIds.add(ref.ownerShotId);
-    if (ref.ownerTrackId) trackIds.add(ref.ownerTrackId);
+  if (changedResources.size) {
+    for (const [doc, shotsOfEvent] of [[prev, beforeShots], [next, afterShots]]) {
+      for (const ref of affectedResourceReferences(doc, manifest, changedResources)) {
+        if (ref.ownerShotId) shotIds.add(ref.ownerShotId);
+        if (ref.ownerTrackId) trackIds.add(ref.ownerTrackId);
+        if (ref.ownerNamespace === 'event') {
+          const event = doc.events?.[ref.ownerPath.split('/')[2]];
+          shotsOfEvent(event).forEach(id => shotIds.add(id));
+          if (event?.trackId) trackIds.add(event.trackId);
+        }
+      }
+    }
   }
   // 局部帧元数据（posterFrame / actorClockOrigin / qa 区间）按重叠镜头精准失效，不误伤无关镜头或触发全片重算。
   const markFrame = (shots, frame) => shotIdsAtFrame(shots, frame).forEach(s => shotIds.add(s));
@@ -490,12 +481,17 @@ function insertAtArray(arr, key, value, segments, parentPath, opPath, sealedMap,
 // 受控集合内已登记实体 ID（仅字符串 id）。整集合删除/替换/搬移、祖先容器变更与单元素删除/改 id 同源：操作前有而现在缺失的 ID 逐一套用删除策略。
 const collectEntityIds = arr => Array.isArray(arr) ? arr.filter(x => plainRecord(x) && typeof x.id === 'string').map(x => x.id) : [];
 
-function enforceRemovedEntities(working, colKey, prevIds, manifest) {
+function enforceRemovedEntities(working, colKey, prevIds, manifest, sealedMap) {
   const kept = new Set(collectEntityIds(getCollectionArray(working, colKey))), gone = prevIds.filter(id => !kept.has(id));
   if (!gone.length) return;
   // 无任何引用指向的实体套用策略等价于空操作，直接跳过，避免整集合增删时逐实体全表扫描
   const ns = COLLECTION_NAMESPACE_MAP[colKey], hit = new Set(discoverReferences(working, manifest).map(ref => `${ref.targetNamespace}::${ref.value}`));
-  for (const id of gone) if (hit.has(`${ns}::${id}`)) applyDeletePolicy(working, ns, id, manifest, { inPlace: true });
+  const beforeRemove = path => {
+    const segments = parsePath(path);
+    const { parent, key, parentPath } = resolveContainer(working, segments, path);
+    assertNotSealed(segments, parent, key, parentPath, sealedMap, parent[key], undefined, 'remove');
+  };
+  for (const id of gone) if (hit.has(`${ns}::${id}`)) applyDeletePolicy(working, ns, id, manifest, { inPlace: true, beforeRemove });
 }
 
 // 仅当 op 触及路径（move 含源与目标）是受控集合本身、其祖先或其直接元素（含元素 id 字段）时才需比对实体增减。
@@ -583,7 +579,7 @@ export function applyPatchTransaction(doc, opsOrEnvelope, opts = {}) {
     // 事务内逐步执行：每条操作后立即对其触及的受控集合补齐删除策略，保证等价编辑（整集合增删）不绕过引用冻结与级联。
     const related = relatedCollectionsOf(op), prev = related.map(colKey => collectEntityIds(getCollectionArray(working, colKey)));
     applySingleOp(working, op, sealedMap, manifest, retimeResults);
-    related.forEach((colKey, i) => enforceRemovedEntities(working, colKey, prev[i], manifest));
+    related.forEach((colKey, i) => enforceRemovedEntities(working, colKey, prev[i], manifest, sealedMap));
   }
   normalizeDocument(working, manifest, opts);
   for (const [obj, fields] of sealedMap.entries()) sealDerivedFields(obj, Array.from(fields));
