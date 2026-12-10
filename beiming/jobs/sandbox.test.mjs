@@ -1644,13 +1644,25 @@ test('A13-31 冷编译预算、失败退避与缓存目录回收', async (t) => 
   assert.equal(fs.readdirSync(tmp).length, 1);
   assert.match(scripts[0], /\$cutoff = \[DateTimeOffset\]::FromUnixTimeMilliseconds\(10000\)/);
   assert.match(scripts[0], /\$rootExit = \[DateTimeOffset\]::FromUnixTimeMilliseconds\(12345\)\.UtcDateTime\.AddTicks\(9999\)/);
-  assert.match(scripts[0], /if \(\$null -eq \$p\.CreationDate\) \{ continue \}.*\$created = \$p\.CreationDate\.ToUniversalTime\(\);\s+if \(\$created -ge \$cutoff -and \(\$null -eq \$rootExit -or \$created -le \$rootExit\)\) \{\s+\[void\]\$seen\.Add\(\$cid\); \$targets\.Add\(\$cid\)/);
+  assert.match(scripts[0], /if \(\$null -eq \$p\.CreationDate\) \{ continue \}\s+\$created = \$p\.CreationDate\.ToUniversalTime\(\);/);
+  assert.ok(scripts[0].includes('if ($ppid -eq $root -and $null -ne $rootExit -and $created -gt $rootExit) { continue }'));
+  assert.ok(scripts[0].includes('if ($createdByPid.ContainsKey($ppid) -and $created -lt $createdByPid[$ppid]) { continue }'));
+  assert.match(scripts[0], /if \(\$created -ge \$cutoff\) \{\s+\$createdByPid\[\$cid\] = \$created;\s+\[void\]\$seen\.Add\(\$cid\); \$targets\.Add\(\$cid\)/);
   if (platform.value === 'win32') {
-    const fixtureRows = '$all = @(10000,12345,12346 | ForEach-Object { [pscustomobject]@{ ProcessId = $_ + 1000000000; ParentProcessId = 123; CreationDate = [DateTimeOffset]::FromUnixTimeMilliseconds($_).UtcDateTime.AddTicks(9999) } });';
+    const rows = [
+      [1000000001, 123, 10000],
+      [1000000002, 123, 12345],
+      [1000000003, 123, 12346],
+      [1000000004, 1000000002, 12346], // 根退出后出生的孙进程仍应收割。
+      [1000000005, 1000000002, 12344], // 早于父进程创建的记录应排除。
+    ];
+    const fixtureRows = '$all = @(' + rows.map(([pid, ppid, ms]) =>
+      `[pscustomobject]@{ ProcessId = ${pid}; ParentProcessId = ${ppid}; CreationDate = [DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).UtcDateTime.AddTicks(9999) }`,
+    ).join('; ') + ');';
     const filter = scripts[0].replace(/\$all = @\(Get-CimInstance[^;]+;/, fixtureRows).split('foreach ($t in $targets)')[0];
     const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', filter + ' $targets -join ","'], { encoding: 'utf8' });
     assert.equal(probe.status, 0, probe.stderr);
-    assert.equal(probe.stdout.trim(), '1000010000,1000012345');
+    assert.equal(probe.stdout.trim(), '1000000001,1000000002,1000000004');
   }
   await reaper.reapWin32Orphans(123, 10000);
   assert.match(scripts[1], /\$rootExit = \$null;/);
