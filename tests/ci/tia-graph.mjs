@@ -20,8 +20,11 @@ const IMPORT_RE = new RegExp(
   ].join('|'),
   'g',
 );
-const REQUIRE_RE = /(?<![$\p{ID_Continue}])(?:module((?:\s*\))*)\s*(?:\.|\?\.)\s*)?require\s*(?:\?\.\s*)?\(\s*["']([^"'\n]+)["']\s*\)/gu;
-const GROUP_PREFIX_KEYWORD = /(?<![$\p{ID_Continue}])(?:return|throw|yield|await|void|typeof|delete|case|in|instanceof|new|else|do)$/u;
+const JS_TRIVIA = String.raw`\s*(?:(?:/\*(?:[^*]|\*(?!/))*\*/|//[^\r\n]*)\s*)*`;
+const REQUIRE_RE = new RegExp(String.raw`(?<![$\p{ID_Continue}])(?:module((?:\s*\))*)${JS_TRIVIA}(?:\.|\?\.)${JS_TRIVIA})?require\s*(?:\?\.\s*)?\(\s*["']([^"'\n]+)["']\s*\)`, 'gu');
+const JS_QUOTED_OR_COMMENT = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g;
+const CONTROL_HEAD = /(?<![$\p{ID_Continue}])(?:if|while|with|for(?:\s+await)?)$/u;
+const GROUP_PREFIX_KEYWORD = /(?<![$\p{ID_Continue}])(?:return|throw|yield|await|void|typeof|delete|case|in|instanceof|new|else|do|export\s+default)$/u;
 const PY_FROM_PAREN_RE = /(?:^|;)[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]*\(([^)]*)\)/gm;
 const PY_FROM_LINE_RE = /(?:^|;)[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]+([^(\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
 const PY_IMPORT_LINE_RE = /(?:^|;)[ \t]*import[ \t]+([^\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
@@ -33,6 +36,25 @@ function isPy(file) {
   return file.endsWith('.py');
 }
 
+function followsKeyword(prefix, pattern) {
+  const match = pattern.exec(prefix);
+  return match !== null && !prefix.slice(0, match.index).trimEnd().endsWith('.');
+}
+
+function followsControlHeader(prefix, forIterable = false) {
+  // 字符串里的括号不参与控制流头的配对。
+  const text = prefix.replace(JS_QUOTED_OR_COMMENT, ' ');
+  let depth = forIterable ? 1 : 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] === ')') depth++;
+    if (text[i] === '(' && --depth === 0) {
+      const head = text.slice(0, i).trimEnd();
+      return followsKeyword(head, CONTROL_HEAD) && (!forIterable || /for(?:\s+await)?$/.test(head));
+    }
+  }
+  return false;
+}
+
 function isCommonJsRoot(source, start, closes = '') {
   for (const ch of closes) {
     if (ch !== ')') continue;
@@ -40,15 +62,20 @@ function isCommonJsRoot(source, start, closes = '') {
     start -= 1;
     if (source[start] !== '(') return false;
   }
-  const prefix = source.slice(0, start).trimEnd();
+  let prefix = source.slice(0, start).trimEnd();
+  if (prefix.endsWith('*/') || (/\s/.test(source[start - 1]) && prefix.includes('//'))) {
+    prefix = prefix.replace(JS_QUOTED_OR_COMMENT, token => token.startsWith('/') ? ' ' : token).trimEnd();
+  }
   if (prefix.endsWith('.')) return prefix.endsWith('...');
   if (!closes || !/[$\p{ID_Continue}\])'"`]$/u.test(prefix)) return true;
-  const keyword = GROUP_PREFIX_KEYWORD.exec(prefix);
-  return keyword !== null && !prefix.slice(0, keyword.index).trimEnd().endsWith('.');
+  if (prefix.endsWith(')')) return followsControlHeader(prefix);
+  if (/[$\p{ID_Continue}\]}]\s+of$/u.test(prefix)) return followsControlHeader(prefix, true);
+  return followsKeyword(prefix, GROUP_PREFIX_KEYWORD);
 }
 
 function extractJsSpecs(source) {
   const specs = [...source.matchAll(IMPORT_RE)].map(match => match[1] || match[2] || match[3] || match[4]);
+  if (!source.includes('require')) return specs;
   for (const match of source.matchAll(REQUIRE_RE)) {
     const [, closes, spec] = match;
     if (isCommonJsRoot(source, match.index, closes)) specs.push(spec);
