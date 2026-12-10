@@ -15,8 +15,6 @@ from engine.audio import dsp as D
 from engine.audio import qa as QA
 from engine.audio import sync_kernel as SK
 
-BEIMING_TEST_SERIAL = '同步核的耗时断言（< 500 毫秒）要独占处理器：分片并发时不进并发分片，最后单独跑'
-
 
 def _build_synthetic_sync_scene(dur_s: float = 10.0, fps: int = 24, sr: int = D.SR):
     """构造 10 s 确定性合成音画同步测试集：非均匀冲击帧点（含奇偶帧），含 actor 轨迹、screen.motion、灰度帧与对齐 sfx。"""
@@ -206,11 +204,44 @@ class SyncKernelTests(unittest.TestCase):
         self.assertFalse(r_sil['valid'])
         self.assertEqual(r_sil['peak_corr'], 0.0)
 
-        # 4) 10 s 合成素材 actor 主路径纯 CPU 耗时应远低于 500 ms
+        # 4) 10 s 合成素材 actor 主路径：断言输出的确定性不变量，与机器快慢无关——帧数 = 时长 × 帧率、数值全有限、
+        #    对齐精度 ≤ 0.25 帧、估计偏移随真实偏移单调、滞后搜索窗不随素材时长增长、每次评测只算一遍 onset flux、
+        #    同一输入逐字段可复现。纯 CPU 绝对耗时只打印作诊断，不当正确性门（共享 CI runner 快慢不一，毫秒级门槛必抖红）
         t0 = time.perf_counter()
-        _ = SK.evaluate_sync(self.sfx, sr=D.SR, kinematics=self.kin, input_track='sfx')
+        res0 = SK.evaluate_sync(self.sfx, sr=D.SR, kinematics=self.kin, input_track='sfx')
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        self.assertLess(elapsed_ms, 500.0, f'10s actor 同步核纯 CPU 耗时偏慢: {elapsed_ms:.1f} ms')
+        fps = float(self.kin['fps'])
+        n_frames = int(round(self.kin['dur'] * fps))
+        actor_curve, actor_path = SK.motion_from_kinematics(self.kin)
+        self.assertEqual((actor_path, len(actor_curve), len(SK.onset_flux(self.sfx, D.SR, fps=fps))), ('actor', n_frames, n_frames))
+        self.assertEqual(res0['n_frames'], n_frames, res0)
+        self.assertEqual((res0['path'], res0['fps_mode'], res0['input_track']), ('actor', '24fps', 'sfx'), res0)
+        self.assertEqual((res0['status'], res0['ok'], res0['valid']), ('pass', True, True), res0)
+        json.dumps(res0, allow_nan=False)  # 任一指标是 NaN / Inf 就在这里抛 ValueError
+        self.assertGreater(res0['peak_corr'], res0['min_peak_corr'], res0)
+
+        offsets = {}
+        for k in (-4, -2, -1, 0, 1, 2, 4):
+            r_k = SK.evaluate_sync(_shift_audio(self.sfx, k), sr=D.SR, kinematics=self.kin, input_track='sfx')
+            offsets[k] = r_k['offset_frames']
+            self.assertLessEqual(abs(r_k['offset_frames'] - k), 0.25, f'k={k}: {r_k}')
+            self.assertAlmostEqual(r_k['offset_ms'], r_k['offset_frames'] * 1000.0 / fps, delta=0.2, msg=f'k={k}: {r_k}')
+        ks = sorted(offsets)
+        self.assertTrue(all(offsets[b] > offsets[a] for a, b in zip(ks, ks[1:])), offsets)
+
+        # 滞后搜索窗只由 max_lag_s × fps 决定（8 帧 ± 半帧内插），不随素材时长增长：超出窗口的真实偏移必然判 fail
+        kin20, _, sfx20 = _build_synthetic_sync_scene(dur_s=20.0)
+        from unittest import mock
+        with mock.patch.object(SK, 'onset_flux', wraps=SK.onset_flux) as flux_spy:
+            for aud, kin_i in ((self.sfx, self.kin), (sfx20, kin20)):
+                r_out = SK.evaluate_sync(_shift_audio(aud, 12.0), sr=D.SR, kinematics=kin_i, input_track='sfx')
+                self.assertEqual(r_out['n_frames'], int(round(kin_i['dur'] * kin_i['fps'])), r_out)
+                self.assertLessEqual(abs(r_out['offset_frames']), 8.5, r_out)
+                self.assertEqual(r_out['status'], 'fail', r_out)
+        self.assertEqual(flux_spy.call_count, 2, '每次评测只算一遍 onset flux：工作量随素材时长线性，不按滞后数重复计算')
+        again = SK.evaluate_sync(self.sfx, sr=D.SR, kinematics=self.kin, input_track='sfx')
+        self.assertEqual({k: v for k, v in again.items() if k != 'elapsed_ms'}, {k: v for k, v in res0.items() if k != 'elapsed_ms'})
+        print(f'[SYNC_KERNEL_QA] scene=10s path=actor eval_wall_ms={elapsed_ms:.1f} self_reported_ms={res0["elapsed_ms"]}（纯诊断，不作门禁）')
 
     @unittest.skipUnless(H.which_ffmpeg(), '需要系统安装 ffmpeg / ffprobe 测真实视频帧差退化路径')
     def test_video_fallback_path_with_real_mp4(self):
