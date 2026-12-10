@@ -25,6 +25,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 TTL_SECONDS = 6 * 3600
 MAX_ROUNDS = 2
 CHECK_TIMEOUT_SECONDS = 20
+REAP_TIMEOUT_SECONDS = 2
 GIT_TIMEOUT_SECONDS = 5
 STATE_FILENAME = "agy-stop-gate-state.json"
 READONLY_PROFILE_FILENAME = "readonly-review-profile.json"
@@ -310,7 +311,8 @@ def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
         timed_out = True
         try:
             if os.name == "nt":
-                taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+                # SystemRoot 为空串时回落到默认安装目录，否则拼出的是相对路径
+                taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
                 subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"],
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
             elif hasattr(os, "killpg"):
@@ -320,7 +322,14 @@ def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
         except (OSError, subprocess.SubprocessError):
             if proc.poll() is None:
                 proc.kill()
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=REAP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            # 进程树杀不掉、管道还被占着：丢下残缺输出并关管道，门禁自己不悬挂
+            out = err = ""
+            for stream in (proc.stdout, proc.stderr):
+                with contextlib.suppress(OSError):
+                    stream.close()
         rc = 124
 
     parts = []
