@@ -36,11 +36,11 @@ else:
 MAX_MAP_BYTES = 256 * 1024 * 1024
 UV_SAMPLE_FACES = 512
 BOX_BLEND_DEFAULT = 0.1
-# 判定平面多边形的容差：扇形三角形法线与参考法线夹角的余弦平方不低于 1 - 该值即视为共面；
-# 共面但矢量面积不足三角化面积的该比例（对折抵消）时改用三角化面积
+# 判定平面多边形的容差：各顶点到参考平面的法向距离都不超过「多边形尺度 × 该值」即视为共面（吸收单精度顶点噪声）；
+# 共面的多边形只在边界自交或有向面积抵消殆尽（对折）时改用三角化面积
 PLANAR_TOLERANCE = 1e-6
-# UV 多边形的有向面积相对扇形三角化绝对面积不高于该比例即视为对折抵消殆尽，改按三角化绝对面积算
-UV_FOLD_TOLERANCE = 1e-6
+# 有向面积相对扇形三角化绝对面积不高于该比例即视为抵消殆尽的对折，改按三角化绝对面积算
+UV_FOLD_TOLERANCE = 1e-12
 
 ALLOWED_MAP_ROLES = frozenset({'albedo', 'base', 'roughness', 'smoothness', 'metallic', 'normal', 'height'})
 _ROLE_COLORSPACE = {
@@ -106,44 +106,55 @@ def _norm_3d(v: Sequence[float]) -> float:
     return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 
 
-def _fan_is_planar(normals: Sequence[Sequence[float]]) -> bool:
-    """扇形三角化的各法线是否互相平行（含反向）：平行即顶点共面。"""
-    ref = max(normals, key=_norm_3d)
-    ref_len2 = _norm_3d(ref) ** 2
-    if ref_len2 == 0.0:
-        return True
-    # 比的是夹角余弦平方：单精度顶点噪声让法线偏转的角度很小，平方后更小，共面的凹多边形不会被误判成折面
-    return all(
-        (n[0] * ref[0] + n[1] * ref[1] + n[2] * ref[2]) ** 2 >= (1.0 - PLANAR_TOLERANCE) * _norm_3d(n) ** 2 * ref_len2
-        for n in normals
-    )
+def _coplanar_2d(
+    offsets: Sequence[Sequence[float]],
+    normals: Sequence[Sequence[float]],
+) -> list[tuple[float, float]] | None:
+    """顶点（相对首顶点）共面时给出它们在自身平面内的 2D 坐标，明显不共面返回 None。
+
+    平面过首顶点，法向取面积最大的扇形三角形的单位法向（最稳）；各顶点到平面的法向距离都不超过「多边形尺度 ×
+    PLANAR_TOLERANCE」即视为共面，尺度取离首顶点最远的顶点距离。不比扇形法线间的夹角：近 180° 微翘的折面两块法线
+    几乎反平行，翘起 1e-4 也会被当成共面，随后取到被抵消的投影面积。
+    """
+    ref = max(normals, key=_norm_3d, default=(0.0, 0.0, 0.0))
+    length = _norm_3d(ref)
+    if length == 0.0:
+        return None
+    normal = (ref[0] / length, ref[1] / length, ref[2] / length)
+    scale = max(_norm_3d(o) for o in offsets)
+    if any(abs(o[0] * normal[0] + o[1] * normal[1] + o[2] * normal[2]) > PLANAR_TOLERANCE * scale for o in offsets):
+        return None
+    # 平面内的一组标准正交基：拿法向分量最小的坐标轴去叉法向，不会退化
+    axis = min(range(3), key=lambda k: abs(normal[k]))
+    u = _cross_3d(normal, tuple(float(k == axis) for k in range(3)))
+    ulen = _norm_3d(u)
+    u = (u[0] / ulen, u[1] / ulen, u[2] / ulen)
+    v = _cross_3d(normal, u)
+    return [(o[0] * u[0] + o[1] * u[1] + o[2] * u[2], o[0] * v[0] + o[1] * v[1] + o[2] * v[2]) for o in offsets]
 
 
 def _poly_area_3d(
     points: Sequence[Sequence[float]],
     linear: Sequence[Sequence[float]] | None = None,
 ) -> float:
-    """多边形面的表面积（m²）：平面多边形取矢量面积（Newell 法），折面（顶点不共面）取扇形三角化后各三角形面积之和。
+    """多边形面的表面积（m²）：共面的简单多边形取矢量面积（Newell 法），折面（顶点不共面）与对折 / 自交的共面多边形
+    取扇形三角化后各三角形面积之和。
 
-    Newell 法把叉积向量先累加再取模，只有顶点共面时才等于精确三角化后的面积和（凹多边形也精确）；折面的叉积向量互相抵消，
-    模长只是投影面积（对称折角跌到不足真实面积的 1/12，对折直接归零并误退化成 Box 投影），必须改按三角化累加。
-    points 为物体局部坐标；linear 是世界矩阵的 3×3 线性部分，只作用在相对首顶点的边向量上，平移分量不进运算。
+    Newell 法把叉积向量先累加再取模，只有顶点共面且边界不自交时才等于精确三角化后的面积和（凹多边形也精确，极薄的
+    细长凹面同样精确）；折面的叉积向量互相抵消，模长只是投影面积（对称折角跌到不足真实面积的 1/12，对折直接归零并误
+    退化成 Box 投影），必须改按三角化累加。points 为物体局部坐标；linear 是世界矩阵的 3×3 线性部分，只作用在相对首顶点
+    的边向量上，平移分量不进运算。
     """
     origin = points[0]
-    cx = cy = cz = 0.0
-    normals: list[tuple[float, float, float]] = []
-    for i in range(1, len(points) - 1):
-        ux, uy, uz = _apply_linear(linear, tuple(points[i][axis] - origin[axis] for axis in range(3)))
-        vx, vy, vz = _apply_linear(linear, tuple(points[i + 1][axis] - origin[axis] for axis in range(3)))
-        normal = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
-        cx += normal[0]
-        cy += normal[1]
-        cz += normal[2]
-        normals.append(normal)
-    vector = 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
+    offsets = [_apply_linear(linear, tuple(p[axis] - origin[axis] for axis in range(3))) for p in points]
+    normals = [_cross_3d(offsets[i], offsets[i + 1]) for i in range(1, len(points) - 1)]
+    vector = 0.5 * _norm_3d((sum(n[0] for n in normals), sum(n[1] for n in normals), sum(n[2] for n in normals)))
     fan = sum(0.5 * _norm_3d(n) for n in normals)
-    # 共面但矢量面积被折返抵消殆尽（对折面）的同样按三角化算：面还在，面积不能归零
-    return vector if vector > PLANAR_TOLERANCE * fan and _fan_is_planar(normals) else fan
+    # 共面且不自交的取矢量面积；顶点不共面、边界自交（对折重合）或有向面积抵消殆尽的按三角化算：面还在，面积不能归零
+    flat = _coplanar_2d(offsets, normals)
+    if flat is not None and vector > UV_FOLD_TOLERANCE * fan and not _self_intersects(flat):
+        return vector
+    return fan
 
 
 def _triangles_area_3d(
@@ -188,11 +199,11 @@ def _segments_touch(a: Sequence[float], b: Sequence[float], c: Sequence[float], 
 
 
 def _self_intersects(points: Sequence[Sequence[float]]) -> bool:
-    """多边形是否有非相邻边相交（蝴蝶结式的折叠 / 自交）。各转角同向的多边形是凸多边形，不会自交，免做两两检查。"""
+    """多边形是否有非相邻边相交（蝴蝶结式的折叠 / 自交）。
+
+    不设「各转角同向即凸多边形」的免检捷径：多绕数的自交多边形（如五角星）各转角同向，非相邻边照样相交。
+    """
     count = len(points)
-    turns = [_cross_2d(points[i], points[(i + 1) % count], points[(i + 2) % count]) for i in range(count)]
-    if all(turn >= 0 for turn in turns) or all(turn <= 0 for turn in turns):
-        return False
     edges = [(points[i], points[i + 1]) for i in range(count - 1)] + [(points[count - 1], points[0])]
     for i, (a, b) in enumerate(edges):
         left, right, bottom, top = min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])
@@ -208,10 +219,12 @@ def _self_intersects(points: Sequence[Sequence[float]]) -> bool:
 
 
 def _poly_area_2d(points: Sequence[Sequence[float]]) -> float:
-    """UV 多边形铺开的贴图面积：简单多边形（含凹多边形）取鞋带面积的精确值，折叠 / 自交多边形取扇形三角化后各三角形的绝对面积之和。
+    """UV 多边形铺开的贴图面积：简单多边形（含凹多边形，哪怕极薄细长）取鞋带面积的精确值，折叠 / 自交多边形取扇形三角化后
+    各三角形的绝对面积之和。
 
     对折的 UV（如 (0,0),(1,1),(1,0),(0,1)）鞋带面积正负抵消：全抵消时面被整段跳过而退化成 Box 投影，只抵消一部分时
-    米制比例被算虚高。有向面积相对扇形绝对面积所剩无几，或非相邻边相交，都按折叠处理。
+    米制比例被算虚高。有向面积抵消殆尽，或非相邻边相交，都按折叠处理；不能拿「有向面积相对扇形面积偏小」当对折，
+    极薄的简单凹形（如细 U 形）有向面积本来就只有扇形面积的百万分之一。
     """
     ox, oy = points[0][0], points[0][1]
     crosses = [

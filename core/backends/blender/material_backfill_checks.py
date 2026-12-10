@@ -317,6 +317,36 @@ class MaterialBackfillTests(unittest.TestCase):
                 self.assertEqual(result['projection'], 'uv')
                 self.assertEqual(result['sampled_faces'], 1)
                 self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-9)
+        # 多绕数的自交多边形（五角星 UV）：各转角同向却非相邻边相交，「转角同向即凸」的免检捷径会跳过相交检测，
+        # 鞋带面积 16 低于扇形绝对面积 28（比例虚高约 32%）；纯多边形路径必须按自交处理，并与显式三角化的结果一致
+        star = [(0, 3), (2, -3), (-3, 1), (3, 1), (-2, -3)]
+        # 面积为 3 的平面凸五边面（2×1 方块 + 底 2 高 1 的三角）
+        house = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0)]
+        pent, fan = [tuple(range(5))], [(0, 1, 2), (0, 2, 3), (0, 3, 4)]
+        with self.subTest('五角星 UV'):
+            self.assertNotEqual(backfill._poly_area_2d(star), 16.0)
+            self.assertEqual(backfill._poly_area_2d(star), 28.0)
+            polygon = backfill.compute_metres_per_uv(house, pent, star, uv_faces=pent)
+            triangulated = backfill.compute_metres_per_uv(house, pent, star, uv_faces=pent, tri_faces=[fan])
+            self.assertEqual(polygon['projection'], 'uv')
+            self.assertEqual(polygon['sampled_faces'], 1)
+            self.assertAlmostEqual(polygon['metres_per_uv'], math.sqrt(3 / 28), delta=1e-9)
+            self.assertAlmostEqual(polygon['metres_per_uv'], triangulated['metres_per_uv'], delta=1e-12)
+        # 极薄简单平面 U 形（槽宽 2**-24，真实面积 3w - 2w² ≈ 1.8e-7）：有向面积只有扇形面积的 1.8e-7，
+        # 不能按「抵消殆尽」误判成对折而取扇形面积 1.0；边界不自交就取精确的有向面积
+        w = 2 ** -24
+        thin_u = [(0, 0), (1, 0), (1, 1), (1 - w, 1), (1 - w, w), (w, w), (w, 1), (0, 1)]
+        thin_area = 3 * w - 2 * w * w
+        with self.subTest('极薄 U 形'):
+            self.assertAlmostEqual(backfill._poly_area_2d(thin_u), thin_area, delta=thin_area * 1e-9)
+            self.assertAlmostEqual(backfill._poly_area_3d([(x, y, 0) for x, y in thin_u]), thin_area, delta=thin_area * 1e-9)
+        # 近 180° 微翘折面（翘起 1e-4，远超共面容差 1e-6 × 尺度）：不能按扇形法线夹角判成共面再取被抵消的投影面积 7e-5，
+        # 要按三角化取约 1.0
+        near_fold = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0.99999, 0.00001, 0.0001)]
+        with self.subTest('近 180° 微翘折面'):
+            result = backfill.compute_metres_per_uv(near_fold, quad, unit_uv, uv_faces=quad)
+            self.assertEqual(result['projection'], 'uv')
+            self.assertAlmostEqual(result['metres_per_uv'], 1.0, delta=1e-4)
 
     def test_linear_part_transforms_edge_vectors(self):
         # 物体局部坐标 + 世界矩阵线性部分，必须等价于先把顶点变换到世界坐标再算面积（平移不参与）
