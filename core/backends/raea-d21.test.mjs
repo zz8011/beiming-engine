@@ -254,6 +254,17 @@ test('纯 MIT 内核默认仅认 BEIMING_RAEA_BIN，支持 binaryEnvKeys 注入�
   );
 });
 
+test('未在 lock 与调用参数中提供 sourceDir 时 Fail-Closed 拒绝', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bm-raea-nosrc-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const lockFile = path.join(dir, 'runtime.lock.json');
+  await fsp.writeFile(lockFile, JSON.stringify({ schemaVersion: 2, sourceTree: 'sha256:' + 'a'.repeat(64) }), 'utf8');
+  assert.throws(
+    () => verifyRaeaD21Lock({ repoRoot: dir, lockPath: lockFile, requireBinary: false }),
+    (err) => isCoreErrorUnavailable(err) && err.path === '/raea/sourceDir',
+  );
+});
+
 test('D21 完整安装校验、requireBinary=false 回归与篡改 Fail-Closed (exitCode=3, HTTP 503)', async (t) => {
   const inst = await makeD21Install(t);
   const { repo, relLockPath, lockPath, binPath, binDir, manifestFile, raeaSrc, dirSha } = inst;

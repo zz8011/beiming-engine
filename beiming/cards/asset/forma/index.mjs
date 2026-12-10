@@ -28,11 +28,26 @@ function fail(message) {
   throw new Error(`asset.forma：${message}`);
 }
 
-/** 懒加载 forma 的 WASM：一张片子里只用一次几何卡时，不该为主进程付加载代价。 */
+/**
+ * 懒加载 forma 的 WASM：一张片子里只用一次几何卡时，不该为主进程付加载代价。
+ *
+ * 优先按 package.json 里声明的依赖包名引用（file:packages/forma），不按路径伸出 beiming/ 目录。
+ * 它登记在 devDependencies：`npm ci --omit=dev` 之后 node_modules 里可能没有这个包（实测 npm 11 省掉、npm 10 仍建软链），
+ * 此时才退回随源码交付的 packages/forma 入口。只探「包在不在」，不捕获 Forma 模块内部的任何错误。
+ */
+function loadForma() {
+  try {
+    import.meta.resolve('beiming-forma-3d');
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    return import(new URL('../../../../packages/forma/lib/index.mjs', import.meta.url).href);
+  }
+  return import('beiming-forma-3d');
+}
+
 let formaPromise = null;
 function forma() {
-  // 按 package.json 里声明的依赖包名引用（file:packages/forma），不按路径伸出 beiming/ 目录
-  formaPromise ??= import('beiming-forma-3d');
+  formaPromise ??= loadForma();
   return formaPromise;
 }
 

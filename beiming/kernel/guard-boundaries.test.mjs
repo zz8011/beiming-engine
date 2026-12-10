@@ -3,7 +3,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkArchitecture } from './guard.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+function writeFixtures(root, fixtures) {
+  for (const [file, text] of Object.entries(fixtures)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
+}
 
 test('独立包保留通用架构检查，研究资料逐项扫描发版边界', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-boundaries-'));
@@ -12,25 +22,99 @@ test('独立包保留通用架构检查，研究资料逐项扫描发版边界',
   const schema = `${research}/schemas/software.schema.json`;
   const script = 'packages/forma/module.mjs';
   const { $id } = JSON.parse(readFileSync(new URL(`../../${schema}`, import.meta.url), 'utf8'));
-  const fixtures = {
+  writeFixtures(root, {
     [schema]: JSON.stringify({ $id }, null, 2),
     [`${research}/extra.json`]: JSON.stringify({ path: '/home/example/private' }),
     [script]: "import '../../engine/legacy.mjs'; loadRepoModule('legacy'); export const temp = (f) => `${f}.tmp`;",
     'engine/legacy.mjs': '',
     'packages/raea/local.py': 'raise ValueError()',
-  };
-  for (const [file, text] of Object.entries(fixtures)) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), text);
-  }
+  });
   const check = () => checkArchitecture(root, { releaseOss: true, python: false });
   const { problems, scannedFiles } = check();
   assert.equal(scannedFiles, 2);
-  assert.ok(!problems.some(p => p.file === schema));
-  for (const [file, rule] of [[`${research}/extra.json`, 'oss-host-path'], [script, 'no-legacy-import'],
-    [script, 'no-dynamic-bypass'], [script, 'no-fixed-tmp']]) {
-    assert.ok(problems.some(p => p.file === file && p.rule === rule), `${file} ${rule}`);
+  assert.ok(!problems.some((p) => p.file === schema));
+  for (const [file, rule] of [
+    [`${research}/extra.json`, 'oss-host-path'],
+    [script, 'no-legacy-import'],
+    [script, 'no-dynamic-bypass'],
+    [script, 'no-fixed-tmp'],
+  ]) {
+    assert.ok(problems.some((p) => p.file === file && p.rule === rule), `${file} ${rule}`);
   }
   writeFileSync(join(root, schema), JSON.stringify({ $id, host: $id }, null, 2));
-  assert.ok(check().problems.some(p => p.file === schema && p.rule === 'oss-private-ip' && /第 3 行/.test(p.message)));
+  assert.ok(check().problems.some((p) => p.file === schema && p.rule === 'oss-private-ip' && /第 3 行/.test(p.message)));
+});
+
+test('Python 扫描前置跳过非发版包，同时保留独立包 Python 架构导入检查', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-py-boundaries-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const formaPy = 'packages/forma/tool.py';
+  const raeaPy = 'packages/raea/local.py';
+  writeFixtures(root, {
+    'engine/legacy.py': 'VALUE = 1\n',
+    [formaPy]: 'from engine import legacy\n',
+    [raeaPy]: 'from engine import legacy\n',
+  });
+  const result = checkArchitecture(root, { releaseOss: false });
+  assert.equal(result.scannedFiles, 2);
+  assert.ok(result.problems.some((p) => p.file === formaPy && p.rule === 'no-legacy-import'));
+  assert.ok(!result.problems.some((p) => p.file === raeaPy));
+});
+
+test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字面量引用', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-raea-boundary-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const badCore = 'core/backends/leak.mjs';
+  const badAudio = 'packages/audio/leak.mjs';
+  const cleanCore = 'core/kernel/clean.mjs';
+  const raeaPath = ['packages', 'raea'].join('/');
+  writeFixtures(root, {
+    [cleanCore]: 'export const ok = 1;\n',
+    [badCore]: `export const dir = '${raeaPath}';\n`,
+    [badAudio]: `export const src = '${raeaPath}/src';\n`,
+    'packages/raea/internal.mjs': `export const selfDir = '${raeaPath}';\n`,
+  });
+  const result = checkArchitecture(root, { releaseOss: true, python: false });
+  assert.ok(result.problems.some((p) => p.file === badCore && p.rule === 'oss-fsl-boundary'));
+  assert.ok(result.problems.some((p) => p.file === badAudio && p.rule === 'oss-fsl-boundary'));
+  assert.ok(!result.problems.some((p) => p.file === cleanCore));
+  assert.ok(!result.problems.some((p) => p.file === 'packages/raea/internal.mjs'));
+});
+
+test('researchCitation 兼容紧凑与带空白 JSON 且仍拦截多余内网域名或 FSL 引用', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-citation-compact-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const research = 'packages/forma/research';
+  const softwareSchema = `${research}/schemas/software.schema.json`;
+  const papersSchema = `${research}/schemas/papers.schema.json`;
+  const ragScript = `${research}/rag/build_rag.py`;
+  const softwareId = JSON.parse(readFileSync(new URL(`../../${softwareSchema}`, import.meta.url), 'utf8')).$id;
+  const papersId = JSON.parse(readFileSync(new URL(`../../${papersSchema}`, import.meta.url), 'utf8')).$id;
+  const fslId = `${'FSL'}-1.1-MIT`;
+
+  writeFixtures(root, {
+    [softwareSchema]: JSON.stringify({ $id: softwareId }),
+    [papersSchema]: JSON.stringify({ $id: papersId }),
+    [ragScript]: `META = {"license":"${fslId}"}\n`,
+  });
+  const clean = checkArchitecture(root, { releaseOss: true, python: false });
+  const ossProblems = clean.problems.filter((p) => p.rule.startsWith('oss-'));
+  assert.deepEqual(ossProblems, []);
+
+  // 紧凑 JSON 中新增第二个内网域名字段必须报 oss-private-ip 并标出第 1 行
+  writeFileSync(join(root, softwareSchema), JSON.stringify({ $id: softwareId, host: softwareId }));
+  const dupHost = checkArchitecture(root, { releaseOss: true, python: false });
+  assert.ok(dupHost.problems.some((p) => p.file === softwareSchema && p.rule === 'oss-private-ip' && /第 1 行/.test(p.message)));
+
+  // 紧凑 Python 字典中出现第二处 FSL 引用必须报 oss-fsl-boundary 并标出第 2 行
+  writeFileSync(join(root, softwareSchema), JSON.stringify({ $id: softwareId }));
+  writeFileSync(join(root, ragScript), `META = {"license":"${fslId}"}\nEXTRA = "${fslId}"\n`);
+  const dupFsl = checkArchitecture(root, { releaseOss: true, python: false });
+  assert.ok(dupFsl.problems.some((p) => p.file === ragScript && p.rule === 'oss-fsl-boundary' && /第 2 行/.test(p.message)));
+});
+
+test('真实仓库 packages/forma 与 core 在 release-oss 下零违规', () => {
+  const result = checkArchitecture(REPO_ROOT, { releaseOss: true });
+  assert.equal(result.ok, true, JSON.stringify(result.problems, null, 2));
+  assert.ok(result.scannedFiles > 0, '真实仓库扫描文件数应大于 0');
 });

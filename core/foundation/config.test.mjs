@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
+import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey, readRegisteredEnv, readSystemPathEnv } from './config.mjs';
 import { redactForExternal, redactSecrets, redactedStderrTail } from './logger.mjs';
 import { writeReproBundle } from './repro.mjs';
 
@@ -198,4 +198,33 @@ test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量�
   };
   for (const dir of ['beiming', 'engine', 'tools', 'core']) if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
   assert.deepEqual([...missing].sort(), []);
+});
+
+test('readSystemPathEnv 仅提取大小写无关的 PATH/Path 键，不泄漏其它环境变量', () => {
+  assert.deepEqual(readSystemPathEnv({ PATH: '/usr/bin', SHELL: '/bin/sh', BEIMING_BLENDER: '/x' }), { PATH: '/usr/bin' });
+  assert.deepEqual(readSystemPathEnv({ Path: 'blender-bin', path: 'extra-bin', TEMP: 'temp-dir' }), { Path: 'blender-bin', path: 'extra-bin' });
+  assert.deepEqual(readSystemPathEnv(null), {});
+});
+
+test('readRegisteredEnv 只写入表内有值的键且不抛错：未登记键与坏值都不连带清空其它键，也不覆写 PATH / Path', () => {
+  const env = {
+    BEIMING_PYTHON: '/opt/venv/bin/python3', BLENDER_BIN: '', BEIMING_RAEA_BIN: '/nonexistent/raea', BEIMING_FRAME_TIMEOUT: 'soon',
+    PATH: '/usr/bin', Path: 'win-bin', path: 'extra-bin', HOME: '/home/someone',
+  };
+  const raw = readRegisteredEnv(env);
+  assert.deepEqual(raw, { BEIMING_PYTHON: '/opt/venv/bin/python3', BEIMING_FRAME_TIMEOUT: 'soon' }, '只出现已设置且非空的表内键，坏值原样给、不校验');
+  assert.equal(raw.BEIMING_PYTHON, '/opt/venv/bin/python3', '未登记键与坏值共存时，显式配置的键原样保留');
+  for (const key of ['BLENDER_BIN', 'BEIMING_RAEA_BIN', 'PATH', 'Path', 'path', 'HOME']) {
+    assert.equal(Object.hasOwn(raw, key), false, `${key} 不得作为键出现`);
+  }
+  assert.ok(Object.isFrozen(raw));
+  for (const key of ['BEIMING_PYTHON', 'BLENDER_BIN', 'BEIMING_BLENDER']) assert.ok(ENV_KEYS.includes(key), `${key} 必须已登记`);
+  assert.deepEqual(readRegisteredEnv({ BEIMING_BLENDER: '/opt/blender', BLENDER_BIN: '/opt/blender-legacy' }),
+    { BEIMING_BLENDER: '/opt/blender', BLENDER_BIN: '/opt/blender-legacy' });
+  assert.throws(() => loadConfig(env), (err) => err.errors.map((e) => `${e.code} ${e.key}`).join() ===
+    'ENV_BAD_VALUE BEIMING_FRAME_TIMEOUT,ENV_UNKNOWN_KEY BEIMING_RAEA_BIN', '整表校验仍由 loadConfig 报全');
+  const valid = { BEIMING_PYTHON: '/opt/venv/bin/python3', BEIMING_DEBUG: '1', RENDER_SLOTS: '4', BM_TEST_NODE_EXTRA: 'Bearer sample' };
+  const { raw: strict } = loadConfig(valid);
+  assert.deepEqual(readRegisteredEnv(valid), Object.fromEntries(Object.entries(strict).filter(([, value]) => value !== null)), '有值键与 loadConfig().raw 逐键相等');
+  assert.deepEqual(readRegisteredEnv(null), {});
 });

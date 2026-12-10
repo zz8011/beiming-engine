@@ -10,6 +10,7 @@ import {
 } from '../../core/backends/raea.mjs';
 
 export const D21_LOCK_PATH = 'engine/native/runtime.lock.json';
+export const D21_SOURCE_DIR = 'packages/raea';
 export const D21_RAEA_ENV_KEYS = Object.freeze(['RAEA_BIN', 'BEIMING_RAEA_BIN']);
 
 /** 按仓内 D21 优先级（RAEA_BIN -> BEIMING_RAEA_BIN）从注入 env 解析 beiming-raea 路径。 */
@@ -22,6 +23,7 @@ export function verifyD21RaeaRuntime(opts = {}) {
   return verifyRaeaD21Lock({
     ...opts,
     lockPath: opts.lockPath ?? D21_LOCK_PATH,
+    sourceDir: opts.sourceDir ?? D21_SOURCE_DIR,
     binaryEnvKeys: opts.binaryEnvKeys ?? D21_RAEA_ENV_KEYS,
   });
 }
@@ -31,6 +33,7 @@ export function createD21RaeaBackend(opts = {}) {
   return createRaeaBackend({
     ...opts,
     lockPath: opts.lockPath ?? D21_LOCK_PATH,
+    sourceDir: opts.sourceDir ?? D21_SOURCE_DIR,
     binaryEnvKeys: opts.binaryEnvKeys ?? D21_RAEA_ENV_KEYS,
   });
 }

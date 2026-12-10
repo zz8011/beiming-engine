@@ -15,7 +15,7 @@
     "core/**/*.css",
     "!core/**/*.test.*",
     "!core/**/__bench__/**",
-    "beiming/sources/blender/{worker,loader,assets,runtime,query,scene_probes,export_pack,node_graph}.py",
+    "beiming/sources/blender/{worker,loader,assets,runtime,query,scene_probes,export_pack,node_graph,bake}.py",
     "beiming/sources/core/node-caps.json",
     "packages/audio/**/*.mjs",
     "!packages/audio/**/*.test.*",
@@ -140,12 +140,12 @@
     "site:qa": "node tools/site-qa.mjs"
   },
   "dependencies": {
-    "beiming-forma-3d": "file:packages/forma",
     "three": "0.170.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "acorn": "8.19.0",
+    "beiming-forma-3d": "file:packages/forma",
     "eslint": "10.15.0",
     "globals": "17.14.0"
   },

@@ -2,11 +2,19 @@
 //
 // 跑的是 forma 的 WASM 通道，不需要 Rust 工具链，也不起子进程。
 //   node --test beiming/cards/asset/forma/selftest.test.mjs
+// 文末的 P1-2 隔离回归例外：它另起一个 node 子进程，在「node_modules 里没有该包」的空目录里加载本卡。
 //
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { cp, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { create, describe, evaluate, exportBytes, FORMA_FORMATS, renderBlueprint, renderPreview } from './index.mjs';
 
@@ -80,4 +88,80 @@ test('反例：非法格式、空源码、多余字段、坏语法都报错', as
   await assert.rejects(() => create({ code: 'box 4 2 0.4' }), /unknown identifier|求值失败/, '空格分隔的旧写法应报错');
   await assert.rejects(() => renderPreview(PART, 32), /\[64, 4096\]/);
   await assert.rejects(() => renderPreview(PART, 5000), /\[64, 4096\]/);
+});
+
+const FORMA_SRC = new URL('../../../../packages/forma/', import.meta.url);
+const INSTALLED_PKG = join('node_modules', 'beiming-forma-3d');
+
+/** 自 dir 起沿祖先链找 node_modules，命中则返回该目录，否则 null。 */
+function ancestorWithNodeModules(dir) {
+  for (let cur = dir; ; cur = dirname(cur)) {
+    if (existsSync(join(cur, 'node_modules'))) return cur;
+    if (dirname(cur) === cur) return null;
+  }
+}
+
+/** 铺出源码仓 `npm ci --omit=dev` 之后的布局：资产卡 + 随源码交付的 packages/forma；node_modules 在，但没有该包。 */
+async function materializeOmitDev(root) {
+  const cardDir = join(root, 'beiming', 'cards', 'asset', 'forma');
+  const pkgDir = join(root, 'packages', 'forma');
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await mkdir(cardDir, { recursive: true });
+  await mkdir(pkgDir, { recursive: true });
+  await copyFile(fileURLToPath(new URL('./index.mjs', import.meta.url)), join(cardDir, 'index.mjs'));
+  await copyFile(new URL('package.json', FORMA_SRC), join(pkgDir, 'package.json'));
+  await cp(new URL('lib/', FORMA_SRC), join(pkgDir, 'lib'), { recursive: true });
+  await cp(new URL('wasm/', FORMA_SRC), join(pkgDir, 'wasm'), { recursive: true });
+  return { cardDir, pkgDir };
+}
+
+/** 在隔离布局里起一个 node 子进程加载本卡并求值，回传 {ok, text} 或 {ok:false, code, message}。 */
+function evaluateInIsolation(root, cardDir) {
+  const script = `
+    const { evaluate } = await import(process.argv[1]);
+    try {
+      process.stdout.write(JSON.stringify(await evaluate(process.argv[2])));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null, message: String(error?.message).slice(0, 300) }));
+    }`;
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, PART], { cwd: root, encoding: 'utf8' }));
+}
+
+test('P1-2：node_modules 里没有 beiming-forma-3d（npm ci --omit=dev）时，仍加载随源码交付的 Forma 并求值水密零件', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'forma-omit-dev-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { cardDir } = await materializeOmitDev(root);
+  assert.equal(ancestorWithNodeModules(dirname(root)), null, '隔离目录的祖先链不得含 node_modules，否则隐式依赖会掩盖缺包');
+  assert.equal(existsSync(join(root, INSTALLED_PKG)), false, '隔离布局里不该有已安装的包');
+  const obs = evaluateInIsolation(root, cardDir);
+  assert.equal(obs.ok, true, JSON.stringify(obs));
+  assert.match(obs.text, /WT=ok/, `零件应水密：${obs.text}`);
+  assert.match(obs.text, /NM=0/, `不应有非流形边：${obs.text}`);
+  t.diagnostic(`P1-2 隔离样本 1 例：缺包环境求值通过，观测文本 ${JSON.stringify(obs.text)}`);
+});
+
+test('P1-2：Forma 模块内部的错误原样抛出，不被「包缺失才回退」吞掉', async (t) => {
+  // 已安装的包这一组故意留着完好的随源码副本：一旦回退吞错，就会悄悄改走副本并求值成功。
+  const cases = [
+    ['随源码入口求值时抛错', false, { 'lib/index.mjs': 'throw new Error("forma-internal-boom");' }, { message: /forma-internal-boom/ }],
+    ['随源码入口缺内部文件', false, { 'lib/index.mjs': 'import "./missing-relative.mjs";' }, { code: 'ERR_MODULE_NOT_FOUND' }],
+    ['已安装的包求值时抛错', true, { 'lib/index.mjs': 'throw new Error("installed-forma-boom");' }, { message: /installed-forma-boom/ }],
+    ['已安装的包缺内部文件', true, { 'lib/index.mjs': 'import "./missing-relative.mjs";' }, { code: 'ERR_MODULE_NOT_FOUND' }],
+    ['已安装的包 package.json 损坏', true, { 'package.json': '{ not json' }, { code: 'ERR_INVALID_PACKAGE_CONFIG' }],
+  ];
+  assert.equal(cases.length, 5, '样本数不足时判失败');
+  for (const [label, installed, files, expected] of cases) {
+    const root = await mkdtemp(join(tmpdir(), 'forma-broken-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const { cardDir, pkgDir } = await materializeOmitDev(root);
+    const target = installed ? join(root, INSTALLED_PKG) : pkgDir;
+    await mkdir(join(target, 'lib'), { recursive: true });
+    if (installed) await writeFile(join(target, 'package.json'), '{"name":"beiming-forma-3d","type":"module","exports":"./lib/index.mjs"}', 'utf8');
+    for (const [file, content] of Object.entries(files)) await writeFile(join(target, file), content, 'utf8');
+    const obs = evaluateInIsolation(root, cardDir);
+    assert.equal(obs.ok, false, `${label}：必须报错，实得 ${JSON.stringify(obs)}`);
+    if (expected.code) assert.equal(obs.code, expected.code, `${label}：错误码应原样透出，实得 ${JSON.stringify(obs)}`);
+    else assert.match(obs.message, expected.message, `${label}：错误信息应原样透出，实得 ${JSON.stringify(obs)}`);
+  }
+  t.diagnostic(`P1-2 不吞错样本 ${cases.length} 例：随源码入口 / 已安装的包的求值抛错、缺内部文件、package.json 损坏，全部原样抛出`);
 });

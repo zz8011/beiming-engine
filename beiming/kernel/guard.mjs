@@ -12,9 +12,10 @@ const dagRoots = ['core', 'packages'];
 const managedRoots = [newRoot, ...dagRoots];
 const legacyRoots = ['engine', 'tools', 'routes', 'films', 'site', 'cases'];
 const archives = new Set(['cases/vendor', 'cases/source']);
-const standalonePackages = new Set(['packages/forma', 'packages/raea']);
+const standalonePackages = new Set(['packages/forma']);
+const nonShippingPackages = new Set(['packages/raea']);
 const isStandalonePackage = (file) => [...standalonePackages].some((pkg) => isWithin(file, pkg));
-const isReleaseNonShipping = (file) => isWithin(file, 'packages/raea');
+const isReleaseNonShipping = (file) => [...nonShippingPackages].some((pkg) => isWithin(file, pkg));
 const researchRoot = 'packages/forma/research';
 const researchSchemaNames = new Set(['manufacturers', 'papers', 'rag_chunks', 'software']);
 const extensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.py']);
@@ -335,7 +336,7 @@ function trackedManagedSourceFiles(repoRoot, options, addProblem) {
     seen.add(file);
     // 仅统计普通文件（100644 / 100755）；软链接（120000）与子模块（160000）一律不计。
     if (mode !== '100644' && mode !== '100755') continue;
-    if (isStandalonePackage(file)) continue;
+    if (isStandalonePackage(file) || isReleaseNonShipping(file)) continue;
     if (!budgetSourceExtensions.has(path.extname(file))) continue;
     const slash = file.indexOf('/');
     const relative = slash === -1 ? file : file.slice(slash + 1);
@@ -1186,8 +1187,9 @@ function pythonCandidates(options) {
 // 一次调用解析全部 .py 文件；返回内置模块名、标准库模块名和每个文件的解析结果，解析失败的文件不在结果中。
 function scanPython(repoRoot, files, options) {
   const empty = { builtin: new Set(), stdlib: new Set(), files: new Map() };
-  if (!files.length || options.python === false) return empty;
-  const input = JSON.stringify(files.map((file) => path.join(repoRoot, file)));
+  const targetFiles = files.filter((file) => !isReleaseNonShipping(file));
+  if (!targetFiles.length || options.python === false) return empty;
+  const input = JSON.stringify(targetFiles.map((file) => path.join(repoRoot, file)));
   const fieldConfig = JSON.stringify({
     words: [...forbiddenFieldWords],
   });
@@ -1202,10 +1204,10 @@ function scanPython(repoRoot, files, options) {
     } catch {
       continue;
     }
-    if (!Array.isArray(output?.files) || output.files.length !== files.length || !Array.isArray(output.stdlib)) continue;
+    if (!Array.isArray(output?.files) || output.files.length !== targetFiles.length || !Array.isArray(output.stdlib)) continue;
     const parsed = new Map();
     output.files.forEach((result, index) => {
-      if (Array.isArray(result?.imports) && Array.isArray(result.fields)) parsed.set(files[index], result);
+      if (Array.isArray(result?.imports) && Array.isArray(result.fields)) parsed.set(targetFiles[index], result);
     });
     return { builtin: new Set(output.builtin ?? []), stdlib: new Set(output.stdlib), files: parsed };
   }
@@ -1620,7 +1622,7 @@ function buildOssRules(extraTerms = []) {
   const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
   const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
   const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
-  const raeaBoundary = new RegExp(`\\b${'RAEA'}_BIN\\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}`, 'g');
+  const raeaBoundary = new RegExp(`\\b${'RAEA'}_BIN\\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|packages/${'raea'}`, 'g');
   const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
   const closedRepo = new RegExp(`github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`, 'gi');
   return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };
@@ -1631,11 +1633,13 @@ const ossExtensions = new Set([...budgetSourceExtensions, '.json', '.toml', '.ya
 const RELEASE_SKIP_DIRS = new Set(['target', 'out', 'node_modules', '.venv']);
 
 function researchCitation(file, pattern, rules) {
-  if (pattern === rules.fslText && file === `${researchRoot}/rag/build_rag.py`) return `"license": "${'FSL'}-1.1-MIT"`;
+  if (pattern === rules.fslText && file === `${researchRoot}/rag/build_rag.py`) {
+    return new RegExp(`"license"\\s*:\\s*"${'FSL'}-1\\.1-MIT"`);
+  }
   const name = path.basename(file, '.schema.json');
   if (pattern === rules.internalHost && researchSchemaNames.has(name) && file === `${researchRoot}/schemas/${name}.schema.json`) {
     const host = name === 'software' ? 'forma' : 'beiming-forma-print';
-    return `"$id": "https://${host}.local/schemas/${name}.schema.json"`;
+    return new RegExp(`"\\$id"\\s*:\\s*"https://${host}\\.local/schemas/${name}\\.schema\\.json"`);
   }
 }
 function trackedReleaseFiles(repoRoot, options) {
@@ -1735,7 +1739,7 @@ function checkReleaseOss(repoRoot, options, addProblem) {
     for (const [rule, pattern, label] of checks) {
       pattern.lastIndex = 0;
       const citation = researchCitation(file, pattern, rules);
-      const match = pattern.exec(citation ? content.replace(citation, (text) => ' '.repeat(text.length)) : content);
+      const match = pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
       if (match) addProblem(rule, file, `${label}（第 ${lineNumberAt(content, match.index)} 行）`);
     }
     for (const term of rules.extraTerms) {
@@ -1759,7 +1763,11 @@ export function checkArchitecture(repoRoot, options = {}) {
   for (const directory of [...legacyRoots, ...managedRoots]) {
     for (const file of [...sourceFiles(root, directory)].sort()) files.push({ directory, file });
   }
-  const python = scanPython(root, files.filter(({ file }) => file.endsWith('.py')).map(({ file }) => file), options ?? {});
+  const python = scanPython(
+    root,
+    files.filter(({ file }) => file.endsWith('.py') && !isReleaseNonShipping(file)).map(({ file }) => file),
+    options ?? {},
+  );
   const componentEdges = new Map();
   const recordEdge = (fromComp, toComp, file) => {
     if (!fromComp || !toComp || fromComp === toComp) return;
