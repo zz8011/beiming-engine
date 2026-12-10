@@ -1,6 +1,11 @@
 ---
 name: sound-design
 description: 在北冥仓库（本仓库）里做短片、动画、代码动画与三维影片的声音设计、音效检索、拟音（Foley）、配乐（导引与 Cover）、四干线混音、响度门禁与声学排障时先用它：贯彻 BYO 多根目录 FTS5（npm run audio:sfx）+ resolve_sfx 实录优先（real_first 默认 / gpu_bne_first 钩子）+ audio.lock.json 渲染期 Fail-Closed 锁 + (mix→cuecheck) || video 并行混音闭环，覆盖视觉遥测打点、UCS v8.2.1 搜池、物理取证初筛（sfx_judge）、实录四层复合/物理因果合成、对白共振峰挖槽、双向乐效平衡与 SSL 总线粘合母带。触发词：声音设计、音效、配乐、混音、拟音、响度、BYO、实录优先、audio.lock.json、Foley、SFX。
+metadata:
+  internal: true
+  packageVersion: "1.0.0"
+  contractVersion: "contract/4.0"
+  capabilitiesFormat: "capabilities/1.0"
 ---
 
 # Sound Design & Foley Engineering Skill (`sound-design`)

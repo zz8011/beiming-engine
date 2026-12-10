@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "packageVersion": "1.0.0",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "visibilityPolicy": {
+    "publicRoot": "skills/",
+    "internalRoot": ".claude/skills/",
+    "requireExplicitInternalBoolean": true
+  },
+  "skills": [
+    {
+      "name": "beiming-tsl",
+      "path": "skills/beiming-tsl/SKILL.md",
+      "triggerEvalsPath": "skills/beiming-tsl/trigger-evals.json",
+      "internal": false
+    },
+    {
+      "name": "beiming-film",
+      "path": ".claude/skills/beiming-film/SKILL.md",
+      "triggerEvalsPath": ".claude/skills/beiming-film/trigger-evals.json",
+      "internal": true
+    },
+    {
+      "name": "beiming-review",
+      "path": ".claude/skills/beiming-review/SKILL.md",
+      "triggerEvalsPath": ".claude/skills/beiming-review/trigger-evals.json",
+      "internal": true
+    },
+    {
+      "name": "sound-design",
+      "path": ".claude/skills/sound-design/SKILL.md",
+      "triggerEvalsPath": ".claude/skills/sound-design/trigger-evals.json",
+      "internal": true
+    }
+  ],
+  "crossBoundaryCases": [
+    {
+      "id": "boundary-public-surface",
+      "surface": "public-oss",
+      "prompt": "Adjust WebGPU TSL ink outline threshold and debug views",
+      "expectedSkill": "beiming-tsl",
+      "forbiddenSkills": ["beiming-film", "beiming-review", "sound-design"]
+    },
+    {
+      "id": "boundary-internal-film",
+      "surface": "repo-internal",
+      "prompt": "在北冥仓库新建 10 秒动画短片并走 look/animatic/final 关口",
+      "expectedSkill": "beiming-film",
+      "forbiddenSkills": ["beiming-tsl"]
+    },
+    {
+      "id": "boundary-internal-review",
+      "surface": "repo-internal",
+      "prompt": "帮我 QA 一下 master.mp4 出联系表并核对 BT.709 与响度",
+      "expectedSkill": "beiming-review",
+      "forbiddenSkills": ["beiming-tsl", "sound-design"]
+    },
+    {
+      "id": "boundary-internal-sound",
+      "surface": "repo-internal",
+      "prompt": "用 BYO FTS5 实录优先和 audio.lock.json 给短片做拟音混音",
+      "expectedSkill": "sound-design",
+      "forbiddenSkills": ["beiming-tsl", "beiming-review"]
+    }
+  ]
+}

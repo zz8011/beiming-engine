@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "skill": "beiming-film",
+  "internal": true,
+  "packageVersion": "1.0.0",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "cases": [
+    {
+      "id": "film-pos-new-short",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "在北冥仓库里新做一部 12 秒水墨三渲二代码动画短片，规划分镜并出 1080p24 成片",
+      "reason": "仓库内新建短片完整导演与出片入口"
+    },
+    {
+      "id": "film-pos-style-route",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "Create a new 15-second stylized 2.5D product teaser inside this Beiming repo and deliver web-1080p24",
+      "reason": "Repository film creation workflow"
+    },
+    {
+      "id": "film-pos-review-gates",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "用 --delivery-mode review 模式在仓内推进一部宣传片，按结构、look、animatic、final 关口确认",
+      "reason": "明确走仓内导演四道确认关口"
+    },
+    {
+      "id": "film-neg-only-tsl-node",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "仅优化 engine/offscreen/tsl/bloom.js 里的阈值采样节点，不新建作品",
+      "expectedSkill": "beiming-tsl",
+      "reason": "仅改 TSL 离屏节点模块，应命中公开 skill beiming-tsl"
+    },
+    {
+      "id": "film-neg-only-qa",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "这部成片已经渲染完了，帮我跑一下 QA 门禁和代理审片报告",
+      "expectedSkill": "beiming-review",
+      "reason": "纯审片验收任务应命中 beiming-review"
+    },
+    {
+      "id": "film-neg-external-public-only",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Run a standalone public OSS TSL shader lint outside any internal studio film repository",
+      "expectedSkill": "beiming-tsl",
+      "reason": "Internal repo-scoped skill must not trigger in public-only external contexts"
+    }
+  ]
+}
