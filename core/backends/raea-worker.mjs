@@ -121,14 +121,18 @@ function runtimeEnv() {
   return env;
 }
 
+/**
+ * 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false，绝不盲发。
+ * signal=0 即存活探测（processGroupAlive）：组内还有成员才有可收尾的对象。
+ */
+function signalProcessGroup(pid, signal) {
+  if (process.platform === 'win32' || !pid) return false;
+  try { process.kill(-pid, signal); return true; } catch { return false; }
+}
+const processGroupAlive = (pid) => signalProcessGroup(pid, 0);
+
 function signalProcessTree(child, signal) {
-  if (!child) return;
-  if (process.platform !== 'win32' && child.pid) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch { /* 回退到单进程信号 */ }
-  }
+  if (signalProcessGroup(child?.pid, signal)) return;
   try { child.kill(signal); } catch { /* 忽略已退出 */ }
 }
 
@@ -160,12 +164,18 @@ function runWin32Taskkill(pid) {
   });
 }
 
-/** 终止并回收原生孙进程树（POSIX 进程组 SIGTERM→SIGKILL；Windows 先 taskkill /T /F 整树清理再兜底 SIGKILL）。 */
+/**
+ * 终止并回收原生孙进程树（POSIX 进程组 SIGTERM → 宽限 → 组仍在才 SIGKILL；Windows 先 taskkill /T /F 整树清理再兜底 SIGKILL）。
+ * 组级收尾独立于 leader 存活（PR62-RAEA-LEADER-EXIT-GROUPSIG，与 core-pt-worker.mjs 同一修法）：leader 先退出不清组级升级定时器，
+ * 免疫 SIGTERM 的同组孙进程在宽限期满后被 SIGKILL 补收；leader 已退出时不再对 -pgid 盲发信号（防误杀收尾中的组与 pgid 复用）。
+ */
 async function killAndReapChild(child) {
   if (!child) return;
   if (child.exitCode !== null || child.signalCode !== null) {
-    if (process.platform !== 'win32' && child.pid) {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 进程组已空 */ }
+    // leader 已退出但同组仍有成员：宽限后才升级 SIGKILL；定时器必须 ref（事件循环可能已无 ref 句柄，unref 会在升级前自然退出）。
+    if (signalProcessGroup(child.pid, 'SIGTERM')) {
+      await new Promise((resolve) => setTimeout(resolve, CHILD_KILL_GRACE_MS));
+      signalProcessGroup(child.pid, 'SIGKILL');
     }
     activeChildren.delete(child);
     return;
@@ -174,6 +184,7 @@ async function killAndReapChild(child) {
     let settled = false;
     let graceTimer = null;
     let hardTimer = null;
+    let leaderGone = false;
     const done = () => {
       if (settled) return;
       settled = true;
@@ -182,9 +193,17 @@ async function killAndReapChild(child) {
       activeChildren.delete(child);
       resolve();
     };
-    child.once('exit', done);
-    child.once('close', done);
-    child.once('error', done);
+    const onLeaderGone = () => {
+      // exit 之后再来的 close/error 不得再触发 done：那会清掉尚在等待的组级升级定时器。
+      if (leaderGone) return;
+      if (process.platform === 'win32') { done(); return; }
+      leaderGone = true;
+      // leader 已退出且进程组已空：没有可升级的对象，立即完成；组内仍有成员则保留升级定时器。
+      if (graceTimer !== null && !processGroupAlive(child.pid)) done();
+    };
+    child.once('exit', onLeaderGone);
+    child.once('close', onLeaderGone);
+    child.once('error', onLeaderGone);
     if (process.platform === 'win32' && child.pid) {
       // Windows 上严禁在 taskkill /T 之前调用 child.kill，否则父进程 cmd.exe 被 TerminateProcess 秒杀后
       // 会断掉进程树链路导致原生孙进程逃逸成为孤儿；须等待 taskkill /T /F 整树清理完成后再做兜底。
@@ -200,14 +219,17 @@ async function killAndReapChild(child) {
       });
     } else {
       signalProcessTree(child, 'SIGTERM');
-      graceTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          signalProcessTree(child, 'SIGKILL');
+      graceTimer = setTimeout(() => { // 不 unref：leader 先退出后要靠它保活到组级升级
+        if (leaderGone) {
+          // leader 已退出：组内仍有（含免疫 SIGTERM 的）成员才向整组补 SIGKILL，组已空即止。
+          if (processGroupAlive(child.pid)) signalProcessGroup(child.pid, 'SIGKILL');
+          done();
+          return;
         }
+        signalProcessTree(child, 'SIGKILL');
         hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
         hardTimer.unref?.();
       }, CHILD_KILL_GRACE_MS);
-      graceTimer.unref?.();
     }
   });
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
-import { BACKEND_ID_RE, validateCapsDescriptor } from './caps.mjs';
+import { isCanonicalBackendId, validateCapsDescriptor } from './caps.mjs';
 
 export const PLUGIN_MANIFEST_FORMAT = 'plugin-manifest/1.0';
 export const PLUGIN_KINDS = Object.freeze(['render-backend', 'card-pack', 'audio-provider', 'qa-probe']);
@@ -12,7 +12,11 @@ const PLUGIN_ID_RE = /^[a-z][a-z0-9._-]{1,63}$/;
 // 标准 SemVer 2.0.0：拒绝非法 prerelease（如 1.2.3- / 1.2.3-01），支持可选 +build.metadata。
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
-const COPYLEFT_RE = /\b(?:GPL|AGPL|LGPL)\b/i;
+/**
+ * 强 copyleft 许可族（EXP-PR56-P2-3）：license 命中任一族名即视为 copyleft，禁止 in-process 装载、强制 subprocess 隔离。
+ * 按族名整词匹配以覆盖其全部版本与后缀：GPL/AGPL/LGPL 之外补齐 EPL（EPL-2.0）、OSL（OSL-3.0）、EUPL（EUPL-1.2）、SSPL。
+ */
+const COPYLEFT_RE = /\b(?:GPL|AGPL|LGPL|EPL|OSL|EUPL|SSPL)\b/i;
 
 const fail = (path, expected, received) => {
   throw new CoreError({ code: 'INVALID_VALUE', path, expected, received });
@@ -54,8 +58,8 @@ const KIND_VALIDATORS = Object.freeze({
       fail('/manifest/caps/backendId', `与 /manifest/backendId 一致（${rawBackendId}）`, capsBackendId);
     }
     const backendId = rawBackendId ?? capsBackendId;
-    // 与 caps/1.0 同源的 BackendId Canonical Regex（EXP-PR56-R1-P2-3）：清单里的 backendId 必须能直接喂给后端工厂。
-    if (typeof backendId !== 'string' || !BACKEND_ID_RE.test(backendId)) {
+    // 与 caps/1.0、resolveBackendAlias 同一个单源谓词（EXP-PR56-R1-P2-3）：清单里的 backendId 必须能直接喂给后端工厂。
+    if (!isCanonicalBackendId(backendId)) {
       fail('/manifest/backendId', 'beiming-* 或 ext.* 规范后端标识', backendId);
     }
     const caps = raw.caps !== undefined ? validateCapsDescriptor({ backendId, ...raw.caps }) : undefined;
@@ -98,7 +102,7 @@ export function validatePluginManifest(raw) {
   const isolation = raw.isolation ?? 'in-process';
   if (!VALID_ISOLATION.includes(isolation)) fail('/manifest/isolation', VALID_ISOLATION.join(' | '), isolation);
   if (isolation === 'in-process' && COPYLEFT_RE.test(raw.license)) {
-    fail('/manifest/isolation', 'GPL/AGPL/LGPL 插件禁止 in-process 装载，必须使用 subprocess 隔离', isolation);
+    fail('/manifest/isolation', '强 copyleft（GPL/AGPL/LGPL/EPL/OSL/EUPL/SSPL）插件禁止 in-process 装载，必须使用 subprocess 隔离', isolation);
   }
   const entry = assertSafeEntryPath(raw.entry);
   if (typeof raw.executorDigest !== 'string' || !SHA256_RE.test(raw.executorDigest)) {

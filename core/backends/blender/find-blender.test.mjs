@@ -32,8 +32,11 @@ test('BEIMING_BLENDER 指向真实文件时命中并剥离首尾引号；缺失�
   // 显式指定为目录：statSync.isFile() 拒绝且不回退 PATH
   assert.equal(findBlender({ BEIMING_BLENDER: fakeDir, PATH: binDir }), null);
   // 仅空白或空引号视为未设置，按当前宿主平台 PATH 回退
-  assert.equal(findBlender({ BEIMING_BLENDER: '   ', PATH: binDir }), pathBin);
-  assert.equal(findBlender({ BEIMING_BLENDER: '""', PATH: binDir }), pathBin);
+  // PATH-only 用例显式注入不存在的 macApp（BEIMING-EXP-PR105-P2-1）：宿主若是装了 /Applications/Blender.app 的 macOS 开发机，
+  // findBlender 会先命中该应用而非 PATH，导致这两条断言误红；注入临时目录下不存在的路径后与已装软件无关。
+  const absentMacApp = join(root, 'absent-blender-app');
+  assert.equal(findBlender({ BEIMING_BLENDER: '   ', PATH: binDir }, { macApp: absentMacApp }), pathBin);
+  assert.equal(findBlender({ BEIMING_BLENDER: '""', PATH: binDir }, { macApp: absentMacApp }), pathBin);
 });
 
 test('当前宿主平台 PATH 中同名目录会被跳过，继续命中后续目录中的真实文件并支持带引号 PATH 段', (t) => {
@@ -46,13 +49,15 @@ test('当前宿主平台 PATH 中同名目录会被跳过，继续命中后续�
   mkdirSync(dirWithSpace, { recursive: true });
   const realBin = join(dirWithSpace, 'blender');
   writeFileSync(realBin, '#!/bin/sh\n');
+  // 同 BEIMING-EXP-PR105-P2-1：PATH-only 用例注入不存在的 macApp，宿主 macOS 已装 Blender.app 时不被抢先命中。
+  const absentMacApp = join(root, 'absent-blender-app');
 
   assert.equal(
-    findBlender({ PATH: `${dirWithSubdir}${delim}"${dirWithSpace}"` }),
+    findBlender({ PATH: `${dirWithSubdir}${delim}"${dirWithSpace}"` }, { macApp: absentMacApp }),
     realBin,
   );
   // 只有同名目录时返回 null
-  assert.equal(findBlender({ PATH: dirWithSubdir }), null);
+  assert.equal(findBlender({ PATH: dirWithSubdir }, { macApp: absentMacApp }), null);
 });
 
 test('win32 下 PATH 为空串或全空白时回退到 Path，且优先匹配 blender.exe 并跳过目录', (t) => {
