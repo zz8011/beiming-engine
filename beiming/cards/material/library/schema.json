@@ -3,7 +3,7 @@
   "$id": "cards/material/library/schema.json",
   "title": "场景网格对象名或通配符到工业材质名的映射",
   "type": "object",
-  "propertyNames": { "type": "string", "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000]+(?![\\s\\S])" },
+  "propertyNames": { "type": "string", "pattern": "^\\s*[^\\s\\u0000][^\\u0000]*$" },
   "additionalProperties": {
     "type": "string",
     "enum": [

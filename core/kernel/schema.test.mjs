@@ -304,6 +304,8 @@ test('lookahead and ambiguous nested-quantifier patterns stay behind the 100ms b
     assert.equal(options.timeout, 100);
     throw Object.assign(new Error('timed out'), { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' });
   });
+  // 前两条是契约在 2026-12-10 之前的写法（schema 里已等价改写成线性形式并登记名单）；这里作为合成的 lookahead 样本保留，
+  // 守住「带回溯风险的 lookahead 一律进 100ms vm」的兜底覆盖。
   const guarded = [
     '^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\\\:]+$',
     '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\\\]+$',

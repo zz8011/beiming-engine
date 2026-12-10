@@ -180,7 +180,7 @@
       "propertyNames": { "$ref": "#/$defs/alias" },
       "additionalProperties": { "type": "string", "pattern": "^asset:[a-z0-9][a-z0-9-]*@[1-9][0-9]*$" }
     },
-    "entry": { "type": "string", "pattern": "^(?!/)(?![\\s\\S]*(^|/)\\.\\.(/|$))[^\\\\:]+$" },
+    "entry": { "type": "string", "pattern": "^(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)(?:/(?:[^/\\\\:.][^/\\\\:]*|\\.[^/\\\\:.][^/\\\\:]*|\\.\\.[^/\\\\:]+|\\.)?)*$" },
     "entityName": { "type": "string", "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$" },
     "moment": {
       "anyOf": [
