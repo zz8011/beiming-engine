@@ -173,7 +173,7 @@ test('plugin-manifest/1.0 入口路径：前导/尾随空白绝对路径、盘�
 });
 
 test('plugin-manifest/1.0 render-backend：backendId 与 caps.backendId 冲突拒绝、一致通过', () => {
-  // caps 其余必填字段补全（EXP-PR56-R1-P2-2）：嵌套描述符自身必须合法，失败只可能来自冲突守卫；
+  // caps 其余必填字段补全：嵌套描述符自身必须合法，失败只可能来自冲突守卫；
   // 删掉守卫则嵌套 ID 覆盖生效、校验通过，下面的断言必红。
   const conflictingCaps = { format: CAPS_FORMAT, backendId: 'ext.other', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl' };
   assert.equal(validateCapsDescriptor(conflictingCaps).backendId, 'ext.other', '冲突用例的 caps 自身必须合法，否则断言不具判别力');
@@ -254,7 +254,7 @@ test('EXP-PR56-R1-P2-3：isCanonicalBackendId 是 caps / plugin-manifest / 后�
       assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, backendId: id }), invalidAt('/manifest/backendId'), `manifest 拒绝 ${id}`);
     }
   }
-  // 非字符串与不安全键一律 false（三处共用后不再有「漏查 unsafeKey」的站点）
+  // 非字符串与不安全键一律 false（三处共用同一谓词，没有「漏查 unsafeKey」的站点）
   for (const bad of [undefined, null, 7, '', '__proto__', 'constructor', 'prototype']) {
     assert.equal(isCanonicalBackendId(bad), false, `isCanonicalBackendId(${String(bad)})`);
   }

@@ -19,8 +19,8 @@ export const CANONICAL_BACKEND_IDS = Object.freeze([
 ]);
 
 /**
- * caps/1.0 BackendId Canonical Regex（EXP-PR56-R1-P2-3）：与 core/backends/index.mjs 的 resolveBackendAlias
- * 自定义后缀语法（PR #50 Custom Suffix Guard）同源，描述符与插件清单因此可往返同一后端工厂：
+ * caps/1.0 规范后端标识谓词：与 core/backends/index.mjs 的 resolveBackendAlias 自定义后缀语法同源，
+ * 描述符与插件清单因此可往返同一后端工厂。
  * `beiming-<label>` 或 `ext.<label>[.<label>]*`，label 以小写字母/数字开头、其后仅 [a-z0-9_-]；
  * 禁止空后缀、连续点、首尾的 `.` `_` `-`，总长 1..64。
  */

@@ -363,6 +363,17 @@ if (args[0] === 'serve') {
         fs.writeFileSync(path.join(req.pack, 'serve.pid'), String(process.pid) + '\\n', 'utf8');
         fs.writeFileSync(path.join(req.pack, 'last-render-pack.json'), JSON.stringify(req), 'utf8');
       }
+      if (String(req.pack || '').includes('bad-tree')) {
+        // 停机夹具：serve leader 拉一个免疫 SIGTERM 的同组孙进程（继承 pgid），等它就绪后输出非法 JSON，worker 据此启动一条不等待的回收链。
+        const treePidFile = path.join(req.pack, 'tree-grandchild.pid');
+        require('node:child_process').spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.on('SIGINT', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);", treePidFile], { stdio: 'ignore' });
+        const emitBadJsonWhenTreeReady = (deadline) => {
+          if (fs.existsSync(treePidFile)) { process.stdout.write('not-json\\n'); return; }
+          if (Date.now() < deadline) setTimeout(emitBadJsonWhenTreeReady, 10, deadline);
+        };
+        emitBadJsonWhenTreeReady(Date.now() + 4000);
+        return;
+      }
       if (String(req.pack || '').includes('hang-tree')) {
         // 组级回收夹具：serve leader 再拉一个免疫 SIGTERM 的同组孙进程（继承 pgid），自身挂起不回包。
         const treePidFile = path.join(req.pack, 'tree-grandchild.pid');
@@ -411,13 +422,20 @@ async function writeCoreRenderStub(dir) {
 
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function isPidAlive(pid) {
+/** /proc/<pid>/stat 的状态位；comm 可含空格与括号，故取最后一个 ')' 之后隔一位的字符。 */
+const statState = (stat) => stat[stat.lastIndexOf(')') + 2] ?? null;
+const procStateOf = (pid) => {
+  try { return statState(fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return null; }
+};
+
+/** 存活判定：kill(pid, 0) 报 ESRCH 即已退出；僵尸（状态 Z）只剩待收尸的表项，同样视为已终止。 */
+function isPidAlive(pid, stateOf = procStateOf) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (err) {
     return err?.code === 'EPERM';
   }
+  return stateOf(pid) !== 'Z';
 }
 
 async function waitForPidFile(pidFile, maxAttempts = 200) {
@@ -438,6 +456,36 @@ async function waitForPidDead(pid, maxAttempts = 200) {
   }
   return !isPidAlive(pid);
 }
+
+/** 等到 pid 的 /proc 表项消失（已被父进程收尸）；非 Linux 没有 /proc，恒为 false。 */
+async function waitForPidReaped(pid, maxAttempts = 400) {
+  for (let i = 0; i < maxAttempts; i++) {
+    if (procStateOf(pid) === null) return true;
+    await waitMs(2);
+  }
+  return false;
+}
+
+const readPidFile = (pidFile) => Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+
+test('waitForPidDead 把僵尸态视为已终止：注入 /proc 状态位全平台断言，Linux 上另用同步阻塞期间的真实僵尸验证', async () => {
+  // 注入断言：只有状态位 Z 判死；其余状态与读不到（非 Linux）仍按 kill(pid, 0) 的结果。
+  for (const [state, expected] of [['Z', false], ['R', true], ['S', true], ['D', true], [null, true]]) {
+    assert.equal(isPidAlive(process.pid, () => state), expected, `state=${String(state)}`);
+  }
+  assert.equal(isPidAlive(2147483647), false, '不存在的 pid 仍判已终止');
+  assert.equal(statState('7 (Web Content) Z 1 7'), 'Z', 'comm 含空格');
+  assert.equal(statState('7 (a) b) R 1 7'), 'R', 'comm 含括号时取最后一个 ) 之后');
+  if (process.platform !== 'linux') return; // 非 Linux 无 /proc，真实僵尸无从构造：上面的注入断言就是本用例的全部分母
+  // 真实僵尸：主线程同步阻塞期间事件循环不处理 SIGCHLD，已退出的子进程停在 Z 态——PID 1 不收尸的容器里孙进程即此状态。
+  const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  let state = null;
+  for (let i = 0; i < 5000 && state !== 'Z'; i++) { state = procStateOf(child.pid); if (state !== 'Z') Atomics.wait(sleeper, 0, 0, 2); }
+  assert.equal(state, 'Z', '已退出的子进程在同步阻塞期间应停在僵尸态');
+  assert.equal(isPidAlive(child.pid), false, '僵尸应判为已终止');
+  assert.equal(await waitForPidDead(child.pid, 1), true);
+});
 
 test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --pack-only 完成 probe/query/renderFrame 真 PNG 解码与关闭/取消回收', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-e2e-'));
@@ -550,7 +598,7 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
 });
 
 test('PR62-COREPT-SHOTIN-LOCALFRAME：全局帧号发帧前减 shot.in，返回 FramePacket 保留全局帧号，早于镜头起点 Fail-Closed', async (t) => {
-  // 全平台都跑（主人 CI 三铁律「不跳过检查」）：本用例走 env.BEIMING_CORE_RENDER + writeCoreRenderStub（Windows 生成 core-render.cmd），不依赖 PATH 或 POSIX sh。
+  // 全平台都跑：本用例走 env.BEIMING_CORE_RENDER + writeCoreRenderStub（Windows 生成 core-render.cmd），不依赖 PATH 上的 core-render。
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-shotin-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const mockBin = await writeCoreRenderStub(dir);
@@ -578,11 +626,21 @@ test('PR62-COREPT-SHOTIN-LOCALFRAME：全局帧号发帧前减 shot.in，返回 
     assert.equal(recordedFrame(), 23, 'render-pack 收到的应是镜头本地包索引 23');
     assert.equal(last.pixels[0], (20 + 23) & 0xff, '桩按本地帧 23 编码首个像素');
 
-    // pack-info 与 render-pack 同口径
+    // pack-info 与 render-pack 同口径；未给帧号时取镜头首帧。
     const single = await session.query({ frame: 25 });
     assert.equal(single.info[0].frame, 1);
     const batch = await session.query({ frames: [24, 25] });
     assert.deepEqual(batch.info.map((info) => info.frame), [0, 1]);
+    assert.deepEqual((await session.query({})).info.map((info) => info.frame), [0], '未给帧号时取镜头首帧');
+
+    // pack-info 对显式早于镜头起点或非法的帧与 renderFrame 同口径 Fail-Closed。
+    for (const params of [{ frame: 23 }, { frames: [23, 25] }, { frames: [25, 23] }, { frame: -1 }, { frame: 1.5 }, { frames: ['x', 25] }]) {
+      await assert.rejects(
+        () => session.query(params),
+        (err) => err instanceof CoreError && err.code === 'INVALID_VALUE',
+        `query(${JSON.stringify(params)}) 应以 INVALID_VALUE 拒绝`,
+      );
+    }
 
     await assert.rejects(
       () => session.renderFrame(23),
@@ -592,7 +650,7 @@ test('PR62-COREPT-SHOTIN-LOCALFRAME：全局帧号发帧前减 shot.in，返回 
     assert.equal(recordedFrame(), 23, '被拒绝的帧不得发到 core-render');
   } finally {
     // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
-    await session.close().catch(() => {});
+    await session.close();
   }
 });
 
@@ -622,7 +680,7 @@ test('PR62-COREPT-SHOTIN-LOCALFRAME（帧区间别名）：LocalExecutor 规范�
       assert.equal(recorded.frame, 0, `${label}：镜头首帧（全局 24）发往 render-pack 的应是本地包索引 0`);
     } finally {
       // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
-      await session.close().catch(() => {});
+      await session.close();
     }
   }
 });
@@ -667,6 +725,37 @@ test('PR62-RAEA-LEADER-EXIT-GROUPSIG（core-pt 同源修法）：serve leader �
     assert.equal(await waitForPidDead(closeGrandchild), true, 'session.close() 后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
   } finally {
     await closeSession.close().catch(() => {});
+  }
+});
+
+test('serve 回收链在途时停机：worker 等组级升级完成后才退出，免疫 SIGTERM 的同组孙进程不成为孤儿', async (t) => {
+  if (process.platform === 'win32') return; // Windows 无 POSIX 进程组信号，本用例的前提（免疫 SIGTERM 的同组孙进程）不成立
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-shutdown-drain-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+  const packDir = path.join(dir, 'bad-tree');
+  await fs.mkdir(packDir, { recursive: true });
+  const session = await backend.open({ packDir, output: { size: [2, 2] } });
+  let grandchild = 0;
+  // 断言失败也必须回收 worker，并兜底清掉可能成为孤儿的孙进程。
+  t.after(() => { if (grandchild > 0) { try { process.kill(grandchild, 'SIGKILL'); } catch { /* 已退出 */ } } });
+  try {
+    // serve leader 输出非法 JSON 即启动一条不等待的回收链；紧随其后的停机必须等这条链发出组级 SIGKILL 后再退出。
+    const render = session.renderFrame(0).then(() => null, (err) => err);
+    grandchild = await waitForPidFile(path.join(packDir, 'tree-grandchild.pid'));
+    assert.equal(isPidAlive(grandchild), true, '关闭前免疫 SIGTERM 的孙进程应存活');
+    assert.match(String((await render)?.message), /非法 JSON/);
+    // 等 serve leader 被收尸（此刻它已移出活跃集合）再停机：回收链仍在等组级升级宽限，停机必须等它发出 SIGKILL。
+    assert.equal(await waitForPidReaped(readPidFile(path.join(packDir, 'serve.pid'))), true, 'serve leader 应已被 worker 收尸');
+    await session.close();
+    assert.equal(await waitForPidDead(grandchild), true, 'session.close() 后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
+  } finally {
+    await session.close();
   }
 });
 

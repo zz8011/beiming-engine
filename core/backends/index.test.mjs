@@ -1,5 +1,5 @@
 // 北冥引擎 · core/backends 统一入口（Unified Backends Registry）契约测试：
-// 全后端接入、PR #50 Custom Suffix Guard 与 caps/1.0 BackendId Canonical Regex 同源（EXP-PR56-R1-P2-1 / P2-3）。
+// 全后端接入、自定义后缀守卫与 caps/1.0 规范后端标识同源。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
@@ -120,7 +120,7 @@ test('createRenderBackend 默认绑定 beiming-webgpu 宿主并在缺 WebGPU 时
   assert.equal(webgpu.id, 'beiming-webgpu');
   assert.equal(webgpu.canonicalId, 'beiming-webgpu');
   assert.equal(webgpu.deviceClass, 'gpu');
-  // PR95-default-webgpu-capabilities-match：默认宿主 createHost() 只交 color pixels、无 queryScene，capabilities 按实收窄。
+  // 默认宿主 createHost() 只交 color pixels、无 queryScene，capabilities 按实收窄。
   assert.deepEqual(webgpu.capabilities, { aov: [], sceneQuery: [] });
   assert.ok(Object.isFrozen(webgpu));
   assert.equal(validateRenderBackend(webgpu), webgpu);
@@ -148,7 +148,7 @@ test('createRenderBackend 缺宿主时返回冻结描述符且 open() Fail-Close
     (error) => missing(error) && error.received === 'beiming-page' && error.expected === '由运行时注入该后端的宿主实现',
   );
 
-  // 未提供 command 的自定义后缀后端（PR #50 Guard 放行的 beiming-* / ext.*）同样 Fail-Closed，并提示可用 command 接入。
+  // 未提供 command 的自定义后缀后端（beiming-* / ext.*）同样 Fail-Closed，并提示可用 command 接入。
   for (const id of ['beiming-custom-1', 'ext.my-renderer']) {
     const custom = createRenderBackend({ id });
     assert.equal(custom.id, id);
@@ -379,17 +379,30 @@ test('EXP-PR56-R1-P2-1：plugin-manifest 字符串数组先 trim 再做 unsafeKe
   assert.throws(() => validatePluginManifest({ ...common, id: 'ext.qa', kind: 'qa-probe', metrics: [5] }), invalidValue('/manifest/metrics/0'));
 });
 
-test('PR95-default-webgpu-module-loader（显式注入契约）：core/* 零动态 import，默认宿主缺 loadModule 时字符串 module 在装载前 Fail-Fast', () => {
-  // 默认宿主未注入 loadModule：字符串 module 不得被静默忽略，也不得回退到动态 import，必须在装载前以结构化错误拒绝。
+test('默认 WebGPU 宿主的模块加载契约：字符串 module 只认调用方显式注入的 loadModule，缺省由契约桩以结构化错误拒绝', async () => {
   const entry = 'films/demo/out/shots/plan.mjs';
-  assert.throws(
-    () => requireInjectedLoadModule(entry),
-    (err) => err instanceof CoreError && err.code === 'INVALID_VALUE' && err.path === '/module'
-      && err.received === entry && /显式注入 loadModule/.test(String(err.expected)),
-  );
-  // 接线契约：默认宿主只用调用方显式注入的 loadModule，缺省落到上面的契约桩。
-  const source = fs.readFileSync(new URL('./index.mjs', import.meta.url), 'utf8');
-  assert.match(source, /typeof loadModule === 'function' \? loadModule : requireInjectedLoadModule/);
+  // 契约桩：缺省加载器的全部行为就是这一条结构化错误；提示不得误导为可改传 { build } 对象（工厂入口只认字符串 module）。
+  const stubError = (() => { try { requireInjectedLoadModule(entry); } catch (err) { return err; } })();
+  assert.ok(stubError instanceof CoreError && stubError.code === 'INVALID_VALUE' && stubError.path === '/module');
+  assert.equal(stubError.received, entry);
+  assert.match(String(stubError.expected), /createRenderBackend\(\{ id, loadModule \}\) 显式注入作品模块加载器/);
+  assert.doesNotMatch(String(stubError.expected), /\{ build \}/);
+  // 工厂入口：调用方注入的探测与加载器经默认宿主生效；无 GPU 时宿主先以 ENV_BACKEND_UNAVAILABLE 收场，装载不会先于宿主发生。
+  const shotPlan = { output: { size: [2, 2], fps: '24/1' }, module: entry, colorRef: 'srgb' };
+  let probeCalls = 0;
+  const loaded = [];
+  const backend = createRenderBackend({
+    id: 'webgpu',
+    probe: async () => { probeCalls += 1; return { available: false, reason: 'simulated-no-webgpu' }; },
+    loadModule: async (modulePath) => { loaded.push(modulePath); return { build() {} }; },
+  });
+  await assert.rejects(() => backend.open(shotPlan), unavailable);
+  assert.equal(probeCalls, 1, '默认宿主必须使用调用方注入的探测函数');
+  assert.deepEqual(loaded, [], '宿主就绪之前不得装载作品模块');
+  // 工厂入口只认字符串 module：改传 { build } 对象在探测宿主之前即 Fail-Closed，不会绕过加载器。
+  await assert.rejects(async () => backend.open({ ...shotPlan, module: { build() {} } }), /标准 CompiledShotPlan/);
+  assert.equal(probeCalls, 1, '非法 module 不得触发宿主探测');
+  assert.deepEqual(loaded, []);
 });
 
 test('PR95-default-webgpu-capabilities-match：默认宿主 capabilities 按真实实现收窄（仅 color pixels），注入宿主保留规范能力', () => {

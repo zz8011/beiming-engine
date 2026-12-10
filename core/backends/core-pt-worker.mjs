@@ -38,27 +38,17 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 
 let tmpDirs = [];
 const activeChildren = new Set();
+// 在途回收链（child → Promise）与已回收集合：同一 child 只回收一次，停机须等在途链全部落定。
+const reapsInFlight = new Map();
+const reapedChildren = new WeakSet();
 let serveState = null;
 let shuttingDown = false;
 let shutdownPromise = null;
 let requestQueue = Promise.resolve();
 
 const emptySession = () => ({
-  shotIn: 0,
-  packDir: null,
-  presetsDir: cliPresetsDir,
-  width: null,
-  height: null,
-  spp: null,
-  seed: null,
-  maxBounces: null,
-  maxGlossyBounces: null,
-  denoise: null,
-  denoiseDevice: null,
-  preset: null,
-  shutterAngle: null,
-  shutterSamples: null,
-  shutterPosition: null,
+  shotIn: 0, packDir: null, presetsDir: cliPresetsDir, width: null, height: null, spp: null, seed: null, maxBounces: null,
+  maxGlossyBounces: null, denoise: null, denoiseDevice: null, preset: null, shutterAngle: null, shutterSamples: null, shutterPosition: null,
 });
 let sessionState = emptySession();
 
@@ -144,10 +134,7 @@ function spawnCoreRender(args, stdio) {
   );
 }
 
-/**
- * 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false，绝不盲发。
- * signal=0 即存活探测（processGroupAlive）：组内还有成员才有可收尾的对象。
- */
+/** 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false。signal=0 即存活探测。 */
 function signalProcessGroup(pid, signal) {
   if (process.platform === 'win32' || !pid) return false;
   try { process.kill(-pid, signal); return true; } catch { return false; }
@@ -181,18 +168,26 @@ function runWin32Taskkill(pid) {
   });
 }
 
+/** 同一 child 只跑一条回收链：在途的复用同一 Promise；已落定的 child 不发信号（leader 早已退出，其组号可能已被别的进程组占用）。 */
+function killAndReapChild(child) {
+  if (!child || reapedChildren.has(child)) return Promise.resolve();
+  if (!reapsInFlight.has(child)) {
+    reapsInFlight.set(child, reapChildOnce(child).finally(() => { reapsInFlight.delete(child); reapedChildren.add(child); }));
+  }
+  return reapsInFlight.get(child);
+}
+
 /**
  * 终止并回收 core-render 进程树（POSIX 进程组 SIGTERM → 宽限 → 组仍在才 SIGKILL；Windows 先 taskkill /T /F 整树清理再兜底 SIGKILL）。
- * 组级收尾独立于 leader 存活（PR62-RAEA-LEADER-EXIT-GROUPSIG，与 raea-worker.mjs 同一修法）：leader 先退出不清组级升级定时器，
- * 免疫 SIGTERM 的同组孙进程在宽限期满后被 SIGKILL 补收；leader 已退出时不再对 -pgid 盲发信号（防误杀收尾中的组与 pgid 复用）。
+ * 组级收尾独立于 leader 存活：leader 先退出不清组级升级定时器，免疫 SIGTERM 的同组孙进程在宽限期满后被 SIGKILL 补收；
+ * leader 退出后只在组内仍有成员时才向整组发信号。
  */
-async function killAndReapChild(child) {
-  if (!child) return;
+async function reapChildOnce(child) {
   if (child.exitCode !== null || child.signalCode !== null) {
-    // leader 已退出但同组仍有成员：宽限后才升级 SIGKILL；定时器必须 ref（事件循环可能已无 ref 句柄，unref 会在升级前自然退出）。
+    // 调用时 leader 已退出：组内仍有成员才先 SIGTERM、宽限后 SIGKILL；定时器必须 ref（事件循环可能已无 ref 句柄）。
     if (signalProcessGroup(child.pid, 'SIGTERM')) {
       await new Promise((resolve) => setTimeout(resolve, CHILD_KILL_GRACE_MS));
-      signalProcessGroup(child.pid, 'SIGKILL');
+      if (processGroupAlive(child.pid)) signalProcessGroup(child.pid, 'SIGKILL');
     }
     activeChildren.delete(child);
     return;
@@ -407,6 +402,8 @@ function shutdownAndExit(code = 0, replyId = null) {
   shutdownPromise = (async () => {
     await resetServeProcess('worker 正在关闭');
     await Promise.all([...activeChildren].map((child) => killAndReapChild(child)));
+    // 在途回收链（含 leader 已退后的组级升级定时器）全部落定后才退出，否则 process.exit 会掐掉尚未发出的 SIGKILL。
+    for (let pending = [...reapsInFlight.values()]; pending.length > 0; pending = [...reapsInFlight.values()]) await Promise.allSettled(pending);
     cleanupTmp();
     rl.close();
     if (replyId !== null) {
@@ -436,7 +433,7 @@ async function handle(req) {
       const sOpt = extractRenderOptions(shot);
       const pOpt = extractRenderOptions(params);
       sessionState = {
-        shotIn: nonNegInt(shot?.in) ?? nonNegInt(shot?.start) ?? nonNegInt(shot?.startFrame) ?? 0, // 镜头起点（PR62-COREPT-SHOTIN-LOCALFRAME）：LocalExecutor 规范化出 { ...shot, start, end } 且不回填 shot.in，in / start / startFrame 同义；pack 帧须减去镜头起点
+        shotIn: nonNegInt(shot?.in) ?? nonNegInt(shot?.start) ?? nonNegInt(shot?.startFrame) ?? 0, // 镜头起点：LocalExecutor 规范化出 { ...shot, start, end } 且不回填 shot.in，in / start / startFrame 同义；pack 帧须减去镜头起点
         packDir: extractPackDir(shot) ?? extractPackDir(params),
         presetsDir: sOpt.presetsDir ?? pOpt.presetsDir ?? cliPresetsDir,
         width: sSz.width ?? pSz.width,
@@ -474,9 +471,12 @@ async function handle(req) {
         send({ id, ok: true, result: { info: res.info } });
         return;
       }
-      const shotIn = sessionState.shotIn; // 全局帧号 → 镜头本地包索引：pack-info 与 render-pack 同口径减去 shot.in
-      const validFrames = Array.isArray(params?.frames) ? params.frames.filter((f) => Number.isSafeInteger(f) && f >= shotIn).map((f) => f - shotIn) : [];
-      const frames = validFrames.length > 0 ? validFrames : [Math.max(0, (nonNegInt(params?.frame) ?? 0) - shotIn)];
+      // 全局帧号 → 镜头本地包索引：pack-info 与 render-pack 同口径减去 shot.in；未给帧号时取镜头首帧。
+      const shotIn = sessionState.shotIn;
+      const requested = Array.isArray(params?.frames) && params.frames.length > 0 ? params.frames : [params?.frame ?? shotIn];
+      const badAt = requested.findIndex((f) => !Number.isSafeInteger(f) || f < shotIn); // 显式早于镜头起点或非法的帧 Fail-Closed
+      if (badAt >= 0) { failResult(id, 'INVALID_VALUE', `全局帧 ${String(requested[badAt])} 早于镜头起点 shot.in=${shotIn} 或不是非负安全整数（pack 帧从 0 计）`); return; }
+      const frames = requested.map((f) => f - shotIn);
       const sz = extractSize(params);
       const width = sz.width ?? sessionState.width;
       const height = sz.height ?? sessionState.height;
