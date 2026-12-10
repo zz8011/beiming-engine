@@ -108,22 +108,100 @@ function firstLinearPixel({ pixels, format, colorSpace, width, height }) {
   return [...(colorSpace === 'srgb' ? srgbDecode(rgb) : rgb), alpha];
 }
 
+// 外部共享缓存可保留的 objectMask 默认字节上限：约 8 帧 1080p 或 2 帧 4K 的 Uint32 objectId 掩码。
+const DEFAULT_MAX_MASK_BYTES = 64 * 1024 * 1024;
+
+// 按外部缓存实例记账的掩码字节账本：带掩码的条目对象按写入序登记，超预算时从最旧的开始把掩码从条目上剥离。
+const maskLedgers = new WeakMap();
+
+function maskLedgerOf(store) {
+  let ledger = maskLedgers.get(store);
+  if (ledger === undefined) maskLedgers.set(store, (ledger = { bytes: 0, held: new Map() }));
+  return ledger;
+}
+
+function releaseMask(ledger, entry) {
+  const held = ledger.held.get(entry);
+  if (held === undefined) return;
+  ledger.bytes -= held.bytes;
+  ledger.held.delete(entry);
+}
+
+function withoutMask(entry) {
+  const { objectMask, ...rest } = entry;
+  return Object.freeze(rest);
+}
+
+// 从最旧的掩码起剥离，直到放得下一份 bytes 的掩码；单帧掩码自身超出预算时返回 false（这一帧不保留掩码）。
+function reserveMaskBytes(store, bytes, maxMaskBytes) {
+  if (bytes > maxMaskBytes) return false;
+  const ledger = maskLedgerOf(store);
+  for (const [entry, held] of ledger.held) {
+    if (ledger.bytes + bytes <= maxMaskBytes) break;
+    releaseMask(ledger, entry);
+    // 条目已被调用方换掉或清掉时只销账，不碰缓存里现在的条目
+    if (store.get(held.coords) === entry) store.set(held.coords, withoutMask(entry));
+  }
+  return true;
+}
+
+// 命中条目自带掩码：登记进账本（调用方自己放入、尚未记账的条目在此补记），再按本次预算剥离超额旧掩码。
+function trackMask(store, coords, entry, maxMaskBytes) {
+  const ledger = maskLedgerOf(store);
+  if (!ledger.held.has(entry)) {
+    ledger.held.set(entry, { coords, bytes: entry.objectMask.byteLength });
+    ledger.bytes += entry.objectMask.byteLength;
+  }
+  reserveMaskBytes(store, 0, maxMaskBytes);
+}
+
+// 写入一帧条目：mask 非空且放得进预算时连同掩码一起存，否则写成不含掩码的条目。返回实际存入的条目。
+function storeFrame(store, coords, entry, mask, maxMaskBytes) {
+  let stored = Object.freeze(entry);
+  if (mask && reserveMaskBytes(store, mask.byteLength, maxMaskBytes)) {
+    stored = Object.freeze({ ...entry, objectMask: mask });
+    const ledger = maskLedgerOf(store);
+    ledger.held.set(stored, { coords, bytes: mask.byteLength });
+    ledger.bytes += mask.byteLength;
+  }
+  store.set(coords, stored);
+  return stored;
+}
+
+// 对外帧结果只暴露标量摘要与 IoU；缓存条目内部用于记账的 objectMask / noObjectMask 不外泄。
+function toFrameResult(entry, iou) {
+  const { frame, shotId, executorDigest, frameDigest, compFirstPixel } = entry;
+  return Object.freeze({ frame, shotId, executorDigest, frameDigest, compFirstPixel, iou });
+}
+
 export async function runConformanceProbe({
   spec,
   backendRegistry,
   packRegistry,
-  cache = createExecutorDigestCache(),
+  cache = null,
   expectedObjectMask = null,
   targetObjectId = 1,
   aov = ['objectId', 'depth'],
+  maxMaskBytes,
 } = {}) {
   if (!plainRecord(spec)) {
     throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/spec', expected: 'FilmIR v1 规格对象', received: spec });
+  }
+  if (maxMaskBytes !== undefined && (!Number.isSafeInteger(maxMaskBytes) || maxMaskBytes < 0)) {
+    throw new CoreError({ code: 'INVALID_ARGUMENT', path: '/maxMaskBytes', expected: '非负安全整数', received: maxMaskBytes });
   }
   const plan = compileFilmIR(spec, { backends: backendRegistry });
   const [width, height] = plan.output.size;
   const requestedAov = Object.freeze([...aov]);
   const compositor = createCompositor({ width, height, simd: true });
+
+  // 未传外部共享 cache 时用只活过本次调用的内部缓存：逐帧流式观察，不保留任何 objectMask（内存 O(1)/帧）。
+  // 外部缓存只在确需按命中复算掩码（给了期望掩码）或显式给了字节预算时按预算保留掩码，其余情况一律不留存整张掩码。
+  const shared = cache ?? null;
+  const store = shared ?? createExecutorDigestCache();
+  const observesMask = expectedObjectMask !== null && requestedAov.includes('objectId');
+  const maskBudget = maxMaskBytes ?? DEFAULT_MAX_MASK_BYTES;
+  const retainMask = shared !== null && (observesMask || maxMaskBytes !== undefined);
 
   let cacheHits = 0;
   let cacheMisses = 0;
@@ -154,10 +232,29 @@ export async function runConformanceProbe({
       try {
         for (let f = shot.in; f < shot.out; f++) {
           const coords = { lockHash: plan.lockHash, shotId: shot.id, frame: f, executorDigest: activeDigest, aov: requestedAov };
-          let cached = cache.get(coords);
-          if (cached) {
-            cacheHits++;
-          } else {
+          let entry = store.get(coords);
+          let iou = null;
+          if (entry) {
+            if (!observesMask) {
+              cacheHits++;
+            } else if (entry.objectMask) {
+              // 外部缓存按预算留住了这一帧的掩码：按本次期望掩码与目标 ID 如实复算（预算调小后顺带剥离超额旧掩码）
+              trackMask(store, coords, entry, maskBudget);
+              cacheHits++;
+              iou = computeMaskIoU(entry.objectMask, expectedObjectMask, targetObjectId);
+            } else if (shared === null) {
+              // 内部缓存不留掩码：同一次调用内期望掩码与目标 ID 不变，复用渲染当帧算好的标量
+              cacheHits++;
+              iou = entry.iou;
+            } else if (entry.noObjectMask) {
+              // 这一帧的渲染结果本就没有 objectId 层，无可观察的掩码
+              cacheHits++;
+            } else {
+              // 外部缓存没有留住这一帧的掩码（超预算剥离或当次未请求保留）：为了如实复算 IoU 重渲该帧
+              entry = null;
+            }
+          }
+          if (!entry) {
             cacheMisses++;
             const packet = await session.renderFrame(f, { aov: requestedAov });
             assertFramePacket(packet);
@@ -172,18 +269,22 @@ export async function runConformanceProbe({
               background: [0, 0, 0, 1],
               layers: [{ rect: [0, 0, width, height], rgba: firstLinearPixel(packet) }],
             });
-            cached = cache.set(coords, Object.freeze({
+            const objectMask = packet.aux?.get('objectId');
+            iou = expectedObjectMask && objectMask ? computeMaskIoU(objectMask, expectedObjectMask, targetObjectId) : null;
+            const frameEntry = {
               frame: f,
               shotId: shot.id,
               executorDigest: activeDigest,
               frameDigest: computeFrameDigest(packet),
-              objectMask: packet.aux?.get('objectId')?.slice(),
+              ...(shared === null ? { iou } : {}),
+              ...(shared !== null && !objectMask ? { noObjectMask: true } : {}),
               compFirstPixel: Object.freeze(Array.from(compFrame.subarray(0, 4))),
-            }));
+            };
+            // 当帧 IoU 已在包内掩码上算完；只有外部缓存需要跨次复算时才拷贝一份掩码留作缓存。
+            const mask = retainMask ? objectMask?.slice() ?? null : null;
+            entry = storeFrame(store, coords, frameEntry, mask, maskBudget);
           }
-          const { objectMask, ...result } = cached;
-          const iou = expectedObjectMask && objectMask ? computeMaskIoU(objectMask, expectedObjectMask, targetObjectId) : null;
-          frameResults.push(Object.freeze({ ...result, iou }));
+          frameResults.push(toFrameResult(entry, iou));
         }
       } finally {
         await session.close();

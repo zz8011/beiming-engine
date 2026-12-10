@@ -146,6 +146,29 @@ test('collectRawMeshTransferables: 对共享同一底层 ArrayBuffer 的多个�
   assert.deepEqual(sabTransfer, [sabMesh.tris.buffer]);
 });
 
+test('collectRawMeshTransferables: ArrayBuffer 按内建品牌槽判定，免疫 Symbol.toStringTag 伪造', () => {
+  // (a) 合法 ArrayBuffer 子类自定义 toStringTag：按 [object ArrayBuffer] 字符串判定会静默漏收
+  class CustomBuffer extends ArrayBuffer {}
+  Object.defineProperty(CustomBuffer.prototype, Symbol.toStringTag, { value: 'CustomBuf', configurable: true });
+  const custom = new CustomBuffer(9 * 8);
+  assert.equal(Object.prototype.toString.call(custom), '[object CustomBuf]');
+  const mesh = createRawMesh({ verts: new Float64Array(custom), tris: new Uint32Array([0, 1, 2]) });
+  const transferables = collectRawMeshTransferables(mesh);
+  assert.deepEqual(transferables, [custom, mesh.tris.buffer]);
+  structuredClone(mesh, { transfer: transferables });
+  assert.equal(isDetachedBuffer(custom), true);
+
+  // (b) SharedArrayBuffer 覆写 toStringTag 冒充 ArrayBuffer：误收进 transfer list 会触发 DataCloneError
+  const sab = new SharedArrayBuffer(9 * 8);
+  Object.defineProperty(sab, Symbol.toStringTag, { value: 'ArrayBuffer' });
+  assert.equal(Object.prototype.toString.call(sab), '[object ArrayBuffer]');
+  const sabMesh = createRawMesh({ verts: new Float64Array(sab), tris: new Uint32Array([0, 1, 2]) });
+  const sabTransfer = collectRawMeshTransferables(sabMesh);
+  assert.deepEqual(sabTransfer, [sabMesh.tris.buffer]);
+  structuredClone(sabMesh, { transfer: sabTransfer });
+  assert.equal(isDetachedBuffer(sab), false);
+});
+
 test('geometryHash: 16 位小写十六进制确定性、-0/+0 规整、属性变更敏感', () => {
   const posZero = createRawMesh({
     verts: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),

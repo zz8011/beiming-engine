@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { openSqliteWalSync, withSqliteTxSync } from '../../core/foundation/sqlite-runtime.mjs';
-import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
+import { atomicTempPath, atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import {
   ALLOWED_LICENSES,
   AUDIO_LOCK_SCHEMA,
@@ -73,6 +73,8 @@ function assertCandidateLicense(license, tier) {
   return lic;
 }
 
+// 先只落调用私有的临时文件；拿到 guard 写锁并确认不是并发败者之后，才由 commit() 原子提交到最终路径。
+// 没走到提交（评审否决、并发败者、写锁或落盘抛错）时本次临时文件一律由 discard() 清掉，最终路径不留孤儿。
 function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.wav' }) {
   const payload = bytes ?? fs.readFileSync(sourcePath);
   if (!(payload instanceof Uint8Array) || payload.byteLength === 0) {
@@ -82,8 +84,28 @@ function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.w
   const tempDigest = sha256OfBytes(payload);
   const rel = `${tier}/${tier}_${safeTag(sourceId)}_${tempDigest.slice(0, 16)}${cleanExt}`;
   const fullPath = safeUnderDir(cacheDir, rel);
-  atomicWriteFileSync(fullPath, payload, { mkdir: true });
-  return { relPath: rel, fullPath, sha256: tempDigest };
+  const tempPath = atomicTempPath(fullPath);
+  atomicWriteFileSync(tempPath, payload, { mkdir: true });
+  let created = false;
+  return {
+    relPath: rel,
+    fullPath,
+    sha256: tempDigest,
+    commit() {
+      // 提交前最终路径尚不存在才由本次调用负责回滚清理；既有同哈希内容文件可能已被其他 cue 的锁条目引用，绝不误删
+      const fresh = !fs.existsSync(fullPath);
+      atomicWriteFileSync(fullPath, fs.readFileSync(tempPath), { mkdir: true });
+      created = fresh;
+    },
+    rollback() {
+      if (!created) return;
+      created = false;
+      fs.rmSync(fullPath, { force: true });
+    },
+    discard() {
+      fs.rmSync(tempPath, { force: true });
+    },
+  };
 }
 
 function sha256OfBytes(bytes) {
@@ -166,17 +188,48 @@ function replay(lockedEntry, cacheDir, cueKey) {
   });
 }
 
-// SQLite 的进程级写锁只覆盖重读、合并和原子发布，进程退出后由操作系统释放。
-function publishEntry(lockPath, base, cacheDir, resolved, entry) {
+const GUARD_SIDECARS = Object.freeze(['', '-wal', '-shm', '-journal']);
+
+// guard 库只认锁文件所在真实目录里的那个路径：本体与伴生 -wal / -shm / -journal 任何一个是符号链接（含悬空）
+// 都一律拒收，否则 SQLite 会顺着链接在受控目录之外建库或改写外部库。lstatSync 对悬空链接照常返回链接自身，
+// 只有确实不存在（ENOENT）时才交给 SQLite 新建。
+function guardPathFor(lockPath) {
+  const base = path.basename(lockPath);
+  const guardBase = path.join(fs.realpathSync(path.dirname(lockPath)), `${base}.guard.sqlite`);
+  for (const suffix of GUARD_SIDECARS) {
+    let stat;
+    try {
+      stat = fs.lstatSync(guardBase + suffix);
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new AudioLockError(`音频锁 guard 路径不得是符号链接：${base}.guard.sqlite${suffix}`, 'AUDIO_LOCK_TRAVERSAL');
+    }
+  }
+  return guardBase;
+}
+
+// SQLite 的进程级写锁只覆盖重读、并发败者判定、音频提交和原子发布，进程退出后由操作系统释放。
+function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const guard = openSqliteWalSync(`${lockPath}.guard.sqlite`);
+  const guard = openSqliteWalSync(guardPathFor(lockPath));
   try {
     return withSqliteTxSync(guard.db, () => {
       const entries = currentEntries(base, lockPath);
+      // 并发胜者已经发布了同一 cue：本次的临时文件不提交，由调用方 discard
       const concurrentHit = replay(entries[resolved.cueKey], cacheDir, resolved.cueKey);
       if (concurrentHit) return concurrentHit;
-      entries[resolved.cueKey] = entry;
-      saveAudioLock(lockPath, { schema: AUDIO_LOCK_SCHEMA, policy: resolved.policy, entries });
+      staged.commit();
+      try {
+        entries[resolved.cueKey] = entry;
+        saveAudioLock(lockPath, { schema: AUDIO_LOCK_SCHEMA, policy: resolved.policy, entries });
+      } catch (publishErr) {
+        // 落锁失败就撤回刚提交的音频，最终路径恢复到提交前
+        staged.rollback();
+        throw publishErr;
+      }
       return resolved;
     });
   } finally {
@@ -314,9 +367,10 @@ async function resolveCue(spec, options) {
     }
     let relPath;
     let digest;
+    let staged = null;
 
     if (cacheDir) {
-      const staged = stageIntoCache({ cacheDir, tier, sourceId, sourcePath: finalPath, bytes: cand.bytes, ext });
+      staged = stageIntoCache({ cacheDir, tier, sourceId, sourcePath: finalPath, bytes: cand.bytes, ext });
       finalPath = staged.fullPath;
       relPath = staged.relPath;
       digest = staged.sha256;
@@ -339,24 +393,30 @@ async function resolveCue(spec, options) {
       meta,
     });
 
-    if (!passesJudge(options.judge, resolved)) {
-      reasons.push(`${tier}: judge-rejected`);
-      continue;
-    }
+    try {
+      if (!passesJudge(options.judge, resolved)) {
+        reasons.push(`${tier}: judge-rejected`);
+        continue;
+      }
 
-    if (lockPath) {
-      return publishEntry(lockPath, base, cacheDir, resolved, {
-        cache_path: relPath,
-        sha256: digest,
-        tier,
-        source_id: sourceId,
-        license,
-        policy,
-        duration_s: resolved.durationS,
-        meta: resolved.meta,
-      });
+      if (lockPath) {
+        return publishEntry(lockPath, base, cacheDir, resolved, {
+          cache_path: relPath,
+          sha256: digest,
+          tier,
+          source_id: sourceId,
+          license,
+          policy,
+          duration_s: resolved.durationS,
+          meta: resolved.meta,
+        }, staged);
+      }
+      staged?.commit();
+      return resolved;
+    } finally {
+      // 没走到提交的每一条出口（评审否决、并发败者、写锁 / 落盘 / 落锁抛错）都清掉本次独占的临时文件
+      staged?.discard();
     }
-    return resolved;
   }
 
   throw new SfxResolveError(

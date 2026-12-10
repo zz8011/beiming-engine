@@ -43,6 +43,17 @@ export function isDetachedBuffer(buffer) {
 const readArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
 export const typedArrayKind = view => readArrayTag.call(view);
 
+// ArrayBuffer 内建品牌槽读取器：合法子类与跨 realm 缓冲区都带该槽，SharedArrayBuffer 及伪造 toStringTag 的对象调用即抛 TypeError。
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+function isArrayBuffer(value) {
+  try {
+    arrayBufferByteLength.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function assertUndetachedView(field, view) {
   if (!typedArrayKind(view)) {
     throw new TypeError(`RawMesh.${field} must be a TypedArray`);
@@ -203,7 +214,8 @@ export function collectRawMeshTransferables(input) {
     const view = mesh[field];
     if (view === undefined) continue;
     const { buffer } = view;
-    if (Object.prototype.toString.call(buffer) === '[object ArrayBuffer]') {
+    // 内建品牌槽判定而非 toString 标签：ArrayBuffer 子类自定义 Symbol.toStringTag 不得漏收，SharedArrayBuffer 伪造标签不得误收（transfer 会 DataCloneError）。
+    if (isArrayBuffer(buffer)) {
       seen.add(buffer);
     }
   }
