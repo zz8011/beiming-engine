@@ -90,9 +90,10 @@ export function createScenePassMrt({ THREE, TSL }, lookupObjectId, { resolveInst
     self.value.set(x, y, z, w);
   });
 
-  const uMask = uniform(new THREE.Vector3(1, 1, 0)).onObjectUpdate(({ material }, self) => {
+  const uMask = uniform(new THREE.Vector4(1, 1, 0, 1)).onObjectUpdate(({ material }, self) => {
     const [ao, bloom, kuwa] = evaluatePassMaskWeights(material);
-    self.value.set(ao, bloom, kuwa);
+    const skipInk = (material?.userData?.beimingFlags ?? 0) & MATERIAL_FLAGS.SKIP_INK;
+    self.value.set(ao, bloom, kuwa, skipInk ? 0 : 1);
   });
 
   const inkIdNode = Fn(() => {
@@ -102,7 +103,7 @@ export function createScenePassMrt({ THREE, TSL }, lookupObjectId, { resolveInst
     return vec4(vId.sub(hi.mul(2048)), hi, uId.z, uId.w.mul(diffuseColor.a));
   })();
 
-  const normalNode = vec4(normalize(normalView).mul(0.5).add(0.5), diffuseColor.a);
+  const normalNode = vec4(normalize(normalView).mul(0.5).add(0.5), uMask.w.mul(diffuseColor.a));
   const passMaskNode = vec4(uMask.x, uMask.y, uMask.z, diffuseColor.a);
 
   return mrt({

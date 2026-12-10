@@ -57,6 +57,9 @@ test('T0.2 renderFrame({ format: rgba8|rgba16f, aov }) 确定性线性转 sRGB8 
   const f2 = await offSession.renderFrame(2, { format: 'rgba16f' });
   assert.deepEqual([...f2.pixels], [0x3c00, 0x3800, 0x0000, 0x3c00]);
   assert.equal(f2.colorSpace, 'linear-rec709');
+  const planar8 = await offSession.renderFrame(2, { format: 'rgba8' });
+  assert.equal(planar8.colorSpace, 'srgb');
+  assert.deepEqual([...planar8.pixels], [255, 188, 0, 255]);
   await assert.rejects(() => offSession.renderFrame(0, { format: 'yuv420p' }), TypeError);
   await offSession.close();
 
@@ -83,6 +86,25 @@ test('T0.2 renderFrame({ format: rgba8|rgba16f, aov }) 确定性线性转 sRGB8 
   assert.deepEqual([...legPkt.pixels], [188, 188, 188, 255]);
   assert.deepEqual([...legPkt.aux.get('depth')], [9]);
   await legSession.close();
+});
+
+test('rgba16f 回读中正无穷映射到 255，NaN 和负无穷映射到 0，覆盖 RGB 和 alpha', async (t) => {
+  const pixels = new Uint16Array([
+    0x7c00, 0xfc00, 0x7e00, 0x7c00,
+    0x0000, 0x0000, 0x0000, 0xfc00,
+    0x0000, 0x0000, 0x0000, 0x7e00,
+  ]);
+  const backend = createWebGpuRenderBackend({
+    openOffscreenHost: async () => ({
+      load: async () => ({}),
+      renderFrame: async () => ({ width: 3, height: 1, colorSpace: 'linear-rec709', format: 'rgba16f', pixels }),
+      dispose: async () => {},
+    }),
+  });
+  const session = await backend.open({ output: { size: [3, 1], fps: 24 }, module: 'm.mjs' });
+  t.after(() => session.close());
+  const packet = await session.renderFrame(0, { format: 'rgba8' });
+  assert.deepEqual([...packet.pixels], [255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
 });
 
 test('PR #77 R2 P1-4: wrapOffscreenSession 按 (srcFormat, srcColorSpace) 完整分派并拒收错配帧', async () => {

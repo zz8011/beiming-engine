@@ -7,7 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 export const SHOT_RENDER_RECEIPT_FORMAT = 'shot-render-receipt/1.0';
 
@@ -71,8 +71,11 @@ export function mapGpuSpansToPasses(gpuTiming) {
 }
 
 function computeFrameDigest(pixels, frameSha256) {
-  if (typeof frameSha256 === 'string' && frameSha256.length > 0) {
-    return frameSha256.startsWith('sha256:') ? frameSha256 : `sha256:${frameSha256}`;
+  if (frameSha256 !== undefined && frameSha256 !== null) {
+    if (typeof frameSha256 !== 'string') throw new TypeError('frameSha256 必须是十六进制字符串');
+    const hex = frameSha256.startsWith('sha256:') ? frameSha256.slice(7) : frameSha256;
+    if (hex.length !== 64 || /[^0-9a-f]/i.test(hex)) throw new TypeError('frameSha256 必须包含 64 位十六进制摘要');
+    return `sha256:${hex.toLowerCase()}`;
   }
   if (ArrayBuffer.isView(pixels)) {
     const view = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
@@ -169,6 +172,9 @@ export function createShotRenderReceipt(input = {}) {
   return receipt;
 }
 
+// 同进程串行追加，路径别名指向同一文件时也保持整行与调用顺序。
+let pendingAppend = Promise.resolve();
+
 /** 将一条回执以单行 NDJSON 追加落盘到指定路径（如 jobs/<jobId>/receipts.jsonl）。 */
 export async function appendShotRenderReceipt(receiptPath, receiptInput) {
   if (typeof receiptPath !== 'string' || !receiptPath.trim() || receiptPath.includes('\0')) {
@@ -177,7 +183,13 @@ export async function appendShotRenderReceipt(receiptPath, receiptInput) {
   const receipt = RECEIPT_REGISTRY.has(receiptInput)
     ? receiptInput
     : createShotRenderReceipt(receiptInput);
-  await mkdir(dirname(receiptPath), { recursive: true });
-  await appendFile(receiptPath, `${JSON.stringify(receipt)}\n`, 'utf8');
+  const path = resolve(receiptPath);
+  const line = `${JSON.stringify(receipt)}\n`;
+  const write = pendingAppend.then(async () => {
+    await mkdir(dirname(path), { recursive: true });
+    await appendFile(path, line, 'utf8');
+  });
+  pendingAppend = write.catch(() => {});
+  await write;
   return receipt;
 }
