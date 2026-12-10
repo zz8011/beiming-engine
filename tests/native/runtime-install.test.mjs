@@ -271,6 +271,43 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
       writeFileSync(f.libFile, 'fake-bundle-lib');
       assert.equal((await resolve()).verified, true, '恢复成普通文件后必须重新通过校验');
 
+      // VERSION 换成指向同文本普通文件的符号链接：版本文本对得上也不行，resolveRuntime 必须按 env.bad-runtime 拒收；
+      // 命令行 status / status --json 同样是 exit 3 的规范错误，而不是先 verified 再对 VERSION 抛裸 Error（exit 1 / failure.internal）
+      // 单独目录再搭一套：命令行 status 用仓库真实锁文件核对，夹具的源码树哈希与版本必须与锁一致
+      const liveLock = await loadLock();
+      const s = makeInstalledRuntime(join(work, 'live'), { sourceTree: liveLock.sourceTree, version: liveLock.version });
+      const versionFile = join(s.prefix, 'share', 'beiming_raea', 'VERSION');
+      const twinVersion = join(work, 'twin-VERSION');
+      const resolveS = () => resolveRuntime({ env: { RAEA_BIN: s.exe }, lock: s.lock, sourceTree: s.manifest.sourceTree });
+      const versionBody = readFileSync(versionFile);
+      writeFileSync(twinVersion, versionBody);
+      rmSync(versionFile);
+      symlinkSync(twinVersion, versionFile);
+      await assert.rejects(resolveS(), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime', 'VERSION 是符号链接');
+      assert.equal(existsSync(twinVersion), true, '拒收符号链接不得动它指向的文件');
+      for (const args of [['status'], ['status', '--json']]) {
+        const bad = spawnSync(process.execPath, [ENTRY, ...args], {
+          encoding: 'utf8', env: { ...process.env, RAEA_BIN: s.exe }, cwd: REPO_ROOT, timeout: 60000,
+        });
+        assert.equal(bad.status, EXIT.ENV, `${args.join(' ')}：${bad.stderr}`);
+        assert.match(bad.stderr, /^错误\[env\.bad-runtime\]/m);
+        assert.doesNotMatch(bad.stderr, /failure\.internal|TypeError/);
+        if (args.includes('--json')) {
+          const envelope = JSON.parse(bad.stdout);
+          assert.equal(envelope.exitCode, EXIT.ENV);
+          assert.equal(envelope.error.code, 'env.bad-runtime');
+        }
+      }
+      // VERSION 换成没有写端的管道：同样不卡在 open，按 env.bad-runtime 拒收
+      rmSync(versionFile);
+      execFileSync('mkfifo', ['-m', '600', versionFile]);
+      await assert.rejects(resolveS(), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime', 'VERSION 是管道');
+      rmSync(versionFile);
+      writeFileSync(versionFile, versionBody);
+      const restored = await resolveS();
+      assert.equal(restored.verified, true, 'VERSION 恢复成普通文件后必须重新通过校验');
+      assert.equal(restored.versionSha256, sha(versionBody), 'VERSION 哈希来自 resolveRuntime 的同一次受检读取');
+
       // RAEA_BIN 本身指向管道：不能卡住，按 env.bad-runtime 拒绝
       const fifoBin = join(dirname(f.exe), 'pipe-bin');
       execFileSync('mkfifo', ['-m', '755', fifoBin]);

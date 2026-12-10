@@ -17,9 +17,10 @@
 //
 // 代码里：
 //   computeSourceTree(root, sourceDir) → 40 位 hex git tree 哈希（临时 GIT_INDEX_FILE 计算，与 HEAD:<sourceDir> 一致且能感知未提交改动）
-//   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, manifestFile, sourceTree, platform, binarySha256, bundleSha256, sdkSha256, themeSha256, lock, verified, problems }
+//   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, versionSha256, manifestFile, sourceTree, platform,
+//                                                                binarySha256, bundleSha256, sdkSha256, themeSha256, lock, verified, problems }
 //   sha256RegularFile(path) → 安装目录里普通文件的 sha256（单 fd：O_NONBLOCK 打开 → fstat 只认普通文件 → 从同一 fd 流式读；
-//                                 管道 / 目录 / 设备 / 末级符号链接一律拒收，不会卡在 open 或读入无界流）
+//                                 管道 / 目录 / 设备 / 末级符号链接一律拒收，不会卡在 open 或读入无界流；VERSION 也走同一套守卫）
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
 // 退出码：0 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
 import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -101,11 +102,8 @@ const HASH_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (cons
 // 管道（阻塞打开会永远等写端）、目录、设备（读入无界流）与末级符号链接（内容可能在安装目录之外）一律拒收；
 // 可执行文件、配套动态库与主题样式表的哈希都走这里。
 export async function sha256RegularFile(p) {
-  let handle;
+  const handle = await openRegularFile(p);
   try {
-    if ((await lstat(p).catch(() => null))?.isSymbolicLink()) throw new Error(`是符号链接，不是普通文件：${p}`);
-    handle = await open(p, HASH_OPEN_FLAGS);
-    if (!(await handle.stat()).isFile()) throw new Error(`不是普通文件：${p}`);
     const hash = createHash('sha256');
     await new Promise((resolve, reject) => {
       createReadStream('', { fd: handle.fd, autoClose: false, highWaterMark: 1024 * 1024 })
@@ -113,7 +111,33 @@ export async function sha256RegularFile(p) {
     });
     return hash.digest('hex');
   } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+// 单 fd 打开安装目录里的文件并核对是普通文件：lstat 拒末级符号链接 → 非阻塞打开 → 对同一个 fd 做 fstat。
+// 返回的 handle 交给调用方关闭；拒收一律抛 Error，由调用方映射成规范的环境错误（exit 3）。
+async function openRegularFile(p) {
+  let handle;
+  try {
+    if ((await lstat(p).catch(() => null))?.isSymbolicLink()) throw new Error(`是符号链接，不是普通文件：${p}`);
+    handle = await open(p, HASH_OPEN_FLAGS);
+    if (!(await handle.stat()).isFile()) throw new Error(`不是普通文件：${p}`);
+    return handle;
+  } catch (e) {
     if (handle) await handle.close().catch(() => {});
+    throw e;
+  }
+}
+
+// 同一个受检 fd 读出小文本文件（VERSION）：一次读取同时得到文本与所读字节的 sha256，调用方不必再读第二遍。
+async function readRegularTextFile(p) {
+  const handle = await openRegularFile(p);
+  try {
+    const body = await handle.readFile();
+    return { text: body.toString('utf8').trim(), sha256: createHash('sha256').update(body).digest('hex') };
+  } finally {
+    await handle.close().catch(() => {});
   }
 }
 
@@ -232,11 +256,16 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
     throw fail(EXIT.ENV, 'runtime-stale', `RAEA_BIN 构建时的源码树哈希 ${manifestValueText(meta.sourceTree)} 与当前 ${sourceDir}（${liveSourceTree}）不一致（运行时已过期）`, BUILD_HINT);
   }
   const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
+  // VERSION 与可执行文件、动态库、主题样式表走同一套单 fd 守卫：符号链接（哪怕指向同文本的普通文件）、管道、目录、设备
+  // 一律在这里按 env.bad-runtime 拒收，并在同一次读取里取出文本与 sha256 给 status 复用；否则会先报 verified: true，
+  // 再由 status 对符号链接 VERSION 抛裸 Error，变成 exit 1 / failure.internal。
   let version;
+  let versionSha256;
   try {
-    version = (await readFile(versionFile, 'utf8')).trim();
+    ({ text: version, sha256: versionSha256 } = await readRegularTextFile(versionFile));
   } catch {
-    throw fail(EXIT.ENV, 'bad-runtime', `找不到运行时版本声明 ${versionFile}`, `构建目录需保留 bin/、share/beiming_raea/ 与 ${INSTALL_MARK}；请重跑 node engine/native/runtime.mjs build`);
+    throw fail(EXIT.ENV, 'bad-runtime', `找不到运行时版本声明 ${versionFile}，或它不是普通文件（管道 / 目录 / 设备 / 符号链接一律拒收）`,
+      `构建目录需保留 bin/、share/beiming_raea/ 与 ${INSTALL_MARK}；请重跑 node engine/native/runtime.mjs build`);
   }
   if (version !== lock.version) {
     throw fail(EXIT.ENV, 'runtime-version', `runtime.lock.json 锁定版本是 ${lock.version}，RAEA_BIN 是 ${version}`, BUILD_HINT);
@@ -288,6 +317,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
     real,
     version,
     versionFile,
+    versionSha256,
     manifestFile,
     sourceTree: liveSourceTree,
     platform: platformKey(),
@@ -562,7 +592,8 @@ export async function buildRuntime({
 async function cmdStatus() {
   const lock = await loadLock();
   const r = await resolveRuntime({ lock });
-  const versionSha = await sha256RegularFile(r.versionFile);
+  // VERSION 的哈希由 resolveRuntime 在同一次受检读取里给出：到这里 VERSION 已确认是普通文件，不再读第二遍
+  const versionSha = r.versionSha256;
   log(`运行时 ${r.version}（${r.platform}）：${r.exe}`);
   log(`  源码树 ${r.sourceTree.slice(0, 12)}…  与 runtime.lock.json 一致`);
   log(`  可执行文件 sha256 ${r.binarySha256.slice(0, 16)}…${r.bundleSha256 ? `，动态库 ${r.bundleSha256.slice(0, 16)}…` : ''}  与构建清单一致`);

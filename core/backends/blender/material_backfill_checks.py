@@ -171,6 +171,37 @@ class MaterialBackfillTests(unittest.TestCase):
         result = self.apply()
         self.assertAlmostEqual(result['scale']['metres_per_uv'], 0.75 * 6**0.5)
         self.assertEqual(result['scale']['sampled_faces'], 2)
+        # 网格带 calc_loop_triangles 时按它自己的三角化算（与 polygons 对齐）：另一条对角线的结果必须与扇形三角化区分得开
+        unit_uv = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+        class Identity:
+            """单位世界矩阵替身（行主序 4×4，下标取行）。"""
+
+            def __getitem__(self, index):
+                return ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))[index]
+
+        def folded_obj(coords, triangles):
+            mesh = NS(
+                vertices=[NS(co=Vec(*c)) for c in coords],
+                polygons=[NS(vertices=(0, 1, 2, 3), loop_indices=range(4))],
+                uv_layers=NS(active=NS(data=[NS(uv=uv) for uv in unit_uv])),
+                materials=['shared'],
+                loop_triangles=[NS(vertices=tri, polygon_index=0) for tri in triangles],
+                calc_loop_triangles=lambda: None,
+            )
+            return NS(data=mesh, material_slots=[NS(link='OBJECT', material=None)], matrix_world=Identity())
+
+        coords = [(0, 0, 0), (2, 0, 1), (1, 1, 0), (0, 1, 3)]
+        # 扇形（对角线 v0–v2）：sqrt(6)/2 + sqrt(19)/2，折合约 1.845；对角线 v1–v3：sqrt(41)/2 + sqrt(26)/2，折合约 2.398
+        scale = backfill.apply_material_backfill(folded_obj(coords, ((0, 1, 3), (1, 2, 3))), '材质', {})['scale']
+        self.assertAlmostEqual(scale['metres_per_uv'], math.sqrt((math.sqrt(41) + math.sqrt(26)) / 2), delta=1e-9)
+        self.assertGreater(abs(scale['metres_per_uv'] - math.sqrt((math.sqrt(6) + math.sqrt(19)) / 2)), 0.5)
+        # 对称折角两种对角线面积一致
+        sym = [(0, 0, 0), (1, 0, 9), (1, 1, 0), (0, 1, 9)]
+        for triangles in (((0, 1, 2), (0, 2, 3)), ((0, 1, 3), (1, 2, 3))):
+            with self.subTest(triangles=triangles):
+                scale = backfill.apply_material_backfill(folded_obj(sym, triangles), '材质', {})['scale']
+                self.assertAlmostEqual(scale['metres_per_uv'], 163 ** 0.25, delta=1e-9)
 
     def test_box_scale_without_active_uv(self):
         self.mesh.uv_layers.active = None
@@ -212,6 +243,30 @@ class MaterialBackfillTests(unittest.TestCase):
         self.assertAlmostEqual(concave_uv['metres_per_uv'], math.sqrt(9 / 7), delta=1e-9)
         same_shape = backfill.compute_metres_per_uv(solid_u8, loops, uv_u8, uv_faces=loops)
         self.assertAlmostEqual(same_shape['metres_per_uv'], 1.0, delta=1e-9)
+        # 顶点带单精度量级噪声的 U 形仍是平面多边形：照旧按矢量面积取精确的 7，不会被误判成折面再按扇形高估成 11
+        noisy_u8 = [(x, y, 3e-7 if i % 2 else -2e-7) for i, (x, y) in enumerate(u8)]
+        noisy = backfill.compute_metres_per_uv(noisy_u8, loops, uv_convex8, uv_faces=loops)
+        self.assertAlmostEqual(noisy['metres_per_uv'], math.sqrt(7 / 9), delta=1e-5)
+
+        # 折面（顶点不共面的四边面）：叉积向量互相抵消，Newell 矢量面积只是投影面积，必须按三角化累加真实表面积
+        unit_uv = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        quad = [(0, 1, 2, 3)]
+        # 单位方格沿对角线 v0–v2 折起：90° 折角是两块面积各 0.5 的三角形；对折 180° 时矢量面积恰好抵消为 0，表面积仍是 1
+        fold_90 = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0.5, 0.5, math.sqrt(0.5))]
+        fold_180 = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 0, 0)]
+        for label, coords, expected in (
+            # 对称折角：两种对角线三角化的面积相同，都是 sqrt(163)；矢量面积只剩 1.0
+            ('对称折角', [(0, 0, 0), (1, 0, 9), (1, 1, 0), (0, 1, 9)], 163 ** 0.25),
+            # 轻度非平面：两块三角形各 sqrt(2)/2；矢量面积 1.10668**2
+            ('轻度非平面', [(0, 0, 0), (1, 0, 0), (1, 1, 1), (0, 1, 0)], 2 ** 0.25),
+            ('90° 折角', fold_90, 1.0),
+            ('180° 对折', fold_180, 1.0),
+        ):
+            with self.subTest(label):
+                result = backfill.compute_metres_per_uv(coords, quad, unit_uv, uv_faces=quad)
+                self.assertEqual(result['projection'], 'uv')
+                self.assertEqual(result['sampled_faces'], 1)
+                self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-6)
 
     def test_linear_part_transforms_edge_vectors(self):
         # 物体局部坐标 + 世界矩阵线性部分，必须等价于先把顶点变换到世界坐标再算面积（平移不参与）
@@ -254,6 +309,16 @@ class MaterialBackfillTests(unittest.TestCase):
             with self.subTest(faces=faces, uv_faces=uv_faces):
                 with self.assertRaisesRegex(ValueError, pattern):
                     backfill.compute_metres_per_uv(verts, faces, uvs, uv_faces=uv_faces)
+        # tri_faces 与 uv_faces 同样不许带病：面数不符、不是三元组、负下标、越界都抛 ValueError
+        for tri_faces, pattern in (
+            ([(0, 1, 2), (0, 1, 2)], 'tri_faces'),
+            ([[(0, 1)]], '三元组'),
+            ([[(-1, 1, 2)]], '负'),
+            ([[(0, 1, 3)]], '越界'),
+        ):
+            with self.subTest(tri_faces=tri_faces):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, tri_faces=tri_faces)
 
     def test_bool_slot_index_rejected(self):
         # bool 是 int 的子类：True 不能被当成 1 号材质槽
