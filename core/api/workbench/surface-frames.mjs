@@ -72,8 +72,10 @@ export function createFramesState({ filmId = '', rev = 1, compareRev = null } = 
     availableAovs: [],
     selectedShotId: null,
     selectedFrame: 0,
+    hasSelectedFrame: false,
     lanes: { shot: [], cut: [], beat: [], energy: [] },
     framesByKey: new Map(),
+    framesByRev: new Map(),
     turntables: new Map(),
     pendingApprovals: new Map(),
     resolvedApprovals: [],
@@ -109,16 +111,32 @@ export function ingestFrameReady(state, payload = {}) {
     receiptRef: payload.receiptRef ?? null,
   };
   state.framesByKey.set(key, entry);
-  for (const laneId of mapAnchorKindsToLanes(entry.anchorKinds)) {
+  if (!(state.framesByRev instanceof Map)) state.framesByRev = new Map();
+  let revMap = state.framesByRev.get(key);
+  if (!revMap) {
+    revMap = new Map();
+    state.framesByRev.set(key, revMap);
+  }
+  revMap.set(rev, entry);
+  const nextLanes = new Set(mapAnchorKindsToLanes(entry.anchorKinds));
+  for (const laneId of Object.keys(state.lanes)) {
     const list = state.lanes[laneId];
     const idx = list.findIndex((item) => item.key === key);
-    if (idx >= 0) list[idx] = entry;
-    else list.push(entry);
-    list.sort((a, b) => a.frame - b.frame || a.shotId.localeCompare(b.shotId));
+    if (nextLanes.has(laneId)) {
+      if (idx >= 0) list[idx] = entry;
+      else list.push(entry);
+      list.sort((a, b) => a.frame - b.frame || a.shotId.localeCompare(b.shotId));
+    } else if (idx >= 0) {
+      list.splice(idx, 1);
+    }
   }
   if (state.selectedShotId == null) {
     state.selectedShotId = shotId;
     state.selectedFrame = frame;
+    state.hasSelectedFrame = true;
+  } else if (state.selectedShotId === shotId && !state.hasSelectedFrame) {
+    state.selectedFrame = frame;
+    state.hasSelectedFrame = true;
   }
   return entry;
 }
@@ -183,25 +201,74 @@ export function resolveFrameUrl(frameEntry, channel = 'beauty') {
   return frameEntry.passes.beauty ?? null;
 }
 
+const finiteOr = (value, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+function sanitizeBboxItems(entities = []) {
+  const out = [];
+  for (const item of Array.isArray(entities) ? entities : []) {
+    if (!item || !Array.isArray(item.bbox) || item.bbox.length < 4) continue;
+    const coords = item.bbox.slice(0, 4).map(Number);
+    if (!coords.every(Number.isFinite)) continue;
+    const [x, y, rawW, rawH] = coords;
+    const label = String(item.label ?? item.id ?? 'entity');
+    out.push({ id: String(item.id ?? label), label, x, y, bw: Math.max(0, rawW), bh: Math.max(0, rawH) });
+  }
+  return out;
+}
+
 /**
  * Generate pure SVG markup for the `bbox2d` inspection overlay.
  */
 export function buildBboxSvgMarkup(entities = [], width = 1280, height = 720) {
-  const w = Math.max(1, Math.round(Number(width) || 1280));
-  const h = Math.max(1, Math.round(Number(height) || 720));
-  const rects = [];
-  for (const item of Array.isArray(entities) ? entities : []) {
-    if (!item || !Array.isArray(item.bbox) || item.bbox.length < 4) continue;
-    const [x, y, bw, bh] = item.bbox.map((v) => Number(v) || 0);
-    const label = escapeXml(item.label ?? item.id ?? 'entity');
-    rects.push(
-      `<g data-id="${escapeXml(item.id ?? label)}">`
-      + `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="none" stroke="#4fd1c5" stroke-width="2" />`
-      + `<text x="${x + 4}" y="${Math.max(14, y - 4)}" fill="#4fd1c5" font-size="12">${label}</text>`
-      + '</g>',
-    );
-  }
+  const w = Math.max(1, Math.round(finiteOr(width, 1280)));
+  const h = Math.max(1, Math.round(finiteOr(height, 720)));
+  const rects = sanitizeBboxItems(entities).map((item) => (
+    `<g data-id="${escapeXml(item.id)}">`
+    + `<rect x="${item.x}" y="${item.y}" width="${item.bw}" height="${item.bh}" fill="none" stroke="#4fd1c5" stroke-width="2" />`
+    + `<text x="${item.x + 4}" y="${Math.max(14, item.y - 4)}" fill="#4fd1c5" font-size="12">${escapeXml(item.label)}</text>`
+    + '</g>'
+  ));
   return `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${rects.join('')}</svg>`;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function buildBboxSvgElement(doc, entities = [], width = 1280, height = 720) {
+  const w = Math.max(1, Math.round(finiteOr(width, 1280)));
+  const h = Math.max(1, Math.round(finiteOr(height, 720)));
+  const mk = (tag, attrs = {}) => {
+    const node = typeof doc.createElementNS === 'function' ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute?.(k, String(v));
+    return node;
+  };
+  const svg = mk('svg', { viewBox: `0 0 ${w} ${h}`, class: 'wb-bbox-svg' });
+  for (const item of sanitizeBboxItems(entities)) {
+    const g = mk('g', { 'data-id': item.id });
+    const rect = mk('rect', { x: item.x, y: item.y, width: item.bw, height: item.bh, fill: 'none', stroke: '#4fd1c5', 'stroke-width': 2 });
+    const text = mk('text', { x: item.x + 4, y: Math.max(14, item.y - 4), fill: '#4fd1c5', 'font-size': 12 });
+    text.textContent = item.label;
+    g.append(rect, text);
+    svg.append(g);
+  }
+  return svg;
+}
+
+function resolveCompareEntry(state, activeEntry) {
+  if (!activeEntry) return null;
+  const revMap = state.framesByRev?.get(activeEntry.key);
+  if (!(revMap instanceof Map) || revMap.size < 2) return null;
+  if (state.compareRev != null) {
+    const picked = revMap.get(state.compareRev) ?? null;
+    return picked && picked.rev !== activeEntry.rev ? picked : null;
+  }
+  let prev = null;
+  for (const [rev, entry] of revMap.entries()) {
+    if (rev !== activeEntry.rev && (prev == null || rev > prev.rev)) prev = entry;
+  }
+  return prev;
 }
 
 /**
@@ -284,6 +351,10 @@ export async function submitHumanApproval({
 export function mountFramesSurface(rootEl, state, handlers = {}) {
   const doc = rootEl?.ownerDocument ?? globalThis.document;
   if (!rootEl || !doc) return { render() {} };
+  const bindImg = typeof handlers.bindImage === 'function'
+    ? handlers.bindImage
+    : (img, url) => { img.src = url; };
+  const signerDrafts = new Map();
 
   function el(tag, className, text) {
     const node = doc.createElement(tag);
@@ -293,6 +364,7 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
   }
 
   function render() {
+    const activeApprovalId = doc.activeElement?.dataset?.approvalId ?? null;
     rootEl.textContent = '';
     const header = el('div', 'wb-panel-head');
     header.append(el('h2', 'wb-title', 'Surface 1 · Progressive Reference Filmstrip'));
@@ -338,22 +410,45 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
     rootEl.append(header);
 
     const activeEntry = state.framesByKey.get(`${state.selectedShotId}:${state.selectedFrame}`) ?? null;
+    const compareEntry = resolveCompareEntry(state, activeEntry);
     const stage = el('div', 'wb-stage');
     const urlA = resolveFrameUrl(activeEntry, state.activeChannel);
+    const urlB = resolveFrameUrl(compareEntry, state.activeChannel);
+    const wipePct = Math.max(0, Math.min(100, Math.round(finiteOr(state.wipePercent, 50))));
+    const compareTag = compareEntry ? ` vs rev=${compareEntry.rev}` : '';
     const metaText = activeEntry
-      ? `shot=${activeEntry.shotId} frame=${activeEntry.frame} rev=${activeEntry.rev} ch=${state.activeChannel} wipe=${state.wipePercent}%`
+      ? `shot=${activeEntry.shotId} frame=${activeEntry.frame} rev=${activeEntry.rev}${compareTag} ch=${state.activeChannel} wipe=${wipePct}%`
       : 'Waiting for frame.ready stream...';
     stage.append(el('div', 'wb-stage-meta', metaText));
     if (urlA) {
-      const img = doc.createElement('img');
-      img.className = 'wb-stage-img';
-      img.src = state.hdrFlipEnabled && activeEntry?.hdrFlipUrl ? activeEntry.hdrFlipUrl : urlA;
-      img.alt = metaText;
-      stage.append(img);
+      const srcA = state.hdrFlipEnabled && activeEntry?.hdrFlipUrl ? activeEntry.hdrFlipUrl : urlA;
+      if (compareEntry && urlB) {
+        const srcB = state.hdrFlipEnabled && compareEntry?.hdrFlipUrl ? compareEntry.hdrFlipUrl : urlB;
+        const wrap = el('div', 'wb-stage-compare');
+        const imgBase = doc.createElement('img');
+        imgBase.className = 'wb-stage-img wb-stage-img-base';
+        imgBase.alt = `${metaText} (rev ${compareEntry.rev})`;
+        bindImg(imgBase, srcB);
+        const imgWipe = doc.createElement('img');
+        imgWipe.className = 'wb-stage-img wb-stage-img-wipe';
+        imgWipe.alt = metaText;
+        if (imgWipe.style) imgWipe.style.clipPath = `inset(0 ${100 - wipePct}% 0 0)`;
+        imgWipe.setAttribute?.('data-wipe-percent', String(wipePct));
+        bindImg(imgWipe, srcA);
+        wrap.append(imgBase, imgWipe);
+        stage.append(wrap);
+      } else {
+        const img = doc.createElement('img');
+        img.className = 'wb-stage-img';
+        img.alt = metaText;
+        bindImg(img, srcA);
+        stage.append(img);
+      }
     }
     if (state.activeChannel === 'bbox2d' && activeEntry?.bboxes?.length) {
       const overlay = el('div', 'wb-bbox-badge', `${activeEntry.bboxes.length} bbox2d entities`);
-      overlay.dataset.svg = buildBboxSvgMarkup(activeEntry.bboxes);
+      if (overlay.dataset) overlay.dataset.svg = buildBboxSvgMarkup(activeEntry.bboxes);
+      overlay.append(buildBboxSvgElement(doc, activeEntry.bboxes));
       stage.append(overlay);
     }
     rootEl.append(stage);
@@ -370,6 +465,7 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
         btn.addEventListener('click', () => {
           state.selectedShotId = item.shotId;
           state.selectedFrame = item.frame;
+          state.hasSelectedFrame = true;
           handlers.onSelectFrame?.({ shotId: item.shotId, frame: item.frame });
           render();
         });
@@ -385,8 +481,22 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
       for (const asset of state.turntables.values()) {
         const row = el('div', 'wb-tt-row');
         row.append(el('span', 'wb-tt-label', `${asset.assetRef} manifold=${asset.manifoldOk} qa=${asset.projQaScore ?? '-'}`));
+        const activeView = TURNTABLE_VIEWS.includes(asset.activeView) ? asset.activeView : TURNTABLE_VIEWS[0];
+        const viewsWrap = el('div', 'wb-tt-views');
         for (const view of TURNTABLE_VIEWS) {
-          row.append(el('span', 'wb-tt-view', view));
+          const btn = el('button', view === activeView ? 'wb-tt-view wb-thumb-active' : 'wb-tt-view', view);
+          btn.type = 'button';
+          btn.addEventListener('click', () => { asset.activeView = view; render(); });
+          viewsWrap.append(btn);
+        }
+        row.append(viewsWrap);
+        const viewUrl = asset.views?.[activeView] ?? null;
+        if (viewUrl) {
+          const img = doc.createElement('img');
+          img.className = 'wb-tt-img';
+          img.alt = `${asset.assetRef} ${activeView}`;
+          bindImg(img, viewUrl);
+          row.append(img);
         }
         ttSec.append(row);
       }
@@ -397,40 +507,33 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
       const modal = el('section', 'wb-approval-modal');
       modal.setAttribute('role', 'dialog');
       modal.append(el('h3', 'wb-lane-title', 'Human-Only D08 / D11 Approval Gate'));
+      let focusTarget = null;
       for (const ap of state.pendingApprovals.values()) {
         const card = el('div', 'wb-approval-card');
         card.append(el('p', '', `${ap.approvalId} · ${ap.kind} · est $${ap.estCostUsd.toFixed(2)}`));
         const signerInput = doc.createElement('input');
         signerInput.className = 'wb-input';
         signerInput.placeholder = 'Human signer name (required)';
+        if (signerInput.dataset) signerInput.dataset.approvalId = ap.approvalId;
+        signerInput.value = signerDrafts.get(ap.approvalId) ?? '';
+        signerInput.addEventListener('input', () => { signerDrafts.set(ap.approvalId, signerInput.value); });
+        if (activeApprovalId === ap.approvalId) focusTarget = signerInput;
+        const submit = (decision) => () => {
+          const signedBy = signerInput.value.trim();
+          if (signedBy) signerDrafts.delete(ap.approvalId);
+          handlers.onSubmitApproval?.({ filmId: state.filmId, approvalId: ap.approvalId, decision, kind: ap.kind, signedBy, estCostUsd: ap.estCostUsd });
+        };
         const approveBtn = el('button', 'wb-btn wb-btn-primary', 'Approve (Human)');
         approveBtn.type = 'button';
-        approveBtn.addEventListener('click', () => {
-          handlers.onSubmitApproval?.({
-            filmId: state.filmId,
-            approvalId: ap.approvalId,
-            decision: 'approve',
-            kind: ap.kind,
-            signedBy: signerInput.value.trim(),
-            estCostUsd: ap.estCostUsd,
-          });
-        });
+        approveBtn.addEventListener('click', submit('approve'));
         const rejectBtn = el('button', 'wb-btn', 'Reject');
         rejectBtn.type = 'button';
-        rejectBtn.addEventListener('click', () => {
-          handlers.onSubmitApproval?.({
-            filmId: state.filmId,
-            approvalId: ap.approvalId,
-            decision: 'reject',
-            kind: ap.kind,
-            signedBy: signerInput.value.trim(),
-            estCostUsd: ap.estCostUsd,
-          });
-        });
+        rejectBtn.addEventListener('click', submit('reject'));
         card.append(signerInput, approveBtn, rejectBtn);
         modal.append(card);
       }
       rootEl.append(modal);
+      focusTarget?.focus?.();
     }
   }
 

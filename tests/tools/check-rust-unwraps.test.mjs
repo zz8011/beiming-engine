@@ -159,6 +159,27 @@ test('声明头中的位移、泛型逗号和 where 子句均保留整项边界'
   }
 });
 
+test('元组结构体与变体的裸函数指针字段止于字段逗号', () => {
+  for (const field of ['fn()', 'unsafe fn()', 'extern "C" fn()']) {
+    const fields = `#[cfg(test)] ${field},\n [u8; Some(2usize).unwrap()]`;
+    for (const source of [`struct S(${fields});`, `enum E { V(${fields}) }`]) {
+      assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], source);
+    }
+  }
+});
+
+test('解构分支守卫中的 turbofish 逗号保留分支体边界', () => {
+  const source = `match s { #[cfg(test)] S { v } if yes::<u8, Option<u16>>() => { v.unwrap(); }
+    _ => y.unwrap() }`;
+  assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }]);
+});
+
+test('vec! 的块表达式接受内属性，生产元素继续扫描', () => {
+  const source = `vec![{ #![cfg(test)] x.unwrap() },
+    { y.unwrap() }]`;
+  assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }]);
+});
+
 test('逗号分隔的异步块保留后续生产元素', () => {
   const source = 'let pair = (#[cfg(test)] async move { x.unwrap() },\ny.unwrap());';
   assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }]);

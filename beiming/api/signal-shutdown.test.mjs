@@ -122,7 +122,7 @@ async function spawnServe({ dataDir, receiptFile, ipc = false, extraArgs = [], t
     env,
     stdio: ['ignore', 'pipe', 'pipe', ...(ipc ? ['ipc'] : [])],
   });
-  t?.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch {} } });
+  t?.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* ignore */ } } });
   let stdout = '', stderr = '';
   child.stderr.on('data', (c) => { stderr += c; });
   const url = await new Promise((resolve, reject) => {
@@ -371,7 +371,7 @@ test('4) 收尾单调时钟硬截止：异步挂死、主线程预先同步阻�
     await new Promise(() => {});
   `;
   const c1 = spawn(process.execPath, ['--input-type=module', '-e', asyncScript], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  t.after(() => { if (c1.exitCode === null) { try { c1.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (c1.exitCode === null) { try { c1.kill('SIGKILL'); } catch { /* ignore */ } } });
   await new Promise((resolve, reject) => {
     let out = '';
     c1.on('error', reject);
@@ -392,13 +392,13 @@ test('4) 收尾单调时钟硬截止：异步挂死、主线程预先同步阻�
   assert.equal(rc1.costGap, 'shutdown-timeout');
   assert.deepEqual(rc1.partialCost, { gpuSeconds: 1.25, renderedFrames: 3 });
 
-  // 2) 主线程在收到 stop 前已同步阻塞 450ms，配置 80ms 截止：独立监督进程在主线程之外按时硬截止（远小于 450ms！）并清理整棵后代进程树
+  // 2) 主线程在收到 stop 前已同步阻塞 700ms，配置 80ms 截止：独立监督进程在主线程之外按时硬截止（不得让工作进程活到 SYNC_BLOCK_ENDED）并清理整棵后代进程树
   const receiptPreBlock = join(dir, 'preblock.receipt.json');
   const preBlockChildPidFile = join(dir, 'preblock-sleeper.pid');
   const workerScriptPath = join(dir, 'preblock-worker.mjs');
   writeFileSync(workerScriptPath, `
     import { spawn } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
+    import { writeFileSync, writeSync } from 'node:fs';
     import { installServerShutdown } from ${JSON.stringify(SHUTDOWN_URL)};
     const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
     sleeper.unref();
@@ -407,9 +407,10 @@ test('4) 收尾单调时钟硬截止：异步挂死、主线程预先同步阻�
     process.send?.({ type: 'usage', summary: { complete: true, cost: { gpuSeconds: 0.5, renderedFrames: 1 }, usageRecords: [{ job: 'j-pre', step: 'job.render', status: 'final', gpuSeconds: 0.5, renderedFrames: 1 }] } });
     setInterval(() => {}, 60_000);
     process.stdout.write('BLOCKING_NOW\\n');
-    // 立即进入 700ms 主线程同步阻塞，模拟 FFmpeg 同步调用等场景
+    // 立即进入 700ms 主线程同步阻塞，模拟 FFmpeg 同步调用等场景；若没在阻塞结束前被强杀，会同步写出 SYNC_BLOCK_ENDED
     const until = performance.now() + 700;
     while (performance.now() < until) {}
+    writeSync(2, 'SYNC_BLOCK_ENDED\\n');
     await new Promise(() => {});
   `);
   const supervisorScript = `
@@ -417,27 +418,43 @@ test('4) 收尾单调时钟硬截止：异步挂死、主线程预先同步阻�
     await superviseServerProcess({ args: [${JSON.stringify(workerScriptPath)}], stopDeadlineMs: 80, receiptFile: ${JSON.stringify(receiptPreBlock)} });
   `;
   const sup = spawn(process.execPath, ['--input-type=module', '-e', supervisorScript], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  t.after(() => { if (sup.exitCode === null) { try { sup.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (sup.exitCode === null) { try { sup.kill('SIGKILL'); } catch { /* ignore */ } } });
+  let supStderr = '';
+  sup.stderr.on('data', (d) => { supStderr += d; });
   await new Promise((resolve, reject) => {
-    let out = '', err = '';
-    sup.stderr.on('data', (d) => { err += d; });
+    let out = '';
+    const onEarlyExit = (c, s) => reject(new Error(`supervisor 提前退出 code=${c} sig=${s} err=${supStderr}`));
     sup.on('error', reject);
-    sup.once('exit', (c, s) => reject(new Error(`supervisor 提前退出 code=${c} sig=${s} err=${err}`)));
-    sup.stdout.on('data', (d) => { out += d; if (out.includes('BLOCKING_NOW')) resolve(); });
+    sup.once('exit', onEarlyExit);
+    sup.stdout.on('data', (d) => {
+      out += d;
+      if (out.includes('BLOCKING_NOW')) {
+        sup.removeListener('exit', onEarlyExit);
+        resolve();
+      }
+    });
   });
   const preSleeperPid = Number(readFileSync(preBlockChildPidFile, 'utf8').trim());
-  t.after(() => { try { process.kill(preSleeperPid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { process.kill(preSleeperPid, 'SIGKILL'); } catch { /* ignore */ } });
   assert.equal(isPidAlive(preSleeperPid), true);
 
   const tPre = performance.now();
-  const supDone = new Promise((resolve) => sup.once('exit', (code, signal) => resolve({ code, signal })));
+  // 等进程退出且 stdout/stderr 管道关掉再判 stderr（与用例 11 同口径）：SYNC_BLOCK_ENDED 是同步写入，被 SIGKILL 就永远写不出来
+  const supDone = new Promise((resolve) => {
+    let done = false, timer = null;
+    const finish = (code, signal, closed) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, signal, closed }); };
+    sup.once('close', (code, signal) => finish(code, signal, true));
+    sup.once('exit', (code, signal) => { timer = setTimeout(() => finish(code, signal, false), 5000); });
+  });
   sup.send({ type: 'stop' });
   const rPre = await supDone;
   const elapsedPre = performance.now() - tPre;
-  assert.equal(rPre.signal, null);
-  assert.equal(rPre.code, 143);
+  assert.equal(rPre.signal, null, supStderr);
+  assert.equal(rPre.code, 143, supStderr);
+  assert.equal(rPre.closed, true, `退出后 5 秒内 stdout/stderr 管道未关闭（退出用时 ${elapsedPre.toFixed(1)}ms）\n${supStderr}`);
   assert.ok(elapsedPre >= 60, `不应早于 80ms 截止点：${elapsedPre.toFixed(1)}ms`);
-  assert.ok(elapsedPre < 450, `主线程预阻塞 700ms 时，80ms 监督硬截止必须在阻塞结束前退出，实测 ${elapsedPre.toFixed(1)}ms`);
+  // 因果断言替代跨进程墙钟上界：80ms 硬截止强退工作进程时，它活不过 700ms 同步阻塞；出现 SYNC_BLOCK_ENDED 说明硬截止晚于阻塞结束
+  assert.ok(!supStderr.includes('SYNC_BLOCK_ENDED'), `主线程预阻塞 700ms 时，80ms 监督硬截止必须在阻塞结束前强退，但工作进程活到了阻塞结束（退出用时 ${elapsedPre.toFixed(1)}ms）\n${supStderr}`);
   assert.equal(await waitPidsExit([preSleeperPid], 3000), true, `监督强杀后子进程必须退出 (${preSleeperPid})`);
   const rcPre = JSON.parse(readFileSync(receiptPreBlock, 'utf8'));
   assert.equal(rcPre.final, false, `主线程预阻塞被监督强杀不得标定稿：${JSON.stringify(rcPre)}`);
@@ -466,14 +483,14 @@ test('4) 收尾单调时钟硬截止：异步挂死、主线程预先同步阻�
       await new Promise(() => {});
     `;
     const c2 = spawn(process.execPath, ['--input-type=module', '-e', syncScript], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-    t.after(() => { if (c2.exitCode === null) { try { c2.kill('SIGKILL'); } catch {} } });
+    t.after(() => { if (c2.exitCode === null) { try { c2.kill('SIGKILL'); } catch { /* ignore */ } } });
     await new Promise((resolve, reject) => {
       let out = '';
       c2.on('error', reject);
       c2.stdout.on('data', (d) => { out += d; if (out.includes('READY')) resolve(); });
     });
     const sleeperPid = Number(readFileSync(childPidFile, 'utf8').trim());
-    t.after(() => { try { process.kill(-sleeperPid, 'SIGKILL'); } catch {} });
+    t.after(() => { try { process.kill(-sleeperPid, 'SIGKILL'); } catch { /* ignore */ } });
     assert.equal(isPidAlive(sleeperPid), true);
 
     const t2 = performance.now();
@@ -545,8 +562,8 @@ test('5) 跨平台受管进程树清理：Windows 主线程强退执行 taskkill
     const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     const victim = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
     t.after(() => {
-      try { bystander.kill('SIGKILL'); } catch {}
-      try { process.kill(-victim.pid, 'SIGKILL'); } catch {}
+      try { bystander.kill('SIGKILL'); } catch { /* ignore */ }
+      try { process.kill(-victim.pid, 'SIGKILL'); } catch { /* ignore */ }
     });
     assert.equal(isPidAlive(bystander.pid), true);
     assert.equal(isPidAlive(victim.pid), true);
@@ -880,7 +897,7 @@ test('10) 回执路径守卫异常隔离（/dev/null/usage.json）、拒绝末�
       await new Promise(() => {});
     `;
     const cDev = spawn(process.execPath, ['--input-type=module', '-e', enotdirScript], { stdio: ['ignore', 'pipe', 'pipe'] });
-    t.after(() => { if (cDev.exitCode === null) { try { cDev.kill('SIGKILL'); } catch {} } });
+    t.after(() => { if (cDev.exitCode === null) { try { cDev.kill('SIGKILL'); } catch { /* ignore */ } } });
     await new Promise((resolve, reject) => {
       let out = '', err = '';
       cDev.stderr.on('data', (d) => { err += d; });
@@ -889,7 +906,7 @@ test('10) 回执路径守卫异常隔离（/dev/null/usage.json）、拒绝末�
       cDev.stdout.on('data', (d) => { out += d; if (out.includes('READY')) resolve(); });
     });
     const kidPid = Number(readFileSync(pidFile, 'utf8').trim());
-    t.after(() => { try { process.kill(-kidPid, 'SIGKILL'); } catch {} });
+    t.after(() => { try { process.kill(-kidPid, 'SIGKILL'); } catch { /* ignore */ } });
     const exitedDev = new Promise((resolve) => cDev.once('exit', (code, signal) => resolve({ code, signal })));
     process.kill(cDev.pid, 'SIGINT');
     await new Promise((r) => setTimeout(r, 60));
@@ -948,7 +965,7 @@ test('10) 回执路径守卫异常隔离（/dev/null/usage.json）、拒绝末�
       await new Promise(() => {});
     `;
     const cDbl = spawn(process.execPath, ['--input-type=module', '-e', doubleScript], { stdio: ['ignore', 'pipe', 'pipe'] });
-    t.after(() => { if (cDbl.exitCode === null) { try { cDbl.kill('SIGKILL'); } catch {} } });
+    t.after(() => { if (cDbl.exitCode === null) { try { cDbl.kill('SIGKILL'); } catch { /* ignore */ } } });
     await new Promise((resolve, reject) => {
       let out = '';
       cDbl.on('error', reject);
@@ -1021,7 +1038,7 @@ test('11) 真实作业逐帧实时检查点：首个作业完成 1 帧后主线�
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* ignore */ } } });
 
   let stdout = '', stderr = '';
   let resolveUrl, resolveBlock, rejectEarly;
@@ -1082,26 +1099,39 @@ test('11) 真实作业逐帧实时检查点：首个作业完成 1 帧后主线�
   assert.ok(receipt.partialCost.gpuSeconds > 0, JSON.stringify(receipt));
 });
 
-test('12) 硬截止路径零同步 ps：注入 220ms 慢速 ps 时 80ms 监督硬截止仍按时退出并强杀工作进程与已登记受管子进程', { skip: !POSIX ? '需要 POSIX ps' : false, timeout: 30000 }, async (t) => {
+test('12) 硬截止路径零同步 ps：注入慢速 ps 时 80ms 监督硬截止不等待且不额外调用 ps，按时强杀工作进程与已登记受管子进程', { skip: !POSIX ? '需要 POSIX ps' : false, timeout: 30000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'beiming-api-slow-ps-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  // 注入每次耗时 220ms 的慢速 ps 到 PATH 最前
+  // 注入慢速 ps 到 PATH 最前：每次被调用立即记录 PID，休眠 2s 后才落盘 DONE 并执行真实 ps
+  // onStop 最多启动 1 次异步预扫（硬截止时被 cancelProbe 强杀，绝不会跑完 2s 落盘 DONE）；硬截止路径本身不得同步调用 ps
   const realPs = existsSync('/bin/ps') ? '/bin/ps' : '/usr/bin/ps';
   const fakeBin = join(dir, 'bin');
   mkdirSync(fakeBin, { recursive: true });
+  const psStartLog = join(dir, 'ps-starts.log');
+  const psDoneLog = join(dir, 'ps-done.log');
   const fakePs = join(fakeBin, 'ps');
-  writeFileSync(fakePs, `#!/bin/sh\nsleep 0.22\nexec ${realPs} "$@"\n`, 'utf8');
+  writeFileSync(fakePs, [
+    '#!/bin/sh',
+    `printf '%s\\n' "$$" >> ${JSON.stringify(psStartLog)}`,
+    'trap \'kill "$sp" 2>/dev/null; exit 143\' TERM INT',
+    'sleep 2 </dev/null >/dev/null 2>&1 &',
+    'sp=$!',
+    'wait "$sp"',
+    `printf 'DONE\\n' >> ${JSON.stringify(psDoneLog)}`,
+    `exec ${realPs} "$@"`,
+    '',
+  ].join('\n'), 'utf8');
   chmodSync(fakePs, 0o755);
 
   const sleeperPidFile = join(dir, 'managed-sleeper.pid');
   const workerFile = join(dir, 'slow-ps-worker.mjs');
   writeFileSync(workerFile, `
     import { spawn } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
+    import { writeFileSync, writeSync } from 'node:fs';
     import { listManagedEntries, onManagedPidChange, registerManagedPid } from ${JSON.stringify(GPU_URL)};
     import { installServerShutdown } from ${JSON.stringify(SHUTDOWN_URL)};
-    const sendManaged = (entries) => { try { if (process.connected) process.send({ type: 'managed-pids', entries }); } catch {} };
+    const sendManaged = (entries) => { try { if (process.connected) process.send({ type: 'managed-pids', entries }); } catch { /* ignore */ } };
     onManagedPidChange(sendManaged);
     installServerShutdown({ api: { close: () => new Promise(() => {}), usageSummary: () => ({ complete: false }) }, stopDeadlineMs: 80, isSupervisedWorker: true });
     const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
@@ -1113,6 +1143,7 @@ test('12) 硬截止路径零同步 ps：注入 220ms 慢速 ps 时 80ms 监督�
       process.stdout.write('BLOCKING_NOW\\n');
       const until = performance.now() + 700;
       while (performance.now() < until) {}
+      writeSync(2, 'SYNC_BLOCK_ENDED\\n');
     }, 30);
     setInterval(() => {}, 60_000);
   `);
@@ -1124,28 +1155,52 @@ test('12) 硬截止路径零同步 ps：注入 220ms 慢速 ps 时 80ms 监督�
     env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
-  t.after(() => { if (sup.exitCode === null) { try { sup.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (sup.exitCode === null) { try { sup.kill('SIGKILL'); } catch { /* ignore */ } } });
+  let supStderr = '';
+  sup.stderr.on('data', (d) => { supStderr += d; });
   await new Promise((resolve, reject) => {
-    let out = '', err = '';
-    sup.stderr.on('data', (d) => { err += d; });
+    let out = '';
+    const onEarlyExit = (c, s) => reject(new Error(`提前退出 code=${c} sig=${s} err=${supStderr}`));
     sup.on('error', reject);
-    sup.once('exit', (c, s) => reject(new Error(`提前退出 code=${c} sig=${s} err=${err}`)));
-    sup.stdout.on('data', (d) => { out += d; if (out.includes('BLOCKING_NOW')) resolve(); });
+    sup.once('exit', onEarlyExit);
+    sup.stdout.on('data', (d) => {
+      out += d;
+      if (out.includes('BLOCKING_NOW')) {
+        sup.removeListener('exit', onEarlyExit);
+        resolve();
+      }
+    });
   });
   const sleeperPid = Number(readFileSync(sleeperPidFile, 'utf8').trim());
-  t.after(() => { try { process.kill(-sleeperPid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { process.kill(-sleeperPid, 'SIGKILL'); } catch { /* ignore */ } });
   assert.equal(isPidAlive(sleeperPid), true);
 
   const t0 = performance.now();
-  const exited = new Promise((resolve) => sup.once('exit', (code, signal) => resolve({ code, signal })));
+  const exited = new Promise((resolve) => {
+    let done = false, timer = null;
+    const finish = (code, signal, closed) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, signal, closed }); };
+    sup.once('close', (code, signal) => finish(code, signal, true));
+    sup.once('exit', (code, signal) => { timer = setTimeout(() => finish(code, signal, false), 5000); });
+  });
   sup.send({ type: 'stop' });
   const res = await exited;
   const elapsed = performance.now() - t0;
 
-  assert.equal(res.signal, null);
-  assert.equal(res.code, 143);
+  assert.equal(res.signal, null, supStderr);
+  assert.equal(res.code, 143, supStderr);
+  assert.equal(res.closed, true, `退出后 5 秒内 stdout/stderr 管道未关闭（退出用时 ${elapsed.toFixed(1)}ms）\n${supStderr}`);
   assert.ok(elapsed >= 60, `不应早于 80ms 截止点：${elapsed.toFixed(1)}ms`);
-  assert.ok(elapsed < 260, `注入 220ms 慢速 ps 时，硬截止路径绝不得同步等待 ps，实测 ${elapsed.toFixed(1)}ms`);
+  // 因果断言替代 260ms 墙钟上界：
+  // 1) 硬截止必须在 700ms 主线程阻塞结束前强杀工作进程（若同步等待了慢速 ps，会晚于阻塞结束）
+  // 2) 慢速 ps（2s）不得被等到跑完落盘 DONE
+  // 3) 整个停止流程最多仅有 onStop 启动的 1 次异步预扫，硬截止路径零额外 ps 调用，且异步预扫在硬截止时被取消退出
+  assert.ok(!supStderr.includes('SYNC_BLOCK_ENDED'), `注入慢速 ps 时，硬截止不得阻塞延迟到 700ms 阻塞结束（退出用时 ${elapsed.toFixed(1)}ms）\n${supStderr}`);
+  assert.equal(existsSync(psDoneLog), false, '硬截止路径不得等待慢速 ps 执行完成');
+  const psPids = existsSync(psStartLog) ? readFileSync(psStartLog, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [];
+  assert.ok(psPids.length <= 1, `硬截止路径不得额外调用 ps（只允许 onStop 最多 1 次异步预扫），实测调用 ${psPids.length} 次`);
+  if (psPids.length > 0) {
+    assert.equal(await waitPidsExit(psPids, 3000), true, `硬截止触发后异步预扫 ps 必须被取消退出 (${psPids.join(',')})`);
+  }
   assert.equal(await waitPidsExit([sleeperPid], 3000), true, `硬截止强杀后受管子进程必须退出 (${sleeperPid})`);
 });
 
@@ -1170,7 +1225,7 @@ test('13) 按 PID 强杀监督进程（POSIX SIGKILL / Windows child.kill）时�
 
   // 在同一端口重绑新 HTTP 服务（Windows 允许工作进程收到 IPC disconnect 后数毫秒释放监听句柄），绝不得长期占用报 EADDRINUSE
   const probeServer = http.createServer((_req, res) => res.end('ok'));
-  t.after(() => { try { probeServer.close(); } catch {} });
+  t.after(() => { try { probeServer.close(); } catch { /* ignore */ } });
   const bindUntil = performance.now() + 4000;
   let bound = false;
   let lastErr = null;
@@ -1216,7 +1271,7 @@ test('14) 上游关闭 stdout/stderr 管道后监督进程不因 EPIPE 提前崩
     await superviseServerProcess({ args: [${JSON.stringify(workerFile)}], stopDeadlineMs: 2000 });
   `;
   const sup = spawn(process.execPath, ['--input-type=module', '-e', supScript], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  t.after(() => { if (sup.exitCode === null) { try { sup.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (sup.exitCode === null) { try { sup.kill('SIGKILL'); } catch { /* ignore */ } } });
   await new Promise((resolve, reject) => {
     let out = '';
     sup.on('error', reject);
@@ -1224,7 +1279,7 @@ test('14) 上游关闭 stdout/stderr 管道后监督进程不因 EPIPE 提前崩
     sup.stdout.on('data', (d) => { out += d; if (out.includes('READY')) resolve(); });
   });
   const workerPid = Number(readFileSync(workerPidFile, 'utf8').trim());
-  t.after(() => { try { process.kill(workerPid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { process.kill(workerPid, 'SIGKILL'); } catch { /* ignore */ } });
 
   // 上游主动关闭两个输出管道的读端，制造真实 EPIPE
   sup.stdout.destroy();
@@ -1437,7 +1492,7 @@ test('18) installServerShutdown 硬截止退场不同步拉起 ps/PowerShell 等
     await new Promise(() => {});
   `;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  t.after(() => { if (child.exitCode === null) { try { child.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (child.exitCode === null) { try { child.kill('SIGKILL'); } catch { /* ignore */ } } });
   await new Promise((resolve, reject) => {
     let out = '', err = '';
     child.stderr.on('data', (d) => { err += d; });
@@ -1506,7 +1561,7 @@ async function runFinalizeChild(t, dir, name, { trigger, hold, sleepers = false 
     await new Promise(() => {});
   `;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch {} } });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* ignore */ } } });
   let err = '';
   child.stderr.on('data', (d) => { err += d; });
   const ready = await new Promise((resolve, reject) => {
@@ -1517,7 +1572,7 @@ async function runFinalizeChild(t, dir, name, { trigger, hold, sleepers = false 
   });
   assert.equal(ready, 'true', `${name}: 看门狗没有回报就绪，err=${err}`);
   const pids = sleepers ? JSON.parse(readFileSync(pidFile, 'utf8')) : null;
-  if (pids) t.after(() => { for (const p of [pids.managed, pids.loose]) { try { process.kill(POSIX ? -p : p, 'SIGKILL'); } catch {} } });
+  if (pids) t.after(() => { for (const p of [pids.managed, pids.loose]) { try { process.kill(POSIX ? -p : p, 'SIGKILL'); } catch { /* ignore */ } } });
   const t0 = performance.now();
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   child.send({ type: 'go' });
@@ -1590,8 +1645,8 @@ test('21) 监督进程硬截止与兜底回执：先杀工作进程，确认它�
     const leftovers = [];
     let sup = null;
     st.after(() => { // 先清进程再删目录
-      if (sup && sup.exitCode === null && sup.signalCode === null) { try { sup.kill('SIGKILL'); } catch {} }
-      for (const p of leftovers) { try { process.kill(p, 'SIGKILL'); } catch {} }
+      if (sup && sup.exitCode === null && sup.signalCode === null) { try { sup.kill('SIGKILL'); } catch { /* ignore */ } }
+      for (const p of leftovers) { try { process.kill(p, 'SIGKILL'); } catch { /* ignore */ } }
       rmSync(dir, { recursive: true, force: true });
     });
     const workerFile = join(dir, 'worker.mjs'), preloadFile = join(dir, 'preload.mjs');
@@ -1645,7 +1700,7 @@ test('21) 监督进程硬截止与兜底回执：先杀工作进程，确认它�
     const isFallback = (data) => typeof data === 'string' && data.includes('"costGap"');
     const mark = () => {
       let alive = false;
-      try { realKill(workerPid(), 0); alive = true; } catch {}
+      try { realKill(workerPid(), 0); alive = true; } catch { /* ignore */ }
       write(${JSON.stringify(files.mark)}, alive ? 'worker-alive' : 'worker-gone');
       write(${JSON.stringify(files.stuckPid)}, String(process.pid));
     };`;
@@ -1741,7 +1796,7 @@ test('22) 工作进程装关停守卫之前 IPC 就已断开：补上错过的�
   };
 
   const cleanup = (st, dir, procs) => st.after(() => {
-    for (const p of procs()) { try { process.kill(p, 'SIGKILL'); } catch {} }
+    for (const p of procs()) { try { process.kill(p, 'SIGKILL'); } catch { /* ignore */ } }
     rmSync(dir, { recursive: true, force: true });
   });
 

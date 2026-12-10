@@ -51,32 +51,109 @@ async function lstatRealFile(file, at) {
   return stat;
 }
 
-/** 被占用的锁文件分类：missing（已消失，直接重试）/ foreign（符号链接等异类，直接摘除）/ 普通文件则读出持有者 pid。 */
+const EMPTY_LOCK_GRACE_MS = 250;
+
+/** 被占用的锁文件分类：missing / foreign / 普通文件（附 stat 与持有者 pid）。 */
 async function inspectLock(lockPath) {
   const stat = await fs.lstat(lockPath).catch(missing);
-  if (!stat) return 'missing';
-  if (!stat.isFile()) return 'foreign';
-  try { return { owner: JSON.parse(await fs.readFile(lockPath, 'utf8'))?.pid }; } catch { return { owner: null }; }
+  if (!stat) return { kind: 'missing' };
+  if (!stat.isFile()) return { kind: 'foreign', stat };
+  try {
+    const text = await fs.readFile(lockPath, 'utf8');
+    if (!text.trim()) return { kind: 'file', stat, owner: null, empty: true };
+    const parsed = JSON.parse(text);
+    return { kind: 'file', stat, owner: Number.isSafeInteger(parsed?.pid) ? parsed.pid : null, nonce: parsed?.nonce ?? null, empty: false };
+  } catch {
+    return { kind: 'file', stat, owner: null, empty: true };
+  }
 }
 
-async function acquireFileLock(lockPath, { timeoutMs = 5000 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    let handle = null;
+const sameInode = (a, b) => Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
+
+/** 原子落锁：先写满临时文件再 link(2) 绑定，避免空锁窗口；不支持硬链时回退 wx 打开。 */
+async function createLockAtomically(lockPath, payloadText) {
+  const tmpPath = `${lockPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await fs.writeFile(tmpPath, payloadText, { mode: 0o600, flag: 'wx' });
+    const tmpStat = await fs.lstat(tmpPath);
     try {
-      handle = await fs.open(lockPath, 'wx', 0o600);
+      await fs.link(tmpPath, lockPath);
+      return tmpStat;
     } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
+      if (err?.code === 'EEXIST') return null;
+      if (!['EPERM', 'EXDEV', 'ENOTSUP', 'ENOSYS'].includes(err?.code)) throw err;
     }
-    if (handle) {
-      try { await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8'); } finally { await handle.close(); }
-      return async () => { await fs.unlink(lockPath).catch(gone); };
+  } finally { await fs.unlink(tmpPath).catch(gone); }
+  let handle;
+  try { handle = await fs.open(lockPath, 'wx', 0o600); } catch (err) {
+    if (err?.code === 'EEXIST') return null;
+    throw err;
+  }
+  try { await handle.writeFile(payloadText, 'utf8'); return await handle.stat(); } finally { await handle.close(); }
+}
+
+/** 在次级回收锁内按 inode 二次校验后摘除陈旧锁，防止并发竞争误删活锁与活 .reclaim。 */
+async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs, now = Date.now) {
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimPayload = JSON.stringify({ pid: process.pid, at: now(), nonce: randomBytes(8).toString('hex') });
+  const myReclaimStat = await createLockAtomically(reclaimPath, reclaimPayload);
+  if (!myReclaimStat) {
+    const rHeld = await inspectLock(reclaimPath);
+    const reclaimStale = rHeld.kind === 'foreign'
+      || (rHeld.kind === 'file' && Number.isSafeInteger(rHeld.owner) && !isPidAlive(rHeld.owner))
+      || (rHeld.kind === 'file' && rHeld.owner === null && now() - rHeld.stat.mtimeMs >= emptyGraceMs);
+    if (reclaimStale) {
+      const curReclaim = await fs.lstat(reclaimPath).catch(missing);
+      if (sameInode(curReclaim, rHeld.stat)) await fs.unlink(reclaimPath).catch(gone);
     }
-    // 只有「普通文件且持有者进程已死」才摘除重试；异类直接摘除，绝不顺着链接读取。
+    return false;
+  }
+  try {
+    const fresh = await inspectLock(lockPath);
+    if (fresh.kind === 'missing') return true;
+    if (!sameInode(fresh.stat, expectedStat)) return false;
+    const canDrop = fresh.kind === 'foreign'
+      || (Number.isSafeInteger(fresh.owner) && !isPidAlive(fresh.owner))
+      || (fresh.owner === null && now() - fresh.stat.mtimeMs >= emptyGraceMs);
+    if (canDrop) {
+      const curReclaim = await fs.lstat(reclaimPath).catch(missing);
+      const curLock = await fs.lstat(lockPath).catch(missing);
+      if (sameInode(curReclaim, myReclaimStat) && sameInode(curLock, expectedStat)) {
+        await fs.unlink(lockPath).catch(gone);
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    const curReclaim = await fs.lstat(reclaimPath).catch(missing);
+    if (sameInode(curReclaim, myReclaimStat)) await fs.unlink(reclaimPath).catch(gone);
+  }
+}
+
+export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs = EMPTY_LOCK_GRACE_MS, now = Date.now, sleepImpl = sleep } = {}) {
+  const deadline = now() + timeoutMs;
+  const nonce = randomBytes(8).toString('hex');
+  for (;;) {
+    const payload = JSON.stringify({ pid: process.pid, at: now(), nonce });
+    const ownedStat = await createLockAtomically(lockPath, payload);
+    if (ownedStat) {
+      return async () => {
+        const cur = await fs.lstat(lockPath).catch(missing);
+        if (cur && sameInode(cur, ownedStat)) await fs.unlink(lockPath).catch(gone);
+      };
+    }
     const held = await inspectLock(lockPath);
-    if (held === 'missing') continue;
-    if (held === 'foreign' || (Number.isSafeInteger(held.owner) && !isPidAlive(held.owner))) { await fs.unlink(lockPath).catch(gone); continue; }
-    if (Date.now() >= deadline) {
+    if (held.kind === 'missing') {
+      if (now() < deadline) continue;
+    } else {
+      const staleEmpty = held.kind === 'file' && held.owner === null && now() - held.stat.mtimeMs >= emptyGraceMs;
+      const deadOwner = held.kind === 'file' && Number.isSafeInteger(held.owner) && !isPidAlive(held.owner);
+      if (held.kind === 'foreign' || deadOwner || staleEmpty) {
+        const reclaimed = await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now);
+        if (reclaimed && now() < deadline) continue;
+      }
+    }
+    if (now() >= deadline) {
       throw attachEnvelope(new CoreError({
         code: 'TIMEOUT_LEASE_EXPIRED',
         path: '/mcp/connect/lock',
@@ -84,7 +161,7 @@ async function acquireFileLock(lockPath, { timeoutMs = 5000 } = {}) {
         received: lockPath,
       }));
     }
-    await sleep(20);
+    await sleepImpl(Math.min(20, Math.max(0, deadline - now())));
   }
 }
 
@@ -242,10 +319,9 @@ export async function connectSingletonDaemon(opts = {}) {
     return true;
   }
 
-  // EXP-PR117-P2-2：锁内读到的状态若已不是本连接登记的那份（所有者异常退出后替代守护进程接管，daemon.json 指向另一 pid/url），
-  // 则其中的 refCount 归属替代者的客户端：本连接只收掉自己拉起的监听，绝不误减计数、绝不误删替代守护进程的状态文件。
+  // 锁内状态缺失、损坏或已指向另一 pid/url 时，仅收掉本进程监听，绝不误删/误减外部守护进程状态。
   function supersededBy(current) {
-    return plainRecord(current) && !(current.pid === state.pid && current.url === state.url);
+    return !plainRecord(current) || !(current.pid === state.pid && current.url === state.url);
   }
 
   async function disconnect() {
@@ -259,7 +335,7 @@ export async function connectSingletonDaemon(opts = {}) {
         const current = await readDaemonState(statePath);
         if (supersededBy(current)) {
           closed = server?.listening ? await closeServer(server) : false;
-          return { refCount: Number(current.refCount) || 0, closed };
+          return { refCount: Number(current?.refCount) || 0, closed };
         }
         nextRef = Math.max(0, (Number(current?.refCount) || 1) - 1);
         if (nextRef <= 0) {

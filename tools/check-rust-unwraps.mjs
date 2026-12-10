@@ -14,9 +14,7 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const DEFAULT_ROOTS = Object.freeze(['packages/forma', 'beiming/sources/core/path/src']);
 const SKIP_DIRS = new Set(['tests', 'benches', 'examples', 'target', 'research', 'node_modules', '.git']);
 
-function toPosix(rel) {
-  return rel.split(path.sep).join('/');
-}
+const toPosix = rel => rel.split(path.sep).join('/');
 
 function isIdentStart(ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_';
@@ -205,14 +203,7 @@ function isTestCfgAttr(tokens, hashIndex) {
   return { isAttr: true, isTest: false, end: closeBracket };
 }
 
-/**
- * 判断 cfg(...) 括号内的谓词是否「可证为 test-only」（Fail-Closed）：
- *   - 裸 `test` → test-only；
- *   - `all(...)` 中任一分支可证为 test-only → test-only（all 要求每个分支都成立）；
- *   - `any(...)` 仅当每个分支都可证为 test-only（等价于单分支 test）时才成立；
- *   - `not(...)`、`name = "value"` 以及其它未知谓词一律不可证。
- * 组合谓词如 any(test, unix) 并非 test-only：unix 单独成立时该 item 也会编译，必须继续扫描。
- */
+// all 中任一条件、any 中全部条件可证为 test-only 时才能排除该项。
 function isProvablyTestOnly(expr) {
   const r = parseCfgPredicate(expr, 0);
   return r.ok && r.end === expr.length && r.testOnly;
@@ -233,7 +224,6 @@ function parseCfgPredicate(tokens, start) {
     const close = findBalanced(tokens, start + 1, '(', ')');
     if (close === -1) return { ok: false, end: start, testOnly: false };
     const name = first.value;
-    if (name === 'not') return { ok: true, end: close + 1, testOnly: false };
     const args = splitTopLevelArgs(tokens, start + 2, close);
     if (name === 'all') {
       for (const [as, ae] of args) {
@@ -243,11 +233,10 @@ function parseCfgPredicate(tokens, start) {
       return { ok: true, end: close + 1, testOnly: false };
     }
     if (name === 'any') {
-      let testOnly = args.length > 0;
-      for (const [as, ae] of args) {
+      const testOnly = args.length > 0 && args.every(([as, ae]) => {
         const sub = parseCfgPredicate(tokens, as);
-        if (!sub.ok || sub.end !== ae || !sub.testOnly) { testOnly = false; break; }
-      }
+        return sub.ok && sub.end === ae && sub.testOnly;
+      });
       return { ok: true, end: close + 1, testOnly };
     }
     return { ok: true, end: close + 1, testOnly: false };
@@ -295,10 +284,13 @@ function keywordOf(token) {
 
 // 在当前分支的顶层分隔符之前查找 =>，忽略嵌套组。
 function hasArmArrow(tokens, i) {
+  let angles = 0;
   for (; i < tokens.length; i += 1) {
     const val = tokens[i].value;
     if (val === '=' && tokens[i + 1]?.value === '>') return true;
-    if ([';', ',', '}', ')', ']'].includes(val)) break;
+    if ([';', '}', ')', ']'].includes(val) || (val === ',' && !angles)) break;
+    if (val === '<' && (angles || (tokens[i - 1]?.value === ':' && tokens[i - 2]?.value === ':'))) angles++;
+    if (val === '>' && angles && tokens[i - 1]?.value !== '-') angles--;
     if (GROUP_END.has(val)) {
       i = findBalanced(tokens, i, val, GROUP_END.get(val));
       if (i < 0) break;
@@ -308,15 +300,16 @@ function hasArmArrow(tokens, i) {
 }
 
 function startsItem(tokens, head) {
-  const first = keywordOf(tokens[head]);
-  if (first !== 'async') return ITEM_START.has(first) && tokens[head + 1]?.value !== '{';
-  let next = head + 1;
-  if (keywordOf(tokens[next]) === 'unsafe') next += 1;
-  if (keywordOf(tokens[next]) === 'extern') {
-    next += 1;
-    if (tokens[next]?.kind === 'str') next += 1;
+  let i = head;
+  if (keywordOf(tokens[i]) === 'async') i++;
+  if (keywordOf(tokens[i]) === 'unsafe') i++;
+  if (keywordOf(tokens[i]) === 'extern') {
+    i++;
+    if (tokens[i]?.kind === 'str') i++;
   }
-  return keywordOf(tokens[next]) === 'fn';
+  if (keywordOf(tokens[i]) === 'fn') return tokens[i + 1]?.kind === 'ident';
+  const first = keywordOf(tokens[head]);
+  return first !== 'async' && ITEM_START.has(first) && tokens[head + 1]?.value !== '{';
 }
 
 function skipTestItem(tokens, start) {
@@ -397,8 +390,11 @@ export function findProductionUnwrapsInSource(source) {
     }
     scope.acceptsInner = false;
     if (GROUP_END.has(val)) {
-      const inMacro = scope.inMacro || startsMacroGroup(tokens, i);
-      scopes.push({ open: i, close: GROUP_END.get(val), inMacro, acceptsInner: val === '{' && !inMacro });
+      // vec! 的参数按表达式解析，其他宏可把嵌套花括号作为任意 token 树。
+      const vecArgs = tokens[i - 1]?.value === '!' && tokens[i - 2]?.value === 'vec';
+      const macro = startsMacroGroup(tokens, i);
+      const inMacro = scope.inMacro || (macro && !vecArgs);
+      scopes.push({ open: i, close: GROUP_END.get(val), inMacro, acceptsInner: val === '{' && !macro && !inMacro });
     } else if (val === scope.close) scopes.pop();
     if (val === '.' && tokens[i + 1]?.value === 'unwrap' && tokens[i + 2]?.value === '(') hits.push({ line: tokens[i + 1].line });
     i += 1;

@@ -17,7 +17,7 @@ export function stripCommittedOps(currentOps, submittedOps) {
   for (const op of submittedOps) {
     if (op && typeof op === 'object') submitted.set(normalizePath(op.path), op);
   }
-  // EXP-PR110-P2-2：相机卡的二元参数（如 camera.drift 的 pan）按逐元素比较，提交后才能被正确剥离。
+  // 相机卡二元数组参数（如 camera.drift 的 pan）按逐元素比较，确保提交后可精确剥离。
   const sameValue = (a, b) => Object.is(a, b)
     || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
   return currentOps.filter((op) => {
@@ -75,22 +75,27 @@ export function computeCrosshairCameraDelta({
   fovDeg = 45,
   dist = 3.0,
 } = {}) {
-  const w = Math.max(1, Number(width) || 960);
-  const h = Math.max(1, Number(height) || 540);
-  const ndx = (Number(dx) || 0) / w;
-  const ndy = (Number(dy) || 0) / h;
-  const fovRad = (Math.max(10, Math.min(120, Number(fovDeg) || 45)) * Math.PI) / 180;
-  const spanY = 2 * Math.max(0.1, Number(dist) || 3.0) * Math.tan(fovRad / 2);
+  const finiteOr = (value, fallback) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const w = Math.max(1, finiteOr(width, 960));
+  const h = Math.max(1, finiteOr(height, 540));
+  const ndx = finiteOr(dx, 0) / w;
+  const ndy = finiteOr(dy, 0) / h;
+  const clampedFov = Math.max(10, Math.min(120, finiteOr(fovDeg, 45)));
+  const fovRad = (clampedFov * Math.PI) / 180;
+  const spanY = 2 * Math.max(0.1, finiteOr(dist, 3.0)) * Math.tan(fovRad / 2);
   const spanX = spanY * (w / h);
   return {
-    yawDeg: Number((-ndx * fovDeg).toFixed(4)),
-    pitchDeg: Number((-ndy * fovDeg * (h / w)).toFixed(4)),
+    yawDeg: Number((-ndx * clampedFov).toFixed(4)),
+    pitchDeg: Number((-ndy * clampedFov * (h / w)).toFixed(4)),
     panX: Number((ndx * spanX).toFixed(4)),
     panY: Number((-ndy * spanY).toFixed(4)),
   };
 }
 
-// EXP-PR110-P2-2：十字准星手势 -> 相机卡「已声明」参数（同源 beiming/cards/camera 各卡的 card.json）；未登记的相机卡返回 []，准星不写任何 op。
+// 十字准星手势映射到相机卡已声明参数（未登记相机卡返回空列表，不写 op）。
 export const CROSSHAIR_CAMERA_PARAMS = Object.freeze({
   'camera.drift': Object.freeze({ yaw: 'yawDeg', pitch: 'pitchDeg', pan: 'pan' }),
   'camera.orbit': Object.freeze({ yaw: 'startAzimuthDeg', pitch: '-elevationDeg' }),
@@ -131,8 +136,7 @@ export function createProbeController({
   onCommitResult,
 } = {}) {
   const overlay = createTransientOverlay({ filmId, baseRev, shotId, frame, tier, maxWidth });
-  // P1-1：卡片表属于当前 overlay.shotId，随 selectShot({ cards }) / setCards 同步更换——
-  // 表单控件、准星相机卡与提交目标严格同源，绝不拿 A 镜头卡片往 B 镜头写补丁。
+  // 卡片表与当前 overlay.shotId 严格同源，随 selectShot({ cards }) / setCards 同步更新。
   let cardList = normalizeCards(cards);
   let pendingTimer = null;
   let pendingDebounceSettlers = [];
@@ -164,7 +168,7 @@ export function createProbeController({
     if (inFlightAbort) {
       inFlightAbort.abort();
       inFlightAbort = null;
-      inFlightSeq += 1; // EXP-PR110-P2-1：无替换派发的取消同样让在途 seq 失效，旧 probe 不得回灌状态。
+      inFlightSeq += 1; // 递增序号使在途请求失效，避免旧响应回灌状态。
       stats.probeAbortedCount += 1;
       return true;
     }
@@ -200,7 +204,7 @@ export function createProbeController({
           signal: controller?.signal,
         },
       );
-      // EXP-PR110-P2-1：res.json() 解析前后都校验 seq 与 signal.aborted，显式中止的旧请求不得发布。
+      // res.json() 解析前后均校验 seq 与 signal.aborted，已中止请求不得发布。
       if (seq !== inFlightSeq || controller?.signal?.aborted) return { aborted: true, seq };
       let body;
       try {
@@ -211,7 +215,7 @@ export function createProbeController({
       if (seq !== inFlightSeq || controller?.signal?.aborted) return { aborted: true, seq };
       inFlightAbort = null;
       stats.probeCompletedCount += 1;
-      const result = { ok: Boolean(res.ok), status: res.status, seq, rev: overlay.baseRev, data: body };
+      const result = { ok: Boolean(res.ok), status: res.status, seq, rev: payload.baseRev, shotId: payload.shotId, frame: payload.frame, data: body };
       stats.lastProbe = result;
       onProbeResult?.(result);
       return result;
@@ -249,8 +253,9 @@ export function createProbeController({
 
   function applyCrosshairDrag(dragArgs, opts) {
     const delta = computeCrosshairCameraDelta(dragArgs);
-    // 相机卡取自 app.mjs 同一份 cards（{ as, use, params }）：alias 不再硬编码 cam。
-    const cameraCard = cardList.find((card) => typeof card?.as === 'string' && card.as && String(card.use ?? '').startsWith('camera.'));
+    // 跳过 camera.shake 等非准星修饰卡，匹配首张已登记准星参数的相机卡。
+    const cameraCard = cardList.find((card) => typeof card?.as === 'string' && card.as
+      && Object.hasOwn(CROSSHAIR_CAMERA_PARAMS, String(card.use ?? '').split('@')[0]));
     const pairs = mapCrosshairDeltaToCameraParams(delta, cameraCard);
     for (const [name, value] of pairs) {
       applyOverlayParam(overlay, `shots/${overlay.shotId}/cards/${cameraCard.as}/params/${name}`, value);
@@ -332,7 +337,7 @@ export function createProbeController({
     }
     stats.commitCount += 1;
     stats.lastConflict = null;
-    const done = { ok: true, status: res.status, rev: nextRev, rebased: rebased.rebased, body };
+    const done = { ok: true, status: res.status, rev: nextRev, rebased: rebased.rebased, shotId: submittedShotId, committedOps: submittedOps, body };
     onCommitResult?.(done);
     return done;
   }
@@ -350,12 +355,24 @@ export function createProbeController({
     selectShot({ shotId: nextShotId, frame: nextFrame, baseRev: nextBaseRev, cards: nextCards } = {}) {
       cancelPendingDebounce();
       abortInFlight();
+      const shotChanged = nextShotId != null && String(nextShotId) !== overlay.shotId;
+      const cleanFrame = nextFrame != null ? Math.max(0, Math.trunc(Number(nextFrame) || 0)) : overlay.frame;
+      const frameChanged = cleanFrame !== overlay.frame;
       if (nextShotId != null) overlay.shotId = String(nextShotId);
-      if (nextFrame != null) overlay.frame = Math.max(0, Math.trunc(Number(nextFrame) || 0));
-      if (nextBaseRev != null) overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+      if (nextFrame != null) overlay.frame = cleanFrame;
       if (nextCards !== undefined) cardList = normalizeCards(nextCards);
-      overlay.ops = [];
-      stats.lastConflict = null;
+      if (shotChanged) {
+        overlay.ops = [];
+        stats.lastConflict = null;
+        stats.lastProbe = null;
+        if (nextBaseRev != null) overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+      } else {
+        if (frameChanged) stats.lastProbe = null;
+        // 同镜保留脏编辑时不推进 baseRev，确保提交仍校验并发 rev 冲突与变基。
+        if (nextBaseRev != null && overlay.ops.length === 0) {
+          overlay.baseRev = Math.max(0, Math.trunc(Number(nextBaseRev) || 0));
+        }
+      }
     },
     setParam,
     setCardParam,
@@ -382,12 +399,14 @@ export function createProbeController({
 export function mountProbeSurface(rootEl, controller, opts = {}) {
   const doc = rootEl?.ownerDocument ?? globalThis.document;
   if (!rootEl || !doc) return { render() {} };
-  // P1-1：表单卡片与 controller 严格同源（切镜后随 selectShot 同步更换），控件与提交目标 shotId 绝不错配。
-  // 兼容旧调用：controller 未带卡片时把静态 opts.cards 注入为初始卡片；不暴露 cards 的桩 controller 仍回落 opts.cards。
+  // 表单卡片与 controller 同源；controller 尚无卡片时以 opts.cards 初始化。
   if (opts.cards !== undefined && !(controller.cards?.length > 0) && typeof controller.setCards === 'function') {
     controller.setCards(opts.cards);
   }
   const cardsOf = () => (Array.isArray(controller.cards) ? controller.cards : (Array.isArray(opts.cards) ? opts.cards : []));
+  const bindImg = typeof opts.bindImage === 'function'
+    ? opts.bindImage
+    : (img, url) => { img.src = url; };
 
   function el(tag, className, text) {
     const node = doc.createElement(tag);
@@ -406,6 +425,9 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     );
     rootEl.append(head);
 
+    const pendingByPath = new Map(
+      (Array.isArray(overlay.ops) ? overlay.ops : []).map((op) => [normalizePath(op?.path), op?.value]),
+    );
     const form = el('div', 'wb-form');
     for (const card of cardsOf()) {
       const group = el('fieldset', 'wb-card-group');
@@ -416,7 +438,9 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
         const input = doc.createElement('input');
         input.className = 'wb-input';
         input.type = typeof val === 'number' ? 'number' : 'text';
-        input.value = String(val);
+        const paramPath = normalizePath(`shots/${overlay.shotId}/cards/${card.as}/params/${key}`);
+        const currentVal = pendingByPath.has(paramPath) ? pendingByPath.get(paramPath) : val;
+        input.value = Array.isArray(currentVal) ? JSON.stringify(currentVal) : String(currentVal);
         input.addEventListener('change', () => {
           const parsed = typeof val === 'number' ? Number(input.value) : input.value;
           controller.setCardParam(card.as, key, parsed).catch(() => { /* handled via onProbeError */ });
@@ -434,10 +458,26 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
       const rect = crosshair.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 320, height: 180 };
       const dx = (ev.clientX ?? 0) - (rect.left + rect.width / 2);
       const dy = (ev.clientY ?? 0) - (rect.top + rect.height / 2);
-      controller.applyCrosshairDrag({ dx, dy, width: rect.width, height: rect.height });
+      controller.applyCrosshairDrag({ dx, dy, width: rect.width, height: rect.height })
+        ?.promise?.catch(() => { /* handled via onProbeError */ });
       render();
     });
     rootEl.append(crosshair);
+
+    const probeData = stats.lastProbe?.data;
+    const probeImgUrl = probeData?.frameUrl ?? probeData?.preview?.frameUrl ?? probeData?.preview?.url ?? probeData?.preview?.dataUrl ?? null;
+    const probeMatchesOverlay = Boolean(stats.lastProbe?.ok && probeImgUrl)
+      && (stats.lastProbe.shotId == null || stats.lastProbe.shotId === overlay.shotId)
+      && (stats.lastProbe.frame == null || stats.lastProbe.frame === overlay.frame);
+    if (probeMatchesOverlay) {
+      const preview = el('div', 'wb-probe-preview');
+      const img = doc.createElement('img');
+      img.className = 'wb-probe-img';
+      img.alt = `probe ${stats.lastProbe.shotId ?? overlay.shotId} f${stats.lastProbe.frame ?? overlay.frame} rev=${stats.lastProbe.rev}`;
+      bindImg(img, probeImgUrl);
+      preview.append(img);
+      rootEl.append(preview);
+    }
 
     const actions = el('div', 'wb-actions');
     const commitBtn = el('button', 'wb-btn wb-btn-primary', `Commit (${overlay.ops.length} ops)`);

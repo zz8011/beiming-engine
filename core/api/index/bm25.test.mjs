@@ -16,6 +16,7 @@ import {
   VALID_NAMESPACES,
   createBm25Index,
 } from './bm25.mjs';
+import { buildProxiedIndexSlices, runIndexSearchBench } from './__bench__/index-search.bench.mjs';
 
 const DOCS = [
   { id: 'atmo.height-fog', ns: 'card', grade: 'L1', costBand: 'low', title: '指数高度雾', summary: 'Exponential height fog', tags: ['fog', 'atmosphere', '雾'], backends: ['beiming-webgpu'] },
@@ -178,7 +179,7 @@ test('P1-2 原型链注入防护：危险属性名索引/检索零异常且不�
     assert.doesNotThrow(() => index.search('', { backends: [q] }), `backend 过滤 ${q} 不得抛错`);
   }
 
-  // EXP-PR74-P2-2（M4b）：backends 分面必须精确命中，仅断言 doesNotThrow 会让「过滤失效」变异存活。
+  // backends 分面必须精确命中且排除未声明后端。
   const exact = index.search('', { backends: ['constructor'] });
   assert.equal(exact.totalMatches, 1, 'backends:["constructor"] 精确命中 1 条');
   assert.deepEqual(exact.hits.map((h) => h.doc.id), ['evil-proto-probe']);
@@ -214,4 +215,25 @@ test('EXP-PR53-P2-2: 空查询对重复 ns 先去重，不重复计分也不虚�
   const miss = index.search('雾', { ns: ['asset', 'asset'] });
   const hint = miss.relaxedHints.find((h) => h.filter === 'ns');
   assert.equal(hint?.removedValue, 'asset');
+});
+
+test('bench proxiedBm25Docs array proxy catches O(N) slice/map/spread/ownKeys copies and passes real bench', async () => {
+  for (const op of [
+    (docs) => docs.slice(),
+    (docs) => docs.map((d) => d),
+    (docs) => [...docs],
+    (docs) => Object.keys(docs),
+  ]) {
+    const h = buildProxiedIndexSlices(40);
+    h.arm();
+    h.beginOp('search');
+    op(h.proxiedBm25Docs);
+    h.endOp();
+    h.disarm();
+    assert.ok(h.counters.fullCopies >= 1, '全表拷贝必须触发 fullCopies 计数');
+    assert.ok(h.counters.fullEnumerations >= 1, '全表枚举必须触发 fullEnumerations 计数');
+  }
+  const benchRes = await runIndexSearchBench({ sliceCount: 100, iterations: 10 });
+  assert.equal(benchRes.counters.fullCopies, 0);
+  assert.equal(benchRes.counters.fullEnumerations, 0);
 });

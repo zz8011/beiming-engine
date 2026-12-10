@@ -789,20 +789,73 @@ setInterval(() => {}, 1000);`;
 
 test('run：超时后握着输出管道的孙进程另建了进程组时，宽限一过总控关掉自己这一头的管道、按超时结算，不等它放手', { skip: WIN && 'Windows 没有进程组', timeout: 60000 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-run-detached-'));
+  const leaderPidFile = path.join(dir, 'leader.pid');
   const pidFile = path.join(dir, 'grandchild.pid');
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const waitReal = (pred, ms = 15_000) => new Promise((resolve) => {
+    if (pred()) { resolve(true); return; }
+    const deadline = Date.now() + ms;
+    const poll = () => {
+      if (pred()) { resolve(true); return; }
+      if (Date.now() >= deadline) { resolve(false); return; }
+      realSetTimeout(poll, 15);
+    };
+    realSetTimeout(poll, 15);
+  });
+  const withRealWatchdog = (promise, ms, message) => {
+    let timer = null;
+    const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
+  };
   // 孙进程 detached（自己的进程组，总控按组清不到它）、继承标准输出、不理 SIGTERM、一直不退出；它是本测试起的，收尾按记下的进程号清
   t.after(() => {
-    try { process.kill(+fs.readFileSync(pidFile, 'utf8'), 'SIGKILL'); } catch { /* 已不在 */ }
+    t.mock.timers.reset();
+    for (const f of [pidFile, leaderPidFile]) {
+      try { process.kill(+fs.readFileSync(f, 'utf8').trim(), 'SIGKILL'); } catch { /* 已不在 */ }
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   });
+  // 用假时钟控制 run() 的超时与宽限计时器：确保首领与 detached 孙进程完全就绪并原子写出 pidFile 后，再确定性触发 timeoutMs 与宽限截止
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const grandchildSrc = `process.on('SIGTERM', () => {}); const fs = require('node:fs'); const tmp = process.env.BM_PIDFILE + '.tmp'; fs.writeFileSync(tmp, String(process.pid)); fs.renameSync(tmp, process.env.BM_PIDFILE); setInterval(() => {}, 1000);`;
   const leader = `const { spawn } = require('node:child_process');
-spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.env.BM_PIDFILE, String(process.pid)); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }).unref();
+const fs = require('node:fs');
+const ltmp = process.env.BM_LEADER_PIDFILE + '.tmp';
+fs.writeFileSync(ltmp, String(process.pid));
+fs.renameSync(ltmp, process.env.BM_LEADER_PIDFILE);
+spawn(process.execPath, ['-e', ${JSON.stringify(grandchildSrc)}], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }).unref();
 setInterval(() => {}, 1000);`;
-  // 修之前这里要等孙进程自己放开管道（永远不会），由测试的 timeout 判失败
-  const r = await run(process.execPath, ['-e', leader], { env: { ...process.env, BM_PIDFILE: pidFile }, timeoutMs: 250, stdout: 'capture', stderr: 'capture' });
+  // 修之前这里要等孙进程自己放开管道（永远不会），由看门狗判失败
+  let settled = false;
+  const runPromise = run(process.execPath, ['-e', leader], {
+    env: { ...process.env, BM_LEADER_PIDFILE: leaderPidFile, BM_PIDFILE: pidFile },
+    timeoutMs: 250, stdout: 'capture', stderr: 'capture',
+  }).then((res) => { settled = true; return res; });
+
+  // 1) 等待首领与 detached 孙进程全部完成冷启动并写出 pidFile，绝不与 250ms 赛跑
+  assert.equal(await waitReal(() => fs.existsSync(leaderPidFile) && fs.existsSync(pidFile), 15_000), true, '首领与孙进程应在就绪等待内写出 pidFile');
+  const leaderPid = Number(fs.readFileSync(leaderPidFile, 'utf8').trim());
+  const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isSafeInteger(leaderPid) && leaderPid > 0, `首领 pid 非法：${leaderPid}`);
+  assert.ok(Number.isSafeInteger(grandchildPid) && grandchildPid > 0, `孙进程 pid 非法：${grandchildPid}`);
+  assert.equal(alive(leaderPid), true, '触发超时前首领进程应存活');
+  assert.equal(alive(grandchildPid), true, '触发超时前孙进程应真实存活');
+  assert.equal(settled, false, '未到 timeoutMs 前 run() 不得提前结束');
+
+  // 2) 确定性推进 timeoutMs=250：首领收到 SIGTERM 退出，但组外孙进程仍握着管道，宽限期结束前 run() 仍保持挂起
+  t.mock.timers.tick(250);
+  assert.equal(await waitReal(() => !alive(leaderPid), 10_000), true, `超时后首领进程 ${leaderPid} 应退出`);
+  assert.equal(alive(grandchildPid), true, '组外孙进程在首领退出后仍存活并握着管道');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false, '宽限期未到且组外孙进程握着管道时，run() 尚未结算');
+
+  // 3) 确定性推进 3000ms 宽限期：总控触发 forceClose() 关掉本端管道并按超时+残留结算
+  t.mock.timers.tick(3000);
+  const r = await withRealWatchdog(runPromise, 10_000, '宽限期结束后 run() 未按超时结算（forceClose 可能失效）');
   assert.equal(r.timedOut, true);
   assert.equal(r.leaked, true, '组外还握着管道的进程要记为残留');
-  assert.ok(alive(+fs.readFileSync(pidFile, 'utf8')), '组外的孙进程不该被总控按名字或进程号以外的方式清掉');
+  assert.equal(alive(grandchildPid), true, '组外的孙进程不该被总控按名字或进程号以外的方式清掉');
 });
 
 test('Python 探测：BEIMING_PYTHON 优先于 BEIMING_PY，显式变量或损坏 .venv 不静默回退', { skip: !python() && '没有 Python' }, async t => {

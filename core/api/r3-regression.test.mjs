@@ -1849,8 +1849,7 @@ test('P2-Codex-4841003957 方式 B 批次第 0 帧尺寸正确、第 1 帧尺寸
   assert.deepEqual(await fs.readdir(dir), [], '尺寸预校验拒收后输出目录必须零文件残留');
 });
 
-// EXP-PR48-P2-2：既有用例只用 8x8 vs 16x16（宽高同时不符），删掉高度或宽度任一分支校验的变异都能存活；
-// 这里用「宽对高错」「宽错高对」分别钉死 renderFrame 直送与外部执行器批量带回两条路径。
+// 分别校验仅宽不符与仅高不符的帧在 renderFrame 直送与外部执行器批量路径均整批拒收。
 test('EXP-PR48-P2-2: 仅宽或仅高不符的帧（16x8 / 8x16）在两条路径同样整批拒收且 onPacket 0 帧', async (t) => {
   for (const [w, h] of [[16, 8], [8, 16]]) {
     const wrongBackend = validateRenderBackend({
@@ -1907,7 +1906,7 @@ test('stream-sink writeAll 短写补全全部字节，写 0 字节显式抛错',
     },
   };
   assert.equal(await writeAll(fh, bytes), bytes.byteLength);
-  // EXP-PR48-P2-2：钉死每次续写的 (offset, length) 与实际落盘字节的拼接顺序——offset 恒 0 的变异会写出 abcabcdefgh。
+  // 校验短写续写的 (offset, length) 与最终落盘字节序列完全一致。
   assert.deepEqual(calls, [[0, 10], [3, 7]]);
   assert.equal(Buffer.concat(written).toString('latin1'), 'abcdefghij', '短写补全后落盘内容必须逐字节等于原字节');
 

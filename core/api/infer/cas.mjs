@@ -105,8 +105,7 @@ export function createInferCas({ cacheDir = null } = {}) {
     return path.join(cacheDir, 'blobs', `${digest}.json`);
   }
 
-  // PR70-P2-2：get/put 是对外暴露的边界；digest 只认 64 位小写 hex（sha256），含 ../ 等字符一律拒收，
-  // 绝不拼进 cacheDir/blobs 路径，杜绝路径穿越读写缓存目录之外。
+  // 对外边界仅接受 64 位小写 sha256 hex，阻断 cacheDir 路径穿越。
   function assertDigest(digest) {
     if (typeof digest !== 'string' || !HEX64_RE.test(digest)) {
       throw attachEnvelope(new CoreError({
@@ -187,8 +186,7 @@ export function createInferCas({ cacheDir = null } = {}) {
     }
 
     const work = (async () => {
-      // PR70-P2-3：acquireLock 必须在 try 内——锁等待超时 / AbortSignal / fs 错误抛出时 finally 才会清掉 inFlight，
-      // 否则 rejected promise 永久残留，该 digest 在进程重启前永远复现同一错误、无法重试。
+      // acquireLock 置于 try 内，确保锁获取失败时 finally 清理 inFlight，避免残留失败 Promise。
       let release = null;
       try {
         release = cacheDir ? await acquireLock(path.join(cacheDir, 'locks', `${digest}.lock`), { signal }) : null;

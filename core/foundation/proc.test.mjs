@@ -11,7 +11,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { SubprocessError, runSubprocess } from './proc.mjs';
 
-export const BEIMING_TEST_SERIAL = 'proc timeout/grace wall-clock assertions';
+export const BEIMING_TEST_SERIAL = '真实 POSIX 进程树与宽限期定时器测试（含 AbortSignal 500ms 窗口），独占串行避免并发进程调度干扰';
 
 const POSIX = process.platform !== 'win32';
 const NODE = process.execPath;
@@ -69,29 +69,178 @@ test('非法 input 在 spawn 前拒绝；监听器装配抛错也会回收进程
   await assert.rejects(fs.access(marker), { code: 'ENOENT' });
 });
 
-test('超时：到点结束整棵进程树，孙进程也不留，错误里带 argv 与已收到的输出', { skip: !POSIX }, async () => {
-  const started = performance.now();
-  let grandchild = 0;
-  await assert.rejects(runSubprocess('sh', ['-c', TREE_SCRIPT], { timeoutMs: 400, graceMs: 1500 }), (err) => {
-    assert.ok(err instanceof SubprocessError);
-    assert.equal(err.code, 'PROC_TIMEOUT');
-    assert.ok(err.message.includes('400ms') && err.message.includes('sleep 30'), err.message);
-    assert.ok(err.detail.durationMs >= 400, `实际 ${err.detail.durationMs}ms`);
-    assert.match(err.detail.stdout.trim(), /^\d+$/);
-    grandchild = Number(err.detail.stdout.trim());
-    return true;
+/**
+ * 消除真实 sh 子进程冷启动与 timeoutMs 的墙钟竞态：
+ * 保持 runSubprocess 的真实 spawn/setTimeout/killProcessTree 全链路，仅确保首个 timeoutMs 回调
+ * 不在子进程就绪输出（如孙进程 PID / trap 安装就绪标记）被 proc.mjs 捕获前提前触发。
+ */
+async function runWithReadyGatedTimeout(t, cmd, args, opts, readyPattern) {
+  let childStdout = '';
+  let ready = false;
+  let deferredFire = null;
+  let capturedChild = null;
+  let timeoutScheduled = false;
+
+  const origSpawn = childProcess.spawn;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+
+  const spawnMock = t.mock.method(childProcess, 'spawn', (...spawnArgs) => {
+    const child = origSpawn(...spawnArgs);
+    capturedChild = child;
+    return child;
   });
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 5000, `应当在宽限期内结束，实际 ${elapsed.toFixed(0)}ms`);
-  assert.ok(grandchild > 0);
+  syncBuiltinESMExports();
+
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    if (ms === opts.timeoutMs && !timeoutScheduled) {
+      timeoutScheduled = true;
+      // 此时 proc.mjs 已在 spawn 后挂载了自身的 stdout 'data' 监听，本监听排在后面，
+      // 保证 proc.mjs 先把就绪输出收入捕获缓冲，再放行超时回调。
+      const onData = (chunk) => {
+        childStdout += chunk.toString('utf8');
+        if (!ready && readyPattern.test(childStdout)) {
+          ready = true;
+          if (deferredFire) {
+            const fire = deferredFire;
+            deferredFire = null;
+            queueMicrotask(fire);
+          }
+        }
+      };
+      const onEarlyClose = () => {
+        if (!ready && deferredFire) {
+          const fire = deferredFire;
+          deferredFire = null;
+          queueMicrotask(fire);
+        }
+      };
+      capturedChild?.stdout?.on('data', onData);
+      capturedChild?.once('close', onEarlyClose);
+      let cleared = false;
+      const handle = origSetTimeout(() => {
+        if (cleared) return;
+        if (ready) fn(...rest);
+        else deferredFire = () => { if (!cleared) fn(...rest); };
+      }, ms);
+      handle._cancelDeferred = () => { cleared = true; deferredFire = null; };
+      return handle;
+    }
+    return origSetTimeout(fn, ms, ...rest);
+  };
+  globalThis.clearTimeout = (handle) => {
+    handle?._cancelDeferred?.();
+    return origClearTimeout(handle);
+  };
+
+  try {
+    return await runSubprocess(cmd, args, opts);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    spawnMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+test('超时：到点结束整棵进程树，孙进程也不留，错误里带 argv 与已收到的输出', { skip: !POSIX, timeout: 15_000 }, async (t) => {
+  const started = performance.now();
+  const killCalls = [];
+  const origKill = process.kill.bind(process);
+  const killMock = t.mock.method(process, 'kill', (pid, sig) => {
+    killCalls.push({ pid, sig });
+    return origKill(pid, sig);
+  });
+  let grandchild = 0;
+  t.after(() => {
+    killMock.mock.restore();
+    if (grandchild > 0) {
+      try { origKill(grandchild, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+  });
+  let childPid = 0;
+  await assert.rejects(
+    runWithReadyGatedTimeout(t, 'sh', ['-c', TREE_SCRIPT], { timeoutMs: 400, graceMs: 1500 }, /^\d+\r?\n/),
+    (err) => {
+      assert.ok(err instanceof SubprocessError);
+      assert.equal(err.code, 'PROC_TIMEOUT');
+      assert.equal(err.killError, null);
+      assert.ok(err.message.includes('400ms') && err.message.includes('sleep 30'), err.message);
+      assert.ok(err.detail.durationMs >= 400, `实际 ${err.detail.durationMs}ms`);
+      assert.equal(err.detail.exitCode, null);
+      assert.equal(err.detail.signal, 'SIGTERM');
+      assert.match(err.detail.stdout.trim(), /^\d+$/);
+      childPid = err.detail.pid;
+      grandchild = Number(err.detail.stdout.trim());
+      return true;
+    },
+  );
+  killMock.mock.restore();
+  t.diagnostic(`proc timeout tree cleanup = ${(performance.now() - started).toFixed(1)} ms`);
+  assert.ok(childPid > 0 && grandchild > 0);
+  assert.ok(
+    killCalls.some((c) => c.pid === -childPid && c.sig === 'SIGTERM'),
+    `应向进程组 -${childPid} 发送 SIGTERM，实际=${JSON.stringify(killCalls)}`,
+  );
   assert.equal(await untilGone(grandchild), true, `孙进程 ${grandchild} 仍然存活`);
 });
 
-test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束', { skip: !POSIX }, async () => {
+test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束整棵进程树', { skip: !POSIX, timeout: 15_000 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-proc-sigkill-'));
+  const termMarker = path.join(dir, 'got-term');
+  const killCalls = [];
+  const origKill = process.kill.bind(process);
+  const killMock = t.mock.method(process, 'kill', (pid, sig) => {
+    killCalls.push({ pid, sig });
+    return origKill(pid, sig);
+  });
+  let grandchild = 0;
+  t.after(async () => {
+    killMock.mock.restore();
+    if (grandchild > 0) {
+      try { origKill(grandchild, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  // 外层 sh 先装好 SIGTERM 陷阱再起孙进程；孙进程先忽略 SIGTERM 再输出 ready:<pid>，彻底消除冷启动竞态
+  const script = [
+    'trap \'printf term > "$TERM_MARKER"\' TERM',
+    'sh -c \'trap "" TERM; echo "ready:$$"; exec sleep 30\' &',
+    'gpid=$!',
+    'while :; do wait "$gpid"; done',
+  ].join('\n');
   const started = performance.now();
-  await assert.rejects(runSubprocess('sh', ['-c', 'trap "" TERM; sleep 30 & echo $!; sleep 30'], { timeoutMs: 300, graceMs: 500 }), (err) => err.code === 'PROC_TIMEOUT');
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 4000, `应当被 SIGKILL 及时结束，实际 ${elapsed.toFixed(0)}ms`);
+  let childPid = 0;
+  await assert.rejects(
+    runWithReadyGatedTimeout(
+      t,
+      'sh',
+      ['-c', script],
+      { timeoutMs: 300, graceMs: 500, env: { ...process.env, TERM_MARKER: termMarker } },
+      /^ready:\d+\r?\n/,
+    ),
+    (err) => {
+      assert.ok(err instanceof SubprocessError);
+      assert.equal(err.code, 'PROC_TIMEOUT');
+      assert.equal(err.killError, null);
+      assert.equal(err.detail.exitCode, null);
+      assert.equal(err.detail.signal, 'SIGKILL');
+      const m = /^ready:(\d+)$/.exec(err.detail.stdout.trim());
+      assert.ok(m, `期望捕获 ready:<pid>，实际 stdout=${JSON.stringify(err.detail.stdout)}`);
+      childPid = err.detail.pid;
+      grandchild = Number(m[1]);
+      return true;
+    },
+  );
+  killMock.mock.restore();
+  t.diagnostic(`proc SIGTERM->SIGKILL escalation = ${(performance.now() - started).toFixed(1)} ms`);
+  assert.equal(await fs.readFile(termMarker, 'utf8'), 'term', '子进程必须先收到并忽略 SIGTERM');
+  const groupSignals = killCalls.filter((c) => c.pid === -childPid && c.sig !== 0).map((c) => c.sig);
+  const termIdx = groupSignals.indexOf('SIGTERM');
+  const killIdx = groupSignals.indexOf('SIGKILL');
+  assert.ok(termIdx >= 0 && killIdx > termIdx, `应先发 SIGTERM 再由 SIGKILL 兜底，实际=${JSON.stringify(groupSignals)}`);
+  assert.ok(grandchild > 0);
+  assert.equal(await untilGone(grandchild), true, `忽略 SIGTERM 的孙进程 ${grandchild} 必须被 SIGKILL 回收`);
 });
 
 test('AbortSignal 中止：reject PROC_ABORTED，原因是中止 reason，进程树清干净', { skip: !POSIX }, async () => {
