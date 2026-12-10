@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
 import {
@@ -21,6 +23,9 @@ import { createPathtraceBackend } from './pathtrace.mjs';
 import { createBlenderBackend } from './blender.mjs';
 
 const VALID_DIGEST = `sha256:${'a'.repeat(64)}`;
+// 上帝 #843：被测的挂起请求超时阈值。看门狗只在超时逻辑坏掉（请求永无结果）时把「挂死」变成「必红」，通过路径不经过它。
+const REQUEST_TIMEOUT_MS = 120;
+const WATCHDOG_MS = 15_000;
 
 const MOCK_IPC_WORKER_SOURCE = `
 import readline from 'node:readline';
@@ -145,11 +150,20 @@ test('ipc-jsonl runs live subprocess handshake/open/render/query/probe/close and
   assert.equal(pRes.ok, true);
   await session.close();
 
-  // 2. 超时必须 Fail-Closed 抛 TIMEOUT_RENDER 并清理子进程
-  const hangBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 120 });
-  const hangSession = await hangBackend.open({ id: 's1' });
-  await assert.rejects(() => hangSession.renderFrame(0), (err) => err instanceof CoreError && err.code === 'TIMEOUT_RENDER');
+  // 2. 超时必须 Fail-Closed 抛 TIMEOUT_RENDER 并清理子进程。
+  //    上帝 #843：握手（caps/open）与被测的挂起 render 共用同一个静态 timeoutMs，而真子进程冷启动是真实墙钟，
+  //    阈值一小，慢机上 open() 就先于被测请求超时。这里经 spawnFn 注入进程内假子进程：握手应答在同一事件循环回合内
+  //    回包，不与 120ms 赛跑；被测的超时只作用于随后挂起的 render。真子进程全链路由本用例其余段覆盖。
+  const fakeChild = createFakeIpcChild({ hangOps: ['render'] });
+  const hangBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: 'mock-ipc-fake', timeoutMs: REQUEST_TIMEOUT_MS, spawnFn: () => fakeChild });
+  const hangSession = await withWatchdog(() => hangBackend.open({ id: 's1' }), WATCHDOG_MS, `假子进程握手 ${WATCHDOG_MS}ms 内未完成`);
+  await assert.rejects(
+    () => withWatchdog(() => hangSession.renderFrame(0), WATCHDOG_MS, `挂起 render ${WATCHDOG_MS}ms 内未以超时收场`),
+    (err) => err instanceof CoreError && err.code === 'TIMEOUT_RENDER' && err.path === '/ipc/render' && err.received === REQUEST_TIMEOUT_MS,
+  );
+  assert.equal(fakeChild.stdin.destroyed, true, '超时必须立即关闭子进程传输');
   await hangSession.close();
+  assert.ok(fakeChild.exitCode !== null || fakeChild.signalCode !== null, '超时后子进程必须已退出');
 
   // 3. 损坏 JSON 必须 Fail-Closed
   const badJsonBackend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'bad-json'], timeoutMs: 2000 });
@@ -216,6 +230,51 @@ function createTrackedHangSpawn() {
     return child;
   };
   return { spawnFn, readyHang, childExited, getChild: () => spawnedChild };
+}
+
+/** 看门狗：被测的超时逻辑若坏掉，挂起请求永无结果；到点判红，不让 node --test 永久挂起。 */
+function withWatchdog(start, ms, message) {
+  let timer = null;
+  const watchdog = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  return Promise.race([Promise.resolve().then(start), watchdog]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 进程内假子进程（上帝 #843）：经 spawnFn 注入 ipc-jsonl，握手应答在同一事件循环回合内回包，不依赖子进程冷启动墙钟。
+ * hangOps 里的请求不回包（模拟挂起）；关闭 stdin 或 kill 都视作子进程退出。
+ */
+function createFakeIpcChild({ hangOps = [] } = {}) {
+  const replies = { caps: { format: 'caps/1.0', backendId: 'ext.mock-ipc', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl', formats: ['rgba8'], aov: [], sceneQuery: [], executorDigest: VALID_DIGEST }, open: { opened: true } };
+  const child = new EventEmitter();
+  const stdin = new PassThrough();
+  let exited = false;
+  const exitWith = (code, signal) => {
+    if (exited) return;
+    exited = true;
+    setImmediate(() => {
+      child.exitCode = code;
+      child.signalCode = signal;
+      child.emit('exit', code, signal);
+    });
+  };
+  child.stdin = stdin;
+  child.stdout = new PassThrough();
+  child.pid = 0; // 恒为假值：win32 兜底的 taskkill 拿不到 PID，不会去杀真实进程
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = (signal = 'SIGTERM') => { exitWith(null, signal); return true; };
+  stdin.on('error', () => {});
+  child.stdout.on('error', () => {});
+  stdin.on('data', (chunk) => {
+    for (const line of String(chunk).split('\n')) {
+      if (!line.trim()) continue;
+      const req = JSON.parse(line);
+      if (hangOps.includes(req.op)) continue;
+      child.stdout.write(`${JSON.stringify({ id: req.id, ok: true, result: replies[req.op] })}\n`);
+    }
+  });
+  stdin.on('close', () => exitWith(0, null));
+  return child;
 }
 
 test('单次 AbortSignal 取消挂起 render：握手后立即以指定原因拒绝并退出子进程', async (t) => {
