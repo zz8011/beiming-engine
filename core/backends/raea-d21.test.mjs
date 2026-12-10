@@ -84,20 +84,10 @@ function encodePng(width, height, colorType, rawPixels, filterPerRow) {
     }
   }
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = colorType;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = colorType;
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  return Buffer.concat([
-    sig,
-    chunk('IHDR', ihdr),
-    chunk('IDAT', zlib.deflateSync(scanlines)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(scanlines)), chunk('IEND', Buffer.alloc(0))]);
 }
 function flag(name) {
   const i = args.indexOf(name);
@@ -153,19 +143,15 @@ if (args[0] === 'render') {
   if (entry.includes('rgb.tsx')) {
     const rgb = Buffer.alloc(w * h * 3);
     for (let i = 0; i < w * h; i++) {
-      rgb[i * 3] = (10 + i * 20 + frame) & 0xff;
-      rgb[i * 3 + 1] = (30 + i * 15) & 0xff;
-      rgb[i * 3 + 2] = (50 + i * 10) & 0xff;
+      rgb[i * 3] = (10 + i * 20 + frame) & 0xff; rgb[i * 3 + 1] = (30 + i * 15) & 0xff; rgb[i * 3 + 2] = (50 + i * 10) & 0xff;
     }
     fs.writeFileSync(out, encodePng(w, h, 2, rgb, (y) => y % 5));
     process.exit(0);
   }
   const rgba = Buffer.alloc(w * h * 4);
   for (let i = 0; i < w * h; i++) {
-    rgba[i * 4] = (17 + i * 7 + frame) & 0xff;
-    rgba[i * 4 + 1] = (41 + i * 11) & 0xff;
-    rgba[i * 4 + 2] = (83 + i * 13) & 0xff;
-    rgba[i * 4 + 3] = (200 + (i % 50)) & 0xff;
+    rgba[i * 4] = (17 + i * 7 + frame) & 0xff; rgba[i * 4 + 1] = (41 + i * 11) & 0xff;
+    rgba[i * 4 + 2] = (83 + i * 13) & 0xff; rgba[i * 4 + 3] = (200 + (i % 50)) & 0xff;
   }
   fs.writeFileSync(out, encodePng(w, h, 6, rgba, (y) => y % 5));
   process.exit(0);
@@ -257,8 +243,12 @@ test('纯 MIT 内核默认仅认 BEIMING_RAEA_BIN，支持 binaryEnvKeys 注入�
 test('未在 lock 与调用参数中提供 sourceDir 时 Fail-Closed 拒绝', async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bm-raea-nosrc-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  // 真实建立与 sourceTree 匹配的 packages/raea 结构，确保缺失 sourceDir 时不会静默落回默认目录。
+  const raeaDir = path.join(dir, 'packages', 'raea');
+  await fsp.mkdir(path.join(raeaDir, 'src'), { recursive: true });
+  await fsp.writeFile(path.join(raeaDir, 'src', 'lib.rs'), 'pub fn tick() -> u32 { 1 }\n', 'utf8');
   const lockFile = path.join(dir, 'runtime.lock.json');
-  await fsp.writeFile(lockFile, JSON.stringify({ schemaVersion: 2, sourceTree: 'sha256:' + 'a'.repeat(64) }), 'utf8');
+  await fsp.writeFile(lockFile, JSON.stringify({ schemaVersion: 2, sourceTree: computeDirectorySha256(raeaDir) }), 'utf8');
   assert.throws(
     () => verifyRaeaD21Lock({ repoRoot: dir, lockPath: lockFile, requireBinary: false }),
     (err) => isCoreErrorUnavailable(err) && err.path === '/raea/sourceDir',
@@ -590,6 +580,7 @@ test('RAEA worker 停机排空：leader 已退、回收链仍在等组级升级�
     spawnFn: (cmd, args, opts) => spawn(cmd, ['--import', FAST_WORKER_TIMERS, ...args], opts),
   });
   const session = await backend.open({ entry: 'demo.tsx' });
+  t.after(() => session.close());
   // 探测超时启动一条不等待的回收链：leader 收 SIGTERM 即退（随之移出活跃集合），免疫 SIGTERM 的同组孙进程还在等组级升级。
   const probeOutcome = session.probe({ frame: 0 }).then(() => null, (err) => err);
   grandchild = await waitForPidFile(drainPidFile);

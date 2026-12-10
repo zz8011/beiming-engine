@@ -11,6 +11,9 @@
 //
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** forma 支持的导出格式（与 packages/forma/lib/edge.mjs 的 exportMesh 对齐）。 */
 export const FORMA_FORMATS = Object.freeze(['glb', 'step', '3mf', 'stl', 'obj']);
@@ -28,18 +31,47 @@ function fail(message) {
   throw new Error(`asset.forma：${message}`);
 }
 
+const FORMA_PKG_REL = join('node_modules', 'beiming-forma-3d');
+
+function hasPackageEntry(targetPath) {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+/** 沿当前模块所在目录的祖先链检查 node_modules/beiming-forma-3d 是否存在已安装条目。 */
+function hasInstalledFormaPackage() {
+  const start = dirname(fileURLToPath(import.meta.url));
+  const walk = (dir) => {
+    for (let cur = dir; ; cur = dirname(cur)) {
+      if (hasPackageEntry(join(cur, FORMA_PKG_REL))) return true;
+      if (dirname(cur) === cur) return false;
+    }
+  };
+  if (walk(start)) return true;
+  try {
+    const real = realpathSync(start);
+    if (real !== start) return walk(real);
+  } catch { /* 真实路径不可用时以字面祖先链结果为准 */ }
+  return false;
+}
+
 /**
  * 懒加载 forma 的 WASM：一张片子里只用一次几何卡时，不该为主进程付加载代价。
  *
- * 优先按 package.json 里声明的依赖包名引用（file:packages/forma），不按路径伸出 beiming/ 目录。
- * 它登记在 devDependencies：`npm ci --omit=dev` 之后 node_modules 里可能没有这个包（实测 npm 11 省掉、npm 10 仍建软链），
- * 此时才退回随源码交付的 packages/forma 入口。只探「包在不在」，不捕获 Forma 模块内部的任何错误。
+ * 优先按 package.json 声明的依赖包名引用（file:packages/forma），仅当祖先 node_modules 中
+ * 未安装 beiming-forma-3d 时退回随源码交付的 packages/forma 入口；已安装包（含无 exports 且
+ * main 指向缺失文件的旧式包）以及模块内部错误一律原样抛出，绝不静默回退。
  */
 function loadForma() {
   try {
     import.meta.resolve('beiming-forma-3d');
   } catch (error) {
-    if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND' || hasInstalledFormaPackage()) throw error;
     return import(new URL('../../../../packages/forma/lib/index.mjs', import.meta.url).href);
   }
   return import('beiming-forma-3d');

@@ -166,14 +166,24 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
   }
 });
 
-const HOST_KEYS = ['BEIMING_RAEA_BIN', 'BEIMING_PYTHON', 'BLENDER_BIN', 'BEIMING_BLENDER'];
-const isHostKey = (key) => HOST_KEYS.includes(key) || key.toLowerCase() === 'path';
+const HOST_KEYS_LOWER = new Set([
+  'beiming_raea_bin',
+  'beiming_python',
+  'beiming_py',
+  'python',
+  'blender_bin',
+  'beiming_blender',
+  'path',
+]);
+const isHostKey = (key) => HOST_KEYS_LOWER.has(key.toLowerCase());
 
 /** 进程内改写宿主环境里与本组用例相关的键：fn 执行期间只留 overrides（宿主预设的显式路径不漏进来），fn 结束后原样恢复。 */
 async function withHostEnv(overrides, fn) {
-  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => isHostKey(key)));
+  const overrideLower = new Set(Object.keys(overrides).map((key) => key.toLowerCase()));
+  const managed = (key) => isHostKey(key) || overrideLower.has(key.toLowerCase());
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => managed(key)));
   const clear = () => {
-    for (const key of Object.keys(process.env)) if (isHostKey(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (managed(key)) delete process.env[key];
   };
   clear();
   try {
@@ -220,15 +230,21 @@ test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING
 test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发现 Blender', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-path-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  // PATH 上放一个必然失败的假 Blender：报 Assembly bake failed（找到并调用了）才算保留了 PATH 发现。
+  // PATH 上放一个必然失败且带明确运行证据的假 Blender，确保目标可执行文件真实启动而非吞掉 ENOENT。
   const fake = join(dir, process.platform === 'win32' ? 'blender.exe' : 'blender');
+  const markerFile = join(dir, 'path-blender.marker');
+  const markerToken = 'PATH_BLENDER_INVOKED';
   if (process.platform === 'win32') {
-    // Windows 上要放真的 PE：node.exe 不认 -b，被调用就必定非零退出并带 cause.cmd；非 PE 文件在 spawn 阶段就失败、不带 cmd。
+    // Windows 上放真实 PE：node.exe 不认 -b，实际启动后会以非零数字退出码退出并输出 bad option: -b。
     await link(process.execPath, fake).catch(() => copyFile(process.execPath, fake));
   } else {
-    await writeFile(fake, '#!/bin/sh\nexit 3\n', { mode: 0o700 });
+    await writeFile(
+      fake,
+      `#!/bin/sh\nprintf '%s' ${JSON.stringify(markerToken)} > ${JSON.stringify(markerFile)}\nprintf '%s\\n' ${JSON.stringify(markerToken)} >&2\nexit 42\n`,
+      { mode: 0o700 },
+    );
   }
-  // macOS 上 findBlender 先看 /Applications/Blender.app：本用例只验证 PATH 发现，与上一条用例一样把平台按 linux 处理。
+  // macOS 上 findBlender 先看 /Applications/Blender.app：本用例只验证 PATH 发现，将平台按 linux 处理。
   const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
   if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
   try {
@@ -237,13 +253,196 @@ test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发
         () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
         (error) => {
           assert.match(error.message, /Assembly bake failed/);
-          const invoked = String(error.cause?.cmd ?? error.cause?.path ?? '');
-          assert.ok(invoked === fake || invoked.startsWith(`${fake} `) || invoked.startsWith(`"${fake}" `),
-            `被调用的应是 PATH 上的 ${fake}，实得 ${invoked}`);
+          assert.equal(typeof error.cause?.code, 'number', `必须真实启动假 Blender 并返回数字退出码，实得 ${String(error.cause?.code)}`);
+          assert.notEqual(error.cause.code, 0);
+          if (process.platform === 'win32') {
+            assert.match(error.message, /bad option:\s*-b/i);
+            const cmd = String(error.cause?.cmd ?? '');
+            assert.ok(cmd.startsWith(`${fake} -b --factory-startup --disable-autoexec `), `被调用的应是 PATH 上的 ${fake}，实得 ${cmd}`);
+          } else {
+            assert.equal(error.cause.code, 42);
+            assert.match(error.message, new RegExp(markerToken));
+          }
           return true;
         },
       );
+      if (process.platform !== 'win32') {
+        assert.equal((await readFile(markerFile, 'utf8')).trim(), markerToken);
+      }
     });
+  } finally {
+    if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
+  }
+});
+
+test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样恢复', async () => {
+  const saved = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => ['blender_bin', 'beiming_blender'].includes(k.toLowerCase())),
+  );
+  const clearTargetKeys = () => {
+    for (const k of Object.keys(process.env)) {
+      if (['blender_bin', 'beiming_blender'].includes(k.toLowerCase())) delete process.env[k];
+    }
+  };
+  try {
+    clearTargetKeys();
+    process.env.BLENDER_BIN = '/preset/host/blender';
+    await withHostEnv({ FAKE_BLENDER_MARKER_VAR: '/override/marker' }, async () => {
+      for (const key of Object.keys(process.env)) {
+        assert.notEqual(key.toLowerCase(), 'blender_bin', `隔离期内不应残留 ${key}`);
+      }
+      assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, '/override/marker');
+    });
+    assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, undefined);
+    assert.equal(process.env.BLENDER_BIN, '/preset/host/blender');
+
+    clearTargetKeys();
+    process.env.Blender_Bin = '/preset/mixed/blender';
+    process.env.Beiming_Blender = '/preset/mixed/beiming-blender';
+    await withHostEnv({ FAKE_BLENDER_MARKER_VAR: '/override/marker' }, async () => {
+      for (const key of Object.keys(process.env)) {
+        const lower = key.toLowerCase();
+        assert.notEqual(lower, 'blender_bin', `隔离期内不应残留 ${key}`);
+        assert.notEqual(lower, 'beiming_blender', `隔离期内不应残留 ${key}`);
+      }
+    });
+    assert.equal(process.env.Blender_Bin, '/preset/mixed/blender');
+    assert.equal(process.env.Beiming_Blender, '/preset/mixed/beiming-blender');
+  } finally {
+    clearTargetKeys();
+    for (const [key, value] of Object.entries(saved)) process.env[key] = value;
+  }
+});
+
+test('省略 env 时保留宿主运行期变量并注入 PYTHONIOENCODING=utf-8 与 PYTHONDONTWRITEBYTECODE=1，且预置 BLENDER_BIN 下隔离稳定', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'core-bake-default-env-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+
+  const savedBlenderBins = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => k.toLowerCase() === 'blender_bin'),
+  );
+  const clearBlenderBins = () => {
+    for (const k of Object.keys(process.env)) {
+      if (k.toLowerCase() === 'blender_bin') delete process.env[k];
+    }
+  };
+  const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  clearBlenderBins();
+  process.env.BLENDER_BIN = pyAbs;
+  try {
+    if (process.platform === 'win32') {
+      const baked = await withHostEnv({ BEIMING_PYTHON: pyAbs }, () =>
+        bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
+      assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+      return;
+    }
+
+    const envDump = join(dir, 'child-env.json');
+    const shimPy = join(dir, 'env-shim.py');
+    const fakeBlender = join(dir, 'blender');
+    await writeFile(shimPy, `
+import json, os, subprocess, sys
+with open(${JSON.stringify(envDump)}, 'w', encoding='utf-8') as f:
+    json.dump({
+        'PYTHONIOENCODING': os.environ.get('PYTHONIOENCODING'),
+        'PYTHONDONTWRITEBYTECODE': os.environ.get('PYTHONDONTWRITEBYTECODE'),
+        'FAKE_HOST_RUNTIME_VAR': os.environ.get('FAKE_HOST_RUNTIME_VAR'),
+        'LD_LIBRARY_PATH': os.environ.get('LD_LIBRARY_PATH'),
+        'FAKE_EXPLICIT_ONLY': os.environ.get('FAKE_EXPLICIT_ONLY'),
+    }, f)
+args = sys.argv[1:]
+driver = args[args.index('-P') + 1]
+rest = args[args.index('--') + 1:]
+sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
+`, 'utf8');
+    await writeFile(fakeBlender, `#!/bin/sh\nexec ${JSON.stringify(pyAbs)} ${JSON.stringify(shimPy)} "$@"\n`, { mode: 0o700 });
+
+    if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    const inheritedLd = [process.env.LD_LIBRARY_PATH, join(dir, 'fake-lib')].filter(Boolean).join(':');
+    await withHostEnv({ PATH: dir, FAKE_HOST_RUNTIME_VAR: 'keep-host-env', LD_LIBRARY_PATH: inheritedLd }, async () => {
+      const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' });
+      assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+    });
+    const seenDefault = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seenDefault.PYTHONIOENCODING, 'utf-8');
+    assert.equal(seenDefault.PYTHONDONTWRITEBYTECODE, '1');
+    assert.equal(seenDefault.FAKE_HOST_RUNTIME_VAR, 'keep-host-env');
+    assert.equal(seenDefault.LD_LIBRARY_PATH, inheritedLd);
+
+    await withHostEnv({ PATH: dir, FAKE_HOST_RUNTIME_VAR: 'must-not-leak' }, async () => {
+      const baked = await bakeAssembly({
+        recipe: sampleRecipe,
+        meshes: sampleMeshes,
+        engine: 'blender',
+        env: { PATH: dir, FAKE_EXPLICIT_ONLY: 'explicit-value' },
+      });
+      assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+    });
+    const seenExplicit = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seenExplicit.PYTHONIOENCODING, 'utf-8');
+    assert.equal(seenExplicit.PYTHONDONTWRITEBYTECODE, '1');
+    assert.equal(seenExplicit.FAKE_EXPLICIT_ONLY, 'explicit-value');
+    assert.equal(seenExplicit.FAKE_HOST_RUNTIME_VAR, null);
+  } finally {
+    if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
+    clearBlenderBins();
+    for (const [key, value] of Object.entries(savedBlenderBins)) process.env[key] = value;
+  }
+});
+
+test('省略 env 时在 POSIX 宿主上共存 PYTHON 与小写 python 及 pythonioencoding，子进程不误删小写宿主变量', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'core-bake-posix-case-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+
+  if (process.platform === 'win32') {
+    const baked = await withHostEnv({ BEIMING_PYTHON: pyAbs }, () =>
+      bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
+    assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+    return;
+  }
+
+  const envDump = join(dir, 'posix-case-env.json');
+  const shimPy = join(dir, 'posix-case-shim.py');
+  const fakeBlender = join(dir, 'blender');
+  await writeFile(shimPy, `
+import json, os, subprocess, sys
+with open(${JSON.stringify(envDump)}, 'w', encoding='utf-8') as f:
+    json.dump({
+        'PYTHON': os.environ.get('PYTHON'),
+        'python': os.environ.get('python'),
+        'PYTHONIOENCODING': os.environ.get('PYTHONIOENCODING'),
+        'pythonioencoding': os.environ.get('pythonioencoding'),
+        'PYTHONDONTWRITEBYTECODE': os.environ.get('PYTHONDONTWRITEBYTECODE'),
+    }, f)
+args = sys.argv[1:]
+driver = args[args.index('-P') + 1]
+rest = args[args.index('--') + 1:]
+sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
+`, 'utf8');
+  await writeFile(fakeBlender, `#!/bin/sh\nexec ${JSON.stringify(pyAbs)} ${JSON.stringify(shimPy)} "$@"\n`, { mode: 0o700 });
+
+  const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  try {
+    await withHostEnv(
+      { PATH: dir, PYTHON: pyAbs, python: 'keep-lower-python', pythonioencoding: 'keep-lower-encoding' },
+      async () => {
+        const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' });
+        assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
+      },
+    );
+    const seen = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seen.PYTHON, pyAbs);
+    assert.equal(seen.python, 'keep-lower-python');
+    assert.equal(seen.PYTHONIOENCODING, 'utf-8');
+    assert.equal(seen.pythonioencoding, 'keep-lower-encoding');
+    assert.equal(seen.PYTHONDONTWRITEBYTECODE, '1');
   } finally {
     if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
   }

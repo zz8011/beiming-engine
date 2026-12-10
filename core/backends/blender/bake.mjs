@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readRegisteredEnv, readSystemPathEnv } from '../../foundation/config.mjs';
+import { buildChildEnv, readRegisteredEnv, readSystemPathEnv } from '../../foundation/config.mjs';
 import { findBlender } from './find-blender.mjs';
 
 const run = promisify(execFile);
@@ -66,9 +66,13 @@ export async function bakeAssembly({ recipe, meshes, outPath, engine = 'auto', b
     const args = blender
       ? ['-b', '--factory-startup', '--disable-autoexec', '--python-exit-code', '1', '-P', driver, '--']
       : ['-B', '-X', 'utf8', driver];
-    const execOpts = env !== undefined
-      ? { env: { ...rawEnv, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' }, windowsHide: true }
-      : { windowsHide: true };
+    const childOverrides = { PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' };
+    const execOpts = {
+      env: env !== undefined
+        ? buildChildEnv(childOverrides, rawEnv)
+        : buildChildEnv(childOverrides),
+      windowsHide: true,
+    };
     try {
       await run(bin, [...args, input, output], execOpts);
     } catch (error) {

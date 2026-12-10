@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey, readRegisteredEnv, readSystemPathEnv } from './config.mjs';
+import { ConfigError, ENV_KEYS, ENV_SCHEMA, buildChildEnv, loadConfig, nearestEnvKey, readRegisteredEnv, readSystemPathEnv } from './config.mjs';
 import { redactForExternal, redactSecrets, redactedStderrTail } from './logger.mjs';
 import { writeReproBundle } from './repro.mjs';
 
@@ -198,6 +198,39 @@ test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量�
   };
   for (const dir of ['beiming', 'engine', 'tools', 'core']) if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
   assert.deepEqual([...missing].sort(), []);
+});
+
+test('buildChildEnv：POSIX 精确键合并保留仅大小写不同的宿主变量，Windows 折叠 base 与 overrides 自身重复键', () => {
+  const posix = buildChildEnv(
+    { PYTHON: 'upper', PYTHONIOENCODING: 'utf-8', DROP_EXACT: undefined },
+    { python: 'lower', PYTHON: 'old-upper', LD_LIBRARY_PATH: '/opt/lib', pythonioencoding: 'gbk', DROP_EXACT: 'gone', drop_exact: 'kept' },
+    { caseInsensitive: false },
+  );
+  assert.deepEqual(posix, {
+    python: 'lower',
+    PYTHON: 'upper',
+    LD_LIBRARY_PATH: '/opt/lib',
+    pythonioencoding: 'gbk',
+    PYTHONIOENCODING: 'utf-8',
+    drop_exact: 'kept',
+  });
+
+  const win = buildChildEnv(
+    { Path: 'first', PATH: 'second', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
+    { path: 'base', LD_LIBRARY_PATH: '/opt/lib', HOME: '/home/demo', pythonioencoding: 'gbk' },
+    { caseInsensitive: true },
+  );
+  assert.deepEqual(win, {
+    LD_LIBRARY_PATH: '/opt/lib',
+    HOME: '/home/demo',
+    PATH: 'second',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONDONTWRITEBYTECODE: '1',
+  });
+  assert.deepEqual(
+    Object.keys(win).filter((k) => k.toLowerCase() === 'path'),
+    ['PATH'],
+  );
 });
 
 test('readSystemPathEnv 仅提取大小写无关的 PATH/Path 键，不泄漏其它环境变量', () => {
