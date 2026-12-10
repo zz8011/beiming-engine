@@ -164,6 +164,61 @@ test('逗号分隔的异步块保留后续生产元素', () => {
   assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }]);
 });
 
+test('原始标识符作为字段、简写值或参数时在列表逗号处终止', () => {
+  for (const name of ['type', 'mod', 'pub', 'async', 'fn', 'const', 'unsafe', 'if', 'where', 'match']) {
+    const [raw, plain] = tokenizeRust(`r#${name} ${name}`);
+    assert.equal(raw.value, plain.value);
+    assert.ok(raw.raw && !plain.raw);
+    const source = `struct S { #[cfg(test)] r#${name}: u8,\n size: [u8; Some(2usize).unwrap()] }`;
+    assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], source);
+  }
+  for (const source of [
+    'S { #[cfg(test)] r#type: Some(1),\n prod: Some(2).unwrap() }',
+    'S { #[cfg(test)] r#type,\n prod: Some(2).unwrap() }',
+    'foo(#[cfg(test)] r#type,\n Some(2).unwrap())',
+    '(#[cfg(test)] r#mod,\n Some(2).unwrap())',
+  ]) assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], source);
+  assert.deepEqual(findProductionUnwrapsInSource('x.r#unwrap()'), [{ line: 1 }]);
+});
+
+test('异步表达式、宏参数中的函数项和泛型中的 const 块有独立边界', () => {
+  for (const source of [
+    '(#[cfg(test)] async || x.unwrap(),\n y.unwrap())',
+    '(#[cfg(test)] async || { x.unwrap() },\n y.unwrap())',
+    'my_macro!(#[cfg(test)] fn foo() {},\n y.unwrap())',
+    '#[cfg(test)] async unsafe fn foo<T, U>() { x.unwrap(); }\nfn g() { y.unwrap(); }',
+    '#[cfg(test)] async unsafe extern "C" fn foo<T, U>() { x.unwrap(); }\nfn g() { y.unwrap(); }',
+    '#[cfg(test)] fn foo<T>() where T: Trait<{1}, {2}> { x.unwrap(); }\nfn g() { y.unwrap(); }',
+  ]) assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], source);
+});
+
+test('宏调用和宏定义的所有嵌套分隔符均保留内部属性后的 token', () => {
+  const expansion = 'macro_rules! id { ({ #![cfg(test)] $v:expr }) => { $v }; }\nfn prod() -> i32 { id! { { #![cfg(test)] Some(1).unwrap() } } }';
+  assert.deepEqual(findProductionUnwrapsInSource(expansion), [{ line: 2 }]);
+  for (const source of [
+    'stringify!({ #![cfg(test)] x.unwrap() })',
+    'my_mac![{ #![cfg(test)] x.unwrap() }]',
+    'my_mac!({ { #![cfg(test)] x.unwrap() } })',
+    '宏!{ { #![cfg(test)] x.unwrap() } }',
+    'macro_rules! m { () => {{ #![cfg(test)] x.unwrap() }} }',
+    'macro_rules! r#mod [ () => {{ #![cfg(test)] x.unwrap() }} ];',
+    'macro_rules! m ( () => {{ #![cfg(test)] x.unwrap() }} );',
+  ]) assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 1 }], source);
+});
+
+test('真实花括号拥有独立的内属性起始位置和闭合位置', () => {
+  const module = 'mod m { /* before */ #![allow(dead_code)] #![cfg(test)] fn h() { Some(1).unwrap(); } }';
+  for (const source of [`fn f() { let _ = ({ ${module} }); }`, `fn f() { f({ ${module} }); }`, `fn f() { let _ = [{ ${module} }]; }`]) {
+    assert.deepEqual(findProductionUnwrapsInSource(source), [], source);
+  }
+  for (const source of [
+    'fn f() { let _ = ({ #![cfg(test)] Some(1).unwrap() });\nlet _ = Some(2).unwrap(); }',
+    'fn f() { let _ = 0;\n#![cfg(test)] Some(2).unwrap(); }',
+    'fn f() { return !{ #![cfg(test)] x.unwrap() }; }\nfn g() { y.unwrap(); }',
+    'fn f() { r#return!{ #![cfg(test)]\n x.unwrap() } }',
+  ]) assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], source);
+});
+
 test('内部 cfg 属性作用于整文件或当前模块，包括其中的嵌套项', () => {
   const body = 'mod sub { fn a() { Some(1).unwrap(); } } fn b() { Some(2).unwrap(); }';
   assert.deepEqual(findProductionUnwrapsInSource(`#![cfg(test)] ${body}`), []);

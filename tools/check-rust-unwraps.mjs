@@ -33,6 +33,7 @@ function isIdentPart(ch) {
 export function tokenizeRust(source) {
   const tokens = [];
   const n = source.length;
+  const identifier = /(?:r#)?[_\p{XID_Start}]\p{XID_Continue}*/uy;
   let i = 0;
   let line = 1;
 
@@ -136,10 +137,11 @@ export function tokenizeRust(source) {
       }
       // 否则视为生命周期前缀 'ident
       i += 1;
-      if (i < n && isIdentStart(source[i])) {
-        const start = i;
-        while (i < n && isIdentPart(source[i])) i += 1;
-        tokens.push({ kind: 'lifetime', value: `'${source.slice(start, i)}`, line: startLine });
+      identifier.lastIndex = i;
+      const lifetime = identifier.exec(source);
+      if (lifetime) {
+        i = identifier.lastIndex;
+        tokens.push({ kind: 'lifetime', value: `'${lifetime[0]}`, line: startLine });
       } else {
         tokens.push({ kind: 'sym', value: "'", line: startLine });
       }
@@ -147,20 +149,12 @@ export function tokenizeRust(source) {
     }
 
     // 标识符 / 原始标识符 r#ident
-    if (ch === 'r' && source[i + 1] === '#' && isIdentStart(source[i + 2] ?? '')) {
-      const startLine = line;
-      i += 2;
-      const start = i;
-      while (i < n && isIdentPart(source[i])) i += 1;
-      tokens.push({ kind: 'ident', value: source.slice(start, i), line: startLine });
-      continue;
-    }
-
-    if (isIdentStart(ch)) {
-      const startLine = line;
-      const start = i;
-      while (i < n && isIdentPart(source[i])) i += 1;
-      tokens.push({ kind: 'ident', value: source.slice(start, i), line: startLine });
+    identifier.lastIndex = i;
+    const ident = identifier.exec(source);
+    if (ident) {
+      i = identifier.lastIndex;
+      const name = ident[0];
+      tokens.push(name.startsWith('r#') ? { kind: 'ident', value: name.slice(2), raw: true, line } : { kind: 'ident', value: name, line });
       continue;
     }
 
@@ -205,7 +199,7 @@ function isTestCfgAttr(tokens, hashIndex) {
     const parenClose = findBalanced(inner, 1, '(', ')');
     const expr = inner.slice(2, parenClose === -1 ? inner.length : parenClose);
     if (isProvablyTestOnly(expr)) {
-      return { isAttr: true, isTest: true, isInner, end: closeBracket };
+      return { isAttr: true, isTest: true, end: closeBracket };
     }
   }
   return { isAttr: true, isTest: false, end: closeBracket };
@@ -291,10 +285,15 @@ function findBalanced(tokens, openIndex, openSym, closeSym) {
   return -1;
 }
 
-const ITEM_START = new Set(['async', 'unsafe', 'extern', 'const', 'static', 'fn', 'mod', 'struct', 'enum', 'trait', 'type', 'impl', 'use']);
+const ITEM_START = new Set(['unsafe', 'extern', 'const', 'static', 'fn', 'mod', 'struct', 'enum', 'trait', 'type', 'impl', 'use']);
+const BLOCK_EXPR_START = new Set(['if', 'match', 'while', 'for', 'loop', 'unsafe', 'async', 'const']);
 const GROUP_END = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
 
-// 守卫或备选模式须在同一个分支内到达 =>，嵌套表达式里的标点不构成分支边界。
+function keywordOf(token) {
+  return token?.kind === 'ident' && !token.raw ? token.value : undefined;
+}
+
+// 在当前分支的顶层分隔符之前查找 =>，忽略嵌套组。
 function hasArmArrow(tokens, i) {
   for (; i < tokens.length; i += 1) {
     const val = tokens[i].value;
@@ -308,17 +307,27 @@ function hasArmArrow(tokens, i) {
   return false;
 }
 
+function startsItem(tokens, head) {
+  const first = keywordOf(tokens[head]);
+  if (first !== 'async') return ITEM_START.has(first) && tokens[head + 1]?.value !== '{';
+  let next = head + 1;
+  if (keywordOf(tokens[next]) === 'unsafe') next += 1;
+  if (keywordOf(tokens[next]) === 'extern') {
+    next += 1;
+    if (tokens[next]?.kind === 'str') next += 1;
+  }
+  return keywordOf(tokens[next]) === 'fn';
+}
+
 function skipTestItem(tokens, start) {
   let head = start;
-  if (tokens[head]?.value === 'pub') {
+  if (keywordOf(tokens[head]) === 'pub') {
     head += 1;
     if (tokens[head]?.value === '(') head = findBalanced(tokens, head, '(', ')') + 1;
   }
-  const first = tokens[head]?.value;
-  const blockExpr = tokens[head + 1]?.value === '{' || (first === 'async' && tokens[head + 1]?.value === 'move');
-  const item = ITEM_START.has(first) && !blockExpr;
+  const item = startsItem(tokens, head);
   let angleDepth = 0;
-  let pattern = !item && !['if', 'match', 'while', 'for', 'loop', 'unsafe', 'async', 'const', '{'].includes(tokens[start]?.value);
+  let pattern = !item && tokens[start]?.value !== '{' && !BLOCK_EXPR_START.has(keywordOf(tokens[start]));
   for (let i = start; i < tokens.length; i += 1) {
     const val = tokens[i].value;
     if (['}', ')', ']'].includes(val)) return i;
@@ -330,42 +339,51 @@ function skipTestItem(tokens, start) {
       const next = tokens[close + 1]?.value;
       if (val === '{' && !angleDepth) {
         const structPattern = pattern && i > start && (tokens[i - 1].kind === 'ident' || tokens[i - 1].value === '>');
-        const continues = structPattern && ['=', 'if', '|'].includes(next) && hasArmArrow(tokens, close + 1);
-        if (!continues && !(item && ['>', ','].includes(next))) return close + 1;
+        const continues = structPattern && (next === '=' || next === '|' || keywordOf(tokens[close + 1]) === 'if') && hasArmArrow(tokens, close + 1);
+        if (!continues) return close + 1;
       }
       i = close;
-    } else if (!item && val === '<') {
-      if (tokens[i + 1]?.value === '<' || tokens[i + 1]?.value === '=') i += 1;
-      else if (angleDepth || tokens[i - 1]?.value === ':') angleDepth += 1;
+    } else if (val === '<') {
+      if (tokens[i + 1]?.value === '=' || (tokens[i + 1]?.value === '<' && tokens[i - 1]?.kind === 'num')) i += 1;
+      else if (item || angleDepth || tokens[i - 1]?.value === ':') angleDepth += 1;
     } else if (val === '>' && angleDepth && tokens[i - 1]?.value !== '-') angleDepth -= 1;
   }
   return tokens.length;
+}
+
+const BEFORE_NEGATION = new Set(['if', 'while', 'match', 'return', 'yield', 'in', 'break', 'as']);
+
+function startsMacroGroup(tokens, open) {
+  if (tokens[open - 1]?.value === '!') {
+    const name = tokens[open - 2];
+    return name?.kind === 'ident' && !BEFORE_NEGATION.has(keywordOf(name));
+  }
+  return tokens[open - 1]?.kind === 'ident' && tokens[open - 2]?.value === '!' && keywordOf(tokens[open - 3]) === 'macro_rules';
 }
 
 /** 统计单个 Rust 文件中位于生产作用域的 .unwrap() 行号。 */
 export function findProductionUnwrapsInSource(source) {
   const tokens = tokenizeRust(source);
   const hits = [];
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let innerPosition = true;
+  const scopes = [{ open: -1, close: null, inMacro: false, acceptsInner: true }];
   for (let i = 0; i < tokens.length;) {
     const val = tokens[i].value;
+    const scope = scopes.at(-1);
     if (val === '#') {
       const attr = isTestCfgAttr(tokens, i);
       if (attr.isAttr) {
         const isInner = tokens[i + 1]?.value === '!';
-        const active = attr.isTest && (!attr.isInner || (innerPosition && !parenDepth && !bracketDepth));
-        innerPosition = innerPosition && isInner;
+        const active = attr.isTest && (!isInner || scope.acceptsInner);
+        if (!isInner) scope.acceptsInner = false;
         i = Math.max(i + 1, attr.end + 1);
         if (!active) continue;
         if (isInner) {
-          // 文件或块开头可连续出现内部属性；合法的测试属性覆盖该作用域的余部。
-          while (i < tokens.length && tokens[i].value !== '}') {
-            const close = tokens[i].value === '{' ? findBalanced(tokens, i, '{', '}') : i;
-            i = close < 0 ? tokens.length : close + 1;
-          }
-          innerPosition = false;
+          // 连续内属性仅在文件或非宏花括号的开头生效，作用域止于配对的闭括号。
+          if (scope.open < 0) break;
+          const close = findBalanced(tokens, scope.open, '{', '}');
+          if (close < 0) break;
+          scopes.pop();
+          i = close + 1;
         } else {
           while (tokens[i]?.value === '#' && tokens[i + 1]?.value === '[') {
             const close = findBalanced(tokens, i + 1, '[', ']');
@@ -377,11 +395,11 @@ export function findProductionUnwrapsInSource(source) {
         continue;
       }
     }
-    if (val === '(') parenDepth += 1;
-    if (val === ')') parenDepth -= 1;
-    if (val === '[') bracketDepth += 1;
-    if (val === ']') bracketDepth -= 1;
-    innerPosition = val === '{' && tokens[i - 1]?.value !== '!';
+    scope.acceptsInner = false;
+    if (GROUP_END.has(val)) {
+      const inMacro = scope.inMacro || startsMacroGroup(tokens, i);
+      scopes.push({ open: i, close: GROUP_END.get(val), inMacro, acceptsInner: val === '{' && !inMacro });
+    } else if (val === scope.close) scopes.pop();
     if (val === '.' && tokens[i + 1]?.value === 'unwrap' && tokens[i + 2]?.value === '(') hits.push({ line: tokens[i + 1].line });
     i += 1;
   }

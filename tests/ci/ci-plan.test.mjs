@@ -507,6 +507,38 @@ test('PURE_BACKEND_NODE_PREFIXES 静态反向引用守卫与 unit-node24 全覆�
   console.log(`PURE_BACKEND_GUARD prefixes=${PURE_BACKEND_NODE_PREFIXES.length} files=${checkedFiles} affected_tests=${allAffected.size} render_missed=${renderMissed} unit_node24_coverage=${coveragePct}% (${node24Covered}/${allAffected.size})`);
 });
 
+test('CommonJS require 的接收者决定无扩展名依赖边和受影响测试域', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-tia-require-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = 'core/api/shared.mjs';
+  const base = 'tests/core/base.test.mjs';
+  const candidate = 'tests/offscreen/candidate.test.mjs';
+  const files = [target, base, candidate];
+  for (const file of files) fs.mkdirSync(path.join(dir, path.dirname(file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, target), '');
+  const arg = "'../../core/api/shared'";
+  fs.writeFileSync(path.join(dir, base), `require(${arg})`);
+  const positive = [
+    `require(${arg})`, `[...require(${arg})]`, `fn(...require(${arg}))`,
+    `module.require(${arg})`, `module?.require(${arg})`, `module?.require?.(${arg})`,
+    `(module).require(${arg})`, `( module )?.require(${arg})`, `((module)).require(${arg})`,
+    `function load() { return (module).require(${arg}) }`,
+  ];
+  const negative = [
+    'obj.require', 'obj?.require', 'foo.module.require', 'foo?.module?.require', '(obj).require',
+    'foo(module).require', 'foo (module)?.require', 'foo((module)).require', 'foo()(module).require',
+    'foo[0](module).require', '$foo(module).require', 'foo.return(module).require', 'my_require', 'xmodule.require',
+  ].map(callee => `${callee}(${arg})`);
+  for (const source of [...positive, ...negative]) {
+    fs.writeFileSync(path.join(dir, candidate), source);
+    const graph = buildTiaGraph(dir, { trackedFiles: files, suites: [{ files: [base, candidate] }] });
+    const expected = positive.includes(source);
+    assert.equal(graph.affectedTests(target).has(candidate), expected, source);
+    const { route } = classifyCiPaths([target], { gitNull: true, tiaGraph: graph });
+    assert.equal(route.domains.includes('offscreen'), expected, source);
+  }
+});
+
 test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及 Acorn 独立 AST 对照 0 漏检', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-tia-graph-'));
   const link = path.join(dir, 'alias.mjs');
@@ -575,6 +607,7 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
       if ((n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration' || n.type === 'ExportAllDeclaration') && typeof n.source?.value === 'string') spec = n.source.value;
       else if (n.type === 'ImportExpression' && n.source?.type === 'Literal' && typeof n.source.value === 'string') spec = n.source.value;
       else if (n.type === 'CallExpression' && n.callee?.type === 'Identifier' && n.callee.name === 'require' && n.arguments[0]?.type === 'Literal' && typeof n.arguments[0].value === 'string') spec = n.arguments[0].value;
+      else if (n.type === 'CallExpression' && n.callee?.type === 'MemberExpression' && !n.callee.computed && n.callee.object.type === 'Identifier' && n.callee.object.name === 'module' && n.callee.property.name === 'require' && typeof n.arguments[0]?.value === 'string') spec = n.arguments[0].value;
       else if (n.type === 'NewExpression' && n.callee?.type === 'Identifier' && n.callee.name === 'URL' && n.arguments[0]?.type === 'Literal' && typeof n.arguments[0].value === 'string' && n.arguments[1]?.type === 'MemberExpression' && n.arguments[1].property?.name === 'url') spec = n.arguments[0].value;
       if (!spec || !spec.startsWith('.')) return;
       const base = path.posix.normalize(path.posix.join(path.posix.dirname(f), spec));
