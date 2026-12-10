@@ -260,7 +260,8 @@ class ProtectedStderrTest(unittest.TestCase):
                 if stream is not None:  # 没接管道的一路（如 fd 2 已关闭）是 None
                     with contextlib.suppress(OSError):
                         stream.close()
-        return rc, out.decode()
+        # Windows 上子进程的管道 stdout 是文本模式，"\n" 写出即 "\r\n"：只规范行尾、不 strip，多行 / 孤立 \r / 告警行泄漏照旧被全等断言拦下
+        return rc, out.decode("utf-8").replace("\r\n", "\n")
 
     def test_missing_stderr_keeps_stdout_single_line_json(self):
         """sys.stderr is None 时 print(file=None) 会回落到 stdout：内部异常告警不得借道泄漏。"""
