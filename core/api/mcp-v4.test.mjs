@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: MIT
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { CONTRACT_VERB_NAMES, FORBIDDEN_APPROVAL_VERBS, HTTP_ONLY_NAMES, RETIRED_ROUTES } from './contract.mjs';
+import { runCli } from './cli.mjs';
+import { connectSingletonDaemon, ensureSecureHome, readOrCreateToken, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
+import { DEFAULT_MCP_PRINCIPAL, createV4McpServer } from './mcp.mjs';
+import { createV4ControlPlane } from './server.mjs';
+
+const POSIX = process.platform !== 'win32';
+const PAID_CARDS = { 'paint.cloud-hero@1': { costBand: 'paid-approval', params: {} } };
+const mkSpec = (extra = {}) => ({ irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }], ...extra });
+
+function makeMemoryIo(lines = []) {
+  const input = Readable.from(lines.map((l) => `${JSON.stringify(l)}\n`));
+  let out = '';
+  let err = '';
+  const output = new Writable({ write(chunk, _enc, cb) { out += chunk.toString('utf8'); cb(); } });
+  const error = new Writable({ write(chunk, _enc, cb) { err += chunk.toString('utf8'); cb(); } });
+  return { input, output, error, getOut: () => out, getErr: () => err };
+}
+
+const frame = (method, id, params) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+const call = async (mcp, id, name, args = {}) => JSON.parse((await mcp.handleMessage(frame('tools/call', id, { name, arguments: args }))).result.content[0].text);
+const refused = (body, code) => {
+  assert.equal(body.ok, false);
+  assert.equal(body.format, 'envelope/0.1');
+  assert.equal(body.error.code, code);
+  return body;
+};
+
+// defer：收尾动作（关守护进程等）恒先于删临时目录执行。
+async function tmpDir(t, prefix) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  const deferred = [];
+  t.after(async () => { for (const fn of deferred) await fn(); await fs.rm(dir, { recursive: true, force: true }); });
+  return { dir, defer: (fn) => deferred.push(fn) };
+}
+
+test('createV4McpServer 只暴露 8 正交动词，退役路由与审批旧名一律拦成结构化 envelope', async () => {
+  const mcp = createV4McpServer();
+  const init = await mcp.handleMessage(frame('initialize', 0));
+  assert.equal(init.result.serverInfo.name, 'beiming-v4');
+  assert.equal(init.result.serverInfo.version, '4.0.0');
+  const toolNames = mcp.tools.map((t) => t.name);
+  assert.deepEqual(toolNames, CONTRACT_VERB_NAMES);
+  assert.equal(toolNames.length, 8);
+  for (const banned of [...Object.keys(RETIRED_ROUTES), ...HTTP_ONLY_NAMES, ...FORBIDDEN_APPROVAL_VERBS]) assert.equal(toolNames.includes(banned), false, banned);
+  for (const t of mcp.tools) {
+    assert.equal(typeof t.annotations.readOnlyHint, 'boolean');
+    assert.equal(JSON.stringify(t.inputSchema).includes('prefixItems'), false);
+  }
+  assert.deepEqual((await mcp.handleMessage({ jsonrpc: '2.0', method: 'notifications/cancelled' })), null);
+
+  // 审批旧名：大小写 / 下划线变体全部 AUTH_SPEND_APPROVAL_REQUIRED (403/4)，附 human-only refusalKeep
+  for (const name of FORBIDDEN_APPROVAL_VERBS) {
+    const env = refused(await call(mcp, 1, name), 'AUTH_SPEND_APPROVAL_REQUIRED');
+    assert.equal(env.exitCode, 4, name);
+    assert.equal(env.data.refusalKeep.guard, 'human-only-approval-gate', name);
+  }
+  // 退役路由：1 行迁移提示；HTTP-Only 端点、未知名与原型键：INVALID_ARGUMENT；参数非对象同样结构化
+  const retired = refused(await call(mcp, 2, 'cards-search'), 'INVALID_ARGUMENT');
+  assert.match(retired.error.message, /index/);
+  for (const name of [...HTTP_ONLY_NAMES.filter((n) => !FORBIDDEN_APPROVAL_VERBS.includes(n)), 'nope', '__proto__', 'constructor']) refused(await call(mcp, 3, name), 'INVALID_ARGUMENT');
+  refused(JSON.parse((await mcp.handleMessage(frame('tools/call', 4, { name: 'capabilities', arguments: [] }))).result.content[0].text), 'INVALID_ARGUMENT');
+  refused(JSON.parse((await mcp.handleMessage(frame('tools/call', 5))).result.content[0].text), 'INVALID_ARGUMENT');
+  assert.equal((await mcp.handleMessage(frame('nope/method', 6))).error.code, -32601);
+
+  // 8 动词闭环：open -> probe -> commit(rev 2) -> run -> job
+  assert.equal((await call(mcp, 7, 'capabilities', { view: 'router' })).view, 'router');
+  assert.equal((await call(mcp, 8, 'compile', { op: 'open', id: 'f_mcp' })).rev, 1);
+  assert.equal((await call(mcp, 9, 'probe', { filmId: 'f_mcp', shotId: 's01', frame: 3 })).rev, 1);
+  assert.equal((await call(mcp, 10, 'diff', { filmId: 'f_mcp', baseRev: 1, ops: [{ op: 'set', path: 'shots/s01/module', value: 's01_v2.mjs' }] })).rev, 2);
+  const run = await call(mcp, 11, 'run', { filmId: 'f_mcp', action: 'verify' });
+  assert.equal(run.status, 'succeeded');
+  assert.equal((await call(mcp, 12, 'job', { jobId: run.jobId })).job.id, run.jobId);
+  assert.equal((await call(mcp, 13, 'job', { op: 'cancel', jobId: run.jobId })).status, 'cancelled');
+});
+
+test('principal propagation：policyHook 恒见自动化 principal，事件 actor 不可自报，审批门与 recordApproval 对 MCP 不可达', async (t) => {
+  const { dir: dataDir } = await tmpDir(t, 'beiming-mcp-principal-');
+  const seen = [];
+  const used = new Set();
+  const plane = createV4ControlPlane({ dataDir, cards: PAID_CARDS, policyHook: (ctx) => { seen.push([ctx.verb, ctx.principal]); } });
+  const mcp = createV4McpServer({ controlPlane: new Proxy(plane, { get: (target, prop) => { if (typeof target[prop] === 'function') used.add(prop); return target[prop]; } }) });
+
+  assert.equal((await call(mcp, 1, 'compile', { op: 'open', id: 'f_p' })).rev, 1);
+  const commit = await call(mcp, 2, 'diff', { filmId: 'f_p', baseRev: 1, ops: [{ op: 'set', path: 'seed', value: 7 }], actor: 'human' });
+  assert.equal(commit.rev, 2);
+  assert.equal((await call(mcp, 3, 'run', { filmId: 'f_p', action: 'verify' })).status, 'succeeded');
+  assert.deepEqual(seen, [['compile', DEFAULT_MCP_PRINCIPAL], ['diff', DEFAULT_MCP_PRINCIPAL], ['run', DEFAULT_MCP_PRINCIPAL]]);
+  assert.equal(DEFAULT_MCP_PRINCIPAL.actor, 'agent');
+  assert.equal(mcp.controlPlane.films.get('f_p').events.filter((e) => e.type === 'film.rev.bumped').at(-1).payload.actor, 'agent', '工具参数自报的 actor=human 不得写入事件审计');
+
+  // 付费云审批门：开工作区与 commit 均被 5 阶 PatchGuard 拦下，参数里带 server:true 也换不到 _server 特权位
+  const search = await call(mcp, 4, 'index', { q: 'ink', limit: 3 });
+  assert.ok(search.totalMatches >= 1);
+  assert.equal((await call(mcp, 5, 'index', { op: 'get', id: search.items[0].id, sections: ['params'] })).id, search.items[0].id);
+  refused(await call(mcp, 6, 'compile', { op: 'open', id: 'f_paid', spec: mkSpec({ paidCloud: true }), server: true }), 'AUTH_SPEND_APPROVAL_REQUIRED');
+  refused(await call(mcp, 7, 'diff', { filmId: 'f_p', baseRev: 2, ops: [{ op: 'set', path: 'paidCloud', value: true }], server: true }), 'AUTH_SPEND_APPROVAL_REQUIRED');
+  assert.equal(mcp.controlPlane.films.has('f_paid'), false);
+  assert.equal((await call(mcp, 8, 'compile', { op: 'read', filmId: 'f_p' })).rev, 2);
+  assert.equal((await call(mcp, 9, 'compile', { op: 'dryRun', filmId: 'f_p', ops: [{ op: 'set', path: 'seed', value: 9 }] })).dryRun, true);
+  assert.equal((await call(mcp, 10, 'compile', { op: 'explain', filmId: 'f_p' })).shots[0].id, 's01');
+  assert.equal((await call(mcp, 11, 'probe', { filmId: 'f_p' })).rev, 2);
+  assert.equal((await call(mcp, 12, 'diff', { op: 'compare', filmId: 'f_p' })).rev, 2);
+  assert.equal((await call(mcp, 13, 'inspect', { filmId: 'f_p', kind: 'ledger' })).ledger.runs, 1);
+  assert.equal((await call(mcp, 14, 'inspect', { filmId: 'f_p' })).shotCount, 1);
+  assert.equal((await call(mcp, 15, 'job', { jobId: 'j_missing' })).ok, false);
+  assert.equal((await call(mcp, 16, 'capabilities')).view, 'router');
+  assert.equal((await call(mcp, 17, 'index', { op: 'router' })).view, 'router');
+  assert.equal(used.has('recordApproval'), false, '审批签署不在任何 MCP 工具可达路径上');
+  assert.deepEqual((await fs.readdir(path.join(dataDir, 'films')).catch(() => [])).sort(), ['f_p']);
+  assert.deepEqual((await fs.readdir(path.join(dataDir, 'films', 'f_p', 'approvals')).catch(() => [])), []);
+});
+
+test('Fail-Closed：principal 非法或非自动化身份时每次 tools/call 都拒，合法自动化身份原样透传；filmId 越界即拒', async () => {
+  for (const principal of [{ id: 'u1', actor: 'human' }, { id: 'u1' }, { id: '', actor: 'agent' }, 'agent', null]) {
+    const mcp = createV4McpServer({ principal });
+    for (const name of CONTRACT_VERB_NAMES) {
+      const env = refused(await call(mcp, 1, name), 'AUTH_PRINCIPAL_INVALID');
+      assert.equal(env.exitCode, 4);
+    }
+  }
+  const seen = [];
+  const mcp = createV4McpServer({ principal: { id: 'ci-7', actor: 'worker' }, policyHook: (ctx) => { seen.push(ctx.principal); } });
+  assert.equal((await call(mcp, 1, 'compile', { op: 'open', id: 'f_ci' })).rev, 1);
+  assert.deepEqual(seen, [{ id: 'ci-7', actor: 'worker' }]);
+  for (const filmId of ['../x', 'a/b', '', 'f x']) refused(await call(mcp, 2, 'probe', { filmId }), 'INVALID_ARGUMENT');
+});
+
+test('mcp-connect 管理 0o700/0o600 home、单例守护进程复用、stdio EOF 引用计数回收，并拒绝符号链接与非回环状态', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-mcp-conn-');
+  const homeDir = path.join(base, 'home');
+  const c1 = await connectSingletonDaemon({ homeDir });
+  defer(() => c1.disconnect());
+  assert.equal(c1.startedBySelf, true);
+  assert.equal(c1.refCount, 1);
+  assert.equal(c1.server.listening, true);
+  assert.equal((await fs.stat(homeDir)).mode & 0o077, 0);
+  assert.equal((await fs.stat(c1.tokenPath)).mode & 0o077, 0);
+  assert.equal((await fs.readFile(c1.tokenPath, 'utf8')).trim(), c1.token);
+  assert.match(c1.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.deepEqual((await fs.readdir(homeDir)).sort(), ['daemon.json', 'token']);
+
+  // 第二个连接复用同一 127.0.0.1 守护进程端口，引用计数 1 -> 2；状态文件与锁文件不留符号链接或过宽权限
+  const c2 = await connectSingletonDaemon({ homeDir });
+  defer(() => c2.disconnect());
+  assert.equal(c2.startedBySelf, false);
+  assert.equal(c2.port, c1.port);
+  assert.equal(c2.refCount, 2);
+  assert.equal((await fs.stat(path.join(homeDir, 'daemon.json'))).mode & 0o077, 0);
+  const d2 = await c2.disconnect();
+  assert.deepEqual([d2.refCount, d2.closed, c1.server.listening], [1, false, true]);
+  assert.deepEqual(await c2.disconnect(), { refCount: 0, closed: false });
+  const d1 = await c1.disconnect();
+  assert.deepEqual([d1.refCount, d1.closed, c1.server.listening], [0, true, false]);
+
+  // 符号链接 home / 普通文件 home：拒绝且分毫不写；符号链接 token / daemon.json：拒绝且不顺着链接读写
+  const victim = path.join(base, 'victim');
+  await fs.mkdir(victim);
+  const link = path.join(base, 'link-home');
+  await fs.symlink(victim, link);
+  await assert.rejects(() => connectSingletonDaemon({ homeDir: link }), (err) => err.code === 'PERMISSION_DENIED');
+  assert.deepEqual(await fs.readdir(victim), []);
+  const secret = path.join(base, 'secret');
+  await fs.writeFile(secret, 'SECRET\n');
+  await fs.writeFile(path.join(base, 'plain'), 'x');
+  await assert.rejects(() => ensureSecureHome(path.join(base, 'plain')), (err) => err.code === 'PERMISSION_DENIED');
+  const home2 = path.join(base, 'home2');
+  await ensureSecureHome(home2);
+  assert.equal((await readOrCreateToken(home2)).token.length > 20, true);
+  assert.equal((await readOrCreateToken(home2)).token, (await readOrCreateToken(home2)).token);
+  await fs.unlink(path.join(home2, 'token'));
+  await fs.symlink(secret, path.join(home2, 'token'));
+  await assert.rejects(() => readOrCreateToken(home2), (err) => err.code === 'PERMISSION_DENIED');
+  await fs.symlink(secret, path.join(home2, 'daemon.json'));
+  await assert.rejects(() => connectSingletonDaemon({ homeDir: home2 }), (err) => err.code === 'PERMISSION_DENIED');
+  assert.equal(await fs.readFile(secret, 'utf8'), 'SECRET\n');
+
+  // 被调包的状态（非回环 url / 活 pid 假冒）：一律当失效，自己拉起回环守护进程，令牌不发往别处
+  const home3 = path.join(base, 'home3');
+  await ensureSecureHome(home3);
+  await fs.writeFile(path.join(home3, 'daemon.json'), JSON.stringify({ pid: process.pid, url: 'http://daemon.example:9', port: 9, refCount: 5 }));
+  await fs.symlink(secret, path.join(home3, 'daemon.lock'));
+  const c3 = await connectSingletonDaemon({ homeDir: home3 });
+  defer(() => c3.disconnect());
+  assert.equal(c3.startedBySelf, true);
+  assert.equal(c3.refCount, 1);
+  assert.match(c3.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(await fs.readFile(secret, 'utf8'), 'SECRET\n');
+  assert.deepEqual(await c3.disconnect(), { refCount: 0, closed: true });
+
+  // stdio EOF 驱动完整启动 -> JSON-RPC 交互（经 HTTP + Bearer）-> 自动回收；mcpOpts 改不了 apiUrl / apiToken
+  const home4 = path.join(base, 'home4');
+  const actors = [];
+  const io = makeMemoryIo([
+    frame('initialize', 1),
+    frame('tools/list', 2),
+    frame('tools/call', 3, { name: 'compile', arguments: { op: 'open', id: 'f_http' } }),
+    frame('tools/call', 4, { name: 'diff', arguments: { filmId: 'f_http', baseRev: 1, ops: [{ op: 'set', path: 'seed', value: 3 }] } }),
+  ]);
+  const conn = await runMcpConnect({
+    homeDir: home4, ...io, mcpOpts: { apiUrl: 'http://daemon.example:9', apiToken: 'stolen' },
+    serverOpts: { policyHook: (ctx) => { actors.push(ctx.principal); } },
+  });
+  const responses = io.getOut().trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(io.getErr(), '');
+  assert.equal(responses.length, 4);
+  assert.equal(responses[0].result.serverInfo.name, 'beiming-v4');
+  assert.equal(responses[1].result.tools.length, 8);
+  assert.equal(JSON.parse(responses[2].result.content[0].text).rev, 1);
+  assert.equal(JSON.parse(responses[3].result.content[0].text).rev, 2);
+  assert.ok(actors.length >= 2 && actors.every((p) => p.id === 'token'), 'HTTP 侧按 Bearer 令牌定 principal');
+  assert.equal(conn.server.listening, false);
+  assert.deepEqual((await fs.readdir(home4)).sort(), ['films', 'token']);
+
+  // 令牌错误：HTTP 侧 401 AUTH_MISSING / AUTH_INVALID_TOKEN 原样结构化回传
+  const home5 = path.join(base, 'home5');
+  const c5 = await connectSingletonDaemon({ homeDir: home5, serverOpts: { logSink: { write() {} } } });
+  defer(() => c5.disconnect());
+  const noTok = createV4McpServer({ apiUrl: c5.url });
+  refused(await call(noTok, 1, 'capabilities'), 'AUTH_MISSING');
+  refused(await call(createV4McpServer({ apiUrl: c5.url, apiToken: 'wrong' }), 2, 'capabilities'), 'AUTH_INVALID_TOKEN');
+});
+
+test('P1-1：并发冷启在锁临界区内共享同一令牌，绝不各生成一份', { skip: !POSIX && '0o700 锁文件用例需要 POSIX' }, async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p1-token-');
+  const homeDir = path.join(base, 'home');
+  const conns = await Promise.all([1, 2, 3, 4].map(() => connectSingletonDaemon({ homeDir })));
+  for (const c of conns) defer(() => c.disconnect());
+  assert.equal(new Set(conns.map((c) => c.token)).size, 1, '并发冷启必须拿到同一份令牌');
+  assert.equal(new Set(conns.map((c) => c.url)).size, 1, '并发冷启必须复用同一守护进程');
+  assert.equal(conns.filter((c) => c.startedBySelf).length, 1, '只有一个进程实际拉起守护进程');
+  const owner = conns.find((c) => c.startedBySelf);
+  for (const c of conns.filter((c) => c !== owner)) await c.disconnect();
+  assert.equal((await owner.disconnect()).closed, true);
+  assert.equal(owner.server.listening, false);
+});
+
+test('P1-2：最后一位非所有者客户端断开时经内部停机端点关闭所有者监听，0 句柄泄漏', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p1-shutdown-');
+  const homeDir = path.join(base, 'home');
+  const owner = await connectSingletonDaemon({ homeDir });
+  defer(() => owner.disconnect());
+  const guest = await connectSingletonDaemon({ homeDir });
+  defer(() => guest.disconnect());
+  assert.equal(owner.startedBySelf, true);
+  assert.equal(guest.startedBySelf, false);
+  assert.equal(owner.server.listening, true);
+  await owner.disconnect();
+  assert.equal(owner.server.listening, true, '所有者先断：refCount 2->1，监听仍在');
+  const d = await guest.disconnect();
+  assert.equal(owner.server.listening, false, '非所有者最后断：内部停机端点关掉所有者监听');
+  assert.equal((await fs.readdir(homeDir)).includes('daemon.json'), false, 'refCount 归零后状态文件删除');
+});
+
+test('P1-3：resolveBeimingHome 未注入 env 时默认读 process.env.BEIMING_HOME', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-p1-home-');
+  const prev = process.env.BEIMING_HOME;
+  const home = path.join(base, 'x');
+  process.env.BEIMING_HOME = home;
+  try {
+    assert.equal(resolveBeimingHome({}), home);
+    assert.equal(resolveBeimingHome({ env: { BEIMING_HOME: path.join(base, 'y') } }), path.join(base, 'y'));
+    assert.equal(resolveBeimingHome({ dataDir: path.join(base, 'z') }), path.join(base, 'z'));
+    assert.equal(resolveBeimingHome({ homeDir: path.join(base, 'w') }), path.join(base, 'w'));
+  } finally {
+    if (prev === undefined) delete process.env.BEIMING_HOME;
+    else process.env.BEIMING_HOME = prev;
+  }
+});
+
+test('P1-4：只读 compile 缺 filmId 立即 INVALID_ARGUMENT，绝不穿透到 compileOpen 静默建库', async (t) => {
+  const { dir: dataDir } = await tmpDir(t, 'beiming-p1-read-');
+  const plane = createV4ControlPlane({ dataDir });
+  const mcp = createV4McpServer({ controlPlane: plane });
+  for (const args of [{ op: 'read' }, { op: 'explain' }, { op: 'dryRun', ops: [] }, { view: 'film' }]) {
+    refused(await call(mcp, 1, 'compile', args), 'INVALID_ARGUMENT');
+  }
+  assert.deepEqual(await fs.readdir(path.join(dataDir, 'films')).catch(() => []), [], '缺 filmId 的只读 compile 不得静默建工作区');
+});
+
+test('P1-5：远程 NOT_FOUND 错误契约不再被抹平成 INTERNAL_BUG', async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p1-remote-');
+  const daemon = await connectSingletonDaemon({ homeDir: path.join(base, 'home'), serverOpts: { logSink: { write() {} } } });
+  defer(() => daemon.disconnect());
+  const mcp = createV4McpServer({ apiUrl: daemon.url, apiToken: daemon.token });
+  const env = refused(await call(mcp, 1, 'compile', { op: 'read', filmId: 'missing' }), 'NOT_FOUND');
+  assert.equal(env.exitCode, 2);
+  assert.equal(env.error.legacyCode, 'contract.not-found');
+});
+
+test('CLI：mcp v4 与 mcp connect --data-dir 走 stdio，stdout 只承载 JSON-RPC、EOF 后守护进程回收，非法 home 退出 4', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {
+  const homeDir = path.join((await tmpDir(t, 'beiming-cli-v4-')).dir, 'home');
+  const ioV4 = makeMemoryIo([frame('initialize', 1), frame('tools/list', 2), { jsonrpc: '2.0', method: 'notifications/initialized' }]);
+  assert.equal(await runCli(['mcp', 'v4', '--data-dir', homeDir], ioV4), 0);
+  const v4Frames = ioV4.getOut().trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(ioV4.getErr(), '');
+  assert.equal(v4Frames.length, 2);
+  assert.equal(v4Frames[0].result.serverInfo.name, 'beiming-v4');
+  assert.equal(v4Frames[1].result.tools.length, 8);
+
+  const ioConn = makeMemoryIo([frame('tools/call', 1, { name: 'capabilities', arguments: { view: 'router' } })]);
+  assert.equal(await runCli(['mcp', 'connect', '--data-dir', homeDir], ioConn), 0);
+  assert.equal(JSON.parse(JSON.parse(ioConn.getOut()).result.content[0].text).view, 'router');
+  assert.equal(ioConn.getErr(), '');
+  assert.deepEqual((await fs.readdir(homeDir)).sort(), ['token']);
+
+  const help = makeMemoryIo();
+  assert.equal(await runCli(['--help', '--json'], help), 0);
+  assert.match(JSON.parse(help.getOut()).help, /mcp \[connect\|v4\]/);
+
+  const victim = path.join(path.dirname(homeDir), 'victim');
+  await fs.mkdir(victim);
+  await fs.symlink(victim, path.join(path.dirname(homeDir), 'link'));
+  const bad = makeMemoryIo();
+  assert.equal(await runCli(['mcp', 'connect', '--data-dir', path.join(path.dirname(homeDir), 'link')], bad), 4);
+  assert.equal(bad.getOut(), '');
+  assert.equal(JSON.parse(bad.getErr()).errors[0].code, 'PERMISSION_DENIED');
+  assert.deepEqual(await fs.readdir(victim), []);
+  const flag = makeMemoryIo();
+  assert.equal(await runCli(['compile', '--bogus', '--json'], flag), 2);
+  assert.equal(JSON.parse(flag.getOut()).errors[0].code, 'INVALID_ARGUMENT');
+  assert.match(JSON.parse(flag.getOut()).errors[0].message, /--data-dir/);
+});
+
+test('R2-P1-1：createV4McpServer inspect({target}) 先沙箱校验，未配/越界拒收、沙箱内放行', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-mcp-sandbox-');
+  const sandboxRoot = path.join(base, 'sandbox');
+  await fs.mkdir(sandboxRoot);
+  const box = (type) => { const b = Buffer.alloc(8); b.writeUInt32BE(8, 0); b.write(type, 4); return b; };
+  const mp4 = Buffer.concat([box('ftyp'), box('moov'), box('mdat')]);
+  await fs.writeFile(path.join(sandboxRoot, 'ok.mp4'), mp4);
+  await fs.writeFile(path.join(base, 'secret.mp4'), mp4);
+
+  // (1) 未配 sandboxRoot/allowedDir：inspect({ target }) 一律 PERMISSION_DENIED 拒收
+  refused(await call(createV4McpServer(), 1, 'inspect', { target: path.join(sandboxRoot, 'ok.mp4') }), 'PERMISSION_DENIED');
+
+  // (2) 配 sandboxRoot：沙箱外绝对路径与 ../ 穿越路径 PERMISSION_DENIED 拒收
+  const mcp = createV4McpServer({ sandboxRoot });
+  refused(await call(mcp, 2, 'inspect', { target: path.join(base, 'secret.mp4') }), 'PERMISSION_DENIED');
+  refused(await call(mcp, 3, 'inspect', { target: path.join('..', 'secret.mp4') }), 'PERMISSION_DENIED');
+
+  // (3) 沙箱内合法文件放行（isError 非 true），既有 inspect({ filmId }) 与内存对象 target 不受破坏
+  const okRes = await mcp.handleMessage(frame('tools/call', 4, { name: 'inspect', arguments: { target: 'ok.mp4' } }));
+  assert.equal(okRes.result.isError, undefined);
+  assert.equal(JSON.parse(okRes.result.content[0].text).specs.faststart, true);
+  assert.equal((await call(mcp, 5, 'compile', { op: 'open', id: 'f_s' })).rev, 1);
+  assert.equal((await call(mcp, 6, 'inspect', { filmId: 'f_s' })).ok, true);
+  assert.equal((await call(mcp, 7, 'inspect', { target: { frames: [] } })).specs.source, 'memory');
+});

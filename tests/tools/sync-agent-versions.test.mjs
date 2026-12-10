@@ -12,10 +12,9 @@ import { checkAgentVersions, parseSkillFrontmatter } from '../../tools/sync-agen
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const CLI_PATH = path.join(REPO_ROOT, 'tools/sync-agent-versions.mjs');
-// PR#52 尚未接线、留待后续切片落地的部分：core/api/mcp.mjs 的 v4 serverInfo，以及每个技能目录的 SKILL.md metadata
-// 与 trigger-evals.json。实仓基线因此是「恰好这些漂移」而不是上游的零漂移。接线切片落地后须把基线清零，并把实仓
-// 用例的退出码 / drifts / triggerEvals 断言翻回上游口径（0 / 空 / 每个技能正负例各 >= 3）。
-const PENDING_WIRING_MCP = ['core/api/mcp.mjs#serverInfo[beiming-v4].version'];
+// PR#52 尚未接线、留待后续切片落地的部分：每个技能目录的 SKILL.md metadata 与 trigger-evals.json（core/api/mcp.mjs 的
+// v4 serverInfo 已随 W3-C1 接线，不再计入漂移）。实仓基线因此是「恰好这些漂移」而不是上游的零漂移。接线切片落地后须把基线清零，
+// 并把实仓用例的退出码 / drifts / triggerEvals 断言翻回上游口径（0 / 空 / 每个技能正负例各 >= 3）。
 const PENDING_WIRING_SKILL_FIELDS = ['metadata.internal', 'metadata.packageVersion', 'metadata.contractVersion', 'metadata.capabilitiesFormat'];
 const PUBLIC_SKILL_ROOT = 'skills/';
 const INTERNAL_SKILL_ROOT = '.claude/skills/';
@@ -142,7 +141,6 @@ test('实仓 --help 退出 0；--check 的漂移恰好等于尚未接线的 PR#5
   assert.deepEqual(internalSkills.map((s) => s.name), ['beiming-film', 'beiming-review', 'sound-design']);
 
   const pending = new Set([
-    ...PENDING_WIRING_MCP,
     ...env.data.skills.flatMap((s) => {
       const skillDir = s.path.slice(0, s.path.lastIndexOf('/'));
       return [...PENDING_WIRING_SKILL_FIELDS.map((field) => `${s.path}#${field}`), `${skillDir}/trigger-evals.json#file`];
