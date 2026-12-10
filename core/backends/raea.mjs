@@ -205,7 +205,7 @@ function verifyBinaryInstall(resolvedBin, lock, expectedSourceTree) {
  * 执行完整 D21 锁定校验：
  * 1. 读取调用方显式传入的 lockPath（未传时 Fail-Closed；仓内默认绑定见 beiming/sources/raea-backend.mjs）；
  * 2. 校验 sourceDir 未逃逸仓库根（含 symlink 逃逸）；
- * 3. 计算 packages/raea/ 确定性 SHA-256（并兼容既有 40 位 git tree 哈希）与锁文件逐字节比对；
+ * 3. 计算源码目录的确定性 SHA-256（并兼容既有 40 位 git tree 哈希）与锁文件逐字节比对；
  * 4. requireBinary 时进一步核验构建清单、VERSION、可执行文件与动态库 SHA-256（D21 完整安装布局）。
  * 任一步失败一律 Fail-Closed 抛 CoreError(ENV_BACKEND_UNAVAILABLE, exitCode=3, httpStatus=503)。
  */
@@ -213,7 +213,7 @@ export function verifyRaeaD21Lock({
   env = {},
   repoRoot = DEFAULT_REPO_ROOT,
   lockPath = null,
-  sourceDir = 'packages/raea',
+  sourceDir = null,
   binaryPath = null,
   binaryEnvKeys = DEFAULT_RAEA_ENV_KEYS,
   requireBinary = true,
@@ -239,7 +239,16 @@ export function verifyRaeaD21Lock({
     throw d21Unavailable('/raea/runtimeLock', 'D21 runtime.lock.json 必须是 JSON 对象', typeof lock);
   }
 
-  const relSourceDir = typeof lock.sourceDir === 'string' && lock.sourceDir.trim() ? lock.sourceDir.trim() : sourceDir;
+  const relSourceDir = typeof lock.sourceDir === 'string' && lock.sourceDir.trim()
+    ? lock.sourceDir.trim()
+    : (typeof sourceDir === 'string' && sourceDir.trim() ? sourceDir.trim() : '');
+  if (!relSourceDir) {
+    throw d21Unavailable(
+      '/raea/sourceDir',
+      'D21 必须提供 sourceDir（在 runtime.lock.json 或显式参数中指定；仓内默认入口请使用 beiming/sources/raea-backend.mjs）',
+      sourceDir ?? undefined,
+    );
+  }
   const absSourceDir = path.resolve(repoRoot, relSourceDir);
   assertSourceDirInside(repoRoot, absSourceDir);
 
@@ -292,7 +301,7 @@ export function createRaeaBackend({
   env = {},
   repoRoot = DEFAULT_REPO_ROOT,
   lockPath = null,
-  sourceDir = 'packages/raea',
+  sourceDir = null,
   binaryPath = null,
   binaryEnvKeys = DEFAULT_RAEA_ENV_KEYS,
   workerPath = RAEA_WORKER_PATH,

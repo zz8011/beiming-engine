@@ -12,6 +12,7 @@ import { computeDirectorySha256 } from '../../core/backends/raea.mjs';
 import {
   D21_LOCK_PATH,
   D21_RAEA_ENV_KEYS,
+  D21_SOURCE_DIR,
   createD21RaeaBackend,
   resolveD21RaeaBinary,
   verifyD21RaeaRuntime,
@@ -193,4 +194,16 @@ test('createD21RaeaBackend 经 RAEA_BIN + 默认 D21 锁端到端完成 open/pro
   );
 
   await session.close();
+});
+
+test('verifyD21RaeaRuntime 在 lock 省略 sourceDir 时自动回退仓内 D21_SOURCE_DIR', async (t) => {
+  const inst = await makeMockD21Repo(t);
+  assert.equal(D21_SOURCE_DIR, 'packages/raea');
+  const lockPath = path.join(inst.repo, D21_LOCK_PATH);
+  const lock = JSON.parse(await fsp.readFile(lockPath, 'utf8'));
+  delete lock.sourceDir;
+  await fsp.writeFile(lockPath, JSON.stringify(lock), 'utf8');
+  const verified = verifyD21RaeaRuntime({ repoRoot: inst.repo, requireBinary: false });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.sourceTreeSha256, inst.dirSha);
 });
