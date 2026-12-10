@@ -563,7 +563,7 @@ test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；acquireFileLo
   const eloopRes = await inspectLock(lockPath, { lstat: fs.lstat, open: async () => { const err = new Error('loop'); err.code = 'ELOOP'; throw err; } });
   assert.equal(eloopRes.kind, 'foreign');
 
-  let wallNow = Date.now(), monoNow = 1000;
+  let wallNow = Date.now(), monoNow = 1000, unlinked = false;
   const slept = [];
   await assert.rejects(() => acquireFileLock(lockPath, {
     timeoutMs: 35, now: () => wallNow, monotonicNow: () => monoNow,
@@ -571,9 +571,10 @@ test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；acquireFileLo
       slept.push(ms);
       wallNow -= 60_000;
       monoNow += ms;
-      if (monoNow >= 1035) await fs.unlink(lockPath).catch(() => {});
+      if (monoNow >= 1035 && !unlinked) { unlinked = true; await fs.unlink(lockPath); }
     },
   }), (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED');
+  assert.equal(unlinked, true);
   assert.deepEqual(slept, [20, 15]);
   assert.equal((await inspectLock(lockPath)).kind, 'missing', '超时返回后不得在 deadline 外多抢一次锁');
 });

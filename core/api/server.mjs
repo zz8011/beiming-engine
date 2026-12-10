@@ -6,12 +6,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, createLogger } from '../foundation/index.mjs';
+import { atomicWriteFile, atomicWriteJson, createLogger } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { applyPatchTransaction } from '../kernel/patch-apply.mjs';
 import { buildCapabilities, buildCapabilitiesRouter, canonicalBackendId } from './capabilities.mjs';
 import { CONTRACT_VERB_NAMES, HTTP_ONLY_NAMES, RUN_ACTIONS, resolveRetiredRoute } from './contract.mjs';
-import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, httpStatusFor, invalid, newRunId, notFound, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
+import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, httpStatusFor, invalid, MAX_APPROVAL_FILE_BYTES, newRunId, notFound, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
 import { createCompiledIndex, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
@@ -433,8 +433,13 @@ export function createV4ControlPlane(opts = {}) {
     const status = decision === 'reject' ? 'rejected' : 'approved';
     const maxCostUsd = Number.isFinite(body.maxCostUsd) ? body.maxCostUsd : (Number.isFinite(body.estCostUsd) ? body.estCostUsd : null);
     const record = { approvalId: aid, filmId, kind, decision, status, quote, reviewer, source: typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'workbench-human', maxCostUsd, signedBy: 'human', signedAt: new Date().toISOString(), ...(principal ? { principal } : {}) };
+    const serialized = `${JSON.stringify(record, null, 2)}\n`;
+    const serializedBytes = Buffer.byteLength(serialized, 'utf8');
+    if (serializedBytes > MAX_APPROVAL_FILE_BYTES) {
+      throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, serializedBytes);
+    }
     const hookResult = typeof opts.approvalHook === 'function' ? await opts.approvalHook({ filmId, aid, record, film, principal }) : null;
-    if (dataDir) await atomicWriteJson(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), record, { mkdir: true });
+    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), serialized, { mkdir: true });
     if (decision === 'reject') film.approvals.delete(record.kind);
     else film.approvals.set(record.kind, record);
     await emitEvent(filmId, 'approval.resolved', { approvalId: aid, kind: record.kind, decision, status, signedBy: 'human', reviewer: record.reviewer });

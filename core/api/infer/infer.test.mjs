@@ -2,11 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInferCas } from './cas.mjs';
-import { createInferGateway, isLoopbackEndpoint, signSpendApproval } from './gateway.mjs';
+import { createInferGateway, isLoopbackEndpoint, MAX_APPROVAL_FILE_BYTES, signSpendApproval } from './gateway.mjs';
+import { createV4ControlPlane } from '../server.mjs';
 import { CoreError } from '../../kernel/errors.mjs';
 
 test('CAS caches results with content lock and rejects tampered blobs with VERIFY_DIGEST_MISMATCH', async (t) => {
@@ -424,4 +426,132 @@ test('CAS 按 resolvedFilmId 严格跨影片隔离，同影片规范化命中缓
   assert.equal(lit.cached, false);
   assert.notEqual(lit.cacheKey, u1.cacheKey);
   assert.equal(calls, 4);
+});
+
+test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢出、O_NONBLOCK 与 open 后 TOCTOU 全部闭环', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-infer-contract-64k-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dataDir = path.join(dir, 'server-data');
+  let hookCalls = 0;
+  const plane = createV4ControlPlane({ dataDir, approvalHook: () => { hookCalls += 1; } });
+  await plane.compileOpen({ id: 'film_cap' });
+  const human = { id: 'dir-1', actor: 'human' };
+
+  // 1) recordApproval 与 InferGateway 共享 64 KiB 上限：恰好 65,536 字节写入并放行，65,537 字节写前即拒且不触发 hook/落盘/事件
+  const probeTemplate = {
+    approvalId: 'apr_exact', filmId: 'film_cap', kind: 'spend', decision: 'approve', status: 'approved',
+    quote: '', reviewer: 'director', source: 'workbench-human', maxCostUsd: 2, signedBy: 'human',
+    signedAt: new Date(0).toISOString(), principal: human,
+  };
+  const overhead = Buffer.byteLength(`${JSON.stringify(probeTemplate, null, 2)}\n`, 'utf8');
+  const exactQuote = 'q'.repeat(MAX_APPROVAL_FILE_BYTES - overhead);
+  const okRes = await plane.recordApproval('film_cap', 'apr_exact', {
+    kind: 'spend', decision: 'approve', reviewer: 'director', quote: exactQuote, maxCostUsd: 2,
+  }, { principal: human });
+  assert.equal(okRes.ok, true);
+  assert.equal(hookCalls, 1);
+  const approvalsDir = path.join(dataDir, 'films', 'film_cap', 'approvals');
+  const exactFileStat = await fs.stat(path.join(approvalsDir, 'spend-apr_exact.json'));
+  assert.equal(exactFileStat.size, MAX_APPROVAL_FILE_BYTES);
+
+  let seenFlags = 0;
+  let calls = 0;
+  const gw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => { calls += 1; return { score: 0.99 }; } }],
+    approvalsDir,
+    approvalFs: {
+      lstat: fs.lstat,
+      open: async (filePath, flags) => { seenFlags = flags; return fs.open(filePath, flags); },
+    },
+  });
+  const okInfer = await gw.infer(
+    { kind: 'review', filmId: 'film_cap', provider: 'cloud-review', prompt: 'exact-64k' },
+    { spendApproval: okRes.approval },
+  );
+  assert.equal(okInfer.ok, true);
+  assert.equal(calls, 1);
+  if (fsConstants.O_NONBLOCK) assert.equal(Boolean(seenFlags & fsConstants.O_NONBLOCK), true);
+  if (fsConstants.O_NOFOLLOW) assert.equal(Boolean(seenFlags & fsConstants.O_NOFOLLOW), true);
+
+  await assert.rejects(
+    () => plane.recordApproval('film_cap', 'apr_over1', {
+      kind: 'spend', decision: 'approve', reviewer: 'director', quote: `${exactQuote}x`, maxCostUsd: 2,
+    }, { principal: human }),
+    (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT' && err.httpStatus === 400,
+  );
+  assert.equal(hookCalls, 1, '超限拒写时不得触发 approvalHook');
+  await assert.rejects(() => fs.access(path.join(approvalsDir, 'spend-apr_over1.json')), { code: 'ENOENT' });
+  const resolvedEvents = plane.films.get('film_cap').events.filter((e) => e.type === 'approval.resolved');
+  assert.equal(resolvedEvents.length, 1, '超限拒写时不得发射 approval.resolved 事件');
+
+  // 2) 直接落盘 65,537 字节文件被网关拒收
+  const overRec = {
+    approvalId: 'apr_disk_over', filmId: 'film_cap', kind: 'spend', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'a', maxCostUsd: 2,
+  };
+  const overBase = JSON.stringify(overRec);
+  const overPayload = `${overBase}${' '.repeat(MAX_APPROVAL_FILE_BYTES + 1 - Buffer.byteLength(overBase, 'utf8'))}`;
+  assert.equal(Buffer.byteLength(overPayload, 'utf8'), MAX_APPROVAL_FILE_BYTES + 1);
+  await fs.writeFile(path.join(approvalsDir, 'spend-apr_disk_over.json'), overPayload, 'utf8');
+  await assert.rejects(
+    () => gw.infer({ kind: 'review', filmId: 'film_cap', provider: 'cloud-review', prompt: 'disk-over' }, { spendApproval: overRec }),
+    (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED' && /超过大小上限/.test(err.message),
+  );
+
+  // 3) readBoundedUtf8 流式溢出：fh.stat().size <= 64 KiB 但 read() 吐出 65,537 字节合法 JSON 仍须拒收并关闭句柄
+  const growRec = {
+    approvalId: 'apr_grow', filmId: 'film_cap', kind: 'spend', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'grow', maxCostUsd: 2,
+  };
+  const growBase = JSON.stringify(growRec);
+  const growBuf = Buffer.from(`${growBase}${' '.repeat(MAX_APPROVAL_FILE_BYTES + 1 - Buffer.byteLength(growBase, 'utf8'))}`, 'utf8');
+  assert.equal(growBuf.length, MAX_APPROVAL_FILE_BYTES + 1);
+  await fs.writeFile(path.join(approvalsDir, 'spend-apr_grow.json'), '{}', 'utf8');
+  let growClosed = false;
+  const growGw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => { calls += 1; return { score: 1 }; } }],
+    approvalsDir,
+    approvalFs: {
+      lstat: fs.lstat,
+      open: async () => {
+        let pos = 0;
+        return {
+          stat: async () => ({ isFile: () => true, size: 128 }),
+          read: async (buf, offset, length) => {
+            if (pos >= growBuf.length) return { bytesRead: 0, buffer: buf };
+            const n = Math.min(16384, length, growBuf.length - pos);
+            growBuf.copy(buf, offset, pos, pos + n);
+            pos += n;
+            return { bytesRead: n, buffer: buf };
+          },
+          close: async () => { growClosed = true; },
+        };
+      },
+    },
+  });
+  await assert.rejects(
+    () => growGw.infer({ kind: 'review', filmId: 'film_cap', provider: 'cloud-review', prompt: 'stream-over' }, { spendApproval: growRec }),
+    (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED' && /超过大小上限/.test(err.message),
+  );
+  assert.equal(growClosed, true);
+
+  // 4) open 后 TOCTOU：lstat 为普通文件，open 后 fh.stat().isFile() === false 须拒收并关闭句柄
+  let toctouClosed = false;
+  const toctouGw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => { calls += 1; return { score: 1 }; } }],
+    approvalsDir,
+    approvalFs: {
+      lstat: fs.lstat,
+      open: async () => ({
+        stat: async () => ({ isFile: () => false, size: 0 }),
+        close: async () => { toctouClosed = true; },
+      }),
+    },
+  });
+  await assert.rejects(
+    () => toctouGw.infer({ kind: 'review', filmId: 'film_cap', provider: 'cloud-review', prompt: 'toctou-nonfile' }, { spendApproval: growRec }),
+    (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED',
+  );
+  assert.equal(toctouClosed, true);
+  assert.equal(calls, 1);
 });
