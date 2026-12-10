@@ -122,16 +122,37 @@ export const srgbEncode = (linearRgb) => linearRgb.map(linearToSrgbChannel);
 /** sRGB 编码值 [r, g, b] → 显示空间线性值 [0, 1]（数组入参）。 */
 export const srgbDecode = (srgbRgb) => srgbRgb.map(srgbToLinearChannel);
 
+function validateShaper(shaper) {
+  if (shaper === null || typeof shaper !== 'object' || Array.isArray(shaper)) {
+    throw new RangeError('无效的 shaper 范围：必须提供包含 midGray、minStops、maxStops 的对象');
+  }
+  const { midGray, minStops, maxStops } = shaper;
+  if (![midGray, minStops, maxStops].every(Number.isFinite) || midGray <= 0 || maxStops <= minStops) {
+    throw new RangeError('无效的 shaper 范围');
+  }
+  const span = maxStops - minStops;
+  if (!Number.isFinite(span) || span <= 0) {
+    throw new RangeError('无效的 shaper 范围：曝光档位跨度溢出');
+  }
+  return { midGray, minStops, maxStops, span };
+}
+
 /** 线性光 [r, g, b]（≥ 0，可以远大于 1）→ 对数域 [0, 1]。不大于 0 的值落在 0。 */
-export const shaperEncode = (linearRgb, shaper = SHAPER) => linearRgb.map((v) => (
-  v > 0 ? clamp01((Math.log2(v / shaper.midGray) - shaper.minStops) / (shaper.maxStops - shaper.minStops)) : 0
-));
+export function shaperEncode(linearRgb, shaper = SHAPER) {
+  const { midGray, minStops, span } = validateShaper(shaper);
+  return linearRgb.map((v) => (
+    v > 0 ? clamp01((Math.log2(v / midGray) - minStops) / span) : 0
+  ));
+}
 
 /** 对数域 [0, 1] → 场景线性光 [r, g, b]（shaperEncode 的逆变换）。 */
-export const shaperDecode = (encodedRgb, shaper = SHAPER) => encodedRgb.map((t) => {
-  const c = clamp01(t);
-  return shaper.midGray * (2 ** (shaper.minStops + c * (shaper.maxStops - shaper.minStops)));
-});
+export function shaperDecode(encodedRgb, shaper = SHAPER) {
+  const { midGray, minStops, span } = validateShaper(shaper);
+  return encodedRgb.map((t) => {
+    const c = clamp01(t);
+    return midGray * (2 ** (minStops + c * span));
+  });
+}
 
 /**
  * Clean-room MIT 解析 AgX-MHC 色彩变换：场景线性 Rec.709 [r, g, b] → 显示 sRGB（默认）或显示线性。
@@ -181,11 +202,11 @@ export function generateAgxCubeText({ gridSize = 65, look = 'mhc', shaper = SHAP
     throw new RangeError(`gridSize 必须是不小于 2 的整数，给的是 ${gridSize}`);
   }
   resolveLook(look);
+  const { midGray, minStops, span } = validateShaper(shaper);
   const axis = new Float64Array(gridSize);
-  const span = shaper.maxStops - shaper.minStops;
   for (let i = 0; i < gridSize; i++) {
     const t = i / (gridSize - 1);
-    axis[i] = shaper.midGray * (2 ** (shaper.minStops + t * span));
+    axis[i] = midGray * (2 ** (minStops + t * span));
   }
   const lines = [
     `TITLE "${title}"`,
@@ -298,9 +319,8 @@ export function ffmpegFilter(colorRef, cubePath, shaper = SHAPER) {
   if (colorRef === 'display') return `geq=${planes('if(lte(clip(V,0,1),0.0031308),12.92*clip(V,0,1),1.055*pow(clip(V,0,1),1/2.4)-0.055)')}`;
   if (colorRef !== 'scene') throw new Error(`colorRef 只能是 scene、display，给的是 ${colorRef}`);
   if (typeof cubePath !== 'string' || !cubePath || cubePath.includes('\0')) throw new Error('查找表的路径必须是非空字符串且不含空字符');
-  const { midGray, minStops, maxStops } = shaper;
-  if (![midGray, minStops, maxStops].every(Number.isFinite) || midGray <= 0 || maxStops <= minStops) throw new RangeError('无效的 shaper 范围');
-  const expression = `if(gt(V,0),clip((log(V/${midGray})/log(2)-(${minStops}))/${maxStops - minStops},0,1),0)`;
+  const { midGray, minStops, span } = validateShaper(shaper);
+  const expression = `if(gt(V,0),clip((log(V/${midGray})/log(2)-(${minStops}))/${span},0,1),0)`;
   return `geq=${planes(expression)},lut3d=file=${escapeFilterValue(cubePath)}:interp=tetrahedral`;
 }
 

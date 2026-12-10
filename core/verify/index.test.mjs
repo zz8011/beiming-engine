@@ -8,7 +8,8 @@ import v8 from 'node:v8';
 import vm from 'node:vm';
 import { test } from 'node:test';
 import { createFramePacket } from '../backends/frame-packet.mjs';
-import { createRenderBackendRegistry, validateRenderBackend } from '../kernel/spi.mjs';
+import { CoreError } from '../kernel/errors.mjs';
+import { createPackProviderRegistry, createRenderBackendRegistry, validatePackProvider, validateRenderBackend } from '../kernel/spi.mjs';
 import { createExecutorDigestCache, runConformanceProbe } from './index.mjs';
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
@@ -336,4 +337,226 @@ test('aov 未显式含 objectId 时：有 objectId 层冷暖均返 IoU=1，无 o
   assert.equal(withoutMask.renders.length, frames);
   assert.ok(coldNull.frames.every(result => result.iou === null));
   assert.ok(warmNull.frames.every(result => result.iou === null));
+});
+
+test('packRegistry 解析透传 provider 运行故障，且锁定 expectedDigest 时拒收 null 或空摘要', async () => {
+  const width = 2, height = 2;
+  const packRef = 'card.probe-pack@1';
+  const backend = validateRenderBackend({
+    id: BACKEND,
+    canonicalId: BACKEND,
+    deviceClass: 'gpu',
+    capabilities: Object.freeze({ aov: AOV, sceneQuery: Object.freeze([]) }),
+    async open(shot) {
+      return {
+        executorDigest: DIGEST,
+        async renderFrame(frame) {
+          return createFramePacket({
+            frame,
+            width,
+            height,
+            colorSpace: 'srgb',
+            format: 'rgba8',
+            pixels: new Uint8Array(width * height * 4).fill(255),
+            aux: new Map([['objectId', buildMask(width, height)]]),
+          });
+        },
+        async close() {},
+        resolvedPacks: shot.resolvedPacks,
+      };
+    },
+  });
+  const backendRegistry = createRenderBackendRegistry({ backends: [backend] });
+  const spec = {
+    irVersion: '1.0',
+    id: 'pack-fail-closed',
+    seed: 1,
+    output: { size: [width, height], fps: '24/1', frames: 1 },
+    shots: [{
+      id: 's1',
+      in: 0,
+      out: 1,
+      backend: BACKEND,
+      module: 'pack-probe.mjs',
+      colorRef: 'srgb',
+      packs: [{ ref: packRef, as: 'tint', digest: DIGEST }],
+    }],
+  };
+
+  // 运行故障不得被吞掉，即使后序 provider 可以解析目标引用。
+  const faultyRegistry = createPackProviderRegistry({
+    builtins: false,
+    providers: [
+      validatePackProvider({
+        id: 'ext.faulty',
+        search: () => [],
+        resolve: async () => { throw new Error('provider storage I/O failure'); },
+        lockDigest: async () => DIGEST,
+      }),
+      validatePackProvider({
+        id: 'ext.healthy-fallback',
+        search: () => [],
+        resolve: async (ref) => (ref === packRef ? { ref } : null),
+        lockDigest: async () => DIGEST,
+      }),
+    ],
+  });
+  await assert.rejects(
+    runConformanceProbe({ spec, backendRegistry, packRegistry: faultyRegistry }),
+    /provider storage I\/O failure/,
+  );
+
+  // 未收录引用抛 INVALID_PACK_REF 时继续尝试后续 provider，摘要一致则放行。
+  const fallthroughRegistry = createPackProviderRegistry({
+    builtins: false,
+    providers: [
+      validatePackProvider({
+        id: 'ext.miss',
+        search: () => [],
+        resolve: async (ref) => { throw new CoreError({ code: 'INVALID_PACK_REF', path: '/ref', received: ref, expected: 'registered' }); },
+        lockDigest: async () => null,
+      }),
+      validatePackProvider({
+        id: 'ext.hit',
+        search: () => [],
+        resolve: async (ref) => (ref === packRef ? { ref } : null),
+        lockDigest: async () => DIGEST,
+      }),
+    ],
+  });
+  const okRun = await runConformanceProbe({ spec, backendRegistry, packRegistry: fallthroughRegistry });
+  assert.equal(okRun.frames.length, 1);
+
+  // 锁定 expectedDigest 时，lockDigest 返回 null、空串或不一致摘要必须显式拒收；其运行异常同样透传。
+  for (const badDigest of [null, undefined, '', `sha256:${'b'.repeat(64)}`]) {
+    const missingDigestRegistry = createPackProviderRegistry({
+      builtins: false,
+      providers: [validatePackProvider({
+        id: 'ext.bad-digest',
+        search: () => [],
+        resolve: async (ref) => (ref === packRef ? { ref } : null),
+        lockDigest: async () => badDigest,
+      })],
+    });
+    await assert.rejects(
+      runConformanceProbe({ spec, backendRegistry, packRegistry: missingDigestRegistry }),
+      { name: 'CoreError', code: 'VERIFY_DIGEST_MISMATCH', path: '/packs/digest' },
+    );
+  }
+  const digestThrowsRegistry = createPackProviderRegistry({
+    builtins: false,
+    providers: [validatePackProvider({
+      id: 'ext.digest-throws',
+      search: () => [],
+      resolve: async (ref) => (ref === packRef ? { ref } : null),
+      lockDigest: async () => { throw new Error('lockDigest read failure'); },
+    })],
+  });
+  await assert.rejects(
+    runConformanceProbe({ spec, backendRegistry, packRegistry: digestThrowsRegistry }),
+    /lockDigest read failure/,
+  );
+});
+
+test('浮点格式搭配 srgb 遇到 ±Infinity 或 NaN 时稳定触发 VERIFY_PIXEL_NON_FINITE 且不污染缓存', async () => {
+  const width = 2, height = 2;
+  const spec = {
+    irVersion: '1.0',
+    id: 'non-finite-srgb',
+    seed: 1,
+    output: { size: [width, height], fps: '24/1', frames: 1 },
+    shots: [{ id: 's1', in: 0, out: 1, backend: BACKEND, module: 'nf.mjs', colorRef: 'srgb' }],
+  };
+  const cases = [
+    ['rgba16f', Uint16Array.of(0x7c00, 0, 0, 0x3c00, ...new Uint16Array(12))],
+    ['rgba16f', Uint16Array.of(0xfc00, 0, 0, 0x3c00, ...new Uint16Array(12))],
+    ['rgba16f', Uint16Array.of(0x7e00, 0, 0, 0x3c00, ...new Uint16Array(12))],
+    ['rgba16f', Uint16Array.of(0x3c00, 0x3c00, 0x3c00, 0x7c00, ...new Uint16Array(12))],
+    ['gbrpf32le', Float32Array.of(0, 0, 0, 0, 0, 0, 0, 0, Infinity, 0, 0, 0)],
+    ['gbrpf32le', Float32Array.of(-Infinity, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)],
+    ['gbrpf32le', Float32Array.of(0, 0, 0, 0, Number.NaN, 0, 0, 0, 0, 0, 0, 0)],
+  ];
+  for (const [format, pixels] of cases) {
+    const cache = createExecutorDigestCache();
+    const backend = validateRenderBackend({
+      id: BACKEND,
+      canonicalId: BACKEND,
+      deviceClass: 'gpu',
+      capabilities: Object.freeze({ aov: AOV, sceneQuery: Object.freeze([]) }),
+      async open() {
+        return {
+          executorDigest: DIGEST,
+          async renderFrame(frame) {
+            return createFramePacket({ frame, width, height, colorSpace: 'srgb', format, pixels });
+          },
+          async close() {},
+        };
+      },
+    });
+    await assert.rejects(
+      runConformanceProbe({ spec, backendRegistry: createRenderBackendRegistry({ backends: [backend] }), cache }),
+      { name: 'CoreError', code: 'VERIFY_PIXEL_NON_FINITE' },
+    );
+    assert.equal(cache.size(), 0);
+  }
+});
+
+test('expectedObjectMask 冷暖校验口径对称：统一拦截非法值且冷路径抛错后缓存保持空', async () => {
+  const size = 4;
+  const { probe, renders } = createProbe({ width: size, height: size, frames: 1 });
+  const badMasks = [false, 0, '', new Float32Array(size * size), new Uint32Array(size * size - 1)];
+
+  for (const expectedObjectMask of badMasks) {
+    const coldCache = createExecutorDigestCache();
+    await assert.rejects(
+      probe({ cache: coldCache, expectedObjectMask }),
+      { name: 'CoreError', code: 'INVALID_ARGUMENT', path: '/expectedObjectMask' },
+    );
+    assert.equal(coldCache.size(), 0, '非法 expectedObjectMask 抛错后缓存不得残留条目');
+  }
+  assert.equal(renders.length, 0);
+
+  const warmCache = createExecutorDigestCache();
+  const valid = await probe({ cache: warmCache, expectedObjectMask: buildMask(size, size) });
+  assert.equal(warmCache.size(), 1);
+  assert.equal(valid.frames[0].iou, 1);
+
+  for (const expectedObjectMask of badMasks) {
+    await assert.rejects(
+      probe({ cache: warmCache, expectedObjectMask }),
+      { name: 'CoreError', code: 'INVALID_ARGUMENT', path: '/expectedObjectMask' },
+    );
+  }
+  assert.equal(warmCache.size(), 1);
+  assert.equal(renders.length, 1);
+});
+
+test('cache.clear() 同步释放掩码账本引用并重置预算记账', async () => {
+  const size = 64;
+  const frames = 2;
+  const maskBytes = size * size * 4;
+  const budget = frames * maskBytes;
+  const { probe } = createProbe({ width: size, height: size, frames });
+  const cache = createExecutorDigestCache();
+  const expected = buildMask(size, size);
+
+  v8.setFlagsFromString('--expose_gc');
+  const gc = vm.runInNewContext('gc');
+  const first = await probe({ cache, expectedObjectMask: expected, maxMaskBytes: budget });
+  const coords0 = { lockHash: first.lockHash, shotId: 's1', frame: 0, executorDigest: DIGEST, aov: AOV };
+  const maskRef = new WeakRef(cache.get(coords0).objectMask);
+  assert.ok(maskRef.deref() instanceof Uint32Array);
+
+  cache.clear();
+  assert.equal(cache.size(), 0);
+  for (let round = 0; round < 3; round++) {
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+  }
+  assert.equal(maskRef.deref(), undefined, 'cache.clear() 后掩码账本不得继续强引用已清理条目');
+
+  const second = await probe({ cache, expectedObjectMask: expected, maxMaskBytes: budget });
+  const retained = retainedMasks(cache, second);
+  assert.equal(retained.total, budget);
+  assert.deepEqual(retained.held, [0, 1]);
 });
