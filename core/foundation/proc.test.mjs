@@ -547,7 +547,7 @@ test('Linux 实测与失败路径清理：Z 态僵尸进程组可无错收割，
     const zpidFile = path.join(dir, 'zpid');
     const keeper = childProcess.spawn(
       NODE,
-      ['-e', 'const { spawn } = require("node:child_process"); const fs = require("node:fs"); const z = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { detached: true, stdio: "ignore" }); fs.writeFileSync(process.argv[1], String(z.pid)); process.kill(process.pid, "SIGSTOP");', zpidFile],
+      ['-e', 'const { spawn } = require("node:child_process"); const fs = require("node:fs"); const z = spawn("sh", ["-c", "exec sleep 30"], { detached: true, stdio: "ignore" }); fs.writeFileSync(process.argv[1], String(z.pid)); process.kill(process.pid, "SIGSTOP");', zpidFile],
       { stdio: 'ignore' },
     );
     let zpid = 0;
@@ -572,7 +572,13 @@ test('Linux 实测与失败路径清理：Z 态僵尸进程组可无错收割，
     REAL_KILL(-zpid, 'SIGKILL');
     const waitZombie = performance.now() + 3_000;
     while (performance.now() < waitZombie) {
-      if (readProcStat(zpid)?.state === 'Z') break;
+      if (readProcStat(zpid)?.state === 'Z') {
+        const tids = await fs.readdir(`/proc/${zpid}/task`).catch(() => []);
+        const stats = await Promise.all(
+          tids.filter((id) => /^\d+$/.test(id)).map((id) => fs.readFile(`/proc/${zpid}/task/${id}/stat`, 'utf8').catch(() => '')),
+        );
+        if (stats.every((s) => { const c = s.lastIndexOf(')'); return c < 0 || isZombieOrDead(s.slice(c + 1).trim().split(/\s+/)[0]); })) break;
+      }
       await sleep(20);
     }
     assert.equal(readProcStat(zpid)?.state, 'Z', '被杀后未收尸的子进程必须处于 Z 态');
