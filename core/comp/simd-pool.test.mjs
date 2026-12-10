@@ -439,15 +439,26 @@ test('P2-1 LUT 内容指纹：原地改 lut.table 元素后，单线程 SIMD 与
   }
 });
 
-test('P2-8 空闲线程意外退出：后续 dispatch 在 100ms 内显式报错，不挂满超时', async () => {
-  const pool = createCompPool({ threads: 2, arenaBytes: 1024 * 1024, dispatchTimeoutMs: 30000 });
+test('P2-8 空闲线程意外退出：后续 dispatch 走 _failFast 立即报错，不进入等待队列', async (t) => {
+  const pool = createCompPool({ threads: 2, arenaBytes: 1024 * 1024, dispatchTimeoutMs: 5000 });
   try {
     pool.waitReady(5000);
     await pool.workers[0].terminate();
-    const started = Date.now();
-    assert.throws(() => pool.dispatch(POOL_OP.LUT1D_F32, 65536), (e) => e.code === 'usage.bad-argument');
-    const elapsed = Date.now() - started;
-    assert.ok(elapsed < 100, `空闲退出后的 dispatch 应立即报错，实测 ${elapsed}ms`);
+    assert.equal(pool.closed, true, '空闲工作线程退出回调应已立即关闭池');
+    assert.notEqual(Atomics.load(pool.ctrl, 64), 0, 'FAILED 槽必须已置位');
+    const epochBefore = Atomics.load(pool.ctrl, 0);
+    const finishSpy = t.mock.method(pool, '_finishDispatch');
+    const waitSpy = t.mock.method(Atomics, 'wait');
+    const started = performance.now();
+    assert.throws(
+      () => pool.dispatch(POOL_OP.LUT1D_F32, 65536),
+      (e) => e.code === 'usage.bad-argument' && /意外退出/.test(e.message) && !/超时/.test(e.message),
+    );
+    const elapsed = performance.now() - started;
+    t.diagnostic(`idle-exit dispatch fail-fast = ${elapsed.toFixed(3)} ms`);
+    assert.equal(finishSpy.mock.callCount(), 0, '空闲退出后 dispatch 不得进入 _finishDispatch');
+    assert.equal(waitSpy.mock.callCount(), 0, '空闲退出后 dispatch 不得阻塞在 Atomics.wait');
+    assert.equal(Atomics.load(pool.ctrl, 0), epochBefore, '空闲退出后 dispatch 不得递增 EPOCH');
     assert.equal(pool.closed, true);
   } finally {
     pool.close();

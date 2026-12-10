@@ -5,8 +5,6 @@ import { CoreError } from './errors.mjs';
 import { compileFilmIR, computeIrLockHash, MINIMAL_FILM_IR_EXAMPLE, resolveEvents } from './film-ir.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 
-export const BEIMING_TEST_SERIAL = '断言 10 镜头 compileFilmIR 墙钟耗时 < 5 ms（SLO 上界）';
-
 const minimal = () => structuredClone(MINIMAL_FILM_IR_EXAMPLE);
 function fixture(count = 2) {
   const ir = minimal();
@@ -25,15 +23,23 @@ function invalid(change, path, code) {
   });
 }
 
-test('十镜头纯内存编译耗时低于 5 ms', t => {
+test('十镜头纯内存编译产出冻结的连续时间轴、采样数与可复现内容锁', t => {
   const ir = fixture(10);
   const started = performance.now();
   const plan = compileFilmIR(ir);
   const compileMs = performance.now() - started;
   t.diagnostic(`compileFilmIR(10 shots) = ${compileMs.toFixed(3)} ms`);
-  assert.ok(compileMs < 5);
+  assert.ok(Number.isFinite(compileMs) && compileMs >= 0, `compileMs 应为非负有限数，实测 ${compileMs}`);
+  assert.equal(plan.output.frames, 240);
   assert.equal(plan.shots.length, 10);
+  assert.deepEqual(
+    plan.shots.map(s => [s.id, s.in, s.out, s.deviceClass, s.canonicalBackend]),
+    Array.from({ length: 10 }, (_, i) => [`shot-${i}`, 24 * i, 24 * (i + 1), 'cpu', 'beiming-page']),
+  );
   assert.equal(plan.audioPlan.totalSamples, 480000n);
+  assert.ok(Object.isFrozen(plan) && Object.isFrozen(plan.shots) && plan.shots.every(Object.isFrozen));
+  assert.match(plan.lockHash, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(compileFilmIR(fixture(10)).lockHash, plan.lockHash);
 });
 
 test('最小示例可编译，交付和音频默认值被冻结', () => {

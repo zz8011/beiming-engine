@@ -9,20 +9,59 @@ import { Writable } from 'node:stream';
 import { LOG_FIELDS, SLOW_FRAME_MS, STDERR_TAIL_BYTES, createLogger, redactForExternal, redactSecrets, redactedStderrTail, tailBytes } from './logger.mjs';
 import { SECRET_TEXT } from './redact-json.mjs';
 
-export const BEIMING_TEST_SERIAL = '验证 100KB 非匹配长串脱敏的线性耗时上界（防 ReDoS），需独占串行避免并发抖动';
+function hasNestedQuantifier(source) {
+  const isQuantifier = (ch) => ch === '+' || ch === '*' || ch === '{';
+  const groupHasQuantifier = [];
+  let inClass = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\') { i++; continue; }
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') { inClass = true; continue; }
+    if (ch === '(') { groupHasQuantifier.push(false); continue; }
+    if (ch === ')') {
+      const innerHadQuantifier = groupHasQuantifier.pop() ?? false;
+      const next = source[i + 1];
+      if (innerHadQuantifier && isQuantifier(next)) return true;
+      if ((innerHadQuantifier || isQuantifier(next)) && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      continue;
+    }
+    if (isQuantifier(ch) && groupHasQuantifier.length > 0) {
+      groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+    }
+  }
+  return false;
+}
 
-test('长串脱敏：100KB 以内的非匹配文本在 100 ms 内返回', () => {
+test('长串脱敏：全部规则无嵌套量词与键名中部重入（防 ReDoS），100KB 非匹配与尾部凭据均精确处理', (t) => {
+  for (const [index, [re]] of SECRET_TEXT.entries()) {
+    assert.ok(re instanceof RegExp && re.global, `SECRET_TEXT[${index}] 必须是带 g 标志的正则`);
+    assert.equal(hasNestedQuantifier(re.source), false, `SECRET_TEXT[${index}] 不得含嵌套量词：${re.source}`);
+  }
   const keyPattern = new RegExp(SECRET_TEXT[5][0]);
-  keyPattern.lastIndex = 1;
-  assert.equal(keyPattern.test('custom_key=value'), false, '通用后缀规则不能从键名中间重新匹配');
-  for (const text of ['-'.repeat(50000), 'a_'.repeat(50000)]) {
+  keyPattern.lastIndex = 0;
+  assert.equal(keyPattern.test('custom_key=value'), true, '通用后缀规则在合法键名起点必须正常匹配');
+  for (const sample of ['custom_key=value', '--_key=value', 'a_b_key=value', 'a-b_key=value']) {
+    for (const startIndex of [1, 2]) {
+      keyPattern.lastIndex = startIndex;
+      assert.equal(keyPattern.test(sample), false, `通用后缀规则不能从 ${sample} 下标 ${startIndex} 重新匹配`);
+    }
+  }
+  for (const text of ['-'.repeat(50000), 'a_'.repeat(50000), 'a-'.repeat(50000)]) {
     for (const [redact, expected] of [[redactSecrets, text], [redactedStderrTail, text.slice(-STDERR_TAIL_BYTES)]]) {
       const start = performance.now();
       const result = redact(text);
       const elapsed = performance.now() - start;
+      t.diagnostic(`${redact.name}(${text.length}B non-match) = ${elapsed.toFixed(3)} ms`);
+      assert.ok(Number.isFinite(elapsed) && elapsed >= 0);
       assert.equal(result, expected);
-      assert.ok(elapsed < 100, `${redact.name} 处理 ${text.length} 字节耗时 ${elapsed} ms`);
     }
+    const withTailSecret = `${text} custom_key=secret999`;
+    const expectedRedacted = `${text} custom_key=[已脱敏]`;
+    assert.equal(redactSecrets(withTailSecret), expectedRedacted);
+    assert.equal(redactedStderrTail(withTailSecret), tailBytes(expectedRedacted));
   }
 });
 
