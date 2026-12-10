@@ -375,21 +375,59 @@ class FileLockContentionTest(unittest.TestCase):
             for timeout in (0, 0.05):
                 with self.subTest(timeout=timeout):
                     held = threading.Event()
+                    release = threading.Event()
+                    released = threading.Event()
+                    acquire_timeouts: list[float] = []
 
-                    def hold():
-                        with _file_lock._lock_file(target):
-                            held.set()
-                            time.sleep(0.25)
+                    class _RecordingLock:
+                        def __init__(self):
+                            self._lock = threading.Lock()
 
-                    owner = _start_thread(hold)
-                    self.assertTrue(held.wait(1))
-                    start = time.monotonic()
-                    with self.assertRaises(TimeoutError), _file_lock._lock_file(target, timeout=timeout):
-                        self.fail('竞争线程进入了临界区')
-                    elapsed = time.monotonic() - start
-                    self.assertGreaterEqual(elapsed, timeout * 0.9)
-                    self.assertLess(elapsed, timeout + 0.1)
-                    owner.result(timeout=1)
+                        def acquire(self, blocking=True, timeout=-1):
+                            acquire_timeouts.append(timeout)
+                            return self._lock.acquire(blocking, timeout)
+
+                        def release(self):
+                            return self._lock.release()
+
+                    class _TrackingMutexMap(dict):
+                        def setdefault(self, key, default=None):
+                            if key not in self:
+                                self[key] = _RecordingLock()
+                            return self[key]
+
+                    def hold(
+                        held_ev=held,
+                        release_ev=release,
+                        released_ev=released,
+                    ):
+                        try:
+                            with _file_lock._lock_file(target):
+                                held_ev.set()
+                                self.assertTrue(release_ev.wait(5), '持锁线程超时前未收到释放信号')
+                        finally:
+                            released_ev.set()
+
+                    with mock.patch.object(_file_lock, '_MUTEXES', _TrackingMutexMap()):
+                        owner = _start_thread(hold)
+                        try:
+                            self.assertTrue(held.wait(2))
+                            acquire_timeouts.clear()
+                            start = time.monotonic()
+                            with self.assertRaises(TimeoutError), _file_lock._lock_file(target, timeout=timeout):
+                                self.fail('竞争线程进入了临界区')
+                            elapsed = time.monotonic() - start
+                            self.assertGreaterEqual(elapsed, timeout * 0.9)
+                            self.assertFalse(released.is_set(), '竞争线程应在持锁方释放前超时返回')
+                            self.assertFalse(owner.done(), '竞争线程超时返回时持锁线程应仍在临界区内')
+                            self.assertEqual(len(acquire_timeouts), 1)
+                            self.assertGreaterEqual(acquire_timeouts[0], 0.0)
+                            self.assertLessEqual(acquire_timeouts[0], timeout)
+                        finally:
+                            release.set()
+                        owner.result(timeout=2)
+                        with _file_lock._lock_file(target, timeout=0):
+                            pass
 
     @unittest.skipIf(os.name == 'nt', 'POSIX flock 语义')
     def test_posix_kernel_contention_respects_deadline_and_propagates_ebadf(self):
@@ -406,23 +444,34 @@ class FileLockContentionTest(unittest.TestCase):
                     flock(fd, flags)
 
                 for timeout in (0, 0.05):
+                    now = [100.0]
+                    sleeps: list[float] = []
+
+                    def fake_monotonic(clock=now):
+                        return clock[0]
+
+                    def fake_sleep(dt, clock=now, recorded=sleeps):
+                        self.assertGreater(dt, 0)
+                        recorded.append(dt)
+                        clock[0] += dt
+
                     with (
                         self.subTest(timeout=timeout),
                         mock.patch.object(fcntl, 'flock', side_effect=nonblocking_flock) as acquire,
-                        mock.patch.object(time, 'sleep', wraps=time.sleep) as sleep,
+                        mock.patch.object(_file_lock.time, 'monotonic', side_effect=fake_monotonic),
+                        mock.patch.object(_file_lock.time, 'sleep', side_effect=fake_sleep) as sleep,
                     ):
-                        start = time.monotonic()
                         with self.assertRaises(TimeoutError) as ctx, _file_lock._lock_file(target, timeout=timeout):
                             self.fail('内核仍持有互斥锁')
-                        elapsed = time.monotonic() - start
                         self.assertIsInstance(ctx.exception.__cause__, OSError)
-                        self.assertGreaterEqual(elapsed, timeout * 0.9)
-                        self.assertLess(elapsed, timeout + 0.1)
+                        self.assertAlmostEqual(now[0] - 100.0, timeout)
                         if timeout == 0:
                             acquire.assert_called_once()
                             sleep.assert_not_called()
                         else:
+                            self.assertGreaterEqual(acquire.call_count, 2)
                             self.assertTrue(sleep.called)
+                            self.assertAlmostEqual(sum(sleeps), timeout)
 
             bad_fd = OSError(errno.EBADF, 'Bad file descriptor')
             with (
