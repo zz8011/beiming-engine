@@ -8,7 +8,7 @@ import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, invalid, newRunId
 import { CONTRACT_VERB_NAMES, buildToolDefinitions, resolveRetiredRoute } from './contract.mjs';
 import { createV4ControlPlane } from './server.mjs';
 import { isAutomatedActor, normalizePrincipal } from './server-helpers.mjs';
-import { sanitizeTransportCall, wireValue } from './transport.mjs';
+import { resolveSandboxPath, sanitizeTransportCall, wireValue } from './transport.mjs';
 
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const json = { description: 'JSON 对象或受控沙箱内路径' };
@@ -115,7 +115,7 @@ function filmIdArg(args) {
   return args.filmId;
 }
 
-// 只读 compile（read / explain / dryRun / view 读取）必须有合法非空 filmId：缺失即 INVALID_ARGUMENT（P1-4），
+// 只读 compile（read / explain / dryRun / view 读取）必须有合法非空 filmId：缺失即 INVALID_ARGUMENT，
 // 绝不穿透到 compileOpen / POST /v1/films 静默新建影片工作区。
 function readFilmIdArg(name, args) {
   const filmId = filmIdArg(args);
@@ -136,7 +136,7 @@ async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
       const errObj = data?.errors?.[0] ?? data?.error ?? {};
       const code = errObj.code ?? 'INTERNAL_BUG';
       const err = attachEnvelope(new CoreError({ code, path: errObj.path ?? urlPath, message: errObj.message ?? `HTTP ${res.status}` }));
-      // 原样保留远程错误契约：code / legacyCode / exitCode / httpStatus / refusalKeep 与直连控制面路径严格一致（P1-5），
+      // 原样保留远程错误契约：code / legacyCode / exitCode / httpStatus / refusalKeep 与直连控制面路径严格一致，
       // 否则 NOT_FOUND、CONFLICT_FILM_EXISTS 等未登记 canonical 表的码会被抹平成 INTERNAL_BUG。
       err.code = code;
       err.legacyCode = errObj.legacyCode ?? err.legacyCode;
@@ -177,7 +177,7 @@ async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
   throw invalid('已知 v4 动词', '/name', name);
 }
 
-async function dispatchInProcess(plane, name, args, principal) {
+async function dispatchInProcess(plane, name, args, principal, opts) {
   const filmId = readFilmIdArg(name, args);
   if (name === 'capabilities') return plane.capabilities({ view: args.view ?? 'router' });
   if (name === 'index') {
@@ -192,6 +192,10 @@ async function dispatchInProcess(plane, name, args, principal) {
   }
   if (name === 'probe') return plane.probe(filmId, args);
   if (name === 'run') return plane.runAction(filmId, args, principal);
+  if (name === 'inspect' && !filmId && typeof args.target === 'string') {
+    const safeTarget = await resolveSandboxPath(opts.sandboxRoot ?? opts.allowedDir ?? null, args.target, { mode: 'read', at: '/target' });
+    return plane.inspectFilm(filmId, { ...args, target: safeTarget }, { principal });
+  }
   if (name === 'inspect') return plane.inspectFilm(filmId, args);
   if (name === 'diff') {
     if (args.op === 'compare' || (args.runA && args.runB)) return plane.diffFilms(filmId, args);
@@ -252,7 +256,7 @@ export function createV4McpServer(opts = {}) {
 
     try {
       if (!principal) throw principalRefusal();
-      return response(id, { content: [{ type: 'text', text: JSON.stringify(wireValue(remote ? await dispatchRemoteHttp(remote.apiUrl, remote.apiToken, name, rawArgs, principal) : await dispatchInProcess(plane, name, rawArgs, principal))) }] });
+      return response(id, { content: [{ type: 'text', text: JSON.stringify(wireValue(remote ? await dispatchRemoteHttp(remote.apiUrl, remote.apiToken, name, rawArgs, principal) : await dispatchInProcess(plane, name, rawArgs, principal, opts))) }] });
     } catch (error) {
       return toolErrorResult(id, toolErrorEnvelope(opts, error, `/tools/${name}`));
     }

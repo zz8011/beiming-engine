@@ -21,7 +21,7 @@ import { createV4ControlPlane, createV4HttpHandler } from './server.mjs';
 export function resolveBeimingHome(opts = {}) {
   if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(opts.dataDir);
   if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(opts.homeDir);
-  // 未显式注入 env 时继承进程环境：BEIMING_HOME 属按次注入的 home 覆盖，不在 config.mjs 的 ENV_SCHEMA 登记表内，
+  // 未显式注入 env 时继承进程环境：BEIMING_HOME 已在 config.mjs 的 ENV_SCHEMA 登记，
   // 故不直读 process.env，而是按同 raea-worker.mjs 的 env 继承约定取环境副本后读取。
   const env = opts.env ?? { ...process.env };
   if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(env.BEIMING_HOME);
@@ -97,7 +97,7 @@ export async function ensureSecureHome(homeDir) {
   return { homeDir };
 }
 
-/** 令牌读取/首次生成/0o600 原子落盘：必须在 acquireFileLock 临界区内调用，否则并发冷启会各生成一份令牌（P1-1）。 */
+/** 令牌读取/首次生成/0o600 原子落盘：必须在 acquireFileLock 临界区内调用，否则并发冷启会各生成一份令牌。 */
 export async function readOrCreateToken(homeDir) {
   const tokenPath = path.join(homeDir, 'token');
   let token = (await lstatRealFile(tokenPath, '/mcp/connect/token')) ? (await fs.readFile(tokenPath, 'utf8')).trim() : '';
@@ -166,7 +166,7 @@ async function closeServer(server) {
   return true;
 }
 
-// 回环 HTTP 服务器包装层：在 v4 handler 之前拦截 Bearer 令牌校验的内部停机端点（P1-2），
+// 回环 HTTP 服务器包装层：在 v4 handler 之前拦截 Bearer 令牌校验的内部停机端点，
 // 最后一位非所有者客户端在锁内把 refCount 减到 0 时经此路径关闭所有者监听，跨进程同样生效。
 function createLoopbackDaemonServer(opts = {}) {
   const controlPlane = opts.controlPlane ?? createV4ControlPlane(opts);
@@ -204,7 +204,7 @@ export async function connectSingletonDaemon(opts = {}) {
   let tokenPath;
   const release = await acquireFileLock(lockPath);
   try {
-    // 令牌读取/生成在锁临界区内：并发冷启只会有一个进程生成令牌并落盘，其余进程读到同一份（P1-1）。
+    // 令牌读取/生成在锁临界区内：并发冷启只会有一个进程生成令牌并落盘，其余进程读到同一份。
     ({ token, tokenPath } = await readOrCreateToken(homeDir));
     const existing = await readDaemonState(statePath);
     if (isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url)) {
@@ -229,7 +229,7 @@ export async function connectSingletonDaemon(opts = {}) {
   }
 
   let disconnected = false;
-  // 所有者：直接关本进程监听；非所有者：经带令牌的内部停机端点关掉所有者监听，0 句柄泄漏（P1-2）。
+  // 所有者：直接关本进程监听；非所有者：经带令牌的内部停机端点关掉所有者监听，0 句柄泄漏。
   async function stopOwnerDaemon() {
     if (server?.listening) return closeServer(server);
     if (state && isLoopbackDaemonUrl(state.url)) {

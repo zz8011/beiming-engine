@@ -328,3 +328,29 @@ test('CLI：mcp v4 与 mcp connect --data-dir 走 stdio，stdout 只承载 JSON-
   assert.equal(JSON.parse(flag.getOut()).errors[0].code, 'INVALID_ARGUMENT');
   assert.match(JSON.parse(flag.getOut()).errors[0].message, /--data-dir/);
 });
+
+test('R2-P1-1：createV4McpServer inspect({target}) 先沙箱校验，未配/越界拒收、沙箱内放行', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-mcp-sandbox-');
+  const sandboxRoot = path.join(base, 'sandbox');
+  await fs.mkdir(sandboxRoot);
+  const box = (type) => { const b = Buffer.alloc(8); b.writeUInt32BE(8, 0); b.write(type, 4); return b; };
+  const mp4 = Buffer.concat([box('ftyp'), box('moov'), box('mdat')]);
+  await fs.writeFile(path.join(sandboxRoot, 'ok.mp4'), mp4);
+  await fs.writeFile(path.join(base, 'secret.mp4'), mp4);
+
+  // (1) 未配 sandboxRoot/allowedDir：inspect({ target }) 一律 PERMISSION_DENIED 拒收
+  refused(await call(createV4McpServer(), 1, 'inspect', { target: path.join(sandboxRoot, 'ok.mp4') }), 'PERMISSION_DENIED');
+
+  // (2) 配 sandboxRoot：沙箱外绝对路径与 ../ 穿越路径 PERMISSION_DENIED 拒收
+  const mcp = createV4McpServer({ sandboxRoot });
+  refused(await call(mcp, 2, 'inspect', { target: path.join(base, 'secret.mp4') }), 'PERMISSION_DENIED');
+  refused(await call(mcp, 3, 'inspect', { target: path.join('..', 'secret.mp4') }), 'PERMISSION_DENIED');
+
+  // (3) 沙箱内合法文件放行（isError 非 true），既有 inspect({ filmId }) 与内存对象 target 不受破坏
+  const okRes = await mcp.handleMessage(frame('tools/call', 4, { name: 'inspect', arguments: { target: 'ok.mp4' } }));
+  assert.equal(okRes.result.isError, undefined);
+  assert.equal(JSON.parse(okRes.result.content[0].text).specs.faststart, true);
+  assert.equal((await call(mcp, 5, 'compile', { op: 'open', id: 'f_s' })).rev, 1);
+  assert.equal((await call(mcp, 6, 'inspect', { filmId: 'f_s' })).ok, true);
+  assert.equal((await call(mcp, 7, 'inspect', { target: { frames: [] } })).specs.source, 'memory');
+});
