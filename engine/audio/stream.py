@@ -493,7 +493,8 @@ def _knee_raw(over, slope, knee_db, half_k, inv_2k):
 
 def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a_rel, det_state, env_state):
     """检测器功率用 lfilter 向量化（_det_pow_chunk）；检测器电平与软膝 raw 无状态，整段先提到循环外算好，
-    raw == 0.0 零衰减段严格走释放支路以 lfilter 向量化，循环里只剩活跃段的起音/释放包络递归，float64 算术与原 numba 版精度一致（<= 1e-13）。"""
+    raw == 0.0 零衰减段严格走释放支路以 lfilter 向量化，循环里只剩活跃段的起音/释放包络递归，float64 算术与原 numba 版精度一致（<= 1e-13）。
+    raw 含非有限值（侧链坏样本）时整段走标量循环：NaN 参与比较恒为 False，快路会把它当成零衰减，标量循环才与整段算法同解。"""
     n = sc_sq.shape[0]
     det_arr, det = _det_pow_chunk(sc_sq, a_det, det_state)
     env_db = float(env_state)
@@ -505,7 +506,7 @@ def _glue_env_chunk(sc_sq, threshold_db, slope, knee_db, cap_gr, a_det, a_att, a
     raw_arr = _knee_raw(10.0 * np.log10(det_arr + 1e-24) - threshold_db, slope, knee_db, half_k, inv_2k)
     if n == 0:
         return np.empty(0, dtype=np.float64), det, env_db
-    if env_db >= 0.0 and 0.0 <= a_rel <= 1.0:
+    if env_db >= 0.0 and 0.0 <= a_rel <= 1.0 and np.isfinite(raw_arr).all():
         nz = np.flatnonzero(raw_arr > 0.0)
         if len(nz) == 0:
             if env_db == 0.0:

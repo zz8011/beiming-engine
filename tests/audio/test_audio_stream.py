@@ -3,6 +3,8 @@
 
   · 分块积分响度 / 真峰值 = meter 的整段计算（差 < 1e-9）；块大小随便切（7.3 秒、1 秒、不整除）结果都一样；
   · 分块限制器 = dsp.tp_limit（逐样本差 < 1e-10，实测约 1e-12：分块只改变均值滤波的求和顺序）；分块 loudness_to = mixing.loudness_to（总增益差 < 1e-6 dB，样本差 < 1e-9）；
+    释放尾巴 v < 1.0 的状态跨块带过瞬时增益恒为 1.0 的安静平台，平台段照常与整段一致；
+  · 流式粘合压缩 = mixing.bus_glue_compress：侧链混进 NaN 时两边同解（NaN 自坏样本起传到结尾，不被当成零衰减）；
   · Bus.place（float64 总线）与 mixing.at 逐样本相同；float32 总线与 float64 的差 ≤ 1e-7（说明：float32 有 24 位尾数，
     满幅附近一个最低位约 6e-8，比 24 bit PCM 的量化步长 1.2e-7 还小）；
   · bed 长底层确定（同种子同结果），交叉处总功率不塌（等功率交叉，白噪声底层的交叉段与两侧差 < 0.5 dB）；
@@ -57,6 +59,41 @@ class Equivalence(unittest.TestCase):
         y = hot.copy()
         S.limit(y, -1.0, look=0.004, rel=0.10, chunk_s=3.3)
         self.assertLess(float(np.abs(y - ref).max()), 1e-10)      # 分块只改变均值滤波的求和顺序（实测约 1e-12）
+
+    def test_limiter_release_state_carries_over_quiet_plateaus(self):
+        """稀疏响声之间的安静平台（瞬时增益恒为 1.0）：释放尾巴 v < 1.0 跨块带过去，平台段从这份状态继续释放，
+        与整段 tp_limit 逐样本一致；块长取非整数倍，让块边界落进平台里"""
+        x = H.music_like(7.9, seed=5) * 0.05                   # 底噪远低于上限：响声之外瞬时增益恒为 1.0
+        t = np.arange(H.N(0.004)) / H.SR
+        click = 1.6 * np.sin(2 * np.pi * 3100.0 * t) * np.exp(-t / 0.0008)
+        for t0 in (0.5, 2.3, 4.1, 5.9):
+            s = H.N(t0)
+            x[s:s + len(click)] += click[:, None]
+        pk = S.peak_envelope(x, 4)
+        ref, g_ref = dsp.tp_limit(x.copy(), -1.0, look=0.004, rel=0.10)
+        for chunk_s in (0.6, 1.7, 3.3):
+            a = H.N(chunk_s)
+            self.assertEqual(min(1.0, dsp.undb(-1.0) / pk[a]), 1.0, f'块长 {chunk_s}：第一个块边界落在瞬时增益为 1.0 的平台上')
+            self.assertLess(g_ref[a], 1.0, f'块长 {chunk_s}：第一个块边界上包络还在释放中（v < 1.0）')
+            y = x.copy()
+            S.limit(y, -1.0, look=0.004, rel=0.10, chunk_s=chunk_s)
+            self.assertLess(float(np.abs(y - ref).max()), 1e-10, f'块长 {chunk_s}')
+
+    def test_bus_glue_nan_sidechain_matches_whole_segment(self):
+        """侧链混进 NaN：流式粘合压缩与整段算法同解——自第一个坏样本起衰减量是 NaN、一路传到结尾，
+        不被向量化快路当成零衰减放行成"没压缩"；坏样本之前照常，块长不影响结果"""
+        kw = dict(threshold_db=-18.0, ratio=2.0, sc_hpf_hz=110.0)
+        x = H.music_like(9.1, seed=23) * 0.01                # 整段低于门限：没有坏样本时衰减量恒为 0
+        k = H.N(5.0)
+        x[k, 0] = np.nan
+        ref, gr_ref = mixing.bus_glue_compress(x.copy(), **kw)
+        self.assertTrue(np.isfinite(gr_ref[:k]).all() and np.isnan(gr_ref[k:]).all(), '整段参考：NaN 自坏样本起传到结尾')
+        for chunk_s in (1.3, 2.7, 10.0):
+            y, gr = S.bus_glue_compress(x.copy(), chunk_s=chunk_s, **kw)
+            self.assertTrue(np.array_equal(np.isnan(gr), np.isnan(gr_ref)), f'块长 {chunk_s}：衰减量的 NaN 位置')
+            self.assertTrue(np.array_equal(np.isnan(y), np.isnan(ref)), f'块长 {chunk_s}：样本的 NaN 位置')
+            self.assertLess(float(np.abs(gr[:k] - gr_ref[:k]).max()), 1e-9, f'块长 {chunk_s}：坏样本之前的衰减量')
+            self.assertLess(float(np.abs(y[:k] - ref[:k]).max()), 1e-9, f'块长 {chunk_s}：坏样本之前的样本')
 
     def test_loudness_to_matches_mixing(self):
         ref, g_ref, _ = mixing.loudness_to(self.x.copy(), -14.0, -1.0)
