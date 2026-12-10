@@ -297,6 +297,17 @@ function hasEnvSignal(env, keys) {
   return keys.some((k) => Boolean(env[k] && String(env[k]).trim()));
 }
 
+/** EXP-PR59-P2-2：复制并递归冻结共享元数据——对外清册与模块级常量不再共享可变容器，调用方就地变异只会抛 TypeError。 */
+function frozenCopy(value) {
+  if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, inner] of Object.entries(value)) out[key] = frozenCopy(inner);
+    return Object.freeze(out);
+  }
+  return value;
+}
+
 /**
  * 构建 capabilities/1.0 完整能力边界清册。
  * 绝不直读 process.env，绝不回传宿主绝对路径或凭据值。
@@ -321,8 +332,8 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
       builtin: bp.builtin,
       available,
       status: available ? 'available' : 'adapter-required',
-      aov: bp.aov,
-      sceneQuery: bp.sceneQuery,
+      aov: frozenCopy(bp.aov),
+      sceneQuery: frozenCopy(bp.sceneQuery),
     });
   });
 
@@ -352,12 +363,12 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
     workspaceMode: root ? 'local' : 'virtual',
     renderModes: RENDER_MODES,
     backends: Object.freeze(backendRows),
-    domains: DOMAINS,
-    canDo: CAN_DO,
-    cannotDo: CANNOT_DO,
-    rejectedDirections: REJECTED_DIRECTIONS,
-    spendApprovalRequired: SPEND_APPROVAL_REQUIRED,
-    verbs: CANONICAL_VERBS,
+    domains: frozenCopy(DOMAINS),
+    canDo: frozenCopy(CAN_DO),
+    cannotDo: frozenCopy(CANNOT_DO),
+    rejectedDirections: frozenCopy(REJECTED_DIRECTIONS),
+    spendApprovalRequired: frozenCopy(SPEND_APPROVAL_REQUIRED),
+    verbs: frozenCopy(CANONICAL_VERBS),
     packProviders: Object.freeze(registeredPacks),
     runtimeHints: Object.freeze({
       ffmpegConfigured: hasEnvSignal(safeEnv, ['FFMPEG']),
@@ -403,8 +414,24 @@ export function buildCapabilitiesRouter(capsInput = null) {
     nextStep: 'index.search(query, { ns, backends, costBand }) -> index.get(id, { sections }) -> compile -> probe -> run -> inspect',
   };
 
-  if (estimateTokens(JSON.stringify(router)) >= ROUTER_TOKEN_LIMIT) {
+  const tokensOf = () => estimateTokens(JSON.stringify(router));
+  if (tokensOf() >= ROUTER_TOKEN_LIMIT) {
     delete router.nextStep;
+  }
+  if (tokensOf() >= ROUTER_TOKEN_LIMIT) {
+    // EXP-PR59-P2-3：硬预算兜底——运行时注入后端可达数百个，单步删 nextStep 不够时收起注入后端在 renderModes 里的
+    // 逐项枚举（规范后端保留）并复检，直到回到 < 1,500 tok；完整清册仍由 capabilities 视图（?view=capabilities）提供。
+    const isInjected = (entry) => !CANONICAL_BACKEND_IDS.includes(entry.replace(/\(spi\)$/, ''));
+    let omitted = 0;
+    for (const entries of Object.values(modeMap)) {
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        if (tokensOf() < ROUTER_TOKEN_LIMIT) break;
+        if (!isInjected(entries[i])) continue;
+        entries.splice(i, 1);
+        // 计数标记自身也计入 token：先落标记再复检，避免「裁完才加标记」又顶破硬预算。
+        router.renderModesOmitted = omitted += 1;
+      }
+    }
   }
   return Object.freeze(router);
 }

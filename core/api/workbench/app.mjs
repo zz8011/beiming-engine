@@ -195,6 +195,7 @@ export function createWorkbenchApp({
     eventsState,
     audioMixer,
     probeController,
+    cards: Array.isArray(cards) ? cards : [],
     handleEvent,
     selectFrame,
     jumpToQaTarget,
@@ -234,7 +235,46 @@ export function createWorkbenchApp({
   };
 }
 
-function bootstrapBrowserWorkbench() {
+const HYDRATE_TIMEOUT_MS = 8000;
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * EXP-PR116-P2-1：从 `GET /v1/films/:id?view=explain` 的响应提取首个（或指定）镜头的 cards 与当前 rev。
+ * 响应不合规一律返回 null（调用方回落空 cards 冷启动）；非法卡片条目绝不进入工作台。
+ */
+export function hydrateFromExplain(body, { shotId = null } = {}) {
+  if (!isRecord(body) || body.ok === false || !Array.isArray(body.shots)) return null;
+  const shot = body.shots.find((s) => isRecord(s) && s.id === shotId) ?? body.shots.find(isRecord) ?? null;
+  if (!shot) return null;
+  const cards = Array.isArray(shot.cards)
+    ? shot.cards.filter((card) => isRecord(card) && typeof card.use === 'string' && card.use.trim() !== '')
+    : [];
+  const rev = Number.isInteger(body.rev) && body.rev > 0 ? body.rev : 1;
+  return { rev, shotId: typeof shot.id === 'string' && shot.id ? shot.id : 's01', cards };
+}
+
+/** 带令牌（如提供）拉取 explain 并限时：水合失败一律返回 null，绝不阻断工作台挂载。 */
+async function fetchFilmExplain({ fetchImpl, filmId, token, shotId, timeoutMs }) {
+  if (typeof fetchImpl !== 'function') return null;
+  const controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const headers = token ? { authorization: `Bearer ${token}` } : {};
+    const res = await fetchImpl(`/v1/films/${encodeURIComponent(filmId)}?view=explain`, {
+      headers,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res?.ok) return null;
+    return hydrateFromExplain(await res.json(), { shotId });
+  } catch {
+    // 网络 / 超时 / 解析失败：Fail-Open 回落到空 cards 冷启动，错误由后续 SSE 与提交路径自行上报。
+    return null;
+  } finally {
+    if (timer != null) clearTimeout(timer);
+  }
+}
+
+export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, hydrateTimeoutMs = HYDRATE_TIMEOUT_MS } = {}) {
   const doc = globalThis.document;
   const rootEl = doc?.getElementById?.('workbench-root');
   if (!rootEl) return null;
@@ -242,7 +282,24 @@ function bootstrapBrowserWorkbench() {
   const params = new URLSearchParams(search);
   const filmId = params.get('film') ?? 'demo';
   const token = params.get('token') ?? '';
-  const app = createWorkbenchApp({ rootEl, filmId, token });
+  // ?token= 只读一次即从地址栏清洗：不留在历史记录、截图与分享出去的链接里；内存中的 token 继续用于 API 鉴权。
+  if (token && params.has('token') && typeof globalThis.history?.replaceState === 'function') {
+    params.delete('token');
+    const query = params.toString();
+    const { pathname = '', hash = '' } = globalThis.location ?? {};
+    globalThis.history.replaceState(null, '', `${pathname}${query ? `?${query}` : ''}${hash}`);
+  }
+  // EXP-PR116-P2-1：先水合再挂载——浏览器直开 /workbench/?film= 不再恒以 cards=[] / rev=1 冷启动。
+  const hydrated = filmId
+    ? await fetchFilmExplain({ fetchImpl, filmId, token, shotId: params.get('shot'), timeoutMs: hydrateTimeoutMs })
+    : null;
+  const app = createWorkbenchApp({
+    rootEl,
+    filmId,
+    token,
+    fetchImpl,
+    ...(hydrated ? { initialRev: hydrated.rev, initialShotId: hydrated.shotId, cards: hydrated.cards } : {}),
+  });
   if (filmId) app.connect();
   return app;
 }

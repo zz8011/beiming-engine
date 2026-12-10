@@ -128,3 +128,36 @@ test('零宿主路径与密钥泄漏：传入敏感 root 与 env 绝不出现在
   const pt = caps.backends.find((b) => b.id === 'beiming-pt');
   assert.equal(pt?.available, true);
 });
+
+// EXP-PR59-P2-2：共享元数据仅浅冻结，调用方可就地变异 cannotDo[0].refusalCode / backend.aov 污染后续调用（本用例须排在文件末尾）。
+test('EXP-PR59-P2-2: 共享元数据深冻结，就地变异 cannotDo / backend.aov 抛 TypeError 且不污染后续调用', () => {
+  const caps = buildCapabilities();
+  assert.throws(() => { caps.cannotDo[0].refusalCode = 'POLLUTED'; }, TypeError);
+  assert.throws(() => { caps.canDo[0].backends.push('POLLUTED'); }, TypeError);
+  assert.throws(() => { caps.domains[0].keyCapabilities.push('POLLUTED'); }, TypeError);
+  const webgpu = caps.backends.find((b) => b.id === 'beiming-webgpu');
+  assert.throws(() => { webgpu.aov.push('POLLUTED'); }, TypeError);
+  assert.throws(() => { webgpu.aov[0] = 'POLLUTED'; }, TypeError);
+  assert.throws(() => { webgpu.sceneQuery[0] = 'POLLUTED'; }, TypeError);
+
+  const again = buildCapabilities();
+  assert.deepEqual(again.backends.find((b) => b.id === 'beiming-webgpu').aov, ['depth', 'normal', 'objectId']);
+  assert.equal(JSON.stringify(buildCapabilitiesRouter(again)).includes('POLLUTED'), false, '变异不得经模块级常量污染后续调用');
+});
+
+// EXP-PR59-P2-3：Router 硬约束 < 1,500 tok；运行时注入后端数百个时单步删 nextStep 不够，必须复检并兜底裁剪。
+test('EXP-PR59-P2-3: 250 个注入后端时 Router 仍 < 1,500 tok，完整清册保留在 capabilities 视图', () => {
+  const injected = Array.from({ length: 250 }, (_, i) => ({ id: `ext.injected-backend-${i}` }));
+  const caps = buildCapabilities({ backends: injected });
+  assert.equal(caps.backends.length, 250 + CANONICAL_BACKEND_IDS.length, '完整后端清册不得被裁剪');
+  const router = buildCapabilitiesRouter(caps);
+  const tokens = estimateTokens(JSON.stringify(router));
+  assert.ok(tokens < ROUTER_TOKEN_LIMIT, `Router 超出硬预算: ${tokens} >= ${ROUTER_TOKEN_LIMIT}`);
+  assert.equal(router.nextStep, undefined, '超限后先摘除 nextStep');
+  assert.ok(router.renderModes['stylized-raster'].includes('beiming-webgpu'), '规范后端不得被兜底裁剪掉');
+  assert.ok(router.renderModes.external.some((id) => id.startsWith('ext.blender')), '规范外部后端同样保留');
+  const kept = router.renderModes.external.filter((id) => id.startsWith('ext.injected-backend-')).length;
+  assert.equal(router.renderModesOmitted + kept, 250, '收起与保留的注入后端数量守恒');
+  assert.ok(router.renderModesOmitted > 0, '确实发生了兜底裁剪');
+  assert.ok(kept > 0, '只裁到回到硬预算为止，不整段丢弃');
+});

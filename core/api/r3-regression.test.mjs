@@ -1849,18 +1849,67 @@ test('P2-Codex-4841003957 方式 B 批次第 0 帧尺寸正确、第 1 帧尺寸
   assert.deepEqual(await fs.readdir(dir), [], '尺寸预校验拒收后输出目录必须零文件残留');
 });
 
+// EXP-PR48-P2-2：既有用例只用 8x8 vs 16x16（宽高同时不符），删掉高度或宽度任一分支校验的变异都能存活；
+// 这里用「宽对高错」「宽错高对」分别钉死 renderFrame 直送与外部执行器批量带回两条路径。
+test('EXP-PR48-P2-2: 仅宽或仅高不符的帧（16x8 / 8x16）在两条路径同样整批拒收且 onPacket 0 帧', async (t) => {
+  for (const [w, h] of [[16, 8], [8, 16]]) {
+    const wrongBackend = validateRenderBackend({
+      id: 'wrong', deviceClass: 'cpu',
+      async open() {
+        return {
+          async renderFrame(frame) { return extPacket(frame, w, h); },
+          async close() {},
+        };
+      },
+    });
+    const spec = baseSpec({
+      output: { size: [16, 16], fps: '24/1', frames: 2 },
+      shots: [{ id: 's0', in: 0, out: 2, backend: 'wrong', module: 'm.mjs', colorRef: 'srgb' }],
+    });
+    const refuses = (err) => {
+      assert.equal(err.code, 'INVALID_ARGUMENT', `${w}x${h}: ${err.message}`);
+      assert.equal(err.path, '/output/size');
+      assert.match(err.message, /16x16/);
+      return true;
+    };
+    await assert.rejects(
+      () => render(spec, { backendRegistry: createRenderBackendRegistry({ builtins: false, backends: [wrongBackend] }) }),
+      refuses,
+    );
+
+    const dir = await tmp(t, `bm-r3-p2-dim-${w}x${h}-`);
+    const executor = { async execute() { return { frames: [extPacket(0, w, h), extPacket(1, w, h)] }; } };
+    let onPacketCalls = 0;
+    await assert.rejects(
+      () => render(spec, {
+        backendRegistry: createRenderBackendRegistry({ builtins: false, backends: [wrongBackend] }),
+        executor,
+        out: path.join(dir, 'batch.raw'),
+        onPacket: () => { onPacketCalls += 1; },
+      }),
+      refuses,
+    );
+    assert.equal(onPacketCalls, 0, `${w}x${h}: 尺寸预校验拒收前不得投递任何帧`);
+    assert.deepEqual(await fs.readdir(dir), [], `${w}x${h}: 拒收后输出目录必须零文件残留`);
+  }
+});
+
 test('stream-sink writeAll 短写补全全部字节，写 0 字节显式抛错', async () => {
   const bytes = Buffer.from('abcdefghij');
   const calls = [];
+  const written = [];
   const fh = {
     async write(buf, offset, length) {
-      calls.push(length);
-      if (calls.length === 1) return { bytesWritten: 3 };
-      return { bytesWritten: length };
+      calls.push([offset, length]);
+      const n = calls.length === 1 ? 3 : length;
+      written.push(Buffer.from(buf.subarray(offset, offset + n)));
+      return { bytesWritten: n };
     },
   };
   assert.equal(await writeAll(fh, bytes), bytes.byteLength);
-  assert.deepEqual(calls, [10, 7]);
+  // EXP-PR48-P2-2：钉死每次续写的 (offset, length) 与实际落盘字节的拼接顺序——offset 恒 0 的变异会写出 abcabcdefgh。
+  assert.deepEqual(calls, [[0, 10], [3, 7]]);
+  assert.equal(Buffer.concat(written).toString('latin1'), 'abcdefghij', '短写补全后落盘内容必须逐字节等于原字节');
 
   const zeroFh = { async write() { return { bytesWritten: 0 }; } };
   await assert.rejects(() => writeAll(zeroFh, bytes), (err) => err.code === 'INVALID_ARGUMENT');

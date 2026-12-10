@@ -18,9 +18,13 @@ export function isLoopbackEndpoint(rawUrl) {
   }
 }
 
+// PR70-P2-1：D08 花费审批闸白名单式——签署身份必须恰为 'human'（与 POST /v1/films/:id/approvals/:aid 落盘的 signedBy 同源），
+// actor 若自报则同样只能是 'human'。黑名单式（仅拒 'agent'）会让 bot / ci 等自报身份绕过人类导演签署。
+const HUMAN_SIGNER = 'human';
+
 function validateHumanSpendApproval(approval, estCostUsd) {
   if (!plainRecord(approval)) return { ok: false, reason: '缺少 approvals/spend-*.json 审批对象' };
-  if (approval.signedBy === 'agent' || approval.actor === 'agent') {
+  if (approval.signedBy !== HUMAN_SIGNER || (approval.actor !== undefined && approval.actor !== HUMAN_SIGNER)) {
     return { ok: false, reason: '禁止由自动化代理自签花费审批，必须由人类导演签署' };
   }
   if (typeof approval.quote !== 'string' || !approval.quote.trim() || typeof approval.reviewer !== 'string' || !approval.reviewer.trim()) {

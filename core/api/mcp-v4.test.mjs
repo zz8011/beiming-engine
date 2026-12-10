@@ -5,10 +5,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import http from 'node:http';
 import { CONTRACT_VERB_NAMES, FORBIDDEN_APPROVAL_VERBS, HTTP_ONLY_NAMES, RETIRED_ROUTES } from './contract.mjs';
 import { runCli } from './cli.mjs';
 import { connectSingletonDaemon, ensureSecureHome, readOrCreateToken, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
-import { DEFAULT_MCP_PRINCIPAL, createV4McpServer } from './mcp.mjs';
+import { DEFAULT_MCP_PRINCIPAL, createMcpServer, createV4McpServer } from './mcp.mjs';
+import { sanitizeTransportCall } from './transport.mjs';
 import { createV4ControlPlane } from './server.mjs';
 
 const POSIX = process.platform !== 'win32';
@@ -353,4 +355,111 @@ test('R2-P1-1：createV4McpServer inspect({target}) 先沙箱校验，未配/越
   assert.equal((await call(mcp, 5, 'compile', { op: 'open', id: 'f_s' })).rev, 1);
   assert.equal((await call(mcp, 6, 'inspect', { filmId: 'f_s' })).ok, true);
   assert.equal((await call(mcp, 7, 'inspect', { target: { frames: [] } })).specs.source, 'memory');
+});
+
+// EXP-PR47-R2-P2-2：MCP tools/list 发布的 render inputSchema 必须暴露 transport 放行的 audio PCM 字段（此前 additionalProperties:false 却漏声明）。
+test('EXP-PR47-R2-P2-2: 5 动词 MCP render 工具 inputSchema 暴露可选 audio，公开字段与 transport 白名单零漂移', async (t) => {
+  const { dir: sandboxRoot } = await tmpDir(t, 'beiming-p2-schema-');
+  const schemaOf = Object.fromEntries(createMcpServer().tools.map((tool) => [tool.name, tool.inputSchema]));
+  // 同源 transport.mjs VERB_ALLOWED_KEYS 的公开业务字段（信封键 options / <verb> 为嵌套选项，不在顶层声明）。
+  const publicKeys = {
+    compile: ['spec', 'plan'],
+    preview: ['spec', 'plan', 'frames', 'scale', 'includePixels'],
+    render: ['spec', 'plan', 'delivery', 'audio', 'out', 'includePixels'],
+    inspect: ['target', 'spec', 'plan', 'checks'],
+    diff: ['runA', 'runB', 'a', 'b'],
+  };
+  for (const [name, keys] of Object.entries(publicKeys)) {
+    for (const key of keys) assert.ok(schemaOf[name]?.properties?.[key], `${name} 工具 inputSchema 缺少 transport 放行的公开字段 ${key}`);
+    assert.equal(schemaOf[name].additionalProperties, false, `${name} 工具不得放开任意字段`);
+  }
+  assert.equal(schemaOf.render.properties.audio.type, 'object');
+  assert.equal(schemaOf.render.required.includes('audio'), false, 'audio 必须是可选字段');
+
+  // 协议回归：schema 声明的每个顶层键都必须被 transport 白名单放行并透传到动词 opts（零副作用，不真正渲染）。
+  const audio = { left: [0, 0.5], right: [0, -0.5], sampleRate: 48000 };
+  const clean = await sanitizeTransportCall('render', { spec: { irVersion: '1.0' }, delivery: { codec: 'h264' }, audio, out: 'out/a.mp4' }, { sandboxRoot });
+  assert.deepEqual(clean.args[1].audio, audio, 'audio 必须原样透传到 render 动词 opts');
+  assert.deepEqual(clean.args[1].delivery, { codec: 'h264' });
+  await assert.rejects(
+    () => sanitizeTransportCall('render', { spec: { irVersion: '1.0' }, nope: 1 }, { sandboxRoot }),
+    (err) => err?.path === '/nope',
+    '未声明字段仍须被 transport 白名单拒收',
+  );
+});
+
+// EXP-PR117-P2-4：远程 HTTP 固定 30s 超时会截断携带 wait:120 的长跑 run；按声明的长轮询等待时限放宽，其余请求保持基线。
+test('EXP-PR117-P2-4: 远程 run 长轮询按声明 wait 放宽超时，非长轮询请求仍按基线超时截断', async (t) => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    req.on('data', () => {});
+    req.on('end', () => {
+      seen.push(`${req.method} ${req.url}`);
+      const delay = req.url.endsWith('/run') ? 300 : 900;
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, slow: delay }));
+      }, delay).unref?.();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const apiUrl = `http://127.0.0.1:${server.address().port}`;
+  const mcp = createV4McpServer({ apiUrl, apiToken: 'tok', remoteTimeoutMs: 120 });
+
+  // 基线 120ms 放不下 300ms 的响应：只有按 wait:1 放宽到 1120ms 才能拿到结果。
+  const run = await call(mcp, 1, 'run', { filmId: 'f_slow', action: 'verify', wait: 1 });
+  assert.equal(run.slow, 300, 'run 的长轮询响应不得被基线超时截断');
+  // 非长轮询请求仍是 120ms 基线：900ms 的响应必须被截断成结构化错误信封，而不是等满。
+  const env = JSON.parse((await mcp.handleMessage(frame('tools/call', 2, { name: 'capabilities', arguments: { view: 'router' } }))).result.content[0].text);
+  assert.equal(env.ok, false, '非长轮询远程请求不得放宽超时');
+  assert.equal(env.format, 'envelope/0.1');
+  assert.deepEqual(seen, ['POST /v1/films/f_slow/run', 'GET /v1/capabilities?view=router']);
+});
+
+// EXP-PR117-P2-1：远程 inspect 只传 target 不传 filmId 会拼出 /v1/films//observe；必须在客户端 Fail-Closed。
+test('EXP-PR117-P2-1: 远程 inspect 缺 filmId 立即 INVALID_ARGUMENT，绝不拼出 /v1/films//observe', async (t) => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    req.on('data', () => {});
+    req.on('end', () => { seen.push(`${req.method} ${req.url}`); res.writeHead(404, { 'content-type': 'application/json' }); res.end('{}'); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const mcp = createV4McpServer({ apiUrl: `http://127.0.0.1:${server.address().port}`, apiToken: 'tok' });
+
+  for (const [id, args] of [[1, { target: 'out/a.mp4' }], [2, { target: 'out/a.mp4', checks: ['specs'] }], [3, { kind: 'ledger' }]]) {
+    const env = refused(await call(mcp, id, 'inspect', args), 'INVALID_ARGUMENT');
+    assert.match(env.error.message, /filmId/);
+    assert.equal(env.error.path, '/arguments/filmId');
+  }
+  assert.deepEqual(seen, [], '缺 filmId 的 inspect 不得发出任何 HTTP 请求');
+  await call(mcp, 4, 'inspect', { filmId: 'f_ok', target: 'out/a.mp4' });
+  assert.deepEqual(seen, ['POST /v1/films/f_ok/observe'], '合法 filmId 照常转发');
+});
+
+// EXP-PR117-P2-2：所有者异常退出、替代守护进程接管后，旧 guest 断开不得误删/误减活体替代守护进程的 daemon.json。
+test('EXP-PR117-P2-2: 旧连接断开不得误删或误减已接管的替代守护进程状态', { skip: !POSIX && '守护进程用例需要 POSIX' }, async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p2-takeover-');
+  const homeDir = path.join(base, 'home');
+  const statePath = path.join(homeDir, 'daemon.json');
+  const owner = await connectSingletonDaemon({ homeDir, serverOpts: { logSink: { write() {} } } });
+  defer(() => owner.disconnect());
+  const guest = await connectSingletonDaemon({ homeDir });
+  defer(() => guest.disconnect());
+  assert.equal(guest.startedBySelf, false);
+
+  // 所有者异常退出后替代守护进程 B 接管：daemon.json 已指向另一 pid / url，refCount 归属 B 的客户端。
+  const replacement = { pid: process.ppid, host: '127.0.0.1', port: guest.port + 7, url: `http://127.0.0.1:${guest.port + 7}`, refCount: 1, startedAt: new Date().toISOString() };
+  await fs.writeFile(statePath, JSON.stringify(replacement), 'utf8');
+
+  const d = await guest.disconnect();
+  assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')), replacement, '旧 guest 断开不得删除或误减替代守护进程的状态');
+  assert.equal(d.closed, false);
+  assert.equal(d.refCount, 1);
+
+  const dOwner = await owner.disconnect();
+  assert.equal(owner.server.listening, false, '本进程所有者仍须关掉自己拉起的监听');
+  assert.equal(dOwner.closed, true);
+  assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')), replacement, '原所有者断开同样不得删除替代守护进程的状态');
 });

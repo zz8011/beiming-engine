@@ -23,6 +23,8 @@ export function computePayloadDigest(payload) {
   return `sha256:${createHash('sha256').update(canonicalJson(payload)).digest('hex')}`;
 }
 
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
 function isPidAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
@@ -103,7 +105,22 @@ export function createInferCas({ cacheDir = null } = {}) {
     return path.join(cacheDir, 'blobs', `${digest}.json`);
   }
 
+  // PR70-P2-2：get/put 是对外暴露的边界；digest 只认 64 位小写 hex（sha256），含 ../ 等字符一律拒收，
+  // 绝不拼进 cacheDir/blobs 路径，杜绝路径穿越读写缓存目录之外。
+  function assertDigest(digest) {
+    if (typeof digest !== 'string' || !HEX64_RE.test(digest)) {
+      throw attachEnvelope(new CoreError({
+        code: 'INVALID_ARGUMENT',
+        path: '/infer/cas/digest',
+        expected: '/^[0-9a-f]{64}$/（sha256 hex）',
+        received: digest,
+      }));
+    }
+    return digest;
+  }
+
   async function get(digest) {
+    assertDigest(digest);
     const manifest = await readLockManifest();
     const lockEntry = manifest[digest];
     let payload;
@@ -134,6 +151,7 @@ export function createInferCas({ cacheDir = null } = {}) {
   }
 
   async function put(digest, payload, meta = {}) {
+    assertDigest(digest);
     const payloadSha256 = computePayloadDigest(payload);
     const lockEntry = {
       payloadSha256,
@@ -169,8 +187,11 @@ export function createInferCas({ cacheDir = null } = {}) {
     }
 
     const work = (async () => {
-      const release = cacheDir ? await acquireLock(path.join(cacheDir, 'locks', `${digest}.lock`), { signal }) : null;
+      // PR70-P2-3：acquireLock 必须在 try 内——锁等待超时 / AbortSignal / fs 错误抛出时 finally 才会清掉 inFlight，
+      // 否则 rejected promise 永久残留，该 digest 在进程重启前永远复现同一错误、无法重试。
+      let release = null;
       try {
+        release = cacheDir ? await acquireLock(path.join(cacheDir, 'locks', `${digest}.lock`), { signal }) : null;
         const recheck = await get(digest);
         if (recheck) {
           return { cached: true, digest, payload: recheck.payload, payloadSha256: recheck.lock?.payloadSha256 ?? computePayloadDigest(recheck.payload) };

@@ -242,6 +242,12 @@ export async function connectSingletonDaemon(opts = {}) {
     return true;
   }
 
+  // EXP-PR117-P2-2：锁内读到的状态若已不是本连接登记的那份（所有者异常退出后替代守护进程接管，daemon.json 指向另一 pid/url），
+  // 则其中的 refCount 归属替代者的客户端：本连接只收掉自己拉起的监听，绝不误减计数、绝不误删替代守护进程的状态文件。
+  function supersededBy(current) {
+    return plainRecord(current) && !(current.pid === state.pid && current.url === state.url);
+  }
+
   async function disconnect() {
     if (disconnected) return { refCount: 0, closed: false };
     disconnected = true;
@@ -251,6 +257,10 @@ export async function connectSingletonDaemon(opts = {}) {
       const rel = await acquireFileLock(lockPath);
       try {
         const current = await readDaemonState(statePath);
+        if (supersededBy(current)) {
+          closed = server?.listening ? await closeServer(server) : false;
+          return { refCount: Number(current.refCount) || 0, closed };
+        }
         nextRef = Math.max(0, (Number(current?.refCount) || 1) - 1);
         if (nextRef <= 0) {
           closed = await stopOwnerDaemon();

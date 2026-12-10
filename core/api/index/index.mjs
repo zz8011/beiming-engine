@@ -93,7 +93,9 @@ export function fitSliceToTokens(value, maxTokens = L2_SLICE_TOKEN_LIMIT - 40) {
       if (jsonTokens([...kept, fitted]) <= budget) kept.push(fitted);
       break;
     }
-    if (kept.length < value.length) kept.push({ _truncated: true, omitted: value.length - kept.length });
+    // EXP-PR74-P2-1：与对象分支的 _truncated 守卫对称——标记只在放得下时追加，绝不冲破调用方给的硬预算。
+    const marker = { _truncated: true, omitted: value.length - kept.length };
+    if (kept.length < value.length && jsonTokens([...kept, marker]) <= maxTokens) kept.push(marker);
     return kept;
   }
   if (value && typeof value === 'object') {
