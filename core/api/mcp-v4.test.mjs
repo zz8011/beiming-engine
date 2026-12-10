@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { CONTRACT_VERB_NAMES, FORBIDDEN_APPROVAL_VERBS, HTTP_ONLY_NAMES, RETIRED_ROUTES } from './contract.mjs';
 import { runCli } from './cli.mjs';
-import { connectSingletonDaemon, ensureSecureHome, runMcpConnect } from './mcp-connect.mjs';
+import { connectSingletonDaemon, ensureSecureHome, readOrCreateToken, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
 import { DEFAULT_MCP_PRINCIPAL, createV4McpServer } from './mcp.mjs';
 import { createV4ControlPlane } from './server.mjs';
 
@@ -172,11 +172,12 @@ test('mcp-connect 管理 0o700/0o600 home、单例守护进程复用、stdio EOF
   await fs.writeFile(path.join(base, 'plain'), 'x');
   await assert.rejects(() => ensureSecureHome(path.join(base, 'plain')), (err) => err.code === 'PERMISSION_DENIED');
   const home2 = path.join(base, 'home2');
-  assert.equal((await ensureSecureHome(home2)).token.length > 20, true);
-  assert.equal((await ensureSecureHome(home2)).token, (await ensureSecureHome(home2)).token);
+  await ensureSecureHome(home2);
+  assert.equal((await readOrCreateToken(home2)).token.length > 20, true);
+  assert.equal((await readOrCreateToken(home2)).token, (await readOrCreateToken(home2)).token);
   await fs.unlink(path.join(home2, 'token'));
   await fs.symlink(secret, path.join(home2, 'token'));
-  await assert.rejects(() => ensureSecureHome(home2), (err) => err.code === 'PERMISSION_DENIED');
+  await assert.rejects(() => readOrCreateToken(home2), (err) => err.code === 'PERMISSION_DENIED');
   await fs.symlink(secret, path.join(home2, 'daemon.json'));
   await assert.rejects(() => connectSingletonDaemon({ homeDir: home2 }), (err) => err.code === 'PERMISSION_DENIED');
   assert.equal(await fs.readFile(secret, 'utf8'), 'SECRET\n');
@@ -225,6 +226,73 @@ test('mcp-connect 管理 0o700/0o600 home、单例守护进程复用、stdio EOF
   const noTok = createV4McpServer({ apiUrl: c5.url });
   refused(await call(noTok, 1, 'capabilities'), 'AUTH_MISSING');
   refused(await call(createV4McpServer({ apiUrl: c5.url, apiToken: 'wrong' }), 2, 'capabilities'), 'AUTH_INVALID_TOKEN');
+});
+
+test('P1-1：并发冷启在锁临界区内共享同一令牌，绝不各生成一份', { skip: !POSIX && '0o700 锁文件用例需要 POSIX' }, async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p1-token-');
+  const homeDir = path.join(base, 'home');
+  const conns = await Promise.all([1, 2, 3, 4].map(() => connectSingletonDaemon({ homeDir })));
+  for (const c of conns) defer(() => c.disconnect());
+  assert.equal(new Set(conns.map((c) => c.token)).size, 1, '并发冷启必须拿到同一份令牌');
+  assert.equal(new Set(conns.map((c) => c.url)).size, 1, '并发冷启必须复用同一守护进程');
+  assert.equal(conns.filter((c) => c.startedBySelf).length, 1, '只有一个进程实际拉起守护进程');
+  const owner = conns.find((c) => c.startedBySelf);
+  for (const c of conns.filter((c) => c !== owner)) await c.disconnect();
+  assert.equal((await owner.disconnect()).closed, true);
+  assert.equal(owner.server.listening, false);
+});
+
+test('P1-2：最后一位非所有者客户端断开时经内部停机端点关闭所有者监听，0 句柄泄漏', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p1-shutdown-');
+  const homeDir = path.join(base, 'home');
+  const owner = await connectSingletonDaemon({ homeDir });
+  defer(() => owner.disconnect());
+  const guest = await connectSingletonDaemon({ homeDir });
+  defer(() => guest.disconnect());
+  assert.equal(owner.startedBySelf, true);
+  assert.equal(guest.startedBySelf, false);
+  assert.equal(owner.server.listening, true);
+  await owner.disconnect();
+  assert.equal(owner.server.listening, true, '所有者先断：refCount 2->1，监听仍在');
+  const d = await guest.disconnect();
+  assert.equal(owner.server.listening, false, '非所有者最后断：内部停机端点关掉所有者监听');
+  assert.equal((await fs.readdir(homeDir)).includes('daemon.json'), false, 'refCount 归零后状态文件删除');
+});
+
+test('P1-3：resolveBeimingHome 未注入 env 时默认读 process.env.BEIMING_HOME', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-p1-home-');
+  const prev = process.env.BEIMING_HOME;
+  const home = path.join(base, 'x');
+  process.env.BEIMING_HOME = home;
+  try {
+    assert.equal(resolveBeimingHome({}), home);
+    assert.equal(resolveBeimingHome({ env: { BEIMING_HOME: path.join(base, 'y') } }), path.join(base, 'y'));
+    assert.equal(resolveBeimingHome({ dataDir: path.join(base, 'z') }), path.join(base, 'z'));
+    assert.equal(resolveBeimingHome({ homeDir: path.join(base, 'w') }), path.join(base, 'w'));
+  } finally {
+    if (prev === undefined) delete process.env.BEIMING_HOME;
+    else process.env.BEIMING_HOME = prev;
+  }
+});
+
+test('P1-4：只读 compile 缺 filmId 立即 INVALID_ARGUMENT，绝不穿透到 compileOpen 静默建库', async (t) => {
+  const { dir: dataDir } = await tmpDir(t, 'beiming-p1-read-');
+  const plane = createV4ControlPlane({ dataDir });
+  const mcp = createV4McpServer({ controlPlane: plane });
+  for (const args of [{ op: 'read' }, { op: 'explain' }, { op: 'dryRun', ops: [] }, { view: 'film' }]) {
+    refused(await call(mcp, 1, 'compile', args), 'INVALID_ARGUMENT');
+  }
+  assert.deepEqual(await fs.readdir(path.join(dataDir, 'films')).catch(() => []), [], '缺 filmId 的只读 compile 不得静默建工作区');
+});
+
+test('P1-5：远程 NOT_FOUND 错误契约不再被抹平成 INTERNAL_BUG', async (t) => {
+  const { dir: base, defer } = await tmpDir(t, 'beiming-p1-remote-');
+  const daemon = await connectSingletonDaemon({ homeDir: path.join(base, 'home'), serverOpts: { logSink: { write() {} } } });
+  defer(() => daemon.disconnect());
+  const mcp = createV4McpServer({ apiUrl: daemon.url, apiToken: daemon.token });
+  const env = refused(await call(mcp, 1, 'compile', { op: 'read', filmId: 'missing' }), 'NOT_FOUND');
+  assert.equal(env.exitCode, 2);
+  assert.equal(env.error.legacyCode, 'contract.not-found');
 });
 
 test('CLI：mcp v4 与 mcp connect --data-dir 走 stdio，stdout 只承载 JSON-RPC、EOF 后守护进程回收，非法 home 退出 4', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {

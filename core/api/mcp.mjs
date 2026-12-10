@@ -115,6 +115,16 @@ function filmIdArg(args) {
   return args.filmId;
 }
 
+// 只读 compile（read / explain / dryRun / view 读取）必须有合法非空 filmId：缺失即 INVALID_ARGUMENT（P1-4），
+// 绝不穿透到 compileOpen / POST /v1/films 静默新建影片工作区。
+function readFilmIdArg(name, args) {
+  const filmId = filmIdArg(args);
+  if (name === 'compile' && (args.op === 'read' || args.op === 'explain' || args.op === 'dryRun' || args.view !== undefined) && filmId === undefined) {
+    throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）', '/arguments/filmId', args.filmId ?? null);
+  }
+  return filmId;
+}
+
 async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
   const base = apiUrl.replace(/\/+$/, '');
   // principal propagation：actor 经 x-beiming-actor 头透传，服务端 authHook 可据此定 principal，recordApproval 见自动化身份一律拒签。
@@ -124,13 +134,20 @@ async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
     const data = await res.json();
     if (!res.ok) {
       const errObj = data?.errors?.[0] ?? data?.error ?? {};
-      const err = attachEnvelope(new CoreError({ code: errObj.code ?? 'INTERNAL_BUG', path: errObj.path ?? urlPath, message: errObj.message ?? `HTTP ${res.status}` }));
+      const code = errObj.code ?? 'INTERNAL_BUG';
+      const err = attachEnvelope(new CoreError({ code, path: errObj.path ?? urlPath, message: errObj.message ?? `HTTP ${res.status}` }));
+      // 原样保留远程错误契约：code / legacyCode / exitCode / httpStatus / refusalKeep 与直连控制面路径严格一致（P1-5），
+      // 否则 NOT_FOUND、CONFLICT_FILM_EXISTS 等未登记 canonical 表的码会被抹平成 INTERNAL_BUG。
+      err.code = code;
+      err.legacyCode = errObj.legacyCode ?? err.legacyCode;
+      err.httpStatus = res.status;
+      if (Number.isInteger(data?.exitCode)) err.exitCode = data.exitCode;
       if (data?.data?.refusalKeep) err.refusalKeep = data.data.refusalKeep;
       throw err;
     }
     return data;
   };
-  const filmId = filmIdArg(args);
+  const filmId = readFilmIdArg(name, args);
   const enc = encodeURIComponent;
   if (name === 'capabilities') return req('GET', `/v1/capabilities?view=${enc(args.view ?? 'router')}`);
   if (name === 'index') {
@@ -161,7 +178,7 @@ async function dispatchRemoteHttp(apiUrl, apiToken, name, args, principal) {
 }
 
 async function dispatchInProcess(plane, name, args, principal) {
-  const filmId = filmIdArg(args);
+  const filmId = readFilmIdArg(name, args);
   if (name === 'capabilities') return plane.capabilities({ view: args.view ?? 'router' });
   if (name === 'index') {
     if (args.op === 'router') return plane.capabilities({ view: 'router' });

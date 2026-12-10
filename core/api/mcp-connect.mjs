@@ -7,6 +7,7 @@
 // 做法参考 pascalorg/editor@470a4857:packages/cli/src/mcp-service.ts
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -14,12 +15,16 @@ import { atomicWriteFile, atomicWriteJson } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, permissionDenied } from './errors-helper.mjs';
 import { createV4McpServer, runStdioMcp } from './mcp.mjs';
-import { createV4HttpServer } from './server.mjs';
+import { tokenMatches } from './server-helpers.mjs';
+import { createV4ControlPlane, createV4HttpHandler } from './server.mjs';
 
 export function resolveBeimingHome(opts = {}) {
   if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(opts.dataDir);
   if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(opts.homeDir);
-  if (typeof opts.env?.BEIMING_HOME === 'string' && opts.env.BEIMING_HOME.trim()) return path.resolve(opts.env.BEIMING_HOME);
+  // 未显式注入 env 时继承进程环境：BEIMING_HOME 属按次注入的 home 覆盖，不在 config.mjs 的 ENV_SCHEMA 登记表内，
+  // 故不直读 process.env，而是按同 raea-worker.mjs 的 env 继承约定取环境副本后读取。
+  const env = opts.env ?? { ...process.env };
+  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(env.BEIMING_HOME);
   return path.join(os.homedir(), '.beiming');
 }
 
@@ -89,6 +94,11 @@ export async function ensureSecureHome(homeDir) {
   if (before && !before.isDirectory()) throw permissionDenied(REAL_PATH_EXPECTED, '/mcp/connect/home', path.basename(homeDir));
   await fs.mkdir(homeDir, { recursive: true, mode: 0o700 });
   if (POSIX) await fs.chmod(homeDir, 0o700);
+  return { homeDir };
+}
+
+/** 令牌读取/首次生成/0o600 原子落盘：必须在 acquireFileLock 临界区内调用，否则并发冷启会各生成一份令牌（P1-1）。 */
+export async function readOrCreateToken(homeDir) {
   const tokenPath = path.join(homeDir, 'token');
   let token = (await lstatRealFile(tokenPath, '/mcp/connect/token')) ? (await fs.readFile(tokenPath, 'utf8')).trim() : '';
   if (!token) {
@@ -97,7 +107,7 @@ export async function ensureSecureHome(homeDir) {
     await atomicWriteFile(tokenPath, `${token}\n`, { mkdir: true, mode: 0o600 });
   }
   if (POSIX) await fs.chmod(tokenPath, 0o600);
-  return { homeDir, tokenPath, token };
+  return { tokenPath, token };
 }
 
 async function probeDaemonHealth(url) {
@@ -156,23 +166,52 @@ async function closeServer(server) {
   return true;
 }
 
+// 回环 HTTP 服务器包装层：在 v4 handler 之前拦截 Bearer 令牌校验的内部停机端点（P1-2），
+// 最后一位非所有者客户端在锁内把 refCount 减到 0 时经此路径关闭所有者监听，跨进程同样生效。
+function createLoopbackDaemonServer(opts = {}) {
+  const controlPlane = opts.controlPlane ?? createV4ControlPlane(opts);
+  const handler = createV4HttpHandler({ ...opts, controlPlane });
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && new URL(req.url ?? '/', 'http://127.0.0.1').pathname === '/__beiming_internal/shutdown') {
+      const auth = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''));
+      if (!auth || !tokenMatches(auth[1], opts.authToken)) {
+        res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
+        res.end('{"ok":false}');
+        return;
+      }
+      for await (const _chunk of req) { /* 排空请求体，避免残留 body 污染连接 */ }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"ok":true}');
+      await closeServer(server);
+      return;
+    }
+    await handler(req, res);
+  });
+  server.controlPlane = controlPlane;
+  return server;
+}
+
 export async function connectSingletonDaemon(opts = {}) {
   const homeDir = resolveBeimingHome(opts);
-  const { token, tokenPath } = await ensureSecureHome(homeDir);
+  await ensureSecureHome(homeDir);
   const lockPath = path.join(homeDir, 'daemon.lock');
   const statePath = path.join(homeDir, 'daemon.json');
 
   let server = null;
   let state;
   let startedBySelf = false;
+  let token;
+  let tokenPath;
   const release = await acquireFileLock(lockPath);
   try {
+    // 令牌读取/生成在锁临界区内：并发冷启只会有一个进程生成令牌并落盘，其余进程读到同一份（P1-1）。
+    ({ token, tokenPath } = await readOrCreateToken(homeDir));
     const existing = await readDaemonState(statePath);
     if (isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url)) {
       state = { ...existing, refCount: Math.max(1, Number(existing.refCount) || 0) + 1 };
       await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
     } else {
-      server = createV4HttpServer({ dataDir: homeDir, authToken: token, ...(opts.serverOpts ?? {}) });
+      server = createLoopbackDaemonServer({ dataDir: homeDir, authToken: token, ...(opts.serverOpts ?? {}) });
       await listenLoopback(server);
       const { port } = server.address();
       const url = `http://127.0.0.1:${port}`;
@@ -190,6 +229,19 @@ export async function connectSingletonDaemon(opts = {}) {
   }
 
   let disconnected = false;
+  // 所有者：直接关本进程监听；非所有者：经带令牌的内部停机端点关掉所有者监听，0 句柄泄漏（P1-2）。
+  async function stopOwnerDaemon() {
+    if (server?.listening) return closeServer(server);
+    if (state && isLoopbackDaemonUrl(state.url)) {
+      try {
+        await fetch(`${state.url}/__beiming_internal/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) });
+      } catch { /* 所有者可能已退出，静默继续清理 */ }
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline && await probeDaemonHealth(state.url)) await sleep(20);
+    }
+    return true;
+  }
+
   async function disconnect() {
     if (disconnected) return { refCount: 0, closed: false };
     disconnected = true;
@@ -201,8 +253,8 @@ export async function connectSingletonDaemon(opts = {}) {
         const current = await readDaemonState(statePath);
         nextRef = Math.max(0, (Number(current?.refCount) || 1) - 1);
         if (nextRef <= 0) {
+          closed = await stopOwnerDaemon();
           await fs.unlink(statePath).catch(gone);
-          closed = await closeServer(server);
         } else {
           await atomicWriteJson(statePath, { ...current, refCount: nextRef }, { mkdir: true, mode: 0o600 });
         }
