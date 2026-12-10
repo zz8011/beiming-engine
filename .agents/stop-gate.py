@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import glob
 import hashlib
 import json
@@ -38,6 +39,11 @@ LOCK_POLL_MAX_SECONDS = 0.05
 STATE_FILENAME = "agy-stop-gate-state.json"
 READONLY_PROFILE_FILENAME = "readonly-review-profile.json"
 WORKER_STOPLOSS_FILENAME = "worker-stoploss.json"
+# 只有这些 errno 表示"锁被别的句柄占着"，值得稍后重试；其余 OSError 是真故障（EBADF / ENOLCK / EIO …）
+_LOCK_CONTENTION_ERRNOS = frozenset(
+    code for name in ("EACCES", "EAGAIN", "EWOULDBLOCK", "EDEADLK", "EDEADLOCK")
+    if (code := getattr(errno, name, None)) is not None
+)
 
 READONLY_MARKERS = (
     "s-review",
@@ -158,24 +164,25 @@ class StateLockTimeout(RuntimeError):
 
 
 def try_lock_exclusive(fd: int) -> bool | None:
-    """非阻塞给锁文件加排它锁：拿到 True、被别的进程占着 False、本平台没有锁原语 None。
+    """非阻塞给锁文件加排它锁：拿到 True、被别的句柄占着 False、本平台没有锁原语 None。
 
-    POSIX 用 flock；Windows 没有 fcntl，改用 msvcrt 字节锁。两者都随进程退出自动释放，不会留死锁。
+    POSIX 用 flock；Windows 没有 fcntl，改用 msvcrt 字节锁——锁的是 fd 当前偏移起的 1 字节，所以先回到偏移 0。
+    两者都随进程退出自动释放，不会留死锁。
+    只有锁竞争（errno 在 _LOCK_CONTENTION_ERRNOS 里）算"被占着"；其余 OSError 是真故障，原样上抛。
     """
-    if fcntl is not None:
-        try:
+    try:
+        if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return False
-        return True
-    if msvcrt is not None:
-        try:
+        elif msvcrt is not None:
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
-    return None
+        else:
+            return None
+    except OSError as err:
+        if err.errno not in _LOCK_CONTENTION_ERRNOS:
+            raise
+        return False
+    return True
 
 
 def release_lock_exclusive(fd: int) -> None:
@@ -186,10 +193,16 @@ def release_lock_exclusive(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
-def acquire_state_lock(fd: int, state_path: str) -> None:
-    """有界等待拿锁。互斥由锁本身保证；这里的等待只决定何时重新尝试加锁，不靠时长凑巧避让。"""
+def acquire_state_lock(fd: int, state_path: str, deadline: float | None = None) -> None:
+    """有界等待拿锁。互斥由锁本身保证；这里的等待只决定何时重新尝试加锁，不靠时长凑巧避让。
+
+    deadline 是 time.monotonic() 时间轴上的绝对时刻，只限定等锁的睡眠总量：缺省从调用时刻起算一份完整的
+    LOCK_WAIT_SECONDS；由调用方传入时沿用调用方那一份，同一次门禁里的多次加锁因此合计只等一份预算。
+    到期后睡眠为零：只做手上这一次非阻塞尝试，被占当场超时。
+    """
     wait = 0.001
-    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
     while True:
         locked = try_lock_exclusive(fd)
         if locked is not False:
@@ -204,14 +217,14 @@ def acquire_state_lock(fd: int, state_path: str) -> None:
 
 
 @contextlib.contextmanager
-def state_lock(state_path: str) -> Iterator[None]:
+def state_lock(state_path: str, deadline: float | None = None) -> Iterator[None]:
     parent = os.path.dirname(state_path)
     os.makedirs(parent, exist_ok=True)
     lock_path = f"{state_path}.lock"
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock_path, flags, 0o600)
     try:
-        acquire_state_lock(fd, state_path)
+        acquire_state_lock(fd, state_path, deadline)
         try:
             yield
         finally:
@@ -221,15 +234,17 @@ def state_lock(state_path: str) -> Iterator[None]:
         os.close(fd)
 
 
-def read_conv_snapshot(state_path: str, conv_id: str, now: float) -> dict[str, Any]:
-    with state_lock(state_path):
+def read_conv_snapshot(
+    state_path: str, conv_id: str, now: float, deadline: float | None = None
+) -> dict[str, Any]:
+    with state_lock(state_path, deadline):
         state = load_state(state_path, now)
         entry = state.get(conv_id)
         return dict(entry) if isinstance(entry, dict) else {}
 
 
-def clear_conv_state(state_path: str, conv_id: str, now: float) -> None:
-    with state_lock(state_path):
+def clear_conv_state(state_path: str, conv_id: str, now: float, deadline: float | None = None) -> None:
+    with state_lock(state_path, deadline):
         latest = load_state(state_path, now)
         remaining = {k: v for k, v in latest.items() if k != conv_id}
         if not remaining:
@@ -244,9 +259,9 @@ def clear_conv_state(state_path: str, conv_id: str, now: float) -> None:
 
 
 def save_conv_state(
-    state_path: str, conv_id: str, entry: dict[str, Any], now: float
+    state_path: str, conv_id: str, entry: dict[str, Any], now: float, deadline: float | None = None
 ) -> None:
-    with state_lock(state_path):
+    with state_lock(state_path, deadline):
         latest = load_state(state_path, now)
         latest[conv_id] = entry
         write_state_atomic(state_path, latest)
@@ -473,11 +488,13 @@ def run_gate() -> int:
     now = time.time()
     state_path = os.path.join(git_dir, STATE_FILENAME)
     conv_id = str(data.get("conversationId") or "default")
-    conv_state = read_conv_snapshot(state_path, conv_id, now)
+    # 读状态、写状态各拿一次锁，两次共用下面这一份等锁预算：到期时刻只在这里算一次
+    lock_deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    conv_state = read_conv_snapshot(state_path, conv_id, now, lock_deadline)
     prev_count = safe_int(conv_state.get("count"), 0)
     exec_num = safe_int(data.get("executionNum"), 0)
     if exec_num >= MAX_ROUNDS or prev_count >= MAX_ROUNDS:
-        clear_conv_state(state_path, conv_id, now)
+        clear_conv_state(state_path, conv_id, now, lock_deadline)
         return allow()
 
     # 护栏 3：秒级快检（tools/pre-push-check.mjs）
@@ -486,7 +503,7 @@ def run_gate() -> int:
         return allow()
     rc, combined, timed_out = check_res
     if rc == 0 and not timed_out:
-        clear_conv_state(state_path, conv_id, now)
+        clear_conv_state(state_path, conv_id, now, lock_deadline)
         return allow()
 
     # 护栏 5：Same-SAW 同错指纹熔断
@@ -498,7 +515,7 @@ def run_gate() -> int:
     prev_streak = safe_int(conv_state.get("same_err_streak"), 0)
     streak = max(prev_streak, 1) + 1 if prev_fp == fp else 1
     if streak >= 2:
-        clear_conv_state(state_path, conv_id, now)
+        clear_conv_state(state_path, conv_id, now, lock_deadline)
         write_stderr(
             f"[beiming-stop-gate] SAME_ERROR_BREAKER fingerprint={fp} streak={streak}: "
             "连续命中相同失败指纹，放行结束；请按 STOP_LOSS_TRIGGERED 上报根因假设、缺口清单与 EXPECTED vs SAW。"
@@ -517,6 +534,7 @@ def run_gate() -> int:
             "updated_at": time.time(),
         },
         now,
+        lock_deadline,
     )
 
     tail25 = "\n".join(all_lines[-25:])
