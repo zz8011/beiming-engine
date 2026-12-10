@@ -82,26 +82,15 @@ const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
   'beiming/sources/blender/host.mjs',
 ]);
 
-// 冻结的既有 beiming/* 环边债务（待 Phase 2 清理；core/* 与 packages/* 零豁免，任何新增环一律阻断）。
-const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
-  'beiming/sources/three->beiming/api',
-  'beiming/cards->beiming/sources/blender',
-  'beiming/cards->beiming/sources/three',
-  'beiming/host->beiming/cards',
-  'beiming/host->beiming/sources',
-  'beiming/host->beiming/sources/three',
-  'beiming/sources/blender->beiming/comp',
-  'beiming/sources/blender->beiming/sources',
-  'beiming/sources/core->beiming/comp',
-  'beiming/kernel/conformance->beiming/host',
-  'beiming/kernel/conformance->beiming/sources/blender',
+// W4-R2 退役 beiming/host/offscreen/* 并把 cards/_raster 迁至 core/backends/webgpu/host.mjs 后归零。
+// 现仅兜底唯一一条环边（组件级 cards -> host，即 cards/_raster -> host/offscreen）：
+// 它独自打破 cards <-> host <-> sources/three 三组件环；原 assembly/blender/chassis/fire-breath 等 11 条历史环边债已随 W2 各波清零。
+export const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
+  'beiming/cards->beiming/host',
 ]);
 
-// 硬编码 .tmp 拼接的极小显式 ratchet 债务表（待 P1-S7 切到 core/foundation/atomic-fs.mjs 后清零）。
-const FIXED_TMP_DEBT = Object.freeze({
-  'beiming/sources/core/chassis/build.mjs': 1,
-  'beiming/sources/core/fncheck/cycles/build.mjs': 1,
-});
+// 硬编码 .tmp 拼接债务表已全面清零（全仓统一经 core/foundation/atomic-fs.mjs 生成唯一随机后缀临时路径）。
+const FIXED_TMP_DEBT = Object.freeze({});
 
 // 单文件 ≤ 600 行 ratchet：既有超限老文件只减不增，新文件与 core/* / packages/* 严控 ≤ 600 行。
 const LEGACY_FILE_LINE_LIMITS = Object.freeze({
