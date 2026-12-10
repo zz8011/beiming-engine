@@ -18,7 +18,7 @@ const { defaultSocketPath, resolveDaemonTarget, computeWorkSignature, createDaem
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = join(ROOT, 'engine/offscreen/cli.mjs');
-const WORK = 'lab/offscreen/ink.mjs';
+const WORK = 'tests/offscreen/fixtures/demo-ink.mjs';
 const runCliSync = (args, opts = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 180000, ...opts });
 const tmp = () => mkdtempSync(join(tmpdir(), 'beiming-daemon-test-'));
 const IS_WIN = process.platform === 'win32';
@@ -477,8 +477,8 @@ test('[#2] 热重载只给作品侧模块带 ?v：engine/* 单实例（filmFps �
   const dir = tmp();
   const sock = ipcPath(dir, 'refs');
   const tag = `${process.pid}`;
-  const helperAbs = join(ROOT, `lab/offscreen/.daemon-ref-helper-${tag}.mjs`);
-  const workAbs = [1, 2].map(i => join(ROOT, `lab/offscreen/.daemon-ref-work${i}-${tag}.mjs`));
+  const helperAbs = join(ROOT, `tests/offscreen/.daemon-ref-helper-${tag}.mjs`);
+  const workAbs = [1, 2].map(i => join(ROOT, `tests/offscreen/.daemon-ref-work${i}-${tag}.mjs`));
   const workSrc = `import { filmFps } from '../../engine/core/clock.js';
 import { loadFilmFonts } from '../../engine/offscreen/canvas.mjs';
 import { attachGpuTimer } from '../../engine/offscreen/gputimer.mjs';
@@ -718,8 +718,8 @@ test('[#2] 真实 GPU：offscreen profile --daemon 的分段与 --daemon off 相
 test('真实 GPU：常驻渲染与冷启动逐字节相同（MP4 + PNG）、缓存命中、文件改动热失效、默认路径不受影响', { skip: noEncode, timeout: 240000 }, async () => {
   const dir = tmp();
   const sock = ipcPath(dir, 'live');
-  // 临时作品文件放在仓库内 lab/offscreen/ 下（符合 resolveWork 仓库内约束），finally 清理
-  const hotWorkRel = `lab/offscreen/.daemon-hot-test-${process.pid}.mjs`;
+  // 临时作品文件放在仓库内 tests/offscreen/ 下（符合 resolveWork 仓库内约束），finally 清理
+  const hotWorkRel = `tests/offscreen/.daemon-hot-test-${process.pid}.mjs`;
   const hotWorkAbs = join(ROOT, hotWorkRel);
   const writeHotWork = hex => writeFileSync(hotWorkAbs,
     `export function build({ THREE, TSL, width, height, pipeline }) {

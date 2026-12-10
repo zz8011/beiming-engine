@@ -12,7 +12,7 @@ import { createHost } from '../../engine/offscreen/host.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'engine/offscreen/cli.mjs');
-const INK = path.join(ROOT, 'lab/offscreen/ink.mjs');
+const INK = path.join(ROOT, 'tests/offscreen/fixtures/demo-ink.mjs');
 const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 
 let gpu = null, skipGpu = null;
@@ -27,8 +27,8 @@ try {
 test('parseBatchJobs：空任务、重复输出路径、仓库外作品均报 usage.* 错误', () => {
   assert.throws(() => parseBatchJobs([]), e => e.code === 'usage.empty-batch');
   assert.throws(() => parseBatchJobs([
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/same.mp4', frames: '0:4' },
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/same.mp4', frames: '4:8' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/same.mp4', frames: '0:4' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/same.mp4', frames: '4:8' },
   ], { cwd: ROOT }), e => e.code === 'usage.duplicate-out');
   assert.throws(() => parseBatchJobs([
     { work: '/etc/hosts', out: '/tmp/x.mp4', frames: '0:4' },
@@ -37,8 +37,8 @@ test('parseBatchJobs：空任务、重复输出路径、仓库外作品均报 us
 
 test('parseBatchJobs：作业与默认值都没写 pixFmt 时走 Pro 的 rgba；写了 yuv420p 照用', () => {
   const [a, b] = parseBatchJobs([
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-pixfmt-a.mp4', frames: '0:4' },
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-pixfmt-b.mp4', frames: '0:4', pixFmt: 'yuv420p' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-pixfmt-a.mp4', frames: '0:4' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-pixfmt-b.mp4', frames: '0:4', pixFmt: 'yuv420p' },
   ], { cwd: ROOT });
   assert.equal(a.pixFmt, 'rgba');
   assert.equal(b.pixFmt, 'yuv420p');
@@ -46,11 +46,11 @@ test('parseBatchJobs：作业与默认值都没写 pixFmt 时走 Pro 的 rgba；
 
 test('parseBatchJobs：不写 encoder 时走 Pro/x264；Fast auto 延迟探测；显式 nvenc 不写 cq 时用 Fast 档 7', () => {
   const [small, big, x, n, f] = parseBatchJobs([
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-enc-a.mp4', frames: '0:4', size: '64x36' },
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-enc-b.mp4', frames: '0:4', size: '320x180' },
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-enc-c.mp4', frames: '0:4', size: '320x180', encoder: 'x264' },
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-enc-d.mp4', frames: '0:4', size: '320x180', encoder: 'nvenc' },
-    { work: 'lab/offscreen/ink.mjs', out: '/tmp/bm-enc-e.mp4', frames: '0:4', size: '320x180', encodeMode: 'fast' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-enc-a.mp4', frames: '0:4', size: '64x36' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-enc-b.mp4', frames: '0:4', size: '320x180' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-enc-c.mp4', frames: '0:4', size: '320x180', encoder: 'x264' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-enc-d.mp4', frames: '0:4', size: '320x180', encoder: 'nvenc' },
+    { work: 'tests/offscreen/fixtures/demo-ink.mjs', out: '/tmp/bm-enc-e.mp4', frames: '0:4', size: '320x180', encodeMode: 'fast' },
   ], { cwd: ROOT });
   assert.equal(small.encoder, 'x264');
   assert.equal(small.encodeMode, 'pro');
@@ -131,8 +131,8 @@ test('CLI offscreen batch：支持 JSON 清单与多作品位置参数两种入�
   const manifest = path.join(tmp, 'jobs.json');
   fs.writeFileSync(manifest, JSON.stringify({
     jobs: [
-      { id: 'j1', work: 'lab/offscreen/ink.mjs', out: path.join(tmp, 'm1.mp4'), frames: '0:4', size: '64x36', pixFmt: 'yuv420p' },
-      { id: 'j2', mode: 'stills', work: 'lab/offscreen/ink.mjs', out: path.join(tmp, 's2'), frames: '0,2', size: '64x36' },
+      { id: 'j1', work: 'tests/offscreen/fixtures/demo-ink.mjs', out: path.join(tmp, 'm1.mp4'), frames: '0:4', size: '64x36', pixFmt: 'yuv420p' },
+      { id: 'j2', mode: 'stills', work: 'tests/offscreen/fixtures/demo-ink.mjs', out: path.join(tmp, 's2'), frames: '0,2', size: '64x36' },
     ],
   }));
   const r1 = spawnSync(process.execPath, [CLI, 'batch', manifest, '--concurrency', '2', '--json'], { cwd: ROOT, encoding: 'utf8' });
@@ -143,11 +143,11 @@ test('CLI offscreen batch：支持 JSON 清单与多作品位置参数两种入�
   assert.equal(j1.outputs.length, 3);
 
   const outDir = path.join(tmp, 'quick');
-  const r2 = spawnSync(process.execPath, [CLI, 'batch', 'lab/offscreen/ink.mjs', 'lab/offscreen/ink.mjs', '--out-dir', outDir, '--frames', '0:3', '--size', '320x180', '--mode', 'fast', '--pix-fmt', 'yuv420p', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  const r2 = spawnSync(process.execPath, [CLI, 'batch', 'tests/offscreen/fixtures/demo-ink.mjs', 'tests/offscreen/fixtures/demo-ink.mjs', '--out-dir', outDir, '--frames', '0:3', '--size', '320x180', '--mode', 'fast', '--pix-fmt', 'yuv420p', '--json'], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(r2.status, 0, r2.stderr);
   const j2 = JSON.parse(r2.stdout);
   assert.equal(j2.data.succeeded, 2);
   assert.ok(j2.data.results.every(r => r.mode === 'render' && ['x264', 'nvenc'].includes(r.encoder)), '执行期必须把延迟的 Fast 请求解析成实际编码器，且不能覆盖作业 render 类型');
-  assert.equal(fs.existsSync(path.join(outDir, 'ink-1.mp4')), true);
-  assert.equal(fs.existsSync(path.join(outDir, 'ink-2.mp4')), true);
+  assert.equal(fs.existsSync(path.join(outDir, 'demo-ink-1.mp4')), true);
+  assert.equal(fs.existsSync(path.join(outDir, 'demo-ink-2.mp4')), true);
 });

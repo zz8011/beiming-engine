@@ -37,7 +37,7 @@ test('无适配器：createHost 报 env.webgpu-unavailable，不回退到没有�
 // CI 的 windows-paths 任务不装 FFmpeg、也不装浏览器：环境缺失要报 env.*（退出 3，测试据此跳过），不能报内部错误。
 test('没有 FFmpeg：offscreen render 报 env.ffmpeg 退出 3，不是 failure.internal', t => {
   const out = join(tmpdir(), `beiming-offscreen-noff-${process.pid}.mp4`);
-  const r = run('engine/offscreen/cli.mjs', ['render', 'lab/offscreen/ink.mjs', '--frames', '0:1', '--size', '64x64', '--out', out], { FFMPEG: '/nonexistent/ffmpeg' });
+  const r = run('engine/offscreen/cli.mjs', ['render', 'tests/offscreen/fixtures/demo-ink.mjs', '--frames', '0:1', '--size', '64x64', '--out', out], { FFMPEG: '/nonexistent/ffmpeg' });
   const e = JSON.parse(r.stdout);
   if (r.status === 3 && e.error.code !== 'env.ffmpeg') return t.skip(`离屏出片不可用：${e.error.message}`);
   assert.equal(r.status, 3, r.stderr);
@@ -45,7 +45,7 @@ test('没有 FFmpeg：offscreen render 报 env.ffmpeg 退出 3，不是 failure.
 });
 
 test('没有无头浏览器：offscreen-compare 报 env.browser 退出 3，不是 failure.internal', t => {
-  const r = run('tools/offscreen/compare.mjs', ['lab/offscreen/ink.mjs', '--frames', '0', '--size', '64x64'], { PLAYWRIGHT_BROWSERS_PATH: '/nonexistent', BEIMING_CHROME: '' });
+  const r = run('tools/offscreen/compare.mjs', ['tests/offscreen/fixtures/demo-ink.mjs', '--frames', '0', '--size', '64x64'], { PLAYWRIGHT_BROWSERS_PATH: '/nonexistent', BEIMING_CHROME: '' });
   const e = JSON.parse(r.stdout);
   if (r.status === 3 && e.error.code !== 'env.browser') return t.skip(`离屏对拍不可用：${e.error.message}`);
   assert.equal(r.status, 3, r.stderr);

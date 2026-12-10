@@ -57,16 +57,16 @@ export function parseFrameRange(spec, { label = '--frames', hint = '例如 --fra
 /** 作品模块的真实路径（解析符号链接）；空路径 → usage.missing-work，不存在 → usage.work-not-found，不在仓库里 → usage.work-outside-repo，非文件 → usage.bad-value。只读，不执行作品 */
 export function resolveWork(work, cwd = process.cwd()) {
   if (typeof work !== 'string' || !work.trim()) {
-    throw usageError('missing-work', '缺少作品模块路径', '路径相对当前目录；演示作品是 lab/offscreen/ink.mjs');
+    throw usageError('missing-work', '缺少作品模块路径', '路径相对当前目录；演示作品是 tests/offscreen/fixtures/demo-ink.mjs');
   }
   let file;
-  try { file = fs.realpathSync(path.resolve(cwd, work)); } catch { throw usageError('work-not-found', `找不到作品模块：${work}`, '路径相对当前目录；演示作品是 lab/offscreen/ink.mjs'); }
+  try { file = fs.realpathSync(path.resolve(cwd, work)); } catch { throw usageError('work-not-found', `找不到作品模块：${work}`, '路径相对当前目录；演示作品是 tests/offscreen/fixtures/demo-ink.mjs'); }
   const rel = path.relative(ROOT, file);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw usageError('work-outside-repo', `作品模块不在仓库里：${file}（解析符号链接之后）`, '离屏出片只执行仓库里的作品；把它放进 films/<名字>/ 或 lab/offscreen/');
+    throw usageError('work-outside-repo', `作品模块不在仓库里：${file}（解析符号链接之后）`, '离屏出片只执行仓库里的作品；把它放进 films/<名字>/');
   }
   if (!fs.statSync(file).isFile()) {
-    throw usageError('bad-value', `作品模块路径不是文件：${work}`, '请指定作品模块文件，例如 lab/offscreen/ink.mjs');
+    throw usageError('bad-value', `作品模块路径不是文件：${work}`, '请指定作品模块文件，例如 tests/offscreen/fixtures/demo-ink.mjs');
   }
   return file;
 }

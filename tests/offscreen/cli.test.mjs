@@ -11,7 +11,7 @@ import { probe, FFMPEG } from '../../engine/render/lib/ffmpeg.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = join(ROOT, 'engine/offscreen/cli.mjs');
-const WORK = 'lab/offscreen/ink.mjs';
+const WORK = 'tests/offscreen/fixtures/demo-ink.mjs';
 const run = (args, opts = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 120000, ...opts });
 const envelope = r => JSON.parse(r.stdout);
 const tmp = () => mkdtempSync(join(tmpdir(), 'beiming-offscreen-cli-'));
@@ -55,7 +55,7 @@ test('宽高为奇数、--frames 写反、作品不存在、缺 --out：都是�
     for (const [args, code] of [
       [['render', WORK, '--out', out, '--frames', '0:2', '--size', '321x180'], 'usage.bad-value'],
       [['render', WORK, '--out', out, '--frames', '5:2'], 'usage.bad-value'],
-      [['render', 'lab/offscreen/nope.mjs', '--out', out, '--frames', '0:2'], 'usage.work-not-found'],
+      [['render', 'tests/offscreen/fixtures/nope.mjs', '--out', out, '--frames', '0:2'], 'usage.work-not-found'],
       [['render', WORK, '--frames', '0:2'], 'usage.missing-out'],
     ]) {
       const r = run([...args, '--json']);
@@ -162,7 +162,7 @@ test('读回中途拒绝：CLI 返回 JSON 失败并清理半成品，不因未�
   const dir = tmp(), fixtureDir = mkdtempSync(join(ROOT, 'out/offscreen-readback-'));
   try {
     const work = join(fixtureDir, 'work.mjs');
-    const inkUrl = new URL('../../lab/offscreen/ink.mjs', import.meta.url).href;
+    const inkUrl = new URL('./fixtures/demo-ink.mjs', import.meta.url).href;
     writeFileSync(work, `import {build as ink} from ${JSON.stringify(inkUrl)}; export function build(ctx) { const {renderer}=ctx; let calls=0; const read=renderer.readRenderTargetPixelsAsync.bind(renderer); renderer.readRenderTargetPixelsAsync=(...a)=> ++calls===3?Promise.reject(new Error('injected readback rejection')):read(...a); return ink(ctx); }`);
     // 注入点是 RGBA 读回接口，所以固定 --pix-fmt rgba；流水线对两种格式的拒绝处理是同一段（frames.mjs renderFrameList）
     const r = run(['render', work, '--out', join(dir, 'o.mp4'), '--frames', '0:48', '--size', '320x180', '--pix-fmt', 'rgba', '--json']);
@@ -225,7 +225,7 @@ test('film check 与 film stills 闭环：纯 backend=webgpu 作品不经浏览�
   const FILM_CLI = join(ROOT, 'tools/film/cli.mjs');
   const runFilm = args => spawnSync(process.execPath, [FILM_CLI, ...args], { cwd: ROOT, env: { ...process.env, BEIMING_GPU: 'software-ok' }, encoding: 'utf8', timeout: 120000 });
   try {
-    const inkUrl = new URL('../../lab/offscreen/ink.mjs', import.meta.url).href;
+    const inkUrl = new URL('./fixtures/demo-ink.mjs', import.meta.url).href;
     writeFileSync(join(filmDir, 'offscreen.mjs'), `import { build as ink } from ${JSON.stringify(inkUrl)};\nexport function build(ctx) { return { ...ink(ctx), texts: () => [] }; }\n`);
     writeFileSync(join(filmDir, 'film.json'), `${JSON.stringify({
       schemaVersion: 2,
@@ -236,7 +236,7 @@ test('film check 与 film stills 闭环：纯 backend=webgpu 作品不经浏览�
       output: { profile: 'web-1080p24', fps: 24, frameCount: 48, width: 1920, height: 1080 },
       shots: [{ id: 'S1', in: 0, out: 48 }],
       events: [],
-      credits: [{ what: '演示代码', owner: 'Beiming Engine', license: 'Proprietary', source: 'lab/offscreen/ink.mjs' }],
+      credits: [{ what: '演示代码', owner: 'Beiming Engine', license: 'Proprietary', source: 'tests/offscreen/fixtures/demo-ink.mjs' }],
       aigc: { contains: false, note: '纯代码生成' },
     }, null, 2)}\n`);
 

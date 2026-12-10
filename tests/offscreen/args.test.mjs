@@ -11,7 +11,7 @@ import * as cliMod from '../../engine/offscreen/cli.mjs';
 
 const { parseFrameList, parseSize, resolveWork } = argsMod;
 const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
-const INK = fs.realpathSync(path.join(ROOT, 'lab/offscreen/ink.mjs'));
+const INK = fs.realpathSync(path.join(ROOT, 'tests/offscreen/fixtures/demo-ink.mjs'));
 
 const throwsUsage = (fn, code, msg) => {
   assert.throws(fn, e => e && e.exitCode === 2 && e.code === code, msg);
@@ -113,7 +113,7 @@ test('resolveWork：空串、空白、非字符串报 usage.missing-work', () =>
 
 test('resolveWork：传入仓库内目录而非文件时报 usage.bad-value', () => {
   throwsUsage(() => resolveWork('.', ROOT), 'usage.bad-value');
-  throwsUsage(() => resolveWork('lab/offscreen', ROOT), 'usage.bad-value');
+  throwsUsage(() => resolveWork('tests/offscreen/fixtures', ROOT), 'usage.bad-value');
   throwsUsage(() => resolveWork(ROOT, ROOT), 'usage.bad-value');
 });
 
@@ -124,11 +124,11 @@ test('resolveWork：相对路径与绝对路径解析、仓库外拦截与不存
   fs.writeFileSync(outsideFile, 'export function build() {}\n');
 
   // 1) 相对仓库根目录
-  assert.equal(resolveWork('lab/offscreen/ink.mjs', ROOT), INK);
+  assert.equal(resolveWork('tests/offscreen/fixtures/demo-ink.mjs', ROOT), INK);
   // 2) 相对子目录 cwd 及带 .. 仍在仓库内
-  const subDir = path.join(ROOT, 'lab/offscreen');
-  assert.equal(resolveWork('ink.mjs', subDir), INK);
-  assert.equal(resolveWork('../offscreen/ink.mjs', subDir), INK);
+  const subDir = path.join(ROOT, 'tests/offscreen/fixtures');
+  assert.equal(resolveWork('demo-ink.mjs', subDir), INK);
+  assert.equal(resolveWork('../fixtures/demo-ink.mjs', subDir), INK);
   // 3) 仓库内绝对路径（即使 cwd 在仓库外也应正常解析）
   assert.equal(resolveWork(INK, outsideDir), INK);
   // 4) 仓库外绝对路径与相对路径越界
@@ -136,7 +136,7 @@ test('resolveWork：相对路径与绝对路径解析、仓库外拦截与不存
   const relOutside = path.relative(ROOT, outsideFile);
   throwsUsage(() => resolveWork(relOutside, ROOT), 'usage.work-outside-repo');
   // 5) 不存在的文件
-  throwsUsage(() => resolveWork('lab/offscreen/no-such-work.mjs', ROOT), 'usage.work-not-found');
+  throwsUsage(() => resolveWork('tests/offscreen/fixtures/no-such-work.mjs', ROOT), 'usage.work-not-found');
   throwsUsage(() => resolveWork(path.join(outsideDir, 'missing.mjs'), ROOT), 'usage.work-not-found');
 });
 
@@ -174,7 +174,7 @@ test('render --frames a:b：cli.resolveArgs 拒绝超出安全整数或溢出 In
   for (const frames of unsafeRanges) {
     assert.throws(
       () => cliMod.resolveArgs(
-        { sub: 'render', work: 'lab/offscreen/ink.mjs' },
+        { sub: 'render', work: 'tests/offscreen/fixtures/demo-ink.mjs' },
         { size: '320x180', fps: 24, inflight: 3, out: 'out/range-check.mp4', frames },
         ROOT,
       ),
@@ -185,7 +185,7 @@ test('render --frames a:b：cli.resolveArgs 拒绝超出安全整数或溢出 In
 
   // 安全整数边界内的合法区间仍正常解析
   const cliOk = cliMod.resolveArgs(
-    { sub: 'render', work: 'lab/offscreen/ink.mjs' },
+    { sub: 'render', work: 'tests/offscreen/fixtures/demo-ink.mjs' },
     { size: '320x180', fps: 24, inflight: 3, out: 'out/range-ok.mp4', frames: '9007199254740990:9007199254740991' },
     ROOT,
   );
@@ -206,7 +206,7 @@ test('render --frames a:b：batch.parseBatchJobs 拒绝超出安全整数或溢�
   for (const frames of unsafeRanges) {
     assert.throws(
       () => batchMod.parseBatchJobs(
-        [{ id: 'r1', mode: 'render', work: 'lab/offscreen/ink.mjs', out: 'out/batch-range-check.mp4', frames, size: '320x180' }],
+        [{ id: 'r1', mode: 'render', work: 'tests/offscreen/fixtures/demo-ink.mjs', out: 'out/batch-range-check.mp4', frames, size: '320x180' }],
         { cwd: ROOT },
       ),
       e => e && e.exitCode === 2 && e.code === 'usage.bad-value' && /安全整数/.test(e.message),
@@ -216,7 +216,7 @@ test('render --frames a:b：batch.parseBatchJobs 拒绝超出安全整数或溢�
 
   // 安全整数边界内的合法区间仍正常解析
   const [batchOk] = batchMod.parseBatchJobs(
-    [{ id: 'r-ok', mode: 'render', work: 'lab/offscreen/ink.mjs', out: 'out/batch-range-ok.mp4', frames: '9007199254740990:9007199254740991', size: '320x180' }],
+    [{ id: 'r-ok', mode: 'render', work: 'tests/offscreen/fixtures/demo-ink.mjs', out: 'out/batch-range-ok.mp4', frames: '9007199254740990:9007199254740991', size: '320x180' }],
     { cwd: ROOT },
   );
   assert.equal(batchOk.from, 9007199254740990);

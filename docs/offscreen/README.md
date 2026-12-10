@@ -440,14 +440,14 @@ M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头�
 ```sh
 npm run film -- new a my-dawn --title 破晓 --backend webgpu
 npm run film -- new c my-ink --title 云山 --backend webgpu
-npm run offscreen -- render lab/offscreen/ink.mjs --out out/offscreen/ink.mp4 --frames 0:192 --size 1920x1080 --mode fast
-npm run offscreen -- stills lab/offscreen/ink.mjs --out out/offscreen/stills --frames 0,48,96 --size 1920x1080
-npm run offscreen -- probe lab/offscreen/ink.mjs
+npm run offscreen -- render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink.mp4 --frames 0:192 --size 1920x1080 --mode fast
+npm run offscreen -- stills tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/stills --frames 0,48,96 --size 1920x1080
+npm run offscreen -- probe tests/offscreen/fixtures/demo-ink.mjs
 npm run offscreen -- profile films/chendu/offscreen.mjs --frames 0,48,90 --size 3840x2160
-npm run offscreen -- batch films/chendu/offscreen.mjs lab/offscreen/ink.mjs --out-dir out/offscreen/batch --frames 0:48 --mode fast
+npm run offscreen -- batch films/chendu/offscreen.mjs tests/offscreen/fixtures/demo-ink.mjs --out-dir out/offscreen/batch --frames 0:48 --mode fast
 npm run offscreen:compare -- films/chendu/offscreen.mjs --frames 0,48,72,90 --size 960x540 --query "msaa=0&notext=1"
-npm run offscreen:bench -- lab/offscreen/ink.mjs --films 1,2,4,8 --frames 192 --size 1920x1080 --encode --encoder nvenc --pix-fmt yuv420p
-npm run offscreen:farm -- render lab/offscreen/ink.mjs --out out/offscreen/ink-farm.mp4 --frames 0:192 --slots 2
+npm run offscreen:bench -- tests/offscreen/fixtures/demo-ink.mjs --films 1,2,4,8 --frames 192 --size 1920x1080 --encode --encoder nvenc --pix-fmt yuv420p
+npm run offscreen:farm -- render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink-farm.mp4 --frames 0:192 --slots 2
 npm run determinism -- films/chendu --renderer offscreen --size 320x180 --seams
 npm run lookdev:sweep -- films/chendu --renderer offscreen --t 1.5 --look vignette=0,0.35 --query msaa=0
 npm run qa -- texts --film films/chendu --offscreen
