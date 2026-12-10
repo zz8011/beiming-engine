@@ -8,7 +8,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   analyzeModuleAst,
   checkEditorBoundaries,
+  checkSpecifierAgainstPolicy,
   DEFAULT_POLICIES,
+  isWithin,
   relativizeWithinRoot,
 } from '../../tools/check-editor-boundaries.mjs';
 
@@ -288,4 +290,102 @@ test('跨平台纯字符串：Windows 盘符/UNC 绝对路径归一化为 POSIX 
     relativizeWithinRoot('/home/<you>/repo', '/home/<you>/repo/core/backends/x.mjs'),
     { outsideRepo: false, rel: 'core/backends/x.mjs' },
   );
+});
+
+test('符号链接规范化：目录链接指向禁止目录、仓库外或跨目录传递相对导入均按真实路径校验', t => {
+  const isWin = process.platform === 'win32';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-boundaries-'));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-symlink-out-'));
+  const links = [
+    [path.join(dir, 'core/backends'), path.join(dir, 'core/media/geom/alias-dir')],
+    [outsideDir, path.join(dir, 'core/media/geom/ext-dir')],
+    [path.join(dir, 'core/other'), path.join(dir, 'core/media/geom/hop-dir')],
+  ];
+  t.after(() => {
+    for (const [, link] of links) {
+      try {
+        (isWin ? fs.rmdirSync : fs.unlinkSync)(link);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  });
+  const files = {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': "import { a } from './alias-dir/secret.mjs';\nimport { b } from './ext-dir/leak.mjs';\nimport { c } from './hop-dir/real.mjs';\nexport const out = [a, b, c];\n",
+    'core/backends/secret.mjs': 'export const a = 1;\n',
+    'core/other/real.mjs': "import { s } from './sibling.mjs';\nexport const c = s;\n",
+    'core/other/sibling.mjs': "import fs from 'node:fs';\nexport const s = fs;\n",
+  };
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  }
+  fs.writeFileSync(path.join(outsideDir, 'leak.mjs'), 'export const b = 2;\n', 'utf8');
+
+  const linkType = isWin ? 'junction' : 'dir';
+  for (const [target, link] of links) fs.symlinkSync(target, link, linkType);
+
+  const res = checkEditorBoundaries({ root: dir });
+  assert.equal(res.ok, false);
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.ok(geomLeaks.some(l => l.kind === 'forbidden-path' && l.target === 'core/backends/secret.mjs'), JSON.stringify(geomLeaks));
+  assert.ok(geomLeaks.some(l => l.kind === 'outside-repo' && l.specifier === './ext-dir/leak.mjs'), JSON.stringify(geomLeaks));
+  assert.ok(geomLeaks.some(l => l.kind === 'forbidden-node-builtin' && l.file === 'core/other/sibling.mjs'), JSON.stringify(geomLeaks));
+});
+
+test('Windows 大小写不敏感路径不得绕过 forbidPaths，POSIX 保持大小写敏感', () => {
+  const winRel = relativizeWithinRoot('C:\\a\\repo', 'C:/A/REPO/Core/Backends/x.mjs');
+  assert.deepEqual(winRel, { outsideRepo: false, rel: 'Core/Backends/x.mjs' });
+  assert.equal(isWithin(winRel.rel, 'core/backends', true), true);
+  assert.equal(isWithin(winRel.rel, 'core/backends', false), false);
+
+  const policy = DEFAULT_POLICIES.find(p => p.id === 'media-geom-pure');
+  const winViolation = checkSpecifierAgainstPolicy('./x.mjs', winRel.rel, policy, { caseInsensitive: true });
+  assert.equal(winViolation?.kind, 'forbidden-path');
+  const posixViolation = checkSpecifierAgainstPolicy('./x.mjs', winRel.rel, policy, { caseInsensitive: false });
+  assert.equal(posixViolation, null);
+});
+
+test('相对 ESM 导入按 URL 百分号解码并保留非法转义 Fail-Closed', t => {
+  const okDir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': "import { x } from './helper%20space.mjs?v=1#top';\nexport const r = x;\n",
+    'core/media/geom/helper space.mjs': 'export const x = 42;\n',
+  });
+  const okRes = checkEditorBoundaries({ root: okDir });
+  assert.equal(okRes.ok, true, JSON.stringify(okRes.leaks));
+  assert.equal(okRes.reports.find(r => r.id === 'media-geom-pure').filesScanned, 2);
+
+  const badDir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': "import { a } from './bad%20space.mjs';\nimport { b } from './bad%2fslash.mjs';\nexport const r = [a, b];\n",
+    'core/media/geom/bad space.mjs': "import fs from 'node:fs';\nexport const a = fs;\n",
+  });
+  const badRes = checkEditorBoundaries({ root: badDir });
+  assert.equal(badRes.ok, false);
+  const geomLeaks = badRes.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.ok(geomLeaks.some(l => l.kind === 'forbidden-node-builtin' && l.file === 'core/media/geom/bad space.mjs'), JSON.stringify(geomLeaks));
+  assert.ok(geomLeaks.some(l => l.kind === 'invalid-file-url' && l.specifier === './bad%2fslash.mjs'), JSON.stringify(geomLeaks));
+});
+
+test('无后缀 ESM 依赖与大写扩展名均纳入遍历，不得静默放过内部越界导入', t => {
+  const dir = makeTempRepo(t, {
+    'beiming/kernel/eval/index.mjs': 'export const ok = 1;\n',
+    'core/kernel/film-ir.mjs': 'export const ok = 1;\n',
+    'core/media/geom/index.mjs': "import { a } from './extensionless';\nimport { b } from './UPPER.MJS';\nexport const r = [a, b];\n",
+    'core/media/geom/extensionless': "import fs from 'node:fs';\nexport const a = fs;\n",
+    'core/media/geom/UPPER.MJS': "import * as THREE from 'three';\nexport const b = THREE;\n",
+  });
+  const res = checkEditorBoundaries({ root: dir });
+  assert.equal(res.ok, false);
+  const geomLeaks = res.leaks.filter(l => l.policy === 'media-geom-pure');
+  assert.ok(geomLeaks.some(l => l.kind === 'forbidden-node-builtin' && l.file === 'core/media/geom/extensionless'), JSON.stringify(geomLeaks));
+  assert.ok(geomLeaks.some(l => l.kind === 'forbidden-package' && l.file === 'core/media/geom/UPPER.MJS'), JSON.stringify(geomLeaks));
 });

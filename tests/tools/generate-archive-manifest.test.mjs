@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -14,6 +14,7 @@ import {
   buildArchiveManifest,
   checkArchiveManifest,
   DEFAULT_MANIFEST_REL,
+  findScannedDirForOutPath,
   serializeManifest,
 } from '../../tools/generate-archive-manifest.mjs';
 
@@ -166,4 +167,72 @@ test('真实仓库核验：对真实工作树生成的清单 --check 零漂移�
   }
   const overall = manifest.summary.overall;
   console.log(`ARCHIVE_MANIFEST_REAL entries=${manifest.entries.length} files=${overall.fileCount} bytes=${overall.totalBytes} archive_films=${archiveFilms.length} retained=${manifest.summary.retainedInMain.entryCount}`);
+});
+
+test('自指防护：--out 指向被扫描目录内时拒绝写入并返回退出码 2（绝不污染目录）', (t) => {
+  const fixture = mkdtempSync(path.join(tmpdir(), 'bm-archive-selfref-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  put(fixture, 'site/index.html', '<html></html>\n');
+  put(fixture, 'cases/a.txt', 'a\n');
+  put(fixture, 'audio/a.wav', 'RIFF');
+  put(fixture, 'films/demo/film.json', '{}\n');
+
+  for (const rel of ['site/archive-manifest.json', 'cases/m.json', 'audio/m.json', 'films/demo/m.json']) {
+    const target = path.join(fixture, rel);
+    assert.ok(findScannedDirForOutPath(fixture, target), `应识别 ${rel} 位于被扫描目录内`);
+    const writeRun = runTool(['--root', fixture, '--out', target, '--json']);
+    assert.equal(writeRun.status, 2, `${rel} 应返回用法错误退出码 2：${writeRun.stdout}`);
+    const env = JSON.parse(writeRun.stdout);
+    assert.equal(env.error.code, 'usage.out-inside-scanned-dir');
+    assert.equal(existsSync(target), false, `${rel} 被拒绝后不得在被扫描目录内落盘`);
+    const checkVerdict = checkArchiveManifest({ root: fixture, outPath: target });
+    assert.equal(checkVerdict.ok, false);
+    assert.equal(checkVerdict.reason, 'invalid-out');
+  }
+  assert.equal(findScannedDirForOutPath(fixture, path.join(fixture, DEFAULT_MANIFEST_REL)), null);
+});
+
+test('自指防护：扫描目录内符号链接指向外部文件执行 --out 必拒（exit 2）且不替换链接', (t) => {
+  const fixture = mkdtempSync(path.join(tmpdir(), 'bm-archive-selfref-link-'));
+  const outsideFile = path.join(fixture, 'docs', 'outside.json');
+  const linkPath = path.join(fixture, 'site', 'manifest.json');
+  const toSiteLink = path.join(fixture, 'docs', 'to-site');
+  const createdLinks = [];
+  t.after(() => {
+    for (const [p, kind] of createdLinks) {
+      try {
+        (IS_WIN && kind === 'junction' ? rmdirSync : unlinkSync)(p);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
+    rmSync(fixture, { recursive: true, force: true });
+  });
+  put(fixture, 'site/index.html', '<html></html>\n');
+  put(fixture, 'docs/outside.json', '{"keep":true}\n');
+  try {
+    symlinkSync(outsideFile, linkPath);
+    createdLinks.push([linkPath, 'file']);
+  } catch (err) {
+    if (IS_WIN && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
+      symlinkSync(path.dirname(outsideFile), linkPath, 'junction');
+      createdLinks.push([linkPath, 'junction']);
+    } else {
+      throw err;
+    }
+  }
+  symlinkSync(path.join(fixture, 'site'), toSiteLink, IS_WIN ? 'junction' : 'dir');
+  createdLinks.push([toSiteLink, IS_WIN ? 'junction' : 'dir']);
+
+  assert.equal(findScannedDirForOutPath(fixture, linkPath), 'site');
+  const writeRun = runTool(['--root', fixture, '--out', linkPath, '--json']);
+  assert.equal(writeRun.status, 2, `${writeRun.stdout}\n${writeRun.stderr}`);
+  const env = JSON.parse(writeRun.stdout);
+  assert.equal(env.error.code, 'usage.out-inside-scanned-dir');
+  assert.equal(lstatSync(linkPath).isSymbolicLink(), true, '被拒后符号链接必须保持原样，不得替换成普通文件');
+  assert.equal(readFileSync(outsideFile, 'utf8'), '{"keep":true}\n', '被拒后外部目标文件不得被修改');
+
+  const readThroughLink = path.join(toSiteLink, 'index.html');
+  assert.equal(findScannedDirForOutPath(fixture, readThroughLink), 'site');
+  assert.equal(checkArchiveManifest({ root: fixture, outPath: readThroughLink }).reason, 'invalid-out');
 });

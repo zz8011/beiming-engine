@@ -223,15 +223,18 @@ export function collectFiles(root = REPO, env = process.env) {
 
 const rmDirSafe = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 
+function stripGitEnv() {
+  return Object.fromEntries(Object.entries(childEnv()).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
+}
+
 function cleanGitEnv(dir, root) {
-  // 继承的环境里可能带着钩子给的 GIT_DIR、GIT_INDEX_FILE、GIT_OBJECT_DIRECTORY 等，全部清掉再指到这个临时目录
-  const inherited = Object.fromEntries(Object.entries(childEnv()).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
-  return { ...inherited, GIT_DIR: dir, GIT_WORK_TREE: root };
+  return { ...stripGitEnv(), GIT_DIR: dir, GIT_WORK_TREE: root };
 }
 
 /** 为多层待推送快照预计算一次只读共享基准：HEAD、公共对象库、merge-base 与基准 index 文件（调用方须在 finally 中 cleanup）。 */
 export function preparePushRangeShared(base, root = REPO) {
-  const git = (args, opts = {}) => spawnSync('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true, ...opts });
+  const baseEnv = stripGitEnv();
+  const git = (args, opts = {}) => spawnSync('git', args, { cwd: root, env: baseEnv, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', windowsHide: true, ...opts });
   const head = git(['rev-parse', 'HEAD']);
   const common = git(['rev-parse', '--git-common-dir']);
   if (head.error || head.status !== 0 || common.error || common.status !== 0) {
@@ -940,11 +943,11 @@ async function run(ctx) {
 }
 
 /** 跑完全部检查并给出 { data } 或 { exitCode: 4, data, error }。root、files、eslintOk、pythonBin 与 withAffected 可由测试注入。 */
-export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, env = process.env, files = collectFiles(root, env), eslintOk = fs.existsSync(path.join(REPO, ESLINT)), pythonBin, withAffected = false }) {
+export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, env = process.env, files = collectFiles(root, env), eslintOk = fs.existsSync(path.join(REPO, ESLINT)), pythonBin, withAffected = false, jobs = null }) {
   const mjs = files.files.filter(f => f.endsWith('.mjs'));
   const py = files.files.filter(f => f.endsWith('.py'));
-  const jobs = planChecks({ staged: files.staged, pushed: files.pushed, deleted: files.deleted ?? [], stagedBlobs: files.stagedBlobs ?? null, pushedBlobs: files.pushedBlobs, base: files.base, mjs, py, eslintOk, pythonBin, withAffected, error: files.error, root });
-  const results = await Promise.all(jobs.map(async j => {
+  const jobList = jobs ?? planChecks({ staged: files.staged, pushed: files.pushed, deleted: files.deleted ?? [], stagedBlobs: files.stagedBlobs ?? null, pushedBlobs: files.pushedBlobs, base: files.base, mjs, py, eslintOk, pythonBin, withAffected, error: files.error, root });
+  const results = await Promise.all(jobList.map(async j => {
     const start = Date.now();
     const done = r => ({ label: j.label, ms: Date.now() - start, ...r });
     if (j.fail) return done({ ok: false, code: 4, summary: j.fail });
@@ -1021,7 +1024,11 @@ export async function runChecks(ctx, { budgetMs, t0, deadline, root = REPO, env 
               break;
             } finally {
               offCleanup?.();
-              try { await cleanup?.(); } catch { /* 尽力清理临时目录，不阻断其余工作线程收口 */ }
+              try {
+                await cleanup?.();
+              } catch (cleanupErr) {
+                ctx.warn?.('pre-push.cleanup', `并发检查临时目录清理失败（${j.label}）：${cleanupErr?.message ?? cleanupErr}`);
+              }
             }
           }
         };

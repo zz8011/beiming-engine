@@ -10,8 +10,20 @@ import { DISCOVERED_TEST_RE, isGoldenPixelPath, isSmokePath } from './shards.mjs
 
 const CODE_EXT_RE = /\.(?:mjs|js|cjs|py)$/;
 const IGNORED_CODE_PREFIX_RE = /^(?:cases|node_modules|out|\.venv)\//;
-const IMPORT_RE = /(?:^|[^\w$])(?:import|export)\s*(?:[\s\S]*?\sfrom\s*)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|require\s*\(\s*["']([^"']+)["']\s*\)|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g;
-const PY_RE = /^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm;
+const IMPORT_CLAUSE = '(?:type\\s+)?(?:\\*(?:\\s+as\\s+[\\w$]+)?|\\{[^;\'"`()=[\\]{}]*\\}|[\\w$]+(?:\\s*,\\s*(?:\\*\\s+as\\s+[\\w$]+|\\{[^;\'"`()=[\\]{}]*\\}))?)';
+const IMPORT_RE = new RegExp(
+  [
+    `(?:^|[^\\w$.])(?:import|export)(?:\\s+|(?=[{*]))${IMPORT_CLAUSE}\\s*from\\s*["']([^"'\\n]+)["']`,
+    `(?:^|[\\n;])[ \\t]*import[ \\t]*["']([^"'\\n]+)["']`,
+    `(?:^|[^\\w$.])import\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
+    `(?:^|[^\\w$])require\\s*\\(\\s*["']([^"'\\n]+)["']\\s*\\)`,
+    `\\bnew\\s+URL\\(\\s*["']([^"'\\n]+)["']\\s*,\\s*import\\.meta\\.url\\b`,
+  ].join('|'),
+  'g',
+);
+const PY_FROM_PAREN_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]*\(([^)]*)\)/gm;
+const PY_FROM_LINE_RE = /^[ \t]*from[ \t]+(\.+[\w.]*|[\w.]+)[ \t]+import[ \t]+([^(\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
+const PY_IMPORT_LINE_RE = /^[ \t]*import[ \t]+([^\n#;\\]+(?:\\\r?\n[^#\n;\\]+)*)/gm;
 const STRING_LITERAL_RE = /["'`]([^"'\n]{3,200})["'`]/g;
 const PY_DOTTED_RE = /^[a-z]\w*(?:\.\w+)+$/;
 const JS_EXTS = ['', '.js', '.mjs', '.cjs', '/index.js', '/index.mjs'];
@@ -20,20 +32,45 @@ function isPy(file) {
   return file.endsWith('.py');
 }
 
+function extractPySpecs(src) {
+  const specs = [];
+  const addFrom = (baseMod, rawNames) => {
+    specs.push(baseMod);
+    const cleaned = rawNames.replace(/#[^\n]*/g, '').replace(/\\\r?\n/g, ' ');
+    for (const part of cleaned.split(',')) {
+      const name = part.trim().split(/\s+as\s+/)[0]?.trim();
+      if (!name || name === '*' || !/^\w+$/.test(name)) continue;
+      specs.push(baseMod.endsWith('.') ? `${baseMod}${name}` : `${baseMod}.${name}`);
+    }
+  };
+  for (const m of src.matchAll(PY_FROM_PAREN_RE)) addFrom(m[1], m[2]);
+  for (const m of src.matchAll(PY_FROM_LINE_RE)) addFrom(m[1], m[2]);
+  for (const m of src.matchAll(PY_IMPORT_LINE_RE)) {
+    const cleaned = m[1].replace(/\\\r?\n/g, ' ');
+    for (const part of cleaned.split(',')) {
+      const name = part.trim().split(/\s+as\s+/)[0]?.trim();
+      if (name && /^[\w.]+$/.test(name)) specs.push(name);
+    }
+  }
+  return specs;
+}
+
 function pyTarget(code, file, spec) {
   let base = '';
   let mod = spec;
   if (mod[0] === '.') {
     const dots = mod.match(/^\.+/)[0].length;
-    base = path.posix.normalize(path.posix.join(path.posix.dirname(file), ...Array(dots - 1).fill('..')));
+    const joined = path.posix.normalize(path.posix.join(path.posix.dirname(file), ...Array(dots - 1).fill('..')));
+    base = joined === '.' ? '' : joined;
     mod = mod.slice(dots);
   }
-  const words = mod.split('.');
+  const words = mod ? mod.split('.').filter(Boolean) : [];
   for (let i = words.length; i > 0; i--) {
     const b = [base, ...words.slice(0, i)].filter(Boolean).join('/');
     if (code.has(`${b}/__init__.py`)) return `${b}/__init__.py`;
     if (code.has(`${b}.py`)) return `${b}.py`;
   }
+  if (base && code.has(`${base}/__init__.py`)) return `${base}/__init__.py`;
   return null;
 }
 
@@ -83,8 +120,8 @@ export function buildTiaGraph(repoRoot, { trackedFiles = null, suites = null } =
     const out = new Set();
     const literals = new Set();
     const specs = isPy(f)
-      ? [...src.matchAll(PY_RE)].map(m => m[1] || m[2])
-      : [...src.matchAll(IMPORT_RE)].map(m => m[1] || m[2] || m[3] || m[4]);
+      ? extractPySpecs(src)
+      : [...src.matchAll(IMPORT_RE)].map(m => m[1] || m[2] || m[3] || m[4] || m[5]);
     for (const s of specs) {
       const target = isPy(f) ? pyTarget(code, f, s) : jsTarget(code, f, s);
       if (target) out.add(target);

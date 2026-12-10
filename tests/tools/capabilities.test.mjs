@@ -142,6 +142,7 @@ test('注入桩验证 ready / partial / unavailable 状态分类', async () => {
     ffprobe: { status: 'pass', found: '8.0.1' },
     ffmpegComponents: { status: 'pass', found: 'ok' },
     python: { status: 'fail', found: 'missing' },
+    pythonPackages: { status: 'fail', found: 'missing' },
     raea: { status: 'info', found: 'missing' },
     pathtrace: { status: 'info', found: 'missing' },
     blender: { status: 'pass', found: 'Blender 5.2.3' },
@@ -157,7 +158,7 @@ test('注入桩验证 ready / partial / unavailable 状态分类', async () => {
   assert.equal(byId.get('route.b-native').status, 'partial');
   assert.equal(byId.get('route.d-pathtrace').status, 'unavailable');
   assert.equal(byId.get('render.offscreen-webgpu').status, 'partial');
-  assert.equal(byId.get('audio.deterministic-stack').status, 'partial');
+  assert.equal(byId.get('audio.deterministic-stack').status, 'unavailable');
   assert.equal(byId.get('dcc.sync').details.blenderVersion, '5.2.3');
 });
 
@@ -252,7 +253,7 @@ const liveTcpSockets = () => process.getActiveResourcesInfo().filter(name => nam
 
 // 全部通过的轻量检查桩；把其中一项换成 fail 即可模拟「只缺那一样」
 const readyChecks = () => Object.fromEntries([
-  'node', 'npm', 'playwright', 'headlessShell', 'offscreenDeps', 'ffmpeg', 'ffprobe', 'ffmpegComponents', 'python', 'raea', 'pathtrace', 'blender',
+  'node', 'npm', 'playwright', 'headlessShell', 'offscreenDeps', 'ffmpeg', 'ffprobe', 'ffmpegComponents', 'python', 'pythonPackages', 'raea', 'pathtrace', 'blender',
 ].map(key => [key, { status: 'pass', found: 'ok' }]));
 const collectById = async opts => new Map(
   (await collectCapabilities({ root: ROOT, probeLoopback: false, ...opts })).canDo.map(item => [item.id, item]),
@@ -379,12 +380,12 @@ test('回环探测：NODE_USE_ENV_PROXY=1 且设了 HTTP_PROXY 时仍直连回�
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(proxyConnections, 0, `回环探测被转发给了 HTTP_PROXY：代理收到 ${proxyConnections} 条连接`);
-  assert.deepEqual(originPaths, ['/'], '真实服务要直接收到源站形式（相对路径）的请求');
+  assert.deepEqual(originPaths, ['/v1/guide'], '真实服务要直接收到源站形式（相对路径）的请求');
   const byId = new Map(JSON.parse(r.stdout).data.canDo.map(c => [c.id, c]));
   assert.deepEqual(
     [byId.get('control.beiming-api').details.loopbackProbe, byId.get('paint.multiview').details.loopbackProbe],
     [
-      { probed: true, reachable: true, skipped: null, endpoint: `http://127.0.0.1:${originPort}`, statusCode: 200 },
+      { probed: true, reachable: true, identified: false, skipped: null, endpoint: `http://127.0.0.1:${originPort}`, statusCode: 200 },
       { probed: true, reachable: false, skipped: null, endpoint: `http://127.0.0.1:${unusedPort}`, statusCode: null },
     ],
   );
@@ -437,6 +438,132 @@ test('密钥零泄漏 + 真实本机回环服务 --probe-loopback 探测不发�
   assert.equal(paintCap.details.loopbackProbe.probed, false);
   assert.equal(paintCap.details.loopbackProbe.skipped, 'invalid-url');
   assert.equal(paintCap.details.loopbackProbe.endpoint, null);
+});
+
+test('audio.deterministic-stack 校验 Python 锁定包，且缺 Python 时不因 FFmpeg 存在而误判 partial', async () => {
+  const barePy = await collectById({
+    env: {},
+    checks: { ...readyChecks(), pythonPackages: { status: 'fail', found: 'numpy 缺失' } },
+  });
+  const bareAudio = barePy.get('audio.deterministic-stack');
+  assert.equal(bareAudio.status, 'unavailable');
+  assert.equal(bareAudio.available, false);
+  assert.deepEqual(bareAudio.missing, ['python.packages']);
+  assert.equal(bareAudio.details.pythonPackagesReady, false);
+
+  const noPy = await collectById({
+    env: {},
+    checks: { ...readyChecks(), python: { status: 'fail', found: 'missing' }, pythonPackages: { status: 'fail', found: 'missing' } },
+  });
+  assert.equal(noPy.get('audio.deterministic-stack').status, 'unavailable');
+  assert.deepEqual(noPy.get('audio.deterministic-stack').missing, ['python.interpreter']);
+
+  const noFfmpeg = await collectById({
+    env: {},
+    checks: { ...readyChecks(), ffmpeg: { status: 'fail', found: 'missing' } },
+  });
+  assert.equal(noFfmpeg.get('audio.deterministic-stack').status, 'partial');
+  assert.deepEqual(noFfmpeg.get('audio.deterministic-stack').missing, ['ffmpeg']);
+
+  const full = await collectById({ env: {}, checks: readyChecks() });
+  assert.equal(full.get('audio.deterministic-stack').status, 'ready');
+  assert.equal(full.get('audio.deterministic-stack').details.pythonPackagesReady, true);
+});
+
+test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环探测不误翻 false，回环探测核对身份信号', async t => {
+  for (const val of ['1', 'true', 'TRUE', 'yes', 'YES', 'on', ' ON ']) {
+    const caps = await collectById({ env: { BEIMING_SFX_OFFLINE: val }, checks: readyChecks() });
+    assert.equal(caps.get('audio.deterministic-stack').details.sfxOffline, true, `truthy: ${val}`);
+  }
+  for (const val of ['0', 'false', 'off', '']) {
+    const caps = await collectById({ env: { BEIMING_SFX_OFFLINE: val }, checks: readyChecks() });
+    assert.equal(caps.get('audio.deterministic-stack').details.sfxOffline, false, `falsy: ${val}`);
+  }
+
+  for (const remoteUrl of ['https://api.example.com', 'http://198.51.100.50:8080']) {
+    const data = await collectCapabilities({
+      root: ROOT,
+      probeLoopback: true,
+      env: { BEIMING_API_URL: remoteUrl, BEIMING_API_TOKEN: 'bma_test_token' },
+      checks: readyChecks(),
+    });
+    const apiServer = data.mcp.servers.find(s => s.name === 'beiming-api');
+    assert.equal(apiServer.available, true, `非回环地址 ${remoteUrl} 跳过探测不得误翻 available`);
+    assert.equal(apiServer.loopbackProbe.probed, false);
+    assert.equal(apiServer.loopbackProbe.identified, null);
+  }
+
+  for (const badUrl of ['http://user:pass@127.0.0.1:8080', 'ftp://evil.example/api', 'file:///etc/passwd', 'javascript:alert(1)', 'https://user:pass@127.0.0.1:8080', 'https://api.example.com?q=1', 'https://api.example.com#f']) {
+    const invalidData = await collectCapabilities({ root: ROOT, probeLoopback: true, env: { BEIMING_API_URL: badUrl, BEIMING_API_TOKEN: 'bma_test_token' }, checks: readyChecks() });
+    assert.equal(invalidData.mcp.servers.find(s => s.name === 'beiming-api').available, false, badUrl);
+  }
+
+  // 通用 404 / 非北冥服务：虽可达但缺少身份信号，不得标为 available
+  const { port: alienPort } = await serve(t, http.createServer((req, res) => {
+    res.writeHead(404, { 'content-type': 'text/html' });
+    res.end('<h1>Not Found</h1>');
+  }));
+  const alien = await collectCapabilities({
+    root: ROOT,
+    probeLoopback: true,
+    env: { BEIMING_API_URL: `http://127.0.0.1:${alienPort}`, BEIMING_API_TOKEN: 'bma_test_token' },
+    checks: readyChecks(),
+  });
+  const alienApi = alien.mcp.servers.find(s => s.name === 'beiming-api');
+  assert.equal(alienApi.loopbackProbe.reachable, true);
+  assert.equal(alienApi.loopbackProbe.identified, false);
+  assert.equal(alienApi.available, false);
+
+  // 真实契约形态：/v1/guide 未鉴权返回 403 + envelope/0.1 信封，识别通过
+  const seenPaths = [];
+  const { port: bmPort } = await serve(t, http.createServer((req, res) => {
+    seenPaths.push(req.url);
+    res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ format: 'envelope/0.1', ok: false, error: { code: 'auth.base-readonly' } }));
+  }));
+  const realApi = await collectCapabilities({
+    root: ROOT,
+    probeLoopback: true,
+    env: { BEIMING_API_URL: `http://127.0.0.1:${bmPort}`, BEIMING_API_TOKEN: 'bma_test_token' },
+    checks: readyChecks(),
+  });
+  assert.deepEqual(seenPaths, ['/v1/guide']);
+  const realServer = realApi.mcp.servers.find(s => s.name === 'beiming-api');
+  assert.equal(realServer.loopbackProbe.reachable, true);
+  assert.equal(realServer.loopbackProbe.statusCode, 403);
+  assert.equal(realServer.loopbackProbe.identified, true);
+  assert.equal(realServer.available, true);
+});
+
+test('回环探测：慢响应头（Slowloris）触发壁钟总时限看门狗并在超时后彻底拆连', async t => {
+  let drips = 0;
+  const { port, open } = await serve(t, net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.resume();
+    socket.write('HTTP/1.1 200 OK\r\n');
+    const drip = setInterval(() => {
+      if (!socket.destroyed) {
+        drips += 1;
+        socket.write('X-Drip: 1\r\n');
+      }
+    }, 40);
+    socket.on('close', () => clearInterval(drip));
+  }));
+  const socketsBefore = liveTcpSockets();
+  const outcome = await Promise.race([
+    probeLoopbackEndpoint(`http://127.0.0.1:${port}`, { timeoutMs: 250 }),
+    unsettledAfter(2500),
+  ]);
+
+  assert.notEqual(outcome, 'unsettled', '慢响应头未在看门狗总时限内结束');
+  assert.equal(outcome.probed, true);
+  assert.equal(outcome.reachable, false);
+  assert.equal(outcome.statusCode, null);
+  assert.ok(drips >= 2, `对端应已持续滴写多行响应头再被看门狗掐断，实际 drips=${drips}`);
+  assert.ok(
+    await waitFor(() => liveTcpSockets() <= socketsBefore && open.size === 0),
+    `超时拆连后不得残留 TCP socket：本进程多出 ${liveTcpSockets() - socketsBefore} 条，服务端未断开 ${open.size} 条`,
+  );
 });
 
 test('doctor 的可用覆盖与未登记 D 平台哈希可以运行，缺依赖则报告缺项', async () => {

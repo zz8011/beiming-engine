@@ -6,7 +6,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -23,10 +23,50 @@ export const RETAINED_FILM_NAMES = Object.freeze(new Set([
 
 const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '__pycache__', '.cache']);
 const SKIP_FILE_NAMES = new Set(['.DS_Store']);
+const SCANNED_TOP_DIRS = Object.freeze(['cases', 'site', 'audio', 'films']);
 
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const toPosix = (rel) => String(rel).split(path.sep).join('/');
 const sha256Bytes = (buf) => createHash('sha256').update(buf).digest('hex');
+
+function canonicalizePath(targetAbs) {
+  const resolved = path.resolve(targetAbs);
+  const tail = [];
+  let cursor = resolved;
+  while (!existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return resolved;
+    tail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  try {
+    return path.join(realpathSync(cursor), ...tail);
+  } catch {
+    return resolved;
+  }
+}
+
+function canonicalizeEntryPath(targetAbs) {
+  const resolved = path.resolve(targetAbs);
+  const parent = path.dirname(resolved);
+  if (parent === resolved) return resolved;
+  return path.join(canonicalizePath(parent), path.basename(resolved));
+}
+
+function matchScannedTopDir(canonRoot, candidateAbs) {
+  const rel = toPosix(path.relative(canonRoot, candidateAbs));
+  if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+  const firstSeg = rel.split('/')[0];
+  const compare = process.platform === 'win32' ? firstSeg.toLowerCase() : firstSeg;
+  return SCANNED_TOP_DIRS.find((dir) => dir === compare) ?? null;
+}
+
+/** 校验清单输出路径不得落入任何被扫描的归档/基线根目录内，防止自指漂移。 */
+export function findScannedDirForOutPath(rootAbs, outAbs) {
+  const canonRoot = canonicalizePath(rootAbs);
+  return matchScannedTopDir(canonRoot, canonicalizeEntryPath(outAbs))
+    ?? matchScannedTopDir(canonRoot, canonicalizePath(outAbs));
+}
 
 function collectTreeFiles(dirAbs, baseRel = '', { skipTopLevelDirs = new Set() } = {}) {
   const out = [];
@@ -182,6 +222,15 @@ function writeFileAtomic(destAbs, content) {
 export function checkArchiveManifest({ root = DEFAULT_ROOT, outPath = null } = {}) {
   const rootAbs = path.resolve(root);
   const manifestAbs = outPath ? path.resolve(outPath) : path.join(rootAbs, DEFAULT_MANIFEST_REL);
+  const scannedDir = findScannedDirForOutPath(rootAbs, manifestAbs);
+  if (scannedDir) {
+    return {
+      ok: false,
+      reason: 'invalid-out',
+      manifestPath: toPosix(path.relative(rootAbs, manifestAbs)),
+      drifts: [`manifest output path falls inside scanned directory ${scannedDir}/`],
+    };
+  }
   const expected = buildArchiveManifest(rootAbs);
   const expectedText = serializeManifest(expected);
   if (!existsSync(manifestAbs)) {
@@ -248,6 +297,14 @@ const command = defineCommand({
   run: async (ctx) => {
     const rootAbs = path.resolve(ctx.opts.root ?? DEFAULT_ROOT);
     const outAbs = ctx.opts.out ? path.resolve(ctx.opts.out) : path.join(rootAbs, DEFAULT_MANIFEST_REL);
+    const scannedDir = findScannedDirForOutPath(rootAbs, outAbs);
+    if (scannedDir) {
+      throw new CliError(
+        'usage.out-inside-scanned-dir',
+        `清单输出路径不得位于被扫描目录 ${scannedDir}/ 内（会导致自指漂移）：${toPosix(path.relative(rootAbs, outAbs))}`,
+        { hint: `请将 --out 指向被扫描目录之外（默认 ${DEFAULT_MANIFEST_REL}）` },
+      );
+    }
 
     if (ctx.opts.check) {
       const verdict = checkArchiveManifest({ root: rootAbs, outPath: outAbs });

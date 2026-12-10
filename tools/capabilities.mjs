@@ -6,8 +6,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString, parseLoopbackUrl,
-  probeLoopbackEndpoint, runLightweightChecks, tryReadJson,
+  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString, isValidHttpApiUrl,
+  parseLoopbackUrl, probeLoopbackEndpoint, runLightweightChecks, tryReadJson,
 } from './lib/capability-probes.mjs';
 export { parseLoopbackUrl, probeLoopbackEndpoint };
 import { defineCommand, isMain, runCli, usageError } from './lib/cli.mjs';
@@ -57,6 +57,18 @@ function classifyStatus(requiredReady, optionalOrPartialReady) {
   if (requiredReady) return 'ready';
   if (optionalOrPartialReady) return 'partial';
   return 'unavailable';
+}
+
+function isTruthyEnv(value) {
+  return typeof value === 'string' && /^(?:1|true|yes|on)$/i.test(value.trim());
+}
+
+function isBeimingApiProbeResponse(statusCode, json) {
+  if (!json || typeof json !== 'object') return false;
+  if (json.format === 'envelope/0.1') {
+    return statusCode === 200 || statusCode === 401 || statusCode === 403;
+  }
+  return statusCode === 200 && json.ok === true && Array.isArray(json.verbs);
 }
 
 // 与 tools/dcc/sync.mjs 的 blenderBin() 同一条校验：--live 只认 BEIMING_DCC_BLENDER_BIN 指向的、存在的绝对路径 Blender 程序本身
@@ -109,6 +121,7 @@ export async function collectCapabilities({
   // FFmpeg 三项都要过：ffmpeg.version、ffprobe.version、ffmpeg.components（快速模式下即 libx264）
   const ffmpegOk = ok(envChecks.ffmpeg) && ok(envChecks.ffprobe) && ok(envChecks.ffmpegComponents);
   const pythonOk = usable(envChecks.python);
+  const pythonPackagesOk = ok(envChecks.pythonPackages);
   const raeaOk = ok(envChecks.raea);
   const pathtraceOk = usable(envChecks.pathtrace);
   const blenderOk = ok(envChecks.blender);
@@ -147,14 +160,19 @@ export async function collectCapabilities({
   const apiTokenConfigured = isNonEmptyString(env.BEIMING_API_TOKEN);
   const byoSfxConfigured = isNonEmptyString(env.BEIMING_SFX_CONFIG) || isNonEmptyString(env.BEIMING_SFX_ROOT);
   const sfxPolicy = isNonEmptyString(env.BEIMING_SFX_POLICY) ? env.BEIMING_SFX_POLICY.trim() : 'real_first';
-  const sfxOffline = env.BEIMING_SFX_OFFLINE === '1' || env.BEIMING_SFX_OFFLINE === 'true';
+  const sfxOffline = isTruthyEnv(env.BEIMING_SFX_OFFLINE);
 
   let comfyProbe = null;
   let apiProbe = null;
   if (probeLoopback) {
     [comfyProbe, apiProbe] = await Promise.all([
       probeLoopbackEndpoint(paintLocalUrlRaw, { defaultUrl: DEFAULT_COMFY_URL, pathname: '/system_stats', probeHttp }),
-      probeLoopbackEndpoint(apiUrlRaw, { defaultUrl: DEFAULT_API_URL, pathname: '/', probeHttp }),
+      probeLoopbackEndpoint(apiUrlRaw, {
+        defaultUrl: DEFAULT_API_URL,
+        pathname: '/v1/guide',
+        probeHttp,
+        identify: isBeimingApiProbeResponse,
+      }),
     ]);
   }
 
@@ -236,11 +254,13 @@ export async function collectCapabilities({
   const dccLiveReady = dccSyncPresent && isDccBlenderBin(env.BEIMING_DCC_BLENDER_BIN);
   const dccStatus = classifyStatus(dccSyncPresent, false);
 
+  const audioPythonOk = pythonOk && pythonPackagesOk;
   const audioMissing = [];
   const audioFixes = [];
   if (!pythonOk) { audioMissing.push('python.interpreter'); audioFixes.push('npm run setup'); }
+  else if (!pythonPackagesOk) { audioMissing.push('python.packages'); audioFixes.push('npm run setup'); }
   if (!ffmpegOk) { audioMissing.push('ffmpeg'); audioFixes.push('安装 FFmpeg 7+ 与 ffprobe'); }
-  const audioStatus = classifyStatus(pythonOk && ffmpegOk, pythonOk || ffmpegOk);
+  const audioStatus = classifyStatus(audioPythonOk && ffmpegOk, audioPythonOk);
 
   const controlReady = beimingApiCliPresent && qaCliPresent;
   const controlMissing = [];
@@ -395,6 +415,7 @@ export async function collectCapabilities({
       missing: audioMissing,
       details: {
         pythonVersion: pythonOk ? extractVersion(envChecks.python?.found) : null,
+        pythonPackagesReady: pythonPackagesOk,
         ffmpegVersion: ok(envChecks.ffmpeg) ? extractVersion(envChecks.ffmpeg?.found) : null,
         sfxPolicy,
         sfxOffline,
@@ -437,6 +458,12 @@ export async function collectCapabilities({
     total: canDo.length,
   };
 
+  const apiUrlValid = isValidHttpApiUrl(apiUrlRaw, DEFAULT_API_URL);
+  const apiProbeOk = apiUrlValid && (!probeLoopback
+    || (apiProbe?.probed
+      ? Boolean(apiProbe.reachable && apiProbe.identified)
+      : (apiProbe?.skipped === 'non-loopback' || apiProbe?.skipped === 'unsupported-protocol')));
+
   const mcp = {
     recommended: 'node tools/mcp/hub.mjs',
     servers: [
@@ -462,7 +489,7 @@ export async function collectCapabilities({
         name: 'beiming-api',
         command: 'node beiming/api/cli.mjs mcp',
         role: '23 个契约制片动词（需本地启动 serve 并配置 BEIMING_API_TOKEN，可选 BEIMING_API_URL）',
-        available: beimingApiCliPresent && apiTokenConfigured && (!probeLoopback || Boolean(apiProbe?.reachable)),
+        available: beimingApiCliPresent && apiTokenConfigured && apiProbeOk,
         configured: apiTokenConfigured,
         ...(probeLoopback ? { loopbackProbe: apiProbe } : {}),
       },
