@@ -558,3 +558,78 @@ test('EXP-PR110-P2-2: 十字准星只写相机卡已声明参数（drift 的二�
   assert.deepEqual(names(app.probeController), ['yawDeg', 'pitchDeg', 'pan'], 'app.mjs 必须把 cards 传给 probe 控制器');
   app.dispose();
 });
+
+// Codex P1 #4865501487 场景 A：首帧自动选中必须同步三面目标（probe shot/frame、audio cursor、后续提交落 s02 而非 initialShotId）。
+test('P1 #4865501487-A: 首帧自动选中同步三面，随后编辑提交写入 s02 而非 s01', async () => {
+  const puts = [];
+  const app = createWorkbenchApp({
+    filmId: 'f_sync',
+    initialRev: 1,
+    initialShotId: 's01',
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (init.method === 'PUT') {
+        puts.push({ url, body });
+        return { ok: true, status: 200, async json() { return { ok: true, rev: body.rev + 1 }; } };
+      }
+      return okJson({ ok: true });
+    },
+  });
+
+  app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's02', frame: 12, anchorKinds: ['shot-mid'], passes: { beauty: '/b12.webp' } } });
+
+  assert.equal(app.framesState.selectedShotId, 's02', 'Surface 1 选中 s02');
+  assert.equal(app.framesState.selectedFrame, 12, 'Surface 1 选中 12');
+  assert.equal(app.probeController.overlay.shotId, 's02', 'probe shotId 同步为 s02');
+  assert.equal(app.probeController.overlay.frame, 12, 'probe frame 同步为 12');
+  assert.equal(app.audioMixer.getSnapshot().frame, 12, 'audio cursor 同步为 12');
+
+  await app.probeController.setCardParam('ink', 'weight', 1.5, { immediate: true });
+  const committed = await app.commitProbe();
+  assert.equal(committed.ok, true);
+  assert.equal(puts.length, 1);
+  assert.ok(puts[0].body.ops.length >= 1, '提交必须带 op');
+  assert.ok(puts[0].body.ops.every((op) => op.path.startsWith('shots/s02/')), `提交必须写 s02：${JSON.stringify(puts[0].body.ops)}`);
+  assert.ok(!puts[0].body.ops.some((op) => op.path.startsWith('shots/s01/')), '绝不写 s01');
+  app.dispose();
+});
+
+// Codex P1 #4865501487 场景 B：已有 dirty overlay 时，后续（乃至先于首帧的）frame.ready 都不得重置/丢失在编编辑。
+test('P1 #4865501487-B: 已有 dirty overlay 时 frame.ready 不得重置/丢失在编编辑', async () => {
+  const fetchImpl = async () => okJson({ ok: true });
+
+  // B1：首帧已同步 → 用户编辑形成 dirty → 后续普通 frame.ready（不同镜头）不得触碰 overlay / audio cursor。
+  const app = createWorkbenchApp({ filmId: 'f_keep', initialRev: 1, initialShotId: 's01', fetchImpl });
+  app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's02', frame: 12 } });
+  await app.probeController.setCardParam('ink', 'weight', 1.5, { immediate: true });
+  const before = {
+    shotId: app.probeController.overlay.shotId,
+    frame: app.probeController.overlay.frame,
+    baseRev: app.probeController.overlay.baseRev,
+    ops: app.probeController.overlay.ops.map((op) => ({ ...op })),
+  };
+  assert.equal(before.ops.length, 1);
+
+  app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's03', frame: 7 } });
+  assert.equal(app.probeController.overlay.shotId, before.shotId);
+  assert.equal(app.probeController.overlay.frame, before.frame);
+  assert.equal(app.probeController.overlay.baseRev, before.baseRev);
+  assert.deepEqual(app.probeController.overlay.ops, before.ops, '后续 frame.ready 不得重置/丢失 dirty ops');
+  assert.equal(app.audioMixer.getSnapshot().frame, before.frame, '后续 frame.ready 不得移动 audio cursor');
+  app.dispose();
+
+  // B2：用户先于首帧编辑（dirty 在 s01）→ 首帧自动选中 s02@12 时不得丢弃在编编辑（不迁移目标，只保持原样）。
+  const early = createWorkbenchApp({ filmId: 'f_early', initialRev: 1, initialShotId: 's01', fetchImpl });
+  await early.probeController.setCardParam('cam', 'fov', 55, { immediate: true });
+  assert.equal(early.probeController.overlay.shotId, 's01');
+  assert.equal(early.probeController.overlay.ops.length, 1);
+
+  early.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's02', frame: 12 } });
+  assert.equal(early.framesState.selectedShotId, 's02', 'Surface 1 仍会自动选中 s02');
+  assert.equal(early.framesState.selectedFrame, 12);
+  assert.equal(early.probeController.overlay.shotId, 's01', 'dirty overlay 不得被自动切换迁移/重置');
+  assert.equal(early.probeController.overlay.frame, 0);
+  assert.equal(early.probeController.overlay.ops.length, 1, '首帧前的在编编辑必须保留');
+  assert.equal(early.audioMixer.getSnapshot().frame, 0);
+  early.dispose();
+});

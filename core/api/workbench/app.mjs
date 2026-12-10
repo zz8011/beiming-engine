@@ -110,7 +110,19 @@ export function createWorkbenchApp({
     const { type } = res;
     const payload = rawEvent?.payload ?? {};
     if (type === 'frame.ready') {
+      // Codex P1 #4865501487：仅当本次 ingest 真的移动了 Surface 1 的选中（首帧自动建立初始选中）
+      // 才沿用手动选帧的同一条安全同步路径更新 probe 目标与 audio cursor；之后（或先于首帧前已有 dirty）的
+      // frame.ready 绝不触碰 probe overlay，在编未提交 ops 不会被重置或丢失。
+      const selectionBefore = framesState.selectedShotId == null
+        ? null
+        : `${framesState.selectedShotId}:${framesState.selectedFrame}`;
       ingestFrameReady(framesState, payload);
+      const selectionAfter = framesState.selectedShotId == null
+        ? null
+        : `${framesState.selectedShotId}:${framesState.selectedFrame}`;
+      if (selectionBefore !== selectionAfter && probeController.overlay.ops.length === 0) {
+        selectFrame({ shotId: framesState.selectedShotId, frame: framesState.selectedFrame });
+      }
     } else if (type === 'asset.fab.ready') {
       ingestAssetTurntable(framesState, payload);
     } else if (type === 'approval.requested' || type === 'approval.resolved') {
