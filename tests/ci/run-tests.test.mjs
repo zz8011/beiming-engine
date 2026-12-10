@@ -876,11 +876,11 @@ test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都
   ].join('\n')), []);
   assert.deepEqual(smallLiveTimeoutLines('spawn(process.execPath, [], { timeoutMs: 300 }); spawn(process.execPath, [], { timeoutMs: 300 }); // wall-clock: expect-timeout'), [1]);
   assert.deepEqual(smallLiveTimeoutLines('const r = await pool.stop({ timeoutMs: 50 }); spawn(process.execPath, [], { timeoutMs: 300 }); // wall-clock: expect-timeout'), []);
-  // 选项对象里显式传了假子进程桩 spawnFn：它的小阈值交给桩去用，同一句里的 process.execPath 不算真进程；亲手起进程的才算
+  // 传给接收 spawnFn 的入口、值是就地写的假桩（里面不调用任何东西）：小阈值交给桩去用，同一句里的 process.execPath 不算真进程
   const stubbed = [
-    'const r = await run(process.execPath, [workerSrc], { spawnFn: fakeSpawn, timeoutMs: 120 });',
-    'const s = await run(process.execPath, [], { spawnFn, timeoutMs: 120 });',
-    'const t = createIpcJsonlBackend({ command: process.execPath, spawnFn, timeoutMs: 120 });',
+    'const r = await createIpcJsonlBackend({ command: process.execPath, args: [workerSrc], spawnFn: () => fakeChild, timeoutMs: 120 });',
+    "const s = await createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: process.execPath, spawnFn: async function make() { return fakeChild; }, timeoutMs: 120 });",
+    'const t = createIpcJsonlBackend({ command: process.execPath, spawnFn: (cmd, args, opts) => ({ ...fakeChild }), timeoutMs: 120 });',
     'const u = await run(process.execPath, [], { spawnFn, timeoutMs: 120 }); spawn(process.execPath, [], { timeoutMs: 120 });',
   ].join('\n');
   assert.deepEqual(smallLiveTimeoutLines(stubbed), [4]);
@@ -892,6 +892,94 @@ test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都
   ].join('\n')), [1, 2, 3]);
   // Python 测试不扫：子进程超时按秒计
   assert.deepEqual(smallLiveTimeoutLines("subprocess.run(['x'], timeout=0.12)", 'python'), []);
+});
+
+test('smallLiveTimeoutLines：try / else / catch / finally / do 的体与类体是语句边界，块里直接起多行选项对象的真进程调用照拦', () => {
+  // 块关键字后面行尾的 { 是块；块里那条语句自己的选项对象另起一行时不能被当成又一个块，否则小阈值那一行会从起进程的语句上断开
+  const inBlock = (head, tail = '}') => [head, "  const child = spawn(process.execPath, ['-e', 'hang'], {", '    timeoutMs: 120,', '  });', tail].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(inBlock('try {', '} finally {}')), [3]);
+  assert.deepEqual(smallLiveTimeoutLines(`try {}\n${inBlock('else {')}`), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(`try {}\n${inBlock('catch (e) {')}`), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(`try {}\n${inBlock('finally {')}`), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(inBlock('do {', '} while (wait());')), [3]);
+  // 关键字与 { 各占一行：{ 仍跟着关键字
+  assert.deepEqual(smallLiveTimeoutLines(inBlock('try\n{')), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(`if (!ready) {}\n${inBlock('else\n{')}`), [5]);
+  // 类体同理：类名与 { 各占一行时，方法体里多行选项对象的小阈值仍报在它自己那一行
+  assert.deepEqual(smallLiveTimeoutLines([
+    'class FakeBackend',                                   // 1
+    '{',                                                   // 2
+    '  start() {',                                         // 3
+    '    this.child = spawn(node, [], {',                  // 4
+    '      timeoutMs: 120,',                               // 5
+    '    });',                                             // 6
+    '  }',                                                 // 7
+    '}',                                                   // 8
+  ].join('\n')), [5]);
+  // 不在任何块里的多行选项对象照常：报属性名那一行，够大的阈值不报
+  assert.deepEqual(smallLiveTimeoutLines([
+    'const p = spawn(node, [], {',      // 1
+    '  timeoutMs: 120,',                // 2
+    '});',                              // 3
+    'const ok = spawn(node, [], {',    // 4
+    '  timeoutMs: 1000,',               // 5
+    '});',                              // 6
+  ].join('\n')), [2]);
+});
+
+test('smallLiveTimeoutLines：spawnFn 只有是传给接收它的入口、写在选项对象自己的直接属性上、值是就地写的假桩时才豁免', () => {
+  const live = 'createIpcJsonlBackend({ command: process.execPath, %s, timeoutMs: 120 });';
+  // 嵌套子对象里的 spawnFn 不是这个选项对象的属性：哪怕写法是就地假桩也照拦
+  for (const extra of ["env: { ...process.env, spawnFn: 'unused' }", 'meta: { spawnFn: 1 }', 'env: { spawnFn: () => fakeChild }']) {
+    assert.deepEqual(smallLiveTimeoutLines(`runSubprocess(process.execPath, args, { timeoutMs: 120, ${extra} });`), [1], extra);
+    assert.deepEqual(smallLiveTimeoutLines(live.replace('%s', extra)), [1], extra);
+  }
+  // 经别的名字转手的看不出是不是真进程：属性访问（tracker.spawnFn 包着真 spawn）、变量、同名简写、假桩里再转手或调用工厂，一律不算
+  for (const stub of ['tracker.spawnFn', 'fakeSpawn', 'tracker.spawnFn.bind(null)', '(...args) => tracker.spawnFn(...args)', '() => createFakeIpcChild()']) {
+    assert.deepEqual(smallLiveTimeoutLines(live.replace('%s', `spawnFn: ${stub}`)), [1], stub);
+  }
+  assert.deepEqual(smallLiveTimeoutLines(live.replace('%s', 'spawnFn')), [1], '同名简写');
+  // 不接收 spawnFn 的调用（run 直接起真子进程）：传什么都不算
+  for (const stub of ['fakeSpawn', '() => fakeChild', 'tracker.spawnFn']) assert.deepEqual(smallLiveTimeoutLines(`run(process.execPath, [workerSrc], { spawnFn: ${stub}, timeoutMs: 120 });`), [1], stub);
+  // 接收 spawnFn 的入口配就地假桩才放行：箭头函数（含 async、单个参数名）、function 表达式，块体或对象字面量里不起进程
+  for (const stub of ['() => fakeChild', 'async () => fakeChild', 'cmd => fakeChild', '(...args) => ({ ...fakeChild })', 'function make() { return fakeChild; }']) {
+    assert.deepEqual(smallLiveTimeoutLines(live.replace('%s', `spawnFn: ${stub}`)), [], stub);
+  }
+  assert.deepEqual(smallLiveTimeoutLines("const c = await createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: process.execPath, spawnFn: () => fakeChild, timeoutMs: 120 });"), []);
+});
+
+test('小阈值活进程超时守卫：经 tracker.spawnFn 起真子进程的写法（照抄 ipc-jsonl 后端 stdin-reap 用例）换成小阈值必须被抓住，属性访问不是假桩', () => {
+  // tracker.spawnFn 包着真的 child_process.spawn，只是阈值够大才不需要交代；夹具照抄仓里的写法，不跨域读那个测试文件
+  const stdinReap = timeoutMs => [
+    'const tracker = { spawnFn: (command, args, options) => spawn(command, args, options) };',                                        // 1
+    'test(\'stdin-reap\', async () => {',                                                                                             // 2
+    `  const backend = createIpcJsonlBackend({ id: 'ext.stdin-reap', command: process.execPath, args: [script], timeoutMs: ${timeoutMs}, spawnFn: tracker.spawnFn });`,   // 3
+    '});',                                                                                                                             // 4
+  ].join('\n');
+  assert.deepEqual(smallLiveTimeoutLines(stdinReap('10_000')), [], '阈值够大，不需要交代');
+  assert.deepEqual(smallLiveTimeoutLines(stdinReap('120')), [3]);
+});
+
+test('smallLiveTimeoutLines：标注只附着它那一条语句，同一行里分号隔开的其余语句各查各的', () => {
+  const live = 'spawn(process.execPath, [], { timeoutMs: 120 })', MARK = 'wall-clock: expect-timeout';
+  // 标注在紧邻上方的注释行里：附着同行第一条语句，分号之后的各查各的
+  assert.deepEqual(smallLiveTimeoutLines(`// ${MARK}\n${live}; cleanup();`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`// ${MARK}\nconst a = spawn(process.execPath, [], { timeoutMs: 5000 }); const b = ${live};`), [2]);
+  // 多行带标注的语句收尾那一行后面紧跟的未标注调用照拦（报在属性名那一行）
+  assert.deepEqual(smallLiveTimeoutLines(`// ${MARK}\nspawn(process.execPath, [], {\n  timeoutMs: 120,\n}); ${live};`), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(`// ${MARK}\nspawn(process.execPath, [], {\n  timeoutMs: 120,\n}); spawn(process.execPath, [], {\n  timeoutMs: 120,\n});`), [5]);
+  // 同一行的块注释：附着它后面那一条语句，前面的各查各的
+  assert.deepEqual(smallLiveTimeoutLines(`/* ${MARK} */ ${live}; cleanup();`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`cleanup(); /* ${MARK} */ ${live}; more();`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`${live}; /* ${MARK} */ cleanup(); more();`), [1]);
+  assert.deepEqual(smallLiveTimeoutLines(`cleanup(); /* ${MARK} */ ${live}; ${live};`), [1]);
+  // 行尾行注释：附着它前面最后一条非空语句（后面只多一个孤立分号的也算），再往前的各查各的
+  assert.deepEqual(smallLiveTimeoutLines(`${live}; cleanup(); // ${MARK}`), [1]);
+  assert.deepEqual(smallLiveTimeoutLines(`cleanup(); ${live}; // ${MARK}`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`${live}; ${live}; // ${MARK}`), [1]);
+  assert.deepEqual(smallLiveTimeoutLines(`cleanup(); ${live}; ; // ${MARK}`), []);
+  // 多行语句的标注写在收尾行行尾：只管这条语句，不管它前面同行的另一条
+  assert.deepEqual(smallLiveTimeoutLines(`spawn(process.execPath, [], {\n  timeoutMs: 120,\n}); cleanup(); // ${MARK}`), [2]);
 });
 
 test('小阈值活进程超时守卫：仓库里凡给真子进程配 1..999 毫秒小阈值超时的 Node 测试都交代了用途（行内标注或串行名单）', () => {
