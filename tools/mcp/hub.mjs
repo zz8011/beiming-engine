@@ -173,6 +173,7 @@ export function createHubSession({
         const nextMap = new Map();
         const mapped = raw.map(tool => {
           const exposed = normalizePrefixedName('forma_', tool.name);
+          if (nextMap.has(exposed)) throw new Error(`MCP 工具名冲突：${exposed}`);
           nextMap.set(exposed, tool.name);
           return { ...tool, name: exposed };
         });
@@ -195,6 +196,7 @@ export function createHubSession({
         const nextMap = new Map();
         const mapped = raw.map(tool => {
           const exposed = normalizePrefixedName('beiming_api_', tool.name);
+          if (nextMap.has(exposed)) throw new Error(`MCP 工具名冲突：${exposed}`);
           nextMap.set(exposed, tool.name);
           return { ...tool, name: exposed };
         });
@@ -271,11 +273,12 @@ export function createHubSession({
     }
 
     if (name.startsWith('forma_') && enabledGroups.includes('forma')) {
-      await loadFormaTools();
-      const upstream = formaNameMap.get(name);
-      if (!upstream) return { rpcError: { code: -32602, message: `未知工具名称：${name}` } };
-      try { return { result: await getFormaProxy().callTool(upstream, args) }; }
-      catch (err) {
+      try {
+        await loadFormaTools();
+        const upstream = formaNameMap.get(name);
+        if (!upstream) return { rpcError: { code: -32602, message: `未知工具名称：${name}` } };
+        return { result: await getFormaProxy().callTool(upstream, args) };
+      } catch (err) {
         if (err.rpcCode) return { rpcError: { code: err.rpcCode, message: err.message } };
         return { result: textResult({ ok: false, error: { code: 'failure.forma-mcp', message: err.message } }, true) };
       }
@@ -283,15 +286,16 @@ export function createHubSession({
 
     if (name.startsWith('beiming_api_')) {
       if (!enabledGroups.includes('api')) {
-        if (!apiToken) return { result: apiNotConfiguredResult(apiUrl) };
+        if (!apiToken && !groups && !only?.trim()) return { result: apiNotConfiguredResult(apiUrl) };
         return { rpcError: { code: -32602, message: `工具组 api 未启用：${name}` } };
       }
       if (!apiToken) return { result: apiNotConfiguredResult(apiUrl) };
-      await loadApiTools();
-      const upstream = apiNameMap.get(name);
-      if (!upstream) return { rpcError: { code: -32602, message: `未知工具名称：${name}` } };
-      try { return { result: await getApiProxy().callTool(upstream, args) }; }
-      catch (err) {
+      try {
+        await loadApiTools();
+        const upstream = apiNameMap.get(name);
+        if (!upstream) return { rpcError: { code: -32602, message: `未知工具名称：${name}` } };
+        return { result: await getApiProxy().callTool(upstream, args) };
+      } catch (err) {
         if (err.rpcCode) return { rpcError: { code: err.rpcCode, message: err.message } };
         return { result: textResult({ ok: false, error: { code: 'failure.beiming-api', message: err.message } }, true) };
       }
@@ -385,8 +389,7 @@ export const hubCommand = defineCommand({
     'node tools/mcp/hub.mjs --include-api                # 显式列出全部 33 个工具（含 beiming_api_*）',
   ],
   async run(ctx) {
-    const groups = parseGroups({ only: ctx.opts.only, includeApi: Boolean(ctx.opts['include-api']), env: ctx.env });
-    const hub = createHubSession({ root: process.cwd(), repoRoot: ROOT, env: ctx.env, groups });
+    const hub = createHubSession({ root: process.cwd(), repoRoot: ROOT, env: ctx.env, only: ctx.opts.only, includeApi: Boolean(ctx.opts['include-api']) });
     const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
     ctx.onCleanup(async () => {
       rl.close();

@@ -68,6 +68,8 @@ test('一次解析出全部键：类型正确、未设置的取默认值、结�
   assert.equal(config.get('FFMPEG'), '/usr/bin/ffmpeg');
   assert.equal(config.get('BEIMING_FRAME_TIMEOUT'), 1500);
   assert.equal(config.get('BEIMING_DEBUG'), true);
+  assert.equal(config.get('BEIMING_RAEA_AUDIO_MUTE'), true);
+  assert.equal(loadConfig({ BEIMING_RAEA_AUDIO_MUTE: '0' }).get('BEIMING_RAEA_AUDIO_MUTE'), false);
   assert.equal(config.get('BEIMING_GPU'), 'software-ok');
   assert.equal(config.get('RENDER_SLOTS'), 4);
   assert.deepEqual(config.get('BEIMING_DENY_READ_DIRS'), [' a ', 'b']);

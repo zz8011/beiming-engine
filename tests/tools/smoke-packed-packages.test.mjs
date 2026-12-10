@@ -147,6 +147,9 @@ test('validatePackedFiles 以 REUSE.toml 为单源真值：保留权利 / 源码
   // 前缀拦不住的四个保留子树，必须落在 rights-reserved 规则上
   for (const sample of [
     'assets/plates/paper.png',
+    'MEDIA/clip.mp4',
+    'ASSETS/plates/paper.png',
+    'Docs/Raea/Media/a.png',
     'media/clip.mp4',
     'docs/raea/media/a.png',
     'docs/cases/gt3rs-provoke-v6/images/a.jpg',
@@ -179,6 +182,9 @@ test('validatePackedFiles 拒绝对抗路径：NUL、盘符、绝对路径、空
     'CASES/catalog.json',
     'Packages/Forma/package.json',
     '.NPMRC',
+    'cases./foo.txt',
+    'packages/forma /x.js',
+    '.npmrc.',
     '',
     null,
     7,

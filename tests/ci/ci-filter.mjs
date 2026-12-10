@@ -5,7 +5,7 @@
 //      跳过重型 unit-node24 / render / env-smoke-matrix / windows-paths-matrix；
 //    - 仅在直接 PR 的全部改动均落在纯 Node 非渲染后端逻辑域（目前仅 tests/chaos/、tests/invariants/，可混入纯文档白名单，
 //      零触及 engine/、beiming/、packages/、tools/baseline/、public/、docs/style-baselines/、.github/、package*.json 等）时输出
-//      docs_or_site_only=false、pure_backend_only=true、run_render=false（跳过 10 路浏览器渲染与 golden），仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；
+//      docs_or_site_only=false、pure_backend_only=true、run_render=false（跳过整个 render 矩阵），仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；
 //      注：core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入纯 Node 非渲染后端白名单；
 //    - 空变更或任意越界代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
@@ -279,7 +279,7 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
 
 // 纯 Node 非渲染后端逻辑域白名单：目前仅纳入 tests/chaos/、tests/invariants/。
 // core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入本白名单。
-// 仅当直接 PR 的全部非纯文档改动均落在此白名单内时，允许跳过 10 路 render 矩阵（run_render=false），
+// 仅当直接 PR 的全部非纯文档改动均落在此白名单内时，允许跳过整个 render 矩阵（run_render=false），
 // 仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；任意构建/依赖/套件配置/Rust/非 Node 代码或越界目录均 Fail-Closed。
 export const PURE_BACKEND_NODE_PREFIXES = Object.freeze([
   'tests/chaos/',

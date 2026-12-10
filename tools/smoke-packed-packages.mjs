@@ -125,7 +125,9 @@ export function loadReuseRules(rootDir) {
     const ids = ann.license.flatMap(licenseIds);
     ann.path.forEach((glob, i) => {
       rules.delete(glob);
-      rules.set(glob, { re: ann.regexps[i], ids });
+      // 保留权利路径覆盖大小写变体。宽松许可例外仍只匹配 REUSE.toml 登记的拼写。
+      const re = ids.every(id => PACK_LICENSE_ALLOWLIST.has(id)) ? ann.regexps[i] : new RegExp(ann.regexps[i].source, 'i');
+      rules.set(glob, { re, ids });
     });
   }
   return [...rules.values()];
@@ -135,11 +137,10 @@ export function loadReuseRules(rootDir) {
 function pathViolation(rel, reuseRules) {
   const bad = (rule, message) => ({ rule, file: rel, message });
   const segments = rel.split('/');
-  if (rel.includes('\0') || /^[A-Za-z]:/.test(rel) || segments.some((s) => s === '' || s === '.' || s === '..')) {
-    return bad('unsafe-path', `非法打包路径（NUL、盘符、绝对路径、空段、. 或 .. 段）：${JSON.stringify(rel)}`);
+  if (rel.includes('\0') || /^[A-Za-z]:/.test(rel) || segments.some((s) => s === '' || /[. ]$/.test(s))) {
+    return bad('unsafe-path', `非法打包路径（NUL、盘符、绝对路径、空段、以点或空格结尾的段）：${JSON.stringify(rel)}`);
   }
-  // 段名去掉尾部点与空格再比：Windows 会把 node_modules. 当成 node_modules
-  const segment = segments.map((s) => s.replace(/[. ]+$/, '').toLowerCase()).find((s) => FORBIDDEN_SEGMENTS.has(s));
+  const segment = segments.map((s) => s.toLowerCase()).find((s) => FORBIDDEN_SEGMENTS.has(s));
   if (segment) return bad('forbidden-segment', `禁止打包目录 ${segment}/ 出现在发行包内（任意路径段，大小写无关）：${rel}`);
   const lower = rel.toLowerCase();
   const badPrefix = FORBIDDEN_PACK_PREFIXES.find((prefix) => lower.startsWith(prefix));

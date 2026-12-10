@@ -153,7 +153,7 @@ test('注入桩验证 ready / partial / unavailable 状态分类', async () => {
     probeLoopback: false,
   });
   const byId = new Map(data.canDo.map(item => [item.id, item]));
-  assert.equal(byId.get('route.a-webgl').status, 'ready');
+  assert.equal(byId.get('route.a-webgl').status, 'partial');
   assert.equal(byId.get('route.b-native').status, 'partial');
   assert.equal(byId.get('route.d-pathtrace').status, 'unavailable');
   assert.equal(byId.get('render.offscreen-webgpu').status, 'partial');
@@ -163,7 +163,9 @@ test('注入桩验证 ready / partial / unavailable 状态分类', async () => {
 
 test('非回环地址与非 http 协议严格拒探（绝不发起网络请求）', async () => {
   assert.equal(parseLoopbackUrl('http://127.0.0.1:8188', 'http://127.0.0.1:8188').ok, true);
-  assert.equal(parseLoopbackUrl('http://localhost:8080', 'http://127.0.0.1:8080').ok, true);
+  for (const url of ['http://localhost:8080', 'http://user@127.0.0.1', 'http://127.0.0.1/?', 'http://[::1]/#']) {
+    assert.equal(parseLoopbackUrl(url).ok, false, url);
+  }
   const v6 = parseLoopbackUrl('http://[::1]:8188', 'http://127.0.0.1:8188');
   assert.equal(v6.ok, true);
   assert.equal(v6.hostname, '::1');
@@ -423,8 +425,7 @@ test('密钥零泄漏 + 真实本机回环服务 --probe-loopback 探测不发�
   assert.ok(!r.stderr.includes(secretToken), 'stderr 不得泄露 BEIMING_API_TOKEN');
   assert.ok(!r.stdout.includes(secretPass), 'stdout 不得泄露 URL 中的口令');
   assert.ok(!r.stderr.includes(secretPass), 'stderr 不得泄露 URL 中的口令');
-  assert.ok(receivedAuthHeaders.length >= 2);
-  assert.ok(receivedAuthHeaders.every(h => h === null), '回环探测不得附带 Authorization 头');
+  assert.deepEqual(receivedAuthHeaders, [null], '仅探测合法 API 地址，且不附带 Authorization 头');
 
   const { data } = JSON.parse(r.stdout);
   assert.equal(data.probedLoopback, true);
@@ -433,6 +434,29 @@ test('密钥零泄漏 + 真实本机回环服务 --probe-loopback 探测不发�
   assert.equal(apiCap.details.apiTokenConfigured, true);
   assert.equal(apiCap.details.loopbackProbe.reachable, true);
   assert.equal(apiCap.details.loopbackProbe.statusCode, 200);
-  assert.equal(paintCap.details.loopbackProbe.reachable, true);
-  assert.equal(paintCap.details.loopbackProbe.endpoint, `http://127.0.0.1:${port}`);
+  assert.equal(paintCap.details.loopbackProbe.probed, false);
+  assert.equal(paintCap.details.loopbackProbe.skipped, 'invalid-url');
+  assert.equal(paintCap.details.loopbackProbe.endpoint, null);
+});
+
+test('doctor 的可用覆盖与未登记 D 平台哈希可以运行，缺依赖则报告缺项', async () => {
+  const checks = readyChecks();
+  for (const key of ['python', 'headlessShell', 'pathtrace']) checks[key] = { status: 'warn', found: '3.12.0' };
+  checks.ffmpeg.found = 'ffmpeg version n7.1.1';
+  const caps = await collectById({ checks, env: {} });
+  assert.equal(caps.get('route.d-pathtrace').available, true);
+  assert.equal(caps.get('route.a-webgl').available, true);
+  assert.equal(caps.get('audio.deterministic-stack').details.pythonVersion, '3.12.0');
+  assert.equal(caps.get('audio.deterministic-stack').details.ffmpegVersion, '7.1.1');
+  for (const [key, missing, routes] of [
+    ['python', 'python.interpreter', ['a-webgl', 'b-native', 'c-style', 'd-pathtrace']],
+    ['headlessShell', 'browser.headless-shell', ['a-webgl', 'b-native', 'c-style']],
+  ]) {
+    const incomplete = await collectById({ checks: { ...checks, [key]: { status: 'fail' } }, env: {} });
+    for (const route of routes) {
+      const item = incomplete.get(`route.${route}`);
+      assert.equal(item.available, false);
+      assert.ok(item.missing.includes(missing));
+    }
+  }
 });

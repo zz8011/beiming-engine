@@ -46,6 +46,7 @@ function stringLiteralValue(node) {
 }
 
 function isSourceExpr(node) {
+  if (node?.type === 'ChainExpression') return isSourceExpr(node.expression);
   if (!node) return false;
   if (node.type === 'Identifier') return SOURCE_IDENT_RE.test(node.name);
   if (node.type === 'MemberExpression' && !node.computed && node.property?.type === 'Identifier') {
@@ -55,6 +56,7 @@ function isSourceExpr(node) {
 }
 
 function isCardKindExpr(node) {
+  if (node?.type === 'ChainExpression') return isCardKindExpr(node.expression);
   if (!node || node.type !== 'MemberExpression' || node.computed) return false;
   if (node.property?.type !== 'Identifier' || node.property.name !== 'kind') return false;
   const obj = node.object;
@@ -155,6 +157,10 @@ export const noSourceKindSwitchRule = {
         if (node.callee?.type !== 'MemberExpression' || node.callee.computed) return;
         const method = node.callee.property?.type === 'Identifier' ? node.callee.property.name : null;
         if (method !== 'includes' && method !== 'startsWith') return;
+        if (method === 'includes' && node.callee.object.type === 'ArrayExpression' && isSourceExpr(node.arguments[0])) {
+          const kind = node.callee.object.elements.map(stringLiteralValue).find(value => FORBIDDEN_SOURCE_KINDS.has(value));
+          if (kind) record(node, 'sourceCompare', { kind });
+        }
         if (!isLivesInExpr(node.callee.object)) return;
         const argVal = stringLiteralValue(node.arguments?.[0]);
         if (argVal !== null && argVal.startsWith('source:')) {
@@ -180,8 +186,11 @@ export const noSourceKindSwitchRule = {
         const allowed = Object.hasOwn(files, rel) ? Number(files[rel]) : 0;
 
         if (hits.length > allowed) {
-          const excess = hits.slice(allowed);
-          for (const hit of excess) {
+          if (allowed > 0) {
+            context.report({ node: programNode, messageId: 'baselineExceeded', data: { reason: rel, allowed, actual: hits.length } });
+            return;
+          }
+          for (const hit of hits) {
             context.report({
               node: hit.node,
               messageId: hit.messageId,

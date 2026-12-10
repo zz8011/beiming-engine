@@ -3,12 +3,13 @@
 // 给人类与 agent 一张诚实的「能做什么 / 不能做什么 / 本机当前可用什么 / 入口命令」清单。
 // 不 import beiming/（严格遵守 beiming/kernel/guard.mjs 的 no-reverse-import 边界），
 // 也不在模块顶层同步读取 beiming/ 或 packages/（兼容 tests/cli/contract.test.mjs 的沙盒目录结构）。
-import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as C from './env/lib/checks.mjs';
+import {
+  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString, parseLoopbackUrl,
+  probeLoopbackEndpoint, runLightweightChecks, tryReadJson,
+} from './lib/capability-probes.mjs';
+export { parseLoopbackUrl, probeLoopbackEndpoint };
 import { defineCommand, isMain, runCli, usageError } from './lib/cli.mjs';
 import { readRegistry } from './lib/routes.mjs';
 
@@ -17,8 +18,6 @@ export const DOMAINS = Object.freeze(['render', 'geometry3d', 'paint-dcc', 'audi
 
 const DEFAULT_COMFY_URL = 'http://127.0.0.1:8188';
 const DEFAULT_API_URL = 'http://127.0.0.1:8080';
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-const LOOPBACK_TIMEOUT_MS = 800;
 
 const CANNOT_DO = Object.freeze([
   {
@@ -42,219 +41,6 @@ const CANNOT_DO = Object.freeze([
     boundary: 'engine/+tools/ 与 beiming/ 并行维护并由 beiming/kernel/guard.mjs 禁止跨边界 JS import；beiming/sources/core 当前面向草稿与基准包',
   },
 ]);
-
-function tryReadJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function fileExists(filePath) {
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function dirExists(dirPath) {
-  try {
-    return fs.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function countFiles(dirPath, predicate) {
-  if (!dirExists(dirPath)) return 0;
-  let total = 0;
-  const stack = [dirPath];
-  while (stack.length) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && entry.name !== '__pycache__') {
-          stack.push(full);
-        }
-      } else if (entry.isFile() && predicate(entry.name, full)) {
-        total += 1;
-      }
-    }
-  }
-  return total;
-}
-
-function extractVersion(text) {
-  const m = /\b(\d+\.\d+(?:\.\d+)?)\b/.exec(String(text || ''));
-  return m ? m[1] : null;
-}
-
-function isNonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-/**
- * 校验并规范化本机回环地址：仅放行 http:// 下的 127.0.0.1 / localhost / [::1]，
- * 拒绝任何外网或局域网地址，且不保留 URL 中的用户名或密码。
- */
-export function parseLoopbackUrl(raw, fallbackUrl) {
-  const candidate = isNonEmptyString(raw) ? raw.trim() : fallbackUrl;
-  let parsed;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return { ok: false, reason: 'invalid-url', endpoint: null };
-  }
-  if (parsed.protocol !== 'http:') {
-    return { ok: false, reason: 'unsupported-protocol', endpoint: null };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!LOOPBACK_HOSTS.has(host)) {
-    return { ok: false, reason: 'non-loopback', endpoint: null };
-  }
-  const bareHost = host.replace(/^\[|\]$/g, '');
-  const safeHost = bareHost.includes(':') ? `[${bareHost}]` : bareHost;
-  const port = parsed.port ? `:${parsed.port}` : '';
-  const origin = `http://${safeHost}${port}`;
-  return {
-    ok: true,
-    reason: null,
-    origin,
-    hostname: bareHost,
-    port: parsed.port ? Number(parsed.port) : 80,
-    basePath: parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, ''),
-  };
-}
-
-function defaultHttpProbe(parsed, pathname, timeoutMs) {
-  return new Promise(resolve => {
-    // 探测专用连接池（一次一个，用完即销毁）。回环探测绝不许被转发给代理，三道保险：不用全局 agent（Node 22.21+ / 24+
-    // 在 NODE_USE_ENV_PROXY=1 时只给全局 agent 配 HTTP_PROXY）、proxyEnv 给空环境、createConnection 钉死直连 parseLoopbackUrl 的目标
-    const agent = new http.Agent({ keepAlive: false, proxyEnv: {} });
-    agent.createConnection = () => net.connect({ host: parsed.hostname, port: parsed.port });
-    let req = null;
-    let timer = null;
-    let settled = false;
-    const finish = result => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-      // 只取状态码：拿到响应头或协议切换就立刻拆连接，流式 / SSE 响应体不许占住 socket 与事件循环
-      req?.destroy();
-      agent.destroy();
-    };
-    req = http.request(
-      {
-        hostname: parsed.hostname,
-        port: parsed.port,
-        path: `${parsed.basePath}${pathname}`,
-        method: 'GET',
-        agent,
-        headers: { accept: 'application/json' },
-      },
-      res => finish({ reachable: true, statusCode: res.statusCode ?? null, error: null }),
-    );
-    // 总时限：DNS、连接、响应头到响应体全阶段共用一份（socket 空闲超时挡不住每隔一阵来一块数据的流）
-    timer = setTimeout(() => req.destroy(Object.assign(new Error('timeout'), { code: 'timeout' })), timeoutMs);
-    // 101 Switching Protocols 不走 response 回调：不接 upgrade 的话 Promise 永远 settle 不了
-    req.on('upgrade', (res, socket) => {
-      socket.destroy();
-      finish({ reachable: true, statusCode: res.statusCode ?? null, error: null });
-    });
-    req.on('error', err => {
-      finish({ reachable: false, statusCode: null, error: err?.code || err?.message || 'connect-failed' });
-    });
-    // 兜底：连接没了却既没有响应头，也没有 upgrade / error，同样不能悬空
-    req.on('close', () => finish({ reachable: false, statusCode: null, error: 'closed' }));
-    req.end();
-  });
-}
-
-export async function probeLoopbackEndpoint(rawUrl, { defaultUrl, pathname = '/', timeoutMs = LOOPBACK_TIMEOUT_MS, probeHttp = null } = {}) {
-  const parsed = parseLoopbackUrl(rawUrl, defaultUrl);
-  if (!parsed.ok) {
-    return {
-      probed: false,
-      reachable: false,
-      skipped: parsed.reason,
-      endpoint: null,
-      statusCode: null,
-    };
-  }
-  const probe = probeHttp ?? defaultHttpProbe;
-  const result = await probe(parsed, pathname, timeoutMs);
-  return {
-    probed: true,
-    reachable: Boolean(result?.reachable),
-    skipped: null,
-    endpoint: parsed.origin,
-    statusCode: result?.statusCode ?? null,
-  };
-}
-
-async function runLightweightChecks(root, env) {
-  const spec = tryReadJson(path.join(root, 'tools', 'env', 'spec.json'));
-  if (!spec) {
-    return {
-      specLoaded: false,
-      node: { status: 'pass', found: process.versions.node },
-      npm: { status: 'fail', found: 'spec-missing' },
-      playwright: { status: 'fail', found: 'spec-missing' },
-      headlessShell: { status: 'fail', found: 'spec-missing' },
-      offscreenDeps: { status: 'info', found: 'spec-missing' },
-      ffmpeg: { status: 'fail', found: 'spec-missing' },
-      ffprobe: { status: 'fail', found: 'spec-missing' },
-      ffmpegComponents: { status: 'fail', found: 'spec-missing' },
-      python: { status: 'fail', found: 'spec-missing' },
-      raea: { status: 'info', found: 'spec-missing' },
-      pathtrace: { status: 'info', found: 'spec-missing' },
-      blender: { status: 'info', found: 'spec-missing' },
-    };
-  }
-  const [nodeC, npmC, pwC, hsC, offC, ffRes, pyRes, raeaC, ptC, blC] = await Promise.all([
-    C.checkNode(spec),
-    C.checkNpm(root),
-    C.checkPlaywright(root, spec),
-    C.checkHeadlessShell(root, spec, env),
-    C.checkOffscreenDeps(root),
-    C.checkFfmpeg(spec, env, { full: false }),
-    C.checkPython(root, spec, { env, imports: false }),
-    C.checkRaea(root, spec, { env, required: false }),
-    C.checkPathtrace(root, spec, { env, required: false }),
-    C.checkBlender(root, spec, { env, required: false }),
-  ]);
-  const ffChecks = ffRes?.checks ?? [];
-  const pyChecks = pyRes?.checks ?? [];
-  const ffmpegVersion = ffChecks.find(c => c.id === 'ffmpeg.version') ?? { status: 'fail', found: null };
-  return {
-    specLoaded: true,
-    node: nodeC,
-    npm: npmC,
-    playwright: pwC,
-    headlessShell: hsC,
-    offscreenDeps: offC,
-    ffmpeg: ffmpegVersion,
-    ffprobe: ffChecks.find(c => c.id === 'ffprobe.version') ?? { status: 'fail', found: null },
-    // 快速模式（full: false）只在构建参数缺 --enable-libx264 时才产出 ffmpeg.components：版本项没挂而没有组件项，即 libx264 在
-    ffmpegComponents: ffChecks.find(c => c.id === 'ffmpeg.components')
-      ?? (ffmpegVersion.status === 'pass' ? { status: 'pass', found: 'libx264' } : { status: 'fail', found: null }),
-    python: pyChecks.find(c => c.id === 'python.interpreter') ?? { status: 'fail', found: null },
-    raea: raeaC,
-    pathtrace: ptC,
-    blender: blC,
-  };
-}
 
 function routeDocMap(root) {
   const { raw: reg } = readRegistry(root);
@@ -313,16 +99,18 @@ export async function collectCapabilities({
   const routes = routeDocMap(root);
 
   const ok = item => item?.status === 'pass';
+  // 这三项检查在覆盖路径可用或平台尚未登记哈希时返回 warn。
+  const usable = item => ok(item) || item?.status === 'warn';
   const nodeOk = ok(envChecks.node);
   const npmOk = ok(envChecks.npm);
   const pwOk = ok(envChecks.playwright);
-  const browserOk = ok(envChecks.headlessShell);
+  const browserOk = usable(envChecks.headlessShell);
   const offscreenDepsOk = ok(envChecks.offscreenDeps);
   // FFmpeg 三项都要过：ffmpeg.version、ffprobe.version、ffmpeg.components（快速模式下即 libx264）
   const ffmpegOk = ok(envChecks.ffmpeg) && ok(envChecks.ffprobe) && ok(envChecks.ffmpegComponents);
-  const pythonOk = ok(envChecks.python);
+  const pythonOk = usable(envChecks.python);
   const raeaOk = ok(envChecks.raea);
-  const pathtraceOk = ok(envChecks.pathtrace);
+  const pathtraceOk = usable(envChecks.pathtrace);
   const blenderOk = ok(envChecks.blender);
 
   // 静态只读文件与元数据探测（全部惰性执行，容忍缺失目录如 contract 沙盒）
@@ -376,6 +164,7 @@ export async function collectCapabilities({
   if (!npmOk) { pageMissing.push('npm.lock'); pageFixes.push('npm ci'); }
   if (!pwOk) { pageMissing.push('playwright.core'); pageFixes.push('npm ci'); }
   if (!browserOk) { pageMissing.push('browser.headless-shell'); pageFixes.push('npm run setup'); }
+  if (!pythonOk) { pageMissing.push('python.interpreter'); pageFixes.push('npm run setup'); }
   if (!ffmpegOk) { pageMissing.push('ffmpeg'); pageFixes.push('安装 FFmpeg 7+ 与 ffprobe'); }
   const uniq = arr => [...new Set(arr)];
 
@@ -389,6 +178,8 @@ export async function collectCapabilities({
 
   const routeBMissing = [];
   const routeBFixes = [];
+  if (!pythonOk) { routeBMissing.push('python.interpreter'); routeBFixes.push('npm run setup'); }
+  if (!browserOk) { routeBMissing.push('browser.headless-shell'); routeBFixes.push('npm run setup'); }
   if (!raeaOk) {
     routeBMissing.push('raea.runtime');
     routeBFixes.push('npm run b:build-runtime 并设置 RAEA_BIN');
@@ -397,13 +188,14 @@ export async function collectCapabilities({
     routeBMissing.push('ffmpeg');
     routeBFixes.push('安装 FFmpeg 7+ 与 ffprobe');
   }
-  const routeBStatus = classifyStatus(raeaOk && ffmpegOk, raeaSourcePresent && nodeOk);
+  const routeBStatus = classifyStatus(routeBMissing.length === 0, raeaSourcePresent && nodeOk);
 
   const routeCMissing = [...pageMissing];
   const routeCStatus = classifyStatus(routeCMissing.length === 0, nodeOk && npmOk);
 
   const routeDMissing = [];
   const routeDFixes = [];
+  if (!pythonOk) { routeDMissing.push('python.interpreter'); routeDFixes.push('npm run setup'); }
   if (!pathtraceOk) {
     routeDMissing.push('pathtrace.runtime');
     routeDFixes.push('按 routes/d-pathtrace/README.md 安装路径追踪运行时并设置 BEIMING_PT_BIN');
@@ -412,7 +204,7 @@ export async function collectCapabilities({
     routeDMissing.push('ffmpeg');
     routeDFixes.push('安装 FFmpeg 7+ 与 ffprobe');
   }
-  const routeDStatus = classifyStatus(pathtraceOk && ffmpegOk, pathtraceOk);
+  const routeDStatus = classifyStatus(routeDMissing.length === 0, pathtraceOk);
 
   const offMissing = [];
   const offFixes = [];

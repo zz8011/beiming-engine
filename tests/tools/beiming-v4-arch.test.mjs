@@ -46,6 +46,13 @@ test('no-source-kind-switch 精准拦截 source === / !== / switch / card.kind /
   assert.equal(msgs.length, 9, JSON.stringify(msgs, null, 2));
   assert.ok(msgs.every(m => m.ruleId === 'beiming/no-source-kind-switch'));
 
+  for (const expr of [
+    "shot?.source === 'three'", "card?.kind === 'camera'", "state?.data.source === 'page'",
+    "['other', 'page'].includes(shot?.source)",
+  ]) {
+    assert.equal(lintSnippet(expr).length, 1, expr);
+  }
+  assert.equal(lintSnippet("switch (shot?.source) { case 'three': break; }").length, 1);
   const clean = [
     'export function ok(adapter, entry, ctx) {',
     "  if (adapter.capabilities.supportsRt) return 1;",
@@ -79,7 +86,7 @@ test('基线只减不增 ratchet：超基线报错、基线过期（登记 > 实
     filePath,
     dir,
   );
-  assert.equal(exceeded.length, 1, JSON.stringify(exceeded));
+  assert.deepEqual(exceeded.map(m => m.messageId), ['baselineExceeded']);
 
   // 基线过期（0 < 1）-> 强制要求缩减基线
   const stale = lintSnippet('export const x = () => true;\n', opts, filePath, dir);
@@ -98,6 +105,17 @@ test('真实仓库核验：core/** 零错误，beiming/** 冻结基线只减不�
   }
 
   const eslint = new ESLint({ cwd: ROOT });
+  const rule = 'beiming/no-source-kind-switch';
+  const sample = "export const dispatch = shot => shot.source === 'three';";
+  for (const [filePath, options] of [
+    ['core/foundation/sample.mjs', [2]],
+    ['beiming/sample.mjs', [2, { baselineFile: BASELINE_REL, repoRoot: ROOT }]],
+  ]) {
+    assert.deepEqual((await eslint.calculateConfigForFile(filePath)).rules[rule], options);
+    const [result] = await eslint.lintText(sample, { filePath });
+    assert.deepEqual(result.messages.filter(m => m.ruleId === rule).map(m => m.severity), [2]);
+    assert.equal((await eslint.calculateConfigForFile(filePath.replace('.mjs', '.test.mjs'))).rules[rule], undefined);
+  }
   const coreResults = await eslint.lintFiles(['core/**/*.{js,mjs,cjs}']);
   const coreErrors = coreResults.flatMap(r =>
     r.messages.filter(m => m.severity === 2).map(m => `${path.relative(ROOT, r.filePath)}:${m.line} [${m.ruleId}] ${m.message}`),

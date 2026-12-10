@@ -1,6 +1,9 @@
 {
   "schemaVersion": 1,
   "rule": "beiming/no-source-kind-switch",
-  "about": "过渡期 beiming/** 存量源码分支判别基线已全面清零（core/** 与 beiming/** 均零豁免）。",
-  "files": {}
+  "about": "core/** 零豁免。beiming/** 中补扫可选链与字面量数组后登记的存量命中，只减不增。",
+  "files": {
+    "beiming/kernel/conformance/suite.mjs": 1,
+    "beiming/sources/blender/s14-tier-parity.mjs": 1
+  }
 }

@@ -15,7 +15,7 @@ function tailAppend(prev, chunk) {
  * 创建一个复用型 stdio MCP 子进程代理。
  * - 不直接读写 FORMA_MCP_LOG 等外部私有变量；子进程按调用方传入的 env 原样继承环境。
  * - 所有在途请求按单调递增整数 id 跟踪，支持上游并发与乱序响应。
- * - 子进程异常退出、超时或主动 close() 时立即拒绝全部未决请求并按进程树清理，不留孤儿进程。
+ * - 异常退出或主动 close() 时拒绝未决请求并清理进程树；单个调用超时仅拒绝该请求。
  */
 export function createStdioMcpProxy({
   name,
@@ -37,6 +37,14 @@ export function createStdioMcpProxy({
   let nextId = 1;
   let stderrTail = '';
   const pending = new Map();
+  const cleanups = new Set();
+
+  function reap(proc) {
+    const task = killTree(proc.pid, { graceMs: 500, forceWaitMs: 1000 });
+    cleanups.add(task);
+    task.then(() => cleanups.delete(task), () => cleanups.delete(task));
+    return task;
+  }
 
   function rejectAll(error) {
     for (const entry of pending.values()) {
@@ -121,7 +129,7 @@ export function createStdioMcpProxy({
       });
       child = proc;
 
-      // 防止子进程管道提前关闭或 taskkill 强杀时 stdio 异步发出未捕获的 EPIPE/ECONNRESET；退出清理由 close 统一接管。
+      // 防止子进程管道提前关闭或 taskkill 强杀时 stdio 异步发出未捕获的 EPIPE/ECONNRESET；退出清理由 exit 接管。
       proc.stdin?.on('error', () => {});
       proc.stdout?.on('error', () => {});
       proc.stderr?.on('error', () => {});
@@ -137,8 +145,9 @@ export function createStdioMcpProxy({
         resetState(new Error(`MCP 子进程 ${name} 启动失败：${err.message}`), { destroyProc: proc });
       });
 
-      proc.once('close', (code, signal) => {
+      proc.once('exit', (code, signal) => {
         if (child !== proc) return;
+        reap(proc);
         const tail = stderrTail.trim();
         const suffix = tail ? `（stderr：${tail.slice(-300)}）` : '';
         resetState(new Error(`MCP 子进程 ${name} 意外退出（code=${code}, signal=${signal}）${suffix}`), { destroyProc: proc });
@@ -153,12 +162,10 @@ export function createStdioMcpProxy({
           proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
         }
       } catch (err) {
-        const pid = proc.pid;
-        resetState(err);
-        if (!closed && pid && proc.exitCode === null && proc.signalCode === null) {
-          await killTree(pid, { graceMs: 500, forceWaitMs: 1000 });
+        if (child === proc) {
+          resetState(err, { destroyProc: proc });
+          await reap(proc);
         }
-        cleanupStreams(proc);
         throw err;
       }
     })();
@@ -186,22 +193,22 @@ export function createStdioMcpProxy({
     const proc = child;
     resetState(new Error(`MCP 代理 ${name} 已关闭`));
     closePromise = (async () => {
-      if (!proc) return;
+      if (!proc) { await Promise.all(cleanups); return; }
       // rl.close() 会暂停 stdout；先恢复排空再关 stdin，避免 Windows 子进程写缓冲或管道阻塞退出。
       try { proc.stdout?.resume(); } catch { /* 清理阶段忽略已关闭流 */ }
       try { proc.stdin?.end(); } catch { /* 清理阶段忽略已关闭流 */ }
       if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
-        const exited = await new Promise(resolve => {
+        await new Promise(resolve => {
           let timer;
           const done = () => { clearTimeout(timer); resolve(true); };
           proc.once('exit', done);
           timer = setTimeout(() => { proc.off('exit', done); resolve(false); }, 500);
         });
-        if (!exited && proc.pid) {
-          await killTree(proc.pid, { graceMs: 1000, forceWaitMs: 1500 });
-        }
       }
+      // 即使主进程已正常退出，POSIX 组内仍可能有继承管道的后代。
+      reap(proc);
       cleanupStreams(proc);
+      await Promise.all(cleanups);
     })();
     return closePromise;
   }
