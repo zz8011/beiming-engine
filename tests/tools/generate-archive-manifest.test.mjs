@@ -260,3 +260,28 @@ test('悬空目录链接指向扫描目录的未建子目录，写入与校验�
   assert.equal(existsSync(target), false);
   assert.ok(lstatSync(link).isSymbolicLink());
 });
+
+test('归档路径守卫沿真实父目录解析链接并识别同一链接的别名', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bm-archive-chain-'));
+  const links = [];
+  t.after(() => {
+    for (const link of links.reverse()) (IS_WIN ? rmdirSync : unlinkSync)(link);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const linkDir = (rel, target) => {
+    const link = path.join(root, rel);
+    symlinkSync(IS_WIN ? path.resolve(path.dirname(link), target) : target, link, IS_WIN ? 'junction' : 'dir');
+    links.push(link);
+  };
+  mkdirSync(path.join(root, 'x/y'), { recursive: true });
+  mkdirSync(path.join(root, 'films/existing'), { recursive: true });
+  linkDir('a', 'x/y');
+  linkDir('x/y/b', '../../films/existing');
+  assert.equal(findScannedDirForOutPath(root, path.join(root, 'a/b/newdir/out.json')), 'films');
+  linkDir('sub', '.');
+  linkDir('loop', 'sub/loop');
+  const out = path.join(root, 'loop/newdir/out.json');
+  const result = runTool(['--check', '--root', root, '--out', out, '--json']);
+  assert.equal(result.status, 2, result.stdout);
+  assert.equal(JSON.parse(result.stdout).error.code, 'usage.invalid-path');
+});

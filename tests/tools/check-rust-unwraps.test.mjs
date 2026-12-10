@@ -128,6 +128,42 @@ test('结构体解构后的分支体仍在测试属性范围内，下一条生�
   assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 3 }]);
 });
 
+test('测试语句或声明闭合后独立的生产 if 必须可见', () => {
+  for (const item of ['{ Some(1).unwrap(); }', 'fn helper() {}', 'if ready { Some(1).unwrap(); }']) {
+    const source = `fn f() { #[cfg(test)] ${item}\nif cond { x.unwrap(); } }`;
+    assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], item);
+  }
+  const arms = `match s { #[cfg(test)] S { v } | T { v } if ready => v.unwrap(),\n_ => x.unwrap() }`;
+  assert.deepEqual(findProductionUnwrapsInSource(arms), [{ line: 2 }]);
+});
+
+test('宏参数内的内部属性保持后续生产代码可见', () => {
+  for (const text of ['stringify!(#![cfg(test)])', 'stringify![{ #![cfg(test)] }]', 'stringify!{#![cfg(test)]}']) {
+    const source = `fn f() { let _text = ${text};\nlet _v = Some(42).unwrap(); }`;
+    assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], text);
+  }
+  assert.deepEqual(findProductionUnwrapsInSource('#![allow(dead_code)] #![cfg(test)] fn f() { x.unwrap(); }'), []);
+});
+
+test('声明头中的位移、泛型逗号和 where 子句均保留整项边界', () => {
+  const items = [
+    'fn helper<const N: usize = 1 << 2>() { x.unwrap(); }',
+    'fn helper<const FLAG: bool = { 1 <= 2 }>() { x.unwrap(); }',
+    'fn helper() -> Result<i32, i32> { x.unwrap() }',
+    'impl<T, U> Foo<T, U> { fn f() { x.unwrap(); } }',
+    'pub async fn helper<T>() where T: Into<Result<i32, i32>> { x.unwrap(); }',
+  ];
+  for (const item of items) {
+    const source = `#[cfg(test)] ${item}\nfn prod() { x.unwrap(); }`;
+    assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }], item);
+  }
+});
+
+test('逗号分隔的异步块保留后续生产元素', () => {
+  const source = 'let pair = (#[cfg(test)] async move { x.unwrap() },\ny.unwrap());';
+  assert.deepEqual(findProductionUnwrapsInSource(source), [{ line: 2 }]);
+});
+
 test('内部 cfg 属性作用于整文件或当前模块，包括其中的嵌套项', () => {
   const body = 'mod sub { fn a() { Some(1).unwrap(); } } fn b() { Some(2).unwrap(); }';
   assert.deepEqual(findProductionUnwrapsInSource(`#![cfg(test)] ${body}`), []);

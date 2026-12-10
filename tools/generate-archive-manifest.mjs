@@ -31,22 +31,20 @@ const sha256Bytes = (buf) => createHash('sha256').update(buf).digest('hex');
 
 function canonicalizePath(targetAbs, links = new Set()) {
   const resolved = path.resolve(targetAbs);
-  const tail = [];
-  let cursor = resolved;
-  let stat;
-  while (!(stat = lstatSync(cursor, { throwIfNoEntry: false }))) {
-    const parent = path.dirname(cursor);
-    if (parent === cursor) return resolved;
-    tail.unshift(path.basename(cursor));
-    cursor = parent;
-  }
-  if (stat.isSymbolicLink()) {
-    if (links.has(cursor)) throw new CliError('usage.invalid-path', `输出路径包含循环链接：${cursor}`);
-    links.add(cursor);
-    const target = path.resolve(path.dirname(cursor), readlinkSync(cursor));
-    return path.join(canonicalizePath(target, links), ...tail);
-  }
-  return path.join(realpathSync(cursor), ...tail);
+  const parent = path.dirname(resolved);
+  if (parent === resolved) return realpathSync(resolved);
+  const canonParent = canonicalizePath(parent, links);
+  const entry = path.join(canonParent, path.basename(resolved));
+  const stat = lstatSync(entry, { throwIfNoEntry: false });
+  if (!stat) return entry;
+  if (!stat.isSymbolicLink()) return realpathSync(entry);
+  // 同一链接可经多个目录别名抵达，按真实父目录下的目录项标识当前解析链。
+  const key = process.platform === 'win32' ? entry.toLowerCase() : entry;
+  if (links.has(key)) throw new CliError('usage.invalid-path', `输出路径包含循环链接：${entry}`);
+  links.add(key);
+  const target = canonicalizePath(path.resolve(canonParent, readlinkSync(entry)), links);
+  links.delete(key);
+  return target;
 }
 
 function canonicalizeEntryPath(targetAbs) {

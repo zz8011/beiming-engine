@@ -291,96 +291,100 @@ function findBalanced(tokens, openIndex, openSym, closeSym) {
   return -1;
 }
 
-/**
- * 统计单个 Rust 文件中非 #[cfg(test)] 区域内的生产 .unwrap() 出现位置（行号数组）。
- */
+const ITEM_START = new Set(['async', 'unsafe', 'extern', 'const', 'static', 'fn', 'mod', 'struct', 'enum', 'trait', 'type', 'impl', 'use']);
+const GROUP_END = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
+
+// 守卫或备选模式须在同一个分支内到达 =>，嵌套表达式里的标点不构成分支边界。
+function hasArmArrow(tokens, i) {
+  for (; i < tokens.length; i += 1) {
+    const val = tokens[i].value;
+    if (val === '=' && tokens[i + 1]?.value === '>') return true;
+    if ([';', ',', '}', ')', ']'].includes(val)) break;
+    if (GROUP_END.has(val)) {
+      i = findBalanced(tokens, i, val, GROUP_END.get(val));
+      if (i < 0) break;
+    }
+  }
+  return false;
+}
+
+function skipTestItem(tokens, start) {
+  let head = start;
+  if (tokens[head]?.value === 'pub') {
+    head += 1;
+    if (tokens[head]?.value === '(') head = findBalanced(tokens, head, '(', ')') + 1;
+  }
+  const first = tokens[head]?.value;
+  const blockExpr = tokens[head + 1]?.value === '{' || (first === 'async' && tokens[head + 1]?.value === 'move');
+  const item = ITEM_START.has(first) && !blockExpr;
+  let angleDepth = 0;
+  let pattern = !item && !['if', 'match', 'while', 'for', 'loop', 'unsafe', 'async', 'const', '{'].includes(tokens[start]?.value);
+  for (let i = start; i < tokens.length; i += 1) {
+    const val = tokens[i].value;
+    if (['}', ')', ']'].includes(val)) return i;
+    if (val === ';' || (val === ',' && !item && !angleDepth)) return i + 1;
+    if (val === '=' && tokens[i + 1]?.value === '>') pattern = false;
+    if (GROUP_END.has(val)) {
+      const close = findBalanced(tokens, i, val, GROUP_END.get(val));
+      if (close < 0) return i + 1;
+      const next = tokens[close + 1]?.value;
+      if (val === '{' && !angleDepth) {
+        const structPattern = pattern && i > start && (tokens[i - 1].kind === 'ident' || tokens[i - 1].value === '>');
+        const continues = structPattern && ['=', 'if', '|'].includes(next) && hasArmArrow(tokens, close + 1);
+        if (!continues && !(item && ['>', ','].includes(next))) return close + 1;
+      }
+      i = close;
+    } else if (!item && val === '<') {
+      if (tokens[i + 1]?.value === '<' || tokens[i + 1]?.value === '=') i += 1;
+      else if (angleDepth || tokens[i - 1]?.value === ':') angleDepth += 1;
+    } else if (val === '>' && angleDepth && tokens[i - 1]?.value !== '-') angleDepth -= 1;
+  }
+  return tokens.length;
+}
+
+/** 统计单个 Rust 文件中位于生产作用域的 .unwrap() 行号。 */
 export function findProductionUnwrapsInSource(source) {
   const tokens = tokenizeRust(source);
   const hits = [];
-  let i = 0;
-
-  while (i < tokens.length) {
-    // 识别 #[cfg(test)] 修饰的整个 item（跳过后续附加属性，直到对应 { ... } 闭合或 ; 结束）
-    if (tokens[i].kind === 'sym' && tokens[i].value === '#') {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let innerPosition = true;
+  for (let i = 0; i < tokens.length;) {
+    const val = tokens[i].value;
+    if (val === '#') {
       const attr = isTestCfgAttr(tokens, i);
       if (attr.isAttr) {
-        if (!attr.isTest) {
-          i = Math.max(i + 1, attr.end + 1);
-          continue;
-        }
+        const isInner = tokens[i + 1]?.value === '!';
+        const active = attr.isTest && (!attr.isInner || (innerPosition && !parenDepth && !bracketDepth));
+        innerPosition = innerPosition && isInner;
         i = Math.max(i + 1, attr.end + 1);
-        if (attr.isInner) {
-          // 内部属性覆盖所在块的余部。文件级作用域自然延伸到输入末尾。
-          let depth = 1;
-          while (depth && i < tokens.length) {
-            if (tokens[i].value === '{') depth += 1;
-            if (tokens[i].value === '}') depth -= 1;
-            i += 1;
+        if (!active) continue;
+        if (isInner) {
+          // 文件或块开头可连续出现内部属性；合法的测试属性覆盖该作用域的余部。
+          while (i < tokens.length && tokens[i].value !== '}') {
+            const close = tokens[i].value === '{' ? findBalanced(tokens, i, '{', '}') : i;
+            i = close < 0 ? tokens.length : close + 1;
           }
-          continue;
-        }
-        // 跳过同个 item 上的其余 #[...] 属性
-        while (i < tokens.length && tokens[i].kind === 'sym' && tokens[i].value === '#' && tokens[i + 1]?.value === '[') {
-          const nextEnd = findBalanced(tokens, i + 1, '[', ']');
-          if (nextEnd === -1) break;
-          i = nextEnd + 1;
-        }
-        // 前进到该 item 的闭合 }、终止 ; 或顶层 ,（struct 字段 / enum variant / match arm 以逗号结尾）。
-        // 只有泛型参数与各括号深度都为 0 的逗号/分号才是 item 边界，严禁误吞后续生产代码。
-        let braceDepth = 0;
-        let parenDepth = 0;
-        let bracketDepth = 0;
-        let angleDepth = 0;
-        while (i < tokens.length) {
-          const val = tokens[i].value;
-          // 深度为 0 时遇到的闭合符属于外层结构（如无尾随逗号的 #[cfg(test)] 末项后面的 } ) ]）：
-          // 不消耗、原样交还主循环，否则深度被减成负数且永不满足退出条件，会吞噬后续全部生产 .unwrap()。
-          if ((val === '}' && braceDepth === 0) || (val === ')' && parenDepth === 0) || (val === ']' && bracketDepth === 0)) break;
-          if (val === '{') {
-            braceDepth += 1;
-          } else if (val === '}') {
-            braceDepth -= 1;
-            const next = tokens[i + 1]?.value;
-            const patternContinues = (next === '=' && tokens[i + 2]?.value === '>') || next === 'if' || next === '|';
-            if (!braceDepth && !parenDepth && !bracketDepth && !angleDepth && !patternContinues) {
-              i += 1;
-              break;
-            }
-          } else if (val === '(') {
-            parenDepth += 1;
-          } else if (val === ')') {
-            parenDepth -= 1;
-          } else if (val === '[') {
-            bracketDepth += 1;
-          } else if (val === ']') {
-            bracketDepth -= 1;
-          } else if (val === '<' && !braceDepth && !parenDepth && !bracketDepth
-            && (angleDepth || tokens[i - 2]?.value === 'fn' || tokens[i - 1]?.value === ':')) {
-            angleDepth += 1;
-          } else if (val === '>' && angleDepth && !braceDepth && !parenDepth && !bracketDepth && tokens[i - 1]?.value !== '-') {
-            angleDepth -= 1;
-          } else if ((val === ';' || val === ',') && !braceDepth && !parenDepth && !bracketDepth && !angleDepth) {
-            i += 1;
-            break;
+          innerPosition = false;
+        } else {
+          while (tokens[i]?.value === '#' && tokens[i + 1]?.value === '[') {
+            const close = findBalanced(tokens, i + 1, '[', ']');
+            if (close < 0) break;
+            i = close + 1;
           }
-          i += 1;
+          i = skipTestItem(tokens, i);
         }
         continue;
       }
     }
-
-    // 匹配生产 .unwrap(
-    if (tokens[i].kind === 'sym' && tokens[i].value === '.'
-      && tokens[i + 1]?.kind === 'ident' && tokens[i + 1].value === 'unwrap'
-      && tokens[i + 2]?.kind === 'sym' && tokens[i + 2].value === '(') {
-      hits.push({ line: tokens[i + 1].line });
-      i += 3;
-      continue;
-    }
-
+    if (val === '(') parenDepth += 1;
+    if (val === ')') parenDepth -= 1;
+    if (val === '[') bracketDepth += 1;
+    if (val === ']') bracketDepth -= 1;
+    innerPosition = val === '{' && tokens[i - 1]?.value !== '!';
+    if (val === '.' && tokens[i + 1]?.value === 'unwrap' && tokens[i + 2]?.value === '(') hits.push({ line: tokens[i + 1].line });
     i += 1;
   }
-
   return hits;
 }
 

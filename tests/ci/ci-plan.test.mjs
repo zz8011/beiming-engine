@@ -520,7 +520,7 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
     'pkg/sub/nested/__init__.py': '', 'pkg/sub/nested/leaf_one.py': 'L1 = 1\n', 'pkg/sub/nested/leaf_two.py': 'L2 = 2\n',
     'pkg/sub/test_rel.py': 'from . import a, b as b_alias\nfrom .. import parent_mod\nfrom .nested import (\n    leaf_one,\n    leaf_two as lt,  # inline comment\n)\n',
     'core/api/shared.mjs': 'export const s = 1;\n',
-    'tests/core/base.test.mjs': "import { s } from '../../core/api/shared';\nexport const b = s;\n",
+    'tests/core/base.test.mjs': "export const b = [...require('../../core/api/shared')];\n",
     'tests/offscreen/mod-req.test.mjs': "const s = module.require('../../core/api/shared');\nexport const m = s;\n",
     'tests/audio/test_semi.py': "x = '; import pkg.parent_mod;'; import pkg.b; y = 2 # ; import pkg.parent_mod\n",
     'pkg/sub/test_semi.py': 'x = 1; from . import a; x = 2\n',
@@ -540,6 +540,7 @@ test('TIA 静态图：语句边界不跨行吞噬、Python 相对导入展开及
   assert.equal(g.code.has('alias.mjs'), false);
   assert.equal(g.affectedTests('src/decoy.mjs').has('src/entry.test.mjs'), false);
   assert.ok(g.affectedTests('src/real.mjs').has('src/entry.test.mjs'), 'export default 不得跨行吞噬后续真实 import');
+  assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/core/base.test.mjs'), '展开运算符后的 require 应产生依赖边');
   assert.ok(g.affectedTests('core/api/shared.mjs').has('tests/offscreen/mod-req.test.mjs'), '无后缀 module.require 不得漏检');
   assert.ok(classifyCiPaths(['core/api/shared.mjs'], { gitNull: true, tiaGraph: g }).route.domains.includes('offscreen'), 'module.require 跨测试域不得丢失受影响域');
   assert.equal(g.affectedTests('pkg/parent_mod.py').has('tests/audio/test_semi.py'), false);
