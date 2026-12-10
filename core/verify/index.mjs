@@ -155,7 +155,7 @@ function trackMask(store, coords, entry, maxMaskBytes) {
   reserveMaskBytes(store, 0, maxMaskBytes);
 }
 
-// 写入一帧条目：mask 非空且放得进预算时连同掩码一起存，否则写成不含掩码的条目。返回实际存入的条目。
+// 写入一帧条目：mask 非空且放得进预算时连同掩码一起存，否则写成不含掩码的条目（并按预算清理超限旧掩码）。返回实际存入的条目。
 function storeFrame(store, coords, entry, mask, maxMaskBytes) {
   let stored = Object.freeze(entry);
   if (mask && reserveMaskBytes(store, mask.byteLength, maxMaskBytes)) {
@@ -163,6 +163,8 @@ function storeFrame(store, coords, entry, mask, maxMaskBytes) {
     const ledger = maskLedgerOf(store);
     ledger.held.set(stored, { coords, bytes: mask.byteLength });
     ledger.bytes += mask.byteLength;
+  } else {
+    reserveMaskBytes(store, 0, maxMaskBytes);
   }
   store.set(coords, stored);
   return stored;
@@ -235,11 +237,14 @@ export async function runConformanceProbe({
           let entry = store.get(coords);
           let iou = null;
           if (entry) {
+            if (shared !== null) {
+              if (entry.objectMask) trackMask(store, coords, entry, maskBudget);
+              else reserveMaskBytes(store, 0, maskBudget);
+            }
             if (!observesMask) {
               cacheHits++;
             } else if (entry.objectMask) {
               // 外部缓存按预算留住了这一帧的掩码：按本次期望掩码与目标 ID 如实复算（预算调小后顺带剥离超额旧掩码）
-              trackMask(store, coords, entry, maskBudget);
               cacheHits++;
               iou = computeMaskIoU(entry.objectMask, expectedObjectMask, targetObjectId);
             } else if (shared === null) {

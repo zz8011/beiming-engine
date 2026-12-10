@@ -282,3 +282,25 @@ test('maxMaskBytes 非法：Fail-Closed 拒绝且不触发任何渲染', async (
   }
   assert.equal(renders.length, 0);
 });
+
+// 回归 Codex #4873949976：暖命中且省略 expectedObjectMask 时，仍按当前 maxMaskBytes 裁剪共享缓存中的既有掩码。
+test('外部共享 cache 暖命中且不计算 IoU 时，同样执行 maxMaskBytes 预算裁剪', async () => {
+  const size = 2; // 2x2 Uint32Array 掩码共 16 字节
+  const frames = 1;
+  const { probe, renders } = createProbe({ width: size, height: size, frames });
+  const cache = createExecutorDigestCache();
+
+  const cold = await probe({ cache, expectedObjectMask: buildMask(size, size), maxMaskBytes: 16 });
+  assert.equal(cold.cacheMisses, 1);
+  assert.equal(cold.frames[0].iou, 1);
+  assert.equal(retainedMasks(cache, cold).total, 16);
+
+  // 暖跑同一帧：不传 expectedObjectMask（不计算 IoU）且把 maxMaskBytes 收紧为 0
+  const warm = await probe({ cache, maxMaskBytes: 0 });
+  assert.equal(warm.cacheHits, 1);
+  assert.equal(warm.cacheMisses, 0);
+  assert.equal(renders.length, 1);
+  assert.equal(warm.frames[0].iou, null);
+  assert.equal(retainedMasks(cache, warm).total, 0, '共享缓存保留的掩码总字节必须被裁至 0');
+  assert.deepEqual(retainedMasks(cache, warm).held, []);
+});

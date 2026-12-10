@@ -90,6 +90,7 @@ function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.w
   return {
     relPath: rel,
     fullPath,
+    tempPath,
     sha256: tempDigest,
     commit() {
       // 提交前最终路径尚不存在才由本次调用负责回滚清理；既有同哈希内容文件可能已被其他 cue 的锁条目引用，绝不误删
@@ -211,6 +212,21 @@ function guardPathFor(lockPath) {
   return guardBase;
 }
 
+function isLockPublishedAfterError(lockPath, cueKey, entry, err) {
+  if (err?.stage === 'fsyncDir') return true;
+  try {
+    const disk = fs.existsSync(lockPath) ? loadAudioLock(lockPath) : null;
+    const published = disk?.entries?.[cueKey];
+    return Boolean(
+      published
+      && published.cache_path === entry.cache_path
+      && published.sha256 === entry.sha256,
+    );
+  } catch {
+    return false;
+  }
+}
+
 // SQLite 的进程级写锁只覆盖重读、并发败者判定、音频提交和原子发布，进程退出后由操作系统释放。
 function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -226,8 +242,11 @@ function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
         entries[resolved.cueKey] = entry;
         saveAudioLock(lockPath, { schema: AUDIO_LOCK_SCHEMA, policy: resolved.policy, entries });
       } catch (publishErr) {
-        // 落锁失败就撤回刚提交的音频，最终路径恢复到提交前
-        staged.rollback();
+        // 仅在确认锁未发布生效时撤回刚提交的音频；若 rename 后才失败（如 fsyncDir 或磁盘锁已含本次条目），
+        // 必须保留已引用音频以免制造悬空锁条目（后续解析报 AUDIO_LOCK_MISSING），同时仍上抛错误。
+        if (!isLockPublishedAfterError(lockPath, resolved.cueKey, entry, publishErr)) {
+          staged.rollback();
+        }
         throw publishErr;
       }
       return resolved;
@@ -394,7 +413,8 @@ async function resolveCue(spec, options) {
     });
 
     try {
-      if (!passesJudge(options.judge, resolved)) {
+      const judgeCandidate = staged ? Object.freeze({ ...resolved, path: staged.tempPath }) : resolved;
+      if (!passesJudge(options.judge, judgeCandidate)) {
         reasons.push(`${tier}: judge-rejected`);
         continue;
       }
