@@ -2,6 +2,8 @@
 以及 Windows 形态下的跨会话状态锁——没有 fcntl 时读改写仍必须互斥，两会话并发失败互不覆盖、不丢键；
 另有 stderr 缺失或写不出去时的受保护告警：stdout 恒为单行 JSON、exit 恒为 0。"""
 import contextlib
+import errno
+import fractions
 import importlib.util
 import io
 import json
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -79,6 +82,9 @@ class _FakeMsvcrt:
     def locking(fd, mode, nbytes):
         if nbytes != 1:
             raise AssertionError(f"字节锁只应锁 1 字节，实际 {nbytes}")
+        offset = os.lseek(fd, 0, os.SEEK_CUR)
+        if offset != 0:
+            raise AssertionError(f"msvcrt 锁的是 fd 当前偏移起的字节：偏移停在 {offset} 时加解锁会锁错区间，应先回到 0")
         if mode == _FakeMsvcrt.LK_NBLCK:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         elif mode == _FakeMsvcrt.LK_UNLCK:
@@ -93,6 +99,37 @@ def windows_like():
     msvcrt_mod = gate.msvcrt if gate.msvcrt is not None else _FakeMsvcrt
     with (patch.object(gate, "fcntl", None),
           patch.object(gate, "msvcrt", msvcrt_mod)):
+        yield
+
+
+class _FakeClock:
+    """time 桩：读数是精确到微秒的有理数，sleep 只按整微秒推进虚拟时钟并记下时长。等锁退避不真等，
+    门禁里的减法也没有浮点残差，到期边界上不会多出一次睡眠。"""
+
+    def __init__(self):
+        self.ticks = 0
+        self.sleeps = []
+
+    def monotonic(self):
+        return fractions.Fraction(self.ticks, 1_000_000)
+
+    def time(self):
+        return 1700000000.0
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.ticks += round(seconds * 1_000_000)
+
+    def advance(self, seconds):
+        """没人在等锁的时间照常过去（如快检在跑）：只推进时钟，不记进等锁时长。"""
+        self.ticks += round(seconds * 1_000_000)
+
+
+@contextlib.contextmanager
+def writable_gate_env():
+    """门禁进程的环境里摘掉 ORCA_READ_ONLY：宿主设了只读时门禁直接放行，用例就测不到自己要测的分支。"""
+    with patch.dict(os.environ):
+        os.environ.pop("ORCA_READ_ONLY", None)
         yield
 
 
@@ -113,12 +150,34 @@ class StateLockConcurrencyTest(unittest.TestCase):
             return json.load(f)
 
     def run_sessions(self, *targets):
-        threads = [threading.Thread(target=target, name=name) for name, target in targets]
+        failures = []
+
+        def guarded(name, target):
+            try:
+                target()
+            except BaseException as exc:  # 线程里的失败一律带到主线程重抛，留给 threading.excepthook 打印了事等于没断言
+                failures.append((name, exc))
+
+        threads = [threading.Thread(target=guarded, args=(name, target), name=name) for name, target in targets]
         for t in threads:
             t.start()
         for t in threads:
             t.join(timeout=self.JOIN_TIMEOUT)
         self.assertEqual([t.is_alive() for t in threads], [False] * len(threads), "会话线程没有结束：锁死或等锁超时")
+        failed = {name for name, _ in failures}
+        if failed:
+            raise AssertionError(f"会话线程失败：{', '.join(sorted(failed))}") from failures[0][1]
+
+    def test_session_failures_fail_the_test(self):
+        """会话线程里的异常必须让用例变红：线程只打印 traceback 不算断言，临界区里的失败不能被吞成绿。"""
+
+        def fail():
+            raise RuntimeError("会话内部失败")
+
+        with self.assertRaises(AssertionError) as raised:
+            self.run_sessions(("conv-a", fail), ("conv-b", fail))
+        self.assertEqual(str(raised.exception), "会话线程失败：conv-a, conv-b")
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
 
     def check_critical_sections_exclude_each_other(self):
         both_inside = threading.Barrier(2)  # 只有锁失效时两个会话才能同时到达
@@ -194,6 +253,15 @@ class StateLockConcurrencyTest(unittest.TestCase):
         with windows_like():
             self.check_high_frequency_writers_keep_every_key()
 
+    def test_windows_like_locks_the_first_byte_whatever_the_offset(self):
+        """msvcrt 锁的是 fd 当前偏移起的字节：加锁、解锁前都必须回到偏移 0，否则锁的是别的字节，互斥失效。"""
+        fd = os.open(f"{self.state}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, fd)
+        with windows_like():
+            for step in (gate.try_lock_exclusive, gate.release_lock_exclusive):
+                os.lseek(fd, 7, os.SEEK_SET)  # 偏移停在哪里并不要紧：锁的永远是偏移 0 起的 1 字节
+                step(fd)
+
     def test_lock_timeout_raises_instead_of_writing_stale_snapshot(self):
         gate.save_conv_state(self.state, "conv-earlier", self.entry(1), self.now)
         before = Path(self.state).read_text(encoding="utf-8")
@@ -213,6 +281,186 @@ class StateLockConcurrencyTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), '{"decision":""}\n')
         self.assertIn("fail-open", err.getvalue())
         self.assertIn("replace denied", err.getvalue())
+
+
+class LockContentionTest(unittest.TestCase):
+    """加锁只把"锁被别的句柄占着"当成可重试：其余 OSError 是真故障，第一次就原样上抛，不忙等、不吞根因。"""
+
+    PRIMITIVES = ("flock", "msvcrt.locking")
+    REAL_FAULTS = (
+        OSError(errno.EIO, "Input/output error"),
+        OSError(errno.EBADF, "Bad file descriptor"),
+        OSError(errno.ENOSPC, "No space left on device"),
+    )
+    CONTENTION = (
+        BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable"),
+        PermissionError(errno.EACCES, "Permission denied"),
+        OSError(errno.EWOULDBLOCK, "Operation would block"),
+        OSError(errno.EDEADLK, "Resource deadlock avoided"),
+    )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="beiming-stop-gate-contention-")
+        self.addCleanup(tmp.cleanup)
+        self.fd = os.open(os.path.join(tmp.name, "state.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, self.fd)
+
+    def patched(self, primitive, side_effect):
+        """门禁切到指定的假锁原语（flock 或 msvcrt.locking，每次调用按 side_effect 抛错或成功）与虚拟时钟。"""
+        lock = Mock(side_effect=side_effect)
+        modules = (
+            {"fcntl": SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=lock), "msvcrt": None}
+            if primitive == "flock"
+            else {"fcntl": None, "msvcrt": SimpleNamespace(LK_NBLCK=2, locking=lock)}
+        )
+        clock = _FakeClock()
+        return lock, clock, patch.multiple(gate, time=clock, **modules)
+
+    def test_real_fault_is_raised_on_the_first_attempt(self):
+        for primitive in self.PRIMITIVES:
+            for error in self.REAL_FAULTS:
+                lock, clock, patched = self.patched(primitive, error)
+                with (self.subTest(primitive=primitive, errno=error.errno),
+                      patched):
+                    with self.assertRaises(type(error)) as raised:
+                        gate.acquire_state_lock(self.fd, "state.json")
+                    self.assertIs(raised.exception, error, "真故障必须原样上抛")
+                    self.assertEqual(lock.call_count, 1, "非锁竞争的 OSError 不重试")
+                    self.assertEqual(clock.sleeps, [], "非锁竞争的 OSError 不忙等")
+
+    def test_contention_is_retried_until_the_lock_is_free(self):
+        for primitive in self.PRIMITIVES:
+            for error in self.CONTENTION:
+                lock, clock, patched = self.patched(primitive, [error, error, None])
+                with (self.subTest(primitive=primitive, errno=error.errno),
+                      patched):
+                    gate.acquire_state_lock(self.fd, "state.json")
+                    self.assertEqual(lock.call_count, 3)
+                    self.assertEqual([round(s, 6) for s in clock.sleeps], [0.001, 0.002])
+
+    def test_contention_is_retried_until_the_budget_runs_out(self):
+        for primitive in self.PRIMITIVES:
+            for error in self.CONTENTION:
+                lock, clock, patched = self.patched(primitive, error)
+                with (self.subTest(primitive=primitive, errno=error.errno),
+                      patched):
+                    with self.assertRaises(gate.StateLockTimeout):
+                        gate.acquire_state_lock(self.fd, "state.json")
+                    self.assertGreater(lock.call_count, 2, "锁竞争必须重试到超时")
+                    self.assertAlmostEqual(sum(clock.sleeps), gate.LOCK_WAIT_SECONDS, places=6)
+
+
+class SharedLockDeadlineTest(unittest.TestCase):
+    """拦停路径上读状态、写状态各拿一次锁，两次共用一份等锁预算：只扣实际等锁的时间，中间的快检耗时不占额度。"""
+
+    BUDGET = fractions.Fraction(12, 1000)  # 12ms：几步退避就走完，又是精确的整微秒
+
+    def setUp(self):
+        self.fresh()
+
+    def fresh(self):
+        """新目录、新虚拟时钟：同一个用例里的每个子场景各跑一遍，互不残留。"""
+        tmp = tempfile.TemporaryDirectory(prefix="beiming-stop-gate-deadline-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.state = os.path.join(tmp.name, gate.STATE_FILENAME)
+        self.clock = _FakeClock()
+        self.out = io.StringIO()
+        self.attempts = 0
+        self.write_started = 0.0
+
+    def saved_count(self):
+        return json.loads(Path(self.state).read_text(encoding="utf-8"))["conv-budget"]["count"]
+
+    def scripted_lock(self, *outcomes):
+        """前 len(outcomes) 次加锁依次返回这些结果，之后锁一直被占。"""
+        def try_lock(_fd):
+            self.attempts += 1
+            return outcomes[self.attempts - 1] if self.attempts <= len(outcomes) else False
+
+        return try_lock
+
+    def stop_with_lock(self, try_lock, check_seconds=0.0, held_for=0.0, lock_wait=gate.LOCK_WAIT_SECONDS):
+        """工作区脏、快检失败时停一次：各次加锁的结果由 try_lock(fd) 给出；快检让虚拟时钟走 check_seconds 秒，
+        走完把锁交给别的会话占到 held_for 秒之后。读锁、写锁各自的等锁时长记在 read_waited / write_waited。"""
+        dirty = subprocess.CompletedProcess(("git", "status"), 0, stdout=" M app.mjs\n")
+        payload = json.dumps({
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "cwd": self.tmp,
+            "conversationId": "conv-budget",
+        })
+
+        def run_check(_repo_root):
+            self.read_waited = self.clock.monotonic()
+            self.clock.advance(check_seconds)
+            self.write_started = self.clock.monotonic()
+            self.held_until = float(self.write_started) + held_for
+            return 4, "CHECK_FAIL", False
+
+        try:
+            with (writable_gate_env(),
+                  patch.object(gate, "time", self.clock),
+                  patch.object(gate, "LOCK_WAIT_SECONDS", lock_wait),
+                  patch.object(gate, "resolve_git_context", return_value=(self.tmp, self.tmp, "main")),
+                  patch.object(gate, "run_git", return_value=dirty),
+                  patch.object(gate, "run_pre_push_check", side_effect=run_check),
+                  patch.object(gate, "try_lock_exclusive", side_effect=try_lock),
+                  patch("sys.stdin", io.StringIO(payload)),
+                  patch("sys.stdout", self.out)):
+                return gate.run_gate()
+        finally:
+            self.write_waited = self.clock.monotonic() - self.write_started
+
+    def stop_with_lock_held(self, read_wait, check_seconds, held_for):
+        """停一次：别的会话在 [0, read_wait) 与 [快检结束, 快检结束 + held_for) 占着锁。"""
+        self.held_until = read_wait
+        # 留 1ns 容差：浮点加法的舍入不能决定"正好这一刻"谁拿到锁
+        return self.stop_with_lock(lambda _fd: self.clock.monotonic() >= self.held_until - 1e-9, check_seconds, held_for)
+
+    def test_free_locks_block_and_save_the_round(self):
+        rc = self.stop_with_lock(self.scripted_lock(True, True), lock_wait=self.BUDGET)
+        self.assertEqual(rc, 0)
+        self.assertEqual([json.loads(line)["decision"] for line in self.out.getvalue().splitlines()], ["continue"])
+        self.assertEqual(self.saved_count(), 1)
+
+    def test_write_lock_only_gets_what_the_read_lock_left(self):
+        """读锁被占 3 次、等掉 7ms 才拿到：写锁只剩 5ms，最后一次退避按余额截断，睡满即超时，不落盘。"""
+        with self.assertRaises(gate.StateLockTimeout):
+            self.stop_with_lock(self.scripted_lock(False, False, False, True), lock_wait=self.BUDGET)
+        self.assertEqual([float(s) for s in self.clock.sleeps], [0.001, 0.002, 0.004, 0.001, 0.002, 0.002])
+        self.assertFalse(os.path.exists(self.state), "等锁预算用尽后不得落盘")
+
+    def test_exhausted_budget_costs_no_sleep(self):
+        """读锁把预算等光后才拿到：写锁只做手上那一次非阻塞尝试，被占当场超时，睡眠为零。"""
+        with self.assertRaises(gate.StateLockTimeout):
+            self.stop_with_lock(self.scripted_lock(False, False, False, False, True), lock_wait=self.BUDGET)
+        self.assertEqual([float(s) for s in self.clock.sleeps], [0.001, 0.002, 0.004, 0.005])
+        self.assertEqual(self.attempts, 6, "额度用尽的写锁只试一次")
+
+    def test_check_time_does_not_eat_the_lock_budget(self):
+        """快检耗时不占额度：读锁等了 read_wait、快检再走 check 秒，写锁仍有扣掉读锁等待后剩的整份额度，
+        遇竞争照常重试落盘。"""
+        for read_wait, check_seconds in ((0.0, 6.0), (1.5, 20.0)):
+            left = gate.LOCK_WAIT_SECONDS - read_wait
+            for held_for in (0.007, left - 0.02):  # 瞬时竞争；差 20ms 等满余额的长竞争
+                with self.subTest(read_wait=read_wait, check_seconds=check_seconds, held_for=held_for):
+                    self.fresh()
+                    self.assertEqual(self.stop_with_lock_held(read_wait, check_seconds, held_for), 0)
+                    self.assertEqual([json.loads(line)["decision"] for line in self.out.getvalue().splitlines()], ["continue"])
+                    self.assertEqual(self.saved_count(), 1)
+                    self.assertTrue(read_wait <= self.read_waited <= read_wait + gate.LOCK_POLL_MAX_SECONDS, self.read_waited)
+                    # 瞬时竞争在对方放手的那次轮询拿到；长竞争把余额用完才拿到
+                    expected = 0.007 if held_for == 0.007 else gate.LOCK_WAIT_SECONDS - self.read_waited
+                    self.assertAlmostEqual(self.write_waited, expected, places=6)
+
+    def test_total_wait_never_exceeds_one_budget_whatever_the_check_takes(self):
+        """总等锁预算守恒：读锁耗去约 3s、快检走 10s，写锁持续被占时把剩下的额度（约 2s）等完即超时，不落盘。"""
+        with self.assertRaises(gate.StateLockTimeout):
+            self.stop_with_lock_held(read_wait=3.0, check_seconds=10.0, held_for=float("inf"))
+        self.assertTrue(3.0 <= self.read_waited <= 3.0 + gate.LOCK_POLL_MAX_SECONDS, self.read_waited)
+        self.assertAlmostEqual(self.read_waited + self.write_waited, gate.LOCK_WAIT_SECONDS, places=6)
+        self.assertFalse(os.path.exists(self.state), "预算用尽后不得落盘")
 
 
 class _BrokenPipeStderr:
@@ -322,7 +570,8 @@ class ProtectedStderrTest(unittest.TestCase):
                     "conversationId": "conv-stderr",
                 })
                 out = io.StringIO()
-                with (patch.object(gate, "resolve_git_context", return_value=(tmp, tmp, "main")),
+                with (writable_gate_env(),
+                      patch.object(gate, "resolve_git_context", return_value=(tmp, tmp, "main")),
                       patch.object(gate, "run_git", return_value=dirty),
                       patch.object(gate, "run_pre_push_check", return_value=(4, "CHECK_FAIL", False)),
                       patch("sys.stdout", out),
