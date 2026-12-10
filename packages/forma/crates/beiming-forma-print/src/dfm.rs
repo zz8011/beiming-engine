@@ -1632,7 +1632,7 @@ pub fn audit_mesh(
         match active_mat {
             None => {
                 swaps += k - 1;
-                active_mat = Some(*lm.last().unwrap());
+                active_mat = lm.last().copied();
             }
             Some(cur) => {
                 if lm.contains(&cur) {
@@ -1643,7 +1643,7 @@ pub fn audit_mesh(
                     }
                 } else {
                     swaps += k;
-                    active_mat = Some(*lm.last().unwrap());
+                    active_mat = lm.last().copied();
                 }
             }
         }
@@ -3812,9 +3812,9 @@ fn extract_slice_loops(mesh: &PolyMesh, z: f64) -> Vec<SliceLoop> {
         }
 
         if pts.len() >= 3
-            && (pts.last().unwrap().0 - pts[0].0).powi(2)
-                + (pts.last().unwrap().1 - pts[0].1).powi(2)
-                < 1e-6
+            && pts
+                .last()
+                .is_some_and(|last| (last.0 - pts[0].0).powi(2) + (last.1 - pts[0].1).powi(2) < 1e-6)
         {
             pts.pop();
         }

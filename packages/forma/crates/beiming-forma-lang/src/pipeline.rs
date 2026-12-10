@@ -2371,10 +2371,9 @@ impl<'a> Parser<'a> {
                     "lattice" => {
                         let pts = kw.get("corners").or_else(|| pos.get(1))
                             .ok_or(format!("{ctx}: deform('lattice') missing 8 corner points"))?.as_vec3_list(&ctx)?;
-                        if pts.len() != 8 {
-                            return Err(format!("{ctx}: deform('lattice') requires exactly 8 corner points, got {}", pts.len()));
-                        }
-                        let corners: [Vec3; 8] = pts.try_into().unwrap();
+                        let corners: [Vec3; 8] = pts.try_into().map_err(|v: Vec<Vec3>| {
+                            format!("{ctx}: deform('lattice') requires exactly 8 corner points, got {}", v.len())
+                        })?;
                         beiming_forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                     }
                     _ => {

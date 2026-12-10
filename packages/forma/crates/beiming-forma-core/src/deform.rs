@@ -194,8 +194,11 @@ pub fn solidify_mesh(
         let mut ov: SmallVec<[usize; 4]> = SmallVec::with_capacity(k);
         let mut iv: SmallVec<[usize; 4]> = SmallVec::with_capacity(k);
         for &vi in &f.verts {
-            ov.push(outer_map[vi].unwrap());
-            iv.push(inner_map[vi].unwrap());
+            let (Some(o), Some(i)) = (outer_map[vi], inner_map[vi]) else {
+                return Err("solidify: internal vertex offset map missing entry".into());
+            };
+            ov.push(o);
+            iv.push(i);
         }
         let ofi = out.add_face(ov, op_id, Some("outer"));
         out.faces[ofi].mat_id = f.mat_id;
@@ -254,12 +257,12 @@ pub fn solidify_mesh(
     // Bridge every naked boundary half-edge (a -> b where (b -> a) is absent) with a rim quad
     for (&(a, b), &cnt) in &dir_count {
         if cnt == 1 && !dir_count.contains_key(&(b, a)) {
-            let oa = outer_map[a].unwrap();
-            let ob = outer_map[b].unwrap();
-            let ib = inner_map[b].unwrap();
-            let ia = inner_map[a].unwrap();
-            // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
-            out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
+            if let (Some(oa), Some(ob), Some(ib), Some(ia)) =
+                (outer_map[a], outer_map[b], inner_map[b], inner_map[a])
+            {
+                // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
+                out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
+            }
         }
     }
 

@@ -94,7 +94,9 @@ fn parse_prim(
                 idx += 1;
             }
             if idx < tokens.len() && is_axis_tok(tokens[idx]) {
-                axis = tokens[idx].chars().next().unwrap();
+                if let Some(ch) = tokens[idx].chars().next() {
+                    axis = ch;
+                }
                 idx += 1;
             }
             beiming_forma_core::primitives::make_cylinder(r, h, segs, op_id)
@@ -116,7 +118,9 @@ fn parse_prim(
                 idx += 1;
             }
             if idx < tokens.len() && is_axis_tok(tokens[idx]) {
-                axis = tokens[idx].chars().next().unwrap();
+                if let Some(ch) = tokens[idx].chars().next() {
+                    axis = ch;
+                }
                 idx += 1;
             }
             beiming_forma_core::primitives::make_cone(r0, r1, h, segs, op_id)
