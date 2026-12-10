@@ -80,6 +80,9 @@ function collectRuntimeFiles(dir, root, out = []) {
 const SCENE_PROBE_PLAN = 'beiming/sources/scene-probe-plan.mjs';
 const HOST_SCENE_PROBE_PLAN = 'beiming/host/page/scene-probe-plan.mjs';
 const SCENE_PROBE_MEASURE = 'beiming/sources/scene-probe-measure.mjs';
+// 二维讲解舞台的实现迁出 sources/three 后 two-d.js 只是薄 re-export；页面按请求从磁盘现读它，不属于 Node 启动期静态加载，
+// 所以按文件登记进 three 的摘要清单而不进 NODE_ONLY_ESM_EXACT（热改后常驻进程的有效摘要立即跟随磁盘）。
+const TWO_D_STAGE = 'beiming/cards/two-d/stage.js';
 const BLENDER_PROBE_DEPS = new Set([
   HOST_SCENE_PROBE_PLAN,
   SCENE_PROBE_MEASURE,
@@ -90,7 +93,7 @@ const BLENDER_PROBE_DEPS = new Set([
 const SOURCE_RUNTIME_PROFILES = Object.freeze({
   three: Object.freeze({
     dirs: Object.freeze(['beiming/sources/three', 'beiming/host/page']),
-    files: Object.freeze([SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE]),
+    files: Object.freeze([SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE, TWO_D_STAGE]),
     dualLoaded: true,
     probeDepsNodeOnly: false,
     hasScenePacks: false,

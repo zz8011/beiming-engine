@@ -2,22 +2,28 @@ import { compareVersions, getCardStatus, getStatusLevel, isCalendarDate, parseVe
 
 const maxResults = 5;
 const summaryTokenBudget = 300;
+const bytesPerToken = 3.5;
+const mechanismCardKinds = new Set(['mechanism']);
 
-/** 字符串按传入文本，其他值按 JSON 序列化后，以每 UTF-8 字节一个 token 估算。 */
+/** 字符串按传入文本，其他值按 JSON 序列化后，以每 3.5 UTF-8 字节一个 token 向上取整估算（与全仓统一口径一致）。 */
 export function estimateTokens(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
-  return Buffer.byteLength(text, 'utf8');
+  return Math.ceil(Buffer.byteLength(text, 'utf8') / bytesPerToken);
 }
 
-function fitText(text, budget) {
-  let result = '';
-  for (const point of text) {
-    const size = estimateTokens(JSON.stringify(point)) - 2;
-    if (size > budget) break;
-    result += point;
-    budget -= size;
+function fitField(summary, field, text, maxTokens) {
+  if (!text) return '';
+  if (estimateTokens({ ...summary, [field]: text }) <= maxTokens) return text;
+  const points = Array.from(text);
+  let lo = 0;
+  let hi = points.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = points.slice(0, mid).join('');
+    if (estimateTokens({ ...summary, [field]: candidate }) <= maxTokens) lo = mid;
+    else hi = mid - 1;
   }
-  return result;
+  return lo > 0 ? points.slice(0, lo).join('') : '';
 }
 
 function summarize(card, statusLevel, recentUsesInLast10Films, onDiagnostic) {
@@ -34,9 +40,10 @@ function summarize(card, statusLevel, recentUsesInLast10Films, onDiagnostic) {
   const fixedBytes = estimateTokens(summary);
   const textBudget = summaryTokenBudget - fixedBytes;
   if (textBudget >= 0) {
-    const titleBudget = Math.max(Math.floor(textBudget / 2), textBudget - (estimateTokens(JSON.stringify(card.intent)) - 2));
-    summary.title = fitText(card.title, titleBudget);
-    summary.intent = fitText(card.intent, summaryTokenBudget - estimateTokens(summary));
+    const intentNeeded = Math.max(0, estimateTokens({ ...summary, intent: card.intent }) - fixedBytes);
+    const titleBudget = Math.max(Math.floor(textBudget / 2), textBudget - intentNeeded);
+    summary.title = fitField(summary, 'title', card.title, fixedBytes + titleBudget);
+    summary.intent = fitField(summary, 'intent', card.intent, summaryTokenBudget);
   }
   const omitted = estimateTokens(summary) > summaryTokenBudget;
   if (omitted || (card.title && !summary.title) || (card.intent && !summary.intent)) {
@@ -139,7 +146,7 @@ export function createCardRegistry(cards, {
     const matches = [];
     for (const row of activeByRef.values()) {
       const { card } = row;
-      const visible = card.visibleToAgent ?? card.visible_to_agent ?? (card.kind !== 'mechanism');
+      const visible = card.visibleToAgent ?? card.visible_to_agent ?? !mechanismCardKinds.has(card.kind);
       if (!visible || metadata(card, 'candidate') === true) continue;
       if (kind !== undefined && card.kind !== kind) continue;
       if (livesIn !== undefined && !card.livesIn.includes(livesIn)) continue;

@@ -5,7 +5,6 @@
   "files": {
     "beiming/api/pipeline.mjs": 0,
     "beiming/api/runtime.mjs": 0,
-    "beiming/api/work.mjs": 0,
-    "beiming/cards/registry.mjs": 1
+    "beiming/api/work.mjs": 0
   }
 }
