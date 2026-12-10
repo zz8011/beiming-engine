@@ -3,18 +3,42 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { AtomicWriteError } from '../../core/foundation/atomic-fs.mjs';
+import { importSqlite } from '../../core/foundation/sqlite-runtime.mjs';
 import * as audio from './index.mjs';
 
 function makeTempDir(t, prefix = 'bm-audio-') {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+// 递归列出目录下全部文件（含原子写临时文件）的相对路径；目录不存在时视为空
+function listFiles(dir) {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const full = path.join(dir, entry.name);
+    return entry.isDirectory() ? listFiles(full).map(rel => path.join(entry.name, rel)) : [entry.name];
+  });
+}
+
+// 建文件符号链接。只有 Windows 缺「创建符号链接」特权（EPERM / ENOTSUP）时返回 false，由调用方退回到不依赖链接的断言；
+// 其它平台与其它错误一律如实抛出，不把真实故障吞成「平台不支持」。
+function symlinkFile(target, linkPath) {
+  try {
+    fs.symlinkSync(target, linkPath, 'file');
+    return true;
+  } catch (err) {
+    if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'ENOTSUP')) return false;
+    throw err;
+  }
 }
 
 function makeFakeBneBytes(tag = 'metal-hit') {
@@ -456,4 +480,412 @@ test('resolveSfx：无 cueId 且仅 tags 不同共用锁不串音，等价规范
 
   const loaded = audio.loadAudioLock(lockPath);
   assert.equal(Object.keys(loaded.entries).length, 5);
+});
+
+const synth = ({ cueKey }) => ({ bytes: makeFakeWavBytes(cueKey) });
+
+test('旧 BNE 原包锁须回落重建，缺 renderer 时不得再缓存原包', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const coreBneDir = writeCoreBnePack(path.join(dir, 'pack'), [{ id: 'hit' }]);
+  const bytes = makeFakeBneBytes('hit');
+  const cacheDir = path.join(dir, 'audio_cache');
+  fs.mkdirSync(cacheDir);
+  fs.writeFileSync(path.join(cacheDir, 'hit.bne'), bytes);
+  const legacy = { cache_path: 'hit.bne', tier: 'tier1_bne', source_id: 'hit', policy: 'real_first', license: 'cc0',
+    sha256: createHash('sha256').update(bytes).digest('hex') };
+  audio.saveAudioLock(lockPath, { schema: audio.AUDIO_LOCK_SCHEMA, entries: { legacy } });
+  const options = { lockPath, coreBneDir, proceduralSynth: synth };
+  for (const cueId of ['legacy', 'fresh']) {
+    const spec = { cueId, query: 'hit', category: 'impact' };
+    assert.equal((await audio.resolveSfx(spec, options)).tier, 'tier3_procedural');
+    assert.equal((await audio.resolveSfx(spec, options)).tier, 'tier0_lock');
+  }
+  assert.equal(fs.existsSync(path.join(cacheDir, 'tier1_bne')), false);
+});
+
+test('单条和批量并发写入以磁盘为准合并陈旧内存快照', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const lock = { schema: audio.AUDIO_LOCK_SCHEMA, entries: {} };
+  const options = { lock, lockPath, proceduralSynth: synth };
+  await audio.resolveSfx({ cueId: 'existing' }, options);
+  await Promise.all(['a', 'b', 'c', 'd'].map(cueId => audio.resolveSfx({ cueId }, options)));
+  await audio.resolveSfxBatch([{ cueId: 'e' }], options);
+  assert.deepEqual(Object.keys(audio.loadAudioLock(lockPath).entries), ['a', 'b', 'c', 'd', 'e', 'existing']);
+  assert.equal((await audio.resolveSfx({ cueId: 'existing' }, { lockPath, lock })).tier, 'tier0_lock');
+});
+
+test('多个 Node 进程并发向同一锁发布各自条目', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const script = `import { resolveSfx } from ${JSON.stringify(new URL('./resolve-sfx.mjs', import.meta.url).href)};
+    const [lockPath, prefix] = process.argv.slice(1);
+    for (let i = 0; i < 8; i++) await resolveSfx({ cueId: prefix + i }, { lockPath,
+      proceduralSynth: () => ({ bytes: Uint8Array.of(1) }) });`;
+  await Promise.all(['a', 'b', 'c', 'd'].map(prefix => promisify(execFile)(process.execPath,
+    ['--input-type=module', '-e', script, lockPath, prefix])));
+  assert.equal(Object.keys(audio.loadAudioLock(lockPath).entries).length, 32);
+});
+
+test('惰性清单可使用冻结的 options', async t => {
+  const dir = makeTempDir(t);
+  const coreBneDir = writeCoreBnePack(path.join(dir, 'pack'), [{ id: 'hit' }]);
+  const result = await audio.resolveSfx({ query: 'hit', category: 'impact' }, Object.freeze({
+    cacheDir: dir, coreBneDir, bneRenderer: () => ({ bytes: makeFakeWavBytes() }),
+  }));
+  assert.equal(result.tier, 'tier1_bne');
+});
+
+test('候选敏感信息落盘前回落，磁盘无该候选载荷', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  for (const [i, bad] of [{ sourceId: 'secret' }, { meta: { title: 'secret' } }].entries()) {
+    const result = await audio.resolveSfx({ cueId: `safe_${i}` }, { lockPath, proceduralSynth: synth,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes(), license: 'cc0', ...bad }) });
+    assert.equal(result.tier, 'tier3_procedural');
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'audio_cache', 'tier1_byo')), false);
+});
+
+test('无缓存时 path + bytes 以实际可读文件验签', async t => {
+  const dir = makeTempDir(t), file = path.join(dir, 'sound.wav');
+  const options = { byoAdapter: () => ({ path: file, bytes: makeFakeWavBytes('different'), license: 'cc0' }) };
+  await assert.rejects(audio.resolveSfx('missing', options), audio.SfxResolveError);
+  fs.writeFileSync(file, makeFakeWavBytes());
+  const result = await audio.resolveSfx('found', options);
+  assert.equal(result.sha256, audio.sha256File(result.path));
+});
+
+test('路由入口执行许可、非商用来源和 tier0 文件验签', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  for (const [query, candidate, code] of [
+    ['hit', { license: 'unknown' }, 'AUDIO_LICENSE_REJECTED'],
+    ['tangoflux', {}, 'AUDIO_LICENSE_REJECTED'],
+    ['hit', { nested: [{ model: 'tangoflux' }] }, 'AUDIO_LICENSE_REJECTED'],
+  ]) {
+    await assert.rejects(audio.resolveSfx(query, { cacheDir: dir,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes(), license: 'cc0', ...candidate }) }), { code });
+  }
+  const first = await audio.resolveSfx('hit', { lockPath, proceduralSynth: synth });
+  fs.writeFileSync(first.path, makeFakeWavBytes('changed'));
+  await assert.rejects(audio.resolveSfx('hit', { lockPath }), { code: 'AUDIO_LOCK_DIGEST_MISMATCH' });
+});
+
+// 回归 PR #130 复核 R1 P1-1：guard 库路径曾未经校验直接交给 SQLite，符号链接（含悬空）会让它在受控目录之外建库或改写外部库。
+test('音频锁 guard 是符号链接时拒收：外部既有库零改写、悬空链接的目标不被创建、伴生 -wal/-shm/-journal 同样拒收', async t => {
+  const dir = makeTempDir(t), outside = makeTempDir(t, 'bm-audio-outside-');
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const guardPath = `${lockPath}.guard.sqlite`;
+  const options = { lockPath, byoAdapter: () => ({ bytes: makeFakeWavBytes('guard'), license: 'cc0' }) };
+  const rejected = cueId => assert.rejects(audio.resolveSfx({ cueId }, options),
+    err => err instanceof audio.AudioLockError && err.code === 'AUDIO_LOCK_TRAVERSAL');
+
+  const externalDb = path.join(outside, 'external.sqlite');
+  const { DatabaseSync } = await importSqlite();
+  const writer = new DatabaseSync(externalDb);
+  writer.exec("CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('untouched');");
+  writer.close();
+  const before = audio.sha256File(externalDb);
+
+  if (symlinkFile(externalDb, guardPath)) {
+    // (a) 指向目录外既有 SQLite 库：拒收，外部库字节不变、日志模式仍是 delete，也没有伴生 -wal / -shm
+    await rejected('guard_symlink');
+    assert.equal(audio.sha256File(externalDb), before, '外部库一个字节都不能被改写');
+
+    // (b) 指向目录外不存在路径的悬空链接：同样拒收，且外部目标文件没有被创建
+    const danglingTarget = path.join(outside, 'not-created.sqlite');
+    fs.unlinkSync(guardPath);
+    symlinkFile(danglingTarget, guardPath);
+    await rejected('guard_dangling');
+    assert.equal(fs.lstatSync(guardPath).isSymbolicLink(), true, '悬空链接原样留着，不被本次调用动');
+    assert.equal(fs.existsSync(danglingTarget), false, '悬空链接的目标不得被创建');
+
+    // (c) guard 本体不存在但伴生 -wal / -shm / -journal 是符号链接：SQLite 会顺着它往外写，同样拒收
+    fs.unlinkSync(guardPath);
+    let sidecars = 0;
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      symlinkFile(path.join(outside, `sidecar${suffix}.sqlite`), guardPath + suffix);
+      await rejected('guard_sidecar');
+      assert.equal(fs.existsSync(path.join(outside, `sidecar${suffix}.sqlite`)), false);
+      fs.unlinkSync(guardPath + suffix);
+      sidecars += 1;
+    }
+    t.diagnostic(`拒收用例=${2 + sidecars} 既有库symlink=1 悬空symlink=1 伴生symlink=${sidecars}`);
+
+    // 整个过程中锁与缓存都没有落任何产物
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.deepEqual(listFiles(dir), []);
+  } else {
+    // 该平台建不了文件符号链接：链接式攻击面在本地不存在，退回到「普通文件 guard」照常发布的正向断言
+    t.diagnostic('符号链接不可用（Windows EPERM/ENOTSUP）：拒收用例=0，退回普通文件 guard 正向断言');
+    const res = await audio.resolveSfx({ cueId: 'guard_plain' }, options);
+    assert.equal(res.tier, 'tier1_byo');
+    assert.equal(fs.lstatSync(guardPath).isSymbolicLink(), false);
+    assert.deepEqual(Object.keys(audio.loadAudioLock(lockPath).entries), ['guard_plain']);
+    assert.deepEqual(listFiles(path.join(dir, 'audio_cache')), [path.relative(path.join(dir, 'audio_cache'), res.path)]);
+  }
+
+  // 目录外只有原来那个库，内容原样、日志模式未被改成 WAL
+  assert.equal(audio.sha256File(externalDb), before, '外部库一个字节都不能被改写');
+  assert.deepEqual(fs.readdirSync(outside), ['external.sqlite']);
+  const reader = new DatabaseSync(externalDb, { readOnly: true });
+  assert.equal(reader.prepare('PRAGMA journal_mode').get().journal_mode, 'delete');
+  assert.deepEqual(reader.prepare('SELECT value FROM marker').all().map(row => ({ ...row })), [{ value: 'untouched' }]);
+  reader.close();
+});
+
+// 回归 PR #130 复核 R1 P1-2：最终音频曾在拿写锁之前就落盘，并发败者与发布失败的文件会永久孤立在 audio_cache/。
+test('同 cueKey 并发两路产出不同字节：仅胜者入锁，败者不留孤儿，双方拿到同一 sha256', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  // 闸门：两路都过了 tier0_lock miss、各自产出不同字节后一起放行，保证真的同时进入发布
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let arrived = 0;
+  const byoAdapter = tag => async () => {
+    if (++arrived === 2) release();
+    await gate;
+    return { bytes: makeFakeWavBytes(tag), license: 'cc0' };
+  };
+  const spec = { cueId: 'race' };
+
+  const racers = await Promise.all(['left', 'right'].map(tag => audio.resolveSfx(spec, { lockPath, cacheDir, byoAdapter: byoAdapter(tag) })));
+  const [loser] = racers.filter(res => res.tier === 'tier0_lock');
+  const [winner] = racers.filter(res => res.tier === 'tier1_byo');
+  assert.equal(loser.cacheHit, true);
+  assert.equal(loser.sha256, winner.sha256);
+  assert.equal(loser.path, winner.path);
+  assert.equal(audio.sha256File(winner.path), winner.sha256);
+  const files = listFiles(cacheDir);
+  t.diagnostic(`并发路数=2 audio_cache 文件数=${files.length}`);
+  assert.deepEqual(files, [path.relative(cacheDir, winner.path)], '最终音频严格只有一个文件：零败者孤儿、零临时残留');
+  const loaded = audio.loadAudioLock(lockPath);
+  assert.deepEqual(Object.keys(loaded.entries), ['race']);
+  assert.equal(loaded.entries.race.sha256, winner.sha256);
+  const replay = await audio.resolveSfx(spec, { lockPath });
+  assert.equal(replay.tier, 'tier0_lock');
+  assert.equal(replay.sha256, winner.sha256);
+  assert.deepEqual(listFiles(cacheDir), [path.relative(cacheDir, winner.path)]);
+});
+
+test('多个 Node 进程对同一 cueKey 并发发布不同字节：各进程拿到同一 sha256，最终音频仍只有一个文件', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  const script = `import { resolveSfx } from ${JSON.stringify(new URL('./resolve-sfx.mjs', import.meta.url).href)};
+    const [lockPath, tag] = process.argv.slice(1);
+    const res = await resolveSfx({ cueId: 'race' }, { lockPath,
+      proceduralSynth: () => ({ bytes: new TextEncoder().encode(tag) }) });
+    process.stdout.write(res.sha256);`;
+  const outputs = await Promise.all(['a', 'b', 'c', 'd'].map(tag => promisify(execFile)(process.execPath,
+    ['--input-type=module', '-e', script, lockPath, tag])));
+  const digests = new Set(outputs.map(out => out.stdout));
+  assert.equal(digests.size, 1);
+  const files = listFiles(cacheDir);
+  t.diagnostic(`并发进程数=4 audio_cache 文件数=${files.length}`);
+  assert.equal(files.length, 1);
+  assert.equal(createHash('sha256').update(fs.readFileSync(path.join(cacheDir, files[0]))).digest('hex'), [...digests][0]);
+  assert.deepEqual(Object.keys(audio.loadAudioLock(lockPath).entries), ['race']);
+});
+
+test('guard 路径被目录占用致发布抛错：audio_cache 零残留（无最终音频、无临时文件），锁文件不落', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  fs.mkdirSync(`${lockPath}.guard.sqlite`);
+  await assert.rejects(audio.resolveSfx({ cueId: 'blocked' }, { lockPath, cacheDir,
+    byoAdapter: () => ({ bytes: makeFakeWavBytes('blocked'), license: 'cc0' }) }));
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.deepEqual(listFiles(cacheDir), []);
+});
+
+test('候选被评审否决：audio_cache 既无最终音频也无临时文件，锁文件不落', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  await assert.rejects(audio.resolveSfx({ cueId: 'rejected' }, { lockPath, cacheDir, offline: true,
+    byoAdapter: () => ({ bytes: makeFakeWavBytes('rejected'), license: 'cc0' }),
+    judge: () => ({ ok: false }) }), audio.SfxResolveError);
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.deepEqual(listFiles(cacheDir), []);
+});
+
+test('持锁提交后落锁失败：撤回本次新提交的音频，既有同哈希内容文件不被误删', async t => {
+  const dir = makeTempDir(t), lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  // 第一条 cue 正常发布：它的内容文件已被锁条目引用，之后任何回滚都不得删掉它
+  const first = await audio.resolveSfx({ cueId: 'kept' }, { lockPath, cacheDir,
+    byoAdapter: () => ({ bytes: makeFakeWavBytes('shared'), license: 'cc0', sourceId: 'same' }) });
+  const lockBefore = fs.readFileSync(lockPath, 'utf8');
+
+  // 只让「写锁文件」这一步的 rename 失败：音频提交本身照常成功，逼出提交之后的回滚路径
+  const realRename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (to === lockPath) throw Object.assign(new Error('simulated lock write failure'), { code: 'EIO' });
+    return realRename(from, to);
+  };
+  try {
+    // (a) 同字节同来源：最终路径与第一条 cue 相同、早已存在，回滚不得误删
+    await assert.rejects(audio.resolveSfx({ cueId: 'same-file' }, { lockPath, cacheDir,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes('shared'), license: 'cc0', sourceId: 'same' }) }),
+    err => err instanceof AtomicWriteError && err.stage === 'rename');
+    // (b) 新内容：最终路径由本次新提交，回滚必须删掉，缓存里只剩第一条 cue 的文件
+    await assert.rejects(audio.resolveSfx({ cueId: 'orphan' }, { lockPath, cacheDir,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes('orphan'), license: 'cc0', sourceId: 'other' }) }),
+    err => err instanceof AtomicWriteError && err.stage === 'rename');
+  } finally {
+    fs.renameSync = realRename;
+  }
+
+  const files = listFiles(cacheDir);
+  t.diagnostic(`落锁失败次数=2 audio_cache 文件数=${files.length}`);
+  assert.deepEqual(files, [path.relative(cacheDir, first.path)]);
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), lockBefore, '落锁失败后锁文件保持原样');
+  const loaded = audio.loadAudioLock(lockPath);
+  assert.deepEqual(Object.keys(loaded.entries), ['kept']);
+  assert.equal(audio.verifyLockEntry(loaded.entries.kept, cacheDir).entry.sha256, first.sha256);
+
+  // 恢复后重试全部成功：三条 cue 指向两个内容文件，重试不留任何残留
+  for (const [cueId, bytes, sourceId] of [['same-file', 'shared', 'same'], ['orphan', 'orphan', 'other']]) {
+    const res = await audio.resolveSfx({ cueId }, { lockPath, cacheDir,
+      byoAdapter: () => ({ bytes: makeFakeWavBytes(bytes), license: 'cc0', sourceId }) });
+    assert.equal(res.tier, 'tier1_byo');
+  }
+  assert.deepEqual(Object.keys(audio.loadAudioLock(lockPath).entries), ['kept', 'orphan', 'same-file']);
+  assert.equal(listFiles(cacheDir).length, 2);
+});
+
+// 回归 Codex #4873949959：judge 必须拿到已落盘可读的暂存路径，同时最终缓存落盘严格推迟到 judge 通过并提交之后。
+test('resolveSfx：judge 可同步读取 candidate.path 校验内容，拒绝回落且无最终缓存残留', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  const rejectedBytes = makeFakeWavBytes('reject-me');
+  const acceptedBytes = makeFakeWavBytes('accept-me');
+  const seen = [];
+
+  const res = await audio.resolveSfx(
+    { cueId: 'judge-reads-staged', query: 'metal hit' },
+    {
+      lockPath,
+      cacheDir,
+      offline: true,
+      byoAdapter: () => ({ bytes: rejectedBytes, sourceId: 'bad_bytes', license: 'cc0' }),
+      proceduralSynth: () => ({ bytes: acceptedBytes, sourceId: 'good_bytes' }),
+      judge: cand => {
+        const buf = fs.readFileSync(cand.path);
+        const expectedFinal = path.join(cacheDir, cand.cachePath);
+        seen.push({
+          tier: cand.tier,
+          judgePath: cand.path,
+          expectedFinal,
+          finalExistsDuringJudge: fs.existsSync(expectedFinal),
+          matchesRejected: Buffer.compare(buf, rejectedBytes) === 0,
+          matchesAccepted: Buffer.compare(buf, acceptedBytes) === 0,
+        });
+        return { ok: Buffer.compare(buf, acceptedBytes) === 0 };
+      },
+    },
+  );
+
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].tier, 'tier1_byo');
+  assert.equal(seen[0].matchesRejected, true);
+  assert.equal(seen[0].finalExistsDuringJudge, false, 'judge 时最终缓存文件尚未提交');
+  assert.notEqual(seen[0].judgePath, seen[0].expectedFinal);
+  assert.equal(seen[1].tier, 'tier3_procedural');
+  assert.equal(seen[1].matchesAccepted, true);
+  assert.equal(seen[1].finalExistsDuringJudge, false, 'judge 时最终缓存文件尚未提交');
+  assert.notEqual(seen[1].judgePath, seen[1].expectedFinal);
+
+  assert.equal(res.tier, 'tier3_procedural');
+  assert.equal(fs.existsSync(res.path), true);
+  assert.equal(audio.sha256File(res.path), res.sha256);
+  assert.deepEqual(listFiles(cacheDir), [path.relative(cacheDir, res.path)], '仅保留通过层最终文件，临时文件与被拒层零残留');
+  assert.equal(fs.existsSync(seen[0].judgePath), false);
+  assert.equal(fs.existsSync(seen[1].judgePath), false);
+
+  // 全层级被可读 judge 拒绝时 Fail-Closed 且缓存零残留
+  const failDir = makeTempDir(t, 'bm-audio-judge-fail-');
+  const failLock = path.join(failDir, 'audio.lock.json');
+  const failCache = path.join(failDir, 'audio_cache');
+  await assert.rejects(
+    () => audio.resolveSfx(
+      { cueId: 'all-rejected' },
+      {
+        lockPath: failLock,
+        cacheDir: failCache,
+        offline: true,
+        byoAdapter: () => ({ bytes: rejectedBytes, sourceId: 'only_bad', license: 'cc0' }),
+        judge: cand => ({ ok: fs.readFileSync(cand.path).includes('never-match') }),
+      },
+    ),
+    err => err instanceof audio.SfxResolveError && err.code === 'AUDIO_SFX_UNRESOLVED',
+  );
+  assert.equal(fs.existsSync(failLock), false);
+  assert.deepEqual(listFiles(failCache), []);
+});
+
+// 回归 Codex #4873949985：saveAudioLock 在 rename 之后失败（如 fsyncDir）时保留已引用音频，避免制造 AUDIO_LOCK_MISSING 坏锁。
+test('saveAudioLock 在 rename 之后失败（fsyncDir / 落盘后异常）：保留已引用音频，后续不报 AUDIO_LOCK_MISSING', async t => {
+  const dir = makeTempDir(t);
+  const lockPath = path.join(dir, 'audio.lock.json');
+  const cacheDir = path.join(dir, 'audio_cache');
+  const realOpen = fs.openSync;
+  const realRename = fs.renameSync;
+
+  // (a) 模拟 rename 之后目录 fsyncDir 阶段失败（非 Windows 走真实 atomicWriteFileSync 的 fsyncDir 阶段；Windows 走已 rename 后抛错）
+  if (process.platform !== 'win32') {
+    fs.openSync = (target, flags, mode) => {
+      if (target === dir && flags === 'r') {
+        throw Object.assign(new Error('simulated dir fsync open failure'), { code: 'EIO' });
+      }
+      return realOpen(target, flags, mode);
+    };
+  } else {
+    fs.renameSync = (from, to) => {
+      if (to === lockPath) {
+        realRename(from, to);
+        throw Object.assign(new Error('simulated post-rename failure'), { code: 'EIO' });
+      }
+      return realRename(from, to);
+    };
+  }
+  try {
+    await assert.rejects(
+      () => audio.resolveSfx(
+        { cueId: 'after-rename-fsyncdir' },
+        { lockPath, cacheDir, byoAdapter: () => ({ bytes: makeFakeWavBytes('fsyncdir-kept'), license: 'cc0', sourceId: 'fsyncdir_src' }) },
+      ),
+      err => err instanceof AtomicWriteError && (process.platform === 'win32' || err.stage === 'fsyncDir'),
+    );
+  } finally {
+    fs.openSync = realOpen;
+    fs.renameSync = realRename;
+  }
+
+  // (b) 即使异常 stage 不是 'fsyncDir'，只要锁文件 rename 已生效且包含本次条目，同样保留已引用音频
+  fs.renameSync = (from, to) => {
+    if (to === lockPath) {
+      realRename(from, to);
+      throw Object.assign(new Error('simulated post-rename error'), { code: 'EIO' });
+    }
+    return realRename(from, to);
+  };
+  try {
+    await assert.rejects(
+      () => audio.resolveSfx(
+        { cueId: 'after-rename-disk' },
+        { lockPath, cacheDir, byoAdapter: () => ({ bytes: makeFakeWavBytes('disk-kept'), license: 'cc0', sourceId: 'disk_src' }) },
+      ),
+      err => err instanceof AtomicWriteError,
+    );
+  } finally {
+    fs.renameSync = realRename;
+  }
+
+  const loaded = audio.loadAudioLock(lockPath);
+  assert.deepEqual(Object.keys(loaded.entries), ['after-rename-disk', 'after-rename-fsyncdir']);
+  assert.equal(listFiles(cacheDir).length, 2, '已生效锁条目的音频文件必须全部保留');
+
+  for (const cueId of ['after-rename-fsyncdir', 'after-rename-disk']) {
+    const replay = await audio.resolveSfx({ cueId }, { lockPath, cacheDir });
+    assert.equal(replay.tier, 'tier0_lock');
+    assert.equal(replay.cacheHit, true);
+    assert.equal(fs.existsSync(replay.path), true);
+  }
 });

@@ -158,11 +158,20 @@ function sanitizeMeta(raw) {
       out[key] = val;
     } else if (typeof val === 'boolean') {
       out[key] = val;
+    } else if (key === 'tags' && Array.isArray(val)) {
+      out.tags = val.filter(x => typeof x === 'string' && !hasSensitiveText(x));
     } else if (Array.isArray(val) && val.every(x => typeof x === 'string' && !hasSensitiveText(x))) {
       out[key] = [...val];
     }
   }
   return out;
+}
+
+export function normalizeSourceMetadata(sourceId, meta) {
+  if (typeof sourceId !== 'string' || !sourceId.trim() || hasSensitiveText(sourceId)) {
+    throw new AudioLockError('锁条目 source_id 非法或含敏感信息');
+  }
+  return { sourceId: sourceId.trim(), meta: Object.freeze(sanitizeMeta(meta)) };
 }
 
 export function validateLockEntry(entry, cueId = '') {
@@ -178,9 +187,7 @@ export function validateLockEntry(entry, cueId = '') {
   if (typeof entry.tier !== 'string' || !VALID_TIERS.includes(entry.tier)) {
     throw new AudioLockError(`锁条目 ${cueId} tier 非法：${String(entry.tier)}`);
   }
-  if (typeof entry.source_id !== 'string' || !entry.source_id.trim() || hasSensitiveText(entry.source_id)) {
-    throw new AudioLockError(`锁条目 ${cueId} source_id 非法或含敏感信息`);
-  }
+  const { sourceId, meta } = normalizeSourceMetadata(entry.source_id, entry.meta);
   const lic = typeof entry.license === 'string' ? entry.license.trim().toLowerCase() : '';
   if (!ALLOWED_LICENSES.includes(lic)) {
     throw new AudioLockError(`锁条目 ${cueId} 许可不在白名单：${String(entry.license)}`, 'AUDIO_LICENSE_REJECTED');
@@ -197,11 +204,11 @@ export function validateLockEntry(entry, cueId = '') {
     cache_path: rel,
     sha256: sha,
     tier: entry.tier,
-    source_id: entry.source_id.trim(),
+    source_id: sourceId,
     license: lic,
     policy: pol,
     duration_s: Number(dur.toFixed(6)),
-    meta: Object.freeze(sanitizeMeta(entry.meta)),
+    meta,
   });
 }
 

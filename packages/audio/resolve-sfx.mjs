@@ -10,7 +10,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
+import { openSqliteWalSync, withSqliteTxSync } from '../../core/foundation/sqlite-runtime.mjs';
+import { atomicTempPath, atomicWriteFileSync } from '../../core/foundation/atomic-fs.mjs';
 import {
   ALLOWED_LICENSES,
   AUDIO_LOCK_SCHEMA,
@@ -21,6 +22,7 @@ import {
   assertCommercialSafeProvenance,
   computeCueKey,
   loadAudioLock,
+  normalizeSourceMetadata,
   safeUnderDir,
   saveAudioLock,
   sha256File,
@@ -71,6 +73,8 @@ function assertCandidateLicense(license, tier) {
   return lic;
 }
 
+// 先只落调用私有的临时文件；拿到 guard 写锁并确认不是并发败者之后，才由 commit() 原子提交到最终路径。
+// 没走到提交（评审否决、并发败者、写锁或落盘抛错）时本次临时文件一律由 discard() 清掉，最终路径不留孤儿。
 function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.wav' }) {
   const payload = bytes ?? fs.readFileSync(sourcePath);
   if (!(payload instanceof Uint8Array) || payload.byteLength === 0) {
@@ -80,8 +84,29 @@ function stageIntoCache({ cacheDir, tier, sourceId, sourcePath, bytes, ext = '.w
   const tempDigest = sha256OfBytes(payload);
   const rel = `${tier}/${tier}_${safeTag(sourceId)}_${tempDigest.slice(0, 16)}${cleanExt}`;
   const fullPath = safeUnderDir(cacheDir, rel);
-  atomicWriteFileSync(fullPath, payload, { mkdir: true });
-  return { relPath: rel, fullPath, sha256: tempDigest };
+  const tempPath = atomicTempPath(fullPath);
+  atomicWriteFileSync(tempPath, payload, { mkdir: true });
+  let created = false;
+  return {
+    relPath: rel,
+    fullPath,
+    tempPath,
+    sha256: tempDigest,
+    commit() {
+      // 提交前最终路径尚不存在才由本次调用负责回滚清理；既有同哈希内容文件可能已被其他 cue 的锁条目引用，绝不误删
+      const fresh = !fs.existsSync(fullPath);
+      atomicWriteFileSync(fullPath, fs.readFileSync(tempPath), { mkdir: true });
+      created = fresh;
+    },
+    rollback() {
+      if (!created) return;
+      created = false;
+      fs.rmSync(fullPath, { force: true });
+    },
+    discard() {
+      fs.rmSync(tempPath, { force: true });
+    },
+  };
 }
 
 function sha256OfBytes(bytes) {
@@ -137,7 +162,105 @@ function provenanceView(value) {
   return out;
 }
 
+function currentEntries(base, lockPath) {
+  const disk = lockPath && fs.existsSync(lockPath) ? loadAudioLock(lockPath) : null;
+  return Object.assign(Object.create(null), base?.entries, disk?.entries);
+}
+
+function replay(lockedEntry, cacheDir, cueKey) {
+  if (!lockedEntry) return null;
+  if (!cacheDir) {
+    throw new AudioLockError('命中 audio.lock.json 但未提供 cacheDir / lockPath 以校验缓存文件');
+  }
+  const { fullPath, entry } = verifyLockEntry(lockedEntry, cacheDir);
+  if (entry.tier === 'tier1_bne' && path.extname(entry.cache_path).toLowerCase() === '.bne') return null;
+  return buildResolved({
+    fullPath,
+    relPath: entry.cache_path,
+    tier: 'tier0_lock',
+    sourceId: entry.source_id,
+    license: entry.license,
+    sha256: entry.sha256,
+    policy: entry.policy,
+    cacheHit: true,
+    durationS: entry.duration_s,
+    cueKey,
+    meta: entry.meta,
+  });
+}
+
+const GUARD_SIDECARS = Object.freeze(['', '-wal', '-shm', '-journal']);
+
+// guard 库只认锁文件所在真实目录里的那个路径：本体与伴生 -wal / -shm / -journal 任何一个是符号链接（含悬空）
+// 都一律拒收，否则 SQLite 会顺着链接在受控目录之外建库或改写外部库。lstatSync 对悬空链接照常返回链接自身，
+// 只有确实不存在（ENOENT）时才交给 SQLite 新建。
+function guardPathFor(lockPath) {
+  const base = path.basename(lockPath);
+  const guardBase = path.join(fs.realpathSync(path.dirname(lockPath)), `${base}.guard.sqlite`);
+  for (const suffix of GUARD_SIDECARS) {
+    let stat;
+    try {
+      stat = fs.lstatSync(guardBase + suffix);
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new AudioLockError(`音频锁 guard 路径不得是符号链接：${base}.guard.sqlite${suffix}`, 'AUDIO_LOCK_TRAVERSAL');
+    }
+  }
+  return guardBase;
+}
+
+function isLockPublishedAfterError(lockPath, cueKey, entry, err) {
+  if (err?.stage === 'fsyncDir') return true;
+  try {
+    const disk = fs.existsSync(lockPath) ? loadAudioLock(lockPath) : null;
+    const published = disk?.entries?.[cueKey];
+    return Boolean(
+      published
+      && published.cache_path === entry.cache_path
+      && published.sha256 === entry.sha256,
+    );
+  } catch {
+    return false;
+  }
+}
+
+// SQLite 的进程级写锁只覆盖重读、并发败者判定、音频提交和原子发布，进程退出后由操作系统释放。
+function publishEntry(lockPath, base, cacheDir, resolved, entry, staged) {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const guard = openSqliteWalSync(guardPathFor(lockPath));
+  try {
+    return withSqliteTxSync(guard.db, () => {
+      const entries = currentEntries(base, lockPath);
+      // 并发胜者已经发布了同一 cue：本次的临时文件不提交，由调用方 discard
+      const concurrentHit = replay(entries[resolved.cueKey], cacheDir, resolved.cueKey);
+      if (concurrentHit) return concurrentHit;
+      staged.commit();
+      try {
+        entries[resolved.cueKey] = entry;
+        saveAudioLock(lockPath, { schema: AUDIO_LOCK_SCHEMA, policy: resolved.policy, entries });
+      } catch (publishErr) {
+        // 仅在确认锁未发布生效时撤回刚提交的音频；若 rename 后才失败（如 fsyncDir 或磁盘锁已含本次条目），
+        // 必须保留已引用音频以免制造悬空锁条目（后续解析报 AUDIO_LOCK_MISSING），同时仍上抛错误。
+        if (!isLockPublishedAfterError(lockPath, resolved.cueKey, entry, publishErr)) {
+          staged.rollback();
+        }
+        throw publishErr;
+      }
+      return resolved;
+    });
+  } finally {
+    guard.close();
+  }
+}
+
 export async function resolveSfx(spec, options = {}) {
+  return resolveCue(spec, { ...options });
+}
+
+async function resolveCue(spec, options) {
   const query = typeof spec === 'string' ? spec : String(spec?.query ?? '');
   const cueId = typeof spec === 'object' && spec !== null ? (spec.cueId ?? spec.cue_id ?? null) : null;
   const category = typeof spec === 'object' && spec !== null ? String(spec.category ?? '') : '';
@@ -163,32 +286,10 @@ export async function resolveSfx(spec, options = {}) {
   const attemptedTiers = ['tier0_lock'];
   const reasons = [];
 
-  // Tier 0: audio.lock.json 确定性命中（Fail-Closed 验签）
-  let lockDoc = null;
-  if (options.lock) {
-    lockDoc = validateAudioLock(options.lock);
-  } else if (lockPath && fs.existsSync(lockPath)) {
-    lockDoc = loadAudioLock(lockPath);
-  }
-  if (lockDoc && Object.hasOwn(lockDoc.entries, cueKey)) {
-    if (!cacheDir) {
-      throw new AudioLockError('命中 audio.lock.json 但未提供 cacheDir / lockPath 以校验缓存文件');
-    }
-    const { fullPath, entry } = verifyLockEntry(lockDoc.entries[cueKey], cacheDir);
-    return buildResolved({
-      fullPath,
-      relPath: entry.cache_path,
-      tier: 'tier0_lock',
-      sourceId: entry.source_id,
-      license: entry.license,
-      sha256: entry.sha256,
-      policy: entry.policy,
-      cacheHit: true,
-      durationS: entry.duration_s,
-      cueKey,
-      meta: entry.meta,
-    });
-  }
+  const base = options.lock ? validateAudioLock(options.lock) : null;
+  const entries = currentEntries(base, lockPath);
+  const hit = replay(entries[cueKey], cacheDir, cueKey);
+  if (hit) return hit;
   reasons.push('tier0_lock: miss');
 
   // 预解析可选 Core .bne 清单：仅在 tier0_lock miss 后惰性加载；首次加载后缓存回 options 供 resolveSfxBatch 复用，
@@ -216,25 +317,18 @@ export async function resolveSfx(spec, options = {}) {
         continue;
       }
       inspectBneHeader(matched.fullPath);
-      if (typeof options.bneRenderer === 'function') {
-        const rendered = await options.bneRenderer({ asset: matched, seed, durationS, sampleRate, cueKey });
-        cand = rendered ? {
-          ...rendered,
-          sourceId: rendered.sourceId ?? matched.id,
-          license: rendered.license ?? matched.license,
-          durationS: rendered.durationS ?? matched.durationS,
-          meta: { bne_asset: matched.id, seed, sr: sampleRate, ...(rendered.meta || {}) },
-        } : null;
-      } else {
-        cand = {
-          path: matched.fullPath,
-          ext: '.bne',
-          sourceId: matched.id,
-          license: matched.license,
-          durationS: matched.durationS,
-          meta: { bne_asset: matched.id, seed, sr: matched.sampleRate },
-        };
+      if (typeof options.bneRenderer !== 'function') {
+        reasons.push('tier1_bne: renderer-not-configured');
+        continue;
       }
+      const rendered = await options.bneRenderer({ asset: matched, seed, durationS, sampleRate, cueKey });
+      cand = rendered ? {
+        ...rendered,
+        sourceId: rendered.sourceId ?? matched.id,
+        license: rendered.license ?? matched.license,
+        durationS: rendered.durationS ?? matched.durationS,
+        meta: { bne_asset: matched.id, seed, sr: sampleRate, ...(rendered.meta || {}) },
+      } : null;
     } else if (tier === 'tier2_freesound') {
       if (typeof options.externalAdapter !== 'function') {
         reasons.push('tier2_freesound: adapter-not-configured');
@@ -265,12 +359,20 @@ export async function resolveSfx(spec, options = {}) {
     assertCommercialSafeProvenance(provenanceView(cand), tier);
     const license = assertCandidateLicense(cand.license, tier);
     const sourceId = typeof cand.sourceId === 'string' && cand.sourceId.trim() ? cand.sourceId.trim() : `${tier}_${cueKey}`;
+    let meta;
+    try {
+      ({ meta } = normalizeSourceMetadata(sourceId, cand.meta));
+    } catch (err) {
+      if (!(err instanceof AudioLockError) || err.code !== 'AUDIO_LOCK_INVALID') throw err;
+      reasons.push(`${tier}: invalid-source-metadata`);
+      continue;
+    }
     const ext = cand.ext ?? (cand.path ? path.extname(cand.path) || '.wav' : '.wav');
     const candDur = typeof cand.durationS === 'number' && Number.isFinite(cand.durationS) && cand.durationS >= 0
       ? cand.durationS
       : durationS;
 
-    if (!cand.bytes && (!cand.path || !verifyExistingAudioFile(cand.path))) {
+    if ((!cand.bytes || (!cacheDir && cand.path)) && (!cand.path || !verifyExistingAudioFile(cand.path))) {
       reasons.push(`${tier}: missing-or-empty-output`);
       continue;
     }
@@ -284,14 +386,15 @@ export async function resolveSfx(spec, options = {}) {
     }
     let relPath;
     let digest;
+    let staged = null;
 
     if (cacheDir) {
-      const staged = stageIntoCache({ cacheDir, tier, sourceId, sourcePath: finalPath, bytes: cand.bytes, ext });
+      staged = stageIntoCache({ cacheDir, tier, sourceId, sourcePath: finalPath, bytes: cand.bytes, ext });
       finalPath = staged.fullPath;
       relPath = staged.relPath;
       digest = staged.sha256;
     } else {
-      digest = cand.bytes ? sha256OfBytes(cand.bytes) : sha256File(finalPath);
+      digest = sha256File(finalPath);
       relPath = path.basename(finalPath);
     }
 
@@ -306,30 +409,34 @@ export async function resolveSfx(spec, options = {}) {
       cacheHit: false,
       durationS: candDur,
       cueKey,
-      meta: cand.meta,
+      meta,
     });
 
-    if (!passesJudge(options.judge, resolved)) {
-      reasons.push(`${tier}: judge-rejected`);
-      continue;
-    }
+    try {
+      const judgeCandidate = staged ? Object.freeze({ ...resolved, path: staged.tempPath }) : resolved;
+      if (!passesJudge(options.judge, judgeCandidate)) {
+        reasons.push(`${tier}: judge-rejected`);
+        continue;
+      }
 
-    if (lockPath) {
-      // null 原型累加：杜绝 cueKey === '__proto__' 触发原型 setter 吞键（闭环 EXP-PR83-P2-1）。
-      const nextEntries = Object.assign(Object.create(null), lockDoc?.entries ?? {});
-      nextEntries[cueKey] = {
-        cache_path: relPath,
-        sha256: digest,
-        tier,
-        source_id: sourceId,
-        license,
-        policy,
-        duration_s: resolved.durationS,
-        meta: resolved.meta,
-      };
-      saveAudioLock(lockPath, { schema: AUDIO_LOCK_SCHEMA, policy, entries: nextEntries });
+      if (lockPath) {
+        return publishEntry(lockPath, base, cacheDir, resolved, {
+          cache_path: relPath,
+          sha256: digest,
+          tier,
+          source_id: sourceId,
+          license,
+          policy,
+          duration_s: resolved.durationS,
+          meta: resolved.meta,
+        }, staged);
+      }
+      staged?.commit();
+      return resolved;
+    } finally {
+      // 没走到提交的每一条出口（评审否决、并发败者、写锁 / 落盘 / 落锁抛错）都清掉本次独占的临时文件
+      staged?.discard();
     }
-    return resolved;
   }
 
   throw new SfxResolveError(
@@ -342,19 +449,8 @@ export async function resolveSfxBatch(cues, options = {}) {
   if (!Array.isArray(cues)) throw new TypeError('resolveSfxBatch 需要数组');
   // 不在此急切加载 coreBneDir manifest：全量命中 tier0_lock 缓存重放时无需也绝不应因缺 coreBneDir 报错；
   // resolveSfx 会在首次 tier0_lock miss 后惰性加载并缓存回 shared.coreBneManifest。
-  const shared = { ...options, coreBneManifest: options.coreBneManifest };
+  const shared = { ...options };
   const results = [];
-  for (const cue of cues) {
-    results.push(await resolveSfx(cue, shared));
-    // 同时传 options.lock 与 lockPath 时，向后合并最新已落盘 entries，避免下一条覆盖上一条已落盘记录。
-    if (options.lockPath && shared.lock) {
-      const lockPath = path.resolve(options.lockPath);
-      const base = validateAudioLock(shared.lock);
-      const onDisk = fs.existsSync(lockPath) ? loadAudioLock(lockPath) : null;
-      const merged = Object.assign(Object.create(null), base.entries);
-      if (onDisk) Object.assign(merged, onDisk.entries);
-      shared.lock = { schema: AUDIO_LOCK_SCHEMA, policy: base.policy, entries: merged };
-    }
-  }
+  for (const cue of cues) results.push(await resolveCue(cue, shared));
   return results;
 }

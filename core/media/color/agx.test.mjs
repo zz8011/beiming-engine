@@ -216,3 +216,21 @@ test('模块边界守卫: core/media/color 源码零 three、零 beiming/ 反向
     assert.doesNotMatch(src, /\bprocess\.env\b/, `${file} 不得直读 process.env`);
   }
 });
+
+test('自定义 shaper 在解析采样、显示编码和滤镜中使用相同的网格', () => {
+  const shaper = { midGray: 0.18, minStops: -10, maxStops: 6 };
+  const rgb = [0.18, 0.18, 0.18];
+  const lut = parseCube(generateAgxCubeText({ gridSize: 17, shaper }));
+  const expected = agxEval(rgb);
+  for (const sample of [applyShaperAndLut(rgb, lut, shaper), displayEncode(rgb, 'scene', lut, shaper)]) {
+    assert.ok(sample.every((v, i) => Math.abs(v - expected[i]) < 1e-6));
+  }
+  assert.match(ffmpegFilter('scene', 'custom.cube', shaper), /log\(2\)-\(-10\)\)\/16/);
+});
+
+test('正 CDL offset 在全黑和近黑处连续', () => {
+  const options = { look: { offset: 0.2 } };
+  const black = agxEval([0, 0, 0], options);
+  assert.ok(black.every(v => v > 0.18));
+  assert.deepEqual(black, agxEval([1e-20, 1e-20, 1e-20], options));
+});

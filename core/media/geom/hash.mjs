@@ -5,7 +5,7 @@
 // 确定性 64-bit FNV-1a 几何内容哈希：纯同构 JS（零 three、零 Node 内置依赖）。
 // 所有多字节数值统一以 little-endian 写入，浮点统一将 -0 规整为 +0，确保跨平台与跨架构逐位一致。
 
-import { validateRawMesh } from './raw-mesh.mjs';
+import { createRawMesh, typedArrayKind } from './raw-mesh.mjs';
 
 const FNV64_OFFSET = 0xcbf29ce484222325n;
 const FNV64_PRIME = 0x100000001b3n;
@@ -82,16 +82,17 @@ function hashSection(state, name, view) {
   if (view === undefined) {
     return hashAscii(state, `${name}:absent`);
   }
-  if (view instanceof Float64Array) {
+  const kind = typedArrayKind(view);
+  if (kind === 'Float64Array') {
     return hashFloat64Array(hashAscii(state, `${name}:f64`), view);
   }
-  if (view instanceof Float32Array) {
+  if (kind === 'Float32Array') {
     return hashFloat32Array(hashAscii(state, `${name}:f32`), view);
   }
-  if (view instanceof Uint32Array) {
+  if (kind === 'Uint32Array') {
     return hashUint32Array(hashAscii(state, `${name}:u32`), view);
   }
-  if (view instanceof Uint16Array) {
+  if (kind === 'Uint16Array') {
     return hashUint16Array(hashAscii(state, `${name}:u16`), view);
   }
   throw new TypeError(`Unsupported TypedArray in RawMesh.${name}: ${view?.constructor?.name ?? typeof view}`);
@@ -101,8 +102,8 @@ function hashSection(state, name, view) {
  * 计算 RawMesh 的确定性 64-bit FNV-1a 内容哈希（16 位小写十六进制字符串）。
  * 前置执行 validateRawMesh（Fail-Closed），并对浮点 -0/+0 做规整，保证几何缓存命中稳定。
  */
-export function geometryHash(rawMesh) {
-  validateRawMesh(rawMesh);
+export function geometryHash(input) {
+  const rawMesh = createRawMesh(input);
   let h = hashAscii(FNV64_OFFSET, 'BM_RAWMESH_V1');
   h = hashSection(h, 'verts', rawMesh.verts);
   h = hashSection(h, 'tris', rawMesh.tris);

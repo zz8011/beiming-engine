@@ -16,7 +16,10 @@ export const RAW_MESH_BUFFER_FIELDS = Object.freeze([
 ]);
 
 function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || (Object.getPrototypeOf(proto) === null && Object.hasOwn(proto, 'constructor')
+    && Function.prototype.toString.call(proto.constructor) === Function.prototype.toString.call(Object));
 }
 
 /**
@@ -36,12 +39,23 @@ export function isDetachedBuffer(buffer) {
   }
 }
 
-function isTypedArrayView(value) {
-  return ArrayBuffer.isView(value) && !(value instanceof DataView);
+// 使用内建品牌读取器，既接受跨 realm 视图，也不会被实例的 Symbol.toStringTag 覆盖。
+const readArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+export const typedArrayKind = view => readArrayTag.call(view);
+
+// ArrayBuffer 内建品牌槽读取器：合法子类与跨 realm 缓冲区都带该槽，SharedArrayBuffer 及伪造 toStringTag 的对象调用即抛 TypeError。
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+function isArrayBuffer(value) {
+  try {
+    arrayBufferByteLength.call(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function assertUndetachedView(field, view) {
-  if (!isTypedArrayView(view)) {
+  if (!typedArrayKind(view)) {
     throw new TypeError(`RawMesh.${field} must be a TypedArray`);
   }
   const { buffer } = view;
@@ -63,9 +77,21 @@ function assertFiniteFloats(field, array) {
  * 校验通过后原样返回 mesh，便于链式使用。
  */
 export function assertUndetachedBuffers(mesh) {
-  if (!isPlainObject(mesh)) {
-    throw new TypeError('RawMesh must be a non-null plain object');
+  checkBuffers(snapshotMesh(mesh));
+  return mesh;
+}
+
+function snapshotMesh(input) {
+  if (!isPlainObject(input)) throw new TypeError('RawMesh must be a non-null plain object');
+  const mesh = {};
+  for (const field of RAW_MESH_BUFFER_FIELDS) {
+    const view = input[field];
+    if (view !== undefined) mesh[field] = view;
   }
+  return mesh;
+}
+
+function checkBuffers(mesh) {
   if (mesh.verts === undefined) {
     throw new TypeError('RawMesh.verts is required and must be a Float64Array');
   }
@@ -76,7 +102,6 @@ export function assertUndetachedBuffers(mesh) {
     const view = mesh[field];
     if (view !== undefined) assertUndetachedView(field, view);
   }
-  return mesh;
 }
 
 /**
@@ -84,11 +109,14 @@ export function assertUndetachedBuffers(mesh) {
  * 返回冻结后的计数摘要 { vertCount, triCount, instanceCount }。
  */
 export function validateRawMesh(mesh) {
-  assertUndetachedBuffers(mesh);
+  return validateSnapshot(snapshotMesh(mesh));
+}
 
+function validateSnapshot(mesh) {
+  checkBuffers(mesh);
   const { verts, tris, normals, uvs, triMat, triPart, instanceMatrices } = mesh;
 
-  if (!(verts instanceof Float64Array)) {
+  if (typedArrayKind(verts) !== 'Float64Array') {
     throw new TypeError(`RawMesh.verts must be Float64Array (got ${verts?.constructor?.name ?? typeof verts})`);
   }
   if (verts.length % 3 !== 0) {
@@ -97,7 +125,7 @@ export function validateRawMesh(mesh) {
   assertFiniteFloats('verts', verts);
   const vertCount = verts.length / 3;
 
-  if (!(tris instanceof Uint32Array)) {
+  if (typedArrayKind(tris) !== 'Uint32Array') {
     throw new TypeError(`RawMesh.tris must be Uint32Array (got ${tris?.constructor?.name ?? typeof tris})`);
   }
   if (tris.length % 3 !== 0) {
@@ -111,7 +139,7 @@ export function validateRawMesh(mesh) {
   const triCount = tris.length / 3;
 
   if (normals !== undefined) {
-    if (!(normals instanceof Float32Array)) {
+    if (typedArrayKind(normals) !== 'Float32Array') {
       throw new TypeError(`RawMesh.normals must be Float32Array (got ${normals?.constructor?.name ?? typeof normals})`);
     }
     if (normals.length !== vertCount * 3) {
@@ -121,7 +149,7 @@ export function validateRawMesh(mesh) {
   }
 
   if (uvs !== undefined) {
-    if (!(uvs instanceof Float32Array)) {
+    if (typedArrayKind(uvs) !== 'Float32Array') {
       throw new TypeError(`RawMesh.uvs must be Float32Array (got ${uvs?.constructor?.name ?? typeof uvs})`);
     }
     if (uvs.length !== vertCount * 2) {
@@ -131,7 +159,7 @@ export function validateRawMesh(mesh) {
   }
 
   if (triMat !== undefined) {
-    if (!(triMat instanceof Uint16Array || triMat instanceof Uint32Array)) {
+    if (!(typedArrayKind(triMat) === 'Uint16Array' || typedArrayKind(triMat) === 'Uint32Array')) {
       throw new TypeError(`RawMesh.triMat must be Uint16Array or Uint32Array (got ${triMat?.constructor?.name ?? typeof triMat})`);
     }
     if (triMat.length !== triCount) {
@@ -140,7 +168,7 @@ export function validateRawMesh(mesh) {
   }
 
   if (triPart !== undefined) {
-    if (!(triPart instanceof Uint16Array || triPart instanceof Uint32Array)) {
+    if (!(typedArrayKind(triPart) === 'Uint16Array' || typedArrayKind(triPart) === 'Uint32Array')) {
       throw new TypeError(`RawMesh.triPart must be Uint16Array or Uint32Array (got ${triPart?.constructor?.name ?? typeof triPart})`);
     }
     if (triPart.length !== triCount) {
@@ -150,7 +178,7 @@ export function validateRawMesh(mesh) {
 
   let instanceCount = 0;
   if (instanceMatrices !== undefined) {
-    if (!(instanceMatrices instanceof Float64Array || instanceMatrices instanceof Float32Array)) {
+    if (!(typedArrayKind(instanceMatrices) === 'Float64Array' || typedArrayKind(instanceMatrices) === 'Float32Array')) {
       throw new TypeError(
         `RawMesh.instanceMatrices must be Float64Array or Float32Array (got ${instanceMatrices?.constructor?.name ?? typeof instanceMatrices})`,
       );
@@ -169,34 +197,25 @@ export function validateRawMesh(mesh) {
  * 构造并冻结标准 RawMesh 对象（不隐式转换普通数组，严格校验所有缓冲字段）。
  */
 export function createRawMesh(input) {
-  if (!isPlainObject(input)) {
-    throw new TypeError('createRawMesh input must be a non-null plain object');
-  }
-  const mesh = {
-    verts: input.verts,
-    tris: input.tris,
-  };
-  if (input.normals !== undefined) mesh.normals = input.normals;
-  if (input.uvs !== undefined) mesh.uvs = input.uvs;
-  if (input.triMat !== undefined) mesh.triMat = input.triMat;
-  if (input.triPart !== undefined) mesh.triPart = input.triPart;
-  if (input.instanceMatrices !== undefined) mesh.instanceMatrices = input.instanceMatrices;
-  validateRawMesh(mesh);
+  const mesh = snapshotMesh(input);
+  validateSnapshot(mesh);
   return Object.freeze(mesh);
 }
 
 /**
  * 收集 RawMesh 中所有可 transfer 的底层 ArrayBuffer 并去重（供 postMessage / structuredClone transfer 使用）。
- * 自动跳过不可 transfer 的 SharedArrayBuffer，并前置拒绝 detached ArrayBuffer。
+ * 调用者须拥有每块底层缓冲区的完整所有权（含子视图之外的字节）；共享该缓冲区的其它视图也会被 detach。
+ * 校验完整网格后跳过不可 transfer 的 SharedArrayBuffer。
  */
-export function collectRawMeshTransferables(mesh) {
-  assertUndetachedBuffers(mesh);
+export function collectRawMeshTransferables(input) {
+  const mesh = createRawMesh(input);
   const seen = new Set();
   for (const field of RAW_MESH_BUFFER_FIELDS) {
     const view = mesh[field];
     if (view === undefined) continue;
     const { buffer } = view;
-    if (buffer instanceof ArrayBuffer) {
+    // 内建品牌槽判定而非 toString 标签：ArrayBuffer 子类自定义 Symbol.toStringTag 不得漏收，SharedArrayBuffer 伪造标签不得误收（transfer 会 DataCloneError）。
+    if (isArrayBuffer(buffer)) {
       seen.add(buffer);
     }
   }

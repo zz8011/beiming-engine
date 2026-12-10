@@ -148,9 +148,6 @@ export function agxEval(linearRgb, { look = 'mhc', encodeSrgb = true } = {}) {
     Math.max(0, Number.isFinite(linearRgb[2]) ? linearRgb[2] : 0),
   ];
 
-  // 全黑直出 0，避免 log2 下界浮点噪声
-  if (clamped[0] === 0 && clamped[1] === 0 && clamped[2] === 0) return [0, 0, 0];
-
   // 1. AgX Inset 矩阵
   const inset = mulMat3(AGX_INSET_MATRIX, clamped);
 
@@ -281,12 +278,12 @@ export function lookup(lut, rgb) {
 }
 
 /** 场景线性光 [r, g, b] → 显示空间的 sRGB 编码值 [0, 1]：先过对数整形，再查 lut（parseCube 的返回值）。 */
-export const applyShaperAndLut = (linearRgb, lut) => lookup(lut, shaperEncode(linearRgb));
+export const applyShaperAndLut = (linearRgb, lut, shaper = SHAPER) => lookup(lut, shaperEncode(linearRgb, shaper));
 
 /** 按镜头的 colorRef 分流：scene 走整形加查表（必须给 lut），display 只做 sRGB 编码。 */
-export function displayEncode(linearRgb, colorRef, lut) {
+export function displayEncode(linearRgb, colorRef, lut, shaper = SHAPER) {
   if (colorRef === 'display') return srgbEncode(linearRgb);
-  if (colorRef === 'scene') return applyShaperAndLut(linearRgb, lut);
+  if (colorRef === 'scene') return applyShaperAndLut(linearRgb, lut, shaper);
   throw new Error(`colorRef 只能是 scene、display，给的是 ${colorRef}`);
 }
 
@@ -296,14 +293,15 @@ export const escapeFilterValue = (value) => String(value)
   .replace(/[\\'[\],; \t\r\n]/g, (c) => `\\${c}`);
 
 /** 同一条分流写成 FFmpeg 滤镜链，输入为线性光浮点平面（gbrpf32le）。 */
-export function ffmpegFilter(colorRef, cubePath) {
+export function ffmpegFilter(colorRef, cubePath, shaper = SHAPER) {
   const planes = (expr) => ['r', 'g', 'b'].map((p) => `${p}='${expr.replaceAll('V', `${p}(X,Y)`)}'`).join(':');
   if (colorRef === 'display') return `geq=${planes('if(lte(clip(V,0,1),0.0031308),12.92*clip(V,0,1),1.055*pow(clip(V,0,1),1/2.4)-0.055)')}`;
   if (colorRef !== 'scene') throw new Error(`colorRef 只能是 scene、display，给的是 ${colorRef}`);
   if (typeof cubePath !== 'string' || !cubePath || cubePath.includes('\0')) throw new Error('查找表的路径必须是非空字符串且不含空字符');
-  const { midGray, minStops, maxStops } = SHAPER;
-  const shaper = `if(gt(V,0),clip((log(V/${midGray})/log(2)-(${minStops}))/${maxStops - minStops},0,1),0)`;
-  return `geq=${planes(shaper)},lut3d=file=${escapeFilterValue(cubePath)}:interp=tetrahedral`;
+  const { midGray, minStops, maxStops } = shaper;
+  if (![midGray, minStops, maxStops].every(Number.isFinite) || midGray <= 0 || maxStops <= minStops) throw new RangeError('无效的 shaper 范围');
+  const expression = `if(gt(V,0),clip((log(V/${midGray})/log(2)-(${minStops}))/${maxStops - minStops},0,1),0)`;
+  return `geq=${planes(expression)},lut3d=file=${escapeFilterValue(cubePath)}:interp=tetrahedral`;
 }
 
 /** 换行规整成 LF：每个 CR LF 换成 LF，单独 CR、LF 和其他字节不动；无 CR LF 时原样返回同一对象。 */
