@@ -206,7 +206,8 @@ test('P1-1B：宿主机有未登记的 BEIMING_* 变量时，显式 BEIMING_PYTH
 });
 
 test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING_PYTHON 仍能完成烘焙', async (t) => {
-  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || 'python3';
+  // 与实现的默认选取顺序一致：Windows runner 上通常只有 python，没有 python3。
+  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
   assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-'));
@@ -222,14 +223,21 @@ test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发
   // PATH 上放一个必然失败的假 Blender：报 Assembly bake failed（找到并调用了）才算保留了 PATH 发现。
   const fake = join(dir, process.platform === 'win32' ? 'blender.exe' : 'blender');
   await writeFile(fake, process.platform === 'win32' ? 'not-a-pe-binary' : '#!/bin/sh\nexit 3\n', { mode: 0o700 });
-  await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea' }, async () => {
-    await assert.rejects(
-      () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
-      (error) => {
-        assert.match(error.message, /Assembly bake failed/);
-        assert.ok(String(error.cause?.cmd).startsWith(`${fake} `), `被调用的应是 PATH 上的 ${fake}，实得 ${error.cause?.cmd}`);
-        return true;
-      },
-    );
-  });
+  // macOS 上 findBlender 先看 /Applications/Blender.app：本用例只验证 PATH 发现，与上一条用例一样把平台按 linux 处理。
+  const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  try {
+    await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea' }, async () => {
+      await assert.rejects(
+        () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender' }),
+        (error) => {
+          assert.match(error.message, /Assembly bake failed/);
+          assert.ok(String(error.cause?.cmd).startsWith(`${fake} `), `被调用的应是 PATH 上的 ${fake}，实得 ${error.cause?.cmd}`);
+          return true;
+        },
+      );
+    });
+  } finally {
+    if (prevPlatform) Object.defineProperty(process, 'platform', prevPlatform);
+  }
 });
