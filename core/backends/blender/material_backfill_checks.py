@@ -446,6 +446,53 @@ class MaterialBackfillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '越界'):
             backfill.compute_metres_per_uv(verts, tail_faces, uvs, max_faces=2)
 
+    def test_truth_ambiguous_index_sequences_accepted(self):
+        # NumPy 1D 整型 ndarray 的真值是歧义的：bool() 对它直接抛 ValueError，下标序列只能按 len / 迭代 / 下标取用。
+        # faces / uv_faces / tri_faces / tri_loops 的元素是这种序列时回填必须照常算出比例，不能在「判空」上崩掉
+        class Seq:
+            """多元素 ndarray 的零依赖替身：只有 __len__ / __iter__ / __getitem__，求真值同样抛 ValueError。"""
+
+            def __init__(self, items):
+                self.items = list(items)
+
+            def __len__(self):
+                return len(self.items)
+
+            def __iter__(self):
+                return iter(self.items)
+
+            def __getitem__(self, index):
+                return self.items[index]
+
+            def __bool__(self):
+                raise ValueError('The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()')
+
+        verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        uvs = [(0, 0), (1, 0), (0, 1)]
+        face = (0, 1, 2)
+        # 非空（3 元素）下标序列：faces / uv_faces / tri_faces / tri_loops 四个位置各自走到 _check_index_seq 的一处调用
+        for where, kwargs in (
+            ('faces', {'faces': [Seq(face)]}),
+            ('uv_faces', {'faces': [face], 'uv_faces': [Seq(face)]}),
+            ('tri_faces', {'faces': [face], 'tri_faces': [[Seq(face)]]}),
+            ('tri_loops', {'faces': [face], 'tri_faces': [[face]], 'tri_loops': [[Seq(face)]]}),
+        ):
+            with self.subTest(where=where):
+                scale = backfill.compute_metres_per_uv(verts, kwargs.pop('faces'), uvs, **kwargs)
+                self.assertEqual((scale['projection'], scale['sampled_faces']), ('uv', 1))
+                self.assertAlmostEqual(scale['metres_per_uv'], 1.0, delta=1e-12)
+        # 空序列（0 元素）退化面：按长度跳过并退化成 Box 投影，不得先对它求真值
+        self.assertEqual(
+            backfill.compute_metres_per_uv(verts, [Seq([])], uvs, uv_faces=[Seq([])]),
+            {'projection': 'box', 'blend': backfill.BOX_BLEND_DEFAULT, 'metres_per_uv': None, 'sampled_faces': 0},
+        )
+        # _check_index_seq 本体：空与非空都不求真值，负数 / 越界索引照常拒收
+        self.assertIsNone(backfill._check_index_seq(0, '顶点', Seq([]), len(verts)))
+        self.assertIsNone(backfill._check_index_seq(0, '顶点', Seq(face), len(verts)))
+        for pattern, indices in (('负', [-1, 1, 2]), ('越界', [0, 1, 3])):
+            with self.subTest(pattern), self.assertRaisesRegex(ValueError, pattern):
+                backfill._check_index_seq(0, '顶点', Seq(indices), len(verts))
+
     def test_bool_slot_index_rejected(self):
         # bool 是 int 的子类：True 不能被当成 1 号材质槽
         with self.assertRaisesRegex(ValueError, '材质槽索引'):

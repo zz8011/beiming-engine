@@ -449,6 +449,6 @@ test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => 
     cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stderr, /Ran 18 tests/, res.stderr);
+  assert.match(res.stderr, /Ran 19 tests/, res.stderr);
   assert.match(res.stderr, /^OK$/m, res.stderr);
 });

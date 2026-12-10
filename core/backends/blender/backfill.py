@@ -290,7 +290,8 @@ def _loop_triangles(
 
 
 def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -> None:
-    if not indices:
+    # 按 len 判空而不是求真值：元素可能是 NumPy 1D ndarray，bool() 对多元素数组直接抛 ValueError
+    if len(indices) == 0:
         return
     if min(indices) < 0:
         raise ValueError(f'第 {idx} 个面含负{label}索引')
