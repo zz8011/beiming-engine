@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { loadConfig } from '../../foundation/config.mjs';
+import { loadConfig, readSystemPathEnv } from '../../foundation/config.mjs';
 import { findBlender } from './find-blender.mjs';
 
 const run = promisify(execFile);
@@ -18,10 +18,11 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 function readConfiguredEnv(env) {
   if (env !== undefined) return record(env) ? env : {};
+  const pathEnv = readSystemPathEnv();
   try {
-    return loadConfig().raw;
+    return { ...pathEnv, ...loadConfig().raw };
   } catch {
-    return {};
+    return pathEnv;
   }
 }
 

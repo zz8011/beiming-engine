@@ -15,6 +15,16 @@ import { redactSecrets } from './logger.mjs';
  */
 export const ffmpegPath = (process.env.FFMPEG || '').trim() || 'ffmpeg';
 
+/** 读取操作系统搜索路径环境变量（兼容 POSIX PATH 与 Windows 大小写无关的 Path / path）。 */
+export function readSystemPathEnv(env = process.env) {
+  const out = {};
+  if (!env || typeof env !== 'object') return out;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === 'path' && typeof value === 'string') out[key] = value;
+  }
+  return out;
+}
+
 /** 环境变量不合法。`errors` 是全部问题的列表（一次报全，不逐个挤牙膏），每项带 code / key / received / expected / didYouMean / fix。 */
 export class ConfigError extends Error {
   constructor(errors) {

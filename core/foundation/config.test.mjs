@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
+import { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey, readSystemPathEnv } from './config.mjs';
 import { redactForExternal, redactSecrets, redactedStderrTail } from './logger.mjs';
 import { writeReproBundle } from './repro.mjs';
 
@@ -198,4 +198,10 @@ test('仓库里实际用到的 BEIMING_ / BM_ 变量都已登记（新增变量�
   };
   for (const dir of ['beiming', 'engine', 'tools', 'core']) if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
   assert.deepEqual([...missing].sort(), []);
+});
+
+test('readSystemPathEnv 仅提取大小写无关的 PATH/Path 键，不泄漏其它环境变量', () => {
+  assert.deepEqual(readSystemPathEnv({ PATH: '/usr/bin', SHELL: '/bin/sh', BEIMING_BLENDER: '/x' }), { PATH: '/usr/bin' });
+  assert.deepEqual(readSystemPathEnv({ Path: 'blender-bin', path: 'extra-bin', TEMP: 'temp-dir' }), { Path: 'blender-bin', path: 'extra-bin' });
+  assert.deepEqual(readSystemPathEnv(null), {});
 });
