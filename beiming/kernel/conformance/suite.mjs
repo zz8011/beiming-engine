@@ -72,9 +72,35 @@ function compareRuns(seq, run, name, tier) {
     : { [`${name}PsnrDb`]: minDb, [`${name}FracAbove5`]: maxFrac };
 }
 
+const LIMITED_BUILTIN_SOURCES = new Set(['legacy-page']);
+const PROBE_SUITE_PROFILES = Object.freeze({
+  three: Object.freeze({
+    repeatHashCount: 6,
+    repeatMode: 'literal-same',
+    inlineOcclusionIou: true,
+    anchorCount: 10,
+    columnSourceExact: 'three',
+    columnSourcePrefix: null,
+    toleranceMachines: new Set(),
+  }),
+  blender: Object.freeze({
+    repeatHashCount: 21,
+    repeatMode: 'sha256-digest',
+    inlineOcclusionIou: false,
+    anchorCount: 13,
+    columnSourceExact: null,
+    columnSourcePrefix: 'blender-cycles',
+    toleranceMachines: new Set(['linux-5090']),
+  }),
+});
+const suiteProfileOf = (id) => (Object.hasOwn(PROBE_SUITE_PROFILES, id) ? PROBE_SUITE_PROFILES[id] : null);
+const matchesColumnSource = (profile, colSource) => (
+  profile.columnSourceExact !== null ? colSource === profile.columnSourceExact : Boolean(colSource?.startsWith(profile.columnSourcePrefix))
+);
+
 export function evaluateSourceConformance({ source, machine = null, conformance = 'full', determinism, readings, observations = {} }) {
   if (!['full', 'limited'].includes(conformance)) throw new RangeError('未知合规档');
-  if (conformance === 'limited' && source !== 'legacy-page' && !(typeof source === 'string' && /^ext\.[a-z0-9][a-z0-9-]*$/.test(source))) {
+  if (conformance === 'limited' && !LIMITED_BUILTIN_SOURCES.has(source) && !(typeof source === 'string' && /^ext\.[a-z0-9][a-z0-9-]*$/.test(source))) {
     throw new RangeError('只有 legacy-page 和 ext.<名字> 可使用 limited 合规档');
   }
   if (!['hash-same-machine', 'tolerance'].includes(determinism)) throw new RangeError('未知确定性档');
@@ -115,11 +141,11 @@ export function evaluateSourceConformance({ source, machine = null, conformance 
   return { source, machine, conformance, determinism, ok: rows.every((r) => r.status !== 'fail'), rows };
 }
 
-function repeatReadings(records, source, tier) {
+function repeatReadings(records, profile, tier) {
   const hashes = records.filter((r) => r.unit === 'sha256');
   const key = (r) => `${r.scene}/${r.what.split(' ')[0]}`;
-  if (new Set(hashes.map(key)).size !== (source === 'three' ? 6 : 21) || new Set(hashes.map(key)).size !== hashes.length) return {};
-  if (source === 'three') return { repeatMaxDiff: hashes.filter((r) => r.expected !== '相同' || r.got !== '相同').length };
+  if (new Set(hashes.map(key)).size !== profile.repeatHashCount || new Set(hashes.map(key)).size !== hashes.length) return {};
+  if (profile.repeatMode === 'literal-same') return { repeatMaxDiff: hashes.filter((r) => r.expected !== '相同' || r.got !== '相同').length };
   if (!hashes.every((r) => hash(r.expected) && hash(r.got))) return {};
   const different = hashes.filter((r) => r.expected !== r.got);
   if (tier === 'hash-same-machine') return { repeatMaxDiff: different.length };
@@ -137,7 +163,7 @@ function repeatReadings(records, source, tier) {
   return { repeatPsnrDb: Math.min(Infinity, ...psnr), repeatFracAbove5: Math.max(0, ...fractions) };
 }
 
-function tableReadings(column, source, tier) {
+function tableReadings(column, profile, tier) {
   const select = (name, scene) => {
     const rows = Array.isArray(column.rows) ? column.rows.filter((r) => r?.row === name && r.status === 'measured') : [];
     if (rows.length !== 1 || !Array.isArray(rows[0].readings)) return [];
@@ -155,7 +181,7 @@ function tableReadings(column, source, tier) {
   const planes = select('深度口径', 'probe-plane-steps').filter((r) => r.unit === 'm' && /planeDepthM|vs 平面深度/.test(r.what));
   // P7 存了各方块的单独渲原始框，P8 旧表只有合渲框，单独渲须由该机的补测提供。
   const objectIdMetaIous = {};
-  if (source === 'three') {
+  if (profile.inlineOcclusionIou) {
     const occlusion = select('可见比例的成本', 'probe-occlusion');
     for (const name of CUBES) {
       const boxes = occlusion.filter((r) => r.unit === 'px' && r.what === `${name} 单独渲编号层反算包围盒 [x0, y0, x1, y1]`);
@@ -177,8 +203,8 @@ function tableReadings(column, source, tier) {
     depthMedianRelErr: complete(planes, 8) ? median(planes.map(({ expected, got }) =>
       Number.isFinite(expected) && expected > 0 && Number.isFinite(got) ? Math.abs((got - expected) / expected) : NaN)) : NaN,
     objectIdMetaIous,
-    cameraAnchorMaxPx: complete(anchors, source === 'three' ? 10 : 13) ? max(anchors.map(projectionError)) : NaN,
-    ...repeatReadings(select('确定性'), source, tier),
+    cameraAnchorMaxPx: complete(anchors, profile.anchorCount) ? max(anchors.map(projectionError)) : NaN,
+    ...repeatReadings(select('确定性'), profile, tier),
   };
 }
 
@@ -188,17 +214,18 @@ function optionalJson(path) {
 }
 
 export function loadProbeSuiteReport(source, { machine = 'mac', conformance = 'full', tableDir = TABLES } = {}) {
-  if (!['three', 'blender'].includes(source) || !['mac', 'linux-5090'].includes(machine)) throw new RangeError('未知探针表或机器');
+  const profile = suiteProfileOf(source);
+  if (!profile || !['mac', 'linux-5090'].includes(machine)) throw new RangeError('未知探针表或机器');
   if (conformance !== 'full') throw new RangeError('Three 与 Blender 探针列要求 full 合规档');
   const column = optionalJson(join(tableDir, `${source}${machine === 'mac' ? '' : `.${machine}`}.json`));
   const supplement = optionalJson(join(tableDir === TABLES ? FIXTURES : tableDir, `v4-${source}.${machine}.json`));
   if (column && (column.machine !== machine || column.format !== 'probe-column/0.1' ||
-      (source === 'three' ? column.source !== 'three' : !column.source?.startsWith('blender-cycles')))) throw new Error('探针列的机器、来源或格式不匹配');
+      !matchesColumnSource(profile, column.source))) throw new Error('探针列的机器、来源或格式不匹配');
   if (supplement && (supplement.machine !== machine || supplement.source !== source || supplement.format !== 'v4-probe/0.1')) {
     throw new Error('补测记录的机器、来源或格式不匹配');
   }
-  const determinism = source === 'blender' && machine === 'linux-5090' ? 'tolerance' : 'hash-same-machine';
+  const determinism = profile.toleranceMachines.has(machine) ? 'tolerance' : 'hash-same-machine';
   const observations = supplement ? probeObservations(supplement, column) : {};
   return evaluateSourceConformance({ source, machine, conformance, determinism,
-    readings: column ? tableReadings(column, source, determinism) : {}, observations });
+    readings: column ? tableReadings(column, profile, determinism) : {}, observations });
 }

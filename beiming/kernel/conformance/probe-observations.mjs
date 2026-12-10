@@ -75,13 +75,27 @@ function validNormalSamples(samples) {
   return unseen.size === 0;
 }
 
+const PROBE_OBSERVATION_SPECS = Object.freeze({
+  three: Object.freeze({
+    rgb8TurntableMachines: new Set(),
+    deviceBackendByMachine: null,
+    hasObjectIdEvidence: false,
+  }),
+  blender: Object.freeze({
+    rgb8TurntableMachines: new Set(['linux-5090']),
+    deviceBackendByMachine: Object.freeze({ mac: 'CPU', 'linux-5090': 'OPTIX' }),
+    hasObjectIdEvidence: true,
+  }),
+});
+const probeSpecOf = (id) => (Object.hasOwn(PROBE_OBSERVATION_SPECS, id) ? PROBE_OBSERVATION_SPECS[id] : null);
+
 function validTurntableOrder(rec) {
   const shuffled = shuffledFrames();
   const matches = (run, frames) => Array.isArray(run) && run.length === frames.length && frames.every((f, i) => run[i]?.frame === f);
   if (!sameArray(rec.frameOrder?.sequential, FRAMES) || !sameArray(rec.frameOrder?.shuffled, shuffled) ||
       !matches(rec.sequential, FRAMES) || !matches(rec.shuffled, shuffled)) return false;
   const runs = [...rec.sequential, ...rec.shuffled];
-  if (rec.source === 'blender' && rec.machine === 'linux-5090') {
+  if (probeSpecOf(rec.source)?.rgb8TurntableMachines.has(rec.machine)) {
     const first = rec.sequential[0].rgb8;
     return runs.every(({ rgb8 }) => Array.isArray(rgb8) && rgb8.length === W * H * 3 &&
       rgb8.every((v) => Number.isInteger(v) && v >= 0 && v <= 255)) && rec.sequential.some(({ rgb8 }) => rgb8.some((v, i) => v !== first[i]));
@@ -120,12 +134,14 @@ function cubeIous(evidence) {
 }
 
 function validProvenance(rec, column) {
-  if (rec?.format !== 'v4-probe/0.1' || !['three', 'blender'].includes(rec.source) || !['mac', 'linux-5090'].includes(rec.machine)) return false;
+  const spec = probeSpecOf(rec?.source);
+  if (rec?.format !== 'v4-probe/0.1' || !spec || !['mac', 'linux-5090'].includes(rec.machine)) return false;
   const p = rec.provenance, mac = rec.machine === 'mac';
   if (typeof p?.platform !== 'string' || !(mac ? /^darwin [\d.]+ (arm64|x64)$/ : /^linux [\w.+-]+ x64$/).test(p.platform) ||
       typeof p.sourceVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(p.sourceVersion)) return false;
   if (column && (column.machine !== rec.machine || typeof column.version !== 'string' || p.sourceVersion !== column.version.split(' ')[0])) return false;
-  return rec.source !== 'blender' || p.device?.backend === (mac ? 'CPU' : 'OPTIX');
+  const expectedBackend = spec.deviceBackendByMachine?.[rec.machine];
+  return !expectedBackend || p.device?.backend === expectedBackend;
 }
 
 /** 各行独立。编号层证据坏了不连累转台；法线坏了不连累帧序。上层负责按阈值判通过。 */
@@ -134,5 +150,5 @@ export function probeObservations(rec, column) {
   const turntable = rec.geometry?.scene === 'beiming/calib/probe-axes-turntable/scene.json' && sameArray(rec.geometry.size, [W, H]);
   return { normals: turntable && validNormalSamples(rec.normals) ? rec.normals : null, sequential: rec.sequential,
     shuffled: turntable && validTurntableOrder(rec) ? rec.shuffled : null,
-    ...(rec.source === 'blender' && { objectIdMetaIous: cubeIous(rec.objectIdEvidence) }) };
+    ...(probeSpecOf(rec.source)?.hasObjectIdEvidence && { objectIdMetaIous: cubeIous(rec.objectIdEvidence) }) };
 }

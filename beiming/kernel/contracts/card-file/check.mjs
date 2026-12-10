@@ -4,6 +4,12 @@
 
 const params = (card) => Object.entries(card.params ?? {});
 const isPath = (s) => typeof s === 'string' && /[/\\]/.test(s);
+const PLACEMENT_SHAPES = Object.freeze({ data: 'evaluate', comp: 'create' });
+const parsePlacement = (placement) => {
+  if (typeof placement !== 'string') return null;
+  const colon = placement.indexOf(':');
+  return colon === -1 ? { domain: placement, target: null } : { domain: placement.slice(0, colon), target: placement.slice(colon + 1) };
+};
 
 /** 参数里某个键必须且只能在指定类型上出现 */
 const onlyOnType = (card, key, type) => params(card).flatMap(([name, p]) => {
@@ -26,7 +32,10 @@ const raw = {
   },
 
   CF2: (card) => (card.impl ?? []).flatMap((i, n) => {
-    const want = i.livesIn === 'data' ? 'evaluate' : i.livesIn === 'comp' || i.livesIn?.startsWith('source:') ? 'create' : null;
+    const parsed = parsePlacement(i.livesIn);
+    const want = parsed?.target === null
+      ? (Object.hasOwn(PLACEMENT_SHAPES, parsed.domain) ? PLACEMENT_SHAPES[parsed.domain] : null)
+      : parsed?.domain === 'source' ? 'create' : null;
     return want && i.shape !== want ? [`impl[${n}] 落点是 ${i.livesIn}，shape 是 ${i.shape}，应该是 ${want}`] : [];
   }),
 
@@ -88,9 +97,10 @@ const raw = {
 
   // 帧源登记表在第二个参数的 registries.source 里；落点 source:<帧源名> 对 sources[<帧源名>].hosts
   CF12: (card, { registries }) => (card.impl ?? [])
-    .filter((i) => i.livesIn?.startsWith('source:'))
     .flatMap((i) => {
-      const name = i.livesIn.slice('source:'.length);
+      const parsed = parsePlacement(i.livesIn);
+      if (parsed?.domain !== 'source' || parsed.target === null) return [];
+      const name = parsed.target;
       const known = registries.source.sources[name]?.hosts ?? [];
       return (i.hosts ?? []).filter((h) => !known.includes(h.host))
         .map((h) => `落点是 ${i.livesIn} 的卡的入口挂在宿主 ${h.host} 上，它不在帧源登记表里 ${name} 的 hosts 里`);
