@@ -207,7 +207,12 @@ export function createWorkbenchApp({
         filmId,
         since,
         lastEventId: eventsState.lastEventId,
+        token,
+        fetchImpl,
         EventSourceImpl,
+        AbortControllerImpl,
+        setTimeoutImpl,
+        clearTimeoutImpl,
         onOpen: () => {
           eventsState.connected = true;
           eventsView?.render();

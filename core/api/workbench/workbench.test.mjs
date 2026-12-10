@@ -38,6 +38,7 @@ import {
   createProbeController,
 } from './surface-probe.mjs';
 import { createWorkbenchApp } from './app.mjs';
+import { createV4HttpServer } from '../server.mjs';
 import { PATCH_GUARDS } from '../patch-guard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -632,4 +633,224 @@ test('P1 #4865501487-B: 已有 dirty overlay 时 frame.ready 不得重置/丢失
   assert.equal(early.probeController.overlay.ops.length, 1, '首帧前的在编编辑必须保留');
   assert.equal(early.audioMixer.getSnapshot().frame, 0);
   early.dispose();
+});
+
+test('Bearer auth SSE: createWorkbenchApp.connect() authenticates against createV4HttpServer(authToken) and disposes cleanly', async (t) => {
+  const server = createV4HttpServer({ authToken: 'secret-tok' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(() => resolve())));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const authHeaders = { 'content-type': 'application/json', authorization: 'Bearer secret-tok' };
+
+  const openRes = await fetch(`${baseUrl}/v1/films`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      id: 'f_auth_sse',
+      spec: {
+        irVersion: '1.0',
+        seed: 1,
+        output: { size: [1280, 720], fps: '24/1', frames: 24 },
+        shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }],
+      },
+    }),
+  });
+  assert.equal(openRes.status, 201);
+
+  const unauthRes = await fetch(`${baseUrl}/v1/films/f_auth_sse/events?once=true`);
+  assert.equal(unauthRes.status, 401);
+
+  const app = createWorkbenchApp({
+    filmId: 'f_auth_sse',
+    baseUrl,
+    token: 'secret-tok',
+    fetchImpl: globalThis.fetch,
+  });
+  t.after(() => app.dispose());
+
+  app.connect();
+  const put1 = await fetch(`${baseUrl}/v1/films/f_auth_sse/film`, {
+    method: 'PUT',
+    headers: authHeaders,
+    body: JSON.stringify({
+      baseRev: 1,
+      shotId: 's01',
+      ops: [{ op: 'set', path: 'shots/s01/module', value: 's01_v2.mjs' }],
+    }),
+  });
+  assert.equal(put1.status, 200);
+
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline && (!app.eventsState.connected || app.eventsState.rev < 2)) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(app.eventsState.connected, true);
+  assert.equal(app.eventsState.rev, 2);
+  assert.equal(app.framesState.rev, 2);
+  assert.ok(app.eventsState.lastEventId >= 1);
+
+  // Live push on the already-open authenticated SSE stream (not just initial replay)
+  const put2 = await fetch(`${baseUrl}/v1/films/f_auth_sse/film`, {
+    method: 'PUT',
+    headers: authHeaders,
+    body: JSON.stringify({
+      baseRev: 2,
+      shotId: 's01',
+      ops: [{ op: 'set', path: 'shots/s01/module', value: 's01_v3.mjs' }],
+    }),
+  });
+  assert.equal(put2.status, 200);
+  const deadline2 = Date.now() + 2000;
+  while (Date.now() < deadline2 && app.eventsState.rev < 3) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(app.eventsState.rev, 3);
+  assert.equal(app.framesState.rev, 3);
+  app.dispose();
+});
+
+test('connectEventsStream boundary: token uses fetch SSE with Bearer/Last-Event-ID/reconnect; blank token uses EventSourceImpl', async () => {
+  // 1. Blank/whitespace token stays on EventSourceImpl and never calls fetchImpl
+  for (const blankTok of [undefined, '', '   ']) {
+    const seen = [];
+    class StubES {
+      constructor(url, init) { this.url = url; this.init = init; seen.push(this); }
+      addEventListener() {}
+      close() { this.closed = true; }
+    }
+    const conn = connectEventsStream({
+      baseUrl: 'http://127.0.0.1:9000',
+      filmId: 'f_blank',
+      lastEventId: 4,
+      token: blankTok,
+      EventSourceImpl: StubES,
+      fetchImpl: () => { throw new Error('fetchImpl must not be called without token'); },
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].init.headers['Last-Event-ID'], '4');
+    conn.close();
+    assert.equal(seen[0].closed, true);
+  }
+
+  // 2. Non-empty token uses streaming fetch SSE, parses chunked frames, and reconnects with Last-Event-ID
+  const enc = new TextEncoder();
+  const requests = [];
+  const timers = new Map();
+  let nextTid = 1;
+  let cancelledCount = 0;
+  let attempt = 0;
+  let holdAbortSignal = null;
+
+  const mockFetch = (url, init) => {
+    attempt += 1;
+    requests.push({ url, headers: init.headers, signal: init.signal });
+    if (attempt === 1) {
+      return Promise.resolve({ ok: false, status: 503, body: { cancel: async () => {} } });
+    }
+    if (attempt === 2) {
+      const splitUtf8 = enc.encode('中文');
+      const streamChunks = [
+        enc.encode(': keepalive\r\n'),
+        enc.encode('id: 7\r\nevent: frame.ready\r\ndata: {"type":"frame.ready",\r\n'),
+        enc.encode('data: "payload":{"shotId":"s01","frame":9,"note":"'),
+        splitUtf8.slice(0, 2),
+        Buffer.concat([splitUtf8.slice(2), enc.encode('"}}\r\n\r\n')]),
+        enc.encode('id: 11\nevent: job.state\ndata: {"jobId":"j_9","status":"done"}\n\n'),
+      ];
+      let idx = 0;
+      const body = {
+        getReader: () => ({
+          async read() {
+            if (idx < streamChunks.length) return { done: false, value: streamChunks[idx++] };
+            return { done: true, value: undefined };
+          },
+          async cancel() { cancelledCount += 1; },
+        }),
+      };
+      return Promise.resolve({ ok: true, status: 200, body });
+    }
+    holdAbortSignal = init.signal;
+    let releaseRead;
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: () => new Promise((r) => { releaseRead = r; }),
+          cancel: async () => { cancelledCount += 1; releaseRead?.({ done: true, value: undefined }); },
+        }),
+      },
+    });
+  };
+
+  const events = [];
+  let opens = 0;
+  let errors = 0;
+  const conn = connectEventsStream({
+    baseUrl: 'http://127.0.0.1:9000',
+    filmId: 'f_tok',
+    token: '  tok_abc  ',
+    fetchImpl: mockFetch,
+    EventSourceImpl: function ThrowingES() { throw new Error('EventSource must not be used when token is set'); },
+    setTimeoutImpl: (fn) => { const id = nextTid++; timers.set(id, fn); return id; },
+    clearTimeoutImpl: (id) => { timers.delete(id); },
+    onOpen: () => { opens += 1; },
+    onError: () => { errors += 1; },
+    onEvent: (ev) => events.push(ev),
+  });
+
+  // Wait for attempt 1 (503) to fail and schedule reconnect
+  for (let i = 0; i < 10 && timers.size === 0; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requests[0].headers.Accept, 'text/event-stream');
+  assert.equal(requests[0].headers.Authorization, 'Bearer tok_abc');
+  assert.equal(requests[0].headers['Last-Event-ID'], undefined);
+  assert.equal(errors, 1);
+  assert.equal(timers.size, 1);
+
+  // Trigger reconnect -> attempt 2 delivers multi-line SSE + UTF-8 split across chunks, then ends
+  const t1 = [...timers.keys()][0];
+  const fn1 = timers.get(t1);
+  timers.delete(t1);
+  fn1();
+  for (let i = 0; i < 20 && timers.size === 0; i++) await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(opens, 1);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0], { seq: 7, type: 'frame.ready', payload: { shotId: 's01', frame: 9, note: '中文' } });
+  assert.deepEqual(events[1], { seq: 11, type: 'job.state', payload: { jobId: 'j_9', status: 'done' } });
+  assert.equal(conn.getLastEventId(), 11);
+
+  // Trigger reconnect -> attempt 3 must carry Last-Event-ID: 11 and ?since=11
+  const t2 = [...timers.keys()][0];
+  const fn2 = timers.get(t2);
+  timers.delete(t2);
+  fn2();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requests[2].url, 'http://127.0.0.1:9000/v1/films/f_tok/events?since=11');
+  assert.equal(requests[2].headers['Last-Event-ID'], '11');
+  assert.equal(requests[2].headers.Authorization, 'Bearer tok_abc');
+
+  const errorsBeforeClose = errors;
+  conn.close();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(holdAbortSignal.aborted, true);
+  assert.equal(cancelledCount, 1, 'close() must cancel active ReadableStream reader');
+  assert.equal(timers.size, 0);
+  assert.equal(errors, errorsBeforeClose, 'close() must not emit onError or schedule reconnect');
+
+  // Verify close() clears pending reconnect timer on HTTP 401
+  const pendingTimers = new Set();
+  const conn401 = connectEventsStream({
+    baseUrl: 'http://127.0.0.1:9000',
+    filmId: 'f_401',
+    token: 'bad_tok',
+    fetchImpl: async () => ({ ok: false, status: 401, body: { cancel: async () => {} } }),
+    setTimeoutImpl: (fn) => { const id = nextTid++; pendingTimers.add(id); void fn; return id; },
+    clearTimeoutImpl: (id) => { pendingTimers.delete(id); },
+  });
+  for (let i = 0; i < 10 && pendingTimers.size === 0; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingTimers.size, 1);
+  conn401.close();
+  assert.equal(pendingTimers.size, 0, 'close() must clear pending reconnect timer');
 });
