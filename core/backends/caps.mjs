@@ -27,6 +27,15 @@ export const CANONICAL_BACKEND_IDS = Object.freeze([
 export const BACKEND_ID_RE = Object.freeze(/^(?=.{1,64}$)(?:beiming-[a-z0-9][a-z0-9_-]*|ext\.[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*)$/);
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 
+/**
+ * 规范后端标识唯一单源谓词：类型、文法、不安全键三查合一。
+ * caps/1.0 描述符、plugin-manifest/1.0 清单与统一后端工厂 resolveBackendAlias 三处只许经由本函数判定，
+ * 任何一处不得再手写等价条件（否则三处文法再次漂移）。
+ */
+export function isCanonicalBackendId(value) {
+  return typeof value === 'string' && BACKEND_ID_RE.test(value) && !unsafeKey(value);
+}
+
 const fail = (path, expected, received) => {
   throw new CoreError({ code: 'INVALID_VALUE', path, expected, received });
 };
@@ -53,7 +62,7 @@ function freezeStringList(value, path, allowed = null) {
 export function validateCapsDescriptor(raw) {
   if (!plainRecord(raw)) fail('/caps', 'caps/1.0 普通对象', raw);
   if (raw.format !== CAPS_FORMAT) fail('/caps/format', CAPS_FORMAT, raw.format);
-  if (typeof raw.backendId !== 'string' || !BACKEND_ID_RE.test(raw.backendId) || unsafeKey(raw.backendId)) {
+  if (!isCanonicalBackendId(raw.backendId)) {
     fail('/caps/backendId', 'beiming-* 或 ext.<id> 规范后端标识', raw.backendId);
   }
   if (!VALID_RENDER_MODES.includes(raw.renderMode)) {
@@ -153,7 +162,7 @@ export const BUILTIN_CAPS_DESCRIPTORS = Object.freeze({
 });
 
 export function getBuiltinCapsDescriptor(canonicalId) {
-  if (typeof canonicalId !== 'string' || !BACKEND_ID_RE.test(canonicalId) || unsafeKey(canonicalId)) return null;
+  if (!isCanonicalBackendId(canonicalId)) return null;
   if (Object.hasOwn(BUILTIN_CAPS_DESCRIPTORS, canonicalId)) return BUILTIN_CAPS_DESCRIPTORS[canonicalId];
   if (canonicalId.startsWith('ext.')) {
     return builtin(canonicalId, 'external', 'gpu', 'ipc-jsonl', {

@@ -363,6 +363,12 @@ if (args[0] === 'serve') {
         fs.writeFileSync(path.join(req.pack, 'serve.pid'), String(process.pid) + '\\n', 'utf8');
         fs.writeFileSync(path.join(req.pack, 'last-render-pack.json'), JSON.stringify(req), 'utf8');
       }
+      if (String(req.pack || '').includes('hang-tree')) {
+        // 组级回收夹具：serve leader 再拉一个免疫 SIGTERM 的同组孙进程（继承 pgid），自身挂起不回包。
+        const treePidFile = path.join(req.pack, 'tree-grandchild.pid');
+        require('node:child_process').spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.on('SIGINT', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);", treePidFile], { stdio: 'ignore' });
+        return;
+      }
       if (String(req.pack || '').includes('hang')) {
         fs.writeFileSync(path.join(req.pack, 'hang-serve.pid'), String(process.pid) + '\\n', 'utf8');
         return;
@@ -541,6 +547,127 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
   await assert.rejects(pendingRender, (err) => err instanceof Error && err.message === 'cancel-core-pt-serve');
   await hangSession.close();
   assert.equal(await waitForPidDead(hangServePid), true, 'AbortSignal 取消后挂起 serve 孙进程必须已回收');
+});
+
+test('PR62-COREPT-SHOTIN-LOCALFRAME：全局帧号发帧前减 shot.in，返回 FramePacket 保留全局帧号，早于镜头起点 Fail-Closed', async (t) => {
+  // 全平台都跑（主人 CI 三铁律「不跳过检查」）：本用例走 env.BEIMING_CORE_RENDER + writeCoreRenderStub（Windows 生成 core-render.cmd），不依赖 PATH 或 POSIX sh。
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-shotin-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+  const packDir = path.join(dir, 'offset-pack');
+  await fs.mkdir(packDir, { recursive: true });
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+  const shotIn = 24;
+  const session = await backend.open({
+    id: 's1', in: shotIn, out: 48, backend: 'beiming-core-pt', module: packDir, colorRef: 'srgb', output: { size: [2, 2] },
+  });
+  const recordedFrame = () => JSON.parse(fsSync.readFileSync(path.join(packDir, 'last-render-pack.json'), 'utf8')).frame;
+  try {
+    // LocalExecutor 传入的是片级全局帧号；pack 帧从 0 计，发给 core-render 的必须是减去 shot.in 的镜头本地索引。
+    const first = await session.renderFrame(shotIn);
+    assert.equal(first.frame, shotIn, 'FramePacket 保留全局帧号（LocalExecutor 断言 packet.frame === frame）');
+    assert.equal(recordedFrame(), 0, 'render-pack 收到的应是镜头本地包索引 0');
+    assert.equal(first.pixels[0], 20 & 0xff, '桩按本地帧 0 编码首个像素');
+
+    const last = await session.renderFrame(47);
+    assert.equal(last.frame, 47);
+    assert.equal(recordedFrame(), 23, 'render-pack 收到的应是镜头本地包索引 23');
+    assert.equal(last.pixels[0], (20 + 23) & 0xff, '桩按本地帧 23 编码首个像素');
+
+    // pack-info 与 render-pack 同口径
+    const single = await session.query({ frame: 25 });
+    assert.equal(single.info[0].frame, 1);
+    const batch = await session.query({ frames: [24, 25] });
+    assert.deepEqual(batch.info.map((info) => info.frame), [0, 1]);
+
+    await assert.rejects(
+      () => session.renderFrame(23),
+      (err) => err instanceof CoreError && err.code === 'INVALID_VALUE',
+      '早于镜头起点 shot.in 的全局帧应 Fail-Closed',
+    );
+    assert.equal(recordedFrame(), 23, '被拒绝的帧不得发到 core-render');
+  } finally {
+    // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
+    await session.close().catch(() => {});
+  }
+});
+
+test('PR62-COREPT-SHOTIN-LOCALFRAME（帧区间别名）：LocalExecutor 规范化的 start 与 legacy startFrame 和 FilmIR in 同为镜头起点，发往 render-pack 的本地帧号一致', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-shotin-alias-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+  // LocalExecutor.normalizeShots 接受 in/out 或 startFrame/endFrame，传给 open() 的是 { ...shot, id, start, end }：legacy 别名镜头不带 shot.in。
+  const ranges = [
+    ['FilmIR in/out', { in: 24, out: 25 }],
+    ['legacy startFrame/endFrame', { startFrame: 24, endFrame: 25 }],
+    ['LocalExecutor 规范化 start/end', { start: 24, end: 25 }],
+  ];
+  for (const [label, range] of ranges) {
+    const packDir = path.join(dir, `pack-${Object.keys(range)[0]}`);
+    await fs.mkdir(packDir, { recursive: true });
+    const session = await backend.open({ id: 's1', ...range, backend: 'beiming-core-pt', module: packDir, colorRef: 'srgb', output: { size: [2, 2] } });
+    try {
+      const packet = await session.renderFrame(24);
+      assert.equal(packet.frame, 24, `${label}：FramePacket 保留全局帧号`);
+      const recorded = JSON.parse(fsSync.readFileSync(path.join(packDir, 'last-render-pack.json'), 'utf8'));
+      assert.equal(recorded.frame, 0, `${label}：镜头首帧（全局 24）发往 render-pack 的应是本地包索引 0`);
+    } finally {
+      // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
+      await session.close().catch(() => {});
+    }
+  }
+});
+
+test('PR62-RAEA-LEADER-EXIT-GROUPSIG（core-pt 同源修法）：serve leader 先退出后免疫 SIGTERM 的同组孙进程仍被组级 SIGKILL 补收', async (t) => {
+  if (process.platform === 'win32') { t.skip('依赖 POSIX 进程组信号'); return; }
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-groupsig-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+
+  // 路径 1：AbortSignal 取消挂起渲染
+  const abortPack = path.join(dir, 'hang-tree-abort');
+  await fs.mkdir(abortPack, { recursive: true });
+  const controller = new AbortController();
+  const abortSession = await backend.open({ packDir: abortPack, output: { size: [2, 2] } }, controller.signal);
+  try {
+    const abortRender = abortSession.renderFrame(0).then(() => null, (err) => err);
+    const abortGrandchild = await waitForPidFile(path.join(abortPack, 'tree-grandchild.pid'));
+    assert.equal(isPidAlive(abortGrandchild), true, '取消前免疫 SIGTERM 的孙进程应存活');
+    controller.abort(new Error('cancel-core-pt-tree'));
+    assert.match(String((await abortRender)?.message), /cancel-core-pt-tree/);
+    assert.equal(await waitForPidDead(abortGrandchild), true, 'AbortSignal 取消后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
+  } finally {
+    await abortSession.close().catch(() => {});
+  }
+
+  // 路径 2：session.close() 关闭挂起渲染
+  const closePack = path.join(dir, 'hang-tree-close');
+  await fs.mkdir(closePack, { recursive: true });
+  const closeSession = await backend.open({ packDir: closePack, output: { size: [2, 2] } });
+  try {
+    const closeRender = closeSession.renderFrame(0).then(() => null, (err) => err);
+    const closeGrandchild = await waitForPidFile(path.join(closePack, 'tree-grandchild.pid'));
+    assert.equal(isPidAlive(closeGrandchild), true, '关闭前免疫 SIGTERM 的孙进程应存活');
+    await closeSession.close();
+    assert.ok((await closeRender) instanceof Error, '关闭后挂起渲染应以错误收场，不得返回帧');
+    assert.equal(await waitForPidDead(closeGrandchild), true, 'session.close() 后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
+  } finally {
+    await closeSession.close().catch(() => {});
+  }
 });
 
 test('createIpcJsonlClient 仅在 Windows .cmd/.bat 附带 shell: true，且 abort 关闭 stdin 触发子进程退出', async (t) => {

@@ -6,11 +6,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { CoreError } from '../kernel/errors.mjs';
 import {
+  BACKEND_ID_RE,
   BUILTIN_CAPS_DESCRIPTORS,
   CANONICAL_BACKEND_IDS,
   CAPS_FORMAT,
   createCapsDescriptor,
   getBuiltinCapsDescriptor,
+  isCanonicalBackendId,
   validateCapsDescriptor,
 } from './caps.mjs';
 import { PLUGIN_KINDS, PLUGIN_MANIFEST_FORMAT, validatePluginManifest } from './plugin-manifest.mjs';
@@ -171,9 +173,14 @@ test('plugin-manifest/1.0 入口路径：前导/尾随空白绝对路径、盘�
 });
 
 test('plugin-manifest/1.0 render-backend：backendId 与 caps.backendId 冲突拒绝、一致通过', () => {
+  // caps 其余必填字段补全（EXP-PR56-R1-P2-2）：嵌套描述符自身必须合法，失败只可能来自冲突守卫；
+  // 删掉守卫则嵌套 ID 覆盖生效、校验通过，下面的断言必红。
+  const conflictingCaps = { format: CAPS_FORMAT, backendId: 'ext.other', renderMode: 'external', deviceClass: 'gpu', transport: 'ipc-jsonl' };
+  assert.equal(validateCapsDescriptor(conflictingCaps).backendId, 'ext.other', '冲突用例的 caps 自身必须合法，否则断言不具判别力');
   assert.throws(
-    () => validatePluginManifest({ ...MANIFEST_BASE, caps: { format: CAPS_FORMAT, backendId: 'ext.other' } }),
-    CoreError,
+    () => validatePluginManifest({ ...MANIFEST_BASE, caps: conflictingCaps }),
+    (err) => err instanceof CoreError && err.path === '/manifest/caps/backendId'
+      && err.received === 'ext.other' && String(err.expected).includes('ext.rb'),
     'backendId 与 caps.backendId 不一致应拒绝',
   );
   const consistent = validatePluginManifest({
@@ -190,6 +197,66 @@ test('plugin-manifest/1.0 版本：SemVer 2.0.0 build metadata 通过、非法 p
   }
   for (const version of ['1.2.3-', '1.2.3-01']) {
     assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, version }), CoreError, `version ${version} 应拒绝`);
+  }
+});
+
+test('plugin-manifest/1.0 强 copyleft 许可族（EPL/OSL/EUPL/SSPL）与 GPL 族同样强制 subprocess 隔离，宽松许可不误伤', () => {
+  const invalidAt = (expectedPath) => (err) => err instanceof CoreError && err.code === 'INVALID_VALUE' && err.path === expectedPath;
+  const common = { format: PLUGIN_MANIFEST_FORMAT, version: '1.2.3', kind: 'render-backend', entry: 'index.mjs', executorDigest: VALID_DIGEST };
+  const copyleft = [
+    'GPL-3.0-only', 'AGPL-3.0-or-later', 'LGPL-2.1-only',
+    'EPL-2.0', 'EPL-1.0', 'OSL-3.0', 'EUPL-1.2', 'SSPL-1.0', 'MIT OR EUPL-1.2', 'epl-2.0',
+  ];
+  for (const license of copyleft) {
+    // 缺省 isolation 与显式 in-process 同样 Fail-Closed，不得 in-process 放行
+    for (const isolation of [undefined, 'in-process']) {
+      assert.throws(
+        () => validatePluginManifest({ ...common, id: 'ext.cl', backendId: 'ext.cl', license, ...(isolation ? { isolation } : {}) }),
+        invalidAt('/manifest/isolation'),
+        `${license} ${isolation ?? '缺省'} in-process 应拒绝`,
+      );
+    }
+    assert.equal(
+      validatePluginManifest({ ...common, id: 'ext.cl', backendId: 'ext.cl', license, isolation: 'subprocess' }).isolation,
+      'subprocess',
+      `${license} subprocess 应放行`,
+    );
+  }
+});
+
+test('plugin-manifest/1.0 宽松许可仍允许 in-process 装载（copyleft 扩展不误伤）', () => {
+  const common = { format: PLUGIN_MANIFEST_FORMAT, version: '1.2.3', kind: 'render-backend', entry: 'index.mjs', executorDigest: VALID_DIGEST };
+  for (const license of ['MIT', 'Apache-2.0', 'BSD-3-Clause', 'ISC', 'Unlicense', 'CC0-1.0', 'BSL-1.0', 'Zlib', 'MIT-0']) {
+    assert.equal(validatePluginManifest({ ...common, id: 'ext.perm', backendId: 'ext.perm', license }).isolation, 'in-process', `${license} 应允许 in-process`);
+  }
+});
+
+test('EXP-PR56-R1-P2-3：isCanonicalBackendId 是 caps / plugin-manifest / 后端工厂共用的唯一单源谓词，三处往返一致', () => {
+  const invalidAt = (expectedPath) => (err) => err instanceof CoreError && err.code === 'INVALID_VALUE' && err.path === expectedPath;
+  const cases = [
+    ['beiming-my_renderer', true],
+    ['ext.3d', true],
+    ['ext.my.renderer.sub', true],
+    ['ext.a..b', false],
+    ['beiming-', false],
+    ['ext.', false],
+    ['Ext.x', false],
+    ['beiming-web.gpu', false],
+  ];
+  for (const [id, accepted] of cases) {
+    assert.equal(isCanonicalBackendId(id), accepted, `isCanonicalBackendId(${id})`);
+    assert.equal(BACKEND_ID_RE.test(id), accepted, `BACKEND_ID_RE.test(${id})`);
+    if (accepted) {
+      assert.equal(validateCapsDescriptor({ ...CAPS_BASE, backendId: id }).backendId, id, `caps 接受 ${id}`);
+      assert.equal(validatePluginManifest({ ...MANIFEST_BASE, backendId: id }).backendId, id, `manifest 接受 ${id}`);
+    } else {
+      assert.throws(() => validateCapsDescriptor({ ...CAPS_BASE, backendId: id }), invalidAt('/caps/backendId'), `caps 拒绝 ${id}`);
+      assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, backendId: id }), invalidAt('/manifest/backendId'), `manifest 拒绝 ${id}`);
+    }
+  }
+  // 非字符串与不安全键一律 false（三处共用后不再有「漏查 unsafeKey」的站点）
+  for (const bad of [undefined, null, 7, '', '__proto__', 'constructor', 'prototype']) {
+    assert.equal(isCanonicalBackendId(bad), false, `isCanonicalBackendId(${String(bad)})`);
   }
 });
 

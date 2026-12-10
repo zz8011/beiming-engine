@@ -3,8 +3,11 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
+import { CoreError } from '../kernel/errors.mjs';
 import { validateRenderBackend } from '../kernel/spi.mjs';
+import { isCanonicalBackendId } from './caps.mjs';
 import createRenderBackendDefault, {
   BACKEND_ALIAS_MAP,
   BACKEND_ID_RE,
@@ -13,6 +16,7 @@ import createRenderBackendDefault, {
   CAPS_FORMAT,
   PLUGIN_MANIFEST_FORMAT,
   createCoreRenderBackend,
+  requireInjectedLoadModule,
   createRenderBackend,
   getBuiltinCapsDescriptor,
   resolveBackendAlias,
@@ -116,7 +120,8 @@ test('createRenderBackend 默认绑定 beiming-webgpu 宿主并在缺 WebGPU 时
   assert.equal(webgpu.id, 'beiming-webgpu');
   assert.equal(webgpu.canonicalId, 'beiming-webgpu');
   assert.equal(webgpu.deviceClass, 'gpu');
-  assert.deepEqual(webgpu.capabilities, { aov: ['depth', 'normal', 'objectId'], sceneQuery: ['bbox3d', 'anchor', 'belowGround'] });
+  // PR95-default-webgpu-capabilities-match：默认宿主 createHost() 只交 color pixels、无 queryScene，capabilities 按实收窄。
+  assert.deepEqual(webgpu.capabilities, { aov: [], sceneQuery: [] });
   assert.ok(Object.isFrozen(webgpu));
   assert.equal(validateRenderBackend(webgpu), webgpu);
 
@@ -181,6 +186,8 @@ test('createRenderBackend 注入离屏宿主后 renderFrame 透传 format 与 ao
   assert.equal(backend.id, 'beiming-webgpu');
   assert.equal(backend.canonicalId, 'beiming-webgpu');
   assert.equal(backend.deviceClass, 'gpu');
+  // 注入宿主自带 AOV 实现：沿用规范描述符能力（收窄只针对默认宿主）。
+  assert.deepEqual(backend.capabilities, { aov: ['depth', 'normal', 'objectId'], sceneQuery: ['bbox3d', 'anchor', 'belowGround'] });
   assert.ok(Object.isFrozen(backend));
   assert.equal(validateRenderBackend(backend), backend);
 
@@ -302,6 +309,7 @@ test('EXP-PR56-R1-P2-3：caps/1.0 BackendId Canonical Regex 与 resolveBackendAl
   for (const id of accepted) {
     assert.equal(resolveBackendAlias(id), id, `resolveBackendAlias(${id})`);
     assert.equal(BACKEND_ID_RE.test(id), true, `BACKEND_ID_RE.test(${id})`);
+    assert.equal(isCanonicalBackendId(id), true, `isCanonicalBackendId(${id})`);
     assert.equal(validateCapsDescriptor({ ...CAPS_BASE, backendId: id }).backendId, id);
     assert.equal(validatePluginManifest({ ...MANIFEST_BASE, backendId: id }).backendId, id);
     assert.equal(createRenderBackend({ id }).id, id);
@@ -324,8 +332,18 @@ test('EXP-PR56-R1-P2-3：caps/1.0 BackendId Canonical Regex 与 resolveBackendAl
   for (const id of rejected) {
     assert.throws(() => resolveBackendAlias(id), invalidValue('/id'), `resolveBackendAlias(${id})`);
     assert.equal(BACKEND_ID_RE.test(id), false, `BACKEND_ID_RE.test(${id})`);
+    assert.equal(isCanonicalBackendId(id), false, `isCanonicalBackendId(${id})`);
     assert.throws(() => validateCapsDescriptor({ ...CAPS_BASE, backendId: id }), invalidValue('/caps/backendId'), `caps backendId=${id}`);
     assert.throws(() => validatePluginManifest({ ...MANIFEST_BASE, backendId: id }), invalidValue('/manifest/backendId'), `manifest backendId=${id}`);
+  }
+
+  // 单源约束：规范后端 ID 的类型/文法/不安全键判定只存在于 caps.mjs 的 isCanonicalBackendId 一处；
+  // 描述符、清单与后端工厂都经由该谓词，任何站点再手写 BACKEND_ID_RE.test(...) 即判漂移。
+  const source = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+  assert.equal((source('./caps.mjs').match(/BACKEND_ID_RE\.test\(/g) ?? []).length, 1, 'caps.mjs 只许在 isCanonicalBackendId 内判定一次');
+  for (const rel of ['./plugin-manifest.mjs', './index.mjs']) {
+    assert.ok(!source(rel).includes('BACKEND_ID_RE.test('), `${rel} 不得绕过 isCanonicalBackendId 手写文法判定`);
+    assert.ok(source(rel).includes('isCanonicalBackendId('), `${rel} 必须经由单源谓词判定`);
   }
 });
 
@@ -359,4 +377,41 @@ test('EXP-PR56-R1-P2-1：plugin-manifest 字符串数组先 trim 再做 unsafeKe
   assert.deepEqual([...pack.namespaces], ['card']);
   assert.throws(() => validatePluginManifest({ ...common, id: 'ext.qa', kind: 'qa-probe', metrics: ['   '] }), invalidValue('/manifest/metrics/0'));
   assert.throws(() => validatePluginManifest({ ...common, id: 'ext.qa', kind: 'qa-probe', metrics: [5] }), invalidValue('/manifest/metrics/0'));
+});
+
+test('PR95-default-webgpu-module-loader（显式注入契约）：core/* 零动态 import，默认宿主缺 loadModule 时字符串 module 在装载前 Fail-Fast', () => {
+  // 默认宿主未注入 loadModule：字符串 module 不得被静默忽略，也不得回退到动态 import，必须在装载前以结构化错误拒绝。
+  const entry = 'films/demo/out/shots/plan.mjs';
+  assert.throws(
+    () => requireInjectedLoadModule(entry),
+    (err) => err instanceof CoreError && err.code === 'INVALID_VALUE' && err.path === '/module'
+      && err.received === entry && /显式注入 loadModule/.test(String(err.expected)),
+  );
+  // 接线契约：默认宿主只用调用方显式注入的 loadModule，缺省落到上面的契约桩。
+  const source = fs.readFileSync(new URL('./index.mjs', import.meta.url), 'utf8');
+  assert.match(source, /typeof loadModule === 'function' \? loadModule : requireInjectedLoadModule/);
+});
+
+test('PR95-default-webgpu-capabilities-match：默认宿主 capabilities 按真实实现收窄（仅 color pixels），注入宿主保留规范能力', () => {
+  const descriptor = BUILTIN_CAPS_DESCRIPTORS['beiming-webgpu'];
+  // 默认宿主路径（未注入 openHost / openOffscreenHost）：createHost() 的 renderFrame 只返回 Uint8Array 且无 queryScene，
+  // 与 wrapOffscreenSession 的「Uint8Array 宿主交不出辅助层」契约一致，故 aov / sceneQuery 为空。
+  for (const options of [
+    {},
+    { probe: async () => ({ available: false, reason: 'no-gpu' }) },
+    { loadModule: async () => ({ build() {} }) }, // 显式注入加载器不改变默认宿主的能力口径
+  ]) {
+    const backend = createRenderBackend({ id: 'webgpu', ...options });
+    assert.deepEqual(backend.capabilities, { aov: [], sceneQuery: [] }, `options=${JSON.stringify(options)}`);
+    assert.ok(Object.isFrozen(backend.capabilities) && Object.isFrozen(backend.capabilities.aov) && Object.isFrozen(backend.capabilities.sceneQuery));
+    assert.equal(validateRenderBackend(backend), backend);
+    // 收窄后的能力仍是 caps/1.0 规范描述符的子集（宿主日后补齐实现时最多放宽到描述符口径）
+    for (const name of backend.capabilities.aov) assert.ok(descriptor.aov.includes(name), `aov ${name}`);
+    for (const name of backend.capabilities.sceneQuery) assert.ok(descriptor.sceneQuery.includes(name), `sceneQuery ${name}`);
+  }
+  // 注入宿主自带实现（如支持 depth AOV 的离屏宿主）：实现归调用方负责，沿用规范描述符能力。
+  assert.deepEqual(
+    createRenderBackend({ id: 'webgpu', openOffscreenHost: async () => ({}) }).capabilities,
+    { aov: [...descriptor.aov], sceneQuery: [...descriptor.sceneQuery] },
+  );
 });

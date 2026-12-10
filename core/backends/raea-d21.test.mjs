@@ -119,6 +119,17 @@ if (args[0] === 'render') {
     setInterval(() => {}, 60_000);
     return;
   }
+  if (entry.startsWith('hang-tree:')) {
+    // PR62-RAEA-LEADER-EXIT-GROUPSIG 复现：leader（本进程）收 SIGTERM 即退，同进程组的孙进程免疫 SIGTERM。
+    const treePidFile = entry.slice('hang-tree:'.length);
+    require('node:child_process').spawn(
+      process.execPath,
+      [require('node:path').join(__dirname, 'raea-grandchild.js'), treePidFile],
+      { stdio: 'ignore' },
+    );
+    setInterval(() => {}, 60_000);
+    return;
+  }
   const out = flag('-o');
   if (!out || !out.endsWith('.png')) {
     process.stderr.write('unsupported output extension (must be .png)\\n');
@@ -158,9 +169,19 @@ if (args[0] === 'render') {
 process.exit(1);
 `;
 
+// 免疫 SIGTERM 的原生孙进程桩：注册信号处理器后写出自身 PID 并常驻，只有 SIGKILL 能结束它。
+const GRANDCHILD_SOURCE = `
+const fs = require('node:fs');
+process.on('SIGTERM', () => {});
+process.on('SIGINT', () => {});
+fs.writeFileSync(process.argv[2], String(process.pid) + '\\n', 'utf8');
+setInterval(() => {}, 1000);
+`;
+
 async function writeRaeaStub(binDir) {
   const stubJs = path.join(binDir, 'beiming-raea-stub.js');
   await fsp.writeFile(stubJs, STUB_SOURCE.replaceAll('__VERSION__', VERSION), 'utf8');
+  await fsp.writeFile(path.join(binDir, 'raea-grandchild.js'), GRANDCHILD_SOURCE, 'utf8');
   if (process.platform === 'win32') {
     const cmd = path.join(binDir, 'beiming-raea.cmd');
     await fsp.writeFile(cmd, `@"${process.execPath}" "${stubJs}" %*\r\n`, 'utf8');
@@ -491,3 +512,54 @@ test('RAEA 取消（AbortSignal）与 close() 均彻底回收挂起中的原生�
   await assert.rejects(pendingClose);
   assert.equal(await waitForPidExit(grandchildPidClose), true, 'session.close() 后原生孙进程必须已死亡');
 });
+
+test(
+  'PR62-RAEA-LEADER-EXIT-GROUPSIG：leader 先退出不清掉组级升级定时器，免疫 SIGTERM 的同组孙进程仍被补收',
+  { skip: process.platform === 'win32' ? 'POSIX 进程组信号语义' : false },
+  async (t) => {
+    const inst = await makeD21Install(t);
+    const backend = createRaeaBackend({
+      repoRoot: inst.repo,
+      lockPath: inst.relLockPath,
+      binaryPath: inst.binPath,
+      timeoutMs: 30_000,
+    });
+
+    // 1. AbortSignal 取消：leader 收 SIGTERM 即退而孙进程免疫 SIGTERM——
+    //    修复前 leader 的 exit 事件会清掉组级 SIGKILL 定时器，孙进程成为孤儿继续占用 GPU。
+    const pidFileAbort = path.join(inst.repo, 'raea-tree-grandchild-abort.pid');
+    const controller = new AbortController();
+    const sessionAbort = await backend.open(
+      { entry: `hang-tree:${pidFileAbort}`, output: { size: [2, 2], fps: '24/1' } },
+      controller.signal,
+    );
+    try {
+      const abortOutcome = sessionAbort.renderFrame(0).then(() => null, (err) => err);
+      const grandchildPidAbort = await waitForPidFile(pidFileAbort);
+      assert.equal(isPidAlive(grandchildPidAbort), true, '取消前免疫 SIGTERM 的孙进程应存活');
+
+      controller.abort(new Error('cancel-raea-tree'));
+      const abortErr = await abortOutcome;
+      assert.ok(abortErr instanceof Error && abortErr.message === 'cancel-raea-tree', `挂起渲染应以取消原因拒绝：${String(abortErr?.message)}`);
+      assert.equal(await waitForPidExit(grandchildPidAbort), true, 'AbortSignal 取消后免疫 SIGTERM 的孙进程必须已被组级 SIGKILL 补收');
+    } finally {
+      // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
+      await sessionAbort.close().catch(() => {});
+    }
+
+    // 2. session.close() 抢占停机走同一条组级收尾。
+    const pidFileClose = path.join(inst.repo, 'raea-tree-grandchild-close.pid');
+    const sessionClose = await backend.open({ entry: `hang-tree:${pidFileClose}` });
+    try {
+      const closeOutcome = sessionClose.renderFrame(0).then(() => null, (err) => err);
+      const grandchildPidClose = await waitForPidFile(pidFileClose);
+      assert.equal(isPidAlive(grandchildPidClose), true, 'close 前免疫 SIGTERM 的孙进程应存活');
+
+      await sessionClose.close();
+      assert.ok((await closeOutcome) instanceof Error, '关闭后挂起渲染应以错误收场，不得返回帧');
+      assert.equal(await waitForPidExit(grandchildPidClose), true, 'session.close() 后免疫 SIGTERM 的孙进程必须已被补收');
+    } finally {
+      await sessionClose.close().catch(() => {});
+    }
+  },
+);
