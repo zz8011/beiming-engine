@@ -110,7 +110,8 @@ export function groupAlive(
 }
 
 /**
- * 结束整棵进程树。`graceful` 为真时先发 `signal`，等进程组里的进程全部退出（最多 graceMs），还在就发 SIGKILL。
+ * 结束整棵进程树。`graceful` 为真时先发 `signal`，等进程组里的进程全部退出（最多 graceMs），还在就发 SIGKILL；
+ * 判定进程组已终止时同样补发一次 SIGKILL，覆盖无权读取、可能仍在运行的组成员。
  * 进程组已经不存在（ESRCH）算成功；其他发送失败原样抛出。
  */
 export async function killProcessTree(pid, { graceful = true, graceMs = DEFAULT_GRACE_MS, signal = 'SIGTERM' } = {}) {
@@ -131,7 +132,11 @@ export async function killProcessTree(pid, { graceful = true, graceMs = DEFAULT_
   if (graceful) {
     const deadline = performance.now() + graceMs;
     while (groupAlive(pid) && performance.now() < deadline) await sleep(25);
-    if (!groupAlive(pid)) return;
+    if (!groupAlive(pid)) {
+      // groupAlive 跳过无权读取的组成员：判为已终止时仍补发一次幂等 SIGKILL，对已消失的进程组是 ESRCH 无操作
+      send('SIGKILL');
+      return;
+    }
     send('SIGKILL');
   }
   const deadline = performance.now() + Math.max(graceMs, 200);
