@@ -43,7 +43,7 @@ function toStringList(value) {
   return raw.map((v) => String(v).trim()).filter(Boolean);
 }
 
-function normalizeBackendFilter(values) {
+function normalizeBackends(values) {
   return toStringList(values).map((v) => {
     const key = v.toLowerCase();
     return Object.hasOwn(BACKEND_ALIAS_NORM, key) ? BACKEND_ALIAS_NORM[key] : v;
@@ -76,7 +76,7 @@ function compileDocument(doc) {
     length: Math.max(1, length),
     idLower: String(doc.id ?? '').toLowerCase(),
     titleLower: String(doc.title ?? '').toLowerCase(),
-    backendSet: new Set(doc.backends ?? []),
+    backendSet: new Set(normalizeBackends(doc.backends)),
     gradeRank: GRADE_RANK[doc.grade] ?? 1,
   });
 }
@@ -103,7 +103,7 @@ function matchesFacets(compiled, facets) {
 function normalizeFacets(filters = {}) {
   // EXP-PR53-P2-2：先对 ns 去重，重复 ns 不得让空查询 totalMatches 虚高或产生重复命中。
   const nsList = [...new Set(toStringList(filters.ns))];
-  const backendList = normalizeBackendFilter(filters.backends ?? filters.backend);
+  const backendList = normalizeBackends(filters.backends ?? filters.backend);
   const costList = toStringList(filters.costBand);
   const minGrade = filters.minGrade ? String(filters.minGrade).toUpperCase() : 'L1';
   return {

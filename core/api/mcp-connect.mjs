@@ -6,10 +6,12 @@
 // 做法参考 pascalorg/editor@470a4857:packages/cli/src/mcp-connector.ts
 // 做法参考 pascalorg/editor@470a4857:packages/cli/src/mcp-service.ts
 import { randomBytes } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicWriteFile, atomicWriteJson } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
@@ -54,17 +56,34 @@ async function lstatRealFile(file, at) {
 const EMPTY_LOCK_GRACE_MS = 250;
 
 /** 被占用的锁文件分类：missing / foreign / 普通文件（附 stat 与持有者 pid）。 */
-async function inspectLock(lockPath) {
-  const stat = await fs.lstat(lockPath).catch(missing);
+export async function inspectLock(lockPath, fsImpl = fs) {
+  const stat = await fsImpl.lstat(lockPath).catch(missing);
   if (!stat) return { kind: 'missing' };
   if (!stat.isFile()) return { kind: 'foreign', stat };
+  let fh = null;
   try {
-    const text = await fs.readFile(lockPath, 'utf8');
-    if (!text.trim()) return { kind: 'file', stat, owner: null, empty: true };
+    const flags = fsConstants.O_RDONLY
+      | (fsConstants.O_NOFOLLOW || 0)
+      | (fsConstants.O_NONBLOCK || 0);
+    fh = await fsImpl.open(lockPath, flags);
+    const fdStat = await fh.stat();
+    if (!fdStat.isFile()) return { kind: 'foreign', stat: fdStat };
+    const text = await fh.readFile({ encoding: 'utf8' });
+    if (!text.trim()) return { kind: 'file', stat: fdStat, owner: null, empty: true };
     const parsed = JSON.parse(text);
-    return { kind: 'file', stat, owner: Number.isSafeInteger(parsed?.pid) ? parsed.pid : null, nonce: parsed?.nonce ?? null, empty: false };
-  } catch {
+    return {
+      kind: 'file',
+      stat: fdStat,
+      owner: Number.isSafeInteger(parsed?.pid) ? parsed.pid : null,
+      nonce: parsed?.nonce ?? null,
+      empty: false,
+    };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { kind: 'missing' };
+    if (err?.code === 'ELOOP') return { kind: 'foreign', stat };
     return { kind: 'file', stat, owner: null, empty: true };
+  } finally {
+    if (fh !== null) await fh.close().catch(() => {});
   }
 }
 
@@ -130,9 +149,22 @@ async function reclaimStaleLock(lockPath, expectedStat, emptyGraceMs, now = Date
   }
 }
 
-export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs = EMPTY_LOCK_GRACE_MS, now = Date.now, sleepImpl = sleep } = {}) {
-  const deadline = now() + timeoutMs;
+export async function acquireFileLock(lockPath, {
+  timeoutMs = 5000,
+  emptyGraceMs = EMPTY_LOCK_GRACE_MS,
+  now = Date.now,
+  monotonicNow = null,
+  sleepImpl = sleep,
+} = {}) {
+  const mono = monotonicNow ?? (now === Date.now ? () => performance.now() : now);
+  const deadline = mono() + timeoutMs;
   const nonce = randomBytes(8).toString('hex');
+  const leaseTimeoutError = () => attachEnvelope(new CoreError({
+    code: 'TIMEOUT_LEASE_EXPIRED',
+    path: '/mcp/connect/lock',
+    expected: '单例守护进程锁在超时前释放',
+    received: lockPath,
+  }));
   for (;;) {
     const payload = JSON.stringify({ pid: process.pid, at: now(), nonce });
     const ownedStat = await createLockAtomically(lockPath, payload);
@@ -144,24 +176,18 @@ export async function acquireFileLock(lockPath, { timeoutMs = 5000, emptyGraceMs
     }
     const held = await inspectLock(lockPath);
     if (held.kind === 'missing') {
-      if (now() < deadline) continue;
+      if (mono() < deadline) continue;
     } else {
       const staleEmpty = held.kind === 'file' && held.owner === null && now() - held.stat.mtimeMs >= emptyGraceMs;
       const deadOwner = held.kind === 'file' && Number.isSafeInteger(held.owner) && !isPidAlive(held.owner);
       if (held.kind === 'foreign' || deadOwner || staleEmpty) {
         const reclaimed = await reclaimStaleLock(lockPath, held.stat, emptyGraceMs, now);
-        if (reclaimed && now() < deadline) continue;
+        if (reclaimed && mono() < deadline) continue;
       }
     }
-    if (now() >= deadline) {
-      throw attachEnvelope(new CoreError({
-        code: 'TIMEOUT_LEASE_EXPIRED',
-        path: '/mcp/connect/lock',
-        expected: '单例守护进程锁在超时前释放',
-        received: lockPath,
-      }));
-    }
-    await sleepImpl(Math.min(20, Math.max(0, deadline - now())));
+    if (mono() >= deadline) throw leaseTimeoutError();
+    await sleepImpl(Math.min(20, Math.max(0, deadline - mono())));
+    if (mono() >= deadline) throw leaseTimeoutError();
   }
 }
 
@@ -313,8 +339,8 @@ export async function connectSingletonDaemon(opts = {}) {
       try {
         await fetch(`${state.url}/__beiming_internal/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) });
       } catch { /* 所有者可能已退出，静默继续清理 */ }
-      const deadline = Date.now() + 1000;
-      while (Date.now() < deadline && await probeDaemonHealth(state.url)) await sleep(20);
+      const deadline = performance.now() + 1000;
+      while (performance.now() < deadline && await probeDaemonHealth(state.url)) await sleep(20);
     }
     return true;
   }
