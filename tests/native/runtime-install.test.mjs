@@ -1,8 +1,8 @@
 // B 路线构建安装目录端到端测试，cargo 与 bun 使用本地替身。
 // 主题样式表 engine/cli/template/theme.css：源码里缺失时在 cargo build 之前拒绝；暂存后的 sha256 写进构建清单 themeSha256，
 // 装好之后缺文件 / 被篡改 / 清单缺字段都过不了 resolveRuntime。
-// resolveRuntime 给安装目录里的文件算 sha256 时只认普通文件（管道 / 目录 / 设备 / 末级符号链接一律拒收且不卡住），
-// 清单字段畸形（例如自带非函数 toString 的对象）报清单错 exit 3，而不是 TypeError exit 1。
+// resolveRuntime 与 hash 子命令给安装目录里的文件算 sha256 时只认普通文件（管道 / 目录 / 设备 / 末级符号链接一律拒收且不卡住，
+// 按 exit 3 的环境错误报出），清单字段畸形（例如自带非函数 toString 的对象）报清单错 exit 3，而不是 TypeError exit 1。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -259,11 +259,14 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
       await runtimeHashRejected('theme.css 是管道');
       rmSync(f.themeFile);
       writeFileSync(f.themeFile, f.themeBody);
-      // 配套动态库换成符号链接（指向内容完全相同的普通文件）同样拒收
+      // 配套动态库换成符号链接（指向内容完全相同的普通文件）或没有写端的管道：同样拒收
       writeFileSync(join(work, 'twin-lib'), 'fake-bundle-lib');
       rmSync(f.libFile);
       symlinkSync(join(work, 'twin-lib'), f.libFile);
       await runtimeHashRejected('动态库是符号链接');
+      rmSync(f.libFile);
+      execFileSync('mkfifo', ['-m', '600', f.libFile]);
+      await runtimeHashRejected('动态库是管道');
       rmSync(f.libFile);
       writeFileSync(f.libFile, 'fake-bundle-lib');
       assert.equal((await resolve()).verified, true, '恢复成普通文件后必须重新通过校验');
@@ -272,6 +275,12 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
       const fifoBin = join(dirname(f.exe), 'pipe-bin');
       execFileSync('mkfifo', ['-m', '755', fifoBin]);
       await assert.rejects(resolve({ RAEA_BIN: fifoBin }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+      // hash 子命令顺带打印的哈希走同一套守卫：规范的 env.bad-runtime（exit 3），不是裸 Error
+      const hashed = spawnSync(process.execPath, [ENTRY, 'hash'], {
+        encoding: 'utf8', env: { ...process.env, RAEA_BIN: fifoBin }, cwd: REPO_ROOT, timeout: 60000,
+      });
+      assert.equal(hashed.status, EXIT.ENV, hashed.stderr);
+      assert.match(hashed.stderr, /^错误\[env\.bad-runtime\]/m);
     }
 
     // 清单字段是自带非函数 toString 的畸形对象：要报清单错 exit 3 并把原值写进文案，而不是 TypeError exit 1

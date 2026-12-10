@@ -117,6 +117,15 @@ export async function sha256RegularFile(p) {
   }
 }
 
+// 给运行时文件算哈希，并把守卫拒收（不是普通文件 / 读不了）映射成规范的环境错误（exit 3），而不是裸 Error。
+async function hashRuntimeFile(p, code, reason) {
+  try {
+    return await sha256RegularFile(p);
+  } catch {
+    throw fail(EXIT.ENV, code, reason, BUILD_HINT);
+  }
+}
+
 // 构建清单来自磁盘，字段可能是任意 JSON：进报错文案前统一安全转字符串。
 // 畸形值自带非函数 toString 时，直接模板插值会抛 TypeError，把该报 exit 3 的清单错变成 exit 1。
 function manifestValueText(value) {
@@ -232,12 +241,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   if (version !== lock.version) {
     throw fail(EXIT.ENV, 'runtime-version', `runtime.lock.json 锁定版本是 ${lock.version}，RAEA_BIN 是 ${version}`, BUILD_HINT);
   }
-  let binarySha256;
-  try {
-    binarySha256 = await sha256RegularFile(real);
-  } catch {
-    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的不是普通文件或无法读取：${real}`, BUILD_HINT);
-  }
+  const binarySha256 = await hashRuntimeFile(real, 'bad-runtime', `RAEA_BIN 指向的不是普通文件或无法读取：${real}`);
   if (typeof meta.binarySha256 !== 'string' || !HEX64.test(meta.binarySha256) || meta.binarySha256 !== binarySha256) {
     throw fail(EXIT.ENV, 'runtime-hash', `RAEA_BIN 的 sha256 ${binarySha256} 与构建清单记录 ${manifestValueText(meta.binarySha256)} 不符（可执行文件被替换或改动过）`, BUILD_HINT);
   }
@@ -252,7 +256,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   if (!existsSync(libFile)) {
     throw fail(EXIT.ENV, 'runtime-hash', `缺少配套动态库 ${libFile}`, BUILD_HINT);
   }
-  const bundleSha256 = await sha256RegularFile(libFile);
+  const bundleSha256 = await hashRuntimeFile(libFile, 'runtime-hash', `配套动态库 ${basename(libFile)} 不是普通文件或无法读取`);
   if (bundleSha256 !== meta.bundleSha256) {
     throw fail(EXIT.ENV, 'runtime-hash', `配套动态库 ${basename(libFile)} 的 sha256 ${bundleSha256} 与构建清单记录 ${meta.bundleSha256} 不符`, BUILD_HINT);
   }
@@ -272,12 +276,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   // 运行时启动时按 BEIMING_RAEA_HOME 读取主题样式表 theme.css：缺文件（旧缓存）、清单缺 themeSha256（旧清单）或内容被改动，
   // 要在入口预检就拒收，而不是等到运行时读样式表时才失败。
   const themeFile = join(prefix, 'share', 'beiming_raea', THEME_ASSET);
-  let themeSha256;
-  try {
-    themeSha256 = await sha256RegularFile(themeFile);
-  } catch {
-    throw fail(EXIT.ENV, 'runtime-hash', `缺少或无法读取运行时主题样式表 ${themeFile}`, BUILD_HINT);
-  }
+  const themeSha256 = await hashRuntimeFile(themeFile, 'runtime-hash', `缺少或无法读取运行时主题样式表 ${themeFile}`);
   if (typeof meta.themeSha256 !== 'string' || !HEX64.test(meta.themeSha256)) {
     throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的主题样式表 sha256（${manifestValueText(meta.themeSha256)}）`, BUILD_HINT);
   }
@@ -603,12 +602,13 @@ async function cmdHash() {
     let real = exe;
     try { real = await realpath(exe); } catch { /* 用 exe */ }
     if (existsSync(real)) {
-      const binarySha256 = await sha256RegularFile(real);
+      const auxHash = (p, what) => hashRuntimeFile(p, 'bad-runtime', `RAEA_BIN 的${what}不是普通文件或无法读取：${p}`);
+      const binarySha256 = await auxHash(real, '可执行文件');
       const prefix = resolve(dirname(real), '..');
       const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
-      const versionSha256 = existsSync(versionFile) ? await sha256RegularFile(versionFile) : null;
+      const versionSha256 = existsSync(versionFile) ? await auxHash(versionFile, '版本声明') : null;
       const libFile = join(dirname(real), bundleLibName());
-      const bundleSha256 = existsSync(libFile) ? await sha256RegularFile(libFile) : null;
+      const bundleSha256 = existsSync(libFile) ? await auxHash(libFile, '配套动态库') : null;
       log(`  binarySha256  ${binarySha256}`);
       if (bundleSha256) log(`  bundleSha256  ${bundleSha256}`);
       if (versionSha256) log(`  VERSION sha256 ${versionSha256}`);

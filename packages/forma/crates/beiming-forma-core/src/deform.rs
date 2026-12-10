@@ -255,16 +255,7 @@ pub fn solidify_mesh(
     }
 
     // Bridge every naked boundary half-edge (a -> b where (b -> a) is absent) with a rim quad
-    for (&(a, b), &cnt) in &dir_count {
-        if cnt == 1 && !dir_count.contains_key(&(b, a)) {
-            if let (Some(oa), Some(ob), Some(ib), Some(ia)) =
-                (outer_map[a], outer_map[b], inner_map[b], inner_map[a])
-            {
-                // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
-                out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
-            }
-        }
-    }
+    bridge_boundary_rim(&mut out, &dir_count, &outer_map, &inner_map, op_id)?;
 
     if has_pinched_face {
         let tol = (bb.size().len() * 1e-7).clamp(1e-9, 1e-6);
@@ -278,6 +269,35 @@ pub fn solidify_mesh(
         ));
     }
     Ok(out)
+}
+
+/// Bridge every naked boundary half-edge of the kept face set (`a -> b` where `b -> a` is absent) with a
+/// rim quad joining the outer and inner shells.
+///
+/// `dir_count` counts the directed edges of the kept faces; `outer_map` / `inner_map` map each source vertex
+/// to its offset copy. A missing offset entry is an internal inconsistency, so it fails closed (same policy as
+/// the shell-face loop in [`solidify_mesh`]) instead of silently emitting a shell with a hole in its rim.
+fn bridge_boundary_rim(
+    out: &mut PolyMesh,
+    dir_count: &HashMap<(usize, usize), usize>,
+    outer_map: &[Option<usize>],
+    inner_map: &[Option<usize>],
+    op_id: u32,
+) -> Result<(), String> {
+    for (&(a, b), &cnt) in dir_count {
+        if cnt == 1 && !dir_count.contains_key(&(b, a)) {
+            let (Some(oa), Some(ob), Some(ib), Some(ia)) =
+                (outer_map[a], outer_map[b], inner_map[b], inner_map[a])
+            else {
+                return Err(format!(
+                    "solidify: internal vertex offset map missing entry at boundary rim edge {a}->{b}"
+                ));
+            };
+            // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
+            out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
+        }
+    }
+    Ok(())
 }
 
 /// Check whether two 2D segments `(a, b)` and `(c, d)` properly cross.
@@ -1032,4 +1052,74 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
     }
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bridge_boundary_rim;
+    use crate::mesh::PolyMesh;
+    use smallvec::smallvec;
+    use std::collections::HashMap;
+
+    /// Directed edge counts of a single quad face: all four half-edges are naked boundaries.
+    fn open_quad_edges() -> HashMap<(usize, usize), usize> {
+        HashMap::from([((0, 1), 1), ((1, 2), 1), ((2, 3), 1), ((3, 0), 1)])
+    }
+
+    /// Source vertices 0..4 map to outer copies 0..4 and inner copies 4..8.
+    fn offset_maps() -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+        ((0..4).map(Some).collect(), (4..8).map(Some).collect())
+    }
+
+    #[test]
+    fn rim_bridges_every_naked_boundary_half_edge() {
+        let mut out = PolyMesh::new();
+        let (outer, inner) = offset_maps();
+        let res = bridge_boundary_rim(&mut out, &open_quad_edges(), &outer, &inner, 7);
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(out.faces.len(), 4, "one rim quad per naked boundary half-edge");
+        assert!(out.faces.iter().all(|f| f.has_tag("rim") && f.op_id == 7));
+        // Half-edge 0 -> 1: the outer face runs (oa -> ob) and the reversed inner face runs (ib -> ia),
+        // so its rim quad is (ob -> oa -> ia -> ib).
+        let rim = out
+            .faces
+            .iter()
+            .map(|f| f.verts.clone())
+            .find(|verts| verts.iter().all(|v| *v == 0 || *v == 1 || *v == 4 || *v == 5));
+        assert_eq!(rim, Some(smallvec![1, 0, 4, 5]));
+    }
+
+    #[test]
+    fn rim_skips_interior_half_edges() {
+        let mut out = PolyMesh::new();
+        let (mut outer, mut inner) = offset_maps();
+        outer.extend([Some(8), Some(9)]);
+        inner.extend([Some(10), Some(11)]);
+        // 4 -> 5 and 5 -> 4 cancel out (interior edge): neither direction gets a rim quad
+        let edges = HashMap::from([((4, 5), 1), ((5, 4), 1)]);
+        let res = bridge_boundary_rim(&mut out, &edges, &outer, &inner, 1);
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(out.faces.len(), 0);
+    }
+
+    #[test]
+    fn rim_fails_closed_when_an_offset_entry_is_missing() {
+        // Each of (outer[a], outer[b], inner[b], inner[a]) must be present: a missing one is an internal
+        // inconsistency and has to surface as an error, not as a silently missing rim quad.
+        for missing in 0..4 {
+            let mut out = PolyMesh::new();
+            let (mut outer, mut inner) = offset_maps();
+            match missing {
+                0 => outer[0] = None,
+                1 => outer[1] = None,
+                2 => inner[1] = None,
+                _ => inner[0] = None,
+            }
+            let res = bridge_boundary_rim(&mut out, &open_quad_edges(), &outer, &inner, 1);
+            let Err(err) = res else {
+                panic!("missing offset entry #{missing} must fail closed, got Ok with {} rim faces", out.faces.len());
+            };
+            assert!(err.contains("offset map missing entry"), "{err}");
+        }
+    }
 }
