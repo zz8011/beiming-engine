@@ -1,6 +1,6 @@
 // render 域的辅助（以 _ 开头，不当规则加载）：P04 渲染器自己的文件清单与错误码的写法。
 // 只看渲染器 v2 的文件；engine/render 下的 build.mjs、events.mjs（出片编排）与 native.mjs（B 路线）归别的包，不在这里查。
-export const OWN_FILES = ['engine/render/page.mjs', 'engine/render/still.mjs', 'engine/render/video.mjs', 'engine/render/shots.mjs', 'engine/render/serve.mjs'];
+export const OWN_FILES = ['engine/render/page.mjs', 'engine/render/still.mjs', 'engine/render/video.mjs', 'engine/render/shots.mjs'];
 export const OWN_DIRS = ['engine/render/lib', 'tools/rtx'];
 export const README = 'engine/render/README.md';
 /** 错误码：点分、前缀决定退出码（docs/CLI.md 第 4 节） */

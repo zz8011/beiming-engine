@@ -107,7 +107,7 @@ test('hub 未知工具拒绝与分组闸门：禁用组一律 -32602，api 未�
   assert.deepEqual([text(await call(apiOnly, 'beiming_api_guide', { q: 1 })), (await call(apiOnly, 'beiming_api_nope', {})).error.code], ['guide:undefined', -32602]);
 });
 
-test('hub 命名空间防冲突：暴露名撞车时 tools/list 整体报 -32603；能力自查模块未到位时 fail-closed', async t => {
+test('hub 命名空间防冲突：暴露名撞车时 tools/list 整体报 -32603；能力收集器异常隔离', async t => {
   const clash = createHubSession({ root: ROOT, repoRoot: ROOT, only: 'forma', env: {}, proxyFactory: stubProxyFactory(['eval', 'forma-eval'].map(name => ({ name }))) });
   const broken = createHubSession({ root: ROOT, repoRoot: ROOT, only: 'capabilities', env: {}, collectCapabilities: async () => { throw new Error('probe down'); } });
   const plain = createHubSession({ root: ROOT, repoRoot: ROOT, only: 'capabilities', env: {} });
@@ -118,7 +118,7 @@ test('hub 命名空间防冲突：暴露名撞车时 tools/list 整体报 -32603
     [-32603, true, {}], 'eval 与 forma-eval 归一后撞名：整单拒绝，且不拖垮会话');
   const res = await call(broken, 'beiming_capabilities', {});
   assert.deepEqual([res.result.isError, body(res).error.code], [true, 'failure.capabilities'], '收集器异常隔离为 isError 工具结果');
-  assert.equal((await listNames(plain)).includes('beiming_capabilities'), fs.existsSync(path.join(ROOT, 'tools', 'capabilities.mjs')), '默认收集器只在 tools/capabilities.mjs 到位后才列出');
+  assert.equal((await listNames(plain)).includes('beiming_capabilities'), true, '默认收集器直接引入 tools/capabilities.mjs 并总是列出');
 });
 
 // 假 MCP 服务端：逐行回放 JSON-RPC，把收到的原始帧落盘；按 arguments.mode 模拟慢回包 / RPC 错误 / 噪声行 / 崩溃。

@@ -104,8 +104,26 @@
 
 状态：**已接入**＝遵守本页全部约定，契约测试 `tests/cli/contract.test.mjs` 自动识别并逐个验证 `--help`、未知参数与 `--json`。识别规则：目标文件调用 `tools/lib/cli.mjs` 的 `runCli`（或 `cli.py` 的 `run`），或调用契约测试 `CLI_KITS` 里登记的各包自带外壳（`tools/env/lib/cli.mjs`、`tools/eval/lib/cli.mjs`、`tools/compliance/lib/cli.mjs`、`tools/qa/lib/cli-kit.mjs`、`tools/run-tests.mjs`；错误码与信封已与 `tools/lib/cli.mjs` 对齐，改用它之后从 `CLI_KITS` 删掉）。**待改造**＝命令已有，但 `--help` 或未知参数的行为还不合规，在契约测试的已知例外表里登记属主与原因，**不执行**。**例外（不适用）**＝设计上就不是本页意义上的命令（参数原样交给别的程序），同样登记在已知例外表里。**在建**＝附录 C3 已分配、尚未合入。`package.json` 里既没接入、也没登记为例外的脚本会让契约测试失败。
 
+`package.json` 的 114 个脚本按以下 10 组连续排列（既有脚本全部保留、零改名；旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役）：
+
+| 分组 | 数量 | 常用入口 |
+|---|---|---|
+| 1. 能力自查、装机与环境 | 10 | `capabilities`、`setup`、`env:doctor`、`env:preflight`、`env:gpu`、`remote` |
+| 2. 出片编排与金标准渲染 | 8 | `new`、`film`、`beiming:build`、`stills`、`video`、`golden`、`determinism` |
+| 3. 3D 几何、Forma、贴图与 DCC | 8 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill`、`paint`、`dcc:sync` |
+| 4. WebGPU 离屏与 TSL 管线 | 6 | `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
+| 5. A 路线（字体 / 底板 / UV / Lookdev） | 6 | `fonts:fetch`、`fonts:subset`、`plates:check`、`plates:bleed`、`plates:uv-plan`、`lookdev:sweep` |
+| 6. B 路线（原生运行时与桥接） | 10 | `b:build-runtime`、`b:preflight`、`b:render`、`b:prepare`、`native:bridge`、`native:batch` |
+| 7. C 路线（86 式代码动画与风格） | 7 | `c:styles`、`c:styles:check`、`c:setup`、`c:runtime`、`c:fonts:check` |
+| 8. 声音、音效检索、配音与配乐 | 10 | `audio:sfx`、`audio:build`、`audio:qa`、`audio:cuecheck`、`audio:voice`、`audio:music` |
+| 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`qa`、`comp:scan`、`test`、`lint` |
+| 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
+
+stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：首选统一中枢 `node tools/mcp/hub.mjs`（默认 10 工具：`beiming_capabilities` + 5 个 `film_*` + 4 个 `forma_*`，配置 `BEIMING_API_TOKEN` 或 `--include-api` 后扩展至 33 工具；严格排除 `paint-approve`），并保留独立入口 `node core/api/cli.mjs mcp`、`node tools/mcp/server.mjs`、`node packages/forma/bin/beiming-forma-mcp.mjs` 与 `node beiming/api/cli.mjs mcp` 向后兼容。
+
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
+| `capabilities` | `tools/capabilities.mjs` | 治理骨架 | 已接入：只读能力与边界自查（默认离线快查，支持 `--json` C2 信封、`--only <域,…>` 与 `--probe-loopback` 本机回环探测，不回显本机路径与令牌） |
 | `new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |
@@ -117,7 +135,6 @@
 | `env:py` | `tools/env/py.mjs` | 环境 | 例外（不适用）：Python 启动器，除 `--help` 外的参数原样交给 Python |
 | `remote` | `tools/remote/cli.mjs` | 环境 | 已接入 |
 | `env:gpu` | `tools/rtx/gpucheck.mjs` | 渲染器 | 已接入 |
-| `serve`、`site:serve` | `engine/render/serve.mjs [--port 8080] [--root <目录>] [--no-preview] [--json]`（`site:serve` 加 `--root out/site --port 8090`） | 渲染器 | 已接入；只监听 127.0.0.1。影片页面地址加 `?preview=1` 开启 WebAudio 相位锁定分轨调片预览条（`Space` 播放/暂停、`←/→` 逐帧步进、`[/]` 跳镜头切点、`L` 循环、`amb/fx/foley/music/vo/ui` 分轨实时 Mute/Solo 与 `↻ 重混声音` 热重载；`--no-preview` 关闭） |
 | `stills`、`video`、`video:4k` | `engine/render/still.mjs`、`video.mjs`（《北冥》样片） | 渲染器 | 已接入 |
 | `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm` | `engine/offscreen/cli.mjs`、`tools/offscreen/compare.mjs`、`bench.mjs`、`farm.mjs` | 离屏出片 | 已接入：`render` 视频（默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro；`--encoder x264\|nvenc` 可显式覆盖，`--pix-fmt yuv420p` 走 GPU 打包；`--frame-hashes auto|on|off` 控制逐帧 sha256：`--json` 下 auto 仍计算，`off` 时 `frameHashes` 为 `null`）、`stills` 无损静帧、`probe` 契约与事件探测、`profile` GPU 分段计时、`batch` 单卡异构并发调度、对拍与并发基准；`npm run film -- animatic\|build <作品> [--renderer offscreen] [--mode pro\|fast] [--encoder x264\|nvenc]`、`npm run film -- stills\|render <作品> [--renderer offscreen]`（`backend=webgpu` 默认走离屏；`check` 不接受这三个选项，作品为 `backend=webgpu` 或含 `offscreen.mjs` 时自动探测离屏入口）；`offscreen:farm` 为切片分发编排器（WP3：按镜头切点分片、`--transport local` 多槽位并发、`ffmpeg concat -c copy` 无损合并并核验帧数/PTS/色彩标记/逐段 sha256，`offscreen render` 新增 `--gop` / `--timescale` 统一各片编码与时间基），详见 [离屏出片](offscreen/README.md) |
 | `tsl:index`、`tsl:index:check` | `tools/tsl-skill-index.mjs`（`--check`） | 离屏出片 | 已接入：生成 / 核对 beiming-tsl skill 的 TSL 模块符号索引（`skills/beiming-tsl/references/library-index.md`，从 `engine/offscreen/tsl/*.js` 静态生成），漂移退出 4 |

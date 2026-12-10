@@ -30,9 +30,12 @@ films/<名字>/      # 作品目录（唯一可写产物区）
 - **暂存按文件名**：不用 `git add -A` / `git add .`；推送/发布/删 Release/改写历史先问用户。
 - **提交前**：`npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库。
 
-## 5 动词
+## 5 动词与统一 MCP
 
-同构入口：`compile`、`preview`、`render`、`inspect`、`diff`。命令用仓库 `npm run` / `node` 入口，不在归档目录跑上游脚本。
+- **核心 5 动词**：同构入口 `compile`、`preview`、`render`、`inspect`、`diff`（`node core/api/cli.mjs`）。命令用仓库 `npm run` / `node` 入口，不在归档目录跑上游脚本。
+- **能力与边界自查**：开工或不确定本机可用能力边界时先跑 `npm run capabilities`（机器读加 `-- --json`，需要探测本机回环服务时才加 `-- --probe-loopback`），按真实可用状态选路与落方案。
+- **统一 MCP 入口**：MCP 客户端首选统一命令中枢 `node tools/mcp/hub.mjs`（默认暴露 `10` 个工具：`beiming_capabilities`、`5` 个 `film_*` 与 `4` 个 `forma_*`，严格排除人工花钱审批 `paint-approve`；设置 `BEIMING_API_TOKEN` 或传 `--include-api` 时经子进程桥接 `23` 个 `beiming_api_*` 工具）。既有独立入口 `node core/api/cli.mjs mcp`、`node tools/mcp/server.mjs`、`node packages/forma/bin/beiming-forma-mcp.mjs` 与 `node beiming/api/cli.mjs mcp` 保持向后兼容。
+- **3D 建模与多视角绘制**：水密 `.glb`/`.step` 道具用 `packages/forma/`（`npm run forma:smoke`）；贴图投射用 `npm run paint` / `npm run film -- paint-plan|paint-approve|paint-act|paint-status`（涉及花钱的 `paint-approve` 严禁 agent 自批）；DCC 同步用 `npm run dcc:sync`（[tools/dcc/README.md](tools/dcc/README.md)）。
 
 ## 必过门禁
 

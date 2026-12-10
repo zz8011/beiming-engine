@@ -475,12 +475,12 @@ test('events.mjs --telemetry：合入异帧率 KINEMATICS.tracks 按目标帧率
   }
 });
 
-test('build.mjs video.key：修改 engine/render/lib/patch-check.mjs 后视频缓存键必须变化，改预览服务文件不变', () => {
+test('build.mjs video.key：修改 engine/render/lib/patch-check.mjs 后视频缓存键必须变化，改缓存键外文件不变', () => {
   const videoStep = pageSteps({ kind: 'build' }).find(s => s.id === 'video');
   assert.ok(videoStep && typeof videoStep.key === 'function', 'pageSteps 应包含 video 步骤及 key 函数');
 
   const patchCheckAbs = path.resolve(ROOT, 'engine/render/lib/patch-check.mjs');
-  const previewAbs = path.resolve(ROOT, 'engine/render/lib/preview.mjs');
+  const unrelatedAbs = path.resolve(ROOT, 'engine/render/lib/usage.mjs');
   assert.ok(fs.existsSync(patchCheckAbs), 'engine/render/lib/patch-check.mjs 应存在');
 
   const makeCtx = overrides => ({
@@ -499,14 +499,14 @@ test('build.mjs video.key：修改 engine/render/lib/patch-check.mjs 后视频�
     fileHash: p => overrides[path.resolve(p)] ?? `hash:${path.relative(ROOT, p).split(path.sep).join('/')}`,
   });
 
-  const kBase = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v1', [previewAbs]: 'prev-v1' }));
-  const kPatchChanged = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v2', [previewAbs]: 'prev-v1' }));
-  const kSame = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v1', [previewAbs]: 'prev-v1' }));
-  const kPreviewChanged = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v1', [previewAbs]: 'prev-v2' }));
+  const kBase = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v1', [unrelatedAbs]: 'unrelated-v1' }));
+  const kPatchChanged = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v2', [unrelatedAbs]: 'unrelated-v1' }));
+  const kSame = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v1', [unrelatedAbs]: 'unrelated-v1' }));
+  const kUnrelatedChanged = videoStep.key(makeCtx({ [patchCheckAbs]: 'patch-v1', [unrelatedAbs]: 'unrelated-v2' }));
 
   assert.notEqual(kBase, kPatchChanged, '修改 engine/render/lib/patch-check.mjs 后 video.key 必须变化');
   assert.equal(kBase, kSame, '输入不变时 video.key 必须稳定');
-  assert.equal(kBase, kPreviewChanged, '修改预览服务 lib/preview.mjs 不应使视频缓存失效');
+  assert.equal(kBase, kUnrelatedChanged, '修改缓存键外的 usage.mjs 不应使视频缓存失效');
 });
 
 test('真浏览器端到端：缺 window.render 写 probe.json 并退出 4；--fps 30 --gpu software-ok 生效', { skip: browserSkip, timeout: 60_000 }, async () => {

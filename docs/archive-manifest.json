@@ -1,0 +1,191 @@
+{
+  "format": "beiming-archive-manifest/1.0",
+  "policy": {
+    "destructiveDeleteApplied": false,
+    "excludedDirNames": [
+      ".cache",
+      ".git",
+      "__pycache__",
+      "node_modules"
+    ],
+    "retainedInMainPaths": [
+      "audio",
+      "films/beiming-10s",
+      "films/calibration-ring"
+    ]
+  },
+  "summary": {
+    "archiveCandidates": {
+      "entryCount": 11,
+      "fileCount": 5344,
+      "totalBytes": 153648248
+    },
+    "retainedInMain": {
+      "entryCount": 3,
+      "fileCount": 53,
+      "totalBytes": 4300478
+    },
+    "overall": {
+      "entryCount": 14,
+      "fileCount": 5397,
+      "totalBytes": 157948726,
+      "manifestDigest": "sha256:cb9c4c9316ba9485f02dc62812006776f5d1b9f4387663435c6cc9b62dddc30b"
+    }
+  },
+  "entries": [
+    {
+      "path": "cases",
+      "category": "cases",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "参考案例与第三方视觉快照目录，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 5140,
+      "totalBytes": 148100557,
+      "treeSha256": "sha256:9b76048ece28df60e2938f0fd283a75ed32e9daffd564ac8147bf9dbc8eb1cd8"
+    },
+    {
+      "path": "site",
+      "category": "site",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "作品展示静态站源码目录，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 103,
+      "totalBytes": 4774349,
+      "treeSha256": "sha256:b3a1e22ecf62b67b62842cd0c6cb08f54b61af00d887022e612a03bbbc9b0a05"
+    },
+    {
+      "path": "audio",
+      "category": "audio-baseline",
+      "retainedInMain": true,
+      "action": "retain-in-main",
+      "reason": "冻结的主仓根音频基线素材目录，永久保留在主仓",
+      "exists": true,
+      "fileCount": 13,
+      "totalBytes": 3690838,
+      "treeSha256": "sha256:70c6a570b857904acd4db00295903d50f4b8882d7cf6ff7612da2f66b7387939"
+    },
+    {
+      "path": "films/beiming-10s",
+      "category": "film-baseline",
+      "retainedInMain": true,
+      "action": "retain-in-main",
+      "reason": "冻结的 10s《北冥》只读基准样片，永久保留在主仓",
+      "exists": true,
+      "fileCount": 30,
+      "totalBytes": 570273,
+      "treeSha256": "sha256:c93402afd677ef60168407fa1cb3ed45159f53070bf92b29d54c1b477d160236"
+    },
+    {
+      "path": "films/calibration-ring",
+      "category": "film-baseline",
+      "retainedInMain": true,
+      "action": "retain-in-main",
+      "reason": "冻结的渲染校准环基准片，永久保留在主仓",
+      "exists": true,
+      "fileCount": 10,
+      "totalBytes": 39367,
+      "treeSha256": "sha256:c79cb984827d1a71ae1055dea51cd01b1938766082469c22699a825ad74045fb"
+    },
+    {
+      "path": "films/chendu",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 21,
+      "totalBytes": 125978,
+      "treeSha256": "sha256:0935d5346eb4f8884095a88aad4e3bcc9f314ab640eca6b09b7401d5de85f6a6"
+    },
+    {
+      "path": "films/du",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 13,
+      "totalBytes": 56698,
+      "treeSha256": "sha256:6da1657015a1a721a29cb6c42ce9bec58e8f483a21075fccd82c68fb0d5dce92"
+    },
+    {
+      "path": "films/funtech-fx-ab",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 8,
+      "totalBytes": 25422,
+      "treeSha256": "sha256:c9c0d325fc8d09735066cb208a5b560784d9ba77ebfdcb50250cfcca88213d9f"
+    },
+    {
+      "path": "films/funtech-platform-ab",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 7,
+      "totalBytes": 9569,
+      "treeSha256": "sha256:e46fe614791a5ef773fb771172a1b8a9b4a708e9a167dd878b15c3600dc899fb"
+    },
+    {
+      "path": "films/funtech-visual-ab",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 12,
+      "totalBytes": 129784,
+      "treeSha256": "sha256:f2f37bf6ac751eb1d0c7d34553169dd39ea10ad40c8efc874c00ba94ebb92314"
+    },
+    {
+      "path": "films/ink-beat",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 3,
+      "totalBytes": 19696,
+      "treeSha256": "sha256:0a5237cb6a379b14ff42434dbb7c9919ccdff153f5b16e53d28a4a7b3eb2c841"
+    },
+    {
+      "path": "films/rain-ripple-ab",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 8,
+      "totalBytes": 25223,
+      "treeSha256": "sha256:472b8166ecfbd256aec8e3467b38cdcf3b7fb3df895b829383ab81282dceae9a"
+    },
+    {
+      "path": "films/wonderx",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 22,
+      "totalBytes": 338732,
+      "treeSha256": "sha256:998f2ae1cea29d21483dac99eea5faebdec115417502008fee7cb4ce91ec64a1"
+    },
+    {
+      "path": "films/wonderx-m0",
+      "category": "film-archive",
+      "retainedInMain": false,
+      "action": "archive-candidate",
+      "reason": "非基线示例/对比作品，登记为后续独立仓拆分归档候选（当前主仓未删除）",
+      "exists": true,
+      "fileCount": 7,
+      "totalBytes": 42240,
+      "treeSha256": "sha256:918d4fce79bc7898fd1cf105e1dcebdd5c932b3a70439eb907ea6ce6b935b9e8"
+    }
+  ]
+}
