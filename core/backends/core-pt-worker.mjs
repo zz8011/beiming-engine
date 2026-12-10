@@ -436,7 +436,7 @@ async function handle(req) {
       const sOpt = extractRenderOptions(shot);
       const pOpt = extractRenderOptions(params);
       sessionState = {
-        shotIn: nonNegInt(shot?.in) ?? 0, // 镜头起点（PR62-COREPT-SHOTIN-LOCALFRAME）：LocalExecutor 给的是片级全局帧号，pack 帧须减去 shot.in
+        shotIn: nonNegInt(shot?.in) ?? nonNegInt(shot?.start) ?? nonNegInt(shot?.startFrame) ?? 0, // 镜头起点（PR62-COREPT-SHOTIN-LOCALFRAME）：LocalExecutor 规范化出 { ...shot, start, end } 且不回填 shot.in，in / start / startFrame 同义；pack 帧须减去镜头起点
         packDir: extractPackDir(shot) ?? extractPackDir(params),
         presetsDir: sOpt.presetsDir ?? pOpt.presetsDir ?? cliPresetsDir,
         width: sSz.width ?? pSz.width,

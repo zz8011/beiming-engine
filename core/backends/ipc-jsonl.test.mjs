@@ -550,7 +550,7 @@ test('beiming-core-pt 协议桥端到端：空参 exit 2 桩经 info + serve --p
 });
 
 test('PR62-COREPT-SHOTIN-LOCALFRAME：全局帧号发帧前减 shot.in，返回 FramePacket 保留全局帧号，早于镜头起点 Fail-Closed', async (t) => {
-  if (process.platform === 'win32') { t.skip('PATH 驱动型桩依赖 POSIX sh 包装'); return; }
+  // 全平台都跑（主人 CI 三铁律「不跳过检查」）：本用例走 env.BEIMING_CORE_RENDER + writeCoreRenderStub（Windows 生成 core-render.cmd），不依赖 PATH 或 POSIX sh。
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-shotin-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const mockBin = await writeCoreRenderStub(dir);
@@ -593,6 +593,37 @@ test('PR62-COREPT-SHOTIN-LOCALFRAME：全局帧号发帧前减 shot.in，返回 
   } finally {
     // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
     await session.close().catch(() => {});
+  }
+});
+
+test('PR62-COREPT-SHOTIN-LOCALFRAME（帧区间别名）：LocalExecutor 规范化的 start 与 legacy startFrame 和 FilmIR in 同为镜头起点，发往 render-pack 的本地帧号一致', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-core-pt-shotin-alias-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const mockBin = await writeCoreRenderStub(dir);
+  const backend = createPathtraceBackend({
+    id: 'beiming-core-pt',
+    env: { BEIMING_CORE_RENDER: mockBin },
+    timeoutMs: 15_000,
+  });
+  // LocalExecutor.normalizeShots 接受 in/out 或 startFrame/endFrame，传给 open() 的是 { ...shot, id, start, end }：legacy 别名镜头不带 shot.in。
+  const ranges = [
+    ['FilmIR in/out', { in: 24, out: 25 }],
+    ['legacy startFrame/endFrame', { startFrame: 24, endFrame: 25 }],
+    ['LocalExecutor 规范化 start/end', { start: 24, end: 25 }],
+  ];
+  for (const [label, range] of ranges) {
+    const packDir = path.join(dir, `pack-${Object.keys(range)[0]}`);
+    await fs.mkdir(packDir, { recursive: true });
+    const session = await backend.open({ id: 's1', ...range, backend: 'beiming-core-pt', module: packDir, colorRef: 'srgb', output: { size: [2, 2] } });
+    try {
+      const packet = await session.renderFrame(24);
+      assert.equal(packet.frame, 24, `${label}：FramePacket 保留全局帧号`);
+      const recorded = JSON.parse(fsSync.readFileSync(path.join(packDir, 'last-render-pack.json'), 'utf8'));
+      assert.equal(recorded.frame, 0, `${label}：镜头首帧（全局 24）发往 render-pack 的应是本地包索引 0`);
+    } finally {
+      // 断言失败也必须回收 worker，否则泄漏的子进程句柄会让测试进程永不退出。
+      await session.close().catch(() => {});
+    }
   }
 });
 
