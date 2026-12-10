@@ -11,7 +11,22 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { INSTALL_MARK, REPO_ROOT, assertReplaceable, binaryFileName, buildRuntime, bundleLibName, hashSdkTree, loadLock, platformKey, resolveRuntime, sha256RegularFile } from '../../engine/native/runtime.mjs';
+import {
+  INSTALL_MARK,
+  MAX_TEXT_FILE_BYTES,
+  REPO_ROOT,
+  assertReplaceable,
+  binaryFileName,
+  buildRuntime,
+  bundleLibName,
+  hashOptionalRuntimeFile,
+  hashSdkTree,
+  loadLock,
+  platformKey,
+  readRegularTextFile,
+  resolveRuntime,
+  sha256RegularFile,
+} from '../../engine/native/runtime.mjs';
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
 
@@ -345,6 +360,101 @@ test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / �
     assert.equal(st.status, EXIT.ENV, st.stderr);
     assert.match(st.stderr, /^错误\[env\.runtime-hash\].*toString/m);
     assert.doesNotMatch(st.stderr, /TypeError/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒绝，hash 子命令区分真实缺失与悬空链接', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-bound-'));
+  try {
+    const liveLock = await loadLock();
+    const f = makeInstalledRuntime(work, { sourceTree: liveLock.sourceTree, version: liveLock.version });
+    const versionFile = join(f.prefix, 'share', 'beiming_raea', 'VERSION');
+    const origVersion = readFileSync(versionFile);
+
+    // 1. readRegularTextFile 边界：恰好等于上限通过，超出 1 字节 Fail-Closed 拒收，非法 maxBytes 抛 RangeError
+    const exactFile = join(work, 'exact.txt');
+    const exactContent = `${liveLock.version}\n${' '.repeat(MAX_TEXT_FILE_BYTES - liveLock.version.length - 1)}`;
+    writeFileSync(exactFile, exactContent);
+    const exactRead = await readRegularTextFile(exactFile);
+    assert.equal(exactRead.text, liveLock.version);
+    assert.equal(exactRead.sha256, sha(exactContent));
+
+    const overFile = join(work, 'over.txt');
+    writeFileSync(overFile, `${exactContent}x`);
+    await assert.rejects(readRegularTextFile(overFile), /大小上限|上限/);
+    await assert.rejects(readRegularTextFile(exactFile, { maxBytes: 8 }), /大小上限|上限/);
+    await assert.rejects(readRegularTextFile(exactFile, { maxBytes: -1 }), RangeError);
+
+    // 2. VERSION 超过字节上限时，resolveRuntime 与 status --json 均按 env.bad-runtime（exit 3）拒收，恢复后重新通过
+    writeFileSync(versionFile, Buffer.alloc(MAX_TEXT_FILE_BYTES + 1, 0x20));
+    await assert.rejects(
+      resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
+      e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
+    );
+    const bigStatus = spawnSync(process.execPath, [ENTRY, 'status', '--json'], {
+      encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+    });
+    assert.equal(bigStatus.status, EXIT.ENV, bigStatus.stderr);
+    assert.equal(JSON.parse(bigStatus.stdout).error.code, 'env.bad-runtime');
+    writeFileSync(versionFile, origVersion);
+    assert.equal((await resolveRuntime({ env: { RAEA_BIN: f.exe }, lock: f.lock, sourceTree: f.manifest.sourceTree })).verified, true);
+
+    // 3. hashOptionalRuntimeFile 跨平台确定性断言：ENOENT 返回 null，符号链接与非 ENOENT 错误均按 env.bad-runtime 拒收
+    assert.equal(
+      await hashOptionalRuntimeFile(versionFile, '版本声明', {
+        lstatFn: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+      }),
+      null,
+    );
+    await assert.rejects(
+      hashOptionalRuntimeFile(versionFile, '版本声明', {
+        lstatFn: async () => ({ isSymbolicLink: () => true }),
+      }),
+      e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
+    );
+    await assert.rejects(
+      hashOptionalRuntimeFile(versionFile, '版本声明', {
+        lstatFn: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
+      }),
+      e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
+    );
+
+    // 4. hash 子命令端到端：VERSION 真实缺失返回 versionSha256: null；换成悬空符号链接时必须 exit 3（env.bad-runtime）
+    rmSync(versionFile);
+    const missingHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
+      encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+    });
+    assert.equal(missingHash.status, 0, missingHash.stderr);
+    const missingPayload = JSON.parse(missingHash.stdout);
+    assert.equal(missingPayload.data.versionSha256, null);
+    assert.equal(missingPayload.data.binarySha256, f.manifest.binarySha256);
+
+    let createdDangling = false;
+    try {
+      symlinkSync(join(work, 'non-existent-version-target'), versionFile);
+      createdDangling = true;
+    } catch (e) {
+      if (process.platform !== 'win32' || (e?.code !== 'EPERM' && e?.code !== 'EACCES')) throw e;
+    }
+    if (createdDangling) {
+      assert.equal(existsSync(versionFile), false, '悬空符号链接下 existsSync 为 false，必须靠 lstat 检出');
+      const danglingHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
+        encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+      });
+      assert.equal(danglingHash.status, EXIT.ENV, danglingHash.stderr);
+      assert.match(danglingHash.stderr, /^错误\[env\.bad-runtime\]/m);
+      assert.equal(JSON.parse(danglingHash.stdout).error.code, 'env.bad-runtime');
+      rmSync(versionFile);
+    }
+
+    writeFileSync(versionFile, origVersion);
+    const okHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
+      encoding: 'utf8', env: { ...process.env, RAEA_BIN: f.exe }, cwd: REPO_ROOT, timeout: 60000,
+    });
+    assert.equal(okHash.status, 0, okHash.stderr);
+    assert.equal(JSON.parse(okHash.stdout).data.versionSha256, sha(origVersion));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

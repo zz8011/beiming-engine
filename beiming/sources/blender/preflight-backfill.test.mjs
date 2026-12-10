@@ -372,12 +372,83 @@ print(json.dumps({
   }
 });
 
+test('薄转发层保留完整 __all__ 与 importlib.util.spec_from_file_location / module_from_spec 兼容', () => {
+  const files = [IMPL_PREFLIGHT, IMPL_BACKFILL, SHIM_PREFLIGHT, SHIM_BACKFILL].map(rel => path.join(REPO_ROOT, rel));
+  const out = runPy(`
+import ast, importlib, importlib.util, json, pathlib, sys
+impl_pf, impl_bf, shim_pf, shim_bf = (pathlib.Path(p) for p in sys.argv[1:5])
+
+def own_api(path):
+    names = set()
+    for node in ast.parse(path.read_text(encoding='utf-8')).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return {n for n in names if not n.startswith('_')}
+
+# 1) spec_from_file_location + module_from_spec + exec_module（不向 sys.modules 登记）
+def load_by_spec(name, file_path, register=False):
+    spec = importlib.util.spec_from_file_location(name, str(file_path))
+    mod = importlib.util.module_from_spec(spec)
+    if register:
+        sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+sentinel = object()
+sys.modules['custom_unrelated_collision'] = sentinel
+spec_pf = load_by_spec('custom_preflight_spec', shim_pf, register=False)
+spec_bf = load_by_spec('custom_backfill_spec', shim_bf, register=False)
+spec_collide = load_by_spec('custom_unrelated_collision', shim_bf, register=False)
+spec_reg_bf = load_by_spec('custom_registered_bf', shim_bf, register=True)
+
+core_pf = importlib.import_module('core.backends.blender.preflight_image')
+core_bf = importlib.import_module('core.backends.blender.backfill')
+
+# 2) from ... import * 仅导出 __all__ 中的公开符号，不泄漏标准库符号
+ns_pf, ns_bf = {}, {}
+exec('from preflight_image import *', ns_pf)
+exec('from backfill import *', ns_bf)
+ns_pf.pop('__builtins__', None)
+ns_bf.pop('__builtins__', None)
+
+expected_pf = own_api(impl_pf)
+expected_bf = own_api(impl_bf) | {'ImagePreflightError', 'MAX_DIM', 'MAX_PIXELS', 'preflight_image_file'}
+
+print(json.dumps({
+    'spec_pf_all_match': set(spec_pf.__all__) == expected_pf,
+    'spec_bf_all_match': set(spec_bf.__all__) == expected_bf,
+    'spec_pf_symbols_same': all(getattr(spec_pf, n) is getattr(core_pf, n) for n in spec_pf.__all__),
+    'spec_bf_symbols_same': all(getattr(spec_bf, n) is getattr(core_bf, n) for n in spec_bf.__all__),
+    'spec_no_sys_modules_leak': ('custom_preflight_spec' not in sys.modules) and ('custom_backfill_spec' not in sys.modules),
+    'spec_no_collision_overwrite': (sys.modules['custom_unrelated_collision'] is sentinel) and (spec_collide.compute_metres_per_uv is core_bf.compute_metres_per_uv),
+    'spec_registered_rebinds': (sys.modules['custom_registered_bf'] is core_bf) and (spec_reg_bf.validate_texture_maps is core_bf.validate_texture_maps),
+    'star_pf_exact': set(ns_pf.keys()) == expected_pf,
+    'star_bf_exact': set(ns_bf.keys()) == expected_bf,
+    'star_no_stdlib_leak': not ({'os', 'math', 'stat', 'struct', 'zlib', 'Any', 'annotations'} & (set(ns_pf.keys()) | set(ns_bf.keys()))),
+}))
+`, files);
+  assert.equal(out.spec_pf_all_match, true, 'preflight_image.__all__ 必须完整覆盖公开符号');
+  assert.equal(out.spec_bf_all_match, true, 'backfill.__all__ 必须完整覆盖公开符号与转发的预检符号');
+  assert.equal(out.spec_pf_symbols_same, true, 'module_from_spec 加载的 preflight_image 符号必须与 core 同源');
+  assert.equal(out.spec_bf_symbols_same, true, 'module_from_spec 加载的 backfill 符号必须与 core 同源');
+  assert.equal(out.spec_no_sys_modules_leak, true, '未登记的 module_from_spec 加载不得污染 sys.modules');
+  assert.equal(out.spec_no_collision_overwrite, true, '未登记的 module_from_spec 同名加载不得覆盖无关 sys.modules 条目');
+  assert.equal(out.spec_registered_rebinds, true, '先登记 sys.modules 再 exec_module 时，模块本体与 sys.modules 均须完整可用');
+  assert.equal(out.star_pf_exact, true, 'from preflight_image import * 必须精确匹配 __all__');
+  assert.equal(out.star_bf_exact, true, 'from backfill import * 必须精确匹配 __all__');
+  assert.equal(out.star_no_stdlib_leak, true, 'from ... import * 不得泄漏标准库或类型注解符号');
+});
+
 test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => {
   // 从仓库根按路径交给 unittest（导入名 core.backends.blender.material_backfill_checks）；文件名不是 test_*.py，Python 分片的自动发现不会跑到它
   const res = spawnSync(PYTHON, ['-m', 'unittest', IMPL_CHECKS], {
     cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stderr, /Ran 17 tests/, res.stderr);
+  assert.match(res.stderr, /Ran 19 tests/, res.stderr);
   assert.match(res.stderr, /^OK$/m, res.stderr);
 });

@@ -53,6 +53,22 @@ _ROLE_COLORSPACE = {
     'height': 'Non-Color',
 }
 
+__all__ = [
+    'ALLOWED_MAP_ROLES',
+    'BOX_BLEND_DEFAULT',
+    'ImagePreflightError',
+    'MAX_DIM',
+    'MAX_MAP_BYTES',
+    'MAX_PIXELS',
+    'PLANAR_TOLERANCE',
+    'UV_FOLD_TOLERANCE',
+    'UV_SAMPLE_FACES',
+    'apply_material_backfill',
+    'compute_metres_per_uv',
+    'preflight_image_file',
+    'validate_texture_maps',
+]
+
 
 def validate_texture_maps(
     role_paths: Mapping[str, str | os.PathLike[str]],
@@ -273,12 +289,39 @@ def _loop_triangles(
     return by_face, loops_by_face
 
 
-def _check_indices(idx: int, checks: Sequence[tuple[str, Sequence[int], int]]) -> None:
-    for label, indices, limit in checks:
-        if min(indices) < 0:
-            raise ValueError(f'第 {idx} 个面含负{label}索引')
-        if max(indices) >= limit:
-            raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
+def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -> None:
+    # 按 len 判空而不是求真值：元素可能是 NumPy 1D ndarray，bool() 对多元素数组直接抛 ValueError
+    if len(indices) == 0:
+        return
+    if min(indices) < 0:
+        raise ValueError(f'第 {idx} 个面含负{label}索引')
+    if max(indices) >= limit:
+        raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
+
+
+def _validate_face_indices(
+    idx: int,
+    face: Sequence[int],
+    uv_face: Sequence[int],
+    n_verts: int,
+    n_uvs: int,
+    triangles: Sequence[Sequence[int]] | None,
+    face_tri_loops: Sequence[Sequence[int]] | None,
+) -> list[Sequence[int]] | None:
+    if len(uv_face) != len(face):
+        raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face)}）不一致')
+    _check_index_seq(idx, '顶点', face, n_verts)
+    _check_index_seq(idx, 'UV', uv_face, n_uvs)
+    if triangles is None:
+        return None
+    for tri in triangles:
+        if len(tri) != 3:
+            raise ValueError(f'第 {idx} 个面的三角化顶点下标不是三元组（{len(tri)}）')
+        _check_index_seq(idx, '三角化', tri, n_verts)
+    uv_triangles = _triangle_loops(idx, face, uv_face, triangles, face_tri_loops)
+    for tri in uv_triangles:
+        _check_index_seq(idx, '三角化 UV', tri, n_uvs)
+    return uv_triangles
 
 
 def _triangle_loops(
@@ -337,30 +380,17 @@ def compute_metres_per_uv(
         return {'projection': 'box', 'blend': BOX_BLEND_DEFAULT, 'metres_per_uv': None, 'sampled_faces': 0}
 
     n_faces = len(faces)
+    n_verts = len(verts)
+    n_uvs = len(uvs)
     step = max(1, n_faces // max(1, max_faces))
     ratios: list[float] = []
-    for idx in range(0, n_faces, step):
-        if len(ratios) >= max_faces:
-            break
-        face = faces[idx]
-        if len(face) < 3:
-            continue
+    for idx, face in enumerate(faces):
         uv_face = uv_faces[idx] if uv_faces is not None else face
-        if len(uv_face) != len(face):
-            raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face)}）不一致')
         triangles = tri_faces[idx] if tri_faces is not None else None
-        checks = [('顶点', face, len(verts)), ('UV', uv_face, len(uvs))]
-        for tri in triangles or ():
-            if len(tri) != 3:
-                raise ValueError(f'第 {idx} 个面的三角化顶点下标不是三元组（{len(tri)}）')
-            checks.append(('三角化', tri, len(verts)))
-        _check_indices(idx, checks)
-        uv_triangles = None
-        if triangles:
-            uv_triangles = _triangle_loops(
-                idx, face, uv_face, triangles, tri_loops[idx] if tri_loops is not None else None
-            )
-            _check_indices(idx, [('三角化 UV', tri, len(uvs)) for tri in uv_triangles])
+        face_tri_loops = tri_loops[idx] if tri_loops is not None else None
+        uv_triangles = _validate_face_indices(idx, face, uv_face, n_verts, n_uvs, triangles, face_tri_loops)
+        if idx % step != 0 or len(ratios) >= max_faces or len(face) < 3:
+            continue
         if triangles:
             a3 = _triangles_area_3d(verts, triangles, linear)
             a2 = _triangles_area_2d(uvs, uv_triangles)
