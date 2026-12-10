@@ -104,6 +104,9 @@ function setupNativeFilm() {
   fs.mkdirSync(path.join(rt, 'bin'), { recursive: true });
   fs.mkdirSync(path.join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src'), { recursive: true });
   fs.writeFileSync(path.join(rt, 'share', 'beiming_raea', 'sdk', 'raea', 'src', 'index.ts'), 'export const ok = true;\n');
+  const themeBody = ':root { --brand: red; }\n';
+  fs.mkdirSync(path.join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template'), { recursive: true });
+  fs.writeFileSync(path.join(rt, 'share', 'beiming_raea', 'engine', 'cli', 'template', 'theme.css'), themeBody);
   const exe = path.join(rt, 'bin', 'beiming-raea');
   fs.writeFileSync(exe, FAKE_RAEA);
   fs.chmodSync(exe, 0o755);
@@ -122,6 +125,7 @@ function setupNativeFilm() {
     binarySha256: sha(fs.readFileSync(exe)),
     bundleSha256: sha(fs.readFileSync(libFile)),
     sdkSha256: hashSdkTree(path.join(rt, 'share', 'beiming_raea', 'sdk')),
+    themeSha256: sha(themeBody),
     builtAt: '2026-12-07T00:00:00.000Z',
   }, null, 2) + '\n');
   const film = path.join(root, 'films', 'gpu-check');
