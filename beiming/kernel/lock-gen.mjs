@@ -49,14 +49,20 @@ function cardHash(files) {
   return h.digest('hex');
 }
 
-// 锁格式当前选定的宿主（LK 契约 3.3 和第 6 节）：three 用页面宿主、版本 0.187.0，core 用离屏宿主。
+// 锁格式当前选定的宿主、版本与场景包策略（LK 契约 3.3 和第 6 节）：
 // 登记表里别的宿主（例如 core 的 headless-page）片子描述写得进去，锁不出。
+const LOCKED_SOURCE_POLICIES = Object.freeze({
+  three: Object.freeze({ host: 'page', hostLabel: '页面宿主', version: '0.187.0', scenePacks: false }),
+  core: Object.freeze({ host: 'offscreen', hostLabel: '离屏宿主', version: null, scenePacks: true }),
+});
+const lockPolicyOf = (id) => (Object.hasOwn(LOCKED_SOURCE_POLICIES, id) ? LOCKED_SOURCE_POLICIES[id] : null);
+
 function lockedHost(who, source, host, version) {
   const registered = get(sourceRegistry.sources, source);
   if (registered && !registered.hosts.includes(host)) throw new Error(`${who}：宿主 ${host} 不在帧源 ${source} 的登记表里`);
-  if (source === 'three' && host !== 'page') throw new Error(`${who}：帧源 three 的锁条目用页面宿主 page，不是 ${host}`);
-  if (source === 'three' && version !== '0.187.0') throw new Error(`${who}：帧源 three 的版本必须是 0.187.0，不是 ${version}`);
-  if (source === 'core' && host !== 'offscreen') throw new Error(`${who}：帧源 core 的锁条目用离屏宿主 offscreen，不是 ${host}`);
+  const policy = lockPolicyOf(source);
+  if (policy?.host && host !== policy.host) throw new Error(`${who}：帧源 ${source} 的锁条目用${policy.hostLabel} ${policy.host}，不是 ${host}`);
+  if (policy?.version && version !== policy.version) throw new Error(`${who}：帧源 ${source} 的版本必须是 ${policy.version}，不是 ${version}`);
 }
 
 function verify(lock, film) {
@@ -101,15 +107,16 @@ export function generateLock(film, context) {
       const version = text(info, 'version'), host = text(info, 'host');
       if (host !== need(p, 'host')) throw new Error(`${who}：片子描述写的宿主是 ${get(p, 'host')}，资源目录里帧源 ${source} 的宿主是 ${host}`);
       lockedHost(who, source, host, version);
+      const policy = lockPolicyOf(source);
       if (!Object.hasOwn(lock.sources, source)) {
         const entry = { version, host };
         if (issuer === 'server') entry.image = need(info, 'image');
         const browser = get(info, 'browser');
         if (browser !== undefined) entry.browser = browser;
-        if (source === 'core') entry.scenePacks = map();
+        if (policy?.scenePacks) entry.scenePacks = map();
         lock.sources[source] = entry;
       }
-      if (source === 'core') lock.sources[source].scenePacks[id] = digest(need(need(info, 'scenePacks'), id));
+      if (policy?.scenePacks) lock.sources[source].scenePacks[id] = digest(need(need(info, 'scenePacks'), id));
     }
     // 生效的子帧采样数（LK 契约 3.2）：写了就照抄；没写时快门角是 0 取 1，不是 0 用出帧者能力声明的值
     const shutter = get(shot, 'shutter');
