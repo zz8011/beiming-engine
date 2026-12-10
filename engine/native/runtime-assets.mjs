@@ -4,6 +4,10 @@ import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from '
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
+// 随安装目录分发、运行时按 BEIMING_RAEA_HOME 读取的主题样式表（相对 share/beiming_raea/）；
+// build 把它的 sha256 写进构建清单的 themeSha256，resolveRuntime 按清单核对，缺文件、缺字段或内容不符一律拒收。
+export const THEME_ASSET = 'engine/cli/template/theme.css';
+
 export function hashSdkTree(sdkDir) {
   const st = lstatSync(sdkDir);
   if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -57,9 +61,8 @@ async function copySdkTree(srcDir, dstDir) {
 }
 
 export async function stageRuntimeAssets(sourceRoot, stageShareDir) {
-  const theme = 'engine/cli/template/theme.css';
-  const installedTheme = join(stageShareDir, theme);
+  const installedTheme = join(stageShareDir, THEME_ASSET);
   await mkdir(dirname(installedTheme), { recursive: true });
-  await copyFile(join(sourceRoot, theme), installedTheme);
+  await copyFile(join(sourceRoot, THEME_ASSET), installedTheme);
   await copySdkTree(join(sourceRoot, 'sdk'), join(stageShareDir, 'sdk'));
 }

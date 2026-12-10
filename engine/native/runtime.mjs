@@ -4,25 +4,26 @@
 //
 //   node engine/native/runtime.mjs status [--json]
 //        核对 RAEA_BIN：仓内 packages/raea 树哈希与锁一致、构建清单 .beiming-runtime.json 的 sourceTree 与当前源码一致、
-//        share/beiming_raea/VERSION 与锁一致、可执行文件与动态库 sha256 与构建清单一致（不启动 GPU）。
+//        share/beiming_raea/VERSION 与锁一致、可执行文件与动态库 sha256 与构建清单一致、SDK 目录哈希与主题样式表
+//        share/beiming_raea/engine/cli/template/theme.css 的 sha256（清单 themeSha256）与构建清单一致（不启动 GPU）。
 //   node engine/native/runtime.mjs hash [--json]
 //        计算当前 packages/raea 的 git tree 哈希并与锁比对；若已设 RAEA_BIN，一并输出可执行文件与 VERSION 哈希。
 //   node engine/native/runtime.mjs build [--dest <目录>] [--target-dir <目录>] [--update-lock] [--json]
-//        检查 packages/raea/Cargo.toml、cargo 与 bun → cargo build --release --locked -p beiming-raea-cli --no-default-features →
+//        检查 packages/raea/Cargo.toml、sdk/、engine/cli/template/theme.css、cargo 与 bun → cargo build --release --locked -p beiming-raea-cli --no-default-features →
 //        暂存到 <dest> 旁边的临时目录（bin/beiming-raea、bin/libbeiming_raea_bundle.*、share/beiming_raea/sdk/ + bun install --frozen-lockfile、
-//        share/beiming_raea/VERSION、.beiming-runtime.json）→ 原子替换 <dest>（默认 <缓存>/beiming/raea/<sourceTree>/<平台>/）→
+//        share/beiming_raea/engine/cli/template/theme.css、share/beiming_raea/VERSION、.beiming-runtime.json）→ 原子替换 <dest>（默认 <缓存>/beiming/raea/<sourceTree>/<平台>/）→
 //        打印 RAEA_BIN 应设的值。--dest 已有非空内容且不是本工具构建的（缺少 .beiming-runtime.json）时拒绝覆盖（exit 2）。
 //        缓存位置：XDG_CACHE_HOME 或 ~/.cache（Windows 用 %LOCALAPPDATA%）；Cargo 构建目录可用 --target-dir 或 CARGO_TARGET_DIR 覆写。
 //
 // 代码里：
 //   computeSourceTree(root, sourceDir) → 40 位 hex git tree 哈希（临时 GIT_INDEX_FILE 计算，与 HEAD:<sourceDir> 一致且能感知未提交改动）
-//   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, manifestFile, sourceTree, platform, binarySha256, bundleSha256, lock, verified, problems }
+//   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, manifestFile, sourceTree, platform, binarySha256, bundleSha256, sdkSha256, themeSha256, lock, verified, problems }
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
 // 退出码：0 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
-import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
+import { THEME_ASSET, hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
 export { hashSdkTree };
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +84,10 @@ function isSameOrInside(child, parent, platform = process.platform) {
   const norm = s => (platform === 'win32' ? s.toLowerCase() : s);
   const rel = relative(norm(parent), norm(child));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
+}
+
+async function isRegularFile(p) {
+  try { return (await stat(p)).isFile(); } catch { return false; }
 }
 
 export function platformKey(platform = process.platform, arch = process.arch) {
@@ -224,6 +229,21 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   if (sdkSha256 !== meta.sdkSha256) {
     throw fail(EXIT.ENV, 'runtime-hash', `运行时 SDK 目录 ${sdkDir} 的哈希 ${sdkSha256} 与构建清单记录 ${meta.sdkSha256} 不符（SDK 被改动或残缺）`, BUILD_HINT);
   }
+  // 运行时启动时按 BEIMING_RAEA_HOME 读取主题样式表 theme.css：缺文件（旧缓存）、清单缺 themeSha256（旧清单）或内容被改动，
+  // 要在入口预检就拒收，而不是等到运行时读样式表时才失败。
+  const themeFile = join(prefix, 'share', 'beiming_raea', THEME_ASSET);
+  let themeSha256;
+  try {
+    themeSha256 = await sha256File(themeFile);
+  } catch {
+    throw fail(EXIT.ENV, 'runtime-hash', `缺少或无法读取运行时主题样式表 ${themeFile}`, BUILD_HINT);
+  }
+  if (typeof meta.themeSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.themeSha256)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的主题样式表 sha256（${meta.themeSha256 || '缺失'}）`, BUILD_HINT);
+  }
+  if (themeSha256 !== meta.themeSha256) {
+    throw fail(EXIT.ENV, 'runtime-hash', `运行时主题样式表 ${themeFile} 的 sha256 ${themeSha256} 与构建清单记录 ${meta.themeSha256} 不符（主题被改动或残缺）`, BUILD_HINT);
+  }
   return {
     exe,
     real,
@@ -235,6 +255,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
     binarySha256,
     bundleSha256,
     sdkSha256,
+    themeSha256,
     lock,
     verified: true,
     problems: [],
@@ -291,6 +312,11 @@ export async function buildRuntime({
   const srcSdkDir = join(sourceRoot, 'sdk');
   if (!existsSync(srcSdkDir)) {
     throw fail(EXIT.ENV, 'no-source', `找不到 ${srcSdkDir}`, '确认仓内 packages/raea/sdk/ 源码完整');
+  }
+  // 运行时启动要读取主题样式表：源文件缺失就在耗时的 cargo build 之前拒绝，不留下一个装完才坏的运行时
+  const srcThemeFile = join(sourceRoot, THEME_ASSET);
+  if (!await isRegularFile(srcThemeFile)) {
+    throw fail(EXIT.ENV, 'no-source', `找不到 ${srcThemeFile}`, '确认仓内 packages/raea/ 源码完整（运行时主题样式表不得缺失）');
   }
   const cargoCheck = run('cargo', ['--version'], { env, timeoutMs: 15000, label: 'cargo' });
   if (cargoCheck.status !== 0) {
@@ -360,6 +386,7 @@ export async function buildRuntime({
   let binarySha256;
   let bundleSha256;
   let sdkSha256;
+  let themeSha256;
   let exe;
   try {
     const stageBinDir = join(staging, 'bin');
@@ -378,6 +405,8 @@ export async function buildRuntime({
 
     log('暂存 SDK 并安装依赖到仓外缓存……');
     await stageRuntimeAssets(sourceRoot, stageShareDir);
+    // 暂存后的主题样式表即最终安装内容：sha256 写进构建清单的 themeSha256，resolveRuntime 按它核对
+    themeSha256 = await sha256File(join(stageShareDir, THEME_ASSET));
     for (const sub of SDK_BUN_DIRS) {
       const pkgDir = join(stageSdkDir, sub);
       if (!existsSync(join(pkgDir, 'package.json'))) continue;
@@ -416,6 +445,7 @@ export async function buildRuntime({
       binarySha256,
       bundleSha256,
       sdkSha256,
+      themeSha256,
       builtAt: new Date().toISOString(),
     };
     await writeFile(join(staging, INSTALL_MARK), JSON.stringify(manifest, null, 2) + '\n');
@@ -484,6 +514,7 @@ export async function buildRuntime({
     binarySha256,
     bundleSha256,
     sdkSha256,
+    themeSha256,
     seconds,
     lockUpdated,
   };
@@ -496,6 +527,7 @@ async function cmdStatus() {
   log(`运行时 ${r.version}（${r.platform}）：${r.exe}`);
   log(`  源码树 ${r.sourceTree.slice(0, 12)}…  与 runtime.lock.json 一致`);
   log(`  可执行文件 sha256 ${r.binarySha256.slice(0, 16)}…${r.bundleSha256 ? `，动态库 ${r.bundleSha256.slice(0, 16)}…` : ''}  与构建清单一致`);
+  log(`  SDK ${r.sdkSha256.slice(0, 16)}…、主题样式表 ${r.themeSha256.slice(0, 16)}…  与构建清单一致`);
   return {
     data: {
       exe: r.exe,
@@ -506,6 +538,7 @@ async function cmdStatus() {
       binarySha256: r.binarySha256,
       bundleSha256: r.bundleSha256,
       sdkSha256: r.sdkSha256,
+      themeSha256: r.themeSha256,
       versionSha256: versionSha,
     },
   };

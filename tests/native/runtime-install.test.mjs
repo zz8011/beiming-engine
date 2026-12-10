@@ -1,9 +1,12 @@
 // B 路线构建安装目录端到端测试，cargo 与 bun 使用本地替身。
+// 主题样式表 engine/cli/template/theme.css：源码里缺失时在 cargo build 之前拒绝；暂存后的 sha256 写进构建清单 themeSha256，
+// 装好之后缺文件 / 被篡改 / 清单缺字段都过不了 resolveRuntime。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { INSTALL_MARK, assertReplaceable, binaryFileName, buildRuntime, bundleLibName, resolveRuntime } from '../../engine/native/runtime.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
@@ -81,6 +84,28 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     );
     assert.equal(existsSync(destDir), false, 'bun 太旧时不得创建安装目录');
 
+    // 源码里缺主题样式表 engine/cli/template/theme.css（或它不是普通文件）：必须在耗时的 cargo build 之前就拒绝（exit 3），
+    // 不启动 cargo build、不建安装目录——不留一个装完才在运行时读样式表失败的运行时
+    let cargoBuilds = 0;
+    const countingSpawn = async (cmd, args, opts) => {
+      if (cmd === 'cargo') cargoBuilds++;
+      return mockSpawn(cmd, args, opts);
+    };
+    const srcTheme = join(repo, 'packages/raea/engine/cli/template/theme.css');
+    const srcThemeBody = readFileSync(srcTheme, 'utf8');
+    const missingTheme = () => assert.rejects(
+      buildRuntime({ root: repo, dest: destDir, targetDir, run: mockRun, spawnFn: countingSpawn }),
+      e => e.exitCode === EXIT.ENV && e.code === 'env.no-source' && /theme\.css/.test(e.message),
+    );
+    rmSync(srcTheme);
+    await missingTheme();
+    mkdirSync(srcTheme);
+    await missingTheme();
+    rmSync(srcTheme, { recursive: true });
+    writeFileSync(srcTheme, srcThemeBody);
+    assert.equal(cargoBuilds, 0, '缺主题样式表时不得启动 cargo build');
+    assert.equal(existsSync(destDir), false, '缺主题样式表时不得创建安装目录');
+
     const res = await buildRuntime({
       root: repo,
       dest: destDir,
@@ -92,6 +117,11 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
 
     const installedTheme = join(destDir, 'share/beiming_raea/engine/cli/template/theme.css');
     assert.equal(readFileSync(installedTheme, 'utf8'), ':root { --brand: red; }');
+    const themeSha = createHash('sha256').update(readFileSync(installedTheme)).digest('hex');
+    assert.equal(res.themeSha256, themeSha, 'build 结果要回报暂存后主题样式表的 sha256');
+    const manifestFile = join(destDir, INSTALL_MARK);
+    const manifestBody = readFileSync(manifestFile, 'utf8');
+    assert.equal(JSON.parse(manifestBody).themeSha256, themeSha, '构建清单要记录 themeSha256');
     assert.equal(res.lockUpdated, true);
     assert.equal(res.version, '0.1.0-checkout');
     assert.equal(bunCalls.length, 3, '应在暂存目录的 raea、react/js、react/tw 各执行一次 bun install');
@@ -107,6 +137,28 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     assert.equal(verified.verified, true);
     assert.equal(verified.binarySha256, res.binarySha256);
     assert.equal(verified.bundleSha256, res.bundleSha256);
+    assert.equal(verified.sdkSha256, res.sdkSha256);
+    assert.equal(verified.themeSha256, themeSha);
+
+    // 装好之后主题缺文件 / 被篡改，或清单缺 themeSha256（旧清单）→ resolveRuntime 一律拒收（exit 3，env.runtime-hash）
+    const rejectsTheme = () => assert.rejects(
+      resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo }),
+      e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash',
+    );
+    rmSync(installedTheme);
+    await rejectsTheme();
+    mkdirSync(installedTheme);
+    await rejectsTheme();
+    rmSync(installedTheme, { recursive: true });
+    writeFileSync(installedTheme, ':root { --brand: blue; }');
+    await rejectsTheme();
+    writeFileSync(installedTheme, ':root { --brand: red; }');
+    const { themeSha256: dropped, ...legacyMeta } = JSON.parse(manifestBody);
+    assert.equal(dropped, themeSha);
+    writeFileSync(manifestFile, JSON.stringify(legacyMeta, null, 2) + '\n');
+    await rejectsTheme();
+    writeFileSync(manifestFile, manifestBody);
+    assert.equal((await resolveRuntime({ env: { RAEA_BIN: res.exe }, root: repo })).themeSha256, themeSha, '恢复后必须重新通过校验');
 
     // 已有构建目录在后续 bun install 失败时必须保持原样且不残留 .part 目录
     const failSpawn = async (cmd, args, opts) => {
