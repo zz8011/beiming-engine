@@ -352,12 +352,14 @@ class SharedLockDeadlineTest(unittest.TestCase):
     走到清理旧状态的出口时，那次加锁同样只享有剩下的预算。"""
 
     BUDGET = fractions.Fraction(12, 1000)  # 12ms：几步退避就走完，又是精确的整微秒
-    # 三条清理出口各自的（旧状态里本会话的条目, executionNum, 快检 rc）：轮数封顶不发快检，同错熔断要旧状态里存着这次的失败指纹
+    # 三条清理出口各自的（旧状态里本会话的条目, executionNum, 快检 rc）：轮数封顶不发快检，同错熔断要旧状态里存着这次的失败指纹。
+    # 这个指纹是固定基线字面量：快检输出只有 "CHECK_FAIL" 一行时 normalize_tail_fingerprint 的 12 位取值，刻意不借生产函数现算
+    # （自引用夹具会跟着实现一起漂）：指纹的长度或格式一变，字面量就对不上，熔断出口走不通，下面的清理用例当场变红。
     CLEARS = {
         "check-passes": ({"count": 1}, 0, 0),
         "round-cap": ({"count": 1}, gate.MAX_ROUNDS, 4),
         "same-error-breaker": (
-            {"count": 1, "last_fingerprint": gate.normalize_tail_fingerprint(["CHECK_FAIL"]), "same_err_streak": 1}, 0, 4
+            {"count": 1, "last_fingerprint": "f184bca9835a", "same_err_streak": 1}, 0, 4
         ),
     }
 
