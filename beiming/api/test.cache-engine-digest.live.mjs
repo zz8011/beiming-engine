@@ -386,3 +386,33 @@ for (const [file, frameSource] of [
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(fresh.stdout.trim(), disk);
 });
+
+// PR #114 复核 P1-1 + P1-2：探针规划器实现迁入 host/page 后，three 页面宿主与 Blender 宿主都在 Node 进程静态导入它。
+// 热改磁盘后：常驻进程的 effective 摘要保持启动期快照（不倒灌新版磁盘摘要），实时摘要立即反映，
+// Blender 摘要随规划器实现确定性变化；重启后的新进程采用新版磁盘摘要。
+test('host/page 探针规划器热改：常驻进程 effective 保持启动期快照，磁盘摘要实时变化并带动 Blender，重启后新进程切新版', async () => {
+  const repo = makeIsolatedServerRepo('host-page-scene-probe-plan');
+  const runtimeUrl = pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href;
+  const { engineCodeDigest } = await import(runtimeUrl);
+  const effective = (source) => engineCodeDigest(source, { effective: true });
+  const disk = (source) => engineCodeDigest(source, { effective: false });
+  const sources = ['three', 'blender'];
+  const initialDisk = Object.fromEntries(sources.map(source => [source, disk(source)]));
+  const initial = Object.fromEntries(sources.map(source => [source, effective(source)]));
+  writeFileSync(join(repo, 'beiming/host/page/scene-probe-plan.mjs'), '\n// host-page-planner-hot-edit\n', { flag: 'a' });
+  const hotDisk = Object.fromEntries(sources.map(source => [source, disk(source)]));
+  const hotEffective = Object.fromEntries(sources.map(source => [source, effective(source)]));
+  const fresh = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { engineCodeDigest } from ${JSON.stringify(runtimeUrl)};
+    console.log(JSON.stringify(Object.fromEntries(['three', 'blender'].map(
+      (source) => [source, engineCodeDigest(source, { effective: true })]))));`], { encoding: 'utf8', timeout: 15000 });
+  const restarted = fresh.status === 0 ? JSON.parse(fresh.stdout.trim()) : {};
+
+  for (const source of sources) {
+    assert.equal(initial[source], initialDisk[source], `${source}：启动时未改磁盘，effective 与磁盘摘要严格一致`);
+    assert.notEqual(hotDisk[source], initial[source], `${source}：effective=false 实时感知磁盘 host/page/scene-probe-plan.mjs 热改`);
+    assert.equal(hotEffective[source], initial[source], `${source}：常驻进程 effective=true 保持启动期快照，不倒灌新版磁盘摘要`);
+    assert.equal(fresh.status, 0, fresh.stderr);
+    assert.equal(restarted[source], hotDisk[source], `${source}：重启后的新进程采用新版磁盘摘要`);
+  }
+});

@@ -86,7 +86,6 @@ test('未支持的语义显式抛错（不静默画错），并且抛错后场�
   if (why) return t.skip(`离屏出片不可用：${why}`);
   const { THREE } = gpu, { renderer } = host, tg = target(THREE), ids = createIdPass({ THREE, TSL: gpu.TSL, renderer });
   const cases = {
-    BatchedMesh: (scene, o) => { const m = new THREE.BatchedMesh(2, 64, 128, new THREE.MeshBasicMaterial()); m.userData.outline = true; scene.add(m); },
     '多材质数组的 soft 遮挡': (scene, o) => { o.D.material.transparent = true; o.D.material = [o.D.material, o.D.material.clone()]; },
     '多材质数组': (scene, o) => { o.C.material = [o.C.material, o.C.material.clone()]; },
     '只有 GLSL 的 outlineVertex': (scene, o) => { o.C.userData.outlineVertex = { head: '', body: '' }; },
@@ -134,6 +133,42 @@ test('InstancedMesh：默认逐实例分配连续 ID，outlinePerInstance=false 
     const [z0, z1] = await Promise.all([probeAt(xs[0]), probeAt(xs[1])]);
     assert.deepEqual([z0.id, z1.id], [0, 0], '不描边 InstancedMesh 实心挡线写 0');
   } finally { ids.dispose(); tg.dispose(); tg.depthTexture.dispose(); }
+});
+
+test('BatchedMesh：经 _indirectTexture indirectId 逐实例分配连续 ID，outlinePerInstance=false 共用一个 ID', async t => {
+  if (why) return t.skip(`离屏出片不可用：${why}`);
+  const { THREE } = gpu, { renderer } = host, tg = target(THREE), ids = createIdPass({ THREE, TSL: gpu.TSL, renderer });
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, W / H, 0.1, 100);
+  camera.position.set(0, 0, 14); camera.lookAt(0, 0, 0);
+  const geo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
+  const mat = new THREE.MeshBasicMaterial();
+  const batch = new THREE.BatchedMesh(4, 256, 512, mat);
+  const gId = batch.addGeometry(geo);
+  const xs = [-3.5, 0, 3.5];
+  xs.forEach(x => {
+    const i = batch.addInstance(gId);
+    batch.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0, 0));
+  });
+  batch.userData.outline = true;
+  batch.userData.outlineWidth = 1.5;
+  scene.add(batch);
+  const probeAt = async x => probe(THREE, renderer, tg, camera, { position: new THREE.Vector3(x, 0, 0) });
+  try {
+    assert.equal(ids.render(scene, camera, tg), 1.5);
+    const [p0, p1, p2] = await Promise.all(xs.map(probeAt));
+    assert.ok(p0.id >= 1 && p1.id >= 1 && p2.id >= 1, `BatchedMesh 应输出非零 ID：${[p0.id, p1.id, p2.id]}`);
+    assert.deepEqual([p1.id - p0.id, p2.id - p0.id], [1, 2], `BatchedMesh indirectId 应逐实例连续递增：${p0.id}, ${p1.id}, ${p2.id}`);
+    assert.equal(p1.w, 1.5);
+
+    batch.userData.outlinePerInstance = false;
+    ids.render(scene, camera, tg);
+    const [s0, s1, s2] = await Promise.all(xs.map(probeAt));
+    assert.ok(s0.id >= 1 && s0.id === s1.id && s1.id === s2.id, 'BatchedMesh outlinePerInstance=false 共用一个 ID');
+  } finally {
+    ids.dispose(); tg.dispose(); tg.depthTexture.dispose();
+    batch.dispose(); geo.dispose(); mat.dispose();
+  }
 });
 
 test('SkinnedMesh、变形目标、带贴图 alpha 镂空与顶点位移（positionNode / outlineVertex.tsl）', async t => {

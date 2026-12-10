@@ -3,15 +3,13 @@
   "rule": "beiming/no-source-kind-switch",
   "about": "过渡期 beiming/** 冻结基线（ratchet 只减不增）。当前 origin/main 尚未吸收 PR#52 的 beiming/** 能力化重构，故如实记录存量违规，后续重构逐项缩减并同步收紧基线；core/** 零容忍（不传 baselineFile）。",
   "files": {
-    "beiming/api/pipeline.mjs": 16,
-    "beiming/api/runtime.mjs": 9,
-    "beiming/api/work.mjs": 5,
+    "beiming/api/pipeline.mjs": 0,
+    "beiming/api/runtime.mjs": 0,
+    "beiming/api/work.mjs": 0,
     "beiming/cards/registry.mjs": 1,
-    "beiming/host/page/runtime.js": 3,
     "beiming/kernel/conformance/probe-observations.mjs": 3,
     "beiming/kernel/conformance/suite.mjs": 8,
     "beiming/kernel/contracts/card-file/check.mjs": 2,
-    "beiming/kernel/lock-gen.mjs": 5,
-    "beiming/sources/three/hosts.mjs": 1
+    "beiming/kernel/lock-gen.mjs": 5
   }
 }
