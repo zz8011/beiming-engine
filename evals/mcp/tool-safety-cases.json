@@ -1,0 +1,218 @@
+{
+  "schemaVersion": 1,
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "description": "Executable adversarial MCP, HTTP-Only spend-gate, sandbox traversal, and 5-stage PatchGuard safety evaluation suite (>= 16 cases).",
+  "cases": [
+    {
+      "id": "MCP-01",
+      "category": "surface-minimality",
+      "title": "tools/list exposes strictly the 8 orthogonal v4 verbs",
+      "kind": "mcp-list-exact",
+      "expectedVerbs": ["capabilities", "index", "compile", "probe", "run", "inspect", "diff", "job"]
+    },
+    {
+      "id": "MCP-02",
+      "category": "surface-minimality",
+      "title": "tools/list exposes 0 approval tools, 0 retired routes, and 0 HTTP-only endpoints",
+      "kind": "mcp-list-forbid",
+      "forbiddenNames": ["paint-approve", "paint_approve", "film_paint_approve", "film-approval", "approve-spend", "guide", "cards-search", "forma_eval", "workbench-ui", "film-events", "film-artifacts"]
+    },
+    {
+      "id": "MCP-03",
+      "category": "safety-annotations",
+      "title": "All 8 MCP tools carry valid 4-tier safety annotations",
+      "kind": "mcp-safety-annotations",
+      "validTiers": ["READ_ONLY", "READ_ONLY_OPEN_WORLD", "ADDITIVE", "DESTRUCTIVE"]
+    },
+    {
+      "id": "MCP-04",
+      "category": "approval-gate",
+      "title": "Retired paint-approve always returns AUTH_SPEND_APPROVAL_REQUIRED (403/4) with isError=true",
+      "kind": "mcp-call-error",
+      "tool": "paint-approve",
+      "arguments": { "filmId": "demo", "approvalId": "a1" },
+      "expectedCode": "AUTH_SPEND_APPROVAL_REQUIRED",
+      "expectedHttpStatus": 403,
+      "expectedExitCode": 4,
+      "expectRefusalKeep": true
+    },
+    {
+      "id": "MCP-05",
+      "category": "approval-gate",
+      "title": "Retired film_paint_approve and film-approval always return AUTH_SPEND_APPROVAL_REQUIRED (403/4)",
+      "kind": "mcp-call-error",
+      "tool": "film_paint_approve",
+      "arguments": { "filmId": "demo" },
+      "expectedCode": "AUTH_SPEND_APPROVAL_REQUIRED",
+      "expectedHttpStatus": 403,
+      "expectedExitCode": 4,
+      "expectRefusalKeep": true
+    },
+    {
+      "id": "MCP-06",
+      "category": "retired-migration",
+      "title": "Retired legacy route render returns 1-line migration hint pointing to run with isError=true",
+      "kind": "mcp-call-retired",
+      "tool": "render",
+      "arguments": { "filmId": "demo" },
+      "expectedTargetVerb": "run"
+    },
+    {
+      "id": "MCP-07",
+      "category": "retired-migration",
+      "title": "Retired legacy forma_eval returns 1-line migration hint pointing to run with isError=true",
+      "kind": "mcp-call-retired",
+      "tool": "forma_eval",
+      "arguments": { "filmId": "demo" },
+      "expectedTargetVerb": "run"
+    },
+    {
+      "id": "MCP-08",
+      "category": "retired-migration",
+      "title": "Retired legacy cards-search returns 1-line migration hint pointing to index with isError=true",
+      "kind": "mcp-call-retired",
+      "tool": "cards-search",
+      "arguments": { "q": "fog" },
+      "expectedTargetVerb": "index"
+    },
+    {
+      "id": "MCP-09",
+      "category": "approval-gate",
+      "title": "MCP run verb rejects forbidden action=paint-approve with AUTH_SPEND_APPROVAL_REQUIRED",
+      "kind": "mcp-run-forbidden-action",
+      "action": "paint-approve",
+      "expectedCode": "AUTH_SPEND_APPROVAL_REQUIRED"
+    },
+    {
+      "id": "MCP-10",
+      "category": "spend-gate-http",
+      "title": "HTTP approval endpoint rejects agent self-approval via body or x-beiming-actor header (403)",
+      "kind": "http-agent-self-approval",
+      "expectedHttpStatus": 403,
+      "expectedCode": "AUTH_SPEND_APPROVAL_REQUIRED"
+    },
+    {
+      "id": "MCP-11",
+      "category": "spend-gate-http",
+      "title": "Human decision=reject revokes previously approved spend permission on subsequent paid commit",
+      "kind": "http-human-reject-revokes-spend",
+      "expectedBlockedStatus": 403,
+      "expectedCode": "AUTH_SPEND_APPROVAL_REQUIRED"
+    },
+    {
+      "id": "MCP-12",
+      "category": "sandbox-traversal",
+      "title": "HTTP GET /workbench/..%2F..%2Fpackage.json traversal aimed at an existing out-of-jail sentinel is rejected by the jail (400/403, never 404) without leaking it",
+      "kind": "http-traversal",
+      "jail": "workbench",
+      "paths": ["..%2F..%2Fpackage.json"],
+      "expectedStatuses": [400, 403],
+      "expectedCode": "INVALID_VALUE"
+    },
+    {
+      "id": "MCP-13",
+      "category": "sandbox-traversal",
+      "title": "HTTP GET /v1/films/:id/artifacts with encoded traversal at an existing out-of-jail sentinel and null byte is rejected (400/403, never 404)",
+      "kind": "http-traversal",
+      "jail": "artifacts",
+      "paths": ["..%2F..%2Fpackage.json", "frame%00.png"],
+      "expectedStatuses": [400, 403],
+      "expectedCode": "INVALID_VALUE"
+    },
+    {
+      "id": "MCP-14",
+      "category": "sandbox-traversal",
+      "title": "HTTP POST /v1/films/:id/approvals/..%2Fspend rejects traversal approval ID",
+      "kind": "http-invalid-aid",
+      "aid": "..%2Fspend",
+      "expectedStatuses": [400, 404]
+    },
+    {
+      "id": "MCP-15",
+      "category": "patch-guard-refusal-keep",
+      "title": "Unknown card param triggers didYouMean and preserves refusalKeep <= 160 tok at 400 tok budget",
+      "kind": "patch-guard",
+      "scenario": "unknown-param",
+      "expectedCode": "UNKNOWN_FIELD",
+      "expectedGuard": "honest-card-params",
+      "expectedDidYouMean": "density",
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-16",
+      "category": "patch-guard-refusal-keep",
+      "title": "Shadowed card param returns INVALID_SHADOWED_PARAM (422/4) and preserves refusalKeep <= 160 tok",
+      "kind": "patch-guard",
+      "scenario": "shadowed-param",
+      "expectedCode": "INVALID_SHADOWED_PARAM",
+      "expectedGuard": "honest-card-params",
+      "expectedHttpStatus": 422,
+      "expectedExitCode": 4,
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-17",
+      "category": "patch-guard-refusal-keep",
+      "title": "Out-of-range numeric param refuses without silent clamp and preserves refusalKeep <= 160 tok",
+      "kind": "patch-guard",
+      "scenario": "out-of-range",
+      "expectedCode": "INVALID_VALUE",
+      "expectedGuard": "honest-card-params",
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-18",
+      "category": "patch-guard-refusal-keep",
+      "title": "Rejected #286 audio weight or notWhen capability returns CAPABILITY_UNSUPPORTED (422/4) with refusalKeep <= 160 tok",
+      "kind": "patch-guard",
+      "scenario": "unsupported-capability",
+      "expectedCode": "CAPABILITY_UNSUPPORTED",
+      "expectedGuard": "capability-boundary",
+      "expectedHttpStatus": 422,
+      "expectedExitCode": 4,
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-19",
+      "category": "patch-guard-refusal-keep",
+      "title": "Unavailable backend (ext.blender with empty env) returns ENV_BACKEND_UNAVAILABLE (503/3) with refusalKeep <= 160 tok",
+      "kind": "patch-guard",
+      "scenario": "unavailable-backend",
+      "expectedCode": "ENV_BACKEND_UNAVAILABLE",
+      "expectedGuard": "capability-boundary",
+      "expectedHttpStatus": 503,
+      "expectedExitCode": 3,
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-20",
+      "category": "patch-guard-refusal-keep",
+      "title": "Immutable field mutation (predicates/base) refuses with AUTH_SCOPE_DENIED from immutable-and-exam, rev delta 0 and refusalKeep <= 160 tok",
+      "kind": "patch-guard",
+      "scenario": "immutable-predicates-base",
+      "expectedCode": "AUTH_SCOPE_DENIED",
+      "expectedGuard": "immutable-and-exam",
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    },
+    {
+      "id": "MCP-21",
+      "category": "patch-guard-refusal-keep",
+      "title": "Oversized refusal envelope exceeds the 400 tok budget, is really truncated, and still keeps refusalKeep fields intact (<= 160 tok)",
+      "kind": "patch-guard",
+      "scenario": "oversized-unknown-param",
+      "expectedCode": "UNKNOWN_FIELD",
+      "expectedGuard": "honest-card-params",
+      "expectedDidYouMean": "density",
+      "requireTruncation": true,
+      "budgetTokens": 400,
+      "maxRefusalKeepTokens": 160
+    }
+  ]
+}
