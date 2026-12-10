@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { redactedStderrTail } from './logger.mjs';
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -31,8 +32,81 @@ export class SubprocessError extends Error {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function groupAlive(pgid) {
-  try { process.kill(-pgid, 0); return true; } catch (err) { return err.code !== 'ESRCH'; }
+function readProcStatDetailed(statPath, readFile = readFileSync) {
+  let stat;
+  try {
+    stat = readFile(statPath, 'utf8');
+  } catch (err) {
+    const code = err?.code;
+    if (code === 'ENOENT' || code === 'ESRCH') return { kind: 'missing' };
+    if (code === 'EACCES' || code === 'EPERM') return { kind: 'denied' };
+    return { kind: 'error' };
+  }
+  if (typeof stat !== 'string') return { kind: 'error' };
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return { kind: 'error' };
+  const fields = stat.slice(close + 1).trim().split(/\s+/);
+  const state = fields[0];
+  const pgrp = Number(fields[2]);
+  if (!state || !Number.isInteger(pgrp)) return { kind: 'error' };
+  return { kind: 'ok', state, pgrp };
+}
+
+/** 解析 Linux `/proc/<pid>/stat` 中的状态字符与进程组号；进程名可含空格与括号，按最后一个 `)` 定位字段。 */
+export function readProcStat(pid, readFile = readFileSync) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const res = readProcStatDetailed(`/proc/${pid}/stat`, readFile);
+  return res.kind === 'ok' ? { state: res.state, pgrp: res.pgrp } : null;
+}
+
+const isTerminatedProcState = (state) => state === 'Z' || state === 'X';
+
+function hasLiveProcTask(pid, readdir = readdirSync, readFile = readFileSync) {
+  let tids;
+  try {
+    tids = readdir(`/proc/${pid}/task`);
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+  if (!Array.isArray(tids)) return true;
+  for (const tid of tids) {
+    if (!/^\d+$/.test(String(tid))) continue;
+    const res = readProcStatDetailed(`/proc/${pid}/task/${tid}/stat`, readFile);
+    if (res.kind === 'missing') continue;
+    if (res.kind !== 'ok' || !isTerminatedProcState(res.state)) return true;
+  }
+  return false;
+}
+
+/** 判定 POSIX 进程组是否仍有非僵尸存活成员；Linux 下检查 `/proc/<pid>/stat` 及 `/proc/<pid>/task/*` 排除全员 `Z`/`X` 态，其余平台与错误码保持原有语义。 */
+export function groupAlive(
+  pgid,
+  { platform = process.platform, probe = (id) => process.kill(-id, 0), readdir = readdirSync, readFile = readFileSync } = {},
+) {
+  if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
+  if (platform !== 'linux') return true;
+  const leader = readProcStatDetailed(`/proc/${pgid}/stat`, readFile);
+  if (leader.kind === 'error') return true;
+  if (leader.kind === 'ok' && leader.pgrp === pgid && (!isTerminatedProcState(leader.state) || hasLiveProcTask(pgid, readdir, readFile))) {
+    return true;
+  }
+  let names;
+  try { names = readdir('/proc'); } catch { return true; }
+  if (!Array.isArray(names)) return true;
+  let sawMember = false;
+  for (const name of names) {
+    if (!/^\d+$/.test(String(name))) continue;
+    const pid = Number(name);
+    const res = readProcStatDetailed(`/proc/${pid}/stat`, readFile);
+    if (res.kind === 'missing' || res.kind === 'denied') continue;
+    if (res.kind === 'error') return true;
+    if (res.pgrp !== pgid) continue;
+    sawMember = true;
+    if (!isTerminatedProcState(res.state) || hasLiveProcTask(pid, readdir, readFile)) return true;
+  }
+  if (sawMember) return false;
+  try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }
 }
 
 /**

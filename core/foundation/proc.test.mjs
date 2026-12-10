@@ -9,24 +9,42 @@ import os from 'node:os';
 import path from 'node:path';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { SubprocessError, runSubprocess } from './proc.mjs';
+import { SubprocessError, groupAlive, killProcessTree, readProcStat, runSubprocess } from './proc.mjs';
 
 export const BEIMING_TEST_SERIAL = '真实 POSIX 进程树与宽限期定时器测试（含 AbortSignal 500ms 窗口），独占串行避免并发进程调度干扰';
 
 const POSIX = process.platform !== 'win32';
 const NODE = process.execPath;
+const REAL_KILL = process.kill.bind(process);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // 直接子进程先起一个后台孙进程、打印它的 pid，然后自己长时间睡眠：结束后两个都必须消失
 const TREE_SCRIPT = 'sleep 30 & echo $!; sleep 30';
+const isZombieOrDead = (state) => state === 'Z' || state === 'X';
 
-async function untilGone(pid, timeoutMs = 4000) {
+async function untilGone(
+  pid,
+  timeoutMs = 4000,
+  { platform = process.platform, probe = (id) => REAL_KILL(id, 0), readStat = readProcStat } = {},
+) {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
     try {
-      process.kill(pid, 0);
+      probe(pid);
     } catch (err) {
       if (err.code === 'ESRCH') return true;
       throw err;
+    }
+    if (platform === 'linux') {
+      const stat = readStat(pid);
+      if (stat && isZombieOrDead(stat.state)) return true;
+      if (!stat) {
+        try {
+          probe(pid);
+        } catch (err) {
+          if (err.code === 'ESRCH') return true;
+          throw err;
+        }
+      }
     }
     if (performance.now() > deadline) return false;
     await sleep(25);
@@ -64,7 +82,7 @@ test('非法 input 在 spawn 前拒绝；监听器装配抛错也会回收进程
   const controller = new AbortController();
   t.mock.method(controller.signal, 'addEventListener', () => { throw reason; });
   await assert.rejects(runSubprocess(NODE, args, { signal: controller.signal }), (err) => err === reason);
-  if (POSIX) assert.throws(() => process.kill(spawn.mock.calls[0].result.pid, 0), { code: 'ESRCH' });
+  if (POSIX) assert.equal(groupAlive(spawn.mock.calls[0].result.pid), false);
   await sleep(150);
   await assert.rejects(fs.access(marker), { code: 'ENOENT' });
 });
@@ -133,13 +151,29 @@ async function runWithReadyGatedTimeout(t, cmd, args, opts, readyPattern) {
     return origClearTimeout(handle);
   };
 
-  try {
-    return await runSubprocess(cmd, args, opts);
-  } finally {
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
     globalThis.setTimeout = origSetTimeout;
     globalThis.clearTimeout = origClearTimeout;
     spawnMock.mock.restore();
     syncBuiltinESMExports();
+  };
+  t.after(() => {
+    restore();
+    if (capturedChild?.pid > 0) {
+      if (POSIX) {
+        try { REAL_KILL(-capturedChild.pid, 'SIGKILL'); } catch { /* 已退出 */ }
+      }
+      try { REAL_KILL(capturedChild.pid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
+  });
+
+  try {
+    return await runSubprocess(cmd, args, opts);
+  } finally {
+    restore();
   }
 }
 
@@ -151,17 +185,23 @@ test('超时：到点结束整棵进程树，孙进程也不留，错误里带 a
     killCalls.push({ pid, sig });
     return origKill(pid, sig);
   });
+  let childPid = 0;
   let grandchild = 0;
   t.after(() => {
     killMock.mock.restore();
+    if (childPid > 0) {
+      try { origKill(-childPid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
     if (grandchild > 0) {
       try { origKill(grandchild, 'SIGKILL'); } catch { /* 已退出 */ }
     }
   });
-  let childPid = 0;
   await assert.rejects(
     runWithReadyGatedTimeout(t, 'sh', ['-c', TREE_SCRIPT], { timeoutMs: 400, graceMs: 1500 }, /^\d+\r?\n/),
     (err) => {
+      if (Number.isInteger(err?.detail?.pid) && err.detail.pid > 0) childPid = err.detail.pid;
+      const pidMatch = /^(\d+)$/.exec(String(err?.detail?.stdout ?? '').trim());
+      if (pidMatch) grandchild = Number(pidMatch[1]);
       assert.ok(err instanceof SubprocessError);
       assert.equal(err.code, 'PROC_TIMEOUT');
       assert.equal(err.killError, null);
@@ -170,8 +210,6 @@ test('超时：到点结束整棵进程树，孙进程也不留，错误里带 a
       assert.equal(err.detail.exitCode, null);
       assert.equal(err.detail.signal, 'SIGTERM');
       assert.match(err.detail.stdout.trim(), /^\d+$/);
-      childPid = err.detail.pid;
-      grandchild = Number(err.detail.stdout.trim());
       return true;
     },
   );
@@ -194,9 +232,13 @@ test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束�
     killCalls.push({ pid, sig });
     return origKill(pid, sig);
   });
+  let childPid = 0;
   let grandchild = 0;
   t.after(async () => {
     killMock.mock.restore();
+    if (childPid > 0) {
+      try { origKill(-childPid, 'SIGKILL'); } catch { /* 已退出 */ }
+    }
     if (grandchild > 0) {
       try { origKill(grandchild, 'SIGKILL'); } catch { /* 已退出 */ }
     }
@@ -207,10 +249,9 @@ test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束�
     'trap \'printf term > "$TERM_MARKER"\' TERM',
     'sh -c \'trap "" TERM; echo "ready:$$"; exec sleep 30\' &',
     'gpid=$!',
-    'while :; do wait "$gpid"; done',
+    'while kill -0 "$gpid" 2>/dev/null; do wait "$gpid" || true; done',
   ].join('\n');
   const started = performance.now();
-  let childPid = 0;
   await assert.rejects(
     runWithReadyGatedTimeout(
       t,
@@ -220,15 +261,15 @@ test('超时：子进程忽略 SIGTERM 时，宽限期过后用 SIGKILL 结束�
       /^ready:\d+\r?\n/,
     ),
     (err) => {
+      if (Number.isInteger(err?.detail?.pid) && err.detail.pid > 0) childPid = err.detail.pid;
+      const m = /^ready:(\d+)$/.exec(String(err?.detail?.stdout ?? '').trim());
+      if (m) grandchild = Number(m[1]);
       assert.ok(err instanceof SubprocessError);
       assert.equal(err.code, 'PROC_TIMEOUT');
       assert.equal(err.killError, null);
       assert.equal(err.detail.exitCode, null);
       assert.equal(err.detail.signal, 'SIGKILL');
-      const m = /^ready:(\d+)$/.exec(err.detail.stdout.trim());
       assert.ok(m, `期望捕获 ready:<pid>，实际 stdout=${JSON.stringify(err.detail.stdout)}`);
-      childPid = err.detail.pid;
-      grandchild = Number(m[1]);
       return true;
     },
   );
@@ -378,4 +419,169 @@ test('timeoutMs、graceMs 与 maxBuffer 在启动前校验，拒绝负数与非�
   await assert.rejects(runSubprocess(NODE, [], { graceMs: -1 }), RangeError);
   await assert.rejects(runSubprocess(NODE, [], { graceMs: Math.floor((2_147_483_647 - 1000) / 3) + 1 }), RangeError);
   await assert.rejects(runSubprocess(NODE, [], { maxBuffer: -1 }), RangeError);
+});
+
+test('readProcStat、groupAlive 与 untilGone：Linux 排除 Z 态僵尸，保留非 Linux 与 ESRCH/EPERM 语义', async () => {
+  assert.deepEqual(readProcStat(42, () => '42 (node worker (v2)) Z 1 42 42 0 -1\n'), { state: 'Z', pgrp: 42 });
+  assert.deepEqual(readProcStat(43, () => '43 (my worker) S 42 42 42 0 -1\n'), { state: 'S', pgrp: 42 });
+  assert.equal(readProcStat(42, () => 'malformed'), null);
+  assert.equal(readProcStat(0, () => '0 (x) S 1 1 1'), null);
+
+  const fakeProc = (members, others = {}, tasks = {}) => ({
+    readdir: (dir) => {
+      if (dir === '/proc') return ['1', 'self', 'meminfo', ...Object.keys(members), ...Object.keys(others)];
+      const m = /^\/proc\/(\d+)\/task$/.exec(String(dir));
+      if (m) {
+        const entry = tasks[Number(m[1])];
+        if (typeof entry === 'function') return entry();
+        if (entry) return Object.keys(entry);
+      }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+    readFile: (p) => {
+      const taskMatch = /^\/proc\/(\d+)\/task\/(\d+)\/stat$/.exec(String(p));
+      if (taskMatch) {
+        const pid = Number(taskMatch[1]);
+        const tid = Number(taskMatch[2]);
+        const state = tasks[pid]?.[tid];
+        if (typeof state === 'function') return state();
+        if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        const pgrp = pid in members ? 42 : pid;
+        return `${tid} (worker (1)) ${state} 1 ${pgrp} ${pgrp} 0 -1\n`;
+      }
+      const pid = Number(String(p).split('/')[2]);
+      const state = members[pid] ?? others[pid];
+      if (typeof state === 'function') return state();
+      if (!state) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      const pgrp = pid in members ? 42 : pid;
+      return `${pid} (worker (1)) ${state} 1 ${pgrp} ${pgrp} 0 -1\n`;
+    },
+  });
+  const okProbe = () => {};
+  const errCode = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  const esrch = errCode('ESRCH');
+  const eperm = errCode('EPERM');
+
+  // 整组仅剩 Z 态僵尸（含组长已回收、仅余僵尸孙进程）：Linux 判为已终止
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z', 43: 'Z' }) }), false);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'Z' }) }), false);
+  // 组内仍有任一非僵尸成员：仍判存活
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z', 43: 'S' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'S' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'R' }) }), true);
+  // 主线程 Z 态但同进程仍有存活/不可读/畸形 task 线程、或 /proc 遇到非权限错误均保守判活；无关进程 EACCES 不误判活
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: 'S' } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 43: 'Z' }, {}, { 43: { 43: 'Z', 45: 'S' } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: 'X' } }) }), false);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: errCode('EACCES') }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: () => 'not-an-array' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: errCode('EACCES') } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, {}, { 42: { 42: 'Z', 44: () => '44 (worker' } }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, { 7: errCode('EMFILE') }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({ 42: 'Z' }, { 7: errCode('EACCES') }, { 42: { 42: 'Z' } }) }), false);
+  // ESRCH 判终止、EPERM 保守判活、非 Linux 不读 /proc、/proc 不可读或无成员时保守判活
+  assert.equal(groupAlive(42, { platform: 'linux', probe: esrch, ...fakeProc({ 42: 'S' }) }), false);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: eperm, ...fakeProc({ 42: 'Z' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'darwin', probe: okProbe, ...fakeProc({ 42: 'Z' }) }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, readdir: () => { throw new Error('EACCES'); } }), true);
+  assert.equal(groupAlive(42, { platform: 'linux', probe: okProbe, ...fakeProc({}, { 7: 'S' }) }), true);
+
+  let vanishedChecks = 0;
+  const vanishProbe = () => {
+    vanishedChecks += 1;
+    if (vanishedChecks >= 2) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  };
+  assert.equal(groupAlive(42, { platform: 'linux', probe: vanishProbe, ...fakeProc({}, { 7: 'S' }) }), false);
+
+  // untilGone 在 Linux 下把 Z 态僵尸视作已终止，非 Linux 保持按 ESRCH 判定
+  const readZombie = () => ({ state: 'Z', pgrp: 42 });
+  assert.equal(await untilGone(43, 100, { platform: 'linux', probe: okProbe, readStat: readZombie }), true);
+  assert.equal(await untilGone(43, 60, { platform: 'darwin', probe: okProbe, readStat: readZombie }), false);
+  await assert.rejects(untilGone(43, 60, { platform: 'linux', probe: eperm, readStat: readZombie }), { code: 'EPERM' });
+});
+
+test('Linux 实测与失败路径清理：Z 态僵尸进程组可无错收割，等待脚本不空转且异常收尾强杀子进程组', { skip: !POSIX, timeout: 15_000 }, async (t) => {
+  // 1. 验证外层等待循环在孙进程自然结束后立即退出，不会进入空转
+  const waitRes = await runSubprocess('sh', ['-c', 'sleep 0.05 & gpid=$!; while kill -0 "$gpid" 2>/dev/null; do wait "$gpid" || true; done'], { timeoutMs: 5_000 });
+  assert.equal(waitRes.ok, true);
+  assert.equal(waitRes.exitCode, 0);
+
+  // 2. 验证 runWithReadyGatedTimeout 的 t.after 在未等结算时即可还原全局定时器并强杀子进程组
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const subAfter = [];
+  const subT = { mock: t.mock, after: (fn) => subAfter.push(fn) };
+  t.after(async () => { while (subAfter.length) await subAfter.pop()(); });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-proc-after-'));
+  const gpidFile = path.join(dir, 'gpid');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const pending = runWithReadyGatedTimeout(
+    subT,
+    'sh',
+    ['-c', 'sleep 30 & printf "%s" "$!" > "$GPID_FILE"; echo ready; sleep 30'],
+    { timeoutMs: 20_000, graceMs: 500, env: { ...process.env, GPID_FILE: gpidFile } },
+    /^ready\r?\n/,
+  );
+  const deadline = performance.now() + 5_000;
+  let gpid = 0;
+  while (performance.now() < deadline) {
+    try {
+      const txt = (await fs.readFile(gpidFile, 'utf8')).trim();
+      if (/^\d+$/.test(txt)) { gpid = Number(txt); break; }
+    } catch { /* 尚未落盘 */ }
+    await sleep(20);
+  }
+  assert.ok(gpid > 0, '孙进程应已启动并写出 PID');
+  assert.notEqual(globalThis.setTimeout, origSetTimeout);
+  while (subAfter.length) await subAfter.pop()();
+  assert.equal(globalThis.setTimeout, origSetTimeout, 't.after 必须还原 setTimeout');
+  assert.equal(globalThis.clearTimeout, origClearTimeout, 't.after 必须还原 clearTimeout');
+  await pending.catch(() => {});
+  assert.equal(await untilGone(gpid, 3_000), true, 't.after 必须强杀整棵子进程组');
+
+  // 3. Linux 真机：构造未被父进程收尸的 Z 态僵尸进程组，确认 groupAlive/killProcessTree/untilGone 均判已终止
+  if (process.platform === 'linux') {
+    const zpidFile = path.join(dir, 'zpid');
+    const keeper = childProcess.spawn(
+      NODE,
+      ['-e', 'const { spawn } = require("node:child_process"); const fs = require("node:fs"); const z = spawn("sh", ["-c", "exec sleep 30"], { detached: true, stdio: "ignore" }); fs.writeFileSync(process.argv[1], String(z.pid)); process.kill(process.pid, "SIGSTOP");', zpidFile],
+      { stdio: 'ignore' },
+    );
+    let zpid = 0;
+    t.after(async () => {
+      if (zpid > 0) {
+        try { REAL_KILL(-zpid, 'SIGKILL'); } catch { /* 已退出 */ }
+      }
+      if (keeper.pid > 0) {
+        try { REAL_KILL(keeper.pid, 'SIGCONT'); } catch { /* 已退出 */ }
+        try { REAL_KILL(keeper.pid, 'SIGKILL'); } catch { /* 已退出 */ }
+        await untilGone(keeper.pid, 2_000);
+      }
+    });
+    const waitStop = performance.now() + 5_000;
+    while (performance.now() < waitStop) {
+      if (readProcStat(keeper.pid)?.state === 'T') break;
+      await sleep(20);
+    }
+    assert.equal(readProcStat(keeper.pid)?.state, 'T', 'keeper 必须进入 SIGSTOP 暂停态');
+    zpid = Number((await fs.readFile(zpidFile, 'utf8')).trim());
+    assert.ok(zpid > 0);
+    REAL_KILL(-zpid, 'SIGKILL');
+    const waitZombie = performance.now() + 3_000;
+    while (performance.now() < waitZombie) {
+      if (readProcStat(zpid)?.state === 'Z') {
+        const tids = await fs.readdir(`/proc/${zpid}/task`).catch(() => []);
+        const stats = await Promise.all(
+          tids.filter((id) => /^\d+$/.test(id)).map((id) => fs.readFile(`/proc/${zpid}/task/${id}/stat`, 'utf8').catch(() => '')),
+        );
+        if (stats.every((s) => { const c = s.lastIndexOf(')'); return c < 0 || isZombieOrDead(s.slice(c + 1).trim().split(/\s+/)[0]); })) break;
+      }
+      await sleep(20);
+    }
+    assert.equal(readProcStat(zpid)?.state, 'Z', '被杀后未收尸的子进程必须处于 Z 态');
+    assert.doesNotThrow(() => REAL_KILL(-zpid, 0), '内核对 Z 态僵尸进程组 kill(-pgid, 0) 仍返回成功');
+    assert.equal(groupAlive(zpid), false, '仅剩 Z 态僵尸的进程组必须判定为已终止');
+    await assert.doesNotReject(killProcessTree(zpid, { graceful: false, graceMs: 50 }));
+    assert.equal(await untilGone(zpid, 500), true, 'untilGone 必须把 Z 态僵尸判定为已终止');
+  }
 });
