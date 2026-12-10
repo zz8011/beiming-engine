@@ -38,6 +38,8 @@ export function createWorkbenchApp({
   initialRev = 1,
   initialShotId = 's01',
   cards = [],
+  cardsByShot = null,
+  initialSelectedShotId = null,
   debounceMs = PROBE_DEBOUNCE_MS,
   fetchImpl = globalThis.fetch,
   EventSourceImpl = globalThis.EventSource,
@@ -48,7 +50,17 @@ export function createWorkbenchApp({
 } = {}) {
   const framesState = createFramesState({ filmId, rev: initialRev });
   const eventsState = createEventsState({ filmId, rev: initialRev });
+  // 显式初始选中镜头（如 ?shot=）：Surface 1 选中与水合目标对齐，首个无关镜头的 frame.ready 不再劫持目标；
+  // 缺省（null）保留「首帧 frame.ready 自动选镜」的既有行为。
+  if (initialSelectedShotId != null && String(initialSelectedShotId)) framesState.selectedShotId = String(initialSelectedShotId);
   const audioMixer = createStemAudioMixer({ fps, AudioContextImpl });
+
+  // P1-1：按镜头索引的卡片表（Map / 普通对象）。未提供时沿用旧语义——同一份 cards 对所有镜头生效；
+  // 提供后切镜即换本镜头卡片，未知镜头回落空表单，绝不拿 A 镜头卡片往 B 镜头写补丁。
+  const shotCards = cardsByShot instanceof Map
+    ? new Map(cardsByShot)
+    : (isRecord(cardsByShot) ? new Map(Object.entries(cardsByShot)) : null);
+  const cardsForShot = (shotId) => (shotCards ? (shotCards.get(shotId) ?? []) : cards);
 
   let framesView = null;
   let eventsView = null;
@@ -66,7 +78,7 @@ export function createWorkbenchApp({
     shotId: initialShotId,
     baseRev: initialRev,
     frame: 0,
-    cards,
+    cards: cardsForShot(initialShotId),
     baseUrl,
     token,
     debounceMs,
@@ -89,10 +101,13 @@ export function createWorkbenchApp({
     if (shotId != null) framesState.selectedShotId = String(shotId);
     framesState.selectedFrame = cleanFrame;
     audioMixer.seekFrame(cleanFrame);
+    const targetShotId = framesState.selectedShotId ?? initialShotId;
     probeController.selectShot({
-      shotId: framesState.selectedShotId ?? initialShotId,
+      shotId: targetShotId,
       frame: cleanFrame,
       baseRev: Math.max(framesState.rev, eventsState.rev),
+      // 切镜同步换卡片：表单控件、准星相机卡与提交目标 shotId 严格同源。
+      cards: cardsForShot(targetShotId),
     });
     renderAll();
   }
@@ -181,8 +196,8 @@ export function createWorkbenchApp({
       });
     }
     if (s3) {
+      // 表单卡片直接读 probeController.cards（见 mountProbeSurface），与提交目标同源，不再另存一份静态数组。
       probeView = mountProbeSurface(s3, probeController, {
-        cards,
         onCommitClick: () => {
           commitProbe().catch(() => { /* surfaced via lastConflict/state */ });
         },
@@ -195,7 +210,10 @@ export function createWorkbenchApp({
     eventsState,
     audioMixer,
     probeController,
-    cards: Array.isArray(cards) ? cards : [],
+    // 当前镜头的卡片：与 probeController / Surface 3 表单严格同源，随切镜同步更换。
+    get cards() {
+      return probeController.cards;
+    },
     handleEvent,
     selectFrame,
     jumpToQaTarget,
@@ -239,18 +257,25 @@ const HYDRATE_TIMEOUT_MS = 8000;
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
- * EXP-PR116-P2-1：从 `GET /v1/films/:id?view=explain` 的响应提取首个（或指定）镜头的 cards 与当前 rev。
+ * EXP-PR116-P2-1：从 `GET /v1/films/:id?view=explain` 的响应提取首个（或指定）镜头的 cards 与当前 rev，
+ * 并带上按镜头索引的卡片表 cardsByShot（Map，镜头 ID 不经原型链查表）供切镜同步换卡片。
  * 响应不合规一律返回 null（调用方回落空 cards 冷启动）；非法卡片条目绝不进入工作台。
  */
 export function hydrateFromExplain(body, { shotId = null } = {}) {
   if (!isRecord(body) || body.ok === false || !Array.isArray(body.shots)) return null;
-  const shot = body.shots.find((s) => isRecord(s) && s.id === shotId) ?? body.shots.find(isRecord) ?? null;
+  const validCards = (list) => (Array.isArray(list)
+    ? list.filter((card) => isRecord(card) && typeof card.use === 'string' && card.use.trim() !== '')
+    : []);
+  const shots = body.shots.filter(isRecord);
+  const shot = shots.find((entry) => entry.id === shotId) ?? shots[0] ?? null;
   if (!shot) return null;
-  const cards = Array.isArray(shot.cards)
-    ? shot.cards.filter((card) => isRecord(card) && typeof card.use === 'string' && card.use.trim() !== '')
-    : [];
+  const cards = validCards(shot.cards);
   const rev = Number.isInteger(body.rev) && body.rev > 0 ? body.rev : 1;
-  return { rev, shotId: typeof shot.id === 'string' && shot.id ? shot.id : 's01', cards };
+  const hasId = typeof shot.id === 'string' && Boolean(shot.id);
+  const cardsByShot = new Map(shots.flatMap((entry) => (typeof entry.id === 'string' && entry.id ? [[entry.id, validCards(entry.cards)]] : [])));
+  // 无合法 ID 的镜头无法按镜头索引：沿用旧归并口径，把水合出的卡片记在 s01 下。
+  if (!hasId) cardsByShot.set('s01', cards);
+  return { rev, shotId: hasId ? shot.id : 's01', cards, cardsByShot };
 }
 
 /** 带令牌（如提供）拉取 explain 并限时：水合失败一律返回 null，绝不阻断工作台挂载。 */
@@ -282,6 +307,7 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
   const params = new URLSearchParams(search);
   const filmId = params.get('film') ?? 'demo';
   const token = params.get('token') ?? '';
+  const requestedShotId = params.get('shot');
   // ?token= 只读一次即从地址栏清洗：不留在历史记录、截图与分享出去的链接里；内存中的 token 继续用于 API 鉴权。
   if (token && params.has('token') && typeof globalThis.history?.replaceState === 'function') {
     params.delete('token');
@@ -291,14 +317,21 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
   }
   // EXP-PR116-P2-1：先水合再挂载——浏览器直开 /workbench/?film= 不再恒以 cards=[] / rev=1 冷启动。
   const hydrated = filmId
-    ? await fetchFilmExplain({ fetchImpl, filmId, token, shotId: params.get('shot'), timeoutMs: hydrateTimeoutMs })
+    ? await fetchFilmExplain({ fetchImpl, filmId, token, shotId: requestedShotId, timeoutMs: hydrateTimeoutMs })
     : null;
   const app = createWorkbenchApp({
     rootEl,
     filmId,
     token,
     fetchImpl,
-    ...(hydrated ? { initialRev: hydrated.rev, initialShotId: hydrated.shotId, cards: hydrated.cards } : {}),
+    ...(hydrated ? {
+      initialRev: hydrated.rev,
+      initialShotId: hydrated.shotId,
+      cards: hydrated.cards,
+      cardsByShot: hydrated.cardsByShot,
+      // 只有 ?shot= 确实命中水合镜头才固定初始选中，首个无关镜头的 frame.ready 不得劫持它；否则保留首帧自动选镜。
+      initialSelectedShotId: requestedShotId === hydrated.shotId ? requestedShotId : null,
+    } : {}),
   });
   if (filmId) app.connect();
   return app;
