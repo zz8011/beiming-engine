@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFile, link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import * as coreBake from '../../../core/backends/blender/bake.mjs';
@@ -74,12 +74,12 @@ test('bakeAssembly 参数校验与显式 env 注入在无效 Blender 路径下�
   await assert.rejects(() => bakeAssembly({ recipe: null, meshes: sampleMeshes, engine: 'python' }), TypeError);
 
   const missing = join(dir, 'missing-blender');
-  const injectedEnv = { ...process.env, BLENDER_BIN: missing, BEIMING_BLENDER: missing };
+  const injectedEnv = { PATH: dirname(fixturePython()), BLENDER_BIN: missing, BEIMING_BLENDER: missing };
   await assert.rejects(
     () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender', env: injectedEnv }),
     /Blender not found/,
   );
-  const fallback = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'auto', pythonBin: fixturePython(), env: injectedEnv });
+  const fallback = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'auto', env: injectedEnv });
   assert.equal(fallback.parts.pad.touched, true);
 
   const badDoc = join(dir, 'bad.json');

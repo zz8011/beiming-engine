@@ -244,6 +244,8 @@
     }
   ],
   "systemVars": [
+    "NODE_PRESERVE_SYMLINKS",
+    "NODE_OPTIONS",
     "HOME",
     "PATH",
     "Path",

@@ -1622,7 +1622,7 @@ function buildOssRules(extraTerms = []) {
   const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
   const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
   const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
-  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;]|,(?![^\s,\[\]'"\x60]+['"\x60]))`, 'g');
+  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;?#<>]|,(?!(?<=(?<quote>['"\x60])[^'"\x60\s,]*,)(?!(?:packages|\.\.?)[/\\])[\p{L}\p{N}._+-]+[/\\][\p{L}\p{N}._+/\\-]+\k<quote>))`, 'gu');
   const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
   const closedRepo = new RegExp(`github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`, 'gi');
   return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };

@@ -125,7 +125,7 @@ async function materializeOmitDev(root) {
 }
 
 /** 在隔离布局里起一个 node 子进程加载本卡并求值，回传 {ok, text} 或 {ok:false, code, message}。 */
-function evaluateInIsolation(root, cardDir, flags = []) {
+function evaluateInIsolation(root, cardDir, flags = [], nodeEnv = {}) {
   const script = `
     const { evaluate } = await import(process.argv[1]);
     try {
@@ -133,7 +133,11 @@ function evaluateInIsolation(root, cardDir, flags = []) {
     } catch (error) {
       process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null, message: String(error?.message).slice(0, 300) }));
     }`;
-  return JSON.parse(execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, PART], { cwd: root, encoding: 'utf8' }));
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PRESERVE_SYMLINKS;
+  Object.assign(env, nodeEnv);
+  return JSON.parse(execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, PART], { cwd: root, env, encoding: 'utf8' }));
 }
 
 test('P1-2：node_modules 里没有 beiming-forma-3d（npm ci --omit=dev）时，仍加载随源码交付的 Forma 并求值水密零件', async (t) => {
@@ -169,15 +173,23 @@ test('保留符号链接时仅沿逻辑祖先解析 Forma', async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const { cardDir } = await materializeOmitDev(join(root, 'logical'));
   const physical = join(root, 'physical');
-  const physicalCard = join(physical, 'card');
-  await mkdir(physicalCard, { recursive: true });
+  const { cardDir: physicalCard } = await materializeOmitDev(physical);
   await mkdir(join(physical, INSTALLED_PKG), { recursive: true });
-  await copyFile(join(cardDir, 'index.mjs'), join(physicalCard, 'index.mjs'));
   await rm(cardDir, { recursive: true });
   await symlink(physicalCard, cardDir, 'junction');
-  const obs = evaluateInIsolation(root, cardDir, ['--preserve-symlinks']);
-  assert.equal(obs.ok, true, JSON.stringify(obs));
-  assert.match(obs.text, /WT=ok/);
+  for (const [flags, env] of [
+    [['--preserve-symlinks'], {}],
+    [[], { NODE_OPTIONS: '--preserve-symlinks' }],
+    [[], { NODE_OPTIONS: '--trace-warnings "--preserve-symlinks"' }],
+    [[], { NODE_PRESERVE_SYMLINKS: '1' }],
+  ]) {
+    const obs = evaluateInIsolation(root, cardDir, flags, env);
+    assert.equal(obs.ok, true, JSON.stringify({ flags, env, obs }));
+    assert.match(obs.text, /WT=ok/);
+  }
+  const mainOnly = evaluateInIsolation(root, cardDir, [], { NODE_OPTIONS: '--preserve-symlinks-main' });
+  assert.equal(mainOnly.code, 'ERR_MODULE_NOT_FOUND', JSON.stringify(mainOnly));
+  assert.match(mainOnly.message, /beiming-forma-3d/);
 });
 
 test('物理祖先检查包条目时原样传播读取错误', async (t) => {
@@ -197,9 +209,11 @@ test('物理祖先检查包条目时原样传播读取错误', async (t) => {
     };
     syncBuiltinESMExports();
   `);
-  const obs = evaluateInIsolation(root, cardDir, ['--import', pathToFileURL(hook).href]);
-  assert.equal(obs.code, 'EACCES', JSON.stringify(obs));
-  assert.equal(obs.message, 'physical-entry');
+  for (const env of [{ NODE_OPTIONS: '--preserve-symlinks-main' }, { NODE_OPTIONS: '--title="x --preserve-symlinks y"' }, { NODE_PRESERVE_SYMLINKS: 'true' }]) {
+    const obs = evaluateInIsolation(root, cardDir, ['--import', pathToFileURL(hook).href], env);
+    assert.equal(obs.code, 'EACCES', JSON.stringify({ env, obs }));
+    assert.equal(obs.message, 'physical-entry');
+  }
 });
 
 test('P1-2：Forma 模块内部的错误原样抛出，不被「包缺失才回退」吞掉', async (t) => {

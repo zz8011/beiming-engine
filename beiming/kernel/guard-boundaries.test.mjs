@@ -77,7 +77,19 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
   const safeSibling = 'core/backends/raea-tools-ref.mjs';
   const cleanCore = 'core/kernel/clean.mjs';
   const raeaPath = ['packages', 'raea'].join('/');
+  const references = {
+    'core/backends/list.yaml': `sources: [${raeaPath},artist's-assets]`,
+    'core/backends/map.yaml': `sources: {a: ${raeaPath},b:"x"}`,
+    'core/backends/call.mjs': `run(${raeaPath},k="v")`,
+    'core/backends/paths.yaml': `sources: "${raeaPath},packages/audio"`,
+    'core/backends/relative.yaml': `sources: "${raeaPath},../other"`,
+    'core/backends/query.mjs': `import("${raeaPath}?raw")`,
+    'core/backends/fragment.yaml': `source: ${raeaPath}#readme`,
+    'core/backends/angle.yaml': `<${raeaPath}>`,
+    'core/backends/tag.yaml': `${raeaPath}</code>`,
+  };
   writeFixtures(root, {
+    ...references,
     [cleanCore]: 'export const ok = 1;\n',
     [badCore]: `export const dir = '${raeaPath}';\n`,
     [badAudio]: `export const src = '${raeaPath}/src';\n`,
@@ -89,7 +101,7 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
     [bareComma]: `sources: ${raeaPath},\n`,
     [safeYaml]: ['模型/file', '+tools/file', ',tools/file'].map((suffix) => `- "${raeaPath}${suffix}"`).join('\n'),
     [badYamlColon]: `${raeaPath}: enabled\n`,
-    [safeSibling]: `export const tools = '${raeaPath}-tools';\nexport const toolFile = '${raeaPath}-tools/x.mjs';\nexport const v2 = '${raeaPath}_v2';\nexport const n2 = '${raeaPath}2';\n`,
+    [safeSibling]: `export const tools = '${raeaPath}-tools';\nexport const toolFile = '${raeaPath}-tools/x.mjs';\nexport const v2 = '${raeaPath}_v2';\nexport const n2 = '${raeaPath}2';\nexport const size = "./${raeaPath},tools/file".length;\n`,
     'packages/raea/internal.mjs': `export const selfDir = '${raeaPath}';\n`,
   });
   const result = checkArchitecture(root, { releaseOss: true, python: false });
@@ -100,7 +112,7 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
   assert.ok(result.problems.some((p) => p.file === badYaml && p.rule === 'oss-fsl-boundary'));
   assert.ok(result.problems.some((p) => p.file === badYamlComma && p.rule === 'oss-fsl-boundary'));
   assert.ok(result.problems.some((p) => p.file === badYamlColon && p.rule === 'oss-fsl-boundary'));
-  for (const file of [compactFlow, bareComma]) assert.ok(result.problems.some((p) => p.file === file && p.rule === 'oss-fsl-boundary'), file);
+  for (const file of [compactFlow, bareComma, ...Object.keys(references)]) assert.ok(result.problems.some((p) => p.file === file && p.rule === 'oss-fsl-boundary'), file);
   assert.ok(!result.problems.some((p) => p.file === safeYaml));
   assert.ok(!result.problems.some((p) => p.file === safeSibling));
   assert.ok(!result.problems.some((p) => p.file === cleanCore));
