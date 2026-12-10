@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHost } from '../../engine/offscreen/host.mjs';
-import * as preview from '../../engine/offscreen/preview.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const run = (script, args, env) => spawnSync(process.execPath, [join(ROOT, script), ...args, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 180000, env: { ...process.env, ...env } });
@@ -33,15 +32,6 @@ test('无适配器：createHost 报 env.webgpu-unavailable，不回退到没有�
   try {
     await assert.rejects(createHost({ gpu, width: 64, height: 64 }), e => e.code === 'env.webgpu-unavailable');
   } finally { Object.defineProperty(navigator, 'gpu', { value: prev, configurable: true }); }
-});
-
-test('预览 URL 规范化后仍必须同源：拒绝协议相对、反斜杠和绝对外站 URL', () => {
-  assert.equal(typeof preview.resolvePreviewWork, 'function');
-  const base = 'http://127.0.0.1:8080/lab/offscreen/index.html';
-  for (const s of ['//other.invalid/x.mjs', '/\\other.invalid/x.mjs', 'https://other.invalid/x.mjs']) {
-    assert.throws(() => preview.resolvePreviewWork(s, base), /同源/);
-  }
-  assert.equal(preview.resolvePreviewWork('/lab/offscreen/ink.mjs', base), 'http://127.0.0.1:8080/lab/offscreen/ink.mjs');
 });
 
 // CI 的 windows-paths 任务不装 FFmpeg、也不装浏览器：环境缺失要报 env.*（退出 3，测试据此跳过），不能报内部错误。

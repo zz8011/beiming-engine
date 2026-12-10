@@ -5,7 +5,6 @@ export { openFileSink, openEncoderSink, openSink, startEncoderSink } from './sin
 export * from './audio.mjs';
 export * from './deliver.mjs';
 export { composeMixedFilm, measureOverlayAnchorCenter, renderAnchoredOverlayFrames } from './mixed.mjs';
-export { composeLayerLookFilm } from './layer-look.mjs';
 export { bakeAgxLut, SHAPER } from './lut/bake-agx.mjs';
 export { ensureViewChain } from './lut/view-chain.mjs';
 export * from './profiles.mjs';
