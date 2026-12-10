@@ -178,15 +178,17 @@ def try_lock_exclusive(fd: int) -> bool | None:
     POSIX 用 flock；Windows 没有 fcntl，改用 msvcrt 字节锁——锁的是 fd 当前偏移起的 1 字节，所以先回到偏移 0。
     两者都随进程退出自动释放，不会留死锁。
     只有锁竞争（errno 在 _LOCK_CONTENTION_ERRNOS 里）算"被占着"；其余 OSError 是真故障，原样上抛。
+    回到偏移 0 这一步放在锁竞争判定之外：它抛出的 OSError 一律原样上抛，不重试。
     """
+    if fcntl is None:
+        if msvcrt is None:
+            return None
+        os.lseek(fd, 0, os.SEEK_SET)
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elif msvcrt is not None:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         else:
-            return None
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
     except OSError as err:
         if err.errno not in _LOCK_CONTENTION_ERRNOS:
             raise
