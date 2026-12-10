@@ -1,15 +1,22 @@
 // B 路线构建安装目录端到端测试，cargo 与 bun 使用本地替身。
 // 主题样式表 engine/cli/template/theme.css：源码里缺失时在 cargo build 之前拒绝；暂存后的 sha256 写进构建清单 themeSha256，
 // 装好之后缺文件 / 被篡改 / 清单缺字段都过不了 resolveRuntime。
+// resolveRuntime 给安装目录里的文件算 sha256 时只认普通文件（管道 / 目录 / 设备 / 末级符号链接一律拒收且不卡住），
+// 清单字段畸形（例如自带非函数 toString 的对象）报清单错 exit 3，而不是 TypeError exit 1。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { INSTALL_MARK, assertReplaceable, binaryFileName, buildRuntime, bundleLibName, resolveRuntime } from '../../engine/native/runtime.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { INSTALL_MARK, REPO_ROOT, assertReplaceable, binaryFileName, buildRuntime, bundleLibName, hashSdkTree, loadLock, platformKey, resolveRuntime, sha256RegularFile } from '../../engine/native/runtime.mjs';
+import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
+
+const ENTRY = fileURLToPath(new URL('../../engine/native/runtime.mjs', import.meta.url));
+const sha = buf => createHash('sha256').update(buf).digest('hex');
 
 test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（exit 2）；端到端模拟构建跳过失效链接并在仓外跑 bun install', async () => {
   const work = mkdtempSync(join(tmpdir(), 'bne-build-'));
@@ -172,6 +179,126 @@ test('assertReplaceable 与 buildRuntime：非空非标记目录拒绝覆盖（e
     );
     assert.equal(existsSync(join(destDir, INSTALL_MARK)), true, '失败后旧构建目录必须原样保留');
     assert.equal(readdirSync(work).some(f => f.includes('.part-')), false, '失败后不得残留 .part 临时目录');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// 手工搭一套最小的已安装运行时（落盘布局与 build 一致），专测 resolveRuntime 给文件算哈希时的守卫
+function makeInstalledRuntime(work, { sourceTree = 'a'.repeat(40), version = '0.1.0-checkout' } = {}) {
+  const prefix = join(work, 'rt');
+  const binDir = join(prefix, 'bin');
+  const shareDir = join(prefix, 'share', 'beiming_raea');
+  const sdkSrc = join(shareDir, 'sdk', 'raea', 'src');
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(sdkSrc, { recursive: true });
+  writeFileSync(join(sdkSrc, 'index.ts'), 'export const ok = true;\n');
+  const exe = join(binDir, binaryFileName());
+  writeFileSync(exe, '#!/bin/sh\necho usage\n');
+  chmodSync(exe, 0o755);
+  const libFile = join(binDir, bundleLibName());
+  writeFileSync(libFile, 'fake-bundle-lib');
+  writeFileSync(join(shareDir, 'VERSION'), `${version}\n`);
+  const themeFile = join(shareDir, THEME_ASSET);
+  mkdirSync(dirname(themeFile), { recursive: true });
+  writeFileSync(themeFile, ':root { --brand: red; }\n');
+  const manifest = {
+    schemaVersion: 2,
+    sourceDir: 'packages/raea',
+    sourceTree,
+    version,
+    platform: platformKey(),
+    binaryName: 'beiming-raea',
+    bundleLibName: bundleLibName(),
+    binarySha256: sha(readFileSync(exe)),
+    bundleSha256: sha(readFileSync(libFile)),
+    sdkSha256: hashSdkTree(join(shareDir, 'sdk')),
+    themeSha256: sha(readFileSync(themeFile)),
+    builtAt: '2026-12-07T00:00:00.000Z',
+  };
+  const manifestBody = JSON.stringify(manifest, null, 2) + '\n';
+  const manifestPath = join(prefix, INSTALL_MARK);
+  writeFileSync(manifestPath, manifestBody);
+  const lock = { schemaVersion: 2, sourceDir: 'packages/raea', binaryName: 'beiming-raea', version, sourceTree };
+  return { prefix, exe, libFile, themeFile, themeBody: ':root { --brand: red; }\n', manifest, manifestBody, manifestPath, lock };
+}
+
+test('哈希守卫：只给普通文件算 sha256（管道 / 目录 / 设备 / 末级符号链接一律 exit 3 且不卡住），清单字段畸形报清单错而不是 TypeError', { timeout: 30_000 }, async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-hash-'));
+  try {
+    const f = makeInstalledRuntime(work);
+    const resolve = (env = { RAEA_BIN: f.exe }) => resolveRuntime({ env, lock: f.lock, sourceTree: f.manifest.sourceTree });
+    const runtimeHashRejected = note => assert.rejects(resolve(), e => e.exitCode === EXIT.ENV && e.code === 'env.runtime-hash', note);
+
+    // 基线：必须相对一个能通过的夹具，否则「全部拒收」毫无意义
+    assert.equal((await resolve()).verified, true);
+
+    if (process.platform !== 'win32') {
+      // 直接单测守卫函数：普通文件算得对；目录、没有写端的管道、设备、符号链接（含失效链接）全部拒收
+      assert.equal(await sha256RegularFile(f.themeFile), f.manifest.themeSha256);
+      const fifo = join(work, 'pipe');
+      execFileSync('mkfifo', ['-m', '600', fifo]);
+      const twin = join(work, 'twin.css');
+      writeFileSync(twin, f.themeBody);
+      const link = join(work, 'link.css');
+      const dangling = join(work, 'dangling.css');
+      symlinkSync(twin, link);
+      symlinkSync(join(work, 'no-such-target'), dangling);
+      for (const bad of [work, fifo, '/dev/null', '/dev/zero', link, dangling]) {
+        await assert.rejects(sha256RegularFile(bad), /普通文件|符号链接/, `${bad} 不是普通文件`);
+      }
+
+      // theme.css 换成内容完全相同的符号链接：哈希本会对得上，仍按符号链接拒收；换回普通文件后恢复通过
+      rmSync(f.themeFile);
+      symlinkSync(twin, f.themeFile);
+      await runtimeHashRejected('theme.css 是符号链接');
+      assert.equal(existsSync(twin), true, '拒收符号链接不得动它指向的文件');
+      // theme.css 换成没有写端的管道：阻塞打开会永远卡在 open，必须在 fstat 处立刻拒收
+      rmSync(f.themeFile);
+      execFileSync('mkfifo', ['-m', '600', f.themeFile]);
+      await runtimeHashRejected('theme.css 是管道');
+      rmSync(f.themeFile);
+      writeFileSync(f.themeFile, f.themeBody);
+      // 配套动态库换成符号链接（指向内容完全相同的普通文件）同样拒收
+      writeFileSync(join(work, 'twin-lib'), 'fake-bundle-lib');
+      rmSync(f.libFile);
+      symlinkSync(join(work, 'twin-lib'), f.libFile);
+      await runtimeHashRejected('动态库是符号链接');
+      rmSync(f.libFile);
+      writeFileSync(f.libFile, 'fake-bundle-lib');
+      assert.equal((await resolve()).verified, true, '恢复成普通文件后必须重新通过校验');
+
+      // RAEA_BIN 本身指向管道：不能卡住，按 env.bad-runtime 拒绝
+      const fifoBin = join(dirname(f.exe), 'pipe-bin');
+      execFileSync('mkfifo', ['-m', '755', fifoBin]);
+      await assert.rejects(resolve({ RAEA_BIN: fifoBin }), e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime');
+    }
+
+    // 清单字段是自带非函数 toString 的畸形对象：要报清单错 exit 3 并把原值写进文案，而不是 TypeError exit 1
+    for (const [field, code] of [
+      ['themeSha256', 'env.runtime-hash'],
+      ['binarySha256', 'env.runtime-hash'],
+      ['bundleSha256', 'env.runtime-hash'],
+      ['bundleLibName', 'env.runtime-hash'],
+      ['sdkSha256', 'env.runtime-hash'],
+      ['sourceTree', 'env.runtime-stale'],
+    ]) {
+      writeFileSync(f.manifestPath, JSON.stringify({ ...f.manifest, [field]: { toString: 5 } }, null, 2) + '\n');
+      await assert.rejects(resolve(), e => e.exitCode === EXIT.ENV && e.code === code && /toString/.test(e.message), `清单 ${field} 畸形`);
+    }
+    writeFileSync(f.manifestPath, f.manifestBody);
+    assert.equal((await resolve()).verified, true, '清单恢复后必须重新通过校验');
+
+    // 命令行同样：清单 themeSha256 畸形 → status exit 3（env.runtime-hash），stderr 是规范的错误行而不是 TypeError 堆栈
+    const lock = await loadLock();
+    const g = makeInstalledRuntime(work, { sourceTree: lock.sourceTree, version: lock.version });
+    writeFileSync(g.manifestPath, JSON.stringify({ ...g.manifest, themeSha256: { toString: 5 } }, null, 2) + '\n');
+    const st = spawnSync(process.execPath, [ENTRY, 'status'], {
+      encoding: 'utf8', env: { ...process.env, RAEA_BIN: g.exe }, cwd: REPO_ROOT, timeout: 60000,
+    });
+    assert.equal(st.status, EXIT.ENV, st.stderr);
+    assert.match(st.stderr, /^错误\[env\.runtime-hash\].*toString/m);
+    assert.doesNotMatch(st.stderr, /TypeError/);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

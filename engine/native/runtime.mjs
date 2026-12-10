@@ -18,16 +18,19 @@
 // 代码里：
 //   computeSourceTree(root, sourceDir) → 40 位 hex git tree 哈希（临时 GIT_INDEX_FILE 计算，与 HEAD:<sourceDir> 一致且能感知未提交改动）
 //   resolveRuntime({ env, cwd, root, lock, sourceTree }) → { exe, real, version, versionFile, manifestFile, sourceTree, platform, binarySha256, bundleSha256, sdkSha256, themeSha256, lock, verified, problems }
+//   sha256RegularFile(path) → 安装目录里普通文件的 sha256（单 fd：O_NONBLOCK 打开 → fstat 只认普通文件 → 从同一 fd 流式读；
+//                                 管道 / 目录 / 设备 / 末级符号链接一律拒收，不会卡在 open 或读入无界流）
 //   缺失、源码树漂移、构建过期、版本或哈希不符 → exit 3（env.*）。
 // 退出码：0 · 2 用法错误 · 3 运行时 / 源码 / 工具缺失或核对失败 · 124 构建超时。
-import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { access, chmod, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createReadStream, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { THEME_ASSET, hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
 export { hashSdkTree };
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File, spawnStream, warn } from './cli.mjs';
+import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, spawnStream, warn } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -88,6 +91,38 @@ function isSameOrInside(child, parent, platform = process.platform) {
 
 async function isRegularFile(p) {
   try { return (await stat(p)).isFile(); } catch { return false; }
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+// O_NONBLOCK：管道 / 设备不会卡在 open；O_NOFOLLOW：lstat 之后、open 之前被换成符号链接也打不开。两个标志 Windows 都没有，按 0 处理
+const HASH_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
+
+// 给运行时安装目录里的文件算 sha256，全程只用一个 fd：先以非阻塞方式打开，对同一个 fd 做 fstat 只认普通文件，再从这个 fd 流式读。
+// 管道（阻塞打开会永远等写端）、目录、设备（读入无界流）与末级符号链接（内容可能在安装目录之外）一律拒收；
+// 可执行文件、配套动态库与主题样式表的哈希都走这里。
+export async function sha256RegularFile(p) {
+  let handle;
+  try {
+    if ((await lstat(p).catch(() => null))?.isSymbolicLink()) throw new Error(`是符号链接，不是普通文件：${p}`);
+    handle = await open(p, HASH_OPEN_FLAGS);
+    if (!(await handle.stat()).isFile()) throw new Error(`不是普通文件：${p}`);
+    const hash = createHash('sha256');
+    await new Promise((resolve, reject) => {
+      createReadStream('', { fd: handle.fd, autoClose: false, highWaterMark: 1024 * 1024 })
+        .on('data', d => hash.update(d)).on('end', resolve).on('error', reject);
+    });
+    return hash.digest('hex');
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
+// 构建清单来自磁盘，字段可能是任意 JSON：进报错文案前统一安全转字符串。
+// 畸形值自带非函数 toString 时，直接模板插值会抛 TypeError，把该报 exit 3 的清单错变成 exit 1。
+function manifestValueText(value) {
+  if (value === undefined || value === null || value === '') return '缺失';
+  if (typeof value === 'string') return value;
+  try { return JSON.stringify(value) ?? String(value); } catch { return `<${typeof value}>`; }
 }
 
 export function platformKey(platform = process.platform, arch = process.arch) {
@@ -185,7 +220,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
     throw fail(EXIT.ENV, 'bad-runtime', `运行时构建清单格式非法：${manifestFile}`, BUILD_HINT);
   }
   if (meta.sourceTree !== liveSourceTree) {
-    throw fail(EXIT.ENV, 'runtime-stale', `RAEA_BIN 构建时的源码树哈希 ${meta.sourceTree || '缺失'} 与当前 ${sourceDir}（${liveSourceTree}）不一致（运行时已过期）`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'runtime-stale', `RAEA_BIN 构建时的源码树哈希 ${manifestValueText(meta.sourceTree)} 与当前 ${sourceDir}（${liveSourceTree}）不一致（运行时已过期）`, BUILD_HINT);
   }
   const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
   let version;
@@ -197,27 +232,32 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   if (version !== lock.version) {
     throw fail(EXIT.ENV, 'runtime-version', `runtime.lock.json 锁定版本是 ${lock.version}，RAEA_BIN 是 ${version}`, BUILD_HINT);
   }
-  const binarySha256 = await sha256File(real);
-  if (typeof meta.binarySha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.binarySha256) || meta.binarySha256 !== binarySha256) {
-    throw fail(EXIT.ENV, 'runtime-hash', `RAEA_BIN 的 sha256 ${binarySha256} 与构建清单记录 ${meta.binarySha256 || '缺失'} 不符（可执行文件被替换或改动过）`, BUILD_HINT);
+  let binarySha256;
+  try {
+    binarySha256 = await sha256RegularFile(real);
+  } catch {
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的不是普通文件或无法读取：${real}`, BUILD_HINT);
+  }
+  if (typeof meta.binarySha256 !== 'string' || !HEX64.test(meta.binarySha256) || meta.binarySha256 !== binarySha256) {
+    throw fail(EXIT.ENV, 'runtime-hash', `RAEA_BIN 的 sha256 ${binarySha256} 与构建清单记录 ${manifestValueText(meta.binarySha256)} 不符（可执行文件被替换或改动过）`, BUILD_HINT);
   }
   const expectedBundleLib = bundleLibName();
   if (meta.bundleLibName !== expectedBundleLib) {
-    throw fail(EXIT.ENV, 'runtime-hash', `构建清单的 bundleLibName（${meta.bundleLibName || '缺失'}）与当前平台期望值 ${expectedBundleLib} 不符`, BUILD_HINT);
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单的 bundleLibName（${manifestValueText(meta.bundleLibName)}）与当前平台期望值 ${expectedBundleLib} 不符`, BUILD_HINT);
   }
-  if (typeof meta.bundleSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.bundleSha256)) {
-    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的配套动态库 sha256（${meta.bundleSha256 || '缺失'}）`, BUILD_HINT);
+  if (typeof meta.bundleSha256 !== 'string' || !HEX64.test(meta.bundleSha256)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的配套动态库 sha256（${manifestValueText(meta.bundleSha256)}）`, BUILD_HINT);
   }
   const libFile = join(dirname(real), expectedBundleLib);
   if (!existsSync(libFile)) {
     throw fail(EXIT.ENV, 'runtime-hash', `缺少配套动态库 ${libFile}`, BUILD_HINT);
   }
-  const bundleSha256 = await sha256File(libFile);
+  const bundleSha256 = await sha256RegularFile(libFile);
   if (bundleSha256 !== meta.bundleSha256) {
     throw fail(EXIT.ENV, 'runtime-hash', `配套动态库 ${basename(libFile)} 的 sha256 ${bundleSha256} 与构建清单记录 ${meta.bundleSha256} 不符`, BUILD_HINT);
   }
-  if (typeof meta.sdkSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.sdkSha256)) {
-    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的 SDK 完整性哈希（${meta.sdkSha256 || '缺失'}）`, BUILD_HINT);
+  if (typeof meta.sdkSha256 !== 'string' || !HEX64.test(meta.sdkSha256)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的 SDK 完整性哈希（${manifestValueText(meta.sdkSha256)}）`, BUILD_HINT);
   }
   const sdkDir = join(prefix, 'share', 'beiming_raea', 'sdk');
   let sdkSha256;
@@ -234,12 +274,12 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
   const themeFile = join(prefix, 'share', 'beiming_raea', THEME_ASSET);
   let themeSha256;
   try {
-    themeSha256 = await sha256File(themeFile);
+    themeSha256 = await sha256RegularFile(themeFile);
   } catch {
     throw fail(EXIT.ENV, 'runtime-hash', `缺少或无法读取运行时主题样式表 ${themeFile}`, BUILD_HINT);
   }
-  if (typeof meta.themeSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.themeSha256)) {
-    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的主题样式表 sha256（${meta.themeSha256 || '缺失'}）`, BUILD_HINT);
+  if (typeof meta.themeSha256 !== 'string' || !HEX64.test(meta.themeSha256)) {
+    throw fail(EXIT.ENV, 'runtime-hash', `构建清单缺少有效的主题样式表 sha256（${manifestValueText(meta.themeSha256)}）`, BUILD_HINT);
   }
   if (themeSha256 !== meta.themeSha256) {
     throw fail(EXIT.ENV, 'runtime-hash', `运行时主题样式表 ${themeFile} 的 sha256 ${themeSha256} 与构建清单记录 ${meta.themeSha256} 不符（主题被改动或残缺）`, BUILD_HINT);
@@ -406,7 +446,7 @@ export async function buildRuntime({
     log('暂存 SDK 并安装依赖到仓外缓存……');
     await stageRuntimeAssets(sourceRoot, stageShareDir);
     // 暂存后的主题样式表即最终安装内容：sha256 写进构建清单的 themeSha256，resolveRuntime 按它核对
-    themeSha256 = await sha256File(join(stageShareDir, THEME_ASSET));
+    themeSha256 = await sha256RegularFile(join(stageShareDir, THEME_ASSET));
     for (const sub of SDK_BUN_DIRS) {
       const pkgDir = join(stageSdkDir, sub);
       if (!existsSync(join(pkgDir, 'package.json'))) continue;
@@ -430,8 +470,8 @@ export async function buildRuntime({
     } catch { /* 用锁里的版本 */ }
 
     await writeFile(join(stageShareDir, 'VERSION'), `${version}\n`);
-    binarySha256 = await sha256File(stagedBin);
-    bundleSha256 = await sha256File(stagedLib);
+    binarySha256 = await sha256RegularFile(stagedBin);
+    bundleSha256 = await sha256RegularFile(stagedLib);
     sdkSha256 = hashSdkTree(stageSdkDir);
 
     const manifest = {
@@ -523,7 +563,7 @@ export async function buildRuntime({
 async function cmdStatus() {
   const lock = await loadLock();
   const r = await resolveRuntime({ lock });
-  const versionSha = await sha256File(r.versionFile);
+  const versionSha = await sha256RegularFile(r.versionFile);
   log(`运行时 ${r.version}（${r.platform}）：${r.exe}`);
   log(`  源码树 ${r.sourceTree.slice(0, 12)}…  与 runtime.lock.json 一致`);
   log(`  可执行文件 sha256 ${r.binarySha256.slice(0, 16)}…${r.bundleSha256 ? `，动态库 ${r.bundleSha256.slice(0, 16)}…` : ''}  与构建清单一致`);
@@ -563,12 +603,12 @@ async function cmdHash() {
     let real = exe;
     try { real = await realpath(exe); } catch { /* 用 exe */ }
     if (existsSync(real)) {
-      const binarySha256 = await sha256File(real);
+      const binarySha256 = await sha256RegularFile(real);
       const prefix = resolve(dirname(real), '..');
       const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
-      const versionSha256 = existsSync(versionFile) ? await sha256File(versionFile) : null;
+      const versionSha256 = existsSync(versionFile) ? await sha256RegularFile(versionFile) : null;
       const libFile = join(dirname(real), bundleLibName());
-      const bundleSha256 = existsSync(libFile) ? await sha256File(libFile) : null;
+      const bundleSha256 = existsSync(libFile) ? await sha256RegularFile(libFile) : null;
       log(`  binarySha256  ${binarySha256}`);
       if (bundleSha256) log(`  bundleSha256  ${bundleSha256}`);
       if (versionSha256) log(`  VERSION sha256 ${versionSha256}`);

@@ -7,6 +7,7 @@
 1. 严格按显式通道角色布线（albedo/base、roughness、smoothness、metallic、normal、height），禁止靠文件名猜测。
 2. 所有贴图在进入 Blender 前必须通过 preflight_image_file 预检，且总字节数 <= 256 MiB。
 3. 有 UV 时抽样至多 512 面的中位数求真实物理 metres_per_uv；无 UV 时退化为物体空间 Box 投影（blend=0.1），不改原网格数据。
+   面积按多边形矢量面积计算（凹多边形与精确三角化一致），只用世界矩阵线性部分变换局部边向量。
 """
 from __future__ import annotations
 
@@ -82,17 +83,51 @@ def validate_texture_maps(
     return {'total_bytes': total_bytes, 'maps': resolved}
 
 
-def _tri_area_3d(a: Sequence[float], b: Sequence[float], c: Sequence[float]) -> float:
-    ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
-    vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
-    cx = uy * vz - uz * vy
-    cy = uz * vx - ux * vz
-    cz = ux * vy - uy * vx
+def _apply_linear(linear: Sequence[Sequence[float]] | None, vec: Sequence[float]) -> tuple[float, float, float]:
+    if linear is None:
+        return (vec[0], vec[1], vec[2])
+    return tuple(
+        linear[row][0] * vec[0] + linear[row][1] * vec[1] + linear[row][2] * vec[2]
+        for row in range(3)
+    )
+
+
+def _poly_area_3d(
+    points: Sequence[Sequence[float]],
+    linear: Sequence[Sequence[float]] | None = None,
+) -> float:
+    """简单多边形的矢量面积（Newell 法）：叉积向量先累加再取模，凹多边形也等于精确三角化后的面积和。
+
+    points 为物体局部坐标；linear 是世界矩阵的 3×3 线性部分，只作用在相对首顶点的边向量上，平移分量不进运算。
+    """
+    origin = points[0]
+    cx = cy = cz = 0.0
+    for i in range(1, len(points) - 1):
+        ux, uy, uz = _apply_linear(linear, tuple(points[i][axis] - origin[axis] for axis in range(3)))
+        vx, vy, vz = _apply_linear(linear, tuple(points[i + 1][axis] - origin[axis] for axis in range(3)))
+        cx += uy * vz - uz * vy
+        cy += uz * vx - ux * vz
+        cz += ux * vy - uy * vx
     return 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
 
 
-def _tri_area_2d(a: Sequence[float], b: Sequence[float], c: Sequence[float]) -> float:
-    return 0.5 * abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+def _poly_area_2d(points: Sequence[Sequence[float]]) -> float:
+    """简单多边形的鞋带面积（相对首顶点取边向量），凹多边形同样精确。"""
+    ox, oy = points[0][0], points[0][1]
+    twice = 0.0
+    for i in range(1, len(points) - 1):
+        ux, uy = points[i][0] - ox, points[i][1] - oy
+        vx, vy = points[i + 1][0] - ox, points[i + 1][1] - oy
+        twice += ux * vy - uy * vx
+    return 0.5 * abs(twice)
+
+
+def _linear_part(matrix: Any) -> tuple[tuple[float, float, float], ...]:
+    """取世界矩阵左上 3×3 的线性部分（行主序，转成 Python float）。"""
+    try:
+        return tuple(tuple(float(matrix[row][col]) for col in range(3)) for row in range(3))
+    except (TypeError, IndexError, KeyError) as exc:
+        raise ValueError('材质回填需要可按下标取行的世界矩阵') from exc
 
 
 def compute_metres_per_uv(
@@ -102,8 +137,16 @@ def compute_metres_per_uv(
     *,
     max_faces: int = UV_SAMPLE_FACES,
     uv_faces: Sequence[Sequence[int]] | None = None,
+    linear: Sequence[Sequence[float]] | None = None,
 ) -> dict[str, Any]:
-    """抽样至多 max_faces 个面求真实物理米数/UV 单位比；无可用 UV 时返回物体空间 Box 投影退化参数。"""
+    """抽样至多 max_faces 个面求真实物理米数/UV 单位比；无可用 UV 时返回物体空间 Box 投影退化参数。
+
+    verts 是物体局部坐标时传入世界矩阵线性部分 linear（3×3 行主序）：面积只用相对首顶点的边向量经 linear 变换，
+    大坐标平移不参与运算；linear 为 None 时 verts 视为已是世界坐标。索引非法（负数、越界、uv_faces 与 faces 数量或
+    每面循环数不一致）一律抛 ValueError，不悄悄跳过。
+    """
+    if uv_faces is not None and len(uv_faces) != len(faces):
+        raise ValueError(f'uv_faces 与 faces 的面数不一致（{len(uv_faces)} != {len(faces)}）')
     if not uvs or not faces or not verts:
         return {'projection': 'box', 'blend': BOX_BLEND_DEFAULT, 'metres_per_uv': None, 'sampled_faces': 0}
 
@@ -117,10 +160,16 @@ def compute_metres_per_uv(
         if len(face) < 3:
             continue
         uv_face = uv_faces[idx] if uv_faces is not None else face
-        if len(uv_face) != len(face) or max(face) >= len(verts) or max(uv_face) >= len(uvs):
-            continue
-        a3 = sum(_tri_area_3d(verts[face[0]], verts[face[i]], verts[face[i+1]]) for i in range(1, len(face)-1))
-        a2 = sum(_tri_area_2d(uvs[uv_face[0]], uvs[uv_face[i]], uvs[uv_face[i+1]]) for i in range(1, len(face)-1))
+        if len(uv_face) != len(face):
+            raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face)}）不一致')
+        for label, indices, limit in (('顶点', face, len(verts)), ('UV', uv_face, len(uvs))):
+            if min(indices) < 0:
+                raise ValueError(f'第 {idx} 个面含负{label}索引')
+            if max(indices) >= limit:
+                raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
+        poly3d = [verts[i] for i in face]
+        a3 = _poly_area_3d(poly3d, linear)
+        a2 = _poly_area_2d([uvs[i] for i in uv_face])
         if a3 > 1e-12 and a2 > 1e-12:
             ratios.append(math.sqrt(a3 / a2))
 
@@ -148,8 +197,11 @@ def apply_material_backfill(
     mesh = getattr(obj, 'data', None)
     if mesh is None or not hasattr(mesh, 'materials') or not hasattr(mesh, 'polygons'):
         raise ValueError('材质回填需要网格物体')
-    if not isinstance(slot_index, int) or slot_index < 0:
+    # bool 是 int 的子类：True / False 不能被当成材质槽序号
+    if not isinstance(slot_index, int) or isinstance(slot_index, bool) or slot_index < 0:
         raise ValueError('材质槽索引必须是非负整数')
+    if getattr(obj, 'material_slots', None) is None:
+        raise ValueError('材质回填需要带材质槽的物体')
     plan = validate_texture_maps(role_paths)
 
     import bpy  # noqa: PLC0415 — 仅在 Blender 子进程调用时懒导入
@@ -158,12 +210,20 @@ def apply_material_backfill(
     if layer is None:
         scale_info = compute_metres_per_uv([], [], None)
     else:
-        verts = [obj.matrix_world @ v.co for v in mesh.vertices]
+        # 顶点留在物体局部坐标：世界矩阵只取线性部分去变换边向量，离原点很远的物体不会因单精度平移丢掉面积精度
         faces = [p.vertices for p in mesh.polygons]
         uv_faces = [p.loop_indices for p in mesh.polygons]
-        scale_info = compute_metres_per_uv(verts, faces, [entry.uv for entry in layer.data], uv_faces=uv_faces)
+        scale_info = compute_metres_per_uv(
+            [v.co for v in mesh.vertices], faces, [entry.uv for entry in layer.data],
+            uv_faces=uv_faces, linear=_linear_part(obj.matrix_world),
+        )
 
     with ExitStack() as rollback:
+        while len(mesh.materials) <= slot_index:
+            mesh.materials.append(None)
+            rollback.callback(mesh.materials.pop, index=len(mesh.materials) - 1)
+        if slot_index >= len(obj.material_slots):
+            raise ValueError(f'材质槽索引 {slot_index} 越界：物体只有 {len(obj.material_slots)} 个材质槽')
         mat = bpy.data.materials.new(name)
         rollback.callback(bpy.data.materials.remove, mat)
         mat.use_nodes = True
@@ -213,9 +273,6 @@ def apply_material_backfill(
         if bump is not None:
             nt.links.new(bump.outputs['Normal'], bsdf.inputs['Normal'])
 
-        while len(mesh.materials) <= slot_index:
-            mesh.materials.append(None)
-            rollback.callback(mesh.materials.pop, index=len(mesh.materials) - 1)
         obj.material_slots[slot_index].material = mat
         rollback.pop_all()
         return {'material': mat.name, 'slot_index': slot_index, 'scale': scale_info, 'total_bytes': plan['total_bytes']}

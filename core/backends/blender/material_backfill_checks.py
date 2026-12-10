@@ -1,29 +1,80 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-"""测试回填使用的 Blender 数据块、材质槽和节点连接协议。"""
+"""测试回填使用的 Blender 数据块、材质槽、节点连接协议，以及贴图文件预检的 fd 守卫。"""
+import math
 import os
+import shutil
+import struct
 import sys
+import tempfile
 import unittest
+import zlib
 from collections import namedtuple
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
-# 被测的回填实现是同目录的 backfill.py：从仓库根按 unittest 路径方式运行本文件时脚本目录不在 sys.path 上，这里显式接上
-_HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-
-import backfill
+# 被测回填实现统一走包导入（python -m unittest core/backends/blender/material_backfill_checks.py，在仓库根运行）：
+# 拿到的就是 apply_material_backfill 所在的模块对象本身，patch.object 才会作用到被测调用路径上
+try:
+    from core.backends.blender import backfill
+    from core.backends.blender import preflight_image as pf
+except ImportError:
+    # 按路径直接运行本文件时 sys.path[0] 是脚本目录而不是仓库根：接上仓库根后仍然走包导入
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    from core.backends.blender import backfill
+    from core.backends.blender import preflight_image as pf
 
 Vec = namedtuple('Vec', 'x y z', defaults=[0])
 
 
+def _f32(x):
+    """舍入到单精度（IEEE binary32）。"""
+    return struct.unpack('<f', struct.pack('<f', x))[0]
+
+
 class Matrix:
+    """物体世界矩阵的最小替身：行主序 4×4，下标取行；@ 做完整的仿射变换。"""
+
+    rows = ((2, 0, 0, 10), (0, 3, 0, 20), (0, 0, 4, 30), (0, 0, 0, 1))
+
+    def __getitem__(self, index):
+        return self.rows[index]
+
     def __matmul__(self, co):
-        return Vec(2 * co.x, 3 * co.y, 4 * co.z)
+        return Vec(2 * co.x + 10, 3 * co.y + 20, 4 * co.z + 30)
 
     def to_scale(self):
         return (2, 3, 4)
+
+
+class Float32Matrix:
+    """仿 Blender 单精度世界矩阵：元素与每次乘加都舍入到 float32，并带大坐标平移。"""
+
+    def __init__(self, tx):
+        self.rows = [[_f32(v) for v in row] for row in ((1, 0, 0, tx), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+
+    def __getitem__(self, index):
+        return self.rows[index]
+
+    def __matmul__(self, co):
+        p = (co.x, co.y, co.z)
+        out = []
+        for row in self.rows[:3]:
+            acc = 0.0
+            for c in range(3):
+                acc = _f32(acc + _f32(row[c] * p[c]))
+            out.append(_f32(acc + row[3]))
+        return Vec(*out)
+
+
+class Slots(list):
+    """材质槽 / 网格材质列表：追加空位时同步多出一格，pop 接受 index 关键字（与 Blender 集合接口一致）。"""
+
+    def append(self, material=None):
+        super().append(NS(link='DATA', material=material))
+
+    def pop(self, index=-1):
+        return super().pop(index)
 
 
 class Sockets(dict):
@@ -58,6 +109,26 @@ class Images(list):
         image = NS(colorspace_settings=NS())
         self.append(image)
         return image
+
+
+def make_png(w, h):
+    def chunk(ctype, data):
+        return struct.pack('>I', len(data)) + ctype + data + struct.pack('>I', zlib.crc32(ctype + data) & 0xffffffff)
+    ihdr = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b'\x00' + b'\x00\x00\x00' * w)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
+
+
+def quad_obj(matrix, coords, uvs):
+    """单个四边面网格：局部坐标 coords（左下、右下、右上、左上）配 0..1 的 UV。"""
+    mesh = NS(
+        vertices=[NS(co=Vec(x, y, 0)) for x, y in coords],
+        polygons=[NS(vertices=(0, 1, 2, 3), loop_indices=range(4))],
+        loops=[NS(vertex_index=v) for v in range(4)],
+        uv_layers=NS(active=NS(data=[NS(uv=uv) for uv in uvs])),
+        materials=['shared'],
+    )
+    return NS(data=mesh, material_slots=[NS(link='DATA', material='original')], matrix_world=matrix)
 
 
 class MaterialBackfillTests(unittest.TestCase):
@@ -124,6 +195,163 @@ class MaterialBackfillTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply()
         self.assertEqual(self.blocks.materials, [])
+
+    def test_concave_face_area_matches_true_area(self):
+        # U 形八边面（3×3 方块挖掉 1×2 的槽，真实面积 7）与同一外框的凸八边形（面积 9）配成两种 UV 映射
+        u8 = [(0, 0), (3, 0), (3, 3), (2, 3), (2, 1), (1, 1), (1, 3), (0, 3)]
+        convex8 = [(0, 0), (1.5, 0), (3, 0), (3, 1.5), (3, 3), (1.5, 3), (0, 3), (0, 1.5)]
+        loops = [tuple(range(8))]
+        uv_u8, uv_convex8 = [(x, y) for x, y in u8], [(x, y) for x, y in convex8]
+        solid_u8 = [(x, y, 0) for x, y in u8]
+        solid_convex8 = [(x, y, 0) for x, y in convex8]
+        # 扇形三角化会把落到凹槽里的三角形也按绝对面积累加（U 形被高估成 11），两个方向都要按真实面积算
+        concave = backfill.compute_metres_per_uv(solid_u8, loops, uv_convex8, uv_faces=loops)
+        self.assertAlmostEqual(concave['metres_per_uv'], math.sqrt(7 / 9), delta=1e-9)
+        self.assertEqual(concave['sampled_faces'], 1)
+        concave_uv = backfill.compute_metres_per_uv(solid_convex8, loops, uv_u8, uv_faces=loops)
+        self.assertAlmostEqual(concave_uv['metres_per_uv'], math.sqrt(9 / 7), delta=1e-9)
+        same_shape = backfill.compute_metres_per_uv(solid_u8, loops, uv_u8, uv_faces=loops)
+        self.assertAlmostEqual(same_shape['metres_per_uv'], 1.0, delta=1e-9)
+
+    def test_linear_part_transforms_edge_vectors(self):
+        # 物体局部坐标 + 世界矩阵线性部分，必须等价于先把顶点变换到世界坐标再算面积（平移不参与）
+        local = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1)]
+        world_matrix = Matrix()
+        world = [world_matrix @ Vec(*p) for p in local]
+        faces = [(0, 1, 2), (0, 2, 3), (1, 4, 2)]
+        uv_faces = [(0, 1, 2), (2, 3, 4), (5, 6, 7)]
+        uvs = [(0, 0), (1, 0), (0, 1), (8, 8), (10, 8), (8, 10), (3, 0), (3, 2), (4, 2)]
+        linear = tuple(tuple(world_matrix[i][j] for j in range(3)) for i in range(3))
+        expected = backfill.compute_metres_per_uv(world, faces, uvs, uv_faces=uv_faces)['metres_per_uv']
+        actual = backfill.compute_metres_per_uv(local, faces, uvs, uv_faces=uv_faces, linear=linear)['metres_per_uv']
+        self.assertAlmostEqual(actual, expected, delta=1e-12)
+
+    def test_large_translation_keeps_true_scale(self):
+        # 1.3 m 的正方形贴到 0..1 的 UV：物体离原点 1e6 m。顶点先变换到世界坐标（单精度）再相减会丢精度（边长退成 1.25），
+        # 只用线性部分变换局部边向量则不受平移影响
+        matrix = Float32Matrix(1_000_000)
+        coords = [(0.1, 0.1), (1.4, 0.1), (1.4, 1.4), (0.1, 1.4)]
+        unit_uv = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        result = backfill.apply_material_backfill(quad_obj(matrix, coords, unit_uv), '材质', {})
+        self.assertAlmostEqual(result['scale']['metres_per_uv'], 1.3, delta=1e-6)
+        # 夹具自检：同一批顶点经单精度世界坐标相减确实会偏出这个容差，上面那条断言不是空过
+        degraded = [matrix @ Vec(_f32(x), _f32(y), 0) for x, y in coords]
+        naive = backfill.compute_metres_per_uv(degraded, [(0, 1, 2, 3)], unit_uv)
+        self.assertGreater(abs(naive['metres_per_uv'] - 1.3), 0.01)
+
+    def test_corrupt_indices_rejected(self):
+        verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        uvs = [(0, 0), (1, 0), (0, 1)]
+        with self.assertRaisesRegex(ValueError, 'uv_faces'):
+            backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, uv_faces=[(0, 1, 2), (0, 1, 2)])
+        for faces, uv_faces, pattern in (
+            ([(-1, 1, 2)], None, '负'),
+            ([(0, 1, 3)], None, '越界'),
+            ([(0, 1, 2)], [(-1, 1, 2)], '负'),
+            ([(0, 1, 2)], [(0, 1, 5)], '越界'),
+            ([(0, 1, 2)], [(0, 1)], 'uv_faces'),
+        ):
+            with self.subTest(faces=faces, uv_faces=uv_faces):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    backfill.compute_metres_per_uv(verts, faces, uvs, uv_faces=uv_faces)
+
+    def test_bool_slot_index_rejected(self):
+        # bool 是 int 的子类：True 不能被当成 1 号材质槽
+        with self.assertRaisesRegex(ValueError, '材质槽索引'):
+            self.apply(slot_index=True)
+        self.assertEqual(self.blocks.materials, [])
+
+    def test_object_without_material_slots_rejected(self):
+        self.obj = NS(data=self.mesh, matrix_world=Matrix())
+        with self.assertRaisesRegex(ValueError, '材质槽'):
+            self.apply()
+        self.assertEqual(self.blocks.materials, [])
+
+    def test_slot_out_of_range_rolls_back(self):
+        # 物体侧材质槽没有随网格材质列表增长：必须在加载任何贴图之前以 ValueError 拒绝，并把追加的空位退回
+        self.mesh.materials = Slots(['shared'])
+        with self.assertRaisesRegex(ValueError, '越界'):
+            self.apply(slot_index=3)
+        self.assertEqual(self.mesh.materials, ['shared'])
+        self.assertEqual(self.blocks.materials, [])
+        self.assertEqual(self.blocks.images, [])
+        self.assertEqual(self.slot.material, 'original')
+
+    def test_new_slot_is_bound_and_old_slot_kept(self):
+        slots = Slots([self.slot])
+        self.mesh.materials = self.obj.material_slots = slots
+        result = self.apply(slot_index=2)
+        mat, = self.blocks.materials
+        self.assertIs(slots[2].material, mat)
+        self.assertEqual(result['slot_index'], 2)
+        self.assertIs(self.slot.material, 'original')
+
+
+class PreflightFileGuardTests(unittest.TestCase):
+    """preflight_image_file 的文件守卫：单 fd 非阻塞打开、fstat 只认普通文件、拒收符号链接、读期间大小变化拒收。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='beiming-preflight-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.path = os.path.join(self.tmp, 'ok.png')
+        with open(self.path, 'wb') as fh:
+            fh.write(make_png(4, 2))
+
+    def test_single_nonblocking_fd_closed_after_check(self):
+        opened = []
+        real_open = os.open
+
+        def counting_open(path, flags, *rest):
+            fd = real_open(path, flags, *rest)
+            opened.append((fd, flags))
+            return fd
+
+        with patch.object(os, 'open', counting_open):
+            meta = pf.preflight_image_file(self.path)
+        self.assertEqual(meta['format'], 'png')
+        [(fd, flags)] = opened
+        self.assertEqual(bool(flags & getattr(os, 'O_NONBLOCK', 0)), bool(getattr(os, 'O_NONBLOCK', 0)), '必须带 O_NONBLOCK 打开')
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+
+    def test_rejects_non_regular_files(self):
+        with self.assertRaises(pf.ImagePreflightError):
+            pf.preflight_image_file(self.tmp)
+        if not hasattr(os, 'mkfifo'):
+            return
+        fifo = os.path.join(self.tmp, 'pipe.png')
+        os.mkfifo(fifo, 0o600)
+        # 没有写端的 FIFO：阻塞打开会永远卡住，这里必须由 fstat 立刻拒收
+        with self.assertRaisesRegex(pf.ImagePreflightError, '普通文件'):
+            pf.preflight_image_file(fifo)
+        for dev in ('/dev/null', '/dev/zero'):
+            if os.path.exists(dev):
+                with self.subTest(dev=dev), self.assertRaisesRegex(pf.ImagePreflightError, '普通文件'):
+                    pf.preflight_image_file(dev)
+
+    def test_rejects_symlink(self):
+        link = os.path.join(self.tmp, 'link.png')
+        try:
+            os.symlink(self.path, link)
+        except (OSError, NotImplementedError, AttributeError):
+            # 平台不允许建符号链接：退回核对普通文件路径照常通过
+            self.assertEqual(pf.preflight_image_file(self.path)['format'], 'png')
+            return
+        with self.assertRaisesRegex(pf.ImagePreflightError, '符号链接'):
+            pf.preflight_image_file(link)
+        self.assertEqual(pf.preflight_image_file(self.path)['format'], 'png')
+
+    def test_rejects_size_change_during_read(self):
+        real_fstat = os.fstat
+        size = os.path.getsize(self.path)
+        for reported in (size + 5, size - 5):
+            def lying_fstat(fd, _size=reported):
+                info = real_fstat(fd)
+                return os.stat_result(info[:6] + (_size,) + info[7:])
+            with self.subTest(reported=reported), patch.object(os, 'fstat', lying_fstat):
+                with self.assertRaisesRegex(pf.ImagePreflightError, '大小发生变化'):
+                    pf.preflight_image_file(self.path)
+        self.assertEqual(pf.preflight_image_file(self.path)['bytes'], size)
 
 
 if __name__ == '__main__':
