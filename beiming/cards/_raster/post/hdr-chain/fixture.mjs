@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { clearTimeout, setTimeout } from 'node:timers';
 import * as THREE from 'three-webgpu/webgpu';
-import { probeOffscreenGpu } from '../../../../host/offscreen/host.mjs';
+import { probeOffscreenGpu } from '../../../../../core/backends/webgpu/host.mjs';
 
 export { THREE };
 assert.equal(THREE.REVISION,'187');

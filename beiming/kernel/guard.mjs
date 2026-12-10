@@ -76,18 +76,15 @@ const STATIC_REPO_PATH_IMPORT_FILES = new Set(['tools/nightly/rebuild.mjs']);
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
 const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
   'beiming/cards/sweep.mjs',
-  'beiming/host/offscreen/host.mjs',
   'beiming/host/page/runtime.js',
   'beiming/kernel/contracts/validate.mjs',
   'beiming/sources/blender/host.mjs',
 ]);
 
-// W4-R2 退役 beiming/host/offscreen/* 并把 cards/_raster 迁至 core/backends/webgpu/host.mjs 后归零。
-// 现仅兜底唯一一条环边（组件级 cards -> host，即 cards/_raster -> host/offscreen）：
-// 它独自打破 cards <-> host <-> sources/three 三组件环；原 assembly/blender/chassis/fire-breath 等 11 条历史环边债已随 W2 各波清零。
-export const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set([
-  'beiming/cards->beiming/host',
-]);
+// W4-R2 退役 beiming/host/offscreen/* 并把 cards/_raster 迁至 core/backends/webgpu/host.mjs 后彻底归零：
+// 最后一条环边（组件级 cards -> host，即 cards/_raster -> host/offscreen）已随 host/offscreen 退役一并清除，
+// 原 assembly/blender/chassis/fire-breath 等 11 条历史环边债亦已随 W2 各波清零，不再保留任何兜底边。
+export const LEGACY_BEIMING_CYCLE_EDGE_DEBT = new Set();
 
 // 硬编码 .tmp 拼接债务表已全面清零（全仓统一经 core/foundation/atomic-fs.mjs 生成唯一随机后缀临时路径）。
 const FIXED_TMP_DEBT = Object.freeze({});

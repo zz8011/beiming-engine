@@ -1095,14 +1095,14 @@ test('R3 负向变异三（P2-2 / P2-4 / P2-6 / P3-3）：env 三种绕过、符
   });
 });
 
-test('Stage 3 锁定：LEGACY_BEIMING_CYCLE_EDGE_DEBT 仅剩唯一 offscreen 兜底边（W4-R2 归零），原 11 条历史债边绝不再现', async () => {
+test('Stage 3 锁定：LEGACY_BEIMING_CYCLE_EDGE_DEBT 已随 W4-R2 退役 host/offscreen 彻底归零（size === 0），原 11 条历史债边绝不再现', async () => {
   const { LEGACY_BEIMING_CYCLE_EDGE_DEBT } = await import('./guard.mjs');
-  // 严格锁定残余集合：唯一保留的是打破 cards <-> host <-> sources/three 三组件环的 cards -> host 边，
-  // 该边即 cards/_raster -> host/offscreen，由紧随其后的 W4-R2 退役 host/offscreen 时归零。
-  assert.deepEqual(
-    [...LEGACY_BEIMING_CYCLE_EDGE_DEBT].sort(),
-    ['beiming/cards->beiming/host'],
-    '环边债务表必须仅保留唯一 offscreen 兜底边，交由 W4-R2 归零，严禁多留任何无关边',
+  // 严格锁定空集合：W4-R2 退役 host/offscreen 后，最后的 cards -> host 兜底边（cards/_raster -> host/offscreen）
+  // 已一并清除，连同 W2 各波清零的历史环边债，LEGACY_BEIMING_CYCLE_EDGE_DEBT 不得再保留任何边。
+  assert.equal(
+    LEGACY_BEIMING_CYCLE_EDGE_DEBT.size,
+    0,
+    '环边债务表必须彻底归零（W4-R2 退役 host/offscreen 后不得再保留任何 cards -> host 兜底边）',
   );
   // 原 11 条历史环边债已随 W2 各波（blender/assembly/chassis/fire-breath/api 等）清零，绝不再现，防止退化回填
   const clearedHistorically = [
