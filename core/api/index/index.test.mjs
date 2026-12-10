@@ -364,12 +364,12 @@ test('P1-3 fitSliceToTokens 按 JSON.stringify 度量：控制字符/转义字�
   assert.equal(hasLoneSurrogate(clipped.emoji ?? ''), false, '字符串截断不得产生孤立代理项');
 });
 
-// EXP-PR74-P2-1 / P2-2：顶层字符串与顶层数组直接调用 fitSliceToTokens 的预算契约（此前仅经对象分支间接覆盖）。
+// 顶层字符串与顶层数组直接调用 fitSliceToTokens 的预算不变式校验。
 test('EXP-PR74-P2-1/P2-2: fitSliceToTokens 顶层字符串/数组按 JSON 转义后度量不超预算，_truncated 标记只在放得下时追加', () => {
   const tokens = (value) => estimateTokens(JSON.stringify(value));
   const items = Array.from({ length: 6 }, (_, i) => ({ id: `item-${i}`, note: 'x'.repeat(60) }));
 
-  // 顶层数组：预算 <= 9 时标记自身（约 10 tok）就放不下，不得无条件追加（旧实现预算 8/5/2/1 实测返回 10 tok）。
+  // 顶层数组：预算不足容纳截断标记时不得强行追加。
   for (const budget of [1, 2, 5, 8, 9, 10, 24, 40, 120, 400]) {
     const fitted = fitSliceToTokens(items, budget);
     assert.ok(Array.isArray(fitted), `预算 ${budget} 必须仍返回数组`);

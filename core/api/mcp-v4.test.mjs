@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import { Readable, Writable } from 'node:stream';
 import http from 'node:http';
 import { CONTRACT_VERB_NAMES, FORBIDDEN_APPROVAL_VERBS, HTTP_ONLY_NAMES, RETIRED_ROUTES } from './contract.mjs';
 import { runCli } from './cli.mjs';
-import { connectSingletonDaemon, ensureSecureHome, readOrCreateToken, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
+import { acquireFileLock, connectSingletonDaemon, ensureSecureHome, readOrCreateToken, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
 import { DEFAULT_MCP_PRINCIPAL, createMcpServer, createV4McpServer } from './mcp.mjs';
 import { sanitizeTransportCall } from './transport.mjs';
 import { createV4ControlPlane } from './server.mjs';
@@ -357,7 +358,7 @@ test('R2-P1-1：createV4McpServer inspect({target}) 先沙箱校验，未配/越
   assert.equal((await call(mcp, 7, 'inspect', { target: { frames: [] } })).specs.source, 'memory');
 });
 
-// EXP-PR47-R2-P2-2：MCP tools/list 发布的 render inputSchema 必须暴露 transport 放行的 audio PCM 字段（此前 additionalProperties:false 却漏声明）。
+// MCP tools/list 的 render inputSchema 与 transport 白名单同步暴露可选 audio 字段。
 test('EXP-PR47-R2-P2-2: 5 动词 MCP render 工具 inputSchema 暴露可选 audio，公开字段与 transport 白名单零漂移', async (t) => {
   const { dir: sandboxRoot } = await tmpDir(t, 'beiming-p2-schema-');
   const schemaOf = Object.fromEntries(createMcpServer().tools.map((tool) => [tool.name, tool.inputSchema]));
@@ -388,7 +389,7 @@ test('EXP-PR47-R2-P2-2: 5 动词 MCP render 工具 inputSchema 暴露可选 audi
   );
 });
 
-// EXP-PR117-P2-4：远程 HTTP 固定 30s 超时会截断携带 wait:120 的长跑 run；按声明的长轮询等待时限放宽，其余请求保持基线。
+// 远程 run 长轮询按声明 wait 放宽超时，非长轮询保持基线超时。
 test('EXP-PR117-P2-4: 远程 run 长轮询按声明 wait 放宽超时，非长轮询请求仍按基线超时截断', async (t) => {
   const seen = [];
   const server = http.createServer((req, res) => {
@@ -417,7 +418,7 @@ test('EXP-PR117-P2-4: 远程 run 长轮询按声明 wait 放宽超时，非长�
   assert.deepEqual(seen, ['POST /v1/films/f_slow/run', 'GET /v1/capabilities?view=router']);
 });
 
-// EXP-PR117-P2-1：远程 inspect 只传 target 不传 filmId 会拼出 /v1/films//observe；必须在客户端 Fail-Closed。
+// 远程 inspect 缺 filmId 时客户端直接拒收，避免拼出空 ID 路由。
 test('EXP-PR117-P2-1: 远程 inspect 缺 filmId 立即 INVALID_ARGUMENT，绝不拼出 /v1/films//observe', async (t) => {
   const seen = [];
   const server = http.createServer((req, res) => {
@@ -438,28 +439,165 @@ test('EXP-PR117-P2-1: 远程 inspect 缺 filmId 立即 INVALID_ARGUMENT，绝不
   assert.deepEqual(seen, ['POST /v1/films/f_ok/observe'], '合法 filmId 照常转发');
 });
 
-// EXP-PR117-P2-2：所有者异常退出、替代守护进程接管后，旧 guest 断开不得误删/误减活体替代守护进程的 daemon.json。
-test('EXP-PR117-P2-2: 旧连接断开不得误删或误减已接管的替代守护进程状态', { skip: !POSIX && '守护进程用例需要 POSIX' }, async (t) => {
-  const { dir: base, defer } = await tmpDir(t, 'beiming-p2-takeover-');
-  const homeDir = path.join(base, 'home');
-  const statePath = path.join(homeDir, 'daemon.json');
-  const owner = await connectSingletonDaemon({ homeDir, serverOpts: { logSink: { write() {} } } });
-  defer(() => owner.disconnect());
-  const guest = await connectSingletonDaemon({ homeDir });
-  defer(() => guest.disconnect());
-  assert.equal(guest.startedBySelf, false);
+// 守护进程状态发生单字段接管（仅 pid 或仅 url 变化）或损坏时，旧连接断开不得误删/误减外部状态。
+test('EXP-PR117-P2-2: 旧连接断开不得误删或误减已接管的替代守护进程状态', async (t) => {
+  for (const mode of ['pid-only', 'url-only', 'corrupt-json', 'non-object']) {
+    const { dir: base, defer } = await tmpDir(t, `beiming-takeover-${mode}-`);
+    const homeDir = path.join(base, 'home');
+    const statePath = path.join(homeDir, 'daemon.json');
+    const owner = await connectSingletonDaemon({ homeDir, serverOpts: { logSink: { write() {} } } });
+    defer(() => owner.disconnect());
+    const guest = await connectSingletonDaemon({ homeDir });
+    defer(() => guest.disconnect());
+    assert.equal(guest.startedBySelf, false);
 
-  // 所有者异常退出后替代守护进程 B 接管：daemon.json 已指向另一 pid / url，refCount 归属 B 的客户端。
-  const replacement = { pid: process.ppid, host: '127.0.0.1', port: guest.port + 7, url: `http://127.0.0.1:${guest.port + 7}`, refCount: 1, startedAt: new Date().toISOString() };
-  await fs.writeFile(statePath, JSON.stringify(replacement), 'utf8');
+    let expectedRaw;
+    if (mode === 'pid-only') {
+      expectedRaw = JSON.stringify({ pid: process.ppid === process.pid ? process.pid + 99999 : process.ppid, host: '127.0.0.1', port: guest.port, url: guest.url, refCount: 1 });
+    } else if (mode === 'url-only') {
+      expectedRaw = JSON.stringify({ pid: process.pid, host: '127.0.0.1', port: guest.port + 7, url: `http://127.0.0.1:${guest.port + 7}`, refCount: 1 });
+    } else if (mode === 'corrupt-json') {
+      expectedRaw = '{corrupted';
+    } else {
+      expectedRaw = '[1,2,3]';
+    }
+    await fs.writeFile(statePath, expectedRaw, 'utf8');
 
-  const d = await guest.disconnect();
-  assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')), replacement, '旧 guest 断开不得删除或误减替代守护进程的状态');
-  assert.equal(d.closed, false);
-  assert.equal(d.refCount, 1);
+    const d = await guest.disconnect();
+    assert.equal(await fs.readFile(statePath, 'utf8'), expectedRaw, `${mode}: guest 断开不得修改或删除 daemon.json`);
+    assert.equal(d.closed, false);
+    assert.equal(owner.server.listening, true, `${mode}: guest 不得误停无法核验归属的监听`);
 
-  const dOwner = await owner.disconnect();
-  assert.equal(owner.server.listening, false, '本进程所有者仍须关掉自己拉起的监听');
-  assert.equal(dOwner.closed, true);
-  assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')), replacement, '原所有者断开同样不得删除替代守护进程的状态');
+    const dOwner = await owner.disconnect();
+    assert.equal(owner.server.listening, false, `${mode}: 所有者仍须关闭自身监听`);
+    assert.equal(dOwner.closed, true);
+    assert.equal(await fs.readFile(statePath, 'utf8'), expectedRaw, `${mode}: 原所有者断开不得删除外部/损坏状态文件`);
+  }
+});
+
+test('acquireFileLock recovers stale empty/dead locks quickly and preserves live locks under concurrent contention', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-lock-recover-');
+  const lockPath = path.join(base, 'daemon.lock');
+
+  // 崩溃遗留空锁文件：通过注入确定性时钟校验宽限期届满即回收，避免等待长超时或受墙钟抖动影响。
+  await fs.writeFile(lockPath, '', { mode: 0o600 });
+  const emptyMtime = (await fs.lstat(lockPath)).mtimeMs;
+  let fakeNow = emptyMtime;
+  const sleptMs = [];
+  const relEmpty = await acquireFileLock(lockPath, {
+    timeoutMs: 2000,
+    emptyGraceMs: 40,
+    now: () => fakeNow,
+    sleepImpl: async (ms) => { sleptMs.push(ms); fakeNow += ms; },
+  });
+  assert.deepEqual(sleptMs, [20, 20], '空锁应在宽限期 40ms 到达时立即回收，既不提前误删也不拖满长超时');
+  assert.equal(JSON.parse(await fs.readFile(lockPath, 'utf8')).pid, process.pid);
+  await relEmpty();
+
+  // 并发竞争回收死锁：始终互斥且不误删获胜方新建的活锁。
+  await fs.writeFile(lockPath, JSON.stringify({ pid: 999999, at: 1 }), { mode: 0o600 });
+  let inCritical = 0;
+  let maxConcurrent = 0;
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    const rel = await acquireFileLock(lockPath, { timeoutMs: 3000, emptyGraceMs: 40 });
+    inCritical += 1;
+    maxConcurrent = Math.max(maxConcurrent, inCritical);
+    await new Promise((r) => setTimeout(r, 15));
+    inCritical -= 1;
+    await rel();
+  }));
+  assert.equal(maxConcurrent, 1, '并发陈旧锁回收后临界区必须严格互斥');
+});
+
+test('PR136-P1-5: 宽限期内 .reclaim 竞争按 deadline 休眠并及时抛出 TIMEOUT_LEASE_EXPIRED，且暂停恢复不得误删活主锁与活 .reclaim', async (t) => {
+  const { dir: base } = await tmpDir(t, 'beiming-lock-p1-5-');
+
+  // 1) 确定性时钟下 timeoutMs < emptyGraceMs：陈旧主锁 + 宽限期内 .reclaim 必须调用 sleepImpl 并在 deadline 内超时（无忙自旋）
+  const lock1 = path.join(base, 'case1.lock');
+  const reclaim1 = `${lock1}.reclaim`;
+  await fs.writeFile(lock1, JSON.stringify({ pid: 999999, at: 1 }), { mode: 0o600 });
+  await fs.writeFile(reclaim1, '', { mode: 0o600 });
+  const r1Mtime = (await fs.lstat(reclaim1)).mtimeMs;
+  let now1 = r1Mtime;
+  const slept1 = [];
+  await assert.rejects(
+    () => acquireFileLock(lock1, {
+      timeoutMs: 35,
+      emptyGraceMs: 250,
+      now: () => now1,
+      sleepImpl: async (ms) => { slept1.push(ms); now1 += ms; },
+    }),
+    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
+  );
+  assert.deepEqual(slept1, [20, 15], '回收竞争退让必须经过 sleepImpl 并在 deadline 内精确超时，禁止忙自旋或拖满宽限期');
+
+  // 2) 持有活 PID 的 .reclaim 即使 mtime 超过 emptyGraceMs 也不得被误删
+  const lock2 = path.join(base, 'case2.lock');
+  const reclaim2 = `${lock2}.reclaim`;
+  await fs.writeFile(lock2, JSON.stringify({ pid: 999999, at: 1 }), { mode: 0o600 });
+  await fs.writeFile(reclaim2, JSON.stringify({ pid: process.pid, at: 1, nonce: 'live-reclaim' }), { mode: 0o600 });
+  const r2Stat = await fs.lstat(reclaim2);
+  let now2 = r2Stat.mtimeMs + 10_000;
+  const slept2 = [];
+  await assert.rejects(
+    () => acquireFileLock(lock2, {
+      timeoutMs: 30,
+      emptyGraceMs: 40,
+      now: () => now2,
+      sleepImpl: async (ms) => { slept2.push(ms); now2 += ms; },
+    }),
+    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
+  );
+  assert.ok(slept2.length > 0);
+  const r2After = await fs.lstat(reclaim2);
+  assert.equal(r2After.ino, r2Stat.ino, '活进程持有的 .reclaim 不得被误删');
+  assert.equal(JSON.parse(await fs.readFile(reclaim2, 'utf8')).nonce, 'live-reclaim');
+
+  // 3) 模拟 .reclaim 竞争：A 获取 .reclaim 并在检验陈旧主锁后暂停，B 接管为新活主锁与新活 .reclaim；A 恢复后不得误删 B 的活锁或活 .reclaim
+  const lock3 = path.join(base, 'case3.lock');
+  const reclaim3 = `${lock3}.reclaim`;
+  await fs.writeFile(lock3, '', { mode: 0o600 });
+  const l3Mtime = (await fs.lstat(lock3)).mtimeMs;
+  let now3 = l3Mtime + 100;
+  let takeoverDone = false;
+  let bLockStat = null;
+  let bReclaimStat = null;
+  const slept3 = [];
+
+  await assert.rejects(
+    () => acquireFileLock(lock3, {
+      timeoutMs: 25,
+      emptyGraceMs: 40,
+      now: () => {
+        // 当 A 已创建 .reclaim 且正处于 reclaimStaleLock 判定 canDrop 时刻，模拟 B 原子替换为新活主锁与新活 .reclaim
+        if (!takeoverDone && fsSync.existsSync(reclaim3)) {
+          const curReclaim = JSON.parse(fsSync.readFileSync(reclaim3, 'utf8'));
+          if (curReclaim.nonce !== 'b-reclaim') {
+            takeoverDone = true;
+            const bLockTmp = `${lock3}.b.tmp`;
+            fsSync.writeFileSync(bLockTmp, JSON.stringify({ pid: process.pid, at: now3, nonce: 'b-live-lock' }), { mode: 0o600 });
+            bLockStat = fsSync.lstatSync(bLockTmp);
+            fsSync.renameSync(bLockTmp, lock3);
+
+            const bReclaimTmp = `${reclaim3}.b.tmp`;
+            fsSync.writeFileSync(bReclaimTmp, JSON.stringify({ pid: process.pid, at: now3, nonce: 'b-reclaim' }), { mode: 0o600 });
+            bReclaimStat = fsSync.lstatSync(bReclaimTmp);
+            fsSync.renameSync(bReclaimTmp, reclaim3);
+          }
+        }
+        return now3;
+      },
+      sleepImpl: async (ms) => { slept3.push(ms); now3 += ms; },
+    }),
+    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
+  );
+
+  assert.equal(takeoverDone, true, '必须真实触发 A 暂停期间 B 接管场景');
+  assert.ok(slept3.length > 0);
+  const finalLockStat = await fs.lstat(lock3);
+  const finalReclaimStat = await fs.lstat(reclaim3);
+  assert.equal(finalLockStat.ino, bLockStat.ino, 'A 恢复后不得误删 B 的活主锁');
+  assert.equal(JSON.parse(await fs.readFile(lock3, 'utf8')).nonce, 'b-live-lock');
+  assert.equal(finalReclaimStat.ino, bReclaimStat.ino, 'A 的 finally 不得误删 B 的活 .reclaim');
+  assert.equal(JSON.parse(await fs.readFile(reclaim3, 'utf8')).nonce, 'b-reclaim');
 });

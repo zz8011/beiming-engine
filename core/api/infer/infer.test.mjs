@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInferCas } from './cas.mjs';
-import { createInferGateway, isLoopbackEndpoint } from './gateway.mjs';
+import { createInferGateway, isLoopbackEndpoint, signSpendApproval } from './gateway.mjs';
 import { CoreError } from '../../kernel/errors.mjs';
 
 test('CAS caches results with content lock and rejects tampered blobs with VERIFY_DIGEST_MISMATCH', async (t) => {
@@ -110,7 +110,7 @@ test('InferGateway enforces D08 human spend approval on paid cloud providers and
   // 人类签署且额度足够 -> 放行
   const ok = await gw.infer(
     { kind: 'review', provider: 'cloud-review', prompt: 'check shot 1' },
-    { spendApproval: { signedBy: 'human', quote: 'approve cloud review', reviewer: 'director', maxCostUsd: 0.5 } },
+    { spendApproval: { kind: 'spend', signedBy: 'human', decision: 'approve', quote: 'approve cloud review', reviewer: 'director', maxCostUsd: 0.5 } },
   );
   assert.equal(ok.ok, true);
   assert.equal(ok.output.score, 0.92);
@@ -125,33 +125,57 @@ test('InferGateway enforces D08 human spend approval on paid cloud providers and
   );
 });
 
-// PR70-P2-1：D08 花费审批闸必须白名单式（signedBy === 'human'），黑名单式只拒 'agent' 会让 bot / ci 等自报身份蒙混过关。
-test('PR70-P2-1: D08 花费审批闸 Fail-Closed，非人类签署身份一律 AUTH_SPEND_APPROVAL_REQUIRED', async () => {
+// D08 花费审批闸：严格白名单签署、必填 maxCostUsd 与 decision="approve"，并校验归属/签名/审批文件。
+test('PR70-P2-1: D08 花费审批闸 Fail-Closed，非人类签署身份一律 AUTH_SPEND_APPROVAL_REQUIRED', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-infer-approval-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const gw = createInferGateway({
     providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => ({ score: 0.92 }) }],
   });
   const forged = [
-    { quote: 'auto', reviewer: 'bot', maxCostUsd: 1 },
-    { signedBy: 'bot', quote: 'auto', reviewer: 'bot', maxCostUsd: 1 },
-    { signedBy: 'CI-RUNNER', quote: 'auto', reviewer: 'ci', maxCostUsd: 1 },
-    { signedBy: 'human', actor: 'agent', quote: 'x', reviewer: 'director', maxCostUsd: 1 },
-    { signedBy: 'Human', quote: 'x', reviewer: 'director', maxCostUsd: 1 },
+    { quote: 'auto', reviewer: 'bot', decision: 'approve', maxCostUsd: 1 },
+    { signedBy: 'bot', decision: 'approve', quote: 'auto', reviewer: 'bot', maxCostUsd: 1 },
+    { signedBy: 'CI-RUNNER', decision: 'approve', quote: 'auto', reviewer: 'ci', maxCostUsd: 1 },
+    { signedBy: 'human', actor: 'agent', decision: 'approve', quote: 'x', reviewer: 'director', maxCostUsd: 1 },
+    { signedBy: 'Human', decision: 'approve', quote: 'x', reviewer: 'director', maxCostUsd: 1 },
+    { signedBy: 'human', decision: 'approve', quote: 'no-cap', reviewer: 'director' },
+    { signedBy: 'human', decision: 'approve', quote: 'nan-cap', reviewer: 'director', maxCostUsd: Number.NaN },
+    { signedBy: 'human', decision: 'approve', quote: 'neg-cap', reviewer: 'director', maxCostUsd: -1 },
+    { signedBy: 'human', quote: 'missing-decision', reviewer: 'director', maxCostUsd: 1 },
+    { signedBy: 'human', decision: 'reject', quote: 'denied', reviewer: 'director', maxCostUsd: 1 },
+    { signedBy: 'human', decision: 'approve', status: 'rejected', quote: 'bad-status', reviewer: 'director', maxCostUsd: 1 },
   ];
   for (const spendApproval of forged) {
     await assert.rejects(
       () => gw.infer({ kind: 'review', provider: 'cloud-review', prompt: 'forged' }, { spendApproval }),
       (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED',
-      `必须拒绝自报审批: ${JSON.stringify(spendApproval)}`,
+      `必须拒绝非法审批: ${JSON.stringify(spendApproval)}`,
     );
   }
   const ok = await gw.infer(
     { kind: 'review', provider: 'cloud-review', prompt: 'forged' },
-    { spendApproval: { signedBy: 'human', actor: 'human', quote: 'ok', reviewer: 'director', maxCostUsd: 1 } },
+    { spendApproval: { kind: 'spend', signedBy: 'human', actor: 'human', decision: 'approve', quote: 'ok', reviewer: 'director', maxCostUsd: 1 } },
   );
   assert.equal(ok.ok, true);
+
+  const secret = 'srv-test-hmac-key';
+  const baseRec = {
+    approvalId: 'apr_01', filmId: 'f_owned', kind: 'spend', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'approved', maxCostUsd: 1.5,
+  };
+  const signedRec = { ...baseRec, signature: signSpendApproval(baseRec, secret) };
+  await fs.writeFile(path.join(dir, 'spend-apr_01.json'), JSON.stringify(baseRec), 'utf8');
+  const strictGw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => ({ score: 0.99 }) }],
+    approvalSecret: secret, approvalsDir: dir,
+  });
+  const isSpendRefusal = (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED';
+  await assert.rejects(() => strictGw.infer({ kind: 'review', filmId: 'f_other', provider: 'cloud-review', prompt: 'p1' }, { spendApproval: signedRec }), isSpendRefusal);
+  await assert.rejects(() => strictGw.infer({ kind: 'review', filmId: 'f_owned', provider: 'cloud-review', prompt: 'p2' }, { spendApproval: { ...signedRec, signature: '0'.repeat(64) } }), isSpendRefusal);
+  assert.equal((await strictGw.infer({ kind: 'review', filmId: 'f_owned', provider: 'cloud-review', prompt: 'p3' }, { spendApproval: signedRec })).ok, true);
 });
 
-// PR70-P2-2：get/put 是对外暴露的边界，digest 必须是 64 位小写 hex，否则 ../ 可读写 cacheDir 之外。
+// CAS 边界校验：digest 仅接受 64 位小写 hex，阻断 cacheDir 路径穿越。
 test('PR70-P2-2: CAS get/put 边界校验 digest 为 /^[0-9a-f]{64}$/，含 ../ 的 digest 不得穿越 cacheDir', async (t) => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-infer-cas-digest-'));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
@@ -171,7 +195,7 @@ test('PR70-P2-2: CAS get/put 边界校验 digest 为 /^[0-9a-f]{64}$/，含 ../ 
   assert.equal(JSON.stringify(await cas.readLockManifest()).includes('__proto__'), false);
 });
 
-// PR70-P2-3：acquireLock 抛错（锁等待超时 / AbortSignal / fs 错误）时 rejected promise 不得永久残留 inFlight。
+// acquireLock 抛错时清理 inFlight，保证同 digest 后续调用可重新计算。
 test('PR70-P2-3: getOrCompute 锁获取失败不残留 inFlight，同 digest 后续调用可重试', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-infer-cas-lock-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -191,4 +215,144 @@ test('PR70-P2-3: getOrCompute 锁获取失败不残留 inFlight，同 digest 后
   const hit = await cas.getOrCompute(key, async () => ({ v: 'must-not-run' }));
   assert.equal(hit.cached, true);
   assert.deepEqual(hit.payload, { v: 'fresh' });
+});
+
+test('PR136-P1-1: signatureMatches 遇多字节 64 字符签名返回 AUTH_SPEND_APPROVAL_REQUIRED 而不抛 RangeError', async () => {
+  const secret = 'srv-test-hmac-key';
+  const baseRec = {
+    approvalId: 'apr_mb', filmId: 'film_mb', kind: 'spend', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'approved', maxCostUsd: 1.5,
+  };
+  let calls = 0;
+  const gw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => { calls += 1; return { score: 1 }; } }],
+    approvalSecret: secret,
+  });
+
+  await assert.rejects(
+    () => gw.infer(
+      { kind: 'review', filmId: 'film_mb', provider: 'cloud-review', prompt: 'multibyte-sig' },
+      { spendApproval: { ...baseRec, signature: '中'.repeat(64) } },
+    ),
+    (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED',
+  );
+  assert.equal(calls, 0);
+});
+
+test('PR136-P1-2: 非 spend 类型审批（publish/look）及符号链接 approvalsDir 一律 Fail-Closed 拒绝', async (t) => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-infer-p1-2-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const realDir = path.join(base, 'approvals-real');
+  await fs.mkdir(realDir, { recursive: true });
+  const secret = 'srv-test-hmac-key';
+  const isSpendRefusal = (err) => err instanceof CoreError && err.code === 'AUTH_SPEND_APPROVAL_REQUIRED';
+
+  // 1) kind: 'publish' / 'look' 即使签名有效且落盘也必须拒收
+  for (const kind of ['publish', 'look']) {
+    const rec = {
+      approvalId: `apr_${kind}`, filmId: 'film_k', kind, decision: 'approve', status: 'approved',
+      signedBy: 'human', reviewer: 'director', quote: 'not-spend', maxCostUsd: 2,
+    };
+    const signed = { ...rec, signature: signSpendApproval(rec, secret) };
+    await fs.writeFile(path.join(realDir, `spend-${rec.approvalId}.json`), JSON.stringify(rec), 'utf8');
+    const gw = createInferGateway({
+      providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => ({ score: 1 }) }],
+      approvalSecret: secret,
+      approvalsDir: realDir,
+    });
+    await assert.rejects(
+      () => gw.infer({ kind: 'review', filmId: 'film_k', provider: 'cloud-review', prompt: `p-${kind}` }, { spendApproval: signed }),
+      isSpendRefusal,
+      `kind=${kind} 审批必须被拒绝`,
+    );
+  }
+
+  // 2) 盘上记录 kind 非 spend 时即使请求声明 kind: 'spend' 也必须拒收
+  const diskPublishRec = {
+    approvalId: 'apr_disk_pub', filmId: 'film_k', kind: 'publish', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'disk-is-publish', maxCostUsd: 2,
+  };
+  await fs.writeFile(path.join(realDir, 'spend-apr_disk_pub.json'), JSON.stringify(diskPublishRec), 'utf8');
+  const dirOnlyGw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => ({ score: 1 }) }],
+    approvalsDir: realDir,
+  });
+  await assert.rejects(
+    () => dirOnlyGw.infer(
+      { kind: 'review', filmId: 'film_k', provider: 'cloud-review', prompt: 'p-disk-pub' },
+      { spendApproval: { ...diskPublishRec, kind: 'spend' } },
+    ),
+    isSpendRefusal,
+    '盘上审批记录 kind 非 spend 必须被拒绝',
+  );
+
+  // 3) approvalsDir 为指向外部目录的符号链接时，即使内部审批文件合法也必须拒收
+  const validRec = {
+    approvalId: 'apr_sym', filmId: 'film_sym', kind: 'spend', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'approved', maxCostUsd: 2,
+  };
+  const validSigned = { ...validRec, signature: signSpendApproval(validRec, secret) };
+  await fs.writeFile(path.join(realDir, 'spend-apr_sym.json'), JSON.stringify(validRec), 'utf8');
+  const linkDir = path.join(base, 'approvals-link');
+  await fs.symlink(realDir, linkDir);
+  const symGw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => ({ score: 1 }) }],
+    approvalSecret: secret,
+    approvalsDir: linkDir,
+  });
+  await assert.rejects(
+    () => symGw.infer({ kind: 'review', filmId: 'film_sym', provider: 'cloud-review', prompt: 'p-sym' }, { spendApproval: validSigned }),
+    isSpendRefusal,
+    'approvalsDir 符号链接必须被拒绝',
+  );
+  // 真实目录对照放行
+  const realGw = createInferGateway({
+    providers: [{ id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08, invoke: async () => ({ score: 1 }) }],
+    approvalSecret: secret,
+    approvalsDir: realDir,
+  });
+  assert.equal((await realGw.infer({ kind: 'review', filmId: 'film_sym', provider: 'cloud-review', prompt: 'p-real' }, { spendApproval: validSigned })).ok, true);
+});
+
+test('PR136-P1-3: opts.filmId 与 request.filmId 冲突直接 Fail-Closed 拒收，单侧提供时锁定规范化唯一 filmId', async () => {
+  const secret = 'srv-test-hmac-key';
+  const recA = {
+    approvalId: 'apr_a', filmId: 'film_A', kind: 'spend', decision: 'approve', status: 'approved',
+    signedBy: 'human', reviewer: 'director', quote: 'only film_A', maxCostUsd: 2,
+  };
+  const signedA = { ...recA, signature: signSpendApproval(recA, secret) };
+  const received = [];
+  const gw = createInferGateway({
+    providers: [{
+      id: 'cloud-review', kinds: ['review'], tier: 'cloud', costUsd: 0.08,
+      invoke: async (req) => { received.push(req); return { score: 0.95 }; },
+    }],
+    approvalSecret: secret,
+  });
+
+  // opts.filmId 与 request.filmId 分裂：拒收且 provider.invoke 零调用
+  await assert.rejects(
+    () => gw.infer(
+      { kind: 'review', filmId: 'film_B_UNAUTHORIZED', provider: 'cloud-review', prompt: 'split-film' },
+      { filmId: 'film_A', spendApproval: signedA },
+    ),
+    (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT',
+  );
+  assert.equal(received.length, 0);
+
+  // 单侧提供（仅 opts.filmId，含空白）：provider.invoke 收到规范化唯一 filmId
+  const resOptOnly = await gw.infer(
+    { kind: 'review', provider: 'cloud-review', prompt: 'opt-only' },
+    { filmId: '  film_A  ', spendApproval: signedA },
+  );
+  assert.equal(resOptOnly.ok, true);
+  assert.equal(received.at(-1).filmId, 'film_A');
+
+  // 单侧提供（仅 request.filmId，含空白）：provider.invoke 收到规范化唯一 filmId
+  const resReqOnly = await gw.infer(
+    { kind: 'review', filmId: '  film_A  ', provider: 'cloud-review', prompt: 'req-only' },
+    { spendApproval: signedA },
+  );
+  assert.equal(resReqOnly.ok, true);
+  assert.equal(received.at(-1).filmId, 'film_A');
 });

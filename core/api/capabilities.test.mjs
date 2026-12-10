@@ -129,7 +129,7 @@ test('零宿主路径与密钥泄漏：传入敏感 root 与 env 绝不出现在
   assert.equal(pt?.available, true);
 });
 
-// EXP-PR59-P2-2：共享元数据仅浅冻结，调用方可就地变异 cannotDo[0].refusalCode / backend.aov 污染后续调用（本用例须排在文件末尾）。
+// 共享元数据深冻结，防止就地变异污染后续调用（排在文件末尾确保隔离）。
 test('EXP-PR59-P2-2: 共享元数据深冻结，就地变异 cannotDo / backend.aov 抛 TypeError 且不污染后续调用', () => {
   const caps = buildCapabilities();
   assert.throws(() => { caps.cannotDo[0].refusalCode = 'POLLUTED'; }, TypeError);
@@ -145,7 +145,7 @@ test('EXP-PR59-P2-2: 共享元数据深冻结，就地变异 cannotDo / backend.
   assert.equal(JSON.stringify(buildCapabilitiesRouter(again)).includes('POLLUTED'), false, '变异不得经模块级常量污染后续调用');
 });
 
-// EXP-PR59-P2-3：Router 硬约束 < 1,500 tok；运行时注入后端数百个时单步删 nextStep 不够，必须复检并兜底裁剪。
+// Router 硬预算 < 1,500 tok，海量注入后端与 packProviders 均按需裁剪并保留完整 capabilities 视图。
 test('EXP-PR59-P2-3: 250 个注入后端时 Router 仍 < 1,500 tok，完整清册保留在 capabilities 视图', () => {
   const injected = Array.from({ length: 250 }, (_, i) => ({ id: `ext.injected-backend-${i}` }));
   const caps = buildCapabilities({ backends: injected });
@@ -160,4 +160,14 @@ test('EXP-PR59-P2-3: 250 个注入后端时 Router 仍 < 1,500 tok，完整清�
   assert.equal(router.renderModesOmitted + kept, 250, '收起与保留的注入后端数量守恒');
   assert.ok(router.renderModesOmitted > 0, '确实发生了兜底裁剪');
   assert.ok(kept > 0, '只裁到回到硬预算为止，不整段丢弃');
+
+  // 250 注入后端 + 250 packProviders 同时超限时，packProviders 同样兜底裁剪至 < 1,500 tok。
+  const packs = Array.from({ length: 250 }, (_, i) => ({ id: `pack-provider-${String(i).padStart(3, '0')}` }));
+  const heavyCaps = buildCapabilities({ backends: injected, packs });
+  assert.equal(heavyCaps.packProviders.length, 250, '完整 capabilities 视图保留全部 packProviders');
+  const heavyRouter = buildCapabilitiesRouter(heavyCaps);
+  const heavyTokens = estimateTokens(JSON.stringify(heavyRouter));
+  assert.ok(heavyTokens < ROUTER_TOKEN_LIMIT, `Router(250 backends + 250 packs) 超预算: ${heavyTokens}`);
+  assert.ok(heavyRouter.packProvidersOmitted > 0, 'packProviders 应触发兜底裁剪');
+  assert.equal(heavyRouter.packProvidersOmitted + heavyRouter.packProviders.length, 250, 'packProviders 数量守恒');
 });

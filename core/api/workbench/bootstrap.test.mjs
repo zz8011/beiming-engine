@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
-// EXP-PR116-P2-1：浏览器端 bootstrap 的水合与令牌清洗回归（零 DOM 依赖，只注入最小 document/location/history 桩）。
-// P1-1：双镜头跨镜头错写回归——水合出按镜头索引的卡片表，切镜同步换卡片，提交目标与表单严格同源。
+// 浏览器端 bootstrap 水合、令牌清洗与双镜头卡片同源回归测试（仅注入最小 DOM/location/history 桩）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createV4HttpServer } from '../server.mjs';
-import { bootstrapBrowserWorkbench, hydrateFromExplain } from './app.mjs';
+import { bootstrapBrowserWorkbench, createAuthImageLoader, createWorkbenchApp, hydrateFromExplain } from './app.mjs';
+import { buildBboxSvgMarkup, createFramesState, ingestFrameReady, mountFramesSurface } from './surface-frames.mjs';
+import { computeCrosshairCameraDelta, createProbeController, mountProbeSurface } from './surface-probe.mjs';
 
 const cards = [{ as: 'cam', use: 'camera.orbit', params: { radius: 4 } }, { as: 'fx', use: 'fog.height', params: { density: 0.2 } }];
 
@@ -88,7 +92,7 @@ test('EXP-PR116-P2-1: hydrateFromExplain 只收合法 cards，rev/镜头缺失�
   assert.equal(hydrateFromExplain({ ok: true, shots: [] }), null, '空影片没有可水合的镜头');
   const dirty = { ok: true, rev: 3, shots: [{ id: 's01', cards: [{ as: 'a', use: 'camera.orbit', params: {} }, null, 'str', { as: 'b' }, { as: 'c', use: '  ' }] }] };
   const valid = [{ as: 'a', use: 'camera.orbit', params: {} }];
-  // P1-1：水合结果同时带按镜头索引的卡片表（Map，镜头 ID 不经原型链查表），切镜时才能换成本镜头的卡片。
+  // 水合结果包含按镜头索引的 cardsByShot（Map），确保切镜同步切换卡片。
   assert.deepEqual(hydrateFromExplain(dirty), { rev: 3, shotId: 's01', cards: valid, cardsByShot: new Map([['s01', valid]]) });
   assert.deepEqual(
     hydrateFromExplain({ ok: true, rev: -4, shots: [{ cards: [] }] }),
@@ -102,31 +106,34 @@ test('EXP-PR116-P2-1: hydrateFromExplain 只收合法 cards，rev/镜头缺失�
   assert.deepEqual(hydrateFromExplain(two).cardsByShot.get('__proto__'), cards, '镜头 ID 为 __proto__ 时必须按自有条目命中');
 });
 
-// 极简 DOM 桩：只实现 mountProbeSurface 用到的 createElement / append / textContent / value / addEventListener。
-function makeRoot() {
+// 极简 DOM 桩：支持 createElement/createElementNS、dataset、style、attributes、focus 与事件派发。
+function makeRoot({ mountAll = false } = {}) {
+  const doc = { activeElement: null };
   const make = (tag) => ({
-    tagName: tag, children: [], className: '', type: '', value: '', listeners: {}, ownText: '',
-    get textContent() { return this.ownText + this.children.map((child) => child.textContent).join(''); },
-    set textContent(value) { this.ownText = String(value); this.children = []; },
-    append(...nodes) { for (const node of nodes) this.children.push(node); },
+    tagName: tag, children: [], className: '', type: '', value: '', src: '', alt: '',
+    dataset: {}, style: {}, attrs: {}, listeners: {}, ownText: '', ownerDocument: doc,
+    get textContent() { return this.ownText + this.children.map((c) => c.textContent).join(''); },
+    set textContent(v) { this.ownText = String(v); this.children = []; },
+    append(...nodes) { this.children.push(...nodes); },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    focus() { doc.activeElement = this; },
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
     dispatch(type, ev = {}) { for (const fn of this.listeners[type] ?? []) fn(ev); },
-    querySelectorAll(tag) {
-      const out = [];
-      const walk = (node) => { for (const child of node.children) { if (child.tagName === tag) out.push(child); walk(child); } };
+    querySelectorAll(sel) {
+      const out = [], isCls = sel.startsWith('.'), key = isCls ? sel.slice(1) : sel;
+      const walk = (n) => { for (const c of n.children) { if (isCls ? String(c.className).split(/\s+/).includes(key) : c.tagName === key) out.push(c); walk(c); } };
       walk(this);
       return out;
     },
   });
   const nodes = new Map();
-  const el = (id) => {
-    if (!nodes.has(id)) { const node = make('div'); node.id = id; nodes.set(id, node); }
-    return nodes.get(id);
-  };
+  const el = (id) => nodes.get(id) ?? (nodes.set(id, Object.assign(make('div'), { id })), nodes.get(id));
   const root = el('workbench-root');
-  // 只挂 Surface 3：跨镜头写坏数据只经过 probe 表单，Surface 1/2 保持未挂载。
-  root.querySelector = (selector) => (selector === '#surface-probe' ? el('surface-probe') : null);
-  return { doc: { getElementById: (id) => (id === 'workbench-root' ? root : null), createElement: make }, root, probe: el('surface-probe') };
+  const map = mountAll ? { '#surface-frames': el('surface-frames'), '#surface-events': el('surface-events'), '#surface-probe': el('surface-probe') } : { '#surface-probe': el('surface-probe') };
+  root.querySelector = (s) => map[s] ?? null;
+  Object.assign(doc, { getElementById: (id) => (id === 'workbench-root' ? root : null), createElement: make, createElementNS: (_ns, tag) => make(tag) });
+  return { doc, root, frames: el('surface-frames'), events: el('surface-events'), probe: el('surface-probe') };
 }
 
 function paramInput(probeEl, key) {
@@ -218,4 +225,311 @@ test('P1-1 用例 C: 未显式指定镜头时首帧自动选镜照旧，且 prob
   assert.equal(app.probeController.overlay.shotId, 's02');
   assert.deepEqual(app.cards, [camCard(5)], '自动选到 s02 后卡片必须同步为 s02 的，绝不拿 s01 卡片往 s02 写');
   assert.equal(paramInput(dom.probe, 'distance')?.value, '5');
+});
+
+test('authToken frame image loader authenticates /v1 artifacts via Bearer + ObjectURL, blocks foreign token leaks, and revokes on dispose', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-wb-auth-img-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  await fs.mkdir(path.join(tmp, 'f_img'), { recursive: true });
+  await fs.writeFile(path.join(tmp, 'f_img', 'f0.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+  const server = createV4HttpServer({ authToken: 'img-secret', artifactsDir: tmp });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const open = await fetch(`${baseUrl}/v1/films`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer img-secret' },
+    body: JSON.stringify({ id: 'f_img', spec: TWO_SHOT_SPEC }),
+  });
+  assert.equal(open.status, 201);
+  assert.equal((await fetch(`${baseUrl}/v1/films/f_img/artifacts/f0.png`)).status, 401);
+
+  const fetchedUrls = [], revoked = [];
+  class FakeURL extends URL {
+    static createObjectURL(b) { return `blob:test/${b.size}`; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const dom = makeRoot({ mountAll: true });
+  const app = createWorkbenchApp({
+    rootEl: dom.root, filmId: 'f_img', baseUrl, token: 'img-secret', URLImpl: FakeURL,
+    fetchImpl: (url, init) => { fetchedUrls.push([String(url), init?.headers]); return fetch(url, init); },
+  });
+  t.after(() => app.dispose());
+
+  app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's01', frame: 0, passes: { beauty: '/v1/films/f_img/artifacts/f0.png' } } });
+  for (let i = 0; i < 30 && !dom.frames.querySelectorAll('img')[0]?.src.startsWith('blob:'); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(dom.frames.querySelectorAll('img')[0]?.src, 'blob:test/8');
+  assert.equal(fetchedUrls[0][1]?.authorization, 'Bearer img-secret');
+
+  const foreignImg = dom.doc.createElement('img');
+  await app.imageLoader.bindImage(foreignImg, 'https://evil.example/v1/films/f_img/artifacts/f0.png');
+  assert.equal(foreignImg.src, 'https://evil.example/v1/films/f_img/artifacts/f0.png');
+  assert.equal(fetchedUrls.length, 1);
+
+  app.dispose();
+  assert.deepEqual(revoked, ['blob:test/8']);
+});
+
+test('telemetry events preserve approval signer input & focus; duplicate ?token= scrubs all; initialSelectedShotId derives initialShotId', async (t) => {
+  const dom = makeRoot({ mountAll: true });
+  const app = createWorkbenchApp({
+    rootEl: dom.root, filmId: 'f_ui', initialSelectedShotId: 's02',
+    cardsByShot: new Map([['s01', [camCard(4)]], ['s02', [camCard(5)]]]),
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, rev: 2 }) }),
+  });
+  t.after(() => app.dispose());
+  assert.equal(app.probeController.overlay.shotId, 's02');
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '5');
+
+  app.handleEvent({ seq: 1, type: 'frame.ready', payload: { shotId: 's01', frame: 4 } });
+  assert.deepEqual([app.framesState.selectedShotId, app.framesState.selectedFrame], ['s02', 0]);
+  app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's02', frame: 12 } });
+  assert.deepEqual([app.framesState.selectedFrame, app.probeController.overlay.frame], [12, 12]);
+
+  app.handleEvent({ seq: 3, type: 'approval.requested', payload: { approvalId: 'apr_1', kind: 'spend', estCostUsd: 1.5 } });
+  const signerBefore = dom.frames.querySelectorAll('input').find((el) => el.dataset.approvalId === 'apr_1');
+  signerBefore.focus();
+  signerBefore.value = 'director-lin';
+  signerBefore.dispatch('input');
+  app.handleEvent({ seq: 4, type: 'job.state', payload: { jobId: 'j_1', status: 'running' } });
+  app.handleEvent({ seq: 5, type: 'farm.slice.progress', payload: { jobId: 'j_1', sliceId: 'sl_1', progress: 0.5 } });
+  assert.equal(dom.doc.activeElement, signerBefore, '高频遥测事件不得重建 Surface 1 DOM');
+  assert.equal(signerBefore.value, 'director-lin');
+  app.handleEvent({ seq: 6, type: 'frame.ready', payload: { shotId: 's02', frame: 18 } });
+  const signerAfter = dom.frames.querySelectorAll('input').find((el) => el.dataset.approvalId === 'apr_1');
+  assert.deepEqual([signerAfter.value, dom.doc.activeElement], ['director-lin', signerAfter]);
+
+  editParam(dom.probe, 'distance', '6');
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '6', '输入变更后不得回弹旧值');
+  assert.equal((await app.commitProbe()).ok, true);
+  app.selectFrame({ shotId: 's01', frame: 0 });
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '4');
+  app.selectFrame({ shotId: 's02', frame: 12 });
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '6', '切回 s02 后必须显示已提交的新值');
+
+  const seen = [], replaced = [];
+  withGlobals(t, {
+    document: { getElementById: (id) => (id === 'workbench-root' ? rootStub : null) },
+    location: { search: '?film=demo&token=&token=real_tok', pathname: '/workbench/', hash: '' },
+    history: { replaceState: (...args) => replaced.push(args) },
+  });
+  const bootApp = await bootstrapBrowserWorkbench({
+    fetchImpl: async (url, init = {}) => {
+      seen.push([String(url), init]);
+      if (String(url).includes('/events')) return new Promise(() => {});
+      return { ok: true, json: async () => ({ ok: true, rev: 1, shots: [{ id: 's01', cards: [] }] }) };
+    },
+  });
+  t.after(() => bootApp?.dispose());
+  assert.equal(seen[0][1].headers.authorization, 'Bearer real_tok');
+  assert.deepEqual(replaced, [[null, '', '/workbench/?film=demo']]);
+});
+
+test('Surface 1 & 3 interactive invariants: bbox2d SVG, A/B wipe, 6-view turntable, lane cleanup, clamped crosshair, probe preview & safe errors', async () => {
+  const dom = makeRoot({ mountAll: true });
+  const fsState = createFramesState({ filmId: 'f_s1', rev: 1 });
+  ingestFrameReady(fsState, {
+    shotId: 's01', frame: 0, rev: 1, anchorKinds: ['cut-seam'], passes: { beauty: '/r1.webp' },
+    bboxes: [{ id: 'ok', bbox: [10, 20, 80, 40] }, { id: 'bad', bbox: [Infinity, 0, 10, 10] }, { id: 'neg', bbox: [0, -Infinity, 10, 10] }],
+  });
+  ingestFrameReady(fsState, {
+    shotId: 's01', frame: 0, rev: 2, anchorKinds: ['beat'], passes: { beauty: '/r2.webp' },
+    bboxes: [{ id: 'ok', bbox: [10, 20, 80, 40] }, { id: 'bad', bbox: [Infinity, 0, 10, 10] }],
+  });
+  assert.deepEqual([fsState.lanes.cut.length, fsState.lanes.beat.length], [0, 1]);
+  assert.equal(buildBboxSvgMarkup([{ id: 'bad', bbox: [Infinity, 0, 10, 10] }, { id: 'ok', bbox: [1, 2, 3, 4] }]).includes('Infinity'), false);
+
+  fsState.activeChannel = 'bbox2d';
+  fsState.wipePercent = 35;
+  fsState.turntables.set('asset:prop@1', {
+    assetRef: 'asset:prop@1', manifoldOk: true, projQaScore: 0.99,
+    views: { front: '/tt/front.webp', back: '/tt/back.webp', left: '/tt/left.webp', right: '/tt/right.webp', top: '/tt/top.webp', iso: '/tt/iso.webp' },
+  });
+  mountFramesSurface(dom.frames, fsState);
+  assert.deepEqual([dom.frames.querySelectorAll('svg').length, dom.frames.querySelectorAll('rect').length], [1, 1]);
+  assert.equal(dom.frames.querySelectorAll('.wb-stage-img-wipe')[0]?.style.clipPath, 'inset(0 65% 0 0)');
+  assert.equal(dom.frames.querySelectorAll('.wb-stage-img-base')[0]?.src, '/r1.webp');
+  assert.equal(dom.frames.querySelectorAll('.wb-tt-img')[0]?.src, '/tt/front.webp');
+  dom.frames.querySelectorAll('.wb-tt-view').find((b) => b.textContent === 'iso').dispatch('click');
+  assert.equal(dom.frames.querySelectorAll('.wb-tt-img')[0]?.src, '/tt/iso.webp');
+
+  assert.deepEqual(computeCrosshairCameraDelta({ dx: 96, dy: 54, fovDeg: 300 }), computeCrosshairCameraDelta({ dx: 96, dy: 54, fovDeg: 120 }));
+  assert.deepEqual(computeCrosshairCameraDelta({ dx: 96, dy: 54, fovDeg: 2 }), computeCrosshairCameraDelta({ dx: 96, dy: 54, fovDeg: 10 }));
+
+  let failProbe = false, unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const ctl = createProbeController({
+      filmId: 'f_s3', shotId: 's01', baseRev: 1, debounceMs: 0,
+      cards: [{ as: 'shk', use: 'camera.shake@1', params: { amp: 0.2 } }, { as: 'cam', use: 'camera.orbit@1', params: { startAzimuthDeg: 0, elevationDeg: 0 } }],
+      fetchImpl: async () => (failProbe ? Promise.reject(new Error('PROBE_500_BOOM')) : { ok: true, status: 200, json: async () => ({ ok: true, frameUrl: '/probe_ok.webp' }) }),
+    });
+    mountProbeSurface(dom.probe, ctl);
+    const { applied } = ctl.applyCrosshairDrag({ dx: 96, dy: 0 }, { immediate: true });
+    assert.equal(applied.length, 2, 'camera 查找必须跳过 camera.shake 命中 camera.orbit');
+    assert.ok(ctl.overlay.ops.every((op) => op.path.startsWith('shots/s01/cards/cam/')));
+    ctl.selectShot({ shotId: 's01', frame: 24 });
+    assert.deepEqual([ctl.overlay.frame, ctl.overlay.ops.length], [24, 2]);
+    await ctl.dispatchProbe();
+    mountProbeSurface(dom.probe, ctl);
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img')[0]?.src, '/probe_ok.webp');
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img')[0]?.alt, 'probe s01 f24 rev=1');
+    // 同镜切到其他帧时，旧帧 probe 预览不得错标为新帧渲染
+    ctl.selectShot({ shotId: 's01', frame: 36 });
+    mountProbeSurface(dom.probe, ctl);
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img').length, 0, '同镜切帧后过期 probe 预览不得继续展示');
+    // 即使外部残留不同帧的 lastProbe，渲染层同样校验 shotId/frame 一致性
+    ctl.stats.lastProbe = { ok: true, status: 200, seq: 9, rev: 1, shotId: 's01', frame: 24, data: { frameUrl: '/stale.webp' } };
+    mountProbeSurface(dom.probe, ctl);
+    assert.equal(dom.probe.querySelectorAll('.wb-probe-img').length, 0, 'frame 不匹配的 lastProbe 不得渲染');
+    failProbe = true;
+    dom.probe.querySelectorAll('.wb-crosshair')[0].dispatch('click', { clientX: 200, clientY: 100 });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(unhandled, 0, 'crosshair probe 失败不得触发 unhandledRejection');
+    ctl.dispose();
+  } finally { process.off('unhandledRejection', onUnhandled); }
+});
+
+test('same-shot frame switch preserves baseRev for conflict detection; shared cards commit isolates per shot', async (t) => {
+  const dom = makeRoot({ mountAll: true });
+  const puts = [];
+  const app = createWorkbenchApp({
+    rootEl: dom.root, filmId: 'f_iso', initialRev: 1, initialShotId: 's01',
+    cards: [camCard(4)],
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(init.body ?? '{}');
+      if (init.method === 'PUT') {
+        puts.push(body);
+        return { ok: true, status: 200, json: async () => ({ ok: true, rev: body.rev + 1 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  t.after(() => app.dispose());
+
+  // 同镜有脏编辑时并发 rev 递增 + 同镜切帧：保留原 baseRev=1，触发 409 重叠冲突检测
+  editParam(dom.probe, 'distance', '9');
+  assert.equal(app.probeController.overlay.baseRev, 1);
+  app.handleEvent({
+    seq: 1, type: 'film.rev.bumped',
+    payload: { prevRev: 1, rev: 2, ops: [{ op: 'set', path: 'shots/s01/cards/cam/params/distance', value: 8 }] },
+  });
+  app.selectFrame({ shotId: 's01', frame: 12 });
+  assert.deepEqual([app.probeController.overlay.frame, app.probeController.overlay.baseRev, app.probeController.overlay.ops.length], [12, 1, 1]);
+  const conflict = await app.commitProbe();
+  assert.equal(conflict.ok, false, '保留原 baseRev=1 后必须检出与 rev=2 的重叠冲突');
+  assert.equal(conflict.code, 'CONFLICT_REV');
+  assert.equal(puts.length, 0);
+
+  // 丢弃脏编辑后同镜切帧，baseRev 同步推进到最新 rev=2
+  app.probeController.resetOverlay();
+  app.selectFrame({ shotId: 's01', frame: 18 });
+  assert.equal(app.probeController.overlay.baseRev, 2);
+
+  // 共享 cards 模式下提交 s01 更改不得污染 s02 初始值，切回 s01 保留已提交值
+  editParam(dom.probe, 'distance', '7');
+  assert.equal((await app.commitProbe()).ok, true);
+  app.selectFrame({ shotId: 's02', frame: 0 });
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '4', '提交 s01 后切到 s02 必须保持共享初始值 4');
+  app.selectFrame({ shotId: 's01', frame: 18 });
+  assert.equal(paramInput(dom.probe, 'distance')?.value, '7', '切回 s01 后保留已提交值 7');
+});
+
+test('PR136-P1-4: resolveProtectedUrl 同源统一解析相对/带空白/绝对路径并阻断外域与协议相对 URL Bearer 泄漏', async (t) => {
+  const apiBase = 'http://127.0.0.1:4321';
+  const fetched = [];
+  let seq = 0;
+  const revoked = [];
+  class FakeURL extends URL {
+    static createObjectURL() { seq += 1; return `blob:p1-4/${seq}`; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const loader = createAuthImageLoader({
+    token: 'tok-p1-4',
+    baseUrl: `${apiBase}/`,
+    URLImpl: FakeURL,
+    fetchImpl: async (url, init = {}) => {
+      fetched.push([String(url), init.headers?.authorization]);
+      return { ok: true, blob: async () => new Blob([url]) };
+    },
+  });
+  t.after(() => loader.dispose());
+
+  // 1) 绝对同源 URL 带 Bearer 请求规范化 parsed.href
+  const imgAbs = { src: '', dataset: {} };
+  await loader.bindImage(imgAbs, `${apiBase}/v1/films/f1/artifacts/abs.png`);
+  assert.equal(imgAbs.src, 'blob:p1-4/1');
+  assert.deepEqual(fetched[0], [`${apiBase}/v1/films/f1/artifacts/abs.png`, 'Bearer tok-p1-4']);
+
+  // 2) 无前导斜杠相对路径、./ 相对路径、带前导空白路径均解析为 apiBase 绝对同源 URL，绝不传未拼接相对串
+  for (const [raw, expectedUrl] of [
+    ['v1/films/f1/artifacts/rel1.png', `${apiBase}/v1/films/f1/artifacts/rel1.png`],
+    ['./v1/films/f1/artifacts/rel2.png', `${apiBase}/v1/films/f1/artifacts/rel2.png`],
+    [' /v1/films/f1/artifacts/rel3.png ', `${apiBase}/v1/films/f1/artifacts/rel3.png`],
+  ]) {
+    const img = { src: '', dataset: {} };
+    await loader.bindImage(img, raw);
+    assert.ok(img.src.startsWith('blob:p1-4/'), `${raw} 必须通过受保护加载生成 ObjectURL`);
+    assert.deepEqual(fetched.at(-1), [expectedUrl, 'Bearer tok-p1-4'], `${raw} 必须解析并请求同源绝对 URL`);
+  }
+  const countAfterProtected = fetched.length;
+  assert.equal(countAfterProtected, 4);
+
+  // 3) 跨源/外域及协议相对 URL 绝不触发带 Bearer 的 fetchImpl（删除 parsed.origin === apiOrigin 检查必红）
+  for (const evil of [
+    'https://evil.example/v1/films/f1/artifacts/f0.png',
+    '//evil.example/v1/films/f1/artifacts/f0.png',
+  ]) {
+    const img = { src: '', dataset: {} };
+    await loader.bindImage(img, evil);
+    assert.equal(img.src, evil);
+  }
+  assert.equal(fetched.length, countAfterProtected, '外域与协议相对 URL 不得触发带 Bearer 的 fetchImpl');
+});
+
+test('PR136-P1-6: createAuthImageLoader 按 maxCacheEntries 执行 LRU 淘汰并调用 revokeObjectURL', async (t) => {
+  const apiBase = 'http://127.0.0.1:4321';
+  let created = 0;
+  const createdUrls = [];
+  const revokedUrls = [];
+  class FakeURL extends URL {
+    static createObjectURL() {
+      created += 1;
+      const u = `blob:lru/${created}`;
+      createdUrls.push(u);
+      return u;
+    }
+    static revokeObjectURL(u) { revokedUrls.push(u); }
+  }
+  const loader = createAuthImageLoader({
+    token: 'tok-lru',
+    baseUrl: apiBase,
+    URLImpl: FakeURL,
+    maxCacheEntries: 3,
+    fetchImpl: async (url) => ({ ok: true, blob: async () => new Blob([url]) }),
+  });
+  t.after(() => loader.dispose());
+
+  // 绑定 3 张图：f1(blob:lru/1), f2(blob:lru/2), f3(blob:lru/3)
+  for (const name of ['f1.png', 'f2.png', 'f3.png']) {
+    await loader.bindImage({ src: '', dataset: {} }, `/v1/films/f1/artifacts/${name}`);
+  }
+  assert.equal(loader.cache.size, 3);
+  assert.equal(created, 3);
+  assert.deepEqual(revokedUrls, []);
+
+  // 命中 f1 刷新其 LRU 顺序 -> 当前最久未使用顺序变为 f2, f3, f1
+  const hitImg = { src: '', dataset: {} };
+  await loader.bindImage(hitImg, '/v1/films/f1/artifacts/f1.png');
+  assert.equal(hitImg.src, 'blob:lru/1');
+  assert.equal(created, 3, '缓存命中不得重复创建 ObjectURL');
+
+  // 继续绑定 f4、f5 -> 精确淘汰最久未使用的 f2(blob:lru/2) 与 f3(blob:lru/3)，保留 f1/f4/f5
+  await loader.bindImage({ src: '', dataset: {} }, '/v1/films/f1/artifacts/f4.png');
+  await loader.bindImage({ src: '', dataset: {} }, '/v1/films/f1/artifacts/f5.png');
+  assert.equal(loader.cache.size, 3);
+  assert.equal(created, 5);
+  assert.deepEqual(revokedUrls, ['blob:lru/2', 'blob:lru/3'], '超出上限必须按 LRU 顺序精确回收最早的 2 个 ObjectURL');
+  assert.equal(loader.cache.has(`${apiBase}/v1/films/f1/artifacts/f1.png`), true, '命中刷新 LRU 的 f1 必须保留');
 });
