@@ -121,7 +121,17 @@ function realSpawn(onReady = () => {}) {
   return fn;
 }
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+// Linux 下 kill(pid, 0) 对尚未被 PID 1 / subreaper 收尸的 Z 态僵尸仍返回成功；与 groupAlive() 口径一致，Z 态判为已退出。
+const alive = (pid, { platform = process.platform, probe = (id) => process.kill(id, 0), readStat = readProcStat } = {}) => {
+  const probed = () => { try { probe(pid); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+  if (!probed()) return false;
+  if (platform === 'linux') {
+    const stat = readStat(pid);
+    if (stat) return stat.state !== 'Z';
+    return probed(); // 读取 /proc/<pid>/stat 间隙若已被内核收尸，二次探活避免假阳性
+  }
+  return true;
+};
 const dead = async (pid, ms = 3000) => {
   if (POSIX) return !alive(pid);
   for (const end = Date.now() + ms; alive(pid) && Date.now() < end;) await new Promise((r) => setTimeout(r, 20));
@@ -508,6 +518,25 @@ setInterval(() => {}, 1000);
     try { process.kill(-zombie, 0); } catch { probed = false; }
     assert.equal(probed, true, '僵尸组仍占进程表项，kill(-pgid, 0) 不返回 ESRCH');
     assert.equal(groupAlive(zombie), false, '整组只剩 Z 态僵尸时必须判为已退出');
+    assert.equal(alive(zombie), false, 'Z 态僵尸进程在尚未被收尸时也应判为已退出');
+    assert.equal(await dead(zombie), true, 'dead() 对尚未收尸的 Z 态僵尸必须判 true');
     const ownGroup = readProcStat(process.pid)?.pgrp;
     assert.equal(groupAlive(ownGroup), true, '活着的进程组仍须判活（负向）');
+    assert.equal(alive(process.pid), true, '活着的进程仍须由 alive 判活（负向）');
   });
+
+test('alive：Linux 下 Z 态僵尸判已退出、非 Z 态判活，覆盖读取 /proc 间隙被收尸的二次探活', () => {
+  const ok = () => {};
+  const esrch = () => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); };
+  const eperm = () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); };
+  assert.equal(alive(42, { platform: 'linux', probe: esrch, readStat: () => ({ state: 'S', pgrp: 42 }) }), false);
+  assert.equal(alive(42, { platform: 'linux', probe: ok, readStat: () => ({ state: 'Z', pgrp: 42 }) }), false);
+  assert.equal(alive(42, { platform: 'linux', probe: ok, readStat: () => ({ state: 'S', pgrp: 42 }) }), true);
+  assert.equal(alive(42, { platform: 'linux', probe: ok, readStat: () => ({ state: 'R', pgrp: 42 }) }), true);
+  let calls = 0;
+  const reapedMidRead = () => { if (++calls === 2) esrch(); };
+  assert.equal(alive(42, { platform: 'linux', probe: reapedMidRead, readStat: () => null }), false, '读取 /proc 间隙恰好被收尸应二次探活判 false');
+  assert.equal(alive(42, { platform: 'linux', probe: ok, readStat: () => null }), true, '读不到 /proc 且仍存活时保守判活');
+  assert.equal(alive(42, { platform: 'linux', probe: eperm, readStat: () => null }), true);
+  assert.equal(alive(42, { platform: 'darwin', probe: ok, readStat: () => ({ state: 'Z', pgrp: 42 }) }), true);
+});
