@@ -490,8 +490,16 @@ if (rec) fs.writeFileSync(rec, JSON.stringify({
   npm_config_cache: process.env.npm_config_cache || null,
   npm_config_logs_dir: process.env.npm_config_logs_dir || null,
   npm_config_update_notifier: process.env.npm_config_update_notifier || null,
+  binLinks: process.env.npm_config_bin_links || null,
+  cwdMode: (fs.statSync(process.cwd()).mode & 0o7777).toString(8),
   HOME: process.env.HOME || null,
 }));
+if (process.env.FAKE_LOCK_SYMLINK === '1') {
+  const real = path.join(process.cwd(), 'package-lock.real.json');
+  fs.copyFileSync(path.join(process.cwd(), 'package-lock.json'), real);
+  fs.unlinkSync(path.join(process.cwd(), 'package-lock.json'));
+  fs.symlinkSync(real, path.join(process.cwd(), 'package-lock.json'));
+}
 process.exit(0);
 `;
 function isolatedFixture(t) {
@@ -569,6 +577,36 @@ test('isolated 校验实际包入口、版本、锁摘要、包目录及子树�
   fs.rmSync(pkg, { recursive: true });
   fs.symlinkSync(outside, pkg, type);
   assert.throws(verify, fails(/符号链接越界|实体目录/));
+});
+
+test('isolated 安装：install 目录权限 0700 且强制 bin_links=false（覆盖继承的真值）', t => {
+  const { rt, env, plan, rec } = isolatedFixture(t);
+  env.NPM_CONFIG_BIN_LINKS = 'true';
+  ensureIsolatedNodeModules(rt, plan, { env });
+  const record = JSON.parse(fs.readFileSync(rec));
+  assert.equal(record.binLinks, 'false', 'bin_links 必须强制 false，禁建 .bin 符号链接（否则完整性清单会拒非常规文件）');
+  assert.equal(record.cwdMode, '700', 'install 目录权限必须为 0700，不得继承 0775');
+});
+
+test('isolated 安装：相对 npm_execpath 在切 cwd 前解析为绝对路径', t => {
+  const { work, rt, env, plan, rec } = isolatedFixture(t);
+  const cwd = process.cwd();
+  process.chdir(work);
+  try {
+    env.npm_execpath = './fake-npm-cli.js';
+    ensureIsolatedNodeModules(rt, plan, { env });
+  } finally {
+    process.chdir(cwd);
+  }
+  const record = JSON.parse(fs.readFileSync(rec));
+  assert.ok(path.isAbsolute(record.argv[0]), `npm 启动器必须为绝对路径，实得 ${record.argv[0]}`);
+  assert.equal(record.argv[0], path.join(work, 'fake-npm-cli.js'), '相对 npm_execpath 应按切 cwd 前的目录解析');
+});
+
+test('isolated 安装：package-lock.json 为符号链接时拒绝', t => {
+  const { rt, env, plan } = isolatedFixture(t);
+  const fails = error => error instanceof Fail && error.exitCode === 4 && /实体文件/.test(error.message);
+  assert.throws(() => ensureIsolatedNodeModules(rt, plan, { env: { ...env, FAKE_LOCK_SYMLINK: '1' } }), fails);
 });
 
 async function isolatedCli(t, extraFiles = []) {

@@ -129,6 +129,15 @@ test('preservesModuleSymlinks 是纯函数：显式参数不受全局 process.en
   }
 });
 
+test('preservesModuleSymlinks：env 缺省或为 null 时按空环境处理，不抛 TypeError', () => {
+  assert.equal(preservesModuleSymlinks([]), false, '缺省 env 不得抛错，按空环境返回 false');
+  assert.equal(preservesModuleSymlinks([], undefined), false, 'env 为 undefined 按空环境处理');
+  assert.equal(preservesModuleSymlinks([], null), false, 'env 为 null 按空环境处理');
+  assert.equal(preservesModuleSymlinks(['--preserve-symlinks']), true, '缺省 env 时 execArgv 仍生效');
+  assert.equal(preservesModuleSymlinks(['--preserve-symlinks'], null), true, 'env 为 null 时 execArgv 仍生效');
+  assert.equal(preservesModuleSymlinks(['--no-preserve-symlinks'], undefined), false, '缺省 env 时 argv 关开关仍生效');
+});
+
 const FORMA_SRC = new URL('../../../../packages/forma/', import.meta.url);
 const INSTALLED_PKG = join('node_modules', 'beiming-forma-3d');
 

@@ -160,8 +160,13 @@ function inspectIsolatedInstall(dir, lockSha256) {
   try {
     if (!fs.lstatSync(modules).isDirectory()) throw new Error();
   } catch { throw new Fail(4, `isolated 运行时的 node_modules 必须是实体目录（${rel(modules)}）`, hint); }
+  const lockFile = path.join(dir, 'package-lock.json');
+  let lockStat;
+  try { lockStat = fs.lstatSync(lockFile); }
+  catch { throw new Fail(4, 'isolated 运行时缺 package-lock.json', hint); }
+  if (lockStat.isSymbolicLink() || !lockStat.isFile()) throw new Fail(4, 'isolated 运行时的 package-lock.json 必须是实体文件（不得为符号链接）', hint);
   let lockText;
-  try { lockText = fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'); }
+  try { lockText = fs.readFileSync(lockFile, 'utf8'); }
   catch { throw new Fail(4, 'isolated 运行时缺 package-lock.json', hint); }
   if (sha256Text(lockText) !== lockSha256) throw new Fail(4, 'isolated 运行时 lockSha256 与 package-lock.json 不一致', hint);
   const integrity = nodeModulesIntegrity(modules);
@@ -284,28 +289,30 @@ export function nodeModulesPlan(lemo, lemoDir = path.join(ROOT, VENDOR.lemo), { 
 export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
   const npm = npmInvocation(env);
   if (!npm) throw new Fail(3, '找不到 npm（npm-cli.js / npm）', '装好 Node.js ≥ 20 后重跑');
+  // 相对 npm_execpath 必须在切到 install 目录前按当前 cwd 解析，否则子进程会拿 install 当基准找不到启动器。
+  const npmArgs = npm.args.map(arg => path.resolve(arg));
   const scratch = fs.mkdtempSync(path.join(dir, '.npm-scratch-'));
   try {
     const install = path.join(scratch, 'install');
-    fs.mkdirSync(install);
+    fs.mkdirSync(install, { mode: 0o700 });
     for (const [name, hash] of [['package.json', nm.packageSha256], ['package-lock.json', nm.lockSha256]]) {
       const bytes = fs.readFileSync(path.join(dir, name));
       if (sha256Text(bytes) !== hash) throw new Fail(4, `npm 安装输入与快照锁不一致：${name}`, '按 lock.json 恢复快照后重试');
       fs.writeFileSync(path.join(install, name), bytes);
     }
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig)$/i.test(key)));
+      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig|bin[-_]links)$/i.test(key)));
     const cache = path.join(scratch, 'cache'), logs = path.join(scratch, 'logs');
     Object.assign(childEnv, {
       npm_config_cache: cache, npm_config_logs_dir: logs, npm_config_update_notifier: 'false',
-      npm_config_fund: 'false', npm_config_audit: 'false',
+      npm_config_fund: 'false', npm_config_audit: 'false', npm_config_bin_links: 'false',
       npm_config_userconfig: path.join(scratch, 'user.npmrc'), npm_config_globalconfig: path.join(scratch, 'global.npmrc'),
     });
     fs.writeFileSync(childEnv.npm_config_userconfig, '');
     fs.writeFileSync(childEnv.npm_config_globalconfig, '');
     const args = ['ci', '--prefix', '.', '--ignore-scripts', '--no-audit', '--no-fund',
       '--cache', npm.shell ? '../cache' : cache, '--logs-dir', npm.shell ? '../logs' : logs];
-    const r = spawnSync(npm.cmd, [...npm.args, ...args], {
+    const r = spawnSync(npm.cmd, [...npmArgs, ...args], {
       cwd: install, env: childEnv, stdio: ['ignore', 2, 2], timeout: 600000, windowsHide: true, shell: npm.shell,
     });
     if (r.status !== 0) throw new Fail(3, `npm ci 安装独立 node_modules 失败（退出码 ${r.status}）`, '检查网络或代理后重跑');
@@ -325,7 +332,10 @@ function publishRuntime(stage, dir, existed) {
     if (existed) fs.renameSync(backup, dir);
     throw error;
   }
-  if (existed) fs.rmSync(backup, { recursive: true, force: true });
+  if (existed) {
+    try { fs.rmSync(backup, { recursive: true, force: true }); }
+    catch { /* 备份清理失败不影响已发布的运行时 */ }
+  }
 }
 
 function relocateVenvLaunchers(stage, dir) {
@@ -334,6 +344,8 @@ function relocateVenvLaunchers(stage, dir) {
   const suffix = stage.slice(dir.length);
   for (const file of [path.join(venv, 'pyvenv.cfg'), ...fs.readdirSync(bin).map(name => path.join(bin, name))]) {
     if (!fs.lstatSync(file).isFile()) continue;
+    // Windows 的 .exe 启动器是二进制，按 latin1 替换会损坏；只改写文本启动脚本与 pyvenv.cfg。
+    if (IS_WIN && file.toLowerCase().endsWith('.exe')) continue;
     const bytes = fs.readFileSync(file);
     if (bytes.includes(suffix)) fs.writeFileSync(file, bytes.toString('latin1').replaceAll(suffix, ''), 'latin1');
   }

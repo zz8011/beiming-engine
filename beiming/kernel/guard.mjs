@@ -1688,6 +1688,10 @@ function trackedReleaseSnapshot(repoRoot, options) {
     return { files, listRoots, hasPath };
   }
 
+  // 索引读取失败（如输出超 64 MiB 触发 ENOBUFS）不得静默降级成磁盘遍历；仅 git 不可用或非仓库目录才回退。
+  if (!(run.error?.code === 'ENOENT' || /not a git repository/i.test(run.stderr ?? ''))) {
+    throw new Error(`无法通过 git ls-files 列出跟踪文件（${run.error ? (run.error.code ?? run.error.message) : ((run.stderr || '').trim().split(/\r?\n/, 1)[0] || `exit ${run.status}`)}），发版边界扫描不会回退为目录遍历`);
+  }
   const files = [];
   for (const directory of managedRoots) {
     const stack = [directory];

@@ -49,11 +49,13 @@ function hasPackageEntry(targetPath) {
  * token（后者覆盖前者），遇 --preserve-symlinks / --preserve_symlinks 置开启、遇 --no- 变体置关闭；
  * 遇独立的 -- token 停止（其后是脚本参数）；双引号内的文本属于同一个 token，不算开关。
  * NODE_OPTIONS 按 Node 的 ParseNodeOptionsEnvVar 规则仅以 ASCII 空格 0x20 拆词，TAB/LF 属于值内字符。
+ * env 缺省或为 null 时按空环境处理（不读全局 process.env），公开调用不必先造一个空对象。
  */
 export function preservesModuleSymlinks(execArgv, env) {
-  let on = env.NODE_PRESERVE_SYMLINKS === '1';
+  const flags = env ?? {};
+  let on = flags.NODE_PRESERVE_SYMLINKS === '1';
   const tokens = [
-    ...((env.NODE_OPTIONS ?? '').match(/(?:[^ "]|"(?:\\.|[^"\\])*")+/gu) ?? []),
+    ...((flags.NODE_OPTIONS ?? '').match(/(?:[^ "]|"(?:\\.|[^"\\])*")+/gu) ?? []),
     ...(execArgv ?? []),
   ];
   for (const raw of tokens) {

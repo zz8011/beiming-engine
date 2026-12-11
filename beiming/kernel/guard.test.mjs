@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -1266,5 +1266,27 @@ test('T2.5a：FIXED_TMP_DEBT 已彻底清零，chassis/fncheck 重新引入固�
   withFixture(({ root, put }) => {
     for (const file of files) put(file, 'export const tmp = (bin) => `${bin}.${process.pid}.tmp`;\n');
     assert.deepEqual(problemsFor(root, 'no-fixed-tmp').map(({ file }) => file).sort(), [...files].sort());
+  });
+});
+
+test('发版边界扫描：索引读取失败（区别于非仓库与 git 不可用）必须 Fail-Closed，不静默回退目录遍历', () => {
+  const fakeGit = (root, name, body) => {
+    const script = path.join(root, name);
+    writeFileSync(script, `#!/bin/sh\n${body}\n`);
+    chmodSync(script, 0o755);
+    return script;
+  };
+  withFixture(({ root }) => {
+    const notRepo = fakeGit(root, 'fake-git-not-repo.sh', "printf '%s\\n' 'fatal: not a git repository (or any of the parent directories): .git' >&2\nexit 128");
+    assert.doesNotThrow(
+      () => checkArchitecture(root, { releaseOss: true, git: notRepo }),
+      '非仓库目录（测试夹具）应继续回退为目录遍历',
+    );
+    const corrupt = fakeGit(root, 'fake-git-corrupt.sh', "printf '%s\\n' 'fatal: index file corrupt' >&2\nexit 1");
+    assert.throws(
+      () => checkArchitecture(root, { releaseOss: true, git: corrupt }),
+      /发版边界扫描不会回退为目录遍历/,
+      '索引读取失败必须 Fail-Closed 报错，不得静默降级成磁盘遍历',
+    );
   });
 });

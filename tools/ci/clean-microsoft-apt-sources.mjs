@@ -297,6 +297,18 @@ function readFileWithSudo(filePath, execFile) {
   return typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
 }
 
+// sudo cat 按路径读（会跟随符号链接），读完必须复核仍是同一实体文件：期间被换成符号链接或别的 inode
+// 就丢弃，杜绝拿被替换的内容去 unlink/rename。比对 dev+ino 收窄 lstat→cat 与 cat→unlink/rename 两个窗口。
+function readWithSudoRevalidated(filePath, before, execFile) {
+  const content = readFileWithSudo(filePath, execFile);
+  let after;
+  try { after = fs.lstatSync(filePath, { throwIfNoEntry: false }); }
+  catch { return null; }
+  if (!after || after.isSymbolicLink() || !after.isFile()) return null;
+  if (before && (after.ino !== before.ino || after.dev !== before.dev)) return null;
+  return { content, stat: after };
+}
+
 export function readActiveSourceFile(filePath, {
   useSudo = false,
   warn = msg => console.warn(msg),
@@ -305,6 +317,7 @@ export function readActiveSourceFile(filePath, {
   fsOps = fs,
 } = {}) {
   const fstatSync = fsOps.fstatSync ?? fs.fstatSync;
+  const openSync = fsOps.openSync ?? fs.openSync;
   if (!O_NOFOLLOW) {
     let lstat;
     try {
@@ -322,7 +335,7 @@ export function readActiveSourceFile(filePath, {
 
   let fd;
   try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    fd = openSync(filePath, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (err) {
     if (err?.code === 'ENOENT' || err?.code === 'EISDIR' || SYMLINK_OPEN_ERROR_CODES.has(err?.code)) {
       return null;
@@ -345,8 +358,7 @@ export function readActiveSourceFile(filePath, {
         throw statErr;
       }
       if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
-      const content = readFileWithSudo(filePath, execFile);
-      return { content, stat };
+      return readWithSudoRevalidated(filePath, stat, execFile);
     }
     throw err;
   }
@@ -371,8 +383,7 @@ export function readActiveSourceFile(filePath, {
         stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
       }
       if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
-      const content = readFileWithSudo(filePath, execFile);
-      return { content, stat };
+      return readWithSudoRevalidated(filePath, stat, execFile);
     }
     throw err;
   } finally {
