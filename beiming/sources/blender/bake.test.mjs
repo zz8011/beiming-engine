@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFile, link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import * as coreBake from '../../../core/backends/blender/bake.mjs';
@@ -12,6 +12,15 @@ import * as cardBake from '../../cards/assembly/dsl/bake.mjs';
 import * as sourceBake from './bake.mjs';
 
 const { bakeAssembly, evaluate, loadBakedAssembly } = coreBake;
+
+function fixturePython() {
+  const candidates = [process.env.BEIMING_PYTHON, process.env.BEIMING_PY, process.env.PYTHON, process.platform === 'win32' ? 'python' : 'python3'];
+  for (const bin of new Set(candidates.filter(Boolean))) {
+    const probe = spawnSync(bin, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' });
+    if (probe.status === 0 && probe.stdout.trim()) return probe.stdout.trim();
+  }
+  assert.fail('应能从配置或 PATH 解析到 Python 解释器');
+}
 
 function block(x0, y0, z0, x1, y1, z1) {
   return {
@@ -49,7 +58,7 @@ test('bakeAssembly 与 loadBakedAssembly 支持离线 Python 求解并原子落�
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const outPath = join(dir, 'asm.baked.json');
-  const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, outPath, engine: 'python' });
+  const baked = await bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, outPath, engine: 'python', pythonBin: fixturePython() });
   assert.equal(baked.format, 'asm-baked/0.1');
   assert.equal(baked.parts.pad.touched, true);
   assert.equal(baked.parts.pad.parent, 'floor');
@@ -65,7 +74,7 @@ test('bakeAssembly 参数校验与显式 env 注入在无效 Blender 路径下�
   await assert.rejects(() => bakeAssembly({ recipe: null, meshes: sampleMeshes, engine: 'python' }), TypeError);
 
   const missing = join(dir, 'missing-blender');
-  const injectedEnv = { ...process.env, BLENDER_BIN: missing, BEIMING_BLENDER: missing };
+  const injectedEnv = { PATH: dirname(fixturePython()), BLENDER_BIN: missing, BEIMING_BLENDER: missing };
   await assert.rejects(
     () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender', env: injectedEnv }),
     /Blender not found/,
@@ -126,9 +135,7 @@ test('未设 BLENDER_BIN/BEIMING_BLENDER 且省略 env 时，默认环境保留 
     return;
   }
 
-  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || 'python3';
-  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
-  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+  const pyAbs = fixturePython();
 
   const marker = join(dir, 'invocations.log');
   const shimPy = join(dir, 'shim.py');
@@ -216,10 +223,7 @@ test('P1-1B：宿主机有未登记的 BEIMING_* 变量时，显式 BEIMING_PYTH
 });
 
 test('P1-1B：PATH 上没有 Python 时，共存未登记变量下显式 BEIMING_PYTHON 仍能完成烘焙', async (t) => {
-  // 与实现的默认选取顺序一致：Windows runner 上通常只有 python，没有 python3。
-  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
-  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+  const pyAbs = fixturePython();
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-unknown-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const baked = await withHostEnv({ PATH: dir, BEIMING_RAEA_BIN: '/nonexistent/raea', BEIMING_PYTHON: pyAbs }, () =>
@@ -276,6 +280,7 @@ test('P1-1B：未设显式路径时，共存未登记变量下仍保留 PATH 发
 });
 
 test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样恢复', async () => {
+  const prev = process.env.FAKE_BLENDER_MARKER_VAR;
   const saved = Object.fromEntries(
     Object.entries(process.env).filter(([k]) => ['blender_bin', 'beiming_blender'].includes(k.toLowerCase())),
   );
@@ -293,10 +298,11 @@ test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样�
       }
       assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, '/override/marker');
     });
-    assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, undefined);
+    assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, prev);
     assert.equal(process.env.BLENDER_BIN, '/preset/host/blender');
 
     clearTargetKeys();
+    process.env.FAKE_BLENDER_MARKER_VAR = '/preset/marker';
     process.env.Blender_Bin = '/preset/mixed/blender';
     process.env.Beiming_Blender = '/preset/mixed/beiming-blender';
     await withHostEnv({ FAKE_BLENDER_MARKER_VAR: '/override/marker' }, async () => {
@@ -306,9 +312,12 @@ test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样�
         assert.notEqual(lower, 'beiming_blender', `隔离期内不应残留 ${key}`);
       }
     });
+    assert.equal(process.env.FAKE_BLENDER_MARKER_VAR, '/preset/marker');
     assert.equal(process.env.Blender_Bin, '/preset/mixed/blender');
     assert.equal(process.env.Beiming_Blender, '/preset/mixed/beiming-blender');
   } finally {
+    if (prev === undefined) delete process.env.FAKE_BLENDER_MARKER_VAR;
+    else process.env.FAKE_BLENDER_MARKER_VAR = prev;
     clearTargetKeys();
     for (const [key, value] of Object.entries(saved)) process.env[key] = value;
   }
@@ -317,9 +326,7 @@ test('withHostEnv 大小写无关清理宿主环境变量并在退出后原样�
 test('省略 env 时保留宿主运行期变量并注入 PYTHONIOENCODING=utf-8 与 PYTHONDONTWRITEBYTECODE=1，且预置 BLENDER_BIN 下隔离稳定', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-default-env-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
-  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+  const pyAbs = fixturePython();
 
   const savedBlenderBins = Object.fromEntries(
     Object.entries(process.env).filter(([k]) => k.toLowerCase() === 'blender_bin'),
@@ -333,32 +340,34 @@ test('省略 env 时保留宿主运行期变量并注入 PYTHONIOENCODING=utf-8 
   clearBlenderBins();
   process.env.BLENDER_BIN = pyAbs;
   try {
-    if (process.platform === 'win32') {
-      const baked = await withHostEnv({ BEIMING_PYTHON: pyAbs }, () =>
-        bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'python' }));
-      assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
-      return;
-    }
-
     const envDump = join(dir, 'child-env.json');
-    const shimPy = join(dir, 'env-shim.py');
-    const fakeBlender = join(dir, 'blender');
-    await writeFile(shimPy, `
-import json, os, subprocess, sys
-with open(${JSON.stringify(envDump)}, 'w', encoding='utf-8') as f:
-    json.dump({
-        'PYTHONIOENCODING': os.environ.get('PYTHONIOENCODING'),
-        'PYTHONDONTWRITEBYTECODE': os.environ.get('PYTHONDONTWRITEBYTECODE'),
-        'FAKE_HOST_RUNTIME_VAR': os.environ.get('FAKE_HOST_RUNTIME_VAR'),
-        'LD_LIBRARY_PATH': os.environ.get('LD_LIBRARY_PATH'),
-        'FAKE_EXPLICIT_ONLY': os.environ.get('FAKE_EXPLICIT_ONLY'),
-    }, f)
-args = sys.argv[1:]
-driver = args[args.index('-P') + 1]
-rest = args[args.index('--') + 1:]
-sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
-`, 'utf8');
-    await writeFile(fakeBlender, `#!/bin/sh\nexec ${JSON.stringify(pyAbs)} ${JSON.stringify(shimPy)} "$@"\n`, { mode: 0o700 });
+    const shim = join(dir, 'env-shim.cjs');
+    await writeFile(shim, `
+      const keys = ['PYTHONIOENCODING', 'PYTHONDONTWRITEBYTECODE', 'FAKE_HOST_RUNTIME_VAR', 'LD_LIBRARY_PATH', 'FAKE_EXPLICIT_ONLY', 'BLENDER_BIN'];
+      require('node:fs').writeFileSync(${JSON.stringify(envDump)}, JSON.stringify(Object.fromEntries(keys.map(k => [k, process.env[k] ?? null]))));
+      const args = process.argv.slice(2);
+      const driver = args[args.indexOf('-P') + 1];
+      require('node:child_process').execFileSync(${JSON.stringify(pyAbs)}, ['-B', driver, ...args.slice(args.indexOf('--') + 1)], { stdio: 'inherit' });
+    `);
+    if (process.platform === 'win32') {
+      // execFile 直接启动 PE，入口把 Blender 参数原样转交给采样脚本。
+      await writeFile(join(dir, 'launcher.cs'), `
+        using System.Diagnostics;
+        class Launcher {
+          static int Main(string[] args) {
+            var argv = new System.Collections.Generic.List<string>(args);
+            argv.Insert(0, ${JSON.stringify(shim)});
+            var start = new ProcessStartInfo(${JSON.stringify(process.execPath)}, string.Join(" ", argv.ConvertAll(a => (char)34 + a + (char)34)));
+            start.UseShellExecute = false;
+            using (var child = Process.Start(start)) { child.WaitForExit(); return child.ExitCode; }
+          }
+        }`);
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        "Add-Type -Path ./launcher.cs -OutputAssembly ./blender.exe -OutputType ConsoleApplication -ErrorAction Stop"], { cwd: dir });
+    } else {
+      const quote = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
+      await writeFile(join(dir, 'blender'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(shim)} "$@"\n`, { mode: 0o700 });
+    }
 
     if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
     const inheritedLd = [process.env.LD_LIBRARY_PATH, join(dir, 'fake-lib')].filter(Boolean).join(':');
@@ -367,6 +376,7 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
       assert.deepEqual(baked.parts.pad.matrix4x4.slice(0, 3).map((r) => r[3]), [0, -0.125, 0]);
     });
     const seenDefault = JSON.parse(await readFile(envDump, 'utf8'));
+    assert.equal(seenDefault.BLENDER_BIN, null);
     assert.equal(seenDefault.PYTHONIOENCODING, 'utf-8');
     assert.equal(seenDefault.PYTHONDONTWRITEBYTECODE, '1');
     assert.equal(seenDefault.FAKE_HOST_RUNTIME_VAR, 'keep-host-env');
@@ -396,9 +406,7 @@ sys.exit(subprocess.call([${JSON.stringify(pyAbs)}, '-B', driver, *rest]))
 test('省略 env 时在 POSIX 宿主上共存 PYTHON 与小写 python 及 pythonioencoding，子进程不误删小写宿主变量', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'core-bake-posix-case-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const pyCmd = process.env.BEIMING_PYTHON || process.env.BEIMING_PY || process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  const pyAbs = spawnSync(pyCmd, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
-  assert.ok(pyAbs, '应解析到 Python 可执行文件路径');
+  const pyAbs = fixturePython();
 
   if (process.platform === 'win32') {
     const baked = await withHostEnv({ BEIMING_PYTHON: pyAbs }, () =>

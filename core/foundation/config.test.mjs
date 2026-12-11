@@ -233,6 +233,21 @@ test('buildChildEnv：POSIX 精确键合并保留仅大小写不同的宿主变�
   );
 });
 
+test('buildChildEnv 保留自有 __proto__ 字符串键，按平台规则折叠大小写', () => {
+  const base = { __PROTO__: 'upper', ['__proto__']: 'base' };
+  for (const caseInsensitive of [false, true]) {
+    for (const overrides of [{}, { ['__proto__']: 'override' }]) {
+      const env = buildChildEnv(overrides, base, { caseInsensitive });
+      assert.equal(Object.getPrototypeOf(env), Object.prototype);
+      assert.ok(Object.prototype.hasOwnProperty.call(env, '__proto__'));
+      assert.deepEqual(Object.entries(env), [
+        ...(caseInsensitive ? [] : [['__PROTO__', 'upper']]),
+        ['__proto__', Object.hasOwn(overrides, '__proto__') ? 'override' : 'base'],
+      ]);
+    }
+  }
+});
+
 test('readSystemPathEnv 仅提取大小写无关的 PATH/Path 键，不泄漏其它环境变量', () => {
   assert.deepEqual(readSystemPathEnv({ PATH: '/usr/bin', SHELL: '/bin/sh', BEIMING_BLENDER: '/x' }), { PATH: '/usr/bin' });
   assert.deepEqual(readSystemPathEnv({ Path: 'blender-bin', path: 'extra-bin', TEMP: 'temp-dir' }), { Path: 'blender-bin', path: 'extra-bin' });
