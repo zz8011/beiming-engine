@@ -3781,9 +3781,11 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
           }
           assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '匿名回退应落盘清理脚本到 $RUNNER_TEMP');
           assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '匿名回退应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+          const anonPwLog = path.join(tmp, 'pw-calls-anon.log');
+          const anonPwTokenLog = path.join(tmp, 'pw-token-anon.log');
           const anonPwBin = path.join(oldWorktreeAnon, 'node_modules', '.bin', 'playwright-core');
           fs.mkdirSync(path.dirname(anonPwBin), { recursive: true });
-          fs.writeFileSync(anonPwBin, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+          fs.writeFileSync(anonPwBin, `#!/usr/bin/env bash\necho "$*" >> "${anonPwLog}"\nprintf '%s' "\${GH_TOKEN:-}" > "${anonPwTokenLog}"\n`, { mode: 0o755 });
           const anonFbPureMs = path.join(fallbackAptDirAnon, 'microsoft.list');
           const anonFbMixed = path.join(fallbackAptDirAnon, 'mixed.sources');
           fs.writeFileSync(anonFbPureMs, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
@@ -3799,6 +3801,11 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
           assert.equal(anonFbRes.status, 0, `匿名回退清理与 Playwright 步骤实跑应退出 0，stderr=${anonFbRes.stderr}`);
           assert.equal(fs.existsSync(anonFbPureMs), false, '匿名回退清理应删除纯微软 .list');
           assert.equal(fs.readFileSync(anonFbMixed, 'utf8'), `${ubuntuStanza}\n`, '匿名回退清理应保留 Ubuntu stanza 并删微软 stanza');
+          assert.equal(fs.readFileSync(anonPwLog, 'utf8').trim(), 'install --with-deps chromium-headless-shell', '匿名回退清理完成后应继续执行 playwright-core install');
+          assert.equal(fs.readFileSync(anonPwTokenLog, 'utf8'), '', '匿名回退执行 Playwright 依赖安装时环境中不得存在 GH_TOKEN');
+          assert.equal(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean')), false, '匿名回退清理完成后应删除 $RUNNER_TEMP 中的临时提取目录');
+          assert.equal(git(oldWorktreeAnon, ['rev-parse', 'HEAD']), oldTagSha, '匿名回退拉取不得改写被测工作树 HEAD');
+          assert.equal(fs.existsSync(path.join(oldWorktreeAnon, scriptRel)), false, '匿名回退不得把脚本落进被测工作树');
         } finally {
           await anonServer.close();
         }
