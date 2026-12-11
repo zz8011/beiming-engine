@@ -1,6 +1,5 @@
 // 北冥仓库 · Antigravity Stop 机械硬门禁单测（node --test tests/agent-layer/stop-gate.test.mjs）
-// 测什么：.agents/hooks.json 结构与 .agents/stop-gate.py 的 6 重防误伤硬护栏（严格触发条件、只读/熔断/无脏改动豁免、
-//         pre-push-check 秒级快检与 20s 进程组强杀、2 轮硬封顶独立于 continuationActive、Same-SAW 同错指纹熔断、全路径 fail-open）。
+// 测 .agents/hooks.json 结构与 .agents/stop-gate.py 的 6 重防误伤硬护栏：严格触发条件、只读/熔断/无脏改动豁免、秒级快检与 20s 强杀、2 轮硬封顶、Same-SAW 同错指纹熔断、全路径 fail-open。
 // 全部在系统临时目录里建一次性 git 仓库跑离线子进程测试，结束时清理，不碰真实仓库。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -142,7 +141,6 @@ function alive(pid) {
   }
   return !isZombie(pid);
 }
-
 test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', () => {
   const hooks = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8'));
   const stopList = hooks['beiming-stop-gate']?.Stop;
@@ -161,10 +159,7 @@ test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', 
     assert.ok((mode & 0o100) !== 0, 'stop-gate.py 必须具备可执行权限');
   }
 });
-
-// Hook Timeout Headroom：Stop hook 的 timeout 必须罩住门禁自己的全部有界等待（Worst-Case Lock+Check+Git Budget Envelope）。
-// 五项常量从 stop-gate.py 源码现读：等锁预算 + 快检子进程超时 + 强杀后的回收等待 + Windows taskkill 上限 + 串行慢 Git 总预算。
-// 余下留给解释器启动与输出一行 JSON。
+// Hook Timeout Headroom：Stop hook 的 timeout 必须罩住门禁自己的全部有界等待；五项常量从 stop-gate.py 源码现读（等锁预算 + 快检超时 + 回收等待 + taskkill 上限 + 串行慢 Git 预算），余下留给解释器启动与输出一行 JSON。
 function gateBudget() {
   const src = fs.readFileSync(STOP_GATE, 'utf8');
   const names = ['LOCK_WAIT_SECONDS', 'CHECK_TIMEOUT_SECONDS', 'REAP_TIMEOUT_SECONDS', 'TASKKILL_TIMEOUT_SECONDS', 'GIT_TIMEOUT_SECONDS'];
@@ -173,7 +168,6 @@ function gateBudget() {
   b.hookTimeout = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8'))['beiming-stop-gate'].Stop[0].timeout;
   return b;
 }
-
 test('Hook Timeout Headroom：Stop hook timeout 严格大于 Worst-Case Lock+Check+Git Budget Envelope，且不动锁 5s / 快检 20s 自身上限', () => {
   const b = gateBudget();
   const envelope = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS + b.REAP_TIMEOUT_SECONDS + b.TASKKILL_TIMEOUT_SECONDS + b.GIT_TIMEOUT_SECONDS;
@@ -199,7 +193,6 @@ test('护栏 1：仅 NO_TOOL_CALL 且 fullyIdle===true 触发，其余全部放�
 
 test('护栏 2：只读/熔断/无真实脏改动豁免均直接放行', () => {
   const failingCheck = 'process.stderr.write("should not run\\n"); process.exit(4);\n';
-
   // 2a) ORCA_READ_ONLY=1
   {
     const { dir } = makeTempRepo({
@@ -219,7 +212,6 @@ test('护栏 2：只读/熔断/无真实脏改动豁免均直接放行', () => {
     const profilePath = path.join(gitDir, 'readonly-review-profile.json');
     fs.writeFileSync(profilePath, JSON.stringify({ mode: 'read_only_review', disable_user_hooks: true }));
     assert.deepEqual(runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out, { decision: '' });
-
     fs.writeFileSync(profilePath, JSON.stringify({ mode: 'read_only_review', disable_user_hooks: false }));
     const blocked = runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'prof-false' }).out;
     assert.equal(blocked.decision, 'continue');
@@ -233,7 +225,6 @@ test('护栏 2：只读/熔断/无真实脏改动豁免均直接放行', () => {
       assert.equal(symBlocked.decision, 'continue', 'O_NOFOLLOW 必须拒绝符号链接 profile');
     }
   }
-
   // 2c) 分支名或目录名含只读评审标记
   for (const branch of ['feat/S-review-123', 'fix/s审-task', 'neon-review', 'blind-judge', 'pr-review-pool', 'blind-review']) {
     const { dir } = makeTempRepo({
@@ -261,7 +252,6 @@ test('护栏 2：只读/熔断/无真实脏改动豁免均直接放行', () => {
     fs.writeFileSync(path.join(gitDir, 'worker-stoploss.json'), JSON.stringify({ tripped: true }));
     assert.deepEqual(runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out, { decision: '' });
   }
-
   // 2e) 只有忽略的脏文件（.orca/, .factory/, .DS_Store, *.log, *.tmp, __pycache__/）
   {
     const { dir } = makeTempRepo({
@@ -278,14 +268,12 @@ test('护栏 2：只读/熔断/无真实脏改动豁免均直接放行', () => {
     assert.deepEqual(runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out, { decision: '' });
   }
 });
-
 test('护栏 3：快检通过清状态放行；缺脚本放行；失败拦停含命令/rc/尾 25 行；支持从 .agents 目录拉起', () => {
   // 3a) 缺 tools/pre-push-check.mjs -> 放行
   {
     const { dir } = makeTempRepo({ dirty: { 'app.mjs': 'export const x = 1;\n' } });
     assert.deepEqual(runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true }).out, { decision: '' });
   }
-
   // 3b) 失败输出 40 行 -> reason 仅带尾 25 行、rc、命令，再通过时清状态
   {
     const { dir, gitDir } = makeTempRepo({
@@ -308,7 +296,6 @@ test('护栏 3：快检通过清状态放行；缺脚本放行；失败拦停含
       conversationId: 'conv-pass-clear',
       executionNum: 0,
     }, { env: { TEST_CHECK_MODE: 'fail' } });
-
     assert.equal(failRes.out.decision, 'continue');
     assert.match(failRes.out.reason, /^\[beiming-stop-gate 1\/2\]/);
     assert.match(failRes.out.reason, /node tools\/pre-push-check\.mjs/);
@@ -330,7 +317,6 @@ test('护栏 3：快检通过清状态放行；缺脚本放行；失败拦停含
     assert.equal(fs.existsSync(statePath), false, '快检通过必须清理状态文件');
   }
 });
-
 test('护栏 4：2 轮硬封顶不依赖 continuationActive；executionNum=2 放行；按 conversationId 隔离且 6h 过期', () => {
   const { dir, gitDir } = makeTempRepo({
     files: {
@@ -343,7 +329,6 @@ test('护栏 4：2 轮硬封顶不依赖 continuationActive；executionNum=2 放
     dirty: { 'app.mjs': 'export const x = 1;\n' },
   });
   const statePath = path.join(gitDir, 'agy-stop-gate-state.json');
-
   // 4a) continuationActive=false 但 executionNum=2 -> 立即清状态并放行
   fs.writeFileSync(statePath, JSON.stringify({ 'conv-exec2': { count: 1, last_fingerprint: 'abc', same_err_streak: 1, updated_at: Date.now() / 1000 } }));
   const exec2 = runGate(dir, {
@@ -385,7 +370,6 @@ test('护栏 4：2 轮硬封顶不依赖 continuationActive；executionNum=2 放
   assert.equal(afterTtl.out.decision, 'continue');
   assert.match(afterTtl.out.reason, /^\[beiming-stop-gate 1\/2\]/);
 });
-
 test('护栏 5：Same-SAW 同错指纹连续 2 次放行并清理状态、stderr 输出 SAME_ERROR_BREAKER', () => {
   const { dir, gitDir } = makeTempRepo({
     files: {
@@ -402,7 +386,6 @@ test('护栏 5：Same-SAW 同错指纹连续 2 次放行并清理状态、stderr
     dirty: { 'app.mjs': 'export const x = 1;\n' },
   });
   const statePath = path.join(gitDir, 'agy-stop-gate-state.json');
-
   const first = runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, executionNum: 0, conversationId: 'conv-saw' }, { env: { RUN_ID: '1' } });
   assert.equal(first.out.decision, 'continue');
   assert.equal(fs.existsSync(statePath), true);
@@ -413,7 +396,6 @@ test('护栏 5：Same-SAW 同错指纹连续 2 次放行并清理状态、stderr
   assert.match(second.stderr, /STOP_LOSS_TRIGGERED/);
   assert.equal(fs.existsSync(statePath), false, '同错熔断后必须清状态文件');
 });
-
 test('护栏 6：全路径 fail-open（坏 JSON、空 stdin、非对象、非 git 目录、坏状态文件）', () => {
   const nonGitDir = path.join(TMP, `nongit-${++seq}`);
   fs.mkdirSync(nonGitDir, { recursive: true });
@@ -426,7 +408,6 @@ test('护栏 6：全路径 fail-open（坏 JSON、空 stdin、非对象、非 gi
   for (const bad of ['', '   ', '{broken json', '[]', '123', '"str"']) {
     assert.deepEqual(runGate(dir, bad).out, { decision: '' });
   }
-
   fs.writeFileSync(path.join(gitDir, 'agy-stop-gate-state.json'), '{broken');
   const recovered = runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'corrupt-ok' });
   assert.equal(recovered.out.decision, 'continue');
@@ -446,7 +427,6 @@ test('护栏 3 超时：20s 子进程硬超时并连同孙进程一起清理', (
     },
     dirty: { 'app.mjs': 'export const x = 1;\n' },
   });
-
   const t0 = Date.now();
   const res = runGate(dir, { terminationReason: 'NO_TOOL_CALL', fullyIdle: true, conversationId: 'conv-timeout' }, { timeout: 30000 });
   const elapsed = Date.now() - t0;
@@ -557,6 +537,7 @@ class FakeSubprocess:
 
 gate.time, gate.try_lock_exclusive, gate.release_lock_exclusive, gate.subprocess = clock, try_lock, lambda _fd: None, FakeSubprocess()
 gate.READONLY_MARKERS = (); os.environ.pop("ORCA_READ_ONLY", None)  # 摘掉宿主给门禁的只读豁免（环境变量与路径标记）
+if os.environ.get("SIM_NT") == "1": os.name = "nt"  # 模拟 Windows：taskkill 桩报不可用回落 proc.kill()，本地复验 nt 分片路径
 if hasattr(os, "killpg"):
     gate.os.killpg = lambda pid, sig: trace.append("killpg")
 payload = json.dumps({"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "cwd": repo, "conversationId": "conv-headroom", "executionNum": 0})
@@ -569,27 +550,46 @@ except HostTruncated:
 sys.__stdout__.write(json.dumps({**report, "stdout": out.getvalue(), "stderr": sys.stderr.getvalue(), "elapsed": float(clock.monotonic()), "trace": trace}) + "\n")
 `;
 
-// Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout
-// 减去留给真 Git 调用与 Windows taskkill 的 GIT_TIMEOUT_SECONDS 与 TASKKILL_TIMEOUT_SECONDS，越过它等同被宿主截断。pass 是评审单里那条极限放行路径（读锁等满 5s +
-// 快检拖到 20s 才通过 → 清状态放行），timeout 再叠上 2s 回收（rc=124 拦停续跑）。强杀记号与门禁真正发出的那次对齐：POSIX 记 killpg，Windows 的 taskkill 桩报不可用后门禁回落 proc.kill()、记 kill。
-test('Hook Timeout Headroom：极限叠加路径在 hook timeout 内完整输出单行合法 JSON、不被宿主截断', () => {
+// Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout 减去真 Git 与 taskkill 预算，越过即截断。
+// pass 是极限放行路径（读锁等满 5s + 快检拖到 20s 才通过 → 清状态放行），timeout 再叠 2s 回收（rc=124 拦停续跑）。强杀记号：POSIX 记 killpg，Windows taskkill 桩不可用回落 proc.kill() 记 kill。
+test('Hook Timeout Headroom：极限叠加路径完整输出单行合法 JSON、不被宿主截断，且状态落盘/清理与防 fail-open 有据可查', () => {
   const b = gateBudget(), driver = path.join(TMP, 'virtual-host.py'), spent = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS;
   const env = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
+  const now = 1700000000.0, other = { count: 1, last_fingerprint: 'otherfp', same_err_streak: 1, updated_at: now };
   const cases = [
-    ['pass', spent, '', [b.CHECK_TIMEOUT_SECONDS]],
-    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, process.platform === 'win32' ? 'kill' : 'killpg', b.REAP_TIMEOUT_SECONDS]],
+    ['pass', spent, '', [b.CHECK_TIMEOUT_SECONDS], false],
+    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, process.platform === 'win32' ? 'kill' : 'killpg', b.REAP_TIMEOUT_SECONDS], false],
+    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, 'kill', b.REAP_TIMEOUT_SECONDS], true],
   ];
   fs.writeFileSync(driver, VIRTUAL_HOST);
-  for (const [scenario, elapsed, decision, trace] of cases) {
-    const { dir } = makeTempRepo({ files: { [MOCK_CHECK]: 'process.exit(0);\n' }, dirty: { 'app.mjs': 'export const x = 1;\n' }, dirTag: `headroom-${scenario}` });
-    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env });
-    const report = JSON.parse(r.stdout); assert.equal(r.status, 0, `${scenario}：虚拟宿主驱动崩溃：${r.stderr}`);
-    assert.equal(report.truncated, false, `${scenario}：虚拟墙钟 ${report.elapsed}s 越过宿主截止线 ${b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS}s，决定 JSON 被截断`);
-    assert.equal(report.elapsed, elapsed, `${scenario}：虚拟墙钟应恰为极限叠加（读锁等满预算之后快检才起跑，再叠回收）`);
-    assert.deepEqual(report.trace, trace, `${scenario}：快检与回收应各等满自己的超时；stderr=${report.stderr}`);
+  for (const [scenario, elapsed, decision, trace, simNt] of cases) {
+    const tag = `${scenario}${simNt ? '(nt)' : ''}`;
+    const { dir, gitDir } = makeTempRepo({ files: { [MOCK_CHECK]: 'process.exit(0);\n' }, dirty: { 'app.mjs': 'export const x = 1;\n' }, dirTag: `headroom-${scenario}${simNt ? '-nt' : ''}` });
+    const statePath = path.join(gitDir, 'agy-stop-gate-state.json');
+    if (scenario === 'pass') fs.writeFileSync(statePath, JSON.stringify({ 'conv-headroom': { count: 1, last_fingerprint: 'oldfp', same_err_streak: 1, updated_at: now }, 'conv-other': other }));
+    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: simNt ? { ...env, SIM_NT: '1' } : env });
+    assert.equal(r.status, 0, `${tag}：虚拟宿主驱动崩溃：${r.stderr}`);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.truncated, false, `${tag}：虚拟墙钟 ${report.elapsed}s 越过宿主截止线，决定 JSON 被截断`);
+    assert.equal(report.elapsed, elapsed, `${tag}：虚拟墙钟应恰为极限叠加（读锁等满预算之后快检才起跑，再叠回收）`);
+    assert.deepEqual(report.trace, trace, `${tag}：快检与回收应各等满自己的超时；stderr=${report.stderr}`);
     const lines = report.stdout.trim().split(/\r?\n/);
-    assert.equal(lines.length, 1, `${scenario}：stdout 必须是单行 JSON，实际：${JSON.stringify(report.stdout)}`);
+    assert.equal(lines.length, 1, `${tag}：stdout 必须是单行 JSON，实际：${JSON.stringify(report.stdout)}`);
     const out = JSON.parse(lines[0]); assert.equal(out.decision, decision);
-    if (scenario === 'timeout') assert.match(out.reason, new RegExp(`rc=124[\\s\\S]*timed out after ${b.CHECK_TIMEOUT_SECONDS}s`));
+    if (scenario === 'pass') {
+      assert.equal(report.stderr, '', `${tag}：pass 必须真清状态放行，不得吐 stderr 告警（防 fail-open 伪通过）`);
+      const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      assert.equal('conv-headroom' in saved, false, `${tag}：快检通过必须清掉本会话状态`);
+      assert.deepEqual(saved['conv-other'], other, `${tag}：其他会话状态必须完整保留`);
+    } else {
+      assert.match(out.reason, new RegExp(`rc=124[\\s\\S]*timed out after ${b.CHECK_TIMEOUT_SECONDS}s`));
+      const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      const entry = saved['conv-headroom'];
+      assert.ok(entry, `${tag}：timeout 必须把本会话失败状态落盘`);
+      assert.equal(entry.count, 1, `${tag}：失败轮次应递增到 1`);
+      assert.equal(entry.same_err_streak, 1, `${tag}：streak 应递增到 1`);
+      assert.ok(typeof entry.last_fingerprint === 'string' && entry.last_fingerprint.length > 0, `${tag}：应含失败指纹`);
+      assert.equal(entry.updated_at, now, `${tag}：应含落盘时间戳`);
+    }
   }
 });
