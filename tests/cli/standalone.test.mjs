@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkEmbedded, isFilmEntry, loadVite, verifyAssetIntegrity } from '../../tools/standalone/build.mjs';
+import { checkEmbedded, isFilmEntry, loadVite, resolveThreeLicense, verifyAssetIntegrity } from '../../tools/standalone/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BUILD = path.join(ROOT, 'tools/standalone/build.mjs');
@@ -55,6 +55,26 @@ function runBuild(filmDir, viteDir = path.join(filmDir, 'no-vite-installed')) {
     // 即使开发机额外装了 Vite，也稳定覆盖零依赖内联路径。
     env: { ...process.env, BEIMING_VITE_DIR: viteDir },
   });
+}
+
+// 自足临时「安装根」夹具：模拟根 package.json / package-lock.json / node_modules/three 三方。
+// 传 undefined 可省略对应版本字段（模拟缺失）；传带范围符的 pin 可模拟非法 SemVer。
+function makeInstallRoot(t, { pin = '0.170.0', locked = '0.170.0', installed = '0.170.0' } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-three-install-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const deps = {};
+  if (pin !== undefined) deps.three = pin;
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies: deps }, null, 2));
+  const lock = { packages: { 'node_modules/three': {} } };
+  if (locked !== undefined) lock.packages['node_modules/three'].version = locked;
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock, null, 2));
+  const threeDir = path.join(dir, 'node_modules/three');
+  fs.mkdirSync(threeDir, { recursive: true });
+  const threePkg = {};
+  if (installed !== undefined) threePkg.version = installed;
+  fs.writeFileSync(path.join(threeDir, 'package.json'), JSON.stringify(threePkg, null, 2));
+  fs.writeFileSync(path.join(threeDir, 'LICENSE'), 'three-license-fixture\n');
+  return dir;
 }
 
 test('Vite 的 POSIX 模块 ID 匹配 Windows 入口（含盘符/目录大小写差异），不匹配同名的别处入口或虚拟模块', () => {
@@ -1082,4 +1102,34 @@ function makeOfflinePage(t) {
 test('同目录裸路径的样式表和图片经根目录校验后内联', t => {
   const { html } = makeOfflinePage(t);
   assert.doesNotMatch(html, /href="main\.css"|url\(dot\.png\)/);
+});
+
+const jsonRead = async file => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+test('three 三方一致且非 0.170.0（如 0.187.0）时按实际版本动态命名许可文件', async t => {
+  const install = makeInstallRoot(t, { pin: '0.187.0', locked: '0.187.0', installed: '0.187.0' });
+  const lic = await resolveThreeLicense(install, jsonRead);
+  assert.equal(lic.name, 'three-0.187.0-LICENSE');
+  assert.equal(lic.text, 'three-license-fixture\n');
+});
+
+test('three 三方任一缺失、带范围符或不一致都 fail-closed 抛 contract.assets', async t => {
+  const cases = [
+    ['pin 带范围符 ^', { pin: '^0.187.0' }],
+    ['package.json 缺 three pin', { pin: undefined }],
+    ['lock 版本与 pin 不一致', { locked: '0.170.0', installed: '0.170.0' }],
+    ['lock 缺版本', { locked: undefined }],
+    ['安装版本与 lock 不一致', { installed: '0.170.0' }],
+    ['安装缺版本', { installed: undefined }],
+  ];
+  for (const [name, overrides] of cases) {
+    const install = makeInstallRoot(t, { pin: '0.187.0', locked: '0.187.0', installed: '0.187.0', ...overrides });
+    await assert.rejects(resolveThreeLicense(install, jsonRead), { code: 'contract.assets' }, name);
+  }
+});
+
+test('node_modules/three 整个缺失时也 fail-closed 抛 contract.assets', async t => {
+  const install = makeInstallRoot(t);
+  fs.rmSync(path.join(install, 'node_modules'), { recursive: true, force: true });
+  await assert.rejects(resolveThreeLicense(install, jsonRead), { code: 'contract.assets' });
 });

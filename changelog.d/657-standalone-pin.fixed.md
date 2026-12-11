@@ -1,0 +1,1 @@
+- 离线打包器去除 three@0.170.0 硬编码：改为严格校验根 `package.json` 精确 pin、`package-lock.json` 锁条目与 `node_modules/three` 实际安装版本三方一致（缺失、范围符或不一致一律 fail-closed 抛 `contract.assets`），并按实际版本动态命名 `three-${version}-LICENSE`。
