@@ -16,7 +16,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { create, describe, evaluate, exportBytes, FORMA_FORMATS, renderBlueprint, renderPreview } from './index.mjs';
+import { create, describe, evaluate, exportBytes, FORMA_FORMATS, preservesModuleSymlinks, renderBlueprint, renderPreview } from './index.mjs';
 
 /** 一个最小但完整的零件：带中心孔与四角孔的底板。 */
 const PART = `
@@ -90,6 +90,43 @@ test('反例：非法格式、空源码、多余字段、坏语法都报错', as
   await assert.rejects(() => renderPreview(PART, 5000), /\[64, 4096\]/);
 });
 
+test('preservesModuleSymlinks 按序解析、后者覆盖前者（last-flag-wins），引号值与前缀不误判', () => {
+  const cases = [
+    ['默认关闭', [], {}, false],
+    ['NODE_PRESERVE_SYMLINKS=1 开启', [], { NODE_PRESERVE_SYMLINKS: '1' }, true],
+    ['NODE_PRESERVE_SYMLINKS=1 被 NODE_OPTIONS 关覆盖', [], { NODE_PRESERVE_SYMLINKS: '1', NODE_OPTIONS: '--no-preserve-symlinks' }, false],
+    ['argv 开', ['--preserve-symlinks'], {}, true],
+    ['argv 下划线开', ['--preserve_symlinks'], {}, true],
+    ['argv 关', ['--no-preserve-symlinks'], {}, false],
+    ['argv 下划线关', ['--no_preserve_symlinks'], {}, false],
+    ['NODE_OPTIONS 开 -> argv 关', ['--no-preserve-symlinks'], { NODE_OPTIONS: '--preserve-symlinks' }, false],
+    ['NODE_OPTIONS 关 -> argv 开', ['--preserve-symlinks'], { NODE_OPTIONS: '--no-preserve-symlinks' }, true],
+    ['开 -> 关', [], { NODE_OPTIONS: '--preserve-symlinks --no-preserve-symlinks' }, false],
+    ['关 -> 开', [], { NODE_OPTIONS: '--no-preserve-symlinks --preserve_symlinks' }, true],
+    ['下划线 开 -> 关', [], { NODE_OPTIONS: '--preserve_symlinks --no_preserve_symlinks' }, false],
+    ['下划线 关 -> 开', [], { NODE_OPTIONS: '--no_preserve_symlinks --preserve-symlinks' }, true],
+    ['-- 停止，其后脚本参数不算', [], { NODE_OPTIONS: '-- --preserve-symlinks' }, false],
+    ['引号值内 --preserve-symlinks 不算', [], { NODE_OPTIONS: '--title="x --preserve-symlinks y"' }, false],
+    ['引号值内 --preserve_symlinks 不算', [], { NODE_OPTIONS: '--title="x --preserve_symlinks y"' }, false],
+    ['前缀 --preserve-symlinks-main 不算', [], { NODE_OPTIONS: '--preserve-symlinks-main' }, false],
+    ['前缀 --preserve_symlinks_main 不算', [], { NODE_OPTIONS: '--preserve_symlinks_main' }, false],
+  ];
+  for (const [label, execArgv, env, expected] of cases) {
+    assert.equal(preservesModuleSymlinks(execArgv, env), expected, label);
+  }
+});
+
+test('preservesModuleSymlinks 是纯函数：显式参数不受全局 process.env 影响', () => {
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = '--preserve-symlinks';
+  try {
+    assert.equal(preservesModuleSymlinks([], { NODE_OPTIONS: '--no-preserve-symlinks' }), false, '显式 env 关闭时全局开启也不影响');
+    assert.equal(preservesModuleSymlinks([], {}), false, '不读全局 env');
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+  }
+});
+
 const FORMA_SRC = new URL('../../../../packages/forma/', import.meta.url);
 const INSTALLED_PKG = join('node_modules', 'beiming-forma-3d');
 
@@ -142,6 +179,25 @@ function evaluateInIsolation(root, cardDir, flags = [], nodeEnv = {}, clearStart
   delete env.NODE_PRESERVE_SYMLINKS;
   Object.assign(env, nodeEnv);
   return JSON.parse(execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, PART], { cwd: root, env, encoding: 'utf8' }));
+}
+
+/** 导入期临时清空 NODE_OPTIONS、求值前恢复：验证「启动快照 + 求值时 env」双参考（P2-5）。 */
+function evaluateWithImportTimeClear(root, cardDir, nodeEnv = {}) {
+  const script = `
+    const savedOptions = process.env.NODE_OPTIONS;
+    delete process.env.NODE_OPTIONS;
+    const { evaluate } = await import(process.argv[1]);
+    if (savedOptions === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = savedOptions;
+    try {
+      process.stdout.write(JSON.stringify(await evaluate(process.argv[2])));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null, message: String(error?.message).slice(0, 300) }));
+    }`;
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PRESERVE_SYMLINKS;
+  Object.assign(env, nodeEnv);
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, PART], { cwd: root, env, encoding: 'utf8' }));
 }
 
 test('P1-2：node_modules 里没有 beiming-forma-3d（npm ci --omit=dev）时，仍加载随源码交付的 Forma 并求值水密零件', async (t) => {
@@ -199,6 +255,20 @@ test('保留符号链接时仅沿逻辑祖先解析 Forma', async (t) => {
   const mainOnly = evaluateInIsolation(root, cardDir, [], { NODE_OPTIONS: '--preserve-symlinks-main' });
   assert.equal(mainOnly.code, 'ERR_MODULE_NOT_FOUND', JSON.stringify(mainOnly));
   assert.match(mainOnly.message, /beiming-forma-3d/);
+});
+
+test('P2-5：导入期临时清空 NODE_OPTIONS、求值前恢复，仍按当前 env 保留解析', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'forma-import-clear-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { cardDir } = await materializeOmitDev(join(root, 'logical'));
+  const physical = join(root, 'physical');
+  const { cardDir: physicalCard } = await materializeOmitDev(physical);
+  await mkdir(join(physical, INSTALLED_PKG), { recursive: true });
+  await rm(cardDir, { recursive: true });
+  await symlink(physicalCard, cardDir, 'junction');
+  const obs = evaluateWithImportTimeClear(root, cardDir, { NODE_OPTIONS: '--preserve-symlinks' });
+  assert.equal(obs.ok, true, JSON.stringify(obs));
+  assert.match(obs.text, /WT=ok/);
 });
 
 test('物理祖先检查包条目时原样传播读取错误', async (t) => {
