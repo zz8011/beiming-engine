@@ -1,0 +1,1 @@
+- 在 `tests/golden/three-r170-reference/` 冻结 SwiftShader 实渲的 three r170 卡通、编号图和后期参照。`loadReference()` 离线还原逐像素缓冲、编译着色器和 uniform 初值，供单版本回归复用。
