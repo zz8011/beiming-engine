@@ -43,19 +43,55 @@ function hasPackageEntry(targetPath) {
   }
 }
 
-/** Node 的模块符号链接模式。NODE_OPTIONS 中双引号内的空白属于同一个参数。 */
-function preservesModuleSymlinks(execArgv, env) {
-  const isPreserveOption = (token) => token === '--preserve-symlinks' || token === '--preserve_symlinks';
-  if (execArgv.some(isPreserveOption) || env.NODE_PRESERVE_SYMLINKS === '1') return true;
-  const tokens = (env.NODE_OPTIONS ?? '').match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/gu) ?? [];
-  return tokens.some((token) => isPreserveOption(token.replaceAll('"', '')));
+/**
+ * Node 的模块符号链接模式（last-flag-wins）。纯函数：只由 execArgv 与 env 两个参数决定。
+ * 初态由 NODE_PRESERVE_SYMLINKS === '1' 决定；随后按序扫描 NODE_OPTIONS 词法 token 与 execArgv 独立
+ * token（后者覆盖前者），遇 --preserve-symlinks / --preserve_symlinks 置开启、遇 --no- 变体置关闭；
+ * 遇独立的 -- token 停止（其后是脚本参数）；双引号内的文本属于同一个 token，不算开关。
+ * NODE_OPTIONS 按 Node 的 ParseNodeOptionsEnvVar 规则仅以 ASCII 空格 0x20 拆词，TAB/LF 属于值内字符。
+ */
+export function preservesModuleSymlinks(execArgv, env) {
+  let on = env.NODE_PRESERVE_SYMLINKS === '1';
+  const tokens = [
+    ...((env.NODE_OPTIONS ?? '').match(/(?:[^ "]|"(?:\\.|[^"\\])*")+/gu) ?? []),
+    ...(execArgv ?? []),
+  ];
+  for (const raw of tokens) {
+    const token = raw.replaceAll('"', '');
+    if (token === '--') break;
+    if (token === '--preserve-symlinks' || token === '--preserve_symlinks') on = true;
+    else if (token === '--no-preserve-symlinks' || token === '--no_preserve_symlinks') on = false;
+  }
+  return on;
 }
 
 const preserveSymlinksAtStartup = preservesModuleSymlinks(process.execArgv, process.env);
 
+const FORMA_DIR = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * 导入期快照：本卡目录在导入那一刻是否处于符号链接路径（异常安全按 false）。
+ * 只有导入期已走符号链接布局（如 EXP-PR184-P2-5：启动开启但导入期临时清空 env、求值前恢复）
+ * 才允许求值期回退重读 process.env；关闭启动、导入后目录迁址再改 env 的场景不得据此静默回退。
+ */
+let symlinkedAtImport = false;
+try {
+  symlinkedAtImport = realpathSync(FORMA_DIR) !== FORMA_DIR;
+} catch {
+  symlinkedAtImport = false;
+}
+
+/**
+ * 无参默认路径是否按保留符号链接解析：启动期快照，或导入期处于符号链接布局且求值时 process.env 开启。
+ * 启动期已开启但随后被删改仍按开启（快照兜底）；导入期被临时清空但求值前已恢复则按当前 env 解析。
+ */
+function preservesSymlinksNow() {
+  return preserveSymlinksAtStartup || (symlinkedAtImport && preservesModuleSymlinks(process.execArgv, process.env));
+}
+
 /** 沿当前模块所在目录的祖先链检查 node_modules/beiming-forma-3d 是否存在已安装条目。 */
 function hasInstalledFormaPackage() {
-  const start = dirname(fileURLToPath(import.meta.url));
+  const start = FORMA_DIR;
   const walk = (dir) => {
     for (let cur = dir; ; cur = dirname(cur)) {
       if (hasPackageEntry(join(cur, FORMA_PKG_REL))) return true;
@@ -63,7 +99,7 @@ function hasInstalledFormaPackage() {
     }
   };
   if (walk(start)) return true;
-  if (preserveSymlinksAtStartup) return false;
+  if (preservesSymlinksNow()) return false;
   let real;
   try {
     real = realpathSync(start);
