@@ -558,7 +558,7 @@ test('Hook Timeout Headroom：极限叠加路径完整输出单行合法 JSON、
   const now = 1700000000.0, other = { count: 1, last_fingerprint: 'otherfp', same_err_streak: 1, updated_at: now };
   const cases = [
     ['pass', spent, '', [b.CHECK_TIMEOUT_SECONDS], false],
-    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, process.platform === 'win32' ? 'kill' : 'killpg', b.REAP_TIMEOUT_SECONDS], false],
+    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', process.platform === 'win32' ? [b.CHECK_TIMEOUT_SECONDS, 'taskkill', 'kill', b.REAP_TIMEOUT_SECONDS] : [b.CHECK_TIMEOUT_SECONDS, 'killpg', b.REAP_TIMEOUT_SECONDS], false],
     ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, 'taskkill', 'kill', b.REAP_TIMEOUT_SECONDS], true],
   ];
   fs.writeFileSync(driver, VIRTUAL_HOST);
