@@ -644,6 +644,31 @@ test('旧 root 运行时直接复用；force 重建保留用户 HDRI 并恢复�
   assert.deepEqual(fs.readFileSync(lockedFile), lockedBytes);
 });
 
+test('force 重建拒收新增素材子目录中的符号链接，保留原运行时并清理暂存目录', async t => {
+  const sources = 'core/assets/polyhaven/SOURCES.md';
+  const { out, parent, work, setup, status } = await isolatedCli(t, [sources]);
+  expectExit(setup(), 0);
+  const recordFile = path.join(out, 'runtime.json');
+  const record = fs.readFileSync(recordFile);
+  const assets = path.dirname(path.join(out, sources));
+  const hdrFile = path.join(assets, 'user.hdr');
+  const hdr = Buffer.from([0x23, 0x3f, 0x00, 0xfe]);
+  fs.writeFileSync(hdrFile, hdr);
+  const nested = path.join(assets, 'nested');
+  fs.mkdirSync(nested);
+  const outside = path.join(work, 'outside.hdr');
+  fs.writeFileSync(outside, 'fixture');
+  const link = path.join(nested, 'escape.hdr');
+  fs.symlinkSync(outside, link, 'file');
+
+  expectExit(setup(['--force']), 4, /保留素材.*符号链接.*escape\.hdr/);
+  assert.deepEqual(fs.readdirSync(parent), ['runtime']);
+  assert.deepEqual(fs.readFileSync(recordFile), record);
+  assert.deepEqual(fs.readFileSync(hdrFile), hdr);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  expectExit(status(), 0);
+});
+
 test('真实 setup 事务：首次失败保留空目录或缺失状态，force 安装或发布失败保留旧运行时和素材，可直接重跑', async t => {
   const { out, parent, work, home, rec, setup, status } = await isolatedCli(t);
   const failNpm = { FAKE_NPM_FAIL: '1' };

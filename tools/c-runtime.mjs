@@ -395,16 +395,17 @@ function reusableRuntime(dir, lemo, mode, py, cur) {
 function copyMissingAssets(from, to) {
   const source = fs.lstatSync(from, { throwIfNoEntry: false });
   if (!source) return;
+  if (source.isSymbolicLink() || (!source.isDirectory() && !source.isFile())) {
+    throw new Fail(4, `保留素材中不允许符号链接或非常规条目：${rel(from)}`);
+  }
   const target = fs.lstatSync(to, { throwIfNoEntry: false });
-  if (!target) {
-    if (source.isFile()) {
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.copyFileSync(from, to);
-    } else {
-      fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
-    }
-  } else if (source.isDirectory() && target.isDirectory()) {
+  if (source.isDirectory()) {
+    if (target && !target.isDirectory()) throw new Fail(4, `保留素材的目标必须是实体目录：${rel(to)}`);
+    if (!target) fs.mkdirSync(to, { recursive: true });
     for (const name of fs.readdirSync(from)) copyMissingAssets(path.join(from, name), path.join(to, name));
+  } else if (!target) {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
   }
 }
 
