@@ -494,9 +494,12 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
 
 test('CLI：缺浏览器（BEIMING_CHROME 指向不存在文件）按契约退出码 3', () => {
   const real = path.join(ROOT, 'engine/shade/r187-toon-regression.mjs');
-  const bad = spawnSync(process.execPath, [real], { encoding: 'utf8', env: { ...process.env, BEIMING_CHROME: path.join(os.tmpdir(), 'beiming-no-such-chrome') } });
-  assert.equal(bad.status, 3, `应当 exit 3，实际 ${bad.status}：${bad.stdout}${bad.stderr}`);
-  if (!dual) assert.match(bad.stderr, /提示：/, bad.stderr);   // 单装走未捕获路径：必须打印 hint 再退 3
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-chrome-'));
+  try {
+    const bad = spawnSync(process.execPath, [real], { encoding: 'utf8', env: { ...process.env, BEIMING_CHROME: path.join(d, 'no-such-chrome') } });
+    assert.equal(bad.status, 3, `应当 exit 3，实际 ${bad.status}：${bad.stdout}${bad.stderr}`);
+    if (!dual) assert.match(bad.stderr, /提示：/, bad.stderr);   // 单装走未捕获路径：必须打印 hint 再退 3
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
 test('单装重判不依赖对象引用：golden 帧值相同（引用不同）也直接返回冻结结论，不多包一层 frozenOracle', async t => {

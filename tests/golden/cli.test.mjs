@@ -559,13 +559,16 @@ test('关键帧：PNG 重建到 out/style-baselines/（不入库）；草稿登�
 });
 
 test('determinism：BEIMING_CHROME 无效时 exit 3 且透传子进程 hint（不回落默认文案）', () => {
-  const bad = run(DET, ['tests/golden/fixtures/pure', '--size', '320x180', '--gpu', 'software-ok', '--json'], { env: { BEIMING_CHROME: path.join(os.tmpdir(), 'beiming-no-such-chrome') } });
-  assert.equal(bad.code, 3, `应当 exit 3，实际 ${bad.code}：\nstdout=${bad.out}\nstderr=${bad.err}`);
-  assert.match(bad.err, /BEIMING_CHROME=.*指向的文件不存在/, 'stderr 应透传子进程的 e.hint');
-  const j = envelope(bad.out);
-  assert.equal(j.exitCode, 3);
-  assert.equal(j.error.code, 'env.no-browser');
-  assert.match(j.error.hint, /BEIMING_CHROME=.*指向的文件不存在/, 'JSON 信封应透传子进程的 e.hint');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-chrome-'));
+  try {
+    const bad = run(DET, ['tests/golden/fixtures/pure', '--size', '320x180', '--gpu', 'software-ok', '--json'], { env: { BEIMING_CHROME: path.join(d, 'no-such-chrome') } });
+    assert.equal(bad.code, 3, `应当 exit 3，实际 ${bad.code}：\nstdout=${bad.out}\nstderr=${bad.err}`);
+    assert.match(bad.err, /BEIMING_CHROME=.*指向的文件不存在/, 'stderr 应透传子进程的 e.hint');
+    const j = envelope(bad.out);
+    assert.equal(j.exitCode, 3);
+    assert.equal(j.error.code, 'env.no-browser');
+    assert.match(j.error.hint, /BEIMING_CHROME=.*指向的文件不存在/, 'JSON 信封应透传子进程的 e.hint');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
 test('worker.mjs 把 spec.gpu 透传给 openFilm（不硬编码 software-ok）', () => {
