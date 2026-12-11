@@ -150,3 +150,21 @@ test('反例 P1-2：fetchImpl(rawUrl.trim(), {}) 必须报 B2-url-source-split�
   const issues = analyzeUrlBinding(parse(src));
   assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
 });
+
+test('反例 A2-来源：flags 声明含 O_NOFOLLOW 但未传入 open 必须报红（参数来源一致性）', () => {
+  const src = APPROVAL_OK.replace(
+    'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+    'const flags = O_RDONLY | O_NOFOLLOW;\n  const fh = await fsImpl.open(filePath, O_RDONLY);',
+  );
+  const issues = analyzeApprovalRead(parse(src));
+  assert.ok(issues.some(i => i.rule === 'A2-missing-O_NOFOLLOW'), JSON.stringify(issues));
+});
+
+test('反例 B1-来源：reqFilmId 源自 opts.filmId 必须报 B1-filmId-source-mismatch（参数来源一致性）', () => {
+  const src = INFER_OK.replace(
+    'const reqFilmId = normalizeOptionalFilmId(request.filmId);',
+    'const reqFilmId = normalizeOptionalFilmId(opts.filmId);',
+  );
+  const issues = analyzeFilmIdReconcile(parse(src));
+  assert.ok(issues.some(i => i.rule === 'B1-filmId-source-mismatch'), JSON.stringify(issues));
+});

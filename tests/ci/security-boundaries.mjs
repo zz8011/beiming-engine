@@ -56,10 +56,6 @@ function callsIn(fn) {
   return fn ? collect(fn.body, isCall) : [];
 }
 
-function identifiersIn(fn) {
-  return fn ? collect(fn.body, n => n.type === 'Identifier').map(n => n.name) : [];
-}
-
 // ── 规则 A：verifyApprovalFile 的单句柄读取 ─────────────────────────────────────
 export function analyzeApprovalRead(ast) {
   const fn = findFunction(ast, 'verifyApprovalFile');
@@ -76,8 +72,23 @@ export function analyzeApprovalRead(ast) {
     }
   }
 
-  // A2：打开句柄的 flags 必须含 O_NOFOLLOW。
-  if (!identifiersIn(fn).includes('O_NOFOLLOW')) {
+  // 绑定来源表（声明与赋值），供 A2 / A3 追踪参数与变量来源共用。
+  const sourceOf = new Map();
+  for (const n of collect(fn.body, n => n.type === 'VariableDeclarator' || n.type === 'AssignmentExpression')) {
+    if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier') sourceOf.set(n.id.name, n.init);
+    else if (n.type === 'AssignmentExpression' && n.left?.type === 'Identifier') sourceOf.set(n.left.name, n.right);
+  }
+
+  // A2：open 调用的 flags 参数必须真正携带 O_NOFOLLOW（追踪参数来源）。
+  // 只在函数体里搜 O_NOFOLLOW 标识符，会让「安全 flags 声明保留但未传入 open」逃逸。
+  const hasNoFollow = (expr) => Boolean(expr) && collect(expr, n => n.type === 'Identifier' && n.name === 'O_NOFOLLOW').length > 0;
+  const openCalls = calls.filter(c => memberName(c.callee) === 'open' && ['fs', 'fsImpl'].includes(objectName(c.callee?.object)));
+  const openCarriesNoFollow = openCalls.some(c => {
+    const flagsArg = c.arguments?.[1];
+    if (!flagsArg) return false;
+    return hasNoFollow(flagsArg) || (flagsArg.type === 'Identifier' && hasNoFollow(sourceOf.get(flagsArg.name)));
+  });
+  if (!openCarriesNoFollow) {
     issues.push({ rule: 'A2-missing-O_NOFOLLOW', line: fn.loc.start.line });
   }
 
@@ -85,11 +96,6 @@ export function analyzeApprovalRead(ast) {
   // 来源追踪拒绝 *.stat(...) 与未知来源（防 lstat→stat 逃逸），也不接受仅文件级的 isSymbolicLink+isFile。
   const callersOf = (prop) => new Set(calls.filter(c => memberName(c.callee) === prop).map(c => objectName(c.callee?.object)).filter(Boolean));
   const dirStatVars = [...callersOf('isSymbolicLink')].filter(name => callersOf('isDirectory').has(name));
-  const sourceOf = new Map();
-  for (const n of collect(fn.body, n => n.type === 'VariableDeclarator' || n.type === 'AssignmentExpression')) {
-    if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier') sourceOf.set(n.id.name, n.init);
-    else if (n.type === 'AssignmentExpression' && n.left?.type === 'Identifier') sourceOf.set(n.left.name, n.right);
-  }
   const isLstatCall = (expr) => {
     if (!expr) return false;
     if (expr.type === 'AwaitExpression') return isLstatCall(expr.argument);
@@ -117,6 +123,25 @@ export function analyzeFilmIdReconcile(ast) {
   const hasReconcile = collect(fn.body, n => n.type === 'BinaryExpression' && n.operator === '!=='
     && ((isIdent(n.left, 'optFilmId') && isIdent(n.right, 'reqFilmId')) || (isIdent(n.left, 'reqFilmId') && isIdent(n.right, 'optFilmId')))).length > 0;
   if (!hasReconcile) issues.push({ rule: 'B1-filmId-identity-split', line: fn.loc.start.line });
+
+  // B1-来源：被比较的两个绑定必须各自源自 opts.filmId 与 request.filmId。
+  // 只认比较的标识符名，会让「两个绑定取自同一输入」的混用逃逸（比较退化成同值自比，恒不成立）。
+  const sourceOf = new Map();
+  for (const n of collect(fn.body, n => n.type === 'VariableDeclarator' || n.type === 'AssignmentExpression')) {
+    if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier') sourceOf.set(n.id.name, n.init);
+    else if (n.type === 'AssignmentExpression' && n.left?.type === 'Identifier') sourceOf.set(n.left.name, n.right);
+  }
+  const bindingSource = (name) => {
+    const init = sourceOf.get(name);
+    if (!init) return null;
+    const e = init.type === 'AwaitExpression' ? init.argument : init;
+    return isCall(e) ? (e.arguments?.[0] ?? null) : e;   // 取首个实参作为来源
+  };
+  const isInputFilmId = (expr, objName) => expr?.type === 'MemberExpression'
+    && objectName(expr.object) === objName && memberName(expr) === 'filmId';
+  if (!isInputFilmId(bindingSource('optFilmId'), 'opts') || !isInputFilmId(bindingSource('reqFilmId'), 'request')) {
+    issues.push({ rule: 'B1-filmId-source-mismatch', line: fn.loc.start.line });
+  }
   return issues;
 }
 
