@@ -51,8 +51,18 @@ try {
   // perturb 只加在网址上、不进帧编号：用来证明闸门对一个已知的小改动足够灵敏（compare --perturb），不能用于登记基线
   film = await openFilm(spec.dir, { w: spec.w, h: spec.h, gpu: spec.gpu, query: [spec.query, spec.perturb].filter(Boolean).join('&') });
 } catch (e) {
-  const code = e?.exitCode === 2 ? 4 : /Executable doesn't exist|browserType\.launch/i.test(e?.message || '') ? 3 : 1;
-  finish(code, { code: code === 3 ? 'no-browser' : 'open-failed', message: String(e?.message || e).split('\n')[0] });
+  const firstLine = String(e?.message || e).split('\n')[0];
+  // 结构化环境错误保留短名（上游 capture.mjs / determinism.mjs 的 codeFor 再补 env. 前缀）：env.software-gl → software-fallback（exit 3）
+  if (e?.code === 'env.software-gl') {
+    finish(3, { code: 'software-fallback', message: firstLine, hint: e.hint || '检查 BEIMING_ANGLE 与显卡驱动；CI 与有意的软件渲染加 --gpu software-ok' });
+  } else if (e?.code === 'env.browser-launch' || e?.code === 'env.playwright-missing' || /Executable doesn't exist|browserType\.launch/i.test(e?.message || '')) {
+    finish(3, { code: 'no-browser', message: firstLine, ...(e?.hint ? { hint: e.hint } : {}) });
+  } else if (e?.exitCode === 3) {
+    finish(3, { code: typeof e?.code === 'string' && e.code ? e.code.replace(/^env\./, '') : 'open-failed', message: firstLine, ...(e?.hint ? { hint: e.hint } : {}) });
+  } else {
+    const code = e?.exitCode === 2 ? 4 : 1;
+    finish(code, { code: 'open-failed', message: firstLine });
+  }
 }
 const { page, browser } = film;
 const close = async () => { try { await withTimeout(film.close ? film.close() : browser.close(), 10000, '关浏览器'); } catch { /* 已尽力 */ } try { await closeServer(); } catch { /* 无 */ } };

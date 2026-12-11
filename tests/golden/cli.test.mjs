@@ -413,8 +413,10 @@ test('GPU 策略 Fail-Closed：继承 BEIMING_GPU=software-ok 但显式 --gpu re
   const { d, golden } = sandboxRepo();
   try {
     const no = runGpuIsolated(golden, ['capture', '--set', 'fixtures', '--gpu', 'required', '--json'], { env: { BEIMING_ANGLE: 'swiftshader', BEIMING_GPU: 'software-ok' }, cwd: d });
-    assert.notEqual(no.code, 0, `继承 BEIMING_GPU=software-ok 时 --gpu required 应拒绝：${no.err}`);
-    assert.match(envelope(no.out).error.message, /软件渲染|SwiftShader|software/i, '拒绝原因应明确指向软件渲染');
+    assert.equal(no.code, 3, `继承 BEIMING_GPU=software-ok 时 --gpu required 应以退出码 3 拒绝：\nstdout=${no.out}\nstderr=${no.err}`);
+    const noEnv = envelope(no.out);
+    assert.equal(noEnv.exitCode, 3);
+    assert.equal(noEnv.error.code, 'env.software-fallback');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
