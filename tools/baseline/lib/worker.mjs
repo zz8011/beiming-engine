@@ -8,6 +8,7 @@
 //   sequential   { from }：从 from 帧起逐帧 render 到最后一个要截的帧，只在要截的帧截图（模拟单 worker 顺序出片）
 //   gpu          'required'（落到软件渲染即失败，exit 3）| 'any' | 'software-ok'
 // 退出码：0 成功；1 页面报错 / 渲染失败；3 软件渲染被拒、缺浏览器；4 页面不满足约定（缺 DUR / render）；124 单帧超时
+/* global document, window */ // page.evaluate 回调运行在页面里，用浏览器全局；本文件本身是 Node 脚本
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -48,7 +49,7 @@ const { openFilm, closeServer } = await import(pathToFileURL(pageMjs).href);
 let film;
 try {
   // perturb 只加在网址上、不进帧编号：用来证明闸门对一个已知的小改动足够灵敏（compare --perturb），不能用于登记基线
-  film = await openFilm(spec.dir, { w: spec.w, h: spec.h, query: [spec.query, spec.perturb].filter(Boolean).join('&') });
+  film = await openFilm(spec.dir, { w: spec.w, h: spec.h, gpu: spec.gpu, query: [spec.query, spec.perturb].filter(Boolean).join('&') });
 } catch (e) {
   const code = e?.exitCode === 2 ? 4 : /Executable doesn't exist|browserType\.launch/i.test(e?.message || '') ? 3 : 1;
   finish(code, { code: code === 3 ? 'no-browser' : 'open-failed', message: String(e?.message || e).split('\n')[0] });
