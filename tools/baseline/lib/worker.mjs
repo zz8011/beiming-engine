@@ -55,13 +55,15 @@ try {
   // 结构化环境错误保留短名（上游 capture.mjs / determinism.mjs 的 codeFor 再补 env. 前缀）：env.software-gl → software-fallback（exit 3）
   if (e?.code === 'env.software-gl') {
     finish(3, { code: 'software-fallback', message: firstLine, hint: e.hint || '检查 BEIMING_ANGLE 与显卡驱动；CI 与有意的软件渲染加 --gpu software-ok' });
+  } else if (e?.exitCode === 2) {
+    // 用法错误（如 BEIMING_ANGLE=browserType.launch 触发 usage.angle）先于旧浏览器文案正则判定：归 contract.open-failed（exit 4），不误判 no-browser
+    finish(4, { code: 'open-failed', message: firstLine, ...(e?.hint ? { hint: e.hint } : {}) });
   } else if (e?.code === 'env.browser-launch' || e?.code === 'env.playwright-missing' || /Executable doesn't exist|browserType\.launch/i.test(e?.message || '')) {
     finish(3, { code: 'no-browser', message: firstLine, ...(e?.hint ? { hint: e.hint } : {}) });
   } else if (e?.exitCode === 3) {
     finish(3, { code: typeof e?.code === 'string' && e.code ? e.code.replace(/^env\./, '') : 'open-failed', message: firstLine, ...(e?.hint ? { hint: e.hint } : {}) });
   } else {
-    const code = e?.exitCode === 2 ? 4 : 1;
-    finish(code, { code: 'open-failed', message: firstLine });
+    finish(1, { code: 'open-failed', message: firstLine });
   }
 }
 const { page, browser } = film;

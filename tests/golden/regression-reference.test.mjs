@@ -120,6 +120,13 @@ rejects('a symlinked blob store cannot escape the fixture tree', ({ store }) => 
   fs.renameSync(store, other);
   fs.symlinkSync(other, store, 'junction');
 }, /symlinked blob directory/);
+rejects('a symlinked blob is rejected (O_NOFOLLOW)', ({ store }, entry) => {
+  const file = path.join(store, entry.file);
+  const real = `${file}-real`;
+  fs.writeFileSync(real, fs.readFileSync(file));
+  fs.unlinkSync(file);
+  fs.symlinkSync(real, file, 'file');
+}, /ELOOP|symbolic|symlink|符号链接|非普通文件/i);
 for (const [field, bad] of [['width', 320], ['channels', 3], ['dtype', 'float32'], ['byteLength', 100]]) {
   rejects(`wrong pixel ${field} cannot change the frame layout`, (sample, entry) => { entry[field] = bad; }, new RegExp(field));
 }
@@ -127,6 +134,12 @@ rejects('dropping a required pass is rejected', ({ manifest }) => { manifest.ent
 rejects('duplicating a pass cannot satisfy the count', ({ manifest }) => { manifest.entries[1] = manifest.entries[0]; }, /complete inventory/);
 rejects('missing metadata fails schema validation', (sample, entry) => { delete entry.compressedByteLength; }, /toon.base.color/);
 rejects('compressed length has to match the file', (sample, entry) => { entry.compressedByteLength++; }, /blob type or size/);
+rejects('an oversized blob is rejected before reading', ({ store }, entry) => {
+  fs.appendFileSync(path.join(store, entry.file), Buffer.alloc(8));
+}, /blob type or size/);
+rejects('an oversized manifest is rejected before parsing', ({ manifest }) => {
+  manifest._pad = 'x'.repeat(1_100_000);
+}, /manifest size budget/);
 
 function replaceCompressed(store, entry, bytes) {
   fs.writeFileSync(path.join(store, entry.file), bytes);
@@ -149,3 +162,21 @@ rejects('replacing a frame and both manifest hashes cannot substitute a candidat
   entry.rawSha256 = sha(bytes);
   replaceCompressed(store, entry, brotliCompressSync(bytes));
 }, /frozen r170 capture identity/);
+
+test('a symlinked manifest is rejected (O_NOFOLLOW)', context => {
+  const { manifestPath } = fixture(context);
+  const real = `${manifestPath}-real`;
+  fs.writeFileSync(real, fs.readFileSync(manifestPath));
+  fs.unlinkSync(manifestPath);
+  fs.symlinkSync(real, manifestPath, 'file');
+  assert.throws(() => loadReference(manifestPath), /ELOOP|symbolic|symlink|符号链接|非普通文件/i);
+});
+
+test('a FIFO blob with no writer is rejected immediately (O_NONBLOCK)', { skip: process.platform === 'win32' && 'POSIX 才有 FIFO' }, context => {
+  const sample = fixture(context);
+  const file = path.join(sample.store, sample.manifest.entries[0].file);
+  fs.rmSync(file);
+  execFileSync('mkfifo', [file]);
+  context.after(() => fs.rmSync(file, { force: true }));
+  assert.throws(() => loadReference(sample.manifestPath), /非普通文件/);
+});

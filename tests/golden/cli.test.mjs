@@ -13,6 +13,8 @@ import { browserOk } from '../ci/browser.mjs';
 import { setHash } from '../../tools/baseline/lib/sets.mjs';
 import { toBaseline, emptyPlatform, writePlatform } from '../../tools/baseline/lib/manifest.mjs';
 import { pixelTreeDigest } from '../../tools/baseline/lib/git.mjs';
+import { assertCaptured } from '../../tools/baseline/lib/capture.mjs';
+import { resolveGpuPolicy } from '../../engine/render/lib/gpu.mjs';
 import { createContext } from '../../tools/repo-check/core/context.mjs';
 import approvalsRule from '../../tools/repo-check/rules/baseline/approvals.mjs';
 
@@ -391,9 +393,7 @@ function sandboxRepo() {
   return { d, git, golden: path.join(d, 'tools/baseline/golden.mjs') };
 }
 
-// GPU 策略透传回归（Item #657）：worker.mjs 必须把 CLI 解析出的 spec.gpu 透传给 openFilm。
-// 正向：清空继承的 BEIMING_GPU，仅靠 --gpu software-ok 在 SwiftShader 下放行；反向：继承 BEIMING_GPU=software-ok
-// 但显式 --gpu required 仍 Fail-Closed 拒绝。spawn 时严格隔离 BEIMING_GPU：不显式设置就删除，只靠命令行 --gpu 起作用。
+// spawn 时严格隔离 BEIMING_GPU：不显式设置就删除，只靠命令行 --gpu 起作用。
 function runGpuIsolated(golden, args, { env = {}, cwd }) {
   const e = { ...process.env, ...env };
   if (!('BEIMING_GPU' in env)) delete e.BEIMING_GPU;
@@ -401,11 +401,35 @@ function runGpuIsolated(golden, args, { env = {}, cwd }) {
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
-test('GPU 策略透传：清空 BEIMING_GPU、仅 --gpu software-ok 也在 SwiftShader 下打开（worker.mjs 透传 spec.gpu，不误报 required）', { skip: !browserOk && '没装无头浏览器' }, () => {
+test('GPU 策略优先级：显式参数 > BEIMING_GPU > 默认 required', () => {
+  assert.equal(resolveGpuPolicy('software-ok', { env: { BEIMING_GPU: 'required' } }), 'software-ok');
+  assert.equal(resolveGpuPolicy('required', { env: { BEIMING_GPU: 'software-ok' } }), 'required');
+  assert.equal(resolveGpuPolicy(undefined, { env: { BEIMING_GPU: 'software-ok' } }), 'software-ok');
+  assert.equal(resolveGpuPolicy(undefined, { env: {} }), 'required');
+  assert.throws(() => resolveGpuPolicy('softwareok', { env: {} }), /usage\.gpu-policy|不认识/);
+});
+
+test('环境错误 hint 透传：exit 3 优先用子进程 first.hint，缺 hint 才回退默认文案', () => {
+  const cap = failure => assertCaptured([{ groupId: 'g', pageId: 'p', exitCode: 3, code: 'no-browser', message: '起不来', ...failure }]);
+  assert.throws(() => cap({ hint: 'BEIMING_CHROME 指向的文件不存在' }), err => err.code === 'env.no-browser' && err.hint === 'BEIMING_CHROME 指向的文件不存在');
+  assert.throws(() => cap({}), err => err.code === 'env.no-browser' && /装浏览器/.test(err.hint));
+  assert.throws(() => assertCaptured([{ groupId: 'g', pageId: 'p', exitCode: 3, code: 'webgl-unavailable', message: '建不起 WebGL2', hint: '检查 BEIMING_ANGLE 与显卡驱动' }]),
+    err => err.code === 'env.webgl-unavailable' && err.hint === '检查 BEIMING_ANGLE 与显卡驱动');
+});
+
+test('GPU 策略透传：清空 BEIMING_GPU、仅 --gpu software-ok 也在 SwiftShader 下打开并落盘真实软渲平台（worker.mjs 透传 spec.gpu，不误报 required）', { skip: !browserOk && '没装无头浏览器' }, () => {
   const { d, golden } = sandboxRepo();
+  const outDir = path.join(d, 'out-gpu-soft');
   try {
-    const ok = runGpuIsolated(golden, ['capture', '--set', 'fixtures', '--gpu', 'software-ok', '--json'], { env: { BEIMING_ANGLE: 'swiftshader' }, cwd: d });
+    const ok = runGpuIsolated(golden, ['capture', '--set', 'fixtures', '--gpu', 'software-ok', '--out', outDir, '--json'], { env: { BEIMING_ANGLE: 'swiftshader' }, cwd: d });
     assert.equal(ok.code, 0, ok.err);
+    const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'fixtures', 'capture.json'), 'utf8'));
+    assert.match(manifest.renderer, /SwiftShader/i, '确经 SwiftShader 软渲放行，不是空 webgl2:false 假绿');
+    assert.equal(manifest.backend, 'swiftshader');
+    assert.ok(manifest.platformKey.endsWith('-swiftshader'), manifest.platformKey);
+    assert.equal(manifest.env.gpuPolicy, 'software-ok');
+    assert.equal(manifest.env.angle, 'swiftshader');
+    assert.ok(manifest.frames.length >= 1, '应截到至少一帧');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -417,6 +441,15 @@ test('GPU 策略 Fail-Closed：继承 BEIMING_GPU=software-ok 但显式 --gpu re
     const noEnv = envelope(no.out);
     assert.equal(noEnv.exitCode, 3);
     assert.equal(noEnv.error.code, 'env.software-fallback');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('BEIMING_ANGLE=browserType.launch 归类为 usage 失败（exit 4 / contract.open-failed），不误判 no-browser', () => {
+  const { d, golden } = sandboxRepo();
+  try {
+    const bad = runGpuIsolated(golden, ['capture', '--set', 'fixtures', '--gpu', 'software-ok', '--json'], { env: { BEIMING_ANGLE: 'browserType.launch' }, cwd: d });
+    assert.equal(bad.code, 4, `BEIMING_ANGLE=browserType.launch 应归类 contract.open-failed（exit 4）：\nstdout=${bad.out}\nstderr=${bad.err}`);
+    assert.equal(envelope(bad.out).error.code, 'contract.open-failed');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
