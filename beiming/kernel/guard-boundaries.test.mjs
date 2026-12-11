@@ -10,9 +10,16 @@ import { checkArchitecture } from './guard.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 function cleanGitEnv() {
-  const env = { ...process.env };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+  const env = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']) {
     delete env[key];
+  }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) delete env[key];
   }
   return env;
 }
@@ -179,6 +186,30 @@ for (const [name, references, expected] of [
   });
 }
 
+test('P2-4 回归：release-oss 拦截引号内 ,tools/../... 相对路径穿越（dotdot traversal regression）', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'beiming-dotdot-traversal-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const raeaPath = ['packages', 'raea'].join('/');
+  writeFixtures(root, {
+    'tools/keep.mjs': '',
+    'packages/raea/foo.mjs': '',
+    'packages/raea,tools/sibling (1)+.mjs': '',
+    'packages/raea,tools/sub/keep.mjs': '',
+  });
+  const cases = {
+    'core/kernel/dotdot-dual.yaml': `---\nsource: "${raeaPath},tools/../${raeaPath}/foo.mjs"\n`,
+    'core/kernel/dotdot-escape-raea.yaml': `---\nsource: "${raeaPath},tools/../raea/foo.mjs"\n`,
+    'core/kernel/dotdot-escape-sibling.yaml': `---\nsource: "${raeaPath},tools/../raea,tools/sibling (1)+.mjs"\n`,
+    'core/kernel/dotdot-sub-sibling.yaml': `---\nsource: "${raeaPath},tools/sub/../sibling (1)+.mjs"\n`,
+    'core/kernel/dotdot-win.yaml': `---\nsource: '${raeaPath},tools\\..\\raea\\foo.mjs'\n`,
+  };
+  writeFixtures(root, cases);
+  const { problems } = checkArchitecture(root, { releaseOss: true, python: false });
+  const findings = problems.filter((p) => p.rule === 'oss-fsl-boundary');
+  assert.deepEqual(findings.map((p) => p.file).sort(), Object.keys(cases).sort());
+  for (const finding of findings) assert.match(finding.message, /第 2 行/);
+});
+
 test('researchCitation 兼容紧凑与带空白 JSON 且仍拦截多余内网域名或 FSL 引用', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-citation-compact-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -266,7 +297,13 @@ test('P1-2 回归：Git 仓模式严格基于同一跟踪快照，未跟踪文�
     'tools/real.mjs': '',
   });
   runGit(root, ['add', '.']);
-  runGit(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@users.noreply.github.com', 'commit', '-qm', 'base']);
+  runGit(root, [
+    '-c', 'user.name=Fixture',
+    '-c', 'user.email=fixture@users.noreply.github.com',
+    '-c', 'commit.gpgsign=false',
+    '-c', 'tag.gpgsign=false',
+    'commit', '-qm', 'base',
+  ]);
   const baseTree = runGit(root, ['write-tree']);
   const scanFindings = () => checkArchitecture(root, { releaseOss: true, python: false }).problems
     .filter((p) => p.rule === 'oss-fsl-boundary')
