@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
-import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
+import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, reportMarkdown, regionState, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
 import { createServer, resolveRequest } from '../render/lib/server.mjs';
 import { loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
@@ -478,6 +478,9 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     const alias = path.join(dir, 'node_modules/three-webgpu');
     fs.mkdirSync(alias);
     assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three-webgpu /);
+    const cli = spawnSync(process.execPath, ['engine/shade/r187-toon-regression.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(cli.status, 3, `拓扑环境错误应 exit 3，实际 ${cli.status}：${cli.stdout}${cli.stderr}`);
+    assert.match(cli.stderr, /env\.three-topology：three-webgpu/);
     fs.rmdirSync(alias);
     const installed = path.join(dir, 'node_modules/three/package.json'), original = fs.readFileSync(installed);
     fs.writeFileSync(installed, JSON.stringify({ ...JSON.parse(original), version: '0.170.0' }));
@@ -487,4 +490,106 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     fs.writeFileSync(lockFile, JSON.stringify(lock));
     assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three /);
   } finally { fs.rmSync(sandbox, { recursive: true, force: true }); }
+});
+
+test('CLI：缺浏览器（BEIMING_CHROME 指向不存在文件）按契约退出码 3', () => {
+  const real = path.join(ROOT, 'engine/shade/r187-toon-regression.mjs');
+  const bad = spawnSync(process.execPath, [real], { encoding: 'utf8', env: { ...process.env, BEIMING_CHROME: path.join(os.tmpdir(), 'beiming-no-such-chrome') } });
+  assert.equal(bad.status, 3, `应当 exit 3，实际 ${bad.status}：${bad.stdout}${bad.stderr}`);
+  if (!dual) assert.match(bad.stderr, /提示：/, bad.stderr);   // 单装走未捕获路径：必须打印 hint 再退 3
+});
+
+test('单装重判不依赖对象引用：golden 帧值相同（引用不同）也直接返回冻结结论，不多包一层 frozenOracle', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const reference = loadReference();
+  const golden = reference.toon.frames;
+  const clone = f => ({ base: { color: Buffer.from(f.base.color), id: Buffer.from(f.base.id) },
+    idref: Object.fromEntries(Object.entries(f.idref ?? {}).map(([k, v]) => [k, Buffer.from(v)])) });
+  const byRef = judgeToonRegression({ ...result, topology: 'single', frames: { ...result.frames, golden } }, reference);
+  const byVal = judgeToonRegression({ ...result, topology: 'single', frames: { ...result.frames, golden: clone(golden) } }, reference);
+  assert.equal('frozenOracle' in byRef, false, '引用相同不该嵌套 frozenOracle');
+  assert.equal('frozenOracle' in byVal, false, '值相同但引用不同（JSON 副本重判）也不该嵌套 frozenOracle');
+  assert.equal(byRef.overallPass, true);
+  assert.deepEqual(byVal.cases.map(c => c.id), byRef.cases.map(c => c.id));
+});
+
+test('省略拓扑但显式传 reference 时不走 legacy：冻结参照检查仍生效', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const reference = loadReference();
+  const { topology, ...noTopology } = result;
+  // legacy 只看实时 r170 金标准、看不到 reference；显式 reference 的像素漂移必须被 frozenOracle 抓住
+  const color = reference.toon.frames.base.color;
+  for (let i = 0; i < 4096; i++) color[i * 4] ^= 128;
+  const judged = judgeToonRegression(noTopology, reference);
+  assert.equal(judged.frozenOracle.cases[0].pass, false, '显式 reference 的像素漂移应被冻结参照检查拒绝（legacy 会漏）');
+  assert.equal(judged.overallPass, false);
+});
+
+test('模块请求把 data:/blob: 非 HTTP 请求单独记为 non-http 并判不过', () => {
+  const server = createServer({ root: ROOT });
+  const modules = moduleProbe(server, candidatePackage);
+  try {
+    modules.request('data:text/javascript,export{}');
+    modules.request('blob:https://example.com/id-1');
+    const { moduleLoads, pass } = modules.result();
+    assert.ok(moduleLoads.includes('non-http:data:'));
+    assert.ok(moduleLoads.includes('non-http:blob:'));
+    assert.equal(pass, false, '非 HTTP 模块请求不能算通过');
+  } finally { modules.stop(); }
+});
+
+test('外部来源模块请求按 origin + pathname 脱敏，不带 query / hash', () => {
+  const server = createServer({ root: ROOT });
+  const modules = trackToonModules(server, probeBase, `/node_modules/${candidatePackage}/`);
+  try {
+    modules.request('https://evil.example.com/steal?secret=abc123#frag');
+    const { moduleLoads, pass } = modules.result();
+    assert.ok(moduleLoads.includes('https://evil.example.com/steal'), moduleLoads.join(', '));
+    assert.equal(moduleLoads.some(u => u.includes('secret') || u.includes('#frag')), false, '脱敏后不得泄露 query / hash');
+    assert.equal(pass, false);
+  } finally { modules.stop(); }
+});
+
+test('regionState 与 reportMarkdown：pass=true 但 reference.pass=false 时显示参照不通过，不显示没变', () => {
+  assert.equal(regionState({ pass: true }), '没变');
+  assert.equal(regionState({ pass: false }), '变了');
+  assert.equal(regionState({ pass: true, reference: { pass: true } }), '没变');
+  assert.equal(regionState({ pass: true, reference: { pass: false } }), '参照不通过');
+  const report = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/quality/r187-toon-regression.json'), 'utf8'));
+  report.goldenAnchor.regions = report.goldenAnchor.regions.map((r, i) => ({ ...r, reference: { maxBlockDiff: r.maxBlockDiff, meanBlockDiff: r.meanBlockDiff, pass: i !== 0 } }));
+  const md = reportMarkdown(report);
+  assert.match(md, /\| `bands-rim-fill-sky` \| [^|\n]+ \| [^|\n]+ \| \*\*参照不通过\*\* \|/);
+  assert.doesNotMatch(md, /\| `bands-rim-fill-sky` \| [^|\n]+ \| [^|\n]+ \| 没变 \|/);
+  assert.match(md, /\| `shadow-deform` \| [^|\n]+ \| [^|\n]+ \| 没变 \|/);
+});
+
+test('M2 变异：删除 frozen.shaders 对 reference.materials 的交叉核对后，篡改参照材质摘要必须被拦', async t => {
+  const res = await run();
+  if (res.skipped) return t.skip(res.skipped);
+  const { checkGolden } = await import('./r187-toon-regression.golden.mjs');
+  const reference = loadReference().toon;
+  const rgba = res.frames.candidate.base.color;
+  assert.deepEqual(checkGolden(rgba, QW * 2, reference, res.candidateDigests).shadersChanged, [], '未篡改时交叉核对应为空');
+  const key = 'plain/default';
+  reference.materials.cases[key].shadersSha256 = 'f'.repeat(64);
+  const out = checkGolden(rgba, QW * 2, reference, res.candidateDigests);
+  assert.ok(out.shadersChanged.includes(`${key}：着色器源码`), `交叉核对应报 ${key}：着色器源码，实际 ${JSON.stringify(out.shadersChanged)}`);
+  assert.equal(out.pass, false);
+});
+
+test('M6 变异：删除 r.reference.pass 门后，篡改冻结缩略图参照必须使整体不过门', async t => {
+  const res = await run();
+  if (res.skipped) return t.skip(res.skipped);
+  const { checkGolden } = await import('./r187-toon-regression.golden.mjs');
+  const reference = loadReference().toon;
+  const rgba = res.frames.candidate.base.color;
+  assert.equal(checkGolden(rgba, QW * 2, reference, res.candidateDigests).pass, true, '未篡改时参照缩略图应过门');
+  reference.thumb['bands-rim-fill-sky'][0] ^= 128;
+  const out = checkGolden(rgba, QW * 2, reference, res.candidateDigests);
+  const region = out.regions.find(r => r.id === 'bands-rim-fill-sky');
+  assert.equal(region.pass, true, '与 golden.json 冻结缩略图仍一致，r.pass 应保持 true');
+  assert.equal(region.reference.pass, false, '被篡改的参照缩略图必须被 reference.pass 判为不通过');
+  assert.equal(out.pass, false, 'r.reference.pass 门必须拖垮整体判定');
 });

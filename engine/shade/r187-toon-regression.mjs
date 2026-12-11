@@ -147,7 +147,8 @@ export function trackToonModules(server, base, prefix) {
     stop,
     request(href) {
       const url = new URL(href);
-      const load = url.origin === origin ? modulePath(url.pathname) : url.href;
+      if (url.protocol === 'data:' || url.protocol === 'blob:') { requests.add(`non-http:${url.protocol}`); return; }
+      const load = url.origin === origin ? modulePath(url.pathname) : url.origin + url.pathname;
       if (load !== null) requests.add(load);
     },
     result() {
@@ -223,15 +224,26 @@ export async function runR187ToonRegression({ builds, manifestPath } = {}) {
 }
 
 // 判定与实渲分开：只看读回的像素与两页的自报，不碰浏览器（测试里改坏读回的像素再判一遍）
+const sameBytes = (a, b) => a === b || (!!a && !!b && a.length === b.length && Buffer.from(a).equals(b));
+// 单装时 golden 帧就是冻结参照：按字节值判断是否同一份参照（不依赖对象引用），JSON 副本重判也不会多包一层 frozenOracle
+function sameGoldenFrames(a, b) {
+  return a === b || (!!a && !!b && sameBytes(a.base?.color, b.base?.color) && sameBytes(a.base?.id, b.base?.id) &&
+    Object.keys(a.idref ?? {}).length === Object.keys(b.idref ?? {}).length &&
+    Object.keys(a.idref ?? {}).every(k => sameBytes(a.idref?.[k], b.idref?.[k])));
+}
 export function judgeToonRegression(input, reference) {
   const legacy = () => judgePair(input, checkGolden(input.frames.golden.base.color, QW * 2));
   const topology = input.topology ?? toonTopology();
-  if (input.topology === undefined && topology === 'dual') return legacy();
+  if (input.topology === undefined && reference === undefined && topology === 'dual') return legacy();
   if (!['dual', 'single'].includes(topology)) throw new Error(`env.three-topology：${topology}`);
   const oracle = (reference ?? loadReference()).toon;
   const anchor = checkGolden(input.frames.candidate.base.color, QW * 2, oracle, input.candidateDigests);
   const frozenOracle = judgePair({ ...input, frames: { golden: oracle.frames, candidate: input.frames.candidate } }, anchor);
-  if (topology === 'single' && input.frames.golden === oracle.frames) return frozenOracle;
+  if (topology === 'single') {
+    if (sameGoldenFrames(input.frames.golden, oracle.frames)) return frozenOracle;
+    const primary = judgePair(input, anchor);
+    return { ...primary, frozenOracle, overallPass: primary.overallPass && frozenOracle.overallPass };
+  }
   const primary = topology === 'dual' ? legacy() : judgePair(input, anchor);
   return { ...primary, frozenOracle, overallPass: primary.overallPass && frozenOracle.overallPass };
 }
@@ -302,6 +314,8 @@ function referenceSummary(report) {
   const count = (items, flag) => `${items.filter(item => item[flag]).length}/${items.length}`;
   return `冻结 r170（${report.referenceCommit}）对实时 r187：正例 ${count(result.cases, 'pass')}，布局 ${count(result.layoutChecks, 'pass')}，负对照 ${count(result.negativeControls, 'caught')}，消融 ${count(result.ablations, 'caught')}，${result.goldenAnchor.shaders} 段着色器与 uniform、缩略图${result.goldenAnchor.pass ? '通过' : '失败'}。`;
 }
+// 单个子区的冻结缩略图判定：冻结缩略图过了但参照缩略图没过（reference 漂移）时，不得继续显示「没变」
+export const regionState = t => !t.pass ? '变了' : (t.reference && !t.reference.pass) ? '参照不通过' : '没变';
 export function reportMarkdown(r) {
   const p = r.platform, single = r.topology === 'single', anchorRevision = single ? 'r187' : 'r170';
   return `# r187 卡通着色回归：对 r170 金标准
@@ -349,7 +363,7 @@ ${r.layoutChecks.map(c => `${row(c)} ${c.alphaDiffCount} 个 | ${c.idsExpected} 
 
 | 子区 | 最大块均值差 | 平均块均值差 | 判定 |
 |---|---|---|---|
-${r.goldenAnchor.regions.map(t => `| \`${t.id}\` | ${t.maxBlockDiff} 级 | ${t.meanBlockDiff} 级 | ${t.pass ? '没变' : '**变了**'} |`).join('\n')}
+${r.goldenAnchor.regions.map(t => `| \`${t.id}\` | ${t.maxBlockDiff} 级 | ${t.meanBlockDiff} 级 | ${regionState(t) === '没变' ? '没变' : `**${regionState(t)}**`} |`).join('\n')}
 
 有意改画面时才重冻（\`--freeze <基线提交>\`），先按 \`docs/style-baselines/POLICY.md\` 审批；不是有意改的，这里变红就是回退。
 
@@ -381,7 +395,16 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
   catch (e) { console.error(`不认识的参数或缺值：${e.message}（只有 --write、--json、--frames <目录>、--freeze <基线提交>）`); process.exit(2); }
   const dumpDir = opt.frames;
   if (dumpDir) fs.mkdirSync(dumpDir, { recursive: true });
-  const r = await runR187ToonRegression();
+  let r;
+  try { r = await runR187ToonRegression(); }
+  catch (e) {
+    // 环境错误（单装缺浏览器、toonTopology 抛 env.*）按 CLI 契约退 3，而不是把未捕获异常交给 Node 退 1
+    if (e?.exitCode === 3 || (typeof e?.code === 'string' && e.code.startsWith('env.')) || (typeof e?.message === 'string' && e.message.startsWith('env.'))) {
+      console.error(e.hint ? `提示：${e.hint}` : String(e?.message || e));
+      process.exit(3);
+    }
+    throw e;
+  }
   if (r.skipped || r.error) { console.error(r.skipped || r.error); process.exit(3); }
   const { frames, ...report } = r;
   if (dumpDir) for (const [side, set] of Object.entries(frames)) for (const [n, f] of Object.entries(set)) for (const [k, buf] of Object.entries(f)) fs.writeFileSync(path.join(dumpDir, `${side}-${n}-${k}.rgba`), buf);
@@ -403,7 +426,7 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
     for (const c of report.layoutChecks) line(c.pass ? '对上' : '没对上', c);
     const g = report.goldenAnchor;
     for (const w of g.shadersChanged) console.log('金标准  变了  ' + w);
-    for (const t of g.regions) console.log(`${t.pass ? '金标准  没变' : '金标准  变了'}  ${t.id.padEnd(24)} 缩略图块均值差：最大 ${t.maxBlockDiff} 级（容差 ${g.gate.maxBlockDiff}），平均 ${t.meanBlockDiff} 级（容差 ${g.gate.meanBlockDiff}）`);
+    for (const t of g.regions) console.log(`金标准  ${regionState(t).padEnd(6)}  ${t.id.padEnd(24)} 缩略图块均值差：最大 ${t.maxBlockDiff} 级（容差 ${g.gate.maxBlockDiff}），平均 ${t.meanBlockDiff} 级（容差 ${g.gate.meanBlockDiff}）`);
     for (const c of [...report.negativeControls, ...report.ablations]) line(c.caught ? '拦住' : '漏过', c);
     for (const w of report.consoleWarnings) console.log('告警  ' + w);
     console.log(`未知版本（r999）告警 ${report.unknownRevisionWarnings.length} 条：${report.unknownRevisionWarnings[0] ?? '没有（应当有）'}`);
