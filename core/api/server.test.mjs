@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
+import { createV4ControlPlane, createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
 import { estimateTokens, MAX_APPROVAL_FILE_BYTES } from './errors-helper.mjs';
 
 async function startServer(opts = {}) {
@@ -1273,6 +1273,95 @@ test('approvalHook 只改 decision / 只改 status / 两者矛盾时对账：响
     assert.equal(film.approvals.size, 0, label);
     assert.equal(film.events.some((e) => e.type === 'approval.resolved'), false, label);
     await assert.rejects(fs.access(path.join(dataDir, 'films', filmId, 'approvals', 'spend-a1.json')), { code: 'ENOENT' });
+  }
+});
+
+test('approvalHook 挂 toJSON 改写 decision / status：只改其一时以序列化前的 record 为基准对账同步，响应、内存、落盘与事件负载的 decision/status 完全一致', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-approval-tojson-reconcile-');
+  let direct = null, fields = null;
+  const { server, baseUrl, close } = await startServer({
+    dataDir, ...QUIET, approvalHook: ({ record }) => { direct?.(record); record.toJSON = () => ({ ...record, ...fields }); },
+  });
+  t.after(close);
+  const sign = { reviewer: 'director', quote: '导演批准云绘制', maxCostUsd: 2 };
+  // [标签, 钩子直接改写, toJSON 相对序列化前 record 的改写, 期望 decision, 期望 status]：请求恒为 approve
+  const cases = [
+    ['untouched', null, {}, 'approve', 'approved'],
+    ['only-decision', null, { decision: 'reject' }, 'reject', 'rejected'],
+    ['only-status', null, { status: 'rejected' }, 'reject', 'rejected'],
+    ['both-consistent', null, { decision: 'reject', status: 'rejected' }, 'reject', 'rejected'],
+    // 钩子直接改写已对账成一致对之后 toJSON 再改其一时，仍以 toJSON 改动的一方为准：基准是序列化前的 record，不是请求原值
+    ['hook-status-then-tojson-decision', (r) => { r.status = 'rejected'; }, { decision: 'approve' }, 'approve', 'approved'],
+    ['hook-decision-then-tojson-status', (r) => { r.decision = 'reject'; }, { status: 'approved' }, 'approve', 'approved'],
+  ];
+  const pair = (value) => [value.decision, value.status];
+  for (const [label, hook, override, expectedDecision, expectedStatus] of cases) {
+    [direct, fields] = [hook, override];
+    const filmId = `film_${label}`;
+    await reqJson(baseUrl, 'POST', '/v1/films', { id: filmId });
+    const res = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a1`, sign);
+    assert.equal(res.status, 200, `${label}: ${JSON.stringify(res.body)}`);
+    const onDisk = await fs.readFile(path.join(dataDir, 'films', filmId, 'approvals', 'spend-a1.json'), 'utf8');
+    const film = server.controlPlane.films.get(filmId);
+    const [evt] = film.events.filter((e) => e.type === 'approval.resolved');
+    assert.deepEqual(pair(res.body.approval), [expectedDecision, expectedStatus], `${label}: 响应`);
+    assert.deepEqual(pair(JSON.parse(onDisk)), [expectedDecision, expectedStatus], `${label}: 落盘`);
+    assert.deepEqual(pair(evt.payload), [expectedDecision, expectedStatus], `${label}: 事件`);
+    assert.deepEqual(film.approvals.get('spend'), expectedDecision === 'approve' ? res.body.approval : undefined, `${label}: 内存`);
+    // 落盘的是对账后 approval 的重新序列化，与响应逐字节同源；重启水合（只认 approve + approved）与内存一致
+    assert.equal(onDisk, `${JSON.stringify(res.body.approval, null, 2)}\n`, `${label}: 落盘字节`);
+    const hydrated = await createV4ControlPlane({ dataDir, ...QUIET }).requireFilm(filmId);
+    assert.equal(hydrated.approvals.get('spend')?.decision ?? null, expectedDecision === 'approve' ? 'approve' : null, `${label}: 重启水合`);
+  }
+});
+
+test('approvalHook 挂 toJSON 输出词表外 / 缺失 decision 或 status / 膨胀超 64 KiB：500 / 400 且零落盘、零内存、零事件；经 toJSON 恰 64 KiB 仍 200', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-approval-tojson-poison-');
+  let fields = null;
+  const { server, baseUrl, close } = await startServer({
+    dataDir, ...QUIET, approvalHook: ({ record }) => { if (fields) record.toJSON = () => ({ ...record, ...fields }); },
+  });
+  t.after(close);
+  const sign = { reviewer: 'director', quote: '导演批准云绘制', maxCostUsd: 2 };
+  const approvalsDir = (filmId) => path.join(dataDir, 'films', filmId, 'approvals');
+  // [标签, toJSON 相对 record 的改写, 期望 HTTP 状态, 期望错误码]
+  const poisons = [
+    ['vocab-out', { decision: 'denied', status: 'bogus' }, 500, 'INTERNAL_BUG'],
+    ['decision-out', { decision: 'pending' }, 500, 'INTERNAL_BUG'],
+    ['status-out', { status: 'bogus' }, 500, 'INTERNAL_BUG'],
+    ['decision-deleted', { decision: undefined }, 500, 'INTERNAL_BUG'],
+    ['status-deleted', { status: undefined }, 500, 'INTERNAL_BUG'],
+    ['oversize', { quote: '批'.repeat(MAX_APPROVAL_FILE_BYTES / 2) }, 400, 'INVALID_ARGUMENT'],
+  ];
+  for (const [label, override, status, code] of poisons) {
+    fields = override;
+    const filmId = `film_${label}`;
+    await reqJson(baseUrl, 'POST', '/v1/films', { id: filmId });
+    const res = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a1`, sign);
+    assert.deepEqual([res.status, res.body.error?.code], [status, code], `${label}: ${JSON.stringify(res.body)}`);
+    const film = server.controlPlane.films.get(filmId);
+    assert.deepEqual(await fs.readdir(approvalsDir(filmId)).catch(() => []), [], `${label}: 磁盘不得留下审批文件`);
+    assert.equal(film.approvals.size, 0, `${label}: 内存不得新增审批`);
+    assert.equal(film.events.some((e) => e.type === 'approval.resolved'), false, `${label}: 不得发出事件`);
+    const eventLog = await fs.readFile(path.join(dataDir, 'films', filmId, 'events.ndjson'), 'utf8').catch(() => '');
+    assert.equal(eventLog.includes('approval.resolved'), false, `${label}: 事件日志不得落盘`);
+  }
+  // 64 KiB 精确边界不被重新序列化挪动：请求本身很小、由 toJSON 填到恰好 65536 字节时 200 且落盘尺寸精确相等，多 1 字节即 400
+  const filmId = 'film_boundary';
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: filmId });
+  fields = {};
+  const probe = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a1`, { ...sign, quote: 'x' });
+  assert.equal(probe.status, 200, JSON.stringify(probe.body));
+  const pad = MAX_APPROVAL_FILE_BYTES - ((await fs.stat(path.join(approvalsDir(filmId), 'spend-a1.json'))).size - 1);
+  for (const [aid, extra, status] of [['a2', 0, 200], ['a3', 1, 400]]) {
+    fields = { quote: 'x'.repeat(pad + extra) };
+    const res = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/${aid}`, { ...sign, quote: 'x' });
+    assert.equal(res.status, status, `${aid}: ${JSON.stringify(res.body)}`);
+    if (status === 200) assert.equal((await fs.stat(path.join(approvalsDir(filmId), `spend-${aid}.json`))).size, MAX_APPROVAL_FILE_BYTES);
+    else {
+      assert.equal(res.body.error.code, 'INVALID_ARGUMENT');
+      await assert.rejects(fs.access(path.join(approvalsDir(filmId), `spend-${aid}.json`)), { code: 'ENOENT' });
+    }
   }
 });
 
