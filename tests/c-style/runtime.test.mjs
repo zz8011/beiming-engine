@@ -126,6 +126,91 @@ test('publishRuntime 继承旧运行时目录权限，替换 0700 stage 不收�
   }
 });
 
+// POSIX 属组/特殊位场景用注入的 chownSync 替身模拟共享组目录（无 root 也能全绿、0 skip；Windows 无 mode 位可断言，跳过）
+const chownThrows = () => { throw new Error('EPERM: 无权限改属组'); };
+const POSIX_MODE_TEST = process.platform === 'win32' ? 'Windows 无 POSIX mode 位；另由 POSIX CI 覆盖' : false;
+
+test('publishRuntime 属组无法保真时保持 0700，不把旧组权限暴露给新主组', { skip: POSIX_MODE_TEST }, () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    fs.mkdirSync(dir, { mode: 0o770 });
+    fs.mkdirSync(stage, { mode: 0o700 });
+    fs.chmodSync(dir, 0o770);
+    fs.chmodSync(stage, 0o700);
+    fs.writeFileSync(path.join(stage, 'runtime.json'), '{}');
+    // 夹具与 stage 同组（本机无 root 无法造出真跨组目录），用替身模拟「属组不同且 chown 失败」→ 必须显式保持 0700
+    const realLstat = fs.lstatSync;
+    fs.lstatSync = (p, opts) => {
+      const st = realLstat(p, opts);
+      if (p === stage) return { ...st, gid: st.gid + 1000 };   // 假装 stage 属组与旧目录不同
+      return st;
+    };
+    try {
+      publishRuntime(stage, dir, true, { chownSync: chownThrows });
+    } finally {
+      fs.lstatSync = realLstat;
+    }
+    assert.ok(fs.existsSync(path.join(dir, 'runtime.json')));
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700, '属组保不住时 stage 必须保持 0700，不得继承旧目录 0770');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('publishRuntime 属组一致时继承 sticky/setgid 与 rwx 并剔除 setuid', { skip: POSIX_MODE_TEST }, () => {
+  for (const [initial, want] of [[0o7770, 0o3770], [0o2775, 0o2775]]) {   // setgid 目录 / sticky+setgid 目录
+    const work = tmp();
+    try {
+      const dir = path.join(work, 'rt');
+      const stage = path.join(work, 'rt.stage-abc');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(stage);
+      // setuid 在目录上可设置但通常被忽略；继承时一并剔除，验证 mask 为 0o3777
+      fs.chmodSync(dir, initial | 0o4000);
+      fs.chmodSync(stage, 0o700);
+      fs.writeFileSync(path.join(stage, 'runtime.json'), '{}');
+      publishRuntime(stage, dir, true);
+      assert.ok(fs.existsSync(path.join(dir, 'runtime.json')));
+      assert.equal(fs.statSync(dir).mode & 0o7777, want, `继承后 mode 位应为 ${want.toString(8)}`);
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+});
+
+test('publishRuntime 旧目录带 sticky 但 chmod 未保住时回退 0700 不放开写位', { skip: POSIX_MODE_TEST }, () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(stage);
+    fs.chmodSync(dir, 0o1777);
+    fs.chmodSync(stage, 0o700);
+    fs.writeFileSync(path.join(stage, 'runtime.json'), '{}');
+    const realChmod = fs.chmodSync;
+    const calls = [];
+    // 替身：继承 chmod 之后把 sticky 从 stage 上抹掉，复现「chmod 后没保住 sticky」的场景（随后核验 lstat 应读不到 sticky → 触发回退）
+    fs.chmodSync = (p, m) => {
+      calls.push(m);
+      realChmod(p, m);
+      if (p === stage) realChmod(stage, m & ~0o1000);
+    };
+    try {
+      publishRuntime(stage, dir, true);
+    } finally {
+      fs.chmodSync = realChmod;
+    }
+    assert.ok(fs.existsSync(path.join(dir, 'runtime.json')));
+    assert.equal(fs.statSync(dir).mode & 0o7777, 0o700, 'sticky 没保住必须回退 0700');
+    assert.ok(calls.includes(0o700), '应有一次显式回退 0700 的 chmod');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('publishRuntime 清理旧备份失败不掩盖已发布成功态', () => {
   const work = tmp();
   try {
