@@ -150,7 +150,7 @@ test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', 
   assert.deepEqual(stopList[0], {
     type: 'command',
     command: 'python3 ./stop-gate.py',
-    timeout: 25,
+    timeout: 38,
   });
 
   const src = fs.readFileSync(STOP_GATE, 'utf8');
@@ -160,6 +160,25 @@ test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', 
     const mode = fs.statSync(STOP_GATE).mode;
     assert.ok((mode & 0o100) !== 0, 'stop-gate.py 必须具备可执行权限');
   }
+});
+
+// Hook Timeout Headroom：Stop hook 的 timeout 必须罩住门禁自己的全部有界等待（Worst-Case Lock+Check+Git Budget Envelope）。
+// 五项常量从 stop-gate.py 源码现读：等锁预算 + 快检子进程超时 + 强杀后的回收等待 + Windows taskkill 上限 + 串行慢 Git 总预算。
+// 余下留给解释器启动与输出一行 JSON。
+function gateBudget() {
+  const src = fs.readFileSync(STOP_GATE, 'utf8');
+  const names = ['LOCK_WAIT_SECONDS', 'CHECK_TIMEOUT_SECONDS', 'REAP_TIMEOUT_SECONDS', 'TASKKILL_TIMEOUT_SECONDS', 'GIT_TIMEOUT_SECONDS'];
+  const b = Object.fromEntries(names.map(name => [name, Number(new RegExp(`^${name} = (\\d+)\\r?$`, 'm').exec(src)?.[1])]));
+  assert.ok(names.every(name => Number.isInteger(b[name])), `stop-gate.py 里找不到整数常量：${JSON.stringify(b)}`);
+  b.hookTimeout = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8'))['beiming-stop-gate'].Stop[0].timeout;
+  return b;
+}
+
+test('Hook Timeout Headroom：Stop hook timeout 严格大于 Worst-Case Lock+Check+Git Budget Envelope，且不动锁 5s / 快检 20s 自身上限', () => {
+  const b = gateBudget();
+  const envelope = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS + b.REAP_TIMEOUT_SECONDS + b.TASKKILL_TIMEOUT_SECONDS + b.GIT_TIMEOUT_SECONDS;
+  assert.deepEqual([b.LOCK_WAIT_SECONDS, b.CHECK_TIMEOUT_SECONDS], [5, 20], '余量只能靠 hook timeout 腾：等锁预算与快检超时自身上限不许动');
+  assert.ok(Number.isInteger(b.hookTimeout) && b.hookTimeout > envelope, `hooks.json 的 Stop hook timeout=${b.hookTimeout}s 必须严格大于最坏情况包络 ${envelope}s（等锁 ${b.LOCK_WAIT_SECONDS} + 快检 ${b.CHECK_TIMEOUT_SECONDS} + 回收 ${b.REAP_TIMEOUT_SECONDS} + taskkill ${b.TASKKILL_TIMEOUT_SECONDS} + 串行 Git ${b.GIT_TIMEOUT_SECONDS}）`);
 });
 
 test('护栏 1：仅 NO_TOOL_CALL 且 fullyIdle===true 触发，其余全部放行', () => {
@@ -481,4 +500,96 @@ test('并发状态同步：一会话通过清理不删掉另一会话的失败�
   assert.equal(afterBoth['conv-fail']?.count, 1);
   assert.equal(afterBoth['conv-c1']?.count, 1);
   assert.equal(afterBoth['conv-c2']?.count, 1);
+});
+
+// 虚拟宿主驱动（参数依次是：门禁路径、pass|timeout、宿主截止线秒、仓库）：真 stop-gate.py + 虚拟时钟 + 可控桩。
+const VIRTUAL_HOST = String.raw`
+import fractions, importlib.util, io, json, os, subprocess, sys
+gate_path, scenario, deadline, repo = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+spec = importlib.util.spec_from_file_location("stop_gate", gate_path)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+
+class HostTruncated(BaseException):
+    """宿主 hook timeout 先到：等同 SIGKILL，绕过门禁的 fail-open，不会被伪装成放行。"""
+
+class VirtualClock:
+    """假时钟：读数是整微秒的有理数；只有有人在等（等锁退避、快检与回收超时）时时间才前进。"""
+    ticks = 0
+    def monotonic(self):
+        return fractions.Fraction(self.ticks, 1_000_000)
+    time = lambda self: 1700000000.0
+    def advance(self, seconds):
+        self.ticks += max(1, round(seconds * 1_000_000))
+        if self.ticks > round(deadline * 1_000_000):
+            raise HostTruncated(deadline)
+    sleep = advance
+
+clock, trace = VirtualClock(), []
+def try_lock(_fd):
+    """别的会话一直占着状态锁，直到等锁预算用尽的最后一次轮询才放：读锁等满整个预算。"""
+    return clock.monotonic() >= gate.LOCK_WAIT_SECONDS
+
+class HungCheck:
+    """快检子进程桩：pass 在超时那一刻通过；timeout 拖满快检超时，强杀之后进程树仍不肯咽气（回收等满）。"""
+    pid, returncode, stdout, stderr = 999_999, None, io.StringIO(), io.StringIO()
+    def __init__(self, *_args, **_kwargs):
+        pass
+    def communicate(self, timeout=None):
+        trace.append(timeout)
+        clock.advance(timeout)
+        if scenario == "pass":
+            self.returncode = 0
+            return "ALL_OK\n", ""
+        raise subprocess.TimeoutExpired("node", timeout)
+    poll = lambda self: self.returncode
+    kill = lambda self: trace.append("kill")
+
+class FakeSubprocess:
+    """subprocess 桩：Popen 换成 HungCheck，其余（含真 git 用的 run）转给真模块，只有 Windows 分支的 taskkill 报不可用，门禁随后回落 proc.kill()。"""
+    Popen = HungCheck
+    def run(self, args, *rest, **kwargs):
+        if os.path.basename(str(args[0])).lower() == "taskkill.exe":
+            raise OSError("taskkill unavailable")
+        return subprocess.run(args, *rest, **kwargs)
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+gate.time, gate.try_lock_exclusive, gate.release_lock_exclusive, gate.subprocess = clock, try_lock, lambda _fd: None, FakeSubprocess()
+gate.READONLY_MARKERS = (); os.environ.pop("ORCA_READ_ONLY", None)  # 摘掉宿主给门禁的只读豁免（环境变量与路径标记）
+if hasattr(os, "killpg"):
+    gate.os.killpg = lambda pid, sig: trace.append("killpg")
+payload = json.dumps({"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "cwd": repo, "conversationId": "conv-headroom", "executionNum": 0})
+out, report = io.StringIO(), {"truncated": False}
+sys.stdin, sys.stdout, sys.stderr = io.StringIO(payload), out, io.StringIO()
+try:
+    report["rc"] = gate.main()
+except HostTruncated:
+    report["truncated"] = True
+sys.__stdout__.write(json.dumps({**report, "stdout": out.getvalue(), "stderr": sys.stderr.getvalue(), "elapsed": float(clock.monotonic()), "trace": trace}) + "\n")
+`;
+
+// Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout
+// 减去留给真 Git 调用与 Windows taskkill 的 GIT_TIMEOUT_SECONDS 与 TASKKILL_TIMEOUT_SECONDS，越过它等同被宿主截断。pass 是评审单里那条极限放行路径（读锁等满 5s +
+// 快检拖到 20s 才通过 → 清状态放行），timeout 再叠上 2s 回收（rc=124 拦停续跑）。强杀记号与门禁真正发出的那次对齐：POSIX 记 killpg，Windows 的 taskkill 桩报不可用后门禁回落 proc.kill()、记 kill。
+test('Hook Timeout Headroom：极限叠加路径在 hook timeout 内完整输出单行合法 JSON、不被宿主截断', () => {
+  const b = gateBudget(), driver = path.join(TMP, 'virtual-host.py'), spent = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS;
+  const env = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
+  const cases = [
+    ['pass', spent, '', [b.CHECK_TIMEOUT_SECONDS]],
+    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, process.platform === 'win32' ? 'kill' : 'killpg', b.REAP_TIMEOUT_SECONDS]],
+  ];
+  fs.writeFileSync(driver, VIRTUAL_HOST);
+  for (const [scenario, elapsed, decision, trace] of cases) {
+    const { dir } = makeTempRepo({ files: { [MOCK_CHECK]: 'process.exit(0);\n' }, dirty: { 'app.mjs': 'export const x = 1;\n' }, dirTag: `headroom-${scenario}` });
+    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env });
+    const report = JSON.parse(r.stdout); assert.equal(r.status, 0, `${scenario}：虚拟宿主驱动崩溃：${r.stderr}`);
+    assert.equal(report.truncated, false, `${scenario}：虚拟墙钟 ${report.elapsed}s 越过宿主截止线 ${b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS}s，决定 JSON 被截断`);
+    assert.equal(report.elapsed, elapsed, `${scenario}：虚拟墙钟应恰为极限叠加（读锁等满预算之后快检才起跑，再叠回收）`);
+    assert.deepEqual(report.trace, trace, `${scenario}：快检与回收应各等满自己的超时；stderr=${report.stderr}`);
+    const lines = report.stdout.trim().split(/\r?\n/);
+    assert.equal(lines.length, 1, `${scenario}：stdout 必须是单行 JSON，实际：${JSON.stringify(report.stdout)}`);
+    const out = JSON.parse(lines[0]); assert.equal(out.decision, decision);
+    if (scenario === 'timeout') assert.match(out.reason, new RegExp(`rc=124[\\s\\S]*timed out after ${b.CHECK_TIMEOUT_SECONDS}s`));
+  }
 });

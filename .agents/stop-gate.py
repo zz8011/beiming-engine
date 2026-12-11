@@ -33,6 +33,7 @@ MAX_ROUNDS = 2
 CHECK_TIMEOUT_SECONDS = 20
 REAP_TIMEOUT_SECONDS = 2
 GIT_TIMEOUT_SECONDS = 5
+TASKKILL_TIMEOUT_SECONDS = 2
 # 状态锁只包住毫秒级的读改写（不含 20s 快检）；被别的会话占着时有界等待，超时抛错走 fail-open
 LOCK_WAIT_SECONDS = 5
 LOCK_POLL_MAX_SECONDS = 0.05
@@ -172,6 +173,15 @@ class LockBudget:
         self.remaining = LOCK_WAIT_SECONDS if seconds is None else seconds
 
 
+class GitBudget:
+    """一次门禁里串行 run_git 共用的显式等待总预算：只扣实际等 git 花掉的时间，两次调用之间做的事不占额度。"""
+
+    __slots__ = ("remaining",)
+
+    def __init__(self, seconds: float | None = None):
+        self.remaining = GIT_TIMEOUT_SECONDS if seconds is None else seconds
+
+
 def try_lock_exclusive(fd: int) -> bool | None:
     """非阻塞给锁文件加排它锁：拿到 True、被别的句柄占着 False、本平台没有锁原语 None。
 
@@ -282,21 +292,29 @@ def save_conv_state(
         write_state_atomic(state_path, latest)
 
 
-def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=GIT_TIMEOUT_SECONDS,
-        check=False,
-    )
+def run_git(args: list[str], cwd: str, budget: GitBudget | None = None) -> subprocess.CompletedProcess[str]:
+    remaining = GIT_TIMEOUT_SECONDS if budget is None else max(0.0, budget.remaining)
+    if remaining <= 0:
+        return subprocess.CompletedProcess(["git", *args], 124, "", "")
+    started = time.monotonic()
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=remaining,
+            check=False,
+        )
+    finally:
+        if budget is not None:
+            budget.remaining = max(0.0, budget.remaining - (time.monotonic() - started))
 
 
-def resolve_git_context(work_dir: str) -> tuple[str, str, str] | None:
-    res = run_git(["rev-parse", "--git-dir", "--show-toplevel"], work_dir)
+def resolve_git_context(work_dir: str, budget: GitBudget | None = None) -> tuple[str, str, str] | None:
+    res = run_git(["rev-parse", "--git-dir", "--show-toplevel"], work_dir, budget)
     if res.returncode != 0:
         return None
     lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
@@ -306,11 +324,11 @@ def resolve_git_context(work_dir: str) -> tuple[str, str, str] | None:
     repo_root = os.path.abspath(os.path.join(work_dir, lines[1]))
 
     branch_name = ""
-    sym = run_git(["symbolic-ref", "--short", "HEAD"], repo_root)
+    sym = run_git(["symbolic-ref", "--short", "HEAD"], repo_root, budget)
     if sym.returncode == 0 and sym.stdout.strip():
         branch_name = sym.stdout.strip()
     else:
-        ab = run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root)
+        ab = run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root, budget)
         if ab.returncode == 0:
             branch_name = ab.stdout.strip()
 
@@ -417,7 +435,7 @@ def run_pre_push_check(repo_root: str) -> tuple[int, str, bool] | None:
                 # SystemRoot 为空串时回落到默认安装目录，否则拼出的是相对路径
                 taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
                 subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"],
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=TASKKILL_TIMEOUT_SECONDS, check=True)
             elif hasattr(os, "killpg"):
                 os.killpg(proc.pid, signal.SIGKILL)
             else:
@@ -470,7 +488,8 @@ def run_gate() -> int:
         else os.getcwd()
     )
 
-    git_ctx = resolve_git_context(work_dir)
+    git_budget = GitBudget()
+    git_ctx = resolve_git_context(work_dir, git_budget)
     if git_ctx is None:
         return allow()
     git_dir, repo_root, branch_name = git_ctx
@@ -495,6 +514,7 @@ def run_gate() -> int:
     status_res = run_git(
         ["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
         repo_root,
+        git_budget,
     )
     if status_res.returncode != 0 or not has_real_dirty_files(status_res.stdout):
         return allow()
