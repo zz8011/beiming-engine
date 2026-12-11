@@ -37,6 +37,7 @@ else:
 MAX_MAP_BYTES = 256 * 1024 * 1024
 UV_SAMPLE_FACES = 512
 BOX_BLEND_DEFAULT = 0.1
+_OMITTED = object()
 # 判定平面多边形的容差：各顶点到参考平面的法向距离都不超过「多边形尺度 × 该值」即视为共面（吸收单精度顶点噪声）；
 # 共面的多边形只在边界自交或有向面积抵消殆尽（对折）时改用三角化面积
 PLANAR_TOLERANCE = 1e-6
@@ -318,16 +319,21 @@ def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -
 def _validate_face_indices(
     idx: int,
     face: Sequence[int],
-    uv_face: Sequence[int] | None,
+    uv_face: Any,
     n_verts: int,
     n_uvs: int,
     triangles: Sequence[Sequence[int]] | None,
     face_tri_loops: Sequence[Sequence[int]] | None,
 ) -> tuple[tuple[int, ...], tuple[int, ...], list[tuple[int, int, int]] | None, list[tuple[int, int, int]] | None]:
-    if uv_face is not None and len(uv_face) != len(face):
-        raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face)}）不一致')
     face_ints = _check_index_seq(idx, '顶点', face, n_verts)
-    uv_face_ints = _check_index_seq(idx, 'UV', face_ints if uv_face is None else uv_face, n_uvs)
+    if uv_face is _OMITTED:
+        if face_ints and max(face_ints) >= n_uvs:
+            raise ValueError(f'第 {idx} 个面的UV索引越界（上限 {n_uvs}）')
+        uv_face_ints = face_ints
+    else:
+        if len(uv_face) != len(face_ints):
+            raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face_ints)}）不一致')
+        uv_face_ints = _check_index_seq(idx, 'UV', uv_face, n_uvs)
     if triangles is None:
         return face_ints, uv_face_ints, None, None
     tri_ints: list[tuple[int, int, int]] = []
@@ -427,7 +433,7 @@ def compute_metres_per_uv(
     step = max(1, n_faces // max(1, max_faces))
     ratios: list[float] = []
     for idx, face in enumerate(faces):
-        raw_uv_face = uv_faces[idx] if uv_faces is not None else None
+        raw_uv_face = uv_faces[idx] if uv_faces is not None else _OMITTED
         raw_triangles = tri_faces[idx] if tri_faces is not None else None
         raw_tri_loops = tri_loops[idx] if tri_loops is not None else None
         face_ints, uv_face_ints, tri_ints, uv_triangles = _validate_face_indices(

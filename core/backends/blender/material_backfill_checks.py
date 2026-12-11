@@ -340,6 +340,8 @@ class MaterialBackfillTests(unittest.TestCase):
         uvs = [(0, 0), (1, 0), (0, 1)]
         with self.assertRaisesRegex(ValueError, 'uv_faces'):
             backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, uv_faces=[(0, 1, 2), (0, 1, 2)])
+        with self.assertRaises(TypeError):
+            backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, uv_faces=[None])
         for faces, uv_faces, pattern in (
             ([(-1, 1, 2)], None, '负'), ([(0, 1, 3)], None, '越界'),
             ([(0, 1, 2)], [(-1, 1, 2)], '负'), ([(0, 1, 2)], [(0, 1, 5)], '越界'), ([(0, 1, 2)], [(0, 1)], 'uv_faces'),
