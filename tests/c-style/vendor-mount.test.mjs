@@ -8,13 +8,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   resolveVendorRoot, readVendorLock, resolveVendorPackage, verifyVendorPackage,
   parseLockFile, copyLockedFiles, manifestOfFiles, pathsOverlap,
 } from '../../tools/lib/vendor.mjs';
-import { checkRestoredImports, verifyLemoRuntimeDir } from '../../tools/c-runtime.mjs';
+import { checkRestoredImports, verifyLemoRuntimeDir, verifyRuntimeNodeModules, ensureIsolatedNodeModules, linkDir, Fail } from '../../tools/c-runtime.mjs';
 import { reuseReport } from '../../tools/compliance/lib/reuse.mjs';
 import { resolvePython } from '../../tools/env/py.mjs';
 
@@ -457,6 +458,320 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
 
     // 清理后再次通过复核
     assert.equal(verifyLemoRuntimeDir(rt, lemo, { repoRoot: ROOT }).commit, lemo.commit);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// —— 隔离安装的回归：npm 启动器跨平台、cache/logs 收进运行时目录（空 HOME 零写家目录）、首次失败可回滚恢复、isolated→root 平滑替换 ——
+// 假 npm-cli.js：经 npmInvocation() 的 npm_execpath 分支被 process.execPath 启动，按 cwd/package-lock.json 顶层锁定的包名/版本就地建 node_modules，等价于一次离线的 npm ci。
+const FAKE_NPM = `const fs = require('fs');
+const path = require('path');
+if (process.env.FAKE_NPM_FAIL === '1') process.exit(1);
+const cwdFiles = fs.readdirSync(process.cwd()).sort();
+const lock = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package-lock.json'), 'utf8'));
+for (const [k, v] of Object.entries(lock.packages || {})) {
+  if (k.startsWith('node_modules/') && !k.slice('node_modules/'.length).includes('node_modules/')) {
+    const name = k.slice('node_modules/'.length);
+    const d = path.join(process.cwd(), 'node_modules', name);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name, version: v.version }));
+    if (!process.env.FAKE_MISSING_ENTRY) fs.writeFileSync(path.join(d, 'index.js'), 'module.exports = {};');
+    fs.writeFileSync(path.join(d, 'source.js'), 'original');
+  }
+}
+const rec = process.env.NPM_RECORD_PATH;
+if (rec) fs.writeFileSync(rec, JSON.stringify({
+  argv: process.argv.slice(1),
+  cwd: process.cwd(), cwdFiles,
+  configKeys: Object.keys(process.env).filter(key => /^npm_config_(cache|logs_dir|userconfig|globalconfig|audit|fund|update_notifier)$/i.test(key)).sort(),
+  userConfig: fs.readFileSync(process.env.npm_config_userconfig, 'utf8'),
+  globalConfig: fs.readFileSync(process.env.npm_config_globalconfig, 'utf8'),
+  npm_config_cache: process.env.npm_config_cache || null,
+  npm_config_logs_dir: process.env.npm_config_logs_dir || null,
+  npm_config_update_notifier: process.env.npm_config_update_notifier || null,
+  HOME: process.env.HOME || null,
+}));
+process.exit(0);
+`;
+function isolatedFixture(t) {
+  const work = mkTmp('bm-iso-');
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const rt = path.join(work, 'rt'), home = path.join(work, 'home'), rec = path.join(work, 'npm.json');
+  fs.mkdirSync(rt);
+  fs.mkdirSync(home);
+  const source = path.join(ROOT, 'cases/vendor/lemo-opuscar');
+  const hashes = ['package.json', 'package-lock.json'].map(name => {
+    fs.copyFileSync(path.join(source, name), path.join(rt, name));
+    return crypto.createHash('sha256').update(fs.readFileSync(path.join(rt, name))).digest('hex');
+  });
+  const npmCli = path.join(work, 'fake-npm-cli.js');
+  fs.writeFileSync(npmCli, FAKE_NPM);
+  const env = { ...process.env, npm_execpath: npmCli, HOME: home, USERPROFILE: home, NPM_RECORD_PATH: rec };
+  const plan = { packageSha256: hashes[0], lockSha256: hashes[1] };
+  return { work, rt, home, rec, env, plan };
+}
+
+test('isolated 安装仅使用核验的两个输入；屏蔽目标配置、大小写混合的 npm 配置与 HOME 写入', t => {
+  const { rt, home, rec, env, plan } = isolatedFixture(t);
+  for (const name of ['npm-shrinkwrap.json', '.npmrc']) fs.writeFileSync(path.join(rt, name), 'fixture');
+  const keys = ['audit', 'cache', 'fund', 'globalconfig', 'logs_dir', 'update_notifier', 'userconfig'];
+  for (const key of keys) env[`NPM_CONFIG_${key.toUpperCase()}`] = path.join(home, key);
+  ensureIsolatedNodeModules(rt, plan, { env });
+  const record = JSON.parse(fs.readFileSync(rec));
+  assert.equal(record.argv[0], env.npm_execpath);
+  assert.ok(record.argv.includes('ci'));
+  assert.notEqual(record.cwd, rt);
+  assert.deepEqual(record.cwdFiles, ['package-lock.json', 'package.json']);
+  assert.equal(record.userConfig, '');
+  assert.equal(record.globalConfig, '');
+  assert.deepEqual(record.configKeys, keys.map(key => `npm_config_${key}`));
+  for (const [option, value] of [['--cache', record.npm_config_cache], ['--logs-dir', record.npm_config_logs_dir]]) {
+    assert.ok(value.startsWith(rt + path.sep));
+    assert.equal(record.argv[record.argv.indexOf(option) + 1], value);
+  }
+  assert.equal(record.npm_config_update_notifier, 'false');
+  assert.equal(record.HOME, home);
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.deepEqual(fs.readdirSync(rt).filter(name => name.startsWith('.npm-scratch-')), []);
+});
+
+test('isolated 校验实际包入口、版本、锁摘要、包目录及子树链接', t => {
+  const { work, rt, env, plan } = isolatedFixture(t);
+  const fails = pattern => error => error instanceof Fail && error.exitCode === 4 && pattern.test(error.message);
+  assert.throws(() => ensureIsolatedNodeModules(rt, plan, { env: { ...env, FAKE_MISSING_ENTRY: '1' } }), fails(/入口/));
+  const integrity = ensureIsolatedNodeModules(rt, plan, { env });
+  const node = { mode: 'isolated', lockSha256: plan.lockSha256, integrity };
+  const verify = () => verifyRuntimeNodeModules(rt, ROOT, node);
+  verify();
+  assert.throws(() => verifyRuntimeNodeModules(rt, ROOT, { ...node, lockSha256: '0'.repeat(64) }), fails(/lockSha256/));
+  const pkg = path.join(rt, 'node_modules', 'three'), manifest = path.join(pkg, 'package.json');
+  const original = fs.readFileSync(manifest);
+  fs.writeFileSync(manifest, JSON.stringify({ version: '0.0.0' }));
+  assert.throws(verify, fails(/版本不符/));
+  fs.writeFileSync(manifest, original);
+  const link = path.join(pkg, 'link');
+  const type = IS_WIN ? 'junction' : 'dir';
+  const outside = path.join(work, 'outside');
+  fs.mkdirSync(outside);
+  for (const [target, pattern] of [[outside, /符号链接越界/], [path.join(outside, 'missing'), /符号链接无法解析/],
+    [path.relative(pkg, path.join(outside, 'missing-relative')), /符号链接无法解析/]]) {
+    fs.symlinkSync(IS_WIN ? path.resolve(pkg, target) : target, link, type);
+    assert.throws(verify, fails(pattern));
+    fs.unlinkSync(link);
+  }
+  const other = path.join(pkg, 'other');
+  fs.symlinkSync(other, link, type);
+  fs.symlinkSync(link, other, type);
+  assert.throws(verify, fails(/符号链接无法解析/));
+  fs.unlinkSync(link);
+  fs.unlinkSync(other);
+  fs.rmSync(pkg, { recursive: true });
+  fs.symlinkSync(outside, pkg, type);
+  assert.throws(verify, fails(/符号链接越界|实体目录/));
+});
+
+async function isolatedCli(t, extraFiles = []) {
+  const { work, rt, env, home, rec } = isolatedFixture(t);
+  const repo = path.join(work, 'repo'), tools = path.join(repo, 'tools');
+  fs.mkdirSync(tools, { recursive: true });
+  const cli = path.join(tools, 'c-runtime.mjs');
+  fs.copyFileSync(C_RUNTIME, cli);
+  for (const name of ['env', 'lib']) fs.symlinkSync(path.join(ROOT, 'tools', name), path.join(tools, name), IS_WIN ? 'junction' : 'dir');
+  const vendor = path.join(repo, 'cases', 'vendor');
+  fs.mkdirSync(vendor, { recursive: true });
+  const { lemo, sy } = readVendorLock({ root: ROOT });
+  const extra = lemo.files.filter(file => extraFiles.includes(file.path));
+  copyLockedFiles(path.join(ROOT, 'cases/vendor', lemo.name), rt, extra);
+  const files = [...lemo.files.filter(file => ['package.json', 'package-lock.json'].includes(file.path)), ...extra];
+  fs.renameSync(rt, path.join(vendor, lemo.name));
+  fs.writeFileSync(path.join(vendor, 'lock.json'), JSON.stringify({ repositories: [{ ...lemo, files }, sy] }));
+
+  const base = await resolvePython();
+  assert.ok(base.ok, base.error);
+  const venv = path.join(work, 'python');
+  const create = spawnSync(base.cmd, [...base.args, '-m', 'venv', '--without-pip', venv], { encoding: 'utf8' });
+  assert.equal(create.status, 0, create.stderr);
+  const python = path.join(venv, IS_WIN ? 'Scripts/python.exe' : 'bin/python');
+  const site = spawnSync(python, ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'], { encoding: 'utf8' });
+  assert.equal(site.status, 0, site.stderr);
+  for (const name of ['numpy', 'scipy', 'soundfile']) fs.writeFileSync(path.join(site.stdout.trim(), `${name}.py`), '');
+  const parent = path.join(work, 'outputs');
+  fs.mkdirSync(parent);
+  const out = path.join(parent, 'runtime');
+  const run = (args, extraEnv = {}) => runNode(cli, [...args, '--out', out, '--json'], { ...env, BEIMING_VENDOR_ROOT: '', ...extraEnv });
+  const setup = (args = [], extraEnv) => run(['setup', '--python', python, ...args], extraEnv);
+  const status = () => run(['status', '--verify']);
+  return { repo, out, parent, work, home, rec, run, setup, status };
+}
+
+function expectExit(result, code, pattern) {
+  assert.equal(result.status, code, result.stdout + result.stderr);
+  const envelope = parseEnv(result);
+  assert.equal(envelope.exitCode, code);
+  if (pattern) assert.match(envelope.error.message, pattern);
+  return envelope;
+}
+
+test('旧 root 运行时直接复用；force 重建保留用户 HDRI 并恢复锁内 SOURCES.md', async t => {
+  const sources = 'core/assets/polyhaven/SOURCES.md';
+  const { repo, out, setup } = await isolatedCli(t, [sources]);
+  const versions = expectExit(setup(['--dry-run']), 0).data.node;
+  for (const [name, version] of Object.entries(versions)) {
+    const pkg = path.join(repo, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version }));
+  }
+  assert.equal(expectExit(setup(), 0).data.nodeRuntime.mode, 'root');
+  const recordFile = path.join(out, 'runtime.json');
+  const record = JSON.parse(fs.readFileSync(recordFile));
+  delete record.node.mode;
+  const legacy = JSON.stringify(record);
+  fs.writeFileSync(recordFile, legacy);
+  const lockedFile = path.join(out, sources);
+  const lockedBytes = fs.readFileSync(path.join(ROOT, 'cases/vendor/lemo-opuscar', sources));
+  const asset = path.join(path.dirname(lockedFile), 'sunrise.hdr');
+  const hdr = Buffer.from([0x23, 0x3f, 0x00, 0xfe]);
+  fs.writeFileSync(asset, hdr);
+
+  expectExit(setup(), 0);
+  assert.equal(fs.readFileSync(recordFile, 'utf8'), legacy);
+  assert.deepEqual(fs.readFileSync(asset), hdr);
+
+  fs.writeFileSync(lockedFile, '旧运行时的本地修改');
+  expectExit(setup(['--force']), 0);
+  assert.deepEqual(fs.readFileSync(asset), hdr);
+  assert.deepEqual(fs.readFileSync(lockedFile), lockedBytes);
+});
+
+test('force 重建拒收新增素材子目录中的符号链接，保留原运行时并清理暂存目录', async t => {
+  const sources = 'core/assets/polyhaven/SOURCES.md';
+  const { out, parent, work, setup, status } = await isolatedCli(t, [sources]);
+  expectExit(setup(), 0);
+  const recordFile = path.join(out, 'runtime.json');
+  const record = fs.readFileSync(recordFile);
+  const assets = path.dirname(path.join(out, sources));
+  const hdrFile = path.join(assets, 'user.hdr');
+  const hdr = Buffer.from([0x23, 0x3f, 0x00, 0xfe]);
+  fs.writeFileSync(hdrFile, hdr);
+  const nested = path.join(assets, 'nested');
+  fs.mkdirSync(nested);
+  const outside = path.join(work, 'outside.hdr');
+  fs.writeFileSync(outside, 'fixture');
+  const link = path.join(nested, 'escape.hdr');
+  fs.symlinkSync(outside, link, 'file');
+
+  expectExit(setup(['--force']), 4, /保留素材.*符号链接.*escape\.hdr/);
+  assert.deepEqual(fs.readdirSync(parent), ['runtime']);
+  assert.deepEqual(fs.readFileSync(recordFile), record);
+  assert.deepEqual(fs.readFileSync(hdrFile), hdr);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  expectExit(status(), 0);
+});
+
+test('真实 setup 事务：首次失败保留空目录或缺失状态，force 安装或发布失败保留旧运行时和素材，可直接重跑', async t => {
+  const { out, parent, work, home, rec, setup, status } = await isolatedCli(t);
+  const failNpm = { FAKE_NPM_FAIL: '1' };
+  expectExit(setup([], failNpm), 3, /npm ci/);
+  assert.deepEqual(fs.readdirSync(parent), []);
+  fs.mkdirSync(out);
+  expectExit(setup([], failNpm), 3, /npm ci/);
+  assert.deepEqual(fs.readdirSync(parent), ['runtime']);
+  assert.deepEqual(fs.readdirSync(out), []);
+  assert.equal(expectExit(setup(), 0).data.nodeRuntime.mode, 'isolated');
+  expectExit(status(), 0);
+
+  const record = fs.readFileSync(path.join(out, 'runtime.json'));
+  const asset = path.join(out, 'core/tts/voices-v1.0.bin');
+  fs.mkdirSync(path.dirname(asset), { recursive: true });
+  fs.writeFileSync(asset, 'fixture asset');
+  for (const name of ['npm-shrinkwrap.json', '.npmrc']) fs.writeFileSync(path.join(out, name), 'unused fixture');
+  expectExit(setup(['--force'], failNpm), 3, /npm ci/);
+  assert.deepEqual(fs.readdirSync(parent), ['runtime']);
+  assert.deepEqual(fs.readFileSync(path.join(out, 'runtime.json')), record);
+  assert.equal(fs.readFileSync(asset, 'utf8'), 'fixture asset');
+  expectExit(status(), 0);
+  const denyPublish = path.join(work, 'deny-publish.cjs');
+  fs.writeFileSync(denyPublish, `const fs = require('node:fs');
+const rename = fs.renameSync;
+fs.renameSync = (source, dest) => {
+  if (dest === ${JSON.stringify(out)} && !source.endsWith('.previous')) throw new Error('fixture publish failure');
+  return rename(source, dest);
+};`);
+  expectExit(setup(['--force'], { NODE_OPTIONS: `--require "${denyPublish.split(path.sep).join('/')}"` }), 1, /fixture publish failure/);
+  assert.deepEqual(fs.readdirSync(parent), ['runtime']);
+  assert.deepEqual(fs.readFileSync(path.join(out, 'runtime.json')), record);
+  assert.equal(fs.readFileSync(asset, 'utf8'), 'fixture asset');
+  expectExit(status(), 0);
+  expectExit(setup(['--force']), 0);
+  expectExit(status(), 0);
+  assert.equal(fs.readFileSync(asset, 'utf8'), 'fixture asset');
+  assert.deepEqual(JSON.parse(fs.readFileSync(rec)).cwdFiles, ['package-lock.json', 'package.json']);
+  assert.deepEqual(fs.readdirSync(parent), ['runtime']);
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test('真实 isolated CLI：源码删改、额外文件、旧清单均退出 4，setup 干净重装；完整副本可离线复用', async t => {
+  const { out, work, rec, run, setup, status } = await isolatedCli(t);
+  expectExit(setup(), 0);
+  const recordFile = path.join(out, 'runtime.json'), record = JSON.parse(fs.readFileSync(recordFile));
+  assert.ok(record.node.integrity.files > 0);
+  assert.match(record.node.integrity.sha256, /^[a-f0-9]{64}$/);
+  const film = path.join(work, 'film');
+  fs.mkdirSync(film);
+  fs.writeFileSync(path.join(film, 'ARCHIVE-RESTORED.json'), JSON.stringify({ case: 'fixture' }));
+  fs.writeFileSync(path.join(film, 'build.sh'), 'LIB=/fixture\n');
+  const pkg = path.join(out, 'node_modules', 'three'), source = path.join(pkg, 'source.js');
+  const extra = path.join(pkg, 'extra.js');
+  const manifest = fs.readFileSync(path.join(pkg, 'package.json'));
+  for (const change of [
+    () => fs.unlinkSync(source), () => fs.writeFileSync(source, 'modified'), () => fs.writeFileSync(extra, ''),
+    () => { delete record.node.integrity; fs.writeFileSync(recordFile, JSON.stringify(record)); },
+  ]) {
+    change();
+    assert.deepEqual(fs.readFileSync(path.join(pkg, 'package.json')), manifest);
+    expectExit(status(), 4, /完整性/);
+    expectExit(run(['build', film, '--dry-run']), 4, /完整性/);
+    fs.unlinkSync(rec);
+    expectExit(setup(), 0);
+    assert.ok(fs.existsSync(rec), 'setup 应重新执行 npm ci');
+    assert.equal(fs.readFileSync(source, 'utf8'), 'original');
+    assert.equal(fs.existsSync(extra), false);
+    expectExit(status(), 0);
+  }
+  expectExit(setup([], { FAKE_NPM_FAIL: '1' }), 0);
+});
+
+test('isolated 实体 node_modules 切回 root：linkDir 安全递归替换为链接，外部符号链接目标内容绝不误删', () => {
+  const work = mkTmp('bm-iso-link-');
+  try {
+    const rt = path.join(work, 'rt');
+    fs.mkdirSync(path.join(rt, 'node_modules', 'three'), { recursive: true });
+    fs.writeFileSync(path.join(rt, 'node_modules', 'three', 'package.json'), JSON.stringify({ name: 'three', version: '0.170.0' }));
+    const target = path.join(work, 'root-nm');
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'marker.txt'), 'root-nm-content');
+
+    // 1) 受控 rtDir 内实体目录：递归删除并重建为指向 root 的链接
+    linkDir(target, path.join(rt, 'node_modules'), { rtDir: rt });
+    assert.ok(fs.lstatSync(path.join(rt, 'node_modules')).isSymbolicLink(), '应换成链接');
+    assert.equal(fs.readFileSync(path.join(rt, 'node_modules', 'marker.txt'), 'utf8'), 'root-nm-content', '链接应指到 root-nm');
+    assert.ok(fs.existsSync(path.join(target, 'marker.txt')), 'root-nm 目标内容不得被删');
+
+    // 2) 指向外部目录的符号链接：只删链接本身，绝不跟随删除外部内容
+    const external = path.join(work, 'external');
+    fs.mkdirSync(external, { recursive: true });
+    fs.writeFileSync(path.join(external, 'keep.txt'), 'DO-NOT-DELETE');
+    const at = path.join(rt, 'node_modules2');
+    fs.symlinkSync(external, at, IS_WIN ? 'junction' : 'dir');
+    linkDir(target, at, { rtDir: rt });
+    assert.equal(fs.realpathSync(at), fs.realpathSync(target), '链接应重新指向 root-nm');
+    assert.equal(fs.readFileSync(path.join(external, 'keep.txt'), 'utf8'), 'DO-NOT-DELETE', '外部目标内容不得被删');
+
+    // 3) 普通文件占位：拒绝覆盖（exit 1）
+    const plain = path.join(rt, 'node_modules3');
+    fs.writeFileSync(plain, 'x');
+    assert.throws(() => linkDir(target, plain, { rtDir: rt }), e => e instanceof Fail && e.exitCode === 1);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

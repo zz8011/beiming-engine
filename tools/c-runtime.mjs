@@ -9,7 +9,8 @@
 //         1 核对快照    cases/vendor/lemo-opuscar 逐文件对 lock.json 的 sha256 与大小，不符就停（退出码 4）
 //         2 复制        只复制锁文件列出的文件；目录已在且清单一致时跳过（--force 重建）。先写临时目录，成功后改名
 //         3 Node 依赖   上游 package-lock 锁的 playwright-core / three 与仓库根 node_modules 里的版本一致时，链接过去
-//                       （Windows 用目录联接，不需要管理员）；不一致或仓库根没装就停（退出码 3）
+//                       （Windows 用目录联接，不需要管理员）；不一致时按 isolated 模式在运行时目录内建独立 node_modules
+//                       （lockSha256 + 精确版本 + 路径 containment 校验，篡改或符号链接逃逸一律拒绝）
 //         4 Python      必需 numpy、scipy、soundfile；建议 soxr、PIL、fontTools，--music 时 numba 也必需。
 //                       解释器：--python 指定的优先；否则按仓库统一的顺序（tools/env/py.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON
 //                       → 仓库 .venv → python3 → python → py -3.12 → py -3）。--venv 时在运行时目录建 .venv，
@@ -48,6 +49,7 @@ import {
 import { resolvePython } from './env/py.mjs';
 import { findSh, shFix } from './env/lib/sh.mjs';
 import { ffmpegBins } from './env/lib/ffmpeg.mjs';
+import { npmInvocation } from './env/lib/proc.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = { lemo: 'cases/vendor/lemo-opuscar', sy: 'cases/vendor/sy-style-100' };
@@ -108,22 +110,97 @@ function readRuntime(dir) {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
 }
 
-/**
- * 校验隔离运行时目录内的 node_modules 边界：
- * - 顶层 rtDir/node_modules 仅允许缺失，或为指向本仓库可信 <ROOT>/node_modules 的符号链接；
- * - 拒绝实体 node_modules 目录、指向仓库外路径的符号链接，以及 rtDir 内部任意深度的夹带 node_modules。
- */
-export function verifyRuntimeNodeModules(rtDir, repoRoot = ROOT) {
+// package-lock.json 里顶层（node_modules/<name>）锁定包名 → 版本
+function topLevelLockedPackages(lockText) {
+  const want = {};
+  let pk;
+  try { pk = JSON.parse(lockText).packages || {}; } catch (e) { throw new Fail(4, `package-lock.json 不是合法 JSON：${e.message}`, '按 lock.json 恢复只读快照后重试'); }
+  for (const [k, v] of Object.entries(pk)) if (k.startsWith('node_modules/') && !k.slice(13).includes('node_modules/')) want[k.slice(13)] = v.version;
+  return want;
+}
+
+// 每个链接必须能严格解析到依赖树内；只记录链接本身，按排序后的相对路径、类型和内容计算清单摘要。
+function nodeModulesIntegrity(root) {
+  const digest = crypto.createHash('sha256');
+  let files = 0;
+  try {
+    const realRoot = fs.realpathSync.native(root);
+    const walk = dir => {
+      for (const name of fs.readdirSync(dir).sort()) {
+        const file = path.join(dir, name);
+        const relative = posix(path.relative(root, file));
+        const stat = fs.lstatSync(file);
+        let entry;
+        if (stat.isSymbolicLink()) {
+          let target;
+          try { target = fs.realpathSync.native(file); }
+          catch (error) { throw new Error(`符号链接无法解析：${relative}（${error.code}）`, { cause: error }); }
+          if (!insideDir(target, realRoot)) throw new Error(`符号链接越界：${relative}`);
+          entry = ['link', relative, fs.readlinkSync(file)];
+        } else if (stat.isDirectory()) {
+          entry = ['dir', relative];
+        } else if (stat.isFile()) {
+          entry = ['file', relative, sha256File(file)];
+          files++;
+        } else throw new Error(`非常规文件：${relative}`);
+        digest.update(JSON.stringify(entry) + '\n');
+        if (stat.isDirectory()) walk(file);
+      }
+    };
+    walk(root);
+  } catch (error) {
+    throw new Fail(4, `isolated node_modules 清单校验失败：${error.message}`, '运行 node tools/c-runtime.mjs setup 重建');
+  }
+  return { files, sha256: digest.digest('hex') };
+}
+
+function inspectIsolatedInstall(dir, lockSha256) {
+  const modules = path.join(dir, 'node_modules');
+  const hint = '运行 node tools/c-runtime.mjs setup 重建';
+  try {
+    if (!fs.lstatSync(modules).isDirectory()) throw new Error();
+  } catch { throw new Fail(4, `isolated 运行时的 node_modules 必须是实体目录（${rel(modules)}）`, hint); }
+  let lockText;
+  try { lockText = fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'); }
+  catch { throw new Fail(4, 'isolated 运行时缺 package-lock.json', hint); }
+  if (sha256Text(lockText) !== lockSha256) throw new Fail(4, 'isolated 运行时 lockSha256 与 package-lock.json 不一致', hint);
+  const integrity = nodeModulesIntegrity(modules);
+  for (const [name, version] of Object.entries(topLevelLockedPackages(lockText))) {
+    const pkgDir = path.join(modules, name);
+    let pkg, realPkg;
+    try {
+      realPkg = fs.realpathSync.native(pkgDir);
+      if (!fs.lstatSync(pkgDir).isDirectory() || !insideDir(realPkg, fs.realpathSync.native(modules))) throw new Error();
+      pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+    } catch { throw new Fail(4, `isolated 运行时缺包或包不是有效实体目录：${name}`, hint); }
+    if (pkg?.version !== version) throw new Fail(4, `isolated 运行时包版本不符：${name} 装的是 ${pkg?.version ?? '未知'}，上游锁定 ${version}`, hint);
+    const entry = pkg.exports?.['.'];
+    const targets = [pkg.main || 'index.js', pkg.module, typeof entry === 'string' ? entry : entry?.import, entry?.require, entry?.default];
+    for (const target of new Set(targets.filter(Boolean))) {
+      try {
+        const file = fs.realpathSync.native(path.resolve(pkgDir, target));
+        if (!insideDir(file, realPkg) || !fs.statSync(file).isFile()) throw new Error();
+      } catch { throw new Fail(4, `isolated 运行时包入口无效：${name}/${target}`, hint); }
+    }
+  }
+  return integrity;
+}
+
+export function verifyRuntimeNodeModules(rtDir, repoRoot = ROOT, node = null) {
   const rtAbs = path.resolve(rtDir);
   const repoNm = path.join(path.resolve(repoRoot), 'node_modules');
   const topNm = path.join(rtAbs, 'node_modules');
-  let topLst = null;
-  try { topLst = fs.lstatSync(topNm); } catch { /* 缺失允许 */ }
-  if (topLst) {
-    if (!topLst.isSymbolicLink()) {
+  if (node?.mode === 'isolated') {
+    const integrity = inspectIsolatedInstall(rtAbs, node.lockSha256);
+    if (integrity.files !== node.integrity?.files || integrity.sha256 !== node.integrity?.sha256) {
+      throw new Fail(4, 'isolated node_modules 完整性记录缺失或与文件清单不一致', '运行 node tools/c-runtime.mjs setup 重建');
+    }
+  } else {
+    const topLst = fs.lstatSync(topNm, { throwIfNoEntry: false });
+    if (topLst && !topLst.isSymbolicLink()) {
       throw new Fail(4, `隔离运行时不允许自带实体 node_modules（${rel(topNm)}）`, '删除运行时目录并用 node tools/c-runtime.mjs setup --force 重建');
     }
-    if (!fs.existsSync(repoNm) || !sameFsTarget(topNm, repoNm)) {
+    if (topLst && (!fs.existsSync(repoNm) || !sameFsTarget(topNm, repoNm))) {
       throw new Fail(4, `隔离运行时的 node_modules 符号链接指向本仓库 node_modules 之外（${rel(topNm)}）`, '仅允许指向本仓库 node_modules；用 node tools/c-runtime.mjs setup --force 重建');
     }
   }
@@ -165,7 +242,7 @@ export function verifyLemoRuntimeDir(rtDir, lemo, { repoRoot = ROOT } = {}) {
       '运行 node tools/c-runtime.mjs setup --force 按当前快照重建',
     );
   }
-  verifyRuntimeNodeModules(rtDir, repoRoot);
+  verifyRuntimeNodeModules(rtDir, repoRoot, rt.node);
   if (rt.python?.executable && rt.python?.venv !== true && pathsOverlap(rt.python.executable, rtDir)) {
     throw new Fail(4, `非 --venv 运行时的 Python 解释器不得指向运行时目录内部（${rt.python.executable}）`, '运行 node tools/c-runtime.mjs setup --force 重新绑定可信解释器');
   }
@@ -178,26 +255,88 @@ function lockDir(dir) {
   try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); }
   catch {
     const pid = +fs.readFileSync(lock, 'utf8') || 0;
-    let alive = false; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    let alive; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
     if (alive && pid !== process.pid) throw new Fail(5, `运行时目录正被进程 ${pid} 准备（${rel(lock)}）`, '等它结束再试；确认那个进程已经不在了就删掉这个 .lock 文件');
     fs.writeFileSync(lock, String(process.pid));
   }
   return () => { try { fs.rmSync(lock, { force: true }); } catch { /* 已删 */ } };
 }
 
-// Node 依赖：上游锁定版本与仓库根已装版本对照
-function nodeModulesPlan(lemo, lemoDir = path.join(ROOT, VENDOR.lemo)) {
+// Node 依赖：上游锁定版本与仓库根已装版本对照。全部一致 → mode 'root'（照旧链接仓库根 node_modules）；
+// 有差异 → mode 'isolated'（在运行时目录内按已哈希核验的 package-lock.json 建独立 node_modules），不再报错卡死。
+export function nodeModulesPlan(lemo, lemoDir = path.join(ROOT, VENDOR.lemo), { rootNm = path.join(ROOT, 'node_modules') } = {}) {
   const upLock = path.join(lemoDir, 'package-lock.json');
-  const want = {};
-  const pk = JSON.parse(fs.readFileSync(upLock, 'utf8')).packages || {};
-  for (const [k, v] of Object.entries(pk)) if (k.startsWith('node_modules/') && !k.slice(13).includes('node_modules/')) want[k.slice(13)] = v.version;
-  const rootNm = path.join(ROOT, 'node_modules'), have = {}, problems = [];
+  const lockText = fs.readFileSync(upLock, 'utf8');
+  const want = topLevelLockedPackages(lockText);
+  const have = {}, problems = [];
   for (const [name, version] of Object.entries(want)) {
     const pj = path.join(rootNm, name, 'package.json');
     have[name] = fs.existsSync(pj) ? JSON.parse(fs.readFileSync(pj, 'utf8')).version : null;
     if (have[name] !== version) problems.push(`${name}：上游锁定 ${version}，仓库根${have[name] ? `装的是 ${have[name]}` : '没装'}`);
   }
-  return { rootNm, want, have, problems, commit: lemo.commit };
+  const packageSha256 = lemo.files?.find(file => file.path === 'package.json')?.sha256;
+  return { rootNm, want, have, problems, commit: lemo.commit, lockSha256: sha256Text(lockText), packageSha256, mode: problems.length ? 'isolated' : 'root' };
+}
+
+// isolated 模式：在运行时目录内建（或校验已存在的）独立 node_modules，绝不污染仓库根、绝不放行未校验内容。
+// npm 启动器统一走 tools/env/lib/proc.mjs 的 npmInvocation()（优先 npm-cli.js，Windows 上退到 .cmd 时带 shell，不硬编码裸 npm.cmd）；
+// cache / logs / update-notifier 都收到运行时目录内的临时 scratch 目录，装完（无论成败）都清掉，空 HOME 也不往家目录写任何东西。
+export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
+  const npm = npmInvocation(env);
+  if (!npm) throw new Fail(3, '找不到 npm（npm-cli.js / npm）', '装好 Node.js ≥ 20 后重跑');
+  const scratch = fs.mkdtempSync(path.join(dir, '.npm-scratch-'));
+  try {
+    const install = path.join(scratch, 'install');
+    fs.mkdirSync(install);
+    for (const [name, hash] of [['package.json', nm.packageSha256], ['package-lock.json', nm.lockSha256]]) {
+      const bytes = fs.readFileSync(path.join(dir, name));
+      if (sha256Text(bytes) !== hash) throw new Fail(4, `npm 安装输入与快照锁不一致：${name}`, '按 lock.json 恢复快照后重试');
+      fs.writeFileSync(path.join(install, name), bytes);
+    }
+    const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig)$/i.test(key)));
+    const cache = path.join(scratch, 'cache'), logs = path.join(scratch, 'logs');
+    Object.assign(childEnv, {
+      npm_config_cache: cache, npm_config_logs_dir: logs, npm_config_update_notifier: 'false',
+      npm_config_fund: 'false', npm_config_audit: 'false',
+      npm_config_userconfig: path.join(scratch, 'user.npmrc'), npm_config_globalconfig: path.join(scratch, 'global.npmrc'),
+    });
+    fs.writeFileSync(childEnv.npm_config_userconfig, '');
+    fs.writeFileSync(childEnv.npm_config_globalconfig, '');
+    const args = ['ci', '--prefix', '.', '--ignore-scripts', '--no-audit', '--no-fund',
+      '--cache', npm.shell ? '../cache' : cache, '--logs-dir', npm.shell ? '../logs' : logs];
+    const r = spawnSync(npm.cmd, [...npm.args, ...args], {
+      cwd: install, env: childEnv, stdio: ['ignore', 2, 2], timeout: 600000, windowsHide: true, shell: npm.shell,
+    });
+    if (r.status !== 0) throw new Fail(3, `npm ci 安装独立 node_modules 失败（退出码 ${r.status}）`, '检查网络或代理后重跑');
+    const integrity = inspectIsolatedInstall(install, nm.lockSha256);
+    fs.renameSync(path.join(install, 'node_modules'), path.join(dir, 'node_modules'));
+    return integrity;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function publishRuntime(stage, dir, existed) {
+  const backup = `${stage}.previous`;
+  if (existed) fs.renameSync(dir, backup);
+  try { fs.renameSync(stage, dir); }
+  catch (error) {
+    if (existed) fs.renameSync(backup, dir);
+    throw error;
+  }
+  if (existed) fs.rmSync(backup, { recursive: true, force: true });
+}
+
+function relocateVenvLaunchers(stage, dir) {
+  const venv = path.join(stage, '.venv');
+  const bin = path.join(venv, IS_WIN ? 'Scripts' : 'bin');
+  const suffix = stage.slice(dir.length);
+  for (const file of [path.join(venv, 'pyvenv.cfg'), ...fs.readdirSync(bin).map(name => path.join(bin, name))]) {
+    if (!fs.lstatSync(file).isFile()) continue;
+    const bytes = fs.readFileSync(file);
+    if (bytes.includes(suffix)) fs.writeFileSync(file, bytes.toString('latin1').replaceAll(suffix, ''), 'latin1');
+  }
 }
 
 // Python：找解释器、查模块
@@ -240,9 +379,50 @@ function writeShim(dir, exe) {
   fs.chmodSync(shim, 0o755);
 }
 
-function linkDir(target, at) {
-  try { fs.rmSync(at, { recursive: false, force: true }); } catch { /* 不在 */ }
-  if (fs.existsSync(at)) throw new Fail(1, `${at} 已存在且不是链接，没有覆盖`, '删掉运行时目录后用 --force 重建');
+function reusableRuntime(dir, lemo, mode, py, cur) {
+  if (!py || !cur || (cur.node?.mode ?? 'root') !== mode || cur.python?.executable !== posix(py.exe)
+      || cur.python.venv || cur.python.version !== py.info.version
+      || JSON.stringify(cur.python.modules) !== JSON.stringify(py.info.modules)
+      || !fs.existsSync(path.join(dir, '.venv', 'bin', 'python')) || !fs.existsSync(path.join(dir, 'node_modules'))) return false;
+  try { verifyLemoRuntimeDir(dir, lemo); }
+  catch (error) {
+    if (error instanceof Fail && error.exitCode === 4) return false;
+    throw error;
+  }
+  return true;
+}
+
+function copyMissingAssets(from, to) {
+  const source = fs.lstatSync(from, { throwIfNoEntry: false });
+  if (!source) return;
+  if (source.isSymbolicLink() || (!source.isDirectory() && !source.isFile())) {
+    throw new Fail(4, `保留素材中不允许符号链接或非常规条目：${rel(from)}`);
+  }
+  const target = fs.lstatSync(to, { throwIfNoEntry: false });
+  if (source.isDirectory()) {
+    if (target && !target.isDirectory()) throw new Fail(4, `保留素材的目标必须是实体目录：${rel(to)}`);
+    if (!target) fs.mkdirSync(to, { recursive: true });
+    for (const name of fs.readdirSync(from)) copyMissingAssets(path.join(from, name), path.join(to, name));
+  } else if (!target) {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+  }
+}
+
+// 把 node_modules 换成指向 target 的链接：既有符号链接只删链接本身（绝不跟随、绝不碰链接指向的外部目标）；
+// 受控 rtDir 内的既有实体目录（isolated 装出来的 node_modules，真实路径也必须在 rtDir 内）才允许递归删除后重建链接。
+export function linkDir(target, at, { rtDir = null } = {}) {
+  let lst = null;
+  try { lst = fs.lstatSync(at); } catch { /* 不在 */ }
+  if (lst) {
+    if (lst.isSymbolicLink()) {
+      fs.rmSync(at, { force: true });   // 只删链接本身，绝不删除链接指向的外部内容
+    } else if (lst.isDirectory() && rtDir && insideDir(realPathWithAncestor(at), realPathWithAncestor(rtDir))) {
+      fs.rmSync(at, { recursive: true, force: true });   // 受控 isolated 实体目录：安全替换回 root 链接
+    } else {
+      throw new Fail(1, `${at} 已存在且不是链接，没有覆盖`, '删掉运行时目录后用 --force 重建');
+    }
+  }
   fs.symlinkSync(target, at, IS_WIN ? 'junction' : 'dir');
 }
 
@@ -260,7 +440,6 @@ async function setup(o, env) {
     vendor.isExternal ? `检查外部挂载快照（${VENDOR_ENV} / --vendor-root）是否与 cases/vendor/lock.json 一致，或取消外部挂载回落到仓内 cases/vendor`
       : 'cases/vendor 是只读快照：用 git checkout -- cases/vendor 恢复，再跑 python3 tools/casebook.py check');
   const nm = nodeModulesPlan(lemo, lemoPkg.dir);
-  if (nm.problems.length) throw new Fail(3, `Node 依赖与上游锁定的版本不一致：${nm.problems.join('；')}`, '在仓库根运行 npm ci（或 npm run setup）装好依赖；版本确实不同就等仓库升级后再复刻');
   const py = o.venv ? null : await findPython(o.python, env.processEnv);
   if (py) {
     const miss = missingModules(py.info, o.music);
@@ -271,66 +450,101 @@ async function setup(o, env) {
   const plan = {
     runtime: rel(dir), commit: lemo.commit, files: lemo.files.length, manifest,
     vendor: { source: vendor.source, external: vendor.isExternal, path: srcLabel },
-    node: nm.have, python: py ? { executable: py.info.executable, version: py.info.version, source: py.source } : { venv: true },
+    node: nm.want,
+    nodeRuntime: nm.mode === 'isolated'
+      ? { mode: 'isolated', versions: nm.want, problems: nm.problems, lockSha256: nm.lockSha256, required: nm.want, isolatedDir: rel(path.join(dir, 'node_modules')) }
+      : { mode: 'root', versions: nm.have, modules: posix(nm.rootNm) },
+    python: py ? { executable: py.info.executable, version: py.info.version, source: py.source } : { venv: true },
   };
   env.data = plan;
-  if (o.dryRun) { log('（--dry-run：只核对，不写文件）'); return 0; }
-
-  // 只会删、重建自己建的运行时：目录已在却没有 runtime.json（也不是空目录），多半是别人的东西，停下
-  if (fs.existsSync(dir) && !readRuntime(dir) && fs.readdirSync(dir).length) {
-    throw new Fail(2, `${dir} 已存在且不是 c-runtime 建的运行时（没有 runtime.json），不覆盖`, '换一个空目录（--out），或确认没用后自己删掉再跑');
+  if (o.dryRun) {
+    if (nm.mode === 'isolated') log(`（--dry-run：仓库根 Node 依赖与上游锁定版本不一致，将按 isolated 模式在运行时目录内建独立 node_modules：${nm.problems.join('；')}）`);
+    else log('（--dry-run：只核对，不写文件）');
+    return 0;
   }
+
+  const ready = () => {
+    const record = path.join(dir, 'runtime.json');
+    env.outputs.push({ path: rel(record), sha256: sha256File(record), kind: 'runtime-record' });
+    env.say(`运行时就绪：${rel(dir)}\n下一步：node tools/env/py.mjs tools/casebook.py restore <案例> --download --lemo ${rel(dir)}\n        node tools/c-runtime.mjs build <还原目录>`);
+    return 0;
+  };
   const unlock = lockDir(dir);
+  let stage;
   try {
+    const existed = fs.lstatSync(dir, { throwIfNoEntry: false });
     const cur = readRuntime(dir);
-    const same = cur && cur.commit === lemo.commit && cur.manifest === manifest && !o.force
-      && verifyVendor(lemo, { dir, hash: true }).length === 0;
-    if (same) log(`▶ 2/5 ${rel(dir)} 已是这个提交的完整副本，跳过复制`);
-    else {
-      log(`▶ 2/5 复制到 ${rel(dir)}`);
-      const tmp = `${dir}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-      fs.rmSync(tmp, { recursive: true, force: true });
-      try {
-        copyLockedFiles(lemoPkg.dir, tmp, lemo.files);
-        // 已下载的大素材包（sha256 校验过的数据，不是代码）搬进新副本，--force 也不用重下
-        for (const keep of KEEP_ON_REBUILD) {
-          const from = path.join(dir, keep), to = path.join(tmp, keep);
-          if (fs.existsSync(from) && !fs.existsSync(to)) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); }
-        }
-        fs.rmSync(dir, { recursive: true, force: true });
-        fs.renameSync(tmp, dir);
-      } catch (e) { fs.rmSync(tmp, { recursive: true, force: true }); throw e; }
+    if (existed && (!existed.isDirectory() || (!cur && fs.readdirSync(dir).length))) {
+      throw new Fail(2, `${dir} 已存在且不是 c-runtime 建的运行时，不覆盖`, '换一个空目录（--out），或确认没用后自己删掉再跑');
     }
-    log(`▶ 3/5 node_modules → ${rel(nm.rootNm)}（${Object.entries(nm.have).map(([k, v]) => `${k}@${v}`).join('、')}）`);
-    linkDir(nm.rootNm, path.join(dir, 'node_modules'));
+    if (!o.force && reusableRuntime(dir, lemo, nm.mode, py, cur)) {
+      log(`▶ 2/5 ${rel(dir)} 已是这个提交的完整副本，跳过复制`);
+      return ready();
+    }
+    stage = fs.mkdtempSync(`${dir}.stage-`);
+    log(`▶ 2/5 准备 ${rel(dir)} 的临时副本`);
+    copyLockedFiles(lemoPkg.dir, stage, lemo.files);
+    if (cur) {
+      for (const keep of KEEP_ON_REBUILD) {
+        let parent = dir;
+        for (const part of keep.split('/').slice(0, -1)) {
+          parent = path.join(parent, part);
+          if (fs.lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            throw new Fail(4, `保留素材的父目录不能是符号链接：${rel(parent)}`);
+          }
+        }
+        copyMissingAssets(path.join(dir, keep), path.join(stage, keep));
+      }
+    }
+    let integrity;
+    if (nm.mode === 'isolated') {
+      log(`▶ 3/5 仓库根 Node 依赖与上游锁定版本不一致（${nm.problems.join('；')}），在运行时目录内建独立 node_modules（isolated）`);
+      integrity = ensureIsolatedNodeModules(stage, nm, { env: env.processEnv });
+    } else {
+      log(`▶ 3/5 node_modules → ${rel(nm.rootNm)}（${Object.entries(nm.have).map(([k, v]) => `${k}@${v}`).join('、')}）`);
+      linkDir(nm.rootNm, path.join(stage, 'node_modules'), { rtDir: stage });
+    }
     let pyInfo = py?.info, pyExe = py?.info.executable;
     if (o.venv) {
       log('▶ 4/5 建虚拟环境并安装上游 requirements（要联网）');
       const base = await findPython(o.python, env.processEnv);
-      const venv = path.join(dir, '.venv');
-      const mk = spawnSync(base.exe, ['-m', 'venv', venv], { stdio: ['ignore', 2, 2] });
+      const venv = path.join(stage, '.venv');
+      const installHome = fs.mkdtempSync(path.join(stage, '.pip-home-'));
+      const installEnv = { ...env.processEnv, HOME: installHome, USERPROFILE: installHome, XDG_CACHE_HOME: installHome };
+      if (IS_WIN) Object.assign(installEnv, { APPDATA: installHome, LOCALAPPDATA: installHome });
+      const installOptions = { env: installEnv, stdio: ['ignore', 2, 2] };
+      const mk = spawnSync(base.exe, ['-m', 'venv', venv], installOptions);
       if (mk.status !== 0) throw new Fail(3, `${base.exe} -m venv 失败`, '换一个 Python 3.11+（--python），或不用 --venv、直接指定装好依赖的解释器');
       const vpy = IS_WIN ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python');
-      const reqs = ['requirements.txt', ...(o.music ? ['requirements-music.txt'] : [])].flatMap(r => ['-r', path.join(dir, r)]);
-      const pip = spawnSync(vpy, ['-m', 'pip', 'install', '--disable-pip-version-check', ...reqs], { stdio: ['ignore', 2, 2] });
+      const reqs = ['requirements.txt', ...(o.music ? ['requirements-music.txt'] : [])].flatMap(r => ['-r', path.join(stage, r)]);
+      const pip = spawnSync(vpy, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-cache-dir', ...reqs], installOptions);
       if (pip.status !== 0) throw new Fail(3, 'pip 安装上游 requirements 失败', '检查网络或代理后重跑；离线时不用 --venv，改用 --python 指向已装好 numpy、scipy、soundfile 的解释器');
-      pyInfo = probePython(vpy); pyExe = vpy;
-      if (!pyInfo) throw new Fail(3, `新建的虚拟环境 ${rel(vpy)} 运行不了`, '删掉运行时目录后重试');
+      fs.rmSync(installHome, { recursive: true, force: true });
+      pyInfo = probePython(vpy);
+      if (!pyInfo || missingModules(pyInfo, o.music).required.length) throw new Fail(3, `新建的虚拟环境 ${rel(vpy)} 缺少必需依赖或运行不了`, '检查 Python 依赖后重试');
+      relocateVenvLaunchers(stage, dir);
+      pyExe = path.join(dir, path.relative(stage, vpy));
     } else log(`▶ 4/5 Python：${pyExe}（${pyInfo.version}）`);
-    writeShim(dir, pyExe);
+    if (!o.venv && pathsOverlap(pyExe, dir)) throw new Fail(4, '非 --venv 运行时的 Python 解释器不得指向运行时目录内部');
+    writeShim(stage, pyExe);
     const record = {
       schemaVersion: 1, kind: 'lemo-opuscar', createdBy: 'tools/c-runtime.mjs',
       repository: lemo.repository, commit: lemo.commit, source: srcLabel, vendorSource: vendor.source, files: lemo.files.length, manifest,
-      node: { modules: posix(nm.rootNm), versions: nm.have },
+      node: nm.mode === 'isolated'
+        ? { mode: 'isolated', modules: posix(path.join(dir, 'node_modules')), versions: nm.want, lockSha256: nm.lockSha256, problems: nm.problems, integrity }
+        : { mode: 'root', modules: posix(nm.rootNm), versions: nm.have },
       python: { executable: posix(pyExe), version: pyInfo.version, modules: pyInfo.modules, venv: Boolean(o.venv) },
       env: { LEMO_OPUSCAR_HOME: posix(dir) },
     };
-    fs.writeFileSync(path.join(dir, 'runtime.json'), JSON.stringify(record, null, 1) + '\n');
+    fs.writeFileSync(path.join(stage, 'runtime.json'), JSON.stringify(record, null, 1) + '\n');
+    verifyLemoRuntimeDir(stage, lemo);
+    publishRuntime(stage, dir, existed);
     log(`▶ 5/5 写好 ${rel(path.join(dir, 'runtime.json'))}`);
-    env.outputs.push({ path: rel(path.join(dir, 'runtime.json')), sha256: sha256File(path.join(dir, 'runtime.json')), kind: 'runtime-record' });
-    env.say(`运行时就绪：${rel(dir)}\n下一步：node tools/env/py.mjs tools/casebook.py restore <案例> --download --lemo ${rel(dir)}\n        node tools/c-runtime.mjs build <还原目录>`);
-    return 0;
-  } finally { unlock(); }
+    return ready();
+  } finally {
+    try { if (stage) fs.rmSync(stage, { recursive: true, force: true }); }
+    finally { unlock(); }
+  }
 }
 
 function status(o, env) {
@@ -347,7 +561,7 @@ function status(o, env) {
     const bad = verifyVendor(lemo, { dir, hash: true });
     if (bad.length) res.problems.push(`${bad.length} 个文件的 sha256 或边界与锁不符（如 ${bad[0].path}：${bad[0].problem}）`);
   }
-  try { verifyRuntimeNodeModules(dir); } catch (e) { res.problems.push(e.message); }
+  try { verifyRuntimeNodeModules(dir, ROOT, rt.node); } catch (e) { res.problems.push(e.message); }
   if (!fs.existsSync(path.join(dir, 'node_modules', 'playwright-core', 'package.json'))) res.problems.push('node_modules 链接失效');
   const py = probePython(rt.python.executable);
   res.python = py ? { executable: py.executable, version: py.version, missing: missingModules(py, false) } : null;
@@ -805,7 +1019,7 @@ export const command = defineCommand({
     'node tools/c-runtime.mjs sy <编号|目录名> [--still 0.5,2] [--video] [--out <目录>] [--timeout 秒] [--vendor-root <目录>]',
   ],
   description: [
-    'setup   在 out/runtime/lemo-<提交前 8 位>/ 建 Lemo 运行时（核对快照 → 复制锁里的文件 → 链接根 node_modules → 选 Python → 写 runtime.json）',
+    'setup   在 out/runtime/lemo-<提交前 8 位>/ 建 Lemo 运行时（核对快照 → 复制锁里的文件 → 链接根 node_modules 或 isolated 独立 node_modules → 选 Python → 写 runtime.json）',
     'status  只读核对运行时；--verify 逐文件重算 sha256',
     'assets  按快照里锁好的 sha256 下载采样乐器等大素材包（例：assets instruments-vcsl instruments-vsco2ce）',
     'build   重跑 casebook 还原出的作品（改写成 build.c-runtime.sh 再运行），按案例目录核对成片规格，运行记录写 out/c-runtime-run.json',

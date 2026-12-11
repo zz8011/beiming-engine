@@ -1,0 +1,2 @@
+- C 路线 `setup` 在仓库根 Node 依赖匹配时复用根依赖，有差异时仅用快照锁定的两个 npm 输入在干净目录安装，隔离 npm 配置、缓存与日志。运行时通过校验后才发布，重建失败仍可使用原副本。
+- `status --verify` 和 `build` 复核 isolated 依赖的入口、版本、链接边界和整树内容摘要。旧 isolated 记录缺少摘要或依赖损坏时，再跑 `setup` 即可恢复。`setup --dry-run --json` 保留 schema v1 的 `data.node.<包名>` 版本字段，模式与路径见 `data.nodeRuntime`。
