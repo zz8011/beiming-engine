@@ -659,7 +659,7 @@ test('W5 同一处边缘漂移：硬件后端保留锚点，SwiftShader 必须�
   }
 });
 
-function withSingleInstall(check) {
+function withSingleInstall({ includePlaywright }, check) {
   if (!dual) return check(ROOT);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'look-single-'));
   try {
@@ -672,7 +672,7 @@ function withSingleInstall(check) {
     const modules = path.join(dir, 'node_modules');
     fs.mkdirSync(modules);
     fs.cpSync(path.join(ROOT, 'node_modules/three-webgpu'), path.join(modules, 'three'), { recursive: true, dereference: true });
-    fs.symlinkSync(fs.realpathSync(path.join(ROOT, 'node_modules/playwright-core')), path.join(modules, 'playwright-core'), process.platform === 'win32' ? 'junction' : 'dir');
+    if (includePlaywright) fs.symlinkSync(fs.realpathSync(path.join(ROOT, 'node_modules/playwright-core')), path.join(modules, 'playwright-core'), process.platform === 'win32' ? 'junction' : 'dir');
     const dependencies = { three: '0.187.0' }, lock = { packages: { '': { dependencies }, 'node_modules/three': { version: '0.187.0' } } };
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
     fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
@@ -681,7 +681,7 @@ function withSingleInstall(check) {
 }
 
 test('W5 单装纯 Node 拓扑与 --freeze 拒写保护', () => {
-  withSingleInstall(dir => {
+  withSingleInstall({ includePlaywright: false }, dir => {
     assert.equal(lookTopology(dir), 'single');
     assert.equal(fs.existsSync(path.join(dir, 'node_modules/three-webgpu')), false);
     const golden = path.join(dir, 'engine/look/r187-look-regression.golden.json'), before = fs.readFileSync(golden);
@@ -693,7 +693,7 @@ test('W5 单装纯 Node 拓扑与 --freeze 拒写保护', () => {
 });
 
 if (dual) test('W5 单装 r187 同入口覆盖实渲、FX22 来源与采样矩阵', browserOnly, t => {
-  withSingleInstall((dir, modules, lock) => {
+  withSingleInstall({ includePlaywright: true }, (dir, modules, lock) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'engine/look/r187-look-regression.test.mjs'], { cwd: dir, env, encoding: 'utf8' });
