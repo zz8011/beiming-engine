@@ -9,7 +9,8 @@
 //         1 核对快照    cases/vendor/lemo-opuscar 逐文件对 lock.json 的 sha256 与大小，不符就停（退出码 4）
 //         2 复制        只复制锁文件列出的文件；目录已在且清单一致时跳过（--force 重建）。先写临时目录，成功后改名
 //         3 Node 依赖   上游 package-lock 锁的 playwright-core / three 与仓库根 node_modules 里的版本一致时，链接过去
-//                       （Windows 用目录联接，不需要管理员）；不一致或仓库根没装就停（退出码 3）
+//                       （Windows 用目录联接，不需要管理员）；不一致时按 isolated 模式在运行时目录内建独立 node_modules
+//                       （lockSha256 + 精确版本 + 路径 containment 校验，篡改或符号链接逃逸一律拒绝）
 //         4 Python      必需 numpy、scipy、soundfile；建议 soxr、PIL、fontTools，--music 时 numba 也必需。
 //                       解释器：--python 指定的优先；否则按仓库统一的顺序（tools/env/py.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON
 //                       → 仓库 .venv → python3 → python → py -3.12 → py -3）。--venv 时在运行时目录建 .venv，
@@ -108,18 +109,76 @@ function readRuntime(dir) {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
 }
 
+// package-lock.json 里顶层（node_modules/<name>）锁定包名 → 版本
+function topLevelLockedPackages(lockText) {
+  const want = {};
+  let pk;
+  try { pk = JSON.parse(lockText).packages || {}; } catch (e) { throw new Fail(4, `package-lock.json 不是合法 JSON：${e.message}`, '按 lock.json 恢复只读快照后重试'); }
+  for (const [k, v] of Object.entries(pk)) if (k.startsWith('node_modules/') && !k.slice(13).includes('node_modules/')) want[k.slice(13)] = v.version;
+  return want;
+}
+
+// 拒绝 isolated node_modules 树内任何越出运行时目录的符号链接（不跟随链接，只逐段 realpath 判定）。
+function assertNoExternalSymlink(root, realRoot) {
+  const walk = d => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isSymbolicLink()) {
+        if (!insideDir(realPathWithAncestor(p), realRoot)) {
+          throw new Fail(4, `isolated node_modules 内符号链接越出运行时目录（${rel(p)}）`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+        }
+      } else if (e.isDirectory()) walk(p);
+    }
+  };
+  walk(root);
+}
+
 /**
  * 校验隔离运行时目录内的 node_modules 边界：
- * - 顶层 rtDir/node_modules 仅允许缺失，或为指向本仓库可信 <ROOT>/node_modules 的符号链接；
- * - 拒绝实体 node_modules 目录、指向仓库外路径的符号链接，以及 rtDir 内部任意深度的夹带 node_modules。
+ * - root 模式（默认）：顶层 rtDir/node_modules 仅允许缺失，或为指向本仓库可信 <ROOT>/node_modules 的符号链接；
+ *   拒绝实体 node_modules 目录、指向仓库外路径的符号链接，以及 rtDir 内部任意深度的夹带 node_modules。
+ * - isolated 模式（node.mode === 'isolated'）：顶层必须是实体目录，lockSha256 与 package-lock.json 逐字节对账，
+ *   每个顶层锁定包的版本与 package-lock.json 一致、真实路径严格落在 rtDir 内，任何越界符号链接一律拒绝。
  */
-export function verifyRuntimeNodeModules(rtDir, repoRoot = ROOT) {
+export function verifyRuntimeNodeModules(rtDir, repoRoot = ROOT, node = null) {
   const rtAbs = path.resolve(rtDir);
+  const rtReal = realPathWithAncestor(rtAbs);
   const repoNm = path.join(path.resolve(repoRoot), 'node_modules');
   const topNm = path.join(rtAbs, 'node_modules');
   let topLst = null;
   try { topLst = fs.lstatSync(topNm); } catch { /* 缺失允许 */ }
-  if (topLst) {
+  if (node?.mode === 'isolated') {
+    if (!topLst || topLst.isSymbolicLink() || !topLst.isDirectory()) {
+      throw new Fail(4, `isolated 运行时的 node_modules 必须是实体目录（${rel(topNm)}）`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+    }
+    if (typeof node.lockSha256 !== 'string') {
+      throw new Fail(4, `isolated 运行时缺少 lockSha256 记录（${rel(rtAbs)}）`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+    }
+    const lockF = path.join(rtAbs, 'package-lock.json');
+    let lockText;
+    try { lockText = fs.readFileSync(lockF, 'utf8'); } catch { throw new Fail(4, `isolated 运行时缺 package-lock.json（${rel(lockF)}）`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时'); }
+    if (sha256Text(lockText) !== node.lockSha256) {
+      throw new Fail(4, `isolated 运行时 lockSha256 与 package-lock.json 不一致（可能被篡改）：${rel(lockF)}`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+    }
+    const want = topLevelLockedPackages(lockText);
+    for (const [name, version] of Object.entries(want)) {
+      const pkgDir = path.join(topNm, name);
+      let lst = null;
+      try { lst = fs.lstatSync(pkgDir); } catch { /* 缺包 */ }
+      if (!lst || !lst.isDirectory() || lst.isSymbolicLink()) {
+        throw new Fail(4, `isolated 运行时缺包或包不是实体目录：${name}（${rel(pkgDir)}）`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+      }
+      if (!insideDir(realPathWithAncestor(pkgDir), rtReal)) {
+        throw new Fail(4, `isolated 运行时包越出运行时目录：${name}（${rel(pkgDir)}）`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+      }
+      let have = null;
+      try { have = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version ?? null; } catch { /* 读不了 */ }
+      if (have !== version) {
+        throw new Fail(4, `isolated 运行时包版本不符：${name} 装的是 ${have ?? '未知'}，上游锁定 ${version}`, '用 node tools/c-runtime.mjs setup --force 重建隔离运行时');
+      }
+    }
+    assertNoExternalSymlink(topNm, rtReal);
+  } else if (topLst) {
     if (!topLst.isSymbolicLink()) {
       throw new Fail(4, `隔离运行时不允许自带实体 node_modules（${rel(topNm)}）`, '删除运行时目录并用 node tools/c-runtime.mjs setup --force 重建');
     }
@@ -165,7 +224,7 @@ export function verifyLemoRuntimeDir(rtDir, lemo, { repoRoot = ROOT } = {}) {
       '运行 node tools/c-runtime.mjs setup --force 按当前快照重建',
     );
   }
-  verifyRuntimeNodeModules(rtDir, repoRoot);
+  verifyRuntimeNodeModules(rtDir, repoRoot, rt.node);
   if (rt.python?.executable && rt.python?.venv !== true && pathsOverlap(rt.python.executable, rtDir)) {
     throw new Fail(4, `非 --venv 运行时的 Python 解释器不得指向运行时目录内部（${rt.python.executable}）`, '运行 node tools/c-runtime.mjs setup --force 重新绑定可信解释器');
   }
@@ -178,26 +237,37 @@ function lockDir(dir) {
   try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); }
   catch {
     const pid = +fs.readFileSync(lock, 'utf8') || 0;
-    let alive = false; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    let alive; try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
     if (alive && pid !== process.pid) throw new Fail(5, `运行时目录正被进程 ${pid} 准备（${rel(lock)}）`, '等它结束再试；确认那个进程已经不在了就删掉这个 .lock 文件');
     fs.writeFileSync(lock, String(process.pid));
   }
   return () => { try { fs.rmSync(lock, { force: true }); } catch { /* 已删 */ } };
 }
 
-// Node 依赖：上游锁定版本与仓库根已装版本对照
-function nodeModulesPlan(lemo, lemoDir = path.join(ROOT, VENDOR.lemo)) {
+// Node 依赖：上游锁定版本与仓库根已装版本对照。全部一致 → mode 'root'（照旧链接仓库根 node_modules）；
+// 有差异 → mode 'isolated'（在运行时目录内按已哈希核验的 package-lock.json 建独立 node_modules），不再报错卡死。
+export function nodeModulesPlan(lemo, lemoDir = path.join(ROOT, VENDOR.lemo), { rootNm = path.join(ROOT, 'node_modules') } = {}) {
   const upLock = path.join(lemoDir, 'package-lock.json');
-  const want = {};
-  const pk = JSON.parse(fs.readFileSync(upLock, 'utf8')).packages || {};
-  for (const [k, v] of Object.entries(pk)) if (k.startsWith('node_modules/') && !k.slice(13).includes('node_modules/')) want[k.slice(13)] = v.version;
-  const rootNm = path.join(ROOT, 'node_modules'), have = {}, problems = [];
+  const lockText = fs.readFileSync(upLock, 'utf8');
+  const want = topLevelLockedPackages(lockText);
+  const have = {}, problems = [];
   for (const [name, version] of Object.entries(want)) {
     const pj = path.join(rootNm, name, 'package.json');
     have[name] = fs.existsSync(pj) ? JSON.parse(fs.readFileSync(pj, 'utf8')).version : null;
     if (have[name] !== version) problems.push(`${name}：上游锁定 ${version}，仓库根${have[name] ? `装的是 ${have[name]}` : '没装'}`);
   }
-  return { rootNm, want, have, problems, commit: lemo.commit };
+  return { rootNm, want, have, problems, commit: lemo.commit, lockSha256: sha256Text(lockText), mode: problems.length ? 'isolated' : 'root' };
+}
+
+// isolated 模式：在运行时目录内建（或校验已存在的）独立 node_modules，绝不污染仓库根、绝不放行未校验内容。
+function ensureIsolatedNodeModules(dir, nm) {
+  const node = { mode: 'isolated', lockSha256: nm.lockSha256 };
+  try { verifyRuntimeNodeModules(dir, ROOT, node); return; } catch { /* 重建 */ }
+  fs.rmSync(path.join(dir, 'node_modules'), { recursive: true, force: true });
+  const npm = IS_WIN ? 'npm.cmd' : 'npm';
+  const r = spawnSync(npm, ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: dir, stdio: ['ignore', 2, 2], timeout: 600000, windowsHide: true });
+  if (r.status !== 0) throw new Fail(3, `npm ci 安装独立 node_modules 失败（退出码 ${r.status}）`, '检查网络或代理后重跑；离线时先手动备好与 package-lock.json 一致的 node_modules 再 setup');
+  verifyRuntimeNodeModules(dir, ROOT, node);
 }
 
 // Python：找解释器、查模块
@@ -260,7 +330,6 @@ async function setup(o, env) {
     vendor.isExternal ? `检查外部挂载快照（${VENDOR_ENV} / --vendor-root）是否与 cases/vendor/lock.json 一致，或取消外部挂载回落到仓内 cases/vendor`
       : 'cases/vendor 是只读快照：用 git checkout -- cases/vendor 恢复，再跑 python3 tools/casebook.py check');
   const nm = nodeModulesPlan(lemo, lemoPkg.dir);
-  if (nm.problems.length) throw new Fail(3, `Node 依赖与上游锁定的版本不一致：${nm.problems.join('；')}`, '在仓库根运行 npm ci（或 npm run setup）装好依赖；版本确实不同就等仓库升级后再复刻');
   const py = o.venv ? null : await findPython(o.python, env.processEnv);
   if (py) {
     const miss = missingModules(py.info, o.music);
@@ -271,10 +340,17 @@ async function setup(o, env) {
   const plan = {
     runtime: rel(dir), commit: lemo.commit, files: lemo.files.length, manifest,
     vendor: { source: vendor.source, external: vendor.isExternal, path: srcLabel },
-    node: nm.have, python: py ? { executable: py.info.executable, version: py.info.version, source: py.source } : { venv: true },
+    node: nm.mode === 'isolated'
+      ? { mode: 'isolated', versions: nm.want, problems: nm.problems, lockSha256: nm.lockSha256, required: nm.want, isolatedDir: rel(path.join(dir, 'node_modules')) }
+      : { mode: 'root', versions: nm.have, modules: posix(nm.rootNm) },
+    python: py ? { executable: py.info.executable, version: py.info.version, source: py.source } : { venv: true },
   };
   env.data = plan;
-  if (o.dryRun) { log('（--dry-run：只核对，不写文件）'); return 0; }
+  if (o.dryRun) {
+    if (nm.mode === 'isolated') log(`（--dry-run：仓库根 Node 依赖与上游锁定版本不一致，将按 isolated 模式在运行时目录内建独立 node_modules：${nm.problems.join('；')}）`);
+    else log('（--dry-run：只核对，不写文件）');
+    return 0;
+  }
 
   // 只会删、重建自己建的运行时：目录已在却没有 runtime.json（也不是空目录），多半是别人的东西，停下
   if (fs.existsSync(dir) && !readRuntime(dir) && fs.readdirSync(dir).length) {
@@ -301,8 +377,13 @@ async function setup(o, env) {
         fs.renameSync(tmp, dir);
       } catch (e) { fs.rmSync(tmp, { recursive: true, force: true }); throw e; }
     }
-    log(`▶ 3/5 node_modules → ${rel(nm.rootNm)}（${Object.entries(nm.have).map(([k, v]) => `${k}@${v}`).join('、')}）`);
-    linkDir(nm.rootNm, path.join(dir, 'node_modules'));
+    if (nm.mode === 'isolated') {
+      log(`▶ 3/5 仓库根 Node 依赖与上游锁定版本不一致（${nm.problems.join('；')}），在运行时目录内建独立 node_modules（isolated）`);
+      ensureIsolatedNodeModules(dir, nm);
+    } else {
+      log(`▶ 3/5 node_modules → ${rel(nm.rootNm)}（${Object.entries(nm.have).map(([k, v]) => `${k}@${v}`).join('、')}）`);
+      linkDir(nm.rootNm, path.join(dir, 'node_modules'));
+    }
     let pyInfo = py?.info, pyExe = py?.info.executable;
     if (o.venv) {
       log('▶ 4/5 建虚拟环境并安装上游 requirements（要联网）');
@@ -321,7 +402,9 @@ async function setup(o, env) {
     const record = {
       schemaVersion: 1, kind: 'lemo-opuscar', createdBy: 'tools/c-runtime.mjs',
       repository: lemo.repository, commit: lemo.commit, source: srcLabel, vendorSource: vendor.source, files: lemo.files.length, manifest,
-      node: { modules: posix(nm.rootNm), versions: nm.have },
+      node: nm.mode === 'isolated'
+        ? { mode: 'isolated', modules: posix(path.join(dir, 'node_modules')), versions: nm.want, lockSha256: nm.lockSha256, problems: nm.problems }
+        : { mode: 'root', modules: posix(nm.rootNm), versions: nm.have },
       python: { executable: posix(pyExe), version: pyInfo.version, modules: pyInfo.modules, venv: Boolean(o.venv) },
       env: { LEMO_OPUSCAR_HOME: posix(dir) },
     };
@@ -347,7 +430,7 @@ function status(o, env) {
     const bad = verifyVendor(lemo, { dir, hash: true });
     if (bad.length) res.problems.push(`${bad.length} 个文件的 sha256 或边界与锁不符（如 ${bad[0].path}：${bad[0].problem}）`);
   }
-  try { verifyRuntimeNodeModules(dir); } catch (e) { res.problems.push(e.message); }
+  try { verifyRuntimeNodeModules(dir, ROOT, rt.node); } catch (e) { res.problems.push(e.message); }
   if (!fs.existsSync(path.join(dir, 'node_modules', 'playwright-core', 'package.json'))) res.problems.push('node_modules 链接失效');
   const py = probePython(rt.python.executable);
   res.python = py ? { executable: py.executable, version: py.version, missing: missingModules(py, false) } : null;
@@ -805,7 +888,7 @@ export const command = defineCommand({
     'node tools/c-runtime.mjs sy <编号|目录名> [--still 0.5,2] [--video] [--out <目录>] [--timeout 秒] [--vendor-root <目录>]',
   ],
   description: [
-    'setup   在 out/runtime/lemo-<提交前 8 位>/ 建 Lemo 运行时（核对快照 → 复制锁里的文件 → 链接根 node_modules → 选 Python → 写 runtime.json）',
+    'setup   在 out/runtime/lemo-<提交前 8 位>/ 建 Lemo 运行时（核对快照 → 复制锁里的文件 → 链接根 node_modules 或 isolated 独立 node_modules → 选 Python → 写 runtime.json）',
     'status  只读核对运行时；--verify 逐文件重算 sha256',
     'assets  按快照里锁好的 sha256 下载采样乐器等大素材包（例：assets instruments-vcsl instruments-vsco2ce）',
     'build   重跑 casebook 还原出的作品（改写成 build.c-runtime.sh 再运行），按案例目录核对成片规格，运行记录写 out/c-runtime-run.json',

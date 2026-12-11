@@ -8,13 +8,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   resolveVendorRoot, readVendorLock, resolveVendorPackage, verifyVendorPackage,
   parseLockFile, copyLockedFiles, manifestOfFiles, pathsOverlap,
 } from '../../tools/lib/vendor.mjs';
-import { checkRestoredImports, verifyLemoRuntimeDir } from '../../tools/c-runtime.mjs';
+import { checkRestoredImports, verifyLemoRuntimeDir, verifyRuntimeNodeModules, Fail } from '../../tools/c-runtime.mjs';
 import { reuseReport } from '../../tools/compliance/lib/reuse.mjs';
 import { resolvePython } from '../../tools/env/py.mjs';
 
@@ -457,6 +458,70 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
 
     // 清理后再次通过复核
     assert.equal(verifyLemoRuntimeDir(rt, lemo, { repoRoot: ROOT }).commit, lemo.commit);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('isolated node_modules：合法独立运行时通过 verifyRuntimeNodeModules（lockSha256 + 精确版本 + 路径 containment）', () => {
+  const work = mkTmp('bm-iso-ok-');
+  try {
+    const rt = path.join(work, 'rt');
+    fs.mkdirSync(rt, { recursive: true });
+    const lock = { lockfileVersion: 3, packages: { 'node_modules/three': { version: '0.170.0' }, 'node_modules/playwright-core': { version: '1.63.0' } } };
+    const lockText = JSON.stringify(lock);
+    const lockSha256 = crypto.createHash('sha256').update(lockText).digest('hex');
+    fs.writeFileSync(path.join(rt, 'package-lock.json'), lockText);
+    for (const [name, version] of [['three', '0.170.0'], ['playwright-core', '1.63.0']]) {
+      const d = path.join(rt, 'node_modules', name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name, version }));
+    }
+    assert.doesNotThrow(() => verifyRuntimeNodeModules(rt, ROOT, { mode: 'isolated', lockSha256 }));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('isolated node_modules：篡改版本 / lockSha256 / 符号链接逃逸均 Fail-Closed 拒绝', () => {
+  const work = mkTmp('bm-iso-neg-');
+  try {
+    const rt = path.join(work, 'rt');
+    fs.mkdirSync(rt, { recursive: true });
+    const lock = { lockfileVersion: 3, packages: { 'node_modules/three': { version: '0.170.0' }, 'node_modules/playwright-core': { version: '1.63.0' } } };
+    const lockText = JSON.stringify(lock);
+    const lockSha256 = crypto.createHash('sha256').update(lockText).digest('hex');
+    fs.writeFileSync(path.join(rt, 'package-lock.json'), lockText);
+    for (const [name, version] of [['three', '0.170.0'], ['playwright-core', '1.63.0']]) {
+      const d = path.join(rt, 'node_modules', name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name, version }));
+    }
+
+    // 1) 篡改 isolated 内 three 版本 → 拒绝
+    fs.writeFileSync(path.join(rt, 'node_modules', 'three', 'package.json'), JSON.stringify({ name: 'three', version: '0.999.0' }));
+    assert.throws(
+      () => verifyRuntimeNodeModules(rt, ROOT, { mode: 'isolated', lockSha256 }),
+      e => e instanceof Fail && e.exitCode === 4 && /版本不符/.test(e.message),
+    );
+    fs.writeFileSync(path.join(rt, 'node_modules', 'three', 'package.json'), JSON.stringify({ name: 'three', version: '0.170.0' }));
+
+    // 2) 篡改 lockSha256 → 拒绝
+    assert.throws(
+      () => verifyRuntimeNodeModules(rt, ROOT, { mode: 'isolated', lockSha256: '0'.repeat(64) }),
+      e => e instanceof Fail && e.exitCode === 4 && /lockSha256/.test(e.message),
+    );
+
+    // 3) 用符号链接把 three 指到任意外部 node_modules → 拒绝
+    fs.rmSync(path.join(rt, 'node_modules', 'three'), { recursive: true, force: true });
+    const ext = path.join(work, 'ext-nm', 'three');
+    fs.mkdirSync(ext, { recursive: true });
+    fs.writeFileSync(path.join(ext, 'package.json'), JSON.stringify({ name: 'three', version: '0.170.0' }));
+    fs.symlinkSync(ext, path.join(rt, 'node_modules', 'three'), IS_WIN ? 'junction' : 'dir');
+    assert.throws(
+      () => verifyRuntimeNodeModules(rt, ROOT, { mode: 'isolated', lockSha256 }),
+      e => e instanceof Fail && e.exitCode === 4,
+    );
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

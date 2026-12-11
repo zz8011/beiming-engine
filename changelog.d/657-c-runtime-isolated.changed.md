@@ -1,0 +1,1 @@
+- `tools/c-runtime.mjs` 的 Node 依赖不再在仓库根版本与 Lemo 快照锁不一致时报错卡死：仓库根完全一致照旧链接（`mode: 'root'`），不一致时按 `isolated` 模式在运行时目录内建/验独立 `node_modules`（`lockSha256` + 精确版本 + 路径 containment，篡改、版本错配、路径穿越与符号链接逃逸一律 Fail-Closed 拒绝；`--dry-run` 只报计划不写盘不联网）；对作品画面与出片无影响。

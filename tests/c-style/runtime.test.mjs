@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { rewriteBuild, syAdapter, samplerNeeds, parse, Fail } from '../../tools/c-runtime.mjs';
+import { rewriteBuild, syAdapter, samplerNeeds, parse, Fail, nodeModulesPlan } from '../../tools/c-runtime.mjs';
 import { copyLockedFiles, manifestOfFiles } from '../../tools/lib/vendor.mjs';
 // 有超时后结束的墙钟上界（< 15 秒）：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '超时后结束的墙钟上界（< 15 秒）';
@@ -66,6 +66,40 @@ test('status：运行时不存在时退出码 3，--json 信封可解析', () =>
   const e = envOf(r);
   assert.match(e.error.code, /^env\./);
   assert.match(e.error.hint, /setup/);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('nodeModulesPlan：仓库根 three 版本与 Lemo 快照锁不一致时规划 isolated 模式而非误报阻断', () => {
+  const d = tmp(), lemoDir = path.join(d, 'lemo'), rootNm = path.join(d, 'root-nm');
+  fs.mkdirSync(lemoDir, { recursive: true });
+  fs.mkdirSync(path.join(rootNm, 'three'), { recursive: true });
+  fs.mkdirSync(path.join(rootNm, 'playwright-core'), { recursive: true });
+  const lock = { lockfileVersion: 3, packages: { 'node_modules/three': { version: '0.170.0' }, 'node_modules/playwright-core': { version: '1.63.0' } } };
+  fs.writeFileSync(path.join(lemoDir, 'package-lock.json'), JSON.stringify(lock));
+  fs.writeFileSync(path.join(rootNm, 'three', 'package.json'), JSON.stringify({ name: 'three', version: '0.187.0' }));
+  fs.writeFileSync(path.join(rootNm, 'playwright-core', 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.63.0' }));
+  const nm = nodeModulesPlan({ commit: 'c'.repeat(40) }, lemoDir, { rootNm });
+  assert.equal(nm.mode, 'isolated');
+  assert.equal(nm.lockSha256.length, 64);
+  assert.deepEqual(nm.want, { 'playwright-core': '1.63.0', three: '0.170.0' });
+  assert.equal(nm.problems.length, 1);
+  assert.match(nm.problems[0], /three/);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('nodeModulesPlan：仓库根与 Lemo 快照锁全部一致时维持 root 模式（零回归）', () => {
+  const d = tmp(), lemoDir = path.join(d, 'lemo'), rootNm = path.join(d, 'root-nm');
+  fs.mkdirSync(lemoDir, { recursive: true });
+  fs.mkdirSync(path.join(rootNm, 'three'), { recursive: true });
+  fs.mkdirSync(path.join(rootNm, 'playwright-core'), { recursive: true });
+  const lock = { lockfileVersion: 3, packages: { 'node_modules/three': { version: '0.170.0' }, 'node_modules/playwright-core': { version: '1.63.0' } } };
+  fs.writeFileSync(path.join(lemoDir, 'package-lock.json'), JSON.stringify(lock));
+  fs.writeFileSync(path.join(rootNm, 'three', 'package.json'), JSON.stringify({ name: 'three', version: '0.170.0' }));
+  fs.writeFileSync(path.join(rootNm, 'playwright-core', 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.63.0' }));
+  const nm = nodeModulesPlan({ commit: 'c'.repeat(40) }, lemoDir, { rootNm });
+  assert.equal(nm.mode, 'root');
+  assert.deepEqual(nm.problems, []);
+  assert.deepEqual(nm.have, nm.want);
   fs.rmSync(d, { recursive: true, force: true });
 });
 
