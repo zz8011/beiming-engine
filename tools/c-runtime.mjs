@@ -334,11 +334,25 @@ export function publishRuntime(stage, dir, existed, { chownSync = fs.chownSync }
         }
         if (stageStat.gid === oldStat.gid) {
           // 继承 0o3777：保留 sticky/setgid 与 rwx，剔除 setuid；chmod 后没保住 sticky 就回退 0700，绝不放开组/他写位
+          // 回退/确认失败必须在任何目录替换前中止：stage 权限无法确认安全时绝不顶替旧目录发布，旧目录与内容原样不动（上层 finally 清理 stage）
           const sticky = (oldStat.mode & 0o1000) !== 0;
-          try { fs.chmodSync(stage, oldStat.mode & 0o3777); } catch { /* chmod 失败则维持 0700 */ }
-          if (sticky && ((fs.lstatSync(stage).mode & 0o1000) === 0)) { try { fs.chmodSync(stage, 0o700); } catch { /* 尽力而为 */ } }
+          let inherited = true;
+          try { fs.chmodSync(stage, oldStat.mode & 0o3777); } catch { inherited = false; /* chmod 失败则维持 0700 */ }
+          if (sticky && ((fs.lstatSync(stage).mode & 0o1000) === 0)) {
+            // 继承后没保住 sticky：stage 实际位不可确认，必须能回退到已知安全的 0700；
+            // 继承 chmod 本身已失败说明 chmod 通道坏了，回退同样不可能成功，无法确认安全 → 中止（旧目录未动）
+            if (inherited) {
+              try { fs.chmodSync(stage, 0o700); } catch (error) {
+                throw new Fail(3, `旧运行时目录带 sticky 位但 chmod 未保住，回退 0700 也失败，无法确认安全权限，已中止发布（旧目录未动）：${error.message}`, '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+              }
+            } else {
+              throw new Fail(3, '旧运行时目录带 sticky 位，但继承 chmod 失败且 stage 仍是 0700，无法确认安全权限，已中止发布（旧目录未动）', '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+            }
+          }
         } else {
-          try { fs.chmodSync(stage, 0o700); } catch { /* 尽力而为 */ }
+          try { fs.chmodSync(stage, 0o700); } catch (error) {
+            throw new Fail(3, `运行时 stage 属组与旧目录不同且回退 0700 失败，无法确认安全权限，已中止发布（旧目录未动）：${error.message}`, '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+          }
         }
       }
     }
