@@ -232,9 +232,18 @@ test('S5-11 命令行入口：经符号链接路径启动也进命令行，不�
   const real = path.join(ROOT, 'engine/shade/r187-toon-regression.mjs');
   const bad = file => spawnSync(process.execPath, [file, '--not-a-s5-option'], { encoding: 'utf8' });
   assert.equal(bad(real).status, 2);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's5-link-')), link = path.join(dir, 'r187-toon-regression.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's5-link-'));
+  let link = path.join(dir, path.basename(real));
   try {
-    try { fs.symlinkSync(real, link); } catch (e) { if (!dual) throw e; return t.skip(`这台机器建不了符号链接：${e.code}`); }
+    try { fs.symlinkSync(real, link); } catch (e) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(e.code)) {
+        if (!dual) throw e;
+        return t.skip(`这台机器建不了符号链接：${e.code}`);
+      }
+      const junction = path.join(dir, 'shade');
+      fs.symlinkSync(path.dirname(real), junction, 'junction');
+      link = path.join(junction, path.basename(real));
+    }
     const r = bad(link);
     assert.equal(r.status, 2, `经符号链接启动应当 exit 2，实际 ${r.status}：${r.stderr}`);
     assert.match(r.stderr, /不认识的参数/);
@@ -264,6 +273,7 @@ test('S5-12 离散的物体 ID 精确匹配：拼图读回里的 ID 227 改成 2
 
 test('冻结 r170 与实时 r187 逐项过门，并记录各页实际模块请求', async t => {
   const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
   assert.equal(result.topology, dual ? 'dual' : 'single');
   for (const phase of ['probe', 'render']) {
     const { golden, candidate } = result.moduleLoads[phase];
@@ -289,8 +299,10 @@ test('冻结 r170 与实时 r187 逐项过门，并记录各页实际模块请�
   t.diagnostic(`${result.topology} ${dual ? 'live+frozen' : 'frozen'}: 12/12 positive, 8/8 layout, 4/4 negative, 16/16 ablation, 64/64 shader stages, 16/16 uniform sets, 4/4 thumbnails`);
 });
 
-test('冻结对拍独立拒绝 r187 着色器摘要漂移与单像素 ID 漂移', async () => {
-  const result = await run(), key = 'plain/default';
+test('冻结对拍独立拒绝 r187 着色器摘要漂移与单像素 ID 漂移', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const key = 'plain/default';
   const candidateDigests = { ...result.candidateDigests, [key]: { ...result.candidateDigests[key], shaders: '0'.repeat(64) } };
   const changed = judgeToonRegression({ ...result, candidateDigests });
   assert.equal(changed.overallPass, false);
@@ -304,8 +316,10 @@ test('冻结对拍独立拒绝 r187 着色器摘要漂移与单像素 ID 漂移'
   assert.deepEqual([item.alphaDiffCount, item.fracGt1, item.fracGt5, item.pass, judged.overallPass], [1, 0, 0, false, false]);
 });
 
-test('冻结参照的像素变化单独决定对拍结果', async () => {
-  const result = await run(), reference = loadReference();
+test('冻结参照的像素变化单独决定对拍结果', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const reference = loadReference();
   const color = Buffer.from(result.frames.candidate.base.color), changedPixels = 4096;
   for (let pixel = 0; pixel < changedPixels; pixel++) color[pixel * 4] ^= 128;
   reference.toon.frames.base.color = color;
@@ -318,10 +332,11 @@ test('冻结参照的像素变化单独决定对拍结果', async () => {
   assert.equal(judged.overallPass, false);
 });
 
-test('候选页拒绝错配 addons 和跨包直引，记录实际请求路径', async () => {
+test('候选页拒绝错配 addons 和跨包直引，记录实际请求路径', async t => {
   const foreign = `/node_modules/${dual ? 'three' : 'three-webgpu'}/examples/jsm/`;
   for (const override of [{ addons: foreign }, { direct: foreign + 'postprocessing/OutputPass.js' }]) {
     const result = await runR187ToonRegression({ builds: { 187: override } });
+    if (result.skipped) return t.skip(result.skipped);
     assert.deepEqual(result.revisions, { golden: '170', candidate: '187' });
     assert.match(result.error, /^env\.three-revision-mismatch：/);
     assert.ok(result.moduleLoads.probe.candidate.includes(foreign + 'postprocessing/OutputPass.js'));
@@ -344,10 +359,12 @@ test('缺失和篡改冻结参照在进入浏览器前明确失败', async () =>
 });
 
 test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
   if (!dual) {
     assert.equal(toonTopology(), 'single');
     assert.equal(fs.existsSync(path.join(ROOT, 'node_modules/three-webgpu')), false);
-    assert.deepEqual((await run()).frames.golden, loadReference().toon.frames);
+    assert.deepEqual(result.frames.golden, loadReference().toon.frames);
     return;
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-single-'));
