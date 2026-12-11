@@ -5,9 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
-import { isMain } from '../lib/cli.mjs';
+import { isMain, parseNodeArgs } from '../lib/cli.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DEFAULT_MANIFEST = path.join(ROOT, 'docs/quality/three-regression-reference.json');
@@ -368,7 +367,7 @@ export async function capture(manifestPath = DEFAULT_MANIFEST, sourceRoot = ROOT
 }
 
 if (isMain(import.meta.url)) {
-  const { positionals, values } = parseArgs({ allowPositionals: true, options: { manifest: { type: 'string' }, 'source-root': { type: 'string' } } });
+  const { positionals, values } = parseNodeArgs(process.argv.slice(2), { allowPositionals: true, options: { manifest: { type: 'string' }, 'source-root': { type: 'string' } } });
   assert(positionals.length === 1 && ['capture', 'verify'].includes(positionals[0]), 'usage: capture|verify [--manifest PATH] [--source-root CHECKOUT]');
   const summary = positionals[0] === 'capture' ? await capture(values.manifest, values['source-root']) : verify(values.manifest);
   console.log(`${summary.items} items, ${summary.compressedBytes} compressed bytes, ${summary.rawBytes} raw bytes`);
