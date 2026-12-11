@@ -1,0 +1,1 @@
+- 修复金标准采集 `tools/baseline/lib/worker.mjs` 调用 `openFilm` 时遗漏透传 `spec.gpu`：现在显式传 `gpu: spec.gpu`，命令行 `--gpu software-ok` 在 SwiftShader 软件渲染下不再被内层默认 `required` 拒绝；显式 `--gpu required` 仍优先于继承的 `BEIMING_GPU=software-ok` 保持 Fail-Closed 拒绝。对作品画面零影响。

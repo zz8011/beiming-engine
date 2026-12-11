@@ -391,6 +391,35 @@ function sandboxRepo() {
   return { d, git, golden: path.join(d, 'tools/baseline/golden.mjs') };
 }
 
+// GPU 策略透传回归（Item #657）：worker.mjs 必须把 CLI 解析出的 spec.gpu 透传给 openFilm。
+// 正向：清空继承的 BEIMING_GPU，仅靠 --gpu software-ok 在 SwiftShader 下放行；反向：继承 BEIMING_GPU=software-ok
+// 但显式 --gpu required 仍 Fail-Closed 拒绝。spawn 时严格隔离 BEIMING_GPU：不显式设置就删除，只靠命令行 --gpu 起作用。
+function runGpuIsolated(golden, args, { env = {}, cwd }) {
+  const e = { ...process.env, ...env };
+  if (!('BEIMING_GPU' in env)) delete e.BEIMING_GPU;
+  const r = spawnSync(process.execPath, [golden, ...args], { cwd, encoding: 'utf8', env: e, timeout: 300000 });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+test('GPU 策略透传：清空 BEIMING_GPU、仅 --gpu software-ok 也在 SwiftShader 下打开（worker.mjs 透传 spec.gpu，不误报 required）', { skip: !browserOk && '没装无头浏览器' }, () => {
+  const { d, golden } = sandboxRepo();
+  try {
+    const ok = runGpuIsolated(golden, ['capture', '--set', 'fixtures', '--gpu', 'software-ok', '--json'], { env: { BEIMING_ANGLE: 'swiftshader' }, cwd: d });
+    assert.equal(ok.code, 0, ok.err);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('GPU 策略 Fail-Closed：继承 BEIMING_GPU=software-ok 但显式 --gpu required 时软件渲染仍明确拒绝', { skip: !browserOk && '没装无头浏览器' }, () => {
+  const { d, golden } = sandboxRepo();
+  try {
+    const no = runGpuIsolated(golden, ['capture', '--set', 'fixtures', '--gpu', 'required', '--json'], { env: { BEIMING_ANGLE: 'swiftshader', BEIMING_GPU: 'software-ok' }, cwd: d });
+    assert.equal(no.code, 3, `继承 BEIMING_GPU=software-ok 时 --gpu required 应以退出码 3 拒绝：\nstdout=${no.out}\nstderr=${no.err}`);
+    const noEnv = envelope(no.out);
+    assert.equal(noEnv.exitCode, 3);
+    assert.equal(noEnv.error.code, 'env.software-fallback');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
 test('候选 → 审批：capture --platform 写待审批候选（不参与比对），approve 按像素路径摘要核对后转正，之后 compare 逐像素一致', { skip: !browserOk && '没装无头浏览器' }, () => {
   const { d, git, golden } = sandboxRepo();
   const g = args => run(golden, [...args, '--gpu', gpuEnv, '--json'], { cwd: d });
