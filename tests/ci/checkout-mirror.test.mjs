@@ -46,13 +46,21 @@ function snapshot(dir) {
   return entries;
 }
 
-for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset']) {
+function fixtureEnv(extra = {}) {
+  const inherited = Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'));
+  return { ...Object.fromEntries(inherited), GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', ...extra };
+}
+
+function command(bin, args, cwd, extra) {
+  return execFileSync(bin, args, { cwd, env: fixtureEnv(extra), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+const git = (cwd, ...args) => command('git', args, cwd);
+
+for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset', 'shallow-mirror', 'promisor-mirror']) {
   test(`real Git checkout with ${mode} mirror scenario`, { skip: process.platform === 'win32' && 'Linux runner shell contract' }, t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-mirror-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_ALTERNATE_OBJECT_DIRECTORIES: '' };
-    const command = (bin, args, cwd, extra = {}) => execFileSync(bin, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    const git = (cwd, ...args) => command('git', args, cwd);
     const source = path.join(root, 'source');
     const mirror = path.join(root, 'read only.git');
     const work = path.join(root, 'workspace');
@@ -65,10 +73,14 @@ for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset'])
     fs.mkdirSync(path.join(source, 'tests/ci'), { recursive: true });
     const probeFile = 'tests/ci/gate-legs.mjs';
     fs.writeFileSync(path.join(source, probeFile), 'cached content');
+    if (mode === 'shallow-mirror') git(source, 'commit', '--allow-empty', '-m', 'ancestor');
     git(source, 'add', probeFile);
     git(source, 'commit', '-m', 'base');
     git(source, 'tag', 'base');
-    git(root, 'clone', '--bare', '--no-local', source, mirror);
+    const cloneOptions = { 'shallow-mirror': ['--depth=1'], 'promisor-mirror': ['--filter=blob:none'] }[mode] ?? [];
+    git(root, 'clone', '--bare', '--no-local', ...cloneOptions, source, mirror);
+    if (mode === 'shallow-mirror') assert.equal(git(mirror, 'rev-parse', '--is-shallow-repository'), 'true');
+    if (mode === 'promisor-mirror') assert.ok(fs.readdirSync(path.join(mirror, 'objects/pack')).some(name => name.endsWith('.promisor')));
     command('chmod', ['-R', 'a-w', mirror], root);
     const before = snapshot(mirror);
     try {
@@ -101,6 +113,11 @@ for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset'])
       assert.equal(git(work, 'rev-parse', 'HEAD'), sha);
       assert.equal(git(work, 'rev-parse', '--is-shallow-repository'), String(!full));
       if (full) assert.equal(git(work, 'rev-parse', 'base'), git(source, 'rev-parse', 'base'));
+      if (mode === 'shallow-mirror') assert.equal(git(work, 'rev-list', '--count', 'HEAD'), '3');
+      if (mode === 'promisor-mirror') {
+        assert.equal(fs.readFileSync(path.join(work, probeFile), 'utf8'), 'cached content');
+        assert.equal(fs.readFileSync(path.join(work, 'change'), 'utf8'), 'post-mirror change');
+      }
       assert.equal(fs.existsSync(path.join(work, 'change')), mode !== 'sparse');
       assert.equal(git(work, 'show', `HEAD:${probeFile}`), 'cached content');
       const alternates = path.join(work, '.git/objects/info/alternates');
@@ -109,12 +126,12 @@ for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset'])
       if (hit) {
         assert.equal(fs.readFileSync(alternates, 'utf8').trim(), outputs.objects, 'record 步骤应把镜像对象目录写进 alternates');
         // alternates 文件让后续没有环境变量的 Git 进程继续复用对象（checkout 自身是否已惰性补一份副本不影响此断言）。
-        const viaAlternates = spawnSync('git', ['cat-file', '-e', blob], { cwd: work, env });
+        const viaAlternates = spawnSync('git', ['cat-file', '-e', blob], { cwd: work, env: fixtureEnv() });
         assert.equal(viaAlternates.status, 0, 'alternates 文件应让后续 Git 进程解析镜像对象');
         // 仅完整历史 fetch 走 alternates 引用协商：镜像已有对象不应落到本地对象库（浅/稀疏的 blob:none checkout 可能按需补一份，不在此断言）。
         if (full) {
           fs.unlinkSync(alternates);
-          const local = spawnSync('git', ['-c', 'protocol.allow=never', 'cat-file', '-e', blob], { cwd: work, env });
+          const local = spawnSync('git', ['-c', 'protocol.allow=never', 'cat-file', '-e', blob], { cwd: work, env: fixtureEnv() });
           assert.notEqual(local.status, 0, 'full fetch 应复用镜像对象而不下载重复副本');
         }
       }
@@ -124,3 +141,29 @@ for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset'])
     }
   });
 }
+
+test('fixture git add preserves an external GIT_INDEX_FILE inherited from a hook', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-index-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const external = path.join(root, 'external');
+  const fixture = path.join(root, 'fixture');
+  git(root, 'init', external);
+  git(root, 'init', fixture);
+  fs.writeFileSync(path.join(external, 'sentinel'), 'already staged');
+  git(external, 'add', 'sentinel');
+  for (const dir of [external, fixture]) fs.writeFileSync(path.join(dir, 'probe'), 'fixture entry');
+  const gitDir = path.join(external, '.git');
+  const index = path.join(gitDir, 'index');
+  const digest = () => createHash('sha256').update(fs.readFileSync(index)).digest('hex');
+  const before = digest();
+  const original = process.env;
+  try {
+    process.env = { ...original, GIT_INDEX_FILE: index, GIT_DIR: gitDir, GIT_WORK_TREE: external };
+    git(fixture, 'add', 'probe');
+  } finally {
+    process.env = original;
+  }
+  assert.equal(digest(), before);
+  assert.equal(git(external, 'ls-files'), 'sentinel');
+  assert.equal(git(fixture, 'ls-files'), 'probe');
+});

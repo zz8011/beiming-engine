@@ -111,12 +111,27 @@ env:
   # 检出前尚无仓内脚本。只在两组 Linux 自托管 runner 上执行这两段固定脚本。
   CI_MIRROR_PROBE: |
     mirror=${CI_GIT_MIRROR_DIR:-}
-    if [[ "$mirror" != /* || "$mirror" == *[[:cntrl:]:]* || ! -r "$mirror/objects" ]] ||
-       [[ $(git -c safe.directory="$mirror" --git-dir="$mirror" rev-parse --is-bare-repository 2>/dev/null) != true ]] ||
-       ! git -c safe.directory="$mirror" --git-dir="$mirror" cat-file -e 'HEAD^{tree}' 2>/dev/null; then
+    ordinary_checkout() {
       echo 'git mirror unavailable; using ordinary checkout'
       exit 0
+    }
+    mirror_git() { git -c safe.directory="$mirror" --git-dir="$mirror" "$@"; }
+    case "$mirror" in
+      *[[:cntrl:]:]*) ordinary_checkout ;;
+      /*) ;;
+      *) ordinary_checkout ;;
+    esac
+    [ -r "$mirror/objects" ] && [ ! -e "$mirror/shallow" ] || ordinary_checkout
+    [ "$(mirror_git rev-parse --is-bare-repository 2>/dev/null)" = true ] || ordinary_checkout
+    [ "$(mirror_git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || ordinary_checkout
+    if mirror_git config --get extensions.partialclone >/dev/null 2>&1 ||
+       mirror_git config --get-regexp '^remote\..*\.promisor$' >/dev/null 2>&1; then
+      ordinary_checkout
     fi
+    for pack in "$mirror"/objects/pack/*.promisor; do
+      [ ! -e "$pack" ] || ordinary_checkout
+    done
+    mirror_git cat-file -e 'HEAD^{tree}' 2>/dev/null || ordinary_checkout
     printf 'objects=%s/objects\nstart=%s\n' "$mirror" "$(date +%s)" >> "$GITHUB_OUTPUT"
   CI_MIRROR_RECORD: |
     # checkout 已完成清理并建立实际 .git；将临时对象路径留给后续没有 checkout 环境变量的 Git 进程。
