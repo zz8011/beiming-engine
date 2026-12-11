@@ -32,9 +32,12 @@ const inventory = new Map([
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = value => sha(JSON.stringify(value));
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
-// 单 fd + O_NOFOLLOW 读普通文件：先拒符号链接、再核类型、从 fd 读，消除 lstat→readFile 之间被换成链接的 TOCTOU。
+// 离线参照的 manifest 是冻结 JSON（实测 ~11 KB），给 1 MB 上限：在 readFileSync 之前按 st.size 拦下超大/损坏文件，避免先整块读进内存。
+const MANIFEST_MAX_BYTES = 1_000_000;
+// 单 fd + O_NOFOLLOW 读普通文件：先拒符号链接、再核类型、在 readFileSync 之前用 st.size 校验预期/上限字节，最后从 fd 读，
+// 消除 lstat→readFile 之间被换成链接的 TOCTOU，也避免超大或损坏的 blob 先被整块读进内存再判大小。
 // Windows 没有 O_NOFOLLOW（?? 0），打开前先 lstatSync 拒最后一级符号链接；打开后 fstatSync 仍再核一次类型。
-function openRegularFile(file, { encoding } = {}) {
+function openRegularFile(file, { encoding, expectedSize, maxBytes, label } = {}) {
   const nofollow = fs.constants.O_NOFOLLOW ?? 0;
   if (!nofollow) {
     const pre = fs.lstatSync(file);
@@ -45,7 +48,9 @@ function openRegularFile(file, { encoding } = {}) {
     fd = fs.openSync(file, fs.constants.O_RDONLY | nofollow);
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new Error(`拒绝符号链接或非普通文件：${file}`);
-    return { size: stat.size, data: fs.readFileSync(fd, encoding) };
+    if (expectedSize !== undefined) assert.equal(stat.size, expectedSize, `${label} blob type or size`);
+    if (maxBytes !== undefined) assert(stat.size <= maxBytes, `${label} size budget`);
+    return fs.readFileSync(fd, encoding);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
@@ -148,7 +153,7 @@ function unpack(entry, compressed) {
  * preserves the 16 post-onBeforeCompile anchor cases. Every call returns independent buffers.
  */
 export function loadReference(manifestPath = DEFAULT_MANIFEST) {
-  const manifest = JSON.parse(openRegularFile(manifestPath, { encoding: 'utf8' }).data);
+  const manifest = JSON.parse(openRegularFile(manifestPath, { encoding: 'utf8', maxBytes: MANIFEST_MAX_BYTES, label: 'manifest' }));
   const totals = validateManifest(manifest);
   const root = fs.realpathSync(path.resolve(path.dirname(manifestPath), '../..'));
   const store = path.resolve(root, STORE);
@@ -156,9 +161,7 @@ export function loadReference(manifestPath = DEFAULT_MANIFEST) {
   const result = { manifest, ...totals, toon: { frames: { base: {}, idref: {} }, thumb: {} }, look: { frames: { base: {} } } };
   for (const entry of manifest.entries) {
     const file = path.join(store, entry.file);
-    const { size, data } = openRegularFile(file);
-    assert(size === entry.compressedByteLength, `${entry.id} blob type or size`);
-    const raw = unpack(entry, data);
+    const raw = unpack(entry, openRegularFile(file, { expectedSize: entry.compressedByteLength, label: entry.id }));
     const [scene, group, name] = entry.id.split('.');
     if (entry.dtype === 'json-utf8') {
       result[scene][group] = decodeEvidence(entry.id, raw);

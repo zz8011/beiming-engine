@@ -134,6 +134,12 @@ rejects('dropping a required pass is rejected', ({ manifest }) => { manifest.ent
 rejects('duplicating a pass cannot satisfy the count', ({ manifest }) => { manifest.entries[1] = manifest.entries[0]; }, /complete inventory/);
 rejects('missing metadata fails schema validation', (sample, entry) => { delete entry.compressedByteLength; }, /toon.base.color/);
 rejects('compressed length has to match the file', (sample, entry) => { entry.compressedByteLength++; }, /blob type or size/);
+rejects('an oversized blob is rejected before reading', ({ store }, entry) => {
+  fs.appendFileSync(path.join(store, entry.file), Buffer.alloc(8));
+}, /blob type or size/);
+rejects('an oversized manifest is rejected before parsing', ({ manifest }) => {
+  manifest._pad = 'x'.repeat(1_100_000);
+}, /manifest size budget/);
 
 function replaceCompressed(store, entry, bytes) {
   fs.writeFileSync(path.join(store, entry.file), bytes);
