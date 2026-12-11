@@ -7,7 +7,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
-import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
+import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
+import { createServer, resolveRequest } from '../render/lib/server.mjs';
 import { loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
 import { inject, quantizeShadow } from './patch.js';
@@ -316,6 +317,27 @@ test('冻结对拍独立拒绝 r187 着色器摘要漂移与单像素 ID 漂移'
   assert.deepEqual([item.alphaDiffCount, item.fracGt1, item.fracGt5, item.pass, judged.overallPass], [1, 0, 0, false, false]);
 });
 
+test('显式拓扑离线重判和冻结参照都要求完整的浏览器材质摘要', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const { checkGolden } = await import('./r187-toon-regression.golden.mjs');
+  const reference = loadReference(), { candidateDigests, ...input } = result;
+  const { 'plain/default': sample, ...partial } = candidateDigests;
+  const contract = { name: 'TypeError', message: /contract\.candidateDigests.*16/ };
+  for (const topology of ['dual', 'single']) {
+    assert.throws(() => judgeToonRegression({ ...input, topology }, reference), contract);
+    assert.throws(() => judgeToonRegression({ ...input, topology, candidateDigests: partial }, reference), contract);
+  }
+  const check = evidence => checkGolden(input.frames.candidate.base.color, QW * 2, reference.toon, evidence);
+  for (const invalid of [undefined, null, [], 'digest', partial, Object.create(candidateDigests)]) {
+    assert.throws(() => check(invalid), contract);
+  }
+  for (const invalid of [null, 'digest', { shaders: sample.shaders }, { ...sample, shaders: '' }, { ...sample, uniforms: 'z'.repeat(64) }]) {
+    assert.throws(() => check({ ...partial, 'plain/default': invalid }), contract);
+  }
+  assert.equal(check(candidateDigests).pass, true);
+});
+
 test('冻结参照的像素变化单独决定对拍结果', async t => {
   const result = await run();
   if (result.skipped) return t.skip(result.skipped);
@@ -339,9 +361,66 @@ test('候选页拒绝错配 addons 和跨包直引，记录实际请求路径', 
     if (result.skipped) return t.skip(result.skipped);
     assert.deepEqual(result.revisions, { golden: '170', candidate: '187' });
     assert.match(result.error, /^env\.three-revision-mismatch：/);
-    assert.ok(result.moduleLoads.probe.candidate.includes(foreign + 'postprocessing/OutputPass.js'));
+    const probe = foreign + 'postprocessing/OutputPass.js';
+    assert.ok(result.moduleLoads.probe.candidate.includes(probe));
+    if (dual) assert.ok(result.moduleLoads.probe.candidate.includes(`outside-package: ${probe}`));
     assert.equal(result.overallPass, false);
   }
+});
+
+const probeBase = 'http://localhost/';
+function moduleProbe(server, pkg) {
+  const prefix = `/node_modules/${pkg}/`, modules = trackToonModules(server, probeBase, prefix);
+  for (const item of ['build/three.module.js', 'examples/jsm/postprocessing/OutputPass.js']) {
+    modules.request(new URL(prefix + item, probeBase).href);
+  }
+  assert.equal(modules.result().pass, true);
+  return modules;
+}
+
+test('模块请求按解码后的路径段判包，错误编码也记录为失败', () => {
+  const server = createServer({ root: ROOT }), foreign = dual ? 'three' : 'three-webgpu';
+  const path = `/node_modules/${foreign}/fixture.txt`;
+  for (const [pathname, recorded] of [
+    [`/%2fnode_modules/${foreign}/fixture.txt`, path],
+    [`/NODE_MODULES//${foreign.toUpperCase()}%2Ffixture.txt`, path],
+    [`/node_modules/${candidatePackage}/bad%`, `invalid-url: /node_modules/${candidatePackage}/bad%`],
+  ]) {
+    const modules = moduleProbe(server, candidatePackage);
+    try {
+      modules.request(new URL(pathname, probeBase).href);
+      assert.equal(modules.result().pass, false);
+      assert.ok(modules.result().moduleLoads.includes(recorded));
+    } finally { modules.stop(); }
+  }
+});
+
+test('静态响应以真实包根判界，允许外层 junction 并拒绝包内指向相邻包的链接', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-roots-'));
+  try {
+    const root = path.join(dir, 'site'), deps = path.join(dir, 'deps');
+    const own = path.join(deps, 'three'), other = path.join(deps, 'three-webgpu');
+    for (const item of [root, own, other]) fs.mkdirSync(item, { recursive: true });
+    for (const item of [own, other]) fs.writeFileSync(path.join(item, 'fixture.txt'), 'fixture');
+    fs.symlinkSync(deps, path.join(root, 'node_modules'), 'junction');
+    fs.symlinkSync(other, path.join(own, 'linked'), 'junction');
+    let response;
+    const modules = moduleProbe({ root, onRequest(fn) { response = fn; return () => { response = null; }; } }, 'three');
+    const observe = (url, expectedFile) => {
+      const { file, status } = resolveRequest(fs.realpathSync(root), url, [fs.realpathSync(root), fs.realpathSync(deps)]);
+      assert.equal(status, undefined);
+      assert.equal(file, fs.realpathSync(expectedFile));
+      response({ url, status: 200, file });
+    };
+    try {
+      observe('/node_modules/three/fixture.txt', path.join(own, 'fixture.txt'));
+      assert.equal(modules.result().pass, true);
+      const url = '/node_modules/three/linked/fixture.txt';
+      observe(url, path.join(other, 'fixture.txt'));
+      assert.equal(modules.result().pass, false);
+      assert.ok(modules.result().moduleLoads.includes(`outside-package: ${url}`));
+    } finally { modules.stop(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('缺失和篡改冻结参照在进入浏览器前明确失败', async () => {
@@ -367,8 +446,12 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     assert.deepEqual(result.frames.golden, loadReference().toon.frames);
     return;
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-single-'));
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-single-'));
   try {
+    const dir = path.join(sandbox, 'site'), deps = path.join(sandbox, 'deps');
+    fs.mkdirSync(dir);
+    fs.mkdirSync(deps);
+    fs.symlinkSync(deps, path.join(dir, 'node_modules'), 'junction');
     for (const item of ['engine/shade', 'engine/render/lib', 'tools/lib/cli.mjs', 'tools/baseline/regression-reference.mjs',
       'docs/quality/r187-toon-regression.json', 'docs/quality/r187-toon-regression.md', manifestFile, store]) {
       fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });
@@ -388,7 +471,10 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     assert.match(child.stdout, /# skipped 0\b/);
     const counts = child.stdout.match(/single frozen: 12\/12 positive[^\n]*/);
     assert.ok(counts, child.stdout);
-    t.diagnostic(`${counts[0]} (${child.stdout.match(/# pass (\d+)/)[1]} tests, 0 skipped)`);
+    const total = Number(child.stdout.match(/^# tests (\d+)$/m)?.[1]);
+    const passed = Number(child.stdout.match(/^# pass (\d+)$/m)?.[1]);
+    assert.ok(total > 0 && passed === total, child.stdout);
+    t.diagnostic(`${counts[0]} (${total} tests, ${passed} pass, 0 fail, 0 skipped)`);
     const alias = path.join(dir, 'node_modules/three-webgpu');
     fs.mkdirSync(alias);
     assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three-webgpu /);
@@ -400,5 +486,5 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     lock.packages['node_modules/three'].version = '0.170.0';
     fs.writeFileSync(lockFile, JSON.stringify(lock));
     assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three /);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(sandbox, { recursive: true, force: true }); }
 });

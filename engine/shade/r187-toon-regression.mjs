@@ -120,32 +120,63 @@ const revisionError = r => r.golden === '170' && r.candidate === '187' ? null
 // 法线 / ID 通道 alpha 里的物体 / 实例 ID（toon.js 的 passGlsl 同一条公式）
 const idByte = (id, inst) => Math.round(255 * ((id * 0.7548776662 + inst * 0.5698402910 + 0.137) % 1));
 
-async function shoot(browser, base, rev, names, warnings, prefix) {
+function modulePath(pathname) {
+  let segments;
+  try { segments = decodeURIComponent(pathname).split('/').filter(Boolean); }
+  catch { return `invalid-url: ${pathname}`; }
+  const [dir, pkg, ...rest] = segments;
+  if (dir?.toLowerCase() !== 'node_modules') return null;
+  return '/' + ['node_modules', pkg?.toLowerCase(), ...rest].join('/');
+}
+
+function within(root, file) {
+  const rel = path.relative(root, file);
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+export function trackToonModules(server, base, prefix) {
+  const requests = new Set(), origin = new URL(base).origin;
+  const modulesRoot = fs.realpathSync(path.join(server.root, 'node_modules'));
+  const packageRoot = fs.realpathSync(path.join(server.root, prefix));
+  const stop = server.onRequest(({ url, status, file }) => {
+    if (!file || (status !== 200 && status !== 206) || within(packageRoot, file)) return;
+    const pathname = url.split(/[?#]/, 1)[0];
+    if (within(modulesRoot, file) || modulePath(pathname)) requests.add(`outside-package: ${pathname}`);
+  });
+  return {
+    stop,
+    request(href) {
+      const url = new URL(href);
+      const load = url.origin === origin ? modulePath(url.pathname) : url.href;
+      if (load !== null) requests.add(load);
+    },
+    result() {
+      const moduleLoads = [...requests].sort();
+      const pass = requests.has(prefix + CORE) && requests.has(prefix + ADDONS + PROBE) && moduleLoads.every(url => url.startsWith(prefix));
+      return { moduleLoads, pass };
+    },
+  };
+}
+
+async function shoot(browser, server, base, rev, names, warnings, prefix) {
   const page = await browser.newPage({ viewport: { width: 640, height: 480 }, deviceScaleFactor: 1 });
+  let modules;
   try {
-    const requests = new Set(), origin = new URL(base).origin;
-    page.on('request', request => {
-      const url = new URL(request.url());
-      if (url.origin !== origin) requests.add(url.href);
-      else {
-        let pathname;
-        try { pathname = decodeURIComponent(url.pathname); } catch { requests.add(url.pathname); return; }
-        if (pathname.startsWith('/node_modules/')) requests.add(pathname);
-      }
-    });
+    modules = trackToonModules(server, base, prefix);
+    page.on('request', request => modules.request(request.url()));
     page.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !READBACK_STALL.test(m.text())) warnings.push(`r${rev}: ${m.text().slice(0, 240)}`); });
     await page.goto(`${base}__s5__/${rev}?v=${names.join(',')}`, { waitUntil: 'commit' });
     await page.waitForFunction(() => window.RESULT !== undefined, null, { timeout: 300000 });   // 软件渲染（CI 的 SwiftShader）下编译着色器慢
     const r = await page.evaluate(() => window.RESULT);
-    r.moduleLoads = [...requests].sort();
-    if (r.revision !== String(rev) || !requests.has(prefix + CORE) || !requests.has(prefix + ADDONS + PROBE) ||
-        r.moduleLoads.some(url => !url.startsWith(prefix))) {
+    const { moduleLoads, pass } = modules.result();
+    r.moduleLoads = moduleLoads;
+    if (r.revision !== String(rev) || !pass) {
       return { ...r, error: `env.three-revision-mismatch：r${rev} 页实报 r${r.revision}，模块请求 ${r.moduleLoads.join(', ')}` };
     }
     if (r.error) throw new Error(`r${rev} 页面出错：${r.error}`);
     for (const f of Object.values(r.frames)) for (const k of Object.keys(f)) f[k] = Buffer.from(f[k], 'base64');
     return r;
-  } finally { await page.close(); }
+  } finally { modules?.stop(); await page.close(); }
 }
 
 export async function runR187ToonRegression({ builds, manifestPath } = {}) {
@@ -169,7 +200,7 @@ export async function runR187ToonRegression({ builds, manifestPath } = {}) {
   try {
     try { browser = await launchBrowser(); } catch (e) { if (dual && SKIP_CODES.includes(e.code)) return { skipped: `${e.code}：${e.message}` }; throw e; }
     const { url } = await server.listen(0);
-    const capture = (rev, names) => shoot(browser, url, rev, names, rev === 999 ? unknown : warnings, prefixes[rev]);
+    const capture = (rev, names) => shoot(browser, server, url, rev, names, rev === 999 ? unknown : warnings, prefixes[rev]);
     const offline = { revision: reference.manifest.revision, gpu: reference.manifest.platform.webglRenderer, frames: reference.toon.frames, moduleLoads: [] };
     const moduleLoads = {};
     let golden, cand, revisions;

@@ -110,8 +110,22 @@ export function thumbDiff(a, b) {
   return { maxBlockDiff: max, meanBlockDiff, pass: max <= THUMB_GATE.maxBlockDiff && meanBlockDiff <= THUMB_GATE.meanBlockDiff };
 }
 
-export function checkGolden(rgba, width, reference = THREE.REVISION === '187' ? baseline.loadReference().toon : undefined, now = shaderDigests()) {
+const plainRecord = value => value !== null && typeof value === 'object' &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const sha256 = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+export function checkGolden(rgba, width, reference = THREE.REVISION === '187' ? baseline.loadReference().toon : undefined, now) {
   const frozen = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  if (reference) {
+    const keys = Object.keys(frozen.shaders);
+    if (!plainRecord(now) || Object.keys(now).length !== keys.length || !keys.every(key =>
+      Object.hasOwn(now, key) && plainRecord(now[key]) && ['shaders', 'uniforms'].every(field =>
+        Object.hasOwn(now[key], field) && sha256(now[key][field])))) {
+      throw new TypeError(`contract.candidateDigests：需要浏览器实采的 ${keys.length} 组着色器和 uniform SHA-256 摘要`);
+    }
+  } else if (now === undefined) {
+    now = shaderDigests();
+  }
   const expected = reference ? expectedR187(reference.materials) : frozen.shaders;
   const keys = [...new Set([...Object.keys(frozen.shaders), ...Object.keys(expected), ...Object.keys(now)])];
   const shadersChanged = keys.flatMap(key => ['shaders', 'uniforms'].filter(field =>
