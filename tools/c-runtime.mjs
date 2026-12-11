@@ -49,6 +49,7 @@ import {
 import { resolvePython } from './env/py.mjs';
 import { findSh, shFix } from './env/lib/sh.mjs';
 import { ffmpegBins } from './env/lib/ffmpeg.mjs';
+import { npmInvocation } from './env/lib/proc.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = { lemo: 'cases/vendor/lemo-opuscar', sy: 'cases/vendor/sy-style-100' };
@@ -260,14 +261,39 @@ export function nodeModulesPlan(lemo, lemoDir = path.join(ROOT, VENDOR.lemo), { 
 }
 
 // isolated 模式：在运行时目录内建（或校验已存在的）独立 node_modules，绝不污染仓库根、绝不放行未校验内容。
-function ensureIsolatedNodeModules(dir, nm) {
+// npm 启动器统一走 tools/env/lib/proc.mjs 的 npmInvocation()（优先 npm-cli.js，Windows 上退到 .cmd 时带 shell，不硬编码裸 npm.cmd）；
+// cache / logs / update-notifier 都收到运行时目录内的临时 scratch 目录，装完（无论成败）都清掉，空 HOME 也不往家目录写任何东西。
+export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
   const node = { mode: 'isolated', lockSha256: nm.lockSha256 };
   try { verifyRuntimeNodeModules(dir, ROOT, node); return; } catch { /* 重建 */ }
   fs.rmSync(path.join(dir, 'node_modules'), { recursive: true, force: true });
-  const npm = IS_WIN ? 'npm.cmd' : 'npm';
-  const r = spawnSync(npm, ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: dir, stdio: ['ignore', 2, 2], timeout: 600000, windowsHide: true });
-  if (r.status !== 0) throw new Fail(3, `npm ci 安装独立 node_modules 失败（退出码 ${r.status}）`, '检查网络或代理后重跑；离线时先手动备好与 package-lock.json 一致的 node_modules 再 setup');
-  verifyRuntimeNodeModules(dir, ROOT, node);
+  const npm = npmInvocation(env);
+  if (!npm) throw new Fail(3, '找不到 npm（npm-cli.js / npm）', '装好 Node.js ≥ 20 后重跑；离线时先手动备好与 package-lock.json 一致的 node_modules 再 setup');
+  const scratch = path.join(dir, `.npm-scratch-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  fs.mkdirSync(scratch, { recursive: true });
+  const childEnv = {
+    ...env,
+    npm_config_cache: path.join(scratch, 'cache'),
+    npm_config_logs_dir: path.join(scratch, 'logs'),
+    npm_config_update_notifier: 'false',
+    npm_config_fund: 'false',
+    npm_config_audit: 'false',
+  };
+  try {
+    const r = spawnSync(npm.cmd, [...npm.args, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
+      cwd: dir, env: childEnv, stdio: ['ignore', 2, 2], timeout: 600000, windowsHide: true, shell: npm.shell,
+    });
+    if (r.status !== 0) throw new Fail(3, `npm ci 安装独立 node_modules 失败（退出码 ${r.status}）`, '检查网络或代理后重跑；离线时先手动备好与 package-lock.json 一致的 node_modules 再 setup');
+    verifyRuntimeNodeModules(dir, ROOT, node);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// setup 首次新建运行时中途失败时，把本次新建（existed=false）的目录整个回滚删掉，避免留下「非空目录且无 runtime.json」的半成品阻断下一次 setup；既有目录绝不删。
+export function rollbackFreshRuntime(dir, existed) {
+  if (existed) return;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 已清理 */ }
 }
 
 // Python：找解释器、查模块
@@ -310,9 +336,20 @@ function writeShim(dir, exe) {
   fs.chmodSync(shim, 0o755);
 }
 
-function linkDir(target, at) {
-  try { fs.rmSync(at, { recursive: false, force: true }); } catch { /* 不在 */ }
-  if (fs.existsSync(at)) throw new Fail(1, `${at} 已存在且不是链接，没有覆盖`, '删掉运行时目录后用 --force 重建');
+// 把 node_modules 换成指向 target 的链接：既有符号链接只删链接本身（绝不跟随、绝不碰链接指向的外部目标）；
+// 受控 rtDir 内的既有实体目录（isolated 装出来的 node_modules，真实路径也必须在 rtDir 内）才允许递归删除后重建链接。
+export function linkDir(target, at, { rtDir = null } = {}) {
+  let lst = null;
+  try { lst = fs.lstatSync(at); } catch { /* 不在 */ }
+  if (lst) {
+    if (lst.isSymbolicLink()) {
+      fs.rmSync(at, { force: true });   // 只删链接本身，绝不删除链接指向的外部内容
+    } else if (lst.isDirectory() && rtDir && insideDir(realPathWithAncestor(at), realPathWithAncestor(rtDir))) {
+      fs.rmSync(at, { recursive: true, force: true });   // 受控 isolated 实体目录：安全替换回 root 链接
+    } else {
+      throw new Fail(1, `${at} 已存在且不是链接，没有覆盖`, '删掉运行时目录后用 --force 重建');
+    }
+  }
   fs.symlinkSync(target, at, IS_WIN ? 'junction' : 'dir');
 }
 
@@ -356,6 +393,7 @@ async function setup(o, env) {
   if (fs.existsSync(dir) && !readRuntime(dir) && fs.readdirSync(dir).length) {
     throw new Fail(2, `${dir} 已存在且不是 c-runtime 建的运行时（没有 runtime.json），不覆盖`, '换一个空目录（--out），或确认没用后自己删掉再跑');
   }
+  const existed = fs.existsSync(dir);
   const unlock = lockDir(dir);
   try {
     const cur = readRuntime(dir);
@@ -379,10 +417,10 @@ async function setup(o, env) {
     }
     if (nm.mode === 'isolated') {
       log(`▶ 3/5 仓库根 Node 依赖与上游锁定版本不一致（${nm.problems.join('；')}），在运行时目录内建独立 node_modules（isolated）`);
-      ensureIsolatedNodeModules(dir, nm);
+      ensureIsolatedNodeModules(dir, nm, { env: env.processEnv });
     } else {
       log(`▶ 3/5 node_modules → ${rel(nm.rootNm)}（${Object.entries(nm.have).map(([k, v]) => `${k}@${v}`).join('、')}）`);
-      linkDir(nm.rootNm, path.join(dir, 'node_modules'));
+      linkDir(nm.rootNm, path.join(dir, 'node_modules'), { rtDir: dir });
     }
     let pyInfo = py?.info, pyExe = py?.info.executable;
     if (o.venv) {
@@ -413,6 +451,9 @@ async function setup(o, env) {
     env.outputs.push({ path: rel(path.join(dir, 'runtime.json')), sha256: sha256File(path.join(dir, 'runtime.json')), kind: 'runtime-record' });
     env.say(`运行时就绪：${rel(dir)}\n下一步：node tools/env/py.mjs tools/casebook.py restore <案例> --download --lemo ${rel(dir)}\n        node tools/c-runtime.mjs build <还原目录>`);
     return 0;
+  } catch (e) {
+    rollbackFreshRuntime(dir, existed);
+    throw e;
   } finally { unlock(); }
 }
 

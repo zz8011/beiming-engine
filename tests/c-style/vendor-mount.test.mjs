@@ -15,7 +15,7 @@ import {
   resolveVendorRoot, readVendorLock, resolveVendorPackage, verifyVendorPackage,
   parseLockFile, copyLockedFiles, manifestOfFiles, pathsOverlap,
 } from '../../tools/lib/vendor.mjs';
-import { checkRestoredImports, verifyLemoRuntimeDir, verifyRuntimeNodeModules, Fail } from '../../tools/c-runtime.mjs';
+import { checkRestoredImports, verifyLemoRuntimeDir, verifyRuntimeNodeModules, ensureIsolatedNodeModules, rollbackFreshRuntime, linkDir, Fail } from '../../tools/c-runtime.mjs';
 import { reuseReport } from '../../tools/compliance/lib/reuse.mjs';
 import { resolvePython } from '../../tools/env/py.mjs';
 
@@ -522,6 +522,126 @@ test('isolated node_modules：篡改版本 / lockSha256 / 符号链接逃逸均 
       () => verifyRuntimeNodeModules(rt, ROOT, { mode: 'isolated', lockSha256 }),
       e => e instanceof Fail && e.exitCode === 4,
     );
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// —— 隔离安装的回归：npm 启动器跨平台、cache/logs 收进运行时目录（空 HOME 零写家目录）、首次失败可回滚恢复、isolated→root 平滑替换 ——
+// 假 npm-cli.js：经 npmInvocation() 的 npm_execpath 分支被 process.execPath 启动，按 cwd/package-lock.json 顶层锁定的包名/版本就地建 node_modules，等价于一次离线的 npm ci。
+const FAKE_NPM = `const fs = require('fs');
+const path = require('path');
+if (process.env.FAKE_NPM_FAIL === '1') process.exit(1);
+const lock = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package-lock.json'), 'utf8'));
+for (const [k, v] of Object.entries(lock.packages || {})) {
+  if (k.startsWith('node_modules/') && !k.slice('node_modules/'.length).includes('node_modules/')) {
+    const name = k.slice('node_modules/'.length);
+    const d = path.join(process.cwd(), 'node_modules', name);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name, version: v.version }));
+  }
+}
+const rec = process.env.NPM_RECORD_PATH;
+if (rec) fs.writeFileSync(rec, JSON.stringify({
+  argv: process.argv.slice(1),
+  npm_config_cache: process.env.npm_config_cache || null,
+  npm_config_logs_dir: process.env.npm_config_logs_dir || null,
+  npm_config_update_notifier: process.env.npm_config_update_notifier || null,
+  HOME: process.env.HOME || null,
+}));
+process.exit(0);
+`;
+function mkIsolatedRt(work) {
+  const rt = path.join(work, 'rt');
+  fs.mkdirSync(rt, { recursive: true });
+  const lock = { lockfileVersion: 3, packages: { 'node_modules/three': { version: '0.170.0' }, 'node_modules/playwright-core': { version: '1.63.0' } } };
+  const lockText = JSON.stringify(lock);
+  const lockSha256 = crypto.createHash('sha256').update(lockText).digest('hex');
+  fs.writeFileSync(path.join(rt, 'package-lock.json'), lockText);
+  return { rt, lockSha256 };
+}
+
+test('isolated 安装：npm 经 npmInvocation 走 npm-cli.js 启动，cache/logs 限定运行时目录内、空 HOME 不写家目录', () => {
+  const work = mkTmp('bm-iso-npm-');
+  try {
+    const { rt, lockSha256 } = mkIsolatedRt(work);
+    const home = path.join(work, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const rec = path.join(work, 'rec.json');
+    const fakeNpmCli = path.join(work, 'fake-npm-cli.js');
+    fs.writeFileSync(fakeNpmCli, FAKE_NPM);
+    ensureIsolatedNodeModules(rt, { lockSha256 }, { env: { ...process.env, npm_execpath: fakeNpmCli, HOME: home, NPM_RECORD_PATH: rec } });
+    assert.ok(fs.existsSync(path.join(rt, 'node_modules', 'three', 'package.json')), '按锁装出的 three 应就位');
+    const r = JSON.parse(fs.readFileSync(rec, 'utf8'));
+    assert.equal(r.argv[0], fakeNpmCli, '应经 npm-cli.js 启动（npmInvocation），而非裸 npm / npm.cmd');
+    assert.ok(r.argv.includes('ci'), '应带 ci 子命令');
+    assert.ok(r.npm_config_cache.startsWith(rt + path.sep), 'npm cache 应收进运行时目录内部');
+    assert.ok(r.npm_config_logs_dir.startsWith(rt + path.sep), 'npm logs 应收进运行时目录内部');
+    assert.equal(r.npm_config_update_notifier, 'false');
+    assert.equal(r.HOME, home, 'HOME 应原样透传、不被改写');
+    assert.deepEqual(fs.readdirSync(home), [], '家目录不该多出 .npm');
+    assert.deepEqual(fs.readdirSync(rt).filter(x => x.startsWith('.npm-scratch-')), [], '装完 scratch 应清掉');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('isolated 首次安装失败：目录回滚删除、scratch 无残留、重跑可恢复', () => {
+  const work = mkTmp('bm-iso-rollback-');
+  try {
+    const { rt, lockSha256 } = mkIsolatedRt(work);
+    const fakeNpmCli = path.join(work, 'fake-npm-cli.js');
+    fs.writeFileSync(fakeNpmCli, FAKE_NPM);
+    assert.throws(
+      () => ensureIsolatedNodeModules(rt, { lockSha256 }, { env: { ...process.env, npm_execpath: fakeNpmCli, FAKE_NPM_FAIL: '1' } }),
+      e => e instanceof Fail && e.exitCode === 3,
+    );
+    assert.deepEqual(fs.readdirSync(rt).filter(x => x.startsWith('.npm-scratch-')), [], '失败后 scratch 应收口');
+    rollbackFreshRuntime(rt, false);
+    assert.equal(fs.existsSync(rt), false, '首次新建失败应整体回滚删除（不留无 runtime.json 的半成品阻断下次 setup）');
+    const keep = path.join(work, 'keep');
+    fs.mkdirSync(keep, { recursive: true });
+    fs.writeFileSync(path.join(keep, 'x'), '1');
+    rollbackFreshRuntime(keep, true);
+    assert.ok(fs.existsSync(path.join(keep, 'x')), '既有目录（existed=true）绝不删');
+    const again = mkIsolatedRt(work);
+    ensureIsolatedNodeModules(again.rt, { lockSha256: again.lockSha256 }, { env: { ...process.env, npm_execpath: fakeNpmCli } });
+    assert.ok(fs.existsSync(path.join(again.rt, 'node_modules', 'playwright-core', 'package.json')), '重跑应成功恢复');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('isolated 实体 node_modules 切回 root：linkDir 安全递归替换为链接，外部符号链接目标内容绝不误删', () => {
+  const work = mkTmp('bm-iso-link-');
+  try {
+    const rt = path.join(work, 'rt');
+    fs.mkdirSync(path.join(rt, 'node_modules', 'three'), { recursive: true });
+    fs.writeFileSync(path.join(rt, 'node_modules', 'three', 'package.json'), JSON.stringify({ name: 'three', version: '0.170.0' }));
+    const target = path.join(work, 'root-nm');
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'marker.txt'), 'root-nm-content');
+
+    // 1) 受控 rtDir 内实体目录：递归删除并重建为指向 root 的链接
+    linkDir(target, path.join(rt, 'node_modules'), { rtDir: rt });
+    assert.ok(fs.lstatSync(path.join(rt, 'node_modules')).isSymbolicLink(), '应换成链接');
+    assert.equal(fs.readFileSync(path.join(rt, 'node_modules', 'marker.txt'), 'utf8'), 'root-nm-content', '链接应指到 root-nm');
+    assert.ok(fs.existsSync(path.join(target, 'marker.txt')), 'root-nm 目标内容不得被删');
+
+    // 2) 指向外部目录的符号链接：只删链接本身，绝不跟随删除外部内容
+    const external = path.join(work, 'external');
+    fs.mkdirSync(external, { recursive: true });
+    fs.writeFileSync(path.join(external, 'keep.txt'), 'DO-NOT-DELETE');
+    const at = path.join(rt, 'node_modules2');
+    fs.symlinkSync(external, at, IS_WIN ? 'junction' : 'dir');
+    linkDir(target, at, { rtDir: rt });
+    assert.equal(fs.realpathSync(at), fs.realpathSync(target), '链接应重新指向 root-nm');
+    assert.equal(fs.readFileSync(path.join(external, 'keep.txt'), 'utf8'), 'DO-NOT-DELETE', '外部目标内容不得被删');
+
+    // 3) 普通文件占位：拒绝覆盖（exit 1）
+    const plain = path.join(rt, 'node_modules3');
+    fs.writeFileSync(plain, 'x');
+    assert.throws(() => linkDir(target, plain, { rtDir: rt }), e => e instanceof Fail && e.exitCode === 1);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
