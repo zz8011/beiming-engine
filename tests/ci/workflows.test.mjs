@@ -4,14 +4,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
 import { REPO, makeRepo, runNode } from './helpers.mjs';
 import { discover } from '../../tools/run-tests.mjs';
 import { planCi, splitBeiming, splitAudioPy, splitEngine, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS } from './shards.mjs';
 import { PHASES as SMOKE_PHASES } from './smoke-render.mjs';
+import {
+  ACTIVE_SOURCE_RE,
+  cleanMicrosoftAptSources,
+  extractListLineUri,
+  isMicrosoftUri,
+  readActiveSourceFile,
+} from '../../tools/ci/clean-microsoft-apt-sources.mjs';
 
 const read = rel => fs.readFileSync(path.join(REPO, rel), 'utf8');
 const WORKFLOWS = [
@@ -2864,34 +2872,151 @@ test('tools/rtx/runner-container/Dockerfile：5090 运行器镜像要带 python3
   assert.doesNotMatch(text, /^\s+mesa-vulkan-drivers\s*\\?$/m, '不得装软件 Lavapipe ICD');
 });
 
-test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软源清理脚本，隔离 GH_TOKEN 且脚本在隔离目录精准安全清理', () => {
+function runCommandAsync(cmd, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.once('close', status => resolve({ status, stdout, stderr }));
+  });
+}
+
+async function startAuthGitHttpServer(repoRootDir, expectedToken) {
+  const expectedB64 = Buffer.from(`x-access-token:${expectedToken}`).toString('base64');
+  const seenAuthHeaders = [];
+  const server = http.createServer((req, res) => {
+    const auth = req.headers.authorization || '';
+    seenAuthHeaders.push(auth);
+    const parts = auth.split(' ');
+    if (parts.length !== 2 || parts[0].toLowerCase() !== 'basic' || parts[1] !== expectedB64) {
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git-test"' });
+      res.end('unauthorized');
+      return;
+    }
+    const reqChunks = [];
+    req.on('data', chunk => reqChunks.push(chunk));
+    req.on('end', () => {
+      const reqBody = Buffer.concat(reqChunks);
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const cgi = spawn('git', ['http-backend'], {
+        env: {
+          ...process.env,
+          GIT_PROJECT_ROOT: repoRootDir,
+          GIT_HTTP_EXPORT_ALL: '1',
+          PATH_INFO: reqUrl.pathname,
+          QUERY_STRING: reqUrl.search.slice(1),
+          REQUEST_METHOD: req.method || 'GET',
+          CONTENT_TYPE: req.headers['content-type'] || '',
+          CONTENT_LENGTH: String(reqBody.length),
+          HTTP_GIT_PROTOCOL: req.headers['git-protocol'] || '',
+          REMOTE_ADDR: '127.0.0.1',
+          SERVER_PROTOCOL: 'HTTP/1.1',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const outChunks = [];
+      let cgiErr = '';
+      cgi.stdout.on('data', chunk => outChunks.push(chunk));
+      cgi.stderr.on('data', chunk => { cgiErr += chunk.toString('utf8'); });
+      cgi.once('error', err => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end(err.message);
+      });
+      cgi.once('close', code => {
+        if (res.writableEnded) return;
+        const raw = Buffer.concat(outChunks);
+        const sepCrlf = raw.indexOf('\r\n\r\n');
+        const sepLf = raw.indexOf('\n\n');
+        let sepIdx = -1;
+        let sepLen = 0;
+        if (sepCrlf !== -1 && (sepLf === -1 || sepCrlf < sepLf)) {
+          sepIdx = sepCrlf;
+          sepLen = 4;
+        } else if (sepLf !== -1) {
+          sepIdx = sepLf;
+          sepLen = 2;
+        }
+        if (sepIdx === -1) {
+          res.writeHead(code === 0 ? 200 : 500);
+          res.end(cgiErr || raw);
+          return;
+        }
+        const headerText = raw.subarray(0, sepIdx).toString('latin1');
+        const body = raw.subarray(sepIdx + sepLen);
+        let statusCode = 200;
+        const headers = {};
+        for (const line of headerText.split(/\r?\n/)) {
+          const idx = line.indexOf(':');
+          if (idx === -1) continue;
+          const name = line.slice(0, idx).trim();
+          const value = line.slice(idx + 1).trim();
+          if (name.toLowerCase() === 'status') {
+            const parsedStatus = Number.parseInt(value, 10);
+            if (Number.isFinite(parsedStatus)) statusCode = parsedStatus;
+          } else {
+            headers[name] = value;
+          }
+        }
+        res.writeHead(statusCode, headers);
+        res.end(body);
+      });
+      cgi.stdin.end(reqBody);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    expectedB64,
+    seenAuthHeaders,
+    close: () => new Promise(resolve => server.close(() => resolve())),
+  };
+}
+
+test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软源清理脚本，隔离 GH_TOKEN 且脚本在隔离目录精准安全清理', async () => {
   const ciRaw = read('.github/workflows/ci.yml');
   const parsed = parseYaml(ciRaw, { strict: true, uniqueKeys: true });
   const scriptRel = 'tools/ci/clean-microsoft-apt-sources.mjs';
   const scriptPath = path.join(REPO, scriptRel);
   const cleanupCmdRe = /^\s*node\s+tools\/ci\/clean-microsoft-apt-sources\.mjs\s+--sudo\s*$/m;
 
-  // 1) 工作流契约（P1-1）：隔离 GH_TOKEN 不暴露给检出脚本与 Playwright 依赖，并移除 blender 冗余回退块
+  // 1) 工作流契约（P1-1 + P2-2）：仅 workflow_call 触发历史 tag 提取、紧随 checkout 排在所有检出代码执行前，并与 blender 对称隔离 GH_TOKEN
   assert.ok(fs.existsSync(scriptPath), `缺少共用清理脚本：${scriptRel}`);
   assert.doesNotMatch(ciRaw, /packages\.microsoft\.com/, 'ci.yml 不得保留内联 packages.microsoft.com 清理代码，须统一经共用脚本执行');
 
   const renderSteps = parsed.jobs.render.steps;
+  const renderCheckoutIdx = renderSteps.findIndex(s => String(s.uses || '').startsWith('actions/checkout@'));
+  const renderSetupNodeIdx = renderSteps.findIndex(s => String(s.uses || '').startsWith('actions/setup-node@'));
+  const renderNpmCiIdx = renderSteps.findIndex(s => s.name === '安装 Node 依赖（按 package-lock.json）');
   const renderPrepStep = renderSteps.find(
     s => s.name === '准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）',
   );
   const renderPwStep = renderSteps.find(
     s => s.name === '安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖',
   );
+  assert.ok(renderCheckoutIdx >= 0, 'render 缺少 actions/checkout 步骤');
   assert.ok(renderPrepStep && typeof renderPrepStep.run === 'string', 'render 缺少独立的历史 tag 清理脚本提取前置步骤');
   assert.ok(renderPwStep && typeof renderPwStep.run === 'string', 'render 缺少托管 Playwright 依赖安装步骤');
+  const renderPrepIdx = renderSteps.indexOf(renderPrepStep);
+  assert.equal(
+    renderPrepIdx,
+    renderCheckoutIdx + 1,
+    'render 持有 GH_TOKEN 的历史 tag 提取前置步骤必须紧随 actions/checkout 执行，避免任何检出代码先污染运行环境',
+  );
   assert.ok(
-    renderSteps.indexOf(renderPrepStep) < renderSteps.indexOf(renderPwStep),
-    'render 历史 tag 提取前置步骤必须排在 Playwright 清理/安装步骤之前',
+    renderSetupNodeIdx > renderPrepIdx && renderNpmCiIdx > renderPrepIdx && renderPrepIdx < renderSteps.indexOf(renderPwStep),
+    'render 历史 tag 提取前置步骤必须排在 setup-node、npm ci 与 Playwright 安装步骤之前',
   );
   assert.equal(
     renderPrepStep.if,
-    `${HOSTED_ONLY_IF} && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''`,
-    'render 提取前置步骤必须仅在托管浏览器且工作树缺失脚本时触发',
+    `toJSON(inputs.from_call) != 'null' && ${HOSTED_ONLY_IF} && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''`,
+    "render 提取前置步骤必须限定 toJSON(inputs.from_call) != 'null'（含 from_call: false）且仅在托管浏览器工作树缺失脚本时触发",
   );
   assert.equal(renderPrepStep.env?.WORKFLOW_SHA, '${{ github.workflow_sha }}', 'render 提取前置步骤须经 env 透传 github.workflow_sha');
   assert.equal(renderPrepStep.env?.GH_TOKEN, '${{ github.token }}', 'render 提取前置步骤须经 env 透传 github.token 供历史 tag 拉取 workflow_sha');
@@ -2905,6 +3030,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
   assert.equal(renderPwStep.env?.GH_TOKEN, undefined, 'render 执行工作树脚本与 Playwright 的步骤严禁挂载 GH_TOKEN');
   assert.equal(renderPwStep.env?.WORKFLOW_SHA, undefined, 'render 执行步骤不需要 WORKFLOW_SHA');
   assert.doesNotMatch(renderPwStep.run, /\bGH_TOKEN\b|\bWORKFLOW_SHA\b|git\s+(?:fetch|show)/, 'render 执行步骤不得自行拉取或引用 GH_TOKEN');
+  assert.match(renderPwStep.run, /^set -euo pipefail$/m, 'render 托管 APT 清理步骤必须启用 set -euo pipefail');
   assert.match(renderPwStep.run, /if \[ -f tools\/ci\/clean-microsoft-apt-sources\.mjs \]; then/, 'render 执行步骤须优先复用工作树内清理脚本');
   assert.match(renderPwStep.run, cleanupCmdRe, 'render 托管 Playwright 步骤必须调用共用微软 APT 源清理脚本');
   assert.match(renderPwStep.run, /node "\$apt_clean_dir\/tools\/ci\/clean-microsoft-apt-sources\.mjs" --sudo/, 'render 执行步骤须支持回退执行 $RUNNER_TEMP 中提取的清理脚本');
@@ -2913,11 +3039,25 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
     'render 清理脚本必须在 playwright-core install --with-deps 之前执行',
   );
 
+  // render 与 blender 两处托管 APT 清理调用点保持对称：均仅在托管 Ubuntu 运行、零 GH_TOKEN、统一调用共用清理脚本；
+  // 且 blender 以 toJSON(inputs.from_call) == 'null' 排除 workflow_call，与 renderPrepStep 的 toJSON(inputs.from_call) != 'null'（含 from_call: false）严格互补
+  assert.equal(parsed.jobs.blender['runs-on'], 'ubuntu-24.04', 'blender 作业必须固定运行在 GitHub 托管 ubuntu-24.04，与 render 托管 APT 清理边界对称');
+  assert.ok(
+    String(parsed.jobs.blender.if || '').startsWith("toJSON(inputs.from_call) == 'null'"),
+    "blender 必须排除 workflow_call（与 render 历史 tag 提取的 toJSON(inputs.from_call) != 'null' 严格互补）",
+  );
+  // 校验 workflow_call 哨兵互补契约：直接触发（null）跳过 renderPrepStep、运行 blender；workflow_call（含 from_call: false）均触发 renderPrepStep、跳过 blender
+  for (const [fromCallVal, expectPrep, expectBlender] of [[null, false, true], [true, true, false], [false, true, false]]) {
+    const serialized = JSON.stringify(fromCallVal);
+    assert.equal(serialized !== 'null', expectPrep, `inputs.from_call=${serialized} 时 renderPrepStep 判定与预期不符`);
+    assert.equal(serialized === 'null', expectBlender, `inputs.from_call=${serialized} 时 blender 判定与预期不符`);
+  }
   const blenderAptStep = parsed.jobs.blender.steps.find(s => s.name === '安装 Blender 无头运行所需的系统库');
   assert.ok(blenderAptStep && typeof blenderAptStep.run === 'string', 'blender 缺少系统库 apt 安装步骤');
   assert.equal(blenderAptStep.env?.GH_TOKEN, undefined, 'blender 系统库安装步骤严禁挂载 GH_TOKEN');
   assert.equal(blenderAptStep.env?.WORKFLOW_SHA, undefined, 'blender 系统库安装步骤不应残留 WORKFLOW_SHA 环境变量');
   assert.doesNotMatch(blenderAptStep.run, /\bWORKFLOW_SHA\b|\bGH_TOKEN\b|git\s+(?:fetch|show)/, 'blender 系统库安装步骤不应残留历史 ref 回退块');
+  assert.match(blenderAptStep.run, /^set -euo pipefail$/m, 'blender 托管 APT 清理步骤必须启用 set -euo pipefail');
   assert.match(blenderAptStep.run, cleanupCmdRe, 'blender 系统库步骤必须直接调用共用微软 APT 源清理脚本');
   assert.ok(
     blenderAptStep.run.indexOf(scriptRel) < blenderAptStep.run.indexOf('sudo apt-get update'),
@@ -3053,7 +3193,7 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
     ].join('\n');
     fs.writeFileSync(mirrorPathSourcesPath, mirrorPathSourcesRaw, 'utf8');
 
-    // 混合 .list（健康镜像 + 路径/signed-by 含微软字样 + 真实微软源含大写和端口）：仅剔除真实微软源行
+    // 混合 .list（健康镜像 + 路径/signed-by 含微软字样 + P2-3 双引号 URI / 选项块内嵌 ] / FQDN trailing dot 正反例）
     const mixedListPath = path.join(aptDir, 'mixed.list');
     fs.writeFileSync(
       mixedListPath,
@@ -3061,15 +3201,81 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
         '# mixed sources',
         'deb http://archive.ubuntu.com/ubuntu noble main',
         'deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.com.gpg] https://mirror.example/ubuntu noble main',
+        'deb "https://mirror.example/packages.microsoft.com/ubuntu" noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] https://mirror.example/ubuntu noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] "https://mirror.example/ubuntu" noble main',
+        'deb https://packages.microsoft.com.evil.example/ubuntu noble main',
+        'deb https://packages.microsoft.com../ubuntu noble main',
+        'deb [arch=amd64] https://mirror.example/repo[1]/ubuntu noble main',
         'deb [arch=amd64] https://packages.microsoft.com/repos/code stable main',
         'deb [arch=amd64] HTTP://PACKAGES.MICROSOFT.COM:443/ubuntu/24.04/prod noble main',
+        'deb "https://packages.microsoft.com/ubuntu/24.04/prod" noble main',
+        'deb-src "HTTPS://PACKAGES.MICROSOFT.COM.:443/ubuntu/24.04/prod" noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] "https://packages.microsoft.com./ubuntu/24.04/prod" noble main',
+        'deb [signed-by="/etc/apt/keys/a] b.gpg" arch=amd64] https://packages.microsoft.com/repos/code stable main',
+        'deb [arch=amd64] https://packages.microsoft.com/repo[1]/ubuntu noble main',
+        'deb https://packages.microsoft.com./ubuntu/24.04/prod noble main',
         '',
       ].join('\n'),
       'utf8',
     );
 
-    // ③ + P1-4：非活动后缀与 APT 忽略文件名（大写后缀、含空格/括号）：即使正文含 packages.microsoft.com 也必须忽略不删不改
+    // P2-3：DEB822 .sources 同样识别大小写不敏感 FQDN trailing dot
+    const fqdnSourcesPath = path.join(aptDir, 'fqdn-trailing-dot.sources');
+    fs.writeFileSync(
+      fqdnSourcesPath,
+      [
+        'Types: deb',
+        'URIs: http://archive.ubuntu.com/ubuntu/ https://PACKAGES.MICROSOFT.COM./ubuntu/24.04/prod',
+        'Suites: noble',
+        'Components: main',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // P2-3：直接单元测试 ACTIVE_SOURCE_RE / isMicrosoftUri / extractListLineUri 边界正反例
+    assert.equal(ACTIVE_SOURCE_RE.test('.unused.list'), false, '隐藏 .list 文件必须被 ACTIVE_SOURCE_RE 拒绝');
+    assert.equal(ACTIVE_SOURCE_RE.test('.hidden.sources'), false, '隐藏 .sources 文件必须被 ACTIVE_SOURCE_RE 拒绝');
+    assert.equal(ACTIVE_SOURCE_RE.test('.list'), false, '无主干名 .list 必须被 ACTIVE_SOURCE_RE 拒绝');
+    assert.equal(ACTIVE_SOURCE_RE.test('a.list'), true, '单字符常规 .list 文件名应允许');
+    assert.equal(isMicrosoftUri('https://packages.microsoft.com./ubuntu/24.04/prod'), true, 'FQDN trailing dot 应识别为微软源');
+    assert.equal(isMicrosoftUri('HTTPS://PACKAGES.MICROSOFT.COM.:443/repos/code'), true, '大写 FQDN trailing dot + 端口应识别为微软源');
+    assert.equal(isMicrosoftUri('https://packages.microsoft.com../ubuntu/24.04/prod'), false, '非法双点域名不应误判为微软源');
+    assert.equal(isMicrosoftUri('https://packages.microsoft.com.evil.example/ubuntu'), false, '前缀相似域名不应误判为微软源');
+    assert.equal(
+      extractListLineUri('deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] "https://packages.microsoft.com./ubuntu/24.04/prod" noble main'),
+      'https://packages.microsoft.com./ubuntu/24.04/prod',
+      '含内嵌 ] 选项块与双引号 URI 应准确提取 URI',
+    );
+
+    // P2-1：私密 0600 与 0640 混合源在非 sudo 原子替换后必须严格保留原权限位（绝不放宽为 0644）
+    const secretMixedListPath = path.join(aptDir, 'secret-0600-mixed.list');
+    const secretMixedSourcesPath = path.join(aptDir, 'secret-0600-mixed.sources');
+    const groupMixedListPath = path.join(aptDir, 'group-0640-mixed.list');
+    if (canTestPosixPerms) {
+      fs.writeFileSync(
+        secretMixedListPath,
+        'deb https://private.example/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n',
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      fs.chmodSync(secretMixedListPath, 0o600);
+      fs.writeFileSync(secretMixedSourcesPath, `${ubuntuStanza}\n\n${msStanza}\n`, { encoding: 'utf8', mode: 0o600 });
+      fs.chmodSync(secretMixedSourcesPath, 0o600);
+      fs.writeFileSync(
+        groupMixedListPath,
+        'deb https://private.example/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n',
+        { encoding: 'utf8', mode: 0o640 },
+      );
+      fs.chmodSync(groupMixedListPath, 0o640);
+    }
+
+    // ③ + P1-4 + P2-3：非活动后缀与 APT 忽略文件名（隐藏点文件、大写后缀、含空格/括号）：即使正文含 packages.microsoft.com 也必须忽略不删不改
     const ignoredFiles = [
+      ['.unused.list', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+      ['.hidden.sources', `${msStanza}\n`],
+      ['.list', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
       ['microsoft-prod.list.bak', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
       ['microsoft-prod.sources.save', `${msStanza}\n`],
       ['microsoft.gpg', 'packages.microsoft.com keyring placeholder\n'],
@@ -3156,10 +3362,34 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
         '# mixed sources',
         'deb http://archive.ubuntu.com/ubuntu noble main',
         'deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.com.gpg] https://mirror.example/ubuntu noble main',
+        'deb "https://mirror.example/packages.microsoft.com/ubuntu" noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] https://mirror.example/ubuntu noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keys/a]b.gpg] "https://mirror.example/ubuntu" noble main',
+        'deb https://packages.microsoft.com.evil.example/ubuntu noble main',
+        'deb https://packages.microsoft.com../ubuntu noble main',
+        'deb [arch=amd64] https://mirror.example/repo[1]/ubuntu noble main',
         '',
       ].join('\n'),
-      '混合 .list 应仅剔除真实 packages.microsoft.com 活动行并保留其余活动源',
+      '混合 .list 应精准剔除含双引号 URI、内嵌 ] 选项块与 FQDN trailing dot 的微软源，完整保留健康源与反例',
     );
+    assert.equal(
+      fs.readFileSync(fqdnSourcesPath, 'utf8'),
+      [
+        'Types: deb',
+        'URIs: http://archive.ubuntu.com/ubuntu/',
+        'Suites: noble',
+        'Components: main',
+        '',
+      ].join('\n'),
+      'DEB822 .sources 应剔除大小写不敏感的 FQDN trailing dot 微软源',
+    );
+    if (canTestPosixPerms) {
+      assert.equal(fs.readFileSync(secretMixedListPath, 'utf8'), 'deb https://private.example/ubuntu noble main\n', '0600 混合 .list 应精准清理微软源');
+      assert.equal(fs.statSync(secretMixedListPath).mode & 0o7777, 0o600, '0600 混合 .list 原子替换后权限必须严格保留为 0600');
+      assert.equal(fs.readFileSync(secretMixedSourcesPath, 'utf8'), `${ubuntuStanza}\n`, '0600 混合 .sources 应精准清理微软 stanza');
+      assert.equal(fs.statSync(secretMixedSourcesPath).mode & 0o7777, 0o600, '0600 混合 .sources 原子替换后权限必须严格保留为 0600');
+      assert.equal(fs.statSync(groupMixedListPath).mode & 0o7777, 0o640, '0640 混合 .list 原子替换后权限必须严格保留为 0640');
+    }
 
     // 校验 ③ + P1-4 非活动后缀及大写/含空格括号文件均未删除且内容原封不动
     for (const [name, body] of ignoredFiles) {
@@ -3229,6 +3459,13 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
       const sudoMixedPath = path.join(sudoAptDir, 'sudo-mixed.list');
       const sudoMixedRaw = 'deb http://archive.ubuntu.com/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
       fs.writeFileSync(sudoMixedPath, sudoMixedRaw, 'utf8');
+      fs.chmodSync(sudoMixedPath, 0o644);
+      const sudoSecretPath = path.join(sudoAptDir, 'sudo-secret-0600.list');
+      const sudoSecretRaw = 'deb https://private.example/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+      fs.writeFileSync(sudoSecretPath, sudoSecretRaw, { encoding: 'utf8', mode: 0o600 });
+      fs.chmodSync(sudoSecretPath, 0o600);
+      const sudoMixedStat = fs.statSync(sudoMixedPath);
+      const sudoOwnerFlags = `-o ${sudoMixedStat.uid} -g ${sudoMixedStat.gid}`;
       const sudoEnv = { ...process.env, PATH: `${mockBin}:${process.env.PATH || ''}` };
 
       // 模拟 mv 失败：原文件完好且清理同目录临时文件
@@ -3238,14 +3475,15 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
       });
       assert.notEqual(failSudoRes.status, 0, 'sudo 原子替换 mv 失败时应非零退出');
       assert.equal(fs.readFileSync(sudoMixedPath, 'utf8'), sudoMixedRaw, 'sudo 原子替换失败时原文件必须字节级完好');
-      assert.deepEqual(fs.readdirSync(sudoAptDir), ['sudo-mixed.list'], 'sudo 原子替换失败后必须清理同目录临时文件');
+      assert.equal(fs.readFileSync(sudoSecretPath, 'utf8'), sudoSecretRaw, 'sudo 原子替换失败时私密原文件必须字节级完好');
+      assert.deepEqual(fs.readdirSync(sudoAptDir).sort(), ['sudo-mixed.list', 'sudo-secret-0600.list'], 'sudo 原子替换失败后必须清理同目录临时文件');
       const failCalls = fs.readFileSync(sudoLog, 'utf8');
       assert.doesNotMatch(failCalls, /^tee\b/m, 'sudo 改写严禁调用 tee');
-      assert.match(failCalls, /^install -m 0644 -- /m, 'sudo 改写须通过 install -m 0644 落盘同目录临时文件');
+      assert.match(failCalls, new RegExp(`^install -m 0644 ${sudoOwnerFlags} -- `, 'm'), 'sudo 改写须保留原 0644 权限与 uid:gid 属主');
       assert.match(failCalls, /^mv -f -- /m, 'sudo 改写须通过 mv -f 原子替换目标文件');
       assert.match(failCalls, /^rm -f -- /m, 'sudo 原子替换失败后须通过 rm -f 清理同目录临时文件');
 
-      // 正常 sudo 原子替换成功且无临时文件残留
+      // 正常 sudo 原子替换成功：0644 与 0600 混合源各自严格保留原权限与属主且无临时文件残留
       fs.writeFileSync(sudoLog, '', 'utf8');
       const okSudoRes = spawnSync(process.execPath, [scriptPath, '--dir', sudoAptDir, '--sudo'], {
         env: sudoEnv,
@@ -3253,10 +3491,146 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
       });
       assert.equal(okSudoRes.status, 0, `sudo 原子替换正常路径应退出 0，stderr=${okSudoRes.stderr}`);
       assert.equal(fs.readFileSync(sudoMixedPath, 'utf8'), 'deb http://archive.ubuntu.com/ubuntu noble main\n', 'sudo 原子替换应精准保留健康源');
-      assert.deepEqual(fs.readdirSync(sudoAptDir), ['sudo-mixed.list'], 'sudo 原子替换成功后不得残留临时文件');
+      assert.equal(fs.statSync(sudoMixedPath).mode & 0o7777, 0o644, 'sudo 原子替换后 0644 原权限应保持不变');
+      assert.equal(fs.readFileSync(sudoSecretPath, 'utf8'), 'deb https://private.example/ubuntu noble main\n', 'sudo 原子替换应精准清理 0600 私密混合源');
+      assert.equal(fs.statSync(sudoSecretPath).mode & 0o7777, 0o600, 'sudo 原子替换后 0600 私密混合源权限必须严格保留为 0600');
+      const okCalls = fs.readFileSync(sudoLog, 'utf8');
+      assert.match(okCalls, new RegExp(`^install -m 0600 ${sudoOwnerFlags} -- `, 'm'), 'sudo 改写 0600 私密源须以 -m 0600 与原属主直写临时文件，无 0644 暴露窗口');
+      assert.deepEqual(fs.readdirSync(sudoAptDir).sort(), ['sudo-mixed.list', 'sudo-secret-0600.list'], 'sudo 原子替换成功后不得残留临时文件');
+
+      // P2-4：O_NOFOLLOW 拒绝符号链接（即使指向不可读文件也不触发 sudo），以及 --sudo 下 EACCES 经数组参数 execFile 特权读清理
+      if (canTestPosixPerms) {
+        const privAptDir = path.join(tmp, 'priv-sudo-sources.list.d');
+        const privOutside = path.join(tmp, 'priv-outside-secret.list');
+        fs.mkdirSync(privAptDir, { recursive: true });
+        const rootPurePath = path.join(privAptDir, 'root-pure.list');
+        const rootMixedPath = path.join(privAptDir, 'root-mixed.list');
+        const rootKeepPath = path.join(privAptDir, 'root-keep.list');
+        const privSymlinkPath = path.join(privAptDir, 'symlink-to-secret.list');
+        const privContentMap = new Map([
+          [rootPurePath, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+          [rootMixedPath, 'deb https://internal.example/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+          [rootKeepPath, 'deb https://internal.example/ubuntu noble main\n'],
+        ]);
+        for (const [p, body] of privContentMap) {
+          fs.writeFileSync(p, body, 'utf8');
+          fs.chmodSync(p, 0o000);
+        }
+        fs.writeFileSync(privOutside, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
+        fs.chmodSync(privOutside, 0o000);
+        fs.symlinkSync(privOutside, privSymlinkPath);
+
+        try {
+          // O_NOFOLLOW 直接拒绝指向不可读文件的 symlink，零 sudo 调用
+          const nofollowCalls = [];
+          const symlinkLoaded = readActiveSourceFile(privSymlinkPath, {
+            useSudo: true,
+            execFile: (cmd, args) => {
+              nofollowCalls.push([cmd, args]);
+              throw new Error('symlink 不得触发特权读');
+            },
+          });
+          assert.equal(symlinkLoaded, null, 'O_NOFOLLOW 必须直接拒绝符号链接并返回 null');
+          assert.deepEqual(nofollowCalls, [], '遇符号链接时严禁进入 sudo 特权读路径');
+
+          // --sudo 模式下通过注入数组参数 execFile stub 特权读 EACCES 文件并按原语义删除/重写/跳过
+          const execCalls = [];
+          const sudoStub = (cmd, args) => {
+            assert.equal(cmd, 'sudo', '特权操作必须经 sudo 数组参数调用');
+            assert.ok(Array.isArray(args), '特权操作参数必须为数组，严禁 shell 拼接');
+            execCalls.push(args);
+            const sub = args[0];
+            if (sub === 'cat') {
+              assert.equal(args[1], '--', 'sudo cat 必须使用 -- 分隔路径');
+              const target = args[2];
+              assert.ok(privContentMap.has(target), `特权读不得越界读取未知文件：${target}`);
+              return privContentMap.get(target);
+            }
+            if (sub === 'rm') {
+              const target = args[args.length - 1];
+              fs.rmSync(target, { force: true });
+              return '';
+            }
+            if (sub === 'install') {
+              const sepIdx = args.indexOf('--');
+              assert.ok(sepIdx > 0, 'sudo install 必须带 -- 分隔符');
+              const modeIdx = args.indexOf('-m');
+              const modeVal = Number.parseInt(args[modeIdx + 1], 8);
+              const src = args[sepIdx + 1];
+              const dst = args[sepIdx + 2];
+              const data = fs.readFileSync(src, 'utf8');
+              fs.writeFileSync(dst, data, { encoding: 'utf8', mode: 0o600 });
+              fs.chmodSync(dst, modeVal);
+              return '';
+            }
+            if (sub === 'mv') {
+              const sepIdx = args.indexOf('--');
+              fs.renameSync(args[sepIdx + 1], args[sepIdx + 2]);
+              return '';
+            }
+            throw new Error(`unexpected sudo subcommand: ${args.join(' ')}`);
+          };
+
+          const rootMixedStatBefore = fs.lstatSync(rootMixedPath);
+          const privRes = cleanMicrosoftAptSources({
+            dir: privAptDir,
+            useSudo: true,
+            log: () => {},
+            warn: () => {},
+            execFile: sudoStub,
+          });
+          assert.deepEqual(privRes.skipped, [], '--sudo 模式下不可读普通源文件不得静默跳过');
+          assert.deepEqual(privRes.removed, [rootPurePath], '--sudo 特权读应删除不可读纯微软源');
+          assert.deepEqual(privRes.updated, [rootMixedPath], '--sudo 特权读应精准重写不可读混合微软源');
+          assert.equal(fs.existsSync(rootPurePath), false, '不可读纯微软源应已删除');
+          assert.equal(fs.existsSync(rootKeepPath), true, '不可读非微软源应保持存在');
+          assert.equal(fs.lstatSync(rootMixedPath).mode & 0o7777, 0o000, '不可读混合源经 sudo 替换后应严格保留原权限位');
+          fs.chmodSync(rootMixedPath, 0o600);
+          assert.equal(fs.readFileSync(rootMixedPath, 'utf8'), 'deb https://internal.example/ubuntu noble main\n', '不可读混合源应精准移除微软行并保留健康源');
+          assert.ok(fs.lstatSync(privSymlinkPath).isSymbolicLink(), '指向目录外不可读文件的 symlink 必须跳过不删不改');
+          assert.equal(
+            execCalls.some(a => a[0] === 'cat' && a[2] === rootPurePath),
+            true,
+            '应通过数组参数 sudo cat -- <path> 读取不可读源文件',
+          );
+          assert.equal(
+            execCalls.some(
+              a => a[0] === 'install'
+                && a[1] === '-m'
+                && a[2] === '0000'
+                && a[3] === '-o'
+                && a[4] === String(rootMixedStatBefore.uid)
+                && a[5] === '-g'
+                && a[6] === String(rootMixedStatBefore.gid),
+            ),
+            true,
+            'sudo 重写不可读混合源须保留原权限位与 uid:gid 属主',
+          );
+          assert.equal(
+            execCalls.some(a => a.includes(privSymlinkPath) || a.includes(privOutside)),
+            false,
+            'symlink 及其外部目标严禁出现在任何 sudo 调用参数中',
+          );
+
+          // 非 --sudo 模式遇不可读文件仍优雅跳过，不抛错
+          const nonSudoWarnings = [];
+          const nonSudoRes = cleanMicrosoftAptSources({
+            dir: privAptDir,
+            useSudo: false,
+            log: () => {},
+            warn: msg => nonSudoWarnings.push(msg),
+          });
+          assert.deepEqual(nonSudoRes.skipped, [rootKeepPath], '非 --sudo 模式遇不可读文件应记录到 skipped 并温和跳过');
+          assert.match(nonSudoWarnings.join('\n'), /skipping unreadable apt source.*root-keep\.list.*(?:EACCES|EPERM)/, '非 --sudo 模式应打印温和跳过提示');
+        } finally {
+          for (const p of [rootPurePath, rootMixedPath, rootKeepPath, privOutside]) {
+            if (fs.existsSync(p)) fs.chmodSync(p, 0o600);
+          }
+        }
+      }
     }
 
-    // 3) 历史 tag 回退路径实跑（POSIX）：先跑持有 GH_TOKEN 的独立前置提取步骤，再在零 GH_TOKEN 环境下跑执行与 Playwright 步骤
+    // 3) 历史 tag 回退路径实跑（POSIX + P2-5）：起本地鉴权 HTTP git 服务，验证非空 GH_TOKEN 实际发送 x-access-token Basic 认证头且破坏/缺失认证必败，再在零 GH_TOKEN 下跑清理与 Playwright 步骤
     if (process.platform !== 'win32') {
       const gitEnv = {
         ...process.env,
@@ -3267,23 +3641,36 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
         GIT_COMMITTER_EMAIL: 'ci-test@example.invalid',
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_TERMINAL_PROMPT: '0',
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
       };
+      for (const proxyVar of ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY']) {
+        delete gitEnv[proxyVar];
+      }
       const git = (cwd, args) => {
         const r = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
         assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
         return r.stdout.trim();
       };
-      const originBare = path.join(tmp, 'origin.git');
+      const httpGitRoot = path.join(tmp, 'http-git-root');
+      const originBare = path.join(httpGitRoot, 'origin.git');
       const seedRepo = path.join(tmp, 'seed');
       const oldWorktree = path.join(tmp, 'old-tag-checkout');
+      const oldWorktreeNoAuth = path.join(tmp, 'old-tag-no-auth');
       const fallbackAptDir = path.join(tmp, 'fallback-apt-sources.d');
       const runnerTemp = path.join(tmp, 'runner-temp');
+      const runnerTempNoAuth = path.join(tmp, 'runner-temp-no-auth');
       fs.mkdirSync(originBare, { recursive: true });
       fs.mkdirSync(seedRepo, { recursive: true });
       fs.mkdirSync(fallbackAptDir, { recursive: true });
       fs.mkdirSync(runnerTemp, { recursive: true });
+      fs.mkdirSync(runnerTempNoAuth, { recursive: true });
 
       git(originBare, ['init', '--bare']);
+      git(originBare, ['config', 'http.uploadpack', 'true']);
+      git(originBare, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+      git(originBare, ['config', 'uploadpack.allowReachableSHA1InWant', 'true']);
       git(seedRepo, ['init', '-b', 'main']);
       fs.writeFileSync(path.join(seedRepo, 'README.md'), 'historical tag tree\n', 'utf8');
       git(seedRepo, ['add', 'README.md']);
@@ -3301,57 +3688,220 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
       git(seedRepo, ['remote', 'add', 'origin', originBare]);
       git(seedRepo, ['push', 'origin', 'main', 'v0.1.0']);
 
-      git(tmp, ['clone', '--depth=1', '--branch', 'v0.1.0', `file://${originBare}`, oldWorktree]);
-      assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '旧 tag 检出目录不应含新清理脚本');
+      // 长 token（base64 > 76 字符）同步覆盖 base64 | tr -d '\n' 换行剥离逻辑
+      const testGhToken = `test-auth-token-${'x'.repeat(64)}`;
+      const gitServer = await startAuthGitHttpServer(httpGitRoot, testGhToken);
+      try {
+        const remoteHttpUrl = `${gitServer.baseUrl}/origin.git`;
+        git(tmp, ['clone', '--depth=1', '--branch', 'v0.1.0', `file://${originBare}`, oldWorktree]);
+        git(oldWorktree, ['remote', 'set-url', 'origin', remoteHttpUrl]);
+        git(tmp, ['clone', '--depth=1', '--branch', 'v0.1.0', `file://${originBare}`, oldWorktreeNoAuth]);
+        git(oldWorktreeNoAuth, ['remote', 'set-url', 'origin', remoteHttpUrl]);
+        assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '旧 tag 检出目录不应含新清理脚本');
 
-      const pwLog = path.join(tmp, 'pw-calls.log');
-      const pwTokenLog = path.join(tmp, 'pw-token.log');
-      const pwBin = path.join(oldWorktree, 'node_modules', '.bin', 'playwright-core');
-      fs.mkdirSync(path.dirname(pwBin), { recursive: true });
-      fs.writeFileSync(
-        pwBin,
-        `#!/usr/bin/env bash\necho "$*" >> "${pwLog}"\nprintf '%s' "\${GH_TOKEN:-}" > "${pwTokenLog}"\n`,
-        { mode: 0o755 },
-      );
+        const pwLog = path.join(tmp, 'pw-calls.log');
+        const pwTokenLog = path.join(tmp, 'pw-token.log');
+        const pwBin = path.join(oldWorktree, 'node_modules', '.bin', 'playwright-core');
+        fs.mkdirSync(path.dirname(pwBin), { recursive: true });
+        fs.writeFileSync(
+          pwBin,
+          `#!/usr/bin/env bash\necho "$*" >> "${pwLog}"\nprintf '%s' "\${GH_TOKEN:-}" > "${pwTokenLog}"\n`,
+          { mode: 0o755 },
+        );
 
-      const fbPureMs = path.join(fallbackAptDir, 'microsoft.list');
-      const fbMixed = path.join(fallbackAptDir, 'mixed.sources');
-      fs.writeFileSync(fbPureMs, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
-      fs.writeFileSync(fbMixed, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
+        const fbPureMs = path.join(fallbackAptDir, 'microsoft.list');
+        const fbMixed = path.join(fallbackAptDir, 'mixed.sources');
+        fs.writeFileSync(fbPureMs, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
+        fs.writeFileSync(fbMixed, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
 
-      // 3a) 先跑独立前置提取步骤（持 WORKFLOW_SHA / GH_TOKEN，仅提取文件到 $RUNNER_TEMP，不执行检出代码）
-      const prepRes = spawnSync('bash', ['-c', renderPrepStep.run], {
-        cwd: oldWorktree,
-        env: { ...gitEnv, WORKFLOW_SHA: workflowSha, GH_TOKEN: '', RUNNER_TEMP: runnerTemp },
-        encoding: 'utf8',
-      });
-      assert.equal(prepRes.status, 0, `历史 tag 提取前置步骤实跑应退出 0，stderr=${prepRes.stderr}`);
-      assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '前置提取步骤应落盘清理脚本到 $RUNNER_TEMP');
-      assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
-      assert.equal(fs.existsSync(pwLog), false, '前置提取步骤不得执行 playwright-core');
+        // 3a-negative) 缺失 GH_TOKEN 访问鉴权远端必败（证明服务端严格校验 x-access-token 认证头）
+        const noAuthRes = await runCommandAsync('bash', ['-c', renderPrepStep.run], {
+          cwd: oldWorktreeNoAuth,
+          env: {
+            ...gitEnv,
+            WORKFLOW_SHA: workflowSha,
+            GH_TOKEN: '',
+            GITHUB_SERVER_URL: gitServer.baseUrl,
+            RUNNER_TEMP: runnerTempNoAuth,
+          },
+        });
+        assert.notEqual(noAuthRes.status, 0, '缺失 GH_TOKEN 访问需鉴权远端时历史 tag 提取必须失败');
+        gitServer.seenAuthHeaders.length = 0;
 
-      // 3b) 再在零 GH_TOKEN 环境下跑清理与 Playwright 步骤
-      const cleanEnv = { ...gitEnv, RUNNER_TEMP: runnerTemp, TEST_APT_DIR: fallbackAptDir };
-      delete cleanEnv.GH_TOKEN;
-      delete cleanEnv.WORKFLOW_SHA;
-      const simulatedStepRun = renderPwStep.run.replaceAll('--sudo', '--dir "$TEST_APT_DIR"');
-      const fbRes = spawnSync('bash', ['-c', simulatedStepRun], {
-        cwd: oldWorktree,
-        env: cleanEnv,
-        encoding: 'utf8',
-      });
-      assert.equal(fbRes.status, 0, `历史 tag 回退执行步骤实跑应退出 0，stderr=${fbRes.stderr}`);
-      assert.equal(fs.existsSync(fbPureMs), false, '历史 tag 回退路径应删除纯微软 .list');
-      assert.equal(fs.readFileSync(fbMixed, 'utf8'), `${ubuntuStanza}\n`, '历史 tag 回退路径应保留 Ubuntu stanza 并删微软 stanza');
-      assert.equal(fs.readFileSync(pwLog, 'utf8').trim(), 'install --with-deps chromium-headless-shell', '清理完成后应继续执行 playwright-core install');
-      assert.equal(fs.readFileSync(pwTokenLog, 'utf8'), '', '执行 Playwright 依赖安装时环境中不得存在 GH_TOKEN');
-      assert.equal(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean')), false, '回退清理完成后应删除 $RUNNER_TEMP 中的临时提取目录');
-      assert.equal(git(oldWorktree, ['rev-parse', 'HEAD']), oldTagSha, '历史 tag 回退拉取不得改写被测工作树 HEAD');
-      assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '历史 tag 回退不得把脚本落进被测工作树');
+        // 3a) 持非空 GH_TOKEN 跑独立前置提取步骤：真实经 HTTP 校验 x-access-token:${GH_TOKEN} Basic 认证头并提取文件到 $RUNNER_TEMP
+        const prepRes = await runCommandAsync('bash', ['-c', renderPrepStep.run], {
+          cwd: oldWorktree,
+          env: {
+            ...gitEnv,
+            WORKFLOW_SHA: workflowSha,
+            GH_TOKEN: testGhToken,
+            GITHUB_SERVER_URL: gitServer.baseUrl,
+            RUNNER_TEMP: runnerTemp,
+          },
+        });
+        assert.equal(prepRes.status, 0, `历史 tag 鉴权提取前置步骤实跑应退出 0，stderr=${prepRes.stderr}`);
+        assert.ok(gitServer.seenAuthHeaders.length >= 1, '非空 GH_TOKEN 分支必须实际向远端发送 HTTP 请求');
+        for (const header of gitServer.seenAuthHeaders) {
+          assert.equal(
+            header,
+            `basic ${gitServer.expectedB64}`,
+            'git fetch 必须实际传递 AUTHORIZATION: basic <base64(x-access-token:GH_TOKEN)> 认证头',
+          );
+        }
+        assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '前置提取步骤应落盘清理脚本到 $RUNNER_TEMP');
+        assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+        assert.equal(fs.existsSync(pwLog), false, '前置提取步骤不得执行 playwright-core');
+
+        // 3b) 再在零 GH_TOKEN 环境下跑清理与 Playwright 步骤
+        const cleanEnv = { ...gitEnv, RUNNER_TEMP: runnerTemp, TEST_APT_DIR: fallbackAptDir };
+        delete cleanEnv.GH_TOKEN;
+        delete cleanEnv.WORKFLOW_SHA;
+        const simulatedStepRun = renderPwStep.run.replaceAll('--sudo', '--dir "$TEST_APT_DIR"');
+        const fbRes = spawnSync('bash', ['-c', simulatedStepRun], {
+          cwd: oldWorktree,
+          env: cleanEnv,
+          encoding: 'utf8',
+        });
+        assert.equal(fbRes.status, 0, `历史 tag 回退执行步骤实跑应退出 0，stderr=${fbRes.stderr}`);
+        assert.equal(fs.existsSync(fbPureMs), false, '历史 tag 回退路径应删除纯微软 .list');
+        assert.equal(fs.readFileSync(fbMixed, 'utf8'), `${ubuntuStanza}\n`, '历史 tag 回退路径应保留 Ubuntu stanza 并删微软 stanza');
+        assert.equal(fs.readFileSync(pwLog, 'utf8').trim(), 'install --with-deps chromium-headless-shell', '清理完成后应继续执行 playwright-core install');
+        assert.equal(fs.readFileSync(pwTokenLog, 'utf8'), '', '执行 Playwright 依赖安装时环境中不得存在 GH_TOKEN');
+        assert.equal(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean')), false, '回退清理完成后应删除 $RUNNER_TEMP 中的临时提取目录');
+        assert.equal(git(oldWorktree, ['rev-parse', 'HEAD']), oldTagSha, '历史 tag 回退拉取不得改写被测工作树 HEAD');
+        assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '历史 tag 回退不得把脚本落进被测工作树');
+      } finally {
+        await gitServer.close();
+      }
     }
   } finally {
     if (canTestPosixPerms && fs.existsSync(roAptDir)) fs.chmodSync(roAptDir, 0o755);
     if (canTestPosixPerms && fs.existsSync(unreadablePath)) fs.chmodSync(unreadablePath, 0o644);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('clean-microsoft-apt-sources：非 --sudo 清理混合源时 fchownSync 返回 EPERM/EACCES 必须抛错回滚并保持原文件完好', () => {
+  if (process.platform === 'win32') return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-apt-chown-rollback-'));
+  const originalContent = [
+    'deb http://archive.ubuntu.com/ubuntu noble main',
+    'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main',
+    '',
+  ].join('\n');
+  try {
+    // 1) 确定性 stub 覆盖 EPERM 与 EACCES（不依赖 root/非 root 运行身份）
+    for (const errCode of ['EPERM', 'EACCES']) {
+      const aptDir = path.join(tmp, `dir-${errCode.toLowerCase()}`);
+      fs.mkdirSync(aptDir, { recursive: true });
+      const mixedPath = path.join(aptDir, 'mixed-foreign-owner.list');
+      fs.writeFileSync(mixedPath, originalContent, { encoding: 'utf8', mode: 0o640 });
+      fs.chmodSync(mixedPath, 0o640);
+      const beforeStat = fs.statSync(mixedPath);
+      const foreignUid = beforeStat.uid + 1;
+      const foreignGid = beforeStat.gid + 1;
+      let fstatCalls = 0;
+      const chownCalls = [];
+      const fsOps = {
+        ...fs,
+        fstatSync(fd) {
+          const st = fs.fstatSync(fd);
+          fstatCalls += 1;
+          if (fstatCalls === 1) {
+            return {
+              isFile: () => st.isFile(),
+              isSymbolicLink: () => st.isSymbolicLink(),
+              mode: st.mode,
+              uid: foreignUid,
+              gid: foreignGid,
+            };
+          }
+          return st;
+        },
+        fchownSync(_fd, uid, gid) {
+          chownCalls.push({ uid, gid });
+          const err = new Error(`simulated fchownSync ${errCode}`);
+          err.code = errCode;
+          throw err;
+        },
+      };
+
+      assert.throws(
+        () => cleanMicrosoftAptSources({
+          dir: aptDir,
+          useSudo: false,
+          log: () => {},
+          warn: () => {},
+          fsOps,
+        }),
+        err => err?.code === errCode,
+        `非 --sudo 属主恢复 fchownSync 返回 ${errCode} 时必须抛出错误而非静默篡改属主`,
+      );
+      assert.deepEqual(
+        chownCalls,
+        [{ uid: foreignUid, gid: foreignGid }],
+        `${errCode} 用例应以原文件属主 (${foreignUid}:${foreignGid}) 调用 fchownSync`,
+      );
+      assert.deepEqual(
+        fs.readdirSync(aptDir),
+        ['mixed-foreign-owner.list'],
+        `${errCode} 失败回滚后不得残留临时文件 tmpPath`,
+      );
+      assert.equal(
+        fs.readFileSync(mixedPath, 'utf8'),
+        originalContent,
+        `${errCode} 失败回滚后原文件内容必须字节级完好`,
+      );
+      const afterStat = fs.statSync(mixedPath);
+      assert.equal(afterStat.mode & 0o7777, 0o640, `${errCode} 失败回滚后原文件权限必须保持 0640 不变`);
+      assert.equal(afterStat.ino, beforeStat.ino, `${errCode} 失败回滚后原文件 inode 不得被 rename 替换`);
+    }
+
+    // 2) 非 root POSIX 下额外验证真实内核 fs.fchownSync 触发 EPERM 同样回滚不改原文件
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const realDir = path.join(tmp, 'dir-real-eperm');
+      fs.mkdirSync(realDir, { recursive: true });
+      const mixedPath = path.join(realDir, 'mixed-root-owned.list');
+      fs.writeFileSync(mixedPath, originalContent, { encoding: 'utf8', mode: 0o640 });
+      fs.chmodSync(mixedPath, 0o640);
+      const beforeStat = fs.statSync(mixedPath);
+      let fstatCalls = 0;
+      const fsOps = {
+        ...fs,
+        fstatSync(fd) {
+          const st = fs.fstatSync(fd);
+          fstatCalls += 1;
+          if (fstatCalls === 1) {
+            return {
+              isFile: () => st.isFile(),
+              isSymbolicLink: () => st.isSymbolicLink(),
+              mode: st.mode,
+              uid: 0,
+              gid: 0,
+            };
+          }
+          return st;
+        },
+      };
+
+      assert.throws(
+        () => cleanMicrosoftAptSources({
+          dir: realDir,
+          useSudo: false,
+          log: () => {},
+          warn: () => {},
+          fsOps,
+        }),
+        err => err?.code === 'EPERM',
+        '非 root 下真实 fs.fchownSync(fd, 0, 0) 返回 EPERM 时必须抛错回滚',
+      );
+      assert.deepEqual(fs.readdirSync(realDir), ['mixed-root-owned.list'], '真实 EPERM 回滚后不得残留临时文件');
+      assert.equal(fs.readFileSync(mixedPath, 'utf8'), originalContent, '真实 EPERM 回滚后原文件内容必须完好');
+      const afterStat = fs.statSync(mixedPath);
+      assert.equal(afterStat.mode & 0o7777, 0o640, '真实 EPERM 回滚后原文件权限必须保持 0640');
+      assert.equal(afterStat.ino, beforeStat.ino, '真实 EPERM 回滚后原文件 inode 不得被替换');
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
