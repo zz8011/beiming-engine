@@ -987,6 +987,36 @@ test('smallLiveTimeoutLines：可选链调用与同层后置展开照拦，方�
   assert.deepEqual(smallLiveTimeoutLines("createIpcJsonlClient({ command: 'node', timeoutMs: 120, spawnFn: () => fakeChild, onExit: () => {\n  spawn(node, []); } });"), [1]);
 });
 
+test('smallLiveTimeoutLines：计算属性按静态键与覆盖顺序判定 spawnFn', () => {
+  const check = (props, expected) => assert.deepEqual(smallLiveTimeoutLines(
+    `createIpcJsonlClient({ command: process.execPath, ${props}, timeoutMs: 120 });`), expected, props);
+  const fake = 'spawnFn: () => child';
+  for (const prop of ['["label"]: 1', "[ 'timeout' ]: 1000", 'get ["label"]() {}']) check(`${fake}, ${prop}`, []);
+  for (const prop of ['[name]: 1', '["spawn" + suffix]: 1', '["spawnFn"]: tracker.spawnFn', String.raw`["\spawnFn"]: real`,
+    'get ["spawnFn"]() { return real; }', 'get [name]() { return real; }']) check(`${fake}, ${prop}`, [1]);
+  check('[name]: real, ["spawnFn"]: () => child', []);
+});
+
+test('smallLiveTimeoutLines：通用 timeout 忽略子进程 JSON 数据及嵌套选项', () => {
+  for (const source of [
+    'spawn(node, [JSON.stringify({ timeout: 5 })]);',
+    'execFile(process.execPath, [JSON.stringify({ timeout: 5 })], { env: { timeout: 5 } });',
+    'exec(command({ timeout: 5 }), { timeout: 1000 });',
+    'fork(script, [{ timeout: 5 }], { serialization: "json" });',
+    'run(process.execPath, { input: { timeout: 5 } });',
+  ]) assert.deepEqual(smallLiveTimeoutLines(source), [], source);
+});
+
+test('smallLiveTimeoutLines：通用 timeout 拦截原生进程调用的选项', () => {
+  for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']) {
+    for (const args of ['exec', 'execSync'].includes(name) ? ['cmd'] : ['cmd', 'cmd, argv']) {
+      const source = `childProcess.${name}(${args}, {\n  "timeout": 5\n});`;
+      assert.deepEqual(smallLiveTimeoutLines(source), [2], source);
+    }
+  }
+  assert.deepEqual(smallLiveTimeoutLines('spawn(node, [JSON.stringify({ timeout: 5 })], {\n timeout: 5 });'), [2]);
+});
+
 test('smallLiveTimeoutLines：换行切开词，条件关键字与同名成员分别识别正则和除法', () => {
   const after = 'spawn(node, [], { timeoutMs: 120 });';
   for (const prefix of ['config.enabled\nif (ready)', 'config.enabled\nwhile (ready)', 'config\nif (ready)']) {
@@ -1066,6 +1096,23 @@ test('smallLiveTimeoutLines：标注只附着它那一条语句，同一行里�
   assert.deepEqual(smallLiveTimeoutLines(`cleanup(); ${live}; ; // ${MARK}`), []);
   // 多行语句的标注写在收尾行行尾：只管这条语句，不管它前面同行的另一条
   assert.deepEqual(smallLiveTimeoutLines(`spawn(process.execPath, [], {\n  timeoutMs: 120,\n}); cleanup(); // ${MARK}`), [2]);
+});
+
+test('smallLiveTimeoutLines：分号前的块标注属于前一条语句', () => {
+  const live = 'spawn(node, [], { timeoutMs: 5 })';
+  const note = '/* wall-clock: expect-timeout */';
+  assert.deepEqual(smallLiveTimeoutLines(`${live} ${note}; cleanup();`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`cleanup() ${note}; ${live};`), [1]);
+  assert.deepEqual(smallLiveTimeoutLines(`${live} ${note}; spawn(node, [], {\n timeoutMs: 5 });`), [2]);
+});
+
+test('smallLiveTimeoutLines：独占一行的标注只在未结束语句内跨空行', () => {
+  const note = '// wall-clock: expect-timeout';
+  const live = 'spawn(node, [], { timeoutMs: 5 });';
+  assert.deepEqual(smallLiveTimeoutLines(`spawn(node, [], {\n ${note}\n\n timeoutMs: 5 });\n${live}`), [5]);
+  assert.deepEqual(smallLiveTimeoutLines(`spawn(\n ${note}\n\n node, [], { timeoutMs: 5 });`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`if (ready) {\n ${note}\n\n ${live}\n}`), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(`${note}\n\n${live}`), [3]);
 });
 
 test('小阈值活进程超时守卫：仓库里凡给真子进程配 1..999 毫秒小阈值超时的 Node 测试都交代了用途（行内标注或串行名单）', () => {
@@ -1469,24 +1516,26 @@ test('run：超时快照随 stderr 模式捕获、转发或忽略', { skip: WIN 
   }
 });
 
-test('processGroupSnapshot：总 PID 扫描上限包括组外条目，打开的目录总会关闭', t => {
+test('processGroupSnapshot：扫描上限包括组外 PID 和非 PID 条目，打开的目录总会关闭', t => {
   let reads = 0, closed = false;
   t.mock.method(fs, 'opendirSync', () => ({
     readSync() {
       reads++;
-      if (reads === 1) return { name: 'self' };
-      return reads <= 20002 ? { name: String(reads - 1) } : null;
+      if (reads <= 2) return { name: reads === 1 ? '.' : '..' };
+      if (reads === 3) return { name: '7' };
+      if (reads <= 20001) return { name: `non-pid-${reads}` };
+      return reads <= 20004 ? { name: String(reads) } : null;
     },
     closeSync() { closed = true; },
   }));
   t.mock.method(fs, 'readFileSync', file => {
     const pid = Number(path.basename(path.dirname(file)));
-    return `${pid} (pid-${pid}) S 1 ${pid >= 20000 ? 4242 : 10} 0`;
+    return `${pid} (pid-${pid}) S 1 ${pid === 7 ? 7 : 4242} 0`;
   });
   const text = processGroupSnapshot(4242, { procRoot: '/synthetic-proc', platform: 'linux' });
-  assert.match(text, /\[pid-20000\]/);
-  assert.doesNotMatch(text, /pid-20001/);
-  assert.equal(reads, 20001);
+  assert.match(text, /\[pid-20002\]/);
+  assert.doesNotMatch(text, /pid-20003/);
+  assert.equal(reads, 20002);
   assert.equal(closed, true);
 });
 
@@ -1520,10 +1569,68 @@ test('processGroupSnapshot：有界读取 cmdline，空值与读取失败时 com
   read.mock.mockImplementation(file => { fd = file; throw new Error('读失败'); });
   assert.equal(snapshot(), fallback);
   assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
-  const viaPs = processGroupSnapshot(42, { platform: 'darwin', exec: () => ({ status: 0, stdout: '42 1 42 S sleep --token=hidden1 KEY=hidden2 Bearer hidden3 --token hidden5 --api-key "hidden 6"\n' }) });
-  assert.match(viaPs, /sleep --token=\[REDACTED\] KEY=\[REDACTED\] Bearer \[REDACTED\] --token \[REDACTED\] --api-key \[REDACTED\]/);
-  assert.doesNotMatch(viaPs, /hidden/);
-  assert.doesNotMatch(viaPs, /hidden5|hidden6/);
+});
+
+test('processGroupSnapshot：ps -axo args= 无引号时敏感开关覆盖余下整行', () => {
+  for (const [args, expected] of [
+    [['--secret', 'Bearer', 'hidden-tail'], '--secret [REDACTED]'],
+    [['--token', '--api-key', 'hidden-tail'], '--token [REDACTED]'],
+    [['--api-key', 'hidden first --label hidden tail'], '--api-key [REDACTED]'],
+    [['--token=hidden first', 'hidden tail'], '--token=[REDACTED]'],
+    [['KEY=hidden first', 'hidden tail'], 'KEY=[REDACTED]'],
+    [['Bearer', 'hidden', '--secret', 'more hidden'], 'Bearer [REDACTED] --secret [REDACTED]'],
+  ]) {
+    const text = processGroupSnapshot(42, { platform: 'darwin', exec: (command, fields) => {
+      assert.equal(command, 'ps');
+      assert.deepEqual(fields, ['-axo', 'pid=,ppid=,pgid=,stat=,args=']);
+      return { status: 0, stdout: `   42     1    42 S    cmd ${args.join(' ')}\n` };
+    } });
+    assert.equal(text.split('首领 ').at(-1).trimEnd(), `cmd ${expected}`);
+  }
+});
+
+test('processGroupSnapshot：真实 ps 隐去敏感参数的末词', { skip: WIN && 'Windows 没有 POSIX ps' }, async t => {
+  for (const args of [['--secret', 'Bearer', 'hidden-tail'], ['--token', '--api-key', 'hidden tail']]) {
+    await t.test(args[0], async () => {
+      const child = spawn(process.execPath, ['-e', 'process.stdin.resume()', '--', ...args], {
+        detached: true, argv0: 'snapshot-fixture', stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      const closed = new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); });
+      try {
+        const text = processGroupSnapshot(child.pid, { platform: 'darwin' });
+        assert.match(text, /snapshot-fixture/);
+        assert.ok(text.includes(`${args[0]} [REDACTED]`));
+        assert.doesNotMatch(text, /hidden|tail/);
+      } finally {
+        child.stdin.end();
+        await closed;
+      }
+    });
+  }
+});
+
+test('processGroupSnapshot：认证头与 URL userinfo 脱敏，proc 快照保留后续 argv', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-proc-auth-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '42'));
+  fs.writeFileSync(path.join(root, '42/stat'), '42 (cmd) S 1 42 0');
+  for (const [args, expected] of [
+    [['Authorization: Basic hidden'], 'Authorization: Basic [REDACTED]'],
+    [['authorization: bAsIc hidden'], 'authorization: bAsIc [REDACTED]'],
+    [['Authorization:', 'basic', 'hidden'], 'Authorization: basic [REDACTED]'],
+    [['Basic', 'hidden'], 'Basic [REDACTED]'],
+    [['basic', 'usage'], 'basic usage'],
+    [[`https://${['demo', 'hidden'].join(':')}@host/path`], 'https://<redacted>@host/path'],
+    [[`https://${['demo', 'test-key=example'].join(':')}@host/path`], 'https://<redacted>@host/path'],
+  ]) {
+    fs.writeFileSync(path.join(root, '42/cmdline'), ['cmd', ...args, 'keep', ''].join('\0'));
+    const proc = processGroupSnapshot(42, { platform: 'linux', procRoot: root });
+    const ps = processGroupSnapshot(42, { platform: 'darwin', exec: () => ({ status: 0, stdout: `42 1 42 S cmd ${args.join(' ')} keep\n` }) });
+    for (const text of [proc, ps]) assert.equal(text.split('首领 ').at(-1).trimEnd(), `cmd ${expected} keep`);
+  }
+  fs.writeFileSync(path.join(root, '42/cmdline'), 'cmd\0--token\0\0--api-key\0hidden first and last\0keep\0');
+  const exact = processGroupSnapshot(42, { platform: 'linux', procRoot: root });
+  assert.equal(exact.split('首领 ').at(-1).trimEnd(), 'cmd --token --api-key [REDACTED] keep');
 });
 
 test('processGroupSnapshot：Windows 与无效的进程组号交回空串；只列这一组的进程、按进程号升序、标出首领、行数与命令行有上限；/proc 读不到时改用 ps 的全表', async t => {
