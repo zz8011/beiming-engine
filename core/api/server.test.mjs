@@ -1365,6 +1365,38 @@ test('approvalHook 挂 toJSON 输出词表外 / 缺失 decision 或 status / 膨
   }
 });
 
+test('M4 变异击杀：decision reject 经 toJSON 填到对账前序列化恰 64 KiB，对账把 reject(6B) 翻为 approve(7B) 后膨胀 1 字节，拦在第二道 withinLimit（400 零落盘零事件）', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-approval-m4-');
+  let mode = 'probe';
+  const { server, baseUrl, close } = await startServer({
+    dataDir, ...QUIET,
+    approvalHook: ({ record }) => {
+      // 基线请求只把 status 改 approved、quote 用 1 字符；边界请求在 toJSON 尚未挂上、decision 仍为 reject 时先量出对账前序列化体积，再把 quote 填到恰好 64 KiB-1
+      if (mode === 'probe') { record.toJSON = () => ({ ...record, status: 'approved', quote: 'x' }); return; }
+      const bytes = (n) => Buffer.byteLength(JSON.stringify({ ...record, status: 'approved', quote: 'x'.repeat(n) }, null, 2), 'utf8');
+      const pad = MAX_APPROVAL_FILE_BYTES - bytes(1);
+      record.toJSON = () => ({ ...record, status: 'approved', quote: 'x'.repeat(pad) });
+    },
+  });
+  t.after(close);
+  const sign = { reviewer: 'director', quote: '导演批准云绘制', maxCostUsd: 2 };
+  const approvalsDir = path.join(dataDir, 'films', 'film_m4', 'approvals');
+  const filmId = 'film_m4';
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: filmId });
+  // 基线：reject + toJSON 改 status 为 approved → 200，且对账把 decision 由 reject 同步翻为 approve
+  const probe = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a1`, { ...sign, decision: 'reject', quote: 'x' });
+  assert.equal(probe.status, 200, JSON.stringify(probe.body));
+  assert.deepEqual([probe.body.approval.decision, probe.body.approval.status], ['approve', 'approved'], '对账把 reject 翻为 approve');
+  // 边界：对账前序列化含 '\n' 恰 64 KiB 过第一道 withinLimit，翻 approve 后含 '\n' 65 KiB+1 拦在第二道 withinLimit → 400 且零落盘、内存不新增、事件不发出
+  mode = 'boundary';
+  const res = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a2`, { ...sign, decision: 'reject', quote: 'x' });
+  assert.deepEqual([res.status, res.body.error?.code], [400, 'INVALID_ARGUMENT'], JSON.stringify(res.body));
+  await assert.rejects(fs.access(path.join(approvalsDir, 'spend-a2.json')), { code: 'ENOENT' }, '第二道 withinLimit 拦截前不得落盘');
+  const film = server.controlPlane.films.get(filmId);
+  assert.equal(film.approvals.size, 1, '内存不得新增审批');
+  assert.equal(film.events.filter((e) => e.type === 'approval.resolved').length, 1, '不得发出事件');
+});
+
 test('Codex P1 #4862946993: 审批闸门先校验已认证 principal（actor 与 role）— agent / role:agent / bot.1 / 带空白 actor 一律 403 且零签发零落盘，合法人类仍 200', async (t) => {
   const dataDir = await tmpDir(t, 'beiming-v4-apr-');
   const sign = { quote: '导演批准云绘制', reviewer: 'director' };
