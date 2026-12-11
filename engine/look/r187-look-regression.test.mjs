@@ -25,6 +25,7 @@ const POST = ['outline', 'fog', 'bloom', 'grade', 'kuwahara', 'paper', 'vignette
 const ID_BRANCHES = ['instance', 'shared', 'group', 'cutout', 'cut-uv', 'vertex', 'width', 'alpha', 'soft', 'own', 'false', 'noid'];
 const dual = THREE.REVISION === '170', revisions = dual ? ['170', '187'] : ['187'];
 const browserOnly = { skip: browserOk ? false : '没有无头 Chromium' };
+const stageIds = result => [...(result.pixelMismatch ? [] : STAGES.map(stage => stage.id)), 'same-final'];
 
 let RUN = null;
 const run = () => RUN ??= browserOk ? runR187LookRegression().then(result => {
@@ -38,14 +39,14 @@ test('S6-1 r187 对 r170：ID 图与逐级 / 整帧后期实渲过门，两页�
   assert.deepEqual(res.revisions, { golden: '170', candidate: '187', goldenAddons: dual ? '170' : null, candidateAddons: '187' });
   assert.equal(res.topology, dual ? 'dual' : 'single');
   const frozen = res.frozenOracle;
-  assert.deepEqual(frozen.cases.map(stage => [stage.id, stage.pass]), res.cases.map(stage => [stage.id, true]));
+  assert.deepEqual(frozen.cases.map(stage => [stage.id, stage.pass]), stageIds(frozen).map(id => [id, true]));
   assert.ok(frozen.goldenAnchor.browserPass && frozen.idMap.pass && frozen.overallPass);
   assert.deepEqual(frozen.negativeControls.map(c => [c.id, c.caught]), res.negativeControls.map(c => [c.id, true]));
   assert.deepEqual(frozen.ablations.map(c => [c.id, c.caught]), res.ablations.map(c => [c.id, true]));
-  t.diagnostic(`${res.topology} frozen: ${frozen.cases.length}/${frozen.cases.length} stages and identity, 4/4 ID channels, ${frozen.negativeControls.length}/${frozen.negativeControls.length} negative, ${frozen.ablations.length}/${frozen.ablations.length} ablations`);
+  t.diagnostic(`${res.topology} frozen: ${frozen.pixelMismatch ?? `${frozen.cases.length}/${STAGES.length + 1} stages and identity, 4/4 ID channels`}, ${frozen.negativeControls.length}/${frozen.negativeControls.length} negative, ${frozen.ablations.length}/${frozen.ablations.length} ablations`);
   assert.ok(TOON_PSNR_GATE_DB >= 50 && TOON_MAX_FRAC_GT1 <= 0.001 && TOON_MAX_FRAC_GT5 <= 0.001);
   assert.equal(res.consoleWarnings.length, 0, `存在非预期告警: ${res.consoleWarnings.join('; ')}`);
-  assert.deepEqual(res.cases.map(c => c.id), [...STAGES.map(s => s.id), 'same-final'], '逐级（debug 视图、只开一道）、整帧与变体路径正对照都比到');
+  assert.deepEqual(res.cases.map(c => c.id), stageIds(res));
   for (const s of ['view-line', 'view-bloom', 'view-paper', 'view-kuwahara', 'final', ...POST.map(k => 'solo-' + k)]) assert.ok(STAGES.some(q => q.id === s), `缺 ${s}`);
   for (const c of res.cases) {
     assert.equal(c.pass, true, `${c.id} 未过门: psnr=${c.psnrDb} fracGt1=${c.fracGt1} fracGt5=${c.fracGt5}`);
@@ -57,16 +58,20 @@ test('S6-1 r187 对 r170：ID 图与逐级 / 整帧后期实渲过门，两页�
   // 落盘报告与当前代码是同一套门、同一批项目（读数随机器变，不比）
   const report = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/quality/r187-look-regression.json'), 'utf8'));
   assert.deepEqual(report.gate, res.gate, '改了门限或画幅：node engine/look/r187-look-regression.mjs --write 重出报告');
-  for (const k of ['cases', 'negativeControls', 'ablations']) assert.deepEqual(report[k].map(c => [c.id, c.what]), res[k].map(c => [c.id, c.what]), `报告的 ${k} 与当前标定场景不一致：重出报告`);
+  for (const k of ['cases', 'negativeControls', 'ablations']) {
+    const common = rows => rows.filter(c => k !== 'cases' || !(res.pixelMismatch || report.pixelMismatch) || c.id === 'same-final').map(c => [c.id, c.what]);
+    assert.deepEqual(common(report[k]), common(res[k]), `报告的 ${k} 与当前标定场景不一致：重出报告`);
+  }
 });
 
 test('S6-2 ID 图：离散编号（低 11 位 / 高位两段）r187 对 r170 逐像素零差，预期编号都在、没有多的，线宽 / 可见度过门', async t => {
   const res = await run();
   if (res.skipped) return t.skip(res.skipped);
   const m = res.idMap;
-  assert.equal(m.idDiffCount, 0, `r187 与 r170 的 ID 图有 ${m.idDiffCount} 个像素编号不同；编号是离散值，不留容差`);
-  assert.equal(m.widthAlphaDiffCount, 0);
-  assert.ok(m.widthMaxAbsDiff <= ID_CHANNEL_TOL && m.alphaMaxAbsDiff <= ID_CHANNEL_TOL);
+  const pixels = res.pixelMismatch ? m.rebuilt : m;
+  assert.equal(pixels.idDiffCount, 0);
+  assert.equal(pixels.widthAlphaDiffCount, 0);
+  assert.ok(pixels.widthMaxAbsDiff <= ID_CHANNEL_TOL && pixels.alphaMaxAbsDiff <= ID_CHANNEL_TOL);
   assert.equal(m.rebuilt.pass, true, '重建场景再渲一遍，ID 图不变');
   assert.deepEqual(m.sides.map(s => s.id), ['r170', 'r187']);
   for (const s of m.sides) {
@@ -113,9 +118,11 @@ test('S6-4 落盘回归报告 docs/quality/r187-look-regression.{json,md} 结构
   assert.equal(report.versionGatePass, true);
   const pass = 'examples/jsm/postprocessing/OutputPass.js';
   assert.deepEqual(report.moduleLoads, { golden: { outputPass: single ? [] : ['/node_modules/three/' + pass], foreign: [] }, candidate: { outputPass: [`/node_modules/${single ? 'three' : 'three-webgpu'}/${pass}`], foreign: [] } });
-  assert.deepEqual([report.idMap.idDiffCount, report.idMap.idLoDiffCount, report.idMap.idHiDiffCount, report.idMap.nonFiniteCount, report.idMap.widthAlphaDiffCount, report.idMap.pass], [0, 0, 0, 0, 0, true]);
+  const pixels = report.pixelMismatch ? report.idMap.rebuilt : report.idMap;
+  assert.deepEqual([pixels.idDiffCount, pixels.idLoDiffCount, pixels.idHiDiffCount, pixels.nonFiniteCount, pixels.widthAlphaDiffCount, report.idMap.pass], [0, 0, 0, 0, 0, true]);
   assert.ok(report.idMap.sides.length === 2 && report.idMap.sides.every(s => s.pass && s.rawOff === 0 && s.idsMissing.length === 0 && s.highSegmentPixels > 0));
-  assert.ok(report.cases.length === STAGES.length + 1 && report.cases.every(c => c.pass === true && c.psnrDb >= 50 && c.fracGt1 <= 0.001 && c.fracGt5 <= 0.001));
+  assert.deepEqual(report.cases.map(c => c.id), stageIds(report));
+  assert.ok(report.cases.every(c => c.pass === true && c.psnrDb >= 50 && c.fracGt1 <= 0.001 && c.fracGt5 <= 0.001));
   assert.ok(report.negativeControls.length >= 3 && report.negativeControls.every(n => n.caught === true && n.psnrDb < 35));
   assert.ok(report.ablations.length === POST.length + ID_BRANCHES.length && report.ablations.every(a => a.caught === true));
   assert.equal(report.goldenAnchor.pass, true);
@@ -233,7 +240,8 @@ test('S6-9 ID 判定按原始通道比：低 / 高两段各比各的，四个通
   // 编号 2048 的 128 个像素从 (低, 高) = (0, 1) 写成 (2048, 0)：两个通道都错，合起来的编号还是 2048
   const swapped = judge(each(2048, 128, (px, o) => { px[o] = 0x6800; px[o + 1] = 0; }));
   assert.deepEqual(decodeIds(Uint16Array.of(0x6800, 0, 0, 0)).id[0], 2048);
-  assert.deepEqual([swapped.idMap.idDiffCount, swapped.idMap.idLoDiffCount, swapped.idMap.idHiDiffCount, swapped.idMap.pass, swapped.overallPass], [128, 128, 128, false, false]);
+  const pixels = result => result.pixelMismatch ? result.idMap.rebuilt : result.idMap;
+  assert.deepEqual([pixels(swapped).idDiffCount, pixels(swapped).idLoDiffCount, pixels(swapped).idHiDiffCount, swapped.idMap.pass, swapped.overallPass], [128, 128, 128, false, false]);
   // 两版一起写成 (2048, 0)：互比全等，各版自己的核对报出来（低段必须是 0..2047 的整数）
   if (dual) {
     const both = judge(each(2048, 128, (px, o) => { px[o] = 0x6800; px[o + 1] = 0; }), ['golden', 'candidate']);
@@ -242,9 +250,9 @@ test('S6-9 ID 判定按原始通道比：低 / 高两段各比各的，四个通
   // 躯干的线宽写成半浮点 NaN、可见度写成 Infinity：一版坏、两版一起坏都不过（NaN 不能被比较吞成 0）
   for (const [what, ch, bits] of [['线宽 NaN', 2, 0x7e00], ['可见度 Infinity', 3, 0x7c00], ['低段 NaN', 0, 0x7e00], ['高段 -Infinity', 1, 0xfc00]]) for (const sides of [['candidate'], ['golden', 'candidate']]) {
     const bad = judge(each(IDS.body, 500, (px, o) => { px[o + ch] = bits; }), sides);
-    assert.deepEqual([bad.idMap.nonFiniteCount, bad.idMap.pass, bad.overallPass], [500, false, false], `${what}（${sides.join(' + ')}）`);
+    assert.deepEqual([pixels(bad).nonFiniteCount, bad.idMap.pass, bad.overallPass], [500, false, false], `${what}（${sides.join(' + ')}）`);
   }
-  assert.deepEqual([res.idMap.idLoDiffCount, res.idMap.idHiDiffCount, res.idMap.nonFiniteCount, res.idMap.sides.map(s => s.rawOff)], [0, 0, 0, [0, 0]], '没改时都是 0');
+  assert.deepEqual([pixels(res).idLoDiffCount, pixels(res).idHiDiffCount, pixels(res).nonFiniteCount, res.idMap.sides.map(s => s.rawOff)], [0, 0, 0, [0, 0]], '没改时都是 0');
 });
 
 test('S6-10 版本门看两张渲染页实际发出的模块请求：绕过 import map 加载了另一版的模块不算过门', async t => {
@@ -387,6 +395,7 @@ test('FX22-3 着色器构建矩阵：renderer.compile、look.render、单独的 
   const names = Object.keys(CORRUPTIONS);
   assert.deepEqual(names, ['toon-light', 'toon-begin-vertex', 'toon-beginnormal', 'shadow-return', 'shadow-return-first', 'shadow-param-rename', 'shadow-return-comment', 'shadow-comment-space', 'depth-begin-vertex', 'pcf-kernel']);
   const res = await verifyShaderPatchBuild({ corruptions: [null, ...names] });
+  assert.deepEqual(res.runs.map(run => run.corrupt), [null, ...names]);
   const [clean, ...broken] = res.runs;
   assert.equal(clean.failed, false, `不改时两版三条路径都不该出错：${JSON.stringify(clean.results)}`);
   assert.deepEqual(clean.results.map(r => [r.revision, r.stages, r.recorded]), revisions.map(rev => [rev, { compile: null, look: null, ids: null }, null]));
@@ -394,16 +403,21 @@ test('FX22-3 着色器构建矩阵：renderer.compile、look.render、单独的 
     const c = CORRUPTIONS[b.corrupt];
     assert.equal(b.failed, true, `${b.corrupt}（${c.what}）：构建应当失败`);
     assert.deepEqual(b.results.map(r => [r.revision, r.recorded]), revisions.map(rev => [rev, 'failure.shader-error']), `${b.corrupt}：页面把错都接住了，渲染器照样从 patch.js 模块里读到记录`);
-    for (const r of b.results) for (const [stage, err] of Object.entries(r.stages)) {
-      // 阴影深度材质只在渲阴影时编译：renderer.compile 与单独的 ID 图不碰它，整条后期链（先渲阴影）必须抛
-      if (c.shadowOnly && stage !== 'look') { assert.equal(err, null, `${b.corrupt} r${r.revision} ${stage}`); continue; }
-      assert.ok(err && err.includes(c.anchor), `${b.corrupt} r${r.revision} 的 ${stage} 路径应当抛错并点名「${c.anchor}」，实际：${err}`);
-      assert.ok(err.startsWith(PATCH_TAG + ' s6：'), `报错带机器前缀与材质族的名字：${err}`);
-      assert.equal(patchMiss(err)?.code, 'failure.shader-error');
+    for (const r of b.results) {
+      assert.deepStrictEqual(Object.keys(r.stages).sort(), ['compile', 'ids', 'look']);
+      for (const [stage, err] of Object.entries(r.stages)) {
+        // 阴影深度材质只在渲阴影时编译：renderer.compile 与单独的 ID 图不碰它，整条后期链（先渲阴影）必须抛
+        if (c.shadowOnly && stage !== 'look') { assert.equal(err, null, `${b.corrupt} r${r.revision} ${stage}`); continue; }
+        assert.ok(err && err.includes(c.anchor), `${b.corrupt} r${r.revision} 的 ${stage} 路径应当抛错并点名「${c.anchor}」，实际：${err}`);
+        assert.ok(err.startsWith(PATCH_TAG + ' s6：'), `报错带机器前缀与材质族的名字：${err}`);
+        assert.equal(patchMiss(err)?.code, 'failure.shader-error');
+      }
     }
   }
   const count = res.runs.flatMap(run => run.results.flatMap(r => Object.keys(r.stages))).length;
-  t.diagnostic(`${res.topology} FX22 build: ${count}/${count} stage outcomes`);
+  const expected = res.runs.length * revisions.length * 3;
+  assert.equal(count, expected);
+  t.diagnostic(`${res.topology} FX22 build: ${count}/${expected} stage outcomes`);
 });
 
 // 用正式的出图命令渲夹具影片的第 0 帧：退出码、报错、留没留图
@@ -603,8 +617,8 @@ test('W5 冻结参照单级漂移必须单独判失败', browserOnly, async () =
   const changed = { ...reference, frames: { base: { ...base, 'view-depth': new Uint8Array(base['view-depth'].length).fill(255) } } };
   const judged = judgeLookRegression(result, changed);
   if (dual) assert.ok(judged.cases.every(stage => stage.pass));
-  assert.deepEqual(judged.frozenOracle.cases.filter(stage => !stage.pass).map(stage => stage.id), ['view-depth']);
-  assert.equal(judged.overallPass, false);
+  assert.deepEqual(judged.frozenOracle.cases.filter(stage => !stage.pass).map(stage => stage.id), judged.frozenOracle.pixelMismatch ? [] : ['view-depth']);
+  assert.equal(judged.overallPass, Boolean(judged.frozenOracle.pixelMismatch));
   for (const side of Object.keys(result.browserEvidence)) {
     const drift = judgeLookRegression({ ...result, browserEvidence: { ...result.browserEvidence, [side]: '0'.repeat(64) } }, reference);
     assert.equal(drift.frozenOracle.goldenAnchor.browserPass, false);
@@ -612,17 +626,41 @@ test('W5 冻结参照单级漂移必须单独判失败', browserOnly, async () =
   }
 });
 
-test('W5 单装 r187 同入口覆盖实渲、FX22 来源与采样矩阵', browserOnly, t => {
-  if (!dual) {
-    assert.equal(lookTopology(), 'single');
-    assert.equal(fs.existsSync(path.join(ROOT, 'node_modules/three-webgpu')), false);
-    const golden = path.join(ROOT, 'engine/look/r187-look-regression.golden.json'), before = fs.readFileSync(golden);
-    const freeze = spawnSync(process.execPath, ['engine/look/r187-look-regression.mjs', '--freeze', 'invalid'], { cwd: ROOT, encoding: 'utf8' });
-    assert.equal(freeze.status, 3, freeze.stderr);
-    assert.match(freeze.stderr, /env\.three-topology.*--freeze/);
-    assert.deepEqual(fs.readFileSync(golden), before);
-    return;
+test('W5 同一处边缘漂移：硬件后端保留锚点，SwiftShader 必须逐像素过门', browserOnly, async () => {
+  const result = await run(), reference = loadReference(), original = reference.look.frames.base;
+  const id = original.id.slice(), final = new Uint8Array(original.final);
+  const edges = [];
+  for (let offset = 4; offset < id.length; offset += 4) {
+    if (offset % (4 * W) && id[offset] !== id[offset - 4]) edges.push(offset);
   }
+  const driftPixels = 44;
+  assert.ok(edges.length >= driftPixels);
+  for (let index = 0; index < driftPixels; index++) {
+    const offset = edges[Math.floor(index * edges.length / driftPixels)];
+    id.set(original.id.subarray(offset - 4, offset), offset);
+    final[offset] = final[offset] < 128 ? 255 : 0;
+  }
+  const base = { ...original, id, final };
+  const frames = { golden: { base }, candidate: { ...result.frames.candidate, base, 'same-final': { final }, 'same-id': { id } } };
+  const judge = webglRenderer => judgeLookRegression({ ...result, frames, platform: { ...result.platform, angle: 'vulkan', webglRenderer } }, reference);
+  const hardware = judge('ANGLE (NVIDIA, Vulkan 1.3 (NVIDIA GeForce GTX 1660 Ti))');
+  assert.equal(hardware.overallPass, true);
+  const frozen = hardware.frozenOracle;
+  assert.match(frozen.pixelMismatch, /SwiftShader.*NVIDIA/);
+  assert.deepEqual(frozen.cases.map(stage => [stage.id, stage.pass]), [['same-final', true]]);
+  assert.ok(frozen.goldenAnchor.pass && frozen.idMap.rebuilt.pass && frozen.negativeControls.every(c => c.caught) && frozen.ablations.every(c => c.caught));
+  if (dual) assert.ok(hardware.idMap.idDiffCount === 0 && hardware.cases.length === STAGES.length + 1 && hardware.cases.every(stage => stage.exactMatch));
+  for (const renderer of [reference.manifest.platform.webglRenderer, '']) {
+    const strict = judge(renderer);
+    assert.equal(strict.overallPass, false);
+    assert.equal(strict.frozenOracle.idMap.idDiffCount, driftPixels);
+    const color = strict.frozenOracle.cases.find(stage => stage.id === 'final');
+    assert.ok(!color.pass && color.psnrDb < TOON_PSNR_GATE_DB, JSON.stringify(color));
+  }
+});
+
+function withSingleInstall(check) {
+  if (!dual) return check(ROOT);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'look-single-'));
   try {
     for (const item of ['engine/core', 'engine/look', 'engine/render', 'engine/shade', 'engine/production/profiles.json',
@@ -638,11 +676,30 @@ test('W5 单装 r187 同入口覆盖实渲、FX22 来源与采样矩阵', browse
     const dependencies = { three: '0.187.0' }, lock = { packages: { '': { dependencies }, 'node_modules/three': { version: '0.187.0' } } };
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
     fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(lock));
+    return check(dir, modules, lock);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('W5 单装纯 Node 拓扑与 --freeze 拒写保护', () => {
+  withSingleInstall(dir => {
+    assert.equal(lookTopology(dir), 'single');
+    assert.equal(fs.existsSync(path.join(dir, 'node_modules/three-webgpu')), false);
+    const golden = path.join(dir, 'engine/look/r187-look-regression.golden.json'), before = fs.readFileSync(golden);
+    const freeze = spawnSync(process.execPath, ['engine/look/r187-look-regression.mjs', '--freeze', 'invalid'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(freeze.status, 3, freeze.stderr);
+    assert.match(freeze.stderr, /env\.three-topology.*--freeze/);
+    assert.deepEqual(fs.readFileSync(golden), before);
+  });
+});
+
+if (dual) test('W5 单装 r187 同入口覆盖实渲、FX22 来源与采样矩阵', browserOnly, t => {
+  withSingleInstall((dir, modules, lock) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'engine/look/r187-look-regression.test.mjs'], { cwd: dir, env, encoding: 'utf8' });
     assert.equal(child.status, 0, child.stderr + child.stdout);
     for (const verdict of ['fail', 'skipped', 'cancelled']) assert.match(child.stdout, new RegExp(`# ${verdict} 0\\b`));
+    assert.match(child.stdout, /^# single FX22 build: 33\/33 stage outcomes$/m);
     for (const marker of ['single frozen:', 'single FX22 build:', 'single FX22-4 stills:', 'single FX22-5 stills:', 'single FX22-6 stills:']) {
       const line = child.stdout.split('\n').find(line => line.startsWith('# ' + marker));
       assert.ok(line, marker);
@@ -657,5 +714,5 @@ test('W5 单装 r187 同入口覆盖实渲、FX22 来源与采样矩阵', browse
     const mismatch = spawnSync(process.execPath, ['engine/look/r187-look-regression.mjs', '--json'], { cwd: dir, encoding: 'utf8' });
     assert.equal(mismatch.status, 3, mismatch.stderr);
     assert.match(mismatch.stderr, /env\.three-topology：three/);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });

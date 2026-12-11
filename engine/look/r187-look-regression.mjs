@@ -1,6 +1,6 @@
 // 北冥引擎 · 编号图与后期回归对拍执行器：three r187 对 r170 金标准，在无头 Chrome WebGL2 上实渲、读回像素过门（r187 卡通栈回归之二；
 // 卡通着色层那一半在 engine/shade/r187-toon-regression.mjs）。
-// 双装时两张独立页面实渲同一标定场景；单装时只渲根包 r187。两种拓扑都将 r187 独立对照 W3 冻结读回：
+// 双装时两张独立页面实渲同一标定场景；单装时只渲根包 r187。两种拓扑都核验冻结锚点，SwiftShader 另对 W3 冻结读回逐像素比较：
 //   ID 图      engine/look/ids.js 的半浮点输出原值读回：离散编号（低 11 位、高位两段）两版逐像素相同，线宽 / 可见度两个通道差 ≤ 0.001，
 //              预期的编号都在、没有多出来的；球的线宽系数与两种可见度（露出的、被半透明玻璃挡着的）对得上给定值
 //   逐级与整帧 中间缓冲（ID 视图、ID 图深度、边缘、墨线、bloom、纸纹、Kuwahara 之后）、只开一道后期的画面、各道全开的整帧，逐项 PSNR 过门
@@ -45,7 +45,7 @@ import { parseArgs } from 'node:util';
 import { isMain } from '../../tools/lib/cli.mjs';
 import { loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { createServer } from '../render/lib/server.mjs';
-import { launchBrowser, defaultAngle } from '../render/lib/gpu.mjs';
+import { launchBrowser, defaultAngle, isSoftwareRenderer } from '../render/lib/gpu.mjs';
 import { patchCheck } from '../render/lib/patch-check.mjs';
 import { compareFrames, toonTopology, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5, NEGATIVE_MAX_PSNR_DB, SKIP_CODES } from '../shade/r187-toon-regression.mjs';
 import { W, H, STAGES, VARIANTS, EXPECT_IDS, IDS, BALL } from './r187-look-regression.scene.mjs';
@@ -269,40 +269,44 @@ function idCensus(tag, px) {
 export function judgeLookRegression(input, reference = input.reference) {
   const { frames, shaders, candidateShaders, browserEvidence, topology = lookTopology() } = input;
   const version = versionGate(input.revisions, input.loads, topology);
-  const compare = (base, anchor) => judgePair(input, version, base, anchor);
-  const legacy = () => compare(frames.golden.base, checkGolden(frames.golden.base, shaders));
+  const legacy = () => judgePair(input, version, frames.golden.base, checkGolden(frames.golden.base, shaders));
   if (topology === 'dual' && input.topology === undefined && reference === undefined) return legacy();
   if (!['dual', 'single'].includes(topology)) throw new TypeError('contract.look-evidence：topology');
   const oracle = reference === undefined ? loadReference().look : reference.look ?? reference;
   requireKeys(frames.candidate, ['base', ...Object.keys(VARIANTS)], 'candidate variants');
   for (const [name, variant] of Object.entries(VARIANTS)) requireReadback(frames.candidate[name], [variant.pass === 'id' ? 'id' : 'final']);
   const anchor = checkGolden(frames.candidate.base, candidateShaders, { reference: oracle, topology, browserEvidence });
-  const frozenOracle = compare(oracle.frames.base, anchor);
+  const renderer = input.platform?.webglRenderer;
+  const hardware = typeof renderer === 'string' && !isSoftwareRenderer(renderer) &&
+    /\b(?:NVIDIA|GeForce|Quadro|AMD|ATI|Radeon|Intel|Apple|Adreno|Mali|PowerVR|VideoCore)\b/i.test(renderer);
+  const pixelMismatch = hardware ? `冻结参照为 SwiftShader，实渲为 ${renderer}；跨后端核验着色器、缩略图、ID 面积，变体对照实渲基帧。` : null;
+  const frozenOracle = judgePair(input, version, oracle.frames.base, anchor, pixelMismatch);
   const primary = topology === 'dual' ? legacy() : frozenOracle;
   return { ...primary, topology, frozenOracle, overallPass: primary.overallPass && frozenOracle.overallPass };
 }
 
-function judgePair({ platform, frames, consoleWarnings }, { revisions, moduleLoads, versionGatePass, error }, G, goldenAnchor) {
+function judgePair({ platform, frames, consoleWarnings }, { revisions, moduleLoads, versionGatePass, error }, G, goldenAnchor, pixelMismatch = null) {
   const K = frames.candidate.base, full = { x: 0, y: 0, w: W, h: H }, names = Object.keys(VARIANTS);
-  const cases = STAGES.map(s => ({ id: s.id, what: s.what, ...shown(compareFrames(G[s.id], K[s.id], { width: W, region: full })) }));
+  const cases = pixelMismatch ? [] : STAGES.map(s => ({ id: s.id, what: s.what, ...shown(compareFrames(G[s.id], K[s.id], { width: W, region: full })) }));
+  const controlBase = pixelMismatch ? K : G;
   const versus = n => {
     const v = VARIANTS[n], side = frames.candidate[n];
-    if (v.pass === 'id') { const m = compareIdMaps(G.id, side.id); return { id: n, what: v.what, pass: m.pass, ...m, caught: Math.max(m.idDiffCount, m.widthAlphaDiffCount) >= MIN_PIXELS }; }
-    const m = compareFrames(G.final, side.final, { width: W, region: full });
+    if (v.pass === 'id') { const m = compareIdMaps(controlBase.id, side.id); return { id: n, what: v.what, pass: m.pass, ...m, caught: Math.max(m.idDiffCount, m.widthAlphaDiffCount) >= MIN_PIXELS }; }
+    const m = compareFrames(controlBase.final, side.final, { width: W, region: full });
     return { id: n, what: v.what, ...shown(m), caught: v.kind === 'negative' ? m.psnrDb < NEGATIVE_MAX_PSNR_DB : !m.pass };
   };
   const of = kind => names.filter(n => VARIANTS[n].kind === kind).map(versus);
   const negativeControls = of('negative'), ablations = of('ablation'), same = of('identity');
   cases.push(...same.filter(c => VARIANTS[c.id].pass !== 'id').map(({ caught, ...m }) => m));
-  const rebuilt = same.find(c => VARIANTS[c.id].pass === 'id');
+  const { caught, ...rebuilt } = same.find(c => VARIANTS[c.id].pass === 'id');
   const sides = [idCensus('r170', G.id), idCensus('r187', K.id)];
-  const idMap = { what: 'ID 图（ids.js 的半浮点输出原值）：r187 对 r170', width: W, height: H, channelTol: ID_CHANNEL_TOL, ...compareIdMaps(G.id, K.id), sides,
-    rebuilt: { id: rebuilt.id, what: rebuilt.what, idDiffCount: rebuilt.idDiffCount, nonFiniteCount: rebuilt.nonFiniteCount, widthAlphaDiffCount: rebuilt.widthAlphaDiffCount, pass: rebuilt.pass } };
-  idMap.pass = idMap.pass && sides.every(s => s.pass) && rebuilt.pass;
+  const pixels = pixelMismatch ? null : compareIdMaps(G.id, K.id);
+  const idMap = { what: 'ID 图（ids.js 的半浮点输出原值）：r187 对 r170', width: W, height: H, channelTol: ID_CHANNEL_TOL, ...pixels, sides, rebuilt,
+    pass: (pixels === null || pixels.pass) && sides.every(s => s.pass) && rebuilt.pass };
   return {
     revisions, moduleLoads, versionGatePass, ...(error && { error }), platform,
     gate: { minPsnrDb: TOON_PSNR_GATE_DB, maxFracGt1: TOON_MAX_FRAC_GT1, maxFracGt5: TOON_MAX_FRAC_GT5, negativeMaxPsnrDb: NEGATIVE_MAX_PSNR_DB, idChannelTol: ID_CHANNEL_TOL, frame: { width: W, height: H } },
-    idMap, cases, goldenAnchor, negativeControls, ablations, consoleWarnings,
+    ...(pixelMismatch && { pixelMismatch }), idMap, cases, goldenAnchor, negativeControls, ablations, consoleWarnings,
     overallPass: versionGatePass && consoleWarnings.length === 0 && idMap.pass && cases.every(c => c.pass) && goldenAnchor.pass && [...negativeControls, ...ablations].every(n => n.caught),
   };
 }
@@ -345,7 +349,7 @@ export function reportMarkdown(r) {
     `# r187 编号图与后期回归\n\n${r.overallPass ? '通过' : '失败'}（单装，${r.platform.webglRenderer}）。\n`;
   return previous + '\n' +
     `## 冻结 r170 对实渲 r187\n\n${table}\n\n` +
-    `ID 低段 / 高段差异 ${frozen.idMap.idLoDiffCount} / ${frozen.idMap.idHiDiffCount}，线宽 / 可见度超差 ${frozen.idMap.widthAlphaDiffCount}，非有限值 ${frozen.idMap.nonFiniteCount}。\n\n` +
+    (frozen.pixelMismatch ?? `ID 低段 / 高段差异 ${frozen.idMap.idLoDiffCount} / ${frozen.idMap.idHiDiffCount}，线宽 / 可见度超差 ${frozen.idMap.widthAlphaDiffCount}，非有限值 ${frozen.idMap.nonFiniteCount}。`) + '\n\n' +
     `着色器摘要${anchor.browserPass ? '匹配' : '不匹配'}；` +
     `负对照 ${frozen.negativeControls.filter(c => c.caught).length}/${frozen.negativeControls.length}，消融 ${frozen.ablations.filter(c => c.caught).length}/${frozen.ablations.length}。\n`;
 }
@@ -484,7 +488,8 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
     const m = report.idMap, g = report.goldenAnchor;
     for (const s of report.topology === 'dual' ? ['golden', 'candidate'] : ['candidate']) console.log(`${report.versionGatePass ? '过门' : '没过'}  版本门 r${report.revisions[s]}：实际请求的 OutputPass [${report.moduleLoads[s].outputPass}]（r${report.revisions[s + 'Addons']}），请求到另一版包里的文件 ${report.moduleLoads[s].foreign.length} 个`);
     console.log(`冻结 r170 对实渲 r187：${report.frozenOracle.overallPass ? '过门' : '没过'}，着色器摘要${report.frozenOracle.goldenAnchor.browserPass ? '匹配' : '不匹配'}`);
-    idLine(m.pass ? '过门' : '没过', { ...m, id: 'id-map' });
+    if (report.frozenOracle.pixelMismatch) console.log(report.frozenOracle.pixelMismatch);
+    if (!report.pixelMismatch) idLine(m.pass ? '过门' : '没过', { ...m, id: 'id-map' });
     idLine(m.rebuilt.pass ? '过门' : '没过', m.rebuilt);
     for (const s of m.sides) console.log(`${s.pass ? '对上' : '没对上'}  ${s.id} 的 ID 图：原值不合规 ${s.rawOff} 像素，缺 [${s.idsMissing}]，多 [${s.idsUnexpected}]，高段 ${s.highSegmentPixels} 像素，球 ${JSON.stringify(s.ball)}`);
     for (const c of report.cases) line(c.pass ? '过门' : '没过', c);
