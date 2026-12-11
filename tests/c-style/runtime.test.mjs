@@ -106,6 +106,17 @@ test('nodeModulesPlan：仓库根与 Lemo 快照锁全部一致时维持 root �
 const PY = process.env.PYTHON || process.env.BEIMING_PY;
 const pyOk = PY && spawnSync(PY, ['-c', 'import numpy, scipy, soundfile'], { stdio: 'ignore' }).status === 0;
 
+test('setup --dry-run --json 保留 schema v1 的 data.node 顶层锁定版本', () => {
+  const result = run(['setup', '--venv', '--dry-run', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  const { schemaVersion, data } = envOf(result);
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'cases/vendor/lemo-opuscar/package-lock.json')));
+  assert.equal(schemaVersion, 1);
+  assert.deepEqual(data.node, { three: lock.packages['node_modules/three'].version,
+    'playwright-core': lock.packages['node_modules/playwright-core'].version });
+  assert.ok(['root', 'isolated'].includes(data.nodeRuntime.mode));
+});
+
 test('setup 真建一次：只复制锁里的文件、链接根 node_modules、写转发小脚本；不碰 vendor 与家目录', { skip: pyOk ? false : '没有设 PYTHON / BEIMING_PY（要带 numpy、scipy、soundfile）' }, () => {
   const d = tmp(), out = path.join(d, 'rt'), home = path.join(d, 'home');
   fs.mkdirSync(home);

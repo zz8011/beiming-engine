@@ -1,1 +1,2 @@
-- `tools/c-runtime.mjs` 的 Node 依赖不再在仓库根版本与 Lemo 快照锁不一致时报错卡死：仓库根完全一致照旧链接（`mode: 'root'`），不一致时按 `isolated` 模式在运行时目录内建/验独立 `node_modules`（`lockSha256` + 精确版本 + 路径 containment，篡改、版本错配、路径穿越与符号链接逃逸一律 Fail-Closed 拒绝；`--dry-run` 只报计划不写盘不联网）；对作品画面与出片无影响。
+- C 路线 `setup` 在仓库根 Node 依赖匹配时复用根依赖，有差异时仅用快照锁定的两个 npm 输入在干净目录安装，隔离 npm 配置、缓存与日志。运行时通过校验后才发布，重建失败仍可使用原副本。
+- `status --verify` 和 `build` 复核 isolated 依赖的入口、版本、链接边界和整树内容摘要。旧 isolated 记录缺少摘要或依赖损坏时，再跑 `setup` 即可恢复。`setup --dry-run --json` 保留 schema v1 的 `data.node.<包名>` 版本字段，模式与路径见 `data.nodeRuntime`。
