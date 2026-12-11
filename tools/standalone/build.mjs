@@ -740,6 +740,37 @@ async function auditFinalDocument(html, tags, file) {
   await auditHtmlOffline(html, file, tags);
 }
 
+const EXACT_SEMVER = /^\d+\.\d+\.\d+$/;
+
+// three 三方精确一致校验（fail-closed）：installRoot 下根 package.json 的精确 pin、package-lock.json 的锁条目、
+// 与 node_modules/three/package.json 的实际安装版本三者必须一致；任一缺失、带范围符（^/~）或不一致都抛 contract.assets。
+// 通过后从同一安装根读 LICENSE，并按实际版本动态命名许可文件。
+export async function resolveThreeLicense(installRoot, json) {
+  const readJson = async (file, what) => {
+    try { return await json(file); }
+    catch (error) { throw new CliError('contract.assets', `读不到 ${what}（${file}）：${String(error?.message ?? error)}`); }
+  };
+  const installed = await readJson(path.join(installRoot, 'node_modules/three/package.json'), '实际安装的 three');
+  const rootPkg = await readJson(path.join(installRoot, 'package.json'), '根 package.json');
+  const rootLock = await readJson(path.join(installRoot, 'package-lock.json'), 'package-lock.json');
+  const pin = rootPkg?.dependencies?.three;
+  const locked = rootLock?.packages?.['node_modules/three']?.version;
+  const version = installed?.version;
+  if (typeof pin !== 'string' || !EXACT_SEMVER.test(pin)) {
+    throw new CliError('contract.assets', `根 package.json 的 dependencies.three 必须是精确 SemVer（禁止 ^/~），当前 ${JSON.stringify(pin ?? '缺失')}`);
+  }
+  if (pin !== locked) {
+    throw new CliError('contract.assets', `three 版本 pin 与 package-lock.json 不一致：package.json=${pin}，package-lock.json=${JSON.stringify(locked ?? '缺失')}`);
+  }
+  if (locked !== version) {
+    throw new CliError('contract.assets', `three 安装版本与 package-lock.json 不一致：node_modules=${JSON.stringify(version ?? '缺失')}，package-lock.json=${locked}`);
+  }
+  let text;
+  try { text = await fs.readFile(path.join(installRoot, 'node_modules/three/LICENSE'), 'utf8'); }
+  catch (error) { throw new CliError('contract.assets', `读不到 three 许可文件（${path.join(installRoot, 'node_modules/three/LICENSE')}）：${String(error?.message ?? error)}`); }
+  return { name: `three-${version}-LICENSE`, text };
+}
+
 async function pack(root) {
   // 字幕改了、旧子集缺字时打包会成功、演示却在启动时报缺字：先用字体子集同一套核对拦下
   const stale=checkExisting(path.join(root,'fonts'),plan(loadLock(),readFilm(root).fam));
@@ -795,7 +826,7 @@ async function pack(root) {
       embedded.provenance=await json(path.join(root,cfg.provenance));
     }
     for(const name of (await fs.readdir(path.join(root,'fonts'))).filter(n=>n.endsWith('.txt'))) embedded.licenses.push({name,text:await fs.readFile(path.join(root,'fonts',name),'utf8')});
-    embedded.licenses.push({name:'three-0.170.0-LICENSE',text:await fs.readFile('node_modules/three/LICENSE','utf8')});
+    embedded.licenses.push(await resolveThreeLicense(ROOT, json));
     for(const lic of cfg.extraLicenses??[]) {
       const spec=typeof lic==='string'?{path:lic}:lic;
       const abs=spec.path.startsWith('repo:')?path.resolve(spec.path.slice(5)):path.join(root,spec.path);
@@ -804,8 +835,6 @@ async function pack(root) {
       verifyAssetIntegrity(data,spec.sha256?{sha256:spec.sha256}:null,name);
       embedded.licenses.push({name,text:data.toString('utf8')});
     }
-    const three=await json('node_modules/three/package.json');
-    if(three.version!=='0.170.0') throw Error(`需要 three 0.170.0，当前为 ${three.version}`);
     const vite = await loadVite();
     if (vite) {
       const { build, viteSingleFile } = vite;
