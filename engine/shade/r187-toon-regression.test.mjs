@@ -7,13 +7,18 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
-import { runR187ToonRegression, judgeToonRegression, compareFrames, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
+import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
+import { createServer, resolveRequest } from '../render/lib/server.mjs';
+import { loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
 import { inject, quantizeShadow } from './patch.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const REGION_IDS = ['bands-rim-fill-sky', 'shadow-deform', 'surface-layers', 'instanced-tints'];
 const GOLDEN = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'engine/shade/r187-toon-regression.golden.json'), 'utf8'));
+const dual = THREE.REVISION === '170';
+const candidatePackage = dual ? 'three-webgpu' : 'three';
+const manifestFile = 'docs/quality/three-regression-reference.json', store = 'tests/golden/three-r170-reference';
 
 let RUN = null;
 const run = () => RUN ??= runR187ToonRegression();   // 实渲只跑一遍，几条用例共用；只跑不要浏览器的用例时不启动
@@ -26,7 +31,7 @@ test('S5-1 r187 对 r170 卡通着色四类核心特性实渲过 PSNR 门，且�
   }
   assert.equal(res.revisions.golden, '170');
   assert.equal(res.revisions.candidate, '187');
-  assert.ok(TOON_PSNR_GATE_DB >= 45 && TOON_MAX_FRAC_GT1 <= 0.001 && TOON_MAX_FRAC_GT5 <= 0.001);
+  assert.deepEqual([TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5], [50, 0.001, 0.001]);
   assert.equal(res.consoleWarnings.length, 0, `存在非预期告警: ${res.consoleWarnings.join('; ')}`);
   assert.ok(res.cases.length >= 4, '至少覆盖 4 类卡通着色子场景');
   for (const item of res.cases) {
@@ -87,16 +92,20 @@ test('S5-3 版本告警：r170 / r187 两页零告警（S5-1 已断言），没�
   assert.match(res.unknownRevisionWarnings[0], /engine\/shade 只在 three r170 \/ r187 上对拍过，当前 r999：锚点不匹配时会直接报错/);
 });
 
-test('S5-4 quantizeShadow：r170 的投影块与改动前逐字相同；r187 的块换回软阴影核；r187 式的块里采样锚点没了就报错', async (t) => {
+test('S5-4 quantizeShadow：r170 的投影块与改动前逐字相同；r187 的块换回软阴影核；r187 式的块里采样锚点没了就报错', async () => {
   const frag = THREE.ShaderLib.toon.fragmentShader, keep = THREE.ShaderChunk.shadowmap_pars_fragment;
   const ANCHOR = 'return mix( 1.0, shadow, shadowIntensity );', quant = 'return mix( 1.0, smoothstep( a, b, shadow ), shadowIntensity );';
   // 改动前的实现：只把返回值过 smoothstep
-  assert.equal(quantizeShadow(frag, 'a', 'b', 't'), inject(frag, '#include <shadowmap_pars_fragment>', keep.replaceAll(ANCHOR, quant), 'replace', 't'));
-  assert.doesNotMatch(quantizeShadow(frag, 'a', 'b', 't'), /TOON_CMP/);
-  const src187 = path.join(ROOT, 'node_modules/three-webgpu/src/renderers/shaders/ShaderChunk/shadowmap_pars_fragment.glsl.js');
-  if (!fs.existsSync(src187)) return t.skip('env.three-r187-missing：没装可选依赖 three-webgpu');
+  const materials = loadReference().toon.materials;
+  const frozen = materials.sources[materials.cases['plain/default'].stages[1]].split('#include <lights_toon_pars_fragment>\n')[1].split('\n#include <bumpmap_pars_fragment>')[0];
+  const chunk170 = frozen.replaceAll('smoothstep( uShadowLo, uShadowHi, shadow )', 'shadow');
+  if (dual) assert.equal(chunk170, keep);
+  const src187 = path.join(ROOT, 'node_modules', candidatePackage, 'src/renderers/shaders/ShaderChunk/shadowmap_pars_fragment.glsl.js');
   const { default: chunk187 } = await import(pathToFileURL(src187).href);
   try {
+    THREE.ShaderChunk.shadowmap_pars_fragment = chunk170;
+    assert.equal(quantizeShadow(frag, 'a', 'b', 't'), inject(frag, '#include <shadowmap_pars_fragment>', chunk170.replaceAll(ANCHOR, quant), 'replace', 't'));
+    assert.doesNotMatch(quantizeShadow(frag, 'a', 'b', 't'), /TOON_CMP/);
     THREE.ShaderChunk.shadowmap_pars_fragment = chunk187;
     const out = quantizeShadow(frag, 'a', 'b', 't');
     assert.match(out, /#define TOON_CMP\( ox, oy \) texture\( shadowMap, vec3\( toonUv/);
@@ -163,11 +172,22 @@ test('S5-7 拼图布局：两版的四个法线 / ID 子区各自对得上单独
 });
 
 test('S5-8 冻结的 r170 金标准（不随待测代码重生）：64 段着色器源码与 uniform 初值的摘要没变', async () => {
-  const { shaderDigests } = await import('./r187-toon-regression.golden.mjs');
+  const { shaderDigests, checkGolden, sampleDigests, materialSamples } = await import('./r187-toon-regression.golden.mjs');
   const now = shaderDigests(), frozen = GOLDEN();
+  const reference = loadReference().toon;
+  const captured = Object.fromEntries(Object.entries(reference.materials.cases).map(([key, sample]) =>
+    [key, { shaders: sample.shadersSha256, uniforms: sample.uniformsSha256 }]));
+  assert.deepEqual(captured, frozen.shaders);
   assert.equal(Object.keys(now).length, 16, '4 族材质 × 4 组参数，每组卡通 / 深度的顶点与片元共 4 段');
-  for (const [k, d] of Object.entries(frozen.shaders)) assert.deepEqual(now[k], d, `${k}：r170 下的着色器源码或 uniform 初值变了。不是有意改画面就是回退；有意改的按 docs/style-baselines/POLICY.md 审批后重冻`);
+  if (dual) assert.deepEqual(now, frozen.shaders);
+  else assert.deepEqual(checkGolden(reference.frames.base.color, QW * 2, reference, now).shadersChanged, []);
   assert.deepEqual(Object.keys(now), Object.keys(frozen.shaders));
+  const samples = materialSamples(), material = samples['plain/default'];
+  material.stages[1] = material.stages[1].replace('shadowIntensity', 'shadowIntensity ');
+  material.initial[2] = !material.initial[2];
+  const altered = checkGolden(reference.frames.base.color, QW * 2, dual ? undefined : reference, sampleDigests(samples, THREE.REVISION));
+  assert.deepEqual(altered.shadersChanged, ['plain/default：着色器源码', 'plain/default：uniform 初值']);
+  assert.equal(altered.pass, false);
 });
 
 test('S5-8b uniform 初值摘要按 WebGL 实传的单精度算：float64 末位漂移（Node 22 / 24 的 Math.pow 差 1 ULP）不改摘要，单精度分得出的改动照拦', async () => {
@@ -202,9 +222,9 @@ test('S5-9 冻结的 r170 金标准：实渲的 r170 彩色帧四个子区对冻
 });
 
 test('S5-10 错版不算过门：候选页的 three 实报不是 r187（这里指到 r170 的构建）时报 env.three-revision-mismatch', async (t) => {
-  const res = await runR187ToonRegression({ builds: { 187: '/node_modules/three/build/three.module.js' } });
+  const res = await runR187ToonRegression({ builds: { 187: dual ? '/node_modules/three/build/three.module.js' : '/__s5__/three-r999.js' } });
   if (res.skipped) return t.skip(res.skipped);
-  assert.deepEqual(res.revisions, { golden: '170', candidate: '170' });
+  assert.deepEqual(res.revisions, { golden: '170', candidate: dual ? '170' : '999' });
   assert.match(res.error ?? '', /^env\.three-revision-mismatch：/);
   assert.equal(res.overallPass, false, '170 对 170 的自比不能判成双版本回归通过');
 });
@@ -213,9 +233,18 @@ test('S5-11 命令行入口：经符号链接路径启动也进命令行，不�
   const real = path.join(ROOT, 'engine/shade/r187-toon-regression.mjs');
   const bad = file => spawnSync(process.execPath, [file, '--not-a-s5-option'], { encoding: 'utf8' });
   assert.equal(bad(real).status, 2);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's5-link-')), link = path.join(dir, 'r187-toon-regression.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's5-link-'));
+  let link = path.join(dir, path.basename(real));
   try {
-    try { fs.symlinkSync(real, link); } catch (e) { return t.skip(`这台机器建不了符号链接：${e.code}`); }
+    try { fs.symlinkSync(real, link); } catch (e) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(e.code)) {
+        if (!dual) throw e;
+        return t.skip(`这台机器建不了符号链接：${e.code}`);
+      }
+      const junction = path.join(dir, 'shade');
+      fs.symlinkSync(path.dirname(real), junction, 'junction');
+      link = path.join(junction, path.basename(real));
+    }
     const r = bad(link);
     assert.equal(r.status, 2, `经符号链接启动应当 exit 2，实际 ${r.status}：${r.stderr}`);
     assert.match(r.stderr, /不认识的参数/);
@@ -241,4 +270,221 @@ test('S5-12 离散的物体 ID 精确匹配：拼图读回里的 ID 227 改成 2
     assert.equal(c.pass, false);
     assert.equal(out.overallPass, false);
   }
+});
+
+test('冻结 r170 与实时 r187 逐项过门，并记录各页实际模块请求', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  assert.equal(result.topology, dual ? 'dual' : 'single');
+  for (const phase of ['probe', 'render']) {
+    const { golden, candidate } = result.moduleLoads[phase];
+    const own = `/node_modules/${candidatePackage}/`;
+    assert.ok(candidate.includes(own + 'build/three.module.js') && candidate.includes(own + 'examples/jsm/postprocessing/OutputPass.js'));
+    assert.ok(candidate.every(url => url.startsWith(own)));
+    if (dual) assert.ok(golden.includes('/node_modules/three/build/three.module.js') && golden.every(url => url.startsWith('/node_modules/three/')));
+    else assert.deepEqual(golden, []);
+  }
+  const report = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/quality/r187-toon-regression.json')));
+  for (const pair of dual ? [result, result.frozenOracle] : [result]) {
+    for (const group of ['cases', 'layoutChecks', 'negativeControls', 'ablations']) assert.deepEqual(pair[group].map(c => c.id), report[group].map(c => c.id));
+    assert.deepEqual([pair.cases.length, pair.layoutChecks.length, pair.negativeControls.length, pair.ablations.length, pair.goldenAnchor.shaders], [12, 8, 4, 16, 64]);
+    assert.ok(pair.cases.every(c => c.pass && c.psnrDb >= 50 && c.fracGt1 <= 0.001 && c.fracGt5 <= 0.001));
+    assert.ok(pair.layoutChecks.every(c => c.pass && c.maxAbsDiff <= 1 && c.alphaDiffCount === 0 && !c.idsMissing.length));
+    assert.ok(pair.negativeControls.every(c => c.caught && c.psnrDb < 35));
+    assert.ok(pair.ablations.every(c => c.caught && !c.pass && (c.fracGt1 >= 0.005 || c.psnrDb < 40)));
+    assert.deepEqual(pair.goldenAnchor.shadersChanged, []);
+    assert.equal(pair.overallPass, true);
+  }
+  const oracle = dual ? result.frozenOracle : result;
+  assert.deepEqual(oracle.goldenAnchor.regions.map(r => [r.id, r.pass, r.reference.pass]), REGION_IDS.map(id => [id, true, true]));
+  t.diagnostic(`${result.topology} ${dual ? 'live+frozen' : 'frozen'}: 12/12 positive, 8/8 layout, 4/4 negative, 16/16 ablation, 64/64 shader stages, 16/16 uniform sets, 4/4 thumbnails`);
+});
+
+test('冻结对拍独立拒绝 r187 着色器摘要漂移与单像素 ID 漂移', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const key = 'plain/default';
+  const candidateDigests = { ...result.candidateDigests, [key]: { ...result.candidateDigests[key], shaders: '0'.repeat(64) } };
+  const changed = judgeToonRegression({ ...result, candidateDigests });
+  assert.equal(changed.overallPass, false);
+  assert.deepEqual((dual ? changed.frozenOracle : changed).goldenAnchor.shadersChanged, [`${key}：着色器源码`]);
+  if (dual) assert.equal(changed.goldenAnchor.pass, true);
+  const id = Buffer.from(result.frames.candidate.base.id);
+  id[3] ^= 1;
+  const frames = { ...result.frames, candidate: { ...result.frames.candidate, base: { ...result.frames.candidate.base, id } } };
+  const judged = judgeToonRegression({ ...result, frames });
+  const item = (dual ? judged.frozenOracle : judged).cases.find(c => c.id === 'id-frame');
+  assert.deepEqual([item.alphaDiffCount, item.fracGt1, item.fracGt5, item.pass, judged.overallPass], [1, 0, 0, false, false]);
+});
+
+test('显式拓扑离线重判和冻结参照都要求完整的浏览器材质摘要', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const { checkGolden } = await import('./r187-toon-regression.golden.mjs');
+  const reference = loadReference(), { candidateDigests, ...input } = result;
+  const { 'plain/default': sample, ...partial } = candidateDigests;
+  const contract = { name: 'TypeError', message: /contract\.candidateDigests.*16/ };
+  for (const topology of ['dual', 'single']) {
+    assert.throws(() => judgeToonRegression({ ...input, topology }, reference), contract);
+    assert.throws(() => judgeToonRegression({ ...input, topology, candidateDigests: partial }, reference), contract);
+  }
+  const check = evidence => checkGolden(input.frames.candidate.base.color, QW * 2, reference.toon, evidence);
+  for (const invalid of [undefined, null, [], 'digest', partial, Object.create(candidateDigests)]) {
+    assert.throws(() => check(invalid), contract);
+  }
+  for (const invalid of [null, 'digest', { shaders: sample.shaders }, { ...sample, shaders: '' }, { ...sample, uniforms: 'z'.repeat(64) }]) {
+    assert.throws(() => check({ ...partial, 'plain/default': invalid }), contract);
+  }
+  assert.equal(check(candidateDigests).pass, true);
+});
+
+test('冻结参照的像素变化单独决定对拍结果', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  const reference = loadReference();
+  const color = Buffer.from(result.frames.candidate.base.color), changedPixels = 4096;
+  for (let pixel = 0; pixel < changedPixels; pixel++) color[pixel * 4] ^= 128;
+  reference.toon.frames.base.color = color;
+  const judged = judgeToonRegression(result, reference);
+  assert.equal(judged.cases[0].pass, true);
+  const frame = judged.frozenOracle.cases[0], pixels = 4 * QW * QH;
+  const psnr = Math.floor(1000 * Math.log10(255 ** 2 * pixels * 3 / (128 ** 2 * changedPixels))) / 100;
+  const fraction = Math.ceil(1e6 * changedPixels / pixels) / 1e6;
+  assert.deepEqual([frame.id, frame.psnrDb, frame.maxAbsDiff, frame.fracGt1, frame.fracGt5, frame.pass], ['frame', psnr, 128, fraction, fraction, false]);
+  assert.equal(judged.overallPass, false);
+});
+
+test('候选页拒绝错配 addons 和跨包直引，记录实际请求路径', async t => {
+  const foreign = `/node_modules/${dual ? 'three' : 'three-webgpu'}/examples/jsm/`;
+  for (const override of [{ addons: foreign }, { direct: foreign + 'postprocessing/OutputPass.js' }]) {
+    const result = await runR187ToonRegression({ builds: { 187: override } });
+    if (result.skipped) return t.skip(result.skipped);
+    assert.deepEqual(result.revisions, { golden: '170', candidate: '187' });
+    assert.match(result.error, /^env\.three-revision-mismatch：/);
+    const probe = foreign + 'postprocessing/OutputPass.js';
+    assert.ok(result.moduleLoads.probe.candidate.includes(probe));
+    if (dual) assert.ok(result.moduleLoads.probe.candidate.includes(`outside-package: ${probe}`));
+    assert.equal(result.overallPass, false);
+  }
+});
+
+const probeBase = 'http://localhost/';
+function moduleProbe(server, pkg) {
+  const prefix = `/node_modules/${pkg}/`, modules = trackToonModules(server, probeBase, prefix);
+  for (const item of ['build/three.module.js', 'examples/jsm/postprocessing/OutputPass.js']) {
+    modules.request(new URL(prefix + item, probeBase).href);
+  }
+  assert.equal(modules.result().pass, true);
+  return modules;
+}
+
+test('模块请求按解码后的路径段判包，错误编码也记录为失败', () => {
+  const server = createServer({ root: ROOT }), foreign = dual ? 'three' : 'three-webgpu';
+  const path = `/node_modules/${foreign}/fixture.txt`;
+  for (const [pathname, recorded] of [
+    [`/%2fnode_modules/${foreign}/fixture.txt`, path],
+    [`/NODE_MODULES//${foreign.toUpperCase()}%2Ffixture.txt`, path],
+    [`/node_modules/${candidatePackage}/bad%`, `invalid-url: /node_modules/${candidatePackage}/bad%`],
+  ]) {
+    const modules = moduleProbe(server, candidatePackage);
+    try {
+      modules.request(new URL(pathname, probeBase).href);
+      assert.equal(modules.result().pass, false);
+      assert.ok(modules.result().moduleLoads.includes(recorded));
+    } finally { modules.stop(); }
+  }
+});
+
+test('静态响应以真实包根判界，允许外层 junction 并拒绝包内指向相邻包的链接', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-roots-'));
+  try {
+    const root = path.join(dir, 'site'), deps = path.join(dir, 'deps');
+    const own = path.join(deps, 'three'), other = path.join(deps, 'three-webgpu');
+    for (const item of [root, own, other]) fs.mkdirSync(item, { recursive: true });
+    for (const item of [own, other]) fs.writeFileSync(path.join(item, 'fixture.txt'), 'fixture');
+    fs.symlinkSync(deps, path.join(root, 'node_modules'), 'junction');
+    fs.symlinkSync(other, path.join(own, 'linked'), 'junction');
+    let response;
+    const modules = moduleProbe({ root, onRequest(fn) { response = fn; return () => { response = null; }; } }, 'three');
+    const observe = (url, expectedFile) => {
+      const { file, status } = resolveRequest(fs.realpathSync(root), url, [fs.realpathSync(root), fs.realpathSync(deps)]);
+      assert.equal(status, undefined);
+      assert.equal(file, fs.realpathSync(expectedFile));
+      response({ url, status: 200, file });
+    };
+    try {
+      observe('/node_modules/three/fixture.txt', path.join(own, 'fixture.txt'));
+      assert.equal(modules.result().pass, true);
+      const url = '/node_modules/three/linked/fixture.txt';
+      observe(url, path.join(other, 'fixture.txt'));
+      assert.equal(modules.result().pass, false);
+      assert.ok(modules.result().moduleLoads.includes(`outside-package: ${url}`));
+    } finally { modules.stop(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('缺失和篡改冻结参照在进入浏览器前明确失败', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-reference-')), manifestPath = path.join(dir, manifestFile);
+  try {
+    await assert.rejects(runR187ToonRegression({ manifestPath }), { code: 'ENOENT', path: manifestPath });
+    for (const item of [manifestFile, store]) fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });
+    const blob = path.join(dir, store, 'toon.base.color.br.bin'), bytes = fs.readFileSync(blob);
+    bytes[0] ^= 1;
+    fs.writeFileSync(blob, bytes);
+    await assert.rejects(runR187ToonRegression({ manifestPath }), { code: 'ERR_ASSERTION', message: /^toon\.base\.color compressedSha256/ });
+    fs.unlinkSync(blob);
+    await assert.rejects(runR187ToonRegression({ manifestPath }), { code: 'ENOENT', path: blob });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async t => {
+  const result = await run();
+  if (result.skipped) return t.skip(result.skipped);
+  if (!dual) {
+    assert.equal(toonTopology(), 'single');
+    assert.equal(fs.existsSync(path.join(ROOT, 'node_modules/three-webgpu')), false);
+    assert.deepEqual(result.frames.golden, loadReference().toon.frames);
+    return;
+  }
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'toon-single-'));
+  try {
+    const dir = path.join(sandbox, 'site'), deps = path.join(sandbox, 'deps');
+    fs.mkdirSync(dir);
+    fs.mkdirSync(deps);
+    fs.symlinkSync(deps, path.join(dir, 'node_modules'), 'junction');
+    for (const item of ['engine/shade', 'engine/render/lib', 'tools/lib/cli.mjs', 'tools/baseline/regression-reference.mjs',
+      'docs/quality/r187-toon-regression.json', 'docs/quality/r187-toon-regression.md', manifestFile, store]) {
+      fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });
+    }
+    fs.cpSync(path.join(ROOT, 'node_modules/three-webgpu'), path.join(dir, 'node_modules/three'), { recursive: true, dereference: true });
+    fs.symlinkSync(fs.realpathSync(path.join(ROOT, 'node_modules/playwright-core')), path.join(dir, 'node_modules/playwright-core'), 'junction');
+    const dependencies = { three: '0.187.0' };
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
+    const lock = { packages: { '': { dependencies }, 'node_modules/three': { version: '0.187.0' } } };
+    const lockFile = path.join(dir, 'package-lock.json');
+    fs.writeFileSync(lockFile, JSON.stringify(lock));
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'engine/shade/r187-toon-regression.test.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    assert.match(child.stdout, /# fail 0\b/);
+    assert.match(child.stdout, /# skipped 0\b/);
+    const counts = child.stdout.match(/single frozen: 12\/12 positive[^\n]*/);
+    assert.ok(counts, child.stdout);
+    const total = Number(child.stdout.match(/^# tests (\d+)$/m)?.[1]);
+    const passed = Number(child.stdout.match(/^# pass (\d+)$/m)?.[1]);
+    assert.ok(total > 0 && passed === total, child.stdout);
+    t.diagnostic(`${counts[0]} (${total} tests, ${passed} pass, 0 fail, 0 skipped)`);
+    const alias = path.join(dir, 'node_modules/three-webgpu');
+    fs.mkdirSync(alias);
+    assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three-webgpu /);
+    fs.rmdirSync(alias);
+    const installed = path.join(dir, 'node_modules/three/package.json'), original = fs.readFileSync(installed);
+    fs.writeFileSync(installed, JSON.stringify({ ...JSON.parse(original), version: '0.170.0' }));
+    assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three /);
+    fs.writeFileSync(installed, original);
+    lock.packages['node_modules/three'].version = '0.170.0';
+    fs.writeFileSync(lockFile, JSON.stringify(lock));
+    assert.throws(() => toonTopology(dir), /^Error: env\.three-topology：three /);
+  } finally { fs.rmSync(sandbox, { recursive: true, force: true }); }
 });
