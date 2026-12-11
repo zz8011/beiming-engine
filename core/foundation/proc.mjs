@@ -78,39 +78,53 @@ function hasLiveProcTask(pid, readdir = readdirSync, readFile = readFileSync) {
   return false;
 }
 
-/** 判定 POSIX 进程组是否仍有非僵尸存活成员；Linux 下检查 `/proc/<pid>/stat` 及 `/proc/<pid>/task/*` 排除全员 `Z`/`X` 态，其余平台与错误码保持原有语义。 */
-export function groupAlive(
+/**
+ * 扫描 POSIX 进程组：`alive` 表示仍有非僵尸存活成员（Linux 下读 `/proc/<pid>/stat` 与 `/proc/<pid>/task/*`，排除全员 `Z`/`X` 态）；
+ * `hasKernelGroup` 表示内核里进程组还在，`sawDenied` 表示扫描遇到无权读取的条目。其余平台与错误码一律保守判活。
+ */
+function scanGroupState(
   pgid,
   { platform = process.platform, probe = (id) => process.kill(-id, 0), readdir = readdirSync, readFile = readFileSync } = {},
 ) {
-  if (!Number.isInteger(pgid) || pgid <= 0) return false;
-  try { probe(pgid); } catch (err) { return err?.code !== 'ESRCH'; }
-  if (platform !== 'linux') return true;
+  if (!Number.isInteger(pgid) || pgid <= 0) return { alive: false, hasKernelGroup: false, sawDenied: false };
+  const gone = () => ({ alive: false, hasKernelGroup: false, sawDenied: false });
+  const live = (sawDenied) => ({ alive: true, hasKernelGroup: true, sawDenied });
+  try { probe(pgid); } catch (err) { return err?.code === 'ESRCH' ? gone() : live(false); }
+  if (platform !== 'linux') return live(false);
   const leader = readProcStatDetailed(`/proc/${pgid}/stat`, readFile);
-  if (leader.kind === 'error') return true;
+  if (leader.kind === 'error') return live(false);
+  let sawDenied = leader.kind === 'denied';
   if (leader.kind === 'ok' && leader.pgrp === pgid && (!isTerminatedProcState(leader.state) || hasLiveProcTask(pgid, readdir, readFile))) {
-    return true;
+    return live(false);
   }
   let names;
-  try { names = readdir('/proc'); } catch { return true; }
-  if (!Array.isArray(names)) return true;
+  try { names = readdir('/proc'); } catch { return live(sawDenied); }
+  if (!Array.isArray(names)) return live(sawDenied);
   let sawMember = false;
   for (const name of names) {
     if (!/^\d+$/.test(String(name))) continue;
     const pid = Number(name);
     const res = readProcStatDetailed(`/proc/${pid}/stat`, readFile);
-    if (res.kind === 'missing' || res.kind === 'denied') continue;
-    if (res.kind === 'error') return true;
-    if (res.pgrp !== pgid) continue;
-    sawMember = true;
-    if (!isTerminatedProcState(res.state) || hasLiveProcTask(pid, readdir, readFile)) return true;
+    if (res.kind === 'missing') continue;
+    if (res.kind === 'denied') sawDenied = true;
+    else if (res.kind === 'error') return live(false);
+    else if (res.pgrp === pgid) {
+      sawMember = true;
+      if (!isTerminatedProcState(res.state) || hasLiveProcTask(pid, readdir, readFile)) return live(false);
+    }
   }
-  if (sawMember) return false;
-  try { probe(pgid); return true; } catch (err) { return err?.code !== 'ESRCH'; }
+  if (sawMember) return { alive: false, hasKernelGroup: true, sawDenied };
+  try { probe(pgid); return live(sawDenied); } catch (err) { return err?.code === 'ESRCH' ? gone() : live(sawDenied); }
+}
+
+/** 判定 POSIX 进程组是否仍有非僵尸存活成员；Linux 下检查 `/proc/<pid>/stat` 及 `/proc/<pid>/task/*` 排除全员 `Z`/`X` 态，其余平台与错误码保持原有语义。 */
+export function groupAlive(pgid, opts) {
+  return scanGroupState(pgid, opts).alive;
 }
 
 /**
  * 结束整棵进程树。`graceful` 为真时先发 `signal`，等进程组里的进程全部退出（最多 graceMs），还在就发 SIGKILL。
+ * 宽限期内进程组仍存活、或扫描遇到无权读取的成员时等满 graceMs 再发 SIGKILL；进程组已消失或全员可见且只剩 Z/X 态时直接返回。
  * 进程组已经不存在（ESRCH）算成功；其他发送失败原样抛出。
  */
 export async function killProcessTree(pid, { graceful = true, graceMs = DEFAULT_GRACE_MS, signal = 'SIGTERM' } = {}) {
@@ -130,8 +144,16 @@ export async function killProcessTree(pid, { graceful = true, graceMs = DEFAULT_
   if (!send(graceful ? signal : 'SIGKILL')) return;
   if (graceful) {
     const deadline = performance.now() + graceMs;
-    while (groupAlive(pid) && performance.now() < deadline) await sleep(25);
-    if (!groupAlive(pid)) return;
+    // 已消失（ESRCH）或全员可见且只剩 Z/X 态即为结束；仍在运行或可见性不完整（遇到无权读取的条目）时等满宽限期再补发 SIGKILL
+    const done = () => {
+      const st = scanGroupState(pid);
+      return !st.hasKernelGroup || (!st.alive && !st.sawDenied);
+    };
+    while (performance.now() < deadline) {
+      if (done()) return;
+      await sleep(25);
+    }
+    if (done()) return;
     send('SIGKILL');
   }
   const deadline = performance.now() + Math.max(graceMs, 200);
