@@ -443,12 +443,74 @@ print(json.dumps({
   assert.equal(out.star_no_stdlib_leak, true, 'from ... import * 不得泄漏标准库或类型注解符号');
 });
 
+test('独立全新进程直接导入 core.backends.blender.preflight_image：星号导入不泄漏 stdlib 且薄转发层不反向写 __all__', () => {
+  const implPath = path.join(REPO_ROOT, IMPL_PREFLIGHT);
+  const shimPath = path.join(REPO_ROOT, SHIM_PREFLIGHT);
+
+  // 1) 从未导入 beiming.sources.blender.preflight_image 的全新进程
+  const freshCore = runPy(`
+import ast, json, pathlib, sys
+impl_path, shim_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+
+def own_api(p):
+    names = set()
+    for node in ast.parse(p.read_text(encoding='utf-8')).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return {n for n in names if not n.startswith('_')}
+
+import core.backends.blender.preflight_image as core_pf
+shim_untouched = ('beiming.sources.blender.preflight_image' not in sys.modules) and ('preflight_image' not in sys.modules)
+ns = {}
+exec('from core.backends.blender.preflight_image import *', ns)
+ns.pop('__builtins__', None)
+
+# 确认薄转发层 AST 中不存在对 __all__ 的属性赋值
+shim_tree = ast.parse(shim_path.read_text(encoding='utf-8'))
+mutates_attr_all = any(
+    isinstance(target, ast.Attribute) and target.attr == '__all__'
+    for node in ast.walk(shim_tree)
+    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+    for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+)
+leaked = sorted({'os', 'sys', 'stat', 'struct', 'zlib', 'pathlib', 'json', 'Any', 'annotations'} & set(ns.keys()))
+print(json.dumps({
+    'shim_untouched': shim_untouched,
+    'has_all': hasattr(core_pf, '__all__'),
+    'core_all': list(core_pf.__all__),
+    'star_matches_api': set(ns.keys()) == own_api(impl_path),
+    'star_matches_all': set(ns.keys()) == set(core_pf.__all__),
+    'leaked': leaked,
+    'mutates_attr_all': mutates_attr_all,
+}))
+`, [implPath, shimPath], REPO_ROOT);
+
+  // 2) 独立进程经 beiming.sources.blender.preflight_image 导入，核对 __all__ 完全一致
+  const freshShim = runPy(`
+import json
+import beiming.sources.blender.preflight_image as shim_pf
+print(json.dumps({'shim_all': list(shim_pf.__all__)}))
+`, [], REPO_ROOT);
+
+  assert.equal(freshCore.shim_untouched, true, '测试前提：进程内不得提前导入薄转发层');
+  assert.equal(freshCore.has_all, true, 'core 实现模块必须原生定义 __all__');
+  assert.equal(freshCore.star_matches_api, true, '直接 from core... import * 必须精确覆盖全部公开符号');
+  assert.equal(freshCore.star_matches_all, true, '直接 from core... import * 必须与 __all__ 一致');
+  assert.deepEqual(freshCore.leaked, [], '直接 from core... import * 不得泄漏任何标准库或类型符号');
+  assert.equal(freshCore.mutates_attr_all, false, '薄转发层不得反向修改核心模块的 __all__');
+  assert.deepEqual(freshShim.shim_all, freshCore.core_all, '薄转发层与核心模块的 __all__ 必须完全一致');
+});
+
 test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => {
   // 从仓库根按路径交给 unittest（导入名 core.backends.blender.material_backfill_checks）；文件名不是 test_*.py，Python 分片的自动发现不会跑到它
   const res = spawnSync(PYTHON, ['-m', 'unittest', IMPL_CHECKS], {
     cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stderr, /Ran 19 tests/, res.stderr);
+  assert.match(res.stderr, /Ran 21 tests/, res.stderr);
   assert.match(res.stderr, /^OK$/m, res.stderr);
 });

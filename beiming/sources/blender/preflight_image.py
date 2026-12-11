@@ -16,23 +16,10 @@ if str(_ROOT) not in _sys.path:
 
 import core.backends.blender.preflight_image as _impl
 
-_DEFAULT_EXPORTS = (
-    'ImagePreflightError',
-    'MAX_BYTES',
-    'MAX_DIM',
-    'MAX_JPEG_SCANS',
-    'MAX_JPEG_SEGMENTS',
-    'MAX_PIXELS',
-    'MAX_PNG_CHUNKS',
-    'preflight_image_bytes',
-    'preflight_image_file',
-)
-__all__ = list(getattr(_impl, '__all__', _DEFAULT_EXPORTS))
-if not hasattr(_impl, '__all__'):
-    _impl.__all__ = list(__all__)
+__all__ = list(_impl.__all__)
 globals().update((_name, getattr(_impl, _name)) for _name in __all__)
 
 if __name__ != '__main__' and getattr(_sys.modules.get(__name__), '__dict__', None) is globals():
     _sys.modules[__name__] = _impl
 
-del _DEFAULT_EXPORTS, _Path, _ROOT, _impl, _sys
+del _Path, _ROOT, _impl, _sys

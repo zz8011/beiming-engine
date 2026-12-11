@@ -24,6 +24,18 @@ MAX_PNG_CHUNKS = 4096
 MAX_JPEG_SEGMENTS = 4096
 MAX_JPEG_SCANS = 64
 
+__all__ = [
+    'ImagePreflightError',
+    'MAX_BYTES',
+    'MAX_DIM',
+    'MAX_JPEG_SCANS',
+    'MAX_JPEG_SEGMENTS',
+    'MAX_PIXELS',
+    'MAX_PNG_CHUNKS',
+    'preflight_image_bytes',
+    'preflight_image_file',
+]
+
 _PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 _JPEG_MAGIC = b'\xff\xd8'
 _EXR_MAGIC = b'\x76\x2f\x31\x01'

@@ -134,11 +134,11 @@ async function openRegularFile(p) {
 
 // 同一个受检 fd 读出小文本文件（VERSION）：先校验 fstat 大小上限再做有界读取（最多 maxBytes + 1 字节），
 // 一次读取同时得到文本与所读字节的 sha256；超出上限即 Fail-Closed 抛错。
-export async function readRegularTextFile(p, { maxBytes = MAX_TEXT_FILE_BYTES } = {}) {
+export async function readRegularTextFile(p, { maxBytes = MAX_TEXT_FILE_BYTES, openFn = openRegularFile } = {}) {
   if (!Number.isInteger(maxBytes) || maxBytes < 0) {
     throw new RangeError(`maxBytes 必须为非负整数：${maxBytes}`);
   }
-  const { handle, st } = await openRegularFile(p);
+  const { handle, st } = await openFn(p);
   try {
     if (!Number.isSafeInteger(st.size) || st.size < 0 || st.size > maxBytes) {
       throw new Error(`文本文件超过大小上限（${st.size} > ${maxBytes} 字节）：${p}`);
@@ -259,6 +259,40 @@ export async function computeSourceTree(root = REPO_ROOT, sourceDir = DEFAULT_SO
   }
 }
 
+// 解析 RAEA_BIN 的规范目标路径并校验为普通文件（按需校验可执行权限）：悬空链接、循环链接与非普通文件一律 Fail-Closed。
+async function resolveRuntimeBinaryPath(exe, { allowMissing = false, requireExecutable = true } = {}) {
+  let lst;
+  try {
+    lst = await lstat(exe);
+  } catch (e) {
+    if (allowMissing && e?.code === 'ENOENT') return null;
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的文件不存在或无法访问：${exe}`, BUILD_HINT);
+  }
+  let real;
+  try {
+    real = await realpath(exe);
+  } catch {
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN ${lst.isSymbolicLink() ? '是悬空或无法解析的符号链接' : '路径无法规范解析'}：${exe}`, BUILD_HINT);
+  }
+  let realStat;
+  try {
+    realStat = await lstat(real);
+  } catch {
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 解析后的目标无法访问：${real}`, BUILD_HINT);
+  }
+  if (realStat.isSymbolicLink() || !realStat.isFile()) {
+    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的不是普通文件：${real}`, BUILD_HINT);
+  }
+  if (requireExecutable) {
+    try {
+      await access(real, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+    } catch {
+      throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的文件不存在或不可执行：${real}`, BUILD_HINT);
+    }
+  }
+  return real;
+}
+
 export async function resolveRuntime({ env = process.env, cwd = process.cwd(), root = REPO_ROOT, lock, sourceTree } = {}) {
   lock ??= await loadLock(root);
   const raw = env.RAEA_BIN;
@@ -266,13 +300,7 @@ export async function resolveRuntime({ env = process.env, cwd = process.cwd(), r
     throw fail(EXIT.ENV, 'no-runtime', '没有设置 RAEA_BIN（需要先从仓内源码 packages/raea 构建原生运行时）', BUILD_HINT);
   }
   const exe = resolve(cwd, raw);
-  try {
-    await access(exe, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
-  } catch {
-    throw fail(EXIT.ENV, 'bad-runtime', `RAEA_BIN 指向的文件不存在或不可执行：${exe}`, BUILD_HINT);
-  }
-  let real = exe;
-  try { real = await realpath(exe); } catch { /* 用 exe */ }
+  const real = await resolveRuntimeBinaryPath(exe, { allowMissing: false, requireExecutable: true });
   const sourceDir = lock.sourceDir || DEFAULT_SOURCE_DIR;
   const liveSourceTree = sourceTree ?? await computeSourceTree(root, sourceDir, { env });
   if (!/^[0-9a-f]{40}$/.test(lock.sourceTree || '') || liveSourceTree !== lock.sourceTree) {
@@ -668,10 +696,9 @@ async function cmdHash() {
   };
   if (process.env.RAEA_BIN) {
     const exe = resolve(process.cwd(), process.env.RAEA_BIN);
-    let real = exe;
-    try { real = await realpath(exe); } catch { /* 用 exe */ }
-    const binarySha256 = await hashOptionalRuntimeFile(real, '可执行文件');
-    if (binarySha256 !== null) {
+    const real = await resolveRuntimeBinaryPath(exe, { allowMissing: true, requireExecutable: false });
+    if (real !== null) {
+      const binarySha256 = await hashRuntimeFile(real, 'bad-runtime', `RAEA_BIN 的可执行文件不是普通文件或无法读取：${real}`);
       const prefix = resolve(dirname(real), '..');
       const versionFile = join(prefix, 'share', 'beiming_raea', 'VERSION');
       const versionSha256 = await hashOptionalRuntimeFile(versionFile, '版本声明');
@@ -680,7 +707,7 @@ async function cmdHash() {
       log(`  binarySha256  ${binarySha256}`);
       if (bundleSha256) log(`  bundleSha256  ${bundleSha256}`);
       if (versionSha256) log(`  VERSION sha256 ${versionSha256}`);
-      Object.assign(data, { exe, binarySha256, bundleSha256, versionSha256 });
+      Object.assign(data, { exe, real, binarySha256, bundleSha256, versionSha256 });
     }
   }
   return { data };

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import math
+import operator
 import os
 import statistics
 from typing import Any, Mapping, Sequence
@@ -36,6 +37,7 @@ else:
 MAX_MAP_BYTES = 256 * 1024 * 1024
 UV_SAMPLE_FACES = 512
 BOX_BLEND_DEFAULT = 0.1
+_OMITTED = object()
 # 判定平面多边形的容差：各顶点到参考平面的法向距离都不超过「多边形尺度 × 该值」即视为共面（吸收单精度顶点噪声）；
 # 共面的多边形只在边界自交或有向面积抵消殆尽（对折）时改用三角化面积
 PLANAR_TOLERANCE = 1e-6
@@ -289,39 +291,69 @@ def _loop_triangles(
     return by_face, loops_by_face
 
 
-def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -> None:
+def _as_index(idx: int, label: str, value: Any) -> int:
+    if isinstance(value, bool):
+        raise TypeError(f'第 {idx} 个面的{label}索引不能是 bool（收到 {value!r}）')
+    try:
+        val = operator.index(value)
+    except TypeError as exc:
+        raise TypeError(f'第 {idx} 个面的{label}索引必须是整数（收到 {type(value).__name__}）') from exc
+    return val if type(val) is int else int.__index__(val)
+
+
+def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -> tuple[int, ...]:
     # 按 len 判空而不是求真值：元素可能是 NumPy 1D ndarray，bool() 对多元素数组直接抛 ValueError
     if len(indices) == 0:
-        return
-    if min(indices) < 0:
-        raise ValueError(f'第 {idx} 个面含负{label}索引')
-    if max(indices) >= limit:
-        raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
+        return ()
+    out: list[int] = []
+    for raw in indices:
+        val = _as_index(idx, label, raw)
+        if val < 0:
+            raise ValueError(f'第 {idx} 个面含负{label}索引')
+        if val >= limit:
+            raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
+        out.append(val)
+    return tuple(out)
 
 
 def _validate_face_indices(
     idx: int,
     face: Sequence[int],
-    uv_face: Sequence[int],
+    uv_face: Any,
     n_verts: int,
     n_uvs: int,
     triangles: Sequence[Sequence[int]] | None,
     face_tri_loops: Sequence[Sequence[int]] | None,
-) -> list[Sequence[int]] | None:
-    if len(uv_face) != len(face):
-        raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face)}）不一致')
-    _check_index_seq(idx, '顶点', face, n_verts)
-    _check_index_seq(idx, 'UV', uv_face, n_uvs)
+) -> tuple[tuple[int, ...], tuple[int, ...], list[tuple[int, int, int]] | None, list[tuple[int, int, int]] | None]:
+    face_ints = _check_index_seq(idx, '顶点', face, n_verts)
+    if uv_face is _OMITTED:
+        if face_ints and max(face_ints) >= n_uvs:
+            raise ValueError(f'第 {idx} 个面的UV索引越界（上限 {n_uvs}）')
+        uv_face_ints = face_ints
+    else:
+        if len(uv_face) != len(face_ints):
+            raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face_ints)}）不一致')
+        uv_face_ints = _check_index_seq(idx, 'UV', uv_face, n_uvs)
     if triangles is None:
-        return None
+        return face_ints, uv_face_ints, None, None
+    tri_ints: list[tuple[int, int, int]] = []
     for tri in triangles:
         if len(tri) != 3:
             raise ValueError(f'第 {idx} 个面的三角化顶点下标不是三元组（{len(tri)}）')
-        _check_index_seq(idx, '三角化', tri, n_verts)
-    uv_triangles = _triangle_loops(idx, face, uv_face, triangles, face_tri_loops)
-    for tri in uv_triangles:
-        _check_index_seq(idx, '三角化 UV', tri, n_uvs)
-    return uv_triangles
+        a, b, c = _check_index_seq(idx, '三角化', tri, n_verts)
+        tri_ints.append((a, b, c))
+    tri_loop_ints: list[tuple[int, int, int]] | None = None
+    if face_tri_loops is not None:
+        if len(face_tri_loops) != len(tri_ints):
+            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(face_tri_loops)}）与 tri_faces（{len(tri_ints)}）不一致')
+        tri_loop_ints = []
+        for tri in face_tri_loops:
+            if len(tri) != 3:
+                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(tri)}）')
+            a, b, c = _check_index_seq(idx, '三角化 UV', tri, n_uvs)
+            tri_loop_ints.append((a, b, c))
+    uv_triangles = _triangle_loops(idx, face_ints, uv_face_ints, tri_ints, tri_loop_ints)
+    return face_ints, uv_face_ints, tri_ints, uv_triangles
 
 
 def _triangle_loops(
@@ -330,18 +362,34 @@ def _triangle_loops(
     uv_face: Sequence[int],
     triangles: Sequence[Sequence[int]],
     tri_loops: Sequence[Sequence[int]] | None,
-) -> list[Sequence[int]]:
-    """三角化的 UV（loop）下标三元组：给了 tri_loops 就核对数量后照用，没给则按面内「顶点 → loop」把顶点三元组映过去。"""
+) -> list[tuple[int, int, int]]:
+    """三角化的 UV（loop）下标三元组：单次物化为纯 int 元组并校验归属当前面，缺省 tri_loops 时按面内「顶点 → loop」映射。"""
+    face_verts = tuple(v if type(v) is int else _as_index(idx, '顶点', v) for v in face)
+    face_loops = tuple(lp if type(lp) is int else _as_index(idx, 'UV', lp) for lp in uv_face)
+    tri_verts = [tuple(v if type(v) is int else _as_index(idx, '三角化', v) for v in tri) for tri in triangles]
     if tri_loops is not None:
-        if len(tri_loops) != len(triangles):
-            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(tri_loops)}）与 tri_faces（{len(triangles)}）不一致')
-        for tri in tri_loops:
-            if len(tri) != 3:
-                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(tri)}）')
-        return list(tri_loops)
-    loop_of = dict(zip(face, uv_face))
+        if len(tri_loops) != len(tri_verts):
+            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(tri_loops)}）与 tri_faces（{len(tri_verts)}）不一致')
+        face_vert_set = set(face_verts)
+        face_loop_set = set(face_loops)
+        face_pairs = set(zip(face_verts, face_loops))
+        out: list[tuple[int, int, int]] = []
+        for tri, raw_tloop in zip(tri_verts, tri_loops):
+            if len(raw_tloop) != 3:
+                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(raw_tloop)}）')
+            tloop = tuple(lp if type(lp) is int else _as_index(idx, '三角化 UV', lp) for lp in raw_tloop)
+            for v, lp in zip(tri, tloop):
+                if v not in face_vert_set:
+                    raise ValueError(f'第 {idx} 个面的三角化顶点下标 {v} 不在该面内')
+                if lp not in face_loop_set:
+                    raise ValueError(f'第 {idx} 个面的 tri_loops 下标 {lp} 不在该面内')
+                if (v, lp) not in face_pairs:
+                    raise ValueError(f'第 {idx} 个面的三角化顶点下标 {v} 与 tri_loops 下标 {lp} 不匹配该面循环')
+            out.append((tloop[0], tloop[1], tloop[2]))
+        return out
+    loop_of = dict(zip(face_verts, face_loops))
     try:
-        return [(loop_of[a], loop_of[b], loop_of[c]) for a, b, c in triangles]
+        return [(loop_of[a], loop_of[b], loop_of[c]) for a, b, c in tri_verts]
     except KeyError as exc:
         raise ValueError(f'第 {idx} 个面的三角化顶点下标 {exc.args[0]} 不在该面内') from exc
 
@@ -385,18 +433,20 @@ def compute_metres_per_uv(
     step = max(1, n_faces // max(1, max_faces))
     ratios: list[float] = []
     for idx, face in enumerate(faces):
-        uv_face = uv_faces[idx] if uv_faces is not None else face
-        triangles = tri_faces[idx] if tri_faces is not None else None
-        face_tri_loops = tri_loops[idx] if tri_loops is not None else None
-        uv_triangles = _validate_face_indices(idx, face, uv_face, n_verts, n_uvs, triangles, face_tri_loops)
-        if idx % step != 0 or len(ratios) >= max_faces or len(face) < 3:
+        raw_uv_face = uv_faces[idx] if uv_faces is not None else _OMITTED
+        raw_triangles = tri_faces[idx] if tri_faces is not None else None
+        raw_tri_loops = tri_loops[idx] if tri_loops is not None else None
+        face_ints, uv_face_ints, tri_ints, uv_triangles = _validate_face_indices(
+            idx, face, raw_uv_face, n_verts, n_uvs, raw_triangles, raw_tri_loops
+        )
+        if idx % step != 0 or len(ratios) >= max_faces or len(face_ints) < 3:
             continue
-        if triangles:
-            a3 = _triangles_area_3d(verts, triangles, linear)
+        if tri_ints:
+            a3 = _triangles_area_3d(verts, tri_ints, linear)
             a2 = _triangles_area_2d(uvs, uv_triangles)
         else:
-            a3 = _poly_area_3d([verts[i] for i in face], linear)
-            a2 = _poly_area_2d([uvs[i] for i in uv_face])
+            a3 = _poly_area_3d([verts[i] for i in face_ints], linear)
+            a2 = _poly_area_2d([uvs[i] for i in uv_face_ints])
         if a3 > 1e-12 and a2 > 1e-12:
             ratios.append(math.sqrt(a3 / a2))
 

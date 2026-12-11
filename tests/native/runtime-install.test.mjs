@@ -5,7 +5,7 @@
 // 按 exit 3 的环境错误报出），清单字段畸形（例如自带非函数 toString 的对象）报清单错 exit 3，而不是 TypeError exit 1。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -28,6 +28,7 @@ import {
   sha256RegularFile,
 } from '../../engine/native/runtime.mjs';
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
+import { raeaRender, runtimeExecutable } from '../../engine/render/native.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/native/runtime.mjs', import.meta.url));
@@ -458,4 +459,126 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统一 Fail-Closed', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'bne-real-'));
+  try {
+    // 1. runtimeExecutable 与 raeaRender 绑定已校验的 rt.real，仅在缺失 rt.real 时回落 rt.exe
+    const realBin = join(work, 'managed', 'bin', binaryFileName());
+    const linkBin = join(work, 'alias-bin');
+    assert.equal(runtimeExecutable({ exe: linkBin, real: realBin }), realBin);
+    assert.equal(runtimeExecutable({ exe: linkBin }), linkBin);
+
+    const seenBins = [];
+    const mockSpawn = async (bin) => {
+      seenBins.push(bin);
+      return { code: 0, signal: null, stdout: '', stderr: '' };
+    };
+    await raeaRender({ exe: linkBin, real: realBin }, { dir: work }, ['render', 'film.tsx'], {
+      label: 'mock-real', logFile: join(work, 'r1.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
+    });
+    await raeaRender({ exe: linkBin }, { dir: work }, ['render', 'film.tsx'], {
+      label: 'mock-fallback', logFile: join(work, 'r2.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
+    });
+    assert.deepEqual(seenBins, [realBin, linkBin]);
+
+    // 2. resolveRuntime 与 hash 子命令对有效链接、悬空链接、循环链接、非普通目标与越界链接保持统一策略
+    if (process.platform !== 'win32') {
+      const liveLock = await loadLock();
+      const f = makeInstalledRuntime(work, { sourceTree: liveLock.sourceTree, version: liveLock.version });
+      const canonExe = realpathSync(f.exe);
+
+      const validLink = join(work, 'raea-valid-link');
+      symlinkSync(f.exe, validLink);
+      const resolved = await resolveRuntime({ env: { RAEA_BIN: validLink }, lock: f.lock, sourceTree: f.manifest.sourceTree });
+      assert.equal(resolved.verified, true);
+      assert.equal(resolved.exe, validLink);
+      assert.equal(resolved.real, canonExe);
+      assert.equal(runtimeExecutable(resolved), canonExe);
+
+      const validHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
+        encoding: 'utf8', env: { ...process.env, RAEA_BIN: validLink }, cwd: REPO_ROOT, timeout: 60000,
+      });
+      assert.equal(validHash.status, 0, validHash.stderr);
+      const validHashData = JSON.parse(validHash.stdout).data;
+      assert.equal(validHashData.real, canonExe);
+      assert.equal(validHashData.binarySha256, f.manifest.binarySha256);
+
+      const danglingLink = join(work, 'raea-dangling');
+      symlinkSync(join(work, 'no-such-target'), danglingLink);
+      const loopA = join(work, 'raea-loop-a');
+      const loopB = join(work, 'raea-loop-b');
+      symlinkSync(loopB, loopA);
+      symlinkSync(loopA, loopB);
+      const dirLink = join(work, 'raea-dir-link');
+      symlinkSync(work, dirLink);
+
+      for (const badBin of [danglingLink, loopA, dirLink, work]) {
+        await assert.rejects(
+          resolveRuntime({ env: { RAEA_BIN: badBin }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
+          e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
+          `resolveRuntime 必须拒绝 ${badBin}`,
+        );
+        const badHash = spawnSync(process.execPath, [ENTRY, 'hash', '--json'], {
+          encoding: 'utf8', env: { ...process.env, RAEA_BIN: badBin }, cwd: REPO_ROOT, timeout: 60000,
+        });
+        assert.equal(badHash.status, EXIT.ENV, `hash 必须拒绝 ${badBin}：${badHash.stderr}`);
+        assert.equal(JSON.parse(badHash.stdout).error.code, 'env.bad-runtime');
+      }
+
+      // 越界链接：指向受管安装目录外的同名内容可执行文件，因目标所在目录无合法清单而 Fail-Closed
+      const outsideDir = join(work, 'outside');
+      mkdirSync(outsideDir, { recursive: true });
+      const outsideBin = join(outsideDir, binaryFileName());
+      writeFileSync(outsideBin, readFileSync(f.exe));
+      chmodSync(outsideBin, 0o755);
+      const escapedLink = join(dirname(f.exe), 'escaped-link');
+      symlinkSync(outsideBin, escapedLink);
+      await assert.rejects(
+        resolveRuntime({ env: { RAEA_BIN: escapedLink }, lock: f.lock, sourceTree: f.manifest.sourceTree }),
+        e => e.exitCode === EXIT.ENV && e.code === 'env.bad-runtime',
+      );
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('readRegularTextFile 流式增长超限：fstat 大小合法但分块读取超过 maxBytes 时必须拒收并关闭句柄', async () => {
+  function makeChunkedOpener(reportedSize, parts) {
+    const state = { closed: false, reads: 0 };
+    let idx = 0;
+    const openFn = async () => ({
+      st: { size: reportedSize, isFile: () => true },
+      handle: {
+        async read(buf, offset, length) {
+          state.reads++;
+          if (idx >= parts.length || length <= 0) return { bytesRead: 0, buffer: buf };
+          const chunk = Buffer.from(parts[idx++]);
+          const n = Math.min(chunk.length, length);
+          chunk.copy(buf, offset, 0, n);
+          return { bytesRead: n, buffer: buf };
+        },
+        async close() { state.closed = true; },
+      },
+    });
+    return { openFn, state };
+  }
+
+  // 分块总字节 17 > maxBytes(16)，而 fstat.size = 8 <= 16，直接命中循环内流式上限守卫
+  const overflow = makeChunkedOpener(8, ['0.1.0-ch', 'eckout\n ', 'X']);
+  await assert.rejects(
+    readRegularTextFile('/virtual/VERSION', { maxBytes: 16, openFn: overflow.openFn }),
+    /文本文件读取字节超过上限（> 16 字节）/,
+  );
+  assert.equal(overflow.state.closed, true, '超限拒收后必须关闭文件句柄');
+  assert.equal(overflow.state.reads, 3);
+
+  // 分块总字节恰好等于 maxBytes(16) 时允许通过，文本与 sha256 与拼接结果一致
+  const exact = makeChunkedOpener(4, ['0.1.0-', 'checko', 'ut\n ']);
+  const res = await readRegularTextFile('/virtual/VERSION', { maxBytes: 16, openFn: exact.openFn });
+  assert.equal(res.text, '0.1.0-checkout');
+  assert.equal(res.sha256, sha('0.1.0-checkout\n '));
+  assert.equal(exact.state.closed, true, '读取完成后必须关闭文件句柄');
 });

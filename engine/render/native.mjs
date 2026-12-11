@@ -220,10 +220,14 @@ async function writeJsonAtomic(file, data) {
 }
 
 // ───────── 原生运行时调用 ─────────
-async function raeaRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null }) {
+export function runtimeExecutable(rt) {
+  return rt?.real || rt?.exe;
+}
+
+export async function raeaRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
   const errors = [];
   let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, encoderSeen = null, softwareSeen = false;
-  const r = await spawnStream(rt.exe, args, {
+  const r = await spawnFn(runtimeExecutable(rt), args, {
     cwd: spec.dir, env, timeoutMs, logFile, quiet: true, label,
     onLine: raw => {
       const l = raw.replace(ANSI, '');
@@ -400,7 +404,7 @@ async function run(ctx) {
   log(`预检通过：运行时 ${rt.version}（${rt.platform}，源码树 ${rt.sourceTree.slice(0, 12)}… 与锁一致），${Object.keys(assets.hashes).length} 个素材与 prepared.json 一致，交付档位 ${p.name}（${p.source}）`);
   if (a['check-only']) {
     let help;
-    try { help = runQuick(rt.exe, ['--help'], { env: runtimeExecEnv(process.env, { BEIMING_RAEA_AUDIO_MUTE: process.env.BEIMING_RAEA_AUDIO_MUTE ?? '1' }), timeoutMs: 30000, label: '原生运行时' }); }
+    try { help = runQuick(runtimeExecutable(rt), ['--help'], { env: runtimeExecEnv(process.env, { BEIMING_RAEA_AUDIO_MUTE: process.env.BEIMING_RAEA_AUDIO_MUTE ?? '1' }), timeoutMs: 30000, label: '原生运行时' }); }
     catch (e) { if (e.exitCode === EXIT.TIMEOUT) throw e; throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动：${e.message}`, '检查执行权限，或重新构建：node engine/native/runtime.mjs build'); }
     if (help.status !== 0 && !/usage/i.test(help.stdout + help.stderr)) throw fail(EXIT.ENV, 'runtime-exec', `原生运行时无法启动（退出码 ${help.status}）：${(help.stderr || help.stdout).trim().slice(0, 200)}`);
     log('只做了预检，没有启动 GPU 渲染。');
@@ -497,7 +501,7 @@ async function run(ctx) {
 
   try {
     if (a.lint) {
-      const l = runQuick(rt.exe, ['scene', 'lint', spec.native.entry, '--json'], { cwd: spec.dir, env, timeoutMs: 120000, label: 'raea scene lint' });
+      const l = runQuick(runtimeExecutable(rt), ['scene', 'lint', spec.native.entry, '--json'], { cwd: spec.dir, env, timeoutMs: 120000, label: 'raea scene lint' });
       try { record.checks.sceneLint = JSON.parse(l.stdout); } catch { record.checks.sceneLint = { raw: (l.stdout || l.stderr).slice(0, 4000) }; }
       log('scene lint 结果已记入 run.json（只记录，不判失败）');
     }
@@ -625,7 +629,7 @@ async function run(ctx) {
     await writeFile(join(runDir, 'player.html'), playerHtml(spec, runId, deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4', spec.raw.aigc));
     if (!a['skip-check']) {
       const out = join(runDir, 'check.json');
-      const c = await spawnStream(rt.exe, ['floor', rel(deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4'), '--manifest', rel('render.json'), '-o', rel('check.json')],
+      const c = await spawnStream(runtimeExecutable(rt), ['floor', rel(deliver.endsWith('web.mp4') ? 'web.mp4' : 'master.mp4'), '--manifest', rel('render.json'), '-o', rel('check.json')],
         { cwd: spec.dir, env, timeoutMs: 1000 * (120 + spec.frames), quiet: true, label: 'raea floor' });
       let check = null;
       try { check = JSON.parse(await readFile(out, 'utf8')); } catch { /* 下面判 */ }
