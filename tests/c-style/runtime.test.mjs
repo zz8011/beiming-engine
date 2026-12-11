@@ -112,10 +112,15 @@ test('publishRuntime 继承旧运行时目录权限，替换 0700 stage 不收�
     const stage = path.join(work, 'rt.stage-abc');
     fs.mkdirSync(dir, { mode: 0o775 });
     fs.mkdirSync(stage, { mode: 0o700 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(dir, 0o775); // mkdir 的 mode 受 umask 影响（0022 下实得 0755），显式 chmod 让夹具初权限确定为 0775
+      fs.chmodSync(stage, 0o700);
+    }
     fs.writeFileSync(path.join(stage, 'runtime.json'), '{}');
     publishRuntime(stage, dir, true);
-    assert.equal(fs.statSync(dir).mode & 0o777, 0o775, '替换后应继承旧目录 0775');
     assert.ok(fs.existsSync(path.join(dir, 'runtime.json')));
+    // POSIX 才有 mode 位可断言（Windows NTFS 的 statSync().mode 恒为 0666）；替换/保留断言两平台都跑
+    if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o775, '替换后应继承旧目录 0775');
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
@@ -148,11 +153,11 @@ test('relocateVenvLaunchers 只替换文本 launcher，跳过 .exe 二进制字�
     const dir = path.join(work, 'rt');
     const stage = path.join(work, 'rt.stage-abc');
     const venv = path.join(stage, '.venv');
-    const bin = path.join(venv, 'bin');
+    const bin = path.join(venv, process.platform === 'win32' ? 'Scripts' : 'bin');   // 生产代码按平台扫 Scripts/bin
     fs.mkdirSync(bin, { recursive: true });
     const suffix = stage.slice(dir.length);
     fs.writeFileSync(path.join(venv, 'pyvenv.cfg'), `home = ${stage}\n`);
-    const text = `#!/bin/sh\nPY="${stage}/.venv/bin/python"\n`;
+    const text = `#!/bin/sh\nPY="${stage}${path.sep}${path.basename(bin)}${path.sep}python"\n`;
     fs.writeFileSync(path.join(bin, 'activate'), text);
     const exe = Buffer.concat([Buffer.from(`MZ${suffix}`), Buffer.from([0x00, 0x01, 0x02])]);
     fs.writeFileSync(path.join(bin, 'python.exe'), exe);
@@ -190,7 +195,8 @@ test('npmInvocation 把相对 npm_execpath 解析成绝对路径再检查与返�
     const cli = path.join(work, 'npm-cli.js');
     fs.writeFileSync(cli, '');
     const rel = path.relative(process.cwd(), cli);
-    assert.ok(!path.isAbsolute(rel), '夹具应为相对路径');
+    // Windows runner 的 os.tmpdir() 与 cwd 常跨盘符，path.relative 只能返回绝对路径；相对路径断言只在能构造时有效（生产 resolve 逻辑两平台都验证）
+    if (path.isAbsolute(rel)) assert.equal(process.platform, 'win32', `夹具应能构造相对路径，实际得到：${rel}`);
     const invocation = npmInvocation({ npm_execpath: rel });
     assert.ok(invocation, '相对 npm_execpath 应被识别');
     assert.equal(path.isAbsolute(invocation.args[0]), true);
