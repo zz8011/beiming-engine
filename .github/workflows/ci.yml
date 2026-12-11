@@ -738,7 +738,7 @@ jobs:
           fetch-depth: ${{ matrix.part != 'golden' && matrix.part != 'tests-rest-b' && 1 || 0 }}
           persist-credentials: false
       - name: 准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）
-        if: inputs.from_call == true && matrix.setup_browser && runner.environment != 'self-hosted' && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''
+        if: toJSON(inputs.from_call) != 'null' && matrix.setup_browser && runner.environment != 'self-hosted' && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''
         env:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           GH_TOKEN: ${{ github.token }}

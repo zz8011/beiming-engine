@@ -3015,8 +3015,8 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
   );
   assert.equal(
     renderPrepStep.if,
-    `inputs.from_call == true && ${HOSTED_ONLY_IF} && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''`,
-    'render 提取前置步骤必须限定 inputs.from_call == true 且仅在托管浏览器工作树缺失脚本时触发',
+    `toJSON(inputs.from_call) != 'null' && ${HOSTED_ONLY_IF} && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''`,
+    "render 提取前置步骤必须限定 toJSON(inputs.from_call) != 'null'（含 from_call: false）且仅在托管浏览器工作树缺失脚本时触发",
   );
   assert.equal(renderPrepStep.env?.WORKFLOW_SHA, '${{ github.workflow_sha }}', 'render 提取前置步骤须经 env 透传 github.workflow_sha');
   assert.equal(renderPrepStep.env?.GH_TOKEN, '${{ github.token }}', 'render 提取前置步骤须经 env 透传 github.token 供历史 tag 拉取 workflow_sha');
@@ -3040,12 +3040,18 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
   );
 
   // render 与 blender 两处托管 APT 清理调用点保持对称：均仅在托管 Ubuntu 运行、零 GH_TOKEN、统一调用共用清理脚本；
-  // 且 blender 以 toJSON(inputs.from_call) == 'null' 排除 workflow_call，与 renderPrepStep 的 inputs.from_call == true 严格互补
+  // 且 blender 以 toJSON(inputs.from_call) == 'null' 排除 workflow_call，与 renderPrepStep 的 toJSON(inputs.from_call) != 'null'（含 from_call: false）严格互补
   assert.equal(parsed.jobs.blender['runs-on'], 'ubuntu-24.04', 'blender 作业必须固定运行在 GitHub 托管 ubuntu-24.04，与 render 托管 APT 清理边界对称');
   assert.ok(
     String(parsed.jobs.blender.if || '').startsWith("toJSON(inputs.from_call) == 'null'"),
-    'blender 必须排除 workflow_call（与 render 历史 tag 提取的 inputs.from_call == true 互补）',
+    "blender 必须排除 workflow_call（与 render 历史 tag 提取的 toJSON(inputs.from_call) != 'null' 严格互补）",
   );
+  // 校验 workflow_call 哨兵互补契约：直接触发（null）跳过 renderPrepStep、运行 blender；workflow_call（含 from_call: false）均触发 renderPrepStep、跳过 blender
+  for (const [fromCallVal, expectPrep, expectBlender] of [[null, false, true], [true, true, false], [false, true, false]]) {
+    const serialized = JSON.stringify(fromCallVal);
+    assert.equal(serialized !== 'null', expectPrep, `inputs.from_call=${serialized} 时 renderPrepStep 判定与预期不符`);
+    assert.equal(serialized === 'null', expectBlender, `inputs.from_call=${serialized} 时 blender 判定与预期不符`);
+  }
   const blenderAptStep = parsed.jobs.blender.steps.find(s => s.name === '安装 Blender 无头运行所需的系统库');
   assert.ok(blenderAptStep && typeof blenderAptStep.run === 'string', 'blender 缺少系统库 apt 安装步骤');
   assert.equal(blenderAptStep.env?.GH_TOKEN, undefined, 'blender 系统库安装步骤严禁挂载 GH_TOKEN');
@@ -3771,6 +3777,131 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
   } finally {
     if (canTestPosixPerms && fs.existsSync(roAptDir)) fs.chmodSync(roAptDir, 0o755);
     if (canTestPosixPerms && fs.existsSync(unreadablePath)) fs.chmodSync(unreadablePath, 0o644);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('clean-microsoft-apt-sources：非 --sudo 清理混合源时 fchownSync 返回 EPERM/EACCES 必须抛错回滚并保持原文件完好', () => {
+  if (process.platform === 'win32') return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-apt-chown-rollback-'));
+  const originalContent = [
+    'deb http://archive.ubuntu.com/ubuntu noble main',
+    'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main',
+    '',
+  ].join('\n');
+  try {
+    // 1) 确定性 stub 覆盖 EPERM 与 EACCES（不依赖 root/非 root 运行身份）
+    for (const errCode of ['EPERM', 'EACCES']) {
+      const aptDir = path.join(tmp, `dir-${errCode.toLowerCase()}`);
+      fs.mkdirSync(aptDir, { recursive: true });
+      const mixedPath = path.join(aptDir, 'mixed-foreign-owner.list');
+      fs.writeFileSync(mixedPath, originalContent, { encoding: 'utf8', mode: 0o640 });
+      fs.chmodSync(mixedPath, 0o640);
+      const beforeStat = fs.statSync(mixedPath);
+      const foreignUid = beforeStat.uid + 1;
+      const foreignGid = beforeStat.gid + 1;
+      let fstatCalls = 0;
+      const chownCalls = [];
+      const fsOps = {
+        ...fs,
+        fstatSync(fd) {
+          const st = fs.fstatSync(fd);
+          fstatCalls += 1;
+          if (fstatCalls === 1) {
+            return {
+              isFile: () => st.isFile(),
+              isSymbolicLink: () => st.isSymbolicLink(),
+              mode: st.mode,
+              uid: foreignUid,
+              gid: foreignGid,
+            };
+          }
+          return st;
+        },
+        fchownSync(_fd, uid, gid) {
+          chownCalls.push({ uid, gid });
+          const err = new Error(`simulated fchownSync ${errCode}`);
+          err.code = errCode;
+          throw err;
+        },
+      };
+
+      assert.throws(
+        () => cleanMicrosoftAptSources({
+          dir: aptDir,
+          useSudo: false,
+          log: () => {},
+          warn: () => {},
+          fsOps,
+        }),
+        err => err?.code === errCode,
+        `非 --sudo 属主恢复 fchownSync 返回 ${errCode} 时必须抛出错误而非静默篡改属主`,
+      );
+      assert.deepEqual(
+        chownCalls,
+        [{ uid: foreignUid, gid: foreignGid }],
+        `${errCode} 用例应以原文件属主 (${foreignUid}:${foreignGid}) 调用 fchownSync`,
+      );
+      assert.deepEqual(
+        fs.readdirSync(aptDir),
+        ['mixed-foreign-owner.list'],
+        `${errCode} 失败回滚后不得残留临时文件 tmpPath`,
+      );
+      assert.equal(
+        fs.readFileSync(mixedPath, 'utf8'),
+        originalContent,
+        `${errCode} 失败回滚后原文件内容必须字节级完好`,
+      );
+      const afterStat = fs.statSync(mixedPath);
+      assert.equal(afterStat.mode & 0o7777, 0o640, `${errCode} 失败回滚后原文件权限必须保持 0640 不变`);
+      assert.equal(afterStat.ino, beforeStat.ino, `${errCode} 失败回滚后原文件 inode 不得被 rename 替换`);
+    }
+
+    // 2) 非 root POSIX 下额外验证真实内核 fs.fchownSync 触发 EPERM 同样回滚不改原文件
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const realDir = path.join(tmp, 'dir-real-eperm');
+      fs.mkdirSync(realDir, { recursive: true });
+      const mixedPath = path.join(realDir, 'mixed-root-owned.list');
+      fs.writeFileSync(mixedPath, originalContent, { encoding: 'utf8', mode: 0o640 });
+      fs.chmodSync(mixedPath, 0o640);
+      const beforeStat = fs.statSync(mixedPath);
+      let fstatCalls = 0;
+      const fsOps = {
+        ...fs,
+        fstatSync(fd) {
+          const st = fs.fstatSync(fd);
+          fstatCalls += 1;
+          if (fstatCalls === 1) {
+            return {
+              isFile: () => st.isFile(),
+              isSymbolicLink: () => st.isSymbolicLink(),
+              mode: st.mode,
+              uid: 0,
+              gid: 0,
+            };
+          }
+          return st;
+        },
+      };
+
+      assert.throws(
+        () => cleanMicrosoftAptSources({
+          dir: realDir,
+          useSudo: false,
+          log: () => {},
+          warn: () => {},
+          fsOps,
+        }),
+        err => err?.code === 'EPERM',
+        '非 root 下真实 fs.fchownSync(fd, 0, 0) 返回 EPERM 时必须抛错回滚',
+      );
+      assert.deepEqual(fs.readdirSync(realDir), ['mixed-root-owned.list'], '真实 EPERM 回滚后不得残留临时文件');
+      assert.equal(fs.readFileSync(mixedPath, 'utf8'), originalContent, '真实 EPERM 回滚后原文件内容必须完好');
+      const afterStat = fs.statSync(mixedPath);
+      assert.equal(afterStat.mode & 0o7777, 0o640, '真实 EPERM 回滚后原文件权限必须保持 0640');
+      assert.equal(afterStat.ino, beforeStat.ino, '真实 EPERM 回滚后原文件 inode 不得被替换');
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

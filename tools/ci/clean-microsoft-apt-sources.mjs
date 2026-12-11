@@ -14,7 +14,8 @@ export const DEFAULT_APT_SOURCES_DIR = '/etc/apt/sources.list.d';
 export const ACTIVE_SOURCE_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:list|sources)$/;
 const PERM_ERROR_CODES = new Set(['EACCES', 'EPERM']);
 const SYMLINK_OPEN_ERROR_CODES = new Set(['ELOOP', 'EMLINK']);
-const CHOWN_IGNORABLE_CODES = new Set(['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EINVAL']);
+// 仅忽略底层文件系统不支持 chown 的错误；EPERM/EACCES 属于属主恢复失败，必须抛错回滚并保持原文件不变
+const CHOWN_IGNORABLE_CODES = new Set(['ENOSYS', 'ENOTSUP', 'EINVAL']);
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
@@ -208,7 +209,7 @@ function removeFile(filePath, useSudo, log, execFile) {
   }
 }
 
-function rewriteFile(filePath, content, stat, useSudo, log, execFile) {
+function rewriteFile(filePath, content, stat, useSudo, log, execFile, fsOps = fs) {
   const { mode, uid, gid } = getFileMeta(stat);
   const dir = path.dirname(filePath);
   const suffix = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
@@ -248,6 +249,8 @@ function rewriteFile(filePath, content, stat, useSudo, log, execFile) {
   } else {
     const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW;
     const createMode = process.platform === 'win32' ? mode : (mode & 0o600);
+    const fstatSync = fsOps.fstatSync ?? fs.fstatSync;
+    const fchownSync = fsOps.fchownSync ?? fs.fchownSync;
     let createdTmp = false;
     try {
       const fd = fs.openSync(tmpPath, openFlags, createMode);
@@ -256,10 +259,10 @@ function rewriteFile(filePath, content, stat, useSudo, log, execFile) {
         fs.writeFileSync(fd, content, 'utf8');
         if (process.platform !== 'win32') {
           if (uid !== null && gid !== null) {
-            const tmpStat = fs.fstatSync(fd);
+            const tmpStat = fstatSync(fd);
             if (tmpStat.uid !== uid || tmpStat.gid !== gid) {
               try {
-                fs.fchownSync(fd, uid, gid);
+                fchownSync(fd, uid, gid);
               } catch (chownErr) {
                 if (!CHOWN_IGNORABLE_CODES.has(chownErr?.code)) throw chownErr;
               }
@@ -299,7 +302,9 @@ export function readActiveSourceFile(filePath, {
   warn = msg => console.warn(msg),
   skipped = [],
   execFile = execFileSync,
+  fsOps = fs,
 } = {}) {
+  const fstatSync = fsOps.fstatSync ?? fs.fstatSync;
   if (!O_NOFOLLOW) {
     let lstat;
     try {
@@ -347,7 +352,7 @@ export function readActiveSourceFile(filePath, {
   }
 
   try {
-    const stat = fs.fstatSync(fd);
+    const stat = fstatSync(fd);
     if (!stat.isFile()) return null;
     const content = fs.readFileSync(fd, 'utf8');
     return { content, stat };
@@ -381,6 +386,7 @@ export function cleanMicrosoftAptSources({
   log = msg => console.log(msg),
   warn = msg => console.warn(msg),
   execFile = execFileSync,
+  fsOps = fs,
 } = {}) {
   const removed = [];
   const updated = [];
@@ -395,12 +401,12 @@ export function cleanMicrosoftAptSources({
   for (const name of entries.sort()) {
     if (!ACTIVE_SOURCE_RE.test(name)) continue;
     const filePath = path.join(dir, name);
-    const loaded = readActiveSourceFile(filePath, { useSudo, warn, skipped, execFile });
+    const loaded = readActiveSourceFile(filePath, { useSudo, warn, skipped, execFile, fsOps });
     if (loaded === null) continue;
     const { content, stat } = loaded;
     const result = name.endsWith('.sources') ? pruneSourcesContent(content) : pruneListContent(content);
     if (result.action === 'delete') { removeFile(filePath, useSudo, log, execFile); removed.push(filePath); }
-    else if (result.action === 'rewrite') { rewriteFile(filePath, result.content, stat, useSudo, log, execFile); updated.push(filePath); }
+    else if (result.action === 'rewrite') { rewriteFile(filePath, result.content, stat, useSudo, log, execFile, fsOps); updated.push(filePath); }
   }
   return { removed, updated, skipped };
 }
