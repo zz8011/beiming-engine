@@ -879,14 +879,14 @@ test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都
   // 传给接收 spawnFn 的入口、值是就地写的假桩（里面不调用任何东西）：小阈值交给桩去用，同一句里的 process.execPath 不算真进程
   const stubbed = [
     'const r = await createIpcJsonlBackend({ command: process.execPath, args: [workerSrc], spawnFn: () => fakeChild, timeoutMs: 120 });',
-    "const s = await createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: process.execPath, spawnFn: async function make() { return fakeChild; }, timeoutMs: 120 });",
+    "const s = await createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: process.execPath, spawnFn: function make() { return fakeChild; }, timeoutMs: 120 });",
     'const t = createIpcJsonlBackend({ command: process.execPath, spawnFn: (cmd, args, opts) => ({ ...fakeChild }), timeoutMs: 120 });',
     'const u = await run(process.execPath, [], { spawnFn, timeoutMs: 120 }); spawn(process.execPath, [], { timeoutMs: 120 });',
   ].join('\n');
   assert.deepEqual(smallLiveTimeoutLines(stubbed), [4]);
   // 仓里的消费写法：经 process.execPath 起真进程的封装与后端，配小阈值照样拦
   assert.deepEqual(smallLiveTimeoutLines([
-    'const failed = await runSubprocess(process.execPath, args, { input: {}, timeoutMs: 10 });',
+    "const failed = await runSubprocess(process.execPath, args, { input: '{}', timeoutMs: 10 });",
     "const backend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 120 });",
     "const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, timeoutMs: 300 }).open();",
   ].join('\n')), [1, 2, 3]);
@@ -896,14 +896,14 @@ test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都
 
 test('smallLiveTimeoutLines：try / else / catch / finally / do 的体与类体是语句边界，块里直接起多行选项对象的真进程调用照拦', () => {
   // 块关键字后面行尾的 { 是块；块里那条语句自己的选项对象另起一行时不能被当成又一个块，否则小阈值那一行会从起进程的语句上断开
-  const inBlock = (head, tail = '}') => [head, "  const child = spawn(process.execPath, ['-e', 'hang'], {", '    timeoutMs: 120,', '  });', tail].join('\n');
+  const inBlock = (head, tail = '}') => [head, "  spawn(process.execPath, ['-e', 'hang'], {", '    timeoutMs: 120,', '  });', tail].join('\n');
   assert.deepEqual(smallLiveTimeoutLines(inBlock('try {', '} finally {}')), [3]);
-  assert.deepEqual(smallLiveTimeoutLines(`try {}\n${inBlock('else {')}`), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(`if (ready) {}\n${inBlock('else {')}`), [4]);
   assert.deepEqual(smallLiveTimeoutLines(`try {}\n${inBlock('catch (e) {')}`), [4]);
   assert.deepEqual(smallLiveTimeoutLines(`try {}\n${inBlock('finally {')}`), [4]);
   assert.deepEqual(smallLiveTimeoutLines(inBlock('do {', '} while (wait());')), [3]);
   // 关键字与 { 各占一行：{ 仍跟着关键字
-  assert.deepEqual(smallLiveTimeoutLines(inBlock('try\n{')), [4]);
+  assert.deepEqual(smallLiveTimeoutLines(inBlock('try\n{', '} finally {}')), [4]);
   assert.deepEqual(smallLiveTimeoutLines(`if (!ready) {}\n${inBlock('else\n{')}`), [5]);
   // 类体同理：类名与 { 各占一行时，方法体里多行选项对象的小阈值仍报在它自己那一行
   assert.deepEqual(smallLiveTimeoutLines([
@@ -946,6 +946,68 @@ test('smallLiveTimeoutLines：spawnFn 只有是传给接收它的入口、写在
     assert.deepEqual(smallLiveTimeoutLines(live.replace('%s', `spawnFn: ${stub}`)), [], stub);
   }
   assert.deepEqual(smallLiveTimeoutLines("const c = await createIpcJsonlClient({ backendId: 'ext.shell-cmd', command: process.execPath, spawnFn: () => fakeChild, timeoutMs: 120 });"), []);
+});
+
+test('smallLiveTimeoutLines：转义键按字符串值判定，三元与数值表达式不是小阈值属性', () => {
+  const live = key => `spawn(node, [], { '${key}': 120 });`;
+  for (const key of [String.raw`timeout\x27Ms`, String.raw`\ntimeoutMs`, String.raw`time\\outMs`]) {
+    assert.deepEqual(smallLiveTimeoutLines(live(key)), [], key);
+  }
+  for (const key of [String.raw`time\u006futMs`, String.raw`time\u{6f}utMs`, String.raw`time\x6futMs`]) {
+    assert.deepEqual(smallLiveTimeoutLines(live(key)), [1], key);
+  }
+  for (const expression of ['opts.timeoutMs', 'timeoutMs', '\n  opts.timeoutMs', '\n  timeoutMs']) {
+    assert.deepEqual(smallLiveTimeoutLines(`spawn(node, [opts ? ${expression} : 120]);`), [], expression);
+    assert.deepEqual(smallLiveTimeoutLines(`spawn(node, [], { flag: opts ? ${expression} : 120 });`), [], expression);
+  }
+  assert.deepEqual(smallLiveTimeoutLines('spawn(node, [], {\n  timeoutMs\n  : 120 });'), [2]);
+  assert.deepEqual(smallLiveTimeoutLines('spawn(node, [], { timeout: 120 });'), [1]);
+  assert.deepEqual(smallLiveTimeoutLines('spawn(node, [opts ? opts.timeout : 120]);'), []);
+  for (const suffix of [' in options', ' instanceof Number', ' .valueOf()', '\n    .valueOf()']) {
+    assert.deepEqual(smallLiveTimeoutLines(`spawn(node, [], { timeoutMs: 120${suffix} });`), [], suffix);
+  }
+});
+
+test('smallLiveTimeoutLines：可选链调用与同层后置展开照拦，方法定义和控制语句可作内存桩', () => {
+  const check = (props, expected) => assert.deepEqual(smallLiveTimeoutLines(`createIpcJsonlClient({ command: process.execPath, ${props}, timeoutMs: 120 });`), expected, props);
+  for (const body of [
+    'return tracker.spawnFn?.(...args)', 'return tracker?.spawnFn?.(...args)',
+    'return tracker.return(args)', 'if (ready()) return fakeChild',
+    'return { on(event, fn) { tracker.spawnFn?.(event, fn); } }',
+  ]) check(`spawnFn: (...args) => { ${body} }`, [1]);
+  check('spawnFn: (...args) => { helper(args)\n{ return fakeChild; } }', [2]);
+  for (const body of [
+    'return { on(event, fn) {} }', 'return { on(event, fn)\n{} }', 'if (ready) return (fakeChild)',
+    'for (const item of items) {} while (ready) break; return fakeChild',
+    'try { switch (ready) {} } catch (error) {} return fakeChild',
+  ]) check(`spawnFn: () => { ${body} }`, []);
+  check('spawnFn: () => fakeChild, ...options', [1]);
+  check('...options, spawnFn: () => fakeChild', []);
+  check('spawnFn: () => fakeChild, meta: { ...options }, list: [1, ...args]', []);
+  assert.deepEqual(smallLiveTimeoutLines("createIpcJsonlClient({ command: 'node', timeoutMs: 120, spawnFn: () => fakeChild, onExit: () => {\n  spawn(node, []); } });"), [1]);
+});
+
+test('smallLiveTimeoutLines：换行切开词，条件关键字与同名成员分别识别正则和除法', () => {
+  const after = 'spawn(node, [], { timeoutMs: 120 });';
+  for (const prefix of ['config.enabled\nif (ready)', 'config.enabled\nwhile (ready)', 'config\nif (ready)']) {
+    assert.deepEqual(smallLiveTimeoutLines(`${prefix} /['"]/.test(s); ${after}`), [2], prefix);
+  }
+  assert.deepEqual(smallLiveTimeoutLines(`config.\nif(ready) / 2; ${after}`), [2]);
+});
+
+test('smallLiveTimeoutLines：标注的标识符边界、块注释空行、同行双标注与回调收尾', () => {
+  const live = 'spawn(node, [], { timeoutMs: 120 })', mark = 'wall-clock: expect-timeout';
+  for (const edge of ['$', '汉', '\u0301', '\u200c']) {
+    assert.deepEqual(smallLiveTimeoutLines(`${live}; // ${edge}${mark}`), [1], edge);
+    assert.deepEqual(smallLiveTimeoutLines(`${live}; // ${mark}${edge}`), [1], edge);
+  }
+  assert.deepEqual(smallLiveTimeoutLines(`/* ${mark}\n\n */\n${live};`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`/* ${mark}\n\n */\n\n${live};`), [5]);
+  assert.deepEqual(smallLiveTimeoutLines(`/* ${mark} */ ${live}; ${live}; // ${mark}`), []);
+  assert.deepEqual(smallLiveTimeoutLines(`/* ${mark} */ ${live}; ${live}; ${live}; // ${mark}`), [1]);
+  assert.deepEqual(smallLiveTimeoutLines(`// ${mark}\nwithCallback(() => {\n  ${live}; });`), [3]);
+  assert.deepEqual(smallLiveTimeoutLines(`spawn(node, [], { timeoutMs: 120, onExit: () => {\n  /* ${mark} */ ${live}; } });`), [1]);
+  assert.deepEqual(smallLiveTimeoutLines('spawn(node, [], { onExit: () => {\n  pool.stop({ timeoutMs: 120 }); } });'), []);
 });
 
 test('小阈值活进程超时守卫：经 tracker.spawnFn 起真子进程的写法（照抄 ipc-jsonl 后端 stdin-reap 用例）换成小阈值必须被抓住，属性访问不是假桩', () => {
@@ -1279,7 +1341,7 @@ const STALL = `import test from 'node:test';\nimport fs from 'node:fs';\ntest('�
 
 test('#863：并发阶段里一个文件不收尾时，文件级时限让它按文件名报红、排在后面的文件照常跑完，不再拖到整组超时', async t => {
   // 临时仓库沿用 native 域的形状，只把时限缩到 2 秒，这个用例才跑得快
-  const files = { 'tests/native/suite.json': JSON.stringify({ testTimeoutSec: 2 }), 'tests/native/00-hang.test.mjs': STALL };
+  const files = { 'tests/native/suite.json': JSON.stringify({ testTimeoutSec: 2, concurrency: 2 }), 'tests/native/00-hang.test.mjs': STALL };
   for (let i = 1; i <= 8; i++) files[`tests/native/${String(i).padStart(2, '0')}-pass.test.mjs`] = PASS_NODE;
   const { root, cleanup } = makeRepo(files);
   t.after(cleanup);
@@ -1300,8 +1362,10 @@ test('#863：并发阶段里一个文件不收尾时，文件级时限让它按�
 // process.kill(0, 信号) 是给调用者所在的整个进程组发信号，SIGKILL 会把测试自己这一组全部带走，所以 0 绝不能走到 kill 上
 const pidOfFile = f => {
   try {
-    const pid = Number(fs.readFileSync(f, 'utf8').trim());
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
+    const text = fs.readFileSync(f, 'utf8').trim();
+    if (!/^[1-9]\d*$/.test(text)) return null;
+    const pid = Number(text);
+    return Number.isSafeInteger(pid) ? pid : null;
   } catch { return null; }
 };
 // 只对正整数进程号发 SIGKILL：进程号不对时什么都不发，交回 false；进程已经不在（kill 抛错）也交回 false、不往外抛，
@@ -1316,6 +1380,7 @@ test('收尾清进程：进程号文件读不到、是空的或是 0、负数、
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const write = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, body); return f; };
   const badFiles = [path.join(dir, 'missing.pid'), write('empty.pid', ''), write('zero.pid', '0'), write('neg.pid', '-5'), write('junk.pid', 'abc'), write('float.pid', '12.5')];
+  for (const text of ['4242.0000000000000001', '1e3', '0x42', '+4242', '04242', '9007199254740992']) badFiles.push(write(`${text}.pid`, text));
   for (const f of badFiles) assert.equal(pidOfFile(f), null, `读不出正整数应交回 null：${f}`);
   assert.equal(pidOfFile(write('good.pid', ' 4242\n')), 4242);
   // 下面全程同步，替身接住本进程所有的 process.kill。进程号取系统里不可能有的（比 pid_max 还大）：万一替身没接住，
@@ -1381,6 +1446,81 @@ test('run：超时发信号之前先记下进程组里还活着的进程（首�
   assert.match(snapshot, new RegExp(`^ {2} *${leaderPid} +\\d+ +\\S+ +首领 .*${mark}`, 'm'), snapshot);
   assert.match(snapshot, new RegExp(`^ {2} *${gcPid} +${leaderPid} +\\S+ +.*${mark}`, 'm'), snapshot);
   assert.ok(await waitReal(() => !alive(leaderPid) && !alive(gcPid), 10_000), `首领 ${leaderPid} 或孙进程 ${gcPid} 还在`);
+});
+
+test('run：超时快照随 stderr 模式捕获、转发或忽略', { skip: WIN && 'Windows 没有进程组' }, async t => {
+  const writes = [], write = process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    if (!String(chunk).startsWith('\n⚠ 超时')) return write(chunk, ...args);
+    writes.push(String(chunk));
+    return true;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const stderr of ['pipe', 'ignore', 'capture', 'inherit']) {
+    writes.length = 0;
+    const pending = run(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 1000, stderr });
+    t.mock.timers.tick(1000);
+    const result = await pending;
+    assert.equal(result.timedOut, true, stderr);
+    if (stderr === 'pipe' || stderr === 'capture') assert.match(result.stderr, /发信号之前进程组/);
+    else assert.equal(result.stderr, '', stderr);
+    assert.equal(writes.length, Number(stderr === 'pipe' || stderr === 'inherit'), stderr);
+    if (stderr === 'pipe') assert.equal(writes[0], result.stderr);
+  }
+});
+
+test('processGroupSnapshot：总 PID 扫描上限包括组外条目，打开的目录总会关闭', t => {
+  let reads = 0, closed = false;
+  t.mock.method(fs, 'opendirSync', () => ({
+    readSync() {
+      reads++;
+      if (reads === 1) return { name: 'self' };
+      return reads <= 20002 ? { name: String(reads - 1) } : null;
+    },
+    closeSync() { closed = true; },
+  }));
+  t.mock.method(fs, 'readFileSync', file => {
+    const pid = Number(path.basename(path.dirname(file)));
+    return `${pid} (pid-${pid}) S 1 ${pid >= 20000 ? 4242 : 10} 0`;
+  });
+  const text = processGroupSnapshot(4242, { procRoot: '/synthetic-proc', platform: 'linux' });
+  assert.match(text, /\[pid-20000\]/);
+  assert.doesNotMatch(text, /pid-20001/);
+  assert.equal(reads, 20001);
+  assert.equal(closed, true);
+});
+
+test('processGroupSnapshot：有界读取 cmdline，空值与读取失败时 comm 压单行', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-proc-prefix-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pidDir = path.join(dir, '42');
+  fs.mkdirSync(pidDir);
+  fs.writeFileSync(path.join(pidDir, 'stat'), `42 (two\nrows ${'x'.repeat(250)}) S 1 42 0`);
+  const cmdline = path.join(pidDir, 'cmdline');
+  fs.writeFileSync(cmdline, `node\0test.mjs\0--token=${'hidden1'.repeat(32)}\0API_KEY=hidden2 hidden4\0Bearer\0hidden3\0${'x'.repeat(8192)}`);
+  const realRead = fs.readSync, sizes = [];
+  let fd;
+  const read = t.mock.method(fs, 'readSync', (file, buf, offset, length, pos) => {
+    fd = file;
+    sizes.push(length);
+    return realRead(file, buf, offset, length, pos);
+  });
+  const snapshot = () => processGroupSnapshot(42, { procRoot: dir, platform: 'linux' });
+  const text = snapshot();
+  assert.match(text, /node test\.mjs --token=\[REDACTED\] API_KEY=\[REDACTED\] Bearer \[REDACTED\]/);
+  assert.doesNotMatch(text, /hidden/);
+  assert.ok(sizes.length && sizes.reduce((total, size) => total + size, 0) <= 4096);
+  assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+  fs.truncateSync(cmdline);
+  const fallback = snapshot();
+  assert.match(fallback, /\[two rows x+\]\n$/);
+  assert.ok(fallback.split('首领 ')[1].trimEnd().length <= 160);
+  read.mock.mockImplementation(file => { fd = file; throw new Error('读失败'); });
+  assert.equal(snapshot(), fallback);
+  assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+  const viaPs = processGroupSnapshot(42, { platform: 'darwin', exec: () => ({ status: 0, stdout: '42 1 42 S sleep --token=hidden1 KEY=hidden2 Bearer hidden3\n' }) });
+  assert.match(viaPs, /sleep --token=\[REDACTED\] KEY=\[REDACTED\] Bearer \[REDACTED\]/);
+  assert.doesNotMatch(viaPs, /hidden/);
 });
 
 test('processGroupSnapshot：Windows 与无效的进程组号交回空串；只列这一组的进程、按进程号升序、标出首领、行数与命令行有上限；/proc 读不到时改用 ps 的全表', async t => {
