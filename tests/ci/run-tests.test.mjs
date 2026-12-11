@@ -1017,6 +1017,26 @@ test('smallLiveTimeoutLines：通用 timeout 拦截原生进程调用的选项',
   assert.deepEqual(smallLiveTimeoutLines('spawn(node, [JSON.stringify({ timeout: 5 })], {\n timeout: 5 });'), [2]);
 });
 
+test('smallLiveTimeoutLines：child_process 导入别名、require 解构重命名与静态方括号成员访问照拦', () => {
+  // 命名导入别名（import { spawn as launch }）与 require 解构重命名（const { spawn: launch } = require(...)）还原成原生进程函数名
+  assert.deepEqual(smallLiveTimeoutLines("import { spawn as launch } from 'node:child_process';\nlaunch(process.execPath, [], { timeout: 5 });"), [2]);
+  assert.deepEqual(smallLiveTimeoutLines("import { execFileSync as runSync } from 'child_process';\nrunSync(process.execPath, ['-v'], { timeout: 5 });"), [2]);
+  assert.deepEqual(smallLiveTimeoutLines("const { spawn: launch } = require('node:child_process');\nlaunch(process.execPath, [], { timeout: 5 });"), [2]);
+  // 静态方括号成员访问：单引号 / 双引号 / 无插值模板字符串，及模块命名空间对象上的成员与解构重命名
+  assert.deepEqual(smallLiveTimeoutLines("childProcess['spawn'](process.execPath, [], { timeout: 5 });"), [1]);
+  assert.deepEqual(smallLiveTimeoutLines("cp['execFileSync'](process.execPath, ['-v'], { timeout: 5 });"), [1]);
+  assert.deepEqual(smallLiveTimeoutLines('cp["spawnSync"](process.execPath, [], { timeout: 5 });'), [1]);
+  assert.deepEqual(smallLiveTimeoutLines('cp[`execFile`](process.execPath, [], { timeout: 5 });'), [1]);
+  assert.deepEqual(smallLiveTimeoutLines("const cp = require('node:child_process');\ncp['spawn'](process.execPath, [], { timeout: 5 });"), [2]);
+  assert.deepEqual(smallLiveTimeoutLines("import * as cp from 'node:child_process';\nconst { spawn: launch } = cp;\nlaunch(process.execPath, [], { timeout: 5 });"), [3]);
+  // 动态键、拼接不是静态成员；既有嵌套 JSON / 非进程配置反例仍不误报
+  assert.deepEqual(smallLiveTimeoutLines('cp[name](process.execPath, [], { timeout: 5 });'), []);
+  assert.deepEqual(smallLiveTimeoutLines('cp["spawn" + suffix](process.execPath, [], { timeout: 5 });'), []);
+  assert.deepEqual(smallLiveTimeoutLines('cp[`exec${x}`](process.execPath, [], { timeout: 5 });'), []);
+  assert.deepEqual(smallLiveTimeoutLines('spawn(node, [JSON.stringify({ timeout: 5 })]);'), []);
+  assert.deepEqual(smallLiveTimeoutLines('run(process.execPath, { input: { timeout: 5 } });'), []);
+});
+
 test('smallLiveTimeoutLines：换行切开词，条件关键字与同名成员分别识别正则和除法', () => {
   const after = 'spawn(node, [], { timeoutMs: 120 });';
   for (const prefix of ['config.enabled\nif (ready)', 'config.enabled\nwhile (ready)', 'config\nif (ready)']) {
@@ -1579,6 +1599,24 @@ test('processGroupSnapshot：ps -axo args= 无引号时敏感开关覆盖余下�
     [['--token=hidden first', 'hidden tail'], '--token=[REDACTED]'],
     [['KEY=hidden first', 'hidden tail'], 'KEY=[REDACTED]'],
     [['Bearer', 'hidden', '--secret', 'more hidden'], 'Bearer [REDACTED] --secret [REDACTED]'],
+  ]) {
+    const text = processGroupSnapshot(42, { platform: 'darwin', exec: (command, fields) => {
+      assert.equal(command, 'ps');
+      assert.deepEqual(fields, ['-axo', 'pid=,ppid=,pgid=,stat=,args=']);
+      return { status: 0, stdout: `   42     1    42 S    cmd ${args.join(' ')}\n` };
+    } });
+    assert.equal(text.split('首领 ').at(-1).trimEnd(), `cmd ${expected}`);
+  }
+});
+
+test('processGroupSnapshot：ps 路径认证凭据本身符合 SECRET_NAME 语法时整串先脱敏再按 PS_SECRET 截断', () => {
+  for (const [args, expected] of [
+    [['curl', '-H', 'Authorization: Bearer my-api-token='], 'curl -H Authorization: Bearer [REDACTED]'],
+    [['curl', '-H', 'Authorization: Bearer secret='], 'curl -H Authorization: Bearer [REDACTED]'],
+    [['curl', '-H', 'Authorization: Basic app_key='], 'curl -H Authorization: Basic [REDACTED]'],
+    [['curl', '-H', 'Authorization: Bearer my_key=realval', 'keep'], 'curl -H Authorization: Bearer [REDACTED] keep'],
+    [['curl', '-H', 'Authorization: Bearer my-api-token=', '--token', 'val', 'tail'], 'curl -H Authorization: Bearer [REDACTED] --token [REDACTED]'],
+    [['--secret', 'Bearer', 'hidden-tail'], '--secret [REDACTED]'],
   ]) {
     const text = processGroupSnapshot(42, { platform: 'darwin', exec: (command, fields) => {
       assert.equal(command, 'ps');
