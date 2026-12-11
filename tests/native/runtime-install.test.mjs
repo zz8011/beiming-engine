@@ -464,11 +464,13 @@ test('有界文本读取与悬空符号链接 Fail-Closed：超限 VERSION 拒�
 test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统一 Fail-Closed', async () => {
   const work = mkdtempSync(join(tmpdir(), 'bne-real-'));
   try {
-    // 1. runtimeExecutable 与 raeaRender 绑定已校验的 rt.real，仅在缺失 rt.real 时回落 rt.exe
     const realBin = join(work, 'managed', 'bin', binaryFileName());
     const linkBin = join(work, 'alias-bin');
     assert.equal(runtimeExecutable({ exe: linkBin, real: realBin }), realBin);
-    assert.equal(runtimeExecutable({ exe: linkBin }), linkBin);
+    const badRuntime = { code: 'env.bad-runtime', message: /rt\.real/ };
+    for (const runtime of [{ exe: '/bin/echo' }, undefined, { real: null }, { real: '' }, { real: '  ' }, { real: 42 }]) {
+      assert.throws(() => runtimeExecutable(runtime), badRuntime);
+    }
 
     const seenBins = [];
     const mockSpawn = async (bin) => {
@@ -478,10 +480,10 @@ test('raeaRender 执行目标绑定 rt.real 且 RAEA_BIN 符号链接策略统�
     await raeaRender({ exe: linkBin, real: realBin }, { dir: work }, ['render', 'film.tsx'], {
       label: 'mock-real', logFile: join(work, 'r1.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
     });
-    await raeaRender({ exe: linkBin }, { dir: work }, ['render', 'film.tsx'], {
-      label: 'mock-fallback', logFile: join(work, 'r2.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
-    });
-    assert.deepEqual(seenBins, [realBin, linkBin]);
+    await assert.rejects(raeaRender({ exe: '/bin/echo' }, { dir: work }, ['render', 'film.tsx'], {
+      label: 'mock-missing-real', logFile: join(work, 'r2.log'), timeoutMs: 5000, env: {}, spawnFn: mockSpawn,
+    }), badRuntime);
+    assert.deepEqual(seenBins, [realBin]);
 
     // 2. resolveRuntime 与 hash 子命令对有效链接、悬空链接、循环链接、非普通目标与越界链接保持统一策略
     if (process.platform !== 'win32') {

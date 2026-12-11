@@ -119,6 +119,46 @@ test('release-oss 拦截 core 与 packages 发版路径中的 packages/raea 字�
   assert.ok(!result.problems.some((p) => p.file === 'packages/raea/internal.mjs'));
 });
 
+for (const [name, references, expected] of [
+  ['引号内的仓库路径列表', [
+    'packages/raea,core/kernel', 'packages/raea,docs/rights', 'packages/raea,beiming/kernel',
+    'packages/raea,engine/render', 'packages/raea,routes/a-webgl', 'packages/raea,tests/native',
+    'packages/raea,tools/file', 'packages/raea,assets/new', 'packages/raea, packages/audio', 'packages/raea , docs/rights',
+    'core/kernel,packages/raea,docs/rights', 'packages/raea-ext/dir (1)/a+b.mjs,packages/raea/a b.mjs',
+    'packages/raea/a b.mjs', 'packages/raea,../other', 'packages/raea,/other',
+    'packages/raea,tools/shared (1).mjs',
+  ], true],
+  ['引号内的同前缀兄弟路径', [
+    'packages/raea-plus/foo bar (1).mjs', 'packages/raea-ext/dir (1)/a+b.mjs',
+    'packages/raea,local/dir (1)/a+b.mjs', 'packages/raea (local)/a+b.mjs',
+    './packages/raea,local/图 像+1.mjs', 'packages/raea,local/a (b).mjs,docs/rights',
+    'packages/raea,tools/sibling (1)+.mjs',
+    'packages/raea,tools/sibling (1)+.mjs,docs/rights', 'packages/raea,tools/foo,bar.mjs',
+  ], false],
+]) {
+  test(`release-oss ${name}`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'beiming-quoted-paths-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const directory of ['core', 'docs', 'beiming', 'engine', 'routes', 'tests', 'tools', 'assets']) {
+      mkdirSync(join(root, directory));
+    }
+    writeFixtures(root, {
+      'packages/raea,tools/sibling (1)+.mjs': '',
+      'packages/raea,tools/foo,bar.mjs': '',
+      'packages/raea,tools/shared (1).mjs': '',
+      'tools/shared (1).mjs': '',
+    });
+    const fixtures = Object.fromEntries(references.map((value, index) => [
+      `core/kernel/ref-${index}.yaml`, `---\nsource: "${value}"\n`,
+    ]));
+    writeFixtures(root, fixtures);
+    const { problems } = checkArchitecture(root, { releaseOss: true, python: false });
+    const findings = problems.filter((problem) => problem.rule === 'oss-fsl-boundary');
+    assert.deepEqual(findings.map(({ file }) => fixtures[file]).sort(), expected ? Object.values(fixtures).sort() : []);
+    for (const finding of findings) assert.match(finding.message, /第 2 行/);
+  });
+}
+
 test('researchCitation 兼容紧凑与带空白 JSON 且仍拦截多余内网域名或 FSL 引用', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-citation-compact-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -221,7 +221,9 @@ async function writeJsonAtomic(file, data) {
 
 // ───────── 原生运行时调用 ─────────
 export function runtimeExecutable(rt) {
-  return rt?.real || rt?.exe;
+  const real = rt?.real;
+  if (typeof real !== 'string' || !real.trim()) throw fail(EXIT.ENV, 'bad-runtime', '执行原生运行时需要非空的已解析路径 rt.real');
+  return real;
 }
 
 export async function raeaRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {

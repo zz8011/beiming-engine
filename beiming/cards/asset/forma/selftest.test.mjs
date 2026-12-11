@@ -125,9 +125,13 @@ async function materializeOmitDev(root) {
 }
 
 /** 在隔离布局里起一个 node 子进程加载本卡并求值，回传 {ok, text} 或 {ok:false, code, message}。 */
-function evaluateInIsolation(root, cardDir, flags = [], nodeEnv = {}) {
+function evaluateInIsolation(root, cardDir, flags = [], nodeEnv = {}, clearStartupEnv = false) {
   const script = `
     const { evaluate } = await import(process.argv[1]);
+    if (${clearStartupEnv}) {
+      delete process.env.NODE_OPTIONS;
+      delete process.env.NODE_PRESERVE_SYMLINKS;
+    }
     try {
       process.stdout.write(JSON.stringify(await evaluate(process.argv[2])));
     } catch (error) {
@@ -177,15 +181,20 @@ test('保留符号链接时仅沿逻辑祖先解析 Forma', async (t) => {
   await mkdir(join(physical, INSTALLED_PKG), { recursive: true });
   await rm(cardDir, { recursive: true });
   await symlink(physicalCard, cardDir, 'junction');
-  for (const [flags, env] of [
-    [['--preserve-symlinks'], {}],
-    [[], { NODE_OPTIONS: '--preserve-symlinks' }],
-    [[], { NODE_OPTIONS: '--trace-warnings "--preserve-symlinks"' }],
-    [[], { NODE_PRESERVE_SYMLINKS: '1' }],
+  for (const [name, flags, env, clearStartupEnv] of [
+    ['argv', ['--preserve-symlinks'], {}],
+    ['argv underscore', ['--preserve_symlinks'], {}],
+    ['NODE_OPTIONS', [], { NODE_OPTIONS: '--preserve-symlinks' }],
+    ['NODE_OPTIONS quoted', [], { NODE_OPTIONS: '--trace-warnings "--preserve-symlinks"' }],
+    ['NODE_OPTIONS underscore', [], { NODE_OPTIONS: '--trace-warnings "--preserve_symlinks"' }],
+    ['NODE_OPTIONS snapshot', [], { NODE_OPTIONS: '--preserve-symlinks' }, true],
+    ['NODE_PRESERVE_SYMLINKS snapshot', [], { NODE_PRESERVE_SYMLINKS: '1' }, true],
   ]) {
-    const obs = evaluateInIsolation(root, cardDir, flags, env);
-    assert.equal(obs.ok, true, JSON.stringify({ flags, env, obs }));
-    assert.match(obs.text, /WT=ok/);
+    await t.test(name, () => {
+      const obs = evaluateInIsolation(root, cardDir, flags, env, clearStartupEnv);
+      assert.equal(obs.ok, true, JSON.stringify({ flags, env, obs }));
+      assert.match(obs.text, /WT=ok/);
+    });
   }
   const mainOnly = evaluateInIsolation(root, cardDir, [], { NODE_OPTIONS: '--preserve-symlinks-main' });
   assert.equal(mainOnly.code, 'ERR_MODULE_NOT_FOUND', JSON.stringify(mainOnly));
@@ -209,7 +218,11 @@ test('物理祖先检查包条目时原样传播读取错误', async (t) => {
     };
     syncBuiltinESMExports();
   `);
-  for (const env of [{ NODE_OPTIONS: '--preserve-symlinks-main' }, { NODE_OPTIONS: '--title="x --preserve-symlinks y"' }, { NODE_PRESERVE_SYMLINKS: 'true' }]) {
+  for (const env of [
+    { NODE_OPTIONS: '--preserve-symlinks-main' }, { NODE_OPTIONS: '--preserve_symlinks_main' },
+    { NODE_OPTIONS: '--title="x --preserve-symlinks y"' }, { NODE_OPTIONS: '--title="x --preserve_symlinks y"' },
+    { NODE_PRESERVE_SYMLINKS: 'true' },
+  ]) {
     const obs = evaluateInIsolation(root, cardDir, ['--import', pathToFileURL(hook).href], env);
     assert.equal(obs.code, 'EACCES', JSON.stringify({ env, obs }));
     assert.equal(obs.message, 'physical-entry');

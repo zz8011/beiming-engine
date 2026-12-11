@@ -1622,7 +1622,7 @@ function buildOssRules(extraTerms = []) {
   const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
   const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
   const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
-  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;?#<>]|,(?!(?<=(?<quote>['"\x60])[^'"\x60\s,]*,)(?!(?:packages|\.\.?)[/\\])[\p{L}\p{N}._+-]+[/\\][\p{L}\p{N}._+/\\-]+\k<quote>))`, 'gu');
+  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;?#<>,])`, 'gu');
   const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
   const closedRepo = new RegExp(`github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`, 'gi');
   return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };
@@ -1717,8 +1717,39 @@ function lineNumberAt(text, offset) {
   return text.slice(0, offset).split('\n').length;
 }
 
+function firstRaeaBoundary(content, pattern, repoRoot, listRoots) {
+  const literals = content.matchAll(/(["'`])(?:\\[^\r\n]|(?!\1)[^\\\r\n])*\1/gu);
+  let literal;
+  for (const match of content.matchAll(pattern)) {
+    if (!nonShippingPackages.has(match[0])) return match;
+    while (!literal || literal.index + literal[0].length <= match.index) {
+      literal = literals.next().value;
+      if (!literal) return match;
+    }
+    if (literal.index >= match.index) return match;
+    const offset = match.index - literal.index;
+    const prefix = literal[0].slice(1, offset);
+    if (!/(?:^|,)\s*$|[/\\]$/u.test(prefix)) return match;
+    const tail = literal[0].slice(offset + match[0].length, -1);
+    const siblingSuffix = /^([^/\\]+)[/\\]/u.exec(tail)?.[1];
+    if (!siblingSuffix || /^(?:[?#<]|\s+,)/u.test(siblingSuffix)) return match;
+    if (siblingSuffix.startsWith(',')) {
+      const nextRoot = siblingSuffix.slice(1);
+      if (!nextRoot || /^(?:\s|\.{1,2}$)/u.test(nextRoot) || nextRoot.includes(',')) return match;
+      if (listRoots.has(nextRoot)) {
+        const parts = tail.slice(1).replaceAll('\\', '/').split(',');
+        const next = parts.findIndex((part, index) => index > 0 && listRoots.has(part.trimStart().split('/', 1)[0]));
+        const second = (next === -1 ? parts : parts.slice(0, next)).join(',');
+        if (second.split('/').includes('..')) return match;
+        if (!pathKind(repoRoot, `${match[0]},${second}`) || pathKind(repoRoot, second)) return match;
+      }
+    }
+  }
+}
+
 function checkReleaseOss(repoRoot, options, addProblem) {
   const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
+  const listRoots = new Set(['', '.', '..', ...managedRoots, ...directoryNames(repoRoot)]);
   const releaseFiles = trackedReleaseFiles(repoRoot, options);
   releaseFiles.sort((a, b) => a.file.localeCompare(b.file));
 
@@ -1739,7 +1770,8 @@ function checkReleaseOss(repoRoot, options, addProblem) {
     for (const [rule, pattern, label] of checks) {
       pattern.lastIndex = 0;
       const citation = researchCitation(file, pattern, rules);
-      const match = pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
+      const match = pattern === rules.raeaBoundary ? firstRaeaBoundary(content, pattern, repoRoot, listRoots)
+        : pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
       if (match) addProblem(rule, file, `${label}（第 ${lineNumberAt(content, match.index)} 行）`);
     }
     for (const term of rules.extraTerms) {
