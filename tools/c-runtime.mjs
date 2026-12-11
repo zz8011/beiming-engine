@@ -380,7 +380,7 @@ function writeShim(dir, exe) {
 }
 
 function reusableRuntime(dir, lemo, mode, py, cur) {
-  if (!py || cur?.node?.mode !== mode || cur.python?.executable !== posix(py.exe)
+  if (!py || !cur || (cur.node?.mode ?? 'root') !== mode || cur.python?.executable !== posix(py.exe)
       || cur.python.venv || cur.python.version !== py.info.version
       || JSON.stringify(cur.python.modules) !== JSON.stringify(py.info.modules)
       || !fs.existsSync(path.join(dir, '.venv', 'bin', 'python')) || !fs.existsSync(path.join(dir, 'node_modules'))) return false;
@@ -390,6 +390,22 @@ function reusableRuntime(dir, lemo, mode, py, cur) {
     throw error;
   }
   return true;
+}
+
+function copyMissingAssets(from, to) {
+  const source = fs.lstatSync(from, { throwIfNoEntry: false });
+  if (!source) return;
+  const target = fs.lstatSync(to, { throwIfNoEntry: false });
+  if (!target) {
+    if (source.isFile()) {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to);
+    } else {
+      fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+    }
+  } else if (source.isDirectory() && target.isDirectory()) {
+    for (const name of fs.readdirSync(from)) copyMissingAssets(path.join(from, name), path.join(to, name));
+  }
 }
 
 // 把 node_modules 换成指向 target 的链接：既有符号链接只删链接本身（绝不跟随、绝不碰链接指向的外部目标）；
@@ -467,10 +483,16 @@ async function setup(o, env) {
     stage = fs.mkdtempSync(`${dir}.stage-`);
     log(`▶ 2/5 准备 ${rel(dir)} 的临时副本`);
     copyLockedFiles(lemoPkg.dir, stage, lemo.files);
-    for (const keep of KEEP_ON_REBUILD) {
-      const from = path.join(dir, keep), to = path.join(stage, keep);
-      if (cur && fs.existsSync(from) && !fs.existsSync(to)) {
-        fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
+    if (cur) {
+      for (const keep of KEEP_ON_REBUILD) {
+        let parent = dir;
+        for (const part of keep.split('/').slice(0, -1)) {
+          parent = path.join(parent, part);
+          if (fs.lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            throw new Fail(4, `保留素材的父目录不能是符号链接：${rel(parent)}`);
+          }
+        }
+        copyMissingAssets(path.join(dir, keep), path.join(stage, keep));
       }
     }
     let integrity;

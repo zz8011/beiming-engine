@@ -571,7 +571,7 @@ test('isolated 校验实际包入口、版本、锁摘要、包目录及子树�
   assert.throws(verify, fails(/符号链接越界|实体目录/));
 });
 
-async function isolatedCli(t) {
+async function isolatedCli(t, extraFiles = []) {
   const { work, rt, env, home, rec } = isolatedFixture(t);
   const repo = path.join(work, 'repo'), tools = path.join(repo, 'tools');
   fs.mkdirSync(tools, { recursive: true });
@@ -581,7 +581,9 @@ async function isolatedCli(t) {
   const vendor = path.join(repo, 'cases', 'vendor');
   fs.mkdirSync(vendor, { recursive: true });
   const { lemo, sy } = readVendorLock({ root: ROOT });
-  const files = lemo.files.filter(file => ['package.json', 'package-lock.json'].includes(file.path));
+  const extra = lemo.files.filter(file => extraFiles.includes(file.path));
+  copyLockedFiles(path.join(ROOT, 'cases/vendor', lemo.name), rt, extra);
+  const files = [...lemo.files.filter(file => ['package.json', 'package-lock.json'].includes(file.path)), ...extra];
   fs.renameSync(rt, path.join(vendor, lemo.name));
   fs.writeFileSync(path.join(vendor, 'lock.json'), JSON.stringify({ repositories: [{ ...lemo, files }, sy] }));
 
@@ -600,7 +602,7 @@ async function isolatedCli(t) {
   const run = (args, extraEnv = {}) => runNode(cli, [...args, '--out', out, '--json'], { ...env, BEIMING_VENDOR_ROOT: '', ...extraEnv });
   const setup = (args = [], extraEnv) => run(['setup', '--python', python, ...args], extraEnv);
   const status = () => run(['status', '--verify']);
-  return { out, parent, work, home, rec, run, setup, status };
+  return { repo, out, parent, work, home, rec, run, setup, status };
 }
 
 function expectExit(result, code, pattern) {
@@ -610,6 +612,37 @@ function expectExit(result, code, pattern) {
   if (pattern) assert.match(envelope.error.message, pattern);
   return envelope;
 }
+
+test('旧 root 运行时直接复用；force 重建保留用户 HDRI 并恢复锁内 SOURCES.md', async t => {
+  const sources = 'core/assets/polyhaven/SOURCES.md';
+  const { repo, out, setup } = await isolatedCli(t, [sources]);
+  const versions = expectExit(setup(['--dry-run']), 0).data.node;
+  for (const [name, version] of Object.entries(versions)) {
+    const pkg = path.join(repo, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version }));
+  }
+  assert.equal(expectExit(setup(), 0).data.nodeRuntime.mode, 'root');
+  const recordFile = path.join(out, 'runtime.json');
+  const record = JSON.parse(fs.readFileSync(recordFile));
+  delete record.node.mode;
+  const legacy = JSON.stringify(record);
+  fs.writeFileSync(recordFile, legacy);
+  const lockedFile = path.join(out, sources);
+  const lockedBytes = fs.readFileSync(path.join(ROOT, 'cases/vendor/lemo-opuscar', sources));
+  const asset = path.join(path.dirname(lockedFile), 'sunrise.hdr');
+  const hdr = Buffer.from([0x23, 0x3f, 0x00, 0xfe]);
+  fs.writeFileSync(asset, hdr);
+
+  expectExit(setup(), 0);
+  assert.equal(fs.readFileSync(recordFile, 'utf8'), legacy);
+  assert.deepEqual(fs.readFileSync(asset), hdr);
+
+  fs.writeFileSync(lockedFile, '旧运行时的本地修改');
+  expectExit(setup(['--force']), 0);
+  assert.deepEqual(fs.readFileSync(asset), hdr);
+  assert.deepEqual(fs.readFileSync(lockedFile), lockedBytes);
+});
 
 test('真实 setup 事务：首次失败保留空目录或缺失状态，force 安装或发布失败保留旧运行时和素材，可直接重跑', async t => {
   const { out, parent, work, home, rec, setup, status } = await isolatedCli(t);
