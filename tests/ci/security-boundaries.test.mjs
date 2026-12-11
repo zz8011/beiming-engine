@@ -92,3 +92,61 @@ test('反例 B2：缺同源 origin 校验必须报红', () => {
   const issues = analyzeUrlBinding(parse(src));
   assert.ok(issues.some(i => i.rule === 'B2-missing-origin-check'), JSON.stringify(issues));
 });
+
+test('反例 P1-1：必查函数缺失/改名时三个 analyzer 均 Fail-Closed 报 missing-guard-function', () => {
+  assert.deepEqual(analyzeApprovalRead(parse('async function other() {}')), [{ rule: 'missing-guard-function', target: 'verifyApprovalFile', line: 1 }]);
+  assert.deepEqual(analyzeFilmIdReconcile(parse('async function other() {}')), [{ rule: 'missing-guard-function', target: 'infer', line: 1 }]);
+  assert.deepEqual(analyzeUrlBinding(parse('function other() {}')), [
+    { rule: 'missing-guard-function', target: 'resolveProtectedUrl', line: 1 },
+    { rule: 'missing-guard-function', target: 'bindImage', line: 1 },
+  ]);
+});
+
+test('反例 P1-1：verifyApprovalFile 改为箭头函数并注入 readFile 分裂必须检出 A1', () => {
+  const src = `const verifyApprovalFile = async (approvalsDir, approval, expectedFilmId, fsImpl) => {
+  const resolvedDir = path.resolve(approvalsDir);
+  const dirStat = await fsImpl.lstat(resolvedDir);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+  const filePath = path.join(resolvedDir, 'spend-x.json');
+  const raw = await fsImpl.readFile(filePath, 'utf8');
+  return JSON.parse(raw);
+};`;
+  const issues = analyzeApprovalRead(parse(src));
+  assert.ok(issues.some(i => i.rule === 'A1-lstat-readFile-split'), JSON.stringify(issues));
+});
+
+test('反例 P1-1：infer 改为箭头函数并删 filmId 对账必须检出 B1', () => {
+  const src = `const infer = async (request, opts = {}) => {
+  const optFilmId = normalizeOptionalFilmId(opts.filmId);
+  const reqFilmId = normalizeOptionalFilmId(request.filmId);
+  return { ok: true };
+};`;
+  const issues = analyzeFilmIdReconcile(parse(src));
+  assert.ok(issues.some(i => i.rule === 'B1-filmId-identity-split'), JSON.stringify(issues));
+});
+
+test('反例 P1-1：resolveProtectedUrl/bindImage 改为箭头函数并 fetchImpl(rawUrl) 必须检出 B2', () => {
+  const src = `const resolveProtectedUrl = (rawUrl) => {
+  const parsed = new URL(rawUrl, base);
+  return parsed.origin === apiOrigin ? parsed.href : null;
+};
+const bindImage = (img, rawUrl) => {
+  const targetUrl = resolveProtectedUrl(rawUrl);
+  fetchImpl(rawUrl, {});
+  return targetUrl;
+};`;
+  const issues = analyzeUrlBinding(parse(src));
+  assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+});
+
+test('反例 P1-2：父目录校验从 lstat 改成 stat 必须报 A3（来源追踪拒绝 *.stat）', () => {
+  const src = APPROVAL_OK.replace('const dirStat = await fsImpl.lstat(resolvedDir);', 'const dirStat = await fsImpl.stat(resolvedDir);');
+  const issues = analyzeApprovalRead(parse(src));
+  assert.ok(issues.some(i => i.rule === 'A3-missing-parent-symlink-check'), JSON.stringify(issues));
+});
+
+test('反例 P1-2：fetchImpl(rawUrl.trim(), {}) 必须报 B2-url-source-split（白名单拒绝表达式）', () => {
+  const src = URL_OK.replace('fetchImpl(targetUrl, {});', 'fetchImpl(rawUrl.trim(), {});');
+  const issues = analyzeUrlBinding(parse(src));
+  assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+});

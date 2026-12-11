@@ -37,8 +37,19 @@ const memberName = (n) => {
 };
 const objectName = (n) => (n?.type === 'Identifier' ? n.name : null);
 
+// 必查函数：函数声明，或变量声明里的箭头函数 / 函数表达式（返回函数体节点，保证 .body 与 .loc 可用）。
 function findFunction(ast, name) {
-  return collect(ast, n => n.type === 'FunctionDeclaration' && n.id?.name === name)[0] ?? null;
+  const decl = collect(ast, n => n.type === 'FunctionDeclaration' && n.id?.name === name)[0];
+  if (decl) return decl;
+  const varDecl = collect(ast, n => n.type === 'VariableDeclarator'
+    && n.id?.type === 'Identifier' && n.id.name === name
+    && (n.init?.type === 'ArrowFunctionExpression' || n.init?.type === 'FunctionExpression'))[0];
+  return varDecl?.init ?? null;
+}
+
+// 找不到必查目标函数时 Fail-Closed：绝不允许静默 return []（守卫被改名/改写即漏检）。
+function missingGuard(name) {
+  return { rule: 'missing-guard-function', target: name, line: 1 };
 }
 
 function callsIn(fn) {
@@ -52,8 +63,8 @@ function identifiersIn(fn) {
 // ── 规则 A：verifyApprovalFile 的单句柄读取 ─────────────────────────────────────
 export function analyzeApprovalRead(ast) {
   const fn = findFunction(ast, 'verifyApprovalFile');
+  if (!fn) return [missingGuard('verifyApprovalFile')];
   const issues = [];
-  if (!fn) return issues;   // 函数被重命名时由「必查函数存在性」单独报错，避免漏检
   const calls = callsIn(fn);
 
   // A1：不得出现 fs/fsImpl 的裸 readFile(path)（必须读句柄），否则 lstat 与 readFile 分裂（TOCTOU）。
@@ -70,11 +81,28 @@ export function analyzeApprovalRead(ast) {
     issues.push({ rule: 'A2-missing-O_NOFOLLOW', line: fn.loc.start.line });
   }
 
-  // A3：必须对父目录做 lstat + isSymbolicLink 检查（非软链目录）。
-  // 精确判定：isSymbolicLink 与 isDirectory 必须落在同一个 lstat 结果变量上（区分「文件」级 isSymbolicLink+isFile）。
+  // A3：父目录非软链校验——isSymbolicLink 与 isDirectory 必须落在同一个、且源自 *.lstat(...) 的变量上。
+  // 来源追踪拒绝 *.stat(...) 与未知来源（防 lstat→stat 逃逸），也不接受仅文件级的 isSymbolicLink+isFile。
   const callersOf = (prop) => new Set(calls.filter(c => memberName(c.callee) === prop).map(c => objectName(c.callee?.object)).filter(Boolean));
   const dirStatVars = [...callersOf('isSymbolicLink')].filter(name => callersOf('isDirectory').has(name));
-  if (dirStatVars.length === 0) {
+  const sourceOf = new Map();
+  for (const n of collect(fn.body, n => n.type === 'VariableDeclarator' || n.type === 'AssignmentExpression')) {
+    if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier') sourceOf.set(n.id.name, n.init);
+    else if (n.type === 'AssignmentExpression' && n.left?.type === 'Identifier') sourceOf.set(n.left.name, n.right);
+  }
+  const isLstatCall = (expr) => {
+    if (!expr) return false;
+    if (expr.type === 'AwaitExpression') return isLstatCall(expr.argument);
+    if (!isCall(expr)) return false;
+    const prop = memberName(expr.callee);
+    if (prop === 'lstat') return true;
+    // 明确拒绝其他文件系统读调用（stat/readFile/open 等），未知 callee 也拒绝。
+    if (expr.callee?.type === 'MemberExpression' && isCall(expr.callee.object)) {
+      return isLstatCall(expr.callee.object);   // 剥掉 .catch(() => null) 等链式调用
+    }
+    return false;
+  };
+  if (!dirStatVars.some(name => isLstatCall(sourceOf.get(name)))) {
     issues.push({ rule: 'A3-missing-parent-symlink-check', line: fn.loc.start.line });
   }
 
@@ -84,8 +112,8 @@ export function analyzeApprovalRead(ast) {
 // ── 规则 B1：infer 的 filmId 身份对账 ─────────────────────────────────────────
 export function analyzeFilmIdReconcile(ast) {
   const fn = findFunction(ast, 'infer');
+  if (!fn) return [missingGuard('infer')];
   const issues = [];
-  if (!fn) return issues;
   const hasReconcile = collect(fn.body, n => n.type === 'BinaryExpression' && n.operator === '!=='
     && ((isIdent(n.left, 'optFilmId') && isIdent(n.right, 'reqFilmId')) || (isIdent(n.left, 'reqFilmId') && isIdent(n.right, 'optFilmId')))).length > 0;
   if (!hasReconcile) issues.push({ rule: 'B1-filmId-identity-split', line: fn.loc.start.line });
@@ -97,21 +125,38 @@ export function analyzeUrlBinding(ast) {
   const issues = [];
   const resolve = findFunction(ast, 'resolveProtectedUrl');
   const bind = findFunction(ast, 'bindImage');
-  if (!resolve || !bind) return issues;
+  if (!resolve) issues.push(missingGuard('resolveProtectedUrl'));
+  if (!bind) issues.push(missingGuard('bindImage'));
 
-  // resolveProtectedUrl 必须校验 parsed.origin === apiOrigin（同源鉴权）。
-  const hasOriginCheck = collect(resolve.body, n => n.type === 'BinaryExpression' && n.operator === '==='
-    && memberName(n.left) === 'origin' && objectName(n.left?.object) === 'parsed' && isIdent(n.right, 'apiOrigin')).length > 0;
-  if (!hasOriginCheck) issues.push({ rule: 'B2-missing-origin-check', line: resolve.loc.start.line });
-
-  // bindImage 的 fetch 目标必须是经 resolveProtectedUrl 校验后的 targetUrl，不得退回到原始 rawUrl。
-  const fetchCalls = collect(bind.body, c => isCall(c) && isIdent(c.callee, 'fetchImpl'));
-  const targetResolved = collect(bind.body, n => n.type === 'VariableDeclarator'
-    && isIdent(n.id, 'targetUrl') && isCall(n.init) && isIdent(n.init.callee, 'resolveProtectedUrl')).length > 0;
-  for (const c of fetchCalls) {
-    if (isIdent(c.arguments?.[0], 'rawUrl')) issues.push({ rule: 'B2-url-source-split', line: c.loc.start.line });
+  if (resolve) {
+    // resolveProtectedUrl 必须校验 parsed.origin === apiOrigin（同源鉴权）。
+    const hasOriginCheck = collect(resolve.body, n => n.type === 'BinaryExpression' && n.operator === '==='
+      && memberName(n.left) === 'origin' && objectName(n.left?.object) === 'parsed' && isIdent(n.right, 'apiOrigin')).length > 0;
+    if (!hasOriginCheck) issues.push({ rule: 'B2-missing-origin-check', line: resolve.loc.start.line });
   }
-  if (!targetResolved) issues.push({ rule: 'B2-missing-resolved-url-binding', line: bind.loc.start.line });
+
+  if (bind) {
+    // 正向白名单：fetch 目标必须绑定自 resolveProtectedUrl 的返回值（校验源与执行源同源），
+    // 且每次 fetchImpl(arg0) 的 arg0 必须是该绑定标识符本身——黑名单裸 rawUrl 会被 rawUrl.trim() 等表达式绕过。
+    const resolvedVars = new Set();
+    for (const n of collect(bind.body, n => n.type === 'VariableDeclarator' || n.type === 'AssignmentExpression')) {
+      const init = n.type === 'VariableDeclarator' ? n.init : n.right;
+      if (init && isCall(init) && isIdent(init.callee, 'resolveProtectedUrl')) {
+        const id = n.type === 'VariableDeclarator' ? n.id : n.left;
+        if (id?.type === 'Identifier') resolvedVars.add(id.name);
+      }
+    }
+    const fetchCalls = collect(bind.body, c => isCall(c) && isIdent(c.callee, 'fetchImpl'));
+    if (fetchCalls.length === 0) {
+      issues.push({ rule: 'B2-missing-fetch-binding', line: bind.loc.start.line });
+    }
+    for (const c of fetchCalls) {
+      const arg0 = c.arguments?.[0];
+      if (!(arg0?.type === 'Identifier' && resolvedVars.has(arg0.name))) {
+        issues.push({ rule: 'B2-url-source-split', line: c.loc.start.line });
+      }
+    }
+  }
 
   return issues;
 }
