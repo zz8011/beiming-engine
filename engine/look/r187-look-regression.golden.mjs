@@ -13,12 +13,14 @@
 //   thumb(rgba) → Uint8Array                  一张 W × H 画面的缩略图（每块 4 字节：R、G、B 均值与粗糙度）
 //   thumbDiff(a, b) → { maxBlockDiff, meanBlockDiff, maxRoughDiff, meanRoughDiff, pass }   均值按 RGB 里最差的一个通道算
 //   shaderDigests(sources) → 排好序的 SHA-256 列表
-//   checkGolden(base, sources) → { baseline, backend, gate, shaders, shadersChanged: { added, removed }, frames: [{ id, …thumbDiff }], ids: [{ id, frozen, now, pass }], pass }
-//                         base = r170 这次读回的 { id, <各级画面> }，sources = r170 这一趟的着色器源码
+//   checkGolden(base, sources, options?) → { baseline, backend, gate, shaders, shadersChanged, frames, ids, pass }
+//                         两参数核实渲 r170。带 { topology, reference, browserEvidence } 时核 r187 的实渲读回与着色器，
+//                         reference = loadReference().look，browserEvidence 是各实渲页的着色器集 SHA-256。
 //   freezeGolden(base, sources, { baseline, backend })   重写 golden.json。只在有意改画面、按 docs/style-baselines/POLICY.md 审批之后才重冻
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';   // eslint 把 engine/ 下的 .mjs 当浏览器端，Node 全局显式导入
 import { createHash } from 'node:crypto';
+import { REVISION } from 'three';
 import { W, H, STAGES } from './r187-look-regression.scene.mjs';
 
 const FILE = new URL('./r187-look-regression.golden.json', import.meta.url);
@@ -61,11 +63,46 @@ export function thumbDiff(a, b) {
   return { ...m, pass: Object.keys(THUMB_GATE).every(k => m[k] <= THUMB_GATE[k]) };
 }
 
-export const shaderDigests = sources => sources.map(s => createHash('sha256').update(s).digest('hex')).sort();
+export function shaderDigests(sources) {
+  if (!Array.isArray(sources) || !sources.length || !Array.from(sources).every(source => typeof source === 'string' && source.length))
+    throw new TypeError('contract.look-evidence：shader sources');
+  return sources.map(source => createHash('sha256').update(source).digest('hex')).sort();
+}
 
-export function checkGolden(base, sources) {
+// r187 的展开文本与 r170 不同。此摘要取自双装实渲的完整候选套件（base + 全部变体）。
+const R187_SHADER_SET = 'a81213a56650a44de25cf7c28d74734e378097adeb5784acd616313fd8b3d2d9';
+const shaderSet = hashes => createHash('sha256').update(JSON.stringify(hashes)).digest('hex');
+export function requireKeys(record, keys, label) {
+  const proto = record && Object.getPrototypeOf(record);
+  if (!record || (proto !== Object.prototype && proto !== null) || Reflect.ownKeys(record).length !== keys.length ||
+      !keys.every(key => Object.hasOwn(record, key))) throw new TypeError(`contract.look-evidence：${label}`);
+}
+export function requireReadback(frame, keys) {
+  requireKeys(frame, keys, 'frame keys');
+  for (const key of keys) {
+    if (!(frame[key] instanceof (key === 'id' ? Uint16Array : Uint8Array)) || frame[key].length !== W * H * 4)
+      throw new TypeError(`contract.look-evidence：${key} readback`);
+  }
+}
+export const BASE_KEYS = Object.freeze(['id', ...STAGES.map(stage => stage.id)]);
+export function checkGolden(base, sources, options) {
+  requireReadback(base, BASE_KEYS);
   const frozen = { shaders: [], thumbs: {}, ids: {}, ...(fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : {}) };   // 还没冻结过、缺字段 = 全部算变了
-  const digests = shaderDigests(sources), shadersChanged = { added: digests.filter(d => !frozen.shaders.includes(d)).length, removed: frozen.shaders.filter(d => !digests.includes(d)).length };
+  const digests = shaderDigests(sources);
+  let browserPass = true, anchor = digests;
+  if (options !== undefined) {
+    const { topology, reference, browserEvidence } = options;
+    if (!['dual', 'single'].includes(topology)) throw new TypeError('contract.look-evidence：topology');
+    requireKeys(browserEvidence, topology === 'dual' ? ['golden', 'candidate'] : ['candidate'], 'browser shader digests');
+    for (const hash of Object.values(browserEvidence)) {
+      if (typeof hash !== 'string' || hash.length !== 64 || !/^[0-9a-f]+$/.test(hash)) throw new TypeError('contract.look-evidence：SHA-256');
+    }
+    requireReadback(reference.frames.base, BASE_KEYS);
+    anchor = shaderDigests(reference.shaders);
+    browserPass = browserEvidence.candidate === R187_SHADER_SET && shaderSet(digests) === browserEvidence.candidate &&
+      (topology === 'single' || browserEvidence.golden === shaderSet(anchor));
+  }
+  const shadersChanged = { added: anchor.filter(d => !frozen.shaders.includes(d)).length, removed: frozen.shaders.filter(d => !anchor.includes(d)).length };
   const frames = THUMBED.map(s => ({ id: s.id, ...thumbDiff(thumb(base[s.id]), Buffer.from(frozen.thumbs[s.id] ?? '', 'base64')) }));
   const now = idAreas(base.id);
   const ids = [...new Set([...Object.keys(frozen.ids), ...Object.keys(now)])].map(Number).sort((a, b) => a - b).map(id => {
@@ -73,10 +110,11 @@ export function checkGolden(base, sources) {
     return { id, frozen: f, now: n, pass: f > 0 && n > 0 && Math.abs(n - f) <= Math.max(ID_AREA_GATE.pixels, ID_AREA_GATE.ratio * f) };
   });
   return { baseline: frozen.baseline, backend: frozen.backend, gate: { ...THUMB_GATE, idArea: ID_AREA_GATE }, shaders: digests.length, shadersChanged, frames, ids,
-    pass: digests.length > 0 && shadersChanged.added + shadersChanged.removed === 0 && frames.every(f => f.pass) && ids.length > 0 && ids.every(i => i.pass) };
+    ...(options && { browserPass }), pass: browserPass && anchor.length === frozen.shaders.length && shadersChanged.added + shadersChanged.removed === 0 && frames.every(f => f.pass) && ids.length > 0 && ids.every(i => i.pass) };
 }
 
 export function freezeGolden(base, sources, { baseline, backend }) {
+  if (REVISION !== '170') throw new Error('env.three-topology：--freeze 需要实时 r170');
   const thumbs = Object.fromEntries(THUMBED.map(s => [s.id, Buffer.from(thumb(base[s.id])).toString('base64')]));
   fs.writeFileSync(FILE, JSON.stringify({ schema: 'beiming.r187-look-golden/1', baseline, three: '170', backend, frame: { width: W, height: H }, thumb: { width: TW, height: TH },
     shaders: shaderDigests(sources), ids: idAreas(base.id), thumbs }, null, 2) + '\n');

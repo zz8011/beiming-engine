@@ -1,6 +1,6 @@
 // 北冥引擎 · 编号图与后期回归对拍执行器：three r187 对 r170 金标准，在无头 Chrome WebGL2 上实渲、读回像素过门（r187 卡通栈回归之二；
 // 卡通着色层那一半在 engine/shade/r187-toon-regression.mjs）。
-// 两张互相独立的页面（各自的 import map 把 three 与 three/addons/ 一起指到 r170 / r187）渲同一个标定场景（r187-look-regression.scene.mjs）：
+// 双装时两张独立页面实渲同一标定场景；单装时只渲根包 r187。两种拓扑都将 r187 独立对照 W3 冻结读回：
 //   ID 图      engine/look/ids.js 的半浮点输出原值读回：离散编号（低 11 位、高位两段）两版逐像素相同，线宽 / 可见度两个通道差 ≤ 0.001，
 //              预期的编号都在、没有多出来的；球的线宽系数与两种可见度（露出的、被半透明玻璃挡着的）对得上给定值
 //   逐级与整帧 中间缓冲（ID 视图、ID 图深度、边缘、墨线、bloom、纸纹、Kuwahara 之后）、只开一道后期的画面、各道全开的整帧，逐项 PSNR 过门
@@ -25,7 +25,8 @@
 //       direct = 页面另按这个写死的路径加载一个模块，等于 engine 里有一处导入绕过了 import map）
 //       frames / shaders / loads：读回的原始像素、r170 页这一趟编译的着色器源码、两张渲染页请求过的 /node_modules/ 路径（不进报告）；
 //       skipped 以环境码开头（SKIP_CODES），调用方据此显式跳过
-//   judgeLookRegression({ revisions, platform, frames, shaders, consoleWarnings, loads }) → 同上但不带 frames / shaders / loads：对读回的结果重判一遍，不启动浏览器
+//   judgeLookRegression(input, reference?) → 重判读回，不启动浏览器。带 topology 或 reference 时必须提供 browserEvidence
+//       （dual 两页各自的着色器集摘要，single 只有 candidate）、candidateShaders 和完整读回。frozenOracle 保留独立判定。
 //   compareIdMaps(a, b) → { idDiffCount, idLoDiffCount, idHiDiffCount, nonFiniteCount, widthAlphaDiffCount, widthMaxAbsDiff, alphaMaxAbsDiff, pass }
 //       a / b 是半浮点 RGBA 原值。低 / 高两段各比各的（idDiffCount = 有一段不同的像素；(0, 1) 写成 (2048, 0) 合起来相等也算不同）；
 //       四个通道里任一侧有 NaN / Infinity 的像素记进 nonFiniteCount、不再参与别的比较；
@@ -42,12 +43,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMain } from '../../tools/lib/cli.mjs';
+import { loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { createServer } from '../render/lib/server.mjs';
 import { launchBrowser, defaultAngle } from '../render/lib/gpu.mjs';
 import { patchCheck } from '../render/lib/patch-check.mjs';
-import { compareFrames, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5, NEGATIVE_MAX_PSNR_DB, SKIP_CODES } from '../shade/r187-toon-regression.mjs';
+import { compareFrames, toonTopology, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5, NEGATIVE_MAX_PSNR_DB, SKIP_CODES } from '../shade/r187-toon-regression.mjs';
 import { W, H, STAGES, VARIANTS, EXPECT_IDS, IDS, BALL } from './r187-look-regression.scene.mjs';
-import { checkGolden, freezeGolden, decodeIds, THUMB_SKIP } from './r187-look-regression.golden.mjs';
+import { checkGolden, freezeGolden, decodeIds, THUMB_SKIP, requireKeys, requireReadback } from './r187-look-regression.golden.mjs';
 
 export { SKIP_CODES };
 export const ID_CHANNEL_TOL = 1e-3;   // 线宽 / 可见度两个半浮点通道的容差；编号本身不留容差
@@ -56,63 +58,126 @@ const MIN_PIXELS = 16;                // 一个编号、一项消融至少要占
 // 软件渲染（SwiftShader）下 Chrome 对本执行器自己的 readPixels 报的驱动性能提示，与 three / engine 无关，不算告警；别的告警与报错一条不放
 const READBACK_STALL = /GL Driver Message \(OpenGL, Performance, [^)]*\): GPU stall due to ReadPixels/;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const BUILDS = {
-  170: { three: '/node_modules/three/build/three.module.js', addons: '/node_modules/three/examples/jsm/' },
-  187: { three: '/node_modules/three-webgpu/build/three.module.js', addons: '/node_modules/three-webgpu/examples/jsm/' },
-};
+const CORE = 'build/three.module.js', OUTPUT_PASS = 'examples/jsm/postprocessing/OutputPass.js';
+const packageName = (rev, topology) => rev === 187 && topology === 'dual' ? 'three-webgpu' : 'three';
+export function lookTopology(root = ROOT) {
+  try {
+    return toonTopology(root);
+  } catch (error) {
+    if (error.message.startsWith('env.')) throw error;
+    throw new Error('env.three-topology：无法读取根包声明、锁或安装信息', { cause: error });
+  }
+}
 const SCENE = '/engine/look/r187-look-regression.scene.mjs';
 const BODY = {
-  probe: () => `import * as THREE from 'three';
+  probe: () => `const THREE = await import('three');
 await import('/engine/look/index.js').catch(() => {});   // 错版混搭时可能链接不上；模块请求照样发了，版本门按请求判
 window.RESULT = { revision: THREE.REVISION };`,
-  suite: names => `import { renderSuite, pack } from '${SCENE}';
+  suite: names => `const { renderSuite, pack } = await import('${SCENE}');
 const r = renderSuite(${JSON.stringify(names)});
+const sha = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, '0')).join('');
+const digest = await sha(JSON.stringify((await Promise.all(r.shaders.map(sha))).sort()));
 window.FRAME = (n, k) => pack(r.frames[n][k]);
-window.RESULT = { ...r, frames: Object.fromEntries(Object.entries(r.frames).map(([n, f]) => [n, Object.keys(f)])) };`,
-  patch: ([name]) => `import { corrupt, patchBuild } from '${SCENE}';
+window.RESULT = { ...r, digest, frames: Object.fromEntries(Object.entries(r.frames).map(([n, f]) => [n, Object.keys(f)])) };`,
+  patch: ([name]) => `const { corrupt, patchBuild } = await import('${SCENE}');
 ${name ? `corrupt(${JSON.stringify(name)});` : ''}
 window.RESULT = patchBuild();`,
 };
 const pageHtml = (build, body) => `<!doctype html><html><head><meta charset="utf-8">
-<script type="importmap">{"imports":{"three":"${build.three}","three/addons/":"${build.addons}"}}</script>
+<script type="importmap">${JSON.stringify({ imports: { three: build.three, 'three/addons/': build.addons } })}</script>
 <script>
 window.addEventListener('error', e => { window.RESULT ??= { error: String(e.message || e) }; });
 window.addEventListener('unhandledrejection', e => { window.RESULT ??= { error: String(e.reason && e.reason.stack || e.reason) }; });
 </script>
 </head><body style="margin:0;background:#000"><script type="module">
+try {
 ${build.direct ? `await import(${JSON.stringify(build.direct)}).catch(() => {});` : ''}
 ${body}
+} catch (error) { window.RESULT = { error: String(error) }; }
 </script></body></html>`;
 
 // 进报告的读数：向不利的一边取整（判门在 compareFrames 里用未舍入的值做完了）
 const up6 = v => Math.ceil(v * 1e6) / 1e6, shown = m => ({ ...m, psnrDb: Math.floor(m.psnrDb * 100) / 100, fracGt1: up6(m.fracGt1), fracGt5: up6(m.fracGt5) });
 // 版本门：按本地静态服务实际收到的模块请求核，一页一本账（页面自己 import.meta.resolve 出来的地址只说明 import map 怎么写，不说明代码实际加载了谁）
-const PKG = { golden: '/node_modules/three/', candidate: '/node_modules/three-webgpu/' }, OUTPUT_PASS = 'examples/jsm/postprocessing/OutputPass.js';
-// 请求路径 → 它所在的包的版本（node_modules/<包>/package.json 的 0.<版本>.x）
-function packageRevision(pathname) {
-  const m = /^\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(pathname);
-  try { return m ? JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', m[1], 'package.json'), 'utf8')).version.split('.')[1] : '?'; } catch { return '?'; }
+function modulePath(pathname) {
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { throw new Error('env.three-revision-mismatch：非法 URL 编码'); }
+  const parts = decoded.split('/').filter(Boolean);
+  if (/[\\\0]/.test(decoded) || parts.some(part => part === '.' || part === '..')) throw new Error('env.three-revision-mismatch：非法模块路径');
+  const index = parts.findIndex(part => part.toLowerCase() === 'node_modules');
+  if (index < 0) return null;
+  parts[index] = 'node_modules';
+  if (parts[index + 1]) parts[index + 1] = parts[index + 1].toLowerCase();
+  return '/' + parts.join('/');
 }
-// loads：{ golden, candidate } 两页各自请求过的路径 → 各页实际请求的 OutputPass、请求到另一版包里的路径，以及 OutputPass 所在包的版本
-function versionGate(core, loads) {
-  const side = (own, other) => ({ outputPass: (loads?.[own] ?? []).filter(p => p.endsWith('/' + OUTPUT_PASS)).sort(), foreign: (loads?.[own] ?? []).filter(p => p.startsWith(PKG[other])).sort() });
-  const moduleLoads = { golden: side('golden', 'candidate'), candidate: side('candidate', 'golden') };
-  const addons = m => [...new Set(m.outputPass.map(packageRevision))].sort().join('+') || '?';
-  const revisions = { golden: core.golden, candidate: core.candidate, goldenAddons: addons(moduleLoads.golden), candidateAddons: addons(moduleLoads.candidate) };
-  const ok = revisions.golden === '170' && revisions.candidate === '187' && ['golden', 'candidate'].every(s => moduleLoads[s].foreign.length === 0 && moduleLoads[s].outputPass.join() === PKG[s] + OUTPUT_PASS);
+const within = (parent, file) => {
+  const relative = path.relative(parent, file);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+};
+export function auditLookResponse({ url, status, file }, { modulesRoot, packageRoot, prefix }) {
+  const requested = modulePath(url.split(/[?#]/, 1)[0]);
+  if (status < 200 || status >= 300 || !file) {
+    if (requested) throw new Error(`env.three-revision-mismatch：无静态模块响应 ${requested}`);
+    return;
+  }
+  if ((requested || within(modulesRoot, file) || within(packageRoot, file)) &&
+      !(requested?.startsWith(prefix) && within(packageRoot, file))) throw new Error(`env.three-revision-mismatch：模块来源不符 ${requested ?? '(static)'}`);
+  return requested;
+}
+const publicLocation = url => url.origin === 'null' ? url.protocol : url.origin + url.pathname;
+function versionGate(core, loads, topology) {
+  const dual = topology === 'dual';
+  const pkg = { golden: '/node_modules/three/', candidate: `/node_modules/${packageName(187, topology)}/` };
+  const paths = side => (loads?.[side] ?? []).map(raw => {
+    if (!raw.startsWith('/')) return publicLocation(new URL(raw));
+    const pathname = raw.split(/[?#]/, 1)[0];
+    return modulePath(pathname) ?? pathname;
+  });
+  const actual = { golden: paths('golden'), candidate: paths('candidate') };
+  const side = own => ({ outputPass: actual[own].filter(p => p.endsWith('/' + OUTPUT_PASS)).sort(), foreign: actual[own].filter(p => !p.startsWith(pkg[own])).sort() });
+  const moduleLoads = { golden: side('golden'), candidate: side('candidate') };
+  const addons = m => [...new Set(m.outputPass.map(p => p === pkg.candidate + OUTPUT_PASS ? '187' : dual && p === pkg.golden + OUTPUT_PASS ? '170' : '?'))].sort().join('+') || '?';
+  const revisions = { golden: core.golden, candidate: core.candidate, goldenAddons: dual ? addons(moduleLoads.golden) : null, candidateAddons: addons(moduleLoads.candidate) };
+  const ok = revisions.golden === '170' && revisions.candidate === '187' && (dual || actual.golden.length === 0) &&
+    (dual ? ['golden', 'candidate'] : ['candidate']).every(s => actual[s].includes(pkg[s] + CORE) && moduleLoads[s].foreign.length === 0 && moduleLoads[s].outputPass.join() === pkg[s] + OUTPUT_PASS);
   const stray = s => moduleLoads[s].foreign.length ? `，另请求了 ${moduleLoads[s].foreign.length} 个另一版包里的文件（如 ${moduleLoads[s].foreign[0]}）` : '';
-  const error = ok ? null : `env.three-revision-mismatch：金标准页的 three 实报 r${revisions.golden}、OutputPass 来自 r${revisions.goldenAddons}（都要 r170）${stray('golden')}；待测页的 three 实报 r${revisions.candidate}、OutputPass 来自 r${revisions.candidateAddons}（都要 r187）${stray('candidate')}。按两页实际发出的模块请求核：node_modules/three 应当是 three@0.170.0、node_modules/three-webgpu 应当是 three@0.187.0（npm install --include=optional --ignore-scripts 重装）；engine/ 里的 three 与 three/addons/ 只能按裸名导入，不能写直指某一版的路径`;
+  const error = ok ? null : `env.three-revision-mismatch：${dual ? `金标准页的 three 实报 r${revisions.golden}、OutputPass 来自 r${revisions.goldenAddons}（都要 r170）${stray('golden')}` : '冻结 r170'}；待测页的 three 实报 r${revisions.candidate}、OutputPass 来自 r${revisions.candidateAddons}（都要 r187）${stray('candidate')}`;
   return { revisions, moduleLoads, versionGatePass: ok, error };
 }
 
-// site = { url, tap }：静态服务的地址与记账口。页面一张一张开（不并行），服务在这张页面开着的期间收到的 /node_modules/ 请求都记在它名下
 async function shoot(browser, site, rev, mode, names, warnings) {
-  const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 }), loads = site.tap.loads = new Set(), base = site.url;
-  page.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !READBACK_STALL.test(m.text())) warnings.push(`r${rev}: ${m.text().slice(0, 240)}`); });
+  const pkg = packageName(rev, site.topology), prefix = `/node_modules/${pkg}/`;
+  const roots = { modulesRoot: fs.realpathSync(path.join(ROOT, 'node_modules')), packageRoot: fs.realpathSync(path.join(ROOT, 'node_modules', pkg)), prefix };
+  const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+  const loads = new Set(), served = new Set(), origin = new URL(site.url).origin;
+  let auditError;
+  const detach = site.server.onRequest(event => {
+    try {
+      const pathname = auditLookResponse(event, roots);
+      if (pathname) served.add(pathname);
+    } catch (error) { auditError ??= error.message; }
+  });
   try {
-    await page.goto(`${base}__s6__/${rev}/${mode}?v=${names.join(',')}`, { waitUntil: 'commit' });
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) {
+        const location = publicLocation(url);
+        loads.add(location);
+        auditError ??= `env.three-revision-mismatch：外域模块 ${location}`;
+        return route.abort();
+      }
+      try {
+        const pathname = modulePath(url.pathname);
+        if (pathname) loads.add(pathname);
+      } catch (error) { auditError ??= error.message; return route.abort(); }
+      return route.continue();
+    });
+    page.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !READBACK_STALL.test(m.text())) warnings.push(`r${rev}: ${m.text().slice(0, 240)}`); });
+    await page.goto(`${site.url}__s6__/${rev}/${mode}?v=${names.join(',')}`, { waitUntil: 'commit' });
     await page.waitForFunction(() => window.RESULT !== undefined, null, { timeout: 600000 });   // 软件渲染（CI 的 SwiftShader）下编译着色器慢
     const r = await page.evaluate(() => window.RESULT);
+    if (!auditError && [...loads].some(pathname => !served.has(pathname))) auditError = 'env.three-revision-mismatch：缺少模块静态响应';
+    if (auditError) return { revision: r.revision, loads: [...loads], auditError };
     if (r.error) throw new Error(`r${rev} 页面出错：${r.error}`);
     if (mode === 'suite') for (const [n, keys] of Object.entries(r.frames)) {
       r.frames[n] = {};
@@ -123,45 +188,48 @@ async function shoot(browser, site, rev, mode, names, warnings) {
     }
     // 渲染器的读法在这张自己开的页面上再核一遍：三条路径抛过补丁错的，patch.js 模块里就有记录（页面把错接住了也一样）
     if (mode === 'patch') r.recorded = await patchCheck(page).then(() => null, e => e.code ?? String(e));
+    if (auditError) return { revision: r.revision, loads: [...loads], auditError };
     r.loads = [...loads];
     return r;
-  } finally { await page.close(); site.tap.loads = null; }
+  } finally { detach(); await page.close(); }
 }
 
 // 起浏览器与静态服务，跑完收掉；没有浏览器 / 没装 r187 时返回 { skipped }
 async function withPages(builds, fn) {
-  const B = { 170: { ...BUILDS[170], ...builds?.[170] }, 187: { ...BUILDS[187], ...builds?.[187] } };
-  if (!fs.existsSync(path.join(ROOT, BUILDS[187].three))) return { skipped: 'env.three-r187-missing：没装可选依赖 three-webgpu（= three@0.187.0），先 npm install --include=optional --ignore-scripts' };
-  let browser;
-  try { browser = await launchBrowser(); } catch (e) { if (SKIP_CODES.includes(e.code)) return { skipped: `${e.code}：${e.message}` }; throw e; }
+  const topology = lookTopology(), revisions = topology === 'dual' ? [170, 187] : [187];
   const server = createServer({ root: ROOT, middleware: (req, res, { done }) => {
     const m = /^\/__s6__\/(170|187)\/(probe|suite|patch)\?v=([\w,-]*)$/.exec(req.url);
-    if (m) done(200, { 'Content-Type': 'text/html; charset=utf-8' }, pageHtml(B[m[1]], BODY[m[2]](m[3].split(',').filter(Boolean))));
-    return !!m;
+    if (!m || !revisions.includes(Number(m[1]))) return false;
+    const prefix = `/node_modules/${packageName(Number(m[1]), topology)}/`;
+    const build = { three: prefix + CORE, addons: prefix + 'examples/jsm/', ...builds?.[m[1]] };
+    done(200, { 'Content-Type': 'text/html; charset=utf-8' }, pageHtml(build, BODY[m[2]](m[3].split(',').filter(Boolean))));
+    return true;
   } });
-  const tap = { loads: null };
-  server.onRequest(({ url }) => { const p = decodeURIComponent(url.split('?')[0]); if (tap.loads && p.startsWith('/node_modules/')) tap.loads.add(p); });
-  try { const { url } = await server.listen(0); return await fn(browser, { url, tap }); }
-  finally { await browser.close(); await server.close(); }
+  let browser;
+  try {
+    try { browser = await launchBrowser(); } catch (e) { if (SKIP_CODES.includes(e.code)) return { skipped: `${e.code}：${e.message}` }; throw e; }
+    const { url } = await server.listen(0);
+    return await fn(browser, { url, topology, revisions, server });
+  } finally { try { await browser?.close(); } finally { await server.close(); } }
 }
 
-export function runR187LookRegression({ builds } = {}) {
+export function runR187LookRegression({ builds, manifestPath } = {}) {
   return withPages(builds, async (browser, site) => {
-    const warnings = [], chrome = browser.version();
-    // 先核两页的版本（只加载 three 与 engine/look、不渲染），错版直接报出来：170 对 170 的自比、或 r187 的核配 r170 的 OutputPass，都不是双版本回归
-    const pg = await shoot(browser, site, 170, 'probe', [], warnings), pk = await shoot(browser, site, 187, 'probe', [], warnings);
-    const early = versionGate({ golden: pg.revision, candidate: pk.revision }, { golden: pg.loads, candidate: pk.loads });
-    if (early.error) return { ...early, overallPass: false };
-    const golden = await shoot(browser, site, 170, 'suite', ['base'], warnings);
+    const warnings = [], { topology } = site, dual = topology === 'dual';
+    const { look: reference, manifest } = loadReference(manifestPath);
+    const offline = { revision: manifest.revision, loads: [], frames: reference.frames, shaders: reference.shaders, gpu: manifest.platform.webglRenderer };
+    const pg = dual ? await shoot(browser, site, 170, 'probe', [], warnings) : offline;
+    const pk = await shoot(browser, site, 187, 'probe', [], warnings);
+    const early = versionGate({ golden: pg.revision, candidate: pk.revision }, { golden: pg.loads, candidate: pk.loads }, topology);
+    if (early.error || pg.auditError || pk.auditError) return { ...early, error: early.error ?? pg.auditError ?? pk.auditError, versionGatePass: false, overallPass: false };
+    const golden = dual ? await shoot(browser, site, 170, 'suite', ['base'], warnings) : offline;
     const cand = await shoot(browser, site, 187, 'suite', ['base', ...Object.keys(VARIANTS)], warnings);
-    const frames = { golden: golden.frames, candidate: cand.frames }, loads = { golden: golden.loads, candidate: cand.loads };
-    return {
-      ...judgeLookRegression({   // 版本门在这里按两张渲染页（不是上面的探针页）的实报版本与模块请求再判一遍
-        revisions: { golden: golden.revision, candidate: cand.revision }, loads, frames, shaders: golden.shaders, consoleWarnings: warnings,
-        platform: { os: process.platform, arch: process.arch, node: process.version, chrome, angle: defaultAngle(), webglRenderer: cand.gpu, webglRendererGolden: golden.gpu },
-      }),
-      frames, shaders: golden.shaders, loads,   // 原始像素、r170 页的着色器源码、两页的模块请求（不进报告）：调试时存图、测试里重判用
-    };
+    if (golden.auditError || cand.auditError) return { error: golden.auditError ?? cand.auditError, versionGatePass: false, overallPass: false };
+    const evidence = { topology, frames: { golden: golden.frames, candidate: cand.frames }, loads: { golden: golden.loads, candidate: cand.loads },
+      shaders: golden.shaders, candidateShaders: cand.shaders, browserEvidence: { ...(dual && { golden: golden.digest }), candidate: cand.digest } };
+    return { ...evidence, ...judgeLookRegression({ ...evidence, revisions: { golden: golden.revision, candidate: cand.revision }, consoleWarnings: warnings,
+      platform: { os: process.platform, arch: process.arch, node: process.version, chrome: browser.version(), angle: defaultAngle(), webglRenderer: cand.gpu, webglRendererGolden: golden.gpu },
+    }, reference) };
   });
 }
 
@@ -198,9 +266,24 @@ function idCensus(tag, px) {
 }
 
 // 判定与实渲分开：只看读回的像素与两页的自报，不碰浏览器（测试里改坏读回的像素再判一遍）
-export function judgeLookRegression({ revisions: core, platform, frames, shaders, consoleWarnings, loads }) {
-  const { revisions, moduleLoads, versionGatePass } = versionGate(core, loads);
-  const G = frames.golden.base, K = frames.candidate.base, full = { x: 0, y: 0, w: W, h: H }, names = Object.keys(VARIANTS);
+export function judgeLookRegression(input, reference = input.reference) {
+  const { frames, shaders, candidateShaders, browserEvidence, topology = lookTopology() } = input;
+  const version = versionGate(input.revisions, input.loads, topology);
+  const compare = (base, anchor) => judgePair(input, version, base, anchor);
+  const legacy = () => compare(frames.golden.base, checkGolden(frames.golden.base, shaders));
+  if (topology === 'dual' && input.topology === undefined && reference === undefined) return legacy();
+  if (!['dual', 'single'].includes(topology)) throw new TypeError('contract.look-evidence：topology');
+  const oracle = reference === undefined ? loadReference().look : reference.look ?? reference;
+  requireKeys(frames.candidate, ['base', ...Object.keys(VARIANTS)], 'candidate variants');
+  for (const [name, variant] of Object.entries(VARIANTS)) requireReadback(frames.candidate[name], [variant.pass === 'id' ? 'id' : 'final']);
+  const anchor = checkGolden(frames.candidate.base, candidateShaders, { reference: oracle, topology, browserEvidence });
+  const frozenOracle = compare(oracle.frames.base, anchor);
+  const primary = topology === 'dual' ? legacy() : frozenOracle;
+  return { ...primary, topology, frozenOracle, overallPass: primary.overallPass && frozenOracle.overallPass };
+}
+
+function judgePair({ platform, frames, consoleWarnings }, { revisions, moduleLoads, versionGatePass, error }, G, goldenAnchor) {
+  const K = frames.candidate.base, full = { x: 0, y: 0, w: W, h: H }, names = Object.keys(VARIANTS);
   const cases = STAGES.map(s => ({ id: s.id, what: s.what, ...shown(compareFrames(G[s.id], K[s.id], { width: W, region: full })) }));
   const versus = n => {
     const v = VARIANTS[n], side = frames.candidate[n];
@@ -216,9 +299,8 @@ export function judgeLookRegression({ revisions: core, platform, frames, shaders
   const idMap = { what: 'ID 图（ids.js 的半浮点输出原值）：r187 对 r170', width: W, height: H, channelTol: ID_CHANNEL_TOL, ...compareIdMaps(G.id, K.id), sides,
     rebuilt: { id: rebuilt.id, what: rebuilt.what, idDiffCount: rebuilt.idDiffCount, nonFiniteCount: rebuilt.nonFiniteCount, widthAlphaDiffCount: rebuilt.widthAlphaDiffCount, pass: rebuilt.pass } };
   idMap.pass = idMap.pass && sides.every(s => s.pass) && rebuilt.pass;
-  const goldenAnchor = checkGolden(G, shaders);
   return {
-    revisions, moduleLoads, versionGatePass, platform,
+    revisions, moduleLoads, versionGatePass, ...(error && { error }), platform,
     gate: { minPsnrDb: TOON_PSNR_GATE_DB, maxFracGt1: TOON_MAX_FRAC_GT1, maxFracGt5: TOON_MAX_FRAC_GT5, negativeMaxPsnrDb: NEGATIVE_MAX_PSNR_DB, idChannelTol: ID_CHANNEL_TOL, frame: { width: W, height: H } },
     idMap, cases, goldenAnchor, negativeControls, ablations, consoleWarnings,
     overallPass: versionGatePass && consoleWarnings.length === 0 && idMap.pass && cases.every(c => c.pass) && goldenAnchor.pass && [...negativeControls, ...ablations].every(n => n.caught),
@@ -230,10 +312,16 @@ export function verifyShaderPatchBuild({ corruptions = [null], builds } = {}) {
     const runs = [];
     for (const corrupt of corruptions) {
       const results = [];
-      for (const rev of [170, 187]) results.push(await shoot(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []));   // 这里的控制台报错是预期的，不收
+      for (const rev of site.revisions) {
+        const result = await shoot(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []);
+        const prefix = `/node_modules/${packageName(rev, site.topology)}/`;
+        if (result.auditError || result.revision !== String(rev) || ![CORE, OUTPUT_PASS].every(file => result.loads.includes(prefix + file)))
+          throw new Error(result.auditError ?? `env.three-revision-mismatch：FX22 r${rev}`);
+        results.push(result);
+      }
       runs.push({ corrupt, results, failed: results.some(r => Object.values(r.stages).some(Boolean)) });
     }
-    return { runs };
+    return { topology: site.topology, runs };
   });
 }
 
@@ -250,6 +338,18 @@ export const NOTES = [
 ];
 const row = c => `| \`${c.id}\` | ${c.what} | ${c.exactMatch ? '逐字节相同' : c.psnrDb + ' dB'} | ${c.maxAbsDiff} | ${(c.fracGt1 * 100).toFixed(3)}% | ${(c.fracGt5 * 100).toFixed(3)}% |`;
 export function reportMarkdown(r) {
+  if (!r.frozenOracle) return dualMarkdown(r);
+  const frozen = r.frozenOracle, anchor = frozen.goldenAnchor;
+  const table = ['| 项 | 内容 | PSNR | 最大差 | 差 > 1 | 差 > 5 |', '|---|---|---|---|---|---|', ...frozen.cases.map(row)].join('\n');
+  const previous = r.topology === 'dual' ? dualMarkdown(r) :
+    `# r187 编号图与后期回归\n\n${r.overallPass ? '通过' : '失败'}（单装，${r.platform.webglRenderer}）。\n`;
+  return previous + '\n' +
+    `## 冻结 r170 对实渲 r187\n\n${table}\n\n` +
+    `ID 低段 / 高段差异 ${frozen.idMap.idLoDiffCount} / ${frozen.idMap.idHiDiffCount}，线宽 / 可见度超差 ${frozen.idMap.widthAlphaDiffCount}，非有限值 ${frozen.idMap.nonFiniteCount}。\n\n` +
+    `着色器摘要${anchor.browserPass ? '匹配' : '不匹配'}；` +
+    `负对照 ${frozen.negativeControls.filter(c => c.caught).length}/${frozen.negativeControls.length}，消融 ${frozen.ablations.filter(c => c.caught).length}/${frozen.ablations.length}。\n`;
+}
+function dualMarkdown(r) {
   const p = r.platform, m = r.idMap, g = r.goldenAnchor, idAbl = r.ablations.filter(a => a.idDiffCount !== undefined), postAbl = r.ablations.filter(a => a.idDiffCount === undefined);
   return `# r187 编号图与后期回归：对 r170 金标准
 
@@ -352,13 +452,21 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
   let opt;
   try { opt = parseArgs({ options: { write: { type: 'boolean' }, json: { type: 'boolean' }, frames: { type: 'string' }, freeze: { type: 'string' } } }).values; }
   catch (e) { console.error(`不认识的参数或缺值：${e.message}（只有 --write、--json、--frames <目录>、--freeze <基线提交>）`); process.exit(2); }
+  let r;
+  try {
+    if (opt.freeze !== undefined && lookTopology() === 'single') throw new Error('env.three-topology：--freeze 需要实时 r170');
+    r = await runR187LookRegression();
+  } catch (error) {
+    if (!String(error.code ?? error.message).startsWith('env.')) throw error;
+    console.error(error.message);
+    process.exit(3);
+  }
+  if (r.skipped || r.error) { console.error(r.skipped || r.error); process.exit(3); }
+  const { frames, shaders, candidateShaders, loads, ...report } = r;
   const dumpDir = opt.frames;
   if (dumpDir) fs.mkdirSync(dumpDir, { recursive: true });
-  const r = await runR187LookRegression();
-  if (r.skipped || r.error) { console.error(r.skipped || r.error); process.exit(3); }
-  const { frames, shaders, loads, ...report } = r;
   if (dumpDir) for (const [side, set] of Object.entries(frames)) for (const [n, f] of Object.entries(set)) for (const [k, buf] of Object.entries(f)) if (k !== 'id') fs.writeFileSync(path.join(dumpDir, `${side}-${n}-${k}.rgba`), buf);
-  report.notes = NOTES;
+  if (report.topology === 'dual') report.notes = NOTES;
   if (opt.freeze) {
     freezeGolden(frames.golden.base, shaders, { baseline: opt.freeze, backend: `${report.platform.angle}：${report.platform.webglRendererGolden}` });
     console.error(`已用这次的 r170 结果重写冻结的金标准（基线 ${opt.freeze}）；再跑一遍不带 --freeze 的对拍`);
@@ -374,7 +482,8 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
     const line = (tag, c) => console.log(`${tag}  ${c.id.padEnd(18)} ${String(c.psnrDb).padStart(6)} dB  max ${String(c.maxAbsDiff).padStart(3)}  >1 ${(c.fracGt1 * 100).toFixed(3)}%  >5 ${(c.fracGt5 * 100).toFixed(3)}%`);
     const idLine = (tag, c) => console.log(`${tag}  ${c.id.padEnd(18)} 编号不同 ${c.idDiffCount} 个像素，非有限数 ${c.nonFiniteCount} 个，线宽 / 可见度超出容差 ${c.widthAlphaDiffCount} 个`);
     const m = report.idMap, g = report.goldenAnchor;
-    for (const s of ['golden', 'candidate']) console.log(`${report.versionGatePass ? '过门' : '没过'}  版本门 r${report.revisions[s]}：实际请求的 OutputPass [${report.moduleLoads[s].outputPass}]（r${report.revisions[s + 'Addons']}），请求到另一版包里的文件 ${report.moduleLoads[s].foreign.length} 个`);
+    for (const s of report.topology === 'dual' ? ['golden', 'candidate'] : ['candidate']) console.log(`${report.versionGatePass ? '过门' : '没过'}  版本门 r${report.revisions[s]}：实际请求的 OutputPass [${report.moduleLoads[s].outputPass}]（r${report.revisions[s + 'Addons']}），请求到另一版包里的文件 ${report.moduleLoads[s].foreign.length} 个`);
+    console.log(`冻结 r170 对实渲 r187：${report.frozenOracle.overallPass ? '过门' : '没过'}，着色器摘要${report.frozenOracle.goldenAnchor.browserPass ? '匹配' : '不匹配'}`);
     idLine(m.pass ? '过门' : '没过', { ...m, id: 'id-map' });
     idLine(m.rebuilt.pass ? '过门' : '没过', m.rebuilt);
     for (const s of m.sides) console.log(`${s.pass ? '对上' : '没对上'}  ${s.id} 的 ID 图：原值不合规 ${s.rawOff} 像素，缺 [${s.idsMissing}]，多 [${s.idsUnexpected}]，高段 ${s.highSegmentPixels} 像素，球 ${JSON.stringify(s.ball)}`);
