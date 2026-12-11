@@ -5,20 +5,21 @@
 //   thumbs    标定场景 r170 彩色帧四个子区的 16 × 12 块均值缩略图（每块 20 × 20 像素的 RGB 均值）；分档线、投影、表面层挪了位置，块均值跟着变
 // 缩略图比对留容差（不同显卡 / 软件渲染在投影与物体边缘上差几个像素）；着色器摘要是逐字节的，画面上看不出的改动也拦。
 //
-//   shaderDigests() → { '族/参数': { shaders, uniforms } }   只能在 r170 下算（Node 里的 three 就是 r170）；uniform 浮点初值先收到单精度
+//   shaderDigests() → { '族/参数': { shaders, uniforms } }；uniform 浮点初值先收到单精度
 //   thumb(rgba, width, { x, y }) → Uint8Array   一个子区（QW × QH，左下角在 x / y）的缩略图
 //   thumbDiff(a, b) → { maxBlockDiff, meanBlockDiff, pass }   块均值差（级）的最大值与平均值；pass = 两个都不超过 THUMB_GATE
 //   checkGolden(rgba, width) → { baseline, backend, shaders, shadersChanged, gate, regions: [{ id, maxBlockDiff, meanBlockDiff, pass }], pass }
 //   freezeGolden(rgba, width, { baseline, backend })   重写 golden.json。只在有意改画面、按 docs/style-baselines/POLICY.md 审批之后才重冻
-import fs from 'node:fs';
-import { Buffer } from 'node:buffer';   // eslint 把 engine/ 下的 .mjs 当浏览器端，Node 全局显式导入
-import { createHash } from 'node:crypto';
 import * as THREE from 'three';
 import { toonKind } from './toon.js';
 import { patchLayer, paintLayer, muralLayer } from './surface.js';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
 
 const FILE = new URL('./r187-toon-regression.golden.json', import.meta.url);
+const [fs, crypto, baseline] = globalThis.process?.versions?.node ? await Promise.all([
+  import('node:fs'), import('node:crypto'), import('../../tools/baseline/regression-reference.mjs'),
+]) : [];
+const { Buffer } = globalThis;
 const TW = 16, TH = 12;
 // 容差按实测定：同一份代码换后端（macOS Metal 对 SwiftShader）四个子区最大 1 / 2 / 6 / 1 级、平均 0.05 到 0.08 级（差在投影边缘）；
 // 分档阈值 step1 整体挪 0.08 时最大 8 到 48 级、平均 0.26 到 1.5 级。平均值管整片漂移，最大值管局部大改
@@ -41,24 +42,56 @@ const PARAMS = {
     fragmentPars: 'uniform float uTone;\n', fragmentBase: 'diffuseColor.rgb *= uTone;\n', fragmentAlbedo: 'toonInk = 0.1;\n', fragmentNormal: 'normal = normalize( normal );\n',
     uniforms: { uBend: { value: 1.3 }, uTone: { value: 0.9 } }, defines: { G_HOOK: 1 } },
 };
-const sha = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+const digest = value => sha(JSON.stringify(value));
 // uniform 是按单精度传给 WebGL 的；float64 末位随 V8 版本漂（Color 的 sRGB 转线性走 Math.pow，Node 22 / 24 差 1 ULP），先收到单精度再算摘要
 const f32 = (v, drift) => Array.isArray(v) ? v.map(x => f32(x, drift)) : Number.isFinite(v) ? Math.fround(drift(v)) : v;   // -0 由 JSON.stringify 写成 0
 const compiled = (mat, lib) => { const sh = { uniforms: {}, defines: {}, vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader }; mat.onBeforeCompile(sh); return sh; };
 
-export function shaderDigests(drift = x => x) {   // drift 只给测试用：算摘要前先扰动每个 uniform 浮点初值
-  if (THREE.REVISION !== '170') throw new Error(`冻结的金标准是 r170 的：这里的 three 是 r${THREE.REVISION}`);
+export function materialSamples(drift = x => x) {
   const out = {};
   for (const [f, kind] of Object.entries(FAMILIES)) for (const [p, opts] of Object.entries(PARAMS)) {
     const k = kind(), mat = k.make(opts), depth = k.depth(mat);
     const toon = compiled(mat, THREE.ShaderLib.toon), dep = compiled(depth, THREE.ShaderLib.depth);
     const values = Object.keys(toon.uniforms).sort().map(n => { const v = toon.uniforms[n].value; return [n, f32(v?.toArray ? v.toArray() : v, drift)]; });
     out[`${f}/${p}`] = {
-      shaders: sha([toon.vertexShader, toon.fragmentShader, toon.defines, dep.vertexShader, dep.fragmentShader, dep.defines]),
-      uniforms: sha([values, mat.side, mat.transparent, mat.depthWrite, depth.side]),
+      stages: [toon.vertexShader, toon.fragmentShader, dep.vertexShader, dep.fragmentShader],
+      defines: [toon.defines, dep.defines], initial: [values, mat.side, mat.transparent, mat.depthWrite, depth.side],
     };
   }
   return out;
+}
+
+const shadowBlock = /(?<=#include <lights_toon_pars_fragment>\n)[\s\S]+?(?=\n#include <bumpmap_pars_fragment>)/;
+// r187 已量化的软阴影块按整段原文核 SHA-256，其余材质源码逐段对冻结参照。
+const r187ShadowSha = '04eed79a192cb767757dfad952b5ecf5bf160c1eceba790bcd5aa6e62cd51697';
+const depth170 = '\tfloat fragCoordZ = 0.5 * vHighPrecisionZW[0] / vHighPrecisionZW[1] + 0.5;';
+const depth187 = '\t#ifdef USE_REVERSED_DEPTH_BUFFER\n\t\tfloat fragCoordZ = vHighPrecisionZW[ 0 ] / vHighPrecisionZW[ 1 ];\n\t#else\n\t\tfloat fragCoordZ = 0.5 * vHighPrecisionZW[ 0 ] / vHighPrecisionZW[ 1 ] + 0.5;\n\t#endif';
+
+function stageDigest([vertex, fragment, depthVertex, depthFragment], defines) {
+  return digest([vertex, fragment, defines[0], depthVertex, depthFragment, defines[1]]);
+}
+
+export function sampleDigests(samples, revision) {
+  if (!['170', '187'].includes(revision)) throw new Error(`env.three-revision-mismatch：r${revision}`);
+  return Object.fromEntries(Object.entries(samples).map(([key, { stages, defines, initial }]) => {
+    const native = [...stages];
+    if (revision === '187') native[1] = native[1].replace(shadowBlock, block => sha(block));
+    return [key, { shaders: stageDigest(native, defines), uniforms: digest(initial) }];
+  }));
+}
+
+export function shaderDigests(drift) {
+  return sampleDigests(materialSamples(drift), THREE.REVISION);
+}
+
+function expectedR187(materials) {
+  return Object.fromEntries(Object.entries(materials.cases).map(([key, sample]) => {
+    const stages = sample.stages.map(hash => materials.sources[hash]);
+    stages[1] = stages[1].replace('#include <packing>\n', '').replace(shadowBlock, r187ShadowSha);
+    stages[3] = stages[3].replace(depth170, depth187);
+    return [key, { shaders: stageDigest(stages, sample.defines), uniforms: sample.uniformsSha256 }];
+  }));
 }
 
 export function thumb(rgba, width, { x, y }) {
@@ -77,15 +110,25 @@ export function thumbDiff(a, b) {
   return { maxBlockDiff: max, meanBlockDiff, pass: max <= THUMB_GATE.maxBlockDiff && meanBlockDiff <= THUMB_GATE.meanBlockDiff };
 }
 
-export function checkGolden(rgba, width) {
-  const frozen = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : { shaders: {}, thumbs: {} }, now = shaderDigests();   // 还没冻结过 = 全部算变了
-  const keys = [...new Set([...Object.keys(frozen.shaders), ...Object.keys(now)])];
-  const shadersChanged = keys.flatMap(k => ['shaders', 'uniforms'].filter(w => frozen.shaders[k]?.[w] !== now[k]?.[w]).map(w => `${k}：${w === 'shaders' ? '着色器源码' : 'uniform 初值'}`));
-  const regions = REGIONS.map(r => ({ id: r.id, ...thumbDiff(thumb(rgba, width, r), Buffer.from(frozen.thumbs[r.id] ?? '', 'base64')) }));
-  return { baseline: frozen.baseline, backend: frozen.backend, shaders: keys.length * 4, shadersChanged, gate: THUMB_GATE, regions, pass: shadersChanged.length === 0 && regions.every(r => r.pass) };
+export function checkGolden(rgba, width, reference = THREE.REVISION === '187' ? baseline.loadReference().toon : undefined, now = shaderDigests()) {
+  const frozen = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  const expected = reference ? expectedR187(reference.materials) : frozen.shaders;
+  const keys = [...new Set([...Object.keys(frozen.shaders), ...Object.keys(expected), ...Object.keys(now)])];
+  const shadersChanged = keys.flatMap(key => ['shaders', 'uniforms'].filter(field =>
+    !now[key]?.[field] || expected[key]?.[field] !== now[key][field] ||
+    (reference && frozen.shaders[key]?.[field] !== reference.materials.cases[key]?.[`${field}Sha256`])
+  ).map(field => `${key}：${field === 'shaders' ? '着色器源码' : 'uniform 初值'}`));
+  const regions = REGIONS.map(r => {
+    const actual = thumb(rgba, width, r);
+    return { id: r.id, ...thumbDiff(actual, Buffer.from(frozen.thumbs[r.id] ?? '', 'base64')),
+      ...(reference && { reference: thumbDiff(actual, reference.thumb[r.id]) }) };
+  });
+  return { baseline: frozen.baseline, backend: frozen.backend, shaders: keys.length * 4, shadersChanged, gate: THUMB_GATE, regions,
+    pass: shadersChanged.length === 0 && regions.every(r => r.pass && (!reference || r.reference.pass)) };
 }
 
 export function freezeGolden(rgba, width, { baseline, backend }) {
+  if (THREE.REVISION !== '170') throw new Error('冻结金标准需要实时 r170');
   const thumbs = Object.fromEntries(REGIONS.map(r => [r.id, Buffer.from(thumb(rgba, width, r)).toString('base64')]));
   fs.writeFileSync(FILE, JSON.stringify({ schema: 'beiming.r187-toon-golden/1', baseline, three: THREE.REVISION, backend, thumb: { width: TW, height: TH }, shaders: shaderDigests(), thumbs }, null, 2) + '\n');
 }
