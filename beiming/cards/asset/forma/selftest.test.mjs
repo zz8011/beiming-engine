@@ -110,6 +110,8 @@ test('preservesModuleSymlinks 按序解析、后者覆盖前者（last-flag-wins
     ['引号值内 --preserve_symlinks 不算', [], { NODE_OPTIONS: '--title="x --preserve_symlinks y"' }, false],
     ['前缀 --preserve-symlinks-main 不算', [], { NODE_OPTIONS: '--preserve-symlinks-main' }, false],
     ['前缀 --preserve_symlinks_main 不算', [], { NODE_OPTIONS: '--preserve_symlinks_main' }, false],
+    ['值内 TAB 不拆出 --no-preserve-symlinks', [], { NODE_OPTIONS: '--preserve-symlinks --title=x\t--no-preserve-symlinks' }, true],
+    ['值内 LF 不拆出 --no-preserve-symlinks', [], { NODE_OPTIONS: '--preserve-symlinks --title=x\n--no-preserve-symlinks' }, true],
   ];
   for (const [label, execArgv, env, expected] of cases) {
     assert.equal(preservesModuleSymlinks(execArgv, env), expected, label);
@@ -200,6 +202,45 @@ function evaluateWithImportTimeClear(root, cardDir, nodeEnv = {}) {
   return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, PART], { cwd: root, env, encoding: 'utf8' }));
 }
 
+/** 在隔离布局里起 node 子进程加载本卡并调用 describe()，回传 {ok, text} 或 {ok:false, code, message}。 */
+function describeInIsolation(root, cardDir, flags = [], nodeEnv = {}) {
+  const script = `
+    const { describe } = await import(process.argv[1]);
+    try {
+      process.stdout.write(JSON.stringify({ ok: true, text: String(await describe()).slice(0, 120) }));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null, message: String(error?.message).slice(0, 300) }));
+    }`;
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PRESERVE_SYMLINKS;
+  Object.assign(env, nodeEnv);
+  return JSON.parse(execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href], { cwd: root, env, encoding: 'utf8' }));
+}
+
+/** 导入后迁址：把卡目录改名到物理位置并以原路径软链指回，随后求值前改 env，回传 {ok, ...} 或 {ok:false, code, message}。 */
+function relocateAfterImportAndEvaluate(root, cardDir, physicalCard, mode) {
+  const script = `
+    import { rename, symlink } from 'node:fs/promises';
+    import { dirname } from 'node:path';
+    import { fileURLToPath } from 'node:url';
+    const { evaluate } = await import(process.argv[1]);
+    const cardDir = dirname(fileURLToPath(process.argv[1]));
+    await rename(cardDir, process.argv[2]);
+    await symlink(process.argv[2], cardDir, 'junction');
+    if (process.argv[3] === 'NODE_PRESERVE_SYMLINKS') process.env.NODE_PRESERVE_SYMLINKS = '1';
+    else process.env.NODE_OPTIONS = '--preserve-symlinks';
+    try {
+      process.stdout.write(JSON.stringify(await evaluate(process.argv[4])));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null, message: String(error?.message).slice(0, 300) }));
+    }`;
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PRESERVE_SYMLINKS;
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, pathToFileURL(join(cardDir, 'index.mjs')).href, physicalCard, mode, PART], { cwd: root, env, encoding: 'utf8' }));
+}
+
 test('P1-2：node_modules 里没有 beiming-forma-3d（npm ci --omit=dev）时，仍加载随源码交付的 Forma 并求值水密零件', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'forma-omit-dev-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -269,6 +310,42 @@ test('P2-5：导入期临时清空 NODE_OPTIONS、求值前恢复，仍按当前
   const obs = evaluateWithImportTimeClear(root, cardDir, { NODE_OPTIONS: '--preserve-symlinks' });
   assert.equal(obs.ok, true, JSON.stringify(obs));
   assert.match(obs.text, /WT=ok/);
+});
+
+test('P1-1：NODE_OPTIONS 仅按 ASCII 空格 0x20 拆词，值内 TAB/LF 不把 --no-preserve-symlinks 误拆成关开关', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'forma-ascii-token-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { cardDir } = await materializeOmitDev(join(root, 'logical'));
+  const physical = join(root, 'physical');
+  const { cardDir: physicalCard } = await materializeOmitDev(physical);
+  await mkdir(join(physical, INSTALLED_PKG), { recursive: true });
+  await rm(cardDir, { recursive: true });
+  await symlink(physicalCard, cardDir, 'junction');
+  for (const [name, ws] of [['TAB', '\t'], ['LF', '\n']]) {
+    await t.test(name, () => {
+      const nodeOptions = `--preserve-symlinks --title=x${ws}--no-preserve-symlinks`;
+      const obs = describeInIsolation(root, cardDir, [], { NODE_OPTIONS: nodeOptions });
+      assert.equal(obs.ok, true, JSON.stringify({ nodeOptions, obs }));
+      assert.match(obs.text, /Forma-Pipe/, `describe() 应返回规格：${obs.text}`);
+    });
+  }
+});
+
+test('P1-2：导入后目录迁址软链 + 求值前改 env，仍原样抛 ERR_MODULE_NOT_FOUND 不静默回退', async (t) => {
+  for (const mode of ['NODE_OPTIONS', 'NODE_PRESERVE_SYMLINKS']) {
+    await t.test(mode, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'forma-relocate-'));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const { cardDir } = await materializeOmitDev(join(root, 'logical'));
+      const physical = join(root, 'physical');
+      await mkdir(join(physical, INSTALLED_PKG), { recursive: true });
+      const physicalCard = join(physical, 'forma');
+      const obs = relocateAfterImportAndEvaluate(root, cardDir, physicalCard, mode);
+      assert.equal(obs.ok, false, JSON.stringify({ mode, obs }));
+      assert.equal(obs.code, 'ERR_MODULE_NOT_FOUND', JSON.stringify({ mode, obs }));
+      assert.match(obs.message, /beiming-forma-3d/);
+    });
+  }
 });
 
 test('物理祖先检查包条目时原样传播读取错误', async (t) => {
