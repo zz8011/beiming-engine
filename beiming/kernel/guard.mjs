@@ -1687,6 +1687,7 @@ function trackedReleaseSnapshot(repoRoot, options) {
     const hasPath = (relative) => { const n = normalizeSnapshotPath(relative); return n !== null && trackedPaths.has(n); };
     return { files, listRoots, hasPath };
   }
+  if (run.error || existsSync(path.join(repoRoot, '.git'))) return null;
 
   const files = [];
   for (const directory of managedRoots) {
@@ -1752,6 +1753,7 @@ function firstRaeaBoundary(content, pattern, snapshot, file) {
 function checkReleaseOss(repoRoot, options, addProblem) {
   const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
   const snapshot = trackedReleaseSnapshot(repoRoot, options);
+  if (!snapshot) return addProblem('oss-snapshot', 'beiming/kernel/guard.mjs', '无法通过 git ls-files 列出跟踪文件，OSS 发版快照不会回退为目录遍历');
   snapshot.files.sort((a, b) => a.file.localeCompare(b.file));
   for (const { directory, file } of snapshot.files) {
     const content = readFileSync(path.join(repoRoot, file), 'utf8');

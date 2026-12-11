@@ -154,15 +154,18 @@ function nodeModulesIntegrity(root) {
   return { files, sha256: digest.digest('hex') };
 }
 
-function inspectIsolatedInstall(dir, lockSha256) {
+export function inspectIsolatedInstall(dir, lockSha256) {
   const modules = path.join(dir, 'node_modules');
   const hint = '运行 node tools/c-runtime.mjs setup 重建';
   try {
     if (!fs.lstatSync(modules).isDirectory()) throw new Error();
   } catch { throw new Fail(4, `isolated 运行时的 node_modules 必须是实体目录（${rel(modules)}）`, hint); }
-  let lockText;
-  try { lockText = fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'); }
+  const lockPath = path.join(dir, 'package-lock.json');
+  let lockStat;
+  try { lockStat = fs.lstatSync(lockPath); }
   catch { throw new Fail(4, 'isolated 运行时缺 package-lock.json', hint); }
+  if (lockStat.isSymbolicLink() || !lockStat.isFile()) throw new Fail(4, `isolated 运行时的 package-lock.json 必须是实体文件（${rel(lockPath)}）`, hint);
+  const lockText = fs.readFileSync(lockPath, 'utf8');
   if (sha256Text(lockText) !== lockSha256) throw new Fail(4, 'isolated 运行时 lockSha256 与 package-lock.json 不一致', hint);
   const integrity = nodeModulesIntegrity(modules);
   for (const [name, version] of Object.entries(topLevelLockedPackages(lockText))) {
@@ -294,7 +297,7 @@ export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
       fs.writeFileSync(path.join(install, name), bytes);
     }
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig)$/i.test(key)));
+      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig|bin[-_]links)$/i.test(key)));
     const cache = path.join(scratch, 'cache'), logs = path.join(scratch, 'logs');
     Object.assign(childEnv, {
       npm_config_cache: cache, npm_config_logs_dir: logs, npm_config_update_notifier: 'false',
@@ -317,23 +320,29 @@ export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
   }
 }
 
-function publishRuntime(stage, dir, existed) {
+export function publishRuntime(stage, dir, existed) {
   const backup = `${stage}.previous`;
-  if (existed) fs.renameSync(dir, backup);
+  if (existed) {
+    let mode = null;
+    try { mode = fs.statSync(dir).mode & 0o777; } catch { /* 读不到旧目录权限就不继承 */ }
+    if (mode !== null) { try { fs.chmodSync(stage, mode); } catch { /* 权限继承尽力而为，不阻断发布 */ } }
+    fs.renameSync(dir, backup);
+  }
   try { fs.renameSync(stage, dir); }
   catch (error) {
     if (existed) fs.renameSync(backup, dir);
     throw error;
   }
-  if (existed) fs.rmSync(backup, { recursive: true, force: true });
+  if (existed) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch { /* 清理旧备份失败不掩盖已发布成功态 */ } }
 }
 
-function relocateVenvLaunchers(stage, dir) {
+export function relocateVenvLaunchers(stage, dir) {
   const venv = path.join(stage, '.venv');
   const bin = path.join(venv, IS_WIN ? 'Scripts' : 'bin');
   const suffix = stage.slice(dir.length);
   for (const file of [path.join(venv, 'pyvenv.cfg'), ...fs.readdirSync(bin).map(name => path.join(bin, name))]) {
     if (!fs.lstatSync(file).isFile()) continue;
+    if (path.extname(file).toLowerCase() === '.exe') continue;   // Windows venv 的 .exe launcher 是二进制，绝不字节替换
     const bytes = fs.readFileSync(file);
     if (bytes.includes(suffix)) fs.writeFileSync(file, bytes.toString('latin1').replaceAll(suffix, ''), 'latin1');
   }
