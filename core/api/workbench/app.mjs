@@ -84,6 +84,21 @@ export function createAuthImageLoader({
     return rev === undefined || rev === null ? targetUrl : `${targetUrl}\u0000rev=${String(rev)}`;
   }
 
+  // 绑定结算后补一轮淘汰：并发期全部 pin 时 setCacheEntry 只能跳过，结算后必须收口，否则缓存永久超限。
+  const schedule = typeof queueMicrotask === 'function' ? queueMicrotask : (fn) => { Promise.resolve().then(fn); };
+
+  function evictOverLimit() {
+    while (cache.size > cacheLimit) {
+      let victim = null;
+      for (const [k, url] of cache) { if (!pinned.has(url)) { victim = k; break; } }
+      // 全是「已 createObjectURL 但尚未绑定到 img」的 URL：等它们绑定后由补淘汰收口。
+      if (victim === null) break;
+      const evictedUrl = cache.get(victim);
+      cache.delete(victim);
+      revokeUrl(evictedUrl);
+    }
+  }
+
   function setCacheEntry(key, objUrl) {
     if (cache.has(key)) {
       const prev = cache.get(key);
@@ -91,15 +106,7 @@ export function createAuthImageLoader({
       if (prev && prev !== objUrl) revokeUrl(prev);
     }
     cache.set(key, objUrl);
-    while (cache.size > cacheLimit) {
-      let victim = null;
-      for (const [k, url] of cache) { if (!pinned.has(url)) { victim = k; break; } }
-      // 全是「已 createObjectURL 但尚未绑定到 img」的 URL：宁可超限也不淘汰，否则并发绑定会拿到已 revoke 的 URL。
-      if (victim === null) break;
-      const evictedUrl = cache.get(victim);
-      cache.delete(victim);
-      revokeUrl(evictedUrl);
-    }
+    evictOverLimit();
   }
 
   function bindImage(img, rawUrl, rev) {
@@ -138,7 +145,11 @@ export function createAuthImageLoader({
     if (img.dataset) img.dataset.authSrc = targetUrl;
     return pending.then((objUrl) => {
       if (objUrl && !disposed) img.src = objUrl;
-      if (objUrl) pinned.delete(objUrl);
+      if (objUrl) {
+        pinned.delete(objUrl);
+        // 绑定结算后异步补淘汰：不在绑定同 tick revoke 刚绑上的 URL（此时 img 可能尚未读 blob）。
+        if (cache.size > cacheLimit) schedule(evictOverLimit);
+      }
       return objUrl;
     });
   }

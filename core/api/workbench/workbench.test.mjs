@@ -910,8 +910,24 @@ test('createAuthImageLoader：极小 maxCacheEntries 下并发绑定不淘汰「
   assert.equal(gates.length, 2, '两个请求都应已发起');
   gates[0](); gates[1]();
   await Promise.all([pA, pB]);
-  assert.ok(imgA.src && imgB.src, '两个并发绑定都应拿到对象 URL');
-  assert.deepEqual(revoked.filter((u) => u === imgA.src || u === imgB.src), [], `不得淘汰未绑定的 URL，实测 revoke=${JSON.stringify(revoked)}`);
+  assert.ok(imgA.src && imgB.src && imgA.src !== imgB.src, '两个并发绑定都应拿到各自的对象 URL（pin 保护未绑定 URL 不被提前淘汰）');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(loader.cache.size <= 1, `绑定结算后必须补淘汰回到上界 1，实得 ${loader.cache.size}`);
+  loader.dispose();
+});
+
+test('createAuthImageLoader：大批并发绑定结算后必须补淘汰恢复缓存上界（不因临时 pin 永久超限）', async () => {
+  let n = 0;
+  class FakeURL extends URL {
+    static createObjectURL() { return `blob:fake-${n++}`; }
+    static revokeObjectURL() {}
+  }
+  const fetchImpl = async () => ({ ok: true, blob: async () => ({}) });
+  const loader = createAuthImageLoader({ token: 't', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL, maxCacheEntries: 2 });
+  const imgs = Array.from({ length: 100 }, () => ({ dataset: {} }));
+  await Promise.all(imgs.map((img, i) => loader.bindImage(img, `/v1/img-${i}.webp`, 1)));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(loader.cache.size <= 2, `100 并发绑定结算后缓存必须回到上界 2，实得 ${loader.cache.size}`);
   loader.dispose();
 });
 
