@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run } from '../../tools/run-tests.mjs';
+import { parseArgs, parseTap, discover, domainOf, inScope, CliError, EXIT, isMain, timingBoundLines, isSerialPyTest, isSerialNodeTest, unmarkedTimingTests, smallLiveTimeoutLines, smallLiveTimeoutTests, run, processGroupSnapshot, SNAPSHOT_MAX_LINES } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, RUN_TESTS, REPO, python, alive, waitFor, WIN } from './helpers.mjs';
 
 const PASS_NODE = `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('一加一', () => assert.equal(1 + 1, 2));\ntest('字符串', () => assert.equal('北' + '冥', '北冥'));\n`;
@@ -1212,6 +1212,217 @@ setInterval(() => {}, 1000);`;
   assert.equal(r.timedOut, true);
   assert.equal(r.leaked, true, '组外还握着管道的进程要记为残留');
   assert.equal(alive(grandchildPid), true, '组外的孙进程不该被总控按名字或进程号以外的方式清掉');
+});
+
+// ───────────────────────── #863：native 域静默挂满整组时限 ─────────────────────────
+// CI 的 unit-shard (tests-rest-b) 里 native:node 的并发阶段 25 个文件启动后不出结果，直到 600 秒被整组结束，事后只看得到「15 个文件没输出」。
+// node --test 默认没有单个测试的时限（--test-timeout 缺省是无穷），一个文件不收尾，排在它后面的也一起没有下文。两道补丁：
+// tests/native/suite.json 的 testTimeoutSec（文件级时限）与 run() 发信号之前的进程树快照。CI 三铁律不变：不放宽 600 秒整组时限、
+// 不加 --test-force-exit（它会掩盖没关的句柄）、不重试不跳过
+
+// 经 NODE_OPTIONS --import 预载的钩子文件：把总入口从 node:child_process 导入的 spawn 换成「先记下参数、再照常起进程」的版本。
+// 这个文件把自己登记为模块钩子，做法同下面 FFmpeg 探测用例（node:child_process 换成 data: 模块，其余导出原样转出）
+const SPAWN_LOG_HOOK = `import { register } from 'node:module';
+register(import.meta.url);
+export async function resolve(specifier, context, next) {
+  if (specifier === 'node:child_process' && !context.parentURL?.startsWith('data:')) {
+    const src = [
+      'import { createRequire } from "node:module";',
+      'const req = createRequire(' + JSON.stringify(import.meta.url) + ');',
+      'const cp = req("node:child_process"), realSpawn = cp.spawn, fs = req("node:fs");',
+      'export const { exec, execFile, execSync, execFileSync, fork } = cp;',
+      'export function spawnSync(cmd, args, opts) { return cp.spawnSync(cmd, args, opts); }',
+      'export function spawn(cmd, args, opts) {',
+      '  if (cmd === process.execPath && Array.isArray(args) && args[0] === "--test") fs.appendFileSync(process.env.BM_TEST_ARGS_LOG, JSON.stringify(args) + "\\\\n");',
+      '  return realSpawn(cmd, args, opts);',
+      '}',
+      'export default cp;',
+    ].join('\\n');
+    return { url: 'data:text/javascript,' + encodeURIComponent(src), shortCircuit: true };
+  }
+  return next(specifier, context);
+}
+`;
+
+test('#863：tests/native/suite.json 声明的文件级超时被总入口读到并传给了 node --test（--test-timeout 小于 600 秒整组时限，整组时限没有放宽，没有 --test-force-exit）', async t => {
+  const native = discover(REPO).find(s => s.id === 'native:node');
+  assert.ok(native?.files.length, '仓库里应有 native:node 测试组');
+  assert.equal(native.configError, null, String(native?.configError));
+  const sec = native.config.testTimeoutSec;
+  assert.ok(Number.isInteger(sec) && sec > 0, `testTimeoutSec 应是正整数，现在是 ${sec}`);
+  assert.ok(sec * 1000 < 600000, `文件级时限 ${sec} 秒必须小于 600 秒整组时限`);
+  assert.ok(native.config.timeoutSec === undefined || native.config.timeoutSec <= 600, '不得放宽 600 秒整组时限');
+
+  // 仓库里这份 suite.json 原样放进临时仓库：总入口起 node --test 时的参数里要有 --test-timeout=<毫秒>
+  const suiteJson = fs.readFileSync(path.join(REPO, 'tests/native/suite.json'), 'utf8');
+  const hook = 'tests/native/spawn-log-hook.mjs';   // 不是测试文件（不以 .test.mjs 结尾），不会被当成测试跑
+  const { root, cleanup } = makeRepo({ 'tests/native/suite.json': suiteJson, 'tests/native/a.test.mjs': PASS_NODE });
+  t.after(cleanup);
+  fs.writeFileSync(path.join(root, hook), SPAWN_LOG_HOOK);
+  const log = path.join(root, 'node-test-args.log');
+  // --import 收的是 ES module 说明符：Windows 上直接给 C:\… 会被当成 c: 协议，node 启动时就报 ERR_UNSUPPORTED_ESM_URL_SCHEME。
+  // 文件 URL 在盘符路径与带空格的临时目录下都能用
+  const preload = pathToFileURL(path.join(root, hook)).href;
+  const r = await runNode(RUN_TESTS, ['--root', root, '--only', 'native', '--json'], { env: { NODE_OPTIONS: `--import=${preload}`, BM_TEST_ARGS_LOG: log } });
+  assert.equal(r.code, 0, r.stderr);
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(calls.length, 1, `应恰好起一个 node --test：${JSON.stringify(calls)}`);
+  assert.ok(calls[0].includes(`--test-timeout=${sec * 1000}`), `node --test 的参数里应有 --test-timeout=${sec * 1000}：${calls[0].join(' ')}`);
+  assert.ok(!calls[0].some(a => a.includes('force-exit')), `不得加 --test-force-exit（会掩盖没关的句柄）：${calls[0].join(' ')}`);
+});
+
+// 文件级时限（--test-timeout）用的不收尾夹具，与上面的 HANG 不同：挂起的测试体里那个 setInterval 在 t.signal 上被清理。
+// 没有时限时它同样永远不收尾（ref 着的计时器让进程一直活着）；有时限时测试被取消，abort 一到就放掉句柄，文件进程退出 1。
+// 不能照搬 HANG：Node 24 的 --test-timeout 只取消挂起的测试，文件进程里还握着 ref 的 setInterval 时不会退出（Node 22 会退出 1），
+// 那样这个用例自己会挂到 60 秒看门狗。真有文件握着句柄不退，由整组 run() 的时限与发信号之前的快照兜底，不加 --test-force-exit
+const STALL = `import test from 'node:test';\nimport fs from 'node:fs';\ntest('不收尾', async t => {\n  fs.writeFileSync(process.env.BM_PIDFILE, String(process.pid));\n  const timer = setInterval(() => {}, 1000);\n  t.signal.addEventListener('abort', () => clearInterval(timer));\n  await new Promise(resolve => t.signal.addEventListener('abort', resolve));\n});\n`;
+
+test('#863：并发阶段里一个文件不收尾时，文件级时限让它按文件名报红、排在后面的文件照常跑完，不再拖到整组超时', async t => {
+  // 临时仓库沿用 native 域的形状，只把时限缩到 2 秒，这个用例才跑得快
+  const files = { 'tests/native/suite.json': JSON.stringify({ testTimeoutSec: 2 }), 'tests/native/00-hang.test.mjs': STALL };
+  for (let i = 1; i <= 8; i++) files[`tests/native/${String(i).padStart(2, '0')}-pass.test.mjs`] = PASS_NODE;
+  const { root, cleanup } = makeRepo(files);
+  t.after(cleanup);
+  const pidFile = path.join(root, 'pid.txt');
+  const r = await runNode(RUN_TESTS, ['--root', root, '--only', 'native', '--parallel', '--json'], { env: { BM_PIDFILE: pidFile }, timeoutMs: 60000 });
+  assert.equal(r.code, 1, `应是测试失败（exit 1）而不是整组超时（exit 124）：${r.stderr}`);
+  assert.equal(r.json.error.code, 'TESTS_FAILED');
+  const s = r.json.suites[0];
+  assert.equal(s.status, 'fail');
+  assert.equal(s.counts.pass, 16, `排在后面的 8 个文件要照常跑完：${JSON.stringify(s.counts)}`);
+  // Node 22 报的是文件级条目（名字就是文件路径），Node 24 报的是挂起的那条测试（文件在 location 里）：两代都要点到 00-hang.test.mjs
+  assert.ok(s.failures.some(f => /timed out after 2000ms/.test(f.message) && /00-hang\.test\.mjs/.test(`${f.name} ${f.location ?? ''}`)), `卡住的文件要点名到：${JSON.stringify(s.failures)}`);
+  const pid = +fs.readFileSync(pidFile, 'utf8');
+  assert.ok(await waitFor(() => !alive(pid), 10000), `卡住的测试进程 ${pid} 仍在`);
+});
+
+// 收尾清进程用的两个小函数。进程号文件里读不出正整数（没有这个文件、是空的、0、负数、小数、乱码）时交回 null：POSIX 上
+// process.kill(0, 信号) 是给调用者所在的整个进程组发信号，SIGKILL 会把测试自己这一组全部带走，所以 0 绝不能走到 kill 上
+const pidOfFile = f => {
+  try {
+    const pid = Number(fs.readFileSync(f, 'utf8').trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch { return null; }
+};
+// 只对正整数进程号发 SIGKILL：进程号不对时什么都不发，交回 false；进程已经不在（kill 抛错）也交回 false、不往外抛，
+// 收尾里排在后面的清理（删临时目录）不会被跳过
+const killByPid = pid => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 'SIGKILL'); return true; } catch { return false; }
+};
+
+test('收尾清进程：进程号文件读不到、是空的或是 0、负数、乱码时都不发信号，只对正整数进程号发（kill(0) 会打死测试自己这一组）', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pid-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, body); return f; };
+  const badFiles = [path.join(dir, 'missing.pid'), write('empty.pid', ''), write('zero.pid', '0'), write('neg.pid', '-5'), write('junk.pid', 'abc'), write('float.pid', '12.5')];
+  for (const f of badFiles) assert.equal(pidOfFile(f), null, `读不出正整数应交回 null：${f}`);
+  assert.equal(pidOfFile(write('good.pid', ' 4242\n')), 4242);
+  // 下面全程同步，替身接住本进程所有的 process.kill。进程号取系统里不可能有的（比 pid_max 还大）：万一替身没接住，
+  // 发出去也只会查无此进程，不会误伤真进程
+  const realKill = process.kill;
+  const sent = [];
+  t.mock.method(process, 'kill', (pid, signal) => { sent.push([pid, signal]); if (pid === 2147483646) throw new Error('查无此进程'); });
+  assert.notEqual(process.kill, realKill, '替身没有接住 process.kill');
+  for (const pid of [0, -5, null, NaN, '4242', 1.5, undefined, ...badFiles.map(pidOfFile)]) assert.equal(killByPid(pid), false, `不该给 ${pid} 发信号`);
+  assert.deepEqual(sent, []);
+  assert.equal(killByPid(2147483647), true);
+  assert.equal(killByPid(2147483646), false, '进程已经不在（kill 抛错）：交回 false，不往外抛');
+  assert.deepEqual(sent, [[2147483647, 'SIGKILL'], [2147483646, 'SIGKILL']]);
+});
+
+test('run：超时发信号之前先记下进程组里还活着的进程（首领与孙进程的进程号、命令行都有），之后整棵树照常被清掉', { skip: WIN && 'Windows 没有进程组，也不采集', timeout: 60000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-run-snapshot-'));
+  const leaderPidFile = path.join(dir, 'leader.pid');
+  const gcPidFile = path.join(dir, 'grandchild.pid');
+  // 命令行开头的记号：快照里每个进程的命令行有长度上限，记号放在最前面才不会被截掉
+  const MARK = `/*BM_TREE_PROBE_${process.pid}*/`;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  // 用真时钟等就绪与看门狗；run() 自己的超时计时器走假时钟（见下），不与子进程冷启动赛跑
+  const waitReal = (pred, ms = 15_000) => new Promise((resolve) => {
+    if (pred()) { resolve(true); return; }
+    const deadline = Date.now() + ms;
+    const poll = () => {
+      if (pred()) { resolve(true); return; }
+      if (Date.now() >= deadline) { resolve(false); return; }
+      realSetTimeout(poll, 15);
+    };
+    realSetTimeout(poll, 15);
+  });
+  const withRealWatchdog = (promise, ms, message) => {
+    let timer = null;
+    const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
+  };
+  t.after(() => {
+    t.mock.timers.reset();
+    for (const pid of [pidOfFile(leaderPidFile), pidOfFile(gcPidFile)]) killByPid(pid);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  // 孙进程与首领同一个进程组、继承标准输出（握着管道）、不理 SIGTERM、一直不退出；首领收到 SIGTERM 就退出
+  const grandchild = `${MARK} process.on('SIGTERM', () => {}); const fs = require('node:fs'); const tmp = process.env.BM_PIDFILE + '.tmp'; fs.writeFileSync(tmp, String(process.pid)); fs.renameSync(tmp, process.env.BM_PIDFILE); setInterval(() => {}, 1000);`;
+  const leader = `${MARK} const { spawn } = require('node:child_process'); const fs = require('node:fs'); const tmp = process.env.BM_LEADER_PIDFILE + '.tmp'; fs.writeFileSync(tmp, String(process.pid)); fs.renameSync(tmp, process.env.BM_LEADER_PIDFILE); spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'inherit'] }); setInterval(() => {}, 1000);`;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runPromise = run(process.execPath, ['-e', leader], {
+    env: { ...process.env, BM_LEADER_PIDFILE: leaderPidFile, BM_PIDFILE: gcPidFile },
+    timeoutMs: 1000, stdout: 'capture', stderr: 'capture',   // 超时计时器走假时钟：首领与孙进程都就绪之后才确定性触发，1000 不是与冷启动赛跑的阈值
+  });
+  assert.equal(await waitReal(() => fs.existsSync(leaderPidFile) && fs.existsSync(gcPidFile)), true, '首领与孙进程应在就绪等待内写出进程号');
+  const leaderPid = pidOfFile(leaderPidFile), gcPid = pidOfFile(gcPidFile);
+  assert.ok(leaderPid && gcPid, `首领与孙进程的进程号文件里应是正整数：${leaderPid}、${gcPid}`);
+  assert.equal(alive(leaderPid), true); assert.equal(alive(gcPid), true);
+  t.mock.timers.tick(1000);
+  const r = await withRealWatchdog(runPromise, 15_000, '发信号之后 run() 未按超时结算');
+  assert.equal(r.timedOut, true);
+  const snapshot = r.stderr;
+  assert.match(snapshot, /超时：发信号之前进程组 \d+ 里还活着 2 个进程/, snapshot);
+  const mark = MARK.replace(/[*/]/g, '\\$&');
+  assert.match(snapshot, new RegExp(`^ {2} *${leaderPid} +\\d+ +\\S+ +首领 .*${mark}`, 'm'), snapshot);
+  assert.match(snapshot, new RegExp(`^ {2} *${gcPid} +${leaderPid} +\\S+ +.*${mark}`, 'm'), snapshot);
+  assert.ok(await waitReal(() => !alive(leaderPid) && !alive(gcPid), 10_000), `首领 ${leaderPid} 或孙进程 ${gcPid} 还在`);
+});
+
+test('processGroupSnapshot：Windows 与无效的进程组号交回空串；只列这一组的进程、按进程号升序、标出首领、行数与命令行有上限；/proc 读不到时改用 ps 的全表', async t => {
+  assert.equal(processGroupSnapshot(4242, { platform: 'win32' }), '');
+  assert.equal(processGroupSnapshot(0, { platform: 'linux' }), '');
+  assert.equal(processGroupSnapshot(-1, { platform: 'linux' }), '');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-proc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // /proc/<pid>/stat：进程号 (comm) 状态 父进程号 进程组号 ……；cmdline 的参数以 NUL 分隔
+  const proc = (pid, { pgrp = 4242, comm = 'node', cmd = null } = {}) => {
+    fs.mkdirSync(path.join(dir, String(pid)));
+    fs.writeFileSync(path.join(dir, String(pid), 'stat'), `${pid} (${comm}) S 1 ${pgrp} ${pgrp} 0 -1 4194560 100 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0\n`);
+    if (cmd != null) fs.writeFileSync(path.join(dir, String(pid), 'cmdline'), cmd);
+  };
+  proc(4242, { cmd: '/usr/bin/node\0--test\0foo.test.mjs\0' });
+  proc(77, { comm: 'kworker/0:1' });                                      // 没有命令行（内核线程、僵尸进程）：用 comm
+  proc(501, { cmd: `node\0-e\0${'x'.repeat(900)}\ny\n\0` });               // 命令行压成一行并截断：8 个字符之后只剩 152 个 x
+  proc(600, { pgrp: 9999, cmd: 'other-group\0' });                        // 别的进程组，不列
+  fs.mkdirSync(path.join(dir, 'self'));                                   // 非数字条目跳过
+  const text = processGroupSnapshot(4242, { platform: 'linux', procRoot: dir });
+  const rows = text.split('\n').filter(l => /^ {2} *\d/.test(l));
+  assert.equal(rows.length, 3, text);
+  assert.match(rows[0], /^ {2} *77 +1 +\S+ {10}\[kworker\/0:1\]$/);
+  assert.match(rows[1], /^ {2} *501 +1 +\S+ {10}node -e x{152}$/);          // 按进程号升序：77、501、4242
+  assert.match(rows[2], /^ {2} *4242 +1 +\S+ +首领 \/usr\/bin\/node --test foo\.test\.mjs$/);
+  assert.equal(processGroupSnapshot(9998, { platform: 'linux', procRoot: dir }), '', '组里没有进程时交回空串');
+  // 行数上限：组里的进程比上限多 13 个，只列前 SNAPSHOT_MAX_LINES 个，其余报个数
+  for (let i = 0; i < SNAPSHOT_MAX_LINES + 10; i++) proc(10000 + i);
+  const many = processGroupSnapshot(4242, { platform: 'linux', procRoot: dir });
+  assert.equal(many.split('\n').filter(l => /^ {2} *\d/.test(l)).length, SNAPSHOT_MAX_LINES);
+  assert.match(many, /另有 13 个没列出/);
+  assert.ok(many.length <= 8 * 1024, `输出要有上限：${many.length}`);
+  // /proc 读不到（没挂载）：Linux 与 macOS 都改用 ps 的全表，按进程组号筛；ps 不在、超时、读不出都交回空串
+  const ps = () => ({ status: 0, stdout: '   1     0     1 Ss init\n  10     1     7 S node --test a.test.mjs\n  11    10     7 S ffmpeg -i a.png\n  12     1     8 S other\n' });
+  for (const platform of ['linux', 'darwin']) {
+    const viaPs = processGroupSnapshot(7, { platform, procRoot: path.join(dir, 'no-proc'), exec: ps });
+    assert.match(viaPs, /进程组 7 里还活着 2 个进程/);
+    assert.match(viaPs, /ffmpeg -i a\.png/);
+    assert.ok(!viaPs.includes('other'), viaPs);
+    assert.equal(processGroupSnapshot(7, { platform, procRoot: path.join(dir, 'no-proc'), exec: () => ({ error: new Error('ENOENT'), status: null }) }), '');
+    assert.equal(processGroupSnapshot(7, { platform, procRoot: path.join(dir, 'no-proc'), exec: () => { throw new Error('没有 ps'); } }), '');
+  }
 });
 
 test('Python 探测：BEIMING_PYTHON 优先于 BEIMING_PY，显式变量或损坏 .venv 不静默回退', { skip: !python() && '没有 Python' }, async t => {

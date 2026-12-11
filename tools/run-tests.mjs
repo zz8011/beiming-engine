@@ -32,7 +32,7 @@
 //
 // 退出码（附录 C1）：0 全部通过（跳过不算失败）；1 有测试失败；2 用法错误；3 环境缺失（Node < 22、要跑 Python 却找不到解释器、
 //   --require 的能力缺失、测试因缺第三方依赖而导入失败——npm 包没装或 Python 解释器缺 requirements 里的模块）；
-//   4 一个测试也没发现；124 某一域超时（已结束整棵进程树）；130 / 143 收到 SIGINT / SIGTERM（已清理）。
+//   4 一个测试也没发现；124 某一域超时（发信号之前先打印这一组还活着的进程，再结束整棵进程树）；130 / 143 收到 SIGINT / SIGTERM（已清理）。
 //   同时有几类问题时取最重的：3 > 124 > 1（与 tools/check-all.mjs 一致：环境不全时其余结果不可信）。
 // 在 GitHub Actions 里（GITHUB_ACTIONS=true）另写失败注解和 $GITHUB_STEP_SUMMARY 汇总表。
 //
@@ -174,6 +174,63 @@ export function killTree(child, signal = 'SIGTERM') {
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* 已退出 */ } }
 }
 
+// 超时强杀前的进程树快照（#863）：node --test 的并发阶段挂住时，日志里只看得到「若干文件没出结果」，分不清卡在哪个测试文件、
+// 哪个外部命令上。run() 在发第一个信号之前调用它，把这一组里还活着的进程列一遍（进程号、父进程号、状态、命令行）。
+//   Linux 直接读 /proc（不依赖 ps，精简镜像里也读得到）；别的 POSIX 用 ps 列全表再按进程组号筛；Windows 没有进程组，交回空串。
+//   同步采集但严格有界：每个进程只读 /proc/<pid>/stat 与 cmdline 两个小文件，ps 带 2 秒硬超时，条数与输出行数、字符数都有上限；
+//   读不到、读失败一律交回空串，不影响超时结算，不留句柄。进程组号无效或组里已经没有进程时也交回空串
+export const SNAPSHOT_MAX_LINES = 40;
+const SNAPSHOT_MAX_CHARS = 8 * 1024, SNAPSHOT_MAX_PROCS = 20000, SNAPSHOT_CMD_WIDTH = 160;
+const oneLine = (s, width) => String(s).replace(/\s+/g, ' ').trim().slice(0, width);
+
+// Linux：/proc 里属于进程组 pgid 的进程。/proc 读不到（没挂载）交回 null，让调用方改走 ps
+function procGroup(pgid, procRoot) {
+  let names;
+  try { names = fs.readdirSync(procRoot); } catch { return null; }
+  const out = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    if (out.length >= SNAPSHOT_MAX_PROCS) break;
+    let stat;
+    try { stat = fs.readFileSync(`${procRoot}/${name}/stat`, 'utf8'); } catch { continue; }   // 已退出或无权读
+    // comm 包在一对括号里，里面可以有空白和括号：从最后一个右括号之后按空白切，依次是 state、ppid、pgrp …
+    const open = stat.indexOf('('), close = stat.lastIndexOf(')');
+    const [state, ppid, pgrp] = close < 0 ? [] : stat.slice(close + 2).split(' ');
+    if (Number(pgrp) !== pgid) continue;
+    let cmd = '';
+    try { cmd = fs.readFileSync(`${procRoot}/${name}/cmdline`, 'utf8').split('\0').filter(Boolean).join(' '); } catch { /* 没有命令行可读 */ }
+    out.push({ pid: Number(name), ppid: Number(ppid), state, cmd: oneLine(cmd, SNAPSHOT_CMD_WIDTH) || `[${stat.slice(open + 1, close)}]` });
+  }
+  return out;
+}
+
+// macOS 等没有 /proc 的 POSIX：ps 列全表（进程号、父进程号、进程组号、状态、命令行），按进程组号筛。ps 不在、超时或读不出都交回空数组
+function psGroup(pgid, exec) {
+  const r = exec('ps', ['-axo', 'pid=,ppid=,pgid=,stat=,args='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  if (r.error || r.status !== 0 || typeof r.stdout !== 'string') return [];
+  const out = [];
+  for (const line of r.stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (m && Number(m[3]) === pgid) out.push({ pid: Number(m[1]), ppid: Number(m[2]), state: m[4], cmd: oneLine(m[5], SNAPSHOT_CMD_WIDTH) });
+  }
+  return out;
+}
+
+// → 一段以换行结尾、行数与字符数有上限的文本；没有可报的（Windows、进程组号无效、组已空、读不到）交回空串。
+// 测试可以注入 platform、procRoot（假的 /proc 目录）与 exec（ps 的替身）
+export function processGroupSnapshot(pgid, { platform = process.platform, procRoot = '/proc', exec = spawnSync } = {}) {
+  if (platform === 'win32' || !Number.isInteger(pgid) || pgid <= 0) return '';
+  try {
+    const list = (platform === 'linux' ? procGroup(pgid, procRoot) : null) ?? psGroup(pgid, exec);
+    if (!list.length) return '';
+    list.sort((a, b) => a.pid - b.pid);
+    const lines = list.slice(0, SNAPSHOT_MAX_LINES).map(p => `  ${String(p.pid).padStart(7)} ${String(p.ppid).padStart(7)} ${String(p.state).padEnd(5)}${p.pid === pgid ? ' 首领' : '     '} ${p.cmd}`);
+    while (lines.length > 1 && lines.join('\n').length > SNAPSHOT_MAX_CHARS) lines.pop();
+    const rest = list.length - lines.length;
+    return `\n⚠ 超时：发信号之前进程组 ${pgid} 里还活着 ${list.length} 个进程（进程号 父进程号 状态 命令；首领的子进程对应各个测试文件，再往外是它们启动的外部命令）\n${lines.join('\n')}\n${rest > 0 ? `  ……另有 ${rest} 个没列出\n` : ''}`;
+  } catch { return ''; }
+}
+
 // 启动子进程并等它结束。opts：cwd、env、timeoutMs、stdout / stderr（'pipe' 捕获并转发到本进程 stderr，'capture' 只捕获，
 // 'inherit' 直通，'ignore'）、input。返回 { code, signal, timedOut, stdout, stderr, durationMs, error }
 export function run(cmd, args, opts = {}) {
@@ -224,7 +281,13 @@ export function run(cmd, args, opts = {}) {
     };
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        timedOut = true; killGroup('SIGTERM');
+        timedOut = true;
+        // 先记下这一组里还活着的进程再发信号（发过之后就查不到了），见 processGroupSnapshot。--parallel 的捕获模式下随这一组的输出
+        // 一起打出，其余模式直接写 stderr；采不到或没采到都不影响后面的超时结算
+        let snapshot = '';
+        try { snapshot = processGroupSnapshot(child.pid); } catch { /* 诊断采不到不影响超时结算 */ }
+        if (snapshot) { if (stderr === 'capture') err.push(Buffer.from(snapshot)); else process.stderr.write(snapshot); }
+        killGroup('SIGTERM');
         hard = setTimeout(() => { graceOver = true; killGroup('SIGKILL'); forceClose(); }, 3000);
       }, timeoutMs);
     }
