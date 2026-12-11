@@ -15,7 +15,7 @@ export const ACTIVE_SOURCE_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:list|sources)
 const PERM_ERROR_CODES = new Set(['EACCES', 'EPERM']);
 const SYMLINK_OPEN_ERROR_CODES = new Set(['ELOOP', 'EMLINK']);
 // 仅忽略底层文件系统不支持 chown 的错误；EPERM/EACCES 属于属主恢复失败，必须抛错回滚并保持原文件不变
-const CHOWN_IGNORABLE_CODES = new Set(['ENOSYS', 'ENOTSUP', 'EINVAL']);
+const CHOWN_IGNORABLE_CODES = new Set(['ENOSYS', 'ENOTSUP']);
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 

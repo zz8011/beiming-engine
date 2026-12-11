@@ -3770,10 +3770,12 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
               ...gitEnv,
               WORKFLOW_SHA: workflowSha,
               GH_TOKEN: '',
+              GITHUB_SERVER_URL: anonServer.baseUrl,
               RUNNER_TEMP: runnerTempAnon,
             },
           });
           assert.equal(anonPrepRes.status, 0, `无 GH_TOKEN 匿名公开远端回退拉取实跑应退出 0，stderr=${anonPrepRes.stderr}`);
+          assert.ok(anonServer.seenAuthHeaders.length >= 1, '无 GH_TOKEN 匿名分支必须实际向远端发送 HTTP 请求');
           for (const header of anonServer.seenAuthHeaders) {
             assert.equal(header, '', '匿名回退分支不得发送任何 AUTHORIZATION 认证头');
           }
@@ -3838,8 +3840,8 @@ test('clean-microsoft-apt-sources：非 --sudo 清理混合源时 fchownSync 返
     '',
   ].join('\n');
   try {
-    // 1) 确定性 stub 覆盖 EPERM 与 EACCES（不依赖 root/非 root 运行身份）
-    for (const errCode of ['EPERM', 'EACCES']) {
+    // 1) 确定性 stub 覆盖 EPERM、EACCES 与 EINVAL（不依赖 root/非 root 运行身份）
+    for (const errCode of ['EPERM', 'EACCES', 'EINVAL']) {
       const aptDir = path.join(tmp, `dir-${errCode.toLowerCase()}`);
       fs.mkdirSync(aptDir, { recursive: true });
       const mixedPath = path.join(aptDir, 'mixed-foreign-owner.list');
