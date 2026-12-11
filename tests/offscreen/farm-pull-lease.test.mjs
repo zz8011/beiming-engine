@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import timers from 'node:timers';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,10 @@ import { FFMPEG } from '../../engine/render/lib/ffmpeg.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FARM = path.join(ROOT, 'tools/offscreen/farm.mjs');
+// 模块加载时即为真实定时器：假时钟 enable 会改写 node:timers 模块的 setTimeout/clearTimeout（http.request 内部经它调度 socket 定时器），
+// 单测里在 enable 后立即把这两个还原成真实实现，避免底层 I/O 定时器污染假时钟队列。
+const realNodeSetTimeout = timers.setTimeout;
+const realNodeClearTimeout = timers.clearTimeout;
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-farm-pl-'));
 const sha256Buf = (buf) => createHash('sha256').update(buf).digest('hex');
 const ffmpegOk = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).status === 0;
@@ -773,55 +778,119 @@ test('P2 回归（complete 在途预算触顶）：maxWallMs 在 client.complete
 test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs 时立即自重排续租不丢 tick，维持单在途、一次完成且零残留 timer', async (t) => {
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  let now = 2_000_000;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const withRealWatchdog = (promise, ms, message) => {
+    let timer = null;
+    const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
+  };
+  const LEASE_MS = 50_000;
+  const HEARTBEAT_MS = 15_000;
+  const SLOW_RTT = 21_000; // > heartbeatMs：旧 setInterval 丢 tick 后必断租；自重排 setTimeout 立即 scheduleHb(0) 稳定续租
+  const clock = { now: 2_000_000 };
   const reaped = [];
+  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
   const farmSrv = await createPullLeaseFarmServer({
     queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
-    clock: () => now, defaultLeaseMs: 500, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
+    clock: () => clock.now, defaultLeaseMs: LEASE_MS, maxAttempts: 2, onReap: (ev) => reaped.push(ev),
   });
-  t.after(() => farmSrv.close());
-  // 注入 210ms 心跳延迟（> heartbeatMs=150，旧 setInterval 丢 tick 后 150+300+210=660 > leaseMs=500 必断租；自重排 setTimeout 在 360+210=570 < 650 稳定续租）
-  let inFlight = 0, peakInFlight = 0;
-  const pendingProxyReqs = new Set();
-  const proxy = http.createServer(async (req, res) => {
-    const done = Promise.withResolvers();
-    pendingProxyReqs.add(done.promise);
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    const body = chunks.length ? Buffer.concat(chunks) : undefined;
-    const isHb = req.method === 'POST' && /\/leases\/[^/]+\/heartbeat$/.test(req.url || '');
-    if (isHb) {
+  t.after(() => farmSrv.close().catch(() => {}));
+
+  // 冻结 setTimeout：worker/scheduler 的 setTimeout 全部由假时钟驱动；AbortSignal.timeout 走真实定时器不受影响
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // 恢复 node:timers 模块的真实 setTimeout/clearTimeout：http.request 内部经 require('timers').setTimeout 调度 socket 定时器，
+  // 若保留假时钟，跨用例残留的旧 timer 对象会带着过期的 priorityQueuePosition 在本用例被误清，把假时钟优先级队列打乱。
+  // 生产代码（sleep/armDeadline/scheduleHb）用的是裸 globalThis.setTimeout，仍是假时钟；只有底层 I/O 定时器走真实时钟。
+  timers.setTimeout = realNodeSetTimeout;
+  timers.clearTimeout = realNodeClearTimeout;
+  const origPerfNow = performance.now;
+  performance.now = () => clock.now;
+  const origFetch = globalThis.fetch;
+  // 用 node:http 直连绕开 undici：假时钟大步推进期间不让底层 I/O 触碰假时钟队列，确保调度器轮询能被确定性 tick 结算。
+  const fetchViaHttp = (urlStr, init = {}) => new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const headers = { ...(init.headers ?? {}) };
+    const req = http.request(parsed, { method: init.method ?? 'GET', headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const respHeaders = {};
+        for (const k of Object.keys(res.headers)) respHeaders[k] = Array.isArray(res.headers[k]) ? res.headers[k].join(', ') : res.headers[k];
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, statusText: res.statusMessage, headers: respHeaders }));
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (init.signal) {
+      if (init.signal.aborted) { req.destroy(); reject(init.signal.reason ?? new Error('aborted')); return; }
+      init.signal.addEventListener('abort', () => req.destroy(new Error('aborted')), { once: true });
+    }
+    if (init.body != null) req.write(init.body);
+    req.end();
+  });
+  let inFlight = 0, peakInFlight = 0, heartbeats = 0, stopGating = false;
+  const gates = [];
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : (input?.url ?? '');
+    // 心跳先挂上纯内存门闩，绝不进入 undici：假时钟大步推进期间零真实 HTTP 在飞
+    if (!stopGating && /\/pull-lease\/v0\.1\/leases\/[^/]+\/heartbeat$/.test(url)) {
+      const gate = Promise.withResolvers();
+      gates.push(gate);
       peakInFlight = Math.max(peakInFlight, ++inFlight);
-      await new Promise((r) => { const timer = setTimeout(r, 210); timer.unref?.(); });
-    }
-    try {
-      const headers = {};
-      for (const k of ['authorization', 'content-type', 'accept', 'x-lease-id', 'x-shard-sha256']) {
-        if (req.headers[k]) headers[k] = req.headers[k];
+      try {
+        await gate.promise;
+      } finally {
+        inFlight--;
       }
-      const up = await fetch(`${farmSrv.url}${req.url}`, { method: req.method, headers, body });
-      const text = await up.text();
-      if (!res.writableEnded && !res.destroyed) {
-        res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json', 'content-length': Buffer.byteLength(text) });
-        res.end(text);
-      }
-    } catch {
-      if (!res.writableEnded && !res.destroyed) res.destroy();
-    } finally {
-      if (isHb) inFlight--;
-      done.resolve();
-      pendingProxyReqs.delete(done.promise);
     }
-  });
-  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => { proxy.closeIdleConnections?.(); proxy.close(r); proxy.closeAllConnections?.(); }));
-  let heartbeats = 0, releaseRender = null;
+    return fetchViaHttp(url, init);
+  };
+  const restoreMocks = () => {
+    globalThis.fetch = origFetch;
+    performance.now = origPerfNow;
+    t.mock.timers.reset();
+  };
+  t.after(restoreMocks);
+
+  // 防御跨用例残留：其他用例（如 P2 complete）经 undici keep-alive 用裸 globalThis.setTimeout 创建的旧假时钟 timer，
+  // 会带着过期的 priorityQueuePosition 在本用例被裸 clearTimeout 误清，把假时钟优先级队列打乱（重复 id 即两实例混叠的证据）。
+  // 这里只让本用例经裸 setTimeout 创建的假时钟 timer 走假时钟 clearTimeout，外来 timer 一律忽略（它们已随上个用例 reset 失效）；
+  // 同时用计数器把「零残留假时钟 timer」变成可断言的硬约束（生产 finally 漏清时计数不为 0）。
+  const ownTimers = new WeakSet();
+  let mockTimersOutstanding = 0;
+  const mockSetTimeout = globalThis.setTimeout;
+  const mockClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = function (cb, delay, ...args) {
+    let tm;
+    tm = mockSetTimeout(function (...a) {
+      ownTimers.delete(tm);
+      mockTimersOutstanding--;
+      return cb(...a);
+    }, delay, ...args);
+    ownTimers.add(tm);
+    mockTimersOutstanding++;
+    return tm;
+  };
+  globalThis.clearTimeout = function (tm) {
+    if (tm && !ownTimers.has(tm)) return;
+    ownTimers.delete(tm);
+    mockTimersOutstanding--;
+    return mockClearTimeout(tm);
+  };
+
+  let releaseRender = null;
   const renderDoneP = new Promise((r) => { releaseRender = r; });
-  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  let execSignal = null, markClaimed = null;
+  const claimedP = new Promise((r) => { markClaimed = r; });
+  const hbDoneResolvers = [];
+  // 先起调度器（同步入队），再起 worker，避免 worker 首轮 claim 空转需要假时钟 tick 才能重试
+  const sched = schedulePullLeaseShards({ server: farmSrv, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: LEASE_MS, retries: 1, pollMs: 40, farmTimeoutMs: 15_000 });
   const wp = runPullLeaseWorker({
-    baseUrl: `http://127.0.0.1:${proxy.address().port}`, authToken: farmSrv.authToken, workerId: 'node-slow-hb',
-    leaseMs: 500, heartbeatMs: 150, pollMs: 20, idleExitMs: 2000,
+    baseUrl: farmSrv.url, authToken: farmSrv.authToken, workerId: 'node-slow-hb',
+    leaseMs: LEASE_MS, heartbeatMs: HEARTBEAT_MS, pollMs: 20, idleExitMs: 2000,
     executor: async (payload, ctx) => {
+      execSignal = ctx.signal;
       await new Promise((res, rej) => {
         if (ctx.signal?.aborted) return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
         const onAbort = () => rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' }));
@@ -831,24 +900,55 @@ test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs �
       return fakeExecutor()(payload, ctx);
     },
     onEvent: (ev) => {
-      if (ev.type === 'claimed') now += 250;
-      if (ev.type === 'heartbeat') {
-        heartbeats++;
-        now += 300;
-        if (heartbeats >= 3) releaseRender();
-      }
+      if (ev.type === 'claimed') markClaimed();
+      if (ev.type === 'heartbeat') { heartbeats++; hbDoneResolvers.shift()?.(); }
     },
   });
-  const results = await schedulePullLeaseShards({ server: farmSrv, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: 500, retries: 1, pollMs: 40, farmTimeoutMs: 15_000 });
-  await wp;
-  await Promise.all([...pendingProxyReqs]);
-  await new Promise((r) => setImmediate(r));
-  const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
-  assert.equal(results[0].ok, true);
-  assert.equal(results[0].attempts, 1, '慢心跳自重排不得丢 tick 导致租约过期重派');
-  assert.equal(reaped.length, 0);
-  assert.equal(peakInFlight, 1, '全程只允许单在途心跳');
-  assert.equal(inFlight, 0);
-  assert.ok(heartbeats >= 3, `应至少续租 3 次，实测 ${heartbeats}`);
-  assert.ok(timeoutsAfter <= timeoutsBefore, `结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+
+  try {
+    await withRealWatchdog(claimedP, 10_000, 'worker 应在限定时间内抢单进入执行器');
+    assert.equal(execSignal.aborted, false, '协调器在线时执行器不得被提前中止');
+    const advance = (ms) => { clock.now += ms; t.mock.timers.tick(ms); };
+    // 3 轮慢心跳：tick 触发 scheduleHb → 大步推进 21_000 模拟心跳 RTT 跨越 heartbeatMs → 放行门闩真实续租
+    for (let round = 0; round < 3; round++) {
+      const hbDone = new Promise((r) => hbDoneResolvers.push(r));
+      t.mock.timers.tick(round === 0 ? HEARTBEAT_MS : 1);
+      assert.equal(gates.length, round + 1, `第 ${round + 1} 轮心跳应已挂上内存门闩`);
+      assert.equal(execSignal.aborted, false, '推进假时钟前执行器不得被中止');
+      advance(SLOW_RTT);
+      assert.equal(peakInFlight, 1, '全程只允许单在途心跳');
+      assert.equal(execSignal.aborted, false, '慢心跳跨越 heartbeatMs 时本地截止守卫不得误中止执行器');
+      gates[round].resolve();
+      await withRealWatchdog(hbDone, 10_000, `第 ${round + 1} 轮心跳真实续租未完成`);
+      assert.equal(inFlight, 0, '门闩放行后真实续租完成应在途归零');
+    }
+    assert.ok(heartbeats >= 3, `应至少续租 3 次，实测 ${heartbeats}`);
+    assert.equal(reaped.length, 0, '慢心跳自重排期间不得触发租约回收');
+    stopGating = true;
+    releaseRender();
+    await withRealWatchdog(wp, 10_000, '释放渲染后 worker 应在限定时间内完成切片');
+    // 假时钟下逐步推进调度器轮询直到结果结算（tick 只触发定时器，微任务与真实 I/O 在 tick 返回后结算）
+    let schedResult = null, schedError = null;
+    sched.then((r) => { schedResult = r; }, (e) => { schedError = e; });
+    const settleDeadline = Date.now() + 10_000;
+    while (schedResult === null && schedError === null) {
+      t.mock.timers.tick(50);
+      await new Promise((r) => setImmediate(r));
+      if (Date.now() > settleDeadline) throw new Error('调度器未在假时钟推进下结算');
+    }
+    if (schedError) throw schedError;
+    const results = schedResult;
+    assert.equal(mockTimersOutstanding, 0, '结算后不得残留假时钟 timer（生产 finally 漏清会在此暴露）');
+    // 恢复真实定时器后再校验零残留 timer
+    restoreMocks();
+    const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    assert.equal(results[0].ok, true);
+    assert.equal(results[0].attempts, 1, '慢心跳自重排不得丢 tick 导致租约过期重派');
+    assert.equal(reaped.length, 0);
+    assert.equal(peakInFlight, 1, '全程只允许单在途心跳');
+    assert.equal(inFlight, 0, '结束后无在途心跳');
+    assert.ok(timeoutsAfter <= timeoutsBefore, `结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+  } finally {
+    restoreMocks();
+  }
 });
