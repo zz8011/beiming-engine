@@ -543,10 +543,10 @@ class HungCheck:
             return "ALL_OK\n", ""
         raise subprocess.TimeoutExpired("node", timeout)
     poll = lambda self: self.returncode
-    kill = lambda self: None
+    kill = lambda self: trace.append("kill")
 
 class FakeSubprocess:
-    """subprocess 桩：Popen 换成 HungCheck，其余（含真 git 用的 run）转给真模块，只有 Windows 分支的 taskkill 报不可用。"""
+    """subprocess 桩：Popen 换成 HungCheck，其余（含真 git 用的 run）转给真模块，只有 Windows 分支的 taskkill 报不可用，门禁随后回落 proc.kill()。"""
     Popen = HungCheck
     def run(self, args, *rest, **kwargs):
         if os.path.basename(str(args[0])).lower() == "taskkill.exe":
@@ -571,7 +571,7 @@ sys.__stdout__.write(json.dumps({**report, "stdout": out.getvalue(), "stderr": s
 
 // Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout
 // 减去留给真 Git 调用与进程启动/收尾的 GIT_TIMEOUT_SECONDS，越过它等同被宿主截断。pass 是评审单里那条极限放行路径（读锁等满 5s +
-// 快检拖到 20s 才通过 → 清状态放行），timeout 再叠上 2s 回收（rc=124 拦停续跑）。
+// 快检拖到 20s 才通过 → 清状态放行），timeout 再叠上 2s 回收（rc=124 拦停续跑）。强杀记号与门禁真正发出的那次对齐：POSIX 记 killpg，Windows 的 taskkill 桩报不可用后门禁回落 proc.kill()、记 kill。
 test('Hook Timeout Headroom：极限叠加路径在 hook timeout 内完整输出单行合法 JSON、不被宿主截断', () => {
   const b = gateBudget(), driver = path.join(TMP, 'virtual-host.py'), spent = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS;
   const env = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
