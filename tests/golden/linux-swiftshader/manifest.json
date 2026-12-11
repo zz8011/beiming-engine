@@ -5,23 +5,23 @@
   "ci": {
    "schema": "beiming-golden-manifest/v1",
    "set": "ci",
-   "setHash": "8459e68a0d18cc74ed67459646fb2f627ebe5342b5930dc6cecc14391c0ec5ee",
+   "setHash": "88c6e6ef38a144f5ca848ecb376e358079eea13044e97ad6c7f257e21a70c802",
    "platformKey": "linux-swiftshader",
    "device": "swiftshader-device-subzero",
    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
    "browser": "153.0.8010.12",
    "env": {
-    "os": "linux 7.0.0-1018-aws x64",
-    "node": "24.22.3",
+    "os": "linux 7.3.6-15-omarchy x64",
+    "node": "26.13.0",
     "playwright": "1.63.0",
     "three": "0.170.0",
     "angle": "swiftshader",
     "gpuPolicy": "software-ok"
    },
    "source": {
-    "commit": "736a455b75fb1f29421413a0f3aaf81f2927099a",
+    "commit": "2473911a112371b78aeaeb05718f48c32455357e",
     "dirty": false,
-    "pixelTree": "c87b96c2ed323eba9cca9885989c38f3b2af72d58f124283fae48033da9bc006",
+    "pixelTree": "7448a0835e66dcc0efb7631c44a8a596a3b77c7a92ff03f560b22a3402a81222",
     "pixelPaths": [
      "assets",
      "engine",
@@ -45,15 +45,14 @@
      "tests/golden/fixtures/graycard"
     ]
    },
-   "capturedAt": "2026-11-30T09:42:40.467Z",
+   "capturedAt": "2026-12-11T07:46:17.091Z",
    "framesDigest": "59d53590790ec42a13263c33b2b18193815887bc7ec321fa2a13e736ccd223eb",
    "frameCount": 38,
    "approval": {
-    "by": "用户（项目所有者）",
-    "reason": "审看 CI run 46391695321 (736a455b) 接触印与 38 帧候选后批准转正 Linux SwiftShader 金标准基线（I2）",
-    "commit": "736a455b75fb1f29421413a0f3aaf81f2927099a",
-    "at": "2026-11-30T10:34:00.757Z",
-    "ref": "用户 2026-11-30 批准（CI run 46391695321 / 736a455b）"
+    "by": "zz8011",
+    "reason": "Sync ci golden manifest after PR #92 shards.mjs ROUTABLE update (EXP-PR92-P2-1)",
+    "commit": "2473911a112371b78aeaeb05718f48c32455357e",
+    "at": "2026-12-11T07:46:17.092Z"
    },
    "frames": [
     {
