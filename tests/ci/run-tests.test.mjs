@@ -1082,6 +1082,41 @@ test('#863：并发阶段里一个文件不收尾时，文件级时限让它按�
   assert.ok(await waitFor(() => !alive(pid), 10000), `卡住的测试进程 ${pid} 仍在`);
 });
 
+// 收尾清进程用的两个小函数。进程号文件里读不出正整数（没有这个文件、是空的、0、负数、小数、乱码）时交回 null：POSIX 上
+// process.kill(0, 信号) 是给调用者所在的整个进程组发信号，SIGKILL 会把测试自己这一组全部带走，所以 0 绝不能走到 kill 上
+const pidOfFile = f => {
+  try {
+    const pid = Number(fs.readFileSync(f, 'utf8').trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch { return null; }
+};
+// 只对正整数进程号发 SIGKILL：进程号不对时什么都不发，交回 false；进程已经不在（kill 抛错）也交回 false、不往外抛，
+// 收尾里排在后面的清理（删临时目录）不会被跳过
+const killByPid = pid => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 'SIGKILL'); return true; } catch { return false; }
+};
+
+test('收尾清进程：进程号文件读不到、是空的或是 0、负数、乱码时都不发信号，只对正整数进程号发（kill(0) 会打死测试自己这一组）', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-pid-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (name, body) => { const f = path.join(dir, name); fs.writeFileSync(f, body); return f; };
+  const badFiles = [path.join(dir, 'missing.pid'), write('empty.pid', ''), write('zero.pid', '0'), write('neg.pid', '-5'), write('junk.pid', 'abc'), write('float.pid', '12.5')];
+  for (const f of badFiles) assert.equal(pidOfFile(f), null, `读不出正整数应交回 null：${f}`);
+  assert.equal(pidOfFile(write('good.pid', ' 4242\n')), 4242);
+  // 下面全程同步，替身接住本进程所有的 process.kill。进程号取系统里不可能有的（比 pid_max 还大）：万一替身没接住，
+  // 发出去也只会查无此进程，不会误伤真进程
+  const realKill = process.kill;
+  const sent = [];
+  t.mock.method(process, 'kill', (pid, signal) => { sent.push([pid, signal]); if (pid === 2147483646) throw new Error('查无此进程'); });
+  assert.notEqual(process.kill, realKill, '替身没有接住 process.kill');
+  for (const pid of [0, -5, null, NaN, '4242', 1.5, undefined, ...badFiles.map(pidOfFile)]) assert.equal(killByPid(pid), false, `不该给 ${pid} 发信号`);
+  assert.deepEqual(sent, []);
+  assert.equal(killByPid(2147483647), true);
+  assert.equal(killByPid(2147483646), false, '进程已经不在（kill 抛错）：交回 false，不往外抛');
+  assert.deepEqual(sent, [[2147483647, 'SIGKILL'], [2147483646, 'SIGKILL']]);
+});
+
 test('run：超时发信号之前先记下进程组里还活着的进程（首领与孙进程的进程号、命令行都有），之后整棵树照常被清掉', { skip: WIN && 'Windows 没有进程组，也不采集', timeout: 60000 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-run-snapshot-'));
   const leaderPidFile = path.join(dir, 'leader.pid');
@@ -1106,10 +1141,9 @@ test('run：超时发信号之前先记下进程组里还活着的进程（首�
     const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
     return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
   };
-  const pidOf = f => { try { return Number(fs.readFileSync(f, 'utf8').trim()); } catch { return 0; } };
   t.after(() => {
     t.mock.timers.reset();
-    for (const pid of [pidOf(leaderPidFile), pidOf(gcPidFile)]) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已不在 */ } }
+    for (const pid of [pidOfFile(leaderPidFile), pidOfFile(gcPidFile)]) killByPid(pid);
     fs.rmSync(dir, { recursive: true, force: true });
   });
   // 孙进程与首领同一个进程组、继承标准输出（握着管道）、不理 SIGTERM、一直不退出；首领收到 SIGTERM 就退出
@@ -1121,7 +1155,8 @@ test('run：超时发信号之前先记下进程组里还活着的进程（首�
     timeoutMs: 1000, stdout: 'capture', stderr: 'capture',   // 超时计时器走假时钟：首领与孙进程都就绪之后才确定性触发，1000 不是与冷启动赛跑的阈值
   });
   assert.equal(await waitReal(() => fs.existsSync(leaderPidFile) && fs.existsSync(gcPidFile)), true, '首领与孙进程应在就绪等待内写出进程号');
-  const leaderPid = pidOf(leaderPidFile), gcPid = pidOf(gcPidFile);
+  const leaderPid = pidOfFile(leaderPidFile), gcPid = pidOfFile(gcPidFile);
+  assert.ok(leaderPid && gcPid, `首领与孙进程的进程号文件里应是正整数：${leaderPid}、${gcPid}`);
   assert.equal(alive(leaderPid), true); assert.equal(alive(gcPid), true);
   t.mock.timers.tick(1000);
   const r = await withRealWatchdog(runPromise, 15_000, '发信号之后 run() 未按超时结算');
