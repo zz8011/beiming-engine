@@ -530,7 +530,11 @@ class FakeSubprocess:
     Popen = HungCheck
     def run(self, args, *rest, **kwargs):
         if os.path.basename(str(args[0])).lower() == "taskkill.exe":
-            if all(a in " ".join(map(str, args[1:])) for a in ("/PID", "/T", "/F")): trace.append("taskkill")
+            argv = [str(a) for a in args[1:]]; sw = [t.upper() for t in argv]
+            # 逐 token 精确校验：/PID 与 HungCheck.pid 相邻成对，/T、/F 各为独立 token。拼接子串匹配会放过
+            # /TREE /FORCE、/PID=0、缺 PID 值等畸形 argv；精确匹配下它们都不记 taskkill，门禁回落 proc.kill()，使期望
+            # [taskkill, kill] 的 timeout 用例变红——即本桩的防回归价值。
+            if any(argv[i].upper() == "/PID" and argv[i + 1] == str(HungCheck.pid) for i in range(len(argv) - 1)) and "/T" in sw and "/F" in sw: trace.append("taskkill")
             raise OSError("taskkill unavailable")
         return subprocess.run(args, *rest, **kwargs)
     def __getattr__(self, name):

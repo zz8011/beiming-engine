@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFile, link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import * as coreBake from '../../../core/backends/blender/bake.mjs';
@@ -73,8 +73,19 @@ test('bakeAssembly 参数校验与显式 env 注入在无效 Blender 路径下�
   await assert.rejects(() => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'invalid' }), TypeError);
   await assert.rejects(() => bakeAssembly({ recipe: null, meshes: sampleMeshes, engine: 'python' }), TypeError);
 
+  // 隔离的 PATH：把 fixturePython 以平台默认名（win32 python / POSIX python3）落成本目录里的可执行文件，
+  // 令 auto 回退在「显式 env 注入、无宿主 PATH 泄漏」下确定命中默认名；不再直接用 fixturePython 所在目录
+  // 当 PATH——自定义解释器目录未必带默认命令名，会随宿主 PATH 差异抖动。
+  const pyAbs = fixturePython();
+  const binDir = join(dir, 'bin');
+  await mkdir(binDir, { recursive: true });
+  if (process.platform === 'win32') {
+    await link(pyAbs, join(binDir, 'python.exe')).catch(() => copyFile(pyAbs, join(binDir, 'python.exe')));
+  } else {
+    await writeFile(join(binDir, 'python3'), `#!/bin/sh\nexec ${JSON.stringify(pyAbs)} "$@"\n`, { mode: 0o700 });
+  }
   const missing = join(dir, 'missing-blender');
-  const injectedEnv = { PATH: dirname(fixturePython()), BLENDER_BIN: missing, BEIMING_BLENDER: missing };
+  const injectedEnv = { PATH: binDir, BLENDER_BIN: missing, BEIMING_BLENDER: missing };
   await assert.rejects(
     () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender', env: injectedEnv }),
     /Blender not found/,
