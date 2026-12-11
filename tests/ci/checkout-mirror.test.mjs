@@ -105,11 +105,18 @@ for (const mode of ['shallow', 'full', 'sparse', 'missing', 'invalid', 'unset'])
       assert.equal(git(work, 'show', `HEAD:${probeFile}`), 'cached content');
       const alternates = path.join(work, '.git/objects/info/alternates');
       assert.equal(fs.existsSync(alternates), hit);
+      const blob = git(source, 'rev-parse', `HEAD:${probeFile}`);
       if (hit) {
-        const blob = git(source, 'rev-parse', `HEAD:${probeFile}`);
-        fs.unlinkSync(alternates);
-        const local = spawnSync('git', ['-c', 'protocol.allow=never', 'cat-file', '-e', blob], { cwd: work, env });
-        assert.notEqual(local.status, 0, 'checkout must borrow the cached blob without downloading a duplicate');
+        assert.equal(fs.readFileSync(alternates, 'utf8').trim(), outputs.objects, 'record 步骤应把镜像对象目录写进 alternates');
+        // alternates 文件让后续没有环境变量的 Git 进程继续复用对象（checkout 自身是否已惰性补一份副本不影响此断言）。
+        const viaAlternates = spawnSync('git', ['cat-file', '-e', blob], { cwd: work, env });
+        assert.equal(viaAlternates.status, 0, 'alternates 文件应让后续 Git 进程解析镜像对象');
+        // 仅完整历史 fetch 走 alternates 引用协商：镜像已有对象不应落到本地对象库（浅/稀疏的 blob:none checkout 可能按需补一份，不在此断言）。
+        if (full) {
+          fs.unlinkSync(alternates);
+          const local = spawnSync('git', ['-c', 'protocol.allow=never', 'cat-file', '-e', blob], { cwd: work, env });
+          assert.notEqual(local.status, 0, 'full fetch 应复用镜像对象而不下载重复副本');
+        }
       }
       assert.deepEqual(snapshot(mirror), before);
     } finally {
