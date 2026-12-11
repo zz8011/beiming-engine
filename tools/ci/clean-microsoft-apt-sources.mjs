@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from '../lib/cli.mjs';
 
 export const DEFAULT_APT_SOURCES_DIR = '/etc/apt/sources.list.d';
 export const ACTIVE_SOURCE_RE = /\.(list|sources)$/i;
@@ -160,8 +160,7 @@ export function parseArgs(argv) {
   return { dir, useSudo, help };
 }
 
-const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isMain(import.meta.url)) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {

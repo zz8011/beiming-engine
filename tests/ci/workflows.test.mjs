@@ -2894,6 +2894,17 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
     'blender 清理脚本必须在 sudo apt-get update 之前执行',
   );
 
+  // 历史 tag 经 release.yml 复用 ci.yml 时工作树尚无清理脚本：两处步骤均须经 env 透传 workflow_sha / github.token 并提取共用脚本与 cli 底座
+  for (const [label, step] of [['render', renderPwStep], ['blender', blenderAptStep]]) {
+    assert.equal(step.env?.WORKFLOW_SHA, '${{ github.workflow_sha }}', `${label} 清理步骤须经 env 透传 github.workflow_sha`);
+    assert.equal(step.env?.GH_TOKEN, '${{ github.token }}', `${label} 清理步骤须经 env 透传 github.token 供历史 tag 拉取 workflow_sha`);
+    assert.match(step.run, /if \[ -f tools\/ci\/clean-microsoft-apt-sources\.mjs \]; then/, `${label} 须优先复用工作树内清理脚本`);
+    assert.match(step.run, /git fetch --no-tags --depth=1 origin "\$WORKFLOW_SHA"/, `${label} 缺失工作树脚本时须按 WORKFLOW_SHA 浅拉取`);
+    assert.match(step.run, /git show "\$WORKFLOW_SHA:tools\/ci\/clean-microsoft-apt-sources\.mjs"/, `${label} 须从 WORKFLOW_SHA 提取清理脚本`);
+    assert.match(step.run, /git show "\$WORKFLOW_SHA:tools\/lib\/cli\.mjs"/, `${label} 须同步从 WORKFLOW_SHA 提取 tools/lib/cli.mjs 底座`);
+    assert.match(step.run, /node "\$apt_clean_dir\/tools\/ci\/clean-microsoft-apt-sources\.mjs" --sudo/, `${label} 须执行临时目录中提取的清理脚本`);
+  }
+
   // 两处步骤的 shell 与 Node 脚本语法均须通过真实解析器校验
   const syntaxCheck = spawnSync(process.execPath, ['--check', scriptPath], { encoding: 'utf8' });
   assert.equal(syntaxCheck.status, 0, `${scriptRel} 语法校验失败：${syntaxCheck.stderr}`);
@@ -3033,6 +3044,76 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
     if (canTestUnreadable) {
       assert.ok(fs.existsSync(unreadablePath), '不可读无关文件不得被删除');
       assert.match(res.stderr, /skipping unreadable apt source.*secret-unrelated\.list.*(?:EACCES|EPERM)/, '遇不可读文件应打印温和提示并跳过');
+    }
+
+    // 3) 历史 tag 回退路径实跑（POSIX）：浅克隆不含清理脚本的旧 tag，实跑 render 步骤 shell 经 WORKFLOW_SHA 拉取并执行清理且不污染旧 tag 工作树
+    if (process.platform !== 'win32') {
+      const gitEnv = {
+        ...process.env,
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`,
+        GIT_AUTHOR_NAME: 'CI Test',
+        GIT_AUTHOR_EMAIL: 'ci-test@example.invalid',
+        GIT_COMMITTER_NAME: 'CI Test',
+        GIT_COMMITTER_EMAIL: 'ci-test@example.invalid',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      };
+      const git = (cwd, args) => {
+        const r = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+        assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const originBare = path.join(tmp, 'origin.git');
+      const seedRepo = path.join(tmp, 'seed');
+      const oldWorktree = path.join(tmp, 'old-tag-checkout');
+      const fallbackAptDir = path.join(tmp, 'fallback-apt-sources.d');
+      fs.mkdirSync(originBare, { recursive: true });
+      fs.mkdirSync(seedRepo, { recursive: true });
+      fs.mkdirSync(fallbackAptDir, { recursive: true });
+
+      git(originBare, ['init', '--bare']);
+      git(seedRepo, ['init', '-b', 'main']);
+      fs.writeFileSync(path.join(seedRepo, 'README.md'), 'historical tag tree\n', 'utf8');
+      git(seedRepo, ['add', 'README.md']);
+      git(seedRepo, ['commit', '-m', 'old tag commit']);
+      const oldTagSha = git(seedRepo, ['rev-parse', 'HEAD']);
+      git(seedRepo, ['tag', 'v0.1.0']);
+
+      fs.mkdirSync(path.join(seedRepo, 'tools', 'ci'), { recursive: true });
+      fs.mkdirSync(path.join(seedRepo, 'tools', 'lib'), { recursive: true });
+      fs.copyFileSync(scriptPath, path.join(seedRepo, 'tools', 'ci', 'clean-microsoft-apt-sources.mjs'));
+      fs.copyFileSync(path.join(REPO, 'tools', 'lib', 'cli.mjs'), path.join(seedRepo, 'tools', 'lib', 'cli.mjs'));
+      git(seedRepo, ['add', 'tools/ci/clean-microsoft-apt-sources.mjs', 'tools/lib/cli.mjs']);
+      git(seedRepo, ['commit', '-m', 'workflow revision with cleanup script']);
+      const workflowSha = git(seedRepo, ['rev-parse', 'HEAD']);
+      git(seedRepo, ['remote', 'add', 'origin', originBare]);
+      git(seedRepo, ['push', 'origin', 'main', 'v0.1.0']);
+
+      git(tmp, ['clone', '--depth=1', '--branch', 'v0.1.0', `file://${originBare}`, oldWorktree]);
+      assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '旧 tag 检出目录不应含新清理脚本');
+
+      const pwLog = path.join(tmp, 'pw-calls.log');
+      const pwBin = path.join(oldWorktree, 'node_modules', '.bin', 'playwright-core');
+      fs.mkdirSync(path.dirname(pwBin), { recursive: true });
+      fs.writeFileSync(pwBin, `#!/usr/bin/env bash\necho "$*" >> "${pwLog}"\n`, { mode: 0o755 });
+
+      const fbPureMs = path.join(fallbackAptDir, 'microsoft.list');
+      const fbMixed = path.join(fallbackAptDir, 'mixed.sources');
+      fs.writeFileSync(fbPureMs, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
+      fs.writeFileSync(fbMixed, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
+
+      const simulatedStepRun = renderPwStep.run.replaceAll('--sudo', '--dir "$TEST_APT_DIR"');
+      const fbRes = spawnSync('bash', ['-c', simulatedStepRun], {
+        cwd: oldWorktree,
+        env: { ...gitEnv, WORKFLOW_SHA: workflowSha, GH_TOKEN: '', TEST_APT_DIR: fallbackAptDir },
+        encoding: 'utf8',
+      });
+      assert.equal(fbRes.status, 0, `历史 tag 回退路径实跑应退出 0，stderr=${fbRes.stderr}`);
+      assert.equal(fs.existsSync(fbPureMs), false, '历史 tag 回退路径应删除纯微软 .list');
+      assert.equal(fs.readFileSync(fbMixed, 'utf8'), `${ubuntuStanza}\n`, '历史 tag 回退路径应保留 Ubuntu stanza 并删微软 stanza');
+      assert.equal(fs.readFileSync(pwLog, 'utf8').trim(), 'install --with-deps chromium-headless-shell', '清理完成后应继续执行 playwright-core install');
+      assert.equal(git(oldWorktree, ['rev-parse', 'HEAD']), oldTagSha, '历史 tag 回退拉取不得改写被测工作树 HEAD');
+      assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '历史 tag 回退不得把脚本落进被测工作树');
     }
   } finally {
     if (canTestUnreadable && fs.existsSync(unreadablePath)) fs.chmodSync(unreadablePath, 0o644);
