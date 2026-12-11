@@ -737,6 +737,35 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: ${{ matrix.part != 'golden' && matrix.part != 'tests-rest-b' && 1 || 0 }}
           persist-credentials: false
+      - name: 准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）
+        if: inputs.from_call == true && matrix.setup_browser && runner.environment != 'self-hosted' && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 仅在 workflow_call（release.yml 复用）检出历史 tag 且工作树尚无清理脚本时触发，紧随 checkout、排在所有检出代码执行之前：
+          # 仅在此前置受控步骤持 GH_TOKEN 从 workflow_sha 提取共用脚本及其底座到 $RUNNER_TEMP，不执行任何检出代码
+          if [ -f tools/ci/clean-microsoft-apt-sources.mjs ]; then
+            exit 0
+          fi
+          [ -n "${WORKFLOW_SHA:-}" ]
+          apt_clean_dir="${RUNNER_TEMP:?}/beiming-apt-clean"
+          rm -rf "$apt_clean_dir"
+          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/tools/lib"
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            if [ -n "${GH_TOKEN:-}" ]; then
+              auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+              GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+                GIT_CONFIG_VALUE_0="$auth_header" \
+                git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+            else
+              git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+            fi
+          fi
+          git show "$WORKFLOW_SHA:tools/ci/clean-microsoft-apt-sources.mjs" > "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs"
+          git show "$WORKFLOW_SHA:tools/lib/cli.mjs" > "$apt_clean_dir/tools/lib/cli.mjs"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
@@ -895,35 +924,6 @@ jobs:
         with:
           path: /tmp/beiming-apt/*.deb
           key: apt-chromium-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json') }}
-      - name: 准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）
-        if: matrix.setup_browser && runner.environment != 'self-hosted' && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''
-        env:
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # 历史 tag 触发 release.yml 复用本工作流时工作树尚无清理脚本：
-          # 仅在此前置受控步骤持 GH_TOKEN 从 workflow_sha 提取共用脚本及其底座到 $RUNNER_TEMP，不执行任何检出代码
-          if [ -f tools/ci/clean-microsoft-apt-sources.mjs ]; then
-            exit 0
-          fi
-          [ -n "${WORKFLOW_SHA:-}" ]
-          apt_clean_dir="${RUNNER_TEMP:?}/beiming-apt-clean"
-          rm -rf "$apt_clean_dir"
-          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/tools/lib"
-          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
-            if [ -n "${GH_TOKEN:-}" ]; then
-              auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-              GIT_CONFIG_COUNT=1 \
-                GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
-                GIT_CONFIG_VALUE_0="$auth_header" \
-                git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
-            else
-              git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
-            fi
-          fi
-          git show "$WORKFLOW_SHA:tools/ci/clean-microsoft-apt-sources.mjs" > "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs"
-          git show "$WORKFLOW_SHA:tools/lib/cli.mjs" > "$apt_clean_dir/tools/lib/cli.mjs"
       - name: 安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖
         if: matrix.setup_browser && runner.environment != 'self-hosted'
         run: |
