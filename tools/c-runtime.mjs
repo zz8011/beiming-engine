@@ -320,12 +320,28 @@ export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
   }
 }
 
-export function publishRuntime(stage, dir, existed) {
+export function publishRuntime(stage, dir, existed, { chownSync = fs.chownSync } = {}) {
   const backup = `${stage}.previous`;
   if (existed) {
-    let mode = null;
-    try { mode = fs.statSync(dir).mode & 0o777; } catch { /* 读不到旧目录权限就不继承 */ }
-    if (mode !== null) { try { fs.chmodSync(stage, mode); } catch { /* 权限继承尽力而为，不阻断发布 */ } }
+    // 权限继承仅限 POSIX：stage 由 mkdtemp 建出属组为主组，旧目录属别的共享组时绝不能把旧组权限位套给新主组
+    if (!IS_WIN) {
+      let oldStat = null;
+      try { oldStat = fs.lstatSync(dir); } catch { /* 读不到旧目录就不继承 */ }
+      if (oldStat) {
+        let stageStat = fs.lstatSync(stage);
+        if (oldStat.gid !== stageStat.gid) {
+          try { chownSync(stage, -1, oldStat.gid); stageStat = fs.lstatSync(stage); } catch { /* 无权限改属组，按保不住属组处理 */ }
+        }
+        if (stageStat.gid === oldStat.gid) {
+          // 继承 0o3777：保留 sticky/setgid 与 rwx，剔除 setuid；chmod 后没保住 sticky 就回退 0700，绝不放开组/他写位
+          const sticky = (oldStat.mode & 0o1000) !== 0;
+          try { fs.chmodSync(stage, oldStat.mode & 0o3777); } catch { /* chmod 失败则维持 0700 */ }
+          if (sticky && ((fs.lstatSync(stage).mode & 0o1000) === 0)) { try { fs.chmodSync(stage, 0o700); } catch { /* 尽力而为 */ } }
+        } else {
+          try { fs.chmodSync(stage, 0o700); } catch { /* 尽力而为 */ }
+        }
+      }
+    }
     fs.renameSync(dir, backup);
   }
   try { fs.renameSync(stage, dir); }
