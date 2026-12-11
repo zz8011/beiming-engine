@@ -64,6 +64,18 @@ function makeApprovalRefusal(message, pathStr = '/approvals') {
   return err;
 }
 
+/** Approval Decision-Status Reconciliation：钩子只改 decision / status 其一时同步另一方；矛盾时以钩子改动的一方为准；任一脱离词表即 Fail-Closed。 */
+function reconcileApprovalDecisionStatus(record, originalDecision) {
+  const statusOf = { approve: 'approved', reject: 'rejected' };
+  const status = Object.hasOwn(statusOf, record.decision) ? statusOf[record.decision] : null;
+  const decision = record.status === 'approved' ? 'approve' : (record.status === 'rejected' ? 'reject' : null);
+  if (!status || !decision) throw new TypeError('审批 decision/status 必须取 approve|reject 与 approved|rejected');
+  if (status !== record.status) {
+    if (record.decision === originalDecision) record.decision = decision;
+    else record.status = status;
+  }
+}
+
 // 重启水合的旁路回填：approvals/spend-*.json 与 events.ndjson 只收普通文件（symlink 一律跳过），
 // 审批结构须等价于人类有效签署，否则不授予任何权限（Fail-Closed）。
 async function hydrateSidecars(filmDir, filmId) {
@@ -439,6 +451,8 @@ export function createV4ControlPlane(opts = {}) {
       throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, serializedBytes);
     }
     const hookResult = typeof opts.approvalHook === 'function' ? await opts.approvalHook({ filmId, aid, record, film, principal }) : null;
+    // 钩子改写后先对账 decision ↔ status，再校验体积、落盘与发事件：内存、磁盘、事件三处取同一份规范化值。
+    reconcileApprovalDecisionStatus(record, decision);
     const finalJson = JSON.stringify(record, null, 2);
     if (typeof finalJson !== 'string') throw new TypeError('审批记录必须能序列化成 JSON 值');
     const finalSerialized = `${finalJson}\n`;

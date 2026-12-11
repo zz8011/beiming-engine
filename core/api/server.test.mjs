@@ -1229,6 +1229,53 @@ test('approvalHook 令审批 toJSON 为 undefined / null / 数组 / 标量时返
   }
 });
 
+test('approvalHook 只改 decision / 只改 status / 两者矛盾时对账：响应、内存、落盘与事件负载的 decision/status 完全一致', async (t) => {
+  const dataDir = await tmpDir(t, 'beiming-v4-approval-reconcile-');
+  let patch = null;
+  const { server, baseUrl, close } = await startServer({
+    dataDir, ...QUIET, approvalHook: ({ record }) => { patch?.(record); },
+  });
+  t.after(close);
+  const sign = { reviewer: 'director', quote: '导演批准云绘制', maxCostUsd: 2 };
+  // [标签, 请求 decision, 钩子改写, 期望 decision, 期望 status]：仅改其一则同步另一方；矛盾时以钩子改动的一方为准
+  const cases = [
+    ['untouched', 'approve', null, 'approve', 'approved'],
+    ['only-decision', 'approve', (r) => { r.decision = 'reject'; }, 'reject', 'rejected'],
+    ['only-status', 'approve', (r) => { r.status = 'rejected'; }, 'reject', 'rejected'],
+    ['both-consistent', 'approve', (r) => { r.decision = 'reject'; r.status = 'rejected'; }, 'reject', 'rejected'],
+    ['decision-wins', 'reject', (r) => { r.decision = 'approve'; }, 'approve', 'approved'],
+    ['status-wins', 'reject', (r) => { r.status = 'approved'; }, 'approve', 'approved'],
+  ];
+  const pair = (value) => [value.decision, value.status];
+  for (const [label, decision, hook, expectedDecision, expectedStatus] of cases) {
+    patch = hook;
+    const filmId = `film_${label}`;
+    await reqJson(baseUrl, 'POST', '/v1/films', { id: filmId });
+    const res = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a1`, { ...sign, decision });
+    assert.equal(res.status, 200, `${label}: ${JSON.stringify(res.body)}`);
+    const onDisk = JSON.parse(await fs.readFile(path.join(dataDir, 'films', filmId, 'approvals', 'spend-a1.json'), 'utf8'));
+    const film = server.controlPlane.films.get(filmId);
+    const [evt] = film.events.filter((e) => e.type === 'approval.resolved');
+    assert.deepEqual(pair(res.body.approval), [expectedDecision, expectedStatus], `${label}: 响应`);
+    assert.deepEqual(pair(onDisk), [expectedDecision, expectedStatus], `${label}: 落盘`);
+    assert.deepEqual(pair(evt.payload), [expectedDecision, expectedStatus], `${label}: 事件`);
+    assert.deepEqual(film.approvals.get('spend'), expectedDecision === 'approve' ? res.body.approval : undefined, `${label}: 内存`);
+  }
+  // 词表之外（如 denied）或被钩子删除：Fail-Closed 500 INTERNAL_BUG，零落盘、零事件、内存不变
+  for (const [label, hook] of [['decision-denied', (r) => { r.decision = 'denied'; }], ['status-denied', (r) => { r.status = 'denied'; }], ['status-deleted', (r) => { delete r.status; }]]) {
+    patch = hook;
+    const filmId = `film_${label}`;
+    await reqJson(baseUrl, 'POST', '/v1/films', { id: filmId });
+    const res = await reqJson(baseUrl, 'POST', `/v1/films/${filmId}/approvals/a1`, sign);
+    assert.equal(res.status, 500, `${label}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.error.code, 'INTERNAL_BUG', label);
+    const film = server.controlPlane.films.get(filmId);
+    assert.equal(film.approvals.size, 0, label);
+    assert.equal(film.events.some((e) => e.type === 'approval.resolved'), false, label);
+    await assert.rejects(fs.access(path.join(dataDir, 'films', filmId, 'approvals', 'spend-a1.json')), { code: 'ENOENT' });
+  }
+});
+
 test('Codex P1 #4862946993: 审批闸门先校验已认证 principal（actor 与 role）— agent / role:agent / bot.1 / 带空白 actor 一律 403 且零签发零落盘，合法人类仍 200', async (t) => {
   const dataDir = await tmpDir(t, 'beiming-v4-apr-');
   const sign = { quote: '导演批准云绘制', reviewer: 'director' };

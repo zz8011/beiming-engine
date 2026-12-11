@@ -551,7 +551,7 @@ test('PR136-P1-5: 宽限期内 .reclaim 竞争按 deadline 休眠并及时抛出
   assert.equal(JSON.parse(await fs.readFile(reclaim3, 'utf8')).nonce, 'b-reclaim');
 });
 
-test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；acquireFileLock 单调超时且末次 sleep 达限即退出', async (t) => {
+test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；JSON 损坏可回收而 EACCES/EMFILE/EIO Fail-Closed 上抛；acquireFileLock 单调超时且末次 sleep 达限即退出', async (t) => {
   const { dir: base } = await tmpDir(t, 'beiming-lock-deadline-');
   const lockPath = path.join(base, 'daemon.lock');
   assert.equal((await inspectLock(lockPath)).kind, 'missing');
@@ -577,4 +577,19 @@ test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；acquireFileLo
   assert.equal(unlinked, true);
   assert.deepEqual(slept, [20, 15]);
   assert.equal((await inspectLock(lockPath)).kind, 'missing', '超时返回后不得在 deadline 外多抢一次锁');
+  await fs.writeFile(lockPath, '{"pid":1,', { mode: 0o600 });
+  assert.equal((await inspectLock(lockPath)).empty, true, '仅 JSON SyntaxError 归损坏锁（可回收）');
+  for (const [stage, code] of [['open', 'EACCES'], ['stat', 'EIO'], ['read', 'EMFILE'], ['read', 'EPERM']]) {
+    let closed = false;
+    const fail = () => { throw Object.assign(new Error(code), { code }); };
+    const fh = { stat: async () => (stage === 'stat' ? fail() : { isFile: () => true }), readFile: async () => (stage === 'read' ? fail() : '{"pid":1}'), close: async () => { closed = true; } };
+    await assert.rejects(inspectLock(lockPath, { lstat: fs.lstat, open: async () => (stage === 'open' ? fail() : fh) }), { code });
+    assert.equal(closed, stage !== 'open', `${code}: 已打开的句柄必须关闭`);
+  }
+  if (POSIX && process.getuid?.() !== 0) {
+    await fs.writeFile(lockPath, JSON.stringify({ pid: process.pid, nonce: 'live' }), { mode: 0o600 });
+    await fs.chmod(lockPath, 0o000);
+    for (const call of [() => inspectLock(lockPath), () => acquireFileLock(lockPath, { timeoutMs: 60 })]) await assert.rejects(call, { code: 'EACCES' });
+    assert.deepEqual((await fs.readdir(base)).sort(), ['daemon.lock'], '读不到的活锁不得被回收，也不残留 .reclaim / .tmp');
+  }
 });

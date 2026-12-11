@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInferCas } from './cas.mjs';
-import { createInferGateway, isLoopbackEndpoint, MAX_APPROVAL_FILE_BYTES, signSpendApproval } from './gateway.mjs';
+import { createInferGateway, isLoopbackEndpoint, signSpendApproval } from './gateway.mjs';
 import { createV4ControlPlane } from '../server.mjs';
 import { CoreError } from '../../kernel/errors.mjs';
 
@@ -437,14 +437,21 @@ test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢
   await plane.compileOpen({ id: 'film_cap' });
   const human = { id: 'dir-1', actor: 'human' };
 
-  // 1) recordApproval 与 InferGateway 共享 64 KiB 上限：恰好 65,536 字节写入并放行，65,537 字节写前即拒且不触发 hook/落盘/事件
+  // 1) recordApproval 与 InferGateway 共享 64 KiB 上限：字面量字节期望（不取生产常量，常量被误改即红）。
+  //    quote 含 4 字节 emoji 与 3 字节中文，字符数 < 字节数：精确 65,536 字节写入并放行，65,537 字节写前即拒且不触发 hook/落盘/事件
   const probeTemplate = {
     approvalId: 'apr_exact', filmId: 'film_cap', kind: 'spend', decision: 'approve', status: 'approved',
     quote: '', reviewer: 'director', source: 'workbench-human', maxCostUsd: 2, signedBy: 'human',
     signedAt: new Date(0).toISOString(), principal: human,
   };
+  const quoteOfBytes = (bytes) => '😀'.repeat(Math.floor((bytes - 3) / 4)) + '中' + 'q'.repeat((bytes - 3) % 4);
   const overhead = Buffer.byteLength(`${JSON.stringify(probeTemplate, null, 2)}\n`, 'utf8');
-  const exactQuote = 'q'.repeat(MAX_APPROVAL_FILE_BYTES - overhead);
+  const exactQuote = quoteOfBytes(65536 - overhead);
+  const overQuote = quoteOfBytes(65537 - overhead);
+  assert.deepEqual(
+    [exactQuote.length < 65536, Buffer.byteLength(exactQuote, 'utf8'), Buffer.byteLength(overQuote, 'utf8')],
+    [true, 65536 - overhead, 65537 - overhead],
+  );
   const okRes = await plane.recordApproval('film_cap', 'apr_exact', {
     kind: 'spend', decision: 'approve', reviewer: 'director', quote: exactQuote, maxCostUsd: 2,
   }, { principal: human });
@@ -452,7 +459,7 @@ test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢
   assert.equal(hookCalls, 1);
   const approvalsDir = path.join(dataDir, 'films', 'film_cap', 'approvals');
   const exactFileStat = await fs.stat(path.join(approvalsDir, 'spend-apr_exact.json'));
-  assert.equal(exactFileStat.size, MAX_APPROVAL_FILE_BYTES);
+  assert.equal(exactFileStat.size, 65536);
 
   let seenFlags = 0;
   let calls = 0;
@@ -475,7 +482,7 @@ test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢
 
   await assert.rejects(
     () => plane.recordApproval('film_cap', 'apr_over1', {
-      kind: 'spend', decision: 'approve', reviewer: 'director', quote: `${exactQuote}x`, maxCostUsd: 2,
+      kind: 'spend', decision: 'approve', reviewer: 'director', quote: overQuote, maxCostUsd: 2,
     }, { principal: human }),
     (err) => err instanceof CoreError && err.code === 'INVALID_ARGUMENT' && err.httpStatus === 400,
   );
@@ -484,14 +491,14 @@ test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢
   const resolvedEvents = plane.films.get('film_cap').events.filter((e) => e.type === 'approval.resolved');
   assert.equal(resolvedEvents.length, 1, '超限拒写时不得发射 approval.resolved 事件');
 
-  // 2) 直接落盘 65,537 字节文件被网关拒收
+  // 2) 直接落盘 65,537 字节文件（quote 同样含多字节 UTF-8）被网关拒收
   const overRec = {
     approvalId: 'apr_disk_over', filmId: 'film_cap', kind: 'spend', decision: 'approve', status: 'approved',
-    signedBy: 'human', reviewer: 'director', quote: 'a', maxCostUsd: 2,
+    signedBy: 'human', reviewer: 'director', quote: '', maxCostUsd: 2,
   };
-  const overBase = JSON.stringify(overRec);
-  const overPayload = `${overBase}${' '.repeat(MAX_APPROVAL_FILE_BYTES + 1 - Buffer.byteLength(overBase, 'utf8'))}`;
-  assert.equal(Buffer.byteLength(overPayload, 'utf8'), MAX_APPROVAL_FILE_BYTES + 1);
+  overRec.quote = quoteOfBytes(65537 - Buffer.byteLength(JSON.stringify(overRec), 'utf8'));
+  const overPayload = JSON.stringify(overRec);
+  assert.equal(Buffer.byteLength(overPayload, 'utf8'), 65537);
   await fs.writeFile(path.join(approvalsDir, 'spend-apr_disk_over.json'), overPayload, 'utf8');
   await assert.rejects(
     () => gw.infer({ kind: 'review', filmId: 'film_cap', provider: 'cloud-review', prompt: 'disk-over' }, { spendApproval: overRec }),
@@ -504,8 +511,8 @@ test('审批 64 KiB 读写契约与非阻塞有界读：精确边界、流式溢
     signedBy: 'human', reviewer: 'director', quote: 'grow', maxCostUsd: 2,
   };
   const growBase = JSON.stringify(growRec);
-  const growBuf = Buffer.from(`${growBase}${' '.repeat(MAX_APPROVAL_FILE_BYTES + 1 - Buffer.byteLength(growBase, 'utf8'))}`, 'utf8');
-  assert.equal(growBuf.length, MAX_APPROVAL_FILE_BYTES + 1);
+  const growBuf = Buffer.from(`${growBase}${' '.repeat(65537 - Buffer.byteLength(growBase, 'utf8'))}`, 'utf8');
+  assert.equal(growBuf.length, 65537);
   await fs.writeFile(path.join(approvalsDir, 'spend-apr_grow.json'), '{}', 'utf8');
   let growClosed = false;
   const growGw = createInferGateway({
