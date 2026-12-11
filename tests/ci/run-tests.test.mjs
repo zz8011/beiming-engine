@@ -1045,6 +1045,50 @@ test('smallLiveTimeoutLines：换行切开词，条件关键字与同名成员�
   assert.deepEqual(smallLiveTimeoutLines(`config.\nif(ready) / 2; ${after}`), [2]);
 });
 
+test('smallLiveTimeoutLines：数组载荷与静态成员键', async t => {
+  for (const [source, expected] of [
+    ["spawn(process.execPath, ['('], { timeout: 5 });", [1]],
+    [`spawn(node, ['-e', 'console.log("{")'], { timeout: 5 });`, [1]],
+    ["spawn(node, ['{ timeoutMs: 5 }']);", []],
+    ['spawn(node, [`{ timeoutMs: 5 }`]);', []],
+    ["cp['spawn' ](process.execPath, [], { timeout: 5 });", [1]],
+    ['cp[`spawn` ](node, [], { timeout: 5 });', [1]],
+    ["cp[ 'spawn' /* c */ ](node, [], { timeout: 5 });", [1]],
+    [String.raw`cp?.['\u0073pawn']?.(node, [], { timeout: 5 });`, [1]],
+    ['cp[`\\x73pawn` /* c */ ]?.(node, [], { timeout: 5 });', [1]],
+    ['cp["spawn" /*\n member */ ]?.(cmd, [], { timeout: 5 });', [2]],
+    ['cp[`${spawn}`](node, [], { timeout: 5 });', []],
+    ['cp[dynamic](node, [], { timeout: 5 });', []],
+    [String.raw`createIpcJsonlClient({ command: process.execPath, ["\u0073pawnFn"]: () => child, timeoutMs: 5 });`, []],
+    ['createIpcJsonlClient({ command: process.execPath, spawnFn: () => child, async *["spawnFn"]() {}, timeoutMs: 5 });', [1]],
+  ]) await t.test(`${source} → ${JSON.stringify(expected)}`, () => assert.deepEqual(smallLiveTimeoutLines(source), expected));
+});
+
+test('smallLiveTimeoutLines：从真实模块绑定识别别名', async t => {
+  const named = "import { spawn as launch } from 'node:child_process'";
+  const call = "launch('node', [], { timeout: 5 });";
+  for (const [declarations, expected] of [
+    [named, [2]],
+    [`${named};\n// import { exec as launch } from 'node:child_process';`, [3]],
+    [`${named};\n/* const { exec: launch } = require('node:child_process'); */`, [3]],
+    [`${named};\nconst sample = "import { exec as launch } from 'child_process'";`, [3]],
+    [`const sample = \`const { spawn: launch } = require('child_process');\`;`, []],
+    [`import * as foo from './other.mjs'\n${named}`, [3]],
+    [`${named};\n// import { exec as launch } from 'node:child_process';\nlaunch(process.execPath, [], { timeout: 5 });`, [3, 4]],
+    [`${named};\n/* const { exec: launch } = require('node:child_process'); */\nlaunch(process.execPath, [], { timeout: 5 });`, [3, 4]],
+    [`import * as foo from './other.mjs'\nimport {\n  type ChildProcess, spawn as launch,\n  execFileSync as runSync\n} from "child_process"\nrunSync(cmd, { timeout: 5 })`, [6, 7]],
+    ["import cp from 'node:child_process';\nconst { spawn: launch } = cp;", [3]],
+    ["import cp, { execFileSync as runSync } from 'node:child_process';\nconst { spawn: launch } = cp;\nrunSync(cmd, { timeout: 5 });", [3, 4]],
+    ["const { spawn: launch } = require( 'node:child_process' );", [2]],
+    ['const cp = require( "child_process" );\nconst { spawn: launch } = cp;', [3]],
+    ["import * as cp from 'child_process'\nconst { spawn: launch } = cp", [3]],
+    ["import { spawn as launch } from './other.mjs'", []],
+    ["import type { spawn as launch } from 'child_process'", []],
+  ]) await t.test(`${declarations.replaceAll('\n', ' ')} → ${JSON.stringify(expected)}`, () => {
+    assert.deepEqual(smallLiveTimeoutLines(`${declarations}\n${call}`), expected);
+  });
+});
+
 test('smallLiveTimeoutLines：标注的标识符边界、块注释空行、同行双标注与回调收尾', () => {
   const live = 'spawn(node, [], { timeoutMs: 120 })', mark = 'wall-clock: expect-timeout';
   for (const edge of ['$', '汉', '\u0301', '\u200c']) {
@@ -1645,6 +1689,57 @@ test('processGroupSnapshot：真实 ps 隐去敏感参数的末词', { skip: WIN
       }
     });
   }
+});
+
+test('kaizen: ps-snapshot-auth-secret-order-overlap（真实 POSIX ps）', { skip: WIN && 'Windows 没有 POSIX ps' }, async t => {
+  for (const [args, expected] of [
+    [['curl', '-H', 'Authorization: Bearer my-api-token='], 'curl -H Authorization: Bearer [REDACTED]'],
+    [['curl', '-H', 'Authorization: Bearer secret='], 'curl -H Authorization: Bearer [REDACTED]'],
+    [['curl', '-H', 'Authorization: Basic app_key='], 'curl -H Authorization: Basic [REDACTED]'],
+    [['curl', '-H', 'Authorization: Bearer my_key=realval', 'keep'], 'curl -H Authorization: Bearer [REDACTED] keep'],
+    [['cmd', '--secret', 'Bearer', 'hidden-tail'], 'cmd --secret [REDACTED]'],
+    [['cmd', 'KEY=Bearer', 'hidden-tail'], 'cmd KEY=[REDACTED]'],
+    [['cmd', '--mode', 'Bearer', '--key', 'FAKE123'], 'cmd --mode Bearer --key [REDACTED]'],
+    [['cmd', 'Basic', '--key=a', 'FAKE456'], 'cmd Basic --key=[REDACTED]'],
+    [['curl', '-H', 'Authorization: Bearer my-api-token=', '--token', 'val', 'tail'], 'curl -H Authorization: Bearer [REDACTED] --token [REDACTED]'],
+    [['cmd', '--mode', 'Bearer', '--oauth2-bearer', 'secretval', 'tail'], 'cmd --mode Bearer --oauth2-bearer [REDACTED]'],
+    [['curl', '-H', 'Authorization: Bearer -leading-dash-token', 'keep'], 'curl -H Authorization: Bearer [REDACTED] keep'],
+    [['cmd', 'Basic', '--password', 'value', 'tail'], 'cmd Basic --password [REDACTED]'],
+  ]) await t.test(`${args.join(' ')} → ${expected}`, async () => {
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()', '--', ...args], {
+      detached: true, argv0: 'snapshot-fixture', stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    const closed = new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); });
+    try {
+      const snapshot = processGroupSnapshot(child.pid, { platform: 'darwin' });
+      assert.equal(snapshot.split(' -- ').at(-1).trimEnd(), expected);
+    } finally {
+      child.stdin.end();
+      await closed;
+    }
+  });
+});
+
+test('processGroupSnapshot：bearer 选项在 proc 保留后续 argv，在 ps 截断余行', async t => {
+  const { root, cleanup } = makeRepo({ '42/stat': '42 (cmd) S 1 42 0' });
+  t.after(cleanup);
+  for (const [args, procExpected, psExpected] of [
+    [['curl', '--oauth2-bearer', 'private-credential', 'https://host.invalid'], 'curl --oauth2-bearer [REDACTED] https://host.invalid', 'curl --oauth2-bearer [REDACTED]'],
+    [['cmd', '--bearer', 'private-credential', 'keep'], 'cmd --bearer [REDACTED] keep', 'cmd --bearer [REDACTED]'],
+    [['curl', '--oauth2-bearer=private-credential', 'https://host.invalid'], 'curl --oauth2-bearer=[REDACTED] https://host.invalid', 'curl --oauth2-bearer=[REDACTED]'],
+    [['cmd', '--bearer=private-credential', 'keep'], 'cmd --bearer=[REDACTED] keep', 'cmd --bearer=[REDACTED]'],
+    [['cmd', 'use Bearer', 'private-credential', 'keep'], 'cmd use Bearer [REDACTED] keep', 'cmd use Bearer [REDACTED] keep'],
+    [['cmd', '--secret', 'Bearer', 'hidden-tail', 'keep'], 'cmd --secret [REDACTED] [REDACTED] keep', 'cmd --secret [REDACTED]'],
+    [['curl', '-H', 'Authorization:', 'Bearer', '-leading-dash-token', 'keep'], 'curl -H Authorization: Bearer [REDACTED] keep', 'curl -H Authorization: Bearer [REDACTED] keep'],
+    [['cmd', 'Bearer', '--api-key', 'hidden', 'keep'], 'cmd Bearer --api-key [REDACTED] keep', 'cmd Bearer --api-key [REDACTED]'],
+    [['cmd', 'Bearer --oauth2-bearer fixture-value', 'keep'], 'cmd Bearer --oauth2-bearer [REDACTED] keep', 'cmd Bearer --oauth2-bearer [REDACTED]'],
+  ]) await t.test(`${args.join(' ')} → ${procExpected} / ${psExpected}`, () => {
+    fs.writeFileSync(path.join(root, '42/cmdline'), [...args, ''].join('\0'));
+    const proc = processGroupSnapshot(42, { platform: 'linux', procRoot: root });
+    const ps = processGroupSnapshot(42, { platform: 'darwin', exec: () => ({ status: 0, stdout: `42 1 42 S ${args.join(' ')}\n` }) });
+    assert.equal(proc.split('首领 ').at(-1).trimEnd(), procExpected);
+    assert.equal(ps.split('首领 ').at(-1).trimEnd(), psExpected);
+  });
 });
 
 test('processGroupSnapshot：认证头与 URL userinfo 脱敏，proc 快照保留后续 argv', t => {

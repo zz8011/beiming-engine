@@ -182,30 +182,46 @@ export function killTree(child, signal = 'SIGTERM') {
 export const SNAPSHOT_MAX_LINES = 40;
 const SNAPSHOT_MAX_CHARS = 8 * 1024, SNAPSHOT_MAX_PROCS = 20000, SNAPSHOT_CMD_WIDTH = 160;
 const oneLine = (s, width) => String(s).replace(/\s+/g, ' ').trim().slice(0, width);
-const SECRET_NAME = '(?:--)?(?:[\\w-]+[-_])?(?:token|key|password|passwd|secret)=';
-const SECRET_OPTION = '(?:--?)(?:[\\w-]+[-_])?(?:token|key|password|passwd|secret)';
-const SECRET_ARG = new RegExp(`^(${SECRET_NAME})[\\s\\S]*`, 'i');
-const SECRET_ASSIGNMENT = new RegExp(`(?<![\\w-])(${SECRET_NAME})(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|\\S+)`, 'gi');
+const SECRET_KIND = '(?:token|key|password|passwd|secret|bearer)';
+const SECRET_NAME = `(?:[\\w-]+[-_])?${SECRET_KIND}`;
+const SECRET_OPTION = `--?${SECRET_NAME}`;
+const SECRET_ARG = `(?:--?)?${SECRET_NAME}=`;
 // ps 抹掉了 argv 边界，遇到敏感开关或赋值后，余下整行都可能属于密值。
 const SECRET_OPTION_NAME = new RegExp(`^${SECRET_OPTION}$`, 'i');
-const PS_SECRET = new RegExp(`(?<![\\w-])(?:${SECRET_NAME}|${SECRET_OPTION}\\s+)`, 'i');
+const PS_SECRET = `(?<![\\w-])(?:${SECRET_ARG}|${SECRET_OPTION}\\s+)`;
+const AUTH_SCHEME = '\\b(?:Authorization:\\s*(?:Basic|Bearer)|Basic|Bearer)\\s+';
+// 认证值可带前导短横线；双横线长选项与已知单横线选项保留给敏感开关处理。
+const AUTH_SWITCH = new RegExp(`^(?:--${SECRET_NAME}|-(?:(?:api|oauth2)[-_])?${SECRET_KIND})(?==|$)`, 'i');
 function redactAuth(text) {
-  return text.replace(/(\b(?:Authorization:\s*Basic|Bearer)\s+)\S+/gi, '$1[REDACTED]')
-    .replace(/(\bBasic\s+)\S+/g, '$1[REDACTED]');
+  const fields = new RegExp(`(${PS_SECRET})|${AUTH_SCHEME}`, 'gi');
+  const credential = /\S+/y;
+  let out = '', from = 0, field;
+  while ((field = fields.exec(text))) {
+    if (field[1]) return out + text.slice(from, fields.lastIndex) + '[REDACTED]';
+    const scheme = field[0].trimEnd();
+    if (scheme.toLowerCase() === 'basic' && scheme !== 'Basic') continue;
+    credential.lastIndex = fields.lastIndex;
+    const value = credential.exec(text)?.[0];
+    if (!value || AUTH_SWITCH.test(value)) continue;
+    out += text.slice(from, fields.lastIndex) + '[REDACTED]';
+    fields.lastIndex = from = credential.lastIndex;
+  }
+  return out + text.slice(from);
 }
-// /proc 的 cmdline 以 NUL 分隔 argv：按边界遍历，遇到敏感选项名就把下一个非空元素换成 [REDACTED]（键名保留、空元素跳过、
-// 不吞掉另一个敏感选项名），其余元素仍按 key=val 形式（SECRET_ARG）脱敏。
+// /proc 的 NUL 边界保留后续 argv；敏感开关与认证前缀可跨元素，元素内的复合文本与 ps 共用脱敏规则。
 function redactArgv(raw) {
   const args = raw.split('\0').filter(Boolean);
   const out = [];
-  let secretNext = false, afterAuthorization = false;
+  let secretNext = false, authNext = false, afterAuthorization = false;
   for (const arg of args) {
     const flag = SECRET_OPTION_NAME.test(arg);
     const header = afterAuthorization ? 'Authorization: ' : '';
     const field = header + arg;
-    if (secretNext && !flag) out.push('[REDACTED]');
-    else out.push(redactAuth(field).slice(header.length).replace(SECRET_ARG, '$1[REDACTED]').replace(SECRET_ASSIGNMENT, '$1[REDACTED]'));
-    secretNext = flag || /^(?:Authorization:\s*(?:Basic|Bearer)|Bearer)$/i.test(field.trim()) || arg.trim() === 'Basic';
+    const consumed = (secretNext && !flag) || (authNext && !AUTH_SWITCH.test(arg));
+    if (consumed) out.push('[REDACTED]');
+    else out.push(redactAuth(field).slice(header.length));
+    secretNext = !consumed && flag;
+    authNext = !flag && (/\bBearer$/i.test(field.trim()) || /^Authorization:\s*Basic$/i.test(field.trim()) || arg.trim() === 'Basic');
     afterAuthorization = /^Authorization:$/i.test(arg.trim());
   }
   return out.join(' ');
@@ -213,10 +229,7 @@ function redactArgv(raw) {
 function snapshotCommand(raw) {
   const command = raw.replace(/(?<![a-z\d+.-])([a-z][a-z\d+.-]*:\/\/)[^\s/?#\0]+@/gi, '$1<redacted>@');
   if (command.includes('\0')) return oneLine(redactArgv(command), SNAPSHOT_CMD_WIDTH);
-  const auth = redactAuth(command);
-  const secret = PS_SECRET.exec(auth);
-  const text = secret ? auth.slice(0, secret.index) + secret[0] + '[REDACTED]' : auth;
-  return oneLine(text, SNAPSHOT_CMD_WIDTH);
+  return oneLine(redactAuth(command), SNAPSHOT_CMD_WIDTH);
 }
 
 // Linux：/proc 里属于进程组 pgid 的进程。/proc 读不到（没挂载）交回 null，让调用方改走 ps
@@ -1003,45 +1016,14 @@ function bracesAround(code, at) {
   }
   return null;
 }
-// 静态方括号成员的键：'spawn' / "spawn" / `spawn`（无插值），解掉 \xNN / \uNNNN / \u{...} 转义后必须是合法标识符。
-// maskLines 会把方括号里恰好是进程函数名的字符串保留下来（见 maskLines 的收尾分支），其余字符串内容已被清空。
-function staticMemberKey(key) {
-  const k = key.trim();
-  let raw = null;
-  const quoted = /^(['"])((?:[^\\]|\\.)*)\1$/.exec(k);
-  if (quoted) raw = quoted[2];
-  else {
-    const tpl = /^`((?:[^`\\]|\\.)*)`$/.exec(k);
-    if (tpl && !tpl[1].includes('${')) raw = tpl[1];
-  }
-  if (raw === null) return null;
-  const name = raw.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/g,
-    (all, brace, u4, x2) => {
-      const point = brace ? Number.parseInt(brace, 16) : u4 ? Number.parseInt(u4, 16) : Number.parseInt(x2, 16);
-      return point <= 0x10ffff ? String.fromCodePoint(point) : all;
-    });
-  return /^[A-Za-z_$][\w$]*$/.test(name) ? name : null;
-}
-// 静态方括号成员访问：cp['spawn'] / cp["spawn"] / cp[`spawn`] → 成员名；动态键、拼接、不是方括号成员交回 null
-function staticBracketMember(before) {
-  if (!before.endsWith(']')) return null;
-  for (let p = before.length - 2, depth = 0; p >= 0; p--) {
-    const c = before[p];
-    if (c === ']') depth++;
-    else if (c === '[') { if (!depth) return staticMemberKey(before.slice(p + 1, before.length - 1)); depth--; }
-  }
-  return null;
-}
-// 调用接收者：cp.spawn / cp['spawn'] 等成员访问 → member 为真；裸标识符（含导入别名）→ member 为假
+// maskLines 已解码保留的静态键并将注释替换为空白；方括号内须恰好是单个引号键或无插值模板键。
 function calleeOf(before) {
-  if (before.endsWith(']')) {
-    const member = staticBracketMember(before);
-    if (member) return { name: member, member: true };
-  }
-  const m = /([A-Za-z_$][\w$]*)\s*(?:\?\.)?$/.exec(before);
+  const target = before.replace(/\?\.$/, '').trimEnd();
+  const member = /\[\s*(['"`])([A-Za-z_$][\w$]*)\1\s*\]$/.exec(target);
+  if (member) return { name: member[2], member: true };
+  const m = /([A-Za-z_$][\w$]*)$/.exec(target);
   if (m) {
-    const receiver = before.slice(0, m.index).trimEnd();
-    return { name: m[1], member: receiver.endsWith('.') || receiver.endsWith('?.') };
+    return { name: m[1], member: target.slice(0, m.index).trimEnd().endsWith('.') };
   }
   return null;
 }
@@ -1079,7 +1061,7 @@ function fakeChild(code, at) {
   for (let from = 1; from < obj.text.length - 1;) {
     const end = valueEnd(obj.text, from);
     const prop = obj.text.slice(from, end).trim().replace(/^(?:(?:get|set|async)\b\s*)?\*?\s*/, '')
-      .replace(/^\[\s*(['"])(\w*)\1\s*\]\s*/, '$1$2$1');
+      .replace(/^\[\s*(['"`])(\w*)\1\s*\]\s*/, '"$2"');
     const key = /^(?:spawnFn|'spawnFn'|"spawnFn")\s*:\s*/.exec(prop);
     if (key) {
       const value = prop.slice(key[0].length), head = INLINE_FN.exec(value);
@@ -1104,11 +1086,21 @@ function processOptions(code, at, aliases) {
   return /^(?:spawn(?:Sync)?|execFile(?:Sync)?|fork)$/.test(name) && call.index <= 2;
 }
 // 引号里恰好写着一个超时字段名的字符串：可能是对象字面量的引号键，掩码时留在代码里，是不是键再看它前面的符号
-const TIMEOUT_KEY = new RegExp(`^(?:spawnFn|${TIMEOUT_KEYS})$`);
+const TIMEOUT_KEY = new RegExp(`^(?:${TIMEOUT_KEYS})$`);
+const PROCESS_FNS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']);
+function maskedLiteral(raw, template = false) {
+  const name = raw.replace(/\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|([\s\S]))/g,
+    (escape, braces, unicode, hex, char) => {
+      if (char !== undefined) return /[bfnrtv0-9ux]/.test(char) ? '\0' : char;
+      const point = Number.parseInt(braces ?? unicode ?? hex, 16);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : escape;
+    });
+  if (PROCESS_FNS.has(name) || name === 'spawnFn') return name;
+  return !template && (TIMEOUT_KEY.test(name) || /^(?:node:)?child_process$/.test(name)) ? name : '';
+}
 
-// 把源码按行拆成代码与注释两份：注释挪进 notes（同一行有几段都留着），字符串、模板字面量与正则字面量的内容清空（只留一对引号；
-// ${} 里的表达式仍是代码）；引号里恰好是超时字段名的例外，原样留回代码。块注释、模板字面量与行尾以反斜杠续行的字符串跨行时把
-// 状态带到下一行。只在引号里出现的写法（夹具源码、报错消息）不算代码
+// 注释按行移入 notes；字符串与模板仅保留 maskedLiteral 认可的静态键或模块名，模板插值里的表达式仍按代码扫描。
+// 正则字面量清空，块注释、模板与反斜杠续行字符串的状态带到下一行。
 function maskLines(text) {
   const KEYWORD_BEFORE_REGEX = new Set(['return', 'case', 'typeof', 'instanceof', 'new', 'delete', 'void', 'do', 'else', 'yield', 'await']);
   const COND_HEAD = new Set(['if', 'while', 'for', 'with']), CLOSER = { ')': '(', ']': '[', '}': '{' };
@@ -1128,30 +1120,24 @@ function maskLines(text) {
     for (let i = 0; i < line.length; i++) {
       const c = line[i], d = line[i + 1];
       if (block) { note.text += c; if (c === '*' && d === '/') { block = false; note.text += d; i++; } continue; }
-      if (quote) {   // 引号里的内容先攒着，到闭引号再定：恰好是超时字段名的原样留回代码，其余清空；行尾的反斜杠把字符串接到下一行
+      if (quote) {
         if (c === '\\') {
           continued = i + 1 >= line.length;
-          if (!continued) {
-            const escape = /^(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/.exec(line.slice(i + 1));
-            const point = escape && Number.parseInt(escape[1] ?? escape[2] ?? escape[3], 16);
-            if (escape && point <= 0x10ffff) str += String.fromCodePoint(point);
-            else str += /[bfnrtv0-9ux]/.test(d) ? '\0' : d;
-            i += escape?.[0].length ?? 1;
-          }
+          if (!continued) { str += c + d; i++; }
         }
-        else if (c === quote) { quote = null; if (TIMEOUT_KEY.test(str) || d === ']') code += str; str = ''; push(c); }
+        else if (c === quote) { quote = null; code += maskedLiteral(str); str = ''; push(c); }
         else str += c;
         continue;
       }
-      if (tpl.at(-1) === 'text') {   // 模板文本：到反引号或 ${ 之前都丢掉；方括号里恰好是进程函数名的无插值模板保留下来
-        if (c === '\\') { if (i + 1 < line.length) tplInfo.at(-1).text += c + line[i + 1]; i++; }
+      if (tpl.at(-1) === 'text') {   // 仅无插值模板可贡献静态成员键；插值边界留空格以区分 `${spawn}` 与 `spawn`。
+        if (c === '\\') { continued = i + 1 >= line.length; if (!continued) tplInfo.at(-1).text += c + line[++i]; }
         else if (c === '`') {
           const info = tplInfo.pop();
           tpl.pop();
-          if (!info.interp && d === ']') code += info.text;
+          if (!info.interp) code += maskedLiteral(info.text, true);
           push(c);
         }
-        else if (c === '$' && d === '{') { tplInfo.at(-1).interp = true; tpl.push(0); i++; last = '('; word = ''; }
+        else if (c === '$' && d === '{') { tplInfo.at(-1).interp = true; tpl.push(0); i++; push(' '); last = '('; word = ''; }
         else tplInfo.at(-1).text += c;
         continue;
       }
@@ -1179,6 +1165,7 @@ function maskLines(text) {
       if (c in CLOSER && brackets.at(-1)?.ch === CLOSER[c]) cond = brackets.pop().cond;
     }
     push(' ');
+    if (tpl.at(-1) === 'text' && !continued) tplInfo.at(-1).text += '\n';
     out.push({ code, notes });
     code = ''; notes = [];
     // 单行字符串到行尾还没闭合就到此为止，只有行尾反斜杠续行的接着走
@@ -1241,33 +1228,29 @@ function timeoutStatements(lines) {
   return [...statements].filter(parts => !marked.has(parts));
 }
 
-// 原生进程函数名集合：成员访问按字面名判定，裸标识符经 childProcessBindings 的别名映射还原
-const PROCESS_FNS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']);
-// 从源码里解析来自 node:child_process / child_process 的绑定：命名导入别名（import { spawn as launch }）、
-// require 的解构重命名（const { spawn: launch } = require(...)）、命名空间对象（import * as cp / const cp = require(...)），
-// 以及从命名空间对象上解构的重命名。别名用于把裸标识符调用（launch(...)）还原成原生进程函数名；
-// 成员访问（cp.spawn / cp['spawn']）在 argumentOf 里按成员名直接判定，不需要命名空间参与。
-function childProcessBindings(text) {
+// 从掩码后的 import / require 及模块对象解构还原裸调用别名；成员调用按静态成员名判定。
+function childProcessBindings(source) {
   const aliases = new Map(), namespaces = new Set();
   const addSpecs = list => {
-    for (const m of list.matchAll(/([A-Za-z_$][\w$]*)\s*(?:as\s+|:)\s*([A-Za-z_$][\w$]*)/g)) {
-      if (PROCESS_FNS.has(m[1])) aliases.set(m[2], m[1]);
+    for (const spec of list.split(',')) {
+      const binding = /^([A-Za-z_$][\w$]*)(?:\s+as\s+|\s*:\s*)([A-Za-z_$][\w$]*)$/.exec(spec.trim());
+      if (binding && PROCESS_FNS.has(binding[1])) aliases.set(binding[2], binding[1]);
     }
   };
-  for (const m of text.matchAll(/\bimport\b([^;]*?)\s+from\s*['"](?:node:)?child_process['"]/g)) {
-    const clause = m[1];
-    const ns = /^\s*\*\s*as\s+([A-Za-z_$][\w$]*)/.exec(clause);
-    if (ns) { namespaces.add(ns[1]); continue; }
-    addSpecs(clause);
+  const imports = /\bimport\b\s*(?:([A-Za-z_$][\w$]*)\s*(?:,\s*)?)?(?:\*\s*as\s+([A-Za-z_$][\w$]*)|\{([^{}]*)\})?\s*from\s*['"](?:node:)?child_process['"]/g;
+  for (const [, defaultName, namespace, named] of source.matchAll(imports)) {
+    if (defaultName === 'type') continue;
+    if (defaultName) namespaces.add(defaultName);
+    if (namespace) namespaces.add(namespace);
+    if (named) addSpecs(named);
   }
-  for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\((['"])(?:node:)?child_process\2\)/g)) {
-    namespaces.add(m[1]);
+  const requires = /\b(?:const|let|var)\b\s*(?:([A-Za-z_$][\w$]*)|\{([^{}]*)\})\s*=\s*require\s*\(\s*['"](?:node:)?child_process['"]\s*\)/g;
+  for (const [, namespace, named] of source.matchAll(requires)) {
+    if (namespace) namespaces.add(namespace);
+    else addSpecs(named);
   }
-  for (const m of text.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\((['"])(?:node:)?child_process\2\)/g)) {
-    addSpecs(m[1]);
-  }
-  for (const m of text.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([A-Za-z_$][\w$]*)\s*(?:;|$)/gm)) {
-    if (namespaces.has(m[2])) addSpecs(m[1]);
+  for (const [, named, namespace] of source.matchAll(/\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*([A-Za-z_$][\w$]*)\s*(?:;|$)/gm)) {
+    if (namespaces.has(namespace)) addSpecs(named);
   }
   return aliases;
 }
@@ -1275,12 +1258,12 @@ function childProcessBindings(text) {
 // 已进串行名单的文件交回空
 export function smallLiveTimeoutLines(text, kind = 'node') {
   if (kind !== 'node' || isSerialTest(text, kind)) return [];
-  const aliases = childProcessBindings(text);
   const lines = maskLines(text), source = lines.map(row => row.code).join('\n');
+  const aliases = childProcessBindings(source);
   const hits = new Set();
   for (const parts of timeoutStatements(lines)) {
     const first = parts[0], span = source.slice(first.start, parts.at(-1).end);
-    if (!/\b(?:process|exec(?:File)?(?:Sync)?|spawn(?:Sync)?|fork)\b/.test(span)) continue;
+    if (!span.includes(':')) continue;
     let end = first.start;
     const code = parts.map(part => {
       const gap = source.slice(end, part.start).replace(/[^\n]/g, ' ');
