@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parse } from '../../core/foundation/yaml.mjs';
 
@@ -46,9 +46,22 @@ function snapshot(dir) {
   return entries;
 }
 
+// 真实 0 字节空配置文件：Windows 上 `os.devNull` 是 `\\.\nul`，Git for Windows 对其 stat/access
+// 会报 `Invalid argument`（exit 128），必须改用全平台都能 stat 的空文件。
+let emptyGitConfig;
+before(() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-gitconfig-'));
+  emptyGitConfig = path.join(dir, 'empty.gitconfig');
+  fs.writeFileSync(emptyGitConfig, '');
+});
+after(() => {
+  if (emptyGitConfig) fs.rmSync(path.dirname(emptyGitConfig), { recursive: true, force: true });
+});
+
 function fixtureEnv(extra = {}) {
-  const inherited = Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'));
-  return { ...Object.fromEntries(inherited), GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', ...extra };
+  // Windows 环境变量大小写不敏感，过滤继承的 GIT_* 也必须大小写不敏感，避免泄漏用户全局配置。
+  const inherited = Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'));
+  return { ...Object.fromEntries(inherited), GIT_CONFIG_GLOBAL: emptyGitConfig, GIT_CONFIG_NOSYSTEM: '1', ...extra };
 }
 
 function command(bin, args, cwd, extra) {
