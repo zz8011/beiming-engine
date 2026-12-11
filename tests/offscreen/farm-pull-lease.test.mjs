@@ -840,6 +840,7 @@ test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs �
       peakInFlight = Math.max(peakInFlight, ++inFlight);
       try {
         await gate.promise;
+        return await fetchViaHttp(url, init);
       } finally {
         inFlight--;
       }
@@ -873,22 +874,29 @@ test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs �
     return tm;
   };
   globalThis.clearTimeout = function (tm) {
-    if (tm && !ownTimers.has(tm)) return;
+    if (!tm || !ownTimers.has(tm)) return;
     ownTimers.delete(tm);
     mockTimersOutstanding--;
     return mockClearTimeout(tm);
   };
+  // 精准断言：合法 clearTimeout(null)/clearTimeout(undefined) 不得使计数下溢（空参不命中任何自有 timer，直接忽略）
+  const beforeNullClear = mockTimersOutstanding;
+  globalThis.clearTimeout(null);
+  globalThis.clearTimeout(undefined);
+  assert.equal(mockTimersOutstanding, beforeNullClear, 'clearTimeout(null)/clearTimeout(undefined) 不得递减 mock 计时器计数');
 
   let releaseRender = null;
   const renderDoneP = new Promise((r) => { releaseRender = r; });
   let execSignal = null, markClaimed = null;
   const claimedP = new Promise((r) => { markClaimed = r; });
   const hbDoneResolvers = [];
+  // 共享中止信号：断言失败边界下主动中止调度器与 worker，避免恢复真时钟后 sched 悬空 15s 或触发 unhandledRejection
+  const teardown = new AbortController();
   // 先起调度器（同步入队），再起 worker，避免 worker 首轮 claim 空转需要假时钟 tick 才能重试
-  const sched = schedulePullLeaseShards({ server: farmSrv, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: LEASE_MS, retries: 1, pollMs: 40, farmTimeoutMs: 15_000 });
+  const sched = schedulePullLeaseShards({ server: farmSrv, shards: [[0, 12]], basePayload: stubPayload(), workDir: path.join(dir, 'out'), leaseMs: LEASE_MS, retries: 1, pollMs: 40, farmTimeoutMs: 15_000, signal: teardown.signal });
   const wp = runPullLeaseWorker({
     baseUrl: farmSrv.url, authToken: farmSrv.authToken, workerId: 'node-slow-hb',
-    leaseMs: LEASE_MS, heartbeatMs: HEARTBEAT_MS, pollMs: 20, idleExitMs: 2000,
+    leaseMs: LEASE_MS, heartbeatMs: HEARTBEAT_MS, pollMs: 20, idleExitMs: 2000, signal: teardown.signal,
     executor: async (payload, ctx) => {
       execSignal = ctx.signal;
       await new Promise((res, rej) => {
@@ -927,6 +935,9 @@ test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs �
     stopGating = true;
     releaseRender();
     await withRealWatchdog(wp, 10_000, '释放渲染后 worker 应在限定时间内完成切片');
+    // wp 结算后、调度器 tick(50) 之前抽查：仅允许调度器轮询 timer 存活（worker 的 hbTimer/deadlineTimer 必须已被 finally 清空）。
+    // 若生产 finally 漏清第 3 轮残留的 hbTimer(0)，此处计数为 2 必红，而不是被随后的 tick(50) 顺带消费掩盖。
+    assert.equal(mockTimersOutstanding, 1, 'wp 结算后仅允许调度器轮询 timer 存活，不得残留 worker 心跳/截止 timer');
     // 假时钟下逐步推进调度器轮询直到结果结算（tick 只触发定时器，微任务与真实 I/O 在 tick 返回后结算）
     let schedResult = null, schedError = null;
     sched.then((r) => { schedResult = r; }, (e) => { schedError = e; });
@@ -949,6 +960,13 @@ test('P0 回归（慢心跳自重排）：单次心跳 RTT 跨越 heartbeatMs �
     assert.equal(inFlight, 0, '结束后无在途心跳');
     assert.ok(timeoutsAfter <= timeoutsBefore, `结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
   } finally {
+    // 失败边界主动收口：先中止调度器与 worker，再放行所有残余挂起门闩与渲染完成信号，
+    // 最后 await Promise.allSettled 确保无论断言通过或失败均零悬空 timer、零 unhandledRejection。
+    teardown.abort();
+    releaseRender?.();
+    for (const g of gates) g.resolve();
+    while (hbDoneResolvers.length) hbDoneResolvers.shift()?.();
+    await Promise.allSettled([wp, sched]);
     restoreMocks();
   }
 });
