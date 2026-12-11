@@ -171,3 +171,12 @@ test('a symlinked manifest is rejected (O_NOFOLLOW)', context => {
   fs.symlinkSync(real, manifestPath, 'file');
   assert.throws(() => loadReference(manifestPath), /ELOOP|symbolic|symlink|符号链接|非普通文件/i);
 });
+
+test('a FIFO blob with no writer is rejected immediately (O_NONBLOCK)', { skip: process.platform === 'win32' && 'POSIX 才有 FIFO' }, context => {
+  const sample = fixture(context);
+  const file = path.join(sample.store, sample.manifest.entries[0].file);
+  fs.rmSync(file);
+  execFileSync('mkfifo', [file]);
+  context.after(() => fs.rmSync(file, { force: true }));
+  assert.throws(() => loadReference(sample.manifestPath), /非普通文件/);
+});

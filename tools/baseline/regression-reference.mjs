@@ -39,13 +39,15 @@ const MANIFEST_MAX_BYTES = 1_000_000;
 // Windows 没有 O_NOFOLLOW（?? 0），打开前先 lstatSync 拒最后一级符号链接；打开后 fstatSync 仍再核一次类型。
 function openRegularFile(file, { encoding, expectedSize, maxBytes, label } = {}) {
   const nofollow = fs.constants.O_NOFOLLOW ?? 0;
+  // O_NONBLOCK：POSIX 下 FIFO 无写端时 open(O_RDONLY) 会一直阻塞，加非阻塞后立即返回，由下面的 fstatSync().isFile() 拒掉，避免挂死。
+  const flags = fs.constants.O_RDONLY | nofollow | (fs.constants.O_NONBLOCK ?? 0);
   if (!nofollow) {
     const pre = fs.lstatSync(file);
     if (!pre.isFile()) throw new Error(`拒绝符号链接或非普通文件：${file}`);
   }
   let fd;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | nofollow);
+    fd = fs.openSync(file, flags);
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new Error(`拒绝符号链接或非普通文件：${file}`);
     if (expectedSize !== undefined) assert.equal(stat.size, expectedSize, `${label} blob type or size`);
