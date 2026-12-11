@@ -735,9 +735,10 @@ test('变更日志与环境变量登记检查：changelog 快照忽略未跟踪�
   } finally { envRepo.cleanup(); }
 });
 
-test('env.vars 快照隔离回归：只检 Git index / HEAD 快照（工作区未暂存改动与暂存区修复均不可掩盖），快照缺失或损坏 Fail-Closed，非 Git 回退子进程', { timeout: 120000 }, async () => {
-  const validSpec = JSON.stringify({ envVars: [], systemVars: [] });
-  const validDoc = '# 环境\n\n## 环境变量\n\n| 变量 | 说明 |\n|---|---|\n';
+const validSpec = JSON.stringify({ envVars: [], systemVars: [] });
+const validDoc = '# 环境\n\n## 环境变量\n\n| 变量 | 说明 |\n|---|---|\n';
+
+function makeEnvSnapshotRepo() {
   const { root, cleanup } = makeRepo({
     '.orca/track-policy.json': JSON.stringify(policy),
     'tools/repo-check.mjs': '// placeholder\n',
@@ -749,7 +750,16 @@ test('env.vars 快照隔离回归：只检 Git index / HEAD 快照（工作区�
     const git = tempGit(root);
     git('commit', '-q', '-m', 'c1');
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    return { root, cleanup, git };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
 
+test('env.vars 快照隔离：工作区修复仍检查 index，暂存区修复仍检查 HEAD', { timeout: 120000 }, async () => {
+  const { root, cleanup, git } = makeEnvSnapshotRepo();
+  try {
     // 1) 暂存区含未登记环境变量读取，工作区删除该读取（不暂存）：必须检查 index 快照并拦截退出 4
     fs.writeFileSync(path.join(root, 'tools/probe.mjs'), 'export const v = process.env.BEIMING_UNREGISTERED_SNAPSHOT_X;\n');
     git('add', '--', 'tools/probe.mjs');
@@ -777,10 +787,16 @@ test('env.vars 快照隔离回归：只检 Git index / HEAD 快照（工作区�
     assert.equal(ev2.code, 4);
     assert.match(l2.join('\n'), /BEIMING_UNREGISTERED_SNAPSHOT_X/);
     assert.match(ev2.summary, /HEAD/);
+  } finally { cleanup(); }
+});
 
+test('env.vars 快照隔离：仅暂存登记仍拦截 HEAD，提交修复后放行', { timeout: 120000 }, async () => {
+  const { root, cleanup, git } = makeEnvSnapshotRepo();
+  try {
     // 2b) HEAD 含未登记环境变量读取，仅在暂存区修改 spec.json + docs/ENVIRONMENT.md 登记而不提交：仍须拦截 HEAD 快照
     fs.writeFileSync(path.join(root, 'tools/probe.mjs'), 'export const v = process.env.BEIMING_UNREGISTERED_SNAPSHOT_X;\n');
     git('add', '--', 'tools/probe.mjs');
+    git('commit', '-q', '-m', 'c2-head-unregistered-env');
     fs.writeFileSync(path.join(root, 'tools/env/spec.json'), JSON.stringify({ envVars: [{ name: 'BEIMING_UNREGISTERED_SNAPSHOT_X', readBy: ['tools/probe.mjs'] }], systemVars: [] }));
     fs.writeFileSync(path.join(root, 'docs/ENVIRONMENT.md'), `${validDoc}| \`BEIMING_UNREGISTERED_SNAPSHOT_X\` | demo |\n`);
     git('add', '--', 'tools/env/spec.json', 'docs/ENVIRONMENT.md');
@@ -799,7 +815,12 @@ test('env.vars 快照隔离回归：只检 Git index / HEAD 快照（工作区�
     const r3 = await runChecks({ out: t => l3.push(t), warn: () => {}, onCleanup: () => () => {} }, { budgetMs: 60000, t0: t3, deadline: t3 + 60000, root });
     assert.equal(r3.exitCode, undefined, `提交修复后应放行：\n${l3.join('\n')}`);
     assert.equal(r3.data.results.find(x => x.label === '环境变量登记检查（env.vars）').ok, true);
+  } finally { cleanup(); }
+});
 
+test('env.vars 快照隔离：暂存区登记表损坏、登记表缺失或文档缺失均 Fail-Closed', { timeout: 120000 }, async () => {
+  const { root, cleanup, git } = makeEnvSnapshotRepo();
+  try {
     // 4) 快照中 spec.json 损坏（工作区改好但未暂存）或被删除 → 均 Fail-Closed（exit 4）
     fs.writeFileSync(path.join(root, 'tools/env/spec.json'), '{broken');
     git('add', '--', 'tools/env/spec.json');
@@ -827,7 +848,9 @@ test('env.vars 快照隔离回归：只检 Git index / HEAD 快照（工作区�
     assert.equal(r6.exitCode, 4, `暂存区缺少 docs/ENVIRONMENT.md 时应 Fail-Closed：\n${l6.join('\n')}`);
     assert.match(r6.data.results.find(x => x.label === '环境变量登记检查（env.vars）').summary, /缺少 docs\/ENVIRONMENT\.md/);
   } finally { cleanup(); }
+});
 
+test('env.vars 非 Git 目录回退至 repo-check 子进程', { timeout: 120000 }, () => {
   // 5) 非 Git 目录回退至原 [REPO_CHECK, '--only', 'env.vars', '--root', root]
   const nonGit = makeRepo({
     'tools/repo-check.mjs': '// placeholder\n',
