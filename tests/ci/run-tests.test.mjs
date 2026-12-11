@@ -960,6 +960,30 @@ test('小阈值活进程超时守卫：经 tracker.spawnFn 起真子进程的写
   assert.deepEqual(smallLiveTimeoutLines(stdinReap('120')), [3]);
 });
 
+test('smallLiveTimeoutLines：多行 spawnFn 的完整函数体里有调用，或选项对象没有闭合，都不能豁免', () => {
+  const options = 'createIpcJsonlBackend({ command: process.execPath, timeoutMs: 120, spawnFn: ';
+  for (const stub of [
+    '(...args) => {\n  return tracker.spawnFn(...args);\n}',
+    'function (...args) {\n  return tracker.spawnFn(...args);\n}',
+    '() => {\n  const child = {\n    stream: helper(),\n  };\n  return child;\n}',
+    '() => {\n  const child = { on() { helper(); } };\n  return child;\n}',
+  ]) {
+    assert.deepEqual(smallLiveTimeoutLines(`${options}${stub} });`), [1], stub);
+    assert.deepEqual(smallLiveTimeoutLines(`cleanup(); /* wall-clock: expect-timeout */ cleanup(); ${options}${stub} });`), [1], stub);
+  }
+  assert.deepEqual(smallLiveTimeoutLines(`${options}() => {\n  return child;\n}`), [1]);
+});
+
+test('smallLiveTimeoutLines：多行纯内存 spawnFn 只豁免自己的选项对象', () => {
+  const options = 'createIpcJsonlBackend({ command: process.execPath, spawnFn: ';
+  for (const stub of ['() => {\n  const c = { on() {} };\n  return c;\n}', '() => ({\n  stdin: null,\n})']) {
+    const local = `${options}${stub}, timeoutMs: 120 });`;
+    assert.deepEqual(smallLiveTimeoutLines(local), [], stub);
+    const delegated = `${options}() => {\n  return helper();\n}, timeoutMs: 120 });`;
+    assert.deepEqual(smallLiveTimeoutLines(`${local} ${delegated}`), [local.split('\n').length + 2], stub);
+  }
+});
+
 test('smallLiveTimeoutLines：标注只附着它那一条语句，同一行里分号隔开的其余语句各查各的', () => {
   const live = 'spawn(process.execPath, [], { timeoutMs: 120 })', MARK = 'wall-clock: expect-timeout';
   // 标注在紧邻上方的注释行里：附着同行第一条语句，分号之后的各查各的

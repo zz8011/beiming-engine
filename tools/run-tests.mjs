@@ -855,8 +855,8 @@ const OWNED_PROCESS = /\b(?:spawn|spawnSync|execFile|execFileSync|execSync|fork)
 const SPAWN_FN_CALLERS = new Set(['createIpcJsonlBackend', 'createIpcJsonlClient', 'buildRuntime']);
 // 就地写的函数的开头：function 表达式（可带名字）或箭头函数（参数表里没有嵌套括号）
 const INLINE_FN = /^(?:(?:async\s+)?function\b\s*[\w$]*\s*\([^()]*\)|(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>)/;
-// 函数体里的调用：前面是标识符、右圆括号或右方括号的左圆括号
-const CALL_IN = /[\w$)\]]\s*\(/;
+// 函数体里的调用：前面是标识符、右圆括号或右方括号的左圆括号；空参数表后同行开块是方法定义
+const CALL_IN = /[\w$)\]]\s*\((?!\s*\)[ \t]*\{)/;
 // 下标所在的最内层花括号组（选项对象）在 code 里的起点与全文；下标不在任何花括号里是 null
 function bracesAround(code, at) {
   let depth = 0, from = -1;
@@ -869,7 +869,7 @@ function bracesAround(code, at) {
     if (code[p] === '}') { if (!depth) return { from, text: code.slice(from, p + 1) }; depth--; }
     else if (code[p] === '{') depth++;
   }
-  return { from, text: code.slice(from) };
+  return null;
 }
 // 组里嵌套的花括号组（第二层起）的内容整个换成空格，下标不变：留下的是这个对象自己的直接属性
 function directProps(group) {
@@ -907,8 +907,8 @@ function fakeChild(code, at) {
   if (!obj || !SPAWN_FN_CALLERS.has(callerOf(code, obj.from))) return false;
   const m = FAKE_CHILD.exec(directProps(obj.text));
   if (!m) return false;
-  const from = m.index + m[0].length, value = obj.text.slice(from, valueEnd(obj.text, from)).trim();
-  return INLINE_FN.test(value) && !CALL_IN.test(value.replace(INLINE_FN, ''));
+  const from = m.index + m[0].length, end = valueEnd(obj.text, from), value = obj.text.slice(from, end).trim();
+  return end < obj.text.length && INLINE_FN.test(value) && !CALL_IN.test(value.replace(INLINE_FN, ''));
 }
 // 与冷启动赛跑的小阈值字段：1..999 毫秒的整数字面量。0 是禁用、立即返回或出值域被拒，不和冷启动赛跑，不算；
 // 数值后面还跟着标识符、小数点，或者隔个空白就接运算符的（1000、12_000、1.5、2**31、60 * 1000、100 + 20）是别的数或表达式的
@@ -1025,30 +1025,33 @@ export function smallLiveTimeoutLines(text, kind = 'node') {
   // 一条语句查一次：属性名与数值可能不在同一行，语句中间的块体收尾之后剩下的行也归这条语句
   start.forEach((h, i) => { if (!groups.has(h)) groups.set(h, []); groups.get(h).push(i); });
   const hits = [];
-  // code 是一条语句的代码，span 是它所在那几行里的全部代码（连语句中间块体里的语句一起）
-  const scan = (code, span, lineOf) => {
+  // code 里其他语句的行用等长空格占位，同一下标在 span 里能取到完整的 spawnFn 回调体
+  const scan = (code, span, first, ownedCode) => {
     for (const m of code.matchAll(SMALL_TIMEOUT_PROP)) {
       // 带引号的键要处在对象字面量的属性位置（前面是 { 或 ,）才算键；三元表达式里的字符串值（cond ? 'timeoutMs' : 120）不算
       if (m.groups.bare === undefined && !/[{,]\s*$/.test(code.slice(0, m.index))) continue;
       // 属性所在的最内层花括号组就是它的选项对象
-      if (fakeChild(code, m.index) ? !OWNED_PROCESS.test(span) : !LIVE_PROCESS.test(code)) continue;
-      const line = lineOf(m.index);
+      if (fakeChild(span, m.index) ? !OWNED_PROCESS.test(ownedCode) : !LIVE_PROCESS.test(code)) continue;
+      const line = first + code.slice(0, m.index).split('\n').length;
       if (!hits.includes(line)) hits.push(line);
     }
   };
   for (const [i, idx] of groups) {
-    const stmt = idx.map(k => lines[k]), code = stmt.map(s => s.code).join('\n'), span = lines.slice(i, idx.at(-1) + 1).map(s => s.code).join('\n');
+    const ownRows = new Set(idx);
     // 语句里下标 a..b 的行拼起来单独查：首行只取 from 之后、末行只取 to 之前的代码，命中的行号按真实物理行报
-    const scanRows = (a, b, from, to) => {
-      const part = idx.slice(a, b + 1).map((k, t) => lines[k].code.slice(t ? 0 : from, t === b - a ? to : undefined)).join('\n');
-      scan(part, part, pos => idx[a + part.slice(0, pos).split('\n').length - 1] + 1);
+    const scanRows = (a, b, from = 0, to) => {
+      const first = idx[a], last = idx[b];
+      const rows = lines.slice(first, last + 1).map((row, n) => row.code.slice(n ? 0 : from, first + n === last ? to : undefined));
+      const span = rows.join('\n');
+      const code = rows.map((row, n) => ownRows.has(first + n) ? row : ' '.repeat(row.length)).join('\n');
+      scan(code, span, first, at ? code : span);
     };
     // 标注附着的位置：写在语句自己某一行的注释里，记那段注释在这一行代码里的起始下标；否则是紧邻语句头上面连着的注释行
     //（隔着空行的不算），附着在语句头
     let at = null;
     for (const [n, k] of idx.entries()) { const c = lines[k].notes.find(s => EXPECT_TIMEOUT_MARK.test(s.text)); if (c) { at = [n, c.at]; break; } }
     for (let j = i - 1; !at && j >= 0 && !lines[j].code.trim() && lines[j].comment.trim(); j--) if (EXPECT_TIMEOUT_MARK.test(lines[j].comment)) at = [0, 0];
-    if (!at) { scan(code, span, pos => idx[code.slice(0, pos).split('\n').length - 1] + 1); continue; }
+    if (!at) { scanRows(0, idx.length - 1); continue; }
     // 标注只附着它那一条语句，同一行里分号隔开的其余语句各查各的：注释后面只剩空白的（行尾注释）归它前面最后一条非空语句（前面
     // 只剩空白、至多一个孤立分号的往前挪），后面还有代码的归它后面那一条；跨行的语句从前面行最后一个分号之后起，到本行或后面
     // 某行第一个顶层分号止
