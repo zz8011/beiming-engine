@@ -183,10 +183,32 @@ export const SNAPSHOT_MAX_LINES = 40;
 const SNAPSHOT_MAX_CHARS = 8 * 1024, SNAPSHOT_MAX_PROCS = 20000, SNAPSHOT_CMD_WIDTH = 160;
 const oneLine = (s, width) => String(s).replace(/\s+/g, ' ').trim().slice(0, width);
 const SECRET_NAME = '(?:--)?(?:[\\w-]+[-_])?(?:token|key|password|passwd|secret)=';
+const SECRET_OPTION = '(?:--?)(?:[\\w-]+[-_])?(?:token|key|password|passwd|secret)';
 const SECRET_ARG = new RegExp(`^(${SECRET_NAME})[\\s\\S]*`, 'i');
 const SECRET_ASSIGNMENT = new RegExp(`(?<![\\w-])(${SECRET_NAME})(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|\\S+)`, 'gi');
+// 两段式敏感参数：选项名（--token / --api-key …）占一个 argv 元素、密值紧随其后（ps 输出里是一个空白分隔的单词或引号串）。
+const SECRET_OPTION_NAME = new RegExp(`^${SECRET_OPTION}$`, 'i');
+const SECRET_FLAG_VALUE = new RegExp(`(?<![\\w-])(${SECRET_OPTION}\\s+)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|\\S+)`, 'gi');
+// /proc 的 cmdline 以 NUL 分隔 argv：按边界遍历，遇到敏感选项名就把下一个非空元素换成 [REDACTED]（键名保留、空元素跳过、
+// 不吞掉另一个敏感选项名），其余元素仍按 key=val 形式（SECRET_ARG）脱敏。
+function redactArgv(raw) {
+  const args = raw.split('\0');
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (SECRET_OPTION_NAME.test(arg)) {
+      out.push(arg);
+      let j = i + 1;
+      while (j < args.length && args[j] === '') j++;
+      if (j < args.length && !SECRET_OPTION_NAME.test(args[j])) { out.push('[REDACTED]'); i = j; }
+    } else {
+      out.push(arg.replace(SECRET_ARG, '$1[REDACTED]'));
+    }
+  }
+  return out.join(' ');
+}
 function snapshotCommand(raw) {
-  const text = raw.includes('\0') ? raw.split('\0').map(arg => arg.replace(SECRET_ARG, '$1[REDACTED]')).join(' ') : raw;
+  const text = raw.includes('\0') ? redactArgv(raw) : raw.replace(SECRET_FLAG_VALUE, '$1[REDACTED]');
   return oneLine(text.replace(SECRET_ASSIGNMENT, '$1[REDACTED]').replace(/\b(Bearer\s+)\S+/gi, '$1[REDACTED]'), SNAPSHOT_CMD_WIDTH);
 }
 

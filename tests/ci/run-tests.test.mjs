@@ -1497,7 +1497,7 @@ test('processGroupSnapshot：有界读取 cmdline，空值与读取失败时 com
   fs.mkdirSync(pidDir);
   fs.writeFileSync(path.join(pidDir, 'stat'), `42 (two\nrows ${'x'.repeat(250)}) S 1 42 0`);
   const cmdline = path.join(pidDir, 'cmdline');
-  fs.writeFileSync(cmdline, `node\0test.mjs\0--token=${'hidden1'.repeat(32)}\0API_KEY=hidden2 hidden4\0Bearer\0hidden3\0${'x'.repeat(8192)}`);
+  fs.writeFileSync(cmdline, `node\0test.mjs\0--token=${'hidden1'.repeat(32)}\0API_KEY=hidden2 hidden4\0Bearer\0hidden3\0--token\0hidden5\0--api-key\0hidden6\0${'x'.repeat(8192)}`);
   const realRead = fs.readSync, sizes = [];
   let fd;
   const read = t.mock.method(fs, 'readSync', (file, buf, offset, length, pos) => {
@@ -1508,7 +1508,9 @@ test('processGroupSnapshot：有界读取 cmdline，空值与读取失败时 com
   const snapshot = () => processGroupSnapshot(42, { procRoot: dir, platform: 'linux' });
   const text = snapshot();
   assert.match(text, /node test\.mjs --token=\[REDACTED\] API_KEY=\[REDACTED\] Bearer \[REDACTED\]/);
+  assert.match(text, /--token \[REDACTED\] --api-key \[REDACTED\]/);
   assert.doesNotMatch(text, /hidden/);
+  assert.doesNotMatch(text, /hidden5|hidden6/);
   assert.ok(sizes.length && sizes.reduce((total, size) => total + size, 0) <= 4096);
   assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
   fs.truncateSync(cmdline);
@@ -1518,9 +1520,10 @@ test('processGroupSnapshot：有界读取 cmdline，空值与读取失败时 com
   read.mock.mockImplementation(file => { fd = file; throw new Error('读失败'); });
   assert.equal(snapshot(), fallback);
   assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
-  const viaPs = processGroupSnapshot(42, { platform: 'darwin', exec: () => ({ status: 0, stdout: '42 1 42 S sleep --token=hidden1 KEY=hidden2 Bearer hidden3\n' }) });
-  assert.match(viaPs, /sleep --token=\[REDACTED\] KEY=\[REDACTED\] Bearer \[REDACTED\]/);
+  const viaPs = processGroupSnapshot(42, { platform: 'darwin', exec: () => ({ status: 0, stdout: '42 1 42 S sleep --token=hidden1 KEY=hidden2 Bearer hidden3 --token hidden5 --api-key "hidden 6"\n' }) });
+  assert.match(viaPs, /sleep --token=\[REDACTED\] KEY=\[REDACTED\] Bearer \[REDACTED\] --token \[REDACTED\] --api-key \[REDACTED\]/);
   assert.doesNotMatch(viaPs, /hidden/);
+  assert.doesNotMatch(viaPs, /hidden5|hidden6/);
 });
 
 test('processGroupSnapshot：Windows 与无效的进程组号交回空串；只列这一组的进程、按进程号升序、标出首领、行数与命令行有上限；/proc 读不到时改用 ps 的全表', async t => {
