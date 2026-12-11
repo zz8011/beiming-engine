@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFile, link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -21,6 +21,9 @@ function fixturePython() {
   }
   assert.fail('应能从配置或 PATH 解析到 Python 解释器');
 }
+
+/** POSIX 单引号精确转义：把路径安全嵌入 `/bin/sh` 脚本，`$`、反引号、空格、引号都不会被展开或拆分。 */
+const shSingleQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
 
 function block(x0, y0, z0, x1, y1, z1) {
   return {
@@ -73,8 +76,38 @@ test('bakeAssembly 参数校验与显式 env 注入在无效 Blender 路径下�
   await assert.rejects(() => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'invalid' }), TypeError);
   await assert.rejects(() => bakeAssembly({ recipe: null, meshes: sampleMeshes, engine: 'python' }), TypeError);
 
+  // 隔离的 PATH：令 auto 回退在「显式 env 注入、无宿主 PATH 泄漏」下确定命中平台默认名。不再直接用
+  // fixturePython 所在目录当 PATH——自定义解释器目录未必带默认命令名，会随宿主 PATH 差异抖动。
+  const pyAbs = fixturePython();
+  const binDir = join(dir, 'bin');
+  await mkdir(binDir, { recursive: true });
+  let fallbackPath;
+  if (process.platform === 'win32') {
+    // Windows 标准 CPython（含 actions/setup-python）的 python.exe 依赖同目录 python3xx.dll、pyvenv.cfg 与
+    // stdlib；单独把 python.exe 复制/链接到隔离目录会找不到运行时依赖而启动失败。
+    const pyDir = dirname(pyAbs);
+    const hasDefault = await stat(join(pyDir, 'python.exe')).then(() => true, () => false);
+    if (hasDefault) {
+      // 目录里已有默认名 python.exe：直接用该目录作 PATH，完整保留 DLL/stdlib/vcruntime。
+      fallbackPath = pyDir;
+    } else {
+      // 自定义命名解释器目录（无默认名 python.exe，正是 EXP-PR165-P2-3 要覆盖的场景）：落 binDir/python.exe，
+      // 复制同目录 *.dll、写 pyvenv.cfg(home=pyDir)，并把 pyDir 拼在 binDir 之后——该目录没有 python.exe，
+      // 故仍命中 binDir/python.exe，同时 DLL 搜索链与 home 都能找到全部运行时依赖。
+      const exe = join(binDir, 'python.exe');
+      await link(pyAbs, exe).catch(() => copyFile(pyAbs, exe));
+      for (const name of await readdir(pyDir)) {
+        if (/\.dll$/i.test(name)) await copyFile(join(pyDir, name), join(binDir, name)).catch(() => {});
+      }
+      await writeFile(join(binDir, 'pyvenv.cfg'), `home = ${pyDir}\n`, 'utf8');
+      fallbackPath = `${binDir};${pyDir}`;
+    }
+  } else {
+    await writeFile(join(binDir, 'python3'), `#!/bin/sh\nexec ${shSingleQuote(pyAbs)} "$@"\n`, { mode: 0o700 });
+    fallbackPath = binDir;
+  }
   const missing = join(dir, 'missing-blender');
-  const injectedEnv = { PATH: dirname(fixturePython()), BLENDER_BIN: missing, BEIMING_BLENDER: missing };
+  const injectedEnv = { PATH: fallbackPath, BLENDER_BIN: missing, BEIMING_BLENDER: missing };
   await assert.rejects(
     () => bakeAssembly({ recipe: sampleRecipe, meshes: sampleMeshes, engine: 'blender', env: injectedEnv }),
     /Blender not found/,
