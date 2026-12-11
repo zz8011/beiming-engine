@@ -44,12 +44,14 @@ function hasPackageEntry(targetPath) {
 }
 
 /** Node 的模块符号链接模式。NODE_OPTIONS 中双引号内的空白属于同一个参数。 */
-function preservesModuleSymlinks() {
-  const option = '--preserve-symlinks';
-  if (process.execArgv.includes(option) || process.env.NODE_PRESERVE_SYMLINKS === '1') return true;
-  const tokens = (process.env.NODE_OPTIONS ?? '').match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/gu) ?? [];
-  return tokens.some((token) => token.replaceAll('"', '') === option);
+function preservesModuleSymlinks(execArgv, env) {
+  const isPreserveOption = (token) => token === '--preserve-symlinks' || token === '--preserve_symlinks';
+  if (execArgv.some(isPreserveOption) || env.NODE_PRESERVE_SYMLINKS === '1') return true;
+  const tokens = (env.NODE_OPTIONS ?? '').match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/gu) ?? [];
+  return tokens.some((token) => isPreserveOption(token.replaceAll('"', '')));
 }
+
+const preserveSymlinksAtStartup = preservesModuleSymlinks(process.execArgv, process.env);
 
 /** 沿当前模块所在目录的祖先链检查 node_modules/beiming-forma-3d 是否存在已安装条目。 */
 function hasInstalledFormaPackage() {
@@ -61,7 +63,7 @@ function hasInstalledFormaPackage() {
     }
   };
   if (walk(start)) return true;
-  if (preservesModuleSymlinks()) return false;
+  if (preserveSymlinksAtStartup) return false;
   let real;
   try {
     real = realpathSync(start);

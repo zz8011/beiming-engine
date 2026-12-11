@@ -303,19 +303,45 @@ function createSymlinkParentChecker(repoRoot) {
   };
 }
 
-function trackedManagedSourceFiles(repoRoot, options, addProblem) {
+function gitLsFiles(repoRoot, options, paths = []) {
   const gitCommand = typeof options?.git === 'string' ? options.git : 'git';
   const env = { ...process.env };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
     delete env[key];
   }
-  const run = spawnSync(gitCommand, ['-C', repoRoot, 'ls-files', '-z', '-s', '--', ...managedRoots], {
-    encoding: 'utf8',
-    timeout: 30_000,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-    env,
+  return spawnSync(gitCommand, ['-C', repoRoot, 'ls-files', '-z', '-s', ...(paths.length ? ['--', ...paths] : [])], {
+    encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env,
   });
+}
+
+function isReadableRegularFile(repoRoot, file) {
+  try {
+    const stat = lstatSync(path.join(repoRoot, file));
+    return !stat.isSymbolicLink() && stat.isFile();
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function trackedRegularPaths(stdout) {
+  const files = [];
+  const seen = new Set();
+  for (const record of stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const file = record.slice(tab + 1);
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const mode = record.slice(0, record.indexOf(' '));
+    // 仅统计普通文件（100644 / 100755）；软链接（120000）与子模块（160000）一律不计。
+    if (mode === '100644' || mode === '100755') files.push(file);
+  }
+  return files;
+}
+
+function trackedManagedSourceFiles(repoRoot, options, addProblem) {
+  const run = gitLsFiles(repoRoot, options, managedRoots);
   if (run.error || run.status !== 0) {
     const detail = run.error
       ? (run.error.code ?? run.error.message)
@@ -323,35 +349,13 @@ function trackedManagedSourceFiles(repoRoot, options, addProblem) {
     addProblem('file-size-limit', 'beiming/kernel/guard.mjs', `无法通过 git ls-files 列出跟踪文件（${detail}），单文件行数守卫不会回退为目录遍历`);
     return null;
   }
-  const files = [];
-  const seen = new Set();
   const hasSymlinkParent = createSymlinkParentChecker(repoRoot);
-  for (const record of run.stdout.split('\0')) {
-    if (!record) continue;
-    const tab = record.indexOf('\t');
-    if (tab === -1) continue;
-    const mode = record.slice(0, record.indexOf(' '));
-    const file = record.slice(tab + 1);
-    if (seen.has(file)) continue;
-    seen.add(file);
-    // 仅统计普通文件（100644 / 100755）；软链接（120000）与子模块（160000）一律不计。
-    if (mode !== '100644' && mode !== '100755') continue;
-    if (isStandalonePackage(file) || isReleaseNonShipping(file)) continue;
-    if (!budgetSourceExtensions.has(path.extname(file))) continue;
+  return trackedRegularPaths(run.stdout).filter((file) => {
+    if (isStandalonePackage(file) || isReleaseNonShipping(file) || !budgetSourceExtensions.has(path.extname(file))) return false;
     const slash = file.indexOf('/');
     const relative = slash === -1 ? file : file.slice(slash + 1);
-    if (isTestFile(relative) || hasSymlinkParent(file)) continue;
-    let stat;
-    try {
-      stat = lstatSync(path.join(repoRoot, file));
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
-      throw error;
-    }
-    if (stat.isSymbolicLink() || !stat.isFile()) continue;
-    files.push(file);
-  }
-  return files;
+    return !isTestFile(relative) && !hasSymlinkParent(file) && isReadableRegularFile(repoRoot, file);
+  });
 }
 
 function countSourceLines(content) {
@@ -1622,7 +1626,7 @@ function buildOssRules(extraTerms = []) {
   const privateIp = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
   const internalHost = /(?:(?:https?|wss?|ssh|ftp):\/\/|@)[a-z0-9.-]+\.(?:internal|corp|lan|local|ts\.net|tailscale)\b|\b[a-z0-9-]+\.(?:ts\.net|tailscale)\b/gi;
   const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
-  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;?#<>]|,(?!(?<=(?<quote>['"\x60])[^'"\x60\s,]*,)(?!(?:packages|\.\.?)[/\\])[\p{L}\p{N}._+-]+[/\\][\p{L}\p{N}._+/\\-]+\k<quote>))`, 'gu');
+  const raeaBoundary = new RegExp(String.raw`\b${'RAEA'}_BIN\b|routes/${'b-native'}|engine/${'native'}|examples/${'raea'}|\bpackages/${'raea'}(?=$|[/\\'"\x60\s\]}):;?#<>,])`, 'gu');
   const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
   const closedRepo = new RegExp(`github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`, 'gi');
   return { unixHome, winDrive, tildeHome, privateIp, internalHost, fslText, raeaBoundary, closedRepo, extraTerms };
@@ -1642,47 +1646,46 @@ function researchCitation(file, pattern, rules) {
     return new RegExp(`"\\$id"\\s*:\\s*"https://${host}\\.local/schemas/${name}\\.schema\\.json"`);
   }
 }
-function trackedReleaseFiles(repoRoot, options) {
-  const gitCommand = typeof options?.git === 'string' ? options.git : 'git';
-  const env = { ...process.env };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
-    delete env[key];
+function normalizeSnapshotPath(relative) {
+  const normalized = relative.replaceAll('\\', '/').replace(/\/+$/u, '');
+  if (!normalized || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null;
+  return normalized.split('/').some((s) => !s || s === '.' || s === '..' || s.includes('\0')) ? null : normalized;
+}
+
+function hasSafePath(repoRoot, relative) {
+  const normalized = normalizeSnapshotPath(relative);
+  if (!normalized) return false;
+  const segments = normalized.split('/');
+  let current = repoRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = path.join(current, segments[i]);
+    let stat;
+    try { stat = lstatSync(current); } catch { return false; }
+    if (stat.isSymbolicLink()) return false;
+    if (i < segments.length - 1 ? !stat.isDirectory() : (!stat.isDirectory() && !stat.isFile())) return false;
   }
-  const run = spawnSync(gitCommand, ['-C', repoRoot, 'ls-files', '-z', '-s', '--', ...managedRoots, 'package.json'], {
-    encoding: 'utf8',
-    timeout: 30_000,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-    env,
-  });
+  return true;
+}
+
+function trackedReleaseSnapshot(repoRoot, options) {
+  const run = gitLsFiles(repoRoot, options);
   if (!run.error && run.status === 0) {
     const files = [];
-    const seen = new Set();
+    const listRoots = new Set(['', '.', '..', ...managedRoots]);
+    const trackedPaths = new Set();
     const hasSymlinkParent = createSymlinkParentChecker(repoRoot);
-    for (const record of run.stdout.split('\0')) {
-      if (!record) continue;
-      const tab = record.indexOf('\t');
-      if (tab === -1) continue;
-      const mode = record.slice(0, record.indexOf(' '));
-      const file = record.slice(tab + 1);
-      if (seen.has(file)) continue;
-      seen.add(file);
-      if (mode !== '100644' && mode !== '100755') continue;
+    for (const file of trackedRegularPaths(run.stdout)) {
+      trackedPaths.add(file);
+      let slash = file.indexOf('/');
+      if (slash !== -1) listRoots.add(file.slice(0, slash));
+      for (; slash !== -1; slash = file.indexOf('/', slash + 1)) trackedPaths.add(file.slice(0, slash));
       const directory = managedRoots.find((root) => isWithin(file, root)) ?? (file === 'package.json' ? '.' : null);
-      if (!directory || isReleaseNonShipping(file)) continue;
-      if (!ossExtensions.has(path.extname(file))) continue;
+      if (!directory || isReleaseNonShipping(file) || !ossExtensions.has(path.extname(file))) continue;
       if (isTestFile(directory === '.' ? file : file.slice(directory.length + 1)) || hasSymlinkParent(file)) continue;
-      let stat;
-      try {
-        stat = lstatSync(path.join(repoRoot, file));
-      } catch (error) {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
-        throw error;
-      }
-      if (stat.isSymbolicLink() || !stat.isFile()) continue;
-      files.push({ directory, file });
+      if (isReadableRegularFile(repoRoot, file)) files.push({ directory, file });
     }
-    return files;
+    const hasPath = (relative) => { const n = normalizeSnapshotPath(relative); return n !== null && trackedPaths.has(n); };
+    return { files, listRoots, hasPath };
   }
 
   const files = [];
@@ -1694,35 +1697,63 @@ function trackedReleaseFiles(repoRoot, options) {
         const file = `${current}/${entry.name}`;
         if (entry.isDirectory()) {
           if (!archives.has(file) && !isReleaseNonShipping(file) && !RELEASE_SKIP_DIRS.has(entry.name)) stack.push(file);
-        } else if (entry.isFile() && ossExtensions.has(path.extname(file))) {
-          const relative = file.slice(directory.length + 1);
-          if (!isTestFile(relative)) files.push({ directory, file });
+        } else if (entry.isFile() && ossExtensions.has(path.extname(file)) && !isTestFile(file.slice(directory.length + 1))) {
+          files.push({ directory, file });
         }
       }
     }
   }
-  const pkgPath = path.join(repoRoot, 'package.json');
-  if (existsSync(pkgPath)) {
-    try {
-      const stat = lstatSync(pkgPath);
-      if (!stat.isSymbolicLink() && stat.isFile()) files.push({ directory: '.', file: 'package.json' });
-    } catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-    }
-  }
-  return files;
+  if (isReadableRegularFile(repoRoot, 'package.json')) files.push({ directory: '.', file: 'package.json' });
+  return {
+    files,
+    listRoots: new Set(['', '.', '..', ...managedRoots, ...directoryNames(repoRoot)]),
+    hasPath: (relative) => hasSafePath(repoRoot, relative),
+  };
 }
 
-function lineNumberAt(text, offset) {
-  return text.slice(0, offset).split('\n').length;
+function lineNumberAt(text, offset) { return text.slice(0, offset).split('\n').length; }
+
+function literalPatternFor(file) {
+  const ext = path.extname(file);
+  if (ext === '.json') return /"(?:\\[^\r\n]|[^"\\\r\n])*"/gu;
+  if (ext === '.yaml' || ext === '.yml') return /(?:^|(?<=\s))#[^\r\n]*|"(?:\\[^\r\n]|[^"\\\r\n])*"|(?<![\p{L}\p{N}_])'(?:''|[^'\r\n])*'/gum;
+  if (ext === '.py' || ext === '.toml') return /#[^\r\n]*|"(?:\\[^\r\n]|[^"\\\r\n])*"|(?<![\p{L}\p{N}_])'(?:\\[^\r\n]|[^'\\\r\n])*'/gu;
+  if (jsLikeExtensions.has(ext)) return /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|(["`])(?:\\[^\r\n]|(?!\1)[^\\\r\n])*\1|(?<![\p{L}\p{N}_])'(?:\\[^\r\n]|[^'\\\r\n])*'/gu;
+  return /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[^\r\n]|[^"\\\r\n])*"/gu;
+}
+
+function firstRaeaBoundary(content, pattern, snapshot, file) {
+  const literals = content.matchAll(literalPatternFor(file));
+  let literal;
+  for (const match of content.matchAll(pattern)) {
+    if (!nonShippingPackages.has(match[0])) return match;
+    while (!literal || literal.index + literal[0].length <= match.index) {
+      do { literal = literals.next().value; } while (literal && !/^["'`]/.test(literal[0]));
+      if (!literal) return match;
+    }
+    if (literal.index >= match.index) return match;
+    const offset = match.index - literal.index;
+    if (!/(?:^|,)\s*$|[/\\]$/u.test(literal[0].slice(1, offset))) return match;
+    const tail = literal[0].slice(offset + match[0].length, -1);
+    const sibling = /^,([\p{L}\p{N}._+-]+)(?:\/(?!\/)|\\)([\s\S]+)$/u.exec(tail);
+    if (!sibling) return match;
+    const [, nextRoot, rest] = sibling;
+    if (nextRoot === '.' || nextRoot === '..' || !rest.replaceAll('\\', '').trim() || /[\t:;?#<>&|'"`[\]{}]/u.test(rest.split(',', 1)[0])) return match;
+    if (snapshot.listRoots.has(nextRoot)) {
+      const parts = tail.slice(1).replaceAll('\\', '/').split(',');
+      const next = parts.findIndex((part, index) => index > 0 && snapshot.listRoots.has(part.trimStart().split('/', 1)[0]));
+      const second = (next === -1 ? parts : parts.slice(0, next)).join(',');
+      if (second.split('/').includes('..')) return match;
+      if (!snapshot.hasPath(`${match[0]},${second}`) || snapshot.hasPath(second)) return match;
+    }
+  }
 }
 
 function checkReleaseOss(repoRoot, options, addProblem) {
   const rules = buildOssRules(Array.isArray(options?.forbiddenTerms) ? options.forbiddenTerms.filter(Boolean) : []);
-  const releaseFiles = trackedReleaseFiles(repoRoot, options);
-  releaseFiles.sort((a, b) => a.file.localeCompare(b.file));
-
-  for (const { directory, file } of releaseFiles) {
+  const snapshot = trackedReleaseSnapshot(repoRoot, options);
+  snapshot.files.sort((a, b) => a.file.localeCompare(b.file));
+  for (const { directory, file } of snapshot.files) {
     const content = readFileSync(path.join(repoRoot, file), 'utf8');
     const checks = [
       ['oss-closed-source', rules.closedRepo, 'OSS 发版路径检测到闭源仓名或私有专有许可标识'],
@@ -1739,7 +1770,8 @@ function checkReleaseOss(repoRoot, options, addProblem) {
     for (const [rule, pattern, label] of checks) {
       pattern.lastIndex = 0;
       const citation = researchCitation(file, pattern, rules);
-      const match = pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
+      const match = pattern === rules.raeaBoundary ? firstRaeaBoundary(content, pattern, snapshot, file)
+        : pattern.exec(citation ? content.replace(citation, (text) => text.replace(/[^\r\n]/g, ' ')) : content);
       if (match) addProblem(rule, file, `${label}（第 ${lineNumberAt(content, match.index)} 行）`);
     }
     for (const term of rules.extraTerms) {
