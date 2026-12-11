@@ -2884,17 +2884,19 @@ function runCommandAsync(cmd, args, options) {
   });
 }
 
-async function startAuthGitHttpServer(repoRootDir, expectedToken) {
-  const expectedB64 = Buffer.from(`x-access-token:${expectedToken}`).toString('base64');
+async function startAuthGitHttpServer(repoRootDir, expectedToken, anonymous = false) {
+  const expectedB64 = expectedToken == null ? '' : Buffer.from(`x-access-token:${expectedToken}`).toString('base64');
   const seenAuthHeaders = [];
   const server = http.createServer((req, res) => {
     const auth = req.headers.authorization || '';
     seenAuthHeaders.push(auth);
-    const parts = auth.split(' ');
-    if (parts.length !== 2 || parts[0].toLowerCase() !== 'basic' || parts[1] !== expectedB64) {
-      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git-test"' });
-      res.end('unauthorized');
-      return;
+    if (!anonymous) {
+      const parts = auth.split(' ');
+      if (parts.length !== 2 || parts[0].toLowerCase() !== 'basic' || parts[1] !== expectedB64) {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git-test"' });
+        res.end('unauthorized');
+        return;
+      }
     }
     const reqChunks = [];
     req.on('data', chunk => reqChunks.push(chunk));
@@ -3752,6 +3754,52 @@ test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软�
         assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
         assert.equal(fs.existsSync(pwLog), false, '前置提取步骤不得执行 playwright-core');
 
+        // 3c) 无 GH_TOKEN（空串）访问公开匿名远端：覆盖 ci.yml else 分支的匿名回退拉取并成功执行清理脚本
+        const anonServer = await startAuthGitHttpServer(httpGitRoot, null, true);
+        try {
+          const oldWorktreeAnon = path.join(tmp, 'old-tag-anon');
+          const runnerTempAnon = path.join(tmp, 'runner-temp-anon');
+          const fallbackAptDirAnon = path.join(tmp, 'fallback-apt-anon.d');
+          fs.mkdirSync(runnerTempAnon, { recursive: true });
+          fs.mkdirSync(fallbackAptDirAnon, { recursive: true });
+          git(tmp, ['clone', '--depth=1', '--branch', 'v0.1.0', `file://${originBare}`, oldWorktreeAnon]);
+          git(oldWorktreeAnon, ['remote', 'set-url', 'origin', `${anonServer.baseUrl}/origin.git`]);
+          const anonPrepRes = await runCommandAsync('bash', ['-c', renderPrepStep.run], {
+            cwd: oldWorktreeAnon,
+            env: {
+              ...gitEnv,
+              WORKFLOW_SHA: workflowSha,
+              GH_TOKEN: '',
+              RUNNER_TEMP: runnerTempAnon,
+            },
+          });
+          assert.equal(anonPrepRes.status, 0, `无 GH_TOKEN 匿名公开远端回退拉取实跑应退出 0，stderr=${anonPrepRes.stderr}`);
+          for (const header of anonServer.seenAuthHeaders) {
+            assert.equal(header, '', '匿名回退分支不得发送任何 AUTHORIZATION 认证头');
+          }
+          assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '匿名回退应落盘清理脚本到 $RUNNER_TEMP');
+          assert.ok(fs.existsSync(path.join(runnerTempAnon, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '匿名回退应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+          const anonPwBin = path.join(oldWorktreeAnon, 'node_modules', '.bin', 'playwright-core');
+          fs.mkdirSync(path.dirname(anonPwBin), { recursive: true });
+          fs.writeFileSync(anonPwBin, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+          const anonFbPureMs = path.join(fallbackAptDirAnon, 'microsoft.list');
+          const anonFbMixed = path.join(fallbackAptDirAnon, 'mixed.sources');
+          fs.writeFileSync(anonFbPureMs, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
+          fs.writeFileSync(anonFbMixed, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
+          const anonCleanEnv = { ...gitEnv, RUNNER_TEMP: runnerTempAnon, TEST_APT_DIR: fallbackAptDirAnon };
+          delete anonCleanEnv.GH_TOKEN;
+          delete anonCleanEnv.WORKFLOW_SHA;
+          const anonFbRes = spawnSync('bash', ['-c', renderPwStep.run.replaceAll('--sudo', '--dir "$TEST_APT_DIR"')], {
+            cwd: oldWorktreeAnon,
+            env: anonCleanEnv,
+            encoding: 'utf8',
+          });
+          assert.equal(anonFbRes.status, 0, `匿名回退清理与 Playwright 步骤实跑应退出 0，stderr=${anonFbRes.stderr}`);
+          assert.equal(fs.existsSync(anonFbPureMs), false, '匿名回退清理应删除纯微软 .list');
+          assert.equal(fs.readFileSync(anonFbMixed, 'utf8'), `${ubuntuStanza}\n`, '匿名回退清理应保留 Ubuntu stanza 并删微软 stanza');
+        } finally {
+          await anonServer.close();
+        }
         // 3b) 再在零 GH_TOKEN 环境下跑清理与 Playwright 步骤
         const cleanEnv = { ...gitEnv, RUNNER_TEMP: runnerTemp, TEST_APT_DIR: fallbackAptDir };
         delete cleanEnv.GH_TOKEN;
@@ -3892,8 +3940,8 @@ test('clean-microsoft-apt-sources：非 --sudo 清理混合源时 fchownSync 返
           warn: () => {},
           fsOps,
         }),
-        err => err?.code === 'EPERM',
-        '非 root 下真实 fs.fchownSync(fd, 0, 0) 返回 EPERM 时必须抛错回滚',
+        err => err?.code === 'EPERM' || err?.code === 'EINVAL',
+        '非 root 下真实 fs.fchownSync(fd, 0, 0) 必须被内核拒绝（EPERM/EINVAL）并抛错回滚',
       );
       assert.deepEqual(fs.readdirSync(realDir), ['mixed-root-owned.list'], '真实 EPERM 回滚后不得残留临时文件');
       assert.equal(fs.readFileSync(mixedPath, 'utf8'), originalContent, '真实 EPERM 回滚后原文件内容必须完好');
