@@ -897,7 +897,18 @@ jobs:
           key: apt-chromium-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json') }}
       - name: 安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖
         if: matrix.setup_browser && runner.environment != 'self-hosted'
-        run: ./node_modules/.bin/playwright-core install --with-deps chromium-headless-shell
+        run: |
+          set -euo pipefail
+          # 清理托管镜像预装的无关第三方微软 apt 源（兼容 .list / .sources），防 403 打断 apt-get update
+          node -e '
+            const fs = require("node:fs"), path = require("node:path"), { execFileSync } = require("node:child_process");
+            const dir = "/etc/apt/sources.list.d";
+            const hits = fs.readdirSync(dir)
+              .map((n) => path.join(dir, n))
+              .filter((p) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(p, "utf8").toLowerCase().includes("packages.microsoft.com"));
+            if (hits.length) execFileSync("sudo", ["rm", "-vf", "--", ...hits], { stdio: "inherit" });
+          '
+          ./node_modules/.bin/playwright-core install --with-deps chromium-headless-shell
       - name: 安装 headless shell（自托管隔离容器，系统依赖已由镜像预装）
         if: matrix.setup_browser && runner.environment == 'self-hosted'
         run: |
@@ -1551,6 +1562,15 @@ jobs:
       - name: 安装 Blender 无头运行所需的系统库
         run: |
           set -euo pipefail
+          # 清理托管镜像预装的无关第三方微软 apt 源（兼容 .list / .sources），防 403 打断 apt-get update
+          node -e '
+            const fs = require("node:fs"), path = require("node:path"), { execFileSync } = require("node:child_process");
+            const dir = "/etc/apt/sources.list.d";
+            const hits = fs.readdirSync(dir)
+              .map((n) => path.join(dir, n))
+              .filter((p) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(p, "utf8").toLowerCase().includes("packages.microsoft.com"));
+            if (hits.length) execFileSync("sudo", ["rm", "-vf", "--", ...hits], { stdio: "inherit" });
+          '
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1
       - name: 缓存 FFmpeg
