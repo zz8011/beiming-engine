@@ -108,6 +108,31 @@ env:
   FFMPEG_WIN_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n8.1.3-9-g29e619e767-win64-gpl-8.1.zip
   FFMPEG_WIN_SHA256: 7b801cdd3a1a0bb54ae6f572187e68b4ed54f52086cfee133fab2180bfb429fa
 
+  # 检出前尚无仓内脚本。只在两组 Linux 自托管 runner 上执行这两段固定脚本。
+  CI_MIRROR_PROBE: |
+    mirror=${CI_GIT_MIRROR_DIR:-}
+    if [[ "$mirror" != /* || "$mirror" == *[[:cntrl:]:]* || ! -r "$mirror/objects" ]] ||
+       [[ $(git -c safe.directory="$mirror" --git-dir="$mirror" rev-parse --is-bare-repository 2>/dev/null) != true ]] ||
+       ! git -c safe.directory="$mirror" --git-dir="$mirror" cat-file -e 'HEAD^{tree}' 2>/dev/null; then
+      echo 'git mirror unavailable; using ordinary checkout'
+      exit 0
+    fi
+    printf 'objects=%s/objects\nstart=%s\n' "$mirror" "$(date +%s)" >> "$GITHUB_OUTPUT"
+  CI_MIRROR_RECORD: |
+    # checkout 已完成清理并建立实际 .git；将临时对象路径留给后续没有 checkout 环境变量的 Git 进程。
+    alternates=$(git rev-parse --git-path objects/info/alternates)
+    printf '%s\n' "$MIRROR_OBJECTS" > "$alternates"
+    printf 'alternate=%s\n' "$MIRROR_OBJECTS"
+    test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+    git count-objects -v
+    # pack 访问跟踪可直接显示所读 pack 位于只读挂载；松散对象则显示相应对象路径。
+    blob=$(git rev-parse HEAD:tests/ci/gate-legs.mjs)
+    GIT_TRACE_PACK_ACCESS=1 git cat-file blob "$blob" > /dev/null
+    if [[ -f "$MIRROR_OBJECTS/${blob:0:2}/${blob:2}" ]]; then
+      printf 'mirror loose object=%s\n' "$blob"
+    fi
+    printf 'mirror checkout sha=%s elapsed=%ss\n' "$GITHUB_SHA" "$(($(date +%s) - MIRROR_START))"
+
 jobs:
   filter:
     name: filter
@@ -295,12 +320,26 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: 探测只读 Git 镜像
+        id: git_mirror
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: bash -eu -o pipefail -c "$CI_MIRROR_PROBE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.git_mirror.outputs.objects }}
         with:
           ref: ${{ github.sha }}   # 取与本工作流定义同一提交的脚本：被测的旧标签（inputs.ref）里可能还没有它
           sparse-checkout: tests/ci/gate-legs.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: 验证 checkout 的镜像对象与耗时
+        if: steps.git_mirror.outputs.objects != ''
+        shell: bash
+        env:
+          MIRROR_OBJECTS: ${{ steps.git_mirror.outputs.objects }}
+          MIRROR_START: ${{ steps.git_mirror.outputs.start }}
+        run: bash -eu -o pipefail -c "$CI_MIRROR_RECORD"
       - name: 工作流被取消时强制失败
         if: cancelled()
         run: |
@@ -474,12 +513,26 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: 探测只读 Git 镜像
+        id: git_mirror
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: bash -eu -o pipefail -c "$CI_MIRROR_PROBE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.git_mirror.outputs.objects }}
         with:
           ref: ${{ github.sha }}   # 取与本工作流定义同一提交的脚本：被测的旧标签（inputs.ref）里可能还没有它
           sparse-checkout: tests/ci/gate-legs.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: 验证 checkout 的镜像对象与耗时
+        if: steps.git_mirror.outputs.objects != ''
+        shell: bash
+        env:
+          MIRROR_OBJECTS: ${{ steps.git_mirror.outputs.objects }}
+          MIRROR_START: ${{ steps.git_mirror.outputs.start }}
+        run: bash -eu -o pipefail -c "$CI_MIRROR_RECORD"
       - name: 工作流被取消时强制失败
         if: cancelled()
         run: |
@@ -732,10 +785,19 @@ jobs:
       BEIMING_GPU: software-ok
     steps:
       # golden 与 tests-rest-b 需完整历史（golden / work-plan 核对历史提交），其余分片（含 smoke 与 tests-rest-a）仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
+      - name: 探测只读 Git 镜像
+        id: git_mirror
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: bash -eu -o pipefail -c "$CI_MIRROR_PROBE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.git_mirror.outputs.objects }}
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: ${{ matrix.part != 'golden' && matrix.part != 'tests-rest-b' && 1 || 0 }}
+          # 浅拉取只传树及提交，checkout 按需补齐镜像以外的工作树 blob。
+          filter: ${{ steps.git_mirror.outputs.objects && matrix.part != 'golden' && matrix.part != 'tests-rest-b' && 'blob:none' || '' }}
           persist-credentials: false
       - name: 准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）
         if: toJSON(inputs.from_call) != 'null' && matrix.setup_browser && runner.environment != 'self-hosted' && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''
@@ -766,6 +828,13 @@ jobs:
           fi
           git show "$WORKFLOW_SHA:tools/ci/clean-microsoft-apt-sources.mjs" > "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs"
           git show "$WORKFLOW_SHA:tools/lib/cli.mjs" > "$apt_clean_dir/tools/lib/cli.mjs"
+      - name: 验证 checkout 的镜像对象与耗时
+        if: steps.git_mirror.outputs.objects != ''
+        shell: bash
+        env:
+          MIRROR_OBJECTS: ${{ steps.git_mirror.outputs.objects }}
+          MIRROR_START: ${{ steps.git_mirror.outputs.start }}
+        run: bash -eu -o pipefail -c "$CI_MIRROR_RECORD"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
@@ -1062,12 +1131,26 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: 探测只读 Git 镜像
+        id: git_mirror
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: bash -eu -o pipefail -c "$CI_MIRROR_PROBE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.git_mirror.outputs.objects }}
         with:
           ref: ${{ github.sha }}   # 取与本工作流定义同一提交的脚本：被测的旧标签（inputs.ref）里可能还没有它
           sparse-checkout: tests/ci/gate-legs.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: 验证 checkout 的镜像对象与耗时
+        if: steps.git_mirror.outputs.objects != ''
+        shell: bash
+        env:
+          MIRROR_OBJECTS: ${{ steps.git_mirror.outputs.objects }}
+          MIRROR_START: ${{ steps.git_mirror.outputs.start }}
+        run: bash -eu -o pipefail -c "$CI_MIRROR_RECORD"
       - name: 工作流被取消时强制失败
         if: cancelled()
         run: |
@@ -1231,12 +1314,26 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: 探测只读 Git 镜像
+        id: git_mirror
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: bash -eu -o pipefail -c "$CI_MIRROR_PROBE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.git_mirror.outputs.objects }}
         with:
           ref: ${{ github.sha }}   # 取与本工作流定义同一提交的脚本：被测的旧标签（inputs.ref）里可能还没有它
           sparse-checkout: tests/ci/gate-legs.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: 验证 checkout 的镜像对象与耗时
+        if: steps.git_mirror.outputs.objects != ''
+        shell: bash
+        env:
+          MIRROR_OBJECTS: ${{ steps.git_mirror.outputs.objects }}
+          MIRROR_START: ${{ steps.git_mirror.outputs.start }}
+        run: bash -eu -o pipefail -c "$CI_MIRROR_RECORD"
       - name: 工作流被取消时强制失败
         if: cancelled()
         run: |
@@ -1516,12 +1613,26 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: 探测只读 Git 镜像
+        id: git_mirror
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: bash -eu -o pipefail -c "$CI_MIRROR_PROBE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.git_mirror.outputs.objects }}
         with:
           ref: ${{ github.sha }}   # 取与本工作流定义同一提交的脚本：被测的旧标签（inputs.ref）里可能还没有它
           sparse-checkout: tests/ci/gate-legs.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: 验证 checkout 的镜像对象与耗时
+        if: steps.git_mirror.outputs.objects != ''
+        shell: bash
+        env:
+          MIRROR_OBJECTS: ${{ steps.git_mirror.outputs.objects }}
+          MIRROR_START: ${{ steps.git_mirror.outputs.start }}
+        run: bash -eu -o pipefail -c "$CI_MIRROR_RECORD"
       - name: 工作流被取消时强制失败
         if: cancelled()
         run: |

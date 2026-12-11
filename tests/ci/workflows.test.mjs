@@ -60,6 +60,15 @@ function jobsOf(text) {
   return Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, v.join('\n')]));
 }
 
+// 两个汇总门脚本各自有明确的状态条件，checkout 的准备与取证另由镜像契约覆盖。
+function gateScripts(job) {
+  return ['cancelled()', 'always() && !cancelled()'].map(condition => {
+    const matches = job.steps.filter(step => step.if === condition);
+    assert.equal(matches.length, 1, `汇总门须有唯一 ${condition} 步骤`);
+    return matches[0].run;
+  });
+}
+
 test('全部工作流与 dependabot.yml 均为合法 YAML（真实解析器核验，杜绝普通标量花括号等语法错误）', () => {
   for (const f of [...WORKFLOWS, '.github/dependabot.yml']) {
     const doc = parseYaml(read(f), { strict: true, uniqueKeys: true });
@@ -313,10 +322,7 @@ test('ci.yml：十四个 job 都在（含路径过滤 filter、Rust 内核 rust 
     const block = /\n {10}EXPECTED_LEGS:(?: \|\n((?: {12}[^\n]+\n)+)| ([^\n]+)\n)/.exec(jobs[jobName]).slice(1).find(Boolean);
     assert.deepEqual(block.trim().split(/\r?\n/).map(s => s.trim()), declaredLegs, `${jobName} 的 EXPECTED_LEGS 必须与上游矩阵各路逐项一致`);
     if (planKey) assert.deepEqual(FULL[planKey].split('\n'), expectedLegs.slice(jobName === 'smoke-render' ? 1 : 0), `${jobName} 全量计划的各路必须与本处列的逐项一致`);
-    const blocks = runBlocks(jobs[jobName], '.github/workflows/ci.yml');
-    assert.equal(blocks.length, 2, `${jobName} 应包含取消兜底与主汇总校验两段 run 脚本`);
-    const cancelScript = blocks[0]?.text;
-    const script = blocks[1]?.text;
+    const [cancelScript, script] = gateScripts(parseYaml(read('.github/workflows/ci.yml')).jobs[jobName]);
     assert.ok(cancelScript && script, `${jobName} 应有完整的取消兜底与主汇总校验脚本`);
     const checkStart = script.indexOf('if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then');
     assert.ok(checkStart > 0, `${jobName} 缺少矩阵 API 结论核验段`);
@@ -1340,12 +1346,10 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
   assert.match(jobs.unit, /EXPECTED_LEGS: \$\{\{ fromJSON\(needs\.filter\.outputs\.plan \|\| '\{\}'\)\.unit_gate \}\}/, '要核对的各片取 filter 的计划（文档类 PR 也是全量四片）');
   assert.match(jobs.unit, /\n {4}permissions:\n {6}contents: read\n {6}actions: read\n/);
   assert.match(jobs.unit, /GATE_PREFIX: unit-shard\n/);
-  const blocks = runBlocks(jobs.unit, '.github/workflows/ci.yml');
-  assert.equal(blocks.length, 2);
-  const [cancelScript, script] = [blocks[0].text, blocks[1].text];
+  const gateJobs = parseYaml(read('.github/workflows/ci.yml')).jobs;
+  const [cancelScript, script] = gateScripts(gateJobs.unit);
   const tailOf = t => t.slice(t.indexOf('if [ -n "${JOBS_JSON_FILE:-}" ] || [ "${GITHUB_ACTIONS:-}" = true ]; then'));
-  const winBlocks = runBlocks(jobs['windows-paths'], '.github/workflows/ci.yml');
-  assert.equal(tailOf(script), tailOf(winBlocks[1].text), '调用共用脚本的写法必须与 windows-paths 汇总门逐字一致');
+  assert.equal(tailOf(script), tailOf(gateScripts(gateJobs['windows-paths'])[1]), '调用共用脚本的写法必须与 windows-paths 汇总门逐字一致');
   if (process.platform === 'win32') return;
   const legs = UNIT_LEGS.map(l => `unit-shard (${l.part})`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-unit-gate-'));
