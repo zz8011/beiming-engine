@@ -150,7 +150,7 @@ test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', 
   assert.deepEqual(stopList[0], {
     type: 'command',
     command: 'python3 ./stop-gate.py',
-    timeout: 35,
+    timeout: 38,
   });
 
   const src = fs.readFileSync(STOP_GATE, 'utf8');
@@ -162,23 +162,23 @@ test('静态契约：.agents/hooks.json 与 .agents/stop-gate.py 符合约定', 
   }
 });
 
-// Hook Timeout Headroom：Stop hook 的 timeout 必须罩住门禁自己的全部有界等待（Worst-Case Lock+Check Budget Envelope）。
-// 四项常量从 stop-gate.py 源码现读：等锁预算 + 快检子进程超时 + 强杀后的回收等待 + 单次慢 Git 调用上限（git status 在大工作区上
-// 最慢；真超时会抛错直接 fail-open，不再进入后面的等锁与快检）。余下留给解释器启动、另外两次 git 调用与输出一行 JSON（约 0.1s）。
+// Hook Timeout Headroom：Stop hook 的 timeout 必须罩住门禁自己的全部有界等待（Worst-Case Lock+Check+Git Budget Envelope）。
+// 五项常量从 stop-gate.py 源码现读：等锁预算 + 快检子进程超时 + 强杀后的回收等待 + Windows taskkill 上限 + 串行慢 Git 总预算。
+// 余下留给解释器启动与输出一行 JSON。
 function gateBudget() {
   const src = fs.readFileSync(STOP_GATE, 'utf8');
-  const names = ['LOCK_WAIT_SECONDS', 'CHECK_TIMEOUT_SECONDS', 'REAP_TIMEOUT_SECONDS', 'GIT_TIMEOUT_SECONDS'];
+  const names = ['LOCK_WAIT_SECONDS', 'CHECK_TIMEOUT_SECONDS', 'REAP_TIMEOUT_SECONDS', 'TASKKILL_TIMEOUT_SECONDS', 'GIT_TIMEOUT_SECONDS'];
   const b = Object.fromEntries(names.map(name => [name, Number(new RegExp(`^${name} = (\\d+)\\r?$`, 'm').exec(src)?.[1])]));
   assert.ok(names.every(name => Number.isInteger(b[name])), `stop-gate.py 里找不到整数常量：${JSON.stringify(b)}`);
   b.hookTimeout = JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8'))['beiming-stop-gate'].Stop[0].timeout;
   return b;
 }
 
-test('Hook Timeout Headroom：Stop hook timeout 严格大于 Worst-Case Lock+Check Budget Envelope，且不动锁 5s / 快检 20s 自身上限', () => {
+test('Hook Timeout Headroom：Stop hook timeout 严格大于 Worst-Case Lock+Check+Git Budget Envelope，且不动锁 5s / 快检 20s 自身上限', () => {
   const b = gateBudget();
-  const envelope = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS + b.REAP_TIMEOUT_SECONDS + b.GIT_TIMEOUT_SECONDS;
+  const envelope = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS + b.REAP_TIMEOUT_SECONDS + b.TASKKILL_TIMEOUT_SECONDS + b.GIT_TIMEOUT_SECONDS;
   assert.deepEqual([b.LOCK_WAIT_SECONDS, b.CHECK_TIMEOUT_SECONDS], [5, 20], '余量只能靠 hook timeout 腾：等锁预算与快检超时自身上限不许动');
-  assert.ok(Number.isInteger(b.hookTimeout) && b.hookTimeout > envelope, `hooks.json 的 Stop hook timeout=${b.hookTimeout}s 必须严格大于最坏情况包络 ${envelope}s（等锁 ${b.LOCK_WAIT_SECONDS} + 快检 ${b.CHECK_TIMEOUT_SECONDS} + 回收 ${b.REAP_TIMEOUT_SECONDS} + 单次慢 Git ${b.GIT_TIMEOUT_SECONDS}）`);
+  assert.ok(Number.isInteger(b.hookTimeout) && b.hookTimeout > envelope, `hooks.json 的 Stop hook timeout=${b.hookTimeout}s 必须严格大于最坏情况包络 ${envelope}s（等锁 ${b.LOCK_WAIT_SECONDS} + 快检 ${b.CHECK_TIMEOUT_SECONDS} + 回收 ${b.REAP_TIMEOUT_SECONDS} + taskkill ${b.TASKKILL_TIMEOUT_SECONDS} + 串行 Git ${b.GIT_TIMEOUT_SECONDS}）`);
 });
 
 test('护栏 1：仅 NO_TOOL_CALL 且 fullyIdle===true 触发，其余全部放行', () => {
@@ -570,7 +570,7 @@ sys.__stdout__.write(json.dumps({**report, "stdout": out.getvalue(), "stderr": s
 `;
 
 // Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout
-// 减去留给真 Git 调用与进程启动/收尾的 GIT_TIMEOUT_SECONDS，越过它等同被宿主截断。pass 是评审单里那条极限放行路径（读锁等满 5s +
+// 减去留给真 Git 调用与 Windows taskkill 的 GIT_TIMEOUT_SECONDS 与 TASKKILL_TIMEOUT_SECONDS，越过它等同被宿主截断。pass 是评审单里那条极限放行路径（读锁等满 5s +
 // 快检拖到 20s 才通过 → 清状态放行），timeout 再叠上 2s 回收（rc=124 拦停续跑）。强杀记号与门禁真正发出的那次对齐：POSIX 记 killpg，Windows 的 taskkill 桩报不可用后门禁回落 proc.kill()、记 kill。
 test('Hook Timeout Headroom：极限叠加路径在 hook timeout 内完整输出单行合法 JSON、不被宿主截断', () => {
   const b = gateBudget(), driver = path.join(TMP, 'virtual-host.py'), spent = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS;
@@ -582,9 +582,9 @@ test('Hook Timeout Headroom：极限叠加路径在 hook timeout 内完整输出
   fs.writeFileSync(driver, VIRTUAL_HOST);
   for (const [scenario, elapsed, decision, trace] of cases) {
     const { dir } = makeTempRepo({ files: { [MOCK_CHECK]: 'process.exit(0);\n' }, dirty: { 'app.mjs': 'export const x = 1;\n' }, dirTag: `headroom-${scenario}` });
-    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env });
+    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env });
     const report = JSON.parse(r.stdout); assert.equal(r.status, 0, `${scenario}：虚拟宿主驱动崩溃：${r.stderr}`);
-    assert.equal(report.truncated, false, `${scenario}：虚拟墙钟 ${report.elapsed}s 越过宿主截止线 ${b.hookTimeout - b.GIT_TIMEOUT_SECONDS}s，决定 JSON 被截断`);
+    assert.equal(report.truncated, false, `${scenario}：虚拟墙钟 ${report.elapsed}s 越过宿主截止线 ${b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS}s，决定 JSON 被截断`);
     assert.equal(report.elapsed, elapsed, `${scenario}：虚拟墙钟应恰为极限叠加（读锁等满预算之后快检才起跑，再叠回收）`);
     assert.deepEqual(report.trace, trace, `${scenario}：快检与回收应各等满自己的超时；stderr=${report.stderr}`);
     const lines = report.stdout.trim().split(/\r?\n/);

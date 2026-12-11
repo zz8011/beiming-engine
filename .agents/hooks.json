@@ -4,7 +4,7 @@
       {
         "type": "command",
         "command": "python3 ./stop-gate.py",
-        "timeout": 35
+        "timeout": 38
       }
     ]
   }

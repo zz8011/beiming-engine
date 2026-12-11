@@ -482,6 +482,70 @@ class SharedLockDeadlineTest(unittest.TestCase):
                 self.assertFalse(os.path.exists(self.state), "旧状态没有清掉")
 
 
+class SharedGitBudgetTest(unittest.TestCase):
+    """resolve_git_context 的多步 git 与 git status 共用同一份 GitBudget：只扣实际等 git 花掉的时间；
+    先序慢 git 把预算吃光后，后续 run_git 只拿剩余预算、余额<=0 直接按超时 fail-open，不叠加成 4×5s=20s。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="beiming-stop-gate-gitbudget-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.clock = _FakeClock()
+        self.out = io.StringIO()
+        self.timeouts = []
+        self.costs = []
+        self.spawned = 0
+        self.real_run = subprocess.run
+
+    def slow_git(self, args, *rest, **kwargs):
+        """每次 git 调用推进虚拟时钟 2s 就返回（detached HEAD 的分支探测返回失败），不真起子进程；
+        taskkill 等其他 subprocess.run 转给真模块。"""
+        if not args or args[0] != "git":
+            return self.real_run(args, *rest, **kwargs)
+        timeout = kwargs.get("timeout")
+        self.assertIsNotNone(timeout)
+        self.timeouts.append(float(timeout))
+        self.spawned += 1
+        cost = min(float(timeout), 2.0)
+        self.costs.append(cost)
+        self.clock.advance(cost)
+        cmd = args[1] if len(args) > 1 else ""
+        if cmd == "symbolic-ref":
+            return subprocess.CompletedProcess(args, 1, "", "HEAD detached")
+        if cmd == "rev-parse":
+            if len(args) > 2 and args[2] == "--abbrev-ref":
+                return subprocess.CompletedProcess(args, 0, "HEAD\n", "")
+            return subprocess.CompletedProcess(args, 0, ".git\n.\n", "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def stop_with_slow_git(self):
+        payload = json.dumps({"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "cwd": self.tmp,
+                              "conversationId": "conv-gitbudget", "executionNum": 0})
+        with (writable_gate_env(),
+              patch.object(gate, "time", self.clock),
+              patch.object(gate.subprocess, "run", side_effect=self.slow_git),
+              patch("sys.stdin", io.StringIO(payload)), patch("sys.stdout", self.out),
+              patch("sys.stderr", io.StringIO())):
+            return gate.run_gate()
+
+    def test_serial_slow_git_shares_one_budget_and_fails_open(self):
+        """detached HEAD 4 次串行 git：rev-parse(5s) + symbolic-ref(3s) + abbrev-ref(1s) 就吃光 5s 预算，
+        第 4 次 git status 余额<=0 不再起子进程直接按超时 fail-open，输出仍是单行 JSON。"""
+        self.assertEqual(self.stop_with_slow_git(), 0)
+        self.assertEqual(self.timeouts, [5.0, 3.0, 1.0])
+        self.assertEqual(self.spawned, 3, "第 4 次串行 git 不应再起子进程")
+        self.assertAlmostEqual(sum(self.costs), gate.GIT_TIMEOUT_SECONDS, places=6)
+        self.assertEqual(self.out.getvalue(), '{"decision":""}\n')
+
+    def test_exhausted_git_budget_returns_without_spawning(self):
+        budget = gate.GitBudget(seconds=0)
+        with patch.object(gate.subprocess, "run") as run:
+            res = gate.run_git(["status"], self.tmp, budget)
+        run.assert_not_called()
+        self.assertEqual(res.returncode, 124)
+        self.assertEqual((res.stdout, res.stderr), ("", ""))
+
+
 class _BrokenPipeStderr:
     """stderr 的读者已经退出：写入与刷新都抛 BrokenPipeError（管道写端遇 EPIPE 的如实写照）。"""
 
