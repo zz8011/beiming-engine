@@ -120,6 +120,13 @@ rejects('a symlinked blob store cannot escape the fixture tree', ({ store }) => 
   fs.renameSync(store, other);
   fs.symlinkSync(other, store, 'junction');
 }, /symlinked blob directory/);
+rejects('a symlinked blob is rejected (O_NOFOLLOW)', ({ store }, entry) => {
+  const file = path.join(store, entry.file);
+  const real = `${file}-real`;
+  fs.writeFileSync(real, fs.readFileSync(file));
+  fs.unlinkSync(file);
+  fs.symlinkSync(real, file, 'file');
+}, /ELOOP|symbolic|symlink|符号链接|非普通文件/i);
 for (const [field, bad] of [['width', 320], ['channels', 3], ['dtype', 'float32'], ['byteLength', 100]]) {
   rejects(`wrong pixel ${field} cannot change the frame layout`, (sample, entry) => { entry[field] = bad; }, new RegExp(field));
 }
@@ -149,3 +156,12 @@ rejects('replacing a frame and both manifest hashes cannot substitute a candidat
   entry.rawSha256 = sha(bytes);
   replaceCompressed(store, entry, brotliCompressSync(bytes));
 }, /frozen r170 capture identity/);
+
+test('a symlinked manifest is rejected (O_NOFOLLOW)', context => {
+  const { manifestPath } = fixture(context);
+  const real = `${manifestPath}-real`;
+  fs.writeFileSync(real, fs.readFileSync(manifestPath));
+  fs.unlinkSync(manifestPath);
+  fs.symlinkSync(real, manifestPath, 'file');
+  assert.throws(() => loadReference(manifestPath), /ELOOP|symbolic|symlink|符号链接|非普通文件/i);
+});

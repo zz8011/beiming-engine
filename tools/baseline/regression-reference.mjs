@@ -32,6 +32,24 @@ const inventory = new Map([
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = value => sha(JSON.stringify(value));
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+// 单 fd + O_NOFOLLOW 读普通文件：先拒符号链接、再核类型、从 fd 读，消除 lstat→readFile 之间被换成链接的 TOCTOU。
+// Windows 没有 O_NOFOLLOW（?? 0），打开前先 lstatSync 拒最后一级符号链接；打开后 fstatSync 仍再核一次类型。
+function openRegularFile(file, { encoding } = {}) {
+  const nofollow = fs.constants.O_NOFOLLOW ?? 0;
+  if (!nofollow) {
+    const pre = fs.lstatSync(file);
+    if (!pre.isFile()) throw new Error(`拒绝符号链接或非普通文件：${file}`);
+  }
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | nofollow);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`拒绝符号链接或非普通文件：${file}`);
+    return { size: stat.size, data: fs.readFileSync(fd, encoding) };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = (value, expected, label) => {
@@ -130,7 +148,7 @@ function unpack(entry, compressed) {
  * preserves the 16 post-onBeforeCompile anchor cases. Every call returns independent buffers.
  */
 export function loadReference(manifestPath = DEFAULT_MANIFEST) {
-  const manifest = readJson(manifestPath);
+  const manifest = JSON.parse(openRegularFile(manifestPath, { encoding: 'utf8' }).data);
   const totals = validateManifest(manifest);
   const root = fs.realpathSync(path.resolve(path.dirname(manifestPath), '../..'));
   const store = path.resolve(root, STORE);
@@ -138,9 +156,9 @@ export function loadReference(manifestPath = DEFAULT_MANIFEST) {
   const result = { manifest, ...totals, toon: { frames: { base: {}, idref: {} }, thumb: {} }, look: { frames: { base: {} } } };
   for (const entry of manifest.entries) {
     const file = path.join(store, entry.file);
-    const stat = fs.lstatSync(file);
-    assert(stat.isFile() && stat.size === entry.compressedByteLength, `${entry.id} blob type or size`);
-    const raw = unpack(entry, fs.readFileSync(file));
+    const { size, data } = openRegularFile(file);
+    assert(size === entry.compressedByteLength, `${entry.id} blob type or size`);
+    const raw = unpack(entry, data);
     const [scene, group, name] = entry.id.split('.');
     if (entry.dtype === 'json-utf8') {
       result[scene][group] = decodeEvidence(entry.id, raw);

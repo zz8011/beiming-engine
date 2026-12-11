@@ -1114,17 +1114,21 @@ test('three 三方一致且非 0.170.0（如 0.187.0）时按实际版本动态�
 });
 
 test('three 三方任一缺失、带范围符或不一致都 fail-closed 抛 contract.assets', async t => {
+  const semverRe = /精确 SemVer|exact/i;
   const cases = [
-    ['pin 带范围符 ^', { pin: '^0.187.0' }],
+    ['pin 带范围符 ^', { pin: '^0.187.0' }, semverRe],
+    ['三方同值非精确版本（rc 后缀）也拒绝', { pin: '0.187.0-rc.1', locked: '0.187.0-rc.1', installed: '0.187.0-rc.1' }, semverRe],
+    ['三方同值范围符版本也拒绝', { pin: '^0.187.0', locked: '^0.187.0', installed: '^0.187.0' }, semverRe],
     ['package.json 缺 three pin', { pin: undefined }],
     ['lock 版本与 pin 不一致', { locked: '0.170.0', installed: '0.170.0' }],
     ['lock 缺版本', { locked: undefined }],
     ['安装版本与 lock 不一致', { installed: '0.170.0' }],
     ['安装缺版本', { installed: undefined }],
   ];
-  for (const [name, overrides] of cases) {
+  for (const [name, overrides, messageRe] of cases) {
     const install = makeInstallRoot(t, { pin: '0.187.0', locked: '0.187.0', installed: '0.187.0', ...overrides });
-    await assert.rejects(resolveThreeLicense(install, jsonRead), { code: 'contract.assets' }, name);
+    const verify = err => err?.code === 'contract.assets' && (!messageRe || messageRe.test(err.message));
+    await assert.rejects(resolveThreeLicense(install, jsonRead), verify, name);
   }
 });
 

@@ -212,10 +212,11 @@ export function assertCaptured(failures) {
   if (!failures.length) return;
   const exitCode = failureExit(failures);
   const first = failures.find(f => f.exitCode === exitCode) || failures[0];
+  const defaultHint = first.code === 'software-fallback' ? '检查 BEIMING_ANGLE；有意用软件渲染时加 --gpu software-ok'
+    : first.code === 'no-browser' ? noBrowserHint
+      : first.code === 'missing-page' ? '参照提交里没有这个页面：换一个包含它的提交，或去掉对应的 --set'
+        : '按上面日志里的页面报错修页面；单独看一帧：node engine/render/still.mjs <目录> <t>';
   throw new CliError(codeFor(exitCode, first.code || 'capture-failed'),
     `${failures.length} 组没截成：${failures.map(f => `${f.pageId}（${f.message}）`).join('；')}`,
-    { hint: first.code === 'software-fallback' ? first.hint || '检查 BEIMING_ANGLE；有意用软件渲染时加 --gpu software-ok'
-      : first.code === 'no-browser' ? noBrowserHint
-        : first.code === 'missing-page' ? '参照提交里没有这个页面：换一个包含它的提交，或去掉对应的 --set'
-          : '按上面日志里的页面报错修页面；单独看一帧：node engine/render/still.mjs <目录> <t>', exitCode });
+    { hint: exitCode === EXIT.ENV ? (first.hint || defaultHint) : defaultHint, exitCode });
 }

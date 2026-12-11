@@ -335,9 +335,11 @@ async function main(opts, positionals) {
 function failWorker(r, what) {
   const e = r.result?.error || {};
   const exitCode = [EXIT.ENV, EXIT.CONTRACT, EXIT.TIMEOUT].includes(r.exitCode) ? r.exitCode : EXIT.FAIL;
+  const defaultHint = e.code === 'software-fallback' ? '检查 BEIMING_ANGLE；有意用软件渲染时加 --gpu software-ok'
+    : e.code === 'no-browser' ? noBrowserHint
+      : '先用 node engine/render/still.mjs <目录> <t> 单独渲一帧看页面报错';
   throw new CliError(codeFor(exitCode, e.code || 'render-failed'), `${what}失败：${e.message || r.stderrTail.trim().split('\n').slice(-2).join(' / ')}`, {
-    hint: e.code === 'software-fallback' ? (e.hint || '检查 BEIMING_ANGLE；有意用软件渲染时加 --gpu software-ok') : e.code === 'no-browser' ? noBrowserHint
-      : '先用 node engine/render/still.mjs <目录> <t> 单独渲一帧看页面报错', exitCode,
+    hint: exitCode === EXIT.ENV ? (e.hint || defaultHint) : defaultHint, exitCode,
   });
 }
 
