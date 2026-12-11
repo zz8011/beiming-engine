@@ -420,6 +420,8 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
       ? `shot=${activeEntry.shotId} frame=${activeEntry.frame} rev=${activeEntry.rev}${compareTag} ch=${state.activeChannel} wipe=${wipePct}%`
       : 'Waiting for frame.ready stream...';
     stage.append(el('div', 'wb-stage-meta', metaText));
+    // bbox2d 叠放在画面之上：图片与叠层共用一个定位框，SVG 绝对定位贴住画面，不再作为图片下方的独立块。
+    const frame = el('div', 'wb-stage-frame');
     if (urlA) {
       const srcA = state.hdrFlipEnabled && activeEntry?.hdrFlipUrl ? activeEntry.hdrFlipUrl : urlA;
       if (compareEntry && urlB) {
@@ -428,29 +430,30 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
         const imgBase = doc.createElement('img');
         imgBase.className = 'wb-stage-img wb-stage-img-base';
         imgBase.alt = `${metaText} (rev ${compareEntry.rev})`;
-        bindImg(imgBase, srcB);
+        bindImg(imgBase, srcB, compareEntry.rev);
         const imgWipe = doc.createElement('img');
         imgWipe.className = 'wb-stage-img wb-stage-img-wipe';
         imgWipe.alt = metaText;
         if (imgWipe.style) imgWipe.style.clipPath = `inset(0 ${100 - wipePct}% 0 0)`;
         imgWipe.setAttribute?.('data-wipe-percent', String(wipePct));
-        bindImg(imgWipe, srcA);
+        bindImg(imgWipe, srcA, activeEntry?.rev);
         wrap.append(imgBase, imgWipe);
-        stage.append(wrap);
+        frame.append(wrap);
       } else {
         const img = doc.createElement('img');
         img.className = 'wb-stage-img';
         img.alt = metaText;
-        bindImg(img, srcA);
-        stage.append(img);
+        bindImg(img, srcA, activeEntry?.rev);
+        frame.append(img);
       }
     }
     if (state.activeChannel === 'bbox2d' && activeEntry?.bboxes?.length) {
       const overlay = el('div', 'wb-bbox-badge', `${activeEntry.bboxes.length} bbox2d entities`);
       if (overlay.dataset) overlay.dataset.svg = buildBboxSvgMarkup(activeEntry.bboxes);
       overlay.append(buildBboxSvgElement(doc, activeEntry.bboxes));
-      stage.append(overlay);
+      frame.append(overlay);
     }
+    stage.append(frame);
     rootEl.append(stage);
 
     for (const lane of FRAME_LANES) {
@@ -520,8 +523,9 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
         if (activeApprovalId === ap.approvalId) focusTarget = signerInput;
         const submit = (decision) => () => {
           const signedBy = signerInput.value.trim();
-          if (signedBy) signerDrafts.delete(ap.approvalId);
-          handlers.onSubmitApproval?.({ filmId: state.filmId, approvalId: ap.approvalId, decision, kind: ap.kind, signedBy, estCostUsd: ap.estCostUsd });
+          const submitted = handlers.onSubmitApproval?.({ filmId: state.filmId, approvalId: ap.approvalId, decision, kind: ap.kind, signedBy, estCostUsd: ap.estCostUsd });
+          // 待提交结算后再清草稿：提交未结算（失败 / 在途）时保留已输入的签名人，避免重渲后丢失。
+          Promise.resolve(submitted).finally(() => { if (signedBy) signerDrafts.delete(ap.approvalId); });
         };
         const approveBtn = el('button', 'wb-btn wb-btn-primary', 'Approve (Human)');
         approveBtn.type = 'button';

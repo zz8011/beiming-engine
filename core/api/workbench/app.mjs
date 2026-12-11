@@ -49,7 +49,7 @@ export function createAuthImageLoader({
   const cacheLimit = Number.isInteger(maxCacheEntries) && maxCacheEntries > 0
     ? maxCacheEntries
     : DEFAULT_MAX_IMAGE_CACHE_ENTRIES;
-  const cache = new Map(), inFlight = new Map(), controllers = new Set();
+  const cache = new Map(), inFlight = new Map(), controllers = new Set(), pinned = new Set();
   let disposed = false;
 
   function resolveProtectedUrl(rawUrl) {
@@ -58,33 +58,30 @@ export function createAuthImageLoader({
     if (!trimmed) return null;
     const baseCandidate = normalizedBaseUrl
       || (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : '');
-    let apiOrigin = null;
-    let resolveBase = null;
-    if (baseCandidate && typeof URLImpl === 'function') {
-      try {
-        const parsedBase = new URLImpl(baseCandidate);
-        if (parsedBase.origin && parsedBase.origin !== 'null') {
-          apiOrigin = parsedBase.origin;
-          resolveBase = `${baseCandidate.replace(/\/+$/, '')}/`;
-        }
-      } catch { /* fall back to strict /v1/ path handling below */ }
+    // 无 baseUrl 时只放行同源 /v1/ 相对路径；有 baseUrl 但不可解析或 origin 不透明（data:/file:/协议相对等）
+    // 一律 Fail-Closed，绝不回落成字符串拼接——否则形如 //evil 的 baseUrl 会把 Bearer 带到外站。
+    if (!baseCandidate) return trimmed.startsWith('/v1/') ? trimmed : null;
+    if (typeof URLImpl !== 'function') return null;
+    let parsedBase;
+    try { parsedBase = new URLImpl(baseCandidate); }
+    catch { return null; }
+    const apiOrigin = parsedBase.origin;
+    if (!apiOrigin || apiOrigin === 'null') return null;
+    try {
+      const parsed = new URLImpl(trimmed, `${baseCandidate.replace(/\/+$/, '')}/`);
+      return parsed.origin === apiOrigin && parsed.pathname.startsWith('/v1/') ? parsed.href : null;
+    } catch {
+      return null;
     }
-    if (apiOrigin && resolveBase) {
-      try {
-        const parsed = new URLImpl(trimmed, resolveBase);
-        return parsed.origin === apiOrigin && parsed.pathname.startsWith('/v1/') ? parsed.href : null;
-      } catch {
-        return null;
-      }
-    }
-    if (trimmed.startsWith('/v1/')) {
-      return normalizedBaseUrl ? `${normalizedBaseUrl}${trimmed}` : trimmed;
-    }
-    return null;
   }
 
   function revokeUrl(objUrl) {
     if (objUrl && typeof URLImpl?.revokeObjectURL === 'function') URLImpl.revokeObjectURL(objUrl);
+  }
+
+  // rev 版本化缓存键：film rev 递增后同一 URL 的图要重新取，不复用旧 rev 的对象 URL。
+  function cacheKeyFor(targetUrl, rev) {
+    return rev === undefined || rev === null ? targetUrl : `${targetUrl}\u0000rev=${String(rev)}`;
   }
 
   function setCacheEntry(key, objUrl) {
@@ -95,28 +92,32 @@ export function createAuthImageLoader({
     }
     cache.set(key, objUrl);
     while (cache.size > cacheLimit) {
-      const oldestKey = cache.keys().next().value;
-      const evictedUrl = cache.get(oldestKey);
-      cache.delete(oldestKey);
+      let victim = null;
+      for (const [k, url] of cache) { if (!pinned.has(url)) { victim = k; break; } }
+      // 全是「已 createObjectURL 但尚未绑定到 img」的 URL：宁可超限也不淘汰，否则并发绑定会拿到已 revoke 的 URL。
+      if (victim === null) break;
+      const evictedUrl = cache.get(victim);
+      cache.delete(victim);
       revokeUrl(evictedUrl);
     }
   }
 
-  function bindImage(img, rawUrl) {
+  function bindImage(img, rawUrl, rev) {
     if (!img || !rawUrl) return Promise.resolve(null);
     const targetUrl = resolveProtectedUrl(rawUrl);
     if (!targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
       img.src = rawUrl;
       return Promise.resolve(rawUrl);
     }
-    const cached = cache.get(targetUrl);
+    const key = cacheKeyFor(targetUrl, rev);
+    const cached = cache.get(key);
     if (cached) {
-      cache.delete(targetUrl);
-      cache.set(targetUrl, cached);
+      cache.delete(key);
+      cache.set(key, cached);
       img.src = cached;
       return Promise.resolve(cached);
     }
-    let pending = inFlight.get(targetUrl);
+    let pending = inFlight.get(key);
     if (!pending) {
       const ac = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
       if (ac) controllers.add(ac);
@@ -126,15 +127,20 @@ export function createAuthImageLoader({
           const blob = res?.ok && !disposed && typeof res.blob === 'function' ? await res.blob() : null;
           if (!blob || disposed) return null;
           const objUrl = URLImpl.createObjectURL(blob);
-          setCacheEntry(targetUrl, objUrl);
+          pinned.add(objUrl);
+          setCacheEntry(key, objUrl);
           return objUrl;
         })
         .catch(() => null)
-        .finally(() => { inFlight.delete(targetUrl); if (ac) controllers.delete(ac); });
-      inFlight.set(targetUrl, pending);
+        .finally(() => { inFlight.delete(key); if (ac) controllers.delete(ac); });
+      inFlight.set(key, pending);
     }
     if (img.dataset) img.dataset.authSrc = targetUrl;
-    return pending.then((objUrl) => { if (objUrl && !disposed) img.src = objUrl; return objUrl; });
+    return pending.then((objUrl) => {
+      if (objUrl && !disposed) img.src = objUrl;
+      if (objUrl) pinned.delete(objUrl);
+      return objUrl;
+    });
   }
 
   function dispose() {
@@ -144,6 +150,7 @@ export function createAuthImageLoader({
     inFlight.clear();
     for (const objUrl of cache.values()) revokeUrl(objUrl);
     cache.clear();
+    pinned.clear();
   }
 
   return { bindImage, dispose, cache };

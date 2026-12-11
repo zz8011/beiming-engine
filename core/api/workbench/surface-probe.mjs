@@ -385,6 +385,7 @@ export function createProbeController({
       abortInFlight();
       overlay.ops = [];
       stats.lastConflict = null;
+      stats.lastProbe = null;
     },
     dispose() {
       cancelPendingDebounce();
@@ -442,7 +443,13 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
         const currentVal = pendingByPath.has(paramPath) ? pendingByPath.get(paramPath) : val;
         input.value = Array.isArray(currentVal) ? JSON.stringify(currentVal) : String(currentVal);
         input.addEventListener('change', () => {
-          const parsed = typeof val === 'number' ? Number(input.value) : input.value;
+          let parsed;
+          if (typeof val === 'number') parsed = Number(input.value);
+          else if (Array.isArray(val)) {
+            // 数组参数（如相机卡二元数组）按 JSON 解析回数组，别把 "[1,2]" 当字符串存进 overlay。
+            try { const p = JSON.parse(input.value); parsed = Array.isArray(p) ? p : input.value; }
+            catch { parsed = input.value; }
+          } else parsed = input.value;
           controller.setCardParam(card.as, key, parsed).catch(() => { /* handled via onProbeError */ });
           render();
         });
@@ -474,7 +481,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
       const img = doc.createElement('img');
       img.className = 'wb-probe-img';
       img.alt = `probe ${stats.lastProbe.shotId ?? overlay.shotId} f${stats.lastProbe.frame ?? overlay.frame} rev=${stats.lastProbe.rev}`;
-      bindImg(img, probeImgUrl);
+      bindImg(img, probeImgUrl, stats.lastProbe.rev);
       preview.append(img);
       rootEl.append(preview);
     }

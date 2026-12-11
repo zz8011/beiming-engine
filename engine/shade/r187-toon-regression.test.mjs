@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
-import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, reportMarkdown, regionState, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
+import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, sameGoldenFrames, reportMarkdown, regionState, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
 import { createServer, resolveRequest } from '../render/lib/server.mjs';
 import { loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
@@ -595,4 +595,26 @@ test('M6 变异：删除 r.reference.pass 门后，篡改冻结缩略图参照�
   assert.equal(region.pass, true, '与 golden.json 冻结缩略图仍一致，r.pass 应保持 true');
   assert.equal(region.reference.pass, false, '被篡改的参照缩略图必须被 reference.pass 判为不通过');
   assert.equal(out.pass, false, 'r.reference.pass 门必须拖垮整体判定');
+});
+
+test('sameGoldenFrames：缺键合成的 undefined 不再误判相等（hasOwn 存在性比对）', () => {
+  const buf = Buffer.from([1, 2, 3, 4]);
+  const base = { color: buf, id: buf };
+  const copy = (idref) => ({ base: { color: Buffer.from(buf), id: Buffer.from(buf) }, idref });
+  assert.equal(sameGoldenFrames(copy({ a: Buffer.from(buf) }), copy({ a: Buffer.from(buf) })), true, '字节值相同即同一份参照');
+  // a 有键 k 且值为 undefined，b 缺该键（换成别的键）：旧实现 sameBytes(undefined, undefined) 会误判相等
+  assert.equal(sameGoldenFrames({ base, idref: { k: undefined } }, { base, idref: { other: buf } }), false, '缺键合成的 undefined 不得误判相等');
+  assert.equal(sameGoldenFrames({ base: {}, idref: {} }, { base: { color: buf }, idref: {} }), false, 'base 缺 color 键不得误判相等');
+  assert.equal(sameGoldenFrames({ base, idref: { a: buf } }, { base, idref: { a: Buffer.from([9, 9, 9, 9]) } }), false, '字节不同不得判同');
+});
+
+test('模块请求：非 http(s) 方案（file: 等）记为 non-http:<scheme>，不拼出 null<pathname>', () => {
+  const server = createServer({ root: ROOT });
+  const modules = moduleProbe(server, candidatePackage);
+  try {
+    modules.request('file:///etc/passwd');
+    const { moduleLoads } = modules.result();
+    assert.ok(moduleLoads.includes('non-http:file:'), moduleLoads.join(', '));
+    assert.equal(moduleLoads.some((u) => u.startsWith('null')), false, '不透明 origin 不得拼出 null<pathname>');
+  } finally { modules.stop(); }
 });
