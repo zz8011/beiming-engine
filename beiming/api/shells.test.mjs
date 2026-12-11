@@ -13,7 +13,7 @@ import { tools as mediaTools } from '../comp/index.mjs';
 import { issueAccountToken } from './auth.mjs';
 import { matchRoute, ROUTES } from './contract.mjs';
 import { encodePng } from '../observe/sheet.mjs';
-import { fail, ok, persistSpillFile } from './envelope.mjs';
+import { fail, ok, persistSpillFile, sendFallbackError } from './envelope.mjs';
 import { startServer } from './server.mjs';
 import { buildMcpTools, createMcpSession } from './mcp.mjs';
 import { buildCliCommands, exitCodeForEnvelope, runApiCli } from './cli-shell.mjs';
@@ -934,6 +934,58 @@ test('A9-17 film-get 连续返回同摘要全文时复用已打开的落盘文�
   } finally { closeSync(held); }
 });
 
+/**
+ * 确定性请求收尾观察器：拦截 http.Server 的 request 处理 Promise 与 unhandledRejection，
+ * 不依赖脆弱的墙钟超时赛跑磁盘 fsync；一旦处理函数未捕获拒绝或返回后未结束响应（拖挂连接），
+ * 立即通过 AbortController 中止客户端 fetch 并留下精确证据。
+ */
+function observeServerRequests(server) {
+  const [original] = server.listeners('request');
+  assert.equal(typeof original, 'function', 'server 必须挂有 request 处理函数');
+  server.removeListener('request', original);
+  const ac = new AbortController();
+  const rejections = [];
+  const records = [];
+  const pending = [];
+  const onReject = (reason) => {
+    rejections.push(reason);
+    if (!ac.signal.aborted) ac.abort(reason);
+  };
+  process.on('unhandledRejection', onReject);
+  const wrapped = (req, res) => {
+    const p = Promise.resolve().then(() => original(req, res)).then(
+      () => {
+        const rec = { rejected: false, ended: res.writableEnded, destroyed: res.destroyed };
+        records.push(rec);
+        if (!res.writableEnded && !res.destroyed && !ac.signal.aborted) {
+          ac.abort(new Error('服务端请求处理函数已返回但未结束响应（拖挂连接）'));
+        }
+        return rec;
+      },
+      (err) => {
+        const rec = { rejected: true, err, ended: res.writableEnded, destroyed: res.destroyed };
+        records.push(rec);
+        rejections.push(err);
+        if (!ac.signal.aborted) ac.abort(err);
+        return rec;
+      },
+    );
+    pending.push(p);
+  };
+  server.on('request', wrapped);
+  return {
+    signal: ac.signal,
+    rejections,
+    records,
+    settleAll: () => Promise.all(pending),
+    restore() {
+      process.off('unhandledRejection', onReject);
+      server.removeListener('request', wrapped);
+      server.on('request', original);
+    },
+  };
+}
+
 test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断复用同摘要全文不覆盖 rename，落盘失败立即 500 不挂死、零 unhandledRejection', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'beiming-spill-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -979,26 +1031,123 @@ test('A9-17 回归（spill 幂等复用与落盘异常兜底）：重复截断�
   const deliverDir = join(badDir, 'films', badFilm.film, 'deliver');
   rmSync(deliverDir, { recursive: true, force: true });
   writeFileSync(deliverDir, 'block-deliver-dir');
-  const rejections = [];
-  const onReject = (reason) => rejections.push(reason);
-  process.on('unhandledRejection', onReject);
+  const guard = observeServerRequests(badApi.server);
   try {
-    // 不量墙钟：机器快慢与并发抢核都会让耗时抖动。4 秒只是防卡死的上限（服务端默认要 300 秒才放弃一个没人响应的请求），到点还没有响应就是拖挂，直接失败；
-    // 响应到了以后判的都是与快慢无关的事实：信封出自外层 catch 的兜底，runId 与服务端记下的 INTERNAL_BUG 日志是同一个
-    const hangGuardMs = 4000;
     const res = await fetch(`${badApi.url}/v1/films/${badFilm.film}/film`, {
       headers: { authorization: `Bearer ${badFilm.token}` },
-      signal: AbortSignal.timeout(hangGuardMs),
-    }).catch((err) => assert.fail(`拖挂连接：${hangGuardMs}ms 内没有回响应（${err.name}），unhandledRejection ${rejections.length} 个`));
+      signal: guard.signal,
+    });
+    const [handled] = await guard.settleAll();
+    assert.deepEqual(handled, { rejected: false, ended: true, destroyed: false }, '请求处理函数必须自行收口并结束响应，不得拖挂连接');
     assert.equal(res.status, 500, 'spill 落盘失败必须收口返回 HTTP 500');
     const env = await res.json();
     assert.equal(env.ok, false);
     assert.equal(env.error.code, 'INTERNAL_BUG');
-    assert.equal(rejections.length, 0, '服务端后置阶段抛错不得产生 unhandledRejection');
+    assert.equal(guard.rejections.length, 0, '服务端后置阶段抛错不得产生 unhandledRejection');
     const entry = logs.find((e) => e.code === 'INTERNAL_BUG');
     assert.ok(entry, '应记录脱敏 INTERNAL_BUG 日志');
     assert.equal(env.data.runId, entry.runId, '500 信封必须是外层 catch 兜底写回的：runId 与同一次失败的 INTERNAL_BUG 日志对得上');
+    const reproDir = join(badDir, 'errors', entry.runId, 'repro');
+    assert.equal(fs.readdirSync(reproDir).length, 6, '兜底 500 应同步落盘完整 6 文件复现包');
+
+    // ③ 并发突发 + 双重故障（deliver 与 errors 同时不可写）：8 路并发仍全部 500 收口、零拖挂、零 unhandledRejection
+    const burst = await Promise.all(Array.from({ length: 8 }, async () => {
+      const r = await fetch(`${badApi.url}/v1/films/${badFilm.film}/film`, {
+        headers: { authorization: `Bearer ${badFilm.token}` },
+        signal: guard.signal,
+      });
+      return { status: r.status, env: await r.json() };
+    }));
+    await guard.settleAll();
+    assert.equal(burst.length, 8);
+    const runIds = new Set(burst.map((b) => b.env.data.runId));
+    assert.equal(runIds.size, 8, '8 路并发 500 应各自对应唯一 runId');
+    for (const item of burst) {
+      assert.equal(item.status, 500);
+      assert.equal(item.env.ok, false);
+      assert.equal(item.env.error.code, 'INTERNAL_BUG');
+    }
+    const errorsDir = join(badDir, 'errors');
+    rmSync(errorsDir, { recursive: true, force: true });
+    writeFileSync(errorsDir, 'block-errors-dir');
+    const dualRes = await fetch(`${badApi.url}/v1/films/${badFilm.film}/film`, {
+      headers: { authorization: `Bearer ${badFilm.token}` },
+      signal: guard.signal,
+    });
+    await guard.settleAll();
+    assert.equal(dualRes.status, 500, 'spill 与 repro 双重落盘失败仍必须立即收口返回 HTTP 500');
+    const dualEnv = await dualRes.json();
+    assert.equal(dualEnv.ok, false);
+    assert.equal(dualEnv.error.code, 'INTERNAL_BUG');
+    assert.ok(logs.some((e) => e.code === 'REPRO_WRITE_FAILED' && e.runId === dualEnv.data.runId), '复现包落盘失败应记录关联 REPRO_WRITE_FAILED 日志');
+    assert.equal(guard.rejections.length, 0);
+    assert.equal(guard.records.length, 10);
+    assert.ok(guard.records.every((r) => !r.rejected && r.ended && !r.destroyed), '全部 10 次异常请求都必须干净结束响应');
   } finally {
-    process.off('unhandledRejection', onReject);
+    guard.restore();
   }
+  const closed = await badApi.close();
+  assert.equal(closed.complete, true, '所有异常请求收口后服务端关闭不得残留挂起连接');
+  assert.equal(closed.timedOut, false);
+});
+
+test('A9-17 负向守卫：确定性观察器可立即捕获未捕获拒绝与静默拖挂，sendFallbackError 三分支契约完备', async (t) => {
+  // 1) 负向验证：若服务端存在旧缺陷（async 处理函数抛未捕获拒绝，或吞错后忘记 res.end），观察器必须零墙钟立即中止 fetch
+  for (const mode of ['reject', 'silent-hang']) {
+    const broken = createServer(async (_req, _res) => {
+      if (mode === 'reject') throw new Error('simulated spill rejection');
+      // silent-hang: 返回但不调用 res.end()
+    });
+    await new Promise((done) => broken.listen(0, '127.0.0.1', done));
+    t.after(() => new Promise((done) => { broken.closeAllConnections?.(); broken.close(done); }));
+    const guard = observeServerRequests(broken);
+    try {
+      await assert.rejects(
+        fetch(`http://127.0.0.1:${broken.address().port}/probe`, { signal: guard.signal }),
+        mode === 'reject' ? /simulated spill rejection/ : /拖挂连接/,
+        `${mode} 必须被确定性观察器立即拦截`,
+      );
+      const [rec] = await guard.settleAll();
+      assert.equal(rec.ended, false);
+      if (mode === 'reject') assert.equal(rec.rejected, true);
+      else assert.equal(rec.rejected, false);
+    } finally {
+      guard.restore();
+    }
+  }
+
+  // 2) sendFallbackError 三分支单元契约：未发头写 500 JSON、已发头未结束 destroy、已销毁静默安全退出
+  const makeFakeRes = (init = {}) => {
+    const state = { headersSent: false, writableEnded: false, destroyed: false, headers: {}, status: null, body: '', destroyedWith: null, ...init };
+    return {
+      state,
+      get headersSent() { return state.headersSent; },
+      get writableEnded() { return state.writableEnded; },
+      get destroyed() { return state.destroyed; },
+      setHeader(k, v) { state.headers[k.toLowerCase()] = v; },
+      writeHead(code, hdrs = {}) { state.status = code; state.headersSent = true; Object.assign(state.headers, hdrs); },
+      end(chunk = '') { state.body += String(chunk); state.writableEnded = true; },
+      destroy(err) { state.destroyed = true; state.destroyedWith = err; },
+    };
+  };
+  const r1 = makeFakeRes();
+  sendFallbackError(r1, { runId: 'run-1', wallMs: 7, limit: 600, shuttingDown: true, err: new Error('boom') });
+  assert.equal(r1.state.status, 500);
+  assert.equal(r1.state.writableEnded, true);
+  assert.equal(r1.state.headers.connection, 'close');
+  const parsed = JSON.parse(r1.state.body);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.error.code, 'INTERNAL_BUG');
+  assert.equal(parsed.data.runId, 'run-1');
+
+  const r2 = makeFakeRes({ headersSent: true, writableEnded: false });
+  const streamErr = new Error('mid-stream');
+  sendFallbackError(r2, { runId: 'run-2', wallMs: 3, limit: 600, shuttingDown: false, err: streamErr });
+  assert.equal(r2.state.destroyed, true);
+  assert.equal(r2.state.destroyedWith, streamErr);
+
+  const r3 = makeFakeRes({ destroyed: true });
+  sendFallbackError(r3, { runId: 'run-3', wallMs: 1, limit: 600, shuttingDown: false, err: new Error('ignored') });
+  assert.equal(r3.state.status, null);
+  assert.equal(r3.state.writableEnded, false);
 });

@@ -282,3 +282,36 @@ test('已发布的文件替换中途失败时恢复旧版本，后续写者仍�
   await writeReproBundle(dir, payload({ stderr }));
   assert.equal(await fs.readFile(path.join(bundle, 'stderr.tail'), 'utf8'), 'Bearer [已脱敏]');
 });
+
+test('暂存目录内 6 个复现文件并发直接落盘，不做逐文件串行阻塞与冗余 .tmp rename', async (t) => {
+  const dir = await tmp(t);
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const openedNames = [];
+  const firstOpened = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const origOpen = fs.open;
+  t.mock.method(fs, 'open', async (target, ...args) => {
+    const base = path.basename(String(target));
+    const isStagedFile = REPRO_FILES.includes(base);
+    if (isStagedFile) {
+      openedNames.push(base);
+      if (++inFlight > peakInFlight) peakInFlight = inFlight;
+      if (inFlight === 1) firstOpened.resolve();
+      await release.promise;
+    } else if (args[0] === 'wx' && base.endsWith('.tmp')) {
+      assert.fail(`私有暂存目录内不应再创建嵌套临时文件：${base}`);
+    }
+    try { return await origOpen(target, ...args); }
+    finally { if (isStagedFile) inFlight--; }
+  });
+  const pending = writeReproBundle(path.join(dir, 'runs', 'parallel'), payload());
+  await firstOpened.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  const concurrent = peakInFlight;
+  release.resolve();
+  const { dir: bundle } = await pending;
+  assert.equal(concurrent, REPRO_FILES.length, '6 个复现文件必须在暂存目录内并发落盘');
+  assert.deepEqual(openedNames.sort(), [...REPRO_FILES].sort());
+  assert.deepEqual((await fs.readdir(bundle)).sort(), [...REPRO_FILES].sort());
+});

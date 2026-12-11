@@ -12,7 +12,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicTempPath, atomicWriteFile, renameWithRetry } from './atomic-fs.mjs';
+import { AtomicWriteError, atomicTempPath, renameWithRetry } from './atomic-fs.mjs';
 import { redactSecrets, redactedStderrTail } from './logger.mjs';
 
 export const REPRO_DIR_NAME = 'repro';
@@ -139,6 +139,29 @@ async function updateExisting(dir, stage, declaredModes, signal) {
   await fs.rm(backup, { recursive: true });
 }
 
+async function stageFile(target, data, mode, signal) {
+  let handle = null;
+  let step = 'open';
+  try {
+    signal?.throwIfAborted();
+    handle = await fs.open(target, 'wx', mode ?? 0o666);
+    step = 'write';
+    await handle.writeFile(data);
+    signal?.throwIfAborted();
+    step = 'fsync';
+    await handle.sync();
+    const closing = handle;
+    handle = null;
+    await closing.close();
+  } catch (err) {
+    const cleanupErrors = [];
+    if (handle) {
+      try { await handle.close(); } catch (cause) { cleanupErrors.push(cause); }
+    }
+    throw new AtomicWriteError(step, { target, temp: target, cause: err, cleanupErrors });
+  }
+}
+
 async function publish(dir, files, signal) {
   signal?.throwIfAborted();
   const existing = await fs.lstat(dir).catch((err) => { if (err.code !== 'ENOENT') throw err; });
@@ -146,12 +169,25 @@ async function publish(dir, files, signal) {
   if (existing && !existing.isDirectory()) throw new TypeError(`复现包目标必须是目录：${dir}`);
   const stage = atomicTempPath(dir);
   await fs.mkdir(stage, existing ? { mode: 0o700 } : undefined);
+  let published = false;
   try {
-    for (const [name, data, mode] of files) await atomicWriteFile(path.join(stage, name), data, { mode, signal });
-    if (!existing) await renameWithRetry(stage, dir, signal);
-    else await updateExisting(dir, stage, Object.fromEntries(files.map(([name, , mode]) => [name, mode])), signal);
+    // 私有暂存目录内直接并发写并 fsync 六个文件，避免 6 次冗余 .tmp+rename 与 6 轮串行 FlushFileBuffers 阻塞 HTTP 500 兜底路径。
+    // 用 allSettled 等所有在途句柄关闭后再抛首错，避免 Windows 上 finally 清理 stage 时遇未关闭句柄 EBUSY。
+    const results = await Promise.allSettled(files.map(([name, data, mode]) => stageFile(path.join(stage, name), data, mode, signal)));
+    const failed = results.find((entry) => entry.status === 'rejected');
+    if (failed) throw failed.reason;
+    if (process.platform !== 'win32') {
+      const dirHandle = await fs.open(stage, 'r');
+      try { await dirHandle.sync(); } finally { await dirHandle.close(); }
+    }
+    if (!existing) {
+      await renameWithRetry(stage, dir, signal);
+      published = true;
+    } else {
+      await updateExisting(dir, stage, Object.fromEntries(files.map(([name, , mode]) => [name, mode])), signal);
+    }
   } finally {
-    await fs.rm(stage, { recursive: true, force: true });
+    if (!published) await fs.rm(stage, { recursive: true, force: true });
   }
 }
 
