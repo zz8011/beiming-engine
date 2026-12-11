@@ -2863,3 +2863,179 @@ test('tools/rtx/runner-container/Dockerfile：5090 运行器镜像要带 python3
   assert.doesNotMatch(text, /^\s*blender\s*\\?$/m, '不得安装 Blender');
   assert.doesNotMatch(text, /^\s+mesa-vulkan-drivers\s*\\?$/m, '不得装软件 Lavapipe ICD');
 });
+
+test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软源清理脚本，且脚本在隔离目录精准按后缀/注释/stanza 清理并容错', () => {
+  const ciRaw = read('.github/workflows/ci.yml');
+  const parsed = parseYaml(ciRaw, { strict: true, uniqueKeys: true });
+  const scriptRel = 'tools/ci/clean-microsoft-apt-sources.mjs';
+  const scriptPath = path.join(REPO, scriptRel);
+  const cleanupCmdRe = /^\s*node\s+tools\/ci\/clean-microsoft-apt-sources\.mjs\s+--sudo\s*$/m;
+
+  // 1) 工作流契约：render（Playwright --with-deps）与 blender（apt-get update）两处托管步骤均调用同一共用脚本，杜绝内联复制漂移
+  assert.ok(fs.existsSync(scriptPath), `缺少共用清理脚本：${scriptRel}`);
+  assert.doesNotMatch(ciRaw, /packages\.microsoft\.com/, 'ci.yml 不得保留内联 packages.microsoft.com 清理代码，须统一经共用脚本执行');
+
+  const renderPwStep = parsed.jobs.render.steps.find(
+    s => s.name === '安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖',
+  );
+  assert.ok(renderPwStep && typeof renderPwStep.run === 'string', 'render 缺少托管 Playwright 依赖安装步骤');
+  assert.equal(renderPwStep.if, HOSTED_ONLY_IF, 'render 托管 Playwright 依赖安装步骤必须排除自托管 runner');
+  assert.match(renderPwStep.run, cleanupCmdRe, 'render 托管 Playwright 步骤必须调用共用微软 APT 源清理脚本');
+  assert.ok(
+    renderPwStep.run.indexOf(scriptRel) < renderPwStep.run.indexOf('playwright-core install --with-deps'),
+    'render 清理脚本必须在 playwright-core install --with-deps 之前执行',
+  );
+
+  const blenderAptStep = parsed.jobs.blender.steps.find(s => s.name === '安装 Blender 无头运行所需的系统库');
+  assert.ok(blenderAptStep && typeof blenderAptStep.run === 'string', 'blender 缺少系统库 apt 安装步骤');
+  assert.match(blenderAptStep.run, cleanupCmdRe, 'blender 系统库步骤必须调用同一共用微软 APT 源清理脚本');
+  assert.ok(
+    blenderAptStep.run.indexOf(scriptRel) < blenderAptStep.run.indexOf('sudo apt-get update'),
+    'blender 清理脚本必须在 sudo apt-get update 之前执行',
+  );
+
+  // 两处步骤的 shell 与 Node 脚本语法均须通过真实解析器校验
+  const syntaxCheck = spawnSync(process.execPath, ['--check', scriptPath], { encoding: 'utf8' });
+  assert.equal(syntaxCheck.status, 0, `${scriptRel} 语法校验失败：${syntaxCheck.stderr}`);
+  if (process.platform !== 'win32') {
+    for (const [label, step] of [['render', renderPwStep], ['blender', blenderAptStep]]) {
+      const shCheck = spawnSync('bash', ['-n'], { input: step.run, encoding: 'utf8' });
+      assert.equal(shCheck.status, 0, `${label} 清理步骤 bash 语法校验失败：${shCheck.stderr}`);
+    }
+  }
+
+  // 2) 隔离临时目录功能实跑
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-apt-clean-'));
+  const aptDir = path.join(tmp, 'sources.list.d');
+  const unreadablePath = path.join(aptDir, 'secret-unrelated.list');
+  const canTestUnreadable = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+
+  try {
+    // ⑤ 缺失目录（ENOENT）安全返回 0，不抛错
+    const missingRes = spawnSync(process.execPath, [scriptPath, '--dir', path.join(tmp, 'no-such-dir')], { encoding: 'utf8' });
+    assert.equal(missingRes.status, 0, `缺失目录应安全返回 0：${missingRes.stderr}`);
+
+    fs.mkdirSync(aptDir, { recursive: true });
+
+    // ① 混合 Ubuntu + 微软 deb822 .sources：仅删微软 stanza，完整保留 Ubuntu stanza
+    const ubuntuStanza = [
+      'Types: deb',
+      'URIs: http://archive.ubuntu.com/ubuntu/',
+      'Suites: noble noble-updates',
+      'Components: main universe',
+      'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
+    ].join('\n');
+    const msStanza = [
+      'Types: deb',
+      'URIs: https://packages.microsoft.com/ubuntu/24.04/prod',
+      'Suites: noble',
+      'Components: main',
+      'Signed-By: /usr/share/keyrings/microsoft-prod.gpg',
+    ].join('\n');
+    const mixedSourcesPath = path.join(aptDir, 'mixed.sources');
+    fs.writeFileSync(mixedSourcesPath, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
+
+    // 纯微软 deb822 .sources（含折叠多行 URIs:）：整文件删除
+    const pureMsSourcesPath = path.join(aptDir, 'microsoft-folded.sources');
+    fs.writeFileSync(
+      pureMsSourcesPath,
+      '# Microsoft prod\nTypes: deb\nURIs:\n https://packages.microsoft.com/ubuntu/24.04/prod\nSuites: noble\nComponents: main\n',
+      'utf8',
+    );
+
+    // ② 仅注释提及微软的 .list 与 .sources（以及行内注释提及微软的活动 .list）：必须保持完整不删
+    const commentListPath = path.join(aptDir, 'comment-only.list');
+    const commentListRaw = '# disabled: deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+    fs.writeFileSync(commentListPath, commentListRaw, 'utf8');
+
+    const commentSourcesPath = path.join(aptDir, 'comment-only.sources');
+    const commentSourcesRaw = [
+      '# Types: deb',
+      '# URIs: https://packages.microsoft.com/ubuntu/24.04/prod',
+      'Types: deb',
+      'URIs: http://security.ubuntu.com/ubuntu/',
+      'Suites: noble-security',
+      'Components: main',
+      '',
+    ].join('\n');
+    fs.writeFileSync(commentSourcesPath, commentSourcesRaw, 'utf8');
+
+    const pureCommentSourcesPath = path.join(aptDir, 'pure-comment.sources');
+    const pureCommentSourcesRaw = '# Types: deb\n# URIs: https://packages.microsoft.com/ubuntu/24.04/prod\n# Suites: noble\n';
+    fs.writeFileSync(pureCommentSourcesPath, pureCommentSourcesRaw, 'utf8');
+
+    const inlineCommentListPath = path.join(aptDir, 'inline-comment.list');
+    const inlineCommentListRaw = 'deb http://archive.ubuntu.com/ubuntu noble main # note packages.microsoft.com\n';
+    fs.writeFileSync(inlineCommentListPath, inlineCommentListRaw, 'utf8');
+
+    // 混合 .list（Ubuntu + 微软）：仅剔除微软活动行，保留 Ubuntu 活动行
+    const mixedListPath = path.join(aptDir, 'mixed.list');
+    fs.writeFileSync(
+      mixedListPath,
+      '# mixed sources\ndeb http://archive.ubuntu.com/ubuntu noble main\ndeb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n',
+      'utf8',
+    );
+
+    // ③ 非活动后缀 .bak / .save / .gpg：即使正文含 packages.microsoft.com 也必须忽略不删
+    const ignoredFiles = [
+      ['microsoft-prod.list.bak', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+      ['microsoft-prod.sources.save', `${msStanza}\n`],
+      ['microsoft.gpg', 'packages.microsoft.com keyring placeholder\n'],
+    ];
+    for (const [name, body] of ignoredFiles) {
+      fs.writeFileSync(path.join(aptDir, name), body, 'utf8');
+    }
+
+    // ④ 纯微软 .list：整文件删除
+    const pureMsListPath = path.join(aptDir, 'microsoft-prod.list');
+    fs.writeFileSync(
+      pureMsListPath,
+      '# Microsoft repo\ndeb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n',
+      'utf8',
+    );
+
+    // ⑥ 不可读无关活动文件（POSIX chmod 0o000，非 root 下验证 EACCES 温和跳过不崩溃）
+    if (canTestUnreadable) {
+      fs.writeFileSync(unreadablePath, 'deb http://private.example/ubuntu noble main\n', 'utf8');
+      fs.chmodSync(unreadablePath, 0o000);
+    }
+
+    const res = spawnSync(process.execPath, [scriptPath, '--dir', aptDir], { encoding: 'utf8' });
+    assert.equal(res.status, 0, `隔离目录清理应退出 0，stderr=${res.stderr}`);
+
+    // 校验 ① 混合 .sources 仅保留 Ubuntu stanza，纯微软 .sources 已删除
+    assert.ok(fs.existsSync(mixedSourcesPath), '混合 Ubuntu+微软 .sources 必须保留文件');
+    assert.equal(fs.readFileSync(mixedSourcesPath, 'utf8'), `${ubuntuStanza}\n`, '混合 .sources 应精准删除微软 stanza 并完整保留 Ubuntu stanza');
+    assert.equal(fs.existsSync(pureMsSourcesPath), false, '纯微软 deb822 .sources 应整文件删除');
+
+    // 校验 ② 仅注释提及微软与行内注释文件保持完整不删不改；混合 .list 保留非微软活动行
+    assert.equal(fs.readFileSync(commentListPath, 'utf8'), commentListRaw, '仅注释含微软的 .list 严禁修改或删除');
+    assert.equal(fs.readFileSync(commentSourcesPath, 'utf8'), commentSourcesRaw, '含注释微软行的 .sources 严禁修改或删除');
+    assert.equal(fs.readFileSync(pureCommentSourcesPath, 'utf8'), pureCommentSourcesRaw, '纯注释含微软的 .sources 严禁修改或删除');
+    assert.equal(fs.readFileSync(inlineCommentListPath, 'utf8'), inlineCommentListRaw, '行内注释提及微软的非微软 .list 严禁修改或删除');
+    assert.equal(
+      fs.readFileSync(mixedListPath, 'utf8'),
+      '# mixed sources\ndeb http://archive.ubuntu.com/ubuntu noble main\n',
+      '混合 .list 应仅剔除微软活动行并保留其他活动源',
+    );
+
+    // 校验 ③ .bak / .save / .gpg 均未删除且内容原封不动
+    for (const [name, body] of ignoredFiles) {
+      const p = path.join(aptDir, name);
+      assert.ok(fs.existsSync(p), `非活动后缀文件 ${name} 不得被删除`);
+      assert.equal(fs.readFileSync(p, 'utf8'), body, `非活动后缀文件 ${name} 内容不得被改动`);
+    }
+
+    // 校验 ④ 纯微软 .list 已整文件删除
+    assert.equal(fs.existsSync(pureMsListPath), false, '纯微软 .list 应整文件删除');
+
+    // 校验 ⑥ 不可读无关文件跳过并打印温和提示，文件仍存在
+    if (canTestUnreadable) {
+      assert.ok(fs.existsSync(unreadablePath), '不可读无关文件不得被删除');
+      assert.match(res.stderr, /skipping unreadable apt source.*secret-unrelated\.list.*(?:EACCES|EPERM)/, '遇不可读文件应打印温和提示并跳过');
+    }
+  } finally {
+    if (canTestUnreadable && fs.existsSync(unreadablePath)) fs.chmodSync(unreadablePath, 0o644);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
