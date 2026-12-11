@@ -895,19 +895,48 @@ jobs:
         with:
           path: /tmp/beiming-apt/*.deb
           key: apt-chromium-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json') }}
+      - name: 准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）
+        if: matrix.setup_browser && runner.environment != 'self-hosted' && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 历史 tag 触发 release.yml 复用本工作流时工作树尚无清理脚本：
+          # 仅在此前置受控步骤持 GH_TOKEN 从 workflow_sha 提取共用脚本及其底座到 $RUNNER_TEMP，不执行任何检出代码
+          if [ -f tools/ci/clean-microsoft-apt-sources.mjs ]; then
+            exit 0
+          fi
+          [ -n "${WORKFLOW_SHA:-}" ]
+          apt_clean_dir="${RUNNER_TEMP:?}/beiming-apt-clean"
+          rm -rf "$apt_clean_dir"
+          mkdir -p "$apt_clean_dir/tools/ci" "$apt_clean_dir/tools/lib"
+          if ! git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null; then
+            if [ -n "${GH_TOKEN:-}" ]; then
+              auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+              GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+                GIT_CONFIG_VALUE_0="$auth_header" \
+                git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+            else
+              git fetch --no-tags --depth=1 origin "$WORKFLOW_SHA"
+            fi
+          fi
+          git show "$WORKFLOW_SHA:tools/ci/clean-microsoft-apt-sources.mjs" > "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs"
+          git show "$WORKFLOW_SHA:tools/lib/cli.mjs" > "$apt_clean_dir/tools/lib/cli.mjs"
       - name: 安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖
         if: matrix.setup_browser && runner.environment != 'self-hosted'
         run: |
           set -euo pipefail
-          # 清理托管镜像预装的无关第三方微软 apt 源（兼容 .list / .sources），防 403 打断 apt-get update
-          node -e '
-            const fs = require("node:fs"), path = require("node:path"), { execFileSync } = require("node:child_process");
-            const dir = "/etc/apt/sources.list.d";
-            const hits = fs.readdirSync(dir)
-              .map((n) => path.join(dir, n))
-              .filter((p) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(p, "utf8").toLowerCase().includes("packages.microsoft.com"));
-            if (hits.length) execFileSync("sudo", ["rm", "-vf", "--", ...hits], { stdio: "inherit" });
-          '
+          # 清理托管镜像预装的无关第三方微软 apt 源（仅活动 .list / .sources），防 403 打断 apt-get update
+          if [ -f tools/ci/clean-microsoft-apt-sources.mjs ]; then
+            node tools/ci/clean-microsoft-apt-sources.mjs --sudo
+          else
+            apt_clean_dir="${RUNNER_TEMP:?}/beiming-apt-clean"
+            trap 'rm -rf "$apt_clean_dir"' EXIT
+            node "$apt_clean_dir/tools/ci/clean-microsoft-apt-sources.mjs" --sudo
+            rm -rf "$apt_clean_dir"
+          fi
           ./node_modules/.bin/playwright-core install --with-deps chromium-headless-shell
       - name: 安装 headless shell（自托管隔离容器，系统依赖已由镜像预装）
         if: matrix.setup_browser && runner.environment == 'self-hosted'
@@ -1562,15 +1591,8 @@ jobs:
       - name: 安装 Blender 无头运行所需的系统库
         run: |
           set -euo pipefail
-          # 清理托管镜像预装的无关第三方微软 apt 源（兼容 .list / .sources），防 403 打断 apt-get update
-          node -e '
-            const fs = require("node:fs"), path = require("node:path"), { execFileSync } = require("node:child_process");
-            const dir = "/etc/apt/sources.list.d";
-            const hits = fs.readdirSync(dir)
-              .map((n) => path.join(dir, n))
-              .filter((p) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(p, "utf8").toLowerCase().includes("packages.microsoft.com"));
-            if (hits.length) execFileSync("sudo", ["rm", "-vf", "--", ...hits], { stdio: "inherit" });
-          '
+          # 清理托管镜像预装的无关第三方微软 apt 源（仅活动 .list / .sources），防 403 打断 apt-get update
+          node tools/ci/clean-microsoft-apt-sources.mjs --sudo
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1
       - name: 缓存 FFmpeg

@@ -2863,3 +2863,495 @@ test('tools/rtx/runner-container/Dockerfile：5090 运行器镜像要带 python3
   assert.doesNotMatch(text, /^\s*blender\s*\\?$/m, '不得安装 Blender');
   assert.doesNotMatch(text, /^\s+mesa-vulkan-drivers\s*\\?$/m, '不得装软件 Lavapipe ICD');
 });
+
+test('ci.yml：托管 Linux 的 apt 依赖安装步骤统一复用共用微软源清理脚本，隔离 GH_TOKEN 且脚本在隔离目录精准安全清理', () => {
+  const ciRaw = read('.github/workflows/ci.yml');
+  const parsed = parseYaml(ciRaw, { strict: true, uniqueKeys: true });
+  const scriptRel = 'tools/ci/clean-microsoft-apt-sources.mjs';
+  const scriptPath = path.join(REPO, scriptRel);
+  const cleanupCmdRe = /^\s*node\s+tools\/ci\/clean-microsoft-apt-sources\.mjs\s+--sudo\s*$/m;
+
+  // 1) 工作流契约（P1-1）：隔离 GH_TOKEN 不暴露给检出脚本与 Playwright 依赖，并移除 blender 冗余回退块
+  assert.ok(fs.existsSync(scriptPath), `缺少共用清理脚本：${scriptRel}`);
+  assert.doesNotMatch(ciRaw, /packages\.microsoft\.com/, 'ci.yml 不得保留内联 packages.microsoft.com 清理代码，须统一经共用脚本执行');
+
+  const renderSteps = parsed.jobs.render.steps;
+  const renderPrepStep = renderSteps.find(
+    s => s.name === '准备历史 tag 微软 apt 源清理脚本（工作树缺失时提取）',
+  );
+  const renderPwStep = renderSteps.find(
+    s => s.name === '安装 headless shell（playwright-core 锁定版本自带的那一版）与系统依赖',
+  );
+  assert.ok(renderPrepStep && typeof renderPrepStep.run === 'string', 'render 缺少独立的历史 tag 清理脚本提取前置步骤');
+  assert.ok(renderPwStep && typeof renderPwStep.run === 'string', 'render 缺少托管 Playwright 依赖安装步骤');
+  assert.ok(
+    renderSteps.indexOf(renderPrepStep) < renderSteps.indexOf(renderPwStep),
+    'render 历史 tag 提取前置步骤必须排在 Playwright 清理/安装步骤之前',
+  );
+  assert.equal(
+    renderPrepStep.if,
+    `${HOSTED_ONLY_IF} && hashFiles('tools/ci/clean-microsoft-apt-sources.mjs') == ''`,
+    'render 提取前置步骤必须仅在托管浏览器且工作树缺失脚本时触发',
+  );
+  assert.equal(renderPrepStep.env?.WORKFLOW_SHA, '${{ github.workflow_sha }}', 'render 提取前置步骤须经 env 透传 github.workflow_sha');
+  assert.equal(renderPrepStep.env?.GH_TOKEN, '${{ github.token }}', 'render 提取前置步骤须经 env 透传 github.token 供历史 tag 拉取 workflow_sha');
+  assert.match(renderPrepStep.run, /git fetch --no-tags --depth=1 origin "\$WORKFLOW_SHA"/, 'render 提取前置步骤须按 WORKFLOW_SHA 浅拉取');
+  assert.match(renderPrepStep.run, /git show "\$WORKFLOW_SHA:tools\/ci\/clean-microsoft-apt-sources\.mjs"/, 'render 提取前置步骤须从 WORKFLOW_SHA 提取清理脚本');
+  assert.match(renderPrepStep.run, /git show "\$WORKFLOW_SHA:tools\/lib\/cli\.mjs"/, 'render 提取前置步骤须同步提取 tools/lib/cli.mjs 底座');
+  assert.match(renderPrepStep.run, /RUNNER_TEMP/, 'render 提取前置步骤须将提取文件落到 $RUNNER_TEMP');
+  assert.doesNotMatch(renderPrepStep.run, /\bnode\b|playwright-core|\bsudo\b/, 'render 持有 GH_TOKEN 的前置提取步骤严禁执行工作树脚本或 Playwright');
+
+  assert.equal(renderPwStep.if, HOSTED_ONLY_IF, 'render 托管 Playwright 依赖安装步骤必须排除自托管 runner');
+  assert.equal(renderPwStep.env?.GH_TOKEN, undefined, 'render 执行工作树脚本与 Playwright 的步骤严禁挂载 GH_TOKEN');
+  assert.equal(renderPwStep.env?.WORKFLOW_SHA, undefined, 'render 执行步骤不需要 WORKFLOW_SHA');
+  assert.doesNotMatch(renderPwStep.run, /\bGH_TOKEN\b|\bWORKFLOW_SHA\b|git\s+(?:fetch|show)/, 'render 执行步骤不得自行拉取或引用 GH_TOKEN');
+  assert.match(renderPwStep.run, /if \[ -f tools\/ci\/clean-microsoft-apt-sources\.mjs \]; then/, 'render 执行步骤须优先复用工作树内清理脚本');
+  assert.match(renderPwStep.run, cleanupCmdRe, 'render 托管 Playwright 步骤必须调用共用微软 APT 源清理脚本');
+  assert.match(renderPwStep.run, /node "\$apt_clean_dir\/tools\/ci\/clean-microsoft-apt-sources\.mjs" --sudo/, 'render 执行步骤须支持回退执行 $RUNNER_TEMP 中提取的清理脚本');
+  assert.ok(
+    renderPwStep.run.indexOf(scriptRel) < renderPwStep.run.indexOf('playwright-core install --with-deps'),
+    'render 清理脚本必须在 playwright-core install --with-deps 之前执行',
+  );
+
+  const blenderAptStep = parsed.jobs.blender.steps.find(s => s.name === '安装 Blender 无头运行所需的系统库');
+  assert.ok(blenderAptStep && typeof blenderAptStep.run === 'string', 'blender 缺少系统库 apt 安装步骤');
+  assert.equal(blenderAptStep.env?.GH_TOKEN, undefined, 'blender 系统库安装步骤严禁挂载 GH_TOKEN');
+  assert.equal(blenderAptStep.env?.WORKFLOW_SHA, undefined, 'blender 系统库安装步骤不应残留 WORKFLOW_SHA 环境变量');
+  assert.doesNotMatch(blenderAptStep.run, /\bWORKFLOW_SHA\b|\bGH_TOKEN\b|git\s+(?:fetch|show)/, 'blender 系统库安装步骤不应残留历史 ref 回退块');
+  assert.match(blenderAptStep.run, cleanupCmdRe, 'blender 系统库步骤必须直接调用共用微软 APT 源清理脚本');
+  assert.ok(
+    blenderAptStep.run.indexOf(scriptRel) < blenderAptStep.run.indexOf('sudo apt-get update'),
+    'blender 清理脚本必须在 sudo apt-get update 之前执行',
+  );
+
+  // 脚本与工作流步骤 shell 语法均须通过真实解析器校验
+  const syntaxCheck = spawnSync(process.execPath, ['--check', scriptPath], { encoding: 'utf8' });
+  assert.equal(syntaxCheck.status, 0, `${scriptRel} 语法校验失败：${syntaxCheck.stderr}`);
+  if (process.platform !== 'win32') {
+    for (const [label, step] of [['render-prep', renderPrepStep], ['render-pw', renderPwStep], ['blender', blenderAptStep]]) {
+      const shCheck = spawnSync('bash', ['-n'], { input: step.run, encoding: 'utf8' });
+      assert.equal(shCheck.status, 0, `${label} 清理步骤 bash 语法校验失败：${shCheck.stderr}`);
+    }
+  }
+
+  // 2) 隔离临时目录功能实跑（覆盖既有基线 + P1-2 symlink/原子写失败 + P1-3 URL hostname 精确判定 + P1-4 严格文件名规范/DEB822 多 URI 逐 token 剔除）
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-apt-clean-'));
+  const aptDir = path.join(tmp, 'sources.list.d');
+  const outsideDir = path.join(tmp, 'outside');
+  const roAptDir = path.join(tmp, 'readonly-sources.list.d');
+  const unreadablePath = path.join(aptDir, 'secret-unrelated.list');
+  const canTestPosixPerms = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+
+  try {
+    // ⑤ 缺失目录（ENOENT）安全返回 0，不抛错
+    const missingRes = spawnSync(process.execPath, [scriptPath, '--dir', path.join(tmp, 'no-such-dir')], { encoding: 'utf8' });
+    assert.equal(missingRes.status, 0, `缺失目录应安全返回 0：${missingRes.stderr}`);
+
+    fs.mkdirSync(aptDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    // ① 混合 Ubuntu + 微软 deb822 .sources：仅删微软 stanza，完整保留 Ubuntu stanza
+    const ubuntuStanza = [
+      'Types: deb',
+      'URIs: http://archive.ubuntu.com/ubuntu/',
+      'Suites: noble noble-updates',
+      'Components: main universe',
+      'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
+    ].join('\n');
+    const msStanza = [
+      'Types: deb',
+      'URIs: https://packages.microsoft.com/ubuntu/24.04/prod',
+      'Suites: noble',
+      'Components: main',
+      'Signed-By: /usr/share/keyrings/microsoft-prod.gpg',
+    ].join('\n');
+    const mixedSourcesPath = path.join(aptDir, 'mixed.sources');
+    fs.writeFileSync(mixedSourcesPath, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
+
+    // 纯微软 deb822 .sources（含折叠多行多条微软 URIs、大小写与端口）：整文件删除
+    const pureMsSourcesPath = path.join(aptDir, 'microsoft-folded.sources');
+    fs.writeFileSync(
+      pureMsSourcesPath,
+      '# Microsoft prod\nTypes: deb\nURIs:\n https://packages.microsoft.com/ubuntu/24.04/prod\n HTTP://PACKAGES.MICROSOFT.COM:443/repos/code\nSuites: noble\nComponents: main\n',
+      'utf8',
+    );
+
+    // P1-4：DEB822 单 stanza 多 URI（单行多 URI 与折叠续行多 URI）仅剔除微软 token，完整保留健康 URI 与其余字段
+    const multiUriInlinePath = path.join(aptDir, 'multi-uri-inline.sources');
+    fs.writeFileSync(
+      multiUriInlinePath,
+      [
+        'Types: deb',
+        'URIs: http://archive.ubuntu.com/ubuntu/ https://packages.microsoft.com/ubuntu/24.04/prod',
+        'Suites: noble',
+        'Components: main universe',
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const multiUriFoldedPath = path.join(aptDir, 'multi-uri-folded.sources');
+    fs.writeFileSync(
+      multiUriFoldedPath,
+      [
+        'Types: deb',
+        'URIs:',
+        ' http://archive.ubuntu.com/ubuntu/',
+        ' https://packages.microsoft.com/ubuntu/24.04/prod',
+        ' http://security.ubuntu.com/ubuntu/',
+        'Suites: noble noble-updates',
+        'Components: main',
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // ② 仅注释提及微软的 .list 与 .sources（以及行内注释提及微软的活动 .list）：必须保持完整不删
+    const commentListPath = path.join(aptDir, 'comment-only.list');
+    const commentListRaw = '# disabled: deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+    fs.writeFileSync(commentListPath, commentListRaw, 'utf8');
+
+    const commentSourcesPath = path.join(aptDir, 'comment-only.sources');
+    const commentSourcesRaw = [
+      '# Types: deb',
+      '# URIs: https://packages.microsoft.com/ubuntu/24.04/prod',
+      'Types: deb',
+      'URIs: http://security.ubuntu.com/ubuntu/',
+      'Suites: noble-security',
+      'Components: main',
+      '',
+    ].join('\n');
+    fs.writeFileSync(commentSourcesPath, commentSourcesRaw, 'utf8');
+
+    const pureCommentSourcesPath = path.join(aptDir, 'pure-comment.sources');
+    const pureCommentSourcesRaw = '# Types: deb\n# URIs: https://packages.microsoft.com/ubuntu/24.04/prod\n# Suites: noble\n';
+    fs.writeFileSync(pureCommentSourcesPath, pureCommentSourcesRaw, 'utf8');
+
+    const inlineCommentListPath = path.join(aptDir, 'inline-comment.list');
+    const inlineCommentListRaw = 'deb http://archive.ubuntu.com/ubuntu noble main # note packages.microsoft.com\n';
+    fs.writeFileSync(inlineCommentListPath, inlineCommentListRaw, 'utf8');
+
+    // P1-3：URL 路径与 signed-by 提及 packages.microsoft.com 严禁误判；真实 host（含大写与端口）准确清理
+    const mirrorPathListPath = path.join(aptDir, 'mirror-path-only.list');
+    const mirrorPathListRaw = [
+      'deb https://mirror.example/packages.microsoft.com/ubuntu noble main',
+      'deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.com.gpg] https://mirror.example/ubuntu noble main',
+      'deb-src [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.com.gpg] https://mirror.example/ubuntu noble main',
+      '',
+    ].join('\n');
+    fs.writeFileSync(mirrorPathListPath, mirrorPathListRaw, 'utf8');
+
+    const mirrorPathSourcesPath = path.join(aptDir, 'mirror-path-only.sources');
+    const mirrorPathSourcesRaw = [
+      'Types: deb',
+      'URIs: https://mirror.example/packages.microsoft.com/ubuntu',
+      'Suites: noble',
+      'Components: main',
+      'Signed-By: /etc/apt/keyrings/packages.microsoft.com.gpg',
+      '',
+    ].join('\n');
+    fs.writeFileSync(mirrorPathSourcesPath, mirrorPathSourcesRaw, 'utf8');
+
+    // 混合 .list（健康镜像 + 路径/signed-by 含微软字样 + 真实微软源含大写和端口）：仅剔除真实微软源行
+    const mixedListPath = path.join(aptDir, 'mixed.list');
+    fs.writeFileSync(
+      mixedListPath,
+      [
+        '# mixed sources',
+        'deb http://archive.ubuntu.com/ubuntu noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.com.gpg] https://mirror.example/ubuntu noble main',
+        'deb [arch=amd64] https://packages.microsoft.com/repos/code stable main',
+        'deb [arch=amd64] HTTP://PACKAGES.MICROSOFT.COM:443/ubuntu/24.04/prod noble main',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // ③ + P1-4：非活动后缀与 APT 忽略文件名（大写后缀、含空格/括号）：即使正文含 packages.microsoft.com 也必须忽略不删不改
+    const ignoredFiles = [
+      ['microsoft-prod.list.bak', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+      ['microsoft-prod.sources.save', `${msStanza}\n`],
+      ['microsoft.gpg', 'packages.microsoft.com keyring placeholder\n'],
+      ['archived.LIST', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+      ['backup.SOURCES', `${msStanza}\n`],
+      ['copy (1).list', 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n'],
+    ];
+    for (const [name, body] of ignoredFiles) {
+      fs.writeFileSync(path.join(aptDir, name), body, 'utf8');
+    }
+
+    // ④ 纯微软 .list：整文件删除
+    const pureMsListPath = path.join(aptDir, 'microsoft-prod.list');
+    fs.writeFileSync(
+      pureMsListPath,
+      '# Microsoft repo\ndeb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n',
+      'utf8',
+    );
+
+    // P1-2：指向 --dir 外混合与纯微软原件的 symlink，必须安全跳过，严禁越界覆写或删除外部原件
+    const outsideMixedPath = path.join(outsideDir, 'outside-mixed.list');
+    const outsideMixedRaw = 'deb http://archive.ubuntu.com/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+    const outsidePurePath = path.join(outsideDir, 'outside-pure.list');
+    const outsidePureRaw = 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+    const symlinkMixedPath = path.join(aptDir, 'symlink-mixed.list');
+    const symlinkPurePath = path.join(aptDir, 'symlink-pure.list');
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(outsideMixedPath, outsideMixedRaw, 'utf8');
+      fs.writeFileSync(outsidePurePath, outsidePureRaw, 'utf8');
+      fs.symlinkSync(outsideMixedPath, symlinkMixedPath);
+      fs.symlinkSync(outsidePurePath, symlinkPurePath);
+    }
+
+    // ⑥ 不可读无关活动文件（POSIX chmod 0o000，非 root 下验证 EACCES 温和跳过不崩溃）
+    if (canTestPosixPerms) {
+      fs.writeFileSync(unreadablePath, 'deb http://private.example/ubuntu noble main\n', 'utf8');
+      fs.chmodSync(unreadablePath, 0o000);
+    }
+
+    const res = spawnSync(process.execPath, [scriptPath, '--dir', aptDir], { encoding: 'utf8' });
+    assert.equal(res.status, 0, `隔离目录清理应退出 0，stderr=${res.stderr}`);
+
+    // 校验 ① 混合 .sources 仅保留 Ubuntu stanza，纯微软 .sources 已删除
+    assert.ok(fs.existsSync(mixedSourcesPath), '混合 Ubuntu+微软 .sources 必须保留文件');
+    assert.equal(fs.readFileSync(mixedSourcesPath, 'utf8'), `${ubuntuStanza}\n`, '混合 .sources 应精准删除微软 stanza 并完整保留 Ubuntu stanza');
+    assert.equal(fs.existsSync(pureMsSourcesPath), false, '纯微软 deb822 .sources 应整文件删除');
+
+    // 校验 P1-4 DEB822 单 stanza 多 URI 逐 token 剔除
+    assert.equal(
+      fs.readFileSync(multiUriInlinePath, 'utf8'),
+      [
+        'Types: deb',
+        'URIs: http://archive.ubuntu.com/ubuntu/',
+        'Suites: noble',
+        'Components: main universe',
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
+        '',
+      ].join('\n'),
+      'DEB822 单行多 URI 应仅移除微软 token 并完整保留健康镜像与其余字段',
+    );
+    assert.equal(
+      fs.readFileSync(multiUriFoldedPath, 'utf8'),
+      [
+        'Types: deb',
+        'URIs: http://archive.ubuntu.com/ubuntu/ http://security.ubuntu.com/ubuntu/',
+        'Suites: noble noble-updates',
+        'Components: main',
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
+        '',
+      ].join('\n'),
+      'DEB822 折叠续行多 URI 应仅移除微软 token 并完整保留健康镜像与其余字段',
+    );
+
+    // 校验 ② + P1-3 注释、路径、signed-by 含微软字样均不被误判；混合 .list 精准剔除真实微软 host
+    assert.equal(fs.readFileSync(commentListPath, 'utf8'), commentListRaw, '仅注释含微软的 .list 严禁修改或删除');
+    assert.equal(fs.readFileSync(commentSourcesPath, 'utf8'), commentSourcesRaw, '含注释微软行的 .sources 严禁修改或删除');
+    assert.equal(fs.readFileSync(pureCommentSourcesPath, 'utf8'), pureCommentSourcesRaw, '纯注释含微软的 .sources 严禁修改或删除');
+    assert.equal(fs.readFileSync(inlineCommentListPath, 'utf8'), inlineCommentListRaw, '行内注释提及微软的非微软 .list 严禁修改或删除');
+    assert.equal(fs.readFileSync(mirrorPathListPath, 'utf8'), mirrorPathListRaw, 'URL 路径或 signed-by 含 packages.microsoft.com 的 .list 严禁误判');
+    assert.equal(fs.readFileSync(mirrorPathSourcesPath, 'utf8'), mirrorPathSourcesRaw, 'URL 路径或 Signed-By 含 packages.microsoft.com 的 .sources 严禁误判');
+    assert.equal(
+      fs.readFileSync(mixedListPath, 'utf8'),
+      [
+        '# mixed sources',
+        'deb http://archive.ubuntu.com/ubuntu noble main',
+        'deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.com.gpg] https://mirror.example/ubuntu noble main',
+        '',
+      ].join('\n'),
+      '混合 .list 应仅剔除真实 packages.microsoft.com 活动行并保留其余活动源',
+    );
+
+    // 校验 ③ + P1-4 非活动后缀及大写/含空格括号文件均未删除且内容原封不动
+    for (const [name, body] of ignoredFiles) {
+      const p = path.join(aptDir, name);
+      assert.ok(fs.existsSync(p), `APT 忽略文件 ${name} 不得被删除`);
+      assert.equal(fs.readFileSync(p, 'utf8'), body, `APT 忽略文件 ${name} 内容不得被改动`);
+    }
+
+    // 校验 ④ 纯微软 .list 已整文件删除
+    assert.equal(fs.existsSync(pureMsListPath), false, '纯微软 .list 应整文件删除');
+
+    // 校验 P1-2 symlink 跳过且外部原件完好
+    if (process.platform !== 'win32') {
+      assert.ok(fs.lstatSync(symlinkMixedPath).isSymbolicLink(), '指向外部混合文件的 symlink 必须保持原样不被覆写');
+      assert.ok(fs.lstatSync(symlinkPurePath).isSymbolicLink(), '指向外部纯微软文件的 symlink 必须保持原样不被删除');
+      assert.equal(fs.readFileSync(outsideMixedPath, 'utf8'), outsideMixedRaw, '目录外混合原件内容严禁被越界改写');
+      assert.equal(fs.readFileSync(outsidePurePath, 'utf8'), outsidePureRaw, '目录外纯微软原件内容严禁被越界修改或删除');
+    }
+
+    // 校验 ⑥ 不可读无关文件跳过并打印温和提示，文件仍存在
+    if (canTestPosixPerms) {
+      assert.ok(fs.existsSync(unreadablePath), '不可读无关文件不得被删除');
+      assert.match(res.stderr, /skipping unreadable apt source.*secret-unrelated\.list.*(?:EACCES|EPERM)/, '遇不可读文件应打印温和提示并跳过');
+    }
+
+    // 校验 P1-2 写失败边界（非 sudo 只读目录）：非零退出、原文件字节级完好未截断、无残留临时文件
+    if (canTestPosixPerms) {
+      fs.mkdirSync(roAptDir, { recursive: true });
+      const roMixedPath = path.join(roAptDir, 'mixed-ro.list');
+      const roMixedRaw = 'deb http://archive.ubuntu.com/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+      fs.writeFileSync(roMixedPath, roMixedRaw, 'utf8');
+      fs.chmodSync(roAptDir, 0o555);
+      const roRes = spawnSync(process.execPath, [scriptPath, '--dir', roAptDir], { encoding: 'utf8' });
+      assert.notEqual(roRes.status, 0, '只读目录无法创建原子临时文件时应非零退出');
+      assert.equal(fs.readFileSync(roMixedPath, 'utf8'), roMixedRaw, '写失败时原文件必须字节级完好，严禁截断损坏');
+      assert.deepEqual(fs.readdirSync(roAptDir), ['mixed-ro.list'], '写失败后不得残留任何临时文件');
+    }
+
+    // 校验 P1-2 sudo 路径原子替换与失败清理（通过受控 mock sudo shim，严禁调用 tee）
+    if (process.platform !== 'win32') {
+      const mockBin = path.join(tmp, 'mock-sudo-bin');
+      const sudoLog = path.join(tmp, 'sudo-calls.log');
+      const sudoAptDir = path.join(tmp, 'sudo-sources.list.d');
+      fs.mkdirSync(mockBin, { recursive: true });
+      fs.mkdirSync(sudoAptDir, { recursive: true });
+      const sudoShim = path.join(mockBin, 'sudo');
+      fs.writeFileSync(
+        sudoShim,
+        [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          `printf '%s\\n' "$*" >> "${sudoLog}"`,
+          'if [ "${1:-}" = "tee" ]; then',
+          '  echo "forbidden sudo tee" >&2',
+          '  exit 99',
+          'fi',
+          'if [ "${1:-}" = "mv" ] && [ "${MOCK_SUDO_FAIL_MV:-0}" = "1" ]; then',
+          '  echo "simulated mv failure" >&2',
+          '  exit 1',
+          'fi',
+          'exec "$@"',
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const sudoMixedPath = path.join(sudoAptDir, 'sudo-mixed.list');
+      const sudoMixedRaw = 'deb http://archive.ubuntu.com/ubuntu noble main\ndeb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+      fs.writeFileSync(sudoMixedPath, sudoMixedRaw, 'utf8');
+      const sudoEnv = { ...process.env, PATH: `${mockBin}:${process.env.PATH || ''}` };
+
+      // 模拟 mv 失败：原文件完好且清理同目录临时文件
+      const failSudoRes = spawnSync(process.execPath, [scriptPath, '--dir', sudoAptDir, '--sudo'], {
+        env: { ...sudoEnv, MOCK_SUDO_FAIL_MV: '1' },
+        encoding: 'utf8',
+      });
+      assert.notEqual(failSudoRes.status, 0, 'sudo 原子替换 mv 失败时应非零退出');
+      assert.equal(fs.readFileSync(sudoMixedPath, 'utf8'), sudoMixedRaw, 'sudo 原子替换失败时原文件必须字节级完好');
+      assert.deepEqual(fs.readdirSync(sudoAptDir), ['sudo-mixed.list'], 'sudo 原子替换失败后必须清理同目录临时文件');
+      const failCalls = fs.readFileSync(sudoLog, 'utf8');
+      assert.doesNotMatch(failCalls, /^tee\b/m, 'sudo 改写严禁调用 tee');
+      assert.match(failCalls, /^install -m 0644 -- /m, 'sudo 改写须通过 install -m 0644 落盘同目录临时文件');
+      assert.match(failCalls, /^mv -f -- /m, 'sudo 改写须通过 mv -f 原子替换目标文件');
+      assert.match(failCalls, /^rm -f -- /m, 'sudo 原子替换失败后须通过 rm -f 清理同目录临时文件');
+
+      // 正常 sudo 原子替换成功且无临时文件残留
+      fs.writeFileSync(sudoLog, '', 'utf8');
+      const okSudoRes = spawnSync(process.execPath, [scriptPath, '--dir', sudoAptDir, '--sudo'], {
+        env: sudoEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(okSudoRes.status, 0, `sudo 原子替换正常路径应退出 0，stderr=${okSudoRes.stderr}`);
+      assert.equal(fs.readFileSync(sudoMixedPath, 'utf8'), 'deb http://archive.ubuntu.com/ubuntu noble main\n', 'sudo 原子替换应精准保留健康源');
+      assert.deepEqual(fs.readdirSync(sudoAptDir), ['sudo-mixed.list'], 'sudo 原子替换成功后不得残留临时文件');
+    }
+
+    // 3) 历史 tag 回退路径实跑（POSIX）：先跑持有 GH_TOKEN 的独立前置提取步骤，再在零 GH_TOKEN 环境下跑执行与 Playwright 步骤
+    if (process.platform !== 'win32') {
+      const gitEnv = {
+        ...process.env,
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`,
+        GIT_AUTHOR_NAME: 'CI Test',
+        GIT_AUTHOR_EMAIL: 'ci-test@example.invalid',
+        GIT_COMMITTER_NAME: 'CI Test',
+        GIT_COMMITTER_EMAIL: 'ci-test@example.invalid',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      };
+      const git = (cwd, args) => {
+        const r = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+        assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const originBare = path.join(tmp, 'origin.git');
+      const seedRepo = path.join(tmp, 'seed');
+      const oldWorktree = path.join(tmp, 'old-tag-checkout');
+      const fallbackAptDir = path.join(tmp, 'fallback-apt-sources.d');
+      const runnerTemp = path.join(tmp, 'runner-temp');
+      fs.mkdirSync(originBare, { recursive: true });
+      fs.mkdirSync(seedRepo, { recursive: true });
+      fs.mkdirSync(fallbackAptDir, { recursive: true });
+      fs.mkdirSync(runnerTemp, { recursive: true });
+
+      git(originBare, ['init', '--bare']);
+      git(seedRepo, ['init', '-b', 'main']);
+      fs.writeFileSync(path.join(seedRepo, 'README.md'), 'historical tag tree\n', 'utf8');
+      git(seedRepo, ['add', 'README.md']);
+      git(seedRepo, ['commit', '-m', 'old tag commit']);
+      const oldTagSha = git(seedRepo, ['rev-parse', 'HEAD']);
+      git(seedRepo, ['tag', 'v0.1.0']);
+
+      fs.mkdirSync(path.join(seedRepo, 'tools', 'ci'), { recursive: true });
+      fs.mkdirSync(path.join(seedRepo, 'tools', 'lib'), { recursive: true });
+      fs.copyFileSync(scriptPath, path.join(seedRepo, 'tools', 'ci', 'clean-microsoft-apt-sources.mjs'));
+      fs.copyFileSync(path.join(REPO, 'tools', 'lib', 'cli.mjs'), path.join(seedRepo, 'tools', 'lib', 'cli.mjs'));
+      git(seedRepo, ['add', 'tools/ci/clean-microsoft-apt-sources.mjs', 'tools/lib/cli.mjs']);
+      git(seedRepo, ['commit', '-m', 'workflow revision with cleanup script']);
+      const workflowSha = git(seedRepo, ['rev-parse', 'HEAD']);
+      git(seedRepo, ['remote', 'add', 'origin', originBare]);
+      git(seedRepo, ['push', 'origin', 'main', 'v0.1.0']);
+
+      git(tmp, ['clone', '--depth=1', '--branch', 'v0.1.0', `file://${originBare}`, oldWorktree]);
+      assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '旧 tag 检出目录不应含新清理脚本');
+
+      const pwLog = path.join(tmp, 'pw-calls.log');
+      const pwTokenLog = path.join(tmp, 'pw-token.log');
+      const pwBin = path.join(oldWorktree, 'node_modules', '.bin', 'playwright-core');
+      fs.mkdirSync(path.dirname(pwBin), { recursive: true });
+      fs.writeFileSync(
+        pwBin,
+        `#!/usr/bin/env bash\necho "$*" >> "${pwLog}"\nprintf '%s' "\${GH_TOKEN:-}" > "${pwTokenLog}"\n`,
+        { mode: 0o755 },
+      );
+
+      const fbPureMs = path.join(fallbackAptDir, 'microsoft.list');
+      const fbMixed = path.join(fallbackAptDir, 'mixed.sources');
+      fs.writeFileSync(fbPureMs, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
+      fs.writeFileSync(fbMixed, `${ubuntuStanza}\n\n${msStanza}\n`, 'utf8');
+
+      // 3a) 先跑独立前置提取步骤（持 WORKFLOW_SHA / GH_TOKEN，仅提取文件到 $RUNNER_TEMP，不执行检出代码）
+      const prepRes = spawnSync('bash', ['-c', renderPrepStep.run], {
+        cwd: oldWorktree,
+        env: { ...gitEnv, WORKFLOW_SHA: workflowSha, GH_TOKEN: '', RUNNER_TEMP: runnerTemp },
+        encoding: 'utf8',
+      });
+      assert.equal(prepRes.status, 0, `历史 tag 提取前置步骤实跑应退出 0，stderr=${prepRes.stderr}`);
+      assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'ci', 'clean-microsoft-apt-sources.mjs')), '前置提取步骤应落盘清理脚本到 $RUNNER_TEMP');
+      assert.ok(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean', 'tools', 'lib', 'cli.mjs')), '前置提取步骤应落盘 cli.mjs 底座到 $RUNNER_TEMP');
+      assert.equal(fs.existsSync(pwLog), false, '前置提取步骤不得执行 playwright-core');
+
+      // 3b) 再在零 GH_TOKEN 环境下跑清理与 Playwright 步骤
+      const cleanEnv = { ...gitEnv, RUNNER_TEMP: runnerTemp, TEST_APT_DIR: fallbackAptDir };
+      delete cleanEnv.GH_TOKEN;
+      delete cleanEnv.WORKFLOW_SHA;
+      const simulatedStepRun = renderPwStep.run.replaceAll('--sudo', '--dir "$TEST_APT_DIR"');
+      const fbRes = spawnSync('bash', ['-c', simulatedStepRun], {
+        cwd: oldWorktree,
+        env: cleanEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(fbRes.status, 0, `历史 tag 回退执行步骤实跑应退出 0，stderr=${fbRes.stderr}`);
+      assert.equal(fs.existsSync(fbPureMs), false, '历史 tag 回退路径应删除纯微软 .list');
+      assert.equal(fs.readFileSync(fbMixed, 'utf8'), `${ubuntuStanza}\n`, '历史 tag 回退路径应保留 Ubuntu stanza 并删微软 stanza');
+      assert.equal(fs.readFileSync(pwLog, 'utf8').trim(), 'install --with-deps chromium-headless-shell', '清理完成后应继续执行 playwright-core install');
+      assert.equal(fs.readFileSync(pwTokenLog, 'utf8'), '', '执行 Playwright 依赖安装时环境中不得存在 GH_TOKEN');
+      assert.equal(fs.existsSync(path.join(runnerTemp, 'beiming-apt-clean')), false, '回退清理完成后应删除 $RUNNER_TEMP 中的临时提取目录');
+      assert.equal(git(oldWorktree, ['rev-parse', 'HEAD']), oldTagSha, '历史 tag 回退拉取不得改写被测工作树 HEAD');
+      assert.equal(fs.existsSync(path.join(oldWorktree, scriptRel)), false, '历史 tag 回退不得把脚本落进被测工作树');
+    }
+  } finally {
+    if (canTestPosixPerms && fs.existsSync(roAptDir)) fs.chmodSync(roAptDir, 0o755);
+    if (canTestPosixPerms && fs.existsSync(unreadablePath)) fs.chmodSync(unreadablePath, 0o644);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
