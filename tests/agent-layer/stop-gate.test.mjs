@@ -530,6 +530,7 @@ class FakeSubprocess:
     Popen = HungCheck
     def run(self, args, *rest, **kwargs):
         if os.path.basename(str(args[0])).lower() == "taskkill.exe":
+            if all(a in " ".join(map(str, args[1:])) for a in ("/PID", "/T", "/F")): trace.append("taskkill")
             raise OSError("taskkill unavailable")
         return subprocess.run(args, *rest, **kwargs)
     def __getattr__(self, name):
@@ -550,16 +551,15 @@ except HostTruncated:
 sys.__stdout__.write(json.dumps({**report, "stdout": out.getvalue(), "stderr": sys.stderr.getvalue(), "elapsed": float(clock.monotonic()), "trace": trace}) + "\n")
 `;
 
-// Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout 减去真 Git 与 taskkill 预算，越过即截断。
-// pass 是极限放行路径（读锁等满 5s + 快检拖到 20s 才通过 → 清状态放行），timeout 再叠 2s 回收（rc=124 拦停续跑）。强杀记号：POSIX 记 killpg，Windows taskkill 桩不可用回落 proc.kill() 记 kill。
+// Deterministic Integration Test：不真睡、不断言墙钟——等锁退避、快检与回收的超时只推进虚拟时钟；宿主截止线取 hook timeout 减去真 Git 与 taskkill 预算，越过即截断。pass 是极限放行路径（读锁等满 5s + 快检拖到 20s 才通过 → 清状态放行），timeout 再叠 2s 回收（rc=124 拦停续跑）。强杀记号：POSIX 记 killpg；Windows taskkill 桩校验 /T /F /PID 后记 taskkill 并报不可用，回落 proc.kill() 记 kill。超时落盘的 last_fingerprint 是归一化输出（timed out after <DUR> (process tree)）的 sha1 前 12 位固定基线 b1a247b23e31。
 test('Hook Timeout Headroom：极限叠加路径完整输出单行合法 JSON、不被宿主截断，且状态落盘/清理与防 fail-open 有据可查', () => {
   const b = gateBudget(), driver = path.join(TMP, 'virtual-host.py'), spent = b.LOCK_WAIT_SECONDS + b.CHECK_TIMEOUT_SECONDS;
   const env = { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
   const now = 1700000000.0, other = { count: 1, last_fingerprint: 'otherfp', same_err_streak: 1, updated_at: now };
   const cases = [
     ['pass', spent, '', [b.CHECK_TIMEOUT_SECONDS], false],
-    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, process.platform === 'win32' ? 'kill' : 'killpg', b.REAP_TIMEOUT_SECONDS], false],
-    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, 'kill', b.REAP_TIMEOUT_SECONDS], true],
+    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', process.platform === 'win32' ? [b.CHECK_TIMEOUT_SECONDS, 'taskkill', 'kill', b.REAP_TIMEOUT_SECONDS] : [b.CHECK_TIMEOUT_SECONDS, 'killpg', b.REAP_TIMEOUT_SECONDS], false],
+    ['timeout', spent + b.REAP_TIMEOUT_SECONDS, 'continue', [b.CHECK_TIMEOUT_SECONDS, 'taskkill', 'kill', b.REAP_TIMEOUT_SECONDS], true],
   ];
   fs.writeFileSync(driver, VIRTUAL_HOST);
   for (const [scenario, elapsed, decision, trace, simNt] of cases) {
@@ -567,7 +567,7 @@ test('Hook Timeout Headroom：极限叠加路径完整输出单行合法 JSON、
     const { dir, gitDir } = makeTempRepo({ files: { [MOCK_CHECK]: 'process.exit(0);\n' }, dirty: { 'app.mjs': 'export const x = 1;\n' }, dirTag: `headroom-${scenario}${simNt ? '-nt' : ''}` });
     const statePath = path.join(gitDir, 'agy-stop-gate-state.json');
     if (scenario === 'pass') fs.writeFileSync(statePath, JSON.stringify({ 'conv-headroom': { count: 1, last_fingerprint: 'oldfp', same_err_streak: 1, updated_at: now }, 'conv-other': other }));
-    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: simNt ? { ...env, SIM_NT: '1' } : env });
+    const r = spawnSync(PY.cmd, [...(PY.args ?? []), driver, STOP_GATE, scenario, String(b.hookTimeout - b.GIT_TIMEOUT_SECONDS - b.TASKKILL_TIMEOUT_SECONDS), dir], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...env, SIM_NT: simNt ? '1' : '0' } });
     assert.equal(r.status, 0, `${tag}：虚拟宿主驱动崩溃：${r.stderr}`);
     const report = JSON.parse(r.stdout);
     assert.equal(report.truncated, false, `${tag}：虚拟墙钟 ${report.elapsed}s 越过宿主截止线，决定 JSON 被截断`);
@@ -588,7 +588,7 @@ test('Hook Timeout Headroom：极限叠加路径完整输出单行合法 JSON、
       assert.ok(entry, `${tag}：timeout 必须把本会话失败状态落盘`);
       assert.equal(entry.count, 1, `${tag}：失败轮次应递增到 1`);
       assert.equal(entry.same_err_streak, 1, `${tag}：streak 应递增到 1`);
-      assert.ok(typeof entry.last_fingerprint === 'string' && entry.last_fingerprint.length > 0, `${tag}：应含失败指纹`);
+      assert.ok(/^[0-9a-f]{12}$/.test(entry.last_fingerprint) && entry.last_fingerprint === 'b1a247b23e31', `${tag}：失败指纹应为 12 位小写十六进制且严格等于固定基线 sha1 前 12 位`);
       assert.equal(entry.updated_at, now, `${tag}：应含落盘时间戳`);
     }
   }
