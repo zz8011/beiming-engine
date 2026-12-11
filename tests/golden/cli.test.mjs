@@ -557,3 +557,42 @@ test('关键帧：PNG 重建到 out/style-baselines/（不入库）；草稿登�
     assert.equal(envelope(bad.out).error.code, 'contract.bad-keyframes');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+test('determinism：BEIMING_CHROME 无效时 exit 3 且透传子进程 hint（不回落默认文案）', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-chrome-'));
+  try {
+    const bad = run(DET, ['tests/golden/fixtures/pure', '--size', '320x180', '--gpu', 'software-ok', '--json'], { env: { BEIMING_CHROME: path.join(d, 'no-such-chrome') } });
+    assert.equal(bad.code, 3, `应当 exit 3，实际 ${bad.code}：\nstdout=${bad.out}\nstderr=${bad.err}`);
+    assert.match(bad.err, /BEIMING_CHROME=.*指向的文件不存在/, 'stderr 应透传子进程的 e.hint');
+    const j = envelope(bad.out);
+    assert.equal(j.exitCode, 3);
+    assert.equal(j.error.code, 'env.no-browser');
+    assert.match(j.error.hint, /BEIMING_CHROME=.*指向的文件不存在/, 'JSON 信封应透传子进程的 e.hint');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('worker.mjs 把 spec.gpu 透传给 openFilm（不硬编码 software-ok）', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-worker-gpu-'));
+  try {
+    // 假 page.mjs：记录 openFilm 收到的 gpu，然后抛页面错误（浏览器与渲染都不需要真实发生）
+    fs.mkdirSync(path.join(d, 'engine/render'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'engine/render/page.mjs'), [
+      "import fs from 'node:fs';",
+      'export async function openFilm(dir, opts) {',
+      "  fs.writeFileSync(process.env.BM_TEST_GPU_LOG, JSON.stringify({ gpu: opts.gpu }));",
+      "  const e = new Error('fake page error'); e.exitCode = 1; throw e;",
+      '}',
+      'export async function closeServer() {}',
+    ].join('\n'));
+    const logFile = path.join(d, 'gpu.log');
+    const specFile = path.join(d, 'spec.json');
+    fs.writeFileSync(specFile, JSON.stringify({
+      tree: d, dir: d, pageId: 'p', query: '', w: 320, h: 180, clip: null, times: { frames: [0] }, fps: 24,
+      outDir: path.join(d, 'frames'), resultFile: path.join(d, 'result.json'), gpu: 'required', frameTimeoutMs: 10000, order: 'asc',
+    }));
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/baseline/lib/worker.mjs'), specFile], { encoding: 'utf8', env: { ...process.env, BM_TEST_GPU_LOG: logFile } });
+    assert.equal(r.status, 1, `假页面报错应以 exit 1 结束：\nstderr=${r.stderr}`);
+    assert.equal(fs.existsSync(logFile), true, 'openFilm 应被调用并记录 gpu');
+    assert.equal(JSON.parse(fs.readFileSync(logFile, 'utf8')).gpu, 'required', 'worker.mjs 必须透传 spec.gpu，而不是硬编码 software-ok');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
