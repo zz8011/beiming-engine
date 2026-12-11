@@ -10,9 +10,16 @@ import { checkArchitecture } from './guard.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 function cleanGitEnv() {
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+  const env = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']) {
     delete env[key];
+  }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) delete env[key];
   }
   return env;
 }
@@ -295,7 +302,7 @@ test('P1-2 回归：Git 仓模式严格基于同一跟踪快照，未跟踪文�
     '-c', 'user.email=fixture@users.noreply.github.com',
     '-c', 'commit.gpgsign=false',
     '-c', 'tag.gpgsign=false',
-    'commit', '--no-verify', '-qm', 'base',
+    'commit', '-qm', 'base',
   ]);
   const baseTree = runGit(root, ['write-tree']);
   const scanFindings = () => checkArchitecture(root, { releaseOss: true, python: false }).problems
