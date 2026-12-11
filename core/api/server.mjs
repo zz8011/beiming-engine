@@ -64,7 +64,7 @@ function makeApprovalRefusal(message, pathStr = '/approvals') {
   return err;
 }
 
-/** Approval Decision-Status Reconciliation：钩子只改 decision / status 其一时同步另一方；矛盾时以钩子改动的一方为准；任一脱离词表即 Fail-Closed。 */
+/** Approval Decision-Status Reconciliation：钩子只改 decision / status 其一时同步另一方；矛盾时以钩子改动的一方为准（originalDecision 是本步对账前的基准 decision）；任一脱离词表即 Fail-Closed。 */
 function reconcileApprovalDecisionStatus(record, originalDecision) {
   const statusOf = { approve: 'approved', reject: 'rejected' };
   const status = Object.hasOwn(statusOf, record.decision) ? statusOf[record.decision] : null;
@@ -445,25 +445,23 @@ export function createV4ControlPlane(opts = {}) {
     const status = decision === 'reject' ? 'rejected' : 'approved';
     const maxCostUsd = Number.isFinite(body.maxCostUsd) ? body.maxCostUsd : (Number.isFinite(body.estCostUsd) ? body.estCostUsd : null);
     const record = { approvalId: aid, filmId, kind, decision, status, quote, reviewer, source: typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'workbench-human', maxCostUsd, signedBy: 'human', signedAt: new Date().toISOString(), ...(principal ? { principal } : {}) };
-    const serialized = `${JSON.stringify(record, null, 2)}\n`;
-    const serializedBytes = Buffer.byteLength(serialized, 'utf8');
-    if (serializedBytes > MAX_APPROVAL_FILE_BYTES) {
-      throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, serializedBytes);
-    }
+    // 64 KiB 上限按 UTF-8 字节计，钩子前 / toJSON 反解前 / 反解对账后各验一次：任一次超限都在落盘、写内存、发事件之前 Fail-Closed
+    const withinLimit = (text) => { const bytes = Buffer.byteLength(text, 'utf8'); if (bytes > MAX_APPROVAL_FILE_BYTES) throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, bytes); return text; };
+    withinLimit(`${JSON.stringify(record, null, 2)}\n`);
     const hookResult = typeof opts.approvalHook === 'function' ? await opts.approvalHook({ filmId, aid, record, film, principal }) : null;
     // 钩子改写后先对账 decision ↔ status，再校验体积、落盘与发事件：内存、磁盘、事件三处取同一份规范化值。
     reconcileApprovalDecisionStatus(record, decision);
     const finalJson = JSON.stringify(record, null, 2);
     if (typeof finalJson !== 'string') throw new TypeError('审批记录必须能序列化成 JSON 值');
-    const finalSerialized = `${finalJson}\n`;
-    const finalBytes = Buffer.byteLength(finalSerialized, 'utf8');
-    if (finalBytes > MAX_APPROVAL_FILE_BYTES) {
-      throw invalid(`审批记录序列化体积不超过 ${MAX_APPROVAL_FILE_BYTES} 字节`, `/films/${filmId}/approvals/${aid}`, finalBytes);
-    }
+    const finalSerialized = withinLimit(`${finalJson}\n`);
     // 钩子可给 record 挂 toJSON：序列化产物先验后写，undefined / 非对象一律落盘前 Fail-Closed，不覆盖同 aid 已有审批文件
     const approval = JSON.parse(finalSerialized);
     if (!plainRecord(approval)) throw new TypeError('审批记录必须序列化为 JSON 对象');
-    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), finalSerialized, { mkdir: true });
+    // Post-Serialization Approval Reconciliation：反解出的 approval 没经过上面的对账（toJSON 可另给一份 decision / status），以序列化前的 record.decision
+    // 为基准再对账一次：只改其一同步另一方、词表外 Fail-Closed；再用对账后的 approval 重新序列化并复检体积，磁盘、内存、事件与响应只取这一份
+    reconcileApprovalDecisionStatus(approval, record.decision);
+    const approvalSerialized = withinLimit(`${JSON.stringify(approval, null, 2)}\n`);
+    if (dataDir) await atomicWriteFile(path.join(dataDir, 'films', filmId, 'approvals', `spend-${aid}.json`), approvalSerialized, { mkdir: true });
     if (approval.decision === 'reject') film.approvals.delete(approval.kind);
     else film.approvals.set(approval.kind, approval);
     await emitEvent(filmId, 'approval.resolved', {

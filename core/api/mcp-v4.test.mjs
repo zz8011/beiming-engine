@@ -464,10 +464,7 @@ test('acquireFileLock recovers stale empty/dead locks quickly and preserves live
   await fs.writeFile(lockPath, '', { mode: 0o600 });
   let fakeNow = (await fs.lstat(lockPath)).mtimeMs;
   const sleptMs = [];
-  const relEmpty = await acquireFileLock(lockPath, {
-    timeoutMs: 2000, emptyGraceMs: 40, now: () => fakeNow,
-    sleepImpl: async (ms) => { sleptMs.push(ms); fakeNow += ms; },
-  });
+  const relEmpty = await acquireFileLock(lockPath, { timeoutMs: 2000, emptyGraceMs: 40, now: () => fakeNow, sleepImpl: async (ms) => { sleptMs.push(ms); fakeNow += ms; } });
   assert.deepEqual(sleptMs, [20, 20], '空锁应在宽限期 40ms 到达时立即回收，既不提前误删也不拖满长超时');
   assert.equal(JSON.parse(await fs.readFile(lockPath, 'utf8')).pid, process.pid);
   await relEmpty();
@@ -495,10 +492,7 @@ test('PR136-P1-5: 宽限期内 .reclaim 竞争按 deadline 休眠并及时抛出
   await fs.writeFile(reclaim1, '', { mode: 0o600 });
   let now1 = (await fs.lstat(reclaim1)).mtimeMs;
   const slept1 = [];
-  await assert.rejects(
-    () => acquireFileLock(lock1, { timeoutMs: 35, emptyGraceMs: 250, now: () => now1, sleepImpl: async (ms) => { slept1.push(ms); now1 += ms; } }),
-    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
-  );
+  await assert.rejects(() => acquireFileLock(lock1, { timeoutMs: 35, emptyGraceMs: 250, now: () => now1, sleepImpl: async (ms) => { slept1.push(ms); now1 += ms; } }), (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED');
   assert.deepEqual(slept1, [20, 15], '回收竞争退让必须经过 sleepImpl 并在 deadline 内精确超时，禁止忙自旋或拖满宽限期');
 
   const lock2 = path.join(base, 'case2.lock');
@@ -508,10 +502,7 @@ test('PR136-P1-5: 宽限期内 .reclaim 竞争按 deadline 休眠并及时抛出
   const r2Stat = await fs.lstat(reclaim2);
   let now2 = r2Stat.mtimeMs + 10_000;
   const slept2 = [];
-  await assert.rejects(
-    () => acquireFileLock(lock2, { timeoutMs: 30, emptyGraceMs: 40, now: () => now2, sleepImpl: async (ms) => { slept2.push(ms); now2 += ms; } }),
-    (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED',
-  );
+  await assert.rejects(() => acquireFileLock(lock2, { timeoutMs: 30, emptyGraceMs: 40, now: () => now2, sleepImpl: async (ms) => { slept2.push(ms); now2 += ms; } }), (err) => err?.code === 'TIMEOUT_LEASE_EXPIRED');
   assert.ok(slept2.length > 0);
   assert.equal((await fs.lstat(reclaim2)).ino, r2Stat.ino, '活进程持有的 .reclaim 不得被误删');
   assert.equal(JSON.parse(await fs.readFile(reclaim2, 'utf8')).nonce, 'live-reclaim');
@@ -579,6 +570,12 @@ test('inspectLock 遇 ENOENT 归类 missing 并携带 O_NOFOLLOW；JSON 损坏�
   assert.equal((await inspectLock(lockPath)).kind, 'missing', '超时返回后不得在 deadline 外多抢一次锁');
   await fs.writeFile(lockPath, '{"pid":1,', { mode: 0o600 });
   assert.equal((await inspectLock(lockPath)).empty, true, '仅 JSON SyntaxError 归损坏锁（可回收）');
+  // FD-Bound Stat Consistency：lstat 与句柄 fdStat 的 inode 错位（open 前后换锁或就地写入）时，句柄已打开的分支一律回报 fdStat 而非 lstat
+  let fdClosed = 0;
+  const fdBound = await Promise.all(['{"pid":1,', '', '{"pid":1}', null].map((text) => inspectLock(lockPath, {
+    lstat: async () => ({ isFile: () => true, dev: 1, ino: 100 }), open: async () => ({ stat: async () => ({ isFile: () => text !== null, dev: 2, ino: 200 }), readFile: async () => text ?? '', close: async () => { fdClosed += 1; } }) })));
+  assert.deepEqual(fdBound.map((r) => [r.kind, r.empty ?? null, r.stat.dev, r.stat.ino]), [['file', true, 2, 200], ['file', true, 2, 200], ['file', false, 2, 200], ['foreign', null, 2, 200]], '损坏 JSON / 空锁 / 合法 JSON / 句柄判非普通文件：stat 须取 fdStat');
+  assert.equal(fdClosed, 4, '句柄已打开的分支返回前必须关闭句柄');
   for (const [stage, code] of [['open', 'EACCES'], ['stat', 'EIO'], ['read', 'EMFILE'], ['read', 'EPERM']]) {
     let closed = false;
     const fail = () => { throw Object.assign(new Error(code), { code }); };

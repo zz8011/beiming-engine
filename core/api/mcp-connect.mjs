@@ -55,7 +55,8 @@ async function lstatRealFile(file, at) {
 
 const EMPTY_LOCK_GRACE_MS = 250;
 
-/** 被占用的锁文件分类：missing / foreign / 普通文件（附 stat 与持有者 pid）。 */
+/** 被占用的锁文件分类：missing / foreign / 普通文件（附 stat 与持有者 pid）。句柄已打开的分支 stat 一律取句柄 fdStat（FD-Bound Stat Consistency），
+ * 不取 open 前的 lstat：二者之间可能换锁或就地写入，回报 lstat 会让宽限期时间戳与 inode 比对错位；只有没能打开句柄的分支才用 lstat 的 stat。 */
 export async function inspectLock(lockPath, fsImpl = fs) {
   const stat = await fsImpl.lstat(lockPath).catch(missing);
   if (!stat) return { kind: 'missing' };
@@ -72,7 +73,7 @@ export async function inspectLock(lockPath, fsImpl = fs) {
     if (!text.trim()) return { kind: 'file', stat: fdStat, owner: null, empty: true };
     let parsed;
     // 只有 JSON.parse 的 SyntaxError 才算「损坏锁」（沿用空锁的可回收判定）。
-    try { parsed = JSON.parse(text); } catch { return { kind: 'file', stat, owner: null, empty: true }; }
+    try { parsed = JSON.parse(text); } catch { return { kind: 'file', stat: fdStat, owner: null, empty: true }; }
     return {
       kind: 'file',
       stat: fdStat,
