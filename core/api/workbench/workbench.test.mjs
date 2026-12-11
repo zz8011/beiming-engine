@@ -374,6 +374,30 @@ test('Surface 2: SSE reducer handles all 10 event families, Last-Event-ID resume
   mixer.dispose();
 });
 
+test('createStemAudioMixer.dispose() 清空各轨 gainNode，其后 setMuted/setSolo/setGain 不再写旧 AudioContext GainNode', () => {
+  class FakeAudioContext {
+    constructor() { this.destination = {}; this.gains = []; this.closed = false; }
+    createGain() {
+      const node = { gain: { value: 1 }, connect() {}, disconnect() {} };
+      this.gains.push(node);
+      return node;
+    }
+    close() { this.closed = true; }
+  }
+  const mixer = createStemAudioMixer({ fps: 24, AudioContextImpl: FakeAudioContext });
+  const ctx = mixer.ensureAudioContext();
+  assert.equal(ctx.gains.length, 6);
+  mixer.setMuted('vo', true);
+  const beforeDispose = ctx.gains.map((node) => node.gain.value);
+  assert.deepEqual(beforeDispose, [0, 1, 1, 1, 1, 1]);
+  mixer.dispose();
+  assert.equal(ctx.closed, true);
+  mixer.setMuted('vo', false);
+  mixer.setSolo('music', true);
+  mixer.setGain('fx', 0.5);
+  assert.deepEqual(ctx.gains.map((node) => node.gain.value), beforeDispose, 'dispose 后不得再写已断开的 GainNode');
+});
+
 test('Surface 1: 4-lane filmstrip, channels, 6-view turntable, and Human-Only D08/D11 approval payload', async () => {
   assert.equal(FRAME_LANES.length, 4);
   assert.equal(DEBUG_CHANNELS.length, 16);

@@ -129,6 +129,23 @@ test('preservesModuleSymlinks 是纯函数：显式参数不受全局 process.en
   }
 });
 
+test('preservesModuleSymlinks 缺省 env 或传 null/undefined 时回退 process.env 且不抛 TypeError', () => {
+  const savedOptions = process.env.NODE_OPTIONS;
+  const savedPreserve = process.env.NODE_PRESERVE_SYMLINKS;
+  try {
+    delete process.env.NODE_OPTIONS;
+    process.env.NODE_PRESERVE_SYMLINKS = '1';
+    assert.equal(preservesModuleSymlinks([]), true, '单参数调用回退 process.env');
+    assert.equal(preservesModuleSymlinks([], undefined), true, '显式 undefined 回退 process.env');
+    assert.equal(preservesModuleSymlinks([], null), true, '显式 null 回退 process.env');
+    process.env.NODE_PRESERVE_SYMLINKS = '0';
+    assert.equal(preservesModuleSymlinks([]), false, 'process.env 关闭时单参数调用为 false');
+  } finally {
+    if (savedOptions === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = savedOptions;
+    if (savedPreserve === undefined) delete process.env.NODE_PRESERVE_SYMLINKS; else process.env.NODE_PRESERVE_SYMLINKS = savedPreserve;
+  }
+});
+
 const FORMA_SRC = new URL('../../../../packages/forma/', import.meta.url);
 const INSTALLED_PKG = join('node_modules', 'beiming-forma-3d');
 

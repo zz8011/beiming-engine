@@ -7,9 +7,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { rewriteBuild, syAdapter, samplerNeeds, parse, Fail, nodeModulesPlan } from '../../tools/c-runtime.mjs';
+import { rewriteBuild, syAdapter, samplerNeeds, parse, Fail, nodeModulesPlan, inspectIsolatedInstall, publishRuntime, relocateVenvLaunchers } from '../../tools/c-runtime.mjs';
+import { npmInvocation } from '../../tools/env/lib/proc.mjs';
 import { copyLockedFiles, manifestOfFiles } from '../../tools/lib/vendor.mjs';
 // 有超时后结束的墙钟上界（< 15 秒）：不和别的测试同时跑，在所有并发测试之后单独跑（tools/run-tests.mjs 的串行阶段）
 export const BEIMING_TEST_SERIAL = '超时后结束的墙钟上界（< 15 秒）';
@@ -101,6 +103,101 @@ test('nodeModulesPlan：仓库根与 Lemo 快照锁全部一致时维持 root �
   assert.deepEqual(nm.problems, []);
   assert.deepEqual(nm.have, nm.want);
   fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('publishRuntime 继承旧运行时目录权限，替换 0700 stage 不收紧目录权限', () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    fs.mkdirSync(dir, { mode: 0o775 });
+    fs.mkdirSync(stage, { mode: 0o700 });
+    fs.writeFileSync(path.join(stage, 'runtime.json'), '{}');
+    publishRuntime(stage, dir, true);
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o775, '替换后应继承旧目录 0775');
+    assert.ok(fs.existsSync(path.join(dir, 'runtime.json')));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('publishRuntime 清理旧备份失败不掩盖已发布成功态', () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    fs.mkdirSync(dir, { mode: 0o775 });
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'runtime.json'), '{}');
+    const realRmSync = fs.rmSync;
+    fs.rmSync = () => { throw new Error('cleanup boom'); };
+    try {
+      publishRuntime(stage, dir, true);
+    } finally {
+      fs.rmSync = realRmSync;
+    }
+    assert.ok(fs.existsSync(path.join(dir, 'runtime.json')), '清理旧备份失败不得让发布看起来失败');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('relocateVenvLaunchers 只替换文本 launcher，跳过 .exe 二进制字节替换', () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    const venv = path.join(stage, '.venv');
+    const bin = path.join(venv, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const suffix = stage.slice(dir.length);
+    fs.writeFileSync(path.join(venv, 'pyvenv.cfg'), `home = ${stage}\n`);
+    const text = `#!/bin/sh\nPY="${stage}/.venv/bin/python"\n`;
+    fs.writeFileSync(path.join(bin, 'activate'), text);
+    const exe = Buffer.concat([Buffer.from(`MZ${suffix}`), Buffer.from([0x00, 0x01, 0x02])]);
+    fs.writeFileSync(path.join(bin, 'python.exe'), exe);
+    relocateVenvLaunchers(stage, dir);
+    assert.ok(!fs.readFileSync(path.join(bin, 'activate'), 'utf8').includes(suffix), '文本 launcher 应去掉 stage 后缀');
+    assert.deepEqual(fs.readFileSync(path.join(bin, 'python.exe')), exe, '.exe 二进制不得被字节替换');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('inspectIsolatedInstall 读取 package-lock.json 前拒绝符号链接', () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'node_modules'));
+    const lockText = JSON.stringify({ lockfileVersion: 3, packages: {} });
+    const real = path.join(work, 'real-lock.json');
+    fs.writeFileSync(real, lockText);
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), lockText);
+    const lockSha256 = crypto.createHash('sha256').update(lockText).digest('hex');
+    inspectIsolatedInstall(dir, lockSha256);
+    fs.unlinkSync(path.join(dir, 'package-lock.json'));
+    fs.symlinkSync(real, path.join(dir, 'package-lock.json'), 'file');
+    assert.throws(() => inspectIsolatedInstall(dir, lockSha256), (error) => error instanceof Fail && error.exitCode === 4 && /实体文件/.test(error.message));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('npmInvocation 把相对 npm_execpath 解析成绝对路径再检查与返回', () => {
+  const work = tmp();
+  try {
+    const cli = path.join(work, 'npm-cli.js');
+    fs.writeFileSync(cli, '');
+    const rel = path.relative(process.cwd(), cli);
+    assert.ok(!path.isAbsolute(rel), '夹具应为相对路径');
+    const invocation = npmInvocation({ npm_execpath: rel });
+    assert.ok(invocation, '相对 npm_execpath 应被识别');
+    assert.equal(path.isAbsolute(invocation.args[0]), true);
+    assert.equal(fs.realpathSync(invocation.args[0]), fs.realpathSync(cli));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });
 
 const PY = process.env.PYTHON || process.env.BEIMING_PY;
