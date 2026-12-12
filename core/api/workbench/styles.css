@@ -158,7 +158,6 @@ body {
   object-fit: cover;
 }
 
-.wb-bbox-svg,
 .wb-tt-img,
 .wb-probe-img {
   display: block;
@@ -166,6 +165,26 @@ body {
   height: auto;
   border-radius: 4px;
   margin-top: 6px;
+}
+
+.wb-stage-frame {
+  position: relative;
+}
+
+/* bbox2d 叠放在画面之上：与图片共用定位框，SVG 绝对定位贴住画面，不再作为图片下方的独立块。 */
+.wb-bbox-badge {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wb-bbox-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .wb-tt-views {
