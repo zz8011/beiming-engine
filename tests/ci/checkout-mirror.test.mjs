@@ -85,7 +85,7 @@ function command(bin, args, cwd, extra) {
 const git = (cwd, ...args) => command('git', args, cwd);
 
 const mirrorHits = ['shallow', 'full', 'sparse', 'equals', 'blank-alternates'];
-for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'colon', 'control', 'shallow-mirror', 'promisor-mirror', 'alternates-mirror', 'partialclonefilter-mirror', 'unreadable-alternates', 'broken-config']) {
+for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'colon', 'control', 'shallow-mirror', 'promisor-mirror', 'alternates-mirror', 'partialclonefilter-mirror', 'included-partialclonefilter', 'unreadable-alternates', 'broken-config']) {
   test(`real Git checkout with ${mode} mirror scenario`, { skip: process.platform === 'win32' && 'Linux runner shell contract' }, t => {
     // equals 模拟 TMPDIR 含 = 的 runner；colon / control 模拟非法镜像路径，三者与 relative 一样都指向真实可用的镜像。
     const root = fs.mkdtempSync(path.join(os.tmpdir(), mode === 'equals' ? 'checkout-mirror=tmp=' : 'checkout-mirror-'));
@@ -114,12 +114,17 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
     if (mode === 'blank-alternates') fs.writeFileSync(path.join(mirror, 'objects/info/alternates'), '\n\n');
     if (mode === 'unreadable-alternates') fs.mkdirSync(path.join(mirror, 'objects/info/alternates'));
     if (mode === 'partialclonefilter-mirror') git(mirror, 'config', 'remote.origin.partialclonefilter', 'blob:none');
+    if (mode === 'included-partialclonefilter') {
+      git(mirror, 'config', '--file', 'included.config', 'remote.origin.partialclonefilter', 'blob:none');
+      git(mirror, 'config', 'include.path', 'included.config');
+    }
     let probe = CI_MIRROR_PROBE;
     if (mode === 'broken-config') {
-      const broken = path.join(mirror, 'config.broken');
-      fs.writeFileSync(broken, '[broken\n');
-      assert.throws(() => git(root, 'config', '--file', broken, '--get-regexp', '.'), { status: 128 });
-      probe = probe.replace('"$mirror/config"', '"$mirror/config.broken"');
+      const broken = path.join(mirror, 'broken.git');
+      git(root, 'init', '--bare', broken);
+      fs.writeFileSync(path.join(broken, 'config'), '[broken\n');
+      assert.throws(() => git(root, `--git-dir=${broken}`, 'config', '--get-regexp', '.'), { status: 128 });
+      probe = probe.replace('require_no_match mirror_git config', 'mirror="$mirror/broken.git" require_no_match mirror_git config');
     }
     command('chmod', ['-R', 'a-w', mirror], root);
     const before = snapshot(mirror);

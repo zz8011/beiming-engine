@@ -141,7 +141,7 @@ env:
     if [ -e "$alternates" ] || [ -L "$alternates" ]; then
       require_no_match grep -q '[^[:space:]]' "$alternates"
     fi
-    require_no_match git config --file "$mirror/config" --get-regexp '^remote\..*\.partialclonefilter$'
+    require_no_match mirror_git config --get-regexp '^remote\..*\.partialclonefilter$'
     mirror_git cat-file -e 'HEAD^{tree}' 2>/dev/null || ordinary_checkout
     printf 'objects=%s/objects\nstart=%s\n' "$mirror" "$(date +%s)" >> "$GITHUB_OUTPUT"
   CI_MIRROR_RECORD: |
