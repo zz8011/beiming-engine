@@ -37,7 +37,7 @@ import {
   computeCrosshairCameraDelta,
   createProbeController,
 } from './surface-probe.mjs';
-import { createWorkbenchApp } from './app.mjs';
+import { createWorkbenchApp, createAuthImageLoader } from './app.mjs';
 import { createV4HttpServer } from '../server.mjs';
 import { PATCH_GUARDS } from '../patch-guard.mjs';
 
@@ -853,4 +853,91 @@ test('connectEventsStream boundary: token uses fetch SSE with Bearer/Last-Event-
   assert.equal(pendingTimers.size, 1);
   conn401.close();
   assert.equal(pendingTimers.size, 0, 'close() must clear pending reconnect timer');
+});
+
+test('createAuthImageLoader：非法 / 不透明 baseUrl 时 resolveProtectedUrl Fail-Closed，绝不把 Bearer 带到外站', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => { calls.push(url); return { ok: true, blob: async () => ({}) }; };
+  class FakeURL extends URL {
+    static createObjectURL() { return 'blob:fake'; }
+    static revokeObjectURL() {}
+  }
+  for (const baseUrl of ['//evil.example', 'not a url', 'data:text/plain,x', 'file:///etc']) {
+    const loader = createAuthImageLoader({ token: 't', baseUrl, fetchImpl, URLImpl: FakeURL, maxCacheEntries: 8 });
+    const img = { dataset: {} };
+    await loader.bindImage(img, '/v1/films/f1/artifacts/a.webp');
+    assert.deepEqual(calls, [], `baseUrl=${baseUrl} 时不得发起任何特权请求`);
+    assert.equal(img.src, '/v1/films/f1/artifacts/a.webp', 'Fail-Closed 时退回原始相对 URL，不带 Bearer');
+    loader.dispose();
+  }
+  const ok = createAuthImageLoader({ token: 't', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL, maxCacheEntries: 8 });
+  const img = { dataset: {} };
+  await ok.bindImage(img, '/v1/films/f1/artifacts/a.webp');
+  assert.deepEqual(calls, ['https://api.example.com/v1/films/f1/artifacts/a.webp'], '合法 baseUrl 仍放行同源 /v1/');
+  ok.dispose();
+});
+
+test('createAuthImageLoader：rev 版本化缓存键——同 URL 不同 rev 各取一次，同 rev 命中缓存', async () => {
+  const calls = [];
+  let n = 0;
+  class FakeURL extends URL {
+    static createObjectURL() { return `blob:fake-${n++}`; }
+    static revokeObjectURL() {}
+  }
+  const fetchImpl = async (url) => { calls.push(url); return { ok: true, blob: async () => ({}) }; };
+  const loader = createAuthImageLoader({ token: 't', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL, maxCacheEntries: 8 });
+  await loader.bindImage({ dataset: {} }, '/v1/x.webp', 1);
+  await loader.bindImage({ dataset: {} }, '/v1/x.webp', 2);
+  await loader.bindImage({ dataset: {} }, '/v1/x.webp', 1);
+  assert.equal(calls.length, 2, `rev=1 与 rev=2 各取一次、同 rev 命中缓存，实得 ${calls.length}`);
+  loader.dispose();
+});
+
+test('createAuthImageLoader：极小 maxCacheEntries 下并发绑定不淘汰「已建未绑定」的 URL', async () => {
+  const created = [], revoked = [];
+  let n = 0;
+  class FakeURL extends URL {
+    static createObjectURL() { const u = `blob:fake-${n++}`; created.push(u); return u; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const gates = [];
+  const fetchImpl = () => new Promise((res) => gates.push(() => res({ ok: true, blob: async () => ({}) })));
+  const loader = createAuthImageLoader({ token: 't', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL, maxCacheEntries: 1 });
+  const imgA = { dataset: {} }, imgB = { dataset: {} };
+  const pA = loader.bindImage(imgA, '/v1/a.webp', 1);
+  const pB = loader.bindImage(imgB, '/v1/b.webp', 1);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(gates.length, 2, '两个请求都应已发起');
+  gates[0](); gates[1]();
+  await Promise.all([pA, pB]);
+  assert.ok(imgA.src && imgB.src && imgA.src !== imgB.src, '两个并发绑定都应拿到各自的对象 URL（pin 保护未绑定 URL 不被提前淘汰）');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(loader.cache.size <= 1, `绑定结算后必须补淘汰回到上界 1，实得 ${loader.cache.size}`);
+  loader.dispose();
+});
+
+test('createAuthImageLoader：大批并发绑定结算后必须补淘汰恢复缓存上界（不因临时 pin 永久超限）', async () => {
+  let n = 0;
+  class FakeURL extends URL {
+    static createObjectURL() { return `blob:fake-${n++}`; }
+    static revokeObjectURL() {}
+  }
+  const fetchImpl = async () => ({ ok: true, blob: async () => ({}) });
+  const loader = createAuthImageLoader({ token: 't', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL, maxCacheEntries: 2 });
+  const imgs = Array.from({ length: 100 }, () => ({ dataset: {} }));
+  await Promise.all(imgs.map((img, i) => loader.bindImage(img, `/v1/img-${i}.webp`, 1)));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(loader.cache.size <= 2, `100 并发绑定结算后缓存必须回到上界 2，实得 ${loader.cache.size}`);
+  loader.dispose();
+});
+
+test('createProbeController：resetOverlay 清空 lastProbe（丢弃后预览随之消失）', async () => {
+  const fetchImpl = async (_url, init = {}) => (init.method === 'POST'
+    ? { ok: true, status: 200, json: async () => ({ ok: true, rev: 2, frameUrl: '/v1/x.webp' }) }
+    : { ok: true, status: 200, json: async () => ({ ok: true, rev: 2 }) });
+  const ctl = createProbeController({ filmId: 'f1', shotId: 's01', baseRev: 1, fetchImpl });
+  await ctl.dispatchProbe();
+  assert.ok(ctl.stats.lastProbe, 'probe 成功后应有 lastProbe');
+  ctl.resetOverlay();
+  assert.equal(ctl.stats.lastProbe, null, 'resetOverlay 必须清空 lastProbe');
 });

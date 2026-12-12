@@ -147,7 +147,9 @@ export function trackToonModules(server, base, prefix) {
     stop,
     request(href) {
       const url = new URL(href);
-      if (url.protocol === 'data:' || url.protocol === 'blob:') { requests.add(`non-http:${url.protocol}`); return; }
+      // 真实 Chromium 不为 data: 内联模块触发 page.on('request')，这里只收网络模块；
+      // 非 http(s) 方案（data:/blob:/file: 等）统一记 scheme，避免 origin 为 "null" 时拼出 null<pathname>。
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') { requests.add(`non-http:${url.protocol}`); return; }
       const load = url.origin === origin ? modulePath(url.pathname) : url.origin + url.pathname;
       if (load !== null) requests.add(load);
     },
@@ -225,11 +227,15 @@ export async function runR187ToonRegression({ builds, manifestPath } = {}) {
 
 // 判定与实渲分开：只看读回的像素与两页的自报，不碰浏览器（测试里改坏读回的像素再判一遍）
 const sameBytes = (a, b) => a === b || (!!a && !!b && a.length === b.length && Buffer.from(a).equals(b));
-// 单装时 golden 帧就是冻结参照：按字节值判断是否同一份参照（不依赖对象引用），JSON 副本重判也不会多包一层 frozenOracle
-function sameGoldenFrames(a, b) {
-  return a === b || (!!a && !!b && sameBytes(a.base?.color, b.base?.color) && sameBytes(a.base?.id, b.base?.id) &&
-    Object.keys(a.idref ?? {}).length === Object.keys(b.idref ?? {}).length &&
-    Object.keys(a.idref ?? {}).every(k => sameBytes(a.idref?.[k], b.idref?.[k])));
+// 单装时 golden 帧就是冻结参照：按字节值判断是否同一份参照（不依赖对象引用），Buffer / Uint8Array 副本重判也不会多包一层
+// frozenOracle。键存在性用 hasOwn 比对：缺键合成出的 undefined 会让 sameBytes(undefined, undefined) 误判相等。
+export function sameGoldenFrames(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const sameSlot = (x, y, k) => Object.hasOwn(x ?? {}, k) === Object.hasOwn(y ?? {}, k) && sameBytes(x?.[k], y?.[k]);
+  if (!sameSlot(a.base, b.base, 'color') || !sameSlot(a.base, b.base, 'id')) return false;
+  const ka = Object.keys(a.idref ?? {}), kb = Object.keys(b.idref ?? {});
+  return ka.length === kb.length && ka.every(k => Object.hasOwn(b.idref ?? {}, k) && sameBytes(a.idref[k], b.idref[k]));
 }
 export function judgeToonRegression(input, reference) {
   const legacy = () => judgePair(input, checkGolden(input.frames.golden.base.color, QW * 2));

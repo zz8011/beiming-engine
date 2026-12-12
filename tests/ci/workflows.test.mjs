@@ -3966,3 +3966,56 @@ test('clean-microsoft-apt-sources：非 --sudo 清理混合源时 fchownSync 返
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('clean-microsoft-apt-sources：POSIX 打开活跃源必须启用 O_NOFOLLOW 与 O_NONBLOCK（独立断言打开标志）', () => {
+  if (process.platform === 'win32') return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-apt-nofollow-'));
+  try {
+    const filePath = path.join(tmp, 'plain.list');
+    fs.writeFileSync(filePath, 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n', 'utf8');
+    const flags = [];
+    const loaded = readActiveSourceFile(filePath, {
+      fsOps: { openSync: (p, f, m) => { flags.push(f); return fs.openSync(p, f, m); } },
+    });
+    assert.ok(loaded, '普通文件应可读');
+    assert.equal(flags.length, 1, '应只打开一次');
+    assert.notEqual(flags[0] & fs.constants.O_NOFOLLOW, 0, '打开标志必须含 O_NOFOLLOW');
+    assert.notEqual(flags[0] & fs.constants.O_NONBLOCK, 0, '打开标志必须含 O_NONBLOCK');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('clean-microsoft-apt-sources：--sudo 特权读后目标被换成符号链接或别的 inode 时必须丢弃（Fail-Closed）', () => {
+  if (process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() === 0) return;
+  const body = 'deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n';
+  for (const scenario of ['symlink', 'inode']) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `beiming-apt-reval-${scenario}-`));
+    const dir = path.join(tmp, 'sources.list.d');
+    const target = path.join(dir, 'swap.list');
+    const secret = path.join(tmp, 'secret.txt');
+    const replacement = path.join(dir, 'other.list');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(secret, 'SECRET\n', 'utf8');
+      fs.writeFileSync(target, body, 'utf8');
+      fs.chmodSync(target, 0o000);
+      if (scenario === 'inode') fs.writeFileSync(replacement, body, 'utf8');
+      const execFile = (cmd, args) => {
+        if (cmd !== 'sudo' || args[0] !== 'cat') throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+        if (scenario === 'symlink') {
+          fs.unlinkSync(target);
+          fs.symlinkSync(secret, target);
+        } else {
+          fs.renameSync(replacement, target);
+        }
+        return body;
+      };
+      const loaded = readActiveSourceFile(target, { useSudo: true, execFile, warn: () => {} });
+      assert.equal(loaded, null, `${scenario}：特权读后目标被替换时必须 Fail-Closed 返回 null`);
+    } finally {
+      try { fs.chmodSync(target, 0o644); } catch { /* 已被替换或删除 */ }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
