@@ -104,43 +104,8 @@ test('全部工作流与 dependabot.yml 均为合法 YAML（真实解析器核�
   }
 });
 
-test('pages.yml：upload-pages-artifact 与 deploy-pages 分处 build / deploy 两个 job，deploy 声明 needs: build 与 environment.name == github-pages（单独重跑 deploy 不会再上传第二个 github-pages artifact）', () => {
-  const parsed = parseYaml(read('.github/workflows/pages.yml'), { strict: true, uniqueKeys: true });
-  const jobs = parsed.jobs;
-  assert.deepEqual(Object.keys(jobs).sort(), ['build', 'deploy'], 'pages.yml 必须是 build / deploy 两个 job');
-
-  const usesOf = job => (jobs[job].steps ?? []).map(s => String(s.uses ?? '')).filter(Boolean);
-  // 上传只能出现在 build；deploy 里一个上传步骤都不能有（否则重跑 deploy 会再传一个同名 artifact）
-  assert.deepEqual(usesOf('build').filter(u => u.startsWith('actions/upload-pages-artifact@')), ['actions/upload-pages-artifact@v5'], 'upload-pages-artifact@v5 必须且只能在 build job 里出现一次');
-  assert.deepEqual(usesOf('deploy').filter(u => u.startsWith('actions/upload-pages-artifact@')), [], 'deploy job 里不得再上传 artifact');
-  assert.deepEqual(usesOf('build').filter(u => u.startsWith('actions/deploy-pages@')), [], 'build job 里不得发布');
-  assert.deepEqual(usesOf('deploy').filter(u => u.startsWith('actions/deploy-pages@')), ['actions/deploy-pages@v5'], 'deploy-pages@v5 必须且只能在 deploy job 里出现一次');
-
-  // 整个工作流里上传与发布各只出现一次
-  const allUses = Object.values(jobs).flatMap(j => (j.steps ?? []).map(s => String(s.uses ?? '')));
-  assert.equal(allUses.filter(u => u.startsWith('actions/upload-pages-artifact@')).length, 1, '整个工作流只能有一个上传步骤');
-  assert.equal(allUses.filter(u => u.startsWith('actions/deploy-pages@')).length, 1, '整个工作流只能有一个发布步骤');
-
-  // 交接靠默认的 github-pages 产物名，不跨 job 传 artifact_id
-  const upload = jobs.build.steps.find(s => String(s.uses ?? '').startsWith('actions/upload-pages-artifact@'));
-  assert.equal(upload.with?.path, '_site', '上传的必须是构建出来的 _site');
-  assert.equal(upload.with?.name, undefined, '不要改名：deploy-pages 按默认的 github-pages 产物名接手');
-  const deployment = jobs.deploy.steps.find(s => String(s.uses ?? '').startsWith('actions/deploy-pages@'));
-  assert.equal(deployment.id, 'deployment', '发布步骤保留 id: deployment，供 environment.url 用');
-
-  // deploy 必须等 build 完成、必须绑到 github-pages 环境，并带上发布所需的两个权限
-  assert.equal(jobs.deploy.needs, 'build', 'deploy 必须声明 needs: build');
-  assert.equal(jobs.deploy.environment?.name, 'github-pages', 'deploy 必须部署到 github-pages 环境');
-  assert.equal(jobs.deploy.environment?.url, '${{ steps.deployment.outputs.page_url }}');
-  assert.equal(jobs.deploy.permissions?.pages, 'write', 'deploy 需要 pages: write');
-  assert.equal(jobs.deploy.permissions?.['id-token'], 'write', 'deploy 需要 id-token: write');
-  // 两个 job 都有时限
-  for (const k of ['build', 'deploy']) assert.match(String(jobs[k]['timeout-minutes']), /^\d+$/, `${k} 要有时限`);
-});
-
 test('actions 都固定到 40 位提交哈希，行尾注明版本；本仓库的可复用工作流用相对路径', () => {
-  for (const f of [...WORKFLOWS, '.github/workflows/pages.yml'].filter(x => fs.existsSync(path.join(REPO, x)))) {
-    if (f.endsWith('pages.yml')) continue;   // 作品站的工作流归作品站维护，这里只核对本包的两个
+  for (const f of WORKFLOWS) {
     for (const [i, l] of read(f).split(/\r?\n/).entries()) {
       const m = /^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/.exec(l);
       if (!m) continue;

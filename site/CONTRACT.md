@@ -2,6 +2,8 @@
 
 适用于 2026-11 作品站重做（分支 `site-redesign-2026-11`）。所有子代理开工前读完：本文件、`site/PRODUCT.md`、`site/DESIGN.md`、`site/css/tokens.css`、仓库根的 `AGENTS.md`。
 
+发布边界（2026-12-13）：`zz8011/beiming-engine` 是开发 fork，未配置 GitHub Pages，也未发布过本站；本 fork 仅保留站点源码与本地静态构建入口。正式作品站由上游 `cuiyucheng0104-afk/beiming-engine` 维护，地址为 <https://cuiyucheng0104-afk.github.io/beiming-engine/>。本文件中的构建契约继续适用于本地构建，上游发布流程仅作参考。
+
 ## 0. 铁律
 
 1. **只写自己负责的文件**（见第 1 节表格）。别人的文件只读；发现别人的问题，写进汇报的 `cross_role_issues`，不要替别人改。
@@ -20,7 +22,7 @@
 | **主会话**（集成） | `site/PRODUCT.md`、`site/DESIGN.md`、`site/CONTRACT.md`、`site/css/tokens.css` | 设计与契约；最终集成与提交 |
 | **舞台 stage**（实时引擎） | `site/js/stage.js`、`site/js/stage/**`、`site/assets/hero-*`、`site/assets/stage-*`、`site/assets/og.jpg`、`site/dev/stage/**` | 第 2 节的 Stage API；海报与五张拆层静帧；OG 图 |
 | **骨架 shell**（页面与编排） | `site/index.html`、`site/css/base.css`、`site/css/sections.css`、`site/js/main.js`、`site/js/brush-title.js`、`site/assets/ui-*` | 页面结构、全局样式、GSAP 编排、毛笔标题、主题切换、导航、页脚 |
-| **作品 works**（画廊与构建） | `tools/build-showcase.py`、`site/css/works.css`、`site/js/works.js`、`site/data/**`、`package.json`、`package-lock.json`、`.github/workflows/pages.yml`、`.gitignore`、删除旧的 `showcase/` | 作品数据清洗、作品区标记与交互、整站构建器、Pages 部署 |
+| **作品 works**（画廊与构建） | `tools/build-showcase.py`、`site/css/works.css`、`site/js/works.js`、`site/data/**`、`package.json`、`package-lock.json`、`.gitignore`、删除旧的 `showcase/` | 作品数据清洗、作品区标记与交互、本地整站构建器 |
 | **文档 docs**（仓库整理） | `README.md`、`ROUTES.md`、`AGENTS.md`、`THIRD-PARTY.md`（只改呈现，不删署名）、`docs/**`、`cases/README.md`、`cases/INDEX.md`（若它是生成物，则改生成它的地方并在汇报里说明） | 仓库文字呈现与导航整理 |
 | **审查 review**（只读） | 无（报告写到 `out/review/`） | 结构化问题单 |
 
@@ -159,9 +161,9 @@ export function initWorks(root /* #works */, { gsap, ScrollTrigger, Flip, reduce
 ## 5. 构建与命令（works 负责实现，docs 负责写进文档）
 
 ```bash
-npm run site:build              # = python3 tools/build-showcase.py → out/site/
-npm run site:serve              # = python3 -m http.server 8090 -d out/site
-python3 tools/build-showcase.py --out _site --previews-dir <目录> [--copy-previews]
+npm run site:build              # → out/site/
+node tools/env/py.mjs -m http.server 8090 --bind 127.0.0.1 --directory out/site
+node tools/env/py.mjs tools/build-showcase.py --out _site --previews-dir <目录> [--copy-previews]
 ```
 
 依赖：Python 3.9 以上（CI 用 3.12）；仓库根 `npm ci` 装好的 `three`，以及 `site/` 目录里 `npm ci` 装好的 `gsap`（根仓不再依赖 gsap；两者缺了构建失败）；ffmpeg 可选（构建时只用来剪悬停短循环，找不到就跳过，悬停退回整部预览；`--make-film-1280` 重转手机版样片时必须有）；联网可选（取字体子集，失败退回）。
@@ -180,7 +182,9 @@ python3 tools/build-showcase.py --out _site --previews-dir <目录> [--copy-prev
 
 其余选项：`--template <路径>`（默认 `site/index.html`，方便在 shell 交付之前用临时模板自测）、`--site <目录>`（换站点源目录）、`--offline`、`--no-hover-clips`、`--lenient`（校验错误降为警告，只用于并行开发时本地自测，CI 不用）、`--make-film-1280`（只重转手机版样片，不构建站点）。
 
-`.github/workflows/pages.yml`：`npm ci` → Python 3.12 → `gh release download casebook-2026.11 --pattern '*-preview.mp4' --dir _previews`（`GH_TOKEN: ${{ github.token }}`）→ 装 ffmpeg（`continue-on-error`，装不上不挡发布，悬停退回整部预览）→ `actions/cache` 缓存 `out/.cache/hover`（key 取 `cases/catalog.json`、`site/data/works-meta.json`、`tools/build-showcase.py` 的哈希）→ `python tools/build-showcase.py --out _site --previews-dir _previews --copy-previews` → 上传。触发路径：`site/**`、`engine/**`、`src/**`、`fonts/**`、`cases/catalog.json`、`cases/previews/**`、两份样片、`tools/build-showcase.py`、`package.json`、`package-lock.json` 与 workflow 本身。
+本 fork 的自动 Pages 发布工作流已移除：Pages 未配置，且不存在旧流程要求的四组 Release 预览资产。本地运行 `npm run site:build` 即可生成 `out/site/`；构建器不会下载 Release 资产。不给 `--previews-dir` 时，预览链接指向正式上游仓库的 Release；需要同源预览时，由调用者准备本地视频目录，再通过 `--previews-dir` 和可选的 `--copy-previews` 提供给构建器。
+
+上游发布参考：[上游 Pages 工作流](https://github.com/cuiyucheng0104-afk/beiming-engine/blob/main/.github/workflows/pages.yml) 负责其正式站点的资产准备、静态产物上传与部署，由上游独立维护。它不是本 fork 的可执行发布入口；后续若要给 fork 独立发布，应先配置 Pages 并登记实际可用的资产来源。
 
 本地预览视频副本在 `~/beiming-case-audit-20261107/release/`（86 个 `*-preview.mp4`，共 406 MB），本地构建用 `--previews-dir` 指向它（软链接，不复制）。
 
