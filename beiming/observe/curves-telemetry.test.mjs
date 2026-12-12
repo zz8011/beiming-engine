@@ -1,8 +1,11 @@
 // O5 单测（Red -> Green）：observe/curves（读 tracks/0.1 与 meta/0.1 回退，不渲染）与 observe/telemetry（1/8 分辨率亮度平面 kinematics + 闪烁 + 音频起音帧差）
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import childProcess, { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encodeTracks } from '../kernel/eval/tracks.mjs';
@@ -395,16 +398,83 @@ test('O5-9 telemetry: 全片亮度平面放不进单段上限时分段解码，�
   }
 });
 
-test('O5-10 telemetry: PGM 探针坏输入一律结构化报错；挂起夹具按限时 SIGKILL 回收，子进程不残留', (t) => {
-  if (spawnSync('ffmpeg', ['-version']).status !== 0) return t.skip('本机没有 ffmpeg');
+function probeDecoder() {
+  const bin = process.env.FFMPEG?.trim() || 'ffmpeg';
+  const version = spawnSync(bin, ['-version']);
+  if (version.error?.code === 'ENOENT') return null;
+  assert.ifError(version.error);
+  assert.equal(version.status, 0, String(version.stderr));
+  return bin;
+}
+
+function observeProbeSpawn(t, adapt) {
+  const spawn = spawnSync;
+  const probe = t.mock.method(childProcess, 'spawnSync', (bin, args, options) => {
+    const [command, argv] = adapt(bin, args);
+    return spawn(command, argv, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return probe.mock;
+}
+
+function pgmFixture(header) {
+  const arg = flag => process.argv[process.argv.indexOf(flag) + 1];
+  const name = arg('-i').split(/[\\/]/).at(-1);
+  const status = { 'nope.mkv': 254, 'plain.txt': 183, 'short-frame.pgm': 69 }[name];
+  if (status) process.exit(status);
+  if (name === 'short-output.pgm') return process.stdout.write(header + 'x');
+  if (name === 'raw-comment.pgm') return process.stdout.write(header.replace('P5', 'P5 # comment') + 'x'.repeat(1024));
+  const levels = { 'moving.mkv': [16, 235, 16], 'truncated.mkv': [16, 235], 'normalized.pgm': [235] }[name];
+  const start = Number(arg('-vf').match(/^select=gte\(n\\,(\d+)\)/)[1]);
+  const count = Number(arg('-frames:v'));
+  for (const level of levels.slice(start, start + count)) {
+    process.stdout.write(Buffer.concat([Buffer.from(header), Buffer.alloc(32 * 32, level)]));
+  }
+}
+
+test('O5-10 telemetry: PGM 探针逐帧统计、坏输入与超缓冲契约', (t) => {
+  const ffmpeg = probeDecoder();
+  const header = 'P5\n32 32\n255\n';
+  const frameBytes = header.length + 32 * 32;
+  if (ffmpeg) {
+    t.diagnostic('真实 FFmpeg 解码：正常、缺文件、非媒体、截断、错帧、注释头重编码、超缓冲');
+    checkDecodedPgm(ffmpeg, frameBytes);
+  } else {
+    assert.throws(() => videoStats({ videoPath: 'moving.mkv' }), { code: 'env.ffmpeg-missing' });
+    t.diagnostic('env.ffmpeg-missing；子进程提供 PGM 与退出状态，注释头仅覆盖归一化后的字节');
+    const probe = observeProbeSpawn(t, (_, args) => [process.execPath, ['-e', `(${pgmFixture})(process.argv[1])`, '--', header, ...args]]);
+    const stats = (videoPath, cap) => videoStats({ videoPath }, cap);
+    const whole = stats('moving.mkv');
+    assert.deepEqual(whole.s.luma, [0, 1, 0]);
+    assert.deepEqual(whole.size, [32, 32]);
+    for (const [name, status] of [['nope.mkv', 254], ['plain.txt', 183], ['short-frame.pgm', 69]]) {
+      assert.throws(() => stats(name), { code: 'failure.ffmpeg' });
+      assert.equal(probe.calls.at(-1).result.status, status);
+    }
+    const partial = stats('truncated.mkv');
+    assert.deepEqual(partial.s.luma, whole.s.luma.slice(0, 2));
+    assert.deepEqual(partial.size, [32, 32]);
+    const normalized = stats('normalized.pgm');
+    assert.deepEqual(normalized.s.luma, [1]);
+    assert.deepEqual(normalized.size, [32, 32]);
+    assert.throws(() => stats('short-output.pgm'), /第 0 帧要是长 1024/);
+    assert.throws(() => stats('raw-comment.pgm'), /不是 8 位 PGM/);
+    assert.throws(() => stats('moving.mkv', frameBytes - 1), { code: 'failure.ffmpeg' });
+    assert.equal(probe.calls.at(-1).result.error.code, 'ENOBUFS');
+  }
+});
+
+function checkDecodedPgm(ffmpeg, frameBytes) {
   const w = 64, h = 36, total = 3;
-  // 不显式给宽高时平面按 scaleDiv=8 缩到 32x32，PGM 帧字节数以此为准
-  const frameBytes = `P5\n32 32\n255\n`.length + 32 * 32;
   const dir = mkdtempSync(join(tmpdir(), 'o5-tele-pgm-'));
   try {
     // 正常样本分母：3 帧全读、尺寸来自缩放后的 PGM 头
     const good = join(dir, 'moving.mkv');
-    const make = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${w}x${h}:r=24`, '-frames:v', String(total), '-an', '-c:v', 'ffv1', good]);
+    const make = spawnSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${w}x${h}:r=24`, '-frames:v', String(total), '-an', '-c:v', 'ffv1', good]);
     assert.equal(make.status, 0, String(make.stderr));
     const whole = videoStats({ videoPath: good });
     assert.equal(whole.s.luma.length, total, '正常样本应读出全部帧');
@@ -440,7 +510,7 @@ test('O5-10 telemetry: PGM 探针坏输入一律结构化报错；挂起夹具�
     const variant = join(dir, 'comment-header.pgm');
     writeFileSync(variant, Buffer.concat([commentHeader, raw, commentHeader, raw]));
     const reenc = join(dir, 'comment-header.mkv');
-    const re = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', variant, '-an', '-c:v', 'ffv1', reenc]);
+    const re = spawnSync(ffmpeg, ['-v', 'error', '-y', '-i', variant, '-an', '-c:v', 'ffv1', reenc]);
     assert.equal(re.status, 0, String(re.stderr));
     const parsed = videoStats({ videoPath: reenc });
     assert.ok(parsed.s.luma.length >= 1, '注释头序列应至少解出 1 帧');
@@ -451,24 +521,50 @@ test('O5-10 telemetry: PGM 探针坏输入一律结构化报错；挂起夹具�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}
 
-test('O5-11 telemetry: ffmpeg 挂起时按限时 SIGKILL 有界回收，报 timeout.ffmpeg 且子进程不残留', (t) => {
-  // 挂起夹具依赖 ffmpeg 真的被拉起；无 ffmpeg 的环境与 O5-10 同口径 skip，否则 runFfmpeg 报 env.ffmpeg-missing 而非 timeout.ffmpeg
-  if (spawnSync('ffmpeg', ['-version']).status !== 0) return t.skip('本机没有 ffmpeg');
-  const hang = join(tmpdir(), `o5-hang-${process.pid}.fifo`);
-  if (spawnSync('mkfifo', [hang]).status !== 0) {
-    return t.skip('本机 mkfifo 不可用（Windows 需要特权）');
+test('O5-11 telemetry: ffmpeg 挂起时按限时 SIGKILL 有界回收，报 timeout.ffmpeg 且子进程不残留', async (t) => {
+  const ffmpeg = probeDecoder();
+  const dir = mkdtempSync(join(tmpdir(), 'o5-hang-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hang = join(dir, 'input.fifo');
+  let server;
+  if (ffmpeg && spawnSync('mkfifo', [hang]).status !== 0) {
+    server = createServer(socket => socket.destroy());
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+  } else if (ffmpeg) {
+    assert.ok(statSync(hang).isFIFO());
   }
-  try {
-    // 无写端的命名管道让 ffmpeg 阻塞在打开输入上；runFfmpeg 的 120 秒限时 + SIGKILL 必须兜住这条路
-    const t0 = Date.now();
-    assert.throws(() => videoStats({ videoPath: hang }, 4096), { code: 'timeout.ffmpeg' });
-    const spent = Date.now() - t0;
-    assert.ok(spent >= 110_000, `挂起应等满 ffmpeg 限时再放弃，实测只用了 ${spent}ms`);
-    const left = spawnSync('sh', ['-c', `ps -eo args | grep -F '${hang}' | grep -v grep || true`]).stdout.toString();
-    assert.equal(left.trim(), '', `超时后不应残留 ffmpeg 子进程，残留: ${left}`);
-  } finally {
-    rmSync(hang, { force: true });
+  const probe = observeProbeSpawn(t, (bin, args) => {
+    const input = args.indexOf('-i') + 1;
+    assert.equal(args[input], hang);
+    if (!ffmpeg) {
+      const block = 'process.stdout.write(String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)';
+      return [process.execPath, ['-e', block, '--', ...args]];
+    }
+    assert.equal(bin, ffmpeg);
+    const argv = [...args];
+    if (server) argv[input] = `tcp://127.0.0.1:${server.address().port}`;
+    return [bin, argv];
+  });
+  const start = performance.now();
+  assert.throws(() => videoStats({ videoPath: hang }, 4096), { code: 'timeout.ffmpeg' });
+  const spent = performance.now() - start;
+  assert.ok(spent >= 110_000 && spent <= 130_000, `挂起限时 120 秒，实测 ${spent}ms`);
+  assert.equal(probe.callCount(), 1);
+  const { arguments: [, , options], result } = probe.calls[0];
+  assert.equal(options.timeout, 120_000);
+  assert.equal(options.killSignal, 'SIGKILL');
+  assert.equal(result.error.code, 'ETIMEDOUT');
+  assert.equal(result.signal, 'SIGKILL');
+  assert.ok(result.pid > 0);
+  assert.throws(() => process.kill(result.pid, 0), { code: 'ESRCH' });
+  if (!ffmpeg) assert.equal(String(result.stdout), String(result.pid));
+  if (server) {
+    await once(server, 'connection', { signal: AbortSignal.timeout(2000) });
   }
+  const mode = !ffmpeg ? '阻塞子进程夹具' : server ? '真实 FFmpeg 回环' : '真实 FFmpeg FIFO';
+  t.diagnostic(`${mode} pid=${result.pid} timeout.ffmpeg SIGKILL ESRCH ${Math.round(spent)}ms`);
 });
