@@ -54,8 +54,9 @@ function snapshot(dir) {
   const entries = {};
   for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
-    const stat = fs.statSync(file);
-    entries[name] = [stat.mode, stat.mtimeMs, stat.isDirectory() ? snapshot(file) : createHash('sha256').update(fs.readFileSync(file)).digest('hex')];
+    const stat = fs.lstatSync(file);
+    const content = stat.isSymbolicLink() ? fs.readlinkSync(file) : stat.isDirectory() ? snapshot(file) : createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    entries[name] = [stat.mode, stat.mtimeMs, content];
   }
   return entries;
 }
@@ -84,8 +85,15 @@ function command(bin, args, cwd, extra) {
 
 const git = (cwd, ...args) => command('git', args, cwd);
 
-const mirrorHits = ['shallow', 'full', 'sparse', 'equals', 'blank-alternates'];
-for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'colon', 'control', 'shallow-mirror', 'promisor-mirror', 'alternates-mirror', 'partialclonefilter-mirror', 'included-partialclonefilter', 'unreadable-alternates', 'broken-config']) {
+const mirrorHits = ['shallow', 'full', 'sparse', 'equals', 'blank-alternates', 'missing-info'];
+const infoModes = { 'locked-info': 0o000, 'unsearchable-info': 0o400, 'unreadable-info': 0o100 };
+const brokenQueries = {
+  'broken-partialclone': '--get extensions.partialclone',
+  'broken-promisor': String.raw`--get-regexp '^remote\..*\.promisor$'`,
+  'broken-config': String.raw`--get-regexp '^remote\..*\.partialclonefilter$'`,
+};
+for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'colon', 'control', 'shallow-mirror', 'promisor-mirror', 'alternates-mirror', 'partialclonefilter-mirror', 'included-partialclonefilter', 'unreadable-alternates',
+  'dangling-info', 'dangling-alternates', 'partialclone-key', 'promisor-key', ...Object.keys(infoModes), ...Object.keys(brokenQueries)]) {
   test(`real Git checkout with ${mode} mirror scenario`, { skip: process.platform === 'win32' && 'Linux runner shell contract' }, t => {
     // equals 模拟 TMPDIR 含 = 的 runner；colon / control 模拟非法镜像路径，三者与 relative 一样都指向真实可用的镜像。
     const root = fs.mkdtempSync(path.join(os.tmpdir(), mode === 'equals' ? 'checkout-mirror=tmp=' : 'checkout-mirror-'));
@@ -108,6 +116,12 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
     git(source, 'tag', 'base');
     const cloneOptions = { 'shallow-mirror': ['--depth=1'], 'promisor-mirror': ['--filter=blob:none'] }[mode] ?? [];
     git(root, 'clone', '--bare', '--no-local', ...cloneOptions, source, mirror);
+    const info = path.join(mirror, 'objects/info');
+    if (mode === 'missing-info' || mode === 'dangling-info') fs.rmdirSync(info);
+    if (mode === 'dangling-info') fs.symlinkSync('absent', info);
+    if (mode === 'dangling-alternates') fs.symlinkSync('absent', path.join(info, 'alternates'));
+    if (mode === 'partialclone-key') git(mirror, 'config', 'extensions.partialclone', 'origin');
+    if (mode === 'promisor-key') git(mirror, 'config', 'remote.origin.promisor', 'true');
     if (mode === 'shallow-mirror') assert.equal(git(mirror, 'rev-parse', '--is-shallow-repository'), 'true');
     if (mode === 'promisor-mirror') assert.ok(fs.readdirSync(path.join(mirror, 'objects/pack')).some(name => name.endsWith('.promisor')));
     if (mode === 'alternates-mirror') fs.writeFileSync(path.join(mirror, 'objects/info/alternates'), `${path.join(source, '.git/objects')}\n`);
@@ -119,12 +133,12 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
       git(mirror, 'config', 'include.path', 'included.config');
     }
     let probe = CI_MIRROR_PROBE;
-    if (mode === 'broken-config') {
-      const broken = path.join(mirror, 'broken.git');
-      git(root, 'init', '--bare', broken);
-      fs.writeFileSync(path.join(broken, 'config'), '[broken\n');
-      assert.throws(() => git(root, `--git-dir=${broken}`, 'config', '--get-regexp', '.'), { status: 128 });
-      probe = probe.replace('require_no_match mirror_git config', 'mirror="$mirror/broken.git" require_no_match mirror_git config');
+    if (mode in brokenQueries) {
+      const broken = path.join(mirror, 'broken.config');
+      fs.writeFileSync(broken, '[broken\n');
+      assert.throws(() => git(mirror, '-c', `include.path=${broken}`, 'config', '--get-regexp', '.'), { status: 128 });
+      const query = `config ${brokenQueries[mode]}`;
+      probe = probe.replace(`mirror_git ${query}`, () => `mirror_git -c include.path="$mirror/broken.config" ${query}`);
     }
     command('chmod', ['-R', 'a-w', mirror], root);
     const before = snapshot(mirror);
@@ -139,7 +153,15 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
       git(work, 'remote', 'add', 'origin', pathToFileURL(source).href);
       const hit = mirrorHits.includes(mode);
       const value = { missing: path.join(root, 'absent'), invalid: work, unset: '', relative: path.relative(work, mirror) }[mode] ?? mirror;
-      const message = command('bash', ['-eu', '-o', 'pipefail', '-c', probe], work, { CI_GIT_MIRROR_DIR: value, GITHUB_OUTPUT: output });
+      const originalMode = mode in infoModes ? fs.statSync(info).mode : null;
+      const [shell, ...args] = originalMode !== null && process.getuid?.() === 0 ? ['setpriv', '--bounding-set=-dac_override,-dac_read_search', 'bash'] : ['bash'];
+      let message;
+      try {
+        if (originalMode !== null) fs.chmodSync(info, infoModes[mode]);
+        message = command(shell, [...args, '-eu', '-o', 'pipefail', '-c', probe], work, { CI_GIT_MIRROR_DIR: value, GITHUB_OUTPUT: output });
+      } finally {
+        if (originalMode !== null) fs.chmodSync(info, originalMode);
+      }
       const outputs = parseOutputs(fs.readFileSync(output, 'utf8'));
       assert.equal(outputs.objects, hit ? path.join(mirror, 'objects') : undefined);
       if (hit) assert.match(outputs.start, /^\d+$/, '探测须输出 epoch 秒的 start');
