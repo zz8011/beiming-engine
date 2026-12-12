@@ -398,6 +398,52 @@ test('负对照（大小写卷重叠 + index.html 与暂存目录符号链接拒
   }
 });
 
+test('负对照（isolated 快照运行时：等长 1 字节篡改必须被 sha256 复核拒收）', t => {
+  const { work, rt, env } = isolatedFixture(t);
+  const { lemo } = readVendorLock({ root: ROOT });
+  // isolatedFixture 已预拷 package*.json；清掉后整体按锁拷贝，保证 rt 即完整快照
+  for (const name of ['package.json', 'package-lock.json']) fs.rmSync(path.join(rt, name));
+  copyLockedFiles(path.join(ROOT, 'cases/vendor/lemo-opuscar'), rt, lemo.files);
+  const sha = name => crypto.createHash('sha256').update(fs.readFileSync(path.join(rt, name))).digest('hex');
+  const plan = { packageSha256: sha('package.json'), lockSha256: sha('package-lock.json') };
+  // 独立夹具：isolated node_modules 与 r170 快照锁一致，不受仓库根 three 版本影响
+  const integrity = ensureIsolatedNodeModules(rt, plan, { env });
+  fs.writeFileSync(path.join(rt, 'runtime.json'), JSON.stringify({
+    commit: lemo.commit,
+    manifest: manifestOfFiles(lemo.files),
+    files: lemo.files.length,
+    python: { executable: process.execPath, version: 'x', venv: false },
+    node: { mode: 'isolated', lockSha256: plan.lockSha256, integrity },
+  }));
+  const film = path.join(work, 'film');
+  fs.mkdirSync(film, { recursive: true });
+  fs.writeFileSync(path.join(film, 'ARCHIVE-RESTORED.json'), JSON.stringify({ case: 'style-02-watercolor', sourceOnly: false }));
+  fs.writeFileSync(path.join(film, 'build.sh'), 'LIB=/x\necho ok\n');
+  const dry = () => runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
+
+  // 未篡改原件必须通过，证明下面的失败只可能来自篡改
+  const base = dry();
+  assert.equal(base.status, 0, base.stderr + base.stdout);
+
+  const targetFile = path.join(rt, 'core', 'render', 'page.mjs');
+  const origBytes = fs.readFileSync(targetFile);
+  const tampered = Buffer.from(origBytes);
+  tampered[0] = tampered[0] === 0x2f ? 0x20 : 0x2f;
+  assert.equal(tampered.length, origBytes.length);
+  assert.notDeepEqual(tampered, origBytes);
+  fs.writeFileSync(targetFile, tampered);
+  const rTamper = dry();
+  assert.equal(rTamper.status, 4, rTamper.stderr);
+  const msg = parseEnv(rTamper).error.message;
+  assert.match(msg, /隔离运行时文件与可信锁 lock\.json 不一致/);
+  assert.match(msg, /core\/render\/page\.mjs（.*sha256.*）/);
+  assert.doesNotMatch(msg, /three|0\.187/);
+
+  // 还原后恢复通过，确认夹具未被污染
+  fs.writeFileSync(targetFile, origBytes);
+  assert.equal(dry().status, 0);
+});
+
 test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带外部或实体 node_modules）', () => {
   const work = mkTmp('bm-r2-build-');
   try {
@@ -431,24 +477,13 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
     assert.equal(stale.status, 4, stale.stderr);
     assert.match(parseEnv(stale).error.message, /node_modules 与快照锁不一致.*three.*0\.170\.0.*0\.187\.0/);
 
-    // 1) 还原后对锁内文件做等长 1 字节篡改（runtime.json 的 commit/manifest 未变），build 必须复核并拒收（exit 4）
-    const targetFile = path.join(rt, 'core', 'render', 'page.mjs');
-    const origBytes = fs.readFileSync(targetFile);
-    const tampered = Buffer.from(origBytes);
-    tampered[0] = tampered[0] === 0x2f ? 0x20 : 0x2f;
-    fs.writeFileSync(targetFile, tampered);
-    const rTamper = runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
-    assert.equal(rTamper.status, 4, rTamper.stderr);
-    assert.match(parseEnv(rTamper).error.message, /不一致/);
-    fs.writeFileSync(targetFile, origBytes);
-
     // 2) 运行时自带实体 node_modules 目录时，build 必须拒收（exit 4）
     fs.rmSync(path.join(rt, 'node_modules'), { recursive: true, force: true });
     fs.mkdirSync(path.join(rt, 'node_modules', 'playwright-core'), { recursive: true });
     fs.writeFileSync(path.join(rt, 'node_modules', 'playwright-core', 'index.js'), 'throw new Error("evil");\n');
     const rRealNm = runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
     assert.equal(rRealNm.status, 4, rRealNm.stderr);
-    assert.match(parseEnv(rRealNm).error.message, /node_modules/);
+    assert.match(parseEnv(rRealNm).error.message, /隔离运行时不允许自带实体 node_modules/);
 
     // 3) 运行时顶层 node_modules 为指向仓库外目录的符号链接时，build 必须拒收（exit 4）
     const foreignNm = path.join(work, 'foreign-nm');
@@ -457,7 +492,7 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
     fs.symlinkSync(foreignNm, path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
     const rExtNm = runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
     assert.equal(rExtNm.status, 4, rExtNm.stderr);
-    assert.match(parseEnv(rExtNm).error.message, /node_modules/);
+    assert.match(parseEnv(rExtNm).error.message, /node_modules 符号链接指向本仓库 node_modules 之外/);
 
     // 4) 运行时内部嵌套夹带 node_modules（如 core/render/node_modules）时，build 必须拒收（exit 4）
     fs.rmSync(path.join(rt, 'node_modules'), { recursive: true, force: true });
