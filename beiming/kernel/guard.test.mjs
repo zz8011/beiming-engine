@@ -1156,12 +1156,38 @@ test('源码遍历与 OSS 回退遍历均跳过顶层软链目录', () => {
       writeFileSync(path.join(target, 'audio/outside.mjs'), `export const dir = process.env.TEST || '${fixturePath}';\n`);
       symlinkSync(target, path.join(root, 'packages'), process.platform === 'win32' ? 'junction' : 'dir');
       assert.deepEqual(checkArchitecture(root, { releaseOss: true }).problems, []);
-      const fallback = checkArchitecture(root, { releaseOss: true, git: path.join(root, 'absent-git') });
-      assert.deepEqual(fallback.problems.map(({ rule, file }) => [rule, file]), [['file-size-limit', 'beiming/kernel/guard.mjs']]);
+      const failClosed = checkArchitecture(root, { releaseOss: true, git: path.join(root, 'absent-git') });
+      assert.deepEqual(failClosed.problems.map(({ rule, file }) => [rule, file]), [
+        ['file-size-limit', 'beiming/kernel/guard.mjs'],
+        ['oss-snapshot', 'beiming/kernel/guard.mjs'],
+      ]);
     } finally {
       rmSync(target, { recursive: true, force: true });
     }
   });
+});
+
+test('release-oss 仅在非 Git 仓库时回退目录遍历且跳过软链；git 执行异常则显式报错不回退', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'beiming-guard-nogit-oss-'));
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'beiming-guard-outside-oss-'));
+  try {
+    mkdirSync(path.join(root, 'beiming/kernel/contracts/ownership'), { recursive: true });
+    writeFileSync(path.join(root, tableFile), JSON.stringify({ entries: registered.map((entry) => ({ path: entry })) }));
+    mkdirSync(path.join(outside, 'audio'));
+    const fixturePath = ['/', 'Users', '/', 'fixture', '/', 'example'].join('');
+    writeFileSync(path.join(outside, 'audio/outside.mjs'), `export const dir = process.env.TEST || '${fixturePath}';\n`);
+    symlinkSync(outside, path.join(root, 'packages'), process.platform === 'win32' ? 'junction' : 'dir');
+    const fallback = checkArchitecture(root, { releaseOss: true, python: false });
+    assert.ok(!fallback.problems.some((problem) => problem.rule === 'oss-host-path'), '非 git 仓库的回退遍历不得扫描软链 packages 指向的内容');
+    assert.ok(fallback.problems.some((problem) => problem.rule === 'file-size-limit'), '行数守卫在非 git 仓库仍应显式报错');
+    assert.ok(!fallback.problems.some((problem) => problem.rule === 'oss-snapshot'), '非 git 仓库不应触发 OSS 快照 Fail-Closed');
+    mkdirSync(path.join(root, '.git'));
+    const brokenGit = checkArchitecture(root, { releaseOss: true, python: false, git: process.execPath });
+    assert.ok(brokenGit.problems.some((problem) => problem.rule === 'oss-snapshot'), '有 .git 但 git 执行非零退出应 Fail-Closed，不得回退目录遍历');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
 
 test('无花括号箭头函数在顶层逗号及 ASI 处结束，多行随机后缀仍可用', () => {

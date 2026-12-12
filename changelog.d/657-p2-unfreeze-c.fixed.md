@@ -1,0 +1,1 @@
+- 清零 4 条历史 P2：`preservesModuleSymlinks` 缺省/空 env 回退 `process.env` 不再抛错；`createStemAudioMixer.dispose()` 清空各轨 `gainNode`，dispose 后不再写已断开的 `AudioContext`；`--release-oss` 仅在非 Git 仓库时回退目录遍历，Git 执行/索引异常改为 Fail-Closed；C 路线孤立安装与 venv launcher 边界加固（继承旧运行时目录权限、相对 `npm_execpath` 先解析、剥离 `NPM_CONFIG_BIN_LINKS`、拒绝符号链接 `package-lock.json`、跳过 `.exe` 二进制替换、清理旧备份不掩盖发布成功）。
