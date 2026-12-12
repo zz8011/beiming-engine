@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encodeTracks } from '../kernel/eval/tracks.mjs';
@@ -392,5 +392,81 @@ test('O5-9 telemetry: 全片亮度平面放不进单段上限时分段解码，�
     assert.throws(() => videoStats(input, frameBytes - 1), { code: 'failure.ffmpeg' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('O5-10 telemetry: PGM 探针坏输入一律结构化报错；挂起夹具按限时 SIGKILL 回收，子进程不残留', (t) => {
+  if (spawnSync('ffmpeg', ['-version']).status !== 0) return t.skip('本机没有 ffmpeg');
+  const w = 64, h = 36, total = 3;
+  // 不显式给宽高时平面按 scaleDiv=8 缩到 32x32，PGM 帧字节数以此为准
+  const frameBytes = `P5\n32 32\n255\n`.length + 32 * 32;
+  const dir = mkdtempSync(join(tmpdir(), 'o5-tele-pgm-'));
+  try {
+    // 正常样本分母：3 帧全读、尺寸来自缩放后的 PGM 头
+    const good = join(dir, 'moving.mkv');
+    const make = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${w}x${h}:r=24`, '-frames:v', String(total), '-an', '-c:v', 'ffv1', good]);
+    assert.equal(make.status, 0, String(make.stderr));
+    const whole = videoStats({ videoPath: good });
+    assert.equal(whole.s.luma.length, total, '正常样本应读出全部帧');
+    assert.deepEqual(whole.size, [32, 32]);
+
+    // 不存在的路径：ffmpeg 开不了输入（实测 status 254），交回 failure.ffmpeg 而不是崩在别处
+    assert.throws(() => videoStats({ videoPath: join(dir, 'nope.mkv') }), { code: 'failure.ffmpeg' });
+
+    // 非媒体文件：同样开不了输入（实测 status 183），结构化报错
+    const notMedia = join(dir, 'plain.txt');
+    writeFileSync(notMedia, 'hello');
+    assert.throws(() => videoStats({ videoPath: notMedia }), { code: 'failure.ffmpeg' });
+
+    // 截断流：mkv 砍到 60% 后 ffmpeg 边收边解码（实测 status 0 + “File ended prematurely”警告），
+    // 探针拿到多少帧就算多少帧，但必须少于完整帧数——残缺不被静默当完整片
+    const full = readFileSync(good);
+    const trunc = join(dir, 'truncated.mkv');
+    writeFileSync(trunc, full.subarray(0, Math.floor(full.length * 0.6)));
+    const partial = videoStats({ videoPath: trunc });
+    assert.ok(partial.s.luma.length < total, `截断样本应读不满 ${total} 帧，实读 ${partial.s.luma.length}`);
+    assert.deepEqual(partial.size, [32, 32]);
+
+    // 错帧：头声明 64x36 但只带半帧像素的 PGM 序列，ffmpeg 的 PGM 解码器按头分配读不齐即崩
+    // （实测 “Terminating thread with return code …” 非零退出），探针交回 failure.ffmpeg，不把错帧静默算进统计
+    const badSeq = join(dir, 'short-frame.pgm');
+    writeFileSync(badSeq, Buffer.concat([Buffer.from(`P5\n${w} ${h}\n255\n`, 'latin1'), Buffer.alloc(Math.floor(w * h / 2))]));
+    assert.throws(() => videoStats({ videoPath: badSeq }), { code: 'failure.ffmpeg' });
+
+    // 不同合法头：PGM 规范允许头部注释行，ffmpeg 自己的 PGM 解码器能认；
+    // 探针只吃 ffmpeg 重编后产出的标准头（P5 + 空白 + 宽 高 + 255），注释头在这条链路上已被 ffmpeg 归一化
+    const raw = Buffer.alloc(w * h, 0x80);
+    const commentHeader = Buffer.from(`P5 # 合法注释\n${w} ${h}\n255\n`, 'latin1');
+    const variant = join(dir, 'comment-header.pgm');
+    writeFileSync(variant, Buffer.concat([commentHeader, raw, commentHeader, raw]));
+    const reenc = join(dir, 'comment-header.mkv');
+    const re = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', variant, '-an', '-c:v', 'ffv1', reenc]);
+    assert.equal(re.status, 0, String(re.stderr));
+    const parsed = videoStats({ videoPath: reenc });
+    assert.ok(parsed.s.luma.length >= 1, '注释头序列应至少解出 1 帧');
+    assert.deepEqual(parsed.size, [32, 32]);
+
+    // 超缓冲：cap 连一帧都放不下时（实测 count=1 段解不动报 failure.ffmpeg），不得交回残缺统计
+    assert.throws(() => videoStats({ videoPath: good }, frameBytes - 1), { code: 'failure.ffmpeg' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('O5-11 telemetry: ffmpeg 挂起时按限时 SIGKILL 有界回收，报 timeout.ffmpeg 且子进程不残留', (t) => {
+  const hang = join(tmpdir(), `o5-hang-${process.pid}.fifo`);
+  if (spawnSync('mkfifo', [hang]).status !== 0) {
+    return t.skip('本机 mkfifo 不可用（Windows 需要特权）');
+  }
+  try {
+    // 无写端的命名管道让 ffmpeg 阻塞在打开输入上；runFfmpeg 的 120 秒限时 + SIGKILL 必须兜住这条路
+    const t0 = Date.now();
+    assert.throws(() => videoStats({ videoPath: hang }, 4096), { code: 'timeout.ffmpeg' });
+    const spent = Date.now() - t0;
+    assert.ok(spent >= 110_000, `挂起应等满 ffmpeg 限时再放弃，实测只用了 ${spent}ms`);
+    const left = spawnSync('sh', ['-c', `ps -eo args | grep -F '${hang}' | grep -v grep || true`]).stdout.toString();
+    assert.equal(left.trim(), '', `超时后不应残留 ffmpeg 子进程，残留: ${left}`);
+  } finally {
+    rmSync(hang, { force: true });
   }
 });
