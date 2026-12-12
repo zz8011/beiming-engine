@@ -85,8 +85,10 @@ export function which(name, { env = process.env, platform = process.platform } =
 }
 
 export function npmInvocation(env = process.env) {
+  // npm_execpath 可能是相对路径：先解析成绝对路径再做存在性检查，避免随后在别处 cwd 里 spawn 时解析失效。
+  const execpath = env.npm_execpath && !path.isAbsolute(env.npm_execpath) ? path.resolve(env.npm_execpath) : env.npm_execpath;
   const candidates = [
-    env.npm_execpath,
+    execpath,
     path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
     path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
   ].filter(p => p && /npm-cli\.js$/.test(p));

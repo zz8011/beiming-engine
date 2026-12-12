@@ -482,6 +482,7 @@ export function createStemAudioMixer({
       };
     },
     dispose() {
+      for (const tr of tracks.values()) tr.gainNode = null;
       ctx?.close?.();
       ctx = null;
     },

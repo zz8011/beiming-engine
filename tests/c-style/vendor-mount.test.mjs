@@ -485,6 +485,7 @@ if (rec) fs.writeFileSync(rec, JSON.stringify({
   argv: process.argv.slice(1),
   cwd: process.cwd(), cwdFiles,
   configKeys: Object.keys(process.env).filter(key => /^npm_config_(cache|logs_dir|userconfig|globalconfig|audit|fund|update_notifier)$/i.test(key)).sort(),
+  allNpmConfigKeys: Object.keys(process.env).filter(key => /^npm_config_/i.test(key)).sort(),
   userConfig: fs.readFileSync(process.env.npm_config_userconfig, 'utf8'),
   globalConfig: fs.readFileSync(process.env.npm_config_globalconfig, 'utf8'),
   npm_config_cache: process.env.npm_config_cache || null,
@@ -532,6 +533,17 @@ test('isolated 安装仅使用核验的两个输入；屏蔽目标配置、大�
   }
   assert.equal(record.npm_config_update_notifier, 'false');
   assert.equal(record.HOME, home);
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.deepEqual(fs.readdirSync(rt).filter(name => name.startsWith('.npm-scratch-')), []);
+});
+
+test('isolated 安装剥离 NPM_CONFIG_BIN_LINKS 及其大小写变体，不传给 npm ci', t => {
+  const { rt, home, rec, env, plan } = isolatedFixture(t);
+  env.NPM_CONFIG_BIN_LINKS = 'false';
+  env.npm_config_bin_links = 'false';
+  ensureIsolatedNodeModules(rt, plan, { env });
+  const record = JSON.parse(fs.readFileSync(rec));
+  assert.ok(!record.allNpmConfigKeys.some(key => /^npm_config_bin[-_]links$/i.test(key)), 'bin-links 配置应被剥离，不传给 npm ci');
   assert.deepEqual(fs.readdirSync(home), []);
   assert.deepEqual(fs.readdirSync(rt).filter(name => name.startsWith('.npm-scratch-')), []);
 });

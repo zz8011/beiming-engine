@@ -154,15 +154,18 @@ function nodeModulesIntegrity(root) {
   return { files, sha256: digest.digest('hex') };
 }
 
-function inspectIsolatedInstall(dir, lockSha256) {
+export function inspectIsolatedInstall(dir, lockSha256) {
   const modules = path.join(dir, 'node_modules');
   const hint = '运行 node tools/c-runtime.mjs setup 重建';
   try {
     if (!fs.lstatSync(modules).isDirectory()) throw new Error();
   } catch { throw new Fail(4, `isolated 运行时的 node_modules 必须是实体目录（${rel(modules)}）`, hint); }
-  let lockText;
-  try { lockText = fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'); }
+  const lockPath = path.join(dir, 'package-lock.json');
+  let lockStat;
+  try { lockStat = fs.lstatSync(lockPath); }
   catch { throw new Fail(4, 'isolated 运行时缺 package-lock.json', hint); }
+  if (lockStat.isSymbolicLink() || !lockStat.isFile()) throw new Fail(4, `isolated 运行时的 package-lock.json 必须是实体文件（${rel(lockPath)}）`, hint);
+  const lockText = fs.readFileSync(lockPath, 'utf8');
   if (sha256Text(lockText) !== lockSha256) throw new Fail(4, 'isolated 运行时 lockSha256 与 package-lock.json 不一致', hint);
   const integrity = nodeModulesIntegrity(modules);
   for (const [name, version] of Object.entries(topLevelLockedPackages(lockText))) {
@@ -294,7 +297,7 @@ export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
       fs.writeFileSync(path.join(install, name), bytes);
     }
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig)$/i.test(key)));
+      !/^npm_config_(cache|logs[-_]dir|update[-_]notifier|fund|audit|userconfig|globalconfig|bin[-_]links)$/i.test(key)));
     const cache = path.join(scratch, 'cache'), logs = path.join(scratch, 'logs');
     Object.assign(childEnv, {
       npm_config_cache: cache, npm_config_logs_dir: logs, npm_config_update_notifier: 'false',
@@ -317,23 +320,74 @@ export function ensureIsolatedNodeModules(dir, nm, { env = process.env } = {}) {
   }
 }
 
-function publishRuntime(stage, dir, existed) {
+export function publishRuntime(stage, dir, existed, { chownSync = fs.chownSync } = {}) {
   const backup = `${stage}.previous`;
-  if (existed) fs.renameSync(dir, backup);
+  // chmod 返回成功不等于权限位实际生效（某些文件系统/挂载会静默不生效）；目录替换前必须读回核验，不符或读不到即中止
+  const confirmChmod = (want, what) => {
+    let got;
+    try { got = fs.lstatSync(stage).mode & 0o7777; } catch (error) {
+      throw new Fail(3, `${what}后无法读回 stage 权限，无法确认安全权限，已中止发布（旧目录未动）：${error.message}`, '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+    }
+    if (got !== (want & 0o7777)) {
+      throw new Fail(3, `${what}后读回权限 ${got.toString(8)} 与预期 ${(want & 0o7777).toString(8)} 不符（chmod 未实际生效），无法确认安全权限，已中止发布（旧目录未动）`, '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+    }
+  };
+  if (existed) {
+    // 权限继承仅限 POSIX：stage 由 mkdtemp 建出属组为主组，旧目录属别的共享组时绝不能把旧组权限位套给新主组
+    if (!IS_WIN) {
+      let oldStat = null;
+      try { oldStat = fs.lstatSync(dir); } catch { /* 读不到旧目录就不继承 */ }
+      if (oldStat) {
+        let stageStat = fs.lstatSync(stage);
+        if (oldStat.gid !== stageStat.gid) {
+          try { chownSync(stage, -1, oldStat.gid); stageStat = fs.lstatSync(stage); } catch { /* 无权限改属组，按保不住属组处理 */ }
+        }
+        if (stageStat.gid === oldStat.gid) {
+          // 继承 0o3777：保留 sticky/setgid 与 rwx，剔除 setuid；chmod 后没保住 sticky 就回退 0700，绝不放开组/他写位
+          // 回退/确认失败必须在任何目录替换前中止：stage 权限无法确认安全时绝不顶替旧目录发布，旧目录与内容原样不动（上层 finally 清理 stage）
+          const sticky = (oldStat.mode & 0o1000) !== 0;
+          const want = oldStat.mode & 0o3777;
+          let inherited = true;
+          try { fs.chmodSync(stage, want); } catch { inherited = false; /* chmod 失败则维持 0700 */ }
+          if (sticky && ((fs.lstatSync(stage).mode & 0o1000) === 0)) {
+            // 继承后没保住 sticky：stage 实际位不可确认，必须能回退到已知安全的 0700；
+            // 继承 chmod 本身已失败说明 chmod 通道坏了，回退同样不可能成功，无法确认安全 → 中止（旧目录未动）
+            if (inherited) {
+              try { fs.chmodSync(stage, 0o700); } catch (error) {
+                throw new Fail(3, `旧运行时目录带 sticky 位但 chmod 未保住，回退 0700 也失败，无法确认安全权限，已中止发布（旧目录未动）：${error.message}`, '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+              }
+              confirmChmod(0o700, 'sticky 回退 chmod(0700)');   // 回退返回成功也要读回核验实际生效
+            } else {
+              throw new Fail(3, '旧运行时目录带 sticky 位，但继承 chmod 失败且 stage 仍是 0700，无法确认安全权限，已中止发布（旧目录未动）', '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+            }
+          } else if (inherited) {
+            confirmChmod(want, '继承 chmod');   // chmod 未抛错也须确认权限位实际生效（如 setuid 被文件系统剔除时按不符中止）
+          }
+        } else {
+          try { fs.chmodSync(stage, 0o700); } catch (error) {
+            throw new Fail(3, `运行时 stage 属组与旧目录不同且回退 0700 失败，无法确认安全权限，已中止发布（旧目录未动）：${error.message}`, '检查运行时目录属组与文件系统权限后重跑 node tools/c-runtime.mjs setup');
+          }
+          confirmChmod(0o700, '属组回退 chmod(0700)');   // 回退返回成功也要读回核验实际生效
+        }
+      }
+    }
+    fs.renameSync(dir, backup);
+  }
   try { fs.renameSync(stage, dir); }
   catch (error) {
     if (existed) fs.renameSync(backup, dir);
     throw error;
   }
-  if (existed) fs.rmSync(backup, { recursive: true, force: true });
+  if (existed) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch { /* 清理旧备份失败不掩盖已发布成功态 */ } }
 }
 
-function relocateVenvLaunchers(stage, dir) {
+export function relocateVenvLaunchers(stage, dir) {
   const venv = path.join(stage, '.venv');
   const bin = path.join(venv, IS_WIN ? 'Scripts' : 'bin');
   const suffix = stage.slice(dir.length);
   for (const file of [path.join(venv, 'pyvenv.cfg'), ...fs.readdirSync(bin).map(name => path.join(bin, name))]) {
     if (!fs.lstatSync(file).isFile()) continue;
+    if (path.extname(file).toLowerCase() === '.exe') continue;   // Windows venv 的 .exe launcher 是二进制，绝不字节替换
     const bytes = fs.readFileSync(file);
     if (bytes.includes(suffix)) fs.writeFileSync(file, bytes.toString('latin1').replaceAll(suffix, ''), 'latin1');
   }

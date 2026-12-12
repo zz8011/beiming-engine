@@ -44,16 +44,17 @@ function hasPackageEntry(targetPath) {
 }
 
 /**
- * Node 的模块符号链接模式（last-flag-wins）。纯函数：只由 execArgv 与 env 两个参数决定。
+ * Node 的模块符号链接模式（last-flag-wins）。env 缺省或传 null/undefined 时回退 process.env，显式传 {} 则不受全局影响。
  * 初态由 NODE_PRESERVE_SYMLINKS === '1' 决定；随后按序扫描 NODE_OPTIONS 词法 token 与 execArgv 独立
  * token（后者覆盖前者），遇 --preserve-symlinks / --preserve_symlinks 置开启、遇 --no- 变体置关闭；
  * 遇独立的 -- token 停止（其后是脚本参数）；双引号内的文本属于同一个 token，不算开关。
  * NODE_OPTIONS 按 Node 的 ParseNodeOptionsEnvVar 规则仅以 ASCII 空格 0x20 拆词，TAB/LF 属于值内字符。
  */
-export function preservesModuleSymlinks(execArgv, env) {
-  let on = env.NODE_PRESERVE_SYMLINKS === '1';
+export function preservesModuleSymlinks(execArgv, env = process.env) {
+  const effectiveEnv = env ?? process.env;
+  let on = effectiveEnv.NODE_PRESERVE_SYMLINKS === '1';
   const tokens = [
-    ...((env.NODE_OPTIONS ?? '').match(/(?:[^ "]|"(?:\\.|[^"\\])*")+/gu) ?? []),
+    ...((effectiveEnv.NODE_OPTIONS ?? '').match(/(?:[^ "]|"(?:\\.|[^"\\])*")+/gu) ?? []),
     ...(execArgv ?? []),
   ];
   for (const raw of tokens) {
