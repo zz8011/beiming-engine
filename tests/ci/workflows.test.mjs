@@ -722,7 +722,9 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
   const expectedPhases = Array.isArray(SMOKE_PHASES) ? SMOKE_PHASES : Object.keys(SMOKE_PHASES);
   assert.deepEqual([...smokeOnly, ...goldenOnly].sort(), [...expectedPhases].sort(), 'render (smoke) 与 render (golden) 的 --only 并集必须严格等于 smoke-render.mjs 的 PHASES');
   assert.match(smokeStep, /--parallel 2\b/, 'render (smoke) 须启用 --parallel 2');
-  assert.match(goldenStep, /--only golden --golden-jobs 4\b/, 'render (golden) 须显式透传 --golden-jobs 4');
+  assert.deepEqual(runBlocks(goldenStep, '.github/workflows/ci.yml').map(block => block.text), [
+    'node tests/ci/smoke-render.mjs --only golden --golden-jobs 2 --out out/ci/golden --timeout 1200 --report out/ci/golden/report.json',
+  ], 'render (golden) 须以单槽 2 路并发、1200 秒时限执行一次，不得覆盖帧时限或重试');
   assert.match(find(/name: smoke-render\n/), /matrix\.part == 'smoke'/, 'smoke-render 产物（release.yml 下载）只能由 smoke 一路上传，名字不能撞');
   assert.match(find(/name: render-golden\n/), /matrix\.part == 'golden'/, 'render-golden 报告只能由 golden 一路上传');
   assert.match(find(/name: golden-capture-linux-swiftshader/), /matrix\.part == 'golden'/, 'golden-capture 产物只能由 golden 一路上传');

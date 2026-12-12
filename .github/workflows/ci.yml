@@ -39,7 +39,7 @@
 #                  导演规范、语法、更新日志；eslint 与 ruff 只报告告警数、不阻塞。
 #   render         无显卡（SwiftShader 软件 WebGL）+ FFmpeg 8（自托管优先复用预装 /opt/ci-cache/beiming-ffmpeg）+ 按需锁定版本的 headless shell，十二路按 LPT 耗时降序置顶并行（matrix.part，只装本路需要的环境），
 #                  矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。最慢两路 golden 与 smoke 独立并行置顶：
-#                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 4：与 linux-swiftshader 金标准比对（独立 4 路截帧）；
+#                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 2：与 linux-swiftshader 金标准比对（匹配单槽 2 物理核）；
 #                  smoke  tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2：A / C 模版小尺寸出片并核对规格，B 模版资产桥导出并核对可复现，《北冥》与 lab 静帧；
 #                  其余十路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
 #                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域重文件隔离二分，由 tests/ci/shard-tests.mjs 执行）、
@@ -1127,7 +1127,7 @@ jobs:
         if: matrix.part == 'golden'
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
-        run: node tests/ci/smoke-render.mjs --only golden --golden-jobs 4 --out out/ci/golden --timeout 1200 --report out/ci/golden/report.json
+        run: node tests/ci/smoke-render.mjs --only golden --golden-jobs 2 --out out/ci/golden --timeout 1200 --report out/ci/golden/report.json
       - name: 上传金标准报告
         if: always() && matrix.part == 'golden'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
