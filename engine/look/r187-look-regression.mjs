@@ -1,6 +1,6 @@
 // 北冥引擎 · 编号图与后期回归对拍执行器：three r187 对 r170 金标准，在无头 Chrome WebGL2 上实渲、读回像素过门（r187 卡通栈回归之二；
 // 卡通着色层那一半在 engine/shade/r187-toon-regression.mjs）。
-// 双装时两张独立页面实渲同一标定场景；单装时只渲根包 r187。两种拓扑都核验冻结锚点，SwiftShader 另对 W3 冻结读回逐像素比较：
+// 双装时两张独立页面实渲同一标定场景；单装时只渲根包 r187。两种拓扑都核验冻结锚点，SwiftShader 另对冻结的 r170 读回逐像素比较：
 //   ID 图      engine/look/ids.js 的半浮点输出原值读回：离散编号（低 11 位、高位两段）两版逐像素相同，线宽 / 可见度两个通道差 ≤ 0.001，
 //              预期的编号都在、没有多出来的；球的线宽系数与两种可见度（露出的、被半透明玻璃挡着的）对得上给定值
 //   逐级与整帧 中间缓冲（ID 视图、ID 图深度、边缘、墨线、bloom、纸纹、Kuwahara 之后）、只开一道后期的画面、各道全开的整帧，逐项 PSNR 过门
@@ -145,12 +145,18 @@ function versionGate(core, loads, topology) {
   return { revisions, moduleLoads, versionGatePass: ok, error };
 }
 
-async function shoot(browser, site, rev, mode, names, warnings) {
+export async function shootLookPage(browser, site, rev, mode, names, warnings) {
   const pkg = packageName(rev, site.topology), prefix = `/node_modules/${pkg}/`;
   const roots = { modulesRoot: fs.realpathSync(path.join(ROOT, 'node_modules')), packageRoot: fs.realpathSync(path.join(ROOT, 'node_modules', pkg)), prefix };
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
   const loads = new Set(), served = new Set(), origin = new URL(site.url).origin;
-  let auditError;
+  const inflight = new Set();
+  let auditError, drained;
+  const settle = (request, failed) => {
+    if (!inflight.delete(request)) return;
+    if (failed) auditError ??= 'env.three-revision-mismatch：模块请求中断';
+    if (!inflight.size) drained?.resolve();
+  };
   const detach = site.server.onRequest(event => {
     try {
       const pathname = auditLookResponse(event, roots);
@@ -158,8 +164,10 @@ async function shoot(browser, site, rev, mode, names, warnings) {
     } catch (error) { auditError ??= error.message; }
   });
   try {
+    page.on('requestfinished', request => settle(request, false));
+    page.on('requestfailed', request => settle(request, true));
     await page.route('**/*', route => {
-      const url = new URL(route.request().url());
+      const request = route.request(), url = new URL(request.url());
       if (url.origin !== origin) {
         const location = publicLocation(url);
         loads.add(location);
@@ -168,7 +176,10 @@ async function shoot(browser, site, rev, mode, names, warnings) {
       }
       try {
         const pathname = modulePath(url.pathname);
-        if (pathname) loads.add(pathname);
+        if (pathname) {
+          loads.add(pathname);
+          inflight.add(request);
+        }
       } catch (error) { auditError ??= error.message; return route.abort(); }
       return route.continue();
     });
@@ -176,6 +187,14 @@ async function shoot(browser, site, rev, mode, names, warnings) {
     await page.goto(`${site.url}__s6__/${rev}/${mode}?v=${names.join(',')}`, { waitUntil: 'commit' });
     await page.waitForFunction(() => window.RESULT !== undefined, null, { timeout: 600000 });   // 软件渲染（CI 的 SwiftShader）下编译着色器慢
     const r = await page.evaluate(() => window.RESULT);
+    // continue 只放行请求，同一路径的并发响应也要逐个落定。
+    if (!auditError && inflight.size) {
+      drained = Promise.withResolvers();
+      const timer = setTimeout(drained.resolve, 5000);
+      await drained.promise;
+      clearTimeout(timer);
+      if (inflight.size) auditError ??= 'env.three-revision-mismatch：模块请求超时';
+    }
     if (!auditError && [...loads].some(pathname => !served.has(pathname))) auditError = 'env.three-revision-mismatch：缺少模块静态响应';
     if (auditError) return { revision: r.revision, loads: [...loads], auditError };
     if (r.error) throw new Error(`r${rev} 页面出错：${r.error}`);
@@ -218,12 +237,12 @@ export function runR187LookRegression({ builds, manifestPath } = {}) {
     const warnings = [], { topology } = site, dual = topology === 'dual';
     const { look: reference, manifest } = loadReference(manifestPath);
     const offline = { revision: manifest.revision, loads: [], frames: reference.frames, shaders: reference.shaders, gpu: manifest.platform.webglRenderer };
-    const pg = dual ? await shoot(browser, site, 170, 'probe', [], warnings) : offline;
-    const pk = await shoot(browser, site, 187, 'probe', [], warnings);
+    const pg = dual ? await shootLookPage(browser, site, 170, 'probe', [], warnings) : offline;
+    const pk = await shootLookPage(browser, site, 187, 'probe', [], warnings);
     const early = versionGate({ golden: pg.revision, candidate: pk.revision }, { golden: pg.loads, candidate: pk.loads }, topology);
     if (early.error || pg.auditError || pk.auditError) return { ...early, error: early.error ?? pg.auditError ?? pk.auditError, versionGatePass: false, overallPass: false };
-    const golden = dual ? await shoot(browser, site, 170, 'suite', ['base'], warnings) : offline;
-    const cand = await shoot(browser, site, 187, 'suite', ['base', ...Object.keys(VARIANTS)], warnings);
+    const golden = dual ? await shootLookPage(browser, site, 170, 'suite', ['base'], warnings) : offline;
+    const cand = await shootLookPage(browser, site, 187, 'suite', ['base', ...Object.keys(VARIANTS)], warnings);
     if (golden.auditError || cand.auditError) return { error: golden.auditError ?? cand.auditError, versionGatePass: false, overallPass: false };
     const evidence = { topology, frames: { golden: golden.frames, candidate: cand.frames }, loads: { golden: golden.loads, candidate: cand.loads },
       shaders: golden.shaders, candidateShaders: cand.shaders, browserEvidence: { ...(dual && { golden: golden.digest }), candidate: cand.digest } };
@@ -317,7 +336,7 @@ export function verifyShaderPatchBuild({ corruptions = [null], builds } = {}) {
     for (const corrupt of corruptions) {
       const results = [];
       for (const rev of site.revisions) {
-        const result = await shoot(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []);
+        const result = await shootLookPage(browser, site, rev, 'patch', corrupt ? [corrupt] : [], []);
         const prefix = `/node_modules/${packageName(rev, site.topology)}/`;
         if (result.auditError || result.revision !== String(rev) || ![CORE, OUTPUT_PASS].every(file => result.loads.includes(prefix + file)))
           throw new Error(result.auditError ?? `env.three-revision-mismatch：FX22 r${rev}`);
@@ -341,9 +360,15 @@ export const NOTES = [
   '没有覆盖的：不经 `openFilm` 自己开页面调 `window.render` 的工具（`tools/baseline`、`tools/qa`，不是出片入口，不在本次改动范围）不读补丁错误记录，只在错误没被页面接住时失败；在 iframe / Worker 里自己执行的 `patch.js` 渲染器读不到（出片页都在主文档里建材质；主文档导入同源 iframe 创建的 `blob:` 已核验，跨源 iframe 或 Worker 创建的 `blob:` 未登记）；不防页面改写 three 着色器模板与 chunk 来藏锚点（`inject` 不模拟 GLSL 预处理与循环展开；投影块仍由 `SHADOW_CHUNKS` 按原文摘要校验）；不防页面改写运行环境（内建原型、`Promise.allSettled`、`URL` 这类静态方法与全局），也不防页面用 import map 把某个 `patch.js` 地址改指到别的模块（同样的手法能把引擎的 `patch.js` 整个换成不抛错的，页面里怎么读都拦不住）；作品自己在一个路径以 `/shade/patch.js` 结尾的地址上放一个模块并加载它，它报的带机器前缀的记录照认（页面自己让构建失败，不会让该失败的放行）；改过的 `patch.js` 副本放在别的路径上（或装进 `blob:`）时不认，它记的错读不到；`inject` 只按文本认「上一次的结果」，调用方在两次 `inject` 之间自己改过着色器文本的，钩子文本里的假锚点只按注释认；出完最后一帧之后才冒出来的补丁错不读（图已经是对的）；页面真的调 `inject` 去找一个没有的锚点，记下的是真的补丁错，照样判失败；r187 新加的 `getSunShadow`（SunLight 的级联投影）经 `getShadow` 量化，没有单独对拍；OutputPass 的色调映射各分支（出片链用 NoToneMapping）；外部图片纸纹（`paperUrl`、纸纹锚点与面积取样变体）；Kuwahara 的各向异性分支与远近换半径；蒙皮、变形目标、BatchedMesh 的 ID；Sprite / Points / Line 的挡线判定；非 1080 标定的像素缩放（本场景按自己的画幅标定，k = 1）；r187 的 WebGPURenderer（它不走 `onBeforeCompile`，是另一条路线）。',
 ];
 const row = c => `| \`${c.id}\` | ${c.what} | ${c.exactMatch ? '逐字节相同' : c.psnrDb + ' dB'} | ${c.maxAbsDiff} | ${(c.fracGt1 * 100).toFixed(3)}% | ${(c.fracGt5 * 100).toFixed(3)}% |`;
+export function lookReport({ frames, shaders, candidateShaders, loads, ...report }) {
+  if (report.topology === 'dual') report.notes = NOTES;
+  if (report.topology === 'single') report.frozenOracle = { overallPass: report.frozenOracle.overallPass };
+  return report;
+}
+
 export function reportMarkdown(r) {
   if (!r.frozenOracle) return dualMarkdown(r);
-  const frozen = r.frozenOracle, anchor = frozen.goldenAnchor;
+  const frozen = r.topology === 'single' ? r : r.frozenOracle, anchor = frozen.goldenAnchor;
   const table = ['| 项 | 内容 | PSNR | 最大差 | 差 > 1 | 差 > 5 |', '|---|---|---|---|---|---|', ...frozen.cases.map(row)].join('\n');
   const previous = r.topology === 'dual' ? dualMarkdown(r) :
     `# r187 编号图与后期回归\n\n${r.overallPass ? '通过' : '失败'}（单装，${r.platform.webglRenderer}）。\n`;
@@ -466,11 +491,10 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
     process.exit(3);
   }
   if (r.skipped || r.error) { console.error(r.skipped || r.error); process.exit(3); }
-  const { frames, shaders, candidateShaders, loads, ...report } = r;
+  const { frames, shaders, frozenOracle } = r, report = lookReport(r);
   const dumpDir = opt.frames;
   if (dumpDir) fs.mkdirSync(dumpDir, { recursive: true });
   if (dumpDir) for (const [side, set] of Object.entries(frames)) for (const [n, f] of Object.entries(set)) for (const [k, buf] of Object.entries(f)) if (k !== 'id') fs.writeFileSync(path.join(dumpDir, `${side}-${n}-${k}.rgba`), buf);
-  if (report.topology === 'dual') report.notes = NOTES;
   if (opt.freeze) {
     freezeGolden(frames.golden.base, shaders, { baseline: opt.freeze, backend: `${report.platform.angle}：${report.platform.webglRendererGolden}` });
     console.error(`已用这次的 r170 结果重写冻结的金标准（基线 ${opt.freeze}）；再跑一遍不带 --freeze 的对拍`);
@@ -487,8 +511,8 @@ if (isMain(import.meta.url)) {   // 按真实路径比：经符号链接（macOS
     const idLine = (tag, c) => console.log(`${tag}  ${c.id.padEnd(18)} 编号不同 ${c.idDiffCount} 个像素，非有限数 ${c.nonFiniteCount} 个，线宽 / 可见度超出容差 ${c.widthAlphaDiffCount} 个`);
     const m = report.idMap, g = report.goldenAnchor;
     for (const s of report.topology === 'dual' ? ['golden', 'candidate'] : ['candidate']) console.log(`${report.versionGatePass ? '过门' : '没过'}  版本门 r${report.revisions[s]}：实际请求的 OutputPass [${report.moduleLoads[s].outputPass}]（r${report.revisions[s + 'Addons']}），请求到另一版包里的文件 ${report.moduleLoads[s].foreign.length} 个`);
-    console.log(`冻结 r170 对实渲 r187：${report.frozenOracle.overallPass ? '过门' : '没过'}，着色器摘要${report.frozenOracle.goldenAnchor.browserPass ? '匹配' : '不匹配'}`);
-    if (report.frozenOracle.pixelMismatch) console.log(report.frozenOracle.pixelMismatch);
+    console.log(`冻结 r170 对实渲 r187：${frozenOracle.overallPass ? '过门' : '没过'}，着色器摘要${frozenOracle.goldenAnchor.browserPass ? '匹配' : '不匹配'}`);
+    if (frozenOracle.pixelMismatch) console.log(frozenOracle.pixelMismatch);
     if (!report.pixelMismatch) idLine(m.pass ? '过门' : '没过', { ...m, id: 'id-map' });
     idLine(m.rebuilt.pass ? '过门' : '没过', m.rebuilt);
     for (const s of m.sides) console.log(`${s.pass ? '对上' : '没对上'}  ${s.id} 的 ID 图：原值不合规 ${s.rawOff} 像素，缺 [${s.idsMissing}]，多 [${s.idsUnexpected}]，高段 ${s.highSegmentPixels} 像素，球 ${JSON.stringify(s.ball)}`);

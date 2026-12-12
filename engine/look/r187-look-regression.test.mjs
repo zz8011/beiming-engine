@@ -7,9 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
-import { runR187LookRegression, judgeLookRegression, verifyShaderPatchBuild, compareIdMaps, reportMarkdown, auditLookResponse, lookTopology, NOTES, ID_CHANNEL_TOL } from './r187-look-regression.mjs';
+import { runR187LookRegression, judgeLookRegression, verifyShaderPatchBuild, compareIdMaps, lookReport, reportMarkdown, auditLookResponse, shootLookPage, lookTopology, NOTES, ID_CHANNEL_TOL } from './r187-look-regression.mjs';
 import { W, H, STAGES, VARIANTS, EXPECT_IDS, IDS, CORRUPTIONS } from './r187-look-regression.scene.mjs';
 import { thumb, thumbDiff, decodeIds, checkGolden, THUMB_GATE, THUMB_SKIP } from './r187-look-regression.golden.mjs';
 import { loadReference } from '../../tools/baseline/regression-reference.mjs';
@@ -109,12 +111,11 @@ test('S6-3 负对照明显跌破门限；逐道消融：只关一道后期、只
   }
 });
 
-test('S6-4 落盘回归报告 docs/quality/r187-look-regression.{json,md} 结构完整且脱敏合规', () => {
-  const jsonPath = path.join(ROOT, 'docs/quality/r187-look-regression.json'), mdPath = path.join(ROOT, 'docs/quality/r187-look-regression.md');
-  const report = JSON.parse(fs.readFileSync(jsonPath, 'utf8')), md = fs.readFileSync(mdPath, 'utf8');
+function assertLookReport(report) {
   const single = report.topology === 'single';
   assert.deepEqual(report.revisions, { golden: '170', candidate: '187', goldenAddons: single ? null : '170', candidateAddons: '187' });
   assert.equal(report.overallPass, true);
+  if (report.topology !== undefined) assert.equal(report.frozenOracle.overallPass, report.overallPass, '冻结结论与总判定不一致');
   assert.equal(report.versionGatePass, true);
   const pass = 'examples/jsm/postprocessing/OutputPass.js';
   assert.deepEqual(report.moduleLoads, { golden: { outputPass: single ? [] : ['/node_modules/three/' + pass], foreign: [] }, candidate: { outputPass: [`/node_modules/${single ? 'three' : 'three-webgpu'}/${pass}`], foreign: [] } });
@@ -129,8 +130,25 @@ test('S6-4 落盘回归报告 docs/quality/r187-look-regression.{json,md} 结构
   assert.equal(report.goldenAnchor.baseline, GOLDEN().baseline, '报告对的是当前这份冻结金标准');
   assert.equal(report.consoleWarnings.length, 0);
   if (!single) assert.deepEqual(report.notes, NOTES, '落盘 .json 的 notes 与 r187-look-regression.mjs 一致');
+}
+
+test('S6-4 落盘回归报告 docs/quality/r187-look-regression.{json,md} 结构完整且脱敏合规', () => {
+  const jsonPath = path.join(ROOT, 'docs/quality/r187-look-regression.json'), mdPath = path.join(ROOT, 'docs/quality/r187-look-regression.md');
+  const report = JSON.parse(fs.readFileSync(jsonPath, 'utf8')), md = fs.readFileSync(mdPath, 'utf8');
+  assertLookReport(report);
   assert.equal(reportMarkdown(report), md, 'docs/quality/r187-look-regression.md 与 reportMarkdown(json) 逐字节相同');
   assert.doesNotMatch(JSON.stringify(report) + '\n' + md, /\/Users\/|\/home\/|lab:\/\//);
+});
+
+test('S6-4 实渲报告保留冻结结论，单装指标只序列化一份', browserOnly, async () => {
+  const result = await run();
+  const report = JSON.parse(JSON.stringify(lookReport(result)));
+  assert.equal(report.topology, result.topology);
+  assertLookReport(report);
+  assert.throws(() => assertLookReport({ ...report, frozenOracle: { ...report.frozenOracle, overallPass: false } }), /冻结结论与总判定不一致/);
+  if (dual) assert.deepEqual(report.frozenOracle.cases, result.frozenOracle.cases);
+  else assert.deepEqual(Object.keys(report.frozenOracle), ['overallPass']);
+  assert.match(reportMarkdown(report), /## 冻结 r170 对实渲 r187[\s\S]*着色器摘要匹配/);
 });
 
 test('S6-5 冻结清单与缩略图量度可离线检查', () => {
@@ -268,6 +286,10 @@ test('S6-10 版本门看两张渲染页实际发出的模块请求：绕过 impo
   const judge = loads => judgeLookRegression({ ...res, loads: { ...res.loads, ...loads } });
   if (!dual) {
     assert.deepEqual(res.loads.golden, []);
+    const unexpected = judge({ golden: [own.golden + OUT] });
+    assert.deepEqual(unexpected.moduleLoads.golden, { outputPass: [own.golden + OUT], foreign: [] });
+    assert.deepEqual([unexpected.versionGatePass, unexpected.overallPass], [false, false]);
+    assert.match(unexpected.error, /^env\.three-revision-mismatch：冻结 r170/);
     assert.equal(judge({ candidate: [...res.loads.candidate, '/node_modules/three-webgpu/' + OUT] }).overallPass, false);
     return;
   }
@@ -561,6 +583,44 @@ test('FX22-5 构建命令（四审两项与交付前红队四项）：材质参�
     // patch.js 的原文装进 blob: 地址再导入（不是 patch.js 的路径，请求记录里认不出）：是引擎的原文，它记的错照样读到
     fails(still('blob', 'probe=id-callback&when=swallow&mute=1&patch=blob'), ID_MISS, 'patch=blob');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+async function probeLookModules(outcome, timers) {
+  const url = 'http://127.0.0.1/', page = new EventEmitter(), rev = dual ? 170 : 187;
+  let route, respond;
+  const server = { onRequest(listener) { respond = listener; return () => {}; } };
+  const paths = ['/node_modules/three/build/three.module.js', '/node_modules/three/examples/jsm/postprocessing/OutputPass.js'];
+  if (outcome === 'aborted') paths[1] = paths[0];
+  const requests = paths.map(pathname => ({ url: () => new URL(pathname, url).href }));
+  const serve = index => respond({ url: paths[index], status: 200, file: fs.realpathSync(path.join(ROOT, paths[index])) });
+  page.route = (pattern, handler) => { route = handler; };
+  page.goto = () => Promise.all(requests.map(request => route({ request: () => request, continue: async () => {} })));
+  page.waitForFunction = async () => {};
+  page.evaluate = () => ({ revision: String(rev) });
+  page.close = async () => {};
+  const result = shootLookPage({ newPage: () => page }, { url, server, topology: lookTopology() }, rev, 'probe', [], []);
+  await nextTurn();
+  serve(0);
+  page.emit('requestfinished', requests[0]);
+  await nextTurn();
+  if (outcome !== 'missing') serve(1);
+  if (outcome === 'stalled') timers.tick(5000);
+  else page.emit(outcome === 'aborted' ? 'requestfailed' : 'requestfinished', requests[1]);
+  return result;
+}
+
+test('并发模块请求在 RESULT 后依次完成，全部收到静态响应才过门', async () => {
+  const complete = await probeLookModules('complete');
+  assert.equal(complete.auditError, undefined);
+  assert.equal(complete.loads.length, 2);
+  assert.equal((await probeLookModules('missing')).auditError, 'env.three-revision-mismatch：缺少模块静态响应');
+  assert.equal((await probeLookModules('aborted')).auditError, 'env.three-revision-mismatch：模块请求中断');
+});
+
+test('模块已发响应头但请求未完成，有界等待后判失败', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stalled = await probeLookModules('stalled', t.mock.timers);
+  assert.equal(stalled.auditError, 'env.three-revision-mismatch：模块请求超时');
 });
 
 test('W5 静态响应按规范路径与物理包根双向绑定', () => {
