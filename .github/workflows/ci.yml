@@ -131,6 +131,13 @@ env:
     for pack in "$mirror"/objects/pack/*.promisor; do
       [ ! -e "$pack" ] || ordinary_checkout
     done
+    # 二级共享（镜像自己再借别的对象库）与独立的 partialclonefilter 键都让镜像里的对象不完整，却都能通过上面的探测，所以单独拒绝。
+    if [ -r "$mirror/objects/info/alternates" ] && grep -q '[^[:space:]]' "$mirror/objects/info/alternates"; then
+      ordinary_checkout
+    fi
+    if mirror_git config --get-regexp '^remote\..*\.partialclonefilter$' >/dev/null 2>&1; then
+      ordinary_checkout
+    fi
     mirror_git cat-file -e 'HEAD^{tree}' 2>/dev/null || ordinary_checkout
     printf 'objects=%s/objects\nstart=%s\n' "$mirror" "$(date +%s)" >> "$GITHUB_OUTPUT"
   CI_MIRROR_RECORD: |
