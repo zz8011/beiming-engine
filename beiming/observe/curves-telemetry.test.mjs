@@ -373,13 +373,18 @@ test('O5-9 telemetry: 全片亮度平面放不进单段上限时分段解码，�
     assert.equal(whole.s.luma.length, total);
     assert.ok(whole.s.motion.some((v) => v > 0), '样片要有帧间运动，统计才比得出差别');
 
+    // 一次读全片的实际字节数先完整量一次，再拿各个上限去比。不能用 maxBuffer 撑爆来证明“放不下”：
+    // 溢出时 spawnSync 按缺省 SIGTERM 收尾且不限时等子进程退出，ffmpeg 自带 SIGTERM 处理走优雅收尾，
+    // 那条路一旦卡住整个测试进程就永久阻塞（CI 上 ffmpeg 停在 S 态直到分片超时）
+    const oneShot = spawnSync('ffmpeg', ['-nostdin', '-v', 'error', '-i', file, '-map', '0:v:0', '-c:v', 'pgm', '-f', 'image2pipe', '-'], { maxBuffer: 64 * total * frameBytes });
+    assert.equal(oneShot.status, 0, String(oneShot.stderr ?? oneShot.error));
+    assert.equal(oneShot.stdout.length, total * frameBytes, '一次读全片应当正好是全部帧的 PGM');
+
     // 29 帧一段：第一帧之后正好一段装满，再解一段是空的；3 帧一段：最后一段不满；1 帧一段：每段只有一帧
     for (const framesPerRun of [total - 1, 3, 1]) {
       const cap = framesPerRun * frameBytes;
-      assert.ok(cap < total * frameBytes, '上限要小于全片亮度平面的总字节数');
       // 这个上限下一次读全片是放不下的
-      const oneShot = spawnSync('ffmpeg', ['-nostdin', '-v', 'error', '-i', file, '-map', '0:v:0', '-c:v', 'pgm', '-f', 'image2pipe', '-'], { maxBuffer: cap });
-      assert.equal(oneShot.error?.code, 'ENOBUFS', `上限 ${cap} 字节时一次读全片应当放不下`);
+      assert.ok(cap < oneShot.stdout.length, `上限 ${cap} 字节时一次读全片（${oneShot.stdout.length} 字节）应当放不下`);
       assert.deepEqual(videoStats(input, cap), whole, `每段 ${framesPerRun} 帧时逐帧统计应与一次解完的一致`);
     }
 
