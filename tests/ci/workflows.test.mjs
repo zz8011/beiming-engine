@@ -61,13 +61,41 @@ function jobsOf(text) {
 }
 
 // 两个汇总门脚本各自有明确的状态条件，checkout 的准备与取证另由镜像契约覆盖。
+// 汇总门的 run 步骤只有「镜像探测、镜像取证、取消兜底、主校验」四个；多出来的 run 不受这两道状态条件约束，能让被取消或失败的汇总门照样变绿。
+const GATE_RUN_STEPS = 4;
 function gateScripts(job) {
+  assert.equal(job.steps.filter(step => step.run !== undefined).length, GATE_RUN_STEPS, '汇总门的 run 步骤总数须保持四个');
   return ['cancelled()', 'always() && !cancelled()'].map(condition => {
     const matches = job.steps.filter(step => step.if === condition);
     assert.equal(matches.length, 1, `汇总门须有唯一 ${condition} 步骤`);
     return matches[0].run;
   });
 }
+
+test('gateScripts：汇总门的 run 步骤总数与两道状态条件各自独立把关（负向变异）', () => {
+  const unit = parseYaml(read('.github/workflows/ci.yml')).jobs.unit;
+  const mutate = change => {
+    const job = structuredClone(unit);
+    change(job);
+    return job;
+  };
+  const indexOf = (job, predicate) => job.steps.findIndex(predicate);
+  assert.equal(gateScripts(unit).length, 2);
+  const rejected = {
+    '多一个无条件 run': job => job.steps.push({ run: 'exit 0' }),
+    '多一个 always() 的 run': job => job.steps.push({ if: 'always()', run: 'exit 0' }),
+    '重复的取消兜底': job => job.steps.push({ if: 'cancelled()', run: 'exit 1' }),
+    '删掉主校验': job => job.steps.splice(indexOf(job, step => step.if === 'always() && !cancelled()'), 1),
+    // 总数不变、只换掉内容：这一步只能由「唯一条件步骤」拦住
+    '用重复的取消兜底顶替镜像取证': job => {
+      job.steps.splice(indexOf(job, step => step.run?.includes('$CI_MIRROR_RECORD')), 1);
+      job.steps.push({ if: 'cancelled()', run: 'exit 1' });
+    },
+  };
+  for (const [label, change] of Object.entries(rejected)) {
+    assert.throws(() => gateScripts(mutate(change)), assert.AssertionError, label);
+  }
+});
 
 test('全部工作流与 dependabot.yml 均为合法 YAML（真实解析器核验，杜绝普通标量花括号等语法错误）', () => {
   for (const f of [...WORKFLOWS, '.github/dependabot.yml']) {
