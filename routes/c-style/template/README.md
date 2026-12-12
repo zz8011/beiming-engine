@@ -6,7 +6,7 @@
 
 | 想改 | 改这里 | 注意 |
 |---|---|---|
-| 片长、帧率、画幅、海报帧 | `film.json` 的 `output`（`width`、`height`、`fps`、`frameCount`）与 `posterFrame`；兼容镜像 `dur` / `fps` / `size` 一起改 | 新建时用 `--profile` 选交付档位最省事（如 `vertical-1080x1920-30`）；两边都是偶数；横竖构图按画幅自动选 |
+| 片长、帧率、画幅、海报帧 | 修改 `film.json` 的 `output` 和 `posterFrame`，同步更新兼容镜像 `dur` / `fps` / `size`，单镜头的 `shots[0].out` 要等于 `output.frameCount` | 新建时用 `--profile` 选交付档位最省事（如 `vertical-1080x1920-30`），两边都是偶数，横竖构图按画幅自动选 |
 | 节奏与打点 | `film.json` 的 `tempo`（段落 `{id, t0, bpm, meter}`）、`cues`（`[段落, 小节, 拍, 拍内分数]`） | 打点必须落在整帧上：选每拍整帧的速度（24 fps：90 BPM 16 帧、120 BPM 12 帧；30 fps：90 BPM 20 帧），写错页面会报出可选值 |
 | 动作提前几拍起 | `timeline.js` 的 `ACT` | 从打点倒推（"提前 3/4 拍起笔"），不写绝对秒，改速度时窗口跟着伸缩 |
 | 构图、笔路、笔压、墨色 | `film.js` 的 `LAYOUTS` 与 `MAIN` / `SECOND` / `FAR` / `WATER` | 笔压同时决定粗细和快慢，字段说明在 `brush.js` 开头 |
@@ -14,6 +14,8 @@
 | 声音 | `mix.py` | 落在打点上的音乐起音用 `ON.mark(t, cue)` 登记，拍点核对拿它对 |
 
 新加打点、事件随意；删掉 `timeline.js` 里 `NEED` 列出的打点，要同时改 film.js 与 mix.py（页面会报缺哪个）。
+
+模版的 `render(t)` 可以独立绘制任意时刻，因此镜头声明 `evaluation` 为 `absolute`，文字对比度检查可直接定位峰值帧。若改成依赖前帧状态的画法，请将该镜头改为 `sequential`。
 
 ## 出片
 
