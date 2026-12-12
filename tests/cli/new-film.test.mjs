@@ -155,6 +155,7 @@ test('C：模版的 posterFrame（帧）与 cuecheck 原样带过来，不出现
   const r = newFilm(dir, ['c', 'ink', '--json']);
   assert.equal(r.code, 0, r.err);
   const fj = readJson(path.join(dir, 'films/ink/film.json'));
+  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 192, evaluation: 'absolute' }]);
   assert.equal(fj.poster, undefined);
   assert.equal(fj.posterFrame, 180, '模版写的是第 180 帧（8 秒 192 帧的片子）');
   assert.deepEqual(fj.cuecheck, { grid: 2, tolMs: 0.5 });
@@ -231,7 +232,7 @@ test('--profile 换档位：画幅、帧率、帧数、海报帧跟着变，并�
   assert.equal(r.code, 0, r.err);
   const fj = readJson(path.join(dir, 'films/tall/film.json'));
   assert.deepEqual(fj.output, { profile: 'vertical-1080x1920-30', width: 1080, height: 1920, fps: 30, frameCount: 240 }, '8 秒 × 30 fps');
-  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 240 }]);
+  assert.deepEqual(fj.shots, [{ id: 'S1', in: 0, out: 240, evaluation: 'absolute' }]);
   assert.equal(fj.posterFrame, 225, '第 180 帧按 30/24 换算');
   assert.deepEqual([fj.fps, fj.size], [30, [1080, 1920]]);
   assert.deepEqual(fj.deliveries, ['vertical-1080x1920-30']);

@@ -103,9 +103,10 @@ describe('三条路线的作品模版', () => {
     ]);
   });
 
-  test('c-style：没有镜头表写成一个镜头，节拍表进 timeline，打点换成事件', () => {
-    const { film, notes } = reportFilmUpgrade(readJson('routes/c-style/template/film.json'), { vars: VARS });
-    assert.deepEqual(film.shots.map((s) => [s.id, s.in, s.out, s.entry]), [['s01', 0, 192, 'index.html']]);
+  test('c-style：保留镜头求值方式，节拍表进 timeline，打点换成事件', () => {
+    const film = upgradeFilmV2ToV3(readJson('routes/c-style/template/film.json'), { vars: VARS });
+    assert.deepEqual(film.shots.map((s) => [s.id, s.in, s.out, s.entry]), [['s1', 0, 192, 'index.html']]);
+    assert.equal(film.shots[0].params.evaluation, 'absolute');
     assert.equal(film.transitions, undefined);
     assert.deepEqual(film.timeline, { bpm: 90, beatFrames: 16 });
     // 90 拍每分钟、24 帧每秒，一拍 16 帧：[段落, 小节, 拍] → ((小节 − 1) × 4 + 拍 − 1) × 16
@@ -113,6 +114,14 @@ describe('三条路线的作品模版', () => {
       { id: 'touch', frame: 0 }, { id: 's1', frame: 32 }, { id: 's2', frame: 48 },
       { id: 's3', frame: 64 }, { id: 'title', frame: 128 }, { id: 'seal', frame: 144 },
     ]);
+  });
+
+  test('c-style：旧描述没有镜头表时补一个整片镜头', () => {
+    const legacy = readJson('routes/c-style/template/film.json');
+    delete legacy.shots;
+    const { film, notes } = reportFilmUpgrade(legacy, { vars: VARS });
+    assert.deepEqual(film.shots.map((s) => [s.id, s.in, s.out, s.entry]), [['s01', 0, 192, 'index.html']]);
+    assert.equal(film.transitions, undefined);
     assert.ok(notes.some((n) => n.includes('没有镜头表')));
   });
 

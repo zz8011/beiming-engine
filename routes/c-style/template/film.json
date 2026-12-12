@@ -6,6 +6,7 @@
   "route": "c",
   "backend": "canvas",
   "output": { "profile": "web-1080p24", "width": 1920, "height": 1080, "fps": 24, "frameCount": 192 },
+  "shots": [{ "id": "S1", "in": 0, "out": 192, "evaluation": "absolute" }],
   "audio": { "mode": "script", "script": "mix.py", "targetLUFS": -14, "truePeakDbTP": -1.0 },
   "deliveries": ["web-1080p24"],
   "credits": [

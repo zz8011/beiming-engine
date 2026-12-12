@@ -1,0 +1,3 @@
+- 修固 r187 卡通着色回归对拍执行器的 P2：CLI 主入口把单装缺浏览器（`BEIMING_CHROME` 无效）与 `toonTopology()` 抛出的 `env.*` 环境错误统一映射为退出码 3，不再让未捕获异常落成退出码 1；`judgeToonRegression` 单装分支改按字节值判断 golden 帧是否即冻结参照，值相同但引用不同的 JSON 副本重判不再多包一层 `frozenOracle`；双装省略拓扑但显式传 `reference` 时不再静默走 legacy，冻结参照检查照常生效。
+- 模块请求观测脱敏与收口：`trackToonModules` 对外部来源只记 `origin + pathname`（不泄露 query / hash），`data:` / `blob:` 非 HTTP 请求单独记为 `non-http:` 并判不过；`reportMarkdown` 与 CLI 汇总在 `t.pass === true` 但 `t.reference?.pass === false` 时显示「参照不通过」，不再误报「没变」，并补 M2（`frozen.shaders` 对 `reference.materials` 交叉核对）与 M6（`r.reference.pass` 门）的变异击杀单测。
+- 补金标准命令契约测试：`determinism.mjs` 在 `BEIMING_CHROME` 无效时 exit 3 且 stderr / JSON 信封透传子进程 `e.hint`（不回落默认文案）；`worker.mjs` 把 `spec.gpu` 透传给 `openFilm`，不硬编码 `software-ok`，两条均有变异击杀单测。
