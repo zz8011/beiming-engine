@@ -139,17 +139,20 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
       if (mode === 'sparse') command('git', ['sparse-checkout', 'set', '--no-cone', probeFile], work, borrowed);
       command('git', ['checkout', '--detach', sha], work, borrowed);
       if (hit) {
-        const record = githubSha => spawnSync('bash', ['-eu', '-o', 'pipefail', '-c', CI_MIRROR_RECORD], { cwd: work, env: fixtureEnv({ GITHUB_SHA: githubSha, MIRROR_OBJECTS: outputs.objects, MIRROR_START: outputs.start }), encoding: 'utf8' });
+        // date 换成固定输出：elapsed 是 date - MIRROR_START 的算术差，固定 date 才能精确核对，且与机器快慢无关。
+        const bin = path.join(root, 'bin');
+        fs.mkdirSync(bin);
+        const fixedNow = Number(outputs.start) + 7;
+        fs.writeFileSync(path.join(bin, 'date'), `#!/bin/sh\necho ${fixedNow}\n`, { mode: 0o755 });
+        const record = githubSha => spawnSync('bash', ['-eu', '-o', 'pipefail', '-c', CI_MIRROR_RECORD], { cwd: work, env: fixtureEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH}`, GITHUB_SHA: githubSha, MIRROR_OBJECTS: outputs.objects, MIRROR_START: outputs.start }), encoding: 'utf8' });
         const mismatch = record(git(source, 'rev-parse', 'base'));
         assert.notEqual(mismatch.status, 0, 'record 须拒绝 HEAD 与 GITHUB_SHA 不一致的检出');
         assert.doesNotMatch(mismatch.stdout, /mirror checkout sha=/);
-        const beforeRecord = Math.floor(Date.now() / 1000);
         const recorded = record(sha);
         assert.equal(recorded.status, 0, recorded.stderr);
         const log = recorded.stdout;
         assert.ok(log.includes(`alternate=${outputs.objects}`));
-        const elapsed = Number(/elapsed=(\d+)s/.exec(log)[1]);
-        assert.ok(elapsed >= beforeRecord - Number(outputs.start) && elapsed <= Math.floor(Date.now() / 1000) - Number(outputs.start), 'elapsed 须是 MIRROR_START 到 record 的真实秒差');
+        assert.ok(log.includes(`elapsed=${fixedNow - Number(outputs.start)}s`), 'elapsed 须等于 date 与 MIRROR_START 的算术差');
       }
       assert.equal(git(work, 'rev-parse', 'HEAD'), sha);
       assert.equal(git(work, 'rev-parse', '--is-shallow-repository'), String(!full));
