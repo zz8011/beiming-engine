@@ -41,7 +41,7 @@ export function build({ THREE, TSL, renderer, width, height, fps, pipeline }) {
 
 - `build` 可以是 `async`（M3 起）：宿主等它返回，作品可以先载字体子集、画布与底板。
 - `query`（M3 起）：`URLSearchParams`，内容是 CLI 的 `--query`（出片链会把它的 `--query` 与预演的 `previs=1` 原样转来）。作品按它切预演、调试等模式，参数名与自己的页面一致。
-- `THREE`、`TSL` 由宿主注入，作品**不写 `import ... from 'three'`**：仓库里 `three` 锁在 r170（旧作品用），裸导入在 Node 里会拿到旧版。
+- 作品从 `build(ctx)` 接收宿主注入的 `THREE`、`TSL`，**不写 `import ... from 'three'`**，以便预览与出片使用各自宿主提供的 WebGPU 构建。
 - `pipeline(outputNode)` 是宿主给的后期管线工厂，返回 `RenderPipeline`，已关掉管线内的色彩输出变换（见 2.3）。作品不要自己 `new RenderPipeline`。
 - 时间只从 `f` 来：不用 TSL 的 `time` / `deltaTime`，不用 `Date.now`、`performance.now`、`Math.random`；随机一律 `engine/core/math.js` 的 `mulberry(种子)` 或 TSL `hash`。
 - `render(f)` 只画，不读回、不换渲染目标；宿主负责渲染目标、帧时钟与读回。
@@ -58,14 +58,16 @@ three 只在 `requestAnimationFrame` 回调里推进节点帧号，场景 pass �
 
 宿主给的渲染目标是 sRGB（`colorSpace: SRGBColorSpace`）：作品直接 `renderer.render(scene, camera)` 时，three 在写入时转成 sRGB。后期管线默认在着色器里也转一次 sRGB，叠在一起会亮一截（实测背景 232 → 244），所以 `pipeline()` 统一设 `outputColorTransform = false`。读回的是 sRGB 8 位 RGBA，编码沿用页面渲染器的色彩换算（`engine/render/lib/ffmpeg.mjs` 的 `COLOR.png`、`TAGS`）：有限范围 BT.709 yuv420p，四项色彩标记完整。
 
-### 2.4 依赖与版本并存
+### 2.4 根依赖与离屏可选依赖
 
 | 依赖 | 版本 | 许可 | 用途 |
 |---|---|---|---|
 | `webgpu`（Dawn 官方 Node 绑定） | 0.6.2 | npm 元数据 MIT；包内 LICENSE.md 实际为 BSD-3-Clause，按原文履行义务 | 出片宿主的 GPU 设备 |
-| `three-webgpu`（npm 别名，指向 `three@0.187.0`） | 0.187.0 | MIT | 作品模块的 THREE / TSL |
+| `three`（根依赖） | 0.187.0 | MIT | 页面渲染、WebGPU 预览与离屏出片 |
 
-两项都放 `optionalDependencies`，缺了只影响离屏出片（退出码 3，提示怎么装），不影响现有链路。`three` 仍锁 r170；两版不混用，预览页用自己的 import map 指向 `three-webgpu`。`webgpu` 包解压后约 131 MiB（五个平台的 `dawn.node` 都在包里）。链路上没有 RAEA 与 vork，也不 import `engine/native/`：以后若做「客户提交作品描述与参数、系统自动出片」的线上服务，这条链路不受它们的许可限制。
+页面与离屏共用根目录 `dependencies` 中的 `three@0.187.0`。离屏宿主从同一个包的 `three/webgpu` 和 `three/tsl` 入口加载 `THREE` 和 `TSL`。上表中只有 `webgpu` 属于 `optionalDependencies`，缺少它时 Node 离屏出片会提示安装方法并以退出码 3 退出。在仓库根目录运行 `npm ci --include=optional --ignore-scripts` 可按锁文件装齐依赖。
+
+`webgpu` 包解压后约 131 MiB（五个平台的 `dawn.node` 都在包里）。链路上没有 RAEA 与 vork，也不 import `engine/native/`：以后若做「客户提交作品描述与参数、系统自动出片」的线上服务，这条链路不受它们的许可限制。
 
 ## 3. 单卡并发与读回
 
@@ -199,7 +201,7 @@ TSL 版与现有 GLSL 版在同一量级（KR 6–8 差在 ±15% 内，两边计
 | k = 2、换沸腾拍、断线 0.4、笔压 0.5 | 逐字节相同 |
 | 折痕阈值 0.004、不透明度 0.8、内线 0.4、farScale 0.3、k = 1.5 | PSNR 95.7 dB，最大差 1 级，大差像素 0 |
 
-三组都带有抗锯齿的中间值（有墨的 4147 / 6774 / 6379 个像素里，覆盖率在 8..246 之间的分别是 2698 / 4444 / 6379 个；第三组不透明度 0.8，最浓只有 204，所以全是中间值），不是只对上了「有墨 / 没墨」。负对照：沸腾拍不同、折痕阈值不同都过不了质量门。变异检查：笔画噪声不翻 y，PSNR 11.9 dB；互相穿插时让 ID 小的一侧画，PSNR 31.4 dB；去掉笔压项，PSNR 29.2 dB，测试都变红。`boilSeed` 另有单测与 `engine/look/ink.js` 的同名函数逐帧对拍（不直接 import 它，那个文件顶层会把仓库的 three r170 装进离屏的 r187 进程）。
+三组都带有抗锯齿的中间值（有墨的 4147 / 6774 / 6379 个像素里，覆盖率在 8..246 之间的分别是 2698 / 4444 / 6379 个；第三组不透明度 0.8，最浓只有 204，所以全是中间值），不是只对上了「有墨 / 没墨」。负对照：沸腾拍不同、折痕阈值不同都过不了质量门。变异检查：笔画噪声不翻 y，PSNR 11.9 dB；互相穿插时让 ID 小的一侧画，PSNR 31.4 dB；去掉笔压项，PSNR 29.2 dB，测试都变红。`boilSeed` 另有单测与 `engine/look/ink.js` 的同名函数逐帧对拍。离屏模块使用宿主注入的 `THREE`，避免直接引入页面模块及其顶层依赖。
 
 **坐标约定**：WebGPU 的屏幕坐标是左上角原点，GLSL 的 `gl_FragCoord` 是左下角。边缘检测对翻转对称；笔画的域扭曲噪声按坐标取值，所以笔画那一遍把 y 翻回 GL 约定，这样同一帧同一参数下笔画与 A 路线逐点一致。深度仍是零到一的透视深度（见 7.5）。
 
@@ -254,7 +256,7 @@ TSL 版与现有 GLSL 版在同一量级（KR 6–8 差在 ±15% 内，两边计
 M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头两步：
 
 - **Canvas 2D**（`engine/offscreen/canvas.mjs`，可选依赖 `@napi-rs/canvas` 1.1.1，Skia）：`loadCanvas()` 给 `createCanvas`；`loadFilmFonts(dir)` 读作品的字体子集清单 `fonts.json` 并按字族名注册，返回值与浏览器版 `engine/style/fonts.js` 相同（两边共用 `fontsOf`），缺字同样抛 `GlyphError`。woff2 子集可以直接注册，`letterSpacing` 可用。**字形与 Chrome 不逐像素相同**：同一段片名（Ma Shan Zheng 110 px，`北冥`）墨量差 3%，PSNR 38.1 dB，差 5 级以上的像素 1.7%，全在字形边缘（两边的抗锯齿与字形微调不同）。片名题字的对拍只能到这个量级；QA 的读字与安全区检查用文字框，不受影响。
-- **几何桥**（`engine/offscreen/bridge.mjs`）：`engine/form` 的造型函数顶层 import 了 r170，几何按属性拷进 r187 即可复用（数组共用内存，自定义属性、索引、分组、`userData` 都带过去）。相机工具 `engine/stage/camera.js` 直接操作 r187 的相机就行，不需要桥。所以离屏侧只需要换着色层。
+- **几何桥**（`engine/offscreen/bridge.mjs`）用宿主注入的 `THREE` 重建 `engine/form` 生成的几何（数组共用内存，自定义属性、索引、分组、`userData` 都带过去）。相机工具 `engine/stage/camera.js` 可以直接操作宿主的相机，不需要桥。所以离屏侧只需要换着色层。
 
 ### 7.9 TSL 卡通材质（M3 T2）
 

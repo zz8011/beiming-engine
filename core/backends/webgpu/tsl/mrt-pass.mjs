@@ -57,7 +57,7 @@ export function evaluateInkIdUniform(object, material, lookupObjectId) {
 
 /**
  * 为 THREE.BatchedMesh 构建基于 _indirectTexture 的逻辑实例号节点（vertex -> fragment varying）。
- * 兼容 three-webgpu@0.187.0：batchingIdNode = builder.getDrawIndex() === null ? instanceIndex : drawIndex。
+ * 兼容 three@0.187.0 的 WebGPU 实现，batchingIdNode = builder.getDrawIndex() === null ? instanceIndex : drawIndex。
  */
 export function createBatchedIndirectIdNode(TSL, batchMesh) {
   if (!TSL || !batchMesh?._indirectTexture) {
@@ -78,7 +78,7 @@ export function createBatchedIndirectIdNode(TSL, batchMesh) {
 
 /**
  * 构建单遍 4 附件 MRT 节点（output + inkId + normal + passMask），RT1–RT3 启用 MaterialBlending。
- * 支持通过依赖注入传入真实 three-webgpu 或无 GPU 单测桩。
+ * 宿主可注入 three/webgpu 与 three/tsl，或在无 GPU 单测中传入桩。
  */
 export function createScenePassMrt({ THREE, TSL }, lookupObjectId, { resolveInstanceId = null } = {}) {
   if (!THREE || !TSL) throw new TypeError('createScenePassMrt 需要 { THREE, TSL }');

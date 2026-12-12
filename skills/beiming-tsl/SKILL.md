@@ -32,7 +32,7 @@ metadata:
 ## 管线关键约束（改前自查）
 
 - **确定性**：时间只从整数帧 `f` 来；随机只用 `mulberry(种子)` 或整数种子 TSL 哈希（`noise.js`）；同帧同参数必须逐字节相同。细节与 `stateKey` 语义见 workflow-and-debugging.md 第 2 节。
-- **THREE / TSL 由宿主注入**：作品与 tsl 模块都不 `import 'three'`（仓库 `three` 锁 r170，离屏用 `three-webgpu` r187）；后期管线用宿主给的 `pipeline(outputNode)`，不自己 `new RenderPipeline`。
+- **THREE / TSL 由宿主注入**。页面与离屏共用根依赖 `three@0.187.0`。离屏宿主加载 `three/webgpu` 和 `three/tsl`，作品与 TSL 模块都不自行 `import 'three'`。后期管线用宿主给的 `pipeline(outputNode)`，不自己 `new RenderPipeline`。
 - **组合顺序是画风**：`look.js` 的 ①场景 → ②墨线 → ③雾/bloom/调色 → ④Kuwahara/纸纹/暗角/颗粒 顺序与各模块常数与页面渲染器（`engine/look/`）逐项对应；改了要过金标准与风格基线审批（POLICY 第 6 节），agent 不得自批。
 - **色彩空间纪律**：场景与 grade 在线性 HDR，Kuwahara 与合成在 sRGB 数值空间；输出目标是 sRGB 且管线 `outputColorTransform = false`——自己加 pass 时别再叠一次 sRGB。
 - **不支持就抛错**：BatchedMesh、多材质数组、GLSL-only 钩子等会抛 `unsupported.*`，不静默画错；遇到先改用法，不要绕。

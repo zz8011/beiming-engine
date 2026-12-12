@@ -6,7 +6,7 @@
 | 模块 | 导出 | 依赖 | 摘要 |
 |---|---|---|---|
 | [`engine/offscreen/tsl/bloom.js`](../../../engine/offscreen/tsl/bloom.js) | `createBloom` | `engine/offscreen/tsl/pass.js` | bloom（TSL）：engine/look/bloom.js 的对应——软阈值预滤（4×4 盒）→ 13 抽头下采样 mip 链 → 帐篷上采样逐级混回（radius 决定大光晕的权重）。 |
-| [`engine/offscreen/tsl/color.js`](../../../engine/offscreen/tsl/color.js) | `toColor`、`linVec`、`srgbVec`、`vec3Of` | — | 颜色参数换算（engine/look/params.js 的 r187 版：那份顶层 import 了仓库的 three r170，这里用宿主注入的 THREE）。 |
+| [`engine/offscreen/tsl/color.js`](../../../engine/offscreen/tsl/color.js) | `toColor`、`linVec`、`srgbVec`、`vec3Of` | — | 颜色参数换算（沿用 engine/look/params.js 的换算规则，使用宿主注入的 THREE）。 |
 | [`engine/offscreen/tsl/compose.js`](../../../engine/offscreen/tsl/compose.js) | `createCompose` | `engine/offscreen/tsl/noise.js`、`engine/offscreen/tsl/pass.js`、`engine/offscreen/tsl/color.js` | 最终合成（TSL）：engine/look/compose.js 的对应——叠墨线 → 纸纹（支持 anchor 跟移与 refHeight 面积取样）→ 暗角 → 颗粒，输出 sRGB 数值。 |
 | [`engine/offscreen/tsl/debug.js`](../../../engine/offscreen/tsl/debug.js) | `createDebugView`、`DEBUG_VIEWS` | — | 后期调试视图（TSL）：engine/look/debug.js 的对应——把中间缓冲画到输出看。 |
 | [`engine/offscreen/tsl/fog.js`](../../../engine/offscreen/tsl/fog.js) | `fogUniforms`、`setFog`、`fogNodes`、`createFog` | `engine/offscreen/tsl/color.js`、`engine/offscreen/tsl/pass.js` | 空气透视雾（TSL）：engine/look/fog.js 的对应。 |

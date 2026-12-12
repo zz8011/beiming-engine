@@ -1,4 +1,4 @@
-// 卡通材质对拍用的场景：THREE 与材质族工厂由调用方传入（GLSL 参考页用 r170 + engine/shade/toon.js，TSL 夹具用 r187 + engine/offscreen/tsl/toon.js），
+// 卡通材质对拍用的场景：调用方注入同一根依赖的 THREE 与各自的材质族工厂（GLSL 参考页用 engine/shade/toon.js，TSL 夹具用 engine/offscreen/tsl/toon.js），
 // 两边建出同一个场景、同一份材质参数。覆盖：显式三档色 / 乘法色调、交界线噪声、两层边缘光（含 rimCore 亮芯与撕边）、补光、天空冷光、墨色、
 // 背光面与掠射角；斑块表面层（锈斑带斑心、藻斑、小斑点）；材质钩子 fragmentBase / fragmentAlbedo（顶点属性、墨线时钟、fwidth），
 // GLSL 字符串与 TSL 函数写在同一份 opts 里，两边各取自己那份（TSL 为 null 时是 GLSL 侧）。layers 由调用方给各自版本的 patchLayer()。环境光两边都不该进卡通合成。opts.shadow = true 时主光投影、地面接影（TSL 侧另由夹具挂 useR170Shadow）。

@@ -23,7 +23,7 @@ npm run env:doctor -- --route a
 | 组件 | 要求 | 怎么锁定 | doctor 检查项 |
 |---|---|---|---|
 | Node.js | `>= 22.0.0`，推荐 24 | `.nvmrc`（24）；`package.json` 的 `engines` | `node.version` |
-| npm 依赖 | three 0.170.0、gsap 3.15.1、playwright-core 1.63.0 | `package-lock.json`，`npm ci` 安装 | `npm.lock`、`playwright.core` |
+| npm 依赖 | 页面与离屏共用根依赖 `three@0.187.0`、gsap 3.15.1、playwright-core 1.63.0 | `package-lock.json`，`npm ci` 安装 | `npm.lock`、`playwright.core` |
 | 无头浏览器 | chromium-headless-shell r1243（153.0.8010.12） | playwright-core 1.63.0 自带的版本表；setup 用仓库里的 playwright-core 安装 | `browser.headless-shell`、`browser.launch`、`gpu.renderer` |
 | FFmpeg 与 ffprobe | 7 以上；必须有 libx264、aac 编码器，loudnorm、ebur128、apad、aresample、scale、format、fps、noise 滤镜，mp4 封装，concat 与 image2pipe 读入 | 系统安装（各平台命令见下文） | `ffmpeg.version`、`ffmpeg.components`、`ffprobe.version` |
 | Python | 3.12 | `.python-version`；`requirements.in` → `requirements.lock`（macOS arm64、Windows x64、Linux x64，带哈希，只用二进制轮子） | `python.interpreter`、`python.packages` |

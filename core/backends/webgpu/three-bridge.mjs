@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 
 // RawMesh <-> THREE.BufferGeometry 边界桥接：
-// 唯一允许把纯同构 core/media/geom/raw-mesh.mjs 与 three-webgpu BufferGeometry 互转的后端层模块（严格遵守 core/backends -> core/media DAG）。
+// 唯一允许把纯同构 core/media/geom/raw-mesh.mjs 与宿主注入的 THREE.BufferGeometry 互转的后端层模块（严格遵守 core/backends -> core/media DAG）。
 
 import { createRawMesh, validateRawMesh } from '../../media/geom/raw-mesh.mjs';
 
