@@ -706,7 +706,8 @@ DYNAMIC_ANY = re.compile(r'''(?<![\w$.])import\s*\(''')
 URL_META = re.compile(r'''new\s+URL\s*\(\s*(["'`])([^"'`]*)\1\s*,\s*import\.meta\.url\s*\)''')
 
 BARE = [('three/addons/', 'vendor/three/addons/'), ('@engine/', 'engine/'), ('@film/', 'src/')]
-IMPORTMAP = {'three': './vendor/three/three.module.min.js', 'three/addons/': './vendor/three/addons/',
+THREE_ENTRY = 'vendor/three/three.module.js'
+IMPORTMAP = {'three': './' + THREE_ENTRY, 'three/addons/': './vendor/three/addons/',
              '@engine/': './engine/', '@film/': './src/'}
 
 
@@ -724,8 +725,8 @@ class Graph:
         self.unresolved: list[str] = []
 
     def source_of(self, rel: str) -> Path | None:
-        if rel == 'vendor/three/three.module.min.js':
-            return NODE / 'three' / 'build' / 'three.module.min.js'
+        if rel in (THREE_ENTRY, 'vendor/three/three.core.js'):
+            return NODE / 'three' / 'build' / posixpath.basename(rel)
         if rel.startswith('vendor/three/addons/'):
             return NODE / 'three' / 'examples' / 'jsm' / rel[len('vendor/three/addons/'):]
         if rel.startswith(('engine/', 'src/', 'fonts/', 'films/beiming-10s/src/')):
@@ -744,7 +745,7 @@ class Graph:
             rel = posixpath.normpath(posixpath.join(posixpath.dirname(base_rel), clean))
         elif clean == 'three':
             self.bare_used.add('three')
-            rel = 'vendor/three/three.module.min.js'
+            rel = THREE_ENTRY
         else:
             for prefix, target in BARE:
                 if clean.startswith(prefix):

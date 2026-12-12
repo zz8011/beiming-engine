@@ -37,3 +37,28 @@ print(json.dumps([rel for rel, _ in module.site_files(site)]))
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').at(-1)), ['index.html']);
 });
+
+test('站点 importmap 与模块图一致，three 入口及其相对依赖逐字节打包', t => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-site-three-'));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const script = String.raw`
+import runpy
+import sys
+from pathlib import Path
+showcase = runpy.run_path(sys.argv[1])
+site = showcase['DEFAULT_SITE']
+log = showcase['Log']()
+graph = showcase['Graph'](Path(sys.argv[2]), site, log)
+graph.scan("import * as THREE from 'three';", 'js/stage.js')
+showcase['check_importmap'](showcase['scan_page'](site / 'index.html'), graph, log)
+log.check('解析模块依赖')
+`;
+  const result = spawnSync(process.execPath, ['tools/env/py.mjs', '-I', '-c', script, 'tools/build-showcase.py', out], {
+    cwd: ROOT, encoding: 'utf8', timeout: 60_000,
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  for (const file of ['three.module.js', 'three.core.js']) {
+    const source = fs.readFileSync(path.join(ROOT, 'node_modules/three/build', file));
+    assert.ok(source.equals(fs.readFileSync(path.join(out, 'vendor/three', file))), file);
+  }
+});
