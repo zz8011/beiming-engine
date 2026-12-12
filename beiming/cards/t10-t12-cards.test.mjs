@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SchemaRegistry } from '../../core/kernel/schema.mjs';
-import { Quaternion, Vector3 } from 'three-webgpu';
+import { Quaternion, Vector3 } from 'three';
 import { checkScene } from '../calib/check.mjs';
 import { resolveCalibScene } from '../calib/index.mjs';
 import cardSchema from '../kernel/contracts/card-file/schema/card.schema.json' with { type: 'json' };

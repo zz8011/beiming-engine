@@ -441,10 +441,12 @@ test('setup --dry-run --json 保留 schema v1 的 data.node 顶层锁定版本',
   assert.equal(schemaVersion, 1);
   assert.deepEqual(data.node, { three: lock.packages['node_modules/three'].version,
     'playwright-core': lock.packages['node_modules/playwright-core'].version });
-  assert.ok(['root', 'isolated'].includes(data.nodeRuntime.mode));
+  assert.equal(data.nodeRuntime.mode, 'isolated');
+  assert.deepEqual(data.nodeRuntime.versions, data.node);
+  assert.ok(data.nodeRuntime.problems.some(problem => problem.includes('three')));
 });
 
-test('setup 真建一次：只复制锁里的文件、链接根 node_modules、写转发小脚本；不碰 vendor 与家目录', { skip: pyOk ? false : '没有设 PYTHON / BEIMING_PY（要带 numpy、scipy、soundfile）' }, () => {
+test('setup 真建一次：只复制锁里的文件、按历史快照隔离安装 node_modules、写转发小脚本；不碰 vendor 与家目录', { skip: pyOk ? false : '没有设 PYTHON / BEIMING_PY（要带 numpy、scipy、soundfile）' }, () => {
   const d = tmp(), out = path.join(d, 'rt'), home = path.join(d, 'home');
   fs.mkdirSync(home);
   const vendorBefore = spawnSync('git', ['status', '--porcelain', '--', 'cases/vendor'], { cwd: ROOT, encoding: 'utf8', maxBuffer: Infinity }).stdout;
@@ -457,7 +459,13 @@ test('setup 真建一次：只复制锁里的文件、链接根 node_modules、�
   assert.equal(rt.commit, lock.commit);
   assert.equal(rt.files, lock.files.length);
   for (const f of lock.files.slice(0, 50)) assert.equal(fs.statSync(path.join(out, f.path)).size, f.size, f.path);
-  assert.ok(fs.existsSync(path.join(out, 'node_modules', 'playwright-core', 'package.json')), 'node_modules 链接没有指到仓库根');
+  assert.equal(rt.node.mode, 'isolated');
+  assert.ok(fs.lstatSync(path.join(out, 'node_modules')).isDirectory());
+  assert.deepEqual(inspectIsolatedInstall(out, rt.node.lockSha256), rt.node.integrity);
+  for (const name of ['three', 'playwright-core']) {
+    const installed = JSON.parse(fs.readFileSync(path.join(out, 'node_modules', name, 'package.json')));
+    assert.equal(installed.version, e.data.node[name]);
+  }
   assert.match(fs.readFileSync(path.join(out, '.venv', 'bin', 'python'), 'utf8'), /^#!\/bin\/sh\n# c-runtime/);
   assert.deepEqual(fs.readdirSync(home), [], '家目录里不该多出任何东西');
   assert.equal(spawnSync('git', ['status', '--porcelain', '--', 'cases/vendor'], { cwd: ROOT, encoding: 'utf8', maxBuffer: Infinity }).stdout, vendorBefore);
@@ -537,13 +545,19 @@ function fakeRestore(script) {
   const d = tmp(), rt = path.join(d, 'rt'), film = path.join(d, 'film');
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'cases/vendor/lock.json'), 'utf8')).repositories.find(x => x.name === 'lemo-opuscar');
   copyLockedFiles(path.join(ROOT, 'cases/vendor/lemo-opuscar'), rt, lock.files);
-  const rootNm = path.join(ROOT, 'node_modules');
-  if (fs.existsSync(rootNm)) fs.symlinkSync(rootNm, path.join(rt, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { want, lockSha256 } = nodeModulesPlan(lock, rt);
+  for (const [name, version] of Object.entries(want)) {
+    const pkg = path.join(rt, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version }));
+    fs.writeFileSync(path.join(pkg, 'index.js'), 'module.exports = {};');
+  }
   fs.mkdirSync(film, { recursive: true });
   fs.writeFileSync(path.join(rt, 'runtime.json'), JSON.stringify({
     commit: lock.commit,
     manifest: manifestOfFiles(lock.files),
     files: lock.files.length,
+    node: { mode: 'isolated', lockSha256, integrity: inspectIsolatedInstall(rt, lockSha256) },
     python: { executable: process.execPath, version: 'x' },
   }));
   fs.writeFileSync(path.join(film, 'ARCHIVE-RESTORED.json'), JSON.stringify({ case: 'style-02-watercolor', sourceOnly: false }));

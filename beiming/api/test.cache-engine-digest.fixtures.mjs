@@ -56,7 +56,8 @@ function makeEngineRoot(name) {
   writeText(dir, 'beiming/host/page/runtime.js', 'export const PAGE_HOST = 1;\n');
   writeText(dir, 'beiming/sources/blender/worker.py', 'BLENDER_WORKER = 1\n');
   writeText(dir, 'beiming/sources/blender/runtime.py', 'BLENDER_RUNTIME = 1\n');
-  writeText(dir, 'node_modules/three-webgpu/build/three.module.js', 'export const REVISION = "187";\n');
+  writeText(dir, 'node_modules/three/build/three.module.js', 'export { REVISION } from "./three.core.js";\n');
+  writeText(dir, 'node_modules/three/build/three.core.js', 'export const REVISION = "187";\n');
   writeText(dir, 'beiming/cards/two-d/overlay-title/card.json', JSON.stringify({ id: 'overlay.title', version: '1.0.0' }));
   writeText(dir, 'beiming/cards/two-d/overlay-title/three.js', 'export const TITLE_CARD = 1;\n');
   writeText(dir, 'beiming/cards/two-d/overlay-title/selftest.test.mjs', 'export const TEST_ONLY = 1;\n');

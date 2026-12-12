@@ -1,8 +1,8 @@
 // shade.px-lod（core:raster / WebGPURenderer + TSL）单测：与 three.js 数学同口径、纯 TSL dFdx/dFdy/fwidth 节点构建、负对照与真实 WebGPU 渲染验证。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
-import * as TSL from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import {
   computePxK as computePxKLegacy,
   evaluatePxLod as evaluatePxLodLegacy,

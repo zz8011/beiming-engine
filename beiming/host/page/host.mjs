@@ -19,7 +19,7 @@ import { startFrameHttpServer } from '../../../core/backends/page/http-server.mj
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 // 页面只拿得到这两处：本系统的代码，和 0.187.0 的 three；另外只读放行仓库锁定的字体子集（fonts/ 下的 woff2，以及 routes/c-style/fonts/ 下的 woff2 与 fonts.json，许可和脚本拿不到）
-const SERVED = ['beiming/', 'node_modules/three-webgpu/build/'];
+const SERVED = ['beiming/', 'node_modules/three/build/'];
 // core/kernel/ 共享数学核挂载点：只放行 .js/.mjs，符号链接与扩展名照旧过 realpathSync.native 校验
 const KERNEL = 'core/kernel/';
 const FRAME_WIRE = 'core/backends/page/frame-wire.mjs';
@@ -31,7 +31,7 @@ const FONTS = 'fonts/', TITLE_FONTS = 'routes/c-style/fonts/';
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.woff2': 'font/woff2' };
 // 带错误码的错在页面里换成普通对象再过来：错误码过不了页面和 node 之间的序列化
 const PAGE = `<!doctype html><meta charset="utf-8">
-<script type="importmap">{ "imports": { "three": "/node_modules/three-webgpu/build/three.module.js" } }</script>
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.js" } }</script>
 <script type="module">
 import { openSession } from '/beiming/host/page/runtime.js';
 window.__open = async (cfg) => {

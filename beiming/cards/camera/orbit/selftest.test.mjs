@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Quaternion, Vector3 } from 'three-webgpu';
+import { Quaternion, Vector3 } from 'three';
 import { evaluate } from './evaluate.mjs';
 
 const p = { target: [1, 2, -3], distance: 4, startAzimuthDeg: 27, elevationDeg: 19, fovYDeg: 53 };
@@ -35,7 +35,7 @@ test('camera.orbit：直接调用拒收未声明参数、不合法时刻、稀�
   let calls = 0;
   const trap = () => { calls++; throw Error('不该调用'); };
   const proxy = new Proxy({}, { get: trap, ownKeys: trap, getPrototypeOf: trap, getOwnPropertyDescriptor: trap });
-  for (const invalid of [proxy, { target: proxy }, { target: [1, , 3] }, { target: [1, 2, NaN] }, { get distance() { return trap(); } },
+  for (const invalid of [proxy, { target: proxy }, { target: [1].concat(Array(1), 3) }, { target: [1, 2, NaN] }, { get distance() { return trap(); } },
     { fovYDeg: Infinity }, { frames: 1.5 }, { distance: 0 }, { unknown: true }]) {
     assert.throws(() => evaluate({}, invalid, 1, 0), { code: 'usage.bad-argument' });
   }

@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import * as THREE from 'three/webgpu';
 import test from 'node:test';
 import { probeOffscreenGpu } from '../../../../../core/backends/webgpu/host.mjs';
 import * as original from '../../../particle/soft/three.js';
 import { computeSoftDepthFade, create, linearizeDeviceDepth } from './raster.mjs';
 
-// Resolve the public entry point within the same pinned Three package as the offscreen host.
-const THREE = createRequire(import.meta.resolve('three-webgpu'))('three/webgpu');
 const invalid = { code: 'usage.bad-argument' };
 
 test('device depth round trips through WebGPU projections, including both clipping planes', () => {

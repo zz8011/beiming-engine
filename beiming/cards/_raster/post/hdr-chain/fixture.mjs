@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { clearTimeout, setTimeout } from 'node:timers';
-import * as THREE from 'three-webgpu/webgpu';
+import * as THREE from 'three/webgpu';
 import { probeOffscreenGpu } from '../../../../../core/backends/webgpu/host.mjs';
 
 export { THREE };

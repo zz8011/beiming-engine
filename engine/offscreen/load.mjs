@@ -2,10 +2,9 @@
 //   loadGpu() → Promise<{ THREE, TSL }>
 //     首次调用前按 WP1.3 规范配置驱动级着色器磁盘缓存（落入仓库 .cache/offscreen-shader-cache，尊重用户已有环境变量）；
 //     把 Dawn 的全局（navigator.gpu、GPUBufferUsage、GPUTextureUsage 等）装进 globalThis，之后返回同一份。
-//     缺 webgpu 或 three-webgpu 时抛 CliError('env.offscreen-deps')（退出码 3）。
+//     缺 webgpu 时抛 CliError('env.offscreen-deps')（退出码 3）。
 //   configureShaderCacheEnv(env?, opts?) → { enabled, dir, nvidiaPath, mesaPath, reason }
 //     纯配置函数：必须在 import('webgpu') 触发 Vulkan/GL 驱动加载前调用；目录不可写时静默降级，不阻断渲染。
-// three 仍锁 r170（旧作品与页面渲染器用）；这里用别名包 three-webgpu（= three@0.187.0）取 r187，两版不混用。
 // 这条链路只用宽松许可组件：不 import engine/native/，不读 RAEA_BIN、BNE_RT_BIN（决定 D12）。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -64,14 +63,13 @@ let loaded = null;
 export async function loadGpu() {
   if (loaded) return loaded;
   configureShaderCacheEnv();
-  let dawn, THREE, TSL;
+  const [THREE, TSL] = await Promise.all([import('three/webgpu'), import('three/tsl')]);
+  let dawn;
   try {
     dawn = await import('webgpu');
-    THREE = await import('three-webgpu/webgpu');
-    TSL = await import('three-webgpu/tsl');
   } catch (e) {
     throw new CliError('env.offscreen-deps', `加载不了离屏出片的依赖（${String(e?.message ?? e).split('\n')[0]}）`, {
-      hint: '在仓库根运行 npm install --include=optional --ignore-scripts（需要可选依赖 webgpu 与 three-webgpu）',
+      hint: '在仓库根运行 npm install --include=optional --ignore-scripts（需要可选依赖 webgpu）',
     });
   }
   Object.assign(globalThis, dawn.globals);

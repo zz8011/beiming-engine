@@ -5,6 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { diffRgba, meetsGate } from '../../engine/offscreen/diff.mjs';
 import { startReference, PAGE_B64 } from './glsl-reference.mjs';
 
@@ -149,15 +151,7 @@ test('MSAA：msaa = 4 能出画面，与 msaa = 0 只在边缘上不同（深度
   assert.ok(d.maxDelta > 0, 'msaa 4 应该真的改变了边缘（否则没生效）');
 });
 
-async function loadTslMock(t) {
-  let THREE, TSL;
-  try {
-    THREE = await import('three-webgpu/webgpu');
-    TSL = await import('three-webgpu/tsl');
-  } catch (e) {
-    t.skip(`缺少 three-webgpu 可选依赖：${e.message}`);
-    return null;
-  }
+function makeTslMock() {
   const makeHarness = () => {
     const uniforms = [];
     const spyTSL = new Proxy(TSL, {
@@ -208,9 +202,8 @@ function locateSeeds(look, uniforms, scene, camera) {
   return { grainSeed: grainNodes[0], boilSeed: boilNodes[0] };
 }
 
-test('帧率绑在各自的 look 实例上：不写按 24，bindFps(30) 后颗粒在 t=1/30 按 30 算种子；显式 fps 优先，进程全局帧率不影响', async t => {
-  const env = await loadTslMock(t);
-  if (!env) return;
+test('帧率绑在各自的 look 实例上：不写按 24，bindFps(30) 后颗粒在 t=1/30 按 30 算种子；显式 fps 优先，进程全局帧率不影响', async () => {
+  const env = makeTslMock();
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const { filmFps, setFilmFps } = await import('../../engine/core/clock.js');
   const prevFps = filmFps();
@@ -248,9 +241,8 @@ test('帧率绑在各自的 look 实例上：不写按 24，bindFps(30) 后颗�
   }
 });
 
-test('帧率绑在各自的 look 实例上：bindFps(30) 后墨线 boilHold=2 在 t=4/30 与 t=6/30 按 30 算种子，显式 fps 优先', async t => {
-  const env = await loadTslMock(t);
-  if (!env) return;
+test('帧率绑在各自的 look 实例上：bindFps(30) 后墨线 boilHold=2 在 t=4/30 与 t=6/30 按 30 算种子，显式 fps 优先', async () => {
+  const env = makeTslMock();
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const { filmFps, setFilmFps } = await import('../../engine/core/clock.js');
   const prevFps = filmFps();
@@ -292,8 +284,7 @@ test('帧率绑在各自的 look 实例上：bindFps(30) 后墨线 boilHold=2 �
 });
 
 test('混合帧率同批出片：24 fps 作品同一帧的颗粒种子，单独渲与同一进程里再建一部 30 fps 作品之后渲相同；30 fps 作品按自己的帧率', async t => {
-  const env = await loadTslMock(t);
-  if (!env) return;
+  const env = makeTslMock();
   let createFilm;
   try {
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
@@ -339,8 +330,7 @@ test('混合帧率同批出片：24 fps 作品同一帧的颗粒种子，单独�
 });
 
 test('混合帧率同批出片：镜头里省略帧率的 heldTime(f, n) 不随同一进程里另一部帧率不同的作品变化', { todo: '省略帧率时读的是进程全局帧率，后建的作品会改掉它；要改时钟模块的取值方式，待单独的修复合入' }, async t => {
-  const env = await loadTslMock(t);
-  if (!env) return;
+  const env = makeTslMock();
   let createFilm;
   try {
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
@@ -375,9 +365,8 @@ test('混合帧率同批出片：镜头里省略帧率的 heldTime(f, n) 不随�
   }
 });
 
-test('未支持的 stage 显式抛 unsupported.look，关闭状态不误报', async t => {
-  const env = await loadTslMock(t);
-  if (!env) return;
+test('未支持的 stage 显式抛 unsupported.look，关闭状态不误报', async () => {
+  const env = makeTslMock();
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const h = env.makeHarness();
   const look = createLook(h, { width: 32, height: 18, ss: 1 });
@@ -411,9 +400,8 @@ test('未支持的 stage 显式抛 unsupported.look，关闭状态不误报', as
   }
 });
 
-test('未支持的各向异性 Kuwahara（kuwahara.anisotropy）显式抛 unsupported.look，各向同性与关闭态不误报', async t => {
-  const env = await loadTslMock(t);
-  if (!env) return;
+test('未支持的各向异性 Kuwahara（kuwahara.anisotropy）显式抛 unsupported.look，各向同性与关闭态不误报', async () => {
+  const env = makeTslMock();
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const h = env.makeHarness();
   const look = createLook(h, { width: 32, height: 18, ss: 1 });

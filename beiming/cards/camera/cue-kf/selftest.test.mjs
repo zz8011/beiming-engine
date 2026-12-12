@@ -1,7 +1,7 @@
 // 原创的两句旁白和一张无素材的平面。所有时刻均为帧号，测试不读私有文件，也不依赖 GPU。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PerspectiveCamera, Vector3 } from 'three-webgpu';
+import { PerspectiveCamera, Vector3 } from 'three';
 import { evaluate as narration } from '../../time/narration/evaluate.mjs';
 import { evaluate } from './evaluate.mjs';
 

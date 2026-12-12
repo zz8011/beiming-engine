@@ -1,8 +1,8 @@
 // TSL Node Hook 机制自测：幂等挂接、身份句柄防误删、重入保护、有序链式合成、卸载精确还原、原子回滚与 WebGPURenderer 实测。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
-import { float, normalLocal, positionLocal, vec3 } from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import { float, normalLocal, positionLocal, vec3 } from 'three/tsl';
 import {
   SUPPORTED_NODE_SLOTS,
   attachNodeHook,
@@ -51,10 +51,8 @@ async function tryCreateWebGpuContext(width = 4, height = 4, timeoutMs = 5000) {
   let deviceTimedOut = false;
   const devicePromise = adapter.requestDevice();
   devicePromise.then((lateDev) => {
-    if (deviceTimedOut) {
-      try { lateDev?.destroy(); } catch {}
-    }
-  }, () => {});
+    if (deviceTimedOut) lateDev?.destroy();
+  }).catch(() => {});
   let device;
   try {
     device = await withTimeout(devicePromise, timeoutMs, 'requestDevice');
@@ -85,17 +83,16 @@ async function tryCreateWebGpuContext(width = 4, height = 4, timeoutMs = 5000) {
         try {
           await withTimeout(renderer.dispose(), timeoutMs, 'renderer.dispose');
         } finally {
-          try { device.destroy(); } catch {}
-          globalThis.self = prevSelf;
+          try { device.destroy(); } finally { globalThis.self = prevSelf; }
         }
       },
     };
   } catch (err) {
-    if (initialized) {
-      try { await withTimeout(renderer.dispose(), 1000, 'renderer.dispose'); } catch {}
+    try {
+      if (initialized) await withTimeout(renderer.dispose(), 1000, 'renderer.dispose');
+    } finally {
+      try { device.destroy(); } finally { globalThis.self = prevSelf; }
     }
-    try { device.destroy(); } catch {}
-    globalThis.self = prevSelf;
     throw err;
   }
 }

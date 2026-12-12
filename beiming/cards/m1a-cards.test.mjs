@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { getList } from '../host/page/cards-probe.shot.js';
 import { loadCards, startSource } from '../host/page/host.mjs';
 import { readObservation } from '../kernel/conformance/fixtures/observe.js';

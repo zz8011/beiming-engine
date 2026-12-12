@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createWebGpuRenderBackend, isCompiledShotPlan, parseFpsNumber } from './webgpu/backend.mjs';
 import { createAuxPass } from './webgpu/aov.mjs';
-import * as THREE from 'three-webgpu/webgpu';
+import * as THREE from 'three/webgpu';
 
 test('辅助层材质替换中途抛错后已替换的网格恢复原材质', async () => {
   const scene = new THREE.Scene();

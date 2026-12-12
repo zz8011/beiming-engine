@@ -1,6 +1,6 @@
 // TSL Node Hook 注册器：面向 Three.js WebGPURenderer / NodeMaterial 的幂等、可组合、可卸载节点挂钩机制。
 // 零 GLSL 字符串替换，不触碰 material.onBeforeCompile。
-import * as DefaultTHREE from 'three-webgpu/webgpu';
+import * as DefaultTHREE from 'three/webgpu';
 
 export const PINNED_THREE_VERSION = '0.187.0';
 

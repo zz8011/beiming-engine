@@ -38,12 +38,12 @@ function buildCompareHarnessHtml() {
 <script type="importmap">{"imports":{
   "three":"/node_modules/three/build/three.module.js",
   "three/addons/":"/node_modules/three/examples/jsm/",
-  "three-webgpu/webgpu":"/node_modules/three-webgpu/build/three.webgpu.js",
-  "three-webgpu/tsl":"/node_modules/three-webgpu/build/three.tsl.js"
+  "three/webgpu":"/node_modules/three/build/three.webgpu.js",
+  "three/tsl":"/node_modules/three/build/three.tsl.js"
 }}</script></head><body>
 <script type="module">
-import * as THREE from 'three-webgpu/webgpu';
-import * as TSL from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 
 const params = new URLSearchParams(location.search);
 const workParam = params.get('work') || '';

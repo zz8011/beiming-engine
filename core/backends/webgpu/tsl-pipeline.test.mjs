@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
-import * as TSL from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { flatBackdropOutput } from './tsl/backdrop.mjs';
 import {
   computeInkPadRadius,
@@ -59,7 +59,7 @@ test('E4-2: 单遍 28 B/sample MRT、MATERIAL_FLAGS 与 RT1-RT3 MaterialBlending
   assert.deepEqual(evaluatePassMaskWeights(skipInkMat), [1, 0, 0]);
   assert.deepEqual(evaluatePassMaskWeights(solidMat), [0, 1, 1]);
 
-  // 真实 three-webgpu@0.187 校验 BlendMode(MaterialBlending) 与 4 附件布局
+  // 真实 three@0.187 校验 BlendMode(MaterialBlending) 与 4 附件布局
   const mrtNode = createScenePassMrt({ THREE, TSL }, () => ({ baseId: 1, perInstance: 0, widthMul: 1, alpha: 1 }));
   const normalAlpha = mrtNode.get('normal').nodes.at(-1);
   assert.equal(normalAlpha.op, '*');

@@ -1,7 +1,7 @@
 // light.emit-pool（core:raster / WebGPURenderer）单测：与 three.js 同口径校验、多槽点光池分配/回收/上限边界、负对照与真实 WebGPU 渲染验证。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
+import * as THREE from 'three/webgpu';
 import { evaluate, poolEmitters } from '../../../lighting/emit-pool/index.mjs';
 import { create as createLegacy } from '../../../lighting/emit-pool/three.js';
 import {

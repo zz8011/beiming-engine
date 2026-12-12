@@ -689,7 +689,7 @@ const video = {
     return ctx.hashJson({
       step: 'video-offscreen@2', trees: pageTrees(ctx), offscreen: ctx.hashTree(path.resolve(R('.'), '../offscreen')), args: offscreenArgs(ctx).slice(2),
       encode: { mode: picked.mode, encoder: picked.encoder, pixFmt: picked.pixFmt, profile: picked.profile },
-      deps: ['webgpu', 'three-webgpu', '@napi-rs/canvas'].map(d => { try { return JSON.parse(fs.readFileSync(path.resolve(R('.'), `../../node_modules/${d}/package.json`), 'utf8')).version; } catch { return null; } }),
+      deps: ['webgpu', 'three', '@napi-rs/canvas'].map(d => { try { return JSON.parse(fs.readFileSync(path.resolve(R('.'), `../../node_modules/${d}/package.json`), 'utf8')).version; } catch { return null; } }),
       platform: `${process.platform}-${process.arch}`,
     });
   },

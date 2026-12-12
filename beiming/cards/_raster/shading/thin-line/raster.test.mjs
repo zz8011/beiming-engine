@@ -1,8 +1,8 @@
 // shade.thin-line（core:raster / WebGPURenderer + TSL）单测：1D 能量守恒同口径、纯 TSL 屏空间细线节点材质、负对照与真实 WebGPU 渲染验证。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
-import * as TSL from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { evaluateThinLine as evaluateThinLineLegacy } from '../../../shading/thin-line/three.js';
 import {
   create,

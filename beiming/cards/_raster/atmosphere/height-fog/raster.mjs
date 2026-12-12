@@ -1,7 +1,7 @@
 // atmo.height-fog（TSL 光栅实现）：纯 three/tsl 解析指数高度雾与太阳内散射，挂载至 scene.fogNode。
 // 零 GLSL 字符串拼接，数学口径与 atmo.height-fog/three.js 一致，并在对数域计算光学厚度与混色权重，杜绝负高度/俯拍 f32 溢出与 NaN。
-import * as DefaultTHREE from 'three-webgpu/webgpu';
-import * as DefaultTSL from 'three-webgpu/tsl';
+import * as DefaultTHREE from 'three/webgpu';
+import * as DefaultTSL from 'three/tsl';
 
 export const DEFAULT_FOG_PARAMS = Object.freeze({
   heightScale: 28.0,

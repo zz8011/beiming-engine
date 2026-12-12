@@ -6,7 +6,7 @@
 //   node engine/offscreen/cli.mjs probe  <作品.mjs> [--size 1920x1080] [--fps 24] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs daemon  [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]
-// 退出码：0 · 1 渲染或编码失败 · 2 用法错误 · 3 缺可选依赖（webgpu、three-webgpu）· 4 契约或成片帧数不符 · 5 资源忙。
+// 退出码：0 · 1 渲染或编码失败 · 2 用法错误 · 3 缺可选依赖（webgpu）· 4 契约或成片帧数不符 · 5 资源忙。
 // 计时用 process.hrtime（这个文件在确定性扫描的范围里，渲染路径之外也不用 performance.now）。
 // render / stills 的 --usage <文件>：显卡秒计量文件（口径与计量器在 engine/render/lib/usage.mjs，这一个进程算一路），停止与定稿见 coldRun。
 // 父进程经 IPC 发 { type: 'stop' } 时按 SIGTERM 收尾（Windows 上没有能让对方收尾的信号）。
@@ -166,7 +166,7 @@ export const command = defineCommand({
     '  offscreen profile <作品.mjs>：GPU 时间戳把每帧切成主场景、墨线各遍、雾、辉光、调色、Kuwahara、纸纹、合成等段，报各段中位数与占比；先把这些帧整遍渲一次预热，这段计时不含读回。接着逐帧串行量出片链：渲染、读回、管道写入加 FFmpeg 收帧、编码器本身（编码参数同 render 的 --mode/--encoder/--pix-fmt），报每帧各段与「读回 + 管道写入加收帧」的占比，要 ≥ 2 帧；不写盘',
     '  offscreen batch  <清单.json | 作品.mjs…>：单进程共用一个 GPUDevice 并发调度多作业（含编码限流与故障隔离）',
     '  offscreen daemon：启动或管理常驻渲染守护进程（本机 IPC：类 Unix 为私有 0700 目录里的 0600 socket，Windows 为命名管道且只有系统默认访问控制；复用 GPUDevice 与作品缓存，客户端用 --daemon 显式接入；改了 engine/ 要重启守护进程）',
-    '  需要可选依赖 webgpu 与 three-webgpu（npm install --include=optional --ignore-scripts）',
+    '  需要可选依赖 webgpu（npm install --include=optional --ignore-scripts）',
   ],
   positionals: [
     { name: 'sub', label: '<render|stills|probe|profile|batch|daemon>', describe: '子命令', required: true },

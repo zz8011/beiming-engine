@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { launchBrowser } from '../host/page/gpu.mjs';
 import { startServer } from '../host/page/host.mjs';
 import { checkArchitecture } from '../kernel/guard.mjs';

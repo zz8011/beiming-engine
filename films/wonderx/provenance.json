@@ -35,14 +35,14 @@
       "notes": "100% 确定性实时 WebGL2 渲染（零 Math.random/Date.now 渲染依赖），含 30,000 实例 GPU 形变与单一几何体四着色器 0.0 px 配准。"
     },
     {
-      "name": "Three.js 0.170.0 渲染运行时",
+      "name": "Three.js 0.187.0 渲染运行时",
       "category": "runtime",
       "license": "MIT",
-      "copyright": "Copyright © 2010-2024 three.js authors",
-      "licenseFile": "three-0.170.0-LICENSE",
-      "licenseSha256": "4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454",
+      "copyright": "Copyright © 2010-2026 three.js authors",
+      "licenseFile": "three-0.187.0-LICENSE",
+      "licenseSha256": "8b378ebe60e2fe500158cb0ac71cb5e8b7d92953c2abcc63a0eb90499653b5bc",
       "commercialUse": "允许商用（随包内嵌完整 MIT LICENSE）",
-      "source": "node_modules/three (v0.170.0)",
+      "source": "node_modules/three (v0.187.0)",
       "notes": "经 Vite/esbuild 本地离线打包进单文件 HTML，零 CDN 外链；作品目录开发入口通过 import map 映射 three 与 three/addons/。"
     },
     {

@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { createCardRegistry, resolveParams, scanCardLeaks, validateCard } from './index.mjs';
 import { dataValidators } from './sweep-schema.mjs';
 import {

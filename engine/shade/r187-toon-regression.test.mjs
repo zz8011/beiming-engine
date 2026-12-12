@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
 import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, sameGoldenFrames, reportMarkdown, regionState, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
 import { createServer, resolveRequest } from '../render/lib/server.mjs';
-import { loadReference } from '../../tools/baseline/regression-reference.mjs';
+import { frozenShadowChunk, loadReference } from '../../tools/baseline/regression-reference.mjs';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
 import { inject, quantizeShadow } from './patch.js';
 
@@ -96,9 +96,7 @@ test('S5-4 quantizeShadow：r170 的投影块与改动前逐字相同；r187 的
   const frag = THREE.ShaderLib.toon.fragmentShader, keep = THREE.ShaderChunk.shadowmap_pars_fragment;
   const ANCHOR = 'return mix( 1.0, shadow, shadowIntensity );', quant = 'return mix( 1.0, smoothstep( a, b, shadow ), shadowIntensity );';
   // 改动前的实现：只把返回值过 smoothstep
-  const materials = loadReference().toon.materials;
-  const frozen = materials.sources[materials.cases['plain/default'].stages[1]].split('#include <lights_toon_pars_fragment>\n')[1].split('\n#include <bumpmap_pars_fragment>')[0];
-  const chunk170 = frozen.replaceAll('smoothstep( uShadowLo, uShadowHi, shadow )', 'shadow');
+  const chunk170 = frozenShadowChunk();
   if (dual) assert.equal(chunk170, keep);
   const src187 = path.join(ROOT, 'node_modules', candidatePackage, 'src/renderers/shaders/ShaderChunk/shadowmap_pars_fragment.glsl.js');
   const { default: chunk187 } = await import(pathToFileURL(src187).href);

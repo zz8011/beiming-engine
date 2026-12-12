@@ -2,7 +2,7 @@
 // 纯 TSL 屏幕空间最小像素宽细线扩展节点与一维覆盖率能量守恒材质（零 GLSL 字符串与 ShaderMaterial）。
 // origPx = worldWidth / (depth * pxK), clampedPx = max(origPx, minPx), coverage = clamp(origPx / clampedPx, 0, 1)
 
-import * as DEFAULT_TSL from 'three-webgpu/tsl';
+import * as DEFAULT_TSL from 'three/tsl';
 
 export const DEFAULT_THIN_LINE_PARAMS = Object.freeze({
   worldWidth: 0.03,

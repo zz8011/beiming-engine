@@ -1,7 +1,7 @@
 // post.hdr-chain 的自测（不起浏览器）：交回的通道长什么样、打开还没有的功能要报错。「加了这条链颜色层逐位不变」的实渲核对在 cards/m1a-cards.test.mjs。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { create } from './three.js';
 
 test('post.hdr-chain：交回一张全屏通道网格，材质带 tInput，不混合、不测深度；片元着色器只按像素坐标取一次输入', () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PerspectiveCamera, Quaternion, Vector3 } from 'three-webgpu';
+import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { dataValidators } from '../../sweep-schema.mjs';
 import { evaluateAssertion } from '../../../verify/predicates.mjs';
 import card from './card.json' with { type: 'json' };

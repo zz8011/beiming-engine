@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three-webgpu/webgpu';
-import { fog as tslFog, float, vec3 } from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import { fog as tslFog, float, vec3 } from 'three/tsl';
 import {
   evaluateHeightFog as evalThreeFog,
   opticalDepth as opticalDepthThree,
@@ -57,10 +57,8 @@ async function tryCreateWebGpuContext(width = 3, height = 3, timeoutMs = 5000) {
   let deviceTimedOut = false;
   const devicePromise = adapter.requestDevice();
   devicePromise.then((lateDev) => {
-    if (deviceTimedOut) {
-      try { lateDev?.destroy(); } catch {}
-    }
-  }, () => {});
+    if (deviceTimedOut) lateDev?.destroy();
+  }).catch(() => {});
   let device;
   try {
     device = await withTimeout(devicePromise, timeoutMs, 'requestDevice');
@@ -91,17 +89,16 @@ async function tryCreateWebGpuContext(width = 3, height = 3, timeoutMs = 5000) {
         try {
           await withTimeout(renderer.dispose(), timeoutMs, 'renderer.dispose');
         } finally {
-          try { device.destroy(); } catch {}
-          globalThis.self = prevSelf;
+          try { device.destroy(); } finally { globalThis.self = prevSelf; }
         }
       },
     };
   } catch (err) {
-    if (initialized) {
-      try { await withTimeout(renderer.dispose(), 1000, 'renderer.dispose'); } catch {}
+    try {
+      if (initialized) await withTimeout(renderer.dispose(), 1000, 'renderer.dispose');
+    } finally {
+      try { device.destroy(); } finally { globalThis.self = prevSelf; }
     }
-    try { device.destroy(); } catch {}
-    globalThis.self = prevSelf;
     throw err;
   }
 }

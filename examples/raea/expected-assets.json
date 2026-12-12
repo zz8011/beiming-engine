@@ -1,11 +1,11 @@
 {
   "$note": "《北冥》例片两件 GLB 的回归基准（审查 CODE-16 ③）：结构摘要在任何平台都要一致；sha256 只在登记过的平台上逐字节比对（资产桥的反照率烘焙走 SwiftShader 软件 GL，换平台可能改变贴图字节）。tests/native/bridge.test.mjs 重新导出到临时目录后与这里比对；有意改了 films/beiming-10s/src/kun.js、films/beiming-10s/src/ferry.js、engine/form 或配方时，确认画面后用新报告更新这里，并在提交说明里写原因。",
-  "updated": "2026-11-10（hard/P14，底座 c49da14：62ad28e 的 R24 换了渡船航行灯舷侧，所以渡船哈希与 2026-11-09 的 1c627f59… 不同；鲲在 R01 修复后为 8f77f664…）",
+  "updated": "2026-12-12（Item #657 W6-Prep：three@0.170.0 → 0.187.0 原子切换。SimplifyModifier 换 MeshoptSimplifier（modify 异步），鲲配方按 r170 基线实测的每类实例三角保留比重写降面比例，kun.glb 压回 17.0 MB / 487,258 三角；渡船结构不变、字节 81,560 不变但 GLTFExporter 版本变了所以 sha256 更新）",
   "assets": {
     "kun.glb": {
-      "bytes": 18062784,
-      "triangles": 489858,
-      "vertices": 322699,
+      "bytes": 17003680,
+      "triangles": 487258,
+      "vertices": 293219,
       "nodes": 71,
       "materials": 16,
       "embeddedTextures": 6,
@@ -19,7 +19,7 @@
         }
       ],
       "sha256": {
-        "macos-arm64": "8f77f6644f64f7755f4317012b82c4e014c916e7bd9e7fcd1d7f527bb55366f9"
+        "macos-arm64": "876a8ffeb2b6ddb92ef35c6c795d6379239cbf88c31415e23d3c8251c9b78a1b"
       }
     },
     "ferry.glb": {
@@ -33,7 +33,7 @@
       "morphMeshes": 0,
       "clips": [],
       "sha256": {
-        "macos-arm64": "c34e6996b553e60d3216a6e2577f5ef015cd6c36150e9a82dccf9035ee7eb8c7"
+        "macos-arm64": "443682bb8e724b7f973d3a4f143bdb3a17eb947f61e6477d580b06db98573715"
       }
     }
   },

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -256,11 +256,9 @@ test('liveCardsDigest 按次实时哈希指定卡的非测试文件、不扫描�
 
 test('threeImage 与 blenderImage 实时纳入引擎代码与字体摘要，不再仅哈希上游构建或版本串', () => {
   // 真实仓库对照复现脚本 cache/engine-change.mjs 第 23-24 行
-  const threeModule = join(REPO, 'node_modules/three-webgpu/build/three.module.js');
-  if (existsSync(threeModule)) {
-    const rawUpstreamOnly = `sha256:${sha256(readFileSync(threeModule))}`;
-    assert.notEqual(runtime.threeImage(), rawUpstreamOnly, 'threeImage() 不得再仅等于 three.module.js 摘要');
-  }
+  const threeModule = join(REPO, 'node_modules/three/build/three.module.js');
+  const rawUpstreamOnly = `sha256:${sha256(readFileSync(threeModule))}`;
+  assert.notEqual(runtime.threeImage(), rawUpstreamOnly, 'threeImage() 不得再仅等于 three.module.js 摘要');
   const rawBlenderOnly = `sha256:${sha256(Buffer.from('blender 5.2.0 cycles'))}`;
   assert.notEqual(runtime.blenderImage('5.2.0'), rawBlenderOnly, 'blenderImage() 不得再仅等于版本字符串摘要');
 
@@ -290,8 +288,14 @@ test('threeImage 与 blenderImage 实时纳入引擎代码与字体摘要，不�
   assert.notEqual(b3, b2);
 
   // 上游 three.module.js / blender version 仍然参与哈希
-  writeText(root, 'node_modules/three-webgpu/build/three.module.js', 'export const REVISION = "188";\n');
-  assert.notEqual(runtime.threeImage({ root }), t3, 'three 构建产物仍进摘要');
+  writeText(root, 'node_modules/three/build/three.module.js', 'export * from "./three.core.js";\n');
+  const t4 = runtime.threeImage({ root });
+  assert.notEqual(t4, t3, 'three.module.js 进摘要');
+  const core = join(root, 'node_modules/three/build/three.core.js');
+  writeText(root, 'node_modules/three/build/three.core.js', 'export const REVISION = "187", changed = true;\n');
+  assert.notEqual(runtime.threeImage({ root }), t4, '同版本 three.core.js 字节改变也必须失效');
+  renameSync(core, `${core}.missing`);
+  assert.throws(() => runtime.threeImage({ root }), { code: 'ENOENT' });
   assert.notEqual(runtime.blenderImage('5.2.1', { root }), b3, 'blender 版本号仍进摘要');
 });
 

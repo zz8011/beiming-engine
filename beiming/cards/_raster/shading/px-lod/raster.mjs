@@ -1,7 +1,7 @@
 // shade.px-lod（core:raster / WebGPURenderer + TSL 双端并存实现）：
 // 纯 TSL 节点实现屏幕像素覆盖分级淡出（含解析视图深度路径与屏幕空间导数 dFdx/dFdy/fwidth + smoothstep 路径），零 GLSL 字符串替换与 onBeforeCompile。
 
-import * as DEFAULT_TSL from 'three-webgpu/tsl';
+import * as DEFAULT_TSL from 'three/tsl';
 
 export const DEFAULT_PX_LOD_PARAMS = Object.freeze({
   worldSize: 0.25,

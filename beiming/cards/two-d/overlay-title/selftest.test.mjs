@@ -1,7 +1,7 @@
 // overlay.title 的自测（不起浏览器）：平面网格顶点、真字体锁定字形覆盖（含大小写英文、数字、中文片名与越界拒收）、文字框位置和大小、入场动效与纯函数摆法。实渲的核对在 cards/m1a-cards.test.mjs。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { create } from './three.js';
 
 const SIZE = [1920, 1080];

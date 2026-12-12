@@ -1,9 +1,9 @@
 # 北冥仓库 · 依赖更新：每周一检查 npm、pip（仅 tests/ci 的 lint 哈希清单）、GitHub Actions，同类小版本合成一个 PR；
 # 新版本至少发布 14 天后才提（cooldown），躲开刚发布就撤回的版本。
 # 每个更新 PR 都要过 ci.yml（含 SwiftShader 金标准），像素或混音有变化会在那里变红。
-# 不自动升级的：three 固定 r170（engine/shade/patch.js 的着色器锚点只对这一版成立）、playwright-core 固定 1.63.0（D09；浏览器构建一变，
+# 不自动升级的：three 固定 r187（engine/shade/patch.js 的着色器锚点须逐项核验）、playwright-core 固定 1.63.0（D09；浏览器构建一变，
 # 软件渲染的像素就变）。这些项要升级时手动改，同时重采金标准（docs/style-baselines/POLICY.md）。
-# 离屏出片的 three-webgpu r187 与 webgpu 0.6.2 也锁定：升级要重新对拍预览、检查确定性（docs/offscreen/README.md）。
+# 离屏出片的 webgpu 0.6.2 也锁定：升级要重新对拍预览、检查确定性（docs/offscreen/README.md）。
 #
 # Python 三文件协议（根目录）：requirements.in（手写范围）→ node tools/env/lock.mjs 生成带哈希、三平台、inputSha256 头的
 # requirements.lock；requirements.txt 只保留一行 -r requirements.in。Dependabot 的 pip 生态把 .in+.txt 当成 pip-compile：
@@ -32,7 +32,6 @@ updates:
     ignore:
       - dependency-name: three
       - dependency-name: playwright-core
-      - dependency-name: three-webgpu
       - dependency-name: webgpu
 
   # 只覆盖 tests/ci 的 lint 哈希清单（ruff）。不要加 directory: /：根目录是 .in → .lock 协议，见文件头注释。

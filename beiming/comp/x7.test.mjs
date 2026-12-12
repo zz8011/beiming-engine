@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PerspectiveCamera, Vector3 } from 'three-webgpu';
+import { PerspectiveCamera, Vector3 } from 'three';
 import { findBlender, startSource as startBlender } from '../sources/blender/host.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { clearTimeout, setTimeout } from 'node:timers';
-import * as THREE from 'three-webgpu/webgpu';
+import * as THREE from 'three/webgpu';
 import { probeOffscreenGpu } from '../../../core/backends/webgpu/host.mjs';
 
 export { THREE };
@@ -36,8 +36,8 @@ async function bounded(promise) {
 }
 
 export async function withGpu(t, run, options = {}) {
-  let gpu, device;
-  try { gpu = await bounded(probeOffscreenGpu()); } catch (err) { t.skip(err.message); return; }
+  const gpu = await bounded(probeOffscreenGpu());
+  let device;
   if (!gpu.available) { t.skip(gpu.reason); return; }
   const pending = gpu.adapter.requestDevice();
   try { device = await bounded(pending); } catch (err) {

@@ -1,4 +1,4 @@
-import * as WebGPU from 'three-webgpu/webgpu';
+import * as WebGPU from 'three/webgpu';
 import { create as hdrChain, fullscreen, hdrTarget } from '../../../cards/_raster/post/hdr-chain/raster.mjs';
 import { create as ambient, depthNodes, projection, withTarget } from '../../../cards/_raster/post/ao/raster.mjs';
 import { create as bloomPyramid } from '../../../cards/_raster/post/bloom/raster.mjs';

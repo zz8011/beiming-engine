@@ -397,23 +397,22 @@ export function checkEnvVars(spec, env = process.env) {
 
 export function checkOffscreenDeps(root) {
   const pkg = readJson(path.join(root, 'package.json'));
-  const opt = pkg.optionalDependencies || {};
-  const names = ['webgpu', 'three-webgpu', '@napi-rs/canvas'].filter(k => k in opt);
+  const deps = { ...pkg.optionalDependencies, ...pkg.dependencies };
+  const names = ['webgpu', 'three', '@napi-rs/canvas'].filter(k => k in deps);
   const found = [], missing = [];
   for (const name of names) {
-    const rawVer = String(opt[name] || '');
-    const wantVer = rawVer.startsWith('npm:') ? rawVer.slice(rawVer.lastIndexOf('@') + 1) : rawVer;
+    const wantVer = deps[name];
     let got;
     try { got = readJson(path.join(root, 'node_modules', name, 'package.json')).version; } catch { got = null; }
     if (got === wantVer) found.push(`${name}@${got}`);
     else missing.push(`${name} ${got || '未装'}（期望 ${wantVer}）`);
   }
   const ok = missing.length === 0 && found.length === names.length;
-  return mk('offscreen.deps', '离屏出片可选依赖（WebGPU / Dawn / Skia）', {
+  return mk('offscreen.deps', '离屏出片依赖（WebGPU / Dawn / Skia）', {
     status: ok ? 'pass' : 'info',
     required: false,
     found: ok ? found.join('、') : `未完整安装：${missing.join('；')}`,
-    expected: names.map(n => `${n}（${opt[n]}）`).join('、'),
+    expected: names.map(n => `${n}（${deps[n]}）`).join('、'),
     fix: ok ? null : '需要离屏出片（D12）时运行：npm install --include=optional --ignore-scripts',
   });
 }
