@@ -514,3 +514,162 @@ test('材质槽、回滚、法线布线与世界尺寸的 Python 回归', () => 
   assert.match(res.stderr, /Ran 21 tests/, res.stderr);
   assert.match(res.stderr, /^OK$/m, res.stderr);
 });
+
+test('无显式三角化的几何、比较次数与网格 loop 归属', () => {
+  const result = runPy(`
+import json, math, unittest
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+from core.backends.blender import backfill
+from core.backends.blender.material_backfill_checks import MaterialBackfillTests
+
+class GeometryTests(unittest.TestCase):
+    def test_nonplanar_concave_ears_use_spatial_area(self):
+        coords = [(0, 0, 0), (4, 0, 0), (4, 3, 0), (2, 1, 1), (0, 3, 0)]
+        uvs = [(point[0], point[1]) for point in coords]
+        faces = [tuple(range(5))]
+        triangles = [[(1, 2, 3), (3, 4, 0), (0, 1, 3)]]
+        area = 3 * math.sqrt(5) + 2 * math.sqrt(2)
+        expected = math.sqrt(area / 8)
+        explicit = backfill.compute_metres_per_uv(coords, faces, uvs, tri_faces=triangles)
+        self.assertAlmostEqual(explicit['metres_per_uv'], expected, delta=1e-12)
+        for axis in range(3):
+            rotated = [point[axis:] + point[:axis] for point in coords]
+            for order in (faces[0], faces[0][::-1]):
+                with self.subTest(axis=axis, order=order):
+                    result = backfill.compute_metres_per_uv(rotated, [order], uvs)
+                    self.assertAlmostEqual(result['metres_per_uv'], expected, delta=1e-12)
+        linear = ((2, 0, 0), (0, 3, 0), (0, 0, 4))
+        scaled = backfill.compute_metres_per_uv(coords, faces, uvs, linear=linear)
+        reference = backfill.compute_metres_per_uv(coords, faces, uvs, linear=linear, tri_faces=triangles)
+        self.assertAlmostEqual(scaled['metres_per_uv'], reference['metres_per_uv'], delta=1e-12)
+        folded = [(0, 0, 0), (4, 0, 0), (4, 4, 0.1), (2, 0.5, 0), (0, 4, 0)]
+        folded_uv = [point[:2] for point in folded]
+        for order in (faces[0], faces[0][::-1]):
+            result = backfill.compute_metres_per_uv(folded, [order], folded_uv)
+            self.assertAlmostEqual(result['metres_per_uv'], 1.000074, delta=1e-6)
+
+    def test_zero_length_edges_preserve_neighbours(self):
+        outline = [(0, 0), (3, 0), (3, 3), (2, 3), (2, 1), (1, 1), (1, 3), (0, 3)]
+        for index in range(len(outline)):
+            points = outline[:index] + [outline[index]] * 2 + outline[index:] + [outline[0]]
+            with self.subTest(index=index):
+                self.assertFalse(backfill._self_intersects(points))
+                self.assertEqual(backfill._poly_area_2d(points), 7.0)
+                self.assertEqual(backfill._poly_area_3d([(px, py, 0) for px, py in points]), 7.0)
+        self.assertTrue(backfill._self_intersects([(0, 0), (1, 1), (1, 1), (1, 0), (0, 1)]))
+        self.assertEqual(backfill._poly_area_3d([(1, 1, 0)] * 4), 0.0)
+        self.assertEqual(backfill._poly_area_2d([(1, 1)] * 4), 0.0)
+
+    def test_thin_u_survives_relative_and_absolute_cutoffs(self):
+        for width in (2 ** -40, 2 ** -42, 2 ** -46):
+            with self.subTest(width=width):
+                outline = [(0, 0), (1, 0), (1, 1), (1 - width, 1), (1 - width, width),
+                           (width, width), (width, 1), (0, 1)]
+                area = 3 * width - 2 * width ** 2
+                solid = [(2 * px, 2 * py, 0) for px, py in outline]
+                self.assertAlmostEqual(backfill._poly_area_2d(outline), area, delta=area * 1e-9)
+                self.assertAlmostEqual(backfill._poly_area_3d(solid), 4 * area, delta=area * 1e-9)
+                result = backfill.compute_metres_per_uv(solid, [tuple(range(8))], outline)
+                self.assertEqual((result['projection'], result['sampled_faces']), ('uv', 1))
+                self.assertAlmostEqual(result['metres_per_uv'], 2.0, delta=1e-9)
+
+    def test_large_polygon_comparison_budget(self):
+        class Coordinate(float):
+            comparisons = 0
+
+            def __lt__(self, other):
+                Coordinate.comparisons += 1
+                return float.__lt__(self, other)
+
+            def __gt__(self, other):
+                Coordinate.comparisons += 1
+                return float.__gt__(self, other)
+
+            def __ge__(self, other):
+                Coordinate.comparisons += 1
+                return float.__ge__(self, other)
+
+        count = 2048
+        angles = [math.tau * index / count for index in range(count)]
+        for outer_radius in (1, 2):
+            radii = [1, outer_radius] * (count // 2)
+            points = [(Coordinate(radius * math.cos(angle)), Coordinate(radius * math.sin(angle)))
+                      for angle, radius in zip(angles, radii)]
+            Coordinate.comparisons = 0
+            area = backfill._poly_area_2d(points)
+            self.assertAlmostEqual(area, outer_radius * count * math.sin(math.tau / count) / 2, delta=1e-12)
+            self.assertGreater(Coordinate.comparisons, 0)
+            self.assertLess(Coordinate.comparisons, 64 * count)
+
+        cross = backfill._cross_2d
+        calls = 0
+
+        def counted_cross(*points):
+            nonlocal calls
+            calls += 1
+            return cross(*points)
+
+        comb = [(0, 0)] + [(2 + index % 2, index) for index in range(count - 2)] + [(0, count - 3)]
+        coords = [(px, py, 0.05 * math.sin(4 * angle)) for (px, py), angle in zip(comb, angles)]
+        with patch.object(backfill, '_cross_2d', counted_cross):
+            surface = backfill._poly_area_3d(coords)
+        self.assertGreater(surface, 2.5 * (count - 3))
+        self.assertLess(surface, 2.6 * (count - 3))
+        self.assertLess(calls, 512 * count)
+
+    def test_mesh_triangles_validate_ownership_before_sampling(self):
+        fixture = MaterialBackfillTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        last = backfill.UV_SAMPLE_FACES
+        first_face, last_face = fixture.mesh.polygons
+        fixture.mesh.polygons = [first_face] * last + [last_face]
+        fixture.mesh.calc_loop_triangles = lambda: None
+
+        class DeferredTriangle:
+            polygon_index = 1
+            reads = 0
+
+            @property
+            def vertices(self):
+                self.reads += 1
+                return (0, 1, 2)
+
+            loops = (0, 1, 2)
+
+        deferred = DeferredTriangle()
+        tail = NS(vertices=(1, 3, 2), loops=(3, 4, 5), polygon_index=last)
+        other = NS(vertices=(1, 2, 0), loops=(1, 2, 0), polygon_index=1)
+        fixture.mesh.loop_triangles = [deferred, tail, other]
+        vertices, loops = backfill._loop_triangles(fixture.mesh)
+        self.assertEqual((len(vertices), len(loops)), (last + 1, last + 1))
+        self.assertEqual((vertices[last], loops[last]), ([(1, 3, 2)], [(3, 4, 5)]))
+        self.assertEqual((vertices[0], loops[0]), ([], []))
+        self.assertEqual(deferred.reads, 0)
+        self.assertEqual(vertices[1], [(0, 1, 2), (1, 2, 0)])
+        self.assertEqual(deferred.reads, 1)
+        for bad_index in (-1, last + 1):
+            tail.polygon_index = bad_index
+            with self.subTest(index=bad_index), self.assertRaisesRegex(ValueError, '面索引.*越界'):
+                fixture.apply()
+        tail.polygon_index = last
+        for bad_loops, error, pattern in (
+            ((0, 4, 5), ValueError, 'tri_loops.*不在该面内'),
+            ((4, 3, 5), ValueError, '不匹配该面循环'),
+            ((3, 4, 5.0), TypeError, '必须是整数'),
+            ((3, 4, 5, 6), ValueError, '三元组'),
+        ):
+            tail.loops = bad_loops
+            with self.subTest(loops=bad_loops), self.assertRaisesRegex(error, pattern):
+                fixture.apply()
+        self.assertEqual(fixture.blocks.materials, [])
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(GeometryTests)
+result = unittest.TextTestRunner().run(suite)
+if not result.wasSuccessful():
+    raise SystemExit(1)
+print(json.dumps({'tests': result.testsRun, 'skips': len(result.skipped)}))
+`, [], REPO_ROOT);
+  assert.deepEqual(result, { tests: 5, skips: 0 });
+});

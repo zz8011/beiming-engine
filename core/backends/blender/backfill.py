@@ -1,17 +1,11 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-"""北冥引擎 · Blender 外部贴图安全材质回填辅助（纯 Python 预检与米制 UV 校准；bpy 仅在应用函数内懒导入）。
-
-依据 #385 P1 净室实现：
-1. 严格按显式通道角色布线（albedo/base、roughness、smoothness、metallic、normal、height），禁止靠文件名猜测。
-2. 所有贴图在进入 Blender 前必须通过 preflight_image_file 预检，且总字节数 <= 256 MiB。
-3. 有 UV 时抽样至多 512 面的中位数求真实物理 metres_per_uv；无 UV 时退化为物体空间 Box 投影（blend=0.1），不改原网格数据。
-   面积：平面多边形（含凹多边形）按矢量面积取精确值，折面按三角化累加各三角形的绝对面积；只用世界矩阵线性部分变换局部边向量。
-   UV 面积同样取绝对值：对折 / 自交的 UV 按三角化累加各三角形的绝对面积，有真实三角化时 UV 按 loop 下标取。
-"""
+"""Blender 贴图安全回填。按显式通道预检，使用世界边向量校准 UV，无有效 UV 时退化为 Box 投影。"""
 from __future__ import annotations
 
+from array import array
+from bisect import bisect_left
 from contextlib import ExitStack
 import math
 import operator
@@ -39,36 +33,18 @@ UV_SAMPLE_FACES = 512
 BOX_BLEND_DEFAULT = 0.1
 _OMITTED = object()
 # 判定平面多边形的容差：各顶点到参考平面的法向距离都不超过「多边形尺度 × 该值」即视为共面（吸收单精度顶点噪声）；
-# 共面的多边形只在边界自交或有向面积抵消殆尽（对折）时改用三角化面积
+# 共面的多边形只在边界自交时改用三角化面积
 PLANAR_TOLERANCE = 1e-6
-# 有向面积相对扇形三角化绝对面积不高于该比例即视为抵消殆尽的对折，改按三角化绝对面积算
+# 极薄的简单凹面也可能发生大幅抵消，此比例只触发高精度求和
 UV_FOLD_TOLERANCE = 1e-12
 
 ALLOWED_MAP_ROLES = frozenset({'albedo', 'base', 'roughness', 'smoothness', 'metallic', 'normal', 'height'})
-_ROLE_COLORSPACE = {
-    'albedo': 'sRGB',
-    'base': 'sRGB',
-    'roughness': 'Non-Color',
-    'smoothness': 'Non-Color',
-    'metallic': 'Non-Color',
-    'normal': 'Non-Color',
-    'height': 'Non-Color',
-}
+_ROLE_COLORSPACE = {role: 'sRGB' if role in ('albedo', 'base') else 'Non-Color' for role in ALLOWED_MAP_ROLES}
 
 __all__ = [
-    'ALLOWED_MAP_ROLES',
-    'BOX_BLEND_DEFAULT',
-    'ImagePreflightError',
-    'MAX_DIM',
-    'MAX_MAP_BYTES',
-    'MAX_PIXELS',
-    'PLANAR_TOLERANCE',
-    'UV_FOLD_TOLERANCE',
-    'UV_SAMPLE_FACES',
-    'apply_material_backfill',
-    'compute_metres_per_uv',
-    'preflight_image_file',
-    'validate_texture_maps',
+    'ALLOWED_MAP_ROLES', 'BOX_BLEND_DEFAULT', 'ImagePreflightError', 'MAX_DIM', 'MAX_MAP_BYTES', 'MAX_PIXELS',
+    'PLANAR_TOLERANCE', 'UV_FOLD_TOLERANCE', 'UV_SAMPLE_FACES', 'apply_material_backfill',
+    'compute_metres_per_uv', 'preflight_image_file', 'validate_texture_maps',
 ]
 
 
@@ -106,7 +82,6 @@ def validate_texture_maps(
         }
     return {'total_bytes': total_bytes, 'maps': resolved}
 
-
 def _apply_linear(linear: Sequence[Sequence[float]] | None, vec: Sequence[float]) -> tuple[float, float, float]:
     if linear is None:
         return (vec[0], vec[1], vec[2])
@@ -115,92 +90,144 @@ def _apply_linear(linear: Sequence[Sequence[float]] | None, vec: Sequence[float]
         for row in range(3)
     )
 
-
 def _cross_3d(u: Sequence[float], v: Sequence[float]) -> tuple[float, float, float]:
     return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-
 
 def _norm_3d(v: Sequence[float]) -> float:
     return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 
-
-def _coplanar_2d(
-    offsets: Sequence[Sequence[float]],
-    normals: Sequence[Sequence[float]],
-) -> list[tuple[float, float]] | None:
-    """顶点（相对首顶点）共面时给出它们在自身平面内的 2D 坐标，明显不共面返回 None。
-
-    平面过首顶点，法向取面积最大的扇形三角形的单位法向（最稳）；各顶点到平面的法向距离都不超过「多边形尺度 ×
-    PLANAR_TOLERANCE」即视为共面，尺度取离首顶点最远的顶点距离。不比扇形法线间的夹角：近 180° 微翘的折面两块法线
-    几乎反平行，翘起 1e-4 也会被当成共面，随后取到被抵消的投影面积。
-    """
-    ref = max(normals, key=_norm_3d, default=(0.0, 0.0, 0.0))
+def _coplanar_2d(offsets, normals):
+    """以最大三角形为参考平面。近 180° 折面的法向几乎平行，须按点到平面的距离判断。"""
+    ref = max(normals, key=_norm_3d)
     length = _norm_3d(ref)
-    if length == 0.0:
+    limit = PLANAR_TOLERANCE * max(map(_norm_3d, offsets)) * length
+    if not length or any(abs(sum(map(operator.mul, point, ref))) > limit for point in offsets):
         return None
-    normal = (ref[0] / length, ref[1] / length, ref[2] / length)
-    scale = max(_norm_3d(o) for o in offsets)
-    if any(abs(o[0] * normal[0] + o[1] * normal[1] + o[2] * normal[2]) > PLANAR_TOLERANCE * scale for o in offsets):
-        return None
-    # 平面内的一组标准正交基：拿法向分量最小的坐标轴去叉法向，不会退化
-    axis = min(range(3), key=lambda k: abs(normal[k]))
-    u = _cross_3d(normal, tuple(float(k == axis) for k in range(3)))
-    ulen = _norm_3d(u)
-    u = (u[0] / ulen, u[1] / ulen, u[2] / ulen)
-    v = _cross_3d(normal, u)
-    return [(o[0] * u[0] + o[1] * u[1] + o[2] * u[2], o[0] * v[0] + o[1] * v[1] + o[2] * v[2]) for o in offsets]
+    return _project(offsets, max(range(3), key=lambda axis: abs(ref[axis])))
 
+def _project(offsets, axis):
+    return [(point[(axis + 1) % 3], point[(axis + 2) % 3]) for point in offsets]
+
+def _ear_clip(points: Sequence[Sequence[float]], winding: int) -> list[tuple[int, int, int]] | None:
+    """按简单投影的边界切耳。保留原始下标，面积由对应的空间三角形决定。
+
+    按最长轴二分顶点。若包围盒在任一耳边左侧最远的角仍在右侧，整组顶点都不可能阻挡该耳。
+    """
+    count = len(points)
+    previous = [(index - winding) % count for index in range(count)]
+    following = [(index + winding) % count for index in range(count)]
+
+    def partition(indices):
+        horizontal, vertical = zip(*(points[index] for index in indices))
+        bounds = min(horizontal), max(horizontal), min(vertical), max(vertical)
+        if len(indices) <= 8:
+            return bounds, indices, ()
+        axis = 0 if bounds[1] - bounds[0] >= bounds[3] - bounds[2] else 1
+        indices.sort(key=lambda index: points[index][axis])
+        middle = len(indices) // 2
+        return bounds, (), (partition(indices[:middle]), partition(indices[middle:]))
+
+    tree = partition(list(range(count)))
+
+    def is_ear(left: int, tip: int, right: int) -> bool:
+        start, middle, end = points[left], points[tip], points[right]
+        if _cross_2d(start, middle, end) <= 0:
+            return False
+        edges = ((start, middle), (middle, end), (end, start))
+        horizontal, vertical = zip(start, middle, end)
+        low_x, high_x = min(horizontal), max(horizontal)
+        low_y, high_y = min(vertical), max(vertical)
+        pending = [tree]
+        while pending:
+            (xmin, xmax, ymin, ymax), indices, children = pending.pop()
+            if xmax < low_x or xmin > high_x or ymax < low_y or ymin > high_y:
+                continue
+            for first, second in edges:
+                extreme = (xmin if second[1] > first[1] else xmax, ymax if second[0] > first[0] else ymin)
+                if _cross_2d(first, second, extreme) < 0:
+                    break
+            else:
+                pending.extend(children)
+                for index in indices:
+                    if following[index] != -1 and index not in (left, tip, right):
+                        if all(_cross_2d(first, second, points[index]) >= 0 for first, second in edges):
+                            return False
+        return True
+
+    triangles = []
+    tip = min(range(count), key=points.__getitem__)
+    while count > 3:
+        for _ in range(count):
+            left, right = previous[tip], following[tip]
+            if is_ear(left, tip, right):
+                triangles.append((left, tip, right))
+                following[left], previous[right] = right, left
+                following[tip] = -1
+                count -= 1
+                tip = following[right]
+                break
+            tip = right
+        else:
+            return None
+    triangles.append((previous[tip], tip, following[tip]))
+    return triangles
 
 def _poly_area_3d(
     points: Sequence[Sequence[float]],
     linear: Sequence[Sequence[float]] | None = None,
 ) -> float:
-    """多边形面的表面积（m²）：共面的简单多边形取矢量面积（Newell 法），折面（顶点不共面）与对折 / 自交的共面多边形
-    取扇形三角化后各三角形面积之和。
-
-    Newell 法把叉积向量先累加再取模，只有顶点共面且边界不自交时才等于精确三角化后的面积和（凹多边形也精确，极薄的
-    细长凹面同样精确）；折面的叉积向量互相抵消，模长只是投影面积（对称折角跌到不足真实面积的 1/12，对折直接归零并误
-    退化成 Box 投影），必须改按三角化累加。points 为物体局部坐标；linear 是世界矩阵的 3×3 线性部分，只作用在相对首顶点
-    的边向量上，平移分量不进运算。
-    """
+    """简单平面取矢量面积，非平面凹面按法向投影切耳，自交或投影退化时保留扇形绝对面积。"""
+    if len(points) < 3:
+        return 0.0
     origin = points[0]
-    offsets = [_apply_linear(linear, tuple(p[axis] - origin[axis] for axis in range(3))) for p in points]
-    normals = [_cross_3d(offsets[i], offsets[i + 1]) for i in range(1, len(points) - 1)]
-    vector = 0.5 * _norm_3d((sum(n[0] for n in normals), sum(n[1] for n in normals), sum(n[2] for n in normals)))
-    fan = sum(0.5 * _norm_3d(n) for n in normals)
-    # 共面且不自交的取矢量面积；顶点不共面、边界自交（对折重合）或有向面积抵消殆尽的按三角化算：面还在，面积不能归零
+    offsets = []
+    for point in points:
+        offset = _apply_linear(linear, tuple(point[axis] - origin[axis] for axis in range(3)))
+        if not offsets or offset != offsets[-1]:
+            offsets.append(offset)
+    if offsets[-1] == offsets[0]:
+        offsets.pop()
+    if len(offsets) < 3:
+        return 0.0
+    normals = [_cross_3d(offsets[index], offsets[index + 1]) for index in range(1, len(offsets) - 1)]
+    normal = tuple(math.fsum(component) for component in zip(*normals))
     flat = _coplanar_2d(offsets, normals)
-    if flat is not None and vector > UV_FOLD_TOLERANCE * fan and not _self_intersects(flat):
-        return vector
-    return fan
-
+    if flat is not None:
+        if not _self_intersects(flat):
+            return 0.5 * _norm_3d(normal)
+    else:
+        axis = max(range(3), key=lambda index: abs(normal[index]))
+        winding = 1 if normal[axis] > 0 else -1
+        if normal[axis] and any(part[axis] * winding < 0 for part in normals):
+            projected = _project(offsets, axis)
+            if not _self_intersects(projected):
+                triangles = _ear_clip(projected, winding)
+                if triangles is not None:
+                    return _triangles_area_3d(offsets, triangles)
+    return 0.5 * math.fsum(_norm_3d(part) for part in normals)
 
 def _triangles_area_3d(
     verts: Sequence[Sequence[float]],
     triangles: Sequence[Sequence[int]],
     linear: Sequence[Sequence[float]] | None = None,
 ) -> float:
-    """按给定三角化（顶点在 verts 内的下标三元组）累加各三角形的绝对面积：边向量同样取相对每个三角形自己首顶点的差。"""
+    """显式三角化使用每个三角形自身的边向量。"""
     total = 0.0
-    for a, b, c in triangles:
-        u = _apply_linear(linear, tuple(verts[b][axis] - verts[a][axis] for axis in range(3)))
-        v = _apply_linear(linear, tuple(verts[c][axis] - verts[a][axis] for axis in range(3)))
-        total += 0.5 * _norm_3d(_cross_3d(u, v))
+    for first, second, third in triangles:
+        edge1 = _apply_linear(linear, tuple(map(operator.sub, verts[second], verts[first])))
+        edge2 = _apply_linear(linear, tuple(map(operator.sub, verts[third], verts[first])))
+        total += 0.5 * _norm_3d(_cross_3d(edge1, edge2))
     return total
-
 
 def _cross_2d(o: Sequence[float], a: Sequence[float], b: Sequence[float]) -> float:
     return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
 
 def _on_segment(a: Sequence[float], b: Sequence[float], p: Sequence[float]) -> bool:
     """三点共线时 p 是否落在线段 ab 上。"""
     return min(a[0], b[0]) <= p[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= p[1] <= max(a[1], b[1])
 
-
 def _opposite_sides(d1: float, d2: float) -> bool:
     return (d1 > 0) != (d2 > 0) and (d1 < 0) != (d2 < 0)
-
 
 def _segments_touch(a: Sequence[float], b: Sequence[float], c: Sequence[float], d: Sequence[float]) -> bool:
     """线段 ab 与 cd 是否有公共点：严格穿越、端点接触、共线重叠都算。"""
@@ -215,54 +242,64 @@ def _segments_touch(a: Sequence[float], b: Sequence[float], c: Sequence[float], 
         or (d4 == 0 and _on_segment(a, b, d))
     )
 
-
 def _self_intersects(points: Sequence[Sequence[float]]) -> bool:
-    """多边形是否有非相邻边相交（蝴蝶结式的折叠 / 自交）。
+    """去掉零长边后按 (x, y) 扫描。首次相交的边必先成为邻居，叉积定位可处理竖边。"""
+    if len(points) < 4:
+        return False
+    ring = [(point[0], point[1]) for index, point in enumerate(points)
+            if point[0] != points[index - 1][0] or point[1] != points[index - 1][1]]
+    count = len(ring)
+    if count < 4:
+        return False
+    if len(set(ring)) != count:
+        return True
 
-    不设「各转角同向即凸多边形」的免检捷径：多绕数的自交多边形（如五角星）各转角同向，非相邻边照样相交。
-    """
-    count = len(points)
-    edges = [(points[i], points[i + 1]) for i in range(count - 1)] + [(points[count - 1], points[0])]
-    for i, (a, b) in enumerate(edges):
-        left, right, bottom, top = min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])
-        for j in range(i + 2, count):
-            if i == 0 and j == count - 1:
-                continue
-            c, d = edges[j]
-            if right < min(c[0], d[0]) or max(c[0], d[0]) < left or top < min(c[1], d[1]) or max(c[1], d[1]) < bottom:
-                continue
-            if _segments_touch(a, b, c, d):
+    def touches(first, second):
+        return first[1] != second[1] and _segments_touch(*first, *second)
+
+    active = []
+    for index in sorted(range(count), key=ring.__getitem__):
+        point = ring[index]
+        neighbours = (ring[index - 1], ring[(index + 1) % count])
+        outgoing = [(point, other) for other in neighbours if point < other]
+        if len(outgoing) == 2:
+            turn = _cross_2d(point, *neighbours)
+            if turn == 0:
                 return True
+            if turn < 0:
+                outgoing.reverse()
+        slot = bisect_left(active, 0, key=lambda edge: -_cross_2d(*edge, point))
+        stop = slot + 2 - len(outgoing)
+        if any(edge[1] != point for edge in active[slot:stop]):
+            return True
+        if stop < len(active) and _cross_2d(*active[stop], point) == 0:
+            return True
+        below = active[slot - 1] if slot else None
+        above = active[stop] if stop < len(active) else None
+        if outgoing:
+            if below and touches(below, outgoing[0]):
+                return True
+            if above and touches(outgoing[-1], above):
+                return True
+        elif below and above and touches(below, above):
+            return True
+        active[slot:stop] = outgoing
     return False
 
-
 def _poly_area_2d(points: Sequence[Sequence[float]]) -> float:
-    """UV 多边形铺开的贴图面积：简单多边形（含凹多边形，哪怕极薄细长）取鞋带面积的精确值，折叠 / 自交多边形取扇形三角化后
-    各三角形的绝对面积之和。
-
-    对折的 UV（如 (0,0),(1,1),(1,0),(0,1)）鞋带面积正负抵消：全抵消时面被整段跳过而退化成 Box 投影，只抵消一部分时
-    米制比例被算虚高。有向面积抵消殆尽，或非相邻边相交，都按折叠处理；不能拿「有向面积相对扇形面积偏小」当对折，
-    极薄的简单凹形（如细 U 形）有向面积本来就只有扇形面积的百万分之一。
-    """
-    ox, oy = points[0][0], points[0][1]
-    crosses = [
-        (points[i][0] - ox) * (points[i + 1][1] - oy) - (points[i][1] - oy) * (points[i + 1][0] - ox)
-        for i in range(1, len(points) - 1)
-    ]
+    """极薄的简单凹形也可能几乎完全抵消，折叠由边界相交决定。"""
+    crosses = [_cross_2d(points[0], points[index], points[index + 1]) for index in range(1, len(points) - 1)]
+    fan = sum(map(abs, crosses))
+    if _self_intersects(points):
+        return 0.5 * fan
     signed = abs(sum(crosses))
-    fan = sum(abs(cross) for cross in crosses)
-    return 0.5 * signed if signed > UV_FOLD_TOLERANCE * fan and not _self_intersects(points) else 0.5 * fan
-
+    if signed <= UV_FOLD_TOLERANCE * fan:
+        signed = abs(math.fsum(crosses))
+    return 0.5 * signed
 
 def _triangles_area_2d(uvs: Sequence[Sequence[float]], triangles: Sequence[Sequence[int]]) -> float:
-    """按三角化的 UV（loop）下标三元组累加各三角形的绝对面积：折叠的 UV 不按有向面积正负抵消。"""
-    total = 0.0
-    for a, b, c in triangles:
-        ux, uy = uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]
-        vx, vy = uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]
-        total += 0.5 * abs(ux * vy - uy * vx)
-    return total
-
+    """对折的 UV 逐三角形取绝对面积，避免抵消。"""
+    return 0.5 * math.fsum(abs(_cross_2d(uvs[first], uvs[second], uvs[third])) for first, second, third in triangles)
 
 def _linear_part(matrix: Any) -> tuple[tuple[float, float, float], ...]:
     """取世界矩阵左上 3×3 的线性部分（行主序，转成 Python float）。"""
@@ -272,24 +309,44 @@ def _linear_part(matrix: Any) -> tuple[tuple[float, float, float], ...]:
         raise ValueError('材质回填需要可按下标取行的世界矩阵') from exc
 
 
-def _loop_triangles(
-    mesh: Any,
-) -> tuple[list[list[tuple[int, int, int]]], list[list[tuple[int, int, int]]]] | None:
-    """Blender 网格的真实三角化，按面归组成与 polygons 对齐的两组三角形下标表：顶点下标（算 3D 面积）与 loop 下标（取 UV）。
+class _TriangleColumn(Sequence):
+    """顶点和 UV 复用同一份紧凑面索引，只在校验当前面时读取该面的三角形。"""
 
-    UV 有缝时同一个顶点在不同面上的 loop 不同，三角形的 UV 必须按 tri.loops 取，不能拿顶点下标去查。
-    网格对象不提供 calc_loop_triangles / loop_triangles 时返回 None，面积退回 _poly_area_3d 的平面 / 折面判定。
-    """
+    def __init__(self, triangles, heads, links, attribute):
+        self.triangles = triangles
+        self.heads = heads
+        self.links = links
+        self.attribute = attribute
+
+    def __len__(self):
+        return len(self.heads)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[face] for face in range(*index.indices(len(self)))]
+        number = self.heads[index]
+        items = []
+        while number >= 0:
+            items.append(tuple(getattr(self.triangles[number], self.attribute)))
+            number = self.links[number]
+        items.reverse()
+        return items
+
+def _loop_triangles(mesh: Any) -> tuple[_TriangleColumn, _TriangleColumn] | None:
+    """按面索引真实三角化。UV 缝两侧的顶点可以共用，loop 不能共用。"""
     if not callable(getattr(mesh, 'calc_loop_triangles', None)) or not hasattr(mesh, 'loop_triangles'):
         return None
     mesh.calc_loop_triangles()
-    by_face: list[list[tuple[int, int, int]]] = [[] for _ in mesh.polygons]
-    loops_by_face: list[list[tuple[int, int, int]]] = [[] for _ in by_face]
-    for tri in mesh.loop_triangles:
-        by_face[tri.polygon_index].append((int(tri.vertices[0]), int(tri.vertices[1]), int(tri.vertices[2])))
-        loops_by_face[tri.polygon_index].append((int(tri.loops[0]), int(tri.loops[1]), int(tri.loops[2])))
-    return by_face, loops_by_face
-
+    triangles = mesh.loop_triangles
+    heads = array('i', [-1]) * len(mesh.polygons)
+    links = array('i')
+    for number, tri in enumerate(triangles):
+        index = _as_index(number, '三角化所属面', tri.polygon_index)
+        if not 0 <= index < len(heads):
+            raise ValueError(f'第 {number} 个三角形的面索引 {index} 越界（面数 {len(heads)}）')
+        links.append(heads[index])
+        heads[index] = number
+    return _TriangleColumn(triangles, heads, links, 'vertices'), _TriangleColumn(triangles, heads, links, 'loops')
 
 def _as_index(idx: int, label: str, value: Any) -> int:
     if isinstance(value, bool):
@@ -299,7 +356,6 @@ def _as_index(idx: int, label: str, value: Any) -> int:
     except TypeError as exc:
         raise TypeError(f'第 {idx} 个面的{label}索引必须是整数（收到 {type(value).__name__}）') from exc
     return val if type(val) is int else int.__index__(val)
-
 
 def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -> tuple[int, ...]:
     # 按 len 判空而不是求真值：元素可能是 NumPy 1D ndarray，bool() 对多元素数组直接抛 ValueError
@@ -314,7 +370,6 @@ def _check_index_seq(idx: int, label: str, indices: Sequence[int], limit: int) -
             raise ValueError(f'第 {idx} 个面的{label}索引越界（上限 {limit}）')
         out.append(val)
     return tuple(out)
-
 
 def _validate_face_indices(
     idx: int,
@@ -335,6 +390,8 @@ def _validate_face_indices(
             raise ValueError(f'第 {idx} 个面的 uv_faces 循环数（{len(uv_face)}）与顶点数（{len(face_ints)}）不一致')
         uv_face_ints = _check_index_seq(idx, 'UV', uv_face, n_uvs)
     if triangles is None:
+        if face_tri_loops is not None and len(face_tri_loops):
+            raise ValueError(f'第 {idx} 个面的 tri_loops 必须与 tri_faces 一起提供')
         return face_ints, uv_face_ints, None, None
     tri_ints: list[tuple[int, int, int]] = []
     for tri in triangles:
@@ -342,19 +399,8 @@ def _validate_face_indices(
             raise ValueError(f'第 {idx} 个面的三角化顶点下标不是三元组（{len(tri)}）')
         a, b, c = _check_index_seq(idx, '三角化', tri, n_verts)
         tri_ints.append((a, b, c))
-    tri_loop_ints: list[tuple[int, int, int]] | None = None
-    if face_tri_loops is not None:
-        if len(face_tri_loops) != len(tri_ints):
-            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(face_tri_loops)}）与 tri_faces（{len(tri_ints)}）不一致')
-        tri_loop_ints = []
-        for tri in face_tri_loops:
-            if len(tri) != 3:
-                raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(tri)}）')
-            a, b, c = _check_index_seq(idx, '三角化 UV', tri, n_uvs)
-            tri_loop_ints.append((a, b, c))
-    uv_triangles = _triangle_loops(idx, face_ints, uv_face_ints, tri_ints, tri_loop_ints)
+    uv_triangles = _triangle_loops(idx, face_ints, uv_face_ints, tri_ints, face_tri_loops, n_uvs)
     return face_ints, uv_face_ints, tri_ints, uv_triangles
-
 
 def _triangle_loops(
     idx: int,
@@ -362,22 +408,20 @@ def _triangle_loops(
     uv_face: Sequence[int],
     triangles: Sequence[Sequence[int]],
     tri_loops: Sequence[Sequence[int]] | None,
+    n_uvs: int,
 ) -> list[tuple[int, int, int]]:
-    """三角化的 UV（loop）下标三元组：单次物化为纯 int 元组并校验归属当前面，缺省 tri_loops 时按面内「顶点 → loop」映射。"""
-    face_verts = tuple(v if type(v) is int else _as_index(idx, '顶点', v) for v in face)
-    face_loops = tuple(lp if type(lp) is int else _as_index(idx, 'UV', lp) for lp in uv_face)
-    tri_verts = [tuple(v if type(v) is int else _as_index(idx, '三角化', v) for v in tri) for tri in triangles]
+    """顶点与面循环已校验。显式 loop 须与同一面的顶点逐角配对，缺省时按面内映射推导。"""
     if tri_loops is not None:
-        if len(tri_loops) != len(tri_verts):
-            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(tri_loops)}）与 tri_faces（{len(tri_verts)}）不一致')
-        face_vert_set = set(face_verts)
-        face_loop_set = set(face_loops)
-        face_pairs = set(zip(face_verts, face_loops))
+        if len(tri_loops) != len(triangles):
+            raise ValueError(f'第 {idx} 个面的 tri_loops 三角形数（{len(tri_loops)}）与 tri_faces（{len(triangles)}）不一致')
+        face_vert_set = set(face)
+        face_loop_set = set(uv_face)
+        face_pairs = set(zip(face, uv_face))
         out: list[tuple[int, int, int]] = []
-        for tri, raw_tloop in zip(tri_verts, tri_loops):
+        for tri, raw_tloop in zip(triangles, tri_loops):
             if len(raw_tloop) != 3:
                 raise ValueError(f'第 {idx} 个面的 tri_loops 下标不是三元组（{len(raw_tloop)}）')
-            tloop = tuple(lp if type(lp) is int else _as_index(idx, '三角化 UV', lp) for lp in raw_tloop)
+            tloop = _check_index_seq(idx, '三角化 UV', raw_tloop, n_uvs)
             for v, lp in zip(tri, tloop):
                 if v not in face_vert_set:
                     raise ValueError(f'第 {idx} 个面的三角化顶点下标 {v} 不在该面内')
@@ -387,9 +431,9 @@ def _triangle_loops(
                     raise ValueError(f'第 {idx} 个面的三角化顶点下标 {v} 与 tri_loops 下标 {lp} 不匹配该面循环')
             out.append((tloop[0], tloop[1], tloop[2]))
         return out
-    loop_of = dict(zip(face_verts, face_loops))
+    loop_of = dict(zip(face, uv_face))
     try:
-        return [(loop_of[a], loop_of[b], loop_of[c]) for a, b, c in tri_verts]
+        return [(loop_of[a], loop_of[b], loop_of[c]) for a, b, c in triangles]
     except KeyError as exc:
         raise ValueError(f'第 {idx} 个面的三角化顶点下标 {exc.args[0]} 不在该面内') from exc
 
@@ -405,16 +449,9 @@ def compute_metres_per_uv(
     tri_faces: Sequence[Sequence[Sequence[int]]] | None = None,
     tri_loops: Sequence[Sequence[Sequence[int]]] | None = None,
 ) -> dict[str, Any]:
-    """抽样至多 max_faces 个面求真实物理米数/UV 单位比；无可用 UV 时返回物体空间 Box 投影退化参数。
+    """取至多 max_faces 个有效面的米/UV 中位数。所有面的索引和 loop 归属都须通过校验。
 
-    verts 是物体局部坐标时传入世界矩阵线性部分 linear（3×3 行主序）：面积只用相对首顶点的边向量经 linear 变换，
-    大坐标平移不参与运算；linear 为 None 时 verts 视为已是世界坐标。tri_faces 是与 faces 对齐的真实三角化（Blender 的
-    loop_triangles，每个面一组顶点下标三元组）：给出的面按这些三角形的绝对面积累加，折面也能得到真实表面积；
-    tri_loops 是同一批三角形的 loop（UV）下标，UV 有缝时与顶点下标不一一对应，UV 面积必须按它取，只给 tri_faces 时按
-    面内「顶点 → loop」对应关系映过去。某个面没有给出三角形时按平面 / 折面自动判定（_poly_area_3d）。UV 面积同样
-    累加绝对值：对折 / 自交的 UV 不会因有向面积正负抵消而归零（整段跳过退化成 Box）或把比例算虚高。索引非法
-    （负数、越界、uv_faces / tri_faces / tri_loops 与 faces 数量或每面循环数不一致、三角化顶点不在该面内）一律抛
-    ValueError，不悄悄跳过。
+    linear 只变换局部边向量。优先使用网格三角化与对应的 UV loop，缺省时按多边形边界求面积。
     """
     if uv_faces is not None and len(uv_faces) != len(faces):
         raise ValueError(f'uv_faces 与 faces 的面数不一致（{len(uv_faces)} != {len(faces)}）')
@@ -447,8 +484,10 @@ def compute_metres_per_uv(
         else:
             a3 = _poly_area_3d([verts[i] for i in face_ints], linear)
             a2 = _poly_area_2d([uvs[i] for i in uv_face_ints])
-        if a3 > 1e-12 and a2 > 1e-12:
-            ratios.append(math.sqrt(a3 / a2))
+        if a3 > 0 and a2 > 0:
+            ratio = math.sqrt(a3) / math.sqrt(a2)
+            if 0 < ratio < math.inf:
+                ratios.append(ratio)
 
     if not ratios:
         return {'projection': 'box', 'blend': BOX_BLEND_DEFAULT, 'metres_per_uv': None, 'sampled_faces': 0}
