@@ -87,6 +87,40 @@ const git = (cwd, ...args) => command('git', args, cwd);
 
 const mirrorHits = ['shallow', 'full', 'sparse', 'equals', 'blank-alternates', 'missing-info'];
 const infoModes = { 'locked-info': 0o000, 'unsearchable-info': 0o400, 'unreadable-info': 0o100 };
+
+function infoProbeShell(info, mode, spawn = spawnSync) {
+  if (mode === undefined) return ['bash'];
+  const read = mode & 0o400 ? '-r' : '! -r';
+  const search = mode & 0o100 ? '-x' : '! -x';
+  const check = ['-c', `[ -d "$1" ] && [ ${read} "$1" ] && [ ${search} "$1" ]`, 'bash', info];
+  const options = { env: fixtureEnv(), encoding: 'utf8' };
+  const direct = spawn('bash', check, options);
+  if (direct.status === 0) return ['bash'];
+  assert.equal(direct.status, 1, direct.error?.message ?? direct.stderr);
+  const restricted = ['--bounding-set=-dac_override,-dac_read_search', 'bash'];
+  const result = spawn('setpriv', [...restricted, ...check], options);
+  const reason = result.error?.message || result.stderr?.trim() || `exit ${result.status}`;
+  assert.equal(result.status, 0, `bash 未遵守 objects/info 权限且 setpriv 无法降权：${reason}`);
+  return ['setpriv', ...restricted];
+}
+
+test('UID 0 without DAC overrides runs bash directly even when setpriv is missing', t => {
+  if (process.getuid) t.mock.method(process, 'getuid', () => 0);
+  const shell = infoProbeShell('objects/info', 0o000, (bin, args) => {
+    assert.equal(bin, 'bash', '目录已拒访时不得调用 setpriv');
+    assert.match(args[1], /! -r .* && .* ! -x /);
+    return { status: 0 };
+  });
+  assert.deepEqual(shell, ['bash']);
+});
+
+test('objects/info permission checks require a working setpriv only when bash bypasses the mode', () => {
+  const select = result => infoProbeShell('objects/info', 0o000, bin => bin === 'bash' ? { status: 1 } : result);
+  assert.deepEqual(select({ status: 0 }), ['setpriv', '--bounding-set=-dac_override,-dac_read_search', 'bash']);
+  assert.throws(() => select({ status: null, error: new Error('ENOENT') }), /setpriv 无法降权：ENOENT/);
+  assert.throws(() => select({ status: 127, stderr: 'apply bounding set' }), /setpriv 无法降权：apply bounding set/);
+});
+
 const brokenQueries = {
   'broken-partialclone': '--get extensions.partialclone',
   'broken-promisor': String.raw`--get-regexp '^remote\..*\.promisor$'`,
@@ -154,10 +188,10 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
       const hit = mirrorHits.includes(mode);
       const value = { missing: path.join(root, 'absent'), invalid: work, unset: '', relative: path.relative(work, mirror) }[mode] ?? mirror;
       const originalMode = mode in infoModes ? fs.statSync(info).mode : null;
-      const [shell, ...args] = originalMode !== null && process.getuid?.() === 0 ? ['setpriv', '--bounding-set=-dac_override,-dac_read_search', 'bash'] : ['bash'];
       let message;
       try {
         if (originalMode !== null) fs.chmodSync(info, infoModes[mode]);
+        const [shell, ...args] = infoProbeShell(info, infoModes[mode]);
         message = command(shell, [...args, '-eu', '-o', 'pipefail', '-c', probe], work, { CI_GIT_MIRROR_DIR: value, GITHUB_OUTPUT: output });
       } finally {
         if (originalMode !== null) fs.chmodSync(info, originalMode);
