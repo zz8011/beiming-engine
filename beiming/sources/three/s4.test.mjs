@@ -71,7 +71,7 @@ test('显示参考的子帧：8 位 sRGB 先线性化再平均，不是直接平
 // ---------- 实渲一：自带页面，挂自写的后期链 ----------
 
 const PAGE = `<!doctype html><meta charset="utf-8">
-<script type="importmap">{ "imports": { "three": "/node_modules/three-webgpu/build/three.module.js" } }</script>`;
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.js" } }</script>`;
 
 /** 在页面里跑：装校准场景（规格 spec），挂后期链 chain，依次渲 jobs，交回各层的 base64；colorRef 写 scene 时另交送去落 EXR 的半浮点成片 rgba16f */
 async function pageRun({ spec, chain, jobs, colorRef }) {

@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { frozenShadowChunk } from '../../tools/baseline/regression-reference.mjs';
 import { colorOf, inject, patchVertex, quantizeShadow, makeDepthMaterial } from './patch.js';
 import { toonKind, tintFrom } from './toon.js';
 import { muralLayer } from './surface.js';
@@ -72,6 +73,8 @@ test('R37 壁画层：分支只按 uniform 判断，toonMuralK 只进风化量�
   assert.doesNotMatch(body, /\bif\s*\(/);
 });
 
+const shadow170 = frozenShadowChunk();
+
 test('FX22 片段补丁没命中直接抛错：inject / patchVertex / quantizeShadow 的锚点被改掉时点名缺的锚点，不出没打补丁的着色器', () => {
   const lib = THREE.ShaderLib.toon, who = 'fx22', gone = '/* 上游改了这一段 */';
   const missing = anchor => new RegExp(`fx22：着色器锚点缺失「${anchor.slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}」`);
@@ -86,34 +89,39 @@ test('FX22 片段补丁没命中直接抛错：inject / patchVertex / quantizeSh
   assert.ok(patchVertex(lib.vertexShader.replace('#include <beginnormal_vertex>', gone), { ...hooks, vertexNormal: '' }, own, who).includes(hooks.vertexBegin), '没给 vertexNormal 钩子的不要求有这个锚点');
   // quantizeShadow：片元里的 #include、投影块里 getShadow 的返回写法、软阴影采样核，三处任何一处对不上都报
   assert.throws(() => quantizeShadow(lib.fragmentShader.replace('#include <shadowmap_pars_fragment>', gone), 'a', 'b', who), missing('#include <shadowmap_pars_fragment>'));
-  const keep = THREE.ShaderChunk.shadowmap_pars_fragment, MOVED = /fx22：投影量化锚点缺失（three r170）：投影块 shadowmap_pars_fragment 不是对拍过的原文/;
+  const keep = THREE.ShaderChunk.shadowmap_pars_fragment, MOVED = /fx22：投影量化锚点缺失（three r187）：投影块 shadowmap_pars_fragment 不是对拍过的原文/;
   try {
     THREE.ShaderChunk.shadowmap_pars_fragment = keep.replaceAll('return mix( 1.0, shadow, shadowIntensity );', 'return mix(1.0, shadow, shadowIntensity);');
     assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), MOVED);
-    // 同一句返回在块里不止一处（r170：getShadow 与 getPointShadow）：只坏其中一处也报，不能靠另一处还在就放行、漏打这一处
-    const RET = 'return mix( 1.0, shadow, shadowIntensity );', at = [keep.indexOf(RET), keep.lastIndexOf(RET)];
-    assert.ok(at[0] >= 0 && at[1] > at[0], 'r170 的投影块里这句返回有两处');
-    for (const [i, alt] of [[at[0], 'return mix(1.0, shadow, shadowIntensity);'], [at[1], 'return mix(1.0, shadow, shadowIntensity);'], [at[0], 'return shadow;'], [at[1], 'return 1.0 - shadowIntensity * ( 1.0 - shadow );']]) {
-      THREE.ShaderChunk.shadowmap_pars_fragment = keep.slice(0, i) + alt + keep.slice(i + RET.length);
-      assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), MOVED, `第 ${i} 字节处的返回改成「${alt}」`);
+    const RET = 'return mix( 1.0, shadow, shadowIntensity );';
+    for (const [chunk, count] of [[shadow170, 2], [keep, 5]]) {
+      assert.equal(chunk.split(RET).length - 1, count);
+      for (let offset = chunk.indexOf(RET); offset !== -1; offset = chunk.indexOf(RET, offset + RET.length)) {
+        for (const alt of ['return mix(1.0, shadow, shadowIntensity);', 'return shadow;', 'return 1.0 - shadowIntensity * ( 1.0 - shadow );']) {
+          THREE.ShaderChunk.shadowmap_pars_fragment = chunk.slice(0, offset) + alt + chunk.slice(offset + RET.length);
+          assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), MOVED, `第 ${offset} 字节处的返回改成「${alt}」`);
+        }
+      }
     }
     // 函数按函数头认（float getShadow( / float getPointShadow(），不看形参叫什么：形参连同它的返回一起改名，GLSL 语义不变，这一处却不是原文了
     for (const head of ['float getShadow(', 'float getPointShadow(']) {
       const i = keep.indexOf(head), j = keep.indexOf(RET, i);
-      assert.ok(i >= 0 && j > i && keep.slice(i, j).includes('float shadowIntensity'), `r170 的投影块里有 ${head}`);
+      assert.ok(i >= 0 && j > i && keep.slice(i, j).includes('float shadowIntensity'), `r187 的投影块里有 ${head}`);
       THREE.ShaderChunk.shadowmap_pars_fragment = keep.slice(0, i) + keep.slice(i, j).replace('float shadowIntensity', 'float shadowStrength') + 'return mix( 1.0, shadow, shadowStrength );' + keep.slice(j + RET.length);
       assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), MOVED, `${head} 的形参改名成 shadowStrength`);
     }
     // 函数体里多出一句别的写法的 return（原来那句还在）：那条路出去的投影没有量化，也报
-    THREE.ShaderChunk.shadowmap_pars_fragment = keep.slice(0, at[0]) + 'if ( shadowRadius < 0.0 ) return shadow;\n\t\t' + keep.slice(at[0]);
+    THREE.ShaderChunk.shadowmap_pars_fragment = keep.replace(RET, 'if ( shadowRadius < 0.0 ) return shadow;\n\t\t' + RET);
     assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), MOVED, 'getShadow 里多了一句提前返回');
     // 只多一段注释（语义没变）也不是对拍过的原文了：报错，不去猜改过的文本里哪些返回还算数
-    THREE.ShaderChunk.shadowmap_pars_fragment = keep.slice(0, at[0]) + '// Early return if fully lit\n\t\t/* return shadow; */ ' + keep.slice(at[0]);
+    THREE.ShaderChunk.shadowmap_pars_fragment = keep.replace(RET, '// Early return if fully lit\n\t\t/* return shadow; */ ' + RET);
     assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), MOVED, '投影块里多了一段注释');
-    THREE.ShaderChunk.shadowmap_pars_fragment = keep.replaceAll('SHADOWMAP_TYPE_PCF_SOFT', 'SHADOWMAP_TYPE_SOFT_PCF');   // 既不是 r187 的写法，也没有 r170 自带的软阴影核
-    assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), /fx22：软阴影采样锚点缺失（three r170）：SHADOWMAP_TYPE_PCF_SOFT/);
+    THREE.ShaderChunk.shadowmap_pars_fragment = shadow170.replaceAll('SHADOWMAP_TYPE_PCF_SOFT', 'SHADOWMAP_TYPE_SOFT_PCF');
+    assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), /fx22：软阴影采样锚点缺失（three r187）：SHADOWMAP_TYPE_PCF_SOFT/);
+    THREE.ShaderChunk.shadowmap_pars_fragment = keep.replace('vogelDiskSample( 0, 5, phi )', 'vogelDiskSample( 0, 8, phi )');
+    assert.throws(() => quantizeShadow(lib.fragmentShader, 'a', 'b', who), /fx22：软阴影采样锚点缺失（three r187）：vogelDiskSample\( 0, 5, phi \)/);
   } finally { THREE.ShaderChunk.shadowmap_pars_fragment = keep; }
-  assert.match(quantizeShadow(lib.fragmentShader, 'a', 'b', who), /smoothstep\( a, b, shadow \)/, '原样的 r170 投影块照常量化');
+  assert.match(quantizeShadow(lib.fragmentShader, 'a', 'b', who), /smoothstep\( a, b, shadow \)/, '原样的 r187 投影块照常量化');
   // 整个材质：卡通材质与阴影深度材质的 onBeforeCompile 在原文被改掉时同步抛出（WebGLRenderer 编译前调的就是它）
   const shaderOf = (l, edit = x => x) => ({ uniforms: {}, defines: {}, vertexShader: edit(l.vertexShader), fragmentShader: edit(l.fragmentShader) });
   const kind = toonKind({ name: 'fx22' }), mat = kind.make({ vertexBegin: 'transformed.y += 0.1;\n' }), depth = makeDepthMaterial({ hooks: { vertexBegin: 'transformed.y += 0.1;\n' }, who });
@@ -123,11 +131,8 @@ test('FX22 片段补丁没命中直接抛错：inject / patchVertex / quantizeSh
   assert.throws(() => depth.onBeforeCompile(shaderOf(THREE.ShaderLib.depth, x => x.replace('#include <begin_vertex>', THREE.ShaderChunk.begin_vertex))), missing('#include <begin_vertex>'));
 });
 
-test('FX22 投影量化只认对拍过的投影块原文（three r170 / r187 发行包里的）：这段文本怎么改都报错，不交出漏换了返回的着色器', async t => {
+test('FX22 投影量化只认对拍过的投影块原文（three r170 / r187 发行包里的）：这段文本怎么改都报错，不交出漏换了返回的着色器', () => {
   const frag = THREE.ShaderLib.toon.fragmentShader, keep = THREE.ShaderChunk.shadowmap_pars_fragment, RET = 'return mix( 1.0, shadow, shadowIntensity );';
-  // r187 的投影块（可选依赖 three-webgpu = three@0.187.0）：quantizeShadow 按块的原文认，不看 THREE.REVISION，换进来就走 r187 那一路
-  const r187 = await import('three-webgpu').then(m => m.ShaderChunk.shadowmap_pars_fragment, () => null);
-  if (!r187) t.diagnostic('没装 three-webgpu：只核 r170 的投影块');
   const out = chunk => { THREE.ShaderChunk.shadowmap_pars_fragment = chunk; return quantizeShadow(frag, 'a', 'b', 'fx22'); };
   const first = (c, from, to) => { assert.ok(c.includes(from), `投影块里有「${from}」`); return c.replace(from, () => to); };
   // 都是合法 GLSL。前两种语义没变；后面几种是按文本数函数体 / 数返回的核法放行过的：头一个 getShadow 的返回没量化，照常出图
@@ -141,12 +146,11 @@ test('FX22 投影量化只认对拍过的投影块原文（three r170 / r187 发
     '宏把 return 藏起来，死分支里留原句': c => first(c, RET, `#if 0\n\t\t${RET}\n\t\t#endif\n\t\t#define BM_RET return\n\t\tBM_RET mix( 1.0, shadow, shadowIntensity );`),
   };
   try {
-    for (const [rev, chunk, n] of [['170', keep, 2], ['187', r187, 5]]) {
-      if (!chunk) continue;
+    for (const [rev, chunk, n] of [['170', shadow170, 2], ['187', keep, 5]]) {
       const stock = out(chunk);
       assert.deepEqual([chunk.split(RET).length - 1, stock.split('return mix( 1.0, smoothstep( a, b, shadow ), shadowIntensity );').length - 1, stock.includes(RET)], [n, n, false], `r${rev} 的投影块原样：${n} 处返回全换掉`);
       for (const [what, rewrite] of Object.entries(REWRITES))
-        assert.throws(() => out(rewrite(chunk)), /fx22：投影量化锚点缺失（three r170）：投影块 shadowmap_pars_fragment 不是对拍过的原文（three r170 \/ r187 发行包里的；现在这段是 \d+:\w+\.\w+）/, `r${rev}：${what}`);
+        assert.throws(() => out(rewrite(chunk)), /fx22：投影量化锚点缺失（three r187）：投影块 shadowmap_pars_fragment 不是对拍过的原文（three r170 \/ r187 发行包里的；现在这段是 \d+:\w+\.\w+）/, `r${rev}：${what}`);
     }
   } finally { THREE.ShaderChunk.shadowmap_pars_fragment = keep; }
 });

@@ -228,7 +228,7 @@ export async function collectCapabilities({
   const offFixes = [];
   if (!offscreenDepsOk) {
     offMissing.push('offscreen.deps');
-    offFixes.push('安装 webgpu / three-webgpu / @napi-rs/canvas 离屏依赖');
+    offFixes.push('安装 webgpu / three / @napi-rs/canvas 离屏依赖');
   }
   if (!ffmpegOk) {
     offMissing.push('ffmpeg');

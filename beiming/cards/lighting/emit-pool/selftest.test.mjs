@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { evaluate, poolEmitters } from './index.mjs';
 import { applyPooledLight, create } from './three.js';
 

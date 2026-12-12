@@ -294,6 +294,8 @@ test('外部挂载链路：c-styles 与 c-runtime 跑通全部 86 式索引及�
       assert.equal(data.vendor.source, 'BEIMING_VENDOR_ROOT');
       assert.equal(data.vendor.external, true);
       assert.equal(data.files, lemo.files.length);
+      assert.equal(data.nodeRuntime.mode, 'isolated');
+      assert.equal(data.node.three, '0.170.0');
     }
 
     // 5) 仓内 cases/vendor/ 快照零改动
@@ -403,8 +405,14 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
     const rt = path.join(work, 'rt');
     const film = path.join(work, 'film');
     copyLockedFiles(path.join(ROOT, 'cases/vendor/lemo-opuscar'), rt, lemo.files);
-    const rootNm = path.join(ROOT, 'node_modules');
-    if (fs.existsSync(rootNm)) fs.symlinkSync(rootNm, path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
+    const legacyRoot = path.join(work, 'legacy'), rootNm = path.join(legacyRoot, 'node_modules');
+    const { packages } = JSON.parse(fs.readFileSync(path.join(rt, 'package-lock.json')));
+    for (const name of ['three', 'playwright-core']) {
+      const pkg = path.join(rootNm, name);
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version: packages[`node_modules/${name}`].version }));
+    }
+    fs.symlinkSync(rootNm, path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
     fs.writeFileSync(path.join(rt, 'runtime.json'), JSON.stringify({
       commit: lemo.commit,
       manifest: manifestOfFiles(lemo.files),
@@ -416,7 +424,12 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
     fs.writeFileSync(path.join(film, 'build.sh'), 'LIB=/x\necho ok\n');
 
     // 基线：完整可信运行时通过复核
-    assert.equal(verifyLemoRuntimeDir(rt, lemo, { repoRoot: ROOT }).commit, lemo.commit);
+    assert.equal(verifyLemoRuntimeDir(rt, lemo, { repoRoot: legacyRoot }).commit, lemo.commit);
+    fs.unlinkSync(path.join(rt, 'node_modules'));
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
+    const stale = runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
+    assert.equal(stale.status, 4, stale.stderr);
+    assert.match(parseEnv(stale).error.message, /node_modules 与快照锁不一致.*three.*0\.170\.0.*0\.187\.0/);
 
     // 1) 还原后对锁内文件做等长 1 字节篡改（runtime.json 的 commit/manifest 未变），build 必须复核并拒收（exit 4）
     const targetFile = path.join(rt, 'core', 'render', 'page.mjs');
@@ -448,16 +461,18 @@ test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带�
 
     // 4) 运行时内部嵌套夹带 node_modules（如 core/render/node_modules）时，build 必须拒收（exit 4）
     fs.rmSync(path.join(rt, 'node_modules'), { recursive: true, force: true });
-    if (fs.existsSync(rootNm)) fs.symlinkSync(rootNm, path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
     const nestedNm = path.join(rt, 'core', 'render', 'node_modules');
     fs.mkdirSync(nestedNm, { recursive: true });
     const rNestedNm = runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
     assert.equal(rNestedNm.status, 4, rNestedNm.stderr);
-    assert.match(parseEnv(rNestedNm).error.message, /node_modules/);
+    assert.match(parseEnv(rNestedNm).error.message, /内部禁止夹带 node_modules/);
     fs.rmSync(nestedNm, { recursive: true, force: true });
 
     // 清理后再次通过复核
-    assert.equal(verifyLemoRuntimeDir(rt, lemo, { repoRoot: ROOT }).commit, lemo.commit);
+    fs.unlinkSync(path.join(rt, 'node_modules'));
+    fs.symlinkSync(rootNm, path.join(rt, 'node_modules'), IS_WIN ? 'junction' : 'dir');
+    assert.equal(verifyLemoRuntimeDir(rt, lemo, { repoRoot: legacyRoot }).commit, lemo.commit);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

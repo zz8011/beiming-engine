@@ -9,7 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
 import { runR187ToonRegression, judgeToonRegression, compareFrames, toonTopology, trackToonModules, sameGoldenFrames, reportMarkdown, regionState, TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from './r187-toon-regression.mjs';
 import { createServer, resolveRequest } from '../render/lib/server.mjs';
-import { loadReference } from '../../tools/baseline/regression-reference.mjs';
+import { frozenShadowChunk, loadReference } from '../../tools/baseline/regression-reference.mjs';
+import { browserOk } from '../../tests/ci/browser.mjs';
 import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
 import { inject, quantizeShadow } from './patch.js';
 
@@ -20,8 +21,15 @@ const dual = THREE.REVISION === '170';
 const candidatePackage = dual ? 'three-webgpu' : 'three';
 const manifestFile = 'docs/quality/three-regression-reference.json', store = 'tests/golden/three-r170-reference';
 
+async function runInBrowser(options) {
+  if (!browserOk) return { skipped: '没有无头 Chromium' };
+  const result = await runR187ToonRegression(options);
+  assert.ok(!result.skipped, result.skipped);
+  return result;
+}
+
 let RUN = null;
-const run = () => RUN ??= runR187ToonRegression();   // 实渲只跑一遍，几条用例共用；只跑不要浏览器的用例时不启动
+const run = () => RUN ??= runInBrowser();   // 实渲只跑一遍，几条用例共用；只跑不要浏览器的用例时不启动
 
 test('S5-1 r187 对 r170 卡通着色四类核心特性实渲过 PSNR 门，且负对照必被拦截', async (t) => {
   const res = await run();
@@ -96,9 +104,7 @@ test('S5-4 quantizeShadow：r170 的投影块与改动前逐字相同；r187 的
   const frag = THREE.ShaderLib.toon.fragmentShader, keep = THREE.ShaderChunk.shadowmap_pars_fragment;
   const ANCHOR = 'return mix( 1.0, shadow, shadowIntensity );', quant = 'return mix( 1.0, smoothstep( a, b, shadow ), shadowIntensity );';
   // 改动前的实现：只把返回值过 smoothstep
-  const materials = loadReference().toon.materials;
-  const frozen = materials.sources[materials.cases['plain/default'].stages[1]].split('#include <lights_toon_pars_fragment>\n')[1].split('\n#include <bumpmap_pars_fragment>')[0];
-  const chunk170 = frozen.replaceAll('smoothstep( uShadowLo, uShadowHi, shadow )', 'shadow');
+  const chunk170 = frozenShadowChunk();
   if (dual) assert.equal(chunk170, keep);
   const src187 = path.join(ROOT, 'node_modules', candidatePackage, 'src/renderers/shaders/ShaderChunk/shadowmap_pars_fragment.glsl.js');
   const { default: chunk187 } = await import(pathToFileURL(src187).href);
@@ -222,7 +228,7 @@ test('S5-9 冻结的 r170 金标准：实渲的 r170 彩色帧四个子区对冻
 });
 
 test('S5-10 错版不算过门：候选页的 three 实报不是 r187（这里指到 r170 的构建）时报 env.three-revision-mismatch', async (t) => {
-  const res = await runR187ToonRegression({ builds: { 187: dual ? '/node_modules/three/build/three.module.js' : '/__s5__/three-r999.js' } });
+  const res = await runInBrowser({ builds: { 187: dual ? '/node_modules/three/build/three.module.js' : '/__s5__/three-r999.js' } });
   if (res.skipped) return t.skip(res.skipped);
   assert.deepEqual(res.revisions, { golden: '170', candidate: dual ? '170' : '999' });
   assert.match(res.error ?? '', /^env\.three-revision-mismatch：/);
@@ -357,7 +363,7 @@ test('冻结参照的像素变化单独决定对拍结果', async t => {
 test('候选页拒绝错配 addons 和跨包直引，记录实际请求路径', async t => {
   const foreign = `/node_modules/${dual ? 'three' : 'three-webgpu'}/examples/jsm/`;
   for (const override of [{ addons: foreign }, { direct: foreign + 'postprocessing/OutputPass.js' }]) {
-    const result = await runR187ToonRegression({ builds: { 187: override } });
+    const result = await runInBrowser({ builds: { 187: override } });
     if (result.skipped) return t.skip(result.skipped);
     assert.deepEqual(result.revisions, { golden: '170', candidate: '187' });
     assert.match(result.error, /^env\.three-revision-mismatch：/);
@@ -453,6 +459,7 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     fs.mkdirSync(deps);
     fs.symlinkSync(deps, path.join(dir, 'node_modules'), 'junction');
     for (const item of ['engine/shade', 'engine/render/lib', 'tools/lib/cli.mjs', 'tools/baseline/regression-reference.mjs',
+      'tests/ci/browser.mjs', 'tools/run-tests.mjs', 'tools/env/lib',
       'docs/quality/r187-toon-regression.json', 'docs/quality/r187-toon-regression.md', manifestFile, store]) {
       fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });
     }

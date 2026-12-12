@@ -227,8 +227,9 @@ export function installTextureNodeNullGuard(THREE) {
   return handle;
 }
 
-/** 探测并装载 Node + Dawn WebGPU 与 three-webgpu（静态字面量导入，满足架构守卫）。 */
+/** 探测并装载 Node + Dawn WebGPU 与 three（静态字面量导入，满足架构守卫）。 */
 export async function probeOffscreenGpu({ loader = null } = {}) {
+  const modules = loader || gpuCache ? null : await Promise.all([import('three/webgpu'), import('three/tsl')]);
   try {
     if (loader) {
       const loaded = await loader();
@@ -237,8 +238,7 @@ export async function probeOffscreenGpu({ loader = null } = {}) {
     }
     if (!gpuCache) {
       const dawn = await import('webgpu');
-      const THREE = await import('three-webgpu/webgpu');
-      const TSL = await import('three-webgpu/tsl');
+      const [THREE, TSL] = modules;
       Object.assign(globalThis, dawn.globals);
       const gpu = dawn.create([]);
       if (globalThis.navigator) Object.defineProperty(globalThis.navigator, 'gpu', { value: gpu, configurable: true });

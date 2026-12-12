@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { scanCardLeaks, validateCard } from '../../validate-card.mjs';
 import { applyAO, create } from './three.js';
 

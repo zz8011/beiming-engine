@@ -6,8 +6,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
-import * as TSL from 'three-webgpu/tsl';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { createRawMesh, geometryHash } from '../../media/geom/index.mjs';
 import {
   flipNegativeDeterminantWinding,

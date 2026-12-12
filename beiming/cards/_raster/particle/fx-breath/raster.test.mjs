@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu/webgpu';
+import * as THREE from 'three/webgpu';
 import { probeOffscreenGpu } from '../../../../../core/backends/webgpu/host.mjs';
 import { evaluate } from '../../../particle/fx-breath/index.mjs';
 import { buildRenderer, read } from '../../post/hdr-chain/fixture.mjs';

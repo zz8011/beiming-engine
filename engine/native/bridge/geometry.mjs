@@ -56,19 +56,21 @@ export function stationWeights(g, anchors, { spacing, scale, anchorX = null }) {
   g.setAttribute('skinWeight',new T.Uint8BufferAttribute(weights,4,true));
 }
 
-function decimate(mesh, ratio) {
+async function decimate(mesh, ratio) {
   let g=mesh.geometry.clone();
   // 保留全部实例摆放，只简化可复用的小件本身
   for(const attr of Object.keys(g.attributes)) if(attr!=='position') g.deleteAttribute(attr);
   g=mergeVertices(g,1e-5);
-  if(ratio<1) g=new SimplifyModifier().modify(g,Math.floor(g.attributes.position.count*(1-ratio)));
+  // three@0.187 的 SimplifyModifier 改用 MeshoptSimplifier，modify 返回 Promise（await MeshoptSimplifier.ready 后把 count
+  // 换算成目标三角数 index.count × (1 − count/顶点数)，即保留 ratio 比例的三角），所以这里必须 await。
+  if(ratio<1) g=await new SimplifyModifier().modify(g,Math.floor(g.attributes.position.count*(1-ratio)));
   g.computeVertexNormals();
   return {g,detail:{name:mesh.name,instances:mesh.count,sourceTrianglesPerInstance:triangles(mesh.geometry),exportTrianglesPerInstance:triangles(g)}};
 }
 
 // 不用 EXT_mesh_gpu_instancing、自定义着色器或外部贴图：原生端拿到的是普通网格 + 顶点色
-export function mergeInstances(renderer, mesh, { scale, ratio = 1, deform = null }) {
-  const {g:proto,detail}=decimate(mesh,ratio), pn=proto.attributes.position.count, count=pn*mesh.count;
+export async function mergeInstances(renderer, mesh, { scale, ratio = 1, deform = null }) {
+  const {g:proto,detail}=await decimate(mesh,ratio), pn=proto.attributes.position.count, count=pn*mesh.count;
   const vec=new T.Vector3(), norm=new T.Vector3();
   const pos=new Float32Array(count*3), normals=new Float32Array(count*3), local=new Float32Array(count*3), objects=new Float32Array(count*3), colors=new Float32Array(count*3);
   const anchors=new Float32Array(count), indices=count<65536?new Uint16Array(proto.index.count*mesh.count):new Uint32Array(proto.index.count*mesh.count);

@@ -179,6 +179,13 @@ export function loadReference(manifestPath = DEFAULT_MANIFEST) {
   return result;
 }
 
+export function frozenShadowChunk() {
+  const { materials } = loadReference().toon;
+  const fragment = materials.sources[materials.cases['plain/default'].stages[1]];
+  const frozen = fragment.split('#include <lights_toon_pars_fragment>\n')[1].split('\n#include <bumpmap_pars_fragment>')[0];
+  return frozen.replaceAll('smoothstep( uShadowLo, uShadowHi, shadow )', 'shadow');
+}
+
 export function verify(manifestPath = DEFAULT_MANIFEST) {
   const { items, compressedBytes, rawBytes } = loadReference(manifestPath);
   return { items, compressedBytes, rawBytes };

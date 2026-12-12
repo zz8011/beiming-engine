@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as THREE from 'three-webgpu';
+import * as THREE from 'three';
 import { attachMaterialPatch, create, patchShaderSource } from './index.mjs';
 
 const change = { stage: 'vertexShader', anchor: 'position', mode: 'after', code: '\nscale();' };

@@ -370,8 +370,8 @@ export function liveCardsDigest(cardIds, { root = REPO } = {}) {
 export function threeImage(opts = {}) {
   const root = opts?.root ?? REPO;
   const effective = Boolean(opts?.effective);
-  const file = join(root, 'node_modules/three-webgpu/build/three.module.js');
-  const upstream = existsSync(file) ? sha256(readFileSync(file)) : sha256(Buffer.from(`three ${THREE_VERSION}`));
+  const upstream = ['three.module.js', 'three.core.js']
+    .map(name => sha256(readFileSync(join(root, 'node_modules/three/build', name)))).join('\0');
   const code = engineCodeDigest('three', { root, effective });
   return `sha256:${sha256(Buffer.from(`three\0${THREE_VERSION}\0${upstream}\0${code}\0`))}`;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PerspectiveCamera } from 'three-webgpu';
+import { PerspectiveCamera } from 'three';
 import { evaluate } from './evaluate.mjs';
 
 const inputs = { size: [1080, 608], shot: { id: 'locked', in: 60, frames: 300 } };
@@ -46,7 +46,7 @@ test('共享输入中的嵌套字段只接受纯数据，跳过的镜头元数�
   const trap = () => { calls++; throw Error('不应调用'); };
   const proxy = new Proxy({}, { ownKeys: trap, get: trap, getPrototypeOf: trap, getOwnPropertyDescriptor: trap });
   for (const fields of [
-    { events: [proxy] }, { events: [{ get f() { return trap(); } }] }, { events: [1, , 3] },
+    { events: [proxy] }, { events: [{ get f() { return trap(); } }] }, { events: [1].concat(Array(1), 3) },
     { bbox: { a: proxy } }, { fps: NaN }, { seed: Infinity }, { shot: { ...inputs.shot, in: NaN } },
   ]) assert.throws(() => evaluate({ ...inputs, ...fields }, {}, 0), { code: 'usage.bad-argument' });
   assert.equal(calls, 0);

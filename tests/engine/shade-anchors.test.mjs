@@ -1,4 +1,4 @@
-// three r170 着色器锚点（Node，不开浏览器）：engine/shade 往 three 内置材质里注入片段时靠的锚点，换 three 版本或改补丁时
+// three r187 着色器锚点（Node，不开浏览器）：engine/shade 往 three 内置材质里注入片段时靠的锚点，换 three 版本或改补丁时
 // 在单元测试里就报出来（以前只有要浏览器的 engine/look/gpu.test.mjs 抓得到）。
 //   · 用 three 自带的 ShaderLib 源码跑一遍各种材质族的 onBeforeCompile（卡通、表面层、亮芯、天光阈值、顶点钩子、
 //     弯曲钩子、阴影深度材质）：全部锚点都找得到，注入的片段确实进了着色器；
@@ -21,11 +21,11 @@ import { anchoredFinalFs, FINAL_FS, createCompose } from '../../engine/look/comp
 const shaderOf = lib => ({ vertexShader: THREE.ShaderLib[lib].vertexShader, fragmentShader: THREE.ShaderLib[lib].fragmentShader, uniforms: {}, defines: {} });
 const compile = (mat, lib) => { const sh = shaderOf(lib); mat.onBeforeCompile(sh, null); return sh; };
 
-test('three 版本：engine/shade 按 r170 写，升级 three 时这一组测试是第一道关', () => {
-  assert.equal(THREE.REVISION, '170', '升级 three 后先跑本文件，锚点逐条对过再改这里');
+test('three 版本：engine/shade 锁定 r187，升级 three 时这一组测试是第一道关', () => {
+  assert.equal(THREE.REVISION, '187', '升级 three 后先跑本文件，锚点逐条对过再改这里');
 });
 
-test('卡通材质族：各种组合在 r170 的 MeshToonMaterial 源码上都能注入，片段确实进了着色器', () => {
+test('卡通材质族：各种组合在 r187 的 MeshToonMaterial 源码上都能注入，片段确实进了着色器', () => {
   const kinds = {
     plain: toonKind({ name: 'a1' }),
     layers: toonKind({ name: 'a2', layers: [patchLayer(), paintLayer, muralLayer] }),
@@ -42,7 +42,7 @@ test('卡通材质族：各种组合在 r170 的 MeshToonMaterial 源码上都�
       assert.match(sh.vertexShader, /varying vec3 vToonObj;/, `${tag}：顶点 own.head`);
       assert.match(sh.vertexShader, /vToonInst = float\( gl_InstanceID \);/, `${tag}：顶点 own.project`);
       assert.match(sh.fragmentShader, /uniform float uStep1, uFeather1/, `${tag}：片元参数在 #include <common> 后`);
-      assert.match(sh.fragmentShader, /smoothstep\( uShadowLo, uShadowHi, shadow \)/, `${tag}：投影量化`);
+      assert.equal(count(sh.fragmentShader, 'return mix( 1.0, smoothstep( uShadowLo, uShadowHi, shadow ), shadowIntensity );'), 5, `${tag}：投影量化`);
       assert.match(sh.fragmentShader, /float toonInk = 0\.0;/, `${tag}：反照率钩子在 #include <color_fragment> 后`);
       assert.match(sh.fragmentShader, /float hl = 0\.5 \* dot\( N, L \) \+ 0\.5 \+ en;/, `${tag}：卡通光照替换了 outgoingLight 那一行`);
       assert.doesNotMatch(sh.fragmentShader, /vec3 outgoingLight = reflectedLight\.directDiffuse/, `${tag}：原来的光照合成行被替换掉`);
@@ -50,7 +50,7 @@ test('卡通材质族：各种组合在 r170 的 MeshToonMaterial 源码上都�
       if (o.vertexBegin) {
         for (const s of [o.vertexPars, o.vertexMainStart, o.vertexBegin, o.vertexNormal]) assert.ok(sh.vertexShader.includes(s), `${tag}：顶点钩子 ${s}`);
         for (const s of [o.fragmentPars, o.fragmentBase, o.fragmentAlbedo, o.fragmentNormal]) assert.ok(sh.fragmentShader.includes(s), `${tag}：片元钩子 ${s}`);
-        // 有顶点钩子时挂的阴影深度材质：同样的形变在 r170 的 MeshDepthMaterial 源码上也注入得进去
+        // 有顶点钩子时挂的阴影深度材质：同样的形变在 r187 的 MeshDepthMaterial 源码上也注入得进去
         const d = compile(kind.depth(kind.make(o)), 'depth');
         assert.ok(d.vertexShader.includes(o.vertexBegin) && d.vertexShader.includes(o.vertexPars), `${tag}：深度材质带同样的顶点形变`);
       }
@@ -176,7 +176,7 @@ test('卡通材质的弯曲法线贴图：只进给了贴图的材质、各段�
   assert.ok(shB.vertexShader.includes(BENT_PROJECT.slice(BENT_PROJECT.indexOf('#ifdef USE_INSTANCING'))), '材质的顶点里也是这一段');
 });
 
-test('弯曲钩子：四种形式 × 四种模式在 r170 的卡通与深度材质上都能注入', () => {
+test('弯曲钩子：四种形式 × 四种模式在 r187 的卡通与深度材质上都能注入', () => {
   for (const [name, form] of Object.entries({ pitchWave, pitchYawWave, pitchYawLinearWave, frameWave })) {
     const f = form('fish'), U = {};   // 只看注入，不编译：uniform 的值用不到
     for (const mode of ['vertex', 'rigid', 'inst', 'none']) {

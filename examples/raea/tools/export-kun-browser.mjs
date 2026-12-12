@@ -34,8 +34,10 @@ function lidUV(geometry, r, part) {
   uv.needsUpdate = true;
   return geometry;
 }
-// 小装饰的降面比例（海葵最碎，海带不降）
-const RATIO = name => name.includes('anemones')?.35:name.includes('weed')?.65:name.includes('kelp')?1:.55;
+// 小装饰的降面比例（海葵最碎，海带不降）。three@0.187 的 SimplifyModifier 换成 MeshoptSimplifier 后，
+// ratio 变成「保留的三角比例」（r170 的 Melax 按移除顶点数，同样数值会保留更多三角），所以这里按 r170 基线
+// 实测的每类实例「导出三角 ÷ 源三角」重写：海葵约 0.176、海草约 0.644、默认小件约 0.51。
+const RATIO = name => name.includes('anemones')?.18:name.includes('weed')?.64:name.includes('kelp')?1:.51;
 
 // 海草：原 aSway 公式换成四个解析 morph 基（前后 / 侧向 × 正弦 / 余弦）
 function kelpDeform(mesh) {
@@ -78,7 +80,7 @@ export async function build({ renderer }, { lod = 0.5 }) {
     stationWeights(g,anchors,{spacing:SPACING,scale:SCALE,anchorX:ax});
     const mesh=new T.SkinnedMesh(g,mat);mesh.name=name;mesh.frustumCulled=false;root.add(mesh);mesh.bind(skeleton,new T.Matrix4());skinned.push(mesh);return mesh;
   };
-  const merge=mesh=>{const d=mergeInstances(renderer,mesh,{scale:SCALE,ratio:RATIO(mesh.name),deform:mesh.name==='kun-kelp'?kelpDeform(mesh):null});details.push(d.detail);return d;};
+  const merge=async mesh=>{const d=await mergeInstances(renderer,mesh,{scale:SCALE,ratio:RATIO(mesh.name),deform:mesh.name==='kun-kelp'?kelpDeform(mesh):null});details.push(d.detail);return d;};
   const body=kun.group.getObjectByName('kun-body');
   const nv=Math.round(56+(128-56)*lod)&~1;
   const bodyGeo=loftUV(body.geometry,nv), bodyMat=tex(bodyGeo,body.material,'kun-body-PBR',2048,1024);
@@ -92,7 +94,7 @@ export async function build({ renderer }, { lod = 0.5 }) {
     cleanGeometry(g).scale(SCALE,SCALE,SCALE);
     const mesh=new T.Mesh(g,m);mesh.name=pivot.name+'-surface';pivot.add(mesh);
     for(const child of f.pivot.children.filter(o=>o.isInstancedMesh)) {
-      const data=merge(child),props=new T.Mesh(data.geometry,data.material);props.name=pivot.name+'-barnacles';pivot.add(props);
+      const data=await merge(child),props=new T.Mesh(data.geometry,data.material);props.name=pivot.name+'-barnacles';pivot.add(props);
     }
   }
   const lidNodes=[];
@@ -115,7 +117,7 @@ export async function build({ renderer }, { lod = 0.5 }) {
     }
   }
   for(const mesh of kun.group.children.filter(o=>o.isInstancedMesh)) {
-    const d=merge(mesh);addSkin(d.geometry,d.material,mesh.name,d.anchors);
+    const d=await merge(mesh);addSkin(d.geometry,d.material,mesh.name,d.anchors);
   }
   console.log('Built portable skin and PBR geometry');
   const times=Array.from({length:DURATION*FPS+1},(_,i)=>i/FPS),tracks=[];

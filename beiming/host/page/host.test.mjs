@@ -81,10 +81,12 @@ test('画面统计：Rec.709 亮度的百分位；溢出和压死按通道判', 
 
 test('静态服务只放行本系统的代码、three 和锁定的字体（含 routes/c-style/fonts 的分片与清单），跳不出去', () => {
   assert.match(resolveServed('/beiming/host/page/runtime.js'), /beiming[\\/]host[\\/]page[\\/]runtime\.js$/);
-  assert.match(resolveServed('/node_modules/three-webgpu/build/three.module.js?x=1'), /three\.module\.js$/);
+  assert.match(resolveServed('/node_modules/three/build/three.module.js?x=1'), /three\.module\.js$/);
+  assert.match(resolveServed('/node_modules/three/build/three.core.js'), /three\.core\.js$/);
   assert.match(resolveServed('/routes/c-style/fonts/fonts.json'), /routes[\\/]c-style[\\/]fonts[\\/]fonts\.json$/);
   assert.match(resolveServed('/routes/c-style/fonts/mashanzheng-00.woff2'), /routes[\\/]c-style[\\/]fonts[\\/]mashanzheng-00\.woff2$/);
   for (const bad of [
+    '/node_modules/three-webgpu/build/three.module.js', '/node_modules/three/package.json',
     '/package.json', '/beiming/../package.json', '/beiming/%2e%2e/%2e%2e/etc/passwd', '/engine/render/lib/gpu.mjs', '/beiming/README.md', '/%zz',
     '/routes/c-style/fonts/OFL.txt', '/routes/c-style/fonts/fetch.mjs', '/routes/c-style/fonts/README.md', '/routes/c-style/fonts/../fonts.json',
   ]) {

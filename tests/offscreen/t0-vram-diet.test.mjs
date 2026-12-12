@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { createHost, createRgbaReader } from '../../engine/offscreen/host.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
 import { createIdPass } from '../../engine/offscreen/tsl/idpass.js';
@@ -194,21 +196,7 @@ test('零帧宿主按原序释放目标，宿主无深度选项直接传给默�
   } finally { await noDepth.dispose(); }
 });
 
-async function loadTsl(t) {
-  try {
-    const [THREE, TSL] = await Promise.all([import('three-webgpu/webgpu'), import('three-webgpu/tsl')]);
-    return { THREE, TSL };
-  } catch (err) {
-    if (err.code !== 'ERR_MODULE_NOT_FOUND') throw err;
-    t.skip(`缺少 three-webgpu 可选依赖：${err.message}`);
-    return null;
-  }
-}
-
 test('双遍场景与 ID 按自动清屏设置决定是否显式清屏', async t => {
-  const gpu = await loadTsl(t);
-  if (!gpu) return;
-  const { THREE } = gpu;
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(), target = new THREE.RenderTarget(16, 16);
   const events = [];
   let rt;
@@ -223,7 +211,7 @@ test('双遍场景与 ID 按自动清屏设置决定是否显式清屏', async t
     clear(...args) { events.push(args); },
     render(currentScene) { if (currentScene === scene) events.push('render'); },
   };
-  const ctx = { ...gpu, renderer };
+  const ctx = { THREE, TSL, renderer };
   const idpass = createIdPass(ctx), look = createLook(ctx, { width: 16, height: 16, ss: 2 });
   t.after(() => { idpass.dispose(); look.dispose(); target.dispose(); });
   for (const [autoClear, autoClearDepth, expected] of [
@@ -241,11 +229,8 @@ test('双遍场景与 ID 按自动清屏设置决定是否显式清屏', async t
 });
 
 test('墨线使用单通道目标，六个纹理节点关闭矩阵更新', async t => {
-  const gpu = await loadTsl(t);
-  if (!gpu) return;
-  const { THREE, TSL } = gpu;
   const calls = [];
-  const ink = createInk({ ...gpu, renderer: {}, TSL: {
+  const ink = createInk({ THREE, renderer: {}, TSL: {
     ...TSL,
     texture(value) {
       const tex = TSL.texture(value);

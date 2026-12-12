@@ -15,7 +15,7 @@ test('能力声明过契约的校验，版本就是装着的那个 three', async
   const v = validate(CAPS);
   assert.deepEqual([v.schemaErrors, v.violations], [[], {}]);
   assert.deepEqual(caps(), CAPS);
-  const pkg = JSON.parse(readFileSync(new URL('../../../node_modules/three-webgpu/package.json', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(readFileSync(new URL('../../../node_modules/three/package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.version, VERSION);
 });
 
@@ -99,7 +99,7 @@ test('装载之前：没有锁文件时种子必须写在镜头条目里，用�
 });
 
 test('辅助层画不了的对象：看得见的点、线、精灵；网格和藏起来的不算', async () => {
-  const THREE = await import('three-webgpu');
+  const THREE = await import('three');
   const { unrenderableInAux } = await import('./source.js');
   const scene = new THREE.Scene(), group = new THREE.Group(), hidden = new THREE.Group();
   const sprite = new THREE.Sprite(), points = new THREE.Points(), line = new THREE.Line();

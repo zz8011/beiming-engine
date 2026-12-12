@@ -11,17 +11,17 @@
    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
    "browser": "153.0.8010.12",
    "env": {
-    "os": "linux 7.3.6-15-omarchy x64",
-    "node": "26.13.0",
+    "os": "linux 7.0.0-44-generic x64",
+    "node": "24.22.1",
     "playwright": "1.63.0",
-    "three": "0.170.0",
+    "three": "0.187.0",
     "angle": "swiftshader",
     "gpuPolicy": "software-ok"
    },
    "source": {
-    "commit": "2473911a112371b78aeaeb05718f48c32455357e",
+    "commit": "c53e4cf5e5b6113e317ba65595bda9f37b53e997",
     "dirty": false,
-    "pixelTree": "7448a0835e66dcc0efb7631c44a8a596a3b77c7a92ff03f560b22a3402a81222",
+    "pixelTree": "2ed291459fe8948ee8671d98150e3bf432708a52dca24b71473aa17546da4eeb",
     "pixelPaths": [
      "assets",
      "engine",
@@ -45,14 +45,14 @@
      "tests/golden/fixtures/graycard"
     ]
    },
-   "capturedAt": "2026-12-11T07:46:17.091Z",
-   "framesDigest": "59d53590790ec42a13263c33b2b18193815887bc7ec321fa2a13e736ccd223eb",
+   "capturedAt": "2026-12-12T22:00:01.620Z",
+   "framesDigest": "d0a3d295f7ce05a4da45927007699bbed6d9338d4a1351c1e7de15792e43595c",
    "frameCount": 38,
    "approval": {
     "by": "zz8011",
-    "reason": "Sync ci golden manifest after PR #92 shards.mjs ROUTABLE update (EXP-PR92-P2-1)",
-    "commit": "2473911a112371b78aeaeb05718f48c32455357e",
-    "at": "2026-12-11T07:46:17.092Z"
+    "reason": "item:657 e14846 人工核阅 9 帧三联图(最低 PSNR 58.854 dB / SSIM 0.999834)批准按 three@0.187.0 重录 Linux 38 帧金标准",
+    "commit": "c53e4cf5e5b6113e317ba65595bda9f37b53e997",
+    "at": "2026-12-12T22:00:01.621Z"
    },
    "frames": [
     {
@@ -155,9 +155,9 @@
      "h": 520,
      "width": 960,
      "height": 520,
-     "pixelSha256": "cfd277e0302914833af59c0cd73edef326d1d458dda766526828006a55421213",
-     "pngSha256": "ff11c436a5465c91032fa8a09c0d60f8f2238d4f02e75da5221fbead18f567d6",
-     "bytes": 809634
+     "pixelSha256": "b8ca8b00e75495da75f9d27c89c156881c3b3fbaeee804ac806875f014c3da8f",
+     "pngSha256": "ae20e5bc3109c3cc03ca47b42b51f5df2139f15d87eda40b2fec3d0ce6a396e6",
+     "bytes": 809664
     },
     {
      "id": "film@960x520#f=60",
@@ -168,9 +168,9 @@
      "h": 520,
      "width": 960,
      "height": 520,
-     "pixelSha256": "aa10c30b2c809cf363c49460e789baf0f96b919666c69e631ff0ff92fc54b65f",
-     "pngSha256": "2166c0a17e09f8c7c2f8fb1d415d4ee98cce60b5b9fe509605c91526955aac87",
-     "bytes": 812458
+     "pixelSha256": "015406f03d02e8a2351457cdeaa320f9b96a2408a0c4748e85efb06cf3f193d2",
+     "pngSha256": "7849894d92160259d0f9ec0faec94e79417ff8a2aa8028882b015f7c58ba8ca5",
+     "bytes": 812459
     },
     {
      "id": "film@960x520#f=71",
@@ -181,9 +181,9 @@
      "h": 520,
      "width": 960,
      "height": 520,
-     "pixelSha256": "a6dcf672dd32fb9fd8ecbfd090a9ecd58c2ca8009e9f764702b0b953d0b1af87",
-     "pngSha256": "0a68bf1ca91d8650a78a8f5ad71cd75c21edc73c0012fb20f932783143c4d335",
-     "bytes": 811336
+     "pixelSha256": "3e51440802fd813bf4f97f130bb62a98f3191b7114b34b55b928e991e1f75710",
+     "pngSha256": "ee549d4a746196e3411e51982381319ccd3a1afbbb1c457f0205241de693e11c",
+     "bytes": 811340
     },
     {
      "id": "film@960x520#f=72",
@@ -323,9 +323,9 @@
      "query": "test=kun_bronze",
      "width": 960,
      "height": 520,
-     "pixelSha256": "55f0a0bbcee9d205b29312b8fa9bd017860a7bde71d63b0cc945e0ec16cc6102",
-     "pngSha256": "9f578066d132b03dae3c58864f1329214ea884914386cbfe0ea1f9f60fb48e38",
-     "bytes": 713270
+     "pixelSha256": "1273a20eadf718c21c17c39cffdd84a0c046091abc39a7301b4996d9ab7ac8bc",
+     "pngSha256": "8921f8761d357705d806562384b3a7103e636ee54828df76095002c90558479b",
+     "bytes": 713130
     },
     {
      "id": "lab:kun_bronze?test=kun_bronze@960x520#t=3.0000",
@@ -453,9 +453,9 @@
      "query": "test=look",
      "width": 960,
      "height": 520,
-     "pixelSha256": "92f9347397e111fa2b37a9f73b13aad30317bffece1b76456056d9aaf1c154c3",
-     "pngSha256": "ee09e74effa72cd68113d0c60176cf68b7c08920147591bfec637584606c3efb",
-     "bytes": 620670
+     "pixelSha256": "168824af228a1a20c7816a4bdb3e34ef78c0e5a6f78f08238ffa650b02682549",
+     "pngSha256": "a79f020c009d5de9a237974161d37c09369fa89efc030ee3669dd24b9376ab3b",
+     "bytes": 620628
     },
     {
      "id": "lab:look?test=look@960x520#t=3.0000",
@@ -466,9 +466,9 @@
      "query": "test=look",
      "width": 960,
      "height": 520,
-     "pixelSha256": "263f7f912a2edadaf6d244e5bfab77fdadca41b89342066f6dfad17f3fdee578",
-     "pngSha256": "1ec27e63ea99d8579080f9c751ae2b495495f649de08075c7246195eb4d1f9f5",
-     "bytes": 618971
+     "pixelSha256": "6680e9569248c1b6ed6a1af3e5670fe74e7e0abf23bb6aeef81d40d2a6997a6c",
+     "pngSha256": "dd3206d76dd5068fb800aa45bfa2a2ab147866cc93ebb3c13141187cbbeb3c2f",
+     "bytes": 618825
     },
     {
      "id": "tpl:a@960x540#t=1.3333",
@@ -478,9 +478,9 @@
      "h": 540,
      "width": 960,
      "height": 540,
-     "pixelSha256": "8e0f488f8b3ee79b9ea9117f0d40731d23311b32438ac6afe98b349945efb59a",
-     "pngSha256": "07f2d6b1d3ab6c37c4961060450e5896f233472d6c0ee182ed9bdb687a69935d",
-     "bytes": 815181
+     "pixelSha256": "60c8681ca27d3ca0df23e01afb017ec222abd94dcb38905d28bb42d97ba0287a",
+     "pngSha256": "6209bb400fb2176985b371012d552b84b5e5f375dbea300f01c59537e66a1e63",
+     "bytes": 815186
     },
     {
      "id": "tpl:a@960x540#t=4.0000",
@@ -490,9 +490,9 @@
      "h": 540,
      "width": 960,
      "height": 540,
-     "pixelSha256": "6d11d0ef065da94be4d0cd2348d52fedc081d79961c2236df70a8657599bc34e",
-     "pngSha256": "5d8f563ac6fb60695d24c12b72a634d210309631d62ba594864f1da429a36204",
-     "bytes": 813988
+     "pixelSha256": "2d5d289347cbfae7201175a314cab93cff0dec93e4600865b59122d1053d56a7",
+     "pngSha256": "7a1e1eff7b1a7cb4cf8abc3151a63270fced5758e1c8a171e3fd1ee4ef50b73e",
+     "bytes": 813993
     },
     {
      "id": "tpl:a@960x540#t=6.6667",
@@ -502,9 +502,9 @@
      "h": 540,
      "width": 960,
      "height": 540,
-     "pixelSha256": "c7a00c61159142b841b7f88671131bed5cbacc6e1add63345cc7b6c2e22c2004",
-     "pngSha256": "e591239c09b893a728c523a7af34f8b3fa2435bf49da5ebb3a65051d08ec35cb",
-     "bytes": 823839
+     "pixelSha256": "8ff9030fd4295713809a274334e8b5d8dee40fe3e8d2a0310ada1c3009617085",
+     "pngSha256": "9a6524ec3032510fddc59d0d938258975e7c3a31c2e640fd0f31e17d4f83dd11",
+     "bytes": 823835
     },
     {
      "id": "tpl:c@960x540#t=1.3333",

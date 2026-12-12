@@ -198,7 +198,7 @@ test('grade：恒等参数原样通过（差 ≤ 1e-3）；output() 等于 sRGB 
 
 // ---- color.js：sRGB ↔ 线性往返（纯 CPU，不需要显卡）----
 test('color：srgbVec 对 [r,g,b] 与 #hex 往返回原值（差 ≤ 1e-5）；linVec 是 srgbVec 的逐分量 sRGB 解码', async () => {
-  const THREE = await import('three-webgpu');   // 离屏用的 r187 核心（只用 Color 的纯数学，不碰 Dawn）
+  const THREE = await import('three');   // 离屏用的 r187 核心（只用 Color 的纯数学，不碰 Dawn）
   // three 的 LinearToSRGB 用 0.41666 近似 1/2.4，往返实测最大差约 6.2e-6（8 位量化步长 1/255 ≈ 3.9e-3，差三个数量级），所以容差取 1e-5
   const TOL = 1e-5;
   const dec = c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);

@@ -195,7 +195,7 @@ export async function runFrames(kind, opts, positionals) {
       cacheKey = ctx.hashJson({
         step: 'frames-offscreen@1', trees: pageTrees(ctx), offscreen: ctx.hashTree(path.join(ROOT, 'engine/offscreen')),
         size: `${ctx.width}x${ctx.height}`, fps: ctx.fps, query: ctx.query || '',
-        deps: ['webgpu', 'three-webgpu', '@napi-rs/canvas'].map(d => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', d, 'package.json'), 'utf8')).version; } catch { return null; } }),
+        deps: ['webgpu', 'three', '@napi-rs/canvas'].map(d => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', d, 'package.json'), 'utf8')).version; } catch { return null; } }),
         platform: `${process.platform}-${process.arch}`,
       });
       const cdir = frameCacheDir(ctx.outRoot, cacheKey);

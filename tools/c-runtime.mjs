@@ -218,6 +218,10 @@ export function verifyRuntimeNodeModules(rtDir, repoRoot = ROOT, node = null) {
     }
   };
   walk(rtAbs);
+  if (node?.mode !== 'isolated') {
+    const { problems } = nodeModulesPlan({}, rtAbs, { rootNm: repoNm });
+    if (problems.length) throw new Fail(4, `运行时 node_modules 与快照锁不一致：${problems.join('；')}`, '运行 node tools/c-runtime.mjs setup 重建独立依赖');
+  }
 }
 
 /** 执行前全量复核 Lemo 隔离运行时：runtime.json、提交与清单摘要、全部锁文件 SHA256 与 node_modules 边界。 */
