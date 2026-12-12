@@ -21,10 +21,11 @@
   npm run site:build                                         # = python3 tools/build-showcase.py → out/site/
   python3 tools/build-showcase.py --out out/dev-works \\
       --previews-dir ~/beiming-case-audit-20261107/release    # 本地：预览视频软链接进 media/previews/
-  python3 tools/build-showcase.py --out _site --previews-dir _previews --copy-previews   # CI（GitHub Pages）
+  python3 tools/build-showcase.py --out _site --previews-dir _previews --copy-previews   # 本地：携带预览的静态产物
   python3 tools/build-showcase.py --make-film-1280          # 换了 media/beiming.mp4 之后：重转手机版样片（不构建站点）
 
-不给 --previews-dir 时，作品预览直接用 GitHub Release 的下载地址。
+本 fork 仅保留本地构建，正式站点由上游仓库发布。
+不给 --previews-dir 时，作品预览直接链接到正式上游仓库的 GitHub Release；构建器不下载 Release 资产。
 开发选项：--template 换模板（默认 <site>/index.html）、--site 换源目录（默认 site/）、
 --offline 不联网取字、--no-hover-clips 不剪悬停短循环、--lenient 把校验错误降为警告（只用于并行开发，CI 不用）。
 """
