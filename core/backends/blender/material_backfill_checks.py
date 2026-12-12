@@ -353,6 +353,7 @@ class MaterialBackfillTests(unittest.TestCase):
                 backfill.compute_metres_per_uv(verts, [(0, 1, 2)], uvs, tri_faces=tri_faces)
         for kwargs, pattern in (
             ({'tri_loops': [[(0, 1, 2)]]}, 'tri_faces 一起'),
+            ({'tri_faces': [None], 'tri_loops': [[(0, 1, 2)]]}, 'tri_faces 一起'),
             ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1, 2)], [(0, 1, 2)]]}, 'tri_loops 与 faces'),
             ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[]]}, '三角形数'),
             ({'tri_faces': [[(0, 1, 2)]], 'tri_loops': [[(0, 1)]]}, '三元组'),
