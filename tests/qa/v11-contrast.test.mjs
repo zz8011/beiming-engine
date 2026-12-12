@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { miniRepo, framemd5 } from '../render/helpers.mjs';
+import { miniRepo, framemd5, ROOT } from '../render/helpers.mjs';
 import { haveFfmpeg } from './helpers.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { launchBrowser } from '../../engine/render/lib/gpu.mjs';
+import { readFilm } from '../../engine/render/lib/film.mjs';
+import { planFilmChunks } from '../../engine/render/lib/chunks.mjs';
 import { installPageQa, beginPageQaFrame, endPageQaFrame, finishPageQaChunk, mergePageQaChunks } from '../../engine/render/lib/page-qa.mjs';
 import { captureGpuFrame } from '../../engine/render/lib/yuv.mjs';
 import { runTexts, measureContrast } from '../../tools/qa/checks/texts.mjs';
@@ -15,6 +17,56 @@ import { loadProfiles, resolveProfile } from '../../tools/qa/lib/profiles.mjs';
 
 const width = 320, height = 180, fps = 24, frameCount = 12;
 const profile = resolveProfile(loadProfiles(), 'web-1080p24');
+
+test('C 模版的每个 QA 分块都由可独立求值的镜头完整覆盖', context => {
+  const { output, shots } = readFilm(join(ROOT, 'routes/c-style/template'));
+  const chunks = planFilmChunks(0, output.frameCount, { shots, fps: output.fps });
+  const covered = chunks.filter(([start, end]) => shots.some(shot => shot.raw.evaluation === 'absolute' && shot.in <= start && end <= shot.out));
+  context.diagnostic(`可直接复采的分块 ${covered.length}/${chunks.length}`);
+  assert.ok(chunks.length > 0);
+  assert.deepEqual(covered, chunks);
+});
+
+test('C 冒烟出片只复采第 118 帧的题字峰值，避免顺序回放导致 timeout.frame', { skip: !browserOk || !haveFfmpeg }, async context => {
+  const fixture = miniRepo(null);
+  context.after(fixture.cleanup);
+  const { renderRange } = await import(pathToFileURL(fixture.script('lib/chunks.mjs')));
+  const { openFilm, closeServer } = await import(pathToFileURL(fixture.script('page.mjs')));
+  context.after(closeServer);
+  const { output, shots } = readFilm(join(ROOT, 'routes/c-style/template'));
+  const chunk = planFilmChunks(0, output.frameCount, { shots, fps: output.fps }).find(([start, end]) => start <= 118 && 118 < end);
+  assert.deepEqual(chunk, [96, 120]);
+  fs.mkdirSync(fixture.film, { recursive: true });
+  fs.writeFileSync(join(fixture.film, 'index.html'), `<!doctype html><style>body{margin:0;background:black}</style><canvas width=320 height=180></canvas><script>
+    window.DUR=8;
+    const pen=document.querySelector('canvas').getContext('2d');
+    const alpha=time=>[.125,.125,.25,.25,.375,.375][Math.round(time*24)-114] ?? 0;
+    window.render=time=>{
+      pen.clearRect(0,0,320,180);pen.font='bold 24px sans-serif';pen.fillStyle='white';
+      pen.globalAlpha=alpha(time);pen.fillText('TEST',22,54);
+    };
+    window.TEXTS=time=>[{id:'title',text:'TEST',box:[20,30,72,28],alpha:alpha(time)}];
+    window.READY=true;</script>`);
+  const openOptions = { w: width, h: height, gpu: 'software-ok', angle: 'swiftshader', pageQa: true, render: { fps } };
+  const firstFilm = await openFilm(fixture.film, openOptions);
+  const probeFrames = [], prototype = Object.getPrototypeOf(firstFilm.page), evaluate = prototype.evaluate;
+  context.mock.method(prototype, 'evaluate', function (fn, args) {
+    if (this !== firstFilm.page && Number.isFinite(args?.t)) probeFrames.push(Math.round(args.t * fps));
+    return evaluate.call(this, fn, args);
+  });
+  const result = await renderRange({
+    dir: fixture.film, firstFilm, openOptions, shots, chunks: [chunk], workers: 1, w: width, h: height, fps, intermediate: 'png',
+    outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264', '-preset', 'ultrafast'] }],
+    workDir: fixture.base, qaSpec: { width, height, fps, frames: chunk[1] - chunk[0] }, signal: new AbortController().signal, live: new Set(),
+  });
+  const { frames, firstFrame } = result.qaRecords.texts;
+  const peaks = frames.filter(row => row.contrast.length).map(row => row.f + firstFrame);
+  context.diagnostic(`母版 ${result.stats.renderedFrames}/${chunk[1] - chunk[0]} 帧，峰值复采 ${probeFrames.length}/${peaks.length} 帧`);
+  assert.equal(result.stats.renderedFrames, chunk[1] - chunk[0]);
+  assert.deepEqual(peaks, [118]);
+  assert.deepEqual(probeFrames, peaks);
+});
+
 for (const randomAccess of [false, true]) for (const samples of [1, 2]) {
   test(`V11 文字对比度：${randomAccess ? '可跳帧长渐入' : '依赖历史的亚 1 峰值'}、跨块首次同峰、${samples} 次曝光`, { skip: !browserOk }, async t => {
     const alphas = randomAccess ? [.1, .2, .4, .6, .8, .8, .1, .2, .4, .6, .8, samples === 2 ? 1 : .8] : [.1, .3, .3, .2, .3, .1, .2, .8, .8, .4, .6, .8];
@@ -141,7 +193,7 @@ for (const samples of [1, 2]) test(`V11 实际 worker：跳过缓存分片，按
     t.mock.method(ctx, 'newCDPSession', async function (page) {
       const cdp = await connect.call(this, page), send = cdp.send.bind(cdp);
       cdp.send = async (name, args) => {
-        if (name === 'Page.captureScreenshot') shots.push({ clip: args.clip, ...await page.evaluate(() => ({ times, reads })) });
+        if (name === 'Page.captureScreenshot') shots.push({ clip: args.clip, ...await page.evaluate(() => ({ times: window.times, reads: window.reads })) });
         return send(name, args);
       };
       return cdp;
