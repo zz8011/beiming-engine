@@ -16,9 +16,11 @@ import {
   buildApprovalRequest,
   buildBboxSvgMarkup,
   createFramesState,
+  ingestApprovalEvent,
   ingestAssetTurntable,
   ingestFrameReady,
   isValidChannel,
+  mountFramesSurface,
   resolveFrameUrl,
   submitHumanApproval,
 } from './surface-frames.mjs';
@@ -953,6 +955,330 @@ test('createAuthImageLoader：大批并发绑定结算后必须补淘汰恢复�
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(loader.cache.size <= 2, `100 并发绑定结算后缓存必须回到上界 2，实得 ${loader.cache.size}`);
   loader.dispose();
+});
+
+// EXP-PR205-P2-2 定向反事实：时序刻意让两次 createObjectURL 先于第一个 img.src setter，
+// 补淘汰只能在「已 createObjectURL 但尚未绑定到 img」的阶段保护 pin；img.src 赋值那一刻
+// 对象 URL 绝不能已被 revoke（浏览器随后才读 blob）。去掉 createAuthImageLoader 里的
+// pinned.add(objUrl) 时，fake-0 会在 imgB 的 setCacheEntry 里被当作未绑定条目提前淘汰，
+// 使 imgA 赋值瞬间的 revokedAtAssign 翻红（旧 37/37、8/8 证据漏检点）。
+// 注：本用例只锁定「赋值瞬间未 revoke + 结算后缓存上界」，不要求已赋值的旧 URL 跨结算永久存活。
+test('createAuthImageLoader：img.src 赋值时对象 URL 必须未被 revoke（补淘汰不得回收已绑定 URL，去 pinned.add 必红）', async () => {
+  const created = [], revoked = [];
+  let n = 0;
+  class FakeURL extends URL {
+    static createObjectURL() { const u = `blob:fake-${n++}`; created.push(u); return u; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  // 同步 blob gate：两次 createObjectURL 一定先于第一个 setter（bindImage 的 pending 链）。
+  const gates = [];
+  const fetchImpl = () => new Promise((res) => gates.push(() => res({ ok: true, blob: async () => ({}) })));
+  const loader = createAuthImageLoader({ token: 't', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL, maxCacheEntries: 1 });
+  const imgA = { dataset: {} }, imgB = { dataset: {} };
+  const srcAtAssignA = [];
+  Object.defineProperty(imgA, 'src', {
+    get() { return this._src ?? ''; },
+    set(v) { this._src = v; srcAtAssignA.push({ url: v, revokedAtAssign: revoked.includes(v) }); },
+  });
+  const pA = loader.bindImage(imgA, '/v1/a.webp', 1);
+  const pB = loader.bindImage(imgB, '/v1/b.webp', 1);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(gates.length, 2, '两个请求都应已发起');
+  // 释放两个同步 gate：A 先 createObjectURL(fake-0) 并入缓存，B 再 createObjectURL(fake-1)。
+  gates[0](); gates[1]();
+  await Promise.all([pA, pB]);
+  // 断言 1（去 pin 必红）：imgA 的 src setter 执行那一刻，其对象 URL 绝不能已被 revoke。
+  assert.equal(srcAtAssignA.length, 1, 'imgA 必须恰好被赋值一次 src');
+  assert.equal(srcAtAssignA[0].revokedAtAssign, false, 'img.src 赋值那一刻对象 URL 绝不能已被 revoke（浏览器随后才读 blob）');
+  // 断言 2：绑定结算 → 微任务补淘汰后，缓存必须回到上界 1，不得因临时 pin 永久超限。
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(loader.cache.size <= 1, `补淘汰必须恢复上界 1，实得 ${loader.cache.size}`);
+  // 断言 3：淘汰收口确已发生——两条各建一次，上界 1 下恰有一条被回收；
+  // 缓存中保留的那条必须仍存活（未被 revoke），淘汰只打在上界之外的那条。
+  assert.equal(created.length, 2, '必须恰好两次 createObjectURL（先于第一个 setter 登记）');
+  assert.equal(revoked.length, 1, `上界 1 下补淘汰必须恰好回收一条，revoked=${JSON.stringify(revoked)}`);
+  const kept = loader.cache.values().next().value;
+  assert.ok(kept && !revoked.includes(kept), `缓存保留条目不得已被 revoke，kept=${kept} revoked=${JSON.stringify(revoked)}`);
+  loader.dispose();
+});
+
+// EXP-PR205-P2-1 单元层：审批真实结果必须回传视图；失败/在途保留签名草稿，成功只清同一份草稿。
+function makeApprovalDomStub() {
+  const doc = { activeElement: null };
+  const make = (tag) => ({
+    tagName: tag, children: [], className: '', type: '', value: '', src: '', alt: '',
+    dataset: {}, style: {}, attrs: {}, listeners: {}, ownText: '', ownerDocument: doc,
+    get textContent() { return this.ownText + this.children.map((c) => c.textContent).join(''); },
+    set textContent(v) { this.ownText = String(v); this.children = []; },
+    append(...nodes) { this.children.push(...nodes); },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    focus() { doc.activeElement = this; },
+    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+    dispatch(type, ev = {}) { for (const fn of this.listeners[type] ?? []) fn(ev); },
+    querySelectorAll(sel) {
+      const out = [], isCls = sel.startsWith('.'), key = isCls ? sel.slice(1) : sel;
+      const walk = (n) => { for (const c of n.children) { if (isCls ? String(c.className).split(/\s+/).includes(key) : c.tagName === key) out.push(c); walk(c); } };
+      walk(this);
+      return out;
+    },
+  });
+  Object.assign(doc, { createElement: make, createElementNS: (_ns, tag) => make(tag) });
+  return { doc, frames: make('div') };
+}
+
+function signerInputOf(rootEl) {
+  const inputs = rootEl.querySelectorAll('input').filter((n) => n.className === 'wb-input' && n.dataset?.approvalId);
+  return inputs[0] ?? null;
+}
+
+function approveBtnOf(rootEl) {
+  const btns = rootEl.querySelectorAll('button').filter((n) => n.textContent.includes('Approve (Human)'));
+  return btns[0] ?? null;
+}
+
+test('EXP-PR205-P2-1 单元：审批失败后 frame.ready 重渲保留签名草稿，且 handler 必须拿到真实结果', async () => {
+  const dom = makeApprovalDomStub();
+  const state = createFramesState({ filmId: 'f_p2_1' });
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2fail', kind: 'spend', estCostUsd: 12 });
+  let handlerCalls = 0;
+  let release = null;
+  let result = { ok: true, status: 200 };
+  const handlers = {
+    onSubmitApproval: (p) => {
+      handlerCalls += 1;
+      return new Promise((res) => { release = () => res(result); });
+    },
+  };
+  const view = mountFramesSurface(dom.frames, state, handlers);
+
+  const input = signerInputOf(dom.frames);
+  assert.ok(input, '审批卡片必须渲染签名输入框');
+  input.value = '  人类签名A  ';
+  input.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  assert.equal(handlerCalls, 1, '点击 Approve 必须调用 onSubmitApproval 恰好一次');
+
+  // 在途期间来一帧 frame.ready → app 层会 framesView.render()：重建 DOM 后草稿必须原样恢复。
+  ingestFrameReady(state, { shotId: 's01', frame: 0, anchorKinds: ['shot-mid'] });
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '  人类签名A  ', '在途重渲后签名草稿必须原样保留（含空白）');
+
+  // 失败结算（!res.ok）：草稿仍保留，重渲后可直接重试。
+  result = { ok: false, status: 409 };
+  release();
+  await new Promise((r) => setTimeout(r, 0));
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '  人类签名A  ', '提交失败后草稿必须保留供重试，绝不随 Promise settle 无条件清除');
+});
+
+test('EXP-PR205-P2-1 单元：成功结算只清同一审批的草稿，之后新输入必须保留', async () => {
+  const dom = makeApprovalDomStub();
+  const state = createFramesState({ filmId: 'f_p2_1b' });
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2ok', kind: 'paint', estCostUsd: 8 });
+  let resolveFn = null;
+  const handlers = { onSubmitApproval: () => new Promise((res) => { resolveFn = res; }) };
+  const view = mountFramesSurface(dom.frames, state, handlers);
+
+  const input = signerInputOf(dom.frames);
+  input.value = '  签名B  ';
+  input.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  resolveFn({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  view.render();
+  // 成功后该审批已解决（不再 pending）：若同卡片重渲（例如另有 pending），草稿必须已清。
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2ok', kind: 'paint', estCostUsd: 8 });
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '', '成功结算必须清掉该审批自身的旧草稿');
+
+  const input2 = signerInputOf(dom.frames);
+  input2.value = '签名C-后续编辑';
+  input2.dispatch('input');
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '签名C-后续编辑', '成功结算不得影响之后的新编辑（草稿只清同一份）');
+});
+
+test('EXP-PR205-P2-1 单元：延迟成功——请求在途后同审批的新编辑必须保留（含逐字重输同样文本）', async () => {
+  const dom = makeApprovalDomStub();
+  const state = createFramesState({ filmId: 'f_p2_1c' });
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2flight', kind: 'spend', estCostUsd: 20 });
+  let resolveFn = null;
+  const handlers = { onSubmitApproval: () => new Promise((res) => { resolveFn = res; }) };
+  const view = mountFramesSurface(dom.frames, state, handlers);
+
+  // 场景 1：A 发出后在途重新编辑 → 延迟成功不得清掉这份新草稿（身份比较，非字符串比较）。
+  const input = signerInputOf(dom.frames);
+  input.value = '在途签名A';
+  input.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  input.value = '在途签名A-新编辑';
+  input.dispatch('input');
+  resolveFn({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2flight', kind: 'spend', estCostUsd: 20 });
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '在途签名A-新编辑', '延迟成功只能清提交快照那一份，在途新编辑必须原样保留');
+
+  // 场景 2：逐字重输同样文本——旧请求的成功结算也不得清掉这份「内容相同但身份不同」的草稿。
+  const input2 = signerInputOf(dom.frames);
+  input2.value = '在途签名A';
+  input2.dispatch('input');
+  resolveFn({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2flight', kind: 'spend', estCostUsd: 20 });
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '在途签名A', '内容相同的在途新输入也绝不被旧结算按字符串相等误清');
+
+  // 对照：无在途新编辑时，成功结算照常清掉草稿本身。
+  const input3 = signerInputOf(dom.frames);
+  input3.value = '无在途编辑';
+  input3.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  resolveFn({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2flight', kind: 'spend', estCostUsd: 20 });
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '', '没有在途新编辑时成功结算必须清掉该审批自身的草稿');
+});
+
+test('EXP-PR205-P2-1 集成：createWorkbenchApp 的 onSubmitApproval 必须回传真实结果（失败不得吞成 undefined）', async () => {
+  const dom = makeApprovalDomStub();
+  const rootStub = { querySelector: (sel) => (sel === '#surface-frames' ? dom.frames : null) };
+  const gates = [];
+  const fetchImpl = (url, init = {}) => new Promise((res) => {
+    gates.push(() => res(String(url).includes('/approvals/') ? { ok: false, status: 409, json: async () => ({ error: 'conflict' }) } : { ok: true, status: 200, json: async () => ({}) }));
+    void init;
+  });
+  const app = createWorkbenchApp({ rootEl: rootStub, filmId: 'f_p2i', baseUrl: 'https://api.example.com', fetchImpl });
+  app.handleEvent({ seq: 1, type: 'approval.requested', payload: { approvalId: 'ap_p2int', kind: 'spend', estCostUsd: 3 } });
+
+  const input = signerInputOf(dom.frames);
+  assert.ok(input, '集成路径必须渲染出审批卡片');
+  input.value = '签名D';
+  input.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  // 审批请求经 fetchImpl 门控：放行并等待真实结算传回视图层。
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(gates.length >= 1, '点击 Approve 必须真实发出审批请求');
+  gates.forEach((g) => g());
+  await new Promise((r) => setTimeout(r, 5));
+  // 失败结算后重渲：草稿必须仍在（真实 !ok 结果已被视图层拿到，而非被 catch 吞掉）。
+  app.handleEvent({ seq: 2, type: 'frame.ready', payload: { shotId: 's01', frame: 0, anchorKinds: ['shot-mid'] } });
+  assert.equal(signerInputOf(dom.frames).value, '签名D', '审批失败经真实结果传回后，签名草稿必须保留');
+  app.imageLoader?.dispose?.();
+});
+
+test('EXP-PR205-P2-1 单元：同文恢复场景——独立点击发出第二个请求，逐字重输的在途新请求结算前必须真实保留，成功结算按各自 Promise 独立清（仅比文本实现必红）', async () => {
+  const dom = makeApprovalDomStub();
+  const state = createFramesState({ filmId: 'f_p2_1d' });
+  ingestApprovalEvent(state, 'approval.requested', { approvalId: 'ap_p2same', kind: 'spend', estCostUsd: 20 });
+  const gates = [];
+  const handlers = { onSubmitApproval: () => new Promise((res) => gates.push(res)) };
+  const view = mountFramesSurface(dom.frames, state, handlers);
+
+  // 第 1 次点击：真实发出第 1 个请求（gates[0]），提交草稿为对象 D1。
+  const input1 = signerInputOf(dom.frames);
+  input1.value = '同文签名';
+  input1.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  assert.equal(gates.length, 1, '第一次点击必须发出第一个请求');
+
+  // 重渲后同一审批卡重新挂载（新 input 元素）：恢复出的草稿文本与 D1 内容逐字相同。
+  view.render();
+  const input2 = signerInputOf(dom.frames);
+  assert.notEqual(input2, input1, '重渲必须重建签名输入框（模拟在途期间 app 层 framesView.render()）');
+  assert.equal(input2.value, '同文签名', '重渲后草稿文本必须原样恢复');
+  // 独立点击触发第 2 个请求：input 事件登记新的不可变草稿对象（文本相同、身份不同），
+  // 此刻第 2 个请求真实在途（gates[1] 未放行），旧请求的结算快照仍是 D1。
+  input2.value = '同文签名';
+  input2.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  assert.equal(gates.length, 2, '第二次点击必须发出第二个独立请求（不得复用已结算的 resolver）');
+
+  // 明确结算第 1 个请求（成功）：只清提交快照那一份；第 2 份「内容相同、身份不同」
+  // 的在途草稿必须原样保留——仅按 .text 比较的实现会在这一断言翻红。
+  gates[0]({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '同文签名', '第 1 个请求结算后，第 2 个在途请求的同文草稿必须原样保留');
+
+  // 第 2 个请求成功结算：清掉它自己的快照草稿。
+  gates[1]({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '', '第 2 个请求结算后其自身草稿必须被清掉');
+
+  // 同 ID 重开草稿：成功清草稿之后重新输入并再次点击，独立第 3 个请求照常发出、结算后照常清。
+  const input3 = signerInputOf(dom.frames);
+  input3.value = '同文签名-重开';
+  input3.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  assert.equal(gates.length, 3, '同 ID 重开后新点击必须发出新的独立请求');
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '同文签名-重开', '第 3 个请求在途期间草稿必须保留');
+  gates[2]({ ok: true, status: 200 });
+  await new Promise((r) => setTimeout(r, 0));
+  view.render();
+  assert.equal(signerInputOf(dom.frames).value, '', '第 3 个请求结算后草稿必须清掉（同 ID 重开闭环）');
+});
+
+test('EXP-PR205-P2-1 集成：真实 app 成功结算后同 ID 重开——第 2 次点击必须发出第二个真实请求并成功清草稿（不得被吞成 undefined）', async () => {
+  const dom = makeApprovalDomStub();
+  const rootStub = { querySelector: (sel) => (sel === '#surface-frames' ? dom.frames : null) };
+  const gates = [];
+  const approvals = [];
+  const fetchImpl = (url, init = {}) => new Promise((res) => {
+    gates.push(() => {
+      if (String(url).includes('/approvals/')) {
+        approvals.push(JSON.parse(String(init.body ?? '{}')));
+        res({ ok: true, status: 200, json: async () => ({ ok: true, status: 'approved' }) });
+      } else {
+        res({ ok: true, status: 200, json: async () => ({}) });
+      }
+    });
+  });
+  const app = createWorkbenchApp({ rootEl: rootStub, filmId: 'f_p2i2', baseUrl: 'https://api.example.com', fetchImpl });
+  app.handleEvent({ seq: 1, type: 'approval.requested', payload: { approvalId: 'ap_p2int2', kind: 'spend', estCostUsd: 3 } });
+
+  // 第 1 轮：输入 → 点击 → 放行 → 真实成功结算（app 层回传 { ok:true }）。
+  const input1 = signerInputOf(dom.frames);
+  assert.ok(input1, '集成路径必须渲染出审批卡片');
+  input1.value = '签名E';
+  input1.dispatch('input');
+  approveBtnOf(dom.frames).dispatch('click');
+  assert.ok(gates.length >= 1, '第 1 次点击必须真实发出审批请求');
+  gates.splice(0).forEach((g) => g());
+  await new Promise((r) => setTimeout(r, 5));
+  // 成功结算后 app 层 ingest approval.resolved + renderAll：卡片应已移除，草稿被清。
+  assert.equal(signerInputOf(dom.frames), null, '真实成功结算后审批卡片必须移除');
+  assert.equal(approvals.length, 1, `必须真实收到 1 次审批请求，实得 ${approvals.length}`);
+  assert.equal(approvals[0].signedBy, '签名E', '审批请求必须携带签名人');
+
+  // 同 ID 重开：再次收到 approval.requested → 卡片重渲（空草稿）→ 输入并点击。
+  app.handleEvent({ seq: 2, type: 'approval.requested', payload: { approvalId: 'ap_p2int2', kind: 'spend', estCostUsd: 3 } });
+  const input2 = signerInputOf(dom.frames);
+  assert.ok(input2, '同 ID 重开后审批卡片必须重新渲染');
+  assert.equal(input2.value, '', '重开后的草稿必须为空（旧草稿不残留）');
+  input2.value = '签名E-重开';
+  input2.dispatch('input');
+  const before = gates.length;
+  approveBtnOf(dom.frames).dispatch('click');
+  assert.ok(gates.length > before, '同 ID 重开后必须能再次真实发出第 2 个审批请求');
+  gates.splice(0).forEach((g) => g());
+  await new Promise((r) => setTimeout(r, 5));
+  // 区分「未返回值被吞」与「真实成功」：第 2 次请求确实到达 fetchImpl 且结算为 ok。
+  // 卡片先于结果回传移除（approval.resolved 触发重渲时已从待处理表删除），
+  // 即使 handler 把成功结果吞成 undefined 卡片也照样消失——因此「卡片消失」本身
+  // 不能证明结果回传，须以同 ID 重开后草稿框为空断言第二份签名未残留。
+  assert.equal(approvals.length, 2, `同 ID 重开后必须真实收到第 2 次审批请求，实得 ${approvals.length}`);
+  assert.equal(approvals[1].signedBy, '签名E-重开', '第 2 次审批请求必须携带新签名人');
+  assert.equal(signerInputOf(dom.frames), null, '第 2 次真实成功结算后卡片必须移除（卡片先于结果回传由 resolved 重渲移除）');
+  app.handleEvent({ seq: 3, type: 'approval.requested', payload: { approvalId: 'ap_p2int2', kind: 'spend', estCostUsd: 3 } });
+  const input3 = signerInputOf(dom.frames);
+  assert.ok(input3, '第二次结算后再次打开同一审批');
+  assert.equal(input3.value, '', '第二次结算后同 ID 再打开不应残留第二份签名');
+  app.imageLoader?.dispose?.();
 });
 
 test('createProbeController：resetOverlay 清空 lastProbe（丢弃后预览随之消失）', async () => {

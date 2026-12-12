@@ -334,13 +334,20 @@ export function createWorkbenchApp({
   }
 
   async function submitApproval(params) {
-    const res = await submitHumanApproval({
-      fetchImpl,
-      baseUrl,
-      token,
-      ...params,
-      filmId: params?.filmId || filmId,
-    });
+    let res;
+    try {
+      res = await submitHumanApproval({
+        fetchImpl,
+        baseUrl,
+        token,
+        ...params,
+        filmId: params?.filmId || filmId,
+      });
+    } catch (err) {
+      // EXP-PR205-P2-1：网络异常也必须把真实结果回传视图层（ok=false），
+      // 不得吞成 rejection——否则视图无从区分失败与成功，签名草稿会被误清。
+      return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) };
+    }
     if (res.ok) {
       ingestApprovalEvent(framesState, 'approval.resolved', {
         approvalId: params.approvalId,
@@ -349,6 +356,9 @@ export function createWorkbenchApp({
         status: params.decision === 'approve' ? 'approved' : 'rejected',
       });
       renderAll();
+    } else {
+      // 失败也要重渲一次 Surface 1：让视图拿到结算信号并原样恢复签名草稿（不吞错）。
+      framesView?.render();
     }
     return res;
   }
@@ -368,9 +378,9 @@ export function createWorkbenchApp({
       framesView = mountFramesSurface(s1, framesState, {
         bindImage: imageLoader.bindImage,
         onSelectFrame: selectFrame,
-        onSubmitApproval: (p) => {
-          submitApproval(p).catch(() => { /* surfaced via caller or UI state */ });
-        },
+        // EXP-PR205-P2-1：把 submitApproval 的真实 Promise 结果回传视图层；
+        // submitApproval 自身已把异常折叠为 { ok:false }，此处 catch 仅兜底防御。
+        onSubmitApproval: (p) => submitApproval(p).catch((err) => ({ ok: false, status: 0, error: err?.message ?? String(err) })),
       });
     }
     if (s2) {

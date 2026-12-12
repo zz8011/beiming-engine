@@ -518,14 +518,23 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
         signerInput.className = 'wb-input';
         signerInput.placeholder = 'Human signer name (required)';
         if (signerInput.dataset) signerInput.dataset.approvalId = ap.approvalId;
-        signerInput.value = signerDrafts.get(ap.approvalId) ?? '';
-        signerInput.addEventListener('input', () => { signerDrafts.set(ap.approvalId, signerInput.value); });
+        const draftEntry = signerDrafts.get(ap.approvalId);
+        signerInput.value = typeof draftEntry === 'string' ? draftEntry : draftEntry?.text ?? '';
+        // EXP-PR205-P2-1：每次 input 事件登记一个新的不可变草稿对象（渲染本身绝不写 map，
+        // 否则在途草稿会被重渲覆盖成新对象身份）；提交时捕获的快照与结算时 map 里的当前
+        // 对象做身份比较，请求发出后的新编辑（哪怕逐字相同的新对象）绝不被旧请求的成功结算误清。
+        signerInput.addEventListener('input', () => { signerDrafts.set(ap.approvalId, { text: signerInput.value }); });
         if (activeApprovalId === ap.approvalId) focusTarget = signerInput;
         const submit = (decision) => () => {
           const signedBy = signerInput.value.trim();
+          const submittedDraft = signerDrafts.get(ap.approvalId) ?? { text: signerInput.value };
           const submitted = handlers.onSubmitApproval?.({ filmId: state.filmId, approvalId: ap.approvalId, decision, kind: ap.kind, signedBy, estCostUsd: ap.estCostUsd });
-          // 待提交结算后再清草稿：提交未结算（失败 / 在途）时保留已输入的签名人，避免重渲后丢失。
-          Promise.resolve(submitted).finally(() => { if (signedBy) signerDrafts.delete(ap.approvalId); });
+          // EXP-PR205-P2-1：按真实结算结果决定草稿去留——只有 ok===true 且草稿仍是本次提交
+          // 的那一份（对象身份一致）才清；失败 / 在途 / handler 未回传结果（undefined）
+          // 一律保留签名人，重渲后可直接重试。
+          Promise.resolve(submitted).then((res) => {
+            if (res?.ok === true && signedBy && signerDrafts.get(ap.approvalId) === submittedDraft) signerDrafts.delete(ap.approvalId);
+          }, () => { /* 结算异常时保留草稿供重试 */ });
         };
         const approveBtn = el('button', 'wb-btn wb-btn-primary', 'Approve (Human)');
         approveBtn.type = 'button';
