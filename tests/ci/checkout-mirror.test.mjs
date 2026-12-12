@@ -85,7 +85,7 @@ function command(bin, args, cwd, extra) {
 const git = (cwd, ...args) => command('git', args, cwd);
 
 const mirrorHits = ['shallow', 'full', 'sparse', 'equals', 'blank-alternates'];
-for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'colon', 'control', 'shallow-mirror', 'promisor-mirror', 'alternates-mirror', 'partialclonefilter-mirror']) {
+for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'colon', 'control', 'shallow-mirror', 'promisor-mirror', 'alternates-mirror', 'partialclonefilter-mirror', 'included-partialclonefilter', 'unreadable-alternates', 'broken-config']) {
   test(`real Git checkout with ${mode} mirror scenario`, { skip: process.platform === 'win32' && 'Linux runner shell contract' }, t => {
     // equals 模拟 TMPDIR 含 = 的 runner；colon / control 模拟非法镜像路径，三者与 relative 一样都指向真实可用的镜像。
     const root = fs.mkdtempSync(path.join(os.tmpdir(), mode === 'equals' ? 'checkout-mirror=tmp=' : 'checkout-mirror-'));
@@ -112,7 +112,20 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
     if (mode === 'promisor-mirror') assert.ok(fs.readdirSync(path.join(mirror, 'objects/pack')).some(name => name.endsWith('.promisor')));
     if (mode === 'alternates-mirror') fs.writeFileSync(path.join(mirror, 'objects/info/alternates'), `${path.join(source, '.git/objects')}\n`);
     if (mode === 'blank-alternates') fs.writeFileSync(path.join(mirror, 'objects/info/alternates'), '\n\n');
+    if (mode === 'unreadable-alternates') fs.mkdirSync(path.join(mirror, 'objects/info/alternates'));
     if (mode === 'partialclonefilter-mirror') git(mirror, 'config', 'remote.origin.partialclonefilter', 'blob:none');
+    if (mode === 'included-partialclonefilter') {
+      git(mirror, 'config', '--file', 'included.config', 'remote.origin.partialclonefilter', 'blob:none');
+      git(mirror, 'config', 'include.path', 'included.config');
+    }
+    let probe = CI_MIRROR_PROBE;
+    if (mode === 'broken-config') {
+      const broken = path.join(mirror, 'broken.git');
+      git(root, 'init', '--bare', broken);
+      fs.writeFileSync(path.join(broken, 'config'), '[broken\n');
+      assert.throws(() => git(root, `--git-dir=${broken}`, 'config', '--get-regexp', '.'), { status: 128 });
+      probe = probe.replace('require_no_match mirror_git config', 'mirror="$mirror/broken.git" require_no_match mirror_git config');
+    }
     command('chmod', ['-R', 'a-w', mirror], root);
     const before = snapshot(mirror);
     try {
@@ -126,7 +139,7 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
       git(work, 'remote', 'add', 'origin', pathToFileURL(source).href);
       const hit = mirrorHits.includes(mode);
       const value = { missing: path.join(root, 'absent'), invalid: work, unset: '', relative: path.relative(work, mirror) }[mode] ?? mirror;
-      const message = command('bash', ['-eu', '-o', 'pipefail', '-c', CI_MIRROR_PROBE], work, { CI_GIT_MIRROR_DIR: value, GITHUB_OUTPUT: output });
+      const message = command('bash', ['-eu', '-o', 'pipefail', '-c', probe], work, { CI_GIT_MIRROR_DIR: value, GITHUB_OUTPUT: output });
       const outputs = parseOutputs(fs.readFileSync(output, 'utf8'));
       assert.equal(outputs.objects, hit ? path.join(mirror, 'objects') : undefined);
       if (hit) assert.match(outputs.start, /^\d+$/, '探测须输出 epoch 秒的 start');
@@ -142,17 +155,21 @@ for (const mode of [...mirrorHits, 'missing', 'invalid', 'unset', 'relative', 'c
         // date 换成固定输出：elapsed 是 date - MIRROR_START 的算术差，固定 date 才能精确核对，且与机器快慢无关。
         const bin = path.join(root, 'bin');
         fs.mkdirSync(bin);
-        const fixedNow = Number(outputs.start) + 7;
-        fs.writeFileSync(path.join(bin, 'date'), `#!/bin/sh\necho ${fixedNow}\n`, { mode: 0o755 });
-        const record = githubSha => spawnSync('bash', ['-eu', '-o', 'pipefail', '-c', CI_MIRROR_RECORD], { cwd: work, env: fixtureEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH}`, GITHUB_SHA: githubSha, MIRROR_OBJECTS: outputs.objects, MIRROR_START: outputs.start }), encoding: 'utf8' });
-        const mismatch = record(git(source, 'rev-parse', 'base'));
+        fs.writeFileSync(path.join(bin, 'date'), '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = "+%s" ] || { echo "expected date +%s" >&2; exit 2; }\necho "$FIXED_NOW"\n', { mode: 0o755 });
+        const recordEnv = fixtureEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH}`, MIRROR_OBJECTS: outputs.objects, MIRROR_START: outputs.start });
+        const record = (cwd, githubSha, delta) => spawnSync('bash', ['-eu', '-o', 'pipefail', '-c', CI_MIRROR_RECORD], { cwd, env: { ...recordEnv, FIXED_NOW: Number(outputs.start) + delta, GITHUB_SHA: githubSha }, encoding: 'utf8' });
+        const mismatchWork = path.join(root, 'mismatch');
+        fs.cpSync(work, mismatchWork, { recursive: true });
+        const mismatch = record(mismatchWork, git(source, 'rev-parse', 'base'), 7);
         assert.notEqual(mismatch.status, 0, 'record 须拒绝 HEAD 与 GITHUB_SHA 不一致的检出');
         assert.doesNotMatch(mismatch.stdout, /mirror checkout sha=/);
-        const recorded = record(sha);
-        assert.equal(recorded.status, 0, recorded.stderr);
-        const log = recorded.stdout;
-        assert.ok(log.includes(`alternate=${outputs.objects}`));
-        assert.ok(log.includes(`elapsed=${fixedNow - Number(outputs.start)}s`), 'elapsed 须等于 date 与 MIRROR_START 的算术差');
+        assert.equal(fs.existsSync(path.join(work, '.git/objects/info/alternates')), false, '反例不得污染正例工作区');
+        for (const delta of [7, 19]) {
+          const recorded = record(work, sha, delta);
+          assert.equal(recorded.status, 0, recorded.stderr);
+          assert.ok(recorded.stdout.includes(`alternate=${outputs.objects}`));
+          assert.ok(recorded.stdout.includes(`elapsed=${delta}s`), 'elapsed 须等于 date 与 MIRROR_START 的算术差');
+        }
       }
       assert.equal(git(work, 'rev-parse', 'HEAD'), sha);
       assert.equal(git(work, 'rev-parse', '--is-shallow-repository'), String(!full));
