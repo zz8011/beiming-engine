@@ -666,8 +666,49 @@ fi
   assert.match(text, /workflow_call:/);
 });
 
+const GOLDEN_RUN = 'node tests/ci/smoke-render.mjs --only golden --golden-jobs 2 --out out/ci/golden --timeout 1200 --report out/ci/golden/report.json';
+
+function smokePhases(run) {
+  if (!run?.includes('smoke-render.mjs')) return [];
+  const command = run.replaceAll(/\\\r?\n/g, '').replaceAll(/['"]/g, '');
+  return [...command.matchAll(/--only(?:\s+|=)([\w,-]+)/g)].flatMap(([, list]) => list.split(',').filter(Boolean));
+}
+
+function renderRuns(text) {
+  const { jobs } = parseYaml(text);
+  const goldenSteps = Object.values(jobs).flatMap(job => job.steps ?? []).filter(step => smokePhases(step.run).includes('golden'));
+  assert.equal(goldenSteps.length, 1, 'ci.yml 必须恰有一个 --only golden 步骤');
+  const [golden] = goldenSteps;
+  assert.ok(jobs.render.steps.includes(golden), 'golden 步骤必须属于 render');
+  assert.equal(golden.if, "matrix.part == 'golden'", 'golden 步骤条件必须只匹配 golden 分片');
+  assert.equal(golden.run, GOLDEN_RUN, 'golden 完整命令必须以 2 路并发、1200 秒时限执行一次，不得覆盖帧时限或重试');
+  const smoke = jobs.render.steps.find(step => step.if === "matrix.part == 'smoke'" && step.run?.includes('smoke-render.mjs'));
+  return { golden: golden.run, smoke: smoke?.run };
+}
+
+test('renderRuns：golden 拒绝缩进续行、失败重试、跨 job 重复与禁用条件', () => {
+  const valid = `jobs:
+  render:
+    steps:
+      - if: matrix.part == 'golden'
+        run: ${GOLDEN_RUN}`;
+  assert.equal(renderRuns(valid).golden, GOLDEN_RUN);
+  assert.throws(() => renderRuns(`${valid}
+          || ${GOLDEN_RUN}`), /golden 完整命令/);
+  assert.throws(() => renderRuns(`${valid}
+      - if: failure()
+        run: ${GOLDEN_RUN}`), /恰有一个 --only golden/);
+  assert.throws(() => renderRuns(`${valid}
+  other:
+    steps:
+      - run: |
+          node tests/ci/smoke-render.mjs --only 'golden'`), /恰有一个 --only golden/);
+  assert.throws(() => renderRuns(valid.replace("'golden'", "'golden' && false")), /golden 步骤条件/);
+});
+
 test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互不拖累（LPT 耗时降序置顶）；smoke-render 汇总各路，release.yml 要的产物名只由 smoke 一路上传', () => {
-  const jobs = jobsOf(read('.github/workflows/ci.yml'));
+  const text = read('.github/workflows/ci.yml');
+  const jobs = jobsOf(text);
   const renderLegs = FULL.render;
   assert.equal(renderLegs.length, 12, 'render 全量 = golden + smoke + 10 路测试分片');
   assert.deepEqual(renderLegs.map(l => l.part), [
@@ -709,22 +750,16 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
   assert.match(find(/node tools\/run-tests\.mjs/), /--parallel --timeout 900 --require "\$REQUIRE_CAPS" \$TESTS_ARGS/);
   assert.match(find(/playwright-core install --with-deps chromium-headless-shell/), /if: matrix\.setup_browser\b/);
   assert.match(find(/node tools\/fonts\/fetch\.mjs/), /if: matrix\.setup_browser\b/);
-  const smokeStep = steps.find(s => /if: matrix\.part == 'smoke'/.test(s) && /smoke-render\.mjs/.test(s));
-  const goldenStep = steps.find(s => /if: matrix\.part == 'golden'/.test(s) && /smoke-render\.mjs/.test(s));
-  assert.ok(smokeStep && goldenStep, 'render 必须分别包含独立的 smoke 与 golden 步骤');
-  const onlyList = step => /smoke-render\.mjs[^\n]*--only\s+([a-z0-9,-]+)/.exec(step)?.[1]?.split(',').filter(Boolean) ?? [];
-  const smokeOnly = onlyList(smokeStep);
-  const goldenOnly = onlyList(goldenStep);
+  const { smoke, golden } = renderRuns(text);
+  const smokeOnly = smokePhases(smoke);
+  const goldenOnly = smokePhases(golden);
   assert.ok(smokeOnly.length > 0 && goldenOnly.length > 0, 'render (smoke) 与 render (golden) 须声明非空 --only 阶段列表');
   assert.equal(new Set(smokeOnly).size, smokeOnly.length, 'render (smoke) 的 --only 阶段不得重复');
   assert.equal(new Set(goldenOnly).size, goldenOnly.length, 'render (golden) 的 --only 阶段不得重复');
   assert.deepEqual(smokeOnly.filter(p => goldenOnly.includes(p)), [], 'render (smoke) 与 render (golden) 的 --only 阶段列表必须互斥');
   const expectedPhases = Array.isArray(SMOKE_PHASES) ? SMOKE_PHASES : Object.keys(SMOKE_PHASES);
   assert.deepEqual([...smokeOnly, ...goldenOnly].sort(), [...expectedPhases].sort(), 'render (smoke) 与 render (golden) 的 --only 并集必须严格等于 smoke-render.mjs 的 PHASES');
-  assert.match(smokeStep, /--parallel 2\b/, 'render (smoke) 须启用 --parallel 2');
-  assert.deepEqual(runBlocks(goldenStep, '.github/workflows/ci.yml').map(block => block.text), [
-    'node tests/ci/smoke-render.mjs --only golden --golden-jobs 2 --out out/ci/golden --timeout 1200 --report out/ci/golden/report.json',
-  ], 'render (golden) 须以单槽 2 路并发、1200 秒时限执行一次，不得覆盖帧时限或重试');
+  assert.match(smoke, /--parallel 2\b/, 'render (smoke) 须启用 --parallel 2');
   assert.match(find(/name: smoke-render\n/), /matrix\.part == 'smoke'/, 'smoke-render 产物（release.yml 下载）只能由 smoke 一路上传，名字不能撞');
   assert.match(find(/name: render-golden\n/), /matrix\.part == 'golden'/, 'render-golden 报告只能由 golden 一路上传');
   assert.match(find(/name: golden-capture-linux-swiftshader/), /matrix\.part == 'golden'/, 'golden-capture 产物只能由 golden 一路上传');
