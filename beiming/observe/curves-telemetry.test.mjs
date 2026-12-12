@@ -454,6 +454,8 @@ test('O5-10 telemetry: PGM 探针坏输入一律结构化报错；挂起夹具�
 });
 
 test('O5-11 telemetry: ffmpeg 挂起时按限时 SIGKILL 有界回收，报 timeout.ffmpeg 且子进程不残留', (t) => {
+  // 挂起夹具依赖 ffmpeg 真的被拉起；无 ffmpeg 的环境与 O5-10 同口径 skip，否则 runFfmpeg 报 env.ffmpeg-missing 而非 timeout.ffmpeg
+  if (spawnSync('ffmpeg', ['-version']).status !== 0) return t.skip('本机没有 ffmpeg');
   const hang = join(tmpdir(), `o5-hang-${process.pid}.fifo`);
   if (spawnSync('mkfifo', [hang]).status !== 0) {
     return t.skip('本机 mkfifo 不可用（Windows 需要特权）');
