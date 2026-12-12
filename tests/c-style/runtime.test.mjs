@@ -280,6 +280,76 @@ test('publishRuntime 旧目录带 sticky 但 chmod(0700) 回退也失败时中�
   }
 });
 
+test('publishRuntime chmod 无报错但权限位未实际生效时中止，旧目录与内容原样不动', { skip: POSIX_MODE_TEST }, () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(stage, { recursive: true });
+    fs.chmodSync(dir, 0o770);
+    fs.writeFileSync(path.join(dir, 'runtime.json'), '{"keep":"me"}');
+    fs.writeFileSync(path.join(stage, 'runtime.json'), '{"new":true}');
+    const realChmod = fs.chmodSync;
+    // 替身：chmod 调用返回成功但对 stage 实际不改位（某些文件系统/挂载会这样）→ 读回确认必须发现「未生效」，在目录替换前中止
+    fs.chmodSync = (p, m) => { if (p === stage) return; realChmod(p, m); };
+    const realLstat = fs.lstatSync;
+    fs.lstatSync = (p, opts) => {
+      const st = realLstat(p, opts);
+      if (p === stage) return { ...st, gid: st.gid + 1000 };   // 假装 stage 属组与旧目录不同，逼出回退 0700 分支
+      return st;
+    };
+    try {
+      assert.throws(() => publishRuntime(stage, dir, true, { chownSync: chownThrows }), e => e instanceof Fail && e.exitCode === 3);
+    } finally {
+      fs.chmodSync = realChmod;
+      fs.lstatSync = realLstat;
+    }
+    assert.equal(fs.existsSync(dir), true, '中止后旧目录必须还在');
+    assert.equal(fs.existsSync(stage), true, '中止后 stage 必须还在，供上层 finally 清理，不得被改名顶替');
+    assert.equal(fs.existsSync(`${stage}.previous`), false, '中止必须发生在第一次目录替换之前，不得留下旧目录备份');
+    assert.equal(fs.readFileSync(path.join(dir, 'runtime.json'), 'utf8'), '{"keep":"me"}', '旧目录内容必须原样不动');
+    assert.equal(fs.statSync(dir).mode & 0o7777, 0o770, '旧目录权限位不得被动过');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('publishRuntime sticky 回退 chmod 后 sticky 实际被剔但 0700 未生效时中止，旧目录与内容原样不动', { skip: POSIX_MODE_TEST }, () => {
+  const work = tmp();
+  try {
+    const dir = path.join(work, 'rt');
+    const stage = path.join(work, 'rt.stage-abc');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(stage, { recursive: true });
+    fs.chmodSync(dir, 0o1777);
+    fs.writeFileSync(path.join(dir, 'runtime.json'), '{"keep":"me"}');
+    fs.writeFileSync(path.join(stage, 'runtime.json'), '{"new":true}');
+    const realChmod = fs.chmodSync;
+    // 替身：继承 chmod 后把 sticky 从 stage 上抹掉（触发回退核验），但回退用的 chmod(stage, 0700) 返回成功却未生效（实际位回到剔 sticky 后的组/他写开放态）→ 读回确认必须发现 0700 未生效并中止
+    fs.chmodSync = (p, m) => {
+      realChmod(p, m);
+      if (p === stage) {
+        if ((m & 0o1000) !== 0) realChmod(stage, m & ~0o1000);
+        if (m === 0o700) realChmod(stage, 0o077);   // 0700 调用「成功」但实际位仍是开放的组/他写
+      }
+    };
+    try {
+      assert.throws(() => publishRuntime(stage, dir, true), e => e instanceof Fail && e.exitCode === 3);
+    } finally {
+      realChmod(stage, 0o700);   // 中止后 stage 可能带着替身造成的开放写位，先恢复可清理权限再摘替身
+      fs.chmodSync = realChmod;
+    }
+    assert.equal(fs.existsSync(dir), true, '中止后旧目录必须还在');
+    assert.equal(fs.existsSync(stage), true, '中止后 stage 必须还在，供上层 finally 清理，不得被改名顶替');
+    assert.equal(fs.existsSync(`${stage}.previous`), false, '中止必须发生在第一次目录替换之前，不得留下旧目录备份');
+    assert.equal(fs.readFileSync(path.join(dir, 'runtime.json'), 'utf8'), '{"keep":"me"}', '旧目录内容必须原样不动');
+    assert.equal(fs.statSync(dir).mode & 0o7777, 0o1777, '旧目录权限位不得被动过');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('publishRuntime 清理旧备份失败不掩盖已发布成功态', () => {
   const work = tmp();
   try {
