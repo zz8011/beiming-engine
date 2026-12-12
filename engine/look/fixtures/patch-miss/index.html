@@ -20,7 +20,7 @@
      ?junk=1 赶在 patch.js 之前往渲染器的登记口塞只回空消息的读出口（直接塞函数、塞一个自造模块的地址）：挡不住后面真的补丁错。
      ?csp=1 页面给自己加一条 CSP（connect-src 'none'，在取好 ?patch=blob 的原文之后）：页面里取不到任何地址的源码，patch.js 换个地址
        （#片段、//patch.js、blob:）另起的实例记的错照样要读到（渲染器在自己这边按响应内容认模块）。
-     ?three=187 换成 r187 那一套（可选依赖 three-webgpu = three@0.187.0），默认 r170。
+     ?three=187 使用 r187（双装时走别名，单装时走根包），默认使用根包。
      ?mute=1 页面把 console.error 静音（配 when=swallow：页面接住异常、什么都打不出来，渲染器只能靠 patch.js 模块里记下的致命状态）。
      ?forge=1 着色器一切正常，页面往 globalThis[Symbol.for('beiming.shaderPatchErrors')] 塞一条合成记录、往 console.error 打一行带机器前缀的字、
        再往渲染器的登记口塞合成的读出口（直接塞函数、函数配假地址、函数配真的 patch.js 地址、自造一个报错模块的 data: 地址、
@@ -30,19 +30,15 @@
      期望：不带 corrupt / probe 时渲染器正常出图、退出码 0（带 log=1 / forge=1 也一样）；带 corrupt 时各种 when 都以非零码退出，报错里点名缺的锚点。
      用法见 engine/look/r187-look-regression.test.mjs。 -->
 <html><head><meta charset="utf-8"><title>夹具：片段补丁没命中</title>
-<script>
-// import map 要赶在头一个模块之前写进文档
-const pkg = new URLSearchParams(location.search).get('three') === '187' ? 'three-webgpu' : 'three';
-document.write(`<script type="importmap">{"imports":{"three":"/node_modules/${pkg}/build/three.module.js","three/addons/":"/node_modules/${pkg}/examples/jsm/"}}<\/script>`);
-</script>
 <style>html,body{margin:0;background:#000;overflow:hidden}</style>
 </head><body>
-<script type="module">
+<script type="text/plain" id="fixture">
 import * as THREE from 'three';
 import { createLook } from '/engine/look/index.js';
 import { build, corrupt, P_BASE } from '/engine/look/r187-look-regression.scene.mjs';
 
 const q = new URLSearchParams(location.search), when = q.get('when') || 'load';
+if (q.has('three') && THREE.REVISION !== q.get('three')) throw new Error('env.three-revision-mismatch');
 const sink = globalThis.__bmShadePatchSink, INC = '#include <shadowmap_pars_fragment>';
 const FAKE = { fn: 'inject', anchor: '#include <color_fragment>', message: '[BEIMING_SHADER_PATCH_ERROR] QA synthetic, no shader call' };
 const fakeCode = recs => `export const inject = { patchErrors: () => ${JSON.stringify(recs)} };`;
@@ -111,5 +107,15 @@ window.render = t => {
 await look.ready;
 if (when === 'load') draw(0);
 window.READY = true;
+</script>
+<script type="module">
+const { dependencies } = await (await fetch('/package.json')).json();
+const requested = new URLSearchParams(location.search).get('three');
+const pkg = requested === '187' && dependencies.three === '0.170.0' ? 'three-webgpu' : 'three';
+const prefix = `/node_modules/${pkg}/`;
+document.head.append(Object.assign(document.createElement('script'), { type: 'importmap', textContent: JSON.stringify({
+  imports: { three: prefix + 'build/three.module.js', 'three/addons/': prefix + 'examples/jsm/' },
+}) }));
+document.body.append(Object.assign(document.createElement('script'), { type: 'module', textContent: document.getElementById('fixture').textContent }));
 </script>
 </body></html>
