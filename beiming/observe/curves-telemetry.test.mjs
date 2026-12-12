@@ -1,4 +1,5 @@
 // O5 单测（Red -> Green）：observe/curves（读 tracks/0.1 与 meta/0.1 回退，不渲染）与 observe/telemetry（1/8 分辨率亮度平面 kinematics + 闪烁 + 音频起音帧差）
+export const BEIMING_TEST_SERIAL = 'O5-11 对 ffmpeg 挂起回收的 120 秒限时做 110s..130s 墙钟上界断言，须独占处理器不与并发测试抢时间片';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess, { spawnSync } from 'node:child_process';
