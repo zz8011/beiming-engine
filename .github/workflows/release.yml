@@ -123,6 +123,7 @@ jobs:
           node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
       - name: 生成这一版的更新说明
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -132,8 +133,12 @@ jobs:
           # GitHub 的 Release 正文最多 125000 个字符；超了要等发完包、建 Release 那一步才报错，所以在什么都没对外之前就停
           chars=$(wc -m < out/release/notes.md | tr -d ' ')
           if [ "$chars" -gt 120000 ]; then
-            echo "::error title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"
-            exit 4
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "::warning title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；真发版会停在这一步，先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"
+            else
+              echo "::error title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"
+              exit 4
+            fi
           fi
           { echo; echo "#### 更新说明"; echo; cat out/release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: 打包，列出将要发布的文件与体积

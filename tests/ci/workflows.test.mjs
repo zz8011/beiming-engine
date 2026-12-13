@@ -1468,6 +1468,8 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整�
   assert.match(jobs.release, /node --test tests\/ci\/changelog\.test\.mjs tests\/tools\/sync-agent-versions\.test\.mjs/);
   const notesAt = steps.findIndex(b => b.includes('-gt 120000'));
   assert.ok(notesAt >= 0 && notesAt < tokenAt, '更新说明长度要在推送和发包之前核对');
+  assert.match(steps[notesAt], /DRY_RUN: \$\{\{ inputs\.dry_run \}\}/);
+  assert.match(steps[notesAt], /if \[ "\$DRY_RUN" = "true" \]; then\n\s+echo "::warning/, '演练时只警告，不挡后面的打包和冒烟');
   // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
   for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create']) {
     const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));
