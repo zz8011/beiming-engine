@@ -1,11 +1,14 @@
 // 离屏出片 · FFmpeg 编码器（engine/offscreen/encode.mjs）：RGBA 裸帧经管道 → 有限范围 BT.709 yuv420p 的 H.264。只要 FFmpeg，不要 GPU。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs, { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import {
   DEFAULT_MODE, H264_BT709_METADATA_BSF, H264_PROFILE, MASTER_CQ, NVENC_BUFSIZE, NVENC_MAXRATE, PRO_PIX_FMT,
   VAAPI_MASTER_QP, VIDEOTOOLBOX_MASTER_Q, encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync,
@@ -106,7 +109,38 @@ test('VAAPI / VideoToolbox 输入色彩、硬件质量档、封闭 GOP 与 MP4 �
   }
 });
 
-test('VAAPI 按编号试编，跳过失败节点，首个成功节点供同步、异步与出片复用', { skip: process.platform !== 'linux' }, async context => {
+test('VAAPI 只在 encode 和落盘时上传，receive 保留软件像素滤镜', () => {
+  for (const pixFmt of ['rgba', 'yuv420p']) {
+    const opts = { encoder: 'vaapi', vaapiDevice: 'picked-node', width: 320, height: 180, fps: 24, pixFmt };
+    const receive = encoderArgs({ ...opts, nullOut: 'receive' });
+    const encode = encoderArgs({ ...opts, nullOut: 'encode' });
+    const file = encoderArgs({ ...opts, out: 'out.mp4' });
+    const filter = pixFmt === 'rgba' ? COLOR.png : COLOR.yuv420;
+    assert.equal(argValue(receive, '-vf'), filter);
+    assert.ok(!receive.includes('-vaapi_device') && !receive.includes('-c:v'));
+    assert.deepEqual(receive.slice(-3), ['-f', 'null', '-']);
+    assert.equal(argValue(encode, '-vf'), `${filter},format=nv12,hwupload`);
+    assert.equal(argValue(encode, '-vaapi_device'), opts.vaapiDevice);
+    assert.equal(argValue(encode, '-c:v'), 'h264_vaapi');
+    assert.deepEqual(encode, [...file.slice(0, -1), '-f', 'null', '-']);
+  }
+});
+
+test('stitchable 拒绝不能精确表示每帧的 timescale，保留兼容的默认时间基', () => {
+  for (const encoder of ['vaapi', 'videotoolbox', 'x264']) {
+    const opts = { encoder, vaapiDevice: 'picked-node', width: 320, height: 180, fps: 24, stitchable: true, out: 'part.mp4' };
+    for (const timescale of [1, 25, 12289, 0, -24, 24.5, '24', NaN, Infinity, 0x80000010]) {
+      assert.throws(() => encoderArgs({ ...opts, timescale }), { code: 'usage.bad-value' }, `${encoder} timescale=${timescale}`);
+    }
+    for (const timescale of [24, 12288, 90000]) {
+      assert.equal(argValue(encoderArgs({ ...opts, timescale }), '-video_track_timescale'), String(timescale));
+    }
+    assert.equal(argValue(encoderArgs(opts), '-video_track_timescale'), '12288');
+    assert.equal(argValue(encoderArgs({ ...opts, fps: 30 }), '-video_track_timescale'), '30000');
+  }
+});
+
+test('VAAPI 同步探针按编号试编，首个成功节点供异步与出片复用', { skip: process.platform !== 'linux' }, async context => {
   const dir = tmp();
   const previous = process.env.FFMPEG;
   context.after(() => {
@@ -123,15 +157,16 @@ test('VAAPI 按编号试编，跳过失败节点，首个成功节点供同步�
     return nodes;
   });
   writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$0.calls"\ncase "$*" in *"/renderD251 "*) exit 0;; *) exit 1;; esac\n', { mode: 0o755 });
-  const pending = probeVaapiAsync();
-  assert.strictEqual(probeVaapiAsync(), pending);
-  assert.equal(await pending, true);
   assert.equal(probeVaapi(), true);
+  assert.equal(await probeVaapiAsync(), true);
   const args = encoderArgs({ encoder: 'vaapi', width: 256, height: 256, fps: 24, out: 'out.mp4' });
   assert.equal(argValue(args, '-vaapi_device'), '/dev/dri/renderD251');
   const calls = readFileSync(`${fake}.calls`, 'utf8').trim().split('\n');
   assert.deepEqual(calls.map(line => argValue(line.split(' '), '-vaapi_device')), ['/dev/dri/renderD99', '/dev/dri/renderD251']);
-  for (const line of calls) assert.match(line, /-frames:v 1 -vf format=nv12,hwupload -c:v h264_vaapi -rc_mode CQP -qp 12/);
+  for (const line of calls) {
+    assert.match(line, /^-nostdin -v error -abort_on empty_output -vaapi_device /);
+    assert.match(line, /-f lavfi -i color=s=256x256 -frames:v 1 -vf format=nv12,hwupload -c:v h264_vaapi -rc_mode CQP -qp 12 -profile:v high -f null -$/);
+  }
   const failing = join(dir, 'ffmpeg-failing');
   writeFileSync(failing, '#!/bin/sh\nprintf x >> "$0.calls"\nkill -TERM $$\n', { mode: 0o755 });
   assert.equal(probeVaapi(failing), false);
@@ -139,6 +174,52 @@ test('VAAPI 按编号试编，跳过失败节点，首个成功节点供同步�
   assert.equal(readFileSync(`${failing}.calls`, 'utf8'), 'xxx');
   nodes = null;
   assert.equal(await probeVaapiAsync(join(dir, 'no-dri')), false);
+});
+
+test('显式 VAAPI 并发探测四个慢节点，按编号选卡并复用，限制同步兜底总时长', { skip: process.platform !== 'linux' }, async context => {
+  const previous = process.env.FFMPEG;
+  process.env.FFMPEG = 'ffmpeg-four-nodes';
+  context.after(() => {
+    if (previous === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = previous;
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const nodes = ['renderD131', 'renderD128', 'renderD130', 'renderD129'];
+  const readDirectory = fs.readdirSync;
+  context.mock.method(fs, 'readdirSync', (path, ...options) => path === '/dev/dri' ? nodes : readDirectory(path, ...options));
+  const pending = new Map();
+  context.mock.method(childProcess, 'spawn', (bin, args) => {
+    const child = new EventEmitter();
+    pending.set(argValue(args, '-vaapi_device'), child);
+    return child;
+  });
+  let elapsed = 0;
+  const timeouts = [];
+  context.mock.method(process.hrtime, 'bigint', () => BigInt(elapsed) * 1_000_000n);
+  context.mock.method(childProcess, 'spawnSync', (bin, args, { timeout }) => {
+    timeouts.push(timeout);
+    elapsed += timeout;
+    return { status: null, error: { code: 'ETIMEDOUT' } };
+  });
+  syncBuiltinESMExports();
+  const options = { encoder: 'vaapi', width: 256, height: 256 };
+  const resolving = resolveEncodeAsync(options);
+  assert.equal(pending.size, 4, '首个节点返回前，四次试编都应已启动');
+  const probing = probeVaapiAsync();
+  assert.strictEqual(probeVaapiAsync(), probing);
+  for (const [device, child] of [...pending].reverse()) child.emit('close', /130|131/.test(device) ? 0 : 1);
+  const picked = await resolving;
+  assert.equal(picked.encoder, 'vaapi');
+  assert.equal(await probing, true);
+  assert.equal(probeVaapi(), true);
+  const args = encoderArgs({ ...options, ...picked, fps: 24, out: 'out.mp4' });
+  assert.equal(argValue(args, '-vaapi_device'), '/dev/dri/renderD130');
+  assert.deepEqual(timeouts, []);
+  assert.equal(childProcess.spawn.mock.callCount(), 4);
+  assert.equal(probeVaapi('ffmpeg-sync-only'), false);
+  assert.deepEqual(timeouts, [750, 750, 500]);
+  assert.equal(probeVaapi('ffmpeg-sync-only'), false);
+  assert.equal(elapsed, 2000);
 });
 
 test('VideoToolbox 仅在 macOS 真试编，禁用软件回退，复用 Promise 与失败结果', { skip: !posix }, async context => {
@@ -161,23 +242,43 @@ test('VideoToolbox 仅在 macOS 真试编，禁用软件回退，复用 Promise 
   assert.equal(probeVideotoolbox(fake), true);
   const calls = readFileSync(`${fake}.calls`, 'utf8').trim().split('\n');
   assert.equal(calls.length, 1);
-  assert.match(calls[0], /-frames:v 1 .*h264_videotoolbox -allow_sw 0 -q:v 75 -profile:v high/);
+  assert.match(calls[0], /^-nostdin -v error -abort_on empty_output -f lavfi -i color=s=256x256 -frames:v 1 -pix_fmt yuv420p -c:v h264_videotoolbox -allow_sw 0 -q:v 75 -profile:v high -f null -$/);
   const missing = join(dir, 'missing');
   assert.equal(await probeVideotoolboxAsync(missing), false);
   assert.equal(probeVideotoolbox(missing), false);
 });
 
-for (const [encoder, available] of [['vaapi', probeVaapi], ['videotoolbox', probeVideotoolbox]]) {
+async function hardwareFrameAvailable(encoder) {
+  const vaapi = encoder === 'vaapi';
+  if (process.platform !== (vaapi ? 'linux' : 'darwin')) return false;
+  const devices = vaapi ? (await fs.promises.readdir('/dev/dri').catch(() => [])).filter(name => /^renderD\d+$/.test(name)) : [null];
+  const encode = promisify(childProcess.execFile);
+  const results = await Promise.all(devices.map(device =>
+    encode(FFMPEG(), [
+      '-v', 'error', ...(device ? ['-vaapi_device', `/dev/dri/${device}`] : []),
+      '-f', 'lavfi', '-i', 'color=s=256x256', '-frames:v', '1',
+      ...(vaapi ? ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-rc_mode', 'CQP', '-qp', '12']
+        : ['-c:v', 'h264_videotoolbox', '-allow_sw', '0', '-q:v', '75']),
+      '-profile:v', 'high', '-f', 'h264', '-',
+    ], { encoding: 'buffer', timeout: 10000, killSignal: 'SIGKILL' }).then(({ stdout }) => stdout.length > 0, () => false)));
+  return results.includes(true);
+}
+
+for (const [encoder, available] of [['vaapi', probeVaapiAsync], ['videotoolbox', probeVideotoolboxAsync]]) {
   test(`${encoder} 真机：RGBA 与 YUV 两段复制拼接，保留逐帧哈希、时间戳与 BT.709`, async context => {
-    if (!available()) return context.skip(`本机无可用的 h264_${encoder}`);
+    const supported = await hardwareFrameAvailable(encoder);
+    assert.equal(await available(), supported, `h264_${encoder} 探针与独立 H.264 单帧输出不一致`);
+    if (!supported) return context.skip(`本机无可用的 h264_${encoder}`);
     const dir = tmp();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const width = 320, height = 180, fps = 24, gop = 12;
     const rgb = [232, 91, 32];
     const files = [];
+    const options = { encoder, width, height, fps, gop, stitchable: true };
+    assert.throws(() => startEncoder({ ...options, out: join(dir, 'invalid.mp4'), timescale: 1 }), { code: 'usage.bad-value' });
     for (const pixFmt of ['rgba', 'yuv420p']) {
       const out = join(dir, `${pixFmt}.mp4`);
-      const stream = startEncoder({ encoder, width, height, fps, pixFmt, out, gop, stitchable: true });
+      const stream = startEncoder({ ...options, pixFmt, out, timescale: 12288 });
       const frames = pixFmt === 'rgba' ? Array(gop).fill(solid(width, height, rgb)) : gradientYuv(width, height, gop);
       for (const frame of frames) await stream.write(frame);
       await stream.finish();

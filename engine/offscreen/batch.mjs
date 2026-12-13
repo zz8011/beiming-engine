@@ -191,8 +191,8 @@ export async function runBatch(jobs, {
     const addPartial = p => { jobPartials.add(p); activePartials.add(p); };
     const delPartial = p => { jobPartials.delete(p); activePartials.delete(p); };
 
-    const encodePending = j.mode === 'render' && !j.encoder ? resolveEncodeAsync({
-      mode: j.encodeMode, encoder: 'auto', pixFmt: j.requestedPixFmt, width: j.width, height: j.height,
+    const encodePending = j.mode === 'render' ? resolveEncodeAsync({
+      mode: j.encodeMode, encoder: j.encoder ?? 'auto', pixFmt: j.encoder ? j.pixFmt : j.requestedPixFmt, width: j.width, height: j.height,
     }) : null;
     try {
       if (aborted || signal?.aborted) throw signal?.reason || new CliError('signal.sigterm', '收到停止信号，已中止批量作业', { hint: null });
