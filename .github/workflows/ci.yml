@@ -11,7 +11,7 @@
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（全量时 5 路 golden/smoke/tests-audio-a/tests-beiming-a/b 走自托管、其余 7 路含 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（13 路 render 全自托管）或 "hybrid"（4 路无 cc 依赖的 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 9 路含带 cc 的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管 ubuntu-24.04），
 #                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
 #                  [self-hosted, windows, x64, ci-isolated-win] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
@@ -29,7 +29,7 @@
 #                  需要浏览器 / FFmpeg 的测试在这里自己跳过，到 render (tests-*) 里跑。矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。
 #   unit           汇总 unit-matrix 各片：都通过才绿，任一片失败、超时或被取消都失败；检查名沿用拆分前的 unit (Node 22)，分支保护只需要选它。
 #                  始终运行：文档类 PR 也跑这一项（plan 为全量）。
-#   unit-node24    Node 24、Python 3.12，a/b 两路轻量作业（不装浏览器、FFmpeg 与字体）：只跑不依赖浏览器与 FFmpeg 的纯单测域
+#   unit-node24    Node 24、Python 3.12，a/b/c 三路轻量作业（不装浏览器、FFmpeg 与字体）：unit-node24-a/b 按 splitCi 二分 ci 域，unit-node24-c 跑其余不依赖浏览器与 FFmpeg 的纯单测域
 #                  （agent-layer、assets、ci、cli、dcc、governance、lab、pathtrace、routes），避免在重型渲染容器里重复安装浏览器与 FFmpeg；
 #                  与 render (tests-*) 各片合起来不重不漏覆盖 Node 24 全部测试域（由 tests/ci/workflows.test.mjs 程序化扫描守卫）。
 #   rust           Rust 光追内核的强阻断：beiming/sources/core/path 下 cargo check --all-targets 与 cargo test --lib，
@@ -37,14 +37,14 @@
 #   rust-gate      汇总 rust：run_rust=false 跳过时清晰打印原因并退出 0；检查名 rust-gate 供分支保护选作必需检查。
 #   check          node tools/check-all.mjs --skip tests（= npm run check，测试在 unit-matrix、unit-node24 与 render 里跑）：仓库规范、工程计划、风格索引、案例库、
 #                  导演规范、语法、更新日志；eslint 与 ruff 只报告告警数、不阻塞。
-#   render         无显卡（SwiftShader 软件 WebGL）+ FFmpeg 8（自托管优先复用预装 /opt/ci-cache/beiming-ffmpeg）+ 按需锁定版本的 headless shell，十二路按 LPT 耗时降序置顶并行（matrix.part，只装本路需要的环境），
+#   render         无显卡（SwiftShader 软件 WebGL）+ FFmpeg 8（自托管优先复用预装 /opt/ci-cache/beiming-ffmpeg）+ 按需锁定版本的 headless shell，十三路按 LPT 耗时降序置顶并行（matrix.part，只装本路需要的环境），
 #                  矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。最慢两路 golden 与 smoke 独立并行置顶：
 #                  golden tests/ci/smoke-render.mjs --only golden --golden-jobs 2：与 linux-swiftshader 金标准比对（匹配单槽 2 物理核）；
 #                  smoke  tests/ci/smoke-render.mjs --only a,c,b,b-render,d-render,beiming --parallel 2：A / C 模版小尺寸出片并核对规格，B 模版资产桥导出并核对可复现，《北冥》与 lab 静帧；
-#                  其余十路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
+#                  其余十一路只跑真正依赖浏览器或 FFmpeg 的媒体/渲染测试域：
 #                  tests-beiming-a（beiming 域 a 片 + 捎带全量 qa:node）、tests-engine-a / tests-engine-b（engine 域重文件隔离二分，由 tests/ci/shard-tests.mjs 执行）、
-#                  tests-render-env（render + env）、tests-beiming-b（beiming 域 b 片）、
-#                  tests-rest-a（film + offscreen + style，浅克隆，留在免费托管）、tests-rest-b（--skip 前面各片与 unit-node24 纯单测域并集，保留 fetch-depth: 0，新增的域自动落进此片，留在免费托管）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node）、tests-beiming-api。
+#                  tests-render-env（render + env）、tests-beiming-b / tests-beiming-c（beiming 域 b/c 片，留在带 cc 的托管 ubuntu-24.04）、
+#                  tests-rest-a（film + offscreen + style，浅克隆，留在免费托管）、tests-rest-b（--skip 前面各片与 unit-node24 纯单测域并集，保留 fetch-depth: 0，新增的域自动落进此片，留在免费托管）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node，含 cc 的 test_cli_signal_state.py 锁定在托管 tests-audio-b）、tests-beiming-api。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
 #   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render，release.yml 取接触印与静帧）沿用拆分前，
@@ -242,7 +242,7 @@ jobs:
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
           elif [ "$use" = hybrid ]; then
-            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a 及全量时的 tests-beiming-b → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24.04）"
+            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24.04）"
           else
             echo "render → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）；unit-shard 固定托管 ubuntu-24.04"
           fi
@@ -663,11 +663,22 @@ jobs:
           fi
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - name: 纯单测域（Node 24，不装浏览器与 FFmpeg）
+        if: '!matrix.shard'
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require python
           ${{ matrix.tests_args }}
+          --report out/ci/${{ matrix.part }}.json
+      - name: 纯单测域分片（Node 24，ci 域二分）
+        if: matrix.shard
+        env:
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_DOMAIN: ${{ matrix.shard_domain }}
+        run: >-
+          node tests/ci/shard-tests.mjs --domain "$SHARD_DOMAIN" --part "$SHARD"
+          --timeout 900 --require python
           --report out/ci/${{ matrix.part }}.json
       - name: 上传测试报告
         if: always()
@@ -801,7 +812,7 @@ jobs:
     name: render (${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_render == 'true' && needs.filter.outputs.is_draft != 'true'
-    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 12 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（全量 5 路重型走自托管，其余 7 路含 tests-rest-a/b 走免费托管）
+    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 13 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路无 cc 依赖重型走自托管，其余 9 路含 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b 走免费托管）
     runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
