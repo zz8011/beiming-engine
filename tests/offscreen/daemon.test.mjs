@@ -3,8 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync, lstatSync, realpathSync, existsSync, readFileSync, symlinkSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync, lstatSync, realpathSync, existsSync, readdirSync, readFileSync, symlinkSync, chmodSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -691,6 +694,90 @@ async function waitForSocket(sock, timeoutMs = 15000) {
     await new Promise(r => setTimeout(r, 80));
   }
   throw new Error(`等待守护进程就绪超时：${sock}`);
+}
+
+for (const reason of ['SIGTERM', 'shutdown', '客户端断连', '加载失败']) {
+  test(`常驻 daemon：${reason} 回收四个 SIGSTOP 的 VAAPI 探针`, { skip: process.platform !== 'linux' || noGpu, timeout: 30000 }, async context => {
+    const dir = tmp();
+    const sock = ipcPath(dir, 'vaapi');
+    const fake = join(dir, 'ffmpeg'), dri = join(dir, 'dri.mjs');
+    const failingWork = join(ROOT, `tests/offscreen/.daemon-load-${process.pid}.mjs`);
+    writeFileSync(dri, `import fs from 'node:fs';
+      const readDirectory = fs.readdirSync;
+      fs.readdirSync = (path, ...options) => path === '/dev/dri'
+        ? ['renderD128', 'renderD129', 'renderD130', 'renderD131'] : readDirectory(path, ...options);
+    `);
+    writeFileSync(fake, '#!/bin/sh\n: > "$0.pid.$$"\nkill -STOP $$\nexit 1\n', { mode: 0o755 });
+    const pids = () => readdirSync(dir).filter(name => /^ffmpeg\.pid\.\d+$/.test(name)).map(name => Number(name.split('.').at(-1)));
+    const daemon = spawn(process.execPath, ['--unhandled-rejections=strict', '--import', dri, CLI, 'daemon', '--socket', sock, '--json'],
+      { cwd: ROOT, env: { ...process.env, FFMPEG: fake }, timeout: 20000, killSignal: 'SIGKILL' });
+    let stderr = '', stdout = '';
+    daemon.stderr.on('data', data => { stderr += data; });
+    daemon.stdout.on('data', data => { stdout += data; });
+    const closed = new Promise(resolve => daemon.once('close', resolve));
+    const params = { file: WORK, width: 320, height: 180, fps: 24 };
+    let client, connection;
+    try {
+      await waitForSocket(sock);
+      if (reason === '加载失败') {
+        writeFileSync(failingWork, `import { existsSync } from 'node:fs';
+          import { setTimeout as sleep } from 'node:timers/promises';
+          export async function build() {
+            while (!existsSync(process.env.FFMPEG + '.fail')) await sleep(10);
+            throw new Error('injected load failure');
+          }
+        `, { flag: 'wx' });
+        connection = net.createConnection(sock);
+        connection.write(JSON.stringify({ id: 1, method: 'render', params: { ...params, file: failingWork, encoder: 'vaapi', out: join(dir, 'output.mp4') } }) + '\n');
+      } else {
+        assert.equal((await sendDaemonRequest(sock, 'probe', params)).ok, true, stderr);
+        client = spawn(process.execPath, [CLI, 'render', WORK, '--daemon', sock,
+          '--encoder', 'vaapi', '--frames', '0:4', '--size', '320x180', '--out', join(dir, 'output.mp4'), '--json'], { cwd: ROOT });
+        client.stderr.on('data', data => { stderr += data; });
+      }
+      const stopped = () => pids().filter(pid => /^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')));
+      for (let attempt = 0; attempt < 400 && daemon.exitCode === null && stopped().length < 4; attempt++) await sleep(20);
+      assert.equal(stopped().length, 4, stderr);
+      const start = performance.now();
+      if (reason === 'SIGTERM') {
+        daemon.kill('SIGTERM');
+        assert.equal(await closed, 143, stderr);
+        assert.equal(JSON.parse(stdout).error.code, 'signal.sigterm');
+      } else if (reason === 'shutdown') {
+        assert.equal((await sendDaemonRequest(sock, 'shutdown')).ok, true);
+        assert.equal(await closed, 0, stderr);
+      } else if (reason === '客户端断连') {
+        client.kill('SIGKILL');
+        const next = await sendDaemonRequest(sock, 'probe', params, { timeoutMs: 3000 });
+        assert.equal(next.ok, true, stderr);
+      } else {
+        const reply = once(createInterface({ input: connection }), 'line', { signal: AbortSignal.timeout(3000) });
+        writeFileSync(`${fake}.fail`, '');
+        const [line] = await reply;
+        assert.match(JSON.parse(line).error.message, /injected load failure/);
+      }
+      const elapsed = Math.round(performance.now() - start);
+      const remaining = pids().filter(pid => existsSync(`/proc/${pid}`));
+      context.diagnostic(`${reason} ${elapsed}ms，残留探针 ${remaining.length}/${pids().length}`);
+      assert.equal(pids().length, 4);
+      assert.ok(elapsed < 3000, `等待探针超时 ${elapsed}ms`);
+      assert.deepEqual(remaining, []);
+      if (connection) assert.equal((await sendDaemonRequest(sock, 'stats')).ok, true, stderr);
+      assert.doesNotMatch(stderr, /unhandledRejection|清理失败/i);
+    } finally {
+      client?.kill('SIGKILL');
+      connection?.destroy();
+      daemon.kill('SIGKILL');
+      await closed;
+      for (const pid of pids()) {
+        try {
+          if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(fake)) process.kill(pid, 'SIGKILL');
+        } catch (error) { assert.ok(['ESRCH', 'ENOENT'].includes(error.code)); }
+      }
+      if (connection) rmSync(failingWork, { force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 test('[#2] 真实 GPU：offscreen profile --daemon 的分段与 --daemon off 相同', { skip: noGpu, timeout: 180000 }, async () => {

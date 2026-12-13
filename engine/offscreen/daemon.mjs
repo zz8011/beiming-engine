@@ -31,7 +31,7 @@ import { setFilmFps } from '../core/clock.js';
 import { loadGpu } from './load.mjs';
 import { createHost } from './host.mjs';
 import { renderFrames, renderFrameList } from './frames.mjs';
-import { AMF_MASTER_QP, MASTER_CQ, resolveEncodeAsync, startEncoder, timeEncoderPipe } from './encode.mjs';
+import { AMF_MASTER_QP, MASTER_CQ, resolveEncodeAsync, startEncodeProbe, startEncoder, timeEncoderPipe } from './encode.mjs';
 import { createGpuTimer, attachGpuTimer, detachGpuTimer } from './gputimer.mjs';
 
 const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
@@ -256,7 +256,7 @@ export function computeWorkSignature(workFile) {
 }
 
 /** 冷启动与守护进程共用的单套作业执行器（确保输出文件、像素、JSON 信封字段逐字节一致）。
- *  gpuMeter / signal 只有冷启动的命令行传（显卡秒计量与停止，见 cli.mjs 的 --usage）：交给 frames.mjs 的流水线；守护进程不传，不计量 */
+ *  gpuMeter 只有冷启动的命令行传（显卡秒计量，见 cli.mjs 的 --usage）；守护进程不计量 */
 export async function executeOffscreenJob({
   method,
   params,
@@ -651,25 +651,31 @@ export function createGpuRuntime({
   }
 
   async function execute(method, params) {
+    const { signal } = params;
+    signal?.throwIfAborted();
     const t0 = process.hrtime.bigint();
     setFilmFps(params.fps);
-    const encodePending = method === 'render'
-      ? resolveEncodeAsync({
+    const encodeProbe = method === 'render'
+      ? startEncodeProbe({
         mode: params.mode, encoder: params.encoder, pixFmt: params.pixFmt,
-        width: params.width, height: params.height,
+        width: params.width, height: params.height, signal,
       })
       : null;
-    const { entry, ephemeral, cacheHit } = await acquireWork(params);
+    let entry, ephemeral, cacheHit;
     try {
-      const res = execJobFn
-        ? await execJobFn({ method, params: { ...params, file: entry.file }, host: entry.host, work: entry.work, adapter, software, t0, encodePending })
-        : await executeOffscreenJob({ method, params: { ...params, file: entry.file }, host: entry.host, work: entry.work, adapter, software, t0, encodePending });
+      ({ entry, ephemeral, cacheHit } = await acquireWork(params));
+      signal?.throwIfAborted();
+      const res = await (execJobFn ?? executeOffscreenJob)({
+        method, params: { ...params, file: entry.file }, host: entry.host, work: entry.work,
+        adapter, software, t0, encodePending: encodeProbe?.pending, signal,
+      });
       if (!deviceHealthy) {
         throw new CliError('failure.gpu', `GPU 设备已丢失（${deviceLostReason || 'unknown'}）`, { hint: '守护进程已清理失效设备，下次请求将自动重建' });
       }
       jobsCompleted++;
       return { ...res, cacheHit };
     } catch (e) {
+      if (!entry) throw e;
       jobsFailed++;
       const faulted = typeof entry.host.isFaulted === 'function' && entry.host.isFaulted();
       if (!deviceHealthy) {
@@ -683,6 +689,7 @@ export function createGpuRuntime({
       }
       throw e;
     } finally {
+      await encodeProbe?.close();
       if (ephemeral) {
         await disposeHost(entry.host);
       }
@@ -854,7 +861,7 @@ export async function createDaemonServer({
   let server;
   let listenedIno = null;
   const startedAt = process.hrtime.bigint();
-  let closing = false;
+  const shutdown = new AbortController();
   let activeJobs = 0;
   let queueDepth = 0;
   let jobChain = Promise.resolve();
@@ -868,7 +875,7 @@ export async function createDaemonServer({
   };
   const armIdleTimer = () => {
     clearIdleTimer();
-    if (closing || !(idleTimeoutSec > 0) || activeJobs > 0 || queueDepth > 0) return;
+    if (shutdown.signal.aborted || !(idleTimeoutSec > 0) || activeJobs > 0 || queueDepth > 0) return;
     idleTimer = setTimeout(() => {
       onLog(`空闲超过 ${idleTimeoutSec}s，自动关闭守护进程`);
       close();
@@ -916,6 +923,8 @@ export async function createDaemonServer({
 
     rt = runtime ?? createGpuRuntime({ maxCachedWorks, loadGpuFn, requestDeviceFn, createHostFn, execJobFn });
     server = net.createServer(conn => {
+      const disconnected = new AbortController();
+      const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
       sockets.add(conn);
       conn.setEncoding('utf8');
       let buf = '';
@@ -940,7 +949,7 @@ export async function createDaemonServer({
           setImmediate(() => { close(); });
           return;
         }
-        if (closing) {
+        if (shutdown.signal.aborted) {
           writeMsg({ id, ok: false, exitCode: 5, error: { code: 'busy.daemon-closing', message: '守护进程正在关闭，不再接收新作业', hint: '稍后重试或改用冷启动' } });
           return;
         }
@@ -949,7 +958,7 @@ export async function createDaemonServer({
           return;
         }
         try {
-          const res = await enqueue(() => rt.execute(method, params));
+          const res = await enqueue(() => rt.execute(method, { ...params, signal }));
           writeMsg({
             id, ok: true, exitCode: 0,
             data: res.data,
@@ -978,7 +987,10 @@ export async function createDaemonServer({
           if (line) handleLine(line);
         }
       });
-      conn.on('close', () => sockets.delete(conn));
+      conn.on('close', () => {
+        disconnected.abort();
+        sockets.delete(conn);
+      });
       conn.on('error', () => sockets.delete(conn));
     });
 
@@ -1006,7 +1018,7 @@ export async function createDaemonServer({
   let closePromise = null;
   async function close() {
     if (closePromise) return closePromise;
-    closing = true;
+    shutdown.abort();
     clearIdleTimer();
     closePromise = (async () => {
       try { await jobChain; } catch { /* ignore */ }
