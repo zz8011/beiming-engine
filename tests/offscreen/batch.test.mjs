@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parseBatchJobs, runBatch } from '../../engine/offscreen/batch.mjs';
 import { ENCODERS } from '../../engine/offscreen/encode.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'engine/offscreen/cli.mjs');

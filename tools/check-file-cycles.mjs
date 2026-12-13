@@ -16,10 +16,10 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 // engine/ -> tools/ 精确边与只减不增上限（ratchet）：
 // 仅允许指向 ALLOWED_ENGINE_TO_TOOLS_TARGETS 中的具体目标，防止删一条旧边再偷换一条新边绕过计数；
-// 非 CLI 反向边已全部清零，仅余 35 条指向 tools/lib/cli.mjs（待 CLI 搬迁进 core/foundation/ 后归零）。
+// 非 CLI 反向边已全部清零，仅余 34 条指向 tools/lib/cli.mjs（待 CLI 搬迁进 core/foundation/ 后归零）。
 // 跨目录路径按段拼接，避免 tests/ci/tia-graph.mjs 将清单项误判为静态读取依赖边。
 const seg = (...parts) => parts.join('/');
-export const MAX_ENGINE_TO_TOOLS_EDGES = 35;
+export const MAX_ENGINE_TO_TOOLS_EDGES = 34;
 export const ALLOWED_ENGINE_TO_TOOLS_TARGETS = Object.freeze([seg('tools', 'lib', 'cli.mjs')]);
 
 // engine/ 现存非字面量动态 import(expr) / require(expr) / createRequire 的只减不增清单（文件 → 现存次数）：
@@ -28,7 +28,6 @@ export const ALLOWED_ENGINE_TO_TOOLS_TARGETS = Object.freeze([seg('tools', 'lib'
 export const ENGINE_DYNAMIC_LOAD_ALLOWLIST = Object.freeze({
   [seg('engine', 'look', 'r187-look-regression.test.mjs')]: 2,
   [seg('engine', 'native', 'bridge', 'browser.mjs')]: 2,
-  [seg('engine', 'offscreen', 'host.mjs')]: 1,
   [seg('engine', 'offscreen', 'load.mjs')]: 1,
   [seg('engine', 'pathtrace', 'bundle.mjs')]: 1,
   [seg('engine', 'production', 'state.js')]: 1,

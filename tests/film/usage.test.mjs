@@ -626,7 +626,7 @@ test('原生 B 路线（native-steps.mjs）：登记 native/run.json 与多批�
 });
 
 const hasOffscreenGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
-  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./engine/offscreen/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { process.exitCode=1; }"],
+  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./core/backends/webgpu/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { process.exitCode=1; }"],
 { cwd: ROOT, stdio: 'ignore', timeout: 60000 }).status === 0;
 const basePf = await envPreflight(['ffmpeg', 'python'], { env: process.env });
 const pyExe = process.env.BEIMING_PYTHON || basePf.checks.find(c => c.id === 'python.interpreter')?.found?.split('（')[0] || 'python3';

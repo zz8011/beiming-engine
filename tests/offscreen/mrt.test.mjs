@@ -2,7 +2,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { createIdPass } from '../../engine/offscreen/tsl/idpass.js';
 import { createInk } from '../../engine/offscreen/tsl/ink.js';
 import { createLook } from '../../engine/offscreen/tsl/look.js';
@@ -13,7 +13,7 @@ const W = 128, H = 72;
 let gpu = null, host = null, why = null;
 before(async () => {
   try { gpu = await loadGpu(); host = await createHost({ gpu, width: W, height: H }); }
-  catch (e) { if (!e.code?.startsWith('env.')) throw e; why = String(e.message).split('\n')[0]; }
+  catch (e) { if (!e.code?.startsWith('env.') && !e.code?.startsWith('ENV_')) throw e; why = String(e.message).split('\n')[0]; }
 });
 after(() => host?.dispose());
 

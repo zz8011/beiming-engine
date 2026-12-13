@@ -47,13 +47,13 @@ test('纸纹进阶对拍：anchor 跟移、scaleMode refHeight 面积取样、�
   let ref, gpu, createHost, paperAnchor, canvasPaper, loadCanvas;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     ({ paperAnchor, canvasPaper } = await import('../../engine/offscreen/tsl/paper.js'));
     ({ loadCanvas } = await import('../../engine/offscreen/canvas.mjs'));
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`对拍环境不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`对拍环境不可用：${e.message}`); throw e; }
 
   try {
     // 1) paperAnchor 与 canvasPaper 契约与错误校验
@@ -129,12 +129,12 @@ test('debug 八种视图对拍：id / depth / edge / line / bloom / paper / kuwa
   let ref, gpu, createHost, DEBUG_VIEWS;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     ({ DEBUG_VIEWS } = await import('../../engine/offscreen/tsl/debug.js'));
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`对拍环境不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`对拍环境不可用：${e.message}`); throw e; }
 
   assert.deepEqual(DEBUG_VIEWS, ['id', 'depth', 'edge', 'line', 'bloom', 'paper', 'kuwahara', 'scene']);
 

@@ -8,7 +8,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { createFullscreen } from '../../engine/offscreen/tsl/pass.js';
 import { noise } from '../../engine/offscreen/tsl/noise.js';
 import { createGrade } from '../../engine/offscreen/tsl/grade.js';
@@ -18,7 +18,7 @@ const W = 64, H = 16, N = W * H;   // 一行 256 字节，读回没有行对齐�
 let gpu = null, host = null, why = null;
 before(async () => {
   try { gpu = await loadGpu(); host = await createHost({ gpu, width: W, height: H }); }
-  catch (e) { if (!e.code?.startsWith('env.')) throw e; why = String(e.message).split('\n')[0]; }
+  catch (e) { if (!e.code?.startsWith('env.') && !e.code?.startsWith('ENV_')) throw e; why = String(e.message).split('\n')[0]; }
 });
 after(() => host?.dispose());
 

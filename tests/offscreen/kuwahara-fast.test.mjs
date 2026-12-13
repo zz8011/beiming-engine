@@ -39,7 +39,7 @@ test('kuwaharaTaps：KR 2..10 的格子数等于圆内格子数；中心格 8 �
 async function setup(t) {
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     const gpu = await loadGpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
     // 渲一次，返回 { px, samples }：samples 是着色器构建期间 input.sample() 被调用的次数
@@ -50,7 +50,7 @@ async function setup(t) {
       try { const px = await host.renderFrame(await host.load(FIXTURE), 0); return { px: opaque(px), samples: globalThis.__KUWA_SAMPLES }; }
       finally { host.dispose(); globalThis.__KUWA = undefined; }
     };
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`Kuwahara 优化对照不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`Kuwahara 优化对照不可用：${e.message}`); return null; } throw e; }
 }
 
 test('着色器只采样圆内格子：input.sample 次数 = 1 + 圆内格子数（优化前是 2：中心 1 次 + 循环体 1 次，圆外格子也算在循环里）', { timeout: 120000 }, async t => {

@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CoreError } from '../../core/kernel/errors.mjs';
 import { loadGpu, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { sampleFramesOffscreen, samplePlatesOffscreen, screenshotSetOffscreen } from '../../tools/qa/lib/offscreen.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

@@ -1,0 +1,1 @@
+- 离屏宿主合一第二部分：将全部 40 个离屏测试文件迁至 `core/backends/webgpu/host.mjs`（含 `yuv.mjs` 与帧时钟 `createFrameClock().pending()`），彻底删除旧离屏宿主 `engine/offscreen/{host,yuv,clock}.mjs`（零转发壳），同步收紧 `engine -> tools` 边上限至 34 并移除旧宿主动态加载豁免；42 帧出片对拍逐字节一致、守护进程起/渲/停实测通过。

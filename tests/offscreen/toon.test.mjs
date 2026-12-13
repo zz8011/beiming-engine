@@ -41,11 +41,11 @@ export async function setup(t) {
   let ref, gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();   // 适配器在这里才会拿，拿不到要在 try 里被跳过
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`卡通材质对拍不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`卡通材质对拍不可用：${e.message}`); return null; } throw e; }
   const tsl = async o => {
     globalThis.__TOON = o;
     const host = await createHost({ gpu, width: W, height: H });
@@ -114,7 +114,7 @@ test('进阶能力对拍：muralLayer 壁画风化、InstancedMesh（实例色�
 test('未支持的写法显式抛 unsupported.toon：只有 GLSL 钩子没给 TSL 版、贴图、GLSL 插桩', async t => {
   let THREE, TSL;
   try { ({ THREE, TSL } = await (await import('../../engine/offscreen/load.mjs')).loadGpu()); }
-  catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏依赖不可用：${e.message}`); throw e; }
+  catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏依赖不可用：${e.message}`); throw e; }
   const { toonKind } = await import('../../engine/offscreen/tsl/toon.js');
   const k = toonKind({ THREE, TSL }, { name: 't' });
   const bad = e => e.code === 'unsupported.toon' && /未支持/.test(e.message);
@@ -128,10 +128,10 @@ test('未支持的写法显式抛 unsupported.toon：只有 GLSL 钩子没给 TS
 test('渲染途中改参数：墨线时钟与边缘光量改了之后，下一帧与一开始就用新值渲的逐字节相同', { timeout: 120000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
   // 曾经的 bug：合成节点在光照模型里现建，它引用的 uniform 在第一帧之后不再上传（墨线时钟、日出时调的边缘光冻在第一帧）
   const run = async seq => {
     const host = await createHost({ gpu, width: W, height: H });

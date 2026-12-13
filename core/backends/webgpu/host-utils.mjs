@@ -23,6 +23,7 @@ export function createFrameClock() {
   return {
     self,
     now: () => now,
+    pending: () => callbacks.size,
     tick(ms) {
       now = ms;
       const pending = [...callbacks.values()];

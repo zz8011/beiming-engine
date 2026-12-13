@@ -42,7 +42,7 @@ test('inkTilePad：对任意采样半径 R、抖动 wobble 与块尺寸，块膨
 async function setup(t) {
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     const gpu = await loadGpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
     return async (o, W = 320, H = 180) => {
@@ -51,7 +51,7 @@ async function setup(t) {
       try { return opaque(await host.renderFrame(await host.load(FIXTURE), 0)); }
       finally { host.dispose(); globalThis.__INK = undefined; }
     };
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`墨线优化对照不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`墨线优化对照不可用：${e.message}`); return null; } throw e; }
 }
 
 test('对优化前的原样副本逐像素一致（最大差 = 0）：标准、大半径+大抖动+断线、零抖动/零笔压、非 8 倍数与 8 倍数画幅、雾、正交相机、空场景', { timeout: 240000 }, async t => {

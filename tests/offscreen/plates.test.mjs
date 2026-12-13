@@ -37,12 +37,12 @@ export async function setup(t) {
   let ref, gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();   // 适配器在这里才会拿，拿不到要在 try 里被跳过
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`底板对拍不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`底板对拍不可用：${e.message}`); return null; } throw e; }
   const tsl = async p => {
     globalThis.__PLATES_P = p;
     const host = await createHost({ gpu, width: W, height: H });

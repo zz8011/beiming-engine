@@ -8,7 +8,7 @@ import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { loadFilm, resolveRenderer } from '../../tools/film/lib/spec.mjs';
 import { clearRegisteredFonts, listRegisteredFonts, loadCanvas } from '../../engine/offscreen/canvas.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { IS_NODE } from '../../engine/offscreen/io.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
 import { designFit, shotTable } from '../../engine/stage/film.js';
@@ -231,7 +231,7 @@ test('Dawn 实渲镜头 B 首、中、尾及门禁帧，逆序复渲 RGBA 零差
   try {
     host = await createHost({ gpu: await loadGpu(), width, height, fps });
   } catch (error) {
-    if (['env.offscreen-deps', 'env.webgpu-unavailable'].includes(error.code)) return context.skip(error.message);
+    if (['env.offscreen-deps', 'env.webgpu-unavailable', 'ENV_BACKEND_UNAVAILABLE'].includes(error.code)) return context.skip(error.message);
     throw error;
   }
   try {

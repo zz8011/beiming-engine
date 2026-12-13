@@ -1,11 +1,11 @@
-// 离屏出片 · 出片宿主与流水线读回（engine/offscreen/{load,host,frames}.mjs）：真的在 Node + Dawn 里渲演示作品 fixtures/demo-ink.mjs。
+// 离屏出片 · 出片宿主与流水线读回（core/backends/webgpu/host.mjs + engine/offscreen/{load,frames}.mjs）：真的在 Node + Dawn 里渲演示作品 fixtures/demo-ink.mjs。
 // 没装可选依赖 webgpu 或拿不到 GPU 适配器时整组跳过，跳过原因写在用例名后面。
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { loadGpu, loadWorkModule, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { renderFrames } from '../../engine/offscreen/frames.mjs';
 
 const W = 320, H = 180, WORK = fileURLToPath(new URL('./fixtures/demo-ink.mjs', import.meta.url));
@@ -13,7 +13,7 @@ const sha = b => createHash('sha256').update(b).digest('hex').slice(0, 16);
 let gpu = null, why = null;
 before(async () => {
   try { gpu = await loadGpu(); (await createHost({ gpu, width: 64, height: 64 })).dispose(); }
-  catch (e) { if (!e.code?.startsWith('env.')) throw e; why = String(e.message).split('\n')[0]; }
+  catch (e) { if (!e.code?.startsWith('env.') && !e.code?.startsWith('ENV_')) throw e; why = String(e.message).split('\n')[0]; }
 });
 const skipped = () => `离屏出片不可用：${why}`;
 const fresh = async () => { const host = await createHost({ gpu, width: W, height: H }); return { host, work: await host.load(WORK) }; };
@@ -62,11 +62,14 @@ test('renderFrames 按帧号顺序回调，onFrame 返回的 Promise 会被等�
   host.dispose();
 });
 
-test('超出实际设备纹理尺寸上限：报 usage.bad-value，不生成黑帧', async t => {
+test('超出实际设备纹理尺寸上限：报 INVALID_VALUE（CLI 映射为 usage.bad-value），不生成黑帧', async t => {
   if (why) return t.skip(skipped());
   const h = await createHost({ gpu, width: 64, height: 64 });
   try {
-    await assert.rejects(createHost({ gpu, width: h.device.limits.maxTextureDimension2D + 2, height: 16, device: h.device }), e => e.code === 'usage.bad-value');
+    await assert.rejects(
+      createHost({ gpu, width: h.device.limits.maxTextureDimension2D + 2, height: 16, device: h.device }),
+      e => e.code === 'INVALID_VALUE' && e.exitCode === 2 && toOffscreenCliError(e).code === 'usage.bad-value',
+    );
   } finally { h.dispose(); }
 });
 
@@ -79,8 +82,8 @@ test('共用 GPUDevice 的错误必须被两个宿主捕获，不能返回黑帧
     const ev = new Event('uncapturederror');
     Object.defineProperty(ev, 'error', { value: new Error('injected GPU error') });
     a.host.device.dispatchEvent(ev);
-    await assert.rejects(async () => a.host.renderFrame(a.work, 0), e => e.code === 'failure.gpu');
-    await assert.rejects(async () => b.renderFrame(bw, 0), e => e.code === 'failure.gpu');
+    await assert.rejects(async () => a.host.renderFrame(a.work, 0), e => e.code === 'INTERNAL_BUG' && e.path === '/gpu' && toOffscreenCliError(e).code === 'failure.gpu');
+    await assert.rejects(async () => b.renderFrame(bw, 0), e => e.code === 'INTERNAL_BUG' && e.path === '/gpu' && toOffscreenCliError(e).code === 'failure.gpu');
   } finally { b.dispose(); a.host.dispose(); }
 });
 
@@ -126,7 +129,7 @@ test('createHost：初始化完成或失败后还原 globalThis.self；recordFau
   try {
     // 1. 成功初始化后必须还原 globalThis.self
     const dev1 = makeMockDevice();
-    const host1 = await createHost({ gpu: makeMockGpu(), width: 32, height: 32, device: dev1 });
+    const host1 = await createHost({ gpu: makeMockGpu(), width: 32, height: 32, device: dev1, loadModule: loadWorkModule });
     assert.equal(globalThis.self, sentinel, 'createHost 成功后必须还原 globalThis.self');
 
     // 2. recordFault 收到空 info 不抛 TypeError
@@ -208,8 +211,8 @@ test('createHost：renderer.dispose() 返回异步拒绝 Promise 时等待其落
     events.length = 0;
 
     const disposePromise = host.dispose();
-    // renderer.dispose() 尚未落定时，绝不可提前销毁自有设备
-    await Promise.resolve();
+    // renderer.dispose() 尚未落定时，绝不可提前销毁自有设备（等异步清理队列推进到 renderer.dispose()）
+    await new Promise(r => setImmediate(r));
     assert.ok(events.includes('renderer.dispose:start'), '应已发起 renderer.dispose()');
     assert.equal(events.includes('ownDevice.destroy'), false, 'renderer.dispose() 落定前不得提前调用 ownDevice.destroy()');
 
@@ -220,8 +223,8 @@ test('createHost：renderer.dispose() 返回异步拒绝 Promise 时等待其落
     await assert.rejects(() => disposePromise, /async renderer dispose boom/);
     assert.deepEqual(events, [
       'pipeline.dispose',
-      'rm:uncapturederror',
       'target.dispose',
+      'rm:uncapturederror',
       'renderer.dispose:start',
       'renderer.dispose:reject',
       'ownDevice.destroy',

@@ -50,11 +50,11 @@ async function setup(t) {
   let ref, gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await gpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();   // 适配器在这里才会拿，拿不到要在 try 里被跳过
     ref = await startReference();
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`整链对拍不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`整链对拍不可用：${e.message}`); return null; } throw e; }
   const tsl = async o => {
     globalThis.__LOOK = o;
     const host = await createHost({ gpu, width: W, height: H });
@@ -109,10 +109,10 @@ test('整链对拍：风格锁定的真实参数；全部旋钮；图片纸纹�
 test('未支持的语义显式抛错（debug、纸纹 anchor / scaleMode、色调映射），不静默画错', { timeout: 120000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const { inkScene } = await import('./fixtures/ink-scene.mjs');
   const host = await createHost({ gpu, width: 64, height: 36 }), { THREE, TSL, renderer } = host;
@@ -135,10 +135,10 @@ test('未支持的语义显式抛错（debug、纸纹 anchor / scaleMode、色�
 test('MSAA：msaa = 4 能出画面，与 msaa = 0 只在边缘上不同（深度与墨线照常工作）', { timeout: 120000 }, async t => {
   let gpu, createHost;
   try {
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
   const render = async msaa => {
     globalThis.__LOOK = { defaults: DEFAULTS, p: { t: 0, grade: { exposure: 1.6 } }, ss: 2, msaa };
     const host = await createHost({ gpu, width: W, height: H });
@@ -289,7 +289,7 @@ test('混合帧率同批出片：24 fps 作品同一帧的颗粒种子，单独�
   try {
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     ({ createFilm } = await import('../../engine/offscreen/film.mjs'));
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const { filmFps, setFilmFps } = await import('../../engine/core/clock.js');
   const prevFps = filmFps();
@@ -335,7 +335,7 @@ test('混合帧率同批出片：镜头里省略帧率的 heldTime(f, n) 不随�
   try {
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     ({ createFilm } = await import('../../engine/offscreen/film.mjs'));
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏 Canvas 不可用：${e.message}`); throw e; }
   const { createLook } = await import('../../engine/offscreen/tsl/look.js');
   const { filmFps, setFilmFps, heldTime } = await import('../../engine/core/clock.js');
   const prevFps = filmFps();
