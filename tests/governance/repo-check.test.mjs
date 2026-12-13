@@ -43,6 +43,8 @@ function cleanRepo() {
   }
   w('routes/README.md', `# 三条路线 · 总指引\n\n## 选路线\n\n| 需求 | 路线 |\n|---|---|\n${reg.routes.map(r => `| ${r.chooseWhen} | [${r.label}](${r.slug}/README.md) |`).join('\n')}\n`);
   w('docs/DECISIONS.md', '# 决定记录\n\n## 愿景\n\n夹具愿景。\n\n## 交给模型自己定的事\n\n- 局部实现。\n\n## 架构规矩\n\n<a id="D01"></a>\n### D01 · 夹具规矩\n\n- **决定**：夹具决定。\n- **原因**：夹具原因。\n- **由哪个检查守着**：`core.decisions`（`node tools/repo-check.mjs --only core.decisions`）。\n- **何时重审**：夹具需求变化时。\n\n## 已废止的\n\n- 无。\n');
+  w('docs/architecture/README.md', '# 架构边界索引\n\n| 边界 | 一句话 | 由哪个检查守着 |\n|---|---|---|\n| [示例边界](sample-boundary.md) | 夹具示例边界 | `core.architecture-pages` |\n');
+  w('docs/architecture/sample-boundary.md', '# 示例边界\n\n## 分开了什么\n\n夹具隔离示例。\n\n## 谁可以引用谁\n\n- A 可引用 B。\n\n## 由哪个检查守着\n\n- `core.architecture-pages`（`node tools/repo-check.mjs --only core.architecture-pages`）。\n\n## 改之前先看\n\n- [docs/DECISIONS.md](../DECISIONS.md)\n\n## 已知的缺口\n\n无。\n');
   w('AGENTS.md', '# 夹具仓库入口\n\n先读[三条路线总指引](routes/README.md)。\n');
   w('CLAUDE.md', '@AGENTS.md\n');
   return dir;
