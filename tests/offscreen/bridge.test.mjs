@@ -1,4 +1,4 @@
-// 几何与场景图桥（engine/offscreen/bridge.mjs）：engine/form 的造型与 films/beiming-10s/src/kun_peng.js 的复杂角色（three r170）拷进 r187 后，
+// 几何与场景图桥（engine/offscreen/bridge.mjs）：将 engine/form 的造型与 films/beiming-10s/src/kun_peng.js 的复杂角色镜像到离屏宿主后，
 // 属性（含 InstancedBufferAttribute）、索引、包围盒、CPU 顶点形变、实例矩阵与手动矩阵（matrixAutoUpdate=false）同步不变。
 import test from 'node:test';
 import assert from 'node:assert/strict';

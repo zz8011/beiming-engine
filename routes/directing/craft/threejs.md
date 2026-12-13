@@ -1,10 +1,10 @@
-# three.js r170 实践
+# three.js 实践
 
 > 适用：**A 北冥风格路线 · WebGL 三渲二** 的执行层——渲染器、色彩、材质补丁、实例化、阴影、后期、资源与调试。路线身份由美术与制作体系决定，three 只是 A 路线当前的执行依赖（见[路线总指引](../../README.md)）。
-> 解决什么：在锁定的 three 0.170.0 上安全地扩展材质、保住色板、让形变在彩色/投影/墨线三处一致，并知道升级时会坏在哪里。着色美学见 [toon.md](toon.md)，2.5D 摆位见 [two-five-d.md](two-five-d.md)，出片与色彩交付见 [video.md](video.md)。
+> 本章讲如何在根依赖 `three@0.187.0` 上扩展材质、保住色板、让形变在彩色/投影/墨线三处一致，并识别升级风险。着色美学见 [toon.md](toon.md)，2.5D 摆位见 [two-five-d.md](two-five-d.md)，出片与色彩交付见 [video.md](video.md)。
 > 怎么用：先读"要点速查"十二条；改材质读 §3；改后期读 §6；升级 three 按 §1.5；排查查 §9。
 > 标注与术语统一见 [README](README.md)：【仓库实证】（含·复算／·渲染／·实测／·文档／·代码）、【通用工艺】、【推断】、【待实现】（正文中对应能力已链接至只读占位卡，均尚未接入渲染）。`$甲`、`$乙`、`<研究工作区>` 三个路径缩写的展开见本章「出处与许可」与 README。基线 `origin/main 3b97946`，只读检出。
-> 本章没有启动 GPU 渲染。唯一执行的命令是一次 Node 下的锚点干跑（§1.4），不写入仓库。本章里 `node_modules/three/...` 指 lockfile 锁定的 three 0.170.0 安装（`package-lock.json:28-32`；§1.4 输出 `REVISION 170`），不进 git。
+> 当前安装见 §1.1。原研究没有启动 GPU 渲染，只在 Node 下做了一次锚点干跑（§1.4），不写入仓库。正文引用的 `node_modules/three/...` 源码行号和干跑输出 `REVISION 170` 均沿用研究基线 `3b97946` 的 r170 记录。
 
 ## 0. 路径缩写与适用范围
 
@@ -33,7 +33,7 @@
 
 ## 要点速查（给进入仓库的 agent）
 
-1. three 锁定 `0.170.0`。升级要作为独立任务做：改版本 → Node 干跑 → 浏览器控制台 → 对照帧 → 全片（§1）。
+1. 页面、离屏出片与资产桥共用根依赖 `three@0.187.0`。升级要作为独立任务做，依次改版本、做 Node 干跑、查浏览器控制台、核对对照帧和全片（§1）。
 2. 改内置材质只走 `engine/shade/patch.js` 的 `inject`，锚点缺失时它会直接报错。不要用裸 `String.replace` 绕过（§1.2、§3.1）。
 3. 每个材质族用唯一的 `name`。凡是会改动 GLSL 文本的选项（钩子、defines），都要进 `programKey`（§3.2）。
 4. 渲染器固定输出 sRGB、`NoToneMapping`、像素比 1。在 look 管线里，材质上的 `toneMapped:false` 不起作用（§2）。
@@ -54,12 +54,12 @@
 
 | 位置 | 内容 | 证据 |
 |---|---|---|
-| package.json | `"three": "0.170.0"`，精确版本，不带 `^` | 【仓库实证】package.json:26 |
-| package-lock.json | 解析地址与 integrity | 【仓库实证】package-lock.json:28-32 |
-| 页面 importmap | `three` 与 `three/addons/` 都指向本地 `/node_modules`，不走 CDN | 【仓库实证】index.html:4-6 |
-| 运行时自检 | `THREE.REVISION !== '170'` 时 `console.warn` | 【仓库实证】engine/shade/patch.js:18 |
-| 项目记录 | Three 后端必须填 `runtime.three` | 【仓库实证】engine/production/project.js:213；docs/routes/templates/project-beiming.json:8 |
-| 对外说明 | README 徽章 r170；B 路线说明表 | 【仓库实证】README.md:16；docs/raea/README.md:26；docs/raea/architecture.md:17 |
+| package.json | `"three": "0.187.0"`，精确版本，不带 `^` | 【仓库实证】package.json:143 |
+| package-lock.json | 解析地址与 integrity | 【仓库实证】package-lock.json:1269-1274 |
+| 页面 importmap | `three` 与 `three/addons/` 都指向本地 `/node_modules`，不走 CDN | 【仓库实证】films/beiming-10s/index.html:4-6 |
+| 离屏宿主 | 从同一个包加载 `three/webgpu` 和 `three/tsl`，向作品注入 `THREE` 和 `TSL` | 【仓库实证】engine/offscreen/load.mjs:66 |
+| 运行时自检 | `THREE.REVISION` 不在已对拍的版本集合中时 `console.warn` | 【仓库实证】engine/shade/patch.js:40-42 |
+| 项目记录 | Three 后端必须填 `runtime.three`，模板同时记录对应的 `runtime.sourceCommit` | 【仓库实证】engine/production/project.js:186-189、docs/routes/templates/project-beiming.json:8 |
 
 【通用工艺】精确版本、lockfile、本地 importmap 三处一起锁：npm 不会漂到别的补丁版本，页面也不会从 CDN 拉到另一版。three 的 npm 版本号 `0.NNN.x` 对应 `REVISION 'NNN'`。
 
@@ -104,7 +104,7 @@
 
 【通用工艺】因此升级验收要做两件事：把 stderr 里的 `[页面]` 行视为失败；另外在可见的浏览器里打开控制台，或者临时写一个转发 warning 的脚本来看警告。仓库现有的脚本不转发警告（占位卡：只读过，尚未接入渲染）。three 提供 `renderer.debug.onShaderError` 钩子（WebGLProgram.js:932-934），可以把编译错误改成直接抛错。仓库没有接这个钩子（占位卡：只读过，尚未接入渲染）。
 
-### 1.4 r170 现状核对（命令输出）
+### 1.4 r170 历史基线核对（命令输出）
 
 脚本 `<研究工作区>/scripts/three/anchor-dryrun.mjs` 在 Node 里加载锁定的 three，读取 `ShaderLib.toon` / `ShaderLib.depth` 的源码文本，用仓库自己的工厂函数构建各鲲变体，再逐个调用每个材质的 `onBeforeCompile`。输出保存在同目录的 `anchor-dryrun.out.txt`。关键行如下（行尾括号里是本章加的注释，`…` 表示省略的同类行）：
 
@@ -134,18 +134,18 @@ distinct patched sources 69 distinct keys if customProgramCacheKey were left def
 
 ### 1.5 升级流程（建议，仓库没有自动化）
 
-1. **在 r170 上先出基准。** 用同一台机器、同一个 ANGLE 后端。
+1. **在当前锁定版本上先出基准。** 用同一台机器、同一个 ANGLE 后端。
    - 时间用整数帧 `f/24`，不要用两位小数的秒数（docs/routes/validation-and-rtx.md:183；engine/render/still.mjs:14 的 `--range` 用 `toFixed(2)`）。镜头表是 A 0–3 s、B 3–5 s、C 5–10 s（src/main.js:40）。建议取帧 0、36、71 | 72、96、119 | 120、180、239，即每镜首、中、尾，外加切点两侧。另外加上已发布静帧的时刻 1.6、4.0、7.6、9.9（media/shot_*.jpg）。其中 1.6、7.6、9.9 不在整数帧上，只用于和已发布静帧做目视对照。
    - 加 `nohud=1`（src/main.js:42），排除显示层文字。文字光栅化是跨平台差异的主要来源（docs/渲染与4K.md:56）。
    - 关键帧再各出一组中间缓冲：`dbg=id|edge|line|depth`（src/main.js:39；engine/look/debug.js:29）。差异出现时可以据此定位到层。
    - 自测页也要出：`?test=look`、`?test=kun` 等（src/boot.js:1-5）。lab/look.js 覆盖了 CUTOUT、`own` 挡线和 `onBeforeRender` 保护（lab/look.js:11-12）。
    - 示例：`node engine/render/still.mjs . 3 5 --query 'nohud=1&dbg=edge' --out out/upgrade-base`。注意 still.mjs 只输出 JPEG（still.mjs:24），只适合定位问题。严格比对需要无损 PNG，要自己写 `openFilm → render(f/24) → PNG`（validation-and-rtx.md:214、220）。仓库还没有这个工具，`tools/qa/` 不存在，属于计划中的 V02（validation-and-rtx.md:384）。
-2. **改版本。** 修改 package.json:26 和 lockfile（`npm install three@0.x.y --save-exact`）。importmap 不用改（index.html:4-6）。
-3. **改自检。** 修改 patch.js:18 里的 `'170'`，以及写着 r170 的注释（patch.js:1、toon.js:1）。然后先跑 §1.4 那种 Node 干跑：不占 GPU，就能先发现锚点问题和缓存键问题。
+2. **改版本。** 在仓库根目录更新 `package.json` 和 lockfile（`npm install three@0.x.y --save-exact`），核对页面 importmap 与离屏入口仍指向同一个包。
+3. **核对自检。** 先跑 §1.4 那种 Node 干跑，检查锚点与缓存键。新版本对拍通过后，再更新 `engine/shade/patch.js` 中的 `SUPPORTED_THREE_REVISIONS`。
 4. **在可见浏览器里打开控制台，跑一遍正片和所有自测页。** 逐个处理抛错、Shader Error 和弃用警告（§1.3）。
 5. **出同一批帧做差分。** 同设备、同后端时先要求像素一致。做不到时，validation-and-rtx.md:220 给了一个暂定阈值：最大通道差 ≤2/255，且差超过 1/255 的像素比例 ≤0.1%。这个阈值本身还是待验证的建议。同时按 docs/routes/beiming-style.md:140-147 的六层顺序逐层看。
 6. **跑全片。** `npm run video` 之后检查 stderr、帧数和完整视频（AGENTS.md:48）。
-7. **更新记录。** README.md:16、docs/raea/README.md:26、docs/raea/architecture.md:17，以及模板里的 `runtime.three`（docs/routes/templates/project-beiming.json:8）。
+7. **更新记录。** 同步安装说明及模板 `docs/routes/templates/project-beiming.json` 中的 `runtime.three` 和 `runtime.sourceCommit`，确保该提交实际锁定对应版本。
 8. **重跑 B 路线资产桥。** 它的 GLB 导出用的是同一份 three，需要重跑导出、结构验证和动画回读（AGENTS.md:47）。`cases/source` 里自带 engine 副本的作品不随主线升级。
 
 占位卡（只读过，尚未接入渲染）：没有工具检查 `runtime.three` 是否与已安装版本、`THREE.REVISION` 一致（project.js:213 只检查字段是否存在）。
@@ -495,7 +495,7 @@ r170 的投影行为【仓库实证】：
 
 - **路径缩写**：`$甲` = `cases/vendor/lemo-opuscar`（风格库甲，固定提交 `bebbbe1a`，MIT，LemoLab）；`$乙` = `cases/vendor/sy-style-100`（风格库乙，固定提交 `e41dee31`，MIT，肖雄 XIAOXIONG）；`<研究工作区>` = 研究期的临时目录，未入库（说明见 [README](README.md) §8）。快照只读，许可与署名不得删改（`AGENTS.md:51,56`；`THIRD-PARTY.md:32-38`）。
 
-- three 0.170.0，MIT（node_modules/three/LICENSE；docs/rights/third-party-notices/three-MIT.txt；THIRD-PARTY.md:21；package-lock.json:28-32）。本章引用其源码行号只为核对行为，没有复制源码。
+- 根依赖 `three@0.187.0`，MIT（node_modules/three/LICENSE、docs/rights/third-party-notices/three-MIT.txt、THIRD-PARTY.md:124）。本章引用的 r170 上游源码行号沿用原研究记录，只为核对行为，没有复制源码。
 - playwright-core 1.63.0，Apache-2.0（package-lock.json:16-20），即渲染脚本驱动无头 Chrome 用的库（page.mjs:15）。
 - 仓库代码注释里注明的算法来源：广义 Kuwahara（Papari 2007，kuwahara.js:1）、PCG 整数哈希（Jarzynski & Olano 2020，glsl.js:2）、无切线凹凸（Mikkelsen 2010，util.glsl.js:10）。
 

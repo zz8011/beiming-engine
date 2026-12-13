@@ -1,9 +1,9 @@
-// 北冥引擎 · 离屏出片 · 几何与场景图桥：engine/form 的造型函数与 src/ 的角色（顶层 import 仓库的 three r170）拷进 r187 复用，不用改只读的 src/。
-//   geometry(THREE, g) → r187 的 BufferGeometry：position / normal / uv / 自定义属性（含 InstancedBufferAttribute）、index、groups、userData 原样带过去，共用同一块 TypedArray
+// 北冥引擎 · 离屏出片 · 几何与场景图桥：用宿主注入的 THREE 复用 engine/form 的造型与 src/ 的角色，不用改只读的 src/。
+//   geometry(THREE, g) → 宿主的 BufferGeometry：position / normal / uv / 自定义属性（含 InstancedBufferAttribute）、index、groups、userData 原样带过去，共用同一块 TypedArray
 //   mirrorObject(THREE, root170, { mapMaterial }) → { root, map, pairs, sync() }：
-//     递归镜像 Group / Object3D / Mesh / InstancedMesh；每帧在 r170 侧跑完 setPose / CPU 顶点形变 / 实例矩阵更新后调一次 sync()，
+//     递归镜像 Group / Object3D / Mesh / InstancedMesh；每帧在源场景跑完 setPose / CPU 顶点形变 / 实例矩阵更新后调一次 sync()，
 //     自动同步层级变换、手动矩阵（matrixAutoUpdate = false）以及升过 version 的顶点与实例缓冲。
-// 相机工具（engine/stage/camera.js 的 aimCamera、project、placeOnScreen…）可以直接操作 r187 的相机与物体，不需要桥。
+// 相机工具（engine/stage/camera.js 的 aimCamera、project、placeOnScreen…）可以直接操作宿主的相机与物体，不需要桥。
 export function geometry(THREE, g) {
   const out = new THREE.BufferGeometry();
   for (const [k, a] of Object.entries(g.attributes)) {

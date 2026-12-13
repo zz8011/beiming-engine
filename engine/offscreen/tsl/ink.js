@@ -29,7 +29,7 @@ import { markGpu, markGpuZero } from '../gputimer.mjs';
 const TILE = 8;
 
 // 墨线沸腾的种子：boilHold（整数 ≥ 1）按帧，否则按 boilFps。与 engine/look/ink.js 的 boilSeed 同一个公式（tests/offscreen/ink.test.mjs 对拍）。
-// 不直接 import 它：那个文件顶层 import 了仓库的 three r170，会和离屏用的 r187 同时装进一个进程。
+// 离屏模块使用宿主注入的 THREE，避免引入 engine/look/ink.js 顶层导入的页面构建。
 export function boilSeed(t, p, fps = 24) {
   if (p.boilHold !== undefined && p.boilHold !== null) {
     if (!(Number.isInteger(p.boilHold) && p.boilHold >= 1)) throw new TypeError(`墨线 boilHold 要是 ≥ 1 的整数（每几帧沸腾一次），收到 ${JSON.stringify(p.boilHold)}`);

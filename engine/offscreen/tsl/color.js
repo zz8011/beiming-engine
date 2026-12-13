@@ -1,4 +1,4 @@
-// 北冥引擎 · 离屏出片 · 颜色参数换算（engine/look/params.js 的 r187 版：那份顶层 import 了仓库的 three r170，这里用宿主注入的 THREE）。
+// 北冥引擎 · 离屏出片 · 颜色参数换算（沿用 engine/look/params.js 的换算规则，使用宿主注入的 THREE）。
 //   linVec(THREE, v, out?) → 线性 RGB 的 Vector3    srgbVec(THREE, v, out?) → sRGB 分量的 Vector3    vec3Of(THREE, v, out?) → 数或 [r,g,b] 的 Vector3
 // v：'#hex' / 0xhex / THREE.Color / [r,g,b]（sRGB 0..1），空值 = 白。
 export function toColor(THREE, v, out = new THREE.Color()) {

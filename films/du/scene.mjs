@@ -1,4 +1,4 @@
-// 渡 · 唯一的镜头场景：A 路线页面（shots/s1.js，three r170 + WebGL）与离屏出片（offscreen.mjs，three r187 + WebGPU）共用这一份。
+// 渡 · 唯一的镜头场景：A 路线页面（shots/s1.js，WebGL）与离屏出片（offscreen.mjs，WebGPU）共用这一份，均使用根依赖 three@0.187.0。
 // 不 import three，也不 import 顶层 import 了 three 的模块（engine/form、engine/shade、engine/stage）：THREE 由调用方注入，两边建出同一个场景。
 // 只用两边都有、离屏已对拍过的东西：MeshToonMaterial（彩色色阶贴图）、MeshBasicMaterial（顶点色、贴图）、一盏平行光；
 // 不用自写着色器、实例化、半透明、精灵、雾（离屏 M2 不支持，见 docs/offscreen/README.md 7.6–7.7）。

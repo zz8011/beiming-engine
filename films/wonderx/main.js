@@ -1,4 +1,4 @@
-// WonderX Phase 2 v4 · 十幕离线交互三维演示主入口（WebGL2 + Three.js 0.170.0）
+// WonderX Phase 2 v4 · 十幕离线交互三维演示主入口（WebGL2 + 根依赖 three@0.187.0）
 // 零纸雕、零旧纸纹（paper: false）、实时 3D 渲染、原生 2D HUD、三轨相位锁定配乐、
 // 6 条 MIT 程序化拟音、可选 AI 中文导览（默认关闭）、完整离线许可弹窗与 H4/H5b 真机基准探针。
 import * as THREE from 'three';
@@ -32,7 +32,7 @@ async function decodeAudioSilently(arrayBuffer, fallbackCtx) {
     try {
       const off = new OfflineCtx(2, 1, 48000);
       return await off.decodeAudioData(arrayBuffer.slice(0));
-    } catch {}
+    } catch { /* 离线解码失败时仍可用调用方提供的音频上下文。 */ }
   }
   if (fallbackCtx) return await fallbackCtx.decodeAudioData(arrayBuffer.slice(0));
   return null;
@@ -358,7 +358,7 @@ async function boot() {
       src.connect(g);
       g.connect(ctx.destination);
       src.start();
-    } catch {}
+    } catch { /* 单个音效播放失败不应中断页面交互。 */ }
   }
 
   async function prepareAudio() {

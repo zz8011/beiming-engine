@@ -31,7 +31,7 @@
 ## 2　确定性红线（违反=出片不可复现）
 
 - 时间只从整数帧号 `f` 来：不 import three 的 `time` / `deltaTime`，不用 `Date.now` / `performance.now` / `Math.random`（契约 §2.1）。随机一律 `engine/core/math.js` 的 `mulberry(种子)` 或 TSL `hash` / `noise.js` 的整数种子哈希。
-- 作品模块不写 `import ... from 'three'`（仓库 `three` 锁 r170，离屏要 r187 的 `three-webgpu`）；THREE / TSL 由宿主注入。
+- 作品模块从 `build(ctx)` 接收 `THREE` 和 `TSL`，不写 `import ... from 'three'`。宿主使用同一根依赖 `three@0.187.0` 的 `three/webgpu` 和 `three/tsl` 入口。
 - 不自己 `new RenderPipeline`，用宿主给的 `pipeline(outputNode)`（它已设 `outputColorTransform = false`，否则 sRGB 会叠两次变亮）。
 - 墨线沸腾种子 `boilSeed(t, p, fps)`、颗粒种子 `grainSeedOf(t, fps, grainHold)` 都是 `(t, fps)` 的纯函数；同拍同种。
 - `stateKey(f)`（可选）必须覆盖影响该帧画面的全部状态，复用帧的 `pixels` 是只读视图。

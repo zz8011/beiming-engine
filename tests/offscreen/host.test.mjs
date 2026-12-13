@@ -1,5 +1,5 @@
 // 离屏出片 · 出片宿主与流水线读回（engine/offscreen/{load,host,frames}.mjs）：真的在 Node + Dawn 里渲演示作品 fixtures/demo-ink.mjs。
-// 没装可选依赖（webgpu、three-webgpu）或拿不到 GPU 适配器时整组跳过，跳过原因写在用例名后面。
+// 没装可选依赖 webgpu 或拿不到 GPU 适配器时整组跳过，跳过原因写在用例名后面。
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
