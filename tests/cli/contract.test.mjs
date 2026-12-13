@@ -62,6 +62,7 @@ export function parseScript(cmd) {
  */
 export const CLI_KITS = Object.freeze({
   'tools/lib/cli.mjs': 'runCli',
+  'beiming/kernel/cli.mjs': 'runCli',         // beiming/ 不许引用 tools/，同一份约定库在这里（beiming plugin 用它）
   'tools/env/lib/cli.mjs': 'runCli',          // P10 环境与远程
   'tools/eval/lib/cli.mjs': 'runCli',         // P17 评测
   'tools/compliance/lib/cli.mjs': 'runMain',  // P01 合规

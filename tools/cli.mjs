@@ -65,6 +65,11 @@ export const COMMANDS = {
       help: '用法：beiming mcp connect [--data-dir <目录>]\n\n由 agent 工具起这条命令，经标准输入输出说 MCP；本机常驻进程没起会自动起，多个 agent 共用一个。\n八个工具：capabilities index compile probe run inspect diff job。\n--data-dir 换数据目录（默认是家目录下的 .beiming）。登记到 agent 工具：beiming mcp setup <工具>\n' },
     setup:   { file: 'tools/mcp-setup.mjs',                  doc: '把 beiming mcp connect 登记到 claude / codex / cursor / gemini（默认只打印，--yes 才执行）' },
   } },
+  plugin: { doc: '外部插件：登记、列出、去掉（这一版只装渲染后端，写法见 docs/PLUGINS.md）', group: {
+    add:    { file: 'beiming/api/plugin-cli.mjs', args: ['add'],    doc: '读目录里的 plugin.json，核对清单与入口文件摘要后登记' },
+    list:   { file: 'beiming/api/plugin-cli.mjs', args: ['list'],   doc: '已登记的插件和状态（--json 给机器）' },
+    remove: { file: 'beiming/api/plugin-cli.mjs', args: ['remove'], doc: '去掉登记（不删插件目录里的文件）' },
+  } },
   smoke:         { file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
 };
 

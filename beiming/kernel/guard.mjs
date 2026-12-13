@@ -88,6 +88,7 @@ const STATIC_REPO_PATH_IMPORT_FILES = new Set(['tools/nightly/rebuild.mjs']);
 // 过渡期既有插件/运行时加载器白名单（core/*、packages/*、tools/nightly/* 一律零白名单）。
 const DYNAMIC_IMPORT_LEGACY_ALLOWLIST = new Set([
   'beiming/api/film-module.mjs', // 八动词出片按路径加载作品模块；路径先被限定在该影片自己的目录内
+  'beiming/api/plugin-load.mjs', // 按 $BEIMING_HOME/plugins.json 加载外部插件入口；先核对入口在插件目录内、摘要等于登记的摘要锁
   'beiming/cards/sweep.mjs',
   'beiming/host/page/runtime.js',
   'beiming/kernel/contracts/validate.mjs',

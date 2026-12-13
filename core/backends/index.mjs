@@ -2,12 +2,15 @@
 // 同时为外部 Worker 动态探测提供 createRenderBackend / createCoreRenderBackend / default 三个入口。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { CoreError, plainRecord, unsafeKey } from '../kernel/errors.mjs';
 import { validateRenderBackend } from '../kernel/spi.mjs';
 import { createBlenderBackend } from './blender.mjs';
-import { getBuiltinCapsDescriptor, isCanonicalBackendId } from './caps.mjs';
+import { CANONICAL_BACKEND_IDS, getBuiltinCapsDescriptor, isCanonicalBackendId } from './caps.mjs';
 import { createIpcJsonlBackend } from './ipc-jsonl.mjs';
 import { createPathtraceBackend } from './pathtrace.mjs';
+import { PLUGIN_MANIFEST_FORMAT, registerManifestBackend, validatePluginManifest } from './plugin-manifest.mjs';
 import { createRaeaBackend } from './raea.mjs';
 import { createWebGpuRenderBackend } from './webgpu/backend.mjs';
 import { openDefaultWebGpuHost } from './webgpu/host.mjs';
@@ -18,7 +21,10 @@ export {
   VALID_PIXEL_FORMATS, VALID_RENDER_MODES, VALID_TRANSPORTS,
   createCapsDescriptor, getBuiltinCapsDescriptor, validateCapsDescriptor,
 } from './caps.mjs';
-export { PLUGIN_KINDS, PLUGIN_MANIFEST_FORMAT, VALID_ISOLATION, validatePluginManifest } from './plugin-manifest.mjs';
+export {
+  LOADABLE_ISOLATION, LOADABLE_PLUGIN_KIND, PLUGIN_KINDS, PLUGIN_MANIFEST_FORMAT, VALID_ISOLATION,
+  assertLoadablePlugin, checkManifestBackend, registerManifestBackend, validatePluginManifest,
+} from './plugin-manifest.mjs';
 export { DEFAULT_IPC_TIMEOUT_MS, createIpcJsonlBackend, createIpcJsonlClient, decodeIpcFramePacket } from './ipc-jsonl.mjs';
 export { computeDirectorySha256, createRaeaBackend, resolveRaeaBinary, verifyRaeaD21Lock } from './raea.mjs';
 export { PATHTRACE_BACKEND_ENV_KEYS, createPathtraceBackend, resolvePathtraceBinary } from './pathtrace.mjs';
@@ -177,6 +183,40 @@ export function createRenderBackend(options = {}) {
     return createIpcJsonlBackend({ ...options, id: canonicalId });
   }
   return missingHostBackend(canonicalId, `${MISSING_HOST}，或提供 command 接入 ipc-jsonl 适配器`);
+}
+
+// 内置后端的入口文件（相对 core/backends/）。内置后端和外部插件同用 plugin-manifest/1.0 清单、同走 registerManifestBackend 进登记表。
+const BUILTIN_ENTRIES = Object.freeze({
+  'beiming-webgpu': 'webgpu/backend.mjs',
+  'beiming-page': 'index.mjs',
+  'beiming-raea': 'raea.mjs',
+  'beiming-pt': 'pathtrace.mjs',
+  'beiming-vork': 'pathtrace.mjs',
+  'beiming-core-pt': 'pathtrace.mjs',
+  'ext.blender': 'blender.mjs',
+});
+
+let builtinManifests = null;
+/**
+ * 每个内置后端一份合规的插件清单（按 CANONICAL_BACKEND_IDS 的顺序）。摘要锁是入口文件当前内容的 sha256：
+ * 内置后端随引擎一起发，不另做登记时比对，这里只为和外部插件用同一份格式；第一次调用时才读文件。
+ */
+export function builtinBackendManifests() {
+  builtinManifests ??= Object.freeze(CANONICAL_BACKEND_IDS.map((backendId) => {
+    const entry = BUILTIN_ENTRIES[backendId];
+    const digest = createHash('sha256').update(readFileSync(new URL(entry, import.meta.url))).digest('hex');
+    return validatePluginManifest({
+      format: PLUGIN_MANIFEST_FORMAT, id: backendId, version: '1.0.0', kind: 'render-backend', license: 'MIT',
+      isolation: 'in-process', entry, executorDigest: `sha256:${digest}`, backendId, caps: getBuiltinCapsDescriptor(backendId),
+    });
+  }));
+  return builtinManifests;
+}
+
+/** 按清单把内置后端登记进 registry（only 限定登记哪几个，其余选项转给 createRenderBackend）；返回登记了的清单。 */
+export function registerBuiltinBackends(registry, { only = CANONICAL_BACKEND_IDS, ...options } = {}) {
+  return builtinBackendManifests().filter((m) => only.includes(m.backendId))
+    .map((m) => registerManifestBackend(registry, m, createRenderBackend({ ...options, id: m.backendId })));
 }
 
 export const createCoreRenderBackend = createRenderBackend;

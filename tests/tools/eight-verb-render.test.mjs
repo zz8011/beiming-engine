@@ -44,16 +44,18 @@ async function workspace(t) {
 const listFiles = async (dir) => (await fs.readdir(dir, { recursive: true })).sort();
 
 test('beiming capabilities 与 MCP capabilities 工具给同一份数据（两种视图）；人读版列出后端可用状态；参数写错退出 2', async (t) => {
-  const { call } = await workspace(t);
+  const { dataDir, call } = await workspace(t);
+  // 命令行启动时读数据目录的 plugins.json：指到临时目录，不读使用者自己的 ~/.beiming。
+  const env = { ...process.env, BEIMING_HOME: dataDir };
   for (const view of ['full', 'router']) {
-    const r = spawnSync(process.execPath, [BEIMING, 'capabilities', '--json', '--view', view], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    const r = spawnSync(process.execPath, [BEIMING, 'capabilities', '--json', '--view', view], { env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(JSON.parse(r.stdout), await call('capabilities', { view }));
   }
-  const human = spawnSync(process.execPath, [BEIMING, 'capabilities'], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  const human = spawnSync(process.execPath, [BEIMING, 'capabilities'], { env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
   assert.equal(human.status, 0, human.stderr);
   assert.match(human.stdout, /可用 +beiming-webgpu/);
-  const bad = spawnSync(process.execPath, [BEIMING, 'capabilities', '--view', 'all'], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  const bad = spawnSync(process.execPath, [BEIMING, 'capabilities', '--view', 'all'], { env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
   assert.equal(bad.status, 2);
 });
 
@@ -160,7 +162,7 @@ test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令
   // 同一份文档不经八动词、直接走命令行出片：逐帧哈希必须一样（也顺带证明两次渲染结果稳定）。
   // 文档原样带着八动词那边的空 cards：两个入口收的是同一份文档。
   await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify({ ...SPEC, shots: [{ ...SHOT, cards: [] }] }));
-  const cli = spawnSync(process.execPath, [ENTRY, 'render', '--input', path.join(filmDir, 'spec.json'), '--out', path.join(dataDir, 'cli.mp4'), '--json'], { encoding: 'utf8', windowsHide: true });
+  const cli = spawnSync(process.execPath, [ENTRY, 'render', '--input', path.join(filmDir, 'spec.json'), '--out', path.join(dataDir, 'cli.mp4'), '--json'], { env: { ...process.env, BEIMING_HOME: dataDir }, encoding: 'utf8', windowsHide: true });
   assert.equal(cli.status, 0, cli.stderr || cli.stdout);
   assert.deepEqual(JSON.parse(cli.stdout).frames.map((frame) => frame.sha256), frames);
 });

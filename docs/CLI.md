@@ -140,6 +140,9 @@
 | `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
 | `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
 | `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 把 `beiming mcp connect` 登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
+| `beiming plugin add` | `beiming/api/plugin-cli.mjs add` | 插件 | 已接入：`beiming plugin add <目录>` 读目录里的 `plugin.json`，核对清单（`plugin-manifest/1.0`）、种类与隔离方式（这一版只装 `render-backend` + `in-process`，别的报不支持、退出码 4）、入口文件摘要与清单摘要锁（对不上退出码 4），通过后写进 `$BEIMING_HOME/plugins.json`；相对路径按 `BEIMING_CWD` 算，目录不在退出码 2；写法见 [PLUGINS.md](PLUGINS.md) |
+| `beiming plugin list` | `beiming/api/plugin-cli.mjs list` | 插件 | 已接入：已登记的插件和状态（可用、摘要变了、目录不见了、种类暂不支持、清单不合规），`--json` 给机器 |
+| `beiming plugin remove` | `beiming/api/plugin-cli.mjs remove` | 插件 | 已接入：`beiming plugin remove <id>` 去掉登记，不删插件目录里的文件；没登记过退出码 2 |
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁 |
 
 ### 9.2 npm 脚本

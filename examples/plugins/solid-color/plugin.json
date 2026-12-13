@@ -1,0 +1,19 @@
+{
+  "format": "plugin-manifest/1.0",
+  "id": "solid-color",
+  "version": "1.0.0",
+  "kind": "render-backend",
+  "license": "MIT",
+  "isolation": "in-process",
+  "entry": "backend.mjs",
+  "executorDigest": "sha256:951e3e19b2d54e71613d0069430fea62eabce19d326ddf0a69c71abbcff600f5",
+  "backendId": "ext.solid-color",
+  "caps": {
+    "format": "caps/1.0",
+    "renderMode": "external",
+    "deviceClass": "cpu",
+    "transport": "in-process",
+    "formats": ["rgba8"],
+    "determinism": "hash-cross-machine"
+  }
+}

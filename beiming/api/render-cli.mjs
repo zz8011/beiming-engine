@@ -4,8 +4,9 @@
 // SPDX-License-Identifier: MIT
 import path from 'node:path';
 import { runCli } from '../../core/api/cli.mjs';
+import { resolveBeimingHome } from '../../core/foundation/config.mjs';
 import { createV4ControlPlane } from '../../core/api/server.mjs';
-import { createV4Runtime, filmBackends } from './render-runtime.mjs';
+import { createV4Runtime, filmBackends, loadV4Runtime } from './render-runtime.mjs';
 
 const CAPS_HELP = '用法：node beiming/api/render-cli.mjs capabilities [--view router|full] [--json]\n'
   + '  和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象';
@@ -15,6 +16,10 @@ export function formatCapabilities(caps) {
   if (caps.view === 'router') return JSON.stringify(caps, null, 2);
   const lines = [`北冥能力清单（${caps.format}）`, '', '[渲染后端]'];
   for (const b of caps.backends) lines.push(`  ${b.available ? '可用    ' : '要接适配'}  ${b.id.padEnd(18)} ${b.renderMode.padEnd(16)} ${b.title}`);
+  if (caps.plugins?.length) {
+    lines.push('', '[插件]（beiming plugin list 看详情）');
+    for (const p of caps.plugins) lines.push(`  ${p.statusText}  ${p.id}${p.version ? `@${p.version}` : ''}${p.reason ? `：${p.reason}` : ''}`);
+  }
   lines.push('', '[能做]');
   for (const c of caps.canDo) lines.push(`  - ${c.id}：${c.summary}`);
   lines.push('', '[不能做]');
@@ -42,14 +47,19 @@ export async function runCapabilities(argv, { runtime = createV4Runtime(), out =
 }
 
 const argv = process.argv.slice(2);
+// 插件登记在数据目录（--data-dir，否则 BEIMING_HOME，否则家目录下的 .beiming）的 plugins.json；启动时装载一次。
+const dataDirAt = argv.indexOf('--data-dir');
+const dataDir = dataDirAt !== -1 ? argv[dataDirAt + 1] : argv.find((arg) => arg.startsWith('--data-dir='))?.slice('--data-dir='.length);
+// 只看帮助时不装载（不碰数据目录）。
+const runtime = argv.some((a) => a === '--help' || a === '-h') ? createV4Runtime() : await loadV4Runtime({ home: resolveBeimingHome({ dataDir, env: process.env }) });
 if (argv[0] === 'capabilities') {
-  process.exitCode = await runCapabilities(argv.slice(1));
+  process.exitCode = await runCapabilities(argv.slice(1), { runtime });
 } else {
   // 五动词直接出片时，作品模块相对影片文档所在目录找（从标准输入读文档时相对当前目录）。
   const at = argv.indexOf('--input');
   const input = at !== -1 ? argv[at + 1] : argv.find((arg) => arg.startsWith('--input='))?.slice('--input='.length);
   process.exitCode = await runCli(argv, {
-    mcpConnect: { serverOpts: createV4Runtime() },
-    backendRegistry: filmBackends(input && input !== '-' ? path.dirname(path.resolve(input)) : process.cwd()),
+    mcpConnect: { serverOpts: runtime },
+    backendRegistry: filmBackends(input && input !== '-' ? path.dirname(path.resolve(input)) : process.cwd(), runtime.loadedPlugins),
   });
 }

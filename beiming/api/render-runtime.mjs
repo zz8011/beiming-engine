@@ -9,26 +9,32 @@ import { attachEnvelope, invalid } from '../../core/api/errors-helper.mjs';
 import { toFilmIr } from '../../core/api/server-helpers.mjs';
 import { resolveSandboxPath } from '../../core/api/transport.mjs';
 import { compile, preview, render } from '../../core/api/verbs.mjs';
-import { createRenderBackend } from '../../core/backends/index.mjs';
+import { registerBuiltinBackends, registerManifestBackend } from '../../core/backends/index.mjs';
 import { CoreError } from '../../core/kernel/errors.mjs';
 import { createRenderBackendRegistry } from '../../core/kernel/spi.mjs';
 import { encodePng } from '../observe/sheet.mjs';
 import { loadFilmModule, resolveFilmModule } from './film-module.mjs';
+import { loadPlugins } from './plugins.mjs';
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const unsupported = (message, at, received) => attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: at, received, expected: message, message }));
 
-// builtins: false —— 只登记真能出帧的后端；文档点了别的后端在编译时就报没有登记，不留一调就缺宿主的占位。
-export const filmBackends = (filmDir) => createRenderBackendRegistry({
-  builtins: false,
-  backends: [createRenderBackend({ id: 'beiming-webgpu', loadModule: (modulePath) => loadFilmModule(filmDir, modulePath) })],
-});
+// 内置后端只登记真能出帧的；文档点了别的后端在编译时就报没有登记，不留一调就缺宿主的占位。
+const BUILTIN_BACKENDS = Object.freeze(['beiming-webgpu']);
 
-async function prepare(doc, filmDir) {
-  const backends = filmBackends(filmDir);
+/** 出片用的后端登记表：内置后端和装上了的插件（loadPlugins 的结果）都按清单登记。 */
+export function filmBackends(filmDir, plugins = []) {
+  const registry = createRenderBackendRegistry({ builtins: false });
+  registerBuiltinBackends(registry, { only: BUILTIN_BACKENDS, loadModule: (modulePath) => loadFilmModule(filmDir, modulePath) });
+  for (const plugin of plugins) if (plugin.backend) registerManifestBackend(registry, plugin.manifest, plugin.backend);
+  return registry;
+}
+
+async function prepare(doc, filmDir, plugins) {
+  const backends = filmBackends(filmDir, plugins);
   const { plan } = compile(toFilmIr(doc), { backends });
-  // 先把每个镜头的模块找齐再开显卡：缺文件、越界路径在这里就报，不等渲到一半。
-  for (const shot of plan.shots) await resolveFilmModule(filmDir, shot.module);
+  // 先把每个镜头的模块找齐再开显卡：缺文件、越界路径在这里就报，不等渲到一半。插件后端自己决定用不用 module，不在这里查。
+  for (const shot of plan.shots) if (BUILTIN_BACKENDS.includes(shot.canonicalBackend)) await resolveFilmModule(filmDir, shot.module);
   return { plan, backends };
 }
 
@@ -36,8 +42,8 @@ async function prepare(doc, filmDir) {
 const longestRun = (hashes) => hashes.reduce(([best, run], h, i) => { const n = h === hashes[i - 1] ? run + 1 : 1; return [Math.max(best, n), n]; }, [0, 0])[0];
 
 /** run 的实现。目前只接通 render（见 RUN_ACTIONS），控制面按它在建作业之前拒掉别的动作。 */
-export async function runHandler({ filmId, film, filmDir, jobId, signal }) {
-  const { plan, backends } = await prepare(film.doc, filmDir);
+export async function runHandler({ filmId, film, filmDir, jobId, signal, plugins = [] }) {
+  const { plan, backends } = await prepare(film.doc, filmDir, plugins);
   // 文档是调用方给的：音轨只许读影片目录之内的文件。先查完再开显卡，越界路径不等渲到一半才报。
   for (const [i, track] of (plan.audioPlan?.tracks ?? []).entries()) await resolveSandboxPath(filmDir, track.path, { at: `/audio/tracks/${i}/path` });
   const dir = path.join(filmDir, 'artifacts', jobId);
@@ -55,9 +61,9 @@ export async function runHandler({ filmId, film, filmDir, jobId, signal }) {
 export const RUN_ACTIONS = Object.freeze(['render']);
 
 /** 试渲：真渲一帧，按 maxWidth 等比缩小，PNG 直接放在返回里（不写盘）。 */
-export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame = 0, maxWidth = 960, doc, signal }) {
+export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame = 0, maxWidth = 960, doc, signal, plugins = [] }) {
   if (channel !== 'beauty') throw unsupported('试渲目前只接通了 beauty（成片画面）通道', '/channel', channel);
-  const { plan, backends } = await prepare(doc, filmDir);
+  const { plan, backends } = await prepare(doc, filmDir, plugins);
   const shot = plan.shots.find((s) => s.id === shotId);
   if (!shot) throw invalid(`这部片里的镜头：${plan.shots.map((s) => s.id).join('、')}`, '/shotId', shotId);
   if (!Number.isSafeInteger(frame) || frame < shot.in || frame >= shot.out) throw invalid(`整片帧号，镜头 ${shotId} 占 [${shot.in}, ${shot.out})`, '/frame', frame);
@@ -77,5 +83,24 @@ export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame
   return { format: 'png', width, height, channel, shotId, frame, sha256: shotFrame.sha256, flat, dataUrl: `data:image/png;base64,${encodePng({ width, height, rgb }).toString('base64')}` };
 }
 
-/** 递给 createV4ControlPlane / createV4McpServer / runMcpConnect({ serverOpts }) 的传入项。 */
-export const createV4Runtime = () => ({ backends: filmBackends(null), runHandler, runActions: RUN_ACTIONS, probeRenderer });
+/** 能力清单里的插件一行：不带本机目录（能力清单不回传宿主路径）。 */
+const pluginRow = ({ id, version, kind, license, backendId, status, statusText, reason }) => ({ id, version, kind, license, backendId, status, statusText, reason });
+
+/**
+ * 递给 createV4ControlPlane / createV4McpServer / runMcpConnect({ serverOpts }) 的传入项。
+ * plugins 是 loadPlugins 的结果：装上的后端进登记表，每个插件的状态进能力清单。
+ */
+export const createV4Runtime = ({ plugins = [] } = {}) => Object.defineProperty({
+  backends: filmBackends(null, plugins),
+  plugins: plugins.map(pluginRow),
+  runHandler: (ctx) => runHandler({ ...ctx, plugins }),
+  runActions: RUN_ACTIONS,
+  probeRenderer: (ctx) => probeRenderer({ ...ctx, plugins }),
+}, 'loadedPlugins', { value: plugins }); // 不可枚举：展开传给控制面时不带上，命令行直接出片时拿来建登记表
+
+/** 启动时用：读 <home>/plugins.json 装载插件，装不上的每个在标准错误输出打一行。 */
+export async function loadV4Runtime({ home, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  const plugins = home ? await loadPlugins(home, { takenIds: BUILTIN_BACKENDS }) : [];
+  for (const p of plugins) if (p.status !== 'available') log(`beiming：插件 ${p.id} 没有装载（${p.statusText}）：${p.reason}`);
+  return createV4Runtime({ plugins });
+}

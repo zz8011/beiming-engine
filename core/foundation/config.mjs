@@ -8,7 +8,22 @@
 //   · 可选配置（读不到就按平台默认值的工具路径）经 `readRegisteredEnv()` 只取表内键的原始字符串：不校验、不抛错，未登记键与坏值仍由启动期的 `loadConfig()` 去报。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import os from 'node:os';
+import path from 'node:path';
 import { redactSecrets } from './logger.mjs';
+
+/**
+ * 北冥的数据目录：opts.dataDir（命令行 --data-dir）> opts.homeDir > BEIMING_HOME > 家目录下的 .beiming。
+ * 常驻进程的令牌与锁、八动词的影片、插件登记表 plugins.json 都在这里。
+ */
+export function resolveBeimingHome(opts = {}) {
+  if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(opts.dataDir);
+  if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(opts.homeDir);
+  // 未显式注入 env 时继承进程环境（BEIMING_HOME 已在 ENV_SCHEMA 登记）。
+  const env = opts.env ?? { ...process.env };
+  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(env.BEIMING_HOME);
+  return path.join(os.homedir(), '.beiming');
+}
 
 /**
  * FFmpeg 可执行文件路径（可由 FFMPEG 环境变量覆盖，否则在 PATH 中找 ffmpeg）。

@@ -326,7 +326,10 @@ function frozenCopy(value) {
  * 构建 capabilities/1.0 完整能力边界清册。
  * 绝不直读 process.env，绝不回传宿主绝对路径或凭据值。
  */
-export function buildCapabilities({ root = null, env = {}, backends = null, packs = null } = {}) {
+export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null } = {}) {
+  // 使用者装的插件（beiming plugin add）：装上的后端已在 backends 里，这里补上名字与状态；装不上的也列出原因。
+  const pluginRows = Array.isArray(plugins) ? plugins.filter((p) => safeId(p?.backendId)) : [];
+  const pluginOf = new Map(pluginRows.map((p) => [p.backendId, p]));
   const registeredBackends = new Set([...collectRegisteredIds(backends)].map(canonicalBackendId).filter(Boolean));
   const registeredPacks = [...collectRegisteredIds(packs)].sort();
   const safeEnv = env && typeof env === 'object' ? env : {};
@@ -352,19 +355,22 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
   });
 
   const knownSet = new Set(CANONICAL_BACKEND_IDS);
-  for (const extraId of [...registeredBackends].sort()) {
+  for (const extraId of [...new Set([...registeredBackends, ...pluginOf.keys()])].sort()) {
     if (knownSet.has(extraId)) continue;
+    const plugin = pluginOf.get(extraId);
+    const available = registeredBackends.has(extraId);
     backendRows.push(Object.freeze({
       id: extraId,
       renderMode: extraId.startsWith('ext.') ? 'external' : 'realtime-native',
-      title: `运行时注入后端（${extraId}）`,
+      title: plugin ? `插件 ${plugin.id}@${plugin.version}（${plugin.license}）` : `运行时注入后端（${extraId}）`,
       qualityTier: 'adapter-defined',
       latencyBand: 'adapter-defined',
       costBand: 'mid',
       hardware: 'adapter-defined',
       builtin: false,
-      available: true,
-      status: 'available',
+      available,
+      status: available ? 'available' : (plugin?.status ?? 'adapter-required'),
+      ...(plugin && !available ? { reason: plugin.reason } : {}),
       aov: [],
       sceneQuery: [],
     }));
@@ -384,6 +390,7 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
     spendApprovalRequired: frozenCopy(SPEND_APPROVAL_REQUIRED),
     verbs: frozenCopy(CANONICAL_VERBS),
     packProviders: Object.freeze(registeredPacks),
+    ...(Array.isArray(plugins) ? { plugins: frozenCopy(plugins) } : {}),
     runtimeHints: Object.freeze({
       ffmpegConfigured: hasEnvSignal(safeEnv, ['FFMPEG']),
       cudaErbConfigured: hasEnvSignal(safeEnv, ['BEIMING_NVCC']),

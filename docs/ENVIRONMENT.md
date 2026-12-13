@@ -238,7 +238,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_BLENDER` | Blender（帧源 / 标准答案机 / 资产工具） | 指定 Blender 5.2.3 可执行文件的完整路径；版本与 sha256 按 `tools/env/spec.json` 的 `blender` 段核对 | macOS 优先 `/Applications/Blender.app/Contents/MacOS/Blender`，再找 PATH 里的 `blender`；Linux / Windows 找 PATH 里的 `blender` |
 | `BLENDER_BIN` | Blender（帧源 / 标准答案机 / 资产工具） | 装配烘焙工具（`core/backends/blender/bake.mjs`）兼容读取的 Blender 可执行路径别名，优先透传为 `BEIMING_BLENDER` | 不设（未设时回退到 `BEIMING_BLENDER` 与系统查找） |
 | `BEIMING_WORLD_ENV_SIZE` | Blender（帧源 / 标准答案机 / 资产工具） | Blender 场景包导出器（`beiming/sources/blender/export_pack.py`）烘焙连线程序化/HDRI 世界环境贴图的默认等距分辨率（如 `1024x512`）；`job.worldEnvSize` 优先 | `1024x512` |
-| `BEIMING_HOME` | 北冥 API 与代理（`beiming/api`） | `beiming mcp connect` 常驻进程的数据目录（令牌、锁、状态文件），要求 0700；`beiming doctor` 核对它和令牌文件的权限 | `~/.beiming` |
+| `BEIMING_HOME` | 北冥 API 与代理（`beiming/api`） | 北冥的数据目录：`beiming mcp connect` 常驻进程的令牌、锁、状态文件，以及插件登记表 `plugins.json`（`beiming plugin`，见 [PLUGINS.md](PLUGINS.md)）；要求 0700；`beiming doctor` 核对它和令牌文件的权限 | `~/.beiming` |
 | `BEIMING_API_URL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行薄壳默认连接的服务地址；`--url` 优先 | `http://127.0.0.1:8080` |
 | `BEIMING_API_TOKEN` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行薄壳的鉴权令牌；`--token` 优先 | 不设 |
 | `BEIMING_AGENT_ENDPOINT` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环调用的模型接口地址 | 不设 |
@@ -296,7 +296,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_JOB_INSTANCE` | 远程工作站（tools/remote） | 作业系统派发远程作业时交给命令行的作业实例标识，写进「未启动」回执供核对；手动运行不用设 | 不设（回执里的作业实例为 null） |
 | `XDG_CONFIG_HOME` | 远程工作站（tools/remote） | 机器档案默认所在目录 | `~/.config` |
 | `BEIMING_DEBUG` | 命令约定（tools/lib） | 设 1 时，命令遇到内部错误（`failure.internal`，退出 1）在 stderr 打印堆栈；平时只打印一句原因与下一步 | 不设 |
-| `BEIMING_CWD` | 命令约定（tools/lib） | 统一入口 `beiming` 在仓库根起子命令时，把使用者敲命令时所在的目录放在这里；`beiming mcp setup cursor` 往这个目录写 `.cursor/mcp.json`，登记命令也在这里执行。由 `beiming` 设置，不要手动设 | 由 `beiming` 设置（直接跑 `node tools/mcp-setup.mjs` 时取当前目录） |
+| `BEIMING_CWD` | 命令约定（tools/lib） | 统一入口 `beiming` 在仓库根起子命令时，把使用者敲命令时所在的目录放在这里；`beiming mcp setup cursor` 往这个目录写 `.cursor/mcp.json`，登记命令也在这里执行；`beiming plugin add` 的相对目录按它算。由 `beiming` 设置，不要手动设 | 由 `beiming` 设置（直接跑 `node tools/mcp-setup.mjs` 或 `beiming/api/plugin-cli.mjs` 时取当前目录） |
 | `BEIMING_TEST_GPU` | 测试与 CI | 设 1 表示本机有独显：`npm test` 才跑 `suite.json` 声明 `requires: gpu` 的测试域 | 不设，这类测试域整域跳过并写明原因 |
 | `BEIMING_TEST_NETWORK` | 测试与 CI | 设 1 表示可以联网：`npm test` 才跑声明 `requires: network` 的测试域 | 不设，同上 |
 | `BEIMING_TEST_FILES` | 测试与 CI（内部） | `npm test` 传给 Python 测试驱动子进程的待跑测试文件清单（JSON 数组），不要手动设 | 由 `run-tests` 设置 |

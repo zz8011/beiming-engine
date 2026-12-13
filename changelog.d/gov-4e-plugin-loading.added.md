@@ -1,0 +1,4 @@
+- 别人写的渲染后端现在不用改北冥的代码就能装上：`beiming plugin add <插件目录>` 登记，`beiming plugin list` 查看状态，`beiming plugin remove <名字>` 去掉。装上后，能力清单（`beiming capabilities`、连上 MCP 后的 capabilities 工具）里能看到它，影片里镜头的后端写它的名字就能试渲和出片。
+- 插件的入口文件被改过（和登记时的摘要对不上）时不会被装载，能力清单里会写明“摘要变了”，北冥自带的后端照常能用。
+- 这一版只装渲染后端，而且只能和北冥在同一个进程里跑；别的种类（例如声音提供方）或要求单独进程隔离的插件，登记时会直接说“这一版还不支持”。
+- 附了一个不用显卡的示例插件 `examples/plugins/solid-color/`，和一页写插件的说明 `docs/PLUGINS.md`。

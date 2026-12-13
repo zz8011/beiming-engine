@@ -124,7 +124,7 @@ export function createV4ControlPlane(opts = {}) {
 
   function getCapabilities() {
     if (typeof opts.capabilitiesProvider === 'function') return opts.capabilitiesProvider();
-    if (!cachedCaps) cachedCaps = buildCapabilities({ root: opts.root ?? null, env: opts.env ?? {}, backends: opts.backends ?? null, packs: opts.packs ?? null });
+    if (!cachedCaps) cachedCaps = buildCapabilities({ root: opts.root ?? null, env: opts.env ?? {}, backends: opts.backends ?? null, packs: opts.packs ?? null, plugins: opts.plugins ?? null });
     return cachedCaps;
   }
 
