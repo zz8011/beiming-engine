@@ -1,5 +1,5 @@
 {
-  "$comment": "北冥仓库 · 运行环境要求的唯一来源。doctor、preflight、setup 与 repo-check 的 env 规则都读这里；docs/ENVIRONMENT.md 的版本表与环境变量表由规则对照本文件校验。依据：docs/decisions/2026-11-10-industrial-baseline.md D09、D10。",
+  "$comment": "北冥仓库 · 运行环境要求的唯一来源。doctor、preflight、setup 与 repo-check 的 env 规则都读这里；docs/ENVIRONMENT.md 的版本表与环境变量表由规则对照本文件校验。依据：docs/DECISIONS.md#D09、docs/DECISIONS.md#D10。",
   "schemaVersion": 1,
   "node": {
     "min": "22.0.0",
@@ -231,7 +231,7 @@
         "sh audio/build.sh",
         "tools/film/beiming.mjs"
       ],
-      "replacement": "npm run audio:build（即 node tools/audio/build.mjs）或 node tools/env/py.mjs audio/build.py；audio/check.py 已默认走 Node 版封装 engine/render/lib/mux.mjs；audio/build.sh 现为调用 audio/build.py 的兼容壳"
+      "replacement": "beiming audio build（即 node tools/audio/build.mjs）或 node tools/env/py.mjs audio/build.py；audio/check.py 已默认走 Node 版封装 engine/render/lib/mux.mjs；audio/build.sh 现为调用 audio/build.py 的兼容壳"
     },
     {
       "path": "engine/render/mux.sh",
@@ -687,7 +687,7 @@
     {
       "name": "BEIMING_ACESTEP_URL",
       "group": "声音",
-      "purpose": "ACE-Step 1.5 Cover 配乐生成的 HTTP 服务地址（npm run audio:music 与 engine.audio.music_gen 读取；--endpoint 优先，未设时可用 --ssh 临时端口转发）",
+      "purpose": "ACE-Step 1.5 Cover 配乐生成的 HTTP 服务地址（beiming audio music 与 engine.audio.music_gen 读取；--endpoint 优先，未设时可用 --ssh 临时端口转发）",
       "default": "不设（离线导引轨 --provider guide 不需要它）",
       "readBy": [
         "engine/audio/music_gen.py",
@@ -698,7 +698,7 @@
     {
       "name": "BEIMING_SUNO_MCP_URL",
       "group": "声音",
-      "purpose": "Suno MCP Cover 配乐生成的 HTTP 服务地址（npm run audio:music 与 engine.audio.music_gen 在 --provider suno 时读取；--endpoint 优先）",
+      "purpose": "Suno MCP Cover 配乐生成的 HTTP 服务地址（beiming audio music 与 engine.audio.music_gen 在 --provider suno 时读取；--endpoint 优先）",
       "default": "http://127.0.0.1:3425/mcp/suno",
       "readBy": [
         "engine/audio/music_gen.py",
@@ -914,7 +914,7 @@
       "name": "RAEA_BIN",
       "group": "B 路线（北冥原生 · BNE）",
       "purpose": "仓内源码构建的原生运行时可执行文件（beiming-raea）完整路径；构建产物需保留 bin/、share/beiming_raea/ 与 .beiming-runtime.json",
-      "default": "不设（B 路线必需；运行 node engine/native/runtime.mjs build 或 npm run b:build-runtime 构建）",
+      "default": "不设（B 路线必需；运行 node engine/native/runtime.mjs build 或 beiming b build-runtime 构建）",
       "readBy": [
         "engine/native/runtime.mjs",
         "engine/render/native.mjs",
@@ -1057,7 +1057,7 @@
     {
       "name": "BEIMING_DCC_BLENDER_BIN",
       "group": "资产同步（tools/dcc）",
-      "purpose": "dcc:sync --live blender 用的 Blender 程序完整路径；不从 PATH 里找",
+      "purpose": "beiming dcc sync --live blender 用的 Blender 程序完整路径；不从 PATH 里找",
       "default": "不设（只有用 --live blender 时需要）",
       "readBy": [
         "tools/dcc/sync.mjs"
@@ -1066,7 +1066,7 @@
     {
       "name": "BEIMING_DCC_TIMEOUT_MS",
       "group": "资产同步（tools/dcc）",
-      "purpose": "dcc:sync --live blender 整个 Blender 进程的时限（毫秒，10000–3600000）；--timeout-ms 优先",
+      "purpose": "beiming dcc sync --live blender 整个 Blender 进程的时限（毫秒，10000–3600000）；--timeout-ms 优先",
       "default": "300000",
       "readBy": [
         "tools/dcc/sync.mjs"
@@ -1146,6 +1146,16 @@
       "default": "不设（未设时回退到 BEIMING_BLENDER 与系统查找）",
       "readBy": [
         "core/backends/blender/bake.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_HOME",
+      "group": "北冥 API 与代理（beiming/api）",
+      "purpose": "beiming mcp connect 常驻进程的数据目录（令牌、锁、状态文件），要求 0700；beiming doctor 核对它和令牌文件的权限",
+      "default": "~/.beiming",
+      "readBy": [
+        "core/api/mcp-connect.mjs",
+        "tools/env/lib/checks.mjs"
       ]
     },
     {

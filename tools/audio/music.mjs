@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥仓库 · 情绪导引乐谱与 ACE-Step 1.5 / Suno v6 Cover 配乐生成（npm run audio:music）：
+// 北冥仓库 · 情绪导引乐谱与 ACE-Step 1.5 / Suno v6 Cover 配乐生成（beiming audio music）：
 // film.json → 程序化情绪导引轨 guide.wav → ACE-Step 1.5 / Suno v6 Cover 模式（或 --provider guide 离线确定性轨）→ music.wav。
 // 实现在 engine/audio/music_gen.py（python -m engine.audio.music_gen）；这里只做命令约定和选解释器（tools/env/py.mjs）。
 //   node tools/audio/music.mjs guide films/<名> [--out <guide.wav>] [--key D] [--scale major] [--bpm 96]

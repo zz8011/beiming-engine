@@ -20,7 +20,7 @@
 //     specs{images|models|sequences|audio: 该类素材清单的 sha256} }
 // 渲染入口会逐个核对 assets 的哈希（素材在 prepare 之后被改过就拒绝出片），并核对 specs（film.json 的素材清单在 prepare 之后
 // 改过——例如改了 edge 参数却没重新准备——也拒绝，并说明要重做哪一类）。
-// Python 用仓库统一的解释器查找（tools/env/lib/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 …；npm run setup 建 .venv），
+// Python 用仓库统一的解释器查找（tools/env/lib/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 …；beiming setup 建 .venv），
 // 子进程环境 PYTHONUTF8=1、PYTHONPATH 前置仓库根。FFmpeg 认 FFMPEG / FFPROBE（tools/env/lib/ffmpeg.mjs 的 ffmpegBins）。
 // 环境变量：BEIMING_PYTHON / PYTHON、FFMPEG、BEIMING_CHROME。超时用选项：--timeout（资产桥整批、声音脚本各自的上限，默认 900 / 600 秒）、
 // --frame-timeout（页面序列帧每帧 render(t)，默认 30 秒）。
@@ -135,7 +135,7 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
     await recordInput(script);
     const outName = name(N.audio.out || 'mix.wav'), out = resolve(media, outName), part = `${out}.part.wav`;
     const py = await resolvePython({ env: process.env, want: '3.12' });
-    if (!py.ok) throw fail(EXIT.ENV, 'python', `声音脚本要 Python：${py.error}`, py.hint || 'npm run setup');
+    if (!py.ok) throw fail(EXIT.ENV, 'python', `声音脚本要 Python：${py.error}`, py.hint || 'beiming setup');
     tools.python = py.versionString || null;
     const label = `${py.source}（${[py.cmd, ...py.args].join(' ')}）`;
     log(`声音：Python ${py.versionString}（${py.source}）运行 ${posix(relative(ROOT, script))}`);
@@ -146,7 +146,7 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
     if (p.code !== 0) {
       await rm(part, { force: true });
       const miss = /ModuleNotFoundError: No module named '([^']+)'/.exec(p.stderr);
-      if (miss) throw fail(EXIT.ENV, 'python-deps', `声音脚本缺 Python 包 ${miss[1]}（用的是 ${label}）`, '在仓库根运行 npm run setup（建 .venv 并按 requirements.lock 安装），或用 BEIMING_PYTHON 指向已装好依赖的解释器');
+      if (miss) throw fail(EXIT.ENV, 'python-deps', `声音脚本缺 Python 包 ${miss[1]}（用的是 ${label}）`, '在仓库根运行 beiming setup（建 .venv 并按 requirements.lock 安装），或用 BEIMING_PYTHON 指向已装好依赖的解释器');
       throw fail(EXIT.FAIL, 'audio', `声音脚本失败（${label}，退出码 ${p.code}）：${p.stderr.trim().split('\n').slice(-3).join(' ')}`, `单独运行看完整报错：node tools/env/py.mjs ${posix(relative(ROOT, script))}`);
     }
     if (!existsSync(part)) throw fail(EXIT.CONTRACT, 'audio', `声音脚本没有写出 BNE_OUT 指定的文件`, '脚本要把结果写到环境变量 BNE_OUT 给的路径');

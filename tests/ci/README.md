@@ -55,7 +55,7 @@
   ```
 
   缺少某项能力时，整域跳过并写明原因。能力有 `python`、`python:<模块>`、`browser`（playwright-core 锁定版本的 headless shell）、`ffmpeg`、`sh`、`gpu`、`network`；其中 `gpu` 与 `network` 不自动探测，要设 `BEIMING_TEST_GPU=1` 或 `BEIMING_TEST_NETWORK=1` 才算具备。`--require <能力,…>` 把能力变成前置条件，缺了直接退出码 3，CI 的渲染 job 用它，保证该跑的测试没有因为缺浏览器而被悄悄跳过。
-- **缺依赖不算代码坏了**：测试因为缺 `package.json` 或 `requirements.txt` / `requirements.in` / `requirements.lock` 里声明过的依赖而导入失败，整组标为「缺依赖」，退出码 3，并给出安装命令（`npm ci`；Python 侧运行 `npm run setup` 或 `pip install -r requirements.txt`，按锁文件安装可用 `pip install --require-hashes -r requirements.lock`，也可以用 `BEIMING_PYTHON` / `BEIMING_PY` 指向装好依赖的解释器）。没声明过的模块找不到，仍然按测试失败处理。
+- **缺依赖不算代码坏了**：测试因为缺 `package.json` 或 `requirements.txt` / `requirements.in` / `requirements.lock` 里声明过的依赖而导入失败，整组标为「缺依赖」，退出码 3，并给出安装命令（`npm ci`；Python 侧运行 `beiming setup` 或 `pip install -r requirements.txt`，按锁文件安装可用 `pip install --require-hashes -r requirements.lock`，也可以用 `BEIMING_PYTHON` / `BEIMING_PY` 指向装好依赖的解释器）。没声明过的模块找不到，仍然按测试失败处理。
 - **会开浏览器的测试**要自己判断浏览器在不在，不在就 `t.skip(原因)`；用完关掉浏览器、服务器和子进程。测试结束后进程组里还有残留进程，`run-tests` 会强制结束它们并写进 warnings。
 
 ## CI 的 job，以及在本机怎么复现

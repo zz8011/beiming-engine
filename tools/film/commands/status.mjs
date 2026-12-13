@@ -16,12 +16,12 @@ export const statusSpec = {
 
 export const STATUS_DOC = {
   summary: '一部作品现在在哪一步：闸门、各类运行最近一次的结果、下一步命令（只读）',
-  usage: ['npm run film -- status <作品目录> [--out-root <目录>] [--json]'],
+  usage: ['beiming film status <作品目录> [--out-root <目录>] [--json]'],
   description: [
     '闸门状态（look → animatic → final）、最近一次 stills / animatic / build / render 的结果与产物、下一步命令。',
     '「已交付（用户已认可）」只在最近一次终渲的 run.json 是 accepted 时出现；其余情况分三件事写：已输出 / 技术检查 / 人工认可。',
   ],
-  examples: ['npm run film -- status films/my-film'],
+  examples: ['beiming film status films/my-film'],
   exitCodes: { 0: '成功', 2: '用法错误' },
 };
 
@@ -49,13 +49,13 @@ export async function statusCommand(opts, positionals) {
   const failedLast = runs[0]?.run && ['failed', 'blocked'].includes(runs[0].run.status) ? { id: runs[0].id, kind: jobOf(runs[0].run), status: runs[0].run.status, error: runs[0].run.error } : null;
   const d = film.relDir;
   let next;
-  if (gates.look.required && !passes(gates.look)) next = latest.stills ? `把 ${latest.stills.dir}/contact.jpg 给用户看，按原话记录：npm run film -- review approve look ${d} --quote … --source … --reviewer …` : `出风格关键帧：npm run film -- stills ${d}`;
-  else if (gates.animatic.required && !passes(gates.animatic)) next = latest.animatic ? `把 ${latest.animatic.dir}/animatic.mp4 给用户看，按原话记录：npm run film -- review approve animatic ${d} --quote … --source … --reviewer …` : `出动态预演：npm run film -- animatic ${d}`;
-  else if (!lastFinal) next = `终渲：npm run film -- build ${d} --final`;
+  if (gates.look.required && !passes(gates.look)) next = latest.stills ? `把 ${latest.stills.dir}/contact.jpg 给用户看，按原话记录：beiming film review approve look ${d} --quote … --source … --reviewer …` : `出风格关键帧：beiming film stills ${d}`;
+  else if (gates.animatic.required && !passes(gates.animatic)) next = latest.animatic ? `把 ${latest.animatic.dir}/animatic.mp4 给用户看，按原话记录：beiming film review approve animatic ${d} --quote … --source … --reviewer …` : `出动态预演：beiming film animatic ${d}`;
+  else if (!lastFinal) next = `终渲：beiming film build ${d} --final`;
   else if (lastFinal.run.status !== 'accepted') {
     next = lastFinal.run.technicalAcceptance?.status !== 'passed' ? `机器 QA 未通过或未运行：看 ${rel(lastFinal.dir)}/qa/，修好后重新终渲`
-      : lastFinal.run.creativeAcceptance?.status === 'accepted' ? `用户的认可已记下，但运行记录还不能标为 accepted（看 ${rel(lastFinal.dir)}/run.json 的 warnings）：补 --events <事件 id> 或 --style-ref <风格对照依据> 后再记一次 npm run film -- review approve final ${d} …；在那之前不要对外称「已交付」`
-        : `成片给用户看，按原话记录：npm run film -- review approve final ${d} --quote … --source … --reviewer …`;
+      : lastFinal.run.creativeAcceptance?.status === 'accepted' ? `用户的认可已记下，但运行记录还不能标为 accepted（看 ${rel(lastFinal.dir)}/run.json 的 warnings）：补 --events <事件 id> 或 --style-ref <风格对照依据> 后再记一次 beiming film review approve final ${d} …；在那之前不要对外称「已交付」`
+        : `成片给用户看，按原话记录：beiming film review approve final ${d} --quote … --source … --reviewer …`;
   }
   else next = '已交付（用户已认可）。改动后要重新走 animatic / final 闸。';
   const fs = deliveryState(lastFinal?.run);

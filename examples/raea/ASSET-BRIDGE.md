@@ -1,12 +1,12 @@
 # 北冥 → 原生 GLB 资产（鲲与渡船）
 
-入口：`node examples/raea/tools/export-kun.mjs [--preview] [--lod 0.5]`（等同 `node engine/native/bridge/export.mjs examples/raea`；`npm run b:prepare -- examples/raea` 会顺带执行）。
+入口：`node examples/raea/tools/export-kun.mjs [--preview] [--lod 0.5]`（等同 `node engine/native/bridge/export.mjs examples/raea`；`beiming b prepare examples/raea` 会顺带执行）。
 
 通用资产桥在 `engine/native/bridge/`：`export.mjs` 起只读的随机回环端口服务（根目录 = 仓库根）和无头 Chromium（SwiftShader 软件 GL），加载 `browser.mjs`；`bake.mjs`（engine/shade 反照率烘焙）、`geometry.mjs`（放样 UV、站点权重、实例合并与 morph）、`rig.mjs`（engine/form/bend 弯曲波 → 骨骼）、`validate.mjs`（GLB 结构检查）都与具体生物无关。本目录只留鲲的配方 `tools/export-kun-browser.mjs`；渡船走通用的「模块 + 导出名」路径（`film.json` 里 `module: ../../src/ferry.js, export: createFerry, length: 2`）。复用仓库根 `node_modules` 的 three r170 与 playwright-core，不占独显，不渲视频，退出时关闭 Chromium 和服务。`--lod` 允许 0.4–0.6，输出受十进制 20 MB 上限检查。
 
 写入仅限 film.json 声明的文件：`examples/raea/media/kun.glb`、`ferry.glb`、`kun-report.json`、`ferry-report.json`，`--preview` 时另有 `kun-preview.png`。浏览器 POST 的字节先落到 `media/<名>.part`，浏览器端回读断言与 Node 端结构检查都通过才换名；任何一步失败都删掉 `.part`，正式路径上的旧文件不动（审查 R02）。
 
-**回归基准**在 [expected-assets.json](expected-assets.json)：结构摘要（字节数、三角面、顶点、节点、材质、贴图、蒙皮、morph、动画名 / 时长 / 通道数）任何平台都要一致，sha256 只在登记过的平台上逐字节比对。`node --test tests/native/bridge.test.mjs` 把两件资产重导出到临时目录再比对（约 5 秒，需要 `npm run setup` 装好的无头 Chromium）。哈希沿革：2026-11-09 重构为通用资产桥时与重构前逐字节一致（`75b00f72…41dd`、`1c627f59…173e`）；2026-11-10 修好眼睑 UV（R01）后鲲为 `8f77f664…66f9`；底座 62ad28e 把渡船红绿航行灯换到正确舷侧（作品站会话 R24）后渡船为 `c34e6996…c8c7`。
+**回归基准**在 [expected-assets.json](expected-assets.json)：结构摘要（字节数、三角面、顶点、节点、材质、贴图、蒙皮、morph、动画名 / 时长 / 通道数）任何平台都要一致，sha256 只在登记过的平台上逐字节比对。`node --test tests/native/bridge.test.mjs` 把两件资产重导出到临时目录再比对（约 5 秒，需要 `beiming setup` 装好的无头 Chromium）。哈希沿革：2026-11-09 重构为通用资产桥时与重构前逐字节一致（`75b00f72…41dd`、`1c627f59…173e`）；2026-11-10 修好眼睑 UV（R01）后鲲为 `8f77f664…66f9`；底座 62ad28e 把渡船红绿航行灯换到正确舷侧（作品站会话 R24）后渡船为 `c34e6996…c8c7`。
 
 ## 鲲
 

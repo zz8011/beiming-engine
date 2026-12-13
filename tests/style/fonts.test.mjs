@@ -1,6 +1,6 @@
 // 字体链路：node --test tests/style/fonts.test.mjs
 // 不联网。码位与 unicode-range、清单解析与缺字、锁定清单校验、缓存核对、解释器缺 fontTools 时的退出码、subset.mjs 的用法错误与 --check 过期判定；
-// 真正的子集化要装了 fontTools、brotli 的 Python（npm run setup，或设 BEIMING_PYTHON）和字体缓存（node tools/fonts/fetch.mjs，
+// 真正的子集化要装了 fontTools、brotli 的 Python（beiming setup，或设 BEIMING_PYTHON）和字体缓存（node tools/fonts/fetch.mjs，
 // 或设 BEIMING_FONT_CACHE），没有就跳过并写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -302,7 +302,7 @@ test('真正子集化：缺字立即失败；成功时子集覆盖全部文字�
   const ready = cacheStatus(lock, dir, ['ma-shan-zheng', 'noto-sans-sc']).every(s => s.state === 'ok');
   let py;
   try { py = await findFontPython(); } catch { py = null; }
-  if (!ready || !py) return t.skip(`跳过：${!ready ? `字体缓存 ${dir} 不全（先跑 node tools/fonts/fetch.mjs，或设 BEIMING_FONT_CACHE）` : ''}${!py ? '没有装了 fontTools 与 brotli 的 Python（npm run setup，或设 BEIMING_PYTHON）' : ''}`);
+  if (!ready || !py) return t.skip(`跳过：${!ready ? `字体缓存 ${dir} 不全（先跑 node tools/fonts/fetch.mjs，或设 BEIMING_FONT_CACHE）` : ''}${!py ? '没有装了 fontTools 与 brotli 的 Python（beiming setup，或设 BEIMING_PYTHON）' : ''}`);
   const env = {};
   const d = tmpFilm(FILM);
   try {

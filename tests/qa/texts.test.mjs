@@ -1,12 +1,12 @@
 // qa texts：文字夹具页面（tests/qa/fixtures/texts-page）里 5 条字各踩一项：缺字、出画、停留太短、对比度低，合格的那条什么都不报。
-// 需要无头浏览器（npm run setup 装的 chromium-headless-shell）；没有就跳过并写明原因。
+// 需要无头浏览器（beiming setup 装的 chromium-headless-shell）；没有就跳过并写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { qa, check, haveBrowser, FIXTURES, TEST_PROFILES } from './helpers.mjs';
 import { readingUnits, parseFontSpec, measureContrast, cjkBreaks } from '../../tools/qa/checks/texts.mjs';
 
-const skip = haveBrowser() ? false : '没有无头浏览器（npm run setup 安装 playwright-core 1.63.0 配套的 headless shell），跳过';
+const skip = haveBrowser() ? false : '没有无头浏览器（beiming setup 安装 playwright-core 1.63.0 配套的 headless shell），跳过';
 const PAGE = path.join(FIXTURES, 'texts-page');
 
 let r;

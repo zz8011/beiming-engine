@@ -8,9 +8,9 @@
   "aigcDisclosure": "本单文件内嵌一套可选中文精华导览配音（10 句，净语音时长 36.744 s，默认关闭，按 V 键或点击「AI 导览」开启）。该配音由 openbmb/VoxCPM2（Apache-2.0）在 CPU 上仅通过纯文本 --control 音色描述合成，未使用任何真人参考音频，界面与元数据均明确标注 AI 合成。正式视频导出（films/wonderx/sound.py）默认不含该导览轨；其余所有 3D 视觉、原声配乐与程序化拟音均为非 AI 原创制作。",
   "portableBuild": {
     "audioInputs": "films/wonderx/audio/{bundle.lock.json,fetch.mjs,manifest.json,used-samples-audit.json,vo_batch.json,licenses/*.txt} + D10 Release wonderx-v4-assets/wonderx-phase2-v4-audio-opus.tar.gz (1618327 B, SHA-256 0d22d6b7d5609dbdd35700644d92a3f07638988fb2517fdd07f402777c539b4f)",
-    "fontInputs": "fonts/fonts.lock.json (via npm run fonts:fetch && npm run fonts:subset -- films/wonderx)",
-    "standaloneCommand": "npm ci && node films/wonderx/audio/fetch.mjs && npm run fonts:fetch && npm run fonts:subset -- films/wonderx && npm run standalone:build -- films/wonderx",
-    "officialExportCommand": "node films/wonderx/audio/fetch.mjs && npm run film -- build films/wonderx --final --profile web-1080p24",
+    "fontInputs": "fonts/fonts.lock.json (via beiming fonts fetch && beiming fonts subset films/wonderx)",
+    "standaloneCommand": "npm ci && node films/wonderx/audio/fetch.mjs && beiming fonts fetch && beiming fonts subset films/wonderx && npm run standalone:build -- films/wonderx",
+    "officialExportCommand": "node films/wonderx/audio/fetch.mjs && beiming film build films/wonderx --final --profile web-1080p24",
     "uhdClipCommand": "node films/wonderx/audio/fetch.mjs && node engine/render/video.mjs films/wonderx --profile uhd-2160p24 --frames 708:780 --out <clip.mp4>"
   },
   "exclusionsVerified": [

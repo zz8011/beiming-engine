@@ -7,12 +7,12 @@
 ## 从仓库根复跑
 
 ```sh
-npm run env:doctor -- --route c
-npm run film -- check films/calibration-ring
-npm run film -- stills films/calibration-ring --workers 1 --frames 0,28,63,64,65,121,156,167 --out-root films/calibration-ring/out/look
-npm run film -- animatic films/calibration-ring --workers 1 --out-root films/calibration-ring/out/animatic
-npm run film -- build films/calibration-ring --final --workers 1 --out-root films/calibration-ring/out/matched
-npm run film -- build films/calibration-ring --workers 1 --query variant=unmatched --out-root films/calibration-ring/out/unmatched
+beiming doctor --route c
+beiming film check films/calibration-ring
+beiming film stills films/calibration-ring --workers 1 --frames 0,28,63,64,65,121,156,167 --out-root films/calibration-ring/out/look
+beiming film animatic films/calibration-ring --workers 1 --out-root films/calibration-ring/out/animatic
+beiming film build films/calibration-ring --final --workers 1 --out-root films/calibration-ring/out/matched
+beiming film build films/calibration-ring --workers 1 --query variant=unmatched --out-root films/calibration-ring/out/unmatched
 
 film=films/calibration-ring
 matched=$(cat "$film/out/matched/latest")

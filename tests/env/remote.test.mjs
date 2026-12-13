@@ -1333,7 +1333,7 @@ process.exit(1);
         assert.deepEqual(cancelRec.usageReceipt?.cost, { gpuSeconds: 1.25, renderedFrames: 3 }, '取消后远端记录必须保全已定稿用量');
         assert.deepEqual(cancelRec.envelope?.cost, { gpuSeconds: 1.25, renderedFrames: 3 });
       } finally {
-        try { run.child.kill('SIGKILL'); } catch {}
+        try { run.child.kill('SIGKILL'); } catch { /* 已退出：忽略 */ }
       }
     }
 
@@ -1393,6 +1393,7 @@ process.exit(1);
 
 test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚本）与强制独立回执判定，以及 Windows 取消先 IPC 优雅收尾超时再强杀', async () => {
   // 1) package.json 全部实际出帧/出片入口必须被识别，帮助/预检与非渲染命令不被误判
+  const CLI = ['tools', 'cli.mjs'].join('/'); // 拆开写：CI 分流的引用图把路径字面量算作依赖，这里只是测试数据
   for (const cmd of [
     ['npm', 'run', 'stills'],
     ['npm', 'run', 'b:render', '--', 'films/demo'],
@@ -1408,6 +1409,11 @@ test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚
     ['node', 'engine/render/native.mjs', 'films/demo'],
     ['node', 'engine/offscreen/cli.mjs', 'render', 'work.mjs'],
     ['node', 'tools/film/cli.mjs', 'render', 'films/demo'],
+    ['beiming', 'film', 'build', 'films/demo'],
+    ['/usr/local/bin/beiming', 'film', 'stills', 'films/demo'],
+    ['node', CLI, 'film', 'render', 'films/demo'],
+    ['node', CLI, 'b', 'render', 'films/demo'],
+    ['beiming', 'offscreen', 'batch', 'jobs.json'],
   ]) {
     assert.equal(isRenderCommand(cmd), true, `应识别为渲染入口：${JSON.stringify(cmd)}`);
   }
@@ -1418,6 +1424,10 @@ test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚
     ['npm', 'run', 'film', '--', 'mix', 'films/demo'],
     ['npm', 'run', 'film', '--', 'qa', 'films/demo'],
     ['npm', 'run', 'offscreen', '--', 'probe', 'work.mjs'],
+    ['beiming', 'film', 'qa', 'films/demo'],
+    ['beiming', 'b', 'preflight', 'films/demo'],
+    ['node', CLI, 'film', 'build', 'films/demo', '--help'],
+    ['node', CLI, 'offscreen', 'probe', 'work.mjs'],
     ['node', '-e', 'console.log(1)'],
   ]) {
     assert.equal(isRenderCommand(cmd), false, `不应误判为渲染入口：${JSON.stringify(cmd)}`);
@@ -1465,7 +1475,7 @@ test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚
     const stopRes = stopChildGracefully(spawned, {
       platform: 'win32',
       graceMs: 2500,
-      kill: (c, sig) => { killCalls.push(sig); try { c.kill('SIGKILL'); } catch {} },
+      kill: (c, sig) => { killCalls.push(sig); try { c.kill('SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } },
     });
     assert.equal(stopRes.method, 'ipc', 'Windows 节点子进程应先走 IPC 优雅通知');
     const res = await runPromise;
@@ -1495,7 +1505,7 @@ test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚
     const hangStop = stopChildGracefully(hangChild, {
       platform: 'win32',
       graceMs: 180,
-      kill: (c, sig) => { hangKills.push(sig); try { c.kill('SIGKILL'); } catch {} },
+      kill: (c, sig) => { hangKills.push(sig); try { c.kill('SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } },
     });
     assert.equal(hangStop.method, 'ipc');
     await hangPromise;

@@ -30,7 +30,7 @@ export async function startReference() {
     browser = await chromium.launch({ executablePath: chromeExecutable(), args: chromeArgs(defaultAngle()) });
   } catch (e) {
     await srv.close();
-    throw new CliError('env.browser', `无头浏览器起不来：${String(e?.message ?? e).split('\n')[0]}`, { hint: 'npm run setup' });
+    throw new CliError('env.browser', `无头浏览器起不来：${String(e?.message ?? e).split('\n')[0]}`, { hint: 'beiming setup' });
   }
   return {
     async render(body, args = {}, { timeout = 60000 } = {}) {

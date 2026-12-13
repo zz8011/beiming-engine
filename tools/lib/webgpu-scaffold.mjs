@@ -149,10 +149,10 @@ const A_README_MD = `# {{TITLE}}（A 路线 · WebGPU 同源离屏）
 
 \`\`\`sh
 node tools/fonts/subset.mjs films/{{NAME}}                     # 生成本片字体子集（改了 film.json 的 texts 后重跑）
-npm run film -- check    films/{{NAME}}                        # 只读契约与作品描述检查
-npm run film -- stills   films/{{NAME}}                        # 风格关键帧（look 闸）
-npm run film -- animatic films/{{NAME}}                        # 半分辨率动态预演（animatic 闸）
-npm run film -- build    films/{{NAME}} --mode fast            # 工作版整片构建（NVENC 预览档；终渲加 --final，默认 --mode pro）
+beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
+beiming film stills   films/{{NAME}}                           # 风格关键帧（look 闸）
+beiming film animatic films/{{NAME}}                           # 半分辨率动态预演（animatic 闸）
+beiming film build    films/{{NAME}} --mode fast               # 工作版整片构建（NVENC 预览档；终渲加 --final，默认 --mode pro）
 \`\`\`
 
 路线规范见 [routes/a-webgl/README.md](../../routes/a-webgl/README.md) 与 [docs/offscreen/README.md](../../docs/offscreen/README.md)。
@@ -165,10 +165,10 @@ const C_README_MD = `# {{TITLE}}（C 路线 · WebGPU 同源离屏）
 ## 常用命令（在仓库根目录执行）
 
 \`\`\`sh
-npm run film -- check    films/{{NAME}}                        # 只读契约与作品描述检查
-npm run film -- stills   films/{{NAME}}                        # 风格关键帧（look 闸）
-npm run film -- animatic films/{{NAME}}                        # 半分辨率动态预演（animatic 闸）
-npm run film -- build    films/{{NAME}} --mode fast            # 工作版整片构建（NVENC 预览档；终渲加 --final，默认 --mode pro）
+beiming film check    films/{{NAME}}                           # 只读契约与作品描述检查
+beiming film stills   films/{{NAME}}                           # 风格关键帧（look 闸）
+beiming film animatic films/{{NAME}}                           # 半分辨率动态预演（animatic 闸）
+beiming film build    films/{{NAME}} --mode fast               # 工作版整片构建（NVENC 预览档；终渲加 --final，默认 --mode pro）
 \`\`\`
 
 路线规范见 [routes/c-style/README.md](../../routes/c-style/README.md) 与 [docs/offscreen/README.md](../../docs/offscreen/README.md)。
@@ -195,25 +195,25 @@ export function applyWebgpuScaffold(root, routeId, files) {
       {
         stage: 'check',
         title: '只读检查：作品描述、离屏契约探测、档位、镜头表与闸门（免浏览器）',
-        run: ['npm', 'run', 'film', '--', 'check', '{dir}'],
+        run: ['beiming', 'film', 'check', '{dir}'],
         requires: ['gpu'],
       },
       {
         stage: 'look',
         title: '风格关键帧与联系表，给用户定画风（D08 的 look 闸）',
-        run: ['npm', 'run', 'film', '--', 'stills', '{dir}'],
+        run: ['beiming', 'film', 'stills', '{dir}'],
         requires: ['gpu', 'ffmpeg', 'python'],
       },
       {
         stage: 'animatic',
         title: '半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）',
-        run: ['npm', 'run', 'film', '--', 'animatic', '{dir}'],
+        run: ['beiming', 'film', 'animatic', '{dir}'],
         requires: ['gpu', 'ffmpeg', 'python'],
       },
       {
         stage: 'build',
         title: '离屏出片：声音 → Dawn 逐帧 → 封装 → 网页版 → 免浏览器机器 QA（终渲加 --final）',
-        run: ['npm', 'run', 'film', '--', 'build', '{dir}'],
+        run: ['beiming', 'film', 'build', '{dir}'],
         requires: ['gpu', 'ffmpeg', 'python'],
         output: '{dir}/out/latest',
       },
@@ -249,25 +249,25 @@ export function applyWebgpuScaffold(root, routeId, files) {
       {
         stage: 'check',
         title: '只读检查：作品描述、离屏契约与事件表探测（免浏览器）',
-        run: ['npm', 'run', 'film', '--', 'check', '{dir}'],
+        run: ['beiming', 'film', 'check', '{dir}'],
         requires: ['gpu'],
       },
       {
         stage: 'look',
         title: '风格关键帧与联系表，给用户定画风（D08 的 look 闸）',
-        run: ['npm', 'run', 'film', '--', 'stills', '{dir}'],
+        run: ['beiming', 'film', 'stills', '{dir}'],
         requires: ['gpu', 'ffmpeg', 'python'],
       },
       {
         stage: 'animatic',
         title: '半分辨率动态预演，给用户确认节奏（animatic 闸）',
-        run: ['npm', 'run', 'film', '--', 'animatic', '{dir}'],
+        run: ['beiming', 'film', 'animatic', '{dir}'],
         requires: ['gpu', 'ffmpeg', 'python'],
       },
       {
         stage: 'build',
         title: '离屏出片：事件探测 → 混音 → 拍点核对 → Dawn 逐帧 → 封装 → 免浏览器机器 QA（终渲加 --final）',
-        run: ['npm', 'run', 'film', '--', 'build', '{dir}'],
+        run: ['beiming', 'film', 'build', '{dir}'],
         requires: ['gpu', 'ffmpeg', 'python'],
         output: '{dir}/out/latest',
       },

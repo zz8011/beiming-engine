@@ -8,10 +8,10 @@
 - `tools/compare.mjs`：两边逐帧对拍（msaa 0，无损像素，M1 质量门）
 
 ```sh
-npm run film -- check films/du
-npm run film -- stills films/du --frames 12,40,66,90               # look 闸
+beiming film check films/du
+beiming film stills films/du --frames 12,40,66,90                  # look 闸
 node films/du/tools/compare.mjs --frames 12,40,66,90                # A 路线对离屏
-npm run offscreen -- render films/du/offscreen.mjs --out films/du/out/offscreen.mp4 --frames 0:96 --size 1920x1080
+beiming offscreen render films/du/offscreen.mjs --out films/du/out/offscreen.mp4 --frames 0:96 --size 1920x1080
 ```
 
 声音见 `sound.py`（TREATMENT §13）。`out/` 不提交。

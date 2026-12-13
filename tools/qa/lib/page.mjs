@@ -8,6 +8,7 @@
 //   fontInventory(h)                          → { faces, set }：FontFace 与 @font-face 的来源、描述符、加载状态
 //   screenshotSet(h, f, fps)                  → { on, text, layer }（PNG）：同一帧照常、只关文字、关文字并藏掉显示层各截一张无损图
 //   samplePlates(h, frames, { fps })          → [{ f, plates: [贴图面片] }]（openPage 要带 shimThree: true）
+/* global window, document, innerWidth, innerHeight */ // 只在 page.evaluate 传进浏览器的函数里用
 import { PROBE, THREE_MODULE, threeShim } from '../../../engine/render/lib/page-probe.mjs';
 export { PROBE, THREE_MODULE, threeShim, fontInventory } from '../../../engine/render/lib/page-probe.mjs';
 import http from 'node:http';
@@ -99,7 +100,7 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
     } catch (e) {
       const missing = /Executable doesn't exist|executable.*not found|ENOENT/i.test(e.message);
       throw new QaError(missing ? 'env.browser-missing' : 'env.browser', missing ? '没有装无头浏览器（playwright 的 chromium-headless-shell）' : `浏览器启动失败：${e.message.split('\n')[0]}`,
-        { hint: missing ? '在仓库根目录运行 npm run setup（会装与 playwright-core 1.63.0 配套的 headless shell）；或用环境变量 BEIMING_CHROME 指向浏览器' : '检查 BEIMING_ANGLE 与显卡驱动；无显卡机器可设 BEIMING_ANGLE=swiftshader', exitCode: EXIT.ENV });
+        { hint: missing ? '在仓库根目录运行 beiming setup（会装与 playwright-core 1.63.0 配套的 headless shell）；或用环境变量 BEIMING_CHROME 指向浏览器' : '检查 BEIMING_ANGLE 与显卡驱动；无显卡机器可设 BEIMING_ANGLE=swiftshader', exitCode: EXIT.ENV });
     }
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     const externalRequests = [], pageErrors = [], consoleErrors = [];

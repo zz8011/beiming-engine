@@ -26,7 +26,7 @@
       "label": "网页 1080p24（新作品默认）",
       "role": "delivery",
       "purpose": "网页、社交平台、客户预览的默认成片",
-      "source": "决策 D07（docs/decisions/2026-11-10-industrial-baseline.md）",
+      "source": "决策 D07（docs/DECISIONS.md#D07）",
       "video": {
         "width": 1920,
         "height": 1080,

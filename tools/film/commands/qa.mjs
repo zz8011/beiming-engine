@@ -30,12 +30,12 @@ export const qaSpec = {
 
 export const QA_DOC = {
   summary: '对一次已经出好的片子补跑机器 QA 门（node tools/qa/cli.mjs report），不重渲',
-  usage: ['npm run film -- qa <作品目录> [--run <run-id>] [--json]'],
+  usage: ['beiming film qa <作品目录> [--run <run-id>] [--json]'],
   description: [
     '默认审 out/latest 指的那次完整出片；--run 指定别的。报告写进 <运行目录>/qa/（report.json、report.md、contact.jpg），',
     '并回写那次的 run.json（technicalAcceptance、status）。适用：改了 QA 阈值或豁免台账后复核、build 时加了 --no-qa。',
   ],
-  examples: ['npm run film -- qa films/my-film', 'npm run film -- qa films/my-film --run 20261110-120000-abcdef12'],
+  examples: ['beiming film qa films/my-film', 'beiming film qa films/my-film --run 20261110-120000-abcdef12'],
   exitCodes: { 0: '通过', 2: '用法错误', 3: 'QA 门不可用或缺环境', 4: '硬门不过', 5: '作品正被另一次运行占用', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
 };
 
@@ -43,24 +43,24 @@ export async function qaCommand(opts, positionals) {
   const film = loadFilm(positionals[0]);
   const outRoot = opts.outRoot ? path.resolve(opts.outRoot) : film.outRoot;
   const id = opts.run || readLatest(outRoot, 'build');
-  if (!id) throw new FilmError(EXIT.CONTRACT, 'nothing-to-qa', `${film.relDir} 还没有完整出过片（out/latest 为空）`, `先出片：npm run film -- build ${film.relDir}`);
+  if (!id) throw new FilmError(EXIT.CONTRACT, 'nothing-to-qa', `${film.relDir} 还没有完整出过片（out/latest 为空）`, `先出片：beiming film build ${film.relDir}`);
   const dir = path.join(outRoot, id);
   const runFile = path.join(dir, 'run.json');
   let run;
   try { run = JSON.parse(fs.readFileSync(runFile, 'utf8')); } catch { throw usage(`找不到运行 ${id}（${rel(runFile)}）`, `可用的运行在 ${rel(outRoot)}/ 下；不给 --run 时用 out/latest`); }
   if (jobOf(run) !== 'build') throw usage(`运行 ${id} 是 ${jobOf(run)}，机器 QA 门只审完整出片（build）`);
   if (run.profile?.sizeOverride) {
-    throw usage(`运行 ${id} 是按 --size ${run.profile.width}x${run.profile.height} 改了画幅的工作版，不是交付件：交付 QA 按档位查画幅必然不过`, `要交付就按档位重出：npm run film -- build ${film.relDir} --profile <档位>`);
+    throw usage(`运行 ${id} 是按 --size ${run.profile.width}x${run.profile.height} 改了画幅的工作版，不是交付件：交付 QA 按档位查画幅必然不过`, `要交付就按档位重出：beiming film build ${film.relDir} --profile <档位>`);
   }
   const master = path.join(dir, 'master.mp4');
-  if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：npm run film -- build ${film.relDir}`);
+  if (!fs.existsSync(master)) throw new FilmError(EXIT.CONTRACT, 'qa-no-master', `运行 ${id} 没有 master.mp4（outcome = ${run.outcome || '?'}）`, `重新出片：beiming film build ${film.relDir}`);
   const warnings = [];
   let profile;
   try { profile = resolveProfile(film, { override: run.profile?.custom ? null : run.profile?.id || null }, warnings); } catch { profile = { id: run.profile?.id, custom: !!run.profile?.custom }; }
   // 作品描述：那次运行用过生效描述就接着用它（与出片时同一口径）；旧运行没记、但规格与 film.json 不同时现在补写一份
   const spec = { width: run.expected?.width ?? profile.width, height: run.expected?.height ?? profile.height, fps: run.expected?.fps ?? profile.fps, frames: run.expected?.frames ?? film.frameCount };
   let filmFile = run.filmEffective?.path ? path.join(ROOT, run.filmEffective.path) : null;
-  if (filmFile && !fs.existsSync(filmFile)) throw new FilmError(EXIT.CONTRACT, 'qa-effective-missing', `运行 ${id} 记的生效作品描述 ${run.filmEffective.path} 不见了`, `重新出片：npm run film -- build ${film.relDir}`);
+  if (filmFile && !fs.existsSync(filmFile)) throw new FilmError(EXIT.CONTRACT, 'qa-effective-missing', `运行 ${id} 记的生效作品描述 ${run.filmEffective.path} 不见了`, `重新出片：beiming film build ${film.relDir}`);
 
   const lock = acquireLock(outRoot, { command: 'qa', kind: 'qa' }, warnings);
   const tmp = path.join(dir, 'work', `tmp-qa-${process.pid}`);
@@ -83,7 +83,7 @@ export async function qaCommand(opts, positionals) {
     lock.release();
     undo();
   }
-  if (r.status === 'not-run') throw new FilmError(EXIT.ENV, r.reason || 'qa-missing', r.message, '检查 tools/qa/cli.mjs 是否完整（node tools/qa/cli.mjs --help）；修好后重跑 npm run film -- qa ' + film.relDir);
+  if (r.status === 'not-run') throw new FilmError(EXIT.ENV, r.reason || 'qa-missing', r.message, '检查 tools/qa/cli.mjs 是否完整（node tools/qa/cli.mjs --help）；修好后重跑 beiming film qa ' + film.relDir);
 
   // 回写 run.json：技术验收以这次 QA 为准；accepted 的运行不改 status（用户认可只能由 review 改）
   const at = new Date().toISOString();
@@ -98,7 +98,7 @@ export async function qaCommand(opts, positionals) {
   const report = r.reportPath ? rel(r.reportPath) : `（QA 没有给出报告，原始输出见 ${rel(path.join(dir, 'qa'))}/）`;
   const human = `${r.message}\n  报告    ${report}\n  run.json ${rel(runFile)}（status = ${run.status}）`;
   if (r.status !== 'passed') {
-    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：npm run film -- build ${film.relDir}`);
+    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：beiming film build ${film.relDir}`);
     e.outputs = outputs; e.runJson = rel(runFile); e.warnings = warnings;
     throw e;
   }

@@ -493,7 +493,7 @@ test('T1.2 MCP tools/call 错误返结构化 envelope/0.1 + isError:true，fitEn
   // 3) fitEnvelope 压包至 400 tok 时完整保留 data.refusalKeep（≤ 160 tok）
   const refusalKeep = {
     code: 'AUTH_SPEND_APPROVAL_REQUIRED',
-    command: 'npm run film -- paint-approve films/demo plan-1 --quote "..."',
+    command: 'beiming film paint-approve films/demo plan-1 --quote "..."',
     alternatives: ['procedural', 'local-cache'],
   };
   assert.ok(estimateTokens(refusalKeep) <= 160);

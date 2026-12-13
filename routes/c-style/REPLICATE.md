@@ -28,7 +28,7 @@ node tools/c-runtime.mjs setup                  # Python 按仓库统一的顺�
 node tools/c-runtime.mjs status                                                       # 只读核对
 ```
 
-缺 Python 包时它会停下，列出缺什么。解决办法三选一：在仓库根运行 `npm run setup`，按锁文件建好仓库 `.venv`；或者用 `--python` 换一个装好包的解释器；或者加 `--venv`，在运行时里建虚拟环境并按上游 requirements 安装（要联网）。拨弦乐器（`pluck.py`）要 numba，加 `--music` 一并检查。
+缺 Python 包时它会停下，列出缺什么。解决办法三选一：在仓库根运行 `beiming setup`，按锁文件建好仓库 `.venv`；或者用 `--python` 换一个装好包的解释器；或者加 `--venv`，在运行时里建虚拟环境并按上游 requirements 安装（要联网）。拨弦乐器（`pluck.py`）要 numba，加 `--music` 一并检查。
 
 **2. 还原作品**（必须带 `--download`：`--source-only` 不带图片、字体等二进制素材，不能出片，也不能拿它判断能不能渲）：
 

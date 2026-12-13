@@ -42,8 +42,8 @@ Watch films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming
 |---|---|---|
 | **1. 5-Layer Strict DAG Core & Four Render Routes** | Agent-first `core/` 5-layer strict DAG core engine (`FilmIR v1`, three universal plugin SPIs, zero-Base64 `FramePacket` streams, single-process streaming mux, SQLite WAL job store and isomorphic 5-verb API) + four independently verified routes (A/B/C/D) and nine picture-engine layers; route B native runtime lives in-repo under `packages/raea/` and builds out-of-repo with a tree-hash lock (D21); the in-repo path-tracing core frame source passed hard-surface takeover gates on 2026-12-08 (28-day parallel comparison window until 2027-01-05) | [core/ architecture spec](docs/specs/2026-12-06-core-refactor-spec.md), [routes/](routes/README.md), [engine/](engine/render/README.md), [docs/offscreen/](docs/offscreen/README.md), [packages/raea/](packages/raea/README.md), [hard-surface takeover summary](beiming/bench/takeover/hard-surface/README.md) |
 | **2. Procedural 3D Modeling & Mesh Conditioning** | In-repo pure-Rust/WASM headless polyhedral modeling kernel `beiming-forma-3d` (~2.8 MB native / ~1.1 MB WASM, declarative `Forma-Pipe` language, manifold CSG booleans, QEM decimation, zero-GPU 4-view studio PNG preview, GLB/STEP/3MF/STL/SVG export) + `engine/form/` mesh repair, retopo, BVH, SDF/AO, UV, physics audit and transactional edits | [packages/forma/](packages/forma/README.md), [`engine/form/`](engine/form), `npm run forma:smoke` |
-| **3. Multi-View Texture Painting, PBR/KTX2 & DCC Sync** | Resumable local multi-view projection painting (procedural fallback or loopback-only ComfyUI at `127.0.0.1:8188`), outputting `atlas.png`, `provenance.json` and `projection.json` QA records; experimental dry-run-first DCC sync packages exporting Blender and Unreal import scripts | [`tools/paint/cli.mjs`](tools/paint/cli.mjs), [tools/dcc/](tools/dcc/README.md), `npm run paint`, `npm run dcc:sync` |
-| **4. Deterministic Audio, Foley, Voice & SFX Routing** | Unified `resolve_sfx.py` sound router with `audio.lock.json` hash locking (local BYO, parametric `.bne`, CC0 and procedural fallback), 96-band ERB synthesis, local GPU sound foundry, voice/subtitles/lipsync (`dialogue.json`), `packages/audio/` in-memory single-pass BS.1770-4 loudness and 4x polyphase FIR true-peak mastering, loudness QA and frame-accurate cuecheck | [`engine/audio/resolve_sfx.py`](engine/audio/resolve_sfx.py), [`packages/audio/`](packages/audio), [voice & subtitles](engine/audio/voice/README.md), `npm run audio:qa` |
+| **3. Multi-View Texture Painting, PBR/KTX2 & DCC Sync** | Resumable local multi-view projection painting (procedural fallback or loopback-only ComfyUI at `127.0.0.1:8188`), outputting `atlas.png`, `provenance.json` and `projection.json` QA records; experimental dry-run-first DCC sync packages exporting Blender and Unreal import scripts | [`tools/paint/cli.mjs`](tools/paint/cli.mjs), [tools/dcc/](tools/dcc/README.md), `beiming paint`, `beiming dcc sync` |
+| **4. Deterministic Audio, Foley, Voice & SFX Routing** | Unified `resolve_sfx.py` sound router with `audio.lock.json` hash locking (local BYO, parametric `.bne`, CC0 and procedural fallback), 96-band ERB synthesis, local GPU sound foundry, voice/subtitles/lipsync (`dialogue.json`), `packages/audio/` in-memory single-pass BS.1770-4 loudness and 4x polyphase FIR true-peak mastering, loudness QA and frame-accurate cuecheck | [`engine/audio/resolve_sfx.py`](engine/audio/resolve_sfx.py), [`packages/audio/`](packages/audio), [voice & subtitles](engine/audio/voice/README.md), `beiming audio qa` |
 | **5. Automated QA Gates, Baselines & Agent Control Plane** | Unified film orchestration and delivery QA (`tools/film/`, `tools/qa/`), golden pixel baselines, 131 showcase films and 96 restorable archives; `core/api/` isomorphic 5-verb SDK/CLI/MCP/HTTP coexisting with the `beiming/` thin compatibility subsystem (12 top-level components, 72 technique cards including `asset.forma`, 23-verb `beiming/api`, content-locked async inference `beiming/infer/` and job ledger) | [`core/api/`](core/api), [beiming/](beiming/README.md), [beiming/api/](beiming/api/README.md), [beiming/infer/](beiming/infer/README.md), [QA gates](docs/quality/QA-GATE.md) |
 
 ### Core Engine: 5-Layer Strict DAG Architecture (`core/`)
@@ -59,15 +59,15 @@ Watch films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming
 | **`core/jobs/`** | Default local `node:sqlite` WAL `JobStore` with monotonic `epoch` fencing, `LocalExecutor`, pluggable executor extension points and `legacy-adapter.mjs` compatibility bridge | [`core/jobs/index.mjs`](core/jobs/index.mjs), [`core/jobs/sqlite-store.mjs`](core/jobs/sqlite-store.mjs) |
 | **`core/api/`** | Isomorphic 5-verb (`compile`, `preview`, `render`, `inspect`, `diff`) SDK / CLI / HTTP compatibility gateway (`http-compat.mjs`), plus the eight-verb MCP (`mcp connect`), with 5-part self-explaining errors and JSON Patch repair hints | [`core/api/cli.mjs`](core/api/cli.mjs), [`core/api/mcp.mjs`](core/api/mcp.mjs) |
 
-**How they connect end to end**: build a watertight `.glb` prop with `packages/forma` → run `npm run film -- paint-plan` / `paint-approve` / `paint-act` (or `npm run paint`) to project multi-view textures and check `npm run qa -- projection` → optionally export to Blender/Unreal via `npm run dcc:sync`, or place the asset in `films/<name>/` to render and mix with `npm run film -- build` and `engine/audio/`, or drive agent production through `core/api` (5 verbs) or the `beiming/api` (23-verb compatibility layer) contract verbs.
+**How they connect end to end**: build a watertight `.glb` prop with `packages/forma` → run `beiming film paint-plan` / `paint-approve` / `paint-act` (or `beiming paint`) to project multi-view textures and check `beiming qa projection` → optionally export to Blender/Unreal via `beiming dcc sync`, or place the asset in `films/<name>/` to render and mix with `beiming film build` and `engine/audio/`, or drive agent production through `core/api` (5 verbs) or the `beiming/api` (23-verb compatibility layer) contract verbs.
 
 ## Capability Boundaries & Prerequisites
 
 | Area | Available Today | Explicit Boundaries & Prerequisites |
 |---|---|---|
-| **Runtime & Hosting** | Everything runs deterministically on your own workstation or self-hosted CI; local loopback preview via `npm run serve` | No hosted cloud service, and not an interactive 60fps desktop NLE or drag-and-drop 3D sculpting GUI |
+| **Runtime & Hosting** | Everything runs deterministically on your own workstation or self-hosted CI | No hosted cloud service, and not an interactive 60fps desktop NLE or drag-and-drop 3D sculpting GUI |
 | **5-Layer DAG & Legacy Coexistence** | The `core/` 5-layer strict DAG core, the four production routes (`routes/` + `engine/` + `tools/film/`) and the `beiming/` thin compatibility subsystem all run independently | `beiming/` coexists alongside `core/` as a legacy-entry compatibility layer, strictly isolated from legacy routes by [`beiming/kernel/guard.mjs`](beiming/kernel/guard.mjs); `beiming/sources/core/` currently serves draft and benchmark scene packs, with hard-surface takeover in its 28-day parallel window starting 2026-12-08 |
-| **Render Backends & Hardware** | Routes A and C need only Node 22+, FFmpeg 7+ and the pinned headless browser (optional Node + Dawn offscreen WebGPU); `packages/forma` ships WASM requiring zero GPU | Route B compiles `packages/raea/` locally into an out-of-repo cache pointed to by `RAEA_BIN` (Rust, Bun and GPU driver, D21); Route D requires an external MIT runtime via `BEIMING_PT_BIN` (ThreeRT); the Blender frame source and `dcc:sync --live blender` require pinned Blender 5.2.3 (D15) |
+| **Render Backends & Hardware** | Routes A and C need only Node 22+, FFmpeg 7+ and the pinned headless browser (optional Node + Dawn offscreen WebGPU); `packages/forma` ships WASM requiring zero GPU | Route B compiles `packages/raea/` locally into an out-of-repo cache pointed to by `RAEA_BIN` (Rust, Bun and GPU driver, D21); Route D requires an external MIT runtime via `BEIMING_PT_BIN` (ThreeRT); the Blender frame source and `beiming dcc sync --live blender` require pinned Blender 5.2.3 (D15) |
 | **AI Painting, Audio & Review** | `tools/paint` supports procedural mode or loopback-only local ComfyUI at `127.0.0.1:8188` (prompts never leave loopback); `beiming/infer/` caches by content lock | Paid cloud painting requires human verbatim approval via `film paint-approve` (deliberately excluded from agent MCP tools); `audio:foundry` needs at least 18 GiB free VRAM; L5 visual review honestly reports `not-run` when no vision model is configured |
 | **Creative Gates & Rights** | Enforces three separate statuses (rendered / QA passed / user accepted) and automated machine QA | D08 creative review gates (look, animatic, final) require human approval; archived internal-clearance assets must not be reused in new works or external materials; AI-generated assets require [docs/rights/aigc.md](docs/rights/aigc.md) disclosure |
 
@@ -116,15 +116,16 @@ Requires Node.js >= 22 (24 recommended, see `.nvmrc`), FFmpeg >= 7 (with libx264
 
 ```sh
 npm ci
-npm run setup                                    # install dependencies, pinned headless browser and local Python 3.12 .venv
-npm run env:doctor -- --route a                  # read-only environment check; exits 3 with exact fix commands if missing deps
-npm run new -- a my-film --title 晨渡            # scaffold films/my-film/ from a route template (same for b, c, d)
-npm run fonts:fetch                              # route A first time only: fetch pinned OFL fonts (not committed to git)
-npm run fonts:subset -- films/my-film            # route A only: subset fonts for the exact text in film.json
-npm run film -- build films/my-film              # working render into films/my-film/out/<run-id>/
+npm link                                         # makes the beiming command available (once; or replace beiming with node tools/cli.mjs)
+beiming setup                                    # install dependencies, pinned headless browser and local Python 3.12 .venv
+beiming doctor --route a                         # read-only environment check; exits 3 with exact fix commands if missing deps
+beiming new a my-film --title 晨渡               # scaffold films/my-film/ from a route template (same for b, c, d)
+beiming fonts fetch                              # route A first time only: fetch pinned OFL fonts (not committed to git)
+beiming fonts subset films/my-film               # route A only: subset fonts for the exact text in film.json
+beiming film build films/my-film                 # working render into films/my-film/out/<run-id>/
 ```
 
-Pass `--final` for a full-quality render with automated QA; see [tools/film/README.md](tools/film/README.md) for every subcommand. Before your first route B render, run `npm run b:build-runtime` to build the native runtime from in-repo `packages/raea/`. Any page satisfying these 4 minimal hooks can be rendered frame by frame (full spec in [engine/render/README.md](engine/render/README.md)):
+Pass `--final` for a full-quality render with automated QA; see [tools/film/README.md](tools/film/README.md) for every subcommand. Before your first route B render, run `beiming b build-runtime` to build the native runtime from in-repo `packages/raea/`. Any page satisfying these 4 minimal hooks can be rendered frame by frame (full spec in [engine/render/README.md](engine/render/README.md)):
 
 ```js
 window.DUR = 10;                 // duration in seconds
@@ -138,9 +139,9 @@ window.TEXTS = t => [ … ];       // optional: on-screen text at time t for QA
 ```sh
 npm run forma:smoke                              # verify the in-repo pure-Rust/WASM 3D modeling kernel packages/forma
 node packages/forma/bin/beiming-forma.mjs spec   # print the compact Forma-Pipe language specification
-npm run paint -- --help                          # inspect local multi-view projection painting options
-npm run film -- paint-plan --help                # inspect film paint planning, approval and background run commands
-npm run dcc:sync -- --help                       # inspect Blender / Unreal sync-package export options
+beiming paint --help                             # inspect local multi-view projection painting options
+beiming film paint-plan --help                   # inspect film paint planning, approval and background run commands
+beiming dcc sync --help                          # inspect Blender / Unreal sync-package export options
 ```
 
 ### 3. Agent Integration: One MCP Entry
@@ -157,9 +158,8 @@ node packages/forma/bin/beiming-forma-mcp.mjs                                   
 ```sh
 npm run beiming:build                                      # build the 10 s 1920x1040 sample out/beiming.mp4
 npm run beiming:build -- --4k                              # build the 3840x2080 working render out/beiming_4k.mp4
-npm run serve                                              # http://127.0.0.1:8080/ preview for Beiming and ?test= lab pages
 npm run site:build                                         # build the showcase site into out/site/
-npm run site:serve                                         # http://127.0.0.1:8090/ browse the showcase site locally
+node tools/env/py.mjs -m http.server 8090 --bind 127.0.0.1 --directory out/site  # http://127.0.0.1:8090/ browse the showcase site locally
 npm run cases:list                                         # list all 96 archive records and rights statuses
 npm run cases:check                                        # verify archive source hashes, asset refs and catalog
 npm run cases:restore -- style-02-watercolor --source-only # restore source only into out/casebook/; add --download for assets
@@ -181,7 +181,7 @@ The *Beiming* sample registers only 13 image plates (12 loaded in the film, AI-g
 ```text
 core/       5-layer strict DAG core engine: foundation / kernel (FilmIR v1 & 3 SPIs) / backends (FramePacket) / comp / jobs / api (5 verbs)
 routes/     the four routes: overview, routes.json registry, four manuals and templates, directing craft
-films/      film workspaces generated by npm run new (films/<name>/out/ is not committed)
+films/      film workspaces generated by beiming new (films/<name>/out/ is not committed)
 engine/     nine picture-engine layers + production / offscreen / native / pathtrace / audio
 packages/   in-repo packages: BS.1770-4 audio mastering packages/audio/, pure-Rust/WASM 3D kernel packages/forma/, and route B runtime packages/raea/
 beiming/    contract-driven subsystem & legacy-entry compatibility layer (12 top-level components): kernel / sources (incl. core) / host / comp / observe / verify / cards / bench / calib / infer / api / jobs
@@ -200,12 +200,12 @@ examples/   10-second Beiming example film for route B (directory keeps its comp
 
 ## Maintainer Checks, CI & Releases
 
-All 115 npm scripts are cataloged in [docs/CLI.md](docs/CLI.md), and local CI reproduction plus release steps live in [tests/ci/README.md](tests/ci/README.md). Standard pre-PR checks:
+User-facing commands are `beiming <subcommand>` (`beiming --help` lists them all). To use it inside the repo, run `npm link` once and then call `beiming`; without linking, run `node tools/cli.mjs <subcommand>`. The subcommands and the remaining 87 maintenance-only npm scripts are cataloged in [docs/CLI.md](docs/CLI.md), and local CI reproduction plus release steps live in [tests/ci/README.md](tests/ci/README.md). Standard pre-PR checks:
 
 ```sh
 npm test                                         # run all Node and Python tests (missing prerequisites skip with reason)
 npm run check                                    # run full checks (conventions, compliance, casebook, changelog fragments)
-npm run check:repo                               # run all 104 repository convention rules only
+npm run check:repo                               # run all 109 repository convention rules only
 npm run check:pre-push                           # run fast pre-push hard pack (architecture guard, lint, changelog and core rules)
 npm run comp:scan                                # scan for secrets, local paths and licence boundaries
 npm run changelog:check                          # validate changelog.d/ fragments (do not edit CHANGELOG.md directly)

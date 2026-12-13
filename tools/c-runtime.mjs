@@ -411,7 +411,7 @@ function probePython(exe, args = []) {
   if (r.status !== 0 || !r.stdout) return null;
   try { return JSON.parse(r.stdout.trim().split('\n').pop()); } catch { return null; }
 }
-// 解释器：--python 指定的优先；否则用仓库统一的查找顺序（tools/env/py.mjs，与 npm run setup、doctor 一致）
+// 解释器：--python 指定的优先；否则用仓库统一的查找顺序（tools/env/py.mjs，与 beiming setup、doctor 一致）
 async function findPython(explicit, env = process.env) {
   if (explicit) {
     const p = probePython(explicit);
@@ -419,7 +419,7 @@ async function findPython(explicit, env = process.env) {
     return { exe: p.executable, info: p, source: '--python' };
   }
   const r = await resolvePython({ env });
-  if (!r.ok) throw new Fail(3, r.error, r.hint || '在仓库根运行 npm run setup 建 .venv，或用 --python 指定解释器');
+  if (!r.ok) throw new Fail(3, r.error, r.hint || '在仓库根运行 beiming setup 建 .venv，或用 --python 指定解释器');
   const p = probePython(r.cmd, r.args);
   if (!p) throw new Fail(3, `${r.source} 选中的 ${[r.cmd, ...r.args].join(' ')} 运行不了`, '用 node tools/env/py.mjs --which 看选中了哪个；或用 --python 指定解释器');
   return { exe: p.executable, info: p, source: r.source };
@@ -502,7 +502,7 @@ async function setup(o, env) {
   if (py) {
     const miss = missingModules(py.info, o.music);
     if (miss.required.length) throw new Fail(3, `${py.exe}（Python ${py.info.version}，来自 ${py.source}）缺少 ${miss.required.join('、')}`,
-      `在仓库根运行 npm run setup（按锁文件装好仓库 .venv），或换一个装好这些包的解释器（--python），或加 --venv 在运行时目录里建虚拟环境并按上游 requirements 安装（要联网）`);
+      `在仓库根运行 beiming setup（按锁文件装好仓库 .venv），或换一个装好这些包的解释器（--python），或加 --venv 在运行时目录里建虚拟环境并按上游 requirements 安装（要联网）`);
     if (miss.recommended.length) env.warnings.push({ code: 'env.python-recommended', message: `Python 缺少建议的包 ${miss.recommended.join('、')}：用到它们的历史脚本会失败（${miss.recommended.includes('numba') ? '拨弦乐器 pluck.py 要 numba；' : ''}字体子集化要 fontTools）`, hint: '需要时 setup --music 一并检查，或换解释器' });
   }
   const plan = {

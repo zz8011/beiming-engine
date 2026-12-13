@@ -1,6 +1,6 @@
 # tools/blender-farm · 路径 D 跨机异构 Blender 5.2.3 Cycles 联渲编排器
 
-> 读者｜要让 Linux OptiX 机器与 Windows AMD HIP-RT 机器（或 macOS）一起渲同一段 Cycles 动画、且跨端接缝不闪跳的人与 agent　状态｜生效；纯 Node 的规划、契约校验、接缝核验（读 PNG 预览）与命令生成有沙盒测试；Blender 5.2.3 统一降噪那一段已在 devbox 真机（RTX 4070）用 E4 的多层 EXR 跑到合成器，抓出并按真机确认修掉了两处 5.2 的坑（HDR / Prefilter / Quality 改成输入插口；多层 EXR 懒加载时 `ima.size` 是 `[0, 0]`，直接用会把画幅静默钳成 4×4），修后整套真机验收待重跑　依据｜工单 #405 的 E4 实测与[决定书 D15](../../docs/decisions/2026-11-30-blender-version-lock.md)；退出码与 `--json` 信封遵守 [docs/CLI.md](../../docs/CLI.md)
+> 读者｜要让 Linux OptiX 机器与 Windows AMD HIP-RT 机器（或 macOS）一起渲同一段 Cycles 动画、且跨端接缝不闪跳的人与 agent　状态｜生效；纯 Node 的规划、契约校验、接缝核验（读 PNG 预览）与命令生成有沙盒测试；Blender 5.2.3 统一降噪那一段已在 devbox 真机（RTX 4070）用 E4 的多层 EXR 跑到合成器，抓出并按真机确认修掉了两处 5.2 的坑（HDR / Prefilter / Quality 改成输入插口；多层 EXR 懒加载时 `ima.size` 是 `[0, 0]`，直接用会把画幅静默钳成 4×4），修后整套真机验收待重跑　依据｜工单 #405 的 E4 实测与[决定记录 D15](../../docs/DECISIONS.md#D15)；退出码与 `--json` 信封遵守 [docs/CLI.md](../../docs/CLI.md)
 
 工作节点只出 **16-bit ZIP 多层 EXR**（不做降噪、不开自适应采样），回收到一台 NVIDIA GPU 机器上用 Blender 5.2.3 合成器的 Denoise 节点（HDR、Accurate 预过滤、GPU）统一 OIDN 降噪，再核验跨端接缝有没有闪跳。E4 实测：Linux RTX 4070（OptiX）与 Windows AMD RX 7650 GRE（HIP-RT）联渲，关自适应采样 + 固定动画种子 + 统一 GPU OIDN 后，跨端同帧 PSNR 62 dB、`<= 2` 占 99.95%、跨端接缝跳变比 0.992（零闪跳）。
 

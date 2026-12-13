@@ -491,7 +491,7 @@ const DIRECT_RENDER_NPM_SCRIPTS = new Set([
 ]);
 const DIRECT_RENDER_ENTRY_RE = /(?:^|\/)(?:engine\/render\/(?:video|still|native|build)\.mjs|tools\/film\/beiming\.mjs|tools\/offscreen\/(?:compare|bench|farm)\.mjs|tools\/lookdev\/sweep\.mjs|tools\/baseline\/(?:golden|determinism)\.mjs|engine\/native\/(?:bridge\/export|sequence)\.mjs|tests\/ci\/smoke-render\.mjs)$/i;
 
-// 识别会消耗 GPU 帧渲染的全部仓库入口（覆盖直接 node 入口与 package.json 全部渲染 npm 脚本，排除 --help / -h / --version / --plan / --check-only）：
+// 识别会消耗 GPU 帧渲染的全部仓库入口（覆盖直接 node 入口、统一入口 beiming 的子命令与 package.json 全部渲染 npm 脚本（含已删的旧名，远端可能是旧检出），排除 --help / -h / --version / --plan / --check-only）：
 // 这些入口即使退出码 0，若没有有效定稿独立回执（BEIMING_USAGE_RECEIPT），一律不得判 complete，必须进待补账
 export function isRenderCommand(cmd) {
   if (!Array.isArray(cmd) || !cmd.length) return false;
@@ -512,6 +512,15 @@ export function isRenderCommand(cmd) {
     }
     if (/(?:^|\/)tools\/film\/cli\.mjs$/i.test(tok)) {
       return ['build', 'animatic', 'stills', 'render'].includes(firstPosAfter(i));
+    }
+    // 统一入口：beiming <子命令> 或 node tools/cli.mjs <子命令>（第一个词是程序名才算 beiming，免得把 films/beiming 这类参数当成入口）
+    if (/(?:^|\/)tools\/cli\.mjs$/i.test(tok) || (i === 0 && /(?:^|\/)beiming(?:\.cmd)?$/i.test(tok))) {
+      const sub = firstPosAfter(i);
+      const next = firstPosAfter(norm.indexOf(sub, i + 1));
+      if (sub === 'film') return ['build', 'animatic', 'stills', 'render'].includes(next);
+      if (sub === 'offscreen') return ['render', 'stills', 'batch'].includes(next);
+      if (sub === 'b') return next === 'render';
+      return false;
     }
     if ((tok === 'npm' || /(?:^|\/)npm(?:\.cmd)?$/i.test(tok)) && (norm[i + 1] === 'run' || norm[i + 1] === 'run-script')) {
       let j = i + 2;

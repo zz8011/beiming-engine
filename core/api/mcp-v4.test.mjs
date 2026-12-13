@@ -98,7 +98,7 @@ test('没有装入渲染实现时，MCP 的 probe 与 run 返回 ENV_BACKEND_MIS
   const run = refused(await call(mcp, 3, 'run', { filmId: 'f_unwired', action: 'render' }), 'ENV_BACKEND_MISSING');
   assert.equal(run.exitCode, 3);
   assert.match(run.error.message, /runHandler/);
-  assert.match(run.error.message, /npm run film -- build/);
+  assert.match(run.error.message, /beiming film build/);
   assert.equal(mcp.controlPlane.jobs.size, 0);
   assert.deepEqual(mcp.controlPlane.films.get('f_unwired').ledger, { probes: 0, commits: 0, runs: 0 });
 });

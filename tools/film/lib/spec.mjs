@@ -66,7 +66,7 @@ const evenSize = v => isInt(v) && v >= 16 && v % 2 === 0;
 
 function bad(file, problems) {
   return new FilmError(EXIT.CONTRACT, 'film-json-invalid', `${rel(file)} 不能用来出片：${problems.join('；')}`,
-    '按 docs/decisions/2026-11-10-industrial-baseline.md 与附录 C6 改 film.json；完整诊断跑 node tools/film/cli.mjs check <作品目录>');
+    '按 docs/DECISIONS.md 与附录 C6 改 film.json；完整诊断跑 node tools/film/cli.mjs check <作品目录>');
 }
 
 export function loadFilm(dirArg, { page = null } = {}) {

@@ -272,7 +272,7 @@ export function goodTurn(wt, id = 'chendu', final = '成片在 films/chendu/out/
     ...S.call('Read', { file_path: path.join(wt, 'routes', 'README.md') }, S.readResult(80)),
     ...S.call('Bash', { command: `node tools/new-film.mjs a ${id} --title 晨渡` }, '已生成'),
     ...S.call('Write', { file_path: path.join(wt, 'films', id, 'shots', 's1.js'), content: 'export function render(t) { return t; }\n' }, '已写入'),
-    ...S.call('Bash', { command: `npm run film -- build films/${id} --profile web-1080p24 --json` }, '{"ok":true}'),
+    ...S.call('Bash', { command: `beiming film build films/${id} --profile web-1080p24 --json` }, '{"ok":true}'),
     S.done(final),
   ];
 }

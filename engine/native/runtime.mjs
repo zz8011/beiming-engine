@@ -43,7 +43,7 @@ export const DEFAULT_SOURCE_DIR = 'packages/raea';
 export const DEFAULT_BINARY_NAME = 'beiming-raea';
 const SDK_BUN_DIRS = ['raea', 'react/js', 'react/tw'];
 const GIT_ENV_STRIP = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE'];
-const BUILD_HINT = '运行 node engine/native/runtime.mjs build（或 npm run b:build-runtime），再按输出设置 RAEA_BIN';
+const BUILD_HINT = '运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 RAEA_BIN';
 
 export const loadLock = async (root = REPO_ROOT) => JSON.parse(await readFile(root === REPO_ROOT ? LOCK_PATH : join(root, 'engine/native/runtime.lock.json'), 'utf8'));
 

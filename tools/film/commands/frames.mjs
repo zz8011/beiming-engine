@@ -61,25 +61,25 @@ export const renderSpec = {
 
 export const STILLS_DOC = {
   summary: '风格关键帧（D08 第一道闸 look）：按交付画幅渲几张静帧并拼成联系表',
-  usage: ['npm run film -- stills <作品目录> [--frames 0,48,96 | --times 1.5,2.9] [选项]'],
+  usage: ['beiming film stills <作品目录> [--frames 0,48,96 | --times 1.5,2.9] [选项]'],
   description: [
     '不给帧号时，每个镜头取中间一帧；只有一个镜头时取片长 1/6、1/2、5/6 处。已渲过且输入没变的帧直接复用。',
     '产物：<作品>/out/<run-id>/stills/f000048.jpg … frames.json contact.jpg run.json；更新 out/latest-stills。',
-    '给用户看完，按用户原话记录：npm run film -- review approve look <作品目录> --quote "…" --source "…" --reviewer "…"',
+    '给用户看完，按用户原话记录：beiming film review approve look <作品目录> --quote "…" --source "…" --reviewer "…"',
   ],
-  examples: ['npm run film -- stills films/my-film', 'npm run film -- stills films/my-film --frames 0,48,96'],
+  examples: ['beiming film stills films/my-film', 'beiming film stills films/my-film --frames 0,48,96'],
 };
 
 export const RENDER_DOC = {
   summary: '只渲指定帧段或镜头（逐帧静帧，帧级复用：同一命令第二次 0 帧重渲）',
-  usage: ['npm run film -- render <作品目录> (--frames a:b[,…] | --shot <镜头 id>) [--clip] [--final] [选项]'],
+  usage: ['beiming film render <作品目录> (--frames a:b[,…] | --shot <镜头 id>) [--clip] [--final] [选项]'],
   description: [
     'A / C 用 engine/render/still.mjs，B 用 native.mjs --at。帧号从 0 起，a:b 是半开区间（含 a 不含 b），与 film.json 的镜头表同口径。',
     '产物：<作品>/out/<run-id>/frames/ frames.json contact.jpg run.json（--clip 时另有 range.mp4）；更新 out/latest-render。',
     '--final --delivery-mode review：先查 look / animatic 闸门，没有用户认可或用户豁免记录时退出码 4、一帧不渲；不给帧段时等于 build --final（整片终渲）。',
     '（整片按镜头局部重渲属于渲染器 v2，P04·R4 合入后这里改为转调 video.mjs --shots。）',
   ],
-  examples: ['npm run film -- render films/my-film --frames 0:24', 'npm run film -- render films/my-film --shot S2 --clip'],
+  examples: ['beiming film render films/my-film --frames 0:24', 'beiming film render films/my-film --shot S2 --clip'],
 };
 
 function defaultStills(ctx) {
@@ -142,7 +142,7 @@ export async function runFrames(kind, opts, positionals) {
     const status = await gateStatus(film, opts);
     gateBasis = { checked: opts.deliveryMode === 'review', mode: opts.deliveryMode || 'automatic', by: status.by, basis: assertFinalAllowed(film, status, opts) };
   }
-  if (kind === 'render' && !opts.frames && !opts.shot) throw usage('render 要给 --frames <帧段> 或 --shot <镜头 id>', '例：npm run film -- render films/my-film --frames 72:120；整片终渲用 npm run film -- build <作品目录> --final');
+  if (kind === 'render' && !opts.frames && !opts.shot) throw usage('render 要给 --frames <帧段> 或 --shot <镜头 id>', '例：beiming film render films/my-film --frames 72:120；整片终渲用 beiming film build <作品目录> --final');
   const o = { gpu: 'required', ...opts };
   const plan = planSession({ kind, filmArg: positionals[0], opts: o });
   if (o.renderer === undefined && plan.film.backend === 'webgpu' && plan.film.route !== 'b' && plan.film.route !== 'd') o.renderer = 'offscreen';
@@ -286,7 +286,7 @@ export async function framesCommand(kind, opts, positionals) {
     `  ${extra.frames.length} 帧（${extra.frames.length > 8 ? `${extra.frames[0]}…${extra.frames.at(-1)}` : extra.frames.join('、')}），新渲 ${extra.rendered}，复用 ${extra.reused}`,
     `  帧图       ${rel(path.join(ctx.run.dir, dirName))}/`,
     `  联系表     ${rel(path.join(ctx.run.dir, 'contact.jpg'))}`,
-    kind === 'stills' ? `下一步：把联系表给用户看；用户认可后 npm run film -- review approve look ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` : null,
+    kind === 'stills' ? `下一步：把联系表给用户看；用户认可后 beiming film review approve look ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` : null,
   ].filter(Boolean).join('\n');
   return {
     env: envelope({ command: `film ${kind}`, exitCode: 0, outputs: withRunJson(ctx), runJson: rel(path.join(ctx.run.dir, 'run.json')), warnings: ctx.warnings, data: { runId: ctx.run.id, runDir: rel(ctx.run.dir), frames: extra.frames, rendered: extra.rendered, reused: extra.reused, ...(usageData(ctx) || {}) } }),

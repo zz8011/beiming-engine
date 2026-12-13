@@ -1,6 +1,6 @@
 # 来源说明 · 核心帧源的路径追踪内核
 
-读者｜维护者与全部 agent　依据｜[核心帧源的源码边界](../../../../docs/decisions/2026-11-23-core-source-boundary.md)（D14）、[THIRD-PARTY.md](../../../../THIRD-PARTY.md)
+读者｜维护者与全部 agent　依据｜[核心帧源的源码边界](../../../../docs/DECISIONS.md#D14)（D14）、[THIRD-PARTY.md](../../../../THIRD-PARTY.md)
 
 本目录的 Rust 与 WGSL 源码从开源路径追踪器 ThreeRT 的一个固定提交分叉而来，只留离线渲染一路，之后由本仓库自己维护。
 

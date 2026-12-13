@@ -1,73 +1,12 @@
+// 北冥仓库 · 本机回环服务探测（doctor 的 loopback.* 检查用）：只连 127.0.0.1 / [::1]，800ms 总时限，不走代理、不发令牌。
 import { Buffer } from 'node:buffer';
-import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import path from 'node:path';
-import * as C from '../env/lib/checks.mjs';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
 const LOOPBACK_TIMEOUT_MS = 800;
 const MAX_PROBE_JSON_BYTES = 4096;
-
-export function tryReadJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-export function fileExists(filePath) {
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-export function dirExists(dirPath) {
-  try {
-    return fs.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-export function countFiles(dirPath, predicate) {
-  if (!dirExists(dirPath)) return 0;
-  let total = 0;
-  const stack = [dirPath];
-  while (stack.length) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        if (!entry.name.startsWith('.') && entry.name !== 'node_modules' && entry.name !== '__pycache__') {
-          stack.push(full);
-        }
-      } else if (entry.isFile() && predicate(entry.name, full)) {
-        total += 1;
-      }
-    }
-  }
-  return total;
-}
-
-export function extractVersion(text) {
-  const m = /\bn?(\d+\.\d+(?:\.\d+)?)\b/.exec(String(text || ''));
-  return m ? m[1] : null;
-}
-
-export function isNonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
+const isNonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
 
 /**
  * 校验并规范化本机回环地址：仅放行 http:// 下的 127.0.0.1 / [::1]，
@@ -103,19 +42,6 @@ export function parseLoopbackUrl(raw, fallbackUrl) {
     port: parsed.port ? Number(parsed.port) : 80,
     basePath: parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, ''),
   };
-}
-
-/** 校验远程/本机 API 地址仅接受合法无凭据 http:/https: URL（拒绝查询串与片段）。 */
-export function isValidHttpApiUrl(raw, fallbackUrl) {
-  const candidate = isNonEmptyString(raw) ? raw.trim() : fallbackUrl;
-  let parsed;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  return Boolean(parsed.hostname) && !parsed.username && !parsed.password && !/[?#]/.test(parsed.href);
 }
 
 function defaultHttpProbe(parsed, pathname, timeoutMs, { readJson = false, maxBodyBytes = MAX_PROBE_JSON_BYTES } = {}) {
@@ -215,60 +141,5 @@ export async function probeLoopbackEndpoint(rawUrl, { defaultUrl, pathname = '/'
     skipped: null,
     endpoint: parsed.origin,
     statusCode,
-  };
-}
-
-export async function runLightweightChecks(root, env) {
-  const spec = tryReadJson(path.join(root, 'tools', 'env', 'spec.json'));
-  if (!spec) {
-    return {
-      specLoaded: false,
-      node: { status: 'pass', found: process.versions.node },
-      npm: { status: 'fail', found: 'spec-missing' },
-      playwright: { status: 'fail', found: 'spec-missing' },
-      headlessShell: { status: 'fail', found: 'spec-missing' },
-      offscreenDeps: { status: 'info', found: 'spec-missing' },
-      ffmpeg: { status: 'fail', found: 'spec-missing' },
-      ffprobe: { status: 'fail', found: 'spec-missing' },
-      ffmpegComponents: { status: 'fail', found: 'spec-missing' },
-      python: { status: 'fail', found: 'spec-missing' },
-      pythonPackages: { status: 'fail', found: 'spec-missing' },
-      raea: { status: 'info', found: 'spec-missing' },
-      pathtrace: { status: 'info', found: 'spec-missing' },
-      blender: { status: 'info', found: 'spec-missing' },
-    };
-  }
-  const [nodeC, npmC, pwC, hsC, offC, ffRes, pyRes, raeaC, ptC, blC] = await Promise.all([
-    C.checkNode(spec),
-    C.checkNpm(root),
-    C.checkPlaywright(root, spec),
-    C.checkHeadlessShell(root, spec, env),
-    C.checkOffscreenDeps(root),
-    C.checkFfmpeg(spec, env, { full: false }),
-    C.checkPython(root, spec, { env, imports: true }),
-    C.checkRaea(root, spec, { env, required: false }),
-    C.checkPathtrace(root, spec, { env, required: false }),
-    C.checkBlender(root, spec, { env, required: false }),
-  ]);
-  const ffChecks = ffRes?.checks ?? [];
-  const pyChecks = pyRes?.checks ?? [];
-  const ffmpegVersion = ffChecks.find(c => c.id === 'ffmpeg.version') ?? { status: 'fail', found: null };
-  return {
-    specLoaded: true,
-    node: nodeC,
-    npm: npmC,
-    playwright: pwC,
-    headlessShell: hsC,
-    offscreenDeps: offC,
-    ffmpeg: ffmpegVersion,
-    ffprobe: ffChecks.find(c => c.id === 'ffprobe.version') ?? { status: 'fail', found: null },
-    // 快速模式（full: false）只在构建参数缺 --enable-libx264 时才产出 ffmpeg.components：版本项没挂而没有组件项，即 libx264 在
-    ffmpegComponents: ffChecks.find(c => c.id === 'ffmpeg.components')
-      ?? (ffmpegVersion.status === 'pass' ? { status: 'pass', found: 'libx264' } : { status: 'fail', found: null }),
-    python: pyChecks.find(c => c.id === 'python.interpreter') ?? { status: 'fail', found: null },
-    pythonPackages: pyChecks.find(c => c.id === 'python.packages') ?? { status: 'fail', found: null },
-    raea: raeaC,
-    pathtrace: ptC,
-    blender: blC,
   };
 }

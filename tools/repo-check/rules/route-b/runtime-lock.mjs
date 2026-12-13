@@ -1,7 +1,7 @@
 // route-b.runtime-lock：仓内源码运行时锁定记录 engine/native/runtime.lock.json（schemaVersion: 2）完整——
 // 指向 packages/raea、binaryName 为 beiming-raea、version 与 engine/render/native.mjs 的 VALIDATED 一致、
 // 40 位 sourceTree 与当前工作树 packages/raea 的 git 树哈希一致、packages/raea/Cargo.toml 存在、
-// 且不含上游下载地址（downloadBase / releaseUrl）。依据：docs/decisions/2026-12-07-b-route-own-runtime.md（D21）。
+// 且不含上游下载地址（downloadBase / releaseUrl）。依据：docs/DECISIONS.md#D21（D21）。
 import { spawnSync } from 'node:child_process';
 import { cleanGitEnv, computeSourceTree } from '../../../../engine/native/runtime.mjs';
 

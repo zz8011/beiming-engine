@@ -58,7 +58,7 @@ export function requireRaea(ctx) {
               ? `RAEA_BIN 版本是 ${r.version}，runtime.lock.json 锁定为 ${r.expectedVersion}`
               : `RAEA_BIN 源码树 ${r.sourceTree || '缺失'} 与 runtime.lock.json（${r.expectedSourceTree}）不一致（已过期）`;
   ctx.fail(3, 'raea-missing', `B 路线原生运行时不可用（${why}）`,
-    '先从仓内源码构建：node engine/native/runtime.mjs build（或 npm run b:build-runtime），再按输出设置 RAEA_BIN（macOS / Linux：`export RAEA_BIN="<路径>"`；PowerShell：`$env:RAEA_BIN = "<路径>"`）');
+    '先从仓内源码构建：node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 RAEA_BIN（macOS / Linux：`export RAEA_BIN="<路径>"`；PowerShell：`$env:RAEA_BIN = "<路径>"`）');
 }
 
 // 从运行时日志里认出实际设备、图形后端与编码器（日志没写的不猜，写 null）

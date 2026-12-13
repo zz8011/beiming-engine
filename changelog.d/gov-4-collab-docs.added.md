@@ -1,0 +1,1 @@
+- 补齐面向新用户与外部贡献者的协作和上手文档：新增根目录贡献指南（`CONTRIBUTING.md`）、简明中文行为准则（`CODE_OF_CONDUCT.md`）、三份 GitHub 表单式问题模板（报问题、提需求、提问，放在 `.github/ISSUE_TEMPLATE/`）、从零搭环境到出第一部片的上手指南（`docs/SETUP.md`）以及真实报错与常见坑排查清单（`docs/FAQ.md`），并在文档导航页补充入口。对作品画面与声音无影响。

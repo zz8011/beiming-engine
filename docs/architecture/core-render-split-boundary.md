@@ -24,7 +24,7 @@
    - 缺 `Cargo.toml` 或 `src/` 时返回结构化 `{ ok: false, errors }`，不抛异常。
 
 3. **集成说明**
-   - 依决定 D21（`docs/decisions/2026-12-07-b-route-own-runtime.md`），B 路线原生运行时源码保留在仓内 `packages/raea/`（经 `node engine/native/runtime.mjs build` 仓外构建并由 `engine/native/runtime.lock.json` 锁定）；原零调用的外部插件壳 `routes/b-native/plugin-shell.mjs` 已移除。
+   - 依决定 D21（`docs/DECISIONS.md#D21`），B 路线原生运行时源码保留在仓内 `packages/raea/`（经 `node engine/native/runtime.mjs build` 仓外构建并由 `engine/native/runtime.lock.json` 锁定）；原零调用的外部插件壳 `routes/b-native/plugin-shell.mjs` 已移除。
 
 ## 门禁接线
 

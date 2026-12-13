@@ -1,4 +1,4 @@
-// 北冥引擎 · 本地静态服务器（渲染器与 npm run serve 共用）：影片页面要经 http 才能加载 ES 模块与贴图。
+// 北冥引擎 · 本地静态服务器（渲染器用）：影片页面要经 http 才能加载 ES 模块与贴图。
 // 只监听 127.0.0.1；只回答 GET / HEAD；Host 必须是 127.0.0.1 或 localhost 加本端口（挡 DNS 重绑定）；
 // 路径里任何一段以 . 开头（.git、.env、.claude、.segs-*）一律 404；先按词法、再按真实路径判断是否在允许的根里：
 // 仓库根、仓库的 node_modules（工作树里常是指向别处的链接，importmap 要用）、以及调用方登记的影片目录真实路径
@@ -59,7 +59,7 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
     const done = (status, headers = {}, body) => {
       res.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
       res.end(body);
-      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status }); } catch {} }
+      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status }); } catch { /* 已退出或没有权限：忽略 */ } }
     };
     const host = String(req.headers.host || '');
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return done(403, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Host 不对：只服务 127.0.0.1');
@@ -90,7 +90,7 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       const headers = { 'Content-Type': type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
       if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
       res.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
-      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status, file: x.file }); } catch {} }
+      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status, file: x.file }); } catch { /* 已退出或没有权限：忽略 */ } }
       if (req.method === 'HEAD' || st.size === 0) return res.end();
       const s = fs.createReadStream(x.file, { start, end });
       s.on('error', () => res.destroy());

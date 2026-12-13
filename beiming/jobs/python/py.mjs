@@ -39,7 +39,7 @@ const HELP = `北冥仓库 · 统一的 Python 入口
   node beiming/jobs/python/py.mjs --help              本说明
 
 查找顺序（第一个能运行的就用）：
-  BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv（npm run setup 建）→ python3 → python → py -3.12 → py -3（仅 Windows）
+  BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv（beiming setup 建）→ python3 → python → py -3.12 → py -3（仅 Windows）
   显式设置的变量或 .venv 坏了会直接报错（exit 3），不会悄悄换成别的解释器。
 
 子进程环境：PYTHONUTF8=1、PYTHONIOENCODING=utf-8、PYTHONPATH 前置仓库根。

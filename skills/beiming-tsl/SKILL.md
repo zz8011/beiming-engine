@@ -36,7 +36,7 @@ metadata:
 - **组合顺序是画风**：`look.js` 的 ①场景 → ②墨线 → ③雾/bloom/调色 → ④Kuwahara/纸纹/暗角/颗粒 顺序与各模块常数与页面渲染器（`engine/look/`）逐项对应；改了要过金标准与风格基线审批（POLICY 第 6 节），agent 不得自批。
 - **色彩空间纪律**：场景与 grade 在线性 HDR，Kuwahara 与合成在 sRGB 数值空间；输出目标是 sRGB 且管线 `outputColorTransform = false`——自己加 pass 时别再叠一次 sRGB。
 - **不支持就抛错**：BatchedMesh、多材质数组、GLSL-only 钩子等会抛 `unsupported.*`，不静默画错；遇到先改用法，不要绕。
-- **性能**：全屏 pass 想快就学 `ink.js` / `kuwahara.js` 的做法（编译期常量表、块归约早退、按 KR 变体缓存）；`npm run offscreen -- profile <作品.mjs> --frames 0,48,96` 看每段 GPU 占比。
+- **性能**：全屏 pass 想快就学 `ink.js` / `kuwahara.js` 的做法（编译期常量表、块归约早退、按 KR 变体缓存）；`beiming offscreen profile <作品.mjs> --frames 0,48,96` 看每段 GPU 占比。
 
 ## 维护
 

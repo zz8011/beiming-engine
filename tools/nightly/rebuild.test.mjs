@@ -1305,13 +1305,13 @@ test('evaluateIntegrationTestJson：判红时必须带上经脱敏的真实诊�
   // 2. 合法 JSON 但有 env / fail 域：信封 error、缺依赖、失败项都要看得见
   const envJson = JSON.stringify({
     summary: { suites: 2, ran: 2, skippedSuites: 0, pass: 3, fail: 41 },
-    error: { code: 'DEPS_MISSING', message: 'audio:python 缺依赖 numpy', hint: '运行 npm run setup' },
+    error: { code: 'DEPS_MISSING', message: 'audio:python 缺依赖 numpy', hint: '运行 beiming setup' },
     warnings: ['audio:python 已跳过：缺少 numpy'],
     suites: [
       { id: 'ci', domain: 'ci', status: 'pass', counts: { pass: 3, fail: 0 } },
       {
         id: 'audio:python', domain: 'audio', status: 'env', counts: { pass: 0, fail: 41 },
-        skipReason: 'Python 解释器 python3（3.12.3）缺 numpy：运行 npm run setup',
+        skipReason: 'Python 解释器 python3（3.12.3）缺 numpy：运行 beiming setup',
         missingDeps: ['numpy'],
         failures: [{ name: 'tests/audio/test_dep_missing_sample.py', message: "ModuleNotFoundError: No module named 'numpy'" }],
       },

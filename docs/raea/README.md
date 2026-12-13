@@ -4,14 +4,14 @@
 
 **做片先读 [B 路线手册](../../routes/b-native/README.md)**：那里是唯一的操作入口（仓内构建、新建作品、准备素材、草图帧、出片、交付规格、画面工艺与目录边界）。本目录是它的深入资料：历史源码对照、实验记录与集成设计。
 
-北冥原生 · BNE（Beiming Native Edition）是本仓库的通用原生渲染路线（目录名 `docs/raea/` 与 `examples/raea/` 为兼容保留名）。依据[2026-12-07 B 路线仓内原生运行时与构建锁决定](../decisions/2026-12-07-b-route-own-runtime.md)（D21，取代 D18 的 B 路线迁出条款与 D03 对应限制），B 路线保留在主仓内，原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希。目录与构建边界见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)。
+北冥原生 · BNE（Beiming Native Edition）是本仓库的通用原生渲染路线（目录名 `docs/raea/` 与 `examples/raea/` 为兼容保留名）。依据[决定记录 D21](../DECISIONS.md#D21)（取代 D18 的 B 路线迁出条款与 D03 对应限制），B 路线保留在主仓内，原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希。目录与构建边界见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)。
 
 **当前状态（2026-12-07）：** 仓内源码构建（`node engine/native/runtime.mjs build`）、源码树哈希锁（`engine/native/runtime.lock.json`）、TSX `beiming-raea` 导入、通用原生层 `engine/native/`、唯一出片入口 `engine/render/native.mjs`、最小作品模版、四类画面配方与《北冥》例片均已打通；角色表演系统、原版画风（ID 墨线、Kuwahara）的等价迁移、Windows / 5090 上用新入口重跑仍是待办。原有 A 路与 Three.js 主线不依赖原生运行时。
 
 ```sh
 node engine/native/runtime.mjs build                    # 从仓内 packages/raea/ 构建到仓外缓存并打印 RAEA_BIN
 node engine/native/runtime.mjs status                   # 源码树与可执行文件哈希是否与锁一致
-node engine/native/prepare.mjs examples/raea            # 例片素材（= npm run b:prepare -- examples/raea）
+node engine/native/prepare.mjs examples/raea            # 例片素材（= beiming b prepare examples/raea）
 node engine/render/native.mjs examples/raea             # 例片出片 → examples/raea/out/<run-id>/
 ```
 
@@ -45,4 +45,4 @@ node engine/render/native.mjs examples/raea             # 例片出片 → examp
 3. **先证明一个事件。** 人物看到、反应、行动及环境反馈都要有真实画面，再扩大时长。
 4. **保留原版作为基准。** 新后端的优势由同内容、同画幅、同画质要求的实测说明。
 
-边界记录：B 路线仓内源码位置、仓外构建产物边界与逐路径许可标识见 [D21](../decisions/2026-12-07-b-route-own-runtime.md)、[fsl-boundary.md](../rights/fsl-boundary.md) 与根目录 [REUSE.toml](../../REUSE.toml)。
+边界记录：B 路线仓内源码位置、仓外构建产物边界与逐路径许可标识见 [D21](../DECISIONS.md#D21)、[fsl-boundary.md](../rights/fsl-boundary.md) 与根目录 [REUSE.toml](../../REUSE.toml)。

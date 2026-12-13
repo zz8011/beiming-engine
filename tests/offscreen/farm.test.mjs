@@ -26,7 +26,7 @@ const probeGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
 assert.ok(probeGpu.status === 0 || probeGpu.status === 3, `GPU 探测出现非环境错误：${probeGpu.stderr}`);
 const noGpu = probeGpu.status === 3 && `离屏出片不可用：${probeGpu.stderr.trim()}`;
 const ffmpegOk = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).status === 0;
-const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（npm run setup；CI 的 windows-paths 任务不装）');
+const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（beiming setup；CI 的 windows-paths 任务不装）');
 
 // ── planShards：切片规划（纯函数） ──
 

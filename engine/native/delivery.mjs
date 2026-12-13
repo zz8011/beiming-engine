@@ -1,7 +1,7 @@
 // 北冥引擎 · 原生层 · 交付：交付档位、响度测量与增益、母版 / 网页版的 FFmpeg 参数。原生入口（engine/render/native.mjs）调用；
 // 纯函数部分（档位、解析、增益规划、参数拼装）不碰文件，可单测。
 //
-// 交付档位（docs/decisions/2026-11-10-industrial-baseline.md D07；P05 的 engine/production/profiles.json 落地后改读那里）
+// 交付档位（docs/DECISIONS.md#D07；P05 的 engine/production/profiles.json 落地后改读那里）
 //   PROFILES[名] = { width, height, fps, video: { codec, profile, level, pixFmt, crf, maxrate, bufsize },
 //                    color: { primaries, transfer, matrix, range }, audio: { rate, channels, kbps, lufs, tol, tpMax }, web: bool }
 //   resolveProfile(spec, override) → { name, source, ...档位 }   film.json 指定 > 命令行 --profile > 按尺寸与帧率推断；

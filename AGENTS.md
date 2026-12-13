@@ -4,7 +4,7 @@
 
 ## 指令优先级
 
-冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含 [D01–D13](docs/decisions/2026-11-10-industrial-baseline.md)、[D14](docs/decisions/2026-11-23-core-source-boundary.md)、[D15](docs/decisions/2026-11-30-blender-version-lock.md)、[D16–D20](docs/decisions/2026-12-03-architecture-and-boundaries.md)、[D21](docs/decisions/2026-12-07-b-route-own-runtime.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
+冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含[决定记录 D01–D22](docs/DECISIONS.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
 
 ## 目录地图（exp/arch-refactor）
 
@@ -25,17 +25,17 @@ films/<名字>/      # 作品目录（唯一可写产物区）
 
 - **只读禁区**：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`（仅架构决定如 D21 同步许可署名时随决定更新）、`.claude/`、`.githooks/`。
 - **写入范围**：作品只写 `films/<名字>/`，产物只在 `films/<名字>/out/`、不提交。
-- **B 路线运行时与 FSL 边界（D21）**：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`（见 [D21](docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）。
+- **B 路线运行时与 FSL 边界（D21）**：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`（见 [D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）。
 - **机器约束**：`.claude/settings.json` 与 `.claude/hooks/guard.mjs` 在工具调用前拦截；`.githooks/pre-commit` 提交前兜底。照拒绝理由改做法，不绕过。
 - **暂存按文件名**：不用 `git add -A` / `git add .`；推送/发布/删 Release/改写历史先问用户。
 - **提交前**：`npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库。
 
 ## 5 动词与统一 MCP
 
-- **核心 5 动词**：同构入口 `compile`、`preview`、`render`、`inspect`、`diff`（`node core/api/cli.mjs`）。命令用仓库 `npm run` / `node` 入口，不在归档目录跑上游脚本。
-- **能力与边界自查**：开工或不确定本机可用能力边界时先跑 `npm run capabilities`（机器读加 `-- --json`，需要探测本机回环服务时才加 `-- --probe-loopback`），按真实可用状态选路与落方案。
+- **核心 5 动词**：同构入口 `compile`、`preview`、`render`、`inspect`、`diff`（`node core/api/cli.mjs`）。命令用 `beiming`（未 `npm link` 时 `node tools/cli.mjs`）与 `node` 入口，不在归档跑上游脚本。
+- **能力与边界自查**：开工先跑 `beiming doctor`（本机缺什么）与 `beiming capabilities`（能做与不能做），按真实状态选路。
 - **统一 MCP 入口**：只有 `beiming mcp connect`（八个工具，连本机常驻进程，试渲与出片可用；见 [beiming/api/RENDER.md](beiming/api/RENDER.md)）。建模的 4 个工具留在建模包入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。
-- **3D 建模与多视角绘制**：水密 `.glb`/`.step` 道具用 `packages/forma/`（`npm run forma:smoke`）；贴图投射用 `npm run paint` / `npm run film -- paint-plan|paint-approve|paint-act|paint-status`（涉及花钱的 `paint-approve` 严禁 agent 自批）；DCC 同步用 `npm run dcc:sync`（[tools/dcc/README.md](tools/dcc/README.md)）。
+- **3D 建模与多视角绘制**：水密 `.glb`/`.step` 道具用 `packages/forma/`（`npm run forma:smoke`）；贴图投射用 `beiming paint` / `beiming film paint-plan|paint-approve|paint-act|paint-status`（涉及花钱的 `paint-approve` 严禁 agent 自批）；DCC 同步用 `beiming dcc sync`（[tools/dcc/README.md](tools/dcc/README.md)）。
 
 ## 必过门禁
 
@@ -54,6 +54,6 @@ films/<名字>/      # 作品目录（唯一可写产物区）
 ## 作品默认流程
 
 1. 选路线：读 [routes/README.md](routes/README.md)。
-2. 建作品：`npm run new -- <a|b|c|d> <名字> --title <片名>`。
-3. 出片：`npm run film -- build films/<名字>`；终渲加 `--final`。
-4. 验收：机器 QA 门 exit 0 才写「代理检查通过」；交付以 `npm run film -- status films/<名字>` 显示 `accepted` 为准。
+2. 建作品：`beiming new <a|b|c|d> <名字> --title <片名>`。
+3. 出片：`beiming film build films/<名字>`；终渲加 `--final`。
+4. 验收：机器 QA 门 exit 0 才写「代理检查通过」；交付以 `beiming film status films/<名字>` 显示 `accepted` 为准。

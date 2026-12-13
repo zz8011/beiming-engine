@@ -42,7 +42,7 @@ export function materializeTemplate(tree, rel, vars, tag) {
   };
   copy(src, dst);
   const remove = () => fs.rmSync(dst, { recursive: true, force: true });
-  // A 模版在页面上只画本片字体子集里的字：实例化后要先生成子集（与作者跑 npm run new 之后的第一步相同），否则页面拒绝打开
+  // A 模版在页面上只画本片字体子集里的字：实例化后要先生成子集（与作者跑 beiming new 之后的第一步相同），否则页面拒绝打开
   const film = (() => { try { return readFilmDocument(path.join(dst, 'film.json')).value; } catch { return null; } })();
   if (film?.fonts?.length && !fs.existsSync(path.join(dst, 'fonts', 'fonts.json'))) {
     const r = spawnSync(process.execPath, [path.join(tree, 'tools/fonts/subset.mjs'), dst, '--quiet'], { cwd: tree, encoding: 'utf8', timeout: 300000, windowsHide: true });
@@ -51,7 +51,7 @@ export function materializeTemplate(tree, rel, vars, tag) {
       const tail = String(r.stderr || r.error?.message || '').trim().split('\n').slice(-2).join(' ');
       const exitCode = r.status === 3 ? EXIT.ENV : EXIT.FAIL;
       throw new CliError(codeFor(exitCode, 'template-fonts'), `模版 ${rel} 的字体子集没生成：${tail}`, {
-        hint: '先跑 node tools/fonts/fetch.mjs 取原始字体（要联网，一次即可），并确认 Python 装了 fonttools、brotli（npm run setup）',
+        hint: '先跑 node tools/fonts/fetch.mjs 取原始字体（要联网，一次即可），并确认 Python 装了 fonttools、brotli（beiming setup）',
         exitCode,
       });
     }

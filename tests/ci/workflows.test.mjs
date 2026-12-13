@@ -2637,7 +2637,7 @@ test('ci.yml：render、env-smoke-matrix 与 windows-paths-matrix 的 Linux/Wind
   assert.match(renderInstall.run, /CI_PREBAKED_FFMPEG_DIR:-\/opt\/ci-cache\/beiming-ffmpeg/, 'render 自托管须优先检测预装 /opt/ci-cache/beiming-ffmpeg');
   assert.match(renderInstall.run, /\[ "\$\{RUNNER_ENVIRONMENT:-\}" = "self-hosted" \] && \[ -f "\$prebaked\/\.sha256" \] && \[ "\$\(tr -d '\[:space:\]' < "\$prebaked\/\.sha256"\)" = "\$FFMPEG_SHA256" \] && \[ -f "\$prebaked\/bin\/ffmpeg" \] && \[ -x "\$prebaked\/bin\/ffmpeg" \] && \[ -f "\$prebaked\/bin\/ffprobe" \] && \[ -x "\$prebaked\/bin\/ffprobe" \]/, 'render 自托管仅在预装 .sha256 精确匹配且 ffmpeg/ffprobe 均为可执行文件时复用');
   assert.match(renderInstall.run, /sha256sum -c -/, 'render 预装缺失或托管缓存未命中时须回退校验 sha256');
-  const renderFontsStep = renderSteps.find(s => s.name === '取锁定的 OFL 字体（= npm run fonts:fetch）');
+  const renderFontsStep = renderSteps.find(s => s.name === '取锁定的 OFL 字体（= beiming fonts fetch）');
   assert.ok(renderFontsStep, 'render 缺少字体获取步骤');
   assert.equal(renderFontsStep.env?.RUNNER_ENVIRONMENT, '${{ runner.environment }}', 'render 字体步骤须经 env 传入 RUNNER_ENVIRONMENT');
   assert.match(renderFontsStep.run, /CI_PREBAKED_FONTS_DIR:-\/opt\/ci-cache\/fonts/, 'render 自托管须优先检测预装 /opt/ci-cache/fonts');
@@ -2943,7 +2943,7 @@ test('conformance-5090.yml：nightly-rebuild 先补齐全量集成测试环境�
 
 test('tools/rtx/runner-container/Dockerfile：5090 运行器镜像要带 python3-venv 与锁定 FFmpeg，且保持 Blender-free', () => {
   const text = read('tools/rtx/runner-container/Dockerfile');
-  assert.match(text, /^\s+python3-venv \\$/m, '没有 python3-venv，npm run setup 的 python3 -m venv 会因缺 ensurepip 失败，Python 测试组只能报 DEPS_MISSING');
+  assert.match(text, /^\s+python3-venv \\$/m, '没有 python3-venv，beiming setup 的 python3 -m venv 会因缺 ensurepip 失败，Python 测试组只能报 DEPS_MISSING');
   const ci = read('.github/workflows/ci.yml');
   const url = /FFMPEG_URL:\s*(\S+)/.exec(ci)?.[1];
   const sha = /FFMPEG_SHA256:\s*([0-9a-f]{64})/.exec(ci)?.[1];

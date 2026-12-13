@@ -6,7 +6,7 @@
 //     命令自己的结果在 data（例如 check 的 data.diagnostics）；给人看的结果在 stdout、日志与错误在 stderr；
 //   - 错误码的前缀决定退出码：usage.* → 2、contract.* → 4（契约 / 闸门不通过）、failure.* → 1；
 //   - SIGINT / SIGTERM：删掉还没改名的临时文件，再以 130 / 143 退出（仍输出一个信封）。
-// 面向用户的统一入口是 tools/film（npm run film -- …，出片编排包）；这里是库自己的入口，给检查、调试与编排调用。
+// 面向用户的统一入口是 tools/film（beiming film …，出片编排包）；这里是库自己的入口，给检查、调试与编排调用。
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CliError, defineCommand, runCli, suggest } from '../../tools/lib/cli.mjs';

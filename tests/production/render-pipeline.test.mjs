@@ -1,5 +1,5 @@
 // 渲染管线回归测试：真的启动无头 Chrome 与 FFmpeg，用 tests/production/fixtures/film 注入失败。
-// 没装 FFmpeg / ffprobe 或 Playwright 的 chromium-headless-shell 时整组跳过（npm run setup 会装浏览器）。
+// 没装 FFmpeg / ffprobe 或 Playwright 的 chromium-headless-shell 时整组跳过（beiming setup 会装浏览器）。
 // 每个失败场景都要在有限时间内以非零码退出，并删掉 <输出目录>/.segs-*；成功时帧数与色彩标记正确。
 // 另外覆盖：页面帧率检查（没声明按 24、--any-fps）、指向仓库外的影片目录链接、mux.sh 的各种输入色彩矩阵、
 // CRLF 检出时脚本去掉 CR 自行重跑、UTF-8 区域设置下中文提示不被吞字。
@@ -18,7 +18,7 @@ const FILM = 'tests/production/fixtures/film';
 // 同步子进程一律限时：spawnSync / execFileSync 会阻塞事件循环，node:test 的用例超时打断不了它，卡住的子进程只能靠这里的 timeout 收掉
 const PROBE_MS = 10_000, TOOL_MS = 60_000, SCRIPT_MS = 120_000;
 const has = cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore', timeout: PROBE_MS }).status === 0;
-const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 const posix = process.platform !== 'win32';
 // mux.sh 与 build.sh 要 POSIX sh：Windows 上用 Git for Windows 的 sh（tools/env/lib/sh.mjs 的 findSh），找不到才跳过
 const SH = findSh().path;
@@ -37,7 +37,7 @@ function run(script, args, { env = {}, timeout = 30000, onStart } = {}) {
     let log = '';
     p.stdout.on('data', d => { log += d; });
     p.stderr.on('data', d => { log += d; });
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出 */ } }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }, timeout);
     onStart?.(p);
     p.on('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal, log, ms: Date.now() - t0 }); });
   });

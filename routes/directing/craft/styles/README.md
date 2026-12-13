@@ -39,7 +39,7 @@
 ### 1.6 声画同源与北冥交付门禁
 - 页面通过 `window.EV` 导出动作、落笔、扫描、撞击与数据跃变事件，交由 `engine/audio/`（`cues.py`、`director.py`、`foley.py`、`procedural.py`、`editorial.py`、`cuecheck.py`）生成拟音、配乐与旁白避让（旁白高出配乐约 9–10 dB RMS，配乐在 300 Hz–4 kHz 动态让位）。
 - 成片按 D07 默认交付规格统一封装至 **−14 LUFS（±1 LU）、真峰值 ≤ −1.0 dBTP、完整 BT.709 有限范围标记**；关键高反差二值点阵（`1-bit 点阵`）务必走无损中间帧与单次高质量编码防边缘发灰。
-- 代理检查通过（`npm run film -- qa` exit 0）不等于交付；人工审片模式仍须走完 look → animatic → final 三道闸并记录用户原话。
+- 代理检查通过（`beiming film qa` exit 0）不等于交付；人工审片模式仍须走完 look → animatic → final 三道闸并记录用户原话。
 
 ---
 

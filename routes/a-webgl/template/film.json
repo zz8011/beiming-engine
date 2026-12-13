@@ -54,23 +54,23 @@
       "run": ["node", "tools/fonts/subset.mjs", "{dir}"],
       "requires": ["python"]
     },
-    { "stage": "check", "title": "只读检查：作品描述、页面契约、档位、镜头表与闸门", "run": ["npm", "run", "film", "--", "check", "{dir}"], "requires": ["chrome"] },
+    { "stage": "check", "title": "只读检查：作品描述、页面契约、档位、镜头表与闸门", "run": ["beiming", "film", "check", "{dir}"], "requires": ["chrome"] },
     {
       "stage": "look",
       "title": "风格关键帧与联系表，给用户定画风（D08 的 look 闸；用户认可之前不把片子做长）",
-      "run": ["npm", "run", "film", "--", "stills", "{dir}"],
+      "run": ["beiming", "film", "stills", "{dir}"],
       "requires": ["chrome", "ffmpeg"]
     },
     {
       "stage": "animatic",
       "title": "半分辨率动态预演（时长、切点、声音事件同正片），给用户确认节奏（animatic 闸）",
-      "run": ["npm", "run", "film", "--", "animatic", "{dir}"],
+      "run": ["beiming", "film", "animatic", "{dir}"],
       "requires": ["chrome", "ffmpeg", "python"]
     },
     {
       "stage": "build",
       "title": "出片：声音 → 逐帧 → 封装 → 网页版 → 机器 QA（工作版；终渲加 --final 默认自动交付不拦人工前置闸，需先过 look 与 animatic 闸时另加 --delivery-mode review）",
-      "run": ["npm", "run", "film", "--", "build", "{dir}"],
+      "run": ["beiming", "film", "build", "{dir}"],
       "requires": ["chrome", "ffmpeg", "python"],
       "output": "{dir}/out/latest"
     },

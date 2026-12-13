@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥仓库 · 《北冥》声音一键重建（npm run audio:build）：混音 → 门禁自检 → 打印结论。实现在 audio/build.py；
+// 北冥仓库 · 《北冥》声音一键重建（beiming audio build）：混音 → 门禁自检 → 打印结论。实现在 audio/build.py；
 // 这里只做命令约定（严格参数、--help 不起 Python、--json 只出一个信封）和选解释器（tools/env/py.mjs，三个平台同一个）。
 //   node tools/audio/build.mjs [--score] [--accept-stale-score] [--no-strict] [--json]
 // 退出码（附录 C1）：0 通过；2 用法；3 缺依赖或缺输入；4 门禁不通过或配乐缓存与输入不一致；1 运行失败；130 / 143 被中断。

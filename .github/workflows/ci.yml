@@ -976,7 +976,7 @@ jobs:
         with:
           path: .cache/fonts
           key: fonts-${{ hashFiles('fonts/fonts.lock.json') }}
-      - name: 取锁定的 OFL 字体（= npm run fonts:fetch）
+      - name: 取锁定的 OFL 字体（= beiming fonts fetch）
         if: matrix.setup_browser
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -1268,7 +1268,7 @@ jobs:
           python-version: '3.12'
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
-      - name: 一键装环境（= npm run setup）
+      - name: 一键装环境（= beiming setup）
         if: hashFiles('tools/env/setup.mjs') != ''
         run: node tools/env/setup.mjs
       # setup.mjs 不装系统工具：FFmpeg 按环境自检给出的装法装。Linux、Windows 复用与 render 一致的 sha256 锁定缓存（命中跳过下载、仍核对可执行文件），macOS 用 Homebrew
@@ -1329,7 +1329,7 @@ jobs:
           $ver = & $exe.FullName -hide_banner -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ver | Select-Object -First 1
-      - name: 环境自检（= npm run env:doctor，A 与 C 路线；B 路线要原生运行时，CI 上没有）
+      - name: 环境自检（= beiming doctor，A 与 C 路线；B 路线要原生运行时，CI 上没有）
         if: hashFiles('tools/env/doctor.mjs') != ''
         run: |
           mkdir -p out/ci

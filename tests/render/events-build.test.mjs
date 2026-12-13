@@ -22,7 +22,7 @@ import { miniRepo, run } from './helpers.mjs';
 import { browserOk } from '../ci/browser.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const browserSkip = !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+const browserSkip = !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 function createStubEventsRepo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-ev-build-')));

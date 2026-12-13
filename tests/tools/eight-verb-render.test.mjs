@@ -15,6 +15,7 @@ import { createV4Runtime } from '../../beiming/api/render-runtime.mjs';
 
 const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { windowsHide: true }).error?.code !== 'ENOENT';
 const ENTRY = fileURLToPath(new URL('../../beiming/api/render-cli.mjs', import.meta.url));
+const BEIMING = fileURLToPath(new URL('../../tools/cli.mjs', import.meta.url));
 const MODULE = `export async function build({ THREE, width, height, renderer }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x10233f);
@@ -41,6 +42,20 @@ async function workspace(t) {
 }
 
 const listFiles = async (dir) => (await fs.readdir(dir, { recursive: true })).sort();
+
+test('beiming capabilities 与 MCP capabilities 工具给同一份数据（两种视图）；人读版列出后端可用状态；参数写错退出 2', async (t) => {
+  const { call } = await workspace(t);
+  for (const view of ['full', 'router']) {
+    const r = spawnSync(process.execPath, [BEIMING, 'capabilities', '--json', '--view', view], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), await call('capabilities', { view }));
+  }
+  const human = spawnSync(process.execPath, [BEIMING, 'capabilities'], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /可用 +beiming-webgpu/);
+  const bad = spawnSync(process.execPath, [BEIMING, 'capabilities', '--view', 'all'], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  assert.equal(bad.status, 2);
+});
 
 test('作品模块只能在影片目录之内：越界、符号链接逃逸、缺文件都拒绝', async (t) => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-module-'));

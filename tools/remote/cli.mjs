@@ -45,7 +45,7 @@ const HELP = `北冥仓库 · 控制机 ↔ 工作站
 
 通用选项：
   --commit <rev>      在远端运行的提交（默认 HEAD）；工作区有未提交改动时拒绝，除非加 --allow-dirty（远端仍只拿到已提交的内容）
-  --no-setup          不在远端跑 npm run setup（该提交没有环境工具时用，环境靠机器档案的 env）
+  --no-setup          不在远端跑 beiming setup（该提交没有环境工具时用，环境靠机器档案的 env）
   --wait <秒>         远端槽位被占时排队等待（默认不等，直接 exit 5）
   --keep              保留远端工作树（排查问题用；之后 remote cleanup）
   --dest <目录>       产物放到本地哪里（render 默认按原路径放回仓库，例如 films/<名>/out/<run-id>/；run 默认 out/remote/<机器>/<run-id>/）

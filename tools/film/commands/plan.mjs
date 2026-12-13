@@ -29,14 +29,14 @@ export const planSpec = {
 
 export const PLAN_DOC = {
   summary: '开渲前估算整片耗时与磁盘（A / C 页面：video.mjs --plan；A / C 离屏 WebGPU：offscreen 试渲；D：threert-render 试渲；只读）',
-  usage: ['npm run film -- plan <作品目录> [--profile <档位>] [--workers N] [--renderer <page|offscreen>] [--json]'],
+  usage: ['beiming film plan <作品目录> [--profile <档位>] [--workers N] [--renderer <page|offscreen>] [--json]'],
   description: [
     '按出片同一口径（与 build 共用后端选择、档位的画幅与帧率、--workers 路数、离屏试渲或光追采样数）试渲少量样本帧，推算总耗时、成片体积与渲染时要的磁盘。',
     'A / C 路线中 backend = webgpu 默认经 engine/offscreen/cli.mjs render 试渲估算（不启动浏览器），其余默认走 video.mjs --plan；双实现作品可用 --renderer 显式切换。',
     '可用磁盘不够估算的 1.5 倍时退出码 3。不写作品目录、不建运行目录；试编码的临时文件放系统临时目录，结束即删。',
-    'B 路线（原生运行时）没有估算接口：先出预演 npm run film -- animatic <作品目录> 看耗时。',
+    'B 路线（原生运行时）没有估算接口：先出预演 beiming film animatic <作品目录> 看耗时。',
   ],
-  examples: ['npm run film -- plan films/my-film', 'npm run film -- plan films/my-film --profile uhd-2160p24 --workers 8 --json'],
+  examples: ['beiming film plan films/my-film', 'beiming film plan films/my-film --profile uhd-2160p24 --workers 8 --json'],
   exitCodes: { 0: '估算完成', 2: '用法错误（含 B 路线）', 3: '缺环境或磁盘不够', 4: '页面、离屏入口或光追场景契约不满足', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
 };
 
@@ -58,7 +58,7 @@ async function planOffscreen({ film, profile, frames, opts, warnings }) {
       `离屏估算需要作品目录里有 offscreen.mjs：${rel(offEntry)} 不存在`,
       fs.existsSync(path.join(film.pageDir, 'index.html'))
         ? '补写 offscreen.mjs，或加 --renderer page 按页面渲染器估算'
-        : '补写 offscreen.mjs，或用 npm run new -- a <名字> --backend webgpu 生成',
+        : '补写 offscreen.mjs，或用 beiming new a <名字> --backend webgpu 生成',
     );
   }
   const fonts = fontsCheck(film);
@@ -122,7 +122,7 @@ async function planOffscreen({ film, profile, frames, opts, warnings }) {
     `  每帧约 ${p.perLaneFrameMs} ms（含读回与编码）→ 整片约 ${p.estSeconds} 秒`,
     `  成片约 ${MB(p.estOutputBytes)}，渲染时要 ${MB(p.needBytes)} 磁盘${p.freeBytes != null ? `（可用 ${(p.freeBytes / 2 ** 30).toFixed(1)} GB）` : ''}`,
     `  GPU：${p.gpu || '未知'}${p.software ? '（软件适配器：正式出片 --gpu required 时退出码 3）' : ''}`,
-    `  出片：npm run film -- build ${film.relDir}${opts.profile ? ` --profile ${profile.id}` : ''}${opts.renderer ? ` --renderer ${opts.renderer}` : ''}`,
+    `  出片：beiming film build ${film.relDir}${opts.profile ? ` --profile ${profile.id}` : ''}${opts.renderer ? ` --renderer ${opts.renderer}` : ''}`,
   ].join('\n');
   return {
     env: envelope({
@@ -137,7 +137,7 @@ async function planOffscreen({ film, profile, frames, opts, warnings }) {
 export async function planCommand(opts, positionals) {
   const film = loadFilm(positionals[0], { page: opts.page ? path.resolve(opts.page) : null });
   const renderer = resolveRenderer(film, opts.renderer);
-  if (renderer === 'native') throw new FilmError(EXIT.USAGE, 'plan-native', 'B 路线的原生运行时没有估算接口', `先出预演看耗时：npm run film -- animatic ${film.relDir}`);
+  if (renderer === 'native') throw new FilmError(EXIT.USAGE, 'plan-native', 'B 路线的原生运行时没有估算接口', `先出预演看耗时：beiming film animatic ${film.relDir}`);
   const warnings = [...film.warnings];
   const profile = resolveProfile(film, { override: opts.profile || null }, warnings);
   const frames = framesAt(film, profile.fps, warnings);
@@ -151,7 +151,7 @@ export async function planCommand(opts, positionals) {
       `  每帧约 ${p.perLaneFrameMs} ms → 整片约 ${p.estSeconds} 秒`,
       `  成片约 ${MB(p.estOutputBytes)}，渲染时要 ${MB(p.needBytes)} 磁盘${p.freeBytes != null ? `（可用 ${(p.freeBytes / 2 ** 30).toFixed(1)} GB）` : ''}`,
       `  GPU：${p.gpu || '未知'}${p.software ? '（软件渲染：正式出片 --gpu required 时退出码 3）' : ''}`,
-      `  出片：npm run film -- build ${film.relDir}${opts.profile ? ` --profile ${profile.id}` : ''}`,
+      `  出片：beiming film build ${film.relDir}${opts.profile ? ` --profile ${profile.id}` : ''}`,
     ].join('\n');
     return { env: envelope({ command: 'film plan', warnings, data: { film: film.relDir, route: film.route, profile: profile.id, frames, workers: 1, renderer, plan: p } }), human };
   }
@@ -185,14 +185,14 @@ export async function planCommand(opts, positionals) {
   if (!j) throw new FilmError(EXIT.RUN, 'plan-no-result', `video.mjs --plan 没有给出结果（退出码 ${res.code}）`, (res.stderr.trim().split('\n').at(-1) || '').slice(0, 300) || null);
   if (!j.ok) throw new FilmError(j.exitCode || EXIT.RUN, j.error?.code || 'plan-failed', `估算失败：${j.error?.message || `退出码 ${j.exitCode}`}`, j.error?.hint || null);
   const p = j.data?.plan || {};
-  if (p.frames !== frames) warnings.push({ code: 'plan-frames', message: `估算按页面算出 ${p.frames} 帧，作品描述按档位是 ${frames} 帧：先跑 npm run film -- check ${film.relDir}` });
+  if (p.frames !== frames) warnings.push({ code: 'plan-frames', message: `估算按页面算出 ${p.frames} 帧，作品描述按档位是 ${frames} 帧：先跑 beiming film check ${film.relDir}` });
   const MB = b => (b == null ? '?' : `${(b / 2 ** 20).toFixed(0)} MB`);
   const human = [
     `估算 ${film.relDir}（档位 ${profile.id} ${profile.width}×${profile.height}@${profile.fps}，${p.frames} 帧，${p.lanes} 路）`,
     `  每路每帧约 ${p.perLaneFrameMs} ms（含几路争用、截图与编码）→ 整片约 ${p.estSeconds} 秒`,
     `  成片约 ${MB(p.estOutputBytes)}，渲染时要 ${MB(p.needBytes)} 磁盘${p.freeBytes != null ? `（可用 ${(p.freeBytes / 2 ** 30).toFixed(1)} GB）` : ''}`,
     `  GPU：${p.gpu || '未知'}${p.software ? '（软件渲染：正式出片会慢 5–15 倍，--gpu required 时退出码 3）' : ''}`,
-    `  出片：npm run film -- build ${film.relDir}${opts.profile ? ` --profile ${profile.id}` : ''}${opts.renderer ? ` --renderer ${opts.renderer}` : ''}${opts.workers ? ` --workers ${workers}` : ''}`,
+    `  出片：beiming film build ${film.relDir}${opts.profile ? ` --profile ${profile.id}` : ''}${opts.renderer ? ` --renderer ${opts.renderer}` : ''}${opts.workers ? ` --workers ${workers}` : ''}`,
   ].join('\n');
   return { env: envelope({ command: 'film plan', warnings: [...warnings, ...(j.warnings || [])], data: { film: film.relDir, route: film.route, profile: profile.id, frames, workers, renderer, plan: p, page: rel(film.pageDir) } }), human };
 }

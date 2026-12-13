@@ -1,6 +1,6 @@
 # D · 北冥光追 · 物理路径追踪
 
-终渲默认自动交付模式：`npm run film -- build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
 
 > 路线手册。第一次进仓库、要用这条路线做片，读完这一份就能开工；四条路线怎么选见 [routes/README.md](../README.md)。
 > 导演方法、画面规范与六章工艺在 [routes/directing/](../directing/README.md)，这里只写 D 路线怎么落地，不重复它们。
@@ -15,37 +15,37 @@
 
 ## 最快上手
 
-在仓库根目录执行（首次装环境先跑一次 `npm ci && npm run setup`）：
+在仓库根目录执行（首次装环境先跑一次 `npm ci && beiming setup`）：
 
 ```bash
 # macOS / Linux（未设 BEIMING_PT_BIN 时自动查找 ~/.cache/beiming/pathtrace/<版本>/bin/threert-render）
 export BEIMING_PT_BIN="$HOME/.cache/beiming/pathtrace/0.1.1-beiming.1/bin/threert-render"
-npm run env:doctor -- --route d
+beiming doctor --route d
 ```
 
 ```powershell
 # Windows PowerShell
 $env:BEIMING_PT_BIN = "$HOME\.cache\beiming\pathtrace\0.1.1-beiming.1\bin\threert-render.exe"
-npm run env:doctor -- --route d
+beiming doctor --route d
 ```
 
 新建作品并按三道创作闸门（决定 D08：look → animatic → final）推进：
 
 ```bash
-npm run new -- d my-film --title 我的短片           # 从 routes/d-pathtrace/template 生成 films/my-film/（film.json v2）
-npm run film -- check films/my-film                # 只读检查：film.json、pathtrace 字段、镜头表、事件表与闸门
-npm run film -- stills films/my-film               # 风格关键帧 + 联系表 → 给用户定画风（look 闸）
-npm run film -- animatic films/my-film             # 半分辨率 4 SPP 动态预演（带混音）→ 给用户定节奏（animatic 闸）
-npm run film -- build films/my-film                # 工作版整片：打包 → 探测 → 混音 → 光追逐帧 → 封装 → 机器 QA
-npm run film -- build films/my-film --final        # 终渲（须先有 look 与 animatic 的用户原话批准记录，否则 exit 4）
-npm run film -- status films/my-film               # 查看闸门、最近运行与下一步
+beiming new d my-film --title 我的短片              # 从 routes/d-pathtrace/template 生成 films/my-film/（film.json v2）
+beiming film check films/my-film                   # 只读检查：film.json、pathtrace 字段、镜头表、事件表与闸门
+beiming film stills films/my-film                  # 风格关键帧 + 联系表 → 给用户定画风（look 闸）
+beiming film animatic films/my-film                # 半分辨率 4 SPP 动态预演（带混音）→ 给用户定节奏（animatic 闸）
+beiming film build films/my-film                   # 工作版整片：打包 → 探测 → 混音 → 光追逐帧 → 封装 → 机器 QA
+beiming film build films/my-film --final           # 终渲（须先有 look 与 animatic 的用户原话批准记录，否则 exit 4）
+beiming film status films/my-film                  # 查看闸门、最近运行与下一步
 ```
 
-每道闸都停下来请用户审看；用户原话用 `npm run film -- review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**，代理自查结论用 `review note` 记为 `comment`。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。远端大算力显卡终渲直接复用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本。
+每道闸都停下来请用户审看；用户原话用 `beiming film review approve <闸> films/my-film --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录。**agent 不得自己批准闸门**，代理自查结论用 `review note` 记为 `comment`。「已交付」「用户已认可」只在 `status` 显示 `accepted` 时写。远端大算力显卡终渲直接复用 `node tools/remote/cli.mjs render <机器名> films/my-film`，不写私有传输脚本。
 
 ## 一部作品的目录
 
-`npm run new -- d <名字>` 从 `routes/d-pathtrace/template/` 生成：
+`beiming new d <名字>` 从 `routes/d-pathtrace/template/` 生成：
 
 ```text
 films/<名字>/
@@ -59,7 +59,7 @@ films/<名字>/
   out/<run-id>/   出片产物（master.mp4、web.mp4、poster.jpg、contact.jpg、player.html、run.json、qa/report.json），永不提交
 ```
 
-运行目录 `out/<run-id>/` 内：`work/scene.bundle.js` 是 `esbuild` 打包出的单文件场景（供 `threert-render serve` 的 QuickJS 环境热加载），`work/texts.json` 是探测阶段导出的逐帧三维文字像素包围盒；帧序列按场景哈希缓存在 `out/cache/pt-frames/`，只改某镜参数或用 `npm run film -- render films/<名> --shot S02` 时，未改动帧直接硬链接复用。
+运行目录 `out/<run-id>/` 内：`work/scene.bundle.js` 是 `esbuild` 打包出的单文件场景（供 `threert-render serve` 的 QuickJS 环境热加载），`work/texts.json` 是探测阶段导出的逐帧三维文字像素包围盒；帧序列按场景哈希缓存在 `out/cache/pt-frames/`，只改某镜参数或用 `beiming film render films/<名> --shot S02` 时，未改动帧直接硬链接复用。
 
 ## 能力清单
 
@@ -102,9 +102,9 @@ films/<名字>/
 
 ## 验收
 
-1. **环境与运行时核验**：`npm run env:doctor -- --route d` 与 `node engine/pathtrace/runtime.mjs status` 退出码 `0`，锁文件哈希一致。
-2. **统一出片与机器 QA 硬门**：`npm run film -- build films/<名>` 退出码 `0`，运行目录生成 `master.mp4`、`web.mp4`、`poster.jpg`、`contact.jpg`、`run.json` 与 `qa/report.json`（交付规格、BT.709 `tv` 四项色彩标签、−14 LUFS 响度与真峰值、黑场/静帧/闪帧/切点、三维文字安全区与对比度、声画同步全部通过）。
-3. **确定性与接缝一致性**：同一提交连续两次 `build --no-cache` 解码帧哈希（`framemd5`）逐帧一致；`npm run film -- render films/<名> --shot S02` 局部重渲与全量渲染在切点前后逐像素一致。
+1. **环境与运行时核验**：`beiming doctor --route d` 与 `node engine/pathtrace/runtime.mjs status` 退出码 `0`，锁文件哈希一致。
+2. **统一出片与机器 QA 硬门**：`beiming film build films/<名>` 退出码 `0`，运行目录生成 `master.mp4`、`web.mp4`、`poster.jpg`、`contact.jpg`、`run.json` 与 `qa/report.json`（交付规格、BT.709 `tv` 四项色彩标签、−14 LUFS 响度与真峰值、黑场/静帧/闪帧/切点、三维文字安全区与对比度、声画同步全部通过）。
+3. **确定性与接缝一致性**：同一提交连续两次 `build --no-cache` 解码帧哈希（`framemd5`）逐帧一致；`beiming film render films/<名> --shot S02` 局部重渲与全量渲染在切点前后逐像素一致。
 4. **仓库护栏与合规扫描**：`npm run check:repo -- --only route-d` 与 `npm run comp:scan` 退出码 `0`。
 5. **人工审片（D08）**：机器 QA 通过只代表「代理检查通过」；全速带声观看整片并按 [RUBRIC.md](../../docs/quality/RUBRIC.md) 记下用户原话批准 `final` 闸后，才可写「已交付 / 用户已认可」。
 

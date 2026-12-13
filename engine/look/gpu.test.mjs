@@ -1,7 +1,7 @@
 // engine 着色层（stage / form / shade / look）的 GPU 回归测试：node --test engine/look/gpu.test.mjs
 // 本地起一个只读静态服务器（仓库根目录）+ 无头 Chrome（与 engine/render/page.mjs 同一套 BEIMING_ANGLE / BEIMING_CHROME），
 // 每个用例是一张内存里的测试页，直接 import 仓库里的 engine 模块，在 GPU 上渲染后读回像素。
-// 没装 chromium-headless-shell（npm run setup）时整组跳过。
+// 没装 chromium-headless-shell（beiming setup）时整组跳过。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
@@ -39,7 +39,7 @@ test.before(async () => {
   const angle = process.env.BEIMING_ANGLE || (process.platform === 'darwin' ? 'metal' : 'default');
   try {
     browser = await chromium.launch({ executablePath: process.env.BEIMING_CHROME || undefined, args: [...(angle === 'default' ? [] : [`--use-angle=${angle}`]), '--enable-gpu', '--ignore-gpu-blocklist'] });
-  } catch (e) { skip = '无头 Chrome 起不来（先 npm run setup）：' + String(e.message).split('\n')[0]; return; }
+  } catch (e) { skip = '无头 Chrome 起不来（先 beiming setup）：' + String(e.message).split('\n')[0]; return; }
   // 软件渲染（CI 的 SwiftShader、没有显卡的 Linux）：大画幅的用例按比例缩小尺寸，时限放宽
   const probe = await browser.newPage();
   const gpu = await probe.evaluate(() => { const g = document.createElement('canvas').getContext('webgl2'), e = g && g.getExtension('WEBGL_debug_renderer_info'); return e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)) : ''; });

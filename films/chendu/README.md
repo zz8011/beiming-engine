@@ -8,10 +8,10 @@
 - `tools/compare.mjs`：两边逐帧对拍（页面无损截图对离屏帧，msaa 0）
 
 ```sh
-npm run film -- check films/chendu
-npm run film -- stills films/chendu
+beiming film check films/chendu
+beiming film stills films/chendu
 node films/chendu/tools/compare.mjs --frames 0,40,71,72,90,96,120,150,191
-npm run offscreen -- render films/chendu/offscreen.mjs --out films/chendu/out/offscreen.mp4 --frames 0:192 --size 1920x1080 --fps 24
+beiming offscreen render films/chendu/offscreen.mjs --out films/chendu/out/offscreen.mp4 --frames 0:192 --size 1920x1080 --fps 24
 ```
 
 与模版原样的差别：片名逐字按字形自己的墨迹外框居中（模版用 `textBaseline = 'middle'`，高低随机器的系统字体变，见 docs/offscreen/README.md 7.11）。`out/` 不提交。

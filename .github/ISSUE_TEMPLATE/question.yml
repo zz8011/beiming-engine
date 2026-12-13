@@ -1,0 +1,39 @@
+name: 提问（使用咨询）
+description: 咨询环境搭建、路线用法、出片流程或接入 AI 助手相关问题
+title: "[Question] "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前可以先看仓库里的 `docs/SETUP.md`、`docs/FAQ.md` 与 `routes/README.md`，常见配置与报错大多已有现成解法。
+
+  - type: dropdown
+    id: topic
+    attributes:
+      label: 问题分类
+      options:
+        - 环境安装与体检
+        - 路线用法与作品制作
+        - 接入 AI 助手（MCP）
+        - 引擎开发与提交规范
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 你的问题
+      description: 尽量写清你正在做什么、执行了哪条命令以及卡在什么地方
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: 已经查过的文档或试过的步骤（可选）
+      description: 说明你已经看过哪些文档或尝试过哪些命令，方便更快定位
+    validations:
+      required: false

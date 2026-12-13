@@ -1,18 +1,18 @@
 # 北冥光追路线工程手册（D · `d-pathtrace`）
 
-> 读者：维护 `engine/pathtrace/`、`tools/film/lib/pathtrace-steps.mjs` 与 D 路线护栏的工程开发者｜状态：D 路线工程实施手册｜依据：[基线决定书](../decisions/2026-11-10-industrial-baseline.md)（D04、D08、D09、D10、D13）、[2026-12-03 架构与边界决定书](../decisions/2026-12-03-architecture-and-boundaries.md)（D18 离屏宿主条款）与[2026-12-07 B 路线仓内原生运行时决定](../decisions/2026-12-07-b-route-own-runtime.md)（D21）
+> 读者：维护 `engine/pathtrace/`、`tools/film/lib/pathtrace-steps.mjs` 与 D 路线护栏的工程开发者｜状态：D 路线工程实施手册｜依据：[决定记录](../DECISIONS.md)（D04、D08、D09、D10、D13、D18 离屏宿主条款、D21）
 
 做作品请直接读 **[D 路线手册](../../routes/d-pathtrace/README.md)**（新建、三道闸、目录、工艺与常见坑都在那里）。本页记录 D 路线（**北冥光追 · 物理路径追踪**）的引擎分层、外部运行时版本锁、打包与探测协议、去字对照对比度测量、帧级缓存以及远程工作站协同设计。
 
 ## 1. 路线定位与合规边界（D13）
 
 - **对外品牌名**：固定为 **北冥光追 · 物理路径追踪**（`id: "d"`，`slug: "d-pathtrace"`，`backend: "pathtrace"`），产品与路线名不带 `RTX`，也不用上游项目名 `ThreeRT` 命名目录、文件、脚本或环境变量（遵守 D04，`UPSTREAM_NAME_RE = /raea|vork|threert/i` 由机器检查阻断）。
-- **底层开源许可**：调用第三方原生路径追踪运行时 `ThreeRT`（`meshy-dev/ThreeRT`，**MIT 许可**，2026 Meshy LLC；可选启用 Intel Open Image Denoise `Apache-2.0` 降噪库，授权登记见 [register.md](../rights/register.md) R15），成片与管线可全商业使用；按 D10 存储分层与源码边界，主仓不提交运行时二进制与 `OIDN` 动态库，D 路线的两个目录（`engine/pathtrace/`、`routes/d-pathtrace/`）内不放 `.rs` / `.wesl` / `.wgsl` / `Cargo.toml` 文件，由 `tools/repo-check/rules/route-d/runtime-and-template.mjs` 与 `comp.fsl-boundary` 把关；核心帧源的源码边界见[核心帧源的源码边界](../decisions/2026-11-23-core-source-boundary.md)（D14）。
-- **与 B 路线及离屏宿主的关系**：依据[决定书 D21](../decisions/2026-12-07-b-route-own-runtime.md)（取代 D18 的 B 路线迁出条款），B 路线（北冥原生 · BNE）继续保留在主仓内并由仓内 `packages/raea/` 源码构建；离屏宿主（Node + Dawn / WebGPU，D12 / D18）继续定位为核心光栅路线与页面作品通用离屏宿主并由主仓库全权维护；需要硬件全局光照、面光源软阴影、拉丝金属镜面反射或体积烟火奇观的旧链作品走 D 路线。
+- **底层开源许可**：调用第三方原生路径追踪运行时 `ThreeRT`（`meshy-dev/ThreeRT`，**MIT 许可**，2026 Meshy LLC；可选启用 Intel Open Image Denoise `Apache-2.0` 降噪库，授权登记见 [register.md](../rights/register.md) R15），成片与管线可全商业使用；按 D10 存储分层与源码边界，主仓不提交运行时二进制与 `OIDN` 动态库，D 路线的两个目录（`engine/pathtrace/`、`routes/d-pathtrace/`）内不放 `.rs` / `.wesl` / `.wgsl` / `Cargo.toml` 文件，由 `tools/repo-check/rules/route-d/runtime-and-template.mjs` 与 `comp.fsl-boundary` 把关；核心帧源的源码边界见[核心帧源的源码边界](../DECISIONS.md#D14)（D14）。
+- **与 B 路线及离屏宿主的关系**：依据[决定记录 D21](../DECISIONS.md#D21)（取代 D18 的 B 路线迁出条款），B 路线（北冥原生 · BNE）继续保留在主仓内并由仓内 `packages/raea/` 源码构建；离屏宿主（Node + Dawn / WebGPU，D12 / D18）继续定位为核心光栅路线与页面作品通用离屏宿主并由主仓库全权维护；需要硬件全局光照、面光源软阴影、拉丝金属镜面反射或体积烟火奇观的旧链作品走 D 路线。
 
 ## 2. 直通出片架构（砍掉二次翻拍）
 
-D 路线由 `tools/film/lib/pathtrace-steps.mjs` 接入统一的 `npm run film -- stills | animatic | build | render`，原生无损 8-bit BT.709 PNG 序列直通 `engine/render/lib/mux.mjs`（支持默认 `libx264` CRF 14 与 `--encoder nvenc` 硬编），省去无头浏览器二次翻拍与二次有损编码：
+D 路线由 `tools/film/lib/pathtrace-steps.mjs` 接入统一的 `beiming film stills | animatic | build | render`，原生无损 8-bit BT.709 PNG 序列直通 `engine/render/lib/mux.mjs`（支持默认 `libx264` CRF 14 与 `--encoder nvenc` 硬编），省去无头浏览器二次翻拍与二次有损编码：
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ flowchart LR
 ### 3.4 帧级缓存与远程工作站协同
 
 - **热进程 JSONL 渲染**：`pathtrace` 步骤启动单个常驻 `threert-render serve --presets <presetsDir>` 进程，经标准输入逐行喂入帧作业 JSON，避免逐帧冷启动 Vulkan / Metal 设备与重编着色器。
-- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。修改单个镜头的 `shotSpp` 或局部重渲（`npm run film -- render films/<名> --shot S02`）时，其余镜头直接硬链接命中缓存。
+- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。修改单个镜头的 `shotSpp` 或局部重渲（`beiming film render films/<名> --shot S02`）时，其余镜头直接硬链接命中缓存。
 - **本机与远程 5090 分工**：日常在开发机独显上跑 `stills` 与 `animatic` 过前两道闸；高采样全片或 4K 交付通过 [`tools/remote/cli.mjs`](../../tools/remote/README.md) 按提交哈希派发到远程工作站隔离工作树执行，校验哈希后拉回本地 `films/<名>/out/`。
 
 ## 4. 工程改动的自检清单
@@ -80,8 +80,8 @@ flowchart LR
 node tools/run-tests.mjs --only production,cli,film,env,pathtrace,governance,qa
 npm run check:repo
 npm run comp:scan && npm run comp:rights
-npm run env:doctor -- --route d
+beiming doctor --route d
 node tests/ci/smoke-render.mjs --only d-render --golden off
 ```
 
-在有硬件 GPU 的机器上补跑端到端冒烟：`npm run new -- d pt-smoke --title 光追冒烟` → `stills` → `animatic` → `build`，核对两次 `--no-cache` 的帧哈希逐帧一致，验证完毕后清理临时 `films/pt-smoke/` 目录。
+在有硬件 GPU 的机器上补跑端到端冒烟：`beiming new d pt-smoke --title 光追冒烟` → `stills` → `animatic` → `build`，核对两次 `--no-cache` 的帧哈希逐帧一致，验证完毕后清理临时 `films/pt-smoke/` 目录。

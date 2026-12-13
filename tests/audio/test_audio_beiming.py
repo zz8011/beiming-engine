@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""《北冥》声音构建的门禁与金标准（npm run audio:build → python audio/build.py）。
+"""《北冥》声音构建的门禁与金标准（beiming audio build → python audio/build.py）。
 
 在只含声音链路的临时树里跑（tests/audio/_audiotest.py 的 sound_tree），不碰仓库的 out/ 与 audio/check/：
   · 默认构建（配乐读定稿缓存）通过门禁，audio/check/qa.json 是附录 C8 的结构；--json 时 stdout 只有一个信封；

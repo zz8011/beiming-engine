@@ -395,7 +395,7 @@ test('验证命令默认拒收量化盒子，显式放行后通过', async () =>
 });
 
 test('重导出渡船与鲲，核对位置、蒙皮和命令行扩展放行', {
-  skip: !browserOk && '没有可用的无头浏览器（npm run setup）', timeout: 300000,
+  skip: !browserOk && '没有可用的无头浏览器（beiming setup）', timeout: 300000,
 }, async t => {
   const { exportModels } = await import('../../engine/native/bridge/export.mjs');
   const film = JSON.parse(await readFile(join(example, 'film.json'), 'utf8'));

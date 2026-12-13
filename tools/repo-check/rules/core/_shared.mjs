@@ -16,7 +16,7 @@ export function entryDocs(ctx) {
 export const isArchive = rel => rel.startsWith('cases/vendor/') || rel.startsWith('cases/source/');
 
 /** 讨论命名口径本身的文件（决定书会原样引用要废除的说法），术语类规则跳过。 */
-export const isDecisionDoc = rel => rel.startsWith('docs/decisions/');
+export const isDecisionDoc = rel => rel === 'docs/DECISIONS.md';
 
 export const registryOf = ctx => ctx.registry.registry;
 

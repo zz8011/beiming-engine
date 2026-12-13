@@ -774,7 +774,7 @@ export async function resolveThreeLicense(installRoot, json) {
 async function pack(root) {
   // 字幕改了、旧子集缺字时打包会成功、演示却在启动时报缺字：先用字体子集同一套核对拦下
   const stale=checkExisting(path.join(root,'fonts'),plan(loadLock(),readFilm(root).fam));
-  if (stale.length) throw new CliError('contract.font',`字体子集过期：${stale.join('；')}`,`先跑 npm run fonts:subset -- ${path.relative(process.cwd(),root)||'.'}`);
+  if (stale.length) throw new CliError('contract.font',`字体子集过期：${stale.join('；')}`,`先跑 beiming fonts subset ${path.relative(process.cwd(),root)||'.'}`);
   const finalDir=path.join(root,'out/standalone');
   // 先打到候选目录，全部检查通过才替换正式成品，失败时上一版可交付的 HTML 和报告都不动
   const outDir=path.join(root,'out/standalone.tmp');

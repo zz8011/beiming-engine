@@ -1,6 +1,6 @@
 # 离屏出片（offscreen）：设计与实测记录
 
-读者｜做引擎工程、要把新作品改到离屏出片的人与 agent　状态｜M1–M7 已完成（2026-11-18）：同源跨端底座与交互式 WebGPU 审片工作台、`new-film --backend webgpu`（A/C 免浏览器全链路出片）、GPU 侧 YUV420p 加速（1080p 并发 136 fps）、异构并发调度 `batch`、免浏览器 QA 与分层风格化 `tsl/layers.js` 均已完备　依据｜[决定书 D12](../decisions/2026-11-10-industrial-baseline.md)
+读者｜做引擎工程、要把新作品改到离屏出片的人与 agent　状态｜M1–M7 已完成（2026-11-18）：同源跨端底座与交互式 WebGPU 审片工作台、`new-film --backend webgpu`（A/C 免浏览器全链路出片）、GPU 侧 YUV420p 加速（1080p 并发 136 fps）、异构并发调度 `batch`、免浏览器 QA 与分层风格化 `tsl/layers.js` 均已完备　依据｜[决定记录 D12](../DECISIONS.md#D12)
 
 **一句话**：A、C 的新作品用 three.js r187 的 WebGPURenderer 与 TSL 写成**作品模块**；同一份模块在 Chrome 的 WebGPU 里预览，在 Node + Dawn 里离屏出片，出片不经过浏览器。旧作品与 86 式风格库照旧走页面渲染器（`engine/render`）。
 
@@ -86,7 +86,7 @@ three 只在 `requestAnimationFrame` 回调里推进节点帧号，场景 pass �
 
 ## 5. 与现有链路的关系
 
-- 路线仍是 A、B、C 三条（D12）。`routes/routes.json` 的 `renderers` 已登记第三项 `offscreen`，A、C 的 `backends` 已加入 `webgpu`、`renderer` 已加入 `offscreen`；作品 `film.json` 写 `"backend": "webgpu"` 时，`npm run film -- build|animatic` 默认走 `offscreen`（仍可用 `--renderer page` 切回页面渲染器）。
+- 路线仍是 A、B、C 三条（D12）。`routes/routes.json` 的 `renderers` 已登记第三项 `offscreen`，A、C 的 `backends` 已加入 `webgpu`、`renderer` 已加入 `offscreen`；作品 `film.json` 写 `"backend": "webgpu"` 时，`beiming film build|animatic` 默认走 `offscreen`（仍可用 `--renderer page` 切回页面渲染器）。
 - 「原生」在仓库里专指 B 路线与 RAEA（`backend: native`、`engine/native/`）；离屏出片不叫原生。
 - 机器 QA 的文字检查靠探 Canvas 2D 的 `fillText`，WebGPU 画的字查不到；接进出片链时，作品要照页面约定给出 `TEXTS`。
 
@@ -311,7 +311,7 @@ M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头�
 ### 7.13 后期全特性收口、静帧闭环、C 路线适配与《化鹏闪羽》验证（M5）
 
 - **纸纹进阶与后期调试视图**（`tsl/paper.js`、`tsl/compose.js`、`tsl/debug.js`、`tsl/look.js`）：补齐图片纸纹 `scaleMode: 'refHeight'`（面积加权取样）、`paperAnchor` 锚点跟移与 `canvasPaper` 每帧贴图，以及全部 8 种 `DEBUG_VIEWS`（`id`、`depth`、`edge`、`line`、`bloom`、`paper`、`kuwahara`、`scene`）；对 WebGL 版对拍最大差 ≤ 1 级，变异全拦下。
-- **离屏静帧、探测与 `film` 全命令闭环**（`engine/offscreen/cli.mjs`、`tools/film/`）：`offscreen` 新增无损静帧子命令 `stills`（纯 Node zlib 编码 PNG，不依赖 FFmpeg）与只读契约探测 `probe`；`npm run film -- check|stills|render|animatic|build` 全链路支持 `--renderer offscreen` 与纯 `backend: "webgpu"`（无 `index.html`）作品。`render` / `stills` / `batch` 均支持 `--usage <文件>`、`BEIMING_USAGE_RECEIPT` 与 `--json` 信封 `data.cost` 按全仓库同一口径报告显卡秒（流水线在途不翻倍、`stateKey` 复用不计，异步读回报错立即冻结、唤醒挂起编码写入并停止提交后续帧；`batch` 必须 `await` 全部异步 `dispose()` 清理完成并核验结果后才写定稿，清理失败标 `cleanup-failed` 并保留 `partialCost`；`--usage` 写盘前规范化路径并强制仅允许新建非源码/非媒体路径或覆盖已核验计量 JSON，指向源码、输出产物、事件、批次清单或任意非计量文件一律退出码 2 报错 `usage.usage-path-conflict` 且零写入；收到 SIGINT / SIGTERM 或 IPC `{ type: 'stop' }` 同步冻结并在清理完成后写 `final: true` 定稿且在信号信封里带回 `data.cost` / `data.costGap`；接入常驻守护进程 `--daemon` 时无法确认真实显卡秒，定稿标 `unmetered`、省略 `data.cost` 并带 `data.costGap: "offscreen-daemon"`）。
+- **离屏静帧、探测与 `film` 全命令闭环**（`engine/offscreen/cli.mjs`、`tools/film/`）：`offscreen` 新增无损静帧子命令 `stills`（纯 Node zlib 编码 PNG，不依赖 FFmpeg）与只读契约探测 `probe`；`beiming film check|stills|render|animatic|build` 全链路支持 `--renderer offscreen` 与纯 `backend: "webgpu"`（无 `index.html`）作品。`render` / `stills` / `batch` 均支持 `--usage <文件>`、`BEIMING_USAGE_RECEIPT` 与 `--json` 信封 `data.cost` 按全仓库同一口径报告显卡秒（流水线在途不翻倍、`stateKey` 复用不计，异步读回报错立即冻结、唤醒挂起编码写入并停止提交后续帧；`batch` 必须 `await` 全部异步 `dispose()` 清理完成并核验结果后才写定稿，清理失败标 `cleanup-failed` 并保留 `partialCost`；`--usage` 写盘前规范化路径并强制仅允许新建非源码/非媒体路径或覆盖已核验计量 JSON，指向源码、输出产物、事件、批次清单或任意非计量文件一律退出码 2 报错 `usage.usage-path-conflict` 且零写入；收到 SIGINT / SIGTERM 或 IPC `{ type: 'stop' }` 同步冻结并在清理完成后写 `final: true` 定稿且在信号信封里带回 `data.cost` / `data.costGap`；接入常驻守护进程 `--daemon` 时无法确认真实显卡秒，定稿标 `unmetered`、省略 `data.cost` 并带 `data.costGap: "offscreen-daemon"`）。
 - **C 路线（86 式）离屏宿主适配**（`engine/offscreen/c2d.mjs`）：`registerCanvasFonts` 按需注册分片 woff2 毛笔字体，`createCanvasFilm` 打通 `@napi-rs/canvas`、`engine/paint/canvas.js`（`canvasFor`）与 Dawn WebGPU 纸纹/暗角/颗粒后期及 `TEXTS` 导出。
 - **复杂主角片《化鹏闪羽》双实现验证**（工作区 `films/peng-glint`，实施计划见 [plan-m5.md](plan-m5.md)）：不改 `src/` 与页面 `world.js`，经 `mirrorObject` + TSL 映射 `kun_peng` 七种矿物色材质（体鳞、丹凤眼、长须、火焰鳍、多层实例化羽片、翅肉瓣、凤尾翎）、羽根铰链波、微面法线瓣 HDR 闪光、流萤落羽与海面日轮。`film check` 页面与离屏双路通过；关键帧（`0, 58, 66, 72, 120`，两边 `msaa = 4`）对 WebGL 页面 PSNR 36.6–41.9 dB（残差主要来自 400+ 重叠实例化羽片的 4× MSAA 采样位置）；1920×1080 · 144 帧全 GPU `film build --renderer offscreen --encoder nvenc` 离屏渲染 + 编码仅 **5.90 秒（稳态 28.9 fps，快于实时）**，机器 QA 门 **37/37 全过（注意 0 项）**。
 
@@ -328,7 +328,7 @@ M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头�
 
 - **同源跨端运行时与真实作品同源化**（`engine/offscreen/io.mjs`、`film.mjs`、`c2d.mjs`、`paper.mjs`、`tsl/plates.js`，实施计划见 [plan-m7.md](plan-m7.md)）：新增零顶层 `node:*` 静态导入的 `io.mjs`（Node 走 `process.getBuiltinModule` + `@napi-rs/canvas`，浏览器走 `fetch` + `<canvas>` + `FontFace` + `DecompressionStream`），消除真实 A/C 作品模块在浏览器侧的 `node:*` 解析阻断。《晨渡》（`films/chendu/offscreen.mjs`）与工作区《化鹏闪羽》（`films/peng-glint/offscreen.mjs`）均已改为真同源模块：Node + Dawn 端关键帧哈希与改前逐字节一致；在 Chrome WebGPU 与 Node + Dawn 之间实测对拍（`msaa=0, notext=1`），《晨渡》四帧 PSNR **62.77–66.33 dB**、差 5 级以上像素 **0.018–0.034%**（全部过 M1 门），《化鹏闪羽》两帧**逐字节相同**。
 - **WebGPU 交互式审片工作台**（`engine/offscreen/preview.js`、`lab/offscreen/index.html`、`tools/offscreen/compare.mjs`）：`preview.js` 补齐 `await mod.build({ ..., query })`；沿用离屏 sRGB `RenderTarget` + 2D 显示画布呈现（避免 Linux Chromium Vulkan `OpaqueFD` 交换链外部内存尺寸不匹配错误，显示像素与 `renderFrame` 逐字节一致）；`lab/offscreen/index.html` 补齐 `three` importmap、自动探测同目录 `film.json`（带入片名、帧率、总帧数、镜头切点与事件刻度），提供实时 `fps` 播控、逐帧/切镜跳转、单镜循环及 8 种后期调试视图切换；`compare.mjs` 新增 `--query`。
-- **一等公民 `--backend webgpu` 新片脚手架与全链路免浏览器预检**（`tools/lib/webgpu-scaffold.mjs`、`tools/new-film.mjs`、`tools/film/commands/new.mjs`、`tools/film/lib/session.mjs`）：不触碰受金标准保护的路线模版，`npm run new -- <a|c> <名字> --backend webgpu`（或 `npm run film -- new <a|c> <名字> --backend webgpu`）直接生成可同时在 Chrome WebGPU 预览与 Node + Dawn 出片的同源新片；补齐 `canvas.mjs` 的 `Path2D`/`ImageData` 全局注入、`offscreen probe --events-out` 的 `{ dur, ev }` 契约对齐及离屏出片预检免 `browser` 要求。A、C 路线新建 `webgpu` 作品在无浏览器环境下 `new` → `check` → `stills` → `build`（含 `mix`、`cuecheck` 与 38 项机器 QA）全链路通过。
+- **一等公民 `--backend webgpu` 新片脚手架与全链路免浏览器预检**（`tools/lib/webgpu-scaffold.mjs`、`tools/new-film.mjs`、`tools/film/commands/new.mjs`、`tools/film/lib/session.mjs`）：不触碰受金标准保护的路线模版，`beiming new <a|c> <名字> --backend webgpu`（或 `beiming film new <a|c> <名字> --backend webgpu`）直接生成可同时在 Chrome WebGPU 预览与 Node + Dawn 出片的同源新片；补齐 `canvas.mjs` 的 `Path2D`/`ImageData` 全局注入、`offscreen probe --events-out` 的 `{ dur, ev }` 契约对齐及离屏出片预检免 `browser` 要求。A、C 路线新建 `webgpu` 作品在无浏览器环境下 `new` → `check` → `stills` → `build`（含 `mix`、`cuecheck` 与 38 项机器 QA）全链路通过。
 - **分层风格化 TSL 离屏化**（`engine/offscreen/tsl/layers.js`）：严守 D03 / D12 / `rt-boundary.md`（纯自写宽松许可代码，不依赖 `engine/native/` 与外部专有渲染器），对照 `engine/look/layers.js` 实现同源 8/16 位 PNG 解码、`loadLayers` 与 `createLayerLook`（4 邻域 ID 轮廓 + `1/z` 二阶差分折痕 + 法线夹角内线、圆头笔域扭曲抖动、保色相色阶量化、Kuwahara、纸纹及 5 种视图 + `split`）。对 WebGL 版逐视图对拍：`color` / `ids` 逐字节相同，`edge` 最大差 1，`toon` PSNR **63.84 dB**（最大差 1），`final` PSNR **61.31 dB**（最大差 2、大差像素 0），`split` PSNR **64.10 dB**（最大差 2、大差像素 0）。
 
 ### 7.17 瓶颈剖析与 Kuwahara 展开（M7 之后）
@@ -440,20 +440,20 @@ M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头�
 ### 7.16 快速复查
 
 ```sh
-npm run film -- new a my-dawn --title 破晓 --backend webgpu
-npm run film -- new c my-ink --title 云山 --backend webgpu
-npm run offscreen -- render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink.mp4 --frames 0:192 --size 1920x1080 --mode fast
-npm run offscreen -- stills tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/stills --frames 0,48,96 --size 1920x1080
-npm run offscreen -- probe tests/offscreen/fixtures/demo-ink.mjs
-npm run offscreen -- profile films/chendu/offscreen.mjs --frames 0,48,90 --size 3840x2160
-npm run offscreen -- batch films/chendu/offscreen.mjs tests/offscreen/fixtures/demo-ink.mjs --out-dir out/offscreen/batch --frames 0:48 --mode fast
+beiming film new a my-dawn --title 破晓 --backend webgpu
+beiming film new c my-ink --title 云山 --backend webgpu
+beiming offscreen render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink.mp4 --frames 0:192 --size 1920x1080 --mode fast
+beiming offscreen stills tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/stills --frames 0,48,96 --size 1920x1080
+beiming offscreen probe tests/offscreen/fixtures/demo-ink.mjs
+beiming offscreen profile films/chendu/offscreen.mjs --frames 0,48,90 --size 3840x2160
+beiming offscreen batch films/chendu/offscreen.mjs tests/offscreen/fixtures/demo-ink.mjs --out-dir out/offscreen/batch --frames 0:48 --mode fast
 npm run offscreen:compare -- films/chendu/offscreen.mjs --frames 0,48,72,90 --size 960x540 --query "msaa=0&notext=1"
 npm run offscreen:bench -- tests/offscreen/fixtures/demo-ink.mjs --films 1,2,4,8 --frames 192 --size 1920x1080 --encode --encoder nvenc --pix-fmt yuv420p
 npm run offscreen:farm -- render tests/offscreen/fixtures/demo-ink.mjs --out out/offscreen/ink-farm.mp4 --frames 0:192 --slots 2
 npm run determinism -- films/chendu --renderer offscreen --size 320x180 --seams
 npm run lookdev:sweep -- films/chendu --renderer offscreen --t 1.5 --look vignette=0,0.35 --query msaa=0
-npm run qa -- texts --film films/chendu --offscreen
-npm run film -- build films/chendu --renderer offscreen --mode fast
+beiming qa texts --film films/chendu --offscreen
+beiming film build films/chendu --renderer offscreen --mode fast
 ```
 
 只执行仓库内受信作品模块，不是任意代码沙箱；以后对外服务必须加独立的任务参数校验与执行隔离。上述命令输出技术实验结果，不表示已通过 `film --final` 或用户交付认可。

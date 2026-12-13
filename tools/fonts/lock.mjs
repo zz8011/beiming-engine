@@ -94,19 +94,19 @@ export const licenseText = (f, { root = ROOT } = {}) => fs.readFileSync(path.joi
 
 const FT_PROBE = 'import fontTools, fontTools.subset, fontTools.varLib.instancer, brotli; print(fontTools.version)';
 
-// 缺 fontTools 时的下一步：仓库锁文件已经收了 fonttools 就是 npm run setup；还没收（加固过渡期）就给出装进 .venv 的命令
+// 缺 fontTools 时的下一步：仓库锁文件已经收了 fonttools 就是 beiming setup；还没收（加固过渡期）就给出装进 .venv 的命令
 export function fontToolsHint(root = ROOT) {
-  let locked = false;
+  let locked;
   try { locked = /^fonttools==/m.test(fs.readFileSync(path.join(root, 'requirements.lock'), 'utf8')); } catch { locked = false; }
   return locked
-    ? '在仓库根目录运行 npm run setup（按 requirements.lock 装好 fonttools、brotli）；或设 BEIMING_PYTHON（也可加 --python）指向已装好它们的 Python 3.12'
-    : '仓库的 requirements.lock 还没收 fonttools：先 npm run setup 建好 .venv，再 uv pip install --python .venv "fonttools>=4.60,<5" "brotli>=1.1,<2"（没有 uv 时 node tools/env/py.mjs -m pip install …）；或设 BEIMING_PYTHON 指向已装好它们的 Python 3.12';
+    ? '在仓库根目录运行 beiming setup（按 requirements.lock 装好 fonttools、brotli）；或设 BEIMING_PYTHON（也可加 --python）指向已装好它们的 Python 3.12'
+    : '仓库的 requirements.lock 还没收 fonttools：先 beiming setup 建好 .venv，再 uv pip install --python .venv "fonttools>=4.60,<5" "brotli>=1.1,<2"（没有 uv 时 node tools/env/py.mjs -m pip install …）；或设 BEIMING_PYTHON 指向已装好它们的 Python 3.12';
 }
 
 export async function findFontPython({ python = null, env = process.env } = {}) {
   const e = python ? { ...env, BEIMING_PYTHON: python } : env;
   const py = await resolvePython({ env: e, want: '3.12' });
-  if (!py.ok) throw new CliError('env.python-missing', `找不到可用的 Python：${py.error}`, py.hint || '在仓库根目录运行 npm run setup，或设 BEIMING_PYTHON 指向装了 fonttools 与 brotli 的解释器');
+  if (!py.ok) throw new CliError('env.python-missing', `找不到可用的 Python：${py.error}`, py.hint || '在仓库根目录运行 beiming setup，或设 BEIMING_PYTHON 指向装了 fonttools 与 brotli 的解释器');
   const runEnv = pythonEnv(e);
   const r = spawnSync(py.cmd, [...py.args, '-c', FT_PROBE], { encoding: 'utf8', env: runEnv, timeout: 60_000, windowsHide: true });
   if (r.error || r.status !== 0) {

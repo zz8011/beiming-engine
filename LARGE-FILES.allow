@@ -1,4 +1,4 @@
-# 北冥仓库 · 允许入库的大文件（超过 5 MiB）白名单。依据：docs/decisions/2026-11-10-industrial-baseline.md D10。
+# 北冥仓库 · 允许入库的大文件（超过 5 MiB）白名单。依据：docs/DECISIONS.md#D10。
 # 只列 D10 生效时已经在库里的文件。新的大文件不进 git：底板、采样、母版放 Release 或对象存储，仓库只存清单（地址、sha256、大小、许可、来源）；渲染产物永不入库。
 # 格式：sha256  字节数  路径（相对仓库根，用 / 分隔）。替换已列文件后运行 node tools/env/large-files.mjs --update 刷新哈希；这个命令不会添加新条目。
 # 检查：node tools/env/large-files.mjs（repo-check 的 env.large-files 规则做同样的判定）。

@@ -67,14 +67,14 @@ export async function runQa({ master, film, filmFile = null, profile, runDir, ex
     res = await exec(process.execPath, args, { cwd: ROOT, label: 'QA（tools/qa/cli.mjs report）', timeoutSec, stallSec: 900, logFile: path.join(runDir, 'logs', 'qa.log'), quiet: true, okCodes: [0, 2, 3, 4] });
   } catch (e) {
     if (e instanceof FilmError && e.exitCode === EXIT.TIMEOUT) throw e;
-    throw new FilmError(EXIT.RUN, 'qa-crashed', `机器 QA 门运行失败：${e.message}`, `完整输出见 ${rel(path.join(runDir, 'logs', 'qa.log'))}；修好后 npm run film -- qa ${film.relDir} 补跑`);
+    throw new FilmError(EXIT.RUN, 'qa-crashed', `机器 QA 门运行失败：${e.message}`, `完整输出见 ${rel(path.join(runDir, 'logs', 'qa.log'))}；修好后 beiming film qa ${film.relDir} 补跑`);
   }
   const out = parseOut(res.stdout);
   const err = out?.error ? `${out.error.message}${out.error.hint ? `（${out.error.hint}）` : ''}` : lastLine(res.stderr);
   if (res.code === 2 && out?.error?.code === 'usage.bad-geometry') return { status: 'failed', reason: 'qa-geometry-invalid', message: `QA 不通过：${err}`, failed: [], exitCode: 2 };
   if (res.code === 2) return { status: 'not-run', reason: 'qa-usage-mismatch', message: `QA 不接受编排器给的参数（退出码 2）：${err}`, exitCode: 2 };
   if (res.code === 3) {
-    throw new FilmError(EXIT.ENV, 'qa-env', `机器 QA 门缺环境（退出码 3）：${err}`, `按提示补齐后补跑：npm run film -- qa ${film.relDir}；体检：npm run env:doctor`);
+    throw new FilmError(EXIT.ENV, 'qa-env', `机器 QA 门缺环境（退出码 3）：${err}`, `按提示补齐后补跑：beiming film qa ${film.relDir}；体检：beiming doctor`);
   }
   const report = isReport(out?.result) ? out.result : isReport(out) ? out : null;
   const qaDir = path.join(runDir, 'qa');

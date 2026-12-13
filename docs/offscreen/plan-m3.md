@@ -16,7 +16,7 @@
 | 远山、晨雾、前景三张程序化贴图 | `canvasLayer`（DOM 画布） | Node 里的 Canvas 2D |
 | 片名题字与副标题（字体子集、逐字洇开） | `title.js` + 影片外壳的 2D 显示层 | Node 里的 Canvas 2D + 字体注册；显示层合成 |
 | 两个镜头、切点、`mixLook`、`TEXTS(t)` 给 QA | `engine/stage/film.js` + 页面约定 | 离屏的影片外壳；文字框导出给 QA |
-| 闸门、机器 QA、网页版 | `npm run film` 出片链 | 出片链能选离屏后端 |
+| 闸门、机器 QA、网页版 | `beiming film` 出片链 | 出片链能选离屏后端 |
 
 **不用改的**：`engine/form`（造型）、`engine/stage/camera.js`（构图与投影）、`engine/core`。已验证（2026-11-18）：r170 造型函数产出的几何按属性拷进 r187 的 `BufferGeometry` 即可用（自定义属性 `aRock` 也在）；相机工具直接操作 r187 相机结果正确。所以离屏侧只换着色层。
 
@@ -60,9 +60,9 @@
 
 > **影片外壳已完成**（2026-11-18）：`engine/offscreen/film.mjs`（选镜头、局部帧号、设计尺寸、文字规范化复用 `engine/stage/film.js` 的纯函数；显示层按 sRGB 数值叠在后期之后）。**出片链接入的做法**：机器 QA 里和页面有关的几项（文字、底板露边）本来就在 Chrome 里开作品页面采样，与成片由哪条链渲出无关；双实现的作品两样都有，所以只把 `video` 这一步换成 `engine/offscreen/cli.mjs render` 渲作品的离屏入口（产物仍是 `work/video.mp4`），声音、封装、网页版、QA 不动。改出片工具要跑 agent 验收。
 
-> **出片链接入已完成**（2026-11-18）：`npm run film -- build|animatic <作品> --renderer offscreen [--encoder x264|nvenc]`；作品模块的 `build` 收 `query`（离屏 CLI 的 `--query`，出片链原样转来）。《晨渡》离屏工作版与终渲整条链均跑通：机器 QA 门 38 项通过、注意 2 项（切点检出 0、边缘线候选 11），页面版同一部片也是这 2 项（候选 10），是作品本身的，不是离屏带来的；两个成片 PSNR 平均 43.7 dB（两边 msaa 4、各自 H.264）。评测题库与判定器回归（`eval:bank`、`eval:selftest`、`test:eval` 155/155）全部通过；正式 LLM agent dogfood 基线按 `evals/results/README.md` 在 G1 门之后统一记录。
+> **出片链接入已完成**（2026-11-18）：`beiming film build|animatic <作品> --renderer offscreen [--encoder x264|nvenc]`；作品模块的 `build` 收 `query`（离屏 CLI 的 `--query`，出片链原样转来）。《晨渡》离屏工作版与终渲整条链均跑通：机器 QA 门 38 项通过、注意 2 项（切点检出 0、边缘线候选 11），页面版同一部片也是这 2 项（候选 10），是作品本身的，不是离屏带来的；两个成片 PSNR 平均 43.7 dB（两边 msaa 4、各自 H.264）。评测题库与判定器回归（`eval:bank`、`eval:selftest`、`test:eval` 155/155）全部通过；正式 LLM agent dogfood 基线按 `evals/results/README.md` 在 G1 门之后统一记录。
 - `engine/offscreen/film.mjs`：读 `film.json` 的镜头表，按帧选镜头、`update(t, f, ctx)`、每镜 `look(t)`；导出每帧的 `TEXTS` 给 QA。
-- `npm run film -- build <作品> --renderer offscreen`（或作品描述里声明）：闸门、机器 QA、网页版照走现有链路。具体接法先读 `tools/film/` 与 `engine/render/` 再定，改出片工具要跑 agent 验收（AGENTS.md「治理改动」）。
+- `beiming film build <作品> --renderer offscreen`（或作品描述里声明）：闸门、机器 QA、网页版照走现有链路。具体接法先读 `tools/film/` 与 `engine/render/` 再定，改出片工具要跑 agent 验收（AGENTS.md「治理改动」）。
 
 ### T6 验收片：模版的双实现版
 

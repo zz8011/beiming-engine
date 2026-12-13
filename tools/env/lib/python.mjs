@@ -4,7 +4,7 @@
 //   1. BEIMING_PYTHON   正式名
 //   2. BEIMING_PY       别名（C 路线 build.mjs 沿用）
 //   3. PYTHON           旧写法（sh 入口、B 路线 prepare 沿用；node-gyp 也读它，所以排在仓库专用名之后）
-//   4. <仓库>/.venv     npm run setup 建的虚拟环境（POSIX: .venv/bin/python；Windows: .venv\Scripts\python.exe）；
+//   4. <仓库>/.venv     beiming setup 建的虚拟环境（POSIX: .venv/bin/python；Windows: .venv\Scripts\python.exe）；
 //                       若在 git 关联工作树（worktree）且本目录无 .venv，继承主工作树的 .venv
 //   5. python3 → python → py -3.12 → py -3（系统解释器，多半缺依赖，doctor 会指出）
 //
@@ -122,14 +122,14 @@ export async function resolvePython({ env = process.env, root = ROOT, platform =
     }
     if (c.explicit) {
       const venvHint = c.source === '.venv'
-        ? '仓库里的 .venv 坏了（常见原因：建它的 Python 被删或升级）。删掉 .venv 后重跑 npm run setup'
+        ? '仓库里的 .venv 坏了（常见原因：建它的 Python 被删或升级）。删掉 .venv 后重跑 beiming setup'
         : `${c.source} 指向的解释器不可用：改成能运行的 Python ${want || '3.12'} 的完整路径，或取消这个变量（让工具用 .venv）`;
       result = { ok: false, source: c.source, tried, error: `${c.source}=${c.cmd} 无法使用：${p.error}`, hint: venvHint };
       break;
     }
   }
   if (!result) {
-    result = { ok: false, tried, error: '没有找到可用的 Python 解释器', hint: '在仓库根目录运行 npm run setup（会用 uv 或 Python 3.12 建 .venv）；只想指定已有解释器时设 BEIMING_PYTHON=<完整路径>' };
+    result = { ok: false, tried, error: '没有找到可用的 Python 解释器', hint: '在仓库根目录运行 beiming setup（会用 uv 或 Python 3.12 建 .venv）；只想指定已有解释器时设 BEIMING_PYTHON=<完整路径>' };
   }
   if (probe === probePython) cache.set(key, result);
   return result;

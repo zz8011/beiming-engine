@@ -119,7 +119,7 @@ export async function writeRecord(film, record) {
   const pf = await resolveFilm(L, film);
   const v = validateReview(record, { film: pf });
   const errs = v.diagnostics.filter(d => d.level === 'error');
-  if (errs.length) throw new FilmError(EXIT.CONTRACT, 'review-invalid', `审片记录不合格，没有写入：${errs.map(d => d.message).join('；')}`, errs.find(d => d.hint)?.hint || '按 npm run film -- review --help 的写法补全');
+  if (errs.length) throw new FilmError(EXIT.CONTRACT, 'review-invalid', `审片记录不合格，没有写入：${errs.map(d => d.message).join('；')}`, errs.find(d => d.hint)?.hint || '按 beiming film review --help 的写法补全');
   const r = writeReview(film.dir, record);
   return rel(r.path);
 }
@@ -162,11 +162,11 @@ export function assertFinalAllowed(film, status, { deliveryMode = 'automatic' } 
   }).join('；');
   const d = film.relDir;
   const first = blockers[0];
-  const make = first === 'look' ? `npm run film -- stills ${d}` : `npm run film -- animatic ${d}`;
+  const make = first === 'look' ? `beiming film stills ${d}` : `beiming film animatic ${d}`;
   throw new FilmError(EXIT.CONTRACT, 'gate-blocked', `拒绝终渲：${desc}`,
-    `按顺序过闸：先 ${make}，把产物给用户看，用户认可后按原话记录 npm run film -- review approve ${first} ${d} --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` +
+    `按顺序过闸：先 ${make}，把产物给用户看，用户认可后按原话记录 beiming film review approve ${first} ${d} --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` +
     `${blockers.length > 1 ? `，再过 ${blockers.slice(1).join('、')}` : ''}；` +
-    `用户明确说不用看时记豁免：npm run film -- review waive ${blockers.join(',')} ${d} --reason "<理由>" --quote "<用户原话>" --source "<出处>"。agent 不得自己批准，也不得替用户写原话`);
+    `用户明确说不用看时记豁免：beiming film review waive ${blockers.join(',')} ${d} --reason "<理由>" --quote "<用户原话>" --source "<出处>"。agent 不得自己批准，也不得替用户写原话`);
 }
 
 /** --source 的文字 → { kind, ref, at }。kind 缺省 session；at 缺省是录入时间（用户刚在会话里说的）。 */

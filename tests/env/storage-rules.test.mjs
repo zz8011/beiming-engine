@@ -226,7 +226,7 @@ test('dualShellFindings：设变量的 bash 块要紧挨一个 powershell 块（
   assert.equal(dualShellFindings('d.md', ps + bashSet).length, 0);
   assert.equal(dualShellFindings('d.md', bashSet + '正文\n```bash\nls\n```\n' + ps).length, 1);
   assert.equal(dualShellFindings('d.md', '```bash\nBEIMING_ANGLE=vulkan node x.mjs\n```\n').length, 1);
-  assert.equal(dualShellFindings('d.md', '```bash\nnpm run setup\n```\n').length, 0);
+  assert.equal(dualShellFindings('d.md', '```bash\nbeiming setup\n```\n').length, 0);
 });
 
 test('pyViaNode：每一段开头的 python / python3 都换成 node tools/env/py.mjs', () => {

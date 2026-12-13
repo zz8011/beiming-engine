@@ -27,7 +27,7 @@ const DEFAULT_WORKBENCH_DIR = fileURLToPath(new URL('./workbench', import.meta.u
 // 没有装入实现的试渲与 run 动作必须明确失败：占位成功会让调用方以为已经出了画面或成片。
 const unwired = (what, optName, at) => attachEnvelope(new CoreError({
   code: 'ENV_BACKEND_MISSING', path: at, received: null, expected: `启动控制面时传入 ${optName}`,
-  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。带渲染的入口是 beiming mcp connect；按目录出片的入口是 npm run film -- build films/<名字>。`,
+  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。带渲染的入口是 beiming mcp connect；按目录出片的入口是 beiming film build films/<名字>。`,
 }));
 
 async function readJsonBody(req, res, limit) {

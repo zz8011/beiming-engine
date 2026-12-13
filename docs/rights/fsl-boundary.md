@@ -1,6 +1,6 @@
 # B 路线原生运行时的源码、构建与目录边界（北冥原生 · BNE）
 
-读者｜做 B 路线、`engine/native/`、`examples/raea/`、`packages/raea/` 的人与 agent　状态｜已由 D21 修订（2026-12-07）　依据｜[2026-12-07 · B 路线仓内原生运行时与构建锁决定](../decisions/2026-12-07-b-route-own-runtime.md)（D21，取代 D03 中 B 路线运行时不随仓库分发与不搬入源码的对应限制，并取代 D18 的 B 路线迁出条款）
+读者｜做 B 路线、`engine/native/`、`examples/raea/`、`packages/raea/` 的人与 agent　状态｜已由 D21 修订（2026-12-07）　依据｜[2026-12-07 · B 路线仓内原生运行时与构建锁决定](../DECISIONS.md#D21)（D21，取代 D03 中 B 路线运行时不随仓库分发与不搬入源码的对应限制，并取代 D18 的 B 路线迁出条款）
 
 **一句话**：B 路线（北冥原生 · BNE）的原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），由 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `RAEA_BIN` 指向，`engine/native/runtime.lock.json` 通过 `sourceTree` git 树哈希锁定源码树与已构建二进制的一致性。
 

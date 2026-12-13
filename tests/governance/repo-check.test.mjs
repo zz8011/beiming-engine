@@ -27,20 +27,22 @@ function cleanRepo() {
   const w = (rel, text) => { const f = path.join(dir, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
   const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/routes.json'), 'utf8'));
   w('routes/routes.json', `${JSON.stringify(reg, null, 2)}\n`);
-  w('package.json', `${JSON.stringify({ name: 'fixture', private: true, type: 'module', scripts: { new: 'node tools/new-film.mjs', 'check:repo': 'node tools/repo-check.mjs' } }, null, 2)}\n`);
-  w('tools/new-film.mjs', '// 夹具占位：新建作品\n');
+  w('package.json', `${JSON.stringify({ name: 'fixture', private: true, type: 'module', scripts: { cli: 'node tools/cli.mjs', 'check:repo': 'node tools/repo-check.mjs' } }, null, 2)}\n`);
+  w(['tools', 'cli.mjs'].join('/'), "// 夹具占位：统一入口的子命令表\nexport const COMMANDS = { doctor: { file: 'x.mjs', doc: '体检' }, audio: { doc: '声音', group: { sfx: { file: 'y.mjs', doc: '音效' } } } };\n");
+  w('docs/CLI.md', '# 命令\n\n## 9. 命令清单\n\n### 9.1 `beiming` 子命令\n\n| 子命令 | 入口 |\n|---|---|\n| `beiming doctor` | `x.mjs` |\n| `beiming audio sfx` | `y.mjs` |\n\n### 9.2 npm 脚本\n\n`package.json` 的 2 个脚本：\n\n| 分组 | 数量 | 常用入口 |\n|---|---|---|\n| 1. 全部 | 2 | `cli` |\n');
   w('tools/repo-check.mjs', '// 夹具占位：仓库规范检查\n');
   for (const r of Object.values(reg.renderers)) {
     if (/\.(mjs|js)$/.test(r.entry)) w(r.entry, `// 夹具占位：${r.title}\nexport {};\n`);
     else w(`${r.entry}/page.mjs`, `// 夹具占位：${r.title}\nexport {};\n`);
   }
   for (const r of reg.routes) {
-    const body = SECTIONS.map(s => (s === '最快上手' ? `## ${s}\n\n\`\`\`sh\nnpm run new -- ${r.id} my-film --title 试映\n\`\`\`\n` : `## ${s}\n\n夹具内容。\n`)).join('\n');
+    const body = SECTIONS.map(s => (s === '最快上手' ? `## ${s}\n\n\`\`\`sh\nbeiming new ${r.id} my-film --title 试映\n\`\`\`\n` : `## ${s}\n\n夹具内容。\n`)).join('\n');
     w(r.manual, `# ${r.label}\n\n${body}`);
     w(`${r.template}/film.json`, `${JSON.stringify({ route: r.id, title: '{{TITLE}}', dur: 3, fps: 24, size: [1920, 1080] }, null, 2)}\n`);
     w(`${r.template}/README.md`, `# {{TITLE}}\n\n夹具模版：${r.label}，复制到 films/{{NAME}}/。\n`);
   }
   w('routes/README.md', `# 三条路线 · 总指引\n\n## 选路线\n\n| 需求 | 路线 |\n|---|---|\n${reg.routes.map(r => `| ${r.chooseWhen} | [${r.label}](${r.slug}/README.md) |`).join('\n')}\n`);
+  w('docs/DECISIONS.md', '# 决定记录\n\n## 愿景\n\n夹具愿景。\n\n## 交给模型自己定的事\n\n- 局部实现。\n\n## 架构规矩\n\n<a id="D01"></a>\n### D01 · 夹具规矩\n\n- **决定**：夹具决定。\n- **原因**：夹具原因。\n- **由哪个检查守着**：`core.decisions`（`node tools/repo-check.mjs --only core.decisions`）。\n- **何时重审**：夹具需求变化时。\n\n## 已废止的\n\n- 无。\n');
   w('AGENTS.md', '# 夹具仓库入口\n\n先读[三条路线总指引](routes/README.md)。\n');
   w('CLAUDE.md', '@AGENTS.md\n');
   return dir;

@@ -15,7 +15,7 @@ export const listManagedEntries = () => [...managedPids.values()];
 export const listManagedPids = () => [...managedPids.keys()];
 export const onManagedPidChange = (fn) => { pidListeners.add(fn); return () => { pidListeners.delete(fn); }; };
 
-const PLAYWRIGHT_HINT = '在仓库根运行 npm ci（或 npm run setup），装好锁定版本的 npm 依赖与 headless shell';
+const PLAYWRIGHT_HINT = '在仓库根运行 npm ci（或 beiming setup），装好锁定版本的 npm 依赖与 headless shell';
 const missingPlaywright = e => e?.code === 'ERR_MODULE_NOT_FOUND' || e?.code === 'MODULE_NOT_FOUND';
 
 async function chromiumLib() {
@@ -180,7 +180,7 @@ export async function launchBrowser({ angle, handleSignals = false, executablePa
   const launchOpts = { headless, executablePath, args: baseArgs, handleSIGINT: handleSignals, handleSIGTERM: handleSignals, handleSIGHUP: handleSignals };
   const wrapErr = (e) => {
     const first = String(e?.message ?? e).split('\n').find(l => l.trim()) ?? '', missing = /Executable doesn't exist|ENOENT|not found/i.test(String(e?.message));
-    return new RenderError('env.browser-launch', `无头浏览器起不来：${first}`, { hint: missing ? (executablePath ? `BEIMING_CHROME=${executablePath} 指向的文件不存在` : '运行 npm run setup 安装 Playwright 自带的 chromium-headless-shell（版本与 package.json 锁定的 playwright-core 一致）') : '检查 BEIMING_CHROME 与显卡驱动；node tools/rtx/gpucheck.mjs 可逐个后端试' });
+    return new RenderError('env.browser-launch', `无头浏览器起不来：${first}`, { hint: missing ? (executablePath ? `BEIMING_CHROME=${executablePath} 指向的文件不存在` : '运行 beiming setup 安装 Playwright 自带的 chromium-headless-shell（版本与 package.json 锁定的 playwright-core 一致）') : '检查 BEIMING_CHROME 与显卡驱动；node tools/rtx/gpucheck.mjs 可逐个后端试' });
   };
   const launchPatched = typeof chromium.launch === 'function' && (typeof chromium.launchServer !== 'function' || chromium.launch !== Object.getPrototypeOf(chromium)?.launch);
   if (launchPatched) {

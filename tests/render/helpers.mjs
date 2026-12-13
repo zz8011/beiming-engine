@@ -12,7 +12,7 @@ export const FIX = 'tests/render/fixtures';
 export const posix = process.platform !== 'win32';
 const has = cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore' }).status === 0;
 /** 整组跳过的原因（false = 不跳过） */
-export const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+export const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 export const tmp = (prefix = 'beiming-render-') => mkdtempSync(join(tmpdir(), prefix));
 export const segs = dir => (existsSync(dir) ? readdirSync(dir).filter(n => n.startsWith('.segs-') || n.endsWith('.lock') || n.includes('.partial')) : []);
@@ -61,7 +61,7 @@ export function run(script, args, { env = {}, timeout = 30000, onStart, cwd = RO
         if (!err && out) for (const k of parseDescendants(p.pid, out)) seen.add(k);
       });
     }, 100) : null;
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出 */ } }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }, timeout);
     onStart?.(p, () => descendants(p.pid));
     p.on('exit', async (code, signal) => {
       exited = true;
@@ -70,7 +70,7 @@ export function run(script, args, { env = {}, timeout = 30000, onStart, cwd = RO
       const ms = Date.now() - t0;
       let leftovers = [];
       for (let i = 0; i < 30; i++) { leftovers = [...seen].filter(alive); if (!leftovers.length) break; await new Promise(r => setTimeout(r, 100)); }
-      for (const k of leftovers) { try { process.kill(k, 'SIGKILL'); } catch { /* 已退出 */ } }
+      for (const k of leftovers) { try { process.kill(k, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }
       resolve({ code, signal, stdout, stderr, log: stdout + stderr, ms, leftovers });
     });
   });

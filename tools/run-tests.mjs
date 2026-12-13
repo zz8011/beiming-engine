@@ -421,7 +421,7 @@ export function resolvePython(root = ROOT, override = null, { env = process.env,
     if (c.explicit) {
       resolvePython.lastError = `${c.source}=${c.cmd} 无法使用：${p.error}`;
       resolvePython.lastHint = c.source === '.venv'
-        ? '仓库里的 .venv 坏了（常见原因：建它的 Python 被删或升级）。删掉 .venv 后重跑 npm run setup'
+        ? '仓库里的 .venv 坏了（常见原因：建它的 Python 被删或升级）。删掉 .venv 后重跑 beiming setup'
         : `${c.source} 指向的解释器不可用：改成能运行的 Python 3.12 的完整路径，或取消这个变量（让工具用 .venv）`;
       break;
     }
@@ -458,7 +458,7 @@ function browserProbe(root, { env = process.env, platform = process.platform } =
   });
   return hs.installed
     ? { ok: true, detail: `chromium-headless-shell r${hs.revision}` }
-    : { ok: false, detail: `没装 playwright-core 的 chromium-headless-shell（${hs.reason}；运行 npm run setup 或 npx playwright-core install chromium-headless-shell）` };
+    : { ok: false, detail: `没装 playwright-core 的 chromium-headless-shell（${hs.reason}；运行 beiming setup 或 npx playwright-core install chromium-headless-shell）` };
 }
 
 function probeFfmpegBinSync(bin, { env = process.env, platform = process.platform } = {}) {
@@ -1598,7 +1598,7 @@ export async function main(argv = process.argv.slice(2)) {
       s.status = 'env';
       s.skipReason = s.kind === 'node'
         ? `缺 npm 依赖 ${s.missingDeps.join('、')}：在仓库根目录运行 npm ci（按 package-lock.json 安装）`
-        : `Python 解释器 ${ctx.python()?.label}（${ctx.python()?.version}）缺 ${s.missingDeps.join('、')}：运行 npm run setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
+        : `Python 解释器 ${ctx.python()?.label}（${ctx.python()?.version}）缺 ${s.missingDeps.join('、')}：运行 beiming setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
     }
     if (r.leaked) warnings.push(`${s.id} 结束后进程组里还有残留进程（已强制结束）：检查测试里启动的浏览器、服务器、子进程有没有关闭`);
     if (s.status !== 'pass' && opts.bail) stop = true;

@@ -24,7 +24,7 @@ def _pil():
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError as e:
-        raise ImportError('scope 示波图绘图需要 Pillow（pip install pillow，或 npm run setup 建仓库 .venv）；'
+        raise ImportError('scope 示波图绘图需要 Pillow（pip install pillow，或 beiming setup 建仓库 .venv）；'
                           '核心音频合成与测量不需要它') from e
     return Image, ImageDraw, ImageFont
 

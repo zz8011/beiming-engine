@@ -1,10 +1,10 @@
 # B · 北冥原生 · BNE 路线手册
 
-终渲默认自动交付模式：`npm run film -- build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
 
 ## 这条路线是什么
 
-**北冥原生 · BNE**（Beiming Native Edition，北冥原生版）是本仓库的通用原生渲染路线，定位 **render anything**：作品写成一个 TSX 编排文件，由原生 GPU 运行时逐帧、确定性地渲出来；程序化造型、外部模型、绘画底板、视频、A / C 路线的页面作品都能进同一个原生场景，不必套北冥画风。依据[2026-12-07 B 路线仓内原生运行时与构建锁决定](../../docs/decisions/2026-12-07-b-route-own-runtime.md)（D21，取代 D18 的 B 路线迁出条款与 D03 对应限制），B 路线保留在本仓库内，原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `RAEA_BIN` 指向，编译产物不提交进 git。构建与目录边界见下文「边界与常见坑」与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。
+**北冥原生 · BNE**（Beiming Native Edition，北冥原生版）是本仓库的通用原生渲染路线，定位 **render anything**：作品写成一个 TSX 编排文件，由原生 GPU 运行时逐帧、确定性地渲出来；程序化造型、外部模型、绘画底板、视频、A / C 路线的页面作品都能进同一个原生场景，不必套北冥画风。依据[决定记录 D21](../../docs/DECISIONS.md#D21)（取代 D18 的 B 路线迁出条款与 D03 对应限制），B 路线保留在本仓库内，原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并由 `RAEA_BIN` 指向，编译产物不提交进 git。构建与目录边界见下文「边界与常见坑」与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)。
 
 - **执行面**：React/TypeScript 编排（TSX 统一 `import … from 'beiming-raea'`）→ Rust 引擎（三维走 Bevy，页面层走原生排版）→ GPU 合成 → 编码。画面只由帧号决定（`useCurrentFrame()`），同一帧重渲在可复现误差内一致。
 - **仓库里的部分**：`packages/raea/`（仓内原生运行时与 SDK 源码）、`engine/native/`（TSX 组件库 + 准备阶段工具 + 资产桥 + 交付 + 构建锁脚本）、`engine/render/native.mjs`（唯一出片入口）、`routes/b-native/template/`（最小作品模版）、`routes/b-native/recipes/`（四类画面配方样张）、`examples/raea/`（《北冥》10 秒例片；目录名保留兼容）。
@@ -16,7 +16,7 @@
 在仓库根目录（需要 Cargo 与 Bun 1.4 或更新版本；macOS 第一次构建前先运行一次 `xcodebuild -downloadComponent MetalToolchain`，Xcode 26 默认不带 Metal 工具链；macOS / Linux 用 export，Windows PowerShell 用 `$env:RAEA_BIN = '…'`；不需要 Git Bash）：
 
 ```sh
-npm run setup                                         # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
+beiming setup                                         # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
 node engine/native/runtime.mjs build                  # 从仓内 packages/raea/ 构建运行时到仓外缓存并暂存 SDK，打印 RAEA_BIN 应设的值
 export RAEA_BIN=/absolute/path/to/bin/beiming-raea
 
@@ -65,7 +65,7 @@ films/<名字>/
 
 ## 契约
 
-- **film.json** 由 `npm run new` 生成 v2，`npm run film -- check` 要求 v2。出片流程使用通过检查的作品描述。已有 v1 作品先执行 `node engine/production/film.js upgrade <作品目录> --write`，按提示补齐字段。直接运行原生渲染器时仍可读取 v1 的 `dur`、`fps` 和 `size`，帧数为 `round(dur × fps)`。v2 以 `output.{profile,width,height,fps,frameCount}` 为准（见加固计划附录 C6）。尺寸为 ≥ 16 的偶数。直接渲染时若未声明档位，按尺寸和帧率推断，对不上则提示使用自定义档。v2 留下的 `dur`、`fps`、`size` 兼容镜像必须与 `output` 一致，否则退出 4。
+- **film.json** 由 `beiming new` 生成 v2，`beiming film check` 要求 v2。出片流程使用通过检查的作品描述。已有 v1 作品先执行 `node engine/production/film.js upgrade <作品目录> --write`，按提示补齐字段。直接运行原生渲染器时仍可读取 v1 的 `dur`、`fps` 和 `size`，帧数为 `round(dur × fps)`。v2 以 `output.{profile,width,height,fps,frameCount}` 为准（见加固计划附录 C6）。尺寸为 ≥ 16 的偶数。直接渲染时若未声明档位，按尺寸和帧率推断，对不上则提示使用自定义档。v2 留下的 `dur`、`fps`、`size` 兼容镜像必须与 `output` 一致，否则退出 4。
 - **film.tsx**：`registerRoot` 一个 `Composition`，宽高帧率帧数从 film.json 读（模版直接 `import film from './film.json'`），`id` 只用字母、数字、连字符。画面只读 `useCurrentFrame()`；不用 `useState`、计时器、`Date.now`、无种子随机。
 - **import**：`film.tsx` 用 `import … from '../../engine/native/index.ts'` 取通用件（作品放在仓库内两级深的目录）；作品目录里的其他模块只能 import 作品目录里的文件；组件库不 import three 或 Node 模块。
 - **素材路径**：`staticFile('x')` = 作品 `media/x`；`ShaderMesh` 的纹理写 `'media/x.png'`。渲染入口按 film.json 与源码里的字面量逐个检查素材，并核对 `media/prepared.json` 的 sha256（prepare 之后被改过 → exit 4）。
@@ -126,7 +126,7 @@ films/<名字>/
 
 ## 边界与常见坑
 
-- **仓内源码与构建产物边界（决定 D21，全文见 [docs/decisions/2026-12-07-b-route-own-runtime.md](../../docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)）**：B 路线保留在主仓内，原生运行时源码位于 `packages/raea/`（`beiming-raea`），由 `engine/native/runtime.lock.json` 锁定 `packages/raea` 的 git 树哈希（`sourceTree`）。agent 遵守以下五条：
+- **仓内源码与构建产物边界（决定 D21，全文见 [docs/DECISIONS.md#D21](../../docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](../../docs/rights/fsl-boundary.md)）**：B 路线保留在主仓内，原生运行时源码位于 `packages/raea/`（`beiming-raea`），由 `engine/native/runtime.lock.json` 锁定 `packages/raea` 的 git 树哈希（`sourceTree`）。agent 遵守以下五条：
   1. 通过 `node engine/native/runtime.mjs build` 将 `packages/raea/` 构建到仓库外缓存目录（`<缓存>/beiming/raea/<sourceTree>/<平台>/`），并用 `RAEA_BIN` 指向其中的 `bin/beiming-raea`；绝不把编译产物、动态库、`target/` 或 `node_modules` 提交进 git。
   2. `packages/raea/` 的 SDK 依赖仅由 `build` 在仓外暂存副本 `share/beiming_raea/sdk/` 内按 `bun.lock` 原样安装（`bun install --frozen-lockfile`，锁对不上就失败），不在仓内 `packages/raea/` 运行 `bun install`。
   3. `engine/native/`、`routes/b-native/`、`examples/raea/` 保持纯 TS / JS / Python 编排与资产桥代码，不放 `.rs` / `.wesl` / `.wgsl` 文件；TSX 作品与组件库统一 `import … from 'beiming-raea'`（及 `'beiming-raea/*'`）。

@@ -1522,7 +1522,7 @@ test('没有装入渲染实现时，HTTP 的 /probe 与 /run 返回 503 ENV_BACK
   assert.equal(probe.body.ok, false);
   assert.equal(probe.body.error.code, 'ENV_BACKEND_MISSING');
   assert.match(probe.body.error.message, /probeRenderer/);
-  assert.match(probe.body.error.message, /npm run film -- build/);
+  assert.match(probe.body.error.message, /beiming film build/);
 
   for (const action of ['render', 'verify', 'deliver']) {
     const run = await reqJson(baseUrl, 'POST', '/v1/films/f_unwired/run', { action, wait: 0 });

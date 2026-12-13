@@ -4,7 +4,7 @@
 
 ## 登记口径
 
-- **用户声明**（2026-11-10）：「上海美术电影制片厂相关 IP、乐奇相关客户材料与参考图已获授权」。记录于 docs/decisions/2026-11-10-industrial-baseline.md 的 D02（不下线、不改写历史、在 docs/rights/ 登记）。
+- **用户声明**（2026-11-10）：「上海美术电影制片厂相关 IP、乐奇相关客户材料与参考图已获授权」。记录于 docs/DECISIONS.md#D02 的 D02（不下线、不改写历史、在 docs/rights/ 登记）。
 - 字段写「待补」表示用户还没有提供，**不推断、不编造**；合同与授权书正文不进仓库，只登记存放位置。
 - 「仓库内自述」是历史文件自己写的口径，只作线索，不等于授权范围；与授权范围冲突时以书面授权为准，书面授权补齐前按更严的口径执行。
 - **授权不等于可以复用**：登记在册的第三方与客户素材只用于登记所列的作品；要用到新作品、模版、作品站新页面或其他对外物料，先在本册对应条目写明授权范围覆盖该用途，否则不用。
@@ -27,7 +27,7 @@
 | R10 | 上游开源快照与随库字体：LemoLab、肖雄 XIAOXIONG、Poly Haven、three.js、OFL 字体 | LemoLab；肖雄 XIAOXIONG；Poly Haven；three.js authors；各字体的版权人（见 REUSE.toml） | 同权利方（公开许可） | lemo-opuscar：代码与文档 MIT，例片与静帧 CC BY 4.0；sy-style-100：MIT；Poly Haven：CC0；three.js：MIT；字体：SIL OFL 1.1 | 公开许可，无期限 | 标准 SPDX 许可全文在 LICENSES/，第三方带署名原文在 docs/rights/third-party-notices/；逐路径对照在 REUSE.toml | 公开许可，按许可义务使用 | — |
 | R11 | 公有领域与开放数据的图像、影像与数据（NASA、美国国会图书馆、USGS、NOAA、Wikimedia 公有领域图、Natural Earth 等） | 各素材来源（见各案例 CREDITS） | 公有领域或 CC0 / PDDL 等开放许可 | 按各自许可；公有领域无署名义务，案例 CREDITS 里的署名是致谢。另：大量风格案例用到 CC0 采样（VSCO 2 CE、VCSL、FreePats 的 CC0 部分），CC0 无署名义务，不逐案登记 | 公开许可，无期限 | 各案例 CREDITS 记录的来源链接 | 公开许可，按许可义务使用 | 17 |
 | R12 | 《北冥》样片与本项目自有影像（底板、样片、展示图、作品站画面） | 待补（根 LICENSE 与 REUSE.toml 暂写「北冥引擎 Beiming Engine」，这是项目名，不是法律主体） | 不适用（自有作品）；如属委托作品，委托方与权利约定待补 | 保留所有权利（LICENSES/LicenseRef-AllRightsReserved.txt） | 待补 | 待补（若《北冥》属于乐奇项目的委托作品，合同中的权利约定存放位置） | 本项目作品，权利主体待补 | — |
-| R13 | B 路线仓内源码运行时 beiming-raea（packages/raea/，编译产物不入仓） | 2024-2026 beiming（仓内运行时子树 packages/raea/；vendored crate 原权利人见各子目录 LICENSE*） | 按 REUSE.toml 与 LICENSES/LicenseRef-beiming-source-available.txt 标注；vendored crate 保留各自原有许可文件 | 按 2026-12-07 决定 D21（取代 D03 关于 B 路线不搬入源码的限制与 D18 关于 B 路线迁出为独立外部插件壳的条款），B 路线运行时源码位于仓内 packages/raea/，构建产物（bin/beiming-raea、动态库与 staged SDK）落仓库外缓存目录且不提交进 git | 以仓库 REUSE.toml、packages/raea/ 各子目录原有许可文件与 D21 决定为准 | REUSE.toml、LICENSES/LicenseRef-beiming-source-available.txt 与 docs/decisions/2026-12-07-b-route-own-runtime.md | 公开许可，按许可义务使用 | — |
+| R13 | B 路线仓内源码运行时 beiming-raea（packages/raea/，编译产物不入仓） | 2024-2026 beiming（仓内运行时子树 packages/raea/；vendored crate 原权利人见各子目录 LICENSE*） | 按 REUSE.toml 与 LICENSES/LicenseRef-beiming-source-available.txt 标注；vendored crate 保留各自原有许可文件 | 按 2026-12-07 决定 D21（取代 D03 关于 B 路线不搬入源码的限制与 D18 关于 B 路线迁出为独立外部插件壳的条款），B 路线运行时源码位于仓内 packages/raea/，构建产物（bin/beiming-raea、动态库与 staged SDK）落仓库外缓存目录且不提交进 git | 以仓库 REUSE.toml、packages/raea/ 各子目录原有许可文件与 D21 决定为准 | REUSE.toml、LICENSES/LicenseRef-beiming-source-available.txt 与 docs/DECISIONS.md#D21 | 公开许可，按许可义务使用 | — |
 | R14 | 上游光追渲染器 vork（B 路线光追外部后端 rt 调用，不随仓库分发，实验阶段） | Nullframe, Inc.（上游仓库 voyager-so/vork 的版权人） | 同权利方（按其公开的预览许可） | vork Preview License（自定义许可，不是开源许可）：允许任何用途的使用、自用修改、原样分发未改动的副本；未经书面许可不得出售、出租、再许可、分发改动过的版本，不得做成他人提交场景或任务来渲染的托管服务；对用它做出的场景、代码与媒体不主张权利 | 许可只覆盖 0.5.1 这一版；以后的版本可以改用别的条款（含收费），已取得版本的权利不因此收回 | 公开许可，以发行包里的 LICENSE 为准；条款没有单列的情形（例如复制代码片段进 MIT 仓库）是否允许：待补（需向上游书面确认或取得法律意见） | 公开许可，按许可义务使用 | — |
 | R15 | 上游路径追踪运行时 ThreeRT（D 路线 · 北冥光追 · 物理路径追踪调用，运行时二进制不入 git 仓库） | Meshy LLC（上游仓库 meshy-dev/ThreeRT 的版权人，2026） | 同权利方（按 MIT 公开开源许可） | MIT 许可：允许商业与非商业使用、复制、修改、合并、发布与分发，须在软件副本或重要部分保留版权与许可声明；若外部运行包启用 --features oidn，动态链接的 Intel Open Image Denoise 按 Apache-2.0 履行许可与 NOTICE 义务 | 公开开源许可，无期限 | 公开许可，以上游固定提交（记录于 engine/pathtrace/runtime.lock.json）的 MIT LICENSE 与仓库 LICENSES/MIT.txt 为准 | 公开许可，按许可义务使用 | — |
 | R16 | 通用 BYO 商用/本地音效库接入框架（音频本体与私有索引均不入仓） | 各 BYO 音效库对应版权方（例如 BOOM Library GbR、SoundMorph Sound Libraries Inc.、Pro Sound Effects, Inc. 或使用者自有/CC0 库） | 由使用者按各自商用/CC0 许可在本地配置声明（白名单：cc0 / byo-commercial / owner-confirmed / procedural-generated / mit / apache-2.0） | 仅允许在制作机本地或内网共享盘只读挂载并建立本机 FTS5 索引用于成片混音（同步权/机械权以对应库 EULA 为准）；禁止将第三方音频本体、私有静态索引或派生回放素材库提交进公仓或对外再分发 | 依各 BYO 音效库书面 EULA 为准 | 各 BYO 商用库的购买凭证与官方 EULA 由使用者自行留存归档（不提交进仓库） | 用户声明已获授权，书面证据待补 | — |
@@ -46,7 +46,7 @@
 - **书面证据存放位置**：待补
 - **状态**：用户声明已获授权，书面证据待补；这些素材在公开 Release、作品站和仓库海报里分发；书面授权的范围是否覆盖公开分发待用户确认
 - **证据位置**：
-  - 用户声明：docs/decisions/2026-11-10-industrial-baseline.md D02
+  - 用户声明：docs/DECISIONS.md#D02 D02
   - IP 图来源：cases/source/keynote-shared/制作规范.md:100（上影元官网 sfi-sh.com，经 PPT《上美影IP全景》整理后超分）
   - 权利方自述：cases/source/keynote-B-kaitou/CREDITS:7、cases/source/keynote-seg1-kaijuan/CREDITS:6
   - 豹变参考静帧（水墨、装饰、奇谭三版，均为上美影作品）：cases/source/local-baobian-film/films/A_shuimo/STYLE.md:1、B_zhuangshi/STYLE.md:1、C_qitan/STYLE.md:1
@@ -84,7 +84,7 @@
 - **书面证据存放位置**：待补
 - **状态**：用户声明已获授权，书面证据待补；作品站把这批片子作为作品展示；是否经过品牌方终审、可否公开展示待用户确认
 - **证据位置**：
-  - 用户声明：docs/decisions/2026-11-10-industrial-baseline.md D02
+  - 用户声明：docs/DECISIONS.md#D02 D02
   - 客户资料转述：cases/source/ppt-understands-you/素材/ppt文本.md:18、:22
   - 品牌标识入片：cases/source/ppt-in-sight/film/build.py:831、cases/source/ppt-in-sight/tools/stills.py:342
   - 片中品牌字样：cases/source/ppt-before-sunset/film/build.py:649、cases/source/ppt-new-year-street/film/build.py:226
@@ -123,7 +123,7 @@
 - **书面证据存放位置**：待补
 - **状态**：用户声明已获授权，书面证据待补
 - **证据位置**：
-  - 用户声明：docs/decisions/2026-11-10-industrial-baseline.md D02
+  - 用户声明：docs/DECISIONS.md#D02 D02
   - 仓库内自述：cases/source/local-baobian-film/SUBAGENT_STANDARD.md:36、:39，cases/source/local-baobian-film/BRIEF.md:40
   - 派生展示：cases/source/lab-2026-11-05-nine-scenes-360/README.md:20
   - 审计记录：COMP-01 ③（公开包里 61 张不重复参考图）
@@ -417,14 +417,14 @@
 
 ## R13 B 路线仓内源码运行时 beiming-raea（packages/raea/，编译产物不入仓）
 
-- **权利方**：2024-2026 beiming（仓内运行时子树 packages/raea/；vendored crate 原权利人见各子目录 LICENSE*）（依据：REUSE.toml 的 packages/raea/** 条目与 docs/decisions/2026-12-07-b-route-own-runtime.md（D21））
+- **权利方**：2024-2026 beiming（仓内运行时子树 packages/raea/；vendored crate 原权利人见各子目录 LICENSE*）（依据：REUSE.toml 的 packages/raea/** 条目与 docs/DECISIONS.md#D21（D21））
 - **授权方**：按 REUSE.toml 与 LICENSES/LicenseRef-beiming-source-available.txt 标注；vendored crate 保留各自原有许可文件
 - **授权范围**：按 2026-12-07 决定 D21（取代 D03 关于 B 路线不搬入源码的限制与 D18 关于 B 路线迁出为独立外部插件壳的条款），B 路线运行时源码位于仓内 packages/raea/，构建产物（bin/beiming-raea、动态库与 staged SDK）落仓库外缓存目录且不提交进 git
 - **期限**：以仓库 REUSE.toml、packages/raea/ 各子目录原有许可文件与 D21 决定为准
-- **书面证据存放位置**：REUSE.toml、LICENSES/LicenseRef-beiming-source-available.txt 与 docs/decisions/2026-12-07-b-route-own-runtime.md
+- **书面证据存放位置**：REUSE.toml、LICENSES/LicenseRef-beiming-source-available.txt 与 docs/DECISIONS.md#D21
 - **状态**：公开许可，按许可义务使用；仓内源码位于 packages/raea/，通过 node engine/native/runtime.mjs build 构建到仓库外缓存目录并由 RAEA_BIN 指向；engine/native/runtime.lock.json（schemaVersion: 2）锁定 packages/raea 的 40 位 git tree 哈希
 - **证据位置**：
-  - docs/decisions/2026-12-07-b-route-own-runtime.md（D21：B 路线切换为仓内 packages/raea/ 源码构建）
+  - docs/DECISIONS.md#D21（D21：B 路线切换为仓内 packages/raea/ 源码构建）
   - REUSE.toml（packages/raea/** 条目）
   - engine/native/runtime.lock.json（schemaVersion: 2，绑定 packages/raea git tree 哈希）
   - routes/b-native/README.md（构建命令与预检约束）
@@ -457,15 +457,15 @@
 - **授权范围**：MIT 许可：允许商业与非商业使用、复制、修改、合并、发布与分发，须在软件副本或重要部分保留版权与许可声明；若外部运行包启用 --features oidn，动态链接的 Intel Open Image Denoise 按 Apache-2.0 履行许可与 NOTICE 义务
 - **期限**：公开开源许可，无期限
 - **书面证据存放位置**：公开许可，以上游固定提交（记录于 engine/pathtrace/runtime.lock.json）的 MIT LICENSE 与仓库 LICENSES/MIT.txt 为准
-- **状态**：公开许可，按许可义务使用；按 D10 与 D13 分层：D 路线的可执行文件不入 git 仓库，存放于本地缓存或由 BEIMING_PT_BIN 指向；D 路线的两个目录（engine/pathtrace/、routes/d-pathtrace/）内不放上游 Rust / WESL / WGSL 源码，仅含自有的 MIT 调用与场景封装层，成片与管线可商业使用。核心帧源的路径追踪内核从同一固定提交分叉，源码在 beiming/sources/core/path/，源码边界见 docs/decisions/2026-11-23-core-source-boundary.md（D14）
+- **状态**：公开许可，按许可义务使用；按 D10 与 D13 分层：D 路线的可执行文件不入 git 仓库，存放于本地缓存或由 BEIMING_PT_BIN 指向；D 路线的两个目录（engine/pathtrace/、routes/d-pathtrace/）内不放上游 Rust / WESL / WGSL 源码，仅含自有的 MIT 调用与场景封装层，成片与管线可商业使用。核心帧源的路径追踪内核从同一固定提交分叉，源码在 beiming/sources/core/path/，源码边界见 docs/DECISIONS.md#D14（D14）
 - **证据位置**：
-  - docs/decisions/2026-11-10-industrial-baseline.md D04、D10、D13
-  - docs/decisions/2026-11-23-core-source-boundary.md D14
+  - docs/DECISIONS.md#D04 D04、D10、D13
+  - docs/DECISIONS.md#D14 D14
   - beiming/sources/core/path/PROVENANCE.md 与 LICENSE-upstream.txt（核心帧源分叉源码的来源说明与上游许可全文）
   - engine/pathtrace/runtime.lock.json（固定 40 位提交哈希、运行包版本与各平台二进制 sha256）
   - docs/routes/pathtrace.md（直通出片架构、运行时锁与源码边界）
   - THIRD-PARTY.md 第 1 节与第 9 节
-- **义务与做法**：保留上游 MIT 版权与许可声明；主仓不提交运行时二进制与 OIDN 动态库，D 路线的两个目录内不放上游 Rust / WESL / WGSL 源码；核心帧源的源码边界见 docs/decisions/2026-11-23-core-source-boundary.md（分叉的源码随附上游许可全文与来源说明，每个源文件注明来源与改过）；若对外分发含 OIDN 的预编译运行包，随附 MIT 与 Apache-2.0 许可及 NOTICE；对外命名遵守 D04（不用上游项目名当我方产品名、路线名或目录名）
+- **义务与做法**：保留上游 MIT 版权与许可声明；主仓不提交运行时二进制与 OIDN 动态库，D 路线的两个目录内不放上游 Rust / WESL / WGSL 源码；核心帧源的源码边界见 docs/DECISIONS.md#D14（分叉的源码随附上游许可全文与来源说明，每个源文件注明来源与改过）；若对外分发含 OIDN 的预编译运行包，随附 MIT 与 Apache-2.0 许可及 NOTICE；对外命名遵守 D04（不用上游项目名当我方产品名、路线名或目录名）
 - **agent 规则**：D 路线只写调用公开接口的自有 .js / .ts 模块（自定义材质以 WGSL 字符串内联在自有模块中），不把 threert-render 二进制提交进 git，不在 engine/pathtrace/ 与 routes/d-pathtrace/ 两个目录里放 .rs / .wesl / .wgsl / Cargo.toml（route-d.runtime-and-template 把关）；核心帧源的内核源码只在 beiming/sources/core/path/ 里，改动时保留每个文件第一行的来源注释
 - **对外分发点**：D 路线的运行包不随 git 仓库分发（本机缓存 ~/.cache/beiming/pathtrace/<版本>/ 或由 BEIMING_PT_BIN 指向）；核心帧源的分叉源码随本仓库以 MIT 公开，随附上游许可全文
 - **仓库主体里的相关文件**：`routes/d-pathtrace/**`、`docs/routes/pathtrace.md`、`tools/repo-check/rules/route-d/**`、`beiming/sources/core/path/**`
@@ -568,7 +568,7 @@
 - 依据 2026-12-07 决定 D21（取代 D03 关于 B 路线不搬入源码的限制与 D18 关于 B 路线迁出为独立外部插件壳的条款），B 路线（北冥原生 · BNE）运行时源码保留在仓内 `packages/raea/`（`beiming-raea`，R13）。
 - 编译产物（`beiming-raea` 二进制、动态库与 staged SDK）由 `node engine/native/runtime.mjs build` 构建到仓库外缓存目录并用 `RAEA_BIN` 指向，不提交进 git；`engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `packages/raea` 的 40 位 git tree 哈希。
 - `packages/raea/**` 在 `REUSE.toml` 中按 `packages/forma` 先例单独标注；B 路线业务目录（`engine/native`、`routes/b-native`、`examples/raea`）不散落 `.rs` / `.wesl` / `.wgsl` 文件；命名仍遵守 D04（对外用「北冥原生 · BNE」）。
-- 全文：[2026-12-07 决定书](../decisions/2026-12-07-b-route-own-runtime.md) 与 [fsl-boundary.md](fsl-boundary.md)。
+- 全文：[2026-12-07 决定书](../DECISIONS.md#D21) 与 [fsl-boundary.md](fsl-boundary.md)。
 
 ## 怎么更新
 
