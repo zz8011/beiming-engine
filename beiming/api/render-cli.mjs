@@ -39,8 +39,10 @@ export async function runCapabilities(argv, { runtime = createV4Runtime(), out =
     if (a === '--help' || a === '-h') { out.write(`${CAPS_HELP}\n`); return 0; }
     if (a === '--json') json = true;
     else if (a === '--view' || a.startsWith('--view=')) view = a === '--view' ? argv[++i] : a.slice('--view='.length);
-    else if (a === '--data-dir') i++; // 启动时装载插件已经用过它，这里只是认得它
-    else if (a.startsWith('--data-dir=')) continue;
+    else if (a === '--data-dir' || a.startsWith('--data-dir=')) { // 启动时装载插件已经用过它，这里只核对给了值
+      const value = a === '--data-dir' ? argv[++i] : a.slice('--data-dir='.length);
+      if (!value || value.startsWith('--')) { err.write(`--data-dir 后面要跟一个目录\n${CAPS_HELP}\n`); return 2; }
+    }
     else { err.write(`不认识的参数「${a}」\n${CAPS_HELP}\n`); return 2; }
   }
   if (view !== 'router' && view !== 'full') { err.write(`--view 只能是 router 或 full，收到「${view}」\n`); return 2; }

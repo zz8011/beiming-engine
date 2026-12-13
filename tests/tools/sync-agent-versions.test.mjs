@@ -125,7 +125,8 @@ test('实仓 --help 与 --check --json 均退出 0 且验证公私技能分离',
   const env = JSON.parse(res.stdout);
   assert.equal(env.ok, true);
   assert.deepEqual(env.data.drifts, []);
-  assert.equal(env.data.anchors.packageVersion, '1.0.0');
+  // 版本号以 package.json 为准：发版会升它，写死成某个版本的话发版提交一推上主干这条就失败
+  assert.equal(env.data.anchors.packageVersion, JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version);
   assert.equal(env.data.anchors.contractVersion, 'contract/4.0');
   assert.equal(env.data.anchors.capabilitiesFormat, 'capabilities/1.0');
 

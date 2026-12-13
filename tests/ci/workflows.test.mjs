@@ -1457,9 +1457,17 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整�
   }
   assert.doesNotMatch(jobs.release, /apt-get install[^\n]*\bffmpeg\b/, '不用系统软件源里的 ffmpeg');
   // 推了发版提交、发包才失败后用 current 重跑：已切过的段不再切，没有改动不再提交；缺令牌在推送之前就停
-  assert.match(jobs.release, /if ! grep -qF "## \[\$version\]" CHANGELOG\.md; then node tests\/ci\/changelog\.mjs cut "\$version"; fi/);
+  assert.match(jobs.release, /if ! grep -q "\^## \\\[\$version\\\]" CHANGELOG\.md; then node tests\/ci\/changelog\.mjs cut "\$version"; fi/);
   assert.match(jobs.release, /if ! git diff --cached --quiet; then git commit -q -m "发布 v\$version"; fi/);
-  assert.ok(jobs.release.indexOf('缺令牌') > 0 && jobs.release.indexOf('缺令牌') < jobs.release.indexOf('git push origin HEAD:main'), '令牌要在推送之前确认');
+  const steps = jobs.release.split('\n      - ').slice(1);
+  const tokenAt = steps.findIndex(b => b.includes('缺令牌')), pushAt = steps.findIndex(b => b.includes('git push origin HEAD:main'));
+  assert.ok(tokenAt >= 0 && tokenAt < pushAt, '令牌要在推送之前确认');
+  assert.match(steps[tokenAt], /if: \$\{\{ !inputs\.dry_run \}\}/, '确认令牌这一步演练时跳过');
+  assert.match(steps[tokenAt], /exit 3/);
+  // 发版提交推上主干后主干 CI 要过：切完段之后先跑读仓库实况的两组测试；更新说明超过 Release 正文上限时在对外之前停
+  assert.match(jobs.release, /node --test tests\/ci\/changelog\.test\.mjs tests\/tools\/sync-agent-versions\.test\.mjs/);
+  const notesAt = steps.findIndex(b => b.includes('-gt 120000'));
+  assert.ok(notesAt >= 0 && notesAt < tokenAt, '更新说明长度要在推送和发包之前核对');
   // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
   for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create']) {
     const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));

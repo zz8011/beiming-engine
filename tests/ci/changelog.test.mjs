@@ -108,7 +108,8 @@ test('仓库自己的 CHANGELOG.md 合规，且有 [Unreleased] 与 [1.0.0]（�
   const r = await runNode(TOOL, ['check', '--json']);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.ok, true);
-  assert.ok(r.json.unreleasedEntries > 0);
+  // 刚发完一版时 [Unreleased] 是空的：发版提交推上主干后这条也要过（发版流水线会在切段之后跑它）
+  assert.ok(Number.isInteger(r.json.unreleasedEntries) && r.json.unreleasedEntries >= 0);
   assert.ok(r.json.versions.some(v => v.version === '1.0.0'));
   const n = await runNode(TOOL, ['notes', 'v1.0', '--json']);
   assert.equal(n.code, 0, n.stderr);

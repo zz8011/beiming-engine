@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run, which } from './proc.mjs';
+import { resolveBeimingHome } from '../../../core/foundation/config.mjs';
 import { resolvePython, pythonEnv, venvPython } from '../../../core/foundation/python.mjs';
 import { parseLock, pinsFor } from './lockfile.mjs';
 import { probeFfmpeg, missingComponents, ffmpegBins } from './ffmpeg.mjs';
@@ -817,7 +818,8 @@ export async function checkBlender(root, spec, { env = process.env, required = f
 // ── 凭据目录、环境变量取值、本机回环服务 ──
 // 凭据目录：beiming mcp connect 的常驻进程把令牌放在这里。组和其他人不许有任何权限，也不许是符号链接（会被顺着链接挪走）。
 export function checkCredentialPerms(env = process.env, { home = os.homedir(), platform = process.platform } = {}) {
-  const dir = env.BEIMING_HOME?.trim() ? path.resolve(env.BEIMING_HOME) : path.join(home, '.beiming');
+  // 相对的 BEIMING_HOME 和 beiming mcp connect、beiming plugin 同一个算法（按敲命令的目录）
+  const dir = env.BEIMING_HOME?.trim() ? resolveBeimingHome({ env }) : path.join(home, '.beiming');
   return [
     permCheck('perm.home', '凭据目录权限', dir, 0o700, platform),
     permCheck('perm.token', '令牌文件权限', path.join(dir, 'token'), 0o600, platform),

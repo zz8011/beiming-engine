@@ -101,7 +101,7 @@ jobs:
           node tools/sync-agent-versions.mjs --write
           node tests/ci/changelog.mjs collect
           # 上一次推了发版提交、发包才失败时，用 current 重跑：这一版的段已经切过，不再切
-          if ! grep -qF "## [$version]" CHANGELOG.md; then node tests/ci/changelog.mjs cut "$version"; fi
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then node tests/ci/changelog.mjs cut "$version"; fi
           node tools/pack-files.mjs
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -119,6 +119,8 @@ jobs:
           node tests/ci/changelog.mjs check
           node tools/sync-agent-versions.mjs --check
           node tools/pack-files.mjs --check
+          # 发版提交推上主干后主干的 CI 还要过：对着切完段、升完版本号的样子，先把读仓库实况的两组测试跑一遍
+          node --test tests/ci/changelog.test.mjs tests/tools/sync-agent-versions.test.mjs
       - name: 生成这一版的更新说明
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -127,6 +129,12 @@ jobs:
           footer=()
           if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
           node tests/ci/changelog.mjs notes "v$VERSION" --package package.json "${footer[@]}" --out out/release/notes.md
+          # GitHub 的 Release 正文最多 125000 个字符；超了要等发完包、建 Release 那一步才报错，所以在什么都没对外之前就停
+          chars=$(wc -m < out/release/notes.md | tr -d ' ')
+          if [ "$chars" -gt 120000 ]; then
+            echo "::error title=更新说明太长::这一版的更新说明有 $chars 个字符，Release 正文放不下；先把更新日志归并成给使用者看的一版说明（见 docs/RELEASING.md）"
+            exit 4
+          fi
           { echo; echo "#### 更新说明"; echo; cat out/release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: 打包，列出将要发布的文件与体积
         run: |

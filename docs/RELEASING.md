@@ -27,6 +27,7 @@
 3. **流水线权限**：Settings → Actions → General → Workflow permissions 允许读写（发版 job 要往 main 推发版提交、打标签、建 Release）。如果 main 开了分支保护，要允许 GitHub Actions 推送，否则「推发版提交到 main」这一步会被拒。
 4. **问题区开关**：Settings → General → Features 里把 Issues 打开，装了包的人遇到问题才有地方报。
 5. **版本号**：仓库里的版本号现在是 `1.0.0`，而 `v1.0`（更新日志里记作 `1.0.0`）已经发过，所以第一次发版要升一档，不能选 `current`。选 `prerelease` 会得到 `1.0.1-alpha.0`；想从 `1.1.0` 起预发布，就先把 `package.json` 改成 `1.1.0-alpha.0`、跑 `node tools/sync-agent-versions.mjs --write`、合进 main，再选 `current`。版本号写在 `.claude/skills/` 里的六处也会被这条同步命令改到，这个目录对 agent 是只读的，要由维护者本人执行。
+6. **更新说明的长度**：GitHub 的 Release 正文最多 125000 个字符。现在 `[Unreleased]` 攒了一千多条，直接切成一版会超出好几倍；流水线在生成更新说明后会核对长度，超了就在推送和发包之前停下（演练也会停）。第一次发版前要先把更新日志归并成给使用者看的一版说明。
 
 ## 3. 发一版要点哪几下
 
@@ -70,7 +71,7 @@ node tools/smoke-packed-packages.mjs --install
 
 - **演练失败**：什么都没对外发，按日志修好、合进 main 再演练。
 - **推发版提交之后、发包之前失败**：main 上多了一个「发布 vX」提交，但 npm 和标签都没动。修好问题后选 `current` 再跑一次即可（版本号已经升过了，不要再升一档；流水线看到更新日志里已有这一版、也没有新改动，就不再切段、不再提交，直接接着发包）。缺令牌不会走到这一步：推送之前会先确认 `NPM_TOKEN` 在。
-- **发包之后、打标签之前失败**：npm 上已经有这个版本，再跑同一个版本 npm 会拒。在本机打标签并建 Release 补上：`git tag vX && git push origin vX`，再在 Releases 页按标签建 Release，正文用 `node tests/ci/changelog.mjs notes vX --package package.json --footer docs/rights/RELEASE-FOOTER.md` 的输出；预发布版本（版本号里带 `-`）要勾上「Set as a pre-release」。
+- **发包之后、打标签之前失败**：npm 上已经有这个版本，再跑同一个版本 npm 会拒。在本机打标签并建 Release 补上：`git tag vX && git push origin vX`，再在 Releases 页按标签建 Release，正文用 `node tests/ci/changelog.mjs notes vX --package package.json` 的输出（仓库里有 `docs/rights/RELEASE-FOOTER.md` 时再加 `--footer docs/rights/RELEASE-FOOTER.md`，现在没有这个文件）；预发布版本（版本号里带 `-`）要勾上「Set as a pre-release」。
 - **发错了包**（内容不对、带了不该带的文件）：
   - 发布后 72 小时内且没人依赖时，可以 `npm unpublish beiming-engine@X`；被撤的版本号永远不能再用，下一版要换号。
   - 超过 72 小时或已有人在用：`npm deprecate beiming-engine@X "这个版本有问题，请用 Y"`，再发一个修好的新版本。

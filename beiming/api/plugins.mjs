@@ -4,7 +4,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJson } from '../../core/foundation/atomic-fs.mjs';
+import { pathToFileURL } from 'node:url';
 import { CANONICAL_BACKEND_IDS } from '../../core/backends/caps.mjs';
+import { resolveBackendAlias } from '../../core/backends/index.mjs';
 import { assertLoadablePlugin, checkManifestBackend, validatePluginManifest } from '../../core/backends/plugin-manifest.mjs';
 import { CoreError, plainRecord } from '../../core/kernel/errors.mjs';
 import { importPluginEntry, readPluginEntry } from './plugin-load.mjs';
@@ -49,9 +51,14 @@ async function writePluginsFile(home, plugins) {
 }
 
 /** 北冥自带后端的名字（不管这台机器上接没接通）插件都不能用：否则能冒充自带后端，把能力清单里那一行点亮。 */
-const reservedBackendId = (backendId) => (CANONICAL_BACKEND_IDS.includes(backendId)
-  ? `后端标识 ${backendId} 是北冥自带后端的名字，插件不能用；把清单的 backendId 改成别的 ext.<名字>（摘要锁不用变）`
-  : null);
+function reservedBackendId(backendId) {
+  // 先按后端工厂的别名表归一：ext.raea、ext.pt、ext.vork 这类是自带后端的别名，登记时会落到自带后端那一行
+  let canonical = backendId;
+  try { canonical = resolveBackendAlias(backendId); } catch { /* 名字本身不合规由清单校验报 */ }
+  if (!CANONICAL_BACKEND_IDS.includes(canonical)) return null;
+  const whose = canonical === backendId ? '是北冥自带后端的名字' : `是北冥自带后端 ${canonical} 的别名`;
+  return `后端标识 ${backendId} ${whose}，插件不能用；把清单的 backendId 改成别的 ext.<名字>（摘要锁不用变）`;
+}
 
 async function readManifest(dir) {
   let text;
@@ -103,7 +110,7 @@ export async function removePlugin(home, id) {
 const row = (rec, manifest, status, reason = null) => ({
   id: rec.id, version: manifest?.version ?? null, kind: manifest?.kind ?? null, license: manifest?.license ?? null,
   backendId: manifest?.backendId ?? null, dir: rec.dir, status, statusText: PLUGIN_STATUS[status],
-  reason: typeof reason === 'string' && rec.dir ? reason.split(rec.dir).join('<插件目录>') : reason,
+  reason: typeof reason === 'string' && rec.dir ? reason.split(pathToFileURL(rec.dir).href).join('<插件目录>').split(rec.dir).join('<插件目录>') : reason,
 });
 
 /** 一个已登记插件现在的状态（不加载入口）；available 时带上冻结的清单。 */

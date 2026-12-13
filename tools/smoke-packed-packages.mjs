@@ -625,6 +625,10 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   try { listed = JSON.parse(pluginList.stdout); } catch { /* 下面判失败 */ }
   step('beiming plugin list --json 跑完', pluginList.status === 0 && Array.isArray(listed?.data?.plugins), { exitCode: pluginList.status, stderr: pluginList.stderr.trim().slice(-300) });
 
+  // --help 在入口就返回，验不到命令自己的代码；再走一条真干活但只打印的：mcp setup 不带 --yes
+  const setup = beiming(['mcp', 'setup', 'claude']);
+  step('beiming mcp setup claude 只打印要执行的命令', setup.status === 0 && /claude mcp add .*beiming mcp connect/.test(setup.stdout), { exitCode: setup.status, stderr: setup.stderr.trim().slice(-300) });
+
   const refused = beiming(['new', 'a', 'smoke']);
   step('beiming new a smoke 被拒绝', refused.status === 3 && /仓库检出/.test(refused.stderr) && /beiming doctor/.test(refused.stderr), { exitCode: refused.status, stderr: refused.stderr.trim() });
   step('拒绝后包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), '');
