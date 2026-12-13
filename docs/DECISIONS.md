@@ -8,7 +8,7 @@
 
 ## 愿景
 
-北冥引擎（Beiming Engine）是一套**给 AI agent 与创作者使用的代码动画出片工具**：把剧本、分镜、材质与声音写进结构化代码，按统一契约确定性地渲染并封装成片。它面向需要可复现、可评审、可自动化出片的动画制作团队、开发者与 coding agent，提供四条正式渲染路线（WebGL 三渲二、北冥原生 BNE、代码动画 86 式、物理路径追踪），以及一个命令行入口 `beiming` 和一个 MCP 入口（八个工具）。北冥**不做**通用非编剪辑软件、**不做**不经质量门的黑盒生成玩具，也**不把**渲染成片、构建产物或未经授权的第三方二进制塞进源码仓库。
+北冥引擎（Beiming Engine）是一套**给 AI agent 与创作者使用的代码动画出片工具**：把剧本、分镜、材质与声音写进结构化代码，按统一契约确定性地渲染并封装成片。它面向需要可复现、可评审、可自动化出片的动画制作团队、开发者与 coding agent，提供四条正式渲染路线（WebGL 三渲二、北冥原生 BNE、代码动画 86 式、物理路径追踪），以及一个命令行入口 `beiming` 和一个 MCP 入口（八个工具）。北冥**不把**渲染成片、构建产物或未经授权的第三方二进制塞进源码仓库。
 
 ---
 
@@ -26,6 +26,8 @@
 ## 架构规矩
 
 > 改动权限：标「用户决定」或「负责人决定」的条目改动前必须先问用户/负责人；标「集成者决定」的条目可在有新证据时由集成负责人修订并记录。
+>
+> 每条的「决定」「原因」取自原决定记录；「何时重审」是收成一页时补写的提示，原记录里没有，不构成约束，约束以「决定」一栏为准。
 
 <a id="D01"></a>
 ### D01 · C 路线的定义
@@ -62,7 +64,7 @@
 <a id="D06"></a>
 ### D06 · 工程计划与作品出片编排解耦
 
-- **决定**：`docs/routes/work-plan.json` 降级为「引擎工程待办」（维护命令为 `npm run plan:check` 与 `npm run plan:next`），具体作品的出片编排完全交由各作品目录下的 `film.json` 与审片记录承担。
+- **决定**：`docs/routes/work-plan.json` 降级为「引擎工程待办」（维护命令为 `npm run plan:check` 与 `npm run plan:next`；原定 `routes:*` 别名保留一个版本，现已按期移除），具体作品的出片编排完全交由各作品目录下的 `film.json` 与审片记录承担。
 - **原因**：引擎工程排期与单部影片制作周期不同步，解耦后新建和迭代作品无需修改全局工程计划表。
 - **由哪个检查守着**：`tools/work-plan.mjs` 与 `tools/work-plan.test.mjs`（运行 `npm run plan:check`、`node --test tools/work-plan.test.mjs`），作品描述编排由 `film.loadable`、`spec.films` 守着（运行 `node tools/repo-check.mjs --only film.loadable,spec.films`）。
 - **何时重审**：彻底停用 `work-plan.json` 工程待办表，或作品契约 `film.json` 升级大版本时（集成者决定，2026-11-10）。
@@ -135,7 +137,7 @@
 ### D15 · Blender 主版本与三平台二进制哈希锁定
 
 - **决定**：三种角色（Blender 帧源 `beiming/sources/blender/`、核心对拍标准答案机、资产与场景包工具）统一锁定同一 Blender LTS 主版本与 `darwin-arm64`、`linux-x64`、`win32-x64` 三平台主可执行文件 SHA-256，锁定主版本号、4.5.x 历史参考版本与三平台摘要及修复提示均登记在 `tools/env/spec.json` 的 `blender` 段（版本号与哈希以该文件为唯一出处）。解析时显式设 `BEIMING_BLENDER` 只核对它（不回退默认路径或 `PATH`）；未设时 macOS 优先查 `/Applications/Blender.app/Contents/MacOS/Blender` 再查 `PATH`，Linux / Windows 直接查 `PATH`。未安装且未设 `BEIMING_BLENDER` 时可选模式仅报 `info`（退出码 0，不阻断 `doctor` 与 CI `env-smoke`）、强制模式 `fail`；显式路径失效或无法执行/解析一律 `fail`；版本不符、摘要不符或该平台摘要待采（`pending-capture`）绝不静默标绿（可选模式 `warn`、强制模式 `fail`，待采固定 `warn`）。CI `.github/workflows/ci.yml` 的独立 `blender` 任务用 `tools/env/fetch-blender.mjs` 核对压缩包与主程序双重 SHA-256，要求 `blender.runtime` 为 `pass`，且 `beiming/sources/blender/` 测试中未写明原因或原因不在 `tests/ci/blender-skips.mjs` 放行名单上的跳过一律判失败（`release.yml` 复用 CI 时不跑该任务）；安装包、可执行文件与动态库永不入库（D10）。
-- **原因**：2026-11-30 实机盘点发现主力开发机（macOS arm64，原 5.2.0）与 Linux RTX 5090 标准答案机（5.2.3）存在双机版本漂移，且 4.5.x 历史参考在 5090 实机装着并可核对的 4.5.16 与已无机器安装的 4.5.11 之间口径不统一；升级对齐并按官方发行包实采三平台主程序 SHA-256（5.2.0 到 5.2.3 自带 OIDN 仍是 2.5.0、仅末尾代码签名不同，四组降噪对拍已在 5.2.3 上重跑），才能确认各机安装与官方原包一致，保证跨机对拍与 CI 结论可核对。
+- **原因**：2026-11-30 实机盘点发现主力开发机（macOS arm64，原 5.2.0）与 Linux RTX 5090 标准答案机（5.2.3）存在双机版本漂移，且 4.5.x 历史参考在 5090 实机装着并可核对的 4.5.16 与已无机器安装的 4.5.11 之间口径不统一；升级对齐并按官方发行包实采三平台主程序 SHA-256（5.2.0 到 5.2.3 自带 OIDN 仍是 2.5.0、仅末尾代码签名不同，四组降噪对拍已在 5.2.3 上重跑）。
 - **由哪个检查守着**：`beiming doctor` 的 `blender.runtime` 项（运行 `beiming doctor` 或 `npm run env:doctor`）、CI `.github/workflows/ci.yml` 的 `blender` 任务（`tools/env/fetch-blender.mjs` 与 `tests/ci/blender-skips.mjs`），以及单测 `tests/env/blender-lock.test.mjs`、`tests/env/fetch-blender.test.mjs`、`tests/ci/blender-skips.test.mjs`（运行 `node --test tests/env/blender-lock.test.mjs tests/env/fetch-blender.test.mjs tests/ci/blender-skips.test.mjs`）。
 - **何时重审**：当前锁定 LTS 分支发布关键修补版，或项目升级至下一个 LTS 主版本时（用户授权、由集成负责人定，2026-12-01）。
 
@@ -190,16 +192,16 @@
 <a id="D22"></a>
 ### D22 · B 路线随产品发布与许可边界
 
-- **决定**：B 路线随产品发布。桥接代码随发行包；原生运行时源码在仓内 `packages/raea/`，按 D21 仓外构建、产物不入库。上游许可与署名义务照 `docs/rights/` 执行。
+- **决定**：B 路线可以随产品对外发布。原 D03 里没被取代的两句继续有效：入口文档写清许可边界与上游署名；若将来要商业化对外提供，先取得上游书面许可。原生运行时的源码位置与构建方式按 [D21](#D21)。
 - **原因**：负责人 2026-12-13 确认 B 路线可以对外发布；原 D03「只作内部制作层」的写法是误记。
 - **由哪个检查守着**：`route-b.no-runtime-distribution`、`route-b.runtime-lock`、`comp.fsl-boundary`、`comp.reuse`、`comp.rights-register`（运行 `node tools/repo-check.mjs --only route-b.no-runtime-distribution,route-b.runtime-lock,comp.fsl-boundary,comp.reuse,comp.rights-register`），发版打包与泄露扫描跑 `node tools/smoke-packed-packages.mjs` 与 `node beiming/kernel/guard.mjs --release-oss`。
-- **何时重审**：上游运行时许可条款变更、计划在发行包内附带预编译原生运行时，或对外提供商业托管渲染服务时（负责人决定，2026-12-13；改动前须先问负责人）。
+- **何时重审**：B 路线对外发布的范围或方式要变时（负责人决定，2026-12-13；改动前须先问负责人）。
 
 ---
 
 ## 已废止的
 
-- <a id="D03"></a>**D03（对外定位段）**：原规定 B 路线「只作内部制作层，不作为对外的产品、SDK 或渲染服务」｜被 **负责人决定（[D22](#D22)）** 取代｜2026-12-13
+- <a id="D03"></a>**D03（对外定位段）**：原规定 B 路线「只作内部制作层，不作为对外的产品、SDK 或渲染服务」｜被 **负责人决定（[D22](#D22)）** 取代；同条里「入口文档写清许可边界与上游署名」「若将来要商业化对外提供，先取得上游书面许可」两句未被取代，保留在 [D22](#D22)｜2026-12-13
 - **D03（源码与分发限制段）**：原规定仓库不搬入 B 路线原生运行时源码、运行时经外部发行包下载（`runtime.mjs fetch --accept-license`）｜被 **[D21](#D21)** 取代｜2026-12-07
 - **D18（B 路线仓库归属段）**：原规定 B 路线仓库归属调整为后续迁出的独立外部插件壳、不再作为主干内建长期主线｜被 **[D21](#D21)** 取代｜2026-12-07
 - **D13（末句 B 路线现状段）**：原规定「B 路线（北冥原生 · BNE 及实验后端 `b:rt`）保持现状不变」｜先被 **D18** 取代（2026-12-03），后由 **[D21](#D21)** 最终定案｜2026-12-03 / 2026-12-07
