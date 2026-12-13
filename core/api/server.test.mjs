@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createV4ControlPlane, createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
 import { estimateTokens, MAX_APPROVAL_FILE_BYTES } from './errors-helper.mjs';
 import { toFilmIr } from './server-helpers.mjs';
+import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 
 // 多数用例验的是控制面契约（修订号、单飞、鉴权透传），不验渲染：递最小的假实现进去。
 const FAKE_RENDER = Object.freeze({
@@ -847,7 +848,7 @@ test('R1-P1-5: policyHook 返回 {ok:false} / {allowed:false} 一律 403 AUTH_SC
 
 test('R1-P1-6: compileOpen 过 5 阶 PatchGuard，付费云审批门与 Layer-A 在开工作区即拦截，显式 spec 非法不静默 201', async (t) => {
   const dataDir = await tmpDir(t, 'beiming-v4-openguard-');
-  const { baseUrl, close, server } = await startServer({ dataDir, cards: { 'paint.cloud-hero@1': { costBand: 'paid-approval', params: {} } }, ...QUIET });
+  const { baseUrl, close, server } = await startServer({ dataDir, backends: createRenderBackendRegistry(), cards: { 'paint.cloud-hero@1': { costBand: 'paid-approval', params: {} } }, ...QUIET });
   t.after(close);
   const cases = [
     ['f_paid', { spec: mkSpec({ paidCloud: true }) }, 403, 'AUTH_SPEND_APPROVAL_REQUIRED'],

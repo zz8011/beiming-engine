@@ -7,10 +7,13 @@ import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createV4ControlPlane, createV4HttpServer } from './server.mjs';
 import { serveJailedFile } from './server-helpers.mjs';
+import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 import { constants } from 'node:fs';
 
 const spec = { irVersion: '1.0', id: 'example', seed: 0, output: { size: [2, 2], fps: '24/1', frames: 2 },
   shots: [{ id: 'shot', in: 0, out: 2, backend: 'page', module: 'shot.mjs', colorRef: 'srgb' }] };
+// 样例镜头用网页后端：内核里它只有占位，要显式登记进注册表，控制面才认它可用。
+const backends = createRenderBackendRegistry();
 async function directory(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-server-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -38,7 +41,7 @@ test('冷启动首个请求直接按 last-event-id 恢复事件', async (t) => {
 
 test('探帧通道与修订号对应渲染开始时的文档', async () => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const plane = createV4ControlPlane({ async probeRenderer({ doc, channel }) {
+  const plane = createV4ControlPlane({ backends, async probeRenderer({ doc, channel }) {
     entered.resolve(); await release.promise; return { module: doc.shots[0].module, channel };
   } });
   await plane.compileOpen({ id: 'f', spec });
@@ -52,7 +55,7 @@ test('探帧通道与修订号对应渲染开始时的文档', async () => {
 
 test('dry-run、Layer-A 检查与正式提交共用资产摘要验证', async () => {
   const assetMeta = { hero: { digestMismatch: false } };
-  const plane = createV4ControlPlane({ assetMeta });
+  const plane = createV4ControlPlane({ backends, assetMeta });
   await plane.compileOpen({ id: 'f', spec: { ...spec, hero: 'asset:hero' } });
   assetMeta.hero.digestMismatch = true;
   const report = await plane.inspectFilm('f', { kind: 'layer-a' });
@@ -61,7 +64,7 @@ test('dry-run、Layer-A 检查与正式提交共用资产摘要验证', async ()
 });
 
 test('提交与冷启动后 lock 及 runHandler 对应当前文档，编译失败清空旧计划', async (t) => {
-  const opts = { dataDir: await directory(t), runHandler: ({ film }) => film.plan?.lockHash };
+  const opts = { backends, dataDir: await directory(t), runHandler: ({ film }) => film.plan?.lockHash };
   const plane = createV4ControlPlane(opts);
   const opened = await plane.compileOpen({ id: 'f', spec });
   await plane.commitFilm('f', { ops: [{ op: 'set', path: 'seed', value: 2 }] });
@@ -85,12 +88,12 @@ test('wait=0 在处理器完成前返回可查询 jobId，取消传播至处理�
   try {
     const early = await Promise.race([pending, nextTurn().then(() => null)]);
     assert.equal(early?.jobId, ctx.jobId);
-    assert.equal(plane.getJob(early.jobId).job.status, 'running');
+    assert.equal((await plane.getJob(early.jobId)).job.status, 'running');
     await plane.cancelJob(early.jobId);
     assert.equal(ctx.signal.aborted, true);
   } finally { release.resolve(); await pending; }
   await nextTurn();
-  assert.equal(plane.getJob(ctx.jobId).job.status, 'cancelled');
+  assert.equal((await plane.getJob(ctx.jobId)).job.status, 'cancelled');
   assert.deepEqual(plane.films.get('f').events.filter((e) => e.type === 'job.state').map((e) => e.payload.status), ['running', 'cancelled']);
 });
 
@@ -130,4 +133,39 @@ test('SSE 仅向已发出响应头且连接可写的订阅者发送事件', asyn
   }
   await plane.emitEvent('f', 'test');
   assert.deepEqual(calls, [{ headersSent: true }]);
+});
+
+test('作业落盘：重启后查得到；落盘时还在跑的读回来算失败；作业号不能带路径', async (t) => {
+  const dataDir = await directory(t);
+  const opts = { backends, dataDir, runHandler: ({ film }) => ({ lockHash: film.plan.lockHash, frames: 2 }) };
+  const plane = createV4ControlPlane(opts);
+  await plane.compileOpen({ id: 'f', spec });
+  assert.equal((await plane.inspectFilm('f')).render, null, '还没出过片');
+  const run = await plane.runAction('f', { action: 'render' });
+  const cold = createV4ControlPlane(opts);
+  assert.deepEqual((await cold.getJob(run.jobId)).job, (await plane.getJob(run.jobId)).job);
+  const metrics = await cold.inspectFilm('f');
+  assert.deepEqual([metrics.render.jobId, metrics.render.current, metrics.render.frames], [run.jobId, true, 2]);
+  await cold.commitFilm('f', { ops: [{ op: 'set', path: 'seed', value: 9 }] });
+  assert.equal((await cold.inspectFilm('f')).render.current, false, '文档改了以后，旧成片标成不是当前版本');
+
+  await fs.writeFile(path.join(dataDir, 'jobs', 'j_0000abcd.json'), JSON.stringify({ id: 'j_0000abcd', filmId: 'f', action: 'render', status: 'running', createdAt: '2026-01-01T00:00:00.000Z' }));
+  const { job } = await createV4ControlPlane(opts).getJob('j_0000abcd');
+  assert.equal(job.status, 'failed');
+  assert.match(job.error, /重启/);
+  await fs.writeFile(path.join(dataDir, 'escape.json'), '{"id":"x","status":"succeeded"}');
+  await assert.rejects(cold.getJob('../escape'), (err) => err.code === 'NOT_FOUND');
+});
+
+test('工作台地址不带末尾斜杠时跳到带斜杠的地址，查询参数原样带上', async (t) => {
+  const base = await serve(t, {});
+  const res = await fetch(`${base}/workbench?film=f&shot=s01`, { redirect: 'manual' });
+  assert.deepEqual([res.status, res.headers.get('location')], [308, '/workbench/?film=f&shot=s01']);
+  assert.equal((await fetch(`${base}/workbench?film=f`)).headers.get('content-type'), 'text/html; charset=utf-8');
+});
+
+test('网页后端在内核里只有占位：没登记宿主时能力清单报需要适配，登记后才算可用', async () => {
+  const status = async (opts) => (await createV4ControlPlane(opts).capabilities()).backends.find((b) => b.id === 'beiming-page').status;
+  assert.equal(await status({}), 'adapter-required');
+  assert.equal(await status({ backends }), 'available');
 });

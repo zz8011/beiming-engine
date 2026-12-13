@@ -113,6 +113,16 @@ test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令
   assert.equal((await fs.readFile(path.join(artifacts, 'master.mp4'))).subarray(4, 8).toString('latin1'), 'ftyp');
   assert.equal(run.result.master, `/v1/films/demo/artifacts/${run.jobId}/master.mp4`);
   assert.equal((await call('job', { jobId: run.jobId })).job.status, 'succeeded');
+  assert.deepEqual([run.result.distinctFrames, run.result.longestStill, run.result.masterBytes > 1000], [12, 1, true], '成片的量测随结果一起返回');
+
+  // 查看指标带着成片的量测；重启（同一数据目录另起一个服务）后，作业和指标都还在。
+  const reborn = createV4McpServer({ dataDir, ...createV4Runtime() });
+  const again = async (name, args) => JSON.parse((await reborn.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).result.content[0].text);
+  for (const ask of [call, again]) {
+    const metrics = await ask('inspect', { filmId: 'demo', kind: 'metrics' });
+    assert.deepEqual([metrics.render.jobId, metrics.render.current, metrics.render.frames, metrics.render.distinctFrames], [run.jobId, true, 12, 12]);
+    assert.equal((await ask('job', { jobId: run.jobId })).job.result.frameDigest, run.result.frameDigest);
+  }
 
   // 同一份文档不经八动词、直接走命令行出片：逐帧哈希必须一样（也顺带证明两次渲染结果稳定）。
   await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify(SPEC));

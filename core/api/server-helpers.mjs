@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
+import { atomicWriteJson } from '../foundation/index.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, invalid, notFound, trimRefusalKeep } from './errors-helper.mjs';
 
@@ -205,4 +206,36 @@ export async function serveJailedFile(res, rootDir, relSegments) {
     'cache-control': 'no-cache',
   });
   res.end(body);
+}
+
+const JOB_FILE = /^j_[0-9a-f]{8}$/; // 作业号直接进路径，先卡死格式
+const jobsDir = (dataDir) => path.join(dataDir, 'jobs');
+const ifMissing = (fallback) => (err) => { if (err?.code === 'ENOENT') return fallback; throw err; };
+
+/** 作业记录落盘（一份作业一个 JSON），守护进程重启后还查得到。没给数据目录时只留在内存里。 */
+export async function saveJob(dataDir, job) {
+  if (dataDir && job) await atomicWriteJson(path.join(jobsDir(dataDir), `${job.id}.json`), job, { mkdir: true });
+}
+
+/** 读回一份落盘的作业。落盘时还在跑的，读回来时已经没有进程在跑它，如实标成失败。 */
+export async function loadJob(dataDir, jobId) {
+  if (!dataDir || !JOB_FILE.test(String(jobId))) return null;
+  const text = await fs.readFile(path.join(jobsDir(dataDir), `${jobId}.json`), 'utf8').catch(ifMissing(null));
+  if (text === null) return null;
+  const job = JSON.parse(text);
+  return job.status === 'running' ? { ...job, status: 'failed', error: '守护进程重启时这个作业还没跑完，已中断，请重新发起' } : job;
+}
+
+/**
+ * 这部片最近一次成功的某类作业；没有就是 null。
+ * shortcut: 每次把 jobs/ 下的文件全读一遍，作业上千时改成按影片建索引。
+ */
+export async function latestSucceededJob(dataDir, memoryJobs, filmId, action) {
+  let all = [...memoryJobs.values()];
+  if (dataDir) {
+    const names = await fs.readdir(jobsDir(dataDir)).catch(ifMissing([]));
+    all = (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => loadJob(dataDir, n.slice(0, -5))))).filter(Boolean);
+  }
+  return all.filter((j) => j.filmId === filmId && j.action === action && j.status === 'succeeded')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1) ?? null;
 }

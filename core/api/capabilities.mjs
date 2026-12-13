@@ -47,7 +47,7 @@ const BACKEND_BLUEPRINTS = Object.freeze([
     latencyBand: 'tens-of-ms',
     costBand: 'low',
     hardware: 'cpu',
-    builtin: true,
+    builtin: false, // 内核里只有占位，宿主要由运行时注入；没注入时如实报 adapter-required
     aov: [],
     sceneQuery: [],
     envSignals: ['BEIMING_CHROME'],

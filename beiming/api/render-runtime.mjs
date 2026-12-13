@@ -31,6 +31,9 @@ async function prepare(doc, filmDir) {
   return { plan, backends };
 }
 
+/** 连续多少帧一模一样，取最长的一段；画面卡住不动时这个数会很大。 */
+const longestRun = (hashes) => hashes.reduce(([best, run], h, i) => { const n = h === hashes[i - 1] ? run + 1 : 1; return [Math.max(best, n), n]; }, [0, 0])[0];
+
 /** run 的实现。目前只接通 render（见 RUN_ACTIONS），控制面按它在建作业之前拒掉别的动作。 */
 export async function runHandler({ filmId, film, filmDir, jobId, signal }) {
   const { plan, backends } = await prepare(film.doc, filmDir);
@@ -43,6 +46,7 @@ export async function runHandler({ filmId, film, filmDir, jobId, signal }) {
   return {
     ok: true, action: 'render', lockHash: plan.lockHash, size: plan.output.size, fps: plan.output.fps,
     frames: hashes.length, frameDigest: sha256(hashes.join('\n')), master: url('master.mp4'), frameHashes: url('frames.json'),
+    distinctFrames: new Set(hashes).size, longestStill: longestRun(hashes), masterBytes: (await fs.stat(path.join(dir, 'master.mp4'))).size,
   };
 }
 export const RUN_ACTIONS = Object.freeze(['render']);
