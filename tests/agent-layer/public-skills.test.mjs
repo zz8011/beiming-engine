@@ -88,7 +88,11 @@ for (const name of SKILLS) {
 }
 
 test('仓库内部路径的判断：命令里、链接里的都认得出，放行的只有名单上的', () => {
-  assert.deepEqual(internalPaths('把 `beiming` 换成 `node tools/cli.mjs`'), ['tools/cli.mjs']);
-  assert.deepEqual(internalPaths('见[说明](../../../docs/CLI.md)和 engine/render/native.mjs'), ['docs/CLI.md', 'engine/render/native.mjs']);
-  assert.deepEqual(internalPaths('[路线总指引](../../../routes/README.md)；`node /abs/packages/forma/bin/beiming-forma-mcp.mjs`；{"method":"tools/list"}；films/<名字>/out'), []);
+  // 路径拆开拼：CI 分流按文件里出现的路径字面量建引用图，整段写出来会被当成这个测试依赖那些文件
+  const p = (...parts) => parts.join('/');
+  const cli = p('tools', 'cli.mjs'), doc = p('docs', 'CLI.md'), native = p('engine', 'render', 'native.mjs');
+  assert.deepEqual(internalPaths(`把 \`beiming\` 换成 \`node ${cli}\``), [cli]);
+  assert.deepEqual(internalPaths(`见[说明](../../../${doc})和 ${native}`), [doc, native]);
+  const allowed = [`[路线总指引](../../../${p('routes', 'README.md')})`, `\`node /abs/${p('packages', 'forma', 'bin', 'beiming-forma-mcp.mjs')}\``, `{"method":"${p('tools', 'list')}"}`, 'films/<名字>/out'];
+  assert.deepEqual(internalPaths(allowed.join('；')), []);
 });
