@@ -33,7 +33,6 @@ function makeFixtureRepo(t) {
   write('core/api/contract.mjs', "export const CONTRACT_VERSION = 'contract/4.0';\n");
   write('core/api/capabilities.mjs', "export const CAPABILITIES_FORMAT = 'capabilities/1.0';\n");
   write('core/api/mcp.mjs', [
-    "const a = { serverInfo: { name: 'beiming', version: '1.0.0' } };",
     "const b = { serverInfo: { name: 'beiming-v4', version: '4.0.0' } };",
   ].join('\n'));
   write('core/api/server.mjs', "if (pathname === '/v1/health') return sendJson(res, 200, { ok: true, version: '4.0.0' });\n");
@@ -146,7 +145,6 @@ test('临时夹具同步时通过；篡改 mcp.mjs 版本时退出 4 并精确�
   assert.equal(checkAgentVersions(dir).ok, true);
 
   write('core/api/mcp.mjs', [
-    "const a = { serverInfo: { name: 'beiming', version: '1.0.0' } };",
     "const b = { serverInfo: { name: 'beiming-v4', version: '3.9.0' } };",
   ].join('\n'));
   const res = runTool(['--check', '--json', '--root', dir]);

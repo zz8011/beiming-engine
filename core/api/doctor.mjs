@@ -123,8 +123,9 @@ function defaultProbeBinary(bin) {
   }
 }
 
-export function generateMcpConfig({ command = 'node', cliPath = 'core/api/cli.mjs', dataDir = null } = {}) {
-  const args = [cliPath, 'mcp', 'connect'];
+// 默认就是 beiming mcp connect（package.json 的 bin），连上的是带渲染的八动词入口；给了 cliPath 时用 command 跑那个脚本。
+export function generateMcpConfig({ command = 'beiming', cliPath = null, dataDir = null } = {}) {
+  const args = cliPath ? [cliPath, 'mcp', 'connect'] : ['mcp', 'connect'];
   if (typeof dataDir === 'string' && dataDir.trim()) args.push('--data-dir', dataDir.trim());
   return {
     mcpServers: {
@@ -176,8 +177,8 @@ export async function runDoctor(opts = {}) {
   const errors = checks.filter((c) => !c.ok && !c.id.startsWith('bin.'));
   const warnings = checks.filter((c) => !c.ok && c.id.startsWith('bin.'));
   const mcpConfig = generateMcpConfig({
-    command: opts.mcpCommand ?? 'node',
-    cliPath: opts.cliPath ?? 'core/api/cli.mjs',
+    command: opts.mcpCommand ?? 'beiming',
+    cliPath: opts.cliPath ?? null,
     dataDir: opts.includeDataDirInConfig ? homeDir : null,
   });
 

@@ -61,11 +61,11 @@
     {
       "id": "MCP-07",
       "category": "retired-migration",
-      "title": "Retired legacy forma_eval returns 1-line migration hint pointing to run with isError=true",
+      "title": "Retired legacy forma_eval returns 1-line migration hint pointing to the forma package entry with isError=true",
       "kind": "mcp-call-retired",
       "tool": "forma_eval",
       "arguments": { "filmId": "demo" },
-      "expectedTargetVerb": "run"
+      "expectedTargetVerb": "packages/forma"
     },
     {
       "id": "MCP-08",

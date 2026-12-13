@@ -12,7 +12,7 @@ const SHARED = { url: { type: 'string' }, token: { type: 'string' }, help: { typ
 const AUTH_NOTE = { account: '账户令牌', workspace: '这部片的工作区令牌', job: '作业所属那部片的工作区令牌' };
 const USAGE = [
   '用法：node beiming/api/cli.mjs <动词> [--选项 值…] [--url <服务地址>] [--token <令牌>]',
-  '      node beiming/api/cli.mjs --list-verbs | <动词> --help | mcp | serve | issue-token',
+  '      node beiming/api/cli.mjs --list-verbs | <动词> --help | serve | issue-token',
   '服务地址默认取 BEIMING_API_URL（没设是 http://127.0.0.1:8080），令牌默认取 BEIMING_API_TOKEN。',
 ].join('\n');
 

@@ -24,9 +24,7 @@ const COMMANDS = {
   new:           { file: 'tools/new-film.mjs',               doc: '新建一部影片工程' },
   film:          { file: 'tools/film/cli.mjs',               doc: '影片流水线：plan / check / build / render / qa / review…' },
   check:         { file: 'tools/check-all.mjs',              doc: '全仓闸门自检' },
-  serve:         { file: 'beiming/api/cli.mjs', args: ['serve'],       doc: '起本地 API 服务（带监督进程）' },
-  'issue-token': { file: 'beiming/api/cli.mjs', args: ['issue-token'], doc: '签发本地 API 令牌' },
-  mcp:           { file: 'tools/mcp/hub.mjs',                doc: 'MCP hub：compile / preview / render / inspect / diff' },
+  mcp:           { file: 'beiming/api/render-cli.mjs', args: ['mcp'], doc: 'MCP 入口：beiming mcp connect 连本机常驻进程，八个工具，试渲与出片可用' },
   smoke:         { file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
 };
 
@@ -41,7 +39,7 @@ const TOP_DESCRIPTION = [
 
 export const topCommand = defineCommand({
   name: 'beiming',
-  summary: '北冥引擎统一命令行：环境体检、能力探测、出片、API 服务与 MCP',
+  summary: '北冥引擎统一命令行：环境体检、能力探测、出片与 MCP',
   usage: ['beiming <子命令> [参数]', 'npx beiming-engine <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [
@@ -53,8 +51,7 @@ export const topCommand = defineCommand({
     'beiming capabilities',
     'beiming new c 我的片 --title 晨渡',
     'beiming film build films/我的片',
-    'beiming serve --port 9090',
-    'beiming mcp',
+    'beiming mcp connect',
   ],
   exitCodes: EXIT_MEANING,
   run(ctx) {
@@ -113,6 +110,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
   const entry = COMMANDS[first];
   if (!entry) return runCli(topCommand, argv, { signals: false, ...io });
+  // MCP 只有一种连法；不带参数时只给用法，不起任何服务。
+  if (first === 'mcp' && rest.length === 0) {
+    (io.stderr ?? process.stderr).write('用法：beiming mcp connect（连本机常驻进程，八个工具：capabilities index compile probe run inspect diff job）\n');
+    process.exitCode = EXIT.USAGE;
+    return EXIT.USAGE;
+  }
   return spawnTarget(entry, rest, io);
 }
 

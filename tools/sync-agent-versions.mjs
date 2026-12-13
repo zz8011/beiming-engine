@@ -134,9 +134,7 @@ export function checkAgentVersions(root = DEFAULT_ROOT) {
   if (mcpSrc === null) {
     drifts.push({ file: 'core/api/mcp.mjs', field: 'file', expected: 'present', actual: null, reason: '缺少 core/api/mcp.mjs' });
   } else {
-    const legacyMcpVer = mcpSrc.match(/serverInfo:\s*\{\s*name:\s*['"]beiming['"]\s*,\s*version:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
     const v4McpVer = mcpSrc.match(/serverInfo:\s*\{\s*name:\s*['"]beiming-v4['"]\s*,\s*version:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
-    if (packageVersion) checkEqual(drifts, 'core/api/mcp.mjs', 'serverInfo[beiming].version', packageVersion, legacyMcpVer, '兼容 MCP 服务器版本与 package.json 漂移');
     if (v4ServerVersion) checkEqual(drifts, 'core/api/mcp.mjs', 'serverInfo[beiming-v4].version', v4ServerVersion, v4McpVer, 'v4 MCP 服务器版本与 CONTRACT_VERSION 漂移');
   }
 

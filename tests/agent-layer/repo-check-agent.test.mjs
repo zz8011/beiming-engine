@@ -17,7 +17,7 @@ import { isInstructionFile } from '../../.claude/hooks/lib/policy.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RULES_DIR = path.join(ROOT, 'tools', 'repo-check', 'rules');
 const CLI = path.join(ROOT, 'tools', 'repo-check.mjs');
-const EXPECTED = ['agent.githooks', 'agent.guard-config', 'agent.instruction-files', 'agent.search-scope', 'agent.skills', 'agent.vendor-warning'];
+const EXPECTED = ['agent.githooks', 'agent.guard-config', 'agent.instruction-files', 'agent.mcp-entries', 'agent.search-scope', 'agent.skills', 'agent.vendor-warning'];
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-agent-rules-'));
 // 进程退出时也清一次：node --test tests/agent-layer 把各文件导进同一个进程，带顶层 await 的文件注册的根级 after 钩子可能不执行
 const cleanup = () => fs.rmSync(TMP, { recursive: true, force: true });

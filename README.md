@@ -57,7 +57,7 @@
 | **`core/backends/`** | 统一 `FramePacket` 零 Base64 内存帧流：Node + Dawn 离屏 WebGPU、`5.3x` 提速 WebSocket 二进制 `page` 通道，并通过 `RenderBackend` SPI 统一衔接 Blender 5.2.3 与 `pathtrace`（`core-render` 拆仓边界见 [拆仓契约](docs/architecture/core-render-split-boundary.md)） | [`core/backends/frame-packet.mjs`](core/backends/frame-packet.mjs)、[`core/backends/webgpu/`](core/backends/webgpu)、[`core/backends/page/`](core/backends/page) |
 | **`core/comp/`** | 零落盘内存合成与流式封装：预烘焙 LUT、`alpha_over_srgb8` 全不透明快路径（WASM SIMD128 与多线程池）、单进程 FFmpeg `rawvideo` 流式封装与 `faststart` 检查，对接 `core/api` 的 `inspect` / `diff` | [`core/comp/alpha-over.mjs`](core/comp/alpha-over.mjs)、[`core/comp/stream-mux.mjs`](core/comp/stream-mux.mjs) |
 | **`core/jobs/`** | 默认单机 `node:sqlite` WAL 单调 `epoch` 围栏 `JobStore`、`LocalExecutor`、可插拔 executor 扩展点与旧作业存储薄适配器 `legacy-adapter.mjs` | [`core/jobs/index.mjs`](core/jobs/index.mjs)、[`core/jobs/sqlite-store.mjs`](core/jobs/sqlite-store.mjs) |
-| **`core/api/`** | 同构 5 动词（`compile` / `preview` / `render` / `inspect` / `diff`）SDK / CLI / 5 工具 stdio MCP / HTTP 兼容网关（`http-compat.mjs`），提供 5 要素自解释报错与 JSON Patch 修复建议 | [`core/api/cli.mjs`](core/api/cli.mjs)、[`core/api/mcp.mjs`](core/api/mcp.mjs) |
+| **`core/api/`** | 同构 5 动词（`compile` / `preview` / `render` / `inspect` / `diff`）SDK / CLI / HTTP 兼容网关（`http-compat.mjs`），以及八动词 MCP（`mcp connect`），提供 5 要素自解释报错与 JSON Patch 修复建议 | [`core/api/cli.mjs`](core/api/cli.mjs)、[`core/api/mcp.mjs`](core/api/mcp.mjs) |
 
 **一条典型的端到端衔接链路**：先用 `packages/forma` 生成水密 `.glb` 道具模型 → 经 `npm run film -- paint-plan` / `paint-approve` / `paint-act`（或 `npm run paint`）完成多视角贴图投射与 `npm run qa -- projection` 质检 → 按需通过 `npm run dcc:sync` 同步给 Blender/Unreal，或直接放进 `films/<名字>/` 用 `npm run film -- build` 与 `engine/audio/` 合成出片，也可以经 `core/api`（5 动词）或 `beiming/api`（23 动词兼容层）走契约化 Agent 制片闭环。
 
@@ -143,29 +143,13 @@ npm run film -- paint-plan --help                # 查看作品内绘制计划�
 npm run dcc:sync -- --help                       # 查看 Blender / Unreal 同步包导出选项
 ```
 
-### 3. 给 Agent 接入：仓内 4 套 MCP 服务
+### 3. 给 Agent 接入：一个 MCP 入口
 
-当前仓库按职责提供 4 套独立 stdio MCP 服务（均仅在本地运行，不提供云端托管）：
-
-| MCP 服务 | 启动入口 | 覆盖范围与权限边界 |
-|---|---|---|
-| **`core-api`** | `node core/api/cli.mjs mcp` | 5 层 DAG 核心的同构 5 动词零依赖 stdio JSON-RPC 2.0 MCP（`compile`、`preview`、`render`、`inspect`、`diff`，实现见 [`core/api/mcp.mjs`](core/api/mcp.mjs)），面向 `FilmIR v1` 计划校验、抽帧预览、零落盘渲染与质检比对；独立启动可直接运行 `compile`、`inspect`、`diff`，而 `preview` 与 `render` 因默认 `DEFAULT_BACKEND_REGISTRY` 仅含抛出 `ENV_BACKEND_MISSING` 的内置占位符，须由宿主经 `createMcpServer({ backendRegistry })` 或 `runCli(argv, { backendRegistry })` 注入具体 `RenderBackend` 实现后方可执行 |
-| **`beiming-api`** | `node beiming/api/cli.mjs mcp` | 由 `beiming/api/contract.mjs`（[OpenAPI](beiming/api/openapi.json)）单源生成的 23 个制片动词（建片、补丁、渲染、查询、联系表、验片、交付与委托编排），经本地 HTTP 服务与工作区令牌运行 |
-| **`beiming-film`** | `node tools/mcp/server.mjs` | 暴露 5 个制片/绘制后台工具（`film_job_status`、`film_job_cancel`、`film_paint_plan`、`film_paint_act`、`film_paint_status`），刻意不暴露 `paint-approve` 以守住人工花钱审批 |
-| **`forma-mcp`** | `node packages/forma/bin/beiming-forma-mcp.mjs` | 4 个纯本地 Rust/WASM 3D 建模工具（`eval`、`inspect`、`tx`、`export`，约 1,006 `o200k` token），可直接导出 `.glb` 与内联 4 视角预览 PNG |
-
-启动 `core-api`、`beiming/api` 与其余 MCP 入口示例（详见 [beiming/api/README.md](beiming/api/README.md)）：
+agent 连北冥只有一句 `beiming mcp connect`：连本机常驻进程，八个工具（`capabilities`、`index`、`compile`、`probe`、`run`、`inspect`、`diff`、`job`），试渲和出片真出画面。出一部片的步骤和目前没接通的部分见 [beiming/api/RENDER.md](beiming/api/RENDER.md)。调旧工具名（如 `film_job_status`、`forma_eval`）只会得到一行迁移提示。建模的 4 个工具留在建模包自己的入口。
 
 ```sh
-node core/api/cli.mjs --help                                                    # 查看 core-api 5 动词 CLI 与 mcp 子命令用法
-node core/api/cli.mjs mcp                                                       # 启动 core-api 5 工具 stdio MCP（独立启动可直接 compile/inspect/diff；preview/render 须注入 backendRegistry）
-node beiming/api/cli.mjs issue-token --data-dir out/.beiming-api                # 签发账户令牌，仅显示这一次
-node beiming/api/cli.mjs serve --data-dir out/.beiming-api --port 8787          # 启动本地回环服务（另开终端执行后续命令）
-export BEIMING_API_URL=http://127.0.0.1:8787 BEIMING_API_TOKEN=bma_xxxx         # 替换为真实令牌；PowerShell 用 $env:NAME = '值'
-node beiming/api/cli.mjs --list-verbs                                           # 列出 23 个制片动词
-node beiming/api/cli.mjs mcp                                                    # 启动 beiming-api stdio MCP
-node tools/mcp/server.mjs --help                                                # 查看 beiming-film 5 工具 stdio MCP
-node packages/forma/bin/beiming-forma-mcp.mjs                                   # 启动 forma-mcp 4 工具 stdio MCP（供 MCP 客户端按 stdin/stdout 接入）
+node tools/cli.mjs mcp connect                                                  # 即 beiming mcp connect：八个工具，连本机常驻进程
+node packages/forma/bin/beiming-forma-mcp.mjs                                   # 建模包自己的入口：4 个 3D 建模工具（eval / inspect / tx / export）
 ```
 
 ### 4. 重建《北冥》样片、浏览作品站与还原归档
@@ -201,7 +185,7 @@ films/      具体作品目录（由 npm run new 生成；films/<名字>/out/ �
 engine/     画面引擎九层 + production / offscreen / native / pathtrace / audio
 packages/   仓内子包：BS.1770-4 音频母带 packages/audio/、纯 Rust/WASM 3D 建模内核 packages/forma/ 与 B 路线运行时 packages/raea/
 beiming/    契约制片子系统与旧入口薄兼容适配层（12 个一级组件）：kernel / sources (含 core) / host / comp / observe / verify / cards / bench / calib / infer / api / jobs
-tools/      出片编排 film/、多视角绘制 paint/、DCC 同步 dcc/、制片 MCP mcp/、质检 qa/、规范检查 repo-check/、合规 compliance/、评测 eval/、环境与案例工具
+tools/      出片编排 film/、多视角绘制 paint/、DCC 同步 dcc/、质检 qa/、规范检查 repo-check/、合规 compliance/、评测 eval/、环境与案例工具
 site/       作品站源码，构建输出至 out/site/
 cases/      96 条归档记录：entries/ previews/ source/ vendor/ catalog.json
 tests/      契约、治理、渲染、不变量与混沌压测、工具测试

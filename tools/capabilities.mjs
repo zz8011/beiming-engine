@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString, isValidHttpApiUrl,
+  countFiles, dirExists, extractVersion, fileExists, isNonEmptyString,
   parseLoopbackUrl, probeLoopbackEndpoint, runLightweightChecks, tryReadJson,
 } from './lib/capability-probes.mjs';
 export { parseLoopbackUrl, probeLoopbackEndpoint };
@@ -138,8 +138,7 @@ export async function collectCapabilities({
   const paintCliPresent = fileExists(path.join(root, 'tools', 'paint', 'cli.mjs'));
   const dccSyncPresent = fileExists(path.join(root, 'tools', 'dcc', 'sync.mjs'));
   const qaCliPresent = fileExists(path.join(root, 'tools', 'qa', 'cli.mjs'));
-  const filmMcpPresent = fileExists(path.join(root, 'tools', 'mcp', 'server.mjs'));
-  const hubMcpPresent = fileExists(path.join(root, 'tools', 'mcp', 'hub.mjs'));
+  const renderCliPresent = fileExists(path.join(root, 'beiming', 'api', 'render-cli.mjs'));
   const raeaSourcePresent = dirExists(path.join(root, 'packages', 'raea')) || fileExists(path.join(root, 'engine', 'native', 'runtime.lock.json'));
   const pathtraceLock = tryReadJson(path.join(root, 'engine', 'pathtrace', 'runtime.lock.json'));
 
@@ -458,40 +457,20 @@ export async function collectCapabilities({
     total: canDo.length,
   };
 
-  const apiUrlValid = isValidHttpApiUrl(apiUrlRaw, DEFAULT_API_URL);
-  const apiProbeOk = apiUrlValid && (!probeLoopback
-    || (apiProbe?.probed
-      ? Boolean(apiProbe.reachable && apiProbe.identified)
-      : (apiProbe?.skipped === 'non-loopback' || apiProbe?.skipped === 'unsupported-protocol')));
-
   const mcp = {
-    recommended: 'node tools/mcp/hub.mjs',
+    recommended: 'beiming mcp connect',
     servers: [
       {
         name: 'beiming',
-        command: 'node tools/mcp/hub.mjs',
-        role: '统一命令中枢（默认 10 工具：beiming_capabilities + 5 film_* + 4 forma_*；配置 API 令牌后自动桥接 23 个 beiming_api_*，共 33 工具）',
-        available: hubMcpPresent && filmMcpPresent,
-      },
-      {
-        name: 'beiming-film',
-        command: 'node tools/mcp/server.mjs',
-        role: '5 个制片/绘制/后台任务工具（严格排除 paint-approve）',
-        available: filmMcpPresent,
+        command: 'beiming mcp connect',
+        role: '八个工具（capabilities / index / compile / probe / run / inspect / diff / job），连本机常驻进程，试渲与出片可用',
+        available: renderCliPresent,
       },
       {
         name: 'forma-mcp',
         command: 'node packages/forma/bin/beiming-forma-mcp.mjs',
-        role: '4 个纯 Rust/WASM 3D 建模工具（eval / inspect / tx / export）',
+        role: '建模包自己的入口：4 个纯 Rust/WASM 3D 建模工具（eval / inspect / tx / export）',
         available: formaMcpPresent && formaWasmPresent,
-      },
-      {
-        name: 'beiming-api',
-        command: 'node beiming/api/cli.mjs mcp',
-        role: '23 个契约制片动词（需本地启动 serve 并配置 BEIMING_API_TOKEN，可选 BEIMING_API_URL）',
-        available: beimingApiCliPresent && apiTokenConfigured && apiProbeOk,
-        configured: apiTokenConfigured,
-        ...(probeLoopback ? { loopbackProbe: apiProbe } : {}),
       },
     ],
   };
@@ -534,7 +513,7 @@ export function formatCapabilitiesHuman(data) {
     lines.push(`  - [${item.id}] ${item.boundary}`);
   }
   lines.push('', '[MCP 入口（客户端直接用 node 启动，不经 npm run）]');
-  lines.push(`  推荐统一中枢: ${data.mcp.recommended}`);
+  lines.push(`  推荐入口: ${data.mcp.recommended}`);
   for (const s of data.mcp.servers) {
     const tag = s.available ? 'OK  ' : 'INFO';
     lines.push(`  ${tag}  ${s.name.padEnd(14)} ${s.command}`);

@@ -5,7 +5,7 @@ export {
   createCoreError, formatErrorEnvelope, mapCanonicalErrorCode, mapLegacyErrorCode, CANONICAL_ERROR_TABLE,
 } from './verbs.mjs';
 export { runCli, isMain } from './cli.mjs';
-export { createMcpServer, createV4McpServer, runStdioMcp } from './mcp.mjs';
+export { createV4McpServer, runStdioMcp } from './mcp.mjs';
 export { createCoreHttpHandler, createCoreHttpServer } from './http-compat.mjs';
 export { createV4ControlPlane, createV4HttpHandler, createV4HttpServer } from './server.mjs';
 export { connectSingletonDaemon, ensureSecureHome, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';

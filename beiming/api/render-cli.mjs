@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 带渲染的八动词入口：命令行用法与 core/api/cli.mjs 相同（mcp connect / mcp v4 / 五动词），
+// 带渲染的八动词入口：命令行用法与 core/api/cli.mjs 相同（mcp connect / 五动词），
 // 区别只是把 render-runtime.mjs 的渲染实现递了进去。
 // SPDX-License-Identifier: MIT
 import path from 'node:path';
@@ -12,6 +12,6 @@ const at = argv.indexOf('--input');
 const input = at !== -1 ? argv[at + 1] : argv.find((arg) => arg.startsWith('--input='))?.slice('--input='.length);
 const runtime = createV4Runtime();
 process.exitCode = await runCli(argv, {
-  mcp: runtime, mcpConnect: { serverOpts: runtime },
+  mcpConnect: { serverOpts: runtime },
   backendRegistry: filmBackends(input && input !== '-' ? path.dirname(path.resolve(input)) : process.cwd()),
 });

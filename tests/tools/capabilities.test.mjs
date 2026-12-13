@@ -77,10 +77,10 @@ test('离线默认 --json 输出完整能力与边界结构，且不含本机主
   const presentDomains = new Set(data.canDo.map(item => item.domain));
   for (const d of DOMAINS) assert.ok(presentDomains.has(d), `缺少能力域 ${d}`);
 
-  assert.equal(data.mcp.recommended, 'node tools/mcp/hub.mjs');
+  assert.equal(data.mcp.recommended, 'beiming mcp connect');
   assert.deepEqual(
     data.mcp.servers.map(s => s.name),
-    ['beiming', 'beiming-film', 'forma-mcp', 'beiming-api'],
+    ['beiming', 'forma-mcp'],
   );
 
   // 不含破折号、不含本机绝对路径
@@ -101,7 +101,7 @@ test('人类可读表格输出与 --only 过滤无破折号且不含本机绝对
   const human = runCapabilitiesCli([]);
   assert.equal(human.status, 0, human.stderr);
   assert.match(human.stdout, /北冥仓库 · 能力与边界自查/);
-  assert.match(human.stdout, /node tools\/mcp\/hub\.mjs/);
+  assert.match(human.stdout, /beiming mcp connect/);
   assert.doesNotMatch(human.stdout, /——|—/);
   const home = os.homedir();
   if (home && home.length > 3) {
@@ -470,7 +470,9 @@ test('audio.deterministic-stack 校验 Python 锁定包，且缺 Python 时不�
   assert.equal(full.get('audio.deterministic-stack').details.pythonPackagesReady, true);
 });
 
-test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环探测不误翻 false，回环探测核对身份信号', async t => {
+const apiProbeOf = (data) => data.canDo.find(item => item.id === 'control.beiming-api').details.loopbackProbe;
+
+test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环探测，回环探测核对身份信号', async t => {
   for (const val of ['1', 'true', 'TRUE', 'yes', 'YES', 'on', ' ON ']) {
     const caps = await collectById({ env: { BEIMING_SFX_OFFLINE: val }, checks: readyChecks() });
     assert.equal(caps.get('audio.deterministic-stack').details.sfxOffline, true, `truthy: ${val}`);
@@ -487,15 +489,9 @@ test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环�
       env: { BEIMING_API_URL: remoteUrl, BEIMING_API_TOKEN: 'bma_test_token' },
       checks: readyChecks(),
     });
-    const apiServer = data.mcp.servers.find(s => s.name === 'beiming-api');
-    assert.equal(apiServer.available, true, `非回环地址 ${remoteUrl} 跳过探测不得误翻 available`);
-    assert.equal(apiServer.loopbackProbe.probed, false);
-    assert.equal(apiServer.loopbackProbe.identified, null);
-  }
-
-  for (const badUrl of ['http://user:pass@127.0.0.1:8080', 'ftp://evil.example/api', 'file:///etc/passwd', 'javascript:alert(1)', 'https://user:pass@127.0.0.1:8080', 'https://api.example.com?q=1', 'https://api.example.com#f']) {
-    const invalidData = await collectCapabilities({ root: ROOT, probeLoopback: true, env: { BEIMING_API_URL: badUrl, BEIMING_API_TOKEN: 'bma_test_token' }, checks: readyChecks() });
-    assert.equal(invalidData.mcp.servers.find(s => s.name === 'beiming-api').available, false, badUrl);
+    const apiProbe = apiProbeOf(data);
+    assert.equal(apiProbe.probed, false, `非回环地址 ${remoteUrl} 跳过探测`);
+    assert.equal(apiProbe.identified, null);
   }
 
   // 通用 404 / 非北冥服务：虽可达但缺少身份信号，不得标为 available
@@ -509,10 +505,9 @@ test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环�
     env: { BEIMING_API_URL: `http://127.0.0.1:${alienPort}`, BEIMING_API_TOKEN: 'bma_test_token' },
     checks: readyChecks(),
   });
-  const alienApi = alien.mcp.servers.find(s => s.name === 'beiming-api');
-  assert.equal(alienApi.loopbackProbe.reachable, true);
-  assert.equal(alienApi.loopbackProbe.identified, false);
-  assert.equal(alienApi.available, false);
+  const alienApi = apiProbeOf(alien);
+  assert.equal(alienApi.reachable, true);
+  assert.equal(alienApi.identified, false);
 
   // 真实契约形态：/v1/guide 未鉴权返回 403 + envelope/0.1 信封，识别通过
   const seenPaths = [];
@@ -528,11 +523,10 @@ test('BEIMING_SFX_OFFLINE 兼容 yes/on 大小写；beiming-api 跳过非回环�
     checks: readyChecks(),
   });
   assert.deepEqual(seenPaths, ['/v1/guide']);
-  const realServer = realApi.mcp.servers.find(s => s.name === 'beiming-api');
-  assert.equal(realServer.loopbackProbe.reachable, true);
-  assert.equal(realServer.loopbackProbe.statusCode, 403);
-  assert.equal(realServer.loopbackProbe.identified, true);
-  assert.equal(realServer.available, true);
+  const realServer = apiProbeOf(realApi);
+  assert.equal(realServer.reachable, true);
+  assert.equal(realServer.statusCode, 403);
+  assert.equal(realServer.identified, true);
 });
 
 test('回环探测：慢响应头（Slowloris）触发壁钟总时限看门狗并在超时后彻底拆连', async t => {

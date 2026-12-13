@@ -57,7 +57,7 @@ Watch films → [**Showcase site**](https://cuiyucheng0104-afk.github.io/beiming
 | **`core/backends/`** | Unified zero-Base64 in-memory `FramePacket` streams: Node + Dawn offscreen WebGPU, `5.3x` faster WebSocket binary `page` channel, and unified `RenderBackend` SPI hooks for Blender 5.2.3 and `pathtrace` (see [split-repo contract](docs/architecture/core-render-split-boundary.md) for `core-render`) | [`core/backends/frame-packet.mjs`](core/backends/frame-packet.mjs), [`core/backends/webgpu/`](core/backends/webgpu), [`core/backends/page/`](core/backends/page) |
 | **`core/comp/`** | Zero-disk-intermediate compositing and streaming mux: pre-baked LUTs, `alpha_over_srgb8` fully opaque fast path (WASM SIMD128 and worker pool), single-process FFmpeg `rawvideo` streaming mux and `faststart` checks, paired with `inspect` / `diff` in `core/api` | [`core/comp/alpha-over.mjs`](core/comp/alpha-over.mjs), [`core/comp/stream-mux.mjs`](core/comp/stream-mux.mjs) |
 | **`core/jobs/`** | Default local `node:sqlite` WAL `JobStore` with monotonic `epoch` fencing, `LocalExecutor`, pluggable executor extension points and `legacy-adapter.mjs` compatibility bridge | [`core/jobs/index.mjs`](core/jobs/index.mjs), [`core/jobs/sqlite-store.mjs`](core/jobs/sqlite-store.mjs) |
-| **`core/api/`** | Isomorphic 5-verb (`compile`, `preview`, `render`, `inspect`, `diff`) SDK / CLI / 5-tool stdio MCP / HTTP compatibility gateway (`http-compat.mjs`), with 5-part self-explaining errors and JSON Patch repair hints | [`core/api/cli.mjs`](core/api/cli.mjs), [`core/api/mcp.mjs`](core/api/mcp.mjs) |
+| **`core/api/`** | Isomorphic 5-verb (`compile`, `preview`, `render`, `inspect`, `diff`) SDK / CLI / HTTP compatibility gateway (`http-compat.mjs`), plus the eight-verb MCP (`mcp connect`), with 5-part self-explaining errors and JSON Patch repair hints | [`core/api/cli.mjs`](core/api/cli.mjs), [`core/api/mcp.mjs`](core/api/mcp.mjs) |
 
 **How they connect end to end**: build a watertight `.glb` prop with `packages/forma` → run `npm run film -- paint-plan` / `paint-approve` / `paint-act` (or `npm run paint`) to project multi-view textures and check `npm run qa -- projection` → optionally export to Blender/Unreal via `npm run dcc:sync`, or place the asset in `films/<name>/` to render and mix with `npm run film -- build` and `engine/audio/`, or drive agent production through `core/api` (5 verbs) or the `beiming/api` (23-verb compatibility layer) contract verbs.
 
@@ -143,29 +143,13 @@ npm run film -- paint-plan --help                # inspect film paint planning, 
 npm run dcc:sync -- --help                       # inspect Blender / Unreal sync-package export options
 ```
 
-### 3. Agent Integration: The 4 In-Repo MCP Servers
+### 3. Agent Integration: One MCP Entry
 
-The repository currently ships 4 focused stdio MCP servers (all local-only, zero cloud hosting):
-
-| MCP Server | Launch Command | Scope & Safety Boundary |
-|---|---|---|
-| **`core-api`** | `node core/api/cli.mjs mcp` | Isomorphic 5-verb zero-dependency stdio JSON-RPC 2.0 MCP for the 5-layer DAG core (`compile`, `preview`, `render`, `inspect`, `diff`, implemented in [`core/api/mcp.mjs`](core/api/mcp.mjs)), covering `FilmIR v1` plan compilation, sampled previews, zero-disk renders and QA diffs; a standalone launch can run `compile`, `inspect`, `diff` directly, while `preview` and `render` need a concrete `RenderBackend` injected by the host via `createMcpServer({ backendRegistry })` or `runCli(argv, { backendRegistry })`, because the default `DEFAULT_BACKEND_REGISTRY` only holds a built-in placeholder that throws `ENV_BACKEND_MISSING` |
-| **`beiming-api`** | `node beiming/api/cli.mjs mcp` | 23 film-production verbs generated from `beiming/api/contract.mjs` ([OpenAPI](beiming/api/openapi.json)) (create, patch, render, query, contact sheet, verify, deliver, delegate), backed by local HTTP server and workspace tokens |
-| **`beiming-film`** | `node tools/mcp/server.mjs` | 5 film/paint background job tools (`film_job_status`, `film_job_cancel`, `film_paint_plan`, `film_paint_act`, `film_paint_status`); deliberately excludes `paint-approve` so only humans approve spend |
-| **`forma-mcp`** | `node packages/forma/bin/beiming-forma-mcp.mjs` | 4 local Rust/WASM 3D CAD tools (`eval`, `inspect`, `tx`, `export`, ~1,006 `o200k` tokens) outputting `.glb` assets and inline 4-view preview PNGs |
-
-Example startup for `core-api`, `beiming/api` and the remaining MCP entrypoints (details in [beiming/api/README.md](beiming/api/README.md)):
+An agent connects to Beiming with one command, `beiming mcp connect`: it attaches to the local resident process and exposes eight tools (`capabilities`, `index`, `compile`, `probe`, `run`, `inspect`, `diff`, `job`), with real test renders and film renders. The steps for making a film and the parts not wired yet are in [beiming/api/RENDER.md](beiming/api/RENDER.md). Calling an old tool name (such as `film_job_status` or `forma_eval`) only returns a one-line migration hint. The 4 modeling tools stay in the modeling package's own entry.
 
 ```sh
-node core/api/cli.mjs --help                                                    # inspect the core-api 5-verb CLI and mcp subcommand
-node core/api/cli.mjs mcp                                                       # start the core-api 5-tool stdio MCP server (standalone runs compile/inspect/diff; preview/render require an injected backendRegistry)
-node beiming/api/cli.mjs issue-token --data-dir out/.beiming-api                # issue an account token (printed once)
-node beiming/api/cli.mjs serve --data-dir out/.beiming-api --port 8787          # start loopback server (run commands below in another terminal)
-export BEIMING_API_URL=http://127.0.0.1:8787 BEIMING_API_TOKEN=bma_xxxx         # replace with your token; PowerShell uses $env:NAME = 'value'
-node beiming/api/cli.mjs --list-verbs                                           # list all 23 film-production verbs
-node beiming/api/cli.mjs mcp                                                    # start the beiming-api stdio MCP server
-node tools/mcp/server.mjs --help                                                # inspect the beiming-film 5-tool stdio MCP server
-node packages/forma/bin/beiming-forma-mcp.mjs                                   # start the forma-mcp 4-tool stdio MCP server (connect via MCP client stdin/stdout)
+node tools/cli.mjs mcp connect                                                  # same as beiming mcp connect: eight tools, local resident process
+node packages/forma/bin/beiming-forma-mcp.mjs                                   # the modeling package's own entry: 4 3D modeling tools (eval / inspect / tx / export)
 ```
 
 ### 4. Rebuild *Beiming*, Preview Locally & Restore Archived Cases
@@ -201,7 +185,7 @@ films/      film workspaces generated by npm run new (films/<name>/out/ is not c
 engine/     nine picture-engine layers + production / offscreen / native / pathtrace / audio
 packages/   in-repo packages: BS.1770-4 audio mastering packages/audio/, pure-Rust/WASM 3D kernel packages/forma/, and route B runtime packages/raea/
 beiming/    contract-driven subsystem & legacy-entry compatibility layer (12 top-level components): kernel / sources (incl. core) / host / comp / observe / verify / cards / bench / calib / infer / api / jobs
-tools/      orchestration film/, multi-view painting paint/, DCC sync dcc/, MCP mcp/, QA qa/, repo-check/, compliance/, eval/, env and casebook tools
+tools/      orchestration film/, multi-view painting paint/, DCC sync dcc/, QA qa/, repo-check/, compliance/, eval/, env and casebook tools
 site/       showcase site source, built into out/site/
 cases/      96 archive records: entries/ previews/ source/ vendor/ catalog.json
 tests/      contract, governance, rendering, invariant & chaos, and tooling tests

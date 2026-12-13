@@ -8,10 +8,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runCli } from './cli.mjs';
-import { createMcpServer, runStdioMcp } from './mcp.mjs';
+import { createV4McpServer, runStdioMcp } from './mcp.mjs';
 import { createCoreHttpServer } from './http-compat.mjs';
 import { estimateTokens, fitEnvelope, formatToolErrorEnvelope, wrapCoreError } from './errors-helper.mjs';
 import { CoreError } from '../kernel/errors.mjs';
@@ -132,23 +132,11 @@ function requestFrame(method, id, params) {
   return { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) };
 }
 
-async function mcpSubprocess(messages) {
-  const child = spawn(process.execPath, [cli, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
-  let stdout = '', stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  child.stdin.end(`${messages.map((m) => (typeof m === 'string' ? m : JSON.stringify(m))).join('\n')}\n`);
-  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
-  return { code, stdout, stderr, frames: stdout.trim().split('\n').filter(Boolean).map(JSON.parse) };
-}
-
 async function mcpStream(chunks, opts = {}) {
   let stdout = '';
   const input = Readable.from(chunks);
   const output = new Writable({ write(chunk, _enc, cb) { stdout += chunk.toString('utf8'); cb(); } });
-  await runStdioMcp({ input, output, ...opts });
+  await runStdioMcp({ input, output, server: createV4McpServer(opts) });
   return { stdout, frames: stdout.trim().split('\n').filter(Boolean).map(JSON.parse) };
 }
 
@@ -236,50 +224,32 @@ test('P1-4b + P3-1 + P1-2 CLI 退出码：未知 --flag、无参 --json、顶层
   assert.equal(JSON.parse(malformed.stdout).errors[0].code, 'INVALID_JSON');
 });
 
-test('P1-7 + P0-1 stdio MCP：StringDecoder 跨 chunk 中文零乱码、所有无 id 通知静默消费、白名单/沙箱隔离', async (t) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bm-mcp-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-
-  // 1) 子进程完整会话 + 任意无 id notification（notifications/cancelled 等）静默消费不报 -32601
-  const sub = await mcpSubprocess([
+test('P1-7 + P0-1 stdio MCP：StringDecoder 跨 chunk 中文零乱码、所有无 id 通知静默消费', async () => {
+  // 1) 完整会话 + 任意无 id notification（notifications/cancelled 等）静默消费不报 -32601
+  const session = await mcpStream([`${[
     requestFrame('initialize', 1, { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } }),
     { jsonrpc: '2.0', method: 'notifications/initialized' },
     { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 99 } },
     { jsonrpc: '2.0', method: 'notifications/custom_event' },
     requestFrame('ping', 2),
     requestFrame('tools/list', 3),
-    requestFrame('tools/call', 4, { name: 'compile', arguments: { spec } }),
-    requestFrame('tools/call', 5, { name: 'preview', arguments: { spec } }), // 默认缺后端 -> ENV_BACKEND_MISSING
-    requestFrame('tools/call', 6, { name: 'compile', arguments: { spec, runDir: dir } }), // 禁传 runDir -> PERMISSION_DENIED
-    requestFrame('tools/call', 7, { name: 'inspect', arguments: { target: '/etc/hosts' } }), // 无 sandboxRoot 禁读路径
-    requestFrame('tools/call', 8, { name: 'compile', arguments: null }), // 非对象 -> INVALID_ARGUMENT
-    requestFrame('tools/call', 9, { name: 'not-a-tool', arguments: {} }),
-    requestFrame('not/a-method', 10),
-    '{bad json',
-  ]);
-  assert.equal(sub.code, 0, sub.stderr);
-  assert.doesNotMatch(sub.stdout, /ExperimentalWarning/);
-  const byId = new Map(sub.frames.map((f) => [f.id, f]));
-  assert.equal(sub.frames.length, 11, '3 条无 id 通知均不应产生任何响应');
-  assert.deepEqual(byId.get(3).result.tools.map((tool) => tool.name), ['compile', 'preview', 'render', 'inspect', 'diff']);
-  assert.equal(JSON.parse(byId.get(4).result.content[0].text).ok, true);
-  assert.equal(JSON.parse(byId.get(5).result.content[0].text).errors[0].code, 'ENV_BACKEND_MISSING');
-  assert.equal(JSON.parse(byId.get(6).result.content[0].text).errors[0].code, 'PERMISSION_DENIED');
-  assert.equal(JSON.parse(byId.get(7).result.content[0].text).errors[0].code, 'PERMISSION_DENIED');
-  assert.equal(JSON.parse(byId.get(8).result.content[0].text).errors[0].code, 'INVALID_ARGUMENT');
-  assert.equal(byId.get(9).error.code, -32602);
-  assert.equal(byId.get(10).error.code, -32601);
-  assert.equal(sub.frames.find((f) => f.id === null).error.code, -32700);
+    requestFrame('tools/call', 4, { name: 'compile', arguments: null }), // 非对象 -> INVALID_ARGUMENT
+    requestFrame('tools/call', 5, { name: 'not-a-tool', arguments: {} }),
+    requestFrame('not/a-method', 6),
+  ].map((m) => JSON.stringify(m)).join('\n')}\n{bad json\n`]);
+  const byId = new Map(session.frames.map((f) => [f.id, f]));
+  assert.equal(session.frames.length, 7, '3 条无 id 通知均不应产生任何响应');
+  assert.equal(byId.get(1).result.serverInfo.name, 'beiming-v4');
+  assert.deepEqual(byId.get(3).result.tools.map((tool) => tool.name), ['capabilities', 'index', 'compile', 'probe', 'run', 'inspect', 'diff', 'job']);
+  assert.equal(JSON.parse(byId.get(4).result.content[0].text).error.code, 'INVALID_ARGUMENT');
+  assert.equal(JSON.parse(byId.get(5).result.content[0].text).error.code, 'INVALID_ARGUMENT');
+  assert.equal(byId.get(6).error.code, -32601);
+  assert.equal(session.frames.find((f) => f.id === null).error.code, -32700);
 
-  // 2) 跨 chunk 单字节切片 UTF-8 多字节中文（中国.mjs / 中文测试）零截断乱码
-  const zhSpec = { ...spec, id: '中文测试', shots: [{ ...spec.shots[0], module: '中国.mjs' }] };
-  const rawLine = Buffer.from(`${JSON.stringify(requestFrame('tools/call', 1, { name: 'compile', arguments: { spec: zhSpec } }))}\n`, 'utf8');
-  const byteChunks = Array.from(rawLine, (b) => Buffer.from([b]));
-  const streamed = await mcpStream(byteChunks);
-  const compiled = JSON.parse(streamed.frames[0].result.content[0].text);
-  assert.equal(compiled.ok, true);
-  assert.equal(compiled.plan.id, '中文测试');
-  assert.equal(compiled.plan.shots[0].module, '中国.mjs');
+  // 2) 跨 chunk 单字节切片 UTF-8 多字节中文零截断乱码（未知方法名原样回显在报错里）
+  const rawLine = Buffer.from(`${JSON.stringify(requestFrame('中文测试/中国', 1))}\n`, 'utf8');
+  const streamed = await mcpStream(Array.from(rawLine, (b) => Buffer.from([b])));
+  assert.equal(streamed.frames[0].error.message, 'Method not found: 中文测试/中国');
 });
 
 test('P1-4c + P3-3 HTTP Bearer：401 AUTH_MISSING / 401 AUTH_INVALID_TOKEN / 403 AUTH_SCOPE_DENIED（无前导空格）', async (t) => {
@@ -487,7 +457,7 @@ test('R1 repro.sh 末行解析：新 sh -c 包装与旧 exec node 两种格式�
 });
 
 test('T1.2 MCP tools/call 错误返结构化 envelope/0.1 + isError:true，fitEnvelope 压至 400 tok 仍完整保留 data.refusalKeep', async () => {
-  const mcp = createMcpServer({ runId: 'run_t12_mcp', envelopeTokenLimit: 400 });
+  const mcp = createV4McpServer({ runId: 'run_t12_mcp', envelopeTokenLimit: 400 });
 
   // 1) 参数非法与缺后端均输出 envelope/0.1 + isError:true
   const badArgs = await mcp.handleMessage(requestFrame('tools/call', 11, { name: 'compile', arguments: null }));

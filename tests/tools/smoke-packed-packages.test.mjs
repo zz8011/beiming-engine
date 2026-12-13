@@ -1,4 +1,4 @@
-// 打包干跑与离线空白目录 5-MCP 冒烟门禁单测。
+// 打包干跑与离线空白目录八动词 MCP 冒烟门禁单测。
 // 覆盖：CLI 契约、打包白名单/许可真值/泄露纯函数、路径与隔离绕过 Fail-Closed、pack-clean 微型仓库端到端全绿，
 // 以及 Windows npm 命令解析路径与零 shell 回归。
 // SPDX-License-Identifier: MIT
@@ -35,7 +35,7 @@ function mcpSource({ server = EXPECTED_MCP_VERBS, wire = EXPECTED_MCP_VERBS, pre
     prelude,
     `const SERVER = ${JSON.stringify(server.map((name) => ({ name })))};`,
     `const WIRE = ${JSON.stringify(wire.map((name) => ({ name })))};`,
-    'export function createMcpServer() {',
+    'export function createV4McpServer() {',
     '  return {',
     '    tools: SERVER,',
     '    handleMessage: async (msg) => {',
@@ -222,7 +222,7 @@ test('findNodeModulesInAncestors 沿完整祖先链 Fail-Closed 识别 node_modu
 test('负例：微型包引入幻影依赖或打包 cases/ 时 Fail-Closed 拦截并彻底清理临时目录', (t) => {
   const base = tempBase(t, 'bm-pack-neg-');
 
-  const phantomRepo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createMcpServer = () => null;\n" });
+  const phantomRepo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createV4McpServer = () => null;\n" });
   let seenTmpA = null;
   assert.throws(
     () => smokePackedPackages({ root: phantomRepo, smokeModules: [MCP_ENTRY], onTempDir: (d) => { seenTmpA = d; } }),
@@ -241,7 +241,7 @@ test('负例：微型包引入幻影依赖或打包 cases/ 时 Fail-Closed 拦�
   assert.ok(seenTmpB && !existsSync(seenTmpB), '白名单拦截失败后也必须清理 /tmp/bm-smoke-* 目录');
 });
 
-test('正例：pack-clean 微型仓库端到端全绿（显式 smokeModules，零幻影依赖、5 动词 MCP 可引导、临时目录清理）', (t) => {
+test('正例：pack-clean 微型仓库端到端全绿（显式 smokeModules，零幻影依赖、八动词 MCP 可引导、临时目录清理）', (t) => {
   const base = tempBase(t, 'bm-pack-pos-');
   const repo = writeRepo(base, 'explicit');
 
@@ -269,13 +269,13 @@ test('正例：默认 smokeModules（不显式传）下洁净微包含 core/api/
   assert.ok(seenTmp && !existsSync(seenTmp), '成功后也必须清理 /tmp/bm-smoke-* 目录');
 });
 
-test('负例：5-MCP 的 server.tools 或 wire tools/list 重复 / 缺 / 多动词时 Fail-Closed', (t) => {
+test('负例：八动词 MCP 的 server.tools 或 wire tools/list 重复 / 缺 / 多动词时 Fail-Closed', (t) => {
   const base = tempBase(t, 'bm-pack-verbs-');
-  const dup = ['compile', 'compile', 'compile', 'compile', 'compile'];
+  const dup = Array(EXPECTED_MCP_VERBS.length).fill('compile');
   const cases = [
     ['wireDup', { wire: dup }],
     ['serverDup', { server: dup }],
-    ['wireMissing', { wire: EXPECTED_MCP_VERBS.slice(0, 4) }],
+    ['wireMissing', { wire: EXPECTED_MCP_VERBS.slice(0, -1) }],
     ['wireExtra', { wire: [...EXPECTED_MCP_VERBS, 'paint-approve'] }],
   ];
   for (const [name, variant] of cases) {
@@ -319,7 +319,7 @@ test('负例：宿主 NODE_OPTIONS --import 预加载不得穿透隔离冒烟（
     ');',
     '',
   ].join('\n'));
-  const repo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createMcpServer = () => null;\n" });
+  const repo = writeRepo(base, 'phantom', { mcp: "import 'nonexistent-phantom-dep-xyz';\nexport const createV4McpServer = () => null;\n" });
   const saved = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = `--import=${pathToFileURL(preloadPath).href}`;
   try {

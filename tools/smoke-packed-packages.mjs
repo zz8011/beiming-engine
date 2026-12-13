@@ -1,5 +1,5 @@
 // 北冥引擎 · 发布包干跑与离线空白目录冒烟门禁：npm pack 干跑 → 清单与落盘文件双向核验（许可以 REUSE.toml 为单源真值）
-// → 独立空白临时目录解包 → 5 动词 MCP 冒烟（零幻影依赖）。Windows 上统一经 process.execPath 直跑 npm-cli.js（Node 22+ EINVAL）。
+// → 独立空白临时目录解包 → 八动词 MCP 冒烟（零幻影依赖）。Windows 上统一经 process.execPath 直跑 npm-cli.js（Node 22+ EINVAL）。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { randomBytes } from 'node:crypto';
@@ -15,11 +15,14 @@ import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const EXPECTED_MCP_VERBS = Object.freeze([
+  'capabilities',
+  'index',
   'compile',
-  'preview',
-  'render',
+  'probe',
+  'run',
   'inspect',
   'diff',
+  'job',
 ]);
 
 // 包相对路径前缀，一律小写、大小写无关匹配；node_modules 与 .git 可能嵌在任意子目录，另按路径段拦截（FORBIDDEN_SEGMENTS）。
@@ -217,15 +220,15 @@ function buildIsolatedSmokeScript() {
     '  loadedModules.push(rel);',
     '}',
     'const mcp = await load(entry);',
-    "const server = mcp.createMcpServer({ root, env: {} });",
+    'const server = mcp.createV4McpServer();',
     'const serverNames = [...server.tools.map((t) => t.name)];',
     "const initRes = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });",
     "const listRes = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });",
     'const listedNames = (listRes?.result?.tools ?? []).map((t) => t.name);',
     "const unknownRes = await server.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'paint-approve', arguments: {} } });",
-    '// 长度相等且每个动词恰好出现一次：与 5 动词双向集合相等且无重复',
+    '// 长度相等且每个动词恰好出现一次：与八动词双向集合相等且无重复',
     'const matchesVerbs = (names) => names.length === verbs.length && verbs.every((v) => names.filter((n) => n === v).length === 1);',
-    'const unknownRejected = Boolean(unknownRes?.error);',
+    'const unknownRejected = Boolean(unknownRes?.error || unknownRes?.result?.isError);',
     'const ok = Boolean(initRes?.result?.protocolVersion) && matchesVerbs(serverNames) && matchesVerbs(listedNames) && unknownRejected;',
     'process.stdout.write(`\\n${nonce}:${JSON.stringify({ ok, listedNames, loadedModules, unknownRejected })}\\n`);',
     'if (!ok) process.exitCode = 1;',
@@ -333,7 +336,7 @@ function buildIsolatedEnv() {
   return childEnv;
 }
 
-/** 端到端执行 npm pack 干跑 + 空白目录解包 + 零依赖 5-MCP 冒烟验证。 */
+/** 端到端执行 npm pack 干跑 + 空白目录解包 + 零依赖八动词 MCP 冒烟验证。 */
 export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, onTempDir = null } = {}) {
   const absRoot = path.resolve(root);
   const pkgJsonPath = path.join(absRoot, 'package.json');
@@ -482,7 +485,7 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
     const sameList = (a, b) => Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i]);
     const sameSet = (a, b) => Array.isArray(a) && a.length === b.length && b.every((v) => a.filter((n) => n === v).length === 1);
     if (smoke?.ok !== true || smoke.unknownRejected !== true || !sameSet(smoke.listedNames, EXPECTED_MCP_VERBS) || !sameList(smoke.loadedModules, smokeImportModules)) {
-      throw new CliError('contract.smoke-result-invalid', `5-MCP 冒烟结果与约定不符（形状或内容）：${frames[0].slice(marker.length)}`);
+      throw new CliError('contract.smoke-result-invalid', `八动词 MCP 冒烟结果与约定不符（形状或内容）：${frames[0].slice(marker.length)}`);
     }
 
     data = {
@@ -506,7 +509,7 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
 
 const command = defineCommand({
   name: 'smoke-packed-packages',
-  summary: '执行 npm pack 干跑、打包白名单/泄露核验与独立空白目录 5-MCP 零幻影依赖冒烟',
+  summary: '执行 npm pack 干跑、打包白名单/泄露核验与独立空白目录八动词 MCP 零幻影依赖冒烟',
   usage: ['node tools/smoke-packed-packages.mjs [--root <目录>] [--json]'],
   options: {
     root: { type: 'string', arg: '<目录>', describe: '待打包校验的仓库根目录（默认当前仓库根）' },

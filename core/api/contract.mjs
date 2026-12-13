@@ -344,43 +344,43 @@ const retired = (legacyName, group, targetVerb, exampleArgs, note) => Object.fre
   migrationHint: note ?? `已退役动词 "${legacyName}"，请改用 "${targetVerb}"：${JSON.stringify(exampleArgs)}`,
 });
 
-// 32 → 8 退役映射表（23 个旧制片动词 + 5 个旧制片工具 + 4 个旧建模工具）；绝不列入工具清单，仅在误调时单轮纠偏。
+// 32 个旧名的退役对照表（23 个旧制片动词 + 5 个旧制片工具 + 4 个旧建模工具）；绝不列入工具清单，仅在误调时单轮纠偏。
+// 提示只写今天走得通的路：八个动词里没接通的如实写「暂未接通」，有命令行等价物的写上命令。
+const NOT_WIRED = '八个动词里暂未接通';
+const unwired = (legacyName, targetVerb, note) => Object.freeze({ ...retired(legacyName, 'legacy-api', targetVerb, {}, note), wired: false });
 export const RETIRED_ROUTES = Object.freeze(Object.fromEntries([
   // 旧 beiming/api 23 动词
   retired('guide', 'legacy-api', 'capabilities', { view: 'router' }),
   retired('cards-search', 'legacy-api', 'index', { op: 'search', namespaces: ['card'] }),
   retired('assets-search', 'legacy-api', 'index', { op: 'search', namespaces: ['asset'] }),
   retired('card-get', 'legacy-api', 'index', { op: 'get', id: '<cardId>' }),
-  retired('schema-get', 'legacy-api', 'index', { op: 'get', id: '<schemaId>', sections: ['params'] }),
-  retired('films-create', 'legacy-api', 'compile', { op: 'open' }),
+  unwired('schema-get', 'index', `已退役动词 "schema-get"：冻结契约与谓词登记表的字段定义${NOT_WIRED}（index 里没有这类条目）`),
+  retired('films-create', 'legacy-api', 'compile', { op: 'open' }, '已退役动词 "films-create"，请改用 "compile"：{"op":"open"}；旧的委托模式（mode=delegate）暂未接通'),
   retired('film-get', 'legacy-api', 'compile', { op: 'read', filmId: '<id>', view: 'film' }),
   retired('explain', 'legacy-api', 'compile', { op: 'explain', filmId: '<id>', view: 'explain' }),
   retired('film-put', 'legacy-api', 'diff', { op: 'commit', filmId: '<id>', ops: [] }),
-  retired('film-files', 'legacy-api', 'diff', { op: 'commit', filmId: '<id>', ops: [] }),
-  retired('film-assets', 'legacy-api', 'diff', { op: 'commit', filmId: '<id>', ops: [] }),
-  retired('render', 'legacy-api', 'run', { filmId: '<id>', action: 'render' }),
-  retired('verify', 'legacy-api', 'run', { filmId: '<id>', action: 'verify' }),
-  retired('deliver', 'legacy-api', 'run', { filmId: '<id>', action: 'deliver' }),
-  retired('review', 'legacy-api', 'run', { filmId: '<id>', action: 'review' }),
-  retired('harvest', 'legacy-api', 'run', { filmId: '<id>', action: 'harvest' }),
-  retired('observe-query', 'legacy-api', 'inspect', { filmId: '<id>', kind: 'query' }),
-  retired('observe-sheet', 'legacy-api', 'inspect', { filmId: '<id>', kind: 'sheet' }),
-  retired('observe-metrics', 'legacy-api', 'inspect', { filmId: '<id>', kind: 'metrics' }),
-  retired('ledger', 'legacy-api', 'inspect', { filmId: '<id>', kind: 'ledger' }),
-  retired('job-get', 'legacy-api', 'job', { op: 'get', jobId: '<jobId>' }),
+  unwired('film-files', 'diff', `已退役动词 "film-files"：上传镜头脚本${NOT_WIRED}；作品模块直接放进数据目录的 films/<片号>/ 下`),
+  unwired('film-assets', 'diff', `已退役动词 "film-assets"：上传网格资产${NOT_WIRED}`),
+  retired('render', 'legacy-api', 'run', { filmId: '<id>', action: 'render' }, '已退役动词 "render"，请改用 "run"：{"filmId":"<id>","action":"render"} 整片出片；单帧试渲用 probe'),
+  unwired('verify', 'run', `已退役动词 "verify"：验片${NOT_WIRED}（run 的 verify 动作会报 ENV_BACKEND_MISSING）；按目录出片的作品用命令行 beiming film qa films/<名字>`),
+  unwired('deliver', 'run', `已退役动词 "deliver"：交付${NOT_WIRED}（run 的 deliver 动作会报 ENV_BACKEND_MISSING）；按目录出片的作品用命令行 beiming film build films/<名字> --final`),
+  unwired('review', 'run', `已退役动词 "review"：审片${NOT_WIRED}（run 的 review 动作会报 ENV_BACKEND_MISSING）；按目录出片的作品用命令行 beiming film review films/<名字>`),
+  unwired('harvest', 'run', `已退役动词 "harvest"：收获${NOT_WIRED}，也没有命令行等价物`),
+  unwired('observe-query', 'inspect', `已退役动词 "observe-query"：空间查询${NOT_WIRED}（inspect 的 query 只回镜头数和帧数）`),
+  unwired('observe-sheet', 'inspect', `已退役动词 "observe-sheet"：联系表${NOT_WIRED}（inspect 的 sheet 只回镜头数和帧数）`),
+  retired('observe-metrics', 'legacy-api', 'inspect', { filmId: '<id>', kind: 'metrics' }, '已退役动词 "observe-metrics"，请改用 "inspect"：{"filmId":"<id>","kind":"metrics"} 读最近一次出片的帧数与不同帧数；响度、黑帧、冻结与切点量测暂未接通'),
+  retired('ledger', 'legacy-api', 'inspect', { filmId: '<id>', kind: 'ledger' }, '已退役动词 "ledger"，请改用 "inspect"：{"filmId":"<id>","kind":"ledger"}；目前只有试渲、提交、出片三个计数，分步耗时与显卡秒暂未接通'),
+  retired('job-get', 'legacy-api', 'job', { op: 'get', jobId: '<jobId>' }, '已退役动词 "job-get"，请改用 "job"：{"op":"get","jobId":"<jobId>"}；长轮询 wait 暂未接通，要等结果就隔一会儿再查'),
   retired('job-delete', 'legacy-api', 'job', { op: 'cancel', jobId: '<jobId>' }),
   retired('artifacts', 'legacy-api', 'film-artifacts', { endpoint: 'GET /v1/films/<id>/artifacts/<name>' }, '已退役动词 "artifacts"，产物读取仅通过只读二进制端点 GET /v1/films/<id>/artifacts/<name>'),
-  // 旧 tools/mcp/server.mjs 5 工具
-  retired('film_job_status', 'legacy-film', 'job', { op: 'get', jobId: '<jobId>' }),
-  retired('film_job_cancel', 'legacy-film', 'job', { op: 'cancel', jobId: '<jobId>' }),
-  retired('film_paint_plan', 'legacy-film', 'run', { filmId: '<id>', action: 'fabricate', sub: 'paint-plan' }),
-  retired('film_paint_act', 'legacy-film', 'run', { filmId: '<id>', action: 'fabricate', sub: 'paint-act' }),
-  retired('film_paint_status', 'legacy-film', 'run', { filmId: '<id>', action: 'fabricate', sub: 'paint-status' }),
-  // 旧 forma 4 工具
-  retired('forma_eval', 'legacy-forma', 'run', { filmId: '<id>', action: 'fabricate', sub: 'forma-eval' }),
-  retired('forma_inspect', 'legacy-forma', 'run', { filmId: '<id>', action: 'fabricate', sub: 'forma-inspect' }),
-  retired('forma_tx', 'legacy-forma', 'run', { filmId: '<id>', action: 'fabricate', sub: 'forma-tx' }),
-  retired('forma_export', 'legacy-forma', 'run', { filmId: '<id>', action: 'fabricate', sub: 'forma-export' }),
+  // 旧制片工具：作品目录里的后台任务和绘制贴图不在八个动词里，用命令行
+  retired('film_job_status', 'legacy-film', 'beiming film job-status', {}, '已退役工具 "film_job_status"：按目录出片起的后台任务在 job 里查不到，请用命令行 beiming film job-status films/<名字> [任务号]'),
+  retired('film_job_cancel', 'legacy-film', 'beiming film job-cancel', {}, '已退役工具 "film_job_cancel"：按目录出片起的后台任务不在 job 里，请用命令行 beiming film job-cancel films/<名字> <任务号>'),
+  retired('film_paint_plan', 'legacy-film', 'beiming film paint-plan', {}, '已退役工具 "film_paint_plan"：请用命令行 beiming film paint-plan（花钱的计划要人用 paint-approve 批准）'),
+  retired('film_paint_act', 'legacy-film', 'beiming film paint-act', {}, '已退役工具 "film_paint_act"：请用命令行 beiming film paint-act（只执行人已批准的计划）'),
+  retired('film_paint_status', 'legacy-film', 'beiming film paint-status', {}, '已退役工具 "film_paint_status"：请用命令行 beiming film paint-status'),
+  // 旧建模工具：留在建模包自己的入口
+  ...['eval', 'inspect', 'tx', 'export'].map((tool) => retired(`forma_${tool}`, 'legacy-forma', 'packages/forma', {}, `已退役工具 "forma_${tool}"：建模工具留在建模包 packages/forma 自己的入口，在那里调 ${tool}（接法见 packages/forma/docs/agent-setup.md）`)),
 ].map((entry) => [entry.legacyName, entry])));
 
 /**
