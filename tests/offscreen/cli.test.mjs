@@ -32,6 +32,7 @@ test('--help：退出 0，打印用法，不建任何文件', () => {
     const r = run(['render', '--help'], { cwd: dir });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /offscreen render <作品\.mjs>/);
+    assert.match(r.stdout, /--encoder auto\|x264\|nvenc\|amf\|vaapi\|videotoolbox/);
     assert.deepEqual(readdirSync(dir), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -122,7 +123,7 @@ test('出片默认 Pro：rgba 读回、x264 High；--pix-fmt yuv420p 仍可走 G
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('出片默认编码器是 Pro/x264；--mode fast 无 NVENC 时退回 Pro；--encoder x264 照用', { skip: noEncode, timeout: 180000 }, async () => {
+test('出片默认编码器是 Pro/x264；--mode fast 选可用硬件或退回 Pro；--encoder x264 照用', { skip: noEncode, timeout: 180000 }, async () => {
   const { resolveEncode } = await import('../../engine/offscreen/encode.mjs');
   const fast = resolveEncode({ mode: 'fast', width: 320, height: 180 });
   const dir = tmp();
@@ -136,8 +137,9 @@ test('出片默认编码器是 Pro/x264；--mode fast 无 NVENC 时退回 Pro；
     assert.equal(f.status, 0, f.stderr);
     assert.equal(envelope(f).data.encoder, fast.encoder);
     assert.equal(envelope(f).data.mode, fast.mode);
-    if (fast.encoder === 'nvenc') { assert.match(tagOf(join(dir, 'f.mp4')), /h264_nvenc/); assert.equal(envelope(f).data.cq, 7); }
-    else { assert.match(envelope(f).data.reason || '', /NVENC|退回/); }
+    if (fast.encoder === 'x264') assert.match(envelope(f).data.reason || '', /退回/);
+    else assert.ok(tagOf(join(dir, 'f.mp4')).includes(`h264_${fast.encoder}`));
+    if (fast.encoder === 'nvenc') assert.equal(envelope(f).data.cq, 7);
     const x = run(['render', WORK, '--out', join(dir, 'x.mp4'), '--frames', '0:4', '--size', '320x180', '--encoder', 'x264', '--json']);
     assert.equal(x.status, 0, x.stderr);
     assert.equal(envelope(x).data.encoder, 'x264');
@@ -154,6 +156,23 @@ test('出片中途 FFmpeg 退出：退出 1、failure.ffmpeg，不挂住，不�
     assert.equal(r.status, 1, r.stderr);
     assert.equal(envelope(r).error.code, 'failure.ffmpeg');
     assert.deepEqual(readdirSync(dir).filter(f => f !== 'ffmpeg-exit1'), [], '留下了成片或半成品');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('显式 --encoder vaapi / videotoolbox：缺卡保留 FFmpeg 的原始编码器错误', { skip: noGpu || process.platform === 'win32' }, () => {
+  const dir = tmp();
+  try {
+    const fake = join(dir, 'ffmpeg');
+    writeFileSync(fake, '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\nif [ "$1" = "-c:v" ]; then echo "failed encoder $2" >&2; exit 1; fi\nshift\ndone\nexit 2\n', { mode: 0o755 });
+    for (const encoder of ['vaapi', 'videotoolbox']) {
+      const result = run(['render', WORK, '--out', join(dir, 'out.mp4'), '--frames', '0:2', '--size', '320x180',
+        '--mode', 'fast', '--encoder', encoder, '--json'], { env: { ...process.env, FFMPEG: fake } });
+      assert.equal(result.status, 1, result.stderr);
+      const { error } = envelope(result);
+      assert.equal(error.code, 'failure.ffmpeg');
+      assert.ok(error.message.includes(`failed encoder h264_${encoder}`), error.message);
+      assert.deepEqual(readdirSync(dir), ['ffmpeg']);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

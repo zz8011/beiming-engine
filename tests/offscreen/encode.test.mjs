@@ -2,19 +2,211 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEFAULT_MODE, H264_PROFILE, MASTER_CQ, NVENC_BUFSIZE, NVENC_MAXRATE, PRO_PIX_FMT,
-  encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync, resolveEncode, resolveEncodeAsync, resolveEncoder, startEncoder,
+  DEFAULT_MODE, H264_BT709_METADATA_BSF, H264_PROFILE, MASTER_CQ, NVENC_BUFSIZE, NVENC_MAXRATE, PRO_PIX_FMT,
+  VAAPI_MASTER_QP, VIDEOTOOLBOX_MASTER_Q, encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync,
+  probeVaapi, probeVaapiAsync, probeVideotoolbox, probeVideotoolboxAsync,
+  resolveEncode, resolveEncodeAsync, resolveEncoder, startEncoder,
 } from '../../engine/offscreen/encode.mjs';
-import { COLOR, TAGS, probe } from '../../engine/render/lib/ffmpeg.mjs';
+import { COLOR, FFMPEG, FFPROBE, TAGS, frameMd5, probe, streamSignature } from '../../engine/render/lib/ffmpeg.mjs';
 
 const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 const posix = process.platform !== 'win32';
 const tmp = () => mkdtempSync(join(tmpdir(), 'beiming-offscreen-'));
 const solid = (w, h, [r, g, b]) => { const buf = Buffer.alloc(w * h * 4); for (let i = 0; i < w * h; i++) buf.set([r, g, b, 255], i * 4); return buf; };
+const argValue = (args, key) => args.includes(key) ? args[args.indexOf(key) + 1] : undefined;
+
+test('Fast 自动探测遵守平台顺序，命中即停，缺卡或过小退回 Pro，显式选择直接生效', async () => {
+  for (const resolve of [resolveEncode, resolveEncodeAsync]) {
+    for (const [platform, order] of [
+      ['linux', ['nvenc', 'amf', 'vaapi']], ['win32', ['nvenc', 'amf']], ['darwin', ['videotoolbox']], ['other', []],
+    ]) {
+      for (const winner of [...order, 'x264']) {
+        const calls = [];
+        const probes = Object.fromEntries(['nvenc', 'amf', 'vaapi', 'videotoolbox'].map(name => [name, () => {
+          calls.push(name);
+          return winner === name;
+        }]));
+        const picked = await resolve({ platform, probes, mode: 'fast', encoder: 'auto', width: 1920, height: 1080 });
+        const fallback = winner === 'x264';
+        assert.deepEqual(calls, fallback ? order : order.slice(0, order.indexOf(winner) + 1));
+        assert.equal(picked.encoder, winner);
+        assert.equal(picked.mode, fallback ? 'pro' : 'fast');
+        assert.equal(picked.pixFmt, fallback ? 'rgba' : 'yuv420p');
+        if (fallback) {
+          assert.match(picked.reason, /退回 Pro/);
+          for (const name of order) assert.ok(picked.reason.toLowerCase().includes(name));
+        } else assert.equal(picked.reason, null);
+      }
+    }
+    for (const [platform, encoder] of [['linux', 'vaapi'], ['darwin', 'videotoolbox']]) {
+      const options = { mode: 'fast', platform, width: 128, height: 128, probes: { [encoder]: () => true } };
+      assert.equal((await resolve(options)).encoder, encoder);
+      const probes = { [encoder]: () => assert.fail('不应探测') };
+      for (const size of [{ width: 126 }, { height: 126 }]) {
+        const small = await resolve({ ...options, ...size, probes, pixFmt: 'yuv420p' });
+        assert.equal(small.encoder, 'x264');
+        assert.equal(small.pixFmt, 'yuv420p');
+        assert.match(small.reason, new RegExp(`${encoder} 最小尺寸 128×128`, 'i'));
+      }
+      assert.deepEqual(await resolve({ ...options, probes, encoder, width: 64, pixFmt: 'rgba' }),
+        { mode: 'fast', encoder, pixFmt: 'rgba', profile: 'high', reason: null });
+      assert.equal((await resolve({ ...options, probes, mode: 'pro' })).encoder, 'x264');
+    }
+  }
+});
+
+test('VAAPI / VideoToolbox 输入色彩、硬件质量档、封闭 GOP 与 MP4 时间基', () => {
+  assert.equal(VAAPI_MASTER_QP, 12);
+  assert.equal(VIDEOTOOLBOX_MASTER_Q, 75);
+  for (const encoder of ['vaapi', 'videotoolbox']) {
+    const opts = { encoder, vaapiDevice: 'picked-node', width: 1920, height: 1080, fps: 24, out: 'part.mp4' };
+    for (const pixFmt of ['rgba', 'yuv420p']) {
+      const args = encoderArgs({ ...opts, pixFmt, stitchable: true, gop: 48, timescale: 90000, level: '5.1' });
+      assert.equal(argValue(args, '-pix_fmt'), pixFmt);
+      assert.equal(argValue(args, '-c:v'), `h264_${encoder}`);
+      assert.equal(argValue(args, '-bsf:v'), H264_BT709_METADATA_BSF);
+      assert.deepEqual(args.slice(-TAGS.length - 3, -3), TAGS);
+      assert.equal(args.at(-1), opts.out);
+      assert.deepEqual(['-profile:v', '-level:v', '-g', '-bf', '-video_track_timescale'].map(key => argValue(args, key)),
+        ['high', '5.1', '48', '0', '90000']);
+      assert.ok(!args.includes('-x264-params'));
+      const filter = pixFmt === 'rgba' ? COLOR.png : COLOR.yuv420;
+      if (encoder === 'vaapi') {
+        assert.equal(argValue(args, '-vaapi_device'), opts.vaapiDevice);
+        assert.ok(args.indexOf('-vaapi_device') < args.indexOf('-i'));
+        assert.equal(argValue(args, '-vf'), `${filter},format=nv12,hwupload`);
+        assert.equal(argValue(args, '-rc_mode'), 'CQP');
+        assert.equal(argValue(args, '-qp'), '12');
+        assert.equal(argValue(args, '-idr_interval'), '0');
+      } else {
+        assert.ok(!args.includes('-vaapi_device'));
+        assert.equal(argValue(args, '-vf'), filter);
+        assert.equal(argValue(args, '-q:v'), '75');
+        assert.equal(argValue(args, '-allow_sw'), '0');
+      }
+    }
+    const locked = encoderArgs({ ...opts, stitchable: true });
+    assert.deepEqual(['-level:v', '-g', '-video_track_timescale'].map(key => argValue(locked, key)), ['4.1', '240', '12288']);
+    const plain = encoderArgs(opts);
+    assert.ok(!plain.includes('-bf') && !plain.includes('-video_track_timescale'));
+    assert.equal(argValue(encoderArgs({ ...opts, gop: 60 }), '-g'), '60');
+    assert.throws(() => encoderArgs({ ...opts, stitchable: true, fps: 60, level: '4.1' }), { code: 'usage.bad-value' });
+    if (encoder === 'vaapi') {
+      for (const level of ['5.0', '6.0']) {
+        assert.equal(argValue(encoderArgs({ ...opts, stitchable: true, level }), '-level:v'), level.replace('.', ''));
+      }
+    } else {
+      assert.throws(() => encoderArgs({ ...opts, stitchable: true, level: '6.0' }), { code: 'usage.bad-value' });
+    }
+  }
+});
+
+test('VAAPI 按编号试编，跳过失败节点，首个成功节点供同步、异步与出片复用', { skip: process.platform !== 'linux' }, async context => {
+  const dir = tmp();
+  const previous = process.env.FFMPEG;
+  context.after(() => {
+    if (previous === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const fake = join(dir, 'ffmpeg');
+  process.env.FFMPEG = fake;
+  context.mock.method(fs, 'readdirSync', path => {
+    assert.equal(path, '/dev/dri');
+    return ['card1', 'renderD899', 'renderD251', 'renderD99', 'renderD101.old', 'renderD'];
+  });
+  writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$0.calls"\ncase "$*" in *"/renderD251 "*) exit 0;; *) exit 1;; esac\n', { mode: 0o755 });
+  const pending = probeVaapiAsync();
+  assert.strictEqual(probeVaapiAsync(), pending);
+  assert.equal(await pending, true);
+  assert.equal(probeVaapi(), true);
+  const args = encoderArgs({ encoder: 'vaapi', width: 256, height: 256, fps: 24, out: 'out.mp4' });
+  assert.equal(argValue(args, '-vaapi_device'), '/dev/dri/renderD251');
+  const calls = readFileSync(`${fake}.calls`, 'utf8').trim().split('\n');
+  assert.deepEqual(calls.map(line => argValue(line.split(' '), '-vaapi_device')), ['/dev/dri/renderD99', '/dev/dri/renderD251']);
+  for (const line of calls) assert.match(line, /-frames:v 1 -vf format=nv12,hwupload -c:v h264_vaapi -rc_mode CQP -qp 12/);
+  const failing = join(dir, 'ffmpeg-failing');
+  writeFileSync(failing, '#!/bin/sh\nprintf x >> "$0.calls"\nkill -TERM $$\n', { mode: 0o755 });
+  assert.equal(probeVaapi(failing), false);
+  assert.equal(await probeVaapiAsync(failing), false);
+  assert.equal(readFileSync(`${failing}.calls`, 'utf8'), 'xxx');
+  fs.readdirSync.mock.mockImplementation(() => { throw new Error('ENOENT'); });
+  assert.equal(await probeVaapiAsync(join(dir, 'no-dri')), false);
+});
+
+test('VideoToolbox 仅在 macOS 真试编，禁用软件回退，复用 Promise 与失败结果', { skip: !posix }, async context => {
+  const dir = tmp();
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  context.after(() => {
+    Object.defineProperty(process, 'platform', descriptor);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const fake = join(dir, 'ffmpeg');
+  writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$0.calls"\n', { mode: 0o755 });
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  assert.equal(await probeVideotoolboxAsync(fake), false);
+  assert.equal(probeVideotoolbox(fake), false);
+  assert.equal(existsSync(`${fake}.calls`), false);
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const pending = probeVideotoolboxAsync(fake);
+  assert.strictEqual(probeVideotoolboxAsync(fake), pending);
+  assert.equal(await pending, true);
+  assert.equal(probeVideotoolbox(fake), true);
+  const calls = readFileSync(`${fake}.calls`, 'utf8').trim().split('\n');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /-frames:v 1 .*h264_videotoolbox -allow_sw 0 -q:v 75 -profile:v high/);
+  const missing = join(dir, 'missing');
+  assert.equal(await probeVideotoolboxAsync(missing), false);
+  assert.equal(probeVideotoolbox(missing), false);
+});
+
+for (const [encoder, available] of [['vaapi', probeVaapi], ['videotoolbox', probeVideotoolbox]]) {
+  test(`${encoder} 真机：RGBA 与 YUV 两段复制拼接，保留逐帧哈希、时间戳与 BT.709`, async context => {
+    if (!available()) return context.skip(`本机无可用的 h264_${encoder}`);
+    const dir = tmp();
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    const width = 320, height = 180, fps = 24, gop = 12;
+    const rgb = [232, 91, 32];
+    const files = [];
+    for (const pixFmt of ['rgba', 'yuv420p']) {
+      const out = join(dir, `${pixFmt}.mp4`);
+      const stream = startEncoder({ encoder, width, height, fps, pixFmt, out, gop, stitchable: true });
+      const frames = pixFmt === 'rgba' ? Array(gop).fill(solid(width, height, rgb)) : gradientYuv(width, height, gop);
+      for (const frame of frames) await stream.write(frame);
+      await stream.finish();
+      files.push(out);
+    }
+    const luma = execFileSync(FFMPEG(), ['-v', 'error', '-i', files[0], '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'])[0];
+    const expected = Math.round(16 + 219 * (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255);
+    assert.ok(Math.abs(luma - expected) <= 2, `Y=${luma}，参考 ${expected}`);
+    const joined = join(dir, 'joined.mp4');
+    writeFileSync(join(dir, 'parts.txt'), 'file rgba.mp4\nfile yuv420p.mp4\n');
+    const concat = spawnSync(FFMPEG(), ['-v', 'error', '-xerror', '-f', 'concat', '-i', 'parts.txt', '-c:v', 'copy', joined], { cwd: dir, encoding: 'utf8' });
+    assert.equal(concat.status, 0, concat.stderr);
+    assert.equal(concat.stderr, '');
+    for (const file of [...files, joined]) {
+      assert.deepEqual(await streamSignature(file), {
+        codec: 'h264', profile: 'High', pixFmt: 'yuv420p', size: '320x180', rate: '24/1',
+        timeBase: '1/12288', range: 'tv', space: 'bt709', primaries: 'bt709', transfer: 'bt709',
+      });
+      const { packets, streams } = JSON.parse(execFileSync(FFPROBE(), ['-v', 'error', '-select_streams', 'v:0',
+        '-show_entries', 'packet=pts,dts,duration,flags:stream=level,has_b_frames', '-of', 'json', file]));
+      assert.equal(streams[0].level, 41);
+      assert.equal(streams[0].has_b_frames, 0);
+      assert.equal(packets.length, file === joined ? 2 * gop : gop);
+      for (const [index, packet] of packets.entries()) {
+        assert.deepEqual([packet.pts, packet.dts, packet.duration], [index * 512, index * 512, 512]);
+        if (index % gop === 0) assert.match(packet.flags, /K/);
+      }
+    }
+    const hashes = (await Promise.all(files.map(file => frameMd5(file)))).flat();
+    assert.equal(hashes.length, 2 * gop);
+    assert.deepEqual(await frameMd5(joined), hashes);
+  });
+}
 
 test('encoderArgs：gop/timescale 缺省不加任何参数（与合入前逐字节同）；显式给才加 -g 与 -video_track_timescale，非法值拒绝', () => {
   const plain = encoderArgs({ width: 64, height: 32, fps: 24, out: '/x/o.mp4' });
