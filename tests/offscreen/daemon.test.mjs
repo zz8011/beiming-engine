@@ -1,5 +1,6 @@
 // 离屏出片 · WP1.2 常驻渲染守护进程（engine/offscreen/daemon.mjs 与 cli.mjs --daemon 接入）：
 // 协议、IPC 权限与崩溃恢复、LRU 与热重载、device.lost 自愈、以及与冷启动逐字节一致的真 GPU 回归。
+export const BEIMING_TEST_SERIAL = '守护进程关闭与探针回收有耗时上限，串行避免 CPU 争用导致误报';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
