@@ -10,7 +10,7 @@ import { assertPlainObject, exitCodeFor, invalid, newRunId, notFound, wrapCoreEr
 import { wireValue } from './transport.mjs';
 import { toFilmIr } from './server-helpers.mjs';
 
-const HELP = 'beiming <compile|preview|render|inspect|diff|mcp>\n  mcp connect  --data-dir <dir>  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
+const HELP = 'node core/api/cli.mjs <compile|preview|render|inspect|diff|mcp>\n  mcp connect  --data-dir <dir>  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
 const verbs = { compile, preview, render, inspect, diff };
 const BOOL_FLAGS = new Set(['json', 'help']);
 const VALUE_FLAGS = new Set(['input', 'frames', 'scale', 'out', 'data-dir']);
