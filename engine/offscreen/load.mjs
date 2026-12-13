@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError } from '../../tools/lib/cli.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -58,6 +58,36 @@ export function configureShaderCacheEnv(env = process.env, { root = REPO_ROOT, m
   return { enabled: true, dir: baseDir, nvidiaPath, mesaPath, reason: null };
 }
 
+export async function loadWorkModule(file, { cacheBust } = {}) {
+  const url = pathToFileURL(file);
+  if (cacheBust) url.searchParams.set('v', String(cacheBust));
+  return import(url.href);
+}
+
+/** 将统一宿主抛出的 CoreError 映射为离屏 CLI/守护进程的 CliError（保持原退出码与点分错误码）。 */
+export function toOffscreenCliError(e) {
+  if (!e || e instanceof CliError || e.name !== 'CoreError') return e;
+  if (e.code === 'ENV_BACKEND_UNAVAILABLE' || e.exitCode === 3) {
+    return new CliError('env.webgpu-unavailable', e.message, {
+      hint: '检查显卡驱动与 Vulkan / Metal 支持；离屏出片不回退到 WebGL',
+      exitCode: 3,
+      cause: e,
+    });
+  }
+  if (e.exitCode === 2) {
+    return new CliError('usage.bad-value', e.message, {
+      hint: '减小 --size，或使用支持该画幅的 GPU',
+      exitCode: 2,
+      cause: e,
+    });
+  }
+  return new CliError('failure.gpu', e.message, {
+    hint: '检查显存与驱动，减少并发或画幅后重试',
+    exitCode: e.exitCode ?? 1,
+    cause: e,
+  });
+}
+
 let loaded = null;
 
 export async function loadGpu() {
@@ -76,6 +106,6 @@ export async function loadGpu() {
   const gpu = dawn.create([]);
   if (globalThis.navigator) Object.defineProperty(globalThis.navigator, 'gpu', { value: gpu, configurable: true });
   else globalThis.navigator = { gpu };
-  loaded = { THREE, TSL };
+  loaded = { THREE, TSL, loadModule: loadWorkModule };
   return loaded;
 }

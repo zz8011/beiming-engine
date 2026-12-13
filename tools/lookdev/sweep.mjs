@@ -169,7 +169,7 @@ export const command = defineCommand({
 
     if (useOffscreen) {
       const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-      const { createHost } = await import('../../engine/offscreen/host.mjs');
+      const { createHost } = await import('../../core/backends/webgpu/host.mjs');
       const { encodePng } = await import('../../core/foundation/png.mjs');
       const fps = filmJson?.output?.fps ?? filmJson?.fps ?? 24;
       const entry = path.join(dir, 'offscreen.mjs');

@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli, usageError } from '../lib/cli.mjs';
 import { createServer } from '../../engine/render/lib/server.mjs';
 import { chromeArgs, chromeExecutable, defaultAngle } from '../../engine/render/lib/gpu.mjs';
-import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { loadGpu, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { resolveWork, parseSize } from '../../engine/offscreen/cli.mjs';
 import { diffRgba, meetsGate } from '../../engine/offscreen/diff.mjs';
 
@@ -172,7 +172,9 @@ export const command = defineCommand({
     const fps = ctx.opts.fps, query = ctx.opts.query || '', gate = { minPsnr: ctx.opts['min-psnr'], maxBigFraction: ctx.opts['max-big'] };
     const rel = path.relative(ROOT, file).split(path.sep).join('/');
 
-    const host = await createHost({ gpu: await loadGpu(), width, height, fps, query });
+    let host;
+    try { host = await createHost({ gpu: await loadGpu(), width, height, fps, query }); }
+    catch (e) { throw toOffscreenCliError(e); }
     const info = host.device.adapterInfo ?? {};
     const adapter = { vendor: info.vendor ?? null, architecture: info.architecture ?? null, description: info.description ?? null };
     const dawnSoft = /swiftshader|llvmpipe|lavapipe|microsoft basic render|\bwarp\b/i.test(`${adapter.vendor} ${adapter.description}`);
@@ -184,7 +186,7 @@ export const command = defineCommand({
     try {
       const work = await host.load(file);
       for (const f of frames) offscreen.push(Buffer.from(await host.renderFrame(work, f)));
-    } finally { host.dispose(); }
+    } catch (e) { throw toOffscreenCliError(e); } finally { host.dispose(); }
 
     const preview = await previewFrames({ rel, width, height, fps, frames, query, ctx });
     const rows = frames.map((f, i) => {

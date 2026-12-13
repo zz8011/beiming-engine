@@ -521,8 +521,9 @@ test('确定性检查针对仓库根入口时静态扫描覆盖基准样片真�
 
     // 离屏渲染器桩（返回全零确定性帧，不依赖硬件 GPU）
     fs.mkdirSync(path.join(d, 'engine/offscreen'), { recursive: true });
+    fs.mkdirSync(path.join(d, 'core/backends/webgpu'), { recursive: true });
     fs.writeFileSync(path.join(d, 'engine/offscreen/load.mjs'), 'export async function loadGpu() { return {}; }\n');
-    fs.writeFileSync(path.join(d, 'engine/offscreen/host.mjs'), [
+    fs.writeFileSync(path.join(d, 'core/backends/webgpu/host.mjs'), [
       'export async function createHost({ width, height }) {',
       '  const px = new Uint8Array(width * height * 4);',
       '  return {',
@@ -718,6 +719,7 @@ test('确定性检查离屏路径：平台键规范化、完整 RGBA 判定（�
 
   // 桩：模拟 win32 平台、带空格与标点的适配器名、以及 Windows 分隔符下的 path.join('diff', ...)
   fs.mkdirSync(path.join(d, 'engine/offscreen'), { recursive: true });
+  fs.mkdirSync(path.join(d, 'core/backends/webgpu'), { recursive: true });
   fs.writeFileSync(path.join(d, 'engine/offscreen/load.mjs'), [
     "import path from 'node:path';",
     'export async function loadGpu() {',
@@ -727,7 +729,7 @@ test('确定性检查离屏路径：平台键规范化、完整 RGBA 判定（�
     '  return {};',
     '}',
   ].join('\n') + '\n');
-  fs.writeFileSync(path.join(d, 'engine/offscreen/host.mjs'), [
+  fs.writeFileSync(path.join(d, 'core/backends/webgpu/host.mjs'), [
     'let hostSeq = 0;',
     'export async function createHost({ width, height, query = "" }) {',
     '  const hid = ++hostSeq;',

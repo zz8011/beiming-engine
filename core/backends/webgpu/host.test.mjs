@@ -9,12 +9,14 @@ import {
   compareHostFrames,
   createFrameClock,
   createHost,
+  createYuvPacker,
   installEngineEmptyDrawGuard,
   installTextureNodeNullGuard,
   linearRgbaToUint8,
   probeOffscreenGpu,
   releaseDevice,
   requestDeviceWithTimeout,
+  rgbaToYuv420pCpu,
 } from './host.mjs';
 
 test('E4-1 防护 1: installEngineEmptyDrawGuard 丢弃 0 顶点与 drawRange.count===0 绘制并幂等', () => {
@@ -236,7 +238,125 @@ test('实跑：Node + Dawn 真实离屏宿主创建、渲染与 LIFO 清理', as
     const px = await host.renderFrame(work, 0);
     assert.equal(px.length, 32 * 32 * 4);
     assert.equal(host.isFaulted(), false);
+
+    // YUV420p GPU 打包（renderFrameYuv 与 stepFrame + readFrame('yuv420p')）必须与 CPU 参考实现逐字节一致
+    const expectedYuv = rgbaToYuv420pCpu(px, 32, 32);
+    const yuvDirect = await host.renderFrameYuv(work, 0);
+    assert.equal(yuvDirect.length, 32 * 32 * 1.5);
+    assert.deepEqual(yuvDirect, expectedYuv, 'renderFrameYuv 须与 rgbaToYuv420pCpu 逐字节一致');
+
+    host.stepFrame(work, 0);
+    const yuvRead = await host.readFrame(work, 'yuv420p');
+    assert.deepEqual(yuvRead, expectedYuv, 'stepFrame + readFrame(yuv420p) 须与 rgbaToYuv420pCpu 逐字节一致');
   } finally {
     await host.dispose();
+  }
+});
+
+test('YUV420p 纯函数校验：中性灰 Cb=Cr=128、有限范围钳制与非法宽高/长度拒绝', () => {
+  // 任意灰度中性色（R=G=B）在 16 位定点系数下严格满足 Cb=Cr=128
+  const w = 16, h = 16;
+  const gray = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const v = i & 0xff;
+    gray[i * 4] = v; gray[i * 4 + 1] = v; gray[i * 4 + 2] = v; gray[i * 4 + 3] = 255;
+  }
+  const yuv = rgbaToYuv420pCpu(gray, w, h);
+  assert.equal(yuv.length, w * h * 1.5);
+  for (let i = 0; i < w * h; i++) {
+    assert.ok(yuv[i] >= 16 && yuv[i] <= 235, `Y[${i}]=${yuv[i]} 超出 [16,235]`);
+  }
+  for (let i = w * h; i < yuv.length; i++) {
+    assert.equal(yuv[i], 128, `中性灰的色度字节 [${i}] 必须恒为 128`);
+  }
+
+  assert.throws(() => rgbaToYuv420pCpu(new Uint8Array(3 * 2 * 4), 3, 2), RangeError);
+  assert.throws(() => rgbaToYuv420pCpu(new Uint8Array(2 * 3 * 4), 2, 3), RangeError);
+  assert.throws(() => rgbaToYuv420pCpu(new Uint8Array(4), 4, 4), RangeError);
+  assert.throws(() => createYuvPacker({ device: {}, width: 5, height: 4 }), RangeError);
+});
+
+test('createHost.load：字符串路径透传 cacheBust、支持 gpu.loadModule 回退并挂载 work.__module，且校验 readFrame 格式', async () => {
+  const calls = [];
+  const fakeDevice = {
+    limits: { maxTextureDimension2D: 2048 },
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+  };
+  const makeFakeThree = () => ({
+    SRGBColorSpace: 'srgb',
+    TextureNode: null,
+    RenderTarget: class { constructor(w, h) { this.width = w; this.height = h; this.texture = {}; } dispose() {} },
+    RenderPipeline: class { dispose() {} },
+    WebGPURenderer: class {
+      constructor() { this.backend = { isWebGPUBackend: true, device: fakeDevice, get: () => null }; }
+      async init() {}
+      setSize() {}
+      setRenderTarget() {}
+      async readRenderTargetPixelsAsync(_rt, _x, _y, w, h) { return new Uint8Array(w * h * 4); }
+      async dispose() {}
+    },
+  });
+
+  // 1) 未提供 loadModule 且 gpu 未带 loadModule 时拒绝字符串路径
+  const hostNoLoader = await createHost({
+    gpu: { THREE: makeFakeThree(), TSL: {}, adapter: { features: new Set(), async requestDevice() { return fakeDevice; } } },
+    width: 16, height: 16,
+  });
+  try {
+    await assert.rejects(() => hostNoLoader.load('/tmp/work.mjs'), (err) => err.code === 'INVALID_VALUE');
+  } finally {
+    await hostNoLoader.dispose();
+  }
+
+  // 2) 通过 gpu.loadModule 装载字符串路径并透传 { cacheBust }，同时挂上不可枚举的 work.__module
+  const loadedMod = {
+    DUR: 4.5,
+    build() { return { render() {} }; },
+  };
+  const hostViaGpu = await createHost({
+    gpu: {
+      THREE: makeFakeThree(),
+      TSL: {},
+      adapter: { features: new Set(), async requestDevice() { return fakeDevice; } },
+      async loadModule(file, opts) { calls.push({ from: 'gpu', file, opts }); return loadedMod; },
+    },
+    width: 16, height: 16,
+  });
+  try {
+    const work = await hostViaGpu.load('/tmp/demo.mjs', { cacheBust: 'sig123' });
+    assert.deepEqual(calls, [{ from: 'gpu', file: '/tmp/demo.mjs', opts: { cacheBust: 'sig123' } }]);
+    assert.equal(work.__module, loadedMod);
+    assert.equal(work.__module.DUR, 4.5);
+    assert.equal(Object.keys(work).includes('__module'), false, '__module 应保持不可枚举');
+
+    // readFrame 非法格式抛 INVALID_VALUE
+    assert.throws(() => hostViaGpu.readFrame(work, 'rgb24'), (err) => err.code === 'INVALID_VALUE');
+    // readFrame('rgba') 走回退读回路径正常返回
+    const rgba = await hostViaGpu.readFrame(work, 'rgba');
+    assert.equal(rgba.length, 16 * 16 * 4);
+  } finally {
+    await hostViaGpu.dispose();
+  }
+
+  // 3) 显式 loadModule 优先于 gpu.loadModule
+  const explicitCalls = [];
+  const hostExplicit = await createHost({
+    gpu: {
+      THREE: makeFakeThree(),
+      TSL: {},
+      adapter: { features: new Set(), async requestDevice() { return fakeDevice; } },
+      async loadModule() { throw new Error('should-not-use-gpu-loader'); },
+    },
+    loadModule: async (file, opts) => { explicitCalls.push({ file, opts }); return loadedMod; },
+    width: 16, height: 16,
+  });
+  try {
+    const work = await hostExplicit.load('/tmp/explicit.mjs', { cacheBust: 'v2' });
+    assert.deepEqual(explicitCalls, [{ file: '/tmp/explicit.mjs', opts: { cacheBust: 'v2' } }]);
+    assert.equal(work.__module, loadedMod);
+  } finally {
+    await hostExplicit.dispose();
   }
 });

@@ -332,8 +332,10 @@ export const ROUTABLE = {
   'core/api/index/': { domains: ['beiming', 'ci', 'cli', 'core', 'evals', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
   'core/api/': { domains: ['beiming', 'ci', 'cli', 'core', 'evals', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
-  'core/backends/webgpu/tsl/': { domains: ['beiming', 'ci', 'cli', 'core', 'tools'], golden: false, smoke: false, fileTia: true },
-  'core/backends/': { domains: ['beiming', 'beiming-api', 'ci', 'cli', 'core', 'env', 'film', 'invariants', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  // 决定 A 放行旧目录（engine/offscreen/、tools/）静态引用 core/backends/webgpu/，其依赖 tsl/resources.mjs 与 core/kernel/errors.mjs，
+  // 改动可经离屏出片与基线链路波及 golden / smoke 与传统域，因此以下目录保留 golden: true、smoke: true 并覆盖真实波及域。
+  'core/backends/webgpu/tsl/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
+  'core/backends/': { domains: ['beiming', 'beiming-api', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/comp/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   // 决定 A 放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/，其改动可经传统渲染与基线链路波及 golden / smoke 与传统域，
   // 因此必须保留 golden: true、smoke: true 并覆盖全部真实波及域。
@@ -346,7 +348,7 @@ export const ROUTABLE = {
     golden: true, smoke: true, fileTia: true,
   },
   'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'invariants', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
-  'core/kernel/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
+  'core/kernel/': { domains: ['beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/media/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'core', 'env', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
   'packages/audio/': { domains: ['audio', 'beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'packages', 'style', 'tools'], golden: false, smoke: false },
   'audio/': { domains: ['audio', 'cli', 'env', 'film', 'production', 'render', 'tools'], golden: true, smoke: true },

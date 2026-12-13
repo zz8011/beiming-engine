@@ -214,21 +214,22 @@ test('planCi：新架构稳定目录与子域保留全部静态波及分片，go
     'core/api/index/': [3, 2, 7],
     'core/api/infer/': [2, 1, 4],
     'core/api/': [3, 2, 7],
-    'core/backends/webgpu/tsl/': [3, 4, 7],
-    'core/backends/': [5, 7, 9],
+    'core/backends/webgpu/tsl/': [5, 8, 10],
+    'core/backends/': [5, 9, 10],
     'core/comp/': [5, 7, 10],
     'core/foundation/': [5, 13, 14],
     'core/jobs/': [4, 3, 9],
-    'core/kernel/': [5, 7, 10],
+    'core/kernel/': [5, 9, 10],
     'core/media/': [5, 7, 10],
     'packages/audio/': [5, 9, 13],
     'tools/policy/': [2, 3, 3],
     'tools/release/': [2, 1, 4],
   };
+  const legacyTouchAreas = new Set(['core/foundation/', 'core/backends/webgpu/tsl/', 'core/backends/', 'core/kernel/']);
   for (const [area, counts] of Object.entries(expected)) {
     const spec = ROUTABLE[area];
     assert.ok(spec, `${area} 必须登记进 ROUTABLE`);
-    const touchesLegacy = area === 'core/foundation/';
+    const touchesLegacy = legacyTouchAreas.has(area);
     assert.equal(spec.golden, touchesLegacy, `${area} golden 标记应与静态引用图一致`);
     assert.equal(spec.smoke, touchesLegacy, `${area} smoke 标记应与静态引用图一致`);
     const plan = planCi({ domains: spec.domains, halves: spec.halves, needGolden: spec.golden, needSmoke: spec.smoke });

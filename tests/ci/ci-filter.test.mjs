@@ -526,7 +526,7 @@ test('新架构稳定目录路由正反例：登记目录分流且 run_rust=fals
   for (const area of ['core/backends/', 'core/comp/', 'core/foundation/', 'core/kernel/', 'core/media/', 'packages/audio/']) {
     const r = classifyCiPaths([`${area}x.mjs`], { gitNull: true });
     assert.ok(r.route && !r.plan.full, `${area} 应命中 ROUTABLE`);
-    const expectGolden = area === 'core/foundation/';
+    const expectGolden = new Set(['core/foundation/', 'core/backends/', 'core/kernel/']).has(area);
     assert.equal(r.route.needGolden, expectGolden, `${area} needGolden 应为 ${expectGolden}`);
     assert.equal(r.run_rust, false, `${area} 普通 JS 改动不得触发 Rust`);
     assert.equal(r.run_env_smoke, false, `${area} 不触及环境或共享脚本`);
@@ -743,7 +743,8 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.match(fullDraft.stdout, /^is_draft=false$/m);
   assert.match(fullDraft.stdout, /^run_render=true$/m);
 
-  // CLI：真实仓库下 --tia 精准收窄 core/backends/webgpu/host.mjs 至 1 个自托管隔离槽位（tests-beiming-a）+ 2 个托管 ubuntu 槽位
+  // CLI：真实仓库下 --tia 精准收窄 core/backends/webgpu/host.mjs（作为统一离屏宿主被 engine/offscreen 与 tools/baseline 引用，
+  // 因此保留 golden / smoke / tests-beiming-a 三个自托管槽位 + 四个托管 ubuntu 槽位，不跑无关的 engine / audio / beiming-b / beiming-api）
   const tiaRun = spawnSync(process.execPath, [CLI, '--null', '--tree-ref', 'HEAD', '--tia', '--render-runner', 'hybrid'], {
     cwd: REPO,
     input: Buffer.from('core/backends/webgpu/host.mjs\0'),
@@ -752,10 +753,13 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.equal(tiaRun.status, 0, tiaRun.stderr);
   assert.match(tiaRun.stdout, /^is_draft=false$/m);
   const tiaPlan = JSON.parse(/^plan=(.+)$/m.exec(tiaRun.stdout)[1]);
-  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-beiming-a', 'tests-beiming-c', 'tests-rest-b']);
-  assert.deepEqual(tiaPlan.render[0].runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu'], '经 --tia 收窄后应仅占 1 个自托管隔离槽位（tests-beiming-a）');
-  assert.equal(tiaPlan.render[1].runs_on, 'ubuntu-24.04');
-  assert.equal(tiaPlan.render[2].runs_on, 'ubuntu-24.04');
+  assert.deepEqual(tiaPlan.render.map(l => l.part), ['golden', 'smoke', 'tests-beiming-a', 'tests-render-env', 'tests-beiming-c', 'tests-rest-a', 'tests-rest-b']);
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(tiaPlan.render[i].runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
+  }
+  for (let i = 3; i < tiaPlan.render.length; i++) {
+    assert.equal(tiaPlan.render[i].runs_on, 'ubuntu-24.04');
+  }
 });
 
 test('CLI：--null 与真实 git diff -z 管道兼容中文路径并输出六行 GITHUB_OUTPUT 键值与一行 plan=', t => {

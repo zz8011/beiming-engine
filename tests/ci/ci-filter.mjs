@@ -322,8 +322,10 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
     } else if (p && area && (ROUTABLE[area].fileRe ?? ROUTABLE_CODE_RE).test(p)) {
       testOnly = false;
       const spec = ROUTABLE[area];
-      const fileNeedGolden = spec.golden !== false || isGoldenPixelPath(p) || tiaGraph?.pixelClosure?.has(p);
-      const fileNeedSmoke = spec.smoke !== false || isSmokePath(p) || tiaGraph?.smokeClosure?.has(p);
+      const exactNeedGolden = isGoldenPixelPath(p) || Boolean(tiaGraph?.pixelClosure?.has(p));
+      const exactNeedSmoke = isSmokePath(p) || Boolean(tiaGraph?.smokeClosure?.has(p));
+      const dirNeedGolden = spec.golden !== false || exactNeedGolden;
+      const dirNeedSmoke = spec.smoke !== false || exactNeedSmoke;
       let narrowed = false;
       if (spec.fileTia && tiaGraph && tiaGraph.code?.has(p)) {
         const affected = tiaGraph.affectedTests?.(p);
@@ -340,20 +342,24 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
             domains: [...fDomains],
             halves: fHalves.size > 0 && fHalves.size < BEIMING_PARTS.length ? [...fHalves].sort() : null,
             testOnly: false,
-            needGolden: fileNeedGolden,
-            needSmoke: fileNeedSmoke,
+            needGolden: exactNeedGolden,
+            needSmoke: exactNeedSmoke,
           });
           if (!probe.full) {
             narrowed = true;
             usedFileTia = true;
             fDomains.forEach(d => domains.add(d));
             fHalves.forEach(h => halves.add(h));
+            if (exactNeedGolden) needGolden = true;
+            if (exactNeedSmoke) needSmoke = true;
           }
         }
       }
       if (!narrowed) {
         spec.domains.forEach(d => domains.add(d));
         if (spec.domains.includes('beiming')) (spec.halves ?? BEIMING_PARTS).forEach(h => halves.add(h));
+        if (dirNeedGolden) needGolden = true;
+        if (dirNeedSmoke) needSmoke = true;
       }
       // 目录扫描根（shards.mjs 的 DIR_SCAN_ALWAYS_DOMAINS）：按目录读它的测试不在静态图里，收窄与否都强制保留 alwaysDomains 的域与 beiming 全部分片
       for (const [root, always] of Object.entries(DIR_SCAN_ALWAYS_DOMAINS)) {
@@ -361,8 +367,6 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
         always.forEach(d => domains.add(d));
         if (always.includes('beiming')) BEIMING_PARTS.forEach(h => halves.add(h));
       }
-      if (fileNeedGolden) needGolden = true;
-      if (fileNeedSmoke) needSmoke = true;
     } else return null;
   }
   return { domains: [...domains].sort(), halves: halves.size > 0 && halves.size < BEIMING_PARTS.length ? [...halves].sort() : null, testOnly, needGolden, needSmoke, fileTia: usedFileTia };

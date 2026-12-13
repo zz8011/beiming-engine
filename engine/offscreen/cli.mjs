@@ -15,8 +15,8 @@ import process from 'node:process';
 import path from 'node:path';
 import { CliError, defineCommand, isMain, runCli, usageError } from '../../tools/lib/cli.mjs';
 import { checkUsageTargetSafety, createGpuMeter, resolveCanonicalPath, writeUsageFile, writeUsageReceipt } from '../render/lib/usage.mjs';
-import { loadGpu } from './load.mjs';
-import { createHost } from './host.mjs';
+import { loadGpu, loadWorkModule, toOffscreenCliError } from './load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, startEncodeProbe } from './encode.mjs';
 import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
 import { parseBatchJobs, runBatch } from './batch.mjs';
@@ -508,7 +508,7 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
       width: a.width, height: a.height, signal: ac.signal,
     }) : null;
     const encodePending = probe?.pending;
-    host = await createHost({ gpu, width: a.width, height: a.height, fps: a.fps, query: ctx.opts.query });
+    host = await createHost({ gpu, width: a.width, height: a.height, fps: a.fps, query: ctx.opts.query, loadModule: gpu?.loadModule ?? loadWorkModule });
     const info = host.device.adapterInfo ?? {};
     const adapter = { vendor: info.vendor ?? null, architecture: info.architecture ?? null, description: info.description ?? null };
     const software = /swiftshader|llvmpipe|lavapipe|microsoft basic render|\bwarp\b/i.test(`${adapter.vendor} ${adapter.description}`);
@@ -561,7 +561,8 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
       }
     }
     return { data, outputs: res.outputs };
-  } catch (e) {
+  } catch (rawErr) {
+    const e = toOffscreenCliError(rawErr);
     if (stopped) return;
     if (!isRender) throw e;
     gpuMeter.stop();
