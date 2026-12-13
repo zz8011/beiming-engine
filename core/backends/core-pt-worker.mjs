@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { decodePngToRgba8 } from './png-rgba8.mjs';
+import { createChildReaper } from './worker-reap.mjs';
 
 const RAW = process.argv.slice(2);
 const flagValue = (name) => {
@@ -33,14 +34,10 @@ const CAPS = Object.freeze({
   supportsProbe: true,
 });
 
-const CHILD_KILL_GRACE_MS = 100;
 const MAX_CAPTURE_BYTES = 64 * 1024;
 
 let tmpDirs = [];
-const activeChildren = new Set();
-// 在途回收链（child → Promise）与已回收集合：同一 child 只回收一次，停机须等在途链全部落定。
-const reapsInFlight = new Map();
-const reapedChildren = new WeakSet();
+const reaper = createChildReaper();
 let serveState = null;
 let shuttingDown = false;
 let shutdownPromise = null;
@@ -134,118 +131,6 @@ function spawnCoreRender(args, stdio) {
   );
 }
 
-/** 向 leader 自成的进程组发信号并返回是否送达；组已空（ESRCH）、无权（EPERM）或不支持进程组一律 false。signal=0 即存活探测。 */
-function signalProcessGroup(pid, signal) {
-  if (process.platform === 'win32' || !pid) return false;
-  try { process.kill(-pid, signal); return true; } catch { return false; }
-}
-const processGroupAlive = (pid) => signalProcessGroup(pid, 0);
-
-function signalProcessTree(child, signal) {
-  if (signalProcessGroup(child?.pid, signal)) return;
-  try { child.kill(signal); } catch { /* 已退出 */ }
-}
-
-function runWin32Taskkill(pid) {
-  if (process.platform !== 'win32' || !pid) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) { clearTimeout(timer); timer = null; }
-      resolve();
-    };
-    let killer;
-    try {
-      killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } catch { finish(); return; }
-    timer = setTimeout(() => { try { killer.kill('SIGKILL'); } catch { /* 忽略 */ } finish(); }, 2000);
-    timer.unref?.();
-    killer.once('close', finish);
-    killer.once('error', finish);
-  });
-}
-
-/** 同一 child 只跑一条回收链：在途的复用同一 Promise；已落定的 child 不发信号（leader 早已退出，其组号可能已被别的进程组占用）。 */
-function killAndReapChild(child) {
-  if (!child || reapedChildren.has(child)) return Promise.resolve();
-  if (!reapsInFlight.has(child)) {
-    reapsInFlight.set(child, reapChildOnce(child).finally(() => { reapsInFlight.delete(child); reapedChildren.add(child); }));
-  }
-  return reapsInFlight.get(child);
-}
-
-/**
- * 终止并回收 core-render 进程树（POSIX 进程组 SIGTERM → 宽限 → 组仍在才 SIGKILL；Windows 先 taskkill /T /F 整树清理再兜底 SIGKILL）。
- * 组级收尾独立于 leader 存活：leader 先退出不清组级升级定时器，免疫 SIGTERM 的同组孙进程在宽限期满后被 SIGKILL 补收；
- * leader 退出后只在组内仍有成员时才向整组发信号。
- */
-async function reapChildOnce(child) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    // 调用时 leader 已退出：组内仍有成员才先 SIGTERM、宽限后 SIGKILL；定时器必须 ref（事件循环可能已无 ref 句柄）。
-    if (signalProcessGroup(child.pid, 'SIGTERM')) {
-      await new Promise((resolve) => setTimeout(resolve, CHILD_KILL_GRACE_MS));
-      if (processGroupAlive(child.pid)) signalProcessGroup(child.pid, 'SIGKILL');
-    }
-    activeChildren.delete(child);
-    return;
-  }
-  await new Promise((resolve) => {
-    let settled = false;
-    let graceTimer = null;
-    let hardTimer = null;
-    let leaderGone = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      if (graceTimer !== null) { clearTimeout(graceTimer); graceTimer = null; }
-      if (hardTimer !== null) { clearTimeout(hardTimer); hardTimer = null; }
-      activeChildren.delete(child);
-      resolve();
-    };
-    const onLeaderGone = () => {
-      // exit 之后再来的 close/error 不得再触发 done：那会清掉尚在等待的组级升级定时器。
-      if (leaderGone) return;
-      if (process.platform === 'win32') { done(); return; }
-      leaderGone = true;
-      // leader 已退出且进程组已空：没有可升级的对象，立即完成；组内仍有成员则保留升级定时器。
-      if (graceTimer !== null && !processGroupAlive(child.pid)) done();
-    };
-    child.once('exit', onLeaderGone);
-    child.once('close', onLeaderGone);
-    child.once('error', onLeaderGone);
-    if (process.platform === 'win32' && child.pid) {
-      // Windows 上严禁在 taskkill /T 之前调用 child.kill，否则父进程 cmd.exe 被 TerminateProcess 秒杀后
-      // 会断掉进程树链路导致原生孙进程逃逸成为孤儿；须等待 taskkill /T /F 整树清理完成后再做兜底。
-      void runWin32Taskkill(child.pid).then(() => {
-        if (settled) return;
-        if (child.exitCode !== null || child.signalCode !== null) {
-          done();
-          return;
-        }
-        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
-        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-        hardTimer.unref?.();
-      });
-    } else {
-      signalProcessTree(child, 'SIGTERM');
-      graceTimer = setTimeout(() => { // 不 unref：leader 先退出后要靠它保活到组级升级
-        if (leaderGone) {
-          // leader 已退出：组内仍有（含免疫 SIGTERM 的）成员才向整组补 SIGKILL，组已空即止。
-          if (processGroupAlive(child.pid)) signalProcessGroup(child.pid, 'SIGKILL');
-          done();
-          return;
-        }
-        signalProcessTree(child, 'SIGKILL');
-        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-        hardTimer.unref?.();
-      }, CHILD_KILL_GRACE_MS);
-    }
-  });
-}
-
 function execCoreRenderAsync(args, { timeoutMs = 10_000 } = {}) {
   if (shuttingDown) {
     return Promise.resolve({ status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: new Error('worker 正在关闭') });
@@ -256,7 +141,7 @@ function execCoreRenderAsync(args, { timeoutMs = 10_000 } = {}) {
       resolve({ status: null, signal: null, stdout: '', stderr: '', error });
       return;
     }
-    activeChildren.add(child);
+    reaper.track(child);
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -266,14 +151,14 @@ function execCoreRenderAsync(args, { timeoutMs = 10_000 } = {}) {
       if (settled) return;
       settled = true;
       if (timer !== null) clearTimeout(timer);
-      activeChildren.delete(child);
+      reaper.untrack(child);
       resolve(res);
     };
     child.stdout?.on('data', (c) => { if (stdout.length < MAX_CAPTURE_BYTES) stdout += String(c).slice(0, MAX_CAPTURE_BYTES - stdout.length); });
     child.stderr?.on('data', (c) => { stderr = (stderr + String(c)).slice(-4096); });
     timer = setTimeout(() => {
       timedOut = true;
-      void killAndReapChild(child).then(() => finish({ status: null, signal: 'SIGKILL', stdout, stderr, error: new Error(`core-render 执行超时（${timeoutMs}ms）`) }));
+      void reaper.killAndReap(child).then(() => finish({ status: null, signal: 'SIGKILL', stdout, stderr, error: new Error(`core-render 执行超时（${timeoutMs}ms）`) }));
     }, timeoutMs);
     timer.unref?.();
     child.once('error', (error) => finish({ status: null, signal: null, stdout, stderr, error }));
@@ -296,7 +181,7 @@ async function resetServeProcess(reason = 'core-render serve 已关闭') {
   rejectPendingServe(current, new Error(reason));
   try { current.rl.close(); } catch { /* 忽略 */ }
   try { current.child.stdin?.end(); } catch { /* 忽略 */ }
-  await killAndReapChild(current.child);
+  await reaper.killAndReap(current.child);
 }
 
 function ensureServeProcess() {
@@ -309,7 +194,7 @@ function ensureServeProcess() {
   if (serveState) void resetServeProcess('core-render serve 重建');
   const args = ['serve', '--pack-only', ...(desiredPresets ? ['--presets', desiredPresets] : [])];
   const child = spawnCoreRender(args, ['pipe', 'pipe', 'pipe']);
-  activeChildren.add(child);
+  reaper.track(child);
   const serveRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
   const state = { child, rl: serveRl, presetsDir: desiredPresets, pending: new Map(), nextId: 1, stderrTail: '', readyInfo: null };
   serveState = state;
@@ -318,7 +203,7 @@ function ensureServeProcess() {
     if (serveState === state) serveState = null;
     rejectPendingServe(state, new Error(msg));
     try { serveRl.close(); } catch { /* 忽略 */ }
-    void killAndReapChild(child);
+    void reaper.killAndReap(child);
   };
   child.stderr?.on('data', (c) => { state.stderrTail = (state.stderrTail + String(c)).slice(-2048); });
   child.stdin?.on('error', (e) => failServe(`core-render serve stdin 错误：${e.message}`));
@@ -326,7 +211,7 @@ function ensureServeProcess() {
   child.stderr?.on('error', (e) => failServe(`core-render serve stderr 错误：${e.message}`));
   child.once('error', (e) => failServe(`无法启动 core-render serve：${e.message}`));
   child.once('exit', (code, signal) => {
-    activeChildren.delete(child);
+    reaper.untrack(child);
     if (serveState === state) serveState = null;
     try { serveRl.close(); } catch { /* 忽略 */ }
     const tail = state.stderrTail.trim();
@@ -401,9 +286,7 @@ function shutdownAndExit(code = 0, replyId = null) {
   sessionState = emptySession();
   shutdownPromise = (async () => {
     await resetServeProcess('worker 正在关闭');
-    await Promise.all([...activeChildren].map((child) => killAndReapChild(child)));
-    // 在途回收链（含 leader 已退后的组级升级定时器）全部落定后才退出，否则 process.exit 会掐掉尚未发出的 SIGKILL。
-    for (let pending = [...reapsInFlight.values()]; pending.length > 0; pending = [...reapsInFlight.values()]) await Promise.allSettled(pending);
+    await reaper.reapAll();
     cleanupTmp();
     rl.close();
     if (replyId !== null) {

@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { createChildReaper } from './worker-reap.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PYTHON_WORKER = path.resolve(HERE, '../../beiming/sources/blender/worker.py');
@@ -36,7 +37,6 @@ const CAPS = Object.freeze({
   sceneQuery: Object.freeze(['bbox3d', 'anchor']),
   determinism: 'hash-same-machine', maxResolution: Object.freeze([4096, 2160]), supportsProbe: true,
 });
-const CHILD_KILL_GRACE_MS = 100;
 const QUIT_GRACE_MS = 60;
 const AUX_SPEC = Object.freeze({
   depth: Object.freeze({ components: 1, type: 'f32' }),
@@ -44,7 +44,7 @@ const AUX_SPEC = Object.freeze({
   objectId: Object.freeze({ components: 1, type: 'u32' }),
 });
 
-const activeChildren = new Set();
+const reaper = createChildReaper();
 let blenderState = null, scratchDir = null, workspaceDir = null, renderSeq = 0;
 let shuttingDown = false, shutdownPromise = null, requestQueue = Promise.resolve();
 const emptySession = () => ({
@@ -95,64 +95,6 @@ const isExecutableFile = (p) => {
   if (!p.includes('/') && !p.includes('\\')) return true;
   try { return fs.statSync(p).isFile() && (process.platform === 'win32' || (fs.accessSync(p, fs.constants.X_OK), true)); } catch { return false; }
 };
-const signalProcessTree = (child, sig) => {
-  if (!child) return;
-  if (process.platform !== 'win32' && child.pid) { try { process.kill(-child.pid, sig); return; } catch { /* 回退 */ } }
-  try { child.kill(sig); } catch { /* 已退出 */ }
-};
-
-function runWin32Taskkill(pid) {
-  if (process.platform !== 'win32' || !pid) return Promise.resolve();
-  return new Promise((resolve) => {
-    let done = false, timer = null, killer;
-    const finish = () => { if (!done) { done = true; if (timer !== null) clearTimeout(timer); resolve(); } };
-    try { killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { finish(); return; }
-    timer = setTimeout(() => { try { killer.kill('SIGKILL'); } catch { /* 忽略 */ } finish(); }, 2000);
-    timer.unref?.();
-    killer.once('close', finish); killer.once('error', finish);
-  });
-}
-
-async function killAndReapChild(child) {
-  if (!child) return;
-  if (child.exitCode !== null || child.signalCode !== null) {
-    if (process.platform !== 'win32' && child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 已空 */ }
-    activeChildren.delete(child); return;
-  }
-  await new Promise((resolve) => {
-    let settled = false, graceTimer = null, hardTimer = null;
-    const done = () => {
-      if (settled) return; settled = true;
-      if (graceTimer !== null) clearTimeout(graceTimer); if (hardTimer !== null) clearTimeout(hardTimer);
-      activeChildren.delete(child); resolve();
-    };
-    child.once('exit', done); child.once('close', done); child.once('error', done);
-    if (process.platform === 'win32' && child.pid) {
-      // Windows 上严禁在 taskkill /T 之前调用 child.kill，否则父进程 cmd.exe 被 TerminateProcess 秒杀后
-      // 会断掉进程树链路导致原生孙进程逃逸成为孤儿；须等待 taskkill /T /F 整树清理完成后再做兜底。
-      void runWin32Taskkill(child.pid).then(() => {
-        if (settled) return;
-        if (child.exitCode !== null || child.signalCode !== null) {
-          done();
-          return;
-        }
-        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
-        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-        hardTimer.unref?.();
-      });
-    } else {
-      signalProcessTree(child, 'SIGTERM');
-      graceTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          signalProcessTree(child, 'SIGKILL');
-        }
-        hardTimer = setTimeout(done, CHILD_KILL_GRACE_MS);
-        hardTimer.unref?.();
-      }, CHILD_KILL_GRACE_MS);
-      graceTimer.unref?.();
-    }
-  });
-}
 
 function rejectPendingBlender(state, err) {
   if (!state) return;
@@ -175,7 +117,7 @@ async function stopBlenderProcess(reason = 'Blender 进程已关闭', { sendQuit
       const t = setTimeout(finish, QUIT_GRACE_MS); t.unref?.();
     });
   } else { try { cur.child.stdin?.end(); } catch { /* 忽略 */ } }
-  await killAndReapChild(cur.child);
+  await reaper.killAndReap(cur.child);
 }
 
 function buildBlenderSpawnArgs(scratch, cpuOnly) {
@@ -189,7 +131,7 @@ function spawnBlenderProcess(scratch, cpuOnly) {
     blenderBin, buildBlenderSpawnArgs(scratch, cpuOnly),
     isWin ? { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...(useShell ? { shell: true } : {}) } : { stdio: ['pipe', 'pipe', 'pipe'], detached: true },
   );
-  activeChildren.add(child);
+  reaper.track(child);
   const bRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
   const state = { child, rl: bRl, pending: new Map(), nextId: 1, stderrTail: '', hello: null };
   blenderState = state;
@@ -197,13 +139,13 @@ function spawnBlenderProcess(scratch, cpuOnly) {
     if (blenderState === state) blenderState = null;
     rejectPendingBlender(state, new Error(msg));
     try { bRl.close(); } catch { /* 忽略 */ }
-    void killAndReapChild(child);
+    void reaper.killAndReap(child);
   };
   child.stderr?.on('data', (c) => { state.stderrTail = (state.stderrTail + String(c)).slice(-2048); });
   for (const s of ['stdin', 'stdout', 'stderr']) child[s]?.on('error', (e) => failProc(`Blender ${s} 错误：${e.message}`));
   child.once('error', (e) => failProc(`无法启动 Blender：${e.message}`));
   child.once('exit', (code, signal) => {
-    activeChildren.delete(child);
+    reaper.untrack(child);
     if (blenderState === state) blenderState = null;
     try { bRl.close(); } catch { /* 忽略 */ }
     const tail = state.stderrTail.trim();
@@ -356,7 +298,7 @@ function shutdownAndExit(code = 0, replyId = null) {
   shuttingDown = true; sessionState = emptySession();
   shutdownPromise = (async () => {
     await stopBlenderProcess('worker 正在关闭', { sendQuit: replyId !== null });
-    await Promise.all([...activeChildren].map((child) => killAndReapChild(child)));
+    await reaper.reapAll();
     cleanupDirs(); rl.close();
     if (replyId !== null) {
       let exited = false;
