@@ -165,6 +165,40 @@ test('原片 B 的构图、底板裁切、光尘和人物与离屏上传逐字�
   checkNode();
 });
 
+test('B 的预模糊底板保留推镜和光尘，同帧不重传，相邻帧人物随镜头移动', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
+  const view = { ...dimensions, K: 0.5 };
+  const img = await canvas.loadImage(join(dir, '../../assets/plates/shotB_sky.png'));
+  const original = buildShotB({ ...view, img });
+  const shots = await buildShots({ ...view, THREE, TSL }, { A: () => ({}), C: () => ({}) });
+  const { shot } = shots.find(entry => entry.id === 'B');
+  const [sky, figure] = shot.scene.children;
+  const layers = [sky.material.map, figure.children[0].material.map];
+  const render = frame => {
+    shot.update(frame / fps);
+    return layers.map(texture => texture.image.data);
+  };
+  const first = render(72);
+  const versions = layers.map(texture => texture.version);
+  const repeat = render(72);
+  assert.deepEqual(layers.map(texture => texture.version), versions);
+  for (const [index, pixels] of first.entries()) assert.equal(repeat[index], pixels);
+  const next = render(73);
+  for (const [index, pixels] of first.entries()) assert.ok(!Buffer.from(next[index]).equals(pixels));
+  original.update(73 / fps);
+  const background = original.scene.children[0].material.map.image;
+  const { data } = background.getContext('2d').getImageData(0, 0, background.width, background.height);
+  let different = 0;
+  for (let index = 0; index < data.length; index++) {
+    if (Math.abs(data[index] - next[0][index]) > 5) different++;
+  }
+  assert.ok(different <= background.width * background.height * 0.001, `底板超差通道 ${different}`);
+  const reverse = render(72);
+  for (const [index, pixels] of first.entries()) assert.ok(Buffer.from(reverse[index]).equals(pixels));
+  checkNode();
+});
+
 test('Dawn 实渲镜头 B 首、中、尾及门禁帧，逆序复渲 RGBA 零差', async context => {
   if (!await canvasOrSkip(context)) return;
   let host;

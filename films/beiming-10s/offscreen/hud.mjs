@@ -1,6 +1,7 @@
 import { loadCanvasIso, registerCanvasFontsIso } from '../../../engine/offscreen/io.mjs';
 import { drawHUD, drawTitle, HUD_T, setHUDTheme, setTitleLayout, textsAt } from '../src/hud.js';
-import { TIMELINE } from '../src/timeline.js';
+import { TIMELINE, shiftOf } from '../src/timeline.js';
+import { rasterCache } from './rasters.mjs';
 
 const fonts = [
   ...['300', '400', '500'].map(weight => ({ family: 'BM HUD Latin', src: `Barlow-${weight}.woff2`, weight })),
@@ -15,10 +16,13 @@ export async function createHud({ W, H, K }, query = new globalThis.URLSearchPar
   const hidden = !!query.get('nohud');
   const theme = query.get('theme') || 'neutral';
   const layout = { x: +(query.get('tx') || 0.088), y: +(query.get('ty') || 0.43) };
+  const timings = { titleA: [9, 9.27], titleB: [9.3, 9.6], subIn: 9.45, subFull: 9.72 };
+  const key = time => Math.min(time, timings.subFull + shiftOf('C'));
+  const cache = !hidden && rasterCache(32 * 1024 ** 2);
   const configure = () => {
     setHUDTheme(theme);
     setTitleLayout(layout);
-    Object.assign(HUD_T, { titleA: [9, 9.27], titleB: [9.3, 9.6], subIn: 9.45, subFull: 9.72 });
+    Object.assign(HUD_T, timings);
   };
   const scale = point => ({ x: point.x * K, y: point.y * K });
   const pixels = state => K === 1 ? state : {
@@ -27,6 +31,11 @@ export async function createHud({ W, H, K }, query = new globalThis.URLSearchPar
     nav: state.nav.map(scale),
   };
   return {
+    overlayCache: cache ? {
+      get: time => cache.get(key(time))?.[0],
+      set: (time, pixels) => cache.set(key(time), [pixels]),
+      clear: () => cache.clear(),
+    } : null,
     draw(ctx, time, shot) {
       if (hidden || shot !== shotC) return false;
       configure();
