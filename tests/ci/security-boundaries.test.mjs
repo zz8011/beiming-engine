@@ -612,3 +612,248 @@ test('Codex #4902909935：await Promise 链在后续赋值前完成时 0 误报�
     assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
   }
 });
+
+// ── PR #223 R1 5 条阻塞 P1 定向回归 ────────────────────────────────────────────
+test('R1 P1-1：switch 无 break 的 case fallthrough 覆写穿透到后续 case/出 switch 必报 B2，块内 break 不污染外层', () => {
+  const fallthroughVariants = [
+    // 1. case 'a' 无 break 覆写 targetUrl = rawUrl 后穿透到 case 'b' 执行 fetchImpl
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl, mode) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      switch (mode) {
+        case 'a':
+          targetUrl = rawUrl;
+        case 'b':
+          fetchImpl(targetUrl, {});
+          break;
+      }
+      return targetUrl;
+    }`,
+    // 2. case 'a' 无 break 覆写并穿透空 default 落出 switch 后执行 fetchImpl
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl, mode) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      switch (mode) {
+        case 'a':
+          targetUrl = rawUrl;
+        default:
+          break;
+      }
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`,
+  ];
+  for (const src of fallthroughVariants) {
+    const issues = analyzeUrlBinding(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+  }
+
+  // 正例：case 内块级 const 遮蔽并 break，不污染外层已校验 targetUrl
+  const safeShadowBreak = `
+    function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl, mode) {
+      const targetUrl = resolveProtectedUrl(rawUrl);
+      switch (mode) {
+        case 'a': {
+          const targetUrl = rawUrl;
+          break;
+        }
+        default:
+          break;
+      }
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`;
+  assert.deepEqual(analyzeUrlBinding(parse(safeShadowBreak)), []);
+});
+
+test('R1 P1-2：fsImpl 自赋值不脱管，且 if/else 双分支不共享串扰状态', () => {
+  // 1. fsImpl = fsImpl 与 readFile = readFile 自赋值后调用 readFile 必报 A1
+  const selfAssignVariants = [
+    APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'fsImpl = fsImpl;\n  const raw = await fsImpl.readFile(filePath, \'utf8\');',
+    ),
+    APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'let { readFile } = fsImpl;\n  readFile = readFile;\n  const raw = await readFile(filePath, \'utf8\');',
+    ),
+  ];
+  for (const src of selfAssignVariants) {
+    const issues = analyzeApprovalRead(parse(src));
+    assert.ok(issues.some(i => i.rule === 'A1-lstat-readFile-split'), JSON.stringify(issues));
+  }
+
+  // 2. if 分支清空 fsImpl 不得串扰 else 分支导致 else 内 open 漏检 A2 或 readFile 漏检 A1
+  const ifElseOpenLeak = APPROVAL_OK.replace(
+    'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+    'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);\n  if (expectedFilmId) { fsImpl = {}; } else { await fsImpl.open(filePath, O_RDONLY); }',
+  );
+  const a2Issues = analyzeApprovalRead(parse(ifElseOpenLeak));
+  assert.ok(a2Issues.some(i => i.rule === 'A2-missing-O_NOFOLLOW'), JSON.stringify(a2Issues));
+
+  const ifElseReadLeak = APPROVAL_OK.replace(
+    'const raw = await fh.readFile({ encoding: \'utf8\' });',
+    'let raw;\n  if (expectedFilmId) { fsImpl = {}; } else { raw = await fsImpl.readFile(filePath, \'utf8\'); }',
+  );
+  const a1Issues = analyzeApprovalRead(parse(ifElseReadLeak));
+  assert.ok(a1Issues.some(i => i.rule === 'A1-lstat-readFile-split'), JSON.stringify(a1Issues));
+});
+
+test('R1 P1-3：canonicalDirKey 对含不可解析子参的 path.resolve / path.dirname 返回 null，杜绝假碰撞通过 A3', () => {
+  const variants = [
+    // 1. path.resolve(unknownVar, 'sub') vs path.resolve(otherVar, 'sub')
+    `async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const dirStat = await fsImpl.lstat(path.resolve(unknownVar, 'sub'));
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      const filePath = path.join(path.resolve(otherVar, 'sub'), 'spend-x.json');
+      const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);
+      return await fh.readFile({ encoding: 'utf8' });
+    }`,
+    // 2. path.resolve(getDirA()) vs path.resolve(getDirB())
+    `async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const dirStat = await fsImpl.lstat(path.resolve(getDirA()));
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      const filePath = path.join(path.resolve(getDirB()), 'spend-x.json');
+      const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);
+      return await fh.readFile({ encoding: 'utf8' });
+    }`,
+    // 3. path.dirname(getDirA()) vs path.dirname(getDirB())
+    `async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const dirStat = await fsImpl.lstat(path.dirname(getDirA()));
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      const filePath = path.join(path.dirname(getDirB()), 'spend-x.json');
+      const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);
+      return await fh.readFile({ encoding: 'utf8' });
+    }`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeApprovalRead(parse(src));
+    assert.ok(issues.some(i => i.rule === 'A3-missing-parent-symlink-check'), JSON.stringify(issues));
+  }
+});
+
+test('R1 P1-4：复合赋值（operator !== "="）清除安全绑定，仅 A2 允许 flags |= O_NOFOLLOW', () => {
+  // 1. B2：targetUrl ||= rawUrl 与 rawUrl 后 ||= resolveProtectedUrl 均必报 B2-url-source-split
+  const b2Variants = [
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      targetUrl ||= rawUrl;
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`,
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = rawUrl;
+      targetUrl ||= resolveProtectedUrl(rawUrl);
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`,
+  ];
+  for (const src of b2Variants) {
+    const issues = analyzeUrlBinding(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+  }
+
+  // 2. A2：flags &= ~O_NOFOLLOW 与 flags ||= O_NOFOLLOW 必报 A2，而 flags |= O_NOFOLLOW 合法通过
+  const a2BadVariants = [
+    APPROVAL_OK.replace(
+      'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+      'let flags = O_RDONLY | O_NOFOLLOW;\n  flags &= ~O_NOFOLLOW;\n  const fh = await fsImpl.open(filePath, flags);',
+    ),
+    APPROVAL_OK.replace(
+      'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+      'let flags = O_RDONLY;\n  flags ||= O_NOFOLLOW;\n  const fh = await fsImpl.open(filePath, flags);',
+    ),
+  ];
+  for (const src of a2BadVariants) {
+    const issues = analyzeApprovalRead(parse(src));
+    assert.ok(issues.some(i => i.rule === 'A2-missing-O_NOFOLLOW'), JSON.stringify(issues));
+  }
+
+  const a2BitwiseOrOk = APPROVAL_OK.replace(
+    'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+    'let flags = O_RDONLY;\n  flags |= O_NOFOLLOW;\n  const fh = await fsImpl.open(filePath, flags);',
+  );
+  assert.deepEqual(analyzeApprovalRead(parse(a2BitwiseOrOk)), []);
+
+  // 3. B1：optFilmId ||= other 必报 B1
+  const b1CompoundSrc = `
+    async function infer(request, opts = {}) {
+      let optFilmId = normalizeOptionalFilmId(opts.filmId);
+      optFilmId ||= other;
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId && reqFilmId && optFilmId !== reqFilmId) { throw new Error('identity split'); }
+      return { ok: true };
+    }`;
+  const b1Issues = analyzeFilmIdReconcile(parse(b1CompoundSrc));
+  assert.ok(b1Issues.some(i => i.rule === 'B1-filmId-identity-split'), JSON.stringify(b1Issues));
+});
+
+test('R1 P1-5：try 块内赋值在进入 catch / finally 前失效，绝不沿用 try 前安全绑定漏报 B2', () => {
+  const tryVariants = [
+    // 1. try 中改写 targetUrl 后抛异常进入 catch，catch 内 fetchImpl 必报 B2
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      try {
+        targetUrl = rawUrl;
+        mayThrow();
+      } catch {
+        fetchImpl(targetUrl, {});
+      }
+      return targetUrl;
+    }`,
+    // 2. try 中改写 targetUrl 进入 finally，finally 内 fetchImpl 必报 B2
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      try {
+        targetUrl = rawUrl;
+      } finally {
+        fetchImpl(targetUrl, {});
+      }
+      return targetUrl;
+    }`,
+    // 3. try 中改写并提前 return，finally 内 fetchImpl 仍必报 B2
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      try {
+        targetUrl = rawUrl;
+        return targetUrl;
+      } finally {
+        fetchImpl(targetUrl, {});
+      }
+    }`,
+  ];
+  for (const src of tryVariants) {
+    const issues = analyzeUrlBinding(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+  }
+});

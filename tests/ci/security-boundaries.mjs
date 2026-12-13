@@ -89,19 +89,33 @@ function applyFsPattern(pat, fsObjects, readFileVars, openVars) {
   }
 }
 
-// 更新单个声明/赋值对 fsObjects / readFileVars / openVars 的影响（含本地非 fs 变量遮蔽清除）。
-function updateFsBindings(lhs, rhs, fsObjects, readFileVars, openVars) {
-  for (const id of patternIds(lhs)) {
-    fsObjects.delete(id);
-    readFileVars.delete(id);
-    openVars.delete(id);
+// 更新单个声明/赋值对 fsObjects / readFileVars / openVars 的影响；先基于旧集合判定 RHS，再更新 LHS（避免 fsImpl = fsImpl 自赋脱管）。
+function updateFsBindings(lhs, rhs, fsObjects, readFileVars, openVars, operator = '=') {
+  const rhsExpr = rhs ? unwrap(rhs) : null;
+  const rhsIsFsObj = Boolean(rhsExpr && isFsObject(rhsExpr, fsObjects));
+  const rhsIsRf = Boolean(rhsExpr && (
+    isFsMethodExpr(rhsExpr, READ_FILE_METHODS, fsObjects)
+    || (rhsExpr.type === 'Identifier' && readFileVars.has(rhsExpr.name))
+  ));
+  const rhsIsOpen = Boolean(rhsExpr && (
+    isFsMethodExpr(rhsExpr, new Set(['open']), fsObjects)
+    || (rhsExpr.type === 'Identifier' && openVars.has(rhsExpr.name))
+  ));
+  if (operator === '=') {
+    for (const id of patternIds(lhs)) {
+      fsObjects.delete(id);
+      readFileVars.delete(id);
+      openVars.delete(id);
+    }
+  } else if (operator !== '||=' && operator !== '??=' && operator !== '&&=') {
+    return;
   }
-  if (!rhs) return;
-  if (isFsObject(rhs, fsObjects)) {
+  if (!rhsExpr) return;
+  if (rhsIsFsObj) {
     applyFsPattern(lhs, fsObjects, readFileVars, openVars);
   } else if (lhs?.type === 'Identifier') {
-    if (isFsMethodExpr(rhs, READ_FILE_METHODS, fsObjects)) readFileVars.add(lhs.name);
-    else if (isFsMethodExpr(rhs, new Set(['open']), fsObjects)) openVars.add(lhs.name);
+    if (rhsIsRf) readFileVars.add(lhs.name);
+    else if (rhsIsOpen) openVars.add(lhs.name);
   }
 }
 
@@ -136,9 +150,13 @@ function collectModuleBindings(ast) {
         }
       }
     } else if (stmt.type === 'ExpressionStatement' && stmt.expression?.type === 'AssignmentExpression') {
-      updateFsBindings(stmt.expression.left, stmt.expression.right, fsObjects, readFileVars, openVars);
+      updateFsBindings(stmt.expression.left, stmt.expression.right, fsObjects, readFileVars, openVars, stmt.expression.operator);
       if (stmt.expression.left?.type === 'Identifier') {
-        topEnv.set(stmt.expression.left.name, { expr: stmt.expression.right, version: nextVer++, kind: 'module', snapEnv: new Map(topEnv) });
+        if (stmt.expression.operator === '=') {
+          topEnv.set(stmt.expression.left.name, { expr: stmt.expression.right, version: nextVer++, kind: 'module', snapEnv: new Map(topEnv) });
+        } else {
+          topEnv.delete(stmt.expression.left.name);
+        }
       }
     }
   }
@@ -178,6 +196,9 @@ function directLexicalIds(node) {
 function cloneState(s) {
   return {
     ctx: s.ctx,
+    fsObjects: new Set(s.fsObjects),
+    readFileVars: new Set(s.readFileVars),
+    openVars: new Set(s.openVars),
     env: new Map(s.env),
     lstats: new Map(s.lstats),
     lstatCalls: new Map(s.lstatCalls),
@@ -188,6 +209,10 @@ function cloneState(s) {
 }
 
 function mergeState(target, s1, s2) {
+  // fsObjects / readFileVars / openVars 为 may-alias 危险能力集合，合并取并集防分支漏检。
+  target.fsObjects = new Set([...s1.fsObjects, ...s2.fsObjects]);
+  target.readFileVars = new Set([...s1.readFileVars, ...s2.readFileVars]);
+  target.openVars = new Set([...s1.openVars, ...s2.openVars]);
   const env = new Map();
   for (const [k, v1] of s1.env) {
     const v2 = s2.env.get(k);
@@ -212,6 +237,61 @@ function mergeState(target, s1, s2) {
   target.resolvedVars = new Set([...s1.resolvedVars].filter(x => s2.resolvedVars.has(x)));
 }
 
+// 收集语句块内可能改写外层变量的赋值/更新/var 声明目标（跳过嵌套函数与块内 let/const 遮蔽）。
+function collectOuterWriteTargets(node, localShadowed = new Set(), acc = []) {
+  if (!node || typeof node !== 'object') return acc;
+  if (Array.isArray(node)) {
+    for (const c of node) collectOuterWriteTargets(c, localShadowed, acc);
+    return acc;
+  }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    return acc;
+  }
+  if (node.type === 'BlockStatement' || node.type === 'SwitchStatement'
+    || node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement'
+    || node.type === 'CatchClause') {
+    const innerShadowed = new Set(localShadowed);
+    for (const id of directLexicalIds(node)) innerShadowed.add(id);
+    for (const k of Object.keys(node)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
+      const v = node[k];
+      if (v && typeof v === 'object') collectOuterWriteTargets(v, innerShadowed, acc);
+    }
+    return acc;
+  }
+  if (node.type === 'VariableDeclaration') {
+    for (const d of node.declarations) {
+      if (d.init) collectOuterWriteTargets(d.init, localShadowed, acc);
+      if (node.kind === 'var') {
+        for (const id of patternIds(d.id)) {
+          if (!localShadowed.has(id)) acc.push({ id, pos: d.start ?? node.start ?? Infinity });
+        }
+      }
+    }
+    return acc;
+  }
+  if (node.type === 'AssignmentExpression') {
+    for (const id of patternIds(node.left)) {
+      if (!localShadowed.has(id)) acc.push({ id, pos: node.start ?? Infinity });
+    }
+    collectOuterWriteTargets(node.left, localShadowed, acc);
+    collectOuterWriteTargets(node.right, localShadowed, acc);
+    return acc;
+  }
+  if (node.type === 'UpdateExpression') {
+    if (node.argument?.type === 'Identifier' && !localShadowed.has(node.argument.name)) {
+      acc.push({ id: node.argument.name, pos: node.start ?? Infinity });
+    }
+    return acc;
+  }
+  for (const k of Object.keys(node)) {
+    if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
+    const v = node[k];
+    if (v && typeof v === 'object') collectOuterWriteTargets(v, localShadowed, acc);
+  }
+  return acc;
+}
+
 function invalidateLoopTargets(node, state) {
   const assigned = new Set();
   for (const n of collect(node, x => x.type === 'VariableDeclarator' || x.type === 'AssignmentExpression' || x.type === 'UpdateExpression')) {
@@ -225,7 +305,7 @@ function invalidateLoopTargets(node, state) {
   }
 }
 
-function withFlowLexicalScope(node, state, fn) {
+function withFlowLexicalScope(node, state, fn, ctrl = null) {
   const ids = directLexicalIds(node);
   if (ids.length === 0) return fn();
   const saved = new Map();
@@ -235,23 +315,31 @@ function withFlowLexicalScope(node, state, fn) {
       hasEnv: state.env.has(id),
       envVal: state.env.get(id),
       resolved: state.resolvedVars.has(id),
-      fs: state.ctx?.fsObjects?.has(id) ?? false,
-      rf: state.ctx?.readFileVars?.has(id) ?? false,
-      open: state.ctx?.openVars?.has(id) ?? false,
+      fs: state.fsObjects.has(id),
+      rf: state.readFileVars.has(id),
+      open: state.openVars.has(id),
     });
   }
+  const targetSnap = ctrl ? ctrl.targets.map(t => ({ t, len: t.breakStates.length })) : [];
+  const restoreOn = (st) => {
+    for (const [id, prev] of saved) {
+      if (prev.hasEnv) st.env.set(id, prev.envVal);
+      else st.env.delete(id);
+      if (prev.resolved) st.resolvedVars.add(id);
+      else st.resolvedVars.delete(id);
+      if (prev.fs) st.fsObjects.add(id); else st.fsObjects.delete(id);
+      if (prev.rf) st.readFileVars.add(id); else st.readFileVars.delete(id);
+      if (prev.open) st.openVars.add(id); else st.openVars.delete(id);
+    }
+  };
   try {
     return fn();
   } finally {
-    for (const [id, prev] of saved) {
-      if (prev.hasEnv) state.env.set(id, prev.envVal);
-      else state.env.delete(id);
-      if (prev.resolved) state.resolvedVars.add(id);
-      else state.resolvedVars.delete(id);
-      if (state.ctx?.fsObjects) {
-        if (prev.fs) state.ctx.fsObjects.add(id); else state.ctx.fsObjects.delete(id);
-        if (prev.rf) state.ctx.readFileVars.add(id); else state.ctx.readFileVars.delete(id);
-        if (prev.open) state.ctx.openVars.add(id); else state.ctx.openVars.delete(id);
+    restoreOn(state);
+    // 块内执行 break 跳出到外层目标时，同步恢复对应 breakState 上的块级遮蔽绑定。
+    for (const { t, len } of targetSnap) {
+      for (let i = len; i < t.breakStates.length; i++) {
+        restoreOn(t.breakStates[i]);
       }
     }
   }
@@ -270,7 +358,7 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
         }
         return { kind: 'normal' };
       };
-      return isFnBody ? run() : withFlowLexicalScope(node, state, run);
+      return isFnBody ? run() : withFlowLexicalScope(node, state, run, ctrl);
     }
     case 'ExpressionStatement':
       _walkFlow(node.expression, state, handlers, [], ctrl);
@@ -378,18 +466,38 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
       return { kind: 'normal' };
     }
     case 'TryStatement': {
+      const preState = cloneState(state);
+      const tryTargets = collectOuterWriteTargets(node.block);
+      const targetSnap = ctrl.targets.map(t => ({ t, len: t.breakStates.length }));
       const sTry = cloneState(state);
       const rTry = _walkFlow(node.block, sTry, handlers, [], ctrl);
       let rCatch = { kind: 'exit' };
-      const sCatch = cloneState(state);
+      const sCatch = cloneState(preState);
+      // 进入 catch 前合并 try 可能新增的危险 fs 别名，并失效 try 内全部外部赋值目标。
+      for (const k of ['fsObjects', 'readFileVars', 'openVars']) {
+        for (const v of sTry[k]) sCatch[k].add(v);
+      }
+      for (const t of tryTargets) {
+        sCatch.env.delete(t.id);
+        sCatch.resolvedVars.delete(t.id);
+      }
+      let catchTargets = [];
       if (node.handler) {
+        catchTargets = collectOuterWriteTargets(node.handler.body);
         rCatch = withFlowLexicalScope(node.handler, sCatch, () => {
-          for (const id of patternIds(node.handler.param)) { sCatch.env.delete(id); sCatch.resolvedVars.delete(id); }
+          for (const id of patternIds(node.handler.param)) {
+            sCatch.env.delete(id);
+            sCatch.resolvedVars.delete(id);
+            sCatch.fsObjects.delete(id);
+            sCatch.readFileVars.delete(id);
+            sCatch.openVars.delete(id);
+          }
           return _walkFlow(node.handler.body, sCatch, handlers, [], ctrl);
-        });
+        }, ctrl);
       }
       const tryNormal = rTry.kind === 'normal';
       const catchNormal = Boolean(node.handler && rCatch.kind === 'normal');
+      const normalReachable = node.handler ? (tryNormal || catchNormal) : tryNormal;
       if (!node.handler) {
         if (tryNormal) Object.assign(state, sTry);
       } else if (tryNormal && catchNormal) {
@@ -400,10 +508,34 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
         Object.assign(state, sCatch);
       }
       if (node.finalizer) {
-        const rFin = _walkFlow(node.finalizer, state, handlers, [], ctrl);
+        // 进入 finally 前失效 try 与 catch 的全部外部赋值目标，并合并正常完成路径与异常/早退路径。
+        const sFinAbnormal = cloneState(preState);
+        for (const k of ['fsObjects', 'readFileVars', 'openVars']) {
+          for (const v of sTry[k]) sFinAbnormal[k].add(v);
+          if (node.handler) {
+            for (const v of sCatch[k]) sFinAbnormal[k].add(v);
+          }
+        }
+        for (const t of [...tryTargets, ...catchTargets]) {
+          sFinAbnormal.env.delete(t.id);
+          sFinAbnormal.resolvedVars.delete(t.id);
+        }
+        const finTargets = collectOuterWriteTargets(node.finalizer);
+        for (const { t, len } of targetSnap) {
+          for (let i = len; i < t.breakStates.length; i++) {
+            for (const ft of finTargets) {
+              t.breakStates[i].env.delete(ft.id);
+              t.breakStates[i].resolvedVars.delete(ft.id);
+            }
+          }
+        }
+        const sFin = normalReachable ? cloneState(state) : sFinAbnormal;
+        if (normalReachable) mergeState(sFin, sFin, sFinAbnormal);
+        const rFin = _walkFlow(node.finalizer, sFin, handlers, [], ctrl);
         if (rFin.kind !== 'normal') return rFin;
+        if (normalReachable) Object.assign(state, sFin);
       }
-      if (node.handler ? (tryNormal || catchNormal) : tryNormal) return { kind: 'normal' };
+      if (normalReachable) return { kind: 'normal' };
       if (rTry.kind === 'exit' && (!node.handler || rCatch.kind === 'exit')) return { kind: 'exit' };
       return rTry.kind !== 'exit' ? rTry : rCatch;
     }
@@ -415,6 +547,8 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
       let fallthroughState = null;
       let outerBreakResult = null;
       const hasDefault = node.cases.some(c => c.test === null);
+      let switchOutcome = { kind: 'exit' };
+      // 完整处理无 break 的 case fallthrough、局部 break 汇入以及全可达分支退出判定；合并放在作用域内以防 switch 级 let/const 泄漏。
       withFlowLexicalScope(node, state, () => {
         ctrl.targets.push(switchTarget);
         try {
@@ -439,17 +573,19 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
         } finally {
           ctrl.targets.pop();
         }
-      });
-      const contStates = [...switchTarget.breakStates];
-      if (fallthroughState) contStates.push(fallthroughState);
-      if (!hasDefault) contStates.push(cloneState(state));
-      if (contStates.length > 0) {
-        let acc = contStates[0];
-        for (let i = 1; i < contStates.length; i++) mergeState(acc, acc, contStates[i]);
-        Object.assign(state, acc);
-        return { kind: 'normal' };
-      }
-      return outerBreakResult ?? { kind: 'exit' };
+        const contStates = [...switchTarget.breakStates];
+        if (fallthroughState) contStates.push(fallthroughState);
+        if (!hasDefault) contStates.push(cloneState(state));
+        if (contStates.length > 0) {
+          let acc = contStates[0];
+          for (let i = 1; i < contStates.length; i++) mergeState(acc, acc, contStates[i]);
+          Object.assign(state, acc);
+          switchOutcome = { kind: 'normal' };
+        } else {
+          switchOutcome = outerBreakResult ?? { kind: 'exit' };
+        }
+      }, ctrl);
+      return switchOutcome;
     }
     case 'WhileStatement':
     case 'DoWhileStatement':
@@ -476,7 +612,7 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
         let acc = loopStates[0];
         for (let i = 1; i < loopStates.length; i++) mergeState(acc, acc, loopStates[i]);
         Object.assign(state, acc);
-      });
+      }, ctrl);
       return { kind: 'normal' };
     }
     case 'AssignmentExpression':
@@ -487,6 +623,7 @@ function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
       if (node.argument?.type === 'Identifier') {
         state.env.delete(node.argument.name);
         state.resolvedVars.delete(node.argument.name);
+        handlers.onAssign?.(node.argument, null, node, state);
       }
       return { kind: 'normal' };
     case 'CallExpression':
@@ -581,21 +718,24 @@ function canonicalDirKey(expr, env, seen = new Set()) {
     const binding = env.get(e.name);
     if (!binding) return `free:${e.name}`;
     if (binding.kind === 'param') return `param:${e.name}`;
-    if (seen.has(binding.version)) return `v:${binding.version}`;
+    if (seen.has(binding.version) || binding.noFollowOnly) return `v:${binding.version}`;
     const nextSeen = new Set(seen);
     nextSeen.add(binding.version);
     const inner = unwrap(binding.expr);
     if (inner?.type === 'Identifier') return canonicalDirKey(inner, binding.snapEnv ?? env, nextSeen);
     if (isCall(inner) && memberName(inner.callee) === 'resolve' && objectName(inner.callee?.object) === 'path') {
-      return `resolve(${inner.arguments.map(a => canonicalDirKey(a, binding.snapEnv ?? env, nextSeen)).join(',')})`;
+      const parts = inner.arguments.map(a => canonicalDirKey(a, binding.snapEnv ?? env, nextSeen));
+      return parts.length > 0 && parts.every(Boolean) ? `resolve(${parts.join(',')})` : `v:${binding.version}`;
     }
     return `v:${binding.version}`;
   }
   if (isCall(e) && memberName(e.callee) === 'resolve' && objectName(e.callee?.object) === 'path') {
-    return `resolve(${e.arguments.map(a => canonicalDirKey(a, env, seen)).join(',')})`;
+    const parts = e.arguments.map(a => canonicalDirKey(a, env, seen));
+    return parts.length > 0 && parts.every(Boolean) ? `resolve(${parts.join(',')})` : null;
   }
   if (isCall(e) && memberName(e.callee) === 'dirname' && objectName(e.callee?.object) === 'path' && e.arguments?.[0]) {
-    return `dirname:${canonicalDirKey(e.arguments[0], env, seen)}`;
+    const inner = canonicalDirKey(e.arguments[0], env, seen);
+    return inner ? `dirname:${inner}` : null;
   }
   return null;
 }
@@ -608,7 +748,7 @@ function parentDirKeysOf(expr, env, seen = new Set()) {
   if (!e) return keys;
   if (e.type === 'Identifier') {
     const binding = env.get(e.name);
-    if (binding?.expr && !seen.has(binding.version)) {
+    if (binding?.expr && !binding.noFollowOnly && !seen.has(binding.version)) {
       const nextSeen = new Set(seen);
       nextSeen.add(binding.version);
       for (const k of parentDirKeysOf(binding.expr, binding.snapEnv ?? env, nextSeen)) keys.add(k);
@@ -645,6 +785,17 @@ function scanReadFileInNode(node, fsObjects, readFileVars, issues) {
   const localFs = new Set(fsObjects);
   const localRf = new Set(readFileVars);
   const localOpen = new Set();
+  const snapSets = () => ({ fs: new Set(localFs), rf: new Set(localRf), open: new Set(localOpen) });
+  const restoreSets = (snap) => {
+    localFs.clear(); for (const x of snap.fs) localFs.add(x);
+    localRf.clear(); for (const x of snap.rf) localRf.add(x);
+    localOpen.clear(); for (const x of snap.open) localOpen.add(x);
+  };
+  const unionSets = (snap) => {
+    for (const x of snap.fs) localFs.add(x);
+    for (const x of snap.rf) localRf.add(x);
+    for (const x of snap.open) localOpen.add(x);
+  };
   const withLexicalScope = (scopeNode, fn) => {
     const ids = directLexicalIds(scopeNode);
     if (ids.length === 0) return fn();
@@ -674,8 +825,73 @@ function scanReadFileInNode(node, fsObjects, readFileVars, issues) {
   const walk = (n) => {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const c of n) walk(c); return; }
-    if (n.type === 'BlockStatement' || n.type === 'SwitchStatement'
-      || n.type === 'ForStatement' || n.type === 'ForInStatement' || n.type === 'ForOfStatement') {
+    if (n.type === 'IfStatement') {
+      walk(n.test);
+      const pre = snapSets();
+      walk(n.consequent);
+      const afterThen = snapSets();
+      restoreSets(pre);
+      if (n.alternate) walk(n.alternate);
+      unionSets(afterThen);
+      return;
+    }
+    if (n.type === 'TryStatement') {
+      const pre = snapSets();
+      walk(n.block);
+      const afterTry = snapSets();
+      if (n.handler) {
+        unionSets(pre);
+        withLexicalScope(n.handler, () => {
+          for (const id of patternIds(n.handler.param)) {
+            localFs.delete(id);
+            localRf.delete(id);
+            localOpen.delete(id);
+          }
+          walk(n.handler.body);
+        });
+      }
+      const afterCatch = snapSets();
+      if (n.finalizer) {
+        unionSets(pre);
+        unionSets(afterTry);
+        walk(n.finalizer);
+      } else {
+        unionSets(afterTry);
+        if (!n.handler) unionSets(pre);
+        else unionSets(afterCatch);
+      }
+      return;
+    }
+    if (n.type === 'SwitchStatement') {
+      walk(n.discriminant);
+      withLexicalScope(n, () => {
+        const pre = snapSets();
+        const acc = { fs: new Set(), rf: new Set(), open: new Set() };
+        const addAcc = () => {
+          for (const x of localFs) acc.fs.add(x);
+          for (const x of localRf) acc.rf.add(x);
+          for (const x of localOpen) acc.open.add(x);
+        };
+        let fallthrough = null;
+        for (const c of n.cases ?? []) {
+          restoreSets(pre);
+          if (c.test) walk(c.test);
+          if (fallthrough) unionSets(fallthrough);
+          walk(c.consequent);
+          addAcc();
+          const endsControl = c.consequent?.some(s => s?.type === 'BreakStatement' || s?.type === 'ReturnStatement' || s?.type === 'ThrowStatement' || s?.type === 'ContinueStatement');
+          fallthrough = endsControl ? null : snapSets();
+        }
+        if (!(n.cases ?? []).some(c => c.test === null)) {
+          for (const x of pre.fs) acc.fs.add(x);
+          for (const x of pre.rf) acc.rf.add(x);
+          for (const x of pre.open) acc.open.add(x);
+        }
+        restoreSets(acc);
+      });
+      return;
+    }
+    if (n.type === 'BlockStatement' || n.type === 'ForStatement' || n.type === 'ForInStatement' || n.type === 'ForOfStatement') {
       withLexicalScope(n, () => walkChildren(n));
       return;
     }
@@ -692,12 +908,12 @@ function scanReadFileInNode(node, fsObjects, readFileVars, issues) {
     }
     if (n.type === 'VariableDeclarator') {
       walk(n.init);
-      updateFsBindings(n.id, n.init ?? null, localFs, localRf, localOpen);
+      updateFsBindings(n.id, n.init ?? null, localFs, localRf, localOpen, '=');
       return;
     }
     if (n.type === 'AssignmentExpression') {
       walk(n.right);
-      updateFsBindings(n.left, n.right, localFs, localRf, localOpen);
+      updateFsBindings(n.left, n.right, localFs, localRf, localOpen, n.operator);
       return;
     }
     if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') {
@@ -757,7 +973,10 @@ export function analyzeApprovalRead(ast) {
     }
   }
   const state = {
-    ctx: { nextVer, fsObjects: new Set(fnFsObjects), readFileVars: new Set(fnReadFileVars), openVars: new Set(fnOpenVars) },
+    ctx: { nextVer },
+    fsObjects: new Set(fnFsObjects),
+    readFileVars: new Set(fnReadFileVars),
+    openVars: new Set(fnOpenVars),
     env: initEnv,
     lstats: new Map(),
     lstatCalls: new Map(),
@@ -771,16 +990,40 @@ export function analyzeApprovalRead(ast) {
   let allOpensHaveVerifiedParent = true;
 
   walkFlow(fn.body, state, {
-    onAssign(lhs, rhs, _node, s) {
-      updateFsBindings(lhs, rhs, s.ctx.fsObjects, s.ctx.readFileVars, s.ctx.openVars);
+    onAssign(lhs, rhs, node, s) {
+      const isPlainAssign = node.type === 'VariableDeclarator'
+        || (node.type === 'AssignmentExpression' && node.operator === '=');
+      const op = node.type === 'AssignmentExpression' ? node.operator : '=';
+      updateFsBindings(lhs, rhs, s.fsObjects, s.readFileVars, s.openVars, op);
       if (lhs?.type !== 'Identifier') {
-        for (const id of patternIds(lhs)) s.env.delete(id);
+        for (const id of patternIds(lhs)) {
+          s.env.delete(id);
+          s.resolvedVars.delete(id);
+        }
+        return;
+      }
+      if (!isPlainAssign) {
+        if (op === '|=') {
+          const prev = s.env.get(lhs.name);
+          const ver = s.ctx.nextVer++;
+          const snapEnv = new Map(s.env);
+          const syntheticOr = {
+            type: 'BinaryExpression',
+            operator: '|',
+            left: prev ? { type: 'Identifier', name: lhs.name } : { type: 'Literal', value: 0 },
+            right: rhs,
+          };
+          s.env.set(lhs.name, { expr: syntheticOr, version: ver, kind: 'var', snapEnv, noFollowOnly: true });
+          return;
+        }
+        s.env.delete(lhs.name);
+        s.resolvedVars.delete(lhs.name);
         return;
       }
       const ver = s.ctx.nextVer++;
       const snapEnv = new Map(s.env);
       s.env.set(lhs.name, { expr: rhs, version: ver, kind: 'var', snapEnv });
-      const lstatTarget = rhs ? extractLstatTarget(rhs, s.ctx.fsObjects) : null;
+      const lstatTarget = rhs ? extractLstatTarget(rhs, s.fsObjects) : null;
       if (lstatTarget) {
         const dirKey = canonicalDirKey(lstatTarget, snapEnv);
         if (dirKey) s.lstats.set(ver, dirKey);
@@ -803,8 +1046,8 @@ export function analyzeApprovalRead(ast) {
           }
         }
       }
-      const isOpen = isFsMethodExpr(callee, new Set(['open']), s.ctx.fsObjects)
-        || (callee?.type === 'Identifier' && s.ctx.openVars.has(callee.name));
+      const isOpen = isFsMethodExpr(callee, new Set(['open']), s.fsObjects)
+        || (callee?.type === 'Identifier' && s.openVars.has(callee.name));
       if (isOpen) {
         openCount++;
         const flagsArg = c.arguments?.[1];
@@ -1005,6 +1248,9 @@ export function analyzeFilmIdReconcile(ast) {
   }
   const state = {
     ctx: { nextVer },
+    fsObjects: new Set(),
+    readFileVars: new Set(),
+    openVars: new Set(),
     env: initEnv,
     lstats: new Map(),
     lstatCalls: new Map(),
@@ -1017,9 +1263,14 @@ export function analyzeFilmIdReconcile(ast) {
   let hasSourceMismatch = false;
 
   walkFlow(fn.body, state, {
-    onAssign(lhs, rhs, _node, s) {
-      if (lhs?.type !== 'Identifier') {
-        for (const id of patternIds(lhs)) s.env.delete(id);
+    onAssign(lhs, rhs, node, s) {
+      const isPlainAssign = node.type === 'VariableDeclarator'
+        || (node.type === 'AssignmentExpression' && node.operator === '=');
+      if (!isPlainAssign || lhs?.type !== 'Identifier') {
+        for (const id of patternIds(lhs)) {
+          s.env.delete(id);
+          s.resolvedVars.delete(id);
+        }
         return;
       }
       const ver = s.ctx.nextVer++;
@@ -1119,6 +1370,9 @@ export function analyzeUrlBinding(ast) {
     // 正向白名单 + 流敏感覆写撤销：fetchImpl(arg0) 必须是来自 resolveProtectedUrl 的绑定且在调用点未被后续重赋值覆盖。
     const state = {
       ctx: { nextVer: 1 },
+      fsObjects: new Set(),
+      readFileVars: new Set(),
+      openVars: new Set(),
       env: new Map(),
       lstats: new Map(),
       lstatCalls: new Map(),
@@ -1132,8 +1386,10 @@ export function analyzeUrlBinding(ast) {
     let fetchCount = 0;
 
     const handleAssign = (lhs, rhs, node, s, inCallback = false, localShadowed = null) => {
+      const isPlainAssign = node.type === 'VariableDeclarator'
+        || (node.type === 'AssignmentExpression' && node.operator === '=');
       const rhsExpr = unwrap(rhs);
-      const isResolvedCall = Boolean(rhsExpr && isCall(rhsExpr) && isIdent(rhsExpr.callee, 'resolveProtectedUrl'));
+      const isResolvedCall = Boolean(isPlainAssign && rhsExpr && isCall(rhsExpr) && isIdent(rhsExpr.callee, 'resolveProtectedUrl'));
       if (lhs?.type === 'Identifier' && isResolvedCall) {
         s.resolvedVars.add(lhs.name);
       } else {
