@@ -99,7 +99,7 @@ after(() => { if (sandboxDir) fs.rmSync(sandboxDir, { recursive: true, force: tr
 function sandbox() {
   if (sandboxDir) return sandboxDir;
   sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-contract-'));
-  const tops = new Set(['tools', 'routes', 'docs', 'engine', ...plan.filter(s => s.compliant).map(s => s.parsed.file.split('/')[0])]);
+  const tops = new Set(['tools', 'routes', 'docs', 'engine', 'core', ...plan.filter(s => s.compliant).map(s => s.parsed.file.split('/')[0])]);
   for (const d of tops) if (fs.existsSync(path.join(ROOT, d))) fs.cpSync(path.join(ROOT, d), path.join(sandboxDir, d), { recursive: true, filter: s => !/[\\/](node_modules|__pycache__|out)$/.test(s) });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(sandboxDir, 'package.json'));
   if (fs.existsSync(path.join(ROOT, 'node_modules'))) fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(sandboxDir, 'node_modules'), 'junction');

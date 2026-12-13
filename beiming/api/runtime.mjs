@@ -77,15 +77,12 @@ function collectRuntimeFiles(dir, root, out = []) {
   return out;
 }
 
-const SCENE_PROBE_PLAN = 'beiming/sources/scene-probe-plan.mjs';
 const HOST_SCENE_PROBE_PLAN = 'beiming/host/page/scene-probe-plan.mjs';
-const SCENE_PROBE_MEASURE = 'beiming/sources/scene-probe-measure.mjs';
-// 二维讲解舞台的实现迁出 sources/three 后 two-d.js 只是薄 re-export；页面按请求从磁盘现读它，不属于 Node 启动期静态加载，
+// 二维讲解舞台的实现位于 cards/two-d/stage.js；页面按请求从磁盘现读它，不属于 Node 启动期静态加载，
 // 所以按文件登记进 three 的摘要清单而不进 NODE_ONLY_ESM_EXACT（热改后常驻进程的有效摘要立即跟随磁盘）。
 const TWO_D_STAGE = 'beiming/cards/two-d/stage.js';
 const BLENDER_PROBE_DEPS = new Set([
   HOST_SCENE_PROBE_PLAN,
-  SCENE_PROBE_MEASURE,
   'beiming/host/page/measure.js',
   'beiming/sources/three/hosts.mjs',
 ]);
@@ -93,7 +90,7 @@ const BLENDER_PROBE_DEPS = new Set([
 const SOURCE_RUNTIME_PROFILES = Object.freeze({
   three: Object.freeze({
     dirs: Object.freeze(['beiming/sources/three', 'beiming/host/page']),
-    files: Object.freeze([SCENE_PROBE_PLAN, SCENE_PROBE_MEASURE, TWO_D_STAGE]),
+    files: Object.freeze([TWO_D_STAGE]),
     dualLoaded: true,
     probeDepsNodeOnly: false,
     hasScenePacks: false,
@@ -114,7 +111,7 @@ const SOURCE_RUNTIME_PROFILES = Object.freeze({
   }),
   blender: Object.freeze({
     dirs: Object.freeze(['beiming/sources/blender']),
-    files: Object.freeze([SCENE_PROBE_PLAN, ...BLENDER_PROBE_DEPS]),
+    files: Object.freeze([...BLENDER_PROBE_DEPS]),
     dualLoaded: false,
     probeDepsNodeOnly: true,
     hasScenePacks: false,
@@ -192,7 +189,6 @@ const NODE_ONLY_ESM_EXACT = new Set([
   HOST_SCENE_PROBE_PLAN,
   'beiming/sources/blender/caps.mjs',
   'beiming/sources/blender/host.mjs',
-  SCENE_PROBE_PLAN,
 ]);
 const DUAL_LOADED_THREE_EXACT = new Set([
   'core/backends/page/frame-wire.mjs',

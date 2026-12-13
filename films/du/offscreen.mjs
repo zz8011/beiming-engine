@@ -7,7 +7,7 @@ import { URL, fileURLToPath } from 'node:url';
 import { buildScene } from './scene.mjs';
 import { createLook } from '../../engine/offscreen/tsl/look.js';
 import { loadPaper } from '../../engine/offscreen/paper.mjs';
-import { decodePng } from '../../tools/plates/png.mjs';
+import { decodePng } from '../../core/foundation/png.mjs';
 import { loadStyleSync, parseLookPreset, resolveLook } from '../../engine/style/index.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));

@@ -2,7 +2,7 @@
 // 纯函数，不碰渲染器，页面和 node 两边都引用。交不出的请求一律报带错误码的错，不少交、不换一种交。
 import { checkInstanceNames, expandOverlays, implFor, parseCardRef, unfitReason } from '../../cards/runtime.mjs';
 import { renderingOf, SHOT_INPUT_EXAM } from '../../kernel/eval/input.mjs';
-import { shutterSubs } from '../../kernel/eval/time.mjs';
+import { shutterSubs } from '../../../core/kernel/time.mjs';
 import { resolveThreeHost, SourceError } from './hosts.mjs';
 
 export { resolveThreeHost, SourceError };

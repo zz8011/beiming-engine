@@ -28,7 +28,7 @@ function makeRepoSandbox(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-m7-scaffold-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
-  for (const rel of ['routes', 'engine', 'tools']) {
+  for (const rel of ['routes', 'engine', 'tools', 'core']) {
     fs.cpSync(path.join(ROOT, rel), path.join(dir, rel), { recursive: true });
   }
   for (const rel of ['node_modules', 'assets', 'media', 'fonts']) {

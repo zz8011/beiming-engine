@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { writeExr, readExr, isPassChannel } from './exr.mjs';
+import { writeExr, readExr, isPassChannel } from '../../../core/comp/exr.mjs';
 
 const python = fileURLToPath(new URL('./exr.py', import.meta.url));
 function run(tool, args, input) {

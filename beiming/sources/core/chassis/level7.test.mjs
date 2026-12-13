@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { writeExr } from '../../../verify/exr/exr.mjs';
+import { writeExr } from '../../../../core/comp/exr.mjs';
 import {
   FORMAL, GATE, LogHist, MASK, PERTURB_GAIN, PROBE, WINDOW, alignRequest, flickerVerdict, flipRows, formalGaps, formalSegmentProblems, frozenLead, leadKeys, negativeCaught, packRow, parseDeterminism,
   renderRequest, runLevel7, segmentFlicker, segmentFrames, segmentProblems, windowStats,

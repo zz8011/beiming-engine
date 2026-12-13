@@ -7,7 +7,7 @@ import path from 'node:path';
 import { meshBounds } from '../../engine/form/bvh.js';
 import { buildAtlasGuide } from '../../engine/paint/atlas-project.js';
 import { CliError, sha256 } from '../../tools/lib/cli.mjs';
-import { decodePng } from '../../tools/lib/png.mjs';
+import { decodePng } from '../../core/foundation/png.mjs';
 import { estimatePaintMemory, runPaint } from '../../tools/paint/cli.mjs';
 import { checkProvenance } from '../../tools/paint/lib/provenance.mjs';
 import { createProvider, proceduralPaint } from '../../tools/paint/lib/provider.mjs';

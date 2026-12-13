@@ -35,7 +35,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMain } from '../../tools/lib/cli.mjs';
-import { loadReference } from '../../tools/baseline/regression-reference.mjs';
+import { loadReference } from './regression-reference.mjs';
 import { createServer } from '../render/lib/server.mjs';
 import { launchBrowser, defaultAngle } from '../render/lib/gpu.mjs';
 import { QW, QH, REGIONS, VARIANTS } from './r187-toon-regression.scene.mjs';

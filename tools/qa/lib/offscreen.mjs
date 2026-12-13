@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { QaError, EXIT, onCleanup } from './cli-kit.mjs';
-import { encodePng } from '../../plates/png.mjs';
+import { encodePng } from '../../../core/foundation/png.mjs';
 
 export function hasOffscreenEntry(dir) {
   return Boolean(dir && fs.existsSync(path.join(dir, 'offscreen.mjs')));
@@ -82,7 +82,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
   let loadGpu, createHost, listRegisteredFonts, clearRegisteredFonts;
   try {
     ({ loadGpu } = await import('../../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../../core/backends/webgpu/host.mjs'));
     ({ listRegisteredFonts, clearRegisteredFonts } = await import('../../../engine/offscreen/canvas.mjs'));
   } catch (e) {
     throw new QaError('env.offscreen', `无法加载离屏检查模块：${e.message}`, { exitCode: EXIT.ENV });
@@ -114,7 +114,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
       clearRegisteredFonts();
       work = await host.load(entry);
     } catch (e) {
-      if (String(e?.code || '').startsWith('env.')) {
+      if (String(e?.code || '').startsWith('env.') || String(e?.code || '').startsWith('ENV_') || e?.exitCode === 3) {
         throw new QaError('env.offscreen', `离屏依赖不可用：${e.message}`, { hint: e.hint, exitCode: EXIT.ENV });
       }
       throw new QaError('offscreen.load', `offscreen.mjs 构建失败：${e.message}`, { exitCode: EXIT.RUNTIME });

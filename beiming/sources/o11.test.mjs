@@ -8,8 +8,8 @@ import { startSource as startThree } from '../host/page/host.mjs';
 import { checks } from '../kernel/contracts/meta/check.mjs';
 import metaSchema from '../kernel/contracts/meta/schema/meta.schema.json' with { type: 'json' };
 import { findBlender, startSource as startBlender } from './blender/host.mjs';
-import { measureProbe } from './scene-probe-measure.mjs';
-import { planProbe } from './scene-probe-plan.mjs';
+import { measureProbe } from '../host/page/measure.js';
+import { planProbe } from '../host/page/scene-probe-plan.mjs';
 
 const validMeta = new SchemaRegistry().compile(metaSchema);
 const ground = { kind: 'probe.ground', of: ['finger'], tol: 0.001 };

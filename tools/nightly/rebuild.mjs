@@ -15,7 +15,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commandEnvelope, isMain, scanArgv } from '../lib/cli.mjs';
 import { CONTENT_RULES } from '../compliance/lib/patterns.mjs';
-import { readFilmDocument } from '../lib/film-json.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import {
   DAY_TYPE_PLANS,
   buildGovernanceSnapshot,

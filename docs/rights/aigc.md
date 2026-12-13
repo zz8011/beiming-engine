@@ -57,7 +57,7 @@ node tools/compliance/aigc.mjs label --id beiming-10s --run 20261110-160000-abc1
 node tools/compliance/aigc.mjs check films/<名>/out/<run-id>/web.mp4     # 用 ffprobe 读回核对；缺失或不合规退出码 4
 ```
 
-编码器（`engine/render/`、`engine/native/`、`tools/film/`）直接调用 `tools/compliance/lib/aigc.mjs` 的 `ffmpegMetadataArgs()`，把返回的参数数组拼进 ffmpeg 命令（按数组传参，不经过 shell，Windows 与 macOS 一样）。机器 QA 门（`tools/qa/checks/delivery.mjs` 的 `delivery.aigc-label`，见 [QA-GATE.md](../quality/QA-GATE.md)）复用同一个 `parseImplicitLabel()` 判定：film.json 里 `aigc.contains` 为 true 的作品，成片没有合规的隐式标识就不通过（退出码 4）。
+编码器（`engine/render/`、`engine/native/`、`tools/film/`）直接调用 `core/foundation/aigc.mjs` 的 `ffmpegMetadataArgs()`，把返回的参数数组拼进 ffmpeg 命令（按数组传参，不经过 shell，Windows 与 macOS 一样）。机器 QA 门（`tools/qa/checks/delivery.mjs` 的 `delivery.aigc-label`，见 [QA-GATE.md](../quality/QA-GATE.md)）复用同一个 `parseImplicitLabel()` 判定：film.json 里 `aigc.contains` 为 true 的作品，成片没有合规的隐式标识就不通过（退出码 4）。
 
 ## 来源链与 C2PA
 

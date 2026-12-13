@@ -25,11 +25,11 @@ import nodeModule from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CliError, exitCodeFor, usageError } from '../../tools/lib/cli.mjs';
-import { encodePng } from '../../tools/plates/png.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { setFilmFps } from '../core/clock.js';
-import { loadGpu } from './load.mjs';
-import { createHost } from './host.mjs';
+import { loadGpu, loadWorkModule, toOffscreenCliError } from './load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { renderFrames, renderFrameList } from './frames.mjs';
 import { AMF_MASTER_QP, MASTER_CQ, resolveEncodeAsync, startEncodeProbe, startEncoder, timeEncoderPipe } from './encode.mjs';
 import { createGpuTimer, attachGpuTimer, detachGpuTimer } from './gputimer.mjs';
@@ -54,7 +54,7 @@ let reqSeq = 0;
 // 代价：改了 engine/ 等共享代码要重启守护进程（作品签名也不扫这些目录）。
 // 排除分两类：① 仓库根共享目录——仅当解析路径位于 ROOT 之下且相对 ROOT 的首段命中才算共享，仓库外作品自带的 ./src/
 // 或恰好叫 src/tools/engine 的祖先目录不参与此判定；② node_modules——任意层级一律排除，防第三方包重复加载。
-const SHARED_ROOT_DIRS = new Set(['engine', 'tools', 'src', 'cases']);   // 只比对 ROOT 下相对路径的首段
+const SHARED_ROOT_DIRS = new Set(['engine', 'tools', 'src', 'cases', 'core']);   // 只比对 ROOT 下相对路径的首段
 
 // --film-root 指到仓库外时，经 registerTrustedWorkRoot 登记受控作品根（调用方已校验过目录），其内作品的本地相对子模块同样透传 ?v
 const trustedWorkRoots = [];
@@ -633,6 +633,7 @@ export function createGpuRuntime({
     if (maxCachedWorks > 0) await evictIfNeeded();
     const host = await createHostFn({
       gpu, device: dev, width: params.width, height: params.height, fps: params.fps, query: params.query ?? '',
+      loadModule: gpu?.loadModule ?? loadWorkModule,
     });
     let work;
     try {
@@ -753,7 +754,8 @@ function probeSocketAlive(socketPath, timeoutMs = 400) {
   });
 }
 
-function serializeError(err) {
+function serializeError(rawErr) {
+  const err = toOffscreenCliError(rawErr);
   if (err instanceof CliError) {
     return {
       exitCode: err.exitCode,

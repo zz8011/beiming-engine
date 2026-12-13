@@ -4,7 +4,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 export { AtomicWriteError, atomicWriteJson, atomicWriteFile, atomicWriteFileSync, atomicTempPath, atomicTempSuffix, isAtomicTempName } from './atomic-fs.mjs';
 export { LOG_FIELDS, SLOW_FRAME_MS, STDERR_TAIL_BYTES, createLogger, redactForExternal, redactSecrets, tailBytes } from './logger.mjs';
-export { ConfigError, ENV_KEYS, ENV_SCHEMA, loadConfig, nearestEnvKey } from './config.mjs';
+export { ConfigError, ENV_KEYS, ENV_SCHEMA, ffmpegBins, loadConfig, nearestEnvKey } from './config.mjs';
 export { YamlError, isMap, isPair, isScalar, isSeq, parse, parseDocument } from './yaml.mjs';
 export { REPRO_DIR_NAME, REPRO_FILES, ReproPayloadError, renderReproScript, shellQuote, writeReproBundle } from './repro.mjs';
 export { DEFAULT_GRACE_MS, DEFAULT_MAX_BUFFER, DEFAULT_TIMEOUT_MS, SubprocessError, killProcessTree, runSubprocess } from './proc.mjs';
@@ -12,3 +12,12 @@ export {
   BUSY_TIMEOUT_MS, SYNC_TX_TIMEOUT_MS, TX_RETRIES, SqliteRuntimeError, importSqlite, isSqliteBusy,
   openSqliteWal, openSqliteWalSync, withSqliteBusyRetrySync, withSqliteTx, withSqliteTxSync,
 } from './sqlite-runtime.mjs';
+export {
+  parseFilmDocument, readFilmDocument, readFilmDocumentAsync, tryParseFilmDocument, tryReadFilmDocument, tryReadFilmDocumentAsync,
+} from './film-json.mjs';
+export { PngError, decodePng, encodePng, readPngInfo } from './png.mjs';
+export { inRanges, parseFont, parseUnicodeRange } from './font.mjs';
+export { EXPLICIT, LABELS, RECORD_KEYS, docClaims, ffmpegMetadataArgs, fileHasC2pa, hasC2pa, implicitLabel, parseImplicitLabel, platesProvenance, readMp4Comment } from './aigc.mjs';
+export { sha256File, topLevelBoxes } from './media-probe.mjs';
+export { MIN_FFMPEG_MAJOR, missingComponents, parseList, parseVersion } from './ffmpeg.mjs';
+export { ROOT as REPO_ROOT, candidates as pythonCandidates, mainWorktreeRoot, probePython, pythonEnv, repoVenvDir, resolvePython, venvPython, whichExecutable } from './python.mjs';

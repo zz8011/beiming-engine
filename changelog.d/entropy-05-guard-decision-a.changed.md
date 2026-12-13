@@ -1,0 +1,1 @@
+- 按决定 A 在 `beiming/kernel/guard.mjs` 中新增 `ALLOWED_LEGACY_CORE_DIRS` 常量，放行旧目录静态引用 `core/foundation/`、`core/verify/`、`core/backends/webgpu/` 三个不依赖上层的叶子目录；其余 `core/*`、`beiming/**` 与叶子目录逆向依赖仍严格拦截，并补齐边界单测与文档说明。

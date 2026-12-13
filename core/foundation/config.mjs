@@ -16,6 +16,15 @@ import { redactSecrets } from './logger.mjs';
  */
 export const ffmpegPath = (process.env.FFMPEG || '').trim() || 'ffmpeg';
 
+/**
+ * 解析 FFmpeg 与 ffprobe 可执行文件：尊重 FFMPEG / FFPROBE 环境变量，否则使用 PATH 中的名字。
+ * 全仓对这两个变量的解析口径统一收口在此，供 engine / tools / core 共用。
+ */
+export function ffmpegBins(env = process.env) {
+  const pick = (name, fallback) => ((env[name] || '').trim() || fallback);
+  return { ffmpeg: pick('FFMPEG', 'ffmpeg'), ffprobe: pick('FFPROBE', 'ffprobe') };
+}
+
 /** 读取操作系统搜索路径环境变量（兼容 POSIX PATH 与 Windows 大小写无关的 Path / path）。 */
 export function readSystemPathEnv(env = process.env) {
   const out = {};
@@ -109,7 +118,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_CORE_RENDER', 'bin'), str('BEIMING_PT_BIN', 'bin'), str('BEIMING_OIDN_LIB', 'bin'), str('CXX', 'bin'),
   str('BEIMING_EVAL_CLAUDE', 'bin'),
   // 目录与工作区
-  str('BEIMING_HOME', 'path'), str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
+  str('BEIMING_HOME', 'path'), str('BEIMING_CWD', 'path'), str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
   str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'),
   str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
   str('BEIMING_VITE_DIR', 'path'), str('BEIMING_PAINT_WORKFLOW', 'path'),

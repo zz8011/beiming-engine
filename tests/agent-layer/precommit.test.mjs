@@ -26,9 +26,9 @@ test.after(cleanup);
 process.once('exit', cleanup);          // 同一进程跑整个目录时的兜底
 
 const HAS_GIT = spawnSync('git', ['--version'], { encoding: 'utf8' }).status === 0;
-const NEEDED = ['.githooks/pre-commit', '.githooks/pre-commit.mjs', 'tools/lib/cli.mjs', 'tools/lib/film-json.mjs',
+const NEEDED = ['.githooks/pre-commit', '.githooks/pre-commit.mjs', 'tools/lib/cli.mjs', 'core/foundation/film-json.mjs',
   'tools/repo-check/rules/agent/instruction-files.json', '.claude/hooks/lib/policy.mjs'];
-const TOOL_DIRS = ['tools/env', 'tools/compliance'];                       // P10 大文件闸门与 env 规则的库、P01 合规扫描
+const TOOL_DIRS = ['tools/env', 'tools/compliance', 'core/foundation'];    // P10 大文件闸门与 env 规则的库、P01 合规扫描与基础层依赖
 const TOOL_FILES = ['tools/repo-check/rules/env/index.mjs'];              // P10 env 规则的命令行入口（env.eol）
 const OWN_AND_INDEX = 'vendor,source,films-out,instructions,bridge,conflict,large,eol';
 const GIT_ENV = { GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
@@ -257,7 +257,7 @@ test('规范检查：规则自身出错只提示不阻断，真错误阻断；�
 });
 
 // ── 真实规范检查：执行器、框架与读工作区的规则都是仓库里的原文件（复核员指出的误拦就出在这里） ──
-const RC_FILES = ['tools/repo-check.mjs', 'tools/repo-check/rules/core/vendor-immutable.mjs', 'tools/repo-check/rules/core/films.mjs',
+const RC_FILES = ['tools/repo-check.mjs', 'engine/production/route-registry.mjs', 'tools/repo-check/rules/core/vendor-immutable.mjs', 'tools/repo-check/rules/core/films.mjs',
   'tools/repo-check/rules/core/ascii-paths.mjs', 'tools/repo-check/rules/agent/_shared.mjs', 'tools/repo-check/rules/agent/skills.mjs'];
 const RC_DIRS = ['tools/repo-check/core', 'tools/lib'];
 let rcTemplate = null;

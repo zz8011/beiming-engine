@@ -26,9 +26,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli, sha256, suggest } from './lib/cli.mjs';
 import { expandSteps, filmVars, formatStep, loadRegistry, readRegistry, validateRegistry } from './lib/routes.mjs';
-import { DEFAULT_PROFILE, loadProfiles } from './lib/profiles.mjs';
+import { DEFAULT_PROFILE, loadProfiles } from '../engine/production/profiles.mjs';
 import { filmJsonProblems, findPlaceholders, formatFilmJson, nameProblem, titleProblem } from './lib/filmspec.mjs';
-import { parseFilmDocument } from './lib/film-json.mjs';
+import { parseFilmDocument } from '../core/foundation/film-json.mjs';
 import { applyWebgpuScaffold } from './lib/webgpu-scaffold.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

@@ -6,7 +6,7 @@
 //    - 仅在直接 PR 的全部改动均落在纯 Node 非渲染后端逻辑域（目前仅 tests/chaos/、tests/invariants/，可混入纯文档白名单，
 //      零触及 engine/、beiming/、packages/、tools/baseline/、public/、docs/style-baselines/、.github/、package*.json 等）时输出
 //      docs_or_site_only=false、pure_backend_only=true、run_render=false（跳过整个 render 矩阵），仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；
-//      注：core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入纯 Node 非渲染后端白名单；
+//      注：core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）直接导入，因此不纳入纯 Node 非渲染后端白名单；
 //    - 空变更或任意越界代码/契约/测试/工作流/基线/权利目录一律 fail-closed（run_render=true）。
 // 2) run_windows：当且仅当全部变更路径均落入非跨平台文档/许可/作品站静态资源/样式元数据/案例说明白名单，且不触及任何代码、
 //    脚本、构建、依赖、测试、工作流或跨平台敏感入口时输出 run_windows=false，跳过 9 路 Windows Server 2025 矩阵（必需汇总门
@@ -278,7 +278,7 @@ export function isEnvSmokeSensitivePath(raw, { gitNull = false } = {}) {
 }
 
 // 纯 Node 非渲染后端逻辑域白名单：目前仅纳入 tests/chaos/、tests/invariants/。
-// core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）与 tests/env/plugin-shell-spi.test.mjs（属于 render (tests-render-env)）直接导入，因此不纳入本白名单。
+// core/jobs/ 被 core/api/（含 FFmpeg 媒体链路，属于 render (tests-rest-b)）直接导入，因此不纳入本白名单。
 // 仅当直接 PR 的全部非纯文档改动均落在此白名单内时，允许跳过整个 render 矩阵（run_render=false），
 // 仍完整保留 check + unit-matrix + unit-node24 + 对应 windows-paths 分片；任意构建/依赖/套件配置/Rust/非 Node 代码或越界目录均 Fail-Closed。
 export const PURE_BACKEND_NODE_PREFIXES = Object.freeze([
@@ -322,8 +322,10 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
     } else if (p && area && (ROUTABLE[area].fileRe ?? ROUTABLE_CODE_RE).test(p)) {
       testOnly = false;
       const spec = ROUTABLE[area];
-      const fileNeedGolden = spec.golden !== false || isGoldenPixelPath(p) || tiaGraph?.pixelClosure?.has(p);
-      const fileNeedSmoke = spec.smoke !== false || isSmokePath(p) || tiaGraph?.smokeClosure?.has(p);
+      const exactNeedGolden = isGoldenPixelPath(p) || Boolean(tiaGraph?.pixelClosure?.has(p));
+      const exactNeedSmoke = isSmokePath(p) || Boolean(tiaGraph?.smokeClosure?.has(p));
+      const dirNeedGolden = spec.golden !== false || exactNeedGolden;
+      const dirNeedSmoke = spec.smoke !== false || exactNeedSmoke;
       let narrowed = false;
       if (spec.fileTia && tiaGraph && tiaGraph.code?.has(p)) {
         const affected = tiaGraph.affectedTests?.(p);
@@ -340,20 +342,24 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
             domains: [...fDomains],
             halves: fHalves.size > 0 && fHalves.size < BEIMING_PARTS.length ? [...fHalves].sort() : null,
             testOnly: false,
-            needGolden: fileNeedGolden,
-            needSmoke: fileNeedSmoke,
+            needGolden: exactNeedGolden,
+            needSmoke: exactNeedSmoke,
           });
           if (!probe.full) {
             narrowed = true;
             usedFileTia = true;
             fDomains.forEach(d => domains.add(d));
             fHalves.forEach(h => halves.add(h));
+            if (exactNeedGolden) needGolden = true;
+            if (exactNeedSmoke) needSmoke = true;
           }
         }
       }
       if (!narrowed) {
         spec.domains.forEach(d => domains.add(d));
         if (spec.domains.includes('beiming')) (spec.halves ?? BEIMING_PARTS).forEach(h => halves.add(h));
+        if (dirNeedGolden) needGolden = true;
+        if (dirNeedSmoke) needSmoke = true;
       }
       // 目录扫描根（shards.mjs 的 DIR_SCAN_ALWAYS_DOMAINS）：按目录读它的测试不在静态图里，收窄与否都强制保留 alwaysDomains 的域与 beiming 全部分片
       for (const [root, always] of Object.entries(DIR_SCAN_ALWAYS_DOMAINS)) {
@@ -361,8 +367,6 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
         always.forEach(d => domains.add(d));
         if (always.includes('beiming')) BEIMING_PARTS.forEach(h => halves.add(h));
       }
-      if (fileNeedGolden) needGolden = true;
-      if (fileNeedSmoke) needSmoke = true;
     } else return null;
   }
   return { domains: [...domains].sort(), halves: halves.size > 0 && halves.size < BEIMING_PARTS.length ? [...halves].sort() : null, testOnly, needGolden, needSmoke, fileTia: usedFileTia };

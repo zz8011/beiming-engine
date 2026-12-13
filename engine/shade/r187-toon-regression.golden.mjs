@@ -17,7 +17,7 @@ import { QW, QH, REGIONS } from './r187-toon-regression.scene.mjs';
 
 const FILE = new URL('./r187-toon-regression.golden.json', import.meta.url);
 const [fs, crypto, baseline] = globalThis.process?.versions?.node ? await Promise.all([
-  import('node:fs'), import('node:crypto'), import('../../tools/baseline/regression-reference.mjs'),
+  import('node:fs'), import('node:crypto'), import('./regression-reference.mjs'),
 ]) : [];
 const { Buffer } = globalThis;
 const TW = 16, TH = 12;

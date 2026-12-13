@@ -31,7 +31,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, onCleanup, offCleanup, runQuick } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
-import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
 
 const MAX = 8192;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');

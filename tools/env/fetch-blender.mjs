@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { EXIT, CliError, runCli, isMain, log as stderrLog, usageError } from './lib/cli.mjs';
-import { ROOT } from './lib/python.mjs';
+import { ROOT } from '../../core/foundation/python.mjs';
 
 const HELP = `北冥仓库 · 取锁定版本的 Blender（只支持 linux-x64）
 

@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, CliError, runCli, isMain, log } from './lib/cli.mjs';
 import { run, which, npmInvocation } from './lib/proc.mjs';
-import { ROOT, probePython, venvPython } from './lib/python.mjs';
+import { ROOT, probePython, venvPython } from '../../core/foundation/python.mjs';
 import { sha256 } from './lib/lockfile.mjs';
 import * as C from './lib/checks.mjs';
 

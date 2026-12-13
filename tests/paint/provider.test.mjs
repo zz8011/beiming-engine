@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { CliError } from '../../tools/lib/cli.mjs';
-import { encodePng, readPngInfo } from '../../tools/lib/png.mjs';
+import { encodePng, readPngInfo } from '../../core/foundation/png.mjs';
 import {
   BACKENDS, DEFAULT_LOCAL_URL, PLACEHOLDERS, buildConditioning, createProvider,
   fillWorkflow, proceduralPaint, resolveLocalUrl,

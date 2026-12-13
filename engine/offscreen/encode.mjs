@@ -34,7 +34,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { COLOR, TAGS, x264Args, FFMPEG, FFPROBE } from '../render/lib/ffmpeg.mjs';
 import { CliError, usageError } from '../../tools/lib/cli.mjs';
-import { topLevelBoxes } from '../../tools/qa/lib/probe.mjs';
+import { topLevelBoxes } from '../../core/foundation/media-probe.mjs';
 
 export const MODES = ['pro', 'fast'];
 export const DEFAULT_MODE = 'pro';

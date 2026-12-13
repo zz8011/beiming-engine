@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolvePython } from '../../env/lib/python.mjs';
+import { resolvePython } from '../../../core/foundation/python.mjs';
 import { ffmpegBins as envFfmpegBins } from '../../env/lib/ffmpeg.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');

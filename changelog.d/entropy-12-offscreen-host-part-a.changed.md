@@ -1,0 +1,1 @@
+- 离屏宿主合一 Part A：在 `core/backends/webgpu/` 补齐 GPU 侧 BT.709 YUV420p 打包（`yuv.mjs`、`renderFrameYuv`、`readFrame(..., 'yuv420p')`）与字符串路径/`cacheBust`/`work.__module` 模块加载能力（并拆分纯工具至 `host-utils.mjs`），将 10 处生产调用方从 `engine/offscreen/host.mjs` 迁至 `core/backends/webgpu/host.mjs`（三条真实出片路径 30 帧改前改后逐字节一致）；旧宿主与 40 个测试文件留待 Part B 清理。

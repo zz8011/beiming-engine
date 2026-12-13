@@ -1,0 +1,1 @@
+- 删除零调用死重复文件 `beiming/comp/audio-onsets.mjs`（158 行）及 3 个过渡期转发薄壳 `beiming/verify/exr/exr.mjs`、`beiming/sources/blender/bake.mjs`、`beiming/kernel/find-blender.mjs`，全部调用方改直连 `core/comp/exr.mjs` 与 `core/backends/blender/{bake,find-blender}.mjs`，同步更新 `tools/env/spec.json` 与 `docs/ENVIRONMENT.md` 中 `BLENDER_BIN` 的登记路径。

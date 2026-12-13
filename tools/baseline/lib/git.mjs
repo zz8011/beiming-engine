@@ -146,7 +146,7 @@ export async function withSnapshot(root, sha, { workDir, log = () => {}, paths =
     // Historical renderers and template preparation need CLI, FFmpeg, mux and font tools.
     // These are snapshot runtime support, not additions to signed pixel-tree digests.
     const want = [...new Set([...PIXEL_PATHS.filter(p => p !== 'tools/baseline/sets.json'),
-      'tools/lib', 'tools/env/lib', 'tools/compliance/lib', 'tools/fonts', ...paths])];
+      'core/foundation', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib', 'tools/fonts', ...paths])];
     const t0 = Date.now();
     const { files, bytes } = exportPaths(root, sha, want, dir);
     if (!files) throw new CliError('contract.empty-snapshot', `提交 ${sha.slice(0, 12)} 里没有任何像素相关文件`, { hint: '换一个包含 engine/、src/ 的提交', exitCode: EXIT.CONTRACT });

@@ -82,7 +82,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 
 ## 5. 交付档位（附录 C7）
 
-`--profile <档位>` 给出画幅与帧率；不写时读 film.json 的 `output.profile`。档位表的唯一来源是 `engine/production/profiles.json`，读取与 D07 兜底统一走 `tools/lib/profiles.mjs`。新作品默认 `web-1080p24`；《北冥》样片用 `beiming-1040p24`（1920×1040）。`master-*` 档位默认用 crf 10 / slow 的高码率母版。
+`--profile <档位>` 给出画幅与帧率；不写时读 film.json 的 `output.profile`。档位表的唯一来源是 `engine/production/profiles.json`，读取与 D07 兜底统一走 `engine/production/profiles.mjs`。新作品默认 `web-1080p24`；《北冥》样片用 `beiming-1040p24`（1920×1040）。`master-*` 档位默认用 crf 10 / slow 的高码率母版。
 
 ## 6. 编码链
 
@@ -94,7 +94,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
    - 画面：`grain` 为 0 且输入已是完整标记的有限范围 BT.709（`video.mjs` 的产物）时视频轨**原样拷贝**，只编码音频；需要颗粒或输入标记不全时才换算并重编码一次。
    - 帧率与帧数：传了期望帧率（第 4 个参数或 `--fps`）或 `--frames` 而与输入不符，退出 4——不用 fps 滤镜“修正”（那会静默丢帧或重复帧）。
    - 响度：用 ebur128（BS.1770）实测积分响度，整段乘同一个线性增益到目标（默认 −14 LUFS，`--profile` / `--target-lufs` 可改），不压动态；编成 AAC 后真峰值仍高于上限 − 0.2 dB 时才在 4 倍过采样上限幅，再补回响度。最后核对 |I − 目标| ≤ 0.5 LU、真峰值 ≤ −1.0 dBTP，不达标退出 4。音频按画面时长补静音或截断，不丢末帧。无声片把音频写成 `-`。
-   - AIGC 隐式标识（D11，[docs/rights/aigc.md](../../docs/rights/aigc.md)）：film.json 的 `aigc.contains` 为 true（`--film` 指定），或 `--aigc visual,voice,music` 时，用 `tools/compliance/lib/aigc.mjs` 的 `ffmpegMetadataArgs` 把 `AIGC{…}` 加人读说明写进 `comment`，`ProduceID` 是 `<作品>@<运行号>`。`video.mjs` / `shots.mjs` 出的无声片同样带上。
+   - AIGC 隐式标识（D11，[docs/rights/aigc.md](../../docs/rights/aigc.md)）：film.json 的 `aigc.contains` 为 true（`--film` 指定），或 `--aigc visual,voice,music` 时，用 `core/foundation/aigc.mjs` 的 `ffmpegMetadataArgs` 把 `AIGC{…}` 加人读说明写进 `comment`，`ProduceID` 是 `<作品>@<运行号>`。`video.mjs` / `shots.mjs` 出的无声片同样带上。
 
 ## 7. GPU、并发与共享工作站
 

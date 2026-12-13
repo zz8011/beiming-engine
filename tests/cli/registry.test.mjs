@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FALLBACK_PROFILES, PROFILES_PATH, loadProfiles } from '../../tools/lib/profiles.mjs';
+import { FALLBACK_PROFILES, PROFILES_PATH, loadProfiles } from '../../engine/production/profiles.mjs';
 import { expandSteps, filmVars, formatStep, loadRegistry, validateRegistry, validateSteps } from '../../tools/lib/routes.mjs';
 import { filmJsonProblems, findPlaceholders, nameProblem, titleProblem } from '../../tools/lib/filmspec.mjs';
 

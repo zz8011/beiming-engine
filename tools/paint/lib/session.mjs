@@ -4,7 +4,7 @@ import path from 'node:path';
 import { atomicWrite } from '../../../engine/production/io.js';
 import { acquireLock } from '../../../engine/render/lib/lock.mjs';
 import { CliError, sha256 } from '../../lib/cli.mjs';
-import { decodePng } from '../../lib/png.mjs';
+import { decodePng } from '../../../core/foundation/png.mjs';
 
 export const SESSION_SCHEMA = 'beiming-paint-session/v1';
 export const RUN_FILE = 'paint-run.json';

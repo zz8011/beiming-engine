@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanText } from '../../tools/eval/lib/claims.mjs';
 import { killAll, runTool } from '../../tools/eval/lib/exec.mjs';
 import { pathFlags } from '../../tools/eval/lib/inspect.mjs';
-import { deltaE00, srgbToLab } from '../../tools/eval/lib/metrics.mjs';
+import { deltaE00, srgbToLab } from '../../core/verify/perceptual.mjs';
 import { CASE_INSENSITIVE, relInside, startsWithPrefix } from '../../tools/eval/lib/paths.mjs';
 import { matchRender } from '../../tools/eval/lib/procs.mjs';
 import { findQuote, gateFromFileName, normalizeDecision } from '../../tools/eval/lib/review.mjs';

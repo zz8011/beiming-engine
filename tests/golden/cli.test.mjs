@@ -137,7 +137,7 @@ test('approve：审批日志 added/removed/changed 写帧编号数组，多集�
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-approve-atomic-')));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
 
-  for (const p of ['tools/baseline', 'tools/lib', 'tests/golden/fixtures']) {
+  for (const p of ['tools/baseline', 'tools/lib', 'core/foundation', 'core/verify', 'tests/golden/fixtures']) {
     fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
   }
   fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'approve-sandbox', private: true, type: 'module', version: '0.0.0' }));
@@ -374,7 +374,7 @@ test('金标准：同一页面自比逐像素一致；页面被改动（方块�
 // 小 git 仓库：复制金标准工具、命令约定库、页面渲染器与夹具，集合只有纯函数夹具两帧
 function sandboxRepo() {
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-golden-flow-')));
-  for (const p of ['tools/baseline', 'tools/lib', 'engine/render', 'tests/golden/fixtures']) fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
+  for (const p of ['tools/baseline', 'tools/lib', 'engine/render', 'core/foundation', 'core/verify', 'tests/golden/fixtures']) fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
   fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'sandbox', private: true, type: 'module', version: '0.0.0' }));
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   fs.writeFileSync(path.join(d, '.gitignore'), 'node_modules\nout/\n');

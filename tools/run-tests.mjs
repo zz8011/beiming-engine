@@ -26,7 +26,7 @@
 //   缺少某项能力时整域跳过并写明原因；--require <能力,…> 把能力变成前置条件（缺了 exit 3），CI 的渲染 job 用它。
 //   gpu、network 不自动探测：设 BEIMING_TEST_GPU=1、BEIMING_TEST_NETWORK=1 才算具备。
 //
-// Python 解释器：--python 优先，其余复用 tools/env/lib/python.mjs 的查找顺序（BEIMING_PYTHON → BEIMING_PY → PYTHON →
+// Python 解释器：--python 优先，其余复用 core/foundation/python.mjs 的查找顺序（BEIMING_PYTHON → BEIMING_PY → PYTHON →
 //   仓库 .venv → python3 → python → py -3.12 → py -3）；显式指定或 .venv 不可用时直接报错，不静默回退。
 //   子进程统一设 PYTHONUTF8=1、PYTHONIOENCODING=utf-8、PYTHONPATH 前置仓库根。
 //
@@ -41,7 +41,7 @@
 import { CliError as BaseCliError, EXIT as BASE_EXIT, commandEnvelope, isMain, scanArgv } from './lib/cli.mjs';
 
 export { isMain };
-import { candidates as envPythonCandidates, pythonEnv as envPythonEnv } from './env/lib/python.mjs';
+import { candidates as envPythonCandidates, pythonEnv as envPythonEnv } from '../core/foundation/python.mjs';
 import { headlessShell } from './env/lib/browser.mjs';
 import { ffmpegBins, parseVersion as parseFfmpegVersion } from './env/lib/ffmpeg.mjs';
 import { which as envWhich } from './env/lib/proc.mjs';
@@ -386,7 +386,7 @@ export const pythonEnv = (extra = {}, { root = ROOT } = {}) => ({
 });
 
 // 返回 { cmd, pre: [...前置参数], label, version } 或 null；resolvePython.tried / lastError / lastHint 记录查找过程与失败原因。
-// 复用 tools/env/lib/python.mjs 的候选与失败口径：
+// 复用 core/foundation/python.mjs 的候选与失败口径：
 //   --python → BEIMING_PYTHON → BEIMING_PY → PYTHON → 仓库 .venv → python3 → python → Windows 上的 py -3.12、py -3。
 // 显式指定（--python / 环境变量）或仓库 .venv 不可用时直接停止并报错，不静默回退到下一个候选。
 export function resolvePython(root = ROOT, override = null, { env = process.env, platform = process.platform } = {}) {

@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli, sha256 } from '../../tools/lib/cli.mjs';
-import { readFilmDocument } from '../../tools/lib/film-json.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { legacyEvents, legacyTimeline, timingOf } from '../production/timeline.js';
 import { resolvePathtrace } from './runtime.mjs';
 

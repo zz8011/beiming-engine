@@ -13,7 +13,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
-import { parseFont } from '../../../tools/qa/lib/font.mjs';
+import { parseFont } from '../../../core/foundation/font.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../..');
@@ -84,11 +84,11 @@ export function verifyFonts(root = ROOT) {
 
 async function get(url, what) {
   let r;
-  try { r = await fetch(url, { headers: { 'User-Agent': UA } }); } catch (e) {
+  try { r = await globalThis.fetch(url, { headers: { 'User-Agent': UA } }); } catch (e) {
     throw new CliError('env.network', `下载${what}失败（${e.cause?.code ?? e.message}）`, '检查网络或代理后重跑；只核对现有文件用 --check（不联网）');
   }
   if (!r.ok) throw new CliError('env.network', `下载${what}失败：HTTP ${r.status}`, '换个时间重试；Google Fonts 改了接口就按 README 的说明改本脚本');
-  return Buffer.from(await r.arrayBuffer());
+  return globalThis.Buffer.from(await r.arrayBuffer());
 }
 
 async function regenerate(ctx) {

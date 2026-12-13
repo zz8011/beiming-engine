@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run, which } from './proc.mjs';
-import { resolvePython, pythonEnv, venvPython } from './python.mjs';
+import { resolvePython, pythonEnv, venvPython } from '../../../core/foundation/python.mjs';
 import { parseLock, pinsFor } from './lockfile.mjs';
 import { probeFfmpeg, missingComponents, ffmpegBins } from './ffmpeg.mjs';
 import { headlessShell, resolveAngle, probeGpu, classifyRenderer, nvidiaSmi } from './browser.mjs';

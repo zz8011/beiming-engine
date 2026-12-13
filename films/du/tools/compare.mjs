@@ -6,9 +6,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { URL, fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadGpu } from '../../../engine/offscreen/load.mjs';
-import { createHost } from '../../../engine/offscreen/host.mjs';
+import { createHost } from '../../../core/backends/webgpu/host.mjs';
 import { diffRgba, meetsGate } from '../../../engine/offscreen/diff.mjs';
-import { encodePng } from '../../../tools/plates/png.mjs';
+import { encodePng } from '../../../core/foundation/png.mjs';
 import { startReference, PAGE_B64 } from '../../../tests/offscreen/glsl-reference.mjs';
 
 const { values: a } = parseArgs({ options: { frames: { type: 'string', default: '12,40,66,90' }, size: { type: 'string', default: '1920x1080' }, out: { type: 'string' } } });
@@ -49,7 +49,7 @@ try {
   host = await createHost({ gpu, width: W, height: H, fps: 24 });
   ref = await startReference();
 } catch (e) {
-  if (String(e.code).startsWith('env.')) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
+  if (String(e?.code).startsWith('env.') || String(e?.code).startsWith('ENV_') || e?.exitCode === 3) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
   throw e;
 }
 let bad = 0;

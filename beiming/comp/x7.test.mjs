@@ -10,7 +10,7 @@ import { PerspectiveCamera, Vector3 } from 'three';
 import { findBlender, startSource as startBlender } from '../sources/blender/host.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable } from '../kernel/eval/index.mjs';
-import { writeExr } from '../verify/exr/exr.mjs';
+import { writeExr } from '../../core/comp/exr.mjs';
 import * as comp from './index.mjs';
 import { releasePrivateLutDir, srgbLut1dPath } from './stitch.mjs';
 

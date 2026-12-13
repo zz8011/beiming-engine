@@ -129,22 +129,22 @@ test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core
     ['core/api/index/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-other'],
     ['core/api/infer/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b tests-other'],
     ['core/api/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-other'],
-    ['core/backends/webgpu/tsl/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-a tests-beiming-b tests-beiming-c tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-other'],
-    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/backends/webgpu/tsl/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other', true],
+    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other', true],
     ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
-    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-engine-a tests-engine-b tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other tests-bench', true],
     ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest-b | tests-render-env tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
-    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other', true],
     ['core/media/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
     ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-beiming-c tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
   ];
-  for (const [area, want] of cases) {
+  for (const [area, want, touchesLegacy = false] of cases) {
     const r = classifyCiPaths([`${area}x.mjs`]);
     assert.equal(textOf(r.plan), want, area);
     assert.equal(r.plan.full, false, area);
-    assert.equal(r.plan.need_golden, false, `${area} 静态引用图不触及 pixelClosure，应跳过 golden`);
-    assert.equal(r.plan.need_smoke, false, `${area} 静态引用图不触及 smokeClosure，应跳过 smoke`);
-    assert.ok(!r.plan.render.some(l => l.part === 'golden' || l.part === 'smoke'), area);
+    assert.equal(r.plan.need_golden, touchesLegacy, `${area} need_golden 应为 ${touchesLegacy}`);
+    assert.equal(r.plan.need_smoke, touchesLegacy, `${area} need_smoke 应为 ${touchesLegacy}`);
+    assert.equal(r.plan.render.some(l => l.part === 'golden' || l.part === 'smoke'), touchesLegacy, area);
     assert.equal(r.run_rust, false, `${area} 不是 Rust 内核路径`);
     const counts = Object.fromEntries(MATRICES.map(m => [m, r.plan[m].length]));
     console.log(`CI_ROUTE ${area} unit=${counts.unit} render=${counts.render} windows=${counts.windows} total=${counts.unit + counts.render + counts.windows} run_rust=${r.run_rust}`);

@@ -23,7 +23,7 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
-import { tryReadFilmDocument } from '../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import { ffmpegBins } from '../env/lib/ffmpeg.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -169,8 +169,8 @@ export const command = defineCommand({
 
     if (useOffscreen) {
       const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-      const { createHost } = await import('../../engine/offscreen/host.mjs');
-      const { encodePng } = await import('../plates/png.mjs');
+      const { createHost } = await import('../../core/backends/webgpu/host.mjs');
+      const { encodePng } = await import('../../core/foundation/png.mjs');
       const fps = filmJson?.output?.fps ?? filmJson?.fps ?? 24;
       const entry = path.join(dir, 'offscreen.mjs');
       const gpu = await loadGpu();
@@ -239,10 +239,10 @@ export const command = defineCommand({
           for (const i of idxs) {
             const lookdev = {};
             for (const a of combos[i]) if (a.kind === 'look') setPath(lookdev, a.key, a.v);
-            await film.page.evaluate(ld => { window.__LOOKDEV = Object.keys(ld).length ? ld : null; }, lookdev);
+            await film.page.evaluate(ld => { globalThis.__LOOKDEV = Object.keys(ld).length ? ld : null; }, lookdev);
             const shots = [];
             for (const t of times) {
-              await withTimeout(Promise.race([film.page.evaluate(async t => { await window.render(t); }, t), film.failed]), frameMs, `第 ${i + 1} 格 t=${t} 超过 ${frameMs / 1000} 秒没画完`);
+              await withTimeout(Promise.race([film.page.evaluate(async t => { await globalThis.render(t); }, t), film.failed]), frameMs, `第 ${i + 1} 格 t=${t} 超过 ${frameMs / 1000} 秒没画完`);
               film.check();
               const file = path.join(outDir, `cell-${String(i).padStart(3, '0')}-t${t}.png`);
               const buf = await film.page.screenshot({ type: 'png' });

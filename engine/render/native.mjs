@@ -16,7 +16,7 @@
 //   4 母版     原生视频轨逐位复制 + 混音 PCM 按 BS.1770 实测线性增益编 AAC 48 kHz → master.mp4（母版不二次有损）；
 //   5 网页版   由母版编码 H.264 High / yuv420p / BT.709 有限范围（四个色彩标签写全）+ AAC 48 kHz → web.mp4（交付档位见
 //              engine/native/delivery.mjs，默认 D07 的 web-1080p24）；两份成片都对最终 AAC 复测响度与真峰值，超了自动减增益重编。
-//              含 AI 生成画面时 mp4 写隐式标识（tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
+//              含 AI 生成画面时 mp4 写隐式标识（core/foundation/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
 //   6 证据     ffprobe 完整解码核对帧数 / 尺寸 / 帧率 / 时长 / 音轨 / 色彩标签；framemd5 逐帧哈希；联系表 contact.jpg；player.html；
 //              运行时自带的成片检查（floor：字幕裁切、安全区、对比度、冻帧、响度；P0 / P1 → exit 4）。
 //   7 QA 门    仓库的机器 QA（node tools/qa/cli.mjs report，规格 / 色彩 / 响度 / 画面 / 声画 / 底板）→ <运行目录>/qa/report.json；
@@ -34,8 +34,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onCleanup, offCleanup, runQuick, sha256File, spawnStream, warn } from '../native/cli.mjs';
 import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../tools/lib/cli.mjs';
-import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
-import { preflight } from '../../tools/env/preflight.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
+import { MIN_FFMPEG_MAJOR, parseVersion as parseFfmpegVersion } from '../../core/foundation/ffmpeg.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';
 import { cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';
 import { SPEC_KINDS, specHash } from '../native/prepare.mjs';
@@ -81,14 +81,16 @@ function usageEnvelopeFields(u) {
 }
 
 // ───────── 预检 ─────────
-// FFmpeg 先过环境包的快速预检（与 beiming doctor 同一套判据：版本 ≥ 7、带 libx264、ffprobe 可用，修复命令也一样），
-// 再查这条出片链要的组件（aac、ebur128、colorspace）。原生运行时的版本与哈希按 engine/native/runtime.lock.json 核对（更严：哈希不符即 exit 3）。
+// FFmpeg 按决定 D09 与 beiming doctor 同一套判据校验版本 ≥ 7、带 libx264 / aac / ebur128 / colorspace 与 ffprobe ≥ 7。
+// 原生运行时的版本与哈希按 engine/native/runtime.lock.json 核对（更严：哈希不符即 exit 3）。
 async function ffmpegInfo() {
-  const pf = await preflight(['ffmpeg']);
-  if (!pf.ok) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不合格：${pf.failed.map(c => c.found).join('；')}`, pf.failed[0].fix || '装 FFmpeg ≥ 7（决定 D09），或用 FFMPEG / FFPROBE 指定完整路径；beiming doctor 会列出修法');
   const { ffmpeg, ffprobe } = BIN();
   const ver = runQuick(ffmpeg, ['-hide_banner', '-version'], { label: 'FFmpeg', timeoutMs: 15000 });
   if (ver.status !== 0) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不能运行：${ver.stderr.trim().slice(0, 200)}`, '装 FFmpeg ≥ 7，或用 FFMPEG 指定完整路径（beiming doctor 会列出修法）');
+  const verInfo = parseFfmpegVersion(ver.stdout);
+  if (verInfo.major === null || verInfo.major < MIN_FFMPEG_MAJOR) {
+    throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 版本不合格（${verInfo.version ?? '未知'}，主版本 ${verInfo.major ?? '未知'}，要求 >= ${MIN_FFMPEG_MAJOR}）`, '装 FFmpeg ≥ 7（决定 D09），或用 FFMPEG / FFPROBE 指定完整路径；beiming doctor 会列出修法');
+  }
   const line = (/ffmpeg version \S+/.exec(ver.stdout) || [ver.stdout.split('\n')[0].trim()])[0];
   const enc = runQuick(ffmpeg, ['-hide_banner', '-encoders'], { label: 'FFmpeg', timeoutMs: 15000 }).stdout;
   const fil = runQuick(ffmpeg, ['-hide_banner', '-filters'], { label: 'FFmpeg', timeoutMs: 15000 }).stdout;
@@ -96,6 +98,10 @@ async function ffmpegInfo() {
   if (missing.length) throw fail(EXIT.ENV, 'ffmpeg-build', `这个 FFmpeg 缺 ${missing.join('、')}`, '换一个带 libx264 的完整构建（决定 D09：FFmpeg ≥ 7）；beiming doctor 会列出修法');
   const pv = runQuick(ffprobe, ['-hide_banner', '-version'], { label: 'ffprobe', timeoutMs: 15000 });
   if (pv.status !== 0) throw fail(EXIT.ENV, 'ffprobe', 'ffprobe 不能运行', '与 FFmpeg 同一套安装；或用 FFPROBE 指定完整路径');
+  const pvInfo = parseFfmpegVersion(pv.stdout);
+  if (pvInfo.major === null || pvInfo.major < MIN_FFMPEG_MAJOR) {
+    throw fail(EXIT.ENV, 'ffprobe', `ffprobe 版本不合格（${pvInfo.version ?? '未知'}，要求 >= ${MIN_FFMPEG_MAJOR}）`, '与 FFmpeg ≥ 7 同一套安装；或用 FFPROBE 指定完整路径');
+  }
   return { ffmpeg: line };
 }
 

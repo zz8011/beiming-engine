@@ -214,28 +214,30 @@ test('planCi：新架构稳定目录与子域保留全部静态波及分片，go
     'core/api/index/': [3, 2, 7],
     'core/api/infer/': [2, 1, 4],
     'core/api/': [3, 2, 7],
-    'core/backends/webgpu/tsl/': [3, 4, 7],
-    'core/backends/': [5, 7, 9],
+    'core/backends/webgpu/tsl/': [5, 8, 10],
+    'core/backends/': [5, 9, 10],
     'core/comp/': [5, 7, 10],
-    'core/foundation/': [5, 7, 10],
+    'core/foundation/': [5, 13, 14],
     'core/jobs/': [4, 3, 9],
-    'core/kernel/': [5, 7, 10],
+    'core/kernel/': [5, 9, 10],
     'core/media/': [5, 7, 10],
     'packages/audio/': [5, 9, 13],
     'tools/policy/': [2, 3, 3],
     'tools/release/': [2, 1, 4],
   };
+  const legacyTouchAreas = new Set(['core/foundation/', 'core/backends/webgpu/tsl/', 'core/backends/', 'core/kernel/']);
   for (const [area, counts] of Object.entries(expected)) {
     const spec = ROUTABLE[area];
     assert.ok(spec, `${area} 必须登记进 ROUTABLE`);
-    assert.equal(spec.golden, false, `${area} 已经由 ci-plan 的 pixelClosure 守卫证明不触及像素基线`);
-    assert.equal(spec.smoke, false, `${area} 已经由 ci-plan 的 smokeClosure 与 guard.mjs 守卫证明不触及传统出片冒烟`);
+    const touchesLegacy = legacyTouchAreas.has(area);
+    assert.equal(spec.golden, touchesLegacy, `${area} golden 标记应与静态引用图一致`);
+    assert.equal(spec.smoke, touchesLegacy, `${area} smoke 标记应与静态引用图一致`);
     const plan = planCi({ domains: spec.domains, halves: spec.halves, needGolden: spec.golden, needSmoke: spec.smoke });
     assert.deepEqual(['unit', 'render', 'windows'].map(m => plan[m].length), counts, area);
-    assert.ok(!plan.render.some(l => l.part === 'smoke' || l.part === 'golden'), `${area} 零触及 pixelClosure/smokeClosure，不跑 golden 与 smoke`);
+    assert.equal(plan.render.some(l => l.part === 'smoke' || l.part === 'golden'), touchesLegacy, `${area} golden/smoke 规划应与标志一致`);
     assert.equal(plan.full, false, area);
-    assert.equal(plan.need_golden, false, area);
-    assert.equal(plan.need_smoke, false, area);
+    assert.equal(plan.need_golden, touchesLegacy, area);
+    assert.equal(plan.need_smoke, touchesLegacy, area);
   }
 });
 

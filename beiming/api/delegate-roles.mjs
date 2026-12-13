@@ -10,7 +10,7 @@ import {
   expandTime,
   scopeRange,
 } from '../verify/predicates.mjs';
-import { HTTP_TOOL } from './agents.mjs';
+import { HTTP_TOOL } from './http-tool.mjs';
 import { ROUTES } from './contract.mjs';
 
 export const SHOT_WORKER_MAX_START_TOKENS = 15_000;

@@ -10,38 +10,10 @@ import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { validateFramePacket, validateRenderBackend } from '../kernel/spi.mjs';
 import { getBuiltinCapsDescriptor, validateCapsDescriptor } from './caps.mjs';
 import { assertFramePacket } from './frame-packet.mjs';
+import { runWin32Taskkill } from './worker-reap.mjs';
 
 export const DEFAULT_IPC_TIMEOUT_MS = 15_000;
 const KILL_GRACE_MS = 300;
-const WIN32_TASKKILL_TIMEOUT_MS = 2_000;
-
-function runWin32Taskkill(pid) {
-  if (process.platform !== 'win32' || !pid) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) { clearTimeout(timer); timer = null; }
-      resolve();
-    };
-    let killer;
-    try {
-      killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } catch {
-      finish();
-      return;
-    }
-    timer = setTimeout(() => {
-      try { killer.kill('SIGKILL'); } catch { /* 忽略 */ }
-      finish();
-    }, WIN32_TASKKILL_TIMEOUT_MS);
-    timer.unref?.();
-    killer.once('close', finish);
-    killer.once('error', finish);
-  });
-}
 
 function unavailableError(backendId, message, received = backendId) {
   return new CoreError({

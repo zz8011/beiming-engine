@@ -23,9 +23,8 @@
    - 门禁脚本 `tools/release/check-core-render-split.mjs` 的词法规则对齐 `src/unwrap_guard.rs`：先把注释（含嵌套块注释）、字符串、raw string（含内部双引号）、字符字面量（含 `'\''`、`'\\'`）抹成空格，再用大括号深度栈判定作用域；生命周期（`<'a, 'b>`、`&'static`）与循环标签（`'outer:`）不当成字符字面量。
    - 缺 `Cargo.toml` 或 `src/` 时返回结构化 `{ ok: false, errors }`，不抛异常。
 
-3. **集成契约**
-   - B 路线原生运行时通过 `routes/b-native/plugin-shell.mjs` 以进程隔离方式调用 core-render，plugin-shell 不静态导入 `core/kernel/` 任何模块，外形履行 `validateRenderBackend` 契约，并与 `core/jobs/local-executor.mjs` 的调用方式一致：`open(shotPlan, signal)` → `session.renderFrame(frame, { aov })` → `session.close()`。
-   - 插件进程协议 `beiming.native-plugin/1`：`<binaryPath> [...args] --render-frame -`，请求 JSON 走 stdin，帧包 JSON 走 stdout；默认最小环境变量 `{}`；stdout、stderr 排干（`close`）后才解析；取消、超时、会话关闭与输出超限时整棵子进程树 `SIGTERM` → 宽限 → `SIGKILL` 回收。
+3. **集成说明**
+   - 依决定 D21（`docs/DECISIONS.md#D21`），B 路线原生运行时源码保留在仓内 `packages/raea/`（经 `node engine/native/runtime.mjs build` 仓外构建并由 `engine/native/runtime.lock.json` 锁定）；原零调用的外部插件壳 `routes/b-native/plugin-shell.mjs` 已移除。
 
 ## 门禁接线
 

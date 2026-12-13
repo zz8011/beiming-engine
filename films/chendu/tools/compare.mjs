@@ -10,9 +10,9 @@ import { chromium } from 'playwright-core';
 import { createServer } from '../../../engine/render/lib/server.mjs';
 import { chromeArgs, chromeExecutable, defaultAngle } from '../../../engine/render/lib/gpu.mjs';
 import { loadGpu } from '../../../engine/offscreen/load.mjs';
-import { createHost } from '../../../engine/offscreen/host.mjs';
+import { createHost } from '../../../core/backends/webgpu/host.mjs';
 import { diffRgba, meetsGate } from '../../../engine/offscreen/diff.mjs';
-import { decodePng, encodePng } from '../../../tools/plates/png.mjs';
+import { decodePng, encodePng } from '../../../core/foundation/png.mjs';
 
 const { values: a } = parseArgs({ options: { frames: { type: 'string', default: '0,40,71,72,90,96,120,150,191' }, size: { type: 'string', default: '960x540' }, out: { type: 'string' }, query: { type: 'string', default: '' } } });
 const frames = a.frames.split(',').map(Number), [W, H] = a.size.split('x').map(Number), FPS = 24;
@@ -27,7 +27,7 @@ try {
   srv = createServer({ root: ROOT });
   browser = await chromium.launch({ executablePath: chromeExecutable(), args: chromeArgs(defaultAngle()) });
 } catch (e) {
-  if (String(e.code).startsWith('env.')) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
+  if (String(e?.code).startsWith('env.') || String(e?.code).startsWith('ENV_') || e?.exitCode === 3) { console.error(`对拍不可用：${e.message}`); process.exit(3); }
   throw e;
 }
 let bad = 0;

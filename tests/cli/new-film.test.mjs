@@ -24,6 +24,9 @@ function sandbox({ withEngine = false } = {}) {
   fs.mkdirSync(path.join(dir, 'tools'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'tools/new-film.mjs'), path.join(dir, 'tools/new-film.mjs'));
   fs.cpSync(path.join(ROOT, 'tools/lib'), path.join(dir, 'tools/lib'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(dir, 'core/foundation'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'engine/production/route-registry.mjs'), path.join(dir, 'engine/production/route-registry.mjs'));
+  fs.cpSync(path.join(ROOT, 'engine/production/profiles.mjs'), path.join(dir, 'engine/production/profiles.mjs'));
   fs.cpSync(path.join(ROOT, 'routes'), path.join(dir, 'routes'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'fonts'), path.join(dir, 'fonts'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));

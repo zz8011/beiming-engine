@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolvePython, pythonEnv } from '../../../env/lib/python.mjs';
+import { resolvePython, pythonEnv } from '../../../../core/foundation/python.mjs';
 
 export async function runCasebook(ctx, args) {
   return ctx.memo(`casebook:${args.join(' ')}`, async () => {
@@ -17,7 +17,7 @@ export async function runCasebook(ctx, args) {
       cwd: ctx.root, encoding: 'utf8', timeout: 110_000, maxBuffer: 64 << 20, env: pythonEnv(process.env, { root: ctx.root }), windowsHide: true,
     });
     if (r.error) return { skipped: `casebook.py 没能运行（${r.error.message}）` };
-    let envelope = null;
+    let envelope;
     try { envelope = JSON.parse(r.stdout); } catch { envelope = null; }
     if (!envelope || typeof envelope !== 'object') return { crashed: `casebook.py ${args.join(' ')} 没有输出 JSON 信封（退出码 ${r.status}）：${(r.stderr || '').trim().split('\n').slice(-3).join(' / ')}` };
     return { envelope, stderr: r.stderr };

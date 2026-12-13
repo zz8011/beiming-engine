@@ -1,0 +1,1 @@
+- 将 `tools/env/lib/python.mjs` 迁入 `core/foundation/python.mjs`，合并并删除重复副本 `beiming/jobs/python/lib/{python,proc}.mjs`（零转发文件），全部调用方改直连 `core/foundation/python.mjs`；清零最后 1 条非 CLI 的 `engine → tools` 边，将 `tools/check-file-cycles.mjs` 的 `MAX_ENGINE_TO_TOOLS_EDGES` 从 `36` 下调至 `35`。

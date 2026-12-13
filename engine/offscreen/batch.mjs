@@ -11,11 +11,11 @@ import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CliError, usageError } from '../../tools/lib/cli.mjs';
-import { encodePng } from '../../tools/plates/png.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { createGpuMeter } from '../render/lib/usage.mjs';
-import { loadGpu } from './load.mjs';
-import { createHost } from './host.mjs';
+import { loadGpu, loadWorkModule, toOffscreenCliError } from './load.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { renderFrames, renderFrameList } from './frames.mjs';
 import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, PIX_FMTS, resolveEncode, startEncodeProbe, startEncoder } from './encode.mjs';
 import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
@@ -110,9 +110,11 @@ export async function runBatch(jobs, {
   if (!(maxEncoders >= 1)) throw usageError('bad-value', `--max-encoders 要 ≥ 1，收到 ${maxEncoders}`, null);
   const tBatch = process.hrtime.bigint();
   const loadedGpu = gpu || await loadGpu();
+  const loadModule = loadedGpu?.loadModule ?? loadWorkModule;
   let ownerHost = null;
   if (!device) {
-    ownerHost = await createHostFn({ gpu: loadedGpu, width: 16, height: 16, fps: 24 });
+    try { ownerHost = await createHostFn({ gpu: loadedGpu, width: 16, height: 16, fps: 24, loadModule }); }
+    catch (e) { throw toOffscreenCliError(e); }
     device = ownerHost.device;
   }
   const info = device.adapterInfo ?? {};
@@ -201,7 +203,7 @@ export async function runBatch(jobs, {
     if (encodeProbe) activeProbes.add(encodeProbe);
     try {
       if (aborted || signal?.aborted) throw signal?.reason || new CliError('signal.sigterm', '收到停止信号，已中止批量作业', { hint: null });
-      host = await createHostFn({ gpu: loadedGpu, width: j.width, height: j.height, fps: j.fps, device, query: j.query });
+      host = await createHostFn({ gpu: loadedGpu, width: j.width, height: j.height, fps: j.fps, device, query: j.query, loadModule });
       activeHosts.add(host);
       const work = await host.load(j.file);
       if (encodeProbe) {
@@ -298,11 +300,12 @@ export async function runBatch(jobs, {
       jobPartials.clear();
       if (failFast) stopNew = true;
       const u = jobMeter.usage({ final: true });
+      const err = toOffscreenCliError(e);
       return {
         id: j.id, ok: false, mode: j.mode, work: repoRel(j.file), out: j.out,
         seconds: +elapsed(t0).toFixed(2),
         cost: { gpuSeconds: u.gpuSeconds, renderedFrames: u.renderedFrames },
-        error: { code: e?.code || 'failure.job', message: String(e?.message ?? e) },
+        error: { code: err?.code || 'failure.job', message: String(err?.message ?? err) },
         outputs: [],
       };
     } finally {

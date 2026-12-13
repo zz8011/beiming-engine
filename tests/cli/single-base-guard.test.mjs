@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-// 回归守卫：锁住工具与非核心桥接的 film.json 读取器（tools/lib/film-json.mjs）与工具侧 CLI 底座（tools/lib/cli.mjs）计数各为 1，
+// 回归守卫：锁住工具与非核心桥接的 film.json 读取器（core/foundation/film-json.mjs）与工具侧 CLI 底座（tools/lib/cli.mjs）计数各为 1，
 // 防止后续改动回退为散写 JSON.parse(readFile*(...film.json))、直引 node:util parseArgs 或自拼 C2 信封与入口判定。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -23,7 +23,7 @@ import {
   tryParseFilmDocument,
   tryReadFilmDocument,
   tryReadFilmDocumentAsync,
-} from '../../tools/lib/film-json.mjs';
+} from '../../core/foundation/film-json.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CODE_EXT = new Set(['.js', '.mjs', '.cjs']);
@@ -57,13 +57,13 @@ function stripJsComments(src) {
 }
 
 /**
- * 扫描单个源码文件中绕过 tools/lib/film-json.mjs 的 film.json / filmEffective 散读点。
+ * 扫描单个源码文件中绕过 core/foundation/film-json.mjs 的 film.json / filmEffective 散读点。
  * 覆盖：单行 JSON.parse(readFile*(...))、两步（先读文本变量再 JSON.parse / 先拼路径变量再读并解析）、
  * 本地 readJson*(...film.json) 与 await json(...film.json)。
  * 说明：repo-check 规则通过公共上下文 ctx.readJson 读取通用 JSON 缓存，不在本守卫范围内。
  */
 function findDirectFilmJsonReaders(rel, source) {
-  if (rel === 'tools/lib/film-json.mjs') return [];
+  if (rel === 'core/foundation/film-json.mjs') return [];
   const code = stripJsComments(source);
   const lines = code.split(/\r?\n/);
   const hits = new Set();
@@ -177,7 +177,7 @@ function constructsCommandEnvelopeLiteral(source) {
   return false;
 }
 
-test('静态守卫：全仓工具与引擎源码中 film.json 原始读取器计数严格为 1（tools/lib/film-json.mjs）', () => {
+test('静态守卫：全仓工具与引擎源码中 film.json 原始读取器计数严格为 1（core/foundation/film-json.mjs）', () => {
   const files = [...walkSourceFiles('tools'), ...walkSourceFiles('engine')];
   const directReaders = [];
 
@@ -189,9 +189,9 @@ test('静态守卫：全仓工具与引擎源码中 film.json 原始读取器计
   assert.deepEqual(
     directReaders,
     [],
-    `发现绕过 tools/lib/film-json.mjs 的 film.json 散读点：\n${directReaders.join('\n')}`,
+    `发现绕过 core/foundation/film-json.mjs 的 film.json 散读点：\n${directReaders.join('\n')}`,
   );
-  assert.ok(fs.existsSync(path.join(ROOT, 'tools/lib/film-json.mjs')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'core/foundation/film-json.mjs')));
 });
 
 test('静态守卫：tools/ 下 CLI 底座计数严格为 1（tools/lib/cli.mjs）', () => {
@@ -273,7 +273,7 @@ test('守卫自测：检测器覆盖单行/多行 film.json 散读、精准 node
     ),
     ['tools/x.mjs:1'],
   );
-  // film.json 反例：经 tools/lib/film-json.mjs 读取后紧邻读取 lock.json 不误报
+  // film.json 反例：经 core/foundation/film-json.mjs 读取后紧邻读取 lock.json 不误报
   assert.deepEqual(
     findDirectFilmJsonReaders(
       'tools/x.mjs',
@@ -309,7 +309,7 @@ test('守卫自测：检测器覆盖单行/多行 film.json 散读、精准 node
   );
 });
 
-test('tools/lib/film-json.mjs：宽松读取辅助保留 BOM 剥离、null 文档区分与缺失容错', async t => {
+test('core/foundation/film-json.mjs：宽松读取辅助保留 BOM 剥离、null 文档区分与缺失容错', async t => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-film-json-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

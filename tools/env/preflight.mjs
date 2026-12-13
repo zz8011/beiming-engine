@@ -13,7 +13,7 @@
 // 退出码：0 满足；3 不满足；2 用法错误。
 import { EXIT, CliError, runCli, isMain, usageError } from './lib/cli.mjs';
 import { run } from './lib/proc.mjs';
-import { ROOT, resolvePython, pythonEnv } from './lib/python.mjs';
+import { ROOT, resolvePython, pythonEnv } from '../../core/foundation/python.mjs';
 import * as C from './lib/checks.mjs';
 
 export const NEEDS = ['node', 'npm', 'browser', 'ffmpeg', 'python', 'python:audio', 'sh', 'raea', 'pathtrace', 'disk'];

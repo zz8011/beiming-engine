@@ -1,6 +1,6 @@
 // 路线注册表单一真源回归测试：
 //   1. 全仓（engine/ + tools/ + routes/）直接读取 routes/routes.json 的生产源码文件计数严格为 1，
-//      唯一实现为 tools/lib/routes.mjs；engine/ 下为 0。
+//      唯一实现为 engine/production/route-registry.mjs；tools/ 下为 0。
 //   2. routes/routes.json 统一区分 defaultRenderer（单数默认）与 renderers（支持列表），
 //      tools/lib/routes.mjs、engine/production/routes.js 与 tools/film/lib/spec.mjs 返回完全一致的 renderer 语义。
 //   3. 修改临时仓库的 routes/routes.json 时，tools/ 与 engine/production/ 侧看到一致的 defaultRenderer / renderer / renderers，
@@ -83,16 +83,16 @@ function makeTempRepoWithRegistry(mutator) {
   return dir;
 }
 
-test('源码读取点审计：全仓（engine/ + tools/ + routes/）直接读取 routes/routes.json 计数严格为 1（唯一 tools/lib/routes.mjs）', () => {
-  const engineReaders = walkSourceFiles('engine').filter(readsRoutesJsonDirectly);
-  assert.deepEqual(engineReaders, [], `engine/ 不应直接读取 routes/routes.json，实际发现：${engineReaders.join(', ')}`);
+test('源码读取点审计：全仓（engine/ + tools/ + routes/）直接读取 routes/routes.json 计数严格为 1（唯一 engine/production/route-registry.mjs）', () => {
+  const toolsReaders = walkSourceFiles('tools').filter(readsRoutesJsonDirectly);
+  assert.deepEqual(toolsReaders, [], `tools/ 不应直接读取 routes/routes.json，实际发现：${toolsReaders.join(', ')}`);
 
   const allReaders = [
     ...walkSourceFiles('engine'),
     ...walkSourceFiles('tools'),
     ...walkSourceFiles('routes'),
   ].filter(readsRoutesJsonDirectly);
-  assert.deepEqual(allReaders, ['tools/lib/routes.mjs'], `全仓直接读取 routes/routes.json 的源码文件必须严格唯一，实际：${allReaders.join(', ')}`);
+  assert.deepEqual(allReaders, ['engine/production/route-registry.mjs'], `全仓直接读取 routes/routes.json 的源码文件必须严格唯一，实际：${allReaders.join(', ')}`);
 });
 
 test('语义统一：tools/lib/routes.mjs 与 engine/production/routes.js 暴露完全一致的 defaultRenderer / renderer / renderers', () => {

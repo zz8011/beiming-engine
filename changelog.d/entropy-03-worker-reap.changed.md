@@ -1,0 +1,1 @@
+- 将 `core/backends/{blender,core-pt,pathtrace,raea}-worker.mjs` 与 `core/backends/ipc-jsonl.mjs` 中重复实现的跨平台子进程树强杀与防僵尸回收逻辑统一收口至共享模块 `core/backends/worker-reap.mjs`（`createChildReaper` 与 `runWin32Taskkill`），`blender-worker.mjs` 与 `pathtrace-worker.mjs` 一并获得幂等回收与 POSIX 组级升级防逃逸能力，并补充进程回收单测 `core/backends/worker-reap.test.mjs`。

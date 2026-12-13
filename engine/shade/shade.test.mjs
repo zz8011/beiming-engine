@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { frozenShadowChunk } from '../../tools/baseline/regression-reference.mjs';
+import { frozenShadowChunk } from './regression-reference.mjs';
 import { colorOf, inject, patchVertex, quantizeShadow, makeDepthMaterial } from './patch.js';
 import { toonKind, tintFrom } from './toon.js';
 import { muralLayer } from './surface.js';

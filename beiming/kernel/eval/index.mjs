@@ -1,4 +1,4 @@
-export * from './time.mjs';
+export * from '../../../core/kernel/time.mjs';
 export * from './rng.mjs';
 export * from './input.mjs';
 export * from './events.mjs';

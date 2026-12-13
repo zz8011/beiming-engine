@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli, CliError } from './lib/cli.mjs';
-import { readFilmDocument } from './lib/film-json.mjs';
+import { readFilmDocument } from '../core/foundation/film-json.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');

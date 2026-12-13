@@ -1,5 +1,5 @@
 // 北冥 QA · plates：底板。两件事（默认只查左右两边的竖直边：截断竖边是已知的穿帮；上下两边多是有意的雾带过渡，档位 plates.sides 可改）——
-//   ① 直线淡出 / 硬切边露在画内（plates.straight-fade，软项）：先静态分析每张透明底板四边（lib/plate-edges.mjs），
+//   ① 直线淡出 / 硬切边露在画内（plates.straight-fade，软项）：先静态分析每张透明底板四边（engine/render/lib/plate-edges.mjs），
 //      再把直线边按每帧的面片位置投影到屏幕，落在画内、该处不透明度够、没被裁切面片的软边遮掉，就报帧号与屏幕位置。
 //      前面有没有雾或云片把它盖住，这里不建模，所以是软项：按帧号逐帧看。
 //   ② 贴图密度（plates.density，硬门）：面片在屏幕上每个像素分到几个贴图像素（texel/px），取画内各采样点的最小值；
@@ -15,7 +15,7 @@ import { makeCheck, finding, settle } from '../lib/checks.mjs';
 import { usageError } from '../lib/cli-kit.mjs';
 import { readPageRecord, checkPageRecordSpec, openPage, samplePlates } from '../lib/page.mjs';
 import { openOffscreen, samplePlatesOffscreen } from '../lib/offscreen.mjs';
-import { analyzePlate } from '../lib/plate-edges.mjs';
+import { analyzePlate } from '../../../engine/render/lib/plate-edges.mjs';
 import { fpsOf, REPO_ROOT } from '../lib/profiles.mjs';
 
 const SIDE = { left: '左', right: '右', top: '上', bottom: '下' };

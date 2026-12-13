@@ -12,7 +12,7 @@ import { validateWaiver, applyWaivers, collectWaivers } from '../../tools/qa/lib
 import { makeCheck, finding, settle, CHECKS } from '../../tools/qa/lib/checks.mjs';
 import { loadProfiles, resolveProfile } from '../../tools/qa/lib/profiles.mjs';
 import { parseArgs } from '../../tools/qa/lib/cli-kit.mjs';
-import { parseFont, parseUnicodeRange, inRanges } from '../../tools/qa/lib/font.mjs';
+import { parseFont, parseUnicodeRange, inRanges } from '../../core/foundation/font.mjs';
 import { normalizeFilm, loadFilm, findFilm, runDirOf } from '../../tools/qa/lib/film.mjs';
 
 const skip = haveFfmpeg ? false : '没有 FFmpeg ≥ 7（D09），跳过';

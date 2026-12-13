@@ -17,13 +17,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
 import { getList } from '../host/page/cards-probe.shot.js';
 import { loadCards, startSource } from '../host/page/host.mjs';
-import { readObservation } from '../kernel/conformance/fixtures/observe.js';
+import { readObservation } from '../../core/kernel/observe.js';
 import { metaCheck, shotCheck, sourceCheck, timeCheck } from '../kernel/conformance/records.mjs';
 import { renderSourceFiles, scanFiles, shotFiles } from '../kernel/conformance/scan.mjs';
 import { loadContracts } from '../kernel/contracts/validate.mjs';
 import { eventsTable, renderingOf, shotInput } from '../kernel/eval/input.mjs';
 import { stream, streamName } from '../kernel/eval/rng.mjs';
-import { hold } from '../kernel/eval/time.mjs';
+import { hold } from '../../core/kernel/time.mjs';
 import { caps } from '../sources/three/caps.mjs';
 import { planOpen } from '../sources/three/plan.mjs';
 import {

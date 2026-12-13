@@ -32,7 +32,7 @@ import { preflight as envPreflight } from '../../env/preflight.mjs';
 import { USAGE_RECEIPT_ENV, writeUsageReceipt } from '../../../engine/render/lib/usage.mjs';
 import { OUTPUTS_MANIFEST_ENV } from '../../lib/cli.mjs';
 import { fontsCheck } from './fonts.mjs';
-import { pythonEnv } from '../../env/lib/python.mjs';
+import { pythonEnv } from '../../../core/foundation/python.mjs';
 import { findSh, shFix } from '../../env/lib/sh.mjs';
 import { loadFilm, cutsOf, resolveRenderer } from './spec.mjs';
 import { resolveProfile, framesAt } from './profiles.mjs';

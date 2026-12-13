@@ -5,7 +5,7 @@
 //   node tools/env/py.mjs --which [--json]      只显示选中的解释器与查找过程，不运行
 //   node tools/env/py.mjs --help
 //
-// 解释器查找顺序见 tools/env/lib/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 → python → py -3.12 → py -3。
+// 解释器查找顺序见 core/foundation/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 → python → py -3.12 → py -3。
 // 子进程环境固定 PYTHONUTF8=1、PYTHONIOENCODING=utf-8（中文 Windows 的 GBK 管道下也不会 UnicodeEncodeError），
 // PYTHONPATH 前置仓库根（任何目录下都能 import engine.audio）。
 // 退出码：透传 Python 的退出码；找不到可用解释器时 3；被信号结束时 128+信号号。
@@ -13,7 +13,7 @@
 // 供其它 Node 工具调用：import { resolvePython, pythonEnv, spawnPython } from './tools/env/py.mjs'
 import { spawn } from 'node:child_process';
 import { EXIT, envelope, writeAndExit, isMain } from './lib/cli.mjs';
-import { resolvePython, pythonEnv, ROOT, candidates } from './lib/python.mjs';
+import { resolvePython, pythonEnv, ROOT, candidates } from '../../core/foundation/python.mjs';
 
 export { resolvePython, pythonEnv, ROOT, candidates };
 

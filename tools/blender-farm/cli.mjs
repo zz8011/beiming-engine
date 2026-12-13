@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError, EXIT, defineCommand, isMain, repoRel, runCli, sha256, suggest } from '../lib/cli.mjs';
-import { decodePng } from '../lib/png.mjs';
+import { decodePng } from '../../core/foundation/png.mjs';
 import { killAll, run, which } from '../env/lib/proc.mjs';
 import {
   backendOf, buildRemoteBlenderCommand, estimatePlan, evaluateSeamReport, fleetFile, judgeSeam, missingFrames,

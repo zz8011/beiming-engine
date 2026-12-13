@@ -113,7 +113,6 @@ const get = (o, k) => k.split('.').reduce((x, y) => (x == null ? x : x[y]), o);
 
 // 档位的来源与兜底：外部表里有的用外部（缺字段逐项兜底），外部表里没有的用内置；兜底都记进该档位的 warnings
 export function loadProfiles({ root = REPO_ROOT, file = null } = {}, builtinSource = BUILTIN_SOURCE) {
-  // 两个入口只保留各自的来源标签；实际兜底数据始终读同一份。
   const builtin = readJson(path.join(REPO_ROOT, BUILTIN_SOURCE));
   const defaults = builtin.defaults;
   const profiles = new Map();

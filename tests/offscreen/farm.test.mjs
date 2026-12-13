@@ -355,6 +355,7 @@ test('--json 信封不泄漏本机绝对路径：outputs[0].path 为仓库相对
   mkdirSync(join(sb, 'lab'), { recursive: true });
   copyFileSync(join(ROOT, 'tools/offscreen/farm.mjs'), join(sb, 'tools/offscreen/farm.mjs'));
   cpSync(join(ROOT, 'tools/lib'), join(sb, 'tools/lib'), { recursive: true });
+  cpSync(join(ROOT, 'core/foundation'), join(sb, 'core/foundation'), { recursive: true });
   copyFileSync(join(ROOT, 'package.json'), join(sb, 'package.json'));
   writeFileSync(join(sb, 'lab/demo.mjs'), 'export function build() { return { render() {} }; }\n');
 
