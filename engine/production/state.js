@@ -20,7 +20,7 @@
 // 运行目录：普通作品 films/<名>/out/<run-id>/；镜像作品用 film.json 的 mirror.outDir（如 out/beiming/<run-id>/）。
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { FilmError, loadFilm } from './film.js';
+import { FilmError, loadFilm } from './film-core.js';
 import { REPO_ROOT, readJsonFile } from './io.js';
 import { validateRenderResult } from './project.js';
 import { GATES, HUMAN_DECISIONS, buildReview, gateVerdict, readReviews, recordTime, validateReview, writeReview } from './review.js';

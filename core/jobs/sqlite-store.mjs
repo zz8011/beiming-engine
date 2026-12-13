@@ -403,5 +403,3 @@ export class SqliteJobStore {
 export async function createSqliteJobStore(file, opts = {}) {
   return SqliteJobStore.open(file, opts);
 }
-
-export { createLegacyJobStoreAdapter } from './legacy-adapter.mjs';

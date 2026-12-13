@@ -13,7 +13,7 @@ import { CliError, defineCommand, runCli, suggest } from '../../tools/lib/cli.mj
 import { tryReadFilmDocument } from '../../tools/lib/film-json.mjs';
 import {
   FilmError, assertValidFilm, filmSummary, loadFilm, loadProfiles, migrateV2, qaExpectations, retime, upgradeFilm, validateFilm, writeFilmJson,
-} from './film.js';
+} from './film-core.js';
 import { REPO_ROOT, cleanupTemps, formatJson, readJsonFile, repoRelative, toPosix, writeJsonAtomic } from './io.js';
 import { DECISIONS, RECORD_GATES, REVIEWER_KINDS, RUBRIC_DIMENSIONS, SOURCE_KINDS, VETOES, isoLocal } from './review.js';
 import { TimelineError, cutList, legacyEvents, legacyTimeline } from './timeline.js';

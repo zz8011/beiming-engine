@@ -23,9 +23,11 @@ import {
   selectDelegateTemplate,
   shuffleCandidatesForBallot,
 } from './delegate-roles.mjs';
+import { HTTP_TOOL, METHODS } from './http-tool.mjs';
 
 export {
   DELEGATE_ROLES,
+  HTTP_TOOL,
   L5_GRADES,
   L5_ISSUE_KEYS,
   L5_PERSPECTIVES,
@@ -40,7 +42,6 @@ export {
   shuffleCandidatesForBallot,
 };
 
-const METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
 // 一次模型调用最多等多久（毫秒；兼顾带多模态图片输入的真实推理模型长思考回合，仍受外层预算 signal 约束）
 export const MODEL_TIMEOUT_MS = 240000;
 const SEVERITIES = ['low', 'medium', 'high', 'info', 'warn', 'error'];
@@ -168,20 +169,6 @@ const AGENT_SYSTEM = [
   '先 GET /v1/guide，照里面的闭环做：建片、改片（补丁带 rev）、看诊断（能机器修的用 ?applyFixes=machine）、渲、观测、核验、交付。',
   '每一步先看响应信封的 ok、error.code、diagnostics、next。做完用一段话汇报做了什么、卡在哪。',
 ].join('\n');
-
-export const HTTP_TOOL = {
-  type: 'function',
-  function: {
-    name: 'http_request',
-    description: '调本服务的一个 HTTP 动词。path 以 /v1/ 开头；body 是 JSON 对象（PUT files 交脚本时是字符串）。返回 HTTP 状态码和响应信封。',
-    parameters: {
-      type: 'object',
-      properties: { method: { type: 'string', enum: METHODS }, path: { type: 'string', pattern: '^/v1/' }, body: {} },
-      required: ['method', 'path'],
-      additionalProperties: false,
-    },
-  },
-};
 
 const count = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
