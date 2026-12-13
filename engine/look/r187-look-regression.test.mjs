@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { runR187LookRegression, judgeLookRegression, verifyShaderPatchBuild, compareIdMaps, lookReport, reportMarkdown, auditLookResponse, shootLookPage, lookTopology, NOTES, ID_CHANNEL_TOL } from './r187-look-regression.mjs';
 import { W, H, STAGES, VARIANTS, EXPECT_IDS, IDS, CORRUPTIONS } from './r187-look-regression.scene.mjs';
 import { thumb, thumbDiff, decodeIds, checkGolden, THUMB_GATE, THUMB_SKIP } from './r187-look-regression.golden.mjs';
-import { loadReference } from '../../tools/baseline/regression-reference.mjs';
+import { loadReference } from '../shade/regression-reference.mjs';
 import { browserOk } from '../../tests/ci/browser.mjs';
 import { TOON_PSNR_GATE_DB, TOON_MAX_FRAC_GT1, TOON_MAX_FRAC_GT5 } from '../shade/r187-toon-regression.mjs';
 import { inject, patchVertex, quantizeShadow } from '../shade/patch.js';
@@ -724,7 +724,7 @@ function withSingleInstall({ includePlaywright }, check) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'look-single-'));
   try {
     for (const item of ['engine/core', 'engine/look', 'engine/render', 'engine/shade', 'engine/production/profiles.json', 'engine/production/profiles.mjs',
-      'core/foundation', 'tools/lib', 'tools/env/lib', 'tools/run-tests.mjs', 'tools/baseline/regression-reference.mjs',
+      'core/foundation', 'tools/lib', 'tools/env/lib', 'tools/run-tests.mjs', 
       'tests/ci/browser.mjs', 'docs/quality/r187-look-regression.json', 'docs/quality/r187-look-regression.md',
       'docs/quality/three-regression-reference.json', 'tests/golden/three-r170-reference']) {
       fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });

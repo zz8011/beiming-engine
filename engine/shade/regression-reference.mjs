@@ -1,12 +1,15 @@
+// 北冥引擎 · Three.js r170 冻结回归参照加载与核验（engine/shade 与 engine/look 回归对拍共用，零外部依赖）。
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
-import { isMain, parseNodeArgs } from '../lib/cli.mjs';
+import { parseArgs } from 'node:util';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DEFAULT_MANIFEST = path.join(ROOT, 'docs/quality/three-regression-reference.json');
@@ -396,8 +399,9 @@ export async function capture(manifestPath = DEFAULT_MANIFEST, sourceRoot = ROOT
   return verify(manifestPath);
 }
 
-if (isMain(import.meta.url)) {
-  const { positionals, values } = parseNodeArgs(process.argv.slice(2), { allowPositionals: true, options: { manifest: { type: 'string' }, 'source-root': { type: 'string' } } });
+const isEntryMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntryMain) {
+  const { positionals, values } = parseArgs({ args: process.argv.slice(2), allowPositionals: true, options: { manifest: { type: 'string' }, 'source-root': { type: 'string' } } });
   assert(positionals.length === 1 && ['capture', 'verify'].includes(positionals[0]), 'usage: capture|verify [--manifest PATH] [--source-root CHECKOUT]');
   const summary = positionals[0] === 'capture' ? await capture(values.manifest, values['source-root']) : verify(values.manifest);
   console.log(`${summary.items} items, ${summary.compressedBytes} compressed bytes, ${summary.rawBytes} raw bytes`);

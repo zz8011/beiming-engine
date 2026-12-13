@@ -31,7 +31,7 @@ import { BUILTIN_ROUTES, loadRouteRegistry, resolveRoute } from './routes.js';
 import { checkAssets, loadRegistry as loadAssetRegistry, resolveAsset } from '../assets/manifest.js';
 import { REPO_ROOT, formatJson, readJsonFile, sha256Text, writeJsonAtomic } from './io.js';
 import { isAgentName, isPlaceholderQuote } from './vocab.js';
-import { validateSteps } from '../../tools/lib/routes.mjs';
+import { validateSteps } from './route-registry.mjs';
 import { createTempo } from '../core/tempo.js';
 import {
   FRAME_EPS, SHOT_ID, TimelineError, beatGrid, checkShots, frameOfBeat, offGrid, retimeShot, secondsToFrame, stableStringify, timingOf,

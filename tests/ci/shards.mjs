@@ -338,7 +338,11 @@ export const ROUTABLE = {
   // 决定 A 放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/，其改动可经传统渲染与基线链路波及 golden / smoke 与传统域，
   // 因此必须保留 golden: true、smoke: true 并覆盖全部真实波及域。
   'core/foundation/': {
-    domains: ['beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'core', 'engine', 'env', 'evals', 'film', 'invariants', 'native', 'offscreen', 'packages', 'production', 'qa', 'render', 'style', 'tools'],
+    domains: [
+      'agent-layer', 'assets', 'beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
+      'engine', 'env', 'evals', 'film', 'golden', 'governance', 'invariants', 'native', 'offscreen', 'packages',
+      'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools',
+    ],
     golden: true, smoke: true, fileTia: true,
   },
   'core/jobs/': { domains: ['beiming', 'chaos', 'ci', 'core', 'env', 'evals', 'invariants', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },

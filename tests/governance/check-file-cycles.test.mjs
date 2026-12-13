@@ -1,11 +1,12 @@
-// 文件级循环依赖检查回归测试：验证真仓 0 环、拦截静态二元环与动态三元环、解析失败 Fail-Closed。
+// 文件级循环依赖与 engine->tools 边数只减不增检查回归测试：验证真仓 0 环且边数不超上限、拦截静态/动态环、超限报错指明迁移去向、解析失败 Fail-Closed。
 // node --test tests/governance/check-file-cycles.test.mjs
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { checkFileCycles, ROOT } from '../../tools/check-file-cycles.mjs';
+import { checkFileCycles, MAX_ENGINE_TO_TOOLS_EDGES, ROOT } from '../../tools/check-file-cycles.mjs';
 
 const temps = [];
 function makeTempRepo(files) {
@@ -23,11 +24,13 @@ after(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
 });
 
-test('真仓 JS/MJS/CJS 文件级循环依赖与解析错误均为 0', () => {
+test('真仓 JS/MJS/CJS 文件级循环依赖与解析错误均为 0，且 engine->tools 边数未超只减不增上限', () => {
   const res = checkFileCycles({ root: ROOT });
   assert.equal(res.ok, true, JSON.stringify(res, null, 2));
   assert.equal(res.cycles.length, 0);
   assert.equal(res.parseErrors.length, 0);
+  assert.equal(res.engineToTools.exceeded, false);
+  assert.equal(res.engineToTools.count, MAX_ENGINE_TO_TOOLS_EDGES);
   assert.ok(res.filesScanned > 1000);
 });
 
@@ -73,4 +76,41 @@ test('语法错误 Fail-Closed', () => {
   assert.equal(res.ok, false);
   assert.equal(res.parseErrors.length, 1);
   assert.equal(res.parseErrors[0].file, 'broken.mjs');
+});
+
+test('engine->tools 只减不增上限：未超上限放行，超出 1 条即拦截并指明应迁往 core/foundation/ 或 engine/', () => {
+  const dir = makeTempRepo({
+    'tools/lib/shared.mjs': 'export const X = 1;\n',
+    'engine/a.mjs': "import { X } from '../tools/lib/shared.mjs';\nexport const A = X;\n",
+    'engine/b.mjs': "import { X } from '../tools/lib/shared.mjs';\nexport const B = X;\n",
+  });
+  const okRes = checkFileCycles({ root: dir, maxEngineToToolsEdges: 2 });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.engineToTools.count, 2);
+  assert.equal(okRes.engineToTools.exceeded, false);
+
+  const badRes = checkFileCycles({ root: dir, maxEngineToToolsEdges: 1 });
+  assert.equal(badRes.ok, false);
+  assert.equal(badRes.engineToTools.count, 2);
+  assert.equal(badRes.engineToTools.exceeded, true);
+
+  // CLI 在真实超限时退出 4，且提示写清共享代码去向
+  const cliDir = makeTempRepo({
+    'tools/lib/shared.mjs': 'export const X = 1;\n',
+    ...Object.fromEntries(
+      Array.from({ length: MAX_ENGINE_TO_TOOLS_EDGES + 1 }, (_, i) => [
+        `engine/m${i}.mjs`,
+        "import { X } from '../tools/lib/shared.mjs';\nexport const v = X;\n",
+      ]),
+    ),
+  });
+  const run = spawnSync(process.execPath, [path.join(ROOT, 'tools/check-file-cycles.mjs'), '--root', cliDir, '--json'], {
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 4, run.stdout + run.stderr);
+  const env = JSON.parse(run.stdout);
+  assert.equal(env.ok, false);
+  assert.equal(env.error.code, 'contract.engine-to-tools-ratchet');
+  assert.match(env.error.hint, /core\/foundation\//);
+  assert.match(env.error.hint, /engine\//);
 });

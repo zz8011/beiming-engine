@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 北冥仓库 · 文件级 JS/MJS/CJS 循环依赖检查（独立于满行的 beiming/kernel/guard.mjs，基于 acorn AST + Tarjan SCC）：
+// 北冥仓库 · 文件级 JS/MJS/CJS 循环依赖与 engine->tools 边数只减不增检查（独立于满行的 beiming/kernel/guard.mjs，基于 acorn AST + Tarjan SCC）：
 // 扫描全仓受管 JS/MJS/CJS 文件的相对导入（静态 import/export ... from、字面量动态 import('...')、require('...')），
-// 发现任何文件级环或解析错误即失败（Fail-Closed，退出码 4）。
+// 发现任何文件级环、解析错误或 engine/ -> tools/ 边数超过只减不增上限即失败（Fail-Closed，退出码 4）。
 //   node tools/check-file-cycles.mjs [--root <目录>] [--json]
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,6 +12,12 @@ import * as acorn from 'acorn';
 import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// engine/ -> tools/ 边数只减不增上限（ratchet）：
+// 仅保留 35 条 tools/lib/cli.mjs（清单第 10 项待入口收口后统一处理）+ 1 条 tools/env/lib/python.mjs
+// （因 tools/env/doctor.mjs 与 checks.mjs 冻结期暂留，待解冻后迁入 core/foundation/）。
+// 新代码严禁新增任何 engine/ -> tools/ 引用；后续每清掉一批必须同步下调此上限。
+export const MAX_ENGINE_TO_TOOLS_EDGES = 36;
 
 const JS_EXT_RE = /\.(?:mjs|cjs|js)$/;
 const SKIP_PREFIX_RE = /^(?:cases\/(?:vendor|source)\/|packages\/raea\/|node_modules\/|out\/|_site\/|_previews\/|films\/[^/]+\/out\/)/;
@@ -130,12 +136,18 @@ function parseSource(file, source) {
   }
 }
 
-/** 扫描指定根目录的 JS/MJS/CJS 文件级循环依赖（Tarjan 强连通分量）。 */
-export function checkFileCycles({ root = ROOT } = {}) {
+/** 扫描指定根目录的 JS/MJS/CJS 文件级循环依赖（Tarjan 强连通分量）与 engine/ -> tools/ 边数只减不增上限。 */
+export function checkFileCycles({ root = ROOT, maxEngineToToolsEdges = MAX_ENGINE_TO_TOOLS_EDGES } = {}) {
   const absRoot = path.resolve(root);
   const collected = collectJsFiles(absRoot);
   if (!collected.ok) {
-    return { ok: false, filesScanned: 0, cycles: [], parseErrors: [{ file: '.', message: collected.error }] };
+    return {
+      ok: false,
+      filesScanned: 0,
+      cycles: [],
+      parseErrors: [{ file: '.', message: collected.error }],
+      engineToTools: { count: 0, limit: maxEngineToToolsEdges, exceeded: false, edges: [] },
+    };
   }
   const files = collected.files;
   const fileSet = new Set(files);
@@ -215,11 +227,31 @@ export function checkFileCycles({ root = ROOT } = {}) {
   }
   cycles.sort((a, b) => a.files[0].localeCompare(b.files[0]));
 
+  const engineToToolsEdges = [];
+  for (const file of files) {
+    if (!file.startsWith('engine/')) continue;
+    for (const edge of graph.get(file) ?? []) {
+      if (edge.to.startsWith('tools/')) {
+        engineToToolsEdges.push({ from: file, to: edge.to, kind: edge.kind });
+      }
+    }
+  }
+  engineToToolsEdges.sort(
+    (a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
+  );
+  const engineToToolsExceeded = engineToToolsEdges.length > maxEngineToToolsEdges;
+
   return {
-    ok: cycles.length === 0 && parseErrors.length === 0,
+    ok: cycles.length === 0 && parseErrors.length === 0 && !engineToToolsExceeded,
     filesScanned: files.length,
     cycles,
     parseErrors,
+    engineToTools: {
+      count: engineToToolsEdges.length,
+      limit: maxEngineToToolsEdges,
+      exceeded: engineToToolsExceeded,
+      edges: engineToToolsEdges,
+    },
   };
 }
 
@@ -234,29 +266,57 @@ function formatHuman(result) {
       lines.push(`    ${edge.from} --(${edge.kind})--> ${edge.to}`);
     }
   }
-  lines.push(`文件级环检：扫描 ${result.filesScanned} 个文件，发现 ${result.cycles.length} 处循环依赖，${result.parseErrors.length} 个解析错误`);
+  if (result.engineToTools.exceeded) {
+    lines.push(
+      `  [ENGINE->TOOLS] engine/ 引用 tools/ 的边数为 ${result.engineToTools.count}，超过只减不增上限 ${result.engineToTools.limit}`,
+    );
+    lines.push(
+      '    共享基础工具（不依赖上层的纯模块）请放到 core/foundation/（决定 A 已放行）；仅引擎自用的代码请放回 engine/，不得新增 engine/ -> tools/ 引用',
+    );
+    for (const edge of result.engineToTools.edges) {
+      lines.push(`    ${edge.from} --(${edge.kind})--> ${edge.to}`);
+    }
+  }
+  lines.push(
+    `文件级环检：扫描 ${result.filesScanned} 个文件，发现 ${result.cycles.length} 处循环依赖，${result.parseErrors.length} 个解析错误，engine->tools 边 ${result.engineToTools.count}/${result.engineToTools.limit}`,
+  );
   return lines.join('\n');
 }
 
 export const command = defineCommand({
   name: 'check-file-cycles',
-  summary: '基于 acorn AST 扫描全仓 JS/MJS/CJS 文件级循环依赖（零容忍，Fail-Closed）',
+  summary: '基于 acorn AST 扫描全仓 JS/MJS/CJS 文件级循环依赖及 engine->tools 边数只减不增上限（Fail-Closed）',
   usage: ['node tools/check-file-cycles.mjs [--root <目录>] [--json]'],
   options: {
     root: { type: 'string', arg: '<目录>', describe: '指定仓库根目录（默认当前仓库）' },
   },
-  exitCodes: { 0: '零文件级循环依赖且零解析错误', 2: '用法错误', 4: '发现文件级循环依赖或解析错误' },
+  exitCodes: { 0: '零文件级循环依赖、零解析错误且 engine->tools 边数未超上限', 2: '用法错误', 4: '发现文件级循环依赖、解析错误或 engine->tools 边数超上限' },
   run(ctx) {
     const result = checkFileCycles({ root: ctx.opts.root ?? ROOT });
     ctx.out(formatHuman(result));
+    const reasons = [];
+    if (result.cycles.length > 0) reasons.push(`${result.cycles.length} 处文件级循环依赖`);
+    if (result.parseErrors.length > 0) reasons.push(`${result.parseErrors.length} 个解析错误`);
+    if (result.engineToTools.exceeded) {
+      reasons.push(`engine->tools 边数 ${result.engineToTools.count} 超过只减不增上限 ${result.engineToTools.limit}`);
+    }
+    const hints = [];
+    if (result.cycles.length > 0 || result.parseErrors.length > 0) {
+      hints.push('拆分共享常量/核心纯库模块或删除多余双向再导出，使文件依赖图成为严格 DAG');
+    }
+    if (result.engineToTools.exceeded) {
+      hints.push('不依赖上层的共享工具请放到 core/foundation/，仅引擎自用的请放回 engine/，不得新增 engine/ -> tools/ 引用');
+    }
     return {
       exitCode: result.ok ? EXIT.OK : EXIT.CONTRACT,
       error: result.ok
         ? null
         : {
-          code: 'contract.file-cycles',
-          message: `发现 ${result.cycles.length} 处文件级循环依赖、${result.parseErrors.length} 个解析错误`,
-          hint: '拆分共享常量/核心纯库模块或删除多余双向再导出，使文件依赖图成为严格 DAG',
+          code: result.engineToTools.exceeded && result.cycles.length === 0 && result.parseErrors.length === 0
+            ? 'contract.engine-to-tools-ratchet'
+            : 'contract.file-cycles',
+          message: `发现 ${reasons.join('、')}`,
+          hint: hints.join('；'),
         },
       data: result,
       outputs: [],

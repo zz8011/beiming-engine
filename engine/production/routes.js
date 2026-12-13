@@ -1,6 +1,6 @@
 // 北冥引擎 · 路线注册表的消费适配层（film.js 与 project.js 共用）。
 // 规范值是注册表 id：a（北冥风格路线 · WebGL 三渲二）、b（北冥原生 · BNE）、c（北冥代码动画风格 · 86 式）、d（北冥光追 · 物理路径追踪），见决策 D01、D04、D13。
-// 纯 JSON 读取、renderer 字段归一化与别名映射统一收口在 tools/lib/routes.mjs；仅当注册表文件不存在时退回内置四条。
+// 纯 JSON 读取、renderer 字段归一化与别名映射统一收口在 ./route-registry.mjs；仅当注册表文件不存在时退回内置四条。
 //
 //   BUILTIN_ROUTES                       内置退路表（与 D01、D04、D13 一致）
 //   loadRouteRegistry(root?)             → { routes: [{ id, slug, brand, legacyId, backend, backends, manual, defaultRenderer, renderer, renderers }], source, aliases: Map }
@@ -9,11 +9,14 @@
 //   routeIds(registry?)                  ['a', 'b', 'c', 'd']
 //   BACKEND_ALIASES                      后端别名：raea → native（ProjectSpec v1 的旧写法）
 // 注册表文件读不出或结构不对时抛 RouteRegistryError（exitCode 1：仓库自带的文件坏了，不是用户输入的问题）。
-import { existsSync } from 'node:fs';
 import { REPO_ROOT } from './io.js';
-
-const SHARED_ROUTES_URL = new URL('../../tools/lib/routes.mjs', import.meta.url);
-const sharedRoutes = existsSync(SHARED_ROUTES_URL) ? await import(SHARED_ROUTES_URL.href) : null;
+import {
+  REGISTRY_PATH,
+  buildRouteAliases,
+  normalizeRouteEntry,
+  readRegistry,
+  resolveRouteToken,
+} from './route-registry.mjs';
 
 export const BUILTIN_ROUTES = Object.freeze([
   Object.freeze({
@@ -57,31 +60,18 @@ export class RouteRegistryError extends Error {
 
 const isStr = v => typeof v === 'string' && v.trim().length > 0;
 
-function fallbackAliases(routes) {
-  const aliases = new Map();
-  for (const r of routes) {
-    for (const a of [r.id, r.slug, r.legacyId, ...(Array.isArray(r.aliases) ? r.aliases : [])].filter(isStr)) {
-      aliases.set(String(a).toLowerCase(), r.id);
-    }
-  }
-  return aliases;
-}
-
 function buildRegistryView(routes, source) {
-  const aliases = sharedRoutes ? sharedRoutes.buildRouteAliases(routes) : fallbackAliases(routes);
+  const aliases = buildRouteAliases(routes);
   return { routes, source, aliases };
 }
 
 export function builtinRegistry() {
-  const routes = BUILTIN_ROUTES.map(r => (sharedRoutes
-    ? sharedRoutes.normalizeRouteEntry(r)
-    : { ...r, backends: [...r.backends], renderers: [...r.renderers], aliases: [...r.aliases] }));
+  const routes = BUILTIN_ROUTES.map(r => normalizeRouteEntry(r));
   return buildRegistryView(routes, 'builtin');
 }
 
 export function loadRouteRegistry(root = REPO_ROOT) {
-  if (!sharedRoutes) return builtinRegistry();
-  const res = sharedRoutes.readRegistry(root);
+  const res = readRegistry(root);
   if (res.code === 'not-found') return builtinRegistry();
   if (res.error) throw new RouteRegistryError(`路线注册表不合格：${res.error}`);
   const list = Array.isArray(res.raw) ? res.raw : res.raw?.routes;
@@ -90,19 +80,15 @@ export function loadRouteRegistry(root = REPO_ROOT) {
   }
   const routes = list.map(x => {
     const fallback = BUILTIN_ROUTES.find(y => y.id === x.id) ?? null;
-    return sharedRoutes.normalizeRouteEntry(x, fallback);
+    return normalizeRouteEntry(x, fallback);
   });
-  return buildRegistryView(routes, sharedRoutes.REGISTRY_PATH);
+  return buildRegistryView(routes, REGISTRY_PATH);
 }
 
 export function resolveRoute(value, registry = loadRouteRegistry()) {
   if (typeof value !== 'string') return null;
-  if (sharedRoutes) {
-    const hit = sharedRoutes.resolveRouteToken(value, registry.routes, registry.aliases);
-    return hit ? { id: hit.id, alias: hit.alias, route: hit.route } : null;
-  }
-  const id = registry.aliases.get(value.trim().toLowerCase());
-  return id ? { id, alias: id !== value, route: registry.routes.find(r => r.id === id) } : null;
+  const hit = resolveRouteToken(value, registry.routes, registry.aliases);
+  return hit ? { id: hit.id, alias: hit.alias, route: hit.route } : null;
 }
 
 export function routeIds(registry = loadRouteRegistry()) {
