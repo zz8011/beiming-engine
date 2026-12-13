@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_MODE, H264_PROFILE, MASTER_CQ, NVENC_BUFSIZE, NVENC_MAXRATE, PRO_PIX_FMT,
-  encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync, resolveEncode, resolveEncodeAsync, resolveEncoder, startEncoder,
+  CHUNK_HW_ENCODERS, encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync, resolveEncode, resolveEncodeAsync,
+  resolveEncoder, startEncoder, verifyMp4Chunk,
 } from '../../engine/offscreen/encode.mjs';
-import { COLOR, TAGS, probe } from '../../engine/render/lib/ffmpeg.mjs';
+import { COLOR, FFMPEG, FFPROBE, TAGS, probe } from '../../engine/render/lib/ffmpeg.mjs';
 
 const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 const posix = process.platform !== 'win32';
@@ -158,13 +159,30 @@ test('encoderArgs：不认识的编码器直接报用法错误，不悄悄退回
 // 机器上有没有能用的 NVENC：试编一帧（没有 NVIDIA 驱动时 ffmpeg 里有编码器名也会失败）
 const hasNvenc = hasFfmpeg && spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=256x256', '-frames:v', '1', '-c:v', 'h264_nvenc', '-f', 'null', '-'], { stdio: 'ignore' }).status === 0;
 
-test('startEncoder：nvenc 编 8 帧纯色 → 8 帧 yuv420p、BT.709 有限范围标记齐全、High profile、Y 与参考换算相差 ≤ 2', { skip: !hasNvenc && '没有可用的 NVENC（需要 NVIDIA 驱动）' }, async () => {
+async function encodeFrames(options, frames) {
+  const sink = startEncoder(options);
+  try {
+    for (const frame of frames) await sink.write(frame);
+    await sink.finish();
+  } catch (error) {
+    await sink.abort();
+    throw error;
+  }
+}
+
+async function checkUnavailableNvenc(attempt, out) {
+  await assert.rejects(attempt, { code: hasFfmpeg ? 'failure.ffmpeg' : 'env.ffmpeg', message: hasFfmpeg ? /h264_nvenc/ : /FFmpeg/ });
+  assert.equal(existsSync(out), false);
+}
+
+test(hasNvenc ? 'startEncoder：nvenc 编 8 帧纯色 → 8 帧 yuv420p、BT.709 有限范围标记齐全、High profile、Y 与参考换算相差 ≤ 2'
+  : 'startEncoder：本机缺 NVENC，显式请求 RGBA 硬编必须失败且清理输出', async () => {
   const dir = tmp();
   try {
     const out = join(dir, 'n.mp4'), W = 256, H = 256, rgb = [232, 223, 204];
-    const enc = startEncoder({ width: W, height: H, fps: 24, out, encoder: 'nvenc' });
-    for (let i = 0; i < 8; i++) await enc.write(solid(W, H, rgb));
-    await enc.finish();
+    const attempt = encodeFrames({ width: W, height: H, fps: 24, out, encoder: 'nvenc' }, Array(8).fill(solid(W, H, rgb)));
+    if (!hasNvenc) return await checkUnavailableNvenc(attempt, out);
+    await attempt;
     const p = await probe(out);
     const tag = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream_tags=encoder', '-of', 'default=nw=1:nk=1', out], { encoding: 'utf8' });
     assert.match(tag, /h264_nvenc/, '成片不是 NVENC 编的');
@@ -192,22 +210,114 @@ function gradientYuv(w, h, n) {
   return Array.from({ length: n }, (_, f) => frame(f));
 }
 
-test('startEncoder：nvenc 的 --cq 真的控制画质——cq 6 的码流明显大于 cq 14（不被自动 Level 的码率上限截住），两者都能无错解码', { skip: !hasNvenc && '没有可用的 NVENC（需要 NVIDIA 驱动）', timeout: 60000 }, async () => {
+test(hasNvenc ? 'startEncoder：nvenc 的 --cq 真的控制画质——cq 6 的码流明显大于 cq 14（不被自动 Level 的码率上限截住），两者都能无错解码'
+  : 'startEncoder：本机缺 NVENC，I420 的 cq 6 和 14 均拒绝且不回退', { timeout: 60000 }, async () => {
   const dir = tmp();
   try {
     const W = 320, H = 180, frames = gradientYuv(W, H, 24), size = {};
     for (const cq of [6, 14]) {
       const out = join(dir, `cq${cq}.mp4`);
-      const enc = startEncoder({ width: W, height: H, fps: 24, out, encoder: 'nvenc', cq, pixFmt: 'yuv420p' });
-      for (const f of frames) await enc.write(f);
-      await enc.finish();
+      const attempt = encodeFrames({ width: W, height: H, fps: 24, out, encoder: 'nvenc', cq, pixFmt: 'yuv420p' }, frames);
+      if (!hasNvenc) {
+        await checkUnavailableNvenc(attempt, out);
+        continue;
+      }
+      await attempt;
       const dec = spawnSync('ffmpeg', ['-nostdin', '-v', 'error', '-i', out, '-f', 'null', '-'], { encoding: 'utf8' });
       assert.equal(dec.stderr.trim(), '', `cq ${cq} 的码流解码报错`);
       size[cq] = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=size', '-of', 'csv=p=0', out], { encoding: 'utf8' }).trim() * 1;
     }
     // 截顶时两档输出字节数完全相同（320×180 自动选 Level 1.2）；不截顶时 cq 6 实测约大 16%
-    assert.ok(size[6] > size[14] * 1.05, `cq 6 ${size[6]} 字节，cq 14 ${size[14]} 字节：低 cq 没有换来更高码率，说明被码率上限截住了`);
+    if (hasNvenc) assert.ok(size[6] > size[14] * 1.05, `cq 6 ${size[6]} 字节，cq 14 ${size[14]} 字节：低 cq 没有换来更高码率，说明被码率上限截住了`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const chunk = { width: 160, height: 96, fps: 30, timescale: 90000, pixFmt: 'yuv420p' };
+
+test('mp4_chunk 硬编参数覆盖四路，单帧 NVENC 禁止 GOP=1 和 B 帧', async context => {
+  assert.deepEqual(CHUNK_HW_ENCODERS.map(hw => hw.name).sort(), ['amf', 'nvenc', 'vaapi', 'videotoolbox']);
+  let samples = 0;
+  for (const { name, probe: syncProbe, probeAsync } of CHUNK_HW_ENCODERS) {
+    const missing = join(tmpdir(), `missing-ffmpeg-${name}`);
+    const pending = probeAsync(missing);
+    assert.equal(probeAsync(missing), pending);
+    assert.equal(await pending, false);
+    assert.equal(syncProbe(missing), false);
+    assert.equal(resolveEncode({ encoder: name }).encoder, name);
+    for (const shardFrames of [1, 120]) {
+      const args = encoderArgs({ ...chunk, encoder: name, shardFrames, out: 'shard.mp4' });
+      const value = flag => args[args.indexOf(flag) + 1];
+      assert.equal(value('-c:v'), `h264_${name}`);
+      assert.equal(value('-pix_fmt'), 'yuv420p');
+      assert.equal(value('-g'), shardFrames === 1 ? '2' : '120', name);
+      assert.equal(value('-keyint_min'), value('-g'));
+      assert.equal(value('-bf'), '0');
+      assert.equal(value('-video_track_timescale'), '90000');
+      assert.equal(value('-movflags'), '+faststart');
+      if (name === 'vaapi') {
+        assert.equal(value('-init_hw_device'), 'vaapi=va');
+        assert.match(value('-vf'), /format=nv12,hwupload$/);
+      }
+      if (name === 'videotoolbox') assert.equal(value('-allow_sw'), '0');
+      samples++;
+    }
+  }
+  assert.equal(samples, 8);
+  context.diagnostic(`硬编参数 ${samples}/8`);
+  for (const bad of [{ shardFrames: 0 }, { stitchable: true }, { timescale: 1 }, { pixFmt: 'rgba' }]) {
+    assert.throws(() => encoderArgs({ ...chunk, shardFrames: 1, ...bad }), { code: 'usage.bad-value' });
+  }
+});
+
+function checkChunk(file, expectedFrames) {
+  const binary = readFileSync(file);
+  assert.ok(binary.indexOf('moov') >= 0 && binary.indexOf('moov') < binary.indexOf('mdat'));
+  const { streams: [video], packets } = JSON.parse(execFileSync(FFPROBE(), [
+    '-v', 'error', '-count_frames', '-show_streams', '-show_packets', '-of', 'json', file,
+  ]));
+  assert.equal(video.codec_name, 'h264');
+  assert.equal(video.pix_fmt, 'yuv420p');
+  assert.equal(video.has_b_frames, 0);
+  assert.ok(Math.abs(Number(video.start_time)) <= 0.001);
+  assert.deepEqual([video.width, video.height, video.avg_frame_rate, video.time_base], [160, 96, '30/1', '1/90000']);
+  assert.equal(Number(video.nb_read_frames), expectedFrames);
+  assert.equal(packets.length, expectedFrames);
+  assert.ok(packets.every((packet, index) => packet.pts === packet.dts && packet.pts === index * 3000));
+  return execFileSync(FFMPEG(), ['-v', 'error', '-xerror', '-i', file, '-f', 'framemd5', '-'], { encoding: 'utf8' })
+    .split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => line.split(',').at(-1).trim());
+}
+
+test('mp4_chunk 单帧和多帧实编，-c:v copy 拼接保留全部帧与时钟，缺 FFmpeg 时拒绝出片', async context => {
+  const dir = tmp();
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inputs = gradientYuv(chunk.width, chunk.height, 6);
+  const hashes = [];
+  const files = ['one.mp4', 'many.mp4'];
+  let attempts = 0;
+  for (const [index, frames] of [[0, inputs.slice(0, 1)], [1, inputs.slice(1)]]) {
+    const out = join(dir, files[index]);
+    const options = { ...chunk, shardFrames: frames.length, out };
+    const attempt = encodeFrames(options, frames);
+    if (!hasFfmpeg) {
+      await assert.rejects(attempt, { code: 'env.ffmpeg' });
+      assert.equal(existsSync(out), false);
+    } else {
+      await attempt;
+      await verifyMp4Chunk(out, options);
+      await assert.rejects(verifyMp4Chunk(out, { ...options, shardFrames: frames.length + 1 }), /帧数/);
+      hashes.push(...checkChunk(out, frames.length));
+    }
+    attempts++;
+  }
+  assert.equal(attempts, 2);
+  if (!hasFfmpeg) return context.diagnostic(`无 FFmpeg，缺依赖拒单 ${attempts}/2`);
+  assert.equal(hashes.length, 6);
+  const list = join(dir, 'list.txt'), out = join(dir, 'joined.mp4');
+  writeFileSync(list, files.map(file => `file '${file}'\n`).join(''));
+  execFileSync(FFMPEG(), ['-v', 'error', '-xerror', '-f', 'concat', '-i', list, '-c:v', 'copy',
+    '-video_track_timescale', String(chunk.timescale), '-movflags', '+faststart', out]);
+  assert.deepEqual(checkChunk(out, hashes.length), hashes);
+  context.diagnostic(`真实分段 ${attempts}/2，零转码拼接逐帧哈希 ${hashes.length}/6`);
 });
 
 test('startEncoder：8 帧纯色 → 8 帧 yuv420p、BT.709 有限范围标记齐全、High profile、Y 与参考换算相差 ≤ 1', { skip: !hasFfmpeg && '没有 FFmpeg' }, async () => {

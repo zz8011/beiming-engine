@@ -43,7 +43,7 @@ const repoRel = p => path.relative(ROOT, p).split(path.sep).join('/');
 const median = xs => { const a = [...xs].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
 const r3 = x => Math.round(x * 1000) / 1000;
 const SOFTWARE_RE = /swiftshader|llvmpipe|lavapipe|microsoft basic render|\bwarp\b/i;
-const MAX_LINE_BYTES = 4 * 1024 * 1024;
+export const MAX_LINE_BYTES = 4 * 1024 * 1024;
 const CLOSE_GRACE_MS = 200;
 const SIG_EXTS = new Set(['.mjs', '.js', '.json', '.png', '.jpg', '.jpeg', '.webp', '.woff2', '.ttf', '.otf', '.wgsl']);
 const SIG_SKIP_DIRS = new Set(['out', 'stills', 'frames', 'node_modules', '.git']);
@@ -175,15 +175,14 @@ export function resolveDaemonTarget(flagValue, { env = process.env, platform = p
   return { mode: 'required', socket: rawNorm };
 }
 
-/** 校验作品模块路径位于仓库内（防止外部路径经 RPC 执行） */
-function ensureRepoWorkFile(file) {
+function ensureWorkFile(file, workRoot) {
   let real;
   try { real = fs.realpathSync(path.resolve(file)); } catch {
-    throw usageError('work-not-found', `找不到作品模块：${file}`, '路径须指向仓库内存在的作品模块');
+    throw usageError('work-not-found', `找不到作品模块：${file}`, '路径须指向允许目录内存在的作品模块');
   }
-  const rel = path.relative(ROOT, real);
+  const rel = path.relative(workRoot, real);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw usageError('work-outside-repo', `作品模块不在仓库里：${real}`, '离屏出片只执行仓库里的作品');
+    throw usageError('work-outside-repo', `作品模块不在允许目录里：${real}`, '离屏出片只执行允许目录里的作品');
   }
   return real;
 }
@@ -505,7 +504,8 @@ export async function executeOffscreenJob({
 
 // ───────────────────────── 常驻 GPU 运行时与 LRU 作品池 ─────────────────────────
 
-function createGpuRuntime({
+export function createGpuRuntime({
+  workRoot = ROOT,
   maxCachedWorks = 4,
   loadGpuFn = loadGpu,
   requestDeviceFn = null,
@@ -527,17 +527,20 @@ function createGpuRuntime({
   const cache = new Map();   // key → { key, file, width, height, fps, query, sig, host, work, hits }
   const onUncaptured = () => { /* 具体宿主会经自身的 uncapturederror 感知并触发淘汰 */ };
 
-  const clearCache = () => {
-    for (const entry of cache.values()) {
-      try { entry.host.dispose(); } catch { /* 忽略单个宿主释放失败 */ }
-    }
-    cache.clear();
+  const disposeHost = async host => {
+    try { await host.dispose(); } catch { /* 忽略单个宿主释放失败 */ }
   };
 
-  const resetDevice = (reason = 'device-reset') => {
+  const clearCache = () => {
+    const pending = Array.from(cache.values(), entry => disposeHost(entry.host));
+    cache.clear();
+    return Promise.all(pending);
+  };
+
+  const resetDevice = async (reason = 'device-reset') => {
     deviceHealthy = false;
     deviceLostReason = reason;
-    clearCache();
+    await clearCache();
     if (device) {
       try { device.removeEventListener?.('uncapturederror', onUncaptured); } catch { /* ignore */ }
       try { device.destroy?.(); } catch { /* ignore */ }
@@ -549,7 +552,7 @@ function createGpuRuntime({
   async function ensureDevice() {
     if (device && deviceHealthy) return device;
     if (device && !deviceHealthy) {
-      resetDevice(deviceLostReason || 'unhealthy');
+      await resetDevice(deviceLostReason || 'unhealthy');
     }
     if (!gpu) gpu = await loadGpuFn();
     let dev;
@@ -579,22 +582,22 @@ function createGpuRuntime({
     return dev;
   }
 
-  function evictIfNeeded() {
+  async function evictIfNeeded() {
     if (maxCachedWorks <= 0) {
-      clearCache();
+      await clearCache();
       return;
     }
     while (cache.size >= maxCachedWorks) {
       const oldestKey = cache.keys().next().value;
       const oldest = cache.get(oldestKey);
       cache.delete(oldestKey);
-      try { oldest.host.dispose(); } catch { /* ignore */ }
+      await disposeHost(oldest.host);
     }
   }
 
   async function acquireWork(params) {
     const dev = await ensureDevice();
-    const file = ensureRepoWorkFile(params.file);
+    const file = ensureWorkFile(params.file, workRoot);
     const sig = computeWorkSignature(file);
     const key = JSON.stringify([file, params.width, params.height, params.fps, params.query ?? '']);
     const existing = cache.get(key);
@@ -609,10 +612,10 @@ function createGpuRuntime({
         return { entry: existing, ephemeral: false, cacheHit: true };
       }
       cache.delete(key);
-      try { existing.host.dispose(); } catch { /* ignore */ }
+      await disposeHost(existing.host);
     }
     cacheMisses++;
-    if (maxCachedWorks > 0) evictIfNeeded();
+    if (maxCachedWorks > 0) await evictIfNeeded();
     const host = await createHostFn({
       gpu, device: dev, width: params.width, height: params.height, fps: params.fps, query: params.query ?? '',
     });
@@ -621,7 +624,7 @@ function createGpuRuntime({
       // 总是带 ?v=<sig>，一旦文件变更即可避开 ESM 模块缓存拿到新代码
       work = await host.load(file, { cacheBust: sig });
     } catch (e) {
-      try { host.dispose(); } catch { /* ignore */ }
+      await disposeHost(host);
       throw e;
     }
     const entry = { key, file, width: params.width, height: params.height, fps: params.fps, query: params.query ?? '', sig, host, work, hits: 0 };
@@ -654,18 +657,18 @@ function createGpuRuntime({
       jobsFailed++;
       const faulted = typeof entry.host.isFaulted === 'function' && entry.host.isFaulted();
       if (!deviceHealthy) {
-        resetDevice(deviceLostReason || e.message);
+        await resetDevice(deviceLostReason || e.message);
         if (!(e instanceof CliError) || e.code !== 'failure.gpu') {
           throw new CliError('failure.gpu', `GPU 设备丢失：${e.message || deviceLostReason}`, { hint: '守护进程已重置设备，重试即可恢复' });
         }
       } else if (faulted) {
         cache.delete(entry.key);
-        try { entry.host.dispose(); } catch { /* ignore */ }
+        await disposeHost(entry.host);
       }
       throw e;
     } finally {
       if (ephemeral) {
-        try { entry.host.dispose(); } catch { /* ignore */ }
+        await disposeHost(entry.host);
       }
     }
   }
@@ -696,8 +699,8 @@ function createGpuRuntime({
         })),
       };
     },
-    dispose() {
-      clearCache();
+    async dispose() {
+      await clearCache();
       if (device) {
         try { device.removeEventListener?.('uncapturederror', onUncaptured); } catch { /* ignore */ }
         try { device.destroy?.(); } catch { /* ignore */ }
@@ -1001,7 +1004,7 @@ export async function createDaemonServer({
         graceTimer.unref?.();
       }
       try { await serverClosed; } finally { if (graceTimer) clearTimeout(graceTimer); }
-      try { rt.dispose(); } catch { /* ignore */ }
+      try { await rt.dispose(); } catch { /* ignore */ }
       // libuv 关闭监听时自己会 unlink 这个路径；这里只补删仍是我们那个 socket（同 inode）的残留，绝不删别的文件。
       // 别的用户换不了这个路径，靠的是父目录 0700（assertPrivateSocketDir）。
       const st = isPipe ? null : lstatOrNull(socketPath);

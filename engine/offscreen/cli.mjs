@@ -17,7 +17,7 @@ import { CliError, defineCommand, isMain, runCli, usageError } from '../../tools
 import { checkUsageTargetSafety, createGpuMeter, resolveCanonicalPath, writeUsageFile, writeUsageReceipt } from '../render/lib/usage.mjs';
 import { loadGpu } from './load.mjs';
 import { createHost } from './host.mjs';
-import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, resolveEncodeAsync } from './encode.mjs';
+import { AMF_MASTER_QP, CHUNK_ENCODER_CHOICES, MASTER_CQ, MODES, resolveEncodeAsync } from './encode.mjs';
 import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
 import { parseBatchJobs, runBatch } from './batch.mjs';
 import { createDaemonServer, defaultSocketPath, executeOffscreenJob, resolveDaemonTarget, sendDaemonRequest } from './daemon.mjs';
@@ -158,6 +158,7 @@ export const command = defineCommand({
     'node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
     'node engine/offscreen/cli.mjs batch  <清单.json | 作品.mjs…> [--out-dir <目录>] [--concurrency 4] [--max-encoders 4] [--fail-fast] [--no-cache] [--usage <文件>] [--json]',
     'node engine/offscreen/cli.mjs daemon [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]',
+    `node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder ${CHUNK_ENCODER_CHOICES.join('|')}]`,
   ],
   description: [
     '  offscreen render <作品.mjs>：逐帧流水线渲染并经 FFmpeg 编成有限范围 BT.709 的 H.264',
@@ -166,10 +167,11 @@ export const command = defineCommand({
     '  offscreen profile <作品.mjs>：GPU 时间戳把每帧切成主场景、墨线各遍、雾、辉光、调色、Kuwahara、纸纹、合成等段，报各段中位数与占比；先把这些帧整遍渲一次预热，这段计时不含读回。接着逐帧串行量出片链：渲染、读回、管道写入加 FFmpeg 收帧、编码器本身（编码参数同 render 的 --mode/--encoder/--pix-fmt），报每帧各段与「读回 + 管道写入加收帧」的占比，要 ≥ 2 帧；不写盘',
     '  offscreen batch  <清单.json | 作品.mjs…>：单进程共用一个 GPUDevice 并发调度多作业（含编码限流与故障隔离）',
     '  offscreen daemon：启动或管理常驻渲染守护进程（本机 IPC：类 Unix 为私有 0700 目录里的 0600 socket，Windows 为命名管道且只有系统默认访问控制；复用 GPUDevice 与作品缓存，客户端用 --daemon 显式接入；改了 engine/ 要重启守护进程）',
+    '  offscreen pool-ipc：标准输入输出每行一个 JSON，支持 ping、render_frame、render_shard 和 shutdown。作品根目录默认为仓库 films，外部作品只指定可信目录。分段自动探测 NVENC、AMF、VAAPI、VideoToolbox，缺卡时使用 libx264。',
     '  需要可选依赖 webgpu（npm install --include=optional --ignore-scripts）',
   ],
   positionals: [
-    { name: 'sub', label: '<render|stills|probe|profile|batch|daemon>', describe: '子命令', required: true },
+    { name: 'sub', label: '<render|stills|probe|profile|batch|daemon|pool-ipc>', describe: '子命令', required: true },
     { name: 'work', label: '<作品.mjs | 清单.json>', describe: '作品模块（仓库内）或批量清单', required: false },
     { name: 'extra', label: '[更多作品…]', describe: 'batch 模式下直接列出多个作品模块', required: false, variadic: true },
   ],
@@ -185,7 +187,7 @@ export const command = defineCommand({
     'max-encoders': { type: 'integer', default: 4, arg: '<n>', describe: 'batch 同时打开的 FFmpeg / NVENC 编码会话上限（默认 4）' },
     'fail-fast': { type: 'boolean', describe: 'batch 遇到首个失败作业后不再启动后续作业' },
     mode: { type: 'string', default: 'pro', choices: MODES, arg: '<档>', describe: '离屏母版编码档（默认 pro）：pro 为 x264 High + rgba 读回，终渲交付、跨机器确定；fast 为硬件编码预览档（优先 NVENC High cq 7，其次 AMF High cqp qp 12），不可用或小画幅时退回 pro' },
-    encoder: { type: 'string', default: 'auto', choices: ENCODER_CHOICES, arg: '<名字>', describe: '编码器（默认 auto：跟随 --mode；可显式指定 x264、nvenc 或 amf。显式硬件编码器缺卡时不回退，由 FFmpeg 报错）' },
+    encoder: { type: 'string', default: 'auto', choices: CHUNK_ENCODER_CHOICES, arg: '<名字>', describe: '编码器（默认 auto 跟随 --mode，显式硬件编码器缺卡时不回退。batch 支持 x264、nvenc、amf）' },
     'pix-fmt': { type: 'string', choices: ['rgba', 'yuv420p'], arg: '<格式>', describe: '读回与管道像素格式（不写则跟随 --mode：pro 为 rgba，与合入前相同；fast 为 yuv420p，GPU 侧打包免 CPU swscale）' },
     'no-cache': { type: 'boolean', describe: '禁用作品 stateKey(f) 帧复用缓存（强制逐帧重渲，便于与默认缓存做逐字节对拍；不影响守护进程作品池）' },
     'frame-hashes': { type: 'string', default: 'auto', choices: ['auto', 'on', 'off'], arg: '<模式>', describe: '逐帧 sha256（默认 auto：--json 时 on，人读模式 off；on 总是计算，off 返回 frameHashes=null）' },
@@ -590,4 +592,13 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
   }
 }
 
-if (isMain(import.meta.url)) runCli(command);
+if (isMain(import.meta.url)) {
+  if (process.argv[2] === 'pool-ipc') {
+    const { runPoolIpc } = await import('./pool-ipc.mjs');
+    try { await runPoolIpc(); }
+    catch (error) {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 1;
+    }
+  } else runCli(command);
+}
