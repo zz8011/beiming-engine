@@ -39,16 +39,19 @@ export const UNIT_LEGS = [
   leg('tests-rest-b', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film', 'ci', 'engine', 'beiming-api', 'offscreen'] }),
 ];
 
-// Run 49090693069：ci 独占 240s，其余域合计约 90s。快照测试独立后 ci 内可并行。
+// Run 49094980266：ci 独占 251s（pre-push-snapshot 244s + pre-push-policy 203s 同机争抢），其余 13 域合计 103s。
+// 将 ci 按 splitCi 二分为 unit-node24-a/b（各 ~140s），其余 13 域留在 unit-node24-c（~132s），三路均衡收口。
 export const UNIT24_LEGS = [
-  leg('unit-node24-a', { only: ['ci'] }),
-  leg('unit-node24-b', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'] }),
+  leg('unit-node24-a', { only: ['ci'], shard: 'a', shard_domain: 'ci' }),
+  leg('unit-node24-b', { only: ['ci'], shard: 'b', shard_domain: 'ci' }),
+  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes'] }),
 ];
 
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
 // render（Node 24，软件渲染）：按实测耗时降序排列（LPT scheduling 置顶最慢分片，消灭尾部排队）；
 // 原 smoke 拆为独立并行的 golden（--only golden --golden-jobs 4）与 smoke（--only a,c,b,b-render,d-render,beiming --parallel 2），
-// 其余 10 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域（audio 按 splitAudioPy 均衡拆分为 tests-audio-a/b，tests-audio-a 捎带 audio:node；
+// 其余 11 路只跑依赖浏览器或 FFmpeg 的媒体/渲染测试域（beiming 拆为 a/b/c 三路，b/c 留在带 cc 的托管 ubuntu-24.04；
+// audio 按 splitAudioPy 均衡拆分为 tests-audio-a/b，tests-audio-a 捎带 audio:node，含 cc 依赖的 test_cli_signal_state.py 锁定在托管 tests-audio-b；
 // 原 tests-rest 336s 按 LPT 均衡拆为 tests-rest-a [film,offscreen,style ~166s] 与 tests-rest-b [--skip 兜底 ~170s，保留 fetch-depth: 0]，均留在免费托管 ubuntu-24.04），纯单测域在 unit-node24。
 export const RENDER_LEGS = [
   leg('golden', { always: true, setup_browser: true }),   // tests/ci/smoke-render.mjs --only golden --golden-jobs 4（只改测试文件时不跑）
@@ -58,27 +61,29 @@ export const RENDER_LEGS = [
   leg('tests-engine-b', { only: ['engine'], shard: 'b', shard_domain: 'engine', ...HEAVY }),
   leg('tests-render-env', { only: ['render', 'env'], ...HEAVY }),
   leg('tests-beiming-b', { only: ['beiming'], shard: 'b', shard_domain: 'beiming', ...HEAVY }),
+  leg('tests-beiming-c', { only: ['beiming'], shard: 'c', shard_domain: 'beiming', ...HEAVY }),
   leg('tests-rest-a', { only: ['film', 'offscreen', 'style'], ...HEAVY }),
-  leg('tests-rest-b', { skip: ['beiming', 'beiming-api', 'audio', 'engine', 'qa', 'render', 'env', ...UNIT24_LEGS.flatMap(l => l.domains), 'film', 'offscreen', 'style'], ...HEAVY }),
+  leg('tests-rest-b', { skip: ['beiming', 'beiming-api', 'audio', 'engine', 'qa', 'render', 'env', ...new Set(UNIT24_LEGS.flatMap(l => l.domains)), 'film', 'offscreen', 'style'], ...HEAVY }),
   leg('tests-audio-a', { only: ['audio'], shard: 'a', shard_domain: 'audio', ...HEAVY }),
   leg('tests-audio-b', { only: ['audio'], extra_args: '--kind python', shard: 'b', shard_domain: 'audio', ...HEAVY }),
   leg('tests-beiming-api', { only: ['beiming-api'], ...HEAVY }),
 ];
 
-// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 12 路走隔离自托管容器；
-// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时全量计划占用五槽；收窄计划保留原路由，避免独立模块改动新增自托管任务。
+// render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 13 路走隔离自托管容器；
+// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时仅将 4 路无 cc 依赖且吃浏览器/FFmpeg 预装缓存的作业路由到自托管容器，
+// 其余 9 路（含带 cc 依赖的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b）留在免费托管 ubuntu-24.04，实现混合并发零降质。
 export const RENDER_HOSTED_RUNS_ON = 'ubuntu-24.04';
 export const RENDER_ISOLATED_RUNS_ON = Object.freeze(['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
-export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a', 'tests-beiming-b']);
+export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
 const HYBRID_ISOLATED_SET = new Set(RENDER_HYBRID_ISOLATED_PARTS);
 
-export function renderRunsOn(part, mode = 'false', full = true) {
+export function renderRunsOn(part, mode = 'false') {
   if (mode === 'true') return [...RENDER_ISOLATED_RUNS_ON];
-  if (mode === 'hybrid' && HYBRID_ISOLATED_SET.has(part) && (full || part !== 'tests-beiming-b')) return [...RENDER_ISOLATED_RUNS_ON];
+  if (mode === 'hybrid' && HYBRID_ISOLATED_SET.has(part)) return [...RENDER_ISOLATED_RUNS_ON];
   return RENDER_HOSTED_RUNS_ON;
 }
 
-// Windows 实测（49090693069）：慢路先入队。--skip 兜底独立保留完整历史和字体。
+// Windows 实测（49094980266）：慢路先入队。--skip 兜底独立保留完整历史和字体。
 const winLeg = (part, opts = {}) => leg(part, { needs_python: true, ...opts });
 export const WINDOWS_LEGS = [
   winLeg('core', { always: true }),
@@ -86,45 +91,77 @@ export const WINDOWS_LEGS = [
   ...['a', 'b'].map(shard => winLeg(`tests-rest-${shard}`, { only: ['ci'], shard, shard_domain: 'ci' })),
   ...['a', 'b'].map(shard => winLeg(`tests-beiming-${shard}`, { only: ['beiming'], shard, shard_domain: 'beiming' })),
   winLeg('tests-offscreen', { only: ['offscreen'], needs_python: false }),
-  // 按域 LPT：109+49+30+6 vs 72+59+42+12+6（秒）。
-  winLeg('tests-core-media-a', { only: ['engine', 'film', 'comp', 'site'] }),
-  winLeg('tests-core-media-b', { only: ['env', 'c-style', 'cli', 'render', 'style'] }),
+  // Run 49094980266 实测配平：120.0+54.2+28.9+13.6+9.0+5.6=231.3s vs 103.7+85.1+39.4=228.2s。
+  winLeg('tests-core-media-a', { only: ['engine', 'cli', 'comp', 'render', 'style', 'site'] }),
+  winLeg('tests-core-media-b', { only: ['env', 'c-style', 'film'] }),
   winLeg('tests-api-prod', { only: ['beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
   winLeg('tests-other', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'beiming-api', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'ci'] }),
   winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer'] }),
 ];
 
-// Windows unittest 的 Ran ... in ...s（49090693069 与 49089820062 平均，取整）。
+// Windows unittest 的 Ran ... in ...s（Run 49094980266 实测，取整；串行文件按实际墙钟计）。
 export const AUDIO_PY_HEAVY_WEIGHTS = Object.freeze({
-  'test_audio_stream.py': 419,
-  'test_audio_vo_stream.py': 194,
-  'test_audio_cuecheck.py': 146,
-  'test_audio_beiming.py': 133,
-  'test_route_templates_real_first.py': 132,
-  'test_audio_qa.py': 89,
-  'test_audio_bne.py': 54,
-  'test_check.py': 45,
-  'test_audio_editorial.py': 42,
-  'test_music_gen_suno.py': 40,
-  'test_timeline.py': 35,
-  'test_sync_kernel.py': 35,
-  'test_audio_foundry.py': 34,
-  'test_music_gen.py': 30,
-  'test_cold_start_sfx.py': 28,
-  'test_audio_voice.py': 21,
-  'test_scissors_vocab_masking.py': 18,
-  'test_verify_provenance.py': 18,
-  'test_audio_director.py': 17,
-  'test_composer.py': 15,
-  'test_sfx_vocab.py': 10,
-  'test_audio_spotting.py': 8,
+  'test_audio_stream.py': 380,
+  'test_audio_beiming.py': 156,
+  'test_audio_vo_stream.py': 132,
+  'test_audio_cuecheck.py': 130,
+  'test_route_templates_real_first.py': 113,
+  'test_audio_qa.py': 86,
+  'test_check.py': 51,
+  'test_timeline.py': 44,
+  'test_audio_bne.py': 42,
+  'test_fetch_sfx.py': 39,
+  'test_audio_editorial.py': 34,
+  'test_audio_foundry.py': 31,
+  'test_composer.py': 31,
+  'test_sync_kernel.py': 27,
+  'test_audio_voice.py': 22,
+  'test_shearing_cut.py': 21,
+  'test_cold_start_sfx.py': 18,
+  'test_sfx_vocab.py': 15,
+  'test_cli_signal_state.py': 15,
+  'test_scissors_vocab_masking.py': 14,
+  'test_audio_director.py': 13,
+  'test_audio_spotting.py': 11,
+  'test_audio_procedural.py': 9,
+  'test_sfx_library.py': 9,
+  'test_verify_provenance.py': 8,
+  'test_audio_erb_foley.py': 6,
+  'test_audio.py': 6,
+  'test_sfx_judge_hf.py': 6,
+  'test_audio_erb.py': 5,
+  'test_music_gen_suno.py': 5,
+  'test_sfx_judge_l3.py': 4,
+  'test_music_gen.py': 4,
+  'test_sfx_judge.py': 2,
 });
 export const audioWeight = file => AUDIO_PY_HEAVY_WEIGHTS[file.split('/').at(-1)] ?? 1;
 
-function splitLpt(files, weightOf, parts, cap = Infinity) {
+// 需要 Linux 动态链接器与 cc 的音频 Python 测试：render 矩阵中 tests-audio-a 走无 cc 的自托管容器，
+// 此名单中的文件必须固定留在带 cc 的托管分片 tests-audio-b，避免权重微调导致条件跳过。
+export const AUDIO_PY_CC_REQUIRED = Object.freeze(['tests/audio/test_cli_signal_state.py']);
+// Windows 上独占 >350s 的音频 Python 重文件（Run 49094980266 实测 379.6s）：在 Windows 上独占 a 片（免并发争抢且不降 BLAS 线程数），其余文件按 LPT 均分到 b/c。
+export const WINDOWS_AUDIO_PY_ISOLATED = Object.freeze(['tests/audio/test_audio_stream.py']);
+
+function splitLpt(files, weightOf, parts, cap = Infinity, pinned = null) {
   const bins = parts.map(part => ({ part, files: [], load: 0 }));
+  const byPart = Object.fromEntries(bins.map(b => [b.part, b]));
+  const pinnedSet = new Set();
+  if (pinned) {
+    const fileSet = new Set(files);
+    for (const [part, list] of Object.entries(pinned)) {
+      const bin = byPart[part];
+      if (!bin) continue;
+      for (const f of [...list].sort()) {
+        if (!fileSet.has(f) || pinnedSet.has(f)) continue;
+        pinnedSet.add(f);
+        bin.files.push(f);
+        bin.load += weightOf(f);
+      }
+    }
+  }
   const compare = (a, b) => a.load - b.load || a.files.length - b.files.length;
-  for (const file of [...files].sort().sort((a, b) => weightOf(b) - weightOf(a))) {
+  for (const file of [...files].filter(f => !pinnedSet.has(f)).sort().sort((a, b) => weightOf(b) - weightOf(a))) {
     const bin = bins.filter(b => b.files.length < cap).sort(compare)[0];
     bin.files.push(file);
     bin.load += weightOf(file);
@@ -133,19 +170,33 @@ function splitLpt(files, weightOf, parts, cap = Infinity) {
 }
 
 export function splitAudioPy(files, parts = ['a', 'b']) {
-  return splitLpt(files, audioWeight, parts, Math.ceil(files.length / parts.length));
+  const pinned = parts.includes('b') ? { b: AUDIO_PY_CC_REQUIRED } : null;
+  return splitLpt(files, audioWeight, parts, Math.ceil(files.length / parts.length), pinned);
 }
 
 // Windows spec 日志按测试文件/目录累计。observe 的串行探针单独就要 120s，须与 jobs、sources 分开。
 const WIN_BEIMING = { jobs: 135, kernel: 128, observe: 127, sources: 112, cards: 90, verify: 35, calib: 5, infer: 2, comp: 2, host: 1 };
-const WIN_CI = {
-  'pre-push-policy': 209, 'pre-push-snapshot': 214, 'run-tests': 55, workflows: 20,
-  shards: 10, 'smoke-render': 10, 'check-all': 8, 'ci-filter': 7, 'ci-plan': 6, 'conformance-filter': 6,
+// ci 域按单文件实测耗时均衡二分（Windows tests-rest-a/b 与 Linux unit-node24-a/b 共用）：确保 pre-push-snapshot 与 pre-push-policy 拆到不同片。
+const CI_SHARD_WEIGHTS = {
+  'pre-push-snapshot': 244, 'pre-push-policy': 203, 'run-tests': 58, workflows: 15,
+  shards: 12, 'smoke-render': 9, 'ci-plan': 7, 'checkout-mirror': 6, 'check-all': 3, 'ci-filter': 2,
 };
+export function splitCi(files, parts = ['a', 'b']) {
+  return splitLpt(files, f => CI_SHARD_WEIGHTS[f.split('/').at(-1).replace(/\.test\.mjs$/, '')] ?? 1, parts);
+}
 export function splitWindows(domain, files) {
   const parts = WINDOWS_LEGS.filter(l => l.shard_domain === domain).map(l => l.shard);
-  if (domain === 'audio') return splitAudioPy(files, parts);
-  if (domain === 'ci') return splitLpt(files, f => WIN_CI[f.split('/').at(-1).replace(/\.test\.mjs$/, '')] ?? 1, parts);
+  if (domain === 'audio') {
+    const isolatedSet = new Set(WINDOWS_AUDIO_PY_ISOLATED);
+    const isolated = [...files].filter(f => isolatedSet.has(f)).sort();
+    const rest = [...files].filter(f => !isolatedSet.has(f));
+    if (isolated.length && rest.length && parts.length >= 2) {
+      const restParts = parts.slice(1);
+      return { [parts[0]]: isolated, ...splitLpt(rest, audioWeight, restParts, Math.ceil(rest.length / restParts.length)) };
+    }
+    return splitLpt(files, audioWeight, parts, Math.ceil(files.length / parts.length));
+  }
+  if (domain === 'ci') return splitCi(files, parts);
   if (domain !== 'beiming') throw new Error(`不支持的 Windows 分片域 ${domain}`);
   const dir = f => f.split('/')[1];
   const groups = splitLpt(new Set(files.map(dir)), d => WIN_BEIMING[d] ?? 1, parts);
@@ -172,14 +223,26 @@ export function splitEngine(files) {
   return out;
 }
 
-// beiming 域分片：按一级子目录分两片。BEIMING_WEIGHT 是 main 一次实跑里各目录的串行耗时之和（秒，Node 组并发约 3 路）：
-// a 片 694 秒（最长单文件 m1a-cards 324 秒是它的墙钟下限）、b 片 724 秒（含串行名单的 6 个文件 77 秒），两片墙钟都在 5 到 6 分钟。
-// 没列到的新目录落 b，不会漏；shards.test.mjs 用这份耗时核平衡，出现没登记的目录会红：挪目录、记下耗时后再改这里。
-export const BEIMING_WEIGHT = { cards: 613.2, comp: 279.1, sources: 274.1, jobs: 97.1, calib: 81.0, kernel: 26.7, verify: 21.0, observe: 18.8, host: 6.2, infer: 1.1 };
-export const BEIMING_SPLIT = { a: ['cards', 'calib'] };
-export const beimingHalf = file => (BEIMING_SPLIT.a.includes(file.split('/')[1]) ? 'a' : 'b');
+// beiming 域分片：按一级子目录分三片（a / b / c）。BEIMING_WEIGHT 是 Run 49094980266 实测各目录有效墙钟贡献（串行 + 并发/3.5，秒）：
+// a 片（cards + calib，另捎带 qa 50s → 约 131s，无 cc 依赖可走自托管）、b 片（observe + comp + kernel + verify + infer → 约 151s，托管 ubuntu-24.04）、
+// c 片（sources + jobs + host 及未登记新目录兜底 → 约 143s，托管 ubuntu-24.04，覆盖需 cc 编译器的 beiming/jobs/safety.test.mjs）。
+// shards.test.mjs 用这份耗时核平衡，出现没登记的目录会红：挪目录、记下耗时后再改这里。
+export const BEIMING_PARTS = Object.freeze(['a', 'b', 'c']);
+export const BEIMING_QA_WEIGHT = 50.3;
+export const BEIMING_WEIGHT = { cards: 75.0, calib: 6.0, observe: 124.8, comp: 13.4, kernel: 7.9, verify: 4.7, infer: 0.4, sources: 72.0, jobs: 67.1, host: 3.9 };
+export const BEIMING_SPLIT = Object.freeze({
+  a: ['cards', 'calib'],
+  b: ['observe', 'comp', 'kernel', 'verify', 'infer'],
+});
+export const BEIMING_CC_REQUIRED = Object.freeze(['beiming/jobs/safety.test.mjs']);
+export const beimingHalf = file => {
+  const dir = file.split('/')[1];
+  if (BEIMING_SPLIT.a.includes(dir)) return 'a';
+  if (BEIMING_SPLIT.b.includes(dir)) return 'b';
+  return 'c';
+};
 export function splitBeiming(files) {
-  const out = { a: [], b: [] };
+  const out = { a: [], b: [], c: [] };
   for (const f of files) out[beimingHalf(f)].push(f);
   return out;
 }
@@ -189,7 +252,7 @@ export function splitBeiming(files) {
 // ci-plan.test.mjs 按仓库真实的引用图核对：出现新的「被别的域读的测试文件」就红
 export const DISCOVERED_TEST_RE = /(?:^|\/)(?:[^/]*\.test\.(?:mjs|js|cjs)|test_[^/]*\.py)$/i;
 export const TEST_ALWAYS_FULL_RE = /selftest\.test\.mjs$/i;
-export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs'];
+export const TESTS_READ_BY_OTHERS = ['beiming/api/api.test.mjs', 'beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
 
 // 目录扫描根（readdirSync directory scan）：beiming/kernel/conformance/scan.mjs 的 renderSourceFiles() 按目录遍历这 4 个根（含子目录）下的 .js / .mjs，
 // beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里没有从这两个
@@ -280,7 +343,7 @@ export const ROUTABLE = {
   'beiming/jobs/': { domains: BEIMING_CORE_DOMAINS, golden: false, smoke: false },
   'beiming/calib/': { domains: ['beiming', 'beiming-bench', 'ci'], golden: false, smoke: false },
   'beiming/infer/': { domains: ['beiming'], halves: ['b'], golden: false, smoke: false },
-  'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], halves: ['b'], golden: false, smoke: false },
+  'beiming/bench/': { domains: ['beiming', 'beiming-api', 'beiming-bench', 'ci', 'cli', 'offscreen', 'tools'], halves: ['b', 'c'], golden: false, smoke: false },
   // （render：tests/render/forma-glb.test.mjs 引用 asset.forma 卡）
   'beiming/cards/': { domains: [...BEIMING_CORE_DOMAINS, 'render'].sort(), golden: false, smoke: false },
   // （engine：tests/engine/toon-core-parity.test.mjs 拿核心底盘的 toon.mjs 与 engine/shade/toon.js 对）
@@ -290,9 +353,9 @@ export const ROUTABLE = {
   'tools/offscreen/': { domains: ['ci', 'offscreen'], golden: false, smoke: false },
   'tools/policy/': { domains: ['engine', 'tools'], golden: false, smoke: false },
   'tools/release/': { domains: ['ci', 'tools'], golden: false, smoke: false },
-  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'native'].sort(), halves: ['b'], golden: true, smoke: true },
-  'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native'].sort(), halves: ['b'], golden: false, smoke: true },
-  'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b'], golden: false, smoke: true },
+  'routes/a-webgl/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'native'].sort(), halves: ['b', 'c'], golden: true, smoke: true },
+  'routes/b-native/': { domains: [...ROUTE_COMMON_DOMAINS, 'native'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
+  'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false, smoke: true },
   'tools/repo-check/rules/agent/': { domains: ['agent-layer', 'c-style', 'env', 'golden', 'governance', 'native', 'production', 'style'], golden: false, smoke: false },
 };
@@ -330,7 +393,7 @@ export function planCi({ full = false, domains = [], halves = null, testOnly = f
     : ((needGolden || l.part !== 'golden') && (needSmoke || l.part !== 'smoke'))));
   const render = !full && skipRender && !pickedRender.length ? RENDER_LEGS : pickedRender;
   if (!(unit.length && render.length && windows.length)) return planCi({ full: true, renderRunner: mode });
-  const renderWithRunner = render.map(l => ({ ...l, runs_on: renderRunsOn(l.part, mode, full) }));
+  const renderWithRunner = render.map(l => ({ ...l, runs_on: renderRunsOn(l.part, mode) }));
   return {
     full, test_only: testOnly, need_golden: full ? true : (!testOnly && needGolden), need_smoke: full ? true : (!testOnly && needSmoke),
     unit24: matrixOf(UNIT24_LEGS), unit24_gate: UNIT24_LEGS.map(l => l.part).join('\n'),

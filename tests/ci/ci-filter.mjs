@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DIR_SCAN_ALWAYS_DOMAINS, DISCOVERED_TEST_RE, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, beimingHalf, domainOf } from './shards.mjs';
+import { BEIMING_PARTS, DIR_SCAN_ALWAYS_DOMAINS, DISCOVERED_TEST_RE, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, beimingHalf, domainOf } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
 
 export { DISCOVERED_TEST_RE };
@@ -338,7 +338,7 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
           // 否则 Fail-Closed 回落到所属区域的目录级保守上界（防止 planCi 因 render 为空而误反弹成 12 路全量）。
           const probe = planCi({
             domains: [...fDomains],
-            halves: fHalves.size === 1 ? [...fHalves] : null,
+            halves: fHalves.size > 0 && fHalves.size < BEIMING_PARTS.length ? [...fHalves].sort() : null,
             testOnly: false,
             needGolden: fileNeedGolden,
             needSmoke: fileNeedSmoke,
@@ -353,19 +353,19 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
       }
       if (!narrowed) {
         spec.domains.forEach(d => domains.add(d));
-        if (spec.domains.includes('beiming')) (spec.halves ?? ['a', 'b']).forEach(h => halves.add(h));
+        if (spec.domains.includes('beiming')) (spec.halves ?? BEIMING_PARTS).forEach(h => halves.add(h));
       }
-      // 目录扫描根（shards.mjs 的 DIR_SCAN_ALWAYS_DOMAINS）：按目录读它的测试不在静态图里，收窄与否都强制保留 alwaysDomains 的域与 beiming 两片
+      // 目录扫描根（shards.mjs 的 DIR_SCAN_ALWAYS_DOMAINS）：按目录读它的测试不在静态图里，收窄与否都强制保留 alwaysDomains 的域与 beiming 全部分片
       for (const [root, always] of Object.entries(DIR_SCAN_ALWAYS_DOMAINS)) {
         if (!p.startsWith(root)) continue;
         always.forEach(d => domains.add(d));
-        if (always.includes('beiming')) ['a', 'b'].forEach(h => halves.add(h));
+        if (always.includes('beiming')) BEIMING_PARTS.forEach(h => halves.add(h));
       }
       if (fileNeedGolden) needGolden = true;
       if (fileNeedSmoke) needSmoke = true;
     } else return null;
   }
-  return { domains: [...domains].sort(), halves: halves.size === 1 ? [...halves] : null, testOnly, needGolden, needSmoke, fileTia: usedFileTia };
+  return { domains: [...domains].sort(), halves: halves.size > 0 && halves.size < BEIMING_PARTS.length ? [...halves].sort() : null, testOnly, needGolden, needSmoke, fileTia: usedFileTia };
 }
 
 const FULL_PLAN = planCi({ full: true });

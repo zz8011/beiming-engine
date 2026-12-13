@@ -1,9 +1,9 @@
 // 检查路由表对测试域和分片的覆盖，定位漏登记 tools 域的区域。
-import { ROUTABLE, beimingHalf, domainOf } from './shards.mjs';
+import { BEIMING_PARTS, ROUTABLE, beimingHalf, domainOf } from './shards.mjs';
 
 export function routeCoversTest(spec, file) {
   const domain = domainOf(file);
-  return spec.domains.includes(domain) && (domain !== 'beiming' || (spec.halves ?? ['a', 'b']).includes(beimingHalf(file)));
+  return spec.domains.includes(domain) && (domain !== 'beiming' || (spec.halves ?? BEIMING_PARTS).includes(beimingHalf(file)));
 }
 
 /**
