@@ -61,6 +61,9 @@
 
 | 文档 | 讲什么 |
 |---|---|
+| [从零搭建到出第一部片](SETUP.md) | 面向新手的七步上手指南：装环境、体检、新建作品、按路线准备、出片验收与接入 MCP |
+| [常见问题](FAQ.md) | 安装、体检、显卡、四条路线常见坑与提交合规报错的排查与解法 |
+| [参与贡献](../CONTRIBUTING.md) | 搭环境、必过检查、提交与 PR 规矩、只读禁区与行为准则 |
 | [能力与边界自查 tools/capabilities.mjs](../tools/capabilities.mjs) | `npm run capabilities`：离线输出本机真实可用能力、明确边界与 MCP 入口（机器读加 `-- --json`，本机回环服务探测加 `-- --probe-loopback`） |
 | [运行环境](ENVIRONMENT.md) | 三平台安装（含 PowerShell 写法）、doctor 与 setup、版本要求、环境变量总表、镜像与离线、存储分层 |
 | [在 RTX 工作站上渲染](RTX工作站.md) | 装环境、让 WebGL 用上独显、渲染器与环境变量对照、从控制机远程出片（[tools/remote](../tools/remote/README.md)） |
