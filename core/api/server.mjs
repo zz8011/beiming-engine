@@ -16,7 +16,7 @@ import { createCompiledIndex, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
-import { authorizeRequest, isAutomatedActor, rebaseDisjointOps, revConflict, safeDecodeURIComponent, serveJailedFile } from './server-helpers.mjs';
+import { authorizeRequest, isAutomatedActor, rebaseDisjointOps, revConflict, safeDecodeURIComponent, serveJailedFile, toFilmIr } from './server-helpers.mjs';
 
 // 兼容再导出：既有调用方从 server.mjs 取用纯函数变基。
 export { rebaseDisjointOps } from './server-helpers.mjs';
@@ -27,7 +27,7 @@ const DEFAULT_WORKBENCH_DIR = fileURLToPath(new URL('./workbench', import.meta.u
 // 没有装入实现的试渲与 run 动作必须明确失败：占位成功会让调用方以为已经出了画面或成片。
 const unwired = (what, optName, at) => attachEnvelope(new CoreError({
   code: 'ENV_BACKEND_MISSING', path: at, received: null, expected: `启动控制面时传入 ${optName}`,
-  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。本仓库目前按目录出片的入口是 npm run film -- build films/<名字>。`,
+  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。带渲染的入口是 node beiming/api/render-cli.mjs mcp connect；按目录出片的入口是 npm run film -- build films/<名字>。`,
 }));
 
 async function readJsonBody(req, res, limit) {
@@ -139,10 +139,11 @@ export function createV4ControlPlane(opts = {}) {
   }
 
   function compileWorkspace(doc) {
-    try { return { plan: compileVerb(doc, { backendRegistry: opts.backends }) }; }
+    try { return { plan: compileVerb(toFilmIr(doc), { backendRegistry: opts.backends }) }; }
     catch (error) { return { plan: null, error: wrapCoreError(error, '/spec', '合法可编译的影片 spec').toJSON() }; }
   }
 
+  const filmDirOf = (filmId) => (dataDir ? path.join(dataDir, 'films', filmId) : null); // 作品模块与成品都在这里
   const requireFilm = async (filmId) => {
     if (films.has(filmId)) return films.get(filmId);
     if (dataDir && /^[A-Za-z0-9_-]{1,64}$/.test(filmId)) {
@@ -299,7 +300,7 @@ export function createV4ControlPlane(opts = {}) {
       const ops = Array.isArray(body.ops) ? body.ops : [];
       const rev = film.rev;
       const previewDoc = ops.length ? applyPatchTransaction(film.doc, ops).doc : film.doc;
-      const rendered = await opts.probeRenderer({ filmId, shotId, channel: body.channel ?? 'beauty', frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal });
+      const rendered = await opts.probeRenderer({ filmId, filmDir: filmDirOf(filmId), shotId, channel: body.channel ?? 'beauty', frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal });
       film.ledger.probes += 1;
       return {
         format: 'probe/0.1', ok: true, overlayId: body.overlayId ?? `ovl_${randomBytes(3).toString('hex')}`,
@@ -362,6 +363,7 @@ export function createV4ControlPlane(opts = {}) {
     await runPolicyHook({ verb: 'run', action, filmId, body }, principal);
     const film = await requireFilm(filmId);
     if (typeof opts.runHandler !== 'function') throw unwired(`run 动作「${action}」`, 'runHandler', '/action');
+    if (opts.runActions?.includes(action) === false) throw attachEnvelope(new CoreError({ code: 'ENV_BACKEND_MISSING', path: '/action', received: action, expected: `已接通的动作：${opts.runActions.join('、')}`, message: `run 动作「${action}」还没有接到实现，不会产出任何结果；目前接通的只有 ${opts.runActions.join('、')}。` }));
     const jobId = `j_${randomBytes(4).toString('hex')}`;
     const job = { id: jobId, filmId, action, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
     const controller = new AbortController();
@@ -373,7 +375,7 @@ export function createV4ControlPlane(opts = {}) {
       try {
         await emitEvent(filmId, 'job.state', { jobId, action, status: 'running' });
         if (controller.signal.aborted) return response();
-        const output = await opts.runHandler({ filmId, film, jobId, action, body, signal: controller.signal });
+        const output = await opts.runHandler({ filmId, film, filmDir: filmDirOf(filmId), jobId, action, body, signal: controller.signal });
         if (controller.signal.aborted) return response();
         job.status = 'succeeded';
         job.result = output;

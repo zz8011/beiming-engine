@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createV4ControlPlane, createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
 import { estimateTokens, MAX_APPROVAL_FILE_BYTES } from './errors-helper.mjs';
+import { toFilmIr } from './server-helpers.mjs';
 
 // 多数用例验的是控制面契约（修订号、单飞、鉴权透传），不验渲染：递最小的假实现进去。
 const FAKE_RENDER = Object.freeze({
@@ -1480,6 +1481,34 @@ test('历史 op 的 move.from / rename.to 含数值段同样 409 Fail-Closed；�
 
   for (const r of [fromHistory, toHistory]) assert.deepEqual([r.ok, r.status, r.code], [false, 409, 'CONFLICT_REV']);
   for (const r of [idHistory, outside]) assert.deepEqual([r.ok, r.rebased], [true, true]);
+});
+
+test('装入的实现只声明了部分动作时，其余动作在建作业之前返回 503；声明了的照常跑并拿到影片目录', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-actions-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const seen = [];
+  const plane = createV4ControlPlane({
+    dataDir, runActions: ['render'],
+    runHandler: async ({ action, filmDir }) => { seen.push(['run', filmDir]); return { ok: true, action }; },
+    probeRenderer: async ({ filmDir }) => { seen.push(['probe', filmDir]); return { width: 16, height: 9 }; },
+  });
+  await plane.compileOpen({ id: 'f_actions' });
+  await assert.rejects(plane.runAction('f_actions', { action: 'verify' }), (err) => err.code === 'ENV_BACKEND_MISSING' && err.httpStatus === 503 && /目前接通的只有 render/.test(err.message));
+  assert.equal(plane.jobs.size, 0);
+  assert.equal((await plane.runAction('f_actions', { action: 'render' })).status, 'succeeded');
+  await plane.probe('f_actions', {});
+  const filmDir = path.join(dataDir, 'films', 'f_actions');
+  assert.deepEqual(seen, [['run', filmDir], ['probe', filmDir]]);
+  assert.deepEqual((await plane.inspectFilm('f_actions', { kind: 'ledger' })).ledger, { probes: 1, commits: 0, runs: 1 });
+});
+
+test('影片文档转 FilmIR：空 cards 去掉后可编译，带内容的卡片明确拒绝', () => {
+  const shot = { id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb' };
+  const doc = { irVersion: '1.0', shots: [{ ...shot, cards: [] }, shot] };
+  assert.deepEqual(toFilmIr(doc), { irVersion: '1.0', shots: [shot, shot] });
+  assert.equal(toFilmIr(doc).shots[1], shot, '没有 cards 的镜头原样返回');
+  for (const passthrough of [null, 'x', {}, { shots: 'x' }]) assert.equal(toFilmIr(passthrough), passthrough);
+  assert.throws(() => toFilmIr({ shots: [shot, { ...shot, id: 's02', cards: [{ use: 'camera.orbit@1' }] }] }), (err) => err.code === 'CAPABILITY_UNSUPPORTED' && err.path === '/shots/1/cards' && /镜头 s02 带了卡片/.test(err.message));
 });
 
 test('没有装入渲染实现时，HTTP 的 /probe 与 /run 返回 503 ENV_BACKEND_MISSING，不建作业、不记账', async (t) => {

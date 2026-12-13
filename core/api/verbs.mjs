@@ -61,7 +61,12 @@ export async function preview(planOrSpec, opts = {}) {
     if (!Number.isSafeInteger(count) || count < 1 || count > total) {
       throw invalid('frames 必须是片长内的正整数', '/frames', count);
     }
-    const frames = Array.from({ length: count }, (_, i) => (count === 1 ? 0 : Math.round((i * (total - 1)) / (count - 1))));
+    // opts.at：点名要哪几帧（试渲单帧用）；不给就按 count 在全片均匀取。
+    if (opts.at !== undefined && !(Array.isArray(opts.at) && opts.at.length > 0 && opts.at.every((f) => Number.isSafeInteger(f) && f >= 0 && f < total))) {
+      throw invalid(`at 必须是片长 [0, ${total}) 内的整数帧号组成的非空数组`, '/at', opts.at);
+    }
+    const frames = opts.at ? [...new Set(opts.at)].sort((x, y) => x - y)
+      : Array.from({ length: count }, (_, i) => (count === 1 ? 0 : Math.round((i * (total - 1)) / (count - 1))));
     const scale = opts.scale ?? 0.25;
     if (!Number.isFinite(scale) || scale <= 0 || scale > 1) {
       throw invalid('scale 必须在 (0,1] 内', '/scale', scale);

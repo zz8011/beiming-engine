@@ -15,6 +15,21 @@ export const MIME_BY_EXT = Object.freeze({
   '.exr': 'application/octet-stream',
 });
 
+/** 八动词的影片文档 → FilmIR：空的 cards 去掉；带内容的卡片目前没有后端执行，明确拒绝，不出一张和文档对不上的图。 */
+export function toFilmIr(doc) {
+  if (!plainRecord(doc) || !Array.isArray(doc.shots)) return doc;
+  return {
+    ...doc,
+    shots: doc.shots.map((shot, i) => {
+      if (!plainRecord(shot) || !Object.hasOwn(shot, 'cards')) return shot;
+      const { cards, ...rest } = shot;
+      if (Array.isArray(cards) && cards.length === 0) return rest;
+      const message = `镜头 ${shot.id ?? i} 带了卡片，目前的后端只按 module 出帧、不执行卡片：把画面写进作品模块，并清空这个镜头的 cards`;
+      throw attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: `/shots/${i}/cards`, received: Array.isArray(cards) ? cards.map((c) => c?.use ?? null) : cards, expected: message, message }));
+    }),
+  };
+}
+
 export const normPath = (p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
 export const pathsOverlap = (a, b) => {
   const x = normPath(a), y = normPath(b);

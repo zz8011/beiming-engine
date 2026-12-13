@@ -1,0 +1,122 @@
+// 八动词渲染装配的测试：作品模块路径限定、没接通的动作、以及（有显卡和 ffmpeg 时）经 MCP 与经命令行真出片的逐帧对比。
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createV4McpServer } from '../../core/api/mcp.mjs';
+import { probeOffscreenGpu } from '../../core/backends/webgpu/host.mjs';
+import { decodePng } from '../../beiming/observe/sheet.mjs';
+import { resolveFilmModule } from '../../beiming/api/film-module.mjs';
+import { createV4Runtime } from '../../beiming/api/render-runtime.mjs';
+
+const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { windowsHide: true }).error?.code !== 'ENOENT';
+const ENTRY = fileURLToPath(new URL('../../beiming/api/render-cli.mjs', import.meta.url));
+const MODULE = `export async function build({ THREE, width, height, renderer }) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x10233f);
+  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 50);
+  camera.position.set(0, 0, 4);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), new THREE.MeshBasicNodeMaterial({ color: 0xff7a1a }));
+  scene.add(mesh);
+  return { render(f) { mesh.rotation.set(f * 0.11, f * 0.17, 0); renderer.render(scene, camera); } };
+}
+`;
+const SHOT = { id: 's01', in: 0, out: 12, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb' };
+const SPEC = { irVersion: '1.0', seed: 0, output: { size: [320, 180], fps: '24/1', frames: 12 }, shots: [SHOT] };
+
+async function workspace(t) {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-runtime-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const mcp = createV4McpServer({ dataDir, ...createV4Runtime() });
+  let id = 0;
+  const call = async (name, args) => JSON.parse((await mcp.handleMessage({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } })).result.content[0].text);
+  // 八动词的影片文档带 cards 字段（工作台会写空数组），这里照样带上。
+  const opened = await call('compile', { op: 'open', id: 'demo', spec: { ...SPEC, shots: [{ ...SHOT, cards: [] }] } });
+  assert.equal(opened.rev, 1, JSON.stringify(opened));
+  return { dataDir, filmDir: path.join(dataDir, 'films', 'demo'), mcp, call };
+}
+
+const listFiles = async (dir) => (await fs.readdir(dir, { recursive: true })).sort();
+
+test('作品模块只能在影片目录之内：越界、符号链接逃逸、缺文件都拒绝', async (t) => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-module-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const filmDir = path.join(base, 'films', 'demo');
+  await fs.mkdir(filmDir, { recursive: true });
+  await fs.writeFile(path.join(filmDir, 's01.mjs'), 'export const v = 1;\n');
+  await fs.writeFile(path.join(base, 'outside.mjs'), 'export const v = 0;\n');
+
+  const first = await resolveFilmModule(filmDir, 's01.mjs');
+  assert.match(first, /^file:.*\/s01\.mjs\?v=[0-9a-f]{16}$/);
+  await fs.writeFile(path.join(filmDir, 's01.mjs'), 'export const v = 2;\n');
+  assert.notEqual(await resolveFilmModule(filmDir, 's01.mjs'), first, '文件内容变了，地址上的版本号要跟着变');
+
+  const refused = { code: 'INVALID_ARGUMENT' };
+  await assert.rejects(resolveFilmModule(filmDir, '../../outside.mjs'), refused);
+  await assert.rejects(resolveFilmModule(filmDir, path.join(base, 'outside.mjs')), refused);
+  await assert.rejects(resolveFilmModule(filmDir, '.'), refused);
+  await assert.rejects(resolveFilmModule(null, 's01.mjs'), refused);
+  await assert.rejects(resolveFilmModule(filmDir, 'nope.mjs'), (err) => err.code === 'INVALID_ARGUMENT' && /films\/demo\//.test(err.message));
+  const linked = await fs.symlink(path.join(base, 'outside.mjs'), path.join(filmDir, 'link.mjs')).then(() => true, () => false);
+  if (linked) await assert.rejects(resolveFilmModule(filmDir, 'link.mjs'), refused); // Windows 无权限建符号链接时这一条不测
+});
+
+test('没放作品模块时试渲与出片明确报错并指出该放哪；没接通的动作在建作业之前拒绝', async (t) => {
+  const { filmDir, mcp, call } = await workspace(t);
+  const probe = await call('probe', { filmId: 'demo', shotId: 's01' });
+  assert.equal(probe.error.code, 'INVALID_ARGUMENT');
+  assert.match(probe.error.message, /films\/demo\//);
+  const render = await call('run', { filmId: 'demo', action: 'render' });
+  assert.equal(render.error.code, 'INVALID_ARGUMENT');
+  for (const action of ['verify', 'deliver', 'review', 'delegate', 'fabricate', 'audio-resolve', 'harvest']) {
+    const body = await call('run', { filmId: 'demo', action });
+    assert.equal(body.error.code, 'ENV_BACKEND_MISSING', action);
+    assert.match(body.error.message, /目前接通的只有 render/);
+  }
+  const jobs = [...mcp.controlPlane.jobs.values()];
+  assert.deepEqual(jobs.map((job) => [job.action, job.status]), [['render', 'failed']], '只有真去渲的那一次留下作业记录');
+  assert.deepEqual((await call('inspect', { filmId: 'demo', kind: 'ledger' })).ledger, { probes: 0, commits: 0, runs: 1 });
+  assert.deepEqual(await listFiles(filmDir), ['events.ndjson', 'film.json'], '失败的出片不留成品目录');
+});
+
+test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令行直接出片一致', async (t) => {
+  const gpu = await probeOffscreenGpu();
+  if (!gpu.available) return t.skip(`Dawn WebGPU 不可用：${gpu.reason}`);
+  if (!hasFfmpeg) return t.skip('缺少 ffmpeg');
+  const { dataDir, filmDir, call } = await workspace(t);
+  await fs.writeFile(path.join(filmDir, 's01.mjs'), MODULE);
+
+  const before = await listFiles(filmDir);
+  const probe = await call('probe', { filmId: 'demo', shotId: 's01', frame: 6, maxWidth: 160 });
+  assert.equal(probe.ok, true, JSON.stringify(probe.error));
+  assert.deepEqual([probe.preview.width, probe.preview.height, probe.preview.flat], [160, 90, false]);
+  const png = decodePng(Buffer.from(probe.preview.dataUrl.split(',')[1], 'base64'));
+  assert.deepEqual([png.width, png.height], [160, 90]);
+  const odd = await call('probe', { filmId: 'demo', shotId: 's01', frame: 0, maxWidth: 333 });
+  assert.deepEqual([odd.preview.width, odd.preview.height], [320, 180], '请求比原片宽时不放大');
+  const narrow = await call('probe', { filmId: 'demo', shotId: 's01', frame: 0, maxWidth: 101 });
+  assert.deepEqual([narrow.preview.width, narrow.preview.height], [100, 56], '宽取不超过请求的偶数，高按比例');
+  assert.equal((await call('probe', { filmId: 'demo', shotId: 's01', frame: 12 })).error.code, 'INVALID_ARGUMENT', '帧号超出镜头范围');
+  assert.deepEqual(await listFiles(filmDir), before, '试渲不写盘');
+  assert.equal((await call('compile', { op: 'read', filmId: 'demo' })).rev, 1, '试渲不涨版本号');
+
+  const run = await call('run', { filmId: 'demo', action: 'render' });
+  assert.equal(run.status, 'succeeded', JSON.stringify(run.error));
+  const artifacts = path.join(filmDir, 'artifacts', run.jobId);
+  const { frames } = JSON.parse(await fs.readFile(path.join(artifacts, 'frames.json'), 'utf8'));
+  assert.equal(frames.length, 12);
+  assert.equal(new Set(frames).size, 12, '方块在转，每一帧都不同');
+  assert.equal((await fs.readFile(path.join(artifacts, 'master.mp4'))).subarray(4, 8).toString('latin1'), 'ftyp');
+  assert.equal(run.result.master, `/v1/films/demo/artifacts/${run.jobId}/master.mp4`);
+  assert.equal((await call('job', { jobId: run.jobId })).job.status, 'succeeded');
+
+  // 同一份文档不经八动词、直接走命令行出片：逐帧哈希必须一样（也顺带证明两次渲染结果稳定）。
+  await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify(SPEC));
+  const cli = spawnSync(process.execPath, [ENTRY, 'render', '--input', path.join(filmDir, 'spec.json'), '--out', path.join(dataDir, 'cli.mp4'), '--json'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+  assert.deepEqual(JSON.parse(cli.stdout).frames.map((frame) => frame.sha256), frames);
+});

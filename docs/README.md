@@ -43,6 +43,7 @@
 |---|---|
 | [核心引擎重构规范](specs/2026-12-06-core-refactor-spec.md) | 5 层严格 DAG 架构（`core/foundation/` → `kernel` → `backends` → `comp`/`jobs` → `api`）、`FilmIR v1`、三大通用插件 SPI 与同构 5 动词接口 |
 | [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK、HTTP 与 5 工具 stdio MCP（`node core/api/cli.mjs mcp`） |
+| [带渲染的八动词入口](../beiming/api/RENDER.md) | 八动词 MCP 的试渲与出片真出画面：`node beiming/api/render-cli.mjs mcp v4`，出一部片的四步和目前没接通的部分 |
 | [Agent 参考手册](AGENT_REFERENCE.md) | 面向 agent 的全量指令优先级、四条路线入口、创作闸门、多代理围栏与权利边界参考 |
 | [core-render 拆仓边界](architecture/core-render-split-boundary.md) | Rust `beiming-core-path`（`core-render`）独立拆分仓的 `Cargo.toml`、源码零 `unwrap` 与集成门禁契约 |
 | [新系统根目录 beiming/](../beiming/README.md) | 12 个一级组件总览、与 `core/` 5 层 DAG 的兼容边界、三条依赖规则与 `guard.mjs` 守门说明 |

@@ -1,0 +1,2 @@
+- 八动词控制面接上真渲染：新增带渲染的入口 `node beiming/api/render-cli.mjs`（`mcp v4`、`mcp connect` 与五动词命令行），`probe` 返回真实的一帧 PNG（宽不超过 `maxWidth`，不写盘），`run` 的 `render` 动作出逐帧哈希和 MP4 成片，落在数据目录的 `films/<片号>/artifacts/<作业号>/`。作品模块放在 `films/<片号>/` 里，路径不能指到这个目录之外。用法见 `beiming/api/RENDER.md`。
+- `run` 的其余七个动作在这个入口下仍返回 `ENV_BACKEND_MISSING`，并且不再留下作业记录；镜头带内容的 `cards` 返回 `CAPABILITY_UNSUPPORTED`，空的 `cards` 不再让影片文档编译失败。

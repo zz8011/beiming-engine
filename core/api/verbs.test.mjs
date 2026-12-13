@@ -147,6 +147,16 @@ test('P1-2 默认后端注册表不含假 page 软渲桩，未注入后端时 pr
   });
 });
 
+test('preview 的 at 点名取帧：去重并按帧号排序；越界、空数组、非整数拒绝', async () => {
+  const compiled = compile(spec());
+  const total = compiled.plan.output.frames;
+  const result = await preview(compiled.plan, { at: [total - 1, 1, 1], scale: 0.5, backendRegistry: testRegistry() });
+  assert.deepEqual(result.frames.map((f) => f.frame), [1, total - 1]);
+  for (const at of [[], [total], [-1], [0.5], 3]) {
+    await assert.rejects(() => preview(compiled.plan, { at, backendRegistry: testRegistry() }), { code: 'INVALID_ARGUMENT' }, JSON.stringify(at));
+  }
+});
+
 test('preview 4 帧 <= 1s + P2-5 重算 previewLockHash / baseLockHash', async () => {
   const compiled = compile(spec());
   const result = await preview(compiled.plan, { frames: 4, scale: 0.5, backendRegistry: testRegistry() });

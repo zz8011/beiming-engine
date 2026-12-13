@@ -1,0 +1,74 @@
+// 八动词控制面的渲染装配：把 core 的出片流水线和 WebGPU 后端接到 createV4ControlPlane 留好的传入位
+// （backends / runHandler / runActions / probeRenderer）。放在 beiming/ 而不在 core/：作品模块要按路径加载，
+// 架构守卫不许 core 做这种动态 import。
+// SPDX-License-Identifier: MIT
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { attachEnvelope, invalid } from '../../core/api/errors-helper.mjs';
+import { toFilmIr } from '../../core/api/server-helpers.mjs';
+import { compile, preview, render } from '../../core/api/verbs.mjs';
+import { createRenderBackend } from '../../core/backends/index.mjs';
+import { CoreError } from '../../core/kernel/errors.mjs';
+import { createRenderBackendRegistry } from '../../core/kernel/spi.mjs';
+import { encodePng } from '../observe/sheet.mjs';
+import { loadFilmModule, resolveFilmModule } from './film-module.mjs';
+
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+const unsupported = (message, at, received) => attachEnvelope(new CoreError({ code: 'CAPABILITY_UNSUPPORTED', path: at, received, expected: message, message }));
+
+// builtins: false —— 只登记真能出帧的后端；文档点了别的后端在编译时就报没有登记，不留一调就缺宿主的占位。
+export const filmBackends = (filmDir) => createRenderBackendRegistry({
+  builtins: false,
+  backends: [createRenderBackend({ id: 'beiming-webgpu', loadModule: (modulePath) => loadFilmModule(filmDir, modulePath) })],
+});
+
+async function prepare(doc, filmDir) {
+  const backends = filmBackends(filmDir);
+  const { plan } = compile(toFilmIr(doc), { backends });
+  // 先把每个镜头的模块找齐再开显卡：缺文件、越界路径在这里就报，不等渲到一半。
+  for (const shot of plan.shots) await resolveFilmModule(filmDir, shot.module);
+  return { plan, backends };
+}
+
+/** run 的实现。目前只接通 render（见 RUN_ACTIONS），控制面按它在建作业之前拒掉别的动作。 */
+export async function runHandler({ filmId, film, filmDir, jobId, signal }) {
+  const { plan, backends } = await prepare(film.doc, filmDir);
+  const dir = path.join(filmDir, 'artifacts', jobId);
+  await fs.mkdir(dir, { recursive: true });
+  const result = await render(plan, { backends, out: path.join(dir, 'master.mp4'), signal });
+  const hashes = result.frames.map((frame) => frame.sha256);
+  await fs.writeFile(path.join(dir, 'frames.json'), `${JSON.stringify({ lockHash: plan.lockHash, frames: hashes })}\n`);
+  const url = (name) => `/v1/films/${filmId}/artifacts/${jobId}/${name}`;
+  return {
+    ok: true, action: 'render', lockHash: plan.lockHash, size: plan.output.size, fps: plan.output.fps,
+    frames: hashes.length, frameDigest: sha256(hashes.join('\n')), master: url('master.mp4'), frameHashes: url('frames.json'),
+  };
+}
+export const RUN_ACTIONS = Object.freeze(['render']);
+
+/** 试渲：真渲一帧，按 maxWidth 等比缩小，PNG 直接放在返回里（不写盘）。 */
+export async function probeRenderer({ filmDir, shotId, channel = 'beauty', frame = 0, maxWidth = 960, doc, signal }) {
+  if (channel !== 'beauty') throw unsupported('试渲目前只接通了 beauty（成片画面）通道', '/channel', channel);
+  const { plan, backends } = await prepare(doc, filmDir);
+  const shot = plan.shots.find((s) => s.id === shotId);
+  if (!shot) throw invalid(`这部片里的镜头：${plan.shots.map((s) => s.id).join('、')}`, '/shotId', shotId);
+  if (!Number.isSafeInteger(frame) || frame < shot.in || frame >= shot.out) throw invalid(`整片帧号，镜头 ${shotId} 占 [${shot.in}, ${shot.out})`, '/frame', frame);
+  if (!Number.isFinite(maxWidth) || maxWidth < 2) throw invalid('maxWidth 至少为 2', '/maxWidth', maxWidth);
+  // 目标宽取不超过 maxWidth 的偶数（编码要求偶数边长），高按比例。
+  const targetWidth = Math.max(2, 2 * Math.floor(Math.min(maxWidth, plan.output.size[0]) / 2));
+  const { frames: [shotFrame] } = await preview(plan, { backends, at: [frame], scale: targetWidth / plan.output.size[0], signal });
+  const { width, height, pixels, format } = shotFrame;
+  if (format !== 'rgba8') throw unsupported('试渲目前只出 8 位 sRGB 画面（镜头 colorRef 用 srgb）', '/colorRef', format);
+  const rgb = Buffer.alloc(width * height * 3);
+  let flat = true;
+  for (let i = 0, o = 0; i < pixels.length; i += 4, o += 3) {
+    rgb[o] = pixels[i]; rgb[o + 1] = pixels[i + 1]; rgb[o + 2] = pixels[i + 2];
+    if (flat && (pixels[i] !== pixels[0] || pixels[i + 1] !== pixels[1] || pixels[i + 2] !== pixels[2])) flat = false;
+  }
+  // flat：整张图一个颜色。作品模块没画东西、相机对着空处时就是这样，调用方可以直接据此判空。
+  return { format: 'png', width, height, channel, shotId, frame, sha256: shotFrame.sha256, flat, dataUrl: `data:image/png;base64,${encodePng({ width, height, rgb }).toString('base64')}` };
+}
+
+/** 递给 createV4ControlPlane / createV4McpServer / runMcpConnect({ serverOpts }) 的传入项。 */
+export const createV4Runtime = () => ({ backends: filmBackends(null), runHandler, runActions: RUN_ACTIONS, probeRenderer });
