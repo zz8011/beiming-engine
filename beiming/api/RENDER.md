@@ -7,6 +7,8 @@ beiming mcp connect                                               # 八个工具
 node beiming/api/render-cli.mjs render --input <影片文档.json> --out <成片.mp4> --json   # 不经八动词直接出片，逐帧结果相同
 ```
 
+命令行直接出片时，作品模块相对影片文档所在的目录找（把文档和模块放在同一个目录）；文档和八动词用的是同一份，带着空的 `cards` 也可以。
+
 出一部片的步骤：
 
 1. `compile`（`op: open`）交一份影片文档建工作区。镜头的 `backend` 写 `beiming-webgpu`，`module` 写作品模块的文件名。

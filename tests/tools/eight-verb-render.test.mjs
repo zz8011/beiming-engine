@@ -143,7 +143,8 @@ test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令
   }
 
   // 同一份文档不经八动词、直接走命令行出片：逐帧哈希必须一样（也顺带证明两次渲染结果稳定）。
-  await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify(SPEC));
+  // 文档原样带着八动词那边的空 cards：两个入口收的是同一份文档。
+  await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify({ ...SPEC, shots: [{ ...SHOT, cards: [] }] }));
   const cli = spawnSync(process.execPath, [ENTRY, 'render', '--input', path.join(filmDir, 'spec.json'), '--out', path.join(dataDir, 'cli.mp4'), '--json'], { encoding: 'utf8', windowsHide: true });
   assert.equal(cli.status, 0, cli.stderr || cli.stdout);
   assert.deepEqual(JSON.parse(cli.stdout).frames.map((frame) => frame.sha256), frames);

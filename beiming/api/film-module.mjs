@@ -16,7 +16,7 @@ export async function resolveFilmModule(filmDir, modulePath) {
   let real;
   try { real = await fs.realpath(path.resolve(root, String(modulePath))); } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
-    throw invalid(`作品模块 ${modulePath} 放在数据目录下的 films/${path.basename(root)}/ 里（现在没有这个文件；它要导出 build(ctx)，返回带 render(f) 的对象）`, modulePath);
+    throw invalid(`作品模块 ${modulePath} 放在数据目录下的 films/${path.basename(root)}/ 里（命令行直接出片时是影片文档所在的目录；现在没有这个文件；它要导出 build(ctx)，返回带 render(f) 的对象）`, modulePath);
   }
   const rel = path.relative(root, real);
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw invalid('影片目录之内的相对路径（不能用 .. 或符号链接指到外面）', modulePath);

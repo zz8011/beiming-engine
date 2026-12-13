@@ -8,6 +8,7 @@ import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { CoreError, formatErrorEnvelope } from '../kernel/errors.mjs';
 import { assertPlainObject, exitCodeFor, invalid, newRunId, notFound, wrapCoreError } from './errors-helper.mjs';
 import { wireValue } from './transport.mjs';
+import { toFilmIr } from './server-helpers.mjs';
 
 const HELP = 'beiming <compile|preview|render|inspect|diff|mcp>\n  mcp connect  --data-dir <dir>  --input <file|->  --json  --frames <n>  --scale <n>  --out <file>  --help';
 const verbs = { compile, preview, render, inspect, diff };
@@ -121,7 +122,7 @@ async function invoke(verb, args, input, io = {}) {
   };
   if (verb === 'diff') return diff(body.runA ?? body.a, body.runB ?? body.b);
   if (verb === 'inspect') return inspectJsonBody(body, ioOpts);
-  return verbs[verb](body.spec ?? body.plan ?? body, opts);
+  return verbs[verb](toFilmIr(body.spec ?? body.plan ?? body), opts); // 和八动词收同一份文档：空的 cards 放行，带内容的同样拒绝
 }
 
 export async function runCli(argv, io = {}) {
