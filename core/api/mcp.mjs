@@ -106,8 +106,9 @@ async function dispatchRemoteHttp(apiUrl, apiToken, baseTimeoutMs, name, args, p
   if (name === 'index') {
     if (args.op === 'router') return req('GET', '/v1/capabilities?view=router');
     if (args.op === 'get' || (args.id && !args.q && !args.query)) {
+      if (typeof args.id !== 'string' || !args.id) throw invalid('条目 ID；index 的 get 必须提供 id（先用 search 查，取命中的 id）', '/arguments/id', args.id ?? null);
       const qs = Array.isArray(args.sections) ? `?sections=${enc(args.sections.join(','))}` : '';
-      return req('GET', `/v1/index/item/${enc(args.id ?? '')}${qs}`);
+      return req('GET', `/v1/index/item/${enc(args.id)}${qs}`);
     }
     return req('POST', '/v1/index/search', args);
   }

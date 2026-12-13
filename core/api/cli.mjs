@@ -143,7 +143,7 @@ export async function runCli(argv, io = {}) {
       return 0;
     }
     if (!verb) {
-      if (args.json) throw invalid('缺少子命令（compile|preview|render|inspect|diff|mcp）', '/verb', null);
+      if (args.json) throw invalid(`缺少子命令（compile|preview|render|inspect|diff${io.direct ? '' : '|mcp'}）`, '/verb', null);
       output.write(`${io.direct ? HELP_DIRECT : HELP}\n`);
       return 2;
     }

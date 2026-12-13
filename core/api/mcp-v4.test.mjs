@@ -450,6 +450,17 @@ test('EXP-PR117-P2-1: 远程 inspect 缺 filmId 立即 INVALID_ARGUMENT，绝不
   assert.deepEqual(seen, ['POST /v1/films/f_ok/observe'], '合法 filmId 照常转发');
 });
 
+// 进程内路径带数据目录时，缺 filmId 以前会把 undefined 拼进路径、抛成 INTERNAL_BUG。
+test('进程内带数据目录：probe / run 缺 filmId 是找不到影片，不是内部错', async (t) => {
+  const { dir } = await tmpDir(t, 'beiming-inproc-nofilm-');
+  const mcp = createV4McpServer({ dataDir: dir });
+  for (const [i, [name, args]] of [['probe', {}], ['run', { action: 'render' }]].entries()) {
+    const env = JSON.parse((await mcp.handleMessage(frame('tools/call', i + 1, { name, arguments: args }))).result.content[0].text);
+    assert.equal(env.ok, false);
+    assert.notEqual(env.error.code, 'INTERNAL_BUG', `${name} 缺 filmId 不能是内部错`);
+  }
+});
+
 // 实跑验收发现：probe {} 回的是「未知路由 POST /v1/films//probe」，diff {op:compare} 把 compare 当成了影片 ID。同类一起拦。
 test('远程 probe / run / diff / job 缺编号立即 INVALID_ARGUMENT 并说明缺什么，绝不拼出空 ID 路由', async (t) => {
   const seen = [];
@@ -472,6 +483,7 @@ test('远程 probe / run / diff / job 缺编号立即 INVALID_ARGUMENT 并说明
     assert.match(env.error.message, /必须提供 jobId/);
     assert.equal(env.error.path, '/arguments/jobId');
   }
+  assert.equal(refused(await call(mcp, 15, 'index', { op: 'get' }), 'INVALID_ARGUMENT').error.path, '/arguments/id');
   assert.deepEqual(seen, [], '缺编号时不得发出任何 HTTP 请求');
   await call(mcp, 20, 'probe', { filmId: 'f_ok' });
   await call(mcp, 21, 'diff', { runA: 'r1', runB: 'r2' });
