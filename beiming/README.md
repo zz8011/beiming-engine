@@ -20,7 +20,7 @@
 ## 三条依赖规则
 
 1. `kernel` 不依赖任何帧源和渲染库。
-2. 新旧目录之间禁止互相引用。[依赖检查](kernel/guard.mjs)已清空所有旧目录放行白名单，默认与拆仓模式均零豁免拦截。
+2. 新旧目录之间默认禁止互相引用：[依赖检查](kernel/guard.mjs)仅按决定 A 放行旧目录静态引用 `core/foundation/`、`core/verify/`、`core/backends/webgpu/` 三个叶子目录（及受审静态边界）；`core/` 与 `beiming/` 不得引用旧目录，默认与拆仓模式均零豁免拦截。
 3. 跨组件只通过契约说话。要别的组件改东西，提变更单，不直接改。
 
 CI 执行 `node beiming/kernel/guard.mjs`。拆仓验收用 `node beiming/kernel/guard.mjs --standalone`，逐条报告仍需迁移的引用。
