@@ -17,7 +17,7 @@ export async function createHud({ W, H, K }, query = new globalThis.URLSearchPar
   const theme = query.get('theme') || 'neutral';
   const layout = { x: +(query.get('tx') || 0.088), y: +(query.get('ty') || 0.43) };
   const timings = { titleA: [9, 9.27], titleB: [9.3, 9.6], subIn: 9.45, subFull: 9.72 };
-  const key = time => Math.min(time, timings.subFull + shiftOf('C'));
+  const key = time => Math.min(time, timings.subFull + 0.1 + shiftOf('C'));
   const cache = !hidden && rasterCache(32 * 1024 ** 2);
   const configure = () => {
     setHUDTheme(theme);

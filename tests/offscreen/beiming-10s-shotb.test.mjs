@@ -96,6 +96,32 @@ test('五份 WOFF2 注册实际字族与字重，HUD、片名与字幕按原片�
   checkNode();
 });
 
+test('字幕淡入后仍在移动，HUD 缓存正逆序渲染第 234、239 帧逐字节一致', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
+  const view = { W: 854, H: 480, K: 480 / film.height };
+  const shot = { hudState: { nav: [] } };
+  async function render(frames) {
+    const { draw, overlayCache } = await createHud(view, undefined, shot);
+    const ctx = canvas.createCanvas(view.W, view.H).getContext('2d');
+    return frames.map(frame => {
+      const time = frame / fps;
+      const cached = overlayCache?.get(time);
+      if (cached) return cached;
+      ctx.clearRect(0, 0, view.W, view.H);
+      draw(ctx, time, shot);
+      const pixels = Buffer.from(ctx.getImageData(0, 0, view.W, view.H).data);
+      overlayCache?.set(time, pixels);
+      return pixels;
+    });
+  }
+  const [early, late] = await render([234, 239]);
+  const [lateFirst, earlySecond] = await render([239, 234]);
+  assert.ok(!early.equals(late), '480p 下字幕基线在两帧间跨过像素取整边界');
+  assert.ok(early.equals(earlySecond), '第 234 帧受渲染顺序影响');
+  assert.ok(late.equals(lateFirst), '第 239 帧受渲染顺序影响');
+});
+
 test('镜头表逐帧匹配原片，每次切镜重置局部帧号', async context => {
   if (!await canvasOrSkip(context)) return;
   assert.deepEqual(supportedShots, ['A', 'B', 'C']);
