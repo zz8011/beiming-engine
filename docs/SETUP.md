@@ -56,7 +56,7 @@ npm link                 # 注册本地 beiming 命令（不执行 link 也可�
 beiming setup            # Linux 若缺浏览器系统库，改用 beiming setup --with-deps
 ```
 
-`beiming setup` 会自动完成：核对 npm 锁文件、安装锁定版本的 `chromium-headless-shell`、在仓库内创建 Python 3.12 虚拟环境 `.venv` 并按哈希锁同步全部依赖、启用 `.githooks`。
+`beiming setup` 会自动完成：核对 npm 锁文件、安装锁定版本的 `chromium-headless-shell`、在仓库内创建 Python 3.12 虚拟环境 `.venv` 并按哈希锁同步全部依赖、启用 `.githooks`。这一步要联网（下载浏览器、Python 3.12 和依赖），没有网络时做不了；只经 `beiming mcp connect` 用八个工具试渲和出片不需要 Python。
 
 > 不要手动执行 `npx playwright install` 或在系统 Python 里直接 `pip install -r requirements.txt`；原因见 [docs/FAQ.md](FAQ.md)。
 
@@ -72,7 +72,7 @@ beiming capabilities
 - `beiming doctor` 为只读体检。退出码为 `0` 表示就绪；退出码为 `3` 时照终端末尾「按顺序执行」列出的修复命令处理后重跑。
 - 只需检查某一条路线时，可加 `--route a|b|c|d`（如 `beiming doctor --route c`）。
 - 报问题附环境信息时，用 `beiming doctor --json` 获取机器可读报告。
-- `beiming capabilities` 列出当前机器实际可用的路线、渲染后端与工具能力。
+- `beiming capabilities` 列出当前机器上哪些渲染后端可用、哪些要另外接，以及能做和不能做的事。
 
 ---
 

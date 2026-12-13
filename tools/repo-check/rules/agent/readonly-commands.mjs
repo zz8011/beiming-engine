@@ -5,7 +5,7 @@ import { finding, readCommitted, repoFiles } from './_shared.mjs';
 
 const ZONE = /^\.(?:claude|githooks)\//;
 const TEXT = /\.(?:md|mjs|cjs|js|json|sh)$|^\.githooks\/[^./]+$/;
-const USE = /npm run ([a-z][a-z0-9:_-]*)/g;
+const USE = /npm run (?:-s |--silent )?([a-z][a-z0-9:_-]*)/g;
 
 export default {
   id: 'agent.readonly-commands',

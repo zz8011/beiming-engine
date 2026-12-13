@@ -4,6 +4,6 @@
   - 声音：`npm run audio:build` / `audio:qa` / `audio:voice` / `audio:music` / `audio:sfx` → `beiming audio build` / `qa` / `voice` / `music` / `sfx`
   - A 路线字体与底板：`npm run fonts:fetch` / `fonts:subset` → `beiming fonts fetch` / `subset`；`npm run plates:check` / `plates:bleed` / `plates:uv-plan` → `beiming plates check` / `bleed` / `uv-plan`
   - B 路线：`npm run b:preflight` / `b:render` / `b:prepare` / `b:runtime` / `b:build-runtime` → `beiming b preflight` / `render` / `prepare` / `runtime` / `build-runtime`
-  - C 路线：`npm run c:styles` / `c:setup` / `c:runtime` → `beiming c styles` / `setup` / `runtime`；`npm run c:events`、`npm run c:build` 是早就停用的旧入口，改用 `beiming film build`
+  - C 路线：`npm run c:styles` / `c:setup` / `c:runtime` → `beiming c styles` / `setup` / `runtime`；`npm run c:build` 是早就停用的旧入口，改用 `beiming film build`；`npm run c:events`（导出声画事件表）是出片流程里的一步，`beiming film build` 会自己做，单独要用时写 `node engine/render/events.mjs <影片目录>`
   - 其余 `npm run` 命令（测试、仓库检查、评测、案例库、作品站等开发和维护用的）不变。
 - 新增仓库检查 `agent.readonly-commands`：只读区（`.claude/`、`.githooks/`）里还写着的 `npm run <脚本>`，`package.json` 里必须留着；要删脚本，先由有权限的人把只读区改成新写法。

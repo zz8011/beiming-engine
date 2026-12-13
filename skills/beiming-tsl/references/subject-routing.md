@@ -68,7 +68,7 @@
 
 ## plates-composite　底板与多图层合成
 
-`engine/offscreen/tsl/plates.js`：`await createPlates({ THREE, TSL })` → `{ loadPlates, loadPlatesAsync, loadTextureAsync, plateMat, plate, plateCopy, tileRepeat, canvasLayer, cropPlate, cutoutPlane, glowSprite }`。面片都是 1×1 单位平面，摆位交给 `engine/stage/camera.js` 的 placeOnScreen；全部不描边（`userData.outline = false`）、不吃雾。`plate` 直通 alpha；`cropPlate(map, rect, { soft, flip, tint })` 椭圆软边裁片；`cutoutPlane` 彩色层 + 只写深度的遮罩层（更远的透明底板 order 要小于 `order - 0.5`）；`glowSprite(color, { amt, core, squash })` 加色辉光；`canvasLayer(w, h)` Node 用 @napi-rs/canvas、浏览器用原生 canvas。贴图 sRGB、flipY、mip + 三线性 + 各向异性 8。底板清单 `assets/plates/plates.json`；工具 `beiming plates check` / `plates:bleed`。
+`engine/offscreen/tsl/plates.js`：`await createPlates({ THREE, TSL })` → `{ loadPlates, loadPlatesAsync, loadTextureAsync, plateMat, plate, plateCopy, tileRepeat, canvasLayer, cropPlate, cutoutPlane, glowSprite }`。面片都是 1×1 单位平面，摆位交给 `engine/stage/camera.js` 的 placeOnScreen；全部不描边（`userData.outline = false`）、不吃雾。`plate` 直通 alpha；`cropPlate(map, rect, { soft, flip, tint })` 椭圆软边裁片；`cutoutPlane` 彩色层 + 只写深度的遮罩层（更远的透明底板 order 要小于 `order - 0.5`）；`glowSprite(color, { amt, core, squash })` 加色辉光；`canvasLayer(w, h)` Node 用 @napi-rs/canvas、浏览器用原生 canvas。贴图 sRGB、flipY、mip + 三线性 + 各向异性 8。底板清单 `assets/plates/plates.json`；工具 `beiming plates check` / `beiming plates bleed`。
 
 ## debug-views　诊断调试视图
 
