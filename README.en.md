@@ -168,6 +168,8 @@ Without `--yes`, `beiming mcp setup <tool>` only prints the command it would run
 { "mcpServers": { "beiming": { "command": "beiming", "args": ["mcp", "connect"] } } }
 ```
 
+The plugin ships two public skills: [making a film](skills/beiming-film/SKILL.md) and [3D modeling](skills/beiming-model/SKILL.md).
+
 ### 4. Rebuild *Beiming*, Preview Locally & Restore Archived Cases
 
 ```sh

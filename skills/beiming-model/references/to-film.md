@@ -1,0 +1,33 @@
+# 模型怎么进短片
+
+典型链路：建模导出水密 `.glb` → 多视角绘制贴图 → 放进作品出片（或同步给 Blender / Unreal）。做片的完整流程见 beiming-film 技能。
+
+## 1. 导出
+
+`export({ path: "/绝对路径/道具.glb", scene: true })`。`.glb` 会换算成米，带上 `mat(…)` 给的材质。要贴图的模型需要贴图坐标：用 `inspect({ topic: "uv" })` 查展 UV 的写法，导出前加上。
+
+## 2. 贴图（可选）
+
+```sh
+beiming paint 道具.glb --backend procedural            # 在本机给带贴图坐标的模型逐视角出图、投到贴图上
+beiming qa projection --projection <输出目录>/projection.json   # 投射质检
+```
+
+在作品里做、可能花钱时走「先算账、人批准、再动手」：
+
+```sh
+beiming film paint-plan films/<名字> 道具.glb --budget-usd <美元>    # 只读：出计划和估价，给用户看
+# 用户亲口批准后才记审批单（--quote 是用户原话，agent 不能自批）：
+beiming film paint-approve films/<名字> <计划号> --max-spend-usd <美元> --quote "<原话>" --source "<出处>"
+beiming film paint-act films/<名字> <计划号>                        # 后台执行，用 beiming film job-status --wait 等结果
+```
+
+## 3. 放进作品
+
+- **B 路线（原生，最直接）**：作品 `film.json` 的 `native.models` 里加一条 `{ "to": "道具.glb", "from": "<模型路径>" }`，再 `beiming b prepare films/<名字>` 把模型准备进作品，`film.tsx` 里按名字引用，`beiming film build films/<名字>` 出片。
+- **A、C、D 路线**：目前没有现成的模型导入步骤，也没有作品示范过加载外部 `.glb`。要用外部模型时优先选 B；确实要在 A、C 里用，就在作品自己的场景代码里用 three.js 的加载器读作品目录里的 `.glb`，先 `beiming film stills` 确认画面对了再出整片，并告诉用户这是新做法。
+- **给 DCC 软件**：`beiming dcc sync --help` 看怎么写出 Blender / Unreal 的导入包。
+
+## 4. 验
+
+出片后看机器质检（`qa/report.json`）和联系表；模型在画面里穿模、比例不对，回到建模改参数重导，不在作品里手改网格。

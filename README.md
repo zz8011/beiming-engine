@@ -168,6 +168,8 @@ node packages/forma/bin/beiming-forma-mcp.mjs                                   
 { "mcpServers": { "beiming": { "command": "beiming", "args": ["mcp", "connect"] } } }
 ```
 
+插件带两个公开技能：[做一部片](skills/beiming-film/SKILL.md)和[三维建模](skills/beiming-model/SKILL.md)。
+
 ### 4. 重建《北冥》样片、浏览作品站与还原归档
 
 ```sh

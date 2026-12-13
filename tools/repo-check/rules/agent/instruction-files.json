@@ -27,6 +27,14 @@
       "role": "仓库 skill：声音设计、BYO 实录优先检索、audio.lock 与五段混音闭环"
     },
     {
+      "path": "skills/beiming-film/SKILL.md",
+      "role": "公开 skill：用 beiming 命令或 MCP 八个工具把需求做成一部片（选路线、建作品、出片、质检、返修）"
+    },
+    {
+      "path": "skills/beiming-model/SKILL.md",
+      "role": "公开 skill：用建模包 Forma 的 MCP 建水密三维模型并衔接做片流程"
+    },
+    {
       "path": "skills/beiming-tsl/SKILL.md",
       "role": "仓库 skill：TSL / WebGPU 离屏管线的模块路由、调参与调试手册"
     },

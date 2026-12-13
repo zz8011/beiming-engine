@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "skill": "beiming-film",
+  "internal": false,
+  "packageVersion": "1.0.0",
+  "contractVersion": "contract/4.0",
+  "capabilitiesFormat": "capabilities/1.0",
+  "cases": [
+    {
+      "id": "film-pos-ink-short",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "用北冥给我做一部 20 秒的水墨风动画短片，讲一条鱼化成鸟，要配音效",
+      "reason": "一句话需求做成整部片：选路线（C 水墨风格）、建作品、出片"
+    },
+    {
+      "id": "film-pos-product-pathtrace",
+      "shouldTrigger": true,
+      "locale": "en",
+      "prompt": "Make a 10-second photoreal product teaser of a brushed-metal watch with soft area lights using Beiming",
+      "reason": "整部产品片，应选 D 物理光追路线并走 beiming film 流程"
+    },
+    {
+      "id": "film-pos-qa-rework",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "beiming film build 退出码 4，质检说片名对比度不够、响度 -17 LUFS，帮我返修到通过",
+      "reason": "读机器质检报告并返修作品"
+    },
+    {
+      "id": "film-pos-mcp-only",
+      "shouldTrigger": true,
+      "locale": "zh",
+      "prompt": "我只接了 beiming mcp connect，用那八个工具试渲一帧再出一部短片",
+      "reason": "只用 MCP 八个工具出片"
+    },
+    {
+      "id": "film-neg-tsl-pass",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "在 TSL 离屏管线里加一个高度雾通道并调 ACES 调色",
+      "expectedSkill": "beiming-tsl",
+      "reason": "只改 TSL 离屏着色，归 beiming-tsl"
+    },
+    {
+      "id": "film-neg-forma-part",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "给我建一个带四个安装孔的法兰板，导出 STEP 给工程师",
+      "expectedSkill": "beiming-model",
+      "reason": "只建三维模型，归 beiming-model"
+    },
+    {
+      "id": "film-neg-edit-footage",
+      "shouldTrigger": false,
+      "locale": "zh",
+      "prompt": "把我手机里拍的几段旅行视频剪成一分钟 vlog 配上流行音乐",
+      "expectedSkill": null,
+      "reason": "剪辑现成素材，不是代码渲染出片"
+    },
+    {
+      "id": "film-neg-screenplay",
+      "shouldTrigger": false,
+      "locale": "en",
+      "prompt": "Write a three-act screenplay outline for a sci-fi feature film",
+      "expectedSkill": null,
+      "reason": "只写剧本，不出片"
+    }
+  ]
+}

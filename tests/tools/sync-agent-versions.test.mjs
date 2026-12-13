@@ -131,9 +131,9 @@ test('实仓 --help 与 --check --json 均退出 0 且验证公私技能分离',
 
   const publicSkills = env.data.skills.filter((s) => s.internal === false);
   const internalSkills = env.data.skills.filter((s) => s.internal === true);
-  assert.deepEqual(publicSkills.map((s) => s.name), ['beiming-tsl']);
+  assert.deepEqual(publicSkills.map((s) => s.name), ['beiming-film', 'beiming-model', 'beiming-tsl']);
   assert.deepEqual(internalSkills.map((s) => s.name), ['beiming-film', 'beiming-review', 'sound-design']);
-  assert.equal(env.data.triggerEvals.length, 4);
+  assert.equal(env.data.triggerEvals.length, 6);
   for (const te of env.data.triggerEvals) {
     assert.ok(te.positiveCount >= 3 && te.negativeCount >= 3, `${te.path} 正负例不足`);
   }
