@@ -336,12 +336,13 @@ button { touch-action: manipulation; }
   .wb-form { grid-template-columns: 1fr; }
   .wb-input { height: 30px; }
   .wb-param-row { height: 34px; grid-template-columns: minmax(0, 1fr) 132px; }
-  .wb-btn { height: 34px; }
-  .wb-btn-s { height: 30px; padding: 0 14px; }
-  .wb-thumb { height: 30px; padding: 0 7px; }
+  /* 手指点的：按钮和帧号都不小于 36，主要动作 40 */
+  .wb-btn { height: 40px; }
+  .wb-btn-s { height: 36px; padding: 0 16px; }
+  .wb-thumb { height: 36px; padding: 0 8px; }
   .wb-approval { height: auto; flex-wrap: wrap; padding: 10px 14px; white-space: normal; }
   .wb-approval-what { flex-basis: 100%; flex-wrap: wrap; }
-  .wb-approval .wb-input { flex: 1; width: auto; height: 34px; }
+  .wb-approval .wb-input { flex: 1; width: auto; height: 40px; }
   #surface-events { height: auto; max-height: none; overflow: visible; }
 }
 
