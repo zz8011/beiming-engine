@@ -650,37 +650,53 @@ export async function runPullLeaseWorker({
         await sleep(pollMs, signal); continue;
       }
       idleSince = null;
+      if (typeof lease.leaseId !== 'string') throw new PullLeaseError('usage.bad-argument', 'leaseId 必须是非空字符串。', { status: 400 });
+      decodeSeg(lease.leaseId, 'leaseId');
       const payload = lease.envelope?.payload ?? {}, shardId = assertShardId(payload.shardId || `shard-${pad(payload.from)}-${pad(payload.to)}`);
       const outFile = path.join(scratchDir, `${shardId}-${lease.attempt}.mp4`);
-      const leaseAbort = new AbortController(), onOuterAbort = () => leaseAbort.abort();
+      const hbAbort = new AbortController();
+      const leaseAbort = new AbortController(), onOuterAbort = () => { hbAbort.abort(); leaseAbort.abort(); };
       signal?.addEventListener('abort', onOuterAbort, { once: true });
-      if (signal?.aborted) leaseAbort.abort();
+      if (signal?.aborted) { hbAbort.abort(); leaseAbort.abort(); }
       if (leaseAbort.signal.aborted) {
         signal?.removeEventListener('abort', onOuterAbort);
         break;
       }
+      const claimRtt = Math.max(0, performance.now() - claimStart);
       const maxWallMs = lease.envelope?.maxWallMs;
       const wallBudgetMs = positive(maxWallMs) ? maxWallMs : null;
-      let leaseLost = false, budgetExceeded = false, leaseFinished = false, hbInFlight = false, confirmedDeadline = performance.now() + leaseMs, deadlineTimer = null, budgetTimer = null;
+      let leaseLost = false, budgetExceeded = false, leaseFinished = false, hbInFlight = false, completing = false, confirmedDeadline = performance.now() + leaseMs, deadlineTimer = null, budgetTimer = null;
       const armDeadline = (ms) => {
         if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         if (leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
         confirmedDeadline = performance.now() + ms;
         // 活动租约的本地截止守卫保持引用（不 unref），确保协调器断联后事件循环不早退；finally 中严格 clearTimeout 零泄漏
-        deadlineTimer = setTimeout(() => { if (!leaseFinished && !leaseAbort.signal.aborted) { leaseLost = true; leaseAbort.abort(); } }, Math.max(1, ms));
+        deadlineTimer = setTimeout(() => { if (!leaseFinished && !leaseAbort.signal.aborted) { leaseLost = true; hbAbort.abort(); leaseAbort.abort(); } }, Math.max(1, ms));
       };
-      armDeadline(leaseMs);
+      armDeadline(Math.max(1, leaseMs - claimRtt));
+      const startedAt = Date.now();
+      const renewForBudgetTeardown = () => {
+        if (hbInFlight || leaseFinished || leaseLost || completing || hbAbort.signal.aborted) return;
+        hbInFlight = true;
+        // 执行器收到 abort 后可能还需要一段退出宽限（如子进程 SIGTERM→SIGKILL）；发一次有界续租并兜住同步异常，保护收尾期间不阻断 leaseAbort.abort
+        try {
+          Promise.resolve(client.heartbeat(lease.leaseId, { progress: { shardId, elapsedMs: Date.now() - startedAt, state: 'aborting' }, extendMs: leaseMs, signal: hbAbort.signal }))
+            .catch(() => {})
+            .finally(() => { hbInFlight = false; });
+        } catch {
+          hbInFlight = false;
+        }
+      };
       if (wallBudgetMs !== null) {
         // 不可被心跳续期重置的墙钟预算守卫：触顶时以 timeout.budget 中止执行，finally 中严格 clearTimeout 零泄漏
         budgetTimer = setTimeout(() => {
           if (!leaseFinished && !leaseAbort.signal.aborted) {
             budgetExceeded = true;
+            renewForBudgetTeardown();
             leaseAbort.abort(new PullLeaseError('timeout.budget', `切片 ${shardId} 超过墙钟预算 ${wallBudgetMs}ms，已中止。`, { status: 504 }));
           }
         }, Math.min(wallBudgetMs, 0x7fffffff));
       }
-      const claimRtt = Math.max(0, performance.now() - claimStart);
-      const startedAt = Date.now();
       let hbTimer = null;
       const scheduleHb = (delay) => {
         if (leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
@@ -691,12 +707,13 @@ export async function runPullLeaseWorker({
       async function runHeartbeat() {
         hbTimer = null;
         if (hbInFlight || leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
-        if (performance.now() >= confirmedDeadline) { leaseLost = true; leaseAbort.abort(); return; }
+        if (performance.now() >= confirmedDeadline) { leaseLost = true; hbAbort.abort(); leaseAbort.abort(); return; }
         hbInFlight = true;
         const hbStart = performance.now();
         let succeeded = false;
         try {
-          await client.heartbeat(lease.leaseId, { progress: { shardId, elapsedMs: Date.now() - startedAt, state: 'rendering' }, extendMs: leaseMs, signal: leaseAbort.signal });
+          // 心跳使用独立 hbAbort：预算触顶中止执行器时不得误杀已在途的续租请求，避免收尾期间租约过期导致 /fail 报 409 丢失 timeout.budget
+          await client.heartbeat(lease.leaseId, { progress: { shardId, elapsedMs: Date.now() - startedAt, state: 'rendering' }, extendMs: leaseMs, signal: hbAbort.signal });
           succeeded = true;
           if (leaseFinished || leaseLost || budgetExceeded || leaseAbort.signal.aborted) return;
           armDeadline(Math.max(1, leaseMs - (performance.now() - hbStart)));
@@ -704,9 +721,9 @@ export async function runPullLeaseWorker({
         } catch (err) {
           if (leaseFinished || budgetExceeded || leaseAbort.signal.aborted) return;
           if (err instanceof PullLeaseError && (err.code === 'busy.lease-expired' || err.code === 'auth.policy-denied')) {
-            leaseLost = true; if (err.code === 'auth.policy-denied') quarantined = true; leaseAbort.abort();
+            leaseLost = true; if (err.code === 'auth.policy-denied') quarantined = true; hbAbort.abort(); leaseAbort.abort();
           } else if (performance.now() >= confirmedDeadline) {
-            leaseLost = true; leaseAbort.abort();
+            leaseLost = true; hbAbort.abort(); leaseAbort.abort();
           }
         } finally {
           hbInFlight = false;
@@ -730,6 +747,7 @@ export async function runPullLeaseWorker({
           : await uploadFileHttp({ url: `${client.baseUrl}/farm/v0.1/artifacts/${encodeURIComponent(shardId)}`, authToken, leaseId: lease.leaseId, sha256, filePath: outFile, timeoutMs: uploadTimeoutMs, signal: leaseAbort.signal });
         if (budgetExceeded) throw new PullLeaseError('timeout.budget', `切片 ${shardId} 超过墙钟预算 ${wallBudgetMs}ms，已中止。`, { status: 504 });
         if (leaseLost || leaseAbort.signal.aborted) throw new PullLeaseError('busy.lease-expired', '渲染期间租约已失效。', { status: 409 });
+        completing = true;
         await client.complete(lease.leaseId, { shardIndex: payload.shardIndex, shardId, from: payload.from, to: payload.to, frames: result.frames, seconds: result.seconds, renderFps: result.renderFps, encode: result.encode, adapter: result.adapter ?? null, frameHashes: result.frameHashes ?? null, sha256, artifactUri: uploaded.uri, workerId }, { signal: leaseAbort.signal });
         if (budgetExceeded) throw new PullLeaseError('timeout.budget', `切片 ${shardId} 超过墙钟预算 ${wallBudgetMs}ms，已中止。`, { status: 504 });
         if (leaseLost || leaseAbort.signal.aborted) throw new PullLeaseError('busy.lease-expired', '渲染期间租约已失效。', { status: 409 });
@@ -749,6 +767,7 @@ export async function runPullLeaseWorker({
         if (String(err?.code || '').startsWith('env.') || quarantined || failureLimitReached) break;
       } finally {
         leaseFinished = true;
+        if (budgetExceeded || leaseLost || signal?.aborted) hbAbort.abort();
         if (hbTimer) { clearTimeout(hbTimer); hbTimer = null; }
         if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = null; }

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertWorkerOutcome, buildLocalWorkerArgv, planShards, mergeAndVerify } from '../../tools/offscreen/farm.mjs';
-import { assertShardId, createPullLeaseFarmServer, resolveSafeWorkPath, runPullLeaseWorker, schedulePullLeaseShards } from '../../tools/offscreen/pull-lease-farm.mjs';
+import { assertShardId, createPullLeaseFarmServer, PullLeaseError as FarmPullLeaseError, resolveSafeWorkPath, runPullLeaseWorker, schedulePullLeaseShards } from '../../tools/offscreen/pull-lease-farm.mjs';
 import { createLocalFsCas, createLocalPullQueue, createPullLeaseClient, createPullLeaseServer, PullLeaseError } from '../../beiming/jobs/index.mjs';
 import { FFMPEG } from '../../engine/render/lib/ffmpeg.mjs';
 
@@ -29,6 +29,95 @@ function mulberry32(seed) {
   return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 const randInt = (rng, lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
+
+// 用 node:http 直连绕开 undici：假时钟大步推进期间不让底层 I/O 触碰假时钟队列
+function fetchViaHttp(urlStr, init = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const headers = { ...(init.headers ?? {}) };
+    const req = http.request(parsed, { method: init.method ?? 'GET', headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        cleanup();
+        const respHeaders = {};
+        for (const k of Object.keys(res.headers)) respHeaders[k] = Array.isArray(res.headers[k]) ? res.headers[k].join(', ') : res.headers[k];
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, statusText: res.statusMessage, headers: respHeaders }));
+      });
+      res.on('error', (err) => { cleanup(); reject(err); });
+    });
+    const onAbort = () => req.destroy(init.signal?.reason instanceof Error ? init.signal.reason : new Error('aborted'));
+    const cleanup = () => init.signal?.removeEventListener('abort', onAbort);
+    req.on('error', (err) => { cleanup(); reject(err); });
+    if (init.signal) {
+      if (init.signal.aborted) { onAbort(); return; }
+      init.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (init.body != null) req.write(init.body);
+    req.end();
+  });
+}
+
+function installDeterministicClock(t, { startNow = 3_000_000, wrapFetch = null } = {}) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const origPerfNow = performance.now;
+  const origFetch = globalThis.fetch;
+  const clock = { now: startNow };
+  const withRealWatchdog = (promise, ms, message) => {
+    let timer = null;
+    const wd = new Promise((_res, rej) => { timer = realSetTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, wd]).finally(() => realClearTimeout(timer));
+  };
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  timers.setTimeout = realNodeSetTimeout;
+  timers.clearTimeout = realNodeClearTimeout;
+  performance.now = () => clock.now;
+  globalThis.fetch = wrapFetch
+    ? (input, init) => wrapFetch(typeof input === 'string' ? input : (input?.url ?? ''), init, fetchViaHttp)
+    : (input, init) => fetchViaHttp(typeof input === 'string' ? input : (input?.url ?? ''), init);
+
+  const ownTimers = new WeakSet();
+  let mockTimersOutstanding = 0;
+  const mockSetTimeout = globalThis.setTimeout;
+  const mockClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = function (cb, delay, ...args) {
+    let tm;
+    tm = mockSetTimeout(function (...a) {
+      ownTimers.delete(tm);
+      mockTimersOutstanding--;
+      return cb(...a);
+    }, delay, ...args);
+    ownTimers.add(tm);
+    mockTimersOutstanding++;
+    return tm;
+  };
+  globalThis.clearTimeout = function (tm) {
+    if (!tm || !ownTimers.has(tm)) return;
+    ownTimers.delete(tm);
+    mockTimersOutstanding--;
+    return mockClearTimeout(tm);
+  };
+
+  let restored = false;
+  const restoreMocks = () => {
+    if (restored) return;
+    restored = true;
+    globalThis.fetch = origFetch;
+    performance.now = origPerfNow;
+    t.mock.timers.reset();
+  };
+  t.after(restoreMocks);
+
+  return {
+    clock,
+    withRealWatchdog,
+    advance: (ms) => { clock.now += ms; t.mock.timers.tick(ms); },
+    getMockTimersOutstanding: () => mockTimersOutstanding,
+    restoreMocks,
+  };
+}
 
 const stubPayload = (extra = {}) => ({
   work: 'tests/offscreen/fixtures/demo-ink.mjs', size: '160x96', width: 160, height: 96, fps: 24, inflight: 2,
@@ -614,41 +703,281 @@ test('P2 回归（受管 worker 空转）：本机受管 worker 启动参数固�
 });
 
 test('P2 回归（墙钟预算）：maxWallMs 预算定时器不可被心跳续期重置，触顶上报 timeout.budget 且零残留 timer', async (t) => {
-  // 租约 600 ms、预算 900 ms：机器一卡几百毫秒时，租约不会抢在预算定时器前过期
   const dir = mkTmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const server = await createPullLeaseFarmServer({ queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'), defaultLeaseMs: 600, maxAttempts: 1 });
-  t.after(() => server.close());
+  const LEASE_MS = 10_000;
+  const HEARTBEAT_MS = 3_000;
+  const WALL_BUDGET_MS = 25_000;
+  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  const det = installDeterministicClock(t, { startNow: 3_000_000 });
+  const reaped = [];
+  const server = await createPullLeaseFarmServer({
+    queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+    clock: () => det.clock.now, defaultLeaseMs: LEASE_MS, maxAttempts: 1, onReap: (ev) => reaped.push(ev),
+  });
+  t.after(() => server.close().catch(() => {}));
   const enq = await server.queue.enqueue({
-    idempotencyKey: 'wall-budget-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 900, maxAttempts: 1,
+    idempotencyKey: 'wall-budget-1', pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: WALL_BUDGET_MS, maxAttempts: 1,
     payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
   });
-  let heartbeats = 0, aborted = false, sentinelExpired = false;
+  let heartbeats = 0, aborted = false, sentinelExpired = false, execSignal = null;
+  let markExecEntered = null;
+  const execEnteredP = new Promise((r) => { markExecEntered = r; });
+  const hbDoneResolvers = [];
   const failedCodes = [];
-  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
-  const sum = await runPullLeaseWorker({
+  const teardown = new AbortController();
+  const wp = runPullLeaseWorker({
     baseUrl: server.url, authToken: server.authToken, workerId: 'node-budget',
-    leaseMs: 600, heartbeatMs: 30, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1,
+    leaseMs: LEASE_MS, heartbeatMs: HEARTBEAT_MS, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1, signal: teardown.signal,
     onEvent: (ev) => {
-      if (ev.type === 'heartbeat') heartbeats++;
+      if (ev.type === 'heartbeat') { heartbeats++; hbDoneResolvers.shift()?.(); }
       if (ev.type === 'failed') failedCodes.push(ev.code);
     },
-    executor: async (_payload, { signal }) => await new Promise((_res, rej) => {
-      if (signal.aborted) { aborted = true; return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }
-      const sentinel = setTimeout(() => { sentinelExpired = true; rej(new Error('budget timer did not fire')); }, 2000);
-      sentinel.unref?.();
-      signal.addEventListener('abort', () => { clearTimeout(sentinel); aborted = true; rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }, { once: true });
-    }),
+    executor: async (_payload, { signal }) => {
+      execSignal = signal;
+      markExecEntered();
+      return await new Promise((_res, rej) => {
+        if (signal.aborted) { aborted = true; return rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }
+        const sentinel = setTimeout(() => { sentinelExpired = true; rej(new Error('budget timer did not fire')); }, WALL_BUDGET_MS * 2);
+        sentinel.unref?.();
+        signal.addEventListener('abort', () => { clearTimeout(sentinel); aborted = true; rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }, { once: true });
+      });
+    },
   });
-  const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
-  const jobSnap = await server.queue.getJob(enq.jobId);
-  assert.ok(heartbeats >= 2, `心跳应正常续租超过 leaseMs，实测 ${heartbeats} 次`);
-  assert.equal(aborted, true, '超过 maxWallMs 必须中止执行器');
-  assert.equal(sentinelExpired, false, 'maxWallMs 预算定时器应在哨兵超时前触发');
-  assert.equal(sum.lastError?.code, 'timeout.budget');
-  assert.ok(failedCodes.includes('timeout.budget'));
-  assert.equal(jobSnap.lastError?.code, 'timeout.budget', '协调器侧应记录 timeout.budget');
-  assert.ok(timeoutsAfter <= timeoutsBefore, `预算定时器结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+
+  try {
+    await det.withRealWatchdog(execEnteredP, 10_000, 'worker 应在限定时间内抢单进入执行器');
+    assert.equal(execSignal.aborted, false, '进入执行器时不得提前中止');
+    // 推进 8 轮心跳（累计 24_000ms > 2 * LEASE_MS），验证心跳正常续租越过单次租约且不重置 maxWallMs 预算定时器
+    for (let round = 0; round < 8; round++) {
+      const hbDone = new Promise((r) => hbDoneResolvers.push(r));
+      det.advance(HEARTBEAT_MS);
+      await det.withRealWatchdog(hbDone, 10_000, `第 ${round + 1} 轮心跳续租未完成`);
+      assert.equal(execSignal.aborted, false, '未触及 maxWallMs 前不得提前中止执行器');
+      assert.equal(reaped.length, 0, '持续心跳期间不得触发租约回收');
+    }
+    // 推进至 WALL_BUDGET_MS - 1ms 仍不得触发，再推进最后 1ms 精确触顶
+    det.advance(WALL_BUDGET_MS - 8 * HEARTBEAT_MS - 1);
+    assert.equal(execSignal.aborted, false, 'maxWallMs 到期前 1ms 不得提前触发预算中止');
+    det.advance(1);
+    const sum = await det.withRealWatchdog(wp, 10_000, 'maxWallMs 触顶后 worker 应在限定时间内完成上报');
+    assert.equal(det.getMockTimersOutstanding(), 0, '预算触顶收尾后不得残留假时钟 timer');
+    det.restoreMocks();
+    const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    const jobSnap = await server.queue.getJob(enq.jobId);
+    assert.ok(heartbeats >= 8, `心跳应正常续租超过 leaseMs，实测 ${heartbeats} 次`);
+    assert.equal(aborted, true, '超过 maxWallMs 必须中止执行器');
+    assert.equal(sentinelExpired, false, 'maxWallMs 预算定时器应在哨兵超时前触发');
+    assert.equal(sum.lastError?.code, 'timeout.budget');
+    assert.ok(failedCodes.includes('timeout.budget'));
+    assert.equal(jobSnap.lastError?.code, 'timeout.budget', '协调器侧应记录 timeout.budget');
+    assert.ok(timeoutsAfter <= timeoutsBefore, `预算定时器结束后不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+  } finally {
+    teardown.abort();
+    while (hbDoneResolvers.length) hbDoneResolvers.shift()?.();
+    await Promise.allSettled([wp]);
+    det.restoreMocks();
+  }
+});
+
+test('P0 回归（预算触发与心跳竞态）：maxWallMs 到期时不得误杀在途心跳且收尾续租保住 timeout.budget 上报', async (t) => {
+  async function runRaceScenario({ key, leaseMs, heartbeatMs, wallBudgetMs, startNow, wrapFetch, drive }) {
+    const dir = mkTmp();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    const det = installDeterministicClock(t, { startNow, wrapFetch });
+    const server = await createPullLeaseFarmServer({
+      queueDir: path.join(dir, 'q'), casDir: path.join(dir, 'cas'),
+      clock: () => det.clock.now, defaultLeaseMs: leaseMs, maxAttempts: 1,
+    });
+    t.after(() => server.close().catch(() => {}));
+    const enq = await server.queue.enqueue({
+      idempotencyKey: key, pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: wallBudgetMs, maxAttempts: 1,
+      payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 },
+    });
+    let markExecEntered = null, markFirstHb = null, releaseCleanup = null;
+    const execEnteredP = new Promise((r) => { markExecEntered = r; });
+    const firstHbP = new Promise((r) => { markFirstHb = r; });
+    const cleanupP = new Promise((r) => { releaseCleanup = r; });
+    const teardown = new AbortController();
+    const wp = runPullLeaseWorker({
+      baseUrl: server.url, authToken: server.authToken, workerId: `node-${key}`,
+      leaseMs, heartbeatMs, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1, signal: teardown.signal,
+      onEvent: (ev) => { if (ev.type === 'heartbeat') markFirstHb(); },
+      executor: async (_payload, { signal }) => {
+        markExecEntered();
+        return await new Promise((_res, rej) => {
+          signal.addEventListener('abort', () => {
+            cleanupP.then(() => rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })));
+          }, { once: true });
+        });
+      },
+    });
+    try {
+      await det.withRealWatchdog(execEnteredP, 10_000, 'worker 应抢单进入执行器');
+      await drive({ det, firstHbP, releaseCleanup });
+      const sum = await det.withRealWatchdog(wp, 10_000, '收尾后 worker 应完成上报');
+      assert.equal(det.getMockTimersOutstanding(), 0, '结束后不得残留假时钟 timer');
+      det.restoreMocks();
+      const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+      const jobSnap = await server.queue.getJob(enq.jobId);
+      assert.equal(sum.lastError?.code, 'timeout.budget');
+      assert.equal(jobSnap.state, 'failed');
+      assert.equal(jobSnap.lastError?.code, 'timeout.budget', '协调器侧必须记录 timeout.budget');
+      assert.ok(timeoutsAfter <= timeoutsBefore, `不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+    } finally {
+      teardown.abort();
+      releaseCleanup?.();
+      await Promise.allSettled([wp]);
+      det.restoreMocks();
+    }
+  }
+
+  // 场景 A：心跳已在途时触及 maxWallMs，预算中止不得误杀该在途心跳，避免收尾跨过旧 expiresAt 导致 /fail 409 丢弃 timeout.budget
+  let hbGate = null, hbFetchAborted = false, hbInFlight = 0, markHbStarted = null, markHbDone = null;
+  const hbStartedP = new Promise((r) => { markHbStarted = r; });
+  const hbDoneP = new Promise((r) => { markHbDone = r; });
+  try {
+    await runRaceScenario({
+      key: 'wall-budget-inflight-hb', leaseMs: 10_000, heartbeatMs: 3_000, wallBudgetMs: 4_000, startNow: 4_000_000,
+      wrapFetch: async (url, init, doHttp) => {
+        if (/\/pull-lease\/v0\.1\/leases\/[^/]+\/heartbeat$/.test(url)) {
+          hbInFlight++;
+          hbGate = Promise.withResolvers();
+          if (init?.signal?.aborted) hbFetchAborted = true;
+          init?.signal?.addEventListener('abort', () => { hbFetchAborted = true; }, { once: true });
+          markHbStarted();
+          try { await hbGate.promise; return await doHttp(url, init); }
+          finally { hbInFlight--; markHbDone(); }
+        }
+        return doHttp(url, init);
+      },
+      drive: async ({ det, releaseCleanup }) => {
+        det.advance(3_000);
+        await det.withRealWatchdog(hbStartedP, 10_000, '第 1 轮心跳应挂起在门闩上');
+        assert.equal(hbInFlight, 1);
+        det.advance(1_000);
+        assert.equal(hbFetchAborted, false, 'maxWallMs 触发时不得中止已在途的续租心跳');
+        hbGate.resolve();
+        await det.withRealWatchdog(hbDoneP, 10_000, '放行后在途心跳应正常完成续租');
+        assert.equal(hbInFlight, 0);
+        det.clock.now += 7_000; // 跨过旧 expiresAt（4_010_000），仍在续租后的 4_014_000 之内
+        releaseCleanup();
+      },
+    });
+  } finally {
+    hbGate?.resolve();
+  }
+
+  // 场景 B：触顶 maxWallMs 时无在途心跳，renewForBudgetTeardown 补发一次有界续租保护执行器异步收尾期间的 /fail 上报
+  let hbCount = 0, markTeardownHbDone = null;
+  const teardownHbDoneP = new Promise((r) => { markTeardownHbDone = r; });
+  await runRaceScenario({
+    key: 'wall-budget-teardown-hb', leaseMs: 10_000, heartbeatMs: 5_000, wallBudgetMs: 8_000, startNow: 5_000_000,
+    wrapFetch: async (url, init, doHttp) => {
+      const res = await doHttp(url, init);
+      if (/\/pull-lease\/v0\.1\/leases\/[^/]+\/heartbeat$/.test(url) && ++hbCount === 2) markTeardownHbDone();
+      return res;
+    },
+    drive: async ({ det, firstHbP, releaseCleanup }) => {
+      det.advance(5_000);
+      await det.withRealWatchdog(firstHbP, 10_000, '第 1 轮正常心跳应完成');
+      det.advance(3_000);
+      await det.withRealWatchdog(teardownHbDoneP, 10_000, '触顶时应补发一次有界收尾续租');
+      assert.equal(hbCount, 2);
+      det.clock.now += 7_500; // 跨过旧 expiresAt（5_015_000），仍在续租后的 5_018_000 之内
+      releaseCleanup();
+    },
+  });
+});
+
+test('P1 回归（非法 leaseId 与收尾心跳同步异常防御）：claim 入口即拒非法 leaseId，且同步抛错不阻断 leaseAbort.abort 或崩进程', async (t) => {
+  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  // 1) /claim 返回非法 leaseId（'%' / ''）时，worker 入口立即 Fail-Closed 拒接，不启动执行器
+  for (const badId of ['%', '']) {
+    let executorCalled = false;
+    const srv = http.createServer(async (req, res) => {
+      req.resume();
+      const body = req.url?.endsWith('/claim')
+        ? { format: 'pull-lease/0.1', ok: true, data: { leaseId: badId, jobId: 'j-bad', attempt: 1, workerId: 'w-bad', expiresAt: Date.now() + 5000, envelope: { pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 50, maxAttempts: 1, payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 } } } }
+        : { format: 'pull-lease/0.1', ok: true, data: { done: true } };
+      const json = `${JSON.stringify(body)}\n`;
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(json) });
+      res.end(json);
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      await assert.rejects(
+        () => runPullLeaseWorker({
+          baseUrl: `http://127.0.0.1:${srv.address().port}`, workerId: 'w-bad', leaseMs: 5000, heartbeatMs: 1000, pollMs: 20, idleExitMs: 200,
+          executor: async () => { executorCalled = true; return {}; },
+        }),
+        (err) => err instanceof FarmPullLeaseError && err.code === 'usage.bad-argument',
+      );
+      assert.equal(executorCalled, false, `非法 leaseId=${JSON.stringify(badId)} 不得进入执行器`);
+    } finally {
+      await new Promise((r) => { srv.closeIdleConnections?.(); srv.close(r); srv.closeAllConnections?.(); });
+    }
+  }
+
+  // 2) budgetTimer 内 client.heartbeat 同步抛错时，try/catch 兜底不触发 uncaughtException 且不阻断 leaseAbort.abort
+  const det = installDeterministicClock(t, { startNow: 6_000_000 });
+  const origDecode = globalThis.decodeURIComponent;
+  let decodeHits = 0, claimed = false, failCalled = false, aborted = false, markExecEntered = null;
+  const execEnteredP = new Promise((r) => { markExecEntered = r; });
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    let data = { done: true };
+    if (req.url?.endsWith('/claim')) {
+      data = claimed ? null : (claimed = true, { leaseId: 'sync-throw-lease-id', jobId: 'j-sync', attempt: 1, workerId: 'w-sync', expiresAt: det.clock.now + 10_000, envelope: { pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 50, maxAttempts: 1, payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 } } });
+    } else if (req.url?.endsWith('/fail')) {
+      failCalled = true;
+      data = { jobId: 'j-sync', state: 'failed' };
+    }
+    const json = `${JSON.stringify({ format: 'pull-lease/0.1', ok: true, data })}\n`;
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(json) });
+    res.end(json);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const uncaught = [];
+  const onUncaught = (err) => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  const teardown = new AbortController();
+  let wp = null;
+  try {
+    globalThis.decodeURIComponent = (s) => {
+      if (s === 'sync-throw-lease-id' && ++decodeHits === 2) throw new URIError('injected sync heartbeat decode failure');
+      return origDecode(s);
+    };
+    wp = runPullLeaseWorker({
+      baseUrl: `http://127.0.0.1:${srv.address().port}`, workerId: 'w-sync',
+      leaseMs: 10_000, heartbeatMs: 5_000, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1, signal: teardown.signal,
+      executor: async (_payload, { signal }) => {
+        markExecEntered();
+        return await new Promise((_res, rej) => {
+          signal.addEventListener('abort', () => { aborted = true; rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }, { once: true });
+        });
+      },
+    });
+    await det.withRealWatchdog(execEnteredP, 10_000, 'worker 应抢单进入执行器');
+    det.advance(50);
+    const sum = await det.withRealWatchdog(wp, 10_000, 'heartbeat 同步抛错后仍应中止执行器并上报');
+    assert.equal(det.getMockTimersOutstanding(), 0, '结束后不得残留假时钟 timer');
+    det.restoreMocks();
+    const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    assert.equal(uncaught.length, 0, `不得产生未捕获异常：${uncaught[0]?.message}`);
+    assert.equal(aborted, true, 'heartbeat 同步抛错不得阻断 leaseAbort.abort');
+    assert.equal(failCalled, true, '收尾应正常向协调器发送 /fail');
+    assert.equal(sum.lastError?.code, 'timeout.budget');
+    assert.ok(timeoutsAfter <= timeoutsBefore, `不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+  } finally {
+    globalThis.decodeURIComponent = origDecode;
+    process.removeListener('uncaughtException', onUncaught);
+    teardown.abort();
+    await Promise.allSettled([wp]);
+    det.restoreMocks();
+    await new Promise((r) => { srv.closeIdleConnections?.(); srv.close(r); srv.closeAllConnections?.(); });
+  }
 });
 
 test('P2 回归（失败阈值退出码）：独立 farm worker 耗尽 maxConsecutiveFailures 时非 env/非隔离亦必非 0 退出（含 completed > 0 场景）', async (t) => {
