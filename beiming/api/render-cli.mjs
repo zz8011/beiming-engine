@@ -8,7 +8,7 @@ import { resolveBeimingHome } from '../../core/foundation/config.mjs';
 import { createV4ControlPlane } from '../../core/api/server.mjs';
 import { createV4Runtime, filmBackends, loadV4Runtime } from './render-runtime.mjs';
 
-const CAPS_HELP = '用法：beiming capabilities [--view router|full] [--json] [--data-dir <目录>]\n'
+const CAPS_HELP = '用法：node beiming/api/render-cli.mjs capabilities [--view router|full] [--json] [--data-dir <目录>]\n'
   + '  和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象；\n'
   + '  --data-dir 指定数据目录（已登记的插件从那里读；不给就用 BEIMING_HOME，再不然是家目录下的 .beiming）';
 

@@ -18,6 +18,20 @@
 1. `capabilities` 看后端：目前只有 `beiming-webgpu`。
 2. `compile`（`op: open`）交影片文档建工作区；镜头的 `backend` 写 `beiming-webgpu`，`module` 写作品模块文件名。
 3. 把作品模块放进数据目录 `films/<片号>/`：模块导出 `build({ THREE, renderer, width, height, fps })`，返回带 `render(f)` 的对象，`f` 是整数帧号。
+
+   最小的作品模块（存成 `s01.mjs`，一个转动的方块；`THREE` 是 `three/webgpu`，材质用带 `Node` 的那一套，如 `MeshBasicNodeMaterial`）：
+
+   ```js
+   export async function build({ THREE, renderer, width, height }) {
+     const scene = new THREE.Scene();
+     scene.background = new THREE.Color(0x10233f);
+     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 50);
+     camera.position.set(0, 0, 4);
+     const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), new THREE.MeshBasicNodeMaterial({ color: 0xff7a1a }));
+     scene.add(mesh);
+     return { render(f) { mesh.rotation.set(f * 0.11, f * 0.17, 0); renderer.render(scene, camera); } };
+   }
+   ```
 4. `probe` 试渲一帧，看预览是不是你要的画面；整张一个颜色就是模块没画出东西。
 5. `run`（`action: render`）出片：默认等到出完才返回，成片在返回的 `result.master`。想先拿到作业号就带 `wait: 0`，再隔几秒用 `job`（`op: get`）查一次，结果在 `job.result.master`。
 

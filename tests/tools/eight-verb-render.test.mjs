@@ -84,6 +84,19 @@ test('作品模块只能在影片目录之内：越界、符号链接逃逸、�
   if (linked) await assert.rejects(resolveFilmModule(filmDir, 'link.mjs'), refused); // Windows 无权限建符号链接时这一条不测
 });
 
+test('镜头的后端名写错：给的修法和最小示例都指向这里登记了的后端，照改再交能通过', async (t) => {
+  const { call } = await workspace(t);
+  const bad = await call('compile', { op: 'open', id: 'wrong-backend', spec: { ...SPEC, shots: [{ ...SHOT, backend: 'nope', cards: [] }] } });
+  const err = bad.compile?.error ?? bad.error;
+  assert.ok(err, JSON.stringify(bad));
+  assert.deepEqual(err.fix, [{ op: 'replace', path: '/shots/0/backend', value: 'beiming-webgpu' }]);
+  assert.deepEqual(err.minimalExample.shots.map((s) => s.backend), ['beiming-webgpu']);
+  const fixed = await call('compile', { op: 'open', id: 'right-backend', spec: { ...SPEC, shots: [{ ...SHOT, backend: err.fix[0].value, cards: [] }] } });
+  assert.equal(fixed.compile?.ok ?? fixed.ok, true, JSON.stringify(fixed));
+  const viaExample = await call('compile', { op: 'open', id: 'from-example', spec: err.minimalExample });
+  assert.notEqual((viaExample.compile?.error ?? viaExample.error)?.code, 'ENV_BACKEND_UNAVAILABLE', JSON.stringify(viaExample));
+});
+
 test('没放作品模块时试渲与出片明确报错并指出该放哪；没接通的动作在建作业之前拒绝', async (t) => {
   const { filmDir, mcp, call } = await workspace(t);
   const probe = await call('probe', { filmId: 'demo', shotId: 's01' });
@@ -165,4 +178,18 @@ test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令
   const cli = spawnSync(process.execPath, [ENTRY, 'render', '--input', path.join(filmDir, 'spec.json'), '--out', path.join(dataDir, 'cli.mp4'), '--json'], { env: { ...process.env, BEIMING_HOME: dataDir }, encoding: 'utf8', windowsHide: true });
   assert.equal(cli.status, 0, cli.stderr || cli.stdout);
   assert.deepEqual(JSON.parse(cli.stdout).frames.map((frame) => frame.sha256), frames);
+});
+
+test('说明文档里的最小作品模块照抄能出图：beiming/api/RENDER.md 与公开技能 mcp.md 是同一段', async (t) => {
+  const pick = async (file) => /```js\n([\s\S]*?)\n\s*```/.exec(await fs.readFile(new URL(file, import.meta.url), 'utf8'))?.[1].replace(/^ {3}/gm, '');
+  const fromRender = await pick('../../beiming/api/RENDER.md');
+  assert.match(fromRender ?? '', /export async function build\(/);
+  assert.equal(await pick('../../skills/beiming-film/references/mcp.md'), fromRender, '两处的示例要一样');
+  const gpu = await probeOffscreenGpu();
+  if (!gpu.available) return t.skip(`Dawn WebGPU 不可用：${gpu.reason}`);
+  const { filmDir, call } = await workspace(t);
+  await fs.writeFile(path.join(filmDir, 's01.mjs'), `${fromRender}\n`);
+  const probe = await call('probe', { filmId: 'demo', shotId: 's01', frame: 6 });
+  assert.equal(probe.ok, true, JSON.stringify(probe.error));
+  assert.equal(probe.preview.flat, false, '照抄示例要画得出东西');
 });

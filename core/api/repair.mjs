@@ -207,9 +207,11 @@ export function repairError(error, spec, registry = null) {
 
   if (last === 'backend' && registry && typeof error.received === 'string') {
     const ids = registry.list().map((entry) => entry.id);
+    // 没有相近的名字时给一个这里登记了的后端：通用默认值 page 在只登记了别的后端时照改也过不了
     const nearest = nearestKey(error.received, ids, 2);
-    if (nearest) {
-      return { didYouMean: nearest, fix: [{ op: valueAt(spec, at) === undefined ? 'add' : 'replace', path: at, value: nearest }] };
+    const pick = nearest ?? ids[0] ?? null;
+    if (pick) {
+      return { didYouMean: nearest ?? error.didYouMean, fix: [{ op: valueAt(spec, at) === undefined ? 'add' : 'replace', path: at, value: pick }] };
     }
   }
 

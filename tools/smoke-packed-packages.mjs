@@ -604,6 +604,9 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   try { report = JSON.parse(doctor.stdout); } catch { /* 下面判失败 */ }
   const failedRequired = (report?.checks ?? []).filter((c) => c.required && c.status === 'fail').map((c) => c.id);
   step('beiming doctor --json 跑完', Boolean(report) && [0, 3].includes(doctor.status), { exitCode: doctor.status, failedRequired, stderr: doctor.stderr.trim().slice(-300) });
+  // 锁文件、浏览器、Python 环境、仓库字体只有仓库检出里才有；装包后报它们不合格，给的修法在包里做不了
+  const checkoutOnly = failedRequired.filter((id) => ['npm.lock', 'playwright.core', 'python.interpreter', 'fonts.repo'].includes(id));
+  step('beiming doctor 不把仓库检出才有的项报成不合格', checkoutOnly.length === 0, checkoutOnly);
 
   const capsRun = beiming(['capabilities', '--json']);
   let caps = null;

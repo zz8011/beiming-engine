@@ -21,11 +21,10 @@
 ## 改之前先看
 
 - [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)（完整边界、派生与许可说明）
-- [docs/DECISIONS.md#D21](../DECISIONS.md#D21) 与 [docs/DECISIONS.md#D22](../DECISIONS.md#D22)（仓内源码构建决定与商业对外许可边界）
+- [docs/DECISIONS.md#D21](../DECISIONS.md#D21) 与 [docs/DECISIONS.md#D22](../DECISIONS.md#D22)（仓内源码构建与对外边界的两条决定）
 - [packages/raea/README.md](../../packages/raea/README.md)、[engine/native/runtime.lock.json](../../engine/native/runtime.lock.json)、[REUSE.toml](../../REUSE.toml)
 
 ## 已知的缺口
 
 - `packages/raea/` 不在 `beiming/kernel/guard.mjs` 的 DAG 与 600 行检查范围内，也跳过 `core.links` 扫描。
 - B 路线附带的两个外部实验工具（`rt` 与 `cond`）各有独立边界说明（[docs/rights/rt-boundary.md](../rights/rt-boundary.md)、[docs/rights/cond-cli-boundary.md](../rights/cond-cli-boundary.md)），其中 `cond` 的二进制与 wasm 不分发目前没有自动化检查。
-- 将来若把 B 路线作为对外商业服务提供，仍须先取得上游书面许可（[DECISIONS.md#D22](../DECISIONS.md#D22)），没有机器检查，靠人工把关。

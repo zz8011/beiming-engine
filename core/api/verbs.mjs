@@ -42,8 +42,15 @@ export function compile(spec, opts = {}) {
   } catch (error) {
     if (!(error instanceof CoreError)) throw wrapCoreError(error, '/compile', '成功编译 FilmIR');
     const repaired = repairError(error, spec, registry);
+    // 最小示例里的后端也换成这里登记了的：照抄示例要能过
+    const first = registry.list()[0]?.id;
+    const example = error.minimalExample;
+    const minimalExample = first && Array.isArray(example?.shots)
+      ? { ...example, shots: example.shots.map((shot) => (registry.has(shot.backend) ? shot : { ...shot, backend: first })) }
+      : example;
     const enriched = new CoreError({
       ...error.toJSON(),
+      minimalExample,
       didYouMean: repaired.didYouMean ?? error.didYouMean,
       fix: repaired.fix?.length ? repaired.fix : error.fix,
     });

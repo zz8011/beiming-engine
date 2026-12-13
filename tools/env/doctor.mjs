@@ -70,7 +70,12 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     quick ? Promise.resolve([]) : C.checkLoopback(env),
   ];
   const parallel = (await Promise.all(tasks)).flat();
-  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)];
+  // 从 npm 装的包（入口在某个 node_modules 之内）里没有锁文件、浏览器、Python 环境、字体和案例库：这几项只对仓库检出有意义。
+  // 装包状态下不合格的标成不检查：照它们的修法（beiming setup、git checkout）在包里做不了，报出来只会让人以为装坏了。
+  const installed = root.split(path.sep).includes('node_modules');
+  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)]
+    .map(c => (installed && CHECKOUT_ONLY.has(c.id) && c.status === 'fail'
+      ? C.mk(c.id, c.title, { status: 'skip', required: false, found: '装包状态下不检查：按四条路线做片要用仓库检出' }) : c));
   const failedRequired = checks.filter(c => c.status === 'fail' && c.required);
   const summary = {
     total: checks.length, passed: checks.filter(c => c.status === 'pass').length,
@@ -79,6 +84,8 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
   };
   return { checks, summary, failedRequired };
 }
+
+const CHECKOUT_ONLY = new Set(['npm.lock', 'playwright.core', 'python.interpreter', 'fonts.repo', 'cases.snapshot']);
 
 // 把不合格项的修复命令排成一个可以照着执行的顺序：先装系统级的东西（brew / winget / apt / uv / nvm），
 // 再 beiming setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「beiming setup」类的修复合并成这一步），最后是其它。

@@ -35,5 +35,5 @@
 ## 已知的缺口
 
 - 四路线完整制片命令（`new`、`film`、`qa` 等）目前只支持仓库检出目录，装包模式尚未覆盖。
-- 装包模式下运行 `beiming doctor` 时，面向仓库检出的几项检查（锁文件、仓内 Python 虚拟环境与字体目录）仍会报缺失。
+- 装包状态下 `beiming doctor` 把只对仓库检出有意义的几项（锁文件、浏览器包、仓内 Python、仓内字体、案例库）标成不检查；名单写在 `tools/env/doctor.mjs` 的 `CHECKOUT_ONLY`，新增这类检查时要记得加进去。
 - 发版工作流里的 `mesa-vulkan-drivers` 软件 Vulkan 冒烟尚未在真实 GitHub Actions 上空跑验证（见 [RELEASING.md#2-第一次发版前要准备的](../RELEASING.md#2-第一次发版前要准备的)）。

@@ -8,7 +8,7 @@
 
 | 装包后能用 | 做什么 |
 |---|---|
-| `beiming doctor` | 体检本机缺什么。装包状态下，几项只在仓库检出里才有的检查（锁文件、仓内 Python、仓内字体等）会如实报不合格 |
+| `beiming doctor` | 体检本机缺什么。装包状态下，几项只在仓库检出里才有的检查（锁文件、仓内 Python、仓内字体等）标成「不检查」，不算不合格 |
 | `beiming capabilities` | 能做什么、不能做什么，和 MCP 的 capabilities 工具同一份 |
 | `beiming mcp connect` | 给 agent 工具起的连接，八个工具，能试渲、能出片；数据默认在家目录的 `.beiming`，`--data-dir` 或 `BEIMING_HOME` 可换 |
 | `beiming mcp setup` | 把上面这条连接登记到 Claude Code、Codex、Cursor、Gemini CLI |

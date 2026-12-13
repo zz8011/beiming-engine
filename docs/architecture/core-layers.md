@@ -40,5 +40,5 @@
 
 ## 已知的缺口
 
-- 根目录 `AGENTS.md` 与 `docs/specs/2026-12-06-core-refactor-spec.md` 仍只列了 6 个 `core/` 子目录，未写出已入码并纳入守卫的 `core/media`（L2）和 `core/verify`（L3.5）。
+- `docs/specs/2026-12-06-core-refactor-spec.md` 仍只列了 6 个 `core/` 子目录，未写出已入码并纳入守卫的 `core/media`（L2）和 `core/verify`（L3.5）；根目录 `AGENTS.md` 已列全。
 - `tools/check-editor-boundaries.mjs` 在 CI 运行，但未接入本地 `npm run check:pre-push`；其中 `style-lib-pure` 策略指向不存在的路径，运行时会被跳过。
