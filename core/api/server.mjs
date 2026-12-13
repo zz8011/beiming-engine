@@ -168,9 +168,9 @@ export function createV4ControlPlane(opts = {}) {
   };
 
   async function emitEvent(filmId, type, payload = {}) {
+    if (type === 'job.state') await saveJob(dataDir, jobs.get(payload.jobId)); // 落盘不等影片读进内存
     const film = films.get(filmId);
     if (!film) return null;
-    if (type === 'job.state') await saveJob(dataDir, jobs.get(payload.jobId));
     // 水合回填的事件序列可能有缺号：取 length 与末条 seq 的较大者续号，新 seq 绝不复用落盘旧 ID。
     const seq = Math.max(film.events.length, film.events.at(-1)?.seq ?? 0) + 1;
     const evt = { format: 'workbench/events/1.0', seq, type, filmId, timestamp: new Date().toISOString(), payload };
@@ -366,7 +366,7 @@ export function createV4ControlPlane(opts = {}) {
     if (typeof opts.runHandler !== 'function') throw unwired(`run 动作「${action}」`, 'runHandler', '/action');
     if (opts.runActions?.includes(action) === false) throw attachEnvelope(new CoreError({ code: 'ENV_BACKEND_MISSING', path: '/action', received: action, expected: `已接通的动作：${opts.runActions.join('、')}`, message: `run 动作「${action}」还没有接到实现，不会产出任何结果；目前接通的只有 ${opts.runActions.join('、')}。` }));
     const jobId = `j_${randomBytes(4).toString('hex')}`;
-    const job = { id: jobId, filmId, action, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
+    const job = { id: jobId, filmId, action, rev: film.rev, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
     const controller = new AbortController();
     runControllers.set(jobId, controller);
     jobs.set(jobId, job);
@@ -409,7 +409,7 @@ export function createV4ControlPlane(opts = {}) {
       ? { ok: true, kind, filmId, rev: film.rev, ledger: { ...film.ledger } }
       : (kind === 'layer-a'
         ? (() => { const g = runPatchGuards(film.doc, film.doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend') }); return { ok: g.ok, kind, filmId, rev: film.rev, diagnostics: g.ok ? [] : [g.error.toJSON()] }; })()
-        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0, render: done ? { jobId: done.id, startedAt: done.createdAt, current: done.result?.lockHash === film.plan?.lockHash, ...done.result } : null });
+        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0, render: done ? { jobId: done.id, startedAt: done.createdAt, current: done.rev === film.rev, ...done.result } : null });
     if (typeof opts.criticHook === 'function') {
       const verdict = await opts.criticHook(report, { filmId, kind, film });
       if (verdict) { report.verdict = verdict; await emitEvent(filmId, 'qa.verdict', verdict); }
@@ -420,13 +420,13 @@ export function createV4ControlPlane(opts = {}) {
   const findJob = async (jobId) => {
     const job = jobs.get(jobId) ?? await loadJob(dataDir, jobId);
     if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
-    return jobs.set(jobId, job).get(jobId);
+    return jobs.get(jobId) ?? jobs.set(jobId, job).get(jobId); // 读盘期间别人先放进了内存就用那一份
   };
   const getJob = async (jobId) => ({ ok: true, job: await findJob(jobId) });
 
   async function cancelJob(jobId) {
     const job = await findJob(jobId);
-    if (job.status === 'cancelled') return { ok: true, jobId, status: job.status };
+    if (job.status !== 'running') return { ok: true, jobId, status: job.status }; // 已经有结果的作业不改写，否则会抹掉成片记录
     job.status = 'cancelled';
     runControllers.get(jobId)?.abort();
     await emitEvent(job.filmId, 'job.state', { jobId, action: job.action, status: 'cancelled' });
@@ -507,7 +507,7 @@ export function createV4HttpHandler(opts = {}) {
 
       if (pathname.startsWith('/pull-lease/v0.1') && typeof opts.pullLeaseHandler === 'function') return await opts.pullLeaseHandler(req, res);
       if (method === 'GET' && pathname === '/v1/health') return sendJson(res, 200, { ok: true, version: '4.0.0', verbs: CONTRACT_VERB_NAMES, httpOnly: HTTP_ONLY_NAMES });
-      if (method === 'GET' && pathname === '/workbench') { res.writeHead(308, { location: `/workbench/${url.search}` }); return res.end(); }
+      if (method === 'GET' && pathname === '/workbench') { res.writeHead(308, { location: `/workbench/${url.search}`, 'cache-control': 'no-store' }); return res.end(); }
       if (method === 'GET' && pathname.startsWith('/workbench/')) {
         await auth('workbench-ui', 'loopback');
         const rel = pathname === '/workbench/' ? ['index.html'] : pathname.slice('/workbench/'.length).split('/').map(safeDecodeURIComponent);

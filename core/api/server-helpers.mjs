@@ -212,9 +212,19 @@ const JOB_FILE = /^j_[0-9a-f]{8}$/; // 作业号直接进路径，先卡死格�
 const jobsDir = (dataDir) => path.join(dataDir, 'jobs');
 const ifMissing = (fallback) => (err) => { if (err?.code === 'ENOENT') return fallback; throw err; };
 
-/** 作业记录落盘（一份作业一个 JSON），守护进程重启后还查得到。没给数据目录时只留在内存里。 */
-export async function saveJob(dataDir, job) {
-  if (dataDir && job) await atomicWriteJson(path.join(jobsDir(dataDir), `${job.id}.json`), job, { mkdir: true });
+const saveQueues = new Map(); // 文件路径 → 这份作业排在最后的那次落盘
+
+/**
+ * 作业记录落盘（一份作业一个 JSON），守护进程重启后还查得到。没给数据目录时只留在内存里。
+ * 同一份作业的落盘按发起顺序一个个写，内容在发起时定格：先发的“在跑”晚到，也盖不掉后发的“已取消”。
+ */
+export function saveJob(dataDir, job) {
+  if (!dataDir || !job) return Promise.resolve();
+  const file = path.join(jobsDir(dataDir), `${job.id}.json`);
+  const snapshot = structuredClone(job);
+  const write = (saveQueues.get(file) ?? Promise.resolve()).catch(() => {}).then(() => atomicWriteJson(file, snapshot, { mkdir: true }));
+  saveQueues.set(file, write);
+  return write.finally(() => { if (saveQueues.get(file) === write) saveQueues.delete(file); });
 }
 
 /** 读回一份落盘的作业。落盘时还在跑的，读回来时已经没有进程在跑它，如实标成失败。 */
@@ -222,7 +232,9 @@ export async function loadJob(dataDir, jobId) {
   if (!dataDir || !JOB_FILE.test(String(jobId))) return null;
   const text = await fs.readFile(path.join(jobsDir(dataDir), `${jobId}.json`), 'utf8').catch(ifMissing(null));
   if (text === null) return null;
-  const job = JSON.parse(text);
+  let job;
+  try { job = JSON.parse(text); } catch { return null; } // 一份坏文件只当它不存在，不拖垮别的作业和影片指标
+  if (job?.id !== jobId) return null;
   return job.status === 'running' ? { ...job, status: 'failed', error: '守护进程重启时这个作业还没跑完，已中断，请重新发起' } : job;
 }
 
@@ -231,11 +243,10 @@ export async function loadJob(dataDir, jobId) {
  * shortcut: 每次把 jobs/ 下的文件全读一遍，作业上千时改成按影片建索引。
  */
 export async function latestSucceededJob(dataDir, memoryJobs, filmId, action) {
-  let all = [...memoryJobs.values()];
-  if (dataDir) {
-    const names = await fs.readdir(jobsDir(dataDir)).catch(ifMissing([]));
-    all = (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => loadJob(dataDir, n.slice(0, -5))))).filter(Boolean);
-  }
+  const names = dataDir ? await fs.readdir(jobsDir(dataDir)).catch(ifMissing([])) : [];
+  const onDisk = (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => loadJob(dataDir, n.slice(0, -5))))).filter(Boolean);
+  // 同一份作业内存里的更新：刚成功、落盘还没写完时以内存为准。
+  const all = [...new Map([...onDisk, ...memoryJobs.values()].map((job) => [job.id, job])).values()];
   return all.filter((j) => j.filmId === filmId && j.action === action && j.status === 'succeeded')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1) ?? null;
 }

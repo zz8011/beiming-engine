@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { attachEnvelope, invalid } from '../../core/api/errors-helper.mjs';
 import { toFilmIr } from '../../core/api/server-helpers.mjs';
+import { resolveSandboxPath } from '../../core/api/transport.mjs';
 import { compile, preview, render } from '../../core/api/verbs.mjs';
 import { createRenderBackend } from '../../core/backends/index.mjs';
 import { CoreError } from '../../core/kernel/errors.mjs';
@@ -37,9 +38,11 @@ const longestRun = (hashes) => hashes.reduce(([best, run], h, i) => { const n = 
 /** run 的实现。目前只接通 render（见 RUN_ACTIONS），控制面按它在建作业之前拒掉别的动作。 */
 export async function runHandler({ filmId, film, filmDir, jobId, signal }) {
   const { plan, backends } = await prepare(film.doc, filmDir);
+  // 文档是调用方给的：音轨只许读影片目录之内的文件。先查完再开显卡，越界路径不等渲到一半才报。
+  for (const [i, track] of (plan.audioPlan?.tracks ?? []).entries()) await resolveSandboxPath(filmDir, track.path, { at: `/audio/tracks/${i}/path` });
   const dir = path.join(filmDir, 'artifacts', jobId);
   await fs.mkdir(dir, { recursive: true });
-  const result = await render(plan, { backends, out: path.join(dir, 'master.mp4'), signal });
+  const result = await render(plan, { backends, out: path.join(dir, 'master.mp4'), signal, transportSandboxed: true, sandboxRoot: filmDir });
   const hashes = result.frames.map((frame) => frame.sha256);
   await fs.writeFile(path.join(dir, 'frames.json'), `${JSON.stringify({ lockHash: plan.lockHash, frames: hashes })}\n`);
   const url = (name) => `/v1/films/${filmId}/artifacts/${jobId}/${name}`;
