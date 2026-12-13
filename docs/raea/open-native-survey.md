@@ -1,8 +1,8 @@
 # 纯开源宽松协议原生渲染方案调研与对照
 
-> 读者：负责北冥原生 · BNE 长期演进与技术选型的维护者｜状态：历史调研储备（2026-12-07 起 B 路线已按 [D21](../decisions/2026-12-07-b-route-own-runtime.md) 切为仓内 `packages/raea/` 源码构建）｜目录与构建边界见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)
+> 读者：负责北冥原生 · BNE 长期演进与技术选型的维护者｜状态：历史调研储备（2026-12-07 起 B 路线已按 [D21](../DECISIONS.md#D21) 切为仓内 `packages/raea/` 源码构建）｜目录与构建边界见 [docs/rights/fsl-boundary.md](../rights/fsl-boundary.md)
 
-本文为早期外部运行时阶段留存的社区宽松开源协议（MIT / Apache-2.0）原生渲染技术调研；现行 B 路线已按 [D21](../decisions/2026-12-07-b-route-own-runtime.md) 直接由仓内 `packages/raea/`（`beiming-raea`）源码构建并保留在主仓内，下表保留对社区同类项目的技术机制对照供参考。
+本文为早期外部运行时阶段留存的社区宽松开源协议（MIT / Apache-2.0）原生渲染技术调研；现行 B 路线已按 [D21](../DECISIONS.md#D21) 直接由仓内 `packages/raea/`（`beiming-raea`）源码构建并保留在主仓内，下表保留对社区同类项目的技术机制对照供参考。
 
 ## 1. 候选开源项目概览
 

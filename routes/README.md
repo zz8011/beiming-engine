@@ -62,7 +62,7 @@
 | `examples/raea/` | B 路线已实跑的 10 秒原生例片（目录名保留兼容） | 参考；新作品放 `films/` |
 | `packages/` | 仓内子包：几何内核 `packages/forma/` 与 B 路线原生运行时源码 `packages/raea/`（`beiming-raea`） | 改 `packages/raea/` 后需重建并同步更新锁文件 |
 | `cases/` | C 的资料：`vendor/` 第三方风格库快照、`source/` 历史源码归档、`catalog.json` 目录、`entries/` 案例卡、`licenses/` | `vendor/`、`source/`、`catalog.json`、`licenses/` 只读；用 `npm run cases:list` 查、`npm run cases:restore -- <id>` 还原到别处再看 |
-| `docs/` | 深入文档、命令约定 [CLI.md](../docs/CLI.md)、[决定书](../docs/decisions/2026-11-10-industrial-baseline.md) | 由集成负责人维护 |
+| `docs/` | 深入文档、命令约定 [CLI.md](../docs/CLI.md)、[决定记录](../docs/DECISIONS.md) | 由集成负责人维护 |
 | `tools/` | `new-film.mjs`、`repo-check.mjs`（规则在 `tools/repo-check/rules/`）、命令约定库 `tools/lib/`、`casebook.py` 等 | 改工具要跑 `node --test tests/cli tests/governance` |
 | `audio/`、`assets/`、`fonts/`、`media/` | 《北冥》的声音工程、底板与纸纹、字体子集（OFL）、样片与参考帧 | 只读；新素材放作品目录 |
 | `site/` | 作品站源码 | 由作品站维护者改 |

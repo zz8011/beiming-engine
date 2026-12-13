@@ -51,7 +51,7 @@
 | [异步推理 beiming/infer](../beiming/infer/README.md) | 外部推理作业协议、内容寻址缓存、内容锁与用量入账 |
 | [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
 | [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |
-| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](decisions/2026-12-07-b-route-own-runtime.md) 本地构建到仓外缓存） |
+| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](DECISIONS.md#D21) 本地构建到仓外缓存） |
 | [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`npm run paint`） |
 | [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`npm run dcc:sync`） |
 
@@ -59,6 +59,9 @@
 
 | 文档 | 讲什么 |
 |---|---|
+| [从零搭建到出第一部片](SETUP.md) | 面向新手的七步上手指南：装环境、体检、新建作品、按路线准备、出片验收与接入 MCP |
+| [常见问题](FAQ.md) | 安装、体检、显卡、四条路线常见坑与提交合规报错的排查与解法 |
+| [参与贡献](../CONTRIBUTING.md) | 搭环境、必过检查、提交与 PR 规矩、只读禁区与行为准则 |
 | [能力与边界自查](CLI.md#9-命令清单) | `beiming capabilities`：和 MCP `capabilities` 工具同一份的能力清单（后端可用状态、能做与不能做，机器读加 `--json`）；本机缺什么、回环服务在不在看 `beiming doctor` |
 | [运行环境](ENVIRONMENT.md) | 三平台安装（含 PowerShell 写法）、doctor 与 setup、版本要求、环境变量总表、镜像与离线、存储分层 |
 | [在 RTX 工作站上渲染](RTX工作站.md) | 装环境、让 WebGL 用上独显、渲染器与环境变量对照、从控制机远程出片（[tools/remote](../tools/remote/README.md)） |
@@ -110,11 +113,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | [原生运行时源码与集成](raea/README.md) | B 路线底层：运行时源码对照、10 秒原生实验、集成设计稿 |
 | [命令约定](CLI.md) | 退出码、`--json` 信封、参数规则、全部 npm 脚本的清单与状态 |
 | [迁移核验记录](migrations/R15-sample-relocation.md)、[CLI 参数兼容矩阵](migrations/R12-cli-argv.md) | 《北冥》样片归位逐帧核验与工具侧命令行参数解析兼容矩阵 |
-| [决定书](decisions/2026-11-10-industrial-baseline.md) | D01–D13：四条路线、FSL 边界、命名、交付档位、创作闸门、运行时版本、存储、AI 标识、离屏出片与物理光追 |
-| [核心帧源的源码边界](decisions/2026-11-23-core-source-boundary.md) | D14：核心帧源的路径追踪内核源码进仓库的条件；D13 里源码不进主仓的那一句只管 D 路线 |
-| [Blender 主版本与二进制哈希锁定](decisions/2026-11-30-blender-version-lock.md) | D15：帧源、标准答案机与资产工具统一用 Blender 5.2.3，三个平台的可执行文件哈希登记在 `tools/env/spec.json`，由环境体检核对 |
-| [架构主干、路线边界与工程治理决定](decisions/2026-12-03-architecture-and-boundaries.md) | D16–D20：页面渲染器主干、内核出帧终态、离屏宿主独立维护、Windows 长期支持与合规流程纪律（D18 的 B 路线迁出条款已由 D21 取代） |
-| [B 路线仓内原生运行时与构建锁决定](decisions/2026-12-07-b-route-own-runtime.md) | D21：B 路线保留在主仓内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），经 `runtime.mjs build` 构建到仓外缓存并由 `runtime.lock.json` 锁定 `sourceTree` |
+| [决定记录](DECISIONS.md) | 一页汇总全部现行架构与工程决定（D01–D22，含愿景、agent 自主边界、对应自动检查、重审条件与已废止清单） |
 | [作品站产品说明](../site/PRODUCT.md)、[设计说明](../site/DESIGN.md)、[构建契约](../site/CONTRACT.md) | 作品站给谁看、怎么设计、定稿文案与数字出处、构建器做什么 |
 
 ## 对外名称与上游项目名

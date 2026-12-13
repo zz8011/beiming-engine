@@ -1,6 +1,6 @@
 # 许可范围、文件头与派生代码的来源头
 
-读者｜维护者与全部 agent　状态｜生效（2026-11-10）　依据｜决定 D02、D03、D04（[docs/decisions/2026-11-10-industrial-baseline.md](../decisions/2026-11-10-industrial-baseline.md)）；审计 COMP-07、COMP-08、COMP-09、GAP-13
+读者｜维护者与全部 agent　状态｜生效（2026-11-10）　依据｜决定 D02、D03、D04（[docs/DECISIONS.md](../DECISIONS.md)）；审计 COMP-07、COMP-08、COMP-09、GAP-13
 
 本仓库是混合许可：自有代码 MIT，影片画面保留权利，字体 OFL，历史归档与第三方快照各按原许可。**逐路径的机器可读对照在根目录 [REUSE.toml](../../REUSE.toml)**（REUSE 规范 3.3），许可全文在 [LICENSES/](../../LICENSES/)。本页是它的文字说明，以及写代码时要遵守的文件头规则。
 
@@ -14,7 +14,7 @@
 4. **字体**：SIL OFL 1.1（`fonts/*.woff2`、B 路线例片内嵌的片名字体 `examples/raea/title-font.ts`，该文件的代码部分仍是 MIT）。字体说明见 [fonts/LICENSE.md](../../fonts/LICENSE.md)。
 5. **历史案例归档** `cases/source/`：不统一改为 MIT，条款见 [LicenseRef-Casebook-Archive](../../LICENSES/LicenseRef-Casebook-Archive.txt)；其中的客户与第三方素材见 [register.md](register.md)。
 6. **第三方风格库快照** `cases/vendor/`：原样收录，按上游许可（lemo-opuscar：代码 MIT、例片与静帧 CC BY 4.0；sy-style-100：MIT），见 [THIRD-PARTY.md](../../THIRD-PARTY.md)。
-7. **B 路线原生运行时（`packages/raea/`）**：源码位于仓内 `packages/raea/`（`beiming-raea`），逐路径许可标识见根目录 [REUSE.toml](../../REUSE.toml)；构建与目录边界见 [D21](../decisions/2026-12-07-b-route-own-runtime.md) 与 [fsl-boundary.md](fsl-boundary.md)。
+7. **B 路线原生运行时（`packages/raea/`）**：源码位于仓内 `packages/raea/`（`beiming-raea`），逐路径许可标识见根目录 [REUSE.toml](../../REUSE.toml)；构建与目录边界见 [D21](../DECISIONS.md#D21) 与 [fsl-boundary.md](fsl-boundary.md)。
 
 ## 权利人
 

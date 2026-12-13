@@ -1,5 +1,5 @@
 {
-  "$comment": "完整 OFL 原始字体的锁定清单：作品的字体子集只能从这里列的文件、按这里的 sha256 生成（tools/fonts/subset.mjs），不在线抓取、不覆盖 fonts/ 下《北冥》已有的子集。字体本体不进 git（docs/decisions D10）：node tools/fonts/fetch.mjs 按 urls 顺序下载到缓存目录并逐字节核对 sha256，任何一个镜像都行，内容必须一致。许可全文与版权行在 licenseFile，子集化时随字体一起复制到 films/<名>/fonts/。",
+  "$comment": "完整 OFL 原始字体的锁定清单：作品的字体子集只能从这里列的文件、按这里的 sha256 生成（tools/fonts/subset.mjs），不在线抓取、不覆盖 fonts/ 下《北冥》已有的子集。字体本体不进 git（docs/DECISIONS.md#D10）：node tools/fonts/fetch.mjs 按 urls 顺序下载到缓存目录并逐字节核对 sha256，任何一个镜像都行，内容必须一致。许可全文与版权行在 licenseFile，子集化时随字体一起复制到 films/<名>/fonts/。",
   "schema": "beiming.fonts-lock/1",
   "cacheDir": ".cache/fonts",
   "$cacheDir": "相对仓库根；可用环境变量 BEIMING_FONT_CACHE 或 --cache 改到别处（多个检出共用一份缓存）。目录要被 git 忽略。",

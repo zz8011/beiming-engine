@@ -1,6 +1,6 @@
 # 离屏出片（offscreen）：设计与实测记录
 
-读者｜做引擎工程、要把新作品改到离屏出片的人与 agent　状态｜M1–M7 已完成（2026-11-18）：同源跨端底座与交互式 WebGPU 审片工作台、`new-film --backend webgpu`（A/C 免浏览器全链路出片）、GPU 侧 YUV420p 加速（1080p 并发 136 fps）、异构并发调度 `batch`、免浏览器 QA 与分层风格化 `tsl/layers.js` 均已完备　依据｜[决定书 D12](../decisions/2026-11-10-industrial-baseline.md)
+读者｜做引擎工程、要把新作品改到离屏出片的人与 agent　状态｜M1–M7 已完成（2026-11-18）：同源跨端底座与交互式 WebGPU 审片工作台、`new-film --backend webgpu`（A/C 免浏览器全链路出片）、GPU 侧 YUV420p 加速（1080p 并发 136 fps）、异构并发调度 `batch`、免浏览器 QA 与分层风格化 `tsl/layers.js` 均已完备　依据｜[决定记录 D12](../DECISIONS.md#D12)
 
 **一句话**：A、C 的新作品用 three.js r187 的 WebGPURenderer 与 TSL 写成**作品模块**；同一份模块在 Chrome 的 WebGPU 里预览，在 Node + Dawn 里离屏出片，出片不经过浏览器。旧作品与 86 式风格库照旧走页面渲染器（`engine/render`）。
 

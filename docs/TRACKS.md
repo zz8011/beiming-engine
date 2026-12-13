@@ -1,6 +1,6 @@
 # 四条路线的执行面：技术分档与代码入口
 
-> 读者：要知道画面在哪里执行、做到哪一步的人｜状态：技术分档说明｜依据：2026-11-18，2026-12-03 与 2026-12-07 按决定 D01、D03、D04、D06、D12、D13、[架构与边界决定书](decisions/2026-12-03-architecture-and-boundaries.md)（D16–D20）及[B 路线仓内原生运行时决定](decisions/2026-12-07-b-route-own-runtime.md)（D21）修订
+> 读者：要知道画面在哪里执行、做到哪一步的人｜状态：技术分档说明｜依据：2026-11-18，2026-12-03、2026-12-07 与 2026-12-13 按[决定记录](DECISIONS.md)（D01、D04、D06、D12、D13、D16–D22）修订
 
 本页只讲每条路线的**执行面**：画面在哪里算、代码入口、已实现与未完成、怎么验收。选路线见 [routes/README.md](../routes/README.md)；做作品的步骤在四份路线手册里；T / H 编号的历史分工与证据见[归档计划](routes/work-breakdown.md)。四条路线新建作品都用 `npm run new`，出片都用 `npm run film -- build films/<名字>`。
 
@@ -27,7 +27,7 @@
 | 已实现 | 仓内源码构建与源码树哈希锁；模版与例片出片；资产转换与回读验证 |
 | 验收 | 实际设备、图形后端、编码路径分别记录；不能用 WebGL 的 Vulkan 记录代替原生 GPU 证据 |
 | 未完成 | A 路线墨线、Kuwahara、卡通材质的原生等价；人物表演；Windows / 5090 上用新入口重跑（工程待办 T08、T10–T12） |
-| 归属与边界 | 依据 D21（[2026-12-07 决定书](decisions/2026-12-07-b-route-own-runtime.md)，取代 D18 迁出条款与 D03 对应限制），B 路线保留在主仓内，原生运行时源码置于 `packages/raea/`，编译产物落仓外缓存永不入库，逐路径许可标识见 [REUSE.toml](../REUSE.toml)，目录与构建边界见 [fsl-boundary.md](rights/fsl-boundary.md) 与 [THIRD-PARTY](../THIRD-PARTY.md)。目录 `packages/raea/`、`examples/raea/`、`docs/raea/` 与环境变量 `RAEA_BIN` 为兼容保留名，不是对外名称；TSX 作品统一 `import … from 'beiming-raea'` |
+| 归属与边界 | 依据 [D21](DECISIONS.md#D21) 与 [D22](DECISIONS.md#D22)（取代 D18 迁出条款与 D03 对应限制），B 路线保留在主仓内并随产品发布，原生运行时源码置于 `packages/raea/`，编译产物落仓外缓存永不入库，逐路径许可标识见 [REUSE.toml](../REUSE.toml)，目录与构建边界见 [fsl-boundary.md](rights/fsl-boundary.md) 与 [THIRD-PARTY](../THIRD-PARTY.md)。目录 `packages/raea/`、`examples/raea/`、`docs/raea/` 与环境变量 `RAEA_BIN` 为兼容保留名，不是对外名称；TSX 作品统一 `import … from 'beiming-raea'` |
 
 ## C · 北冥代码动画风格 · 86 式
 
@@ -51,7 +51,7 @@
 | 已实现 | 3 秒两镜头模版 `stills / animatic / build / render / plan` 端到端出片；单帧内容寻址缓存复用；世界内三维文字安全区与真实 WCAG 对比度门禁；RTX 4070 双次冷渲逐字节确定性验证（工程待办 T25、T26） |
 | 验收 | 机器 QA 硬门（含 `pathtrace-hideTexts` 对比度 ≥ 3:1）、实际 GPU 与硬件光追状态记录、同一提交两次 `--no-cache` 帧哈希一致 |
 | 未实现 | 16-bit 分层通道对接 A 路线屏幕空间墨线与 Kuwahara 纸纹后期；复杂骨骼蒙皮角色 IK 表演 |
-| 许可 | 上游 `meshy-dev/ThreeRT` 为 MIT 许可（可选动态链接 OIDN Apache-2.0），无 FSL 竞争性使用限制，可商业交付（D13）；运行时二进制不进 git（D10），D 路线的两个目录（`engine/pathtrace/`、`routes/d-pathtrace/`）内不放上游 Rust / WESL / WGSL 源码，核心帧源的源码边界见[核心帧源的源码边界](decisions/2026-11-23-core-source-boundary.md)（D14）；另见 [THIRD-PARTY](../THIRD-PARTY.md) 与 [register.md](rights/register.md) R15 |
+| 许可 | 上游 `meshy-dev/ThreeRT` 为 MIT 许可（可选动态链接 OIDN Apache-2.0），无 FSL 竞争性使用限制，可商业交付（D13）；运行时二进制不进 git（D10），D 路线的两个目录（`engine/pathtrace/`、`routes/d-pathtrace/`）内不放上游 Rust / WESL / WGSL 源码，核心帧源的源码边界见[核心帧源的源码边界](DECISIONS.md#D14)（D14）；另见 [THIRD-PARTY](../THIRD-PARTY.md) 与 [register.md](rights/register.md) R15 |
 
 ## 四条路线共用的规矩
 

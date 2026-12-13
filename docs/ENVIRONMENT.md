@@ -1,6 +1,6 @@
 # 运行环境：安装、版本与常见问题
 
-> 读者｜第一次在 macOS、Windows（PowerShell）或 Linux 上跑本仓库的人与 agent　状态｜生效　依据｜[决定 D09、D10](decisions/2026-11-10-industrial-baseline.md)；要求的唯一来源是 [`tools/env/spec.json`](../tools/env/spec.json)，本页的版本表与环境变量表由 `repo-check` 的 env 规则对照它校验
+> 读者｜第一次在 macOS、Windows（PowerShell）或 Linux 上跑本仓库的人与 agent　状态｜生效　依据｜[决定 D09、D10](DECISIONS.md#D09)；要求的唯一来源是 [`tools/env/spec.json`](../tools/env/spec.json)，本页的版本表与环境变量表由 `repo-check` 的 env 规则对照它校验
 
 ## 三条命令
 
@@ -29,7 +29,7 @@ npm run env:doctor -- --route a
 | Python | 3.12 | `.python-version`；`requirements.in` → `requirements.lock`（macOS arm64、Windows x64、Linux x64，带哈希，只用二进制轮子） | `python.interpreter`、`python.packages` |
 | 原生运行时（B 路线） | `0.1.0-checkout`（仓内 `packages/raea/` 源码构建，需 Cargo 与 Bun） | `node engine/native/runtime.mjs build` 构建到仓外缓存并用 `RAEA_BIN` 指向 `bin/beiming-raea`；`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希，核对 `.beiming-runtime.json`、`share/beiming_raea/VERSION` 与可执行文件及动态库 sha256 | `raea.runtime`（`--route b`） |
 | 路径追踪运行时（D 路线） | 0.1.1-beiming.1 | `BEIMING_PT_BIN` 或默认缓存 `~/.cache/beiming/pathtrace/<版本>/bin/threert-render`；可执行文件的 sha256 与 `engine/pathtrace/runtime.lock.json` 按平台锁定值核对 | `pathtrace.runtime`（`--route d`） |
-| Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](decisions/2026-11-30-blender-version-lock.md)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警）；Linux x64 可用 `node tools/env/fetch-blender.mjs --dir <目录>` 取官方包并核对包与主程序两个 sha256（CI 的 `blender` 任务就这样装） | `blender.runtime` |
+| Blender（帧源 / 标准答案机 / 资产工具） | 5.2.3（LTS 主锁）；历史参考 4.5.16（5090 OIDN 2.3.3 档所用；01 重制片当时出片用 4.5.11，仅作历史记录，见 [D15](DECISIONS.md#D15)） | `BEIMING_BLENDER`、macOS `/Applications/Blender.app` 或 PATH；可执行文件的 sha256 与 `tools/env/spec.json` 的 `blender.knownBinaries` 按平台登记值核对（未采集或不一致则告警）；Linux x64 可用 `node tools/env/fetch-blender.mjs --dir <目录>` 取官方包并核对包与主程序两个 sha256（CI 的 `blender` 任务就这样装） | `blender.runtime` |
 
 锁文件里的 Python 包：numpy 2.5.4、scipy 1.18.1、soundfile 0.14.0、soxr 1.1.0、pillow 13.0.0、fonttools 4.68.0、brotli 1.2.1（A 路线字体子集化），以及它们的依赖。完整清单与哈希见 [`requirements.lock`](../requirements.lock)。三个目标平台解析出同一组版本，且都有 Python 3.12 的二进制轮子（`node tools/env/lock.mjs --check` 核对）。在锁定环境里重建《北冥》混音，`out/mix.wav` 的 sha256 是 `aebcb955d73e…`，与 numpy 2.5.3 的旧环境逐字节相同（2026-11-10，macOS arm64）；各平台的混音金标准由声音链路维护。
 

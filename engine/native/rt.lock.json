@@ -1,5 +1,5 @@
 {
-  "$note": "北冥原生 · BNE 的第二个外部后端候选「光追」（rt）的锁定记录。仓库不分发它、不复制其源码、不放二进制，只把它当外部命令行工具调用（docs/decisions/2026-11-10-industrial-baseline.md D03、D04）；这里只记版本、来源、许可与哈希，供 engine/native/rt.mjs 核对。上游项目名只在 upstream 字段与许可说明里出现，我方命名一律用 rt / BNE_RT_BIN。sha256 是发行归档的哈希，来自上游发行页资产 digest；binarySha256 是归档里可执行文件的哈希，目前都是 null（还没算），null 时 resolveRt 标 unlocked 并打印实测哈希，由人补进来。",
+  "$note": "北冥原生 · BNE 的第二个外部后端候选「光追」（rt）的锁定记录。仓库不分发它、不复制其源码、不放二进制，只把它当外部命令行工具调用（docs/DECISIONS.md#D04、#D22）；这里只记版本、来源、许可与哈希，供 engine/native/rt.mjs 核对。上游项目名只在 upstream 字段与许可说明里出现，我方命名一律用 rt / BNE_RT_BIN。sha256 是发行归档的哈希，来自上游发行页资产 digest；binarySha256 是归档里可执行文件的哈希，目前都是 null（还没算），null 时 resolveRt 标 unlocked 并打印实测哈希，由人补进来。",
   "upstream": "vork（voyager-so/vork，上游项目名；我方命名用 rt）",
   "version": "0.5.1",
   "tag": "v0.5.1",

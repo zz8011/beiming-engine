@@ -16,7 +16,7 @@
     ],
     "approvedBy": null,
     "approvedAt": null,
-    "$comment": "indirect：九分钟版记下用户要求完全沿用原版十秒，不是对样片本身的验收记录。只有用户本人的话才能把它改成 approved（docs/decisions/2026-11-10-industrial-baseline.md D08）。"
+    "$comment": "indirect：九分钟版记下用户要求完全沿用原版十秒，不是对样片本身的验收记录。只有用户本人的话才能把它改成 approved（docs/DECISIONS.md#D08）。"
   },
   "baselines": [
     {

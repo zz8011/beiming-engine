@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadRules } from '../../tools/repo-check/core/loader.mjs';
 import { createContext } from '../../tools/repo-check/core/context.mjs';
+import { applyWaivers, loadWaivers } from '../../tools/repo-check/core/report.mjs';
 import { isInstructionFile } from '../../.claude/hooks/lib/policy.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -82,7 +83,8 @@ test('加载器：agent 目录下每个规则文件都能加载（一个文件�
 });
 
 test('真实仓库：agent 规则没有错误', async () => {
-  const f = await check(ROOT);
+  // 和 node tools/repo-check.mjs 同一个口径：登记在限期豁免表里的存量问题不算错（现在是只读区 .claude/ 里一处指向旧决定目录的引用，等有权限的人改）。
+  const f = applyWaivers(await check(ROOT), loadWaivers(ROOT).waivers, { reportStale: false });
   assert.deepEqual(errors(f), [], text(f));
 });
 
