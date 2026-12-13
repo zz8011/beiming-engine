@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "skill": "beiming-tsl",
   "internal": false,
-  "packageVersion": "1.0.0-alpha.1",
+  "packageVersion": "1.0.0",
   "contractVersion": "contract/4.0",
   "capabilitiesFormat": "capabilities/1.0",
   "cases": [

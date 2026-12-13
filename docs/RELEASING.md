@@ -25,16 +25,16 @@
 2. **npm 令牌**：用有发布权的 npm 账号建一个「Automation」类型的令牌（打开了两步验证也能在流水线里用），存进 GitHub 仓库的 Settings → Secrets and variables → Actions，名字叫 `NPM_TOKEN`。令牌只放在这里，不写进任何文件，不发到聊天里。
 3. **流水线权限**：Settings → Actions → General → Workflow permissions 允许读写（发版 job 要往 main 推发版提交、打标签、建 Release）。如果 main 开了分支保护，要允许 GitHub Actions 推送，否则「推发版提交到 main」这一步会被拒。
 4. **问题区开关**：Settings → General → Features 里把 Issues 打开，装了包的人遇到问题才有地方报。
-5. **版本号核对**：仓库里已经有发过的 `v1.0`（更新日志里记作 `1.0.0`）。按语义化版本，`1.0.0-alpha.1` 比 `1.0.0` 小，更新日志的结构检查（版本要从新到旧）会拦下，发版流水线在「升版本号」那一步就会失败。第一次发之前要先定新的版本号（比如 `1.1.0-alpha.1` 或 `2.0.0-alpha.1`），改 `package.json` 后跑 `node tools/sync-agent-versions.mjs --write`，合进 main。
+5. **版本号**：仓库里的版本号现在是 `1.0.0`，而 `v1.0`（更新日志里记作 `1.0.0`）已经发过，所以第一次发版要升一档，不能选 `current`。选 `prerelease` 会得到 `1.0.1-alpha.0`；想从 `1.1.0` 起预发布，就先把 `package.json` 改成 `1.1.0-alpha.0`、跑 `node tools/sync-agent-versions.mjs --write`、合进 main，再选 `current`。版本号写在 `.claude/skills/` 里的六处也会被这条同步命令改到，这个目录对 agent 是只读的，要由维护者本人执行。
 
 ## 3. 发一版要点哪几下
 
 1. 打开仓库的 Actions → 左边选 **release** → 右边 **Run workflow**。
 2. 分支选 **main**（选别的分支会直接失败）。
 3. **升哪一档**：
-   - `prerelease`：预发布号加一，例如 `1.1.0-alpha.1` → `1.1.0-alpha.2`；
-   - `patch` / `minor` / `major`：补丁、次版本、主版本，例如从 `1.1.0-alpha.2` 选 `patch` 得到 `1.1.0`；
-   - `current`：不升，直接发 `package.json` 里现在的版本（第一次发版用这个）。
+   - `prerelease`：预发布号加一，例如 `1.0.0` → `1.0.1-alpha.0`，`1.0.1-alpha.0` → `1.0.1-alpha.1`（第一次发版用这个）；
+   - `patch` / `minor` / `major`：补丁、次版本、主版本，例如从 `1.0.1-alpha.1` 选 `patch` 得到 `1.0.1`；
+   - `current`：不升，直接发 `package.json` 里现在的版本（上一次跑到一半失败、版本号已经升过时用这个）。
 4. **只演练**：默认勾着。先演练一次，看运行摘要里的版本号、更新说明、文件清单和体积都对，再取消勾选正式跑一次。
 5. 点 **Run workflow**。
 
