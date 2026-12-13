@@ -1,0 +1,2 @@
+- `beiming toString`、`beiming audio constructor` 这类恰好是对象自带属性名的写法，现在和别的写错一样报「不认识的子命令 / 动作」并退出 2（原来会抛一段内部错误、退出码却是 0）。
+- `beiming mcp connect --help` 现在讲的是 `beiming mcp connect` 自己的用法，不再打印内核命令行的用法。

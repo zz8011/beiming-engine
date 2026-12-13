@@ -61,7 +61,8 @@ export const COMMANDS = {
   } },
   check:         { file: 'tools/check-all.mjs',              doc: '全仓闸门自检' },
   mcp: { doc: 'MCP：连本机常驻进程（八个工具，试渲与出片可用），或把这条连接登记到 agent 工具', group: {
-    connect: { file: 'beiming/api/render-cli.mjs', args: ['mcp', 'connect'], doc: '连本机常驻进程，八个工具：capabilities index compile probe run inspect diff job' },
+    connect: { file: 'beiming/api/render-cli.mjs', args: ['mcp', 'connect'], doc: '连本机常驻进程，八个工具：capabilities index compile probe run inspect diff job',
+      help: '用法：beiming mcp connect [--data-dir <目录>]\n\n由 agent 工具起这条命令，经标准输入输出说 MCP；本机常驻进程没起会自动起，多个 agent 共用一个。\n八个工具：capabilities index compile probe run inspect diff job。\n--data-dir 换数据目录（默认是家目录下的 .beiming）。登记到 agent 工具：beiming mcp setup <工具>\n' },
     setup:   { file: 'tools/mcp-setup.mjs',                  doc: '把 beiming mcp connect 登记到 claude / codex / cursor / gemini（默认只打印，--yes 才执行）' },
   } },
   smoke:         { file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
@@ -73,6 +74,9 @@ const helpLines = (name, c) => (c.group
   : [`  ${name.padEnd(14)}${c.doc}`]);
 
 /** 和 want 最像的名字（编辑距离不超过 2，或前缀相同）；没有返回 null。 */
+/** 只认表里自己的键：toString、constructor 这类名字不当成子命令或动作。 */
+const own = (table, key) => (table && Object.hasOwn(table, key) ? table[key] : undefined);
+
 export function nearest(want, names) {
   const w = String(want).toLowerCase();
   const dist = (a, b) => {
@@ -118,12 +122,12 @@ export const topCommand = defineCommand({
       ctx.out(formatHelp(topCommand));
       return { exitCode: EXIT.OK };
     }
-    if (COMMANDS[sub]) {
+    if (own(COMMANDS, sub)) {
       throw new CliError('usage.options-before-subcommand', `选项要写在子命令之后：beiming ${sub} …`, { hint: `例：beiming ${sub} --help` });
     }
     // 以前的 npm 脚本名（audio:sfx、env:doctor）直接给出新写法
     const [g, a] = String(sub).split(':');
-    const near = COMMANDS[g]?.group?.[a] ? `${g} ${a}` : sub === 'env:doctor' ? 'doctor' : nearest(sub, Object.keys(COMMANDS));
+    const near = own(own(COMMANDS, g)?.group, a) ? `${g} ${a}` : sub === 'env:doctor' ? 'doctor' : nearest(sub, Object.keys(COMMANDS));
     throw new CliError('usage.unknown-subcommand', `不认识的子命令「${sub}」`, {
       hint: `${near ? `是不是想写 ${near}？` : ''}可用：${Object.keys(COMMANDS).join(' ')}；beiming --help 看说明`,
     });
@@ -169,7 +173,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   if (first === undefined || first.startsWith('-')) {
     return runCli(topCommand, argv, { signals: false, ...io });
   }
-  const entry = COMMANDS[first];
+  const entry = own(COMMANDS, first);
   if (!entry) return runCli(topCommand, argv, { signals: false, ...io });
   if (entry.group) return runGroup(first, entry, rest, io);
   return spawnTarget(entry, rest, io);
@@ -189,12 +193,18 @@ function runGroup(name, entry, [action, ...rest], io) {
     process.exitCode = EXIT.OK;
     return EXIT.OK;
   }
-  const target = entry.group[action];
+  const target = own(entry.group, action);
   if (!target) {
     const near = nearest(action, actions);
     (io.stderr ?? process.stderr).write(`beiming ${name}：不认识的动作「${action}」。${near ? `是不是想写 beiming ${name} ${near}？` : ''}可用：${actions.join(' ')}\n`);
     process.exitCode = EXIT.USAGE;
     return EXIT.USAGE;
+  }
+  // 入口脚本自己的 --help 讲的是别的写法时，由这里给出使用者该看的那一份
+  if (target.help && rest.some(a => a === '--help' || a === '-h')) {
+    (io.stdout ?? process.stdout).write(target.help);
+    process.exitCode = EXIT.OK;
+    return EXIT.OK;
   }
   return spawnTarget(target, rest, io);
 }

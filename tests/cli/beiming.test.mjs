@@ -56,6 +56,9 @@ test('不认识的子命令或动作：退出码 2，给出相近的写法', () 
     [['env:doctor'], /是不是想写 doctor/],
     [['plates', 'uvplan'], /是不是想写 beiming plates uv-plan/],
     [['audio', 'sfxx'], /是不是想写 beiming audio sfx/],
+    // 对象自带的属性名不是子命令，也不是动作
+    [['toString'], /不认识的子命令/],
+    [['audio', 'constructor'], /不认识的动作/],
   ];
   for (const [args, hint] of cases) {
     const r = run(args);
@@ -63,6 +66,13 @@ test('不认识的子命令或动作：退出码 2，给出相近的写法', () 
     assert.match(r.stderr, hint);
   }
   assert.equal(nearest('zzzzzz', Object.keys(COMMANDS)), null);
+});
+
+test('beiming mcp connect --help 讲 beiming 的写法，不起服务', () => {
+  const r = run(['mcp', 'connect', '--help']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^用法：beiming mcp connect/);
+  assert.doesNotMatch(r.stdout, /core\/api\/cli\.mjs/);
 });
 
 // ── 退出码与信号原样带回：在子进程里往子命令表加一条指向假脚本的子命令，再经 main() 转发 ──
