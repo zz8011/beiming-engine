@@ -13,7 +13,7 @@ import {
   EXIT, ROOT, CliError, parseArgs, envelope, writeReport, run, parseTap, discover, probeCapability, resolvePython,
   pythonEnv, pyWorkersFor, isSerialTest, escapeRegExp, declaredDeps, missingDependency, onSignals, table, isMain,
 } from '../../tools/run-tests.mjs';
-import { audioWeight, splitWindows, splitBeiming, splitAudioPy, splitEngine } from './shards.mjs';
+import { audioWeight, splitWindows, splitBeiming, splitAudioPy, splitEngine, splitCi } from './shards.mjs';
 
 const SPEC = {
   windows: { type: 'bool' }, domain: { type: 'string' }, kind: { type: 'string' }, part: { type: 'string' }, require: { type: 'list' },
@@ -249,9 +249,9 @@ export async function main(argv = process.argv.slice(2)) {
   const root = opts.root ? fs.realpathSync(path.resolve(opts.root)) : ROOT;
   const kind = opts.kind || (opts.windows && opts.domain === 'audio' ? 'python' : 'node');
   const isAudioPy = opts.domain === 'audio' && kind === 'python';
-  const nodeDomains = opts.windows ? ['beiming', 'ci'] : ['beiming', 'engine'];
+  const nodeDomains = opts.windows ? ['beiming', 'ci'] : ['beiming', 'engine', 'ci'];
   const validNode = kind === 'node' && nodeDomains.includes(opts.domain);
-  const parts = opts.windows && isAudioPy ? ['a', 'b', 'c'] : ['a', 'b'];
+  const parts = (opts.windows && isAudioPy) || (!opts.windows && opts.domain === 'beiming') ? ['a', 'b', 'c'] : ['a', 'b'];
   if ((!validNode && !isAudioPy) || !parts.includes(opts.part)) {
     return bail(EXIT.USAGE, 'shard.bad-args', `不支持的分片：--domain ${opts.domain} --kind ${kind} --part ${opts.part}`);
   }
@@ -286,7 +286,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const suite = domainSuites.find(s => s.id === suiteId);
   const split = opts.windows ? files => splitWindows(opts.domain, files)
-    : { beiming: splitBeiming, engine: splitEngine, audio: splitAudioPy }[opts.domain];
+    : { beiming: splitBeiming, engine: splitEngine, audio: splitAudioPy, ci: splitCi }[opts.domain];
   const mine = suite && split(suite.files)[opts.part];
   if (!mine?.length) return bail(EXIT.CONTRACT, 'shard.no-tests', `${suiteId} 套件的 ${opts.part} 片没有测试文件`);
   let pyMemo;

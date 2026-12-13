@@ -699,9 +699,9 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.match(fullHybrid.stdout, /^run_windows=true$/m);
   const fullPlan = JSON.parse(/^plan=(.+)$/m.exec(fullHybrid.stdout)[1]);
   assert.equal(fullPlan.full, true);
-  assert.equal(fullPlan.render.length, 12);
+  assert.equal(fullPlan.render.length, 13);
   const isolatedParts = fullPlan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part).sort();
-  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a', 'tests-beiming-b']);
+  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
   for (const l of fullPlan.render) {
     if (isolatedParts.includes(l.part)) assert.deepEqual(l.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
     else assert.equal(l.runs_on, 'ubuntu-24.04');
@@ -751,7 +751,7 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.equal(tiaRun.status, 0, tiaRun.stderr);
   assert.match(tiaRun.stdout, /^is_draft=false$/m);
   const tiaPlan = JSON.parse(/^plan=(.+)$/m.exec(tiaRun.stdout)[1]);
-  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-beiming-a', 'tests-beiming-b', 'tests-rest-b']);
+  assert.deepEqual(tiaPlan.render.map(l => l.part), ['tests-beiming-a', 'tests-beiming-c', 'tests-rest-b']);
   assert.deepEqual(tiaPlan.render[0].runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu'], '经 --tia 收窄后应仅占 1 个自托管隔离槽位（tests-beiming-a）');
   assert.equal(tiaPlan.render[1].runs_on, 'ubuntu-24.04');
   assert.equal(tiaPlan.render[2].runs_on, 'ubuntu-24.04');
