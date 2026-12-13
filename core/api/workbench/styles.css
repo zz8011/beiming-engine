@@ -334,12 +334,17 @@ button { touch-action: manipulation; }
   .wb-under { max-height: none; border-left: 0 !important; }
   .wb-under:empty { display: none; }
   .wb-form { grid-template-columns: 1fr; }
-  .wb-input { height: 30px; }
-  .wb-param-row { height: 34px; grid-template-columns: minmax(0, 1fr) 132px; }
+  .wb-input { height: 36px; }
+  .wb-param-row { height: 42px; grid-template-columns: minmax(0, 1fr) 132px; }
   /* 手指点的：按钮和帧号都不小于 36，主要动作 40 */
   .wb-btn { height: 40px; }
   .wb-btn-s { height: 36px; padding: 0 16px; }
   .wb-thumb { height: 36px; padding: 0 8px; }
+  .wb-lane-head { line-height: 36px; }
+  /* 画面角上的镜头、帧号、通道：字不变大，能点到的范围上下各撑出 10；帧号的焦点线画回字的下面 */
+  .wb-ch, .wb-frame-no { padding-block: 10px; margin-block: -10px; }
+  .wb-frame-no, .wb-frame-no:hover, .wb-frame-no:focus { border-bottom-color: transparent; }
+  .wb-frame-no:focus { background: linear-gradient(var(--fg-1), var(--fg-1)) 0 calc(100% - 9px) / 100% 1px no-repeat; }
   .wb-approval { height: auto; flex-wrap: wrap; padding: 10px 14px; white-space: normal; }
   .wb-approval-what { flex-basis: 100%; flex-wrap: wrap; }
   .wb-approval .wb-input { flex: 1; width: auto; height: 40px; }
