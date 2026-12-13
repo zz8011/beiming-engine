@@ -109,7 +109,7 @@ function assertNoDuplicateYamlKeys(node, trail = '$') {
 
 function makeSetupWorkspace(t) {
   const ws = makeTempDir(t, 'beiming-setup-ws-');
-  for (const dir of ['tools/env', 'tools/lib', 'engine/render/lib']) {
+  for (const dir of ['tools/env', 'tools/lib', 'engine/render/lib', 'core/foundation']) {
     fs.cpSync(path.join(REPO, dir), path.join(ws, dir), { recursive: true });
   }
   for (const file of ['package.json', 'package-lock.json', 'requirements.lock']) {
@@ -132,7 +132,7 @@ export async function checkPython() { return { checks: [{ id: 'python.packages',
 
 const STUB_PYTHON = `import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export function venvPython(venvDir, platform = process.platform) {
   return platform === 'win32' ? path.join(venvDir, 'Scripts', 'python.exe') : path.join(venvDir, 'bin', 'python');
 }
@@ -144,7 +144,7 @@ export async function probePython(cmd) {
 function makeStubSetupWorkspace(t) {
   const built = makeSetupWorkspace(t);
   fs.writeFileSync(path.join(built.ws, 'tools', 'env', 'lib', 'checks.mjs'), STUB_CHECKS);
-  fs.writeFileSync(path.join(built.ws, 'tools', 'env', 'lib', 'python.mjs'), STUB_PYTHON);
+  fs.writeFileSync(path.join(built.ws, 'core', 'foundation', 'python.mjs'), STUB_PYTHON);
   return built;
 }
 

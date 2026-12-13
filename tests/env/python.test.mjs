@@ -1,4 +1,4 @@
-// 统一的 Python 解析（tools/env/lib/python.mjs、tools/env/py.mjs）：查找顺序、显式指定坏了不悄悄换、子进程环境。
+// 统一的 Python 解析（core/foundation/python.mjs、tools/env/py.mjs）：查找顺序、显式指定坏了不悄悄换、子进程环境。
 // 不依赖本机装了哪个 Python：解析逻辑用替身 probe 测；只有最后一组在找得到 Python 3 时才真的起进程。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { candidates, resolvePython, pythonEnv, venvPython, probePython, mainWorktreeRoot, repoVenvDir } from '../../tools/env/lib/python.mjs';
+import { candidates, resolvePython, pythonEnv, venvPython, probePython, mainWorktreeRoot, repoVenvDir } from '../../core/foundation/python.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const PY_MJS = path.join(ROOT, 'tools/env/py.mjs');

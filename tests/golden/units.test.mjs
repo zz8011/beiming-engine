@@ -366,7 +366,7 @@ test('页面快照：存在时链接主工作树的字体缓存与虚拟环境�
   const envKeys = ['BEIMING_FONT_CACHE', 'BEIMING_PYTHON', 'BEIMING_PY', 'PYTHON'];
   const savedEnv = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
   try {
-    for (const p of ['tools/lib', 'tools/env/lib', 'fonts/licenses']) {
+    for (const p of ['tools/lib', 'tools/env/lib', 'core/foundation', 'fonts/licenses']) {
       fs.cpSync(path.join(ROOT, p), path.join(repo, p), { recursive: true });
     }
     fs.mkdirSync(path.join(repo, 'tools/fonts'), { recursive: true });
@@ -384,7 +384,7 @@ test('页面快照：存在时链接主工作树的字体缓存与虚拟环境�
       "import fs from 'node:fs';",
       "import path from 'node:path';",
       "import { loadLock, cacheDir } from './lock.mjs';",
-      "import { candidates } from '../env/lib/python.mjs';",
+      "import { candidates } from '../../core/foundation/python.mjs';",
       'const dst = process.argv[2];',
       'const cdir = cacheDir(loadLock(), null, process.env);',
       'const cands = candidates({ env: process.env });',
@@ -488,7 +488,7 @@ test('静态扫描默认范围包含路径追踪路线模版并能拦截其中�
 test('确定性检查针对仓库根入口时静态扫描覆盖基准样片真实源码（页面与离屏两种路径）', () => {
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-det-root-scan-')));
   try {
-    for (const p of ['tools/baseline', 'tools/lib']) {
+    for (const p of ['tools/baseline', 'tools/lib', 'core/foundation']) {
       fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
     }
     fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'det-root-scan', private: true, type: 'module', version: '0.0.0' }));
@@ -709,7 +709,7 @@ test('确定性检查离屏路径：平台键规范化、完整 RGBA 判定（�
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-det-offscreen-align-')));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
 
-  for (const p of ['tools/baseline', 'tools/lib']) {
+  for (const p of ['tools/baseline', 'tools/lib', 'core/foundation']) {
     fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
   }
   fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'det-offscreen-align', private: true, type: 'module', version: '0.0.0' }));

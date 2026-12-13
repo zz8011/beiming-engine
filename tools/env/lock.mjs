@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, CliError, runCli, isMain, log } from './lib/cli.mjs';
 import { run, which } from './lib/proc.mjs';
-import { ROOT } from './lib/python.mjs';
+import { ROOT } from '../../core/foundation/python.mjs';
 import { parseLock, sha256, normalizeName } from './lib/lockfile.mjs';
 
 const SPEC = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools/env/spec.json'), 'utf8'));

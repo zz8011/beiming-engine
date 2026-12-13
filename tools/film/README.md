@@ -205,7 +205,7 @@ films/<名>/out/
 | 包 | 用法 |
 |---|---|
 | 命令约定库 `tools/lib/cli.mjs`、`cli.py` | 全部子命令的参数、帮助、信封、退出码；`lib/exit.mjs` 的 FilmError 继承 CliError；`contact_sheet.py`、`make_html.py` 用 `cli.py` 的严格解析器 |
-| 环境 `tools/env/` | `preflight.mjs` 开工前预检；`lib/python.mjs` 找 Python；`lib/ffmpeg.mjs` 的 `ffmpegBins`；`lib/sh.mjs` 找 sh |
+| 环境 `tools/env/` | `preflight.mjs` 开工前预检；`core/foundation/python.mjs` 找 Python；`core/foundation/config.mjs` 的 `ffmpegBins`；`lib/sh.mjs` 找 sh |
 | 机器 QA `tools/qa/cli.mjs` | `report` 子命令（§4）；`film qa` 补跑 |
 | 合规 `core/foundation/aigc.mjs` | `ffmpegMetadataArgs` 写隐式标识 |
 | 作品描述包 `engine/production/` | `film.js check`（film check）；`review.js` 的 buildReview / validateReview / writeReview / readReviews / gateVerdict（闸门记录）；`project.js` 的 validateRenderResult（run.json 自检）；`profiles.json`（档位） |

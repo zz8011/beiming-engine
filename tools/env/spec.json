@@ -548,7 +548,7 @@
       "default": "按 BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 → python → py -3.12 → py -3 查找",
       "readBy": [
         "tools/env/lib/checks.mjs",
-        "tools/env/lib/python.mjs",
+        "core/foundation/python.mjs",
         "tools/env/py.mjs",
         "tools/env/setup.mjs"
       ]
@@ -559,7 +559,7 @@
       "purpose": "BEIMING_PYTHON 的别名（历史出片脚本与命令行习惯沿用）",
       "default": "同上",
       "readBy": [
-        "tools/env/lib/python.mjs",
+        "core/foundation/python.mjs",
         "tools/env/setup.mjs"
       ]
     },
@@ -572,7 +572,7 @@
         "build.sh",
         "audio/build.sh",
         "engine/native/prepare.mjs",
-        "tools/env/lib/python.mjs",
+        "core/foundation/python.mjs",
         "tools/env/setup.mjs"
       ]
     },
@@ -583,7 +583,7 @@
       "default": "由工具设置",
       "readBy": [
         "engine/native/prepare.mjs",
-        "tools/env/lib/python.mjs"
+        "core/foundation/python.mjs"
       ]
     },
     {
@@ -592,7 +592,7 @@
       "purpose": "py.mjs 固定设为 1：中文 Windows 的 GBK 管道下也按 UTF-8 输出",
       "default": "由 py.mjs 设置",
       "readBy": [
-        "tools/env/lib/python.mjs"
+        "core/foundation/python.mjs"
       ]
     },
     {
@@ -601,7 +601,7 @@
       "purpose": "py.mjs 固定设为 utf-8，覆盖外部的 gbk 等设置",
       "default": "由 py.mjs 设置",
       "readBy": [
-        "tools/env/lib/python.mjs"
+        "core/foundation/python.mjs"
       ]
     },
     {

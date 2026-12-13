@@ -134,7 +134,7 @@ beiming doctor --route a
 
 ## Python 从哪里来
 
-所有工具按同一顺序找解释器，第一个能运行的就用（实现：[`tools/env/lib/python.mjs`](../tools/env/lib/python.mjs)）：
+所有工具按同一顺序找解释器，第一个能运行的就用（实现：[`core/foundation/python.mjs`](../core/foundation/python.mjs)）：
 
 `BEIMING_PYTHON` → `BEIMING_PY` → `PYTHON` → 仓库的 `.venv` → `python3` → `python` → `py -3.12` → `py -3`
 

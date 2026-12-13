@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolvePython } from '../../tools/env/lib/python.mjs';
+import { resolvePython } from '../../core/foundation/python.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOOKS_JSON = path.join(ROOT, '.agents', 'hooks.json');

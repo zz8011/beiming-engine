@@ -6,7 +6,7 @@
 //   fontById(lock, id)                              没有这个 id → CliError（contract.unknown-font，列出可用 id）
 //   licenseText(font) → 许可全文（按 LF）
 //   await findFontPython({ python?, env? }) → { cmd, args, source, fontTools, env }
-//       解释器按仓库统一顺序找（tools/env/lib/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 …；
+//       解释器按仓库统一顺序找（core/foundation/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 …；
 //       --python 当作 BEIMING_PYTHON），再确认装了 fontTools 与 brotli；缺了抛 env.*（退出码 3）
 //   sha256File(path)                               流式计算，大字体不整个读进内存
 import fs from 'node:fs';
@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CliError, repoRel } from '../lib/cli.mjs';
-import { resolvePython, pythonEnv } from '../env/lib/python.mjs';
+import { resolvePython, pythonEnv } from '../../core/foundation/python.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const LOCK_FILE = path.join(ROOT, 'fonts', 'fonts.lock.json');

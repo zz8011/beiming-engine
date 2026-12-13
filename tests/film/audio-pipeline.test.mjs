@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { ROOT, gitStatus, removeLink } from './helpers.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
-import { repoVenvDir } from '../../tools/env/lib/python.mjs';
+import { repoVenvDir } from '../../core/foundation/python.mjs';
 
 const PY_RUNNER = path.join(ROOT, 'tools/env/py.mjs');
 const { ffmpeg, ffprobe } = ffmpegBins(process.env);

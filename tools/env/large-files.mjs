@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT, CliError, runCli, isMain } from './lib/cli.mjs';
-import { ROOT } from './lib/python.mjs';
+import { ROOT } from '../../core/foundation/python.mjs';
 import { checkLargeFiles, readAllow, formatAllow, indexEntries, blobSha256 } from './lib/largefiles.mjs';
 
 const SPEC = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools/env/spec.json'), 'utf8'));

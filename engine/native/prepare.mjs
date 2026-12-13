@@ -20,7 +20,7 @@
 //     specs{images|models|sequences|audio: 该类素材清单的 sha256} }
 // 渲染入口会逐个核对 assets 的哈希（素材在 prepare 之后被改过就拒绝出片），并核对 specs（film.json 的素材清单在 prepare 之后
 // 改过——例如改了 edge 参数却没重新准备——也拒绝，并说明要重做哪一类）。
-// Python 用仓库统一的解释器查找（tools/env/lib/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 …；beiming setup 建 .venv），
+// Python 用仓库统一的解释器查找（core/foundation/python.mjs：BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv → python3 …；beiming setup 建 .venv），
 // 子进程环境 PYTHONUTF8=1、PYTHONPATH 前置仓库根。FFmpeg 认 FFMPEG / FFPROBE（tools/env/lib/ffmpeg.mjs 的 ffmpegBins）。
 // 环境变量：BEIMING_PYTHON / PYTHON、FFMPEG、BEIMING_CHROME。超时用选项：--timeout（资产桥整批、声音脚本各自的上限，默认 900 / 600 秒）、
 // --frame-timeout（页面序列帧每帧 render(t)，默认 30 秒）。
@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, runQuick, sha256File, spawnStream } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
-import { pythonEnv, resolvePython } from '../../tools/env/lib/python.mjs';
+import { pythonEnv, resolvePython } from '../../core/foundation/python.mjs';
 import { readFilmSpec, hashAsset } from './film.mjs';
 import { checkProductNames, exportModels, isGenerated } from './bridge/export.mjs';
 import { validateGLB } from './bridge/validate.mjs';

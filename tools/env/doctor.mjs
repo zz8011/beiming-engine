@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EXIT, runCli, isMain, choice, log, usageError } from './lib/cli.mjs';
-import { ROOT } from './lib/python.mjs';
+import { ROOT } from '../../core/foundation/python.mjs';
 import * as C from './lib/checks.mjs';
 import { checkEnvConfig } from './lib/env-config.mjs';
 

@@ -15,10 +15,10 @@ import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // engine/ -> tools/ 边数只减不增上限（ratchet）：
-// 仅保留 35 条 tools/lib/cli.mjs（清单第 10 项待入口收口后统一处理）+ 1 条 tools/env/lib/python.mjs
-// （因 tools/env/doctor.mjs 与 checks.mjs 冻结期暂留，待解冻后迁入 core/foundation/）。
+// 非 CLI 反向边已全部清零（python.mjs 已迁入 core/foundation/python.mjs）；
+// 仅余 35 条指向 tools/lib/cli.mjs（清单第 10 项待入口收口后统一处理）。
 // 新代码严禁新增任何 engine/ -> tools/ 引用；后续每清掉一批必须同步下调此上限。
-export const MAX_ENGINE_TO_TOOLS_EDGES = 36;
+export const MAX_ENGINE_TO_TOOLS_EDGES = 35;
 
 const JS_EXT_RE = /\.(?:mjs|cjs|js)$/;
 const SKIP_PREFIX_RE = /^(?:cases\/(?:vendor|source)\/|packages\/raea\/|node_modules\/|out\/|_site\/|_previews\/|films\/[^/]+\/out\/)/;

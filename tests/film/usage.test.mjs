@@ -23,7 +23,7 @@ import { nativeSteps, nativeStills, raeaInfo } from '../../tools/film/lib/native
 import { preflight as envPreflight } from '../../tools/env/preflight.mjs';
 import { browserOk } from '../ci/browser.mjs';
 import { ROOT, CLI, runCli, makeWork, cleanupTestRoot, hasTool, removeLink } from './helpers.mjs';
-import { repoVenvDir } from '../../tools/env/lib/python.mjs';
+import { repoVenvDir } from '../../core/foundation/python.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const IS_WIN = process.platform === 'win32';

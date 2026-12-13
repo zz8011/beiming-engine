@@ -20,3 +20,4 @@ export { inRanges, parseFont, parseUnicodeRange } from './font.mjs';
 export { EXPLICIT, LABELS, RECORD_KEYS, docClaims, ffmpegMetadataArgs, fileHasC2pa, hasC2pa, implicitLabel, parseImplicitLabel, platesProvenance, readMp4Comment } from './aigc.mjs';
 export { sha256File, topLevelBoxes } from './media-probe.mjs';
 export { MIN_FFMPEG_MAJOR, missingComponents, parseList, parseVersion } from './ffmpeg.mjs';
+export { ROOT as REPO_ROOT, candidates as pythonCandidates, mainWorktreeRoot, probePython, pythonEnv, repoVenvDir, resolvePython, venvPython, whichExecutable } from './python.mjs';
