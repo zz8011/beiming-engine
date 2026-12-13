@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { QaError, EXIT, onCleanup } from './cli-kit.mjs';
-import { encodePng } from '../../plates/png.mjs';
+import { encodePng } from '../../lib/png.mjs';
 
 export function hasOffscreenEntry(dir) {
   return Boolean(dir && fs.existsSync(path.join(dir, 'offscreen.mjs')));

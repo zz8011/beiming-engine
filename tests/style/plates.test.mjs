@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { encodePng, decodePng, readPngInfo, PngError } from '../../tools/plates/png.mjs';
+import { encodePng, decodePng, readPngInfo, PngError } from '../../tools/lib/png.mjs';
 import { analyzeEdges } from '../../tools/plates/edges.mjs';
 import { validateEntry, checkPlates, density, policyOf } from '../../tools/plates/lib.mjs';
 import { bleed } from '../../tools/plates/bleed.mjs';
@@ -274,9 +274,8 @@ test('公共 PNG 内核（tools/lib/png.mjs）：复用同一实现，校验 CRC
   // encodePng 输入长度校验
   assert.throws(() => encodePng({ width: 2, height: 2, channels: 4, data: new Uint8Array(4) }), PngError);
 
-  // 确认 tools/plates/png.mjs 不再保留手写 CRC 表
-  const platesPngSrc = fs.readFileSync(path.join(ROOT, 'tools/plates/png.mjs'), 'utf8');
-  assert.doesNotMatch(platesPngSrc, /0xedb88320/);
+  // 确认薄壳 tools/plates/png.mjs 已移除，统一走 tools/lib/png.mjs
+  assert.equal(fs.existsSync(path.join(ROOT, 'tools/plates/png.mjs')), false);
 
   // 兼容 Node 22.0 / 22.1（缺少 zlib.crc32）：无原生 zlib.crc32 时纯 JS CRC32 回退编解码结果与原生逐字节一致，且坏 CRC 仍拒
   const fallbackScript = [

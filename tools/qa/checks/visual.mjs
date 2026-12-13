@@ -2,7 +2,7 @@
 // 平均亮度、黑像素比例、与上一帧 / 与静帧起点的差（16 列分块取最大，免得局部小动作被整帧平均掩盖）、边缘暗带、笔直竖边、分块亮度。
 // 判定：黑场、静帧、闪帧、切点对照镜头表、跳帧、大面积闪烁、边缘露底、截断竖边。film.json 的 qa.intentional 声明的停顿 / 黑场 / 闪白不算问题。
 //
-// 阈值都在档位的 visual 段（tools/qa/profiles.builtin.json，含义与出处见 docs/quality/QA-GATE.md）：
+// 阈值都在档位的 visual 段（engine/render/lib/qa-profiles.builtin.json，含义与出处见 docs/quality/QA-GATE.md）：
 //   黑场：像素亮度 ≤ blackPixel×255 的比例 ≥ blackRatio（同 ffmpeg blackdetect 的 pix_th=0.02 / pic_th=0.98）
 //   静帧：与静帧起点帧的分块平均绝对差都 < 10^(freezeNoiseDb/20)×255（同 freezedetect 的 n=−50 dB），持续 ≥ freezeMinSec
 //   闪帧：|该帧平均亮度 − 前后各 flickerHalfWindow 帧的中值| ≥ flickerLevels，切点 ±1 帧除外

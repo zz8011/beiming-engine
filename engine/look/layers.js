@@ -5,7 +5,7 @@
 //   decodePng(bytes) → { width, height, channels, depth, data }   浏览器可用的 PNG 解码（8 / 16 位，灰度 / 灰度+α / RGB / RGBA，非隔行）：
 //                          data 是 Uint8Array 或 Uint16Array（depth = 16 时），按像素交错。浏览器自带的图片解码会把 16 位降成 8 位，
 //                          深度与物体编号必须精确，所以自己解（fetch 字节 → 解析块 → DecompressionStream('deflate') → 反滤波；
-//                          反滤波的写法取自 tools/qa/lib/png.mjs）
+//                          反滤波的写法取自 engine/render/lib/png.mjs）
 //   loadLayers(dir, frame = 0, fetchBytes?) → { color, depth, ids, normal, depthUnit, width, height }
 //                          读 <dir>/<帧号6位>.png / .depth.png / .object_index.png / .view_normal.png 与 meta.json；
 //                          四张图都是 decodePng 的结果；depthUnit = meta.json frames[].depth_unit_m（每个深度单位多少米）

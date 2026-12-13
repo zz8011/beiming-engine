@@ -1,4 +1,4 @@
-// 底板对拍的作品夹具：plates-scene 用离屏 tsl/plates.js（PNG 由 tools/plates/png.mjs 解码）→ TSL look（后期全关，由测试给参数）→ 交给宿主。
+// 底板对拍的作品夹具：plates-scene 用离屏 tsl/plates.js（PNG 由 tools/lib/png.mjs 解码）→ TSL look（后期全关，由测试给参数）→ 交给宿主。
 import { fileURLToPath } from 'node:url';
 import { createPlates } from '../../../engine/offscreen/tsl/plates.js';
 import { createLook } from '../../../engine/offscreen/tsl/look.js';

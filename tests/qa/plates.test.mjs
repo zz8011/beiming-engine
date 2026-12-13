@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { qa, check, haveBrowser, haveFfmpeg, ROOT, FIXTURES, TEST_PROFILES } from './helpers.mjs';
-import { analyzeAlpha, analyzePlate } from '../../tools/qa/lib/plate-edges.mjs';
+import { analyzeAlpha, analyzePlate } from '../../engine/render/lib/plate-edges.mjs';
 
 // 合成 alpha：主体是一块不透明的矩形，左端按 edge(y) 给出淡出带起点
 function plate(W, H, edge, fade = 40) {

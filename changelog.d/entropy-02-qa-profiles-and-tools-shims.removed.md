@@ -1,0 +1,1 @@
+- 删除重复的内置档位副本 `tools/qa/profiles.builtin.json`（与 `engine/render/lib/qa-profiles.builtin.json` 逐字节一致），`tools/qa/lib/profiles.mjs` 与 `tools/repo-check/rules/qa/index.mjs` 统一复用单一权威文件；移除 3 个纯转发薄壳 `tools/plates/png.mjs`、`tools/qa/lib/png.mjs` 与 `tools/qa/lib/plate-edges.mjs`，调用方改直指 `tools/lib/png.mjs` 与 `engine/render/lib/{png,plate-edges}.mjs`。

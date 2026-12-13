@@ -113,9 +113,10 @@ export const rules = [
     id: 'qa.builtin-profiles',
     title: 'QA 内置档位与 D07 一致',
     run({ root }) {
-      const f = path.join(root, 'tools/qa/profiles.builtin.json');
+      const builtinRel = 'engine/render/lib/qa-profiles.builtin.json';
+      const f = path.join(root, builtinRel);
       let doc;
-      try { doc = readJson(f); } catch (e) { return [E(`tools/qa/profiles.builtin.json 读不出来：${e.message}`)]; }
+      try { doc = readJson(f); } catch (e) { return [E(`${builtinRel} 读不出来：${e.message}`)]; }
       const out = [];
       const ids = Object.keys(doc.profiles || {});
       for (const id of D07_IDS) if (!ids.includes(id)) out.push(E(`内置档位缺 ${id}（D07 / 附录 C7）`));
@@ -128,7 +129,7 @@ export const rules = [
         ['积分响度', d.audio?.integratedLufs, -14], ['真峰值上限', d.audio?.truePeakMaxDbtp, -1],
         ['broadcast 响度', doc.profiles?.['broadcast-1080p25']?.audio?.integratedLufs, -23],
       ];
-      for (const [k, got, exp] of want) if (got !== exp) out.push(E(`内置档位的${k}是 ${got}，D07 要求 ${exp}`, { file: 'tools/qa/profiles.builtin.json' }));
+      for (const [k, got, exp] of want) if (got !== exp) out.push(E(`内置档位的${k}是 ${got}，D07 要求 ${exp}`, { file: builtinRel }));
       if (!(d.audio?.lufsTolerance > 0 && d.audio.lufsTolerance <= 1)) out.push(E(`响度容差 ${d.audio?.lufsTolerance} 超出 D07 的 ±1 LU`));
       return out.length ? out : [OK('内置档位与 D07 一致')];
     },
@@ -139,15 +140,15 @@ export const rules = [
     async run({ root }) {
       const f = path.join(root, 'engine/production/profiles.json');
       if (!fs.existsSync(f)) return [W('engine/production/profiles.json 还不存在（P05）：QA 用内置档位并在报告里逐项标 warn')];
-      const { loadProfiles } = await qaModule(root, 'lib/profiles.mjs');
+      const { loadProfiles, BUILTIN_SOURCE } = await qaModule(root, 'lib/profiles.mjs');
       let ext, builtin;
       try { ext = loadProfiles({ root, file: f }); builtin = loadProfiles({ root: path.join(root, '__no_such_dir__') }); } catch (e) { return [E(`档位表读不出来：${e.message}`, { file: 'engine/production/profiles.json' })]; }
       const out = [];
       for (const [id, p] of ext.profiles) {
         const b = builtin.profiles.get(id);
-        if (!b || p.source === 'tools/qa/profiles.builtin.json') continue;
+        if (!b || p.source === BUILTIN_SOURCE) continue;
         for (const [k, a, c] of [['宽', p.width, b.width], ['高', p.height, b.height], ['帧率', p.fps, b.fps], ['响度', p.audio.integratedLufs, b.audio.integratedLufs], ['真峰值', p.audio.truePeakMaxDbtp, b.audio.truePeakMaxDbtp], ['色彩范围', p.video.colorRange, b.video.colorRange]]) {
-          if (String(a) !== String(c)) out.push(W(`档位 ${id} 的${k}：P05 表是 ${a}，QA 内置是 ${c}——以 P05 表为准，同步改 tools/qa/profiles.builtin.json`, { file: 'engine/production/profiles.json' }));
+          if (String(a) !== String(c)) out.push(W(`档位 ${id} 的${k}：P05 表是 ${a}，QA 内置是 ${c}——以 P05 表为准，同步改 ${BUILTIN_SOURCE}`, { file: 'engine/production/profiles.json' }));
         }
       }
       return out.length ? out : [OK('两份档位的关键数值一致')];

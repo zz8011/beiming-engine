@@ -206,7 +206,7 @@ test('仓库内的符号链接指向仓库外的作品：同样拒绝', { skip: 
 });
 
 test('stills 与 probe：输出无损 PNG 静帧、核对逐帧哈希、只读探测作品契约', { skip: noGpu, timeout: 120000 }, async () => {
-  const { decodePng } = await import('../../tools/plates/png.mjs');
+  const { decodePng } = await import('../../tools/lib/png.mjs');
   const dir = tmp();
   try {
     // 1) probe 只读探测：不写任何文件，返回适配器信息与 hasTexts

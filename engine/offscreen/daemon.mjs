@@ -25,7 +25,7 @@ import nodeModule from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CliError, exitCodeFor, usageError } from '../../tools/lib/cli.mjs';
-import { encodePng } from '../../tools/plates/png.mjs';
+import { encodePng } from '../../tools/lib/png.mjs';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { setFilmFps } from '../core/clock.js';
 import { loadGpu } from './load.mjs';

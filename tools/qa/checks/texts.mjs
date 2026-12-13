@@ -16,7 +16,7 @@ import { usageError } from '../lib/cli-kit.mjs';
 import { readPageRecord, checkPageRecordSpec, openPage, sampleFrames, fontInventory, screenshotSet } from '../lib/page.mjs';
 import { openOffscreen, sampleFramesOffscreen, fontInventoryOffscreen, screenshotSetOffscreen } from '../lib/offscreen.mjs';
 import { parseFont, parseUnicodeRange, inRanges } from '../lib/font.mjs';
-import { decodePng } from '../lib/png.mjs';
+import { decodePng } from '../../../engine/render/lib/png.mjs';
 import { fpsOf, REPO_ROOT } from '../lib/profiles.mjs';
 import { normalizeItem, loadFaceBytes, measureContrast, sampleTextItems } from '../../../engine/render/lib/text-samples.mjs';
 export { loadFaceBytes, measureContrast, sampleTextItems };
