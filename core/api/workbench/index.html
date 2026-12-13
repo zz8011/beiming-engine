@@ -1,27 +1,25 @@
 <!doctype html>
-<!-- SPDX-License-Identifier: MIT -->
-<html lang="en">
+<html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Beiming v4 · Headless 3-Surface Director Workbench</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>北冥工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="wb-topbar">
-    <div class="wb-brand">
-      <span class="wb-dot" aria-hidden="true"></span>
-      <h1>Beiming v4 Director Workbench</h1>
-      <span class="wb-subtitle">Zero-Framework · 3 Surfaces · Single-Source Control Plane</span>
-    </div>
+  <header class="wb-top">
+    <span class="wb-mark">北冥</span>
+    <h1 class="wb-film" id="wb-film"></h1>
+    <span class="wb-rev" id="wb-rev"></span>
+    <span class="wb-link" id="wb-link" role="status"></span>
   </header>
-
-  <main id="workbench-root" class="wb-grid">
-    <section id="surface-frames" class="wb-surface" aria-label="Surface 1 Progressive Reference Filmstrip"></section>
-    <section id="surface-events" class="wb-surface" aria-label="Surface 2 Live Telemetry and Audio Console"></section>
-    <section id="surface-probe" class="wb-surface" aria-label="Surface 3 Scoped Shot Probe"></section>
+  <main id="workbench-root" class="wb">
+    <section id="surface-frames" aria-label="已经出的帧" data-empty></section>
+    <section id="surface-probe" aria-label="试渲"></section>
+    <section id="surface-events" aria-label="记录" role="log"></section>
   </main>
-
   <script type="module" src="./app.mjs"></script>
 </body>
 </html>

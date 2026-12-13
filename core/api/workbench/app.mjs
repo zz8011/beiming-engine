@@ -1,27 +1,15 @@
-// 北冥引擎 · 无头三面导演工作台 SPA 入口（零 React/R3F/Zustand/Next/Three/node:*）。
+// 北冥引擎 · 工作台入口：把「已经出的帧」「试渲」「记录」三块和顶栏接到一起（零 React/R3F/Zustand/Next/Three/node:*）。
 // SPDX-License-Identifier: MIT
 
 import { rebaseOverlay, dedupeOverlayOps } from './rebase.mjs';
-import {
-  createFramesState,
-  ingestFrameReady,
-  ingestAssetTurntable,
-  ingestApprovalEvent,
-  submitHumanApproval,
-  mountFramesSurface,
-} from './surface-frames.mjs';
-import {
-  createEventsState,
-  reduceWorkbenchEvent,
-  connectEventsStream,
-  createStemAudioMixer,
-  mountEventsSurface,
-} from './surface-events.mjs';
-import {
-  PROBE_DEBOUNCE_MS,
-  createProbeController,
-  mountProbeSurface,
-} from './surface-probe.mjs';
+import { flip } from './dom.mjs';
+import { mountTopBar } from './top-bar.mjs';
+import { createFramesState, ingestFrameReady, ingestAssetTurntable, ingestApprovalEvent, submitHumanApproval } from './surface-frames.mjs';
+import { mountFramesSurface } from './surface-frames-view.mjs';
+import { createEventsState, reduceWorkbenchEvent, connectEventsStream, createStemAudioMixer, noteLink } from './surface-events.mjs';
+import { mountEventsSurface } from './surface-events-view.mjs';
+import { PROBE_DEBOUNCE_MS, applyCommittedOpsToCards, createProbeController } from './surface-probe.mjs';
+import { mountProbeSurface } from './surface-probe-view.mjs';
 
 export { rebaseOverlay, dedupeOverlayOps, PROBE_DEBOUNCE_MS };
 
@@ -167,29 +155,18 @@ export function createAuthImageLoader({
   return { bindImage, dispose, cache };
 }
 
-function applyCommittedOpsToCards(cardList, shotId, ops) {
-  if (!Array.isArray(cardList) || !Array.isArray(ops) || ops.length === 0) return cardList;
-  const prefix = `shots/${shotId}/cards/`;
-  const edits = new Map();
-  for (const op of ops) {
-    if (!op || (op.op && op.op !== 'set')) continue;
-    const clean = String(op.path ?? '').replace(/^\/+/, '');
-    if (!clean.startsWith(prefix)) continue;
-    const rest = clean.slice(prefix.length).split('/');
-    if (rest.length !== 3 || rest[1] !== 'params') continue;
-    const [cardAs, , paramKey] = rest;
-    let map = edits.get(cardAs);
-    if (!map) { map = new Map(); edits.set(cardAs, map); }
-    map.set(paramKey, op.value);
+/** 从 `GET /v1/films/:id` 的影片文档里取版面要用的两样：画面宽高比、每个镜头占的整片帧号 [起, 止)。取不到返回 null。 */
+export function layoutFromFilm(body) {
+  const doc = isRecord(body) && body.ok !== false && isRecord(body.doc) ? body.doc : null;
+  if (!doc) return null;
+  const [width, height] = Array.isArray(doc.output?.size) ? doc.output.size : [];
+  const shotRanges = new Map();
+  for (const shot of Array.isArray(doc.shots) ? doc.shots : []) {
+    if (isRecord(shot) && typeof shot.id === 'string' && shot.id && Number.isInteger(shot.in) && Number.isInteger(shot.out) && shot.out > shot.in) {
+      shotRanges.set(shot.id, [shot.in, shot.out]);
+    }
   }
-  if (edits.size === 0) return cardList;
-  return cardList.map((card) => {
-    const cardEdits = edits.get(card?.as);
-    if (!cardEdits) return card;
-    const nextParams = { ...(card.params ?? {}) };
-    for (const [k, v] of cardEdits.entries()) nextParams[k] = v;
-    return { ...card, params: nextParams };
-  });
+  return { aspect: width > 0 && height > 0 ? width / height : null, shotRanges };
 }
 
 /**
@@ -207,6 +184,8 @@ export function createWorkbenchApp({
   cards = [],
   cardsByShot = null,
   initialSelectedShotId = null,
+  aspect = null,      // 画面宽高比（宽 / 高）；不给就等第一张画面到了再定
+  shotRanges = null,  // Map：镜头号 → 整片帧号 [起, 止)；不给就不限帧号
   debounceMs = PROBE_DEBOUNCE_MS,
   fetchImpl = globalThis.fetch,
   EventSourceImpl = globalThis.EventSource,
@@ -216,6 +195,7 @@ export function createWorkbenchApp({
   maxCacheEntries = DEFAULT_MAX_IMAGE_CACHE_ENTRIES,
   setTimeoutImpl = globalThis.setTimeout,
   clearTimeoutImpl = globalThis.clearTimeout,
+  confirmImpl = (message) => globalThis.confirm?.(message),
 } = {}) {
   const pinnedShotId = initialSelectedShotId != null && String(initialSelectedShotId) ? String(initialSelectedShotId) : null;
   const resolvedInitialShotId = (initialShotId != null && String(initialShotId))
@@ -236,13 +216,32 @@ export function createWorkbenchApp({
     : (isRecord(cardsByShot) ? new Map(Object.entries(cardsByShot)) : new Map());
   const cardsForShot = (shotId) => (shotCards.has(shotId) ? shotCards.get(shotId) : (hasExplicitShotCards ? [] : fallbackCards));
 
+  const rangeOf = (shotId) => (shotRanges instanceof Map ? shotRanges.get(shotId) ?? null : null);
+  const shotList = () => [...new Set([...(shotRanges instanceof Map ? shotRanges.keys() : []), ...shotCards.keys()])];
+
   let framesView = null;
   let eventsView = null;
   let probeView = null;
+  let framesRoot = null;
+  let probeRoot = null;
+  let topBar = null;
   let sseHandle = null;
+  let link = 'wait'; // wait 正在连 / on 连上了 / failed 一次都没连上 / lost 连上过又断了
+
+  const renderTop = () => topBar?.render({ rev: Math.max(framesState.rev, eventsState.rev), link });
+
+  // 帧这一块从没有到有（或反过来）时版面会变：试渲的画面从原来的位置滑到新位置，而不是跳过去。
+  function renderFrames() {
+    if (!framesView) return;
+    const emptyNext = framesState.framesByKey.size === 0 && framesState.turntables.size === 0;
+    const emptyNow = framesRoot?.dataset != null && 'empty' in framesRoot.dataset;
+    if (emptyNext === emptyNow) framesView.render();
+    else flip(probeRoot?.querySelectorAll?.('.wb-view')[0], () => framesView.render());
+  }
 
   function renderAll() {
-    framesView?.render();
+    renderTop();
+    renderFrames();
     eventsView?.render();
     probeView?.render();
   }
@@ -251,7 +250,8 @@ export function createWorkbenchApp({
     filmId,
     shotId: resolvedInitialShotId,
     baseRev: initialRev,
-    frame: 0,
+    // 帧号是整片的：从这个镜头的第一帧开始，而不是整片的第 0 帧。
+    frame: rangeOf(resolvedInitialShotId)?.[0] ?? 0,
     cards: cardsForShot(resolvedInitialShotId),
     baseUrl,
     token,
@@ -260,7 +260,9 @@ export function createWorkbenchApp({
     AbortControllerImpl,
     setTimeoutImpl,
     clearTimeoutImpl,
+    onProbeStart: () => probeView?.render(),
     onProbeResult: () => probeView?.render(),
+    onProbeError: () => probeView?.render(),
     onCommitResult: (res) => {
       if (res?.ok && Number.isInteger(res.rev)) {
         framesState.rev = Math.max(framesState.rev, res.rev);
@@ -299,6 +301,24 @@ export function createWorkbenchApp({
     });
   }
 
+  // 人在页面上点了哪一帧，右边的试渲就跟到哪一帧（走防抖，连点只渲最后一次）。事件自己带来的选帧不跟，免得出片时一帧一渲。
+  // 手上有没提交的改动时换镜头会丢掉它们：换之前问一句。没有确认框的环境直接放行。
+  function mayLeaveShot(target) {
+    const { overlay } = probeController;
+    const count = dedupeOverlayOps(overlay.ops).length;
+    if (count === 0 || target?.shotId == null || String(target.shotId) === overlay.shotId) return true;
+    return confirmImpl?.(`${overlay.shotId} 有 ${count} 处改动还没提交，换到 ${target.shotId} 会丢掉。要换吗？`) !== false;
+  }
+
+  function probeAfter(select) {
+    return (target) => {
+      if (!mayLeaveShot(target)) return;
+      select(target);
+      probeController.scheduleProbe().catch(() => { /* 失败原文已经记在 lastProbe 上，显示在画面里 */ });
+      probeView?.render();
+    };
+  }
+
   function handleEvent(rawEvent) {
     const res = reduceWorkbenchEvent(eventsState, rawEvent);
     const { type } = res;
@@ -328,7 +348,8 @@ export function createWorkbenchApp({
     }
     if (!selectedByEvent) {
       eventsView?.render();
-      if (FRAMES_RENDER_EVENTS.has(type)) framesView?.render();
+      if (FRAMES_RENDER_EVENTS.has(type)) renderFrames();
+      if (type === 'film.rev.bumped') renderTop();
     }
     return res;
   }
@@ -358,7 +379,7 @@ export function createWorkbenchApp({
       renderAll();
     } else {
       // 失败也要重渲一次 Surface 1：让视图拿到结算信号并原样恢复签名草稿（不吞错）。
-      framesView?.render();
+      renderFrames();
     }
     return res;
   }
@@ -371,29 +392,38 @@ export function createWorkbenchApp({
   }
 
   if (rootEl) {
+    topBar = mountTopBar(rootEl.ownerDocument ?? globalThis.document, filmId);
+    renderTop();
     const s1 = rootEl.querySelector?.('#surface-frames') ?? null;
     const s2 = rootEl.querySelector?.('#surface-events') ?? null;
     const s3 = rootEl.querySelector?.('#surface-probe') ?? null;
+    framesRoot = s1;
+    probeRoot = s3;
     if (s1) {
       framesView = mountFramesSurface(s1, framesState, {
         bindImage: imageLoader.bindImage,
-        onSelectFrame: selectFrame,
+        onSelectFrame: probeAfter(selectFrame),
         // EXP-PR205-P2-1：把 submitApproval 的真实 Promise 结果回传视图层；
         // submitApproval 自身已把异常折叠为 { ok:false }，此处 catch 仅兜底防御。
         onSubmitApproval: (p) => submitApproval(p).catch((err) => ({ ok: false, status: 0, error: err?.message ?? String(err) })),
       });
     }
     if (s2) {
-      eventsView = mountEventsSurface(s2, eventsState, audioMixer, {
-        onJumpToFrame: jumpToQaTarget,
+      eventsView = mountEventsSurface(s2, eventsState, {
+        onJumpToFrame: probeAfter(jumpToQaTarget),
       });
     }
     if (s3) {
       probeView = mountProbeSurface(s3, probeController, {
         bindImage: imageLoader.bindImage,
-        onCommitClick: () => {
-          commitProbe().catch(() => { /* surfaced via lastConflict/state */ });
-        },
+        aspect,
+        shots: shotList,
+        rangeOf,
+        onSelectFrame: (target) => (mayLeaveShot(target) ? selectFrame(target) : false),
+        // 提交的结果都落在 stats 上由页面显示：冲突在 lastConflict，别的失败（含请求没发出去）在 lastCommitError。
+        onCommitClick: () => commitProbe().catch((err) => {
+          probeController.stats.lastCommitError = { ok: false, status: 0, message: err?.message ?? String(err) };
+        }),
       });
     }
   }
@@ -427,10 +457,16 @@ export function createWorkbenchApp({
         clearTimeoutImpl,
         onOpen: () => {
           eventsState.connected = true;
+          link = 'on';
+          noteLink(eventsState, true, Date.now());
+          renderTop();
           eventsView?.render();
         },
         onError: () => {
           eventsState.connected = false;
+          link = link === 'on' || link === 'lost' ? 'lost' : 'failed';
+          noteLink(eventsState, false, Date.now());
+          renderTop();
           eventsView?.render();
         },
         onEvent: handleEvent,
@@ -470,19 +506,19 @@ export function hydrateFromExplain(body, { shotId = null } = {}) {
   return { rev, shotId: hasId ? shot.id : 's01', cards, cardsByShot };
 }
 
-/** 带令牌（如提供）拉取 explain 并限时；失败返回 null，不阻断工作台挂载。 */
-async function fetchFilmExplain({ fetchImpl, filmId, token, shotId, timeoutMs }) {
+/** 带令牌（如提供）拉取影片的一个视图并限时；失败返回 null，不阻断工作台挂载。 */
+async function fetchFilmView({ fetchImpl, filmId, token, view, read, timeoutMs }) {
   if (typeof fetchImpl !== 'function') return null;
   const controller = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const headers = token ? { authorization: `Bearer ${token}` } : {};
-    const res = await fetchImpl(`/v1/films/${encodeURIComponent(filmId)}?view=explain`, {
+    const res = await fetchImpl(`/v1/films/${encodeURIComponent(filmId)}${view ? `?view=${view}` : ''}`, {
       headers,
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res?.ok) return null;
-    return hydrateFromExplain(await res.json(), { shotId });
+    return read(await res.json());
   } catch {
     return null;
   } finally {
@@ -507,14 +543,20 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
     const { pathname = '', hash = '' } = globalThis.location ?? {};
     globalThis.history.replaceState(null, '', `${pathname}${query ? `?${query}` : ''}${hash}`);
   }
-  const hydrated = filmId
-    ? await fetchFilmExplain({ fetchImpl, filmId, token, shotId: requestedShotId, timeoutMs: hydrateTimeoutMs })
-    : null;
+  // 两样一起取：explain 给卡片和版本，影片文档给画幅和每个镜头的帧号范围。
+  const common = { fetchImpl, filmId, token, timeoutMs: hydrateTimeoutMs };
+  const [hydrated, layout] = filmId
+    ? await Promise.all([
+      fetchFilmView({ ...common, view: 'explain', read: (body) => hydrateFromExplain(body, { shotId: requestedShotId }) }),
+      fetchFilmView({ ...common, view: '', read: layoutFromFilm }),
+    ])
+    : [null, null];
   const app = createWorkbenchApp({
     rootEl,
     filmId,
     token,
     fetchImpl,
+    ...(layout ?? {}),
     ...(hydrated ? {
       initialRev: hydrated.rev,
       initialShotId: hydrated.shotId,
@@ -524,7 +566,11 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
       initialSelectedShotId: requestedShotId === hydrated.shotId ? requestedShotId : null,
     } : {}),
   });
-  if (filmId) app.connect();
+  if (filmId) {
+    app.connect();
+    // 打开就先渲一帧：进来看到的是当前画面，不是一块空画框。
+    app.probeController.dispatchProbe().catch(() => { /* 失败原文显示在画面里 */ });
+  }
   return app;
 }
 
