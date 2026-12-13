@@ -17,7 +17,7 @@ import { CliError, defineCommand, isMain, runCli, usageError } from '../../tools
 import { checkUsageTargetSafety, createGpuMeter, resolveCanonicalPath, writeUsageFile, writeUsageReceipt } from '../render/lib/usage.mjs';
 import { loadGpu } from './load.mjs';
 import { createHost } from './host.mjs';
-import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, resolveEncodeAsync } from './encode.mjs';
+import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, startEncodeProbe } from './encode.mjs';
 import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
 import { parseBatchJobs, runBatch } from './batch.mjs';
 import { createDaemonServer, defaultSocketPath, executeOffscreenJob, resolveDaemonTarget, sendDaemonRequest } from './daemon.mjs';
@@ -462,7 +462,7 @@ async function runBatchCli({ ctx, a, hashFrames, usageFile }) {
 //   · 最后一个清理确认渲染作业已结束（编码器已退出）、GPU 宿主已释放，才写定稿（final: true）并在信号信封与独立回执带出 cost；
 //     确认不了（超时、释放失败）就不写定稿、信号信封与回执标 cleanup-failed。成功与普通失败时同样先释放宿主再写定稿。
 async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceipt, isRender }) {
-  let stopped = false, host = null, hostClosed = null, job = null;
+  let stopped = false, host = null, hostClosed = null, job = null, probe = null;
   const ac = new AbortController();
   const freeze = reason => {
     if (stopped) return;
@@ -484,6 +484,7 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
   // 第一个登记、最后一个执行：出错或被中断时，别的清理都做完了才轮到它
   const undoFinal = ctx.onCleanup(async () => {
     freeze();   // 出错时多半已在失败那一刻冻结；这里只兜底
+    await probe?.close();
     const ok = await within(Promise.all([jobSettled(), closeHost()]), 4000);
     if (!isRender) return;
     if (ok?.[0] === true && ok?.[1] === true) {
@@ -502,10 +503,11 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
   });
   try {
     const gpu = await loadGpu();
-    const encodePending = a.sub === 'render' ? resolveEncodeAsync({
+    probe = a.sub === 'render' ? startEncodeProbe({
       mode: ctx.opts.mode, encoder: ctx.opts.encoder, pixFmt: ctx.opts['pix-fmt'],
-      width: a.width, height: a.height,
+      width: a.width, height: a.height, signal: ac.signal,
     }) : null;
+    const encodePending = probe?.pending;
     host = await createHost({ gpu, width: a.width, height: a.height, fps: a.fps, query: ctx.opts.query });
     const info = host.device.adapterInfo ?? {};
     const adapter = { vendor: info.vendor ?? null, architecture: info.architecture ?? null, description: info.description ?? null };
@@ -560,10 +562,11 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
     }
     return { data, outputs: res.outputs };
   } catch (e) {
-    if (!isRender || stopped) throw e;
+    if (stopped) return;
+    if (!isRender) throw e;
     gpuMeter.stop();
     const hostOk = await closeHost();
-    if (stopped) throw e;
+    if (stopped) return;
     undoFinal();
     let costData;
     if (hostOk) {
@@ -586,6 +589,7 @@ async function coldRun({ ctx, a, jobParams, t0, gpuMeter, writeUsage, emitReceip
     if (ctx.env?.BEIMING_DEBUG && e?.stack) process.stderr.write(`${e.stack}\n`);
     return { exitCode: err.exitCode, error: err, data: costData, outputs: [] };
   } finally {
+    await probe?.close();
     process.removeListener('SIGINT', onSigint);
     process.removeListener('SIGTERM', onSigterm);
     if (process.send) process.removeListener('message', onIpc);
