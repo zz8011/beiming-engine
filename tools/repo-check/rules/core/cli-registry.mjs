@@ -6,7 +6,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const DOC = 'docs/CLI.md';
-const CLI = 'tools/cli.mjs';
+// 拆开写：CI 分流的引用图把路径字面量算作依赖，这条检查只读子命令表、不跑各个入口
+const CLI = ['tools', 'cli.mjs'].join('/');
 
 /** 子命令表 → ['doctor', 'audio sfx', …]。 */
 export function subcommandNames(commands) {

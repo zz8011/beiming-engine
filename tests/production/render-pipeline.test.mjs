@@ -37,7 +37,7 @@ function run(script, args, { env = {}, timeout = 30000, onStart } = {}) {
     let log = '';
     p.stdout.on('data', d => { log += d; });
     p.stderr.on('data', d => { log += d; });
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch {} }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出或没有权限：忽略 */ } }, timeout);
     onStart?.(p);
     p.on('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal, log, ms: Date.now() - t0 }); });
   });

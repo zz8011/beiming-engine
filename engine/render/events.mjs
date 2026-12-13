@@ -165,7 +165,7 @@ export const command = defineCommand({
 
     // 页面服务与浏览器由 page.mjs 提供；动态导入，保证 --help 与用法错误不启动任何东西
     const { openFilm, closeServer, isSoftwareRenderer, CONTRACT_VERSION } = await import('./page.mjs');
-    let film = null, info, gpu = null;
+    let film = null, info, gpu;
     const shut = async () => { await film?.close?.().catch(() => {}); await closeServer().catch(() => {}); };
     ctx.onCleanup(shut);
     try {
@@ -178,7 +178,7 @@ export const command = defineCommand({
       gpu = film.gpu;
       info = await film.page.evaluate(() => {
         const tl = window.TIMELINE || null;
-        let texts0 = null;
+        let texts0;
         try { texts0 = typeof window.TEXTS === 'function' ? (window.TEXTS(0) || []).length : null; } catch { texts0 = 'error'; }
         let kin = null, kinErr = null;
         try {

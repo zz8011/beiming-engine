@@ -16,6 +16,7 @@
 // 时限：单帧 render(t) 超过 BEIMING_FRAME_TIMEOUT 秒（默认 300，与 engine/render/video.mjs 同一个变量）、ffmpeg 拼网格超过
 //   60 秒 + 每张 2 秒、ffmpeg -version 与 git 超过 30 秒都算超时：结束子进程、关浏览器，退出码 124。
 // 退出码：0 成功；2 用法错误；3 缺 ffmpeg 或浏览器；1 页面报错或渲染失败；124 超时（附录 C1）。--json 输出附录 C2 信封。
+/* global window */ // 只在 page.evaluate 传进浏览器的函数里用
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';

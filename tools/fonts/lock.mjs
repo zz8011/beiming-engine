@@ -96,7 +96,7 @@ const FT_PROBE = 'import fontTools, fontTools.subset, fontTools.varLib.instancer
 
 // 缺 fontTools 时的下一步：仓库锁文件已经收了 fonttools 就是 beiming setup；还没收（加固过渡期）就给出装进 .venv 的命令
 export function fontToolsHint(root = ROOT) {
-  let locked = false;
+  let locked;
   try { locked = /^fonttools==/m.test(fs.readFileSync(path.join(root, 'requirements.lock'), 'utf8')); } catch { locked = false; }
   return locked
     ? '在仓库根目录运行 beiming setup（按 requirements.lock 装好 fonttools、brotli）；或设 BEIMING_PYTHON（也可加 --python）指向已装好它们的 Python 3.12'

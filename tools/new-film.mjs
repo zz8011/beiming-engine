@@ -247,7 +247,7 @@ function buildFilm({ tpl, timing, route, name, title, profile, profileFromOpt, b
 /** 解析作品描述校验器的 --json 输出（附录 C2 信封；结果在 result 或 data 里）。 */
 function parseValidator(r, fromRel, toRel) {
   const fix = s => (typeof s === 'string' ? s.split(fromRel).join(toRel) : s);
-  let env = null;
+  let env;
   try { env = JSON.parse(r.stdout); } catch { env = null; }
   const body = env?.result ?? env?.data ?? null;
   const diagnostics = (Array.isArray(body?.diagnostics) ? body.diagnostics : [])

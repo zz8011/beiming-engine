@@ -10,6 +10,7 @@
 //       errors     页面报错（pageerror：未捕获的异常与未处理的 Promise 拒绝）逐条记下
 //       result(cond = 'RESULT')  等 window[cond] 出现（或页面报错）后返回它的值；页面报错时抛出带报错原文的 Error
 //   HEAD / TAIL                                 测试页的固定头尾（importmap 指向仓库的 three；模块脚本写在两者之间）
+/* global window, document */ // 只在 page.evaluate 传进浏览器的函数里用
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';

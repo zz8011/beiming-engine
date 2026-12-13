@@ -8,6 +8,7 @@
 //   fontInventory(h)                          → { faces, set }：FontFace 与 @font-face 的来源、描述符、加载状态
 //   screenshotSet(h, f, fps)                  → { on, text, layer }（PNG）：同一帧照常、只关文字、关文字并藏掉显示层各截一张无损图
 //   samplePlates(h, frames, { fps })          → [{ f, plates: [贴图面片] }]（openPage 要带 shimThree: true）
+/* global window, document, innerWidth, innerHeight */ // 只在 page.evaluate 传进浏览器的函数里用
 import { PROBE, THREE_MODULE, threeShim } from '../../../engine/render/lib/page-probe.mjs';
 export { PROBE, THREE_MODULE, threeShim, fontInventory } from '../../../engine/render/lib/page-probe.mjs';
 import http from 'node:http';

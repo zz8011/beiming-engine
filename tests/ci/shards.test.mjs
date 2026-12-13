@@ -211,14 +211,14 @@ test('planCi：全量 = 四张分片表（render 按 LPT 耗时降序置顶 gold
 
 test('planCi：新架构稳定目录与子域保留全部静态波及分片，golden=false/smoke=false 跳过金标准与传统冒烟（0 漏检由 ci-plan 守卫）', () => {
   const expected = {
-    'core/api/index/': [3, 2, 6],
+    'core/api/index/': [3, 2, 7],
     'core/api/infer/': [2, 1, 4],
-    'core/api/': [3, 2, 6],
-    'core/backends/webgpu/tsl/': [3, 4, 6],
+    'core/api/': [3, 2, 7],
+    'core/backends/webgpu/tsl/': [3, 4, 7],
     'core/backends/': [5, 7, 9],
     'core/comp/': [5, 7, 10],
     'core/foundation/': [5, 7, 10],
-    'core/jobs/': [4, 3, 8],
+    'core/jobs/': [4, 3, 9],
     'core/kernel/': [5, 7, 10],
     'core/media/': [5, 7, 10],
     'packages/audio/': [5, 9, 13],
