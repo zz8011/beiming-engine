@@ -107,9 +107,10 @@ export const command = defineCommand({
       }
       if (plan.changed) {
         fs.mkdirSync(path.dirname(plan.file), { recursive: true });
-        // 先写临时文件再改名：中途被打断不会留下半个配置
-        const tmp = `${plan.file}.${process.pid}.tmp`;
-        try { fs.writeFileSync(tmp, plan.after, { flag: 'wx' }); fs.renameSync(tmp, plan.file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+        // 先写临时文件再改名：中途被打断不会留下半个配置。配置是符号链接时写它指向的那个文件，不把链接换成普通文件
+        const target = fs.existsSync(plan.file) ? fs.realpathSync(plan.file) : plan.file;
+        const tmp = `${target}.${process.pid}-${Date.now().toString(36)}.tmp`;
+        try { fs.writeFileSync(tmp, plan.after, { flag: 'wx' }); fs.renameSync(tmp, target); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* 清不掉也报原来的错 */ } throw e; }
       }
       ctx.out(plan.changed ? `已写入 ${plan.file}。重开 Cursor 或在设置的 MCP 页刷新后生效。` : `${plan.file} 里已经是 beiming mcp connect，没有改动。`);
       return { data: { ...data, applied: plan.changed }, outputs: plan.changed ? [{ path: plan.file, kind: 'config' }] : [] };

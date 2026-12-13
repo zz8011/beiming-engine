@@ -13,10 +13,14 @@ beiming paint prop.glb --backend procedural            # 在本机给带贴图�
 beiming qa projection --projection <输出目录>/projection.json   # 投射质检
 ```
 
-在作品里做、可能花钱时走「先算账、人批准、再动手」：
+在作品里做、可能花钱时走「先算账、人批准、再动手」。开始前备好三样：
+
+- 模型放进仓库里的作品目录（`films/<名字>/prop.glb`），仓库外的路径会被拒绝
+- 默认用本机的 ComfyUI 出图，要给一份工作流文件（`--workflow`）；只想不花钱试一遍，把 `--workflow …` 换成 `--backend procedural`
+- 用 AI 出图的作品，`film.json` 里要先写上 `"aigc": { "contains": true, "kinds": ["visual"], "tools": ["ComfyUI"] }`
 
 ```sh
-beiming film paint-plan films/<名字> prop.glb --budget-usd <美元>    # 只读：出计划和估价，给用户看
+beiming film paint-plan films/<名字> films/<名字>/prop.glb --workflow <工作流.json> --budget-usd <美元>    # 只读：出计划和估价，给用户看
 # 用户亲口批准后才记审批单（--quote 是用户原话，agent 不能自批）：
 beiming film paint-approve films/<名字> <计划号> --max-spend-usd <美元> --quote "<原话>" --source "<出处>"
 # paint-approve 会打印审批单文件名；估价不是 0 时 paint-act 必须带上它

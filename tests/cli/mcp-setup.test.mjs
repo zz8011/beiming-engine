@@ -144,3 +144,15 @@ test('找可执行文件：Windows 上先认带扩展名的那一份（同目录
   assert.equal(findOnPath('claude', env, 'linux'), path.join(dir, 'claude'));
   assert.equal(findOnPath('codex', env, 'win32'), null);
 });
+
+test('cursor --yes：.cursor/mcp.json 是符号链接时写它指向的文件，链接还在', { skip: posix }, () => {
+  const proj = path.join(TMP, 'link-proj');
+  fs.mkdirSync(path.join(proj, '.cursor'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'real.json'), '{ "mcpServers": { "other": { "command": "x" } } }');
+  fs.symlinkSync(path.join(proj, 'real.json'), path.join(proj, '.cursor', 'mcp.json'));
+  const r = run(SETUP, ['cursor', '--yes', '--dir', proj]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.lstatSync(path.join(proj, '.cursor', 'mcp.json')).isSymbolicLink(), '链接被换成了普通文件');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(proj, 'real.json'), 'utf8')).mcpServers).sort(), ['beiming', 'other']);
+  assert.deepEqual(fs.readdirSync(proj).sort(), ['.cursor', 'real.json'], '留下了临时文件');
+});

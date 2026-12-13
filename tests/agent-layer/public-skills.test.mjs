@@ -12,7 +12,7 @@ const MAX_ENTRY_LINES = 60;   // 一屏半
 // 技能里不许出现仓库内部目录的路径（写在命令里、链接里的也算）。放行的只有三样，各有原因：
 const INTERNAL_PATH = /(?<![\w.-])(?:engine|tools|routes|beiming|core|docs|\.claude|tests|examples|cases|packages|src)\/[^\s`)"']+/g;
 const ALLOWED_PATHS = [
-  /^packages\/forma\/bin\//,   // 建模包还没发到 npm，它的 MCP 入口只能按仓库里的位置写
+  /^packages\/forma\/bin\/beiming-forma(?:-mcp)?\.mjs$/,   // 建模包还没发到 npm，它的两个入口只能按仓库里的位置写
   /^routes\/README\.md$/,       // 选路线的判据只许维护这一份（仓库检查 core.terms），技能只链过去
   /^tools\/(?:list|call)$/,      // MCP 协议的方法名，不是路径
 ];

@@ -96,6 +96,24 @@ test('03 paint-plan：用 AI 出图而作品没声明 AI 生成内容 → 退出
   assert.equal(r.env.error.code, 'contract.paint-aigc');
 });
 
+test('03b 建模技能里写的 paint-plan 命令，照抄（占位换成实物）能出计划', async () => {
+  // 技能文档漏写必填项被审查退回过两次（审批单、工作流文件）：这里把文档里那一行原样拿来跑
+  const doc = fs.readFileSync(path.join(ROOT, 'skills', 'beiming-model', 'references', 'to-film.md'), 'utf8');
+  const line = doc.split('\n').find(l => l.startsWith('beiming film paint-plan '));
+  assert.ok(line, '技能文档里找不到 beiming film paint-plan 的示例');
+  const v = newWork();
+  const flow = path.join(v.dir, 'flow.json');
+  fs.writeFileSync(flow, JSON.stringify(WORKFLOW));
+  const raw = JSON.parse(fs.readFileSync(path.join(v.dir, 'film.json'), 'utf8'));
+  fs.writeFileSync(path.join(v.dir, 'film.json'), JSON.stringify({ ...raw, aigc: { contains: true, kinds: ['visual'], tools: ['ComfyUI'] } }, null, 2));
+  const fill = t => (t === 'films/<名字>' ? v.dir : t === 'films/<名字>/prop.glb' ? v.model : t === '<工作流.json>' ? flow : t === '<美元>' ? '1' : t);
+  const argv = line.split('#')[0].trim().split(/\s+/).slice(2).map(fill);
+  assert.ok(!argv.some(t => /[<>]/.test(t)), `还有没换掉的占位：${argv.join(' ')}`);
+  const r = await film(argv);
+  assert.equal(r.code, 0, `${argv.join(' ')}\n${JSON.stringify(r.env.error)}`);
+  assert.equal(typeof r.env.data.plan.estimateUsd, 'number');
+});
+
 test('04 paint-approve：缺原话 2、agent 自批 4、合格写审批单，规范检查跟着判', async () => {
   const base = ['paint-approve', w.dir, planId, '--max-spend-usd', '0'];
   assert.equal((await film([...base, '--source', '会话第 3 条'])).code, 2);
