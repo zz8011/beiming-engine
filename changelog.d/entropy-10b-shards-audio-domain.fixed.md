@@ -1,0 +1,1 @@
+- `core/foundation/python.mjs` 迁入后 `tests/audio` 经 `tools/env/py.mjs` 静态依赖 `core/foundation/`，同步在 `tests/ci/shards.mjs` 的 `core/foundation/` 分片表补入 `audio` 域及对应分片断言。

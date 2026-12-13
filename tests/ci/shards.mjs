@@ -339,7 +339,7 @@ export const ROUTABLE = {
   // 因此必须保留 golden: true、smoke: true 并覆盖全部真实波及域。
   'core/foundation/': {
     domains: [
-      'agent-layer', 'assets', 'beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
+      'agent-layer', 'assets', 'audio', 'beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
       'engine', 'env', 'evals', 'film', 'golden', 'governance', 'invariants', 'native', 'offscreen', 'packages',
       'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools',
     ],
