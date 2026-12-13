@@ -377,7 +377,7 @@ export function analyzeShell(command, { cwd, home = homeDir() } = {}) {
   return result;
 }
 
-const RUNNERS = new Set(['npm', 'npx', 'pnpm', 'yarn', 'node', 'python', 'python3', 'py', 'pwsh', 'powershell', 'uv', 'deno', 'bun']);
+const RUNNERS = new Set(['beiming', 'npm', 'npx', 'pnpm', 'yarn', 'node', 'python', 'python3', 'py', 'pwsh', 'powershell', 'uv', 'deno', 'bun']);
 const PROBE_ARGS = new Set(['--version', '-v', '-V', 'version', '--help', '-h', 'help']);
 
 /** 「可执行命令」：调用仓库工具或脚本的命令；只查版本 / 帮助不算。 */

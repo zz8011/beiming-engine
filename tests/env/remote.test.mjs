@@ -1408,6 +1408,11 @@ test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚
     ['node', 'engine/render/native.mjs', 'films/demo'],
     ['node', 'engine/offscreen/cli.mjs', 'render', 'work.mjs'],
     ['node', 'tools/film/cli.mjs', 'render', 'films/demo'],
+    ['beiming', 'film', 'build', 'films/demo'],
+    ['/usr/local/bin/beiming', 'film', 'stills', 'films/demo'],
+    ['node', 'tools/cli.mjs', 'film', 'render', 'films/demo'],
+    ['node', 'tools/cli.mjs', 'b', 'render', 'films/demo'],
+    ['beiming', 'offscreen', 'batch', 'jobs.json'],
   ]) {
     assert.equal(isRenderCommand(cmd), true, `应识别为渲染入口：${JSON.stringify(cmd)}`);
   }
@@ -1418,6 +1423,10 @@ test('远端代理：已知渲染入口识别（含 package.json 全量渲染脚
     ['npm', 'run', 'film', '--', 'mix', 'films/demo'],
     ['npm', 'run', 'film', '--', 'qa', 'films/demo'],
     ['npm', 'run', 'offscreen', '--', 'probe', 'work.mjs'],
+    ['beiming', 'film', 'qa', 'films/demo'],
+    ['beiming', 'b', 'preflight', 'films/demo'],
+    ['node', 'tools/cli.mjs', 'film', 'build', 'films/demo', '--help'],
+    ['node', 'tools/cli.mjs', 'offscreen', 'probe', 'work.mjs'],
     ['node', '-e', 'console.log(1)'],
   ]) {
     assert.equal(isRenderCommand(cmd), false, `不应误判为渲染入口：${JSON.stringify(cmd)}`);
