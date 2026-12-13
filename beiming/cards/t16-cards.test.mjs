@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { checks as eventChecks } from '../kernel/contracts/events/check.mjs';
-import { shutterSubs } from '../kernel/eval/time.mjs';
+import { shutterSubs } from '../../core/kernel/time.mjs';
 import { buildSyntheticGlb, create as createGlbBridge, inspectGlb, verifyPartNames } from './asset/glb-bridge/index.mjs';
 import { create as createDrums, renderDrums, SAMPLE_RATE, synthesizeVoice, VOICE_NAMES } from './audio/drums/index.mjs';
 import { createCardRegistry, resolveParams, scanCardLeaks, validateCard } from './index.mjs';

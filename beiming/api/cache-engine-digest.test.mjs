@@ -42,10 +42,9 @@ test('共享 EXR 实现变动使各帧源引擎摘要失效', () => {
 test('digest manifest covers every runtime directory, file, and exclusion by source', () => {
   const root = makeEngineRoot('manifest');
   const sharedDirs = ['core', 'beiming/kernel/eval', 'routes/c-style/fonts', 'packages/audio'];
-  const probe = ['beiming/sources/scene-probe-plan.mjs', 'beiming/sources/scene-probe-measure.mjs'];
   const cases = [
-    ['three', ['beiming/sources/three', 'beiming/host/page'], [...probe, 'beiming/cards/two-d/stage.js']],
-    ['blender', ['beiming/sources/blender'], [...probe, 'beiming/host/page/scene-probe-plan.mjs', 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
+    ['three', ['beiming/sources/three', 'beiming/host/page'], ['beiming/cards/two-d/stage.js']],
+    ['blender', ['beiming/sources/blender'], ['beiming/host/page/scene-probe-plan.mjs', 'beiming/host/page/measure.js', 'beiming/sources/three/hosts.mjs']],
     ['custom', ['beiming/sources/custom'], []],
     ['../invalid', [], []],
   ];
@@ -77,8 +76,6 @@ test('O11 探针共享依赖使 three 和 Blender 的缓存签名更新', () => 
   const digest = (source) => runtime.engineCodeDigest(source, { root });
   const legacy = digest('legacy-page');
   for (const file of [
-    'beiming/sources/scene-probe-plan.mjs',
-    'beiming/sources/scene-probe-measure.mjs',
     'beiming/host/page/scene-probe-plan.mjs',
     'beiming/host/page/measure.js',
     'beiming/sources/three/hosts.mjs',
@@ -97,7 +94,7 @@ test('迁出 sources/three 的二维舞台 stage.js 登记进 three 运行时摘
   const others = ['blender', 'core'];
   const digestWith = (fn) => Object.fromEntries(['three', ...others].map(source => [source, fn(source)]));
 
-  // 外部 root：two-d.js 迁出后实现落在 sources/three 扫描目录之外，必须按文件登记才进 three 摘要
+  // 外部 root：二维舞台实现位于 cards/two-d/stage.js（sources/three 扫描目录之外），必须按文件登记才进 three 摘要
   const root = makeEngineRoot('two-d-stage-digest');
   const before = digestWith(source => runtime.engineCodeDigest(source, { root }));
   writeText(root, stage, 'export const STAGE = 1;\n');
@@ -112,7 +109,7 @@ test('迁出 sources/three 的二维舞台 stage.js 登记进 three 运行时摘
   assert.ok(runtime.engineCodeFiles('three').includes(stage), 'stage.js 必须登记进 engineCodeFiles(three) 清单');
   for (const source of others) assert.ok(!runtime.engineCodeFiles(source).includes(stage), `stage.js 不登记进 engineCodeFiles(${source}) 清单`);
 
-  // 常驻进程：stage.js 由浏览器经页面宿主按请求从磁盘现读（two-d.js 只是薄 re-export），不是 Node 启动期静态加载的模块，
+  // 常驻进程：stage.js 由浏览器经页面宿主按请求从磁盘现读，不是 Node 启动期静态加载的模块，
   // 热改磁盘后 effective 摘要必须立即跟随磁盘，而不是停在启动期快照
   const repo = makeIsolatedServerRepo('two-d-stage-hot-edit');
   const iso = await import(pathToFileURL(join(repo, 'beiming/api/runtime.mjs')).href);

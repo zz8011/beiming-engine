@@ -25,7 +25,7 @@ import {
 import {
   frameToSampleIndex as legacyFrameToSampleIndex,
   normalizeFrameSub as legacyNormalizeFrameSub,
-} from '../../beiming/kernel/eval/time.mjs';
+} from '../../beiming/kernel/eval/index.mjs';
 
 function vec3Dist(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -374,7 +374,7 @@ test('INV-01: createNamedRng 乱序调用确定性逐位一致、流间严格隔
   assert.throws(() => rngA.u32At(1.5), RangeError);
 });
 
-test('INV-01: beiming/kernel/eval/{time,interp}.mjs 薄转发兼容校验', () => {
+test('INV-01: beiming/kernel/eval/{index,interp}.mjs 兼容校验', () => {
   assert.deepEqual(legacyNormalizeFrameSub(10, -Number.EPSILON / 4), { frame: 10, sub: 0 });
   assert.equal(legacyFrameToSampleIndex(43200, '24000/1001', 48000), 86486400);
 

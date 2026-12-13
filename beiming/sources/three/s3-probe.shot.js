@@ -4,7 +4,7 @@
 // opacity 是按帧号取的数组（可以故意放不是数的东西）。另有 css、fonts、background 原样交给舞台。
 // trials 为真时先在页面里把 TRIALS 的坏声明（过不了 JSON 的也在里面）各试装一遍，结果记进 readings，再照常搭 elements。
 import { countingHandler, earlyHits, earlyOptions } from './s3-proxy.probe.js';
-import { createTwoDStage } from './two-d.js';
+import { createTwoDStage } from '../../cards/two-d/stage.js';
 
 const INK = '#1E1B18';
 

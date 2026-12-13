@@ -15,9 +15,9 @@ import { isXyz } from '../../host/page/measure.js';
 import { loadContracts } from '../contracts/validate.mjs';
 import { eventsTable, renderingOf, shotInput } from '../eval/input.mjs';
 import { stream, streamName } from '../eval/rng.mjs';
-import { hold } from '../eval/time.mjs';
+import { hold } from '../../../core/kernel/time.mjs';
 import { boxOfIds, centroid, diffLayers, dist, expectedLayers, iou, linearError, predictAccumulation, readLayer } from './compare.mjs';
-import { readObservation } from './fixtures/observe.js';
+import { readObservation } from '../../../core/kernel/observe.js';
 import { effectiveShutter, linearErrBlocked, metaCheck, shotCheck, sourceCheck, timeCheck } from './records.mjs';
 import { renderSourceFiles, scanFiles, shotFiles } from './scan.mjs';
 

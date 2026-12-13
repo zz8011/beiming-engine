@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { shutterSubs } from '../../../kernel/eval/time.mjs';
+import { shutterSubs } from '../../../../core/kernel/time.mjs';
 import {
   accumulateLinear,
   create,

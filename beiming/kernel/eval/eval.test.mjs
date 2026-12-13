@@ -4,7 +4,7 @@ import { loadContracts } from '../contracts/validate.mjs';
 import { eventsTable, renderingOf, shotInput } from './input.mjs';
 import { stream, streamName } from './rng.mjs';
 import { clampShotSample, decodeTracks, encodeTracks, evalClosedForm, expandEventFrames, interpQuat, interpVec3, slerpQuat } from './index.mjs';
-import { globalFrame, hold, shotShutterAt, shutterSubs } from './time.mjs';
+import { globalFrame, hold, shotShutterAt, shutterSubs } from '../../../core/kernel/time.mjs';
 
 test('全片帧号 = 镜头局部帧号 + 起始帧', () => {
   assert.equal(globalFrame(50, 100), 150);

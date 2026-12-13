@@ -11,7 +11,7 @@
 // 场景参考通路（04 §4.1）：场景参考镜头颜色那一遍的场景画进一张挂着深度纹理的 RGBA16F 目标，各子帧从它读回半浮点再平均；
 // 成片（过完后期链）落回这张目标、读回半浮点，由宿主送出浏览器落成 EXR；要了编号层时再渲一张 2 倍超采样的。
 import { renderingOf } from '../../kernel/eval/input.mjs';
-import { normalizeFrameSub } from '../../kernel/eval/time.mjs';
+import { normalizeFrameSub } from '../../../core/kernel/time.mjs';
 import { caps, VERSION } from './caps.mjs';
 import { planFrame, planQuery, planRender, SourceError } from './plan.mjs';
 
