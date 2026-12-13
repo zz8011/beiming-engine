@@ -1407,3 +1407,52 @@ test('换镜头：手上有没提交的改动时先问一句，人说不换就�
   assert.equal(answers.length, 2, '没有改动时换镜头不问');
   app.dispose();
 });
+
+// 审查退回过的一类：换镜头前的确认只看了点击带来的镜头号，镜头号是后来才补上的入口就漏问了。
+// 下面两条守住“不管从哪个入口换镜头，有没提交的改动就先问；人说不换，改动和左右两边的选中都不动”。
+function mountAppWithUnsavedEdit() {
+  const dom = makeApprovalDomStub();
+  const roots = { '#surface-frames': dom.doc.createElement('div'), '#surface-events': dom.doc.createElement('div'), '#surface-probe': dom.doc.createElement('div') };
+  const asked = [];
+  const app = createWorkbenchApp({
+    rootEl: { querySelector: (sel) => roots[sel] ?? null },
+    filmId: 'f_guard', initialShotId: 's01',
+    cardsByShot: { s01: [{ as: 'cam', use: 'camera.orbit@1', params: { distance: 4 } }], s02: [] },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+    confirmImpl: (message) => { asked.push(message); return false; },
+  });
+  const buttonIn = (sel, text) => roots[sel].querySelectorAll('button').find((b) => b.textContent.startsWith(text));
+  return { app, asked, buttonIn };
+}
+
+test('换镜头：记录里不带镜头号的帧号，按最后落到的镜头去问；人说不换，改动原样留着', () => {
+  const { app, asked, buttonIn } = mountAppWithUnsavedEdit();
+  app.probeController.setCardParam('cam', 'distance', 6).catch(() => {});
+  // 后台推来别的镜头的帧：左边的选中跟过去了，右边因为有改动留在 s01。
+  app.handleEvent({ type: 'frame.ready', payload: { shotId: 's02', frame: 30, rev: 1, url: '/v1/x.webp' } });
+  app.handleEvent({ type: 'qa.verdict', payload: { ok: false, layer: 'L1', diagnostics: [{ code: 'x', frame: 30 }] } });
+  buttonIn('#surface-events', '0030').dispatch('click');
+  assert.equal(asked.length, 1, '换镜头之前必须问一次');
+  assert.match(asked[0], /s01 有 1 处改动还没提交，换到 s02 会丢掉/);
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.ops.length, 1);
+  app.dispose();
+});
+
+test('换镜头：片条上点别的镜头的帧、人说不换，左边的选中也不动，之后也不会绕过确认', () => {
+  const { app, asked, buttonIn } = mountAppWithUnsavedEdit();
+  app.handleEvent({ type: 'frame.ready', payload: { shotId: 's01', frame: 2, rev: 1, url: '/v1/a.webp' } });
+  app.handleEvent({ type: 'frame.ready', payload: { shotId: 's02', frame: 30, rev: 1, url: '/v1/b.webp' } });
+  app.probeController.setCardParam('cam', 'distance', 6).catch(() => {});
+  buttonIn('#surface-frames', '0030').dispatch('click');
+  assert.equal(asked.length, 1);
+  assert.equal(app.framesState.selectedShotId, 's01', '人说不换，左边不能已经换过去');
+  assert.equal(app.framesState.selectedFrame, 2);
+  app.handleEvent({ type: 'qa.verdict', payload: { ok: false, layer: 'L1', diagnostics: [{ code: 'x', frame: 30 }] } });
+  buttonIn('#surface-events', '0030').dispatch('click');
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.ops.length, 1, '改动不能被悄悄清掉');
+  app.dispose();
+});

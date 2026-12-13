@@ -130,7 +130,8 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     if (cssWidth > 0) controller.overlay.maxWidth = Math.min(4096, Math.ceil((cssWidth * (globalThis.devicePixelRatio || 1)) / 160) * 160);
   };
   fitWidth();
-  if (typeof globalThis.ResizeObserver === 'function') new globalThis.ResizeObserver(fitWidth).observe(view);
+  const resizeWatch = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(fitWidth) : null;
+  resizeWatch?.observe(view);
 
   const isBusy = () => Boolean(controller.stats.pending || controller.stats.probing || awaitingPaint);
   let slow = false;
@@ -249,6 +250,8 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     settled.then(done, done);
   });
   discardBtn.addEventListener('click', () => {
+    // 提交还在路上时不让放弃：这批改动马上就是已提交的了，放弃再恢复会把它们当成新改动再提交一遍。
+    if (committing) return;
     const { overlay } = controller;
     if (overlay.ops.length > 0) {
       // 连改动的基准版本一起记下：恢复之后提交，仍然按当时的版本去对有没有撞上别的改动。
@@ -410,7 +413,7 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     setText(commitBtn, committing ? '提交中' : (dirty > 0 ? `提交 ${dirty} 处` : '提交'));
     commitBtn.disabled = dirty === 0 || committing;
     setText(discardBtn, canUndo ? '恢复改动' : '放弃');
-    discardBtn.disabled = dirty === 0 && !canUndo;
+    discardBtn.disabled = committing || (dirty === 0 && !canUndo);
 
     const trouble = commitErrorText(stats);
     if (trouble) setText(conflictBox, trouble);
@@ -418,5 +421,5 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
   }
 
   render();
-  return { render };
+  return { render, dispose() { resizeWatch?.disconnect(); trackWorking(false); } };
 }
