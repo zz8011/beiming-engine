@@ -42,12 +42,12 @@ const runNode = (script, args) => spawnSync(process.execPath, [script, ...args],
 const envelope = r => JSON.parse(r.stdout);
 
 test('常量与声明式硬件编码器表：优先级 nvenc > amf，AMF 门槛 128×128、默认 qp=12', () => {
-  assert.deepEqual(ENCODERS, ['x264', 'nvenc', 'amf']);
-  assert.deepEqual(ENCODER_CHOICES, ['auto', 'x264', 'nvenc', 'amf']);
+  assert.deepEqual(ENCODERS, ['x264', 'nvenc', 'amf', 'vaapi', 'videotoolbox']);
+  assert.deepEqual(ENCODER_CHOICES, ['auto', ...ENCODERS]);
   assert.equal(AMF_MASTER_QP, 12);
   assert.equal(AMF_MIN_WIDTH, 128);
   assert.equal(AMF_MIN_HEIGHT, 128);
-  assert.deepEqual(HW_ENCODERS.map(h => h.name), ['nvenc', 'amf']);
+  assert.deepEqual(HW_ENCODERS.map(h => h.name), ENCODERS.slice(1));
   const amf = HW_ENCODERS.find(h => h.name === 'amf');
   assert.equal(amf.minWidth, 128);
   assert.equal(amf.minHeight, 128);

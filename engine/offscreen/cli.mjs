@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // 北冥引擎 · 离屏出片 · 命令行：在 Node + Dawn 里渲作品模块（视频 render、无损静帧 stills、契约只读探测 probe）。
 //   node engine/offscreen/cli.mjs render <作品.mjs> --out <文件.mp4> --frames a:b [--size 1920x1080] [--fps 24] [--inflight 3]
-//                                       [--mode pro|fast] [--encoder auto|x264|nvenc] [--crf 14] [--preset medium] [--cq 7] [--query k=v&…] [--json]
+//                                       [--mode pro|fast] [--encoder <名字>] [--crf 14] [--preset medium] [--cq 7] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs stills <作品.mjs> --out <目录> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--inflight 3] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs probe  <作品.mjs> [--size 1920x1080] [--fps 24] [--query k=v&…] [--json]
-//   node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--query k=v&…] [--json]
+//   node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size 1920x1080] [--fps 24] [--mode pro|fast] [--encoder <名字>] [--pix-fmt rgba|yuv420p] [--query k=v&…] [--json]
 //   node engine/offscreen/cli.mjs daemon  [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]
 // 退出码：0 · 1 渲染或编码失败 · 2 用法错误 · 3 缺可选依赖（webgpu）· 4 契约或成片帧数不符 · 5 资源忙。
 // 计时用 process.hrtime（这个文件在确定性扫描的范围里，渲染路径之外也不用 performance.now）。
@@ -17,7 +17,7 @@ import { CliError, defineCommand, isMain, runCli, usageError } from '../../tools
 import { checkUsageTargetSafety, createGpuMeter, resolveCanonicalPath, writeUsageFile, writeUsageReceipt } from '../render/lib/usage.mjs';
 import { loadGpu } from './load.mjs';
 import { createHost } from './host.mjs';
-import { AMF_MASTER_QP, CHUNK_ENCODER_CHOICES, MASTER_CQ, MODES, resolveEncodeAsync } from './encode.mjs';
+import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, resolveEncodeAsync } from './encode.mjs';
 import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
 import { parseBatchJobs, runBatch } from './batch.mjs';
 import { createDaemonServer, defaultSocketPath, executeOffscreenJob, resolveDaemonTarget, sendDaemonRequest } from './daemon.mjs';
@@ -152,13 +152,13 @@ export const command = defineCommand({
   name: 'offscreen',
   summary: '离屏出片：在 Node + Dawn 里渲作品模块，不经过浏览器（视频 render、静帧 stills、探测 probe、GPU 分段计时 profile、单卡并发 batch、常驻守护进程 daemon）',
   usage: [
-    'node engine/offscreen/cli.mjs render <作品.mjs> --out <文件.mp4> --frames a:b [--size WxH] [--fps 24] [--inflight 3] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--no-cache] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--usage <文件>] [--daemon off|auto|on|<socket>] [--json]',
+    `node engine/offscreen/cli.mjs render <作品.mjs> --out <文件.mp4> --frames a:b [--size WxH] [--fps 24] [--inflight 3] [--mode pro|fast] [--encoder ${ENCODER_CHOICES.join('|')}] [--pix-fmt rgba|yuv420p] [--no-cache] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--usage <文件>] [--daemon off|auto|on|<socket>] [--json]`,
     'node engine/offscreen/cli.mjs stills <作品.mjs> --out <目录> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--inflight 3] [--query k=v&…] [--usage <文件>] [--daemon off|auto|on|<socket>] [--json]',
     'node engine/offscreen/cli.mjs probe  <作品.mjs> [--size WxH] [--fps 24] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
-    'node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--mode pro|fast] [--encoder auto|x264|nvenc|amf] [--pix-fmt rgba|yuv420p] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]',
+    `node engine/offscreen/cli.mjs profile <作品.mjs> --frames 0,48,96|a:b[:step] [--size WxH] [--fps 24] [--mode pro|fast] [--encoder ${ENCODER_CHOICES.join('|')}] [--pix-fmt rgba|yuv420p] [--crf 14] [--preset medium] [--cq 7] [--qp 12] [--query k=v&…] [--daemon off|auto|on|<socket>] [--json]`,
     'node engine/offscreen/cli.mjs batch  <清单.json | 作品.mjs…> [--out-dir <目录>] [--concurrency 4] [--max-encoders 4] [--fail-fast] [--no-cache] [--usage <文件>] [--json]',
     'node engine/offscreen/cli.mjs daemon [--socket <路径>] [--idle-timeout 600] [--max-cached-works 4] [--action start|status|stop] [--json]',
-    `node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder ${CHUNK_ENCODER_CHOICES.join('|')}]`,
+    `node engine/offscreen/cli.mjs pool-ipc [--film-root <作品根目录>] [--out-root <输出根目录>] [--encoder ${ENCODER_CHOICES.join('|')}]`,
   ],
   description: [
     '  offscreen render <作品.mjs>：逐帧流水线渲染并经 FFmpeg 编成有限范围 BT.709 的 H.264',
@@ -186,8 +186,8 @@ export const command = defineCommand({
     concurrency: { type: 'integer', default: 4, arg: '<n>', describe: 'batch 同时并发的渲染作业数（默认 4，共用一个 GPUDevice）' },
     'max-encoders': { type: 'integer', default: 4, arg: '<n>', describe: 'batch 同时打开的 FFmpeg / NVENC 编码会话上限（默认 4）' },
     'fail-fast': { type: 'boolean', describe: 'batch 遇到首个失败作业后不再启动后续作业' },
-    mode: { type: 'string', default: 'pro', choices: MODES, arg: '<档>', describe: '离屏母版编码档（默认 pro）：pro 为 x264 High + rgba 读回，终渲交付、跨机器确定；fast 为硬件编码预览档（优先 NVENC High cq 7，其次 AMF High cqp qp 12），不可用或小画幅时退回 pro' },
-    encoder: { type: 'string', default: 'auto', choices: CHUNK_ENCODER_CHOICES, arg: '<名字>', describe: '编码器（默认 auto 跟随 --mode，显式硬件编码器缺卡时不回退。batch 支持 x264、nvenc、amf）' },
+    mode: { type: 'string', default: 'pro', choices: MODES, arg: '<档>', describe: '离屏母版编码档（默认 pro）：pro 为 x264 High + rgba 读回，终渲交付、跨机器确定；fast 按平台试编 NVENC、AMF、VAAPI 或 VideoToolbox，不可用或小画幅时退回 pro' },
+    encoder: { type: 'string', default: 'auto', choices: ENCODER_CHOICES, arg: '<名字>', describe: '编码器（默认 auto 跟随 --mode，显式硬件编码器缺卡时不回退，由 FFmpeg 报错）' },
     'pix-fmt': { type: 'string', choices: ['rgba', 'yuv420p'], arg: '<格式>', describe: '读回与管道像素格式（不写则跟随 --mode：pro 为 rgba，与合入前相同；fast 为 yuv420p，GPU 侧打包免 CPU swscale）' },
     'no-cache': { type: 'boolean', describe: '禁用作品 stateKey(f) 帧复用缓存（强制逐帧重渲，便于与默认缓存做逐字节对拍；不影响守护进程作品池）' },
     'frame-hashes': { type: 'string', default: 'auto', choices: ['auto', 'on', 'off'], arg: '<模式>', describe: '逐帧 sha256（默认 auto：--json 时 on，人读模式 off；on 总是计算，off 返回 frameHashes=null）' },

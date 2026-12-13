@@ -3,7 +3,7 @@
 //
 // 两档编码（离屏母版；页面渲染器、D 路线、网页版不走这里）：
 //   Pro（默认）  libx264 High + 合入前默认像素格式 rgba（FFmpeg swscale）→ 跨机器（含 CI）确定，终渲交付
-//   Fast（可选） 硬件编码预览档（优先 h264_nvenc High cq 7，其次 h264_amf High cqp qp 12）；没有可用硬件编码器或画幅过小时自动退回 Pro
+//   Fast（可选） 按平台依次试编 NVENC、AMF、VAAPI 或 VideoToolbox；没有可用硬件编码器或画幅过小时自动退回 Pro
 //
 //   MODES = ['pro', 'fast']     DEFAULT_MODE = 'pro'
 //   MASTER_CQ = 7               Fast / 显式 nvenc 的 cq：三部作品上 PSNR-Y、最差帧、SSIM、VMAF 都不低于 x264 crf14 的最高 cq
@@ -11,20 +11,17 @@
 //   AMF_MASTER_QP = 12          Fast / 显式 amf 的 cqp 量化值（-qp_i / -qp_p）：1080p24 BT.709 TV 上对照 x264 crf14 medium 指标达标
 //   NVENC_MAXRATE / NVENC_BUFSIZE = 240M / 240M
 //     High@5.1 的 MaxCPB 至多 300000 kbit（表值 240000×High 1.25）；原先 480M 超了规格。240M 与 maxrate 同量级、≤ 两种口径的上限。
-//   resolveEncode({ mode, encoder, pixFmt, width, height, probe, probeAmf, probes })
-//     → { mode: 'pro'|'fast', encoder: 'x264'|'nvenc'|'amf', pixFmt, profile: 'high', reason }
-//     encoder 缺省或 auto：跟随 mode；显式 x264 / nvenc / amf 照用、不探测（显式硬件编码器缺卡时由 FFmpeg 失败，不回退）
-//     Fast 按 HW_ENCODERS 顺序（nvenc > amf）探测；画幅不足（NVENC < 145×49、AMF < 128×128）或都不可用时退回 Pro
-//   probeNvencAsync(bin) / probeAmfAsync(bin) / resolveEncodeAsync(options)   Fast 的异步探测与解析；并发探测共用 Promise，可与宿主初始化、作品加载重叠
+//   resolveEncode({ mode, encoder, pixFmt, width, height, probe, probeAmf, probes, platform })
+//     → { mode: 'pro'|'fast', encoder, pixFmt, profile: 'high', reason }
+//     encoder 缺省或 auto：跟随 mode；显式编码器照用（缺卡时由 FFmpeg 失败，不回退）
+//   resolveEncodeAsync(options)   Fast 的异步探测与解析；并发探测共用 Promise，可与宿主初始化、作品加载重叠
 //   resolveEncoder(requested = 'auto', { width, height, probe, mode }) → { encoder, reason }
 //     兼容旧调用：默认 mode=pro，所以 auto 不再选 NVENC
 //   selectStitchableH264Level({ width, height, fps, level }) → string
 //     按 ITU-T H.264 Table A-1（含 ref=4 DPB）选择最低合规 Level（4.1 起）或校验显式指定的 level；超限或非法抛 usage.bad-value。
 //   encoderArgs({ width, height, fps, out, crf, preset, encoder, cq, pixFmt, gop, timescale, stitchable, level, nvencLossless, shardFrames }) → string[]
 //     gop / timescale 给切片分发统一关键帧间隔与 MP4 视频轨时间基。
-//     shardFrames 指定池内 I420 分段的帧数，禁用 B 帧并至少用 GOP 2，避免单帧 NVENC 退出 234。
-//     resolveChunkEncoder 另探测 VAAPI、VideoToolbox，verifyMp4Chunk 校验分段能否按原时间戳拼接。
-//     stitchable 锁定 x264 High 的封闭 GOP 参数，缺省时间基 12288。nvencLossless 选 NVENC 无损档。
+//     stitchable 锁定封闭 GOP 参数，缺省时间基 12288。nvencLossless 选 NVENC 无损档。
 //     NVENC 两档都写入限范围 BT.709 VUI。
 //   startEncoder(同上) → { write(pixels) → Promise<void>, finish() → Promise<void>, abort() → Promise<void> }
 //     write：写一帧（Uint8Array 或 Buffer）；管道满时等它腾出来（背压）
@@ -41,7 +38,7 @@ import { topLevelBoxes } from '../../tools/qa/lib/probe.mjs';
 
 export const MODES = ['pro', 'fast'];
 export const DEFAULT_MODE = 'pro';
-export const ENCODERS = ['x264', 'nvenc', 'amf'];
+export const ENCODERS = ['x264', 'nvenc', 'amf', 'vaapi', 'videotoolbox'];
 export const ENCODER_CHOICES = ['auto', ...ENCODERS];
 export const PIX_FMTS = ['rgba', 'yuv420p'];
 export const PRO_PIX_FMT = 'rgba';
@@ -49,10 +46,16 @@ export const FAST_PIX_FMT = 'yuv420p';
 export const H264_PROFILE = 'high';
 export const MASTER_CQ = 7;
 export const AMF_MASTER_QP = 12;
+export const VAAPI_MASTER_QP = 12;
+export const VIDEOTOOLBOX_MASTER_Q = 75;
 export const NVENC_MIN_WIDTH = 145;
 export const NVENC_MIN_HEIGHT = 49;
 export const AMF_MIN_WIDTH = 128;
 export const AMF_MIN_HEIGHT = 128;
+export const VAAPI_MIN_WIDTH = 128;
+export const VAAPI_MIN_HEIGHT = 128;
+export const VIDEOTOOLBOX_MIN_WIDTH = 128;
+export const VIDEOTOOLBOX_MIN_HEIGHT = 128;
 export const NVENC_MAXRATE = '240M';
 export const NVENC_BUFSIZE = '240M';
 export const H264_BT709_METADATA_BSF = 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0';
@@ -70,55 +73,82 @@ const STITCHABLE_H264_LEVELS = [
   { level: '6.1', maxFS: 139264, maxMBPS: 8355840, maxDpbMbs: 696320 },
   { level: '6.2', maxFS: 139264, maxMBPS: 16711680, maxDpbMbs: 696320 },
 ];
-const VAAPI_DEVICE = ['-init_hw_device', 'vaapi=va', '-filter_hw_device', 'va'];
 const VAAPI_UPLOAD = 'format=nv12,hwupload';
-const VAAPI_OPTIONS = ['-rc_mode', 'CQP', '-qp', '14', '-profile:v', H264_PROFILE];
-const VIDEOTOOLBOX_OPTIONS = ['-allow_sw', '0', '-q:v', '80', '-profile:v', H264_PROFILE];
 export const ffmpegEncoderName = encoder => encoder === 'x264' ? 'libx264' : `h264_${encoder}`;
+const VAAPI_ARGS = ['-c:v', 'h264_vaapi', '-rc_mode', 'CQP', '-qp', String(VAAPI_MASTER_QP), '-profile:v', H264_PROFILE];
+const VIDEOTOOLBOX_ARGS = ['-c:v', 'h264_videotoolbox', '-allow_sw', '0', '-q:v', String(VIDEOTOOLBOX_MASTER_Q), '-profile:v', H264_PROFILE];
 
-const probeArgsFor = codec => [
-  '-nostdin', '-v', 'error', ...(codec === 'h264_vaapi' ? VAAPI_DEVICE : []),
-  '-f', 'lavfi', '-i', 'color=s=256x256', '-frames:v', '1',
-  ...(codec === 'h264_vaapi' ? ['-vf', VAAPI_UPLOAD] : ['-pix_fmt', 'yuv420p']),
-  '-c:v', codec, ...(codec === 'h264_vaapi' ? VAAPI_OPTIONS : []),
-  ...(codec === 'h264_videotoolbox' ? VIDEOTOOLBOX_OPTIONS : []),
-  '-g', '2', '-keyint_min', '2', '-bf', '0', '-f', 'null', '-',
-];
-function createEncoderProbe(codec) {
-  const args = probeArgsFor(codec);
-  const cache = new Map();
-  const sync = (bin = FFMPEG()) => {
-    const cached = cache.get(bin);
-    if (typeof cached === 'boolean') return cached;
-    const ok = spawnSync(bin, args, { stdio: 'ignore', timeout: 10000 }).status === 0;
-    cache.set(bin, ok);
-    return ok;
-  };
-  const asyncProbe = (bin = FFMPEG()) => {
-    const cached = cache.get(bin);
-    if (typeof cached === 'boolean') return Promise.resolve(cached);
-    if (cached) return cached;
-    const pending = new Promise(resolve => {
-      let child;
-      try { child = spawn(bin, args, { stdio: 'ignore' }); }
-      catch { resolve(false); return; }
-      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false); }, 10000);
-      timer.unref?.();   // 渲染先失败时不让探测的超时 timer 拖住进程退出
-      const done = ok => { clearTimeout(timer); resolve(ok); };
-      child.once('error', () => done(false));
-      child.once('close', code => done(code === 0));
-    }).then(ok => { cache.set(bin, ok); return ok; });
-    cache.set(bin, pending);
-    return pending;
-  };
-  return { sync, asyncProbe };
+function vaapiDevices() {
+  try {
+    return fs.readdirSync('/dev/dri').filter(name => /^renderD\d+$/.test(name))
+      .sort((left, right) => Number(left.slice(7)) - Number(right.slice(7)))
+      .map(name => `/dev/dri/${name}`);
+  } catch { return []; }
 }
 
-const nvencProber = createEncoderProbe('h264_nvenc');
-const amfProber = createEncoderProbe('h264_amf');
-export const { sync: probeVaapi, asyncProbe: probeVaapiAsync } = createEncoderProbe('h264_vaapi');
-export const { sync: probeVideoToolbox, asyncProbe: probeVideoToolboxAsync } = createEncoderProbe('h264_videotoolbox');
-const x264Prober = createEncoderProbe('libx264');
+function probeFrame(bin, args) {
+  return new Promise(resolve => {
+    let child;
+    try { child = spawn(bin, args, { stdio: 'ignore' }); }
+    catch { resolve(false); return; }
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false); }, 10000);
+    timer.unref();
+    const done = available => { clearTimeout(timer); resolve(available); };
+    child.once('error', () => done(false));
+    child.once('close', code => done(code === 0));
+  });
+}
+
+function createEncoderProbe(video, devices = () => [null]) {
+  const cache = new Map();
+  function entry(bin) {
+    if (!cache.has(bin)) cache.set(bin, { devices: devices() });
+    return cache.get(bin);
+  }
+  const args = device => [
+    '-nostdin', '-v', 'error', '-abort_on', 'empty_output', ...(device ? ['-vaapi_device', device] : []),
+    '-f', 'lavfi', '-i', 'color=s=256x256', '-frames:v', '1',
+    ...(device ? ['-vf', VAAPI_UPLOAD] : ['-pix_fmt', 'yuv420p']), ...video, '-f', 'null', '-',
+  ];
+  const sync = (bin = FFMPEG()) => {
+    const cached = entry(bin);
+    if (cached.available == null) {
+      cached.device = cached.devices.find(device =>
+        spawnSync(bin, args(device), { stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL' }).status === 0);
+      cached.available = cached.device !== undefined;
+    }
+    return cached.available;
+  };
+  const asyncProbe = (bin = FFMPEG()) => {
+    const cached = entry(bin);
+    if (cached.pending) return cached.pending;
+    if (cached.available != null) return Promise.resolve(cached.available);
+    cached.pending ??= (async () => {
+      for (const device of cached.devices) {
+        if (await probeFrame(bin, args(device))) {
+          cached.device = device;
+          cached.available = true;
+          return true;
+        }
+      }
+      cached.available = false;
+      return false;
+    })();
+    return cached.pending;
+  };
+  function deviceForEncode(bin) {
+    const cached = entry(bin);
+    return sync(bin) ? cached.device : cached.devices[0];
+  }
+  return { sync, asyncProbe, deviceForEncode };
+}
+
+const nvencProber = createEncoderProbe(['-c:v', 'h264_nvenc']);
+const amfProber = createEncoderProbe(['-c:v', 'h264_amf']);
+const vaapiProber = createEncoderProbe(VAAPI_ARGS, vaapiDevices);
+const videotoolboxProber = createEncoderProbe(VIDEOTOOLBOX_ARGS);
+const x264Prober = createEncoderProbe(['-c:v', 'libx264']);
+const unavailableProbe = Promise.resolve(false);
 
 /** 试编一帧探测当前机器与 FFmpeg 是否可用 h264_nvenc（按 FFMPEG 路径缓存） */
 export const probeNvenc = (bin = FFMPEG()) => nvencProber.sync(bin);
@@ -128,18 +158,21 @@ export const probeNvencAsync = (bin = FFMPEG()) => nvencProber.asyncProbe(bin);
 export const probeAmf = (bin = FFMPEG()) => amfProber.sync(bin);
 /** 异步版 AMF 探测：并发调用复用同一个 Promise；失败/超时只表示 AMF 不可用。 */
 export const probeAmfAsync = (bin = FFMPEG()) => amfProber.asyncProbe(bin);
+export const probeVaapi = (bin = FFMPEG()) => process.platform === 'linux' && vaapiProber.sync(bin);
+export const probeVaapiAsync = (bin = FFMPEG()) => process.platform === 'linux' ? vaapiProber.asyncProbe(bin) : unavailableProbe;
+export const probeVideotoolbox = (bin = FFMPEG()) => process.platform === 'darwin' && videotoolboxProber.sync(bin);
+export const probeVideotoolboxAsync = (bin = FFMPEG()) => process.platform === 'darwin' ? videotoolboxProber.asyncProbe(bin) : unavailableProbe;
+export { probeVideotoolbox as probeVideoToolbox, probeVideotoolboxAsync as probeVideoToolboxAsync };
 
-/** 声明式硬件编码器表（Fast + auto 按序探测，优先级：nvenc > amf > x264）。 */
+/** 声明式硬件编码器表（Fast + auto 按序探测）。 */
 export const HW_ENCODERS = [
-  { name: 'nvenc', label: 'NVENC', minWidth: NVENC_MIN_WIDTH, minHeight: NVENC_MIN_HEIGHT, probe: probeNvenc, probeAsync: probeNvencAsync },
-  { name: 'amf', label: 'AMF', minWidth: AMF_MIN_WIDTH, minHeight: AMF_MIN_HEIGHT, probe: probeAmf, probeAsync: probeAmfAsync },
+  { name: 'nvenc', label: 'NVENC', platforms: ['linux', 'win32'], minWidth: NVENC_MIN_WIDTH, minHeight: NVENC_MIN_HEIGHT, probe: probeNvenc, probeAsync: probeNvencAsync },
+  { name: 'amf', label: 'AMF', platforms: ['linux', 'win32'], minWidth: AMF_MIN_WIDTH, minHeight: AMF_MIN_HEIGHT, probe: probeAmf, probeAsync: probeAmfAsync },
+  { name: 'vaapi', label: 'VAAPI', platforms: ['linux'], minWidth: VAAPI_MIN_WIDTH, minHeight: VAAPI_MIN_HEIGHT, probe: probeVaapi, probeAsync: probeVaapiAsync },
+  { name: 'videotoolbox', label: 'VideoToolbox', platforms: ['darwin'], minWidth: VIDEOTOOLBOX_MIN_WIDTH, minHeight: VIDEOTOOLBOX_MIN_HEIGHT, probe: probeVideotoolbox, probeAsync: probeVideotoolboxAsync },
 ];
-export const CHUNK_HW_ENCODERS = [
-  ...HW_ENCODERS,
-  { name: 'vaapi', minWidth: 128, minHeight: 128, probe: probeVaapi, probeAsync: probeVaapiAsync },
-  { name: 'videotoolbox', minWidth: 128, minHeight: 128, probe: probeVideoToolbox, probeAsync: probeVideoToolboxAsync },
-];
-export const CHUNK_ENCODER_CHOICES = ['auto', 'x264', ...CHUNK_HW_ENCODERS.map(hw => hw.name)];
+export const CHUNK_HW_ENCODERS = HW_ENCODERS;
+export const CHUNK_ENCODER_CHOICES = ENCODER_CHOICES;
 
 export async function chunkEncoderStatus() {
   const codecs = [...CHUNK_HW_ENCODERS, { name: 'x264', probeAsync: x264Prober.asyncProbe }];
@@ -147,12 +180,7 @@ export async function chunkEncoderStatus() {
 }
 
 export async function resolveChunkEncoder({ width, height, encoder = 'auto' }) {
-  const choice = asEncoderChoice(encoder);
-  if (choice !== 'auto') return choice;
-  for (const hw of CHUNK_HW_ENCODERS) {
-    if (width >= hw.minWidth && height >= hw.minHeight && await hw.probeAsync()) return hw.name;
-  }
-  return 'x264';
+  return (await resolveEncodeAsync({ mode: 'fast', width, height, encoder })).encoder;
 }
 
 export function chunkTimescale(fps, timescale = fps * 1000) {
@@ -167,7 +195,7 @@ function asMode(mode) {
   const m = mode == null || mode === '' ? DEFAULT_MODE : String(mode);
   if (!MODES.includes(m)) {
     throw new CliError('usage.bad-value', `--mode 只能是 ${MODES.join('、')}，收到「${mode}」`, {
-      hint: 'pro（默认）是 x264 High 终渲档，跨机器确定；fast 是硬件编码预览档（NVENC / AMF），不可用时退回 pro',
+      hint: 'pro（默认）是 x264 High 终渲档，跨机器确定；fast 是硬件编码预览档，不可用时退回 pro',
     });
   }
   return m;
@@ -175,9 +203,9 @@ function asMode(mode) {
 
 function asEncoderChoice(encoder) {
   const choice = encoder == null || encoder === '' ? 'auto' : String(encoder);
-  if (!CHUNK_ENCODER_CHOICES.includes(choice)) {
-    throw new CliError('usage.bad-value', `--encoder 只能是 ${CHUNK_ENCODER_CHOICES.join('、')}，收到「${encoder}」`, {
-      hint: '不写或 auto 跟随 --mode（pro→x264，fast→nvenc/amf 并在缺卡时退回 pro），显式选择不回退',
+  if (!ENCODER_CHOICES.includes(choice)) {
+    throw new CliError('usage.bad-value', `--encoder 只能是 ${ENCODER_CHOICES.join('、')}，收到「${encoder}」`, {
+      hint: '不写或 auto 跟随 --mode（pro→x264，fast 优先硬件编码并在缺卡时退回 pro）；显式指定编码器时不回退',
     });
   }
   return choice;
@@ -194,16 +222,6 @@ function asPixFmt(pixFmt) {
   return fmt;
 }
 
-function pickProbeFn(hw, { probe, probeAmf: probeAmfFn, probes, asyncMode = false }) {
-  if (probes && typeof probes[hw.name] === 'function') return probes[hw.name];
-  if (hw.name === 'nvenc' && typeof probe === 'function') return probe;
-  if (hw.name === 'amf' && typeof probeAmfFn === 'function') return probeAmfFn;
-  // 向后兼容：旧调用方只传单探测 probe 时（不传 probeAmf/probes.amf），将其视为 NVENC 探测且不触发真实 AMF 探测
-  const legacySingleProbe = typeof probe === 'function' && probeAmfFn == null && probes?.amf == null;
-  if (hw.name === 'amf' && legacySingleProbe) return () => false;
-  return asyncMode ? hw.probeAsync : hw.probe;
-}
-
 function formatFallbackReason({ width, height, tooSmall, unavailable }) {
   const parts = [];
   if (tooSmall.length) {
@@ -212,11 +230,10 @@ function formatFallbackReason({ width, height, tooSmall, unavailable }) {
   if (unavailable.length) {
     parts.push(`未检测到可用的 ${unavailable.map(hw => hw.label).join(' / ')}`);
   }
-  return `${parts.join('，')}，Fast 退回 Pro`;
+  return `${parts.join('，') || '当前平台无适用硬件编码器'}，Fast 退回 Pro`;
 }
 
-/** 解析离屏母版编码档：Pro 默认 x264 High + rgba；Fast 按 HW_ENCODERS 顺序选硬件编码器，缺卡或小画幅时退回 Pro。 */
-export function resolveEncode({ mode = DEFAULT_MODE, encoder = null, pixFmt = null, width, height, probe, probeAmf: probeAmfFn, probes = null } = {}) {
+function resolveEncoding({ mode = DEFAULT_MODE, encoder, pixFmt, width, height, probe, probeAmf: probeAmfFn, probes, platform }, asyncMode) {
   const m = asMode(mode);
   const choice = asEncoderChoice(encoder);
   const given = asPixFmt(pixFmt);
@@ -234,42 +251,39 @@ export function resolveEncode({ mode = DEFAULT_MODE, encoder = null, pixFmt = nu
   if (choice !== 'auto') return hwResult(choice, m);
 
   if (m === 'pro') return pro();
-  const tooSmall = [];
-  const unavailable = [];
-  for (const hw of HW_ENCODERS) {
-    if ((width != null && width < hw.minWidth) || (height != null && height < hw.minHeight)) {
-      tooSmall.push(hw);
-      continue;
-    }
-    const fn = pickProbeFn(hw, { probe, probeAmf: probeAmfFn, probes, asyncMode: false });
-    if (fn()) return hwResult(hw.name, 'fast');
-    unavailable.push(hw);
+  const injected = probe || probeAmfFn || probes ? { nvenc: probe, amf: probeAmfFn, ...probes } : null;
+  const candidates = HW_ENCODERS.filter(hw => injected && !platform
+    ? typeof injected[hw.name] === 'function'
+    : hw.platforms.includes(platform ?? process.platform));
+  const tooSmall = candidates.filter(hw => (width != null && width < hw.minWidth) || (height != null && height < hw.minHeight));
+  const eligible = candidates.filter(hw => !tooSmall.includes(hw));
+  const fallback = () => pro(formatFallbackReason({ width, height, tooSmall, unavailable: eligible }));
+  if (asyncMode) {
+    return (async () => {
+      for (const hw of eligible) {
+        const available = injected ? injected[hw.name]?.() : hw.probeAsync();
+        if (await available) return hwResult(hw.name, 'fast');
+      }
+      return fallback();
+    })();
   }
-  return pro(formatFallbackReason({ width, height, tooSmall, unavailable }));
+  const picked = eligible.find(hw => injected ? injected[hw.name]?.() : hw.probe());
+  return picked ? hwResult(picked.name, 'fast') : fallback();
+}
+
+/** 解析离屏母版编码档：Pro 默认 x264 High + rgba；Fast 按 HW_ENCODERS 顺序选硬件编码器，缺卡或小画幅时退回 Pro。 */
+export function resolveEncode(opts = {}) {
+  return resolveEncoding(opts, false);
 }
 
 /** 异步解析：只有 Fast + auto 且画幅满足门槛时需要探测，其余分支与同步版一样立即给出结果。 */
 export async function resolveEncodeAsync(opts = {}) {
-  const { mode = DEFAULT_MODE, encoder = null, pixFmt = null, width, height, probe, probeAmf: probeAmfFn, probes = null } = opts;
-  const m = asMode(mode);
-  const choice = asEncoderChoice(encoder);
-  asPixFmt(pixFmt);
-  if (choice !== 'auto' || m !== 'fast') return resolveEncode(opts);
-
-  const results = {};
-  for (const hw of HW_ENCODERS) {
-    if ((width != null && width < hw.minWidth) || (height != null && height < hw.minHeight)) continue;
-    const fn = pickProbeFn(hw, { probe, probeAmf: probeAmfFn, probes, asyncMode: true });
-    const ok = Boolean(await fn());
-    results[hw.name] = () => ok;
-    if (ok) break;
-  }
-  return resolveEncode({ ...opts, probes: { ...(probes || {}), ...results } });
+  return resolveEncoding(opts, true);
 }
 
 /** 兼容旧调用：默认 mode=pro，所以 auto 选 x264。Fast 请走 resolveEncode({ mode: 'fast' })。 */
-export function resolveEncoder(requested = 'auto', { width, height, probe, probeAmf: probeAmfFn, probes = null, mode = DEFAULT_MODE } = {}) {
-  const r = resolveEncode({ mode, encoder: requested, width, height, probe, probeAmf: probeAmfFn, probes });
+export function resolveEncoder(requested = 'auto', opts = {}) {
+  const r = resolveEncode({ ...opts, encoder: requested });
   return { encoder: r.encoder, reason: r.reason };
 }
 
@@ -348,19 +362,19 @@ export function selectStitchableH264Level({ width, height, fps, level = null } =
 //   master-1080p24（maxLevel 5.1）不告警。web.mp4 另经 encodeWeb 重编为 High@4.1。Pro（默认 x264 High）不走这条。
 // pixFmt：rgba（走 COLOR.png 的 swscale；Pro 默认）或 yuv420p（GPU 已转好有限范围 BT.709，只过零拷贝 setparams 打标记；Fast 默认）
 // nullOut（offscreen profile 计时用，不落盘）：'receive' 只收帧并过像素格式滤镜、不编码；'encode' 照出片参数编码后丢弃；缺省写 out
-export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'medium', encoder = 'x264', cq = MASTER_CQ, qp = AMF_MASTER_QP, shardFrames = null, pixFmt = shardFrames == null ? PRO_PIX_FMT : FAST_PIX_FMT, gop = null, timescale = null, stitchable = false, level = null, nvencLossless = false, nullOut = null } = {}) {
+export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'medium', encoder = 'x264', cq = MASTER_CQ, qp = AMF_MASTER_QP, shardFrames = null, pixFmt = shardFrames == null ? PRO_PIX_FMT : FAST_PIX_FMT, gop = null, timescale = null, stitchable = false, level = null, nvencLossless = false, nullOut = null, vaapiDevice = null } = {}) {
   if (nullOut != null && nullOut !== 'receive' && nullOut !== 'encode') throw new CliError('usage.bad-value', `nullOut 只能是 receive 或 encode，收到「${nullOut}」`, { hint: '缺省写成片文件' });
   if (!CHUNK_ENCODER_CHOICES.includes(encoder) || encoder === 'auto') throw new CliError('usage.bad-value', `--encoder 只能是 ${CHUNK_ENCODER_CHOICES.slice(1).join('、')}，收到「${encoder}」`, { hint: '请先解析 auto 编码器' });
   if (!PIX_FMTS.includes(pixFmt)) throw new CliError('usage.bad-value', `--pix-fmt 只能是 ${PIX_FMTS.join(' 或 ')}，收到「${pixFmt}」`, { hint: 'rgba 走 FFmpeg swscale；yuv420p 由 GPU 直接输出 BT.709 限范围平面字节' });
   if (gop != null && !(Number.isInteger(gop) && gop >= 1)) throw new CliError('usage.bad-value', `--gop 要是 ≥ 1 的整数，收到「${gop}」`, { hint: '切片拼接时各段统一的关键帧间隔（-g），见 tools/offscreen/farm.mjs' });
   if (timescale != null && !(Number.isInteger(timescale) && timescale >= 1)) throw new CliError('usage.bad-value', `--timescale 要是 ≥ 1 的整数，收到「${timescale}」`, { hint: '切片拼接时各段统一的 MP4 视频轨时间基（-video_track_timescale），见 tools/offscreen/farm.mjs' });
-  if (stitchable && encoder !== 'x264') throw new CliError('usage.bad-value', `--stitchable 只支持 x264 编码器，收到「${encoder}」`, { hint: '跨系统切片协议锁定 x264 High 参数，请改用 --encoder x264' });
+  if (stitchable && !['x264', 'vaapi', 'videotoolbox'].includes(encoder)) throw new CliError('usage.bad-value', `--stitchable 不支持 ${encoder} 编码器`, { hint: '请改用 x264、vaapi 或 videotoolbox，所有切片使用相同编码器' });
   let video;
   switch (encoder) {
     case 'nvenc': video = nvencLossless ? nvencLosslessArgs() : nvencArgs({ cq }); break;
     case 'amf': video = amfArgs({ qp }); break;
-    case 'vaapi': video = ['-c:v', 'h264_vaapi', ...VAAPI_OPTIONS]; break;
-    case 'videotoolbox': video = ['-c:v', 'h264_videotoolbox', ...VIDEOTOOLBOX_OPTIONS]; break;
+    case 'vaapi': video = [...VAAPI_ARGS]; break;
+    case 'videotoolbox': video = [...VIDEOTOOLBOX_ARGS]; break;
     case 'x264': video = [...x264Args({ crf, preset }), '-profile:v', H264_PROFILE]; break;
   }
   if (encoder !== 'x264') video.push('-bsf:v', H264_BT709_METADATA_BSF);
@@ -374,22 +388,32 @@ export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'mediu
   } else if (stitchable) {
     const keyint = String(gop ?? 240);
     const lockedLevel = selectStitchableH264Level({ width, height, fps, level });
-    video.push('-level:v', lockedLevel, '-g', keyint, '-keyint_min', keyint,
-      '-sc_threshold', '0', '-bf', '3', '-x264-params', STITCHABLE_X264_PARAMS);
+    if (encoder === 'videotoolbox' && Number(lockedLevel) > 5.2) {
+      throw new CliError('usage.bad-value', `VideoToolbox H.264 不支持 Level ${lockedLevel}`, { hint: '请降低画幅与帧率，或使用 x264' });
+    }
+    const levelArg = encoder === 'vaapi' && lockedLevel.endsWith('.0') ? lockedLevel.replace('.', '') : lockedLevel;
+    video.push('-level:v', levelArg, '-g', keyint);
+    if (encoder === 'x264') {
+      video.push('-keyint_min', keyint, '-sc_threshold', '0', '-bf', '3', '-x264-params', STITCHABLE_X264_PARAMS);
+    } else {
+      video.push('-bf', '0');
+      if (encoder === 'vaapi') video.push('-idr_interval', '0');
+    }
     timescale ??= STITCHABLE_TIMESCALE;
   } else if (gop != null) {
     video.push('-g', String(gop));
   }
   const mux = timescale != null && !nullOut ? ['-video_track_timescale', String(timescale)] : [];
   if (shardFrames != null) mux.push('-movie_timescale', String(timescale), '-movflags', '+faststart', '-f', 'mp4');
-  const input = pixFmt === 'yuv420p'
-    ? ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', ...TAGS, '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', COLOR.yuv420]
-    : ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', COLOR.png];
+  const device = encoder === 'vaapi' ? vaapiDevice ?? vaapiProber.deviceForEncode(FFMPEG()) : null;
+  const isYuv = pixFmt === 'yuv420p';
+  const filter = isYuv ? COLOR.yuv420 : COLOR.png;
+  const input = [
+    ...(device ? ['-vaapi_device', device] : []), '-f', 'rawvideo', '-pix_fmt', pixFmt, ...(isYuv ? TAGS : []),
+    '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-',
+    '-vf', encoder === 'vaapi' ? `${filter},${VAAPI_UPLOAD}` : filter,
+  ];
   if (nullOut === 'receive') return [...input, '-f', 'null', '-'];
-  if (encoder === 'vaapi') {
-    input.unshift(...VAAPI_DEVICE);
-    input[input.length - 1] += `,${VAAPI_UPLOAD}`;
-  }
   return [...input, ...video, ...TAGS, ...mux, ...(nullOut ? ['-f', 'null', '-'] : [out])];
 }
 
