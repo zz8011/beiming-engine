@@ -200,7 +200,7 @@ examples/   B 路线的《北冥》10 秒例片（目录名沿用兼容保留名
 
 ## 维护者验证、CI 与发布
 
-仓库全部 115 个 npm 脚本登记于 [docs/CLI.md](docs/CLI.md)，本机复现与发版流程见 [tests/ci/README.md](tests/ci/README.md)。日常提交常用校验：
+仓库全部 114 个 npm 脚本登记于 [docs/CLI.md](docs/CLI.md)，本机复现与发版流程见 [tests/ci/README.md](tests/ci/README.md)。日常提交常用校验：
 
 ```sh
 npm test                                         # 跑全部 Node 与 Python 测试（缺前置环境自动跳过并说明）

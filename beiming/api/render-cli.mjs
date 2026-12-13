@@ -1,17 +1,55 @@
 #!/usr/bin/env node
 // 带渲染的八动词入口：命令行用法与 core/api/cli.mjs 相同（mcp connect / 五动词），
-// 区别只是把 render-runtime.mjs 的渲染实现递了进去。
+// 区别只是把 render-runtime.mjs 的渲染实现递了进去。另有 capabilities：打印和 MCP capabilities 工具同一份的能力清单。
 // SPDX-License-Identifier: MIT
 import path from 'node:path';
 import { runCli } from '../../core/api/cli.mjs';
+import { createV4ControlPlane } from '../../core/api/server.mjs';
 import { createV4Runtime, filmBackends } from './render-runtime.mjs';
 
+const CAPS_HELP = '用法：node beiming/api/render-cli.mjs capabilities [--view router|full] [--json]\n'
+  + '  和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象';
+
+/** 能力清单的人读版：后端可用状态、能做与不能做、动词。router 视图本来就是摘要，原样排版。 */
+export function formatCapabilities(caps) {
+  if (caps.view === 'router') return JSON.stringify(caps, null, 2);
+  const lines = [`北冥能力清单（${caps.format}）`, '', '[渲染后端]'];
+  for (const b of caps.backends) lines.push(`  ${b.available ? '可用    ' : '要接适配'}  ${b.id.padEnd(18)} ${b.renderMode.padEnd(16)} ${b.title}`);
+  lines.push('', '[能做]');
+  for (const c of caps.canDo) lines.push(`  - ${c.id}：${c.summary}`);
+  lines.push('', '[不能做]');
+  for (const c of caps.cannotDo) lines.push(`  - ${c.id}：${c.summary}`);
+  lines.push('', `[花钱审批] ${caps.spendApprovalRequired.policy}：只许人在本机命令行批准（${caps.spendApprovalRequired.gatedActions.join('、')}）`);
+  lines.push(`[动词] ${caps.verbs.join(' ')}`);
+  return lines.join('\n');
+}
+
+/** capabilities 子命令：数据取自和 mcp connect 常驻进程同一套装配（createV4Runtime），后端状态因此一致。 */
+export async function runCapabilities(argv, { runtime = createV4Runtime(), out = process.stdout, err = process.stderr } = {}) {
+  let json = false;
+  let view = 'full';
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--help' || a === '-h') { out.write(`${CAPS_HELP}\n`); return 0; }
+    if (a === '--json') json = true;
+    else if (a === '--view' || a.startsWith('--view=')) view = a === '--view' ? argv[++i] : a.slice('--view='.length);
+    else { err.write(`不认识的参数「${a}」\n${CAPS_HELP}\n`); return 2; }
+  }
+  if (view !== 'router' && view !== 'full') { err.write(`--view 只能是 router 或 full，收到「${view}」\n`); return 2; }
+  const caps = await createV4ControlPlane(runtime).capabilities({ view });
+  out.write(`${json ? JSON.stringify(caps) : formatCapabilities(caps)}\n`);
+  return 0;
+}
+
 const argv = process.argv.slice(2);
-// 五动词直接出片时，作品模块相对影片文档所在目录找（从标准输入读文档时相对当前目录）。
-const at = argv.indexOf('--input');
-const input = at !== -1 ? argv[at + 1] : argv.find((arg) => arg.startsWith('--input='))?.slice('--input='.length);
-const runtime = createV4Runtime();
-process.exitCode = await runCli(argv, {
-  mcpConnect: { serverOpts: runtime },
-  backendRegistry: filmBackends(input && input !== '-' ? path.dirname(path.resolve(input)) : process.cwd()),
-});
+if (argv[0] === 'capabilities') {
+  process.exitCode = await runCapabilities(argv.slice(1));
+} else {
+  // 五动词直接出片时，作品模块相对影片文档所在目录找（从标准输入读文档时相对当前目录）。
+  const at = argv.indexOf('--input');
+  const input = at !== -1 ? argv[at + 1] : argv.find((arg) => arg.startsWith('--input='))?.slice('--input='.length);
+  process.exitCode = await runCli(argv, {
+    mcpConnect: { serverOpts: createV4Runtime() },
+    backendRegistry: filmBackends(input && input !== '-' ? path.dirname(path.resolve(input)) : process.cwd()),
+  });
+}

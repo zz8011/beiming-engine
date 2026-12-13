@@ -1149,6 +1149,16 @@
       ]
     },
     {
+      "name": "BEIMING_HOME",
+      "group": "北冥 API 与代理（beiming/api）",
+      "purpose": "beiming mcp connect 常驻进程的数据目录（令牌、锁、状态文件），要求 0700；beiming doctor 核对它和令牌文件的权限",
+      "default": "~/.beiming",
+      "readBy": [
+        "core/api/mcp-connect.mjs",
+        "tools/env/lib/checks.mjs"
+      ]
+    },
+    {
       "name": "BEIMING_API_URL",
       "group": "北冥 API 与代理（beiming/api）",
       "purpose": "北冥 API 命令行薄壳默认连接的服务地址；--url 优先",

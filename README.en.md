@@ -200,7 +200,7 @@ examples/   10-second Beiming example film for route B (directory keeps its comp
 
 ## Maintainer Checks, CI & Releases
 
-All 115 npm scripts are cataloged in [docs/CLI.md](docs/CLI.md), and local CI reproduction plus release steps live in [tests/ci/README.md](tests/ci/README.md). Standard pre-PR checks:
+All 114 npm scripts are cataloged in [docs/CLI.md](docs/CLI.md), and local CI reproduction plus release steps live in [tests/ci/README.md](tests/ci/README.md). Standard pre-PR checks:
 
 ```sh
 npm test                                         # run all Node and Python tests (missing prerequisites skip with reason)

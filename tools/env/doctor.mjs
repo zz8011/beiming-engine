@@ -10,6 +10,8 @@
 //   字体；sh（仍有 sh 入口时）；工作区换行；磁盘空间；生效的环境变量（拼错的会提示）；
 //   --route b：RAEA_BIN、packages/raea 源码树锁、share/beiming_raea/VERSION 与构建清单 sha256；--route c：案例库与风格库快照（casebook check）；
 //   Blender 运行时（blender.runtime）：核对 Blender 5.2.3 主版本锁与平台可执行文件 sha256（未安装仅作提示，不阻断 CI）。
+//   环境变量取值按 core 的登记表校验（env.config）；凭据目录与令牌文件的权限（perm.home、perm.token）；
+//   本机回环上的 ComfyUI 与北冥 API 服务在不在（loopback.*，可选服务，--quick 不探测）。
 // 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 npm run setup 一步）；--json 的 nextSteps 字段同此。
 // 供别的 Node 工具调用：import { doctor, nextSteps } from './tools/env/doctor.mjs'
 // 退出码：0 必需项全部通过；3 有必需项不合格；2 用法错误；1 自检本身出错。
@@ -20,6 +22,7 @@ import path from 'node:path';
 import { EXIT, runCli, isMain, choice, log, usageError } from './lib/cli.mjs';
 import { ROOT } from './lib/python.mjs';
 import * as C from './lib/checks.mjs';
+import { checkEnvConfig } from './lib/env-config.mjs';
 
 const HELP = `北冥仓库 · 环境自检（只读）
 
@@ -31,7 +34,7 @@ const HELP = `北冥仓库 · 环境自检（只读）
   --route a|b|c|d       只看某条路线需要的项（可重复或逗号分隔）；不写时检查通用项，B / D 的原生运行时只作提示
   --gpu required        要求硬件 GPU：软件渲染或「有独显却落到核显」判失败（交付渲染前用）
   --gpu software-ok     默认：软件渲染只告警（CI、无显卡的机器）
-  --quick               不启动浏览器、不导入 Python 模块、不跑案例库校验，只查文件与版本（约 1 秒）
+  --quick               不启动浏览器、不导入 Python 模块、不跑案例库校验、不探测本机回环服务，只查文件与版本（约 1 秒）
   --out <文件>          另把 JSON 报告写到这个文件
   --json                stdout 只输出一个 JSON 对象（C2 信封，checks 字段是全部检查项）
   --help                本说明
@@ -63,9 +66,11 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
     C.checkRaea(root, spec, { env, required: routes.includes('b') }).then(c => (want('b') ? [c] : [])),
     C.checkPathtrace(root, spec, { env, required: routes.includes('d') }).then(c => (want('d') ? [c] : [])),
     C.checkBlender(root, spec, { env, required: Boolean(blenderRequired) }).then(c => [c]),
+    checkEnvConfig(root, env).then(c => [c]),
+    quick ? Promise.resolve([]) : C.checkLoopback(env),
   ];
   const parallel = (await Promise.all(tasks)).flat();
-  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env)];
+  const checks = [...sync, ...parallel, C.checkSh(spec, root), C.checkDisk(root, spec), C.checkWritable(root), C.checkSamples(env), C.checkEnvVars(spec, env), ...C.checkCredentialPerms(env)];
   const failedRequired = checks.filter(c => c.status === 'fail' && c.required);
   const summary = {
     total: checks.length, passed: checks.filter(c => c.status === 'pass').length,

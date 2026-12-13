@@ -14,6 +14,7 @@ import { parseLock, pinsFor } from './lockfile.mjs';
 import { probeFfmpeg, missingComponents, ffmpegBins } from './ffmpeg.mjs';
 import { headlessShell, resolveAngle, probeGpu, classifyRenderer, nvidiaSmi } from './browser.mjs';
 import { findSh, shFix } from './sh.mjs';
+import { probeLoopbackEndpoint } from './loopback.mjs';
 
 export const loadSpec = root => JSON.parse(fs.readFileSync(path.join(root, 'tools/env/spec.json'), 'utf8'));
 export const pf = (map, platform = process.platform) => (map ? map[platform] || map.linux || null : null);
@@ -811,6 +812,60 @@ export async function checkBlender(root, spec, { env = process.env, required = f
     detail: null,
     data: mkData({ version, path: real, sha256: digest, verified: true }),
   });
+}
+
+// ── 凭据目录、环境变量取值、本机回环服务 ──
+// 凭据目录：beiming mcp connect 的常驻进程把令牌放在这里。组和其他人不许有任何权限，也不许是符号链接（会被顺着链接挪走）。
+export function checkCredentialPerms(env = process.env, { home = os.homedir(), platform = process.platform } = {}) {
+  const dir = env.BEIMING_HOME?.trim() ? path.resolve(env.BEIMING_HOME) : path.join(home, '.beiming');
+  return [
+    permCheck('perm.home', '凭据目录权限', dir, 0o700, platform),
+    permCheck('perm.token', '令牌文件权限', path.join(dir, 'token'), 0o600, platform),
+  ];
+}
+
+function permCheck(id, title, p, want, platform) {
+  const expected = want.toString(8).padStart(4, '0');
+  if (platform === 'win32') return mk(id, title, { status: 'skip', required: false, found: 'Windows 不用 POSIX 权限位', expected });
+  let st;
+  try { st = fs.lstatSync(p); } catch (e) {
+    if (e?.code === 'ENOENT') return mk(id, title, { status: 'info', found: `还没有（${p}）`, expected, detail: '第一次 beiming mcp connect 时按这个权限建' });
+    return mk(id, title, { status: 'fail', found: `读不了 ${p}：${e?.message ?? e}`, expected, fix: `检查 ${p} 能否读取` });
+  }
+  if (st.isSymbolicLink()) return mk(id, title, { status: 'fail', found: `${p} 是符号链接`, expected: `${expected} 的真实路径`, fix: `删掉符号链接 ${p}，下次 beiming mcp connect 会重建` });
+  const mode = (st.mode & 0o777).toString(8).padStart(4, '0');
+  if (st.mode & 0o077) return mk(id, title, { status: 'fail', found: `${p} 权限 ${mode}，组和其他人也能访问`, expected, fix: `chmod ${want.toString(8)} ${p}` });
+  return mk(id, title, { status: 'pass', found: `${p} 权限 ${mode}`, expected });
+}
+
+// 本机回环服务：只探 127.0.0.1 / [::1]，800ms 总时限，不发令牌。两项都是可选服务，没在听只作提示。
+const DEFAULT_COMFY_URL = 'http://127.0.0.1:8188';
+const DEFAULT_API_URL = 'http://127.0.0.1:8080';
+const isBeimingApi = (statusCode, json) => {
+  if (!json || typeof json !== 'object') return false;
+  if (json.format === 'envelope/0.1') return [200, 401, 403].includes(statusCode);
+  return statusCode === 200 && json.ok === true && Array.isArray(json.verbs);
+};
+
+export async function checkLoopback(env = process.env, { probeHttp = null } = {}) {
+  const comfyUrl = env.BEIMING_PAINT_LOCAL_URL?.trim() ? env.BEIMING_PAINT_LOCAL_URL : env.COMFY_URL;
+  const [comfy, api] = await Promise.all([
+    probeLoopbackEndpoint(comfyUrl, { defaultUrl: DEFAULT_COMFY_URL, pathname: '/system_stats', probeHttp }),
+    probeLoopbackEndpoint(env.BEIMING_API_URL, { defaultUrl: DEFAULT_API_URL, pathname: '/v1/guide', probeHttp, identify: isBeimingApi }),
+  ]);
+  return [
+    loopbackCheck('loopback.comfyui', '本机 ComfyUI（多视角贴图用，可选）', comfy, 'BEIMING_PAINT_LOCAL_URL',
+      '要本机贴图时先启动 ComfyUI；不用它就设 BEIMING_PAINT_BACKEND=procedural 走程序化贴图'),
+    loopbackCheck('loopback.api', '本机北冥 API 服务（可选）', api, 'BEIMING_API_URL', '要用时运行 node beiming/api/cli.mjs serve'),
+  ];
+}
+
+function loopbackCheck(id, title, p, envName, startFix) {
+  const data = { probed: p.probed, reachable: p.reachable, endpoint: p.endpoint, statusCode: p.statusCode, ...('identified' in p ? { identified: p.identified } : {}) };
+  if (!p.probed) return mk(id, title, { status: 'info', required: false, found: `${envName} 不是本机回环地址（${p.skipped}），没有探测`, data });
+  if (!p.reachable) return mk(id, title, { status: 'info', required: false, found: `${p.endpoint} 没有服务在听`, fix: startFix, data });
+  if (p.identified === false) return mk(id, title, { status: 'warn', required: false, found: `${p.endpoint} 有服务在听（HTTP ${p.statusCode}），但不是北冥 API`, fix: `换一个端口起北冥 API，并把 ${envName} 指过去`, data });
+  return mk(id, title, { status: 'pass', required: false, found: `${p.endpoint} 在线（HTTP ${p.statusCode}）`, data });
 }
 
 export { venvPython, os };

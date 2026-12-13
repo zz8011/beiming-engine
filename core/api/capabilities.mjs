@@ -212,6 +212,20 @@ const CANNOT_DO = Object.freeze([
     refusalCode: 'CAPABILITY_UNSUPPORTED',
     alternative: '通过 ClusterExecutor / PackProvider SPI 对接自有算力节点或外部资产库。',
   },
+  {
+    id: 'no-agent-self-approve',
+    category: 'human-approval',
+    summary: 'Agent 不能替人通过创作闸门或批准花钱的计划（D08 三道创作闸门、film paint-approve），审批要记录人的原话，MCP 入口不提供审批。',
+    refusalCode: 'AUTH_SCOPE_DENIED',
+    alternative: '把待批内容交给人，由人在本机命令行审批后再继续。',
+  },
+  {
+    id: 'no-internal-archive-reuse',
+    category: 'rights',
+    summary: 'cases/ 里 rights.clearance=internal 的归档与客户素材不能复用到新作品或对外物料。',
+    refusalCode: 'AUTH_SCOPE_DENIED',
+    alternative: '只用授权清楚的素材，或用程序化生成替代。',
+  },
 ]);
 
 const REJECTED_DIRECTIONS = Object.freeze([

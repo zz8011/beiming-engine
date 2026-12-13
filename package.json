@@ -60,7 +60,6 @@
   ],
   "scripts": {
     "cli": "node tools/cli.mjs",
-    "capabilities": "node tools/capabilities.mjs",
     "setup": "node tools/env/setup.mjs",
     "env:doctor": "node tools/env/doctor.mjs",
     "env:preflight": "node tools/env/preflight.mjs",

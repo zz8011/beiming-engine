@@ -20,7 +20,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 子命令 → { file: 相对仓库根的入口脚本, args: 前置固定参数, doc: 一句话说明 }
 const COMMANDS = {
   doctor:        { file: 'tools/env/doctor.mjs',             doc: '体检本机环境（Blender / ffmpeg / Python / GPU），缺啥报啥' },
-  capabilities:  { file: 'tools/capabilities.mjs',           doc: '列出 / 探测本机能力档位' },
+  capabilities:  { file: 'beiming/api/render-cli.mjs', args: ['capabilities'], doc: '能力清单，和 MCP capabilities 工具同一份（--json 机器读，--view router|full）' },
   new:           { file: 'tools/new-film.mjs',               doc: '新建一部影片工程' },
   film:          { file: 'tools/film/cli.mjs',               doc: '影片流水线：plan / check / build / render / qa / review…' },
   check:         { file: 'tools/check-all.mjs',              doc: '全仓闸门自检' },
@@ -39,7 +39,7 @@ const TOP_DESCRIPTION = [
 
 export const topCommand = defineCommand({
   name: 'beiming',
-  summary: '北冥引擎统一命令行：环境体检、能力探测、出片与 MCP',
+  summary: '北冥引擎统一命令行：环境体检、能力清单、出片与 MCP',
   usage: ['beiming <子命令> [参数]', 'npx beiming-engine <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [

@@ -33,7 +33,7 @@ films/<名字>/      # 作品目录（唯一可写产物区）
 ## 5 动词与统一 MCP
 
 - **核心 5 动词**：同构入口 `compile`、`preview`、`render`、`inspect`、`diff`（`node core/api/cli.mjs`）。命令用仓库 `npm run` / `node` 入口，不在归档目录跑上游脚本。
-- **能力与边界自查**：开工或不确定本机可用能力边界时先跑 `npm run capabilities`（机器读加 `-- --json`，需要探测本机回环服务时才加 `-- --probe-loopback`），按真实可用状态选路与落方案。
+- **能力与边界自查**：开工先跑 `beiming doctor`（本机缺什么）与 `beiming capabilities`（能做与不能做，机器读加 `--json`），按真实状态选路。
 - **统一 MCP 入口**：只有 `beiming mcp connect`（八个工具，连本机常驻进程，试渲与出片可用；见 [beiming/api/RENDER.md](beiming/api/RENDER.md)）。建模的 4 个工具留在建模包入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。
 - **3D 建模与多视角绘制**：水密 `.glb`/`.step` 道具用 `packages/forma/`（`npm run forma:smoke`）；贴图投射用 `npm run paint` / `npm run film -- paint-plan|paint-approve|paint-act|paint-status`（涉及花钱的 `paint-approve` 严禁 agent 自批）；DCC 同步用 `npm run dcc:sync`（[tools/dcc/README.md](tools/dcc/README.md)）。
 
