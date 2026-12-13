@@ -1,4 +1,4 @@
-// 北冥新架构守卫：校验 5 层真 DAG 环检与逆向依赖（决定 A 放行旧目录静态引用 core/foundation、core/verify、core/backends/webgpu 三个叶子目录）、
+// 北冥新架构守卫：校验 5 层真 DAG 环检与逆向依赖（决定 D23 放行旧目录静态引用 core/foundation、core/verify、core/backends/webgpu 三个叶子目录）、
 // 目录归属、动态绕过封禁、--release-oss 发版泄露扫描（本机路径、内网地址、闭源仓名）、求值核纯度、固定 .tmp / process.env 与单文件 600 行 ratchet。
 // 单文件行数 ratchet 仅统计 Git 跟踪的源码文件（git ls-files），软链接一律不计；Git 不可用时报错退出，不回退为目录遍历。
 import { spawnSync } from 'node:child_process';
@@ -72,7 +72,7 @@ const ALLOWED_LEGACY_STATIC_BOUNDARY = new Map([
   ])],
 ]);
 
-// 决定 A：允许旧目录（engine/、tools/ 等）静态引用这三个内核目录。
+// 决定 D23（docs/DECISIONS.md#D23）：允许旧目录（engine/、tools/ 等）静态引用这三个内核目录。
 // 基础工具（core/foundation）、量测（core/verify）、离屏宿主（core/backends/webgpu）
 // 都是不依赖上层的叶子模块，旧目录与内核两边各留一份才是问题；
 // 旧目录仍禁止引用 beiming/** 及 core/ 其余子目录（core/api、core/kernel、core/jobs、core/backends 除 webgpu 外）。

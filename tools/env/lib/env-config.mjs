@@ -1,6 +1,6 @@
 // 北冥仓库 · doctor 的 env.config 检查：直接静态引用 core/foundation/config.mjs 的 loadConfig 按 ENV_SCHEMA 校验环境变量取值
 // （BEIMING_ / BM_ 开头却没登记、取值不合类型或枚举），与 core 启动时判法同源。
-// 说明：engine/render/lib/ffmpeg.mjs 已改用 core/foundation/（不再引 checks.mjs），决定 A 已放行旧目录静态引用 core/foundation/，
+// 说明：engine/render/lib/ffmpeg.mjs 已改用 core/foundation/（不再引 checks.mjs），决定 D23（docs/DECISIONS.md#D23）已放行旧目录静态引用 core/foundation/，
 // 且 core/foundation/ 在 tests/ci/shards.mjs 中已纳入金标准与冒烟分流，因此不再需要路径分段拼接或起子进程绕行。
 import { loadConfig } from '../../../core/foundation/config.mjs';
 import { mk } from './checks.mjs';

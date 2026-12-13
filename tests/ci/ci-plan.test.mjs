@@ -290,6 +290,49 @@ test('golden / smoke 像素与出片路径静态不变量：任一可直达或�
   }
 });
 
+test('文件级 TIA 对 core/foundation 与 core/backends 精确判定 golden/smoke：非出片链路 5 个独立文件在 --tia 下不触发，出片链路文件双模式均触发', () => {
+  const nonRenderFiles = [
+    'core/foundation/atomic-fs.mjs',
+    'core/foundation/index.mjs',
+    'core/foundation/repro.mjs',
+    'core/foundation/sqlite-runtime.mjs',
+    'core/foundation/yaml.mjs',
+  ];
+  for (const f of nonRenderFiles) {
+    assert.equal(ORACLE.pixelClosure.has(f), false, `${f} 不在金标准像素闭包中`);
+    assert.equal(ORACLE.smokeClosure.has(f), false, `${f} 不在冒烟闭包中`);
+    const tia = classifyCiPaths([f], { gitNull: true, tiaGraph: ORACLE });
+    assert.equal(tia.route.fileTia, true, `${f} 应命中文件级 TIA`);
+    assert.equal(tia.plan.need_golden, false, `${f} 在 --tia 下不应触发 golden`);
+    assert.equal(tia.plan.need_smoke, false, `${f} 在 --tia 下不应触发 smoke`);
+    assert.equal(tia.plan.render.some(l => l.part === 'golden' || l.part === 'smoke'), false, f);
+    const dir = classifyCiPaths([f], { gitNull: true });
+    assert.equal(dir.plan.need_golden, true, `${f} 未传 tiaGraph 时应按目录级上界 Fail-Closed 触发 golden`);
+    assert.equal(dir.plan.need_smoke, true, `${f} 未传 tiaGraph 时应按目录级上界 Fail-Closed 触发 smoke`);
+  }
+
+  const renderChainFiles = [
+    'core/foundation/png.mjs',
+    'core/foundation/ffmpeg.mjs',
+    'core/foundation/config.mjs',
+    'core/foundation/film-json.mjs',
+    'core/foundation/python.mjs',
+    'core/backends/webgpu/host.mjs',
+    'core/backends/webgpu/yuv.mjs',
+    'core/backends/webgpu/tsl/resources.mjs',
+    'core/kernel/errors.mjs',
+  ];
+  for (const f of renderChainFiles) {
+    for (const opts of [{ gitNull: true }, { gitNull: true, tiaGraph: ORACLE }]) {
+      const r = classifyCiPaths([f], opts);
+      assert.equal(r.plan.need_golden, true, `${f} 在出片链路上，必须触发 golden`);
+      assert.equal(r.plan.need_smoke, true, `${f} 在出片链路上，必须触发 smoke`);
+      assert.ok(r.plan.render.some(l => l.part === 'golden'), f);
+      assert.ok(r.plan.render.some(l => l.part === 'smoke'), f);
+    }
+  }
+});
+
 test('真实依赖图包含足够的 tools 域测试，且至少一个命中 core/media/', () => {
   const toolsTests = ORACLE.tests.filter(file => domainOf(file) === 'tools');
   assert.ok(toolsTests.length >= 20, `tools 域测试只有 ${toolsTests.length} 个，口径可能变了`);

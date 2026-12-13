@@ -1,6 +1,6 @@
 # 北冥引擎 · 架构与工程决定记录
 
-> 读者｜维护者、外部贡献者与全部 agent　状态｜生效（合并原 `D01–D21` 并纳入 2026-12-13 B 路线发布决定 `D22`）
+> 读者｜维护者、外部贡献者与全部 agent　状态｜生效（合并原 `D01–D21`，纳入 `D22` 与 `D23`）
 
 本页汇总北冥仓库现行有效的全部架构与工程决定；与其他文档冲突时以本页为准。每条规矩保留稳定锚点（如 `#D01`、`#D21`、`#D22`），便于在文档、代码注释、测试与合规登记中直接引用。
 
@@ -196,6 +196,14 @@
 - **原因**：负责人 2026-12-13 确认 B 路线可以对外发布；原 D03「只作内部制作层」的写法是误记。
 - **由哪个检查守着**：`route-b.no-runtime-distribution`、`route-b.runtime-lock`、`comp.fsl-boundary`、`comp.reuse`、`comp.rights-register`（运行 `node tools/repo-check.mjs --only route-b.no-runtime-distribution,route-b.runtime-lock,comp.fsl-boundary,comp.reuse,comp.rights-register`），发版打包与泄露扫描跑 `node tools/smoke-packed-packages.mjs` 与 `node beiming/kernel/guard.mjs --release-oss`。
 - **何时重审**：B 路线对外发布的范围或方式要变时（负责人决定，2026-12-13；改动前须先问负责人）。
+
+<a id="D23"></a>
+### D23 · 允许旧目录静态引用内核三个叶子目录
+
+- **决定**：在 `beiming/kernel/guard.mjs` 的 `no-reverse-import` 规则下，仅放行旧目录（`engine/`、`tools/`、`routes/`、`films/` 等）静态引用 `core/foundation/`（基础工具）、`core/verify/`（像素与感知量测）、`core/backends/webgpu/`（统一离屏宿主）三个内核叶子目录；旧目录仍禁止引用 `beiming/**` 及 `core/` 其余子目录（`core/api`、`core/kernel`、`core/jobs` 与除 `webgpu` 外的 `core/backends`），三个被放行目录也仍严禁反向依赖旧目录或 `core/` 上层。
+- **原因**：这三个目录是不依赖上层的纯底层叶子模块，过去因静态单向禁令不得不在新旧目录各留一份重复实现，导致修改漏同步与双宿主漂移；定向放行后可把共享底座与离屏宿主收成唯一权威，同时继续守住 `core/` 内部严格 DAG 与旧目录不侵入上层。
+- **由哪个检查守着**：`beiming/kernel/guard.mjs` 的 `ALLOWED_LEGACY_CORE_DIRS` 与 `no-reverse-import` / `no-legacy-import` / `dag-layer` 规则（运行 `node beiming/kernel/guard.mjs` 与 `node beiming/kernel/guard.mjs --release-oss`），单测由 `beiming/kernel/guard-boundaries.test.mjs` 守着；跨出片链路波及的 CI 分流由 `tests/ci/ci-plan.test.mjs` 守着。
+- **何时重审**：旧目录整体退役、执行 [D19](#D19) 拆仓，或需要增删被放行的内核叶子目录清单时（负责人决定，2026-12-13；改动前须先问负责人）。
 
 ---
 

@@ -9,8 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadGpu } from '../../engine/offscreen/load.mjs';
+import { CoreError } from '../../core/kernel/errors.mjs';
+import { loadGpu, toOffscreenCliError } from '../../engine/offscreen/load.mjs';
 import { createHost } from '../../engine/offscreen/host.mjs';
+import { sampleFramesOffscreen, samplePlatesOffscreen, screenshotSetOffscreen } from '../../tools/qa/lib/offscreen.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DET_CLI = path.join(ROOT, 'tools/baseline/determinism.mjs');
@@ -138,4 +140,89 @@ test('env/doctor.mjs：包含 offscreen.deps（以及非 --quick 下的 offscree
   assert.ok(dep, 'doctor --quick 应包含 offscreen.deps 检查项');
   assert.equal(dep.required, false);
   for (const k of ['id', 'ok', 'required', 'found', 'fix', 'status']) assert.ok(k in dep, `offscreen.deps 缺 ${k}`);
+});
+
+test('toOffscreenCliError 与五处离屏调用方：显卡中途出错映射为 failure.gpu（而非 INTERNAL_BUG）', async t => {
+  const gpuFault = new CoreError({ code: 'INTERNAL_BUG', path: '/gpu', received: 'device-lost', expected: 'GPU 设备保持可用' });
+  const mappedFault = toOffscreenCliError(gpuFault);
+  assert.equal(mappedFault.code, 'failure.gpu');
+  assert.equal(mappedFault.exitCode, 1);
+
+  const envFault = new CoreError({ code: 'ENV_BACKEND_UNAVAILABLE', path: '/backend', received: 'beiming-webgpu', expected: '无可用适配器' });
+  const mappedEnv = toOffscreenCliError(envFault);
+  assert.equal(mappedEnv.code, 'env.webgpu-unavailable');
+  assert.equal(mappedEnv.exitCode, 3);
+
+  const sizeFault = new CoreError({ code: 'INVALID_VALUE', path: '/size', received: [99999, 16], expected: '不超过纹理上限' });
+  const mappedSize = toOffscreenCliError(sizeFault);
+  assert.equal(mappedSize.code, 'usage.bad-value');
+  assert.equal(mappedSize.exitCode, 2);
+
+  // 1) tools/qa/lib/offscreen.mjs：三处渲染入口遇到显卡中途故障均报 failure.gpu
+  const faultHandle = {
+    width: 16,
+    height: 16,
+    work: {},
+    state: { plates: [], platesSeen: new Set(), platesRec: false, platesErr: null },
+    toOffscreenCliError,
+    host: {
+      stepFrame() { throw gpuFault; },
+      async renderFrame() { throw gpuFault; },
+    },
+  };
+  await assert.rejects(() => sampleFramesOffscreen(faultHandle, [0]), e => e.code === 'failure.gpu');
+  await assert.rejects(() => screenshotSetOffscreen(faultHandle, 0), e => e.code === 'failure.gpu');
+  await assert.rejects(() => samplePlatesOffscreen(faultHandle, [0]), e => e.code === 'failure.gpu');
+
+  // 2) tools/baseline/determinism.mjs 与 tools/lookdev/sweep.mjs：渲染中途 CoreError('INTERNAL_BUG') 经 CLI 信封报 failure.gpu
+  const sb = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-offscreen-fault-')));
+  t.after(() => fs.rmSync(sb, { recursive: true, force: true }));
+  for (const rel of ['tools/baseline', 'tools/lookdev', 'tools/env/lib', 'tools/lib', 'core/foundation', 'core/kernel', 'core/verify']) {
+    fs.cpSync(path.join(ROOT, rel), path.join(sb, rel), { recursive: true });
+  }
+  fs.writeFileSync(path.join(sb, 'package.json'), JSON.stringify({ name: 'fault-sb', private: true, type: 'module', version: '0.0.0' }));
+  fs.mkdirSync(path.join(sb, 'engine/offscreen'), { recursive: true });
+  fs.mkdirSync(path.join(sb, 'core/backends/webgpu'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'engine/offscreen/frames.mjs'), path.join(sb, 'engine/offscreen/frames.mjs'));
+  fs.writeFileSync(path.join(sb, 'engine/offscreen/load.mjs'), [
+    "import { CliError } from '../../tools/lib/cli.mjs';",
+    'export async function loadGpu() { return {}; }',
+    'export async function loadWorkModule() { return { build: () => ({ dur: 1, render() {} }) }; }',
+    "export function toOffscreenCliError(e) { if (e?.name === 'CoreError') return new CliError('failure.gpu', e.message, { exitCode: 1 }); return e; }",
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(sb, 'core/backends/webgpu/host.mjs'), [
+    "import { CoreError } from '../../kernel/errors.mjs';",
+    'export async function createHost() {',
+    '  return {',
+    "    device: { adapterInfo: { vendor: 'stub', architecture: 'stub', description: 'stub' } },",
+    '    load: async () => ({ dur: 1 }),',
+    "    renderFrame: async () => { throw new CoreError({ code: 'INTERNAL_BUG', path: '/gpu', received: 'device-lost', expected: 'GPU 可用' }); },",
+    '    dispose() {},',
+    '  };',
+    '}',
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(sb, 'offscreen.mjs'), 'export const DUR = 1;\nexport function build() { return { dur: 1, render() {} }; }\n');
+  fs.writeFileSync(path.join(sb, 'film.json'), JSON.stringify({
+    schemaVersion: 2, id: 'fault-film', title: '故障测试', route: 'c', backend: 'webgpu',
+    output: { profile: 'web-1080p24', width: 32, height: 18, fps: 24, frameCount: 24 },
+    shots: [{ id: 'S1', in: 0, out: 24 }], events: [], aigc: { contains: false, note: 't' }, credits: [],
+  }));
+
+  const rDet = spawnSync(process.execPath, [
+    path.join(sb, 'tools/baseline/determinism.mjs'), '.', '--renderer', 'offscreen', '--frames', '0,1', '--size', '16x16', '--no-scan', '--gpu', 'any', '--out', path.join(sb, 'out-det'), '--json',
+  ], { cwd: sb, encoding: 'utf8' });
+  assert.equal(rDet.status, 1, rDet.stderr + rDet.stdout);
+  assert.equal(JSON.parse(rDet.stdout).error.code, 'failure.gpu');
+
+  const rSw = spawnSync(process.execPath, [
+    path.join(sb, 'tools/lookdev/sweep.mjs'), '.', '--renderer', 'offscreen', '--t', '0', '--look', 'vignette=0', '--size', '160x90', '--out', path.join(sb, 'out-sw'), '--json',
+  ], { cwd: sb, encoding: 'utf8' });
+  assert.equal(rSw.status, 1, rSw.stderr + rSw.stdout);
+  assert.equal(JSON.parse(rSw.stdout).error.code, 'failure.gpu');
+
+  // 3) du 与 chendu 对拍脚本均已接入 toOffscreenCliError
+  for (const rel of ['films/du/tools/compare.mjs', 'films/chendu/tools/compare.mjs']) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.match(src, /toOffscreenCliError/, `${rel} 须接入 toOffscreenCliError`);
+  }
 });

@@ -28,14 +28,14 @@
 //       （QA 门不通过、成片检查 P0 / P1、编码失败、中断）信封里照样有 runJson 与已经产出的文件（含 render.log），按 kind 取用。
 // 环境变量：RAEA_BIN（必需）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_RAEA_AUDIO_MUTE（默认 1）、BEIMING_RAEA_GOAL_RENDER（默认 0）。超时用 --timeout（秒）。
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onCleanup, offCleanup, runQuick, sha256File, spawnStream, warn } from '../native/cli.mjs';
 import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../tools/lib/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
-import { MIN_FFMPEG_MAJOR, parseVersion as parseFfmpegVersion } from '../../core/foundation/ffmpeg.mjs';
+import { parseVersion as parseFfmpegVersion } from '../../core/foundation/ffmpeg.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';
 import { cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';
 import { SPEC_KINDS, specHash } from '../native/prepare.mjs';
@@ -80,27 +80,38 @@ function usageEnvelopeFields(u) {
   return { costGap: typeof u?.unmetered === 'string' && u.unmetered ? u.unmetered : 'usage-not-final' };
 }
 
+// FFmpeg 最低主版本统一以 tools/env/spec.json 的 ffmpeg.minMajor 为唯一来源（决定 D09），不另写常量副本。
+function minFfmpegMajor() {
+  const spec = JSON.parse(readFileSync(join(ROOT, 'tools/env/spec.json'), 'utf8'));
+  const major = spec?.ffmpeg?.minMajor;
+  if (!Number.isInteger(major) || major < 1) {
+    throw fail(EXIT.CONTRACT, 'env-spec', `tools/env/spec.json 缺少合法的 ffmpeg.minMajor（收到 ${String(major)}）`, '检查 tools/env/spec.json 的 ffmpeg 段');
+  }
+  return major;
+}
+
 // ───────── 预检 ─────────
-// FFmpeg 按决定 D09 与 beiming doctor 同一套判据校验版本 ≥ 7、带 libx264 / aac / ebur128 / colorspace 与 ffprobe ≥ 7。
+// FFmpeg 按决定 D09 与 beiming doctor 同一套判据校验版本 ≥ spec.ffmpeg.minMajor、带 libx264 / aac / ebur128 / colorspace 与 ffprobe ≥ spec.ffmpeg.minMajor。
 // 原生运行时的版本与哈希按 engine/native/runtime.lock.json 核对（更严：哈希不符即 exit 3）。
 async function ffmpegInfo() {
+  const minMajor = minFfmpegMajor();
   const { ffmpeg, ffprobe } = BIN();
   const ver = runQuick(ffmpeg, ['-hide_banner', '-version'], { label: 'FFmpeg', timeoutMs: 15000 });
-  if (ver.status !== 0) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不能运行：${ver.stderr.trim().slice(0, 200)}`, '装 FFmpeg ≥ 7，或用 FFMPEG 指定完整路径（beiming doctor 会列出修法）');
+  if (ver.status !== 0) throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 不能运行：${ver.stderr.trim().slice(0, 200)}`, `装 FFmpeg ≥ ${minMajor}，或用 FFMPEG 指定完整路径（beiming doctor 会列出修法）`);
   const verInfo = parseFfmpegVersion(ver.stdout);
-  if (verInfo.major === null || verInfo.major < MIN_FFMPEG_MAJOR) {
-    throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 版本不合格（${verInfo.version ?? '未知'}，主版本 ${verInfo.major ?? '未知'}，要求 >= ${MIN_FFMPEG_MAJOR}）`, '装 FFmpeg ≥ 7（决定 D09），或用 FFMPEG / FFPROBE 指定完整路径；beiming doctor 会列出修法');
+  if (verInfo.major === null || verInfo.major < minMajor) {
+    throw fail(EXIT.ENV, 'ffmpeg', `FFmpeg 版本不合格（${verInfo.version ?? '未知'}，主版本 ${verInfo.major ?? '未知'}，要求 >= ${minMajor}）`, `装 FFmpeg ≥ ${minMajor}（决定 D09），或用 FFMPEG / FFPROBE 指定完整路径；beiming doctor 会列出修法`);
   }
   const line = (/ffmpeg version \S+/.exec(ver.stdout) || [ver.stdout.split('\n')[0].trim()])[0];
   const enc = runQuick(ffmpeg, ['-hide_banner', '-encoders'], { label: 'FFmpeg', timeoutMs: 15000 }).stdout;
   const fil = runQuick(ffmpeg, ['-hide_banner', '-filters'], { label: 'FFmpeg', timeoutMs: 15000 }).stdout;
   const missing = [[/\blibx264\b/, enc, 'libx264'], [/\baac\b/, enc, 'aac'], [/\bebur128\b/, fil, 'ebur128'], [/\bcolorspace\b/, fil, 'colorspace']].filter(([re, s]) => !re.test(s)).map(x => x[2]);
-  if (missing.length) throw fail(EXIT.ENV, 'ffmpeg-build', `这个 FFmpeg 缺 ${missing.join('、')}`, '换一个带 libx264 的完整构建（决定 D09：FFmpeg ≥ 7）；beiming doctor 会列出修法');
+  if (missing.length) throw fail(EXIT.ENV, 'ffmpeg-build', `这个 FFmpeg 缺 ${missing.join('、')}`, `换一个带 libx264 的完整构建（决定 D09：FFmpeg ≥ ${minMajor}）；beiming doctor 会列出修法`);
   const pv = runQuick(ffprobe, ['-hide_banner', '-version'], { label: 'ffprobe', timeoutMs: 15000 });
   if (pv.status !== 0) throw fail(EXIT.ENV, 'ffprobe', 'ffprobe 不能运行', '与 FFmpeg 同一套安装；或用 FFPROBE 指定完整路径');
   const pvInfo = parseFfmpegVersion(pv.stdout);
-  if (pvInfo.major === null || pvInfo.major < MIN_FFMPEG_MAJOR) {
-    throw fail(EXIT.ENV, 'ffprobe', `ffprobe 版本不合格（${pvInfo.version ?? '未知'}，要求 >= ${MIN_FFMPEG_MAJOR}）`, '与 FFmpeg ≥ 7 同一套安装；或用 FFPROBE 指定完整路径');
+  if (pvInfo.major === null || pvInfo.major < minMajor) {
+    throw fail(EXIT.ENV, 'ffprobe', `ffprobe 版本不合格（${pvInfo.version ?? '未知'}，要求 >= ${minMajor}）`, `与 FFmpeg ≥ ${minMajor} 同一套安装；或用 FFPROBE 指定完整路径`);
   }
   return { ffmpeg: line };
 }

@@ -7,8 +7,6 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 export { ffmpegBins } from './config.mjs';
 
-export const MIN_FFMPEG_MAJOR = 7;
-
 // libavcodec 主版本 → FFmpeg 主版本（用于 N-xxxxx-g… 这类 git 构建，版本号里看不出发行号）
 const LAVC_TO_FFMPEG = { 58: 4, 59: 5, 60: 6, 61: 7, 62: 8, 63: 9 };
 
