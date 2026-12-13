@@ -650,6 +650,8 @@ export async function runPullLeaseWorker({
         await sleep(pollMs, signal); continue;
       }
       idleSince = null;
+      if (typeof lease.leaseId !== 'string') throw new PullLeaseError('usage.bad-argument', 'leaseId 必须是非空字符串。', { status: 400 });
+      decodeSeg(lease.leaseId, 'leaseId');
       const payload = lease.envelope?.payload ?? {}, shardId = assertShardId(payload.shardId || `shard-${pad(payload.from)}-${pad(payload.to)}`);
       const outFile = path.join(scratchDir, `${shardId}-${lease.attempt}.mp4`);
       const hbAbort = new AbortController();
@@ -676,10 +678,14 @@ export async function runPullLeaseWorker({
       const renewForBudgetTeardown = () => {
         if (hbInFlight || leaseFinished || leaseLost || completing || hbAbort.signal.aborted) return;
         hbInFlight = true;
-        // 执行器收到 abort 后可能还需要一段退出宽限（如子进程 SIGTERM→SIGKILL）；发一次有界续租保护收尾期间不因租约滑落丢失 timeout.budget
-        client.heartbeat(lease.leaseId, { progress: { shardId, elapsedMs: Date.now() - startedAt, state: 'aborting' }, extendMs: leaseMs, signal: hbAbort.signal })
-          .catch(() => {})
-          .finally(() => { hbInFlight = false; });
+        // 执行器收到 abort 后可能还需要一段退出宽限（如子进程 SIGTERM→SIGKILL）；发一次有界续租并兜住同步异常，保护收尾期间不阻断 leaseAbort.abort
+        try {
+          Promise.resolve(client.heartbeat(lease.leaseId, { progress: { shardId, elapsedMs: Date.now() - startedAt, state: 'aborting' }, extendMs: leaseMs, signal: hbAbort.signal }))
+            .catch(() => {})
+            .finally(() => { hbInFlight = false; });
+        } catch {
+          hbInFlight = false;
+        }
       };
       if (wallBudgetMs !== null) {
         // 不可被心跳续期重置的墙钟预算守卫：触顶时以 timeout.budget 中止执行，finally 中严格 clearTimeout 零泄漏

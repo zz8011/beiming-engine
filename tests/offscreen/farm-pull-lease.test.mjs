@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertWorkerOutcome, buildLocalWorkerArgv, planShards, mergeAndVerify } from '../../tools/offscreen/farm.mjs';
-import { assertShardId, createPullLeaseFarmServer, resolveSafeWorkPath, runPullLeaseWorker, schedulePullLeaseShards } from '../../tools/offscreen/pull-lease-farm.mjs';
+import { assertShardId, createPullLeaseFarmServer, PullLeaseError as FarmPullLeaseError, resolveSafeWorkPath, runPullLeaseWorker, schedulePullLeaseShards } from '../../tools/offscreen/pull-lease-farm.mjs';
 import { createLocalFsCas, createLocalPullQueue, createPullLeaseClient, createPullLeaseServer, PullLeaseError } from '../../beiming/jobs/index.mjs';
 import { FFMPEG } from '../../engine/render/lib/ffmpeg.mjs';
 
@@ -889,6 +889,95 @@ test('P0 回归（预算触发与心跳竞态）：maxWallMs 到期时不得误�
       releaseCleanup();
     },
   });
+});
+
+test('P1 回归（非法 leaseId 与收尾心跳同步异常防御）：claim 入口即拒非法 leaseId，且同步抛错不阻断 leaseAbort.abort 或崩进程', async (t) => {
+  const timeoutsBefore = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  // 1) /claim 返回非法 leaseId（'%' / ''）时，worker 入口立即 Fail-Closed 拒接，不启动执行器
+  for (const badId of ['%', '']) {
+    let executorCalled = false;
+    const srv = http.createServer(async (req, res) => {
+      req.resume();
+      const body = req.url?.endsWith('/claim')
+        ? { format: 'pull-lease/0.1', ok: true, data: { leaseId: badId, jobId: 'j-bad', attempt: 1, workerId: 'w-bad', expiresAt: Date.now() + 5000, envelope: { pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 50, maxAttempts: 1, payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 } } } }
+        : { format: 'pull-lease/0.1', ok: true, data: { done: true } };
+      const json = `${JSON.stringify(body)}\n`;
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(json) });
+      res.end(json);
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      await assert.rejects(
+        () => runPullLeaseWorker({
+          baseUrl: `http://127.0.0.1:${srv.address().port}`, workerId: 'w-bad', leaseMs: 5000, heartbeatMs: 1000, pollMs: 20, idleExitMs: 200,
+          executor: async () => { executorCalled = true; return {}; },
+        }),
+        (err) => err instanceof FarmPullLeaseError && err.code === 'usage.bad-argument',
+      );
+      assert.equal(executorCalled, false, `非法 leaseId=${JSON.stringify(badId)} 不得进入执行器`);
+    } finally {
+      await new Promise((r) => { srv.closeIdleConnections?.(); srv.close(r); srv.closeAllConnections?.(); });
+    }
+  }
+
+  // 2) budgetTimer 内 client.heartbeat 同步抛错时，try/catch 兜底不触发 uncaughtException 且不阻断 leaseAbort.abort
+  const det = installDeterministicClock(t, { startNow: 6_000_000 });
+  const origDecode = globalThis.decodeURIComponent;
+  let decodeHits = 0, claimed = false, failCalled = false, aborted = false, markExecEntered = null;
+  const execEnteredP = new Promise((r) => { markExecEntered = r; });
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    let data = { done: true };
+    if (req.url?.endsWith('/claim')) {
+      data = claimed ? null : (claimed = true, { leaseId: 'sync-throw-lease-id', jobId: 'j-sync', attempt: 1, workerId: 'w-sync', expiresAt: det.clock.now + 10_000, envelope: { pool: 'offscreen', lane: 'render', capsRequired: ['webgpu'], localityGroup: 'local', maxWallMs: 50, maxAttempts: 1, payload: { ...stubPayload(), shardIndex: 0, shardId: 'shard-000000-000004', from: 0, to: 4 } } });
+    } else if (req.url?.endsWith('/fail')) {
+      failCalled = true;
+      data = { jobId: 'j-sync', state: 'failed' };
+    }
+    const json = `${JSON.stringify({ format: 'pull-lease/0.1', ok: true, data })}\n`;
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(json) });
+    res.end(json);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const uncaught = [];
+  const onUncaught = (err) => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  const teardown = new AbortController();
+  let wp = null;
+  try {
+    globalThis.decodeURIComponent = (s) => {
+      if (s === 'sync-throw-lease-id' && ++decodeHits === 2) throw new URIError('injected sync heartbeat decode failure');
+      return origDecode(s);
+    };
+    wp = runPullLeaseWorker({
+      baseUrl: `http://127.0.0.1:${srv.address().port}`, workerId: 'w-sync',
+      leaseMs: 10_000, heartbeatMs: 5_000, pollMs: 20, idleExitMs: 500, maxConsecutiveFailures: 1, signal: teardown.signal,
+      executor: async (_payload, { signal }) => {
+        markExecEntered();
+        return await new Promise((_res, rej) => {
+          signal.addEventListener('abort', () => { aborted = true; rej(Object.assign(new Error('aborted'), { code: 'busy.lease-expired' })); }, { once: true });
+        });
+      },
+    });
+    await det.withRealWatchdog(execEnteredP, 10_000, 'worker 应抢单进入执行器');
+    det.advance(50);
+    const sum = await det.withRealWatchdog(wp, 10_000, 'heartbeat 同步抛错后仍应中止执行器并上报');
+    assert.equal(det.getMockTimersOutstanding(), 0, '结束后不得残留假时钟 timer');
+    det.restoreMocks();
+    const timeoutsAfter = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+    assert.equal(uncaught.length, 0, `不得产生未捕获异常：${uncaught[0]?.message}`);
+    assert.equal(aborted, true, 'heartbeat 同步抛错不得阻断 leaseAbort.abort');
+    assert.equal(failCalled, true, '收尾应正常向协调器发送 /fail');
+    assert.equal(sum.lastError?.code, 'timeout.budget');
+    assert.ok(timeoutsAfter <= timeoutsBefore, `不得残留活跃 Timeout：before=${timeoutsBefore}, after=${timeoutsAfter}`);
+  } finally {
+    globalThis.decodeURIComponent = origDecode;
+    process.removeListener('uncaughtException', onUncaught);
+    teardown.abort();
+    await Promise.allSettled([wp]);
+    det.restoreMocks();
+    await new Promise((r) => { srv.closeIdleConnections?.(); srv.close(r); srv.closeAllConnections?.(); });
+  }
 });
 
 test('P2 回归（失败阈值退出码）：独立 farm worker 耗尽 maxConsecutiveFailures 时非 env/非隔离亦必非 0 退出（含 completed > 0 场景）', async (t) => {
