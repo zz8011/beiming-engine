@@ -1,6 +1,6 @@
 {
   "name": "beiming",
-  "version": "1.0.0",
+  "version": "1.0.0-alpha.1",
   "description": "北冥引擎：代码即影片。带做片与三维建模两个技能，MCP 连接走 beiming mcp connect（八个工具）。",
   "author": {
     "name": "北冥引擎 Beiming Engine Contributors"

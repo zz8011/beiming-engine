@@ -782,7 +782,9 @@ export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, p
     { label: '文件级环检', args: ['tools/check-file-cycles.mjs'] },
     { label: 'CI 分流单测', args: ['--test', 'tests/ci/ci-plan.test.mjs', 'tests/ci/shards.test.mjs'], gate: ciPassed },
     // 四家插件清单与技能的版本锚点、清单里的 MCP 连接只有 beiming mcp connect；版本漂移用 --write 同步
-    { label: '版本与插件清单', args: ['tools/sync-agent-versions.mjs', '--check'] }];
+    { label: '版本与插件清单', args: ['tools/sync-agent-versions.mjs', '--check'] },
+    // 发行包的 files 等于「随处可用」命令的引用闭包；入口链路多 import 了文件就漂移，用 node tools/pack-files.mjs 更新
+    { label: '发行包清单', args: ['tools/pack-files.mjs', '--check'] }];
   if (error) jobs.push({ label: '待检文件', fail: error });
   const isGit = fs.existsSync(path.join(root, '.git'));
   // 变更日志检查：Git 仓库按 index / HEAD 快照判定是否存在被跟踪变更日志（不读工作区），非 Git 目录才看工作区

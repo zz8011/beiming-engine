@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { COMMANDS, nearest } from '../../tools/cli.mjs';
+import { anywhereCommands, commandEntries, COMMANDS, isInstalledPackage, nearest } from '../../tools/cli.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools', 'cli.mjs');
@@ -114,4 +114,43 @@ test('入口收到的 SIGINT / SIGTERM 转给子进程，按信号带回退出�
     const status = await new Promise(resolve => p.on('close', c => resolve(c)));
     assert.equal(status, code, signal);
   }
+});
+
+// ── 装包状态：只放行「随处可用」的命令；判断经 io.installed 注入，不用真装 ──
+test('子命令表每一项都标了 where；随处可用的只有体检、能力清单与 MCP 两个动作', () => {
+  for (const [name, entry] of commandEntries()) assert.ok(['anywhere', 'checkout'].includes(entry.where), `${name} 没标 where（anywhere 或 checkout）`);
+  assert.deepEqual(anywhereCommands(), ['doctor', 'capabilities', 'mcp connect', 'mcp setup']);
+});
+
+test('isInstalledPackage：入口在 node_modules 之内才算装包状态', () => {
+  assert.equal(isInstalledPackage(path.join(os.tmpdir(), 'x', 'node_modules', 'beiming-engine')), true);
+  assert.equal(isInstalledPackage(ROOT), ROOT.split(path.sep).includes('node_modules'));
+});
+
+const WRAP_INSTALLED = path.join(TMP, 'wrap-installed.mjs');
+fs.writeFileSync(WRAP_INSTALLED, [
+  `import { COMMANDS, main } from ${JSON.stringify(pathToFileURL(CLI).href)};`,
+  `COMMANDS.fake = { where: 'anywhere', file: ${JSON.stringify(FAKE)}, doc: '测试用' };`,
+  'await main(process.argv.slice(2), { installed: true });',
+].join('\n'));
+const runInstalled = (args, cwd) => spawnSync(process.execPath, [WRAP_INSTALLED, ...args], { cwd, encoding: 'utf8', timeout: 30_000 });
+
+test('装包状态下要在仓库检出里用的命令：不起子进程，退出码 3，提示仓库检出与可用命令；随处可用的照常转发', () => {
+  const cwd = fs.mkdtempSync(path.join(TMP, 'cwd-'));
+  for (const args of [['new', 'a', 'smoke'], ['film', 'build', 'films/x'], ['audio', 'sfx', '--help'], ['check']]) {
+    const r = runInstalled(args, cwd);
+    assert.equal(r.status, 3, `${args.join(' ')}：${r.stderr}`);
+    assert.match(r.stderr, /仓库检出/);
+    assert.match(r.stderr, /beiming doctor、beiming capabilities、beiming mcp connect、beiming mcp setup/);
+  }
+  assert.deepEqual(fs.readdirSync(cwd), [], '被拒绝的命令不在工作目录留下文件');
+  assert.equal(runInstalled(['fake', 'exit', '7'], cwd).status, 7, '随处可用的命令照常转发并带回退出码');
+});
+
+test('beiming mcp connect --data-dir 的相对路径按敲命令时所在的目录解析', () => {
+  const cwd = fs.mkdtempSync(path.join(TMP, 'data-'));
+  const r = spawnSync(process.execPath, [CLI, 'mcp', 'connect', '--data-dir', 'rel-home'], { cwd, input: '', encoding: 'utf8', timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.statSync(path.join(cwd, 'rel-home')).isDirectory(), '数据目录建在使用者的目录下');
+  assert.equal(fs.existsSync(path.join(ROOT, 'rel-home')), false, '不落进仓库根');
 });

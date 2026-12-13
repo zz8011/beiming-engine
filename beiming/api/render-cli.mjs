@@ -41,7 +41,16 @@ export async function runCapabilities(argv, { runtime = createV4Runtime(), out =
   return 0;
 }
 
-const argv = process.argv.slice(2);
+/** mcp connect 的 --data-dir 相对路径按使用者敲命令时所在的目录解析：beiming 在仓库根起这个进程，敲命令的目录放在 BEIMING_CWD。 */
+function resolveDataDirArg(argv, cwd) {
+  if (argv[0] !== 'mcp') return argv;
+  return argv.map((arg, i) => {
+    if (argv[i - 1] === '--data-dir') return path.resolve(cwd, arg);
+    return arg.startsWith('--data-dir=') ? `--data-dir=${path.resolve(cwd, arg.slice('--data-dir='.length))}` : arg;
+  });
+}
+
+const argv = resolveDataDirArg(process.argv.slice(2), process.env.BEIMING_CWD || process.cwd());
 if (argv[0] === 'capabilities') {
   process.exitCode = await runCapabilities(argv.slice(1));
 } else {

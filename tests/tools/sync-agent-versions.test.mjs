@@ -227,3 +227,16 @@ test('实仓的四家清单都在核对范围里', () => {
     assert.ok(report.checkedFiles.includes(f), f);
   }
 });
+
+test('--write 把 package.json 的版本同步进公开与内部技能的 packageVersion，只改那一行', (t) => {
+  const { dir } = makeFixtureRepo(t);
+  const pkg = path.join(dir, 'package.json');
+  fs.writeFileSync(pkg, JSON.stringify({ name: 'beiming-engine', version: '1.0.0-alpha.2' }, null, 2));
+  const skill = path.join(dir, 'skills/public-demo/SKILL.md');
+  const before = fs.readFileSync(skill, 'utf8');
+  assert.equal(runTool(['--check', '--root', dir]).status, 4);
+  const res = runTool(['--write', '--root', dir]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(fs.readFileSync(skill, 'utf8'), before.replace('packageVersion: "1.0.0"', 'packageVersion: "1.0.0-alpha.2"'));
+  assert.equal(runTool(['--check', '--root', dir]).status, 0);
+});

@@ -3,7 +3,7 @@ name: beiming-film
 description: 用北冥引擎（beiming 命令或 beiming mcp connect 的八个 MCP 工具）把一句话需求做成一部代码渲染的短片时用它：动画短片、样片、宣传片、片头、MV、讲解片，三渲二、水墨、水彩、浮世绘、白板讲解等风格，或物理光追的产品片。流程是选路线 → beiming new → 写内容 → beiming film check / plan / build → 看机器质检 → 返修。只改 Three.js TSL 离屏着色模块走 beiming-tsl；只建三维模型走 beiming-model；纯剪辑现成素材、写剧本、做音乐不触发。
 metadata:
   internal: false
-  packageVersion: "1.0.0"
+  packageVersion: "1.0.0-alpha.1"
   contractVersion: "contract/4.0"
   capabilitiesFormat: "capabilities/1.0"
 ---
@@ -23,7 +23,7 @@ beiming doctor            # 本机缺什么（浏览器、FFmpeg、Python、显�
 beiming capabilities      # 能做什么、不能做什么；做不到的镜头现在就告诉用户，给替代方案
 ```
 
-没装环境时先 `beiming setup`。`beiming` 命令不存在时，在北冥仓库根目录跑 `npm link` 一次，或把 `beiming` 换成 `node tools/cli.mjs`。
+下面讲的四条路线命令（`beiming new`、`beiming film` 等）要在北冥仓库检出里用；从 npm 装的 `beiming` 只能用 `doctor`、`capabilities`、`mcp connect`、`mcp setup`。没装环境时先 `beiming setup`。`beiming` 命令不存在时，在北冥仓库根目录跑 `npm link` 一次，或把 `beiming` 换成 `node tools/cli.mjs`。
 
 ## 六步
 

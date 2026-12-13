@@ -5,7 +5,7 @@
 // 以及四家 agent 工具的插件清单（MANIFESTS）：版本号等于 package.json，MCP 连接只有 beiming mcp connect。
 //   node tools/sync-agent-versions.mjs --check          仅核对，漂移时退出 4
 //   node tools/sync-agent-versions.mjs --check --json   以 docs/CLI.md 信封格式输出核对结果
-//   node tools/sync-agent-versions.mjs --write          把 package.json 的版本写进四家清单，再核对
+//   node tools/sync-agent-versions.mjs --write          把 package.json 的版本写进技能 packageVersion 与四家清单，再核对
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import fs from 'node:fs';
@@ -102,7 +102,7 @@ export const MANIFESTS = Object.freeze([
   { file: '.claude-plugin/marketplace.json', versions: [['metadata', 'version'], ['plugins', 0, 'version']] },
   { file: 'plugin.json', versions: [['version']] },
   { file: 'mcp.json', versions: [], mcp: true },
-  { file: '.agents/plugins/marketplace.json', versions: [] },
+  { file: '.agents/plugins/marketplace.json', versions: [['plugins', 0, 'version']] },
   { file: '.cursor-plugin/plugin.json', versions: [['version']], mcp: true },
   { file: 'gemini-extension.json', versions: [['version']], mcp: true },
 ]);
@@ -147,6 +147,16 @@ export function writeManifestVersions(root = DEFAULT_ROOT) {
       if (parent && typeof parent === 'object' && parent[keys.at(-1)] !== version) { parent[keys.at(-1)] = version; dirty = true; }
     }
     if (dirty) { fs.writeFileSync(abs, `${JSON.stringify(doc, null, 2)}\n`); changed.push(m.file); }
+  }
+  // 技能头信息与触发评测里的 packageVersion（公开 skills/ 与内部 .claude/skills/）：只换那一行，别的格式不动
+  const skillFiles = ['skills', '.claude/skills'].flatMap((base) => listSkillDirs(root, base).flatMap((d) => [`${d.rel}/SKILL.md`, `${d.rel}/trigger-evals.json`]));
+  for (const rel of [...skillFiles, 'skills/trigger-evals.json']) {
+    const text = readTextIfExists(root, rel);
+    if (text === null) continue;
+    const next = rel.endsWith('.md')
+      ? text.replace(/^(\s+packageVersion:\s*)"[^"\n]*"/m, `$1"${version}"`)
+      : text.replace(/("packageVersion":\s*)"[^"\n]*"/, `$1"${version}"`);
+    if (next !== text) { fs.writeFileSync(path.join(root, rel), next); changed.push(rel); }
   }
   return changed;
 }
@@ -300,13 +310,13 @@ export const command = defineCommand({
   usage: ['node tools/sync-agent-versions.mjs [--check | --write] [--root <dir>]'],
   description: [
     '--check：只读核对全部版本锚点与技能 metadata.internal 隔离；存在任何漂移时退出 4（contract.version-drift）并输出漂移明细。',
-    '--write：先把 package.json 的 version 写进四家插件清单（.claude-plugin/、plugin.json、.cursor-plugin/、gemini-extension.json），再照 --check 核对。',
+    '--write：先把 package.json 的 version 写进四家插件清单（.claude-plugin/、plugin.json、.agents/plugins/、.cursor-plugin/、gemini-extension.json）与技能的 packageVersion（skills/、.claude/skills/），再照 --check 核对。',
     '插件清单的 MCP 连接只许是 beiming mcp connect，别的写法算漂移（--write 不改它，要手改）。',
     '--root <dir>：指定核对的仓库或夹具根目录（默认本仓库根目录）。',
   ],
   options: {
     check: { type: 'boolean', describe: '只读核对模式：存在漂移时以退出码 4 阻断' },
-    write: { type: 'boolean', describe: '把 package.json 的版本写进四家插件清单后再核对' },
+    write: { type: 'boolean', describe: '把 package.json 的版本写进插件清单与技能的 packageVersion 后再核对' },
     root: { type: 'string', arg: '<dir>', describe: '指定待校验根目录（默认当前仓库）' },
   },
   exitCodes: { 0: '全部版本与隔离边界同步', 2: '用法错误', 4: '发现版本或隔离边界漂移（contract.version-drift）' },
@@ -325,7 +335,7 @@ export const command = defineCommand({
       const summary = report.drifts.map((d) => `${d.file}#${d.field}: expected=${JSON.stringify(d.expected)} actual=${JSON.stringify(d.actual)}`).join('; ');
       throw new CliError('contract.version-drift', `检测到 ${report.drifts.length} 处版本或元信息漂移：${summary}`, {
         exitCode: EXIT.CONTRACT,
-        hint: '插件清单的版本用 node tools/sync-agent-versions.mjs --write 同步；其余按明细手改漂移文件后重跑 --check',
+        hint: '插件清单与技能的版本用 node tools/sync-agent-versions.mjs --write 同步；其余按明细手改漂移文件后重跑 --check',
         data: report,
       });
     }
