@@ -277,13 +277,15 @@ export function createWorkbenchApp({
     },
   });
 
+  // 所有换帧、换镜头都走这里。先算出这一次最后落到哪个镜头，再问要不要丢改动；人说不换就返回 false，什么都不动。
   function selectFrame({ shotId, frame }) {
+    const targetShotId = shotId != null ? String(shotId) : (framesState.selectedShotId ?? resolvedInitialShotId);
+    if (!mayLeaveShot(targetShotId)) return false;
     const cleanFrame = Math.max(0, Math.trunc(Number(frame) || 0));
-    if (shotId != null) framesState.selectedShotId = String(shotId);
+    if (shotId != null) framesState.selectedShotId = targetShotId;
     framesState.selectedFrame = cleanFrame;
     framesState.hasSelectedFrame = true;
     audioMixer.seekFrame(cleanFrame);
-    const targetShotId = framesState.selectedShotId ?? resolvedInitialShotId;
     probeController.selectShot({
       shotId: targetShotId,
       frame: cleanFrame,
@@ -294,8 +296,8 @@ export function createWorkbenchApp({
   }
 
   function jumpToQaTarget(target) {
-    if (!target || typeof target !== 'object') return;
-    selectFrame({
+    if (!target || typeof target !== 'object') return false;
+    return selectFrame({
       shotId: target.shotId ?? framesState.selectedShotId ?? resolvedInitialShotId,
       frame: target.frame ?? 0,
     });
@@ -303,17 +305,16 @@ export function createWorkbenchApp({
 
   // 人在页面上点了哪一帧，右边的试渲就跟到哪一帧（走防抖，连点只渲最后一次）。事件自己带来的选帧不跟，免得出片时一帧一渲。
   // 手上有没提交的改动时换镜头会丢掉它们：换之前问一句。没有确认框的环境直接放行。
-  function mayLeaveShot(target) {
+  function mayLeaveShot(nextShotId) {
     const { overlay } = probeController;
     const count = dedupeOverlayOps(overlay.ops).length;
-    if (count === 0 || target?.shotId == null || String(target.shotId) === overlay.shotId) return true;
-    return confirmImpl?.(`${overlay.shotId} 有 ${count} 处改动还没提交，换到 ${target.shotId} 会丢掉。要换吗？`) !== false;
+    if (count === 0 || nextShotId == null || String(nextShotId) === overlay.shotId) return true;
+    return confirmImpl?.(`${overlay.shotId} 有 ${count} 处改动还没提交，换到 ${nextShotId} 会丢掉。要换吗？`) !== false;
   }
 
   function probeAfter(select) {
     return (target) => {
-      if (!mayLeaveShot(target)) return;
-      select(target);
+      if (select(target) === false) return false;
       probeController.scheduleProbe().catch(() => { /* 失败原文已经记在 lastProbe 上，显示在画面里 */ });
       probeView?.render();
     };
@@ -419,7 +420,7 @@ export function createWorkbenchApp({
         aspect,
         shots: shotList,
         rangeOf,
-        onSelectFrame: (target) => (mayLeaveShot(target) ? selectFrame(target) : false),
+        onSelectFrame: selectFrame,
         // 提交的结果都落在 stats 上由页面显示：冲突在 lastConflict，别的失败（含请求没发出去）在 lastCommitError。
         onCommitClick: () => commitProbe().catch((err) => {
           probeController.stats.lastCommitError = { ok: false, status: 0, message: err?.message ?? String(err) };
@@ -477,6 +478,7 @@ export function createWorkbenchApp({
       sseHandle?.close();
       sseHandle = null;
       probeController.dispose();
+      probeView?.dispose?.();
       audioMixer.dispose();
       imageLoader.dispose();
     },

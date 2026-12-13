@@ -115,10 +115,11 @@ export function mountFramesSurface(rootEl, state, handlers = {}) {
   });
 
   function selectFrame(shotId, frame) {
+    // 外面可以拦下这一次（手上有没提交的改动、人不想换镜头）：拦下就什么都不动，选中的帧和高亮留在原处。
+    if (handlers.onSelectFrame?.({ shotId, frame }) === false) return;
     state.selectedShotId = shotId;
     state.selectedFrame = frame;
     state.hasSelectedFrame = true;
-    handlers.onSelectFrame?.({ shotId, frame });
     render();
   }
 
