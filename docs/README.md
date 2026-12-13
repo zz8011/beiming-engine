@@ -45,6 +45,7 @@
 | [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK 与 HTTP |
 | [带渲染的八动词入口](../beiming/api/RENDER.md) | agent 唯一的 MCP 入口 `beiming mcp connect`：八个工具，试渲与出片真出画面，出一部片的四步和目前没接通的部分 |
 | [Agent 参考手册](AGENT_REFERENCE.md) | 面向 agent 的全量指令优先级、四条路线入口、创作闸门、多代理围栏与权利边界参考 |
+| [架构边界索引](architecture/README.md) | 一页一条讲清核心分层、新旧目录边界、agent 控制面、后端与插件、发行包、B 路线运行时、作品与产物、core-render 拆仓 |
 | [core-render 拆仓边界](architecture/core-render-split-boundary.md) | Rust `beiming-core-path`（`core-render`）独立拆分仓的 `Cargo.toml`、源码零 `unwrap` 与集成门禁契约 |
 | [新系统根目录 beiming/](../beiming/README.md) | 12 个一级组件总览、与 `core/` 5 层 DAG 的兼容边界、三条依赖规则与 `guard.mjs` 守门说明 |
 | [制片接口 beiming/api](../beiming/api/README.md) | 给 agent 用的 HTTP 制片服务与命令行薄壳（23 个路由动词，[OpenAPI](../beiming/api/openapi.json)） |
