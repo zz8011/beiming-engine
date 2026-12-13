@@ -761,7 +761,7 @@ test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都
   ].join('\n');
   assert.deepEqual(smallLiveTimeoutLines(nested), [5]);
   const shell = [
-    'const session = await createNativePluginShellBackend({ binaryPath: process.execPath,',   // 1
+    'const session = await createExternalPluginBackend({ binaryPath: process.execPath,',   // 1
     '  onExit: () => {',                                                                    // 2
     '    cleanup();',                                                                       // 3
     '  },',                                                                                 // 4
@@ -888,7 +888,7 @@ test('smallLiveTimeoutLines：七个字段配真进程且是 1..999 毫秒的都
   assert.deepEqual(smallLiveTimeoutLines([
     "const failed = await runSubprocess(process.execPath, args, { input: '{}', timeoutMs: 10 });",
     "const backend = createIpcJsonlBackend({ id: 'ext.mock-ipc', command: process.execPath, args: [workerPath, 'hang'], timeoutMs: 120 });",
-    "const session = await createNativePluginShellBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, timeoutMs: 300 }).open();",
+    "const session = await createExternalPluginBackend({ binaryPath: process.execPath, args: [file, 'hang'], spawnImpl, timeoutMs: 300 }).open();",
   ].join('\n')), [1, 2, 3]);
   // Python 测试不扫：子进程超时按秒计
   assert.deepEqual(smallLiveTimeoutLines("subprocess.run(['x'], timeout=0.12)", 'python'), []);

@@ -1,0 +1,1 @@
+- 删除生产零调用的 B 路线插件壳 `routes/b-native/plugin-shell.mjs` 及其单测（`routes/b-native/plugin-shell.test.mjs`、`tests/env/plugin-shell-spi.test.mjs`），同步清理 `docs/architecture/core-render-split-boundary.md` 与 `tests/ci/` 中的残留引用。
