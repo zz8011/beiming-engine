@@ -8,7 +8,7 @@
 
 **技术栈**：Node ≥ 22、`webgpu` 0.6.2（Dawn 官方 Node 绑定）、`three-webgpu`（= `three@0.187.0` 的 npm 别名）、FFmpeg、playwright-core 1.63.0（只用于预览对拍）。
 
-**设计**：[README.md](README.md)；决定：[D12](../decisions/2026-11-10-industrial-baseline.md)。
+**设计**：[README.md](README.md)；决定：[D12](../DECISIONS.md#D12)。
 
 ## 执行记录（2026-11-17）
 

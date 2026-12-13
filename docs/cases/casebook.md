@@ -1,6 +1,6 @@
 # 案例库工具（tools/casebook.py）
 
-> 读者：查找、还原、核对历史案例的人与 agent；维护案例库的人｜状态：生效（2026-11-10）｜依据：决定 D02、D08、D10（[docs/decisions/2026-11-10-industrial-baseline.md](../decisions/2026-11-10-industrial-baseline.md)），命令约定 [docs/CLI.md](../CLI.md)
+> 读者：查找、还原、核对历史案例的人与 agent；维护案例库的人｜状态：生效（2026-11-10）｜依据：决定 [D02](../DECISIONS.md#D02)、[D08](../DECISIONS.md#D08)、[D10](../DECISIONS.md#D10)，命令约定 [docs/CLI.md](../CLI.md)
 
 `casebook.py` 是案例库 `cases/` 的唯一工具：列出、核对、还原历史案例，维护 `catalog.json` 的哈希与权利字段，并生成案例卡与目录。它从不执行构建、安装、推理或渲染。命令在仓库根目录执行，经统一的 Python 入口启动（三个平台写法一样）：
 

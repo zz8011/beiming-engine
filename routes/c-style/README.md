@@ -6,7 +6,7 @@
 
 ## 这条路线是什么
 
-- **定义**：C 是"页面型代码动画的方法库，外加可直接出片的 C 模版"。它和 A 共用页面渲染器 `engine/render`，不是第三个 GPU 后端。复刻历史作品是 C 的一个子流程。新片按需求在 A、B、C 三条路线里选（[决定 D01](../../docs/decisions/2026-11-10-industrial-baseline.md)）。
+- **定义**：C 是"页面型代码动画的方法库，外加可直接出片的 C 模版"。它和 A 共用页面渲染器 `engine/render`，不是第三个 GPU 后端。复刻历史作品是 C 的一个子流程。新片按需求在 A、B、C 三条路线里选（[决定 D01](../../docs/DECISIONS.md#D01)）。
 - **一部作品 = 一个网页 + 一份 film.json + 一个声音脚本。** 画面在 `index.html` 里画，多数用 Canvas 2D，也可以用 SVG、DOM/CSS，个别风格用 WebGL。`render(t)` 能画出任意时刻，无头 Chrome 逐帧截图，再由 FFmpeg 编码。C 路线没有统一着色器，每种风格自己实现画法。
 - **一条时间线驱动一切。** 片长、速度、拍号和画面打点只写在 `film.json` 里。页面导出的事件表同时驱动拟音、配乐打点和拍点核对，声音与画面靠同一组数字对齐。
 - **86 式是索引，不是我们原创的画法。** 它们来自两套第三方 MIT 风格库的固定快照，都只读：Lemo 66 种（`cases/vendor/lemo-opuscar`，lemo-opuscar@bebbbe1），SY 20 种（`cases/vendor/sy-style-100`，sy-style-100@e41dee3）。Lemo 的 66 种我们各做过一部风格实验，历史源码在 `cases/source/`。完整索引见 [STYLES.md](STYLES.md)。

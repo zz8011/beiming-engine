@@ -51,7 +51,7 @@
 | [异步推理 beiming/infer](../beiming/infer/README.md) | 外部推理作业协议、内容寻址缓存、内容锁与用量入账 |
 | [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
 | [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |
-| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](decisions/2026-12-07-b-route-own-runtime.md) 本地构建到仓外缓存） |
+| [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](DECISIONS.md#D21) 本地构建到仓外缓存） |
 | [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`npm run paint`） |
 | [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`npm run dcc:sync`） |
 | [统一 MCP 命令中枢 tools/mcp/hub.mjs](../tools/mcp/hub.mjs) | 推荐的统一 stdio MCP 入口（`node tools/mcp/hub.mjs`，默认提供 10 个工具，配齐 `BEIMING_API_TOKEN` 或 `--include-api` 自动桥接 33 个工具，严格排除人工花费审批） |
@@ -112,11 +112,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | [原生运行时源码与集成](raea/README.md) | B 路线底层：运行时源码对照、10 秒原生实验、集成设计稿 |
 | [命令约定](CLI.md) | 退出码、`--json` 信封、参数规则、全部 npm 脚本的清单与状态 |
 | [迁移核验记录](migrations/R15-sample-relocation.md)、[CLI 参数兼容矩阵](migrations/R12-cli-argv.md) | 《北冥》样片归位逐帧核验与工具侧命令行参数解析兼容矩阵 |
-| [决定书](decisions/2026-11-10-industrial-baseline.md) | D01–D13：四条路线、FSL 边界、命名、交付档位、创作闸门、运行时版本、存储、AI 标识、离屏出片与物理光追 |
-| [核心帧源的源码边界](decisions/2026-11-23-core-source-boundary.md) | D14：核心帧源的路径追踪内核源码进仓库的条件；D13 里源码不进主仓的那一句只管 D 路线 |
-| [Blender 主版本与二进制哈希锁定](decisions/2026-11-30-blender-version-lock.md) | D15：帧源、标准答案机与资产工具统一用 Blender 5.2.3，三个平台的可执行文件哈希登记在 `tools/env/spec.json`，由环境体检核对 |
-| [架构主干、路线边界与工程治理决定](decisions/2026-12-03-architecture-and-boundaries.md) | D16–D20：页面渲染器主干、内核出帧终态、离屏宿主独立维护、Windows 长期支持与合规流程纪律（D18 的 B 路线迁出条款已由 D21 取代） |
-| [B 路线仓内原生运行时与构建锁决定](decisions/2026-12-07-b-route-own-runtime.md) | D21：B 路线保留在主仓内，原生运行时源码置于 `packages/raea/`（`beiming-raea`），经 `runtime.mjs build` 构建到仓外缓存并由 `runtime.lock.json` 锁定 `sourceTree` |
+| [决定记录](DECISIONS.md) | 一页汇总全部现行架构与工程决定（D01–D22，含愿景、agent 自主边界、对应自动检查、重审条件与已废止清单） |
 | [作品站产品说明](../site/PRODUCT.md)、[设计说明](../site/DESIGN.md)、[构建契约](../site/CONTRACT.md) | 作品站给谁看、怎么设计、定稿文案与数字出处、构建器做什么 |
 
 ## 对外名称与上游项目名

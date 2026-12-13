@@ -4,7 +4,7 @@
 
 ## 指令优先级
 
-冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含 [D01–D13](docs/decisions/2026-11-10-industrial-baseline.md)、[D14](docs/decisions/2026-11-23-core-source-boundary.md)、[D15](docs/decisions/2026-11-30-blender-version-lock.md)、[D16–D20](docs/decisions/2026-12-03-architecture-and-boundaries.md)、[D21](docs/decisions/2026-12-07-b-route-own-runtime.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
+冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含[决定记录 D01–D22](docs/DECISIONS.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
 
 ## 目录地图（exp/arch-refactor）
 
@@ -25,7 +25,7 @@ films/<名字>/      # 作品目录（唯一可写产物区）
 
 - **只读禁区**：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`（仅架构决定如 D21 同步许可署名时随决定更新）、`.claude/`、`.githooks/`。
 - **写入范围**：作品只写 `films/<名字>/`，产物只在 `films/<名字>/out/`、不提交。
-- **B 路线运行时与 FSL 边界（D21）**：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`（见 [D21](docs/decisions/2026-12-07-b-route-own-runtime.md) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）。
+- **B 路线运行时与 FSL 边界（D21）**：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`（见 [D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）。
 - **机器约束**：`.claude/settings.json` 与 `.claude/hooks/guard.mjs` 在工具调用前拦截；`.githooks/pre-commit` 提交前兜底。照拒绝理由改做法，不绕过。
 - **暂存按文件名**：不用 `git add -A` / `git add .`；推送/发布/删 Release/改写历史先问用户。
 - **提交前**：`npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库。

@@ -1,7 +1,7 @@
 {
-  "$comment": "QA 的内置交付档位，只在 engine/production/profiles.json（P05 维护的权威档位表）缺失或缺字段时兜底使用，用到时报告里会写 warn。数值与 docs/decisions/2026-11-10-industrial-baseline.md 的 D07、加固计划附录 C7 一致；两处冲突时以 D07 为准（响度容差 ±1 LU、真峰值 ≤ −1.0 dBTP）。阈值的含义与出处见 docs/quality/QA-GATE.md。",
+  "$comment": "QA 的内置交付档位，只在 engine/production/profiles.json（P05 维护的权威档位表）缺失或缺字段时兜底使用，用到时报告里会写 warn。数值与 docs/DECISIONS.md#D07、加固计划附录 C7 一致；两处冲突时以 D07 为准（响度容差 ±1 LU、真峰值 ≤ −1.0 dBTP）。阈值的含义与出处见 docs/quality/QA-GATE.md。",
   "schemaVersion": 1,
-  "basedOn": "D07（docs/decisions/2026-11-10-industrial-baseline.md）；加固计划 v1 附录 C7",
+  "basedOn": "D07（docs/DECISIONS.md#D07）；加固计划 v1 附录 C7",
   "defaults": {
     "video": {
       "codec": "h264",

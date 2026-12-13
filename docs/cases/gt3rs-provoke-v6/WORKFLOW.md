@@ -57,7 +57,7 @@
 
 ### 1. 三级无 Draco 二进制 `.glb` 资产分层
 
-切勿将未经治理的原始商模直接丢入浏览器，需按镜头职责在 Blender 5.2.3 LTS（锁定版本见 [D15 决定书](../../decisions/2026-11-30-blender-version-lock.md)）中批处理导出：
+切勿将未经治理的原始商模直接丢入浏览器，需按镜头职责在 Blender 5.2.3 LTS（锁定版本见 [D15 决定记录](../../DECISIONS.md#D15)）中批处理导出：
 
 - **`gt3rs_hero_v5.glb`（约 `448k` 三角面）**：车身大曲面 `Subsurf Lv1 + WeightedNormal`，保留转向枢轴（`PIVOT_Steer_FL/FR`）、四轮独立自转枢轴（`SPIN_Wheel_*`）、可动尾翼铰链（`PIVOT_DRS_UpperFlap`），并将左前车窗下移 `-0.38m` 隐藏入车门内以支撑无缝穿窗镜头。
 - **`gt3rs_fast.glb`（约 `194k` 三角面）**：面向 `16x-24x` 高亚帧动态模糊高速远景的轻量减面版，显著降低显存与顶点压力。

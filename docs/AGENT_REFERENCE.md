@@ -75,7 +75,7 @@
 
 ## 8. 权利与许可
 
-- **B 路线运行时边界**（D21）：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`，上游 RAEA 的 FSL-1.1-ALv2 许可），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝。保留上游许可文本与署名义务。全文见 [`docs/rights/fsl-boundary.md`](rights/fsl-boundary.md) 与 [D21](decisions/2026-12-07-b-route-own-runtime.md)。
+- **B 路线运行时边界**（D21）：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`，上游 RAEA 的 FSL-1.1-ALv2 许可），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝。保留上游许可文本与署名义务。全文见 [`docs/rights/fsl-boundary.md`](rights/fsl-boundary.md) 与 [D21](DECISIONS.md#D21)。
 - 第三方与客户素材（客户 IP、客户提供的材料、参考图）只用于登记过的作品，要用到新地方先问用户（[授权登记](rights/register.md)）；授权信息不知道就写「待补」，不编造。
 - 从 `cases/vendor/` 或 `cases/source/` 借代码，文件头写来源头（[`docs/rights/licensing.md`](rights/licensing.md)）；许可证与署名（`LICENSE`、`LICENSES/`、`cases/vendor/` 里的）不删不改。含 AI 生成内容就做标识（[`docs/rights/aigc.md`](rights/aigc.md)）。
 - 提交前跑 `npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库，提交用 noreply 邮箱。

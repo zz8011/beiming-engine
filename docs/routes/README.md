@@ -1,6 +1,6 @@
 # 引擎工程手册
 
-> 读者：改引擎、加共享能力、分派工程任务的人｜状态：工程手册入口｜依据：[基线决定书](../decisions/2026-11-10-industrial-baseline.md)（D01、D06、D12、D13）、[2026-12-03 架构与边界决定书](../decisions/2026-12-03-architecture-and-boundaries.md)（D16–D20）与[2026-12-07 B 路线仓内原生运行时决定](../decisions/2026-12-07-b-route-own-runtime.md)（D21）。早期工程计划见 [work-plan.json](work-plan.json) 冻结归档。
+> 读者：改引擎、加共享能力、分派工程任务的人｜状态：工程手册入口｜依据：[决定记录](../DECISIONS.md)（D01、D06、D12、D13、D16–D22）。早期工程计划见 [work-plan.json](work-plan.json) 冻结归档。
 
 做作品不从这里开始：新片按[四条路线总指引](../../routes/README.md)在 A、B、C、D 里选一条，用 `npm run new` 建作品，进度由作品的 `film.json` 与 `films/<名>/review/` 记录（D06）。本手册给要改 `engine/`、加共享能力或查阅各路线工程手册的人，同时明晰本目录内文档按路线与新旧架构的归属边界。
 
@@ -28,7 +28,7 @@
 | 旧生产链（`engine/production`）共用的数据与接口 | [模块契约](contracts.md) | 作品描述以 `film.json` v2 为准，校验器 `engine/production/film.js` 统一核对；新引擎契约见 [beiming/kernel/contracts/CONVENTIONS.md](../../beiming/kernel/contracts/CONVENTIONS.md) |
 | 在 5090 出片、比较质量与速度 | [验收与 RTX](validation-and-rtx.md) | 运行环境、画面、动作、技术输出与性能分开检查 |
 | 查阅已冻结的历史工程任务与分工 | [工作分解（历史归档）](work-breakdown.md) | 当前任务拆解与写入范围以当轮任务书为准 |
-| 查阅 B 路线仓内运行时与早期归档资料 | [B 路线手册](../../routes/b-native/README.md)、[历史原生工程手册（已归档）](archive/raea-native.md) | 仓内源码位于 `packages/raea/`，构建与锁规则见 [D21](../decisions/2026-12-07-b-route-own-runtime.md) |
+| 查阅 B 路线仓内运行时与早期归档资料 | [B 路线手册](../../routes/b-native/README.md)、[历史原生工程手册（已归档）](archive/raea-native.md) | 仓内源码位于 `packages/raea/`，构建与锁规则见 [D21](../DECISIONS.md#D21) |
 
 ## 三种状态分开写
 

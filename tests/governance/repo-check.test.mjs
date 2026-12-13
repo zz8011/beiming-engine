@@ -41,6 +41,7 @@ function cleanRepo() {
     w(`${r.template}/README.md`, `# {{TITLE}}\n\n夹具模版：${r.label}，复制到 films/{{NAME}}/。\n`);
   }
   w('routes/README.md', `# 三条路线 · 总指引\n\n## 选路线\n\n| 需求 | 路线 |\n|---|---|\n${reg.routes.map(r => `| ${r.chooseWhen} | [${r.label}](${r.slug}/README.md) |`).join('\n')}\n`);
+  w('docs/DECISIONS.md', '# 决定记录\n\n## 愿景\n\n夹具愿景。\n\n## 交给模型自己定的事\n\n- 局部实现。\n\n## 架构规矩\n\n<a id="D01"></a>\n### D01 · 夹具规矩\n\n- **决定**：夹具决定。\n- **原因**：夹具原因。\n- **由哪个检查守着**：`core.decisions`（`node tools/repo-check.mjs --only core.decisions`）。\n- **何时重审**：夹具需求变化时。\n\n## 已废止的\n\n- 无。\n');
   w('AGENTS.md', '# 夹具仓库入口\n\n先读[三条路线总指引](routes/README.md)。\n');
   w('CLAUDE.md', '@AGENTS.md\n');
   return dir;

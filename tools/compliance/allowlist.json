@@ -218,7 +218,7 @@
       "path": "beiming/sources/core/path/**",
       "match": "Rust / WESL",
       "kind": "false-positive",
-      "reason": "核心帧源的路径追踪内核：从 ThreeRT（MIT，版权人 Meshy LLC）的固定提交分叉后自己维护的 Rust 源码与 Cargo 清单，不是上游 RAEA 的源码；来源见该目录的 PROVENANCE.md，依据 docs/decisions/2026-11-23-core-source-boundary.md",
+      "reason": "核心帧源的路径追踪内核：从 ThreeRT（MIT，版权人 Meshy LLC）的固定提交分叉后自己维护的 Rust 源码与 Cargo 清单，不是上游 RAEA 的源码；来源见该目录的 PROVENANCE.md，依据 docs/DECISIONS.md#D14",
       "owner": "core",
       "added": "2026-11-23"
     },

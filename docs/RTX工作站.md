@@ -1,6 +1,6 @@
 # 在 NVIDIA RTX 工作站上渲染
 
-> 读者｜在 Windows RTX 工作站上出片的人与 agent，以及从控制机（通常是 Mac）向工作站派活的人　状态｜操作手册；性能数字是 2026-11-04 在 RTX 5090 + Vulkan 上的实测　依据｜[决定 D09、D10](decisions/2026-11-10-industrial-baseline.md)；版本要求的唯一来源是 [`tools/env/spec.json`](../tools/env/spec.json)，安装细节见 [运行环境](ENVIRONMENT.md)
+> 读者｜在 Windows RTX 工作站上出片的人与 agent，以及从控制机（通常是 Mac）向工作站派活的人　状态｜操作手册；性能数字是 2026-11-04 在 RTX 5090 + Vulkan 上的实测　依据｜[决定 D09、D10](DECISIONS.md#D09)；版本要求的唯一来源是 [`tools/env/spec.json`](../tools/env/spec.json)，安装细节见 [运行环境](ENVIRONMENT.md)
 
 工作站和其它机器装同一套锁定的环境（`npm run setup`）。渲染前先用 `doctor --gpu required` 确认 WebGL 跑在独显上；从控制机派活用 [`tools/remote`](../tools/remote/README.md)，它按指定提交出片，取回成片后逐个核对哈希。
 

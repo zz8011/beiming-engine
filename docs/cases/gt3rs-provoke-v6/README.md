@@ -18,7 +18,7 @@
 
 ## 二、4K 成片与网页预览下载（遵守 D10 存储分层）
 
-依据 [工业基线决定书 D10](../../decisions/2026-11-10-industrial-baseline.md)，大于 5 MiB 的二进制渲染产物不直接提交进 Git，统一托管于本仓库 GitHub Release（[`gt3rs-v6-2026.12`](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12)），并同步接入[北冥作品站](https://cuiyucheng0104-afk.github.io/beiming-engine/#works-webgl-3d)在线点播。仓库内维护校验清单 [media-manifest.json](media-manifest.json) 与关键实机抽帧图集：
+依据 [决定记录 D10](../../DECISIONS.md#D10)，大于 5 MiB 的二进制渲染产物不直接提交进 Git，统一托管于本仓库 GitHub Release（[`gt3rs-v6-2026.12`](https://github.com/cuiyucheng0104-afk/beiming-engine/releases/tag/gt3rs-v6-2026.12)），并同步接入[北冥作品站](https://cuiyucheng0104-afk.github.io/beiming-engine/#works-webgl-3d)在线点播。仓库内维护校验清单 [media-manifest.json](media-manifest.json) 与关键实机抽帧图集：
 
 | 文件名 | 规格与用途 | 体积 | GitHub Release 下载与 SHA-256 |
 |---|---|---|---|
