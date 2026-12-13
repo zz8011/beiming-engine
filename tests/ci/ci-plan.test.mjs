@@ -8,6 +8,7 @@ import * as acorn from 'acorn';
 import { classifyCiPaths, isPureDocOrSitePath, isPureBackendNodePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
 import { GOLDEN_PIXEL_PATHS, SMOKE_PATHS, RENDER_HYBRID_ISOLATED_PARTS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
+import { routeCoversTest } from './kaizen-routable.mjs';
 import { renderSourceFiles } from '../../beiming/kernel/conformance/scan.mjs';
 import { discover, OPT_IN_DOMAINS } from '../../tools/run-tests.mjs';
 import { REPO } from './helpers.mjs';
@@ -290,12 +291,18 @@ test('golden / smoke 像素与出片路径静态不变量：任一可直达或�
   }
 });
 
+test('真实依赖图包含足够的 tools 域测试，且至少一个命中 core/media/', () => {
+  const toolsTests = ORACLE.tests.filter(file => domainOf(file) === 'tools');
+  assert.ok(toolsTests.length >= 20, `tools 域测试只有 ${toolsTests.length} 个，口径可能变了`);
+  assert.ok(toolsTests.some(file => ORACLE.hit(file, 'core/media/')), 'core/media/ 应仍被至少一个 tools 域测试命中');
+});
+
 test('跨模块依赖：按真实的 import 图，每个可分流区域波及的测试域与 beiming 分片都在表里（0 漏检），每个区域都有测试盯着（非 Vacuously True）', () => {
   const allDomains = new Set(discover(REPO).map(s => s.domain));
   for (const [area, spec] of Object.entries(ROUTABLE)) {
     assert.ok(spec.domains.every(d => allDomains.has(d)), `${area}：表里有不存在的测试域`);
     assert.ok(ORACLE.tests.some(t => ORACLE.hit(t, area)), `${area}：没有任何测试 import 它，要么补测试，要么从 ROUTABLE 拿掉`);
-    const outside = ORACLE.tests.filter(t => ORACLE.hit(t, area) && (!spec.domains.includes(domainOf(t)) || (domainOf(t) === 'beiming' && !(spec.halves ?? ['a', 'b']).includes(beimingHalf(t)))));
+    const outside = ORACLE.tests.filter(file => ORACLE.hit(file, area) && !routeCoversTest(spec, file));
     assert.deepEqual(outside, [], `${area}：这些测试会被波及，却不在表里`);
   }
 });
