@@ -96,6 +96,32 @@ test('五份 WOFF2 注册实际字族与字重，HUD、片名与字幕按原片�
   checkNode();
 });
 
+test('字幕淡入后仍在移动，HUD 缓存正逆序渲染第 234、239 帧逐字节一致', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
+  const view = { W: 854, H: 480, K: 480 / film.height };
+  const shot = { hudState: { nav: [] } };
+  async function render(frames) {
+    const { draw, overlayCache } = await createHud(view, undefined, shot);
+    const ctx = canvas.createCanvas(view.W, view.H).getContext('2d');
+    return frames.map(frame => {
+      const time = frame / fps;
+      const cached = overlayCache?.get(time);
+      if (cached) return cached;
+      ctx.clearRect(0, 0, view.W, view.H);
+      draw(ctx, time, shot);
+      const pixels = Buffer.from(ctx.getImageData(0, 0, view.W, view.H).data);
+      overlayCache?.set(time, pixels);
+      return pixels;
+    });
+  }
+  const [early, late] = await render([234, 239]);
+  const [lateFirst, earlySecond] = await render([239, 234]);
+  assert.ok(!early.equals(late), '480p 下字幕基线在两帧间跨过像素取整边界');
+  assert.ok(early.equals(earlySecond), '第 234 帧受渲染顺序影响');
+  assert.ok(late.equals(lateFirst), '第 239 帧受渲染顺序影响');
+});
+
 test('镜头表逐帧匹配原片，每次切镜重置局部帧号', async context => {
   if (!await canvasOrSkip(context)) return;
   assert.deepEqual(supportedShots, ['A', 'B', 'C']);
@@ -162,6 +188,40 @@ test('原片 B 的构图、底板裁切、光尘和人物与离屏上传逐字�
       assert.ok(Buffer.from(pixels).equals(texture.image.data), `frame ${frame}, order ${actual.renderOrder}`);
     }
   }
+  checkNode();
+});
+
+test('B 的预模糊底板保留推镜和光尘，同帧不重传，相邻帧人物随镜头移动', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
+  const view = { ...dimensions, K: 0.5 };
+  const img = await canvas.loadImage(join(dir, '../../assets/plates/shotB_sky.png'));
+  const original = buildShotB({ ...view, img });
+  const shots = await buildShots({ ...view, THREE, TSL }, { A: () => ({}), C: () => ({}) });
+  const { shot } = shots.find(entry => entry.id === 'B');
+  const [sky, figure] = shot.scene.children;
+  const layers = [sky.material.map, figure.children[0].material.map];
+  const render = frame => {
+    shot.update(frame / fps);
+    return layers.map(texture => texture.image.data);
+  };
+  const first = render(72);
+  const versions = layers.map(texture => texture.version);
+  const repeat = render(72);
+  assert.deepEqual(layers.map(texture => texture.version), versions);
+  for (const [index, pixels] of first.entries()) assert.equal(repeat[index], pixels);
+  const next = render(73);
+  for (const [index, pixels] of first.entries()) assert.ok(!Buffer.from(next[index]).equals(pixels));
+  original.update(73 / fps);
+  const background = original.scene.children[0].material.map.image;
+  const { data } = background.getContext('2d').getImageData(0, 0, background.width, background.height);
+  let different = 0;
+  for (let index = 0; index < data.length; index++) {
+    if (Math.abs(data[index] - next[0][index]) > 5) different++;
+  }
+  assert.ok(different <= background.width * background.height * 0.001, `底板超差通道 ${different}`);
+  const reverse = render(72);
+  for (const [index, pixels] of first.entries()) assert.ok(Buffer.from(reverse[index]).equals(pixels));
   checkNode();
 });
 

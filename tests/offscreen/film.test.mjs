@@ -187,4 +187,45 @@ test('显示层每帧清屏前重置 2D 状态并隔离 draw 的状态变更：�
   work2.render(1);
   assert.deepEqual(pxAt(film2.ctx, 0, 0), [0, 0, 0, 0], '抛错帧已绘制像素在下一帧仍应被清空');
   assert.deepEqual(pxAt(film2.ctx, 3, 3), [0, 0, 255, 255], '抛错帧修改的 2D 状态不得泄漏到下一帧');
+
+  await t.test('显示层命中缓存不重绘或读回，QA 探针独立绘制，释放时清空缓存', async () => {
+    const env = makeMockEnv();
+    let texture;
+    const original = env.TSL.texture;
+    env.TSL.texture = value => {
+      texture = value;
+      return original(value);
+    };
+    const film = await createFilm({ ...env, width: W, height: H });
+    const overlayCache = new Map();
+    const read = t.mock.method(film.ctx, 'getImageData');
+    const draw = t.mock.fn((ctx, time) => {
+      ctx.fillStyle = time ? '#00ff00' : '#ff0000';
+      ctx.fillRect(0, 0, W, H);
+    });
+    const work = film.work({
+      dur: 2 / 24, fps: 24, look: env.look, draw, overlayCache,
+      shots: [{ id: 'S1', in: 0, out: 2, shot: env.shot }],
+    });
+    const qa = globalThis.__BMQA_OFFSCREEN;
+    try {
+      for (const frame of [0, 1, 0, 0]) {
+        work.render(frame);
+        assert.deepEqual([...texture.image.data.subarray(0, 4)], frame ? [0, 255, 0, 255] : [255, 0, 0, 255]);
+      }
+      assert.equal(read.mock.callCount(), 2);
+      assert.equal(draw.mock.callCount(), 2);
+      globalThis.__BMQA_OFFSCREEN = { rec: true, runs: [] };
+      work.render(0);
+      assert.equal(draw.mock.callCount(), 3);
+      globalThis.__BMQA_OFFSCREEN.hide = 'layer';
+      work.render(1);
+      assert.equal(draw.mock.callCount(), 3);
+    } finally {
+      if (qa === undefined) delete globalThis.__BMQA_OFFSCREEN;
+      else globalThis.__BMQA_OFFSCREEN = qa;
+      work.dispose();
+    }
+    assert.equal(overlayCache.size, 0);
+  });
 });

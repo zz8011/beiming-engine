@@ -48,16 +48,18 @@ export async function createFilm({ THREE, TSL, renderer, pipeline, width: W, hei
   }
   // 显示层贴图：上传时才读画布；行序自上而下，按屏幕坐标逐像素取（不翻 y、不插值）；数值就是 sRGB，不做色彩空间换算
   const ovTex = new THREE.DataTexture(null, W, H, THREE.RGBAFormat);
+  let overlayPixels;
+  const readOverlay = () => {
+    const { data } = ctx.getImageData(0, 0, W, H);
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  };
   Object.defineProperty(ovTex.image, 'data', {
-    get: () => {
-      const d = ctx.getImageData(0, 0, W, H).data;
-      return new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
-    },
+    get: () => overlayPixels ?? readOverlay(),
     configurable: true,
   });
   ovTex.colorSpace = THREE.NoColorSpace; ovTex.minFilter = ovTex.magFilter = THREE.NearestFilter; ovTex.generateMipmaps = false; ovTex.needsUpdate = true;
 
-  function work({ dur, fps, shots, look, draw = null, texts = null, events = null, timeline = null, stateKey = null }) {
+  function work({ dur, fps, shots, look, draw = null, overlayCache = null, texts = null, events = null, timeline = null, stateKey = null }) {
     if (stateKey != null && typeof stateKey !== 'function') throw new TypeError(`film.work 的 stateKey 必须是函数或 null，收到 ${typeof stateKey}`);
     const rate = setFilmFps(fps ?? REF_FPS);
     look.bindFps?.(rate);
@@ -88,7 +90,10 @@ export async function createFilm({ THREE, TSL, renderer, pipeline, width: W, hei
           if (dirty) { ctx.clearRect(0, 0, W, H); dirty = false; }
           drawCalls = 0;
           let result = false;
-          if (globalThis.__BMQA_OFFSCREEN?.hide !== 'layer') {
+          const cache = globalThis.__BMQA_OFFSCREEN ? null : overlayCache;
+          const previous = overlayPixels;
+          overlayPixels = cache?.get(t);
+          if (!overlayPixels && globalThis.__BMQA_OFFSCREEN?.hide !== 'layer') {
             const baseDepth = saveDepth;
             ctx.save();
             try {
@@ -98,8 +103,12 @@ export async function createFilm({ THREE, TSL, renderer, pipeline, width: W, hei
               dirty = drawCalls > 0;
             }
           }
-          const on = result !== false && drawCalls > 0;
-          if (on) ovTex.needsUpdate = true;
+          const on = !!overlayPixels || (result !== false && drawCalls > 0);
+          if (on && cache && !overlayPixels) {
+            overlayPixels = readOverlay();
+            cache.set(t, overlayPixels);
+          }
+          if (on && (!overlayPixels || overlayPixels !== previous)) ovTex.needsUpdate = true;
           overlayOn.value = on ? 1 : 0;
         }
         markGpu(renderer, 'compose');
@@ -108,6 +117,8 @@ export async function createFilm({ THREE, TSL, renderer, pipeline, width: W, hei
       texts: f => (texts ? normalizeTexts(texts(Math.min(f / rate, dur - 1e-6))) : []),
       dispose() {
         look.dispose();
+        overlayCache?.clear();
+        overlayPixels = null;
         ovTex.dispose();
         const geos = new Set(), mats = new Set(), texs = new Set();
         const collectTex = v => {
