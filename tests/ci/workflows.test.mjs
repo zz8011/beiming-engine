@@ -1227,7 +1227,10 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
       ...discoveredSuites.filter(s => s.kind === 'python' || hasPyReq(s.config?.requires)).map(s => s.domain),
     ]);
     const directPyRe = /(?:resolvePython|pythonEnv|tools\/env\/py\.mjs|beiming\/jobs\/python\/py\.mjs|beiming\/comp\/script-audio\.mjs|tools\/audio\/qa\.mjs|tools\/fonts\/subset\.mjs|(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"`](?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?['"`]|\bBEIMING_PY(?:THON)?\b)/;
+    assert.equal(FULL.windows.find(l => l.part === 'core')?.needs_python, true, 'Fail-Closed：core 跑字体子集与 py_compile，绝不可设 needs_python: false');
     for (const leg of winTestLegs.filter(l => l.needs_python === false)) {
+      assert.notEqual(leg.shard_domain, 'audio', `Fail-Closed：audio-py 路由 ${leg.part} 绝不可设 needs_python: false`);
+      assert.ok(!leg.tests_args.startsWith('--skip '), `Fail-Closed：--skip 兜底片 ${leg.part} 绝不可设 needs_python: false`);
       const claimed = winLegFiles.get(leg.part) ?? [];
       assert.ok(claimed.length > 0, `needs_python: false 分片 ${leg.part} 不得为空`);
       for (const { domain, kind, file } of claimed) {
@@ -1368,7 +1371,9 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
   assert.match(winShardStep, /if: matrix\.shard\n/);
   assert.match(winShardStep, /--windows --domain "\$env:SHARD_DOMAIN" --part "\$env:SHARD" --parallel --report out\/ci\/windows-unit-\$\{\{ matrix\.part \}\}\.json/, 'shard 步骤须用矩阵的 shard_domain 而不是硬编码 audio');
   assert.match(steps.find(x => /actions\/setup-python@/.test(x)), /if: matrix\.needs_python != false\n/, 'setup-python 须用 matrix.needs_python != false 门控');
-  assert.match(steps.find(x => /requirements\.lock/.test(x)), /if: matrix\.needs_python != false\n/, '安装 Python 依赖须用 matrix.needs_python != false 门控');
+  assert.match(steps.find(x => /id: image\b/.test(x)), /if: runner\.environment != 'self-hosted' && matrix\.needs_python != false\n/, 'Windows 镜像版本记录须排除自托管且用 matrix.needs_python != false 门控');
+  assert.match(steps.find(x => /id: venv_cache\b/.test(x)), /if: runner\.environment != 'self-hosted' && matrix\.needs_python != false\n/, 'Windows .venv-ci 缓存须排除自托管且用 matrix.needs_python != false 门控');
+  assert.match(steps.find(x => /id: venv\b/.test(x)), /if: matrix\.needs_python != false\n/, 'Windows .venv-ci 准备与验真须用 matrix.needs_python != false 门控');
   assert.match(steps.find(x => /FFMPEG_WIN_URL/.test(x)), /if: matrix\.shard_domain == 'audio'\n/, 'FFmpeg 仅给 tests-audio-py-a/b/c 安装');
   assert.match(steps.find(x => /tools\/fonts\/subset\.mjs/.test(x)), /if: matrix\.part == 'core' \|\| startsWith\(matrix\.part, 'tests-core-media-'\) \|\| matrix\.part == 'tests-other'\n/, '离线字体子集仅给需要 wonderx 字体的分片生成');
   assert.match(jobs['windows-paths-matrix'], /fail-fast: false/);
@@ -1741,21 +1746,12 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
     assert.strictEqual(evalGhaRunnerEnvExpr(setupNode.with?.['package-manager-cache'], 'self-hosted'), false, `${jobName} 自托管 setup-node 须显式禁用 package-manager-cache`);
     assert.strictEqual(evalGhaRunnerEnvExpr(setupNode.with?.['package-manager-cache'], 'github-hosted'), true, `${jobName} 托管 setup-node 保持 package-manager-cache 启用`);
   }
-  // windows-paths-matrix 没有 .venv-ci 独立缓存，依赖直接装进 setup-python 解释器，保留 pip 云端缓存
-  {
-    const setupPy = parsed.jobs['windows-paths-matrix'].steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
-    assert.ok(setupPy, 'windows-paths-matrix 需包含 setup-python');
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.cache, 'self-hosted'), '', 'windows-paths-matrix 自托管 setup-python 不得读写 pip 云端缓存');
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.cache, 'github-hosted'), 'pip', 'windows-paths-matrix 托管 setup-python 保持 cache: pip');
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.['cache-dependency-path'], 'self-hosted'), '', 'windows-paths-matrix 自托管 setup-python 清空 cache-dependency-path');
-    assert.equal(evalGhaRunnerEnvExpr(setupPy.with?.['cache-dependency-path'], 'github-hosted'), 'requirements*', 'windows-paths-matrix 托管 setup-python 保持 cache-dependency-path');
-  }
-  // render 的依赖只进按锁文件独立缓存的 .venv-ci：setup-python 不得再叠一层冗余 pip 云端缓存
-  {
-    const setupPy = parsed.jobs.render.steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
-    assert.ok(setupPy, 'render 需包含 setup-python');
-    assert.equal(setupPy.with?.cache, undefined, 'render 已有 .venv-ci 独立缓存，setup-python 不得再开 cache: pip');
-    assert.equal(setupPy.with?.['cache-dependency-path'], undefined, 'render 的 setup-python 不再有 pip 缓存，cache-dependency-path 也应一并移除');
+  // windows-paths-matrix 与 render 的依赖均只进按锁文件独立缓存的 .venv-ci：setup-python 不得再叠一层冗余 pip 云端缓存
+  for (const jobName of ['windows-paths-matrix', 'render']) {
+    const setupPy = parsed.jobs[jobName].steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
+    assert.ok(setupPy, `${jobName} 需包含 setup-python`);
+    assert.equal(setupPy.with?.cache, undefined, `${jobName} 已有 .venv-ci 独立缓存，setup-python 不得再开 cache: pip`);
+    assert.equal(setupPy.with?.['cache-dependency-path'], undefined, `${jobName} 的 setup-python 不再有 pip 缓存，cache-dependency-path 也应一并移除`);
   }
 
   // render 与 windows-paths-matrix 中所有 actions/cache 步骤均须排除 self-hosted
@@ -1778,11 +1774,14 @@ test('ci.yml：自托管路径跳过全部云端缓存读写，托管路径保�
   assert.equal(renderCaches.find(s => s.name === '缓存 WonderX 字体子集').if, "runner.environment != 'self-hosted' && (matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')", '字体子集缓存仅覆盖实际需要 WonderX 字体的 render 分片');
   const winSteps = parsed.jobs['windows-paths-matrix'].steps;
   const winCaches = winSteps.filter(s => String(s.uses).startsWith('actions/cache'));
-  assert.deepEqual(winCaches.map(s => s.name), ['缓存字体', '缓存 FFmpeg（Windows）'], 'windows-paths-matrix 应有字体与 FFmpeg 云端缓存步骤');
-  assert.equal(winCaches[0].if, "runner.environment != 'self-hosted' && (matrix.part == 'core' || startsWith(matrix.part, 'tests-core-media-') || matrix.part == 'tests-other')", 'windows-paths-matrix 字体缓存须排除自托管且仅对需字体的分片启用');
-  assert.equal(winCaches[0].with?.path, '.cache/fonts', 'windows-paths-matrix 字体缓存路径须为 .cache/fonts');
-  assert.equal(winCaches[0].with?.key, "fonts-win-${{ hashFiles('fonts/fonts.lock.json') }}", 'windows-paths-matrix 字体缓存键须按 fonts/fonts.lock.json 分键');
-  assert.equal(winCaches[1].if, "runner.environment != 'self-hosted' && (matrix.shard_domain == 'audio')", 'windows-paths-matrix FFmpeg 缓存须排除自托管且仅对 audio:python 三片启用');
+  assert.deepEqual(winCaches.map(s => s.name), ['缓存 Python 虚拟环境（requirements.lock）', '缓存字体', '缓存 FFmpeg（Windows）'], 'windows-paths-matrix 应有 Python 虚拟环境、字体与 FFmpeg 云端缓存步骤');
+  assert.equal(winCaches[0].if, "runner.environment != 'self-hosted' && matrix.needs_python != false", 'windows-paths-matrix .venv-ci 缓存须排除自托管且仅对 needs_python != false 的分片启用');
+  assert.equal(winCaches[0].with?.path, '${{ runner.temp }}/.venv-ci', 'windows-paths-matrix .venv-ci 缓存路径须位于仓外 runner.temp');
+  assert.equal(winCaches[0].with?.['restore-keys'], undefined, 'windows-paths-matrix .venv-ci 缓存严禁使用模糊 restore-keys 混入旧依赖');
+  assert.equal(winCaches[1].if, "runner.environment != 'self-hosted' && (matrix.part == 'core' || startsWith(matrix.part, 'tests-core-media-') || matrix.part == 'tests-other')", 'windows-paths-matrix 字体缓存须排除自托管且仅对需字体的分片启用');
+  assert.equal(winCaches[1].with?.path, '.cache/fonts', 'windows-paths-matrix 字体缓存路径须为 .cache/fonts');
+  assert.equal(winCaches[1].with?.key, "fonts-win-${{ hashFiles('fonts/fonts.lock.json') }}", 'windows-paths-matrix 字体缓存键须按 fonts/fonts.lock.json 分键');
+  assert.equal(winCaches[2].if, "runner.environment != 'self-hosted' && (matrix.shard_domain == 'audio')", 'windows-paths-matrix FFmpeg 缓存须排除自托管且仅对 audio:python 三片启用');
 
   // 托管专属作业保持云端缓存不变；unit-matrix 固定托管 ubuntu-24.04 且保持无浏览器
   for (const k of ['unit-matrix', 'unit-node24', 'check', 'env-smoke-matrix']) {
@@ -1942,6 +1941,48 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
   }
   assert.equal(new Set(venvScripts).size, 1, '四个 Linux 作业的 Python 缓存验真与安装口径不得漂移');
   assert.doesNotMatch(read('.github/workflows/ci.yml'), /\$\{\{ env\.ImageVersion \}\}/, 'ci.yml 里不得再出现恒求为空串的 env.ImageVersion 表达式（Runner OS 进程环境变量不在 GHA 表达式的 env 里）');
+
+  // windows-paths-matrix 对等补齐 .venv-ci 缓存 + import 验真 fail-closed + needs_python 门控
+  {
+    const steps = parsed.jobs['windows-paths-matrix'].steps;
+    const setup = steps.find(s => String(s.uses).startsWith('actions/setup-python@'));
+    const imageSteps = steps.filter(s => s.id === 'image');
+    const cache = steps.find(s => s.id === 'venv_cache');
+    const prepare = steps.find(s => s.id === 'venv');
+    assert.ok(setup && cache && prepare, 'windows-paths-matrix 缺 setup-python、venv_cache 或 venv 步骤');
+    assert.equal(imageSteps.length, 1, 'windows-paths-matrix 必须恰有一步 id: image');
+    const image = imageSteps[0];
+    assert.ok(steps.indexOf(setup) < steps.indexOf(image) && steps.indexOf(image) < steps.indexOf(cache) && steps.indexOf(cache) < steps.indexOf(prepare), 'windows-paths-matrix 必须按 setup-python → image → venv_cache → venv 排序');
+    assert.equal(setup.if, 'matrix.needs_python != false', 'windows-paths-matrix setup-python 须由 matrix.needs_python != false 门控');
+    assert.equal(image.if, "runner.environment != 'self-hosted' && matrix.needs_python != false", 'windows-paths-matrix image 步骤须排除自托管且按 matrix.needs_python != false 门控');
+    assert.match(String(image.run), /\$env:ImageVersion[\s\S]*version=\$v[\s\S]*\$env:GITHUB_OUTPUT/, 'windows-paths-matrix 镜像版本须从 $env:ImageVersion 写入 $env:GITHUB_OUTPUT');
+    assert.equal(cache.uses, cacheAction, 'windows-paths-matrix 的 actions/cache 必须锁定指定 40 位 commit SHA');
+    assert.equal(cache.if, "runner.environment != 'self-hosted' && matrix.needs_python != false", 'windows-paths-matrix .venv-ci 缓存须排除自托管且按 matrix.needs_python != false 门控');
+    assert.equal(cache.with?.path, '${{ runner.temp }}/.venv-ci', 'windows-paths-matrix 虚拟环境必须位于仓外 runner.temp');
+    assert.equal(cache.with?.key, venvKey, 'windows-paths-matrix 缓存键必须含 schema、OS、架构、runner 镜像版本、Python 版本与依赖锁定哈希');
+    assert.equal(cache.with?.['restore-keys'], undefined, 'windows-paths-matrix .venv-ci 缓存严禁配置模糊 restore-keys');
+    assert.equal(prepare.if, 'matrix.needs_python != false', 'windows-paths-matrix venv 准备步骤须按 matrix.needs_python != false 门控');
+    assert.equal(prepare.env?.SETUP_PY, '${{ steps.py.outputs.python-path }}');
+    assert.equal(prepare.env?.VENV_CACHE_HIT, '${{ steps.venv_cache.outputs.cache-hit }}');
+    assert.equal(prepare.env?.RUNNER_ENVIRONMENT, '${{ runner.environment }}');
+    assert.match(prepare.run, /\$venv\s*=\s*Join-Path\s+\$env:RUNNER_TEMP\s+'\.venv-ci'/);
+    assert.match(prepare.run, /\$py\s*=\s*Join-Path\s+\$venv\s+'Scripts\\python\.exe'/);
+    assert.match(prepare.run, /import sys; assert sys\.version_info\[:2\] == \(3, 12\); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr/, 'windows-paths-matrix 命中后与重建后必须验真 Python 3.12 与全部核心锁定包');
+    assert.match(prepare.run, /\$env:VENV_CACHE_HIT\s+-eq\s+'true'[\s\S]*Test-Path\s+-LiteralPath\s+\$py\s+-PathType\s+Leaf[\s\S]*&\s*\$py\s+-I\s+-c\s+\$verifyCode/, 'windows-paths-matrix 缓存命中须执行 fail-closed import 验真');
+    assert.match(prepare.run, /Remove-Item\s+-LiteralPath\s+\$venv\s+-Recurse\s+-Force[\s\S]*&\s*\$env:SETUP_PY\s+-m\s+venv\s+\$venv/, 'windows-paths-matrix 验真失败或未命中时必须清空并冷装重建 .venv-ci');
+    assert.match(prepare.run, /if\s*\(\$env:RUNNER_ENVIRONMENT\s+-eq\s+'self-hosted'\)\s*\{[\s\S]*\$py\s*=\s*\$env:SETUP_PY[\s\S]*&\s*\$py\s+-m\s+pip\s+install\s+--require-hashes\s+-r\s+requirements\.lock/, 'windows-paths-matrix 自托管分支须保持 setup-python 解释器与哈希安装');
+    assert.match(prepare.run, /"python-path=\$py"\s*\|\s*Out-File\s+-FilePath\s+\$env:GITHUB_OUTPUT\s+-Encoding\s+utf8\s+-Append/);
+    for (const step of steps.filter(s => s.env?.BEIMING_PY)) {
+      assert.equal(step.env.BEIMING_PY, '${{ steps.venv.outputs.python-path }}', `windows-paths-matrix 后续步骤（${step.name}）必须使用验真后的 .venv-ci 解释器`);
+    }
+    if (process.platform === 'win32') {
+      const parseCheck = spawnSync('pwsh', [
+        '-NoLogo', '-NoProfile', '-Command',
+        '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }',
+      ], { input: `${image.run}\n${prepare.run}`, encoding: 'utf8' });
+      assert.equal(parseCheck.status, 0, `windows-paths-matrix PowerShell 脚本语法错误：${parseCheck.stderr}`);
+    }
+  }
 
   const fontConditions = {
     'unit-matrix': "runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b')",
@@ -2847,11 +2888,12 @@ test('ci.yml：windows-paths-matrix 托管机在 checkout 前排除 Windows Defe
 
   assert.ok(pyInstallIdx > checkoutIdx, 'Python 依赖安装必须在 checkout 之后');
   const pyInstall = steps[pyInstallIdx];
-  assert.equal(pyInstall.env?.BEIMING_PY, '${{ steps.py.outputs.python-path }}', 'uv pip install 必须经 env 传入 BEIMING_PY');
+  assert.equal(pyInstall.id, 'venv', 'Windows Python 依赖安装步骤应为 id: venv');
+  assert.equal(pyInstall.env?.SETUP_PY, '${{ steps.py.outputs.python-path }}', 'Windows .venv-ci 准备必须经 env 传入 SETUP_PY');
   assert.match(pyInstall.run, /Get-Command\s+uv\s+-ErrorAction\s+SilentlyContinue/, '优先检测预装 uv');
-  assert.match(pyInstall.run, /uv\s+pip\s+install\s+--python\s+"\$env:BEIMING_PY"\s+--require-hashes\s+-r\s+requirements\.lock/, '有 requirements.lock 且有 uv 时必须走 uv pip install --require-hashes');
-  assert.match(pyInstall.run, /uv\s+pip\s+install\s+--python\s+"\$env:BEIMING_PY"\s+-r\s+requirements\.txt/, '无 requirements.lock 且有 uv 时回退 requirements.txt');
-  assert.match(pyInstall.run, /python\s+-m\s+pip\s+install\s+--require-hashes\s+-r\s+requirements\.lock/, '无 uv 时必须回退 python -m pip install --require-hashes');
+  assert.match(pyInstall.run, /uv\s+pip\s+install\s+--python\s+\$py\s+--require-hashes\s+-r\s+requirements\.lock/, '有 requirements.lock 且有 uv 时必须走 uv pip install --require-hashes');
+  assert.match(pyInstall.run, /uv\s+pip\s+install\s+--python\s+\$py\s+-r\s+requirements\.txt/, '无 requirements.lock 且有 uv 时回退 requirements.txt');
+  assert.match(pyInstall.run, /&\s*\$py\s+-m\s+pip\s+install\s+--require-hashes\s+-r\s+requirements\.lock/, '无 uv 时必须回退 $py -m pip install --require-hashes');
   assert.match(pyInstall.run, /if\s*\(\$LASTEXITCODE\s+-ne\s+0\)\s*\{\s*exit\s+\$LASTEXITCODE\s*\}/, '安装失败必须严格按 $LASTEXITCODE 非零退出');
   assert.doesNotMatch(pyInstall.run, /--no-verify-hashes/, '严禁放宽哈希校验');
 

@@ -134,6 +134,35 @@ test('planCi：全量 = 四张分片表（render 按 LPT 耗时降序置顶 gold
   assert.equal(full.windows.find(l => l.part === 'tests-rest-a').tests_args, '--only ci');
   assert.equal(full.windows.find(l => l.part === 'tests-rest-a').needs_python, true);
   assert.equal(full.windows.find(l => l.part === 'tests-rest-b').needs_python, true);
+  // 锁死全部 14 路 Windows 分片的 needs_python 清单（fail-closed：仅经实测零 Python 依赖的 tests-offscreen 为 false）
+  assert.deepEqual(
+    Object.fromEntries(full.windows.map(l => [l.part, l.needs_python])),
+    {
+      core: true,
+      'tests-audio-py-a': true,
+      'tests-audio-py-b': true,
+      'tests-audio-py-c': true,
+      'tests-rest-a': true,
+      'tests-rest-b': true,
+      'tests-beiming-a': true,
+      'tests-beiming-b': true,
+      'tests-offscreen': false,
+      'tests-core-media-a': true,
+      'tests-core-media-b': true,
+      'tests-api-prod': true,
+      'tests-other': true,
+      'tests-bench': true,
+    },
+    'WINDOWS_LEGS 的 needs_python 必须逐路精确锁死，严禁放宽含 Python 依赖的分片',
+  );
+  // 凡含 .py 测试、audio:python 路由、core 检查或 --skip 兜底的分片绝不可标 needs_python: false
+  const pyDomainNames = new Set(discover(REPO).filter(s => s.kind === 'python').map(s => s.domain));
+  for (const l of WINDOWS_LEGS) {
+    assert.equal(typeof l.needs_python, 'boolean', `WINDOWS_LEGS (${l.part}) 须显式声明布尔 needs_python`);
+    if (l.part === 'core' || l.catchAll || l.shard_domain === 'audio' || l.domains.some(d => pyDomainNames.has(d))) {
+      assert.equal(l.needs_python, true, `Fail-Closed：${l.part} 含 .py 套件、audio-py 路由、core 或 --skip 兜底，绝不可设 needs_python: false`);
+    }
+  }
   assert.equal(full.unit.find(l => l.part === 'tests-beiming').tests_args, '--only beiming,audio --kind node', 'unit tests-beiming 合并跑 beiming 与 audio 的 Node 测试');
   assert.equal(full.unit.find(l => l.part === 'tests-ci').tests_args, '--only ci', 'ci 域单独一片，减轻 tests-rest 尾部');
   assert.equal(full.unit.find(l => l.part === 'tests-rest-a').tests_args, '--only engine,beiming-api,offscreen', 'unit 原 tests-rest 按 LPT 拆出 tests-rest-a');
