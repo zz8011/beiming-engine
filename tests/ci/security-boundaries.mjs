@@ -111,6 +111,7 @@ function collectModuleBindings(ast) {
   const readFileVars = new Set();
   const openVars = new Set();
   const topEnv = new Map();
+  let nextVer = 1;
   for (const stmt of ast.body ?? []) {
     if (stmt.type === 'ImportDeclaration' && FS_MODULE_SPECS.has(stmt.source?.value)) {
       const isPromisesMod = FS_PROMISES_SPECS.has(stmt.source.value);
@@ -130,15 +131,48 @@ function collectModuleBindings(ast) {
     if (decl?.type === 'VariableDeclaration') {
       for (const d of decl.declarations) {
         updateFsBindings(d.id, d.init, fsObjects, readFileVars, openVars);
-        if (d.id?.type === 'Identifier' && d.init) {
-          topEnv.set(d.id.name, { expr: d.init, version: 0, kind: 'module', snapEnv: new Map(topEnv) });
+        if (d.id?.type === 'Identifier') {
+          topEnv.set(d.id.name, { expr: d.init ?? null, version: nextVer++, kind: 'module', snapEnv: new Map(topEnv) });
         }
       }
     } else if (stmt.type === 'ExpressionStatement' && stmt.expression?.type === 'AssignmentExpression') {
       updateFsBindings(stmt.expression.left, stmt.expression.right, fsObjects, readFileVars, openVars);
+      if (stmt.expression.left?.type === 'Identifier') {
+        topEnv.set(stmt.expression.left.name, { expr: stmt.expression.right, version: nextVer++, kind: 'module', snapEnv: new Map(topEnv) });
+      }
     }
   }
-  return { fsObjects, readFileVars, openVars, topEnv };
+  return { fsObjects, readFileVars, openVars, topEnv, nextVer };
+}
+
+// 收集词法块内的直接块级绑定名（let/const/块内函数或类声明/catch 参数/for 块级迭代变量，不含 var）。
+function directLexicalIds(node) {
+  const ids = [];
+  const collectStmts = (stmts) => {
+    for (const stmt of stmts ?? []) {
+      if (stmt?.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+        for (const d of stmt.declarations) patternIds(d.id, ids);
+      } else if ((stmt?.type === 'FunctionDeclaration' || stmt?.type === 'ClassDeclaration') && stmt.id) {
+        ids.push(stmt.id.name);
+      }
+    }
+  };
+  if (!node) return ids;
+  if (node.type === 'BlockStatement') collectStmts(node.body);
+  else if (node.type === 'SwitchStatement') {
+    for (const c of node.cases ?? []) collectStmts(c.consequent);
+  } else if (node.type === 'ForStatement') {
+    if (node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var') {
+      for (const d of node.init.declarations) patternIds(d.id, ids);
+    }
+  } else if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+    if (node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var') {
+      for (const d of node.left.declarations) patternIds(d.id, ids);
+    }
+  } else if (node.type === 'CatchClause' && node.param) {
+    patternIds(node.param, ids);
+  }
+  return ids;
 }
 
 function cloneState(s) {
@@ -191,142 +225,294 @@ function invalidateLoopTargets(node, state) {
   }
 }
 
+function withFlowLexicalScope(node, state, fn) {
+  const ids = directLexicalIds(node);
+  if (ids.length === 0) return fn();
+  const saved = new Map();
+  for (const id of ids) {
+    if (saved.has(id)) continue;
+    saved.set(id, {
+      hasEnv: state.env.has(id),
+      envVal: state.env.get(id),
+      resolved: state.resolvedVars.has(id),
+      fs: state.ctx?.fsObjects?.has(id) ?? false,
+      rf: state.ctx?.readFileVars?.has(id) ?? false,
+      open: state.ctx?.openVars?.has(id) ?? false,
+    });
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [id, prev] of saved) {
+      if (prev.hasEnv) state.env.set(id, prev.envVal);
+      else state.env.delete(id);
+      if (prev.resolved) state.resolvedVars.add(id);
+      else state.resolvedVars.delete(id);
+      if (state.ctx?.fsObjects) {
+        if (prev.fs) state.ctx.fsObjects.add(id); else state.ctx.fsObjects.delete(id);
+        if (prev.rf) state.ctx.readFileVars.add(id); else state.ctx.readFileVars.delete(id);
+        if (prev.open) state.ctx.openVars.add(id); else state.ctx.openVars.delete(id);
+      }
+    }
+  }
+}
+
 // 共享流敏感 AST 遍历器（不跨入嵌套函数体，由 onNestedFn 按需显式处理）。
-// 返回 boolean：当前节点是否必然通过 return / throw 终止后续执行。
-function walkFlow(node, state, handlers, remaining = []) {
-  if (!node) return false;
+// 内部区分函数退出（return/throw -> 'exit'）与局部控制流转移（break/continue -> 汇入对应目标续流）。
+function _walkFlow(node, state, handlers, remaining, ctrl, isFnBody = false) {
+  if (!node) return { kind: 'normal' };
   switch (node.type) {
     case 'BlockStatement': {
-      for (let i = 0; i < node.body.length; i++) {
-        if (walkFlow(node.body[i], state, handlers, node.body.slice(i + 1))) return true;
-      }
-      return false;
+      const run = () => {
+        for (let i = 0; i < node.body.length; i++) {
+          const res = _walkFlow(node.body[i], state, handlers, node.body.slice(i + 1), ctrl);
+          if (res.kind !== 'normal') return res;
+        }
+        return { kind: 'normal' };
+      };
+      return isFnBody ? run() : withFlowLexicalScope(node, state, run);
     }
     case 'ExpressionStatement':
-      walkFlow(node.expression, state, handlers);
-      return false;
+      _walkFlow(node.expression, state, handlers, [], ctrl);
+      return { kind: 'normal' };
     case 'VariableDeclaration':
       for (const d of node.declarations) {
-        if (d.init) walkFlow(d.init, state, handlers);
+        if (d.init) _walkFlow(d.init, state, handlers, [], ctrl);
         handlers.onAssign?.(d.id, d.init ?? null, d, state);
       }
-      return false;
+      return { kind: 'normal' };
     case 'ReturnStatement':
-      if (node.argument) walkFlow(node.argument, state, handlers);
-      return true;
+      if (node.argument) _walkFlow(node.argument, state, handlers, [], ctrl);
+      return { kind: 'exit' };
     case 'ThrowStatement':
-      if (node.argument) walkFlow(node.argument, state, handlers);
-      return true;
-    case 'BreakStatement':
-    case 'ContinueStatement':
-      return true;
+      if (node.argument) _walkFlow(node.argument, state, handlers, [], ctrl);
+      return { kind: 'exit' };
+    case 'LabeledStatement': {
+      const prevLabel = ctrl.pendingLabel;
+      const isDirectTarget = node.body?.type === 'SwitchStatement'
+        || node.body?.type === 'WhileStatement'
+        || node.body?.type === 'DoWhileStatement'
+        || node.body?.type === 'ForStatement'
+        || node.body?.type === 'ForOfStatement'
+        || node.body?.type === 'ForInStatement';
+      if (isDirectTarget) {
+        ctrl.pendingLabel = node.label.name;
+        try {
+          return _walkFlow(node.body, state, handlers, remaining, ctrl);
+        } finally {
+          ctrl.pendingLabel = prevLabel;
+        }
+      }
+      const labelTarget = { type: 'label', label: node.label.name, breakStates: [] };
+      ctrl.targets.push(labelTarget);
+      let res;
+      try {
+        res = _walkFlow(node.body, state, handlers, remaining, ctrl);
+      } finally {
+        ctrl.targets.pop();
+      }
+      if (res.kind === 'normal') {
+        if (labelTarget.breakStates.length > 0) {
+          const states = [state, ...labelTarget.breakStates];
+          let acc = states[0];
+          for (let i = 1; i < states.length; i++) mergeState(acc, acc, states[i]);
+          Object.assign(state, acc);
+        }
+        return { kind: 'normal' };
+      }
+      if (res.kind === 'break' && res.target === labelTarget) {
+        if (labelTarget.breakStates.length > 0) {
+          let acc = labelTarget.breakStates[0];
+          for (let i = 1; i < labelTarget.breakStates.length; i++) mergeState(acc, acc, labelTarget.breakStates[i]);
+          Object.assign(state, acc);
+        }
+        return { kind: 'normal' };
+      }
+      return res;
+    }
+    case 'BreakStatement': {
+      const label = node.label?.name ?? null;
+      let target = null;
+      for (let i = ctrl.targets.length - 1; i >= 0; i--) {
+        const t = ctrl.targets[i];
+        if (label ? t.label === label : (t.type === 'switch' || t.type === 'loop')) {
+          target = t;
+          break;
+        }
+      }
+      if (target) target.breakStates.push(cloneState(state));
+      return { kind: 'break', target };
+    }
+    case 'ContinueStatement': {
+      const label = node.label?.name ?? null;
+      let target = null;
+      for (let i = ctrl.targets.length - 1; i >= 0; i--) {
+        const t = ctrl.targets[i];
+        if (t.type === 'loop' && (!label || t.label === label)) {
+          target = t;
+          break;
+        }
+      }
+      return { kind: 'continue', target };
+    }
     case 'IfStatement': {
-      walkFlow(node.test, state, handlers);
+      _walkFlow(node.test, state, handlers, [], ctrl);
       handlers.onIf?.(node, state, remaining);
       const savedBranchConds = state.branchConds;
       const sThen = cloneState(state);
       sThen.branchConds.push({ expr: node.test, negated: false, env: new Map(state.env) });
-      const thenExits = walkFlow(node.consequent, sThen, handlers);
+      const rThen = _walkFlow(node.consequent, sThen, handlers, [], ctrl);
       const sElse = cloneState(state);
       sElse.branchConds.push({ expr: node.test, negated: true, env: new Map(state.env) });
-      const elseExits = node.alternate ? walkFlow(node.alternate, sElse, handlers) : false;
-      if (thenExits && elseExits) return true;
-      if (thenExits) Object.assign(state, sElse);
-      else if (elseExits) Object.assign(state, sThen);
+      const rElse = node.alternate ? _walkFlow(node.alternate, sElse, handlers, [], ctrl) : { kind: 'normal' };
+      const thenNormal = rThen.kind === 'normal';
+      const elseNormal = rElse.kind === 'normal';
+      if (!thenNormal && !elseNormal) {
+        if (rThen.kind === 'exit' && rElse.kind === 'exit') return { kind: 'exit' };
+        return rThen.kind !== 'exit' ? rThen : rElse;
+      }
+      if (!thenNormal) Object.assign(state, sElse);
+      else if (!elseNormal) Object.assign(state, sThen);
       else mergeState(state, sThen, sElse);
       state.branchConds = savedBranchConds;
-      return false;
+      return { kind: 'normal' };
     }
     case 'TryStatement': {
       const sTry = cloneState(state);
-      const tryExits = walkFlow(node.block, sTry, handlers);
-      let catchExits = false;
+      const rTry = _walkFlow(node.block, sTry, handlers, [], ctrl);
+      let rCatch = { kind: 'exit' };
       const sCatch = cloneState(state);
       if (node.handler) {
-        for (const id of patternIds(node.handler.param)) { sCatch.env.delete(id); sCatch.resolvedVars.delete(id); }
-        catchExits = walkFlow(node.handler.body, sCatch, handlers);
+        rCatch = withFlowLexicalScope(node.handler, sCatch, () => {
+          for (const id of patternIds(node.handler.param)) { sCatch.env.delete(id); sCatch.resolvedVars.delete(id); }
+          return _walkFlow(node.handler.body, sCatch, handlers, [], ctrl);
+        });
       }
+      const tryNormal = rTry.kind === 'normal';
+      const catchNormal = Boolean(node.handler && rCatch.kind === 'normal');
       if (!node.handler) {
-        if (!tryExits) Object.assign(state, sTry);
-      } else if (!tryExits && !catchExits) {
+        if (tryNormal) Object.assign(state, sTry);
+      } else if (tryNormal && catchNormal) {
         mergeState(state, sTry, sCatch);
-      } else if (!tryExits) {
+      } else if (tryNormal) {
         Object.assign(state, sTry);
-      } else if (!catchExits) {
+      } else if (catchNormal) {
         Object.assign(state, sCatch);
       }
       if (node.finalizer) {
-        const finExits = walkFlow(node.finalizer, state, handlers);
-        if (finExits) return true;
+        const rFin = _walkFlow(node.finalizer, state, handlers, [], ctrl);
+        if (rFin.kind !== 'normal') return rFin;
       }
-      return Boolean(node.handler ? (tryExits && catchExits) : tryExits);
+      if (node.handler ? (tryNormal || catchNormal) : tryNormal) return { kind: 'normal' };
+      if (rTry.kind === 'exit' && (!node.handler || rCatch.kind === 'exit')) return { kind: 'exit' };
+      return rTry.kind !== 'exit' ? rTry : rCatch;
     }
     case 'SwitchStatement': {
-      walkFlow(node.discriminant, state, handlers);
-      const branchStates = [];
-      let allExit = node.cases.some(c => c.test === null);
-      for (const c of node.cases) {
-        if (c.test) walkFlow(c.test, state, handlers);
-        const sc = cloneState(state);
-        let exited = false;
-        for (let i = 0; i < c.consequent.length; i++) {
-          if (walkFlow(c.consequent[i], sc, handlers, c.consequent.slice(i + 1))) { exited = true; break; }
+      _walkFlow(node.discriminant, state, handlers, [], ctrl);
+      const label = ctrl.pendingLabel;
+      ctrl.pendingLabel = null;
+      const switchTarget = { type: 'switch', label, breakStates: [] };
+      let fallthroughState = null;
+      let outerBreakResult = null;
+      const hasDefault = node.cases.some(c => c.test === null);
+      withFlowLexicalScope(node, state, () => {
+        ctrl.targets.push(switchTarget);
+        try {
+          for (const c of node.cases) {
+            if (c.test) _walkFlow(c.test, state, handlers, [], ctrl);
+            const sc = cloneState(state);
+            if (fallthroughState) mergeState(sc, sc, fallthroughState);
+            let caseOutcome = { kind: 'normal' };
+            for (let i = 0; i < c.consequent.length; i++) {
+              caseOutcome = _walkFlow(c.consequent[i], sc, handlers, c.consequent.slice(i + 1), ctrl);
+              if (caseOutcome.kind !== 'normal') break;
+            }
+            if (caseOutcome.kind === 'normal') {
+              fallthroughState = sc;
+            } else {
+              fallthroughState = null;
+              if ((caseOutcome.kind === 'break' || caseOutcome.kind === 'continue') && caseOutcome.target !== switchTarget) {
+                outerBreakResult = caseOutcome;
+              }
+            }
+          }
+        } finally {
+          ctrl.targets.pop();
         }
-        if (!exited) { allExit = false; branchStates.push(sc); }
-      }
-      if (branchStates.length === 1) Object.assign(state, branchStates[0]);
-      else if (branchStates.length > 1) {
-        let acc = branchStates[0];
-        for (let i = 1; i < branchStates.length; i++) { mergeState(acc, acc, branchStates[i]); }
+      });
+      const contStates = [...switchTarget.breakStates];
+      if (fallthroughState) contStates.push(fallthroughState);
+      if (!hasDefault) contStates.push(cloneState(state));
+      if (contStates.length > 0) {
+        let acc = contStates[0];
+        for (let i = 1; i < contStates.length; i++) mergeState(acc, acc, contStates[i]);
         Object.assign(state, acc);
+        return { kind: 'normal' };
       }
-      return allExit && branchStates.length === 0;
+      return outerBreakResult ?? { kind: 'exit' };
     }
     case 'WhileStatement':
     case 'DoWhileStatement':
     case 'ForStatement':
     case 'ForOfStatement':
     case 'ForInStatement': {
-      invalidateLoopTargets(node, state);
-      if (node.init) walkFlow(node.init, state, handlers);
-      if (node.test) walkFlow(node.test, state, handlers);
-      if (node.right) walkFlow(node.right, state, handlers);
-      const sBody = cloneState(state);
-      walkFlow(node.body, sBody, handlers);
-      if (node.update) walkFlow(node.update, sBody, handlers);
-      mergeState(state, state, sBody);
-      return false;
+      const label = ctrl.pendingLabel;
+      ctrl.pendingLabel = null;
+      const loopTarget = { type: 'loop', label, breakStates: [] };
+      withFlowLexicalScope(node, state, () => {
+        invalidateLoopTargets(node, state);
+        if (node.init) _walkFlow(node.init, state, handlers, [], ctrl);
+        if (node.test) _walkFlow(node.test, state, handlers, [], ctrl);
+        if (node.right) _walkFlow(node.right, state, handlers, [], ctrl);
+        const sBody = cloneState(state);
+        ctrl.targets.push(loopTarget);
+        try {
+          _walkFlow(node.body, sBody, handlers, [], ctrl);
+          if (node.update) _walkFlow(node.update, sBody, handlers, [], ctrl);
+        } finally {
+          ctrl.targets.pop();
+        }
+        const loopStates = [state, sBody, ...loopTarget.breakStates];
+        let acc = loopStates[0];
+        for (let i = 1; i < loopStates.length; i++) mergeState(acc, acc, loopStates[i]);
+        Object.assign(state, acc);
+      });
+      return { kind: 'normal' };
     }
     case 'AssignmentExpression':
-      walkFlow(node.right, state, handlers);
+      _walkFlow(node.right, state, handlers, [], ctrl);
       handlers.onAssign?.(node.left, node.right, node, state);
-      return false;
+      return { kind: 'normal' };
     case 'UpdateExpression':
       if (node.argument?.type === 'Identifier') {
         state.env.delete(node.argument.name);
         state.resolvedVars.delete(node.argument.name);
       }
-      return false;
+      return { kind: 'normal' };
     case 'CallExpression':
-      walkFlow(node.callee, state, handlers);
-      for (const a of node.arguments) walkFlow(a, state, handlers);
+      _walkFlow(node.callee, state, handlers, [], ctrl);
+      for (const a of node.arguments) _walkFlow(a, state, handlers, [], ctrl);
       handlers.onCall?.(node, state);
-      return false;
+      return { kind: 'normal' };
     case 'FunctionDeclaration':
     case 'FunctionExpression':
     case 'ArrowFunctionExpression':
       handlers.onNestedFn?.(node, state);
-      return false;
+      return { kind: 'normal' };
     default: {
       for (const k of Object.keys(node)) {
         if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
         const v = node[k];
-        if (Array.isArray(v)) { for (const c of v) if (c && typeof c === 'object') walkFlow(c, state, handlers); }
-        else if (v && typeof v === 'object') walkFlow(v, state, handlers);
+        if (Array.isArray(v)) { for (const c of v) if (c && typeof c === 'object') _walkFlow(c, state, handlers, [], ctrl); }
+        else if (v && typeof v === 'object') _walkFlow(v, state, handlers, [], ctrl);
       }
-      return false;
+      return { kind: 'normal' };
     }
   }
+}
+
+function walkFlow(node, state, handlers, remaining = []) {
+  return _walkFlow(node, state, handlers, remaining, { targets: [], pendingLabel: null }, true).kind === 'exit';
 }
 
 // 必查函数：函数声明，或变量声明里的箭头函数 / 函数表达式（返回函数体节点，保证 .body 与 .loc 可用）。
@@ -459,9 +645,51 @@ function scanReadFileInNode(node, fsObjects, readFileVars, issues) {
   const localFs = new Set(fsObjects);
   const localRf = new Set(readFileVars);
   const localOpen = new Set();
+  const withLexicalScope = (scopeNode, fn) => {
+    const ids = directLexicalIds(scopeNode);
+    if (ids.length === 0) return fn();
+    const saved = new Map();
+    for (const id of ids) {
+      if (!saved.has(id)) {
+        saved.set(id, { fs: localFs.has(id), rf: localRf.has(id), open: localOpen.has(id) });
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      for (const [id, prev] of saved) {
+        if (prev.fs) localFs.add(id); else localFs.delete(id);
+        if (prev.rf) localRf.add(id); else localRf.delete(id);
+        if (prev.open) localOpen.add(id); else localOpen.delete(id);
+      }
+    }
+  };
+  const walkChildren = (n) => {
+    for (const k of Object.keys(n)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
+      const v = n[k];
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
   const walk = (n) => {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const c of n) walk(c); return; }
+    if (n.type === 'BlockStatement' || n.type === 'SwitchStatement'
+      || n.type === 'ForStatement' || n.type === 'ForInStatement' || n.type === 'ForOfStatement') {
+      withLexicalScope(n, () => walkChildren(n));
+      return;
+    }
+    if (n.type === 'CatchClause') {
+      withLexicalScope(n, () => {
+        for (const id of patternIds(n.param)) {
+          localFs.delete(id);
+          localRf.delete(id);
+          localOpen.delete(id);
+        }
+        walk(n.body);
+      });
+      return;
+    }
     if (n.type === 'VariableDeclarator') {
       walk(n.init);
       updateFsBindings(n.id, n.init ?? null, localFs, localRf, localOpen);
@@ -473,8 +701,17 @@ function scanReadFileInNode(node, fsObjects, readFileVars, issues) {
       return;
     }
     if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') {
+      if (n.type === 'FunctionDeclaration' && n.id) {
+        localFs.delete(n.id.name);
+        localRf.delete(n.id.name);
+        localOpen.delete(n.id.name);
+      }
       const childFs = new Set(localFs);
       const childRf = new Set(localRf);
+      if (n.id) {
+        childFs.delete(n.id.name);
+        childRf.delete(n.id.name);
+      }
       for (const p of n.params ?? []) {
         for (const id of patternIds(p)) { childFs.delete(id); childRf.delete(id); }
       }
@@ -487,11 +724,7 @@ function scanReadFileInNode(node, fsObjects, readFileVars, issues) {
         issues.push({ rule: 'A1-lstat-readFile-split', line: n.loc.start.line });
       }
     }
-    for (const k of Object.keys(n)) {
-      if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
-      const v = n[k];
-      if (v && typeof v === 'object') walk(v);
-    }
+    walkChildren(n);
   };
   walk(node);
 }
@@ -500,7 +733,8 @@ export function analyzeApprovalRead(ast) {
   const fn = findFunction(ast, 'verifyApprovalFile');
   if (!fn) return [missingGuard('verifyApprovalFile')];
   const issues = [];
-  const { fsObjects, readFileVars, openVars, topEnv } = collectModuleBindings(ast);
+  const { fsObjects, readFileVars, openVars, topEnv, nextVer: moduleNextVer } = collectModuleBindings(ast);
+  let nextVer = moduleNextVer;
 
   // A1：拦截 fs/fsImpl/fs.promises 的裸 readFile/readFileSync（含解构导入与解构赋值）。
   const fnFsObjects = new Set(fsObjects);
@@ -519,11 +753,11 @@ export function analyzeApprovalRead(ast) {
   const initEnv = new Map(topEnv);
   for (const p of fn.params ?? []) {
     for (const id of patternIds(p)) {
-      initEnv.set(id, { expr: null, version: 0, kind: 'param', snapEnv: new Map() });
+      initEnv.set(id, { expr: null, version: nextVer++, kind: 'param', snapEnv: new Map() });
     }
   }
   const state = {
-    ctx: { nextVer: 1, fsObjects: new Set(fnFsObjects), readFileVars: new Set(fnReadFileVars), openVars: new Set(fnOpenVars) },
+    ctx: { nextVer, fsObjects: new Set(fnFsObjects), readFileVars: new Set(fnReadFileVars), openVars: new Set(fnOpenVars) },
     env: initEnv,
     lstats: new Map(),
     lstatCalls: new Map(),
@@ -764,12 +998,13 @@ export function analyzeFilmIdReconcile(ast) {
   const issues = [];
 
   const initEnv = new Map();
+  let nextVer = 1;
   for (const p of fn.params ?? []) {
     const id = p.type === 'AssignmentPattern' ? p.left : p;
-    if (id?.type === 'Identifier') initEnv.set(id.name, { expr: null, version: 0, kind: 'param', snapEnv: new Map() });
+    if (id?.type === 'Identifier') initEnv.set(id.name, { expr: null, version: nextVer++, kind: 'param', snapEnv: new Map() });
   }
   const state = {
-    ctx: { nextVer: 1 },
+    ctx: { nextVer },
     env: initEnv,
     lstats: new Map(),
     lstatCalls: new Map(),
@@ -824,6 +1059,48 @@ export function analyzeFilmIdReconcile(ast) {
 }
 
 // ── 规则 B2：app.mjs 跨源 URL 校验源与执行源同源绑定 ─────────────────────────
+function markAwaitedPromiseCallbacks(expr, awaitEnd, awaitedCallbacks) {
+  const e = unwrap(expr);
+  if (!e) return;
+  if (e.type === 'CallExpression') {
+    const m = memberName(e.callee);
+    if (m === 'then' || m === 'catch' || m === 'finally') {
+      for (const arg of e.arguments ?? []) {
+        if (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') {
+          awaitedCallbacks.set(arg, Math.min(awaitedCallbacks.get(arg) ?? Infinity, awaitEnd));
+        }
+      }
+      markAwaitedPromiseCallbacks(e.callee?.object, awaitEnd, awaitedCallbacks);
+    } else if (objectName(e.callee?.object) === 'Promise' && (m === 'all' || m === 'allSettled')) {
+      if (e.arguments?.[0]?.type === 'ArrayExpression') {
+        for (const el of e.arguments[0].elements) markAwaitedPromiseCallbacks(el, awaitEnd, awaitedCallbacks);
+      }
+    } else if (e.callee?.type === 'ArrowFunctionExpression' || e.callee?.type === 'FunctionExpression') {
+      awaitedCallbacks.set(e.callee, Math.min(awaitedCallbacks.get(e.callee) ?? Infinity, awaitEnd));
+    }
+    return;
+  }
+  if (e.type === 'ConditionalExpression') {
+    markAwaitedPromiseCallbacks(e.consequent, awaitEnd, awaitedCallbacks);
+    markAwaitedPromiseCallbacks(e.alternate, awaitEnd, awaitedCallbacks);
+  } else if (e.type === 'LogicalExpression') {
+    markAwaitedPromiseCallbacks(e.left, awaitEnd, awaitedCallbacks);
+    markAwaitedPromiseCallbacks(e.right, awaitEnd, awaitedCallbacks);
+  } else if (e.type === 'SequenceExpression' && e.expressions?.length) {
+    markAwaitedPromiseCallbacks(e.expressions[e.expressions.length - 1], awaitEnd, awaitedCallbacks);
+  }
+}
+
+function collectAwaitedCallbacks(root) {
+  const awaitedCallbacks = new Map();
+  for (const awaitNode of collect(root, n => n.type === 'AwaitExpression')) {
+    if (typeof awaitNode.end === 'number') {
+      markAwaitedPromiseCallbacks(awaitNode.argument, awaitNode.end, awaitedCallbacks);
+    }
+  }
+  return awaitedCallbacks;
+}
+
 export function analyzeUrlBinding(ast) {
   const issues = [];
   const resolve = findFunction(ast, 'resolveProtectedUrl');
@@ -851,6 +1128,7 @@ export function analyzeUrlBinding(ast) {
     };
     const unverifiedWrites = [];
     const deferredFetches = [];
+    const awaitedCallbacks = collectAwaitedCallbacks(bind.body);
     let fetchCount = 0;
 
     const handleAssign = (lhs, rhs, node, s, inCallback = false, localShadowed = null) => {
@@ -868,7 +1146,7 @@ export function analyzeUrlBinding(ast) {
       }
     };
 
-    const walkCallback = (fnNode, outerVars, createdAt) => {
+    const walkCallback = (fnNode, outerVars, createdAt, completedAt = Infinity) => {
       const cbState = cloneState(state);
       cbState.resolvedVars = new Set(outerVars);
       const localShadowed = new Set();
@@ -890,11 +1168,11 @@ export function analyzeUrlBinding(ast) {
           if (!(arg0?.type === 'Identifier' && s.resolvedVars.has(arg0.name))) {
             issues.push({ rule: 'B2-url-source-split', line: c.loc.start.line });
           } else if (!localShadowed.has(arg0.name)) {
-            deferredFetches.push({ name: arg0.name, createdAt, line: c.loc.start.line });
+            deferredFetches.push({ name: arg0.name, createdAt, completedAt, line: c.loc.start.line });
           }
         },
         onNestedFn(innerFn, s) {
-          walkCallback(innerFn, s.resolvedVars, createdAt);
+          walkCallback(innerFn, s.resolvedVars, createdAt, awaitedCallbacks.get(innerFn) ?? Infinity);
         },
       };
       walkFlow(fnNode.body, cbState, visitCb);
@@ -913,12 +1191,12 @@ export function analyzeUrlBinding(ast) {
         }
       },
       onNestedFn(fnNode, s) {
-        walkCallback(fnNode, s.resolvedVars, fnNode.start);
+        walkCallback(fnNode, s.resolvedVars, fnNode.start, awaitedCallbacks.get(fnNode) ?? Infinity);
       },
     });
 
     for (const df of deferredFetches) {
-      if (unverifiedWrites.some(w => w.name === df.name && w.pos > df.createdAt)) {
+      if (unverifiedWrites.some(w => w.name === df.name && w.pos > df.createdAt && w.pos < df.completedAt)) {
         issues.push({ rule: 'B2-url-source-split', line: df.line });
       }
     }

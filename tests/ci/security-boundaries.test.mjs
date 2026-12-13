@@ -449,3 +449,166 @@ test('反例 P2-7(B1)：仅存不等式不拒绝或 === 极性颠倒放行不一
     assert.ok(issues.some(i => i.rule === 'B1-filmId-identity-split'), JSON.stringify(issues));
   }
 });
+
+// ── PR #223 Codex 首轮 4 条审查意见定向回归 ───────────────────────────────────
+test('Codex #4902909927：块内 const 遮蔽 fsImpl 不影响块外 A1 检测，且块内安全遮蔽不误报', () => {
+  // 负例 1：块内 { const fsImpl = {}; } 退出块后恢复外层 fsImpl，外层 readFile 必报 A1
+  const leakOuter = APPROVAL_OK.replace(
+    'const raw = await fh.readFile({ encoding: \'utf8\' });',
+    '{ const fsImpl = {}; }\n  const raw = await fsImpl.readFile(filePath, \'utf8\');',
+  );
+  const leakIssues = analyzeApprovalRead(parse(leakOuter));
+  assert.ok(leakIssues.some(i => i.rule === 'A1-lstat-readFile-split'), JSON.stringify(leakIssues));
+
+  // 负例 2：块内 var 声明仍遵循函数作用域，出块后别名 readFile 仍报 A1
+  const varHoist = APPROVAL_OK.replace(
+    'const raw = await fh.readFile({ encoding: \'utf8\' });',
+    '{ var aliasFs = fsImpl; }\n  const raw = await aliasFs.readFile(filePath, \'utf8\');',
+  );
+  const varIssues = analyzeApprovalRead(parse(varHoist));
+  assert.ok(varIssues.some(i => i.rule === 'A1-lstat-readFile-split'), JSON.stringify(varIssues));
+
+  // 正例：块内安全遮蔽 { const fsImpl = {}; fsImpl.readFile(...); } 且块外走单句柄读取，0 误报
+  const safeShadow = APPROVAL_OK.replace(
+    'const resolvedDir = path.resolve(approvalsDir);',
+    '{ const fsImpl = {}; fsImpl.readFile(filePath, \'utf8\'); }\n  const resolvedDir = path.resolve(approvalsDir);',
+  );
+  assert.deepEqual(analyzeApprovalRead(parse(safeShadow)), []);
+});
+
+test('Codex #4902909930：switch 局部 break 汇入续流而非函数终止，后续未校验 fetch 必报 B2', () => {
+  const variants = [
+    // 1. default: break; 后紧跟未校验 fetchImpl(rawUrl, {})
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      const targetUrl = resolveProtectedUrl(rawUrl);
+      fetchImpl(targetUrl, {});
+      switch (rawUrl) { default: break; }
+      fetchImpl(rawUrl, {});
+      return targetUrl;
+    }`,
+    // 2. 分支之一 break 前覆写 targetUrl，出 switch 后 fetchImpl(targetUrl, {}) 必报 B2
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl, mode) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      switch (mode) {
+        case 'raw':
+          targetUrl = rawUrl;
+          break;
+        default:
+          break;
+      }
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`,
+    // 3. 分支内条件 if (cond) break; 仍可到达 switch 后续语句
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl, cond) {
+      const targetUrl = resolveProtectedUrl(rawUrl);
+      switch (rawUrl) {
+        case 'a':
+          if (cond) break;
+          return targetUrl;
+        default:
+          throw new Error('bad');
+      }
+      fetchImpl(rawUrl, {});
+      return targetUrl;
+    }`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeUrlBinding(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+  }
+
+  // 正例：所有可达分支真正 return / throw（无 break）时才视为函数终止，死代码不误报
+  const allExitSrc = `
+    function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      const targetUrl = resolveProtectedUrl(rawUrl);
+      switch (rawUrl) {
+        case 'ok':
+          fetchImpl(targetUrl, {});
+          return targetUrl;
+        default:
+          throw new Error('rejected');
+      }
+      fetchImpl(rawUrl, {});
+    }`;
+  assert.deepEqual(analyzeUrlBinding(parse(allExitSrc)), []);
+});
+
+test('Codex #4902909933：模块顶层绑定拥有独立版本 ID，提升 resolvedDir/filePath 至模块作用域 0 误报', () => {
+  const hoistedSrc = `
+    const resolvedDir = path.resolve(approvalsDir);
+    const filePath = path.join(resolvedDir, 'spend-x.json');
+    async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const dirStat = await fsImpl.lstat(resolvedDir);
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      const stat = await fsImpl.lstat(filePath);
+      if (!stat || stat.isSymbolicLink() || !stat.isFile()) return { ok: false };
+      const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);
+      const fdStat = await fh.stat();
+      if (!fdStat.isFile()) return { ok: false };
+      const raw = await fh.readFile({ encoding: 'utf8' });
+      return { ok: true };
+    }`;
+  assert.deepEqual(analyzeApprovalRead(parse(hoistedSrc)), []);
+});
+
+test('Codex #4902909935：await Promise 链在后续赋值前完成时 0 误报，未 await 或先赋值后 await 仍报 B2', () => {
+  // 正例：await 保证回调执行完毕后才执行 targetUrl = rawUrl
+  const awaitedSafe = `
+    function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    async function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      await Promise.resolve().then(() => fetchImpl(targetUrl, {}));
+      targetUrl = rawUrl;
+      return targetUrl;
+    }`;
+  assert.deepEqual(analyzeUrlBinding(parse(awaitedSafe)), []);
+
+  // 负例：未 await 的 .then(...) 与先写后 await p 均必报 B2-url-source-split
+  const unsafeVariants = [
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    async function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      Promise.resolve().then(() => fetchImpl(targetUrl, {}));
+      targetUrl = rawUrl;
+      return targetUrl;
+    }`,
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    async function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      const p = Promise.resolve().then(() => fetchImpl(targetUrl, {}));
+      targetUrl = rawUrl;
+      await p;
+      return targetUrl;
+    }`,
+  ];
+  for (const src of unsafeVariants) {
+    const issues = analyzeUrlBinding(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+  }
+});
