@@ -886,13 +886,13 @@ mod tests {
     }
 
     /// The jobs run within the entry's budget: a chain that queues itself for ever is ended when the time is up and
-    /// the entry fails as one that spins does; so does a job that spins. The chain is still queued (the next entry
-    /// runs into it) until the script stops it; then the host is as before.
+    /// the entry fails as one that spins does; so does a job that spins. Start two chains so that if one callback
+    /// is interrupted before it queues its successor, the other is still queued for the next entry.
     #[test]
     fn an_endless_chain_of_jobs_is_ended_by_the_budget() {
         let h = promises();
         let t = Instant::now();
-        let err = h.call(FRAME_MS, |ctx| ctx.eval::<(), _>("globalThis.on = true; globalThis.turns = 0; const again = () => { turns++; if (on) Promise.resolve().then(again); }; again();")).unwrap_err();
+        let err = h.call(FRAME_MS, |ctx| ctx.eval::<(), _>("globalThis.on = true; globalThis.turns = 0; const again = () => { turns++; if (on) Promise.resolve().then(again); }; again(); again();")).unwrap_err();
         let ms = t.elapsed().as_millis();
         assert!(format!("{err}").contains("interrupted"), "{err}");
         assert!((FRAME_MS as u128..FRAME_MS as u128 + 500).contains(&ms), "ended after {ms} ms");
