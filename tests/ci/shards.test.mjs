@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { discover, resolvePython } from '../../tools/run-tests.mjs';
 import { makeRepo, runNode, REPO } from './helpers.mjs';
-import { UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, SMOKE_PATHS, ROUTABLE, isGoldenPixelPath, isSmokePath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
+import { splitWindows, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS, RENDER_HOSTED_RUNS_ON, RENDER_ISOLATED_RUNS_ON, RENDER_HYBRID_ISOLATED_PARTS, AUDIO_PY_HEAVY_WEIGHTS, BEIMING_WEIGHT, BEIMING_SPLIT, ENGINE_HEAVY_ISOLATED, GOLDEN_PIXEL_PATHS, SMOKE_PATHS, ROUTABLE, isGoldenPixelPath, isSmokePath, renderRunsOn, splitBeiming, splitEngine, splitAudioPy, beimingHalf, planCi } from './shards.mjs';
 
 const BEIMING = discover(REPO).find(s => s.id === 'beiming:node')?.files ?? [];
 const AUDIO_PY = discover(REPO).find(s => s.id === 'audio:python')?.files ?? [];
@@ -41,6 +41,21 @@ test('audio:python 域按重文件权重 LPT 均衡二分：a ∪ b == 全部 au
   const wOf = list => list.reduce((s, f) => s + (AUDIO_PY_HEAVY_WEIGHTS[f.slice(f.lastIndexOf('/') + 1)] ?? 1), 0);
   const [wA, wB] = [wOf(a), wOf(b)];
   assert.ok(Math.abs(wA - wB) < 0.15 * Math.max(wA, wB), `audio:python 两片权重失衡：a=${wA}s, b=${wB}s`);
+});
+
+test('Windows 文件分片覆盖所有文件一次，顺序稳定，音频三路权重均衡', () => {
+  for (const domain of ['audio', 'ci', 'beiming']) {
+    const files = domain === 'audio' ? AUDIO_PY : discover(REPO).find(s => s.id === `${domain}:node`).files;
+    const split = splitWindows(domain, files);
+    assert.deepEqual(splitWindows(domain, [...files].reverse()), split);
+    assert.deepEqual(Object.values(split).flat().sort(), [...files].sort());
+    assert.ok(Object.values(split).every(part => part.length));
+    if (domain === 'audio') {
+      assert.deepEqual(Object.keys(split), ['a', 'b', 'c']);
+      const weights = Object.values(split).map(part => part.reduce((sum, f) => sum + (AUDIO_PY_HEAVY_WEIGHTS[f.split('/').at(-1)] ?? 1), 0));
+      assert.ok(Math.min(...weights) > 0.85 * Math.max(...weights), weights.join(','));
+    }
+  }
 });
 
 test('engine:node 域重文件隔离分片：最重的 r187-look-regression 独占 a 片、其余文件全归 b 片，a ∪ b == 全部 engine node 测试、a ∩ b == ∅、两片非空、与输入顺序无关', () => {
@@ -83,9 +98,10 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
     'tests-render-env', 'tests-beiming-b', 'tests-rest-a', 'tests-rest-b', 'tests-audio-a', 'tests-audio-b', 'tests-beiming-api',
   ], 'RENDER_LEGS 须按实测耗时 LPT 降序置顶并完成 tests-rest 二分');
   assert.deepEqual(parts(full, 'windows'), [
-    'core', 'tests-beiming', 'tests-rest-a', 'tests-rest-b', 'tests-core-media', 'tests-audio-py-a',
-    'tests-bench', 'tests-audio-py-b', 'tests-offscreen', 'tests-api-prod',
-  ], 'WINDOWS_LEGS 须按 LPT 耗时降序置顶并完成 tests-rest 二分、audio:python 二分与纯 Node 域拆分');
+    'core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-audio-py-c', 'tests-rest-a', 'tests-rest-b',
+    'tests-beiming-a', 'tests-beiming-b', 'tests-offscreen', 'tests-core-media-a', 'tests-core-media-b',
+    'tests-api-prod', 'tests-other', 'tests-bench',
+  ], 'Windows 慢路优先，保留独立兜底');
   assert.equal(full.windows.find(l => l.part === 'tests-audio-py-a').shard, 'a');
   assert.equal(full.windows.find(l => l.part === 'tests-audio-py-b').shard, 'b');
   assert.equal(full.windows.find(l => l.part === 'tests-api-prod').tests_args, '--only beiming-api,production,qa,governance,invariants,native,lab,assets,packages,pathtrace,routes,audio --kind node', '原 tests-audio-node 并入 tests-api-prod（并带上 base 新增的 packages 域）');
@@ -105,21 +121,21 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
   assert.equal(full.full, true);
   const shape = p => [parts(p, 'unit'), parts(p, 'render'), parts(p, 'windows')];
   assert.deepEqual([planCi({ domains: ['beiming'], halves: ['b'], testOnly: true }), planCi({ domains: ['audio'] }), planCi({ domains: ['offscreen'], testOnly: true }), planCi({ domains: ['engine', 'film'], testOnly: true }), planCi({ domains: ['beiming-api'], testOnly: true }), planCi({ domains: ['native', 'governance'], testOnly: true }), planCi({ domains: ['c-style', 'style', 'cli'], testOnly: true }), planCi({ domains: ['qa'], testOnly: true }), planCi({ domains: ['beiming', 'qa'], halves: ['b'], testOnly: true })].map(shape), [
-    [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming']],
-    [['tests-beiming'], ['golden', 'smoke', 'tests-audio-a', 'tests-audio-b'], ['core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-api-prod']],
+    [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming-a', 'tests-beiming-b']],
+    [['tests-beiming'], ['golden', 'smoke', 'tests-audio-a', 'tests-audio-b'], ['core', 'tests-audio-py-a', 'tests-audio-py-b', 'tests-audio-py-c', 'tests-api-prod']],
     [['tests-rest-a'], ['tests-rest-a'], ['core', 'tests-offscreen']],
-    [['tests-media', 'tests-rest-a'], ['tests-engine-a', 'tests-engine-b', 'tests-rest-a'], ['core', 'tests-core-media']],
+    [['tests-media', 'tests-rest-a'], ['tests-engine-a', 'tests-engine-b', 'tests-rest-a'], ['core', 'tests-core-media-a']],
     [['tests-rest-a'], ['tests-beiming-api'], ['core', 'tests-api-prod']],
     [['tests-rest-b'], ['tests-rest-b'], ['core', 'tests-api-prod']],
-    [['tests-rest-b'], ['tests-rest-a', 'tests-rest-b'], ['core', 'tests-core-media']],
+    [['tests-rest-b'], ['tests-rest-a', 'tests-rest-b'], ['core', 'tests-core-media-b']],
     [['tests-rest-b'], ['tests-beiming-a'], ['core', 'tests-api-prod']],
     // halves 只收窄经 beiming 域命中的片：qa 仍由 tests-beiming-a 捎带，不能因 halves=['b'] 而丢
-    [['tests-beiming', 'tests-rest-b'], ['tests-beiming-a', 'tests-beiming-b'], ['core', 'tests-beiming', 'tests-api-prod']],
+    [['tests-beiming', 'tests-rest-b'], ['tests-beiming-a', 'tests-beiming-b'], ['core', 'tests-beiming-a', 'tests-beiming-b', 'tests-api-prod']],
   ]);
   // 不属于任何分片的域：unit 与 windows 由兜底片接住，render 没有可跑的路就退回全量
-  assert.deepEqual(shape(planCi({ domains: ['tools'] })), [['tests-rest-b'], ['golden', 'smoke', 'tests-rest-b'], ['core', 'tests-rest-b']], '改了代码默认（needGolden=true, needSmoke=true）照跑金标准与冒烟');
-  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false })), [['tests-beiming'], ['smoke', 'tests-beiming-b'], ['core', 'tests-beiming']], 'needGolden=false 且 needSmoke 默认 true 时仅跳过 golden、保留 smoke');
-  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false, needSmoke: false })), [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming']], 'needGolden=false 且 needSmoke=false 时跳过 golden 与 smoke，保留受影响分片');
+  assert.deepEqual(shape(planCi({ domains: ['tools'] })), [['tests-rest-b'], ['golden', 'smoke', 'tests-rest-b'], ['core', 'tests-other']], '改了代码默认（needGolden=true, needSmoke=true）照跑金标准与冒烟');
+  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false })), [['tests-beiming'], ['smoke', 'tests-beiming-b'], ['core', 'tests-beiming-a', 'tests-beiming-b']], 'needGolden=false 且 needSmoke 默认 true 时仅跳过 golden、保留 smoke');
+  assert.deepEqual(shape(planCi({ domains: ['beiming'], halves: ['b'], needGolden: false, needSmoke: false })), [['tests-beiming'], ['tests-beiming-b'], ['core', 'tests-beiming-a', 'tests-beiming-b']], 'needGolden=false 且 needSmoke=false 时跳过 golden 与 smoke，保留受影响分片');
   assert.deepEqual(shape(planCi({ domains: ['agent-layer'], needGolden: false })), [['tests-rest-b'], ['smoke'], ['core', 'tests-bench']], '纯单测域非 testOnly + needGolden=false 保留 smoke 不退回全量');
   assert.deepEqual(planCi({ full: true, needGolden: false, needSmoke: false }), full, 'full=true 时忽略 needGolden=false 与 needSmoke=false，强制保留 golden 与 smoke');
   assert.equal(planCi({ domains: ['ci'], testOnly: true }).full, true, 'render 矩阵为空（只改了纯单测域的测试）时退回全量');
@@ -141,19 +157,19 @@ test('planCi：全量 = 三张分片表（render 按 LPT 耗时降序置顶 gold
 
 test('planCi：新架构稳定目录与子域保留全部静态波及分片，golden=false/smoke=false 跳过金标准与传统冒烟（0 漏检由 ci-plan 守卫）', () => {
   const expected = {
-    'core/api/index/': [3, 2, 4],
-    'core/api/infer/': [2, 1, 3],
-    'core/api/': [3, 2, 4],
-    'core/backends/webgpu/tsl/': [3, 3, 4],
-    'core/backends/': [5, 6, 6],
-    'core/comp/': [5, 6, 7],
-    'core/foundation/': [5, 6, 7],
-    'core/jobs/': [4, 3, 6],
-    'core/kernel/': [5, 6, 7],
-    'core/media/': [5, 6, 7],
-    'packages/audio/': [5, 8, 9],
+    'core/api/index/': [3, 2, 6],
+    'core/api/infer/': [2, 1, 4],
+    'core/api/': [3, 2, 6],
+    'core/backends/webgpu/tsl/': [3, 3, 6],
+    'core/backends/': [5, 6, 9],
+    'core/comp/': [5, 6, 10],
+    'core/foundation/': [5, 6, 10],
+    'core/jobs/': [4, 3, 8],
+    'core/kernel/': [5, 6, 10],
+    'core/media/': [5, 6, 10],
+    'packages/audio/': [5, 8, 13],
     'tools/policy/': [2, 3, 3],
-    'tools/release/': [2, 1, 3],
+    'tools/release/': [2, 1, 4],
   };
   for (const [area, counts] of Object.entries(expected)) {
     const spec = ROUTABLE[area];
@@ -169,10 +185,10 @@ test('planCi：新架构稳定目录与子域保留全部静态波及分片，go
   }
 });
 
-test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid 精准路由 4 路重型自托管 + 8 路免费托管（含 tests-rest-a/b），未知值 fail-closed', () => {
+test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid 全量路由 5 路重型自托管 + 7 路免费托管（含 tests-rest-a/b），未知值 fail-closed', () => {
   assert.equal(RENDER_HOSTED_RUNS_ON, 'ubuntu-24.04');
   assert.deepEqual(RENDER_ISOLATED_RUNS_ON, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
-  assert.deepEqual([...RENDER_HYBRID_ISOLATED_PARTS].sort(), ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
+  assert.deepEqual([...RENDER_HYBRID_ISOLATED_PARTS].sort(), ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a', 'tests-beiming-b']);
 
   const hosted = planCi({ full: true, renderRunner: 'false' });
   const isolated = planCi({ full: true, renderRunner: 'true' });
@@ -185,9 +201,9 @@ test('renderRunsOn 与 planCi 三态路由（false / true / hybrid）：hybrid �
 
   const hybIso = hybrid.render.filter(l => Array.isArray(l.runs_on));
   const hybHosted = hybrid.render.filter(l => l.runs_on === RENDER_HOSTED_RUNS_ON);
-  assert.equal(hybIso.length, 4);
-  assert.equal(hybHosted.length, 8);
-  assert.deepEqual(hybIso.map(l => l.part).sort(), ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
+  assert.equal(hybIso.length, 5);
+  assert.equal(hybHosted.length, 7);
+  assert.deepEqual(hybIso.map(l => l.part).sort(), ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a', 'tests-beiming-b']);
   for (const leg of hybIso) assert.deepEqual(leg.runs_on, [...RENDER_ISOLATED_RUNS_ON]);
   assert.equal(renderRunsOn('golden', 'hybrid').join(','), RENDER_ISOLATED_RUNS_ON.join(','));
   assert.equal(renderRunsOn('tests-engine-a', 'hybrid'), RENDER_HOSTED_RUNS_ON);

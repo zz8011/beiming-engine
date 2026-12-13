@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as acorn from 'acorn';
 import { classifyCiPaths, isPureDocOrSitePath, isPureBackendNodePath, DISCOVERED_TEST_RE, PURE_BACKEND_NODE_PREFIXES } from './ci-filter.mjs';
-import { GOLDEN_PIXEL_PATHS, SMOKE_PATHS, RENDER_HYBRID_ISOLATED_PARTS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
+import { GOLDEN_PIXEL_PATHS, SMOKE_PATHS, ROUTABLE, TEST_ALWAYS_FULL_RE, TESTS_READ_BY_OTHERS, isGoldenPixelPath, isSmokePath, planCi, splitWindows, splitBeiming, splitEngine, splitAudioPy, beimingHalf, domainOf } from './shards.mjs';
 import { buildTiaGraph } from './tia-graph.mjs';
 import { routeCoversTest } from './kaizen-routable.mjs';
 import { renderSourceFiles } from '../../beiming/kernel/conformance/scan.mjs';
@@ -20,7 +20,7 @@ const textOf = plan => MATRICES.map(m => partsOf(plan, m)).join(' | ');
 // 默认 CI 会跑的测试文件（不含按需运行的域）；每一路在全量计划里实际会跑哪些文件（与 run-tests 的 --only / --skip、shard-tests 的分片同义）
 const SUITES = discover(REPO).filter(s => !OPT_IN_DOMAINS.has(s.domain));
 const DEFAULT = new Set(SUITES.flatMap(s => s.files));
-const filesOf = ({ tests_args: args, shard, shard_domain, extra_only }) => {
+const filesOf = ({ tests_args: args, shard, shard_domain, extra_only }, matrix) => {
   if (!args) return new Set();
   const tokens = args.split(/\s+/);
   const [flag, list] = tokens;
@@ -30,10 +30,10 @@ const filesOf = ({ tests_args: args, shard, shard_domain, extra_only }) => {
   // extra_only：同一路 shard-tests.mjs 额外整域捎带跑的 Node 套件（render tests-beiming-a 的 qa），不按 shard 再分
   const extras = SUITES.filter(s => s.kind === 'node' && (extra_only ?? '').split(',').includes(s.domain));
   return new Set([...claimed, ...extras].flatMap(s => (shard && s.domain === shard_domain)
-    ? (s.id === 'beiming:node' ? splitBeiming(s.files)[shard] : s.id === 'engine:node' ? splitEngine(s.files)[shard] : s.id === 'audio:python' ? splitAudioPy(s.files)[shard] : s.files)
+    ? (matrix === 'windows' ? splitWindows(s.domain, s.files)[shard] : s.id === 'beiming:node' ? splitBeiming(s.files)[shard] : s.id === 'engine:node' ? splitEngine(s.files)[shard] : s.id === 'audio:python' ? splitAudioPy(s.files)[shard] : s.files)
     : s.files));
 };
-const FILES = Object.fromEntries(MATRICES.map(m => [m, FULL[m].map(l => [l.part, filesOf(l)])]));
+const FILES = Object.fromEntries(MATRICES.map(m => [m, FULL[m].map(l => [l.part, filesOf(l, m)])]));
 
 // oracle：复用 tests/ci/tia-graph.mjs 单源构建全仓静态依赖图，确保运行时 --tia 与测试 ORACLE 零漂移。
 const ORACLE = buildTiaGraph(REPO, { suites: SUITES });
@@ -61,7 +61,7 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
   assert.deepEqual(MATRICES.map(m => partsOf(FULL, m)), [
     'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b',
     'golden smoke tests-beiming-a tests-engine-a tests-engine-b tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api',
-    'core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-bench tests-audio-py-b tests-offscreen tests-api-prod',
+    'core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other tests-bench',
   ]);
   // 命中 windows_blocking 但不在 blocking 内的路径（如 site/dev/stage/check.mjs）混入可分流路径时，windows 矩阵强制回退全量兜底
   for (const file of ['beiming/infer/x.mjs', 'beiming/infer/x.test.mjs']) {
@@ -77,30 +77,30 @@ test('Fail-Closed：下列任何一条路径都让三个矩阵回到全量（rou
 test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只改测试文件」只跑受影响的分片（unit | render | windows）', () => {
   const x = area => `${area}x.mjs`;
   for (const [p, want] of [
-    [x('audio/'), 'tests-beiming tests-media tests-rest-b | golden smoke tests-render-env tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-core-media tests-audio-py-a tests-audio-py-b tests-api-prod'],
-    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-api-prod'],
-    [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | tests-beiming-a tests-beiming-b | core tests-beiming tests-rest-a tests-bench'],
-    [x('beiming/infer/'), 'tests-beiming | tests-beiming-b | core tests-beiming'],
-    [x('tools/offscreen/'), 'tests-ci tests-rest-a | tests-rest-a | core tests-rest-a tests-offscreen'],
-    [x('tools/policy/'), 'tests-rest-a tests-rest-b | tests-engine-a tests-engine-b tests-rest-b | core tests-rest-b tests-core-media'],
-    [x('tools/release/'), 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
-    [x('beiming/bench/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('beiming/cards/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-bench tests-offscreen tests-api-prod'],
-    [x('routes/a-webgl/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
-    [x('routes/b-native/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
-    [x('routes/d-pathtrace/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
+    [x('audio/'), 'tests-beiming tests-media tests-rest-b | golden smoke tests-render-env tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-core-media-a tests-core-media-b tests-api-prod'],
+    [x('beiming/api/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    [x('beiming/jobs/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other tests-bench'],
+    [x('beiming/calib/'), 'tests-beiming tests-media tests-ci | tests-beiming-a tests-beiming-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-bench'],
+    [x('beiming/infer/'), 'tests-beiming | tests-beiming-b | core tests-beiming-a tests-beiming-b'],
+    [x('tools/offscreen/'), 'tests-ci tests-rest-a | tests-rest-a | core tests-rest-a tests-rest-b tests-offscreen'],
+    [x('tools/policy/'), 'tests-rest-a tests-rest-b | tests-engine-a tests-engine-b tests-rest-b | core tests-core-media-a tests-other'],
+    [x('tools/release/'), 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b tests-other'],
+    [x('beiming/bench/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-b tests-api-prod tests-other tests-bench'],
+    [x('beiming/cards/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other tests-bench'],
+    [x('routes/a-webgl/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | golden smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    [x('routes/b-native/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    [x('routes/d-pathtrace/'), 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | smoke tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
     ['.claude/skills/demo/SKILL.md', 'tests-rest-b | smoke | core tests-bench'],
-    ['tools/repo-check/rules/agent/x.mjs', 'tests-media tests-rest-b | tests-render-env tests-rest-a tests-rest-b | core tests-rest-b tests-core-media tests-bench tests-api-prod'],
+    ['tools/repo-check/rules/agent/x.mjs', 'tests-media tests-rest-b | tests-render-env tests-rest-a tests-rest-b | core tests-core-media-b tests-api-prod tests-other tests-bench'],
     [x('beiming/api/') + ' docs/a.md', textOf(planCi({ ...ROUTABLE['beiming/api/'], needGolden: false, needSmoke: false }))],
-    ['beiming/jobs/x.test.mjs', 'tests-beiming | tests-beiming-b | core tests-beiming'],
-    ['beiming/cards/x.test.mjs', 'tests-beiming | tests-beiming-a | core tests-beiming'],
-    ['engine/audio/x.test.mjs', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-api-prod'],
-    ['tests/audio/test_x.py', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-api-prod'],
+    ['beiming/jobs/x.test.mjs', 'tests-beiming | tests-beiming-b | core tests-beiming-a tests-beiming-b'],
+    ['beiming/cards/x.test.mjs', 'tests-beiming | tests-beiming-a | core tests-beiming-a tests-beiming-b'],
+    ['engine/audio/x.test.mjs', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-api-prod'],
+    ['tests/audio/test_x.py', 'tests-beiming | tests-audio-a tests-audio-b | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-api-prod'],
     ['tests/offscreen/x.test.mjs', 'tests-rest-a | tests-rest-a | core tests-offscreen'],
-    ['tests/render/x.test.mjs', 'tests-rest-b | tests-render-env | core tests-core-media'],
+    ['tests/render/x.test.mjs', 'tests-rest-b | tests-render-env | core tests-core-media-b'],
     ['tests/qa/x.test.mjs', 'tests-rest-b | tests-beiming-a | core tests-api-prod'],   // qa 全域由 render tests-beiming-a 捎带
-    ['tests/engine/x.test.mjs', 'tests-rest-a | tests-engine-a tests-engine-b | core tests-core-media'],
+    ['tests/engine/x.test.mjs', 'tests-rest-a | tests-engine-a tests-engine-b | core tests-core-media-a'],
     ['tests/ci/x.test.mjs', textOf(FULL)],   // 纯单测域（render 矩阵里每片都跳过它）：render 没有可跑的片，退回全量
   ]) {
     const r = classifyCiPaths(p.split(' '));
@@ -126,17 +126,17 @@ test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只
 
 test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core/* 与 packages/audio 零漏域、跳过 golden/smoke、run_rust=false，并打印真实矩阵路数', () => {
   const cases = [
-    ['core/api/index/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b'],
-    ['core/api/infer/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b'],
-    ['core/api/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b'],
-    ['core/backends/webgpu/tsl/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-a tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b'],
-    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-api-prod'],
-    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
-    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
-    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest-b | tests-render-env tests-beiming-b tests-rest-b | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-api-prod'],
-    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
-    ['core/media/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-offscreen tests-api-prod'],
-    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api | core tests-beiming tests-rest-a tests-rest-b tests-core-media tests-audio-py-a tests-audio-py-b tests-offscreen tests-api-prod'],
+    ['core/api/index/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-other'],
+    ['core/api/infer/', 'tests-ci tests-rest-b | tests-rest-b | core tests-rest-a tests-rest-b tests-other'],
+    ['core/api/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-other'],
+    ['core/backends/webgpu/tsl/', 'tests-beiming tests-ci tests-rest-b | tests-beiming-a tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-other'],
+    ['core/backends/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/comp/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/foundation/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/jobs/', 'tests-beiming tests-media tests-ci tests-rest-b | tests-render-env tests-beiming-b tests-rest-b | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-core-media-b tests-api-prod tests-other'],
+    ['core/kernel/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['core/media/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-beiming-api | core tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
+    ['packages/audio/', 'tests-beiming tests-media tests-ci tests-rest-a tests-rest-b | tests-beiming-a tests-render-env tests-beiming-b tests-rest-a tests-rest-b tests-audio-a tests-audio-b tests-beiming-api | core tests-audio-py-a tests-audio-py-b tests-audio-py-c tests-rest-a tests-rest-b tests-beiming-a tests-beiming-b tests-offscreen tests-core-media-a tests-core-media-b tests-api-prod tests-other'],
   ];
   for (const [area, want] of cases) {
     const r = classifyCiPaths([`${area}x.mjs`]);
@@ -152,7 +152,6 @@ test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core
 });
 
 test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实文件 0 漏检、0 退回全量，独立子模块 0 占用自托管槽位，未登记 core/<dir>/ 必须 Fail-Closed 全量，删除/无引用文件回落目录级', () => {
-  const isoSet = new Set(RENDER_HYBRID_ISOLATED_PARTS);
   const routableAreas = Object.keys(ROUTABLE).sort((a, b) => b.length - a.length);
   const allCoreSrcFiles = [...ORACLE.tracked]
     .filter(f => f.startsWith('core/') && /\.(?:mjs|js|cjs)$/i.test(f) && !DISCOVERED_TEST_RE.test(f))
@@ -180,7 +179,7 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
       }
     }
     if (r.route.fileTia) narrowedCount++;
-    if (!r.plan.render.some(l => isoSet.has(l.part))) zeroVmaxCount++;
+    if (!r.plan.render.some(l => Array.isArray(l.runs_on))) zeroVmaxCount++;
   }
   assert.ok(narrowedCount >= 40, `命中文件级 TIA 的 core/* 文件偏少：${narrowedCount}`);
   assert.ok(zeroVmaxCount >= 20, `0 占用自托管槽位的 core/* 文件偏少：${zeroVmaxCount}`);
@@ -192,7 +191,7 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
     'core/media/geom/hash.mjs', 'core/media/geom/raw-mesh.mjs',
   ]) {
     const r = classifyCiPaths([f], { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE });
-    const vmax = r.plan.render.filter(l => isoSet.has(l.part)).map(l => l.part);
+    const vmax = r.plan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part);
     assert.deepEqual(vmax, [], `${f} 在 hybrid 模式下不应占用自托管槽位，实际：${vmax.join(', ')}`);
   }
   // 未登记进 ROUTABLE 的未来新 core/<dir>/：必须 Fail-Closed 回退全量（杜绝新目录合入 main 误放行或误炸单）
@@ -225,7 +224,7 @@ test('Synapse 文件级 TIA（core/*）：已登记 fileTia 区域全量真实�
 // beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里
 // 没有从这两个测试指向根下新文件的边，--tia 把根下文件收窄到静态受影响域时会剪掉整个 beiming 域。下面两个用例守：收窄后读它的分片必跑。
 const SCAN_TIA = { gitNull: true, renderRunner: 'hybrid', tiaGraph: ORACLE };
-const SCAN_LEGS = [['unit', 'tests-beiming'], ['render', 'tests-beiming-a'], ['render', 'tests-beiming-b'], ['windows', 'tests-beiming']];
+const SCAN_LEGS = [['unit', 'tests-beiming'], ['render', 'tests-beiming-a'], ['render', 'tests-beiming-b'], ['windows', 'tests-beiming-a'], ['windows', 'tests-beiming-b']];
 function assertScanLegs(f, r) {
   for (const [m, leg] of SCAN_LEGS) assert.ok(r.plan[m].some(l => l.part === leg), `${f} 被 renderSourceFiles() 按目录扫描，${m} (${leg}) 会读到它，--tia 计划 ${partsOf(r.plan, m)} 却没有它`);
 }
@@ -395,7 +394,8 @@ function checkCase({ tainted, paths }, tiaGraph = null) {
         // audio:python 与 engine:node 按文件二分，只改其中一半时另一片也跑不到受影响测试。这两类都不算误降级
         const audioShardHit = ((m === 'unit' && l.part === 'tests-beiming') || ((m === 'windows' || m === 'render') && (l.part.startsWith('tests-audio-') || l.part === 'tests-api-prod'))) && live.some(f => domainOf(f) === 'audio');
         const engineShardHit = m === 'render' && l.part.startsWith('tests-engine-') && live.some(f => domainOf(f) === 'engine');
-        if (!live.some(f => legFiles.has(f)) && !audioShardHit && !engineShardHit) { STATS.downgraded++; assert.fail(`${m}：${l.part} 不跑任何受影响的测试`); }
+        const windowsShardHit = m === 'windows' && l.shard && live.some(f => domainOf(f) === l.shard_domain);
+        if (!live.some(f => legFiles.has(f)) && !audioShardHit && !engineShardHit && !windowsShardHit) { STATS.downgraded++; assert.fail(`${m}：${l.part} 不跑任何受影响的测试`); }
       }
     }
   }
@@ -441,9 +441,9 @@ test('PURE_BACKEND_NODE_PREFIXES 静态反向引用守卫与 unit-node24 全覆�
     .map(b => b.replace(/(^|\n)\s*#[^\n]*/g, '$1'))
     .filter(b => /\bnode\s+tools\/run-tests\.mjs\b/.test(b));
   assert.equal(testRuns.length, 1, `unit-node24 应恰好有一个 node tools/run-tests.mjs 步骤，实际命中 ${testRuns.length} 个`);
-  const onlyMatch = /\bnode\s+tools\/run-tests\.mjs[\s\S]*?--only\s+([A-Za-z0-9_,-]+)/.exec(testRuns[0]);
-  assert.ok(onlyMatch, 'unit-node24 的 node tools/run-tests.mjs 命令缺少 --only <domains> 参数');
-  const unitNode24Domains = new Set(onlyMatch[1].split(',').map(s => s.trim()).filter(Boolean));
+  assert.ok(testRuns[0].includes('${{ matrix.tests_args }}'));
+  assert.ok(jobLines.some(line => line.includes("include: ${{ fromJSON(needs.filter.outputs.plan || '{}').unit24 }}")));
+  const unitNode24Domains = new Set(FULL.unit24.flatMap(l => /^--only ([\w,-]+)$/.exec(l.tests_args)[1].split(',')));
   assert.ok(unitNode24Domains.size >= 8, `unit-node24 --only 域数量异常偏小：${unitNode24Domains.size}`);
 
   const RENDER_FILES = new Set(FILES.render.flatMap(([, set]) => [...set]));

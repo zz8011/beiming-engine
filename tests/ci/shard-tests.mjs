@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 域内文件级分片的执行器：支持 beiming:node（BEIMING_SPLIT）、engine:node（splitEngine）与 audio:python（splitAudioPy）三类 a / b 二分（分片表见 tests/ci/shards.mjs）。
+// 域内文件级分片的执行器：Windows 使用 splitWindows，render 使用 splitBeiming、splitEngine、splitAudioPy（分片表见 tests/ci/shards.mjs）。
 // --extra-only <域,…> 在同一片里额外全量跑别的 node 域（如 render tests-beiming-a 捎带 qa:node），结果并入同一份报告，不另起矩阵路。
 // 参数（--timeout / --require / --skip-grep / --parallel / --py-workers / --report）、串行名单、每个阶段一份完整的整组时限、TAP / unittest 解析
 // 与报告信封都沿用 run-tests 的导出，不另起一套语义。
@@ -13,16 +13,16 @@ import {
   EXIT, ROOT, CliError, parseArgs, envelope, writeReport, run, parseTap, discover, probeCapability, resolvePython,
   pythonEnv, pyWorkersFor, isSerialTest, escapeRegExp, declaredDeps, missingDependency, onSignals, table, isMain,
 } from '../../tools/run-tests.mjs';
-import { splitBeiming, splitAudioPy, splitEngine } from './shards.mjs';
+import { audioWeight, splitWindows, splitBeiming, splitAudioPy, splitEngine } from './shards.mjs';
 
 const SPEC = {
-  domain: { type: 'string' }, kind: { type: 'string' }, part: { type: 'string' }, require: { type: 'list' },
+  windows: { type: 'bool' }, domain: { type: 'string' }, kind: { type: 'string' }, part: { type: 'string' }, require: { type: 'list' },
   'extra-only': { type: 'list' }, 'with-node': { type: 'bool' },
   'skip-grep': { type: 'multi' }, parallel: { type: 'bool' }, 'py-workers': { type: 'int' },
   timeout: { type: 'int' }, report: { type: 'string' }, root: { type: 'string' }, help: { type: 'bool', short: 'h' },
 };
-const HELP = `用法：node tests/ci/shard-tests.mjs --domain <beiming|engine|audio> [--kind <node|python>] --part <a|b> [--extra-only <域,…>] [--with-node] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
-只跑域内二分（beiming:node 按 BEIMING_SPLIT，engine:node 按 splitEngine，audio:python 按 splitAudioPy）里的一片：串行名单里的文件留到最后单独跑，其余文件并发跑。
+const HELP = `用法：node tests/ci/shard-tests.mjs [--windows] --domain <beiming|engine|audio|ci> [--kind <node|python>] --part <a|b|c> [--extra-only <域,…>] [--with-node] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
+Windows 按 splitWindows 分片，其余只跑域内二分（beiming:node 按 BEIMING_SPLIT，engine:node 按 splitEngine，audio:python 按 splitAudioPy）里的一片：串行名单里的文件留到最后单独跑，其余文件并发跑。
 --extra-only 额外全量跑列出的 node 域（不分片），结果并入同一份报告；只支持 node 类型，且不能与 --domain 相同。
 --with-node 仅支持 --domain audio --kind python：在同一片里捎带全量 audio:node 套件，结果并入同一份报告。`;
 
@@ -150,7 +150,7 @@ async function runPythonPhase(files, py, suite, { root, skipGrep, timeoutMs, alo
   }
   const t0 = Date.now(), deadline = t0 + timeoutMs;
   const queue = files.map((f, idx) => ({ f, idx, size: (() => { try { return fs.statSync(path.join(root, f)).size; } catch { return 0; } })() }))
-    .sort((a, b) => (b.size - a.size) || (a.idx - b.idx));
+    .sort((a, b) => audioWeight(b.f) - audioWeight(a.f) || (b.size - a.size) || (a.idx - b.idx));
   const results = new Array(files.length);
   let cursor = 0, timedOut = false;
   const worker = async () => {
@@ -247,12 +247,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (opts.help) { process.stdout.write(`${HELP}\n`); return EXIT.OK; }
   const bail = (exitCode, code, message) => { const e = new CliError(exitCode, code, message, ''); process.stderr.write(`${e.message}\n`); return finish(e.exitCode, {}, e); };
   const root = opts.root ? fs.realpathSync(path.resolve(opts.root)) : ROOT;
-  const kind = (opts.domain === 'beiming' || opts.domain === 'engine') ? (opts.kind || 'node') : opts.kind;
-  const isBeimingNode = opts.domain === 'beiming' && kind === 'node';
-  const isEngineNode = opts.domain === 'engine' && kind === 'node';
+  const kind = opts.kind || (opts.windows && opts.domain === 'audio' ? 'python' : 'node');
   const isAudioPy = opts.domain === 'audio' && kind === 'python';
-  if ((!isBeimingNode && !isEngineNode && !isAudioPy) || !['a', 'b'].includes(opts.part)) {
-    return bail(EXIT.USAGE, 'shard.bad-args', `只支持 --domain beiming|engine [--kind node] 或 --domain audio --kind python，且 --part a|b；现在是 --domain ${opts.domain ?? '（空）'} --kind ${opts.kind ?? '（空）'} --part ${opts.part ?? '（空）'}`);
+  const nodeDomains = opts.windows ? ['beiming', 'ci'] : ['beiming', 'engine'];
+  const validNode = kind === 'node' && nodeDomains.includes(opts.domain);
+  const parts = opts.windows && isAudioPy ? ['a', 'b', 'c'] : ['a', 'b'];
+  if ((!validNode && !isAudioPy) || !parts.includes(opts.part)) {
+    return bail(EXIT.USAGE, 'shard.bad-args', `不支持的分片：--domain ${opts.domain} --kind ${kind} --part ${opts.part}`);
   }
   if (opts['with-node'] && !isAudioPy) {
     return bail(EXIT.USAGE, 'shard.bad-args', `--with-node 仅支持 --domain audio --kind python；现在是 --domain ${opts.domain ?? '（空）'} --kind ${kind ?? '（空）'}`);
@@ -274,7 +275,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
   }
   const domainSuites = allSuites.filter(s => s.domain === opts.domain);
-  if (isBeimingNode || isEngineNode) {
+  if (validNode) {
     const unsupported = domainSuites.find(s => s.id !== suiteId);
     if (unsupported) return bail(EXIT.CONTRACT, 'shard.unsupported-suite', `发现未受分片支持的 ${opts.domain} 套件 ${unsupported.id}（${unsupported.files.length} 个文件）：shard-tests.mjs 目前只分片 ${suiteId}，请先扩展分片执行器再合入`);
   }
@@ -284,7 +285,9 @@ export async function main(argv = process.argv.slice(2)) {
     if (!audioNodeSuite?.files.length) return bail(EXIT.CONTRACT, 'shard.extra-no-tests', '--with-node 要求 audio 域存在 audio:node 测试文件');
   }
   const suite = domainSuites.find(s => s.id === suiteId);
-  const mine = suite && (isBeimingNode ? splitBeiming(suite.files) : isEngineNode ? splitEngine(suite.files) : splitAudioPy(suite.files))[opts.part];
+  const split = opts.windows ? files => splitWindows(opts.domain, files)
+    : { beiming: splitBeiming, engine: splitEngine, audio: splitAudioPy }[opts.domain];
+  const mine = suite && split(suite.files)[opts.part];
   if (!mine?.length) return bail(EXIT.CONTRACT, 'shard.no-tests', `${suiteId} 套件的 ${opts.part} 片没有测试文件`);
   let pyMemo;
   const getPy = () => (pyMemo === undefined ? (pyMemo = resolveShardPython(root)) : pyMemo);
