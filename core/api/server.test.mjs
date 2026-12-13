@@ -7,6 +7,12 @@ import path from 'node:path';
 import { createV4ControlPlane, createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
 import { estimateTokens, MAX_APPROVAL_FILE_BYTES } from './errors-helper.mjs';
 
+// 多数用例验的是控制面契约（修订号、单飞、鉴权透传），不验渲染：递最小的假实现进去。
+const FAKE_RENDER = Object.freeze({
+  probeRenderer: async ({ channel }) => ({ width: 16, height: 9, channel }),
+  runHandler: async ({ action }) => ({ ok: true, action }),
+});
+
 async function startServer(opts = {}) {
   const server = createV4HttpServer(opts);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -31,7 +37,7 @@ test('v4 HTTP server serves 8 orthogonal verbs, 20x /probe zero rev bump, and si
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-srv-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
-  const { baseUrl, close } = await startServer({ dataDir, authToken: 'tok_secret_123' });
+  const { baseUrl, close } = await startServer({ dataDir, authToken: 'tok_secret_123', ...FAKE_RENDER });
   t.after(close);
   const auth = { authorization: 'Bearer tok_secret_123' };
 
@@ -306,6 +312,7 @@ test('principal 从 auth 决策真实透传到 runPolicyHook 与 recordApproval'
     authHook: async (_req, route) => ({ ok: true, principal: { id: 'dir-1', actor: 'human', role: 'director' }, route: route.name }),
     policyHook: async (ctx) => { captured.policy.push({ verb: ctx.verb, principal: ctx.principal }); return true; },
     approvalHook: async ({ aid, principal }) => { captured.approval = { aid, principal }; return { hooked: aid }; },
+    ...FAKE_RENDER,
   });
   t.after(close);
 
@@ -1473,4 +1480,26 @@ test('历史 op 的 move.from / rename.to 含数值段同样 409 Fail-Closed；�
 
   for (const r of [fromHistory, toHistory]) assert.deepEqual([r.ok, r.status, r.code], [false, 409, 'CONFLICT_REV']);
   for (const r of [idHistory, outside]) assert.deepEqual([r.ok, r.rebased], [true, true]);
+});
+
+test('没有装入渲染实现时，HTTP 的 /probe 与 /run 返回 503 ENV_BACKEND_MISSING，不建作业、不记账', async (t) => {
+  const { baseUrl, close } = await startServer();
+  t.after(close);
+  assert.equal((await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_unwired' })).status, 201);
+
+  const probe = await reqJson(baseUrl, 'POST', '/v1/films/f_unwired/probe', { frame: 0 });
+  assert.equal(probe.status, 503);
+  assert.equal(probe.body.ok, false);
+  assert.equal(probe.body.error.code, 'ENV_BACKEND_MISSING');
+  assert.match(probe.body.error.message, /probeRenderer/);
+  assert.match(probe.body.error.message, /npm run film -- build/);
+
+  for (const action of ['render', 'verify', 'deliver']) {
+    const run = await reqJson(baseUrl, 'POST', '/v1/films/f_unwired/run', { action, wait: 0 });
+    assert.equal(run.status, 503, action);
+    assert.equal(run.body.error.code, 'ENV_BACKEND_MISSING', action);
+    assert.equal(run.body.jobId, undefined, action);
+  }
+  const ledger = await reqJson(baseUrl, 'GET', '/v1/films/f_unwired/ledger');
+  assert.deepEqual(ledger.body.ledger, { probes: 0, commits: 0, runs: 0 });
 });

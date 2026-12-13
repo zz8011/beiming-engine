@@ -24,6 +24,12 @@ export { rebaseDisjointOps } from './server-helpers.mjs';
 const DEFAULT_BODY_LIMIT = 4 * 1024 * 1024;
 const DEFAULT_WORKBENCH_DIR = fileURLToPath(new URL('./workbench', import.meta.url));
 
+// 没有装入实现的试渲与 run 动作必须明确失败：占位成功会让调用方以为已经出了画面或成片。
+const unwired = (what, optName, at) => attachEnvelope(new CoreError({
+  code: 'ENV_BACKEND_MISSING', path: at, received: null, expected: `启动控制面时传入 ${optName}`,
+  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。本仓库目前按目录出片的入口是 npm run film -- build films/<名字>。`,
+}));
+
 async function readJsonBody(req, res, limit) {
   const tooLarge = (size) => {
     req.pause();
@@ -283,6 +289,7 @@ export function createV4ControlPlane(opts = {}) {
   // POST /v1/films/:id/probe — 单飞、零磁盘写入、rev 严格 0 增长
   async function probe(filmId, body = {}) {
     const film = await requireFilm(filmId);
+    if (typeof opts.probeRenderer !== 'function') throw unwired('试渲（probe）', 'probeRenderer', '/probe');
     const shotId = typeof body.shotId === 'string' && body.shotId ? body.shotId : (film.doc.shots?.[0]?.id ?? 's01');
     film.probeInFlight.get(shotId)?.abort();
     const ac = new AbortController();
@@ -292,9 +299,7 @@ export function createV4ControlPlane(opts = {}) {
       const ops = Array.isArray(body.ops) ? body.ops : [];
       const rev = film.rev;
       const previewDoc = ops.length ? applyPatchTransaction(film.doc, ops).doc : film.doc;
-      const rendered = typeof opts.probeRenderer === 'function'
-        ? await opts.probeRenderer({ filmId, shotId, channel: body.channel ?? 'beauty', frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal })
-        : { width: Math.min(body.maxWidth ?? 960, previewDoc.output?.size?.[0] ?? 960), height: 540, channel: body.channel ?? 'beauty', pixelsSummary: { ok: true } };
+      const rendered = await opts.probeRenderer({ filmId, shotId, channel: body.channel ?? 'beauty', frame: body.frame ?? 0, tier: body.tier ?? 'proxy', maxWidth: body.maxWidth ?? 960, doc: previewDoc, signal: ac.signal });
       film.ledger.probes += 1;
       return {
         format: 'probe/0.1', ok: true, overlayId: body.overlayId ?? `ovl_${randomBytes(3).toString('hex')}`,
@@ -356,6 +361,7 @@ export function createV4ControlPlane(opts = {}) {
     if (typeof action !== 'string' || !RUN_ACTIONS.includes(action)) throw invalid(`允许的动作：${RUN_ACTIONS.join(', ')}`, '/action', action);
     await runPolicyHook({ verb: 'run', action, filmId, body }, principal);
     const film = await requireFilm(filmId);
+    if (typeof opts.runHandler !== 'function') throw unwired(`run 动作「${action}」`, 'runHandler', '/action');
     const jobId = `j_${randomBytes(4).toString('hex')}`;
     const job = { id: jobId, filmId, action, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
     const controller = new AbortController();
@@ -367,9 +373,7 @@ export function createV4ControlPlane(opts = {}) {
       try {
         await emitEvent(filmId, 'job.state', { jobId, action, status: 'running' });
         if (controller.signal.aborted) return response();
-        const output = typeof opts.runHandler === 'function'
-          ? await opts.runHandler({ filmId, film, jobId, action, body, signal: controller.signal })
-          : { ok: true, filmId, rev: film.rev, action, tier: job.tier };
+        const output = await opts.runHandler({ filmId, film, jobId, action, body, signal: controller.signal });
         if (controller.signal.aborted) return response();
         job.status = 'succeeded';
         job.result = output;

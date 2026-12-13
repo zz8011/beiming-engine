@@ -15,6 +15,11 @@ import { sanitizeTransportCall } from './transport.mjs';
 import { createV4ControlPlane } from './server.mjs';
 
 const POSIX = process.platform !== 'win32';
+// 多数用例验的是 MCP 契约与 principal 透传，不验渲染：递最小的假实现进去。
+const FAKE_RENDER = Object.freeze({
+  probeRenderer: async ({ channel }) => ({ width: 16, height: 9, channel }),
+  runHandler: async ({ action }) => ({ ok: true, action }),
+});
 const PAID_CARDS = { 'paint.cloud-hero@1': { costBand: 'paid-approval', params: {} } };
 const mkSpec = (extra = {}) => ({ irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [{ id: 's01', in: 0, out: 24, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] }], ...extra });
 
@@ -45,7 +50,7 @@ async function tmpDir(t, prefix) {
 }
 
 test('createV4McpServer 只暴露 8 正交动词，退役路由与审批旧名一律拦成结构化 envelope', async () => {
-  const mcp = createV4McpServer();
+  const mcp = createV4McpServer(FAKE_RENDER);
   const init = await mcp.handleMessage(frame('initialize', 0));
   assert.equal(init.result.serverInfo.name, 'beiming-v4');
   assert.equal(init.result.serverInfo.version, '4.0.0');
@@ -84,11 +89,25 @@ test('createV4McpServer 只暴露 8 正交动词，退役路由与审批旧名�
   assert.equal((await call(mcp, 13, 'job', { op: 'cancel', jobId: run.jobId })).status, 'cancelled');
 });
 
+test('没有装入渲染实现时，MCP 的 probe 与 run 返回 ENV_BACKEND_MISSING envelope（退出码 3），作业表不多出记录', async () => {
+  const mcp = createV4McpServer();
+  assert.equal((await call(mcp, 1, 'compile', { op: 'open', id: 'f_unwired' })).rev, 1);
+  const probe = refused(await call(mcp, 2, 'probe', { filmId: 'f_unwired', shotId: 's01' }), 'ENV_BACKEND_MISSING');
+  assert.equal(probe.exitCode, 3);
+  assert.match(probe.error.message, /probeRenderer/);
+  const run = refused(await call(mcp, 3, 'run', { filmId: 'f_unwired', action: 'render' }), 'ENV_BACKEND_MISSING');
+  assert.equal(run.exitCode, 3);
+  assert.match(run.error.message, /runHandler/);
+  assert.match(run.error.message, /npm run film -- build/);
+  assert.equal(mcp.controlPlane.jobs.size, 0);
+  assert.deepEqual(mcp.controlPlane.films.get('f_unwired').ledger, { probes: 0, commits: 0, runs: 0 });
+});
+
 test('principal propagation：policyHook 恒见自动化 principal，事件 actor 不可自报，审批门与 recordApproval 对 MCP 不可达', async (t) => {
   const { dir: dataDir } = await tmpDir(t, 'beiming-mcp-principal-');
   const seen = [];
   const used = new Set();
-  const plane = createV4ControlPlane({ dataDir, cards: PAID_CARDS, policyHook: (ctx) => { seen.push([ctx.verb, ctx.principal]); } });
+  const plane = createV4ControlPlane({ dataDir, cards: PAID_CARDS, policyHook: (ctx) => { seen.push([ctx.verb, ctx.principal]); }, ...FAKE_RENDER });
   const mcp = createV4McpServer({ controlPlane: new Proxy(plane, { get: (target, prop) => { if (typeof target[prop] === 'function') used.add(prop); return target[prop]; } }) });
 
   assert.equal((await call(mcp, 1, 'compile', { op: 'open', id: 'f_p' })).rev, 1);

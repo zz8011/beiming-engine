@@ -485,6 +485,11 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
       preview.append(img);
       rootEl.append(preview);
     }
+    // 试渲被服务端拒绝时显示报错原文；否则页面上只是没有图，看不出是失败。
+    if (stats.lastProbe?.ok === false) {
+      const failure = probeData?.error;
+      rootEl.append(el('div', 'wb-probe-error', `probe ${stats.lastProbe.status}${failure?.code ? ` ${failure.code}` : ''}: ${failure?.message ?? '试渲失败'}`));
+    }
 
     const actions = el('div', 'wb-actions');
     const commitBtn = el('button', 'wb-btn wb-btn-primary', `Commit (${overlay.ops.length} ops)`);
