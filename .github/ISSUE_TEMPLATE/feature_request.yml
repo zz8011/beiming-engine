@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        欢迎提出改进建议！提出前可先看 [docs/DECISIONS.md](../../docs/DECISIONS.md) 了解项目愿景与现行架构边界。
+        欢迎提出改进建议！提出前可先看仓库里的 `docs/DECISIONS.md` 了解项目愿景与现行架构边界。
 
   - type: textarea
     id: problem

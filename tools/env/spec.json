@@ -1,5 +1,5 @@
 {
-  "$comment": "北冥仓库 · 运行环境要求的唯一来源。doctor、preflight、setup 与 repo-check 的 env 规则都读这里；docs/ENVIRONMENT.md 的版本表与环境变量表由规则对照本文件校验。依据：docs/decisions/2026-11-10-industrial-baseline.md D09、D10。",
+  "$comment": "北冥仓库 · 运行环境要求的唯一来源。doctor、preflight、setup 与 repo-check 的 env 规则都读这里；docs/ENVIRONMENT.md 的版本表与环境变量表由规则对照本文件校验。依据：docs/DECISIONS.md#D09、docs/DECISIONS.md#D10。",
   "schemaVersion": 1,
   "node": {
     "min": "22.0.0",

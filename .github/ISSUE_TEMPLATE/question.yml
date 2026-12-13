@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提问前可以先查 [docs/SETUP.md](../../docs/SETUP.md)、[docs/FAQ.md](../../docs/FAQ.md) 与 [routes/README.md](../../routes/README.md)，常见配置与报错大多已有现成解法。
+        提问前可以先看仓库里的 `docs/SETUP.md`、`docs/FAQ.md` 与 `routes/README.md`，常见配置与报错大多已有现成解法。
 
   - type: dropdown
     id: topic

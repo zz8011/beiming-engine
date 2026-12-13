@@ -154,8 +154,12 @@
 ## 四、验收、提交与合规
 
 ### 23. `beiming film build` 跑完但退出码 4，或不确定何时能写「已交付」
-- **原因**：机器 QA 硬门未全过（如黑帧、冻结、对比度不足、响度超标或未关闭的已知问题）。
-- **解决**：打开 `films/<名字>/out/latest/qa/report.md` 按「必须先修的问题」逐条修复后执行 `beiming film qa films/<名字>` 复检。按 [D08](DECISIONS.md#D08)，机器 QA 退出 0 仅代表「代理检查通过」，只有 `beiming film status films/<名字>` 显示 `accepted`（经人工审看确认）后才能标为「已交付」。
+- **原因**：机器 QA 硬门未全过（如黑帧、冻结、对比度不足、响度超标或未关闭的已知问题）。注意：`films/<名字>/out/latest` 是只存运行号（`<run-id>`）的纯文本指针文件，不是目录，且 QA 失败（退出码 4）的运行**不会**更新 `out/latest`。
+- **解决**：
+  1. 从报错输出里取本次 `<run-id>`，或运行 `beiming film status films/<名字>` 查看「最近一次失败」对应的 `<run-id>`（完整运行目录位于 `films/<名字>/out/<run-id>/`）。
+  2. 打开 `films/<名字>/out/<run-id>/qa/report.md`，按「必须先修的问题」逐条修复。
+  3. 改动作品源码或素材后，重跑 `beiming film build films/<名字>`（未改动步骤会复用缓存）；若只调整了 QA 豁免或阈值、想对同一运行目录直接复检，执行 `beiming film qa films/<名字> --run <run-id>`（因 `out/latest` 未指向失败运行，须显式传 `--run`）。
+  4. 按 [D08](DECISIONS.md#D08)，机器 QA 退出 0 仅代表「代理检查通过」，只有 `beiming film status films/<名字>` 显示 `accepted`（经人工审看确认）后才能标为「已交付」。
 
 ### 24. `git commit` 被提交钩子或 `npm run comp:scan -- --staged` 拦截
 - **原因**：暂存区里出现了超 5 MiB 的文件、`films/*/out/` 产物、个人邮箱、本机绝对路径、内网地址、凭据，或带查询串的第三方签名链接。

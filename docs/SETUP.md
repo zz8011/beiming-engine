@@ -8,18 +8,19 @@
 
 ## 第 1 步：安装系统前置软件
 
-最低要求：Node.js ≥ 22（推荐 24）、FFmpeg ≥ 7（须带 `libx264`、`aac`、`loudnorm`、`ebur128`）、`uv`（或 Python 3.12）与 Git。
+最低要求：Node.js（所需版本以仓库根目录 `.nvmrc` 与 `package.json` 的 `engines` 为准）、FFmpeg ≥ 7（须带 `libx264`、`aac`、`loudnorm`、`ebur128`）、`uv`（或 Python 3.12）与 Git。
+
+**Node.js**：使用你习惯的方式（Node.js 官网安装包、`nvm`、`fnm` 或系统包管理器）安装符合 `.nvmrc` 或 `package.json` 中 `engines` 要求的版本；装好后运行 `node -v` 确认已在 `PATH` 中，第 2 步装完依赖后再用 `beiming doctor` 确认版本符合要求。
 
 ### macOS
 
 ```bash
-brew install node@24 ffmpeg uv     # 已有 Node 22 以上可跳过 node@24
+brew install ffmpeg uv
 ```
 
 ### Windows（PowerShell）
 
 ```powershell
-winget install --id OpenJS.NodeJS.LTS -e
 winget install --id Gyan.FFmpeg -e
 winget install --id astral-sh.uv -e
 winget install --id Git.Git -e
@@ -35,7 +36,7 @@ git config core.quotepath off
 ### Linux
 
 ```bash
-# 安装 Node 24（如用 nvm install 24）与 uv：
+# 安装 uv 与中文字体：
 curl -LsSf https://astral.sh/uv/install.sh | sh
 # FFmpeg 7 以上（Ubuntu 25.04+ 可直接 apt-get install ffmpeg；旧版可用官方静态包）
 sudo apt-get install -y fonts-noto-cjk
@@ -47,7 +48,7 @@ sudo apt-get install -y fonts-noto-cjk
 
 ## 第 2 步：克隆仓库并一键配齐依赖
 
-在仓库根目录执行（首次约需 3 分钟，重复执行不会重复下载）：
+在仓库根目录执行（重复执行不会重复下载）：
 
 ```bash
 npm ci
@@ -95,7 +96,7 @@ beiming new c my-film --title 晨渡      # 路线可选 a / b / c / d；作品�
   npm run fonts:fetch                     # 本机首次执行一次
   npm run fonts:subset -- films/my-film   # 作品改了文字时重跑
   ```
-- **B 路线（北冥原生 · BNE）**：需安装 Rust Cargo 与 Bun，将仓内 `packages/raea/` 编译到仓外缓存并配置 `RAEA_BIN`（编译产物不入库，见 [D21](DECISIONS.md#D21)）：
+- **B 路线（北冥原生 · BNE）**：先安装 Rust 工具链与 Bun（1.4 及以上）——Rust 从 **rustup**（`https://rustup.rs`）安装，Bun 从 **Bun 官网**（`https://bun.sh`）安装（macOS 首次构建若缺 Metal 工具链需先执行 `xcodebuild -downloadComponent MetalToolchain`）；装完可运行 `cargo --version` 与 `bun --version` 确认两者均在 `PATH` 中。随后将仓内 `packages/raea/` 编译到仓外缓存并配置 `RAEA_BIN`（编译产物不入库，见 [D21](DECISIONS.md#D21)），完成后用 `beiming doctor --route b` 确认体检通过（退出码 `0`）：
   ```bash
   node engine/native/runtime.mjs build
   export RAEA_BIN=<上一步输出的可执行文件完整路径>
@@ -106,7 +107,7 @@ beiming new c my-film --title 晨渡      # 路线可选 a / b / c / d；作品�
   $env:RAEA_BIN = '<上一步输出的可执行文件完整路径>'
   beiming doctor --route b
   ```
-- **D 路线（物理路径追踪）**：将锁定版本的路径追踪运行时放入本地缓存或设置 `BEIMING_PT_BIN` 后再跑体检（详见 [D 路线手册](../routes/d-pathtrace/README.md)）：
+- **D 路线（物理路径追踪）**：这条路线的运行时目前不随仓库提供，没有它时 `beiming doctor --route d` 会报缺，其余三条路线不受影响。若本机已有锁定版本的路径追踪运行时，将其放入本地缓存或设置 `BEIMING_PT_BIN` 后运行 `beiming doctor --route d` 核对（详见 [D 路线手册](../routes/d-pathtrace/README.md)）：
   ```bash
   export BEIMING_PT_BIN=<路径追踪可执行文件完整路径>
   beiming doctor --route d
@@ -131,7 +132,21 @@ beiming film build films/my-film       # 完整出片（渲染画面 + 合成声
 - **单独重渲或复检**：`beiming film render films/my-film`、`beiming film qa films/my-film`
 - **查看状态与审片记录**：`beiming film status films/my-film`、`beiming film review`（使用 `--delivery-mode review` 人工闸门模式时记录批准与备注）
 
-运行完成后，查看 `films/my-film/out/latest` 指向的运行目录，里面包含：
+`films/my-film/out/latest` 是只存运行号 `<run-id>` 的纯文本指针文件，不是目录（为兼容 Windows 不使用符号链接）。运行完成后，用下面任一方式查出本次 `<run-id>`，再打开目录 `films/my-film/out/<run-id>/`：
+
+```bash
+beiming film status films/my-film       # 在「最近运行」的 build 行查看 <run-id>
+cat films/my-film/out/latest            # 或直接读取指针文件里的 <run-id>
+```
+
+```powershell
+beiming film status films/my-film       # 在「最近运行」的 build 行查看 <run-id>
+Get-Content films/my-film/out/latest    # 或直接读取指针文件里的 <run-id>
+```
+
+> 若本次 `build` 因机器 QA 不通过以退出码 `4` 结束，`out/latest` 不会更新；此时从终端报错或 `beiming film status films/my-film` 的「最近一次失败」取 `<run-id>`。
+
+运行目录 `films/my-film/out/<run-id>/` 中包含：
 
 - `master.mp4`：按交付档封装的成片
 - `contact.jpg`：关键帧接触印

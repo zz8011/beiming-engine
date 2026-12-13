@@ -7,8 +7,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈问题！提交前建议先查 [docs/FAQ.md](../../docs/FAQ.md) 与 [docs/SETUP.md](../../docs/SETUP.md)。
-        如果涉及安全漏洞或凭据泄露，请勿在此公开发帖，改按 [SECURITY.md](../../SECURITY.md) 提报安全通告。
+        感谢反馈问题！提交前建议先看仓库里的 `docs/FAQ.md` 与 `docs/SETUP.md`。
+        如果涉及安全漏洞或凭据泄露，请勿在此公开发帖，改按仓库里的 `SECURITY.md` 提报安全通告。
 
   - type: textarea
     id: summary

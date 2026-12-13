@@ -36,6 +36,41 @@
       "match": "docs/decisions",
       "owner": "护栏维护者",
       "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步引用后删除本豁免"
+    },
+    {
+      "rule": "core.decisions",
+      "file": ".claude/hooks/README.md",
+      "match": "docs/decisions/",
+      "owner": "护栏维护者",
+      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步链接后删除本豁免"
+    },
+    {
+      "rule": "core.decisions",
+      "file": ".claude/skills/beiming-film/SKILL.md",
+      "match": "docs/decisions/",
+      "owner": "护栏维护者",
+      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；.claude/ 属只读禁区不得在本分支改写，后续由有权限维护者同步引用后删除本豁免"
+    },
+    {
+      "rule": "core.decisions",
+      "file": "THIRD-PARTY.md",
+      "match": "docs/decisions/",
+      "owner": "合规维护者",
+      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；THIRD-PARTY.md 属只读禁区不得在本分支改写，后续同步链接后删除本豁免"
+    },
+    {
+      "rule": "core.decisions",
+      "file": "README.md",
+      "match": "docs/decisions/",
+      "owner": "根文档线",
+      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；README.md 正由并行分支修改，该线改指 docs/DECISIONS.md#D21 后删除本豁免"
+    },
+    {
+      "rule": "core.decisions",
+      "file": "README.en.md",
+      "match": "docs/decisions/",
+      "owner": "根文档线",
+      "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；README.en.md 正由并行分支修改，该线改指 docs/DECISIONS.md#D21 后删除本豁免"
     }
   ]
 }
