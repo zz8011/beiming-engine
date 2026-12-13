@@ -61,6 +61,8 @@ test('作品模块只能在影片目录之内：越界、符号链接逃逸、�
   await assert.rejects(resolveFilmModule(filmDir, '.'), refused);
   await assert.rejects(resolveFilmModule(null, 's01.mjs'), refused);
   await assert.rejects(resolveFilmModule(filmDir, 'nope.mjs'), (err) => err.code === 'INVALID_ARGUMENT' && /films\/demo\//.test(err.message));
+  await fs.writeFile(path.join(filmDir, '..a.mjs'), 'export const v = 3;\n');
+  assert.match(await resolveFilmModule(filmDir, '..a.mjs'), /\.\.a\.mjs\?v=/, '名字以两个点开头的文件在影片目录里，不算越界');
   const linked = await fs.symlink(path.join(base, 'outside.mjs'), path.join(filmDir, 'link.mjs')).then(() => true, () => false);
   if (linked) await assert.rejects(resolveFilmModule(filmDir, 'link.mjs'), refused); // Windows 无权限建符号链接时这一条不测
 });
@@ -81,6 +83,22 @@ test('没放作品模块时试渲与出片明确报错并指出该放哪；没�
   assert.deepEqual(jobs.map((job) => [job.action, job.status]), [['render', 'failed']], '只有真去渲的那一次留下作业记录');
   assert.deepEqual((await call('inspect', { filmId: 'demo', kind: 'ledger' })).ledger, { probes: 0, commits: 0, runs: 1 });
   assert.deepEqual(await listFiles(filmDir), ['events.ndjson', 'film.json'], '失败的出片不留成品目录');
+});
+
+test('出片时音轨只许读影片目录之内的文件：目录外的绝对路径、.. 穿越都在开渲之前拒绝', async (t) => {
+  const { dataDir, mcp, call } = await workspace(t);
+  const secret = path.join(dataDir, 'secret.wav');
+  await fs.writeFile(secret, 'RIFF');
+  for (const [i, trackPath] of [secret, '../../secret.wav'].entries()) {
+    const id = `aud${i}`;
+    const opened = await call('compile', { op: 'open', id, spec: { ...SPEC, shots: [{ ...SHOT, cards: [] }], audio: { mode: 'track', tracks: [{ path: trackPath }] } } });
+    assert.equal(opened.rev, 1, JSON.stringify(opened));
+    await fs.writeFile(path.join(dataDir, 'films', id, 's01.mjs'), MODULE);
+    const render = await call('run', { filmId: id, action: 'render' });
+    assert.equal(render.error?.code, 'PERMISSION_DENIED', `${trackPath}: ${JSON.stringify(render)}`);
+    assert.ok(!(await listFiles(path.join(dataDir, 'films', id))).some((name) => name.startsWith('artifacts')), '被拒绝的出片不留成品目录');
+  }
+  assert.deepEqual([...mcp.controlPlane.jobs.values()].map((job) => job.status), ['failed', 'failed']);
 });
 
 test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令行直接出片一致', async (t) => {

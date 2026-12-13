@@ -86,7 +86,7 @@ test('createV4McpServer 只暴露 8 正交动词，退役路由与审批旧名�
   const run = await call(mcp, 11, 'run', { filmId: 'f_mcp', action: 'verify' });
   assert.equal(run.status, 'succeeded');
   assert.equal((await call(mcp, 12, 'job', { jobId: run.jobId })).job.id, run.jobId);
-  assert.equal((await call(mcp, 13, 'job', { op: 'cancel', jobId: run.jobId })).status, 'cancelled');
+  assert.equal((await call(mcp, 13, 'job', { op: 'cancel', jobId: run.jobId })).status, 'succeeded', '已经成功的作业取消不了，如实回它现在的状态');
 });
 
 test('没有装入渲染实现时，MCP 的 probe 与 run 返回 ENV_BACKEND_MISSING envelope（退出码 3），作业表不多出记录', async () => {

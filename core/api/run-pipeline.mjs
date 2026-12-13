@@ -228,15 +228,15 @@ export async function loadDeclaredTracks(plan, opts) {
     const filePath = opts.transportSandboxed
       ? await resolveSandboxPath(opts.sandboxRoot, track.path, { mode: 'read', at })
       : path.resolve(track.path);
+    if (!filePath.toLowerCase().endsWith('.wav')) {
+      throw invalid('声明的音轨文件当前仅支持 WAV 格式', at, track.path);
+    }
     let bytes;
     try {
       bytes = await fs.readFile(filePath);
     } catch (err) {
       if (err?.code === 'ENOENT') throw notFound(`声明的音轨文件不存在: ${track.path}`, at, track.path);
       throw err;
-    }
-    if (!filePath.toLowerCase().endsWith('.wav')) {
-      throw invalid('声明的音轨文件当前仅支持 WAV 格式', at, track.path);
     }
     const wav = wavInfo(bytes);
     const resampledLeft = resampleChannel(wav.left, wav.sampleRate, targetSampleRate);

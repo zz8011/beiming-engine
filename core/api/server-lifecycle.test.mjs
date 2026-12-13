@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { setImmediate as nextTurn } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { createV4ControlPlane, createV4HttpServer } from './server.mjs';
-import { serveJailedFile } from './server-helpers.mjs';
+import { saveJob, serveJailedFile } from './server-helpers.mjs';
 import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 import { constants } from 'node:fs';
 
@@ -155,12 +155,33 @@ test('作业落盘：重启后查得到；落盘时还在跑的读回来算失�
   assert.match(job.error, /重启/);
   await fs.writeFile(path.join(dataDir, 'escape.json'), '{"id":"x","status":"succeeded"}');
   await assert.rejects(cold.getJob('../escape'), (err) => err.code === 'NOT_FOUND');
+
+  // 重启后去“取消”一份早已成功的作业：状态不变，成片记录还在（没读过影片的新进程也一样）。
+  const later = createV4ControlPlane(opts);
+  assert.equal((await later.cancelJob(run.jobId)).status, 'succeeded');
+  assert.equal((await createV4ControlPlane(opts).getJob(run.jobId)).job.status, 'succeeded');
+  // 一份写坏的作业文件只当它不存在，别的影片指标照常能查。
+  await fs.writeFile(path.join(dataDir, 'jobs', 'j_0000dead.json'), '{"id":"j_0000dead","stat');
+  await assert.rejects(later.getJob('j_0000dead'), (err) => err.code === 'NOT_FOUND');
+  assert.equal((await later.inspectFilm('f')).render.jobId, run.jobId);
+});
+
+test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {
+  const dataDir = await directory(t);
+  const rename = fs.rename.bind(fs);
+  let slowFirst = true;
+  t.mock.method(fs, 'rename', async (...args) => { if (slowFirst) { slowFirst = false; await sleep(40); } return rename(...args); });
+  const job = { id: 'j_00000001', filmId: 'f', action: 'render', status: 'running' };
+  const first = saveJob(dataDir, job);
+  job.status = 'cancelled';
+  await Promise.all([first, saveJob(dataDir, job)]);
+  assert.equal(JSON.parse(await fs.readFile(path.join(dataDir, 'jobs', 'j_00000001.json'), 'utf8')).status, 'cancelled');
 });
 
 test('工作台地址不带末尾斜杠时跳到带斜杠的地址，查询参数原样带上', async (t) => {
   const base = await serve(t, {});
   const res = await fetch(`${base}/workbench?film=f&shot=s01`, { redirect: 'manual' });
-  assert.deepEqual([res.status, res.headers.get('location')], [308, '/workbench/?film=f&shot=s01']);
+  assert.deepEqual([res.status, res.headers.get('location'), res.headers.get('cache-control')], [308, '/workbench/?film=f&shot=s01', 'no-store']); // 地址里可能带令牌，跳转不许被缓存
   assert.equal((await fetch(`${base}/workbench?film=f`)).headers.get('content-type'), 'text/html; charset=utf-8');
 });
 
