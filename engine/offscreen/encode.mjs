@@ -20,8 +20,10 @@
 //     兼容旧调用：默认 mode=pro，所以 auto 不再选 NVENC
 //   selectStitchableH264Level({ width, height, fps, level }) → string
 //     按 ITU-T H.264 Table A-1（含 ref=4 DPB）选择最低合规 Level（4.1 起）或校验显式指定的 level；超限或非法抛 usage.bad-value。
-//   encoderArgs({ width, height, fps, out, crf, preset, encoder, cq, pixFmt, gop, timescale, stitchable, level, nvencLossless }) → string[]
+//   encoderArgs({ width, height, fps, out, crf, preset, encoder, cq, pixFmt, gop, timescale, stitchable, level, nvencLossless, shardFrames }) → string[]
 //     gop / timescale 给切片分发统一关键帧间隔与 MP4 视频轨时间基。
+//     shardFrames 指定池内 I420 分段的帧数，禁用 B 帧并至少用 GOP 2，避免单帧 NVENC 退出 234。
+//     resolveChunkEncoder 另探测 VAAPI、VideoToolbox，verifyMp4Chunk 校验分段能否按原时间戳拼接。
 //     stitchable 锁定 x264 High 的封闭 GOP 参数，缺省时间基 12288。nvencLossless 选 NVENC 无损档。
 //     NVENC 两档都写入限范围 BT.709 VUI。
 //   startEncoder(同上) → { write(pixels) → Promise<void>, finish() → Promise<void>, abort() → Promise<void> }
@@ -31,9 +33,11 @@
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
-import { spawn, spawnSync } from 'node:child_process';
-import { COLOR, TAGS, x264Args, FFMPEG } from '../render/lib/ffmpeg.mjs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { COLOR, TAGS, x264Args, FFMPEG, FFPROBE } from '../render/lib/ffmpeg.mjs';
 import { CliError } from '../../tools/lib/cli.mjs';
+import { topLevelBoxes } from '../../tools/qa/lib/probe.mjs';
 
 export const MODES = ['pro', 'fast'];
 export const DEFAULT_MODE = 'pro';
@@ -66,11 +70,19 @@ const STITCHABLE_H264_LEVELS = [
   { level: '6.1', maxFS: 139264, maxMBPS: 8355840, maxDpbMbs: 696320 },
   { level: '6.2', maxFS: 139264, maxMBPS: 16711680, maxDpbMbs: 696320 },
 ];
-const YUV_SETPARAMS = 'setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709';
+const VAAPI_DEVICE = ['-init_hw_device', 'vaapi=va', '-filter_hw_device', 'va'];
+const VAAPI_UPLOAD = 'format=nv12,hwupload';
+const VAAPI_OPTIONS = ['-rc_mode', 'CQP', '-qp', '14', '-profile:v', H264_PROFILE];
+const VIDEOTOOLBOX_OPTIONS = ['-allow_sw', '0', '-q:v', '80', '-profile:v', H264_PROFILE];
+export const ffmpegEncoderName = encoder => encoder === 'x264' ? 'libx264' : `h264_${encoder}`;
 
 const probeArgsFor = codec => [
-  '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=256x256',
-  '-frames:v', '1', '-pix_fmt', 'yuv420p', '-c:v', codec, '-f', 'null', '-',
+  '-nostdin', '-v', 'error', ...(codec === 'h264_vaapi' ? VAAPI_DEVICE : []),
+  '-f', 'lavfi', '-i', 'color=s=256x256', '-frames:v', '1',
+  ...(codec === 'h264_vaapi' ? ['-vf', VAAPI_UPLOAD] : ['-pix_fmt', 'yuv420p']),
+  '-c:v', codec, ...(codec === 'h264_vaapi' ? VAAPI_OPTIONS : []),
+  ...(codec === 'h264_videotoolbox' ? VIDEOTOOLBOX_OPTIONS : []),
+  '-g', '2', '-keyint_min', '2', '-bf', '0', '-f', 'null', '-',
 ];
 function createEncoderProbe(codec) {
   const args = probeArgsFor(codec);
@@ -104,6 +116,9 @@ function createEncoderProbe(codec) {
 
 const nvencProber = createEncoderProbe('h264_nvenc');
 const amfProber = createEncoderProbe('h264_amf');
+export const { sync: probeVaapi, asyncProbe: probeVaapiAsync } = createEncoderProbe('h264_vaapi');
+export const { sync: probeVideoToolbox, asyncProbe: probeVideoToolboxAsync } = createEncoderProbe('h264_videotoolbox');
+const x264Prober = createEncoderProbe('libx264');
 
 /** 试编一帧探测当前机器与 FFmpeg 是否可用 h264_nvenc（按 FFMPEG 路径缓存） */
 export const probeNvenc = (bin = FFMPEG()) => nvencProber.sync(bin);
@@ -119,6 +134,34 @@ export const HW_ENCODERS = [
   { name: 'nvenc', label: 'NVENC', minWidth: NVENC_MIN_WIDTH, minHeight: NVENC_MIN_HEIGHT, probe: probeNvenc, probeAsync: probeNvencAsync },
   { name: 'amf', label: 'AMF', minWidth: AMF_MIN_WIDTH, minHeight: AMF_MIN_HEIGHT, probe: probeAmf, probeAsync: probeAmfAsync },
 ];
+export const CHUNK_HW_ENCODERS = [
+  ...HW_ENCODERS,
+  { name: 'vaapi', minWidth: 128, minHeight: 128, probe: probeVaapi, probeAsync: probeVaapiAsync },
+  { name: 'videotoolbox', minWidth: 128, minHeight: 128, probe: probeVideoToolbox, probeAsync: probeVideoToolboxAsync },
+];
+export const CHUNK_ENCODER_CHOICES = ['auto', 'x264', ...CHUNK_HW_ENCODERS.map(hw => hw.name)];
+
+export async function chunkEncoderStatus() {
+  const codecs = [...CHUNK_HW_ENCODERS, { name: 'x264', probeAsync: x264Prober.asyncProbe }];
+  return Object.fromEntries(await Promise.all(codecs.map(async hw => [ffmpegEncoderName(hw.name), await hw.probeAsync()])));
+}
+
+export async function resolveChunkEncoder({ width, height, encoder = 'auto' }) {
+  const choice = asEncoderChoice(encoder);
+  if (choice !== 'auto') return choice;
+  for (const hw of CHUNK_HW_ENCODERS) {
+    if (width >= hw.minWidth && height >= hw.minHeight && await hw.probeAsync()) return hw.name;
+  }
+  return 'x264';
+}
+
+export function chunkTimescale(fps, timescale = fps * 1000) {
+  if (!Number.isSafeInteger(fps) || fps < 1 || !Number.isSafeInteger(timescale) ||
+      timescale < 1 || timescale > 0x7fffffff || timescale % fps !== 0) {
+    throw new CliError('usage.bad-value', 'MP4 分段需要正整数 fps，timescale 必须为 fps 的正整数倍');
+  }
+  return timescale;
+}
 
 function asMode(mode) {
   const m = mode == null || mode === '' ? DEFAULT_MODE : String(mode);
@@ -132,9 +175,9 @@ function asMode(mode) {
 
 function asEncoderChoice(encoder) {
   const choice = encoder == null || encoder === '' ? 'auto' : String(encoder);
-  if (!ENCODER_CHOICES.includes(choice)) {
-    throw new CliError('usage.bad-value', `--encoder 只能是 ${ENCODER_CHOICES.join('、')}，收到「${encoder}」`, {
-      hint: '不写或 auto 跟随 --mode（pro→x264，fast→nvenc/amf 并在缺卡时退回 pro）；显式 x264 / nvenc / amf 照用、不探测',
+  if (!CHUNK_ENCODER_CHOICES.includes(choice)) {
+    throw new CliError('usage.bad-value', `--encoder 只能是 ${CHUNK_ENCODER_CHOICES.join('、')}，收到「${encoder}」`, {
+      hint: '不写或 auto 跟随 --mode（pro→x264，fast→nvenc/amf 并在缺卡时退回 pro），显式选择不回退',
     });
   }
   return choice;
@@ -188,7 +231,7 @@ export function resolveEncode({ mode = DEFAULT_MODE, encoder = null, pixFmt = nu
   if (choice === 'x264') {
     return { mode: m, encoder: 'x264', pixFmt: pickPix(m === 'fast' ? FAST_PIX_FMT : PRO_PIX_FMT), profile: H264_PROFILE, reason: null };
   }
-  if (HW_ENCODERS.some(hw => hw.name === choice)) return hwResult(choice, m);
+  if (choice !== 'auto') return hwResult(choice, m);
 
   if (m === 'pro') return pro();
   const tooSmall = [];
@@ -305,19 +348,30 @@ export function selectStitchableH264Level({ width, height, fps, level = null } =
 //   master-1080p24（maxLevel 5.1）不告警。web.mp4 另经 encodeWeb 重编为 High@4.1。Pro（默认 x264 High）不走这条。
 // pixFmt：rgba（走 COLOR.png 的 swscale；Pro 默认）或 yuv420p（GPU 已转好有限范围 BT.709，只过零拷贝 setparams 打标记；Fast 默认）
 // nullOut（offscreen profile 计时用，不落盘）：'receive' 只收帧并过像素格式滤镜、不编码；'encode' 照出片参数编码后丢弃；缺省写 out
-export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'medium', encoder = 'x264', cq = MASTER_CQ, qp = AMF_MASTER_QP, pixFmt = PRO_PIX_FMT, gop = null, timescale = null, stitchable = false, level = null, nvencLossless = false, nullOut = null } = {}) {
+export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'medium', encoder = 'x264', cq = MASTER_CQ, qp = AMF_MASTER_QP, shardFrames = null, pixFmt = shardFrames == null ? PRO_PIX_FMT : FAST_PIX_FMT, gop = null, timescale = null, stitchable = false, level = null, nvencLossless = false, nullOut = null } = {}) {
   if (nullOut != null && nullOut !== 'receive' && nullOut !== 'encode') throw new CliError('usage.bad-value', `nullOut 只能是 receive 或 encode，收到「${nullOut}」`, { hint: '缺省写成片文件' });
-  if (!ENCODERS.includes(encoder)) throw new CliError('usage.bad-value', `--encoder 只能是 ${ENCODERS.join('、')}，收到「${encoder}」`, { hint: `可选 ${ENCODERS.join('、')}（命令行默认 --mode pro → x264 High）` });
+  if (!CHUNK_ENCODER_CHOICES.includes(encoder) || encoder === 'auto') throw new CliError('usage.bad-value', `--encoder 只能是 ${CHUNK_ENCODER_CHOICES.slice(1).join('、')}，收到「${encoder}」`, { hint: '请先解析 auto 编码器' });
   if (!PIX_FMTS.includes(pixFmt)) throw new CliError('usage.bad-value', `--pix-fmt 只能是 ${PIX_FMTS.join(' 或 ')}，收到「${pixFmt}」`, { hint: 'rgba 走 FFmpeg swscale；yuv420p 由 GPU 直接输出 BT.709 限范围平面字节' });
   if (gop != null && !(Number.isInteger(gop) && gop >= 1)) throw new CliError('usage.bad-value', `--gop 要是 ≥ 1 的整数，收到「${gop}」`, { hint: '切片拼接时各段统一的关键帧间隔（-g），见 tools/offscreen/farm.mjs' });
   if (timescale != null && !(Number.isInteger(timescale) && timescale >= 1)) throw new CliError('usage.bad-value', `--timescale 要是 ≥ 1 的整数，收到「${timescale}」`, { hint: '切片拼接时各段统一的 MP4 视频轨时间基（-video_track_timescale），见 tools/offscreen/farm.mjs' });
   if (stitchable && encoder !== 'x264') throw new CliError('usage.bad-value', `--stitchable 只支持 x264 编码器，收到「${encoder}」`, { hint: '跨系统切片协议锁定 x264 High 参数，请改用 --encoder x264' });
-  const video = encoder === 'nvenc'
-    ? [...(nvencLossless ? nvencLosslessArgs() : nvencArgs({ cq })), '-bsf:v', H264_BT709_METADATA_BSF]
-    : encoder === 'amf'
-      ? [...amfArgs({ qp }), '-bsf:v', H264_BT709_METADATA_BSF]
-      : [...x264Args({ crf, preset }), '-profile:v', H264_PROFILE];
-  if (stitchable && encoder === 'x264') {
+  let video;
+  switch (encoder) {
+    case 'nvenc': video = nvencLossless ? nvencLosslessArgs() : nvencArgs({ cq }); break;
+    case 'amf': video = amfArgs({ qp }); break;
+    case 'vaapi': video = ['-c:v', 'h264_vaapi', ...VAAPI_OPTIONS]; break;
+    case 'videotoolbox': video = ['-c:v', 'h264_videotoolbox', ...VIDEOTOOLBOX_OPTIONS]; break;
+    case 'x264': video = [...x264Args({ crf, preset }), '-profile:v', H264_PROFILE]; break;
+  }
+  if (encoder !== 'x264') video.push('-bsf:v', H264_BT709_METADATA_BSF);
+  if (shardFrames != null) {
+    if (!Number.isSafeInteger(shardFrames) || shardFrames < 1 || shardFrames > 0x7fffffff || stitchable || nullOut || pixFmt !== 'yuv420p') {
+      throw new CliError('usage.bad-value', 'MP4 分段需要正整数帧数、yuv420p 输入，不能与 stitchable 或 nullOut 混用');
+    }
+    timescale = chunkTimescale(fps, timescale ?? undefined);
+    const keyint = String(Math.max(2, shardFrames));
+    video.push('-g', keyint, '-keyint_min', keyint, '-bf', '0');
+  } else if (stitchable) {
     const keyint = String(gop ?? 240);
     const lockedLevel = selectStitchableH264Level({ width, height, fps, level });
     video.push('-level:v', lockedLevel, '-g', keyint, '-keyint_min', keyint,
@@ -327,11 +381,42 @@ export function encoderArgs({ width, height, fps, out, crf = 14, preset = 'mediu
     video.push('-g', String(gop));
   }
   const mux = timescale != null && !nullOut ? ['-video_track_timescale', String(timescale)] : [];
+  if (shardFrames != null) mux.push('-movie_timescale', String(timescale), '-movflags', '+faststart', '-f', 'mp4');
   const input = pixFmt === 'yuv420p'
-    ? ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', ...TAGS, '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', YUV_SETPARAMS]
+    ? ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', ...TAGS, '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', COLOR.yuv420]
     : ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-framerate', String(fps), '-i', '-', '-vf', COLOR.png];
   if (nullOut === 'receive') return [...input, '-f', 'null', '-'];
+  if (encoder === 'vaapi') {
+    input.unshift(...VAAPI_DEVICE);
+    input[input.length - 1] += `,${VAAPI_UPLOAD}`;
+  }
   return [...input, ...video, ...TAGS, ...mux, ...(nullOut ? ['-f', 'null', '-'] : [out])];
+}
+
+const runProbe = promisify(execFile);
+
+export async function verifyMp4Chunk(file, { width, height, fps, timescale = chunkTimescale(fps), shardFrames, signal }) {
+  const boxes = topLevelBoxes(file).map(box => box.type);
+  if (boxes.indexOf('moov') < 0 || boxes.indexOf('mdat') <= boxes.indexOf('moov')) {
+    throw new Error('MP4 分段缺少前置 moov 或 mdat');
+  }
+  const { stdout, stderr } = await runProbe(FFPROBE(), [
+    '-v', 'error', '-count_frames', '-show_entries',
+    'stream=codec_name,pix_fmt,width,height,avg_frame_rate,time_base,has_b_frames,start_time,nb_read_frames:packet=pts,dts,flags',
+    '-of', 'json=compact=1', file,
+  ], { signal, maxBuffer: 16 * 1024 * 1024 });
+  if (stderr.trim()) throw new Error(`ffprobe 解码失败：${stderr.trim().slice(-500)}`);
+  const { streams, packets } = JSON.parse(stdout);
+  const video = streams?.[0];
+  if (streams?.length !== 1 || video.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p' || video.has_b_frames !== 0 ||
+      video.width !== width || video.height !== height || video.avg_frame_rate !== `${fps}/1` || video.time_base !== `1/${timescale}` ||
+      !(Math.abs(Number(video.start_time)) <= 0.001) || Number(video.nb_read_frames) !== shardFrames) {
+    throw new Error(`MP4 分段参数或帧数不符合请求：${JSON.stringify(video)}`);
+  }
+  if (packets?.length !== shardFrames || !packets[0].flags?.includes('K') ||
+      packets.some((packet, index) => packet.pts !== packet.dts || packet.pts !== index * (timescale / fps))) {
+    throw new Error('MP4 分段首帧不是关键帧，或 PTS/DTS 不连续、不同步');
+  }
 }
 
 const describe = r => (r.error ? `没能启动（${r.error.code ?? r.error.message}）` : r.signal ? `被信号 ${r.signal} 结束` : `退出码 ${r.code}`);
@@ -358,7 +443,9 @@ export function withStitchableEncoding(render) {
 }
 
 export function startEncoder(opts) {
-  const { out } = opts;
+  const { out, signal } = opts;
+  const abortError = () => signal?.reason?.name === 'AbortError' ? signal.reason : new DOMException('FFmpeg 编码已中止', 'AbortError');
+  if (signal?.aborted) throw abortError();
   const bin = FFMPEG();
   const stitchable = opts.stitchable ?? shardEncoding.getStore();
   const args = ['-y', '-loglevel', 'error', ...encoderArgs({ ...opts, stitchable })];
@@ -369,16 +456,33 @@ export function startEncoder(opts) {
   let tail = '';
   ff.stderr.setEncoding('utf8');
   ff.stderr.on('data', d => { tail = (tail + d).slice(-2000); });
-  const exited = new Promise(r => { ff.once('close', (code, signal) => r({ code, signal })); ff.once('error', error => r({ error })); });
-  ff.stdin.on('error', () => {});   // 中途退出时的 EPIPE：由 exited 报告
+  let childError;
+  ff.on('error', error => { childError = error; });
+  const closed = new Promise(resolve => {
+    ff.once('close', (code, signal) => resolve({ code, signal, error: childError }));
+  });
+  ff.stdin.on('error', () => {});
   const removeOut = () => { if (!out) return; try { fs.rmSync(out, { force: true }); } catch { /* 删不掉也不掩盖原来的错误 */ } };
+  let aborting;
+  const abort = () => {
+    if (!aborting) {
+      ff.stdin.destroy();
+      ff.kill('SIGKILL');
+      aborting = closed.then(removeOut);
+    }
+    return aborting;
+  };
+  signal?.addEventListener('abort', abort, { once: true });
+  closed.then(() => signal?.removeEventListener('abort', abort));
   const failure = async () => {
-    const r = await exited;
+    const r = await closed;
     removeOut();
-    if (r.error) return noFfmpeg(bin, r.error);
+    if (aborting || signal?.aborted || r.error?.code === 'ABORT_ERR' || r.error?.name === 'AbortError') return abortError();
+    if (r.error && !ff.pid) return noFfmpeg(bin, r.error);
     const detail = ffmpegFailureLines(tail).join('；');
-    return new CliError('failure.ffmpeg', `FFmpeg 编码 ${out ?? '（不落盘计时）'} 时${describe(r)}${detail ? `：${detail}` : ''}`, {
-      hint: '运行 ffmpeg -version 确认可用（要带 libx264）；常见原因还有磁盘满、输出目录不可写',
+    const codec = ffmpegEncoderName(opts.encoder ?? 'x264');
+    return new CliError('failure.ffmpeg', `FFmpeg ${codec} 编码 ${out ?? '（不落盘计时）'} 时${describe(r)}${detail ? `：${detail}` : ''}`, {
+      hint: `检查 FFmpeg 是否支持 ${codec}、硬件驱动与设备权限、磁盘空间及输出目录权限`,
     });
   };
   const gone = () => ff.exitCode !== null || ff.signalCode !== null || ff.stdin.destroyed || !ff.stdin.writable;
@@ -388,21 +492,16 @@ export function startEncoder(opts) {
       if (gone()) throw await failure();
       if (ff.stdin.write(buf)) return;
       let onDrain;
-      const why = await Promise.race([new Promise(r => { onDrain = () => r('drain'); ff.stdin.once('drain', onDrain); }), exited.then(() => 'exit')]);
+      const why = await Promise.race([new Promise(r => { onDrain = () => r('drain'); ff.stdin.once('drain', onDrain); }), closed.then(() => 'exit')]);
       ff.stdin.off('drain', onDrain);
       if (why === 'exit') throw await failure();
     },
     async finish() {
-      ff.stdin.end();
-      const r = await exited;
-      if (r.error || r.code !== 0) throw await failure();
+      if (!aborting) ff.stdin.end();
+      const result = await closed;
+      if (aborting || signal?.aborted || result.error || result.code !== 0) throw await failure();
     },
-    async abort() {
-      try { ff.stdin.destroy(); } catch { /* 已关 */ }
-      try { ff.kill('SIGKILL'); } catch { /* 已退出 */ }
-      await exited;
-      removeOut();
-    },
+    abort,
   };
 }
 
