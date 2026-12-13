@@ -4,7 +4,7 @@
 
 - 每个合入 main 的改动写一条：写清改了什么，以及对作品或 agent 有什么影响。只写已经合入的改动，不写计划。**不直接改本文件**，而是在 [changelog.d/](changelog.d/README.md) 新建一个 `<名字>.<分类>.md` 片段，避免并行 PR 都改同一处而冲突；发版时 `node tests/ci/changelog.mjs collect` 把片段并进下面的 [Unreleased]。
 - 会改变《北冥》画面或混音的改动，条目里写明改了哪些镜头、是否只在 4K 生效；接口不兼容的改动在条目开头标「不兼容」。
-- 发布时，先跑 `node tests/ci/changelog.mjs collect`，再把 [Unreleased] 的条目移到新的 `## [X.Y.Z] - YYYY-MM-DD` 下，同步 `package.json` 的 version，提交后打 `vX.Y.Z` 标签。`.github/workflows/release.yml` 会先跑整套 CI，再用本文件的对应段落建一个草稿 Release，人工核对后再发布。步骤见 [tests/ci/README.md](tests/ci/README.md#发布)。
+- 发布由维护者手动触发 `.github/workflows/release.yml`：它跑整套 CI，用 `node tests/ci/changelog.mjs collect` 并入片段、`cut <版本>` 把 [Unreleased] 挪到新版本标题下，再用本文件的对应段落作 Release 说明。步骤见 [docs/RELEASING.md](docs/RELEASING.md)。
 - 校验：`node tests/ci/changelog.mjs check`（一并校验 changelog.d/ 的片段），它也是 `node tools/check-all.mjs`（`npm run check`）的一步。
 
 ## [Unreleased]

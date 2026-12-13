@@ -1,4 +1,4 @@
-# 北冥仓库 · 持续集成：每个 PR、每次推 main 都跑；release.yml 打标签发布前整套复用（workflow_call）。
+# 北冥仓库 · 持续集成：每个 PR、每次推 main 都跑；release.yml 发版前整套复用（workflow_call）。
 #   filter         轻量路径分类（仅直接 pull_request 计算三点差异）：纯文档（含 AGENTS.md / README.md / changelog.d/*.md）/ 作品站 PR 跳过 unit-node24 / render / env-smoke-matrix / windows-paths-matrix（docs_or_site_only=true, run_render=false），
 #                  纯 Node 非渲染后端逻辑 PR（core/jobs/、tests/chaos/、tests/invariants/ 等，零触及 engine/beiming/packages/基线/工作流/构建配置）跳过 10 路 render 矩阵（docs_or_site_only=false, run_render=false），仍完整保留 check / unit-matrix / unit-node24 / 对应 windows-paths 分片（core/api/ 承载 FFmpeg 媒体链路，不在此列：改它必跑含 FFmpeg 的 render (tests-rest)），
 #                  仅触及非跨平台文档/许可/作品站静态资源/样式元数据/案例说明的 PR 跳过 windows-paths-matrix（run_windows=false），
@@ -47,7 +47,7 @@
 #                  tests-rest-a（film + offscreen + style，浅克隆，留在免费托管）、tests-rest-b（--skip 前面各片与 unit-node24 纯单测域并集，保留 fetch-depth: 0，新增的域自动落进此片，留在免费托管）、tests-audio-a / tests-audio-b（audio:python 按 splitAudioPy 均衡二分，tests-audio-a 捎带 audio:node，含 cc 的 test_cli_signal_state.py 锁定在托管 tests-audio-b）、tests-beiming-api。
 #                  运行器由 filter.outputs.use_isolated_render 决定：默认 GitHub 托管 ubuntu-24.04（apt 缓存 + --with-deps 装浏览器系统依赖），
 #                  路由到自托管隔离容器时无 sudo、不写 /etc/apt：系统共享库由不可变镜像预装，只用 playwright-core 装 headless shell。
-#   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render，release.yml 取接触印与静帧）沿用拆分前，
+#   smoke-render   汇总 unit-node24 与 render 各路：都通过才绿。检查名与产物名（smoke-render）沿用拆分前，
 #                  分支保护只需要选它，不会漏掉任何一路。
 #   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
@@ -75,12 +75,12 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: 要检查的提交、分支或标签（release.yml 传入标签）
+        description: 要检查的提交、分支或标签（release.yml 传入 main）
         type: string
         required: false
         default: ''
       stills-size:
-        description: 《北冥》与 lab 静帧的尺寸（release.yml 传 1920x1040 作发布附件）
+        description: 《北冥》与 lab 静帧的尺寸
         type: string
         required: false
         default: '384x208'

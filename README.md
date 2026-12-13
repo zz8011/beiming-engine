@@ -228,7 +228,7 @@ npm run comp:scan                                # 扫描凭据、本机路径�
 npm run changelog:check                          # 校验 changelog.d/ 片段（不直接改 CHANGELOG.md）
 ```
 
-每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染模版冒烟、三平台环境自检及 PowerShell/中文路径检查）；推送 `v*` 标签触发 `.github/workflows/release.yml` 生成草稿 Release。
+每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染模版冒烟、三平台环境自检及 PowerShell/中文路径检查）；发版由维护者在 Actions 里手动触发 `.github/workflows/release.yml`（默认只演练），步骤见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 权利与许可
 

@@ -1,0 +1,1 @@
+- 北冥可以作为 npm 包装到任意目录里给 agent 工具用了（第一版是预发布 1.0.0-alpha.1，还没有正式发布）：装好后能用的是 `beiming doctor`（体检本机缺什么）、`beiming capabilities`（能做什么、不能做什么）、`beiming mcp connect`（让 agent 经八个工具试渲和出片）和 `beiming mcp setup`（把这条连接登记到 Claude、Codex、Cursor、Gemini）。新建作品、按四条路线出片这些命令仍要在北冥仓库里用；在装好的包里敲它们会直接提示去仓库里用，不会把作品写进包的安装目录（那里升级或重装时会被整个删掉）。包里只带这几条命令真正用到的文件，从原来的 1648 个文件、约 10 MB 减到 152 个文件、约 0.66 MB。

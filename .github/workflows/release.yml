@@ -1,152 +1,161 @@
-# 北冥仓库 · 发布：推 v* 标签 → 核对标签（语义化版本、在 main 上、与 package.json 一致、CHANGELOG.md 有对应段落）
-# → 整套 CI（复用 ci.yml，《北冥》与 lab 静帧按 1920x1040 出）→ 用 CHANGELOG 段落建草稿 Release，附 CI 接触印与静帧。
-# 草稿要人工在网页上核对后点「发布」：发布是公开、不可撤回的动作，由维护者确认，不在流水线里自动完成。
-# 不上传大文件：成片、4K 母版、素材包按 D10 另行上传（Release 资产或对象存储），这里只附接触印（几百 KB）与静帧压缩包（几 MB）。
-# 静帧是 CI 上软件渲染（SwiftShader）的结果，只证明这个提交能出片，画质以 GPU 工作站的成片为准。
-# 重新生成某个标签的草稿：Actions → release → Run workflow，填标签。已经发布的 Release 只提示、不改。
-# 发布步骤（改版本号、写更新日志、打标签）见 tests/ci/README.md「发布」。
+# 北冥仓库 · 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选「升哪一档」和「只演练」（默认演练）。
+# ci：整套 CI 复用 ci.yml，在 main 当前提交上跑（发版提交只改版本号与更新日志）。
+# release：升版本号（同步插件清单与技能、并入更新日志片段、把 [Unreleased] 挪到新版本下）→ 版本相关检查 → 打包 → 打包冒烟（装进空目录、经 mcp connect 真出片）
+# →（不是演练时）推发版提交到 main → 临时去掉 private、npm publish --provenance（预发布用 next 标签，正式版用 latest）→ 打标签 → 建 Release 附更新说明。
+# 演练走到发包前一步为止：提交只留在这台运行器上，不推送；把将要发布的文件清单和体积写进运行摘要。
+# 令牌只从仓库密钥 NPM_TOKEN 读，不打印。维护者说明（第一次发版前要准备什么、发错了怎么撤）见 docs/RELEASING.md。
 name: release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
-      tag:
-        description: 已存在的标签，例如 v2.0.0
-        type: string
-        required: true
+      bump:
+        description: 升哪一档（current = 发 package.json 里现在的版本，不升）
+        type: choice
+        options: [prerelease, patch, minor, major, current]
+        default: prerelease
+      dry_run:
+        description: 只演练（不推送、不发包、不打标签、不建 Release）
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  notes:
-    name: 核对标签与更新日志
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-      - name: 核对标签，生成 Release 说明
-        id: meta
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error title=标签格式::$TAG 不是 vX.Y.Z 或 vX.Y.Z-预发布号（语义化版本）"
-            exit 2
-          fi
-          if ! commit=$(git rev-list -n 1 "refs/tags/$TAG" 2>/dev/null); then
-            echo "::error title=标签不存在::仓库里没有标签 $TAG"
-            exit 2
-          fi
-          if ! git merge-base --is-ancestor "$commit" origin/main; then
-            echo "::error title=标签不在 main 上::$TAG 指向 $commit，它不在 main 的历史里；只从 main 发布"
-            exit 4
-          fi
-          footer=()
-          if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
-          frags=$(node tests/ci/changelog.mjs check --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).fragments ?? 0))')
-          if [ "$frags" != "0" ]; then
-            echo "::error title=还有没并入的更新日志片段::changelog.d/ 里还有 $frags 个片段；先跑 node tests/ci/changelog.mjs collect 并进 CHANGELOG.md、移到新版本标题下并提交，再打标签"
-            exit 4
-          fi
-          node tests/ci/changelog.mjs notes "$TAG" --package package.json "${footer[@]}" --out out/release/notes.md
-          {
-            echo "tag=$TAG"
-            if [[ "$TAG" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi
-          } >> "$GITHUB_OUTPUT"
-          { echo "### Release 说明预览（$TAG）"; echo; cat out/release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-notes
-          path: out/release/notes.md
-          if-no-files-found: error
-          retention-days: 30
-
   ci:
     name: ci
-    needs: notes
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ inputs.tag || github.ref }}
-      stills-size: 1920x1040
+      ref: main
 
-  publish:
-    name: 建草稿 Release
-    needs: [notes, ci]
+  release:
+    name: 发版（${{ inputs.bump }}，${{ inputs.dry_run && '演练' || '正式' }}）
+    needs: ci
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
-      contents: write
+      contents: write   # 推发版提交、打标签、建 Release
+      id-token: write   # npm publish --provenance 的来源证明
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: 只从 main 发
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error title=只从 main 发::现在选的是 $GITHUB_REF；在 Run workflow 里把分支选成 main"
+          exit 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: release-notes
-          path: release
-      - name: 取 CI 冒烟产物（接触印与静帧）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          name: smoke-render
-          path: smoke
-      - name: 整理附件
-        env:
-          TAG: ${{ needs.notes.outputs.tag }}
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: 装依赖、ffmpeg 与软件 Vulkan（出片冒烟用）
         run: |
           set -euo pipefail
-          mkdir -p assets
-          sheet=$(find smoke -name contact.jpg -size -5M | head -n 1 || true)
-          if [ -n "$sheet" ]; then cp "$sheet" "assets/contact-$TAG.jpg"; fi
-          stills=$(find smoke -path '*/smoke/beiming/*.jpg' -o -path '*/smoke/lab/*.jpg' | sort)
-          if [ -n "$stills" ]; then
-            printf '%s\n' "$stills" | zip -q -j "assets/stills-$TAG.zip" -@
+          npm ci --ignore-scripts
+          sudo apt-get update -q
+          sudo apt-get install -y -q ffmpeg mesa-vulkan-drivers
+      - name: 升版本号，并入更新日志，提交到本机
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP" != "current" ]; then npm version "$BUMP" --preid alpha --no-git-tag-version >/dev/null; fi
+          version=$(node -p 'require("./package.json").version')
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "::error title=版本已发过::标签 v$version 已经存在；换一档再发"
+            exit 4
           fi
-          ls -l assets
-          if [ -z "$(ls -A assets)" ]; then
-            echo "::error title=没有附件::CI 冒烟产物里找不到接触印和静帧（看 ci / smoke-render 的日志）"
-            exit 1
+          node tools/sync-agent-versions.mjs --write
+          node tests/ci/changelog.mjs collect
+          node tests/ci/changelog.mjs cut "$version"
+          node tools/pack-files.mjs
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -u
+          git commit -q -m "发布 v$version"
+          if [[ "$version" == *-* ]]; then dist=next; else dist=latest; fi
+          { echo "version=$version"; echo "dist=$dist"; } >> "$GITHUB_OUTPUT"
+          echo "### 要发的版本：v$version（npm 标签 $dist）" >> "$GITHUB_STEP_SUMMARY"
+      - name: 版本相关检查（整套 CI 已由 ci 在 main 上跑过）
+        run: |
+          set -euo pipefail
+          node tools/repo-check.mjs
+          node beiming/kernel/guard.mjs
+          node tests/ci/changelog.mjs check
+          node tools/sync-agent-versions.mjs --check
+          node tools/pack-files.mjs --check
+      - name: 生成这一版的更新说明
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          footer=()
+          if [ -f docs/rights/RELEASE-FOOTER.md ]; then footer=(--footer docs/rights/RELEASE-FOOTER.md); fi
+          node tests/ci/changelog.mjs notes "v$VERSION" --package package.json "${footer[@]}" --out out/release/notes.md
+          { echo; echo "#### 更新说明"; echo; cat out/release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: 打包，列出将要发布的文件与体积
+        run: |
+          set -euo pipefail
+          mkdir -p out/release
+          npm pack --json --ignore-scripts --pack-destination out/release > out/release/pack.json
+          node -e '
+            const [m] = JSON.parse(require("fs").readFileSync("out/release/pack.json", "utf8"));
+            const lines = [`#### 发行包 ${m.filename}`, "", `${m.entryCount} 个文件，压缩后 ${m.size} 字节，解开 ${m.unpackedSize} 字节`, "", "```", ...m.files.map(f => `${String(f.size).padStart(9)}  ${f.path}`), "```"];
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            console.log(lines.join("\n"));'
+      - name: 打包冒烟（装进空目录，体检、能力清单、装包拒绝、经 mcp connect 真出片）
+        run: |
+          set -euo pipefail
+          code=0
+          node tools/smoke-packed-packages.mjs --install || code=$?
+          if [ "$code" = 3 ]; then
+            echo "::error title=出片冒烟被跳过::这台运行器没有可用的 WebGPU 或 ffmpeg，出片几步跳过了；跳过不算通过，不发布"
+            exit 3
           fi
-      - name: 建或更新草稿
+          exit "$code"
+      - name: 演练到此为止
+        if: inputs.dry_run
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "演练完成：没有推送、没有发包、没有打标签、没有建 Release。正式发 v$VERSION 时把「只演练」取消勾选再跑一次。" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 推发版提交到 main
+        if: ${{ !inputs.dry_run }}
+        run: git push origin HEAD:main
+      - name: 发到 npm
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST: ${{ steps.version.outputs.dist }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then echo "::error title=缺令牌::仓库密钥里没有 NPM_TOKEN（见 docs/RELEASING.md）"; exit 3; fi
+          # 仓库里保留 private: true 防止在本机误发；只在这台运行器上临时去掉
+          npm pkg delete private
+          npm publish --provenance --access public --tag "$DIST" --ignore-scripts
+          git checkout -- package.json
+      - name: 打标签，建 Release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.notes.outputs.tag }}
-          PRERELEASE: ${{ needs.notes.outputs.prerelease }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DIST: ${{ steps.version.outputs.dist }}
         run: |
           set -euo pipefail
-          repo="$GITHUB_REPOSITORY"
-          if draft=$(gh release view "$TAG" --repo "$repo" --json isDraft -q .isDraft 2>/dev/null); then
-            if [ "$draft" != "true" ]; then
-              echo "::notice title=已发布::$TAG 的 Release 已经发布，不改动；要改说明请在网页上编辑"
-              exit 0
-            fi
-            gh release edit "$TAG" --repo "$repo" --notes-file release/notes.md
-          else
-            args=(--repo "$repo" --draft --verify-tag --title "北冥引擎 $TAG" --notes-file release/notes.md)
-            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
-            gh release create "$TAG" "${args[@]}"
-          fi
-          gh release upload "$TAG" assets/* --repo "$repo" --clobber
-          {
-            echo "### 草稿 Release：$TAG"
-            echo
-            echo "在 https://github.com/$repo/releases 核对说明与附件后点「发布」。"
-            echo "附件：CI 接触印与《北冥》、lab 静帧（软件渲染，只证明这个提交能出片，画质以工作站成片为准）。"
-          } >> "$GITHUB_STEP_SUMMARY"
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "北冥引擎 v$VERSION" --notes-file out/release/notes.md)
+          if [ "$DIST" = next ]; then args+=(--prerelease); fi
+          gh release create "v$VERSION" "${args[@]}"
+          echo "已发布 v$VERSION：npm 标签 $DIST，Release https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" >> "$GITHUB_STEP_SUMMARY"

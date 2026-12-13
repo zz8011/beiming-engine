@@ -228,7 +228,7 @@ npm run comp:scan                                # scan for secrets, local paths
 npm run changelog:check                          # validate changelog.d/ fragments (do not edit CHANGELOG.md directly)
 ```
 
-Every PR runs `.github/workflows/ci.yml` (unit/render tests, repo conventions, GPU-free software smoke renders, Linux/macOS/Windows env self-checks, PowerShell and CJK path checks); pushing a `v*` tag triggers `.github/workflows/release.yml` to draft a GitHub Release.
+Every PR runs `.github/workflows/ci.yml` (unit/render tests, repo conventions, GPU-free software smoke renders, Linux/macOS/Windows env self-checks, PowerShell and CJK path checks); releases are cut by a maintainer running `.github/workflows/release.yml` by hand from Actions (dry run by default); see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Rights & Licences
 
