@@ -98,6 +98,9 @@ export function nextSteps(failed) {
   return [...uniq(system), ...(setup ? ['beiming setup'] : []), ...uniq(other)];
 }
 
+/** 修完之后重跑体检的命令：带着这次查的路线。 */
+const rerun = routes => `beiming doctor${routes.length ? ` --route ${routes.join(',')}` : ''}`;
+
 function human({ checks, summary, failedRequired }, routes) {
   const tag = { pass: 'OK  ', fail: 'FAIL', warn: 'WARN', info: 'INFO', skip: 'SKIP' };
   const head = `北冥仓库 · 环境自检  ${PLATFORM_NAME[process.platform] || process.platform} ${os.arch()} · Node ${process.versions.node} · ${routes.length ? `路线 ${routes.join('、')}` : '通用项'}`;
@@ -108,7 +111,7 @@ function human({ checks, summary, failedRequired }, routes) {
     if (c.fix && c.status !== 'pass') lines.push(`        修复：${c.fix}`);
   }
   lines.push('');
-  const again = `beiming doctor${routes.length ? ` -- --route ${routes.join(',')}` : ''}`;
+  const again = rerun(routes);
   if (failedRequired.length) {
     lines.push(`结论：${failedRequired.length} 项必需检查不合格（exit 3）：${failedRequired.map(c => c.id).join('、')}。`, '按顺序执行：');
     nextSteps(failedRequired).forEach((x, i) => lines.push(`  ${i + 1}. ${x}`));
@@ -142,7 +145,7 @@ if (isMain(import.meta.url)) {
       const exitCode = r.failedRequired.length ? EXIT.ENV : EXIT.OK;
       return {
         exitCode, outputs,
-        error: exitCode ? { code: 'env-check-failed', message: `${r.failedRequired.length} 项必需检查不合格：${r.failedRequired.map(c => c.id).join('、')}`, hint: `按顺序执行：${nextSteps(r.failedRequired).join('；然后 ')}；最后重跑 beiming doctor` } : null,
+        error: exitCode ? { code: 'env-check-failed', message: `${r.failedRequired.length} 项必需检查不合格：${r.failedRequired.map(c => c.id).join('、')}`, hint: `按顺序执行：${nextSteps(r.failedRequired).join('；然后 ')}；最后重跑 ${rerun(routes)}` } : null,
         nextSteps: exitCode ? nextSteps(r.failedRequired) : [],
         warnings: r.checks.filter(c => c.status === 'warn').map(c => `${c.id}：${c.found}${c.fix ? `（${c.fix}）` : ''}`),
         ...report,

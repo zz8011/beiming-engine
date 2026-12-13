@@ -106,8 +106,9 @@ async function dispatchRemoteHttp(apiUrl, apiToken, baseTimeoutMs, name, args, p
   if (name === 'index') {
     if (args.op === 'router') return req('GET', '/v1/capabilities?view=router');
     if (args.op === 'get' || (args.id && !args.q && !args.query)) {
+      if (typeof args.id !== 'string' || !args.id) throw invalid('条目 ID；index 的 get 必须提供 id（先用 search 查，取命中的 id）', '/arguments/id', args.id ?? null);
       const qs = Array.isArray(args.sections) ? `?sections=${enc(args.sections.join(','))}` : '';
-      return req('GET', `/v1/index/item/${enc(args.id ?? '')}${qs}`);
+      return req('GET', `/v1/index/item/${enc(args.id)}${qs}`);
     }
     return req('POST', '/v1/index/search', args);
   }
@@ -116,8 +117,12 @@ async function dispatchRemoteHttp(apiUrl, apiToken, baseTimeoutMs, name, args, p
     if ((args.op === 'read' || args.op === 'explain' || args.view) && filmId) return req('GET', `/v1/films/${enc(filmId)}?view=${enc(args.view ?? (args.op === 'explain' ? 'explain' : 'film'))}`);
     return req('POST', '/v1/films', args);
   }
-  if (name === 'probe') return req('POST', `/v1/films/${enc(filmId ?? '')}/probe`, args);
-  if (name === 'run') return req('POST', `/v1/films/${enc(filmId ?? '')}/run`, args);
+  // probe / run / diff 都是对一部已打开的影片动手：缺 filmId 在这里就拒，不拼出 /v1/films//probe 这类空 ID 路由
+  // （那样服务端只会回「未知路由」，看不出缺的是什么）。两份运行记录直接比较的 diff 不需要影片。
+  const needsFilm = name === 'probe' || name === 'run' || (name === 'diff' && !(args.runA && args.runB));
+  if (needsFilm && filmId === undefined) throw invalid(`合法影片 ID；${name} 必须提供 filmId（先用 compile 打开影片，取返回的 filmId）`, '/arguments/filmId', args.filmId ?? null);
+  if (name === 'probe') return req('POST', `/v1/films/${enc(filmId)}/probe`, args);
+  if (name === 'run') return req('POST', `/v1/films/${enc(filmId)}/run`, args);
   if (name === 'inspect') {
     // 远程 inspect 仅支持影片级路由，缺合法 filmId 时在客户端 Fail-Closed。
     if (filmId === undefined) throw invalid('合法影片 ID（/^[A-Za-z0-9_-]{1,64}$/）；远程 inspect 必须提供 filmId', '/arguments/filmId', args.filmId ?? null);
@@ -126,9 +131,12 @@ async function dispatchRemoteHttp(apiUrl, apiToken, baseTimeoutMs, name, args, p
   }
   if (name === 'diff') {
     if (args.op === 'compare' || (args.runA && args.runB)) return req('POST', `/v1/films/${enc(filmId ?? 'compare')}/diff`, args);
-    return req('PUT', `/v1/films/${enc(filmId ?? '')}/film`, { ...args, actor: principal.actor });
+    return req('PUT', `/v1/films/${enc(filmId)}/film`, { ...args, actor: principal.actor });
   }
-  if (name === 'job') return req(args.op === 'cancel' ? 'DELETE' : 'GET', `/v1/jobs/${enc(args.jobId ?? '')}`);
+  if (name === 'job') {
+    if (typeof args.jobId !== 'string' || !args.jobId) throw invalid('作业 ID；job 必须提供 jobId（run 返回的 jobId）', '/arguments/jobId', args.jobId ?? null);
+    return req(args.op === 'cancel' ? 'DELETE' : 'GET', `/v1/jobs/${enc(args.jobId)}`);
+  }
   throw invalid('已知 v4 动词', '/name', name);
 }
 

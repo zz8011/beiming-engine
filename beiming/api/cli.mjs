@@ -12,7 +12,9 @@ const SHELL = { url: { type: 'string' }, token: { type: 'string' } };
 const argv = process.argv.slice(2);
 // 宽松解析只用来认子命令；issue-token 与 serve 仍按原来的严格解析走。
 const sub = parseArgs({ args: argv, strict: false, allowPositionals: true, options: { ...ADMIN, ...SHELL } }).positionals[0];
-if (sub === 'issue-token' || sub === 'serve') {
+if ((sub === 'issue-token' || sub === 'serve') && (argv.includes('--help') || argv.includes('-h'))) {
+  console.log('用法：node beiming/api/cli.mjs issue-token|serve [--data-dir 目录]');
+} else if (sub === 'issue-token' || sub === 'serve') {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: ADMIN });
   const dataDir = values['data-dir'];
   if (positionals.length === 1 && positionals[0] === 'issue-token') {

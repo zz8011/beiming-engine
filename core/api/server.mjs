@@ -146,7 +146,7 @@ export function createV4ControlPlane(opts = {}) {
   const filmDirOf = (filmId) => (dataDir ? path.join(dataDir, 'films', filmId) : null); // 作品模块与成品都在这里
   const requireFilm = async (filmId) => {
     if (films.has(filmId)) return films.get(filmId);
-    if (dataDir && /^[A-Za-z0-9_-]{1,64}$/.test(filmId)) {
+    if (dataDir && typeof filmId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(filmId)) {
       // 冷启动并发水合去重：同一影片复用 in-flight Promise，并发 PUT 共享同一个 record 与同一条 _tx 串行队列，绝不各建一份。
       if (!hydrating.has(filmId)) {
         const pending = (async () => {

@@ -342,6 +342,17 @@ test('CLI：mcp connect --data-dir 走 stdio，stdout 只承载 JSON-RPC、EOF �
   assert.equal(await runCli(['--help', '--json'], help), 0);
   assert.match(JSON.parse(help.getOut()).help, /mcp connect/);
 
+  // 直接跑内核命令行（node core/api/cli.mjs）不起 MCP：它没有渲染实现，起了会占住常驻进程，带渲染的入口再连上就出不了片
+  const directHome = path.join(path.dirname(homeDir), 'direct-home');
+  const direct = Object.assign(makeMemoryIo([frame('tools/list', 1)]), { direct: true });
+  assert.equal(await runCli(['mcp', 'connect', '--data-dir', directHome], direct), 2);
+  assert.equal(direct.getOut(), '');
+  assert.match(direct.getErr(), /beiming mcp connect/);
+  assert.equal(fsSync.existsSync(directHome), false, '被拒时不建数据目录');
+  const directHelp = Object.assign(makeMemoryIo(), { direct: true });
+  assert.equal(await runCli(['--help', '--json'], directHelp), 0);
+  assert.deepEqual(JSON.parse(directHelp.getOut()).verbs, ['compile', 'preview', 'render', 'inspect', 'diff']);
+
   const victim = path.join(path.dirname(homeDir), 'victim');
   await fs.mkdir(victim);
   await fs.symlink(victim, path.join(path.dirname(homeDir), 'link'));
@@ -437,6 +448,47 @@ test('EXP-PR117-P2-1: 远程 inspect 缺 filmId 立即 INVALID_ARGUMENT，绝不
   assert.deepEqual(seen, [], '缺 filmId 的 inspect 不得发出任何 HTTP 请求');
   await call(mcp, 4, 'inspect', { filmId: 'f_ok', target: 'out/a.mp4' });
   assert.deepEqual(seen, ['POST /v1/films/f_ok/observe'], '合法 filmId 照常转发');
+});
+
+// 进程内路径带数据目录时，缺 filmId 以前会把 undefined 拼进路径、抛成 INTERNAL_BUG。
+test('进程内带数据目录：probe / run 缺 filmId 是找不到影片，不是内部错', async (t) => {
+  const { dir } = await tmpDir(t, 'beiming-inproc-nofilm-');
+  const mcp = createV4McpServer({ dataDir: dir });
+  for (const [i, [name, args]] of [['probe', {}], ['run', { action: 'render' }]].entries()) {
+    const env = JSON.parse((await mcp.handleMessage(frame('tools/call', i + 1, { name, arguments: args }))).result.content[0].text);
+    assert.equal(env.ok, false);
+    assert.notEqual(env.error.code, 'INTERNAL_BUG', `${name} 缺 filmId 不能是内部错`);
+  }
+});
+
+// 实跑验收发现：probe {} 回的是「未知路由 POST /v1/films//probe」，diff {op:compare} 把 compare 当成了影片 ID。同类一起拦。
+test('远程 probe / run / diff / job 缺编号立即 INVALID_ARGUMENT 并说明缺什么，绝不拼出空 ID 路由', async (t) => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    req.on('data', () => {});
+    req.on('end', () => { seen.push(`${req.method} ${req.url}`); res.writeHead(404, { 'content-type': 'application/json' }); res.end('{}'); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const mcp = createV4McpServer({ apiUrl: `http://127.0.0.1:${server.address().port}`, apiToken: 'tok' });
+
+  const missingFilm = [['probe', {}], ['run', { action: 'render' }], ['diff', { op: 'compare' }], ['diff', { patch: [] }]];
+  for (const [i, [name, args]] of missingFilm.entries()) {
+    const env = refused(await call(mcp, i + 1, name, args), 'INVALID_ARGUMENT');
+    assert.match(env.error.message, /必须提供 filmId（先用 compile 打开影片/);
+    assert.equal(env.error.path, '/arguments/filmId');
+  }
+  for (const [i, args] of [{}, { op: 'cancel' }, { jobId: '' }].entries()) {
+    const env = refused(await call(mcp, 10 + i, 'job', args), 'INVALID_ARGUMENT');
+    assert.match(env.error.message, /必须提供 jobId/);
+    assert.equal(env.error.path, '/arguments/jobId');
+  }
+  assert.equal(refused(await call(mcp, 15, 'index', { op: 'get' }), 'INVALID_ARGUMENT').error.path, '/arguments/id');
+  assert.deepEqual(seen, [], '缺编号时不得发出任何 HTTP 请求');
+  await call(mcp, 20, 'probe', { filmId: 'f_ok' });
+  await call(mcp, 21, 'diff', { runA: 'r1', runB: 'r2' });
+  await call(mcp, 22, 'job', { jobId: 'j_ok' });
+  assert.deepEqual(seen, ['POST /v1/films/f_ok/probe', 'POST /v1/films/compare/diff', 'GET /v1/jobs/j_ok'], '编号齐全照常转发；两份运行记录直接比较不需要影片');
 });
 
 // 守护进程状态发生单字段接管（仅 pid 或仅 url 变化）或损坏时，旧连接断开不得误删/误减外部状态。

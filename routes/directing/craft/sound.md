@@ -187,7 +187,7 @@
 [4. 同步与远近贴合] sync_anchor + screen_scale_to_distance + editorial (couple_motion_trajectory / build_layered_ambience)
        │
        ▼
-[5. 乐效融合与调片闭环] FourStemWorkstation / HDRMixer + mixing/stream.master_chain + qa + serve.mjs (?preview=1 分轨实时调片)
+[5. 乐效融合与调片闭环] FourStemWorkstation / HDRMixer + mixing/stream.master_chain + qa
 ```
 
 | 管线阶段 | 核心工程模块与入口函数 | 解决的创作与工程问题 |
@@ -344,7 +344,7 @@ CC0 检索之外，商用音效库（rog-5090 已购 63 G：BOOM Library / Sound
 - **UCS 词表、复合场景三层拆解与世界观锁池**：`engine/audio/sfx_vocab.py` 与 `tools/fetch_sfx.py` — UCS v8.2.1 全量词表、24 类复合检索配方、六类世界观调色板 `WORLD_PALETTES`、九类复合场景三层原型 `SCENE_AMBIENCE_LAYERS`、`decompose_scene_ambience`、`search_by_world`、`classify_stem`、`plan_film_sound_pool`（CLI 支持 `--vocab`、`--cat`、`--world`、`--plan`），以及 `is_hitech_query` 上下文放行与无源机械电机污染过滤。
 - **分层拟音与全带宽物理/风格化合成**：`engine/audio/foley.py`（`composite_mechanism`、`precision_gear_turn`、`helical_thread`、`spring_coil`、`stick_slip_friction`、`shift_material`、`RoundRobinDeck`、`ActionVariationDeck`、`granular_bed`）与 `engine/audio/procedural.py`（`modal_impact` 含 `radiation='accel'`、`phisem_particles`、`aerodynamic_whoosh`、`minnaert_bubbles`、`stylized_cartoon`、`thunder_strike`、`pouring_vessel`、`bouncing_disc`、`shock_blast`）。
 - **智能时值剪辑、视觉遥测绑定、四干线人声融合、互补 EQ 与流式 SSL 母带工作台**：`engine/stage/telemetry.js`（`createAudioTelemetry`、`projectThreeActor`、`trackCanvasActor`）、`engine/audio/spotting.py`（`spot_from_kinematics`、`spot_from_video`）、`engine/audio/music_gen.py`（`plan_sections_from_film`、`build_guide_score`、`generate_cover`、`probe_endpoint`；CLI `beiming audio music`）、`engine/audio/editorial.py`（`smart_edit_clip`、`schedule_action_series`、`couple_motion_trajectory`、`build_layered_ambience`、`FourStemWorkstation` / `ThreeStemWorkstation` 含 `set_dialogue` 与 `bind_actor`）、`engine/audio/director.py`（`volume_curve`、`sculpt_stem_eq`、`carve_dialogue_pocket`、`POA_PRESETS`、`SHOT_PAN_CAP`、`WORLD_PROFILES`、`screen_scale_to_distance`、`depth_gain_db`、`resolve_screen_ratio_curve`、`hitech_laser_trace`、`hitech_micro_beep`、`subtle_precision_cue`、`carve_negative_space`、`HDRMixer`）以及 `engine/audio/mixing.py` 与 `engine/audio/stream.py`（`bus_glue_compress`、`master_chain`，含 10 分钟 `< 1.0 GB` 跨块保状态流式母带）。
-- **质量门、前置快败、拍点核对与实时带声预览**：`engine/audio/qa.py`（含 `audio.loudness`、`audio.truepeak`、`audio.mono`、`audio.balance`、`audio.bands`、`audio.masking` 双向乐效平衡守卫 `music_dominance` / `music_buried`、对白清晰度硬门 `audio.dialogue`，并由 `engine/render/build.mjs` 在 `mix` 阶段自动跑前置快败拦截写出 `audio/qa.json`）、`engine/audio/cuecheck.py`、`engine/render/events.mjs`（`--telemetry` 逐帧运动与角色遥测采集）、`engine/render/serve.mjs`（`?preview=1` WebAudio 声卡相位锁定分轨 Mute/Solo 与一键重混调片栏）。
+- **质量门、前置快败与拍点核对**：`engine/audio/qa.py`（含 `audio.loudness`、`audio.truepeak`、`audio.mono`、`audio.balance`、`audio.bands`、`audio.masking` 双向乐效平衡守卫 `music_dominance` / `music_buried`、对白清晰度硬门 `audio.dialogue`，并由 `engine/render/build.mjs` 在 `mix` 阶段自动跑前置快败拦截写出 `audio/qa.json`）、`engine/audio/cuecheck.py`、`engine/render/events.mjs`（`--telemetry` 逐帧运动与角色遥测采集）。
 
 ### 8.2 规划中的工程增强（只读占位卡）
 - **混音事件溯源台账（Cue Ledger）**（占位卡：混音事件溯源台账，只读过，尚未接入渲染）：目前定位“第 1.25 秒左声道是谁响”仍需在作品脚本里按分轨逐一核对；后续可在 `foley.place_anchored` 与 `HDRMixer.add_cue` 中输出 `<run>/sound/ledger.json`（记录每个事件的起止毫秒、源文件名、切片区间、`raw_pk`、增益 $G$ 与 `pan`），实现按时间码一键反查。
