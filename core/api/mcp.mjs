@@ -1,29 +1,14 @@
 // 北冥引擎 · 零依赖 stdio JSON-RPC 2.0 MCP。
-// 保留既有 5 动词兼容入口 createMcpServer，并新增单源 8 正交动词 v4 控制面入口 createV4McpServer。
+// 单源 8 正交动词控制面入口 createV4McpServer；对外只经 mcp connect（mcp-connect.mjs）启动。
 // SPDX-License-Identifier: MIT
 import { StringDecoder } from 'node:string_decoder';
-import { compile, preview, render, inspect, diff } from './verbs.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
 import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, invalid, newRunId, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
 import { CONTRACT_VERB_NAMES, buildToolDefinitions, resolveRetiredRoute } from './contract.mjs';
 import { createV4ControlPlane } from './server.mjs';
 import { isAutomatedActor, normalizePrincipal } from './server-helpers.mjs';
-import { resolveSandboxPath, sanitizeTransportCall, wireValue } from './transport.mjs';
+import { resolveSandboxPath, wireValue } from './transport.mjs';
 
-const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const json = { description: 'JSON 对象或受控沙箱内路径' };
-const spec = { type: 'object', description: 'FilmIR v1 或已编译 plan' };
-// 与 transport 白名单同步声明 render 的可选 PCM 覆盖字段。
-const audio = { type: 'object', description: '可选 PCM 音频覆盖：等长 left/right 采样数组与 sampleRate，对应 render 的 audio 选项' };
-const TOOLS = Object.freeze([
-  { name: 'compile', description: '校验 FilmIR，展开确定性计划并返回内容哈希锁', inputSchema: schema({ spec, plan: spec }) },
-  { name: 'preview', description: '通过本地作业执行器抽帧，返回帧摘要、空间框与曝光元数据', inputSchema: schema({ spec, plan: spec, frames: { type: 'integer', minimum: 1 }, scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, includePixels: { type: 'boolean' } }) },
-  { name: 'render', description: '零中间帧落盘渲染，并自动返回 inspect 报告', inputSchema: schema({ spec, plan: spec, delivery: { type: 'object' }, audio, out: { type: 'string' }, includePixels: { type: 'boolean' } }) },
-  { name: 'inspect', description: '检查内存运行结果或沙箱内 MP4/WAV 文件的规格、响度、黑帧与哈希', inputSchema: schema({ target: json, spec, plan: spec, checks: { type: 'array', items: { type: 'string', enum: ['specs', 'audio', 'video', 'beats'] } } }) },
-  { name: 'diff', description: '比较两次运行的参数、逐帧 PSNR/SSIM 与音频波形', inputSchema: schema({ runA: json, runB: json, a: json, b: json }) },
-]);
-
-const VERBS = { compile, preview, render, inspect, diff };
 const V4_TOOL_SET = new Set(CONTRACT_VERB_NAMES);
 const FILM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REMOTE_TIMEOUT_MS = 30_000;
@@ -59,53 +44,6 @@ function toolErrorEnvelope(opts, error, at) {
 
 function toolErrorResult(id, envelope) {
   return response(id, { content: [{ type: 'text', text: JSON.stringify(envelope) }], isError: true });
-}
-
-export function createMcpServer(opts = {}) {
-  async function call(name, rawArgs = {}) {
-    const clean = await sanitizeTransportCall(name, rawArgs, opts);
-    const result = await VERBS[clean.verb](...clean.args);
-    return { result, includePixels: clean.includePixels };
-  }
-
-  async function handleMessage(message) {
-    if (!plainRecord(message)) return failure(null, -32600, 'Invalid Request');
-    const hasId = Object.hasOwn(message, 'id');
-    const id = hasId ? message.id : null;
-    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' || !message.method) {
-      return failure(id, -32600, 'Invalid Request');
-    }
-    if (hasId && id !== null && typeof id !== 'string' && typeof id !== 'number') {
-      return failure(null, -32600, 'Invalid Request');
-    }
-    // JSON-RPC 2.0 §4.1：所有合法且不含 id 的 notification 一律静默消费，绝不回包或报 -32601。
-    if (!hasId) return null;
-
-    if (message.method === 'initialize') {
-      return response(id, {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'beiming', version: '1.0.0' },
-      });
-    }
-    if (message.method === 'ping') return response(id, {});
-    if (message.method === 'tools/list') return response(id, { tools: TOOLS });
-    if (message.method !== 'tools/call') return failure(id, -32601, `Method not found: ${message.method}`);
-
-    if (!plainRecord(message.params)) return failure(id, -32602, 'Invalid params', toolErrorEnvelope(opts, invalid('tools/call params 必须是普通对象', '/params', message.params), '/params'));
-    const name = message.params.name;
-    if (!TOOLS.some((tool) => tool.name === name)) return failure(id, -32602, `Unknown tool: ${String(name)}`, toolErrorEnvelope(opts, invalid(`已知工具（${TOOLS.map((t) => t.name).join(', ')}）`, '/params/name', name), '/params/name'));
-    const rawArgs = message.params.arguments === undefined ? {} : message.params.arguments;
-    try {
-      const { result, includePixels } = await call(name, rawArgs);
-      const encoded = wireValue(result, { stripPixels: !includePixels, compactBase64: includePixels });
-      return response(id, { content: [{ type: 'text', text: JSON.stringify(encoded) }] });
-    } catch (error) {
-      return toolErrorResult(id, toolErrorEnvelope(opts, error, `/tools/${name}`));
-    }
-  }
-
-  return Object.freeze({ handleMessage, tools: TOOLS, call: async (name, args) => (await call(name, args)).result });
 }
 
 function mcpPrincipal(opts) {
@@ -263,7 +201,7 @@ export function createV4McpServer(opts = {}) {
       return toolErrorResult(id, toolErrorEnvelope(opts, err, `/tools/${name}`));
     }
     if (retired?.retired) {
-      const err = attachEnvelope(new CoreError({ code: 'INVALID_ARGUMENT', path: `/tools/${name}`, message: retired.migrationHint, expected: `改用 ${retired.targetVerb}`, received: name }));
+      const err = attachEnvelope(new CoreError({ code: 'INVALID_ARGUMENT', path: `/tools/${name}`, message: retired.migrationHint, expected: retired.wired === false ? '暂未接通，见迁移提示' : `改用 ${retired.targetVerb}`, received: name }));
       err.refusalKeep = trimRefusalKeep({ guard: 'retired-route-redirect', offendingPath: `tools/${name}`, readings: { legacyName: name, targetVerb: retired.targetVerb }, alternatives: [retired.migrationHint] });
       return toolErrorResult(id, toolErrorEnvelope(opts, err, `/tools/${name}`));
     }
@@ -285,7 +223,8 @@ export function createV4McpServer(opts = {}) {
 export async function runStdioMcp(opts = {}) {
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
-  const server = opts.server ?? createMcpServer(opts);
+  const server = opts.server;
+  if (!server) throw new TypeError('runStdioMcp 需要 server（createV4McpServer 的返回值）');
   const decoder = new StringDecoder('utf8');
   let buffer = '';
   let chain = Promise.resolve();

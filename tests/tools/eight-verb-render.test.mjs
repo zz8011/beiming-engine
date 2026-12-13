@@ -61,6 +61,8 @@ test('作品模块只能在影片目录之内：越界、符号链接逃逸、�
   await assert.rejects(resolveFilmModule(filmDir, '.'), refused);
   await assert.rejects(resolveFilmModule(null, 's01.mjs'), refused);
   await assert.rejects(resolveFilmModule(filmDir, 'nope.mjs'), (err) => err.code === 'INVALID_ARGUMENT' && /films\/demo\//.test(err.message));
+  await fs.writeFile(path.join(filmDir, '..a.mjs'), 'export const v = 3;\n');
+  assert.match(await resolveFilmModule(filmDir, '..a.mjs'), /\.\.a\.mjs\?v=/, '名字以两个点开头的文件在影片目录里，不算越界');
   const linked = await fs.symlink(path.join(base, 'outside.mjs'), path.join(filmDir, 'link.mjs')).then(() => true, () => false);
   if (linked) await assert.rejects(resolveFilmModule(filmDir, 'link.mjs'), refused); // Windows 无权限建符号链接时这一条不测
 });
@@ -81,6 +83,22 @@ test('没放作品模块时试渲与出片明确报错并指出该放哪；没�
   assert.deepEqual(jobs.map((job) => [job.action, job.status]), [['render', 'failed']], '只有真去渲的那一次留下作业记录');
   assert.deepEqual((await call('inspect', { filmId: 'demo', kind: 'ledger' })).ledger, { probes: 0, commits: 0, runs: 1 });
   assert.deepEqual(await listFiles(filmDir), ['events.ndjson', 'film.json'], '失败的出片不留成品目录');
+});
+
+test('出片时音轨只许读影片目录之内的文件：目录外的绝对路径、.. 穿越都在开渲之前拒绝', async (t) => {
+  const { dataDir, mcp, call } = await workspace(t);
+  const secret = path.join(dataDir, 'secret.wav');
+  await fs.writeFile(secret, 'RIFF');
+  for (const [i, trackPath] of [secret, '../../secret.wav'].entries()) {
+    const id = `aud${i}`;
+    const opened = await call('compile', { op: 'open', id, spec: { ...SPEC, shots: [{ ...SHOT, cards: [] }], audio: { mode: 'track', tracks: [{ path: trackPath }] } } });
+    assert.equal(opened.rev, 1, JSON.stringify(opened));
+    await fs.writeFile(path.join(dataDir, 'films', id, 's01.mjs'), MODULE);
+    const render = await call('run', { filmId: id, action: 'render' });
+    assert.equal(render.error?.code, 'PERMISSION_DENIED', `${trackPath}: ${JSON.stringify(render)}`);
+    assert.ok(!(await listFiles(path.join(dataDir, 'films', id))).some((name) => name.startsWith('artifacts')), '被拒绝的出片不留成品目录');
+  }
+  assert.deepEqual([...mcp.controlPlane.jobs.values()].map((job) => job.status), ['failed', 'failed']);
 });
 
 test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令行直接出片一致', async (t) => {
@@ -113,9 +131,20 @@ test('实跑：经 MCP 试渲出真图、出片出真帧，逐帧哈希与命令
   assert.equal((await fs.readFile(path.join(artifacts, 'master.mp4'))).subarray(4, 8).toString('latin1'), 'ftyp');
   assert.equal(run.result.master, `/v1/films/demo/artifacts/${run.jobId}/master.mp4`);
   assert.equal((await call('job', { jobId: run.jobId })).job.status, 'succeeded');
+  assert.deepEqual([run.result.distinctFrames, run.result.longestStill, run.result.masterBytes > 1000], [12, 1, true], '成片的量测随结果一起返回');
+
+  // 查看指标带着成片的量测；重启（同一数据目录另起一个服务）后，作业和指标都还在。
+  const reborn = createV4McpServer({ dataDir, ...createV4Runtime() });
+  const again = async (name, args) => JSON.parse((await reborn.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).result.content[0].text);
+  for (const ask of [call, again]) {
+    const metrics = await ask('inspect', { filmId: 'demo', kind: 'metrics' });
+    assert.deepEqual([metrics.render.jobId, metrics.render.current, metrics.render.frames, metrics.render.distinctFrames], [run.jobId, true, 12, 12]);
+    assert.equal((await ask('job', { jobId: run.jobId })).job.result.frameDigest, run.result.frameDigest);
+  }
 
   // 同一份文档不经八动词、直接走命令行出片：逐帧哈希必须一样（也顺带证明两次渲染结果稳定）。
-  await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify(SPEC));
+  // 文档原样带着八动词那边的空 cards：两个入口收的是同一份文档。
+  await fs.writeFile(path.join(filmDir, 'spec.json'), JSON.stringify({ ...SPEC, shots: [{ ...SHOT, cards: [] }] }));
   const cli = spawnSync(process.execPath, [ENTRY, 'render', '--input', path.join(filmDir, 'spec.json'), '--out', path.join(dataDir, 'cli.mp4'), '--json'], { encoding: 'utf8', windowsHide: true });
   assert.equal(cli.status, 0, cli.stderr || cli.stdout);
   assert.deepEqual(JSON.parse(cli.stdout).frames.map((frame) => frame.sha256), frames);

@@ -1,12 +1,13 @@
 # 带渲染的八动词入口
 
-`node beiming/api/render-cli.mjs` 的命令行用法和 `node core/api/cli.mjs` 相同，区别是装入了渲染实现（[`render-runtime.mjs`](render-runtime.mjs)）：八动词的试渲和出片在这里真出画面。数据目录用 `--data-dir`，`mcp connect` 时是 `BEIMING_HOME`。
+`node beiming/api/render-cli.mjs` 的命令行用法和 `node core/api/cli.mjs` 相同，区别是装入了渲染实现（[`render-runtime.mjs`](render-runtime.mjs)）：八动词的试渲和出片在这里真出画面。agent 用 `beiming mcp connect` 连上的就是它；数据目录用 `--data-dir`，`mcp connect` 时是 `BEIMING_HOME`。
 
 ```sh
-node beiming/api/render-cli.mjs mcp v4 --data-dir <数据目录>      # 八动词 stdio MCP，试渲与出片可用
-node beiming/api/render-cli.mjs mcp connect                       # 同上，经本机常驻进程，带工作台页面
+beiming mcp connect                                               # 八个工具，经本机常驻进程，试渲与出片可用，带工作台页面
 node beiming/api/render-cli.mjs render --input <影片文档.json> --out <成片.mp4> --json   # 不经八动词直接出片，逐帧结果相同
 ```
+
+命令行直接出片时，作品模块相对影片文档所在的目录找（把文档和模块放在同一个目录）；文档和八动词用的是同一份，带着空的 `cards` 也可以。
 
 出一部片的步骤：
 

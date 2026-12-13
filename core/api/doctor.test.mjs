@@ -63,11 +63,11 @@ test('doctor validates D21 runtime.lock.json hash mismatch and emits host-path-f
   const cfg = generateMcpConfig();
   assert.deepEqual(cfg, {
     mcpServers: {
-      beiming: { command: 'node', args: ['core/api/cli.mjs', 'mcp', 'connect'] },
+      beiming: { command: 'beiming', args: ['mcp', 'connect'] },
     },
   });
   const text = formatDoctorReport({ format: 'doctor/1.0', ok: true, checks: [], errors: [], warnings: [], mcpConfig: cfg }, { json: true });
-  assert.equal(JSON.parse(text).mcpConfig.mcpServers.beiming.command, 'node');
+  assert.equal(JSON.parse(text).mcpConfig.mcpServers.beiming.command, 'beiming');
 });
 
 test('doctor fails closed (ENV_BACKEND_UNAVAILABLE) when expectedSourceTree is required but the lock is missing', async (t) => {

@@ -21,15 +21,14 @@ node beiming/api/cli.mjs serve --data-dir .beiming-api --port 8080
 
 合同与预算见 [OpenAPI](./openapi.json)。改合同后运行 `node beiming/api/contract.mjs --write`，再运行 `node --test beiming/api/api.test.mjs`。冻结信封与诊断口径见[信封契约](../kernel/contracts/envelope/CONTRACT.md)和[错误码表](../kernel/contracts/errors/CONTRACT.md)。
 
-## 命令行薄壳与 MCP 薄壳
+## 命令行薄壳
 
-两个薄壳由合同 `ROUTES` 生成，动词名就是 `operationId`。服务地址取 `--url` 或 `BEIMING_API_URL`，令牌取 `--token` 或 `BEIMING_API_TOKEN`。
+薄壳由合同 `ROUTES` 生成，动词名就是 `operationId`。服务地址取 `--url` 或 `BEIMING_API_URL`，令牌取 `--token` 或 `BEIMING_API_TOKEN`。
 
 ```sh
 node beiming/api/cli.mjs --list-verbs
 node beiming/api/cli.mjs film-put --help
 node beiming/api/cli.mjs artifacts --id f_001 --name contact.png --out contact.png
-node beiming/api/cli.mjs mcp --url http://127.0.0.1:8080 --token <账户令牌>
 ```
 
-命令行的标准输出是一行信封；`artifacts` 不带 `--out` 时是文件的原始字节。退出码按错误码前缀取，只有 0、1、2、3、4、5、124。`mcp` 在 stdio 上把同一组动词提供成 MCP 工具，图片产物直接以图片内容返回。选项、退出码表、令牌选择、取图规则与镜头帧缓存见 [DETAILS.md](./DETAILS.md)。
+命令行的标准输出是一行信封；`artifacts` 不带 `--out` 时是文件的原始字节。退出码按错误码前缀取，只有 0、1、2、3、4、5、124。agent 走 MCP 用 `beiming mcp connect`（八个工具，见 [RENDER.md](./RENDER.md)）。选项、退出码表与镜头帧缓存见 [DETAILS.md](./DETAILS.md)。

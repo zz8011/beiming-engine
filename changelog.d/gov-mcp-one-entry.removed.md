@@ -1,0 +1,3 @@
+- 不兼容：给 agent 的 MCP 入口收成一个，只剩 `beiming mcp connect`（八个工具：`capabilities`、`index`、`compile`、`probe`、`run`、`inspect`、`diff`、`job`，试渲和出片真出画面）。原来并存的几个入口已删除：`node tools/mcp/hub.mjs`、`node tools/mcp/server.mjs`、`node core/api/cli.mjs mcp`（五动词）与 `mcp v4`、`node beiming/api/cli.mjs mcp`。已经配置了旧入口的 agent 要把 MCP 配置改成 `beiming mcp connect`；调旧工具名（如 `film_job_status`、`forma_eval`）会收到一行提示，说明改用哪个命令或工具，八个工具里还没接通的也如实写明。建模的 4 个工具照旧在 `node packages/forma/bin/beiming-forma-mcp.mjs`。
+- `beiming --help` 不再列出 `serve` 和 `issue-token`（HTTP 服务本身照旧用 `node beiming/api/cli.mjs serve|issue-token` 启动）；`beiming mcp` 不带参数只打印用法并以退出码 2 结束。
+- `npm run capabilities` 的 MCP 部分只列 `beiming mcp connect` 和建模包入口。新增仓库检查 `agent.mcp-entries`：会起 MCP 服务的代码只许出现在名单里的文件，另开入口会被拦下。

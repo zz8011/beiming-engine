@@ -16,7 +16,7 @@ import { createCompiledIndex, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
-import { authorizeRequest, isAutomatedActor, rebaseDisjointOps, revConflict, safeDecodeURIComponent, serveJailedFile, toFilmIr } from './server-helpers.mjs';
+import { authorizeRequest, isAutomatedActor, latestSucceededJob, loadJob, rebaseDisjointOps, revConflict, safeDecodeURIComponent, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
 
 // 兼容再导出：既有调用方从 server.mjs 取用纯函数变基。
 export { rebaseDisjointOps } from './server-helpers.mjs';
@@ -27,7 +27,7 @@ const DEFAULT_WORKBENCH_DIR = fileURLToPath(new URL('./workbench', import.meta.u
 // 没有装入实现的试渲与 run 动作必须明确失败：占位成功会让调用方以为已经出了画面或成片。
 const unwired = (what, optName, at) => attachEnvelope(new CoreError({
   code: 'ENV_BACKEND_MISSING', path: at, received: null, expected: `启动控制面时传入 ${optName}`,
-  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。带渲染的入口是 node beiming/api/render-cli.mjs mcp connect；按目录出片的入口是 npm run film -- build films/<名字>。`,
+  message: `${what}没有可用的实现：启动这个控制面时没有传入 ${optName}，不会产出任何画面或文件。带渲染的入口是 beiming mcp connect；按目录出片的入口是 npm run film -- build films/<名字>。`,
 }));
 
 async function readJsonBody(req, res, limit) {
@@ -168,6 +168,7 @@ export function createV4ControlPlane(opts = {}) {
   };
 
   async function emitEvent(filmId, type, payload = {}) {
+    if (type === 'job.state') await saveJob(dataDir, jobs.get(payload.jobId)); // 落盘不等影片读进内存
     const film = films.get(filmId);
     if (!film) return null;
     // 水合回填的事件序列可能有缺号：取 length 与末条 seq 的较大者续号，新 seq 绝不复用落盘旧 ID。
@@ -365,7 +366,7 @@ export function createV4ControlPlane(opts = {}) {
     if (typeof opts.runHandler !== 'function') throw unwired(`run 动作「${action}」`, 'runHandler', '/action');
     if (opts.runActions?.includes(action) === false) throw attachEnvelope(new CoreError({ code: 'ENV_BACKEND_MISSING', path: '/action', received: action, expected: `已接通的动作：${opts.runActions.join('、')}`, message: `run 动作「${action}」还没有接到实现，不会产出任何结果；目前接通的只有 ${opts.runActions.join('、')}。` }));
     const jobId = `j_${randomBytes(4).toString('hex')}`;
-    const job = { id: jobId, filmId, action, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
+    const job = { id: jobId, filmId, action, rev: film.rev, tier: body.tier ?? 'draft', status: 'running', stage: action, createdAt: new Date().toISOString(), result: null, error: null };
     const controller = new AbortController();
     runControllers.set(jobId, controller);
     jobs.set(jobId, job);
@@ -403,11 +404,12 @@ export function createV4ControlPlane(opts = {}) {
     const kind = body.kind ?? 'metrics';
     if (!filmId && body.target) return inspectVerb(body.target, body);
     const film = await requireFilm(filmId);
+    const done = kind === 'metrics' ? await latestSucceededJob(dataDir, jobs, filmId, 'render') : null; // 最近一次出成的片
     const report = kind === 'ledger'
       ? { ok: true, kind, filmId, rev: film.rev, ledger: { ...film.ledger } }
       : (kind === 'layer-a'
         ? (() => { const g = runPatchGuards(film.doc, film.doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend') }); return { ok: g.ok, kind, filmId, rev: film.rev, diagnostics: g.ok ? [] : [g.error.toJSON()] }; })()
-        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0 });
+        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0, render: done ? { jobId: done.id, startedAt: done.createdAt, current: done.rev === film.rev, ...done.result } : null });
     if (typeof opts.criticHook === 'function') {
       const verdict = await opts.criticHook(report, { filmId, kind, film });
       if (verdict) { report.verdict = verdict; await emitEvent(filmId, 'qa.verdict', verdict); }
@@ -415,16 +417,16 @@ export function createV4ControlPlane(opts = {}) {
     return report;
   }
 
-  const getJob = (jobId) => {
-    const job = jobs.get(jobId);
+  const findJob = async (jobId) => {
+    const job = jobs.get(jobId) ?? await loadJob(dataDir, jobId);
     if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
-    return { ok: true, job };
+    return jobs.get(jobId) ?? jobs.set(jobId, job).get(jobId); // 读盘期间别人先放进了内存就用那一份
   };
+  const getJob = async (jobId) => ({ ok: true, job: await findJob(jobId) });
 
   async function cancelJob(jobId) {
-    const job = jobs.get(jobId);
-    if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
-    if (job.status === 'cancelled') return { ok: true, jobId, status: job.status };
+    const job = await findJob(jobId);
+    if (job.status !== 'running') return { ok: true, jobId, status: job.status }; // 已经有结果的作业不改写，否则会抹掉成片记录
     job.status = 'cancelled';
     runControllers.get(jobId)?.abort();
     await emitEvent(job.filmId, 'job.state', { jobId, action: job.action, status: 'cancelled' });
@@ -505,9 +507,10 @@ export function createV4HttpHandler(opts = {}) {
 
       if (pathname.startsWith('/pull-lease/v0.1') && typeof opts.pullLeaseHandler === 'function') return await opts.pullLeaseHandler(req, res);
       if (method === 'GET' && pathname === '/v1/health') return sendJson(res, 200, { ok: true, version: '4.0.0', verbs: CONTRACT_VERB_NAMES, httpOnly: HTTP_ONLY_NAMES });
-      if (method === 'GET' && (pathname === '/workbench' || pathname === '/workbench/' || pathname.startsWith('/workbench/'))) {
+      if (method === 'GET' && pathname === '/workbench') { res.writeHead(308, { location: `/workbench/${url.search}`, 'cache-control': 'no-store' }); return res.end(); }
+      if (method === 'GET' && pathname.startsWith('/workbench/')) {
         await auth('workbench-ui', 'loopback');
-        const rel = pathname === '/workbench' || pathname === '/workbench/' ? ['index.html'] : pathname.slice('/workbench/'.length).split('/').map(safeDecodeURIComponent);
+        const rel = pathname === '/workbench/' ? ['index.html'] : pathname.slice('/workbench/'.length).split('/').map(safeDecodeURIComponent);
         return await serveJailedFile(res, plane.workbenchDir, rel);
       }
       if (method === 'GET' && pathname === '/v1/capabilities') { await auth('capabilities', 'account'); return sendJson(res, 200, await plane.capabilities({ view: url.searchParams.get('view') ?? 'full' })); }
@@ -574,7 +577,7 @@ export function createV4HttpHandler(opts = {}) {
       if ((method === 'GET' || method === 'DELETE') && (m = /^\/v1\/jobs\/([^/]+)$/.exec(pathname))) {
         await auth('job', 'job');
         const jobId = safeDecodeURIComponent(m[1]);
-        return sendJson(res, 200, method === 'DELETE' ? await plane.cancelJob(jobId) : plane.getJob(jobId));
+        return sendJson(res, 200, method === 'DELETE' ? await plane.cancelJob(jobId) : await plane.getJob(jobId));
       }
       throw notFound(`未知路由：${method} ${pathname}`, pathname, `${method} ${pathname}`);
     } catch (error) {

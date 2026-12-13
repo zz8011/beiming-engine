@@ -10,7 +10,7 @@ import http from 'node:http';
 import { CONTRACT_VERB_NAMES, FORBIDDEN_APPROVAL_VERBS, HTTP_ONLY_NAMES, RETIRED_ROUTES } from './contract.mjs';
 import { runCli } from './cli.mjs';
 import { acquireFileLock, connectSingletonDaemon, ensureSecureHome, inspectLock, readOrCreateToken, resolveBeimingHome, runMcpConnect } from './mcp-connect.mjs';
-import { DEFAULT_MCP_PRINCIPAL, createMcpServer, createV4McpServer } from './mcp.mjs';
+import { DEFAULT_MCP_PRINCIPAL, createV4McpServer } from './mcp.mjs';
 import { sanitizeTransportCall } from './transport.mjs';
 import { createV4ControlPlane } from './server.mjs';
 
@@ -86,7 +86,7 @@ test('createV4McpServer 只暴露 8 正交动词，退役路由与审批旧名�
   const run = await call(mcp, 11, 'run', { filmId: 'f_mcp', action: 'verify' });
   assert.equal(run.status, 'succeeded');
   assert.equal((await call(mcp, 12, 'job', { jobId: run.jobId })).job.id, run.jobId);
-  assert.equal((await call(mcp, 13, 'job', { op: 'cancel', jobId: run.jobId })).status, 'cancelled');
+  assert.equal((await call(mcp, 13, 'job', { op: 'cancel', jobId: run.jobId })).status, 'succeeded', '已经成功的作业取消不了，如实回它现在的状态');
 });
 
 test('没有装入渲染实现时，MCP 的 probe 与 run 返回 ENV_BACKEND_MISSING envelope（退出码 3），作业表不多出记录', async () => {
@@ -317,15 +317,20 @@ test('P1-5：远程 NOT_FOUND 错误契约不再被抹平成 INTERNAL_BUG', asyn
   assert.equal(env.error.legacyCode, 'contract.not-found');
 });
 
-test('CLI：mcp v4 与 mcp connect --data-dir 走 stdio，stdout 只承载 JSON-RPC、EOF 后守护进程回收，非法 home 退出 4', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {
+test('CLI：mcp connect --data-dir 走 stdio，stdout 只承载 JSON-RPC、EOF 后守护进程回收；只剩 connect 一种连法；非法 home 退出 4', { skip: !POSIX && '符号链接用例需要 POSIX' }, async (t) => {
   const homeDir = path.join((await tmpDir(t, 'beiming-cli-v4-')).dir, 'home');
-  const ioV4 = makeMemoryIo([frame('initialize', 1), frame('tools/list', 2), { jsonrpc: '2.0', method: 'notifications/initialized' }]);
-  assert.equal(await runCli(['mcp', 'v4', '--data-dir', homeDir], ioV4), 0);
-  const v4Frames = ioV4.getOut().trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(ioV4.getErr(), '');
-  assert.equal(v4Frames.length, 2);
-  assert.equal(v4Frames[0].result.serverInfo.name, 'beiming-v4');
-  assert.equal(v4Frames[1].result.tools.length, 8);
+  const ioList = makeMemoryIo([frame('initialize', 1), frame('tools/list', 2), { jsonrpc: '2.0', method: 'notifications/initialized' }]);
+  assert.equal(await runCli(['mcp', 'connect', '--data-dir', homeDir], ioList), 0);
+  const listFrames = ioList.getOut().trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(ioList.getErr(), '');
+  assert.equal(listFrames.length, 2);
+  assert.equal(listFrames[0].result.serverInfo.name, 'beiming-v4');
+  assert.equal(listFrames[1].result.tools.length, 8);
+  for (const args of [['mcp'], ['mcp', 'v4']]) {
+    const gone = makeMemoryIo([frame('tools/list', 1)]);
+    assert.equal(await runCli([...args, '--data-dir', homeDir], gone), 2, args.join(' '));
+    assert.equal(gone.getOut(), '', `${args.join(' ')} 不起服务`);
+  }
 
   const ioConn = makeMemoryIo([frame('tools/call', 1, { name: 'capabilities', arguments: { view: 'router' } })]);
   assert.equal(await runCli(['mcp', 'connect', '--data-dir', homeDir], ioConn), 0);
@@ -335,7 +340,7 @@ test('CLI：mcp v4 与 mcp connect --data-dir 走 stdio，stdout 只承载 JSON-
 
   const help = makeMemoryIo();
   assert.equal(await runCli(['--help', '--json'], help), 0);
-  assert.match(JSON.parse(help.getOut()).help, /mcp \[connect\|v4\]/);
+  assert.match(JSON.parse(help.getOut()).help, /mcp connect/);
 
   const victim = path.join(path.dirname(homeDir), 'victim');
   await fs.mkdir(victim);
@@ -377,17 +382,9 @@ test('R2-P1-1：createV4McpServer inspect({target}) 先沙箱校验，未配/越
   assert.equal((await call(mcp, 7, 'inspect', { target: { frames: [] } })).specs.source, 'memory');
 });
 
-// MCP tools/list 的 render inputSchema 与 transport 白名单同步暴露可选 audio 字段。
-test('EXP-PR47-R2-P2-2: 5 动词 MCP render 工具 inputSchema 暴露可选 audio，公开字段与 transport 白名单零漂移', async (t) => {
+// transport 白名单放行 render 的可选 audio 字段（HTTP 兼容网关共用这份白名单）。
+test('EXP-PR47-R2-P2-2: transport 白名单原样透传 render 的可选 audio，未声明字段仍拒收', async (t) => {
   const { dir: sandboxRoot } = await tmpDir(t, 'beiming-p2-schema-');
-  const schemaOf = Object.fromEntries(createMcpServer().tools.map((tool) => [tool.name, tool.inputSchema]));
-  const publicKeys = { compile: ['spec', 'plan'], preview: ['spec', 'plan', 'frames', 'scale', 'includePixels'], render: ['spec', 'plan', 'delivery', 'audio', 'out', 'includePixels'], inspect: ['target', 'spec', 'plan', 'checks'], diff: ['runA', 'runB', 'a', 'b'] };
-  for (const [name, keys] of Object.entries(publicKeys)) {
-    for (const key of keys) assert.ok(schemaOf[name]?.properties?.[key], `${name} 工具 inputSchema 缺少 transport 放行的公开字段 ${key}`);
-    assert.equal(schemaOf[name].additionalProperties, false, `${name} 工具不得放开任意字段`);
-  }
-  assert.equal(schemaOf.render.properties.audio.type, 'object');
-  assert.equal(schemaOf.render.required.includes('audio'), false, 'audio 必须是可选字段');
   const audio = { left: [0, 0.5], right: [0, -0.5], sampleRate: 48000 };
   const clean = await sanitizeTransportCall('render', { spec: { irVersion: '1.0' }, delivery: { codec: 'h264' }, audio, out: 'out/a.mp4' }, { sandboxRoot });
   assert.deepEqual(clean.args[1].audio, audio, 'audio 必须原样透传到 render 动词 opts');

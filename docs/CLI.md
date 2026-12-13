@@ -104,11 +104,11 @@
 
 状态：**已接入**＝遵守本页全部约定，契约测试 `tests/cli/contract.test.mjs` 自动识别并逐个验证 `--help`、未知参数与 `--json`。识别规则：目标文件调用 `tools/lib/cli.mjs` 的 `runCli`（或 `cli.py` 的 `run`），或调用契约测试 `CLI_KITS` 里登记的各包自带外壳（`tools/env/lib/cli.mjs`、`tools/eval/lib/cli.mjs`、`tools/compliance/lib/cli.mjs`、`tools/qa/lib/cli-kit.mjs`、`tools/run-tests.mjs`；错误码与信封已与 `tools/lib/cli.mjs` 对齐，改用它之后从 `CLI_KITS` 删掉）。**待改造**＝命令已有，但 `--help` 或未知参数的行为还不合规，在契约测试的已知例外表里登记属主与原因，**不执行**。**例外（不适用）**＝设计上就不是本页意义上的命令（参数原样交给别的程序），同样登记在已知例外表里。**在建**＝附录 C3 已分配、尚未合入。`package.json` 里既没接入、也没登记为例外的脚本会让契约测试失败。
 
-`package.json` 的 114 个脚本按以下 10 组连续排列（既有脚本全部保留、零改名；旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役）：
+`package.json` 的 115 个脚本按以下 10 组连续排列（既有脚本全部保留、零改名；旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役）：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
-| 1. 能力自查、装机与环境 | 10 | `capabilities`、`setup`、`env:doctor`、`env:preflight`、`env:gpu`、`remote` |
+| 1. 能力自查、装机与环境 | 11 | `cli`、`capabilities`、`setup`、`env:doctor`、`env:preflight`、`env:gpu`、`remote` |
 | 2. 出片编排与金标准渲染 | 8 | `new`、`film`、`beiming:build`、`stills`、`video`、`golden`、`determinism` |
 | 3. 3D 几何、Forma、贴图与 DCC | 8 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill`、`paint`、`dcc:sync` |
 | 4. WebGPU 离屏与 TSL 管线 | 6 | `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
@@ -119,10 +119,11 @@
 | 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`qa`、`comp:scan`、`test`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 
-stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：首选统一中枢 `node tools/mcp/hub.mjs`（默认 10 工具：`beiming_capabilities` + 5 个 `film_*` + 4 个 `forma_*`，配置 `BEIMING_API_TOKEN` 或 `--include-api` 后扩展至 33 工具；严格排除 `paint-approve`），并保留独立入口 `node core/api/cli.mjs mcp`、`node tools/mcp/server.mjs`、`node packages/forma/bin/beiming-forma-mcp.mjs` 与 `node beiming/api/cli.mjs mcp` 向后兼容。
+stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带参数只打印用法、退出码 2）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
+| `cli` | `tools/cli.mjs` | 治理骨架 | 已接入：统一命令行入口（`package.json` 的 `bin` 名 `beiming`），按子命令转给各自的既有入口，子命令保留自己的 `--help`、`--json` 与退出码；`npm run cli -- --help` 列出全部子命令 |
 | `capabilities` | `tools/capabilities.mjs` | 治理骨架 | 已接入：只读能力与边界自查（默认离线快查，支持 `--json` C2 信封、`--only <域,…>` 与 `--probe-loopback` 本机回环探测，不回显本机路径与令牌） |
 | `new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
@@ -138,7 +139,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `stills`、`video`、`video:4k` | `engine/render/still.mjs`、`video.mjs`（《北冥》样片） | 渲染器 | 已接入 |
 | `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm` | `engine/offscreen/cli.mjs`、`tools/offscreen/compare.mjs`、`bench.mjs`、`farm.mjs` | 离屏出片 | 已接入：`render` 视频（默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro；`--encoder x264\|nvenc` 可显式覆盖，`--pix-fmt yuv420p` 走 GPU 打包；`--frame-hashes auto|on|off` 控制逐帧 sha256：`--json` 下 auto 仍计算，`off` 时 `frameHashes` 为 `null`）、`stills` 无损静帧、`probe` 契约与事件探测、`profile` GPU 分段计时、`batch` 单卡异构并发调度、对拍与并发基准；`npm run film -- animatic\|build <作品> [--renderer offscreen] [--mode pro\|fast] [--encoder x264\|nvenc]`、`npm run film -- stills\|render <作品> [--renderer offscreen]`（`backend=webgpu` 默认走离屏；`check` 不接受这三个选项，作品为 `backend=webgpu` 或含 `offscreen.mjs` 时自动探测离屏入口）；`offscreen:farm` 为切片分发编排器（WP3：按镜头切点分片、`--transport local` 多槽位并发、`ffmpeg concat -c copy` 无损合并并核验帧数/PTS/色彩标记/逐段 sha256，`offscreen render` 新增 `--gop` / `--timescale` 统一各片编码与时间基），详见 [离屏出片](offscreen/README.md) |
 | `tsl:index`、`tsl:index:check` | `tools/tsl-skill-index.mjs`（`--check`） | 离屏出片 | 已接入：生成 / 核对 beiming-tsl skill 的 TSL 模块符号索引（`skills/beiming-tsl/references/library-index.md`，从 `engine/offscreen/tsl/*.js` 静态生成），漂移退出 4 |
-| `film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `npm run film -- build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；`node tools/mcp/server.mjs` 把 `job-status`、`job-cancel`、`paint-plan`、`paint-act`、`paint-status` 经标准输入输出的 MCP 提供给 agent（不含 `paint-approve`：批准花钱只能来自人的原话），不设 npm 脚本，因为 npm 会往标准输出写横幅、破坏逐行 JSON；终渲默认自动模式，`--delivery-mode review` 启用人工创作闸；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
+| `film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `npm run film -- build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；批准花钱的 `paint-approve` 只能来自人的原话；终渲默认自动模式，`--delivery-mode review` 启用人工创作闸；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
 | `beiming:build` | `tools/film/beiming.mjs` | 出片编排 | 已接入；《北冥》样片一键重建，`sh build.sh` 是兼容壳 |
 | `c:events`、`c:build` | `engine/render/events.mjs`、`build.mjs` | 出片编排 | 已接入（旧入口；新作品用 `npm run film -- build`） |
 | `qa` | `tools/qa/cli.mjs` | 机器 QA | 已接入 |

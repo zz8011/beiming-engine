@@ -11,7 +11,6 @@ import { main } from '../../tools/film/cli.mjs';
 import { listJobs, waitJob } from '../../tools/film/lib/jobs.mjs';
 import { checkPaintOutputs, paintTask } from '../../tools/film/lib/paint-task.mjs';
 import { createPlan, readMemory, reserveLedger } from '../../tools/film/lib/spend.mjs';
-import { listTools } from '../../tools/mcp/server.mjs';
 import { sha256 } from '../../tools/lib/cli.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';
 import { createProvider } from '../../tools/paint/lib/provider.mjs';
@@ -199,14 +198,6 @@ test('07 出计划之后改了模型：paint-act 退出 4，不起新任务', as
   assert.equal(r.code, 4, r.stderr);
   assert.equal(r.env.error.code, 'contract.paint-plan-stale');
   assert.equal(listJobs(w.dir).length, 1);
-});
-
-test('08 MCP：暴露 paint-plan、paint-act、paint-status，不暴露 paint-approve', () => {
-  const tools = listTools();
-  const names = tools.map(t => t.name);
-  for (const n of ['film_paint_plan', 'film_paint_act', 'film_paint_status']) assert.ok(names.includes(n), n);
-  assert.ok(!names.includes('film_paint_approve'));
-  assert.equal(tools.find(t => t.name === 'film_paint_plan').inputSchema.properties.model.format, 'path');
 });
 
 // 绘制命令的替身：把会话记录里的出图次数加上 add，按 code 退出；收到的参数另存一份供核对

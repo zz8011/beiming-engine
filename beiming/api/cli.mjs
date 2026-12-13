@@ -1,6 +1,5 @@
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { defaultUrl } from './client.mjs';
 import { runApiCli } from './cli-shell.mjs';
 import { compactUsageRecords, installServerShutdown, STOP_DEADLINE_MS, superviseServerProcess } from './shutdown.mjs';
 
@@ -47,7 +46,7 @@ if (sub === 'issue-token' || sub === 'serve') {
         ]);
         const shutdown = installServerShutdown({ stopDeadlineMs, isSupervisedWorker: true });
         const sendManagedPids = process.send
-          ? (entries) => { try { if (process.connected) process.send({ type: 'managed-pids', entries }); } catch {} }
+          ? (entries) => { try { if (process.connected) process.send({ type: 'managed-pids', entries }); } catch { /* 监督进程已断开 */ } }
           : null;
         if (sendManagedPids) {
           onManagedPidChange(sendManagedPids);
@@ -61,7 +60,7 @@ if (sub === 'issue-token' || sub === 'serve') {
                 ? { ...summary, usageRecords: compactUsageRecords(summary.usageRecords) }
                 : summary;
               process.send({ type: 'usage', summary: compact });
-            } catch {}
+            } catch { /* 监督进程已断开 */ }
           }
           : undefined;
         try {
@@ -82,28 +81,6 @@ if (sub === 'issue-token' || sub === 'serve') {
     }
   } else {
     console.error('用法：node beiming/api/cli.mjs issue-token|serve [--data-dir 目录]');
-    process.exitCode = 2;
-  }
-} else if (sub === 'mcp') {
-  let values;
-  try {
-    const parsed = parseArgs({ args: argv, allowPositionals: true, options: SHELL });
-    if (parsed.positionals.length === 1) values = parsed.values;
-  } catch { /* 选项写错：落到下面的用法 */ }
-  if (values) {
-    const { serveMcpStdio } = await import('./mcp.mjs');
-    const stop = (code) => { process.exit(code); };
-    process.once('SIGINT', () => stop(130));
-    process.once('SIGTERM', () => stop(143));
-    process.once('SIGHUP', () => stop(143));
-    if (process.send) {
-      process.on('message', (m) => { if (m?.type === 'stop') stop(143); });
-      process.channel?.unref?.();
-    }
-    await serveMcpStdio({ baseUrl: values.url ?? defaultUrl(), token: values.token ?? process.env.BEIMING_API_TOKEN });
-  } else {
-    // 启动参数写错不进 stdio 循环：不然配置里的拼写错误看起来像在正常等输入。
-    console.error('用法：node beiming/api/cli.mjs mcp [--url <服务地址>] [--token <令牌>]');
     process.exitCode = 2;
   }
 } else {

@@ -233,8 +233,8 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_BLENDER` | Blender（帧源 / 标准答案机 / 资产工具） | 指定 Blender 5.2.3 可执行文件的完整路径；版本与 sha256 按 `tools/env/spec.json` 的 `blender` 段核对 | macOS 优先 `/Applications/Blender.app/Contents/MacOS/Blender`，再找 PATH 里的 `blender`；Linux / Windows 找 PATH 里的 `blender` |
 | `BLENDER_BIN` | Blender（帧源 / 标准答案机 / 资产工具） | 装配烘焙工具（`core/backends/blender/bake.mjs`）兼容读取的 Blender 可执行路径别名，优先透传为 `BEIMING_BLENDER` | 不设（未设时回退到 `BEIMING_BLENDER` 与系统查找） |
 | `BEIMING_WORLD_ENV_SIZE` | Blender（帧源 / 标准答案机 / 资产工具） | Blender 场景包导出器（`beiming/sources/blender/export_pack.py`）烘焙连线程序化/HDRI 世界环境贴图的默认等距分辨率（如 `1024x512`）；`job.worldEnvSize` 优先 | `1024x512` |
-| `BEIMING_API_URL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行与 MCP 薄壳默认连接的服务地址；`--url` 优先 | `http://127.0.0.1:8080` |
-| `BEIMING_API_TOKEN` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行与 MCP 会话的鉴权令牌；`--token` 优先 | 不设 |
+| `BEIMING_API_URL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行薄壳默认连接的服务地址；`--url` 优先 | `http://127.0.0.1:8080` |
+| `BEIMING_API_TOKEN` | 北冥 API 与代理（`beiming/api`） | 北冥 API 命令行薄壳的鉴权令牌；`--token` 优先 | 不设 |
 | `BEIMING_AGENT_ENDPOINT` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环调用的模型接口地址 | 不设 |
 | `BEIMING_AGENT_API_KEY` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环调用的模型接口密钥 | 不设 |
 | `BEIMING_AGENT_MODEL` | 北冥 API 与代理（`beiming/api`） | 北冥 API 委托模式与代理循环使用的默认模型名 | 不设 |

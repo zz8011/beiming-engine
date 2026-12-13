@@ -42,20 +42,18 @@
 | 文档或入口 | 讲什么 |
 |---|---|
 | [核心引擎重构规范](specs/2026-12-06-core-refactor-spec.md) | 5 层严格 DAG 架构（`core/foundation/` → `kernel` → `backends` → `comp`/`jobs` → `api`）、`FilmIR v1`、三大通用插件 SPI 与同构 5 动词接口 |
-| [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK、HTTP 与 5 工具 stdio MCP（`node core/api/cli.mjs mcp`） |
-| [带渲染的八动词入口](../beiming/api/RENDER.md) | 八动词 MCP 的试渲与出片真出画面：`node beiming/api/render-cli.mjs mcp v4`，出一部片的四步和目前没接通的部分 |
+| [核心 5 动词入口 core/api](../core/api/cli.mjs) | 同构 `compile / preview / render / inspect / diff` CLI、SDK 与 HTTP |
+| [带渲染的八动词入口](../beiming/api/RENDER.md) | agent 唯一的 MCP 入口 `beiming mcp connect`：八个工具，试渲与出片真出画面，出一部片的四步和目前没接通的部分 |
 | [Agent 参考手册](AGENT_REFERENCE.md) | 面向 agent 的全量指令优先级、四条路线入口、创作闸门、多代理围栏与权利边界参考 |
 | [core-render 拆仓边界](architecture/core-render-split-boundary.md) | Rust `beiming-core-path`（`core-render`）独立拆分仓的 `Cargo.toml`、源码零 `unwrap` 与集成门禁契约 |
 | [新系统根目录 beiming/](../beiming/README.md) | 12 个一级组件总览、与 `core/` 5 层 DAG 的兼容边界、三条依赖规则与 `guard.mjs` 守门说明 |
-| [制片接口 beiming/api](../beiming/api/README.md) | 给 agent 用的 HTTP 与 stdio MCP 制片服务（23 个路由动词，[OpenAPI](../beiming/api/openapi.json)） |
+| [制片接口 beiming/api](../beiming/api/README.md) | 给 agent 用的 HTTP 制片服务与命令行薄壳（23 个路由动词，[OpenAPI](../beiming/api/openapi.json)） |
 | [异步推理 beiming/infer](../beiming/infer/README.md) | 外部推理作业协议、内容寻址缓存、内容锁与用量入账 |
 | [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
 | [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |
 | [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](decisions/2026-12-07-b-route-own-runtime.md) 本地构建到仓外缓存） |
 | [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`npm run paint`） |
 | [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`npm run dcc:sync`） |
-| [统一 MCP 命令中枢 tools/mcp/hub.mjs](../tools/mcp/hub.mjs) | 推荐的统一 stdio MCP 入口（`node tools/mcp/hub.mjs`，默认提供 10 个工具，配齐 `BEIMING_API_TOKEN` 或 `--include-api` 自动桥接 33 个工具，严格排除人工花费审批） |
-| [出片与绘制 MCP 入口 tools/mcp](../tools/mcp/server.mjs) | 面向 `tools/film` 的 5 工具 stdio JSON-RPC MCP 入口（向后兼容，不含人工花费审批） |
 
 ## 环境与工作站
 

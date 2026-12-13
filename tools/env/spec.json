@@ -1151,7 +1151,7 @@
     {
       "name": "BEIMING_API_URL",
       "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 命令行与 MCP 薄壳默认连接的服务地址；--url 优先",
+      "purpose": "北冥 API 命令行薄壳默认连接的服务地址；--url 优先",
       "default": "http://127.0.0.1:8080",
       "readBy": [
         "beiming/api/client.mjs"
@@ -1160,12 +1160,10 @@
     {
       "name": "BEIMING_API_TOKEN",
       "group": "北冥 API 与代理（beiming/api）",
-      "purpose": "北冥 API 命令行与 MCP 会话的鉴权令牌；--token 优先",
+      "purpose": "北冥 API 命令行薄壳的鉴权令牌；--token 优先",
       "default": "不设",
       "readBy": [
-        "beiming/api/cli-shell.mjs",
-        "beiming/api/cli.mjs",
-        "beiming/api/mcp.mjs"
+        "beiming/api/cli-shell.mjs"
       ]
     },
     {

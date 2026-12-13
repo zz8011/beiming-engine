@@ -20,7 +20,7 @@
 | 路线 | 一句话定位 | 手册 |
 |---|---|---|
 | **A · 北冥风格路线 · WebGL 三渲二** | 北冥画风的确定性三渲二：程序化造型、三档卡通着色、屏幕空间墨线、Kuwahara 笔触与底板视差 | [`routes/a-webgl/README.md`](../routes/a-webgl/README.md) |
-| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产，但不要求北冥画风；基于上游 RAEA 原生运行时，只作内部制作层 | [`routes/b-native/README.md`](../routes/b-native/README.md) |
+| **B · 北冥原生 · BNE** | 通用原生渲染（render anything），可复用北冥资产，但不要求北冥画风；由仓内 `packages/raea/`（`beiming-raea`）源码构建到仓外缓存运行（D21） | [`routes/b-native/README.md`](../routes/b-native/README.md) |
 | **C · 北冥代码动画风格 · 86 式** | 页面型代码动画的方法库，外加可直接出片的 C 模版；与 A 共用页面渲染器 | [`routes/c-style/README.md`](../routes/c-style/README.md) |
 | **D · 北冥光追 · 物理路径追踪** | 基于硬件光追与 Compute BVH 回退的确定性物理三维渲染：全局光照、面光源软阴影、拉丝金属与体积特效 | [`routes/d-pathtrace/README.md`](../routes/d-pathtrace/README.md) |
 
@@ -75,7 +75,7 @@
 
 ## 8. 权利与许可
 
-- **FSL 边界**（B 路线，D03）：原生运行时 RAEA 是第三方 FSL-1.1-ALv2 软件，只作内部制作层（自制影片、向客户交付成片）。不分发运行时与 SDK，不复制其源码，不把 BNE、`engine/native/` 或任何基于它的东西做成对外的产品、SDK 或渲染服务；有人要「把渲染做成服务」「把 BNE 给别人用」，先停下来问用户。全文见 [`docs/rights/fsl-boundary.md`](rights/fsl-boundary.md)。
+- **B 路线运行时边界**（D21）：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`，上游 RAEA 的 FSL-1.1-ALv2 许可），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝。保留上游许可文本与署名义务。全文见 [`docs/rights/fsl-boundary.md`](rights/fsl-boundary.md) 与 [D21](decisions/2026-12-07-b-route-own-runtime.md)。
 - 第三方与客户素材（客户 IP、客户提供的材料、参考图）只用于登记过的作品，要用到新地方先问用户（[授权登记](rights/register.md)）；授权信息不知道就写「待补」，不编造。
 - 从 `cases/vendor/` 或 `cases/source/` 借代码，文件头写来源头（[`docs/rights/licensing.md`](rights/licensing.md)）；许可证与署名（`LICENSE`、`LICENSES/`、`cases/vendor/` 里的）不删不改。含 AI 生成内容就做标识（[`docs/rights/aigc.md`](rights/aigc.md)）。
 - 提交前跑 `npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库，提交用 noreply 邮箱。
