@@ -71,6 +71,20 @@
       "match": "docs/decisions/",
       "owner": "根文档线",
       "reason": "gov/4-docs 合并决定记录到 docs/DECISIONS.md；README.en.md 正由并行分支修改，该线改指 docs/DECISIONS.md#D21 后删除本豁免"
+    },
+    {
+      "rule": "agent.readonly-commands",
+      "file": ".claude/skills/sound-design/SKILL.md",
+      "match": "npm run serve",
+      "owner": "护栏维护者",
+      "reason": "存量欠账：serve 脚本在这条检查加上之前就已退役（预览壳 engine/render/serve.mjs 已删），技能里这一句没跟着改；.claude/ 属只读禁区，由有权限的维护者删掉这一句后删除本豁免"
+    },
+    {
+      "rule": "agent.readonly-commands",
+      "file": ".claude/skills/sound-design/references/five-stage-recipes.md",
+      "match": "npm run serve",
+      "owner": "护栏维护者",
+      "reason": "存量欠账：serve 脚本在这条检查加上之前就已退役（预览壳 engine/render/serve.mjs 已删），技能里这一句没跟着改；.claude/ 属只读禁区，由有权限的维护者删掉这一句后删除本豁免"
     }
   ]
 }

@@ -255,9 +255,9 @@ test('家目录风格库：读、写、执行都拒绝，库里的 .venv 也没�
     expectDeny(bash(cmd), 'home-style-library', cmd);
   }
   assert.equal(RULES['home-style-runtime'], undefined, '解释器例外的规则已删');
-  assert.match(RULES['home-style-library'].next, /beiming setup/, '下一步要指向仓库自己的环境');
+  assert.match(RULES['home-style-library'].next, /npm run setup/, '下一步要指向仓库自己的环境');
   // 用户在启动前设好的解释器经环境变量传进来：命令里不出现家目录路径，放行
-  for (const cmd of ['"$BEIMING_PYTHON" tools/casebook.py check', 'node tools/env/py.mjs tools/casebook.py check', 'beiming setup', 'BEIMING_PYTHON="$BEIMING_PYTHON" npm test']) {
+  for (const cmd of ['"$BEIMING_PYTHON" tools/casebook.py check', 'node tools/env/py.mjs tools/casebook.py check', 'npm run setup', 'BEIMING_PYTHON="$BEIMING_PYTHON" npm test']) {
     expectAllow(bash(cmd), cmd);
   }
   expectDeny(run('Read', { file_path: H('lemo-my-styles', 'README.md') }), 'home-style-library', 'Read 家目录风格库');

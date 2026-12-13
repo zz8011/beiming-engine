@@ -59,7 +59,7 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
     const done = (status, headers = {}, body) => {
       res.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
       res.end(body);
-      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status }); } catch { /* 已退出或没有权限：忽略 */ } }
+      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status }); } catch { /* 监听回调抛错不影响这次响应 */ } }
     };
     const host = String(req.headers.host || '');
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return done(403, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Host 不对：只服务 127.0.0.1');
@@ -90,7 +90,7 @@ export function createServer({ root, allow = [], middleware = null } = {}) {
       const headers = { 'Content-Type': type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
       if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
       res.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
-      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status, file: x.file }); } catch { /* 已退出或没有权限：忽略 */ } }
+      for (const fn of listeners) { try { fn({ method: req.method, url: req.url, status, file: x.file }); } catch { /* 监听回调抛错不影响这次响应 */ } }
       if (req.method === 'HEAD' || st.size === 0) return res.end();
       const s = fs.createReadStream(x.file, { start, end });
       s.on('error', () => res.destroy());

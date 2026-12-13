@@ -142,7 +142,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁 |
 
 ### 9.2 npm 脚本
-`package.json` 的 87 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，旧写法与新写法的对照见 `changelog.d/beiming-subcommands.changed.md`）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 94 个脚本按以下 11 组连续排列：前 10 组只给开发和维护用，第 11 组是只读区（`.claude/` 的技能与守卫提示）还在教人敲的 7 条旧写法，等只读区改成 `beiming` 写法后删；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，旧写法与新写法的对照见 `changelog.d/beiming-subcommands.changed.md`）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -156,6 +156,7 @@
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
 | 9. 质量检查、合规、CI 与测试 | 26 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
+| 11. 只读区还在用的旧写法（待删） | 7 | `new`、`film`、`qa`、`env:doctor`、`audio:sfx`、`audio:music`、`audio:qa` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带参数只打印用法、退出码 2）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
@@ -194,6 +195,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `test:env`、`test:qa`、`test:comp`、`test:eval` | `node --test "tests/<域>/*.test.mjs"` | 各域属主 | 例外（不适用）：参数由 Node 的测试运行器解释；总入口 `npm test` 已接入 |
 | `cases:list`、`cases:check`、`cases:restore`、`cases:index`、`cases:rights` | `tools/casebook.py` 经 `tools/env/py.mjs` | 案例库 | `casebook.py` 已接入 `cli.py`；经 `py.mjs` 启动的写法契约测试还认不出，登记为已知例外 |
 | `site:build`、`site:deps`、`site:qa` | `tools/build-showcase.py`、`npm ci --prefix site`、`tools/site-qa.mjs` | 作品站会话 | 待改造（作品站维护）：`site:build` 会重建 `out/site`，`site:deps` 会重建 `site/node_modules` 且参数由 npm 解释，`site:qa` 的 `--json` 信封未接入 |
+| `new`、`film`、`qa`、`env:doctor`、`audio:sfx`、`audio:music`、`audio:qa` | 同 `beiming new`、`film`、`qa`、`doctor`、`audio sfx`、`audio music`、`audio qa` | 治理骨架 | 待删：使用者写 `beiming …`。脚本留着是因为只读区 `.claude/` 的技能和守卫提示里写的还是 `npm run …`（检查 `agent.readonly-commands` 守着，不许先删脚本） |
 | `forma:build`、`forma:build:wasm`、`build:wasm`、`forma:test`、`forma:smoke` | `cargo build`（原生命令行程序）、`packages/forma` 的 `build:wasm` 与 `test`、`tests/forma/smoke.mjs` | forma 几何内核 | 例外（不适用）：前四个把参数交给 cargo 或 `packages/forma` 自己的 npm 脚本（`build:wasm` 与 `forma:build:wasm` 相同，供照抄 `packages/forma/CONTRIBUTING.md` 的命令），`forma:smoke` 是 node:test 测试文件；构建需要 Rust 工具链，WASM 产物已入库，日常调用不需要构建 |
 
 属主与原因以 `tests/cli/contract.test.mjs` 的 `KNOWN_EXCEPTIONS` 为准；表里没有、`package.json` 里新加的脚本会让契约测试失败；脚本总数与分组数量对不上 `package.json` 时 `core.cli-registry` 检查报错。

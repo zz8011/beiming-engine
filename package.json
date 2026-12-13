@@ -145,7 +145,14 @@
     "cases:rights": "node tools/env/py.mjs tools/casebook.py rights --check",
     "site:build": "node tools/env/py.mjs tools/build-showcase.py",
     "site:deps": "npm ci --prefix site",
-    "site:qa": "node tools/site-qa.mjs"
+    "site:qa": "node tools/site-qa.mjs",
+    "new": "node tools/new-film.mjs",
+    "film": "node tools/film/cli.mjs",
+    "qa": "node tools/qa/cli.mjs",
+    "env:doctor": "node tools/env/doctor.mjs",
+    "audio:sfx": "node tools/env/py.mjs tools/sfx_library.py",
+    "audio:music": "node tools/audio/music.mjs",
+    "audio:qa": "node tools/audio/qa.mjs"
   },
   "dependencies": {
     "three": "0.187.0"
