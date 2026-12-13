@@ -28,7 +28,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ipcPath = (dir, name) => (IS_WIN ? `\\\\.\\pipe\\beiming-off-u-${process.pid}-${name}-${Date.now()}` : join(dir, `${name}.sock`));
 
 const probeGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
-  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./engine/offscreen/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=e.code?.startsWith('env.')?3:1; }"],
+  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./core/backends/webgpu/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=(e.code?.startsWith('env.')||e.code?.startsWith('ENV_'))?3:1; }"],
 { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
 const noGpu = probeGpu.status !== 0 && `离屏出片不可用：${probeGpu.stderr.trim()}`;
 const ffmpegOk = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).status === 0;

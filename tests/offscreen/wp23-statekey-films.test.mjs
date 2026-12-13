@@ -43,7 +43,7 @@ const shaFile = p => createHash('sha256').update(fs.readFileSync(p)).digest('hex
 const mkTmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
 const probeGpu = spawnSync(process.execPath, ['--input-type=module', '-e',
-  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./engine/offscreen/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=e.code?.startsWith('env.')?3:1; }"],
+  "try { const { loadGpu } = await import('./engine/offscreen/load.mjs'); const { createHost } = await import('./core/backends/webgpu/host.mjs'); await (await createHost({ gpu: await loadGpu(), width: 64, height: 64 })).dispose(); } catch(e) { console.error(e.message); process.exitCode=(e.code?.startsWith('env.')||e.code?.startsWith('ENV_'))?3:1; }"],
 { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
 assert.ok(
   probeGpu.status === 0 || probeGpu.status === 3,
@@ -111,7 +111,7 @@ test('createCanvasFilm：透传 stateKey、校验非法类型，实卡 YUV 复�
   let host;
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     const gpu = await loadGpu();
     host = await createHost({ gpu, width: 64, height: 36, fps: 24 });
@@ -165,7 +165,7 @@ test('createCanvasFilm：透传 stateKey、校验非法类型，实卡 YUV 复�
       w2.dispose();
     }
   } catch (e) {
-    if (String(e.code).startsWith('env.')) return t.skip(`离屏不可用：${e.message}`);
+    if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏不可用：${e.message}`);
     throw e;
   } finally {
     await host?.dispose();
@@ -394,7 +394,7 @@ test('实卡端到端（ink-beat）：默认缓存 vs --no-cache、batch 与 dae
 test('存量离屏作品诚实归档守卫：chendu / du / lab ink 因连续驱动与每帧颗粒保持不声明 stateKey', { skip: noGpu, timeout: 120000 }, async t => {
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     await (await import('../../engine/offscreen/canvas.mjs')).loadCanvas();
     const gpu = await loadGpu();
     for (const rel of ['films/chendu/offscreen.mjs', 'films/du/offscreen.mjs', 'tests/offscreen/fixtures/demo-ink.mjs']) {
@@ -407,7 +407,7 @@ test('存量离屏作品诚实归档守卫：chendu / du / lab ink 因连续驱�
       }
     }
   } catch (e) {
-    if (String(e.code).startsWith('env.')) return t.skip(`离屏环境不可用：${e.message}`);
+    if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏环境不可用：${e.message}`);
     throw e;
   }
 });

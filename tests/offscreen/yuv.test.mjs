@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { rgbaToYuv420pCpu } from '../../engine/offscreen/yuv.mjs';
+import { rgbaToYuv420pCpu } from '../../core/backends/webgpu/yuv.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
 import { renderFrames } from '../../engine/offscreen/frames.mjs';
 import { encoderArgs, startEncoder } from '../../engine/offscreen/encode.mjs';
 import { COLOR, FFMPEG, probe } from '../../engine/render/lib/ffmpeg.mjs';
@@ -147,7 +147,7 @@ test('encode.mjs pixFmt=yuv420p：参数免除 swscale 缩放、写出完整 BT.
 });
 
 test('yuv.mjs 边界输入与提交异常：拒绝 NaN/Infinity/非整数画幅，提交阶段抛错释放 staging 缓冲', async () => {
-  const { createYuvPacker } = await import('../../engine/offscreen/yuv.mjs');
+  const { createYuvPacker } = await import('../../core/backends/webgpu/yuv.mjs');
   for (const [w, h] of [[NaN, 2], [2, NaN], [Infinity, 2], [2.5, 4], [2, 3]]) {
     assert.throws(() => rgbaToYuv420pCpu(new Uint8Array(0), w, h), RangeError, `CPU 应拒绝 ${w}x${h}`);
     assert.throws(() => createYuvPacker({ device: {}, width: w, height: h }), RangeError, `GPU 应拒绝 ${w}x${h}`);

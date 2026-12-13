@@ -113,7 +113,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | [原生运行时源码与集成](raea/README.md) | B 路线底层：运行时源码对照、10 秒原生实验、集成设计稿 |
 | [命令约定](CLI.md) | 退出码、`--json` 信封、参数规则、全部 npm 脚本的清单与状态 |
 | [迁移核验记录](migrations/R15-sample-relocation.md)、[CLI 参数兼容矩阵](migrations/R12-cli-argv.md) | 《北冥》样片归位逐帧核验与工具侧命令行参数解析兼容矩阵 |
-| [决定记录](DECISIONS.md) | 一页汇总全部现行架构与工程决定（D01–D22，含愿景、agent 自主边界、对应自动检查、重审条件与已废止清单） |
+| [决定记录](DECISIONS.md) | 一页汇总全部现行架构与工程决定（D01–D23，含愿景、agent 自主边界、对应自动检查、重审条件与已废止清单） |
 | [作品站产品说明](../site/PRODUCT.md)、[设计说明](../site/DESIGN.md)、[构建契约](../site/CONTRACT.md) | 作品站给谁看、怎么设计、定稿文案与数字出处、构建器做什么 |
 
 ## 对外名称与上游项目名

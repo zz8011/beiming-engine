@@ -135,12 +135,12 @@ test('createGpuTimer：read() 在 mapAsync 前清空已读标记且失败/异常
 async function gpuHost(t, opts) {
   try {
     const { loadGpu } = await import('../../engine/offscreen/load.mjs');
-    const { createHost } = await import('../../engine/offscreen/host.mjs');
+    const { createHost } = await import('../../core/backends/webgpu/host.mjs');
     const gpu = await loadGpu();
     const host = await createHost({ gpu, ...opts });
     if (!host.device.features.has('timestamp-query')) { host.dispose(); t.skip('适配器不支持 timestamp-query'); return null; }
     return host;
-  } catch (e) { if (String(e.code).startsWith('env.')) { t.skip(`离屏不可用：${e.message}`); return null; } throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) { t.skip(`离屏不可用：${e.message}`); return null; } throw e; }
 }
 
 test('真实作品《晨渡》：开计时画面逐字节不变；分得出主场景、墨线三遍、调色、Kuwahara、合成，各段非负且相加等于整帧', { timeout: 120000 }, async t => {

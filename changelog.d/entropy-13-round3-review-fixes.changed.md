@@ -1,0 +1,2 @@
+- 落实代码归一第三轮换人审查建议（1a–1f）：补齐 `docs/DECISIONS.md#D23` 并回指 `beiming/kernel/guard.mjs`；明确 `tests/ci/shards.mjs` 文件级 TIA 与目录级 Fail-Closed 分流注释并锁死正反测试；`tools/check-file-cycles.mjs` 升级为校验 `engine/ → tools/` 精确允许目标边并封堵 `engine/` 新增非字面量动态导入与 `createRequire`；`engine/render/native.mjs` 改以 `tools/env/spec.json` 为 FFmpeg 最低主版本唯一来源；`lookdev/sweep`、`qa/lib/offscreen`、`baseline/determinism`、`du` 与 `chendu` 对拍统一接入 `toOffscreenCliError`，显卡中途出错保持报 `failure.gpu` 而非 `INTERNAL_BUG`。
+- 统一离屏宿主自带三道运行保护并已对所有出片与工具链路生效：遇到还没有顶点的空模型会自动跳过不崩画面，贴图临时缺失时会先用 1×1 黑图兜底不至于整帧黑屏，申请显卡超过 15 秒无响应会自动放弃并回收显存避免进程一直卡死。

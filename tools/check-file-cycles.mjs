@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// 北冥仓库 · 文件级 JS/MJS/CJS 循环依赖与 engine->tools 边数只减不增检查（独立于满行的 beiming/kernel/guard.mjs，基于 acorn AST + Tarjan SCC）：
+// 北冥仓库 · 文件级 JS/MJS/CJS 循环依赖与 engine->tools 精确边/动态加载守卫（独立于满行的 beiming/kernel/guard.mjs，基于 acorn AST + Tarjan SCC）：
 // 在 git 仓库中仅扫描已跟踪（git ls-files --cached）的受管 JS/MJS/CJS 文件的相对导入（静态 import/export ... from、
 // 字面量动态 import('...')、require('...')），避免未跟踪本地半成品语法错误挡住推送；
-// 发现任何文件级环、解析错误或 engine/ -> tools/ 边数超过只减不增上限即失败（Fail-Closed，退出码 4）。
+// 发现任何文件级环、解析错误、engine/ -> tools/ 超限或非允许目标边、以及 engine/ 新增非字面量动态导入或 createRequire 即失败（Fail-Closed，退出码 4）。
 //   node tools/check-file-cycles.mjs [--root <目录>] [--json]
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,11 +14,29 @@ import { defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// engine/ -> tools/ 边数只减不增上限（ratchet）：
-// 非 CLI 反向边已全部清零（python.mjs 已迁入 core/foundation/python.mjs）；
-// 仅余 35 条指向 tools/lib/cli.mjs（清单第 10 项待入口收口后统一处理）。
-// 新代码严禁新增任何 engine/ -> tools/ 引用；后续每清掉一批必须同步下调此上限。
-export const MAX_ENGINE_TO_TOOLS_EDGES = 35;
+// engine/ -> tools/ 精确边与只减不增上限（ratchet）：
+// 仅允许指向 ALLOWED_ENGINE_TO_TOOLS_TARGETS 中的具体目标，防止删一条旧边再偷换一条新边绕过计数；
+// 非 CLI 反向边已全部清零，仅余 34 条指向 tools/lib/cli.mjs（待 CLI 搬迁进 core/foundation/ 后归零）。
+// 跨目录路径按段拼接，避免 tests/ci/tia-graph.mjs 将清单项误判为静态读取依赖边。
+const seg = (...parts) => parts.join('/');
+export const MAX_ENGINE_TO_TOOLS_EDGES = 34;
+export const ALLOWED_ENGINE_TO_TOOLS_TARGETS = Object.freeze([seg('tools', 'lib', 'cli.mjs')]);
+
+// engine/ 现存非字面量动态 import(expr) / require(expr) / createRequire 的只减不增清单（文件 → 现存次数）：
+// 禁止在 engine/ 新增任何非字面量动态加载或 createRequire，防止绕过静态 engine -> tools 依赖边界检查。
+// 清掉或删除对应文件后必须同步削减本清单。
+export const ENGINE_DYNAMIC_LOAD_ALLOWLIST = Object.freeze({
+  [seg('engine', 'look', 'r187-look-regression.test.mjs')]: 2,
+  [seg('engine', 'native', 'bridge', 'browser.mjs')]: 2,
+  [seg('engine', 'offscreen', 'load.mjs')]: 1,
+  [seg('engine', 'pathtrace', 'bundle.mjs')]: 1,
+  [seg('engine', 'production', 'state.js')]: 1,
+  [seg('engine', 'render', 'lib', 'patch-check.mjs')]: 1,
+  [seg('engine', 'render', 'lib', 'record.mjs')]: 1,
+  [seg('engine', 'render', 'native.mjs')]: 1,
+  [seg('engine', 'shade', 'r187-toon-regression.test.mjs')]: 1,
+  [seg('engine', 'shade', 'regression-reference.mjs')]: 2,
+});
 
 const JS_EXT_RE = /\.(?:mjs|cjs|js)$/;
 const SKIP_PREFIX_RE = /^(?:cases\/(?:vendor|source)\/|packages\/raea\/|node_modules\/|out\/|_site\/|_previews\/|films\/[^/]+\/out\/)/;
@@ -90,7 +108,47 @@ function resolveRelative(fromFile, spec, fileSet) {
   return null;
 }
 
-function walkAst(node, out) {
+function staticStringValue(node) {
+  if (!node) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
+  }
+  return null;
+}
+
+function collectCreateRequireAliases(ast) {
+  const aliases = new Set(['createRequire']);
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'ImportDeclaration') {
+      for (const spec of node.specifiers ?? []) {
+        if (spec.type === 'ImportSpecifier' && spec.imported?.name === 'createRequire' && spec.local?.name) {
+          aliases.add(spec.local.name);
+        }
+      }
+    } else if (node.type === 'VariableDeclarator' && node.id?.type === 'ObjectPattern') {
+      for (const prop of node.id.properties ?? []) {
+        if (prop.type === 'Property' && !prop.computed && prop.key?.name === 'createRequire' && prop.value?.type === 'Identifier') {
+          aliases.add(prop.value.name);
+        }
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (const item of val) walk(item);
+      } else if (val && typeof val.type === 'string') {
+        walk(val);
+      }
+    }
+  };
+  walk(ast);
+  return aliases;
+}
+
+function walkAst(node, out, dynamicLoads, createRequireAliases) {
   if (!node || typeof node !== 'object') return;
   if (
     (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration')
@@ -98,27 +156,40 @@ function walkAst(node, out) {
     && typeof node.source.value === 'string'
   ) {
     out.push({ spec: node.source.value, kind: 'static' });
-  } else if (
-    node.type === 'ImportExpression'
-    && node.source?.type === 'Literal'
-    && typeof node.source.value === 'string'
-  ) {
-    out.push({ spec: node.source.value, kind: 'dynamic' });
-  } else if (
-    node.type === 'CallExpression'
-    && node.callee?.type === 'Identifier'
-    && node.callee.name === 'require'
-    && node.arguments?.[0]?.type === 'Literal'
-    && typeof node.arguments[0].value === 'string'
-  ) {
-    out.push({ spec: node.arguments[0].value, kind: 'require' });
+  } else if (node.type === 'ImportExpression') {
+    const lit = staticStringValue(node.source);
+    if (lit !== null) {
+      out.push({ spec: lit, kind: 'dynamic' });
+    } else if (dynamicLoads) {
+      dynamicLoads.push({ line: node.loc?.start?.line ?? 0, kind: 'dynamic-import' });
+    }
+  } else if (node.type === 'CallExpression') {
+    const callee = node.callee;
+    if (callee?.type === 'Identifier' && callee.name === 'require') {
+      const lit = staticStringValue(node.arguments?.[0]);
+      if (lit !== null) {
+        out.push({ spec: lit, kind: 'require' });
+      } else if (dynamicLoads) {
+        dynamicLoads.push({ line: node.loc?.start?.line ?? 0, kind: 'dynamic-require' });
+      }
+    } else if (
+      dynamicLoads
+      && (
+        (callee?.type === 'Identifier' && createRequireAliases.has(callee.name))
+        || (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.name === 'createRequire')
+        || (callee?.type === 'MemberExpression' && callee.computed && staticStringValue(callee.property) === 'createRequire')
+      )
+    ) {
+      dynamicLoads.push({ line: node.loc?.start?.line ?? 0, kind: 'createRequire' });
+    }
   }
   for (const key of Object.keys(node)) {
+    if (key === 'loc') continue;
     const val = node[key];
     if (Array.isArray(val)) {
-      for (const item of val) walkAst(item, out);
+      for (const item of val) walkAst(item, out, dynamicLoads, createRequireAliases);
     } else if (val && typeof val.type === 'string') {
-      walkAst(val, out);
+      walkAst(val, out, dynamicLoads, createRequireAliases);
     }
   }
 }
@@ -127,18 +198,23 @@ function parseSource(file, source) {
   const firstType = file.endsWith('.cjs') ? 'script' : 'module';
   const secondType = firstType === 'module' ? 'script' : 'module';
   try {
-    return { ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType: firstType, allowHashBang: true }), error: null };
+    return { ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType: firstType, allowHashBang: true, locations: true }), error: null };
   } catch (firstErr) {
     try {
-      return { ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType: secondType, allowHashBang: true }), error: null };
+      return { ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType: secondType, allowHashBang: true, locations: true }), error: null };
     } catch {
       return { ast: null, error: firstErr.message };
     }
   }
 }
 
-/** 扫描指定根目录的 JS/MJS/CJS 文件级循环依赖（Tarjan 强连通分量）与 engine/ -> tools/ 边数只减不增上限。 */
-export function checkFileCycles({ root = ROOT, maxEngineToToolsEdges = MAX_ENGINE_TO_TOOLS_EDGES } = {}) {
+/** 扫描指定根目录的 JS/MJS/CJS 文件级循环依赖、engine/ -> tools/ 精确边限制与 engine/ 动态加载只减不增清单。 */
+export function checkFileCycles({
+  root = ROOT,
+  maxEngineToToolsEdges = MAX_ENGINE_TO_TOOLS_EDGES,
+  allowedEngineToToolsTargets = ALLOWED_ENGINE_TO_TOOLS_TARGETS,
+  engineDynamicLoadAllowlist = ENGINE_DYNAMIC_LOAD_ALLOWLIST,
+} = {}) {
   const absRoot = path.resolve(root);
   const collected = collectJsFiles(absRoot);
   if (!collected.ok) {
@@ -147,13 +223,22 @@ export function checkFileCycles({ root = ROOT, maxEngineToToolsEdges = MAX_ENGIN
       filesScanned: 0,
       cycles: [],
       parseErrors: [{ file: '.', message: collected.error }],
-      engineToTools: { count: 0, limit: maxEngineToToolsEdges, exceeded: false, edges: [] },
+      engineToTools: {
+        count: 0,
+        limit: maxEngineToToolsEdges,
+        allowedTargets: [...allowedEngineToToolsTargets],
+        exceeded: false,
+        disallowedEdges: [],
+        edges: [],
+      },
+      engineDynamicLoads: { count: 0, violations: [], occurrences: [] },
     };
   }
   const files = collected.files;
   const fileSet = new Set(files);
   const graph = new Map();
   const parseErrors = [];
+  const engineDynamicOccurrences = [];
 
   for (const file of files) {
     const source = fs.readFileSync(path.join(absRoot, file), 'utf8');
@@ -164,7 +249,14 @@ export function checkFileCycles({ root = ROOT, maxEngineToToolsEdges = MAX_ENGIN
       continue;
     }
     const rawImports = [];
-    walkAst(parsed.ast, rawImports);
+    const fileDynamicLoads = file.startsWith('engine/') ? [] : null;
+    const createRequireAliases = fileDynamicLoads ? collectCreateRequireAliases(parsed.ast) : null;
+    walkAst(parsed.ast, rawImports, fileDynamicLoads, createRequireAliases);
+    if (fileDynamicLoads && fileDynamicLoads.length > 0) {
+      for (const hit of fileDynamicLoads) {
+        engineDynamicOccurrences.push({ file, line: hit.line, kind: hit.kind });
+      }
+    }
     const seen = new Set();
     const edges = [];
     for (const imp of rawImports) {
@@ -228,6 +320,7 @@ export function checkFileCycles({ root = ROOT, maxEngineToToolsEdges = MAX_ENGIN
   }
   cycles.sort((a, b) => a.files[0].localeCompare(b.files[0]));
 
+  const allowedTargetSet = new Set(allowedEngineToToolsTargets);
   const engineToToolsEdges = [];
   for (const file of files) {
     if (!file.startsWith('engine/')) continue;
@@ -240,18 +333,48 @@ export function checkFileCycles({ root = ROOT, maxEngineToToolsEdges = MAX_ENGIN
   engineToToolsEdges.sort(
     (a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.kind.localeCompare(b.kind),
   );
+  const disallowedEdges = engineToToolsEdges.filter((edge) => !allowedTargetSet.has(edge.to));
   const engineToToolsExceeded = engineToToolsEdges.length > maxEngineToToolsEdges;
 
+  engineDynamicOccurrences.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.kind.localeCompare(b.kind));
+  const dynamicCountByFile = new Map();
+  for (const occ of engineDynamicOccurrences) {
+    dynamicCountByFile.set(occ.file, (dynamicCountByFile.get(occ.file) ?? 0) + 1);
+  }
+  const dynamicViolations = [];
+  for (const [file, count] of [...dynamicCountByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const allowed = Object.hasOwn(engineDynamicLoadAllowlist, file) ? engineDynamicLoadAllowlist[file] : 0;
+    if (count > allowed) {
+      dynamicViolations.push({
+        file,
+        count,
+        allowed,
+        occurrences: engineDynamicOccurrences.filter((o) => o.file === file),
+      });
+    }
+  }
+
   return {
-    ok: cycles.length === 0 && parseErrors.length === 0 && !engineToToolsExceeded,
+    ok: cycles.length === 0
+      && parseErrors.length === 0
+      && !engineToToolsExceeded
+      && disallowedEdges.length === 0
+      && dynamicViolations.length === 0,
     filesScanned: files.length,
     cycles,
     parseErrors,
     engineToTools: {
       count: engineToToolsEdges.length,
       limit: maxEngineToToolsEdges,
+      allowedTargets: [...allowedEngineToToolsTargets],
       exceeded: engineToToolsExceeded,
+      disallowedEdges,
       edges: engineToToolsEdges,
+    },
+    engineDynamicLoads: {
+      count: engineDynamicOccurrences.length,
+      violations: dynamicViolations,
+      occurrences: engineDynamicOccurrences,
     },
   };
 }
@@ -270,55 +393,87 @@ function formatHuman(result) {
       '    拆环做法：把环上双方共用的常量/纯逻辑抽到独立底层模块（只被单向引用），或删除多余的双向再导出/无必要的动态 import()，使文件依赖图成为严格 DAG',
     );
   }
+  if (result.engineToTools.disallowedEdges.length > 0) {
+    const allowDesc = result.engineToTools.allowedTargets.length
+      ? `仅允许指向 ${result.engineToTools.allowedTargets.join('、')}`
+      : '不再允许任何 engine/ -> tools/ 引用';
+    lines.push(
+      `  [ENGINE->TOOLS] 发现 ${result.engineToTools.disallowedEdges.length} 条非允许目标的 engine/ -> tools/ 边（${allowDesc}）`,
+    );
+    lines.push(
+      '    共享基础工具（不依赖上层的纯模块）请放到 core/foundation/（决定 D23 已放行）；仅引擎自用的代码请放回 engine/，不得新增 engine/ -> tools/ 引用',
+    );
+    for (const edge of result.engineToTools.disallowedEdges) {
+      lines.push(`    ${edge.from} --(${edge.kind})--> ${edge.to}`);
+    }
+  }
   if (result.engineToTools.exceeded) {
     lines.push(
       `  [ENGINE->TOOLS] engine/ 引用 tools/ 的边数为 ${result.engineToTools.count}，超过只减不增上限 ${result.engineToTools.limit}`,
     );
     lines.push(
-      '    共享基础工具（不依赖上层的纯模块）请放到 core/foundation/（决定 A 已放行）；仅引擎自用的代码请放回 engine/，不得新增 engine/ -> tools/ 引用',
+      '    共享基础工具（不依赖上层的纯模块）请放到 core/foundation/（决定 D23 已放行）；仅引擎自用的代码请放回 engine/，不得新增 engine/ -> tools/ 引用',
     );
     for (const edge of result.engineToTools.edges) {
       lines.push(`    ${edge.from} --(${edge.kind})--> ${edge.to}`);
     }
   }
+  if (result.engineDynamicLoads.violations.length > 0) {
+    lines.push(
+      `  [ENGINE-DYNAMIC-LOAD] 发现 ${result.engineDynamicLoads.violations.length} 个 engine/ 文件新增了非字面量动态 import()、动态 require() 或 createRequire`,
+    );
+    lines.push(
+      '    为防止绕过 engine/ -> tools/ 静态边界，engine/ 禁止新增非字面量动态导入或 createRequire；请改用静态 import 或把共享模块放到 core/foundation/',
+    );
+    for (const v of result.engineDynamicLoads.violations) {
+      const locs = v.occurrences.map((o) => `L${o.line}(${o.kind})`).join('、');
+      lines.push(`    ${v.file}: 检测到 ${v.count} 处（只减不增上限 ${v.allowed}）— ${locs}`);
+    }
+  }
   lines.push(
-    `文件级环检：扫描 ${result.filesScanned} 个文件，发现 ${result.cycles.length} 处循环依赖，${result.parseErrors.length} 个解析错误，engine->tools 边 ${result.engineToTools.count}/${result.engineToTools.limit}`,
+    `文件级环检：扫描 ${result.filesScanned} 个文件，发现 ${result.cycles.length} 处循环依赖，${result.parseErrors.length} 个解析错误，engine->tools 边 ${result.engineToTools.count}/${result.engineToTools.limit}（违规目标 ${result.engineToTools.disallowedEdges.length}），engine 动态加载违规 ${result.engineDynamicLoads.violations.length}`,
   );
   return lines.join('\n');
 }
 
 export const command = defineCommand({
   name: 'check-file-cycles',
-  summary: '基于 acorn AST 扫描全仓 JS/MJS/CJS 文件级循环依赖及 engine->tools 边数只减不增上限（Fail-Closed）',
+  summary: '基于 acorn AST 扫描全仓 JS/MJS/CJS 文件级循环依赖、engine->tools 精确边限制与 engine 动态加载只减不增清单（Fail-Closed）',
   usage: ['node tools/check-file-cycles.mjs [--root <目录>] [--json]'],
   options: {
     root: { type: 'string', arg: '<目录>', describe: '指定仓库根目录（默认当前仓库）' },
   },
-  exitCodes: { 0: '零文件级循环依赖、零解析错误且 engine->tools 边数未超上限', 2: '用法错误', 4: '发现文件级循环依赖、解析错误或 engine->tools 边数超上限' },
+  exitCodes: { 0: '零文件级循环依赖、零解析错误且 engine->tools 与动态加载检查全部通过', 2: '用法错误', 4: '发现文件级循环依赖、解析错误或 engine->tools / 动态加载违规' },
   run(ctx) {
     const result = checkFileCycles({ root: ctx.opts.root ?? ROOT });
     ctx.out(formatHuman(result));
     const reasons = [];
     if (result.cycles.length > 0) reasons.push(`${result.cycles.length} 处文件级循环依赖`);
     if (result.parseErrors.length > 0) reasons.push(`${result.parseErrors.length} 个解析错误`);
+    if (result.engineToTools.disallowedEdges.length > 0) {
+      reasons.push(`${result.engineToTools.disallowedEdges.length} 条非允许目标的 engine->tools 边`);
+    }
     if (result.engineToTools.exceeded) {
       reasons.push(`engine->tools 边数 ${result.engineToTools.count} 超过只减不增上限 ${result.engineToTools.limit}`);
+    }
+    if (result.engineDynamicLoads.violations.length > 0) {
+      reasons.push(`${result.engineDynamicLoads.violations.length} 个 engine/ 文件存在未登记的非字面量动态导入或 createRequire`);
     }
     const hints = [];
     if (result.cycles.length > 0 || result.parseErrors.length > 0) {
       hints.push('拆分共享常量/核心纯库模块或删除多余双向再导出，使文件依赖图成为严格 DAG');
     }
-    if (result.engineToTools.exceeded) {
-      hints.push('不依赖上层的共享工具请放到 core/foundation/，仅引擎自用的请放回 engine/，不得新增 engine/ -> tools/ 引用');
+    if (result.engineToTools.exceeded || result.engineToTools.disallowedEdges.length > 0 || result.engineDynamicLoads.violations.length > 0) {
+      hints.push('不依赖上层的共享工具请放到 core/foundation/，仅引擎自用的请放回 engine/，不得新增 engine/ -> tools/ 引用或非字面量动态加载/createRequire');
     }
+    const onlyRatchet = (result.engineToTools.exceeded || result.engineToTools.disallowedEdges.length > 0 || result.engineDynamicLoads.violations.length > 0)
+      && result.cycles.length === 0 && result.parseErrors.length === 0;
     return {
       exitCode: result.ok ? EXIT.OK : EXIT.CONTRACT,
       error: result.ok
         ? null
         : {
-          code: result.engineToTools.exceeded && result.cycles.length === 0 && result.parseErrors.length === 0
-            ? 'contract.engine-to-tools-ratchet'
-            : 'contract.file-cycles',
+          code: onlyRatchet ? 'contract.engine-to-tools-ratchet' : 'contract.file-cycles',
           message: `发现 ${reasons.join('、')}`,
           hint: hints.join('；'),
         },

@@ -79,9 +79,9 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
     throw new QaError('usage.bad-value', `${pageDir} 里没有 offscreen.mjs`, { exitCode: EXIT.USAGE });
   }
 
-  let loadGpu, createHost, listRegisteredFonts, clearRegisteredFonts;
+  let loadGpu, toOffscreenCliError, createHost, listRegisteredFonts, clearRegisteredFonts;
   try {
-    ({ loadGpu } = await import('../../../engine/offscreen/load.mjs'));
+    ({ loadGpu, toOffscreenCliError } = await import('../../../engine/offscreen/load.mjs'));
     ({ createHost } = await import('../../../core/backends/webgpu/host.mjs'));
     ({ listRegisteredFonts, clearRegisteredFonts } = await import('../../../engine/offscreen/canvas.mjs'));
   } catch (e) {
@@ -101,8 +101,9 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
       gpu = await loadGpu();
       host = await createHost({ gpu, width, height, fps });
     } catch (e) {
-      throw new QaError('env.offscreen', `离屏宿主不可用：${e.message}`, {
-        hint: e.hint || '在仓库根目录运行 npm install --include=optional --ignore-scripts 并确认 WebGPU 驱动可用',
+      const err = toOffscreenCliError(e);
+      throw new QaError('env.offscreen', `离屏宿主不可用：${err.message}`, {
+        hint: err.hint || '在仓库根目录运行 npm install --include=optional --ignore-scripts 并确认 WebGPU 驱动可用',
         exitCode: EXIT.ENV,
       });
     }
@@ -114,10 +115,14 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
       clearRegisteredFonts();
       work = await host.load(entry);
     } catch (e) {
-      if (String(e?.code || '').startsWith('env.') || String(e?.code || '').startsWith('ENV_') || e?.exitCode === 3) {
-        throw new QaError('env.offscreen', `离屏依赖不可用：${e.message}`, { hint: e.hint, exitCode: EXIT.ENV });
+      const err = toOffscreenCliError(e);
+      if (String(err?.code || '').startsWith('env.')) {
+        throw new QaError('env.offscreen', `离屏依赖不可用：${err.message}`, { hint: err.hint, exitCode: EXIT.ENV });
       }
-      throw new QaError('offscreen.load', `offscreen.mjs 构建失败：${e.message}`, { exitCode: EXIT.RUNTIME });
+      if (err?.code === 'failure.gpu') {
+        throw new QaError('failure.gpu', err.message, { hint: err.hint, exitCode: EXIT.RUNTIME });
+      }
+      throw new QaError('offscreen.load', `offscreen.mjs 构建失败：${err.message}`, { exitCode: EXIT.RUNTIME });
     }
 
     const adapterInfo = host.device.adapterInfo ?? {};
@@ -132,6 +137,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
       host,
       work,
       state,
+      toOffscreenCliError,
       listRegisteredFonts,
       width,
       height,
@@ -170,7 +176,12 @@ export async function sampleFramesOffscreen(h, frames) {
         h.host.stepFrame(h.work, f);
       } catch (e) {
         qa.rec = false;
-        throw new QaError('offscreen.render', `offscreen render(${f}) 抛错：${e.message}`, { exitCode: EXIT.RUNTIME });
+        const mapErr = h.toOffscreenCliError ?? (await import('../../../engine/offscreen/load.mjs')).toOffscreenCliError;
+        const err = mapErr(e);
+        if (err?.code === 'failure.gpu') {
+          throw new QaError('failure.gpu', err.message, { hint: err.hint, exitCode: EXIT.RUNTIME });
+        }
+        throw new QaError('offscreen.render', `offscreen render(${f}) 抛错：${err.message}`, { exitCode: EXIT.RUNTIME });
       }
       qa.rec = false;
       let texts = null, textsError = null;
@@ -237,6 +248,13 @@ export async function screenshotSetOffscreen(h, f) {
   };
   try {
     return { on: await shot(false), text: await shot('text'), layer: await shot('layer') };
+  } catch (e) {
+    const mapErr = h.toOffscreenCliError ?? (await import('../../../engine/offscreen/load.mjs')).toOffscreenCliError;
+    const err = mapErr(e);
+    if (err?.code === 'failure.gpu') {
+      throw new QaError('failure.gpu', err.message, { hint: err.hint, exitCode: EXIT.RUNTIME });
+    }
+    throw err;
   } finally {
     globalThis.__BMQA_OFFSCREEN = null;
   }
@@ -252,7 +270,12 @@ export async function samplePlatesOffscreen(h, frames) {
       h.host.stepFrame(h.work, f);
     } catch (e) {
       h.state.platesRec = false;
-      throw new QaError('offscreen.render', `offscreen render(${f}) 抛错：${e.message}`, { exitCode: EXIT.RUNTIME });
+      const mapErr = h.toOffscreenCliError ?? (await import('../../../engine/offscreen/load.mjs')).toOffscreenCliError;
+      const err = mapErr(e);
+      if (err?.code === 'failure.gpu') {
+        throw new QaError('failure.gpu', err.message, { hint: err.hint, exitCode: EXIT.RUNTIME });
+      }
+      throw new QaError('offscreen.render', `offscreen render(${f}) 抛错：${err.message}`, { exitCode: EXIT.RUNTIME });
     }
     h.state.platesRec = false;
     out.push({ f, plates: [...h.state.plates] });

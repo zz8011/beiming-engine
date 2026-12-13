@@ -4,7 +4,7 @@
 
 ## 指令优先级
 
-冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含[决定记录 D01–D22](docs/DECISIONS.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
+冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含[决定记录 D01–D23](docs/DECISIONS.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
 
 ## 目录地图（exp/arch-refactor）
 

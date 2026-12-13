@@ -84,7 +84,7 @@ test('researchCitation 兼容紧凑与带空白 JSON 且仍拦截多余内网域
   assert.ok(dupHost.problems.some((p) => p.file === softwareSchema && p.rule === 'oss-private-ip' && /第 1 行/.test(p.message)));
 });
 
-test('决定 A：旧目录仅放行 core/foundation、core/verify、core/backends/webgpu，其余反向引用与叶子目录逆向依赖仍拦截', (t) => {
+test('决定 D23：旧目录仅放行 core/foundation、core/verify、core/backends/webgpu，其余反向引用与叶子目录逆向依赖仍拦截', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'beiming-decision-a-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFixtures(root, {
@@ -113,7 +113,7 @@ test('决定 A：旧目录仅放行 core/foundation、core/verify、core/backend
   const { problems } = checkArchitecture(root, { releaseOss: false, python: false });
   const has = (file, rule) => problems.some((p) => p.file === file && p.rule === rule);
   for (const allowed of ['tools/allow-foundation.mjs', 'engine/allow-verify.mjs', 'engine/allow-webgpu.mjs']) {
-    assert.equal(has(allowed, 'no-reverse-import'), false, `${allowed} 应被决定 A 放行`);
+    assert.equal(has(allowed, 'no-reverse-import'), false, `${allowed} 应被决定 D23 放行`);
   }
   for (const [file, rule] of [
     ['tools/deny-beiming.mjs', 'no-reverse-import'],

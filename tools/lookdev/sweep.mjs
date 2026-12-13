@@ -168,12 +168,13 @@ export const command = defineCommand({
     });
 
     if (useOffscreen) {
-      const { loadGpu } = await import('../../engine/offscreen/load.mjs');
+      const { loadGpu, loadWorkModule, toOffscreenCliError } = await import('../../engine/offscreen/load.mjs');
       const { createHost } = await import('../../core/backends/webgpu/host.mjs');
       const { encodePng } = await import('../../core/foundation/png.mjs');
       const fps = filmJson?.output?.fps ?? filmJson?.fps ?? 24;
       const entry = path.join(dir, 'offscreen.mjs');
       const gpu = await loadGpu();
+      const loadModule = gpu?.loadModule ?? loadWorkModule;
       let ownerHost = null, curHost = null;
       const undo = ctx.onCleanup(() => {
         globalThis.__LOOKDEV = null;
@@ -183,11 +184,11 @@ export const command = defineCommand({
       });
       const cacheEligible = canCacheLookdev(axes);
       try {
-        ownerHost = await createHost({ gpu, width: 16, height: 16, fps });
+        ownerHost = await createHost({ gpu, width: 16, height: 16, fps, loadModule });
         // --q 分组策略：按完整 query 字符串分组，每组新建独立 host 与作品实例，天然隔离快照；
         // 组内按「外层时刻 t、内层参数格 i」遍历，使多时刻 sweep 的同一时刻相邻格也能命中 WP5 中间层快照，产物命名与 cells/outputs 顺序保持不变。
         for (const [query, idxs] of groups) {
-          curHost = await createHost({ gpu, width: w, height: h, fps, device: ownerHost.device, query });
+          curHost = await createHost({ gpu, width: w, height: h, fps, device: ownerHost.device, query, loadModule });
           const work = await curHost.load(entry);
           const lookdevs = new Map();
           const shotsByCell = new Map();
@@ -222,6 +223,8 @@ export const command = defineCommand({
           curHost.dispose();
           curHost = null;
         }
+      } catch (e) {
+        throw toOffscreenCliError(e);
       } finally {
         globalThis.__LOOKDEV = null;
         globalThis.__OFFSCREEN_LOOKDEV_CACHE = null;

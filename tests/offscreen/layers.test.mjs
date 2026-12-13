@@ -101,7 +101,7 @@ test('createLayerLook：outline:false 不污染 renderer 清屏色，render 抛�
   let gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await gpu();
     const probe = await createHost({ gpu, width: 32, height: 32 });
     const { THREE, TSL } = gpu;
@@ -133,7 +133,7 @@ test('createLayerLook：outline:false 不污染 renderer 清屏色，render 抛�
       probe.dispose();
     }
   } catch (e) {
-    if (String(e?.code || '').startsWith('env.')) return t.skip(`离屏 GPU 不可用：${e.message}`);
+    if (String(e?.code || '').startsWith('env.') || String(e?.code || '').startsWith('ENV_')) return t.skip(`离屏 GPU 不可用：${e.message}`);
     throw e;
   }
 });
@@ -142,7 +142,7 @@ test('分层风格化 TSL 版对 GLSL 版：final / color / ids / edge / toon �
   let ref, gpu, createHost;
   try {
     ({ loadGpu: gpu } = await import('../../engine/offscreen/load.mjs'));
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     gpu = await gpu();
     const probe = await createHost({ gpu, width: 32, height: 32 });
     // 验证尺寸不符显式报错
@@ -152,7 +152,7 @@ test('分层风格化 TSL 版对 GLSL 版：final / color / ids / edge / toon �
     probe.dispose();
     ref = await startReference();
   } catch (e) {
-    if (String(e?.code || '').startsWith('env.')) return t.skip(`layers 对拍不可用：${e.message}`);
+    if (String(e?.code || '').startsWith('env.') || String(e?.code || '').startsWith('ENV_')) return t.skip(`layers 对拍不可用：${e.message}`);
     throw e;
   }
 

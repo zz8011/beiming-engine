@@ -14,7 +14,7 @@ import { PENG_DEFAULTS } from '../../films/beiming-10s/src/toon_peng.js';
 test('spire / mesa / pineTree / boatHull：拷进 r187 后属性、索引与包围盒都不变', async t => {
   let THREE;
   try { ({ THREE } = await (await import('../../engine/offscreen/load.mjs')).loadGpu()); }
-  catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏依赖不可用：${e.message}`); throw e; }
+  catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏依赖不可用：${e.message}`); throw e; }
   const R = mulberry(7);
   const cases = {
     spire: spire(R, 132, 18, { steps: 4 }),
@@ -38,9 +38,9 @@ test('mirrorObject：桥接 films/beiming-10s/src/kun_peng.js 角色树（Instan
   let gpu, createHost;
   try {
     gpu = await (await import('../../engine/offscreen/load.mjs')).loadGpu();
-    ({ createHost } = await import('../../engine/offscreen/host.mjs'));
+    ({ createHost } = await import('../../core/backends/webgpu/host.mjs'));
     (await createHost({ gpu, width: 64, height: 64 })).dispose();
-  } catch (e) { if (String(e.code).startsWith('env.')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
+  } catch (e) { if (String(e.code).startsWith('env.') || String(e.code).startsWith('ENV_')) return t.skip(`离屏出片不可用：${e.message}`); throw e; }
 
   const { THREE, TSL } = gpu;
   const { toonKind, makeToonShared, useR170Shadow } = await import('../../engine/offscreen/tsl/toon.js');

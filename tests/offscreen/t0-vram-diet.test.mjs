@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { createHost, createRgbaReader } from '../../engine/offscreen/host.mjs';
+import { createHost, createRgbaReader } from '../../core/backends/webgpu/host.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
 import { createIdPass } from '../../engine/offscreen/tsl/idpass.js';
 import { createInk } from '../../engine/offscreen/tsl/ink.js';
@@ -179,14 +179,14 @@ test('宿主仅在作品显式声明时选择无深度目标，并延后创建�
     assert.equal(targets[0].depthBuffer, true);
     assert.equal(await host.renderFrame(post, 2), targets[1]);
   } finally { await host.dispose(); }
-  assert.deepEqual(events, ['rm:uncapturederror', 'target.dispose', 'target.dispose', 'renderer.dispose']);
+  assert.deepEqual(events, ['target.dispose', 'target.dispose', 'rm:uncapturederror', 'renderer.dispose']);
 });
 
 test('零帧宿主按原序释放目标，宿主无深度选项直接传给默认目标', async () => {
   const { options, targets, events } = mockHostOptions();
   const host = await createHost(options);
   await host.dispose();
-  assert.deepEqual(events, ['rm:uncapturederror', 'target.dispose', 'renderer.dispose']);
+  assert.deepEqual(events, ['target.dispose', 'rm:uncapturederror', 'renderer.dispose']);
   const noDepth = await createHost({ ...options, depthBuffer: false });
   try {
     assert.equal(targets[1].depthBuffer, false);
@@ -252,7 +252,7 @@ async function webGpuHost(t, width, height) {
     t.after(() => host.dispose());
     return host;
   } catch (err) {
-    if (!err.code?.startsWith('env.')) throw err;
+    if (!err.code?.startsWith('env.') && !err.code?.startsWith('ENV_')) throw err;
     t.skip(`WebGPU 不可用：${err.message}`);
     return null;
   }

@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHost } from '../../engine/offscreen/host.mjs';
+import { createHost } from '../../core/backends/webgpu/host.mjs';
+import { toOffscreenCliError } from '../../engine/offscreen/load.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const run = (script, args, env) => spawnSync(process.execPath, [join(ROOT, script), ...args, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 180000, env: { ...process.env, ...env } });
@@ -22,7 +23,7 @@ test('后续读回先拒绝、前帧回调等待：由调用者接住，不产�
   assert.doesNotMatch(r.stderr, /unhandledRejection|PromiseRejectionHandledWarning/);
 });
 
-test('无适配器：createHost 报 env.webgpu-unavailable，不回退到没有画布的 WebGL', async t => {
+test('无适配器：createHost 报 ENV_BACKEND_UNAVAILABLE（CLI 映射为 env.webgpu-unavailable），不回退到没有画布的 WebGL', async t => {
   const { loadGpu } = await import('../../engine/offscreen/load.mjs');
   let gpu;
   try { gpu = await loadGpu(); }
@@ -30,7 +31,10 @@ test('无适配器：createHost 报 env.webgpu-unavailable，不回退到没有�
   const prev = navigator.gpu;
   Object.defineProperty(navigator, 'gpu', { value: { requestAdapter: async () => null }, configurable: true });
   try {
-    await assert.rejects(createHost({ gpu, width: 64, height: 64 }), e => e.code === 'env.webgpu-unavailable');
+    await assert.rejects(
+      createHost({ gpu, width: 64, height: 64 }),
+      e => e.code === 'ENV_BACKEND_UNAVAILABLE' && e.exitCode === 3 && toOffscreenCliError(e).code === 'env.webgpu-unavailable',
+    );
   } finally { Object.defineProperty(navigator, 'gpu', { value: prev, configurable: true }); }
 });
 

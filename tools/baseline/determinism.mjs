@@ -344,7 +344,7 @@ function failWorker(r, what) {
 }
 
 async function runOffscreenDeterminism({ dir, label, film, size, fps, W, seed, gpu, opts, outDir }) {
-  const { loadGpu } = await import('../../engine/offscreen/load.mjs');
+  const { loadGpu, toOffscreenCliError = (e) => e } = await import('../../engine/offscreen/load.mjs');
   const { createHost } = await import('../../core/backends/webgpu/host.mjs');
   const { renderFrames } = await import('../../engine/offscreen/frames.mjs');
   const entry = path.join(dir, 'offscreen.mjs');
@@ -353,8 +353,9 @@ async function runOffscreenDeterminism({ dir, label, film, size, fps, W, seed, g
   try {
     loadedGpu = await loadGpu();
     ownerHost = await createHost({ gpu: loadedGpu, width: size[0], height: size[1], fps, query });
-  } catch (e) {
-    const isEnv = String(e?.code || '').startsWith('env.') || String(e?.code || '').startsWith('ENV_') || e?.exitCode === 3;
+  } catch (rawErr) {
+    const e = toOffscreenCliError(rawErr);
+    const isEnv = String(e?.code || '').startsWith('env.') || e?.exitCode === EXIT.ENV;
     throw new CliError(isEnv ? codeFor(EXIT.ENV, 'offscreen-env') : codeFor(EXIT.FAIL, 'offscreen-init'), `离屏宿主启动失败：${e.message}`, { hint: e.hint || null, exitCode: isEnv ? EXIT.ENV : EXIT.FAIL });
   }
   try {
@@ -461,6 +462,8 @@ async function runOffscreenDeterminism({ dir, label, film, size, fps, W, seed, g
         scanHint: '改成由 f 与固定种子算出；只用于计时的写法在同一行加 // determinism-ok: <理由>',
       },
     });
+  } catch (e) {
+    throw toOffscreenCliError(e);
   } finally {
     ownerHost?.dispose();
   }

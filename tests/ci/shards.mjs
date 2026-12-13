@@ -332,13 +332,15 @@ export const ROUTABLE = {
   'core/api/index/': { domains: ['beiming', 'ci', 'cli', 'core', 'evals', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
   'core/api/infer/': { domains: ['ci', 'core'], golden: false, smoke: false, fileTia: true },
   'core/api/': { domains: ['beiming', 'ci', 'cli', 'core', 'evals', 'tools'], halves: ['b'], golden: false, smoke: false, fileTia: true },
-  // 决定 A 放行旧目录（engine/offscreen/、tools/）静态引用 core/backends/webgpu/，其依赖 tsl/resources.mjs 与 core/kernel/errors.mjs，
-  // 改动可经离屏出片与基线链路波及 golden / smoke 与传统域，因此以下目录保留 golden: true、smoke: true 并覆盖真实波及域。
+  // 决定 D23（docs/DECISIONS.md#D23）放行旧目录（engine/offscreen/、tools/）静态引用 core/backends/webgpu/，其依赖 tsl/resources.mjs 与 core/kernel/errors.mjs；
+  // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
+  // 传入 tiaGraph 且命中文件级 TIA 收窄时，由 ci-filter.mjs 按 pixelClosure / smokeClosure 精确判定单个文件是否触发 golden / smoke。
   'core/backends/webgpu/tsl/': { domains: ['beiming', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/backends/': { domains: ['beiming', 'beiming-api', 'c-style', 'ci', 'cli', 'core', 'env', 'film', 'golden', 'invariants', 'native', 'offscreen', 'production', 'qa', 'render', 'style', 'tools'], golden: true, smoke: true, fileTia: true },
   'core/comp/': { domains: ['beiming', 'beiming-api', 'chaos', 'ci', 'cli', 'core', 'env', 'evals', 'film', 'invariants', 'offscreen', 'style', 'tools'], golden: false, smoke: false, fileTia: true },
-  // 决定 A 放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/，其改动可经传统渲染与基线链路波及 golden / smoke 与传统域，
-  // 因此必须保留 golden: true、smoke: true 并覆盖全部真实波及域。
+  // 决定 D23（docs/DECISIONS.md#D23）放行旧目录（engine/、tools/、routes/）静态引用 core/foundation/；
+  // 目录级设 golden: true、smoke: true 作为未传 tiaGraph 或回落目录级时的 Fail-Closed 保守上界；
+  // 传入 tiaGraph 且命中文件级 TIA 收窄时，仅位于 pixelClosure / smokeClosure 的出片链路文件触发 golden / smoke，其余独立工具文件不占用自托管槽位。
   'core/foundation/': {
     domains: [
       'agent-layer', 'assets', 'audio', 'beiming', 'beiming-api', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',

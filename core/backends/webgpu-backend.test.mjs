@@ -486,7 +486,7 @@ test('EXP-PR26-P2-1 CompiledShotPlan 路径的非法 fps、load 失败、无效�
 });
 
 test('EXP-PR43-R2 离屏宿主按 dispose/close 所有权单次释放 work，避免非幂等 work.dispose 双重调用', async () => {
-  // 1) 自有 works 的 host.dispose() 宿主（对齐 engine/offscreen/host.mjs:169,212）
+  // 1) 自有 works 的 host.dispose() 宿主（对齐 core/backends/webgpu/host.mjs 的 dispose() 所有权）
   let workDisposeCalls = 0;
   let hostDisposeCalls = 0;
   const ownedHostBackend = createWebGpuRenderBackend({

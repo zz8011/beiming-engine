@@ -360,3 +360,81 @@ test('createHost.load：字符串路径透传 cacheBust、支持 gpu.loadModule 
     await hostExplicit.dispose();
   }
 });
+
+test('新宿主三道默认防护端到端定住：缺 position 属性几何体丢弃、空纹理兜底黑图、15 秒申请显卡超时', async () => {
+  // 1) 防护 1：createHost 自动安装空绘防护，彻底缺少 position 属性的几何体（非仅 count===0）也被丢弃，不进入底层 draw
+  const drawn = [];
+  class FakeDataTexture {
+    constructor(data, width, height) { this.data = data; this.width = width; this.height = height; this.needsUpdate = false; }
+  }
+  class FakeTextureNode {
+    constructor(value) { this.value = value; this.seen = null; }
+    update() { this.seen = this.value; }
+  }
+  const fakeDevice = {
+    limits: { maxTextureDimension2D: 2048 },
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+  };
+  const fakeThree = {
+    SRGBColorSpace: 'srgb',
+    DataTexture: FakeDataTexture,
+    TextureNode: FakeTextureNode,
+    RenderTarget: class { constructor(w, h) { this.width = w; this.height = h; this.texture = {}; } dispose() {} },
+    RenderPipeline: class { dispose() {} },
+    WebGPURenderer: class {
+      constructor() {
+        this.backend = {
+          isWebGPUBackend: true,
+          device: fakeDevice,
+          get: () => null,
+          draw(renderObject) { drawn.push(renderObject.id); },
+        };
+      }
+      async init() {}
+      setSize() {}
+      setRenderTarget() {}
+      async dispose() {}
+    },
+  };
+  const host = await createHost({
+    gpu: { THREE: fakeThree, TSL: {}, adapter: { features: new Set(), async requestDevice() { return fakeDevice; } } },
+    width: 16, height: 16,
+  });
+  try {
+    // 缺 position 属性的几何体、null 几何体应被丢弃；正常含顶点的几何体正常绘制
+    host.renderer.backend.draw({ id: 'no-position-attr', geometry: { attributes: {} } });
+    host.renderer.backend.draw({ id: 'no-attributes', geometry: {} });
+    host.renderer.backend.draw({ id: 'has-position', geometry: { attributes: { position: { count: 3 } } } });
+    assert.deepEqual(drawn, ['has-position'], '缺少 position 属性的空几何体必须被静默丢弃');
+
+    // 2) 防护 2：createHost 自动安装空纹理补丁，TextureNode.value 为 null 时兜底 1x1 黑色 DataTexture
+    const node = new FakeTextureNode(null);
+    node.update();
+    assert.ok(node.seen instanceof FakeDataTexture);
+    assert.deepEqual([node.seen.width, node.seen.height, ...node.seen.data], [1, 1, 0, 0, 0, 255]);
+  } finally {
+    await host.dispose();
+  }
+
+  // 3) 防护 3：createHost 默认使用 15 秒（DEVICE_REQUEST_TIMEOUT_MS）超时保护，适配器挂死时抛 ENV_BACKEND_UNAVAILABLE 并销毁晚到设备
+  assert.equal(DEVICE_REQUEST_TIMEOUT_MS, 15_000);
+  let lateDestroyed = 0;
+  let resolveLate;
+  const hangingGpu = {
+    THREE: fakeThree,
+    TSL: {},
+    adapter: {
+      features: new Set(),
+      requestDevice() { return new Promise((resolve) => { resolveLate = resolve; }); },
+    },
+  };
+  await assert.rejects(
+    () => createHost({ gpu: hangingGpu, width: 16, height: 16, timeoutMs: 20 }),
+    (err) => err.code === 'ENV_BACKEND_UNAVAILABLE' && err.exitCode === 3,
+  );
+  resolveLate({ destroy() { lateDestroyed++; } });
+  await delay(10);
+  assert.equal(lateDestroyed, 1, '超时后晚到 GPUDevice 必须被自动销毁');
+});
