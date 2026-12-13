@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readExr } from '../../../verify/exr/exr.mjs';
+import { readExr } from '../../../../core/comp/exr.mjs';
 import { floorGate, THRESHOLDS, welchGate } from '../../../verify/floorgate.mjs';
 import { hdrFlip } from '../../../verify/hdrflip.mjs';
 import { buildRenderer, findBlender, PRESETS } from './build.mjs';

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { computeFrameCacheKey, openShotCache } from '../jobs/index.mjs';
 import { CAPS, EXECUTOR_DIGEST, NAME, planRender } from '../sources/ipc-demo-plugin.mjs';
 import { createBuiltinRegistry, createExecutorRegistry, createIpcSourceDriver } from '../sources/index.mjs';
-import { readExr } from '../verify/exr/exr.mjs';
+import { readExr } from '../../core/comp/exr.mjs';
 import * as pipeline from './pipeline.mjs';
 
 const PLUGIN = realpathSync.native(fileURLToPath(new URL('../sources/ipc-demo-plugin.mjs', import.meta.url)));

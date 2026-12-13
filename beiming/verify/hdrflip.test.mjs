@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { writeExr } from './exr/exr.mjs';
+import { writeExr } from '../../core/comp/exr.mjs';
 import * as verify from './index.mjs';
 
 // 官方 flip-evaluator==1.7 (Andersson et al., HPG 2021, BSD-3) 实测参考真值向量

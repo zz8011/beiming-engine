@@ -1,5 +1,5 @@
 // 北冥引擎 · Blender 可执行文件发现逻辑（纯文件系统与 PATH 查寻，严禁直读 process.env）。
-// 环境变量由调用方显式传入；beiming/sources/blender/host.mjs 与 beiming/kernel/find-blender.mjs 均复用此单源实现。
+// 环境变量由调用方显式传入；core/backends/blender/bake.mjs 与 beiming/sources/blender/host.mjs 均复用此单源实现。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { statSync } from 'node:fs';

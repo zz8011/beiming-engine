@@ -40,7 +40,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import { readFileSync } from 'node:fs';
-import { readExr } from './exr/exr.mjs';
+import { readExr } from '../../core/comp/exr.mjs';
 
 // 0.7 米外看 0.7 米宽、3840 像素的显示器，每度视角的像素数（单精度值 67.02064514160156）。
 const DEFAULT_PPD = Math.fround(3840 * Math.PI / 180);

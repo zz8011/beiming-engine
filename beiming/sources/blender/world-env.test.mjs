@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checks as spChecks } from '../../kernel/contracts/scene-pack/check.mjs';
 import { loadContracts } from '../../kernel/contracts/validate.mjs';
-import { readExr } from '../../verify/exr/exr.mjs';
+import { readExr } from '../../../core/comp/exr.mjs';
 import { floorGate, THRESHOLDS, welchGate } from '../../verify/floorgate.mjs';
 import { hdrFlip } from '../../verify/hdrflip.mjs';
 import { welchTest } from '../../verify/welch.mjs';

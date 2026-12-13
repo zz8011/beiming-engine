@@ -1142,10 +1142,10 @@
     {
       "name": "BLENDER_BIN",
       "group": "Blender（帧源 / 标准答案机 / 资产工具）",
-      "purpose": "装配烘焙工具（beiming/sources/blender/bake.mjs）兼容读取的 Blender 可执行路径别名，优先透传为 BEIMING_BLENDER",
+      "purpose": "装配烘焙工具（core/backends/blender/bake.mjs）兼容读取的 Blender 可执行路径别名，优先透传为 BEIMING_BLENDER",
       "default": "不设（未设时回退到 BEIMING_BLENDER 与系统查找）",
       "readBy": [
-        "beiming/sources/blender/bake.mjs"
+        "core/backends/blender/bake.mjs"
       ]
     },
     {

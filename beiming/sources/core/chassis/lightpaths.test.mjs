@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { writeExr } from '../../../verify/exr/exr.mjs';
+import { writeExr } from '../../../../core/comp/exr.mjs';
 import { hdrFlip } from '../../../verify/hdrflip.mjs';
 import { LIGHT_PATHS } from '../caps.mjs';
 import { OUT, PRESETS, buildRenderer, sourceKey } from './build.mjs';

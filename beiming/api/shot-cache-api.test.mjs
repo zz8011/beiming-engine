@@ -12,7 +12,7 @@ import { verifyDeliveryBundle } from '../comp/index.mjs';
 import { computeFrameCacheKey } from '../jobs/cache.mjs';
 import { openShotCache } from '../jobs/index.mjs';
 import { findBlender } from '../sources/blender/host.mjs';
-import { readExr, writeExr } from '../verify/exr/exr.mjs';
+import { readExr, writeExr } from '../../core/comp/exr.mjs';
 import { issueAccountToken, startServer } from './index.mjs';
 import * as pipeline from './pipeline.mjs';
 import { analyticAgxCube, hasFfmpeg } from './runtime.mjs';
