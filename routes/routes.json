@@ -88,7 +88,7 @@
         {
           "name": "RAEA",
           "repository": "shinyobjectz/raea",
-          "license": "FSL 1.1 ALv2",
+          "license": "FSL-1.1-ALv2",
           "pinned": "0.1.0-checkout",
           "distributed": false,
           "env": "RAEA_BIN",
