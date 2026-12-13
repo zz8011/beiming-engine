@@ -84,6 +84,8 @@ export function renderRunsOn(part, mode = 'false') {
 }
 
 // Windows 实测（49094980266）：慢路先入队。--skip 兜底独立保留完整历史和字体。
+// needs_python 严格 fail-closed：逐片静态+动态核对后，仅纯 Node 且零 Python 调用的 tests-offscreen 标 false，
+// 其余 13 路均含 .py 套件、字体子集/py_compile 或直接拉起 Python 子进程，统一保持 true 并复用 .venv-ci 缓存。
 const winLeg = (part, opts = {}) => leg(part, { needs_python: true, ...opts });
 export const WINDOWS_LEGS = [
   winLeg('core', { always: true }),

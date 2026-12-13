@@ -1459,23 +1459,77 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: ${{ runner.environment != 'self-hosted' && 'pip' || '' }}
-          cache-dependency-path: ${{ runner.environment != 'self-hosted' && 'requirements*' || '' }}
+          # 依赖只装进下面按锁文件独立缓存的 .venv-ci，这里不再单独缓存 pip 下载目录
+      # GHA 表达式里的 env 只含 workflow/job 级变量，不含 Runner OS 的进程环境变量：缓存键里直接写 env.ImageVersion 恒求为空串。
+      # 镜像版本改由本步骤经 $env:GITHUB_OUTPUT 传给 steps.image.outputs.version，镜像升级后才不会复用旧虚拟环境
+      - name: 记录托管机镜像版本
+        id: image
+        if: runner.environment != 'self-hosted' && matrix.needs_python != false
+        run: |
+          $v = if ($env:ImageVersion) { $env:ImageVersion.Trim() } else { '' }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - id: venv_cache
+        name: 缓存 Python 虚拟环境（requirements.lock）
+        if: runner.environment != 'self-hosted' && matrix.needs_python != false
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/.venv-ci
+          key: venv-ci-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements.lock', 'requirements.txt', 'requirements.in') }}
       - name: 安装 Node 依赖（按 package-lock.json）
         run: npm ci
-      - name: 安装 Python 依赖（有 requirements.lock 时按哈希装，优先 uv 加速）
+      - id: venv
+        name: 准备 Python 虚拟环境（哈希安装与命中验真）
         if: matrix.needs_python != false
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          SETUP_PY: ${{ steps.py.outputs.python-path }}
+          VENV_CACHE_HIT: ${{ steps.venv_cache.outputs.cache-hit }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          if (Get-Command uv -ErrorAction SilentlyContinue) {
-            if (Test-Path requirements.lock) { uv pip install --python "$env:BEIMING_PY" --require-hashes -r requirements.lock }
-            else { uv pip install --python "$env:BEIMING_PY" -r requirements.txt }
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP '.venv-ci'
+          $py = Join-Path $venv 'Scripts\python.exe'
+          $verifyCode = 'import sys; assert sys.version_info[:2] == (3, 12); import brotli, fontTools, numpy, PIL, scipy, soundfile, soxr'
+          if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted') {
+            $py = $env:SETUP_PY
+            if (Test-Path -LiteralPath 'requirements.lock') { & $py -m pip install --require-hashes -r requirements.lock }
+            else { & $py -m pip install -r requirements.txt }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            if (Test-Path requirements.lock) { python -m pip install --require-hashes -r requirements.lock }
-            else { python -m pip install -r requirements.txt }
+            $valid = $false
+            if ($env:VENV_CACHE_HIT -eq 'true') {
+              if (Test-Path -LiteralPath $py -PathType Leaf) {
+                try {
+                  $global:LASTEXITCODE = 0
+                  & $py -I -c $verifyCode
+                  if ($LASTEXITCODE -eq 0) { $valid = $true }
+                } catch {
+                  $valid = $false
+                }
+              }
+              if (-not $valid) {
+                Write-Output '::warning::Python 虚拟环境缓存缺失或不可用，清空后按锁文件重装'
+              }
+            }
+            if (-not $valid) {
+              if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+              $global:LASTEXITCODE = 0
+              & $env:SETUP_PY -m venv $venv
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $global:LASTEXITCODE = 0
+              if (Test-Path -LiteralPath 'requirements.lock') {
+                if (Get-Command uv -ErrorAction SilentlyContinue) { uv pip install --python $py --require-hashes -r requirements.lock }
+                else { & $py -m pip install --require-hashes -r requirements.lock }
+              } else {
+                if (Get-Command uv -ErrorAction SilentlyContinue) { uv pip install --python $py -r requirements.txt }
+                else { & $py -m pip install -r requirements.txt }
+              }
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $global:LASTEXITCODE = 0
+            & $py -I -c $verifyCode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "python-path=$py" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - name: 缓存字体
         if: runner.environment != 'self-hosted' && (matrix.part == 'core' || startsWith(matrix.part, 'tests-core-media-') || matrix.part == 'tests-other')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1485,7 +1539,7 @@ jobs:
       - name: 生成离线演示的字体子集并核对哈希
         if: matrix.part == 'core' || startsWith(matrix.part, 'tests-core-media-') || matrix.part == 'tests-other'
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: |
           node tools/fonts/fetch.mjs --only barlow-condensed-black,manrope,noto-serif-cjk-sc,noto-sans-cjk-sc
           node tools/fonts/subset.mjs films/wonderx-m0
@@ -1616,12 +1670,12 @@ jobs:
       - name: 测试（= npm test 的这一路，分片见 tests/ci/shards.mjs；core 一路不跑测试，带 shard 的分片走分片执行器）
         if: matrix.part != 'core' && !matrix.shard
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: node tools/run-tests.mjs --parallel ${{ matrix.tests_args }} --report out/ci/windows-unit-${{ matrix.part }}.json
       - name: 测试（audio Python、ci 与 beiming 域内分片，分片见 tests/ci/shards.mjs）
         if: matrix.shard
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
           SHARD_DOMAIN: ${{ matrix.shard_domain }}
         run: node tests/ci/shard-tests.mjs --windows --domain "$env:SHARD_DOMAIN" --part "$env:SHARD" --parallel --report out/ci/windows-unit-${{ matrix.part }}.json
@@ -1629,12 +1683,12 @@ jobs:
       - name: 检查（= npm run check，不依赖 sh）
         if: always() && matrix.part == 'core'
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: node tools/check-all.mjs --skip tests --report out/ci/windows-check.json
       - name: 路径与编码（目录联接、中文与空格路径、GBK 管道）
         if: always() && matrix.part == 'core'
         env:
-          BEIMING_PY: ${{ steps.py.outputs.python-path }}
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: node tests/ci/windows-paths.mjs --report out/ci/windows-paths.json
       - name: 上传报告
         if: always()
