@@ -622,7 +622,7 @@ export function createGpuRuntime({
     let work;
     try {
       // 总是带 ?v=<sig>，一旦文件变更即可避开 ESM 模块缓存拿到新代码
-      work = await host.load(file, { cacheBust: sig });
+      work = await host.load(file, { cacheBust: `${sig}-${params.fps}` });
     } catch (e) {
       await disposeHost(host);
       throw e;
@@ -637,6 +637,7 @@ export function createGpuRuntime({
 
   async function execute(method, params) {
     const t0 = process.hrtime.bigint();
+    setFilmFps(params.fps);
     const encodePending = method === 'render'
       ? resolveEncodeAsync({
         mode: params.mode, encoder: params.encoder, pixFmt: params.pixFmt,

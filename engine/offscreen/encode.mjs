@@ -443,24 +443,42 @@ export function withStitchableEncoding(render) {
 }
 
 export function startEncoder(opts) {
-  const { out } = opts;
+  const { out, signal } = opts;
+  const abortError = () => signal?.reason?.name === 'AbortError' ? signal.reason : new DOMException('FFmpeg 编码已中止', 'AbortError');
+  if (signal?.aborted) throw abortError();
   const bin = FFMPEG();
   const stitchable = opts.stitchable ?? shardEncoding.getStore();
   const args = ['-y', '-loglevel', 'error', ...encoderArgs({ ...opts, stitchable })];
   let ff;
   try {
-    ff = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'], signal: opts.signal ?? undefined });
+    ff = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
   } catch (e) { throw noFfmpeg(bin, e); }
   let tail = '';
   ff.stderr.setEncoding('utf8');
   ff.stderr.on('data', d => { tail = (tail + d).slice(-2000); });
-  const exited = new Promise(r => { ff.once('close', (code, signal) => r({ code, signal })); ff.once('error', error => r({ error })); });
-  ff.stdin.on('error', () => {});   // 中途退出时的 EPIPE：由 exited 报告
+  let childError;
+  ff.on('error', error => { childError = error; });
+  const closed = new Promise(resolve => {
+    ff.once('close', (code, signal) => resolve({ code, signal, error: childError }));
+  });
+  ff.stdin.on('error', () => {});
   const removeOut = () => { if (!out) return; try { fs.rmSync(out, { force: true }); } catch { /* 删不掉也不掩盖原来的错误 */ } };
+  let aborting;
+  const abort = () => {
+    if (!aborting) {
+      ff.stdin.destroy();
+      ff.kill('SIGKILL');
+      aborting = closed.then(removeOut);
+    }
+    return aborting;
+  };
+  signal?.addEventListener('abort', abort, { once: true });
+  closed.then(() => signal?.removeEventListener('abort', abort));
   const failure = async () => {
-    const r = await exited;
+    const r = await closed;
     removeOut();
-    if (r.error) return noFfmpeg(bin, r.error);
+    if (aborting || signal?.aborted || r.error?.code === 'ABORT_ERR' || r.error?.name === 'AbortError') return abortError();
+    if (r.error && !ff.pid) return noFfmpeg(bin, r.error);
     const detail = ffmpegFailureLines(tail).join('；');
     const codec = ffmpegEncoderName(opts.encoder ?? 'x264');
     return new CliError('failure.ffmpeg', `FFmpeg ${codec} 编码 ${out ?? '（不落盘计时）'} 时${describe(r)}${detail ? `：${detail}` : ''}`, {
@@ -474,21 +492,16 @@ export function startEncoder(opts) {
       if (gone()) throw await failure();
       if (ff.stdin.write(buf)) return;
       let onDrain;
-      const why = await Promise.race([new Promise(r => { onDrain = () => r('drain'); ff.stdin.once('drain', onDrain); }), exited.then(() => 'exit')]);
+      const why = await Promise.race([new Promise(r => { onDrain = () => r('drain'); ff.stdin.once('drain', onDrain); }), closed.then(() => 'exit')]);
       ff.stdin.off('drain', onDrain);
       if (why === 'exit') throw await failure();
     },
     async finish() {
-      ff.stdin.end();
-      const r = await exited;
-      if (r.error || r.code !== 0) throw await failure();
+      if (!aborting) ff.stdin.end();
+      const result = await closed;
+      if (aborting || signal?.aborted || result.error || result.code !== 0) throw await failure();
     },
-    async abort() {
-      try { ff.stdin.destroy(); } catch { /* 已关 */ }
-      try { ff.kill('SIGKILL'); } catch { /* 已退出 */ }
-      await exited;
-      removeOut();
-    },
+    abort,
   };
 }
 

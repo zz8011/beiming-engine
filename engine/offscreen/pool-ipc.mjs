@@ -3,12 +3,12 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, TextDecoder } from 'node:util';
 import { sha256File } from '../../tools/qa/lib/probe.mjs';
-import { setFilmFps } from '../core/clock.js';
 import { createGpuRuntime, MAX_LINE_BYTES } from './daemon.mjs';
 import {
   CHUNK_ENCODER_CHOICES, chunkEncoderStatus, chunkTimescale, ffmpegEncoderName, resolveChunkEncoder, startEncoder, verifyMp4Chunk,
@@ -20,27 +20,68 @@ const UNSUPPORTED = 'contract.unsupported-backend';
 const ENCODE_FAILED = 'worker.chunk-encode-failed';
 const RENDER_FAILED = 'worker.render-failed';
 const ABORTED = 'worker.aborted';
+const WRITE_TIMEOUT_MS = 30_000;
 const DEFAULT_FILMS = fileURLToPath(new URL('../../films/', import.meta.url));
 const fail = (message, code = INVALID) => { throw Object.assign(new Error(message), { code }); };
 const positiveInt = value => Number.isSafeInteger(value) && value > 0 && value <= 0x7fffffff;
 
-function checkedPath(value, root) {
+function absolutePath(value) {
   if (typeof value !== 'string' || !path.isAbsolute(value) || value.includes('\0') || value.split(/[\\/]/).includes('..')) {
     fail('路径必须为绝对路径，且不得包含 NUL 或 ..');
   }
-  const full = path.resolve(value);
-  if (root) {
-    const rel = path.relative(root, full);
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) fail('路径越出受控根目录');
-  }
-  for (let current = full; current !== path.dirname(current); current = path.dirname(current)) {
-    const info = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (info?.isSymbolicLink()) fail('路径不得经过符号链接');
-  }
-  return full;
+  return path.resolve(value);
 }
 
-function renderPlan(request, { filmRoot, outRoot }) {
+function trustedRoot(value, output = false) {
+  const raw = absolutePath(value ?? path.join(tmpdir(), 'beiming-offscreen-out'));
+  if (output) fs.mkdirSync(raw, { recursive: true, mode: 0o700 });
+  if (value === undefined) {
+    const info = fs.lstatSync(raw);
+    if (!info.isDirectory() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077)))) {
+      fail('默认输出根必须是当前用户专属目录');
+    }
+  }
+  const real = fs.realpathSync(raw);
+  if (!fs.statSync(real).isDirectory()) fail('根路径必须是目录');
+  return { raw, real, implicit: value === undefined };
+}
+
+const contained = rel => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+
+function checkedPath(value, root) {
+  const full = absolutePath(value);
+  const rel = [root.raw, root.real].map(prefix => path.relative(prefix, full)).find(contained);
+  if (rel === undefined) fail(root.implicit ? '路径越出默认输出根，请在启动时指定 --out-root' : '路径越出受控根目录');
+  let current = root.real;
+  for (const part of rel.split(path.sep)) {
+    if (!part) continue;
+    current = path.join(current, part);
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) fail('路径不得经过符号链接');
+  }
+  return current;
+}
+
+const folded = value => value.normalize('NFC').toLowerCase();
+
+function checkedOutput(value, { outRoot, filmRoot }, file) {
+  const out = checkedPath(value, outRoot);
+  const existing = fs.lstatSync(out, { bigint: true, throwIfNoEntry: false });
+  if (out === outRoot.real || /[\\/]$/.test(value) || (existing && !existing.isFile())) fail('outPath 必须指向独立的输出文件');
+  if (outRoot.implicit && !/\.(mp4|yuv|i420|yuv420p|raw)$/i.test(out)) fail('非标准媒体扩展名需要指定 --out-root');
+  if (contained(path.relative(folded(path.dirname(file)), folded(out)))) fail('禁止写入作品目录');
+  for (let dir = path.dirname(out); contained(path.relative(filmRoot.real, dir)); dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'offscreen.mjs'))) fail('禁止写入作品目录');
+    if (!path.relative(filmRoot.real, dir)) break;
+  }
+  if (existing) {
+    const source = fs.statSync(file, { bigint: true });
+    if ((existing.dev === source.dev && existing.ino === source.ino) || existing.nlink > 1n) fail('输出文件不得与源码共用文件身份');
+  }
+  return out;
+}
+
+function renderPlan(request, options) {
+  const { filmRoot } = options;
   const { op, shotId, startFrame, endFrame, width, height, fps, outputMode, encode } = request;
   const shardFrames = endFrame - startFrame;
   if (typeof shotId !== 'string' || !shotId.trim() || shotId.includes('\0')) fail('shotId 必须是非空字符串');
@@ -55,12 +96,9 @@ function renderPlan(request, { filmRoot, outRoot }) {
   const timescale = chunkTimescale(fps, encode?.timescale);
   const filmDir = checkedPath(request.filmDir, filmRoot);
   const file = checkedPath(path.join(filmDir, 'offscreen.mjs'), filmRoot);
-  const out = checkedPath(request.outPath, outRoot);
-  const existing = fs.lstatSync(out, { throwIfNoEntry: false });
-  if (out === file || out === outRoot || /[\\/]$/.test(request.outPath) || (existing && !existing.isFile())) fail('outPath 必须指向独立的输出文件');
-  if (!outRoot && !/\.(mp4|yuv|i420|yuv420p|raw)$/i.test(out)) fail('非标准媒体扩展名需要指定 --out-root');
   if (!fs.statSync(filmDir, { throwIfNoEntry: false })?.isDirectory()) fail('filmDir 不存在');
   if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) fail('作品缺少 offscreen.mjs', UNSUPPORTED);
+  const out = checkedOutput(request.outPath, options, file);
   return { file, out, width, height, fps, startFrame, endFrame, shardFrames, timescale, query: new URLSearchParams({ shotId }).toString() };
 }
 
@@ -69,7 +107,6 @@ function* frameNumbers({ startFrame, endFrame }) {
 }
 
 async function renderI420({ params, host, work }) {
-  setFilmFps(params.fps);
   await renderFrameList({
     host, work, frames: frameNumbers(params), format: 'yuv420p', signal: params.signal, onFrame: params.onFrame,
   });
@@ -103,7 +140,10 @@ async function render(runtime, request, plan, options, signal) {
       try {
         await sink.finish();
         await verifyMp4Chunk(partial, { ...plan, signal });
-      } catch (error) { fail(error.message, ENCODE_FAILED); }
+      } catch (error) {
+        if (signal.aborted || error.name === 'AbortError') throw error;
+        fail(error.message, ENCODE_FAILED);
+      }
     } else {
       await handle.close();
     }
@@ -111,7 +151,7 @@ async function render(runtime, request, plan, options, signal) {
     if (!mp4 && bytes !== shardFrames * frameBytes) fail('I420 输出字节数错误', RENDER_FAILED);
     const sha256 = await sha256File(partial);
     signal.throwIfAborted();
-    checkedPath(out, options.outRoot);
+    checkedOutput(out, options, plan.file);
     fs.renameSync(partial, out);
     return {
       mode: request.outputMode, outPath: request.outPath, sha256, bytes, frames: shardFrames, fps, width, height, pixFmt: 'yuv420p',
@@ -122,8 +162,8 @@ async function render(runtime, request, plan, options, signal) {
     await sink?.abort();
     throw error;
   } finally {
-    await handle.close();
-    fs.rmSync(partial, { force: true });
+    try { await handle.close(); } catch (error) { console.error('关闭临时文件失败', error.message); }
+    try { fs.rmSync(partial, { force: true }); } catch (error) { console.error('删除临时文件失败', error.message); }
   }
 }
 
@@ -180,15 +220,17 @@ export async function runPoolIpc(args = process.argv.slice(3), gpuOptions = {}) 
     'out-root': { type: 'string' },
     encoder: { type: 'string', default: 'auto' },
   } });
-  const filmRoot = checkedPath(values['film-root']);
-  const outRoot = values['out-root'] === undefined ? null : checkedPath(values['out-root']);
+  const filmRoot = trustedRoot(values['film-root']);
+  const outRoot = trustedRoot(values['out-root'], true);
   const options = { filmRoot, outRoot, encoder: values.encoder };
   if (!CHUNK_ENCODER_CHOICES.includes(options.encoder)) fail(`--encoder 只能是 ${CHUNK_ENCODER_CHOICES.join('、')}`);
-  const runtime = createGpuRuntime({ ...gpuOptions, workRoot: filmRoot, execJobFn: renderI420 });
+  const runtime = createGpuRuntime({ ...gpuOptions, workRoot: filmRoot.real, execJobFn: renderI420 });
   const controller = new AbortController();
+  let unblockWrite;
   const stop = () => {
     controller.abort();
     process.stdin.destroy();
+    unblockWrite?.();
   };
   const write = process.stdout.write;
   process.stdout.write = process.stderr.write.bind(process.stderr);
@@ -198,11 +240,24 @@ export async function runPoolIpc(args = process.argv.slice(3), gpuOptions = {}) 
   try {
     for await (const line of lines(process.stdin)) {
       const response = await respond(line, runtime, options, controller.signal);
-      await new Promise((resolve, reject) => {
-        write.call(process.stdout, `${JSON.stringify(response)}\n`, error => error ? reject(error) : resolve());
-      });
+      if (controller.signal.aborted) break;
+      const timeout = setTimeout(stop, WRITE_TIMEOUT_MS);
+      try {
+        await new Promise(resolve => {
+          unblockWrite = resolve;
+          write.call(process.stdout, `${JSON.stringify(response)}\n`, error => {
+            unblockWrite = null;
+            if (error) stop();
+            resolve();
+          });
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
       if (response.stopping || controller.signal.aborted) break;
     }
+  } catch (error) {
+    if (!controller.signal.aborted || error.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error;
   } finally {
     await runtime.dispose();
     process.stdout.write = write;
@@ -210,4 +265,5 @@ export async function runPoolIpc(args = process.argv.slice(3), gpuOptions = {}) 
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }
+  if (unblockWrite) process.exit(process.exitCode ?? 0);
 }

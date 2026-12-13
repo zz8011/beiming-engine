@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = ['engine/offscreen/cli.mjs', 'pool-ipc'];
 const noFfmpeg = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).error?.code === 'ENOENT';
 const host = ['--input-type=module', '--eval', `
+  import { pathToFileURL } from 'node:url';
   import { runPoolIpc } from './engine/offscreen/pool-ipc.mjs';
   await runPoolIpc(process.argv.slice(1), {
     loadGpuFn: async () => ({}),
@@ -23,12 +24,18 @@ const host = ['--input-type=module', '--eval', `
       return { destroy() { console.log('device destroyed'); } };
     },
     createHostFn: async ({ width, height, query }) => ({
-      async load() { process.stdout.write('work loaded ' + query + '\\n'); return {}; },
+      async load(file, { cacheBust }) {
+        process.stdout.write('work loaded ' + query + '\\n');
+        const url = pathToFileURL(file);
+        url.searchParams.set('v', cacheBust);
+        const mod = await import(url);
+        return mod.build?.() ?? {};
+      },
       async renderFrameYuv(work, frame) {
         const shot = new URLSearchParams(query).get('shotId');
         if (shot === 'broken' && frame === 4) throw new Error('readback failure');
         if (shot === 'abort') throw new DOMException('stopped', 'AbortError');
-        return Buffer.alloc(shot === 'short' ? 1 : width * height * 3 / 2, 16 + frame);
+        return Buffer.alloc(shot === 'short' ? 1 : width * height * 3 / 2, work.render?.() ?? 16 + frame);
       },
       async dispose() { await new Promise(resolve => setImmediate(resolve)); console.log('work disposed'); },
     }),
@@ -36,7 +43,7 @@ const host = ['--input-type=module', '--eval', `
 `, '--'];
 
 function fixture(context) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'beiming-pool-')));
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-pool-'));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const filmDir = join(dir, 'films', 'sample');
   const outRoot = join(dir, 'output');
@@ -158,6 +165,97 @@ test('CLI 仅允许启动时指定的作品根目录，缺少离屏入口时返�
   assert.deepEqual(readdirSync(outRoot), []);
 });
 
+test('省略 --out-root 只写入私有临时根，根外已有媒体文件保持原样', context => {
+  const { dir, flags, plan } = fixture(context);
+  const previous = Buffer.from('previous');
+  writeFileSync(plan.outPath, previous);
+  const outside = { ...plan, outputMode: 'yuv420p_file' };
+  const safeRoot = join(dir, 'beiming-offscreen-out');
+  const inside = { ...outside, outPath: join(safeRoot, 'ok.i420') };
+  const { replies } = run([...host, ...flags.slice(0, 2)], [outside, inside], { TMPDIR: dir, TMP: dir, TEMP: dir });
+  assert.equal(replies[0].code, 'contract.invalid-plan');
+  assert.deepEqual(readFileSync(outside.outPath), previous);
+  checkSuccess(replies[1], inside);
+  if (process.getuid) assert.equal(statSync(safeRoot).mode & 0o777, 0o700);
+});
+
+test('重叠根拒绝作品目录、大小写别名及入口和其他源码的硬链接', context => {
+  const { dir, plan, outRoot } = fixture(context);
+  const file = join(plan.filmDir, 'offscreen.mjs');
+  const source = join(plan.filmDir, 'story.js');
+  const other = join(dir, 'films', 'other');
+  mkdirSync(other);
+  writeFileSync(join(other, 'offscreen.mjs'), 'export const other = true;');
+  writeFileSync(source, 'export const story = true;');
+  const alias = join(outRoot, 'alias.yuv');
+  const linkedSource = join(outRoot, 'story.raw');
+  linkSync(file, alias);
+  linkSync(source, linkedSource);
+  const paths = [file, join(plan.filmDir, 'OFFSCREEN.MJS'), join(dir, 'films', 'SAMPLE', 'offscreen.mjs'),
+    source, join(plan.filmDir, 'new.yuv'), join(other, 'offscreen.mjs'), alias, linkedSource];
+  const originals = [file, source, join(other, 'offscreen.mjs'), alias, linkedSource].map(name => [name, readFileSync(name)]);
+  const requests = paths.map(outPath => ({ ...plan, outPath, outputMode: 'yuv420p_file' }));
+  const { replies } = run([...host, '--film-root', dir, '--out-root', dir], requests);
+  for (const [index, reply] of replies.entries()) assert.equal(reply.code, 'contract.invalid-plan', paths[index]);
+  for (const [name, bytes] of originals) assert.deepEqual(readFileSync(name), bytes);
+  assert.deepEqual(readdirSync(plan.filmDir).sort(), ['offscreen.mjs', 'story.js']);
+});
+
+test('可信根的祖先允许软链，原始根和真实根均可用，根下软链仍拒单', context => {
+  const { dir, plan, outRoot } = fixture(context);
+  const alias = join(dir, 'alias');
+  symlinkSync(dir, alias, 'junction');
+  const films = join(alias, 'films');
+  const output = join(alias, 'output');
+  symlinkSync(plan.filmDir, join(films, 'link'), 'junction');
+  symlinkSync(dir, join(output, 'link'), 'junction');
+  const raw = { ...plan, outputMode: 'yuv420p_file', filmDir: join(films, 'sample'), outPath: join(output, 'raw.yuv') };
+  const real = { ...raw, filmDir: realpathSync(plan.filmDir), outPath: join(realpathSync(outRoot), 'real.yuv') };
+  const requests = [raw, real, { ...raw, filmDir: join(films, 'link') }, { ...real, outPath: join(output, 'link', 'bad.yuv') }];
+  const { replies } = run([...host, '--film-root', films, '--out-root', output], requests);
+  checkSuccess(replies[0], raw);
+  checkSuccess(replies[1], real);
+  for (const reply of replies.slice(2)) assert.equal(reply.code, 'contract.invalid-plan');
+  assert.deepEqual(readdirSync(outRoot).sort(), ['link', 'raw.yuv', 'real.yuv']);
+});
+
+test('帧率在模块加载、build 和缓存命中时一致，30→24→30 同作品及跨作品逐字节匹配冷启动', context => {
+  const { dir, flags, plan, outRoot } = fixture(context);
+  const other = join(dir, 'films', 'other');
+  mkdirSync(other);
+  for (const filmDir of [plan.filmDir, other]) {
+    writeFileSync(join(filmDir, 'offscreen.mjs'), `
+      import { filmFps } from ${JSON.stringify(new URL('../../engine/core/clock.js', import.meta.url).href)};
+      const loaded = filmFps();
+      export function build() {
+        const built = filmFps();
+        return { render: () => Buffer.from([loaded, built, filmFps()]) };
+      }
+    `);
+  }
+  const frame = (id, fps, filmDir = plan.filmDir) => ({
+    ...plan, id, fps, filmDir, width: 4, height: 2, op: 'render_frame', endFrame: 2, outputMode: 'yuv420p_file', outPath: join(outRoot, `${id}.yuv`),
+  });
+  const cold = new Map();
+  for (const fps of [24, 30]) {
+    const request = frame(`cold-${fps}`, fps);
+    const [reply] = run([...host, ...flags], [request]).replies;
+    checkSuccess(reply, request);
+    const bytes = readFileSync(request.outPath);
+    assert.deepEqual(bytes, Buffer.alloc(bytes.length, fps));
+    cold.set(fps, { bytes, sha256: reply.sha256 });
+  }
+  const sequence = [frame('first', 30), frame('same', 24), frame('cached', 30), frame('new', 24, other), frame('again', 30)];
+  const { replies, stderr } = run([...host, ...flags], sequence);
+  for (const [index, request] of sequence.entries()) {
+    checkSuccess(replies[index], request);
+    const expected = cold.get(request.fps);
+    assert.equal(replies[index].sha256, expected.sha256);
+    assert.deepEqual(readFileSync(request.outPath), expected.bytes);
+  }
+  assert.equal(stderr.match(/work loaded/g)?.length, 3);
+});
+
 test('读回、编码和 ffprobe 失败保留旧文件，拒绝残缺 I420，EOF 等待最后一条请求并释放设备', context => {
   const { flags, plan, dir, outRoot } = fixture(context);
   writeFileSync(plan.outPath, 'previous');
@@ -180,6 +278,57 @@ test('读回、编码和 ffprobe 失败保留旧文件，拒绝残缺 I420，EOF
   assert.deepEqual(readdirSync(outRoot), ['chunk.mp4']);
   context.diagnostic(`中途失败与清理 ${replies.length + 1}/5`);
 });
+
+test('关闭文件抛错仍删除半成品并保留原始渲染错误', context => {
+  const { flags, plan, outRoot } = fixture(context);
+  const inject = `
+    import fs from 'node:fs';
+    const open = fs.promises.open;
+    fs.promises.open = async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]).endsWith('.partial')) {
+        const close = handle.close.bind(handle);
+        handle.close = async () => { await close(); throw new Error('injected close failure'); };
+      }
+      return handle;
+    };
+  `;
+  const args = [`--import=data:text/javascript,${encodeURIComponent(inject)}`, ...host, ...flags];
+  const { replies, stderr } = run(args, [{ ...plan, shotId: 'broken', outputMode: 'yuv420p_file' }]);
+  assert.match(stderr, /injected close failure/);
+  assert.equal(replies[0].message, 'readback failure');
+  assert.deepEqual(readdirSync(outRoot), []);
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`${signal} 打断未读 stdout 背压，释放作品和设备后在两秒内退出`, {
+    skip: process.platform === 'win32' && '需要 POSIX 信号', timeout: 10000,
+  }, async context => {
+    const { flags, plan } = fixture(context);
+    const child = spawn(process.execPath, [...host, ...flags], { cwd: root, stdio: 'pipe' });
+    context.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const closed = once(child, 'close');
+    const exited = once(child, 'exit');
+    const request = { ...plan, id: 'x'.repeat(3 * 1024 * 1024), op: 'render_frame', endFrame: 2, outputMode: 'yuv420p_file' };
+    child.stdin.write(`${JSON.stringify(request)}\n`);
+    await once(child.stdout, 'readable');
+    assert.equal(statSync(plan.outPath).size, plan.width * plan.height * 3 / 2);
+    const started = performance.now();
+    const deadline = setTimeout(() => child.kill('SIGKILL'), 2000);
+    child.kill(signal);
+    const [code, killed] = await exited;
+    clearTimeout(deadline);
+    const elapsed = performance.now() - started;
+    child.stdout.resume();
+    await closed;
+    assert.equal(code, 0, `${killed} ${stderr}`);
+    assert.ok(elapsed < 2000, `${elapsed} ms`);
+    assert.match(stderr, /work disposed\s+device destroyed/);
+    context.diagnostic(`${signal} 后 ${Math.round(elapsed)} ms 退出`);
+  });
+}
 
 test('CLI 在 stdin 保持打开时响应 shutdown 并以 0 退出', { timeout: 10000 }, async context => {
   const child = spawn(process.execPath, cli, { cwd: root, stdio: 'pipe' });

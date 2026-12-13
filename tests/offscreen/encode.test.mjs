@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   DEFAULT_MODE, H264_PROFILE, MASTER_CQ, NVENC_BUFSIZE, NVENC_MAXRATE, PRO_PIX_FMT,
   CHUNK_HW_ENCODERS, encoderArgs, ffmpegFailureLines, nvencArgs, probeNvencAsync, resolveEncode, resolveEncodeAsync,
@@ -350,6 +351,44 @@ test('startEncoder：FFmpeg 一启动就退出 1 → write / finish 抛错，不
     assert.equal(existsSync(out), false);
   } finally {
     if (prev === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startEncoder：中止忽略 SIGTERM 的进程，等到实际退出再删除半成品，finish 保留 AbortError', {
+  skip: !posix && '需要 POSIX 信号', timeout: 10000,
+}, async () => {
+  const dir = tmp(), previous = process.env.FFMPEG;
+  const out = join(dir, 'output.partial');
+  const fake = join(dir, 'ffmpeg-ignore-term');
+  const controller = new AbortController();
+  let encoder;
+  try {
+    writeFileSync(fake, `#!/usr/bin/env node
+      process.on('SIGTERM', () => {});
+      const fs = require('node:fs');
+      const out = process.argv.at(-1);
+      fs.writeFileSync(out + '.pid', String(process.pid));
+      fs.renameSync(out + '.pid', out);
+      setTimeout(() => process.exit(1), 5000);
+    `, { mode: 0o755 });
+    process.env.FFMPEG = fake;
+    const options = { width: 64, height: 64, fps: 24, out, signal: controller.signal };
+    encoder = startEncoder(options);
+    for (let attempt = 0; attempt < 300 && !existsSync(out); attempt++) await delay(10);
+    const pid = Number(readFileSync(out, 'utf8'));
+    assert.ok(pid > 0);
+    assert.equal(process.kill(pid, 0), true);
+    const finishing = assert.rejects(encoder.finish(), { name: 'AbortError' });
+    controller.abort();
+    await encoder.abort();
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.equal(existsSync(out), false);
+    await finishing;
+    assert.throws(() => startEncoder(options), { name: 'AbortError' });
+  } finally {
+    await encoder?.abort();
+    if (previous === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = previous;
     rmSync(dir, { recursive: true, force: true });
   }
 });
