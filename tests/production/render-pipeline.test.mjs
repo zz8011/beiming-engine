@@ -37,7 +37,7 @@ function run(script, args, { env = {}, timeout = 30000, onStart } = {}) {
     let log = '';
     p.stdout.on('data', d => { log += d; });
     p.stderr.on('data', d => { log += d; });
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch {} }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出 */ } }, timeout);
     onStart?.(p);
     p.on('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal, log, ms: Date.now() - t0 }); });
   });
@@ -151,7 +151,7 @@ test('still.mjs：--range 写错立即报错（不启动浏览器）；经符号
     try {
       const repo = join(dir, 'repo'), outside = join(dir, 'outside', 'film');
       // 渲染器 v2 依赖仓库的命令约定库、FFmpeg 定位与 AIGC 标识：与 tests/render/helpers.mjs 的 RENDERER_DIRS 相同
-      for (const d of ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib']) cpSync(join(ROOT, d), join(repo, d), { recursive: true });
+      for (const d of ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib', 'core/foundation']) cpSync(join(ROOT, d), join(repo, d), { recursive: true });
       symlinkSync(join(ROOT, 'node_modules'), join(repo, 'node_modules'));
       mkdirSync(outside, { recursive: true });
       copyFileSync(join(ROOT, FILM, 'index.html'), join(outside, 'index.html'));
@@ -275,7 +275,7 @@ test('CRLF 检出：mux.sh 去掉 CR 后照常封装，build.sh 跑到参数解�
   const ff = (...a) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a], { timeout: TOOL_MS });
   const crlf = (src, dst) => { mkdirSync(join(dst, '..'), { recursive: true }); writeFileSync(dst, readFileSync(src, 'utf8').replace(/\n/g, '\r\n')); };
   try {
-    for (const d of ['engine/render/lib', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib']) cpSync(join(ROOT, d), join(dir, d), { recursive: true });   // mux.sh 是调 lib/mux.mjs 的兼容壳
+    for (const d of ['engine/render/lib', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib', 'core/foundation']) cpSync(join(ROOT, d), join(dir, d), { recursive: true });   // mux.sh 是调 lib/mux.mjs 的兼容壳
     crlf(join(ROOT, 'engine/render/mux.sh'), join(dir, 'engine/render/mux.sh'));
     crlf(join(ROOT, 'build.sh'), join(dir, 'build.sh'));
     ff('-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=24', '-frames:v', '24', '-c:v', 'libx264', '-qp', '0', '-pix_fmt', 'yuv420p', join(dir, 'v.mp4'));

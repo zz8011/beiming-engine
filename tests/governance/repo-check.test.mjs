@@ -154,7 +154,7 @@ test('规则文件加载问题：全量检查照报（exit 1）；--only 只报�
   // 把执行器与 core 规则拷到临时目录，再放一个坏掉的域：别的包正在改的规则文件坏了，不该让 --only core 跟着失败
   const tool = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gov-tool-'));
   made.push(tool);
-  for (const rel of ['tools/repo-check.mjs', 'tools/repo-check/core', 'tools/repo-check/rules/core', 'tools/lib']) fs.cpSync(path.join(ROOT, rel), path.join(tool, rel), { recursive: true });
+  for (const rel of ['tools/repo-check.mjs', 'tools/repo-check/core', 'tools/repo-check/rules/core', 'tools/lib', 'engine/production/route-registry.mjs']) fs.cpSync(path.join(ROOT, rel), path.join(tool, rel), { recursive: true });
   fs.mkdirSync(path.join(tool, 'tools/repo-check/rules/broken'), { recursive: true });
   fs.writeFileSync(path.join(tool, 'tools/repo-check/rules/broken/oops.mjs'), "export const rules = [{ id: 'broken.oops', title: '缺 run' }];\n");
   const dir = cleanRepo();
@@ -178,7 +178,7 @@ test('规则文件加载问题：全量检查照报（exit 1）；--only 只报�
 test('规则拿到的 ctx 带上 --strict（规则自己的待修豁免也要跟着失效，如 comp 的允许清单）', () => {
   const tool = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-gov-tool-'));
   made.push(tool);
-  for (const rel of ['tools/repo-check.mjs', 'tools/repo-check/core', 'tools/repo-check/rules/core', 'tools/lib']) fs.cpSync(path.join(ROOT, rel), path.join(tool, rel), { recursive: true });
+  for (const rel of ['tools/repo-check.mjs', 'tools/repo-check/core', 'tools/repo-check/rules/core', 'tools/lib', 'engine/production/route-registry.mjs']) fs.cpSync(path.join(ROOT, rel), path.join(tool, rel), { recursive: true });
   fs.mkdirSync(path.join(tool, 'tools/repo-check/rules/probe'), { recursive: true });
   fs.writeFileSync(path.join(tool, 'tools/repo-check/rules/probe/ctx.mjs'),
     "export default { id: 'probe.ctx', title: '探针', run: ctx => [{ level: 'info', message: `strict=${ctx.strict} staged=${ctx.staged === null ? 'null' : 'set'}` }] };\n");

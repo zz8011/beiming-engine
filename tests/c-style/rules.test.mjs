@@ -81,7 +81,7 @@ test('route-c.fonts：分片被改过时报 sha256 不符，缺许可文本时�
     fs.cpSync(src, path.join(t.root, 'routes/c-style/fonts'), { recursive: true });
     fs.mkdirSync(path.join(t.root, 'tools'), { recursive: true });
     fs.cpSync(path.join(ROOT, 'tools/lib'), path.join(t.root, 'tools/lib'), { recursive: true });
-    fs.cpSync(path.join(ROOT, 'tools/qa/lib'), path.join(t.root, 'tools/qa/lib'), { recursive: true });
+    fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(t.root, 'core/foundation'), { recursive: true });
     const ctx = createContext({ root: t.root });
     assert.equal((await rule('route-c.fonts').run(ctx))[0].level, 'info');
     const f0 = path.join(t.root, 'routes/c-style/fonts/mashanzheng-03.woff2');

@@ -61,7 +61,7 @@ export function run(script, args, { env = {}, timeout = 30000, onStart, cwd = RO
         if (!err && out) for (const k of parseDescendants(p.pid, out)) seen.add(k);
       });
     }, 100) : null;
-    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch {} }, timeout);
+    const timer = setTimeout(() => { try { process.kill(posix ? -p.pid : p.pid, 'SIGKILL'); } catch { /* 已退出 */ } }, timeout);
     onStart?.(p, () => descendants(p.pid));
     p.on('exit', async (code, signal) => {
       exited = true;
@@ -70,7 +70,7 @@ export function run(script, args, { env = {}, timeout = 30000, onStart, cwd = RO
       const ms = Date.now() - t0;
       let leftovers = [];
       for (let i = 0; i < 30; i++) { leftovers = [...seen].filter(alive); if (!leftovers.length) break; await new Promise(r => setTimeout(r, 100)); }
-      for (const k of leftovers) { try { process.kill(k, 'SIGKILL'); } catch {} }
+      for (const k of leftovers) { try { process.kill(k, 'SIGKILL'); } catch { /* 已退出 */ } }
       resolve({ code, signal, stdout, stderr, log: stdout + stderr, ms, leftovers });
     });
   });
@@ -82,8 +82,8 @@ export const frames = file => Number(/nb_read_packets=(\d+)/.exec(probe(file, 's
 export const framemd5 = file => execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:v:0', '-f', 'framemd5', '-'], { encoding: 'utf8' })
   .split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split(',').pop().trim());
 
-/** 渲染器运行要用到的仓库目录（迷你仓库照这份清单复制）：渲染器自身、命令约定库、FFmpeg 定位、AIGC 标识 */
-export const RENDERER_DIRS = ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib'];
+/** 渲染器运行要用到的仓库目录（迷你仓库照这份清单复制）：渲染器自身、命令约定库、基础工具、FFmpeg 定位、AIGC 标识 */
+export const RENDERER_DIRS = ['engine/render', 'tools/lib', 'tools/env/lib', 'tools/compliance/lib', 'core/foundation'];
 
 /**
  * 迷你仓库：<临时>/repo/ 下复制 RENDERER_DIRS + node_modules（链接到本仓库的）+ films/<名字>（复制夹具）。

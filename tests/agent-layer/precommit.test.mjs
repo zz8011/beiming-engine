@@ -257,7 +257,7 @@ test('规范检查：规则自身出错只提示不阻断，真错误阻断；�
 });
 
 // ── 真实规范检查：执行器、框架与读工作区的规则都是仓库里的原文件（复核员指出的误拦就出在这里） ──
-const RC_FILES = ['tools/repo-check.mjs', 'tools/repo-check/rules/core/vendor-immutable.mjs', 'tools/repo-check/rules/core/films.mjs',
+const RC_FILES = ['tools/repo-check.mjs', 'engine/production/route-registry.mjs', 'tools/repo-check/rules/core/vendor-immutable.mjs', 'tools/repo-check/rules/core/films.mjs',
   'tools/repo-check/rules/core/ascii-paths.mjs', 'tools/repo-check/rules/agent/_shared.mjs', 'tools/repo-check/rules/agent/skills.mjs'];
 const RC_DIRS = ['tools/repo-check/core', 'tools/lib'];
 let rcTemplate = null;
