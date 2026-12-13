@@ -1456,3 +1456,32 @@ test('换镜头：片条上点别的镜头的帧、人说不换，左边的选�
   assert.equal(app.probeController.overlay.ops.length, 1, '改动不能被悄悄清掉');
   app.dispose();
 });
+
+// 验收退回过：输入框里填了值还没确认就换了镜头，旧输入框被拿掉时浏览器补发的 change 把这个值记到了新镜头头上。
+test('参数行：换了镜头之后，旧镜头输入框补发的 change 不记到新镜头头上', () => {
+  const dom = makeApprovalDomStub();
+  const probeRoot = dom.doc.createElement('div');
+  const cam = (distance) => [{ as: 'cam', use: 'camera.orbit@1', params: { distance } }];
+  const app = createWorkbenchApp({
+    rootEl: { querySelector: (sel) => (sel === '#surface-probe' ? probeRoot : null) },
+    filmId: 'f_stale', initialShotId: 's01',
+    cardsByShot: { s01: cam(4), s02: cam(9) },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  const paramInput = () => probeRoot.querySelectorAll('.wb-param-row')[0].children.find((c) => c.tagName === 'input');
+  const stale = paramInput();
+  assert.equal(stale.value, '4');
+  app.selectFrame({ shotId: 's02', frame: 24 });
+  stale.value = '6.5';
+  stale.dispatch('change');
+  assert.equal(app.probeController.overlay.shotId, 's02');
+  assert.deepEqual(app.probeController.overlay.ops, [], '旧镜头的值不能变成新镜头的改动');
+  // 新镜头自己的输入框照常能改。
+  paramInput().value = '7';
+  paramInput().dispatch('change');
+  assert.equal(app.probeController.overlay.ops.length, 1);
+  assert.match(app.probeController.overlay.ops[0].path, /^shots\/s02\//);
+  app.dispose();
+});

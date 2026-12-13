@@ -282,6 +282,8 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
         if (kind === 'number') input.step = 'any';
         const rec = { ci, key, input, row, path: normalizePath(`shots/${shotId}/cards/${card.as}/params/${key}`) };
         input.addEventListener('change', () => {
+          // 换了镜头、表单重建之后，浏览器在旧输入框被拿掉时还会补发一次 change：那一行已经不在了，不能记到新镜头头上。
+          if (controller.overlay.shotId !== shotId || !rows.includes(rec)) return;
           let parsed = input.value;
           if (kind === 'number') {
             parsed = Number(input.value);
@@ -344,8 +346,8 @@ export function mountProbeSurface(rootEl, controller, opts = {}) {
     else if (!hasPic) boundProbe = null;
     if (failed) setText(errorBox, probeErrorText(last));
     trackWorking(Boolean(stats.probing || awaitingPaint));
-    // 提示「试渲中」：渲得慢了才提示；画框还空着时立刻提示（没有画面可挡，也免得像没反应）。
-    const notice = busy && (slow || !showImg);
+    // 提示「试渲中」：渲得慢了才提示；画框里什么都没有时立刻提示（免得像没反应）。画框里摆着上一次的报错时不算空，重试得快就不闪这一下。
+    const notice = busy && (slow || (!showImg && !failed));
 
     setFlag(view, 'busy', notice);
     setFlag(view, 'error', failed);
