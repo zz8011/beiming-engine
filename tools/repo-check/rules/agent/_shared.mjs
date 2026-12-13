@@ -5,9 +5,15 @@
 // 判定口径（哪些文件算指令文件、受保护区域）只从 .claude/hooks/lib/policy.mjs 取，与护栏钩子、提交前检查同一份。
 // --staged（提交前检查）时，agent 域的规则一律读 git 索引里这次要提交的版本（readCommitted、existsCommitted），
 // 不被工作区里没暂存的改动或未跟踪的草稿拦下；不带 --staged 时读工作区。
-import { isInstructionFile, LOCAL_ONLY_INSTRUCTION_FILES } from '../../../../.claude/hooks/lib/policy.mjs';
+import { isInstructionFile as policyIsInstructionFile, LOCAL_ONLY_INSTRUCTION_FILES } from '../../../../.claude/hooks/lib/policy.mjs';
 
-export { isInstructionFile };
+/**
+ * 四家 agent 工具的插件 / 扩展清单与 MCP 配置：护栏策略（只读区）的判定还认不出它们，规范检查在这里补上，
+ * 让它们和 .claude-plugin/*.json 一样要在白名单登记。plugin.json、mcp.json 名字太泛，只认仓库根那一份（Agent Plugins 可移植格式）。
+ */
+export const PLUGIN_MANIFEST = /(^|\/)\.cursor-plugin\/[^/]+\.json$|(^|\/)\.codex-plugin\/[^/]+\.json$|(^|\/)gemini-extension\.json$|(^|\/)\.agents\/plugins\/marketplace\.json$|(^|\/)\.cursor\/mcp\.json$|(^|\/)\.gemini\/settings\.json$|^(plugin|mcp)\.json$/i;
+
+export const isInstructionFile = rel => policyIsInstructionFile(rel) || PLUGIN_MANIFEST.test(String(rel ?? '').replace(/\\/g, '/'));
 export const WHITELIST = 'tools/repo-check/rules/agent/instruction-files.json';
 const FOREIGN = '.claude/worktrees/';                     // 本机临时工作树：另一份检出，不归本检出管
 const LOCAL_ONLY = new Set(LOCAL_ONLY_INSTRUCTION_FILES);

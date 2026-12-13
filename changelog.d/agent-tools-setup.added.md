@@ -1,0 +1,2 @@
+- 用 Claude Code、Codex、Cursor、Gemini 命令行的人，现在各用自己工具的一步操作就能接上北冥：仓库自带四家的插件清单，装上就带做片与建模技能，并连到 `beiming mcp connect`。只想登记连接的，用 `beiming mcp setup <claude|codex|cursor|gemini>`：先把要执行的命令或要写的内容打印出来给你看，加 `--yes` 才真的改你的工具配置；本机没装那家工具时会告诉你怎么手动加。
+- 四家清单的版本号跟着 `package.json` 走，推送前会检查版本一致、连接命令没写错；版本不一致时用 `node tools/sync-agent-versions.mjs --write` 一键同步。

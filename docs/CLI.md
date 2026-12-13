@@ -138,7 +138,8 @@
 | `beiming c setup` | `tools/c-runtime.mjs setup` | C 路线 | 已接入 |
 | `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入 |
 | `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
-| `beiming mcp` | `beiming/api/render-cli.mjs mcp` | 接口 | `beiming mcp connect`：八个工具，连本机常驻进程；不带参数只打印用法、退出码 2；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
+| `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
+| `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 把 `beiming mcp connect` 登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁 |
 
 ### 9.2 npm 脚本
@@ -158,7 +159,7 @@
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 | 11. 只读区还在用的旧写法（待删） | 7 | `new`、`film`、`qa`、`env:doctor`、`audio:sfx`、`audio:music`、`audio:qa` |
 
-stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带参数只打印用法、退出码 2）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
+stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
@@ -166,7 +167,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `setup` | `tools/env/setup.mjs` | 环境 | 已接入；使用者写 `beiming setup`，脚本留着是因为只读区 `.githooks/` 的提示里写的是 `npm run setup` |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |
-| `check:pre-push` | `tools/pre-push-check.mjs` | 治理骨架 | 已接入（推送前硬包：架构守卫、CI 分流单测、合规扫描（暂存区与待推送提交各扫一遍）、待检 `.mjs` 的 eslint、轨道策略并行跑，任一条不过、子进程超预算被终止或总耗时超预算退出 4；硬超时默认 `--budget-ms 15000`，总耗时超过 3000ms 快轨软告警线只记 `slowWarning`、不影响退出码；有待检 `.mjs` 却找不到 eslint 时判失败；CI 分流单测的 `skipped` 必须是 0；规范见 [dev-pre-push-and-gpu-smoke.md](dev-pre-push-and-gpu-smoke.md)） |
+| `check:pre-push` | `tools/pre-push-check.mjs` | 治理骨架 | 已接入（推送前硬包：架构守卫、CI 分流单测、版本与插件清单（`tools/sync-agent-versions.mjs --check`：四家插件清单与技能的版本等于 `package.json`，清单里的 MCP 连接只有 `beiming mcp connect`；版本漂移用 `--write` 同步）、合规扫描（暂存区与待推送提交各扫一遍）、待检 `.mjs` 的 eslint、轨道策略并行跑，任一条不过、子进程超预算被终止或总耗时超预算退出 4；硬超时默认 `--budget-ms 15000`，总耗时超过 3000ms 快轨软告警线只记 `slowWarning`、不影响退出码；有待检 `.mjs` 却找不到 eslint 时判失败；CI 分流单测的 `skipped` 必须是 0；规范见 [dev-pre-push-and-gpu-smoke.md](dev-pre-push-and-gpu-smoke.md)） |
 | `plan:check`、`plan:next` | `tools/work-plan.mjs --check`、`--ready` | 治理骨架 | 已接入 |
 | `standalone:build` | `tools/standalone/build.mjs` | 离线单文件演示 | 已接入 |
 | `env:preflight`、`env:lock`、`env:large-files` | `tools/env/preflight.mjs`、`lock.mjs`、`large-files.mjs` | 环境 | 已接入 |

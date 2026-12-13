@@ -60,7 +60,10 @@ export const COMMANDS = {
     runtime: { file: 'tools/c-runtime.mjs',                    doc: '查看 C 路线运行时' },
   } },
   check:         { file: 'tools/check-all.mjs',              doc: '全仓闸门自检' },
-  mcp:           { file: 'beiming/api/render-cli.mjs', args: ['mcp'], doc: 'MCP 入口：beiming mcp connect 连本机常驻进程，八个工具，试渲与出片可用' },
+  mcp: { doc: 'MCP：连本机常驻进程（八个工具，试渲与出片可用），或把这条连接登记到 agent 工具', group: {
+    connect: { file: 'beiming/api/render-cli.mjs', args: ['mcp', 'connect'], doc: '连本机常驻进程，八个工具：capabilities index compile probe run inspect diff job' },
+    setup:   { file: 'tools/mcp-setup.mjs',                  doc: '把 beiming mcp connect 登记到 claude / codex / cursor / gemini（默认只打印，--yes 才执行）' },
+  } },
   smoke:         { file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
 };
 
@@ -134,7 +137,8 @@ export function spawnTarget(entry, rest, io) {
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
     cwd: ROOT,
-    env: io?.env ?? process.env,
+    // 子进程在仓库根跑；BEIMING_CWD 留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）
+    env: { BEIMING_CWD: process.cwd(), ...(io?.env ?? process.env) },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);
@@ -167,12 +171,6 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
   const entry = COMMANDS[first];
   if (!entry) return runCli(topCommand, argv, { signals: false, ...io });
-  // MCP 只有一种连法；不带参数时只给用法，不起任何服务。
-  if (first === 'mcp' && rest.length === 0) {
-    (io.stderr ?? process.stderr).write('用法：beiming mcp connect（连本机常驻进程，八个工具：capabilities index compile probe run inspect diff job）\n');
-    process.exitCode = EXIT.USAGE;
-    return EXIT.USAGE;
-  }
   if (entry.group) return runGroup(first, entry, rest, io);
   return spawnTarget(entry, rest, io);
 }

@@ -296,6 +296,7 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_JOB_INSTANCE` | 远程工作站（tools/remote） | 作业系统派发远程作业时交给命令行的作业实例标识，写进「未启动」回执供核对；手动运行不用设 | 不设（回执里的作业实例为 null） |
 | `XDG_CONFIG_HOME` | 远程工作站（tools/remote） | 机器档案默认所在目录 | `~/.config` |
 | `BEIMING_DEBUG` | 命令约定（tools/lib） | 设 1 时，命令遇到内部错误（`failure.internal`，退出 1）在 stderr 打印堆栈；平时只打印一句原因与下一步 | 不设 |
+| `BEIMING_CWD` | 命令约定（tools/lib） | 统一入口 `beiming` 在仓库根起子命令时，把使用者敲命令时所在的目录放在这里；`beiming mcp setup cursor` 往这个目录写 `.cursor/mcp.json`，登记命令也在这里执行。由 `beiming` 设置，不要手动设 | 由 `beiming` 设置（直接跑 `node tools/mcp-setup.mjs` 时取当前目录） |
 | `BEIMING_TEST_GPU` | 测试与 CI | 设 1 表示本机有独显：`npm test` 才跑 `suite.json` 声明 `requires: gpu` 的测试域 | 不设，这类测试域整域跳过并写明原因 |
 | `BEIMING_TEST_NETWORK` | 测试与 CI | 设 1 表示可以联网：`npm test` 才跑声明 `requires: network` 的测试域 | 不设，同上 |
 | `BEIMING_TEST_FILES` | 测试与 CI（内部） | `npm test` 传给 Python 测试驱动子进程的待跑测试文件清单（JSON 数组），不要手动设 | 由 `run-tests` 设置 |

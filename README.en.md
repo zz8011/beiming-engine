@@ -153,6 +153,21 @@ node tools/cli.mjs mcp connect                                                  
 node packages/forma/bin/beiming-forma-mcp.mjs                                   # the modeling package's own entry: 4 3D modeling tools (eval / inspect / tx / export)
 ```
 
+One step for each of the four agent tools (skills plus the MCP connection, which is always `beiming mcp connect`; run `npm link` first so the `beiming` command exists):
+
+| Tool | Install the plugin (skills + connection) | Register the connection only |
+|---|---|---|
+| Claude Code | `/plugin install beiming --marketplace zz8011/beiming-engine` | `beiming mcp setup claude --yes` |
+| Codex | `codex plugin marketplace add zz8011/beiming-engine`, then `codex plugin add beiming@beiming` | `beiming mcp setup codex --yes` |
+| Gemini CLI | `gemini extensions install https://github.com/zz8011/beiming-engine` | `beiming mcp setup gemini --yes` |
+| Cursor | The plugin manifest is `.cursor-plugin/plugin.json` (Cursor has no command for installing plugins from the shell) | `beiming mcp setup cursor --yes`: writes the current project's `.cursor/mcp.json` |
+
+Without `--yes`, `beiming mcp setup <tool>` only prints the command it would run or the content it would write, and changes no configuration. For Cursor you can also merge this into the project's `.cursor/mcp.json` by hand:
+
+```json
+{ "mcpServers": { "beiming": { "command": "beiming", "args": ["mcp", "connect"] } } }
+```
+
 ### 4. Rebuild *Beiming*, Preview Locally & Restore Archived Cases
 
 ```sh

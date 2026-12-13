@@ -153,6 +153,21 @@ node tools/cli.mjs mcp connect                                                  
 node packages/forma/bin/beiming-forma-mcp.mjs                                   # 建模包自己的入口：4 个 3D 建模工具（eval / inspect / tx / export）
 ```
 
+四家 agent 工具一步接上（技能加 MCP 连接，连的都是 `beiming mcp connect`；先 `npm link` 让本机有 `beiming` 命令）：
+
+| 工具 | 装插件（技能 + 连接） | 只登记连接 |
+|---|---|---|
+| Claude Code | `/plugin install beiming --marketplace zz8011/beiming-engine` | `beiming mcp setup claude --yes` |
+| Codex | `codex plugin marketplace add zz8011/beiming-engine`，再 `codex plugin add beiming@beiming` | `beiming mcp setup codex --yes` |
+| Gemini 命令行 | `gemini extensions install https://github.com/zz8011/beiming-engine` | `beiming mcp setup gemini --yes` |
+| Cursor | 插件清单在 `.cursor-plugin/plugin.json`（Cursor 没有从命令行装插件的命令） | `beiming mcp setup cursor --yes`：写进当前项目的 `.cursor/mcp.json` |
+
+`beiming mcp setup <工具>` 不加 `--yes` 只打印将要执行的命令或要写的内容，不改任何配置。Cursor 也可以手动把下面这段合并进项目的 `.cursor/mcp.json`：
+
+```json
+{ "mcpServers": { "beiming": { "command": "beiming", "args": ["mcp", "connect"] } } }
+```
+
 ### 4. 重建《北冥》样片、浏览作品站与还原归档
 
 ```sh

@@ -1,0 +1,18 @@
+{
+  "name": "beiming",
+  "owner": {
+    "name": "北冥引擎 Beiming Engine Contributors"
+  },
+  "metadata": {
+    "description": "北冥引擎的插件市场：只有一个插件，就是这个仓库本身。",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "beiming",
+      "source": "./",
+      "description": "做片与三维建模技能，加上 beiming mcp connect 的 MCP 连接。",
+      "version": "1.0.0"
+    }
+  ]
+}

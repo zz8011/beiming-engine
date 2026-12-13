@@ -1,0 +1,117 @@
+// beiming mcp setup（tools/mcp-setup.mjs）的测试：不碰本机真的 claude / codex / gemini / Cursor 配置。
+//   · 不带 --yes 只打印将执行的命令，退出码 0，假工具一次都没被调用；
+//   · --yes 时用 PATH 里的假 claude、codex、gemini（临时目录里的小脚本，把收到的参数记进日志），断言参数正确；
+//   · 本机没有那家工具：退出码 3，给出手动写法；工具自己失败：不报成功；
+//   · cursor 在临时目录里写 .cursor/mcp.json：已有别的条目时不丢，旧的 beiming 条目换成 beiming mcp connect，坏 JSON 不动。
+//   node --test tests/cli/mcp-setup.test.mjs
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { COMMANDS } from '../../tools/mcp-setup.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SETUP = path.join(ROOT, 'tools', 'mcp-setup.mjs');
+const ENTRY = path.join(ROOT, 'tools', 'cli.mjs');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-mcp-setup-'));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+const BIN = path.join(TMP, 'bin');
+const LOG = path.join(TMP, 'calls.log');
+const EMPTY = path.join(TMP, 'empty-bin');
+fs.mkdirSync(BIN);
+fs.mkdirSync(EMPTY);
+for (const name of ['claude', 'codex', 'gemini']) {
+  fs.writeFileSync(path.join(BIN, name), `#!/bin/sh\nprintf '%s' "${name}" >> "$FAKE_LOG"\nfor a in "$@"; do printf ' [%s]' "$a" >> "$FAKE_LOG"; done\nprintf '\\n' >> "$FAKE_LOG"\nexit \${FAKE_EXIT:-0}\n`, { mode: 0o755 });
+}
+const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean) : []);
+const run = (file, args, { bin = BIN, cwd = TMP, env = {} } = {}) => {
+  fs.rmSync(LOG, { force: true });
+  return spawnSync(process.execPath, [file, ...args], { cwd, encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: `${bin}${path.delimiter}${path.dirname(process.execPath)}`, FAKE_LOG: LOG, ...env } });
+};
+const posix = process.platform === 'win32' ? '假工具是 sh 脚本' : false;
+
+test('不带 --yes：打印将执行的命令，退出码 0，不调用任何工具', { skip: posix }, () => {
+  for (const tool of ['claude', 'codex', 'gemini']) {
+    const r = run(ENTRY, ['mcp', 'setup', tool]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(COMMANDS[tool].join(' ')), r.stdout);
+    assert.match(r.stdout, /--yes/);
+    assert.deepEqual(calls(), [], `${tool} 不该被调用`);
+  }
+  const p = run(SETUP, ['claude', '--print']);
+  assert.equal(p.status, 0);
+  assert.doesNotMatch(p.stdout, /--yes/);
+  const j = run(SETUP, ['codex', '--json']);
+  assert.deepEqual(JSON.parse(j.stdout).data, { tool: 'codex', command: ['codex', 'mcp', 'add', 'beiming', '--', 'beiming', 'mcp', 'connect'], applied: false });
+  assert.deepEqual(calls(), []);
+});
+
+test('--yes：用各家自己的登记命令和正确的参数', { skip: posix }, () => {
+  const want = {
+    claude: 'claude [mcp] [add] [--scope] [user] [beiming] [--] [beiming] [mcp] [connect]',
+    codex: 'codex [mcp] [add] [beiming] [--] [beiming] [mcp] [connect]',
+    gemini: 'gemini [mcp] [add] [--scope] [user] [beiming] [beiming] [mcp] [connect]',
+  };
+  for (const [tool, line] of Object.entries(want)) {
+    const r = run(ENTRY, ['mcp', 'setup', tool, '--yes']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(calls(), [line]);
+    assert.match(r.stdout, /已登记/);
+  }
+});
+
+test('--yes 但本机没有这家工具：退出码 3，给出手动写法；工具自己失败：不报成功', { skip: posix }, () => {
+  const missing = run(SETUP, ['codex', '--yes'], { bin: EMPTY });
+  assert.equal(missing.status, 3, missing.stderr);
+  assert.match(missing.stderr, /找不到 codex/);
+  assert.match(missing.stderr, /\[mcp_servers\.beiming\]/);
+  const gm = run(SETUP, ['gemini', '--yes'], { bin: EMPTY });
+  assert.equal(gm.status, 3);
+  assert.match(gm.stderr, /"command": "beiming"/);
+  const failed = run(SETUP, ['claude', '--yes'], { env: { FAKE_EXIT: '1' } });
+  assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.stdout, /已登记/);
+  assert.equal(calls().length, 1);
+});
+
+test('用法：不认识的工具、--yes 与 --print 同时给，退出码 2', () => {
+  assert.equal(run(SETUP, ['vscode']).status, 2);
+  assert.equal(run(SETUP, ['claude', '--yes', '--print']).status, 2);
+  assert.equal(run(SETUP, []).status, 2);
+});
+
+test('cursor：默认只打印；--yes 合并进 .cursor/mcp.json，别的条目不丢；坏 JSON 不动', () => {
+  const proj = fs.mkdtempSync(path.join(TMP, 'proj-'));
+  const file = path.join(proj, '.cursor', 'mcp.json');
+  const dry = run(SETUP, ['cursor', '--dir', proj]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /新建/);
+  assert.equal(fs.existsSync(file), false, '不带 --yes 不写文件');
+
+  fs.mkdirSync(path.dirname(file));
+  const other = { command: 'npx', args: ['-y', 'other-mcp'], env: { K: 'v' } };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { other, beiming: { command: 'node', args: ['old.mjs'] } }, extra: true }, null, 2));
+  const yes = run(SETUP, ['cursor', '--yes'], { cwd: proj });
+  assert.equal(yes.status, 0, yes.stderr);
+  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(doc.mcpServers.other, other);
+  assert.equal(doc.extra, true);
+  assert.deepEqual(doc.mcpServers.beiming, { command: 'beiming', args: ['mcp', 'connect'] });
+  const again = run(SETUP, ['cursor', '--yes', '--dir', proj]);
+  assert.match(again.stdout, /没有改动/);
+
+  // 经统一入口：子进程在仓库根跑，写的仍是敲命令时所在的目录
+  const proj2 = fs.mkdtempSync(path.join(TMP, 'proj-'));
+  assert.equal(run(ENTRY, ['mcp', 'setup', 'cursor', '--yes'], { cwd: proj2 }).status, 0);
+  assert.ok(fs.existsSync(path.join(proj2, '.cursor', 'mcp.json')));
+  assert.equal(fs.existsSync(path.join(ROOT, '.cursor', 'mcp.json')), false, '不能写到仓库根');
+
+  fs.writeFileSync(file, '{ 坏的');
+  const bad = run(SETUP, ['cursor', '--yes', '--dir', proj]);
+  assert.equal(bad.status, 4, bad.stderr);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ 坏的');
+});

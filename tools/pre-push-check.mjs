@@ -779,7 +779,9 @@ export function coreRenderSplitJob(root = REPO, base = null) {
 /** 把待检文件分派成要跑的检查（纯函数，便于单测）。每项是 { label, args }（起子进程）、{ label, run }（进程内异步快照检查）、{ label, skipped }（没有可查的，照实说）或 { label, fail }（Fail-Closed）。 */
 export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, pushedBlobs = null, base, mjs, py, eslintOk, pythonBin, withAffected = false, error = null, root = REPO }) {
   const jobs = [{ label: '架构守卫', args: ['beiming/kernel/guard.mjs'] },
-    { label: 'CI 分流单测', args: ['--test', 'tests/ci/ci-plan.test.mjs', 'tests/ci/shards.test.mjs'], gate: ciPassed }];
+    { label: 'CI 分流单测', args: ['--test', 'tests/ci/ci-plan.test.mjs', 'tests/ci/shards.test.mjs'], gate: ciPassed },
+    // 四家插件清单与技能的版本锚点、清单里的 MCP 连接只有 beiming mcp connect；版本漂移用 --write 同步
+    { label: '版本与插件清单', args: ['tools/sync-agent-versions.mjs', '--check'] }];
   if (error) jobs.push({ label: '待检文件', fail: error });
   const isGit = fs.existsSync(path.join(root, '.git'));
   // 变更日志检查：Git 仓库按 index / HEAD 快照判定是否存在被跟踪变更日志（不读工作区），非 Git 目录才看工作区
