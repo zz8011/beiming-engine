@@ -602,6 +602,7 @@ export async function closeSession(ctx, { error = null, complete = false, output
   ctx.closed = (async () => {
     const fe = error ? asFilmError(error) : null;
     ctx.closing = true;
+    if (ctx.offscreenProbe) await ctx.offscreenProbe.close();
     const stopped = await killAll().catch(() => ({ count: 0, allExited: false, results: [] }));
     // 只有所有子进程都确认退出、且全部子记录写好有效定稿才附带 cost，否则省略并写明缺口且逐批保全已核实证据（宁可不完整也不报假完整）
     const settled = settleUsage(ctx, { allExited: Boolean(stopped?.allExited) && !ctx.exitUnconfirmed });

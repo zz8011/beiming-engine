@@ -272,6 +272,54 @@ test('offscreen cli（真 Dawn）：渲染报错与 IPC stop 中断均同步冻�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+for (const command of ['batch', 'render']) {
+  test(`offscreen ${command}：SIGTERM 回收四个 SIGSTOP 的 VAAPI 探针并写零用量定稿`, { skip: process.platform !== 'linux' || noGpu, timeout: 30000 }, async () => {
+    const dir = tmp();
+    const dri = join(dir, 'dri.mjs'), fake = join(dir, 'ffmpeg'), usage = join(dir, 'usage.json');
+    writeFileSync(dri, `import fs from 'node:fs';
+      const readDirectory = fs.readdirSync;
+      fs.readdirSync = (path, ...options) => path === '/dev/dri'
+        ? ['renderD128', 'renderD129', 'renderD130', 'renderD131'] : readDirectory(path, ...options);
+    `);
+    writeFileSync(fake, '#!/bin/sh\n: > "$0.pid.$$"\nkill -STOP $$\nexit 1\n', { mode: 0o755 });
+    const pids = () => readdirSync(dir).filter(name => /^ffmpeg\.pid\.\d+$/.test(name)).map(name => Number(name.split('.').at(-1)));
+    const args = command === 'batch'
+      ? [SLOW_WORK, SLOW_WORK, '--out-dir', join(dir, 'batch'), '--concurrency', '2']
+      : [SLOW_WORK, '--out', join(dir, 'render.mp4'), '--daemon', 'off'];
+    const child = spawn(process.execPath, ['--import', dri, CLI, command, ...args, '--frames', '0:4', '--size', '320x180',
+      '--encoder', 'vaapi', '--usage', usage, '--json'], { cwd: ROOT, env: { ...process.env, FFMPEG: fake }, timeout: 20000, killSignal: 'SIGKILL' });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    const closed = new Promise(resolve => child.once('close', resolve));
+    try {
+      const stopped = () => pids().filter(pid => /^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')));
+      for (let attempt = 0; attempt < 500 && child.exitCode === null && stopped().length < 4; attempt++) await sleep(20);
+      assert.equal(stopped().length, 4, `${stdout}\n${stderr}`);
+      assert.equal(pids().length, 4, `${stdout}\n${stderr}`);
+      const start = performance.now();
+      child.kill('SIGTERM');
+      assert.equal(await closed, 143, stderr);
+      assert.ok(performance.now() - start < 3500, `等待探针超时：${stdout}`);
+      const result = JSON.parse(stdout);
+      assert.equal(result.error.code, 'signal.sigterm');
+      assert.deepEqual(result.data.cost, { gpuSeconds: 0, renderedFrames: 0 });
+      assert.equal(result.data.costGap, undefined);
+      assert.equal(JSON.parse(readFileSync(usage, 'utf8')).usage.final, true);
+      for (const pid of pids()) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    } finally {
+      child.kill('SIGKILL');
+      await closed;
+      for (const pid of pids()) {
+        try {
+          if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(fake)) process.kill(pid, 'SIGKILL');
+        } catch (error) { assert.ok(['ESRCH', 'ENOENT'].includes(error.code)); }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('offscreen cli：--usage 路径冲突（源码、成片、静帧、events-out 与符号链接别名）首次写入前即拒绝', { timeout: 30000 }, () => {
   const dir = tmp();
   const repoTmp = mkdtempSync(join(ROOT, 'out/bm-off-usage-conflict-'));

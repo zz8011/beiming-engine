@@ -17,7 +17,7 @@ import { createGpuMeter } from '../render/lib/usage.mjs';
 import { loadGpu } from './load.mjs';
 import { createHost } from './host.mjs';
 import { renderFrames, renderFrameList } from './frames.mjs';
-import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, PIX_FMTS, resolveEncode, resolveEncodeAsync, startEncoder } from './encode.mjs';
+import { AMF_MASTER_QP, ENCODER_CHOICES, MASTER_CQ, MODES, PIX_FMTS, resolveEncode, startEncodeProbe, startEncoder } from './encode.mjs';
 import { parseFrameList, parseFrameRange, parseSize, resolveWork } from './args.mjs';
 
 const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
@@ -120,6 +120,7 @@ export async function runBatch(jobs, {
   const encSem = createSemaphore(maxEncoders);
 
   const activeHosts = new Set();
+  const activeProbes = new Set();
   const activeEncoders = new Set();
   const activePartials = new Set();
   const jobMeters = new Map();
@@ -166,8 +167,11 @@ export async function runBatch(jobs, {
   const abortAll = async () => {
     aborted = true;
     freezeAll();
-    const encResults = await Promise.all([...activeEncoders].map(e => e.abort().then(() => true, () => false)));
-    if (encResults.some(ok => !ok)) cleanupOk = false;
+    const encResults = await Promise.allSettled([
+      ...[...activeProbes].map(probe => probe.close()),
+      ...[...activeEncoders].map(encoder => encoder.abort()),
+    ]);
+    if (encResults.some(result => result.status === 'rejected')) cleanupOk = false;
     activeEncoders.clear();
     for (const p of activePartials) { try { fs.rmSync(p, { force: true }); } catch { /* 尽力 */ } }
     activePartials.clear();
@@ -191,16 +195,17 @@ export async function runBatch(jobs, {
     const addPartial = p => { jobPartials.add(p); activePartials.add(p); };
     const delPartial = p => { jobPartials.delete(p); activePartials.delete(p); };
 
-    const encodePending = j.mode === 'render' ? resolveEncodeAsync({
-      mode: j.encodeMode, encoder: j.encoder ?? 'auto', pixFmt: j.encoder ? j.pixFmt : j.requestedPixFmt, width: j.width, height: j.height,
+    const encodeProbe = j.mode === 'render' ? startEncodeProbe({
+      mode: j.encodeMode, encoder: j.encoder ?? 'auto', pixFmt: j.encoder ? j.pixFmt : j.requestedPixFmt, width: j.width, height: j.height, signal,
     }) : null;
+    if (encodeProbe) activeProbes.add(encodeProbe);
     try {
       if (aborted || signal?.aborted) throw signal?.reason || new CliError('signal.sigterm', '收到停止信号，已中止批量作业', { hint: null });
       host = await createHostFn({ gpu: loadedGpu, width: j.width, height: j.height, fps: j.fps, device, query: j.query });
       activeHosts.add(host);
       const work = await host.load(j.file);
-      if (encodePending) {
-        const picked = await encodePending;
+      if (encodeProbe) {
+        const picked = await encodeProbe.pending;
         j = { ...j, encodeMode: picked.mode, encoder: picked.encoder, pixFmt: picked.pixFmt };
       }
       if (aborted || signal?.aborted) throw signal?.reason || new CliError('signal.sigterm', '收到停止信号，已中止批量作业', { hint: null });
@@ -301,6 +306,10 @@ export async function runBatch(jobs, {
         outputs: [],
       };
     } finally {
+      if (encodeProbe) {
+        await encodeProbe.close();
+        activeProbes.delete(encodeProbe);
+      }
       if (encHeld) encSem.release();
       if (host) {
         activeHosts.delete(host);

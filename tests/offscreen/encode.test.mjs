@@ -222,6 +222,51 @@ test('显式 VAAPI 并发探测四个慢节点，按编号选卡并复用，限�
   assert.equal(elapsed, 2000);
 });
 
+test('VAAPI 共享探针只在最后一个消费者取消时终止，等全部 close 后可重新探测', { skip: process.platform !== 'linux' }, async context => {
+  context.after(() => {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const readDirectory = fs.readdirSync;
+  context.mock.method(fs, 'readdirSync', (path, ...options) => path === '/dev/dri'
+    ? ['renderD128', 'renderD129', 'renderD130', 'renderD131'] : readDirectory(path, ...options));
+  const children = [];
+  context.mock.method(childProcess, 'spawn', (bin, args, { signal, killSignal }) => {
+    const child = new EventEmitter();
+    children.push({ child, signal, killSignal });
+    return child;
+  });
+  syncBuiltinESMExports();
+  const bin = 'ffmpeg-shared-cancel';
+  const first = new AbortController(), last = new AbortController();
+  const firstResult = assert.rejects(probeVaapiAsync(bin, { signal: first.signal }), { name: 'AbortError' });
+  let settled = false;
+  const lastResult = assert.rejects(probeVaapiAsync(bin, { signal: last.signal }).finally(() => { settled = true; }), { name: 'AbortError' });
+  assert.equal(children.length, 4);
+  first.abort();
+  await firstResult;
+  assert.ok(children.every(({ signal }) => !signal.aborted));
+  last.abort();
+  assert.ok(children.every(({ signal, killSignal }) => signal.aborted && killSignal === 'SIGKILL'));
+  for (const { child } of children) child.emit('error', new Error('aborted'));
+  for (const { child } of children.slice(1)) child.emit('close', null);
+  await delay(0);
+  assert.equal(settled, false);
+  children[0].child.emit('close', null);
+  await lastResult;
+
+  const retry = probeVaapiAsync(bin);
+  const other = new AbortController();
+  const cancelled = assert.rejects(probeVaapiAsync(bin, { signal: other.signal }), { name: 'AbortError' });
+  other.abort();
+  await cancelled;
+  assert.equal(children.length, 8);
+  assert.ok(children.slice(4).every(({ signal }) => !signal.aborted));
+  for (const { child } of children.slice(4)) child.emit('close', 0);
+  assert.equal(await retry, true);
+  assert.equal(probeVaapi(bin), true);
+});
+
 test('VideoToolbox 仅在 macOS 真试编，禁用软件回退，复用 Promise 与失败结果', { skip: !posix }, async context => {
   const dir = tmp();
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');

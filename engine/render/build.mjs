@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
-import { MASTER_CQ, resolveEncode } from '../offscreen/encode.mjs';
+import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -627,19 +627,27 @@ export const cuecheck = {
 
 const OFFSCREEN_CLI = path.resolve(R('.'), '../offscreen/cli.mjs');
 const offscreenEntry = ctx => path.join(ctx.film.dir, 'offscreen.mjs');
-const offscreenArgs = ctx => ['render', offscreenEntry(ctx), '--frames', `0:${ctx.frames}`, '--size', sizeArg(ctx), '--fps', String(ctx.fps), '--mode', ctx.opts.mode || 'pro', '--frame-hashes', 'off', ...(ctx.opts.encoder ? ['--encoder', ctx.opts.encoder] : []), ...queryArgs(ctx)];
-const offscreenEncode = ctx => resolveEncode({ mode: ctx.opts.mode, encoder: ctx.opts.encoder, width: ctx.width, height: ctx.height });
+const offscreenArgs = (ctx, picked) => ['render', offscreenEntry(ctx), '--frames', `0:${ctx.frames}`, '--size', sizeArg(ctx), '--fps', String(ctx.fps),
+  '--mode', picked.mode, '--encoder', picked.encoder, '--pix-fmt', picked.pixFmt, '--frame-hashes', 'off', ...queryArgs(ctx)];
+function offscreenEncode(ctx) {
+  if (ctx.closing) ctx.fail(1, 'session-closing', '这次运行已在收尾，不再启动离屏编码器探测', null);
+  ctx.offscreenProbe = startEncodeProbe({ mode: ctx.opts.mode, encoder: ctx.opts.encoder, width: ctx.width, height: ctx.height, signal: ctx.signal });
+  return ctx.offscreenProbe.pending;
+}
 // 离屏出片（--renderer offscreen）：同画幅、同帧率、同查询串，产物同样是 work/video.mp4，后面的封装、网页版、QA 不变。
 // 帧数、画幅、帧率照样核对；GPU 记 Dawn 报告的适配器。
 async function offscreenVideo(ctx) {
   assertNotAborted(ctx);
   if (!fs.existsSync(offscreenEntry(ctx))) ctx.fail(2, 'no-offscreen-entry', `--renderer offscreen 要作品目录里有 offscreen.mjs：${path.relative(process.cwd(), offscreenEntry(ctx))} 不存在`, '作品要写成双实现（A 路线页面与离屏共用场景），做法见 docs/offscreen/README.md 7.11；不是双实现就去掉 --renderer');
+  const picked = await (ctx.offscreenProbe?.pending ?? offscreenEncode(ctx));
+  const args = offscreenArgs(ctx, picked);
+  assertNotAborted(ctx);
   const out = path.join(ctx.run.work, 'video.mp4');
   // 显卡秒：离屏渲染器写 --usage 计量文件（口径见 lib/usage.mjs），出片编排在它确认退出后只认定稿（tools/film/lib/session.mjs 的 addUsageRecord 同一做法）
   const usage = path.join(ctx.run.work, 'video.usage.json');
   (ctx.usageRecords ??= []).push(usage);
   // --usage 不进 offscreenArgs：那是缓存键的一部分，计量文件的位置每次不同。ipcStop：停止时先发 IPC 停止通知、等它写完定稿
-  const r = await ctx.exec(process.execPath, [OFFSCREEN_CLI, ...offscreenArgs(ctx), '--out', out, '--usage', usage, '--json'],
+  const r = await ctx.exec(process.execPath, [OFFSCREEN_CLI, ...args, '--out', out, '--usage', usage, '--json'],
     { label: '离屏出片（engine/offscreen/cli.mjs）', timeoutSec: ctx.opts.timeout || Math.round(240 + ctx.frames * 2), stallSec: ctx.opts.stall || 300, ipcStop: true, ...signalOpt(ctx) });
   assertNotAborted(ctx);
   let offData = null;
@@ -654,9 +662,9 @@ async function offscreenVideo(ctx) {
   if (Math.abs(info.fps - ctx.fps) > 1e-6) bad.push(`帧率 ${info.fpsRaw}（应为 ${ctx.fps}）`);
   if (bad.length) ctx.fail(4, 'video-contract', `离屏视频与作品描述不符：${bad.join('、')}`, '看 logs/video.log');
   ctx.gpu = gpu;
-  const actualEnc = offData?.encoder || offscreenEncode(ctx).encoder;
+  const actualEnc = offData?.encoder || picked.encoder;
   const encoder = ctx.media.encoderInfo(out) || (actualEnc === 'nvenc' ? `h264_nvenc · preset p5 · cq ${offData?.cq ?? MASTER_CQ} High` : null);
-  return { gpu, renderer: 'offscreen', frames: info.frames, color: info.color, pixFmt: info.pixFmt, encoder, mode: offData?.mode || offscreenEncode(ctx).mode, args: offscreenArgs(ctx) };
+  return { gpu, renderer: 'offscreen', frames: info.frames, color: info.color, pixFmt: info.pixFmt, encoder, mode: offData?.mode || picked.mode, args };
 }
 
 // 页面视频和三份 QA 记录的代码输入。离线判定、报告与预览服务各自独立更新。
@@ -685,13 +693,12 @@ const video = {
         frameTimeout: process.env.BEIMING_FRAME_TIMEOUT || null,
       });
     }
-    const picked = offscreenEncode(ctx);
-    return ctx.hashJson({
-      step: 'video-offscreen@2', trees: pageTrees(ctx), offscreen: ctx.hashTree(path.resolve(R('.'), '../offscreen')), args: offscreenArgs(ctx).slice(2),
+    return offscreenEncode(ctx).then(picked => ctx.hashJson({
+      step: 'video-offscreen@3', trees: pageTrees(ctx), offscreen: ctx.hashTree(path.resolve(R('.'), '../offscreen')), args: offscreenArgs(ctx, picked).slice(2),
       encode: { mode: picked.mode, encoder: picked.encoder, pixFmt: picked.pixFmt, profile: picked.profile },
       deps: ['webgpu', 'three', '@napi-rs/canvas'].map(d => { try { return JSON.parse(fs.readFileSync(path.resolve(R('.'), `../../node_modules/${d}/package.json`), 'utf8')).version; } catch { return null; } }),
       platform: `${process.platform}-${process.arch}`,
-    });
+    }));
   },
   outputs: ctx => ({ video: 'work/video.mp4', ...(ctx.opts.renderer === 'offscreen' ? {} : {
     telemetry: 'work/telemetry.json', texts: 'work/texts.json', plates: 'work/plates.json',

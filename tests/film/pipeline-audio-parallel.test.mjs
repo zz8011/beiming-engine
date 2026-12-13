@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveEncode, resolveEncodeAsync } from '../../engine/offscreen/encode.mjs';
 import { mix as buildMix, cuecheck as buildCuecheck, pageSteps, usesOffscreenDaemon } from '../../engine/render/build.mjs';
 import { createPathtraceStep, pathtraceSteps } from '../../tools/film/lib/pathtrace-steps.mjs';
 import { runSteps, stepIds } from '../../tools/film/lib/pipeline.mjs';
@@ -340,6 +341,53 @@ test('5. Fork-Join 并行、Fail-Fast 诊断留痕、离屏守护进程串行退
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }));
+
+test('离屏 Fast auto：900ms 的 VAAPI 探针决定缓存键与出片参数，软件回退不能复用硬件产物', { skip: process.platform !== 'linux' }, async context => {
+  const root = mkTmp();
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const filmDir = path.join(root, 'film'), outRoot = path.join(root, 'out');
+  fs.mkdirSync(filmDir);
+  fs.writeFileSync(path.join(filmDir, 'offscreen.mjs'), '');
+  const slow = path.join(root, 'slow-ffmpeg'), unavailable = path.join(root, 'no-hardware');
+  fs.writeFileSync(slow, '#!/bin/sh\ncase "$*" in *h264_vaapi*) printf x >> "$0.calls"; sleep 0.9; exit 0;; *) exit 1;; esac\n', { mode: 0o755 });
+  fs.writeFileSync(unavailable, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const readDirectory = fs.readdirSync;
+  context.mock.method(fs, 'readdirSync', (dir, ...options) => dir === '/dev/dri' ? ['renderD128'] : readDirectory(dir, ...options));
+  const video = pageSteps({ kind: 'build' }).find(step => step.id === 'video');
+  const renders = [];
+  const build = (runId, bin, expected) => withCleanEnv({ FFMPEG: bin }, async () => {
+    let keyEncode;
+    const ctx = makeCtx(root, filmDir, outRoot, runId, {}, {
+      opts: { renderer: 'offscreen', mode: 'fast', encoder: 'auto' },
+      hashTree: () => 'same-tree',
+      hashJson(payload) { keyEncode = payload.encode; return hashJson(payload); },
+      media: {
+        probe: async () => ({ width: 1920, height: 1080, fps: 24, frames: 48, pixFmt: 'yuv420p' }),
+        encoderInfo: () => null,
+      },
+      async exec(cmd, args) {
+        const arg = flag => args[args.indexOf(flag) + 1];
+        const options = { mode: arg('--mode'), encoder: arg('--encoder'), pixFmt: arg('--pix-fmt') };
+        assert.deepEqual(options, expected);
+        const picked = await resolveEncodeAsync({ ...options, width: 1920, height: 1080 });
+        renders.push(picked.encoder);
+        fs.writeFileSync(arg('--out'), picked.encoder);
+        return { stdout: JSON.stringify({ data: picked }) };
+      },
+    });
+    await runSteps(ctx, [video]);
+    assert.deepEqual(keyEncode, { ...expected, profile: 'high' });
+    assert.equal(resolveEncode({ ...ctx.opts, width: ctx.width, height: ctx.height }).encoder, expected.encoder);
+    assert.equal(fs.readFileSync(ctx.art.video, 'utf8'), expected.encoder);
+    return ctx.steps[0].status;
+  });
+  const hardware = { mode: 'fast', encoder: 'vaapi', pixFmt: 'yuv420p' };
+  assert.equal(await build('first', slow, hardware), 'done');
+  assert.equal(await build('second', slow, hardware), 'cached');
+  assert.equal(fs.readFileSync(`${slow}.calls`, 'utf8'), 'x');
+  assert.equal(await build('fallback', unavailable, { mode: 'pro', encoder: 'x264', pixFmt: 'rgba' }), 'done');
+  assert.deepEqual(renders, ['vaapi', 'x264']);
+});
 
 test('6. Route D pathtrace-steps 中止时 work/frames 被 finally 彻底清理（无磁盘泄漏）', async () => withCleanEnv({}, async () => {
   const root = mkTmp();

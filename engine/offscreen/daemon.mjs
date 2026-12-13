@@ -356,7 +356,7 @@ export async function executeOffscreenJob({
       } else if (params.frameList.length < 2) {
         warnings.push({ code: 'profile.chain-skipped', message: '只有 1 帧，没法拆出管道与编码的每帧耗时，出片链分段跳过', hint: '给 ≥ 2 帧，4K 建议 --frames 0:192:8' });
       } else {
-        const encPick = await resolveEncodeAsync({ mode: params.mode, encoder: params.encoder, pixFmt: params.pixFmt, width: params.width, height: params.height });
+        const encPick = await resolveEncodeAsync({ mode: params.mode, encoder: params.encoder, pixFmt: params.pixFmt, width: params.width, height: params.height, signal });
         const { encoder, pixFmt } = encPick;
         const encOpts = {
           width: params.width, height: params.height, fps: params.fps, encoder, pixFmt,
@@ -455,7 +455,7 @@ export async function executeOffscreenJob({
         ? await encodePending
         : await resolveEncodeAsync({
           mode: params.mode, encoder: params.encoder, pixFmt: params.pixFmt,
-          width: params.width, height: params.height,
+          width: params.width, height: params.height, signal,
         });
       if (encPick.reason) onLog(encPick.reason);
       const { encoder, pixFmt, mode: encodeMode } = encPick;

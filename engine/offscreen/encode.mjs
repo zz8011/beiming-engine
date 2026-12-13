@@ -91,11 +91,9 @@ function probeFrame(bin, args, signal) {
     let child;
     try { child = spawn(bin, args, { stdio: 'ignore', signal, killSignal: 'SIGKILL' }); }
     catch { resolve(false); return; }
-    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false); }, 10000);
-    timer.unref();
-    const done = available => { clearTimeout(timer); resolve(available); };
-    child.once('error', () => done(false));
-    child.once('close', code => done(code === 0));
+    let failed = false;
+    child.once('error', () => { failed = true; });
+    child.once('close', code => resolve(!failed && code === 0));
   });
 }
 
@@ -133,25 +131,48 @@ function createEncoderProbe(video, { devices = () => [null], syncTimeout = 10000
     if (!cached.timedOut) cached.available = false;
     return false;
   };
-  const asyncProbe = (bin = FFMPEG()) => {
-    const cached = entry(bin);
-    if (cached.pending) return cached.pending;
-    if (cached.available != null) return Promise.resolve(cached.available);
-    cached.pending = (async () => {
-      const controller = new AbortController();
-      const probes = cached.devices.map(device => probeFrame(bin, args(device), controller.signal));
+  async function runProbes(bin, cached, controller) {
+    const timer = setTimeout(() => controller.abort(), 10000);
+    timer.unref();
+    const probes = cached.devices.map(device => probeFrame(bin, args(device), controller.signal));
+    try {
       for (const [index, probe] of probes.entries()) {
         if (await probe) {
           cached.device = cached.devices[index];
-          cached.available = true;
-          controller.abort();
-          return true;
+          break;
         }
       }
-      cached.available = false;
-      return false;
-    })();
-    return cached.pending;
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      await Promise.all(probes);
+    }
+    cached.available = cached.device !== undefined;
+    return cached.available;
+  }
+  const asyncProbe = (bin = FFMPEG(), { signal } = {}) => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const cached = entry(bin);
+    if (cached.available != null) return cached.pending ??= Promise.resolve(cached.available);
+    if (!cached.pending) {
+      cached.controller = new AbortController();
+      cached.consumers = 0;
+      cached.pending = runProbes(bin, cached, cached.controller);
+    }
+    cached.consumers++;
+    if (!signal) return cached.pending;
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        if (--cached.consumers > 0) return reject(signal.reason);
+        cache.delete(bin);
+        cached.controller.abort();
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      cached.pending.finally(() => signal.removeEventListener('abort', cancel)).then(available => {
+        if (signal.aborted) reject(signal.reason);
+        else resolve(available);
+      }, reject);
+    });
   };
   function deviceForEncode(bin) {
     const cached = entry(bin);
@@ -170,15 +191,15 @@ const unavailableProbe = Promise.resolve(false);
 /** 试编一帧探测当前机器与 FFmpeg 是否可用 h264_nvenc（按 FFMPEG 路径缓存） */
 export const probeNvenc = (bin = FFMPEG()) => nvencProber.sync(bin);
 /** 异步版 NVENC 探测：并发调用复用同一个 Promise；失败/超时只表示 NVENC 不可用。 */
-export const probeNvencAsync = (bin = FFMPEG()) => nvencProber.asyncProbe(bin);
+export const probeNvencAsync = nvencProber.asyncProbe;
 /** 试编一帧探测当前机器与 FFmpeg 是否可用 h264_amf（按 FFMPEG 路径缓存） */
 export const probeAmf = (bin = FFMPEG()) => amfProber.sync(bin);
 /** 异步版 AMF 探测：并发调用复用同一个 Promise；失败/超时只表示 AMF 不可用。 */
-export const probeAmfAsync = (bin = FFMPEG()) => amfProber.asyncProbe(bin);
+export const probeAmfAsync = amfProber.asyncProbe;
 export const probeVaapi = (bin = FFMPEG()) => process.platform === 'linux' && vaapiProber.sync(bin);
-export const probeVaapiAsync = (bin = FFMPEG()) => process.platform === 'linux' ? vaapiProber.asyncProbe(bin) : unavailableProbe;
+export const probeVaapiAsync = (bin, options) => process.platform === 'linux' ? vaapiProber.asyncProbe(bin, options) : unavailableProbe;
 export const probeVideotoolbox = (bin = FFMPEG()) => process.platform === 'darwin' && videotoolboxProber.sync(bin);
-export const probeVideotoolboxAsync = (bin = FFMPEG()) => process.platform === 'darwin' ? videotoolboxProber.asyncProbe(bin) : unavailableProbe;
+export const probeVideotoolboxAsync = (bin, options) => process.platform === 'darwin' ? videotoolboxProber.asyncProbe(bin, options) : unavailableProbe;
 export { probeVideotoolbox as probeVideoToolbox, probeVideotoolboxAsync as probeVideoToolboxAsync };
 
 /** 声明式硬件编码器表（Fast + auto 按序探测）。 */
@@ -250,7 +271,7 @@ function formatFallbackReason({ width, height, tooSmall, unavailable }) {
   return `${parts.join('，') || '当前平台无适用硬件编码器'}，Fast 退回 Pro`;
 }
 
-function resolveEncoding({ mode = DEFAULT_MODE, encoder, pixFmt, width, height, probe, probeAmf: probeAmfFn, probes, platform }, asyncMode) {
+function resolveEncoding({ mode = DEFAULT_MODE, encoder, pixFmt, width, height, probe, probeAmf: probeAmfFn, probes, platform, signal }, asyncMode) {
   const m = asMode(mode);
   const choice = asEncoderChoice(encoder);
   const given = asPixFmt(pixFmt);
@@ -266,7 +287,7 @@ function resolveEncoding({ mode = DEFAULT_MODE, encoder, pixFmt, width, height, 
     return { mode: m, encoder: 'x264', pixFmt: pickPix(m === 'fast' ? FAST_PIX_FMT : PRO_PIX_FMT), profile: H264_PROFILE, reason: null };
   }
   const injected = probe || probeAmfFn || probes ? { nvenc: probe, amf: probeAmfFn, ...probes } : null;
-  if (choice === 'vaapi' && asyncMode && !injected) return probeVaapiAsync().then(() => hwResult(choice, m));
+  if (choice === 'vaapi' && asyncMode && !injected) return probeVaapiAsync(FFMPEG(), { signal }).then(() => hwResult(choice, m));
   if (choice !== 'auto') return hwResult(choice, m);
 
   if (m === 'pro') return pro();
@@ -279,7 +300,7 @@ function resolveEncoding({ mode = DEFAULT_MODE, encoder, pixFmt, width, height, 
   if (asyncMode) {
     return (async () => {
       for (const hw of eligible) {
-        const available = injected ? injected[hw.name]?.() : hw.probeAsync();
+        const available = injected ? injected[hw.name]?.() : hw.probeAsync(FFMPEG(), { signal });
         if (await available) return hwResult(hw.name, 'fast');
       }
       return fallback();
@@ -296,7 +317,18 @@ export function resolveEncode(opts = {}) {
 
 /** 异步解析：Fast + auto 按平台选编码器，显式 VAAPI 只预选设备，试编失败仍交给 FFmpeg 报错。 */
 export async function resolveEncodeAsync(opts = {}) {
-  return resolveEncoding(opts, true);
+  opts.signal?.throwIfAborted();
+  const picked = await resolveEncoding(opts, true);
+  opts.signal?.throwIfAborted();
+  return picked;
+}
+
+export function startEncodeProbe(options) {
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  const pending = resolveEncodeAsync({ ...options, signal });
+  const settled = pending.catch(() => {});
+  return { pending, close() { controller.abort(); return settled; } };
 }
 
 /** 兼容旧调用：默认 mode=pro，所以 auto 选 x264。Fast 请走 resolveEncode({ mode: 'fast' })。 */
