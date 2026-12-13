@@ -9,7 +9,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, TextDecoder } from 'node:util';
 import { sha256File } from '../../tools/qa/lib/probe.mjs';
-import { createGpuRuntime, MAX_LINE_BYTES } from './daemon.mjs';
+import { createGpuRuntime, registerTrustedWorkRoot, MAX_LINE_BYTES } from './daemon.mjs';
 import {
   CHUNK_ENCODER_CHOICES, chunkEncoderStatus, chunkTimescale, ffmpegEncoderName, resolveChunkEncoder, startEncoder, verifyMp4Chunk,
 } from './encode.mjs';
@@ -224,6 +224,7 @@ export async function runPoolIpc(args = process.argv.slice(3), gpuOptions = {}) 
   const outRoot = trustedRoot(values['out-root'], true);
   const options = { filmRoot, outRoot, encoder: values.encoder };
   if (!CHUNK_ENCODER_CHOICES.includes(options.encoder)) fail(`--encoder 只能是 ${CHUNK_ENCODER_CHOICES.join('、')}`);
+  registerTrustedWorkRoot(filmRoot.real);   // 先登记再建运行时：仓库外作品根的本地相对子模块也要透传 ?v，换 fps 等参数重新加载时不留陈旧模块缓存
   const runtime = createGpuRuntime({ ...gpuOptions, workRoot: filmRoot.real, execJobFn: renderI420 });
   const controller = new AbortController();
   let unblockWrite;

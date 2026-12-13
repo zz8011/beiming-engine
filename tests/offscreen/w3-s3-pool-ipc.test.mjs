@@ -300,8 +300,44 @@ test('关闭文件抛错仍删除半成品并保留原始渲染错误', context 
   assert.deepEqual(readdirSync(outRoot), []);
 });
 
+test('仓库外可信作品根的本地相对子模块同样透传热重载 ?v，换帧率不滞留旧模块缓存', context => {
+  // 外部作品根在仓库之外（ROOT 前缀与 films/ 都不覆盖），钩子必须把入口上的 ?v 透传给其本地相对导入；
+  // 嵌在受控根下的共享段（node_modules 等）不透传，保持与守护进程同一份模块级状态。
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-pool-external-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const films = join(dir, 'films');
+  const outRoot = join(dir, 'output');
+  mkdirSync(films);
+  mkdirSync(outRoot);
+  const filmDir = join(films, 'sample');
+  mkdirSync(filmDir);
+  const clockUrl = JSON.stringify(new URL('../../engine/core/clock.js', import.meta.url).href);
+  writeFileSync(join(filmDir, 'timing.mjs'), `
+    import { filmFps } from ${clockUrl};
+    export const capturedFps = filmFps();
+  `);
+  writeFileSync(join(filmDir, 'offscreen.mjs'), `
+    import { capturedFps } from './timing.mjs';
+    export function build() {
+      return { render: () => Buffer.from([capturedFps]) };
+    }
+  `);
+  const plan = (id, fps) => ({
+    id, op: 'render_frame', filmDir, shotId: 'ext', startFrame: 1, endFrame: 2, fps,
+    width: 4, height: 2, outputMode: 'yuv420p_file', outPath: join(outRoot, `${id}.yuv`),
+  });
+  const { replies, stderr } = run([...host, '--film-root', films, '--out-root', outRoot, '--encoder', 'x264'],
+    [plan('ext-30', 30), plan('ext-24', 24)]);
+  assert.equal(replies[0].ok, true, replies[0].message);
+  assert.equal(replies[1].ok, true, replies[1].message);
+  assert.deepEqual(readFileSync(replies[0].outPath), Buffer.alloc(12, 30),
+    `外部 fps=30 的捕获值不是 30：${stderr}`);
+  assert.deepEqual(readFileSync(replies[1].outPath), Buffer.alloc(12, 24),
+    `外部 fps=24 的捕获值不是 24：相对子模块滞留了旧模块缓存：${stderr}`);
+});
+
 for (const signal of ['SIGTERM', 'SIGINT']) {
-  test(`${signal} 打断未读 stdout 背压，释放作品和设备后在两秒内退出`, {
+  test(`${signal} 打断未读 stdout 背压，先释放作品和设备再退出，不被兜底强杀`, {
     skip: process.platform === 'win32' && '需要 POSIX 信号', timeout: 10000,
   }, async context => {
     const { flags, plan } = fixture(context);
@@ -315,16 +351,20 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     child.stdin.write(`${JSON.stringify(request)}\n`);
     await once(child.stdout, 'readable');
     assert.equal(statSync(plan.outPath).size, plan.width * plan.height * 3 / 2);
+    // 与机器快慢无关的握手判法：SIGKILL 兜底定时器只是防卡死的 harness 保险，强杀旗标一旦立起即断言失败；
+    // 断言对象是「未被兜底强杀 + 退出码 0 + 先释放作品与设备再退出」，不对墙钟耗时做上界断言。
+    let forceKilled = false;
     const started = performance.now();
-    const deadline = setTimeout(() => child.kill('SIGKILL'), 2000);
+    const deadline = setTimeout(() => { forceKilled = true; child.kill('SIGKILL'); }, 2000);
     child.kill(signal);
     const [code, killed] = await exited;
     clearTimeout(deadline);
     const elapsed = performance.now() - started;
     child.stdout.resume();
     await closed;
+    assert.equal(forceKilled, false, `兜底强杀后退出 ${elapsed} ms`);
     assert.equal(code, 0, `${killed} ${stderr}`);
-    assert.ok(elapsed < 2000, `${elapsed} ms`);
+    assert.equal(killed, null, stderr);
     assert.match(stderr, /work disposed\s+device destroyed/);
     context.diagnostic(`${signal} 后 ${Math.round(elapsed)} ms 退出`);
   });
