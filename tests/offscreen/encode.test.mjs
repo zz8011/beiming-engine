@@ -114,9 +114,12 @@ test('VAAPI 按编号试编，跳过失败节点，首个成功节点供同步�
   });
   const fake = join(dir, 'ffmpeg');
   process.env.FFMPEG = fake;
-  context.mock.method(fs, 'readdirSync', path => {
-    assert.equal(path, '/dev/dri');
-    return ['card1', 'renderD899', 'renderD251', 'renderD99', 'renderD101.old', 'renderD'];
+  const readDirectory = fs.readdirSync;
+  let nodes = ['card1', 'renderD899', 'renderD251', 'renderD99', 'renderD101.old', 'renderD'];
+  context.mock.method(fs, 'readdirSync', (path, ...options) => {
+    if (path !== '/dev/dri') return readDirectory(path, ...options);
+    if (!nodes) throw new Error('ENOENT');
+    return nodes;
   });
   writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$0.calls"\ncase "$*" in *"/renderD251 "*) exit 0;; *) exit 1;; esac\n', { mode: 0o755 });
   const pending = probeVaapiAsync();
@@ -133,7 +136,7 @@ test('VAAPI 按编号试编，跳过失败节点，首个成功节点供同步�
   assert.equal(probeVaapi(failing), false);
   assert.equal(await probeVaapiAsync(failing), false);
   assert.equal(readFileSync(`${failing}.calls`, 'utf8'), 'xxx');
-  fs.readdirSync.mock.mockImplementation(() => { throw new Error('ENOENT'); });
+  nodes = null;
   assert.equal(await probeVaapiAsync(join(dir, 'no-dri')), false);
 });
 

@@ -86,10 +86,13 @@ function vaapiDevices() {
 function probeFrame(bin, args) {
   return new Promise(resolve => {
     let child;
-    try { child = spawn(bin, args, { stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL' }); }
+    try { child = spawn(bin, args, { stdio: 'ignore' }); }
     catch { resolve(false); return; }
-    child.once('error', () => resolve(false));
-    child.once('close', code => resolve(code === 0));
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false); }, 10000);
+    timer.unref();
+    const done = available => { clearTimeout(timer); resolve(available); };
+    child.once('error', () => done(false));
+    child.once('close', code => done(code === 0));
   });
 }
 
