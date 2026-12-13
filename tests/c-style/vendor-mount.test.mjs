@@ -421,16 +421,10 @@ test('负对照（isolated 快照运行时：等长 1 字节篡改必须被 sha2
   fs.writeFileSync(path.join(film, 'build.sh'), 'LIB=/x\necho ok\n');
   const dry = () => runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
 
-  // 未篡改原件必须过完整复核：进程内复核通过；CLI 要么 dry-run 退出 0，要么（CI 机无 ffmpeg）只在复核之后的 ffmpeg 探测处以退出 3 停下，绝不是退出 4。
-  // 以此证明下面的 exit 4 只可能来自篡改
-  const passesVerification = () => {
-    assert.equal(verifyLemoRuntimeDir(rt, lemo).commit, lemo.commit);
-    const r = dry();
-    if (r.status !== 0) {
-      assert.equal(r.status, 3, r.stderr + r.stdout);
-      assert.match(parseEnv(r).error.message, /找不到 ffmpeg/);
-    }
-  };
+  // 未篡改原件必须过完整复核，证明下面的 exit 4 只可能来自篡改。
+  // 不跑 CLI dry-run 作基线：build 在复核之后还会探测 ffmpeg/ffprobe，无媒体工具的机器会以退出 3 停在那里，与篡改无关；
+  // 故正对照直接调用 build 所用的同一个复核函数，篡改负例才走 CLI（exit 4 发生在 ffmpeg 探测之前）
+  const passesVerification = () => assert.equal(verifyLemoRuntimeDir(rt, lemo).commit, lemo.commit);
   passesVerification();
 
   const targetFile = path.join(rt, 'core', 'render', 'page.mjs');
@@ -446,6 +440,7 @@ test('负对照（isolated 快照运行时：等长 1 字节篡改必须被 sha2
   assert.match(msg, /隔离运行时文件与可信锁 lock\.json 不一致/);
   assert.match(msg, /core\/render\/page\.mjs（.*sha256.*）/);
   assert.doesNotMatch(msg, /three|0\.187/);
+  assert.throws(() => verifyLemoRuntimeDir(rt, lemo), e => e instanceof Fail && e.exitCode === 4 && /sha256/.test(e.message));
 
   // 还原后恢复通过，确认夹具未被污染
   fs.writeFileSync(targetFile, origBytes);
