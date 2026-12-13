@@ -166,3 +166,286 @@ test('反例 B1-来源：reqFilmId 源自 opts.filmId 必须报 B1-filmId-source
   const issues = analyzeFilmIdReconcile(parse(src));
   assert.ok(issues.some(i => i.rule === 'B1-filmId-source-mismatch'), JSON.stringify(issues));
 });
+
+// ── EXP-PR200-P2-1：A2 flags 绑定与 A1 fs.promises/解构 readFile 拦截 ──────────
+test('正例 P2-1：fsConstants.O_NOFOLLOW 兜底表达式与 fs.promises.open 绑定通过规则 A', () => {
+  const src = `
+    import { constants as fsConstants } from 'node:fs';
+    async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const resolvedDir = path.resolve(approvalsDir);
+      const dirStat = await fsImpl.lstat(resolvedDir);
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      const filePath = path.join(resolvedDir, 'spend-x.json');
+      const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+      const fh = await fsImpl.promises.open(filePath, flags);
+      const raw = await fh.readFile({ encoding: 'utf8' });
+      return JSON.parse(raw);
+    }`;
+  assert.deepEqual(analyzeApprovalRead(parse(src)), []);
+});
+
+test('反例 P2-1(A2)：悬空 O_NOFOLLOW、注释或重赋值覆盖后未绑定至 open() flags 必须报 A2', () => {
+  const variants = [
+    // 1. 他处声明无关 O_NOFOLLOW + 注释，open 实际传 O_RDONLY
+    `const O_NOFOLLOW = 0x20000;\n${APPROVAL_OK.replace(
+      'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+      'const unused = O_NOFOLLOW; // O_NOFOLLOW\n  const fh = await fsImpl.open(filePath, O_RDONLY);',
+    )}`,
+    // 2. 先赋 O_NOFOLLOW，open 前被重赋值为 O_RDONLY
+    APPROVAL_OK.replace(
+      'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+      'let flags = O_RDONLY | O_NOFOLLOW;\n  flags = O_RDONLY;\n  const fh = await fsImpl.open(filePath, flags);',
+    ),
+    // 3. open 时为 O_RDONLY，open 之后才补赋值 O_NOFOLLOW
+    APPROVAL_OK.replace(
+      'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+      'let flags = O_RDONLY;\n  const fh = await fsImpl.open(filePath, flags);\n  flags = O_NOFOLLOW;',
+    ),
+    // 4. 多次 open 中第二次遗漏 O_NOFOLLOW
+    APPROVAL_OK.replace(
+      'const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);',
+      'const fh0 = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);\n  const fh = await fsImpl.open(filePath, O_RDONLY);',
+    ),
+  ];
+  for (const src of variants) {
+    const issues = analyzeApprovalRead(parse(src));
+    assert.ok(issues.some(i => i.rule === 'A2-missing-O_NOFOLLOW'), JSON.stringify(issues));
+  }
+});
+
+test('反例 P2-1(A1)：fs.promises.readFile 与解构导入/赋值 readFile 必须报 A1', () => {
+  const variants = [
+    // 1. fs.promises.readFile
+    `import fs from 'node:fs';\n${APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'const raw = await fs.promises.readFile(filePath, \'utf8\');',
+    )}`,
+    // 2. const { readFile } = fs
+    APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'const { readFile } = fsImpl;\n  const raw = await readFile(filePath, \'utf8\');',
+    ),
+    // 3. const { readFile } = fs.promises 与嵌套解构
+    `import fs from 'node:fs';\n${APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'const { readFile } = fs.promises;\n  const raw = await readFile(filePath, \'utf8\');',
+    )}`,
+    // 4. import { readFile } from 'node:fs/promises'
+    `import { readFile } from 'node:fs/promises';\n${APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'const raw = await readFile(filePath, \'utf8\');',
+    )}`,
+    // 5. import { readFile as rf } from 'fs/promises'
+    `import { readFile as rf } from 'fs/promises';\n${APPROVAL_OK.replace(
+      'const raw = await fh.readFile({ encoding: \'utf8\' });',
+      'const raw = await rf(filePath, \'utf8\');',
+    )}`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeApprovalRead(parse(src));
+    assert.ok(issues.some(i => i.rule === 'A1-lstat-readFile-split'), JSON.stringify(issues));
+  }
+});
+
+// ── EXP-PR200-P2-5：B1 伪来源校验与 B2 resolvedVars 重赋值覆写 ─────────────────
+test('反例 P2-5(B1)：伪来源、错字段、内层同名遮蔽与检查后补赋必须报 B1-filmId-source-mismatch', () => {
+  const variants = [
+    INFER_OK.replace('opts.filmId', 'other.filmId'),
+    INFER_OK.replace('opts.filmId', 'opts.otherField'),
+    // 内层函数存在合法同名绑定，外层实为错误来源
+    `async function infer(request, opts = {}) {
+      const inner = () => { const optFilmId = opts.filmId; return optFilmId; };
+      const optFilmId = other.filmId;
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId && reqFilmId && optFilmId !== reqFilmId) throw new Error('identity split');
+      return { inner };
+    }`,
+    // 校验时还是错来源，校验完才重赋成 opts.filmId
+    `async function infer(request, opts = {}) {
+      let optFilmId = other.filmId;
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId && reqFilmId && optFilmId !== reqFilmId) throw new Error('identity split');
+      optFilmId = normalizeOptionalFilmId(opts.filmId);
+      return { ok: true };
+    }`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeFilmIdReconcile(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B1-filmId-source-mismatch'), JSON.stringify(issues));
+  }
+});
+
+test('反例 P2-5(B2)：resolvedVars 变量后续被重赋值为未校验值再使用必须报 B2-url-source-split', () => {
+  const variants = [
+    // 1. 顺序直接覆写
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      targetUrl = rawUrl;
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`,
+    // 2. 分支条件覆写
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl, cond) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      if (cond) { targetUrl = rawUrl; }
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`,
+    // 3. 异步回调捕获后被后续未校验赋值覆盖
+    `function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = resolveProtectedUrl(rawUrl);
+      Promise.resolve().then(() => fetchImpl(targetUrl, {}));
+      targetUrl = rawUrl;
+      return targetUrl;
+    }`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeUrlBinding(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B2-url-source-split'), JSON.stringify(issues));
+  }
+});
+
+test('正例 P2-5(B2)：先未校验后重赋为 resolveProtectedUrl 返回值再同步调用 fetchImpl 通过', () => {
+  const src = `
+    function resolveProtectedUrl(rawUrl) {
+      const parsed = new URL(rawUrl, base);
+      return parsed.origin === apiOrigin ? parsed.href : null;
+    }
+    function bindImage(img, rawUrl) {
+      let targetUrl = rawUrl;
+      targetUrl = resolveProtectedUrl(rawUrl);
+      fetchImpl(targetUrl, {});
+      return targetUrl;
+    }`;
+  assert.deepEqual(analyzeUrlBinding(parse(src)), []);
+});
+
+// ── EXP-PR200-P2-6：A3 父目录 lstat 目标与 open() 文件父目录绑定 ───────────────
+test('正例 P2-6(A3)：lstat(path.dirname(filePath)) 绑定实际 open 文件父目录通过', () => {
+  const src = `
+    async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const filePath = path.join(path.resolve(approvalsDir), 'spend-x.json');
+      const dirStat = await fsImpl.lstat(path.dirname(filePath));
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);
+      const raw = await fh.readFile({ encoding: 'utf8' });
+      return JSON.parse(raw);
+    }`;
+  assert.deepEqual(analyzeApprovalRead(parse(src)), []);
+});
+
+test('反例 P2-6(A3)：lstat 查询无关 otherDir 或重赋值篡改父目录必须报 A3-missing-parent-symlink-check', () => {
+  const variants = [
+    // 1. lstat 目标改为无关 otherDir
+    APPROVAL_OK.replace('const dirStat = await fsImpl.lstat(resolvedDir);', 'const dirStat = await fsImpl.lstat(otherDir);'),
+    // 2. lstat 后重赋值 resolvedDir 再拼接 open
+    APPROVAL_OK.replace(
+      'const filePath = path.join(resolvedDir, \'spend-x.json\');',
+      'let openDir = resolvedDir;\n  openDir = otherDir;\n  const filePath = path.join(openDir, \'spend-x.json\');',
+    ),
+    // 3. open 打开无关 otherFilePath
+    APPROVAL_OK.replace('const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);', 'const fh = await fsImpl.open(otherFilePath, O_RDONLY | O_NOFOLLOW);'),
+    // 4. 先 open 再 lstat
+    `async function verifyApprovalFile(approvalsDir, approval, expectedFilmId, fsImpl) {
+      const resolvedDir = path.resolve(approvalsDir);
+      const filePath = path.join(resolvedDir, 'spend-x.json');
+      const fh = await fsImpl.open(filePath, O_RDONLY | O_NOFOLLOW);
+      const dirStat = await fsImpl.lstat(resolvedDir);
+      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { ok: false };
+      return await fh.readFile({ encoding: 'utf8' });
+    }`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeApprovalRead(parse(src));
+    assert.ok(issues.some(i => i.rule === 'A3-missing-parent-symlink-check'), JSON.stringify(issues));
+  }
+});
+
+// ── EXP-PR200-P2-7：B1 差异比较必须控制拒绝分支且反向条件 === 极性正确 ──────────
+test('正例 P2-7(B1)：布尔变量驱动拒绝、!(===) 与 === 反向 else/早退拒绝均通过', () => {
+  const variants = [
+    // 1. mismatch 变量控制 throw
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      const mismatch = optFilmId && reqFilmId && optFilmId !== reqFilmId;
+      if (mismatch) throw new Error('identity split');
+      return { ok: true };
+    }`,
+    // 2. !(optFilmId === reqFilmId) 拒绝
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId && reqFilmId && !(optFilmId === reqFilmId)) return { ok: false };
+      return { ok: true };
+    }`,
+    // 3. === 反向条件在 else 拒绝
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (!optFilmId || !reqFilmId || optFilmId === reqFilmId) {
+        return { ok: true };
+      } else {
+        throw new Error('identity split');
+      }
+    }`,
+    // 4. === 早退 + 后续拒绝
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (!optFilmId || !reqFilmId || optFilmId === reqFilmId) return { ok: true };
+      throw new Error('identity split');
+    }`,
+  ];
+  for (const src of variants) {
+    assert.deepEqual(analyzeFilmIdReconcile(parse(src)), [], src);
+  }
+});
+
+test('反例 P2-7(B1)：仅存不等式不拒绝或 === 极性颠倒放行不一致必须报 B1-filmId-identity-split', () => {
+  const variants = [
+    // 1. 仅保存比较结果，无任何拒绝分支
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      const mismatch = optFilmId !== reqFilmId;
+      return { ok: true, mismatch };
+    }`,
+    // 2. 分支内仅打日志或返回成功，未拒绝
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId && reqFilmId && optFilmId !== reqFilmId) { console.log('mismatch'); }
+      return { ok: true };
+    }`,
+    // 3. 反向条件 === 极性颠倒（相等才报错、不等放行）
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId && reqFilmId && optFilmId === reqFilmId) { throw new Error('wrong polarity'); }
+      return { ok: true };
+    }`,
+    // 4. !== 后置 else 报错（相等报错、不等放行）
+    `async function infer(request, opts = {}) {
+      const optFilmId = normalizeOptionalFilmId(opts.filmId);
+      const reqFilmId = normalizeOptionalFilmId(request.filmId);
+      if (optFilmId !== reqFilmId) { return { ok: true }; } else { throw new Error('wrong polarity'); }
+    }`,
+  ];
+  for (const src of variants) {
+    const issues = analyzeFilmIdReconcile(parse(src));
+    assert.ok(issues.some(i => i.rule === 'B1-filmId-identity-split'), JSON.stringify(issues));
+  }
+});
