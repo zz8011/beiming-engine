@@ -13,7 +13,7 @@
 //   镜像作品（mirror.paths = "repo"，如 films/beiming-10s 描述仓库根的《北冥》样片）：路径（entry、audio.script…）相对仓库根，
 //   页面目录是 entry 所在目录，运行目录默认在 mirror.outDir（《北冥》是 out/beiming）；普通作品都相对作品目录。
 //   ROUTE_INFO   路线 id → { slug, brand, defaultRenderer, renderer, renderers, backend, legacy, aliases }；经 tools/lib/routes.mjs 读取 routes/routes.json
-import { readFilmDocument } from '../../lib/film-json.mjs';
+import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { normalizeRouteEntry, readRegistry } from '../../lib/routes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';

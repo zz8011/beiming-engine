@@ -458,7 +458,7 @@ test('单装 three@0.187.0 在独立 Node 进程执行整套 Toon 守卫', async
     fs.mkdirSync(dir);
     fs.mkdirSync(deps);
     fs.symlinkSync(deps, path.join(dir, 'node_modules'), 'junction');
-    for (const item of ['engine/shade', 'engine/render/lib', 'tools/lib/cli.mjs', 'tools/baseline/regression-reference.mjs',
+    for (const item of ['engine/shade', 'engine/render/lib', 'core/foundation', 'tools/lib/cli.mjs', 'tools/baseline/regression-reference.mjs',
       'tests/ci/browser.mjs', 'tools/run-tests.mjs', 'tools/env/lib',
       'docs/quality/r187-toon-regression.json', 'docs/quality/r187-toon-regression.md', manifestFile, store]) {
       fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });

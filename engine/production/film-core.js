@@ -22,7 +22,7 @@
 //   toProjectSpec(film, opts) / fromProjectSpec(spec)                  与 engine/production/project.js 的 ProjectSpec v1 互相映射（路线 a / b / c，旧值 beiming / raea 作别名）
 //   formatFilmJson / writeFilmJson                                     稳定排版、原子写
 // 路径一律相对"路径基准"：普通作品是作品目录；镜像作品（mirror.paths = "repo"，如 films/beiming-10s）是仓库根。
-import { readFilmDocument } from '../../tools/lib/film-json.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,7 @@ export const GATE_KEYS = Object.freeze(['look', 'animatic', 'final']);
 export const PATHTRACE_PRESETS = Object.freeze(['cinematic', 'preview']);
 export const PATHTRACE_DENOISES = Object.freeze(['auto', 'oidn', 'wavelet', 'none']);
 export const PATHTRACE_OVERLAYS = Object.freeze(['none', 'page']);
-/** 显式标识的固定文字（决策 D11；与 tools/compliance/lib/aigc.mjs 的 EXPLICIT 一致，由 tests/production 守住）。 */
+/** 显式标识的固定文字（决策 D11；与 core/foundation/aigc.mjs 的 EXPLICIT 一致，由 tests/production 守住）。 */
 export const AIGC_KINDS = Object.freeze({ visual: '含 AI 生成画面', voice: '配音为 AI 合成', music: '配乐含 AI 生成' });
 export const AIGC_MARK = AIGC_KINDS.visual;
 
@@ -799,7 +799,7 @@ export function validateFilm(input, opts = {}) {
     if (f.aigc.kinds !== undefined) {
       const ks = Object.keys(AIGC_KINDS);
       if (!Array.isArray(f.aigc.kinds) || !f.aigc.kinds.length || f.aigc.kinds.some(k => !ks.includes(k)) || new Set(f.aigc.kinds).size !== f.aigc.kinds.length) {
-        err('aigc-invalid', 'aigc.kinds', `kinds 是 ${ks.map(k => `${k}（${AIGC_KINDS[k]}）`).join('、')} 的非空、不重复子集`, '出片编排按它生成片尾显式标识与 mp4 comment 隐式标识（tools/compliance/lib/aigc.mjs）');
+        err('aigc-invalid', 'aigc.kinds', `kinds 是 ${ks.map(k => `${k}（${AIGC_KINDS[k]}）`).join('、')} 的非空、不重复子集`, '出片编排按它生成片尾显式标识与 mp4 comment 隐式标识（core/foundation/aigc.mjs）');
       } else if (f.aigc.contains === false) err('aigc-invalid', 'aigc.kinds', 'contains 为 false 时不能写 kinds');
     }
     if (f.aigc.tools !== undefined) {

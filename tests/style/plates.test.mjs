@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { encodePng, decodePng, readPngInfo, PngError } from '../../tools/lib/png.mjs';
+import { encodePng, decodePng, readPngInfo, PngError } from '../../core/foundation/png.mjs';
 import { analyzeEdges } from '../../tools/plates/edges.mjs';
 import { validateEntry, checkPlates, density, policyOf } from '../../tools/plates/lib.mjs';
 import { bleed } from '../../tools/plates/bleed.mjs';
@@ -230,8 +230,8 @@ test('PNG：灰度与真彩 PNG 的 tRNS 透明块按位深解码 alpha，且与
   assert.throws(() => decodePng(badRgb), PngError);
 });
 
-test('公共 PNG 内核（tools/lib/png.mjs）：复用同一实现，校验 CRC/IEND/边界，并拒坏 PNG', async () => {
-  const core = await import('../../tools/lib/png.mjs');
+test('公共 PNG 内核（core/foundation/png.mjs）：复用同一实现，校验 CRC/IEND/边界，并拒坏 PNG', async () => {
+  const core = await import('../../core/foundation/png.mjs');
   assert.equal(core.PngError, PngError);
   assert.equal(core.readPngInfo, readPngInfo);
   assert.equal(core.decodePng, decodePng);
@@ -274,14 +274,14 @@ test('公共 PNG 内核（tools/lib/png.mjs）：复用同一实现，校验 CRC
   // encodePng 输入长度校验
   assert.throws(() => encodePng({ width: 2, height: 2, channels: 4, data: new Uint8Array(4) }), PngError);
 
-  // 确认薄壳 tools/plates/png.mjs 已移除，统一走 tools/lib/png.mjs
+  // 确认薄壳 tools/plates/png.mjs 已移除，统一走 core/foundation/png.mjs
   assert.equal(fs.existsSync(path.join(ROOT, 'tools/plates/png.mjs')), false);
 
   // 兼容 Node 22.0 / 22.1（缺少 zlib.crc32）：无原生 zlib.crc32 时纯 JS CRC32 回退编解码结果与原生逐字节一致，且坏 CRC 仍拒
   const fallbackScript = [
     'import assert from "node:assert/strict";',
     'import zlib from "node:zlib";',
-    `const png = await import(${JSON.stringify(new URL('../../tools/lib/png.mjs', import.meta.url).href)});`,
+    `const png = await import(${JSON.stringify(new URL('../../core/foundation/png.mjs', import.meta.url).href)});`,
     'const sample = { width: 3, height: 2, channels: 4, data: Uint8Array.from([1,2,3,255, 10,20,30,128, 40,50,60,0, 70,80,90,255, 100,110,120,64, 200,210,220,255]) };',
     'const nativeBuf = png.encodePng(sample);',
     'const orig = zlib.crc32;',

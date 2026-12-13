@@ -53,7 +53,7 @@
 | `deliveries` | 档位 id；帧率与画幅比必须与渲染档相同（换帧率、换画幅要另一份描述） |
 | `style` | A 路线必填（含视觉基准）；look 认可冻结 id 与 version |
 | `assets` | 资产 id，按 `engine/assets/manifest.js` 的注册表核对存在与哈希；作品自带的文件写 `local:<相对路径>` |
-| `credits` / `aigc` | 必填：署名与许可（没有写 `[]`）；`aigc.contains` 必填布尔，为 true 时 `note` 必填，`kinds` 写含哪类（`visual` 含 AI 生成画面、`voice` 配音为 AI 合成、`music` 配乐含 AI 生成，缺省 `visual`），`tools` 可选写生成工具名数组（写进隐式标识的人读说明），出片编排据此写片尾显式标识与 mp4 comment 隐式标识（决策 D11，`tools/compliance/lib/aigc.mjs`） |
+| `credits` / `aigc` | 必填：署名与许可（没有写 `[]`）；`aigc.contains` 必填布尔，为 true 时 `note` 必填，`kinds` 写含哪类（`visual` 含 AI 生成画面、`voice` 配音为 AI 合成、`music` 配乐含 AI 生成，缺省 `visual`），`tools` 可选写生成工具名数组（写进隐式标识的人读说明），出片编排据此写片尾显式标识与 mp4 comment 隐式标识（决策 D11，`core/foundation/aigc.mjs`） |
 | `gates` | 只能全开；跳过某一关要在 `review/` 记录用户原话的豁免 |
 | `native` / `pathtrace` / `cuecheck` | B 路线的原生段；D 路线的物理路径追踪段（`preset`、`spp`、`animaticSpp`、`denoise`、`seed`、`shotSpp`、`overlay`）；A / C / D 路线的拍点核对段 |
 | `mirror` | 只给描述冻结样片的镜像作品（`films/beiming-10s`）：路径相对仓库根，`frozen: true` 时不许写回切点 |

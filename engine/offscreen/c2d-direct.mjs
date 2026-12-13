@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { CliError } from '../../tools/lib/cli.mjs';
-import { inRanges, parseFont, parseUnicodeRange } from '../../tools/qa/lib/font.mjs';
+import { inRanges, parseFont, parseUnicodeRange } from '../../core/foundation/font.mjs';
 import { frameOf, REF_FPS, setFilmFps } from '../core/clock.js';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { designFit, normalizeTexts } from '../stage/film.js';

@@ -17,7 +17,7 @@ import { launchBrowser, resolveAngle } from '../../engine/render/lib/gpu.mjs';
 import { createServer } from '../../engine/render/lib/server.mjs';
 import { planObjectViews } from '../../engine/stage/view-plan.js';
 import { runCli } from '../../tools/lib/cli.mjs';
-import { decodePng } from '../../tools/lib/png.mjs';
+import { decodePng } from '../../core/foundation/png.mjs';
 import { command } from '../../tools/paint/cli.mjs';
 import { proceduralPaint } from '../../tools/paint/lib/provider.mjs';
 import { browserOk } from '../ci/browser.mjs';

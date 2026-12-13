@@ -15,7 +15,7 @@
 //   referencedAssets(dir) → Set<name>     作品目录里 .tsx / .ts / .js 源码的字面量引用：staticFile('x') 与 'media/x'
 //   hashAsset(path) → sha256              文件直接算；目录（逐帧 PNG 序列）按「相对名 + 每个文件的 sha256」排序后再算一次
 //   sourceFiles(dir) → [相对路径]          作品自己的源码（不含 media/、out/），写进 run.json 的输入哈希
-import { readFilmDocumentAsync } from '../../tools/lib/film-json.mjs';
+import { readFilmDocumentAsync } from '../../core/foundation/film-json.mjs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, join, relative, resolve, sep } from 'node:path';

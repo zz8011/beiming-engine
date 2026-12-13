@@ -493,7 +493,7 @@ jobs:
           path: |
             films/wonderx-m0/fonts
             films/wonderx/fonts
-          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'core/foundation/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成测试所需的演示字体
         if: matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b'
         env:
@@ -997,7 +997,7 @@ jobs:
           path: |
             films/wonderx-m0/fonts
             films/wonderx/fonts
-          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'tools/lib/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
+          key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'core/foundation/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成 WonderX 字体子集（缓存命中需验真）
         if: matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a'
         env:

@@ -16,7 +16,7 @@
 // 写 natural 的边不许出现硬边或直线淡出；纹素密度阈值同 QA 门 tools/qa 的 plates.density（低于 1.0 提示、低于 0.6 不通过）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { readPngInfo, decodePng, PngError } from '../lib/png.mjs';
+import { readPngInfo, decodePng, PngError } from '../../core/foundation/png.mjs';
 import { analyzeEdges } from './edges.mjs';
 
 export const SIDES = ['left', 'right', 'top', 'bottom'];

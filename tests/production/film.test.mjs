@@ -285,8 +285,8 @@ test('档位表就是 QA 读的那一份：tools/qa 读它不需要任何兜底�
   assert.deepEqual(theirs.safeArea.title, ours.safeArea.title);
 });
 
-test('AIGC 的显式标识文字与合规库 tools/compliance/lib/aigc.mjs 一致', async () => {
-  const { EXPLICIT } = await import('../../tools/compliance/lib/aigc.mjs');
+test('AIGC 的显式标识文字与合规库 core/foundation/aigc.mjs 一致', async () => {
+  const { EXPLICIT } = await import('../../core/foundation/aigc.mjs');
   assert.deepEqual(AIGC_KINDS, EXPLICIT);
   assert.ok(errors(v(minimalFilm({ aigc: { contains: true, note: 'x', kinds: ['visual', 'smell'] } }))).includes('aigc-invalid'));
   assert.ok(errors(v(minimalFilm({ aigc: { contains: false, kinds: ['visual'] } }))).includes('aigc-invalid'));

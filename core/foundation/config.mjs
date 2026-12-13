@@ -16,6 +16,15 @@ import { redactSecrets } from './logger.mjs';
  */
 export const ffmpegPath = (process.env.FFMPEG || '').trim() || 'ffmpeg';
 
+/**
+ * 解析 FFmpeg 与 ffprobe 可执行文件：尊重 FFMPEG / FFPROBE 环境变量，否则使用 PATH 中的名字。
+ * 全仓对这两个变量的解析口径统一收口在此，供 engine / tools / core 共用。
+ */
+export function ffmpegBins(env = process.env) {
+  const pick = (name, fallback) => ((env[name] || '').trim() || fallback);
+  return { ffmpeg: pick('FFMPEG', 'ffmpeg'), ffprobe: pick('FFPROBE', 'ffprobe') };
+}
+
 /** 读取操作系统搜索路径环境变量（兼容 POSIX PATH 与 Windows 大小写无关的 Path / path）。 */
 export function readSystemPathEnv(env = process.env) {
   const out = {};

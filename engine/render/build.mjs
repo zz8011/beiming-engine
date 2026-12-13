@@ -674,8 +674,8 @@ const PAGE_VIDEO_FILES = [
     'record', 'server', 'slots', 'yuv', 'analysis-size', 'page-probe', 'page-qa', 'plate-edges', 'png',
     'qa-error', 'qa-process', 'qa-profiles', 'text-samples', 'video-stream-hash', 'visual-telemetry'].map(name => `lib/${name}.mjs`),
   'lib/qa-profiles.builtin.json', '../production/profiles.json', '../production/timeline.js',
-  '../../tools/lib/cli.mjs', '../../tools/lib/profiles.mjs', '../../tools/env/lib/ffmpeg.mjs',
-  '../../tools/env/lib/proc.mjs', '../../tools/env/lib/cli.mjs', '../../tools/compliance/lib/aigc.mjs',
+  '../../tools/lib/cli.mjs', '../production/profiles.mjs', '../../core/foundation/config.mjs',
+  '../../tools/env/lib/proc.mjs', '../../tools/env/lib/cli.mjs', '../../core/foundation/aigc.mjs',
 ];
 
 const video = {

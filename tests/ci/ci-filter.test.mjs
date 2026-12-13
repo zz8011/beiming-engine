@@ -526,7 +526,8 @@ test('新架构稳定目录路由正反例：登记目录分流且 run_rust=fals
   for (const area of ['core/backends/', 'core/comp/', 'core/foundation/', 'core/kernel/', 'core/media/', 'packages/audio/']) {
     const r = classifyCiPaths([`${area}x.mjs`], { gitNull: true });
     assert.ok(r.route && !r.plan.full, `${area} 应命中 ROUTABLE`);
-    assert.equal(r.route.needGolden, false, `${area} 不应触及像素基线`);
+    const expectGolden = area === 'core/foundation/';
+    assert.equal(r.route.needGolden, expectGolden, `${area} needGolden 应为 ${expectGolden}`);
     assert.equal(r.run_rust, false, `${area} 普通 JS 改动不得触发 Rust`);
     assert.equal(r.run_env_smoke, false, `${area} 不触及环境或共享脚本`);
   }

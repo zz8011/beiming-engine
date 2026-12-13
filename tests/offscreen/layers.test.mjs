@@ -8,7 +8,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { loadLayers, createLayerLook } from '../../engine/offscreen/tsl/layers.js';
-import { encodePng } from '../../tools/lib/png.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 import { diffRgba, meetsGate } from '../../engine/offscreen/diff.mjs';
 import { startReference, PAGE_B64 } from './glsl-reference.mjs';
 import { makeSyntheticLayers } from './fixtures/layers-scene.mjs';

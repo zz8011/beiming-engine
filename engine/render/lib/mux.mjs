@@ -16,18 +16,18 @@
 //   RGB 输入（rgb / bgr / gbr…）直接换算。swscale 换算不了的矩阵（bt2020c、ycgco、ictcp 等）不换算，原样编码并保留标记。
 // grain > 0 时在封装阶段再叠一层胶片颗粒（北冥的颗粒已在页面里画好，默认 0）。
 // AIGC 隐式标识（决定 D11，docs/rights/aigc.md）：作品声明含 AI 生成内容时（--film 读 film.json 的 aigc.contains，或 --aigc
-//   直接给出类别），用 tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs 写进 mp4 的 comment 元数据：AIGC{…} 加一句人读说明；
+//   直接给出类别），用 core/foundation/aigc.mjs 的 ffmpegMetadataArgs 写进 mp4 的 comment 元数据：AIGC{…} 加一句人读说明；
 //   ProduceID 是 <作品 id>@<运行号>（--produce-id 可指定）。不含（contains=false、--aigc none、两者都没写）就不写。
 // 输出先写 <输出目录>/.<名>.partial-<pid>.mp4，核对通过才改名；失败不留半成品。最后核对：帧数与输入一致、
 //   |I − 目标| ≤ 0.5 LU、真峰值 ≤ 上限（默认 −1.0 dBTP，D07）。
 // 退出码：0 成功 · 2 用法 · 3 缺 FFmpeg · 4 输入不合规（帧率、帧数、静音、读不出）或成片响度 / 帧数不达标 · 1 FFmpeg 出错。
-import { readFilmDocument } from '../../../tools/lib/film-json.mjs';
+import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain, runCli } from '../../../tools/lib/cli.mjs';
-import { ffmpegMetadataArgs, EXPLICIT } from '../../../tools/compliance/lib/aigc.mjs';
+import { ffmpegMetadataArgs, EXPLICIT } from '../../../core/foundation/aigc.mjs';
 import { RenderError } from './errors.mjs';
 import { renderCommand, positiveNumber } from './command.mjs';
 import { preflight, FFMPEG, run, must, probe } from './ffmpeg.mjs';

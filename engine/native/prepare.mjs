@@ -32,7 +32,7 @@ import { dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT, bind, exitWith, fail, log, runQuick, sha256File, spawnStream } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../tools/lib/cli.mjs';
-import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
 import { pythonEnv, resolvePython } from '../../tools/env/lib/python.mjs';
 import { readFilmSpec, hashAsset } from './film.mjs';
 import { checkProductNames, exportModels, isGenerated } from './bridge/export.mjs';

@@ -3,7 +3,7 @@
 // fps, frameCount }、shots[{ id, in, out, module }]，帧号含头不含尾）。不存在 film.json 时返回 null（例如《北冥》样片在仓库根）。
 //   readFilm(dir)  → null | { file, version, id, title, route, backend, output, shots, aigc }
 //   pickShot(film, id) / shotsByIds(film, ids)：按 id 取镜头；不认识的 id → usage.shot-unknown（列出可用 id）；重复的 id → usage.duplicate
-import { readFilmDocument } from '../../../tools/lib/film-json.mjs';
+import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
 import path from 'node:path';
 import { RenderError } from './errors.mjs';
 

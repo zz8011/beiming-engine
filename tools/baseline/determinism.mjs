@@ -5,7 +5,7 @@
 //   node tools/baseline/determinism.mjs --template a|c [选项]    检查路线模版（按 new-film 的规则临时实例化，结束即删）
 //   node tools/baseline/determinism.mjs --scan-only [--path <目录>]…   只做静态扫描
 // 命令约定（参数、--help、--json 信封、退出码、信号收尾）用 tools/lib/cli.mjs（docs/CLI.md）。
-import { readFilmDocument } from '../lib/film-json.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

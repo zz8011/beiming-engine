@@ -1,11 +1,11 @@
 // 北冥 QA 交付档位安全区合并回归测试：覆盖 qa.safeArea 的局部边覆盖、全量替换、单数字与轴向简写、显式 0，以及跨入口文字安全区判定。
-// 无导出接口，直接运行：node --test engine/render/lib/qa-profiles.test.mjs。
+// 无导出接口，直接运行：node --test tests/render/qa-profiles.test.mjs。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO_ROOT, loadProfiles, resolveProfile } from './qa-profiles.mjs';
-import { runTextsFromJson } from '../../../tools/qa/checks/texts.mjs';
+import { REPO_ROOT, loadProfiles, resolveProfile } from '../../engine/render/lib/qa-profiles.mjs';
+import { runTextsFromJson } from '../../tools/qa/checks/texts.mjs';
 
 const EPS = 1e-12;
 function assertSidesClose(actual, expected) {

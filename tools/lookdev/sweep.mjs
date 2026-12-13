@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli } from '../lib/cli.mjs';
-import { tryReadFilmDocument } from '../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import { ffmpegBins } from '../env/lib/ffmpeg.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -169,7 +169,7 @@ export const command = defineCommand({
     if (useOffscreen) {
       const { loadGpu } = await import('../../engine/offscreen/load.mjs');
       const { createHost } = await import('../../engine/offscreen/host.mjs');
-      const { encodePng } = await import('../lib/png.mjs');
+      const { encodePng } = await import('../../core/foundation/png.mjs');
       const fps = filmJson?.output?.fps ?? filmJson?.fps ?? 24;
       const entry = path.join(dir, 'offscreen.mjs');
       const gpu = await loadGpu();

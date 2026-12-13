@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { implicitLabel } from '../../tools/compliance/lib/aigc.mjs';
+import { implicitLabel } from '../../core/foundation/aigc.mjs';
 import { command } from '../../tools/dcc/sync.mjs';
 import { runCli, sha256 } from '../../tools/lib/cli.mjs';
 import { runPaint } from '../../tools/paint/cli.mjs';

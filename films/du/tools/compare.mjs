@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { loadGpu } from '../../../engine/offscreen/load.mjs';
 import { createHost } from '../../../engine/offscreen/host.mjs';
 import { diffRgba, meetsGate } from '../../../engine/offscreen/diff.mjs';
-import { encodePng } from '../../../tools/lib/png.mjs';
+import { encodePng } from '../../../core/foundation/png.mjs';
 import { startReference, PAGE_B64 } from '../../../tests/offscreen/glsl-reference.mjs';
 
 const { values: a } = parseArgs({ options: { frames: { type: 'string', default: '12,40,66,90' }, size: { type: 'string', default: '1920x1080' }, out: { type: 'string' } } });

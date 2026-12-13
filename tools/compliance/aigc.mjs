@@ -12,7 +12,7 @@ import path from 'node:path';
 import { EXIT, parseCli, runMain, wantsHelp, UsageError, EnvError, FailError } from './lib/cli.mjs';
 import { exitCodeFor } from '../lib/cli.mjs';
 import { REPO_ROOT } from './lib/scan.mjs';
-import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, readMp4Comment, platesProvenance } from './lib/aigc.mjs';
+import { EXPLICIT, implicitLabel, ffmpegMetadataArgs, parseImplicitLabel, readMp4Comment, platesProvenance } from '../../core/foundation/aigc.mjs';
 
 class TimeoutError extends FailError {
   constructor(message, hint = '', code = 'timeout.ffprobe') {

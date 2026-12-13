@@ -22,7 +22,7 @@ import { mix } from '../../engine/render/build.mjs';
 import { parseVideoStreamSha256, videoStreamSha256 } from '../../engine/render/lib/video-stream-hash.mjs';
 import { hashJson } from '../../tools/film/lib/repo.mjs';
 import { spawnSync } from 'node:child_process';
-import { parseImplicitLabel } from '../../tools/compliance/lib/aigc.mjs';
+import { parseImplicitLabel } from '../../core/foundation/aigc.mjs';
 import { exitCodeFor } from '../../tools/lib/cli.mjs';
 
 const throwsCode = (fn, code) => assert.throws(fn, e => e instanceof RenderError && e.code === code && e.exitCode === exitCodeFor(code), `应抛 ${code}`);
@@ -147,7 +147,7 @@ test('错误归类：错误码前缀决定退出码；别处带数字退出码�
   assert.match(d.hint, /BEIMING_DEBUG=1/);
 });
 
-test('交付档位：读取与兜底走 tools/lib/profiles.mjs（profiles.json 落地前用 D07 兜底表）；不认识的档位列出可用值；运行号符合附录 C4', () => {
+test('交付档位：读取与兜底走 engine/production/profiles.mjs（profiles.json 落地前用 D07 兜底表）；不认识的档位列出可用值；运行号符合附录 C4', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-prof-'));
   try {
     const { profiles, source } = loadProfiles(tmp);

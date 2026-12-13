@@ -10,7 +10,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CliError, defineCommand, runCli, suggest } from '../../tools/lib/cli.mjs';
-import { tryReadFilmDocument } from '../../tools/lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import {
   FilmError, assertValidFilm, filmSummary, loadFilm, loadProfiles, migrateV2, qaExpectations, retime, upgradeFilm, validateFilm, writeFilmJson,
 } from './film-core.js';

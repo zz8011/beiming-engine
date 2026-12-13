@@ -723,8 +723,8 @@ function withSingleInstall({ includePlaywright }, check) {
   if (!dual) return check(ROOT);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'look-single-'));
   try {
-    for (const item of ['engine/core', 'engine/look', 'engine/render', 'engine/shade', 'engine/production/profiles.json',
-      'tools/lib', 'tools/env/lib', 'tools/run-tests.mjs', 'tools/compliance/lib/aigc.mjs', 'tools/baseline/regression-reference.mjs',
+    for (const item of ['engine/core', 'engine/look', 'engine/render', 'engine/shade', 'engine/production/profiles.json', 'engine/production/profiles.mjs',
+      'core/foundation', 'tools/lib', 'tools/env/lib', 'tools/run-tests.mjs', 'tools/baseline/regression-reference.mjs',
       'tests/ci/browser.mjs', 'docs/quality/r187-look-regression.json', 'docs/quality/r187-look-regression.md',
       'docs/quality/three-regression-reference.json', 'tests/golden/three-r170-reference']) {
       fs.cpSync(path.join(ROOT, item), path.join(dir, item), { recursive: true });

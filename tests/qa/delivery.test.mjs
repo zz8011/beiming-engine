@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, haveFfmpeg, tmp, cleanup, clip, ffmpeg, qa, check, writeJson, TEST_PROFILES } from './helpers.mjs';
-import { ffmpegMetadataArgs } from '../../tools/compliance/lib/aigc.mjs';
+import { ffmpegMetadataArgs } from '../../core/foundation/aigc.mjs';
 
 const skip = haveFfmpeg ? false : '没有 FFmpeg ≥ 7（D09），跳过';
 after(cleanup);

@@ -26,9 +26,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli, sha256, suggest } from './lib/cli.mjs';
 import { expandSteps, filmVars, formatStep, loadRegistry, readRegistry, validateRegistry } from './lib/routes.mjs';
-import { DEFAULT_PROFILE, loadProfiles } from './lib/profiles.mjs';
+import { DEFAULT_PROFILE, loadProfiles } from '../engine/production/profiles.mjs';
 import { filmJsonProblems, findPlaceholders, formatFilmJson, nameProblem, titleProblem } from './lib/filmspec.mjs';
-import { parseFilmDocument } from './lib/film-json.mjs';
+import { parseFilmDocument } from '../core/foundation/film-json.mjs';
 import { applyWebgpuScaffold } from './lib/webgpu-scaffold.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -247,7 +247,7 @@ function buildFilm({ tpl, timing, route, name, title, profile, profileFromOpt, b
 /** 解析作品描述校验器的 --json 输出（附录 C2 信封；结果在 result 或 data 里）。 */
 function parseValidator(r, fromRel, toRel) {
   const fix = s => (typeof s === 'string' ? s.split(fromRel).join(toRel) : s);
-  let env = null;
+  let env;
   try { env = JSON.parse(r.stdout); } catch { env = null; }
   const body = env?.result ?? env?.data ?? null;
   const diagnostics = (Array.isArray(body?.diagnostics) ? body.diagnostics : [])

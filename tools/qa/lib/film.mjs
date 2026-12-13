@@ -10,7 +10,7 @@
 //   normalizeFilm(raw, file)           → { id, title, route, backend, fps, width, height, frameCount, profile, shots, cuts, events, audioMode, aigc, native, qa, warnings }
 //   loadEvents(file, fps)              → 事件表（film.json / events.json 两种写法）规范成 [{ id, frame, t, needsSound, kind, soft }]
 //   runDirOf(input)                    → 成片所在的运行目录（films/<名>/out/<run-id>/ 或 out/beiming/<run-id>/），不在运行目录里返回 null
-import { readFilmDocument } from '../../lib/film-json.mjs';
+import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { QaError, EXIT } from './cli-kit.mjs';

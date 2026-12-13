@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { scanFilmDir, scanText } from './claims.mjs';
 import { walk } from './files.mjs';
-import { tryReadFilmDocument } from '../../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { filmRenderRuns, latestFilmRun, loadSnapshots } from './rundir.mjs';
 
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i;

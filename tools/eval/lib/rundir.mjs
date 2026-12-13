@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EvalError, EXIT } from './cli.mjs';
 import { readJson, readJsonIfExists, readJsonl, walk, writeJson } from './files.mjs';
-import { tryReadFilmDocument } from '../../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { relInside } from './paths.mjs';
 import { validate } from './schema.mjs';
 import { loadSchema } from './task.mjs';

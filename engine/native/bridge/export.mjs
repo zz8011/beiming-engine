@@ -46,7 +46,7 @@ import { dirname, resolve, relative, extname, sep, basename, posix } from 'node:
 import { createHash } from 'node:crypto';
 import { CliError, EXIT, bind, exitWith, fail, log, onCleanup, offCleanup } from '../cli.mjs';
 import { defineCommand, isMain, runCli } from '../../../tools/lib/cli.mjs';
-import { readFilmDocumentAsync } from '../../../tools/lib/film-json.mjs';
+import { readFilmDocumentAsync } from '../../../core/foundation/film-json.mjs';
 import { lodFaces, lodName, lodNote, runBatch } from './batch.mjs';
 import { rewriteGlbWithKtx2 } from './ktx2.mjs';
 import { validateGLB, validateGLBBuffer } from './validate.mjs';

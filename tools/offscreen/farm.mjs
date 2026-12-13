@@ -18,7 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli, usageError, CliError } from '../lib/cli.mjs';
-import { tryReadFilmDocument } from '../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../core/foundation/film-json.mjs';
 import { resolveWork, parseSize } from '../../engine/offscreen/cli.mjs';
 import { AMF_MASTER_QP, MASTER_CQ, MODES, ENCODER_CHOICES, STITCHABLE_TIMESCALE, selectStitchableH264Level, withStitchableEncoding } from '../../engine/offscreen/encode.mjs';
 import { concatChunks } from '../../engine/render/lib/chunks.mjs';

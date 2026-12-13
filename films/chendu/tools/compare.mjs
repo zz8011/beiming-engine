@@ -12,7 +12,7 @@ import { chromeArgs, chromeExecutable, defaultAngle } from '../../../engine/rend
 import { loadGpu } from '../../../engine/offscreen/load.mjs';
 import { createHost } from '../../../engine/offscreen/host.mjs';
 import { diffRgba, meetsGate } from '../../../engine/offscreen/diff.mjs';
-import { decodePng, encodePng } from '../../../tools/lib/png.mjs';
+import { decodePng, encodePng } from '../../../core/foundation/png.mjs';
 
 const { values: a } = parseArgs({ options: { frames: { type: 'string', default: '0,40,71,72,90,96,120,150,191' }, size: { type: 'string', default: '960x540' }, out: { type: 'string' }, query: { type: 'string', default: '' } } });
 const frames = a.frames.split(',').map(Number), [W, H] = a.size.split('x').map(Number), FPS = 24;

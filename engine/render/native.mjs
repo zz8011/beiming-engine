@@ -16,7 +16,7 @@
 //   4 母版     原生视频轨逐位复制 + 混音 PCM 按 BS.1770 实测线性增益编 AAC 48 kHz → master.mp4（母版不二次有损）；
 //   5 网页版   由母版编码 H.264 High / yuv420p / BT.709 有限范围（四个色彩标签写全）+ AAC 48 kHz → web.mp4（交付档位见
 //              engine/native/delivery.mjs，默认 D07 的 web-1080p24）；两份成片都对最终 AAC 复测响度与真峰值，超了自动减增益重编。
-//              含 AI 生成画面时 mp4 写隐式标识（tools/compliance/lib/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
+//              含 AI 生成画面时 mp4 写隐式标识（core/foundation/aigc.mjs 的 ffmpegMetadataArgs，GB 45438 文件元数据写法）。
 //   6 证据     ffprobe 完整解码核对帧数 / 尺寸 / 帧率 / 时长 / 音轨 / 色彩标签；framemd5 逐帧哈希；联系表 contact.jpg；player.html；
 //              运行时自带的成片检查（floor：字幕裁切、安全区、对比度、冻帧、响度；P0 / P1 → exit 4）。
 //   7 QA 门    仓库的机器 QA（node tools/qa/cli.mjs report，规格 / 色彩 / 响度 / 画面 / 声画 / 底板）→ <运行目录>/qa/report.json；
@@ -34,7 +34,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onCleanup, offCleanup, runQuick, sha256File, spawnStream, warn } from '../native/cli.mjs';
 import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../tools/lib/cli.mjs';
-import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
+import { ffmpegBins } from '../../core/foundation/config.mjs';
 import { preflight } from '../../tools/env/preflight.mjs';
 import { declaredAssets, hashAsset, readFilmSpec, referencedAssets, sourceFiles } from '../native/film.mjs';
 import { cleanGitEnv, resolveRuntime, runtimeExecEnv } from '../native/runtime.mjs';

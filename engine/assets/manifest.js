@@ -30,7 +30,7 @@ import { dirname, join, posix, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { CliError, defineCommand, isMain, runCli, suggest } from '../../tools/lib/cli.mjs';
-import { readFilmDocument } from '../../tools/lib/film-json.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '../..');

@@ -1,5 +1,5 @@
 // 北冥引擎 · 交付档位（决定 D07、加固计划附录 C7）：渲染器只读档位里的画幅、帧率、响度目标与编码提示。
-// 档位表的唯一来源是 engine/production/profiles.json（作品描述包维护）；读取与兜底统一走仓库的 tools/lib/profiles.mjs
+// 档位表的唯一来源是 engine/production/profiles.json（作品描述包维护）；读取与兜底统一走仓库的 engine/production/profiles.mjs
 // （它在 profiles.json 缺席时用 D07 的兜底表），这里不再另抄一份表，只补渲染器要用、而那边不读的三项：
 //   响度容差 toleranceLU（按 qa-profiles.mjs 口径优先读 audio.loudness.tolerance / a.lufsTolerance / a.tolerance，兼容 toleranceLU，缺省 1，D07）、真峰值缺省 −1.0 dBTP，
 //   编码提示 video.crf / video.preset（profiles.json 写了就用；没写时 master-* 档位用 crf 10 / slow 的高码率母版，其余 crf 14 / medium）。
@@ -8,7 +8,7 @@
 //                               video: { crf, preset }, source, warnings }；不认识的 id → usage.profile-unknown（列出可用档位）
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadProfiles as loadRepoProfiles, PROFILES_PATH } from '../../../tools/lib/profiles.mjs';
+import { loadProfiles as loadRepoProfiles, PROFILES_PATH } from '../../production/profiles.mjs';
 import { RenderError } from './errors.mjs';
 
 const num = (...vs) => vs.find(v => typeof v === 'number' && Number.isFinite(v)) ?? null;
@@ -43,7 +43,7 @@ export function loadProfiles(root) {
         crf: num(v.crf, x264.crf) ?? (master ? 10 : 14),
         preset: (typeof v.preset === 'string' && v.preset) || (typeof x264.preset === 'string' && x264.preset) || (master ? 'slow' : 'medium'),
       },
-      source: source === 'fallback' ? 'tools/lib/profiles.mjs（D07 兜底表）' : source,
+      source: source === 'fallback' ? 'engine/production/profiles.mjs（D07 兜底表）' : source,
     });
   }
   return { source, profiles: out, warnings };

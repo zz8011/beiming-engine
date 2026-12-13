@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commandEnvelope, isMain, scanArgv, wantsLiteralHelp } from '../../../lib/cli.mjs';
-import { readFilmDocument } from '../../../lib/film-json.mjs';
+import { readFilmDocument } from '../../../../core/foundation/film-json.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '../../../..');

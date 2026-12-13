@@ -1,4 +1,6 @@
-// 作品描述的原始文本与 JSON 只在这里读取。各入口在此基础上校验自己的字段。
+// 北冥引擎 · 作品描述原始文本与 JSON 唯一读取口（仅 Node 标准库，0 外部依赖）。各入口在此基础上校验自己的字段。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 

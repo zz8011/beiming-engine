@@ -90,25 +90,25 @@ test('决定 A：旧目录仅放行 core/foundation、core/verify、core/backend
   writeFixtures(root, {
     'core/foundation/util.mjs': 'export const util = 1;\n',
     'core/verify/meter.mjs': 'export const meter = 1;\n',
-    'core/backends/webgpu/host.mjs': 'export const host = 1;\n',
-    'core/backends/blender/bake.mjs': 'export const bake = 1;\n',
-    'core/api/cli.mjs': 'export const cli = 1;\n',
-    'core/kernel/time.mjs': 'export const time = 1;\n',
+    'core/backends/webgpu/sample.mjs': 'export const host = 1;\n',
+    'core/backends/blender/sample.mjs': 'export const bake = 1;\n',
+    'core/api/sample.mjs': 'export const cli = 1;\n',
+    'core/kernel/sample.mjs': 'export const time = 1;\n',
     'beiming/api/public.mjs': 'export const pub = 1;\n',
     'tools/helper.mjs': 'export const helper = 1;\n',
     // 放行：三个内核叶子目录各一条
     'tools/allow-foundation.mjs': "import '../core/foundation/util.mjs';\n",
     'engine/allow-verify.mjs': "import '../core/verify/meter.mjs';\n",
-    'engine/allow-webgpu.mjs': "import '../core/backends/webgpu/host.mjs';\n",
+    'engine/allow-webgpu.mjs': "import '../core/backends/webgpu/sample.mjs';\n",
     // 拦截：旧目录引 beiming/、core/api、core/backends/blender、core/kernel，以及叶子目录反引旧目录/上层
     'tools/deny-beiming.mjs': "import '../beiming/api/public.mjs';\n",
-    'engine/deny-core-api.mjs': "import '../core/api/cli.mjs';\n",
-    'tools/deny-core-blender.mjs': "import '../core/backends/blender/bake.mjs';\n",
-    'engine/deny-core-kernel.mjs': "import '../core/kernel/time.mjs';\n",
+    'engine/deny-core-api.mjs': "import '../core/api/sample.mjs';\n",
+    'tools/deny-core-blender.mjs': "import '../core/backends/blender/sample.mjs';\n",
+    'engine/deny-core-kernel.mjs': "import '../core/kernel/sample.mjs';\n",
     'core/foundation/deny-tools.mjs': "import '../../tools/helper.mjs';\n",
-    'core/foundation/deny-upper.mjs': "import '../kernel/time.mjs';\n",
-    'core/backends/webgpu/deny-upper.mjs': "import '../../api/cli.mjs';\n",
-    'core/verify/deny-upper.mjs': "import '../api/cli.mjs';\n",
+    'core/foundation/deny-upper.mjs': "import '../kernel/sample.mjs';\n",
+    'core/backends/webgpu/deny-upper.mjs': "import '../../api/sample.mjs';\n",
+    'core/verify/deny-upper.mjs': "import '../api/sample.mjs';\n",
   });
   const { problems } = checkArchitecture(root, { releaseOss: false, python: false });
   const has = (file, rule) => problems.some((p) => p.file === file && p.rule === rule);

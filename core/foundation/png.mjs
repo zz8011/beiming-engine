@@ -6,6 +6,8 @@
 //                      不支持隔行扫描（Adam7）与 1/2/4 位深
 //   encodePng({ width, height, data, channels = 4 }) → Buffer   8 位灰度 / RGB / RGBA，滤波 0（优先原生 zlib.crc32，缺时回退纯 JS CRC32）
 // 纯函数，不碰文件系统；由 tools/plates/lib.mjs、engine/offscreen 与 tools/baseline/lib/png.mjs 等统一复用。
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import zlib from 'node:zlib';
 
 const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

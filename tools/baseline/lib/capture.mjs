@@ -9,7 +9,7 @@
 //   materializeTemplate(tree, rel, vars)  把 routes/<路线>/template 按 new-film 的规则复制到 <tree>/out/golden-tpl-…/
 //     （模版是按 films/<名字>/ 两级深度写相对路径的，不能原地渲染）并替换 {{NAME}} / {{TITLE}}；film.json 声明了字体时
 //     再按本片文字生成字体子集（A 模版需要）；结束时删除
-import { readFilmDocument } from '../../lib/film-json.mjs';
+import { readFilmDocument } from '../../../core/foundation/film-json.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';

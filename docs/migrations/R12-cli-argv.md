@@ -24,7 +24,7 @@ macOS arm64 上，Node 24.13.1 与 25.6.0 分别在基线实现及改动后运�
 
 在以上参数解析兼容矩阵的基础上，全仓工具侧进一步完成两项底座收口，并通过 [`tests/cli/single-base-guard.test.mjs`](../../tests/cli/single-base-guard.test.mjs) 做静态与单元测试锁死：
 
-1. **`film.json` 原始读取器计数 = 1（[`tools/lib/film-json.mjs`](../../tools/lib/film-json.mjs)）**
+1. **`film.json` 原始读取器计数 = 1（[`core/foundation/film-json.mjs`](../../core/foundation/film-json.mjs)）**
    - 新增容错读取辅助 `tryParseFilmDocument`、`tryReadFilmDocument`、`tryReadFilmDocumentAsync`（保留 BOM 剥离开关与 `null` JSON 区分能力，不改变各入口既有报错码与退出码）。
    - 收口其余 16 处散读点：`engine/native/bridge/export.mjs`、`engine/pathtrace/bundle.mjs`、`engine/assets/manifest.js`、`engine/production/cli.js`、`engine/render/lib/preview.mjs`、`tools/compliance/lib/scan.mjs`、`tools/dstack-render.mjs`、`tools/eval/lib/{materials,observe,rundir}.mjs`、`tools/film/lib/pathtrace-steps.mjs`（含 `film.effective.json`）、`tools/lookdev/sweep.mjs`、`tools/nightly/rebuild.mjs`、`tools/offscreen/farm.mjs`、`tools/standalone/build.mjs`、`tools/repo-check/rules/qa/index.mjs`。
 2. **工具侧 CLI 底座计数 = 1（[`tools/lib/cli.mjs`](../../tools/lib/cli.mjs)）**

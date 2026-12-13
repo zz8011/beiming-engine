@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runTool } from './exec.mjs';
 import { walk, writeJson } from './files.mjs';
-import { tryReadFilmDocument } from '../../lib/film-json.mjs';
+import { tryReadFilmDocument } from '../../../core/foundation/film-json.mjs';
 import { extractFrames, probeVideo, readFrameRGB, readImageRGB } from './media.mjs';
 import { grainEnergy, lineCoverage, median, paletteDeltaE, round, seamDeltaE } from './metrics.mjs';
 import { toPosix } from './paths.mjs';

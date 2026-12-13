@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { ffmpegBins } from './config.mjs';
 
 export const EXPLICIT = Object.freeze({ visual: '含 AI 生成画面', voice: '配音为 AI 合成', music: '配乐含 AI 生成' });
 export const LABELS = Object.freeze({ 1: '属于 AI 生成合成内容', 2: '可能为 AI 生成合成内容', 3: '疑似为 AI 生成合成内容' });
@@ -60,7 +61,7 @@ export function parseImplicitLabel(comment) {
   return { ok: problems.length === 0, label, fields, statement, problems };
 }
 
-export function readMp4Comment(file, { ffprobe = process.env.FFPROBE || 'ffprobe' } = {}) {
+export function readMp4Comment(file, { ffprobe = ffmpegBins().ffprobe } = {}) {
   if (!fs.existsSync(file)) return { comment: null, error: { code: 'missing', message: `文件不存在：${file}` } };
   const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format_tags=comment', '-of', 'json', file], { encoding: 'utf8', timeout: 30000 });
   if (r.error && r.error.code === 'ENOENT') return { comment: null, error: { code: 'env', message: `找不到 ffprobe（${ffprobe}）` } };

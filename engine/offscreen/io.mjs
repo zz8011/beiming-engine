@@ -5,7 +5,7 @@
 //   resolveBrowserUrl(ref, base) / joinRef(dir, sub, base)   浏览器侧解析同源 URL 与子路径拼接
 //   readBytes(ref, base) / readBytesSync(ref, base)    异步同源读字节（浏览器 fetch，Node fs）与 Node 同步读字节
 //   readJson(ref, base) / readJsonSync(ref, base)      异步同源读 JSON 与 Node 同步读 JSON
-//   decodeRgbaPng(bytes) / decodeRgbaPngSync(bytes)    8/16 位非隔行 PNG（色彩类型 0/2/3/4/6）→ RGBA8 Uint8Array（与 tools/lib/png.mjs 同口径）
+//   decodeRgbaPng(bytes) / decodeRgbaPngSync(bytes)    8/16 位非隔行 PNG（色彩类型 0/2/3/4/6）→ RGBA8 Uint8Array（与 core/foundation/png.mjs 同口径）
 //   decodeLayerPng(bytes) / decodeLayerPngSync(bytes)  8/16 位非隔行灰度/RGB/RGBA PNG → Uint8Array 或 Uint16Array（与 engine/look/layers.js 同口径）
 //   loadCanvasIso()                                    Node 调 ./canvas.mjs（Skia + QA 探针），浏览器返回原生 <canvas> 工厂
 //   loadFilmFontsIso(dirRef, base)                     Node 调 ./canvas.mjs 注册子集，浏览器调 engine/style/fonts.js 注册 FontFace
@@ -218,7 +218,7 @@ function finishRgbaPng(meta, raw) {
     const rowOff = y * stride;
     for (let x = 0; x < W; x++) {
       const s = rowOff + x * bpp, o = (y * W + x) * 4;
-      const v = k => px[s + k * (depth / 8)];   // 16 位取高字节（同 tools/lib/png.mjs）
+      const v = k => px[s + k * (depth / 8)];   // 16 位取高字节（同 core/foundation/png.mjs）
       if (ct === 6) { out[o] = v(0); out[o + 1] = v(1); out[o + 2] = v(2); out[o + 3] = v(3); }
       else if (ct === 2) { out[o] = v(0); out[o + 1] = v(1); out[o + 2] = v(2); out[o + 3] = 255; }
       else if (ct === 0) { out[o] = out[o + 1] = out[o + 2] = v(0); out[o + 3] = 255; }

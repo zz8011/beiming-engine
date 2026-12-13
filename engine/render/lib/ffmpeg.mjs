@@ -11,7 +11,7 @@
 //   TAGS                        -colorspace / -color_primaries / -color_trc bt709 与 -color_range tv
 //   x264Args({ crf, preset, web, keyint })   libx264 参数；web 时加码率上限、2 秒关键帧、High@4.1 级的参考帧数
 import { spawn, spawnSync } from 'node:child_process';
-import { ffmpegBins } from '../../../tools/env/lib/ffmpeg.mjs';
+import { ffmpegBins } from '../../../core/foundation/config.mjs';
 import { RenderError } from './errors.mjs';
 
 export const FFMPEG = () => ffmpegBins(process.env).ffmpeg;
@@ -71,7 +71,7 @@ export function run(bin, args, { cwd, signal, capture = false, live } = {}) {
     let out = '', err = '';
     if (capture) p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err = (err + d).slice(-8192); });
-    const onAbort = () => { try { p.kill('SIGKILL'); } catch {} };
+    const onAbort = () => { try { p.kill('SIGKILL'); } catch { /* 进程已退出 */ } };
     signal?.addEventListener('abort', onAbort, { once: true });
     const done = r => {
       live?.delete(p); signal?.removeEventListener('abort', onAbort);

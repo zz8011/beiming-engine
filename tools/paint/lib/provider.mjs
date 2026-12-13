@@ -6,7 +6,7 @@ import { buffer } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { clamp, hashi } from '../../../engine/core/math.js';
 import { CliError, sha256 } from '../../lib/cli.mjs';
-import { decodePng, encodePng, PngError } from '../../lib/png.mjs';
+import { decodePng, encodePng, PngError } from '../../../core/foundation/png.mjs';
 
 export const DEFAULT_LOCAL_URL = 'http://127.0.0.1:8188';
 export const BACKENDS = Object.freeze(['procedural', 'comfyui']);

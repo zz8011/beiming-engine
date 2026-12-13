@@ -3,7 +3,7 @@
 // 文字来源是 film.json 的 texts（画面文字白名单：页面只画这里登记的字）与 fonts[].extra；字族与原始字体的对应在 fonts[]。
 // 缺字（原始字体里没有）直接失败并列出是哪个字，绝不静默回退到系统字体；--check 只核对已有子集是否覆盖当前文字（不要 Python）。
 // 页面端用 engine/style/fonts.js 读同一份清单并在画字前核对覆盖，两头用同一套码位。不碰仓库 fonts/ 下《北冥》共用的子集。
-import { readFilmDocument } from '../lib/film-json.mjs';
+import { readFilmDocument } from '../../core/foundation/film-json.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';

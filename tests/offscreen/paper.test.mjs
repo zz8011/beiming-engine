@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { loadPaper } from '../../engine/offscreen/paper.mjs';
-import { encodePng } from '../../tools/lib/png.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 
 test('loadPaper：行序、中性点、平铺与过滤', () => {
   const dir = mkdtempSync(join(tmpdir(), 'paper-'));

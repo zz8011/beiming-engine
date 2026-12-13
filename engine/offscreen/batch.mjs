@@ -11,7 +11,7 @@ import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CliError, usageError } from '../../tools/lib/cli.mjs';
-import { encodePng } from '../../tools/lib/png.mjs';
+import { encodePng } from '../../core/foundation/png.mjs';
 import { probe } from '../render/lib/ffmpeg.mjs';
 import { createGpuMeter } from '../render/lib/usage.mjs';
 import { loadGpu } from './load.mjs';

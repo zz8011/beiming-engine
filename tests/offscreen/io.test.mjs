@@ -11,7 +11,7 @@ import {
   decodeRgbaPng, decodeRgbaPngSync, decodeLayerPng, decodeLayerPngSync,
   rangeCoversAny, registerCanvasFontsIso,
 } from '../../engine/offscreen/io.mjs';
-import { decodePng as refDecodePlatePng, encodePng } from '../../tools/lib/png.mjs';
+import { decodePng as refDecodePlatePng, encodePng } from '../../core/foundation/png.mjs';
 import { decodePng as refDecodeLayerPng } from '../../engine/look/layers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -87,7 +87,7 @@ test('io.mjs 路径与 JSON/字节读取：URL、仓库根路径与相对路径�
   assert.equal(b1.byteLength, b2.byteLength);
 });
 
-test('decodeRgbaPng 与 tools/lib/png.mjs 逐字节一致，坏文件抛错', async () => {
+test('decodeRgbaPng 与 core/foundation/png.mjs 逐字节一致，坏文件抛错', async () => {
   const paperBytes = await readBytes('assets/plates/paper.png');
   const ref = refDecodePlatePng(Buffer.from(paperBytes));
   const gotSync = decodeRgbaPngSync(paperBytes);

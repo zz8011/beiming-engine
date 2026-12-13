@@ -5,6 +5,8 @@
 //   parseFont(buf)            → { format, cps: Set<码位>, tables: [标签] }；格式不认识抛错
 //   parseUnicodeRange(str)    → [[lo, hi], ...]；空串或缺省 → [[0, 0x10FFFF]]
 //   inRanges(cp, ranges)      → boolean
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import zlib from 'node:zlib';
 
 const WOFF2_TAGS = ['cmap', 'head', 'hhea', 'hmtx', 'maxp', 'name', 'OS/2', 'post', 'cvt ', 'fpgm', 'glyf', 'loca', 'prep', 'CFF ', 'VORG',
