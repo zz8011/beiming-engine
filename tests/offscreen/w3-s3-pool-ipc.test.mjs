@@ -336,6 +336,133 @@ test('仓库外可信作品根的本地相对子模块同样透传热重载 ?v�
     `外部 fps=24 的捕获值不是 24：相对子模块滞留了旧模块缓存：${stderr}`);
 });
 
+test('外部根路径含 src 祖先目录、仓库根 films 下作品自带 ./src/ 均不被当共享段误排除', context => {
+  // 共享排除只看两类：相对仓库 ROOT 首段命中共享目录（如 ROOT/engine/、ROOT/src/）与任意层级的 node_modules。
+  // 外部受控根的绝对路径里恰好有 src/tools/engine 祖先目录，或作品自带 ./src/ 子目录，都不在排除之列，?v 必须照常透传。
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-pool-shared-seg-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const films = join(dir, 'src', 'tools', 'films');   // 外部根绝对路径里嵌 src/tools 祖先目录
+  const outRoot = join(dir, 'output');
+  mkdirSync(films, { recursive: true });
+  mkdirSync(outRoot);
+  const clockUrl = JSON.stringify(new URL('../../engine/core/clock.js', import.meta.url).href);
+  // filmDir 自带 src/ 子目录：仓库内 films/beiming-10s/src/ 与外部受控根同形，相对导入 ./src/timing.mjs 都要透传
+  const filmDir = join(films, 'sample', 'src');
+  mkdirSync(filmDir, { recursive: true });
+  writeFileSync(join(filmDir, 'timing.mjs'), `
+    import { filmFps } from ${clockUrl};
+    export const capturedFps = filmFps();
+  `);
+  writeFileSync(join(filmDir, 'offscreen.mjs'), `
+    import { capturedFps } from './timing.mjs';
+    export function build() {
+      return { render: () => Buffer.from([capturedFps]) };
+    }
+  `);
+  const plan = (id, fps, root) => ({
+    id, op: 'render_frame', filmDir, shotId: 'shared-seg', startFrame: 1, endFrame: 2, fps,
+    width: 4, height: 2, outputMode: 'yuv420p_file', outPath: join(outRoot, `${id}.yuv`),
+    ...(root ? { filmRoot: root } : {}),
+  });
+  // 仓库内 films/<name>/ 形态：--film-root 用仓库 films/ 目录，走 ROOT 前缀分支（非 trustedWorkRoots）
+  const repoFilmRoot = join(root, 'films');
+  const { replies, stderr } = run([...host, '--film-root', films, '--out-root', outRoot, '--encoder', 'x264'],
+    [plan('ext-src-30', 30), plan('ext-src-24', 24)]);
+  assert.equal(replies[0].ok, true, replies[0].message);
+  assert.equal(replies[1].ok, true, replies[1].message);
+  assert.deepEqual(readFileSync(replies[0].outPath), Buffer.alloc(12, 30),
+    `src 祖先目录下的外部根 fps=30 被误排除：${stderr}`);
+  assert.deepEqual(readFileSync(replies[1].outPath), Buffer.alloc(12, 24),
+    `src 祖先目录下的外部根 fps=24 被误排除：${stderr}`);
+  // 仓库根 films/ 下建临时作品，30→24 连发；跑完即删，不入库
+  const repoFilm = join(repoFilmRoot, `w3-s3-shared-seg-${process.pid}`);
+  mkdirSync(repoFilm, { recursive: true });
+  try {
+    writeFileSync(join(repoFilm, 'offscreen.mjs'), `
+      import { filmFps } from ${clockUrl};
+      const loaded = filmFps();
+      export function build() {
+        const built = filmFps();
+        return { render: () => Buffer.from([loaded, built, filmFps()]) };
+      }
+    `);
+    const repoPlan = (id, fps) => ({ ...plan(id, fps), filmDir: repoFilm });
+    const { replies: repoReplies, stderr: repoErr } = run([...host, '--film-root', repoFilmRoot, '--out-root', outRoot, '--encoder', 'x264'],
+      [repoPlan('repo-30', 30), repoPlan('repo-24', 24)]);
+    assert.equal(repoReplies[0].ok, true, repoReplies[0].message);
+    assert.equal(repoReplies[1].ok, true, repoReplies[1].message);
+    assert.deepEqual(readFileSync(repoReplies[0].outPath), Buffer.alloc(12, 30),
+      `仓库 films 作品 fps=30 捕获错误：${repoErr}`);
+    assert.deepEqual(readFileSync(repoReplies[1].outPath), Buffer.alloc(12, 24),
+      `仓库 films 作品 fps=24 捕获错误（滞留旧模块缓存）：${repoErr}`);
+  } finally {
+    rmSync(repoFilm, { recursive: true, force: true });
+  }
+  context.diagnostic('src 祖先外部根 2/2、仓库 films 形态 2/2');
+});
+
+test('仓库根 engine 共享段与任意层级 node_modules 仍排除 ?v，收紧不误伤', context => {
+  // 排除收紧后只剩两类：相对仓库 ROOT 首段命中共享目录（ROOT/src/、ROOT/engine/）与任意层级 node_modules。
+  // 子进程先 import daemon.mjs 装好钩子，再带 ?v 加载夹具入口；子模块把自身 import.meta.url 报出来，
+  // 据此断言排除段的子模块 URL 不带 v=、作品区子模块照常透传。
+  const dir = mkdtempSync(join(tmpdir(), 'beiming-pool-excl-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 受控外部根下的嵌套 node_modules
+  const trusted = join(dir, 'films');
+  mkdirSync(trusted, { recursive: true });
+  const dep = join(trusted, 'sample', 'node_modules', 'dep');
+  mkdirSync(dep, { recursive: true });
+  writeFileSync(join(dep, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
+  writeFileSync(join(dep, 'index.mjs'), 'import "./child.mjs";\n');
+  // 仓库根共享段夹具：ROOT/engine/ 下放一对相对导入，首段命中即排除（跑完即删，不入库）。
+  // ROOT/src/ 不建盘上夹具：src/ 是金标准样片目录（护栏只读），其排除语义由 films-local 对照用例
+  // 与 daemon.mjs 的 SHARED_ROOT_DIRS 首段比对共同覆盖。
+  const engineProbe = join(root, 'engine', 'w3s3-probe');
+  mkdirSync(engineProbe, { recursive: true });
+  writeFileSync(join(engineProbe, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
+  writeFileSync(join(engineProbe, 'index.mjs'), 'import "./child.mjs";\n');
+  // 仓库内作品区对照夹具：films/ 下首段不在共享表，?v 必须透传
+  const filmProbe = join(root, 'films', 'w3s3-probe');
+  mkdirSync(filmProbe, { recursive: true });
+  writeFileSync(join(filmProbe, 'child.mjs'), 'console.log("child", new URL(import.meta.url).searchParams.get("v"));\n');
+  writeFileSync(join(filmProbe, 'index.mjs'), 'import "./child.mjs";\n');
+  try {
+    const daemonUrl = new URL('../../engine/offscreen/daemon.mjs', import.meta.url).href;
+    const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+      import { pathToFileURL } from 'node:url';
+      import { registerTrustedWorkRoot, installHotReloadHook } from ${JSON.stringify(daemonUrl)};
+      installHotReloadHook();
+      registerTrustedWorkRoot(${JSON.stringify(trusted)});
+      const entries = [
+        ['trusted-nm', ${JSON.stringify(join(dep, 'index.mjs'))}],
+        ['root-engine', ${JSON.stringify(join(engineProbe, 'index.mjs'))}],
+        ['films-local', ${JSON.stringify(join(filmProbe, 'index.mjs'))}],
+      ];
+      for (const [label, file] of entries) {
+        const url = pathToFileURL(file);
+        url.searchParams.set('v', 'sig-30');
+        console.log('@' + label);
+        await import(url.href);
+      }
+    `], { cwd: root, encoding: 'utf8', timeout: 30000 });
+    assert.equal(child.status, 0, child.stderr);
+    // 每个入口先打 @场景名，随后其子模块打 "child <v|null>"，按行序配对
+    const observed = {};
+    let label = null;
+    for (const line of child.stdout.trim().split('\n')) {
+      if (line.startsWith('@')) label = line.slice(1);
+      else if (label !== null) { observed[label] = line.split(' ')[1] === 'null' ? null : line.split(' ')[1]; label = null; }
+    }
+    assert.equal(observed['trusted-nm'], null, `受控根 node_modules 子模块被透传 ?v：${child.stderr}`);
+    assert.equal(observed['root-engine'], null, `ROOT/engine 子模块被透传 ?v：${child.stderr}`);
+    assert.equal(observed['films-local'], 'sig-30', `仓库内作品区子模块未透传 ?v：${child.stderr}`);
+  } finally {
+    rmSync(engineProbe, { recursive: true, force: true });
+    rmSync(filmProbe, { recursive: true, force: true });
+  }
+  context.diagnostic('排除两处保持、作品区透传 3/3');
+});
+
 for (const signal of ['SIGTERM', 'SIGINT']) {
   test(`${signal} 打断未读 stdout 背压，先释放作品和设备再退出，不被兜底强杀`, {
     skip: process.platform === 'win32' && '需要 POSIX 信号', timeout: 10000,

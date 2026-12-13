@@ -52,7 +52,9 @@ let hotReloadHookInstalled = false;
 let reqSeq = 0;
 // 共享模块不透传 ?v：gputimer 的计时器表、clock 的影片帧率、canvas 的字体去重都是模块级状态，必须与守护进程用的是同一份。
 // 代价：改了 engine/ 等共享代码要重启守护进程（作品签名也不扫这些目录）。
-const SHARED_SEGMENTS = new Set(['engine', 'tools', 'src', 'cases', 'node_modules']);   // 按裸段名比对，仓库内外位置都能挡住
+// 排除分两类：① 仓库根共享目录——仅当解析路径位于 ROOT 之下且相对 ROOT 的首段命中才算共享，仓库外作品自带的 ./src/
+// 或恰好叫 src/tools/engine 的祖先目录不参与此判定；② node_modules——任意层级一律排除，防第三方包重复加载。
+const SHARED_ROOT_DIRS = new Set(['engine', 'tools', 'src', 'cases']);   // 只比对 ROOT 下相对路径的首段
 
 // --film-root 指到仓库外时，经 registerTrustedWorkRoot 登记受控作品根（调用方已校验过目录），其内作品的本地相对子模块同样透传 ?v
 const trustedWorkRoots = [];
@@ -62,7 +64,7 @@ export function registerTrustedWorkRoot(dir) {
 }
 
 /** 为仓库内带 ?v=<sig> 的热重载入口，向作品侧的本地相对子模块透传同一版本参数（共享模块与已登记的仓库外受控作品根除外），避免陈旧子模块缓存 */
-function installHotReloadHook() {
+export function installHotReloadHook() {
   if (hotReloadHookInstalled) return;
   hotReloadHookInstalled = true;
   if (typeof nodeModule.registerHooks !== 'function') return;
@@ -78,8 +80,11 @@ function installHotReloadHook() {
         const child = new URL(res.url);
         if (child.searchParams.has('v')) return res;
         const childPath = fileURLToPath(child);
-        // 共享目录按整段名比对：仓库内外的位置都能挡住，受控外部根下嵌套的 node_modules 等同样不透传
-        const shared = childPath.split(path.sep).some(seg => SHARED_SEGMENTS.has(seg));
+        const repoRelPath = path.relative(ROOT, childPath);   // 仓库外为绝对路径或 ../ 开头
+        // 仓库根共享目录只看相对 ROOT 的首段：作品自带 ./src/ 或路径里恰有同名祖先目录时照常透传
+        const inSharedRootDir = !repoRelPath.startsWith('..') && !path.isAbsolute(repoRelPath)
+          && SHARED_ROOT_DIRS.has(repoRelPath.split(path.sep)[0]);
+        const shared = inSharedRootDir || childPath.split(path.sep).includes('node_modules');
         const inRoot = childPath.startsWith(ROOT + path.sep) || trustedWorkRoots.some(r => childPath.startsWith(r + path.sep));
         if (inRoot && !shared) {
           child.searchParams.set('v', v);
