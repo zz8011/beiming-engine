@@ -25,11 +25,19 @@ const width = 480, height = 260;
 const { K, DW, DH } = designFit({ width, height, designHeight: film.height });
 const dimensions = { W: DW, H: DH, K };
 const makeShots = factories => buildShots({ ...dimensions, THREE, TSL }, factories);
-const unavailable = shotId => ({ code: 'OFFSCREEN_SHOT_UNIMPLEMENTED', shotId });
 const checkNode = () => {
   assert.equal(IS_NODE, true);
   assert.equal('window' in globalThis, false);
 };
+
+async function canvasOrSkip(context) {
+  try { return await loadCanvas(); }
+  catch (error) {
+    if (error.code !== 'env.offscreen-deps') throw error;
+    context.skip(error.message);
+    return null;
+  }
+}
 
 test('冻结原片源码与默认页面渲染器，显式离屏拒绝错拍', async () => {
   const source = join(dir, 'src');
@@ -44,9 +52,11 @@ test('冻结原片源码与默认页面渲染器，显式离屏拒绝错拍', as
   checkNode();
 });
 
-test('五份 WOFF2 注册实际字族与字重，HUD、片名与字幕按原片时间绘制', async () => {
+test('五份 WOFF2 注册实际字族与字重，HUD、片名与字幕按原片时间绘制', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
   clearRegisteredFonts();
-  const { createCanvas, GlobalFonts } = await loadCanvas();
+  const { createCanvas, GlobalFonts } = canvas;
   const view = { W: 960, H: 520, K: 0.5 };
   const state = { eye: { x: 800, y: 400, r: 90 }, nav: [{ x: 900, y: 800 }, { x: 1100, y: 300 }] };
   const shot = { hudState: state, hudAt: () => state };
@@ -86,8 +96,9 @@ test('五份 WOFF2 注册实际字族与字重，HUD、片名与字幕按原片�
   checkNode();
 });
 
-test('镜头表逐帧匹配原片，A/C 在切点明确拒绝渲染', async () => {
-  assert.deepEqual(supportedShots, ['B']);
+test('镜头表逐帧匹配原片，每次切镜重置局部帧号', async context => {
+  if (!await canvasOrSkip(context)) return;
+  assert.deepEqual(supportedShots, ['A', 'B', 'C']);
   const table = shotTable(await makeShots(), { fps, dur: TIMELINE.end });
   assert.equal(table.total, film.frameCount);
   for (const shot of film.shots) {
@@ -95,14 +106,15 @@ test('镜头表逐帧匹配原片，A/C 在切点明确拒绝渲染', async () =
       const { entry, ctx } = table.at(frame / fps, frame);
       assert.equal(entry.id, shot.id);
       assert.equal(ctx.localFrame, frame - shot.in);
-      if (shot.id !== 'B') assert.throws(() => entry.shot.update(frame / fps, frame, ctx), unavailable(shot.id));
     }
   }
   checkNode();
 });
 
-test('镜头工厂可接入原片 A 的鸽群和鲲的阴影适配', async () => {
-  const { createCanvas } = await loadCanvas();
+test('镜头工厂可接入原片 A 的鸽群和鲲的阴影适配', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
+  const { createCanvas } = canvas;
   const ctx = createCanvas(width, height).getContext('2d');
   const key = new THREE.DirectionalLight();
   const shots = await makeShots({
@@ -122,11 +134,13 @@ test('镜头工厂可接入原片 A 的鸽群和鲲的阴影适配', async () =>
   checkNode();
 });
 
-test('原片 B 的构图、底板裁切、光尘和人物与离屏上传逐字节一致，共用人物深度遮罩', async () => {
-  const { loadImage } = await loadCanvas();
+test('原片 B 的构图、底板裁切、光尘和人物与离屏上传逐字节一致，共用人物深度遮罩', async context => {
+  const canvas = await canvasOrSkip(context);
+  if (!canvas) return;
+  const { loadImage } = canvas;
   const img = await loadImage(join(dir, '../../assets/plates/shotB_sky.png'));
   const original = buildShotB({ ...dimensions, img });
-  const [{ shot }] = (await makeShots()).filter(entry => entry.id === 'B');
+  const [{ shot }] = (await makeShots({ A: () => ({}), C: () => ({}) })).filter(entry => entry.id === 'B');
   const [background, figure] = shot.scene.children;
   const [mask, color] = figure.children;
   assert.equal(mask.material.map, color.material.map);
@@ -152,6 +166,7 @@ test('原片 B 的构图、底板裁切、光尘和人物与离屏上传逐字�
 });
 
 test('Dawn 实渲镜头 B 首、中、尾及门禁帧，逆序复渲 RGBA 零差', async context => {
+  if (!await canvasOrSkip(context)) return;
   let host;
   try {
     host = await createHost({ gpu: await loadGpu(), width, height, fps });
@@ -162,9 +177,7 @@ test('Dawn 实渲镜头 B 首、中、尾及门禁帧，逆序复渲 RGBA 零差
   try {
     const work = await host.load(join(dir, 'offscreen.mjs'));
     assert.equal(work.dur, dur);
-    assert.deepEqual(work.supportedShots, ['B']);
-    assert.throws(() => host.renderFrame(work, 71), unavailable('A'));
-    assert.throws(() => host.renderFrame(work, 120), unavailable('C'));
+    assert.deepEqual(work.supportedShots, ['A', 'B', 'C']);
     const frames = [72, 73, 96, 119];
     const first = new Map();
     for (const frame of frames) {
