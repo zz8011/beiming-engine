@@ -89,7 +89,7 @@ test('CLI 契约：--help 退出 0；未知选项退出 2 并返回合法 C2 JSO
   assert.equal(env.error.code, 'usage.unknown-option');
 });
 
-test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非MIT/测试文件与宿主机路径泄露', (t) => {
+test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非宽松许可/测试文件与宿主机路径泄露', (t) => {
   const forbiddenSamples = [
     'cases/catalog.json',
     'films/du/film.json',
@@ -105,16 +105,19 @@ test('validatePackedFiles 严厉拦截 cases/films/site/out/.git/raea/非MIT/测
   const res = validatePackedFiles(['package.json', MCP_ENTRY, ...forbiddenSamples]);
   assert.equal(res.ok, false);
   assert.equal(res.violations.length, forbiddenSamples.length, JSON.stringify(res.violations, null, 2));
+  // packages/raea 不靠目录名拦，靠 REUSE.toml 登记的源码可得许可
+  assert.equal(res.violations.find((v) => v.file === 'packages/raea/Cargo.toml')?.rule, 'rights-reserved');
 
   const dir = tempBase(t, 'bm-pack-audit-');
   mkdirSync(path.join(dir, 'core'), { recursive: true });
   const fakeHost = `${'/'}Users${'/'}alice${'/'}secret`;
-  const fakeFsl = `${'FSL'}-1.1`;
+  const fakeFsl = `${'FSL'}-1.1-ALv2`;
   writeFileSync(path.join(dir, 'core/leak.mjs'), `export const a = "${fakeHost}"; export const b = "${fakeFsl}";\n`);
   const leakRes = validatePackedFiles(['core/leak.mjs'], { extractPackageDir: dir });
   assert.equal(leakRes.ok, false);
   assert.ok(leakRes.violations.some((v) => v.rule === 'host-path'), JSON.stringify(leakRes.violations));
-  assert.ok(leakRes.violations.some((v) => v.rule === 'non-mit-license'), JSON.stringify(leakRes.violations));
+  // 登记表如实写的标准许可名不算泄露，只有宿主机路径命中
+  assert.deepEqual(leakRes.violations.map((v) => v.rule), ['host-path'], JSON.stringify(leakRes.violations));
 });
 
 test('validatePackedFiles 拒绝非 MIT 的 packages/forma/ 子树进入 MIT 打包审计', () => {
@@ -343,22 +346,25 @@ test('validatePackedFiles 双向核对声明清单与落盘文件，非常规文
   }
 });
 
-test('泄露扫描覆盖新增文本类型与无后缀 LICENSE / NOTICE，并拦截 .npmrc', (t) => {
+test('泄露扫描覆盖新增文本类型与无后缀 LICENSE / NOTICE，放行标准许可名，并拦截 .npmrc', (t) => {
   const dir = tempBase(t, 'bm-pack-leak-');
   const ref = ['LicenseRef', 'beiming-source-available'].join('-');
   const allRights = ['LicenseRef', 'AllRightsReserved'].join('-');
   const casebook = ['LicenseRef', 'Casebook-Archive'].join('-');
   const host = `${'/'}home${'/'}alice${'/'}x`;
   const files = {
-    'a.d.ts': ref, 'b.mts': host, 'c.cts': host, 'd.yml': host, 'e.yaml': host, 'f.toml': host,
+    'a.d.ts': host, 'b.mts': host, 'c.cts': host, 'd.yml': host, 'e.yaml': host, 'f.toml': host,
     'g.sh': host, 'h.ps1': host, 'i.py': host, 'j.rs': host, 'k.wgsl': host, 'l.svg': host,
-    'm.ts': ref, 'LICENSE': allRights, 'NOTICE': casebook,
+    'm.ts': host, 'LICENSE': host, 'NOTICE': host,
   };
+  const registry = `${ref} ${allRights} ${casebook} ${'FSL'}-1.1-ALv2`;
+  writeFileSync(path.join(dir, 'routes.json'), registry);
   for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
-  const res = validatePackedFiles([...Object.keys(files), '.npmrc'], { extractPackageDir: dir });
+  const res = validatePackedFiles([...Object.keys(files), 'routes.json', '.npmrc'], { extractPackageDir: dir });
   for (const name of Object.keys(files)) {
-    assert.ok(res.violations.some((v) => v.file === name && ['host-path', 'reserved-license-ref'].includes(v.rule)), `${name}: ${JSON.stringify(res.violations)}`);
+    assert.ok(res.violations.some((v) => v.file === name && v.rule === 'host-path'), `${name}: ${JSON.stringify(res.violations)}`);
   }
+  assert.equal(res.violations.some((v) => v.file === 'routes.json'), false, JSON.stringify(res.violations));
   assert.ok(res.violations.some((v) => v.file === '.npmrc' && v.rule === 'forbidden-file'), JSON.stringify(res.violations));
 });
 

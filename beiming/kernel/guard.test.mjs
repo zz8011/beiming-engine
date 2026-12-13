@@ -762,25 +762,22 @@ test('负向变异三：注入硬编码 ${f}.tmp 与非 config.mjs 直读 proces
   });
 });
 
-test('负向变异四：--release-oss 注入闭源仓名、宿主机路径、私有内网 IP、FSL 源码均必返非零，且不误伤 docs/ 与归档区', () => {
+test('负向变异四：--release-oss 注入闭源仓名、宿主机路径、私有内网 IP 均必返非零，且不误伤 docs/ 与归档区', () => {
   withFixture(({ root, put }) => {
     // 历史文档与只读归档区不误伤
     const fakePath = ['/', 'Users', '/', 'alice', '/', 'repo'].join('');
     const fakeIp = ['192', '168', '10', '42'].join('.');
-    const fakeFsl = ['FSL', '-1.1-ALv2'].join('');
     const fakeClosed = ['beiming', '-', 'private'].join('');
-    const fakeRaea = ['RAEA', '_BIN'].join('');
 
-    put('docs/decisions/example.md', `${fakeFsl} ${fakePath} ${fakeIp}\n`);
+    put('docs/decisions/example.md', `${fakePath} ${fakeIp}\n`);
     put('cases/source/old/a.js', `export const x = "${fakePath}";\n`);
     const clean = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
     assert.equal(clean.status, 0, clean.stdout + clean.stderr);
 
-    // 注入 4 类发版泄密词到 core/ 与 packages/
+    // 注入 3 类发版泄密词到 core/
     put('core/foundation/leak-closed.mjs', `export const repo = "${fakeClosed}";\n`);
     put('core/kernel/leak-path.mjs', `export const dir = "${fakePath}";\n`);
     put('core/comp/leak-ip.mjs', `export const host = "http://${fakeIp}:8080";\n`);
-    put('packages/audio/leak-fsl.mjs', `// ${fakeFsl}\nexport const bin = "${fakeRaea}";\n`);
 
     const run = spawnSync(process.execPath, [guardFile, '--root', root, '--json', '--release-oss'], { encoding: 'utf8' });
     assert.notEqual(run.status, 0);
@@ -790,7 +787,6 @@ test('负向变异四：--release-oss 注入闭源仓名、宿主机路径、私
     assert.ok(rules.has('oss-closed-source'), JSON.stringify(parsed.problems));
     assert.ok(rules.has('oss-host-path'), JSON.stringify(parsed.problems));
     assert.ok(rules.has('oss-private-ip'), JSON.stringify(parsed.problems));
-    assert.ok(rules.has('oss-fsl-boundary'), JSON.stringify(parsed.problems));
   });
 });
 

@@ -47,7 +47,7 @@ function assertFormaDevOnlyLock(lock) {
   assert.notEqual(formaTarget?.dev, false);
 }
 
-test('package.json files 白名单与依赖声明无悬挂 file: 引用，且不误打入 packages/forma 或 packages/raea', () => {
+test('package.json files 白名单与依赖声明无悬挂 file: 引用，且不误打入 packages/forma', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
 
@@ -81,7 +81,7 @@ test('package.json files 白名单与依赖声明无悬挂 file: 引用，且不
 
   assert.ok(packedSet.has('core/backends/blender/bake.mjs'), '打包清单应包含 core/backends/blender/bake.mjs');
   assert.ok(packedSet.has('beiming/sources/blender/bake.py'), '打包清单应包含 beiming/sources/blender/bake.py');
-  assert.equal(packedPaths.some((p) => p.startsWith('packages/forma/') || p.startsWith('packages/raea/')), false);
+  assert.equal(packedPaths.some((p) => p.startsWith('packages/forma/')), false);
   const audit = validatePackedFiles(packedPaths);
   assert.equal(audit.ok, true, JSON.stringify(audit.violations));
 });

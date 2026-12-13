@@ -9,7 +9,7 @@
   "events": [{ "id": "title", "frame": 30, "shot": "S1", "visual": "片名第一个字落定（画面先立住一秒多）", "audio": "title.bell", "note": "玻璃铃（sound.py 按 id = title 的帧号放）" }],
   "audio": { "mode": "native" },
   "aigc": { "contains": true, "note": "天空与云海底板由 AI 生成后人工整理（assets/plates/plates.json）；浮标、片名与声音由代码合成" },
-  "credits": [{ "what": "原生运行时（上游项目名 RAEA）", "license": "FSL 1.1 ALv2", "source": "engine/native/runtime.lock.json" }],
+  "credits": [{ "what": "原生运行时（上游项目名 RAEA）", "license": "FSL-1.1-ALv2", "source": "engine/native/runtime.lock.json" }],
   "native": {
     "entry": "film.tsx",
     "images": [

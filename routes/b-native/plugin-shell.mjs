@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// 北冥 · 旧 B 路线外部 RenderBackend 插件壳（P4-S1）
-// 把外部原生 GPU 运行时（RAEA）封装为可选 RenderBackend 插件，外形与 core/kernel/spi.mjs 的 validateRenderBackend、
+// 北冥 · B 路线原生运行时的进程适配层（P4-S1）
+// 把原生 GPU 运行时（RAEA_BIN 指向的仓外构建产物，见 D21）以子进程方式适配为 RenderBackend，目前只被测试使用；外形与 core/kernel/spi.mjs 的 validateRenderBackend、
 // core/jobs/local-executor.mjs 的调用方式（open(shotPlan, signal) → session.renderFrame(frame, { aov }) → session.close()）一致。
 // 零 beiming/* 与 core/* 静态依赖、零 process.env 直读；参数、二进制路径、环境变量、spawn 实现全部由调用方注入。
 //

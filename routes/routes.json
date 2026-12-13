@@ -88,7 +88,7 @@
         {
           "name": "RAEA",
           "repository": "shinyobjectz/raea",
-          "license": "FSL 1.1 ALv2",
+          "license": "FSL-1.1-ALv2",
           "pinned": "0.1.0-checkout",
           "distributed": false,
           "env": "RAEA_BIN",
@@ -126,7 +126,7 @@
         "audio": { "mode": "native" },
         "aigc": { "contains": true, "note": "模版底板 sky_dawn、mist_low 取自 assets/plates/，由 Midjourney V8 与 GPT Image 2.5 生成后人工整理（见 assets/plates/plates.json）" },
         "credits": [
-          { "what": "底板 sky_dawn、mist_low", "owner": "北冥引擎", "license": "All Rights Reserved", "source": "assets/plates/plates.json" }
+          { "what": "底板 sky_dawn、mist_low", "owner": "北冥引擎", "license": "LicenseRef-AllRightsReserved", "source": "assets/plates/plates.json" }
         ]
       },
       "next": [

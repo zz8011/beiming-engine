@@ -32,7 +32,6 @@ export const FORBIDDEN_PACK_PREFIXES = Object.freeze([
   '.cache/',
   '.claude/',
   '.orca/',
-  'packages/raea/',
   'packages/forma/',
   'tests/',
   'evals/',
@@ -65,22 +64,17 @@ const TEXT_SCAN_BASENAMES = /^(?:LICEN[CS]E|NOTICE)(?:$|[.-])/i;
 function buildLeakMatchers() {
   const unixHome = new RegExp(`(?:${'/'}(?:Users|home)${'/'})[A-Za-z0-9._-]+/`, 'g');
   const winDrive = new RegExp(String.raw`[A-Za-z]:(?:\\\\|\\|\/)(?:Users|beiming|Projects|work|home|Dev)(?:\\\\|\\|\/)`, 'gi');
-  const fslText = new RegExp(`\\b${'FSL'}-1\\.1\\b|${'Functional'} ${'Source'} ${'License'}`, 'gi');
   const spdxTag = ['SPDX', 'License', 'Identifier'].join('-');
   const closedRepo = new RegExp(
     `github\\.com/[^/\\s]+/[^/\\s]*-(?:private|closed|internal|enterprise|commercial)\\b|beiming-(?:private|closed|internal|enterprise|commercial|pro)\\b|${spdxTag}:\\s*(?:LicenseRef-Proprietary|UNLICENSED|Proprietary)|${'PROPRIETARY'} AND ${'CONFIDENTIAL'}`,
     'gi',
   );
   const coreRepoEnv = new RegExp(`\\b${'BEIMING'}_${'CORE'}_${'REPO'}\\b`, 'g');
-  const reservedRef = ['AllRightsReserved', 'beiming-source-available', 'Casebook-Archive'].join('|');
-  const reservedLicense = new RegExp(`\\b${'LicenseRef'}-(?:${reservedRef})\\b`, 'g');
   return [
     { rule: 'host-path', re: unixHome },
     { rule: 'host-path-win', re: winDrive },
-    { rule: 'non-mit-license', re: fslText },
     { rule: 'private-or-proprietary', re: closedRepo },
     { rule: 'private-repo-var', re: coreRepoEnv },
-    { rule: 'reserved-license-ref', re: reservedLicense },
   ];
 }
 
