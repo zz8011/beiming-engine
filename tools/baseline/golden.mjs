@@ -17,7 +17,7 @@ import {
   appendApproval, appendApprovals, readManifest, listManifests, listReferences, APPROVALS, PK_RE, REFERENCE_DIR,
 } from './lib/manifest.mjs';
 import { decodePNG, encodePNG } from './lib/png.mjs';
-import { contactSheet, downscale } from './lib/metrics.mjs';
+import { contactSheet, downscale } from '../../core/verify/pixel.mjs';
 import { osKey } from './lib/platform.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -54,7 +54,7 @@ function lock(dir) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       const pid = Number(fs.readFileSync(f, 'utf8'));
-      let alive = false;
+      let alive;
       try { process.kill(pid, 0); alive = true; } catch { alive = false; }
       if (alive && pid !== process.pid) throw new CliError('busy.cache-lock', `另一个进程（pid ${pid}）正在写 ${rel(dir)}`, { hint: '等它结束再跑；确认它已不存在时删掉同名 .lock 文件', exitCode: EXIT.BUSY });
       fs.rmSync(f, { force: true });

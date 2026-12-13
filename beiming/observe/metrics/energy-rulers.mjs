@@ -6,7 +6,7 @@
 // Float32Array / Float64Array 是场景线性值（可以大于 1）。阈值一律用输入自己的量纲。
 // 坐标原点在左上；roi 是 { x, y, width, height } 整数像素框。
 // 入参不对抛 RangeError，code 是冻结错误码 usage.bad-argument。
-import { srgbToLab } from './perceptual.mjs';
+import { srgbToLab } from '../../../core/verify/perceptual.mjs';
 import { colorPalette } from './image-layout.mjs';
 
 function bad(message) { throw Object.assign(new RangeError(message), { code: 'usage.bad-argument' }); }
@@ -369,7 +369,7 @@ function palette(input, k, label) {
 
 const rad = d => d * Math.PI / 180;
 
-// CIEDE2000（Sharma 等 2005），与 tools/eval/lib/metrics.mjs 的 deltaE00 同式，常规范围读数对到 1e-9。
+// CIEDE2000（Sharma 等 2005），与 core/verify/perceptual.mjs 的 deltaE00 同式，常规范围读数对到 1e-9。
 // 那一版彩度上到 1e44 时 C⁷ 溢出，同色自比也出 Infinity；这里各项都写成有界的比值或先减半再算：
 // 任何有限 Lab 都得有限非负数，只有三个分量逐一相等才是 0，超出双精度的色差封顶在 Number.MAX_VALUE。
 function de00([L1, a1, b1], [L2, a2, b2]) {

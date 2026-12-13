@@ -5,7 +5,7 @@
 ## `compare(a, b, options?)`
 
 - 支持 RGB 图像对象、PNG 路径/缓冲或 `{ video, frame?, fps? }` 视频帧（一个输入对象只能给一种来源，`path`、`video`、`videoPath`、`rgb`、`data` 多给即报错）。
-- 用组件内的 `metrics/pixel.mjs` 与 `metrics/perceptual.mjs`（PSNR、SSIM、maxDiff、fracAbove1/2、seamDeltaE、paletteDeltaE、lineCoverage、grainEnergy），并补 Rec.709 亮度分位差（`lumaP05`/`lumaP50`/`lumaP95`）与可选的超差像素占比：
+- 用 `core/verify/pixel.mjs` 与 `core/verify/perceptual.mjs`（PSNR、SSIM、maxDiff、fracAbove1/2、seamDeltaE、paletteDeltaE、lineCoverage、grainEnergy），并补 Rec.709 亮度分位差（`lumaP05`/`lumaP50`/`lumaP95`）与可选的超差像素占比：
   - 给 `pixelDiffThreshold`（顶层或写在 `tolerance` 里都行，两处校验相同且都给须相等：必须是 0 到 1 的有限数，`null`、布尔、字符串、`NaN` 或越界都报 `usage.bad-argument`）；
   - 一个像素的差取三通道最大的整数级数 `m`，按 `m > pixelDiffThreshold * 255` 判超差，不留浮点松弛，超差像素占比记为 `fracAboveThreshold` 一行，占比超过 `tolerance.pixelDiffMaxRatio`（默认 0）即不通过（阈值写成 `k / 255` 时差 `k` 级通过、差 `k + 1` 级不通过，比 `1/255` 略小的 `0.003921568627` 下差一级不通过）。
 - 输出结构化 `rows` 与容差判定 `pass`（成对指标先用未舍入的差判定再格式化；亮度分位差先在 0 到 255 的整数灰阶上相减再除以 255，相邻一级恒为 `1/255`）。
@@ -89,7 +89,7 @@
 ### `colorPaletteDe00(candidate, reference, { k? })`
 
 - 两边各自可以是帧（用 `colorPalette` 取前 `k` 个主色，默认 6；线性浮点帧先截到 0 到 1 再按 sRGB 编成 8 位）或色板数组，元素是 `[r, g, b]`、`{ rgb, share? }` 或 `{ lab, share? }`。色值三个分量须都是数（`rgb` 是 0 到 255 的整数，`lab` 是有限数）。`share` 是非负有限数（缺省 1），只看比例：权重与色差都拆成尾数和 2 的指数再算，`1e308` 这样的权重相加不溢出，占比小到 `2^-1075` 的色乘上 `1e308` 的色差也照样读得出，整板同乘 2 的幂读数逐位不变；色板各项 `share` 全为 0 时抛 `RangeError`（`usage.bad-argument`）。
-- 色差是 CIEDE2000（含旋转项与彩度修正），`rgb` 按 `tools/eval/lib/metrics.mjs` 的 `srgbToLab` 换算（sRGB → 线性 → D65 XYZ → Lab）。公式在本文件里另写了一份不溢出的：常规范围与 `tools/eval/lib/metrics.mjs` 的 `deltaE00` 对到 `1e-9`，任何有限 Lab 都读出有限非负数（那一版彩度上到 `1e44` 会出 `Infinity`）：`a`、`b` 贴近双精度上限时先一起乘 2 的负幂再算，彩度不溢出，`1.3e308` 与 `1.7e308` 两个彩度照样分得开；旋转项配方后用 `hypot` 合成，极小的色差不会平方后下溢。彩度差与小夹角的色相差从分量差算（`ΔC′ = (C2² − C1²) / (C1 + C2)`，色相差用两个向量的叉积），只差一个浮点步长的两个色也读得出色差，不会各自舍入后减成 0。只有三个分量逐一相等才读 0，不同的色至少读出最小正数，所以色板里有完全相同的色时最近色一定是它；不加权的平均色差先除以最大的那个再平均；加权的只算 `share` 不为 0 的色，添几个 `share` 为 0 的色 `weightedDe00` 逐位不变，读数夹在有权重的色差的最小与最大之间（`pairs` 里的 `share` 是归一后的占比，小于最小正数的显示为 0，加权不受影响）；有不为 0 的色差（加权的还要它的 `share` 不为 0）就至少读出最小正数，不同的色板不会读成 0；超出双精度的色差封顶在 `Number.MAX_VALUE`。匹配是双向最近色，不强制一一对应。
+- 色差是 CIEDE2000（含旋转项与彩度修正），`rgb` 按 `core/verify/perceptual.mjs` 的 `srgbToLab` 换算（sRGB → 线性 → D65 XYZ → Lab）。公式在本文件里另写了一份不溢出的：常规范围与 `core/verify/perceptual.mjs` 的 `deltaE00` 对到 `1e-9`，任何有限 Lab 都读出有限非负数（那一版彩度上到 `1e44` 会出 `Infinity`）：`a`、`b` 贴近双精度上限时先一起乘 2 的负幂再算，彩度不溢出，`1.3e308` 与 `1.7e308` 两个彩度照样分得开；旋转项配方后用 `hypot` 合成，极小的色差不会平方后下溢。彩度差与小夹角的色相差从分量差算（`ΔC′ = (C2² − C1²) / (C1 + C2)`，色相差用两个向量的叉积），只差一个浮点步长的两个色也读得出色差，不会各自舍入后减成 0。只有三个分量逐一相等才读 0，不同的色至少读出最小正数，所以色板里有完全相同的色时最近色一定是它；不加权的平均色差先除以最大的那个再平均；加权的只算 `share` 不为 0 的色，添几个 `share` 为 0 的色 `weightedDe00` 逐位不变，读数夹在有权重的色差的最小与最大之间（`pairs` 里的 `share` 是归一后的占比，小于最小正数的显示为 0，加权不受影响）；有不为 0 的色差（加权的还要它的 `share` 不为 0）就至少读出最小正数，不同的色板不会读成 0；超出双精度的色差封顶在 `Number.MAX_VALUE`。匹配是双向最近色，不强制一一对应。
 - 顶层 `meanDe00`、`maxDe00`、`weightedDe00`（按 `share` 归一加权）与 `pairs` 是候选的每个主色到参考色板最近色；`reverse` 是参考到候选的同一组数。`value` 取两个方向平均色差里大的那个：多出色板外的主色、或缺了参考里的色，都会抬高它。
 
 ### `shapeIou(a, b, { roi?, threshold?, id?, background?, tol?, emptyValue? })`

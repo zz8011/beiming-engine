@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // 北冥仓库 · 像素比对：逐像素差、PSNR、SSIM、差异热图与接触印。纯 JS，不依赖 Python / npm。
 //
 //   compareImages(a, b) → { identical, pixels, differing, fracDiffer, fracAbove1, fracAbove2, maxDiff, psnr, ssim, ssimRGB }
@@ -11,6 +13,7 @@
 //   diffHeatmap(a, b, { gain })  差异热图：没差的像素是压暗的灰度底图，有差的按差值 × gain 从黄到红
 //   contactSheet(rows, { tileW })  接触印：每行 [参照, 当前, 热图] 三张缩到 tileW 宽
 //   downscale(img, w)    盒式滤波缩小到宽 w（等比）
+import { Buffer } from 'node:buffer';
 
 export function compareImages(a, b) {
   if (a.width !== b.width || a.height !== b.height) {

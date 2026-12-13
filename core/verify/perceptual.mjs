@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // 自动参考指标（计划书 7.3：只写进结果 JSON，不直接计分，供评审校准）。
 //
 //   seamDeltaE   相邻镜头接缝：切点前一帧与后一帧按 16×9 分块取平均色，逐块 ΔE00 的中位数

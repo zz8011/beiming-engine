@@ -14,7 +14,7 @@ import { defineCommand, runCli, isMain } from '../lib/cli.mjs';
 import { CliError, EXIT, codeFor, usage, log, setQuiet, bindCleanups, echoWarnings, parseSize, sha256File, displayPath } from './lib/cli.mjs';
 import { runWorker, materializeTemplate, noBrowserHint } from './lib/capture.mjs';
 import { decodePNG, encodePNG } from './lib/png.mjs';
-import { compareImages, diffHeatmap } from './lib/metrics.mjs';
+import { compareImages, diffHeatmap } from '../../core/verify/pixel.mjs';
 import { scanFiles, listFiles, defaultTargets, loadAllow } from './lib/scan.mjs';
 import { runId, headCommit, dirtyPixelPaths } from './lib/git.mjs';
 import { osKey, platformKey, deviceSlug } from './lib/platform.mjs';
