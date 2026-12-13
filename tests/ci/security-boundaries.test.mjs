@@ -1,6 +1,4 @@
-// 2B-3 安全边界守卫的正反变异单测（PR #136/#137 复发根因）。
-// 正例：真实主干 core/api/infer/gateway.mjs 与 core/api/workbench/app.mjs 必须零问题。
-// 反例：注入五类失步片段（lstat+readFile 分裂 / 缺 O_NOFOLLOW / 缺父目录软链检查 / filmId 分裂 / URL 分裂）全部精确报红。
+// 用仓库源码和变异样本验证审批文件读取、filmId 对账和 URL 鉴权守卫。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as acorn from 'acorn';

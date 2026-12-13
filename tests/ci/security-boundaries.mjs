@@ -1,9 +1,4 @@
-// 北冥 CI 静态守卫 · 2B-3「symlink-check-write-identity-split」的 AST 扫描器（PR #136/#137 复发根因）。
-// 不变量：
-//   规则 A（TOCTOU / Symlink）：安全边界文件读取（verifyApprovalFile）不得 lstat 后另行 readFile(path) 分裂，
-//     必须校验父目录非软链（lstat + isSymbolicLink）并走 O_NOFOLLOW 单句柄读取；
-//   规则 B（校验源与执行源同源绑定）：infer 不得把 opts.filmId 与 request.filmId 分裂；
-//     createAuthImageLoader 的跨源 URL 鉴权不得出现「校验 URL 与实际 fetch URL」分裂。
+// 通过 AST 检查审批文件的安全读取，以及 filmId 和 URL 的校验值与实际使用值是否一致。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
