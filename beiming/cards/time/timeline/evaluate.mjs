@@ -1,5 +1,5 @@
 // time.timeline：把一个时刻换成几种时间读数。纯函数，不留跨帧的状态。
-import { globalFrame, hold } from '../../../../core/kernel/time.mjs';
+import { globalFrame, hold } from '../../../kernel/eval/time.mjs';
 
 /**
  * inputs：用到 fps（"分子/分母"，帧每秒）和 shot.in（镜头起始帧，全片帧号）。
