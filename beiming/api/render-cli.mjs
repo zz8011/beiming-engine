@@ -8,8 +8,9 @@ import { resolveBeimingHome } from '../../core/foundation/config.mjs';
 import { createV4ControlPlane } from '../../core/api/server.mjs';
 import { createV4Runtime, filmBackends, loadV4Runtime } from './render-runtime.mjs';
 
-const CAPS_HELP = '用法：node beiming/api/render-cli.mjs capabilities [--view router|full] [--json]\n'
-  + '  和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象';
+const CAPS_HELP = '用法：beiming capabilities [--view router|full] [--json] [--data-dir <目录>]\n'
+  + '  和 beiming mcp connect 连上后 capabilities 工具返回的是同一份；--view 同工具的同名参数（默认 full），--json 只输出那一个 JSON 对象；\n'
+  + '  --data-dir 指定数据目录（已登记的插件从那里读；不给就用 BEIMING_HOME，再不然是家目录下的 .beiming）';
 
 /** 能力清单的人读版：后端可用状态、能做与不能做、动词。router 视图本来就是摘要，原样排版。 */
 export function formatCapabilities(caps) {
@@ -38,6 +39,8 @@ export async function runCapabilities(argv, { runtime = createV4Runtime(), out =
     if (a === '--help' || a === '-h') { out.write(`${CAPS_HELP}\n`); return 0; }
     if (a === '--json') json = true;
     else if (a === '--view' || a.startsWith('--view=')) view = a === '--view' ? argv[++i] : a.slice('--view='.length);
+    else if (a === '--data-dir') i++; // 启动时装载插件已经用过它，这里只是认得它
+    else if (a.startsWith('--data-dir=')) continue;
     else { err.write(`不认识的参数「${a}」\n${CAPS_HELP}\n`); return 2; }
   }
   if (view !== 'router' && view !== 'full') { err.write(`--view 只能是 router 或 full，收到「${view}」\n`); return 2; }
@@ -46,9 +49,9 @@ export async function runCapabilities(argv, { runtime = createV4Runtime(), out =
   return 0;
 }
 
-/** mcp connect 的 --data-dir 相对路径按使用者敲命令时所在的目录解析：beiming 在仓库根起这个进程，敲命令的目录放在 BEIMING_CWD。 */
+/** mcp connect 与 capabilities 的 --data-dir 相对路径按使用者敲命令时所在的目录解析：beiming 在仓库根起这个进程，敲命令的目录放在 BEIMING_CWD。 */
 function resolveDataDirArg(argv, cwd) {
-  if (argv[0] !== 'mcp') return argv;
+  if (argv[0] !== 'mcp' && argv[0] !== 'capabilities') return argv;
   return argv.map((arg, i) => {
     if (argv[i - 1] === '--data-dir') return path.resolve(cwd, arg);
     return arg.startsWith('--data-dir=') ? `--data-dir=${path.resolve(cwd, arg.slice('--data-dir='.length))}` : arg;

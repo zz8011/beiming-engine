@@ -18,6 +18,8 @@ const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const EXTRA_FILE = 'tools/pack-files.extra.json';
 const JS_RE = /\.(?:mjs|cjs|js)$/;
 const TEST_RE = /(?:[._-](?:test|spec))\.[^/]+$/;
+// 代码里常见的「按自己所在位置读一个文件」写法：new URL('./相对路径', import.meta.url)。指到文件的算进闭包（指到目录的仍靠名单）。
+const URL_REF_RE = /new URL\(\s*(['"`])(\.{1,2}\/[^'"`$\n]+)\1\s*,\s*import\.meta\.url\s*\)/g;
 
 /** 「随处可用」命令的入口：tools/cli.mjs 本身、每条命令的入口脚本、前置参数里指向仓内文件的脚本。 */
 export function anywhereRoots(root = DEFAULT_ROOT, entries = commandEntries()) {
@@ -52,7 +54,14 @@ export function computePackFiles({ root: given = DEFAULT_ROOT, roots = anywhereR
     if (!fs.existsSync(path.join(root, rel))) throw new CliError('contract.pack-entry-missing', `发行包入口不存在：${rel}`);
     files.add(rel);
     if (!JS_RE.test(rel)) continue;
-    const { specifiers, bypasses } = analyzeModuleAst(fs.readFileSync(path.join(root, rel), 'utf8'), rel);
+    const source = fs.readFileSync(path.join(root, rel), 'utf8');
+    for (const [, , ref] of source.matchAll(URL_REF_RE)) {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), ref));
+      if (target.startsWith('../')) continue;
+      const stat = fs.statSync(path.join(root, target), { throwIfNoEntry: false });
+      if (stat?.isFile()) queue.push(target);
+    }
+    const { specifiers, bypasses } = analyzeModuleAst(source, rel);
     const broken = bypasses.find((b) => b.kind === 'parse-error');
     if (broken) throw new CliError('contract.pack-parse-error', `${rel}:${broken.line} ${broken.message}`);
     for (const { specifier, line } of specifiers) {

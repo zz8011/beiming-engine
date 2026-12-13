@@ -35,7 +35,7 @@ beiming plugin remove solid-color                 # 去掉登记（不删插件�
 | `entry` | 是 | 入口文件，相对插件目录的路径，如 `backend.mjs`。不能是绝对路径，不能用 `..` 或符号链接指到插件目录外面 |
 | `executorDigest` | 是 | 摘要锁：入口文件内容的 sha256，写成 `sha256:<64 位小写十六进制>`，算法见下一节 |
 | `backendId` | 是 | 后端标识，镜头的 `backend` 填它。必须是 `ext.<名字>`（如 `ext.solid-color`）或 `beiming-<名字>`；不能和北冥自带的后端重名 |
-| `caps` | 否 | 能力描述（`caps/1.0`）：`renderMode`、`deviceClass`、`transport`、`formats` 等，给 agent 看这个后端能做什么。写了就会被校验，`caps.backendId` 不写或和 `backendId` 一样 |
+| `caps` | 否 | 能力描述（`caps/1.0`）：`renderMode`、`deviceClass`、`transport`、`formats` 等。写了就会被校验（这一版还不会出现在能力清单里，能力清单只列后端的名字和可用状态），`caps.backendId` 不写或和 `backendId` 一样 |
 
 ## 入口文件要导出什么
 

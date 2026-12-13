@@ -1434,7 +1434,7 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
 
 test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整套 CI；只有发版 job 有写权限，发包、推送、打标签、建 Release 都跳过演练', () => {
   const text = read('.github/workflows/release.yml'), jobs = jobsOf(text);
-  assert.deepEqual(Object.keys(jobs), ['ci', 'release']);
+  assert.deepEqual(Object.keys(jobs), ['guard', 'ci', 'release']);
   assert.doesNotMatch(text, /\n {2}push:|tags:|pull_request/, '只能手动触发');
   assert.match(text, /workflow_dispatch:/);
   assert.match(text, /options: \[prerelease, patch, minor, major, current\]/);
@@ -1445,6 +1445,21 @@ test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整�
   const writers = Object.entries(jobs).filter(([, v]) => /contents: write/.test(v)).map(([k]) => k);
   assert.deepEqual(writers, ['release']);
   assert.match(jobs.release, /needs: ci/);
+  // 选错分支在第一个 job 就失败，不等整套 CI
+  assert.match(jobs.guard, /"\$GITHUB_REF" != "refs\/heads\/main"[\s\S]*exit 2/);
+  assert.match(jobs.ci, /needs: guard/);
+  // 出片冒烟用和 ci.yml 同一个锁定的 FFmpeg（系统软件源的版本不到 D09 的要求）
+  const ci = read('.github/workflows/ci.yml');
+  for (const key of ['FFMPEG_URL', 'FFMPEG_SHA256']) {
+    const pick = (src) => src.match(new RegExp(`^ {2}${key}: (\\S+)$`, 'm'))?.[1];
+    assert.ok(pick(text), `release.yml 缺 ${key}`);
+    assert.equal(pick(text), pick(ci), `release.yml 的 ${key} 要和 ci.yml 一致`);
+  }
+  assert.doesNotMatch(jobs.release, /apt-get install[^\n]*\bffmpeg\b/, '不用系统软件源里的 ffmpeg');
+  // 推了发版提交、发包才失败后用 current 重跑：已切过的段不再切，没有改动不再提交；缺令牌在推送之前就停
+  assert.match(jobs.release, /if ! grep -qF "## \[\$version\]" CHANGELOG\.md; then node tests\/ci\/changelog\.mjs cut "\$version"; fi/);
+  assert.match(jobs.release, /if ! git diff --cached --quiet; then git commit -q -m "发布 v\$version"; fi/);
+  assert.ok(jobs.release.indexOf('缺令牌') > 0 && jobs.release.indexOf('缺令牌') < jobs.release.indexOf('git push origin HEAD:main'), '令牌要在推送之前确认');
   // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
   for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create']) {
     const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));

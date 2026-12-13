@@ -17,11 +17,14 @@ import { redactSecrets } from './logger.mjs';
  * 常驻进程的令牌与锁、八动词的影片、插件登记表 plugins.json 都在这里。
  */
 export function resolveBeimingHome(opts = {}) {
-  if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(opts.dataDir);
-  if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(opts.homeDir);
-  // 未显式注入 env 时继承进程环境（BEIMING_HOME 已在 ENV_SCHEMA 登记）。
+  // 未显式注入 env 时继承进程环境（BEIMING_HOME、BEIMING_CWD 已在 ENV_SCHEMA 登记）。
   const env = opts.env ?? { ...process.env };
-  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(env.BEIMING_HOME);
+  // 相对路径按使用者敲命令时所在的目录算：beiming 统一入口在仓库根（装包后是包的安装目录）起子进程，敲命令的目录放在 BEIMING_CWD；
+  // 不这样算，相对的 BEIMING_HOME 会落进仓库或包的安装目录。
+  const base = typeof env?.BEIMING_CWD === 'string' && env.BEIMING_CWD.trim() ? env.BEIMING_CWD : process.cwd();
+  if (typeof opts.dataDir === 'string' && opts.dataDir.trim()) return path.resolve(base, opts.dataDir);
+  if (typeof opts.homeDir === 'string' && opts.homeDir.trim()) return path.resolve(base, opts.homeDir);
+  if (typeof env?.BEIMING_HOME === 'string' && env.BEIMING_HOME.trim()) return path.resolve(base, env.BEIMING_HOME);
   return path.join(os.homedir(), '.beiming');
 }
 

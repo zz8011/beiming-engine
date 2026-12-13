@@ -108,7 +108,7 @@
 
 使用者只记 `beiming <子命令>`（`package.json` 的 `bin`，入口 `tools/cli.mjs`）。在仓库里用先 `npm link` 一次；不想链接就写 `node tools/cli.mjs <子命令>`。`beiming --help` 一屏列全；带「动作」的是组（如 `beiming audio sfx`），`beiming <组>` 列出这一组的动作。子命令只是转发：参数、`--help`、`--json` 与退出码都是目标入口自己的，子进程的退出码和信号原样带回。契约测试对每个子命令的入口照第 1–4 节逐个验证；这张表和 `tools/cli.mjs` 不一致时 `core.cli-registry` 检查报错。
 
-**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`mcp connect`、`mcp setup`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
+**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`mcp connect`、`mcp setup`、`plugin add|list|remove`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
 
 | 子命令 | 入口 | 属主 | 状态 |
 |---|---|---|---|

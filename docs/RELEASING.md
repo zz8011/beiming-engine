@@ -22,7 +22,7 @@
 
 只需要做一次：
 
-1. **npm 上的包名**：确认 `beiming-engine` 在 npm 上没被别人占（`npm view beiming-engine` 返回 404 才行）。被占了要先改 `package.json` 的 `name`，同时改本页和插件清单里的写法。
+1. **npm 上的包名**：确认 `beiming-engine` 在 npm 上没被别人占（`npm view beiming-engine` 返回 404 才行）。被占了要先改 `package.json` 的 `name`，同时改本页和插件清单里的写法。`package.json` 的 `repository` 写的是 `zz8011/beiming-engine`：发包时附的来源证明要求它和跑流水线的仓库一致，换仓库发要一起改。
 2. **npm 令牌**：用有发布权的 npm 账号建一个「Automation」类型的令牌（打开了两步验证也能在流水线里用），存进 GitHub 仓库的 Settings → Secrets and variables → Actions，名字叫 `NPM_TOKEN`。令牌只放在这里，不写进任何文件，不发到聊天里。
 3. **流水线权限**：Settings → Actions → General → Workflow permissions 允许读写（发版 job 要往 main 推发版提交、打标签、建 Release）。如果 main 开了分支保护，要允许 GitHub Actions 推送，否则「推发版提交到 main」这一步会被拒。
 4. **问题区开关**：Settings → General → Features 里把 Issues 打开，装了包的人遇到问题才有地方报。
@@ -31,7 +31,7 @@
 ## 3. 发一版要点哪几下
 
 1. 打开仓库的 Actions → 左边选 **release** → 右边 **Run workflow**。
-2. 分支选 **main**（选别的分支会直接失败）。
+2. 分支选 **main**（选别的分支在第一个检查就失败，不会跑后面的）。
 3. **升哪一档**：
    - `prerelease`：预发布号加一，例如 `1.0.0` → `1.0.1-alpha.0`，`1.0.1-alpha.0` → `1.0.1-alpha.1`（第一次发版用这个）；
    - `patch` / `minor` / `major`：补丁、次版本、主版本，例如从 `1.0.1-alpha.1` 选 `patch` 得到 `1.0.1`；
@@ -69,8 +69,8 @@ node tools/smoke-packed-packages.mjs --install
 先看是哪一步失败，失败之前的步骤都已经生效，之后的都没发生。
 
 - **演练失败**：什么都没对外发，按日志修好、合进 main 再演练。
-- **推发版提交之后、发包之前失败**：main 上多了一个「发布 vX」提交，但 npm 和标签都没动。修好问题后选 `current` 再跑一次即可（版本号已经升过了，不要再升一档）。
-- **发包之后、打标签之前失败**：npm 上已经有这个版本，再跑同一个版本 npm 会拒。在本机打标签并建 Release 补上：`git tag vX && git push origin vX`，再在 Releases 页按标签建 Release，正文用 `node tests/ci/changelog.mjs notes vX` 的输出。
+- **推发版提交之后、发包之前失败**：main 上多了一个「发布 vX」提交，但 npm 和标签都没动。修好问题后选 `current` 再跑一次即可（版本号已经升过了，不要再升一档；流水线看到更新日志里已有这一版、也没有新改动，就不再切段、不再提交，直接接着发包）。缺令牌不会走到这一步：推送之前会先确认 `NPM_TOKEN` 在。
+- **发包之后、打标签之前失败**：npm 上已经有这个版本，再跑同一个版本 npm 会拒。在本机打标签并建 Release 补上：`git tag vX && git push origin vX`，再在 Releases 页按标签建 Release，正文用 `node tests/ci/changelog.mjs notes vX --package package.json --footer docs/rights/RELEASE-FOOTER.md` 的输出；预发布版本（版本号里带 `-`）要勾上「Set as a pre-release」。
 - **发错了包**（内容不对、带了不该带的文件）：
   - 发布后 72 小时内且没人依赖时，可以 `npm unpublish beiming-engine@X`；被撤的版本号永远不能再用，下一版要换号。
   - 超过 72 小时或已有人在用：`npm deprecate beiming-engine@X "这个版本有问题，请用 Y"`，再发一个修好的新版本。

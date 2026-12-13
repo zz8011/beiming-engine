@@ -329,7 +329,8 @@ function frozenCopy(value) {
 export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null } = {}) {
   // 使用者装的插件（beiming plugin add）：装上的后端已在 backends 里，这里补上名字与状态；装不上的也列出原因。
   const pluginRows = Array.isArray(plugins) ? plugins.filter((p) => safeId(p?.backendId)) : [];
-  const pluginOf = new Map(pluginRows.map((p) => [p.backendId, p]));
+  // 两个插件报了同一个后端标识时只有先装上的那个可用：可用的排后面，由它决定这一行的名字
+  const pluginOf = new Map([...pluginRows.filter((p) => p.status !== 'available'), ...pluginRows.filter((p) => p.status === 'available')].map((p) => [p.backendId, p]));
   const registeredBackends = new Set([...collectRegisteredIds(backends)].map(canonicalBackendId).filter(Boolean));
   const registeredPacks = [...collectRegisteredIds(packs)].sort();
   const safeEnv = env && typeof env === 'object' ? env : {};

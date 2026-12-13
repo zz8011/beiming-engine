@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
 import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 
@@ -611,11 +611,27 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) 
   const webgpu = caps?.backends?.find((b) => b.id === 'beiming-webgpu');
   step('beiming capabilities --json 跑完', capsRun.status === 0 && Boolean(caps), { exitCode: capsRun.status, webgpuAvailable: webgpu?.available ?? null });
 
+  // 子命令表里标了装包可用的每一条都要起得来：从装出来的那份表里取名单，不在这里另抄一份
+  // （入口顶层读了一个没打进包的文件时，连 --help 都会崩；只验 doctor 和 capabilities 验不出来）
+  const { anywhereCommands } = await import(pathToFileURL(cli).href);
+  const helpFailed = anywhereCommands().map((name) => [name, beiming([...name.split(' '), '--help'])])
+    .filter(([, r]) => r.status !== 0).map(([name, r]) => ({ command: name, exitCode: r.status, stderr: String(r.stderr).trim().slice(-300) }));
+  step('装包可用的每条子命令 --help 都正常退出', anywhereCommands().length > 0 && helpFailed.length === 0, helpFailed);
+  const pluginList = beiming(['plugin', 'list', '--json']);
+  let listed = null;
+  try { listed = JSON.parse(pluginList.stdout); } catch { /* 下面判失败 */ }
+  step('beiming plugin list --json 跑完', pluginList.status === 0 && Array.isArray(listed?.data?.plugins), { exitCode: pluginList.status, stderr: pluginList.stderr.trim().slice(-300) });
+
   const refused = beiming(['new', 'a', 'smoke']);
   step('beiming new a smoke 被拒绝', refused.status === 3 && /仓库检出/.test(refused.stderr) && /beiming doctor/.test(refused.stderr), { exitCode: refused.status, stderr: refused.stderr.trim() });
   step('拒绝后包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), '');
 
-  const missing = [!webgpu?.available && `beiming-webgpu 不可用（${webgpu?.reason ?? webgpu?.status ?? '没有显卡或 Dawn'}）`, !hasTool('ffmpeg') && '没有 ffmpeg', !hasTool('ffprobe') && '没有 ffprobe'].filter(Boolean);
+  const doctorFailed = (id) => (report?.checks ?? []).find((c) => c.id === id && c.status === 'fail');
+  const gpuFailed = doctorFailed('offscreen.gpu');
+  const ffmpegFailed = doctorFailed('ffmpeg.version');
+  const missing = [!webgpu?.available && `beiming-webgpu 不可用（${webgpu?.reason ?? webgpu?.status ?? '没有显卡或 Dawn'}）`,
+    gpuFailed && `体检报没有可用的离屏 WebGPU 适配器（${gpuFailed.found ?? gpuFailed.fix ?? ''}）`,
+    ffmpegFailed && `体检报 ffmpeg 版本不合格（${ffmpegFailed.found ?? ''}）`, !hasTool('ffmpeg') && '没有 ffmpeg', !hasTool('ffprobe') && '没有 ffprobe'].filter(Boolean);
   const child = spawn(process.execPath, [cli, 'mcp', 'connect'], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });

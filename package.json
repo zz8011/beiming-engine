@@ -5,6 +5,10 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zz8011/beiming-engine.git"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -25,6 +29,7 @@
     "beiming/api/render-cli.mjs",
     "beiming/api/render-runtime.mjs",
     "beiming/kernel/cli.mjs",
+    "beiming/kernel/contracts/errors/errors.json",
     "beiming/kernel/contracts/meta/check.mjs",
     "beiming/kernel/contracts/meta/schema/meta.schema.json",
     "beiming/observe/query.mjs",

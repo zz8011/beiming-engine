@@ -4,6 +4,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteJson } from '../../core/foundation/atomic-fs.mjs';
+import { CANONICAL_BACKEND_IDS } from '../../core/backends/caps.mjs';
 import { assertLoadablePlugin, checkManifestBackend, validatePluginManifest } from '../../core/backends/plugin-manifest.mjs';
 import { CoreError, plainRecord } from '../../core/kernel/errors.mjs';
 import { importPluginEntry, readPluginEntry } from './plugin-load.mjs';
@@ -41,7 +42,16 @@ export async function readPluginsFile(home) {
   return doc;
 }
 
-const writePluginsFile = (home, plugins) => atomicWriteJson(pluginsFile(home), { format: PLUGINS_FORMAT, plugins }, { mkdir: true });
+// 数据目录可能是这条命令第一次建：建成只有本人能进的 0700（常驻进程也是这个权限），免得随后体检报目录权限不对
+async function writePluginsFile(home, plugins) {
+  await fs.mkdir(home, { recursive: true, mode: 0o700 });
+  await atomicWriteJson(pluginsFile(home), { format: PLUGINS_FORMAT, plugins });
+}
+
+/** 北冥自带后端的名字（不管这台机器上接没接通）插件都不能用：否则能冒充自带后端，把能力清单里那一行点亮。 */
+const reservedBackendId = (backendId) => (CANONICAL_BACKEND_IDS.includes(backendId)
+  ? `后端标识 ${backendId} 是北冥自带后端的名字，插件不能用；把清单的 backendId 改成别的 ext.<名字>（摘要锁不用变）`
+  : null);
 
 async function readManifest(dir) {
   let text;
@@ -64,6 +74,8 @@ export async function inspectPluginDir(dir) {
   const raw = await readManifest(real);
   assertLoadablePlugin(raw);
   const manifest = validatePluginManifest(raw);
+  const reserved = reservedBackendId(manifest.backendId);
+  if (reserved) throw error('INVALID_VALUE', reserved, '/backendId', manifest.backendId);
   const { digest } = await readPluginEntry(real, manifest.entry);
   if (digest !== manifest.executorDigest) {
     throw error('VERIFY_DIGEST_MISMATCH', `清单的摘要锁 executorDigest 写的是 ${manifest.executorDigest}，入口文件 ${manifest.entry} 现在是 ${digest}；确认入口文件是你要发的版本后，把 executorDigest 改成后者`, '/manifest/executorDigest', manifest.executorDigest, digest);
@@ -87,9 +99,11 @@ export async function removePlugin(home, id) {
   await writePluginsFile(home, plugins.filter((p) => p.id !== id));
 }
 
+// reason 会进能力清单（给 agent 看，不回传本机路径）：原因里出现的插件目录换成「<插件目录>」，目录本身只在 dir 字段里
 const row = (rec, manifest, status, reason = null) => ({
   id: rec.id, version: manifest?.version ?? null, kind: manifest?.kind ?? null, license: manifest?.license ?? null,
-  backendId: manifest?.backendId ?? null, dir: rec.dir, status, statusText: PLUGIN_STATUS[status], reason,
+  backendId: manifest?.backendId ?? null, dir: rec.dir, status, statusText: PLUGIN_STATUS[status],
+  reason: typeof reason === 'string' && rec.dir ? reason.split(rec.dir).join('<插件目录>') : reason,
 });
 
 /** 一个已登记插件现在的状态（不加载入口）；available 时带上冻结的清单。 */
@@ -136,7 +150,9 @@ export async function loadPlugins(home, { takenIds = [] } = {}) {
     if (!checked.manifest) { out.push(checked.row); continue; }
     const { manifest } = checked;
     try {
-      if (taken.has(manifest.backendId)) throw new Error(`后端标识 ${manifest.backendId} 已经被别的后端占用`);
+      const reserved = reservedBackendId(manifest.backendId);
+      if (reserved) throw new Error(reserved);
+      if (taken.has(manifest.backendId)) throw new Error(`后端标识 ${manifest.backendId} 已经被另一个插件占用`);
       const mod = await importPluginEntry(rec.dir, manifest.entry, rec.entryDigest);
       if (typeof mod.createRenderBackend !== 'function') throw new Error(`入口文件 ${manifest.entry} 没有导出 createRenderBackend 函数`);
       const backend = await mod.createRenderBackend({ manifest });

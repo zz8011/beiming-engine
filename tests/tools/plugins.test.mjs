@@ -165,3 +165,65 @@ test('清单种类写成 audio-provider 或隔离写成 subprocess：plugin add 
   assert.match(JSON.parse(wrong.stdout).error.message, new RegExp(base.executorDigest));
   assert.deepEqual(JSON.parse(beiming(home, ['plugin', 'list', '--json']).stdout).data.plugins, []);
 });
+
+test('插件用北冥自带后端的名字（哪怕这台机器没接通那个后端）：plugin add 拒收；手改登记表绕过去，启动时也不装，能力清单里那一行不会被点亮', async (t) => {
+  const home = await tempDir(t, 'beiming-plugin-reserved-');
+  const dir = await copyExample(t);
+  const manifestPath = path.join(dir, 'plugin.json');
+  const base = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  await fs.writeFile(manifestPath, JSON.stringify({ ...base, backendId: 'ext.blender' }));
+  const refused = beiming(home, ['plugin', 'add', dir, '--json']);
+  assert.notEqual(refused.status, 0);
+  assert.match(JSON.parse(refused.stdout).error.message, /ext\.blender 是北冥自带后端的名字/);
+  assert.deepEqual(JSON.parse(beiming(home, ['plugin', 'list', '--json']).stdout).data.plugins, []);
+
+  await fs.writeFile(path.join(home, 'plugins.json'), JSON.stringify({ format: 'beiming-plugins/1.0', plugins: [{ id: base.id, dir: await fs.realpath(dir), entryDigest: base.executorDigest }] }));
+  const { caps, stderr } = capabilities(home);
+  assert.equal(backendRow(caps, 'ext.blender').available, false, '没接通的自带后端不会被插件点亮');
+  assert.ok(!backendRow(caps, 'ext.blender').title.startsWith('插件'));
+  assert.deepEqual(caps.plugins.map((p) => p.status), ['load-failed']);
+  assert.match(stderr, /自带后端的名字/);
+});
+
+test('数据目录：第一次 plugin add 建出来的目录权限是 0700；相对的 BEIMING_HOME 和 capabilities --data-dir 都按敲命令的目录算；只看帮助不建目录', async (t) => {
+  const work = await tempDir(t, 'beiming-plugin-cwd-');
+  const added = beiming('rel-home', ['plugin', 'add', EXAMPLE], work);
+  assert.equal(added.status, 0, added.stderr);
+  const home = path.join(work, 'rel-home');
+  const stat = await fs.stat(home);
+  if (process.platform !== 'win32') assert.equal(stat.mode & 0o777, 0o700);
+  assert.ok((await fs.readFile(path.join(home, 'plugins.json'), 'utf8')).includes('solid-color'));
+
+  const elsewhere = await tempDir(t, 'beiming-plugin-elsewhere-');
+  const viaFlag = beiming(elsewhere, ['capabilities', '--json', '--data-dir', 'rel-home'], work);
+  assert.equal(viaFlag.status, 0, viaFlag.stderr);
+  assert.equal(backendRow(JSON.parse(viaFlag.stdout), 'ext.solid-color').available, true);
+  assert.equal(backendRow(capabilities(elsewhere).caps, 'ext.solid-color'), undefined);
+
+  for (const args of [['plugin', 'list', '--help'], ['plugin', 'add', '--help'], ['capabilities', '--help']]) {
+    const r = beiming('never-made', args, work);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  await assert.rejects(fs.stat(path.join(work, 'never-made')), { code: 'ENOENT' });
+});
+
+test('登记表或插件清单坏了：自带后端照常，能力清单列出原因且不带本机目录；plugin remove 不动插件目录里的文件', async (t) => {
+  const home = await tempDir(t, 'beiming-plugin-broken-');
+  const dir = await copyExample(t);
+  assert.equal(beiming(home, ['plugin', 'add', dir]).status, 0);
+  await fs.writeFile(path.join(dir, 'plugin.json'), '{ 不是 JSON');
+  const broken = capabilities(home).caps;
+  assert.equal(backendRow(broken, 'beiming-webgpu').builtin, true);
+  assert.deepEqual(broken.plugins.map((p) => p.status), ['invalid']);
+  assert.match(broken.plugins[0].reason, /<插件目录>/);
+  assert.ok(!JSON.stringify(broken).includes(await fs.realpath(dir)), '能力清单里不出现本机目录');
+
+  assert.equal(beiming(home, ['plugin', 'remove', 'solid-color']).status, 0);
+  assert.deepEqual((await fs.readdir(dir)).sort(), (await fs.readdir(EXAMPLE)).sort(), '插件目录里的文件原样在');
+
+  await fs.writeFile(path.join(home, 'plugins.json'), '{ 也不是 JSON');
+  const { caps, stderr } = capabilities(home);
+  assert.equal(backendRow(caps, 'beiming-webgpu').builtin, true);
+  assert.deepEqual(caps.plugins.map((p) => p.status), ['invalid']);
+  assert.match(stderr, /plugins\.json/);
+});

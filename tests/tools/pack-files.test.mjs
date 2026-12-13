@@ -38,6 +38,15 @@ test('闭包沿静态 import（含 JSON）走，名单补按路径读的文件�
   assert.deepEqual(undeclaredPackages({ devDependencies: { three: '1' } }, packages), ['three'], '只在开发依赖里的包装出来会缺');
 });
 
+test('按自身位置读的文件（new URL(相对路径, import.meta.url)）也进闭包；指到目录或不存在的不算', (t) => {
+  const { dir, write } = fixture(t);
+  write('lib/a.mjs', "import fs from 'node:fs';\nexport const a = fs.readFileSync(new URL('./table.json', import.meta.url), 'utf8');\nexport const d = new URL('../assets/', import.meta.url);\nexport const n = new URL('./nope.json', import.meta.url);\n");
+  write('lib/table.json', '{}\n');
+  spawnSync('git', ['add', '.'], { cwd: dir });
+  const { files } = computePackFiles({ root: dir, roots: ['bin/entry.mjs'], extra: [] });
+  assert.deepEqual(files, ['bin/entry.mjs', 'lib/a.mjs', 'lib/table.json']);
+});
+
 test('名单对不上任何文件、import 找不到文件都报错', (t) => {
   const { dir, write } = fixture(t);
   assert.throws(() => computePackFiles({ root: dir, roots: ['bin/entry.mjs'], extra: [{ path: 'nope/*', why: '测试' }] }), /对不上任何已跟踪文件/);
