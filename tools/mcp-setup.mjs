@@ -12,7 +12,6 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { atomicWriteFileSync } from '../core/foundation/atomic-fs.mjs';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli } from './lib/cli.mjs';
 
 export const SERVER = 'beiming';
@@ -108,7 +107,9 @@ export const command = defineCommand({
       }
       if (plan.changed) {
         fs.mkdirSync(path.dirname(plan.file), { recursive: true });
-        atomicWriteFileSync(plan.file, plan.after); // 先写临时文件再改名：中途被打断不会留下半个配置
+        // 先写临时文件再改名：中途被打断不会留下半个配置
+        const tmp = `${plan.file}.${process.pid}.tmp`;
+        try { fs.writeFileSync(tmp, plan.after, { flag: 'wx' }); fs.renameSync(tmp, plan.file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
       }
       ctx.out(plan.changed ? `已写入 ${plan.file}。重开 Cursor 或在设置的 MCP 页刷新后生效。` : `${plan.file} 里已经是 beiming mcp connect，没有改动。`);
       return { data: { ...data, applied: plan.changed }, outputs: plan.changed ? [{ path: plan.file, kind: 'config' }] : [] };
