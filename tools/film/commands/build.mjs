@@ -282,7 +282,7 @@ export function summarize(ctx, body) {
   if (body.filmEffective) lines.push(`  生效描述   ${body.filmEffective.path}（${body.filmEffective.changes.join('；')}）`);
   if (ctx.kind === 'animatic') lines.push(`下一步：把 animatic.mp4 与 contact.jpg 给用户看；用户认可后 beiming film review approve animatic ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`);
   else if (ctx.sizeWork) lines.push(`下一步：这是改画幅的工作版，不能交付。要交付按档位出：beiming film build ${ctx.film.relDir} --profile <档位>`);
-  else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（要求 look / animatic 闸已通过）`);
+  else if (!ctx.final) lines.push(`下一步：这是工作版。终渲：beiming film build ${ctx.film.relDir} --final（默认直接终渲并跑机器质检；要逐步请人审片，加 --delivery-mode review）`);
   else lines.push(`下一步：成片给用户看；用户认可后 beiming film review approve final ${ctx.film.relDir} --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"，之后才能称「已交付」`);
   if (ctx.warnings.length) lines.push(`警告 ${ctx.warnings.length} 条（--json 看全部）：${ctx.warnings.slice(0, 3).map(w => w.message).join('；')}${ctx.warnings.length > 3 ? ' …' : ''}`);
   return lines.join('\n');
