@@ -421,9 +421,17 @@ test('负对照（isolated 快照运行时：等长 1 字节篡改必须被 sha2
   fs.writeFileSync(path.join(film, 'build.sh'), 'LIB=/x\necho ok\n');
   const dry = () => runNode(C_RUNTIME, ['build', film, '--out', rt, '--dry-run', '--json']);
 
-  // 未篡改原件必须通过，证明下面的失败只可能来自篡改
-  const base = dry();
-  assert.equal(base.status, 0, base.stderr + base.stdout);
+  // 未篡改原件必须过完整复核：进程内复核通过；CLI 要么 dry-run 退出 0，要么（CI 机无 ffmpeg）只在复核之后的 ffmpeg 探测处以退出 3 停下，绝不是退出 4。
+  // 以此证明下面的 exit 4 只可能来自篡改
+  const passesVerification = () => {
+    assert.equal(verifyLemoRuntimeDir(rt, lemo).commit, lemo.commit);
+    const r = dry();
+    if (r.status !== 0) {
+      assert.equal(r.status, 3, r.stderr + r.stdout);
+      assert.match(parseEnv(r).error.message, /找不到 ffmpeg/);
+    }
+  };
+  passesVerification();
 
   const targetFile = path.join(rt, 'core', 'render', 'page.mjs');
   const origBytes = fs.readFileSync(targetFile);
@@ -441,7 +449,7 @@ test('负对照（isolated 快照运行时：等长 1 字节篡改必须被 sha2
 
   // 还原后恢复通过，确认夹具未被污染
   fs.writeFileSync(targetFile, origBytes);
-  assert.equal(dry().status, 0);
+  passesVerification();
 });
 
 test('负对照（build 执行前全量复核锁文件 + 拒绝运行时夹带外部或实体 node_modules）', () => {
