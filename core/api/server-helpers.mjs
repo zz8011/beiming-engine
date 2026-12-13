@@ -243,11 +243,10 @@ export async function loadJob(dataDir, jobId) {
  * shortcut: 每次把 jobs/ 下的文件全读一遍，作业上千时改成按影片建索引。
  */
 export async function latestSucceededJob(dataDir, memoryJobs, filmId, action) {
-  let all = [...memoryJobs.values()];
-  if (dataDir) {
-    const names = await fs.readdir(jobsDir(dataDir)).catch(ifMissing([]));
-    all = (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => loadJob(dataDir, n.slice(0, -5))))).filter(Boolean);
-  }
+  const names = dataDir ? await fs.readdir(jobsDir(dataDir)).catch(ifMissing([])) : [];
+  const onDisk = (await Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => loadJob(dataDir, n.slice(0, -5))))).filter(Boolean);
+  // 同一份作业内存里的更新：刚成功、落盘还没写完时以内存为准。
+  const all = [...new Map([...onDisk, ...memoryJobs.values()].map((job) => [job.id, job])).values()];
   return all.filter((j) => j.filmId === filmId && j.action === action && j.status === 'succeeded')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1) ?? null;
 }

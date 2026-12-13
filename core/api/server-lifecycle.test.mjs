@@ -166,6 +166,18 @@ test('作业落盘：重启后查得到；落盘时还在跑的读回来算失�
   assert.equal((await later.inspectFilm('f')).render.jobId, run.jobId);
 });
 
+test('wait=0 出片刚成功、落盘还没写完时，指标已经查得到这次成片', async (t) => {
+  const dataDir = await directory(t);
+  const rename = fs.rename.bind(fs);
+  t.mock.method(fs, 'rename', async (...args) => { await sleep(40); return rename(...args); });
+  const plane = createV4ControlPlane({ backends, dataDir, runHandler: () => ({ frames: 2 }) });
+  await plane.compileOpen({ id: 'f', spec });
+  const { jobId } = await plane.runAction('f', { action: 'render', wait: 0 });
+  while ((await plane.getJob(jobId)).job.status === 'running') await nextTurn();
+  assert.equal((await plane.inspectFilm('f')).render?.jobId, jobId);
+  await sleep(120); // 等排着队的落盘写完，再让临时目录被清掉
+});
+
 test('同一份作业连着落盘两次：先发的写得慢，也盖不掉后发的状态', async (t) => {
   const dataDir = await directory(t);
   const rename = fs.rename.bind(fs);
