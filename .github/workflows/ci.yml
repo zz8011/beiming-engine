@@ -11,7 +11,7 @@
 #                  时只跑受影响的分片（core/* 结合 --tia 静态文件级依赖图精准收窄），且零直达/传递影响金标准 pixelPaths / 冒烟 smokePaths 时跳过 render (golden) / render (smoke)；其余路径（根配置、工作流、共享脚本、未知目录、engine/……）、
 #                  空变更、读不到目标树一律全量（fail-closed）。仓库变量 CI_FULL_ONLY 设为字符串 "true" 时一律全量（同时关闭分流与 Draft 延后，不用回滚代码）。
 #                  另给出运行器路由 use_isolated_render（false / true / hybrid）/ use_isolated_unit（兼容保留，unit-matrix 已固定使用免费零排队的托管 ubuntu-24.04）/ windows_runs_on / light_runs_on（默认关闭，render 留在托管 ubuntu-24.04，
-#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（仅最重 4 路 golden/smoke/tests-audio-a/tests-beiming-a 走自托管、其余 8 路含 tests-rest-a/b 走免费托管 ubuntu-24.04），
+#                  windows-paths-matrix 留在托管 ["windows-2025"]，五个纯轻量汇总门留在托管 ["ubuntu-24.04"]）：仓库变量 ENABLE_ISOLATED_CI_RUNNERS 设为 "true"（12 路 render 全自托管）或 "hybrid"（全量时 5 路 golden/smoke/tests-audio-a/tests-beiming-a/b 走自托管、其余 7 路含 tests-rest-a/b 走免费托管 ubuntu-24.04），
 #                  ENABLE_ISOLATED_WIN_CI_RUNNERS 设为 "true"，以及 ENABLE_LIGHT_CI_RUNNER 设为 "true" 时，
 #                  仅直接触发（inputs.from_call 为空）且来源可信时分别路由到隔离自托管运行器 [self-hosted, linux, x64, ci-isolated-cpu]、
 #                  [self-hosted, windows, x64, ci-isolated-win] 与独立轻量自托管运行器 [self-hosted, linux, x64, ci-light-cpu]（仅限五个纯轻量非渲染汇总门 unit/smoke-render/env-smoke/windows-paths/rust-gate，绝不接管 render/windows-paths-matrix/Playwright/FFmpeg 重型作业）：同仓维护者 PR（head 与本仓完全同名、作者是 User 且关联为
@@ -21,7 +21,7 @@
 #                  仓库 Actions 设置启用 Require approval for all outside collaborators；维护者审批外部 PR 前核验 .github/workflows/ 未改；
 #                  自托管容器一次性即焚（--ephemeral）、非特权只读、零凭据，并在宿主机级做网络隔离。
 #   unit-matrix    固定托管 ubuntu-24.04，Node 22、Python 3.12，不装浏览器与 FFmpeg，五片并行（matrix.part，检查名 unit-shard (tests-*)）：
-#                  tests-beiming（--only beiming,audio --kind node，合并原 tests-audio 的 Node 音频单测；38 个 Python 3.12 音频文件由 render 与 windows-paths 双平台 100% 覆盖）、
+#                  tests-beiming（--only beiming,audio --kind node，合并原 tests-audio 的 Node 音频单测；Python 3.12 音频文件由 render 与 windows-paths 双平台 100% 覆盖）、
 #                  tests-media（--only env,beiming-bench,film）、tests-ci（--only ci）、
 #                  tests-rest-a（--only engine,beiming-api,offscreen，浅克隆 fetch-depth: 1）、
 #                  tests-rest-b（--skip 前四片的并集，保留 fetch-depth: 0，新增的域自动落进此片，不会漏）；
@@ -29,7 +29,7 @@
 #                  需要浏览器 / FFmpeg 的测试在这里自己跳过，到 render (tests-*) 里跑。矩阵取自 filter.outputs.plan（直接 PR 可只跑其中的分片）。
 #   unit           汇总 unit-matrix 各片：都通过才绿，任一片失败、超时或被取消都失败；检查名沿用拆分前的 unit (Node 22)，分支保护只需要选它。
 #                  始终运行：文档类 PR 也跑这一项（plan 为全量）。
-#   unit-node24    Node 24、Python 3.12，轻量作业（不装浏览器、FFmpeg 与字体）：只跑不依赖浏览器与 FFmpeg 的纯单测域
+#   unit-node24    Node 24、Python 3.12，a/b 两路轻量作业（不装浏览器、FFmpeg 与字体）：只跑不依赖浏览器与 FFmpeg 的纯单测域
 #                  （agent-layer、assets、ci、cli、dcc、governance、lab、pathtrace、routes），避免在重型渲染容器里重复安装浏览器与 FFmpeg；
 #                  与 render (tests-*) 各片合起来不重不漏覆盖 Node 24 全部测试域（由 tests/ci/workflows.test.mjs 程序化扫描守卫）。
 #   rust           Rust 光追内核的强阻断：beiming/sources/core/path 下 cargo check --all-targets 与 cargo test --lib，
@@ -51,8 +51,8 @@
 #                  分支保护只需要选它，不会漏掉任何一路。
 #   env-smoke      Linux、macOS、Windows 三平台：按锁文件一键装环境（tools/env/setup.mjs）并跑环境自检（tools/env/doctor.mjs）。
 #   windows-paths-matrix  Windows Server 2025 + PowerShell、去掉 Git Bash，各路并行（matrix.part）：由 filter.outputs.run_windows 门控，
-#                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 耗时降序分九路（tests-rest-a 独立承接 ci 域且浅克隆/免字体、tests-rest-b 保留 --skip 兜底与 fetch-depth: 0、tests-audio-py-a/b 二分 38 个 audio:python 文件、tests-api-prod 承接 beiming-api/production/qa/governance/native/lab/assets/pathtrace/routes 与 audio:node、tests-core-media 承接 engine/film/render/env/cli/c-style/comp/style/site、tests-offscreen 显式 needs_python: false 跳过 pip/字体），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
-#                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况十路全跑。
+#                  运行器由 filter.outputs.windows_runs_on 决定（默认 ["windows-2025"]）；测试按 LPT 分 13 路（tests-rest-a/b 分 ci，tests-beiming-a/b 分 beiming，tests-core-media-a/b 按域划分，tests-audio-py-a/b/c 三分音频 Python，tests-other 保留 --skip 兜底与完整历史），core 一路只跑检查与路径编码（目录联接、中文与空格路径、GBK 管道）；
+#                  矩阵取自 filter.outputs.plan，直接 PR 至少跑 core 与命中改动域的测试片，其余情况十四路全跑。
 #   windows-paths  汇总 windows-paths-matrix 各路：都通过才绿，按路径过滤跳过时清晰打印原因并退出 0；检查名沿用拆分前，分支保护只需要选它。
 #   blender        独立检查（不进五个汇总门，不按路径分流，每个 PR 与推 main 都跑；release.yml 经 workflow_call 复用时不跑），固定托管 ubuntu-24.04：tools/env/fetch-blender.mjs 取 spec.json 锁定的官方
 #                  Blender linux-x64 包（核对包与主程序两个 SHA-256，解包结果按包哈希缓存）→ BEIMING_BLENDER → doctor 的 blender.runtime 必须 pass →
@@ -242,7 +242,7 @@ jobs:
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
           elif [ "$use" = hybrid ]; then
-            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余 8 路与 unit-shard → GitHub 托管 ubuntu-24.04）"
+            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a 及全量时的 tests-beiming-b → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24.04）"
           else
             echo "render → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）；unit-shard 固定托管 ubuntu-24.04"
           fi
@@ -586,7 +586,11 @@ jobs:
           fi
 
   unit-node24:
-    name: unit-node24
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.filter.outputs.plan || '{}').unit24 }}
     needs: filter
     if: needs.filter.outputs.docs_or_site_only != 'true'
     runs-on: ubuntu-24.04
@@ -663,13 +667,13 @@ jobs:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
         run: >-
           node tools/run-tests.mjs --parallel --timeout 900 --require python
-          --only agent-layer,assets,beiming-bench,chaos,ci,cli,dcc,evals,governance,invariants,lab,packages,pathtrace,routes
-          --report out/ci/unit-node24.json
+          ${{ matrix.tests_args }}
+          --report out/ci/${{ matrix.part }}.json
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unit-node24
+          name: ${{ matrix.part }}
           path: out/ci/
           if-no-files-found: ignore
           retention-days: 14
@@ -797,7 +801,7 @@ jobs:
     name: render (${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_render == 'true' && needs.filter.outputs.is_draft != 'true'
-    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 12 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（4 路重型走自托管，其余 8 路含 tests-rest-a/b 走免费托管）
+    # 默认 GitHub 托管 ubuntu-24.04；filter 判定可路由时：true 全部 12 路走隔离自托管容器，hybrid 按每分片 matrix.runs_on 混合并发路由（全量 5 路重型走自托管，其余 7 路含 tests-rest-a/b 走免费托管）
     runs-on: ${{ needs.filter.outputs.use_isolated_render == 'true' && fromJSON('["self-hosted","linux","x64","ci-isolated-cpu"]') || (needs.filter.outputs.use_isolated_render == 'hybrid' && matrix.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
@@ -1148,7 +1152,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # 汇总：unit-node24 与 render 各路的检查名分别是 unit-node24 与 render (*)，这里收成沿用旧名的 smoke-render
+  # 汇总：unit-node24 与 render 各路的检查名分别是 unit-node24-a/b 与 render (*)，这里收成沿用旧名的 smoke-render
   smoke-render:
     name: smoke-render
     needs: [filter, unit-node24, render]
@@ -1197,7 +1201,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GATE_PREFIX: render
           EXPECTED_LEGS: |
-            unit-node24
+            ${{ fromJSON(needs.filter.outputs.plan || '{}').unit24_gate }}
             ${{ fromJSON(needs.filter.outputs.plan || '{}').render_gate }}
         run: |
           set -euo pipefail
@@ -1213,7 +1217,7 @@ jobs:
           test "$UNIT_NODE24_RESULT" = success
           if [ "$RUN_RENDER" = false ] && [ "$RENDER_RESULT" = skipped ]; then
             echo "纯 Node 非渲染后端 PR（run_render=false），已跳过 12 路 render 矩阵，保留 unit-node24 并继续逐路核对"
-            export EXPECTED_LEGS="unit-node24"
+            export EXPECTED_LEGS="$(printf '%s\n' "$EXPECTED_LEGS" | grep '^unit-node24-')"
           elif [ "${IS_DRAFT:-false}" = true ] && [ "$RUN_RENDER" = true ] && [ "$RENDER_RESULT" = skipped ]; then
             echo "::error::Draft PR 快检模式已延后 render 矩阵（不占用自托管槽位、严禁伪造绿灯）；标记为 Ready for review 后将自动触发完整门禁"
             exit 1
@@ -1410,7 +1414,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false   # 一路红了其他路照样跑完
-      # 九路（core + 八路测试，按 LPT 耗时降序置顶）由 filter.outputs.plan 给出；配平与分片表见 tests/ci/shards.mjs。
+      # 十四路（core + 十三路测试）由 filter.outputs.plan 给出；配平与分片表见 tests/ci/shards.mjs。
       # 计划是对象数组，必须挂在 include 下：strategy.matrix 本身只能是键值映射，直接赋数组会在展开时报错
       matrix:
         include: ${{ fromJSON(needs.filter.outputs.plan || '{}').windows }}
@@ -1428,11 +1432,11 @@ jobs:
             Write-Output "::warning::Defender exclusion skipped: $_"
           }
       # 按 Windows 开发机的默认设置检出（runner 的 core.autocrlf=true），用来核对 .gitattributes 是否让文本保持 LF；
-      # core 与 tests-rest-b 需完整历史（check-all / work-plan / golden CLI），其余测试分片（含 tests-rest-a）仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
+      # core 与 tests-other 需完整历史（check-all / work-plan / golden CLI），其余测试分片（含 tests-rest-a）仅需浅克隆（注意 GHA 表达式里 0 为 falsy，须写 != ... && 1 || 0）
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-          fetch-depth: ${{ matrix.part != 'core' && matrix.part != 'tests-rest-b' && 1 || 0 }}
+          fetch-depth: ${{ matrix.part != 'core' && matrix.part != 'tests-other' && 1 || 0 }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1462,13 +1466,13 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 缓存字体
-        if: runner.environment != 'self-hosted' && (matrix.part == 'core' || matrix.part == 'tests-core-media' || matrix.part == 'tests-rest-b')
+        if: runner.environment != 'self-hosted' && (matrix.part == 'core' || startsWith(matrix.part, 'tests-core-media-') || matrix.part == 'tests-other')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/fonts
           key: fonts-win-${{ hashFiles('fonts/fonts.lock.json') }}
       - name: 生成离线演示的字体子集并核对哈希
-        if: matrix.part == 'core' || matrix.part == 'tests-core-media' || matrix.part == 'tests-rest-b'
+        if: matrix.part == 'core' || startsWith(matrix.part, 'tests-core-media-') || matrix.part == 'tests-other'
         env:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}
         run: |
@@ -1485,13 +1489,13 @@ jobs:
           if ($sh) { Write-Output "::warning title=sh 仍在 PATH 里::$($sh.Source)" } else { Write-Output 'sh 不在 PATH 里（与只有 PowerShell 的工作站一致）' }
       # 与 env-smoke (windows-2025) 共用同一份 sha256 键控的 FFmpeg 缓存：命中跳过下载，缺 ffprobe 清目录重下
       - name: 缓存 FFmpeg（Windows）
-        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-audio-py-a' || matrix.part == 'tests-audio-py-b')
+        if: runner.environment != 'self-hosted' && (matrix.shard_domain == 'audio')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/AppData/Local/beiming-ffmpeg
           key: ffmpeg-win64-${{ env.FFMPEG_WIN_SHA256 }}
       - name: 为真实音频回归安装锁定的 FFmpeg
-        if: matrix.part == 'tests-audio-py-a' || matrix.part == 'tests-audio-py-b'
+        if: matrix.shard_domain == 'audio'
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -1598,18 +1602,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ver | Select-Object -First 1
       # PowerShell 调 npm.ps1 时会吞掉单独的 --，参数传不到脚本里，所以直接用 node 调入口（与 npm test / npm run check 等价）
-      - name: 测试（= npm test 的这一路，分片见 tests/ci/shards.mjs；core 一路不跑测试，带 shard 的音频 Python 分片走分片执行器）
+      - name: 测试（= npm test 的这一路，分片见 tests/ci/shards.mjs；core 一路不跑测试，带 shard 的分片走分片执行器）
         if: matrix.part != 'core' && !matrix.shard
         env:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}
         run: node tools/run-tests.mjs --parallel ${{ matrix.tests_args }} --report out/ci/windows-unit-${{ matrix.part }}.json
-      - name: 测试（audio Python 域内二分分片，分片见 tests/ci/shards.mjs）
+      - name: 测试（audio Python、ci 与 beiming 域内分片，分片见 tests/ci/shards.mjs）
         if: matrix.shard
         env:
           BEIMING_PY: ${{ steps.py.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
           SHARD_DOMAIN: ${{ matrix.shard_domain }}
-        run: node tests/ci/shard-tests.mjs --domain "$env:SHARD_DOMAIN" --kind python --part "$env:SHARD" --parallel --report out/ci/windows-unit-${{ matrix.part }}.json
+        run: node tests/ci/shard-tests.mjs --windows --domain "$env:SHARD_DOMAIN" --part "$env:SHARD" --parallel --report out/ci/windows-unit-${{ matrix.part }}.json
       # 检查与路径编码挪到单独的 core 一路：直接 PR 按改动只跑命中的测试片时，这两项仍然必跑
       - name: 检查（= npm run check，不依赖 sh）
         if: always() && matrix.part == 'core'
