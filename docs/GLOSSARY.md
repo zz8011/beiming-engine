@@ -19,7 +19,7 @@
 | Lemo / lemo-opuscar | 第三方风格库（LemoLab，MIT），快照在 `cases/vendor/lemo-opuscar`，固定提交 `bebbbe1`；66 种风格 | 限定 | [THIRD-PARTY.md](../THIRD-PARTY.md) |
 | SY / sy-style-100 | 第三方风格库（肖雄 XIAOXIONG，MIT），快照在 `cases/vendor/sy-style-100`，固定提交 `e41dee3`；20 种风格 | 限定 | [THIRD-PARTY.md](../THIRD-PARTY.md) |
 | RAEA / `beiming-raea` | B 路线原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向（D21）；早期文档中的 `RAEA` 指代其历史外部运行时阶段 | 限定 | [D21](DECISIONS.md#D21) |
-| 上游项目名（内部目录沿用） | `packages/raea/`、`examples/raea/`、`docs/raea/`、`RAEA_BIN` 这类保留兼容名的内部目录和变量（旧文档里的旧称已停用） | 内部 | [AGENTS.md「命名」](../AGENTS.md#命名) |
+| 上游项目名（内部目录沿用） | `packages/raea/`、`examples/raea/`、`docs/raea/`、`RAEA_BIN` 这类保留兼容名的内部目录和变量（旧文档里的旧称已停用） | 内部 | [agent 参考「命名」](AGENT_REFERENCE.md#9-命名) |
 | `0.1.0-checkout` / `sourceTree`（历史曾用 `v0.1.4`） | `engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `packages/raea` 的 40 位 git 树哈希（`sourceTree`）与版本 `0.1.0-checkout`；历史实验记录里的 `v0.1.4` / `canary.2` 仅指早期外部发行包 | 内部 | [THIRD-PARTY.md 第 7 节](../THIRD-PARTY.md#7-fsl-使用边界b-路线--北冥原生--bne) |
 | FSL-1.1-ALv2 | Functional Source License 1.1：每个版本发布满两年后转为 Apache-2.0，在此之前排除「竞争性使用」 | 限定 | [fsl-boundary.md](rights/fsl-boundary.md) |
 | RTX 工作站、shared5090 | 执行环境，不是路线名或产品名；shared5090 是共享 RTX 5090 工作站的执行目标名称，不是仓库自带的调度服务 | 内部 | [RTX工作站.md](RTX工作站.md)、[validation-and-rtx.md](routes/validation-and-rtx.md) |
@@ -76,7 +76,7 @@
 
 | 词 | 是什么 | 对外 | 出处 |
 |---|---|---|---|
-| 集成负责人 | 统一改根文档、注册文件与工程计划状态的角色；单代理会话默认兼任 | 内部 | [AGENTS.md](../AGENTS.md#多代理与集成负责人) |
+| 集成负责人 | 统一改根文档、注册文件与工程计划状态的角色；单代理会话默认兼任 | 内部 | [agent 参考](AGENT_REFERENCE.md#5-多代理与集成负责人) |
 | T / H 编号 | 引擎工程待办里的任务编号：T 是早先拆出的工程任务，H 是工业级加固的工作包；做作品不用它们 | 内部 | [work-breakdown.md](routes/work-breakdown.md) |
 | D01–D13 | 基线十三项决定（四条路线、命名、交付档位、创作闸门、运行时版本、存储、AI 标识、离屏出片与物理光追等；D03 已废止） | 内部 | [决定记录](DECISIONS.md#D01) |
 | D14 | 核心帧源的源码边界：路径追踪内核从 ThreeRT 固定提交分叉后的源码放在 `beiming/sources/core/path/`，进 git | 内部 | [决定记录 D14](DECISIONS.md#D14) |

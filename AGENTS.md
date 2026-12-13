@@ -1,59 +1,36 @@
 # 北冥仓库：给 agent 的入口
 
-> 本文件只保留高频硬红线与目录地图。低频长说明见 [docs/AGENT_REFERENCE.md](docs/AGENT_REFERENCE.md)；重构规范见 [docs/specs/2026-12-06-core-refactor-spec.md](docs/specs/2026-12-06-core-refactor-spec.md)。
+> 这里只有红线、目录表和去哪看；细节在 [docs/AGENT_REFERENCE.md](docs/AGENT_REFERENCE.md)。
 
 ## 指令优先级
 
-冲突时从上往下取：**用户当前明确要求** > **根目录 AGENTS.md**（含[决定记录 D01–D23](docs/DECISIONS.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > **其他文档**与仓库 skill。全局 skill/插件优先级低于本仓库路线与 skill；根目录 `CLAUDE.md` 只是一行 `@AGENTS.md`。
+冲突时从上往下取：**用户当前明确要求** > **本文件**（含[决定记录 D01–D23](docs/DECISIONS.md)）> **所选路线手册** `routes/<a-webgl|b-native|c-style|d-pathtrace>/README.md` > 其他文档与仓库 skill。全局 skill 和插件排在本仓库的路线与 skill 之后。
 
-## 目录地图（exp/arch-refactor）
+## 哪个目录管什么
 
-```
-core/foundation/   # 0 依赖：fs、log、config、proc、sqlite
-core/kernel/       # 纯函数：schema、film-ir、time、rng、spi
-core/backends/     # webgpu / blender / page / pathtrace
-core/comp/         # LUT、叠加、FFmpeg 流式封装
-core/jobs/         # JobStore、LocalExecutor
-core/api/          # SDK / CLI / MCP 同构 5 动词
-packages/audio/    # 音频管线
-packages/raea/     # B 路线仓内原生运行时源码（D21，仓外构建、不入库产物）
-beiming/           # 旧入口薄 re-export，只改兼容适配器
-films/<名字>/      # 作品目录（唯一可写产物区）
-```
+| 目录 | 管什么 |
+|---|---|
+| `core/` | 新内核：`foundation` 基础工具、`kernel` 纯函数、`backends` 渲染后端、`comp` 合成、`jobs` 作业、`api` 给 agent 的八个工具 |
+| `engine/`、`tools/`、`routes/` | 四条路线的出片链、命令行工具、路线手册与模版 |
+| `beiming/` | 旧入口，只改兼容适配 |
+| `packages/` | `audio` 声音、`forma` 建模、`raea` B 路线运行时源码 |
+| `skills/` | 公开技能 |
+| `films/<名字>/` | 作品，唯一可写的产物区 |
 
-## 高频硬红线
+## 怎么跑
 
-- **只读禁区**：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`（仅架构决定如 D21 同步许可署名时随决定更新）、`.claude/`、`.githooks/`。
-- **写入范围**：作品只写 `films/<名字>/`，产物只在 `films/<名字>/out/`、不提交。
-- **B 路线运行时与 FSL 边界（D21）**：原生运行时源码位于仓内 `packages/raea/`（`beiming-raea`），经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向，编译产物与 `target/` 永不入库；`engine/native/runtime.lock.json` 锁定 `sourceTree` 哈希，预检不匹配时退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`（见 [D21](docs/DECISIONS.md#D21) 与 [docs/rights/fsl-boundary.md](docs/rights/fsl-boundary.md)）。
-- **机器约束**：`.claude/settings.json` 与 `.claude/hooks/guard.mjs` 在工具调用前拦截；`.githooks/pre-commit` 提交前兜底。照拒绝理由改做法，不绕过。
-- **暂存按文件名**：不用 `git add -A` / `git add .`；推送/发布/删 Release/改写历史先问用户。
-- **提交前**：`npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库。
+- 开工先跑 `beiming doctor`（本机缺什么）和 `beiming capabilities`（能做什么、不能做什么）。没有 `npm link` 时把 `beiming` 写成 `node tools/cli.mjs`。
+- 做片：读 [routes/README.md](routes/README.md) 选路线，`beiming new <a|b|c|d> <名字> --title <片名>`，再 `beiming film build films/<名字>`（终渲加 `--final`）。机器 QA 门退出码 0 才写「代理检查通过」；交付以 `beiming film status films/<名字>` 显示 `accepted` 为准。
+- 给 agent 的 MCP 入口只有 `beiming mcp connect`（八个工具，见 [beiming/api/RENDER.md](beiming/api/RENDER.md)）；建模的工具在 `packages/forma/`。
+- 全部命令见 [docs/CLI.md](docs/CLI.md)，写插件见 [docs/PLUGINS.md](docs/PLUGINS.md)。
 
-## 5 动词与统一 MCP
+## 红线
 
-- **核心 5 动词**：同构入口 `compile`、`preview`、`render`、`inspect`、`diff`（`node core/api/cli.mjs`）。命令用 `beiming`（未 `npm link` 时 `node tools/cli.mjs`）与 `node` 入口，不在归档跑上游脚本。
-- **能力与边界自查**：开工先跑 `beiming doctor`（本机缺什么）与 `beiming capabilities`（能做与不能做），按真实状态选路。
-- **统一 MCP 入口**：只有 `beiming mcp connect`（八个工具，连本机常驻进程，试渲与出片可用；见 [beiming/api/RENDER.md](beiming/api/RENDER.md)）。建模的 4 个工具留在建模包入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。
-- **3D 建模与多视角绘制**：水密 `.glb`/`.step` 道具用 `packages/forma/`（`npm run forma:smoke`）；贴图投射用 `beiming paint` / `beiming film paint-plan|paint-approve|paint-act|paint-status`（涉及花钱的 `paint-approve` 严禁 agent 自批）；DCC 同步用 `beiming dcc sync`（[tools/dcc/README.md](tools/dcc/README.md)）。
-
-## 必过门禁
-
-- `npm run check:pre-push`
-- `node tools/repo-check.mjs`
-- 被 `guard.mjs` / `pre-commit` 拒绝时按其提示修改。
-
-## 多代理与集成负责人
-
-单代理会话默认兼任集成负责人。用户要求多代理时按[工作分解](docs/AGENT_REFERENCE.md#5-多代理与集成负责人)拆分写入范围。开 PR 前跑 `npm run check:fence`。
-
-## 命名
-
-对外只用四条路线品牌名，产品名不带 RTX；上游项目名只在技术说明、署名与许可里如实写。内部目录 `packages/raea/`、`examples/raea/`、`docs/raea/` 与环境变量 `RAEA_BIN` 为兼容保留名，不是对外名称。详见[命名表](docs/AGENT_REFERENCE.md#9-命名)与 [docs/GLOSSARY.md](docs/GLOSSARY.md#命名表)。
-
-## 作品默认流程
-
-1. 选路线：读 [routes/README.md](routes/README.md)。
-2. 建作品：`beiming new <a|b|c|d> <名字> --title <片名>`。
-3. 出片：`beiming film build films/<名字>`；终渲加 `--final`。
-4. 验收：机器 QA 门 exit 0 才写「代理检查通过」；交付以 `beiming film status films/<名字>` 显示 `accepted` 为准。
+- **只读**：`cases/vendor/`、`cases/source/`、`films/beiming-10s/src/`、`LICENSES/`、`THIRD-PARTY.md`、`.claude/`、`.githooks/`。
+- **只写** `films/<名字>/`；产物放 `films/<名字>/out/`，不提交。
+- **B 路线（D21）**：运行时从 `packages/raea/` 构建到仓外，编译产物不入库；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`。
+- **先问用户**：推送、发布、删 Release、改写历史。涉及花钱的 `beiming film paint-approve`，agent 不许自批。
+- **暂存按文件名**，不用 `git add -A` / `git add .`。提交前跑 `npm run comp:scan -- --staged`；凭据、本机路径、内网地址、个人邮箱不入库。
+- **被 `guard.mjs` 或 `pre-commit` 拒绝**：照拒绝理由改做法，不绕过。
+- **必过**：`npm run check:pre-push`、`node tools/repo-check.mjs`；开 PR 前跑 `npm run check:fence`。
+- **命名**：对外只用四条路线品牌名，产品名不带 RTX，见[命名表](docs/GLOSSARY.md#命名表)。

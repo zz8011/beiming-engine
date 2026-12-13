@@ -1,9 +1,10 @@
 // core.entry-budget：入口文档行数预算（北极星验收 1：新 agent 读 AGENTS.md → routes/README.md → 一份路线手册，
 // 不超过 3 份、300 行就到达第一条可执行命令）。
-//   - 单份上限：AGENTS.md 150 行；routes/README.md 120 行；ROUTES.md 10 行（只做跳转页）；每份路线手册 300 行
+//   - 单份上限：AGENTS.md 60 行且 3600 字节（每次会话都整份读进上下文，按字节算才管得住）；routes/README.md 120 行；ROUTES.md 10 行（只做跳转页）；每份路线手册 300 行
 //   - 路径上限：AGENTS.md 全文 + routes/README.md 全文 + 手册里到第一条可执行命令（第一个代码块里的 beiming / node / npm / sh / python 行）为止，合计 300 行
 // 预算改动要有理由：先在 docs/CLI.md 的「入口预算」里写明再改这里。
-export const FILE_BUDGET = Object.freeze({ 'AGENTS.md': 150, 'routes/README.md': 120, 'ROUTES.md': 10 });
+export const FILE_BUDGET = Object.freeze({ 'AGENTS.md': 60, 'routes/README.md': 120, 'ROUTES.md': 10 });
+export const BYTE_BUDGET = Object.freeze({ 'AGENTS.md': 3600 });
 export const MANUAL_BUDGET = 300;
 export const PATH_BUDGET = 300;
 const COMMAND = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:beiming|node|npm|npx|sh|bash|python3?|pwsh)\s/;
@@ -26,6 +27,11 @@ export default {
       if (!ctx.exists(f)) continue;
       lines[f] = lineCount(ctx.read(f));
       if (lines[f] > max) out.push({ level: 'error', file: f, message: `${lines[f]} 行，超过入口预算 ${max} 行`, hint: f === 'ROUTES.md' ? '改成跳转页：一句话 + 指向 routes/README.md 的链接' : '细节挪到被链接的深入文档，入口只留判据与链接' });
+    }
+    for (const [f, max] of Object.entries(BYTE_BUDGET)) {
+      if (!ctx.exists(f)) continue;
+      const bytes = Buffer.byteLength(ctx.read(f), 'utf8');
+      if (bytes > max) out.push({ level: 'error', file: f, message: `${bytes} 字节，超过入口预算 ${max} 字节`, hint: '只留红线、目录表和去哪看；细节挪到 docs/AGENT_REFERENCE.md' });
     }
     const reg = ctx.registry.registry;
     if (!reg) return out;
