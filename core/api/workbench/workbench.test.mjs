@@ -20,10 +20,10 @@ import {
   ingestAssetTurntable,
   ingestFrameReady,
   isValidChannel,
-  mountFramesSurface,
   resolveFrameUrl,
   submitHumanApproval,
 } from './surface-frames.mjs';
+import { mountFramesSurface } from './surface-frames-view.mjs';
 import {
   AUDIO_STEM_TRACKS,
   WORKBENCH_EVENT_TYPES,
@@ -32,14 +32,17 @@ import {
   createEventsState,
   createStemAudioMixer,
   formatReceiptBreakdown,
+  noteLink,
   reduceWorkbenchEvent,
 } from './surface-events.mjs';
+import { describeLogEntry } from './surface-events-view.mjs';
 import {
   PROBE_DEBOUNCE_MS,
   computeCrosshairCameraDelta,
   createProbeController,
 } from './surface-probe.mjs';
-import { createWorkbenchApp, createAuthImageLoader } from './app.mjs';
+import { mountProbeSurface } from './surface-probe-view.mjs';
+import { createWorkbenchApp, createAuthImageLoader, layoutFromFilm } from './app.mjs';
 import { createV4HttpServer } from '../server.mjs';
 import { PATCH_GUARDS } from '../patch-guard.mjs';
 
@@ -510,7 +513,7 @@ test('App orchestrator wires S1/S2/S3 cross-surface jumps, rebased commit, and z
 
   // Verify zero node:* or forbidden framework imports across all workbench production files
   const forbiddenRe = /from\s+['"](?:node:|react|@react-three|zustand|next|web-ifc|three)/i;
-  for (const file of ['app.mjs', 'rebase.mjs', 'surface-frames.mjs', 'surface-events.mjs', 'surface-probe.mjs']) {
+  for (const file of fs.readdirSync(HERE).filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs'))) {
     const src = fs.readFileSync(path.join(HERE, file), 'utf8');
     assert.equal(forbiddenRe.test(src), false, `${file} must contain zero node:* or framework imports`);
   }
@@ -1033,7 +1036,7 @@ function signerInputOf(rootEl) {
 }
 
 function approveBtnOf(rootEl) {
-  const btns = rootEl.querySelectorAll('button').filter((n) => n.textContent.includes('Approve (Human)'));
+  const btns = rootEl.querySelectorAll('button').filter((n) => n.dataset?.decision === 'approve');
   return btns[0] ?? null;
 }
 
@@ -1184,10 +1187,10 @@ test('EXP-PR205-P2-1 单元：同文恢复场景——独立点击发出第二�
   approveBtnOf(dom.frames).dispatch('click');
   assert.equal(gates.length, 1, '第一次点击必须发出第一个请求');
 
-  // 重渲后同一审批卡重新挂载（新 input 元素）：恢复出的草稿文本与 D1 内容逐字相同。
+  // 重渲（模拟在途期间 app 层 framesView.render()）后还是同一个签名框：草稿文本与 D1 内容逐字相同。
   view.render();
   const input2 = signerInputOf(dom.frames);
-  assert.notEqual(input2, input1, '重渲必须重建签名输入框（模拟在途期间 app 层 framesView.render()）');
+  assert.equal(input2, input1, '重渲不得重建签名输入框：重建会丢焦点、打断输入法组字');
   assert.equal(input2.value, '同文签名', '重渲后草稿文本必须原样恢复');
   // 独立点击触发第 2 个请求：input 事件登记新的不可变草稿对象（文本相同、身份不同），
   // 此刻第 2 个请求真实在途（gates[1] 未放行），旧请求的结算快照仍是 D1。
@@ -1290,4 +1293,117 @@ test('createProbeController：resetOverlay 清空 lastProbe（丢弃后预览随
   assert.ok(ctl.stats.lastProbe, 'probe 成功后应有 lastProbe');
   ctl.resetOverlay();
   assert.equal(ctl.stats.lastProbe, null, 'resetOverlay 必须清空 lastProbe');
+});
+
+test('记录：作业开始和结束各占一行，失败带报错原文；连出的帧并成一行；头一回连上不记', () => {
+  const state = createEventsState({ filmId: 'f1' });
+  const push = (type, payload, timestamp) => reduceWorkbenchEvent(state, { type, payload, timestamp });
+  push('job.state', { jobId: 'j1', action: 'render', status: 'running' }, '2026-12-14T03:00:00Z');
+  push('job.state', { jobId: 'j1', action: 'render', status: 'running', stage: 'encode' }, '2026-12-14T03:00:01Z');
+  push('farm.slice.progress', { jobId: 'j1', sliceId: 'a', progress: 0.5 });
+  assert.equal(state.log.length, 1, '同一个状态的补充改在原来那一行上');
+  assert.deepEqual(
+    (({ text, note, progress, live }) => ({ text, note, progress, live }))(describeLogEntry(state.log[0])),
+    { text: '开始出片', note: 'encode · j1', progress: 0.5, live: true },
+  );
+  push('job.state', { jobId: 'j1', status: 'failed', error: { code: 'ENV_BACKEND_MISSING', message: '没有渲染后端' } }, '2026-12-14T03:00:03Z');
+  assert.equal(state.log.length, 2);
+  assert.equal(describeLogEntry(state.log[0]).live, false, '结束之后开始那一行不再算进行中');
+  const failed = describeLogEntry(state.log[1]);
+  assert.equal(failed.text, '出片失败');
+  assert.equal(failed.note, '用了 3.0 秒 · j1');
+  assert.match(failed.raw, /ENV_BACKEND_MISSING.*没有渲染后端/);
+
+  push('frame.ready', { shotId: 's01', frame: 3 });
+  push('frame.ready', { shotId: 's01', frame: 4 });
+  const frames = state.log.filter((e) => e.kind === 'frames');
+  assert.equal(frames.length, 1);
+  assert.equal(describeLogEntry(frames[0]).text, '出了 2 帧，最新');
+  assert.equal(describeLogEntry(frames[0]).jumps[0].frame, 4);
+
+  const before = state.log.length;
+  noteLink(state, true, 1);
+  assert.equal(state.log.length, before, '头一回连上不记（否则会排在回放的旧事件前面）');
+  noteLink(state, false, 2);
+  noteLink(state, false, 3);
+  noteLink(state, true, 4);
+  assert.deepEqual(state.log.slice(before).map((e) => describeLogEntry(e).text), ['连接断了，正在重连', '重新连上了']);
+});
+
+test('layoutFromFilm：从影片文档取画幅比例和各镜头的帧范围，形状不对的一律不要', () => {
+  const layout = layoutFromFilm({ ok: true, doc: { output: { size: [1080, 1920] }, shots: [
+    { id: 's01', in: 0, out: 24 }, { id: 's02', in: 24, out: 48 }, { id: 'bad', in: 5, out: 5 }, { in: 0, out: 9 },
+  ] } });
+  assert.equal(layout.aspect, 1080 / 1920);
+  assert.deepEqual([...layout.shotRanges], [['s01', [0, 24]], ['s02', [24, 48]]]);
+  assert.equal(layoutFromFilm({ ok: true, doc: { shots: [] } }).aspect, null);
+  assert.equal(layoutFromFilm({ ok: false, error: {} }), null);
+  assert.equal(layoutFromFilm(null), null);
+});
+
+test('试渲面：放弃之后能恢复一次；没连上后台时画框里显示原文', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    cards: [{ as: 'cam', use: 'camera.orbit@1', params: { distance: 4 } }],
+    fetchImpl: async () => { throw new TypeError('fetch failed'); },
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  const view = mountProbeSurface(root, ctl);
+  ctl.setCardParam('cam', 'distance', 6.5).catch(() => {});
+  view.render();
+  const discard = () => root.querySelectorAll('.wb-btn-quiet')[0];
+  const commit = () => root.querySelectorAll('.wb-btn-primary')[0];
+  assert.equal(discard().textContent, '放弃');
+  assert.equal(commit().disabled, false);
+
+  discard().dispatch('click');
+  assert.equal(ctl.overlay.ops.length, 0);
+  assert.equal(discard().textContent, '恢复改动');
+  assert.equal(commit().disabled, true, '没有改动时提交不可点');
+
+  discard().dispatch('click');
+  assert.deepEqual(ctl.overlay.ops.map((op) => op.value), [6.5]);
+  assert.equal(discard().textContent, '放弃');
+
+  await assert.rejects(ctl.dispatchProbe());
+  assert.equal(ctl.stats.lastProbe.status, 0);
+  view.render();
+  assert.match(root.querySelectorAll('.wb-probe-error')[0].textContent, /没连上后台服务：fetch failed/);
+});
+
+test('换镜头：手上有没提交的改动时先问一句，人说不换就什么都不动', () => {
+  const dom = makeApprovalDomStub();
+  const probeRoot = dom.doc.createElement('div');
+  const answers = [];
+  let allow = false;
+  const app = createWorkbenchApp({
+    rootEl: { querySelector: (sel) => (sel === '#surface-probe' ? probeRoot : null) },
+    filmId: 'f_leave', initialShotId: 's01',
+    cardsByShot: { s01: [{ as: 'cam', use: 'camera.orbit@1', params: { distance: 4 } }], s02: [] },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+    confirmImpl: (message) => { answers.push(message); return allow; },
+  });
+  const select = probeRoot.querySelectorAll('select')[0];
+  const pick = (shotId) => { select.value = shotId; select.dispatch('change'); };
+
+  app.probeController.setCardParam('cam', 'distance', 6).catch(() => {});
+  pick('s02');
+  assert.equal(answers.length, 1);
+  assert.match(answers[0], /s01 有 1 处改动还没提交，换到 s02 会丢掉/);
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.ops.length, 1, '人说不换，改动必须原样留着');
+  assert.equal(select.value, 's01', '下拉框回到原来的镜头');
+
+  allow = true;
+  pick('s02');
+  assert.equal(app.probeController.overlay.shotId, 's02');
+  assert.equal(app.probeController.overlay.frame, 24, '换镜头落到那个镜头的第一帧');
+
+  pick('s01');
+  assert.equal(answers.length, 2, '没有改动时换镜头不问');
+  app.dispose();
 });

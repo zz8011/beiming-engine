@@ -7,8 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createV4HttpServer } from '../server.mjs';
 import { bootstrapBrowserWorkbench, createAuthImageLoader, createWorkbenchApp, hydrateFromExplain } from './app.mjs';
-import { buildBboxSvgMarkup, createFramesState, ingestFrameReady, mountFramesSurface } from './surface-frames.mjs';
-import { computeCrosshairCameraDelta, createProbeController, mountProbeSurface } from './surface-probe.mjs';
+import { buildBboxSvgMarkup, createFramesState, ingestFrameReady } from './surface-frames.mjs';
+import { mountFramesSurface } from './surface-frames-view.mjs';
+import { computeCrosshairCameraDelta, createProbeController } from './surface-probe.mjs';
+import { mountProbeSurface } from './surface-probe-view.mjs';
 
 const cards = [{ as: 'cam', use: 'camera.orbit', params: { radius: 4 } }, { as: 'fx', use: 'fog.height', params: { density: 0.2 } }];
 
@@ -350,7 +352,7 @@ test('Surface 1 & 3 interactive invariants: bbox2d SVG, A/B wipe, 6-view turntab
   assert.equal(dom.frames.querySelectorAll('.wb-stage-img-wipe')[0]?.style.clipPath, 'inset(0 65% 0 0)');
   assert.equal(dom.frames.querySelectorAll('.wb-stage-img-base')[0]?.src, '/r1.webp');
   assert.equal(dom.frames.querySelectorAll('.wb-tt-img')[0]?.src, '/tt/front.webp');
-  dom.frames.querySelectorAll('.wb-tt-view').find((b) => b.textContent === 'iso').dispatch('click');
+  dom.frames.querySelectorAll('.wb-tt-view').find((b) => b.dataset.view === 'iso').dispatch('click');
   assert.equal(dom.frames.querySelectorAll('.wb-tt-img')[0]?.src, '/tt/iso.webp');
 
   assert.deepEqual(computeCrosshairCameraDelta({ dx: 96, dy: 54, fovDeg: 300 }), computeCrosshairCameraDelta({ dx: 96, dy: 54, fovDeg: 120 }));
