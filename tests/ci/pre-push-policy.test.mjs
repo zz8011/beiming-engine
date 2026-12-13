@@ -291,7 +291,7 @@ test('检查分派：双档门禁（changelog / py_compile / env.vars / --with-a
   assert.equal(typeof pyJob.prepare, 'function');
   // 纯文档变更不触发 env.vars，也不要求 eslint / python
   const nothing = planChecks({ staged: [], pushed: [], base: null, mjs: [], eslintOk: false, pythonBin: null });
-  assert.equal(nothing.length, 10, '架构守卫、文件级环检、CI 分流单测、版本与插件清单、变更日志与 core-render 拆仓边界之外，合规扫描、ESLint、Python 语法与 env.vars 各一行');
+  assert.equal(nothing.length, 11, '架构守卫、文件级环检、CI 分流单测、版本与插件清单、发行包清单、变更日志与 core-render 拆仓边界之外，合规扫描、ESLint、Python 语法与 env.vars 各一行');
   assert.ok(nothing.some(j => j.label === '文件级环检' && j.args?.[0] === 'tools/check-file-cycles.mjs'));
   assert.ok(nothing.some(j => j.label === 'core-render 拆仓边界' && typeof j.prepare === 'function'));
   assert.equal(nothing.filter(j => j.skipped).length, 4, '无待检文件时合规扫描、ESLint、Python 语法与 env.vars 均跳过');
@@ -775,7 +775,7 @@ test('主命令端到端：默认快档与 --with-affected 双档信封、预算
   assert.equal(d.passed, d.total);
   assert.equal(d.results.length, d.total);
   const labels = d.results.map(x => x.label);
-  for (const name of ['架构守卫', '文件级环检', 'CI 分流单测', '版本与插件清单', '变更日志检查', 'core-render 拆仓边界', '轨道策略']) assert.ok(labels.includes(name), `缺「${name}」：${labels.join('、')}`);
+  for (const name of ['架构守卫', '文件级环检', 'CI 分流单测', '版本与插件清单', '发行包清单', '变更日志检查', 'core-render 拆仓边界', '轨道策略']) assert.ok(labels.includes(name), `缺「${name}」：${labels.join('、')}`);
   assert.ok(labels.some(l => l.startsWith('合规扫描')), labels.join('、'));
   assert.ok(labels.some(l => l.startsWith('ESLint')), labels.join('、'));
   assert.ok(labels.some(l => l.startsWith('Python 语法检查')), labels.join('、'));

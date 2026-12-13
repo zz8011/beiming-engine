@@ -57,7 +57,9 @@ export const command = defineCommand({
   async run(ctx) {
     const { action, target } = ctx.args;
     if (!ACTIONS.includes(action)) throw new CliError('usage.bad-value', `不认识的动作「${action}」`, { hint: `可选：${ACTIONS.join(' / ')}` });
-    const home = resolveBeimingHome({ dataDir: ctx.opts['data-dir'], env: ctx.env });
+    // 统一入口在仓库根起子进程，BEIMING_CWD 是使用者敲命令时所在的目录：相对的 --data-dir 和插件目录都按它算
+    const cwd = ctx.env.BEIMING_CWD ?? process.cwd();
+    const home = resolveBeimingHome({ dataDir: ctx.opts['data-dir'] && path.resolve(cwd, ctx.opts['data-dir']), env: ctx.env });
     try {
       if (action === 'list') {
         const plugins = await listPlugins(home);
@@ -66,8 +68,7 @@ export const command = defineCommand({
       }
       if (!target) throw new CliError('usage.missing-argument', `beiming plugin ${action} 要给${action === 'add' ? '插件目录' : '插件 id'}`, { hint: `例：${action === 'add' ? 'beiming plugin add examples/plugins/solid-color' : 'beiming plugin remove solid-color'}` });
       if (action === 'add') {
-        // 统一入口在仓库根起子进程，BEIMING_CWD 是使用者敲命令时所在的目录
-        const { dir, manifest, digest } = await addPlugin(home, path.resolve(ctx.env.BEIMING_CWD ?? process.cwd(), target));
+        const { dir, manifest, digest } = await addPlugin(home, path.resolve(cwd, target));
         ctx.out(`已装上 ${manifest.id}@${manifest.version}：${manifest.kind}，后端 ${manifest.backendId}，许可 ${manifest.license}\n  目录 ${dir}\n下次启动 beiming capabilities / beiming mcp connect 时装载。`);
         return { data: { id: manifest.id, version: manifest.version, kind: manifest.kind, license: manifest.license, backendId: manifest.backendId, dir, entryDigest: digest } };
       }

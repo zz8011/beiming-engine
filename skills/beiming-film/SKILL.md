@@ -23,7 +23,7 @@ beiming doctor            # 本机缺什么（浏览器、FFmpeg、Python、显�
 beiming capabilities      # 能做什么、不能做什么；做不到的镜头现在就告诉用户，给替代方案
 ```
 
-没装环境时先 `beiming setup`。`beiming` 命令不存在时，在北冥仓库根目录跑 `npm link` 一次。
+下面讲的四条路线命令（`beiming new`、`beiming film` 等）要在北冥仓库检出里用；从 npm 装的 `beiming` 只能用 `doctor`、`capabilities`、`mcp connect`、`mcp setup` 和 `plugin`。没装环境时先 `beiming setup`。`beiming` 命令不存在时，在北冥仓库根目录跑 `npm link` 一次。
 
 ## 六步
 

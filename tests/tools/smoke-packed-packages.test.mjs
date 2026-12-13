@@ -450,3 +450,21 @@ test('零 shell / 零裸 npm.cmd 回归：工具源码只经 process.execPath + 
   assert.match(src, /process\.execPath/, '必须经 process.execPath 启动子进程');
   assert.match(src, /npm-cli\.js/, '必须解析 npm-cli.js 路径');
 });
+
+test('文件头声明了非宽松许可的文件放在默认 MIT 的目录里也拦下，并指出文件；MIT 文件头放行', (t) => {
+  const dir = tempBase(t, 'bm-pack-header-');
+  mkdirSync(path.join(dir, 'core'), { recursive: true });
+  const tag = ['SPDX', 'License', 'Identifier'].join('-');
+  writeFileSync(path.join(dir, 'core/fsl.mjs'), `// ${tag}: ${['LicenseRef', 'FSL', '1.1', 'ALv2'].join('-')}\nexport const a = 1;\n`);
+  writeFileSync(path.join(dir, 'core/arr.py'), `# ${tag}: ${['LicenseRef', 'AllRightsReserved'].join('-')}\n`);
+  writeFileSync(path.join(dir, 'core/ok.mjs'), `// ${tag}: MIT\nexport const b = 1;\n`);
+  const res = validatePackedFiles(['core/fsl.mjs', 'core/arr.py', 'core/ok.mjs'], { extractPackageDir: dir });
+  assert.deepEqual(res.violations.filter((v) => v.rule === 'header-license').map((v) => v.file).sort(), ['core/arr.py', 'core/fsl.mjs'], JSON.stringify(res.violations));
+  assert.equal(res.violations.some((v) => v.file === 'core/ok.mjs'), false);
+});
+
+test('维护者工具与路线目录不许进发行包', () => {
+  for (const rel of ['routes/a-webgl/template/main.js', 'tools/repo-check/rules/x.mjs', 'tools/eval/run.mjs', 'tools/baseline/golden.mjs', 'tools/nightly/x.mjs', 'tools/compliance/scan.mjs', 'tools/ci/x.mjs']) {
+    assert.ok(validatePackedFiles([rel]).violations.some((v) => v.rule === 'forbidden-prefix'), rel);
+  }
+});

@@ -1,0 +1,23 @@
+{
+  "$comment": "发行包「另外要带上的路径」：tools/pack-files.mjs 沿静态 import 算不到的文件（按字符串拼路径读的数据、起子进程指向的脚本、给 agent 工具读的清单）。每条 path 是 git ls-files 的路径写法（可带 *），why 写为什么要带；.js/.mjs 会接着沿 import 往下算。",
+  "extra": [
+    { "path": "tools/env/spec.json", "why": "beiming doctor 运行时按路径读的环境要求（tools/env/lib/checks.mjs 的 loadSpec）" },
+    { "path": "core/api/workbench/*", "why": "mcp connect 起的常驻进程按目录提供工作台网页（core/api/server.mjs 的 DEFAULT_WORKBENCH_DIR）" },
+    { "path": "core/backends/blender-worker.mjs", "why": "Blender 后端起子进程跑的脚本（core/backends/blender.mjs 的 BLENDER_WORKER_PATH）" },
+    { "path": "beiming/sources/blender/*.py", "why": "blender-worker.mjs 交给 Blender 跑的 worker.py，它再按文件名加载同目录的其他 .py" },
+    { "path": "core/backends/raea-worker.mjs", "why": "B 路线后端起子进程跑的桥接脚本（core/backends/raea.mjs 的 RAEA_WORKER_PATH）" },
+    { "path": "core/backends/core-pt-worker.mjs", "why": "光追后端起子进程跑的脚本（core/backends/pathtrace.mjs 的 CORE_PT_WORKER_PATH）" },
+    { "path": "core/backends/pathtrace-worker.mjs", "why": "光追后端起子进程跑的脚本（core/backends/pathtrace.mjs 的 PATHTRACE_WORKER_PATH）" },
+    { "path": "skills/*/SKILL.md", "why": "公开技能正文，给 agent 工具读（插件清单的 skills 指向 ./skills/）" },
+    { "path": "skills/*/references/*", "why": "公开技能正文引用的参考页" },
+    { "path": ".claude-plugin/plugin.json", "why": "Claude Code 插件清单" },
+    { "path": ".claude-plugin/marketplace.json", "why": "Claude Code 插件市场清单" },
+    { "path": "plugin.json", "why": "通用插件清单" },
+    { "path": "mcp.json", "why": "通用 MCP 连接清单（beiming mcp connect）" },
+    { "path": ".agents/plugins/marketplace.json", "why": "Codex 插件市场清单" },
+    { "path": ".cursor-plugin/plugin.json", "why": "Cursor 插件清单" },
+    { "path": "gemini-extension.json", "why": "Gemini CLI 扩展清单" },
+    { "path": "LICENSES/MIT.txt", "why": "包内代码的许可全文" },
+    { "path": "THIRD-PARTY.md", "why": "第三方署名与许可说明" }
+  ]
+}

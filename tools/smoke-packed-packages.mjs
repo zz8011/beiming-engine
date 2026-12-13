@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { randomBytes } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
+import { headerInfo, licenseIds, parseReuseToml } from './compliance/lib/reuse.mjs';
 import { CliError, defineCommand, EXIT, isMain, runCli } from './lib/cli.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,6 +40,14 @@ export const FORBIDDEN_PACK_PREFIXES = Object.freeze([
   'evals/',
   'lab/',
   'audio/',
+  'routes/',
+  // 只给维护者用的工具：仓库检查、评测、基线与金标准、夜间任务、合规扫描、CI 辅助
+  'tools/repo-check/',
+  'tools/eval/',
+  'tools/baseline/',
+  'tools/nightly/',
+  'tools/compliance/',
+  'tools/ci/',
 ]);
 
 const FORBIDDEN_SEGMENTS = new Set(['node_modules', '.git']);
@@ -190,6 +198,11 @@ export function validatePackedFiles(paths, { extractPackageDir = null, reuseRule
       const base = path.posix.basename(entry.rel);
       if (!TEXT_SCAN_EXTENSIONS.has(path.posix.extname(entry.rel).toLowerCase()) && !TEXT_SCAN_BASENAMES.test(base)) continue;
       const text = readFileSync(entry.abs, 'utf8');
+      // 放在默认 MIT 目录里、文件头自己声明了别的许可（如 FSL、保留权利）的文件，按文件头拦下
+      const declared = headerInfo(text).licenses.flatMap(licenseIds).filter((id) => !PACK_LICENSE_ALLOWLIST.has(id));
+      if (declared.length) {
+        violations.push({ rule: 'header-license', file: entry.rel, message: `文件头声明了非宽松许可（${declared.join('、')}），不能进 MIT 发行包：${entry.rel}` });
+      }
       for (const { rule, re } of LEAK_MATCHERS) {
         re.lastIndex = 0;
         if (re.test(text)) {
@@ -337,7 +350,7 @@ function buildIsolatedEnv() {
 }
 
 /** 端到端执行 npm pack 干跑 + 空白目录解包 + 零依赖八动词 MCP 冒烟验证。 */
-export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, onTempDir = null } = {}) {
+export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, onTempDir = null, keepTarballIn = null } = {}) {
   const absRoot = path.resolve(root);
   const pkgJsonPath = path.join(absRoot, 'package.json');
   if (!existsSync(pkgJsonPath)) {
@@ -488,6 +501,8 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
       throw new CliError('contract.smoke-result-invalid', `八动词 MCP 冒烟结果与约定不符（形状或内容）：${frames[0].slice(marker.length)}`);
     }
 
+    // 装包冒烟要用这个包：清理前挪到调用方给的目录
+    if (keepTarballIn) renameSync(tgzPath, path.join(keepTarballIn, meta.filename));
     data = {
       packageName: meta.name,
       packageVersion: meta.version,
@@ -507,31 +522,194 @@ export function smokePackedPackages({ root = DEFAULT_ROOT, smokeModules = null, 
   return { ...data, tempDirCleaned };
 }
 
+// 装包冒烟用的最小影片文档与作品模块，照 tests/tools/eight-verb-render.test.mjs 开头的 SPEC 与 MODULE
+const SMOKE_MODULE = `export async function build({ THREE, width, height, renderer }) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x10233f);
+  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 50);
+  camera.position.set(0, 0, 4);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), new THREE.MeshBasicNodeMaterial({ color: 0xff7a1a }));
+  scene.add(mesh);
+  return { render(f) { mesh.rotation.set(f * 0.11, f * 0.17, 0); renderer.render(scene, camera); } };
+}
+`;
+const SMOKE_SHOT = { id: 's01', in: 0, out: 12, backend: 'beiming-webgpu', module: 's01.mjs', colorRef: 'srgb', cards: [] };
+const SMOKE_SPEC = { irVersion: '1.0', seed: 0, output: { size: [320, 180], fps: '24/1', frames: 12 }, shots: [SMOKE_SHOT] };
+
+const listTree = (dir) => (existsSync(dir) ? collectFilesRecursively(dir).map((e) => e.rel).sort() : []);
+const hasTool = (bin) => spawnSync(bin, ['-version'], { windowsHide: true, timeout: 30_000 }).error?.code !== 'ENOENT';
+
+/** 经标准输入输出说 MCP：一行一条 JSON-RPC，按 id 等回复。 */
+function mcpSession(child) {
+  let buffer = '';
+  const waiting = new Map();
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      waiting.get(msg.id)?.(msg);
+      waiting.delete(msg.id);
+    }
+  });
+  let id = 0;
+  const request = (method, params, timeoutMs = 120_000) => new Promise((resolve, reject) => {
+    const my = ++id;
+    const timer = setTimeout(() => { waiting.delete(my); reject(new Error(`MCP ${method} ${timeoutMs}ms 没有回复`)); }, timeoutMs);
+    waiting.set(my, (msg) => { clearTimeout(timer); resolve(msg); });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: my, method, params })}\n`);
+  });
+  const call = async (name, args, timeoutMs) => {
+    const msg = await request('tools/call', { name, arguments: args }, timeoutMs);
+    if (msg.error) throw new Error(`MCP ${name} 出错：${JSON.stringify(msg.error)}`);
+    return JSON.parse(msg.result.content[0].text);
+  };
+  return { request, call };
+}
+
+/**
+ * 装包冒烟：把打出来的包装进系统临时目录下的空目录，另建使用者的工作目录与 BEIMING_HOME，按使用者的用法敲 beiming。
+ * 没有显卡（beiming-webgpu 不可用）或没有 ffmpeg / ffprobe 时，出片几步记进 skipped，不算通过。
+ */
+export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir }) {
+  const prefix = path.join(baseDir, 'prefix');
+  const work = path.join(baseDir, 'work');
+  const home = path.join(baseDir, 'home');
+  for (const d of [prefix, work]) mkdirSync(d, { recursive: true });
+  mkdirSync(home, { mode: 0o700 }); // 和 mcp connect 自己建的权限一样，体检的 perm.home 按它判
+  writeFileSync(path.join(prefix, 'package.json'), '{ "name": "beiming-smoke-prefix", "private": true }\n');
+  const steps = [];
+  const skipped = [];
+  const step = (name, ok, detail) => {
+    steps.push({ step: name, ok, detail });
+    if (!ok) throw new CliError('contract.install-smoke-failed', `装包冒烟「${name}」没通过：${typeof detail === 'string' ? detail : JSON.stringify(detail)}`, { data: { steps, skipped } });
+  };
+
+  // 只下载包自己声明的依赖；--ignore-scripts：不跑依赖的安装脚本
+  const install = spawnSync(process.execPath, [npmCliJs, 'install', tgzPath, '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'],
+    { cwd: prefix, encoding: 'utf8', timeout: 900_000, maxBuffer: 64 * 1024 * 1024, env: buildIsolatedEnv() });
+  step('npm install <包>', install.status === 0, (install.stderr || install.error?.message || '').trim().split('\n').slice(-3).join(' '));
+  const pkgDir = path.join(prefix, 'node_modules', packageName);
+  const cli = path.join(pkgDir, 'tools', 'cli.mjs');
+  step('装出来的 beiming 入口', existsSync(cli), cli);
+  const pkgBefore = listTree(pkgDir);
+  const env = { ...buildIsolatedEnv(), BEIMING_HOME: home };
+  const beiming = (args) => spawnSync(process.execPath, [cli, ...args], { cwd: work, env, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+
+  const doctor = beiming(['doctor', '--json']);
+  let report = null;
+  try { report = JSON.parse(doctor.stdout); } catch { /* 下面判失败 */ }
+  const failedRequired = (report?.checks ?? []).filter((c) => c.required && c.status === 'fail').map((c) => c.id);
+  step('beiming doctor --json 跑完', Boolean(report) && [0, 3].includes(doctor.status), { exitCode: doctor.status, failedRequired, stderr: doctor.stderr.trim().slice(-300) });
+
+  const capsRun = beiming(['capabilities', '--json']);
+  let caps = null;
+  try { caps = JSON.parse(capsRun.stdout); } catch { /* 下面判失败 */ }
+  const webgpu = caps?.backends?.find((b) => b.id === 'beiming-webgpu');
+  step('beiming capabilities --json 跑完', capsRun.status === 0 && Boolean(caps), { exitCode: capsRun.status, webgpuAvailable: webgpu?.available ?? null });
+
+  const refused = beiming(['new', 'a', 'smoke']);
+  step('beiming new a smoke 被拒绝', refused.status === 3 && /仓库检出/.test(refused.stderr) && /beiming doctor/.test(refused.stderr), { exitCode: refused.status, stderr: refused.stderr.trim() });
+  step('拒绝后包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), '');
+
+  const missing = [!webgpu?.available && `beiming-webgpu 不可用（${webgpu?.reason ?? webgpu?.status ?? '没有显卡或 Dawn'}）`, !hasTool('ffmpeg') && '没有 ffmpeg', !hasTool('ffprobe') && '没有 ffprobe'].filter(Boolean);
+  const child = spawn(process.execPath, [cli, 'mcp', 'connect'], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
+  let video = null;
+  let stopped;
+  try {
+    const mcp = mcpSession(child);
+    const init = await mcp.request('initialize', {});
+    step('beiming mcp connect 握手', Boolean(init.result?.protocolVersion), init.error ?? '');
+    const opened = await mcp.call('compile', { op: 'open', id: 'smoke', spec: SMOKE_SPEC });
+    step('compile（op: open）交最小影片文档', opened.rev === 1, opened);
+    if (missing.length) {
+      for (const name of ['probe 试渲一帧', 'run 出片', 'job 等到结束', '成片可读']) skipped.push({ step: name, reason: `环境不满足，跳过：${missing.join('；')}` });
+    } else {
+      writeFileSync(path.join(home, 'films', 'smoke', 's01.mjs'), SMOKE_MODULE);
+      const probe = await mcp.call('probe', { filmId: 'smoke', shotId: 's01', frame: 6 }, 300_000);
+      const png = probe.ok ? Buffer.from(String(probe.preview?.dataUrl ?? '').split(',')[1] ?? '', 'base64') : Buffer.alloc(0);
+      const dims = png.length > 24 ? [png.readUInt32BE(16), png.readUInt32BE(20)] : null;
+      step('probe 试渲一帧', probe.ok === true && dims?.[0] === 320 && dims?.[1] === 180 && probe.preview.flat === false, { size: dims, flat: probe.preview?.flat, error: probe.error });
+      const run = await mcp.call('run', { filmId: 'smoke', action: 'render' }, 600_000);
+      step('run 出片', Boolean(run.jobId), run.error ?? run.status);
+      let job;
+      for (let i = 0; i < 600; i++) {
+        job = (await mcp.call('job', { jobId: run.jobId })).job;
+        if (!['queued', 'running'].includes(job?.status)) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      step('job 等到结束', job?.status === 'succeeded', job?.status);
+      const master = path.join(home, 'films', 'smoke', 'artifacts', run.jobId, 'master.mp4');
+      const bytes = existsSync(master) ? statSync(master).size : 0;
+      const probed = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=width,height', '-of', 'json', master], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      let info = null;
+      try { info = JSON.parse(probed.stdout); } catch { /* 下面判失败 */ }
+      const stream = info?.streams?.find((x) => x.width);
+      video = { bytes, durationSec: Number(info?.format?.duration), width: stream?.width, height: stream?.height };
+      step('成片可读', bytes > 0 && video.durationSec > 0 && video.width === 320 && video.height === 180, video);
+    }
+  } finally {
+    // 关掉标准输入就该退出；15 秒没退出强制结束，下面判失败
+    child.stdin.end();
+    const exit = await Promise.race([closed, new Promise((r) => setTimeout(() => r(null), 15_000))]);
+    if (!exit) child.kill('SIGKILL');
+    let alive = true;
+    try { process.kill(child.pid, 0); } catch { alive = false; }
+    stopped = { exit, alive };
+  }
+  step('常驻进程已停', Boolean(stopped.exit) && !stopped.alive, stopped.exit ?? `15 秒没退出，已强制结束：${stderr.trim().slice(-300)}`);
+  step('工作目录没有多出文件', listTree(work).length === 0, listTree(work));
+  step('包的安装目录没有多出文件', JSON.stringify(listTree(pkgDir)) === JSON.stringify(pkgBefore), listTree(pkgDir).filter((f) => !pkgBefore.includes(f)));
+  return { steps, skipped, video, doctor: { exitCode: doctor.status, failedRequired }, webgpuAvailable: webgpu?.available ?? null };
+}
+
 const command = defineCommand({
   name: 'smoke-packed-packages',
   summary: '执行 npm pack 干跑、打包白名单/泄露核验与独立空白目录八动词 MCP 零幻影依赖冒烟',
   usage: ['node tools/smoke-packed-packages.mjs [--root <目录>] [--json]'],
   options: {
     root: { type: 'string', arg: '<目录>', describe: '待打包校验的仓库根目录（默认当前仓库根）' },
+    install: { type: 'boolean', describe: '再把包装进临时空目录（会从 npm 源下载包声明的依赖），按使用者的用法跑体检、能力清单、装包拒绝与经 mcp connect 出片' },
   },
   examples: [
     'node tools/smoke-packed-packages.mjs --json',
     'node tools/smoke-packed-packages.mjs --root /path/to/repo --json',
+    'node tools/smoke-packed-packages.mjs --install --json',
   ],
   run: async (ctx) => {
     const tempDirs = new Set();
     ctx.onCleanup(() => {
       for (const dir of tempDirs) removePathQuietly(dir);
     });
-    const data = smokePackedPackages({
-      root: ctx.opts.root ?? DEFAULT_ROOT,
-      onTempDir: (dir) => tempDirs.add(dir),
-    });
-    ctx.log.info(
-      `OK ${data.packageName}@${data.packageVersion}: ${data.packedFileCount} files (${data.tarballBytes}B tgz), `
-      + `0 forbidden/leaks, ${data.verifiedVerbs.length} MCP verbs verified in isolated temp dir`,
-    );
-    return { exitCode: EXIT.OK, data };
+    const installDir = ctx.opts.install ? mkdtempSync(path.join(tmpdir(), 'bm-install-')) : null;
+    if (installDir) tempDirs.add(installDir);
+    try {
+      const data = smokePackedPackages({
+        root: ctx.opts.root ?? DEFAULT_ROOT,
+        onTempDir: (dir) => tempDirs.add(dir),
+        keepTarballIn: installDir,
+      });
+      ctx.log.info(
+        `OK ${data.packageName}@${data.packageVersion}: ${data.packedFileCount} files (${data.tarballBytes}B tgz), `
+        + `0 forbidden/leaks, ${data.verifiedVerbs.length} MCP verbs verified in isolated temp dir`,
+      );
+      if (installDir) {
+        data.install = await installSmoke({ tgzPath: path.join(installDir, data.tarballFile), packageName: data.packageName, npmCliJs: resolveNpmCliJs(), baseDir: installDir });
+        for (const s of data.install.steps) ctx.log.info(`  ${s.ok ? '通过' : '没过'}  ${s.step}`);
+        for (const s of data.install.skipped) ctx.log.warn(`  跳过  ${s.step}：${s.reason}`);
+        // 出片几步跳过时不算通过：退出码 3（环境不满足）
+        if (data.install.skipped.length) return { exitCode: EXIT.ENVIRONMENT, data };
+      }
+      return { exitCode: EXIT.OK, data };
+    } finally {
+      if (installDir) removePathQuietly(installDir);
+    }
   },
 });
 

@@ -113,7 +113,7 @@ export function isWithin(relPath, prefix, caseInsensitive = false) {
   return a === b || a.startsWith(`${b}/`);
 }
 
-function resolveLocalModule(root, fromRel, specifier) {
+export function resolveLocalModule(root, fromRel, specifier) {
   const fromAbs = path.join(root, fromRel);
   let baseAbs;
   try {

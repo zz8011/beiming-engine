@@ -179,7 +179,7 @@ npm run check:pre-push   # 推送前快检（架构守卫、lint、更新日志�
 npm run comp:scan        # 扫描凭据、本机路径与许可边界
 ```
 
-每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染冒烟、三平台环境自检）。本机复现 CI 的办法见 [tests/ci/README.md](tests/ci/README.md)。仓库需以 LF 检出（`.gitattributes` 已固定），Windows 注意事项见 [THIRD-PARTY.md 第 5 节](THIRD-PARTY.md#5-windows-注意)。
+每个 PR 触发 `.github/workflows/ci.yml`（单元测试、规范检查、无显卡软件渲染冒烟、三平台环境自检）。本机复现 CI 的办法见 [tests/ci/README.md](tests/ci/README.md)。仓库需以 LF 检出（`.gitattributes` 已固定），Windows 注意事项见 [THIRD-PARTY.md 第 5 节](THIRD-PARTY.md#5-windows-注意)。 发版由维护者在 Actions 里手动触发 `.github/workflows/release.yml`（默认只演练），步骤见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 权利与许可
 

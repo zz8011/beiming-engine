@@ -247,17 +247,9 @@ smoke-render 在 SwiftShader 下的平台键是 `linux-swiftshader`（本机用 
 
 ## 发布
 
-1. 先跑 `node tests/ci/changelog.mjs collect`，把 `changelog.d/` 的片段并进 CHANGELOG.md 的 `[Unreleased]`（`--dry-run` 先预览）。再把 `[Unreleased]` 的条目移到新的 `## [X.Y.Z] - YYYY-MM-DD` 下，文末补上比较链接。同时把 `package.json` 的 version 改成 `X.Y.Z`（注册文件由集成负责人改）。合入 main。
-2. 在 main 的这个提交上打标签并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。
-3. `release.yml` 依次运行：
-   - 核对标签是不是语义化版本、在不在 main 上、是否与 package.json 一致、CHANGELOG 有没有对应段落；
-   - 跑整套 CI，静帧按 1920x1040 出；
-   - 建草稿 Release：正文取自 CHANGELOG 的对应段落，有 `docs/rights/RELEASE-FOOTER.md` 时把它附在末尾作署名区块；附件是接触印与静帧压缩包。
-4. 维护者在 Releases 页核对说明与附件后，点「发布」。发布是公开、不可撤回的动作，流水线不会自动完成。
+发版只能在 Actions 里手动触发 `release.yml`（默认只演练），它先复用 `ci.yml` 跑整套 CI，再升版本号、并入更新日志（`node tests/ci/changelog.mjs collect` 后 `cut <版本>`）、打包、打包冒烟，最后（不是演练时）推送发版提交、发到 npm、打标签、建 Release。按钮怎么点、出错怎么收场见 [docs/RELEASING.md](../../docs/RELEASING.md)。
 
 `node tests/ci/changelog.mjs notes vX.Y.Z --package package.json` 可以在本机预览说明，并检查版本号是否对得上；`notes --unreleased` 预览还没发布的部分（含片段）。
-
-v1.0 标签停在首个提交，GitHub 上的 Latest 仍指向它。要替换，在当前 main 打新版本标签，并发布对应的 Release。这一步是公开动作，需要维护者确认后执行。
 
 ## lint（只报告）
 

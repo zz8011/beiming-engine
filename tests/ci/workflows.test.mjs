@@ -743,7 +743,6 @@ test('ci.yml：unit-node24 与 render 的各路、golden 和 smoke 并行且互�
   assert.match(jobs['smoke-render'], /test "\$FILTER_RESULT" = success/);
   assert.match(jobs['smoke-render'], /test "\$UNIT_NODE24_RESULT" = success/);
   assert.match(jobs['smoke-render'], /test "\$RENDER_RESULT" = success/);
-  assert.match(read('.github/workflows/release.yml'), /name: smoke-render\n\s+path: smoke/);
 });
 
 // render、unit-matrix、windows-paths-matrix 与五个纯轻量汇总门的运行器路由（默认关闭，仓库变量分别一键打开，render 支持 false / true / hybrid 三态）：filter 的 id: runner 步骤与它们的 runs-on 共用这几个常量，改 ci.yml 时一起改
@@ -1433,17 +1432,30 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
   }
 });
 
-test('release.yml：标签触发、复用 ci.yml、只有建草稿的 job 有写权限，发布由人工点', () => {
+test('release.yml：只能手动触发，默认演练；先复用 ci.yml 跑整套 CI；只有发版 job 有写权限，发包、推送、打标签、建 Release 都跳过演练', () => {
   const text = read('.github/workflows/release.yml'), jobs = jobsOf(text);
-  assert.match(text, /tags: \['v\*'\]/);
+  assert.deepEqual(Object.keys(jobs), ['ci', 'release']);
+  assert.doesNotMatch(text, /\n {2}push:|tags:|pull_request/, '只能手动触发');
+  assert.match(text, /workflow_dispatch:/);
+  assert.match(text, /options: \[prerelease, patch, minor, major, current\]/);
+  assert.match(text, /dry_run:\n(?: {8}.*\n)*? {8}default: true/, '默认是演练');
   assert.match(jobs.ci, /uses: \.\/\.github\/workflows\/ci\.yml/);
   assert.match(jobs.ci, /permissions:\n {6}contents: read\n {6}actions: read/, 'release.yml 调用 ci.yml 时需透传只读 actions: read 供汇总门核对矩阵各路');
   assert.match(text, /^permissions:\n {2}contents: read$/m);
   const writers = Object.entries(jobs).filter(([, v]) => /contents: write/.test(v)).map(([k]) => k);
-  assert.deepEqual(writers, ['publish']);
-  assert.match(jobs.publish, /--draft/);
-  assert.doesNotMatch(text, /gh release edit [^\n]*--draft=false/);
-  assert.match(jobs.notes, /changelog\.mjs notes "\$TAG" --package package\.json/);
+  assert.deepEqual(writers, ['release']);
+  assert.match(jobs.release, /needs: ci/);
+  // 会对外生效的步骤全都带 !inputs.dry_run；令牌只经环境变量交给 npm
+  for (const step of ['git push origin HEAD:main', 'npm publish --provenance', 'git push origin "v$VERSION"', 'gh release create']) {
+    const block = jobs.release.split('\n      - ').slice(1).find(b => b.includes(step));
+    assert.ok(block, `缺步骤 ${step}`);
+    assert.match(block, /if: \$\{\{ !inputs\.dry_run \}\}/, `${step} 演练时必须跳过`);
+  }
+  assert.match(jobs.release, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+  assert.doesNotMatch(text, /echo[^\n]*(?:\$\{?(?:NPM_TOKEN|NODE_AUTH_TOKEN)|secrets\.)/, '不打印令牌的值');
+  assert.match(jobs.release, /npm pkg delete private/);
+  assert.match(jobs.release, /smoke-packed-packages\.mjs --install/);
+  assert.match(jobs.release, /changelog\.mjs notes "v\$VERSION" --package package\.json/);
 });
 
 test('conformance-5090.yml：PR 先过轻量 filter，改到帧源且开了 5090 才排显卡队；夜间一致性（限 10 分钟）→ 夜间重建', () => {

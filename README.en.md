@@ -69,7 +69,7 @@ Installing the plugin brings three skills ([make a film](skills/beiming-film/SKI
 
 Without `--yes`, `beiming mcp setup <tool>` only prints what it would do and changes nothing. Installing the plugin currently copies the whole repository (about 440 MB).
 
-Once connected the agent has eight tools: `capabilities`, `index`, `compile`, `probe`, `run`, `inspect`, `diff`, `job`. A film goes `compile` (submit the film document), `probe` (render one frame), `run` (render the film), `job` (check progress); the exact calls and what is not wired yet are in [beiming/api/RENDER.md](beiming/api/RENDER.md). The four modeling tools live at the modeling package's own entry: `node packages/forma/bin/beiming-forma-mcp.mjs`.
+Once connected the agent has eight tools: `capabilities`, `index`, `compile`, `probe`, `run`, `inspect`, `diff`, `job`. A film goes `compile` (submit the film document), `probe` (render one frame), `run` (render the film), `job` (check progress); the exact calls and what is not wired yet are in [beiming/api/RENDER.md](beiming/api/RENDER.md). The 4 modeling tools live at the modeling package's own entry: `node packages/forma/bin/beiming-forma-mcp.mjs`.
 
 Render backends written by others install as plugins with no change to Beiming's code: `beiming plugin add <dir>`; once installed they show up in the capability list and can render. The format and a minimal example are in [docs/PLUGINS.md](docs/PLUGINS.md); this version loads render backends only.
 
@@ -179,7 +179,7 @@ npm run check:pre-push   # fast pre-push pack (architecture guard, lint, changel
 npm run comp:scan        # scan for secrets, local paths and licence boundaries
 ```
 
-Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free software smoke renders, three-platform environment self-checks). To reproduce CI locally see [tests/ci/README.md](tests/ci/README.md). Check the repository out with LF line endings (pinned by `.gitattributes`); Windows notes are in [THIRD-PARTY.md section 5](THIRD-PARTY.md#5-windows-注意).
+Every PR runs `.github/workflows/ci.yml` (unit tests, repo conventions, GPU-free software smoke renders, three-platform environment self-checks). To reproduce CI locally see [tests/ci/README.md](tests/ci/README.md). Check the repository out with LF line endings (pinned by `.gitattributes`); Windows notes are in [THIRD-PARTY.md section 5](THIRD-PARTY.md#5-windows-注意). Releases are cut by a maintainer running `.github/workflows/release.yml` by hand from Actions (dry run by default); see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Rights & Licences
 
