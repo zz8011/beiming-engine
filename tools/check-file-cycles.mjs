@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 北冥仓库 · 文件级 JS/MJS/CJS 循环依赖与 engine->tools 边数只减不增检查（独立于满行的 beiming/kernel/guard.mjs，基于 acorn AST + Tarjan SCC）：
-// 扫描全仓受管 JS/MJS/CJS 文件的相对导入（静态 import/export ... from、字面量动态 import('...')、require('...')），
+// 在 git 仓库中仅扫描已跟踪（git ls-files --cached）的受管 JS/MJS/CJS 文件的相对导入（静态 import/export ... from、
+// 字面量动态 import('...')、require('...')），避免未跟踪本地半成品语法错误挡住推送；
 // 发现任何文件级环、解析错误或 engine/ -> tools/ 边数超过只减不增上限即失败（Fail-Closed，退出码 4）。
 //   node tools/check-file-cycles.mjs [--root <目录>] [--json]
 import { spawnSync } from 'node:child_process';
@@ -41,7 +42,7 @@ function isRegularFile(absPath) {
 function collectJsFiles(root) {
   const gitMarker = path.join(root, '.git');
   if (fs.existsSync(gitMarker)) {
-    const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached'], {
       encoding: 'utf8',
       timeout: 15_000,
       maxBuffer: 64 * 1024 * 1024,
@@ -265,6 +266,9 @@ function formatHuman(result) {
     for (const edge of cycle.edges) {
       lines.push(`    ${edge.from} --(${edge.kind})--> ${edge.to}`);
     }
+    lines.push(
+      '    拆环做法：把环上双方共用的常量/纯逻辑抽到独立底层模块（只被单向引用），或删除多余的双向再导出/无必要的动态 import()，使文件依赖图成为严格 DAG',
+    );
   }
   if (result.engineToTools.exceeded) {
     lines.push(

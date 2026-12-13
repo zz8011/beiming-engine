@@ -276,7 +276,7 @@ M3 的目标是让离屏出真片（计划见 [plan-m3.md](plan-m3.md)）。头�
 
 ### 7.10 底板、辉光与画布贴图（M3 T4）
 
-`engine/offscreen/tsl/plates.js` 是 `engine/stage/plates.js` 的对应：`await createPlates({ THREE, TSL })` 返回同名同参数的 `loadPlates / plateMat / plate / plateCopy / tileRepeat / canvasLayer / cropPlate / cutoutPlane / glowSprite`。`loadPlates` 读 `plates.json` 与 PNG（`tools/plates/png.mjs` 解码，`dir` 是文件系统路径）；`canvasLayer` 的画布是 Skia，贴图在上传时才读画布像素；`cropPlate`、`glowSprite` 的 GLSL 改成 TSL，`glowSprite` 的材质照样挂 `uniforms`（作品每帧 `mat.uniforms.amt.value = …` 不用改）。贴图约定与 A 路线一致：sRGB、行序按图片、mip 链 + 三线性 + 各向异性 8。作品模块的 `build` 从这一步起可以是 `async`。
+`engine/offscreen/tsl/plates.js` 是 `engine/stage/plates.js` 的对应：`await createPlates({ THREE, TSL })` 返回同名同参数的 `loadPlates / plateMat / plate / plateCopy / tileRepeat / canvasLayer / cropPlate / cutoutPlane / glowSprite`。`loadPlates` 读 `plates.json` 与 PNG（`core/foundation/png.mjs` 解码，`dir` 是文件系统路径）；`canvasLayer` 的画布是 Skia，贴图在上传时才读画布像素；`cropPlate`、`glowSprite` 的 GLSL 改成 TSL，`glowSprite` 的材质照样挂 `uniforms`（作品每帧 `mat.uniforms.amt.value = …` 不用改）。贴图约定与 A 路线一致：sRGB、行序按图片、mip 链 + 三线性 + 各向异性 8。作品模块的 `build` 从这一步起可以是 `async`。
 
 **一致性**（480×270，后期全关，天空 `sky_dawn` + 透明云 `clouds_front_a` 做普通底板、软边裁片、抠像面片，两个辉光，一张画布贴图）：PSNR 61.9 dB、最大差 9 级、差 5 级以上的像素 110 个（0.085%，门槛 0.1%）。大差像素全在画布贴图里一块深色矩形的硬边上：贴图缩小显示时走 mip 链，两个后端各自生成 mip（WebGL 驱动对 three 的降采样），硬边处差几级。变异检查：辉光不压扁 36.7 dB、画布不翻 y 31.8 dB、裁片翻转反了 37.1 dB，都过不了门。
 

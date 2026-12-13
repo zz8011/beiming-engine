@@ -12,7 +12,7 @@
 
 | 返回值的键 | 文件 | 内容 |
 |---|---|---|
-| `exr`：`{ file, hash, channels }` | `frame.exr` | 单部件扫描线 EXR，32 位通道，不压缩，行序从上到下，`beiming/verify/exr/exr.mjs` 读得回。`color.R/G/B/A`：成片（子帧平均、过完后期链之后）在页面里落回那张 RGBA16F 目标、读回的半浮点，在 node 一侧解成数，场景线性，大于 1 的不截。这一帧要了的辅助层照输出通道契约的名字带上（`depth.Z`、`objectId.id`、`normal.X/Y/Z`），数和层文件逐位相同 |
+| `exr`：`{ file, hash, channels }` | `frame.exr` | 单部件扫描线 EXR，32 位通道，不压缩，行序从上到下，`core/comp/exr.mjs` 读得回。`color.R/G/B/A`：成片（子帧平均、过完后期链之后）在页面里落回那张 RGBA16F 目标、读回的半浮点，在 node 一侧解成数，场景线性，大于 1 的不截。这一帧要了的辅助层照输出通道契约的名字带上（`depth.Z`、`objectId.id`、`normal.X/Y/Z`），数和层文件逐位相同 |
 | `objectId2x`：层引用 | `objectId2x.u32` | 要了 `objectId` 才有：宽高各两倍的编号层，`sub = 0`、点采样、不抗锯齿，一个分量。EXR 里另有 `objectId2x.coverage`：每个像素的 2×2 个子样本里编号和 `objectId.id` 相同的占几成。它不是输出通道契约的 `coverage`（那个从颜色层的样本数，这个帧源不交） |
 
 层文件 `color.f32` 的格式不变（32 位浮点），里面的数是各子帧半浮点读数的平均、再过后期链：只有半浮点的精度（相对 2 的 −10 次方；规格里的 0.18 读回 0.1799，往哪边舍看显卡后端），不再是规格值取单精度。帧源接口契约 3.4 登记表写 `three` 的 `color` 依据是 32 位浮点渲染目标，那句话对场景参考镜头已经不成立，契约那边还没改。一个子帧、没有后期链时 EXR 和它逐个相等，别的情形差不到半浮点的一级。深度纹理现在没有人采：`depth` 层和后期链的 `tDepth` 照旧取辅助那一遍的平面深度。RGBA16F 目标读不回半浮点的机器上 `render` 抛错，不交黑图。渲染目标任一边超过这台机器的上限（`MAX_TEXTURE_SIZE` 和 `MAX_RENDERBUFFER_SIZE` 里小的那个）时也抛错，2 倍编号目标按两倍的宽高算：上限 16384 的机器上要了 `objectId` 的场景参考镜头最宽 8192；读回前帧缓冲不完整、读回报了错同样抛错，不把读不回的全零当成读数。每个场景参考帧比显示参考的多一趟读回、多一个和颜色层一样大的文件；实测帧率在 `beiming/calib/table/README.md`。
@@ -48,4 +48,4 @@
 
 ## 静态服务放行什么
 
-页面只拿得到 `beiming/`（`.js`、`.mjs`、`.json`、`.woff2`）和 three 的构建目录；另外只读放行仓库根 `fonts/` 下的 `.woff2`，以及 `routes/c-style/fonts/` 下的 `.woff2` 与 `fonts.json`（锁定的字体子集与清单，许可、脚本和其他 `.json` 拿不到），给二维讲解舞台（`beiming/sources/three/two-d.js`）与标题字体锁字体用。放行照真实路径再判一遍（`resolveServed`）：文件的真实路径必须还在它那个放行目录的真实路径下面、扩展名不变（`routes/c-style/fonts/` 下的 `.json` 还须以 `fonts.json` 结尾），所以放行目录里的符号链接指到目录外面的、换了类型的、文件不存在的都是 404；交给页面读的也是真实路径。片子描述所在的目录仍然必须在 `beiming/` 或 three 的构建目录里。
+页面只拿得到 `beiming/`（`.js`、`.mjs`、`.json`、`.woff2`）和 three 的构建目录；另外只读放行仓库根 `fonts/` 下的 `.woff2`，以及 `routes/c-style/fonts/` 下的 `.woff2` 与 `fonts.json`（锁定的字体子集与清单，许可、脚本和其他 `.json` 拿不到），给二维讲解舞台（`beiming/cards/two-d/stage.js`）与标题字体锁字体用。放行照真实路径再判一遍（`resolveServed`）：文件的真实路径必须还在它那个放行目录的真实路径下面、扩展名不变（`routes/c-style/fonts/` 下的 `.json` 还须以 `fonts.json` 结尾），所以放行目录里的符号链接指到目录外面的、换了类型的、文件不存在的都是 404；交给页面读的也是真实路径。片子描述所在的目录仍然必须在 `beiming/` 或 three 的构建目录里。

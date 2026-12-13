@@ -114,3 +114,51 @@ test('engine->tools 只减不增上限：未超上限放行，超出 1 条即拦
   assert.match(env.error.hint, /core\/foundation\//);
   assert.match(env.error.hint, /engine\//);
 });
+
+test('git 仓库只扫已跟踪文件：未跟踪且语法坏掉的 .mjs 不挡住检查，git add 跟踪后立即 Fail-Closed', () => {
+  const dir = makeTempRepo({
+    'a.mjs': 'export const A = 1;\n',
+    'b.mjs': "import { A } from './a.mjs';\nexport const B = A + 1;\n",
+  });
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  };
+  const git = (...args) => spawnSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: gitEnv });
+  assert.equal(git('init', '-q').status, 0);
+  assert.equal(git('add', '--', 'a.mjs', 'b.mjs').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+
+  // 未跟踪的本地半成品（语法错误）不应阻断检查
+  fs.writeFileSync(path.join(dir, 'wip-broken.mjs'), 'export const = ;\n', 'utf8');
+  const untrackedRes = checkFileCycles({ root: dir });
+  assert.equal(untrackedRes.ok, true, JSON.stringify(untrackedRes, null, 2));
+  assert.equal(untrackedRes.parseErrors.length, 0);
+  assert.equal(untrackedRes.filesScanned, 2);
+
+  // 一旦纳入 git 跟踪（暂存），立即按 Fail-Closed 拦截
+  assert.equal(git('add', '--', 'wip-broken.mjs').status, 0);
+  const trackedRes = checkFileCycles({ root: dir });
+  assert.equal(trackedRes.ok, false);
+  assert.equal(trackedRes.parseErrors.length, 1);
+  assert.equal(trackedRes.parseErrors[0].file, 'wip-broken.mjs');
+});
+
+test('CLI 发现动态 import 参与的环时，文本输出与 JSON hint 均说明如何拆环', () => {
+  const dir = makeTempRepo({
+    'x.mjs': "export const X = 1;\nexport const loadY = () => import('./y.mjs');\n",
+    'y.mjs': "import { X } from './x.mjs';\nexport const Y = X + 1;\n",
+  });
+  const human = spawnSync(process.execPath, [path.join(ROOT, 'tools/check-file-cycles.mjs'), '--root', dir], { encoding: 'utf8' });
+  assert.equal(human.status, 4);
+  assert.match(human.stdout, /拆环做法/);
+  const jsonRun = spawnSync(process.execPath, [path.join(ROOT, 'tools/check-file-cycles.mjs'), '--root', dir, '--json'], { encoding: 'utf8' });
+  assert.equal(jsonRun.status, 4);
+  const env = JSON.parse(jsonRun.stdout);
+  assert.equal(env.error.code, 'contract.file-cycles');
+  assert.match(env.error.hint, /拆分共享常量|严格 DAG/);
+});

@@ -1,0 +1,1 @@
+- 按第一轮审查意见修正文档与注释中的已删文件旧路径（`beiming/host/page/DETAILS.md`、`beiming/sources/core/path/README.md`、`docs/offscreen/README.md`、`beiming/kernel/conformance/{DETAILS.md,records.mjs}`）；并将 `tools/check-file-cycles.mjs` 收口为在 git 仓库内只扫已跟踪文件（保留动态 `import()` 计入环与拆环指引），补充未跟踪语法错误 `.mjs` 不阻断检查的回归测试。
