@@ -102,7 +102,7 @@ export const MANIFESTS = Object.freeze([
   { file: '.claude-plugin/marketplace.json', versions: [['metadata', 'version'], ['plugins', 0, 'version']] },
   { file: 'plugin.json', versions: [['version']] },
   { file: 'mcp.json', versions: [], mcp: true },
-  { file: '.agents/plugins/marketplace.json', versions: [] },
+  { file: '.agents/plugins/marketplace.json', versions: [['plugins', 0, 'version']] },
   { file: '.cursor-plugin/plugin.json', versions: [['version']], mcp: true },
   { file: 'gemini-extension.json', versions: [['version']], mcp: true },
 ]);
@@ -300,7 +300,7 @@ export const command = defineCommand({
   usage: ['node tools/sync-agent-versions.mjs [--check | --write] [--root <dir>]'],
   description: [
     '--check：只读核对全部版本锚点与技能 metadata.internal 隔离；存在任何漂移时退出 4（contract.version-drift）并输出漂移明细。',
-    '--write：先把 package.json 的 version 写进四家插件清单（.claude-plugin/、plugin.json、.cursor-plugin/、gemini-extension.json），再照 --check 核对。',
+    '--write：先把 package.json 的 version 写进四家插件清单（.claude-plugin/、.agents/plugins/、plugin.json、.cursor-plugin/、gemini-extension.json），再照 --check 核对。',
     '插件清单的 MCP 连接只许是 beiming mcp connect，别的写法算漂移（--write 不改它，要手改）。',
     '--root <dir>：指定核对的仓库或夹具根目录（默认本仓库根目录）。',
   ],

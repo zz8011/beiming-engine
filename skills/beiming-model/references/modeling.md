@@ -1,6 +1,6 @@
 # 建模写法
 
-完整语法以 `inspect`（不带参数，以及各 `topic`）返回的说明为准；这里只列最常用的。
+进阶语法以 `inspect` 各 `topic`（`deform`、`curves`、`uv`、`remesh`、`scene`）返回的说明为准；`inspect` 不带参数返回的是当前场景的状态。这里只列最常用的。
 
 ## 管线
 

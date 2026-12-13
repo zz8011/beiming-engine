@@ -15,7 +15,7 @@ const CAPS_HELP = '用法：node beiming/api/render-cli.mjs capabilities [--view
 export function formatCapabilities(caps) {
   if (caps.view === 'router') return JSON.stringify(caps, null, 2);
   const lines = [`北冥能力清单（${caps.format}）`, '', '[渲染后端]'];
-  for (const b of caps.backends) lines.push(`  ${b.available ? '可用    ' : '要接适配'}  ${b.id.padEnd(18)} ${b.renderMode.padEnd(16)} ${b.title}`);
+  for (const b of caps.backends) lines.push(`  ${b.available ? '可用    ' : b.reason ? '没装上  ' : '要接适配'}  ${b.id.padEnd(18)} ${b.renderMode.padEnd(16)} ${b.title}`);
   if (caps.plugins?.length) {
     lines.push('', '[插件]（beiming plugin list 看详情）');
     for (const p of caps.plugins) lines.push(`  ${p.statusText}  ${p.id}${p.version ? `@${p.version}` : ''}${p.reason ? `：${p.reason}` : ''}`);

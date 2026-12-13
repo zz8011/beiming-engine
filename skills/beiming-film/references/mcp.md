@@ -9,9 +9,9 @@
 | `compile` | 建影片工作区（`op: open` 交一份影片文档），读影片视图，或对候选改动做不落盘的干跑编译与校验 |
 | `probe` | 试渲一帧或一个镜头：返回 PNG 预览（`preview.dataUrl`），`preview.flat` 为真表示整张一个颜色；不写盘、不涨版本号 |
 | `run` | 调度作业：`action: render` 出片，成片地址在返回的 `result.master`；没有任何花钱或终审批准的动作 |
-| `inspect` | 构图查询、切点联系表、成片画面与声音指标、静态诊断、用量账本 |
-| `diff` | 提交改动补丁（过校验后原子写入），或比对两个版本、两次运行的逐帧与音频差异 |
-| `job` | 查作业状态、分片进度、逐通道回执，或取消作业 |
+| `inspect` | `kind: metrics` 读影片概况和最近一次出片（帧数、逐帧哈希、成片地址、是不是当前版本）；`layer-a` 做不渲染的静态诊断；`ledger` 读试渲、提交、出片三个计数 |
+| `diff` | 提交改动补丁（过校验后原子写入），或比对两次运行（`runA`、`runB`）；只给两个版本号时返回的是版本信息，没有逐帧差异 |
+| `job` | 查作业状态和结果（成片地址在 `job.result.master`），或取消还在跑的作业 |
 
 ## 出一部片
 
@@ -19,8 +19,8 @@
 2. `compile`（`op: open`）交影片文档建工作区；镜头的 `backend` 写 `beiming-webgpu`，`module` 写作品模块文件名。
 3. 把作品模块放进数据目录 `films/<片号>/`：模块导出 `build({ THREE, renderer, width, height, fps })`，返回带 `render(f)` 的对象，`f` 是整数帧号。
 4. `probe` 试渲一帧，看预览是不是你要的画面；整张一个颜色就是模块没画出东西。
-5. `run`（`action: render`）出片，用 `job` 等作业结束，成片在 `result.master`。
+5. `run`（`action: render`）出片：默认等到出完才返回，成片在返回的 `result.master`。想先拿到作业号就带 `wait: 0`，再隔几秒用 `job`（`op: get`）查一次，结果在 `job.result.master`。
 
 ## 目前没接通的
 
-`run` 除 `render` 外的动作返回 `ENV_BACKEND_MISSING`；镜头带内容的 `cards` 返回 `CAPABILITY_UNSUPPORTED`（空数组可以）；`probe` 只有 `beauty` 通道。要闸门审阅、机器质检报告、四条路线的完整出片链，改用命令行 `beiming film …`（见 [workflow.md](workflow.md)）。
+`run` 除 `render` 外的动作返回 `ENV_BACKEND_MISSING`；镜头带内容的 `cards` 返回 `CAPABILITY_UNSUPPORTED`（空数组可以）；`probe` 只有 `beauty` 通道；`inspect` 的 `query`（构图查询）和 `sheet`（切点联系表）还没有内容，返回的只是影片概况；`job` 的长等待（`wait`）没接通，要等结果就自己隔一会儿再查。要闸门审阅、机器质检报告、四条路线的完整出片链，改用命令行 `beiming film …`（见 [workflow.md](workflow.md)）。

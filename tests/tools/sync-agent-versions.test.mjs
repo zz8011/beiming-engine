@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkAgentVersions, parseSkillFrontmatter } from '../../tools/sync-agent-versions.mjs';
+import { MANIFESTS, checkAgentVersions, parseSkillFrontmatter } from '../../tools/sync-agent-versions.mjs';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const CLI_PATH = path.join(REPO_ROOT, 'tools/sync-agent-versions.mjs');
@@ -196,7 +196,13 @@ test('四家插件清单：版本改错退出 4，--write 从 package.json 同�
   write('mcp.json', JSON.stringify({ mcpServers: { beiming: { type: 'stdio', ...connect } } }, null, 2));
   write('.cursor-plugin/plugin.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: connect } }, null, 2));
   write('gemini-extension.json', JSON.stringify({ name: 'beiming', version: '1.0.0', mcpServers: { beiming: connect } }, null, 2));
+  const codexMarket = (version) => JSON.stringify({ name: 'beiming', plugins: [{ name: 'beiming', source: './', version }] }, null, 2);
+  write('.agents/plugins/marketplace.json', codexMarket('1.0.0'));
   assert.equal(checkAgentVersions(dir).ok, true, JSON.stringify(checkAgentVersions(dir).drifts));
+  // Codex 市场条目里的版本同样要跟 package.json 走
+  write('.agents/plugins/marketplace.json', codexMarket('0.9.0'));
+  assert.ok(checkAgentVersions(dir).drifts.some((d) => d.file === '.agents/plugins/marketplace.json' && d.field === 'plugins.0.version'));
+  write('.agents/plugins/marketplace.json', codexMarket('1.0.0'));
 
   write('gemini-extension.json', JSON.stringify({ name: 'beiming', version: '0.9.0', mcpServers: { beiming: connect } }, null, 2));
   write('.claude-plugin/marketplace.json', JSON.stringify({ name: 'beiming', owner: { name: 'x' }, metadata: { version: '1.0.0' }, plugins: [{ name: 'beiming', source: './', version: '0.1.0' }] }, null, 2));
@@ -221,7 +227,15 @@ test('四家插件清单：版本改错退出 4，--write 从 package.json 同�
   assert.ok(checkAgentVersions(dir).drifts.some((d) => d.file === '.cursor-plugin/plugin.json' && d.field === 'mcpServers'), '没写连接也报');
 });
 
-test('实仓的四家清单都在核对范围里', () => {
+test('实仓的四家清单都在核对范围里；清单里每个叫 version 的字段都有检查守着', () => {
+  // 新清单里再出现 version 字段而没登记进 MANIFESTS 的 versions，这里就报：漏登记的版本发版时不会跟着改
+  const versionPaths = (node, at = []) => (node && typeof node === 'object'
+    ? Object.entries(node).flatMap(([k, v]) => (k === 'version' && typeof v === 'string' ? [[...at, k].join('.')] : versionPaths(v, [...at, k])))
+    : []);
+  for (const m of MANIFESTS) {
+    const found = versionPaths(JSON.parse(fs.readFileSync(path.join(REPO_ROOT, m.file), 'utf8'))).sort();
+    assert.deepEqual(found, m.versions.map((keys) => keys.join('.')).sort(), `${m.file}：把漏掉的字段加进 tools/sync-agent-versions.mjs 的 MANIFESTS`);
+  }
   const report = checkAgentVersions(REPO_ROOT);
   for (const f of ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', '.cursor-plugin/plugin.json', 'gemini-extension.json']) {
     assert.ok(report.checkedFiles.includes(f), f);

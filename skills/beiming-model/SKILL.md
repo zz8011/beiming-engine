@@ -28,7 +28,7 @@ metadata:
 | 工具 | 做什么 |
 |---|---|
 | `eval` | 执行一段 Forma-Pipe（默认 `strict: true`：出错或不水密自动回滚），返回每个零件的体检：`WT=ok`（水密）、`NM=0`（无非流形边）、包围盒、体积、亏格 |
-| `inspect` | 不改场景，读当前状态；`topic` 取 `deform`、`curves`、`uv`、`normals`、`remesh`、`scene` 的进阶语法说明 |
+| `inspect` | 不改场景，读当前状态；`topic` 取 `deform`、`curves`、`uv`、`remesh`、`scene` 的进阶语法说明；`part` 看单个零件 |
 | `tx` | 场景快照：`checkpoint`、`rollback`、`undo`、`reset` |
 | `export` | 导出 `.glb`、`.step`、`.3mf`、`.stl`、`.obj`、`.svg`、`.png`（四视角预览）；`scene: true` 导出全部命名零件 |
 

@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { COMMANDS } from '../../tools/mcp-setup.mjs';
+import { COMMANDS, findOnPath } from '../../tools/mcp-setup.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SETUP = path.join(ROOT, 'tools', 'mcp-setup.mjs');
@@ -109,9 +109,50 @@ test('cursor：默认只打印；--yes 合并进 .cursor/mcp.json，别的条目
   assert.equal(run(ENTRY, ['mcp', 'setup', 'cursor', '--yes'], { cwd: proj2 }).status, 0);
   assert.ok(fs.existsSync(path.join(proj2, '.cursor', 'mcp.json')));
   assert.equal(fs.existsSync(path.join(ROOT, '.cursor', 'mcp.json')), false, '不能写到仓库根');
+  // 环境里带着旧的 BEIMING_CWD（指向别的项目）不算数：写的还是这次敲命令的目录
+  const proj3 = fs.mkdtempSync(path.join(TMP, 'proj-'));
+  assert.equal(run(ENTRY, ['mcp', 'setup', 'cursor', '--yes'], { cwd: proj3, env: { BEIMING_CWD: proj2 } }).status, 0);
+  assert.ok(fs.existsSync(path.join(proj3, '.cursor', 'mcp.json')), '旧值把配置带到了别的项目');
+
+  // 只有空白的配置文件当作空的来合并，不崩
+  const blank = fs.mkdtempSync(path.join(TMP, 'proj-'));
+  fs.mkdirSync(path.join(blank, '.cursor'));
+  fs.writeFileSync(path.join(blank, '.cursor', 'mcp.json'), '  \n');
+  const filled = run(SETUP, ['cursor', '--yes', '--dir', blank]);
+  assert.equal(filled.status, 0, filled.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(blank, '.cursor', 'mcp.json'), 'utf8')).mcpServers.beiming, { command: 'beiming', args: ['mcp', 'connect'] });
+  assert.deepEqual(fs.readdirSync(path.join(blank, '.cursor')), ['mcp.json'], '不留临时文件');
+
+  // --dir 指到不存在的目录、或用在别的工具上：用法错误，什么都不写
+  const missing = path.join(TMP, 'no-such-dir');
+  assert.equal(run(SETUP, ['cursor', '--yes', '--dir', missing]).status, 2);
+  assert.equal(fs.existsSync(missing), false);
+  assert.equal(run(SETUP, ['claude', '--dir', proj]).status, 2);
 
   fs.writeFileSync(file, '{ 坏的');
   const bad = run(SETUP, ['cursor', '--yes', '--dir', proj]);
   assert.equal(bad.status, 4, bad.stderr);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ 坏的');
+});
+
+test('找可执行文件：Windows 上先认带扩展名的那一份（同目录不带扩展名的是 sh 脚本，cmd 跑不了）', () => {
+  const dir = fs.mkdtempSync(path.join(TMP, 'winbin-'));
+  fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\n');
+  fs.writeFileSync(path.join(dir, 'claude.CMD'), '@echo off\r\n');
+  const env = { PATH: dir, PATHEXT: '.EXE;.CMD' };
+  assert.equal(findOnPath('claude', env, 'win32'), path.join(dir, 'claude.CMD'));
+  assert.equal(findOnPath('claude', env, 'linux'), path.join(dir, 'claude'));
+  assert.equal(findOnPath('codex', env, 'win32'), null);
+});
+
+test('cursor --yes：.cursor/mcp.json 是符号链接时写它指向的文件，链接还在', { skip: posix }, () => {
+  const proj = path.join(TMP, 'link-proj');
+  fs.mkdirSync(path.join(proj, '.cursor'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'real.json'), '{ "mcpServers": { "other": { "command": "x" } } }');
+  fs.symlinkSync(path.join(proj, 'real.json'), path.join(proj, '.cursor', 'mcp.json'));
+  const r = run(SETUP, ['cursor', '--yes', '--dir', proj]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.lstatSync(path.join(proj, '.cursor', 'mcp.json')).isSymbolicLink(), '链接被换成了普通文件');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(proj, 'real.json'), 'utf8')).mcpServers).sort(), ['beiming', 'other']);
+  assert.deepEqual(fs.readdirSync(proj).sort(), ['.cursor', 'real.json'], '留下了临时文件');
 });

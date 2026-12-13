@@ -146,8 +146,9 @@ export function spawnTarget(entry, rest, io) {
   const child = spawn(process.execPath, [target, ...argv], {
     stdio: 'inherit',
     cwd: ROOT,
-    // 子进程在仓库根跑；BEIMING_CWD 留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）
-    env: { BEIMING_CWD: process.cwd(), ...(io?.env ?? process.env) },
+    // 子进程在仓库根跑；BEIMING_CWD 留下使用者敲命令时所在的目录（beiming mcp setup cursor 写那里的 .cursor/mcp.json）。
+    // 放在后面：环境里带着的旧值不算数，否则会写到别的项目里去
+    env: { ...(io?.env ?? process.env), BEIMING_CWD: process.cwd() },
   });
   const forward = (signal) => { try { child.kill(signal); } catch { /* 已退出 */ } };
   process.on('SIGINT', forward);
