@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { atomicWriteFileSync } from '../core/foundation/atomic-fs.mjs';
 import { CliError, EXIT_MEANING, defineCommand, isMain, runCli } from './lib/cli.mjs';
 
 export const SERVER = 'beiming';
@@ -35,9 +36,9 @@ export function manualHint(tool) {
   return `装好 ${tool === 'claude' ? 'Claude Code' : 'Gemini 命令行'} 后再跑一次；或手动在 ${file} 里合并这段：\n${jsonBlock()}`;
 }
 
-/** 在 PATH 里找可执行文件（Windows 按 PATHEXT 补扩展名）；找不到返回 null。 */
-export function findOnPath(name, env = process.env) {
-  const exts = process.platform === 'win32' ? ['', ...(env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';')] : [''];
+/** 在 PATH 里找可执行文件；找不到返回 null。Windows 先按 PATHEXT 补扩展名：npm 装的命令同目录有一份不带扩展名的 sh 脚本，cmd 跑不了它。 */
+export function findOnPath(name, env = process.env, platform = process.platform) {
+  const exts = platform === 'win32' ? [...(env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';').filter(Boolean), ''] : [''];
   for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean)) {
     for (const ext of exts) {
       const p = path.join(dir, name + ext);
@@ -61,7 +62,7 @@ export function mergeCursorConfig(dir) {
     }
   }
   const after = `${JSON.stringify({ ...doc, mcpServers: { ...(doc.mcpServers ?? {}), [SERVER]: { ...CONNECT, args: [...CONNECT.args] } } }, null, 2)}\n`;
-  return { file, before, after, changed: before === null || JSON.stringify(JSON.parse(before || '{}')) !== JSON.stringify(JSON.parse(after)) };
+  return { file, before, after, changed: before === null || JSON.stringify(doc) !== JSON.stringify(JSON.parse(after)) };
 }
 
 const quote = a => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
@@ -93,10 +94,12 @@ export const command = defineCommand({
     if (ctx.opts.yes && ctx.opts.print) throw new CliError('usage.conflict', '--yes 与 --print 只能选一个', { hint: '只看用 --print，真的登记用 --yes' });
     const apply = !!ctx.opts.yes;
     const tail = apply || ctx.opts.print ? '' : '\n确认无误后加 --yes 执行。';
+    if (ctx.opts.dir != null && tool !== 'cursor') throw new CliError('usage.conflict', `--dir 只用于 cursor（${tool} 登记在本用户，和目录无关）`, { hint: `去掉 --dir：beiming mcp setup ${tool}` });
 
     if (tool === 'cursor') {
       // 统一入口在仓库根起子进程，BEIMING_CWD 是使用者敲命令时所在的目录
       const dir = path.resolve(ctx.env.BEIMING_CWD ?? process.cwd(), ctx.opts.dir ?? '.');
+      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new CliError('usage.bad-value', `${dir} 不是一个已有的目录，没有写任何东西`, { hint: '--dir 指到 Cursor 打开的那个项目目录' });
       const plan = mergeCursorConfig(dir);
       const data = { tool, file: plan.file, content: plan.after, changed: plan.changed, applied: false };
       if (!apply) {
@@ -105,7 +108,7 @@ export const command = defineCommand({
       }
       if (plan.changed) {
         fs.mkdirSync(path.dirname(plan.file), { recursive: true });
-        fs.writeFileSync(plan.file, plan.after);
+        atomicWriteFileSync(plan.file, plan.after); // 先写临时文件再改名：中途被打断不会留下半个配置
       }
       ctx.out(plan.changed ? `已写入 ${plan.file}。重开 Cursor 或在设置的 MCP 页刷新后生效。` : `${plan.file} 里已经是 beiming mcp connect，没有改动。`);
       return { data: { ...data, applied: plan.changed }, outputs: plan.changed ? [{ path: plan.file, kind: 'config' }] : [] };
@@ -121,7 +124,8 @@ export const command = defineCommand({
     const exe = findOnPath(argv[0], ctx.env);
     if (!exe) throw new CliError('env.tool-missing', `本机找不到 ${argv[0]} 命令，没有登记`, { hint: manualHint(tool) });
     ctx.log.info(`执行：${line}`);
-    const r = spawnSync(exe, argv.slice(1), { stdio: ['inherit', ctx.json ? 'pipe' : 'inherit', 'inherit'], env: ctx.env, cwd: ctx.env.BEIMING_CWD ?? process.cwd(), shell: process.platform === 'win32' });
+    // Windows 经 cmd 起 .cmd：路径带空格要加引号，否则会被拆成两段
+    const r = spawnSync(process.platform === 'win32' ? `"${exe}"` : exe, argv.slice(1), { stdio: ['inherit', ctx.json ? 'pipe' : 'inherit', 'inherit'], env: ctx.env, cwd: ctx.env.BEIMING_CWD ?? process.cwd(), shell: process.platform === 'win32' });
     if (r.error) throw new CliError('env.tool-failed', `${argv[0]} 没能启动：${r.error.message}`, { hint: manualHint(tool) });
     if (r.status !== 0) throw new CliError('tool.failed', `${line} 退出码 ${r.status}，没有登记成功`, { hint: `看上面 ${argv[0]} 自己的输出；已经登记过同名的 beiming 时，先用 ${argv[0]} mcp remove beiming 删掉再跑` });
     ctx.out(`已登记到 ${argv[0]}。重开 ${argv[0]} 后，用它的 MCP 列表能看到 beiming。`);

@@ -102,7 +102,7 @@ export const MANIFESTS = Object.freeze([
   { file: '.claude-plugin/marketplace.json', versions: [['metadata', 'version'], ['plugins', 0, 'version']] },
   { file: 'plugin.json', versions: [['version']] },
   { file: 'mcp.json', versions: [], mcp: true },
-  { file: '.agents/plugins/marketplace.json', versions: [] },
+  { file: '.agents/plugins/marketplace.json', versions: [['plugins', 0, 'version']] },
   { file: '.cursor-plugin/plugin.json', versions: [['version']], mcp: true },
   { file: 'gemini-extension.json', versions: [['version']], mcp: true },
 ]);

@@ -9,8 +9,14 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SKILLS = ['beiming-film', 'beiming-model'];
 const MAX_ENTRY_LINES = 60;   // 一屏半
-// 除建模包自己的 MCP 入口外，技能里不许出现仓库内部目录的路径
-const INTERNAL_PATH = /`(?:engine|tools|routes|beiming|core|docs|\.claude|tests|examples|cases|packages(?!\/forma\/bin\/))\/[^`]*`/;
+// 技能里不许出现仓库内部目录的路径（写在命令里、链接里的也算）。放行的只有三样，各有原因：
+const INTERNAL_PATH = /(?<![\w.-])(?:engine|tools|routes|beiming|core|docs|\.claude|tests|examples|cases|packages|src)\/[^\s`)"']+/g;
+const ALLOWED_PATHS = [
+  /^packages\/forma\/bin\//,   // 建模包还没发到 npm，它的 MCP 入口只能按仓库里的位置写
+  /^routes\/README\.md$/,       // 选路线的判据只许维护这一份（仓库检查 core.terms），技能只链过去
+  /^tools\/(?:list|call)$/,      // MCP 协议的方法名，不是路径
+];
+const internalPaths = (text) => (text.match(INTERNAL_PATH) ?? []).filter((hit) => !ALLOWED_PATHS.some((ok) => ok.test(hit)));
 
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
 const frontmatter = (text) => {
@@ -34,8 +40,7 @@ for (const name of SKILLS) {
     assert.equal(field(fm, 'internal'), 'false');
     const files = ['SKILL.md', ...readdirSync(join(ROOT, dir, 'references')).map((f) => `references/${f}`)];
     for (const f of files) {
-      const hit = read(`${dir}/${f}`).match(INTERNAL_PATH);
-      assert.equal(hit, null, `${dir}/${f} 写了仓库内部路径 ${hit?.[0]}：改成 beiming 命令或 MCP 工具`);
+      assert.deepEqual(internalPaths(read(`${dir}/${f}`)), [], `${dir}/${f} 写了仓库内部路径：改成 beiming 命令或 MCP 工具`);
     }
   });
 
@@ -81,3 +86,9 @@ for (const name of SKILLS) {
     assert.ok(existsSync(join(ROOT, entry.triggerEvalsPath)));
   });
 }
+
+test('仓库内部路径的判断：命令里、链接里的都认得出，放行的只有名单上的', () => {
+  assert.deepEqual(internalPaths('把 `beiming` 换成 `node tools/cli.mjs`'), ['tools/cli.mjs']);
+  assert.deepEqual(internalPaths('见[说明](../../../docs/CLI.md)和 engine/render/native.mjs'), ['docs/CLI.md', 'engine/render/native.mjs']);
+  assert.deepEqual(internalPaths('[路线总指引](../../../routes/README.md)；`node /abs/packages/forma/bin/beiming-forma-mcp.mjs`；{"method":"tools/list"}；films/<名字>/out'), []);
+});
