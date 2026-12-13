@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseBatchJobs, runBatch } from '../../engine/offscreen/batch.mjs';
+import { ENCODERS } from '../../engine/offscreen/encode.mjs';
 import { loadGpu } from '../../engine/offscreen/load.mjs';
 import { createHost } from '../../engine/offscreen/host.mjs';
 
@@ -147,7 +148,7 @@ test('CLI offscreen batch：支持 JSON 清单与多作品位置参数两种入�
   assert.equal(r2.status, 0, r2.stderr);
   const j2 = JSON.parse(r2.stdout);
   assert.equal(j2.data.succeeded, 2);
-  assert.ok(j2.data.results.every(r => r.mode === 'render' && ['x264', 'nvenc'].includes(r.encoder)), '执行期必须把延迟的 Fast 请求解析成实际编码器，且不能覆盖作业 render 类型');
+  assert.ok(j2.data.results.every(r => r.mode === 'render' && ENCODERS.includes(r.encoder)), '执行期必须把延迟的 Fast 请求解析成实际编码器，且不能覆盖作业 render 类型');
   assert.equal(fs.existsSync(path.join(outDir, 'demo-ink-1.mp4')), true);
   assert.equal(fs.existsSync(path.join(outDir, 'demo-ink-2.mp4')), true);
 });
