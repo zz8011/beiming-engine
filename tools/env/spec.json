@@ -423,6 +423,15 @@
       ]
     },
     {
+      "name": "BEIMING_MH_BIN",
+      "group": "MotionHarness 工作台（tools/mh.mjs）",
+      "purpose": "显式指定 MotionHarness CLI（mh）可执行文件路径；不设时按 PATH 顺序查找 mh",
+      "default": "不设（PATH 里找不到 mh 时退出码 3 并给安装提示）",
+      "readBy": [
+        "tools/mh.mjs"
+      ]
+    },
+    {
       "name": "BEIMING_PIPELINE_SERIAL",
       "group": "出片编排（tools/film）",
       "purpose": "设为 1 / true / yes 时关闭出片管线内 (mix -> cuecheck) 与 video/pathtrace 的并发支路，强制按步骤顺序串行执行（排障与回归比对用）",

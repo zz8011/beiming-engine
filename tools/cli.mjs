@@ -27,6 +27,7 @@ const COMMANDS = {
   serve:         { file: 'beiming/api/cli.mjs', args: ['serve'],       doc: '起本地 API 服务（带监督进程）' },
   'issue-token': { file: 'beiming/api/cli.mjs', args: ['issue-token'], doc: '签发本地 API 令牌' },
   mcp:           { file: 'tools/mcp/hub.mjs',                doc: 'MCP hub：compile / preview / render / inspect / diff' },
+  mh:            { file: 'tools/mh.mjs',                      doc: 'MotionHarness 工作台（Studio）：不带参数打开首页，参数直通 mh' },
   smoke:         { file: 'tools/smoke-packed-packages.mjs',  doc: '发行包干跑 + 空白目录冒烟门禁' },
 };
 
@@ -41,7 +42,7 @@ const TOP_DESCRIPTION = [
 
 export const topCommand = defineCommand({
   name: 'beiming',
-  summary: '北冥引擎统一命令行：环境体检、能力探测、出片、API 服务与 MCP',
+  summary: '北冥引擎统一命令行：环境体检、能力探测、出片、API 服务、MCP 与 MotionHarness 工作台',
   usage: ['beiming <子命令> [参数]', 'npx beiming-engine <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [
@@ -55,6 +56,7 @@ export const topCommand = defineCommand({
     'beiming film build films/我的片',
     'beiming serve --port 9090',
     'beiming mcp',
+    'beiming mh',
   ],
   exitCodes: EXIT_MEANING,
   run(ctx) {

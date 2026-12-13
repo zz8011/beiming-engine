@@ -1,0 +1,4 @@
+- 统一 CLI 新增 `mh` 子命令（`tools/mh.mjs`，第十个子命令）：不带参数打开 MotionHarness Studio 工作台首页（`mh studio home`），`-h/--help/--version` 走本仓命令约定，其余参数原样直通外部 `mh`（stdio 直通、SIGINT/SIGTERM 转发、退出码原样带回）；`BEIMING_MH_BIN` 可指向可执行文件，找不到 `mh` 时退出码 3 并给 `npm i -g @motionharness/cli` 提示。
+- 新增 `docs/MH.md`：MH 分析结论落地——工作台语义（守护进程、`studio.url`、30 分钟闲置回收会话）、六个可复用点（拼图自检、Studio 标记协议、确定性绝对时间模型、checkpoint/history、pack 便携包、hub 模板）与「当工具用、不做代码集成」边界；并登记进 `docs/README.md` 索引。
+- 新增 `tests/cli/mh-wrapper.test.mjs` 回归守卫：假 `mh` 锁住无参默认、参数直通、退出码带回、找不到时退出码 3 四条行为，以及 `beiming mh` 经 `tools/cli.mjs` 的接线。
+- `BEIMING_MH_BIN` 登记进 `tools/env/spec.json` 的 `envVars` 与 `docs/ENVIRONMENT.md`「环境变量」表，满足 `repo-check` 的 `env.vars` 规则。

@@ -62,6 +62,7 @@
 |---|---|
 | [能力与边界自查 tools/capabilities.mjs](../tools/capabilities.mjs) | `npm run capabilities`：离线输出本机真实可用能力、明确边界与 MCP 入口（机器读加 `-- --json`，本机回环服务探测加 `-- --probe-loopback`） |
 | [运行环境](ENVIRONMENT.md) | 三平台安装（含 PowerShell 写法）、doctor 与 setup、版本要求、环境变量总表、镜像与离线、存储分层 |
+| [MotionHarness 工作台](MH.md) | 外部动效工具接入：`beiming mh` 打开 Studio 工作台、拼图自检、标记评审协议与排查（薄转发，不做代码集成） |
 | [在 RTX 工作站上渲染](RTX工作站.md) | 装环境、让 WebGL 用上独显、渲染器与环境变量对照、从控制机远程出片（[tools/remote](../tools/remote/README.md)） |
 | [验收与 RTX 5090 执行](routes/validation-and-rtx.md) | 交付契约、阶段门槛、共享工作站的占用检查与证据 |
 
