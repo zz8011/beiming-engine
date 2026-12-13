@@ -53,7 +53,7 @@ node tools/audio/voice.mjs providers                              # 列出服务
 
 ## 接进作品
 
-作品目录含 `dialogue.json`（且 `film.json` 未设 `audio.dialogue = false`）时，`npm run film -- build <作品>`（与 `animatic` / `mix`）会在运行声音脚本前**自动调用 `engine.audio.voice build`** 生成配音产物，并通过环境变量 `BEIMING_DIALOGUE_DIR` 将目录传给声音脚本（`animatic` 自动用 `synthetic` 离线临时配音）。
+作品目录含 `dialogue.json`（且 `film.json` 未设 `audio.dialogue = false`）时，`beiming film build <作品>`（与 `animatic` / `mix`）会在运行声音脚本前**自动调用 `engine.audio.voice build`** 生成配音产物，并通过环境变量 `BEIMING_DIALOGUE_DIR` 将目录传给声音脚本（`animatic` 自动用 `synthetic` 离线临时配音）。
 
 声音脚本（`sound.py` / `mix.py`）里推荐使用四干线混音工作台 `FourStemWorkstation.set_dialogue(...)`（底层调 `director.carve_dialogue_pocket` 与 `sculpt_stem_eq`），不要再用全频段宽带乘法 `music * duck[:, None]` 硬砍配乐：
 

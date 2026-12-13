@@ -22,7 +22,7 @@ test('模版 render(t) 与渲染历史无关：S1 的帧在渲过 S2 前后逐�
   const ready = cacheStatus(lock, cache, [...new Set(TPL.fonts.map(f => f.source))]).every(s => s.state === 'ok');
   let py = null;
   try { py = await findFontPython(); } catch { py = null; }
-  if (!ready || !py) return t.skip(`跳过：${!ready ? `字体缓存 ${cache} 不全（node tools/fonts/fetch.mjs，或设 BEIMING_FONT_CACHE）` : '没有装了 fontTools 与 brotli 的 Python（npm run setup，或设 BEIMING_PYTHON）'}`);
+  if (!ready || !py) return t.skip(`跳过：${!ready ? `字体缓存 ${cache} 不全（node tools/fonts/fetch.mjs，或设 BEIMING_FONT_CACHE）` : '没有装了 fontTools 与 brotli 的 Python（beiming setup，或设 BEIMING_PYTHON）'}`);
 
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-tpl-det-'));
   let film = null, page = null;

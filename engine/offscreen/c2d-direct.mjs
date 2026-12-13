@@ -35,7 +35,7 @@ export function assertGlyphCoverage(texts, registeredGlyphSets = []) {
 }
 
 function rejectPost(post) {
-  if (post != null) throw new CliError('contract.c2d-direct-no-post', 'Canvas 2D 直通宿主不支持 post 后期回调', '改走 WebGPU 离屏路径（npm run offscreen -- render）');
+  if (post != null) throw new CliError('contract.c2d-direct-no-post', 'Canvas 2D 直通宿主不支持 post 后期回调', '改走 WebGPU 离屏路径（beiming offscreen render）');
 }
 
 async function explicitFaces(fonts, { baseDir, base, glyphs }) {

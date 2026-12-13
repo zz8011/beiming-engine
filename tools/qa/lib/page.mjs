@@ -99,7 +99,7 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
     } catch (e) {
       const missing = /Executable doesn't exist|executable.*not found|ENOENT/i.test(e.message);
       throw new QaError(missing ? 'env.browser-missing' : 'env.browser', missing ? '没有装无头浏览器（playwright 的 chromium-headless-shell）' : `浏览器启动失败：${e.message.split('\n')[0]}`,
-        { hint: missing ? '在仓库根目录运行 npm run setup（会装与 playwright-core 1.63.0 配套的 headless shell）；或用环境变量 BEIMING_CHROME 指向浏览器' : '检查 BEIMING_ANGLE 与显卡驱动；无显卡机器可设 BEIMING_ANGLE=swiftshader', exitCode: EXIT.ENV });
+        { hint: missing ? '在仓库根目录运行 beiming setup（会装与 playwright-core 1.63.0 配套的 headless shell）；或用环境变量 BEIMING_CHROME 指向浏览器' : '检查 BEIMING_ANGLE 与显卡驱动；无显卡机器可设 BEIMING_ANGLE=swiftshader', exitCode: EXIT.ENV });
     }
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     const externalRequests = [], pageErrors = [], consoleErrors = [];

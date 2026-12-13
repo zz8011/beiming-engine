@@ -52,8 +52,8 @@
 | [硬表面核心接管记录](../beiming/bench/takeover/hard-surface/README.md) | 2026-12-08 批准硬表面片型默认切至核心帧源（28 天并行对照期至 2027-01-05）与门禁实测读数 |
 | [几何建模内核 packages/forma](../packages/forma/README.md) | 仓内参数化与布尔几何内核（Rust / WASM / CLI / 4 工具 MCP），经 `asset.forma` 卡对接制片系统 |
 | [仓内原生运行时 packages/raea](../packages/raea/README.md) | B 路线仓内原生渲染运行时源码（`beiming-raea`，依据 [D21](DECISIONS.md#D21) 本地构建到仓外缓存） |
-| [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`npm run paint`） |
-| [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`npm run dcc:sync`） |
+| [逐视角贴图绘制 tools/paint](../tools/paint/cli.mjs) | 视角规划、逐视角出图、图集投射、接缝整合与投射质检记录（`beiming paint`） |
+| [DCC 同步 tools/dcc](../tools/dcc/README.md) | 将 GLB 与绘制输出打包为 Blender / Unreal 导入脚本与溯源同步包（`beiming dcc sync`） |
 
 ## 环境与工作站
 
@@ -123,7 +123,7 @@ npm run test:cases       # 案例库工具与相关规则的测试
 | 对外名称 | 是什么 | 工程里的目录与命令 |
 |---|---|---|
 | 北冥风格路线 · WebGL 三渲二 | 浏览器里的 WebGL 与 Canvas 2D（或 Node + Dawn 离屏 WebGPU）逐帧出片 | `routes/a-webgl/`、`engine/`、`src/`、`lab/`；后端字段 `three` 或 `webgpu` |
-| 北冥原生 · BNE | 通用原生渲染，由仓内 `packages/raea/`（`beiming-raea`）源码构建到仓外缓存运行（D21） | `routes/b-native/`、`engine/native/`、`packages/raea/`、`npm run b:build-runtime`、`npm run b:render`；兼容保留名 `examples/raea/`、`docs/raea/`、`RAEA_BIN` |
+| 北冥原生 · BNE | 通用原生渲染，由仓内 `packages/raea/`（`beiming-raea`）源码构建到仓外缓存运行（D21） | `routes/b-native/`、`engine/native/`、`packages/raea/`、`beiming b build-runtime`、`beiming b render`；兼容保留名 `examples/raea/`、`docs/raea/`、`RAEA_BIN` |
 | 北冥代码动画风格 · 86 式 | 页面型代码动画的方法库与 C 模版 | `routes/c-style/`；风格库快照在 `cases/vendor/`，来源见 [THIRD-PARTY.md](../THIRD-PARTY.md) |
 | 北冥光追 · 物理路径追踪 | 确定性硬件光追与 Compute BVH 物理三维出片，调用上游开源运行时 ThreeRT（MIT） | `routes/d-pathtrace/`、`engine/pathtrace/`；环境变量 `BEIMING_PT_BIN`，后端字段 `pathtrace` |
 

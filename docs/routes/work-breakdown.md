@@ -2,7 +2,7 @@
 
 > T、H 工程计划已冻结。以下状态、认领办法和任务卡保留归档时的记录，供查阅历史分工与证据。依据为[决定记录](../DECISIONS.md#D06) D06、D13。
 
-做作品不看这一页：新片按[四条路线总指引](../../routes/README.md)选路线，用 `npm run new` 建作品，作品的进度由 `film.json` 与 `films/<名>/review/` 记录（D06）。这一页只管引擎与工具的工程任务：T 编号是早先拆出的工程任务，H 编号是工业级加固的 19 个工作包（H00–H17 对应 P00–P17，H18 对应 PZ）。机器可读的状态在 [work-plan.json](work-plan.json)，下面的依赖图与任务卡都由它生成。
+做作品不看这一页：新片按[四条路线总指引](../../routes/README.md)选路线，用 `beiming new` 建作品，作品的进度由 `film.json` 与 `films/<名>/review/` 记录（D06）。这一页只管引擎与工具的工程任务：T 编号是早先拆出的工程任务，H 编号是工业级加固的 19 个工作包（H00–H17 对应 P00–P17，H18 对应 PZ）。机器可读的状态在 [work-plan.json](work-plan.json)，下面的依赖图与任务卡都由它生成。
 
 ## 归档计划的查询与原认领办法
 
@@ -401,7 +401,7 @@ flowchart LR
 - 写入范围：`engine/pathtrace/`、`tests/pathtrace/`。
 - 交付：运行时版本锁 engine/pathtrace/runtime.lock.json 与解析命令 runtime.mjs；esbuild 场景打包与探测 bundle.mjs；纯 ESM 场景底座 index.js、camera.js、hud.js（配套 .d.ts，Node 22+ 兼容）。
 - 验收：node --test tests/pathtrace/runtime.test.mjs 全过（无需 --experimental-strip-types，兼容 Node 22+）；node engine/pathtrace/runtime.mjs status 在装有锁定运行时的机器上核对 binarySha256 通过并退出 0；createWaferHudMaterial 注入 o.base = 0 与 o.specular = 0，placeInCameraFrustum 锁定近裁面铭牌厚度 z <= 0.0015。
-- 证据：`engine/pathtrace/runtime.lock.json`；`engine/pathtrace/index.js`；`node --test tests/pathtrace/runtime.test.mjs`（2026-11-18 Linux x64：运行时解析、锁校验、打包探测与纯 ESM 场景底座单测全过）；`npm run env:doctor -- --route d`（2026-11-18 Linux x64 + RTX 4070 Laptop GPU（HWRT）：光追运行时 0.1.1-beiming.1 sha256 核对通过，exit 0）。
+- 证据：`engine/pathtrace/runtime.lock.json`；`engine/pathtrace/index.js`；`node --test tests/pathtrace/runtime.test.mjs`（2026-11-18 Linux x64：运行时解析、锁校验、打包探测与纯 ESM 场景底座单测全过）；`beiming doctor --route d`（2026-11-18 Linux x64 + RTX 4070 Laptop GPU（HWRT）：光追运行时 0.1.1-beiming.1 sha256 核对通过，exit 0）。
 - 详细指引：[pathtrace.md](pathtrace.md)。
 
 ### T26 · D 路线注册、无浏览器直通出片链、起步模版与三维文字真值对比度 QA
@@ -413,7 +413,7 @@ flowchart LR
 - 写入范围：`routes/d-pathtrace/`、`routes/routes.json`、`tools/film/lib/pathtrace-steps.mjs`、`tools/repo-check/rules/route-d/`、`docs/routes/pathtrace.md`、`tests/ci/smoke-render.mjs`。
 - 交付：D 路线注册与 film.json v2 pathtrace 段；直通出片步骤 pathtrace-steps.mjs 与单帧哈希缓存；D 路线手册与 3 秒两镜头模版；state.hideTexts 三维文字对比度 QA；route-d 护栏与 CI d-render 阶段。
 - 验收：npm run check:repo -- --only route-d,core 与 npm run comp:rights 全过；node --test tests/film/pathtrace-pipeline.test.mjs 全过；RTX 4070 上新建模版跑 stills -> animatic -> build 两次 --no-cache 产物逐字节一致，QA 硬门全过；node tests/ci/smoke-render.mjs --only d-render --golden off 在有运行时与 GPU 时出片通过，无运行时时干净跳过并退出 0。
-- 证据：`routes/d-pathtrace/README.md`；`tools/repo-check/rules/route-d/runtime-and-template.mjs`；`node tools/run-tests.mjs --only pathtrace,offscreen,film,cli,production,env,governance,qa`（2026-11-18 Linux x64：8 组测试全部通过）；`npm run new -- d pt-e2e-smoke --title 光追端到端验证 && npm run film -- build films/pt-e2e-smoke`（2026-11-18 Linux x64 + RTX 4070 Laptop GPU：72 帧 1920x1080@24 直通封装 master.mp4，两次 --no-cache 冷渲 SHA-256 逐字节一致，QA 实测 texts.contrast 16.73:1，exit 0）。
+- 证据：`routes/d-pathtrace/README.md`；`tools/repo-check/rules/route-d/runtime-and-template.mjs`；`node tools/run-tests.mjs --only pathtrace,offscreen,film,cli,production,env,governance,qa`（2026-11-18 Linux x64：8 组测试全部通过）；`beiming new d pt-e2e-smoke --title 光追端到端验证 && beiming film build films/pt-e2e-smoke`（2026-11-18 Linux x64 + RTX 4070 Laptop GPU：72 帧 1920x1080@24 直通封装 master.mp4，两次 --no-cache 冷渲 SHA-256 逐字节一致，QA 实测 texts.contrast 16.73:1，exit 0）。
 - 详细指引：[README.md](../../routes/d-pathtrace/README.md)。
 
 ### H00 · P00 决策与冻结点
@@ -491,8 +491,8 @@ flowchart LR
 - 依赖：无。
 - 输入：决定书 docs/DECISIONS.md 的 D07、D08；差距 TOOLS-03、ORCH-10、ENTRY-05、TOOLS-08、TOOLS-19（加固差距清单）；前置里程碑 F0、P02.M0、P04.R1、P05.M0、P07.M0、P10.E1（按里程碑对接，不等整包完成）。
 - 写入范围：`tools/film`、`engine/render/build.mjs`、`engine/render/events.mjs`、`build.sh`、`tools/contact_sheet.py`、`tools/make_html.py`、`tests/film`、`tools/repo-check/rules/film`。
-- 交付：三条路线统一的出片命令 npm run film -- build films/<名>（build、render、mix、qa、approve 等子命令）；build.sh 改为《北冥》兼容壳；运行目录 films/<名>/out/<run-id>/。
-- 验收：for r in a c：node tools/new-film.mjs $r ci-$r && node tools/film/cli.mjs build films/ci-$r --profile web-1080p24 --json → exit 0，产出 master/web/player/run.json/qa 报告，帧数 = film.json frameCount；sh build.sh（《北冥》兼容壳）在 P04·R3 前 video 中间件 framemd5 与改造前一致；R3 后 PNG 金标准零差异；--from mux 只重跑封装；运行后 $TMPDIR 无新增文件；接触印只含本次运行的帧；Windows CI（pwsh、无 Git Bash）：npm run film -- build films/ci-c → exit 0。
+- 交付：三条路线统一的出片命令 beiming film build films/<名>（build、render、mix、qa、approve 等子命令）；build.sh 改为《北冥》兼容壳；运行目录 films/<名>/out/<run-id>/。
+- 验收：for r in a c：node tools/new-film.mjs $r ci-$r && node tools/film/cli.mjs build films/ci-$r --profile web-1080p24 --json → exit 0，产出 master/web/player/run.json/qa 报告，帧数 = film.json frameCount；sh build.sh（《北冥》兼容壳）在 P04·R3 前 video 中间件 framemd5 与改造前一致；R3 后 PNG 金标准零差异；--from mux 只重跑封装；运行后 $TMPDIR 无新增文件；接触印只含本次运行的帧；Windows CI（pwsh、无 Git Bash）：beiming film build films/ci-c → exit 0。
 - 详细指引：[DECISIONS.md](../DECISIONS.md)。
 
 ### H07 · P07 机器 QA 门（tools/qa）
@@ -627,7 +627,7 @@ flowchart LR
 - 输入：决定书 docs/DECISIONS.md 的 D01、D03、D04、D06；差距 ENTRY-06、ENTRY-12、COMP-15、ENTRY-11（加固差距清单）；前置里程碑 F1、P00、P01.1b、P02.M1、P03、P05.M0、P06、P10.E1（按里程碑对接，不等整包完成）。
 - 写入范围：`README.md`、`AGENTS.md`、`ROUTES.md`、`THIRD-PARTY.md`、`docs/README.md`、`docs/TRACKS.md`、`docs/GLOSSARY.md`。
 - 交付：README、AGENTS、ROUTES、THIRD-PARTY、docs/README、docs/TRACKS、docs/GLOSSARY 收成跳转页，并承接各包交来的根文档文字。
-- 验收：`git grep -nE '两条路线|双路线|两条创作路线|历史代号' -- README.md AGENTS.md ROUTES.md docs/README.md docs/TRACKS.md` 无输出；node tools/repo-check.mjs --only core.entry-budget,core.reach,core.links → 通过（AGENTS.md 前 40 行含优先级、三路线表、npm run new、npm run film -- build、npm run check）；README 无 npx http-server、无行首裸 python、环境变量写法同时给 bash 与 PowerShell、产品名不含 RTX、底板来源与 AIGC 说明如实；THIRD-PARTY.md 含 FSL 边界（fb3f708…、canary.2、2026-10-31 → 2028-10-31）、CC BY 署名、LemoLab 派生说明。
+- 验收：`git grep -nE '两条路线|双路线|两条创作路线|历史代号' -- README.md AGENTS.md ROUTES.md docs/README.md docs/TRACKS.md` 无输出；node tools/repo-check.mjs --only core.entry-budget,core.reach,core.links → 通过（AGENTS.md 前 40 行含优先级、三路线表、beiming new、beiming film build、npm run check）；README 无 npx http-server、无行首裸 python、环境变量写法同时给 bash 与 PowerShell、产品名不含 RTX、底板来源与 AIGC 说明如实；THIRD-PARTY.md 含 FSL 边界（fb3f708…、canary.2、2026-10-31 → 2028-10-31）、CC BY 署名、LemoLab 派生说明。
 - 详细指引：[DECISIONS.md](../DECISIONS.md)。
 
 <!-- plan:cards:end -->

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥仓库 · 出片编排命令（npm run film -- <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
+// 北冥仓库 · 出片编排命令（beiming film <子命令>）：一条 Node 命令依据作品描述 film.json 出片，三条路线、三个平台同一套参数。
 //   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status> … [--json] [--help]
 //   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
 //   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
@@ -73,26 +73,26 @@ const TOP_DESCRIPTION = [
 export const topCommand = defineCommand({
   name: 'film',
   summary: '北冥出片编排：依据作品描述 film.json 出片（三条路线、三个平台同一套参数与退出码）',
-  usage: ['npm run film -- <子命令> [参数]', 'node tools/film/cli.mjs <子命令> [参数]'],
+  usage: ['beiming film <子命令> [参数]', 'node tools/film/cli.mjs <子命令> [参数]'],
   description: TOP_DESCRIPTION,
   positionals: [
     { name: 'subcommand', label: '<子命令>', describe: `${Object.keys(SUBCOMMANDS).join(' / ')} / approve`, required: true },
     { name: 'rest', label: '[参数…]', describe: '子命令自己的参数（见 <子命令> --help）', variadic: true, required: false },
   ],
   examples: [
-    'npm run film -- new c my-film --title 晨渡',
-    'npm run film -- build films/my-film',
-    'npm run film -- build films/my-film --final',
-    'npm run film -- build --help',
+    'beiming film new c my-film --title 晨渡',
+    'beiming film build films/my-film',
+    'beiming film build films/my-film --final',
+    'beiming film build --help',
   ],
   exitCodes: EXIT_CODES,
   run(ctx) {
     const sub = ctx.args.subcommand;
     if (SUBCOMMANDS[sub] || ALIASES[sub]) {
-      throw new CliError('usage.options-before-subcommand', `选项要写在子命令之后：npm run film -- ${sub} … ${process.argv.slice(2).filter(a => a.startsWith('-')).join(' ')}`.trim(), { hint: `例：npm run film -- ${sub} films/<名字> --json` });
+      throw new CliError('usage.options-before-subcommand', `选项要写在子命令之后：beiming film ${sub} … ${process.argv.slice(2).filter(a => a.startsWith('-')).join(' ')}`.trim(), { hint: `例：beiming film ${sub} films/<名字> --json` });
     }
     const near = Object.keys(SUBCOMMANDS).find(k => k.startsWith(String(sub).slice(0, 3)));
-    throw new CliError('usage.unknown-subcommand', `不认识的子命令「${sub}」`, { hint: `${near ? `是不是想写 ${near}？` : ''}可用：${[...Object.keys(SUBCOMMANDS), 'approve'].join(' ')}；npm run film -- --help 看说明` });
+    throw new CliError('usage.unknown-subcommand', `不认识的子命令「${sub}」`, { hint: `${near ? `是不是想写 ${near}？` : ''}可用：${[...Object.keys(SUBCOMMANDS), 'approve'].join(' ')}；beiming film --help 看说明` });
   },
 });
 

@@ -131,7 +131,7 @@ function runPy(py, args, { what, epoch, timeoutSec, onCleanup }) {
     child.on('close', code => {
       clearTimeout(timer); undo();
       if (timedOut) return reject(new CliError('timeout.fonttools', `${what}超过 ${timeoutSec} 秒没完成，已结束`, '字体很大时加 --timeout'));
-      if (code !== 0) return reject(new CliError('failure.fonttools', `${what}失败：${err.trim().split('\n').slice(-3).join(' | ') || `退出码 ${code}`}`, '确认 fontTools 是 requirements.lock 锁定的版本（npm run setup）后重试'));
+      if (code !== 0) return reject(new CliError('failure.fonttools', `${what}失败：${err.trim().split('\n').slice(-3).join(' | ') || `退出码 ${code}`}`, '确认 fontTools 是 requirements.lock 锁定的版本（beiming setup）后重试'));
       resolve();
     });
   });
@@ -229,7 +229,7 @@ export const command = defineCommand({
         { what: `${it.family} 子集化`, epoch, timeoutSec, onCleanup: ctx.onCleanup });
         // 4. 复核产物：子集真的覆盖了全部文字
         const got = fontInfo(fs.readFileSync(dstTmp)).cmap, lost = it.cps.filter(cp => !got.has(cp));
-        if (lost.length) throw new CliError('failure.subset-lost-glyphs', `${it.family} 子集化后丢了 ${lost.map(cp => String.fromCodePoint(cp)).join('')}`, 'fontTools 版本或参数有变：用 requirements.lock 锁定的版本（npm run setup）');
+        if (lost.length) throw new CliError('failure.subset-lost-glyphs', `${it.family} 子集化后丢了 ${lost.map(cp => String.fromCodePoint(cp)).join('')}`, 'fontTools 版本或参数有变：用 requirements.lock 锁定的版本（beiming setup）');
         const lic = path.basename(it.src.licenseFile);
         licenses.set(lic, it.src);
         const sha = sha256File(dstTmp), bytes = fs.statSync(dstTmp).size;

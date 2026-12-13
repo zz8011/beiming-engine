@@ -2,7 +2,7 @@
 
 > 读者｜在 Windows RTX 工作站上出片的人与 agent，以及从控制机（通常是 Mac）向工作站派活的人　状态｜操作手册；性能数字是 2026-11-04 在 RTX 5090 + Vulkan 上的实测　依据｜[决定 D09、D10](DECISIONS.md#D09)；版本要求的唯一来源是 [`tools/env/spec.json`](../tools/env/spec.json)，安装细节见 [运行环境](ENVIRONMENT.md)
 
-工作站和其它机器装同一套锁定的环境（`npm run setup`）。渲染前先用 `doctor --gpu required` 确认 WebGL 跑在独显上；从控制机派活用 [`tools/remote`](../tools/remote/README.md)，它按指定提交出片，取回成片后逐个核对哈希。
+工作站和其它机器装同一套锁定的环境（`beiming setup`）。渲染前先用 `doctor --gpu required` 确认 WebGL 跑在独显上；从控制机派活用 [`tools/remote`](../tools/remote/README.md)，它按指定提交出片，取回成片后逐个核对哈希。
 
 ## 1. 装环境
 
@@ -18,13 +18,13 @@ git config --global core.quotepath off
 git clone <仓库地址> D:\<英文目录>\repo
 cd D:\<英文目录>\repo
 npm ci
-npm run setup
+beiming setup
 ```
 
 - 仓库放在短的 ASCII 路径下，例如盘符根下一两级的 `D:\<英文目录>\repo`（`<英文目录>` 换成你自己的目录名）。中文路径下，部分老工具会出编码问题，例如运行时的字体加载失败；过长的路径会撞上 Windows 的路径长度限制。运行时、缓存、输出目录也一样放在 ASCII 路径下。
 - `core.quotepath off` 让 `git status` 直接显示中文文件名（例如本页），而不是 `"docs/RTX\345…"` 这样的转义。
 - 换行不用另外设置：仓库的 `.gitattributes` 让文本一律按 LF 检出，`core.autocrlf` 设成什么都不影响。
-- `npm run setup` 会装锁定版本的无头浏览器（chromium-headless-shell 153，不是系统 Chrome），并在仓库里建 Python 3.12 的 `.venv`。不需要系统里有 Python：uv 会自己取 3.12。
+- `beiming setup` 会装锁定版本的无头浏览器（chromium-headless-shell 153，不是系统 Chrome），并在仓库里建 Python 3.12 的 `.venv`。不需要系统里有 Python：uv 会自己取 3.12。
 - PowerShell 拦截 `npm` 时（报「此系统上禁止运行脚本」），把命令里的 `npm` 换成 `npm.cmd`。
 
 | 组件 | 要求 | 说明 |
@@ -42,7 +42,7 @@ npm run setup
 
 ```powershell
 $env:BEIMING_ANGLE = 'vulkan'                              # 只对当前窗口有效
-npm run env:doctor -- --route a --gpu required             # gpu.renderer 一行应显示 NVIDIA 显卡
+beiming doctor --route a --gpu required                    # gpu.renderer 一行应显示 NVIDIA 显卡
 node tools/rtx/gpucheck.mjs                                # 逐个后端对比，标 ★ 的是渲染器会用的那个
 [Environment]::SetEnvironmentVariable('BEIMING_ANGLE', 'vulkan', 'User')   # 长期生效（新开的窗口才读到）
 ```
@@ -50,7 +50,7 @@ node tools/rtx/gpucheck.mjs                                # 逐个后端对比�
 ```bash
 # Git Bash 里：
 export BEIMING_ANGLE=vulkan
-npm run env:doctor -- --route a --gpu required
+beiming doctor --route a --gpu required
 node tools/rtx/gpucheck.mjs
 ```
 
@@ -60,7 +60,7 @@ node tools/rtx/gpucheck.mjs
 
 ## 3. 渲染
 
-新作品用统一出片命令 `npm run film -- build films/<名>`，用法见各路线手册（[routes/README.md](../routes/README.md)）。下面是直接调用渲染器的写法，例如出《北冥》样片的原生 4K：
+新作品用统一出片命令 `beiming film build films/<名>`，用法见各路线手册（[routes/README.md](../routes/README.md)）。下面是直接调用渲染器的写法，例如出《北冥》样片的原生 4K：
 
 ```powershell
 $env:BEIMING_ANGLE = 'vulkan'
@@ -148,7 +148,7 @@ RTX Video Super Resolution 是 NVIDIA 的视频超分。实测它对手绘风镜
 
 | 现象 | 原因与处理 |
 |---|---|
-| 页面报错，建不起 WebGL 上下文 | ANGLE 落到了核显。`$env:BEIMING_ANGLE = 'vulkan'`，再跑 `npm run env:doctor -- --gpu required` |
+| 页面报错，建不起 WebGL 上下文 | ANGLE 落到了核显。`$env:BEIMING_ANGLE = 'vulkan'`，再跑 `beiming doctor --gpu required` |
 | 渲染很慢，日志提示软件渲染 | 后端拼错或没设，落到了 SwiftShader / WARP。doctor 的 `gpu.angle` 一项会指出拼错的值 |
 | `sh` 不是内部或外部命令 | 出片封装还要 sh：`$env:Path += ';C:\Program Files\Git\bin'`；不要加 `Git\usr\bin` |
 | `python3` 打开应用商店或没反应 | 应用商店的空壳。Python 命令一律写 `node tools/env/py.mjs …` |

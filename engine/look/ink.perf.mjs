@@ -185,7 +185,7 @@ window.RESULT = {
 let browser = null, server = null;
 async function main() {
   let chromium;
-  try { ({ chromium } = await import('playwright-core')); } catch { console.error('没有 playwright-core（先 npm run setup）'); process.exit(2); }
+  try { ({ chromium } = await import('playwright-core')); } catch { console.error('没有 playwright-core（先 beiming setup）'); process.exit(2); }
   server = http.createServer((req, res) => {
     const rel = decodeURIComponent(req.url.split('?')[0]);
     if (rel === '/__inkperf__/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(PAGE); }
@@ -198,7 +198,7 @@ async function main() {
   const angle = process.env.BEIMING_ANGLE || (process.platform === 'darwin' ? 'metal' : 'default');
   try {
     browser = await chromium.launch({ executablePath: process.env.BEIMING_CHROME || undefined, args: [...(angle === 'default' ? [] : [`--use-angle=${angle}`]), '--enable-gpu', '--ignore-gpu-blocklist'] });
-  } catch (e) { console.error('无头 Chrome 起不来（先 npm run setup）：' + String(e.message).split('\n')[0]); process.exit(2); }
+  } catch (e) { console.error('无头 Chrome 起不来（先 beiming setup）：' + String(e.message).split('\n')[0]); process.exit(2); }
   const page = await browser.newPage({ viewport: { width: 640, height: 480 }, deviceScaleFactor: 1 });
   page.on('console', m => { if (m.type() === 'error') console.error('[page]', m.text().slice(0, 300)); });
   await page.goto(`http://127.0.0.1:${port}/__inkperf__/`, { waitUntil: 'commit' });

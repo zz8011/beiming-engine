@@ -310,6 +310,6 @@ export function formatStep(step, { platform = process.platform } = {}) {
     const tag = e.required ? '必填' : `可选${e.default ? `，不设时用 ${e.default}` : ''}`;
     notes.push(`环境变量 ${e.name}（${tag}）：${e.describe}。写法：${set}`);
   }
-  if (platform === 'win32' && step.argv[0] === 'sh') notes.push('这一步要 POSIX sh：Windows 上在 Git Bash 里执行（统一入口 npm run film 在建，见 docs/CLI.md）');
+  if (platform === 'win32' && step.argv[0] === 'sh') notes.push('这一步要 POSIX sh：Windows 上在 Git Bash 里执行（出片可改用不依赖 sh 的 beiming film build）');
   return { command, notes };
 }

@@ -233,7 +233,7 @@ function evaluateShardResults(r, kind, deps, py, timeoutMs) {
     status = 'env';
     skipReason = kind === 'node'
       ? `缺 npm 依赖 ${missing.join('、')}：在仓库根目录运行 npm ci（按 package-lock.json 安装）`
-      : `Python 解释器 ${py?.label}（${py?.version}）缺 ${missing.join('、')}：运行 npm run setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
+      : `Python 解释器 ${py?.label}（${py?.version}）缺 ${missing.join('、')}：运行 beiming setup，或 <python> -m pip install -r requirements.txt；也可以用 BEIMING_PYTHON / BEIMING_PY / PYTHON 指向已经装好 requirements 的解释器`;
   }
   return { status, skipReason, missing };
 }

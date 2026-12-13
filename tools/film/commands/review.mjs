@@ -36,11 +36,11 @@ export const reviewSpec = {
 export const REVIEW_DOC = {
   summary: '创作闸门的审阅记录（决定 D08）：只记用户（或用户指定的审阅人）的原话，agent 不得自己批准',
   usage: [
-    'npm run film -- review approve <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--run <run-id>] [--issues "…"]',
-    'npm run film -- review reject  <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--issues "72: 雾太浓；S2: 天色太亮"]',
-    'npm run film -- review waive   <look,animatic> <作品目录> --reason "<理由>" [--quote "<用户原话>" --source "<出处>"]',
-    'npm run film -- review note    <look|animatic|final> <作品目录> --note "<代理审片结论>" [--issues "…"]',
-    'npm run film -- review status  <作品目录>',
+    'beiming film review approve <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--run <run-id>] [--issues "…"]',
+    'beiming film review reject  <look|animatic|final> <作品目录> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>" [--issues "72: 雾太浓；S2: 天色太亮"]',
+    'beiming film review waive   <look,animatic> <作品目录> --reason "<理由>" [--quote "<用户原话>" --source "<出处>"]',
+    'beiming film review note    <look|animatic|final> <作品目录> --note "<代理审片结论>" [--issues "…"]',
+    'beiming film review status  <作品目录>',
   ],
   description: [
     '三道闸（决定 D08）：look 风格关键帧（film stills）→ animatic 动态预演（film animatic）→ final 终渲（film build --final）。',
@@ -51,8 +51,8 @@ export const REVIEW_DOC = {
     'final 闸 approve 后，那次终渲的 run.json 才会是 accepted——「已交付 / 用户已认可」只能由它生成。',
   ],
   examples: [
-    'npm run film -- review approve look films/my-film --quote "这版颜色可以" --source "会话 2026-11-10 第 12 条" --reviewer 用户',
-    'npm run film -- review status films/my-film',
+    'beiming film review approve look films/my-film --quote "这版颜色可以" --source "会话 2026-11-10 第 12 条" --reviewer 用户',
+    'beiming film review status films/my-film',
   ],
   exitCodes: { 0: '成功', 2: '用法错误', 4: '没有可审的运行或记录不合格', 5: '作品正被另一次运行占用' },
 };
@@ -74,7 +74,7 @@ function findRun(film, outRoot, gate, runId) {
     ? listRuns(outRoot).find(x => jobOf(x.run) === 'build' && x.run?.final && ['passed', 'accepted'].includes(x.run?.status))?.id || null
     : readLatest(outRoot, kind));
   const cmd = { stills: 'stills', animatic: 'animatic', build: 'build' }[kind];
-  if (!id) throw new FilmError(EXIT.CONTRACT, 'nothing-to-review', `${GATE_LABEL[gate]}没有可审的运行：还没有成功的 ${kind} 运行`, `先出给用户看的东西：npm run film -- ${cmd} ${film.relDir}${kind === 'build' ? ' --final' : ''}`);
+  if (!id) throw new FilmError(EXIT.CONTRACT, 'nothing-to-review', `${GATE_LABEL[gate]}没有可审的运行：还没有成功的 ${kind} 运行`, `先出给用户看的东西：beiming film ${cmd} ${film.relDir}${kind === 'build' ? ' --final' : ''}`);
   const dir = path.join(outRoot, id);
   let run;
   try { run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')); } catch { throw new FilmError(EXIT.USAGE, 'run-unknown', `找不到运行 ${id}（${rel(dir)}/run.json）`); }
@@ -82,7 +82,7 @@ function findRun(film, outRoot, gate, runId) {
   // look / animatic 审的是给用户看的东西：编排跑完（outcome = complete）就能审；final 审交付件，必须技术验收通过
   const viewable = gate === 'final' ? ['passed', 'accepted'].includes(run.status) : (run.outcome === 'complete' || ['passed', 'accepted'].includes(run.status));
   if (!viewable) throw new FilmError(EXIT.CONTRACT, 'run-not-passed', `运行 ${id} 的状态是 ${run.status}${run.outcome ? `（${run.outcome}）` : ''}，不能拿来审`, gate === 'final' ? '终渲要先过机器 QA 门；修好后重新终渲' : '先修好并重新出给用户看的东西');
-  if (gate === 'final' && !run.final) throw new FilmError(EXIT.CONTRACT, 'final-needs-final-run', `运行 ${id} 不是终渲（没加 --final），final 闸只审终渲`, `npm run film -- build ${film.relDir} --final`);
+  if (gate === 'final' && !run.final) throw new FilmError(EXIT.CONTRACT, 'final-needs-final-run', `运行 ${id} 不是终渲（没加 --final），final 闸只审终渲`, `beiming film build ${film.relDir} --final`);
   return { id, dir, run };
 }
 
@@ -108,7 +108,7 @@ export async function reviewCommand(opts, positionals) {
   if (!ACTIONS.includes(action)) throw usage(`review 的动作只能是 ${ACTIONS.join(' / ')}，收到「${action}」`);
   const filmArg = action === 'status' ? gateArg : dirArg;
   if (action === 'status' && dirArg) throw usage('review status 只要 <作品目录>');
-  if (!filmArg) throw usage(`缺少参数：${action === 'status' ? '作品目录' : '闸 与 作品目录'}`, `例：npm run film -- review ${action === 'status' ? 'status films/my-film' : `${action} look films/my-film`}`);
+  if (!filmArg) throw usage(`缺少参数：${action === 'status' ? '作品目录' : '闸 与 作品目录'}`, `例：beiming film review ${action === 'status' ? 'status films/my-film' : `${action} look films/my-film`}`);
   const film = loadFilm(filmArg);
   const outRoot = opts.outRoot ? path.resolve(opts.outRoot) : film.outRoot;
   const warnings = [];
@@ -124,7 +124,7 @@ export async function reviewCommand(opts, positionals) {
   for (const g of gates) if (!GATES.includes(g)) throw usage(`闸只能是 ${GATES.join(' / ')}，收到「${g}」`);
   if ((opts.quote && !opts.source) || (!opts.quote && opts.source)) throw usage('--quote 与 --source 要一起给：原话和它的出处缺一不可');
   const now = new Date();
-  const recordedBy = { kind: 'ai', name: 'agent（npm run film -- review）' };
+  const recordedBy = { kind: 'ai', name: 'agent（beiming film review）' };
 
   if (opts.quote) sourceOf(opts.source, { kind: opts.sourceKind || 'session', at: opts.saidAt || null }, now);   // --source-kind / --said-at 写错了先报
   if (action === 'waive') {

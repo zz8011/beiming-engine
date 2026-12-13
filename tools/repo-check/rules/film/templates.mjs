@@ -1,4 +1,4 @@
-// film.templates：三个路线模版的 film.json 替换占位符后能直接交给 npm run film -- build（模版接线改坏了会在这里暴露）。
+// film.templates：三个路线模版的 film.json 替换占位符后能直接交给 beiming film build（模版接线改坏了会在这里暴露）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { TEMPLATES, importFrom } from './_shared.mjs';
@@ -24,7 +24,7 @@ export default {
         if (route === 'd' && !fs.existsSync(path.join(ctx.abs(rel), film.entry || 'scene.ts'))) out.push({ level: 'error', file: `${rel}/`, message: `光追模版缺入口 ${film.entry || 'scene.ts'}` });
       } catch (e) { out.push({ level: 'error', file, message: String(e.message).split('\n')[0] }); }
     }
-    if (!out.length) out.push({ level: 'info', message: '路线模版都能直接交给 npm run film -- build' });
+    if (!out.length) out.push({ level: 'info', message: '路线模版都能直接交给 beiming film build' });
     return out;
   },
 };

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "四条路线的唯一注册表。new-film、repo-check、引擎工程待办（work-plan）、作品描述校验器（engine/production/film.js）与出片命令（npm run film）都从这里读路线 id、目录、品牌名、上游项目、渲染器、手册、模版与出片命令；字段说明见 docs/CLI.md「路线注册表」一节，读取与校验在 tools/lib/routes.mjs。",
+  "about": "四条路线的唯一注册表。new-film、repo-check、引擎工程待办（work-plan）、作品描述校验器（engine/production/film.js）与出片命令（beiming film）都从这里读路线 id、目录、品牌名、上游项目、渲染器、手册、模版与出片命令；字段说明见 docs/CLI.md「路线注册表」一节，读取与校验在 tools/lib/routes.mjs。",
   "decisions": "docs/DECISIONS.md",
   "defaultProfile": "web-1080p24",
   "renderers": {
@@ -238,13 +238,13 @@
       },
       "next": [
         { "stage": "look", "title": "先出三张风格关键帧给用户定画风（D08 的 look 闸）",
-          "run": ["npm", "run", "film", "--", "stills", "{dir}"],
+          "run": ["beiming", "film", "stills", "{dir}"],
           "requires": ["gpu", "ffmpeg", "python"] },
         { "stage": "animatic", "title": "出半分辨率低采样动态预演给用户看节奏（D08 的 animatic 闸）",
-          "run": ["npm", "run", "film", "--", "animatic", "{dir}"],
+          "run": ["beiming", "film", "animatic", "{dir}"],
           "requires": ["gpu", "ffmpeg", "python"] },
         { "stage": "build", "title": "出片（工作版）：打包场景 → 混音 → 路径追踪 → 封装（−14 LUFS）→ 海报 → 联系表 → 机器 QA",
-          "run": ["npm", "run", "film", "--", "build", "{dir}"],
+          "run": ["beiming", "film", "build", "{dir}"],
           "requires": ["gpu", "ffmpeg", "python"],
           "output": "{dir}/out/latest" },
         { "stage": "check", "title": "改完后跑仓库规范检查", "run": ["npm", "run", "check:repo"] }

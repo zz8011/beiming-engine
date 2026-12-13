@@ -9,7 +9,7 @@
 
 | 时机 | 命令（在仓库根目录） | 说明 |
 |---|---|---|
-| 每次终渲之后（必跑） | `node tools/qa/cli.mjs report films/<名>/out/<run-id>/master.mp4` | 跑全部检查组，写 `qa/report.json`、`report.md`、`contact.jpg`；注册后是 `npm run qa -- report …`，`film qa` 也调它 |
+| 每次终渲之后（必跑） | `node tools/qa/cli.mjs report films/<名>/out/<run-id>/master.mp4` | 跑全部检查组，写 `qa/report.json`、`report.md`、`contact.jpg`；注册后是 `beiming qa report …`，`film qa` 也调它 |
 | 只核交付规格 | `node tools/qa/cli.mjs delivery <成片> --film films/<名>` | 最快（10 秒片约 0.5 秒），改了封装、响度、色彩时先跑它 |
 | 只看画面异常 | `node tools/qa/cli.mjs visual <成片>` | 黑场、静帧、闪帧、切点、跳帧、闪烁、露边 |
 | 只看文字 | `node tools/qa/cli.mjs texts --film films/<名>` | 打开作品页面逐帧读 `window.TEXTS`；B 路线原生片没有页面，不适用 |
@@ -182,7 +182,7 @@
 
 ### 4.8 projection：多视角投射绘制
 
-不看成片，只看绘制贴图时写下的**投射质检记录** `projection.json`（格式是 `engine/look/proj-critic.js` 的 `projectionRecord`）。这份记录由绘制命令 `npm run paint` 写在它的输出目录里，和 `atlas.png`、`provenance.json` 放在一起；绘制命令自己不因为质检不通过而失败，只发一条警告，结论由这里判。`qa report` 默认读运行目录里的 `work/projection.json`，绘制的输出目录不在运行目录里时用 `--projection <绘制输出目录>/projection.json` 指定，或单独跑 `node tools/qa/cli.mjs projection --projection <文件>`。**没有这份记录时整组不执行**，报告的 `skipped` 里写明原因，不假装通过；记录读不出、版本不对、缺字段或判定要用的数不合理（缺失、不是数、溢色数比观测数还多、已绘制比例不在 0 到 1 之间）时按用法错误退出 2，不拿去判。阈值在档位的 `projection` 段，作品可在 film.json 的 `qa.projection` 里按键覆盖。
+不看成片，只看绘制贴图时写下的**投射质检记录** `projection.json`（格式是 `engine/look/proj-critic.js` 的 `projectionRecord`）。这份记录由绘制命令 `beiming paint` 写在它的输出目录里，和 `atlas.png`、`provenance.json` 放在一起；绘制命令自己不因为质检不通过而失败，只发一条警告，结论由这里判。`qa report` 默认读运行目录里的 `work/projection.json`，绘制的输出目录不在运行目录里时用 `--projection <绘制输出目录>/projection.json` 指定，或单独跑 `node tools/qa/cli.mjs projection --projection <文件>`。**没有这份记录时整组不执行**，报告的 `skipped` 里写明原因，不假装通过；记录读不出、版本不对、缺字段或判定要用的数不合理（缺失、不是数、溢色数比观测数还多、已绘制比例不在 0 到 1 之间）时按用法错误退出 2，不拿去判。阈值在档位的 `projection` 段，作品可在 film.json 的 `qa.projection` 里按键覆盖。
 
 | 检查 | 级别 | 判据 | 不通过怎么修 |
 |---|---|---|---|
@@ -218,7 +218,7 @@
 
 ## 7. 2026-11-10 实测（底座 routes-template@c49da14，含 main 62ad28e）
 
-在仓库快照里重建《北冥》（`sh build.sh`）与 A、B、C 三条路线的新建模版片（`npm run new` 后各自的出片入口），逐项跑 QA。结果如实列出，供各路线属主修模版：
+在仓库快照里重建《北冥》（`sh build.sh`）与 A、B、C 三条路线的新建模版片（`beiming new` 后各自的出片入口），逐项跑 QA。结果如实列出，供各路线属主修模版：
 
 | 成片 | delivery | visual | texts | plates | sync |
 |---|---|---|---|---|---|

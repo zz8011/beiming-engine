@@ -29,11 +29,11 @@
 ## 3. 做作品（默认）
 
 1. **选路线、读手册**：按 [`routes/README.md`](../routes/README.md) 选路线，开工说明写一句选了哪条、为什么；再读该路线手册的「这条路线是什么」「最快上手」「边界与常见坑」。
-2. **环境**：开工前跑 `npm run env:doctor -- --route <a|b|c|d>`，退出 3 时照最后的「按顺序执行」逐条修复再跑。Python 一律经 `node tools/env/py.mjs <脚本>`；bash 设环境变量用 `export NAME=值`，PowerShell 用 `$env:NAME = '值'`。
-3. **建作品**：`npm run new -- <a|b|c|d> <名字> --title <片名>`；A 路线接着 `npm run fonts:subset -- films/<名字>`（本机第一次先 `npm run fonts:fetch`）。之后只改 `films/<名字>/`；共享能力缺了先查手册「能力清单」，确实要加就放进 `engine/` 对应层。
+2. **环境**：开工前跑 `beiming doctor --route <a|b|c|d>`，退出 3 时照最后的「按顺序执行」逐条修复再跑。Python 一律经 `node tools/env/py.mjs <脚本>`；bash 设环境变量用 `export NAME=值`，PowerShell 用 `$env:NAME = '值'`。
+3. **建作品**：`beiming new <a|b|c|d> <名字> --title <片名>`；A 路线接着 `beiming fonts subset films/<名字>`（本机第一次先 `beiming fonts fetch`）。之后只改 `films/<名字>/`；共享能力缺了先查手册「能力清单」，确实要加就放进 `engine/` 对应层。
 4. **一份作品描述**：`films/<名字>/film.json`（v2）的镜头表与事件表是唯一时间源，一律整数帧；页面用 `engine/production/timeline.js` 的 `pageTiming` 读时间，不在代码里写秒数；改切点用 `node engine/production/film.js retime`。
-5. **三道闸**（D08）：默认自动交付模式可直接加 `--final` 终渲。启用人工审片时先用 `npm run film -- stills films/<名字>` 出风格关键帧（look），再用 `npm run film -- animatic films/<名字>` 出动态预演（animatic），最后执行 `npm run film -- build films/<名字> --final --delivery-mode review`。用 `npm run film -- review approve <闸> films/<名字> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录批准。agent 的意见用 `review note`；需要人工通过或有效豁免时，未达条件的终渲命令退出 4。
-6. **验收**：出片链最后自动跑机器 QA 门，报告在运行目录的 `qa/`；exit 0 才写「代理检查通过」，exit 4 照 `qa/report.md` 的「必须先修的问题」修完再跑（补跑用 `npm run film -- qa films/<名字>`）。机器检查通过不等于交付：要有人全速带声看完，按 [`docs/quality/RUBRIC.md`](quality/RUBRIC.md) 评分并记下原话；「已交付」「用户已认可」只在 `npm run film -- status films/<名字>` 显示 `accepted` 时写。QA 豁免只能由用户批准，agent 只起草 `status: proposed` 的稿子。
+5. **三道闸**（D08）：默认自动交付模式可直接加 `--final` 终渲。启用人工审片时先用 `beiming film stills films/<名字>` 出风格关键帧（look），再用 `beiming film animatic films/<名字>` 出动态预演（animatic），最后执行 `beiming film build films/<名字> --final --delivery-mode review`。用 `beiming film review approve <闸> films/<名字> --quote "<用户原话>" --source "<出处>" --reviewer "<审阅人>"` 记录批准。agent 的意见用 `review note`；需要人工通过或有效豁免时，未达条件的终渲命令退出 4。
+6. **验收**：出片链最后自动跑机器 QA 门，报告在运行目录的 `qa/`；exit 0 才写「代理检查通过」，exit 4 照 `qa/report.md` 的「必须先修的问题」修完再跑（补跑用 `beiming film qa films/<名字>`）。机器检查通过不等于交付：要有人全速带声看完，按 [`docs/quality/RUBRIC.md`](quality/RUBRIC.md) 评分并记下原话；「已交付」「用户已认可」只在 `beiming film status films/<名字>` 显示 `accepted` 时写。QA 豁免只能由用户批准，agent 只起草 `status: proposed` 的稿子。
 7. **汇报**：路线与理由、改动的文件、跑过的命令与关键输出原文、产物路径、实际运行的平台；已输出 / 技术检查通过 / 用户认可分开写。
 
 ### 3.1 工具与 skill 优先级
@@ -41,10 +41,10 @@
 - 做动画、短片、风格化渲染：先用仓库 skill `beiming-film` 与 `beiming-review`。
 - 声音设计、音效、配乐、混音：先用仓库 skill `sound-design`，贯彻 BYO 多根目录 FTS5 实录优先、`audio.lock.json` Fail-Closed 锁与 `(mix→cuecheck) || video` 并行混音闭环。
 - 改 Three.js TSL / WebGPU 离屏渲染管线（`engine/offscreen/tsl/`）或给它调参、加 pass 时用 [`skills/beiming-tsl/`](../skills/beiming-tsl/)。
-- 风格只在仓库固定快照里查：[`routes/c-style/STYLES.md`](../routes/c-style/STYLES.md)（`npm run c:styles -- find <题材关键词>`）。
+- 风格只在仓库固定快照里查：[`routes/c-style/STYLES.md`](../routes/c-style/STYLES.md)（`beiming c styles find <题材关键词>`）。
 - 命令用仓库的 `npm run` / `node` 入口（退出码、`--json` 约定与全部 npm 脚本见 [`docs/CLI.md`](CLI.md)），不在归档目录里运行上游脚本。
 
-整片前 `npm run film -- plan films/<名字>` 估算耗时与磁盘（A、C、D），出片前 `npm run env:gpu` 看 GPU，没有 GPU 的机器（CI）设 `BEIMING_GPU=software-ok`；页面要跟着交付帧率走时写 `window.FPS = window.__RENDER?.fps ?? 24`。声音：混音门禁 `npm run audio:qa -- --film films/<名字>`，声画拍点核对 `npm run audio:cuecheck -- films/<名字>`，旁白/字幕/口型写 `dialogue.json` 后 `npm run audio:voice -- build films/<名字>`。
+整片前 `beiming film plan films/<名字>` 估算耗时与磁盘（A、C、D），出片前 `npm run env:gpu` 看 GPU，没有 GPU 的机器（CI）设 `BEIMING_GPU=software-ok`；页面要跟着交付帧率走时写 `window.FPS = window.__RENDER?.fps ?? 24`。声音：混音门禁 `beiming audio qa --film films/<名字>`，声画拍点核对 `npm run audio:cuecheck -- films/<名字>`，旁白/字幕/口型写 `dialogue.json` 后 `beiming audio voice build films/<名字>`。
 
 ## 4. 做引擎工程（仅在用户明确要求时）
 
@@ -54,7 +54,7 @@
 - **改引擎**：改了 `engine/` 的 core、form、shade、stage、look、paint、overlay，先跑 `node --test "tests/engine/**/*.test.mjs"`。改了 `engine/`、`films/beiming-10s/src/`、`lab/`、`assets/`、`fonts/`、`index.html` 或路线模版，合入前跑 `npm run golden -- compare --set beiming-core,lab,templates,fixtures --strict`；画面是有意改的，按 [`docs/style-baselines/POLICY.md`](style-baselines/POLICY.md) 第 6 节审批，agent 不得自己当批准人。新作品出片前或改了带累计状态的镜头，跑 `npm run determinism -- films/<名字> --seams --workers 4`，不通过就改用 `--workers 1` 出片。
 - **Python 依赖**：手改 `requirements.in` 的范围后运行 `node tools/env/lock.mjs`（升级范围内最新版加 `--upgrade`），提交 `.in` 与 `requirements.lock`；`requirements.txt` 只保留一行 `-r requirements.in`。
 - **改完之后**：`npm test`（只动一块加 `-- --only <域>`，域用 `node tools/run-tests.mjs --list` 查）；`npm run check -- --skip tests`；动了渲染、模版或出片链路再跑 `npm run ci:smoke`（要与 CI 一样走软件渲染，先把 `BEIMING_ANGLE` 设成 `swiftshader`）；合入 main 的改动在 `changelog.d/` 新建片段，不直接改 `CHANGELOG.md`。退出码 3 是环境缺依赖，不是代码坏了。
-- **改作品站**（`site/`、案例目录、`tools/build-showcase.py`）：`npm run site:build`，再 `npm run site:serve` 在浏览器里看。
+- **改作品站**（`site/`、案例目录、`tools/build-showcase.py`）：`npm run site:build`，再 `node tools/env/py.mjs -m http.server 8090 --bind 127.0.0.1 --directory out/site` 在浏览器里看。
 - **治理改动**（入口文档、路线手册、出片工具）：合入前后各跑一次 [agent 验收](../evals/agent/README.md)，在 PR 里附两次的就绪度对比。
 
 ## 5. 多代理与集成负责人

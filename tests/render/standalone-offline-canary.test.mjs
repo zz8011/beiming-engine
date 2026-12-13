@@ -22,7 +22,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const BUILD = path.join(ROOT, 'tools/standalone/build.mjs');
 const LOCK = JSON.parse(fs.readFileSync(path.join(ROOT, 'fonts/fonts.lock.json'), 'utf8'));
 const LOCK_FONT = LOCK.fonts.find(f => f.id === 'ma-shan-zheng');
-const browserSkip = !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+const browserSkip = !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 function makeFixture(t, { style = { id: 'beiming-original', version: 1 }, html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>t</title></head><body><script type="module" src="./main.js"></script></body></html>\n', parentDir = os.tmpdir() } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(parentDir, 'beiming-standalone-test-')));

@@ -42,8 +42,8 @@
 |---|---|---|
 | **1. 5 层严格 DAG 核心与四条出片路线** | 面向 Agent 重构的 `core/` 5 层严格 DAG 核心引擎（`FilmIR v1`、三大通用插件 SPI、`FramePacket` 零 Base64 帧流、单进程流式封装、SQLite WAL 作业库与同构 5 动词接口）+ A/B/C/D 四条独立验收路线与画面引擎九层；B 路线原生运行时源码位于仓内 `packages/raea/` 并在仓外构建锁哈希（D21）；硬表面片型路径追踪核心帧源已于 2026-12-08 通过接管门禁（28 天并行对照期至 2027-01-05） | [core/ 架构规范](docs/specs/2026-12-06-core-refactor-spec.md)、[routes/](routes/README.md)、[engine/](engine/render/README.md)、[docs/offscreen/](docs/offscreen/README.md)、[packages/raea/](packages/raea/README.md)、[硬表面接管摘要](beiming/bench/takeover/hard-surface/README.md) |
 | **2. 程序化 3D 建模与网格整备** | 仓内纯 Rust/WASM 无头多面体建模内核 `beiming-forma-3d`（约 2.8 MB 原生 / 约 1.1 MB WASM，声明式 `Forma-Pipe` 管线、流形布尔、QEM 减面、零 GPU 4 视角预览、GLB/STEP/3MF/STL/SVG 导出）+ `engine/form/` 网格修复、重拓扑、BVH、SDF/AO、UV、物理审计与事务回滚 | [packages/forma/](packages/forma/README.md)、[`engine/form/`](engine/form)、`npm run forma:smoke` |
-| **3. 多视角贴图绘制、PBR/KTX2 与 DCC 同步** | 本机可断点续画的逐视角投射绘制（程序化回退或本地 ComfyUI `127.0.0.1:8188` 回环直连），输出 `atlas.png`、`provenance.json` 与投影质检 `projection.json`；实验性干跑优先 DCC 同步包导出 Blender 与 Unreal 导入脚本 | [`tools/paint/cli.mjs`](tools/paint/cli.mjs)、[tools/dcc/](tools/dcc/README.md)、`npm run paint`、`npm run dcc:sync` |
-| **4. 确定性声音、拟音、配音与声源路由** | 统一声源路由 `resolve_sfx.py` 与 `audio.lock.json` 哈希锁（本地 BYO、参数 `.bne`、CC0 与程序化回退）、96 带 ERB 合成、本机 GPU 声源铸造、配音字幕口型（`dialogue.json`）、`packages/audio/` 内存单遍 BS.1770-4 响度与 4x 多相 FIR 真峰值母带、响度质检与声画拍点核对 | [`engine/audio/resolve_sfx.py`](engine/audio/resolve_sfx.py)、[`packages/audio/`](packages/audio)、[配音与字幕](engine/audio/voice/README.md)、`npm run audio:qa` |
+| **3. 多视角贴图绘制、PBR/KTX2 与 DCC 同步** | 本机可断点续画的逐视角投射绘制（程序化回退或本地 ComfyUI `127.0.0.1:8188` 回环直连），输出 `atlas.png`、`provenance.json` 与投影质检 `projection.json`；实验性干跑优先 DCC 同步包导出 Blender 与 Unreal 导入脚本 | [`tools/paint/cli.mjs`](tools/paint/cli.mjs)、[tools/dcc/](tools/dcc/README.md)、`beiming paint`、`beiming dcc sync` |
+| **4. 确定性声音、拟音、配音与声源路由** | 统一声源路由 `resolve_sfx.py` 与 `audio.lock.json` 哈希锁（本地 BYO、参数 `.bne`、CC0 与程序化回退）、96 带 ERB 合成、本机 GPU 声源铸造、配音字幕口型（`dialogue.json`）、`packages/audio/` 内存单遍 BS.1770-4 响度与 4x 多相 FIR 真峰值母带、响度质检与声画拍点核对 | [`engine/audio/resolve_sfx.py`](engine/audio/resolve_sfx.py)、[`packages/audio/`](packages/audio)、[配音与字幕](engine/audio/voice/README.md)、`beiming audio qa` |
 | **5. 自动质检、像素基线与 Agent 控制面** | 统一出片编排与交付 QA 门（`tools/film/`、`tools/qa/`）、回归金标准像素锁、131 部展示成片与 96 条可还原归档；`core/api/` 同构 5 动词 SDK/CLI/MCP/HTTP 与 `beiming/` 薄兼容制片子系统协同并存（12 个一级组件、72 张技术卡含 `asset.forma`、`beiming/api` 23 动词、`beiming/infer` 异步推理内容锁与作业账本） | [`core/api/`](core/api)、[beiming/](beiming/README.md)、[beiming/api/](beiming/api/README.md)、[beiming/infer/](beiming/infer/README.md)、[QA 判据](docs/quality/QA-GATE.md) |
 
 ### 核心引擎：5 层严格 DAG 架构（`core/`）
@@ -59,15 +59,15 @@
 | **`core/jobs/`** | 默认单机 `node:sqlite` WAL 单调 `epoch` 围栏 `JobStore`、`LocalExecutor`、可插拔 executor 扩展点与旧作业存储薄适配器 `legacy-adapter.mjs` | [`core/jobs/index.mjs`](core/jobs/index.mjs)、[`core/jobs/sqlite-store.mjs`](core/jobs/sqlite-store.mjs) |
 | **`core/api/`** | 同构 5 动词（`compile` / `preview` / `render` / `inspect` / `diff`）SDK / CLI / HTTP 兼容网关（`http-compat.mjs`），以及八动词 MCP（`mcp connect`），提供 5 要素自解释报错与 JSON Patch 修复建议 | [`core/api/cli.mjs`](core/api/cli.mjs)、[`core/api/mcp.mjs`](core/api/mcp.mjs) |
 
-**一条典型的端到端衔接链路**：先用 `packages/forma` 生成水密 `.glb` 道具模型 → 经 `npm run film -- paint-plan` / `paint-approve` / `paint-act`（或 `npm run paint`）完成多视角贴图投射与 `npm run qa -- projection` 质检 → 按需通过 `npm run dcc:sync` 同步给 Blender/Unreal，或直接放进 `films/<名字>/` 用 `npm run film -- build` 与 `engine/audio/` 合成出片，也可以经 `core/api`（5 动词）或 `beiming/api`（23 动词兼容层）走契约化 Agent 制片闭环。
+**一条典型的端到端衔接链路**：先用 `packages/forma` 生成水密 `.glb` 道具模型 → 经 `beiming film paint-plan` / `paint-approve` / `paint-act`（或 `beiming paint`）完成多视角贴图投射与 `beiming qa projection` 质检 → 按需通过 `beiming dcc sync` 同步给 Blender/Unreal，或直接放进 `films/<名字>/` 用 `beiming film build` 与 `engine/audio/` 合成出片，也可以经 `core/api`（5 动词）或 `beiming/api`（23 动词兼容层）走契约化 Agent 制片闭环。
 
 ## 能力边界与前置条件
 
 | 维度 | 现在就能做到 | 明确边界与前置条件 |
 |---|---|---|
-| **执行形态与托管** | 全部能力在本地工作站或自建 CI 上确定性离线运行；支持 `npm run serve` 本地回环预览 | 仓库不提供云端托管服务，也不是 60fps 桌面交互剪辑或 3D 拖拽雕塑编辑器 |
+| **执行形态与托管** | 全部能力在本地工作站或自建 CI 上确定性离线运行 | 仓库不提供云端托管服务，也不是 60fps 桌面交互剪辑或 3D 拖拽雕塑编辑器 |
 | **5 层 DAG 与旧体系并存** | `core/` 5 层严格 DAG 核心、四条既有出片路线（`routes/` + `engine/` + `tools/film/`）与 `beiming/` 薄兼容制片子系统均可独立运行 | `beiming/` 作为旧入口薄兼容适配层与 `core/` 协同并存，由 [`beiming/kernel/guard.mjs`](beiming/kernel/guard.mjs) 严格隔离新旧目录依赖；`beiming/sources/core/` 目前面向草稿与基准场景包，硬表面片型接管处于 2026-12-08 起 28 天并行对照窗口 |
-| **渲染运行时与硬件** | A、C 路线默认只需 Node 22+、FFmpeg 7+ 与锁定的无头浏览器（可选 Node + Dawn 离屏 WebGPU）；`packages/forma` 内置 WASM 零 GPU 可跑 | B 路线需本机编译仓内 `packages/raea/`（Rust、Bun 与 GPU 驱动，产出在仓外并由 `RAEA_BIN` 指向，D21）；D 路线需另备 MIT 运行时 `BEIMING_PT_BIN`（ThreeRT）；Blender 帧源与 `dcc:sync --live blender` 需锁定版 Blender 5.2.3（D15） |
+| **渲染运行时与硬件** | A、C 路线默认只需 Node 22+、FFmpeg 7+ 与锁定的无头浏览器（可选 Node + Dawn 离屏 WebGPU）；`packages/forma` 内置 WASM 零 GPU 可跑 | B 路线需本机编译仓内 `packages/raea/`（Rust、Bun 与 GPU 驱动，产出在仓外并由 `RAEA_BIN` 指向，D21）；D 路线需另备 MIT 运行时 `BEIMING_PT_BIN`（ThreeRT）；Blender 帧源与 `beiming dcc sync --live blender` 需锁定版 Blender 5.2.3（D15） |
 | **AI 绘制、声源与审片** | `tools/paint` 默认支持纯程序化或仅连本机回环 `127.0.0.1:8188` 的 ComfyUI（不外发提示词）；`beiming/infer/` 支持内容锁缓存复现 | 涉及收费云端绘制的 `film paint-approve` 必须记录人类原话审批单，Agent MCP 入口刻意不暴露该动词；`audio:foundry` 需至少 18 GiB 空闲显存；视觉审片（L5）未配视觉模型时诚实记为未运行，绝不冒充通过 |
 | **创作闸门与权利红线** | 支持三态分离（已输出 / 技术检查通过 / 用户认可）与全自动机器 QA 校验 | D08 三道创作闸门（风格关键帧、动态预演、终渲）只能由用户原话放行；归档中标记内部权利的素材禁止用于新作品或对外物料；含 AI 生成内容须按 [docs/rights/aigc.md](docs/rights/aigc.md) 标识 |
 
@@ -116,15 +116,16 @@ A、C 两条路线共用的画面引擎按职责分九层：
 
 ```sh
 npm ci
-npm run setup                                    # 安装依赖、锁定无头浏览器与仓内 Python 3.12 虚拟环境 (.venv)
-npm run env:doctor -- --route a                  # 只读环境体检；缺依赖退出 3 并列出修复命令
-npm run new -- a my-film --title 晨渡            # 从路线模版生成 films/my-film/；b、c、d 同理
-npm run fonts:fetch                              # 仅 A 路线首次需要：取回锁定的 OFL 字体（不进 git）
-npm run fonts:subset -- films/my-film            # 仅 A 路线需要：按 film.json 文字生成子集
-npm run film -- build films/my-film              # 出工作版，产物在 films/my-film/out/<run-id>/
+npm link                                         # 让 beiming 命令可用（只需一次；不想链接就把 beiming 换成 node tools/cli.mjs）
+beiming setup                                    # 安装依赖、锁定无头浏览器与仓内 Python 3.12 虚拟环境 (.venv)
+beiming doctor --route a                         # 只读环境体检；缺依赖退出 3 并列出修复命令
+beiming new a my-film --title 晨渡               # 从路线模版生成 films/my-film/；b、c、d 同理
+beiming fonts fetch                              # 仅 A 路线首次需要：取回锁定的 OFL 字体（不进 git）
+beiming fonts subset films/my-film               # 仅 A 路线需要：按 film.json 文字生成子集
+beiming film build films/my-film                 # 出工作版，产物在 films/my-film/out/<run-id>/
 ```
 
-加 `--final` 生成终渲成片并执行自动质检，完整子命令见 [tools/film/README.md](tools/film/README.md)。B 路线首次出片前先运行 `npm run b:build-runtime` 从仓内 `packages/raea/` 构建原生运行时。任何页面满足以下 4 项最小约定即可逐帧出片（详见 [engine/render/README.md](engine/render/README.md)）：
+加 `--final` 生成终渲成片并执行自动质检，完整子命令见 [tools/film/README.md](tools/film/README.md)。B 路线首次出片前先运行 `beiming b build-runtime` 从仓内 `packages/raea/` 构建原生运行时。任何页面满足以下 4 项最小约定即可逐帧出片（详见 [engine/render/README.md](engine/render/README.md)）：
 
 ```js
 window.DUR = 10;                 // 时长（秒）
@@ -138,9 +139,9 @@ window.TEXTS = t => [ … ];       // 可选：该时刻画面上的文字，供
 ```sh
 npm run forma:smoke                              # 验证仓内纯 Rust/WASM 3D 建模内核 packages/forma
 node packages/forma/bin/beiming-forma.mjs spec   # 查看 Forma-Pipe 紧凑语法说明
-npm run paint -- --help                          # 查看本机多视角投射绘制工具选项
-npm run film -- paint-plan --help                # 查看作品内绘制计划、审批与后台执行命令
-npm run dcc:sync -- --help                       # 查看 Blender / Unreal 同步包导出选项
+beiming paint --help                             # 查看本机多视角投射绘制工具选项
+beiming film paint-plan --help                   # 查看作品内绘制计划、审批与后台执行命令
+beiming dcc sync --help                          # 查看 Blender / Unreal 同步包导出选项
 ```
 
 ### 3. 给 Agent 接入：一个 MCP 入口
@@ -157,9 +158,8 @@ node packages/forma/bin/beiming-forma-mcp.mjs                                   
 ```sh
 npm run beiming:build                                      # 生成 10 秒 1920x1040 样片 out/beiming.mp4
 npm run beiming:build -- --4k                              # 生成 3840x2080 工作版 out/beiming_4k.mp4
-npm run serve                                              # http://127.0.0.1:8080/ 本地预览《北冥》与 ?test= 模块页
 npm run site:build                                         # 构建本地作品站到 out/site/
-npm run site:serve                                         # http://127.0.0.1:8090/ 浏览作品站
+node tools/env/py.mjs -m http.server 8090 --bind 127.0.0.1 --directory out/site  # http://127.0.0.1:8090/ 浏览作品站
 npm run cases:list                                         # 列出 96 条归档记录与权利状态
 npm run cases:check                                        # 核对归档源码哈希、素材引用与清单
 npm run cases:restore -- style-02-watercolor --source-only # 仅还原源码到 out/casebook/；带素材加 --download
@@ -181,7 +181,7 @@ npm run cases:restore -- style-02-watercolor --source-only # 仅还原源码到 
 ```text
 core/       5 层严格 DAG 核心引擎：foundation / kernel (FilmIR v1 与 3 大 SPI) / backends (FramePacket) / comp / jobs / api (5 动词)
 routes/     四条出片路线：总指引、注册表 routes.json、四份手册与模版、导演方法
-films/      具体作品目录（由 npm run new 生成；films/<名字>/out/ 不提交）
+films/      具体作品目录（由 beiming new 生成；films/<名字>/out/ 不提交）
 engine/     画面引擎九层 + production / offscreen / native / pathtrace / audio
 packages/   仓内子包：BS.1770-4 音频母带 packages/audio/、纯 Rust/WASM 3D 建模内核 packages/forma/ 与 B 路线运行时 packages/raea/
 beiming/    契约制片子系统与旧入口薄兼容适配层（12 个一级组件）：kernel / sources (含 core) / host / comp / observe / verify / cards / bench / calib / infer / api / jobs
@@ -200,12 +200,12 @@ examples/   B 路线的《北冥》10 秒例片（目录名沿用兼容保留名
 
 ## 维护者验证、CI 与发布
 
-仓库全部 114 个 npm 脚本登记于 [docs/CLI.md](docs/CLI.md)，本机复现与发版流程见 [tests/ci/README.md](tests/ci/README.md)。日常提交常用校验：
+使用者的命令都是 `beiming <子命令>`（`beiming --help` 列全）。在仓库里用，先 `npm link` 一次，之后同样用 `beiming`；不想链接就 `node tools/cli.mjs <子命令>`。子命令和其余 87 个只给开发和维护用的 npm 脚本登记于 [docs/CLI.md](docs/CLI.md)，本机复现与发版流程见 [tests/ci/README.md](tests/ci/README.md)。日常提交常用校验：
 
 ```sh
 npm test                                         # 跑全部 Node 与 Python 测试（缺前置环境自动跳过并说明）
 npm run check                                    # 跑全量检查（规范、合规、案例、日志片段等）
-npm run check:repo                               # 仅跑 104 条仓库规范检查
+npm run check:repo                               # 仅跑 109 条仓库规范检查
 npm run check:pre-push                           # 跑推送前双档快检（架构守卫、lint、变更日志与核心规则）
 npm run comp:scan                                # 扫描凭据、本机路径与许可边界
 npm run changelog:check                          # 校验 changelog.d/ 片段（不直接改 CHANGELOG.md）

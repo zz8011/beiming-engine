@@ -33,7 +33,7 @@ film.tsx + layout.js + media/ → node engine/render/native.mjs examples/raea
 ## 1. 环境
 
 ```sh
-npm run setup                                   # node 依赖、无头 Chromium（资产桥与片名页面）、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
+beiming setup                                   # node 依赖、无头 Chromium（资产桥与片名页面）、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
 node engine/native/runtime.mjs build            # 从仓内 packages/raea/ 构建原生运行时到仓外缓存，打印 RAEA_BIN 应设的值（需 Cargo 与 Bun）
 export RAEA_BIN=/absolute/path/to/bin/beiming-raea
 node engine/native/runtime.mjs status           # 源码树与可执行文件 sha256 是否与 engine/native/runtime.lock.json 一致
@@ -44,7 +44,7 @@ Windows PowerShell：`$env:RAEA_BIN = '<runtime-dir>\bin\beiming-raea.exe'`（�
 ## 2. 准备素材
 
 ```sh
-node engine/native/prepare.mjs examples/raea    # = npm run b:prepare -- examples/raea；加 --preview 另存 kun-preview.png
+node engine/native/prepare.mjs examples/raea    # = beiming b prepare examples/raea；加 --preview 另存 kun-preview.png
 ```
 
 产物在 `examples/raea/media/`（不提交）：底板、纸纹、`kun.glb` / `ferry.glb` 与报告、片名逐帧 PNG、`mix.wav`、`prepared.json`（每个产物的 sha256）。资产桥用 Chromium 的软件 GL 做转换与烘焙，不占独显。细节见 [ASSET-BRIDGE.md](ASSET-BRIDGE.md)。

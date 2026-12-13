@@ -8,7 +8,7 @@
 ## 常用命令
 
 ```sh
-npm run film -- check films/ink-beat
+beiming film check films/ink-beat
 node engine/offscreen/cli.mjs render films/ink-beat/offscreen.mjs --out films/ink-beat/out/cached.mp4 --frames 0:144 --pix-fmt yuv420p --encoder x264 --json
 node engine/offscreen/cli.mjs render films/ink-beat/offscreen.mjs --out films/ink-beat/out/nocache.mp4 --frames 0:144 --pix-fmt yuv420p --encoder x264 --no-cache --json
 ```

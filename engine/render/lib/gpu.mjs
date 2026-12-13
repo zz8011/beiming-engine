@@ -18,7 +18,7 @@ import { RenderError } from './errors.mjs';
 // playwright-core 用到时才加载：封装（lib/mux.mjs）、--help、参数校验都不需要装好 npm 依赖
 async function chromiumLib() {
   try { return (await import('playwright-core')).chromium; } catch (e) {
-    throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci（或 npm run setup），装好锁定版本的 npm 依赖与 headless shell' });
+    throw new RenderError('env.playwright-missing', `加载不了 playwright-core（${String(e?.message ?? e).split('\n')[0]}）`, { hint: '在仓库根运行 npm ci（或 beiming setup），装好锁定版本的 npm 依赖与 headless shell' });
   }
 }
 
@@ -92,7 +92,7 @@ export async function launchBrowser({ angle = defaultAngle(), handleSignals = fa
     const first = String(e?.message ?? e).split('\n').find(l => l.trim()) ?? '';
     const missing = /Executable doesn't exist|ENOENT|not found/i.test(String(e?.message));
     throw new RenderError('env.browser-launch', `无头浏览器起不来：${first}`, {
-      hint: missing ? (executablePath ? `BEIMING_CHROME=${executablePath} 指向的文件不存在` : '运行 npm run setup 安装 Playwright 自带的 chromium-headless-shell（版本与 package.json 锁定的 playwright-core 一致）')
+      hint: missing ? (executablePath ? `BEIMING_CHROME=${executablePath} 指向的文件不存在` : '运行 beiming setup 安装 Playwright 自带的 chromium-headless-shell（版本与 package.json 锁定的 playwright-core 一致）')
         : '检查 BEIMING_CHROME 与显卡驱动；node tools/rtx/gpucheck.mjs 可逐个后端试',
     });
   }

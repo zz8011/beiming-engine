@@ -26,7 +26,7 @@
 
 ## 2. 校准场景
 
-用模版当校准场景：`npm run new -- a <名>-look --title 定调`。固定机位、固定种子、固定时刻（模版的 S1 远景 1.5 秒、S2 日出前 3.6 秒、S2 片名之后 6.5 秒各一张），只改画风相关的数，不动构图和时间——这样每轮对照的差异只来自参数。
+用模版当校准场景：`beiming new a <名>-look --title 定调`。固定机位、固定种子、固定时刻（模版的 S1 远景 1.5 秒、S2 日出前 3.6 秒、S2 片名之后 6.5 秒各一张），只改画风相关的数，不动构图和时间——这样每轮对照的差异只来自参数。
 
 ## 3. 钥匙帧（3–5 张）
 
@@ -34,15 +34,15 @@
 
 ```sh
 node tools/fonts/subset.mjs films/<名>
-npm run film -- stills films/<名> --times 1.5,3.6,6.5                 # 钥匙帧 + 联系表，在 out/<运行号>/stills/
-npm run film -- stills films/<名> --times 1.5,6.5 --query sil=1       # 剪影检查（三维主体涂黑、白底、不过后期）
+beiming film stills films/<名> --times 1.5,3.6,6.5                    # 钥匙帧 + 联系表，在 out/<运行号>/stills/
+beiming film stills films/<名> --times 1.5,6.5 --query sil=1          # 剪影检查（三维主体涂黑、白底、不过后期）
 ```
 
 每张钥匙帧配三样检查，结果写进 `review/`：剪影（`sil_*.jpg` 缩到 160 px 宽仍认得出主体）、灰度缩略图（`ffmpeg -i <帧> -vf "format=gray,scale=240:-2,gblur=sigma=2" <缩略图>.png`，主体是第一落点）、与基准帧的同帧对照（北冥画风对 `media/shot_*.jpg`）。再出一条色彩脚本条（每镜一张，时间顺序并排，`node tools/env/py.mjs tools/contact_sheet.py`）。
 
 ## 4. ⛔ look 闸：用户签认
 
-把钥匙帧、色彩脚本条、剪影与灰度检查交给用户。用户的原话、出处、所看文件的 sha256 记进 `films/<名>/review/look-<日期>.json`（`npm run film -- review approve look films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`）。用户没看过就不能写「认可」；用户说「不用给我看」也要原话记成豁免。签认之前：不扩展时长、不做第二个镜头、不登记画风版本。
+把钥匙帧、色彩脚本条、剪影与灰度检查交给用户。用户的原话、出处、所看文件的 sha256 记进 `films/<名>/review/look-<日期>.json`（`beiming film review approve look films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"`）。用户没看过就不能写「认可」；用户说「不用给我看」也要原话记成豁免。签认之前：不扩展时长、不做第二个镜头、不登记画风版本。
 
 ## 5. 色板锁定
 

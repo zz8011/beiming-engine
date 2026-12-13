@@ -1,7 +1,7 @@
 // B 路线资产桥回归（审查 CODE-16 ③、R01、R02、R08）：把例片的鲲与渡船重新导出到临时目录（不碰 examples/raea/media），
 // 与 examples/raea/expected-assets.json 比对结构摘要（任何平台）与 sha256（登记过的平台）；核对眼睑睑缘一圈是墨线色（R01）、
 // 报告记录了实际请求过的全部源文件与 three / Playwright / Chromium 版本（R08）、正式路径上没有残留 .part（R02）。
-// 需要 playwright-core 的无头 Chromium（npm run setup）；没有时跳过。约 6–10 秒。
+// 需要 playwright-core 的无头 Chromium（beiming setup）；没有时跳过。约 6–10 秒。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -14,7 +14,7 @@ import { browserOk } from '../ci/browser.mjs';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const EXAMPLE = join(ROOT, 'examples/raea');
 
-test('例片资产桥：重导出与基准一致；睑缘是墨线色；报告完整；没有 .part 残留', { skip: !browserOk && '没有 playwright-core 的 chromium-headless-shell（npm run setup）', timeout: 300000 }, async () => {
+test('例片资产桥：重导出与基准一致；睑缘是墨线色；报告完整；没有 .part 残留', { skip: !browserOk && '没有 playwright-core 的 chromium-headless-shell（beiming setup）', timeout: 300000 }, async () => {
   const { exportModels } = await import('../../engine/native/bridge/export.mjs');
   const film = JSON.parse(readFileSync(join(EXAMPLE, 'film.json'), 'utf8'));
   const expected = JSON.parse(readFileSync(join(EXAMPLE, 'expected-assets.json'), 'utf8'));

@@ -130,7 +130,7 @@ export const command = defineCommand({
   usage: ['node engine/render/events.mjs <影片目录> [--size 1920x1040] [--fps <n>] [--gpu <策略>] [--query k=v] [--out <目录>] [--probe <probe.json>] [--no-events] [--json]'],
   description: [
     '打开影片页面、等 window.READY，不调用 render(t)、不渲帧。页面约定见 engine/render/page.mjs 开头（附录 C5）。',
-    '出片时由 npm run film -- build 的 probe 步骤调用（写进运行目录，不碰作品源码）；单独用时默认写进影片目录本身。',
+    '出片时由 beiming film build 的 probe 步骤调用（写进运行目录，不碰作品源码）；单独用时默认写进影片目录本身。',
   ],
   positionals: [{ name: 'dir', label: '<影片目录>', describe: '含 index.html 的页面目录（作品目录，或《北冥》样片的仓库根 .）' }],
   options: {
@@ -319,7 +319,7 @@ export const command = defineCommand({
       // 页面错误、缺文件、等 READY 超时、找不到页面：一行原因 + 退出码（page.mjs 的错误自带建议的退出码）
       await shut();
       const code = Number.isInteger(e?.exitCode) ? e.exitCode : 1;
-      throw new CliError(code === 2 ? 'usage.page' : code === 4 ? 'contract.page' : code === 3 ? 'env.page' : 'failure.page', String(e?.message || e).split('\n')[0], { hint: '先单独打开页面看控制台报错（npm run serve 或浏览器开 index.html）', exitCode: code });
+      throw new CliError(code === 2 ? 'usage.page' : code === 4 ? 'contract.page' : code === 3 ? 'env.page' : 'failure.page', String(e?.message || e).split('\n')[0], { hint: '先单独打开页面看控制台报错（浏览器开 index.html）', exitCode: code });
     }
     await shut();
 

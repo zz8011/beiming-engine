@@ -362,7 +362,7 @@ test('chromiumExecutablePath 只把缺包错误分类为 env.playwright-missing'
   for (const code of ['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND']) {
     const missing = Object.assign(new Error('Cannot find module playwright-core'), { code });
     assert.throws(() => chromiumExecutablePath(() => { throw missing; }), e => {
-      return e instanceof RenderError && e.code === 'env.playwright-missing' && e.hint.includes('npm ci（或 npm run setup）');
+      return e instanceof RenderError && e.code === 'env.playwright-missing' && e.hint.includes('npm ci（或 beiming setup）');
     });
   }
   const broken = new Error('playwright installation is corrupt');

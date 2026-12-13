@@ -48,7 +48,7 @@ test('当前仓库：已跟踪的内容 route-a 规则没有错误（node tools/
   const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/repo-check.mjs'), '--only', 'route-a', '--json'], { encoding: 'utf8' });
   const env = JSON.parse(r.stdout);
   const mine = env.data.findings.filter(f => f.rule.startsWith('route-a.'));
-  // 本地在制、还没提交的作品（例如刚 npm run new、还没跑 subset）不让单元测试变红——那是 check:repo 的事；不是 git 检出时 films/ 一律不看
+  // 本地在制、还没提交的作品（例如刚 beiming new、还没跑 subset）不让单元测试变红——那是 check:repo 的事；不是 git 检出时 films/ 一律不看
   const g = spawnSync('git', ['-C', ROOT, 'ls-files', '--', 'films'], { encoding: 'utf8' });
   const tracked = new Set(g.status === 0 ? g.stdout.split('\n').map(f => /^films\/([^/]+)\//.exec(f)?.[1]).filter(Boolean) : []);
   const local = f => { const m = /^films\/([^/]+)\//.exec(f.file || ''); return !!m && !tracked.has(m[1]); };
@@ -191,7 +191,7 @@ test('模版 film.json 是 v2 且自洽：画幅 1920×1080 web-1080p24、事件
   assert.ok(!('dur' in TPL) && !('size' in TPL) && !('poster' in TPL), 'v1 的 dur / size / poster 不再出现');
   const runs = (TPL.next || []).map(s => s.run.join(' '));
   assert.ok(runs.some(r => r.startsWith('node tools/fonts/subset.mjs')), '下一步先生成本片字体子集');
-  assert.ok(runs.some(r => /^npm run film -- build /.test(r)), '出片走统一入口 npm run film -- build');
+  assert.ok(runs.some(r => /^beiming film build /.test(r)), '出片走统一入口 beiming film build');
   assert.ok(!runs.some(r => /build\.sh/.test(r)), '模版不再带 build.sh');
 });
 

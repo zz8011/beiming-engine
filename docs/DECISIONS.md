@@ -74,7 +74,7 @@
 
 - **决定**：新作品默认交付档为 `web-1080p24`（1920×1080、24 fps、H.264 `yuv420p`、BT.709 限范围 `tv` 并完整标注色彩标签、AAC 48 kHz 立体声、−14 LUFS ±1 LU、真峰值 ≤ −1.0 dBTP），另设 `master-1080p24`、`uhd-2160p24`、`vertical-1080x1920-30`、`broadcast-1080p25`（−23 LUFS）与《北冥》专用档 `beiming-1040p24`（权威档位定义见 `engine/production/profiles.json`）。
 - **原因**：把分辨率、帧率、色彩空间与响度标准固化进权威档位表，防止不同播放器发灰、爆音或规格漂移。
-- **由哪个检查守着**：`spec.profiles`、`qa.builtin-profiles`、`qa.profiles-drift`、`qa.no-hardcoded-spec`（运行 `node tools/repo-check.mjs --only spec.profiles,qa.builtin-profiles,qa.profiles-drift,qa.no-hardcoded-spec`）；成片核验跑 `beiming film qa films/<名字>`（或仓库内 `npm run qa -- report <成片>`）。
+- **由哪个检查守着**：`spec.profiles`、`qa.builtin-profiles`、`qa.profiles-drift`、`qa.no-hardcoded-spec`（运行 `node tools/repo-check.mjs --only spec.profiles,qa.builtin-profiles,qa.profiles-drift,qa.no-hardcoded-spec`）；成片核验跑 `beiming film qa films/<名字>`（或仓库内 `beiming qa report <成片>`）。
 - **何时重审**：目标分发平台变更响度、色彩或编码要求（如引入 HDR 交付）或需要增删官方档位时（集成者决定，2026-11-10）。
 
 <a id="D08"></a>
@@ -90,7 +90,7 @@
 
 - **决定**：全仓以 `tools/env/spec.json` 为核心运行时要求的唯一真值，具体版本号不在此重复抄录：Node.js 最低与推荐版本见 `tools/env/spec.json`（`node` 段）、`package.json`（`engines.node`）与 `.nvmrc`；Python 版本见 `tools/env/spec.json`（`python` 段）与 `.python-version`（锁文件 `requirements.lock` 覆盖 macOS arm64、Windows x64、Linux x64）；FFmpeg 最低主版本与必需组件（`libx264`、`aac`、`loudnorm`、`ebur128`）见 `tools/env/spec.json`（`ffmpeg` 段）；`playwright-core` 及其自带 `chromium-headless-shell` 的锁定版本见 `package.json` 与 `tools/env/spec.json`（`playwright` 段）。
 - **原因**：消除跨机器渲染、字体排版、浏览器内核与音频响度工具的版本漂移，让环境体检能给出确定性的修复动作。
-- **由哪个检查守着**：`env.versions`、`env.python-lock`（运行 `node tools/repo-check.mjs --only env.versions,env.python-lock`），本机体检跑 `beiming doctor`（或 `npm run env:doctor`）核对 `node.version`、`npm.lock`、`playwright.core`、`browser.headless-shell`、`ffmpeg.version`、`ffmpeg.components`、`python.interpreter`、`python.packages`，单测跑 `npm run test:env`。
+- **由哪个检查守着**：`env.versions`、`env.python-lock`（运行 `node tools/repo-check.mjs --only env.versions,env.python-lock`），本机体检跑 `beiming doctor`核对 `node.version`、`npm.lock`、`playwright.core`、`browser.headless-shell`、`ffmpeg.version`、`ffmpeg.components`、`python.interpreter`、`python.packages`，单测跑 `npm run test:env`。
 - **何时重审**：Node、Python、FFmpeg 或 Playwright 任一锁定版本进入 EOL，或上游渲染特性要求整体升级时（集成者决定，2026-11-10）。
 
 <a id="D10"></a>
@@ -112,7 +112,7 @@
 <a id="D12"></a>
 ### D12 · 免浏览器离屏出片链路
 
-- **决定**：提供基于 Node + Dawn / `webgpu` 与 `three.js`（`WebGPURenderer` + TSL；`three` 与 `webgpu` 锁定版本见 `package.json`）的免浏览器离屏出片链路：作品写成作品模块，在 Chrome 的 WebGPU 里预览、在 Node + Dawn 里离屏出片（经 D18 修订后定位为核心光栅路线与页面作品通用离屏宿主），旧作品与 86 式风格库照旧走页面渲染器（D01 对它们不变）；离屏出片不叫「原生」（「原生」专指 B 路线与 RAEA）；全链路只用宽松许可组件，不依赖 `engine/native/`、RAEA 与 vork；实验阶段不进 `npm run film` 出片链，须通过质量门再登记（在 `routes/routes.json` 中为 A、C 的 `backend` 增列 `webgpu`、`renderers` 增列第三项 `offscreen`，设计与门槛见 [docs/offscreen/README.md](offscreen/README.md)）。
+- **决定**：提供基于 Node + Dawn / `webgpu` 与 `three.js`（`WebGPURenderer` + TSL；`three` 与 `webgpu` 锁定版本见 `package.json`）的免浏览器离屏出片链路：作品写成作品模块，在 Chrome 的 WebGPU 里预览、在 Node + Dawn 里离屏出片（经 D18 修订后定位为核心光栅路线与页面作品通用离屏宿主），旧作品与 86 式风格库照旧走页面渲染器（D01 对它们不变）；离屏出片不叫「原生」（「原生」专指 B 路线与 RAEA）；全链路只用宽松许可组件，不依赖 `engine/native/`、RAEA 与 vork；实验阶段不进 `beiming film` 出片链，须通过质量门再登记（在 `routes/routes.json` 中为 A、C 的 `backend` 增列 `webgpu`、`renderers` 增列第三项 `offscreen`，设计与门槛见 [docs/offscreen/README.md](offscreen/README.md)）。
 - **原因**：摆脱无头浏览器的跨端驱动差异与截图开销，为光栅与页面作品提供高性能、许可干净且统一的离屏宿主。
 - **由哪个检查守着**：`core.registry`（运行 `node tools/repo-check.mjs --only core.registry`）、`beiming/kernel/guard.mjs`（运行 `node beiming/kernel/guard.mjs`）、`beiming doctor` 的 `offscreen.deps` 与 `offscreen.gpu` 项，以及离屏单测（运行 `node tools/run-tests.mjs --only offscreen`）。
 - **何时重审**：WebGPU / Dawn 跨平台支持发生重大变化，或浏览器页面渲染器退出主线时（用户决定，2026-11-17；改动前须先问用户）。
@@ -138,7 +138,7 @@
 
 - **决定**：三种角色（Blender 帧源 `beiming/sources/blender/`、核心对拍标准答案机、资产与场景包工具）统一锁定同一 Blender LTS 主版本与 `darwin-arm64`、`linux-x64`、`win32-x64` 三平台主可执行文件 SHA-256，锁定主版本号、4.5.x 历史参考版本与三平台摘要及修复提示均登记在 `tools/env/spec.json` 的 `blender` 段（版本号与哈希以该文件为唯一出处）。解析时显式设 `BEIMING_BLENDER` 只核对它（不回退默认路径或 `PATH`）；未设时 macOS 优先查 `/Applications/Blender.app/Contents/MacOS/Blender` 再查 `PATH`，Linux / Windows 直接查 `PATH`。未安装且未设 `BEIMING_BLENDER` 时可选模式仅报 `info`（退出码 0，不阻断 `doctor` 与 CI `env-smoke`）、强制模式 `fail`；显式路径失效或无法执行/解析一律 `fail`；版本不符、摘要不符或该平台摘要待采（`pending-capture`）绝不静默标绿（可选模式 `warn`、强制模式 `fail`，待采固定 `warn`）。CI `.github/workflows/ci.yml` 的独立 `blender` 任务用 `tools/env/fetch-blender.mjs` 核对压缩包与主程序双重 SHA-256，要求 `blender.runtime` 为 `pass`，且 `beiming/sources/blender/` 测试中未写明原因或原因不在 `tests/ci/blender-skips.mjs` 放行名单上的跳过一律判失败（`release.yml` 复用 CI 时不跑该任务）；安装包、可执行文件与动态库永不入库（D10）。
 - **原因**：2026-11-30 实机盘点发现主力开发机（macOS arm64，原 5.2.0）与 Linux RTX 5090 标准答案机（5.2.3）存在双机版本漂移，且 4.5.x 历史参考在 5090 实机装着并可核对的 4.5.16 与已无机器安装的 4.5.11 之间口径不统一；升级对齐并按官方发行包实采三平台主程序 SHA-256（5.2.0 到 5.2.3 自带 OIDN 仍是 2.5.0、仅末尾代码签名不同，四组降噪对拍已在 5.2.3 上重跑）。
-- **由哪个检查守着**：`beiming doctor` 的 `blender.runtime` 项（运行 `beiming doctor` 或 `npm run env:doctor`）、CI `.github/workflows/ci.yml` 的 `blender` 任务（`tools/env/fetch-blender.mjs` 与 `tests/ci/blender-skips.mjs`），以及单测 `tests/env/blender-lock.test.mjs`、`tests/env/fetch-blender.test.mjs`、`tests/ci/blender-skips.test.mjs`（运行 `node --test tests/env/blender-lock.test.mjs tests/env/fetch-blender.test.mjs tests/ci/blender-skips.test.mjs`）。
+- **由哪个检查守着**：`beiming doctor` 的 `blender.runtime` 项（运行 `beiming doctor`）、CI `.github/workflows/ci.yml` 的 `blender` 任务（`tools/env/fetch-blender.mjs` 与 `tests/ci/blender-skips.mjs`），以及单测 `tests/env/blender-lock.test.mjs`、`tests/env/fetch-blender.test.mjs`、`tests/ci/blender-skips.test.mjs`（运行 `node --test tests/env/blender-lock.test.mjs tests/env/fetch-blender.test.mjs tests/ci/blender-skips.test.mjs`）。
 - **何时重审**：当前锁定 LTS 分支发布关键修补版，或项目升级至下一个 LTS 主版本时（用户授权、由集成负责人定，2026-12-01）。
 
 <a id="D16"></a>
@@ -186,7 +186,7 @@
 
 - **决定**：B 路线（北冥原生 · BNE）继续保留在主仓内，不迁出为独立外部插件壳、不拆分为独立源码仓库；原生运行时源码置于仓内 `packages/raea/`（`beiming-raea`），移除 `runtime.mjs fetch --accept-license` 外部下载流程以及 B 路线原生运行时的 `BNE_ALLOW_VERSION` 放行开关（`BNE_ALLOW_VERSION` 仅继续供实验性外置工具 `rt` 与 `cond` 使用）；经 `node engine/native/runtime.mjs build` 构建到仓外缓存并由 `RAEA_BIN` 指向（编译产物、动态库、`target/` 缓存与安装目录永不入库，SDK 依赖安装只在仓外暂存副本中执行，不在仓内 `packages/raea/` 生成 `node_modules` 或改写锁文件）；`engine/native/runtime.lock.json`（`schemaVersion: 2`）锁定 `sourceDir`、`binaryName`、版本号（具体版本号见该文件）与 `packages/raea` 的 40 位 git 树哈希（`sourceTree`），预检逐项核对 `RAEA_BIN`、实时 `sourceTree`、`.beiming-runtime.json`、`VERSION` 与可执行文件及动态库 SHA-256，任一项缺失/不匹配或作品不在 git 工作树内（如 `git archive` 导出目录）一律退出码 3 拒绝；`engine/native/`、`routes/b-native/`、`examples/raea/` 不放 `.rs` / `.wesl` / `.wgsl`，TSX 统一从 `beiming-raea` 导入、不再使用旧包名 `raea`。
 - **原因**：消除外部发行包下载依赖与版本漂移，靠源码树哈希锁保证运行时二进制与当前源码逐位一致，同时保持 MIT 业务目录与仓内原生源码树的物理隔离。
-- **由哪个检查守着**：`route-b.runtime-lock`、`route-b.no-runtime-distribution`、`route-b.manual-boundary`、`comp.fsl-boundary`、`comp.reuse`（运行 `node tools/repo-check.mjs --only route-b.runtime-lock,route-b.no-runtime-distribution,route-b.manual-boundary,comp.fsl-boundary,comp.reuse`），本机预检跑 `beiming doctor --route b`（`raea.runtime` 项）与 `npm run b:preflight`，单测跑 `node --test tests/native/repo-rules.test.mjs tests/env/raea.test.mjs`。
+- **由哪个检查守着**：`route-b.runtime-lock`、`route-b.no-runtime-distribution`、`route-b.manual-boundary`、`comp.fsl-boundary`、`comp.reuse`（运行 `node tools/repo-check.mjs --only route-b.runtime-lock,route-b.no-runtime-distribution,route-b.manual-boundary,comp.fsl-boundary,comp.reuse`），本机预检跑 `beiming doctor --route b`（`raea.runtime` 项）与 `beiming b preflight`，单测跑 `node --test tests/native/repo-rules.test.mjs tests/env/raea.test.mjs`。
 - **何时重审**：仓内原生运行时升级大版本、变更构建落盘机制，或未来调整 B 路线在主仓中的组织形态时（用户决定，2026-12-07；改动前须先问用户）。
 
 <a id="D22"></a>

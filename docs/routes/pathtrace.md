@@ -12,7 +12,7 @@
 
 ## 2. 直通出片架构（砍掉二次翻拍）
 
-D 路线由 `tools/film/lib/pathtrace-steps.mjs` 接入统一的 `npm run film -- stills | animatic | build | render`，原生无损 8-bit BT.709 PNG 序列直通 `engine/render/lib/mux.mjs`（支持默认 `libx264` CRF 14 与 `--encoder nvenc` 硬编），省去无头浏览器二次翻拍与二次有损编码：
+D 路线由 `tools/film/lib/pathtrace-steps.mjs` 接入统一的 `beiming film stills | animatic | build | render`，原生无损 8-bit BT.709 PNG 序列直通 `engine/render/lib/mux.mjs`（支持默认 `libx264` CRF 14 与 `--encoder nvenc` 硬编），省去无头浏览器二次翻拍与二次有损编码：
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ flowchart LR
 ### 3.4 帧级缓存与远程工作站协同
 
 - **热进程 JSONL 渲染**：`pathtrace` 步骤启动单个常驻 `threert-render serve --presets <presetsDir>` 进程，经标准输入逐行喂入帧作业 JSON，避免逐帧冷启动 Vulkan / Metal 设备与重编着色器。
-- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。修改单个镜头的 `shotSpp` 或局部重渲（`npm run film -- render films/<名> --shot S02`）时，其余镜头直接硬链接命中缓存。
+- **单帧内容寻址缓存**：帧缓存键由 `scene.bundle.js` 哈希、分辨率、帧号、帧 `spp`、`preset`、`denoise`、`seed` 共同决定，存放在 `out/cache/pt-frames/<sceneKey>/f_NNNNNN.png`。修改单个镜头的 `shotSpp` 或局部重渲（`beiming film render films/<名> --shot S02`）时，其余镜头直接硬链接命中缓存。
 - **本机与远程 5090 分工**：日常在开发机独显上跑 `stills` 与 `animatic` 过前两道闸；高采样全片或 4K 交付通过 [`tools/remote/cli.mjs`](../../tools/remote/README.md) 按提交哈希派发到远程工作站隔离工作树执行，校验哈希后拉回本地 `films/<名>/out/`。
 
 ## 4. 工程改动的自检清单
@@ -80,8 +80,8 @@ flowchart LR
 node tools/run-tests.mjs --only production,cli,film,env,pathtrace,governance,qa
 npm run check:repo
 npm run comp:scan && npm run comp:rights
-npm run env:doctor -- --route d
+beiming doctor --route d
 node tests/ci/smoke-render.mjs --only d-render --golden off
 ```
 
-在有硬件 GPU 的机器上补跑端到端冒烟：`npm run new -- d pt-smoke --title 光追冒烟` → `stills` → `animatic` → `build`，核对两次 `--no-cache` 的帧哈希逐帧一致，验证完毕后清理临时 `films/pt-smoke/` 目录。
+在有硬件 GPU 的机器上补跑端到端冒烟：`beiming new d pt-smoke --title 光追冒烟` → `stills` → `animatic` → `build`，核对两次 `--no-cache` 的帧哈希逐帧一致，验证完毕后清理临时 `films/pt-smoke/` 目录。

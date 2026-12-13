@@ -407,7 +407,7 @@ test('作品准备拒绝外部模型简化，并在读来源前发现级别重�
 });
 
 test('真实渡船保留基本文件，另写两级通过结构检查的网格和报告', {
-  skip: !browserOk && '没有可用的无头浏览器（npm run setup）', timeout: 300000,
+  skip: !browserOk && '没有可用的无头浏览器（beiming setup）', timeout: 300000,
 }, async t => {
   const dir = await temp(t);
   const film = JSON.parse(await readFile(join(example,'film.json'),'utf8'));
@@ -507,7 +507,7 @@ test('资产桥按实际落盘的路径查重，暂存后缀不能当产物名�
 
 const recipe = join(root,'tests','native','fixtures','report-lods-recipe.mjs');
 test('资产桥只独占新建临时文件，不覆盖也不删除已有的临时文件', {
-  skip: !browserOk && '没有可用的无头浏览器（npm run setup）', timeout: 300000,
+  skip: !browserOk && '没有可用的无头浏览器（beiming setup）', timeout: 300000,
 }, async t => {
   const dir = await temp(t), victim = join(dir,'victim.txt'), link = join(dir,'box.lod1.glb.part');
   await writeFile(victim,'别的文件');
@@ -524,7 +524,7 @@ test('资产桥只独占新建临时文件，不覆盖也不删除已有的临�
 });
 
 test('不写 lods 的配方自定义报告字段原样写出，准备与资产桥命令只登记实际产物', {
-  skip: !browserOk && '没有可用的无头浏览器（npm run setup）', timeout: 300000,
+  skip: !browserOk && '没有可用的无头浏览器（beiming setup）', timeout: 300000,
 }, async t => {
   const dir = await temp(t);
   await writeFile(join(dir,'film.json'),JSON.stringify({route:'b',fps:24,size:[64,64],dur:1,native:{models:[{to:'box.glb',recipe}]}}));

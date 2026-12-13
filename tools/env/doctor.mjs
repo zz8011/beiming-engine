@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥仓库 · 环境自检：这台机器能不能出片、缺什么、怎么补。只读：不安装、不改文件（--out 时只写指定的报告文件）。
-//   npm run env:doctor -- [--route a|b|c] [--gpu required|software-ok] [--quick] [--json] [--out 报告.json]
+//   beiming doctor [--route a|b|c] [--gpu required|software-ok] [--quick] [--json] [--out 报告.json]
 //   node tools/env/doctor.mjs --route a --json
 //
 // 检查项（每项 {id, ok, required, found, expected, fix}，fix 可以直接复制执行）：
@@ -12,7 +12,7 @@
 //   Blender 运行时（blender.runtime）：核对 Blender 5.2.3 主版本锁与平台可执行文件 sha256（未安装仅作提示，不阻断 CI）。
 //   环境变量取值按 core 的登记表校验（env.config）；凭据目录与令牌文件的权限（perm.home、perm.token）；
 //   本机回环上的 ComfyUI 与北冥 API 服务在不在（loopback.*，可选服务，--quick 不探测）。
-// 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 npm run setup 一步）；--json 的 nextSteps 字段同此。
+// 必需项不合格时，最后给出「按顺序执行」的修复命令（系统级安装在前，npm ci 类修复并成 beiming setup 一步）；--json 的 nextSteps 字段同此。
 // 供别的 Node 工具调用：import { doctor, nextSteps } from './tools/env/doctor.mjs'
 // 退出码：0 必需项全部通过；3 有必需项不合格；2 用法错误；1 自检本身出错。
 import { createHash } from 'node:crypto';
@@ -27,7 +27,7 @@ import { checkEnvConfig } from './lib/env-config.mjs';
 const HELP = `北冥仓库 · 环境自检（只读）
 
 用法：
-  npm run env:doctor -- [选项]
+  beiming doctor [选项]
   node tools/env/doctor.mjs [选项]
 
 选项：
@@ -81,9 +81,9 @@ export async function doctor({ routes = [], gpuMode = 'software-ok', quick = fal
 }
 
 // 把不合格项的修复命令排成一个可以照着执行的顺序：先装系统级的东西（brew / winget / apt / uv / nvm），
-// 再 npm run setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「npm run setup」类的修复合并成这一步），最后是其它。
+// 再 beiming setup（它包含 npm ci、浏览器与 Python 环境，所以「npm ci」「beiming setup」类的修复合并成这一步），最后是其它。
 const SYSTEM = /^(brew|winget|sudo |curl |nvm |export |\$env:|安装 |用 FFmpeg)/;
-const SETUP = /^(npm ci|npm run setup)(\s|（|$)/;
+const SETUP = /^(npm ci|beiming setup)(\s|（|$)/;
 export function nextSteps(failed) {
   const system = [], other = [];
   let setup = false;
@@ -91,11 +91,11 @@ export function nextSteps(failed) {
     const fix = (c.fix || '').trim();
     if (!fix) continue;
     if (SETUP.test(fix)) { setup = true; continue; }
-    if (c.data?.needUv) { setup = true; system.push(fix.replace(/，再运行 npm run setup.*$/, '')); continue; }
+    if (c.data?.needUv) { setup = true; system.push(fix.replace(/，再运行 beiming setup.*$/, '')); continue; }
     (SYSTEM.test(fix) ? system : other).push(fix);
   }
   const uniq = a => [...new Set(a)];
-  return [...uniq(system), ...(setup ? ['npm run setup'] : []), ...uniq(other)];
+  return [...uniq(system), ...(setup ? ['beiming setup'] : []), ...uniq(other)];
 }
 
 function human({ checks, summary, failedRequired }, routes) {
@@ -108,7 +108,7 @@ function human({ checks, summary, failedRequired }, routes) {
     if (c.fix && c.status !== 'pass') lines.push(`        修复：${c.fix}`);
   }
   lines.push('');
-  const again = `npm run env:doctor${routes.length ? ` -- --route ${routes.join(',')}` : ''}`;
+  const again = `beiming doctor${routes.length ? ` -- --route ${routes.join(',')}` : ''}`;
   if (failedRequired.length) {
     lines.push(`结论：${failedRequired.length} 项必需检查不合格（exit 3）：${failedRequired.map(c => c.id).join('、')}。`, '按顺序执行：');
     nextSteps(failedRequired).forEach((x, i) => lines.push(`  ${i + 1}. ${x}`));
@@ -142,7 +142,7 @@ if (isMain(import.meta.url)) {
       const exitCode = r.failedRequired.length ? EXIT.ENV : EXIT.OK;
       return {
         exitCode, outputs,
-        error: exitCode ? { code: 'env-check-failed', message: `${r.failedRequired.length} 项必需检查不合格：${r.failedRequired.map(c => c.id).join('、')}`, hint: `按顺序执行：${nextSteps(r.failedRequired).join('；然后 ')}；最后重跑 npm run env:doctor` } : null,
+        error: exitCode ? { code: 'env-check-failed', message: `${r.failedRequired.length} 项必需检查不合格：${r.failedRequired.map(c => c.id).join('、')}`, hint: `按顺序执行：${nextSteps(r.failedRequired).join('；然后 ')}；最后重跑 beiming doctor` } : null,
         nextSteps: exitCode ? nextSteps(r.failedRequired) : [],
         warnings: r.checks.filter(c => c.status === 'warn').map(c => `${c.id}：${c.found}${c.fix ? `（${c.fix}）` : ''}`),
         ...report,

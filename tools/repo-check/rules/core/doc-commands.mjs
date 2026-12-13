@@ -1,16 +1,14 @@
 // core.doc-commands：文档里写的命令要能照抄执行。
-//   - 新建作品的命令（node tools/new-film.mjs <路线> <名字>、npm run new -- <路线> <名字>）：路线是注册表 id 或别名，名字合乎 new-film 的规则
+//   - 新建作品的命令（node tools/new-film.mjs <路线> <名字>、beiming new <路线> <名字>）：路线是注册表 id 或别名，名字合乎 new-film 的规则
 //     （小写字母、数字、连字符）；<路线>、<名字> 这类占位写法不查
-//   - npm run <脚本>：脚本在 package.json 里，或是 docs/CLI.md 命令表里登记的在建命令；不在的报提示
+//   - npm run <脚本>：脚本在 package.json 里，或是下面登记的在建命令；不在的报提示（面向使用者的命令已改走 beiming <子命令>）
 // 只查代码块与行内代码；归档（cases/source、cases/vendor）与决定书不查。
 import { nameProblem } from '../../../lib/filmspec.mjs';
 import { isArchive, isDecisionDoc, routeTokens } from './_shared.mjs';
 
-/** 附录 C3 的命令面（含在建）：文档提前写到它们不算错。 */
-export const PLANNED_SCRIPTS = Object.freeze(['setup', 'env:doctor', 'env:gpu', 'serve', 'new', 'film', 'qa', 'golden', 'determinism',
-  'test', 'check', 'lint', 'check:repo', 'plan:check', 'plan:next', 'cases:list', 'cases:check', 'cases:restore', 'cases:index',
-  'cases:ingest', 'cases:pack', 'c:styles', 'c:styles:check', 'c:setup', 'b:preflight', 'b:render', 'beiming:build']);
-const NEW_RE = /(?:node\s+(?:\.\/)?tools\/new-film\.mjs|npm\s+run\s+new\s+--)\s+(\S+)\s+(\S+)/g;
+/** 附录 C3 的命令面里还没合入的脚本：文档提前写到它们不算错。已删的脚本不放这里（文档要改写成 beiming <子命令>）。 */
+export const PLANNED_SCRIPTS = Object.freeze(['cases:ingest', 'cases:pack']);
+const NEW_RE = /(?:node\s+(?:\.\/)?tools\/(?:new-film\.mjs|cli\.mjs\s+new)|\bbeiming\s+new)\s+([\x21-\x7e]+)\s+(\S+)/g; // 路线写成 ASCII；「beiming new 生成」这类叙述不算命令
 const RUN_RE = /npm\s+run\s+(?:-s\s+|--silent\s+)?([a-z0-9](?:[a-z0-9_-]|:(?=[a-z0-9]))*)(:\*)?/g;
 const isChangelogDoc = rel => rel === 'CHANGELOG.md' || rel.startsWith('changelog.d/');
 
@@ -43,7 +41,7 @@ export default {
         }
         for (const m of code.matchAll(RUN_RE)) {
           const name = m[2] ? `${m[1]}:*` : m[1];
-          if (!known(name)) out.push({ level: 'warn', file: f, line, message: `npm run ${name}：package.json 里没有这个脚本`, hint: '改成现有脚本；在建命令先登记到 docs/CLI.md 的命令表', excerpt: m[0] });
+          if (!known(name)) out.push({ level: 'warn', file: f, line, message: `npm run ${name}：package.json 里没有这个脚本`, hint: '改成统一入口的子命令写法（beiming --help 列出全部）或现有脚本；在建命令先登记到 docs/CLI.md 的命令表', excerpt: m[0] });
         }
       }
     }

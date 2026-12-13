@@ -60,7 +60,7 @@ async function runCommand(t, glb, extra = []) {
   return { code, envelope: JSON.parse(stdout), stderr, out };
 }
 
-test('绘制页面', { skip: !browserOk && '没有可用的无头浏览器（npm run setup）' }, async t => {
+test('绘制页面', { skip: !browserOk && '没有可用的无头浏览器（beiming setup）' }, async t => {
   const browser = await launchBrowser({ angle: resolveAngle().angle });
   const server = createServer({ root: ROOT });
   const { url } = await server.listen(0);

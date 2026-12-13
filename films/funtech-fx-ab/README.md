@@ -4,4 +4,4 @@
 
 流体在 192×192 半浮点缓冲区以 24 fps 固定步长推进。同一镜头内连续出片复用状态，向前跳转补算，倒跳或跳到另一个流体镜头从明确初态重放。上游着色器来源和 MIT 许可见源码头和 USE-SHADER-FX-LICENSE.txt。
 
-预览：仓库根目录运行 npm run serve，访问 /films/funtech-fx-ab/。也可用 engine/render/video.mjs 生成 9 秒无声工作预览。
+预览：可用 engine/render/video.mjs 生成 9 秒无声工作预览。

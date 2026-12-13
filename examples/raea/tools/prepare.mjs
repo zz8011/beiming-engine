@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 《北冥》原生例片的准备：等同 node engine/native/prepare.mjs examples/raea（素材清单在 examples/raea/film.json；选项与退出码相同）。
 // 产物写进 examples/raea/media/（不提交）：底板（云片带有机软边）、字体许可、鲲与渡船 GLB 及其报告、片名逐帧 PNG、mix.wav、prepared.json。
-// Python 用仓库统一的解释器（npm run setup 建的 .venv，或 BEIMING_PYTHON / PYTHON 指定；需 numpy / scipy / soundfile / numba）。
+// Python 用仓库统一的解释器（beiming setup 建的 .venv，或 BEIMING_PYTHON / PYTHON 指定；需 numpy / scipy / soundfile / numba）。
 // 其余环境变量同通用入口：FFMPEG、BEIMING_CHROME（资产桥与片名序列帧用的无头浏览器）。
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -151,7 +151,7 @@ export const command = defineCommand({
     const FF = ffmpegBins(ctx.env).ffmpeg;
     const frameMs = (Number(ctx.env.BEIMING_FRAME_TIMEOUT) > 0 ? Number(ctx.env.BEIMING_FRAME_TIMEOUT) : 300) * 1e3;
     const ff = runFF(FF, ['-version'], 30e3, '-version ');
-    if (ff.error || ff.status !== 0) throw new CliError('env.no-ffmpeg', `找不到 ffmpeg（拼网格要用；试的是 ${FF}）`, '装 FFmpeg ≥ 7 并放进 PATH，或设 FFMPEG 为完整路径（npm run env:doctor 会检查）');
+    if (ff.error || ff.status !== 0) throw new CliError('env.no-ffmpeg', `找不到 ffmpeg（拼网格要用；试的是 ${FF}）`, '装 FFmpeg ≥ 7 并放进 PATH，或设 FFMPEG 为完整路径（beiming doctor 会检查）');
 
     const outDir = opts.out ? path.resolve(opts.out) : defaultOutDir;
     fs.mkdirSync(outDir, { recursive: true });

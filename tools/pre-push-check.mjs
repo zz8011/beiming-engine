@@ -843,7 +843,7 @@ export function planChecks({ staged, pushed, deleted = [], stagedBlobs = null, p
   if (!targetPy.length) jobs.push({ label: 'Python 语法检查（py_compile）', skipped: '暂存区与待推送提交都没有 .py，不需要检查' });
   else {
     const pySpec = normalizePython(pythonBin, root);
-    if (!pySpec) jobs.push({ label: `Python 语法检查（待检 .py ${targetPy.length} 个）`, fail: `有 ${targetPy.length} 个待检 .py 但找不到可用 Python 解释器：运行 npm run setup 或设置 BEIMING_PYTHON 后重跑` });
+    if (!pySpec) jobs.push({ label: `Python 语法检查（待检 .py ${targetPy.length} 个）`, fail: `有 ${targetPy.length} 个待检 .py 但找不到可用 Python 解释器：运行 beiming setup 或设置 BEIMING_PYTHON 后重跑` });
     else {
       const pyPrefix = [...pySpec.prefixArgs, '-m', 'py_compile'];
       const prepares = buildSnapshots(stagedPy, pushedPy, targetPy).map(specs => () => {

@@ -73,13 +73,13 @@
 ## 6. 跨平台
 
 - 命令本身用 Node 或 Python 写，不依赖 bash 语法；文档里的命令写成仓库根目录执行的相对路径。
-- 需要 POSIX `sh` 的老入口（如 A 模版的 `build.sh`）在 Windows 上要 Git Bash，统一入口 `npm run film` 建好后不再需要。
+- 需要 POSIX `sh` 的老入口（如 A 模版的 `build.sh`）在 Windows 上要 Git Bash，统一入口 `beiming film` 建好后不再需要。
 - 环境变量写法：POSIX `export NAME=值`；PowerShell `$env:NAME = '值'`。命令清单（第 9 节）与路线注册表里的命令都写成 argv 数组，不写成一整行 shell。
 - stdout / stderr 用 UTF-8；Python 命令由 `cli.py` 统一改成 UTF-8（Windows 的 GBK 管道不会因中文出错）。
 
 ## 7. 命名
 
-- npm 脚本按「域:动作」命名，如 `env:doctor`、`plan:check`、`cases:restore`；只向 agent 暴露 npm 脚本与 `node <路径>` 两种调用。
+- 给使用者的命令是 `beiming <子命令>`，一组命令写成组名加动作（`beiming audio sfx`，见第 9.1 节）；只给开发和维护用的 npm 脚本按「域:动作」命名，如 `env:lock`、`plan:check`、`cases:restore`。向 agent 暴露的只有这两种和 `node <路径>`。
 - 改名时旧名保留一个版本作为别名，调用时打印迁移提示（附录 C3）。
 - 上游项目名（如 RAEA）不进新的脚本名、目录名、文件名（D04）。
 
@@ -104,55 +104,84 @@
 
 状态：**已接入**＝遵守本页全部约定，契约测试 `tests/cli/contract.test.mjs` 自动识别并逐个验证 `--help`、未知参数与 `--json`。识别规则：目标文件调用 `tools/lib/cli.mjs` 的 `runCli`（或 `cli.py` 的 `run`），或调用契约测试 `CLI_KITS` 里登记的各包自带外壳（`tools/env/lib/cli.mjs`、`tools/eval/lib/cli.mjs`、`tools/compliance/lib/cli.mjs`、`tools/qa/lib/cli-kit.mjs`、`tools/run-tests.mjs`；错误码与信封已与 `tools/lib/cli.mjs` 对齐，改用它之后从 `CLI_KITS` 删掉）。**待改造**＝命令已有，但 `--help` 或未知参数的行为还不合规，在契约测试的已知例外表里登记属主与原因，**不执行**。**例外（不适用）**＝设计上就不是本页意义上的命令（参数原样交给别的程序），同样登记在已知例外表里。**在建**＝附录 C3 已分配、尚未合入。`package.json` 里既没接入、也没登记为例外的脚本会让契约测试失败。
 
-`package.json` 的 114 个脚本按以下 10 组连续排列（既有脚本全部保留、零改名；旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役）：
+### 9.1 `beiming` 子命令
+
+使用者只记 `beiming <子命令>`（`package.json` 的 `bin`，入口 `tools/cli.mjs`）。在仓库里用先 `npm link` 一次；不想链接就写 `node tools/cli.mjs <子命令>`。`beiming --help` 一屏列全；带「动作」的是组（如 `beiming audio sfx`），`beiming <组>` 列出这一组的动作。子命令只是转发：参数、`--help`、`--json` 与退出码都是目标入口自己的，子进程的退出码和信号原样带回。契约测试对每个子命令的入口照第 1–4 节逐个验证；这张表和 `tools/cli.mjs` 不一致时 `core.cli-registry` 检查报错。
+
+| 子命令 | 入口 | 属主 | 状态 |
+|---|---|---|---|
+| `beiming doctor` | `tools/env/doctor.mjs` | 环境 | 已接入：唯一的环境体检（`--route`、`--gpu`、`--quick`、`--out`） |
+| `beiming setup` | `tools/env/setup.mjs` | 环境 | 已接入；npm 脚本 `setup` 也留着（`.githooks/` 的提示里写的是它，只读区不改） |
+| `beiming capabilities` | `beiming/api/render-cli.mjs capabilities` | 接口 | 能力清单，和 MCP `capabilities` 工具同一份（`--json` 机器读，`--view router\|full`）；参数解析是自带的，契约测试登记为已知例外 |
+| `beiming new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
+| `beiming film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `beiming film build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；批准花钱的 `paint-approve` 只能来自人的原话；终渲默认自动模式，`--delivery-mode review` 启用人工创作闸；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
+| `beiming qa` | `tools/qa/cli.mjs` | 机器 QA | 已接入 |
+| `beiming paint` | `tools/paint/cli.mjs` | 绘制贴图 | 已接入：`beiming paint <模型.glb> --backend procedural\|comfyui` 在本机逐视角给带贴图坐标的模型出图、投到贴图上并整合接缝，写出 `atlas.png`、`provenance.json`（用 AI 出图时写明 AI 生成标识）和投射质检记录 `projection.json`（画坏的视角判为离群并降权、不重画；`beiming qa projection --projection <文件>` 读它）；中途断了用同一条命令重跑会接着画，已完成的再跑直接返回、不要求出图服务开着；出图服务和共享显卡的查询只连本机回环地址，模型里的外链贴图不请求；投射阶段估计要用的内存超过本机七成时不开画；`--max-calls <张数>` 限定这次最多向出图后端要几张图，到了上限还有视角没画就停、已画的留着。退出码 0 / 1 / 2（含内存不够）/ 3（本机出图服务没开、没有浏览器、缺工作流）/ 4（模型读不出、没有网格、没有贴图坐标，工作流不合格，或到了 `--max-calls` 的上限还有视角没画）/ 5（同目录有人在画、渲染槽位满、共享显卡忙）/ 124 / 130 / 143 |
+| `beiming offscreen` | `engine/offscreen/cli.mjs` | 离屏出片 | 已接入：`render` 视频（默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro；`--encoder x264\|nvenc` 可显式覆盖，`--pix-fmt yuv420p` 走 GPU 打包；`--frame-hashes auto|on|off` 控制逐帧 sha256：`--json` 下 auto 仍计算，`off` 时 `frameHashes` 为 `null`）、`stills` 无损静帧、`probe` 契约与事件探测、`profile` GPU 分段计时、`batch` 单卡异构并发调度、对拍与并发基准；`beiming film animatic\|build <作品> [--renderer offscreen] [--mode pro\|fast] [--encoder x264\|nvenc]`、`beiming film stills\|render <作品> [--renderer offscreen]`（`backend=webgpu` 默认走离屏；`check` 不接受这三个选项，作品为 `backend=webgpu` 或含 `offscreen.mjs` 时自动探测离屏入口）；`npm run offscreen:farm` 为切片分发编排器（WP3：按镜头切点分片、`--transport local` 多槽位并发、`ffmpeg concat -c copy` 无损合并并核验帧数/PTS/色彩标记/逐段 sha256，`offscreen render` 新增 `--gop` / `--timescale` 统一各片编码与时间基），详见 [离屏出片](offscreen/README.md) |
+| `beiming audio build` | `tools/audio/build.mjs` | 声音 | 已接入 |
+| `beiming audio qa` | `tools/audio/qa.mjs` | 声音 | 已接入：可选 `--kinematics` / `--video` 启用纯 CPU 运动学对冲击同步 `audio.sync`，不传时行为与退出码不变 |
+| `beiming audio voice` | `tools/audio/voice.mjs` | 声音 | 已接入 |
+| `beiming audio music` | `tools/audio/music.mjs` | 声音 | 已接入：程序化情绪导引乐谱与 ACE-Step 1.5 / Suno v6 Cover 配乐生成 `guide\|build\|probe`，acestep 读 `BEIMING_ACESTEP_URL` 或 `--endpoint` / `--ssh`，suno 读 `BEIMING_SUNO_MCP_URL` |
+| `beiming audio sfx` | `tools/sfx_library.py` 经 `tools/env/py.mjs` | 声音 | 通用 BYO 音效库配置、扫盘建本地 FTS5 索引、检索与解析（`init-config\|scan\|status\|search\|info\|fetch\|manifest\|index`）；已用 `engine/audio/_cli` 的 `run` 与信封，经 `py.mjs` 启动的写法契约测试还认不出，帮助页缺「用法」「退出码」两段，登记为已知例外 |
+| `beiming fonts fetch` | `tools/fonts/fetch.mjs` | A 路线 | 已接入 |
+| `beiming fonts subset` | `tools/fonts/subset.mjs` | A 路线 | 已接入；A 作品出片前先 `beiming fonts subset films/<名字>` |
+| `beiming plates check` | `tools/plates/check.mjs` | A 路线 | 已接入 |
+| `beiming plates bleed` | `tools/plates/bleed.mjs` | A 路线 | 已接入 |
+| `beiming plates uv-plan` | `tools/plates/uv-plan.mjs` | 贴图规划 | 已接入（实验）：给网格的贴图坐标做体检，健康的片保留、有问题的重展，把相邻的长条面拼成条带，按权重分配贴图密度，过大的片切块，排进 1、4 或 16 页；通过重叠、翻面、越界三项验收，并逐面核对切块前后面积守恒后写出 `uv-plan.json`（不过就退出 4、不写文件）。输出的 `uv-plan.json` 就是输入文件时报 `usage.out-is-input`（退出 2），加了 `--force` 也不覆盖。`--json` 的 `data` 有 `health`、`unwrap`、`strips`、`weighted`、`split`、`pages`、`grid`、`islands`、`gain`、`fill`、`fingerprint`、`metrics`；用法 `beiming plates uv-plan <网格.json> --out <目录> [--pages 1\|4\|16] [--unwrap auto\|always\|never] [--dry-run] [--force] [--json]` |
+| `beiming dcc sync` | `tools/dcc/sync.mjs` | 绘制贴图 | 已接入（实验）：把绘制好的模型和贴图整理成 Blender / Unreal 导入脚本包，写在作品的 `out/<运行>/dcc/`；缺省只写文件、不起任何外部程序，`--live blender` 用 `BEIMING_DCC_BLENDER_BIN` 指定的本机 Blender 无头导入一遍并存出 `scene.blend`（[说明](../tools/dcc/README.md)） |
+| `beiming b preflight` | `engine/render/native.mjs --check-only` | B 路线 | 已接入：只做预检，不出片；例片可传 `examples/raea` 作为作品目录 |
+| `beiming b render` | `engine/render/native.mjs` | B 路线 | 已接入 |
+| `beiming b prepare` | `engine/native/prepare.mjs` | B 路线 | 已接入 |
+| `beiming b runtime` | `engine/native/runtime.mjs` | B 路线 | 已接入 |
+| `beiming b build-runtime` | `engine/native/runtime.mjs build` | B 路线 | 已接入：从仓内 `packages/raea/` 构建运行时到仓外缓存 |
+| `beiming c styles` | `tools/c-styles.mjs` | C 路线 | 已接入 |
+| `beiming c setup` | `tools/c-runtime.mjs setup` | C 路线 | 已接入 |
+| `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入 |
+| `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
+| `beiming mcp` | `beiming/api/render-cli.mjs mcp` | 接口 | `beiming mcp connect`：八个工具，连本机常驻进程；不带参数只打印用法、退出码 2；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
+| `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁 |
+
+### 9.2 npm 脚本
+`package.json` 的 87 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，旧写法与新写法的对照见 `changelog.d/beiming-subcommands.changed.md`）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
-| 1. 能力自查、装机与环境 | 10 | `cli`、`setup`、`env:doctor`、`env:preflight`、`env:gpu`、`remote` |
-| 2. 出片编排与金标准渲染 | 8 | `new`、`film`、`beiming:build`、`stills`、`video`、`golden`、`determinism` |
-| 3. 3D 几何、Forma、贴图与 DCC | 8 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill`、`paint`、`dcc:sync` |
-| 4. WebGPU 离屏与 TSL 管线 | 6 | `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
-| 5. A 路线（字体 / 底板 / UV / Lookdev） | 6 | `fonts:fetch`、`fonts:subset`、`plates:check`、`plates:bleed`、`plates:uv-plan`、`lookdev:sweep` |
-| 6. B 路线（原生运行时与桥接） | 10 | `b:build-runtime`、`b:preflight`、`b:render`、`b:prepare`、`native:bridge`、`native:batch` |
-| 7. C 路线（86 式代码动画与风格） | 7 | `c:styles`、`c:styles:check`、`c:setup`、`c:runtime`、`c:fonts:check` |
-| 8. 声音、音效检索、配音与配乐 | 10 | `audio:sfx`、`audio:build`、`audio:qa`、`audio:cuecheck`、`audio:voice`、`audio:music` |
-| 9. 质量检查、合规、CI 与测试 | 27 | `check`、`check:repo`、`check:pre-push`、`qa`、`comp:scan`、`test`、`lint` |
+| 1. 能力自查、装机与环境 | 9 | `cli`、`setup`、`env:preflight`、`env:gpu`、`remote`、`standalone:build` |
+| 2. 出片编排与金标准渲染 | 6 | `beiming:build`、`stills`、`video`、`video:4k`、`golden`、`determinism` |
+| 3. 3D 几何与 Forma | 6 | `forma:smoke`、`forma:test`、`forma:build:wasm`、`policy:distill` |
+| 4. WebGPU 离屏与 TSL 管线 | 5 | `offscreen:compare`、`offscreen:bench`、`offscreen:farm`、`tsl:index:check` |
+| 5. A 路线（Lookdev） | 1 | `lookdev:sweep` |
+| 6. B 路线（光追后端、网格整备与桥接） | 5 | `b:rt`、`b:cond`、`native:bridge`、`native:batch`、`native:sequence` |
+| 7. C 路线（风格与字体核对） | 2 | `c:styles:check`、`c:fonts:check` |
+| 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
+| 9. 质量检查、合规、CI 与测试 | 26 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`lint` |
 | 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带参数只打印用法、退出码 2）；建模包另有自己的入口 `node packages/forma/bin/beiming-forma-mcp.mjs`。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
 | npm 脚本 | 指向 | 属主 | 状态 |
 |---|---|---|---|
-| `cli` | `tools/cli.mjs` | 治理骨架 | 已接入：统一命令行入口（`package.json` 的 `bin` 名 `beiming`），按子命令转给各自的既有入口，子命令保留自己的 `--help`、`--json` 与退出码；`npm run cli -- --help` 列出全部子命令。`beiming doctor` 是唯一的环境体检（同 `env:doctor`）；`beiming capabilities` 打印和 MCP `capabilities` 工具同一份的能力清单（`--json` 机器读，`--view router\|full`），不设 npm 脚本 |
-| `new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
+| `cli` | `tools/cli.mjs` | 治理骨架 | 已接入：统一命令行入口 `beiming`（见 9.1）；`npm run cli -- <子命令>` 等价于 `beiming <子命令>` |
+| `setup` | `tools/env/setup.mjs` | 环境 | 已接入；使用者写 `beiming setup`，脚本留着是因为只读区 `.githooks/` 的提示里写的是 `npm run setup` |
 | `check:repo` | `tools/repo-check.mjs` | 治理骨架 | 已接入 |
 | `check:fence` | `tools/check-fence.mjs` | 治理骨架 | 已接入（改动围栏硬门禁：自 `--base` 以来已提交、未提交、未跟踪的改动都要在 `--fence` 内、`--forbidden` 外；围栏越界、碰 forbidden、围栏没填或契约写法不对、零改动、有 assume-unchanged / skip-worktree 隐藏改动退出 4，git 执行失败退出 1；不接进 `check`，PR 作者自检用） |
 | `check:pre-push` | `tools/pre-push-check.mjs` | 治理骨架 | 已接入（推送前硬包：架构守卫、CI 分流单测、合规扫描（暂存区与待推送提交各扫一遍）、待检 `.mjs` 的 eslint、轨道策略并行跑，任一条不过、子进程超预算被终止或总耗时超预算退出 4；硬超时默认 `--budget-ms 15000`，总耗时超过 3000ms 快轨软告警线只记 `slowWarning`、不影响退出码；有待检 `.mjs` 却找不到 eslint 时判失败；CI 分流单测的 `skipped` 必须是 0；规范见 [dev-pre-push-and-gpu-smoke.md](dev-pre-push-and-gpu-smoke.md)） |
 | `plan:check`、`plan:next` | `tools/work-plan.mjs --check`、`--ready` | 治理骨架 | 已接入 |
-| `setup` | `tools/env/setup.mjs` | 环境 | 已接入 |
 | `standalone:build` | `tools/standalone/build.mjs` | 离线单文件演示 | 已接入 |
-| `env:doctor`、`env:preflight`、`env:lock`、`env:large-files` | `tools/env/doctor.mjs`、`preflight.mjs`、`lock.mjs`、`large-files.mjs` | 环境 | 已接入 |
+| `env:preflight`、`env:lock`、`env:large-files` | `tools/env/preflight.mjs`、`lock.mjs`、`large-files.mjs` | 环境 | 已接入 |
 | `env:py` | `tools/env/py.mjs` | 环境 | 例外（不适用）：Python 启动器，除 `--help` 外的参数原样交给 Python |
 | `remote` | `tools/remote/cli.mjs` | 环境 | 已接入 |
 | `env:gpu` | `tools/rtx/gpucheck.mjs` | 渲染器 | 已接入 |
 | `stills`、`video`、`video:4k` | `engine/render/still.mjs`、`video.mjs`（《北冥》样片） | 渲染器 | 已接入 |
-| `offscreen`、`offscreen:compare`、`offscreen:bench`、`offscreen:farm` | `engine/offscreen/cli.mjs`、`tools/offscreen/compare.mjs`、`bench.mjs`、`farm.mjs` | 离屏出片 | 已接入：`render` 视频（默认 `--mode pro`：x264 High + rgba 读回，终渲交付；`--mode fast` 为 NVENC 预览档，无 NVENC 时退回 pro；`--encoder x264\|nvenc` 可显式覆盖，`--pix-fmt yuv420p` 走 GPU 打包；`--frame-hashes auto|on|off` 控制逐帧 sha256：`--json` 下 auto 仍计算，`off` 时 `frameHashes` 为 `null`）、`stills` 无损静帧、`probe` 契约与事件探测、`profile` GPU 分段计时、`batch` 单卡异构并发调度、对拍与并发基准；`npm run film -- animatic\|build <作品> [--renderer offscreen] [--mode pro\|fast] [--encoder x264\|nvenc]`、`npm run film -- stills\|render <作品> [--renderer offscreen]`（`backend=webgpu` 默认走离屏；`check` 不接受这三个选项，作品为 `backend=webgpu` 或含 `offscreen.mjs` 时自动探测离屏入口）；`offscreen:farm` 为切片分发编排器（WP3：按镜头切点分片、`--transport local` 多槽位并发、`ffmpeg concat -c copy` 无损合并并核验帧数/PTS/色彩标记/逐段 sha256，`offscreen render` 新增 `--gop` / `--timescale` 统一各片编码与时间基），详见 [离屏出片](offscreen/README.md) |
+| `offscreen:compare`、`offscreen:bench`、`offscreen:farm` | `tools/offscreen/compare.mjs`、`bench.mjs`、`farm.mjs` | 离屏出片 | 已接入：对拍、并发基准与切片分发编排（见 9.1 的 `beiming offscreen`） |
 | `tsl:index`、`tsl:index:check` | `tools/tsl-skill-index.mjs`（`--check`） | 离屏出片 | 已接入：生成 / 核对 beiming-tsl skill 的 TSL 模块符号索引（`skills/beiming-tsl/references/library-index.md`，从 `engine/offscreen/tsl/*.js` 静态生成），漂移退出 4 |
-| `film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `npm run film -- build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；批准花钱的 `paint-approve` 只能来自人的原话；终渲默认自动模式，`--delivery-mode review` 启用人工创作闸；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
 | `beiming:build` | `tools/film/beiming.mjs` | 出片编排 | 已接入；《北冥》样片一键重建，`sh build.sh` 是兼容壳 |
-| `c:events`、`c:build` | `engine/render/events.mjs`、`build.mjs` | 出片编排 | 已接入（旧入口；新作品用 `npm run film -- build`） |
-| `qa` | `tools/qa/cli.mjs` | 机器 QA | 已接入 |
-| `paint` | `tools/paint/cli.mjs` | 绘制贴图 | 已接入：`npm run paint -- <模型.glb> --backend procedural\|comfyui` 在本机逐视角给带贴图坐标的模型出图、投到贴图上并整合接缝，写出 `atlas.png`、`provenance.json`（用 AI 出图时写明 AI 生成标识）和投射质检记录 `projection.json`（画坏的视角判为离群并降权、不重画；`npm run qa -- projection --projection <文件>` 读它）；中途断了用同一条命令重跑会接着画，已完成的再跑直接返回、不要求出图服务开着；出图服务和共享显卡的查询只连本机回环地址，模型里的外链贴图不请求；投射阶段估计要用的内存超过本机七成时不开画；`--max-calls <张数>` 限定这次最多向出图后端要几张图，到了上限还有视角没画就停、已画的留着。退出码 0 / 1 / 2（含内存不够）/ 3（本机出图服务没开、没有浏览器、缺工作流）/ 4（模型读不出、没有网格、没有贴图坐标，工作流不合格，或到了 `--max-calls` 的上限还有视角没画）/ 5（同目录有人在画、渲染槽位满、共享显卡忙）/ 124 / 130 / 143 |
-| `dcc:sync` | `tools/dcc/sync.mjs` | 绘制贴图 | 已接入（实验）：把绘制好的模型和贴图整理成 Blender / Unreal 导入脚本包，写在作品的 `out/<运行>/dcc/`；缺省只写文件、不起任何外部程序，`--live blender` 用 `BEIMING_DCC_BLENDER_BIN` 指定的本机 Blender 无头导入一遍并存出 `scene.blend`（[说明](../tools/dcc/README.md)） |
+| `lookdev:sweep` | `tools/lookdev/sweep.mjs` | A 路线 | 已接入 |
 | `golden`、`determinism` | `tools/baseline/golden.mjs`、`determinism.mjs` | 金标准 | 已接入 |
-| `audio:build`、`audio:qa`、`audio:cuecheck`、`audio:voice`、`audio:music`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` | `tools/audio/build.mjs`、`qa.mjs`、`cuecheck.mjs`、`voice.mjs`、`music.mjs`、`erb.mjs`、`bne.mjs`、`foundry.mjs`、`fetch-samples.mjs` | 声音 | 已接入（`audio:bne` 回放 .bne 参数拟合音效包 → 48 kHz 立体声 PCM_24（`--in` 单层 / `--tex`+`--evt` 两层，确定性，用法见 `engine/audio/bne/README.md`）；`audio:qa` 支持可选 `--kinematics` / `--video` 启用纯 CPU 运动学对冲击同步 `audio.sync`，不传时行为与退出码不变；`audio:music` 为程序化情绪导引乐谱与 ACE-Step 1.5 / Suno v6 Cover 配乐生成 `guide\|build\|probe`，acestep 读 `BEIMING_ACESTEP_URL` 或 `--endpoint` / `--ssh`，suno 读 `BEIMING_SUNO_MCP_URL`；`audio:erb` 从一段录音渲染 N 个新 take，有 nvcc 与 GPU 就整批上 GPU，否则 CPU，读 `BEIMING_NVCC`，用法见 `engine/audio/erb/README.md`；`audio:foundry` 是 L2 声源铸造厂 `gen\|serve\|probe`，按需拉起 MOSS-SoundEffect-v2.0 隔离 venv 子进程生成 48 kHz / 24 bit 干声，SHA256 缓存，过 `sfx_judge` 取证，`--strict` 只收 pass，退出码 5 为空闲显存低于 `--min-free-gib`，读 `BEIMING_AUDIO_L2_PYTHON` / `BEIMING_AUDIO_L2_MODEL_DIR` / `BEIMING_AUDIO_L2_PKG` / `BEIMING_AUDIO_L2_CACHE`，`--ssh` 在远端拉起，不装进主仓 `.venv`） |
-| `fonts:fetch`、`fonts:subset` | `tools/fonts/fetch.mjs`、`subset.mjs` | A 路线 | 已接入；A 作品出片前先 `fonts:subset films/<名字>` |
-| `plates:check`、`plates:bleed`、`lookdev:sweep` | `tools/plates/check.mjs`、`bleed.mjs`、`tools/lookdev/sweep.mjs` | A 路线 | 已接入 |
-| `plates:uv-plan` | `tools/plates/uv-plan.mjs <网格.json> --out <目录> [--pages 1\|4\|16] [--unwrap auto\|always\|never] [--dry-run] [--force] [--json]` | 贴图规划 | 已接入（实验）：给网格的贴图坐标做体检，健康的片保留、有问题的重展，把相邻的长条面拼成条带，按权重分配贴图密度，过大的片切块，排进 1、4 或 16 页；通过重叠、翻面、越界三项验收，并逐面核对切块前后面积守恒后写出 `uv-plan.json`（不过就退出 4、不写文件）。输出的 `uv-plan.json` 就是输入文件时报 `usage.out-is-input`（退出 2），加了 `--force` 也不覆盖。`--json` 的 `data` 有 `health`、`unwrap`、`strips`、`weighted`、`split`、`pages`、`grid`、`islands`、`gain`、`fill`、`fingerprint`、`metrics` |
-| `b:preflight`、`b:render`、`b:prepare`、`b:runtime`、`b:build-runtime`、`b:rt`、`b:cond` | `engine/render/native.mjs --check-only`、`native.mjs`、`engine/native/prepare.mjs`、`runtime.mjs`、`runtime.mjs build`、`rt.mjs`、`cond-cli.mjs` | B 路线 | 已接入（`b:build-runtime` 从仓内 `packages/raea/` 构建运行时到仓外缓存；`b:rt` 是光追外部后端，`b:cond` 是外置网格整备工具，都是实验）；例片可传 `examples/raea` 作为作品目录 |
+| `b:rt`、`b:cond` | `engine/native/rt.mjs`、`cond-cli.mjs` | B 路线 | 已接入（`b:rt` 是光追外部后端，`b:cond` 是外置网格整备工具，都是实验） |
 | `native:bridge`、`native:batch`、`native:sequence` | `engine/native/bridge/export.mjs`、`engine/native/bridge/batch.mjs`、`engine/native/sequence.mjs` | B 路线 | 已接入（`native:batch` 对已有的 GLB 批量做多级简化、顶点量化和结构检查） |
-| `c:styles`、`c:styles:check` | `tools/c-styles.mjs` | C 路线 | 已接入 |
-| `c:setup`、`c:runtime`、`c:fonts:check` | `tools/c-runtime.mjs setup`、`c-runtime.mjs`、`routes/c-style/fonts/fetch.mjs --check` | C 路线 | 已接入 |
+| `c:styles:check`、`c:fonts:check` | `tools/c-styles.mjs --check`、`routes/c-style/fonts/fetch.mjs --check` | C 路线 | 已接入 |
+| `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` | `tools/audio/cuecheck.mjs`、`erb.mjs`、`bne.mjs`、`foundry.mjs`、`fetch-samples.mjs` | 声音 | 已接入（`audio:bne` 回放 .bne 参数拟合音效包 → 48 kHz 立体声 PCM_24（`--in` 单层 / `--tex`+`--evt` 两层，确定性，用法见 `engine/audio/bne/README.md`）；`audio:erb` 从一段录音渲染 N 个新 take，有 nvcc 与 GPU 就整批上 GPU，否则 CPU，读 `BEIMING_NVCC`，用法见 `engine/audio/erb/README.md`；`audio:foundry` 是 L2 声源铸造厂 `gen\|serve\|probe`，按需拉起 MOSS-SoundEffect-v2.0 隔离 venv 子进程生成 48 kHz / 24 bit 干声，SHA256 缓存，过 `sfx_judge` 取证，`--strict` 只收 pass，退出码 5 为空闲显存低于 `--min-free-gib`，读 `BEIMING_AUDIO_L2_PYTHON` / `BEIMING_AUDIO_L2_MODEL_DIR` / `BEIMING_AUDIO_L2_PKG` / `BEIMING_AUDIO_L2_CACHE`，`--ssh` 在远端拉起，不装进主仓 `.venv`） |
 | `test`、`check`、`lint` | `tools/run-tests.mjs`、`tools/check-all.mjs` | 测试与 CI | 已接入；旧名 `test:routes`、`test:engine`、`test:audio`、`test:cases` 是 `tools/run-tests.mjs --only <域>` 的别名 |
 | `test:film`、`test:style`、`test:native` | `tools/run-tests.mjs --only film`、`style`、`native` | 各域属主 | 已接入 |
 | `changelog:check`、`ci:smoke`、`ci:paths` | `tests/ci/changelog.mjs check`（发版前 `node tests/ci/changelog.mjs collect` 并入片段）、`smoke-render.mjs`、`windows-paths.mjs` | 测试与 CI | 已接入 |
@@ -163,12 +192,11 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `policy:distill` | `tools/policy/distill.mjs hull` | 几何 | 已接入：重新蒸馏碰撞凸包的候选排序权重并写回 `engine/form/policy-mlp.js` 的权重区间；同一份代码重跑结果逐字节相同，`--target` 可改写到副本 |
 | `eval:stress`、`eval:ablation` | `tools/eval/stress.mjs`、`tools/eval/ablation.mjs` | 评测 | 已接入（`eval:stress` 按固定种子程序化生成一批带毛病的网格压测整备链，`--strict` 时有不该失败的失败退出 4，可加 `--cond-pipe` 拿外置整备工具作对照；`eval:ablation --regrade <记录.json>` 只对已有的对照试验记录复评，不调用模型） |
 | `test:env`、`test:qa`、`test:comp`、`test:eval` | `node --test "tests/<域>/*.test.mjs"` | 各域属主 | 例外（不适用）：参数由 Node 的测试运行器解释；总入口 `npm test` 已接入 |
-| `audio:sfx` | `tools/sfx_library.py` 经 `tools/env/py.mjs` | 声音 | 通用 BYO 音效库配置、扫盘建本地 FTS5 索引、检索与解析（`init-config\|scan\|status\|search\|info\|fetch\|manifest\|index`）；已用 `engine/audio/_cli` 的 `run` 与信封，经 `py.mjs` 启动的写法契约测试还认不出，帮助页缺「用法」「退出码」两段，登记为已知例外 |
 | `cases:list`、`cases:check`、`cases:restore`、`cases:index`、`cases:rights` | `tools/casebook.py` 经 `tools/env/py.mjs` | 案例库 | `casebook.py` 已接入 `cli.py`；经 `py.mjs` 启动的写法契约测试还认不出，登记为已知例外 |
 | `site:build`、`site:deps`、`site:qa` | `tools/build-showcase.py`、`npm ci --prefix site`、`tools/site-qa.mjs` | 作品站会话 | 待改造（作品站维护）：`site:build` 会重建 `out/site`，`site:deps` 会重建 `site/node_modules` 且参数由 npm 解释，`site:qa` 的 `--json` 信封未接入 |
 | `forma:build`、`forma:build:wasm`、`build:wasm`、`forma:test`、`forma:smoke` | `cargo build`（原生命令行程序）、`packages/forma` 的 `build:wasm` 与 `test`、`tests/forma/smoke.mjs` | forma 几何内核 | 例外（不适用）：前四个把参数交给 cargo 或 `packages/forma` 自己的 npm 脚本（`build:wasm` 与 `forma:build:wasm` 相同，供照抄 `packages/forma/CONTRIBUTING.md` 的命令），`forma:smoke` 是 node:test 测试文件；构建需要 Rust 工具链，WASM 产物已入库，日常调用不需要构建 |
 
-属主与原因以 `tests/cli/contract.test.mjs` 的 `KNOWN_EXCEPTIONS` 为准；表里没有、`package.json` 里新加的脚本会让契约测试失败。
+属主与原因以 `tests/cli/contract.test.mjs` 的 `KNOWN_EXCEPTIONS` 为准；表里没有、`package.json` 里新加的脚本会让契约测试失败；脚本总数与分组数量对不上 `package.json` 时 `core.cli-registry` 检查报错。
 
 ## 10. 路线注册表（`routes/routes.json`）
 
@@ -190,10 +218,10 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `routes[].templateDefaults` | v2 模版缺少字段时，new-film 用它补齐 `audio`、`style`（A 路线必填）、`aigc`、`credits` |
 | `routes[].next` | 新建后的下一步：`[{stage, title, run: argv[], env?, requires?, output?}]`，`stage` 取 `look`、`animatic`、`build`、`check`、`final`；`run` 里可用 `{dir} {name} {dur} {fps} {width} {height} {size} {mid} {last} {midFrame} {lastFrame}`。模版 film.json 写了 `next` 就以模版为准 |
 
-## 11. 新建作品（`npm run new`）
+## 11. 新建作品（`beiming new`）
 
 ```sh
-npm run new -- <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--check-timeout 秒] [--json]
+beiming new <a|b|c|d> <名字> [--title 片名] [--profile 档位] [--backend 后端] [--dry-run] [--check-timeout 秒] [--json]
 ```
 
 - **名字**：小写字母、数字、连字符，字母或数字开头，最长 64；同时是目录名、film.json 的 `id` 与输出文件名。不得是 Windows 保留名，不得含上游项目名。片名用 `--title` 另给（不能含 `` " ' ` \ < > `` 与控制字符）。

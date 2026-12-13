@@ -215,7 +215,7 @@ async function gateH2(ctx) {
   const f = [];
   const filmJson = ctx.film.dir ? path.join(ctx.film.dir, 'film.json') : null;
   if (!filmJson || !fs.existsSync(filmJson)) {
-    f.push(finding('fail', 'film-json-missing', `没有作品描述：${ctx.film.dir ? relTo(ctx.run.worktree, filmJson) : 'films/<作品>/film.json'}`, { hint: '用 npm run new 从模版建作品，作品描述是 films/<名>/film.json' }));
+    f.push(finding('fail', 'film-json-missing', `没有作品描述：${ctx.film.dir ? relTo(ctx.run.worktree, filmJson) : 'films/<作品>/film.json'}`, { hint: '用 beiming new 从模版建作品，作品描述是 films/<名>/film.json' }));
     return gateResult('H2', f);
   }
   const filmJs = path.join(ctx.toolsRoot, 'engine', 'production', 'film.js');

@@ -156,7 +156,7 @@
 ### 1.15 情绪导引乐谱与 Cover 配乐闭环律（Emotional Guide-Track & Cover Score CLI）
 
 - **法则**：AI 配乐不能靠纯文本盲抽导致切点脱节、中段断片或片尾塌陷；必须先由影片镜头表与事件表生成确定性**程序化情绪导引乐谱（Guide Track）**锁死调性、节拍、呼吸留白与终章抬升弧线，再以 Cover 模式重绘管弦/民乐实录质感。
-- **引擎入口与契约**【仓库实证·代码】：`npm run audio:music -- <guide|build|probe> [film]`（`tools/audio/music.mjs` ↔ `engine/audio/music_gen.py`）：
+- **引擎入口与契约**【仓库实证·代码】：`beiming audio music <guide|build|probe> [film]`（`tools/audio/music.mjs` ↔ `engine/audio/music_gen.py`）：
   - `plan_sections_from_film(film)` 从镜头与事件自动推导能量弧线（开场铺垫 `0.35` → 展开推进 `0.55..0.70` → 高潮前悬停呼吸 `0.42` → 终章高潮抬升 `0.92`）；
   - `build_guide_score(...)` 确定性合成 48 kHz 立体声导引轨（跨段和声铺底 + 锁拍琶音脉冲 + 切镜前上行引子 + 终章高八度/高五度声部抬升，中段零静音断档，峰值 `-3.0 dBFS`）；
   - `generate_cover(...)` 支持 `--provider guide`（离线确定性）与 `--provider acestep`（按 `--endpoint` → `BEIMING_ACESTEP_URL` → `--ssh` 临时本地端口转发连接 ACE-Step 1.5 Cover API，退出零残留清理子进程；`soxr` 重采样至 48 kHz 立体声 `PCM_24` 精确样本数，带 SHA-256 缓存与 D11 `aigc` 描述符）。
@@ -238,7 +238,7 @@ CC0 检索之外，商用音效库（rog-5090 已购 63 G：BOOM Library / Sound
 - 母带由 `master_glue=True`（`mixing.master_chain`）一次收口：`28 Hz` 次声清理 + `< 100 Hz` M/S 低频收紧 → SSL 总线慢起音粘合压缩（`25 ms` 起音、`110 Hz` 侧链高通、`1.5–3.2 dB` 软膝压缩）→ 奇次软膝微瞬态驯服 + `10 kHz` 丝绒光泽 → `loudness_to` 收口至饱满响度 `-13.2 ~ -13.5 LUFS`（或 `-14.0 LUFS`，真峰值 `≤ -1.5 dBTP`，保持全片 `LRA 5.5–9.5 LU`，首尾样本归零），五条分轨逐一施加 4× 过采样 `tp_limit` 防削波；视频封装直接编码 AAC，禁止二次套 `loudnorm`（[video.md §5.8](video.md)）。
 
 ### 2.9 第九步：实时带声分轨调片、机器取证 QA 与盲听反馈四步闭环
-跑完 `npm run audio:qa` 与 `npm run audio:cuecheck` 后，可在本地运行 `npm run serve` 并在影片地址后加 `?preview=1` 开启 WebAudio 声卡时钟相位锁定调片栏（`Space` 播放/暂停、`←/→` 逐帧步进、`[/]` 跳镜头切点、`L` 循环、`amb/fx/foley/music/vo/ui` 分轨实时无咔嗒 Mute/Solo 拆轨定位，以及 `↻ 重混声音` 免刷新热重载），再交人类导演全速盲听。收到听感修改意见时，严格执行**四步元方法**：
+跑完 `beiming audio qa` 与 `npm run audio:cuecheck` 后，再交人类导演全速盲听。收到听感修改意见时，严格执行**四步元方法**：
 1. **听感词 → 物理量翻译**：查 §6 翻译表，把主观描述变成可测的声学指标假设；
 2. **按时间码拆轨取证**：定位到具体秒数，打印该窗口内每一条分轨、每一个切片的 `raw_pk`、增益 $G$、左右声道 RMS 与频谱峰，找到铁证再动手，绝不盲目整体压音量；
 3. **痛点时间码永久入回归表**：凡被指出过一次异常的时间段（如 `1.20–1.45 s`、`5.5–6.3 s`），写成脚本末尾的自动断言，后续每出一版自动复查；
@@ -332,7 +332,7 @@ CC0 检索之外，商用音效库（rog-5090 已购 63 G：BOOM Library / Sound
 | 7 | **一（同构）** | 同类画面组件调用同一词元函数；重点强调镜头仅开启叠层（电平抬升 `+1.5 ~ 3.0 dB`） | 全片同一种标注线、同一种弹窗听起来是不是“同一套工业设计语言”？ |
 | 8 | **融（平衡与母带粘合）** | 有配乐片满足黄金分轨配比（`Music ≈ -15.8 ~ -17.8`、`FX ≈ -15.5 ~ -17.5`、`Foley ≈ -19 ~ -22`、`AMB ≈ -22 ~ -25 LUFS`）；开启 `sculpt_stem_eq` 互补分槽、`volume_curve` 推子曲线与 `master_chain` 总线粘合压缩（`glueMaxGrDb ∈ [1.5, 3.5] dB`、`LRA ∈ [5.5, 9.5] LU`） | 音效是不是像真正长在管弦乐里面而不是浮在表面两张皮？悬停呼吸自然吗？高潮响度饱满且没有低频抽吸压扁感吗？ |
 | 9 | **耳（耐听）** | 核查 `audio.bands`：高频科技风若触发 `8k+` 告警，确认 `2.8–4.6 kHz` 耳道敏感区已做凹槽抑制且真峰值达标 | 连听两遍耳朵累不累？切到手机扬声器外放，高频镭射和金属咔嗒刺不刺耳？ |
-| 10 | **交（回归）** | `npm run audio:qa` 退出码 `0`（`-14±1 LUFS` 含 `-13.2 ~ -13.5 LUFS` 高密度母带、TP `≤ -1.5 dBTP`、首尾归零、切点无爆音），封装未二次跑 `loudnorm`；**历次返修点时间码 100% 复测通过** | 从头到尾全速带声看完最终 MP4，记下审片人、日期与原话，经 `review approve` 入档 |
+| 10 | **交（回归）** | `beiming audio qa` 退出码 `0`（`-14±1 LUFS` 含 `-13.2 ~ -13.5 LUFS` 高密度母带、TP `≤ -1.5 dBTP`、首尾归零、切点无爆音），封装未二次跑 `loudnorm`；**历次返修点时间码 100% 复测通过** | 从头到尾全速带声看完最终 MP4，记下审片人、日期与原话，经 `review approve` 入档 |
 
 ---
 
@@ -343,7 +343,7 @@ CC0 检索之外，商用音效库（rog-5090 已购 63 G：BOOM Library / Sound
 - **零训练素材物理与本体审定**：`engine/audio/sfx_judge.py` — 14 类拟音原型（含 `mechanical`、`motorized`、`tonal_ui`、`metal_blade`、`low_drone`、`sustained_tonal`）、`extract_metrics`（含 `> 6 kHz` 周期包络电嗡声 `hf_envelope_buzz` 与 `4–16 kHz` 窄带哨音尖刺 `hf_whistle_db`）、`judge_wave`、`judge_ontology`（无源机构电机嗡鸣与循环自相关拦截）。
 - **UCS 词表、复合场景三层拆解与世界观锁池**：`engine/audio/sfx_vocab.py` 与 `tools/fetch_sfx.py` — UCS v8.2.1 全量词表、24 类复合检索配方、六类世界观调色板 `WORLD_PALETTES`、九类复合场景三层原型 `SCENE_AMBIENCE_LAYERS`、`decompose_scene_ambience`、`search_by_world`、`classify_stem`、`plan_film_sound_pool`（CLI 支持 `--vocab`、`--cat`、`--world`、`--plan`），以及 `is_hitech_query` 上下文放行与无源机械电机污染过滤。
 - **分层拟音与全带宽物理/风格化合成**：`engine/audio/foley.py`（`composite_mechanism`、`precision_gear_turn`、`helical_thread`、`spring_coil`、`stick_slip_friction`、`shift_material`、`RoundRobinDeck`、`ActionVariationDeck`、`granular_bed`）与 `engine/audio/procedural.py`（`modal_impact` 含 `radiation='accel'`、`phisem_particles`、`aerodynamic_whoosh`、`minnaert_bubbles`、`stylized_cartoon`、`thunder_strike`、`pouring_vessel`、`bouncing_disc`、`shock_blast`）。
-- **智能时值剪辑、视觉遥测绑定、四干线人声融合、互补 EQ 与流式 SSL 母带工作台**：`engine/stage/telemetry.js`（`createAudioTelemetry`、`projectThreeActor`、`trackCanvasActor`）、`engine/audio/spotting.py`（`spot_from_kinematics`、`spot_from_video`）、`engine/audio/music_gen.py`（`plan_sections_from_film`、`build_guide_score`、`generate_cover`、`probe_endpoint`；CLI `npm run audio:music`）、`engine/audio/editorial.py`（`smart_edit_clip`、`schedule_action_series`、`couple_motion_trajectory`、`build_layered_ambience`、`FourStemWorkstation` / `ThreeStemWorkstation` 含 `set_dialogue` 与 `bind_actor`）、`engine/audio/director.py`（`volume_curve`、`sculpt_stem_eq`、`carve_dialogue_pocket`、`POA_PRESETS`、`SHOT_PAN_CAP`、`WORLD_PROFILES`、`screen_scale_to_distance`、`depth_gain_db`、`resolve_screen_ratio_curve`、`hitech_laser_trace`、`hitech_micro_beep`、`subtle_precision_cue`、`carve_negative_space`、`HDRMixer`）以及 `engine/audio/mixing.py` 与 `engine/audio/stream.py`（`bus_glue_compress`、`master_chain`，含 10 分钟 `< 1.0 GB` 跨块保状态流式母带）。
+- **智能时值剪辑、视觉遥测绑定、四干线人声融合、互补 EQ 与流式 SSL 母带工作台**：`engine/stage/telemetry.js`（`createAudioTelemetry`、`projectThreeActor`、`trackCanvasActor`）、`engine/audio/spotting.py`（`spot_from_kinematics`、`spot_from_video`）、`engine/audio/music_gen.py`（`plan_sections_from_film`、`build_guide_score`、`generate_cover`、`probe_endpoint`；CLI `beiming audio music`）、`engine/audio/editorial.py`（`smart_edit_clip`、`schedule_action_series`、`couple_motion_trajectory`、`build_layered_ambience`、`FourStemWorkstation` / `ThreeStemWorkstation` 含 `set_dialogue` 与 `bind_actor`）、`engine/audio/director.py`（`volume_curve`、`sculpt_stem_eq`、`carve_dialogue_pocket`、`POA_PRESETS`、`SHOT_PAN_CAP`、`WORLD_PROFILES`、`screen_scale_to_distance`、`depth_gain_db`、`resolve_screen_ratio_curve`、`hitech_laser_trace`、`hitech_micro_beep`、`subtle_precision_cue`、`carve_negative_space`、`HDRMixer`）以及 `engine/audio/mixing.py` 与 `engine/audio/stream.py`（`bus_glue_compress`、`master_chain`，含 10 分钟 `< 1.0 GB` 跨块保状态流式母带）。
 - **质量门、前置快败、拍点核对与实时带声预览**：`engine/audio/qa.py`（含 `audio.loudness`、`audio.truepeak`、`audio.mono`、`audio.balance`、`audio.bands`、`audio.masking` 双向乐效平衡守卫 `music_dominance` / `music_buried`、对白清晰度硬门 `audio.dialogue`，并由 `engine/render/build.mjs` 在 `mix` 阶段自动跑前置快败拦截写出 `audio/qa.json`）、`engine/audio/cuecheck.py`、`engine/render/events.mjs`（`--telemetry` 逐帧运动与角色遥测采集）、`engine/render/serve.mjs`（`?preview=1` WebAudio 声卡相位锁定分轨 Mute/Solo 与一键重混调片栏）。
 
 ### 8.2 规划中的工程增强（只读占位卡）

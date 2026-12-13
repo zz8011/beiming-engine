@@ -1,6 +1,6 @@
 # B · 北冥原生 · BNE 路线手册
 
-终渲默认自动交付模式：`npm run film -- build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
+终渲默认自动交付模式：`beiming film build films/<名字> --final` 无需 look / animatic 用户原话，机器 QA 照常执行。需要逐步人工审阅时加 `--delivery-mode review`，沿用 look → animatic → final 记录；只有真实成片认可才可写 accepted。
 
 ## 这条路线是什么
 
@@ -16,7 +16,7 @@
 在仓库根目录（需要 Cargo 与 Bun 1.4 或更新版本；macOS 第一次构建前先运行一次 `xcodebuild -downloadComponent MetalToolchain`，Xcode 26 默认不带 Metal 工具链；macOS / Linux 用 export，Windows PowerShell 用 `$env:RAEA_BIN = '…'`；不需要 Git Bash）：
 
 ```sh
-npm run setup                                         # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
+beiming setup                                         # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
 node engine/native/runtime.mjs build                  # 从仓内 packages/raea/ 构建运行时到仓外缓存并暂存 SDK，打印 RAEA_BIN 应设的值
 export RAEA_BIN=/absolute/path/to/bin/beiming-raea
 
@@ -65,7 +65,7 @@ films/<名字>/
 
 ## 契约
 
-- **film.json** 由 `npm run new` 生成 v2，`npm run film -- check` 要求 v2。出片流程使用通过检查的作品描述。已有 v1 作品先执行 `node engine/production/film.js upgrade <作品目录> --write`，按提示补齐字段。直接运行原生渲染器时仍可读取 v1 的 `dur`、`fps` 和 `size`，帧数为 `round(dur × fps)`。v2 以 `output.{profile,width,height,fps,frameCount}` 为准（见加固计划附录 C6）。尺寸为 ≥ 16 的偶数。直接渲染时若未声明档位，按尺寸和帧率推断，对不上则提示使用自定义档。v2 留下的 `dur`、`fps`、`size` 兼容镜像必须与 `output` 一致，否则退出 4。
+- **film.json** 由 `beiming new` 生成 v2，`beiming film check` 要求 v2。出片流程使用通过检查的作品描述。已有 v1 作品先执行 `node engine/production/film.js upgrade <作品目录> --write`，按提示补齐字段。直接运行原生渲染器时仍可读取 v1 的 `dur`、`fps` 和 `size`，帧数为 `round(dur × fps)`。v2 以 `output.{profile,width,height,fps,frameCount}` 为准（见加固计划附录 C6）。尺寸为 ≥ 16 的偶数。直接渲染时若未声明档位，按尺寸和帧率推断，对不上则提示使用自定义档。v2 留下的 `dur`、`fps`、`size` 兼容镜像必须与 `output` 一致，否则退出 4。
 - **film.tsx**：`registerRoot` 一个 `Composition`，宽高帧率帧数从 film.json 读（模版直接 `import film from './film.json'`），`id` 只用字母、数字、连字符。画面只读 `useCurrentFrame()`；不用 `useState`、计时器、`Date.now`、无种子随机。
 - **import**：`film.tsx` 用 `import … from '../../engine/native/index.ts'` 取通用件（作品放在仓库内两级深的目录）；作品目录里的其他模块只能 import 作品目录里的文件；组件库不 import three 或 Node 模块。
 - **素材路径**：`staticFile('x')` = 作品 `media/x`；`ShaderMesh` 的纹理写 `'media/x.png'`。渲染入口按 film.json 与源码里的字面量逐个检查素材，并核对 `media/prepared.json` 的 sha256（prepare 之后被改过 → exit 4）。

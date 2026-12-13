@@ -217,10 +217,10 @@ Character 必须用自身 `position / yaw / scale` 放置，不能套 Group 来�
 完整说明见 [examples/raea/README.md](../../../examples/raea/README.md)；以下命令从仓库根运行（2026-11-10 在 macOS 实跑通过，见[实测记录](../../raea/experiment.md)末节）。
 
 ```sh
-npm run setup                                          # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
+beiming setup                                          # node 依赖、无头 Chromium、仓库内 .venv（声音脚本的 numpy / scipy / soundfile / numba）
 node engine/native/runtime.mjs fetch --accept-license  # 读过上游许可后获取运行时并校验哈希
 export RAEA_BIN="<runtime-dir>/raea/bin/raea"                # fetch 打印的完整路径
-node engine/native/prepare.mjs examples/raea           # = npm run b:prepare -- examples/raea
+node engine/native/prepare.mjs examples/raea           # = beiming b prepare examples/raea
 node engine/render/native.mjs examples/raea --check-only
 node engine/render/native.mjs examples/raea            # 产物在 examples/raea/out/<run-id>/
 ```
@@ -238,7 +238,7 @@ node engine/render/native.mjs examples/raea            # 产物在 examples/raea
 | 原生渲染：同文件的 `run / requireSuccess` | 以例片目录为 cwd，运行 `render film.tsx --quality master --manifest …` | `out/native-10s.mp4 / render.json / render.stdout.log / render.stderr.log`；非零退出就不继续封装 |
 | 封装与校验：同文件的 FFmpeg／ffprobe 分支 | 复制视频轨，混入 `mix.wav` 编 AAC，截到 10 秒；完整解码计数 | `delivery/beiming-raea-10s.mp4 / technical.json`；核对 1920×1040、24/1、240 帧、AAC、时长误差 ≤0.05 秒，再记录 SHA256 |
 
-不要把预检（`npm run b:preflight -- <作品>`）与上游 `raea check` 混为一谈：前者只是本仓库的文件／工具预检；上游的成片检查现在由出片入口自动运行，结果在 `out/<run-id>/check.json`，P0 / P1 问题判失败。技术通过后仍需检查整片、切点、黑场／意外静帧、声音起止和响度。历史实测的视觉与声音证据见[实验记录](../../raea/experiment.md)，不能由本次预检推导。
+不要把预检（`beiming b preflight <作品>`）与上游 `raea check` 混为一谈：前者只是本仓库的文件／工具预检；上游的成片检查现在由出片入口自动运行，结果在 `out/<run-id>/check.json`，P0 / P1 问题判失败。技术通过后仍需检查整片、切点、黑场／意外静帧、声音起止和响度。历史实测的视觉与声音证据见[实验记录](../../raea/experiment.md)，不能由本次预检推导。
 
 ## 5. 为什么不能只改 Composition 就复用包装
 

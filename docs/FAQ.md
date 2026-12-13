@@ -13,15 +13,15 @@
 - **解决**：在仓库根目录运行一次 `npm link`，之后即可直接执行 `beiming doctor` 等命令；不想修改全局链接时，把命令里的 `beiming` 替换成 `node tools/cli.mjs`（例如 `node tools/cli.mjs doctor`）。
 
 ### 2. `ModuleNotFoundError: No module named 'numpy'`（或其他 Python 包缺失）
-- **原因**：调用到了系统 Python，而不是仓库由 `npm run setup` 建好的 `.venv`。
+- **原因**：调用到了系统 Python，而不是仓库由 `beiming setup` 建好的 `.venv`。
 - **解决**：
-  1. 在仓库根目录运行 `npm run setup`。
+  1. 在仓库根目录运行 `beiming setup`。
   2. 调用仓库 Python 脚本一律经 `node tools/env/py.mjs <脚本>`，不要直接写 `python` / `python3`。
   3. 如果系统全局环境变量里设了 `PYTHON`，它会覆盖仓库 `.venv`；取消该变量后重跑 `beiming doctor`。
 
 ### 3. `error: externally-managed-environment`
 - **原因**：在 Homebrew 或新版 Linux 发行版自带的 Python 上直接执行了 `pip install -r requirements.txt`。
-- **解决**：不要向系统 Python 安装依赖；在仓库根目录执行 `npm run setup`，由工具自动创建并同步隔离的 `.venv`。
+- **解决**：不要向系统 Python 安装依赖；在仓库根目录执行 `beiming setup`，由工具自动创建并同步隔离的 `.venv`。
 
 ### 4. Windows 上运行 `python3` 打开微软应用商店，或报 `UnicodeEncodeError: 'gbk'`
 - **原因**：Windows 默认的 `python3` 只是应用商店空壳；直接重定向中文输出时默认编码是 GBK。
@@ -35,28 +35,28 @@
 
 ### 5. Playwright 提示运行 `npx playwright install`，或报 `Executable doesn't exist at …chromium_headless_shell-1243…`
 - **原因**：Playwright 横幅不知道本仓库锁定了 `playwright-core 1.63.0` 与指定版本的 `chromium-headless-shell`；或 `PLAYWRIGHT_BROWSERS_PATH` 指向了别的目录。
-- **解决**：**不要**执行 `npx playwright install`（会拉取其他版本和全套浏览器）。直接运行 `npm run setup`（Linux 缺系统库时加 `-- --with-deps`）只装锁定版本。
+- **解决**：**不要**执行 `npx playwright install`（会拉取其他版本和全套浏览器）。直接运行 `beiming setup`（Linux 缺系统库时加 `-- --with-deps`）只装锁定版本。
 
 ### 6. `spawn ffmpeg ENOENT` 或 `Unknown encoder 'libx264'`
 - **原因**：PATH 里没有 FFmpeg，或者装到了缺少 `libx264` 的精简版（例如 Playwright 顺带下载的那份 ffmpeg）。
 - **解决**：安装完整构建的 FFmpeg 7 及以上版本（macOS 用 `brew install ffmpeg`，Windows 用 `winget install --id Gyan.FFmpeg -e` 后重开终端，Linux 用发行版 7+ 包或静态发行版），运行 `beiming doctor` 确认 `ffmpeg.version` 与 `ffmpeg.components` 均通过。
 
-### 7. `npm run setup` 报 `.venv 已存在但不能用` 或拒绝改动 `node_modules`
+### 7. `beiming setup` 报 `.venv 已存在但不能用` 或拒绝改动 `node_modules`
 - **原因**：`.venv` 不是 `setup` 创建且 Python 版本不匹配时，工具不会擅自删除；`node_modules` 若是指向别处的符号链接，工具也会拒绝覆写。
-- **解决**：确认 `.venv` 中无须保留私有内容后执行 `npm run setup -- --recreate-venv`；若 `node_modules` 是符号链接，到目标检出目录跑 `npm ci`，或删掉链接后在本仓库跑 `npm ci`。
+- **解决**：确认 `.venv` 中无须保留私有内容后执行 `beiming setup --recreate-venv`；若 `node_modules` 是符号链接，到目标检出目录跑 `npm ci`，或删掉链接后在本仓库跑 `npm ci`。
 
 ### 8. 国内网络或内网下载浏览器、Python 包超时
 - **原因**：默认下载源连接缓慢或被防火墙拦截。
-- **解决**：配置下载镜像后再运行 `npm run setup`（离线拷贝缓存的方法见 [docs/ENVIRONMENT.md「镜像与离线安装」](ENVIRONMENT.md#镜像与离线安装)）：
+- **解决**：配置下载镜像后再运行 `beiming setup`（离线拷贝缓存的方法见 [docs/ENVIRONMENT.md「镜像与离线安装」](ENVIRONMENT.md#镜像与离线安装)）：
   ```bash
   export PLAYWRIGHT_DOWNLOAD_HOST=https://<你的镜像地址>
   export UV_DEFAULT_INDEX=https://<你的 PyPI 镜像>/simple
-  npm run setup
+  beiming setup
   ```
   ```powershell
   $env:PLAYWRIGHT_DOWNLOAD_HOST = 'https://<你的镜像地址>'
   $env:UV_DEFAULT_INDEX = 'https://<你的 PyPI 镜像>/simple'
-  npm run setup
+  beiming setup
   ```
 
 ### 9. Windows PowerShell 提示「此系统上禁止运行脚本」
@@ -69,7 +69,7 @@
 
 ### 11. 第一次运行声音步骤耗时半分钟以上
 - **原因**：新环境首次导入 `numpy`、`scipy`、`soundfile`、`soxr` 时系统会首次加载并校验原生动态库（macOS 实测 37–75 秒）。
-- **解决**：正常现象，第二次运行会降到 1–2 秒；`npm run setup` 已在安装末尾预先导入一次。
+- **解决**：正常现象，第二次运行会降到 1–2 秒；`beiming setup` 已在安装末尾预先导入一次。
 
 ---
 
@@ -109,7 +109,7 @@
 
 ### 15. A 路线：渲染报「找不到字体清单」
 - **原因**：新建 A 路线作品或修改片名/字幕文字后未生成作品字体子集。
-- **解决**：运行 `npm run fonts:subset -- films/<名字>`；若提示缓存里缺少原始字体，先跑一次 `npm run fonts:fetch`（内网环境可将锁定字体拷进 `.cache/fonts/` 校验通过即可）。
+- **解决**：运行 `beiming fonts subset films/<名字>`；若提示缓存里缺少原始字体，先跑一次 `beiming fonts fetch`（内网环境可将锁定字体拷进 `.cache/fonts/` 校验通过即可）。
 
 ### 16. A 路线：浅色片名或字幕在 QA 阶段被对比度硬门拒收（< 3:1）
 - **原因**：晨空、亮天背景亮度高于中灰，文字自身的光晕或阴影不计入背景亮度，对比度不足 3:1。

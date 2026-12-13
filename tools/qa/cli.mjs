@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 北冥 QA 门 · 命令入口：npm run qa -- <子命令>（注册前直接 node tools/qa/cli.mjs <子命令>）
+// 北冥 QA 门 · 命令入口：beiming qa <子命令>（注册前直接 node tools/qa/cli.mjs <子命令>）
 //
 //   delivery <成片>   交付规格：容器、完整解码、帧数、帧率 / CFR、尺寸、SAR、编码、像素格式、BT.709 tv、音轨、音画首尾、响度、真峰值、AIGC 标识
 //   visual   <成片>   画面异常：黑场、静帧、闪帧、切点对照镜头表、跳帧、大面积闪烁、边缘露底、截断竖边
@@ -91,7 +91,7 @@ const DESC = {
 
 function usage(sub) {
   if (!sub) {
-    return ['用法：node tools/qa/cli.mjs <子命令> [参数]（注册后：npm run qa -- <子命令>）', '',
+    return ['用法：node tools/qa/cli.mjs <子命令> [参数]（注册后：beiming qa <子命令>）', '',
       ...Object.entries(SUBS).map(([k, s]) => `  ${(k + ' ' + s.args).padEnd(28)} ${DESC[k]}`), '',
       '每个子命令都有 --help。退出码：0 通过、2 用法错误、3 环境缺失、4 硬门不通过、1 运行失败、124 超时。',
       '例：node tools/qa/cli.mjs report films/chendu/out/latest-run/master.mp4 --profile web-1080p24 --json',
@@ -278,7 +278,7 @@ async function runGroups(sub, opts, input) {
         const file = recordFile('projection');
         if (!file) {
           const why = '没有投射质检记录（work/projection.json，也可用 --projection 指定）';
-          if (sub === 'projection') throw new QaError('usage.bad-value', why, { hint: '用 --projection 指定记录（绘制命令 npm run paint 写在它的输出目录里），或用 --run-dir 指向带 work/projection.json 的运行目录', exitCode: EXIT.USAGE });
+          if (sub === 'projection') throw new QaError('usage.bad-value', why, { hint: '用 --projection 指定记录（绘制命令 beiming paint 写在它的输出目录里），或用 --run-dir 指向带 work/projection.json 的运行目录', exitCode: EXIT.USAGE });
           skipped.push({ group: 'projection', reason: why });
           continue;
         }

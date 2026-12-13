@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """通用 BYO（Bring Your Own）音效库配置、扫盘建 FTS5 索引、检索与本地解析 CLI。
 
-用法（Python 一律经仓库入口，或 npm run audio:sfx -- <子命令>）：
+用法（Python 一律经仓库入口，或 beiming audio sfx <子命令>）：
   node tools/env/py.mjs tools/sfx_library.py init-config [--root name=path[:license]] [--config <sfx.json>] [--cache-dir <dir>] [--force] [--json]
       初始化或更新 BYO 配置文件（默认 ~/.config/beiming/sfx.json）
   node tools/env/py.mjs tools/sfx_library.py scan [--config <sfx.json>] [--root <path> ...] [--license byo-commercial] [--full] [--ffprobe] [--json]

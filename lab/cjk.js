@@ -1,7 +1,7 @@
 // 中文排字自测页：?test=cjk
 // 左：不处理（逐字等宽硬排，到宽度就断）；中：layoutText（禁则、挤压、中西文间距）；右上：balance 的两行片名；右下：center 对齐。
 // 画出排版框边线（红）与行首行尾参考线，一眼看出行首行尾有没有标点、挤压前后的差别。&grid=1 再画每个字的前进宽度刻度。
-// 字体：需要完整的 Noto Sans SC（fonts/ 下的是几十个字的子集，没有这些标点）。先 npm run fonts:fetch，再
+// 字体：需要完整的 Noto Sans SC（fonts/ 下的是几十个字的子集，没有这些标点）。先 beiming fonts fetch，再
 //   mkdir -p out/fonts && cp ".cache/fonts/NotoSansSC[wght].ttf" out/fonts/NotoSansSC-full.ttf    （.cache 以点开头，渲染器的静态服务不给，所以拷到 out/）
 // 出静帧：node engine/render/still.mjs . 0 --size 1280x720 --query test=cjk --out out/lab
 import { layoutText, canvasMeasure } from '../engine/overlay/cjk.js';

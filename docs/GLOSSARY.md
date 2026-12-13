@@ -43,7 +43,7 @@
 | 纸纹锚点 | 后期纸纹跟着画面里的某一点平移和缩放（`paperAnchor` + `screenAnchor`），默认关；推镜时位置误差 ≤ 1 像素 | 内部 | `engine/look/paper.js` |
 | 确定性检查 | 新页面、乱序、顺序三种渲法逐像素一致，是多 worker 分段出片的前提（`npm run determinism`） | 内部 | [POLICY.md](style-baselines/POLICY.md) |
 | 自包含页面 | 页面源码里没有 `/core/` 绝对路径，素材齐全时可以直接交给 `engine/render` 渲染 | 内部 | [C 手册](../routes/c-style/README.md) |
-| 隔离运行时 | `npm run c:setup` 在 `out/runtime/lemo-<提交>/` 下按固定快照建的上游运行环境，不碰家目录 | 内部 | [REPLICATE.md](../routes/c-style/REPLICATE.md) |
+| 隔离运行时 | `beiming c setup` 在 `out/runtime/lemo-<提交>/` 下按固定快照建的上游运行环境，不碰家目录 | 内部 | [REPLICATE.md](../routes/c-style/REPLICATE.md) |
 | FrameState | 跨后端的镜头与帧状态快照（只传单位与数值，不传运行时对象）；**仍是设计，没有实现成引擎 API**，不报告成已有 | 内部 | [contracts.md](routes/contracts.md) |
 | 交付档位 | 画幅、帧率、编码、色彩与响度的一组规格；新作品默认 `web-1080p24`，《北冥》用 `beiming-1040p24`（D07） | 可以 | `engine/production/profiles.json` |
 

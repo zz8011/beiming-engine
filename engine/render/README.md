@@ -12,7 +12,7 @@
 | `node engine/render/video.mjs` | 整片或区间：逐帧无损截图 → 一次色彩换算 → H.264；不写 `--out` 时出到运行目录 | `node engine/render/video.mjs films/x --profile web-1080p24` |
 | `node engine/render/shots.mjs` | 按 film.json 的镜头表逐镜头渲染并缓存，只重渲变了的镜头；`--out` 拼成一部 | `node engine/render/shots.mjs films/x --out films/x/out/cut.mp4` |
 | `node engine/render/lib/mux.mjs` | 音画封装：响度线性归一、画面能拷贝就拷贝、写 AIGC 隐式标识（`mux.sh` 是调用它的兼容壳） | `node engine/render/lib/mux.mjs v.mp4 mix.wav out.mp4 --film films/x` |
-| `node engine/render/serve.mjs` | 本地预览服务，只听 127.0.0.1（`npm run serve`；页面加 `?preview=1` 开带声分轨调片预览条，`--no-preview` 关闭） | `node engine/render/serve.mjs [--port 8080] [--root <目录>] [--no-preview] [--json]` |
+| `node engine/render/serve.mjs` | 本地预览服务，只听 127.0.0.1（页面加 `?preview=1` 开带声分轨调片预览条，`--no-preview` 关闭） | `node engine/render/serve.mjs [--port 8080] [--root <目录>] [--no-preview] [--json]` |
 | `node tools/rtx/gpucheck.mjs` | GPU 自检：逐个 ANGLE 后端看 WebGL 落在哪块 GPU（`npm run env:gpu`） | `node tools/rtx/gpucheck.mjs --json` |
 
 所有命令都遵守 docs/CLI.md：`--help` 只打印用法（不开浏览器、不写文件）；不认识的选项退出 2 并给「是不是想写」；`--json` 时 stdout 只有一个信封对象（`{schemaVersion, ok, exitCode, command, error, outputs, runJson, warnings, data}`），日志全在 stderr；`--quiet` 关进度。完整选项看各命令的 `--help`。
@@ -101,7 +101,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 
 - **ANGLE 后端**：`--angle` / `BEIMING_ANGLE` / 平台默认（macOS `metal`、Windows `vulkan`、Linux `default`）。先转小写再按平台校验：Mac 上写 `vulkan`、Windows 上写 `metal` 直接退出 2（以前会静默落到软件渲染）。`default` 表示不传 `--use-angle`。
 - **GPU 策略**：`--gpu required`（默认）落到软件渲染（SwiftShader、llvmpipe、WARP）退出 3；`any` 放行并记警告；`software-ok` 明确要软件渲染（CI 冒烟、没有 GPU 的机器）。没写 `--gpu` 时读 `BEIMING_GPU`，写错同样退出 2。实测设备记进运行记录的 `actualDevice`、`softwareFallback`。
-- **浏览器**：Playwright 自带、`package.json` 锁定的 chromium-headless-shell（`BEIMING_CHROME` 可换）。渲染器、`gpucheck.mjs` 与 `npm run env:doctor` 用同一个启动函数和同一组参数，所以自检看到的就是渲染时的 GPU。Windows Vulkan 下 `--settle auto` 会在截图前多等两帧（显示层残留的对策，`tests/render/fixtures/residue` 是回归页）。
+- **浏览器**：Playwright 自带、`package.json` 锁定的 chromium-headless-shell（`BEIMING_CHROME` 可换）。渲染器、`gpucheck.mjs` 与 `beiming doctor` 用同一个启动函数和同一组参数，所以自检看到的就是渲染时的 GPU。Windows Vulkan 下 `--settle auto` 会在截图前多等两帧（显示层残留的对策，`tests/render/fixtures/residue` 是回归页）。
 - **输出锁**：`<输出>.lock`（记 pid 与心跳）。同一个输出第二次渲染退出 5；崩溃留下的锁按 pid 与心跳自动接管；读不出内容的锁（别人刚建出、还没写入）10 秒内也算有人持有。
 - **渲染槽位**（可选）：设 `RENDER_SLOTS=N`（或 `--slots N`）时整台机器同时最多 N 个渲染，多出来的排队（`--no-wait` 直接退出 5，等超过 `--wait-timeout` 退出 124）。
 - **共享 GPU 守卫**：有 `nvidia-smi` 的工作站开渲前采样，任一卡占用 > `BEIMING_GPU_BUSY_UTIL`（默认 10%）、空闲显存 < `BEIMING_GPU_MIN_FREE_MB`（默认 2048）或 ComfyUI 队列（`COMFY_URL`）有任务就等；从不终止别人的进程。`--no-guard` 关掉。
@@ -165,7 +165,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 | `env.software-gl` | 3 | `--gpu required` 却落到软件渲染 | 换 `BEIMING_ANGLE`，或明确用 `--gpu software-ok` |
 | `env.webgl-unavailable` | 3 | 建不起 WebGL2 上下文 | 查显卡驱动，跑 gpucheck |
 | `env.gpu-not-hardware` | 3 | gpucheck：渲染器会用的后端不是硬件 GPU | 按推荐设 `BEIMING_ANGLE` |
-| `env.browser-launch` | 3 | 无头浏览器起不来 | `npm run setup` 装锁定的 headless shell |
+| `env.browser-launch` | 3 | 无头浏览器起不来 | `beiming setup` 装锁定的 headless shell |
 | `env.playwright-missing` | 3 | 加载不了 playwright-core（没装 npm 依赖） | 在仓库根 `npm ci` |
 | `env.ffmpeg-missing`、`env.ffprobe-missing`、`env.ffmpeg-encoder-missing`、`env.ffmpeg-spawn` | 3 | 找不到 FFmpeg / ffprobe、缺 libx264 或 aac、起不来；预检时 15 秒没有响应（`FFMPEG` 指向卡住的程序） | 装 FFmpeg ≥ 7，或设 `FFMPEG` / `FFPROBE` 为本机能直接运行的可执行文件 |
 | `env.tool-missing` | 3 | 采集 QA 底板时启动不了 ffmpeg 或 ffprobe | 确认程序已安装，或用 `FFMPEG` / `FFPROBE` 指定完整路径 |
@@ -202,7 +202,7 @@ node engine/render/video.mjs films/x                          # 出到 films/x/o
 ## 11. 预览服务
 
 ```sh
-node engine/render/serve.mjs [--port 8080] [--root <目录>] [--no-preview] [--json]   # 即 npm run serve
+node engine/render/serve.mjs [--port 8080] [--root <目录>] [--no-preview] [--json]
 ```
 
 - **加固静态服务**（`lib/server.mjs`，渲染器无头截帧用的是同一个服务器）：取代 `python3 -m http.server` 与 `npx http-server`（它们监听所有网卡，并且会把 `.git` 发出去）。只听 `127.0.0.1`；纯静态请求只回答 `GET / HEAD`；`Host` 必须是 `127.0.0.1` 或 `localhost` 加本端口（挡 DNS 重绑定）；路径里任何一段以 `.` 开头一律 `404`；越出服务根（含符号链接逃逸）`403`，`node_modules` 与登记过的影片目录真实路径例外；不列目录；支持 `Range`；一律 `Cache-Control: no-store`。不带 `?preview=1`（或加了 `--no-preview`）时原样流出文件原始字节，不碰渲染链路。

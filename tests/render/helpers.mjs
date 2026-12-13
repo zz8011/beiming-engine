@@ -12,7 +12,7 @@ export const FIX = 'tests/render/fixtures';
 export const posix = process.platform !== 'win32';
 const has = cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore' }).status === 0;
 /** 整组跳过的原因（false = 不跳过） */
-export const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（npm run setup）' : false;
+export const skip = !has('ffmpeg') || !has('ffprobe') ? '没有 FFmpeg / ffprobe' : !browserOk ? '没有 Playwright 浏览器（beiming setup）' : false;
 
 export const tmp = (prefix = 'beiming-render-') => mkdtempSync(join(tmpdir(), prefix));
 export const segs = dir => (existsSync(dir) ? readdirSync(dir).filter(n => n.startsWith('.segs-') || n.endsWith('.lock') || n.includes('.partial')) : []);

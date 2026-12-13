@@ -65,11 +65,11 @@ test('resolvePython：显式指定的变量或 .venv 坏了直接报错，不悄
     const venv = await resolvePython({ env: {}, root, platform: 'linux', probe });
     assert.equal(venv.ok, false);
     assert.equal(venv.source, '.venv');
-    assert.match(venv.hint, /删掉 \.venv 后重跑 npm run setup/);
+    assert.match(venv.hint, /删掉 \.venv 后重跑 beiming setup/);
     fs.rmdirSync(path.join(root, '.venv'));
     const none = await resolvePython({ env: {}, root, platform: 'linux', probe: fakeProbe({}) });
     assert.equal(none.ok, false);
-    assert.match(none.hint, /npm run setup/);
+    assert.match(none.hint, /beiming setup/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -176,7 +176,7 @@ test('git worktree：关联工作树无本地 .venv 时继承主工作树 .venv�
     const badLocal = await resolvePython({ env: {}, root: wt, platform: 'linux', probe: fakeProbe({ [mainPy]: OK312, python3: OK312 }) });
     assert.equal(badLocal.ok, false);
     assert.equal(badLocal.source, '.venv');
-    assert.match(badLocal.hint, /删掉 \.venv 后重跑 npm run setup/);
+    assert.match(badLocal.hint, /删掉 \.venv 后重跑 beiming setup/);
 
     // 工作树本地 .venv 是断开的符号链接时，也须按本地坏环境 fail-closed，绝不静默回退到主工作树 .venv
     const wtBrokenLink = path.join(base, 'wt-broken-link');
@@ -192,7 +192,7 @@ test('git worktree：关联工作树无本地 .venv 时继承主工作树 .venv�
     const brokenRes = await resolvePython({ env: {}, root: wtBrokenLink, platform: 'linux', probe: fakeProbe({ [mainPy]: OK312, python3: OK312 }) });
     assert.equal(brokenRes.ok, false, '断开的本地 .venv 软链不得静默回退到主工作树或系统 Python');
     assert.equal(brokenRes.source, '.venv');
-    assert.match(brokenRes.hint, /删掉 \.venv 后重跑 npm run setup/);
+    assert.match(brokenRes.hint, /删掉 \.venv 后重跑 beiming setup/);
 
     // 负对照 1：git 子模块（.git 文件指向 modules/<name>，无 commondir）不得继承父仓 .venv
     const sub = path.join(main, 'sub');

@@ -31,13 +31,13 @@ export const checkSpec = {
 
 export const CHECK_DOC = {
   summary: '出片前的只读检查（不渲帧、不写作品目录、不建运行目录）',
-  usage: ['npm run film -- check <作品目录> [--profile <档位>] [--page <目录>] [--json]'],
+  usage: ['beiming film check <作品目录> [--profile <档位>] [--page <目录>] [--json]'],
   description: [
     '  1. 校验 film.json v2 的镜头、事件与文件引用；v1 先运行 node engine/production/film.js upgrade <作品目录> --write，按提示补齐字段',
     '  2. 页面契约  A / C 打开页面等 READY，查 render / DUR / 帧数 / 软件渲染（写了 fonts 的先核对本片字体子集）；B 跑 native.mjs --check-only',
     '  3. 编排视图  路线、档位、帧数、切点、闸门要求',
   ],
-  examples: ['npm run film -- check films/my-film'],
+  examples: ['beiming film check films/my-film'],
   exitCodes: { 0: '全部通过', 2: '用法错误', 3: '缺环境（校验器、浏览器、RAEA_BIN…）', 4: '契约不满足', 124: '超时', 130: '收到 SIGINT，已清理', 143: '收到 SIGTERM，已清理' },
 };
 
@@ -86,7 +86,7 @@ export async function checkCommand(opts, positionals) {
   if (fonts) add('fonts', fonts.ok ? 'pass' : fonts.exitCode === EXIT.CONTRACT ? 'fail' : 'env', fonts.message, fonts.ok ? {} : { hint: fonts.hint });
   if (film.route === 'b') {
     const r = raeaInfo();
-    if (!r.ok) add('native', 'env', r.reason === 'unset' ? '没有设 RAEA_BIN：需要先从仓内 packages/raea 构建 B 路线原生运行时' : `RAEA_BIN 不可用（${r.reason}）`, { hint: '先运行 node engine/native/runtime.mjs build（或 npm run b:build-runtime），再按输出设置 RAEA_BIN' });
+    if (!r.ok) add('native', 'env', r.reason === 'unset' ? '没有设 RAEA_BIN：需要先从仓内 packages/raea 构建 B 路线原生运行时' : `RAEA_BIN 不可用（${r.reason}）`, { hint: '先运行 node engine/native/runtime.mjs build（或 beiming b build-runtime），再按输出设置 RAEA_BIN' });
     else {
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--check-only'], { cwd: ROOT, quiet: true, timeoutSec: 120, okCodes: [0, 1, 2, 3], label: 'native.mjs --check-only', sweep: false });

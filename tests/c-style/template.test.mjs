@@ -180,8 +180,8 @@ test('C 路线手册与模版说明对齐统一出片与 QA 入口（out/<run-id
   const tplManual = fs.readFileSync(path.join(ROOT, 'routes/c-style/template/README.md'), 'utf8');
 
   for (const [label, md] of [['routes/c-style/README.md', manual], ['routes/c-style/template/README.md', tplManual]]) {
-    assert.match(md, /npm run film -- build/, `${label} 应使用统一出片命令 npm run film -- build`);
-    assert.match(md, /npm run film -- qa/, `${label} 应使用统一补跑 QA 命令 npm run film -- qa`);
+    assert.match(md, /beiming film build/, `${label} 应使用统一出片命令 beiming film build`);
+    assert.match(md, /beiming film qa/, `${label} 应使用统一补跑 QA 命令 beiming film qa`);
     assert.match(md, /out\/<run-id>\/master\.mp4|master\.mp4/, `${label} 应说明成片位于 out/<run-id>/master.mp4`);
     assert.match(md, /out\/latest/, `${label} 应说明通过 out/latest 指针定位最近一次运行`);
     assert.doesNotMatch(md, /out\/(?:my-film|<名字>|\{\{NAME\}\})\.mp4/, `${label} 不应保留已失效的旧产物路径 out/<名>.mp4`);

@@ -2,7 +2,7 @@
 
 > 读者：要知道画面在哪里执行、做到哪一步的人｜状态：技术分档说明｜依据：2026-11-18，2026-12-03、2026-12-07 与 2026-12-13 按[决定记录](DECISIONS.md)（D01、D04、D06、D12、D13、D16–D22）修订
 
-本页只讲每条路线的**执行面**：画面在哪里算、代码入口、已实现与未完成、怎么验收。选路线见 [routes/README.md](../routes/README.md)；做作品的步骤在四份路线手册里；T / H 编号的历史分工与证据见[归档计划](routes/work-breakdown.md)。四条路线新建作品都用 `npm run new`，出片都用 `npm run film -- build films/<名字>`。
+本页只讲每条路线的**执行面**：画面在哪里算、代码入口、已实现与未完成、怎么验收。选路线见 [routes/README.md](../routes/README.md)；做作品的步骤在四份路线手册里；T / H 编号的历史分工与证据见[归档计划](routes/work-breakdown.md)。四条路线新建作品都用 `beiming new`，出片都用 `beiming film build films/<名字>`。
 
 ## A · 北冥风格路线 · WebGL 三渲二
 
@@ -12,7 +12,7 @@
 | 画面语言 | 三色分档卡通着色、屏幕空间 ID 墨线、Kuwahara 笔触、AI 生成后整理的绘画底板视差、Canvas 2D 人物、显示层独立合成 |
 | 代码入口 | `engine/`（九层 + `offscreen/`）、`routes/a-webgl/template/`（作品模版）、`src/`（《北冥》样片，只读基准）、`lab/`（模块自测与 `lab/offscreen/` WebGPU 工作台） |
 | 页面与离屏约定 | 页面：`window.DUR / render(t) / READY`，可选 `TEXTS`（见 [engine/render/README.md](../engine/render/README.md)）；离屏：`offscreen.mjs` 同源模块（Chrome WebGPU 预览与 Node + Dawn 出片共跑同一份代码）；渲染路径不用 `Date.now` 与无种子随机 |
-| 已实现 | 模版出片 `npm run film -- build`（支持 `--renderer offscreen` 与 `--backend webgpu` 新片脚手架）；《北冥》`npm run beiming:build`；1080p 与 4K 实测已记录：4K 下三维、墨线、纸纹、显示层是原生 4K，绘画底板为放大（AI 原图 ×2，见 [渲染与 4K](渲染与4K.md)） |
+| 已实现 | 模版出片 `beiming film build`（支持 `--renderer offscreen` 与 `--backend webgpu` 新片脚手架）；《北冥》`npm run beiming:build`；1080p 与 4K 实测已记录：4K 下三维、墨线、纸纹、显示层是原生 4K，绘画底板为放大（AI 原图 ×2，见 [渲染与 4K](渲染与4K.md)） |
 | 验收 | 机器 QA 门（帧数、尺寸、音轨、完整解码、文字、底板密度；离屏模式下免浏览器直跑 `tools/qa/lib/offscreen.mjs`）；视觉与动作人工验收；改了共享画面跑金标准比对；4K 成绩只属于这条路线 |
 | 未完成 | FrameState 与跨后端适配、完整人物表演（工程待办 T04、T08） |
 
@@ -22,7 +22,7 @@
 |---|---|
 | 执行面 | 仓内 `packages/raea/`（`beiming-raea`，Rust + Bevy，原生 GPU）源码构建的运行时（`0.1.0-checkout`）；经 `node engine/native/runtime.mjs build` 输出到仓外缓存并由 `RAEA_BIN` 指向；编码器按实际记录 |
 | 代码入口 | `packages/raea/`（仓内原生运行时与 SDK 源码）、`engine/native/`（TSX 组件库、准备阶段、资产桥、交付、构建锁脚本）、`engine/render/native.mjs`（唯一出片入口）、`routes/b-native/template/`；`examples/raea/` 是《北冥》10 秒例片 |
-| 命令 | `npm run b:build-runtime`（`node engine/native/runtime.mjs build`）构建运行时；`npm run film -- build films/<名字>` 出片；底层 `npm run b:prepare`、`b:preflight`、`b:render`；`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希，`npm run b:runtime -- status` / `hash` 核对 |
+| 命令 | `beiming b build-runtime`（`node engine/native/runtime.mjs build`）构建运行时；`beiming film build films/<名字>` 出片；底层 `beiming b prepare`、`b:preflight`、`b:render`；`engine/native/runtime.lock.json` 锁定 `packages/raea` 的 `sourceTree` git 树哈希，`beiming b runtime status` / `hash` 核对 |
 | 资产桥 | 程序化造型 → GLB（几何、顶点色、骨骼或 morph 动画）→ 原生场景；外部 GLB、图片、视频、A / C 的页面作品也能进同一个场景 |
 | 已实现 | 仓内源码构建与源码树哈希锁；模版与例片出片；资产转换与回读验证 |
 | 验收 | 实际设备、图形后端、编码路径分别记录；不能用 WebGL 的 Vulkan 记录代替原生 GPU 证据 |

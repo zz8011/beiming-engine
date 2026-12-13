@@ -24,7 +24,7 @@ assert.ok(probeGpu.status === 0 || probeGpu.status === 3, `GPU 探测出现非�
 const noGpu = probeGpu.status === 3 && `离屏出片不可用：${probeGpu.stderr.trim()}`;
 // 真出片还要 FFmpeg：CI 的 windows-paths 任务不装它，这些用例在那里跳过
 const ffmpegOk = spawnSync(FFMPEG(), ['-version'], { stdio: 'ignore' }).status === 0;
-const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（npm run setup；CI 的 windows-paths 任务不装）');
+const noEncode = noGpu || (!ffmpegOk && '没有 FFmpeg（beiming setup；CI 的 windows-paths 任务不装）');
 
 test('--help：退出 0，打印用法，不建任何文件', () => {
   const dir = tmp();

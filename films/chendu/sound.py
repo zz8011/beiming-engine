@@ -11,11 +11,11 @@
 对位核对：写完 wav 后在混音上测两个事件的起音（钟声、落笔声），和事件帧差超过 1 帧就失败（craft/animation.md §5.7）。
 声音不能抢在画面前面：事件帧是结果帧，画面在这一帧已经变了（太阳露头、第一笔墨落纸），声音同帧或稍后起音。
 
-用法：统一出片会自动调用（npm run film -- build films/chendu 的 mix 步骤，写到运行目录）。单独跑（在仓库根目录）：
+用法：统一出片会自动调用（beiming film build films/chendu 的 mix 步骤，写到运行目录）。单独跑（在仓库根目录）：
   node tools/env/py.mjs films/chendu/sound.py [films/chendu] [--out <wav>]
   输出位置：--out > 环境变量 BEIMING_AUDIO_OUT（统一出片设它，指向 out/<运行号>/audio/mix.wav）> films/chendu/out/mix.wav。
   48 kHz 立体声 24 bit，积分响度 −14 LUFS、真峰值 ≤ −1.5 dBTP（封装时不再拉响度）。
-  解释器由 tools/env/py.mjs 统一选（BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv …）；依赖用 npm run setup 装好（numpy / scipy / numba / soundfile）。
+  解释器由 tools/env/py.mjs 统一选（BEIMING_PYTHON → BEIMING_PY → PYTHON → .venv …）；依赖用 beiming setup 装好（numpy / scipy / numba / soundfile）。
   统一出片另给 BEIMING_FRAMES / BEIMING_FPS：与 film.json 不一致时退出码 4（换了档位却没改作品描述）。
 退出码：0 成功；2 用法错误；3 缺 Python 依赖；4 film.json 不合格或声画对位超差。
 """
@@ -62,7 +62,7 @@ def build(film_dir):
         from engine.audio.ambience import wind, water
         from engine.audio.mixing import loudness_to, match_level
     except ImportError as e:
-        die(3, f'缺 Python 依赖：{e}', '在仓库根目录运行 npm run setup，再用 node tools/env/py.mjs 启动（或设 BEIMING_PYTHON 指向装好依赖的解释器）')
+        die(3, f'缺 Python 依赖：{e}', '在仓库根目录运行 beiming setup，再用 node tools/env/py.mjs 启动（或设 BEIMING_PYTHON 指向装好依赖的解释器）')
 
     film, fps, nf, EV, cuts = load_film(film_dir)
     # 统一出片给的规格：和作品描述不一致就是换了档位却没改 film.json（变量名写全，环境变量登记检查才认得出）

@@ -368,7 +368,7 @@ test('setup.mjs：.venv 为不一致软链/目录联接、悬空软链或带 --r
     assert.equal(j.ok, false);
     assert.equal(j.exitCode, 3);
     assert.equal(j.error.code, 'linked-venv');
-    assert.match(j.error.hint, /npm run setup/);
+    assert.match(j.error.hint, /beiming setup/);
     assert.equal(fs.lstatSync(venvLink).isSymbolicLink(), true);
     assert.equal(fs.readFileSync(path.join(ext, 'sentinel.txt'), 'utf8'), 'shared-venv-sentinel\n');
   }

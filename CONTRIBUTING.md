@@ -12,13 +12,13 @@
 
 ```bash
 npm ci
-npm run setup
 npm link              # 注册本机 beiming 命令；不执行 link 也可直接用 node tools/cli.mjs <子命令>
+beiming setup
 beiming doctor
 beiming capabilities
 ```
 
-- `npm run setup` 会配齐 npm 依赖、锁定版本的无头浏览器、仓库内 `.venv`（Python 3.12）并配置 `.githooks`。
+- `beiming setup` 会配齐 npm 依赖、锁定版本的无头浏览器、仓库内 `.venv`（Python 3.12）并配置 `.githooks`。
 - `beiming doctor` 为只读体检；必需项未就绪时退出码为 `3`，按末尾「按顺序执行」提示修复后重跑直至退出码为 `0`。
 - 需要运行仓库 Python 脚本时，统一使用 `node tools/env/py.mjs <脚本>`，避免不同平台的 Python 路径与终端编码问题。
 

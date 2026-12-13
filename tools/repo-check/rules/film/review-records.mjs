@@ -26,13 +26,13 @@ export default {
         const file = `${dir}/${name}`;
         if (!ctx.inScope(file)) continue;
         n++;
-        if (name === 'waivers.json') { out.push({ level: 'error', file, message: '旧格式的豁免台账：豁免改为一条 decision = waive 的记录（review/<闸>-<日期>.json，带用户原话与出处）', hint: 'npm run film -- review waive <闸> <作品> --reason … --quote "<用户原话>" --source "<出处>"' }); continue; }
-        if (!NAME.test(name)) { out.push({ level: 'error', file, message: 'review/ 下只放 <闸>-<YYYY-MM-DD>[-n].json', hint: '用 npm run film -- review … 生成记录，不要手写文件名' }); continue; }
+        if (name === 'waivers.json') { out.push({ level: 'error', file, message: '旧格式的豁免台账：豁免改为一条 decision = waive 的记录（review/<闸>-<日期>.json，带用户原话与出处）', hint: 'beiming film review waive <闸> <作品> --reason … --quote "<用户原话>" --source "<出处>"' }); continue; }
+        if (!NAME.test(name)) { out.push({ level: 'error', file, message: 'review/ 下只放 <闸>-<YYYY-MM-DD>[-n].json', hint: '用 beiming film review … 生成记录，不要手写文件名' }); continue; }
         let rec;
         try { rec = ctx.readJson(file); } catch (e) { out.push({ level: 'error', file, message: `不是合法 JSON（${e.message}）` }); continue; }
         if (rec?.gate && rec.gate !== name.split('-')[0]) out.push({ level: 'error', file, message: `文件名是 ${name.split('-')[0]} 闸，记录里写的是 ${rec.gate}` });
         for (const p of validate(rec)) {
-          out.push({ level: 'error', file, message: `${p}：这条记录不放行任何闸`, hint: /human|ai|agent|自己/.test(p) ? 'approve / reject / waive 只记用户原话；agent 自己的结论用 npm run film -- review note' : '原话要能在会话里逐字找到，出处写清会话与消息位置' });
+          out.push({ level: 'error', file, message: `${p}：这条记录不放行任何闸`, hint: /human|ai|agent|自己/.test(p) ? 'approve / reject / waive 只记用户原话；agent 自己的结论用 beiming film review note' : '原话要能在会话里逐字找到，出处写清会话与消息位置' });
         }
       }
     }

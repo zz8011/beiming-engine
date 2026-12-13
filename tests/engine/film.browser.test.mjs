@@ -4,7 +4,7 @@
 //   · 注入的 fps 为 null（渲染器没指定）：退回页面帧率或 24，并用 window.FPS 报给渲染器；
 //   · 镜头拿到的 ctx（shotId、inFrame、localFrame、localT）；第一镜加长 12 帧，第二镜同一局部帧逐像素一致；
 //   · 传了 paperUrl 却加载失败：页面报错、错误里带地址、READY 不置位；渲染器（engine/render/still.mjs）非零退出。
-// 运行：node --test tests/engine/film.browser.test.mjs（没装 headless shell 时整组跳过；npm run setup 装）
+// 运行：node --test tests/engine/film.browser.test.mjs（没装 headless shell 时整组跳过；beiming setup 装）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

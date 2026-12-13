@@ -497,7 +497,7 @@ export async function verifyMp4Chunk(file, { width, height, fps, timescale = chu
 const describe = r => (r.error ? `没能启动（${r.error.code ?? r.error.message}）` : r.signal ? `被信号 ${r.signal} 结束` : `退出码 ${r.code}`);
 // 机器上没装 FFmpeg（或 FFMPEG 指错了）是环境问题，退出码 3；CI 的 windows-paths 任务就没有 FFmpeg
 const noFfmpeg = (bin, error) => new CliError('env.ffmpeg', `FFmpeg 没能启动（${error.code ?? error.message}）：${bin}`, {
-  hint: '装带 libx264 的 FFmpeg（npm run setup，或见 docs/ENVIRONMENT.md）；FFMPEG 环境变量可指定可执行文件',
+  hint: '装带 libx264 的 FFmpeg（beiming setup，或见 docs/ENVIRONMENT.md）；FFMPEG 环境变量可指定可执行文件',
   cause: error,
 });
 // FFmpeg 的 stderr 末行常是「Nothing was written into output file」这类结果，根因（如 CUDA_ERROR_OUT_OF_MEMORY）在前面：根因行在前、末行在后。
