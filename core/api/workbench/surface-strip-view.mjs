@@ -58,7 +58,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
   let low = false;       // 正在拖或者放：这期间画面按小尺寸要
   let held = false;      // 「画面下方」那一行的高度是不是按住了
   let seenProbe = null;
-  let allowedRev = null; // 人自己的试渲在哪个版本上成功过：只补这个版本的小图
+  let allowed = null;    // { rev, shotId }：人在哪个版本、哪个镜头上试渲成功过——只在背后补这个镜头、这个版本的小图
   let idleTimer = null;
 
   const loader = createThumbLoader({
@@ -121,9 +121,10 @@ export function mountStripSurface(doc, controller, opts = {}) {
     },
   });
 
-  function seek(frame) {
+  // now：人停下来明确要看的这一帧（点一下、按键、松手），不等路上那一张。
+  function seek(frame, now = true) {
     aim = frame;
-    scrubber.seek(frame);
+    scrubber.seek(frame, { now });
     render();
   }
   // 停下来了：之前按小尺寸要的，补一张和画框一样清楚的。
@@ -133,7 +134,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
     // 先把版面放开、让画框量好自己现在多宽，补的那一张才和画框一样清楚。
     holdLayout(false);
     opts.refit?.();
-    if (wasLow && controller.overlay.maxWidth > SCRUB_MAX_WIDTH) scrubber.seek(aim ?? controller.overlay.frame);
+    if (wasLow && controller.overlay.maxWidth > SCRUB_MAX_WIDTH) scrubber.seek(aim ?? controller.overlay.frame, { now: true });
     render();
   }
   function startPlay() {
@@ -196,7 +197,7 @@ export function mountStripSurface(doc, controller, opts = {}) {
       const frame = clamp(frameAtRatio(span, ratioOf(ev)));
       if (frame === (aim ?? controller.overlay.frame)) return;
       goLive();
-      seek(frame);
+      seek(frame, false);
     }
   });
   track.addEventListener('pointerup', (ev) => {
@@ -253,11 +254,24 @@ export function mountStripSurface(doc, controller, opts = {}) {
       dragging = false;
       scrubber.stop();
       low = false;
+      holdLayout(false);
     }
     const rev = Number(opts.rev?.() ?? overlay.baseRev);
     const count = cellCount();
     if (count !== builtFor) buildCells(count);
-    loader.set(rev, cells.map(({ frame }) => ({ shotId: shotAt(span, frame).id, frame })));
+
+    const okProbe = stats.lastProbe?.ok ? stats.lastProbe : null;
+    if (okProbe && okProbe !== seenProbe) {
+      seenProbe = okProbe;
+      // 页面一打开自己渲的那一帧不算人要的，不拿它当由头在背后连着要图。
+      if (!okProbe.auto) {
+        allowed = { rev: Number(okProbe.data?.rev ?? okProbe.rev ?? rev), shotId: okProbe.shotId };
+        loader.retry();
+      }
+    }
+    // shortcut: 在背后只补人所在的那个镜头——控制面的试渲是同一个镜头里后到的顶掉先到的，页面去要别的镜头的图会把代理正在那边跑的试渲顶掉；
+    // 控制面给这类请求一个不参与顶替的办法之后，去掉这个 filter，整条一次补齐。
+    loader.set(rev, cells.map(({ frame }) => ({ shotId: shotAt(span, frame).id, frame })).filter((cell) => cell.shotId === allowed?.shotId));
 
     const at = aim ?? overlay.frame;
     cells.forEach((cell, i) => {
@@ -281,15 +295,9 @@ export function mountStripSurface(doc, controller, opts = {}) {
     playBtn.disabled = down;
 
     // 小图排在所有别的事后面：页面自己的试渲、拖动、播放一开始就让路；闲下来一会儿才接着补。
-    // 只在人自己的试渲成功之后补那个版本的：别人改出新版本时不在背后连着要图（会顶掉别人正在跑的试渲）。
-    const okProbe = stats.lastProbe?.ok ? stats.lastProbe : null;
-    if (okProbe && okProbe !== seenProbe) {
-      seenProbe = okProbe;
-      allowedRev = Number(okProbe.data?.rev ?? okProbe.rev ?? rev);
-      loader.retry();
-    }
+    // 只在人自己的试渲成功之后补那个版本的：别人改出新版本时不在背后连着要图。
     const quiet = !down && !dragging && !scrubber.busy && !stats.pending && !stats.probing;
-    if (!quiet || allowedRev !== rev) {
+    if (!quiet || allowed?.rev !== rev) {
       loader.stop();
       if (idleTimer != null) { clearTimeout(idleTimer); idleTimer = null; }
     } else if (idleTimer == null && !loader.running && loader.hasWork) {

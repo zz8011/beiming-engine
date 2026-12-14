@@ -186,7 +186,8 @@ export function createProbeController({
     return false;
   }
 
-  async function dispatchProbe() {
+  // auto：这一次不是人要的（页面一打开自己渲的那一帧）。只记在结果上，不进请求体。
+  async function dispatchProbe({ auto = false } = {}) {
     cancelPendingDebounce();
     if (typeof fetchImpl !== 'function') {
       throw new Error('fetch implementation is required for /probe');
@@ -228,7 +229,7 @@ export function createProbeController({
       inFlightAbort = null;
       stats.probing = false;
       stats.probeCompletedCount += 1;
-      const result = { ok: Boolean(res.ok), status: res.status, seq, rev: payload.baseRev, shotId: payload.shotId, frame: payload.frame, data: body };
+      const result = { ok: Boolean(res.ok), status: res.status, seq, rev: payload.baseRev, shotId: payload.shotId, frame: payload.frame, auto: auto === true, data: body };
       stats.lastProbe = result;
       onProbeResult?.(result);
       return result;

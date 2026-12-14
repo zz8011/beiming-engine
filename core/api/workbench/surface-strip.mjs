@@ -52,6 +52,7 @@ export function playFrameAt({ from, lo, hi, fps, elapsedMs }) {
  * 连续换帧：一次只渲一帧，渲完再取「此刻该看的那一帧」。
  * 拖动时是指针下的那一帧（中间来不及渲的直接跳过）；播放时是按真实时间算出来的那一帧（渲不过来就跳帧，不拖慢）。
  * show(frame) 给出的 Promise 结束才取下一帧；它给出 false（这一帧没出来）时播放停下，不对着坏掉的后台一帧一帧地撞。
+ * 人停下来明确要看的那一帧（点一下、松手、按键、停止播放）可以插队：不等路上那一张，免得一张迟迟不回把整条时间条卡住。
  */
 export function createScrubber({
   show,
@@ -62,6 +63,13 @@ export function createScrubber({
   let wanted = null;   // 拖动：最新要看的那一帧
   let session = null;  // 播放：{ from, lo, hi, fps, t0, last }
   let running = false;
+  let skipWait = null; // 正在等的那一帧：调一下就不等它了
+
+  // 等这一帧出来；中途被插队就不等了（给出 undefined），路上那一张由下一次试渲自己顶掉。
+  const shown = (frame) => new Promise((resolve) => {
+    skipWait = resolve;
+    Promise.resolve(show(frame)).catch(() => false).then(resolve);
+  }).finally(() => { skipWait = null; });
 
   async function drain() {
     if (running) return;
@@ -71,7 +79,7 @@ export function createScrubber({
         if (wanted != null) {
           const frame = wanted;
           wanted = null;
-          await Promise.resolve(show(frame)).catch(() => false);
+          await shown(frame);
         } else if (session) {
           const current = session;
           const elapsedMs = now() - current.t0;
@@ -82,8 +90,7 @@ export function createScrubber({
             await wait(Math.max(1, nextAt - elapsedMs));
           } else {
             current.last = frame;
-            const ok = await Promise.resolve(show(frame)).catch(() => false);
-            if (ok === false && session === current) session = null;
+            if ((await shown(frame)) === false && session === current) session = null;
           }
         } else break;
       }
@@ -96,10 +103,11 @@ export function createScrubber({
   return {
     get playing() { return session != null; },
     get busy() { return running; },
-    /** 去看这一帧。上一帧还没渲完时只记下最新的这一个。 */
-    seek(frame) {
+    /** 去看这一帧。上一帧还没渲完时只记下最新的这一个；now 是说这一帧人明确要看，不等路上那一张。 */
+    seek(frame, { now: jump = false } = {}) {
       session = null;
       wanted = frame;
+      if (jump) skipWait?.();
       void drain();
     },
     /** 从 from 起在 [lo, hi) 里循环播放。 */
@@ -111,6 +119,7 @@ export function createScrubber({
     stop() {
       session = null;
       wanted = null;
+      skipWait?.();
     },
   };
 }
@@ -184,7 +193,7 @@ export function createThumbLoader({
 
   return {
     get running() { return running; },
-    /** 现在是哪个版本、时间条上有哪几格。 */
+    /** 现在是哪个版本、要补哪几格。 */
     set(nextRev, nextCells) {
       rev = nextRev;
       cells = nextCells;
