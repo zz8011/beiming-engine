@@ -45,6 +45,7 @@ import { mountProbeSurface } from './surface-probe-view.mjs';
 import { createWorkbenchApp, createAuthImageLoader, layoutFromFilm, linkAfterError } from './app.mjs';
 import { filmSpan } from './surface-strip.mjs';
 import { mountStripSurface } from './surface-strip-view.mjs';
+import { mountTopBar } from './top-bar.mjs';
 import { createV4HttpServer } from '../server.mjs';
 import { PATCH_GUARDS } from '../patch-guard.mjs';
 
@@ -1613,37 +1614,81 @@ test('时间条：手指竖着滑是翻页，不换帧；横着拖开才换；�
   h.view.dispose();
 });
 
-test('时间条小图：人自己的试渲成功之后才补；别人改出新版本时不在背后连着要（会顶掉别人正在跑的试渲），旧图标成旧的', async () => {
+test('时间条小图：只在人自己的试渲成功之后、只补人所在的那个镜头；别人改出新版本时不在背后连着要，旧图标成旧的', async () => {
   const h = stripHarness();
   const idle = () => new Promise((r) => setTimeout(r, 420));
+  const cells = h.view.el.querySelectorAll('.wb-reel-cell');
+  const inShot = (id) => cells.filter((c) => (id === 's01') === (Number(c.textContent) < 24));
   await idle();
   assert.equal(h.thumbs.length, 0, '还没有一次成功的试渲，不要图');
-  h.ctl.stats.lastProbe = { ok: true, rev: 1, data: { rev: 1 } };
+  // 页面一打开自己渲的那一帧：不算人要的
+  h.ctl.stats.lastProbe = { ok: true, auto: true, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
   h.view.render();
   await idle();
-  const cells = h.view.el.querySelectorAll('.wb-reel-cell');
-  assert.equal(h.thumbs.length, cells.length, '每格一张');
-  assert.ok(h.thumbs.every((b) => b.maxWidth === 160 && b.ops.length === 0 && b.baseRev === 1));
-  assert.ok(cells.every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.equal(h.thumbs.length, 0, '一打开自动渲的那一帧不当由头：人什么都没点，页面不在背后连着要图');
+  // 人在 s01 上试渲成功
+  h.ctl.stats.lastProbe = { ok: true, auto: false, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, inShot('s01').length, '只补人所在的镜头');
+  assert.ok(h.thumbs.every((b) => b.shotId === 's01' && b.maxWidth === 160 && b.ops.length === 0 && b.baseRev === 1),
+    '别的镜头一张都不要：控制面同一个镜头里后到的试渲会顶掉先到的，代理可能正在那边跑');
+  assert.ok(inShot('s01').every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.ok(inShot('s02').every((c) => !('has' in c.dataset)));
   // 别人改出了版本 2
   h.state.rev = 2;
   h.view.render();
   await idle();
-  assert.equal(h.thumbs.length, cells.length, '不在背后重取');
-  assert.ok(cells.every((c) => 'stale' in c.dataset));
-  // 人点了试渲、在版本 2 上成功
-  h.ctl.stats.lastProbe = { ok: true, rev: 2, data: { rev: 2 } };
+  assert.equal(h.thumbs.length, inShot('s01').length, '不在背后重取');
+  assert.ok(inShot('s01').every((c) => 'stale' in c.dataset));
+  // 人去了 s02，在版本 2 上试渲成功：补 s02 的，s01 的旧图留着（还是旧的）
+  h.ctl.stats.lastProbe = { ok: true, rev: 2, shotId: 's02', frame: 30, data: { rev: 2 } };
   h.view.render();
   await idle();
-  assert.equal(h.thumbs.length, cells.length * 2);
-  assert.ok(cells.every((c) => !('stale' in c.dataset)));
+  assert.equal(h.thumbs.length, cells.length);
+  assert.ok(h.thumbs.slice(inShot('s01').length).every((b) => b.shotId === 's02' && b.baseRev === 2));
+  assert.ok(inShot('s02').every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.ok(inShot('s01').every((c) => 'stale' in c.dataset));
   // 页面自己在忙（试渲在途）时让路
   h.state.rev = 3;
-  h.ctl.stats.lastProbe = { ok: true, rev: 3, data: { rev: 3 } };
+  h.ctl.stats.lastProbe = { ok: true, rev: 3, shotId: 's02', frame: 30, data: { rev: 3 } };
   h.ctl.stats.probing = true;
   h.view.render();
   await idle();
-  assert.equal(h.thumbs.length, cells.length * 2, '试渲在途时不要图');
+  assert.equal(h.thumbs.length, cells.length, '试渲在途时不要图');
+  h.view.dispose();
+});
+
+test('试渲：页面一打开自己发的那一次在结果上标着 auto，请求体里没有这个字段', async () => {
+  const bodies = [];
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    fetchImpl: async (_url, init) => { bodies.push(JSON.parse(init.body)); return okJson({ preview: { dataUrl: 'data:pic' }, rev: 1 }); },
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  await ctl.dispatchProbe({ auto: true });
+  assert.equal(ctl.stats.lastProbe.auto, true);
+  await ctl.dispatchProbe();
+  assert.equal(ctl.stats.lastProbe.auto, false);
+  assert.ok(bodies.every((body) => !('auto' in body)));
+});
+
+test('时间条：一张试渲迟迟不回时，点一下、按键、停播放都不等它', async () => {
+  const h = stripHarness();
+  const never = new Promise(() => {});
+  const sent = [];
+  h.ctl.dispatchProbe = () => { sent.push(h.ctl.overlay.frame); return sent.length === 1 ? never : Promise.resolve({ ok: true }); };
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  await h.settle();
+  assert.deepEqual(sent, [12], '第一张发出去了，一直没回');
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 300 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 300 });
+  await h.settle();
+  assert.deepEqual(sent, [12, 30], '再点一下马上发，不被前一张卡住');
+  h.track.dispatch('keydown', { key: 'ArrowRight', preventDefault() {} });
+  await h.settle();
+  assert.deepEqual(sent, [12, 30, 31]);
   h.view.dispose();
 });
 
@@ -1719,4 +1764,33 @@ test('后台停了：请求连着三次到不了才算；后台回了话（哪�
   noteLink(state, false, 5, true);
   noteLink(state, true, 6);
   assert.deepEqual(state.log.map((e) => describeLogEntry(e).text), ['连接断了，正在重连', '后台停了', '重新连上了']);
+});
+
+test('顶栏：后台停了时把能动手的地方冻住（含记录里的跳帧按钮），停了之后才画出来的节点再画一次也冻得住；回来后全部解开', () => {
+  const asked = [];
+  let nodes = [];
+  const inputs = [{ readOnly: false }];
+  const root = {
+    dataset: {},
+    querySelectorAll(sel) { asked.push(sel); return sel === '.wb-form input' ? inputs : nodes; },
+  };
+  const { doc } = makeApprovalDomStub();
+  const byId = { 'workbench-root': root, 'wb-down': doc.createElement('div'), 'wb-link': doc.createElement('span') };
+  doc.getElementById = (id) => byId[id] ?? null;
+  const bar = mountTopBar(doc, 'f1');
+  nodes = [{ inert: false }];
+  bar.render({ rev: 1, link: 'down', dirty: 2 });
+  assert.ok(asked.some((sel) => sel.includes('#surface-events .wb-thumb')), '记录里的跳帧按钮也在冻结范围里：停着的时候点它会换帧，有改动时还会丢改动');
+  assert.ok(asked.some((sel) => sel.includes('.wb-reel') && sel.includes('.wb-actions')));
+  assert.equal(nodes[0].inert, true);
+  assert.equal(inputs[0].readOnly, true, '参数只是不能改：不整块失效，人还要选中复制');
+  assert.match(byId['wb-down'].textContent, /还有 2 处改动没提交/);
+  // 停了之后别的块又重画了一遍：新节点在下一次顶栏重画时冻住
+  nodes = [{ inert: false }];
+  bar.render({ rev: 1, link: 'down', dirty: 2 });
+  assert.equal(nodes[0].inert, true);
+  bar.render({ rev: 1, link: 'on', dirty: 2 });
+  assert.equal(nodes[0].inert, false);
+  assert.equal(inputs[0].readOnly, false);
+  assert.equal(byId['wb-down'].hidden, true);
 });

@@ -113,7 +113,8 @@ export function createWorkbenchApp({
 
   const currentRev = () => Math.max(framesState.rev, eventsState.rev);
   const renderTop = () => topBar?.render({ rev: currentRev(), link, dirty: dedupeOverlayOps(probeController.overlay.ops).length });
-  const renderProbe = () => { probeView?.render(); stripView?.render(); };
+  // 后台停了时顶栏最后画：它负责把能动手的地方冻住，要排在别的块重画之后，新画出来的节点才冻得住。
+  const renderProbe = () => { probeView?.render(); stripView?.render(); if (link === 'down') renderTop(); };
 
   // 帧这一块从没有到有（或反过来）时版面会变：试渲的画面从原来的位置滑到新位置，而不是跳过去。
   function renderFrames() {
@@ -125,10 +126,10 @@ export function createWorkbenchApp({
   }
 
   function renderAll() {
-    renderTop();
     renderFrames();
     eventsView?.render();
     renderProbe();
+    renderTop();
   }
 
   const probeController = createProbeController({
@@ -359,17 +360,17 @@ export function createWorkbenchApp({
           misses = 0;
           link = 'on';
           noteLink(eventsState, true, Date.now());
-          renderTop();
           eventsView?.render();
           stripView?.render();
+          renderTop();
         },
         onError: (err) => {
           eventsState.connected = false;
           ({ link, misses } = linkAfterError({ link, misses }, err));
           noteLink(eventsState, false, Date.now(), link === 'down');
-          renderTop();
           eventsView?.render();
           stripView?.render();
+          renderTop();
         },
         onEvent: handleEvent,
       });
@@ -473,7 +474,7 @@ export async function bootstrapBrowserWorkbench({ fetchImpl = globalThis.fetch, 
   if (filmId) {
     app.connect();
     // 打开就先渲一帧：进来看到的是当前画面，不是一块空画框。
-    app.probeController.dispatchProbe().catch(() => { /* 失败原文显示在画面里 */ });
+    app.probeController.dispatchProbe({ auto: true }).catch(() => { /* 失败原文显示在画面里 */ });
   }
   return app;
 }
