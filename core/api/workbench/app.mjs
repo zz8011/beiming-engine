@@ -10,8 +10,11 @@ import { createEventsState, reduceWorkbenchEvent, connectEventsStream, createSte
 import { mountEventsSurface } from './surface-events-view.mjs';
 import { PROBE_DEBOUNCE_MS, applyCommittedOpsToCards, createProbeController } from './surface-probe.mjs';
 import { mountProbeSurface } from './surface-probe-view.mjs';
+import { DEFAULT_MAX_IMAGE_CACHE_ENTRIES, createAuthImageLoader } from './image-loader.mjs';
+import { filmSpan, parseFps } from './surface-strip.mjs';
+import { mountStripSurface } from './surface-strip-view.mjs';
 
-export { rebaseOverlay, dedupeOverlayOps, PROBE_DEBOUNCE_MS };
+export { rebaseOverlay, dedupeOverlayOps, PROBE_DEBOUNCE_MS, createAuthImageLoader };
 
 const FRAMES_RENDER_EVENTS = new Set([
   'frame.ready',
@@ -20,142 +23,20 @@ const FRAMES_RENDER_EVENTS = new Set([
   'approval.resolved',
   'film.rev.bumped',
 ]);
-
-const DEFAULT_MAX_IMAGE_CACHE_ENTRIES = 64;
+// 连着这么多次连不上才算后台停了：后台只在本机，连不上基本就是进程没了；一两秒的空档只写「正在重连」。
+const DOWN_AFTER_MISSES = 3;
 
 /**
- * Fetch protected same-origin `/v1/*` images with Bearer auth into revocable Object URLs.
- * Foreign origins never receive the Bearer token.
+ * 事件流又断了一次之后，连接算什么状态：lost 连上过又断了 / failed 一次都没连上 / down 连着几次连不上，当后台停了。
+ * 后台回了话（哪怕是拒绝）说明它还在：只有请求根本到不了的才往「停了」上数。
  */
-export function createAuthImageLoader({
-  token = '', baseUrl = '', fetchImpl = globalThis.fetch,
-  URLImpl = globalThis.URL, AbortControllerImpl = globalThis.AbortController,
-  maxCacheEntries = DEFAULT_MAX_IMAGE_CACHE_ENTRIES,
-} = {}) {
-  const cleanToken = String(token ?? '').trim();
-  const normalizedBaseUrl = String(baseUrl ?? '').trim().replace(/\/+$/, '');
-  const cacheLimit = Number.isInteger(maxCacheEntries) && maxCacheEntries > 0
-    ? maxCacheEntries
-    : DEFAULT_MAX_IMAGE_CACHE_ENTRIES;
-  const cache = new Map(), inFlight = new Map(), controllers = new Set(), pinned = new Set();
-  let disposed = false;
-
-  function resolveProtectedUrl(rawUrl) {
-    if (!cleanToken || typeof rawUrl !== 'string') return null;
-    const trimmed = rawUrl.trim();
-    if (!trimmed) return null;
-    const baseCandidate = normalizedBaseUrl
-      || (globalThis.location?.origin && globalThis.location.origin !== 'null' ? globalThis.location.origin : '');
-    // 无 baseUrl 时只放行同源 /v1/ 相对路径；有 baseUrl 但不可解析或 origin 不透明（data:/file:/协议相对等）
-    // 一律 Fail-Closed，绝不回落成字符串拼接——否则形如 //evil 的 baseUrl 会把 Bearer 带到外站。
-    if (!baseCandidate) return trimmed.startsWith('/v1/') ? trimmed : null;
-    if (typeof URLImpl !== 'function') return null;
-    let parsedBase;
-    try { parsedBase = new URLImpl(baseCandidate); }
-    catch { return null; }
-    const apiOrigin = parsedBase.origin;
-    if (!apiOrigin || apiOrigin === 'null') return null;
-    try {
-      const parsed = new URLImpl(trimmed, `${baseCandidate.replace(/\/+$/, '')}/`);
-      return parsed.origin === apiOrigin && parsed.pathname.startsWith('/v1/') ? parsed.href : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function revokeUrl(objUrl) {
-    if (objUrl && typeof URLImpl?.revokeObjectURL === 'function') URLImpl.revokeObjectURL(objUrl);
-  }
-
-  // rev 版本化缓存键：film rev 递增后同一 URL 的图要重新取，不复用旧 rev 的对象 URL。
-  function cacheKeyFor(targetUrl, rev) {
-    return rev === undefined || rev === null ? targetUrl : `${targetUrl}\u0000rev=${String(rev)}`;
-  }
-
-  // 绑定结算后补一轮淘汰：并发期全部 pin 时 setCacheEntry 只能跳过，结算后必须收口，否则缓存永久超限。
-  const schedule = typeof queueMicrotask === 'function' ? queueMicrotask : (fn) => { Promise.resolve().then(fn); };
-
-  function evictOverLimit() {
-    while (cache.size > cacheLimit) {
-      let victim = null;
-      for (const [k, url] of cache) { if (!pinned.has(url)) { victim = k; break; } }
-      // 全是「已 createObjectURL 但尚未绑定到 img」的 URL：等它们绑定后由补淘汰收口。
-      if (victim === null) break;
-      const evictedUrl = cache.get(victim);
-      cache.delete(victim);
-      revokeUrl(evictedUrl);
-    }
-  }
-
-  function setCacheEntry(key, objUrl) {
-    if (cache.has(key)) {
-      const prev = cache.get(key);
-      cache.delete(key);
-      if (prev && prev !== objUrl) revokeUrl(prev);
-    }
-    cache.set(key, objUrl);
-    evictOverLimit();
-  }
-
-  function bindImage(img, rawUrl, rev) {
-    if (!img || !rawUrl) return Promise.resolve(null);
-    const targetUrl = resolveProtectedUrl(rawUrl);
-    if (!targetUrl || typeof fetchImpl !== 'function' || typeof URLImpl?.createObjectURL !== 'function') {
-      img.src = rawUrl;
-      return Promise.resolve(rawUrl);
-    }
-    const key = cacheKeyFor(targetUrl, rev);
-    const cached = cache.get(key);
-    if (cached) {
-      cache.delete(key);
-      cache.set(key, cached);
-      img.src = cached;
-      return Promise.resolve(cached);
-    }
-    let pending = inFlight.get(key);
-    if (!pending) {
-      const ac = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
-      if (ac) controllers.add(ac);
-      pending = Promise.resolve()
-        .then(() => fetchImpl(targetUrl, { headers: { authorization: `Bearer ${cleanToken}` }, ...(ac ? { signal: ac.signal } : {}) }))
-        .then(async (res) => {
-          const blob = res?.ok && !disposed && typeof res.blob === 'function' ? await res.blob() : null;
-          if (!blob || disposed) return null;
-          const objUrl = URLImpl.createObjectURL(blob);
-          pinned.add(objUrl);
-          setCacheEntry(key, objUrl);
-          return objUrl;
-        })
-        .catch(() => null)
-        .finally(() => { inFlight.delete(key); if (ac) controllers.delete(ac); });
-      inFlight.set(key, pending);
-    }
-    if (img.dataset) img.dataset.authSrc = targetUrl;
-    return pending.then((objUrl) => {
-      if (objUrl && !disposed) img.src = objUrl;
-      if (objUrl) {
-        pinned.delete(objUrl);
-        // 绑定结算后异步补淘汰：不在绑定同 tick revoke 刚绑上的 URL（此时 img 可能尚未读 blob）。
-        if (cache.size > cacheLimit) schedule(evictOverLimit);
-      }
-      return objUrl;
-    });
-  }
-
-  function dispose() {
-    disposed = true;
-    for (const ac of controllers) ac.abort();
-    controllers.clear();
-    inFlight.clear();
-    for (const objUrl of cache.values()) revokeUrl(objUrl);
-    cache.clear();
-    pinned.clear();
-  }
-
-  return { bindImage, dispose, cache };
+export function linkAfterError({ link, misses }, err) {
+  const count = /^SSE HTTP \d/.test(err?.message ?? '') ? 0 : misses + 1;
+  if (count >= DOWN_AFTER_MISSES) return { link: 'down', misses: count };
+  return { link: link === 'on' || link === 'lost' ? 'lost' : 'failed', misses: count };
 }
 
-/** 从 `GET /v1/films/:id` 的影片文档里取版面要用的两样：画面宽高比、每个镜头占的整片帧号 [起, 止)。取不到返回 null。 */
+/** 从 `GET /v1/films/:id` 的影片文档里取版面要用的三样：画面宽高比、帧率、每个镜头占的整片帧号 [起, 止)。取不到返回 null。 */
 export function layoutFromFilm(body) {
   const doc = isRecord(body) && body.ok !== false && isRecord(body.doc) ? body.doc : null;
   if (!doc) return null;
@@ -166,7 +47,7 @@ export function layoutFromFilm(body) {
       shotRanges.set(shot.id, [shot.in, shot.out]);
     }
   }
-  return { aspect: width > 0 && height > 0 ? width / height : null, shotRanges };
+  return { aspect: width > 0 && height > 0 ? width / height : null, shotRanges, fps: parseFps(doc.output?.fps) ?? undefined };
 }
 
 /**
@@ -222,13 +103,17 @@ export function createWorkbenchApp({
   let framesView = null;
   let eventsView = null;
   let probeView = null;
+  let stripView = null;
   let framesRoot = null;
   let probeRoot = null;
   let topBar = null;
   let sseHandle = null;
-  let link = 'wait'; // wait 正在连 / on 连上了 / failed 一次都没连上 / lost 连上过又断了
+  let link = 'wait'; // wait 正在连 / on 连上了 / failed 一次都没连上 / lost 连上过又断了 / down 连着几次连不上，当后台停了
+  let misses = 0;
 
-  const renderTop = () => topBar?.render({ rev: Math.max(framesState.rev, eventsState.rev), link });
+  const currentRev = () => Math.max(framesState.rev, eventsState.rev);
+  const renderTop = () => topBar?.render({ rev: currentRev(), link, dirty: dedupeOverlayOps(probeController.overlay.ops).length });
+  const renderProbe = () => { probeView?.render(); stripView?.render(); };
 
   // 帧这一块从没有到有（或反过来）时版面会变：试渲的画面从原来的位置滑到新位置，而不是跳过去。
   function renderFrames() {
@@ -243,7 +128,7 @@ export function createWorkbenchApp({
     renderTop();
     renderFrames();
     eventsView?.render();
-    probeView?.render();
+    renderProbe();
   }
 
   const probeController = createProbeController({
@@ -260,9 +145,9 @@ export function createWorkbenchApp({
     AbortControllerImpl,
     setTimeoutImpl,
     clearTimeoutImpl,
-    onProbeStart: () => probeView?.render(),
-    onProbeResult: () => probeView?.render(),
-    onProbeError: () => probeView?.render(),
+    onProbeStart: renderProbe,
+    onProbeResult: renderProbe,
+    onProbeError: renderProbe,
     onCommitResult: (res) => {
       if (res?.ok && Number.isInteger(res.rev)) {
         framesState.rev = Math.max(framesState.rev, res.rev);
@@ -271,6 +156,8 @@ export function createWorkbenchApp({
           const updated = applyCommittedOpsToCards(cardsForShot(res.shotId), res.shotId, res.committedOps);
           shotCards.set(res.shotId, updated);
           if (probeController.overlay.shotId === res.shotId) probeController.setCards(updated);
+          // 提交成了：照新版本重渲这一帧。画面上标的版本跟上，时间条的小图也跟着换成新版本的。
+          probeController.scheduleProbe().catch(() => { /* 失败原文显示在画面里 */ });
         }
       }
       renderAll();
@@ -289,7 +176,7 @@ export function createWorkbenchApp({
     probeController.selectShot({
       shotId: targetShotId,
       frame: cleanFrame,
-      baseRev: Math.max(framesState.rev, eventsState.rev),
+      baseRev: currentRev(),
       cards: cardsForShot(targetShotId),
     });
     renderAll();
@@ -316,7 +203,7 @@ export function createWorkbenchApp({
     return (target) => {
       if (select(target) === false) return false;
       probeController.scheduleProbe().catch(() => { /* 失败原文已经记在 lastProbe 上，显示在画面里 */ });
-      probeView?.render();
+      renderProbe();
     };
   }
 
@@ -350,7 +237,7 @@ export function createWorkbenchApp({
     if (!selectedByEvent) {
       eventsView?.render();
       if (FRAMES_RENDER_EVENTS.has(type)) renderFrames();
-      if (type === 'film.rev.bumped') renderTop();
+      if (type === 'film.rev.bumped') { renderTop(); renderProbe(); }
     }
     return res;
   }
@@ -387,7 +274,7 @@ export function createWorkbenchApp({
 
   function commitProbe() {
     return probeController.commit({
-      latestRev: Math.max(framesState.rev, eventsState.rev),
+      latestRev: currentRev(),
       historyRevs: eventsState.historyRevs,
     });
   }
@@ -415,11 +302,22 @@ export function createWorkbenchApp({
       });
     }
     if (s3) {
+      stripView = mountStripSurface(rootEl.ownerDocument ?? globalThis.document, probeController, {
+        span: filmSpan(shotRanges), fps, aspect, filmId, baseUrl, token, fetchImpl, AbortControllerImpl,
+        bindImage: imageLoader.bindImage,
+        rev: currentRev,
+        down: () => link === 'down',
+        onSelectFrame: selectFrame,
+        refit: () => probeView?.refit?.(),
+      });
       probeView = mountProbeSurface(s3, probeController, {
         bindImage: imageLoader.bindImage,
         aspect,
         shots: shotList,
         rangeOf,
+        strip: stripView.el,
+        streaming: () => stripView.streaming,
+        rev: currentRev,
         onSelectFrame: selectFrame,
         // 提交的结果都落在 stats 上由页面显示：冲突在 lastConflict，别的失败（含请求没发出去）在 lastCommitError。
         onCommitClick: () => commitProbe().catch((err) => {
@@ -458,17 +356,20 @@ export function createWorkbenchApp({
         clearTimeoutImpl,
         onOpen: () => {
           eventsState.connected = true;
+          misses = 0;
           link = 'on';
           noteLink(eventsState, true, Date.now());
           renderTop();
           eventsView?.render();
+          stripView?.render();
         },
-        onError: () => {
+        onError: (err) => {
           eventsState.connected = false;
-          link = link === 'on' || link === 'lost' ? 'lost' : 'failed';
-          noteLink(eventsState, false, Date.now());
+          ({ link, misses } = linkAfterError({ link, misses }, err));
+          noteLink(eventsState, false, Date.now(), link === 'down');
           renderTop();
           eventsView?.render();
+          stripView?.render();
         },
         onEvent: handleEvent,
       });
@@ -478,6 +379,7 @@ export function createWorkbenchApp({
       sseHandle?.close();
       sseHandle = null;
       probeController.dispose();
+      stripView?.dispose();
       probeView?.dispose?.();
       audioMixer.dispose();
       imageLoader.dispose();

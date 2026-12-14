@@ -71,12 +71,13 @@ function pushLog(state, entry) {
  * 连接状态变了就记一行；没变不记（重连重试时不刷屏）。
  * 头一回连上不记：顶栏的点已经说了，而且紧跟着回放的历史事件时刻都更早，记了反而乱序。
  */
-export function noteLink(state, connected, ts = null) {
+export function noteLink(state, connected, ts = null, down = false) {
   const on = Boolean(connected);
-  if (state.linkLogged === on) return false;
+  const now = !on && down ? 'down' : on; // 断了之后又认定后台停了：另记一行
+  if (state.linkLogged === now) return false;
   const first = state.linkLogged === null;
-  if (!(first && on)) pushLog(state, { kind: 'link', connected: on, wasConnected: state.linkLogged === true, ts });
-  state.linkLogged = on;
+  if (!(first && on)) pushLog(state, { kind: 'link', connected: on, down: now === 'down', wasConnected: state.linkLogged === true, ts });
+  state.linkLogged = now;
   return true;
 }
 
@@ -380,7 +381,7 @@ export function connectEventsStream({
   const cleanToken = typeof token === 'string' ? token.trim() : '';
   const cursorHeaders = () => (cursor > 0 ? { 'Last-Event-ID': String(cursor) } : {});
   if (cleanToken) {
-    const authHeaders = () => ({ Accept: 'text/event-stream', Authorization: `Bearer ${cleanToken}`, ...cursorHeaders() });
+    const authHeaders = (from = cursor) => ({ Accept: 'text/event-stream', Authorization: `Bearer ${cleanToken}`, ...(from > 0 ? { 'Last-Event-ID': String(from) } : {}) });
     if (typeof fetchImpl !== 'function') return { url, headers: authHeaders(), getLastEventId: () => cursor, close() {} };
     let closed = false, attempt = 0, retryTimer = null, activeController = null, activeReader = null;
     let retryMs = Math.max(50, Number(reconnectMs) || 1000);
@@ -388,16 +389,19 @@ export function connectEventsStream({
       if (closed || retryTimer != null) return;
       const delay = Math.min(30000, retryMs * (2 ** Math.min(attempt, 5)));
       attempt += 1;
-      retryTimer = setTimeoutImpl(() => { retryTimer = null; if (!closed) void startFetchStream(); }, delay);
+      retryTimer = setTimeoutImpl(() => { retryTimer = null; if (!closed) void startFetchStream(true); }, delay);
     };
-    const startFetchStream = async () => {
+    const startFetchStream = async (resume = false) => {
       if (closed) return;
+      // shortcut: 控制面的事件流在没有新事件时连响应头都不先回，重连会一直悬着、页面不知道其实已经连上。
+      // 重连时多要回最后一条，让它立刻有东西可发；收到的按序号丢掉。控制面改成先回响应头之后，删掉这里和下面那个按序号丢的判断。
+      const from = resume ? Math.max(0, cursor - 1) : cursor;
       const controller = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
       activeController = controller;
       let reader = null;
       try {
-        const res = await fetchImpl(buildEventsUrl({ baseUrl, filmId, since: cursor }), {
-          method: 'GET', headers: authHeaders(), ...(controller ? { signal: controller.signal } : {}),
+        const res = await fetchImpl(buildEventsUrl({ baseUrl, filmId, since: from }), {
+          method: 'GET', headers: authHeaders(from), ...(controller ? { signal: controller.signal } : {}),
         });
         if (closed || !res?.ok || typeof res.body?.getReader !== 'function') {
           res?.body?.cancel?.().catch(() => {});
@@ -412,7 +416,7 @@ export function connectEventsStream({
         let buf = '', dataLines = [], eventType = '', frameId;
         const processLine = (line) => {
           if (line === '') {
-            if (dataLines.length > 0) dispatchFrame(dataLines.join('\n'), frameId, eventType || 'message');
+            if (dataLines.length > 0 && !(Number(frameId || Number.NaN) <= cursor)) dispatchFrame(dataLines.join('\n'), frameId, eventType || 'message');
             dataLines = []; eventType = ''; frameId = undefined;
             return;
           }

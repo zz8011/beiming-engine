@@ -1,0 +1,318 @@
+// 北冥引擎 · 工作台「整片时间条」的页面部分：一格一张小图、镜头起止、现在这一帧的竖线、拖动和播放（数据部分在 surface-strip.mjs）。
+// SPDX-License-Identifier: MIT
+
+import { elFactory, pad4, setChildren, setFlag, setText } from './dom.mjs';
+import { SCRUB_MAX_WIDTH, cellFrames, createScrubber, createThumbLoader, frameAtRatio, shotAt } from './surface-strip.mjs';
+
+const CELL_HEIGHT = 46;     // 小图的高，和 styles.css 里 .wb-reel-pic 是同一个数
+const MIN_CELL = 56;
+const MAX_CELL = 96;
+const FALLBACK_CELLS = 12;  // 还量不到宽度时先按这么多格
+const THUMB_IDLE_MS = 300;  // 页面闲下来这么久才去补小图
+const TOUCH_SLOP = 6;       // 手指横着挪过这么多才算拖动；竖着滑是翻页，不换帧
+
+/**
+ * 建出时间条（零框架）。返回的 el 由「试渲」一块摆到画面和参数之间。
+ *
+ * opts：span（filmSpan 的结果，没有就不建）、fps、aspect、rev() => 现在的版本、down() => 后台是不是停了、
+ *       onSelectFrame({ shotId, frame })（返回 false 是人没让换）、refit()（版面变了，让试渲画面重新量一次该按多宽渲）、
+ *       bindImage，以及要小图用的 filmId / baseUrl / token / fetchImpl。
+ */
+export function mountStripSurface(doc, controller, opts = {}) {
+  const span = opts.span ?? null;
+  if (typeof doc?.createElement !== 'function' || !span) return { el: null, streaming: false, render() {}, dispose() {} };
+  const el = elFactory(doc);
+  const total = span.hi - span.lo;
+  const fps = opts.fps > 0 ? opts.fps : 24;
+  const bindImg = typeof opts.bindImage === 'function' ? opts.bindImage : (img, url) => { img.src = url; };
+  const select = typeof opts.onSelectFrame === 'function' ? opts.onSelectFrame : (target) => controller.selectShot(target);
+
+  const root = el('div', 'wb-reel');
+  const playBtn = el('button', 'wb-tog wb-reel-play', '播放');
+  playBtn.type = 'button';
+  const track = el('div', 'wb-reel-track');
+  track.tabIndex = 0;
+  track.setAttribute('role', 'slider');
+  track.setAttribute('aria-label', '整片时间条');
+  track.setAttribute('aria-valuemin', String(span.lo));
+  track.setAttribute('aria-valuemax', String(span.hi - 1));
+  // 上沿：每个镜头从哪到哪。宽度按帧数分。
+  const shotEls = span.shots.map((shot, i) => {
+    const node = el('span', '', shot.id);
+    if (node.style) node.style.flexGrow = String((span.shots[i + 1]?.start ?? span.hi) - shot.start);
+    return node;
+  });
+  const shotsRow = el('div', 'wb-reel-shots');
+  shotsRow.append(...shotEls);
+  const cellsRow = el('div', 'wb-reel-cells');
+  const head = el('i', 'wb-reel-head');
+  const ghost = el('i', 'wb-reel-ghost');
+  track.append(shotsRow, cellsRow, head, ghost);
+  root.append(playBtn, track);
+
+  let cells = [];        // [{ frame, node, img, url }]
+  let builtFor = 0;
+  let dragging = false;
+  let touch = null;      // 手指按下了、还没定是拖还是翻页
+  let aim = null;        // 人刚要去的那一帧：竖线先到，画面随后
+  let low = false;       // 正在拖或者放：这期间画面按小尺寸要
+  let held = false;      // 「画面下方」那一行的高度是不是按住了
+  let seenProbe = null;
+  let allowedRev = null; // 人自己的试渲在哪个版本上成功过：只补这个版本的小图
+  let idleTimer = null;
+
+  const loader = createThumbLoader({
+    filmId: opts.filmId, baseUrl: opts.baseUrl, token: opts.token,
+    fetchImpl: opts.fetchImpl, AbortControllerImpl: opts.AbortControllerImpl,
+    onChange: () => render(),
+  });
+
+  // 手上有没提交的改动时，拖动、播放、键盘都不出当前镜头：出了镜头改动就丢了。
+  const reach = () => {
+    const { overlay } = controller;
+    if (overlay.ops.length === 0) return { start: span.lo, end: span.hi };
+    return span.shots.find((shot) => shot.id === overlay.shotId) ?? shotAt(span, overlay.frame);
+  };
+  const clamp = (frame) => {
+    const { start, end } = reach();
+    return Math.min(end - 1, Math.max(start, frame));
+  };
+
+  // 连续换帧期间把「画面下方」那一行的高度按住：各个镜头的参数有多有少，不按住的话每过一个镜头，画面和时间条就跟着挪一次。
+  function holdLayout(on) {
+    const wb = root.closest?.('.wb');
+    if (!wb?.style || on === held) return;
+    const height = on ? wb.querySelector('#surface-probe > .wb-under')?.getBoundingClientRect?.().height : null;
+    if (on && !(height >= 0)) return;
+    held = on;
+    if (on) wb.style.setProperty('--under-h', `${Math.round(height)}px`);
+    else wb.style.removeProperty('--under-h');
+  }
+  // 开始连着换帧（拖、放）：画面按小尺寸要，版面按住。
+  function goLive() {
+    low = true;
+    holdLayout(true);
+  }
+
+  function show(frame) {
+    const { overlay } = controller;
+    const target = clamp(frame);
+    // 放着放着手上有了改动：收回到当前镜头里接着放。
+    if (target !== frame && scrubber.playing) { startPlay(); return true; }
+    const shot = shotAt(span, target);
+    if ((shot.id !== overlay.shotId || target !== overlay.frame) && select({ shotId: shot.id, frame: target }) === false) return false;
+    // 小尺寸只管这一次请求：请求体是发出去那一刻定的，定完就把宽度还回去（窗口变了大小，别处照常改它）。
+    const natural = overlay.maxWidth;
+    if (low) overlay.maxWidth = Math.min(natural, SCRUB_MAX_WIDTH);
+    const sent = controller.dispatchProbe();
+    overlay.maxWidth = natural;
+    return sent.then((res) => res?.aborted === true || res?.ok !== false, () => false);
+  }
+
+  const scrubber = createScrubber({
+    show,
+    onIdle: () => {
+      aim = null;
+      if (!dragging) {
+        low = false;
+        holdLayout(false);
+      }
+      render();
+    },
+  });
+
+  function seek(frame) {
+    aim = frame;
+    scrubber.seek(frame);
+    render();
+  }
+  // 停下来了：之前按小尺寸要的，补一张和画框一样清楚的。
+  function settle() {
+    const wasLow = low;
+    low = false;
+    // 先把版面放开、让画框量好自己现在多宽，补的那一张才和画框一样清楚。
+    holdLayout(false);
+    opts.refit?.();
+    if (wasLow && controller.overlay.maxWidth > SCRUB_MAX_WIDTH) scrubber.seek(aim ?? controller.overlay.frame);
+    render();
+  }
+  function startPlay() {
+    const { start, end } = reach();
+    goLive();
+    aim = null;
+    scrubber.play({ from: clamp(controller.overlay.frame), lo: start, hi: end, fps });
+    render();
+  }
+  function stopPlay() {
+    if (!scrubber.playing) return;
+    scrubber.stop();
+    settle();
+  }
+  playBtn.addEventListener('click', () => (scrubber.playing ? stopPlay() : startPlay()));
+
+  const ratioOf = (ev) => {
+    const rect = track.getBoundingClientRect?.();
+    return rect?.width > 0 ? ((ev.clientX ?? 0) - rect.left) / rect.width : 0;
+  };
+  // 真要换帧了：鼠标按下，或者手指点了一下、横着拖开了。
+  function engage(ev) {
+    const frame = frameAtRatio(span, ratioOf(ev));
+    const shot = shotAt(span, frame);
+    const { overlay } = controller;
+    if (overlay.ops.length > 0 && shot.id !== overlay.shotId) {
+      // 手上有改动、点的是别的镜头：这是明确要换镜头，照常先问，不当成拖动。
+      scrubber.stop();
+      low = false;
+      if (select({ shotId: shot.id, frame }) !== false) seek(frame);
+      else render();
+      return;
+    }
+    // 按下这一帧照画框的清楚程度要（只点一下的话就这一张）；真拖开了才改成小尺寸连着要。
+    dragging = true;
+    track.setPointerCapture?.(ev.pointerId);
+    holdLayout(true);
+    seek(clamp(frame));
+  }
+  function release() {
+    touch = null;
+    if (!dragging) return;
+    dragging = false;
+    settle();
+  }
+  track.addEventListener('pointerdown', (ev) => {
+    if (ev.button > 0 || opts.down?.() === true) return;
+    if (ev.pointerType === 'touch') touch = { x: ev.clientX ?? 0 };
+    else engage(ev);
+  });
+  track.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType !== 'touch') {
+      // 悬着的时候一根细线跟手，线头写着会落到哪一帧。
+      const ratio = Math.min(1, Math.max(0, ratioOf(ev)));
+      if (ghost.style) ghost.style.left = `${ratio * 100}%`;
+      if (ghost.dataset) ghost.dataset.f = pad4(frameAtRatio(span, ratio));
+    }
+    if (touch && !dragging && Math.abs((ev.clientX ?? 0) - touch.x) > TOUCH_SLOP) engage(ev);
+    else if (dragging) {
+      const frame = clamp(frameAtRatio(span, ratioOf(ev)));
+      if (frame === (aim ?? controller.overlay.frame)) return;
+      goLive();
+      seek(frame);
+    }
+  });
+  track.addEventListener('pointerup', (ev) => {
+    if (touch && !dragging) engage(ev);
+    release();
+  });
+  track.addEventListener('pointercancel', release);
+  track.addEventListener('pointerenter', (ev) => setFlag(track, 'hover', ev.pointerType !== 'touch'));
+  track.addEventListener('pointerleave', () => setFlag(track, 'hover', false));
+  track.addEventListener('keydown', (ev) => {
+    if (opts.down?.() === true) return;
+    const { start, end } = reach();
+    const at = aim ?? controller.overlay.frame;
+    const to = {
+      ArrowLeft: at - (ev.shiftKey ? 10 : 1), ArrowRight: at + (ev.shiftKey ? 10 : 1), Home: start, End: end - 1,
+    }[ev.key];
+    if (to != null) {
+      ev.preventDefault?.();
+      low = false;
+      holdLayout(true);
+      seek(clamp(to));
+    } else if (ev.key === ' ') {
+      ev.preventDefault?.();
+      if (scrubber.playing) stopPlay(); else startPlay();
+    }
+  });
+
+  function buildCells(count) {
+    builtFor = count;
+    cells = cellFrames(span, count).map((frame) => {
+      const node = el('div', 'wb-reel-cell');
+      const pic = el('i', 'wb-reel-pic');
+      const img = el('img');
+      img.alt = '';
+      img.draggable = false;
+      pic.append(img);
+      node.append(pic, el('span', '', pad4(frame)));
+      return { frame, node, img, url: null };
+    });
+    setChildren(cellsRow, cells.map((cell) => cell.node));
+  }
+  // 格数跟着宽度走：片子再长也只有十几张小图，窄了就少，不横向滚动。
+  function cellCount() {
+    const width = track.clientWidth;
+    if (!(width > 0)) return FALLBACK_CELLS;
+    const ar = Number(opts.aspect) > 0 ? Number(opts.aspect) : 16 / 9;
+    return Math.max(1, Math.round(width / Math.min(MAX_CELL, Math.max(MIN_CELL, Math.round(CELL_HEIGHT * ar)))));
+  }
+
+  function render() {
+    const { overlay, stats } = controller;
+    const down = opts.down?.() === true;
+    if (down && (scrubber.playing || dragging)) {
+      dragging = false;
+      scrubber.stop();
+      low = false;
+    }
+    const rev = Number(opts.rev?.() ?? overlay.baseRev);
+    const count = cellCount();
+    if (count !== builtFor) buildCells(count);
+    loader.set(rev, cells.map(({ frame }) => ({ shotId: shotAt(span, frame).id, frame })));
+
+    const at = aim ?? overlay.frame;
+    cells.forEach((cell, i) => {
+      const thumb = loader.get(cell.frame);
+      if (thumb && thumb.url !== cell.url) {
+        cell.url = thumb.url;
+        bindImg(cell.img, thumb.url, rev);
+      }
+      setFlag(cell.node, 'has', Boolean(thumb));
+      setFlag(cell.node, 'stale', Boolean(thumb?.stale));
+      setFlag(cell.node, 'on', at >= cell.frame && at < (cells[i + 1]?.frame ?? span.hi));
+    });
+    const shotNow = shotAt(span, at);
+    shotEls.forEach((node, i) => setFlag(node, 'on', span.shots[i] === shotNow));
+    if (head.style) head.style.left = `${(((at - span.lo) + 0.5) / total) * 100}%`;
+    track.setAttribute('aria-valuenow', String(at));
+    track.setAttribute('aria-valuetext', `镜头 ${shotNow.id}，第 ${at} 帧`);
+    const playing = scrubber.playing;
+    setText(playBtn, playing ? '暂停' : '播放');
+    playBtn.setAttribute('aria-pressed', String(playing));
+    playBtn.disabled = down;
+
+    // 小图排在所有别的事后面：页面自己的试渲、拖动、播放一开始就让路；闲下来一会儿才接着补。
+    // 只在人自己的试渲成功之后补那个版本的：别人改出新版本时不在背后连着要图（会顶掉别人正在跑的试渲）。
+    const okProbe = stats.lastProbe?.ok ? stats.lastProbe : null;
+    if (okProbe && okProbe !== seenProbe) {
+      seenProbe = okProbe;
+      allowedRev = Number(okProbe.data?.rev ?? okProbe.rev ?? rev);
+      loader.retry();
+    }
+    const quiet = !down && !dragging && !scrubber.busy && !stats.pending && !stats.probing;
+    if (!quiet || allowedRev !== rev) {
+      loader.stop();
+      if (idleTimer != null) { clearTimeout(idleTimer); idleTimer = null; }
+    } else if (idleTimer == null && !loader.running && loader.hasWork) {
+      idleTimer = setTimeout(() => { idleTimer = null; loader.resume(); }, THUMB_IDLE_MS);
+      idleTimer?.unref?.();
+    }
+  }
+
+  const resizeWatch = typeof globalThis.ResizeObserver === 'function' ? new globalThis.ResizeObserver(() => render()) : null;
+  resizeWatch?.observe(track);
+  render();
+
+  return {
+    el: root,
+    /** 正在拖、正在放、或者有一帧还在路上：这时试渲画面留着旧图垫底，不压暗、不提示。 */
+    get streaming() { return dragging || scrubber.busy || scrubber.playing; },
+    render,
+    dispose() {
+      resizeWatch?.disconnect();
+      if (idleTimer != null) clearTimeout(idleTimer);
+      idleTimer = null;
+      scrubber.stop();
+      loader.stop();
+    },
+  };
+}
