@@ -24,7 +24,7 @@ metadata:
 
 ## 一步上手
 
-1. 拿诉求查 [subject-routing.md](references/subject-routing.md) 的总表，落到模块与符号。
+1. 拿诉求查 [subject-routing.md](references/subject-routing.md) 的总表，落到模块与符号；找内容包里的现成风格或工艺卡时，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`），再用 `beiming content get <编号> --to <空目录>` 取出参考。
 2. 打开那个模块读**文件头注释**——参数、默认值、坑都写在头 30 行里（仓内约定，比任何二手文档准）。
 3. 按现有作品抄结构：完整 A 风格接法看 `films/chendu/offscreen.mjs` + `films/chendu/world.js`，最小演示看 `tests/offscreen/fixtures/demo-ink.mjs`。
 4. 单帧验证 → `debug` 视图 → 确定性 → 基线，流程照 [workflow-and-debugging.md](references/workflow-and-debugging.md) 第 0 节走完。

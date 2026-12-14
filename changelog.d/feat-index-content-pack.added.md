@@ -1,0 +1,1 @@
+- 为八动词 MCP 控制面的 `index` 工具新增 `content` 命名空间与内容包提供者（`core/api/index/content-provider.mjs`），接入依赖包 `beiming-engine` 的风格、卡、手册与路线模版总目录，支持双语检索、`op=get` 详情（含入口、说明文档与 `beiming content get` 取用提示）与缺包诊断降级；`capabilities` 同步报告内容包安装状态、版本与四类条目数，并更新三份公开技能与命令行说明，对作品画面与混音无影响。

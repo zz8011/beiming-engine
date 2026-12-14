@@ -23,12 +23,12 @@ beiming doctor            # 本机缺什么（浏览器、FFmpeg、Python、显�
 beiming capabilities      # 能做什么、不能做什么；做不到的镜头现在就告诉用户，给替代方案
 ```
 
-下面讲的四条路线命令（`beiming new`、`beiming film` 等）要在北冥仓库检出里用；从 npm 装的 `beiming` 只能用 `doctor`、`capabilities`、`mcp connect`、`mcp setup` 和 `plugin`。没装环境时先 `beiming setup`。`beiming` 命令不存在时，在北冥仓库根目录跑 `npm link` 一次。
+下面讲的四条路线命令（`beiming new`、`beiming film` 等）要在北冥仓库检出里用；从 npm 装的 `beiming` 只能用 `doctor`、`capabilities`、`content`、`mcp connect`、`mcp setup` 和 `plugin`。没装环境时先 `beiming setup`。`beiming` 命令不存在时，在北冥仓库根目录跑 `npm link` 一次。
 
 ## 六步
 
 1. **接需求**：记下用途、片长（秒与帧）、画幅与帧率、语言与字幕、素材与授权、用户原话。默认交付 1920×1080、24 帧、−14 LUFS。
-2. **选路线**：A 北冥三渲二、B 原生通用三维、C 86 式代码动画风格、D 物理光追。用户点名就照用户的；没点名按 [routes.md](references/routes.md) 里链到的选路线表选，开工说明写一句理由。风格名（水墨、浮世绘……）先 `beiming c styles find <关键词>`。
+2. **选路线**：A 北冥三渲二、B 原生通用三维、C 86 式代码动画风格、D 物理光追。用户点名就照用户的；没点名按 [routes.md](references/routes.md) 里链到的选路线表选，开工说明写一句理由。找风格、工艺卡、手册或路线模版，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`），再用 `index`（`op: "get"`）看详情，取到本地用 `beiming content get <编号> --to <空目录>`；仓库检出里查外部 86 式仍可用 `beiming c styles find <关键词>`。
 3. **建作品**：`beiming new <a|b|c|d> <名字> --title <片名>`。名字用小写字母、数字、连字符；之后只改 `films/<名字>/` 里的文件，产物只落在它的 `out/`。
 4. **写内容**：先原样出一次片确认环境好，再改。时间一律用整数帧，切点和事件写进 `film.json`；镜头、造型、声音按模版的结构加。
 5. **检查与出片**：`beiming film check films/<名字>` → `beiming film plan films/<名字>`（估耗时与磁盘）→ `beiming film stills` 出关键帧给用户定画风 → `beiming film build films/<名字> --final`。
@@ -39,7 +39,7 @@ beiming capabilities      # 能做什么、不能做什么；做不到的镜头�
 - **只写作品目录**。共享引擎、别的作品、第三方风格快照都不改；要的能力没有，告诉用户。
 - **agent 不能替用户批准**：`beiming film review approve` 只记用户亲口说的原话和出处；自己的看法用 `review note`。花钱的贴图绘制要用户原话批准，绝不自批。
 - **三种状态分开说**：已输出（有文件）、代理检查通过（机器质检退出码 0）、用户已认可（`beiming film status` 显示 accepted）。前两种不能说成「已交付」。
-- 不调用仓库外的第三方风格库技能；风格只从 `beiming c styles` 查。
+- 不调用仓库外的第三方风格库技能；风格只从内容包（`index` 工具的 `content` 命名空间 / `beiming content find`）或 `beiming c styles` 查。
 
 ## 汇报
 

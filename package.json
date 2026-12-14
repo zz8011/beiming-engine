@@ -55,6 +55,7 @@
     "core/api/errors-helper.mjs",
     "core/api/index/bm25.mjs",
     "core/api/index/compiler.mjs",
+    "core/api/index/content-provider.mjs",
     "core/api/index/index.mjs",
     "core/api/index/tokenizer.mjs",
     "core/api/mcp-connect.mjs",

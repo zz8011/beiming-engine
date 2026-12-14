@@ -3,12 +3,12 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import { tokenizeWithWeights } from './tokenizer.mjs';
 
-export const VALID_NAMESPACES = Object.freeze(['card', 'recipe', 'asset', 'capability', 'prior']);
+export const VALID_NAMESPACES = Object.freeze(['card', 'recipe', 'asset', 'capability', 'prior', 'content']);
 export const VALID_COST_BANDS = Object.freeze(['low', 'mid', 'high']);
 export const VALID_GRADES = Object.freeze(['L1', 'L2']);
 
 const GRADE_RANK = Object.freeze({ L1: 1, L2: 2 });
-const NS_ORDER = Object.freeze({ capability: 0, recipe: 1, card: 2, asset: 3, prior: 4 });
+const NS_ORDER = Object.freeze({ capability: 0, recipe: 1, card: 2, asset: 3, prior: 4, content: 5 });
 
 export const FIELD_WEIGHTS = Object.freeze({
   id: 3.2,
@@ -76,6 +76,7 @@ function compileDocument(doc) {
     length: Math.max(1, length),
     idLower: String(doc.id ?? '').toLowerCase(),
     titleLower: String(doc.title ?? '').toLowerCase(),
+    tagSet: new Set((doc.tags ?? []).map((t) => String(t).trim().toLowerCase()).filter(Boolean)),
     backendSet: new Set(normalizeBackends(doc.backends)),
     gradeRank: GRADE_RANK[doc.grade] ?? 1,
   });
@@ -169,6 +170,7 @@ export function createBm25Index(documents = [], { k1 = 1.5, b = 0.75 } = {}) {
       if (row.idLower === rawLower) score += 12.0;
       else if (row.idLower.includes(rawLower)) score += 6.0;
       if (row.titleLower.includes(rawLower)) score += 3.5;
+      if (row.tagSet.has(rawLower)) score += 4.5;
     }
     return score;
   }

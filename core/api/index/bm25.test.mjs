@@ -113,7 +113,7 @@ test('BM25 相关性排序：中文、英文与跨语同义词查询均召回正
 });
 
 test('namespace/grade/costBand 分面硬约束过滤与 0 命中 relaxedHints', () => {
-  assert.deepEqual(VALID_NAMESPACES, ['card', 'recipe', 'asset', 'capability', 'prior']);
+  assert.deepEqual(VALID_NAMESPACES, ['card', 'recipe', 'asset', 'capability', 'prior', 'content']);
   assert.deepEqual(VALID_COST_BANDS, ['low', 'mid', 'high']);
   assert.deepEqual(VALID_GRADES, ['L1', 'L2']);
   const index = createBm25Index(DOCS);

@@ -393,7 +393,7 @@ export function normalizeExternalEntry(raw, providerId = 'external') {
   const backends = Array.isArray(raw.backends) ? raw.backends.map(String).filter(Boolean).map(canonicalBackendId).filter(Boolean) : ['beiming-webgpu'];
   const title = String(raw.title ?? rawId);
   const notWhen = Array.isArray(raw.notWhen) ? raw.notWhen.map(String).slice(0, 4) : [];
-  const tags = [providerId, ns, ...(Array.isArray(raw.tags) ? raw.tags.map(String) : []), ...(raw.domain ? [String(raw.domain)] : []), ...(raw.intent ? [String(raw.intent)] : [])].filter(Boolean);
+  const tags = [...new Set([providerId, ns, ...(Array.isArray(raw.tags) ? raw.tags.map(String) : []), ...(raw.domain ? [String(raw.domain)] : []), ...(raw.intent ? [String(raw.intent)] : [])].filter(Boolean))];
 
   return {
     excludedL0: false,
@@ -475,6 +475,9 @@ export function compileIndexSources({
       pendingProviders.push({ providerId, promise });
       continue;
     }
+    if (rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult) && typeof rawResult.error === 'string' && rawResult.error) {
+      providerErrors.push({ providerId, error: rawResult.error });
+    }
     for (const raw of extractEntryArray(rawResult)) {
       const { entry, excludedL0 } = normalizeExternalEntry(raw, providerId);
       if (excludedL0) excludedL0Count += 1;
@@ -488,6 +491,9 @@ export function compileIndexSources({
     ingestBatch(rawList, providerId) {
       let added = 0;
       let droppedL0 = 0;
+      if (rawList && typeof rawList === 'object' && !Array.isArray(rawList) && typeof rawList.error === 'string' && rawList.error) {
+        providerErrors.push({ providerId, error: rawList.error });
+      }
       for (const raw of extractEntryArray(rawList)) {
         const { entry, excludedL0 } = normalizeExternalEntry(raw, providerId);
         if (excludedL0) droppedL0 += 1;

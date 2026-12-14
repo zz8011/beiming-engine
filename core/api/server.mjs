@@ -12,7 +12,7 @@ import { applyPatchTransaction } from '../kernel/patch-apply.mjs';
 import { buildCapabilities, buildCapabilitiesRouter, canonicalBackendId } from './capabilities.mjs';
 import { CONTRACT_VERB_NAMES, HTTP_ONLY_NAMES, RUN_ACTIONS, resolveRetiredRoute } from './contract.mjs';
 import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, httpStatusFor, invalid, MAX_APPROVAL_FILE_BYTES, newRunId, notFound, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
-import { createCompiledIndex, estimateTokens } from './index/index.mjs';
+import { createCompiledIndex, createContentPackProvider, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
@@ -78,19 +78,38 @@ export function createV4ControlPlane(opts = {}) {
   const hydrating = new Map();
   const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim() ? path.resolve(opts.dataDir) : null;
   const workbenchDir = opts.workbenchDir ? path.resolve(opts.workbenchDir) : DEFAULT_WORKBENCH_DIR;
+  const defaultContentProvider = opts.contentPack === false
+    ? null
+    : (opts.contentProvider ?? createContentPackProvider());
+  const effectivePackProviders = (() => {
+    const base = opts.packProviders;
+    if (!defaultContentProvider) return base ?? [];
+    const list = !base ? [] : (typeof base.list === 'function' ? base.list() : (Array.isArray(base) ? base : [base]));
+    if (list.some((p) => p && p.id === defaultContentProvider.id)) return base;
+    return [...list, defaultContentProvider];
+  })();
   let cachedCaps = null;
   let cachedIndex = opts.compiledIndex ?? null;
 
   function getCapabilities() {
     if (typeof opts.capabilitiesProvider === 'function') return opts.capabilitiesProvider();
-    if (!cachedCaps) cachedCaps = buildCapabilities({ root: opts.root ?? null, env: opts.env ?? {}, backends: opts.backends ?? null, packs: opts.packs ?? null, plugins: opts.plugins ?? null });
+    if (!cachedCaps) {
+      const contentPack = opts.contentPack !== undefined && opts.contentPack !== false
+        ? opts.contentPack
+        : (defaultContentProvider ? defaultContentProvider.info : undefined);
+      cachedCaps = buildCapabilities({
+        root: opts.root ?? null, env: opts.env ?? {}, backends: opts.backends ?? null,
+        packs: opts.packs ?? null, plugins: opts.plugins ?? null,
+        ...(contentPack !== undefined ? { contentPack } : {}),
+      });
+    }
     return cachedCaps;
   }
 
   function getCompiledIndex() {
     if (!cachedIndex) {
       cachedIndex = createCompiledIndex({
-        root: opts.root ?? null, capabilities: getCapabilities(), packProviders: opts.packProviders ?? [],
+        root: opts.root ?? null, capabilities: getCapabilities(), packProviders: effectivePackProviders,
         cards: opts.cards ? Object.entries(opts.cards).map(([id, def]) => ({ id, ...def })) : undefined,
       });
     }
