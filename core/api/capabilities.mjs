@@ -2,6 +2,7 @@
 // 零 process.env 直读、零宿主路径泄漏、零 BIM 实体词、零非 OSS 商业依赖。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+import { inspectContentPack } from './index/content-provider.mjs';
 import { estimateTokens } from './index/tokenizer.mjs';
 
 export const CAPABILITIES_FORMAT = 'capabilities/1.0';
@@ -326,7 +327,7 @@ function frozenCopy(value) {
  * 构建 capabilities/1.0 完整能力边界清册。
  * 绝不直读 process.env，绝不回传宿主绝对路径或凭据值。
  */
-export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null } = {}) {
+export function buildCapabilities({ root = null, env = {}, backends = null, packs = null, plugins = null, contentPack = undefined } = {}) {
   // 使用者装的插件（beiming plugin add）：装上的后端已在 backends 里，这里补上名字与状态；装不上的也列出原因。
   const pluginRows = Array.isArray(plugins) ? plugins.filter((p) => safeId(p?.backendId)) : [];
   // 两个插件报了同一个后端标识时只有先装上的那个可用：可用的排后面，由它决定这一行的名字
@@ -377,6 +378,8 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
     }));
   }
 
+  const resolvedContentPack = contentPack !== undefined ? contentPack : inspectContentPack();
+
   return Object.freeze({
     format: CAPABILITIES_FORMAT,
     product: 'beiming-engine',
@@ -391,6 +394,7 @@ export function buildCapabilities({ root = null, env = {}, backends = null, pack
     spendApprovalRequired: frozenCopy(SPEND_APPROVAL_REQUIRED),
     verbs: frozenCopy(CANONICAL_VERBS),
     packProviders: Object.freeze(registeredPacks),
+    ...(resolvedContentPack ? { contentPack: frozenCopy(resolvedContentPack) } : {}),
     ...(Array.isArray(plugins) ? { plugins: frozenCopy(plugins) } : {}),
     runtimeHints: Object.freeze({
       ffmpegConfigured: hasEnvSignal(safeEnv, ['FFMPEG']),
@@ -433,6 +437,7 @@ export function buildCapabilitiesRouter(capsInput = null) {
     verbs: caps.verbs,
     recipes: STANDARD_RECIPES,
     packProviders: [...caps.packProviders],
+    ...(caps.contentPack ? { contentPack: frozenCopy(caps.contentPack) } : {}),
     nextStep: 'index.search(query, { ns, backends, costBand }) -> index.get(id, { sections }) -> compile -> probe -> run -> inspect',
   };
 
@@ -459,6 +464,16 @@ export function buildCapabilitiesRouter(capsInput = null) {
       router.packProviders.pop();
       router.packProvidersOmitted = packOmitted += 1;
     }
+  }
+  if (tokensOf() >= ROUTER_TOKEN_LIMIT && router.contentPack) {
+    const cp = router.contentPack;
+    router.contentPack = Object.freeze({
+      package: cp.package,
+      installed: cp.installed,
+      status: cp.status,
+      version: cp.version,
+      counts: cp.counts,
+    });
   }
   Object.freeze(router.packProviders);
   return Object.freeze(router);

@@ -9,6 +9,7 @@ import { estimateTokens, truncateToTokens } from './tokenizer.mjs';
 export { estimateTokens, tokenize, truncateToTokens } from './tokenizer.mjs';
 export { createBm25Index, VALID_NAMESPACES, VALID_COST_BANDS, VALID_GRADES } from './bm25.mjs';
 export { BUILTIN_RECIPES, BUILTIN_ASSETS, BUILTIN_PRIORS, loadCardsFromRoot } from './compiler.mjs';
+export { CONTENT_NAMESPACE, CONTENT_PACKAGE, PACK_KINDS, createContentPackProvider, inspectContentPack } from './content-provider.mjs';
 
 export const L0_ROUTER_TOKEN_LIMIT = 1500;
 export const L1_SEARCH_TOKEN_LIMIT = 1200;
@@ -192,6 +193,9 @@ export function createCompiledIndex(options = {}) {
         totalEntries: compiled.byId.size,
         byNamespace: countsByNamespace(),
         packProviders: compiled.providerIds,
+        ...(compiled.providerErrors.length > 0
+          ? { providerErrors: compiled.providerErrors.map((e) => ({ providerId: e.providerId, error: e.error })) }
+          : {}),
       },
     };
     if (estimateTokens(JSON.stringify(out)) >= L0_ROUTER_TOKEN_LIMIT) {
@@ -268,6 +272,8 @@ export function createCompiledIndex(options = {}) {
       id: entry.id,
       ns: entry.ns,
       title: entry.title,
+      summary: entry.summary,
+      tags: [...(entry.tags ?? [])],
       grade: entry.grade,
       costBand: entry.costBand,
       backends: [...entry.backends],

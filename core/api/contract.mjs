@@ -97,7 +97,7 @@ export const CONTRACT_VERBS = Object.freeze([
   Object.freeze({
     name: 'capabilities',
     title: '能力边界清单与路由入口',
-    description: '读取实时能力清单（canDo / cannotDo / rejectedDirections）、后端在线状态、硬件预算边界与标准短片母版入口。',
+    description: '读取实时能力清单（canDo / cannotDo / rejectedDirections）、后端在线状态、硬件预算边界、内容包安装状态与标准短片母版入口。',
     auth: 'account',
     tokenBudget: Object.freeze({ router: 800, full: 1500 }),
     http: Object.freeze([Object.freeze({ method: 'GET', path: '/v1/capabilities' })]),
@@ -111,7 +111,7 @@ export const CONTRACT_VERBS = Object.freeze([
   Object.freeze({
     name: 'index',
     title: '三层双语分面索引检索与段展开',
-    description: '在 5 个命名空间（card / recipe / asset / capability / prior）执行双语分面 BM25 检索，或按 sections 按需展开单条目规格与蓝图。',
+    description: '在 6 个命名空间（card / recipe / asset / capability / prior / content）执行双语分面 BM25 检索（含内容包风格、卡、手册与路线模版），或按 sections 按需展开单条目规格与蓝图。',
     auth: 'account',
     tokenBudget: Object.freeze({ search: 1200, get: 1500 }),
     http: Object.freeze([
@@ -125,7 +125,7 @@ export const CONTRACT_VERBS = Object.freeze([
       q: { type: 'string', description: '中英文自由检索关键词' },
       query: { type: 'string', description: 'q 的等价别名' },
       id: { type: 'string', description: 'op=get 时的目标条目标识' },
-      namespaces: { type: 'array', items: { type: 'string', enum: ['card', 'recipe', 'asset', 'capability', 'prior'] } },
+      namespaces: { type: 'array', items: { type: 'string', enum: ['card', 'recipe', 'asset', 'capability', 'prior', 'content'] } },
       constraints: {
         type: 'object',
         properties: {

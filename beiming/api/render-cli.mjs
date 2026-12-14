@@ -21,6 +21,15 @@ export function formatCapabilities(caps) {
     lines.push('', '[插件]（beiming plugin list 看详情）');
     for (const p of caps.plugins) lines.push(`  ${p.statusText}  ${p.id}${p.version ? `@${p.version}` : ''}${p.reason ? `：${p.reason}` : ''}`);
   }
+  if (caps.contentPack) {
+    const cp = caps.contentPack;
+    if (cp.installed) {
+      const c = cp.counts ?? {};
+      lines.push('', `[内容包] ${cp.package}@${cp.version ?? '未知'}（${cp.status}；风格 ${c.style ?? 0}、卡 ${c.card ?? 0}、手册 ${c.manual ?? 0}、路线模版 ${c.template ?? 0}；检索用 index 的 ${cp.namespace} 命名空间，取用用 ${cp.fetchHint ?? 'beiming content get <编号> --to <空目录>'}）`);
+    } else {
+      lines.push('', `[内容包] ${cp.package}（${cp.status}${cp.reason ? `：${cp.reason}` : ''}；安装：${cp.installHint ?? 'npm install -g beiming-engine-server'}）`);
+    }
+  }
   lines.push('', '[能做]');
   for (const c of caps.canDo) lines.push(`  - ${c.id}：${c.summary}`);
   lines.push('', '[不能做]');

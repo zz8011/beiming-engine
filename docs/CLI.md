@@ -108,13 +108,13 @@
 
 使用者只记 `beiming <子命令>`（`package.json` 的 `bin`，入口 `tools/cli.mjs`）。在仓库里用先 `npm link` 一次；不想链接就写 `node tools/cli.mjs <子命令>`。`beiming --help` 一屏列全；带「动作」的是组（如 `beiming audio sfx`），`beiming <组>` 列出这一组的动作。子命令只是转发：参数、`--help`、`--json` 与退出码都是目标入口自己的，子进程的退出码和信号原样带回。契约测试对每个子命令的入口照第 1–4 节逐个验证；这张表和 `tools/cli.mjs` 不一致时 `core.cli-registry` 检查报错。
 
-**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`mcp connect`、`mcp setup`、`plugin add|list|remove`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
+**装包后能用哪几条**：`tools/cli.mjs` 子命令表里每一项都标了 `where`：`anywhere`（随处可用：`doctor`、`capabilities`、`content`、`mcp connect`、`mcp setup`、`plugin add|list|remove`）或 `checkout`（要在仓库检出里用）。从 npm 装的 `beiming`（入口在某个 `node_modules` 之内）敲 `checkout` 的命令不起子进程、退出码 3，提示改用仓库检出；仓库检出里（含 `npm link`）照常转发。发行包只带 `anywhere` 命令的引用闭包（`node tools/pack-files.mjs` 生成，见 [RELEASING.md](RELEASING.md)），改了标记重跑一次即可。
 
 | 子命令 | 入口 | 属主 | 状态 |
 |---|---|---|---|
 | `beiming doctor` | `tools/env/doctor.mjs` | 环境 | 已接入：唯一的环境体检（`--route`、`--gpu`、`--quick`、`--out`） |
 | `beiming setup` | `tools/env/setup.mjs` | 环境 | 已接入；npm 脚本 `setup` 也留着（`.githooks/` 的提示里写的是它，只读区不改） |
-| `beiming capabilities` | `beiming/api/render-cli.mjs capabilities` | 接口 | 能力清单，和 MCP `capabilities` 工具同一份（`--json` 机器读，`--view router\|full`）；参数解析是自带的，契约测试登记为已知例外 |
+| `beiming capabilities` | `beiming/api/render-cli.mjs capabilities` | 接口 | 能力清单，和 MCP `capabilities` 工具同一份（`--json` 机器读，`--view router\|full`，含内容包安装状态与各类条目数）；参数解析是自带的，契约测试登记为已知例外 |
 | `beiming new` | `tools/new-film.mjs` | 治理骨架 | 已接入（支持 `--backend webgpu` 生成 A/C 同源离屏作品，D12） |
 | `beiming film` | `tools/film/cli.mjs` | 出片编排 | 已接入：四条路线统一的 `beiming film build films/<名字>`（子命令 new / check / stills / animatic / build / mix / assemble / render / review / status / qa / plan / job-status / job-cancel / paint-plan / paint-approve / paint-act / paint-status；`job-status`、`job-cancel` 查看和取消作品的后台任务，状态在 `<作品>/out/jobs/`；绘制贴图先 `paint-plan` 出带估算的计划，花钱的计划要 `paint-approve` 记下人的原话才能 `paint-act` 在后台执行，审批单和花费台账在 `<作品>/approvals/`；批准花钱的 `paint-approve` 只能来自人的原话；终渲默认自动模式，`--delivery-mode review` 启用人工创作闸；A/C 支持 `audio.telemetry: true` 导出 `kinematics.json` / `BEIMING_KINEMATICS`、`dialogue.json` 自动合成 `BEIMING_DIALOGUE_DIR`、`BEIMING_AUDIO_STEMS` 分轨收集，以及 `mix` 阶段 `engine.audio.qa` 前置快败硬门 `audio/qa.json`） |
 | `beiming qa` | `tools/qa/cli.mjs` | 机器 QA | 已接入 |
@@ -141,7 +141,7 @@
 | `beiming c runtime` | `tools/c-runtime.mjs` | C 路线 | 已接入 |
 | `beiming check` | `tools/check-all.mjs` | 测试与 CI | 已接入：全仓闸门自检（同 npm 脚本 `check`） |
 | `beiming content` | `tools/content-index.mjs` | 内容 | 已接入：参数原样转给主仓的 npm 内容包 `beiming-engine`（`find <关键词…>`、`get <编号> --to <空目录>`）；内容包是引擎包的依赖，一起装上 |
-| `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
+| `beiming mcp connect` | `beiming/api/render-cli.mjs mcp connect` | 接口 | 八个工具，连本机常驻进程（`index` 支持 `card / recipe / asset / capability / prior / content` 六个命名空间，其中 `content` 索引 npm 内容包 `beiming-engine` 的风格、卡、手册与路线模版）；契约测试登记为已知例外（stdio 长连接，不套命令信封） |
 | `beiming mcp setup` | `tools/mcp-setup.mjs` | 接口 | 已接入：`beiming mcp setup <claude\|codex\|cursor\|gemini>` 把 `beiming mcp connect` 登记到这家工具。默认只打印将执行的命令或将写的内容，`--yes` 才执行，`--print` 只打印；claude、codex、gemini 调它们自己的 `mcp add`（claude、gemini 登记到本用户），本机没装退出码 3 并给出手动写法；cursor 写当前目录（或 `--dir`）的 `.cursor/mcp.json`，已有文件就合并、别的条目保留，文件不是合法 JSON 退出码 4、不改它 |
 | `beiming plugin add` | `beiming/api/plugin-cli.mjs add` | 插件 | 已接入：`beiming plugin add <目录>` 读目录里的 `plugin.json`，核对清单（`plugin-manifest/1.0`）、种类与隔离方式（这一版只装 `render-backend` + `in-process`，别的报不支持、退出码 4）、入口文件摘要与清单摘要锁（对不上退出码 4），通过后写进 `$BEIMING_HOME/plugins.json`；相对路径按 `BEIMING_CWD` 算，目录不在退出码 2；写法见 [PLUGINS.md](PLUGINS.md) |
 | `beiming plugin list` | `beiming/api/plugin-cli.mjs list` | 插件 | 已接入：已登记的插件和状态（可用、摘要变了、目录不见了、种类暂不支持、清单不合规），`--json` 给机器 |

@@ -21,7 +21,7 @@ metadata:
 ## 两个 MCP，各管各的
 
 - **建模**：建模包自己的入口，四个工具 `eval`、`inspect`、`tx`、`export`。它**不在** `beiming mcp connect` 的八个工具里，要另外登记一条（[connect.md](references/connect.md)）。
-- **做片**：`beiming mcp connect`，八个工具；做片流程见 beiming-film 技能。
+- **做片与找风格/卡**：`beiming mcp connect`，八个工具；需要给模型配短片风格、工艺卡或手册时，先用 `index` 工具搜 `content` 命名空间（`namespaces: ["content"]`），取到本地用 `beiming content get <编号> --to <空目录>`；做片流程见 beiming-film 技能。
 
 ## 四个工具
 
