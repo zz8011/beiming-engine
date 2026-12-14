@@ -1,300 +1,403 @@
-/* SPDX-License-Identifier: MIT */
+/* 北冥工作台。
+   版面自己说话：上面两块是画面（左边已经出的帧，右边带着改动的试渲），画面下面横着整片的时间条，再下面是各自的操作，最底一条是后台发生的事。
+   界面不带颜色：颜色只属于画面本身，和 成功 / 警告 / 失败 三种状态。 */
+
 :root {
-  --bg: #0f1216;
-  --panel: #171c23;
-  --panel-alt: #1f2630;
-  --border: #2c3543;
-  --text: #e6ecf2;
-  --muted: #93a1b3;
-  --accent: #4fd1c5;
-  --accent-strong: #2ea69a;
-  --danger: #f56565;
-  --warn: #ecc94b;
-  --font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color-scheme: dark;
+  --stage: oklch(0.105 0 0);   /* 看的地方：最深 */
+  --frame: oklch(0.165 0 0);   /* 外围和记录 */
+  --panel: oklch(0.195 0 0);   /* 动手的地方 */
+  --lift: oklch(0.24 0 0);     /* 悬停 */
+  --line: oklch(0.275 0 0);
+  --line-soft: oklch(0.225 0 0);
+  --fg-1: oklch(0.975 0 0);    /* 当前这一帧、选中的、主操作 */
+  --fg-2: oklch(0.87 0 0);     /* 正文 */
+  --fg-3: oklch(0.72 0 0);     /* 次要 */
+  --fg-4: oklch(0.61 0 0);     /* 暗 */
+  --fg-5: oklch(0.44 0 0);     /* 占位、禁用 */
+  --ok: oklch(0.80 0.16 150);
+  --warn: oklch(0.83 0.15 85);
+  --bad: oklch(0.74 0.17 27);
+  --on-primary: oklch(0.13 0 0);
+  --sans: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+  --serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", serif;
+  --log-h: clamp(104px, 18vh, 208px);
+  /* 动效只有这一套（dom.mjs 里是同一组数）：快的给悬停和按下，常的给出现和换内容，一条减速曲线 */
+  --t1: 120ms;
+  --t2: 220ms;
+  --t3: 420ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
 }
 
 * { box-sizing: border-box; }
-
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
 body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.wb-topbar {
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
-}
-
-.wb-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.wb-brand h1 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.wb-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.wb-subtitle {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.wb-grid {
   display: grid;
-  grid-template-columns: minmax(320px, 1.35fr) minmax(300px, 1fr) minmax(280px, 0.95fr);
-  gap: 12px;
-  padding: 12px;
-  min-height: calc(100vh - 48px);
-}
-
-@media (max-width: 1120px) {
-  .wb-grid { grid-template-columns: 1fr; }
-}
-
-.wb-surface {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.wb-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
-}
-
-.wb-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.wb-controls,
-.wb-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.wb-badge {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--accent);
-  background: var(--panel-alt);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 6px;
-}
-
-.wb-select,
-.wb-input,
-.wb-btn {
-  background: var(--panel-alt);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 4px 8px;
-  font-size: 12px;
-}
-
-.wb-btn { cursor: pointer; }
-.wb-btn-active { border-color: var(--accent); color: var(--accent); }
-.wb-btn-primary { background: var(--accent-strong); border-color: var(--accent); color: #091316; font-weight: 600; }
-
-.wb-stage {
-  background: #090b0e;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px;
-  min-height: 160px;
-}
-
-.wb-stage-meta {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--muted);
-  margin-bottom: 6px;
-}
-
-.wb-stage-img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 4px;
-}
-
-.wb-stage-compare {
-  position: relative;
-}
-
-.wb-stage-img-wipe {
-  position: absolute;
-  inset: 0;
-  height: 100%;
-  object-fit: cover;
-}
-
-.wb-tt-img,
-.wb-probe-img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 4px;
-  margin-top: 6px;
-}
-
-.wb-stage-frame {
-  position: relative;
-}
-
-/* bbox2d 叠放在画面之上：与图片共用定位框，SVG 绝对定位贴住画面，不再作为图片下方的独立块。 */
-.wb-bbox-badge {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.wb-bbox-svg {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.wb-tt-views {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.wb-lane-title {
-  margin: 0 0 6px 0;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-
-.wb-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.wb-thumb {
-  background: var(--panel-alt);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 4px 7px;
-  font-family: var(--mono);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.wb-thumb-active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.wb-pass-bar {
-  display: flex;
-  gap: 2px;
-  margin-top: 4px;
-}
-
-.wb-pass-seg {
-  background: #234e52;
-  border: 1px solid #2c7a7b;
-  border-radius: 3px;
-  padding: 2px 4px;
-  font-family: var(--mono);
-  font-size: 10px;
-  white-space: nowrap;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
   overflow: hidden;
-  text-overflow: ellipsis;
+  background: var(--frame);
+  color: var(--fg-2);
+  font: 13px/1.4 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
 }
+button, input, select { font: inherit; color: inherit; margin: 0; }
+button { touch-action: manipulation; }
+:focus { outline: none; }
+:focus-visible { outline: 1px solid var(--fg-1); outline-offset: 1px; }
+.n { font-family: var(--mono); font-variant-numeric: tabular-nums slashed-zero; }
 
-.wb-qa-jump {
-  display: block;
-  width: 100%;
-  text-align: left;
-  margin-bottom: 4px;
-  background: var(--panel-alt);
-  color: var(--warn);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 5px 8px;
-  font-family: var(--mono);
-  font-size: 11px;
-  cursor: pointer;
+/* 状态圆点：全页同一个 */
+.wb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-5); transition: background-color var(--t2) var(--ease); }
+.wb-dot[data-s="ok"] { background: var(--ok); }
+.wb-dot[data-s="warn"] { background: var(--warn); }
+.wb-dot[data-s="bad"] { background: var(--bad); }
+.wb-dot[data-s="busy"] { background: var(--fg-1); animation: wb-breathe 1.4s ease-in-out infinite; }
+.wb-dot[data-s="lost"] { background: var(--warn); animation: wb-breathe 1.4s ease-in-out infinite; }
+@keyframes wb-breathe { 50% { opacity: 0.25; } }
+@keyframes wb-fade { from { opacity: 0; } }
+
+/* ---------- 顶栏：片号就是标题 ---------- */
+.wb-top {
+  display: flex; align-items: center; gap: 14px;
+  height: 34px; padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
 }
+.wb-mark { font: 14px var(--serif); letter-spacing: 0.28em; color: var(--fg-3); }
+.wb-film { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 400 13px var(--mono); color: var(--fg-1); }
+.wb-rev { overflow: hidden; font: 11px/16px var(--mono); color: var(--fg-3); font-variant-numeric: tabular-nums slashed-zero; }
+.wb-rev > span { display: block; }
+.wb-link { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-3); }
+.wb-link > span:not(:empty) { animation: wb-fade var(--t2) var(--ease); }
 
-.wb-stem-row,
-.wb-param-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 5px;
+/* ---------- 骨架 ----------
+   六行：后台停了 / 待批的事 / 两块画面 / 整片时间条 / 各自的操作 / 记录。
+   帧和试渲两块自己不占格子（display: contents），让里面的画面和操作直接对齐到同一行，两块画面永远同高。 */
+.wb {
+  display: grid; min-height: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* --under-h：时间条正在连着换帧时，页面把「各自的操作」那一行的高度按住，免得画面跟着各个镜头参数的多少变大小 */
+  grid-template-rows: auto auto minmax(0, 1fr) auto var(--under-h, auto) auto;
 }
+#surface-frames, #surface-probe { display: contents; }
+.wb-down { grid-area: 1 / 1 / 2 / -1; }
+.wb-approvals { grid-area: 2 / 1 / 3 / -1; }
+#surface-frames > .wb-stage { grid-area: 3 / 1; }
+#surface-frames > .wb-under { grid-area: 5 / 1; }
+#surface-probe > .wb-stage { grid-area: 3 / 2; border-left: 1px solid var(--line); }
+#surface-probe > .wb-reel { grid-area: 4 / 1 / 5 / -1; }
+#surface-probe > .wb-under { grid-area: 5 / 2; border-left: 1px solid var(--line); }
+#surface-events { grid-area: 6 / 1 / 7 / -1; }
+/* 还没有任何一帧：帧这一块不占地方，试渲用整宽 */
+#surface-frames[data-empty] > .wb-stage,
+#surface-frames[data-empty] > .wb-under { display: none; }
+.wb:has(> #surface-frames[data-empty]) > #surface-probe > .wb-stage,
+.wb:has(> #surface-frames[data-empty]) > #surface-probe > .wb-under { grid-column: 1 / -1; border-left: 0; }
 
-.wb-stem-name {
-  width: 48px;
-  font-family: var(--mono);
-  text-transform: uppercase;
-  font-size: 11px;
+/* ---------- 画面 ---------- */
+.wb-stage {
+  position: relative; min-width: 0; min-height: 0;
+  display: grid; place-items: center;
+  padding: 30px 30px 34px;
+  background: var(--stage);
+  container-type: size;
 }
+/* 画框：按片子的宽高比撑到放得下的最大。--ar 由页面在拿到画面时写上，没拿到前按 16:9 */
+.wb-view {
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--ar, 1.7778)));
+  aspect-ratio: var(--ar, 1.7778);
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 0.07);
+}
+.wb-view > img, .wb-stage-compare > img {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain;
+}
+.wb-stage-compare { position: absolute; inset: 0; }
+/* 卷帘：分界处一根细线，直接跟手 */
+.wb-wipe-line { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: #fff; mix-blend-mode: difference; pointer-events: none; }
+.wb-bbox { position: absolute; inset: 0; color: #fff; mix-blend-mode: difference; pointer-events: none; }
+.wb-bbox-svg { display: block; width: 100%; height: 100%; }
+/* 压暗层：试渲进行中压一档；新画面到了从压暗回到正常亮度 */
+.wb-veil { position: absolute; inset: 0; background: var(--stage); opacity: 0; pointer-events: none; transition: opacity var(--t2) var(--ease); }
+.wb-view[data-busy] > .wb-veil { opacity: 0.5; }
 
+/* 信息贴在画框四角外：左上是哪一帧，右上是哪个版本，左下是怎么看，右下是现在怎样 */
+.wb-at {
+  position: absolute; display: flex; align-items: center; gap: 10px;
+  max-width: 62%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: 11px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-4);
+}
+.wb-at:empty { display: none; }
+.wb-at b { font-weight: 400; font-size: 13px; color: var(--fg-1); }
+.wb-at-tl { left: 0; bottom: 100%; padding: 0 0 7px 1px; overflow: visible; max-width: none; }
+.wb-at-tr { right: 0; bottom: 100%; padding: 0 1px 7px 0; display: block; max-width: 50%; }
+.wb-at-bl { left: 0; top: 100%; height: 30px; padding: 7px 0 0 1px; overflow: visible; }
+.wb-at-br { right: 0; top: 100%; height: 30px; padding: 7px 1px 0 0; gap: 7px; }
+.wb-at-sep { color: var(--fg-5); margin: 0 -3px; }
+.wb-at-tl > span:last-child { margin-left: -4px; }
+
+/* 读数就是控件：左上角的镜头和帧号可以直接改 */
+.wb-ch {
+  appearance: none; border: 0; border-radius: 0; padding: 0 12px 0 0; cursor: pointer;
+  font: 13px var(--mono); color: var(--fg-1);
+  background:
+    linear-gradient(45deg, transparent 50%, var(--fg-4) 50%) right 4px top 55% / 4px 4px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--fg-4) 50%) right 0 top 55% / 4px 4px no-repeat;
+}
+.wb-at-bl .wb-ch { font-size: 11px; color: var(--fg-2); }
+.wb-frame-no {
+  width: 4.4ch; padding: 0; border: 0; border-bottom: 1px solid transparent; background: none;
+  font: 13px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-1);
+  transition: border-color var(--t1) var(--ease);
+}
+.wb-frame-no:hover { border-bottom-color: var(--fg-5); }
+.wb-frame-no:focus { outline: none; border-bottom-color: var(--fg-1); }
+.wb-wipe { appearance: none; width: 96px; height: 14px; margin: 0; background: none; cursor: ew-resize; }
+.wb-wipe::-webkit-slider-runnable-track { height: 1px; background: var(--fg-5); }
+.wb-wipe::-webkit-slider-thumb { appearance: none; width: 2px; height: 11px; margin-top: -5px; background: var(--fg-1); }
+.wb-wipe::-moz-range-track { height: 1px; background: var(--fg-5); }
+.wb-wipe::-moz-range-thumb { width: 2px; height: 11px; border: 0; border-radius: 0; background: var(--fg-1); }
+.wb-tog { border: 0; padding: 0; background: none; font: 11px var(--sans); color: var(--fg-4); cursor: pointer; transition: color var(--t1) var(--ease); }
+.wb-tog:hover { color: var(--fg-2); }
+.wb-tog[aria-pressed="true"] { color: var(--fg-1); box-shadow: 0 1px 0 var(--fg-1); }
+
+/* ---------- 构图准星：寻像器的中心十字和三分刻度。点哪里，镜头就朝哪里转 ---------- */
 .wb-crosshair {
-  border: 1px dashed var(--accent);
-  border-radius: 6px;
-  padding: 28px 12px;
-  text-align: center;
-  color: var(--muted);
-  cursor: crosshair;
-  background: radial-gradient(circle at center, rgba(79, 209, 197, 0.08), transparent 65%);
+  position: absolute; inset: 0; display: none; overflow: hidden;
+  cursor: crosshair; touch-action: pan-y; mix-blend-mode: difference;
+  --c: linear-gradient(#fff, #fff);
+  background:
+    var(--c) calc(50% - 10px) 50% / 12px 1px no-repeat, var(--c) calc(50% + 10px) 50% / 12px 1px no-repeat,
+    var(--c) 50% calc(50% - 10px) / 1px 12px no-repeat, var(--c) 50% calc(50% + 10px) / 1px 12px no-repeat,
+    var(--c) 33.333% 0 / 1px 7px no-repeat, var(--c) 66.667% 0 / 1px 7px no-repeat,
+    var(--c) 33.333% 100% / 1px 7px no-repeat, var(--c) 66.667% 100% / 1px 7px no-repeat,
+    var(--c) 0 33.333% / 7px 1px no-repeat, var(--c) 0 66.667% / 7px 1px no-repeat,
+    var(--c) 100% 33.333% / 7px 1px no-repeat, var(--c) 100% 66.667% / 7px 1px no-repeat;
 }
+.wb-view[data-aimable]:not([data-error]) > .wb-crosshair { display: block; }
+/* 指针悬上来时，从中心拉出一根线到指针：这一下镜头会转过去多少。只改 transform，直接跟手 */
+.wb-aim, .wb-aim-ring, .wb-ping { position: absolute; left: 50%; top: 50%; pointer-events: none; opacity: 0; }
+.wb-aim { width: 1px; height: 1px; background: #fff; transform-origin: 0 50%; transition: opacity var(--t1) var(--ease); }
+.wb-aim-ring { width: 9px; height: 9px; margin: -4.5px; border: 1px solid #fff; border-radius: 50%; transition: opacity var(--t1) var(--ease); }
+.wb-crosshair[data-aiming] > .wb-aim, .wb-crosshair[data-aiming] > .wb-aim-ring { opacity: 1; }
+.wb-ping { width: 44px; height: 44px; margin: -22px; border: 1px solid #fff; border-radius: 50%; }
 
-.wb-approval-modal {
-  border: 1px solid var(--warn);
-  border-radius: 6px;
-  padding: 10px;
-  background: rgba(236, 201, 75, 0.06);
-}
+/* 试渲进行中：画面下沿一段光来回扫 */
+.wb-scan { position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; transition: opacity var(--t2) var(--ease); }
+.wb-scan::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 38%; background: var(--fg-1); animation: wb-scan 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate paused; }
+.wb-view[data-busy] > .wb-scan { opacity: 1; }
+.wb-view[data-busy] > .wb-scan::before { animation-play-state: running; }
+@keyframes wb-scan { to { transform: translateX(163.2%); } }
 
-.wb-conflict,
+/* 试渲失败：报错原文就放在本该出画面的地方，等宽、可选中复制 */
 .wb-probe-error {
-  border: 1px solid var(--danger);
-  border-radius: 4px;
-  padding: 8px;
-  color: var(--danger);
-  font-family: var(--mono);
-  font-size: 11px;
+  position: absolute; inset: 0; margin: 0; overflow: auto;
+  display: grid; align-content: center;
+  padding: clamp(14px, 5cqw, 44px);
+  font: 12px/1.7 var(--mono); color: var(--bad);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+  animation: wb-fade var(--t2) var(--ease);
+}
+
+/* ---------- 整片时间条：横向就是时间。上沿是镜头的起止，一格一张小图，格下是帧号，竖线是现在这一帧 ---------- */
+.wb-reel {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 14px;
+  min-width: 0; padding: 5px 14px 6px; background: var(--stage); border-top: 1px solid var(--line);
+}
+.wb-reel-play { min-width: 2.2em; margin-top: 2px; font-size: 12px; text-align: left; color: var(--fg-2); }
+.wb-reel-play:disabled { color: var(--fg-5); cursor: default; }
+.wb-reel-track { position: relative; min-width: 0; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.wb-reel-shots { display: flex; height: 15px; font: 10px/14px var(--mono); color: var(--fg-4); }
+.wb-reel-shots > span { flex: 1 0 0; min-width: 0; overflow: hidden; white-space: nowrap; padding-left: 5px; border-left: 1px solid var(--fg-5); transition: color var(--t2) var(--ease); }
+.wb-reel-shots > span[data-on] { color: var(--fg-1); }
+.wb-reel-cells { display: flex; gap: 1px; }
+.wb-reel-cell { flex: 1 0 0; min-width: 0; overflow: hidden; pointer-events: none; font: 10px/14px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-5); }
+.wb-reel-cell > span { display: block; padding: 2px 0 0 1px; transition: color var(--t1) var(--ease); }
+.wb-reel-cell[data-on] > span { color: var(--fg-1); }
+.wb-reel-pic { position: relative; display: block; height: 46px; overflow: hidden; background: var(--frame); }
+.wb-reel-pic > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--t2) var(--ease); }
+.wb-reel-cell[data-has] img { opacity: 1; }
+/* 版本变了、这张还是旧版本的样子：压暗，等新的补上 */
+.wb-reel-cell[data-stale] img { opacity: 0.3; }
+/* 现在这一帧的竖线，和指针悬着时跟手的那一根：都用画面的反色画，直接到位，不带缓动 */
+.wb-reel-head, .wb-reel-ghost { position: absolute; top: 11px; left: 0; width: 1px; height: 50px; margin-left: -0.5px; background: #fff; mix-blend-mode: difference; pointer-events: none; }
+.wb-reel-ghost { top: 15px; height: 46px; opacity: 0; transition: opacity var(--t1) var(--ease); }
+.wb-reel-ghost::after { content: attr(data-f); position: absolute; left: 4px; top: 2px; font: 10px/12px var(--mono); color: #fff; }
+.wb-reel-track[data-hover] > .wb-reel-ghost { opacity: 0.55; }
+
+/* ---------- 画面下方：动手的地方 ---------- */
+.wb-under { min-width: 0; min-height: 0; max-height: 34vh; overflow: auto; background: var(--panel); border-top: 1px solid var(--line); }
+/* 下面没东西时不留一条线；但旁边那一块有东西时，这边跟着补齐成同一条带子 */
+.wb-under:empty { border-top-width: 0; }
+.wb:has(.wb-under:not(:empty)) .wb-under:empty { border-top-width: 1px; }
+
+/* 片条：四行是四种取帧，行头像时间线的轨道名 */
+.wb-lanes { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 14px; padding: 9px 14px 10px; }
+.wb-lane-head { font-size: 12px; line-height: 22px; color: var(--fg-4); }
+.wb-strip { display: flex; flex-wrap: wrap; align-items: center; font: 11px var(--mono); font-variant-numeric: tabular-nums slashed-zero; }
+.wb-shot-tag { padding: 0 4px 0 12px; color: var(--fg-5); }
+.wb-shot-tag:first-child { padding-left: 0; }
+/* 帧号：片条里和记录里长得一样，点了都是跳到那一帧 */
+.wb-thumb {
+  position: relative; height: 22px; padding: 0 5px; border: 0; border-radius: 0; background: none;
+  font: 11px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-3); cursor: pointer;
+  transition: color var(--t1) var(--ease), background-color var(--t1) var(--ease);
+}
+.wb-thumb small { margin-left: 4px; font-size: 10px; color: var(--fg-5); }
+.wb-thumb:hover { color: var(--fg-1); background: var(--lift); }
+.wb-thumb:active { background: var(--line); }
+.wb-thumb-active { color: var(--fg-1); }
+/* 选中的那一帧：帧号下一道短线，从中间向两边长出 */
+.wb-thumb::after { content: ""; position: absolute; left: 5px; right: 5px; bottom: 1px; height: 2px; background: var(--fg-1); transform: scaleX(0); transition: transform var(--t2) var(--ease); }
+.wb-thumb-active::after { transform: scaleX(1); }
+
+/* 道具转台：一件一行，六个视角 */
+.wb-tt { padding: 2px 14px 10px; }
+.wb-lanes + .wb-tt { border-top: 1px solid var(--line-soft); padding-top: 9px; }
+.wb-tt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; padding: 3px 0; }
+.wb-tt-label { display: flex; align-items: center; gap: 8px; min-width: 0; font: 12px var(--mono); color: var(--fg-2); }
+.wb-tt-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-tt-note { color: var(--fg-4); font-family: var(--sans); }
+.wb-tt-views { display: flex; }
+.wb-tt-view { font-family: var(--sans); font-size: 12px; }
+.wb-tt-img { grid-column: 1 / -1; display: block; height: 108px; max-width: 100%; object-fit: contain; background: var(--stage); }
+
+/* ---------- 后台停了：横在最上面，挡着后面所有的事。画面压暗，能动手的地方由页面整块设成不可用 ---------- */
+.wb-down {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 11px 14px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
+  font-size: 12px; line-height: 1.6; color: var(--fg-2); animation: wb-fade var(--t2) var(--ease);
+}
+.wb-down > b { flex: none; font-weight: 600; font-size: 13px; color: var(--bad); }
+.wb-down > span { min-width: 0; user-select: text; }
+.wb-view > img, .wb-stage-compare > img { transition: opacity var(--t3) var(--ease); }
+.wb[data-down] .wb-view > img, .wb[data-down] .wb-stage-compare > img, .wb[data-down] .wb-reel-pic > img { opacity: 0.3; }
+.wb[data-down] .wb-btn { border-color: var(--line-soft); background: none; color: var(--fg-5); font-weight: 400; }
+.wb[data-down] .wb-btn-quiet { border-color: transparent; }
+
+/* ---------- 待批的事：横在最上面一整行，挡着后面的事；签了名按钮才亮 ---------- */
+.wb-approvals { background: var(--panel); min-width: 0; }
+.wb-approval {
+  display: flex; align-items: center; gap: 10px; overflow: hidden;
+  height: 44px; padding: 0 14px; border-bottom: 1px solid var(--line); font-size: 12px; white-space: nowrap;
+}
+.wb-approval-what { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-right: auto; }
+.wb-approval-what b { font-weight: 600; font-size: 13px; color: var(--fg-1); }
+.wb-approval-what span { overflow: hidden; text-overflow: ellipsis; color: var(--fg-4); }
+.wb-approval-fail { color: var(--bad); user-select: text; overflow: hidden; text-overflow: ellipsis; animation: wb-fade var(--t2) var(--ease); }
+.wb-approval-fail[data-busy] { color: var(--fg-3); }
+.wb-approval .wb-input { flex: none; width: 148px; height: 28px; padding: 0 9px; border-color: var(--line); text-align: left; font-family: var(--sans); }
+.wb-approval .wb-input::placeholder { color: var(--fg-5); }
+
+/* ---------- 参数：一张卡一组，名字在左，数在右；改过还没提交的，行首一根短线 ---------- */
+.wb-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 14px 28px; align-content: start; padding: 12px 14px 4px; }
+.wb-card-group { min-width: 0; margin: 0; padding: 0; border: 0; }
+.wb-card-group legend { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; width: 100%; padding: 0 0 5px; font: 12px var(--mono); color: var(--fg-1); }
+.wb-card-use { color: var(--fg-5); font-size: 11px; }
+.wb-param-row {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 118px; align-items: center;
+  height: 27px; padding-left: 9px; border-top: 1px solid var(--line-soft);
+  font: 12px var(--mono); color: var(--fg-3); transition: color var(--t2) var(--ease);
+}
+.wb-param-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-param-row::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2px; background: var(--fg-1); transform: scaleY(0); transition: transform var(--t2) var(--ease); }
+.wb-param-row[data-dirty]::before { transform: scaleY(1); }
+.wb-param-row[data-dirty] { color: var(--fg-1); }
+.wb-input {
+  width: 100%; height: 23px; padding: 0 6px; border: 1px solid transparent; border-radius: 0; background: none;
+  text-align: right; font: 12px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-2);
+  appearance: textfield; -moz-appearance: textfield;
+  transition: border-color var(--t1) var(--ease), color var(--t1) var(--ease);
+}
+.wb-input::-webkit-inner-spin-button, .wb-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.wb-param-row[data-dirty] .wb-input { color: var(--fg-1); }
+.wb-input:hover { border-color: var(--line); }
+.wb-input:focus { outline: none; border-color: var(--fg-1); color: var(--fg-1); }
+
+/* 三个动作：提交是实心的那个；放弃离它远 */
+.wb-actions { display: flex; align-items: center; gap: 8px; padding: 10px 14px 12px; }
+.wb-form + .wb-actions { padding-top: 12px; }
+.wb-btn {
+  flex: none; height: 28px; padding: 0 14px; border: 1px solid var(--line); border-radius: 2px; background: none;
+  font-size: 12px; color: var(--fg-2); white-space: nowrap; cursor: pointer;
+  transition: transform var(--t1) var(--ease), border-color var(--t1) var(--ease), color var(--t1) var(--ease), background-color var(--t1) var(--ease), opacity var(--t1) var(--ease);
+}
+.wb-btn:hover { border-color: var(--fg-3); color: var(--fg-1); }
+.wb-btn:active { transform: scale(0.97); }
+.wb-btn-primary { border-color: var(--fg-1); background: var(--fg-1); color: var(--on-primary); font-weight: 600; }
+.wb-btn-primary:hover { color: var(--on-primary); opacity: 0.88; }
+.wb-btn-quiet { margin-left: auto; padding: 0 8px; border-color: transparent; color: var(--fg-3); }
+.wb-btn-s { height: 22px; padding: 0 10px; font-family: var(--sans); }
+.wb-approval .wb-btn-quiet { margin-left: 0; }
+.wb-btn:disabled { border-color: var(--line-soft); background: none; color: var(--fg-5); font-weight: 400; opacity: 1; cursor: default; transform: none; }
+.wb-btn-quiet:disabled { border-color: transparent; }
+.wb-conflict { margin: 0; padding: 0 14px 12px; font: 12px/1.6 var(--mono); color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; animation: wb-fade var(--t2) var(--ease); }
+
+/* ---------- 记录：一条一行，最新的在最下，自动跟到底（往回翻时不跟） ---------- */
+#surface-events { display: flex; flex-direction: column-reverse; height: var(--log-h); min-width: 0; overflow: auto; overscroll-behavior: contain; background: var(--frame); border-top: 1px solid var(--line); }
+.wb-log { padding: 5px 0 7px; }
+.wb-log-row { display: grid; grid-template-columns: 6px 54px minmax(0, 1fr); align-items: baseline; gap: 0 10px; padding: 3px 14px; font-size: 12px; color: var(--fg-3); }
+.wb-log-row > .wb-dot { align-self: start; margin-top: 6px; }
+.wb-log-time { font: 11px var(--mono); font-variant-numeric: tabular-nums slashed-zero; color: var(--fg-5); }
+.wb-log-body { min-width: 0; overflow-wrap: anywhere; transition: color var(--t2) var(--ease); }
+.wb-log-body .n { margin-left: 9px; font-size: 11px; color: var(--fg-4); }
+.wb-log-body .n:empty { display: none; }
+.wb-log-row:last-child > .wb-log-body, .wb-log-row[data-live] > .wb-log-body { color: var(--fg-1); }
+.wb-log-more { grid-column: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; color: var(--fg-4); }
+.wb-log-more .wb-thumb { padding-left: 0; padding-right: 0; color: var(--fg-2); }
+.wb-log-more .wb-thumb:hover { background: none; box-shadow: 0 1px 0 currentColor; }
+.wb-raw { grid-column: 3; margin: 2px 0; font: 11px/1.6 var(--mono); color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* 一条渲染回执带一根分段条：每一段是一个环节占的时间 */
+.wb-pass-bar { grid-column: 3; display: flex; gap: 1px; height: 3px; max-width: 420px; margin: 5px 0 3px; }
+.wb-pass-seg { min-width: 2px; background: var(--fg-3); }
+.wb-pass-seg:nth-child(2n) { background: var(--fg-5); }
+.wb-pass-seg:nth-child(3n) { background: var(--fg-1); }
+/* 进行中的作业：一根细轨，平滑推进 */
+.wb-prog { grid-column: 3; height: 1px; max-width: 420px; margin: 6px 0 4px; background: var(--line); }
+.wb-prog > i { display: block; height: 100%; background: var(--fg-1); transform-origin: 0 50%; transform: scaleX(0); transition: transform var(--t2) linear; }
+
+/* ---------- 窄屏：从上到下就是干活的顺序 ---------- */
+@media (max-width: 860px) {
+  body { display: block; height: auto; min-height: 100dvh; overflow: auto; }
+  .wb-top { position: sticky; top: 0; z-index: 2; background: var(--frame); }
+  .wb { display: block; }
+  #surface-frames, #surface-probe { display: block; }
+  #surface-frames[data-empty] { display: block; }
+  /* 画面按屏宽撑满，高度跟着宽高比走；竖幅的片子封顶在屏高的六成 */
+  .wb-stage { container-type: inline-size; display: block; padding: 28px 14px 46px; border-left: 0 !important; }
+  .wb-stage:has(> .wb-view > .wb-at-bl:empty):has(> .wb-view > .wb-at-br:empty),
+  .wb-stage:not(:has(.wb-at-bl)):has(> .wb-view > .wb-at-br:empty) { padding-bottom: 14px; }
+  .wb-view { width: min(100cqw, calc(60dvh * var(--ar, 1.7778))); margin: 0 auto; }
+  .wb-at-bl, .wb-at-br { height: 40px; }
+  .wb-under { max-height: none; border-left: 0 !important; }
+  .wb-under:empty { display: none; }
+  .wb-form { grid-template-columns: 1fr; }
+  .wb-input { height: 36px; }
+  .wb-param-row { height: 42px; grid-template-columns: minmax(0, 1fr) 132px; }
+  /* 手指点的：按钮和帧号都不小于 36，主要动作 40 */
+  .wb-btn { height: 40px; }
+  .wb-btn-s { height: 36px; padding: 0 16px; }
+  .wb-thumb { height: 36px; padding: 0 8px; }
+  .wb-lane-head { line-height: 36px; }
+  .wb-reel { padding: 7px 14px 8px; }
+  .wb-reel-play { min-width: 44px; height: 40px; }
+  .wb-down { flex-direction: column; gap: 2px; }
+  /* 画面角上的镜头、帧号、通道：字不变大，能点到的范围上下各撑出 10；帧号的焦点线画回字的下面 */
+  .wb-ch, .wb-frame-no { padding-block: 10px; margin-block: -10px; }
+  .wb-frame-no, .wb-frame-no:hover, .wb-frame-no:focus { border-bottom-color: transparent; }
+  .wb-frame-no:focus { background: linear-gradient(var(--fg-1), var(--fg-1)) 0 calc(100% - 9px) / 100% 1px no-repeat; }
+  .wb-approval { height: auto; flex-wrap: wrap; padding: 10px 14px; white-space: normal; }
+  .wb-approval-what { flex-basis: 100%; flex-wrap: wrap; }
+  .wb-approval .wb-input { flex: 1; width: auto; height: 40px; }
+  #surface-events { height: auto; max-height: none; overflow: visible; }
+}
+
+/* 系统开了「减少动态效果」：没有持续的和位移的动效，状态直接切 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .wb-scan { display: none; }
 }

@@ -1,11 +1,12 @@
-// 北冥引擎 · Workbench Surface 1：4 泳道渐进参考胶片条、A/B 卷帘、HDR-FLIP、多通道、6 视角转台与 D08/D11 人类审批弹窗。
+// 北冥引擎 · 工作台「已经出的帧」一块：帧画面（新旧版本卷帘、差异图、多通道）、四行片条、六视角道具转台，以及只能由人签名的审批（D08/D11）。
 // SPDX-License-Identifier: MIT
 
+
 export const FRAME_LANES = Object.freeze([
-  { id: 'shot', label: 'Shot Head / Mid / Tail' },
-  { id: 'cut', label: 'Cut Seams (c-3..c+2 + ΔE00)' },
-  { id: 'beat', label: 'Beat / Onset' },
-  { id: 'energy', label: 'Energy Peaks' },
+  { id: 'shot', label: '镜头' },   // 每个镜头的头、中、尾
+  { id: 'cut', label: '剪点' },    // 剪点前后几帧，带色差
+  { id: 'beat', label: '节拍' },   // 拍点和起音
+  { id: 'energy', label: '能量' }, // 能量峰
 ]);
 
 export const DEBUG_CHANNELS = Object.freeze(
@@ -201,7 +202,7 @@ export function resolveFrameUrl(frameEntry, channel = 'beauty') {
   return frameEntry.passes.beauty ?? null;
 }
 
-const finiteOr = (value, fallback) => {
+export const finiteOr = (value, fallback) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
 };
@@ -227,8 +228,8 @@ export function buildBboxSvgMarkup(entities = [], width = 1280, height = 720) {
   const h = Math.max(1, Math.round(finiteOr(height, 720)));
   const rects = sanitizeBboxItems(entities).map((item) => (
     `<g data-id="${escapeXml(item.id)}">`
-    + `<rect x="${item.x}" y="${item.y}" width="${item.bw}" height="${item.bh}" fill="none" stroke="#4fd1c5" stroke-width="2" />`
-    + `<text x="${item.x + 4}" y="${Math.max(14, item.y - 4)}" fill="#4fd1c5" font-size="12">${escapeXml(item.label)}</text>`
+    + `<rect x="${item.x}" y="${item.y}" width="${item.bw}" height="${item.bh}" fill="none" stroke="currentColor" stroke-width="2" />`
+    + `<text x="${item.x + 4}" y="${Math.max(14, item.y - 4)}" fill="currentColor" font-size="12">${escapeXml(item.label)}</text>`
     + '</g>'
   ));
   return `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${rects.join('')}</svg>`;
@@ -236,7 +237,7 @@ export function buildBboxSvgMarkup(entities = [], width = 1280, height = 720) {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function buildBboxSvgElement(doc, entities = [], width = 1280, height = 720) {
+export function buildBboxSvgElement(doc, entities = [], width = 1280, height = 720) {
   const w = Math.max(1, Math.round(finiteOr(width, 1280)));
   const h = Math.max(1, Math.round(finiteOr(height, 720)));
   const mk = (tag, attrs = {}) => {
@@ -247,8 +248,8 @@ function buildBboxSvgElement(doc, entities = [], width = 1280, height = 720) {
   const svg = mk('svg', { viewBox: `0 0 ${w} ${h}`, class: 'wb-bbox-svg' });
   for (const item of sanitizeBboxItems(entities)) {
     const g = mk('g', { 'data-id': item.id });
-    const rect = mk('rect', { x: item.x, y: item.y, width: item.bw, height: item.bh, fill: 'none', stroke: '#4fd1c5', 'stroke-width': 2 });
-    const text = mk('text', { x: item.x + 4, y: Math.max(14, item.y - 4), fill: '#4fd1c5', 'font-size': 12 });
+    const rect = mk('rect', { x: item.x, y: item.y, width: item.bw, height: item.bh, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 });
+    const text = mk('text', { x: item.x + 4, y: Math.max(14, item.y - 4), fill: 'currentColor', 'font-size': 12 });
     text.textContent = item.label;
     g.append(rect, text);
     svg.append(g);
@@ -256,7 +257,7 @@ function buildBboxSvgElement(doc, entities = [], width = 1280, height = 720) {
   return svg;
 }
 
-function resolveCompareEntry(state, activeEntry) {
+export function resolveCompareEntry(state, activeEntry) {
   if (!activeEntry) return null;
   const revMap = state.framesByRev?.get(activeEntry.key);
   if (!(revMap instanceof Map) || revMap.size < 2) return null;
@@ -343,213 +344,4 @@ export async function submitHumanApproval({
     data = { ok: res.ok, status: res.status };
   }
   return { ok: Boolean(res.ok), status: res.status, request: req, data };
-}
-
-/**
- * Mount Surface 1 into a DOM container using zero-framework native DOM APIs.
- */
-export function mountFramesSurface(rootEl, state, handlers = {}) {
-  const doc = rootEl?.ownerDocument ?? globalThis.document;
-  if (!rootEl || !doc) return { render() {} };
-  const bindImg = typeof handlers.bindImage === 'function'
-    ? handlers.bindImage
-    : (img, url) => { img.src = url; };
-  const signerDrafts = new Map();
-
-  function el(tag, className, text) {
-    const node = doc.createElement(tag);
-    if (className) node.className = className;
-    if (text != null) node.textContent = String(text);
-    return node;
-  }
-
-  function render() {
-    const activeApprovalId = doc.activeElement?.dataset?.approvalId ?? null;
-    rootEl.textContent = '';
-    const header = el('div', 'wb-panel-head');
-    header.append(el('h2', 'wb-title', 'Surface 1 · Progressive Reference Filmstrip'));
-    const controls = el('div', 'wb-controls');
-
-    const chSelect = doc.createElement('select');
-    chSelect.className = 'wb-select';
-    chSelect.setAttribute('aria-label', 'Channel switcher');
-    for (const ch of [...STANDARD_CHANNELS, ...state.availableAovs]) {
-      const opt = el('option', '', ch);
-      opt.value = ch;
-      if (ch === state.activeChannel) opt.selected = true;
-      chSelect.append(opt);
-    }
-    chSelect.addEventListener('change', () => {
-      if (isValidChannel(chSelect.value)) {
-        state.activeChannel = chSelect.value;
-        handlers.onChannelChange?.(chSelect.value);
-        render();
-      }
-    });
-
-    const wipe = doc.createElement('input');
-    wipe.type = 'range';
-    wipe.min = '0';
-    wipe.max = '100';
-    wipe.value = String(state.wipePercent);
-    wipe.setAttribute('aria-label', 'A/B rev wipe');
-    wipe.addEventListener('input', () => {
-      state.wipePercent = Number(wipe.value);
-      render();
-    });
-
-    const flipBtn = el('button', state.hdrFlipEnabled ? 'wb-btn wb-btn-active' : 'wb-btn', 'HDR-FLIP');
-    flipBtn.type = 'button';
-    flipBtn.addEventListener('click', () => {
-      state.hdrFlipEnabled = !state.hdrFlipEnabled;
-      render();
-    });
-
-    controls.append(chSelect, wipe, flipBtn);
-    header.append(controls);
-    rootEl.append(header);
-
-    const activeEntry = state.framesByKey.get(`${state.selectedShotId}:${state.selectedFrame}`) ?? null;
-    const compareEntry = resolveCompareEntry(state, activeEntry);
-    const stage = el('div', 'wb-stage');
-    const urlA = resolveFrameUrl(activeEntry, state.activeChannel);
-    const urlB = resolveFrameUrl(compareEntry, state.activeChannel);
-    const wipePct = Math.max(0, Math.min(100, Math.round(finiteOr(state.wipePercent, 50))));
-    const compareTag = compareEntry ? ` vs rev=${compareEntry.rev}` : '';
-    const metaText = activeEntry
-      ? `shot=${activeEntry.shotId} frame=${activeEntry.frame} rev=${activeEntry.rev}${compareTag} ch=${state.activeChannel} wipe=${wipePct}%`
-      : 'Waiting for frame.ready stream...';
-    stage.append(el('div', 'wb-stage-meta', metaText));
-    // bbox2d 叠放在画面之上：图片与叠层共用一个定位框，SVG 绝对定位贴住画面，不再作为图片下方的独立块。
-    const frame = el('div', 'wb-stage-frame');
-    if (urlA) {
-      const srcA = state.hdrFlipEnabled && activeEntry?.hdrFlipUrl ? activeEntry.hdrFlipUrl : urlA;
-      if (compareEntry && urlB) {
-        const srcB = state.hdrFlipEnabled && compareEntry?.hdrFlipUrl ? compareEntry.hdrFlipUrl : urlB;
-        const wrap = el('div', 'wb-stage-compare');
-        const imgBase = doc.createElement('img');
-        imgBase.className = 'wb-stage-img wb-stage-img-base';
-        imgBase.alt = `${metaText} (rev ${compareEntry.rev})`;
-        bindImg(imgBase, srcB, compareEntry.rev);
-        const imgWipe = doc.createElement('img');
-        imgWipe.className = 'wb-stage-img wb-stage-img-wipe';
-        imgWipe.alt = metaText;
-        if (imgWipe.style) imgWipe.style.clipPath = `inset(0 ${100 - wipePct}% 0 0)`;
-        imgWipe.setAttribute?.('data-wipe-percent', String(wipePct));
-        bindImg(imgWipe, srcA, activeEntry?.rev);
-        wrap.append(imgBase, imgWipe);
-        frame.append(wrap);
-      } else {
-        const img = doc.createElement('img');
-        img.className = 'wb-stage-img';
-        img.alt = metaText;
-        bindImg(img, srcA, activeEntry?.rev);
-        frame.append(img);
-      }
-    }
-    if (state.activeChannel === 'bbox2d' && activeEntry?.bboxes?.length) {
-      const overlay = el('div', 'wb-bbox-badge', `${activeEntry.bboxes.length} bbox2d entities`);
-      if (overlay.dataset) overlay.dataset.svg = buildBboxSvgMarkup(activeEntry.bboxes);
-      overlay.append(buildBboxSvgElement(doc, activeEntry.bboxes));
-      frame.append(overlay);
-    }
-    stage.append(frame);
-    rootEl.append(stage);
-
-    for (const lane of FRAME_LANES) {
-      const sec = el('section', 'wb-lane');
-      sec.append(el('h3', 'wb-lane-title', `${lane.label} (${state.lanes[lane.id].length})`));
-      const strip = el('div', 'wb-strip');
-      for (const item of state.lanes[lane.id]) {
-        const isSel = item.shotId === state.selectedShotId && item.frame === state.selectedFrame;
-        const badge = item.deltaE00 != null ? ` ΔE00=${item.deltaE00.toFixed(1)}` : '';
-        const btn = el('button', isSel ? 'wb-thumb wb-thumb-active' : 'wb-thumb', `${item.shotId} f${item.frame}${badge}`);
-        btn.type = 'button';
-        btn.addEventListener('click', () => {
-          state.selectedShotId = item.shotId;
-          state.selectedFrame = item.frame;
-          state.hasSelectedFrame = true;
-          handlers.onSelectFrame?.({ shotId: item.shotId, frame: item.frame });
-          render();
-        });
-        strip.append(btn);
-      }
-      sec.append(strip);
-      rootEl.append(sec);
-    }
-
-    if (state.turntables.size > 0) {
-      const ttSec = el('section', 'wb-turntable');
-      ttSec.append(el('h3', 'wb-lane-title', '6-View 3D Asset Turntable'));
-      for (const asset of state.turntables.values()) {
-        const row = el('div', 'wb-tt-row');
-        row.append(el('span', 'wb-tt-label', `${asset.assetRef} manifold=${asset.manifoldOk} qa=${asset.projQaScore ?? '-'}`));
-        const activeView = TURNTABLE_VIEWS.includes(asset.activeView) ? asset.activeView : TURNTABLE_VIEWS[0];
-        const viewsWrap = el('div', 'wb-tt-views');
-        for (const view of TURNTABLE_VIEWS) {
-          const btn = el('button', view === activeView ? 'wb-tt-view wb-thumb-active' : 'wb-tt-view', view);
-          btn.type = 'button';
-          btn.addEventListener('click', () => { asset.activeView = view; render(); });
-          viewsWrap.append(btn);
-        }
-        row.append(viewsWrap);
-        const viewUrl = asset.views?.[activeView] ?? null;
-        if (viewUrl) {
-          const img = doc.createElement('img');
-          img.className = 'wb-tt-img';
-          img.alt = `${asset.assetRef} ${activeView}`;
-          bindImg(img, viewUrl);
-          row.append(img);
-        }
-        ttSec.append(row);
-      }
-      rootEl.append(ttSec);
-    }
-
-    if (state.pendingApprovals.size > 0) {
-      const modal = el('section', 'wb-approval-modal');
-      modal.setAttribute('role', 'dialog');
-      modal.append(el('h3', 'wb-lane-title', 'Human-Only D08 / D11 Approval Gate'));
-      let focusTarget = null;
-      for (const ap of state.pendingApprovals.values()) {
-        const card = el('div', 'wb-approval-card');
-        card.append(el('p', '', `${ap.approvalId} · ${ap.kind} · est $${ap.estCostUsd.toFixed(2)}`));
-        const signerInput = doc.createElement('input');
-        signerInput.className = 'wb-input';
-        signerInput.placeholder = 'Human signer name (required)';
-        if (signerInput.dataset) signerInput.dataset.approvalId = ap.approvalId;
-        const draftEntry = signerDrafts.get(ap.approvalId);
-        signerInput.value = typeof draftEntry === 'string' ? draftEntry : draftEntry?.text ?? '';
-        // EXP-PR205-P2-1：每次 input 事件登记一个新的不可变草稿对象（渲染本身绝不写 map，
-        // 否则在途草稿会被重渲覆盖成新对象身份）；提交时捕获的快照与结算时 map 里的当前
-        // 对象做身份比较，请求发出后的新编辑（哪怕逐字相同的新对象）绝不被旧请求的成功结算误清。
-        signerInput.addEventListener('input', () => { signerDrafts.set(ap.approvalId, { text: signerInput.value }); });
-        if (activeApprovalId === ap.approvalId) focusTarget = signerInput;
-        const submit = (decision) => () => {
-          const signedBy = signerInput.value.trim();
-          const submittedDraft = signerDrafts.get(ap.approvalId) ?? { text: signerInput.value };
-          const submitted = handlers.onSubmitApproval?.({ filmId: state.filmId, approvalId: ap.approvalId, decision, kind: ap.kind, signedBy, estCostUsd: ap.estCostUsd });
-          // EXP-PR205-P2-1：按真实结算结果决定草稿去留——只有 ok===true 且草稿仍是本次提交
-          // 的那一份（对象身份一致）才清；失败 / 在途 / handler 未回传结果（undefined）
-          // 一律保留签名人，重渲后可直接重试。
-          Promise.resolve(submitted).then((res) => {
-            if (res?.ok === true && signedBy && signerDrafts.get(ap.approvalId) === submittedDraft) signerDrafts.delete(ap.approvalId);
-          }, () => { /* 结算异常时保留草稿供重试 */ });
-        };
-        const approveBtn = el('button', 'wb-btn wb-btn-primary', 'Approve (Human)');
-        approveBtn.type = 'button';
-        approveBtn.addEventListener('click', submit('approve'));
-        const rejectBtn = el('button', 'wb-btn', 'Reject');
-        rejectBtn.type = 'button';
-        rejectBtn.addEventListener('click', submit('reject'));
-        card.append(signerInput, approveBtn, rejectBtn);
-        modal.append(card);
-      }
-      rootEl.append(modal);
-      focusTarget?.focus?.();
-    }
-  }
-
-  render();
-  return { render };
 }

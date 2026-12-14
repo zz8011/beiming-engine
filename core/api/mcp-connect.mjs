@@ -15,6 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicWriteFile, atomicWriteJson } from '../foundation/index.mjs';
 import { resolveBeimingHome } from '../foundation/config.mjs';
 import { CoreError, plainRecord } from '../kernel/errors.mjs';
+import { RUN_ACTIONS } from './contract.mjs';
 import { attachEnvelope, permissionDenied } from './errors-helper.mjs';
 import { createV4McpServer, runStdioMcp } from './mcp.mjs';
 import { tokenMatches } from './server-helpers.mjs';
@@ -292,11 +293,40 @@ function createLoopbackDaemonServer(opts = {}) {
   return server;
 }
 
+function summarizeDaemonCapabilities(serverOpts = {}) {
+  const probe = typeof serverOpts?.probeRenderer === 'function';
+  const run = typeof serverOpts?.runHandler === 'function';
+  const runActions = run
+    ? (Array.isArray(serverOpts?.runActions) ? [...new Set(serverOpts.runActions.map(String))].sort() : [...RUN_ACTIONS].sort())
+    : [];
+  const backends = typeof serverOpts?.backends?.list === 'function'
+    ? [...new Set(serverOpts.backends.list().map((b) => String(b.id)))].sort()
+    : [];
+  return { probe, run, runActions, backends };
+}
+
+function missingDaemonCapabilities(existingCaps, requiredCaps) {
+  const have = plainRecord(existingCaps) ? existingCaps : {};
+  const missingCaps = [];
+  if (requiredCaps.probe && have.probe !== true) missingCaps.push('probe');
+  if (requiredCaps.run && have.run !== true) missingCaps.push('run');
+  const haveActions = Array.isArray(have.runActions) ? have.runActions : [];
+  for (const action of requiredCaps.runActions) {
+    if (!haveActions.includes(action)) missingCaps.push(`run:${action}`);
+  }
+  const haveBackends = Array.isArray(have.backends) ? have.backends : [];
+  for (const backend of requiredCaps.backends) {
+    if (!haveBackends.includes(backend)) missingCaps.push(`backend:${backend}`);
+  }
+  return missingCaps;
+}
+
 export async function connectSingletonDaemon(opts = {}) {
   const homeDir = resolveBeimingHome(opts);
   await ensureSecureHome(homeDir);
   const lockPath = path.join(homeDir, 'daemon.lock');
   const statePath = path.join(homeDir, 'daemon.json');
+  const requiredCaps = summarizeDaemonCapabilities(opts.serverOpts);
 
   let server = null;
   let state;
@@ -308,7 +338,19 @@ export async function connectSingletonDaemon(opts = {}) {
     // 令牌读取/生成在锁临界区内：并发冷启只会有一个进程生成令牌并落盘，其余进程读到同一份。
     ({ token, tokenPath } = await readOrCreateToken(homeDir));
     const existing = await readDaemonState(statePath);
-    if (isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url)) {
+    const existingAlive = isLoopbackDaemonUrl(existing?.url) && existing?.pid && isPidAlive(existing.pid) && await probeDaemonHealth(existing.url);
+    if (existingAlive) {
+      const missingCaps = missingDaemonCapabilities(existing?.capabilities, requiredCaps);
+      if (missingCaps.length > 0) {
+        // 严禁对同一 homeDir 启动第二个独立控制面（否则双实例内存版本各自演进会静默互相覆盖磁盘），直接 Fail-Closed。
+        throw attachEnvelope(new CoreError({
+          code: 'CAPABILITY_UNSUPPORTED',
+          path: '/daemon/capabilities',
+          received: plainRecord(existing?.capabilities) ? existing.capabilities : {},
+          expected: requiredCaps,
+          message: `数据目录（${homeDir}）已有运行中的守护进程（pid=${existing.pid}，${existing.url}），但缺少所需渲染能力 [${missingCaps.join(', ')}]；为避免双控制面并发改写同一目录数据，已拒绝启动第二个实例。请先停止旧守护进程（关闭连接它的客户端或结束 pid ${existing.pid}），或改用独立 --data-dir 后重试`,
+        }));
+      }
       state = { ...existing, refCount: Math.max(1, Number(existing.refCount) || 0) + 1 };
       await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
     } else {
@@ -316,7 +358,7 @@ export async function connectSingletonDaemon(opts = {}) {
       await listenLoopback(server);
       const { port } = server.address();
       const url = `http://127.0.0.1:${port}`;
-      state = { pid: process.pid, host: '127.0.0.1', port, url, refCount: 1, startedAt: new Date().toISOString() };
+      state = { pid: process.pid, host: '127.0.0.1', port, url, refCount: 1, capabilities: requiredCaps, startedAt: new Date().toISOString() };
       startedBySelf = true;
       await atomicWriteJson(statePath, state, { mkdir: true, mode: 0o600 });
     }
@@ -387,6 +429,7 @@ export async function connectSingletonDaemon(opts = {}) {
     port: state.port,
     refCount: state.refCount,
     startedBySelf,
+    capabilities: state.capabilities,
     server,
     disconnect,
   });

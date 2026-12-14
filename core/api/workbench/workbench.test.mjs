@@ -20,10 +20,10 @@ import {
   ingestAssetTurntable,
   ingestFrameReady,
   isValidChannel,
-  mountFramesSurface,
   resolveFrameUrl,
   submitHumanApproval,
 } from './surface-frames.mjs';
+import { mountFramesSurface } from './surface-frames-view.mjs';
 import {
   AUDIO_STEM_TRACKS,
   WORKBENCH_EVENT_TYPES,
@@ -32,14 +32,20 @@ import {
   createEventsState,
   createStemAudioMixer,
   formatReceiptBreakdown,
+  noteLink,
   reduceWorkbenchEvent,
 } from './surface-events.mjs';
+import { describeLogEntry } from './surface-events-view.mjs';
 import {
   PROBE_DEBOUNCE_MS,
   computeCrosshairCameraDelta,
   createProbeController,
 } from './surface-probe.mjs';
-import { createWorkbenchApp, createAuthImageLoader } from './app.mjs';
+import { mountProbeSurface } from './surface-probe-view.mjs';
+import { createWorkbenchApp, createAuthImageLoader, layoutFromFilm, linkAfterError } from './app.mjs';
+import { filmSpan } from './surface-strip.mjs';
+import { mountStripSurface } from './surface-strip-view.mjs';
+import { mountTopBar } from './top-bar.mjs';
 import { createV4HttpServer } from '../server.mjs';
 import { PATCH_GUARDS } from '../patch-guard.mjs';
 
@@ -510,7 +516,7 @@ test('App orchestrator wires S1/S2/S3 cross-surface jumps, rebased commit, and z
 
   // Verify zero node:* or forbidden framework imports across all workbench production files
   const forbiddenRe = /from\s+['"](?:node:|react|@react-three|zustand|next|web-ifc|three)/i;
-  for (const file of ['app.mjs', 'rebase.mjs', 'surface-frames.mjs', 'surface-events.mjs', 'surface-probe.mjs']) {
+  for (const file of fs.readdirSync(HERE).filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs'))) {
     const src = fs.readFileSync(path.join(HERE, file), 'utf8');
     assert.equal(forbiddenRe.test(src), false, `${file} must contain zero node:* or framework imports`);
   }
@@ -798,12 +804,18 @@ test('connectEventsStream boundary: token uses fetch SSE with Bearer/Last-Event-
     }
     holdAbortSignal = init.signal;
     let releaseRead;
+    let replayed = false;
     return Promise.resolve({
       ok: true,
       status: 200,
       body: {
         getReader: () => ({
-          read: () => new Promise((r) => { releaseRead = r; }),
+          // 重连时多要回的那最后一条（序号 11）先到，之后一直挂着
+          read: () => {
+            if (replayed) return new Promise((r) => { releaseRead = r; });
+            replayed = true;
+            return Promise.resolve({ done: false, value: enc.encode('id: 11\nevent: job.state\ndata: {"jobId":"j_9","status":"done"}\n\n') });
+          },
           cancel: async () => { cancelledCount += 1; releaseRead?.({ done: true, value: undefined }); },
         }),
       },
@@ -847,15 +859,19 @@ test('connectEventsStream boundary: token uses fetch SSE with Bearer/Last-Event-
   assert.deepEqual(events[1], { seq: 11, type: 'job.state', payload: { jobId: 'j_9', status: 'done' } });
   assert.equal(conn.getLastEventId(), 11);
 
-  // Trigger reconnect -> attempt 3 must carry Last-Event-ID: 11 and ?since=11
+  // Trigger reconnect -> attempt 3 多要回最后一条（控制面没有新事件时不先回响应头，要让它立刻有东西可发）：
+  // 带 Last-Event-ID: 10 和 ?since=10；重放回来的序号 11 按序号丢掉，不再报一遍。
   const t2 = [...timers.keys()][0];
   const fn2 = timers.get(t2);
   timers.delete(t2);
   fn2();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(requests[2].url, 'http://127.0.0.1:9000/v1/films/f_tok/events?since=11');
-  assert.equal(requests[2].headers['Last-Event-ID'], '11');
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(requests[2].url, 'http://127.0.0.1:9000/v1/films/f_tok/events?since=10');
+  assert.equal(requests[2].headers['Last-Event-ID'], '10');
   assert.equal(requests[2].headers.Authorization, 'Bearer tok_abc');
+  assert.equal(opens, 2);
+  assert.equal(events.length, 2, '重放回来的最后一条不重复报');
+  assert.equal(conn.getLastEventId(), 11);
 
   const errorsBeforeClose = errors;
   conn.close();
@@ -1033,7 +1049,7 @@ function signerInputOf(rootEl) {
 }
 
 function approveBtnOf(rootEl) {
-  const btns = rootEl.querySelectorAll('button').filter((n) => n.textContent.includes('Approve (Human)'));
+  const btns = rootEl.querySelectorAll('button').filter((n) => n.dataset?.decision === 'approve');
   return btns[0] ?? null;
 }
 
@@ -1184,10 +1200,10 @@ test('EXP-PR205-P2-1 单元：同文恢复场景——独立点击发出第二�
   approveBtnOf(dom.frames).dispatch('click');
   assert.equal(gates.length, 1, '第一次点击必须发出第一个请求');
 
-  // 重渲后同一审批卡重新挂载（新 input 元素）：恢复出的草稿文本与 D1 内容逐字相同。
+  // 重渲（模拟在途期间 app 层 framesView.render()）后还是同一个签名框：草稿文本与 D1 内容逐字相同。
   view.render();
   const input2 = signerInputOf(dom.frames);
-  assert.notEqual(input2, input1, '重渲必须重建签名输入框（模拟在途期间 app 层 framesView.render()）');
+  assert.equal(input2, input1, '重渲不得重建签名输入框：重建会丢焦点、打断输入法组字');
   assert.equal(input2.value, '同文签名', '重渲后草稿文本必须原样恢复');
   // 独立点击触发第 2 个请求：input 事件登记新的不可变草稿对象（文本相同、身份不同），
   // 此刻第 2 个请求真实在途（gates[1] 未放行），旧请求的结算快照仍是 D1。
@@ -1290,4 +1306,682 @@ test('createProbeController：resetOverlay 清空 lastProbe（丢弃后预览随
   assert.ok(ctl.stats.lastProbe, 'probe 成功后应有 lastProbe');
   ctl.resetOverlay();
   assert.equal(ctl.stats.lastProbe, null, 'resetOverlay 必须清空 lastProbe');
+});
+
+test('记录：作业开始和结束各占一行，失败带报错原文；连出的帧并成一行；头一回连上不记', () => {
+  const state = createEventsState({ filmId: 'f1' });
+  const push = (type, payload, timestamp) => reduceWorkbenchEvent(state, { type, payload, timestamp });
+  push('job.state', { jobId: 'j1', action: 'render', status: 'running' }, '2026-12-14T03:00:00Z');
+  push('job.state', { jobId: 'j1', action: 'render', status: 'running', stage: 'encode' }, '2026-12-14T03:00:01Z');
+  push('farm.slice.progress', { jobId: 'j1', sliceId: 'a', progress: 0.5 });
+  assert.equal(state.log.length, 1, '同一个状态的补充改在原来那一行上');
+  assert.deepEqual(
+    (({ text, note, progress, live }) => ({ text, note, progress, live }))(describeLogEntry(state.log[0])),
+    { text: '开始出片', note: 'encode · j1', progress: 0.5, live: true },
+  );
+  push('job.state', { jobId: 'j1', status: 'failed', error: { code: 'ENV_BACKEND_MISSING', message: '没有渲染后端' } }, '2026-12-14T03:00:03Z');
+  assert.equal(state.log.length, 2);
+  assert.equal(describeLogEntry(state.log[0]).live, false, '结束之后开始那一行不再算进行中');
+  const failed = describeLogEntry(state.log[1]);
+  assert.equal(failed.text, '出片失败');
+  assert.equal(failed.note, '用了 3.0 秒 · j1');
+  assert.match(failed.raw, /ENV_BACKEND_MISSING.*没有渲染后端/);
+
+  push('frame.ready', { shotId: 's01', frame: 3 });
+  push('frame.ready', { shotId: 's01', frame: 4 });
+  const frames = state.log.filter((e) => e.kind === 'frames');
+  assert.equal(frames.length, 1);
+  assert.equal(describeLogEntry(frames[0]).text, '出了 2 帧，最新');
+  assert.equal(describeLogEntry(frames[0]).jumps[0].frame, 4);
+
+  const before = state.log.length;
+  noteLink(state, true, 1);
+  assert.equal(state.log.length, before, '头一回连上不记（否则会排在回放的旧事件前面）');
+  noteLink(state, false, 2);
+  noteLink(state, false, 3);
+  noteLink(state, true, 4);
+  assert.deepEqual(state.log.slice(before).map((e) => describeLogEntry(e).text), ['连接断了，正在重连', '重新连上了']);
+});
+
+test('layoutFromFilm：从影片文档取画幅比例和各镜头的帧范围，形状不对的一律不要', () => {
+  const layout = layoutFromFilm({ ok: true, doc: { output: { size: [1080, 1920] }, shots: [
+    { id: 's01', in: 0, out: 24 }, { id: 's02', in: 24, out: 48 }, { id: 'bad', in: 5, out: 5 }, { in: 0, out: 9 },
+  ] } });
+  assert.equal(layout.aspect, 1080 / 1920);
+  assert.deepEqual([...layout.shotRanges], [['s01', [0, 24]], ['s02', [24, 48]]]);
+  assert.equal(layoutFromFilm({ ok: true, doc: { shots: [] } }).aspect, null);
+  assert.equal(layoutFromFilm({ ok: false, error: {} }), null);
+  assert.equal(layoutFromFilm(null), null);
+});
+
+test('试渲面：放弃之后能恢复一次；没连上后台时画框里显示原文', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    cards: [{ as: 'cam', use: 'camera.orbit@1', params: { distance: 4 } }],
+    fetchImpl: async () => { throw new TypeError('fetch failed'); },
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  const view = mountProbeSurface(root, ctl);
+  ctl.setCardParam('cam', 'distance', 6.5).catch(() => {});
+  view.render();
+  const discard = () => root.querySelectorAll('.wb-btn-quiet')[0];
+  const commit = () => root.querySelectorAll('.wb-btn-primary')[0];
+  assert.equal(discard().textContent, '放弃');
+  assert.equal(commit().disabled, false);
+
+  discard().dispatch('click');
+  assert.equal(ctl.overlay.ops.length, 0);
+  assert.equal(discard().textContent, '恢复改动');
+  assert.equal(commit().disabled, true, '没有改动时提交不可点');
+
+  discard().dispatch('click');
+  assert.deepEqual(ctl.overlay.ops.map((op) => op.value), [6.5]);
+  assert.equal(discard().textContent, '放弃');
+
+  await assert.rejects(ctl.dispatchProbe());
+  assert.equal(ctl.stats.lastProbe.status, 0);
+  view.render();
+  assert.match(root.querySelectorAll('.wb-probe-error')[0].textContent, /没连上后台服务：fetch failed/);
+});
+
+test('换镜头：手上有没提交的改动时先问一句，人说不换就什么都不动', () => {
+  const dom = makeApprovalDomStub();
+  const probeRoot = dom.doc.createElement('div');
+  const answers = [];
+  let allow = false;
+  const app = createWorkbenchApp({
+    rootEl: { querySelector: (sel) => (sel === '#surface-probe' ? probeRoot : null) },
+    filmId: 'f_leave', initialShotId: 's01',
+    cardsByShot: { s01: [{ as: 'cam', use: 'camera.orbit@1', params: { distance: 4 } }], s02: [] },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+    confirmImpl: (message) => { answers.push(message); return allow; },
+  });
+  const select = probeRoot.querySelectorAll('select')[0];
+  const pick = (shotId) => { select.value = shotId; select.dispatch('change'); };
+
+  app.probeController.setCardParam('cam', 'distance', 6).catch(() => {});
+  pick('s02');
+  assert.equal(answers.length, 1);
+  assert.match(answers[0], /s01 有 1 处改动还没提交，换到 s02 会丢掉/);
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.ops.length, 1, '人说不换，改动必须原样留着');
+  assert.equal(select.value, 's01', '下拉框回到原来的镜头');
+
+  allow = true;
+  pick('s02');
+  assert.equal(app.probeController.overlay.shotId, 's02');
+  assert.equal(app.probeController.overlay.frame, 24, '换镜头落到那个镜头的第一帧');
+
+  pick('s01');
+  assert.equal(answers.length, 2, '没有改动时换镜头不问');
+  app.dispose();
+});
+
+// 审查退回过的一类：换镜头前的确认只看了点击带来的镜头号，镜头号是后来才补上的入口就漏问了。
+// 下面两条守住“不管从哪个入口换镜头，有没提交的改动就先问；人说不换，改动和左右两边的选中都不动”。
+function mountAppWithUnsavedEdit() {
+  const dom = makeApprovalDomStub();
+  const roots = { '#surface-frames': dom.doc.createElement('div'), '#surface-events': dom.doc.createElement('div'), '#surface-probe': dom.doc.createElement('div') };
+  const asked = [];
+  const app = createWorkbenchApp({
+    rootEl: { querySelector: (sel) => roots[sel] ?? null },
+    filmId: 'f_guard', initialShotId: 's01',
+    cardsByShot: { s01: [{ as: 'cam', use: 'camera.orbit@1', params: { distance: 4 } }], s02: [] },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+    confirmImpl: (message) => { asked.push(message); return false; },
+  });
+  const buttonIn = (sel, text) => roots[sel].querySelectorAll('button').find((b) => b.textContent.startsWith(text));
+  return { app, asked, buttonIn };
+}
+
+test('换镜头：记录里不带镜头号的帧号，按最后落到的镜头去问；人说不换，改动原样留着', () => {
+  const { app, asked, buttonIn } = mountAppWithUnsavedEdit();
+  app.probeController.setCardParam('cam', 'distance', 6).catch(() => {});
+  // 后台推来别的镜头的帧：左边的选中跟过去了，右边因为有改动留在 s01。
+  app.handleEvent({ type: 'frame.ready', payload: { shotId: 's02', frame: 30, rev: 1, url: '/v1/x.webp' } });
+  app.handleEvent({ type: 'qa.verdict', payload: { ok: false, layer: 'L1', diagnostics: [{ code: 'x', frame: 30 }] } });
+  buttonIn('#surface-events', '0030').dispatch('click');
+  assert.equal(asked.length, 1, '换镜头之前必须问一次');
+  assert.match(asked[0], /s01 有 1 处改动还没提交，换到 s02 会丢掉/);
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.ops.length, 1);
+  app.dispose();
+});
+
+test('换镜头：片条上点别的镜头的帧、人说不换，左边的选中也不动，之后也不会绕过确认', () => {
+  const { app, asked, buttonIn } = mountAppWithUnsavedEdit();
+  app.handleEvent({ type: 'frame.ready', payload: { shotId: 's01', frame: 2, rev: 1, url: '/v1/a.webp' } });
+  app.handleEvent({ type: 'frame.ready', payload: { shotId: 's02', frame: 30, rev: 1, url: '/v1/b.webp' } });
+  app.probeController.setCardParam('cam', 'distance', 6).catch(() => {});
+  buttonIn('#surface-frames', '0030').dispatch('click');
+  assert.equal(asked.length, 1);
+  assert.equal(app.framesState.selectedShotId, 's01', '人说不换，左边不能已经换过去');
+  assert.equal(app.framesState.selectedFrame, 2);
+  app.handleEvent({ type: 'qa.verdict', payload: { ok: false, layer: 'L1', diagnostics: [{ code: 'x', frame: 30 }] } });
+  buttonIn('#surface-events', '0030').dispatch('click');
+  assert.equal(app.probeController.overlay.shotId, 's01');
+  assert.equal(app.probeController.overlay.ops.length, 1, '改动不能被悄悄清掉');
+  app.dispose();
+});
+
+// 验收退回过：输入框里填了值还没确认就换了镜头，旧输入框被拿掉时浏览器补发的 change 把这个值记到了新镜头头上。
+test('参数行：换了镜头之后，旧镜头输入框补发的 change 不记到新镜头头上', () => {
+  const dom = makeApprovalDomStub();
+  const probeRoot = dom.doc.createElement('div');
+  const cam = (distance) => [{ as: 'cam', use: 'camera.orbit@1', params: { distance } }];
+  const app = createWorkbenchApp({
+    rootEl: { querySelector: (sel) => (sel === '#surface-probe' ? probeRoot : null) },
+    filmId: 'f_stale', initialShotId: 's01',
+    cardsByShot: { s01: cam(4), s02: cam(9) },
+    shotRanges: new Map([['s01', [0, 24]], ['s02', [24, 48]]]),
+    fetchImpl: async () => okJson({ ok: true }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  const paramInput = () => probeRoot.querySelectorAll('.wb-param-row')[0].children.find((c) => c.tagName === 'input');
+  const stale = paramInput();
+  assert.equal(stale.value, '4');
+  app.selectFrame({ shotId: 's02', frame: 24 });
+  stale.value = '6.5';
+  stale.dispatch('change');
+  assert.equal(app.probeController.overlay.shotId, 's02');
+  assert.deepEqual(app.probeController.overlay.ops, [], '旧镜头的值不能变成新镜头的改动');
+  // 新镜头自己的输入框照常能改。
+  paramInput().value = '7';
+  paramInput().dispatch('change');
+  assert.equal(app.probeController.overlay.ops.length, 1);
+  assert.match(app.probeController.overlay.ops[0].path, /^shots\/s02\//);
+  app.dispose();
+});
+
+// ---------- 整片时间条、后台停了 ----------
+
+// 时间条页面用的控制器替身：只记下被要求换到哪、渲了哪一帧按多宽。
+function stripHarness({ ops = [], rev = 1, onSelect = null, bindImage = null, fetchImpl = null } = {}) {
+  const { doc } = makeApprovalDomStub();
+  const sent = [];
+  const selected = [];
+  const ctl = {
+    overlay: { shotId: 's01', frame: 0, ops, maxWidth: 1440, baseRev: rev },
+    stats: { lastProbe: null, pending: false, probing: false },
+    dispatchProbe() { sent.push({ frame: ctl.overlay.frame, shotId: ctl.overlay.shotId, width: ctl.overlay.maxWidth }); return Promise.resolve({ ok: true }); },
+  };
+  const thumbs = [];
+  const state = { rev, down: false };
+  const view = mountStripSurface(doc, ctl, {
+    span: filmSpan(new Map([['s01', [0, 24]], ['s02', [24, 48]]])), fps: 24, aspect: 16 / 9, filmId: 'f1',
+    rev: () => state.rev, down: () => state.down,
+    ...(bindImage ? { bindImage } : {}),
+    fetchImpl: fetchImpl ?? (async (_url, init) => { thumbs.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ preview: { dataUrl: 'data:x' } }) }; }),
+    onSelectFrame: (target) => {
+      selected.push(target);
+      if (onSelect?.(target) === false) return false;
+      Object.assign(ctl.overlay, target);
+      return undefined;
+    },
+  });
+  const track = view.el.querySelectorAll('.wb-reel-track')[0];
+  track.getBoundingClientRect = () => ({ left: 0, width: 480 });
+  const settle = async () => { for (let i = 0; i < 6; i += 1) await new Promise((r) => setTimeout(r, 0)); };
+  return { view, ctl, track, sent, selected, thumbs, state, settle, play: view.el.querySelectorAll('.wb-reel-play')[0] };
+}
+
+test('时间条：点一下只要一张和画框一样清楚的；按住拖开之后按小尺寸连着要，松手补一张清楚的', async () => {
+  const h = stripHarness();
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  await h.settle();
+  assert.deepEqual(h.sent, [{ frame: 12, shotId: 's01', width: 1440 }], '点一下就一次请求，照画框的宽度');
+  assert.equal(h.view.streaming, false);
+
+  h.sent.length = 0;
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  h.track.dispatch('pointermove', { pointerType: 'mouse', clientX: 300 });
+  assert.equal(h.view.streaming, true, '拖着的时候算连续换帧');
+  await h.settle();
+  h.track.dispatch('pointermove', { pointerType: 'mouse', clientX: 360 });
+  await h.settle();
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 360 });
+  await h.settle();
+  assert.deepEqual(h.sent.map((p) => `${p.shotId}:${p.frame}@${p.width}`), ['s01:12@1440', 's02:30@640', 's02:36@640', 's02:36@1440'],
+    '按下那一帧照画框的宽度要，拖开之后按小尺寸，松手补一张清楚的');
+  assert.equal(h.ctl.overlay.maxWidth, 1440, '小尺寸只管拖动时的那几次请求，画框的宽度原样留着');
+  assert.equal(h.track.attrs['aria-valuetext'], '镜头 s02，第 36 帧');
+  h.view.dispose();
+});
+
+test('时间条：手上有没提交的改动时，拖动、键盘、播放都不出当前镜头；点别的镜头照常先问', async () => {
+  const asked = [];
+  const h = stripHarness({ ops: [{ op: 'set', path: '/x', value: 1 }], onSelect: (target) => { if (target.shotId !== 's01') { asked.push(target); return false; } return undefined; } });
+  // 从本镜头里按下、拖到第二个镜头的位置：停在本镜头最后一帧
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 100 });
+  h.track.dispatch('pointermove', { pointerType: 'mouse', clientX: 450 });
+  await h.settle();
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 450 });
+  await h.settle();
+  assert.equal(h.ctl.overlay.frame, 23);
+  assert.ok(h.sent.every((p) => p.shotId === 's01' && p.frame <= 23));
+  assert.deepEqual(asked, [], '拖动不触发换镜头的确认');
+  // 键盘 End 也停在本镜头最后一帧
+  h.ctl.overlay.frame = 5;
+  h.track.dispatch('keydown', { key: 'End' });
+  await h.settle();
+  assert.equal(h.ctl.overlay.frame, 23);
+  // 播放只在本镜头里
+  h.sent.length = 0;
+  h.play.dispatch('click');
+  await new Promise((r) => setTimeout(r, 120));
+  h.play.dispatch('click');
+  await h.settle();
+  assert.ok(h.sent.length > 0 && h.sent.every((p) => p.shotId === 's01'), JSON.stringify(h.sent));
+  // 直接点第二个镜头的位置：这是明确要换镜头，照常去问；人说不换，什么都不动
+  h.sent.length = 0;
+  const before = h.ctl.overlay.frame;
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 400 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 400 });
+  await h.settle();
+  assert.deepEqual(asked, [{ shotId: 's02', frame: 40 }]);
+  assert.equal(h.ctl.overlay.frame, before);
+  assert.deepEqual(h.sent, []);
+  h.view.dispose();
+});
+
+test('时间条：手指竖着滑是翻页，不换帧；横着拖开才换；后台停了时点不动', async () => {
+  const h = stripHarness();
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'touch', pointerId: 2, clientX: 200 });
+  h.track.dispatch('pointermove', { pointerType: 'touch', clientX: 203 });
+  h.track.dispatch('pointercancel', { pointerType: 'touch', pointerId: 2 });
+  await h.settle();
+  assert.deepEqual(h.sent, [], '竖着滑走，浏览器收回了这一下');
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'touch', pointerId: 2, clientX: 200 });
+  h.track.dispatch('pointermove', { pointerType: 'touch', clientX: 240 });
+  await h.settle();
+  h.track.dispatch('pointerup', { pointerType: 'touch', pointerId: 2, clientX: 240 });
+  await h.settle();
+  assert.equal(h.ctl.overlay.frame, 24);
+  h.sent.length = 0;
+  h.state.down = true;
+  h.view.render();
+  assert.equal(h.play.disabled, true);
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 20 });
+  h.track.dispatch('keydown', { key: 'ArrowRight' });
+  await h.settle();
+  assert.deepEqual(h.sent, []);
+  h.view.dispose();
+});
+
+test('时间条小图：只在人自己的试渲成功之后、只补人所在的那个镜头；别人改出新版本时不在背后连着要，旧图标成旧的', async () => {
+  const h = stripHarness();
+  const idle = () => new Promise((r) => setTimeout(r, 420));
+  const cells = h.view.el.querySelectorAll('.wb-reel-cell');
+  const inShot = (id) => cells.filter((c) => (id === 's01') === (Number(c.textContent) < 24));
+  await idle();
+  assert.equal(h.thumbs.length, 0, '还没有一次成功的试渲，不要图');
+  // 页面一打开自己渲的那一帧：不算人要的
+  h.ctl.stats.lastProbe = { ok: true, auto: true, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, 0, '一打开自动渲的那一帧不当由头：人什么都没点，页面不在背后连着要图');
+  // 人在 s01 上试渲成功
+  h.ctl.stats.lastProbe = { ok: true, auto: false, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, inShot('s01').length, '只补人所在的镜头');
+  assert.ok(h.thumbs.every((b) => b.shotId === 's01' && b.maxWidth === 160 && b.ops.length === 0 && b.baseRev === 1),
+    '别的镜头一张都不要：控制面同一个镜头里后到的试渲会顶掉先到的，代理可能正在那边跑');
+  assert.ok(inShot('s01').every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.ok(inShot('s02').every((c) => !('has' in c.dataset)));
+  // 别人改出了版本 2
+  h.state.rev = 2;
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, inShot('s01').length, '不在背后重取');
+  assert.ok(inShot('s01').every((c) => 'stale' in c.dataset));
+  // 人去了 s02，在版本 2 上试渲成功：补 s02 的，s01 的旧图留着（还是旧的）
+  Object.assign(h.ctl.overlay, { shotId: 's02', frame: 30 });
+  h.ctl.stats.lastProbe = { ok: true, rev: 2, shotId: 's02', frame: 30, data: { rev: 2 } };
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, cells.length);
+  assert.ok(h.thumbs.slice(inShot('s01').length).every((b) => b.shotId === 's02' && b.baseRev === 2));
+  assert.ok(inShot('s02').every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.ok(inShot('s01').every((c) => 'stale' in c.dataset));
+  // 页面自己在忙（试渲在途）时让路
+  h.state.rev = 3;
+  h.ctl.stats.lastProbe = { ok: true, rev: 3, shotId: 's02', frame: 30, data: { rev: 3 } };
+  h.ctl.stats.probing = true;
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, cells.length, '试渲在途时不要图');
+  h.view.dispose();
+});
+
+test('时间条小图：人离开了那个镜头就不再补它的（哪怕新镜头那一张没渲出来）；回来了接着补', async () => {
+  const h = stripHarness();
+  const idle = () => new Promise((r) => setTimeout(r, 420));
+  // 人在 s01 试渲成功，还没等到空闲就换到了 s02；s02 那一张没渲出来（没有新的成功结果）
+  h.ctl.stats.lastProbe = { ok: true, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  h.ctl.overlay.shotId = 's02';
+  h.ctl.overlay.frame = 30;
+  h.view.render();
+  await idle();
+  assert.equal(h.thumbs.length, 0, '人已经不在 s01：不在背后去要 s01 的图（代理可能正在 s01 上跑试渲，会被顶掉）');
+  // 画面被带到别的镜头（比如代理出了一帧）时也一样：空闲定时器已经排上了，到点也不发
+  h.ctl.overlay.shotId = 's01';
+  h.view.render();
+  h.ctl.overlay.shotId = 's02';
+  await idle();
+  assert.equal(h.thumbs.length, 0, '定时器到点时人已经不在那个镜头，不发');
+  // 回到 s01，定时器排上之后人改了参数（一次试渲在等着发，时间条这一块没重画）：到点也不发
+  h.ctl.overlay.shotId = 's01';
+  h.view.render();
+  h.ctl.stats.pending = true;
+  await idle();
+  assert.equal(h.thumbs.length, 0, '人的试渲在等着发，小图不抢在前面');
+  // 闲下来了：接着补
+  h.ctl.stats.pending = false;
+  h.view.render();
+  await idle();
+  assert.ok(h.thumbs.length > 0 && h.thumbs.every((b) => b.shotId === 's01'));
+  h.view.dispose();
+});
+
+test('时间条小图：跨版本返回相同 URL 时按 url+rev 重绑并透传小图实际 rev（旧图垫底不误传新 rev）', async () => {
+  const binds = [];
+  const thumbReqs = [];
+  const h = stripHarness({
+    bindImage: (img, url, rev) => { binds.push({ img, url, rev }); img.src = `${url}@rev=${rev}`; },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      thumbReqs.push(body);
+      // 跨版本返回完全相同的受保护路径，复现稳定 URL 场景
+      return { ok: true, json: async () => ({ preview: { frameUrl: `/v1/films/f1/artifacts/${body.shotId}_f${body.frame}.png` } }) };
+    },
+  });
+  const idle = () => new Promise((r) => setTimeout(r, 420));
+  const cells = () => h.view.el.querySelectorAll('.wb-reel-cell');
+  const s01Cells = () => cells().filter((c) => Number(c.children[1].textContent) < 24);
+
+  // rev 1：手动试渲成功后补齐 s01 小图，全部绑定到 rev=1
+  h.ctl.stats.lastProbe = { ok: true, rev: 1, shotId: 's01', frame: 0, data: { rev: 1 } };
+  h.view.render();
+  await idle();
+  const s01Count = s01Cells().length;
+  assert.ok(s01Count > 0);
+  assert.equal(binds.length, s01Count);
+  assert.ok(binds.every((b) => b.rev === 1));
+  assert.ok(s01Cells().every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+
+  // 切到 rev 2 但未触发新版本补图：不重复绑定，且标为 stale；
+  // 即使发生格子重建，垫底的旧缓存小图也必须用其自身实际版本 thumb.rev=1 绑定，不得误传新版本 2
+  h.state.rev = 2;
+  h.view.render();
+  assert.equal(binds.length, s01Count, '仅 rev 变化而旧图仍为 rev=1 时不应重复绑定');
+  assert.ok(s01Cells().every((c) => 'stale' in c.dataset));
+
+  h.track.clientWidth = 240; // 改变格数触发 buildCells 重建，但缓存里第 0 帧仍是 rev=1
+  h.view.render();
+  const rebuildBinds = binds.slice(s01Count);
+  assert.ok(rebuildBinds.length > 0, '重建格子后命中旧缓存的小图应重新绑定');
+  assert.ok(rebuildBinds.every((b) => b.rev === 1), '垫底旧图重绑时必须透传 thumb.rev=1 而非当前 rev=2');
+
+  // 恢复默认宽度并手动试渲 rev 2：即使服务端返回完全相同的 URL，所有 s01 格子也必须重新绑定到 rev=2
+  h.track.clientWidth = 0;
+  h.ctl.stats.lastProbe = { ok: true, rev: 2, shotId: 's01', frame: 0, data: { rev: 2 } };
+  const beforeRev2Refresh = binds.length;
+  h.view.render();
+  await idle();
+  const rev2Binds = binds.slice(beforeRev2Refresh).filter((b) => b.rev === 2);
+  assert.equal(rev2Binds.length, s01Count, '跨 rev 同 URL 刷新后，每个 s01 小图格子都必须以 rev=2 重新绑定');
+  assert.ok(s01Cells().every((c) => 'has' in c.dataset && !('stale' in c.dataset)));
+  assert.ok(s01Cells().every((c) => c.querySelectorAll('img')[0].src.endsWith('@rev=2')));
+
+  // 同版本同 URL 再次 render 不得重复绑定
+  const afterRev2 = binds.length;
+  h.view.render();
+  assert.equal(binds.length, afterRev2);
+  h.view.dispose();
+});
+
+test('试渲：页面一打开自己发的那一次在结果上标着 auto，请求体里没有这个字段', async () => {
+  const bodies = [];
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    fetchImpl: async (_url, init) => { bodies.push(JSON.parse(init.body)); return okJson({ preview: { dataUrl: 'data:pic' }, rev: 1 }); },
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  await ctl.dispatchProbe({ auto: true });
+  assert.equal(ctl.stats.lastProbe.auto, true);
+  await ctl.dispatchProbe();
+  assert.equal(ctl.stats.lastProbe.auto, false);
+  assert.ok(bodies.every((body) => !('auto' in body)));
+});
+
+test('时间条：一张试渲迟迟不回时，点一下、按键、停播放都不等它', async () => {
+  const h = stripHarness();
+  const never = new Promise(() => {});
+  const sent = [];
+  h.ctl.dispatchProbe = () => { sent.push(h.ctl.overlay.frame); return sent.length === 1 ? never : Promise.resolve({ ok: true }); };
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 120 });
+  await h.settle();
+  assert.deepEqual(sent, [12], '第一张发出去了，一直没回');
+  h.track.dispatch('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 300 });
+  h.track.dispatch('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 300 });
+  await h.settle();
+  assert.deepEqual(sent, [12, 30], '再点一下马上发，不被前一张卡住');
+  h.track.dispatch('keydown', { key: 'ArrowRight', preventDefault() {} });
+  await h.settle();
+  assert.deepEqual(sent, [12, 30, 31]);
+  h.view.dispose();
+});
+
+test('试渲面：时间条连着换帧时，旧画面一直垫到新的到，不摘、不压暗、不提示；平常换帧照旧', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  let release;
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    fetchImpl: () => new Promise((resolve) => { release = () => resolve(okJson({ preview: { dataUrl: 'data:pic' }, rev: 1 })); }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  let streaming = false;
+  const view = mountProbeSurface(root, ctl, { streaming: () => streaming, rev: () => 1 });
+  const first = ctl.dispatchProbe();
+  release();
+  await first;
+  view.render();
+  const pic = () => root.querySelectorAll('.wb-probe-img').length;
+  assert.equal(pic(), 1);
+  // 连续换帧：换了帧、下一张还没发出去的那一下，旧画面还在
+  streaming = true;
+  ctl.selectShot({ shotId: 's01', frame: 5 });
+  view.render();
+  assert.equal(pic(), 1, '旧画面垫着');
+  assert.ok(!('busy' in root.querySelectorAll('.wb-view')[0].dataset), '不压暗');
+  // 平常换帧（不是连续换帧）：没有在途的试渲就不留过期的画面
+  streaming = false;
+  ctl.selectShot({ shotId: 's01', frame: 6 });
+  view.render();
+  assert.equal(pic(), 0);
+  view.dispose?.();
+});
+
+test('试渲面：别人改出了新版本、画面还是旧版本渲的，右上角说出来', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const ctl = createProbeController({
+    filmId: 'f1', shotId: 's01', baseRev: 1,
+    fetchImpl: async () => okJson({ preview: { dataUrl: 'data:pic' }, rev: 1 }),
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  let rev = 1;
+  const view = mountProbeSurface(root, ctl, { rev: () => rev });
+  await ctl.dispatchProbe();
+  view.render();
+  assert.equal(root.querySelectorAll('.wb-at-tr')[0].textContent, '');
+  rev = 2;
+  view.render();
+  assert.equal(root.querySelectorAll('.wb-at-tr')[0].textContent, '画面还是版本 1 的，点“试渲”更新');
+  view.dispose?.();
+});
+
+test('后台停了：请求连着三次到不了才算；后台回了话（哪怕是拒绝）就不算；记录里另记一行', () => {
+  const net = new TypeError('fetch failed');
+  let s = { link: 'on', misses: 0 };
+  s = linkAfterError(s, new Error('SSE stream ended'));
+  assert.deepEqual(s, { link: 'lost', misses: 1 });
+  s = linkAfterError(s, net);
+  assert.deepEqual(s, { link: 'lost', misses: 2 }, '断了一两下只算正在重连');
+  s = linkAfterError(s, net);
+  assert.deepEqual(s, { link: 'down', misses: 3 });
+  assert.equal(linkAfterError(s, net).link, 'down');
+  assert.deepEqual(linkAfterError(s, new Error('SSE HTTP 401')), { link: 'failed', misses: 0 }, '回了话说明后台还在');
+  assert.deepEqual(linkAfterError({ link: 'wait', misses: 0 }, net), { link: 'failed', misses: 1 });
+  assert.deepEqual(linkAfterError({ link: 'wait', misses: 2 }, undefined), { link: 'down', misses: 3 }, '浏览器自带的事件流不给原因，也按到不了算');
+
+  const state = createEventsState({ filmId: 'f1' });
+  noteLink(state, true, 1);
+  noteLink(state, false, 2);
+  noteLink(state, false, 3);
+  noteLink(state, false, 4, true);
+  noteLink(state, false, 5, true);
+  noteLink(state, true, 6);
+  assert.deepEqual(state.log.map((e) => describeLogEntry(e).text), ['连接断了，正在重连', '后台停了', '重新连上了']);
+});
+
+test('顶栏：后台停了时把能动手的地方冻住（含记录里的跳帧按钮），停了之后才画出来的节点再画一次也冻得住；回来后全部解开', () => {
+  const asked = [];
+  let nodes = [];
+  const inputs = [{ readOnly: false }];
+  const root = {
+    dataset: {},
+    querySelectorAll(sel) { asked.push(sel); return sel === '.wb-form input' ? inputs : nodes; },
+  };
+  const { doc } = makeApprovalDomStub();
+  const byId = { 'workbench-root': root, 'wb-down': doc.createElement('div'), 'wb-link': doc.createElement('span') };
+  doc.getElementById = (id) => byId[id] ?? null;
+  const bar = mountTopBar(doc, 'f1');
+  nodes = [{ inert: false }];
+  bar.render({ rev: 1, link: 'down', dirty: 2 });
+  assert.ok(asked.some((sel) => sel.includes('#surface-events .wb-thumb')), '记录里的跳帧按钮也在冻结范围里：停着的时候点它会换帧，有改动时还会丢改动');
+  assert.ok(asked.some((sel) => sel.includes('.wb-reel') && sel.includes('.wb-actions')));
+  assert.equal(nodes[0].inert, true);
+  assert.equal(inputs[0].readOnly, true, '参数只是不能改：不整块失效，人还要选中复制');
+  assert.match(byId['wb-down'].textContent, /还有 2 处改动没提交/);
+  // 停了之后别的块又重画了一遍：新节点在下一次顶栏重画时冻住
+  nodes = [{ inert: false }];
+  bar.render({ rev: 1, link: 'down', dirty: 2 });
+  assert.equal(nodes[0].inert, true);
+  bar.render({ rev: 1, link: 'on', dirty: 2 });
+  assert.equal(nodes[0].inert, false);
+  assert.equal(inputs[0].readOnly, false);
+  assert.equal(byId['wb-down'].hidden, true);
+});
+
+test('P1-3: 播放首帧后调用 app.dispose()，帧间等待与空闲定时器不再复活，后续零 /probe 请求', async () => {
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const s1 = doc.createElement('section'); s1.id = 'surface-frames';
+  const s2 = doc.createElement('section'); s2.id = 'surface-events';
+  const s3 = doc.createElement('section'); s3.id = 'surface-probe';
+  root.append(s1, s2, s3);
+  const byId = { '#surface-frames': s1, '#surface-events': s2, '#surface-probe': s3 };
+  root.querySelector = (sel) => byId[sel] ?? null;
+  const probeCalls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    probeCalls.push({ url, body });
+    return okJson({ rev: 1, preview: { dataUrl: `data:image/png;base64,f${body.frame ?? 0}` } });
+  };
+  const app = createWorkbenchApp({
+    rootEl: root,
+    filmId: 'f1',
+    baseUrl: 'http://127.0.0.1:1',
+    fps: 24,
+    shotRanges: new Map([['s01', [0, 24]]]),
+    fetchImpl,
+  });
+  // 先完成一次手动试渲（允许时间条后台补小图），随后点播放进入首帧+帧间等待
+  await app.probeController.dispatchProbe();
+  const playBtn = s3.querySelectorAll('.wb-reel-play')[0];
+  assert.ok(playBtn, '时间条播放按钮应已挂载');
+  playBtn.listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 52));
+  app.dispose();
+  const afterDispose = probeCalls.length;
+  // 等过 THUMB_IDLE_MS（300ms）与帧间隔：确认没有任何定时复活发出的 maxWidth=160 小图或其他试渲请求
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(probeCalls.length, afterDispose, `dispose() 后不得再发任何 /probe 请求，多发出：${JSON.stringify(probeCalls.slice(afterDispose))}`);
+});
+
+test('P1-4: 复用 imgMain 快速切换帧时乱序回包按代次丢弃并释放过期 objectURL，画面与标签不错位', async () => {
+  const created = [], revoked = [];
+  let seq = 0;
+  class FakeURL extends URL {
+    static createObjectURL(blob) { const u = `blob:order-${seq++}-${blob.tag}`; created.push(u); return u; }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const gates = new Map();
+  const fetchImpl = (url) => new Promise((resolve) => {
+    const tag = new URL(url).pathname.split('/').pop();
+    gates.set(tag, () => resolve({ ok: true, blob: async () => ({ tag }) }));
+  });
+  const loader = createAuthImageLoader({ token: 'tok', baseUrl: 'https://api.example.com', fetchImpl, URLImpl: FakeURL });
+  const { doc } = makeApprovalDomStub();
+  const root = doc.createElement('div');
+  const state = createFramesState({ filmId: 'f1', rev: 1 });
+  ingestFrameReady(state, { shotId: 's01', frame: 0, rev: 1, passes: { beauty: '/v1/films/f1/artifacts/f0.png' } });
+  ingestFrameReady(state, { shotId: 's01', frame: 1, rev: 1, passes: { beauty: '/v1/films/f1/artifacts/f1.png' } });
+  const view = mountFramesSurface(root, state, { bindImage: loader.bindImage });
+  const imgMain = root.querySelectorAll('.wb-stage-img')[0];
+
+  // 先选第 0 帧（慢回），立刻切到第 1 帧（快回）
+  state.selectedShotId = 's01'; state.selectedFrame = 0; view.render();
+  await new Promise((r) => setTimeout(r, 0));
+  state.selectedShotId = 's01'; state.selectedFrame = 1; view.render();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(gates.has('f0.png') && gates.has('f1.png'), '两帧请求均已发出');
+
+  // 第 1 帧先回来 -> imgMain 展示 f1
+  gates.get('f1.png')();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(imgMain.src, /^blob:order-\d+-f1\.png$/);
+  const currentSrc = imgMain.src;
+
+  // 第 0 帧迟到 -> 必须被代次校验丢弃且立刻 revokeObjectURL，不得覆盖 imgMain
+  gates.get('f0.png')();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(imgMain.src, currentSrc, '乱序迟到的第 0 帧不得覆盖当前第 1 帧画面');
+  assert.ok(revoked.some((u) => u.endsWith('-f0.png')), `过期 objectURL 必须被 revokeObjectURL 释放，实际 revoked=${JSON.stringify(revoked)}`);
+  assert.ok(![...loader.cache.values()].some((u) => u.endsWith('-f0.png')), '过期响应不得写入缓存');
+
+  // 慢异步回包被同步非受保护地址（data:）或缓存命中抢先时，同样按代次丢弃并释放
+  const img2 = { dataset: {}, src: '' };
+  const pSlow = loader.bindImage(img2, '/v1/films/f1/artifacts/f2.png', 1);
+  await new Promise((r) => setTimeout(r, 0));
+  await loader.bindImage(img2, 'data:image/png;base64,sync', 1);
+  assert.equal(img2.src, 'data:image/png;base64,sync');
+  gates.get('f2.png')();
+  assert.equal(await pSlow, null);
+  assert.equal(img2.src, 'data:image/png;base64,sync', '慢回包不得覆盖后到的同步赋值');
+  assert.ok(revoked.some((u) => u.endsWith('-f2.png')), '被同步赋值取代的异步回包也须释放 objectURL');
+
+  const img3 = { dataset: {}, src: '' };
+  const pSlow3 = loader.bindImage(img3, '/v1/films/f1/artifacts/f3.png', 1);
+  await new Promise((r) => setTimeout(r, 0));
+  await loader.bindImage(img3, '/v1/films/f1/artifacts/f1.png', 1); // 命中缓存
+  assert.equal(img3.src, currentSrc);
+  gates.get('f3.png')();
+  assert.equal(await pSlow3, null);
+  assert.equal(img3.src, currentSrc, '慢回包不得覆盖后到的缓存命中');
+  assert.ok(revoked.some((u) => u.endsWith('-f3.png')), '被缓存命中取代的异步回包也须释放 objectURL');
+
+  loader.dispose();
 });

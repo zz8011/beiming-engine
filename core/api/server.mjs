@@ -16,7 +16,7 @@ import { createCompiledIndex, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
-import { authorizeRequest, isAutomatedActor, latestSucceededJob, loadJob, rebaseDisjointOps, revConflict, safeDecodeURIComponent, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
+import { authorizeRequest, hydrateSidecars, isAutomatedActor, latestSucceededJob, loadJob, rebaseDisjointOps, reconcileApprovalDecisionStatus, revConflict, safeDecodeURIComponent, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
 
 // 兼容再导出：既有调用方从 server.mjs 取用纯函数变基。
 export { rebaseDisjointOps } from './server-helpers.mjs';
@@ -68,47 +68,6 @@ function makeApprovalRefusal(message, pathStr = '/approvals') {
     readings: { humanOnly: true }, alternatives: ['由人类通过 POST /v1/films/:id/approvals/:aid 签署审批文件'],
   });
   return err;
-}
-
-/** Approval Decision-Status Reconciliation：钩子只改 decision / status 其一时同步另一方；矛盾时以钩子改动的一方为准（originalDecision 是本步对账前的基准 decision）；任一脱离词表即 Fail-Closed。 */
-function reconcileApprovalDecisionStatus(record, originalDecision) {
-  const statusOf = { approve: 'approved', reject: 'rejected' };
-  const status = Object.hasOwn(statusOf, record.decision) ? statusOf[record.decision] : null;
-  const decision = record.status === 'approved' ? 'approve' : (record.status === 'rejected' ? 'reject' : null);
-  if (!status || !decision) throw new TypeError('审批 decision/status 必须取 approve|reject 与 approved|rejected');
-  if (status !== record.status) {
-    if (record.decision === originalDecision) record.decision = decision;
-    else record.status = status;
-  }
-}
-
-// 重启水合的旁路回填：approvals/spend-*.json 与 events.ndjson 只收普通文件（symlink 一律跳过），
-// 审批结构须等价于人类有效签署，否则不授予任何权限（Fail-Closed）。
-async function hydrateSidecars(filmDir, filmId) {
-  const approvals = new Map();
-  const events = [];
-  const missing = (err) => { if (err?.code === 'ENOENT') return null; throw err; };
-  const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
-  const dir = path.join(filmDir, 'approvals');
-  const dirStat = await fs.lstat(dir).catch(missing);
-  if (dirStat?.isDirectory()) {
-    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^spend-.+\.json$/.test(entry.name)) continue;
-      const rec = await fs.readFile(path.join(dir, entry.name), 'utf8').then(parseJson, () => null);
-      if (!plainRecord(rec) || rec.filmId !== filmId || typeof rec.approvalId !== 'string' || !rec.approvalId || typeof rec.kind !== 'string' || !rec.kind || rec.decision !== 'approve' || rec.status !== 'approved' || rec.signedBy !== 'human' || rec.actor === 'agent' || typeof rec.quote !== 'string' || !rec.quote.trim() || typeof rec.reviewer !== 'string' || !rec.reviewer.trim()) continue;
-      const prev = approvals.get(rec.kind);
-      if (!prev || String(rec.signedAt) >= String(prev.signedAt)) approvals.set(rec.kind, rec);
-    }
-  }
-  const logPath = path.join(filmDir, 'events.ndjson');
-  const logStat = await fs.lstat(logPath).catch(missing);
-  if (logStat?.isFile()) {
-    for (const line of (await fs.readFile(logPath, 'utf8')).split('\n')) {
-      const evt = parseJson(line);
-      if (plainRecord(evt) && evt.format === 'workbench/events/1.0' && evt.filmId === filmId && Number.isSafeInteger(evt.seq) && evt.seq > (events.at(-1)?.seq ?? 0)) events.push(evt);
-    }
-  }
-  return { approvals, events };
 }
 
 export function createV4ControlPlane(opts = {}) {
@@ -168,7 +127,6 @@ export function createV4ControlPlane(opts = {}) {
   };
 
   async function emitEvent(filmId, type, payload = {}) {
-    if (type === 'job.state') await saveJob(dataDir, jobs.get(payload.jobId)); // 落盘不等影片读进内存
     const film = films.get(filmId);
     if (!film) return null;
     // 水合回填的事件序列可能有缺号：取 length 与末条 seq 的较大者续号，新 seq 绝不复用落盘旧 ID。
@@ -254,8 +212,9 @@ export function createV4ControlPlane(opts = {}) {
     const guardRes = runPatchGuards({}, doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, server: true, tokenLimit: opts.envelopeTokenLimit });
     if (!guardRes.ok) throw guardRes.error;
     // 编译就绪 ≠ 文档合法（在建影片、cards/predicates 等非 FilmIR 字段、canonical 后端未入编译注册表均可编译失败），
-    // 故编译不作硬门；但显式 spec 一律实编，失败绝不静默丢弃，结构化回传 compile.ok=false + error。
-    const { plan, error: compileFault } = specKey ? compileWorkspace(doc) : { plan: null };
+    // 故编译不作硬门；默认建片与磁盘水合共用同一套 compileWorkspace，保证 film.plan.lockHash 跨重启一致；
+    // 显式 spec 编译失败绝不静默丢弃，结构化回传 compile.ok=false + error。
+    const { plan, error: compileFault } = compileWorkspace(doc);
     const record = {
       id, rev: 1, doc, plan, history: [], historyBaseRev: 0, approvals: new Map(), events: [],
       sseClients: new Set(), probeInFlight: new Map(), ledger: { probes: 0, commits: 0, runs: 0 },
@@ -374,12 +333,14 @@ export function createV4ControlPlane(opts = {}) {
     const response = () => ({ ok: true, jobId, status: job.status, action, ...(job.status === 'succeeded' ? { result: job.result } : {}) });
     const execute = async () => {
       try {
+        await saveJob(dataDir, job);
         await emitEvent(filmId, 'job.state', { jobId, action, status: 'running' });
         if (controller.signal.aborted) return response();
         const output = await opts.runHandler({ filmId, film, filmDir: filmDirOf(filmId), jobId, action, body, signal: controller.signal });
         if (controller.signal.aborted) return response();
         job.status = 'succeeded';
         job.result = output;
+        await saveJob(dataDir, job);
         await emitEvent(filmId, 'job.state', { jobId, action, status: 'succeeded' });
         if ((action === 'verify' || action === 'review') && typeof opts.criticHook === 'function') {
           const verdict = await opts.criticHook(output, { filmId, jobId, action, film });
@@ -390,6 +351,7 @@ export function createV4ControlPlane(opts = {}) {
         if (controller.signal.aborted) return response();
         job.status = 'failed';
         job.error = error?.message ?? String(error);
+        await saveJob(dataDir, job);
         await emitEvent(filmId, 'job.state', { jobId, action, status: 'failed', error: job.error });
         throw error;
       } finally { runControllers.delete(jobId); }
@@ -409,7 +371,7 @@ export function createV4ControlPlane(opts = {}) {
       ? { ok: true, kind, filmId, rev: film.rev, ledger: { ...film.ledger } }
       : (kind === 'layer-a'
         ? (() => { const g = runPatchGuards(film.doc, film.doc, [], { cards: opts.cards, capabilities: getCapabilities(), availableAssets: opts.availableAssets, assetMeta: opts.assetMeta, spendApproval: film.approvals.get('spend') }); return { ok: g.ok, kind, filmId, rev: film.rev, diagnostics: g.ok ? [] : [g.error.toJSON()] }; })()
-        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0, render: done ? { jobId: done.id, startedAt: done.createdAt, current: done.rev === film.rev, ...done.result } : null });
+        : { ok: true, kind, filmId, rev: film.rev, shotCount: film.doc.shots?.length ?? 0, frames: film.doc.output?.frames ?? film.doc.output?.frameCount ?? 0, render: done ? { jobId: done.id, startedAt: done.createdAt, current: done.rev === film.rev && (done.result?.lockHash == null || done.result.lockHash === film.plan?.lockHash), ...done.result } : null });
     if (typeof opts.criticHook === 'function') {
       const verdict = await opts.criticHook(report, { filmId, kind, film });
       if (verdict) { report.verdict = verdict; await emitEvent(filmId, 'qa.verdict', verdict); }
@@ -422,13 +384,22 @@ export function createV4ControlPlane(opts = {}) {
     if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
     return jobs.get(jobId) ?? jobs.set(jobId, job).get(jobId); // 读盘期间别人先放进了内存就用那一份
   };
-  const getJob = async (jobId) => ({ ok: true, job: await findJob(jobId) });
+  // 保留公开 SDK 同步签名：内存作业同步返回、缺失同步抛 NOT_FOUND；跨重启读盘查询走异步 getJobAsync。
+  function getJob(jobId) {
+    const job = jobs.get(jobId);
+    if (!job) throw notFound(`作业不存在: ${jobId}`, `/jobs/${jobId}`, jobId);
+    return { ok: true, job };
+  }
+  const getJobAsync = async (jobId) => ({ ok: true, job: await findJob(jobId) });
 
   async function cancelJob(jobId) {
     const job = await findJob(jobId);
-    if (job.status !== 'running') return { ok: true, jobId, status: job.status }; // 已经有结果的作业不改写，否则会抹掉成片记录
+    // 终态（succeeded / failed / cancelled）不改写，避免抹掉成片或覆盖既有终态。
+    if (job.status !== 'running') return { ok: true, jobId, status: job.status };
     job.status = 'cancelled';
     runControllers.get(jobId)?.abort();
+    // 显式落盘与事件广播解耦：即使影片尚未水合（emitEvent 返回 null），取消状态也在回执前可靠写盘。
+    await saveJob(dataDir, job);
     await emitEvent(job.filmId, 'job.state', { jobId, action: job.action, status: 'cancelled' });
     return { ok: true, jobId, status: 'cancelled' };
   }
@@ -482,7 +453,7 @@ export function createV4ControlPlane(opts = {}) {
   return Object.freeze({
     films, jobs, workbenchDir, dataDir, requireFilm, capabilities, indexSearch, indexGet,
     compileOpen, compileRead, compileDryRun, probe, commitFilm, diffFilms, runAction,
-    inspectFilm, getJob, cancelJob, recordApproval, emitEvent,
+    inspectFilm, getJob, getJobAsync, cancelJob, recordApproval, emitEvent,
   });
 }
 
@@ -577,7 +548,8 @@ export function createV4HttpHandler(opts = {}) {
       if ((method === 'GET' || method === 'DELETE') && (m = /^\/v1\/jobs\/([^/]+)$/.exec(pathname))) {
         await auth('job', 'job');
         const jobId = safeDecodeURIComponent(m[1]);
-        return sendJson(res, 200, method === 'DELETE' ? await plane.cancelJob(jobId) : await plane.getJob(jobId));
+        const readJob = typeof plane.getJobAsync === 'function' ? plane.getJobAsync : plane.getJob;
+        return sendJson(res, 200, method === 'DELETE' ? await plane.cancelJob(jobId) : await readJob(jobId));
       }
       throw notFound(`未知路由：${method} ${pathname}`, pathname, `${method} ${pathname}`);
     } catch (error) {

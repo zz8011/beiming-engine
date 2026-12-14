@@ -1,6 +1,7 @@
-// 北冥引擎 · Workbench Surface 2：SSE workbench/events/1.0 实时遥测、ShotRenderReceipt 计时、QA 违规直跳与 6 轨整数帧音频。
+// 北冥引擎 · 工作台「记录」一块：SSE workbench/events/1.0 实时事件按发生顺序一条一行（作业、版本、渲染回执、质检直跳），以及 6 轨整数帧音频游标。
 // SPDX-License-Identifier: MIT
 // 做法参考 pascalorg/editor@470a4857:packages/viewer/src/lib/perf-actions.ts
+
 
 export const SSE_PROTOCOL = 'workbench/events/1.0';
 
@@ -50,7 +51,34 @@ export function createEventsState({ filmId = '', rev = 1, lastEventId = 0 } = {}
     qaJumpTargets: [],
     audioMix: null,
     approvals: new Map(),
+    log: [],          // 给人看的记录：按发生顺序，一件事一行（上限 LOG_LIMIT 行）
+    logSeq: 0,
+    linkLogged: null, // 上一次记下的连接状态，没变就不重复记
   };
+}
+
+const LOG_LIMIT = 200;
+
+function pushLog(state, entry) {
+  state.logSeq += 1;
+  const rec = { id: state.logSeq, v: 0, ...entry };
+  state.log.push(rec);
+  if (state.log.length > LOG_LIMIT) state.log.splice(0, state.log.length - LOG_LIMIT);
+  return rec;
+}
+
+/**
+ * 连接状态变了就记一行；没变不记（重连重试时不刷屏）。
+ * 头一回连上不记：顶栏的点已经说了，而且紧跟着回放的历史事件时刻都更早，记了反而乱序。
+ */
+export function noteLink(state, connected, ts = null, down = false) {
+  const on = Boolean(connected);
+  const now = !on && down ? 'down' : on; // 断了之后又认定后台停了：另记一行
+  if (state.linkLogged === now) return false;
+  const first = state.linkLogged === null;
+  if (!(first && on)) pushLog(state, { kind: 'link', connected: on, down: now === 'down', wasConnected: state.linkLogged === true, ts });
+  state.linkLogged = now;
+  return true;
 }
 
 /**
@@ -161,11 +189,19 @@ export function reduceWorkbenchEvent(state, rawEvent = {}) {
   const seq = Number.isFinite(seqCandidate) && seqCandidate > 0 ? Math.trunc(seqCandidate) : state.lastEventId + 1;
   if (seq > state.lastEventId) state.lastEventId = seq;
   state.eventCount += 1;
+  const ts = rawEvent.timestamp ?? null;
 
   let handled = true;
   switch (type) {
     case 'agent.tool.start':
-    case 'agent.tool.end':
+    case 'agent.tool.end': {
+      const done = type === 'agent.tool.end';
+      const open = done && payload.requestId != null
+        ? state.log.findLast((e) => e.kind === 'tool' && e.requestId === payload.requestId && !e.done)
+        : null;
+      const call = { verb: payload.verb ?? 'unknown', done, ok: payload.ok ?? null, errorCode: payload.errorCode ?? null, wallMs: Number(payload.wallMs) || 0 };
+      if (open) { Object.assign(open, call); open.v += 1; }
+      else pushLog(state, { kind: 'tool', requestId: payload.requestId ?? null, ts, ...call });
       state.toolCalls.push({
         seq,
         phase: type === 'agent.tool.start' ? 'start' : 'end',
@@ -178,6 +214,7 @@ export function reduceWorkbenchEvent(state, rawEvent = {}) {
         wallMs: Number(payload.wallMs) || 0,
       });
       break;
+    }
     case 'film.rev.bumped': {
       const nextRev = Number.isInteger(payload.rev) ? payload.rev : state.rev + 1;
       state.rev = Math.max(state.rev, nextRev);
@@ -190,25 +227,62 @@ export function reduceWorkbenchEvent(state, rawEvent = {}) {
         touchedShots: Array.isArray(payload.touchedShots) ? payload.touchedShots : [],
         actor: payload.actor ?? 'agent',
       });
+      pushLog(state, {
+        kind: 'rev', ts, rev: nextRev, prevRev: payload.prevRev ?? nextRev - 1,
+        opCount: Array.isArray(payload.ops) ? payload.ops.length : 0,
+        touchedShots: Array.isArray(payload.touchedShots) ? payload.touchedShots : [],
+        rebased: Boolean(payload.rebased),
+      });
       break;
     }
     case 'job.state': {
       const jobId = String(payload.jobId ?? `job_${seq}`);
       state.jobs.set(jobId, { ...state.jobs.get(jobId), ...payload, jobId, seq });
+      const status = String(payload.status ?? 'running');
+      const prev = state.log.findLast((e) => e.kind === 'job' && e.jobId === jobId);
+      if (prev && prev.status === status) {
+        // 同一个状态的补充（换阶段之类）：改在原来那一行上。
+        Object.assign(prev, { stage: payload.stage ?? prev.stage, error: payload.error ?? prev.error });
+        prev.v += 1;
+      } else {
+        // 状态变了另起一行：开始是一行，结束是一行，各有各的时刻。
+        if (prev) { prev.live = false; prev.v += 1; }
+        pushLog(state, {
+          kind: 'job', ts, jobId, status, live: status === 'running',
+          action: payload.action ?? prev?.action ?? null, stage: payload.stage ?? null, error: payload.error ?? null,
+          startedTs: prev?.ts ?? null, progress: null,
+        });
+      }
       break;
     }
     case 'farm.slice.progress': {
       const sliceKey = `${payload.jobId ?? 'job'}:${payload.sliceId ?? payload.workerNode ?? seq}`;
       state.farmSlices.set(sliceKey, { ...payload, sliceKey, seq });
+      // 这个作业各个分片的平均进度，画在它那一行的细轨上。
+      const job = state.log.findLast((e) => e.kind === 'job' && e.jobId === String(payload.jobId) && e.live);
+      if (job) {
+        const parts = [...state.farmSlices.values()].filter((sl) => String(sl.jobId) === job.jobId).map((sl) => Number(sl.progress)).filter(Number.isFinite);
+        if (parts.length > 0) { job.progress = Math.max(0, Math.min(1, parts.reduce((a, b) => a + b, 0) / parts.length)); job.v += 1; }
+      }
       break;
     }
-    case 'frame.ready':
+    case 'frame.ready': {
       state.framesReadyCount += 1;
+      // 帧是一串一串到的：连着到的合成一行，只数个数、记最后一帧。
+      const tail = state.log.at(-1);
+      const at = { shotId: payload.shotId ?? null, frame: Math.max(0, Math.trunc(Number(payload.frame) || 0)) };
+      if (tail?.kind === 'frames') { tail.count += 1; tail.last = at; tail.v += 1; }
+      else pushLog(state, { kind: 'frames', ts, count: 1, last: at });
       break;
-    case 'receipt.recorded':
-      state.receipts.push(formatReceiptBreakdown(payload));
+    }
+    case 'receipt.recorded': {
+      const receipt = formatReceiptBreakdown(payload);
+      state.receipts.push(receipt);
+      pushLog(state, { kind: 'receipt', ts, receipt });
       break;
+    }
     case 'asset.fab.ready':
+      pushLog(state, { kind: 'asset', ts, assetRef: payload.assetRef ?? '', manifoldOk: Boolean(payload.manifoldOk) });
       state.assetsReady.push({
         seq,
         assetRef: payload.assetRef ?? '',
@@ -228,9 +302,11 @@ export function reduceWorkbenchEvent(state, rawEvent = {}) {
         dimensions: Array.isArray(payload.dimensions) ? payload.dimensions : null,
       });
       state.qaJumpTargets.push(...jumps);
+      pushLog(state, { kind: 'qa', ts, ok: Boolean(payload.ok), layer: payload.layer ?? null, gate: payload.gate ?? null, jumps });
       break;
     }
     case 'audio.stems.ready':
+      pushLog(state, { kind: 'audio', ts, count: Object.keys(payload.stems && typeof payload.stems === 'object' ? payload.stems : {}).length });
       state.audioMix = {
         rev: payload.rev ?? state.rev,
         durationFrames: Math.max(0, Math.trunc(Number(payload.durationFrames) || 0)),
@@ -245,6 +321,16 @@ export function reduceWorkbenchEvent(state, rawEvent = {}) {
     case 'approval.resolved': {
       const aid = String(payload.approvalId ?? `apr_${seq}`);
       state.approvals.set(aid, { ...payload, approvalId: aid, phase: type, seq });
+      const resolved = type === 'approval.resolved';
+      // 批完了：当初「等你批」那一行不再亮着。
+      const asked = resolved ? state.log.findLast((e) => e.kind === 'approval' && e.approvalId === aid && e.live) : null;
+      if (asked) { asked.live = false; asked.v += 1; }
+      pushLog(state, {
+        kind: 'approval', ts, approvalId: aid, resolved, live: !resolved,
+        what: payload.kind ?? asked?.what ?? null, estCostUsd: Number(payload.estCostUsd) || 0,
+        approved: resolved ? (payload.decision ?? payload.status) !== 'reject' && payload.status !== 'rejected' : null,
+        signedBy: payload.signedBy ?? null,
+      });
       break;
     }
     default:
@@ -287,13 +373,15 @@ export function connectEventsStream({
       seq: Number.isFinite(idNum) ? Math.trunc(idNum) : cursor,
       type: parsed.type ?? fallbackType,
       payload: parsed.payload ?? parsed,
+      // 事件发生的时刻（控制面给的 ISO 时间）：记录里每一行前面那个钟点。
+      ...(parsed.timestamp != null ? { timestamp: parsed.timestamp } : {}),
     });
   };
 
   const cleanToken = typeof token === 'string' ? token.trim() : '';
   const cursorHeaders = () => (cursor > 0 ? { 'Last-Event-ID': String(cursor) } : {});
   if (cleanToken) {
-    const authHeaders = () => ({ Accept: 'text/event-stream', Authorization: `Bearer ${cleanToken}`, ...cursorHeaders() });
+    const authHeaders = (from = cursor) => ({ Accept: 'text/event-stream', Authorization: `Bearer ${cleanToken}`, ...(from > 0 ? { 'Last-Event-ID': String(from) } : {}) });
     if (typeof fetchImpl !== 'function') return { url, headers: authHeaders(), getLastEventId: () => cursor, close() {} };
     let closed = false, attempt = 0, retryTimer = null, activeController = null, activeReader = null;
     let retryMs = Math.max(50, Number(reconnectMs) || 1000);
@@ -301,16 +389,19 @@ export function connectEventsStream({
       if (closed || retryTimer != null) return;
       const delay = Math.min(30000, retryMs * (2 ** Math.min(attempt, 5)));
       attempt += 1;
-      retryTimer = setTimeoutImpl(() => { retryTimer = null; if (!closed) void startFetchStream(); }, delay);
+      retryTimer = setTimeoutImpl(() => { retryTimer = null; if (!closed) void startFetchStream(true); }, delay);
     };
-    const startFetchStream = async () => {
+    const startFetchStream = async (resume = false) => {
       if (closed) return;
+      // shortcut: 控制面的事件流在没有新事件时连响应头都不先回，重连会一直悬着、页面不知道其实已经连上。
+      // 重连时多要回最后一条，让它立刻有东西可发；收到的按序号丢掉。控制面改成先回响应头之后，删掉这里和下面那个按序号丢的判断。
+      const from = resume ? Math.max(0, cursor - 1) : cursor;
       const controller = typeof AbortControllerImpl === 'function' ? new AbortControllerImpl() : null;
       activeController = controller;
       let reader = null;
       try {
-        const res = await fetchImpl(buildEventsUrl({ baseUrl, filmId, since: cursor }), {
-          method: 'GET', headers: authHeaders(), ...(controller ? { signal: controller.signal } : {}),
+        const res = await fetchImpl(buildEventsUrl({ baseUrl, filmId, since: from }), {
+          method: 'GET', headers: authHeaders(from), ...(controller ? { signal: controller.signal } : {}),
         });
         if (closed || !res?.ok || typeof res.body?.getReader !== 'function') {
           res?.body?.cancel?.().catch(() => {});
@@ -325,7 +416,7 @@ export function connectEventsStream({
         let buf = '', dataLines = [], eventType = '', frameId;
         const processLine = (line) => {
           if (line === '') {
-            if (dataLines.length > 0) dispatchFrame(dataLines.join('\n'), frameId, eventType || 'message');
+            if (dataLines.length > 0 && !(Number(frameId || Number.NaN) <= cursor)) dispatchFrame(dataLines.join('\n'), frameId, eventType || 'message');
             dataLines = []; eventType = ''; frameId = undefined;
             return;
           }
@@ -487,85 +578,4 @@ export function createStemAudioMixer({
       ctx = null;
     },
   };
-}
-
-/**
- * Mount Surface 2 telemetry, receipts, QA jump list, and 6-track stem mixer into a DOM element.
- */
-export function mountEventsSurface(rootEl, state, audioMixer, handlers = {}) {
-  const doc = rootEl?.ownerDocument ?? globalThis.document;
-  if (!rootEl || !doc) return { render() {} };
-
-  function el(tag, className, text) {
-    const node = doc.createElement(tag);
-    if (className) node.className = className;
-    if (text != null) node.textContent = String(text);
-    return node;
-  }
-
-  function render() {
-    rootEl.textContent = '';
-    const head = el('div', 'wb-panel-head');
-    head.append(
-      el('h2', 'wb-title', 'Surface 2 · Live Telemetry & Audio Console'),
-      el('span', 'wb-badge', `SSE #${state.lastEventId} · rev ${state.rev}`),
-    );
-    rootEl.append(head);
-
-    const jobsSec = el('section', 'wb-subsec');
-    jobsSec.append(el('h3', 'wb-lane-title', `JobStore / Farm (${state.jobs.size} jobs · ${state.farmSlices.size} slices)`));
-    for (const job of state.jobs.values()) {
-      jobsSec.append(el('div', 'wb-row', `${job.jobId} [${job.status ?? 'running'}] ${job.stage ?? ''} vram=${job.vramMB ?? 0}MB hits=${job.stateKeyHits ?? 0}`));
-    }
-    rootEl.append(jobsSec);
-
-    const rcptSec = el('section', 'wb-subsec');
-    rcptSec.append(el('h3', 'wb-lane-title', `ShotRenderReceipt GPU Timings (${state.receipts.length})`));
-    for (const rcpt of state.receipts.slice(-6)) {
-      const row = el('div', 'wb-receipt');
-      row.append(el('div', 'wb-row', `${rcpt.shotId} ${rcpt.backend} gpu=${rcpt.gpuTotalMs.toFixed(1)}ms wall=${rcpt.wallTotalMs.toFixed(1)}ms`));
-      const bar = el('div', 'wb-pass-bar');
-      for (const p of rcpt.passes) {
-        const seg = el('span', 'wb-pass-seg', `${p.name} ${p.ms.toFixed(1)}ms`);
-        seg.style.flexGrow = String(Math.max(1, Math.round(p.pct)));
-        bar.append(seg);
-      }
-      row.append(bar);
-      rcptSec.append(row);
-    }
-    rootEl.append(rcptSec);
-
-    const qaSec = el('section', 'wb-subsec');
-    qaSec.append(el('h3', 'wb-lane-title', `QA Verdicts & Jump Targets (${state.qaJumpTargets.length})`));
-    for (const target of state.qaJumpTargets.slice(-12)) {
-      const label = `[${target.layer}/${target.gate}] f${target.frame} ${target.dimension ?? target.code ?? ''} ${target.message}`.trim();
-      const btn = el('button', 'wb-qa-jump', label);
-      btn.type = 'button';
-      btn.addEventListener('click', () => handlers.onJumpToFrame?.(target));
-      qaSec.append(btn);
-    }
-    rootEl.append(qaSec);
-
-    if (audioMixer) {
-      const snap = audioMixer.getSnapshot();
-      const mixSec = el('section', 'wb-subsec');
-      mixSec.append(el('h3', 'wb-lane-title', `6-Track WebAudio Mixer · f${snap.frame} (${snap.seconds.toFixed(3)}s @ ${snap.fps}fps)`));
-      for (const tr of snap.tracks) {
-        const row = el('div', 'wb-stem-row');
-        row.append(el('span', 'wb-stem-name', tr.name));
-        const mBtn = el('button', tr.muted ? 'wb-btn wb-btn-active' : 'wb-btn', 'M');
-        mBtn.type = 'button';
-        mBtn.addEventListener('click', () => { audioMixer.setMuted(tr.name, !tr.muted); render(); });
-        const sBtn = el('button', tr.solo ? 'wb-btn wb-btn-active' : 'wb-btn', 'S');
-        sBtn.type = 'button';
-        sBtn.addEventListener('click', () => { audioMixer.setSolo(tr.name, !tr.solo); render(); });
-        row.append(mBtn, sBtn, el('span', 'wb-stem-gain', `gain=${tr.effectiveGain.toFixed(2)}`));
-        mixSec.append(row);
-      }
-      rootEl.append(mixSec);
-    }
-  }
-
-  render();
-  return { render };
 }
