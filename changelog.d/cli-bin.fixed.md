@@ -1,1 +1,0 @@
-- `routes/routes.json` 中 RAEA 上游许可证标识 `FSL 1.1 ALv2` 规范为 SPDX 写法 `FSL-1.1-ALv2`，与 `tests/cli/registry.test.mjs` 的期望对齐；`cli` 脚本在 `docs/CLI.md` 第 9 节的登记已由同分支提交补齐，至此 `tests/cli` 基线全绿。

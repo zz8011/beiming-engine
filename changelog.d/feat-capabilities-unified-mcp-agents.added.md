@@ -1,1 +1,0 @@
-- 退役旧预览壳 `engine/render/serve.mjs`（含 `engine/render/lib/preview.mjs`、`preview-client.mjs` 与对应 serve/preview 单测）；`package.json` 补齐 `files` 打包清单、移除 `serve`/`site:serve` 并把全部 114 个脚本整理为 10 个清晰功能域分组（保留 main 既有全部脚本、零改名且不改动依赖声明）；同步更新 `docs/CLI.md`、`AGENTS.md`、`docs/README.md`，新增 `docs/archive-manifest.json` 与 `beiming/tsconfig.json`。

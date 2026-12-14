@@ -1,2 +1,0 @@
-- 新增统一 CLI 入口 `tools/cli.mjs` 并在 `package.json` 注册 bin `beiming`：`doctor` / `capabilities` / `new` / `film` / `check` / `serve` / `issue-token` / `mcp` / `smoke` 九个子命令一条命令直达；子命令参数原样透传，退出码与 SIGINT/SIGTERM 信号语义由 `tools/lib/cli.mjs` 统一约定。
-- npm 包文件清单补全打包闭包：`engine/**`、`beiming/**`、`routes/**/*`（剔除 `*.test.*` 与内部规格文档）等进入 pack；解包后 MCP 五动词（compile/preview/render/inspect/diff）与 CLI 全部子命令可直接运行，`tools/smoke-packed-packages.mjs` 门禁通过（1651 文件、0 违例）。

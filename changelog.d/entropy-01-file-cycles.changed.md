@@ -1,1 +1,0 @@
-- 清除仓库全部 3 处 JS/MJS 文件级循环依赖：`core/jobs/sqlite-store.mjs` 移除未使用的反向再导出 `createLegacyJobStoreAdapter`，`engine/production/film.js` 拆出纯库 `engine/production/film-core.js` 打破 `film.js ↔ cli.js ↔ state.js` 环（保留原公共导出与命令行入口不变），`beiming/api/{agents,delegate-roles}.mjs` 抽离 `beiming/api/http-tool.mjs`；新增独立文件级环检守卫 `tools/check-file-cycles.mjs` 并接入推送前硬包 `tools/pre-push-check.mjs`。

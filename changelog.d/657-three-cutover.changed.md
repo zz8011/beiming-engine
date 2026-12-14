@@ -1,2 +1,0 @@
-- 页面、离屏渲染与原生资产桥共用根依赖 `three@0.187.0`。历史 C 路线按快照锁隔离安装，页面缓存同时核验 `three.module.js` 和 `three.core.js`。
-- 鲲的实例减面适配异步 MeshoptSimplifier，导出 487,258 个三角形，约 17 MB。重签喷火镜头锁卡与 Linux SwiftShader 金标准，保留冻结的 r170 着色器和像素对照。

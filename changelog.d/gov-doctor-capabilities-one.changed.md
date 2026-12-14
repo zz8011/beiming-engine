@@ -1,3 +1,0 @@
-- 不兼容：查本机环境只剩一个命令 `beiming doctor`（同 `npm run env:doctor`）。它新增三类检查：环境变量的取值是否合规（写错名字或填了不认识的值会标出来并给出改法）、存放连接令牌的目录和文件是否只有自己能读（权限太宽会给出 `chmod` 命令）、本机的 ComfyUI 和北冥 API 服务有没有在运行（可选服务，没在运行只作提示；加 `--quick` 时不查）。原来只供程序内部调用、没有命令入口的另一份体检已删除。
-- 不兼容：能力清单只剩一份。`beiming capabilities` 打印的内容和 agent 经 `beiming mcp connect` 调 `capabilities` 工具拿到的完全一样（哪些渲染后端能用、能做什么、不能做什么）；`--json` 给机器读，`--view router` 只看摘要。`npm run capabilities` 和它的 `--only`、`--probe-loopback` 选项已删除：查本机缺什么改用 `beiming doctor`。能力清单的「不能做」里补上了两条：agent 不能替人通过创作闸门或批准花钱的计划；内部归档和客户素材不能用到新作品里。
-- 新增仓库检查 `agent.cli-self-name`：只有统一入口 `tools/cli.mjs` 的帮助能把自己叫作 `beiming` 命令，别的命令行要写自己真实的调用方式（`node core/api/cli.mjs` 的帮助已改成这样）。

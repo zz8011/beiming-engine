@@ -1,6 +1,6 @@
 {
   "name": "beiming",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "北冥引擎：代码即影片。带做片、三维建模与写着色器三个技能，MCP 连接走 beiming mcp connect（八个工具）。",
   "mcpServers": {
     "beiming": {

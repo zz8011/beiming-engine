@@ -1,10 +1,11 @@
 {
   "name": "beiming-engine",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "北冥引擎：代码即影片的三渲二 + 2.5D 风格化渲染管线",
   "private": true,
   "type": "module",
   "license": "MIT",
+  "author": "Yucheng Cui",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zz8011/beiming-engine.git"
