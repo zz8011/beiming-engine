@@ -67,8 +67,8 @@ const argv = resolveDataDirArg(process.argv.slice(2), process.env.BEIMING_CWD ||
 // 插件登记在数据目录（--data-dir，否则 BEIMING_HOME，否则家目录下的 .beiming）的 plugins.json；启动时装载一次。
 const dataDirAt = argv.indexOf('--data-dir');
 const dataDir = dataDirAt !== -1 ? argv[dataDirAt + 1] : argv.find((arg) => arg.startsWith('--data-dir='))?.slice('--data-dir='.length);
-// 只看帮助、或 --data-dir 没给值（子命令会报用法错误）时不装载，不碰数据目录。
-const dataDirMissing = dataDir !== undefined && !dirGiven(dataDir);
+// 只看帮助、或有一处 --data-dir 没给值（写在末尾、后面跟着别的参数、等号后面是空的；子命令会报用法错误）时不装载，不碰数据目录。
+const dataDirMissing = argv.some((arg, i) => (arg === '--data-dir' ? !dirGiven(argv[i + 1]) : arg.startsWith('--data-dir=') && !dirGiven(arg.slice('--data-dir='.length))));
 const runtime = dataDirMissing || argv.some((a) => a === '--help' || a === '-h') ? createV4Runtime() : await loadV4Runtime({ home: resolveBeimingHome({ dataDir, env: process.env }) });
 if (argv[0] === 'capabilities') {
   process.exitCode = await runCapabilities(argv.slice(1), { runtime });

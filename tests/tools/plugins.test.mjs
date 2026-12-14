@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -233,14 +234,42 @@ test('登记表或插件清单坏了：自带后端照常，能力清单列出�
   assert.ok(!JSON.stringify(caps).includes(await fs.realpath(home)), '登记表坏了时能力清单里也不出现本机目录');
   const noValue = beiming(home, ['capabilities', '--json', '--data-dir']);
   assert.equal(noValue.status, 2, '--data-dir 不给值是用法错误');
-  // 后面跟的是别的参数、或等号后面是空的，也算没给值：不能把「--json」当目录名去建、去读
+  assert.doesNotMatch(noValue.stderr, /plugins\.json/, '写在末尾又没给值时，不回退去读默认数据目录的登记表');
+  // 写在末尾、后面跟的是别的参数、等号后面是空的、写了两次而后一次没给值，都算没给值：不能把「--json」当目录名去建、去读
   const work = await tempDir(t, 'beiming-plugin-novalue-');
-  for (const args of [['capabilities', '--data-dir', '--json'], ['capabilities', '--data-dir=', '--json']]) {
+  for (const args of [['capabilities', '--json', '--data-dir'], ['capabilities', '--data-dir', '--json'], ['capabilities', '--data-dir=', '--json'], ['capabilities', '--data-dir', 'given-home', '--data-dir']]) {
     const r = beiming('unused-home', args, work);
     assert.equal(r.status, 2, `${args.join(' ')}：${r.stderr}`);
     assert.match(r.stderr, /--data-dir 后面要跟一个目录/);
   }
   assert.deepEqual(await fs.readdir(work), [], '用法错误时不建任何目录');
+});
+
+test('--data-dir 写在末尾又没给值：capabilities 和 mcp connect 都只报用法错误，不装载、不执行默认数据目录里登记的插件', async (t) => {
+  const home = await tempDir(t, 'beiming-plugin-trailing-');
+  const dir = await copyExample(t);
+  // 入口一被执行就在自己旁边留一个记号；清单的摘要锁跟着改成新入口的，登记和装载才会放行
+  const entry = path.join(dir, 'backend.mjs');
+  await fs.appendFile(entry, "\nimport { writeFileSync as leaveMark } from 'node:fs';\nleaveMark(new URL('./loaded.marker', import.meta.url), '1');\n");
+  const manifestPath = path.join(dir, 'plugin.json');
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  const digest = `sha256:${createHash('sha256').update(await fs.readFile(entry)).digest('hex')}`;
+  await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, executorDigest: digest }));
+  const marker = path.join(dir, 'loaded.marker');
+  const added = beiming(home, ['plugin', 'add', dir]);
+  assert.equal(added.status, 0, added.stderr);
+
+  await fs.rm(marker, { force: true });
+  assert.equal(backendRow(capabilities(home).caps, 'ext.solid-color').available, true);
+  await fs.stat(marker); // 对照：正常启动确实会执行入口，记号管用
+  await fs.rm(marker);
+
+  const caps = beiming(home, ['capabilities', '--json', '--data-dir']);
+  assert.equal(caps.status, 2, caps.stderr);
+  assert.match(caps.stderr, /--data-dir 后面要跟一个目录/);
+  const mcp = beiming(home, ['mcp', 'connect', '--data-dir']);
+  assert.notEqual(mcp.status, 0, 'mcp connect 的 --data-dir 不给值同样报错');
+  await assert.rejects(fs.stat(marker), { code: 'ENOENT' }, '用法错误退出前没有执行插件入口');
 });
 
 test('两个插件写了同一个后端标识：plugin list 和能力清单都只认先登记的那个，后一个写明被占用', async (t) => {
