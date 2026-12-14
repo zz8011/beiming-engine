@@ -24,7 +24,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs as nodeParseArgs } from 'node:util';
-import { buildChildEnv } from './config.mjs';
+import { processEnv } from './config.mjs';
 
 export const OUTPUTS_MANIFEST_ENV = 'BEIMING_OUTPUTS_MANIFEST';
 
@@ -428,7 +428,7 @@ function writeOutputsManifestFile(file, body) {
  */
 export async function runCli(cmd, argv = process.argv.slice(2), io = {}) {
   const stdout = io.stdout ?? process.stdout, stderr = io.stderr ?? process.stderr;
-  const env = io.env ?? buildChildEnv();
+  const env = io.env ?? processEnv();
   const signals = io.signals ?? true;
   const g = scanGlobals(argv);
   let jsonMode = g.json;

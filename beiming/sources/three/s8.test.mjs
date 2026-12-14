@@ -384,6 +384,13 @@ test('S8-6 正式写片与签锁链（L1 / LK4）一致只收具体宿主 page�
   const { film: fOff } = scaffold({ id: 'l1-off' });
   fOff.shots[0].host = 'offscreen';
   assert.equal(checkL1(fOff).ok, false);
+  // 考题片和普通片同一条规矩：带 exam 的片子写 any / offscreen 一样被拒
+  const question = JSON.parse(readFileSync(resolve(HERE, '../../kernel/contracts/question-file/examples/minimal.json'), 'utf8'));
+  for (const [host, ok] of [['page', true], ['any', false], ['offscreen', false]]) {
+    const { film } = scaffold({ id: `l1-exam-${host}`, question });
+    film.shots[0].host = host;
+    assert.equal(checkL1(film).ok, ok, `考题片 host:'${host}'：${JSON.stringify(checkL1(film).diagnostics)}`);
+  }
   const { film: fCoreAny } = scaffold({ id: 'l1-core-any' });
   fCoreAny.shots[0] = { id: 's01', in: 0, out: fCoreAny.output.frames, source: 'core', host: 'any', mode: 'cards-data', colorRef: 'display' };
   assert.equal(checkL1(fCoreAny).ok, false);

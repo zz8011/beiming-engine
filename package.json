@@ -105,6 +105,7 @@
     "core/comp/stream-mux.mjs",
     "core/foundation/aigc.mjs",
     "core/foundation/atomic-fs.mjs",
+    "core/foundation/cli.mjs",
     "core/foundation/config.mjs",
     "core/foundation/ffmpeg.mjs",
     "core/foundation/film-json.mjs",
@@ -168,7 +169,6 @@
     "tools/env/lib/proc.mjs",
     "tools/env/lib/sh.mjs",
     "tools/env/spec.json",
-    "core/foundation/cli.mjs",
     "tools/mcp-setup.mjs"
   ],
   "scripts": {

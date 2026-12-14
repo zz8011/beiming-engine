@@ -67,7 +67,6 @@ function defaultHttpProbe(parsed, pathname, timeoutMs) {
         path: `${parsed.basePath}${pathname}`,
         method: 'GET',
         agent,
-        headers: { accept: 'application/json' },
       },
       res => finish({ reachable: true, statusCode: res.statusCode ?? null, error: null }),
     );

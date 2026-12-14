@@ -194,8 +194,8 @@ test('静态守卫：全仓工具与引擎源码中 film.json 原始读取器计
   assert.ok(fs.existsSync(path.join(ROOT, 'core/foundation/film-json.mjs')));
 });
 
-test('静态守卫：tools/ 与 CLI 底座合起来计数严格为 1（core/foundation/cli.mjs）', () => {
-  const files = ['core/foundation/cli.mjs', ...walkSourceFiles('tools')];
+test('静态守卫：tools/ 与 core/foundation/ 合起来 CLI 底座计数严格为 1（core/foundation/cli.mjs）', () => {
+  const files = [...walkSourceFiles('core/foundation'), ...walkSourceFiles('tools')];
 
   // 1. 直接从 node:util 导入 parseArgs 的文件只能是 core/foundation/cli.mjs
   const nodeParseArgsUsers = [];

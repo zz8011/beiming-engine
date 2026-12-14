@@ -6,7 +6,7 @@
 import process from 'node:process';
 import { checkFormat, checkScene, checkUnits } from '../calib/check.mjs';
 // 复用共享 isMain（与 core/foundation/cli.mjs 同一份实现）：按 realpath 比较，经符号链接或含 # / % 的路径直接运行也认得出。
-// 不能直接 import core/foundation/cli.mjs——beiming/* 引用 tools/ 会被 guard 判 no-legacy-import。
+// 沿用 beiming/kernel/cli.mjs 这一份：命令约定库还在 tools/ 下的时候 beiming/* 不许引用它，这里一直没改。
 import { isMain } from '../kernel/cli.mjs';
 import { REGRESSION_SCENARIO_COUNT, loadRegressionScenarios } from './scenarios/index.mjs';
 

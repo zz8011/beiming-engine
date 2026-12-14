@@ -2,7 +2,7 @@
 
 读者｜写命令、调命令、编排命令的人与 agent　状态｜生效（附录 C1–C3 的冻结稿）　实现｜[core/foundation/cli.mjs](../core/foundation/cli.mjs)、[tools/lib/cli.py](../tools/lib/cli.py)　契约测试｜`node --test tests/cli tests/governance`
 
-仓库里每个命令都按本页的同一套规则接参数、报错、退出、输出机器可读结果。新命令一律用 `tools/lib/` 的命令约定库写（用法见 [tools/lib/README.md](../tools/lib/README.md)）；老命令在第 9 节的清单里逐个改造，改造前它们的 `--help` 可能有副作用，先看清单再调。
+仓库里每个命令都按本页的同一套规则接参数、报错、退出、输出机器可读结果。新命令一律用命令约定库 `core/foundation/cli.mjs` 写（用法见 [tools/lib/README.md](../tools/lib/README.md)）；老命令在第 9 节的清单里逐个改造，改造前它们的 `--help` 可能有副作用，先看清单再调。
 
 ## 1. 退出码
 
@@ -148,7 +148,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，按使用者的用法跑体检、能力清单、装包拒绝与经 `beiming mcp connect` 真出一段片（没有显卡或 ffmpeg 时标成跳过） |
 
 ### 9.2 npm 脚本
-`package.json` 的 87 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，旧写法与新写法的对照见 `changelog.d/beiming-subcommands.changed.md`）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 87 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|

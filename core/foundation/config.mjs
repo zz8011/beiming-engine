@@ -78,6 +78,10 @@ export function readRegisteredEnv(env = process.env) {
  * @param {{ caseInsensitive?: boolean }} [options]
  * @returns {Record<string, string>}
  */
+// 进程环境本身（不是快照）。命令约定库把它当成交给命令的 ctx.env：Windows 上变量名不分大小写（Path / PATH）的读取只有它做得到，
+// buildChildEnv 拷出来的普通对象做不到。要给子进程备环境仍用 buildChildEnv。
+export const processEnv = () => process.env;
+
 export function buildChildEnv(overrides = {}, base = process.env, { caseInsensitive = process.platform === 'win32' } = {}) {
   const out = {};
   const keyByLower = caseInsensitive ? new Map() : null;

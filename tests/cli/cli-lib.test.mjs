@@ -61,6 +61,15 @@ test('退出码常量与附录 C1 一致', () => {
   assert.equal(new CliError('usage.x', 'm', { hint: '对象写法' }).hint, '对象写法');
 });
 
+test('runCli 不给 io.env 时，命令拿到的 ctx.env 是进程环境本身，不是快照', async () => {
+  // Windows 上变量名不分大小写（Path / PATH）的读取只有 process.env 做得到；换成拷贝会让只按大写读的命令读不到。
+  let seen = null;
+  const cmd = defineCommand({ name: 'env-probe', summary: '看 ctx.env', usage: ['env-probe'], run: ctx => { seen = ctx.env; } });
+  const sink = { write: () => true };
+  assert.equal(await runCli(cmd, [], { stdout: sink, stderr: sink, signals: false, setExitCode: false }), 0);
+  assert.equal(seen, process.env);
+});
+
 test('runCli 按 auth. 与点分 timeout. 前缀映射退出码', async () => {
   const authThrow = makeCmd(async () => { throw new CliError('auth.base-readonly', '无权写入'); }).cmd;
   const rAuthThrow = await invoke(authThrow, ['x', '--json']);
