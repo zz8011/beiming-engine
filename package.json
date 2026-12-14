@@ -52,6 +52,7 @@
     "core/api/capabilities.mjs",
     "core/api/cli.mjs",
     "core/api/contract.mjs",
+    "core/api/doc-digest.mjs",
     "core/api/errors-helper.mjs",
     "core/api/index/bm25.mjs",
     "core/api/index/compiler.mjs",

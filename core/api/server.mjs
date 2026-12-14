@@ -14,6 +14,7 @@ import { CONTRACT_VERB_NAMES, HTTP_ONLY_NAMES, RUN_ACTIONS, resolveRetiredRoute 
 import { attachEnvelope, fitEnvelope, formatToolErrorEnvelope, httpStatusFor, invalid, MAX_APPROVAL_FILE_BYTES, newRunId, notFound, trimRefusalKeep, wrapCoreError } from './errors-helper.mjs';
 import { createCompiledIndex, createContentPackProvider, estimateTokens } from './index/index.mjs';
 import { runPatchGuards } from './patch-guard.mjs';
+import { casConflict, computeFilmDocDigest, digestHex64, FILM_DIGEST_PREFIX, isDigestHex64 } from './doc-digest.mjs';
 import { compile as compileVerb, diff as diffVerb, inspect as inspectVerb } from './verbs.mjs';
 import { wireValue } from './transport.mjs';
 import { authorizeRequest, hydrateSidecars, isAutomatedActor, latestSucceededJob, loadJob, rebaseDisjointOps, reconcileApprovalDecisionStatus, revConflict, safeDecodeURIComponent, saveJob, serveJailedFile, toFilmIr } from './server-helpers.mjs';
@@ -248,7 +249,7 @@ export function createV4ControlPlane(opts = {}) {
     if (view === 'lock') return { ok: true, filmId, rev: film.rev, lockHash: film.plan?.lockHash ?? null };
     if (view === 'explain') return { ok: true, filmId, rev: film.rev, shots: (film.doc.shots ?? []).map((s) => ({ id: s.id, backend: s.backend ?? s.source, cards: s.cards ?? [] })) };
     if (view === 'files') return { ok: true, filmId, rev: film.rev, files: ['film.json', 'events.ndjson'] };
-    return { ok: true, filmId, rev: film.rev, doc: film.doc };
+    return { ok: true, filmId, rev: film.rev, doc: film.doc, docDigest: computeFilmDocDigest(film.doc) };
   }
 
   async function compileDryRun(filmId, body = {}) {
@@ -287,15 +288,30 @@ export function createV4ControlPlane(opts = {}) {
     }
   }
 
-  // PUT /v1/films/:id/film — per-film 串行事务：rev 检查 + 5 阶 PatchGuard + 不相交变基 + 先落盘后发布
+  // PUT /v1/films/:id/film — per-film 串行事务：CAS/rev 检查 + 5 阶 PatchGuard + 不相交变基 + 先落盘后发布
   async function commitFilm(filmId, body = {}, principal = null) {
     await runPolicyHook({ verb: 'diff', op: 'commit', filmId, body }, principal);
     const film = await requireFilm(filmId);
     const tx = async () => {
       const ops = Array.isArray(body.ops) ? body.ops : [];
       const fullReplace = ops.length === 0 && plainRecord(body.film);
+      // CAS 校验全部先于变基/守卫/落盘：任何冲突都零 rev 增长、零事件、零磁盘写。
+      const actualDigest = computeFilmDocDigest(film.doc).slice(FILM_DIGEST_PREFIX.length);
+      if (Object.hasOwn(body, 'expectedRev') && !Number.isSafeInteger(body.expectedRev)) throw casConflict('expectedRev', '>=1 的安全整数', body.expectedRev);
+      if (Object.hasOwn(body, 'baseRev') && !Number.isSafeInteger(body.baseRev)) throw casConflict('baseRev', '>=1 的安全整数', body.baseRev);
+      if (Object.hasOwn(body, 'expectedDigest') && !isDigestHex64(body.expectedDigest)) throw casConflict('expectedDigest', '64 位十六进制摘要', body.expectedDigest);
       const baseRev = Number.isSafeInteger(body.baseRev) ? body.baseRev : (Number.isSafeInteger(body.rev) ? body.rev : film.rev);
       let rebased = false;
+      // 显式基线指向未来版本（baseRev > film.rev）过去被静默接受：按非法基线拒绝。
+      if (baseRev > film.rev) throw casConflict('baseRev', film.rev, baseRev);
+      // expectedRev 严格模式：必须正好等于当前 rev，不做不相交变基；expectedDigest 可叠加。
+      if (Object.hasOwn(body, 'expectedRev')) {
+        if (body.expectedRev !== film.rev) throw casConflict('expectedRev', film.rev, body.expectedRev);
+        if (Object.hasOwn(body, 'expectedDigest') && digestHex64(body.expectedDigest).toLowerCase() !== actualDigest) throw casConflict('expectedDigest', actualDigest, body.expectedDigest);
+      } else if (Object.hasOwn(body, 'expectedDigest') && digestHex64(body.expectedDigest).toLowerCase() !== actualDigest) {
+        // expectedDigest 单独使用时同样严格：摘要对不上说明客户端基线已漂移。
+        throw casConflict('expectedDigest', actualDigest, body.expectedDigest);
+      }
       if (baseRev < film.rev) {
         if (fullReplace) throw revConflict(baseRev, film.rev, ['/']);
         const rebase = rebaseDisjointOps({ baseRev, latestRev: film.rev, shotId: body.shotId ?? null, ops, history: film.history, doc: film.doc, historyBaseRev: film.historyBaseRev ?? 0 });
@@ -316,7 +332,7 @@ export function createV4ControlPlane(opts = {}) {
       film.history.push({ rev: nextRev, ops: structuredClone(historyOps) });
       film.ledger.commits += 1;
       await emitEvent(filmId, 'film.rev.bumped', { prevRev, rev: nextRev, ops, touchedShots: applied.dirty.shotIds, rebased, actor: body.actor ?? 'client' });
-      return { ok: true, filmId, prevRev, rev: nextRev, rebased, dirty: applied.dirty, doc: film.doc, ...(compiled.error ? { compile: { ok: false, error: compiled.error } } : {}) };
+      return { ok: true, filmId, prevRev, rev: nextRev, rebased, dirty: applied.dirty, doc: film.doc, docDigest: computeFilmDocDigest(film.doc), ...(compiled.error ? { compile: { ok: false, error: compiled.error } } : {}) };
     };
     film._tx = (film._tx ?? Promise.resolve()).then(tx, tx);
     return film._tx;

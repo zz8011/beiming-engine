@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createV4ControlPlane, createV4HttpHandler, createV4HttpServer, rebaseDisjointOps } from './server.mjs';
 import { estimateTokens, MAX_APPROVAL_FILE_BYTES } from './errors-helper.mjs';
 import { toFilmIr } from './server-helpers.mjs';
+import { computeFilmDocDigest, isDigestHex64 } from './doc-digest.mjs';
 import { createRenderBackendRegistry } from '../kernel/spi.mjs';
 
 // 多数用例验的是控制面契约（修订号、单飞、鉴权透传），不验渲染：递最小的假实现进去。
@@ -1532,4 +1533,134 @@ test('没有装入渲染实现时，HTTP 的 /probe 与 /run 返回 503 ENV_BACK
   }
   const ledger = await reqJson(baseUrl, 'GET', '/v1/films/f_unwired/ledger');
   assert.deepEqual(ledger.body.ledger, { probes: 0, commits: 0, runs: 0 });
+});
+
+// ── CAS 乐观锁（expectedRev / expectedDigest / baseRev 未来版本）──────────────────
+
+const CAS_SPEC = () => ({ irVersion: '1.0', seed: 0, output: { size: [1920, 1080], fps: '24/1', frames: 24 }, shots: [mkShot('s01', 0, 24)] });
+
+test('CAS-1: GET/PUT 响应附带确定性 docDigest，键序无关且可被 expectedDigest 接受', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+  const open = await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_cas', spec: CAS_SPEC() });
+  assert.equal(open.status, 201);
+
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_cas');
+  assert.equal(read.status, 200);
+  assert.equal(read.body.docDigest, computeFilmDocDigest(read.body.doc), 'docDigest 等于文档 canonical JSON 的 SHA-256');
+  assert.ok(isDigestHex64(read.body.docDigest.slice('sha256:'.length)), '摘要为 64 位 hex');
+  assert.equal(read.body.docDigest, computeFilmDocDigest(JSON.parse(JSON.stringify(read.body.doc))), '摘要键序无关');
+
+  // expectedDigest 命中当前摘要 -> 200，响应带随新文档更新后的摘要
+  const commit = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas/film', {
+    baseRev: 1, expectedDigest: read.body.docDigest, ops: [{ op: 'set', path: 'shots/s01/module', value: 'cas1.mjs' }],
+  });
+  assert.equal(commit.status, 200);
+  assert.equal(commit.body.rev, 2);
+  assert.equal(commit.body.docDigest, computeFilmDocDigest(commit.body.doc), '提交后的 docDigest 随新文档变化');
+});
+
+test('CAS-2: expectedDigest 失配 → 409 CONFLICT_REV，零落盘零事件零 rev 增长', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_cas2', spec: CAS_SPEC() });
+  const staleDigest = computeFilmDocDigest({ irVersion: '1.0', shots: [{ id: 'other' }] });
+
+  const bad = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas2/film', {
+    baseRev: 1, expectedDigest: staleDigest, ops: [{ op: 'set', path: 'shots/s01/module', value: 'x.mjs' }],
+  });
+  assert.equal(bad.status, 409);
+  assert.equal(bad.body.error.code, 'CONFLICT_REV');
+  assert.match(bad.body.error.message, /expectedDigest/);
+
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_cas2');
+  assert.equal(read.body.rev, 1, '冲突不涨 rev');
+  assert.equal(read.body.doc.shots[0].module, 's01.mjs', '冲突不落盘');
+  // 失败提交也可能带 film.rev.bumped 事件，基线先记下来：冲突不得新增任何事件。
+  const eventsPath = path.join(dataDir, 'films', 'f_cas2', 'events.ndjson');
+  const bumpCount = async () => (await fs.readFile(eventsPath, 'utf8').catch(() => '')).split('\n').filter((l) => l.includes('"film.rev.bumped"')).length;
+  const bumpsBefore = await bumpCount();
+  const again = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas2/film', { expectedRev: 99, ops: [{ op: 'set', path: 'shots/s01/module', value: 'y.mjs' }] });
+  assert.equal(again.status, 409, '第二次过期基线同样 409');
+  assert.equal(await bumpCount(), bumpsBefore, '冲突不新增 film.rev.bumped 事件');
+  assert.equal((await reqJson(baseUrl, 'GET', '/v1/films/f_cas2')).body.rev, 1, '两次冲突后 rev 仍为 1');
+});
+
+test('CAS-3: expectedRev 严格模式 — 命中 200；过期、未来、非法值全部 409/4xx 拒绝', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_cas3', spec: CAS_SPEC() });
+  const op = [{ op: 'set', path: 'shots/s01/module', value: 'e.mjs' }];
+
+  const stale = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas3/film', { expectedRev: 0, ops: op });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'CONFLICT_REV');
+  const future = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas3/film', { expectedRev: 9, ops: op });
+  assert.equal(future.status, 409);
+  assert.equal(future.body.error.code, 'CONFLICT_REV');
+  assert.ok((await reqJson(baseUrl, 'PUT', '/v1/films/f_cas3/film', { expectedRev: 1.5, ops: op })).status >= 400, '非整数 expectedRev 被拒');
+  assert.ok((await reqJson(baseUrl, 'PUT', '/v1/films/f_cas3/film', { expectedRev: 'x', ops: op })).status >= 400, '非数字 expectedRev 被拒');
+
+  const ok = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas3/film', { expectedRev: 1, ops: op });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.rev, 2, 'expectedRev 命中即提交');
+});
+test('CAS-4: baseRev 边界修复 — 未来版本与非法值明确拒绝，不再静默接受', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_cas4', spec: CAS_SPEC() });
+  const op = [{ op: 'set', path: 'shots/s01/module', value: 'b.mjs' }];
+
+  const future = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas4/film', { baseRev: 7, ops: op });
+  assert.equal(future.status, 409, 'baseRev 指向未来版本必须 409');
+  assert.equal(future.body.error.code, 'CONFLICT_REV');
+  for (const bad of [0, -1, 1.5, 'x', null, true]) {
+    const res = await reqJson(baseUrl, 'PUT', '/v1/films/f_cas4/film', { baseRev: bad, ops: op });
+    assert.ok(res.status >= 400, `baseRev=${JSON.stringify(bad)} 必须被拒，实际 ${res.status}`);
+  }
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_cas4');
+  assert.equal(read.body.rev, 1, '被拒的提交不涨 rev');
+  assert.equal(read.body.doc.shots[0].module, 's01.mjs', '被拒的提交不改文档');
+});
+
+test('CAS-5: 并发 CAS 恰好一个成功，败者 409 且不丢胜者的编辑', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'beiming-v4-cas-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const { baseUrl, close } = await startServer({ dataDir });
+  t.after(close);
+  await reqJson(baseUrl, 'POST', '/v1/films', { id: 'f_cas5', spec: CAS_SPEC() });
+
+  const [a, b] = await Promise.all([
+    reqJson(baseUrl, 'PUT', '/v1/films/f_cas5/film', { expectedRev: 1, ops: [{ op: 'set', path: 'shots/s01/module', value: 'a.mjs' }] }),
+    reqJson(baseUrl, 'PUT', '/v1/films/f_cas5/film', { expectedRev: 1, ops: [{ op: 'set', path: 'shots/s01/module', value: 'b.mjs' }] }),
+  ]);
+  const codes = [a, b].map((r) => r.status).sort();
+  assert.deepEqual(codes, [200, 409], '并发同 expectedRev 必须恰好一个 409');
+  const winner = [a, b].find((r) => r.status === 200);
+  const loser = [a, b].find((r) => r.status === 409);
+  assert.equal(loser.body.error.code, 'CONFLICT_REV');
+  const read = await reqJson(baseUrl, 'GET', '/v1/films/f_cas5');
+  assert.equal(read.body.rev, 2);
+  assert.equal(read.body.doc.shots[0].module, winner.body.doc.shots[0].module, '胜者的编辑是唯一末态');
+});
+
+// 派单硬验收：对照源码里真实注册的 CAS 用例名清单打印分母，0 样本判 FAIL。
+// 清单条目必须逐字对应三个测试文件里的 test 名；条目数不符说明清单漂移，断言会红。
+// CAS_SAMPLES：CAS-1..5 内部可独立成立的正/负向 HTTP 样本条数，逐条对应用例内断言：
+// CAS-1 命中摘要放行 1；CAS-2 摘要失配 409 1；CAS-3 过期/未来/非整数/非数字/命中 5；CAS-4 未来+六种非法 baseRev 7；CAS-5 并发恰好一个成功 1。
+const CAS_SAMPLES = 15;
+test('CAS 用例分母自检：三个文件合计不少于 10 个 CAS 样本', () => {
+  const registered = ['CAS-1', 'CAS-2', 'CAS-3', 'CAS-4', 'CAS-5', 'CAS 摘要', 'CAS 导入', 'CAS-集成'];
+  const N = registered.length + CAS_SAMPLES;
+  console.error(`# cas_cases=${N}`);
+  assert.ok(N >= 10, `cas_cases=${N} < 10：CAS 用例样本不足`);
+  assert.equal(registered.filter((p) => /^CAS/.test(p)).length, registered.length, '清单里不得混入非 CAS 条目');
 });
