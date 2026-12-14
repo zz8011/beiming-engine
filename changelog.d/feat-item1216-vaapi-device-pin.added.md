@@ -1,1 +1,0 @@
-- 新增环境变量 `BEIMING_VAAPI_DEVICE`，支持显式钉选 VAAPI 硬件编码器使用的 `/dev/dri/renderD<数字>` 设备节点（非法值 Fail-Closed 报错）。

@@ -123,6 +123,7 @@ export const ENV_SCHEMA = Object.freeze([
   row('BEIMING_GPU_BUSY_UTIL', 'number', 'render', { min: 0, max: 100 }), row('BEIMING_GPU_MIN_FREE_MB', 'number', 'render', { min: 0 }),
   str('BEIMING_PIPELINE_SERIAL', 'render'), str('BEIMING_OFFSCREEN_DAEMON', 'render'), str('BEIMING_OFFSCREEN_SOCKET', 'render'),
   str('BEIMING_SHADER_CACHE', 'render'), str('BEIMING_SHADER_CACHE_DIR', 'render'), int('BEIMING_CORE_BATCH', 'render', { max: 64 }),
+  str('BEIMING_VAAPI_DEVICE', 'render'),
   str('BEIMING_CORE_FILM_DUMP', 'render'), str('BEIMING_WORLD_ENV_SIZE', 'render'),
   int('BEIMING_DCC_TIMEOUT_MS', 'render', { min: 10000, max: 3600000 }),
   str('BEIMING_PAINT_BACKEND', 'render', { enum: ['comfyui', 'procedural'] }),
